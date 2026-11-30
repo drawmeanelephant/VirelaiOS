@@ -926,6 +926,27 @@ func cmdVerifyRemote(fs FS, root string, args []string) int {
 	return 0
 }
 
+// atomTablesForHeads replays each publishable head. The input is bounded by
+// the store's change cap; deduping heads avoids repeated work for empty
+// batches/fork records while preserving every prefix a torn append can expose.
+func atomTablesForHeads(allChanges []Change, ids ...string) ([][]StoredAtom, error) {
+	seen := map[string]bool{}
+	out := [][]StoredAtom{}
+	for _, id := range ids {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		idCopy := id
+		atoms, _, err := ReplayStreamAtoms(&idCopy, allChanges)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, atoms)
+	}
+	return out, nil
+}
+
 // cmdClone implements `flint clone <remote> <stream>`: fetch the target
 // stream plus its forked_from ancestors, verify every Change, and write
 // the raw JSONL bytes into streams/<id>.jsonl verbatim. No workspace, no
@@ -1111,7 +1132,15 @@ func cmdClone(fs FS, root string, args []string) error {
 		if err != nil {
 			return err
 		}
-		if err := client.fetchBlobsForAtoms(fs, root, atoms); err != nil {
+		ids := make([]string, 0, len(allFetched))
+		for _, c := range allFetched {
+			ids = append(ids, c.ID)
+		}
+		coverage, err := atomTablesForHeads(allFetched, ids...)
+		if err != nil {
+			return err
+		}
+		if err := client.fetchBlobsForAtomSets(fs, root, atoms, coverage...); err != nil {
 			return err
 		}
 	}
@@ -1280,7 +1309,19 @@ func cmdPull(fs FS, root string, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := client.fetchBlobsForAtoms(fs, root, atoms); err != nil {
+	ids := make([]string, 0, len(fetched))
+	for _, line := range fetched {
+		c, err := ParseChange(line)
+		if err != nil {
+			return err
+		}
+		ids = append(ids, c.ID)
+	}
+	coverage, err := atomTablesForHeads(allChanges, ids...)
+	if err != nil {
+		return err
+	}
+	if err := client.fetchBlobsForAtomSets(fs, root, atoms, coverage...); err != nil {
 		return err
 	}
 
@@ -1337,6 +1378,15 @@ func pushSingleStream(fs FS, root string, client *syncClient, serverHeads map[st
 		return 0, false, err
 	}
 
+	pushIdx, err := LoadStoreIndex(fs, root)
+	if err != nil {
+		return 0, false, err
+	}
+	allChanges, err := LoadAllStreamChanges(fs, root, pushIdx)
+	if err != nil {
+		return 0, false, err
+	}
+
 	wasCreated := false
 	var remoteHead *string
 	if rh, ok := serverHeads[streamID]; ok {
@@ -1352,6 +1402,15 @@ func pushSingleStream(fs FS, root string, client *syncClient, serverHeads map[st
 			Head:       initHead,
 			Created:    loaded.Created,
 			ForkedFrom: loaded.ForkedFrom,
+		}
+		if initHead != nil {
+			initAtoms, _, err := ReplayStreamAtoms(initHead, allChanges)
+			if err != nil {
+				return 0, false, err
+			}
+			if err := client.uploadBlobsForAtomSets(fs, root, initAtoms, initAtoms); err != nil {
+				return 0, false, err
+			}
 		}
 		if err := client.create(initRec); err != nil {
 			return 0, false, err
@@ -1408,19 +1467,25 @@ func pushSingleStream(fs FS, root string, client *syncClient, serverHeads map[st
 		return 0, wasCreated, refuse("stale_head", "")
 	}
 
-	pushIdx, err := LoadStoreIndex(fs, root)
-	if err != nil {
-		return 0, wasCreated, err
-	}
-	allChanges, err := LoadAllStreamChanges(fs, root, pushIdx)
-	if err != nil {
-		return 0, wasCreated, err
-	}
 	atoms, _, err := ReplayStreamAtoms(loaded.Head, allChanges)
 	if err != nil {
 		return 0, wasCreated, err
 	}
-	if err := client.uploadBlobsForAtoms(fs, root, atoms); err != nil {
+	publishIDs := []string{}
+	for batchStart := startIdx; batchStart < len(rawLines); {
+		batchEnd := appendBatchEnd(rawLines, batchStart)
+		c, err := ParseChange(rawLines[batchEnd-1])
+		if err != nil {
+			return 0, wasCreated, err
+		}
+		publishIDs = append(publishIDs, c.ID)
+		batchStart = batchEnd
+	}
+	coverage, err := atomTablesForHeads(allChanges, publishIDs...)
+	if err != nil {
+		return 0, wasCreated, err
+	}
+	if err := client.uploadBlobsForAtomSets(fs, root, atoms, coverage...); err != nil {
 		return 0, wasCreated, err
 	}
 

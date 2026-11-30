@@ -17,6 +17,9 @@ const (
 	MaxFileReadBytes = 4 * 1024 * 1024
 	// MaxAtoms bounds a workspace ATOMS.jsonl/STAGE.jsonl (4096).
 	MaxAtoms = 4096
+	// MaxBlobEntries bounds the blob lane independently of the workspace
+	// Atom-table bound (4096), as the wire spec requires.
+	MaxBlobEntries = 4096
 	// MaxChanges is the global change-count bound (4096) and the per-stream
 	// cap the wire protocol applies.
 	MaxChanges = 4096

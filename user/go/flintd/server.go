@@ -335,6 +335,12 @@ func (s *session) handleBlobWrite(seq uint64, obj map[string]json.RawMessage) []
 	if err != nil {
 		return refusalLine(seq, "blob_malformed", "invalid hex body")
 	}
+	if len(body) == 0 {
+		return refusalLine(seq, "blob_malformed", "empty blob body")
+	}
+	if len(body) == 0 {
+		return refusalLine(seq, "blob_malformed", "empty blob body")
+	}
 	if len(body) > flintstore.MaxBlobWireBytes {
 		return refusalLine(seq, "blob_too_large", "blob exceeds wire bound")
 	}

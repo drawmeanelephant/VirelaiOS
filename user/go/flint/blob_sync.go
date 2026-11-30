@@ -55,6 +55,32 @@ func blobNeedsForAtoms(atoms []StoredAtom) ([]blobFileNeed, error) {
 	return out, nil
 }
 
+// blobAtomNeedsForTables unions required Atom bodies across every head that
+// can become visible. Atom identity, not file membership, is the requirement
+// here: a crash-recovered prefix may name an Atom version that the final head
+// later renames, modifies, moves, or deletes.
+func blobAtomNeedsForTables(tables ...[]StoredAtom) ([]blobAtomNeed, error) {
+	seen := map[string]bool{}
+	out := []blobAtomNeed{}
+	for _, atoms := range tables {
+		for _, a := range atoms {
+			keyV2, err := atomBodyKey(a)
+			if err != nil {
+				return nil, err
+			}
+			if seen[keyV2] {
+				continue
+			}
+			seen[keyV2] = true
+			out = append(out, blobAtomNeed{
+				name: a.Name,
+				keys: []string{keyV2, a.Hash},
+			})
+		}
+	}
+	return out, nil
+}
+
 func localBlobBody(fs FS, root, key string) ([]byte, bool, error) {
 	body, err := readBlob(fs, root, key)
 	if err != nil {
@@ -184,57 +210,100 @@ func (c *syncClient) uploadOneLocalBlob(fs FS, root, key string) (bool, bool, er
 	return true, false, nil
 }
 
-// uploadBlobsForAtoms publishes the content needed by one stream head before
-// the append that can make that head visible remotely. Atom bodies are
-// mandatory; file bodies are replicated when a transportable local copy
-// exists, but a remote without one can still synthesize from Atom bodies.
-func (c *syncClient) uploadBlobsForAtoms(fs FS, root string, atoms []StoredAtom) error {
+// uploadAtomNeeds publishes required Atom bodies. A body is acceptable only
+// when a transportable local copy exists or the remote already carries one of
+// its keys; required replication never depends on the optional file lane.
+func (c *syncClient) uploadAtomNeeds(fs FS, root string, atomNeeds []blobAtomNeed) error {
+	for _, atomNeed := range atomNeeds {
+		uploaded := false
+		oversized := false
+		for _, key := range atomNeed.keys {
+			ok, big, err := c.uploadOneLocalBlob(fs, root, key)
+			if err != nil {
+				return err
+			}
+			oversized = oversized || big
+			if ok {
+				uploaded = true
+				break
+			}
+		}
+		if !uploaded {
+			for _, key := range atomNeed.keys {
+				present, err := c.remoteBlobPresent(key)
+				if err != nil {
+					return err
+				}
+				if present {
+					uploaded = true
+					break
+				}
+			}
+		}
+		if !uploaded {
+			if oversized {
+				return refuse("blob_too_large", atomNeed.name)
+			}
+			return refuse("blob_missing", atomNeed.name)
+		}
+	}
+	return nil
+}
+
+// uploadOptionalFileBlobs replicates exact file representations after all
+// required Atom bodies are accounted for. File blobs are deliberately
+// best-effort: lane exhaustion or an absent/oversized optional body must not
+// block synthesis from the mandatory Atom lane.
+func (c *syncClient) uploadOptionalFileBlobs(fs FS, root string, atoms []StoredAtom) error {
 	needs, err := blobNeedsForAtoms(atoms)
 	if err != nil {
 		return err
 	}
 	for _, fileNeed := range needs {
+		done := false
 		for _, key := range fileNeed.fileKeys {
-			_, _, err := c.uploadOneLocalBlob(fs, root, key)
+			if c.blobKnownRemote(key) {
+				done = true
+				break
+			}
+			ok, _, err := c.uploadOneLocalBlob(fs, root, key)
+			if err != nil {
+				if refusalIs(err, "store_too_large") {
+					continue
+				}
+				return err
+			}
+			if ok {
+				done = true
+				break
+			}
+			present, err := c.remoteBlobPresent(key)
 			if err != nil {
 				return err
 			}
-		}
-		for _, atomNeed := range fileNeed.atoms {
-			uploaded := false
-			oversized := false
-			for _, key := range atomNeed.keys {
-				ok, big, err := c.uploadOneLocalBlob(fs, root, key)
-				if err != nil {
-					return err
-				}
-				oversized = oversized || big
-				if ok {
-					uploaded = true
-					break
-				}
-			}
-			if !uploaded {
-				for _, key := range atomNeed.keys {
-					present, err := c.remoteBlobPresent(key)
-					if err != nil {
-						return err
-					}
-					if present {
-						uploaded = true
-						break
-					}
-				}
-			}
-			if !uploaded {
-				if oversized {
-					return refuse("blob_too_large", fileNeed.rel+" "+atomNeed.name)
-				}
-				return refuse("blob_missing", fileNeed.rel+" "+atomNeed.name)
+			if present {
+				done = true
+				break
 			}
 		}
+		_ = done // absence is legal for an optional representation
 	}
 	return nil
+}
+
+// uploadBlobsForAtomSets publishes content for finalAtoms plus the union of
+// every crash-publishable head in coverageTables. Required Atom bodies go
+// first; exact file bodies for the final head are best-effort replicas.
+func (c *syncClient) uploadBlobsForAtomSets(fs FS, root string, finalAtoms []StoredAtom, coverageTables ...[]StoredAtom) error {
+	tables := append([][]StoredAtom{finalAtoms}, coverageTables...)
+	atomNeeds, err := blobAtomNeedsForTables(tables...)
+	if err != nil {
+		return err
+	}
+	if err := c.uploadAtomNeeds(fs, root, atomNeeds); err != nil {
+		return err
+	}
+	return c.uploadOptionalFileBlobs(fs, root, finalAtoms)
 }
 
 func (c *syncClient) fetchOptionalFileBlob(fs FS, root string, fileNeed blobFileNeed) error {
@@ -291,21 +360,37 @@ func (c *syncClient) fetchOneAtomBlob(fs FS, root, rel string, atomNeed blobAtom
 	return refuse("blob_missing", rel+" "+atomNeed.name)
 }
 
-// fetchBlobsForAtoms completes the local content lane for one replicated
-// head before its history is published locally.
-func (c *syncClient) fetchBlobsForAtoms(fs FS, root string, atoms []StoredAtom) error {
-	needs, err := blobNeedsForAtoms(atoms)
+// fetchBlobsForAtomSets completes the local content lane before replicated
+// history is published locally. coverageTables are every prefix head a torn
+// append or crash recovery could make visible; finalAtoms supplies the
+// optional exact file representations.
+func (c *syncClient) fetchBlobsForAtomSets(fs FS, root string, finalAtoms []StoredAtom, coverageTables ...[]StoredAtom) error {
+	tables := append([][]StoredAtom{finalAtoms}, coverageTables...)
+	atomNeeds, err := blobAtomNeedsForTables(tables...)
+	if err != nil {
+		return err
+	}
+	byFile, files := groupAtomsByFile(finalAtoms)
+	_ = byFile
+	relByName := ""
+	if len(files) > 0 {
+		relByName = files[0]
+	}
+	for _, atomNeed := range atomNeeds {
+		if err := c.fetchOneAtomBlob(fs, root, relByName, atomNeed); err != nil {
+			return err
+		}
+	}
+	needs, err := blobNeedsForAtoms(finalAtoms)
 	if err != nil {
 		return err
 	}
 	for _, fileNeed := range needs {
 		if err := c.fetchOptionalFileBlob(fs, root, fileNeed); err != nil {
-			return err
-		}
-		for _, atomNeed := range fileNeed.atoms {
-			if err := c.fetchOneAtomBlob(fs, root, fileNeed.rel, atomNeed); err != nil {
-				return err
+			if refusalIs(err, "store_too_large") {
+				continue
 			}
+			return err
 		}
 	}
 	return nil

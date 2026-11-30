@@ -590,6 +590,7 @@ func TestBlobWireRoundTripAndRefusals(t *testing.T) {
 		{"write odd hex", `{"op":"blob_write","seq":13,"key":"` + strings.Repeat("ef", 32) + `","hex":"0"}`, "blob_malformed"},
 		{"write uppercase hex", `{"op":"blob_write","seq":14,"key":"` + strings.Repeat("ef", 32) + `","hex":"AA"}`, "blob_malformed"},
 		{"write missing hex", `{"op":"blob_write","seq":15,"key":"` + strings.Repeat("ef", 32) + `"}`, "usage"},
+		{"write empty body", `{"op":"blob_write","seq":16,"key":"` + strings.Repeat("ef", 32) + `","hex":""}`, "blob_malformed"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -619,9 +620,12 @@ func TestBlobWireRoundTripAndRefusals(t *testing.T) {
 	if got := strField(t, obj, "refuse"); got != "blob_too_large" {
 		t.Fatalf("oversize write refuse=%q want blob_too_large", got)
 	}
+	if st.fs.Exists(flintstore.BlobPath(st.root, bigKey)) {
+		t.Fatal("oversize write stored its key")
+	}
 
 	// The lane's 4096-entry bound still applies to a fresh key.
-	if err := flintstore.WriteBlobCount(st.fs, st.root, flintstore.MaxAtoms); err != nil {
+	if err := flintstore.WriteBlobCount(st.fs, st.root, flintstore.MaxBlobEntries); err != nil {
 		t.Fatal(err)
 	}
 	full := `{"op":"blob_write","seq":21,"key":"` + strings.Repeat("02", 32) + `","hex":"00"}`

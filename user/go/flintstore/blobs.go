@@ -124,9 +124,15 @@ func PutBlob(fs FS, root, key string, body []byte, n *int) error {
 	}
 	p := BlobPath(root, key)
 	if fs.Exists(p) {
+		// Exists is deliberately type-agnostic (a directory answers true on
+		// both backends). A blob key occupied by a non-file is lane corruption,
+		// never an idempotently successful write.
+		if _, err := fs.ReadFile(p, MaxFileReadBytes); err != nil {
+			return err
+		}
 		return nil
 	}
-	if *n >= MaxAtoms {
+	if *n >= MaxBlobEntries {
 		return Refuse("store_too_large", "blobs")
 	}
 	if err := fs.WriteFileSafe(p, body); err != nil {
@@ -168,18 +174,27 @@ func BlobCount(fs FS, root string) (int, error) {
 		return 0, err
 	}
 	s := strings.TrimSpace(string(b))
+	if s == "" {
+		return 0, Refuse("store_malformed", "blobs.count")
+	}
 	n := 0
 	for _, c := range s {
 		if c < '0' || c > '9' {
 			return 0, Refuse("store_malformed", "blobs.count")
 		}
 		n = n*10 + int(c-'0')
+		if n > MaxBlobEntries {
+			return 0, Refuse("store_malformed", "blobs.count")
+		}
 	}
 	return n, nil
 }
 
 // WriteBlobCount writes the lane's entry count.
 func WriteBlobCount(fs FS, root string, n int) error {
+	if n < 0 || n > MaxBlobEntries {
+		return Refuse("store_malformed", "blobs.count")
+	}
 	return fs.WriteFileSafe(BlobCountPath(root), []byte(vi.Itoa64(int64(n))+"\n"))
 }
 
@@ -190,21 +205,26 @@ func ReadBlob(fs FS, root, key string) ([]byte, error) {
 	if !fs.Exists(p) {
 		return nil, nil
 	}
-	return fs.ReadFile(p, MaxFileReadBytes)
+	body, err := fs.ReadFile(p, MaxFileReadBytes)
+	if err == nil && body == nil {
+		body = []byte{}
+	}
+	return body, err
 }
 
 // StoreFileBodies writes the blob lane's share of one staged file version:
 // every Atom body keyed by its name-aware identity plus the complete file
 // body keyed by the file's Atom identity tuple. `atoms` is the file's
-// entries in the new table order. One count read and one count write cover
-// the whole file.
+// entries in the new table order. Capacity is preflighted before the first
+// body write, and the count is persisted after each landed body so an
+// ordinary partial failure cannot leave written keys uncounted.
 func StoreFileBodies(fs FS, root, rel string, src []byte, atoms []StoredAtom) error {
-	n, err := BlobCount(fs, root)
-	if err != nil {
-		return err
+	type planned struct {
+		key  string
+		body []byte
 	}
-	m := n
-	seen := make(map[string]bool, len(atoms))
+	plans := make([]planned, 0, len(atoms)+1)
+	seen := make(map[string]bool, len(atoms)+1)
 	for _, a := range atoms {
 		if int(a.Span.End) > len(src) || a.Span.Start >= a.Span.End {
 			return Refuse("atom_malformed", rel+" "+a.Name)
@@ -217,19 +237,42 @@ func StoreFileBodies(fs FS, root, rel string, src []byte, atoms []StoredAtom) er
 			continue
 		}
 		seen[bodyKey] = true
-		if err := PutBlob(fs, root, bodyKey, src[a.Span.Start:a.Span.End], &m); err != nil {
-			return err
-		}
+		plans = append(plans, planned{key: bodyKey, body: src[a.Span.Start:a.Span.End]})
 	}
 	key, err := FileBlobKey(rel, atoms)
 	if err != nil {
 		return err
 	}
-	if err := PutBlob(fs, root, key, src, &m); err != nil {
+	if !seen[key] {
+		seen[key] = true
+		plans = append(plans, planned{key: key, body: src})
+	}
+
+	n, err := BlobCount(fs, root)
+	if err != nil {
 		return err
 	}
-	if m != n {
-		return WriteBlobCount(fs, root, m)
+	missing := 0
+	for _, plan := range plans {
+		if !fs.Exists(BlobPath(root, plan.key)) {
+			missing++
+		}
+	}
+	if n+missing > MaxBlobEntries {
+		return Refuse("store_too_large", "blobs")
+	}
+
+	m := n
+	for _, plan := range plans {
+		before := m
+		if err := PutBlob(fs, root, plan.key, plan.body, &m); err != nil {
+			return err
+		}
+		if m != before {
+			if err := WriteBlobCount(fs, root, m); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

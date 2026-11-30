@@ -191,7 +191,7 @@ body against the signed Atom table before using it.
 
 - `key`: exactly 64 lowercase hex characters, else `blob_malformed`.
 - `hex`: the body as even-length lowercase hex, else `blob_malformed`.
-  The decoded body is at most **1,800,000 bytes**; larger bodies refuse
+  Empty bodies are `blob_malformed`. The decoded body is at most **1,800,000 bytes**; larger bodies refuse
   `blob_too_large`. Hex doubling keeps the request inside the 4 MiB NDJSON
   line bound.
 - Storing the body obeys the lane's usual bounds: one body at most 4 MiB
@@ -203,10 +203,12 @@ body against the signed Atom table before using it.
 
 - `key`: exactly 64 lowercase hex characters, else `blob_malformed`.
 - A missing key refuses `blob_missing`. A stored body over the 1,800,000
-  byte wire cap refuses `blob_too_large`. Otherwise the response carries
+  byte wire cap but within the 4 MiB store-file cap refuses `blob_too_large`;
+  a still-larger corrupt lane entry remains `store_too_large`. Otherwise the response carries
   `hex`, the complete body as lowercase hex.
 
-Blob bodies carry no author field, so `--allow-author` has no additional
+Missing or non-string `key`/`hex` fields are malformed requests (`usage`),
+not blob-shape failures. Blob bodies carry no author field, so `--allow-author` has no additional
 per-blob meaning. The connection-authentication posture is unchanged: when
 `--auth-key` is configured, both blob verbs refuse `auth_required` until
 `auth` succeeds. Integrity remains anchored in the signed Changes and the

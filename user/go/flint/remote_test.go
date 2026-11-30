@@ -1108,6 +1108,83 @@ func TestRemotePushBatchesByBytes(t *testing.T) {
 	if len(srv.appendBatches) != 2 || srv.appendBatches[0] != 1 || srv.appendBatches[1] != 1 {
 		t.Fatalf("append batches=%v want [1 1]", srv.appendBatches)
 	}
+	// The first append is itself a publishable head. Its pre-edit Answer body
+	// must be present even though the final head no longer contains that version.
+	first, err := ParseChange(srvSt.lines[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx, err := LoadStoreIndex(h.fs, h.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changes, err := LoadAllStreamChanges(h.fs, h.root, idx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstAtoms, _, err := ReplayStreamAtoms(&first.ID, changes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range firstAtoms {
+		key, err := atomBodyKey(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := srv.blobs[key]; !ok {
+			t.Fatalf("intermediate-head atom body missing for %s key %s", a.Name, key)
+		}
+	}
+}
+
+func TestRemotePushEmptyForkUploadsForkPointBodies(t *testing.T) {
+	srv := newFakeServer()
+	h := newRemoteHarness(t, srv)
+	commitSampleForBlobTest(t, h)
+	if rc, logs := h.runCmd("fork", "main", "feature"); rc != 0 {
+		t.Fatalf("fork: %v", logs)
+	}
+	src := readCorpusFile(t, "go/sample.go")
+	edited := bytes.Replace(src, []byte("const Answer = 42"), []byte("const Answer = 43"), 1)
+	if bytes.Equal(edited, src) {
+		t.Fatal("sample corpus does not contain pinned Answer constant")
+	}
+	if err := h.fs.WriteFileSafe("/host/src/go/sample.go", edited); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range [][]string{{"add", "/host/src"}, {"commit", "-m", "advance main"}} {
+		if rc, logs := h.runCmd(step...); rc != 0 {
+			t.Fatalf("%v: %v", step, logs)
+		}
+	}
+	if rc, logs := h.runCmd("push", "--remote=10.0.0.2:4748", "--stream=feature"); rc != 0 {
+		t.Fatalf("push fork: rc=%d logs=%v", rc, logs)
+	}
+	idx, err := LoadStoreIndex(h.fs, h.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	feature := idx.StreamsByName["feature"]
+	if feature == nil || feature.ForkedFrom == nil {
+		t.Fatal("local feature fork missing")
+	}
+	changes, err := LoadAllStreamChanges(h.fs, h.root, idx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forkAtoms, _, err := ReplayStreamAtoms(&feature.ForkedFrom.Change, changes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range forkAtoms {
+		key, err := atomBodyKey(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := srv.blobs[key]; !ok {
+			t.Fatalf("fork-point atom body missing for %s key %s", a.Name, key)
+		}
+	}
 }
 
 func TestRemotePushStaleHead(t *testing.T) {

@@ -527,6 +527,8 @@ open(os.path.join(share, "JA.SH"), "w").write(
     "echo VMA-FLINTD1\n"
     "FLINTD.ELF --advertise hubflint --idle-exit=30 --auth-key=/host/AUTH.key --allow-author=/host/ALLOW-AB.TXT\n"
     "echo VMA-FLINTD1-DONE\n"
+    "FLINT.ELF pull --remote=10.0.0.17:4748 --stream=l$N || sleep 1 ; FLINT.ELF pull --remote=10.0.0.17:4748 --stream=l$N\n"
+    "FLINT.ELF checkout --stream=l$N --dir=/host/APULL$N && echo VMA-PULLBACK-OK-$N\n"
     "FLINT.ELF init --name=lws$N --src=/host/WS2 --stream=l$N || echo A-LWS-EXISTS\n"
     "FLINT.ELF add /host/WS2/x.go || true\n"
     "FLINT.ELF commit --ws=lws$N -m \"line-$N\" || echo A-LINE-UP-TO-DATE\n"
@@ -654,7 +656,7 @@ open(os.path.join(bshare, "BROWSE.SH"), "w").write(
 # tampered drop refuses elf_mismatch first (bare line, pinned by count),
 # the honest drop verifies + installs + stands the signed ask, consent
 # writes the row, the app runs.
-for name in ("STORE.ELF", "FLINT.ELF", "GOSH.ELF", "GOBUILD.ELF",
+for name in ("STORE.ELF", "FLINT.ELF", "FLINTD.ELF", "GOSH.ELF", "GOBUILD.ELF",
              "GOCMDCOMPILE.ELF", "GOCMDLINK.ELF"):
     src = os.path.join(".build", "go", name)
     if not os.path.isfile(src):
@@ -695,6 +697,8 @@ open(os.path.join(bshare, "SECRETS.TXT"), "w").write(
 for rel, body in (
         ("BWSL/a.go", "package demo\n\nfunc LineB1() string { return \"line-b1\" }\n"),
         ("BWSL/b.go", "package demo\n\nfunc LineB2() string { return \"line-b2\" }\n"),
+        ("BWSL/c.go", "package demo\n\nfunc LineB3() string { return \"line-b3\" }\n"),
+        ("BEDIT/a1.go", "package main\n\nfunc A1() string { return \"a1-edited\" }\n"),
         ("BWSE/a.go", "package demo\n\nfunc EdgeB() string { return \"edge-b\" }\n"),
         ("BWSD/a.go", "package demo\n\nfunc DenyB() string { return \"deny-b\" }\n")):
     p = os.path.join(bshare, rel)
@@ -721,6 +725,9 @@ for _i in range(1, 9):
 open(os.path.join(bshare, "SEQB"), "w").write("a\n")
 open(os.path.join(bshare, "SEQ"), "w").write("a\n")
 os.makedirs(os.path.join(bshare, "FLINT"), exist_ok=True)
+open(os.path.join(bshare, "AUTH.key"), "w").write(AUTH_KEY_HEX + "\n")
+open(os.path.join(bshare, "ALLOW-AB.TXT"), "w").write(
+    GUEST_KEY + "\n" + BGUEST_KEY + "\n")
 open(os.path.join(bshare, "FLINT", "TRUSTED.TXT"), "w").write(
     "#v1\nkey=" + GUEST_KEY + " name=storelan\n"
     "key=" + BGUEST_KEY + " name=m214c-b\n")
@@ -728,7 +735,8 @@ open(os.path.join(bshare, "GRANTS.TXT"), "w").write(
     "#v1 mode=enforce\n"
     "GOBUILD.ELF\t*\tfile,memory,process,debug,net\n"
     "GOCMDCOMPILE.ELF\t*\tfile,memory,process,debug,net\n"
-    "GOCMDLINK.ELF\t*\tfile,memory,process,debug,net\n")
+    "GOCMDLINK.ELF\t*\tfile,memory,process,debug,net\n"
+    "FLINTD.ELF\t*\tfile,memory,process,debug,net\n")
 # The tampered leg is a BARE line: its expected outcome IS the refusal, so
 # the `X || sleep 1 ; X` retry idiom (correct on every happy-path verb
 # below) would re-run it after every guaranteed failure. The judge pins
@@ -768,12 +776,19 @@ open(os.path.join(bshare, "F1.SH"), "w").write(
     "FLINT.ELF clone 10.0.0.16:4748 main || sleep 1 ; FLINT.ELF clone 10.0.0.16:4748 main\n"
     "FLINT.ELF pull --stream=main || sleep 1 ; FLINT.ELF pull --stream=main\n"
     "FLINT.ELF log --stream=main\n"
-    "FLINT.ELF checkout --stream=main --dir=/host/BCLONE && GOBUILD.ELF /host/BCLONE -o /host/BCLONEAPP.ELF && echo VMB-BLOB-BUILD-OK\n"
+    "FLINT.ELF checkout --stream=main --dir=/host/BCLONE$N && GOBUILD.ELF /host/BCLONE$N -o /host/BCLONEAPP$N.ELF && echo VMB-BLOB-BUILD-OK-$N\n"
+    "cat /host/BEDIT/a1.go > /host/BCLONE$N/a1.go\n"
     "FLINT.ELF fork main l$N\n"
-    "FLINT.ELF init --name=bl$N --src=/host/BWSL --stream=l$N\n"
-    "FLINT.ELF add /host/BWSL/a.go\n"
+    "FLINT.ELF init --name=bl$N --src=/host/BCLONE$N --stream=l$N\n"
+    "FLINT.ELF add /host/BCLONE$N/a1.go\n"
     "FLINT.ELF commit --ws=bl$N -m \"b-line-1-$N\"\n"
     "FLINT.ELF push --remote=10.0.0.16:4748 --stream=l$N || sleep 1 ; FLINT.ELF push --remote=10.0.0.16:4748 --stream=l$N\n"
+    "FLINTD.ELF --idle-exit=90 --auth-key=/host/AUTH.key --allow-author=/host/ALLOW-AB.TXT &\n"
+    "sleep 1\n"
+    "cat /host/BWSL/c.go > /host/BCLONE$N/c.go\n"
+    "FLINT.ELF add /host/BCLONE$N/c.go\n"
+    "FLINT.ELF commit --ws=bl$N -m \"b-line-pull-$N\"\n"
+    "echo VMB-PULLBACK-READY-$N\n"
     "FLINT.ELF verify --all\n"
     "echo VMB-F1-DONE\n")
 # F2: the stale push (vm-a advanced l<N> after phase 1), the pull that
@@ -784,7 +799,8 @@ open(os.path.join(bshare, "F2.SH"), "w").write(
     "set N=$(cat /host/CUR)\n"
     "GONETSTAT.ELF discover _flint._tcp\n"
     "sleep 5\n"
-    "FLINT.ELF add /host/BWSL/b.go || true\n"
+    "cat /host/BWSL/b.go > /host/BCLONE$N/b.go\n"
+    "FLINT.ELF add /host/BCLONE$N/b.go || true\n"
     "FLINT.ELF commit --ws=bl$N -m \"b-line-2-$N\" || true\n"
     "FLINT.ELF push --remote=10.0.0.16:4748 --stream=l$N\n"
     "FLINT.ELF pull --stream=main || sleep 1 ; FLINT.ELF pull --stream=main\n"
@@ -1377,7 +1393,7 @@ while time.time() < deadline:
     # fast discover/fetch read would race the echo client and fail `need`.
     if ("netstat: discover done" in ser_b and "fetch: done" in ser_b
             and "net ping: echo request to 10.0.0.16 sent" in ser_b
-            and "VMB-BLOB-BUILD-OK" in ser_b):
+            and "VMB-BLOB-BUILD-OK-" in ser_b):
         break
     time.sleep(0.5)
 # Artifacts FIRST: the run dir is deleted at gate_end, so both VMs' serials
@@ -1392,7 +1408,7 @@ if os.path.isfile(rlog_path):
 ser_a = open(os.environ["VG_SER"], errors="replace").read()
 resolved = ("netstat: discover service v206b._http._tcp.local "
             "host=v206b.local port=8080 addr=10.0.0.16")
-need = ["VMB-BLOB-BUILD-OK",
+need = [
     "virelai> ",
     "net: mac=02:00:00:00:00:0b",
     "net: dhcp bound ip=10.0.0.17",
@@ -1408,6 +1424,44 @@ need = ["VMB-BLOB-BUILD-OK",
 missing = [n for n in need if n not in ser_b]
 if missing:
     sys.exit("FAIL: vm-b serial missing legs: " + " | ".join(missing))
+cur = open(os.path.join(share_b, "CUR"), errors="replace").read().strip()
+if cur not in ("a", "b", "c"):
+    sys.exit("FAIL: vm-b iteration token is not pinned: %r" % cur)
+if ("VMB-BLOB-BUILD-OK-" + cur) not in ser_b:
+    sys.exit("FAIL: this iteration never built the cloned tree")
+if ("VMB-PULLBACK-READY-" + cur) not in ser_b:
+    sys.exit("FAIL: vm-b never advanced the pushed stream for vm-a's pull")
+clone_dir = os.path.join(share_b, "BCLONE" + cur)
+expect = {
+    "main.go": "package main\n\nfunc main() { println(A1(), A2()) }\n",
+    "a2.go": "package main\n\nfunc A2() string { return \"a2\" }\n",
+    "a1.go": "package main\n\nfunc A1() string { return \"a1-edited\" }\n",
+}
+for rel, want in expect.items():
+    try:
+        got = open(os.path.join(clone_dir, rel)).read()
+    except OSError as e:
+        sys.exit("FAIL: checked-out source missing %s: %s" % (rel, e))
+    if got != want:
+        sys.exit("FAIL: checked-out source %s differs from the signed bytes" % rel)
+app = os.path.join(share_b, "BCLONEAPP" + cur + ".ELF")
+if not os.path.isfile(app) or os.path.getsize(app) < 1024:
+    sys.exit("FAIL: GOBUILD product missing or implausibly small")
+errors = os.path.join(clone_dir, ".BUILD", "ERRORS.TXT")
+if not os.path.isfile(errors) or open(errors, "rb").read() != b"":
+    sys.exit("FAIL: GOBUILD diagnostics file missing or non-empty")
+pull_dir = os.path.join(share_a, "APULL" + cur)
+pulled = {
+    "a1.go": expect["a1.go"],
+    "c.go": "package demo\n\nfunc LineB3() string { return \"line-b3\" }\n",
+}
+for rel, want in pulled.items():
+    try:
+        got = open(os.path.join(pull_dir, rel)).read()
+    except OSError as e:
+        sys.exit("FAIL: vm-a pulled checkout missing %s: %s" % (rel, e))
+    if got != want:
+        sys.exit("FAIL: vm-a pulled source %s differs from vm-b's signed bytes" % rel)
 
 def ordered(text, first, second, where):
     a = text.find(first)
@@ -1494,6 +1548,9 @@ if "flint: pull ok" not in ser_b and "flint: pull up to date" not in ser_b:
     sys.exit("FAIL: vm-b serial has no completed pull")
 if "flint: push ok" not in ser_b:
     sys.exit("FAIL: vm-b serial has no accepted push")
+cur = open(os.path.join(share_b, "CUR"), errors="replace").read().strip()
+if "op=blob_read" not in ser_b:
+    sys.exit("FAIL: vm-b's pullback server never served a blob body")
 for line in ("flint: refuse stale_head", "flint: refuse author_not_allowed",
              "flint: refuse auth_required"):
     if line not in ser_b:
@@ -1513,7 +1570,9 @@ need_a = [
     "flintd: refuse seq=",
     "name=stale_head",
     "name=author_not_allowed",
+    "flint: pull ok stream=l" + cur,
     "flint: verify ",
+    "VMA-PULLBACK-OK-" + cur,
     "VMA-FA-DONE",
 ]
 missing = [x for x in need_a if x not in ser_a]
