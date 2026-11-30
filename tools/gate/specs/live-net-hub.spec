@@ -1035,8 +1035,8 @@ open(os.path.join(rd, "vmb-store-legs.txt"), "w").write(
 # stage at roughly 240 s without charging that time to the common fast path.
 _wait1 = "fg 1\n" * 48
 open(os.path.join(rd, "vmb-f1.txt"), "w").write(
-    "set N=$(cat CUR)\n"
     'exec GOSH.ELF -c "source /host/F1A.SH" &\n' + _wait1 +
+    "set N=$(cat CUR)\n"
     "vf rm BCLONEAPP$N.ELF\n"
     "vf rm BCLONE$N/.BUILD/ERRORS.TXT\n"
     "exec GOBUILD.ELF /host/BCLONE$N -o /host/BCLONEAPP$N.ELF &\n" + _wait1 +
