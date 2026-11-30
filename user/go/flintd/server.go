@@ -344,9 +344,6 @@ func (s *session) handleBlobWrite(seq uint64, obj map[string]json.RawMessage) []
 	if len(body) > flintstore.MaxBlobWireBytes {
 		return refusalLine(seq, "blob_too_large", "blob exceeds wire bound")
 	}
-	if flintstore.BlobPath(s.cfg.root, key) != "" && storeFS.Exists(flintstore.BlobPath(s.cfg.root, key)) {
-		return jsonLine(okResponse{Seq: seq, OK: true})
-	}
 	if err := flintstore.StoreBlob(storeFS, s.cfg.root, key, body); err != nil {
 		return refusalForStoreError(seq, err)
 	}

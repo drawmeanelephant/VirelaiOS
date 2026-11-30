@@ -217,19 +217,29 @@ func (c *syncClient) uploadAtomNeeds(fs FS, root string, atomNeeds []blobAtomNee
 	for _, atomNeed := range atomNeeds {
 		uploaded := false
 		oversized := false
-		for _, key := range atomNeed.keys {
-			ok, big, err := c.uploadOneLocalBlob(fs, root, key)
-			if err != nil {
-				return err
+		// Prefer a correct name-aware body anywhere over a legacy hash-only
+		// fallback everywhere; the fallback cannot prove which declaration name
+		// its raw bytes carry.
+		for pass := 0; pass < 2 && !uploaded; pass++ {
+			keys := atomNeed.keys[:1]
+			if pass == 1 {
+				keys = atomNeed.keys[1:]
 			}
-			oversized = oversized || big
-			if ok {
-				uploaded = true
+			for _, key := range keys {
+				ok, big, err := c.uploadOneLocalBlob(fs, root, key)
+				if err != nil {
+					return err
+				}
+				oversized = oversized || big
+				if ok {
+					uploaded = true
+					break
+				}
+			}
+			if uploaded {
 				break
 			}
-		}
-		if !uploaded {
-			for _, key := range atomNeed.keys {
+			for _, key := range keys {
 				present, err := c.remoteBlobPresent(key)
 				if err != nil {
 					return err
@@ -330,29 +340,35 @@ func (c *syncClient) fetchOptionalFileBlob(fs FS, root string, fileNeed blobFile
 }
 
 func (c *syncClient) fetchOneAtomBlob(fs FS, root, rel string, atomNeed blobAtomNeed) error {
-	for _, key := range atomNeed.keys {
-		_, ok, err := localBlobBody(fs, root, key)
-		if err != nil {
-			return err
-		}
-		if ok {
-			return nil
-		}
-	}
 	oversized := false
-	for _, key := range atomNeed.keys {
-		body, err := c.blobRead(key)
-		if err != nil {
-			if refusalIs(err, "blob_missing") {
-				continue
-			}
-			if refusalIs(err, "blob_too_large") {
-				oversized = true
-				continue
-			}
-			return err
+	for pass := 0; pass < 2; pass++ {
+		keys := atomNeed.keys[:1]
+		if pass == 1 {
+			keys = atomNeed.keys[1:]
 		}
-		return storeBlob(fs, root, key, body)
+		for _, key := range keys {
+			_, ok, err := localBlobBody(fs, root, key)
+			if err != nil {
+				return err
+			}
+			if ok {
+				return nil
+			}
+		}
+		for _, key := range keys {
+			body, err := c.blobRead(key)
+			if err != nil {
+				if refusalIs(err, "blob_missing") {
+					continue
+				}
+				if refusalIs(err, "blob_too_large") {
+					oversized = true
+					continue
+				}
+				return err
+			}
+			return storeBlob(fs, root, key, body)
+		}
 	}
 	if oversized {
 		return refuse("blob_too_large", rel+" "+atomNeed.name)
