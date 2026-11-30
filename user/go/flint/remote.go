@@ -1132,8 +1132,12 @@ func cmdClone(fs FS, root string, args []string) error {
 		if err != nil {
 			return err
 		}
-		ids := make([]string, 0, len(allFetched))
-		for _, c := range allFetched {
+		ids := make([]string, 0, len(payload.rawLines))
+		for _, line := range payload.rawLines {
+			c, err := ParseChange(line)
+			if err != nil {
+				return err
+			}
 			ids = append(ids, c.ID)
 		}
 		coverage, err := atomTablesForHeads(allFetched, ids...)

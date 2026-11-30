@@ -16,6 +16,7 @@ const maxBlobWireBytes = flintstore.MaxBlobWireBytes
 // checkout can preserve the exact source representation when one exists.
 
 type blobAtomNeed struct {
+	rel  string
 	name string
 	keys []string // M215b name-aware first, M215a hash-only fallback
 }
@@ -46,6 +47,7 @@ func blobNeedsForAtoms(atoms []StoredAtom) ([]blobFileNeed, error) {
 				return nil, err
 			}
 			need.atoms = append(need.atoms, blobAtomNeed{
+				rel:  rel,
 				name: a.Name,
 				keys: []string{keyV2, a.Hash},
 			})
@@ -73,6 +75,7 @@ func blobAtomNeedsForTables(tables ...[]StoredAtom) ([]blobAtomNeed, error) {
 			}
 			seen[keyV2] = true
 			out = append(out, blobAtomNeed{
+				rel:  a.Span.File,
 				name: a.Name,
 				keys: []string{keyV2, a.Hash},
 			})
@@ -376,6 +379,34 @@ func (c *syncClient) fetchOneAtomBlob(fs FS, root, rel string, atomNeed blobAtom
 	return refuse("blob_missing", rel+" "+atomNeed.name)
 }
 
+// validateAtomTablesMaterializable proves the mandatory Atom lane can
+// synthesize every file version that history may publish. The emitter already
+// reparses its synthesis against the signed Atom identities; running it here
+// turns a stale hash-only fallback or poisoned first-write body into a
+// pre-publication refusal instead of a later checkout failure. File versions
+// repeat across heads, so the file-identity key dedupes the parse work.
+func validateAtomTablesMaterializable(fs FS, root string, tables ...[]StoredAtom) error {
+	validated := map[string]bool{}
+	for _, atoms := range tables {
+		byFile, files := groupAtomsByFile(atoms)
+		for _, rel := range files {
+			group := byFile[rel]
+			key, err := fileBlobKey(rel, group)
+			if err != nil {
+				return err
+			}
+			if validated[key] {
+				continue
+			}
+			if _, err := emitCanonicalFile(fs, root, rel, group); err != nil {
+				return err
+			}
+			validated[key] = true
+		}
+	}
+	return nil
+}
+
 // fetchBlobsForAtomSets completes the local content lane before replicated
 // history is published locally. coverageTables are every prefix head a torn
 // append or crash recovery could make visible; finalAtoms supplies the
@@ -386,16 +417,13 @@ func (c *syncClient) fetchBlobsForAtomSets(fs FS, root string, finalAtoms []Stor
 	if err != nil {
 		return err
 	}
-	byFile, files := groupAtomsByFile(finalAtoms)
-	_ = byFile
-	relByName := ""
-	if len(files) > 0 {
-		relByName = files[0]
-	}
 	for _, atomNeed := range atomNeeds {
-		if err := c.fetchOneAtomBlob(fs, root, relByName, atomNeed); err != nil {
+		if err := c.fetchOneAtomBlob(fs, root, atomNeed.rel, atomNeed); err != nil {
 			return err
 		}
+	}
+	if err := validateAtomTablesMaterializable(fs, root, tables...); err != nil {
+		return err
 	}
 	needs, err := blobNeedsForAtoms(finalAtoms)
 	if err != nil {

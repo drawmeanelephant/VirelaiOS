@@ -1592,6 +1592,42 @@ func TestRemoteCloneMissingAtomBodyRefusesWithoutHistory(t *testing.T) {
 	}
 }
 
+func TestRemoteCloneRejectsStaleHashOnlyFallbackBeforeHistory(t *testing.T) {
+	srv := newFakeServer()
+	h1 := newRemoteHarness(t, srv)
+	commitSampleForBlobTest(t, h1)
+	if rc, logs := h1.runCmd("push", "--remote=10.0.0.2:4748", "--stream=main"); rc != 0 {
+		t.Fatalf("push: %v", logs)
+	}
+	atoms := headAtomTableForTest(t, h1, "main")
+	target := atoms[0]
+	keyV2, err := atomBodyKey(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := srv.blobs[keyV2]; !ok {
+		t.Fatalf("server lacks uploaded name-aware body key %s", keyV2)
+	}
+	delete(srv.blobs, keyV2)
+	// The legacy key is name-insensitive. A body for a different declaration
+	// must not satisfy this Atom merely because canonical hashes blank names.
+	srv.blobs[target.Hash] = []byte("Wrong = 0\n")
+
+	h2 := newRemoteHarness(t, srv)
+	rc, logs := h2.runCmd("clone", "10.0.0.2:4748", "main")
+	if rc == 0 {
+		t.Fatalf("clone unexpectedly succeeded: %v", logs)
+	}
+	mustOneLog(t, logs, "flint: refuse body_mismatch")
+	idx, err := LoadStoreIndex(h2.fs, h2.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(idx.Streams) != 0 {
+		t.Fatalf("body_mismatch clone wrote %d stream records", len(idx.Streams))
+	}
+}
+
 func TestRemotePullMissingAtomBodyRefusesBeforeAppend(t *testing.T) {
 	srv := newFakeServer()
 	h1 := newRemoteHarness(t, srv)
