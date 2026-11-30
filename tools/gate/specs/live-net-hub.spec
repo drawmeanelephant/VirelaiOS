@@ -2079,10 +2079,11 @@ for _m, _txt in (("VMB-SUP-RECOVERED", "recovery"),
 # vacuously.
 real_adds = (desk.count("flint: add files=1 new=1")
              + desk.count("flint: add files=1 new=0 modified=1"))
-fault_pushes = len(re.findall(r"flint: push ok stream=bf", desk))
+fault_changes = sum(int(m.group(1)) for m in re.finditer(
+    r"flint: push ok stream=bf[^\n]* changes=([0-9]+)", desk))
 if real_adds < 4:
     fail.append("the fault leg staged no real byte changes")
-if fault_pushes < 4:
+if fault_changes < 4:
     fail.append("the fault leg pushed no real Change before the kill")
 
 # --- the store outcome is honest: complete-and-verified, or stream_torn ----
