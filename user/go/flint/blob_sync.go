@@ -206,6 +206,17 @@ func (c *syncClient) uploadOneLocalBlob(fs FS, root, key string) (bool, bool, er
 	if c.blobKnownRemote(key) {
 		return true, false, nil
 	}
+	present, err := c.remoteBlobPresent(key)
+	if err != nil {
+		if refusalIs(err, "usage") {
+			c.blobUnsupported = true
+			return true, false, nil
+		}
+		return false, false, err
+	}
+	if present {
+		return true, false, nil
+	}
 	if err := c.blobWrite(key, body); err != nil {
 		// spec_rev-3/history-only servers answer usage for an unknown op.
 		// Preserve append compatibility with them; a blob-aware pull still
