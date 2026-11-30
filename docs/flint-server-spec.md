@@ -217,7 +217,11 @@ Client ordering is part of the contract:
 - `push` writes the blob bodies needed by the stream head it is about to
   publish **before** the first `append` that can publish it. Atom bodies
   are required (they let later merges synthesize new file combinations);
-  file bodies ride beside them when the local lane has them.
+  file bodies ride beside them when the local lane has them. During the
+  host-server migration a spec_rev-3 remote that answers `usage` for the
+  unknown blob verb remains a history-only remote: the push may continue
+  without bodies, but no conforming pull/clone may treat that history as
+  materializable until the bodies later become fetchable.
 - `pull` and `clone` first verify every fetched Change (keyring plus
   Ed25519, exactly as before), then read the bodies missing locally, and
   only then publish the fetched history into the local store. If a

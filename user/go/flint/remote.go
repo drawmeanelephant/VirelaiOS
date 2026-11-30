@@ -202,11 +202,12 @@ func computeAuthHMAC(key *[32]byte, nonceHex string) (string, error) {
 // arrive in more copies than requests, and the extras must not shift the
 // request/response pairing.
 type syncClient struct {
-	conn        wireConn
-	seq         uint64
-	rx          []byte
-	inListHint  bool
-	blobPresent map[string]bool
+	conn            wireConn
+	seq             uint64
+	rx              []byte
+	inListHint      bool
+	blobPresent     map[string]bool
+	blobUnsupported bool
 }
 
 func (c *syncClient) close() { _ = c.conn.Close() }

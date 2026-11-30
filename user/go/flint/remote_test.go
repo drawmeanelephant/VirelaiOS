@@ -345,6 +345,7 @@ type fakeStream struct {
 type fakeServer struct {
 	streams       map[string]*fakeStream
 	blobs         map[string][]byte
+	disableBlobs  bool
 	authKey       *[32]byte
 	authed        bool
 	nonce         string
@@ -503,6 +504,9 @@ func (s *fakeServer) handle(reqLine []byte) []byte {
 			"changes": page, "more": more,
 		})
 	case "blob_write":
+		if s.disableBlobs {
+			return refuseResp(seq, "usage", "unknown op")
+		}
 		key, _ := jsonFieldStr(req, "key")
 		hexBody, _ := jsonFieldStr(req, "hex")
 		if len(key) != 64 || len(hexBody)%2 != 0 {
@@ -520,6 +524,9 @@ func (s *fakeServer) handle(reqLine []byte) []byte {
 		}
 		return resp(seq, map[string]any{"ok": true})
 	case "blob_read":
+		if s.disableBlobs {
+			return refuseResp(seq, "usage", "unknown op")
+		}
 		key, _ := jsonFieldStr(req, "key")
 		if len(key) != 64 {
 			return refuseResp(seq, "blob_malformed", "")
@@ -1572,6 +1579,24 @@ func TestRemotePullMissingAtomBodyRefusesBeforeAppend(t *testing.T) {
 	}
 	if !bytes.Equal(beforeLog, afterLog) {
 		t.Fatal("blob_missing pull appended history")
+	}
+}
+
+func TestRemotePushHistoryOnlyServerKeepsAppendCompatibility(t *testing.T) {
+	srv := newFakeServer()
+	srv.disableBlobs = true
+	h := newRemoteHarness(t, srv)
+	commitSampleForBlobTest(t, h)
+	rc, logs := h.runCmd("push", "--remote=10.0.0.2:4748", "--stream=main")
+	if rc != 0 {
+		t.Fatalf("push to history-only server: rc=%d logs=%v", rc, logs)
+	}
+	mustOneLog(t, logs, "flint: push ok stream=main changes=1")
+	if len(srv.blobs) != 0 {
+		t.Fatalf("history-only server received %d blobs", len(srv.blobs))
+	}
+	if len(srv.streams) != 1 {
+		t.Fatalf("push did not create the stream: %d", len(srv.streams))
 	}
 }
 

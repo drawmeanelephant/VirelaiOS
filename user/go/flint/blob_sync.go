@@ -158,6 +158,9 @@ func (c *syncClient) remoteBlobPresent(key string) (bool, error) {
 }
 
 func (c *syncClient) uploadOneLocalBlob(fs FS, root, key string) (bool, bool, error) {
+	if c.blobUnsupported {
+		return true, false, nil
+	}
 	body, ok, err := localBlobBody(fs, root, key)
 	if err != nil || !ok {
 		return false, false, err
@@ -169,6 +172,13 @@ func (c *syncClient) uploadOneLocalBlob(fs FS, root, key string) (bool, bool, er
 		return true, false, nil
 	}
 	if err := c.blobWrite(key, body); err != nil {
+		// spec_rev-3/history-only servers answer usage for an unknown op.
+		// Preserve append compatibility with them; a blob-aware pull still
+		// fails closed if the body never becomes fetchable.
+		if refusalIs(err, "usage") {
+			c.blobUnsupported = true
+			return true, false, nil
+		}
 		return false, false, err
 	}
 	return true, false, nil
