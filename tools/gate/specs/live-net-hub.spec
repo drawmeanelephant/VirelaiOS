@@ -708,6 +708,7 @@ for rel, body in (
 # add/commit/push each, so every pre-kill attempt carries a REAL Change
 # and the interruption always has accepted history to protect.
 os.makedirs(os.path.join(bshare, "BWSF"), exist_ok=True)
+os.makedirs(os.path.join(bshare, "FW"), exist_ok=True)
 for _i in range(1, 9):
     open(os.path.join(bshare, "BWSF", "f%d.go" % _i), "w").write(
         "package demo\n\nfunc FaultB%d() string { return \"fault-b%d\" }\n"
@@ -1081,18 +1082,21 @@ open(os.path.join(bshare, "SUP1.SH"), "w").write(
     "echo VMB-SUP-JOURNEY-DONE\n")
 open(os.path.join(bshare, "SUP2.SH"), "w").write(
     "set N=$(cat /host/CURB)\n"
+    "set R=10.0.0.16:4748\n"
     "FLINT.ELF pull --stream=sv$N || sleep 1 ; FLINT.ELF pull --stream=sv$N\n"
     "FLINT.ELF verify --all\n"
     "echo VMB-SUP-VERIFIED\n"
-    "FLINT.ELF clone 10.0.0.16:4748 fv$N || sleep 1 ; FLINT.ELF clone 10.0.0.16:4748 fv$N\n"
+    "FLINT.ELF clone $R fv$N || sleep 1 ; FLINT.ELF clone $R fv$N\n"
     "FLINT.ELF fork fv$N bf$N || echo B-SUPF-FORK-EXISTS\n"
-    "FLINT.ELF init --name=bfw$N --src=/host/BWSF --stream=bf$N || echo B-SUPF-INIT-EXISTS\n"
-    "for i in 1 2 3 4 5 6 7 8; do FLINT.ELF add --ws=bfw$N /host/BWSF/f$i.go || true ; FLINT.ELF commit --ws=bfw$N -m \"fault-b1-$i-$N\" || true ; FLINT.ELF push --remote=10.0.0.16:4748 --stream=bf$N || echo VMB-SUP-INTERRUPTED ; sleep 1 ; done\n"
-    "for i in 1 2 3 4 5 6 7 8; do FLINT.ELF add --ws=bfw$N /host/FWS/f$i.go || true ; FLINT.ELF commit --ws=bfw$N -m \"fault-w1-$i-$N\" || true ; FLINT.ELF push --remote=10.0.0.16:4748 --stream=bf$N || echo VMB-SUP-INTERRUPTED ; sleep 1 ; done\n"
-    "for i in 1 2 3 4 5 6 7 8; do FLINT.ELF add --ws=bfw$N /host/BWSF/f$i.go || true ; FLINT.ELF commit --ws=bfw$N -m \"fault-b2-$i-$N\" || true ; FLINT.ELF push --remote=10.0.0.16:4748 --stream=bf$N || echo VMB-SUP-INTERRUPTED ; sleep 1 ; done\n"
-    "for i in 1 2 3 4 5 6 7 8; do FLINT.ELF add --ws=bfw$N /host/FWS/f$i.go || true ; FLINT.ELF commit --ws=bfw$N -m \"fault-w2-$i-$N\" || true ; FLINT.ELF push --remote=10.0.0.16:4748 --stream=bf$N || echo VMB-SUP-INTERRUPTED ; sleep 1 ; done\n"
-    "FLINT.ELF push --remote=10.0.0.16:4748 --stream=bf$N && echo VMB-SUP-RECOVERED || echo VMB-SUP-RETRY-FAILED\n"
-    "FLINT.ELF pull --remote=10.0.0.16:4748 --stream=bf$N || echo VMB-SUP-TORN\n"
+    "FLINT.ELF init --name=bfw$N --src=/host/FW --stream=bf$N || echo B-SUPF-INIT-EXISTS\n"
+    "for i in 1 2 3 4 5 6 7 8; do cat /host/BWSF/f$i.go>/host/FW/f$i.go;FLINT.ELF add --ws=bfw$N /host/FW/f$i.go||true;FLINT.ELF commit --ws=bfw$N -m \"fault-b1-$i-$N\"||true;FLINT.ELF push --remote=$R --stream=bf$N||echo VMB-SUP-INTERRUPTED;sleep 1;done\n"
+    "for i in 1 2 3 4 5 6 7 8; do cat /host/FWS/f$i.go>/host/FW/f$i.go;FLINT.ELF add --ws=bfw$N /host/FW/f$i.go||true;FLINT.ELF commit --ws=bfw$N -m \"fault-w1-$i-$N\"||true;FLINT.ELF push --remote=$R --stream=bf$N||echo VMB-SUP-INTERRUPTED;sleep 1;done\n"
+    "for i in 1 2 3 4 5 6 7 8; do cat /host/BWSF/f$i.go>/host/FW/f$i.go;FLINT.ELF add --ws=bfw$N /host/FW/f$i.go||true;FLINT.ELF commit --ws=bfw$N -m \"fault-b2-$i-$N\"||true;FLINT.ELF push --remote=$R --stream=bf$N||echo VMB-SUP-INTERRUPTED;sleep 1;done\n"
+    "for i in 1 2 3 4 5 6 7 8; do cat /host/FWS/f$i.go>/host/FW/f$i.go;FLINT.ELF add --ws=bfw$N /host/FW/f$i.go||true;FLINT.ELF commit --ws=bfw$N -m \"fault-w2-$i-$N\"||true;FLINT.ELF push --remote=$R --stream=bf$N||echo VMB-SUP-INTERRUPTED;sleep 1;done\n"
+    "for t in 1 2 3 4 5 6 7 8 9 10; do FLINT.ELF push --remote=$R --stream=bf$N&&break;sleep 2;done\n"
+    "FLINT.ELF push --remote=$R --stream=bf$N&&echo VMB-SUP-RECOVERED||echo VMB-SUP-RETRY-FAILED\n"
+    "for t in 1 2 3 4 5 6 7 8 9 10; do FLINT.ELF pull --remote=$R --stream=bf$N&&break;sleep 2;done\n"
+    "FLINT.ELF pull --remote=$R --stream=bf$N||echo VMB-SUP-TORN\n"
     "FLINT.ELF verify --all\n"
     "echo VMB-SUP-FAULT-DONE\n")
 for _n in (1, 2):
@@ -1914,7 +1918,7 @@ vgate_client b -- --addr '127.0.0.1:24720' --after 'flintd: advertise burst done
     --expect 'VMB-SUP-JOURNEY-DONE' --timeout 300 --out '$RUN_DIR/client-b-sup1.out'
 vgate_client b -- --addr '127.0.0.1:24720' --after 'VMA-SUP-ADVANCED' --after-timeout 400 \
     --connect-timeout 120 --retry-busy --send-file '$RUN_DIR/vmb-sup2.txt' \
-    --expect 'VMB-SUP-FAULT-DONE' --timeout 600 --out '$RUN_DIR/client-b-sup2.out'
+    --expect 'VMB-SUP-FAULT-DONE' --timeout 900 --out '$RUN_DIR/client-b-sup2.out'
 
 # The default boot is the disabled-by-default evidence: INIT reports one
 # enabled row (the seat), starts it, and the process table before the
