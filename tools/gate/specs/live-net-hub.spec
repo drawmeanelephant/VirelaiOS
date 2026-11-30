@@ -1028,12 +1028,13 @@ open(os.path.join(rd, "vmb-store-legs.txt"), "w").write(
 # makes the client keyless (a renamed copy lands on the ambient floor and
 # is refused at exec before it can run — observed `refused:file_denied`).
 # Phase 1's compile is monitor-exec'd, never a GOSH child (the live-dev-loop
-# task-cap rule). `exec ... &` plus repeated `fg 1` is the kernel shell's
-# bounded wait: each wait is at most five ticks, finished jobs are reaped
-# immediately, and no other leg in this spec registers monitor background
-# jobs, so slot 1 is deterministic here. Forty-eight waits bound each
-# stage at roughly 240 s without charging that time to the common fast path.
-_wait1 = "fg 1\n" * 48
+# task-cap rule). `exec ... &` plus `while true; do fg 1 && break; done`
+# waits for the real job completion rather than a guessed deadline: each
+# live `fg` wait is at most five ticks, a finished zero-status child breaks
+# the loop, and the shell's own 256-iteration control-flow cap is the outer
+# bound. No other leg in this spec registers monitor background jobs, so
+# slot 1 is deterministic here.
+_wait1 = "while true; do fg 1 && break; done\n"
 open(os.path.join(rd, "vmb-f1.txt"), "w").write(
     'exec GOSH.ELF -c "source /host/F1A.SH" &\n' + _wait1 +
     "set N=$(cat CUR)\n"
@@ -1399,6 +1400,8 @@ vgate_assert a python <<'PY'
 import os, re, shutil, sys, time
 rd = os.environ["RUN_DIR"]
 suffix = os.environ.get("VIRELAI_GATE_SUFFIX", "")
+share_a = os.environ["VG_SHARE"]
+share_b = os.path.join(rd, "share-vmb")
 ser_b_path = os.path.join(rd, "vm-serial-vmb.log")
 deadline = time.time() + 120
 ser_b = ""
@@ -1851,8 +1854,10 @@ sys.exit(1)
 '''
 (share.parent / "supswitch.py").write_text(watch)
 log = open(os.path.join(rd, "supswitch.out"), "wb")
+tag = os.environ.get("VG_TAG", "a")
+suffix = tag[1:] if tag.startswith("a") else ""
 subprocess.Popen([sys.executable, str(share.parent / "supswitch.py"),
-                  os.path.join(rd, "vm-serial-b.log"), str(share),
+                  os.path.join(rd, "vm-serial-b" + suffix + ".log"), str(share),
                   str(share.parent / "INIT-ENABLED.JSON"),
                   str(share / "SUPPID")],
                  stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
