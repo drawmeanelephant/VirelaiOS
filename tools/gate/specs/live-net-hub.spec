@@ -1095,6 +1095,7 @@ open(os.path.join(bshare, "SUP2.SH"), "w").write(
     "FLINT.ELF push --remote=$R --stream=bf$N&&echo VMB-SUP-RECOVERED||echo VMB-SUP-RETRY-FAILED\n"
     "for t in 1 2 3 4 5 6 7 8 9 10; do FLINT.ELF pull --remote=$R --stream=bf$N&&break;sleep 2;done\n"
     "FLINT.ELF pull --remote=$R --stream=bf$N||echo VMB-SUP-TORN\n"
+    "FLINT.ELF verify --remote=$R --stream=bf$N&&echo VMB-SUP-REMOTE-VERIFIED||echo VMB-SUP-REMOTE-VERIFY-FAILED\n"
     "FLINT.ELF verify --all\n"
     "echo VMB-SUP-FAULT-DONE\n")
 for _n in (1, 2):
@@ -2079,12 +2080,27 @@ for _m, _txt in (("VMB-SUP-RECOVERED", "recovery"),
 # vacuously.
 real_adds = (desk.count("flint: add files=1 new=1")
              + desk.count("flint: add files=1 new=0 modified=1"))
-fault_changes = sum(int(m.group(1)) for m in re.finditer(
-    r"flint: push ok stream=bf[^\n]* changes=([0-9]+)", desk))
+push_re = r"flint: push ok stream=bf[^\n]* changes=([0-9]+)"
+fault_changes = sum(int(m.group(1)) for m in re.finditer(push_re, desk))
+pre_fault_changes = sum(int(m.group(1)) for m in re.finditer(
+    push_re, desk[:i_fail if i_fail >= 0 else 0]))
 if real_adds < 4:
     fail.append("the fault leg staged no real byte changes")
-if fault_changes < 4:
-    fail.append("the fault leg pushed no real Change before the kill")
+if pre_fault_changes < 1:
+    fail.append("no real fault-train Change was pushed before the interruption")
+# Recovery means every train Change eventually reached the server. An honest
+# failed recovery may have fewer; requiring all four in that outcome would
+# make the accepted failure mode impossible.
+if recovered and fault_changes < 4:
+    fail.append("the recovered fault leg did not sync every real Change")
+remote_verified = "VMB-SUP-REMOTE-VERIFIED" in desk
+remote_verify_failed = "VMB-SUP-REMOTE-VERIFY-FAILED" in desk
+if remote_verified and remote_verify_failed:
+    fail.append("the fault leg reported both remote verification outcomes")
+if not remote_verified and not remote_verify_failed:
+    fail.append("the fault leg never ran its remote verification outcome")
+if recovered and not remote_verified:
+    fail.append("the recovered fault stream was not verified on the remote")
 
 # --- the store outcome is honest: complete-and-verified, or stream_torn ----
 n_token = (share / "SEQB").read_text().strip()
@@ -2140,6 +2156,7 @@ print("m217: default boot n=1 (seat only, no FLINTD); opt-in reload started "
       "vm-b cloned/pulled/pushed/verified; fault stream bf%s is %s and the "
       "leg reported %s"
       % (starts[0][0] if starts else "?", n_token,
-         "complete and verified" if complete else "honestly torn",
+         "complete and remote-verified" if complete and remote_verified
+         else "honestly torn",
          "recovery" if recovered else "an honest failed recovery"))
 PY
