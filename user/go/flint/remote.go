@@ -207,6 +207,7 @@ type syncClient struct {
 	rx              []byte
 	inListHint      bool
 	blobPresent     map[string]bool
+	blobBodies      map[string][]byte
 	blobUnsupported bool
 }
 
@@ -1476,14 +1477,12 @@ func pushSingleStream(fs FS, root string, client *syncClient, serverHeads map[st
 		return 0, wasCreated, err
 	}
 	publishIDs := []string{}
-	for batchStart := startIdx; batchStart < len(rawLines); {
-		batchEnd := appendBatchEnd(rawLines, batchStart)
-		c, err := ParseChange(rawLines[batchEnd-1])
+	for _, line := range rawLines[startIdx:] {
+		c, err := ParseChange(line)
 		if err != nil {
 			return 0, wasCreated, err
 		}
 		publishIDs = append(publishIDs, c.ID)
-		batchStart = batchEnd
 	}
 	coverage, err := atomTablesForHeads(allChanges, publishIDs...)
 	if err != nil {

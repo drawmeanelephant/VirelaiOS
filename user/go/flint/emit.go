@@ -107,6 +107,16 @@ func readAtomBody(fs FS, root string, a StoredAtom) ([]byte, error) {
 // synthesized bytes are verified by re-parse: anything short of the exact
 // Atom set is `body_mismatch`.
 func emitCanonicalFile(fs FS, root, rel string, atoms []StoredAtom) ([]byte, error) {
+	return emitCanonicalFileWithBodySource(rel, atoms, func(a StoredAtom) ([]byte, error) {
+		return readAtomBody(fs, root, a)
+	})
+}
+
+// emitCanonicalFileWithBodySource is the validation core shared by local
+// materialization and sync pre-publication proofs. The source follows the
+// same v2-then-v1 key posture as readAtomBody; callers decide whether it is
+// backed by the committed local lane, staged fetch bytes, or remote bytes.
+func emitCanonicalFileWithBodySource(rel string, atoms []StoredAtom, source func(StoredAtom) ([]byte, error)) ([]byte, error) {
 	var out bytes.Buffer
 	goFile := strings.HasSuffix(rel, ".go")
 	if goFile {
@@ -137,7 +147,7 @@ func emitCanonicalFile(fs FS, root, rel string, atoms []StoredAtom) ([]byte, err
 		return ""
 	}
 	bodyOf := func(a StoredAtom) ([]byte, error) {
-		body, err := readAtomBody(fs, root, a)
+		body, err := source(a)
 		if err != nil {
 			return nil, err
 		}

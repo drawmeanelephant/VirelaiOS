@@ -1626,6 +1626,36 @@ func TestRemoteCloneRejectsStaleHashOnlyFallbackBeforeHistory(t *testing.T) {
 	if len(idx.Streams) != 0 {
 		t.Fatalf("body_mismatch clone wrote %d stream records", len(idx.Streams))
 	}
+	if body, err := readBlob(h2.fs, h2.root, target.Hash); err != nil || body != nil {
+		t.Fatalf("rejected fallback became local first-write state body=%v err=%v", body, err)
+	}
+}
+
+func TestRemotePushRejectsPoisonedFirstWriteBeforeAppend(t *testing.T) {
+	srv := newFakeServer()
+	h := newRemoteHarness(t, srv)
+	commitSampleForBlobTest(t, h)
+	atoms := headAtomTableForTest(t, h, "main")
+	key, err := atomBodyKey(atoms[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The server lane is first-write-wins. A poisoned body already under the
+	// name-aware key means the client's correct write will be ignored; push
+	// must discover that by read-back validation rather than trust the ack.
+	srv.blobs[key] = []byte("Wrong = 0\n")
+	rc, logs := h.runCmd("push", "--remote=10.0.0.2:4748", "--stream=main")
+	if rc != 1 || len(logs) != 1 || logs[0] != "flint: refuse body_mismatch go/sample.go" {
+		t.Fatalf("push poisoned blob: rc=%d logs=%v", rc, logs)
+	}
+	if len(srv.appendBatches) != 0 {
+		t.Fatalf("poisoned content published history batches=%v", srv.appendBatches)
+	}
+	for _, st := range srv.streams {
+		if st.rec.Head != nil || len(st.lines) != 0 {
+			t.Fatalf("poisoned content exposed head=%v lines=%d", st.rec.Head, len(st.lines))
+		}
+	}
 }
 
 func TestRemotePullMissingAtomBodyRefusesBeforeAppend(t *testing.T) {

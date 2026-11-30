@@ -185,7 +185,12 @@ content hash, it is **not** a SHA-256 of the body bytes. Canonical-equivalent
 source representations therefore share a key by design. A write for a key
 already present is idempotently `ok:true` and leaves the first body in
 place; materialization never trusts the key alone — the client reparses a
-body against the signed Atom table before using it.
+body against the signed Atom table before using it. Push therefore treats a
+write acknowledgement only as a write attempt: before the first dependent
+`append`, it reads the mandatory Atom lane back and proves those exact remote
+bytes materialize every crash-publishable head. Pull/clone symmetrically
+validate fetched required bodies before committing them to the local
+first-write-wins lane.
 
 `blob_write` fields:
 
@@ -336,8 +341,8 @@ Remote resolution order: `--remote=<url>` flag → `FLINT_REMOTE` env →
 | Verb | Notes |
 |---|---|
 | `clone <remote> --stream=<name\|id> --name=<ws> --src=<dir>` | Init a store, create the stream record(s) — following `forked_from` chains — replay `read` verbatim, then create the workspace. Prints `flint: clone ok stream=<name> changes=<n>`. |
-| `push [--remote] [--stream=<s>]` | `blob_write` the bodies needed by the head being published, `create` any streams the server lacks, then `append` the client's unsent suffix. Prints `flint: push ok stream=<s> changes=<n>`; `flint: push up to date`. |
-| `pull [--remote] [--stream=<s>]` | `heads`/`read after=<head>`; verifies returned lines, `blob_read`s missing bodies, then appends the raw lines and rolls the local record head forward. Prints `flint: pull ok stream=<s> changes=<n>`; `flint: pull up to date`. Refuses `fork_needed` when the remote head diverges from the local head (neither is a prefix) — the client resolves divergence with `fork`/`merge`, never silent overwrite. |
+| `push [--remote] [--stream=<s>]` | `blob_write` the bodies needed by every crash-publishable head being published, read back and validate the mandatory Atom lane, `create` any streams the server lacks, then `append` the client's unsent suffix. Prints `flint: push ok stream=<s> changes=<n>`; `flint: push up to date`. |
+| `pull [--remote] [--stream=<s>]` | `heads`/`read after=<head>`; verifies returned lines, `blob_read`s missing bodies into staging, validates the complete mandatory Atom lane, commits those bodies locally, then appends the raw lines and rolls the local record head forward. Prints `flint: pull ok stream=<s> changes=<n>`; `flint: pull up to date`. Refuses `fork_needed` when the remote head diverges from the local head (neither is a prefix) — the client resolves divergence with `fork`/`merge`, never silent overwrite. |
 
 Every pulled Change is re-verified client-side (`sig_invalid` aborts the
 pull and writes nothing) — integrity must not depend on the transport.
