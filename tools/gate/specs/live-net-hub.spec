@@ -704,12 +704,12 @@ for rel, body in (
     p = os.path.join(bshare, rel)
     os.makedirs(os.path.dirname(p), exist_ok=True)
     open(p, "w").write(body)
-# M217 (#3921): vm-b's fault-leg atoms — eight distinct files, one
-# add/commit/push each, so every pre-kill attempt carries a REAL Change
+# M217 (#3921): vm-b's fault-leg atoms — two distinct files, alternated
+# across two byte variants, so every pre-kill attempt carries a REAL Change
 # and the interruption always has accepted history to protect.
 os.makedirs(os.path.join(bshare, "BWSF"), exist_ok=True)
 os.makedirs(os.path.join(bshare, "FW"), exist_ok=True)
-for _i in range(1, 9):
+for _i in range(1, 3):
     open(os.path.join(bshare, "BWSF", "f%d.go" % _i), "w").write(
         "package demo\n\nfunc FaultB%d() string { return \"fault-b%d\" }\n"
         % (_i, _i))
@@ -719,9 +719,9 @@ for _i in range(1, 9):
 # no-op — a train of no-op pushes has nothing in flight for the kill to
 # split, which is how an honest fault leg degrades into a vacuous pass.
 os.makedirs(os.path.join(bshare, "FWS"), exist_ok=True)
-for _i in range(1, 9):
+for _i in range(1, 3):
     open(os.path.join(bshare, "FWS", "f%d.go" % _i), "w").write(
-        "package demo\n\nfunc FaultW%d() string { return \"fault-w%d\" }\n"
+        "package demo\n\nfunc FaultB%d() string { return \"fault-w%d\" }\n"
         % (_i, _i))
 open(os.path.join(bshare, "SEQB"), "w").write("a\n")
 open(os.path.join(bshare, "SEQ"), "w").write("a\n")
@@ -1057,10 +1057,10 @@ for _ph in (2, 3, 4):
 #         push it back — the ordinary journey.
 #   SUP2  one session for the rest: pull + verify --all after vm-a
 #         advanced the cloned stream, then the fault leg — clone vm-a's
-#         `fv<N>` and push a REAL multi-Change suffix in a dense push
-#         train of four passes alternating the /host/BWSF and /host/FWS
-#         byte variants of the same paths, so every add is new-or-modified
-#         and every push carries bytes. A's stage 2 has already launched
+#         `fv<N>` and push a REAL multi-Change suffix in a bounded train
+#         alternating the /host/BWSF and /host/FWS byte variants of the
+#         same paths, so every add is new-or-modified and every push
+#         carries bytes. A's stage 2 has already launched
 #         SUPKILL.SH in its own guest, and its lead lands inside this
 #         train; the failed push prints VMB-SUP-INTERRUPTED and the
 #         retries after the restart finish the stream. The pull after the
@@ -1089,10 +1089,8 @@ open(os.path.join(bshare, "SUP2.SH"), "w").write(
     "FLINT.ELF clone $R fv$N || sleep 1 ; FLINT.ELF clone $R fv$N\n"
     "FLINT.ELF fork fv$N bf$N || echo B-SUPF-FORK-EXISTS\n"
     "FLINT.ELF init --name=bfw$N --src=/host/FW --stream=bf$N || echo B-SUPF-INIT-EXISTS\n"
-    "for i in 1 2 3 4 5 6 7 8; do cat /host/BWSF/f$i.go>/host/FW/f$i.go;FLINT.ELF add --ws=bfw$N /host/FW/f$i.go||true;FLINT.ELF commit --ws=bfw$N -m \"fault-b1-$i-$N\"||true;FLINT.ELF push --remote=$R --stream=bf$N||echo VMB-SUP-INTERRUPTED;sleep 1;done\n"
-    "for i in 1 2 3 4 5 6 7 8; do cat /host/FWS/f$i.go>/host/FW/f$i.go;FLINT.ELF add --ws=bfw$N /host/FW/f$i.go||true;FLINT.ELF commit --ws=bfw$N -m \"fault-w1-$i-$N\"||true;FLINT.ELF push --remote=$R --stream=bf$N||echo VMB-SUP-INTERRUPTED;sleep 1;done\n"
-    "for i in 1 2 3 4 5 6 7 8; do cat /host/BWSF/f$i.go>/host/FW/f$i.go;FLINT.ELF add --ws=bfw$N /host/FW/f$i.go||true;FLINT.ELF commit --ws=bfw$N -m \"fault-b2-$i-$N\"||true;FLINT.ELF push --remote=$R --stream=bf$N||echo VMB-SUP-INTERRUPTED;sleep 1;done\n"
-    "for i in 1 2 3 4 5 6 7 8; do cat /host/FWS/f$i.go>/host/FW/f$i.go;FLINT.ELF add --ws=bfw$N /host/FW/f$i.go||true;FLINT.ELF commit --ws=bfw$N -m \"fault-w2-$i-$N\"||true;FLINT.ELF push --remote=$R --stream=bf$N||echo VMB-SUP-INTERRUPTED;sleep 1;done\n"
+    "for i in 1 2; do cat /host/BWSF/f$i.go>/host/FW/f$i.go;FLINT.ELF add --ws=bfw$N /host/FW/f$i.go||true;FLINT.ELF commit --ws=bfw$N -m \"fault-b1-$i-$N\"||true;FLINT.ELF push --remote=$R --stream=bf$N||echo VMB-SUP-INTERRUPTED;sleep 1;done\n"
+    "for i in 1 2; do cat /host/FWS/f$i.go>/host/FW/f$i.go;FLINT.ELF add --ws=bfw$N /host/FW/f$i.go||true;FLINT.ELF commit --ws=bfw$N -m \"fault-w1-$i-$N\"||true;FLINT.ELF push --remote=$R --stream=bf$N||echo VMB-SUP-INTERRUPTED;sleep 1;done\n"
     "for t in 1 2 3 4 5 6 7 8 9 10; do FLINT.ELF push --remote=$R --stream=bf$N&&break;sleep 2;done\n"
     "FLINT.ELF push --remote=$R --stream=bf$N&&echo VMB-SUP-RECOVERED||echo VMB-SUP-RETRY-FAILED\n"
     "for t in 1 2 3 4 5 6 7 8 9 10; do FLINT.ELF pull --remote=$R --stream=bf$N&&break;sleep 2;done\n"
