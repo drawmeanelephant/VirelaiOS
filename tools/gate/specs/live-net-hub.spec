@@ -787,7 +787,7 @@ open(os.path.join(bshare, "F1C.SH"), "w").write(
     "FLINT.ELF add /host/BCLONE$N/a1.go\n"
     "FLINT.ELF commit --ws=bl$N -m \"b-line-1-$N\"\n"
     "FLINT.ELF push --remote=10.0.0.16:4748 --stream=l$N || sleep 1 ; FLINT.ELF push --remote=10.0.0.16:4748 --stream=l$N\n"
-    "FLINTD.ELF --idle-exit=90 --auth-key=/host/AUTH.key --allow-author=/host/ALLOW-AB.TXT &\n"
+    "FLINTD.ELF --idle-exit=300 --auth-key=/host/AUTH.key --allow-author=/host/ALLOW-AB.TXT &\n"
     "sleep 1\n"
     "cat /host/BWSL/c.go > /host/BCLONE$N/c.go\n"
     "FLINT.ELF add /host/BCLONE$N/c.go\n"
