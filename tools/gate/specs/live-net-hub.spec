@@ -596,8 +596,7 @@ open(os.path.join(share, "SUPADV.SH"), "w").write(
 # The killer runs on the supervised guest: it signals the pid INIT
 # recorded for the daemon (`svc: start name=flintd pid=`, captured by the
 # marker-driven switch into /host/SUPPID). 70 s is measured from
-# VMA-SUP-FAULT-READY, which is before sup2's pull+verify and sup3's
-# clone/fork/init, so it lands inside sup3's ~100 s push train on every
+# VMA-SUP-FAULT-READY, which is before sup2's clone/fork/init, so it lands inside the fault train on every
 # observed run instead of racing the train's start.
 open(os.path.join(share, "SUPKILL.SH"), "w").write(
     "sleep 40\n"
@@ -612,8 +611,7 @@ open(os.path.join(share, "SUPKILL.SH"), "w").write(
 # the guest whose INIT recorded the daemon pid — so its `kill` reaches the
 # supervised process, and the two desks plus the killing desk all overlap
 # without racing for the console bridge. The killer's lead is sized
-# against the fault leg's sequence (sup2's pull+verify, then sup3's clone,
-# fork and init) so it lands mid-train; because every attempt carries a
+# against the fault leg's sequence (clone, fork and init) so it lands mid-train; because every attempt carries a
 # real Change and only 1 s separates them, a lead that lands between two
 # pushes still meets the daemon inside its 2 s on-failure backoff window.
 # A push that succeeds before the kill is real progress; one that meets
@@ -1055,8 +1053,8 @@ for _ph in (2, 3, 4):
 #   SUP1  discover the supervised daemon's instance after its burst,
 #         clone the stream vm-a opened, pull it, author a signed fork and
 #         push it back — the ordinary journey.
-#   SUP2  one session for the rest: pull + verify --all after vm-a
-#         advanced the cloned stream, then the fault leg — clone vm-a's
+#   SUP2  one session for the rest: the fault leg begins immediately —
+#         clone vm-a's
 #         `fv<N>` and push a REAL multi-Change suffix in a bounded train
 #         alternating the /host/BWSF and /host/FWS byte variants of the
 #         same paths, so every add is new-or-modified and every push
@@ -1066,7 +1064,10 @@ for _ph in (2, 3, 4):
 #         retries after the restart finish the stream. The pull after the
 #         restart is honest either way: it either recovers the verified
 #         complete suffix or refuses stream_torn (recorded as
-#         VMB-SUP-TORN) — no silent repair, no fabricated success.
+#         VMB-SUP-TORN) — no silent repair, no fabricated success. Only
+#         then does the leg pull and verify vm-a's advanced sv<N>; keeping
+#         that independent evidence after the train prevents its blob
+#         replication cost from consuming the killer's fixed lead.
 open(os.path.join(bshare, "SUP1.SH"), "w").write(
     "set N=$(cat /host/SEQB)\n"
     "echo $N > /host/CURB\n"
@@ -1083,9 +1084,6 @@ open(os.path.join(bshare, "SUP1.SH"), "w").write(
 open(os.path.join(bshare, "SUP2.SH"), "w").write(
     "set N=$(cat /host/CURB)\n"
     "set R=10.0.0.16:4748\n"
-    "FLINT.ELF pull --stream=sv$N || sleep 1 ; FLINT.ELF pull --stream=sv$N\n"
-    "FLINT.ELF verify --all\n"
-    "echo VMB-SUP-VERIFIED\n"
     "FLINT.ELF clone $R fv$N || sleep 1 ; FLINT.ELF clone $R fv$N\n"
     "FLINT.ELF fork fv$N bf$N || echo B-SUPF-FORK-EXISTS\n"
     "FLINT.ELF init --name=bfw$N --src=/host/FW --stream=bf$N || echo B-SUPF-INIT-EXISTS\n"
@@ -1096,7 +1094,9 @@ open(os.path.join(bshare, "SUP2.SH"), "w").write(
     "for t in 1 2 3 4 5 6 7 8 9 10; do FLINT.ELF pull --remote=$R --stream=bf$N&&break;sleep 2;done\n"
     "FLINT.ELF pull --remote=$R --stream=bf$N||echo VMB-SUP-TORN\n"
     "FLINT.ELF verify --remote=$R --stream=bf$N&&echo VMB-SUP-REMOTE-VERIFIED||echo VMB-SUP-REMOTE-VERIFY-FAILED\n"
+    "FLINT.ELF pull --stream=sv$N || sleep 1 ; FLINT.ELF pull --stream=sv$N\n"
     "FLINT.ELF verify --all\n"
+    "echo VMB-SUP-VERIFIED\n"
     "echo VMB-SUP-FAULT-DONE\n")
 for _n in (1, 2):
     open(os.path.join(rd, "vmb-sup%d.txt" % _n), "w").write(
