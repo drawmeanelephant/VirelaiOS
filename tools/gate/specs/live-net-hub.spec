@@ -767,7 +767,7 @@ open(os.path.join(bshare, "JB2.SH"), "w").write(
 # 'flintd: advertise burst done'), then clone/pull `main` and push the
 # `l<N>` fork the stale leg advances later. `flint log` is the raw-history
 # receipt on B; verify --all re-walks every signature against TRUSTED.
-open(os.path.join(bshare, "F1.SH"), "w").write(
+open(os.path.join(bshare, "F1A.SH"), "w").write(
     "set N=$(cat /host/SEQ)\n"
     "echo $N > /host/CUR\n"
     "if [ \"$N\" = \"a\" ]; then echo b > /host/SEQ; fi\n"
@@ -776,7 +776,11 @@ open(os.path.join(bshare, "F1.SH"), "w").write(
     "FLINT.ELF clone 10.0.0.16:4748 main || sleep 1 ; FLINT.ELF clone 10.0.0.16:4748 main\n"
     "FLINT.ELF pull --stream=main || sleep 1 ; FLINT.ELF pull --stream=main\n"
     "FLINT.ELF log --stream=main\n"
-    "FLINT.ELF checkout --stream=main --dir=/host/BCLONE$N && GOBUILD.ELF /host/BCLONE$N -o /host/BCLONEAPP$N.ELF && echo VMB-BLOB-BUILD-OK-$N\n"
+    "FLINT.ELF checkout --stream=main --dir=/host/BCLONE$N\n"
+    "echo VMB-F1A-DONE\n")
+open(os.path.join(bshare, "F1C.SH"), "w").write(
+    "set N=$(cat /host/CUR)\n"
+    "if test -e /host/BCLONEAPP$N.ELF; then echo VMB-BLOB-BUILD-OK-$N; fi\n"
     "cat /host/BEDIT/a1.go > /host/BCLONE$N/a1.go\n"
     "FLINT.ELF fork main l$N\n"
     "FLINT.ELF init --name=bl$N --src=/host/BCLONE$N --stream=l$N\n"
@@ -1023,7 +1027,21 @@ open(os.path.join(rd, "vmb-store-legs.txt"), "w").write(
 # spells the principal; the secret split, not a renamed binary, is what
 # makes the client keyless (a renamed copy lands on the ambient floor and
 # is refused at exec before it can run — observed `refused:file_denied`).
-for _ph in (1, 2, 3, 4):
+# Phase 1's compile is monitor-exec'd, never a GOSH child (the live-dev-loop
+# task-cap rule). `exec ... &` plus repeated `fg 1` is the kernel shell's
+# bounded wait: each wait is at most five ticks, finished jobs are reaped
+# immediately, and no other leg in this spec registers monitor background
+# jobs, so slot 1 is deterministic here. Forty-eight waits bound each
+# stage at roughly 240 s without charging that time to the common fast path.
+_wait1 = "fg 1\n" * 48
+open(os.path.join(rd, "vmb-f1.txt"), "w").write(
+    "set N=$(cat CUR)\n"
+    'exec GOSH.ELF -c "source /host/F1A.SH" &\n' + _wait1 +
+    "vf rm BCLONEAPP$N.ELF\n"
+    "vf rm BCLONE$N/.BUILD/ERRORS.TXT\n"
+    "exec GOBUILD.ELF /host/BCLONE$N -o /host/BCLONEAPP$N.ELF &\n" + _wait1 +
+    'exec GOSH.ELF -c "source /host/F1C.SH"\n')
+for _ph in (2, 3, 4):
     open(os.path.join(rd, "vmb-f%d.txt" % _ph), "w").write(
         'exec%s GOSH.ELF -c "source /host/F%d.SH"\n'
         % (" -u2000" if _ph == 4 else "", _ph))
@@ -1253,14 +1271,15 @@ vgate_client a -- --addr '127.0.0.1:24720' --after 'httpd: request /healthz' --a
 
 # M214c (#3920) — the direct guest-to-guest FLINT clients. Each waits on
 # the FLINTD phase marker that only stage 3 (FA.SH) prints, connects, and
-# types ONE foreground GOSH. --retry-busy queues a phase's client behind
-# the previous phase's session, so vm-b's console runs one sync script at
-# a time. F1 is gated on 'flintd: advertise burst done' — the shared
+# types the phase input. Phase 1 is the monitor-owned build chain; later
+# phases type one foreground GOSH. --retry-busy queues a phase's client
+# behind the previous phase's session, so vm-b's console runs one sync
+# script at a time. F1 is gated on 'flintd: advertise burst done' — the shared
 # responder's post-burst boundary — so discovery can never be credited to
 # the startup announcements.
 vgate_client a -- --addr '127.0.0.1:24720' --after 'flintd: advertise burst done' --after-timeout 1000 \
     --connect-timeout 180 --retry-busy --send-file '$RUN_DIR/vmb-f1.txt' \
-    --expect 'VMB-F1-DONE' --timeout 400 --out '$RUN_DIR/client-a-flint1.out'
+    --expect 'VMB-F1-DONE' --timeout 700 --out '$RUN_DIR/client-a-flint1.out'
 vgate_client a -- --addr '127.0.0.1:24720' --after 'VMA-FLINTD2' --after-timeout 1300 \
     --connect-timeout 180 --retry-busy --send-file '$RUN_DIR/vmb-f2.txt' \
     --expect 'VMB-F2-DONE' --timeout 400 --out '$RUN_DIR/client-a-flint2.out'
