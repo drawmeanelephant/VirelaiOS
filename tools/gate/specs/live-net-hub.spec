@@ -724,7 +724,11 @@ os.makedirs(os.path.join(bshare, "FLINT"), exist_ok=True)
 open(os.path.join(bshare, "FLINT", "TRUSTED.TXT"), "w").write(
     "#v1\nkey=" + GUEST_KEY + " name=storelan\n"
     "key=" + BGUEST_KEY + " name=m214c-b\n")
-open(os.path.join(bshare, "GRANTS.TXT"), "w").write("#v1 mode=enforce\n")
+open(os.path.join(bshare, "GRANTS.TXT"), "w").write(
+    "#v1 mode=enforce\n"
+    "GOBUILD.ELF\t*\tfile,memory,process,debug,net\n"
+    "GOCMDCOMPILE.ELF\t*\tfile,memory,process,debug,net\n"
+    "GOCMDLINK.ELF\t*\tfile,memory,process,debug,net\n")
 # The tampered leg is a BARE line: its expected outcome IS the refusal, so
 # the `X || sleep 1 ; X` retry idiom (correct on every happy-path verb
 # below) would re-run it after every guaranteed failure. The judge pins
