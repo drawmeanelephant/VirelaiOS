@@ -116,6 +116,9 @@
 #   bash tools/go/build-gosh.sh    -> .build/go/GOSH.ELF
 #   bash tools/go/build-init.sh    -> .build/go/INIT.ELF
 #   bash tools/go/build-gotabwm.sh -> .build/go/GOTABWM.ELF
+#   bash tools/go/build-gobuild.sh  -> .build/go/GOBUILD.ELF
+#   bash tools/go/build-gotool.sh   -> compile/link driver ELFs
+#   bash tools/go/stage-selfhost.sh -> .build/go/selfhost/
 #   ../flint-server checkout (or FLINT_SERVER_DIR=...): hubd serves the
 #   release stream on 127.0.0.1:4853 (this spec's own lane) — the M181
 #   trust shape: stream history from the canonical remote, payload bytes
@@ -447,8 +450,9 @@ open(os.path.join(share, "WS", "NOTE.TXT"), "w").write("m206c publisher workspac
 # fork stream vm-b pushes (the stale_head leg). One Go decl per file: the
 # FLINT parser keys Atoms by (file, kind, name).
 for rel, body in (
-        ("WS/a1.go", "package demo\n\nfunc A1() string { return \"a1\" }\n"),
-        ("WS/a2.go", "package demo\n\nfunc A2() string { return \"a2\" }\n"),
+        ("WS/main.go", "package main\n\nfunc main() { println(A1(), A2()) }\n"),
+        ("WS/a1.go", "package main\n\nfunc A1() string { return \"a1\" }\n"),
+        ("WS/a2.go", "package main\n\nfunc A2() string { return \"a2\" }\n"),
         ("WS2/x.go", "package demo\n\nfunc LineA() string { return \"line-a\" }\n"),
         # M217 (#3921): the supervised journey's own atoms. WSV opens the
         # stream vm-b clones; WSVA is the advance it pulls while the
@@ -515,6 +519,8 @@ open(os.path.join(share, "JA.SH"), "w").write(
     "FLINT.ELF commit --ws=hubws -m \"a1-$N\" || echo A-A1-UP-TO-DATE\n"
     "FLINT.ELF add /host/WS/a2.go || true\n"
     "FLINT.ELF commit --ws=hubws -m \"a2-$N\" || echo A-A2-UP-TO-DATE\n"
+    "FLINT.ELF add /host/WS/main.go || true\n"
+    "FLINT.ELF commit --ws=hubws -m \"main-$N\" || echo A-MAIN-UP-TO-DATE\n"
     "STORE.ELF publish HUBAPP /host/HUBAPP.ELF --src=/host/WS --version=1.0.0 --stream=main --caps=file,memory,process,debug,net || sleep 1 ; STORE.ELF publish HUBAPP /host/HUBAPP.ELF --src=/host/WS --version=1.0.0 --stream=main --caps=file,memory,process,debug,net\n"
     "FLINT.ELF push --remote=10.0.0.2:4853 --stream=main || sleep 1 ; FLINT.ELF push --remote=10.0.0.2:4853 --stream=main\n"
     "echo JA-DONE\n"
@@ -648,8 +654,20 @@ open(os.path.join(bshare, "BROWSE.SH"), "w").write(
 # tampered drop refuses elf_mismatch first (bare line, pinned by count),
 # the honest drop verifies + installs + stands the signed ask, consent
 # writes the row, the app runs.
-for name in ("STORE.ELF", "FLINT.ELF", "GOSH.ELF"):
-    shutil.copy(os.path.join(".build", "go", name), os.path.join(bshare, name))
+for name in ("STORE.ELF", "FLINT.ELF", "GOSH.ELF", "GOBUILD.ELF",
+             "GOCMDCOMPILE.ELF", "GOCMDLINK.ELF"):
+    src = os.path.join(".build", "go", name)
+    if not os.path.isfile(src):
+        sys.exit(name + " missing (expected " + src + ") - build it first "
+                 "(see this spec's header)")
+    shutil.copy(src, os.path.join(bshare, name))
+selfhost = os.path.join(".build", "go", "selfhost")
+if not os.path.isfile(os.path.join(selfhost, "GOIMPORT.CFG")):
+    sys.exit("selfhost staging missing - run: bash tools/go/stage-selfhost.sh")
+for name in os.listdir(selfhost):
+    if (name.startswith("GPKG_") and name.endswith(".a")) or \
+       name in ("GOIMPORT.CFG", "GOPKGS.TXT"):
+        shutil.copy(os.path.join(selfhost, name), os.path.join(bshare, name))
 # M214c (#3920): vm-b authors its own signed Changes now, so it carries
 # its OWN RFC 8032 TEST 2 agent-sign seed (never vm-a's), still bound to
 # FLINT.ELF only. The auth phase runs the SAME binary under uid_agent
@@ -746,6 +764,7 @@ open(os.path.join(bshare, "F1.SH"), "w").write(
     "FLINT.ELF clone 10.0.0.16:4748 main || sleep 1 ; FLINT.ELF clone 10.0.0.16:4748 main\n"
     "FLINT.ELF pull --stream=main || sleep 1 ; FLINT.ELF pull --stream=main\n"
     "FLINT.ELF log --stream=main\n"
+    "FLINT.ELF checkout --stream=main --dir=/host/BCLONE && GOBUILD.ELF /host/BCLONE -o /host/BCLONEAPP.ELF && echo VMB-BLOB-BUILD-OK\n"
     "FLINT.ELF fork main l$N\n"
     "FLINT.ELF init --name=bl$N --src=/host/BWSL --stream=l$N\n"
     "FLINT.ELF add /host/BWSL/a.go\n"
@@ -1353,7 +1372,8 @@ while time.time() < deadline:
     # so they land AFTER the discover/fetch lines: wait for all three or a
     # fast discover/fetch read would race the echo client and fail `need`.
     if ("netstat: discover done" in ser_b and "fetch: done" in ser_b
-            and "net ping: echo request to 10.0.0.16 sent" in ser_b):
+            and "net ping: echo request to 10.0.0.16 sent" in ser_b
+            and "VMB-BLOB-BUILD-OK" in ser_b):
         break
     time.sleep(0.5)
 # Artifacts FIRST: the run dir is deleted at gate_end, so both VMs' serials
@@ -1368,7 +1388,7 @@ if os.path.isfile(rlog_path):
 ser_a = open(os.environ["VG_SER"], errors="replace").read()
 resolved = ("netstat: discover service v206b._http._tcp.local "
             "host=v206b.local port=8080 addr=10.0.0.16")
-need = [
+need = ["VMB-BLOB-BUILD-OK",
     "virelai> ",
     "net: mac=02:00:00:00:00:0b",
     "net: dhcp bound ip=10.0.0.17",

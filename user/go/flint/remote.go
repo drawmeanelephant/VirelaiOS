@@ -202,10 +202,11 @@ func computeAuthHMAC(key *[32]byte, nonceHex string) (string, error) {
 // arrive in more copies than requests, and the extras must not shift the
 // request/response pairing.
 type syncClient struct {
-	conn       wireConn
-	seq        uint64
-	rx         []byte
-	inListHint bool
+	conn        wireConn
+	seq         uint64
+	rx          []byte
+	inListHint  bool
+	blobPresent map[string]bool
 }
 
 func (c *syncClient) close() { _ = c.conn.Close() }
@@ -1091,6 +1092,29 @@ func cmdClone(fs FS, root string, args []string) error {
 		return refuse("store_too_large", "changes")
 	}
 
+	allFetched := make([]Change, 0, 64)
+	for _, payload := range payloads {
+		for _, line := range payload.rawLines {
+			c, err := ParseChange(line)
+			if err != nil {
+				return err
+			}
+			allFetched = append(allFetched, c)
+		}
+	}
+	for _, payload := range payloads {
+		if payload.record.Head == nil {
+			continue
+		}
+		atoms, _, err := ReplayStreamAtoms(payload.record.Head, allFetched)
+		if err != nil {
+			return err
+		}
+		if err := client.fetchBlobsForAtoms(fs, root, atoms); err != nil {
+			return err
+		}
+	}
+
 	if err := ensureDirAll(fs, streamsDir(root)); err != nil {
 		return err
 	}
@@ -1239,6 +1263,26 @@ func cmdPull(fs FS, root string, args []string) error {
 	if last.ID != *remoteHead {
 		return refuse("stream_malformed", "head mismatch")
 	}
+
+	allChanges, err := LoadAllStreamChanges(fs, root, idx)
+	if err != nil {
+		return err
+	}
+	for _, line := range fetched {
+		c, err := ParseChange(line)
+		if err != nil {
+			return err
+		}
+		allChanges = append(allChanges, c)
+	}
+	atoms, _, err := ReplayStreamAtoms(remoteHead, allChanges)
+	if err != nil {
+		return err
+	}
+	if err := client.fetchBlobsForAtoms(fs, root, atoms); err != nil {
+		return err
+	}
+
 	var buf bytes.Buffer
 	for _, line := range fetched {
 		buf.Write(line)
@@ -1361,6 +1405,22 @@ func pushSingleStream(fs FS, root string, client *syncClient, serverHeads map[st
 	}
 	if startIdx >= len(rawLines) {
 		return 0, wasCreated, refuse("stale_head", "")
+	}
+
+	pushIdx, err := LoadStoreIndex(fs, root)
+	if err != nil {
+		return 0, wasCreated, err
+	}
+	allChanges, err := LoadAllStreamChanges(fs, root, pushIdx)
+	if err != nil {
+		return 0, wasCreated, err
+	}
+	atoms, _, err := ReplayStreamAtoms(loaded.Head, allChanges)
+	if err != nil {
+		return 0, wasCreated, err
+	}
+	if err := client.uploadBlobsForAtoms(fs, root, atoms); err != nil {
+		return 0, wasCreated, err
 	}
 
 	curExpected := copyStrPtr(expectedHead)

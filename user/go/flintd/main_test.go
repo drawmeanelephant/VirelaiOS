@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -540,6 +541,124 @@ func TestCreateAndAppendWire(t *testing.T) {
 		`{"op":"append","seq":20,"stream":"`+newID+`","expected_head":null,"changes":null}`)
 	if got := conn.responses(t); len(got) != 1 || strField(t, got[0], "refuse") != "usage" {
 		t.Fatalf("null changes: %q", conn.out.String())
+	}
+}
+
+// TestBlobWireRoundTripAndRefusals pins the M215c blob verbs: exact body
+// round-trip, first-write-wins idempotence, named malformed/missing/oversize
+// refusals, and the lane-count bound.
+func TestBlobWireRoundTripAndRefusals(t *testing.T) {
+	st := seedStore(t, 1)
+	key := strings.Repeat("ab", 32)
+	body := []byte("package sample\n\nfunc Add(a, b int) int {\n\treturn a + b\n}\n")
+	hexBody := hex.EncodeToString(body)
+
+	write := `{"op":"blob_write","seq":1,"key":"` + key + `","hex":"` + hexBody + `"}`
+	read := `{"op":"blob_read","seq":2,"key":"` + key + `"}`
+	conn := serveWithCfg(sessionConfig{root: st.root}, write, read)
+	resps := conn.responses(t)
+	if !boolField(t, resps[0], "ok") {
+		t.Fatalf("blob_write refused: %s", resps[0]["refuse"])
+	}
+	if got := strField(t, resps[1], "hex"); got != hexBody {
+		t.Fatalf("blob_read hex mismatch:\n got: %q\nwant: %q", got, hexBody)
+	}
+	stored, err := st.fs.ReadFile(flintstore.BlobPath(st.root, key), flintstore.MaxFileReadBytes)
+	if err != nil || !bytes.Equal(stored, body) {
+		t.Fatalf("stored body err=%v bytes=%q", err, stored)
+	}
+
+	// Rewriting the key is idempotent and first-write-wins because the key
+	// names canonical identity, not the body's byte digest.
+	replacement := hex.EncodeToString([]byte("canonical-equivalent replacement"))
+	overwrite := `{"op":"blob_write","seq":3,"key":"` + key + `","hex":"` + replacement + `"}`
+	reread := `{"op":"blob_read","seq":4,"key":"` + key + `"}`
+	conn = serveWithCfg(sessionConfig{root: st.root}, overwrite, reread)
+	resps = conn.responses(t)
+	if !boolField(t, resps[0], "ok") || strField(t, resps[1], "hex") != hexBody {
+		t.Fatalf("first-write-wins mismatch: %s", conn.out.String())
+	}
+
+	cases := []struct {
+		name string
+		line string
+		want string
+	}{
+		{"read missing", `{"op":"blob_read","seq":10,"key":"` + strings.Repeat("cd", 32) + `"}`, "blob_missing"},
+		{"read short key", `{"op":"blob_read","seq":11,"key":"abcd"}`, "blob_malformed"},
+		{"write uppercase key", `{"op":"blob_write","seq":12,"key":"` + strings.Repeat("AB", 32) + `","hex":"00"}`, "blob_malformed"},
+		{"write odd hex", `{"op":"blob_write","seq":13,"key":"` + strings.Repeat("ef", 32) + `","hex":"0"}`, "blob_malformed"},
+		{"write uppercase hex", `{"op":"blob_write","seq":14,"key":"` + strings.Repeat("ef", 32) + `","hex":"AA"}`, "blob_malformed"},
+		{"write missing hex", `{"op":"blob_write","seq":15,"key":"` + strings.Repeat("ef", 32) + `"}`, "usage"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, closeAfter := handleLine([]byte(tc.line), st.root, nil)
+			if closeAfter {
+				t.Fatal("blob refusal closed the session")
+			}
+			var obj map[string]json.RawMessage
+			if err := json.Unmarshal(resp, &obj); err != nil {
+				t.Fatal(err)
+			}
+			if got := strField(t, obj, "refuse"); got != tc.want {
+				t.Fatalf("refuse=%q want %q (%s)", got, tc.want, resp)
+			}
+		})
+	}
+
+	// One byte over the decoded wire cap is named before storage.
+	bigKey := strings.Repeat("01", 32)
+	bigHex := hex.EncodeToString(bytes.Repeat([]byte{'x'}, flintstore.MaxBlobWireBytes+1))
+	big := `{"op":"blob_write","seq":20,"key":"` + bigKey + `","hex":"` + bigHex + `"}`
+	resp, _ := handleLine([]byte(big), st.root, nil)
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(resp, &obj); err != nil {
+		t.Fatal(err)
+	}
+	if got := strField(t, obj, "refuse"); got != "blob_too_large" {
+		t.Fatalf("oversize write refuse=%q want blob_too_large", got)
+	}
+
+	// The lane's 4096-entry bound still applies to a fresh key.
+	if err := flintstore.WriteBlobCount(st.fs, st.root, flintstore.MaxAtoms); err != nil {
+		t.Fatal(err)
+	}
+	full := `{"op":"blob_write","seq":21,"key":"` + strings.Repeat("02", 32) + `","hex":"00"}`
+	resp, _ = handleLine([]byte(full), st.root, nil)
+	if err := json.Unmarshal(resp, &obj); err != nil {
+		t.Fatal(err)
+	}
+	if got := strField(t, obj, "refuse"); got != "store_too_large" {
+		t.Fatalf("full lane refuse=%q want store_too_large", got)
+	}
+}
+
+// TestBlobVerbsRespectAuth proves blob bodies are inside the same connection
+// authentication posture as history verbs.
+func TestBlobVerbsRespectAuth(t *testing.T) {
+	st := seedStore(t, 1)
+	key := testSeed(t)
+	oldRandom := randomFn
+	t.Cleanup(func() { randomFn = oldRandom })
+	randomFn = func(b []byte) error {
+		for i := range b {
+			b[i] = byte(i)
+		}
+		return nil
+	}
+	cfg := sessionConfig{root: st.root, authKey: &key}
+	blobKey := strings.Repeat("ab", 32)
+	conn := serveWithCfg(cfg,
+		`{"op":"hello","seq":1,"proto":"FLINT-SYNC/1"}`,
+		`{"op":"blob_read","seq":2,"key":"`+blobKey+`"}`,
+		`{"op":"blob_write","seq":3,"key":"`+blobKey+`","hex":"00"}`,
+	)
+	resps := conn.responses(t)
+	for i, want := range []string{"auth_required", "auth_required"} {
+		if got := strField(t, resps[i+1], "refuse"); got != want {
+			t.Fatalf("protected blob response %d=%q want %q", i+1, got, want)
+		}
 	}
 }
 

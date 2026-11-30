@@ -344,6 +344,7 @@ type fakeStream struct {
 
 type fakeServer struct {
 	streams       map[string]*fakeStream
+	blobs         map[string][]byte
 	authKey       *[32]byte
 	authed        bool
 	nonce         string
@@ -354,6 +355,7 @@ type fakeServer struct {
 func newFakeServer() *fakeServer {
 	return &fakeServer{
 		streams: map[string]*fakeStream{},
+		blobs:   map[string][]byte{},
 		nonce:   "000102030405060708090a0b0c0d0e0f",
 	}
 }
@@ -500,6 +502,36 @@ func (s *fakeServer) handle(reqLine []byte) []byte {
 			"ok": true, "record": fs.rec, "head": fs.rec.Head,
 			"changes": page, "more": more,
 		})
+	case "blob_write":
+		key, _ := jsonFieldStr(req, "key")
+		hexBody, _ := jsonFieldStr(req, "hex")
+		if len(key) != 64 || len(hexBody)%2 != 0 {
+			return refuseResp(seq, "blob_malformed", "")
+		}
+		body, err := hex.DecodeString(hexBody)
+		if err != nil {
+			return refuseResp(seq, "blob_malformed", "")
+		}
+		if len(body) > maxBlobWireBytes {
+			return refuseResp(seq, "blob_too_large", "")
+		}
+		if _, ok := s.blobs[key]; !ok {
+			s.blobs[key] = append([]byte(nil), body...)
+		}
+		return resp(seq, map[string]any{"ok": true})
+	case "blob_read":
+		key, _ := jsonFieldStr(req, "key")
+		if len(key) != 64 {
+			return refuseResp(seq, "blob_malformed", "")
+		}
+		body, ok := s.blobs[key]
+		if !ok {
+			return refuseResp(seq, "blob_missing", key)
+		}
+		if len(body) > maxBlobWireBytes {
+			return refuseResp(seq, "blob_too_large", "")
+		}
+		return resp(seq, map[string]any{"ok": true, "hex": hex.EncodeToString(body)})
 	case "create":
 		raw, ok := req["record"]
 		if !ok {
@@ -1371,4 +1403,187 @@ func TestRemoteMissingAndMalformed(t *testing.T) {
 	if rc != 2 || len(logs) != 1 || logs[0] != "flint: refuse usage" {
 		t.Fatalf("clone usage: rc=%d logs=%v", rc, logs)
 	}
+}
+
+func commitSampleForBlobTest(t *testing.T, h *remoteHarness) {
+	t.Helper()
+	if err := h.fs.WriteFileSafe("/host/src/go/sample.go", readCorpusFile(t, "go/sample.go")); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range [][]string{
+		{"init", "--name=w", "--src=/host/src"},
+		{"add", "/host/src"},
+		{"commit", "-m", "first"},
+	} {
+		if rc, logs := h.runCmd(step...); rc != 0 {
+			t.Fatalf("%v: %v", step, logs)
+		}
+	}
+}
+
+func headAtomTableForTest(t *testing.T, h *remoteHarness, streamName string) []StoredAtom {
+	t.Helper()
+	idx, err := LoadStoreIndex(h.fs, h.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := idx.StreamsByName[streamName]
+	if st == nil {
+		t.Fatalf("stream %s missing", streamName)
+	}
+	changes, err := LoadAllStreamChanges(h.fs, h.root, idx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	atoms, _, err := ReplayStreamAtoms(st.Head, changes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(atoms) == 0 {
+		t.Fatal("test fixture produced no atoms")
+	}
+	return atoms
+}
+
+func TestRemoteBlobRoundTripCloneCheckout(t *testing.T) {
+	srv := newFakeServer()
+	h1 := newRemoteHarness(t, srv)
+	commitSampleForBlobTest(t, h1)
+	if rc, logs := h1.runCmd("push", "--remote=10.0.0.2:4748", "--stream=main"); rc != 0 {
+		t.Fatalf("push: %v", logs)
+	}
+	if len(srv.blobs) == 0 {
+		t.Fatal("push uploaded no blob bodies")
+	}
+
+	h2 := newRemoteHarness(t, srv)
+	if rc, logs := h2.runCmd("clone", "10.0.0.2:4748", "main"); rc != 0 {
+		t.Fatalf("clone: %v", logs)
+	}
+	n, err := blobCount(h2.fs, h2.root)
+	if err != nil || n == 0 {
+		t.Fatalf("clone blob count=%d err=%v", n, err)
+	}
+	if rc, logs := h2.runCmd("checkout", "--stream=main", "--dir=/host/out"); rc != 0 {
+		t.Fatalf("checkout: %v", logs)
+	}
+	got, err := h2.fs.ReadFile("/host/out/go/sample.go", MaxFileReadBytes)
+	if err != nil {
+		t.Fatalf("read checked out source: %v", err)
+	}
+	if want := readCorpusFile(t, "go/sample.go"); !bytes.Equal(got, want) {
+		t.Fatalf("checked out source differs: got %d bytes want %d", len(got), len(want))
+	}
+}
+
+func TestRemoteCloneMissingAtomBodyRefusesWithoutHistory(t *testing.T) {
+	srv := newFakeServer()
+	h1 := newRemoteHarness(t, srv)
+	commitSampleForBlobTest(t, h1)
+	if rc, logs := h1.runCmd("push", "--remote=10.0.0.2:4748", "--stream=main"); rc != 0 {
+		t.Fatalf("push: %v", logs)
+	}
+	atoms := headAtomTableForTest(t, h1, "main")
+	key, err := atomBodyKey(atoms[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := srv.blobs[key]; !ok {
+		t.Fatalf("server lacks uploaded atom body key %s", key)
+	}
+	delete(srv.blobs, key)
+
+	h2 := newRemoteHarness(t, srv)
+	rc, logs := h2.runCmd("clone", "10.0.0.2:4748", "main")
+	if rc == 0 {
+		t.Fatalf("clone unexpectedly succeeded: %v", logs)
+	}
+	mustOneLog(t, logs, "flint: refuse blob_missing")
+	idx, err := LoadStoreIndex(h2.fs, h2.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(idx.Streams) != 0 {
+		t.Fatalf("blob_missing clone wrote %d stream records", len(idx.Streams))
+	}
+}
+
+func TestRemotePullMissingAtomBodyRefusesBeforeAppend(t *testing.T) {
+	srv := newFakeServer()
+	h1 := newRemoteHarness(t, srv)
+	commitSampleForBlobTest(t, h1)
+	if rc, logs := h1.runCmd("push", "--remote=10.0.0.2:4748", "--stream=main"); rc != 0 {
+		t.Fatalf("initial push: %v", logs)
+	}
+	h2 := newRemoteHarness(t, srv)
+	if rc, logs := h2.runCmd("clone", "10.0.0.2:4748", "main"); rc != 0 {
+		t.Fatalf("clone: %v", logs)
+	}
+
+	// Edit one declaration body, commit it, and push the new head's blobs.
+	src := readCorpusFile(t, "go/sample.go")
+	edited := bytes.Replace(src, []byte("return a + b"), []byte("return a + b + 1"), 1)
+	if bytes.Equal(edited, src) {
+		t.Fatal("sample corpus does not contain the pinned addition body")
+	}
+	if err := h1.fs.WriteFileSafe("/host/src/go/sample.go", edited); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range [][]string{{"add", "/host/src"}, {"commit", "-m", "second"}} {
+		if rc, logs := h1.runCmd(step...); rc != 0 {
+			t.Fatalf("%v: %v", step, logs)
+		}
+	}
+	if rc, logs := h1.runCmd("push"); rc != 0 {
+		t.Fatalf("second push: %v", logs)
+	}
+	atoms := headAtomTableForTest(t, h1, "main")
+	var changed StoredAtom
+	for _, a := range atoms {
+		if a.Name == "Add" || strings.HasSuffix(a.Name, ".Add") {
+			changed = a
+			break
+		}
+	}
+	if changed.ID == "" {
+		t.Fatal("head table lacks add atom")
+	}
+	key, err := atomBodyKey(changed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := srv.blobs[key]; !ok {
+		t.Fatalf("server lacks second-version atom body key %s", key)
+	}
+	delete(srv.blobs, key)
+
+	beforeLog, err := h2.fs.ReadFile("/host/FLINT/streams/"+h2StoreStreamID(t, h2, "main")+".jsonl", MaxFileReadBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc, logs := h2.runCmd("pull")
+	if rc == 0 {
+		t.Fatalf("pull unexpectedly succeeded: %v", logs)
+	}
+	mustOneLog(t, logs, "flint: refuse blob_missing")
+	afterLog, err := h2.fs.ReadFile("/host/FLINT/streams/"+h2StoreStreamID(t, h2, "main")+".jsonl", MaxFileReadBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(beforeLog, afterLog) {
+		t.Fatal("blob_missing pull appended history")
+	}
+}
+
+func h2StoreStreamID(t *testing.T, h *remoteHarness, name string) string {
+	t.Helper()
+	idx, err := LoadStoreIndex(h.fs, h.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := idx.StreamsByName[name]
+	if st == nil {
+		t.Fatalf("stream %s missing", name)
+	}
+	return st.ID
 }

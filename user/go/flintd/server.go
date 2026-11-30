@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 
 	"virelai/flintstore"
@@ -163,6 +164,10 @@ func (s *session) handleLine(raw []byte) ([]byte, bool) {
 			resp = s.handleCreate(seq, obj)
 		case "append":
 			resp = s.handleAppend(seq, obj)
+		case "blob_write":
+			resp = s.handleBlobWrite(seq, obj)
+		case "blob_read":
+			resp = s.handleBlobRead(seq, obj)
 		default:
 			resp = refusalLine(seq, "usage", "unknown op")
 		}
@@ -295,6 +300,74 @@ func (s *session) handleAppend(seq uint64, obj map[string]json.RawMessage) []byt
 		return refusalForStoreError(seq, err)
 	}
 	return jsonLine(appendResponse{Seq: seq, OK: true, Head: st.Head})
+}
+
+func validLowerHex(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func validBlobKey(key string) bool {
+	return len(key) == 64 && validLowerHex(key)
+}
+
+// handleBlobWrite stores one M215 body in the daemon's flat blobs lane. The
+// key is an identity digest, not a body hash, so an existing key is an
+// idempotent success and first write wins.
+func (s *session) handleBlobWrite(seq uint64, obj map[string]json.RawMessage) []byte {
+	key, ok := jsonString(obj["key"])
+	if !ok {
+		return refusalLine(seq, "usage", "missing key")
+	}
+	hexBody, ok := jsonString(obj["hex"])
+	if !ok {
+		return refusalLine(seq, "usage", "missing hex")
+	}
+	if !validBlobKey(key) || len(hexBody)%2 != 0 || !validLowerHex(hexBody) {
+		return refusalLine(seq, "blob_malformed", "invalid key or hex body")
+	}
+	body, err := hex.DecodeString(hexBody)
+	if err != nil {
+		return refusalLine(seq, "blob_malformed", "invalid hex body")
+	}
+	if len(body) > flintstore.MaxBlobWireBytes {
+		return refusalLine(seq, "blob_too_large", "blob exceeds wire bound")
+	}
+	if flintstore.BlobPath(s.cfg.root, key) != "" && storeFS.Exists(flintstore.BlobPath(s.cfg.root, key)) {
+		return jsonLine(okResponse{Seq: seq, OK: true})
+	}
+	if err := flintstore.StoreBlob(storeFS, s.cfg.root, key, body); err != nil {
+		return refusalForStoreError(seq, err)
+	}
+	return jsonLine(okResponse{Seq: seq, OK: true})
+}
+
+// handleBlobRead returns one complete body as lowercase hex. Bodies larger
+// than the wire cap are named rather than truncated.
+func (s *session) handleBlobRead(seq uint64, obj map[string]json.RawMessage) []byte {
+	key, ok := jsonString(obj["key"])
+	if !ok {
+		return refusalLine(seq, "usage", "missing key")
+	}
+	if !validBlobKey(key) {
+		return refusalLine(seq, "blob_malformed", "invalid key")
+	}
+	body, err := flintstore.ReadBlob(storeFS, s.cfg.root, key)
+	if err != nil {
+		return refusalForStoreError(seq, err)
+	}
+	if body == nil {
+		return refusalLine(seq, "blob_missing", key)
+	}
+	if len(body) > flintstore.MaxBlobWireBytes {
+		return refusalLine(seq, "blob_too_large", "blob exceeds wire bound")
+	}
+	return jsonLine(blobReadResponse{Seq: seq, OK: true, Hex: hex.EncodeToString(body)})
 }
 
 func handleList(seq uint64, root string) []byte {
@@ -478,6 +551,8 @@ func refusalForStoreError(seq uint64, err error) []byte {
 		detail = "invalid commit message"
 	case "author_not_allowed":
 		detail = "author not in allowlist"
+	case "store_malformed":
+		detail = "malformed store metadata"
 	case "stream_too_large":
 		detail = "store bound exceeded"
 	case "usage":
@@ -505,6 +580,12 @@ type helloResponse struct {
 type okResponse struct {
 	Seq uint64 `json:"seq"`
 	OK  bool   `json:"ok"`
+}
+
+type blobReadResponse struct {
+	Seq uint64 `json:"seq"`
+	OK  bool   `json:"ok"`
+	Hex string `json:"hex"`
 }
 
 type appendResponse struct {
