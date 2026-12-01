@@ -580,7 +580,7 @@ open(os.path.join(share, "SUPSTART.SH"), "w").write(
 open(os.path.join(share, "SUPADV.SH"), "w").write(
     "set N=$(cat /host/CURA)\n"
     "FLINT.ELF init --name=wsv2$N --src=/host/WSV --stream=sv$N || echo A-SUPA-INIT-EXISTS\n"
-    "FLINT.ELF add /host/WSV/x2.go || true\n"
+    "FLINT.ELF add --ws=wsv2$N /host/WSV/x2.go || true\n"
     "FLINT.ELF commit --ws=wsv2$N -m \"a-sup-advance-$N\" || echo A-SUPA-UP-TO-DATE\n"
     "FLINT.ELF fork main fv$N || echo A-SUPF-FORK-EXISTS\n"
     "FLINT.ELF init --name=wsvf$N --src=/host/WSF --stream=fv$N || echo A-SUPF-INIT-EXISTS\n"
@@ -2049,6 +2049,8 @@ for s in ("flint: clone ok", "flint: push ", "flint: pull ",
         fail.append("the desk's console never showed: " + s)
 if "sig_invalid" in desk:
     fail.append("a signature failed to verify on the desk")
+if not re.search(r"flint: pull ok stream=sv[^\n]* changes=1", desk):
+    fail.append("the desk never pulled vm-a's real sv advance")
 i_fail = desk.find("VMB-SUP-INTERRUPTED")
 i_done = desk.find("VMB-SUP-FAULT-DONE")
 if i_fail < 0 or i_done < 0 or i_fail > i_done:
