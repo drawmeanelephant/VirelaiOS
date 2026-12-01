@@ -89,11 +89,12 @@
 #   bash tools/go/build-goview.sh   ->  .build/go/GOVIEW.ELF
 #   bash tools/go/build-files.sh    ->  .build/go/GOFILES.ELF
 #
-# exec-order: assert-proven -- runs 01/02 end on `user-exec exited
-# status=43`, which only the last viewer's `q`-driven quit produces; the
-# other runs end on their own guest shell markers after bounded `fg`
-# dwells, and every acceptance fact is a serial assertion on output only
-# the guest produces.
+# exec-order: assert-proven -- runs 01-03 end on `user-exec exited
+# status=43`, which only the last viewer's `q`-driven quit produces. Run
+# 04's two viewers are both background jobs, so its exit evidence is the
+# kernel's `procs GOVIEW.ELF exited status=43` row; run 05 ends on its
+# guest shell marker after bounded `fg` dwells. Every acceptance fact is a
+# serial assertion on output only the guest produces.
 
 vgate_name live-image-viewer "M136d (#2770): one boot decodes PNG+JPEG+GIF+SVG+QOI in GOVIEW in sequence — size markers, scanout pixel probes, JPROG named refusal — K=3; run 03 (M202a #3350) pixel-compares an Adam7 interlaced PNG"
 vgate_share seed
@@ -994,8 +995,10 @@ PY
 # time) and `underruns=`. The named drift bound is 250 ms: the seat's
 # four-period queue is ~43 ms of drain, so anything inside the window is
 # scheduling noise and anything outside is a broken feed. `q` on the
-# aud-done marker quits the topmost (AUD) viewer for exit 43; MP4A stays
-# parked like run 01's legs.
+# aud-done marker quits the topmost (AUD) viewer for exit 43; because both
+# viewers are background jobs the kernel's `procs GOVIEW.ELF exited
+# status=43` row is the exit evidence here, not the foreground user-exec
+# row runs 01/02 own. MP4A stays parked like run 01's legs.
 vgate_file script-aud.txt <<'EOF'
 exec GOVIEW.ELF /host/MP4A.MOV &
 exec GOVIEW.ELF -play /host/AUD.MOV &
@@ -1012,7 +1015,7 @@ vgate_run 04 -- \
     --script '$RUN_DIR/script-wm.txt' --script-after "virelai> " \
     --script2 '$RUN_DIR/script-aud.txt' --script2-after "wnd: registered" \
     --input-key 12 --input-key-after "aud-done" \
-    --script-expect "user-exec exited status=43" --timeout 240
+    --script-expect "procs GOVIEW.ELF exited status=43" --timeout 240
 
 vgate_assert 04 output-contains 'SOUND: virtio-snd attached'
 vgate_assert 04 serial-contains "VirelaiOS kernel has seized control."
@@ -1026,7 +1029,7 @@ vgate_assert 04 serial-contains "gview: video frames=10 elapsed_ms="
 vgate_assert 04 serial-contains "audio_frames="
 vgate_assert 04 serial-contains "drift_ms="
 vgate_assert 04 serial-contains "gview: quit"
-vgate_assert 04 serial-contains "user-exec exited status=43"
+vgate_assert 04 serial-contains "procs GOVIEW.ELF exited status=43"
 vgate_assert 04 serial-absent "gview: audio refused"
 vgate_assert 04 serial-absent "gview: audio stream err"
 vgate_assert 04 serial-absent "[EXC] parking:"
@@ -1052,6 +1055,8 @@ if frames != sorted(frames) or frames[-1] < 48000:
     sys.exit("audio_frames not advancing a full loop: %r" % (frames,))
 if re.search(r"gview: video frames=10 elapsed_ms=(\d+)", ser) is None:
     sys.exit("no video loop receipt")
+if ser.count("gview: quit") != 1 or ser.count("procs GOVIEW.ELF exited status=43") != 1:
+    sys.exit("expected exactly one AUD quit -> GOVIEW status=43")
 print("MOV audio: %d loop receipts, last audio_frames=%d, drift max %d ms (bound 250)"
       % (len(drifts), frames[-1], max(drifts)))
 PY
