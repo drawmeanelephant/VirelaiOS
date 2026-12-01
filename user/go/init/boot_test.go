@@ -15,6 +15,7 @@ type fakeBoot struct {
 	now      int64
 	rows     []supervise.Process
 	launches []string
+	argv     [][]string
 	kills    []uint64
 	markers  []string
 	failExec bool
@@ -26,6 +27,7 @@ func (f *fakeBoot) hooks() supervise.Hooks {
 		Table: func() ([]supervise.Process, error) { return f.rows, nil },
 		Exec: func(binary string, args ...string) (int64, error) {
 			f.launches = append(f.launches, binary)
+			f.argv = append(f.argv, append([]string(nil), args...))
 			if f.failExec {
 				return -1, errors.New("exec")
 			}
@@ -436,5 +438,43 @@ func TestShippedManifestKeepsFlintdOptIn(t *testing.T) {
 	if _, _, _, err := admit(both, "GOTABWM.ELF", false, true); err == nil ||
 		err.Error() != "task-budget" {
 		t.Fatalf("two added ELFs: want task-budget, got %v", err)
+	}
+}
+
+func TestResourceFieldsReachSupervisor(t *testing.T) {
+	bf := &fakeBoot{}
+	var capturePath string
+	var captureArgs []string
+	hooks := bf.hooks()
+	hooks.CaptureExec = func(binary, path string, args ...string) (int64, error) {
+		capturePath = path
+		captureArgs = append([]string(nil), args...)
+		pid := int64(len(bf.rows) + 1)
+		bf.rows = append(bf.rows, supervise.Process{PID: pid, Running: true})
+		return pid, nil
+	}
+	hooks.OutputTail = func(string, string, int64, uint64) {}
+	m := svcmanifest.Manifest{Version: 2, Services: []svcmanifest.Service{
+		service("seat", "GOTABWM.ELF"),
+		{Name: "leak", Argv: []string{"HEAPFIX.ELF", "leak"}, Class: "boot", Enabled: true,
+			Restart: svcmanifest.Policy{Restart: "on-failure", BackoffBaseS: 1, BackoffCapS: 1, MaxRestarts: 1, Window: 10},
+			Mem:     &svcmanifest.MemoryResource{Pages: 384}, CPU: &svcmanifest.CPUResource{Ticks: 900},
+			Log: &svcmanifest.LogResource{Bytes: 512}},
+	}}
+	b, err := NewBoot(m, "GOTABWM.ELF", false, hooks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tick(t, b, bf)
+	tick(t, b, bf)
+	if capturePath != supervise.CapturePath("leak") {
+		t.Fatalf("capture path = %q", capturePath)
+	}
+	if len(captureArgs) != 2 || captureArgs[0] != "leak" {
+		t.Fatalf("capture args = %v", captureArgs)
+	}
+	mem, cpu, ok := supervise.ParseLimitArgument(captureArgs[1])
+	if !ok || mem != 384 || cpu != 900 {
+		t.Fatalf("mapped limit = %q", captureArgs[1])
 	}
 }

@@ -19,6 +19,7 @@ vgate_setup_python <<'PY'
 import os, shutil, subprocess
 from pathlib import Path
 subprocess.run(["bash", "tools/go/build-svfixture.sh"], check=True)
+subprocess.run(["bash", "tools/go/build-heap.sh"], check=True)
 for script in ("build-init.sh", "build-gotabwm.sh", "build-goset.sh"):
     subprocess.run(["bash", "tools/go/" + script], check=True)
 share = Path(os.environ["RUN_DIR"]) / "share"
@@ -26,7 +27,7 @@ share.joinpath("SETTINGS.TXT").write_text("#v2\nwm=none\n")
 for name in ("SVFIX.ELF", "SVFIXCH.ELF", "SVFIXNV.ELF"):
     shutil.copyfile(".build/go/SVFIX.ELF", share / name)
 print("staged fresh pinned-fork supervisor and two argv-selected child names")
-for name in ("INIT", "GOTABWM", "GOSET"):
+for name in ("INIT", "GOTABWM", "GOSET", "HEAPFIX"):
     shutil.copyfile(".build/go/" + name + ".ELF", share / (name + ".ELF"))
 subprocess.run(["python3", "tests/fixtures/init/boot/native.py", str(share)], check=True)
 PY
@@ -242,4 +243,160 @@ assert len(re.findall(r"svc: start name=seat ", serial)) == 1
 assert re.search(r"procs: [^\n]*name=GOTABWM.ELF [^\n]*state=running", serial)
 assert not re.search(r"procs: [^\n]*name=INIT(?:PRE|DEP).BIN", serial)
 print("second boot: exact persisted boot/off and on-demand/off states observed")
+PY
+
+
+# #4006 K=3: three independent boots of the same schema-v2 resource leg.
+# Each boot must chain the leak fixture's memory-limit status-140 exits through
+# the unchanged restart policy and leave exactly the bounded stdout tail.
+vgate_assert persisted python <<'PY'
+import json, os
+from pathlib import Path
+share = Path(os.environ["VG_SHARE"])
+(share / "SETTINGS.TXT").write_text("#v2\nwm=gotabwm\ninit=on\n")
+(share / "SESSION.TABS").write_bytes(bytes([2, 0, 0, 1, 0, 0]))
+(share / "INIT").mkdir(exist_ok=True)
+m = {"version": 2, "services": [
+    {"name": "leak", "argv": ["HEAPFIX.ELF", "leak"], "restart": {"restart": "always",
+        "backoff_base_s": 1, "backoff_cap_s": 1, "max_restarts": 2, "window": 30},
+        "class": "boot", "mem": {"pages": 768}, "log": {"bytes": 512}},
+    {"name": "seat", "argv": ["GOTABWM.ELF"], "restart": {"restart": "never"}, "class": "boot"},
+]}
+(share / "INIT/SERVICES.JSON").write_text(json.dumps(m))
+print("schema-v2 leak/log manifest staged")
+PY
+vgate_file resource-observe.txt <<'EOF'
+procs
+echo resource-leg-observed
+EOF
+vgate_run resource1 -- --screen '$RUN_DIR/screen-resource1' \
+    --script '$RUN_DIR/resource-observe.txt' --script-after 'svc: failed name=leak reason=restart-limit ' \
+    --script-expect 'resource-leg-observed' --script-expect-tail 3 --timeout 120
+vgate_assert resource1 serial-contains 'init: manifest ok n=2'
+vgate_assert resource1 serial-contains 'init: seated'
+vgate_assert resource1 serial-absent 'init: refuse'
+vgate_assert resource1 serial-absent 'heapfixture: fill-end'
+vgate_assert resource1 serial-absent 'fatal error:'
+vgate_assert resource1 share-contains CRASH/HEAPFIX.TXT 'outcome=restart=2/2 status=140 backoff_s=0'
+vgate_assert resource1 python <<'PY'
+import os, re, shutil
+from pathlib import Path
+serial = Path(os.environ["VG_SER"]).read_text(errors="replace")
+share = Path(os.environ["VG_SHARE"])
+starts = list(re.finditer(r"svc: start name=leak pid=(\d+) t_ns=\d+", serial))
+exits = list(re.finditer(r"svc: exit name=leak status=140 t_ns=\d+", serial))
+backoffs = list(re.finditer(r"svc: backoff name=leak k=(\d+) delay_s=\d+ t_ns=\d+", serial))
+failed = list(re.finditer(r"svc: failed name=leak reason=restart-limit t_ns=\d+", serial))
+assert len(starts) == 3, ("leak starts", len(starts))
+assert len(exits) == 3, ("status-140 exits", len(exits))
+assert len(backoffs) == 2, ("budgeted restarts", len(backoffs))
+assert [int(m[1]) for m in backoffs] == [1, 2], "restart ordinals"
+assert len(failed) == 1, "restart exhaustion"
+for i in range(3):
+    assert starts[i].start() < exits[i].start(), ("start/exit", i)
+    if i < 2:
+        assert exits[i].start() < backoffs[i].start() < starts[i+1].start(), ("restart ordering", i)
+assert exits[2].start() < failed[0].start(), "final failure ordering"
+tail_path = share / "APPLOG/HEAPFIX.TAIL"
+tail = tail_path.read_bytes()
+assert len(tail) == 512, ("tail length", len(tail))
+assert tail.endswith(b"fill-end\n"), "tail does not retain the output end"
+assert b"fill-start" not in tail, "tail failed to drop the output prefix"
+assert not (share / "INIT/SVC-leak.OUT").exists(), "transient capture spool survived"
+assert re.search(r"procs: [^\n]*name=HEAPFIX.ELF [^\n]*state=exited", serial), "exited row absent"
+suffix = os.environ.get("VIRELAI_GATE_SUFFIX", "")
+shutil.copyfile(tail_path, Path("artifacts") / ("live-supervise-resource1-tail.bin" + suffix))
+tail_path.unlink()
+crash_path = share / "CRASH/HEAPFIX.TXT"
+if crash_path.exists():
+    crash_path.unlink()
+print("resource leg: 3 starts, 3 status=140 exits, 2 restarts, 512-byte tail")
+PY
+
+vgate_run resource2 -- --screen '$RUN_DIR/screen-resource2' \
+    --script '$RUN_DIR/resource-observe.txt' --script-after 'svc: failed name=leak reason=restart-limit ' \
+    --script-expect 'resource-leg-observed' --script-expect-tail 3 --timeout 120
+vgate_assert resource2 serial-contains 'init: manifest ok n=2'
+vgate_assert resource2 serial-contains 'init: seated'
+vgate_assert resource2 serial-absent 'init: refuse'
+vgate_assert resource2 serial-absent 'heapfixture: fill-end'
+vgate_assert resource2 serial-absent 'fatal error:'
+vgate_assert resource2 share-contains CRASH/HEAPFIX.TXT 'outcome=restart=2/2 status=140 backoff_s=0'
+vgate_assert resource2 python <<'PY'
+import os, re, shutil
+from pathlib import Path
+serial = Path(os.environ["VG_SER"]).read_text(errors="replace")
+share = Path(os.environ["VG_SHARE"])
+starts = list(re.finditer(r"svc: start name=leak pid=(\d+) t_ns=\d+", serial))
+exits = list(re.finditer(r"svc: exit name=leak status=140 t_ns=\d+", serial))
+backoffs = list(re.finditer(r"svc: backoff name=leak k=(\d+) delay_s=\d+ t_ns=\d+", serial))
+failed = list(re.finditer(r"svc: failed name=leak reason=restart-limit t_ns=\d+", serial))
+assert len(starts) == 3, ("leak starts", len(starts))
+assert len(exits) == 3, ("status-140 exits", len(exits))
+assert len(backoffs) == 2, ("budgeted restarts", len(backoffs))
+assert [int(m[1]) for m in backoffs] == [1, 2], "restart ordinals"
+assert len(failed) == 1, "restart exhaustion"
+for i in range(3):
+    assert starts[i].start() < exits[i].start(), ("start/exit", i)
+    if i < 2:
+        assert exits[i].start() < backoffs[i].start() < starts[i+1].start(), ("restart ordering", i)
+assert exits[2].start() < failed[0].start(), "final failure ordering"
+tail_path = share / "APPLOG/HEAPFIX.TAIL"
+tail = tail_path.read_bytes()
+assert len(tail) == 512, ("tail length", len(tail))
+assert tail.endswith(b"fill-end\n"), "tail does not retain the output end"
+assert b"fill-start" not in tail, "tail failed to drop the output prefix"
+assert not (share / "INIT/SVC-leak.OUT").exists(), "transient capture spool survived"
+assert re.search(r"procs: [^\n]*name=HEAPFIX.ELF [^\n]*state=exited", serial), "exited row absent"
+suffix = os.environ.get("VIRELAI_GATE_SUFFIX", "")
+shutil.copyfile(tail_path, Path("artifacts") / ("live-supervise-resource2-tail.bin" + suffix))
+tail_path.unlink()
+crash_path = share / "CRASH/HEAPFIX.TXT"
+if crash_path.exists():
+    crash_path.unlink()
+print("resource leg: 3 starts, 3 status=140 exits, 2 restarts, 512-byte tail")
+PY
+
+vgate_run resource3 -- --screen '$RUN_DIR/screen-resource3' \
+    --script '$RUN_DIR/resource-observe.txt' --script-after 'svc: failed name=leak reason=restart-limit ' \
+    --script-expect 'resource-leg-observed' --script-expect-tail 3 --timeout 120
+vgate_assert resource3 serial-contains 'init: manifest ok n=2'
+vgate_assert resource3 serial-contains 'init: seated'
+vgate_assert resource3 serial-absent 'init: refuse'
+vgate_assert resource3 serial-absent 'heapfixture: fill-end'
+vgate_assert resource3 serial-absent 'fatal error:'
+vgate_assert resource3 share-contains CRASH/HEAPFIX.TXT 'outcome=restart=2/2 status=140 backoff_s=0'
+vgate_assert resource3 python <<'PY'
+import os, re, shutil
+from pathlib import Path
+serial = Path(os.environ["VG_SER"]).read_text(errors="replace")
+share = Path(os.environ["VG_SHARE"])
+starts = list(re.finditer(r"svc: start name=leak pid=(\d+) t_ns=\d+", serial))
+exits = list(re.finditer(r"svc: exit name=leak status=140 t_ns=\d+", serial))
+backoffs = list(re.finditer(r"svc: backoff name=leak k=(\d+) delay_s=\d+ t_ns=\d+", serial))
+failed = list(re.finditer(r"svc: failed name=leak reason=restart-limit t_ns=\d+", serial))
+assert len(starts) == 3, ("leak starts", len(starts))
+assert len(exits) == 3, ("status-140 exits", len(exits))
+assert len(backoffs) == 2, ("budgeted restarts", len(backoffs))
+assert [int(m[1]) for m in backoffs] == [1, 2], "restart ordinals"
+assert len(failed) == 1, "restart exhaustion"
+for i in range(3):
+    assert starts[i].start() < exits[i].start(), ("start/exit", i)
+    if i < 2:
+        assert exits[i].start() < backoffs[i].start() < starts[i+1].start(), ("restart ordering", i)
+assert exits[2].start() < failed[0].start(), "final failure ordering"
+tail_path = share / "APPLOG/HEAPFIX.TAIL"
+tail = tail_path.read_bytes()
+assert len(tail) == 512, ("tail length", len(tail))
+assert tail.endswith(b"fill-end\n"), "tail does not retain the output end"
+assert b"fill-start" not in tail, "tail failed to drop the output prefix"
+assert not (share / "INIT/SVC-leak.OUT").exists(), "transient capture spool survived"
+assert re.search(r"procs: [^\n]*name=HEAPFIX.ELF [^\n]*state=exited", serial), "exited row absent"
+suffix = os.environ.get("VIRELAI_GATE_SUFFIX", "")
+shutil.copyfile(tail_path, Path("artifacts") / ("live-supervise-resource3-tail.bin" + suffix))
+tail_path.unlink()
+crash_path = share / "CRASH/HEAPFIX.TXT"
+if crash_path.exists():
+    crash_path.unlink()
+print("resource leg: 3 starts, 3 status=140 exits, 2 restarts, 512-byte tail")
 PY

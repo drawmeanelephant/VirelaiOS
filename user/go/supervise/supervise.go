@@ -68,7 +68,20 @@ type Service struct {
 	Binary string
 	Args   []string
 	Policy Policy
+	// MemPages and CPUTicks are schema-v2 ceilings. sys_setrlimit is
+	// self-only, so spawn appends a typed LimitArgument; the service binary
+	// contract is to parse and arm it before doing workload allocation.
+	MemPages uint64
+	CPUTicks uint64
+	// LogBytes is the retained stdout-tail byte cap. Zero disables capture.
+	LogBytes uint64
 }
+
+const (
+	MaxMemoryPages uint64 = 262144
+	MaxCPUTicks    uint64 = 8640000
+	MaxLogBytes    uint64 = 8192
+)
 
 type Process struct {
 	PID     int64
@@ -88,6 +101,12 @@ type Hooks struct {
 	Random  func([]byte) (int, error)
 	Receipt func(string, string) int64
 	Serial  func(string)
+	// CaptureExec is Exec with stdout redirected to capturePath. OutputTail
+	// publishes that spool's bounded tail after an observed exit. They are
+	// required only when a service has LogBytes nonzero, so flat users that
+	// do not capture output keep the original hook set.
+	CaptureExec func(binary, capturePath string, args ...string) (int64, error)
+	OutputTail  func(serviceName, binary string, status int64, logBytes uint64)
 }
 
 type Snapshot struct {
@@ -123,7 +142,8 @@ func New(services []Service, hooks Hooks) (*Supervisor, error) {
 	s := &Supervisor{hooks: hooks}
 	for _, service := range services {
 		if vi.CrashReceiptPath(receiptLabel(service.Binary)) == "" || service.Binary == "" || strings.IndexByte(service.Binary, 0) >= 0 ||
-			len(service.Binary) > 255 || len(service.Args) > vi.ExecMaxArgs {
+			len(service.Binary) > 255 || len(service.Args) > vi.ExecMaxArgs ||
+			(service.MemPages != 0 || service.CPUTicks != 0) && len(service.Args) >= vi.ExecMaxArgs-1 {
 			return nil, errors.New("supervise: invalid service " + service.Name)
 		}
 		for _, arg := range service.Args {
@@ -133,6 +153,13 @@ func New(services []Service, hooks Hooks) (*Supervisor, error) {
 		}
 		if err := service.Policy.Validate(); err != nil {
 			return nil, errors.New("supervise: " + service.Name + ": " + err.Error())
+		}
+		if !validServiceName(service.Name) || service.MemPages > MaxMemoryPages ||
+			service.CPUTicks > MaxCPUTicks || service.LogBytes > MaxLogBytes {
+			return nil, errors.New("supervise: invalid resource or name for " + service.Name)
+		}
+		if service.LogBytes != 0 && (hooks.CaptureExec == nil || hooks.OutputTail == nil) {
+			return nil, errors.New("supervise: missing output capture hook for " + service.Name)
 		}
 		if s.find(service.Name) != nil {
 			return nil, errors.New("supervise: duplicate service " + service.Name)
@@ -240,6 +267,7 @@ func (s *Supervisor) Tick() error {
 			c.view.PID, c.view.Observed = 0, false
 			if stopping {
 				c.view.State, c.view.Status = Stopped, status
+				s.captureTail(c, status)
 				s.marker(c, "exit", " status="+strconv.FormatInt(status, 10))
 				continue
 			}
@@ -271,7 +299,17 @@ func (s *Supervisor) spawn(c *child, now int64, retry bool) {
 		c.attempts = append(c.attempts, now)
 		c.streak++
 	}
-	pid, err := s.hooks.Exec(c.service.Binary, c.service.Args...)
+	args := append([]string(nil), c.service.Args...)
+	if c.service.MemPages != 0 || c.service.CPUTicks != 0 {
+		args = append(args, LimitArgument(c.service.MemPages, c.service.CPUTicks))
+	}
+	var pid int64
+	var err error
+	if c.service.LogBytes != 0 {
+		pid, err = s.hooks.CaptureExec(c.service.Binary, CapturePath(c.service.Name), args...)
+	} else {
+		pid, err = s.hooks.Exec(c.service.Binary, args...)
+	}
 	if err != nil || pid <= 0 {
 		s.finish(c, StatusUnknown, s.hooks.Now())
 		return
@@ -285,6 +323,7 @@ func (s *Supervisor) spawn(c *child, now int64, retry bool) {
 
 func (s *Supervisor) finish(c *child, status, now int64) {
 	c.view.Status = status
+	s.captureTail(c, status)
 	s.marker(c, "exit", " status="+strconv.FormatInt(status, 10))
 	failure := status != 0
 	p := c.service.Policy
@@ -323,6 +362,73 @@ func (s *Supervisor) finish(c *child, status, now int64) {
 	} else {
 		c.view.State = Exited
 	}
+}
+
+// captureTail is deliberately non-fatal: a diagnostic publication failure is
+// serial evidence for the operator, never a reason to alter restart policy.
+func (s *Supervisor) captureTail(c *child, status int64) {
+	if c.service.LogBytes == 0 || s.hooks.OutputTail == nil {
+		return
+	}
+	s.hooks.OutputTail(c.service.Name, c.service.Binary, status, c.service.LogBytes)
+}
+
+// CapturePath is the transient stdout spool for one service. It deliberately
+// lives outside APPLOG: the label binding cannot authorize a child label
+// before that child's first spawn, while the supervisor must open the spool
+// before exec. The durable tail is copied into APPLOG only after the row
+// exists, then this spool is removed.
+func CapturePath(serviceName string) string {
+	return "/host/INIT/SVC-" + serviceName + ".OUT"
+}
+
+// OutputTailPath is the durable bounded tail path. Its label stem matches the
+// crash receipt label so the kernel's spawned-row APPLOG binding authorizes it.
+func OutputTailPath(binary string) string {
+	return vi.AppLogDir + "/" + receiptLabel(binary) + ".TAIL"
+}
+
+const limitArgPrefix = "__virelai_limit_v1:"
+
+// LimitArgument is the typed self-arming contract appended after the
+// manifest argv when either resource ceiling is configured.
+func LimitArgument(memPages, cpuTicks uint64) string {
+	return limitArgPrefix + "mem=" + strconv.FormatUint(memPages, 10) +
+		",cpu=" + strconv.FormatUint(cpuTicks, 10)
+}
+
+// ParseLimitArgument decodes LimitArgument. It is exported for service
+// binaries implementing the self-only sys_setrlimit delivery contract.
+func ParseLimitArgument(arg string) (memPages, cpuTicks uint64, ok bool) {
+	if !strings.HasPrefix(arg, limitArgPrefix) {
+		return 0, 0, false
+	}
+	parts := strings.Split(strings.TrimPrefix(arg, limitArgPrefix), ",")
+	if len(parts) != 2 || !strings.HasPrefix(parts[0], "mem=") || !strings.HasPrefix(parts[1], "cpu=") {
+		return 0, 0, false
+	}
+	mem, err := strconv.ParseUint(strings.TrimPrefix(parts[0], "mem="), 10, 64)
+	if err != nil {
+		return 0, 0, false
+	}
+	cpu, err := strconv.ParseUint(strings.TrimPrefix(parts[1], "cpu="), 10, 64)
+	if err != nil {
+		return 0, 0, false
+	}
+	return mem, cpu, true
+}
+
+func validServiceName(name string) bool {
+	if len(name) == 0 || len(name) > 28 || name == "." || name == ".." {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 // receiptLabel names the crash receipt after the spawned binary rather than
