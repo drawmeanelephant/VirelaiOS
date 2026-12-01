@@ -34,9 +34,12 @@
 # sash percent=30, and move to space 1 over WM_RPC kind 30. Run 18 is
 # the `geom-deny` leg: watcher declares `window` only, so query serves
 # while move/sash refuse cap_required:input, and WMRPCPROBE.ELF's bound
-# kind-30 frame hears win_geometry_denied from the seat itself.
+# kind-30 frame hears win_geometry_denied from the seat itself. Run 23
+# is #4004: the bounded MCP adapter over the unchanged agentd wire —
+# initialize/tools/list plus proc.list, fs write/read, ui.windows and a
+# cap_required:input refusal all arrive through MCP JSON-RPC.
 #
-# The agent credentials are three pinned Ed25519 seeds; each reaches its
+# The agent credentials are five pinned Ed25519 seeds; each reaches its
 # harness through $RUN_DIR/<agent>.key (agent id + seed hex, never argv)
 # and the PUBLIC halves reach the guest in AGENTS.TXT (world-readable by
 # design — private keys never enter the VM, ADR 0052 D1). The legacy
@@ -151,11 +154,12 @@ for name, cmd in (
     shutil.copy(src, os.path.join(share, name))
 # wm=none: the seat is exec'd explicitly (live-rfb pattern).
 open(os.path.join(share, "SETTINGS.TXT"), "w").write("#v2\nwm=none\n")
-# The four pinned agents: devin holds every cap, viewer process only,
+# The five pinned agents: devin holds every cap, viewer process only,
 # bobby is listed AND revoked (revocation wins over listing, ADR 0052 D1),
-# watcher window only (run 18's cap-split leg).
+# watcher window only (run 18's cap-split leg), and mcp holds
+# file+process+window+term but not input (run 23's MCP capability denial).
 SEEDS = {"devin": "0a" * 32, "viewer": "0b" * 32, "bobby": "0c" * 32,
-         "watcher": "0d" * 32}
+         "watcher": "0d" * 32, "mcp": "0e" * 32}
 PUBS = {a: agentctl.ed_public_key(bytes.fromhex(s)).hex()
         for a, s in SEEDS.items()}
 agents_txt = (
@@ -165,6 +169,7 @@ agents_txt = (
     + "agent=bobby key=%s caps=file\n" % PUBS["bobby"]
     + "revoked=%s\n" % PUBS["bobby"]
     + "agent=watcher key=%s caps=window\n" % PUBS["watcher"]
+    + "agent=mcp key=%s caps=file,process,window,term\n" % PUBS["mcp"]
 )
 open(os.path.join(share, "AGENTS.TXT"), "w").write(agents_txt)
 # The pinned-vector secret (ASCII 'a5' x 32) app-bound to AGENTD.ELF and
@@ -254,7 +259,7 @@ os.makedirs(userown, exist_ok=True)
 shutil.copy(elf, os.path.join(userown, "AGENTD.ELF"))
 open(os.path.join(userown, "OWNERS.TXT"), "w").write(
     "#v1\nAGENTD.ELF\t644\t1000\t-\n")
-print("staged agentd share (3 agents, seed %d bytes)" % len(agentctl.SEED_BYTES))
+print("staged agentd share (5 agents, seed %d bytes)" % len(agentctl.SEED_BYTES))
 PY
 
 # Runs 19/20 (R4-F1 #3390): the plant runs inside the guest — GOSH
@@ -1275,4 +1280,67 @@ if n_fail > (sessions // 8) + 1:
 print("run-22 audit ok: %d refused sessions -> %d auth_fail receipts "
       "(n covered %d), 30/30 evidence kept, lane %d/64"
       % (sessions, n_fail, covered, len(names)))
+PY
+
+# ---- 23: #4004 — the bounded MCP adapter over the unchanged wire -------------
+# `agentctl_mcp.py stream-selftest` is the runner stream child: it spawns
+# the real MCP stdio server with pipes, bridges those pipes to the
+# runner-owned guest byte stream over the private AF_UNIX rendezvous, then
+# drives initialize/tools/list/tools/call as a synchronous MCP client.
+# `mcp` declares file+process+window+term but not input, so the same MCP
+# session proves the green proc/fs/ui legs and the structured
+# cap_required:input tool error. No adapter process listens on TCP.
+vgate_run 23 -- \
+    --screen '$RUN_DIR/screen-23' \
+    --net '$RUN_DIR/cap.bin' --net-arp-respond 10.0.0.2 \
+    --net-tcp-connect 10.0.0.1:4747 \
+    --net-tcp-connect-stream 'tools/agentctl/agentctl_mcp.py' \
+    --net-tcp-connect-stream-arg stream-selftest \
+    --net-tcp-connect-stream-arg '--key-file=$RUN_DIR/mcp.key' \
+    --net-tcp-connect-after 'agentd: listen 4747' \
+    --script '$RUN_DIR/script-seat.txt' \
+    --script2 '$RUN_DIR/script-agentd.txt' --script2-after 'gotabwm: win focus' \
+    --script3 '$RUN_DIR/script-calc.txt' --script3-after 'verb=ui.windows' \
+    --script-expect 'agentd: session end reason=client_close' \
+    --script-expect-tail 4 --timeout 300
+
+vgate_assert 23 serial-contains 'agentd: auth ok agent=mcp'
+vgate_assert 23 serial-contains 'verb=proc.list ok'
+vgate_assert 23 serial-contains 'verb=fs.write ok'
+vgate_assert 23 serial-contains 'verb=fs.read ok'
+vgate_assert 23 serial-contains 'verb=gosh.run ok'
+vgate_assert 23 serial-contains 'verb=ui.windows ok'
+vgate_assert 23 serial-contains 'verb=ui.input code=cap_required'
+vgate_assert 23 output-contains 'NET-TCP-STREAM: ENABLED'
+vgate_assert 23 output-contains 'AGENTCTL-MCP: ok initialize'
+vgate_assert 23 output-contains 'AGENTCTL-MCP: ok tools-list'
+vgate_assert 23 output-contains 'AGENTCTL-MCP: ok proc-list'
+vgate_assert 23 output-contains 'AGENTCTL-MCP: ok fs-write'
+vgate_assert 23 output-contains 'AGENTCTL-MCP: ok fs-read'
+vgate_assert 23 output-contains 'AGENTCTL-MCP: ok gosh-run'
+vgate_assert 23 output-contains 'AGENTCTL-MCP: ok ui-windows'
+vgate_assert 23 output-contains 'AGENTCTL-MCP: ok capability-denial'
+vgate_assert 23 output-contains 'AGENTCTL-MCP: ok redaction'
+vgate_assert 23 output-contains 'AGENTCTL-MCP: PASS selftest'
+vgate_assert 23 output-contains 'NET-TCP-STREAM: probe exited status=0'
+vgate_assert 23 share-equals AGENT/MCP.TXT hello-expect.txt
+vgate_assert 23 serial-absent '0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e'
+vgate_assert 23 serial-absent 'agentctl-payload-sentinel-44'
+vgate_assert 23 serial-absent 'agentctl-stdout-sentinel-44'
+vgate_assert 23 serial-absent '[EXC] parking:'
+
+# The adapter's own redaction check runs inside the stream child; this
+# python half proves the runner output the gate captures stayed clean of
+# the seed, file payload and command stdout too.
+vgate_assert 23 python <<'PY'
+import os, sys
+out = open(os.path.join(os.environ["RUN_DIR"], "run-23.out"), errors="replace").read()
+for secret in (
+    "0e" * 32,
+    "agentctl-payload-sentinel-44",
+    "agentctl-stdout-sentinel-44",
+):
+    if secret in out:
+        sys.exit("FAIL: a never-logged MCP value reached the runner output")
+print("run-23 MCP redaction ok")
 PY
