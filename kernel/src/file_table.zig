@@ -2765,8 +2765,7 @@ pub fn free_space(pid: u64, volume: u32) i64 {
     }
     if (volume == mount_table.row_disk) {
         if (!vlfs_disk.mounted()) return -6; // ENOENT: the row's not_mounted answer
-        const src = vlfs_disk.blkSource() orelse return -13;
-        const blocks = vlfs.freeDataBlocks(src, &free_space_scratch) catch |err| return disk_errno(err);
+        const blocks = vlfs_disk.freeDataBlocks() catch |err| return disk_errno(err);
         const bytes = std.math.mul(u64, blocks, vlfs.block_len) catch return -13;
         if (bytes > std.math.maxInt(i64)) return -13;
         return @intCast(bytes);
@@ -4131,11 +4130,12 @@ test "file_table: M160b slot 37 answers per mount row, names every refusal" {
     try std.testing.expectEqual(@as(i64, -1), free_space(0, 0xffff_ffff));
     // The pid bound still precedes every answer.
     try std.testing.expectEqual(@as(i64, -1), free_space(process.max_processes, 0));
-    // A mounted volume with no blk device behind it (a test-only state —
-    // attachBlk() is the only real source) fails honestly, never a number.
+    // A mounted volume answers from its attached source — the same
+    // overlay-read view every other /disk operation uses. The populated
+    // golden carries exactly 3553 free data blocks.
     try vlfs_build(vlfs_populated_regions, &vlfs_test_img);
     try std.testing.expect(vlfs_disk.attach(VlfsTestDisk.source(&vlfs_test_img)));
-    try std.testing.expectEqual(@as(i64, -13), free_space(0, mount_table.row_disk));
+    try std.testing.expectEqual(@as(i64, 3553 * vlfs.block_len), free_space(0, mount_table.row_disk));
 }
 
 test "file_table: M160b slot-79 op 15 — facts record and its flags" {

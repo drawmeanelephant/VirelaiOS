@@ -2,9 +2,10 @@
 //! §D4 commit ordering, §D3 format, §D5 replay contract).
 //!
 //! **One operation, one transaction.** Every mutating op builds its full
-//! dest→new-contents set, commits it, and checkpoints before returning — the
-//! ADR's eager-checkpoint v1 shape: the journal is empty at every operation
-//! boundary and reads never consult it.
+//! dest→new-contents set and commits it before returning. Checkpointing is
+//! deferred and batched (#4007, ADR 0050 D4 as amended): reads resolve
+//! committed home blocks through the bounded dest→journal overlay until
+//! journal capacity forces a whole-batch checkpoint.
 //!
 //! **The journal is the staging area.** `Txn.append` writes each payload
 //! block into the journal region as it is composed (before DESC/COMMIT
@@ -19,10 +20,10 @@
 //!
 //! **The commit ordering (the wire contract).** `commit` emits DESC at the
 //! journal cursor, then COMMIT, then FLUSH — the transaction is durable
-//! exactly when that flush returns. Then the checkpoint: each payload to
-//! its home block, FLUSH, the ping-pong superblock (journal_applied = seq,
-//! next_txn_seq = seq+1 written into the LOWER-seq slot), FLUSH, and the
-//! journal cursor resets to the region start (v1: it never moves).
+//! exactly when that flush returns. Only then are its dest→journal pairs
+//! published to the overlay. Checkpointing is the batch replay in vlfs.zig:
+//! payloads home in sequence order, FLUSH, ping-pong superblock, FLUSH, and
+//! only then the in-memory cursor resets to the region start.
 //!
 //! **Refusals before mutations.** Ops preflight the named refusals they can
 //! (exists/dir_full/no_space/…) before the first append, so a refused op
@@ -72,8 +73,9 @@ pub const Txn = struct {
     vol: *vlfs.Volume,
     /// This transaction's sequence number (vol.next_txn_seq at begin).
     seq: u64,
-    /// Journal write cursor — always the region start under eager
-    /// checkpointing (D4: the journal is empty at every op boundary).
+    /// Journal write cursor captured when the transaction begins. It
+    /// advances while a deferred batch is live and returns to the region
+    /// start only after a completed checkpoint.
     pos: u32,
     n: u32 = 0,
     dests: [vlfs.max_payload]u32 = undefined,
@@ -93,13 +95,24 @@ pub const Txn = struct {
     thomes: [vlfs.max_payload]u32 = undefined,
     thomes_n: u32 = 0,
 
-    pub fn begin(src: vlfs.SectorSource, vol: *vlfs.Volume, walk: *Block, compose: *Block) Txn {
-        src.clearStaged(); // a stale stage from an aborted txn must not leak in
+    pub fn begin(src: vlfs.SectorSource, vol: *vlfs.Volume, walk: *Block, compose: *Block) Error!Txn {
+        if (vol.journal_cursor == 0) vol.journal_cursor = vol.journal_first;
+        // Reserve the worst-case span before the first mutation. When it
+        // does not fit, checkpoint the complete live batch — never a
+        // prefix — and restart the append cursor at the region start.
+        const end = vol.journal_first + vol.journal_blocks;
+        // A stale stage from an aborted txn is uncommitted memory: clear it
+        // before replay machinery can mix it with entries recovered from
+        // committed tag homes (and before the new txn starts).
+        src.clearStaged();
+        if (vol.journal_cursor + vlfs.max_payload + 2 > end) {
+            _ = try vlfs.checkpoint(src, vol, walk);
+        }
         return .{
             .src = src,
             .vol = vol,
             .seq = vol.next_txn_seq,
-            .pos = vol.journal_first,
+            .pos = vol.journal_cursor,
             .walk = walk,
             .compose = compose,
         };
@@ -165,9 +178,11 @@ pub const Txn = struct {
         }
     }
 
-    /// D4's ordering, in one shot: DESC, COMMIT, FLUSH (the commit point),
-    /// checkpoint each payload home, FLUSH, ping-pong the superblock,
-    /// FLUSH. n == 0 is a legal no-op commit (an op that mutated nothing).
+    /// D4's commit ordering, in one shot: DESC, COMMIT, FLUSH (the commit
+    /// point), then publication of the payload slots to the deferred-batch
+    /// overlay. Home replay, its FLUSH, and the superblock ping-pong belong
+    /// to vlfs.checkpoint. n == 0 is a legal no-op commit (an op that
+    /// mutated nothing).
     pub fn commit(t: *Txn) Error!void {
         if (t.err) |e| return e;
         if (t.n == 0) return;
@@ -208,22 +223,18 @@ pub const Txn = struct {
         wr32(walk, vlfs.jc_cksum, vlfs.fnv32(walk[0..vlfs.jc_cksum]));
         if (!t.src.writeBlock(t.pos + 1 + t.n, walk)) return error.Io;
         if (!t.src.flush()) return error.Io; // == the commit point ==
-        // Checkpoint: payloads to their home blocks, then the ping-pong
-        // superblock update, each bracketed by its own FLUSH (D4 step 4).
-        for (0..t.n) |i| {
-            if (!t.src.readBlock(t.pos + 1 + @as(u32, @intCast(i)), walk)) return error.Io;
-            if (!t.src.writeBlock(t.dests[i], walk)) return error.Io;
-        }
-        if (!t.src.flush()) return error.Io;
-        t.vol.journal_applied = t.seq;
+        // The transaction is durable now. Publish its payload slots to the
+        // bounded read overlay only after that line; a pre-commit crash can
+        // neither validate the record nor expose the overlay. Home writes
+        // wait for the capacity-triggered batch checkpoint (vlfs.checkpoint).
+        if (!t.src.noteJournalCommit(t.pos, t.dests[0..t.n])) return error.BadJournal;
         t.vol.next_txn_seq = t.seq + 1;
-        t.vol.seq += 1;
-        const target: u32 = 1 - t.vol.sb_slot;
-        @memset(walk, 0);
-        vlfs.writeSuperblockSector(walk[0..vlfs.sector_len], vlfs.volumeSuperblock(t.vol.*, @intCast(target)));
-        if (!t.src.writeBlock(target, walk)) return error.Io;
-        if (!t.src.flush()) return error.Io;
-        t.vol.sb_slot = @intCast(target);
+        t.vol.journal_cursor = t.pos + 1 + t.n + 1;
+        // The committed tag homes are in the journal; the batch replay
+        // recovers entries from them. Keeping the stage set alive across
+        // transactions would conflate generations and exceed its per-txn
+        // bound, so it ends at the commit line.
+        t.src.clearStaged();
     }
 };
 
@@ -707,7 +718,7 @@ pub fn createAs(src: vlfs.SectorSource, vol: *vlfs.Volume, parent_ino: u32, name
     if (scan.hit != null) return error.Exists;
     if (scan.free == null and scan.live >= vlfs.max_dirents) return error.DirFull;
 
-    var t = Txn.begin(src, vol, walk, compose);
+    var t = try Txn.begin(src, vol, walk, compose);
     const ino = try allocInode(&t);
     var rec = vlfs.Inode{
         .kind = kind,
@@ -754,7 +765,7 @@ pub fn writeFileAs(src: vlfs.SectorSource, vol: *vlfs.Volume, ino: u32, caller_u
     const end = offset + data.len;
     if (end > std.math.maxInt(u32)) return error.FileTooLarge;
     const need_blocks: u64 = (end + vlfs.block_len - 1) / vlfs.block_len;
-    var t = Txn.begin(src, vol, walk, compose);
+    var t = try Txn.begin(src, vol, walk, compose);
     var covered = try coverBlocks(&t, src, vol, rec, t.walk);
     while (covered < need_blocks) : (covered += 1) {
         const b = try allocBlock(&t);
@@ -794,7 +805,7 @@ pub fn truncateFileAs(src: vlfs.SectorSource, vol: *vlfs.Volume, ino: u32, calle
     if (rec.kind != vlfs.kind_file) return error.IsDir;
     if (!vlfs.ownerAllows(rec.owner, caller_uid)) return error.NotOwner;
     if (new_size == rec.size) return;
-    var t = Txn.begin(src, vol, walk, compose);
+    var t = try Txn.begin(src, vol, walk, compose);
     const need_blocks: u64 = (@as(u64, new_size) + vlfs.block_len - 1) / vlfs.block_len;
     if (new_size > rec.size) {
         // Re-zero the tail of the block holding the old EOF — a shrink may
@@ -846,7 +857,7 @@ pub fn removeAtAs(src: vlfs.SectorSource, vol: *vlfs.Volume, dir_ino: u32, name:
         const inner = try dirScan(null, src, vol, rec, "", walk);
         if (inner.live != 0) return error.NotEmpty;
     }
-    var t = Txn.begin(src, vol, walk, compose);
+    var t = try Txn.begin(src, vol, walk, compose);
     try dirClearRow(&t, src, vol, parent, abs);
     try freeCoverage(&t, src, vol, &rec, 0);
     try freeInode(&t, scan.hit_inode);
@@ -901,7 +912,7 @@ pub fn renameAt(src: vlfs.SectorSource, vol: *vlfs.Volume, from_dir: u32, from_n
     } else if (to_scan.free == null and to_scan.live >= vlfs.max_dirents) {
         return error.DirFull;
     }
-    var t = Txn.begin(src, vol, walk, compose);
+    var t = try Txn.begin(src, vol, walk, compose);
     try dirClearRow(&t, src, vol, src_parent, from_abs);
     if (victim) |*v| {
         try dirClearRow(&t, src, vol, dst_parent, to_scan.hit.?);
@@ -1104,6 +1115,7 @@ fn hexs_len(line: []const u8, sp: usize) usize {
 var img_a: [test_img_bytes]u8 align(64) = undefined;
 var img_b: [test_img_bytes]u8 align(64) = undefined;
 var img_crash: [test_img_bytes]u8 align(64) = undefined;
+var img_digest: [test_img_bytes]u8 align(64) = undefined;
 var disk_a: RecDisk = .{ .img = &img_a };
 var disk_b: RecDisk = .{ .img = &img_b };
 var t_walk: Block align(64) = undefined;
@@ -1155,12 +1167,21 @@ fn mountDigest(img: []u8, walk: *Block) Error!u64 {
     return h;
 }
 
+/// Digest a copy: mount replay is intentionally mutating (it checkpoints
+/// the journal), and crash enumeration needs the measured base image to
+/// remain the exact pre-crash bytes.
+fn mountDigestClone(img: []const u8, walk: *Block) Error!u64 {
+    @memcpy(&img_digest, img);
+    return mountDigest(&img_digest, walk);
+}
+
 // --- Operation coverage -----------------------------------------------------
 
 test "vlfs write: create + write + truncate + rename + delete round-trips through the file ops" {
     try buildImage(empty_regions, &img_a);
     var disk = RecDisk{ .img = &img_a, .record = false };
-    const src = disk.source();
+    var overlay = vlfs.JournalOverlay.init(disk.source());
+    const src = overlay.source();
     var vol = try vlfs.mount(src, &t_walk);
 
     // create a file, write two blocks, read back across the boundary.
@@ -1203,8 +1224,8 @@ test "vlfs write: create + write + truncate + rename + delete round-trips throug
     _ = try removePath(src, &vol, "SUB", test_now, &t_walk, &t_compose);
     try std.testing.expectError(error.NotFound, vlfs.lookup(src, vol, "SUB", &t_walk));
 
-    // A fresh mount sees the same tree (eager checkpoint — reads never
-    // consult the journal): the root is empty again.
+    // A fresh mount replays the deferred journal and sees the same tree:
+    // the root is empty again.
     const h = try mountDigest(&img_a, &t_walk);
     try std.testing.expectEqual(@as(u64, 1469598103934665603), h);
 }
@@ -1214,7 +1235,8 @@ test "vlfs write: create + write + truncate + rename + delete round-trips throug
 test "vlfs write: renameAt refuses a directory into its own subtree" {
     try buildImage(empty_regions, &img_a);
     var disk = RecDisk{ .img = &img_a, .record = false };
-    const src = disk.source();
+    var overlay = vlfs.JournalOverlay.init(disk.source());
+    const src = overlay.source();
     var vol = try vlfs.mount(src, &t_walk);
 
     const docs = try create(src, &vol, vlfs.root_inode, "DOCS", vlfs.kind_dir, test_now, &t_walk, &t_compose);
@@ -1244,7 +1266,8 @@ test "vlfs write: renameAt refuses a directory into its own subtree" {
 test "vlfs write: named refusals — exists, not_empty, name_too_long, no_inodes" {
     try buildImage(empty_regions, &img_a);
     var disk = RecDisk{ .img = &img_a, .record = false };
-    const src = disk.source();
+    var overlay = vlfs.JournalOverlay.init(disk.source());
+    const src = overlay.source();
     var vol = try vlfs.mount(src, &t_walk);
 
     _ = try create(src, &vol, vlfs.root_inode, "A.TXT", vlfs.kind_file, test_now, &t_walk, &t_compose);
@@ -1265,6 +1288,14 @@ test "vlfs write: named refusals — exists, not_empty, name_too_long, no_inodes
         _ = try create(src, &vol, vlfs.root_inode, name, vlfs.kind_file, test_now, &t_walk, &t_compose);
     }
     try std.testing.expectError(error.NoInodes, create(src, &vol, vlfs.root_inode, "one-too-many", vlfs.kind_file, test_now, &t_walk, &t_compose));
+    // 253 small creates overflow even the minimum 512-block journal several
+    // times. Reaching NoInodes proves the capacity-triggered whole-batch
+    // checkpoints preserved every committed generation; the superblock
+    // fields pin that at least one batch completed while a later batch is
+    // still live in the overlay.
+    try std.testing.expect(vol.journal_applied > 0);
+    try std.testing.expect(vol.next_txn_seq > vol.journal_applied + 1);
+    try std.testing.expect(overlay.len > 0);
 }
 
 test "vlfs write: read_only_partition on a source that cannot write" {
@@ -1281,7 +1312,8 @@ test "vlfs write: read_only_partition on a source that cannot write" {
 test "vlfs write: txn_too_large and file_too_large refuse by name" {
     try buildImage(empty_regions, &img_a);
     var disk = RecDisk{ .img = &img_a, .record = false };
-    const src = disk.source();
+    var overlay = vlfs.JournalOverlay.init(disk.source());
+    const src = overlay.source();
     var vol = try vlfs.mount(src, &t_walk);
     const ino = try create(src, &vol, vlfs.root_inode, "BIG.BIN", vlfs.kind_file, test_now, &t_walk, &t_compose);
     // A grow past the 64-payload span is txn_too_large; past 4 GiB-1 is file_too_large.
@@ -1296,7 +1328,8 @@ test "vlfs write: txn_too_large and file_too_large refuse by name" {
 test "vlfs write: no_space fills the device honestly, earlier files intact" {
     try buildImage(empty_regions, &img_a);
     var disk = RecDisk{ .img = &img_a, .record = false };
-    const src = disk.source();
+    var overlay = vlfs.JournalOverlay.init(disk.source());
+    const src = overlay.source();
     var vol = try vlfs.mount(src, &t_walk);
     const small = try create(src, &vol, vlfs.root_inode, "KEEP.TXT", vlfs.kind_file, test_now, &t_walk, &t_compose);
     _ = try writeFile(src, &vol, small, 0, "pre-write content", test_now, &t_walk, &t_compose);
@@ -1320,18 +1353,19 @@ test "vlfs write: no_space fills the device honestly, earlier files intact" {
 
 // --- The D4 ordering proof --------------------------------------------------
 
-test "vlfs write: commit ordering — journal first, FLUSH, checkpoint, FLUSH, superblock, FLUSH" {
+test "vlfs write: commit ordering — journal first, FLUSH, then no home writes" {
     try buildImage(empty_regions, &img_a);
     var disk = RecDisk{ .img = &img_a };
-    const src = disk.source();
+    var overlay = vlfs.JournalOverlay.init(disk.source());
+    const src = overlay.source();
     var vol = try vlfs.mount(src, &t_walk);
     const ino = try create(src, &vol, vlfs.root_inode, "A.TXT", vlfs.kind_file, test_now, &t_walk, &t_compose);
-    // Measure ONE transaction — the write's commit shape.
+    // Measure ONE ordinary transaction. It is far below journal capacity,
+    // so no checkpoint batch may piggy-back on it.
     op_log_n = 0;
     _ = try writeFile(src, &vol, ino, 0, "d4-order", test_now, &t_walk, &t_compose);
 
-    // Collect the flush boundaries in the op log.
-    var flush_idx: [8]usize = undefined;
+    var flush_idx: [4]usize = undefined;
     var nf: usize = 0;
     for (op_log[0..op_log_n], 0..) |op, i| {
         if (op.flush) {
@@ -1339,35 +1373,25 @@ test "vlfs write: commit ordering — journal first, FLUSH, checkpoint, FLUSH, s
             nf += 1;
         }
     }
-    try std.testing.expectEqual(@as(usize, 3), nf); // commit, checkpoint, superblock
+    try std.testing.expectEqual(@as(usize, 1), nf); // exactly the commit flush
 
     const jlo: u64 = @as(u64, vol.journal_first) * vlfs.sectors_per_block;
     const jhi: u64 = @as(u64, vol.journal_first + vol.journal_blocks) * vlfs.sectors_per_block;
-    // Phase 1 (before flush 1): only journal-region sector writes.
+    // Every write before the commit flush is inside the journal region.
     for (op_log[0..flush_idx[0]]) |op| {
         try std.testing.expect(!op.flush);
         try std.testing.expect(op.lba >= jlo and op.lba < jhi);
     }
-    // Phase 2 (flushes 1→2): home-block writes only — nothing in the
-    // journal, nothing at a superblock slot.
-    for (op_log[flush_idx[0] + 1 .. flush_idx[1]]) |op| {
-        try std.testing.expect(!op.flush);
-        try std.testing.expect(!(op.lba >= jlo and op.lba < jhi));
-        try std.testing.expect(op.lba >= 2 * vlfs.sectors_per_block);
-    }
-    // Phase 3 (flushes 2→3): the ping-ponged superblock slot only.
-    for (op_log[flush_idx[1] + 1 .. flush_idx[2]]) |op| {
-        try std.testing.expect(!op.flush);
-        try std.testing.expect(op.lba < 2 * vlfs.sectors_per_block);
-    }
-    // Nothing after the last flush.
-    for (op_log[flush_idx[2] + 1 .. op_log_n]) |op| {
-        try std.testing.expect(!op.flush);
-    }
-    // The COMMIT record landed before the commit flush: the last journal
-    // write was at block pos+1+n.
-    const last_journal = op_log[flush_idx[0] - vlfs.sectors_per_block];
-    try std.testing.expect(!last_journal.flush);
+    // Nothing is written after the commit line: home checkpointing is
+    // deferred, not hidden inside the mutating operation.
+    try std.testing.expectEqual(flush_idx[0] + 1, op_log_n);
+
+    // The overlay, not a home copy, is what makes the committed bytes
+    // readable while the journal batch is live.
+    var out: [8]u8 = undefined;
+    try std.testing.expectEqual(@as(usize, 8), try vlfs.read(src, vol, ino, 0, &out, &t_walk));
+    try std.testing.expectEqualSlices(u8, "d4-order", &out);
+    try std.testing.expect(overlay.len > 0);
 }
 
 // --- Crash-state enumeration (the ADR D5 contract) --------------------------
@@ -1410,7 +1434,8 @@ fn crashImage(base: []const u8, flush_k: usize, tail_mask: u64, out: []u8) void 
 test "vlfs write: every legal crash state replays to pre- or post-txn, never a third state" {
     try buildImage(empty_regions, &img_a);
     var disk = RecDisk{ .img = &img_a };
-    const src = disk.source();
+    var overlay = vlfs.JournalOverlay.init(disk.source());
+    const src = overlay.source();
     var vol = try vlfs.mount(src, &t_walk);
 
     // A representative multi-payload op: mkdir + create + write (3 txns).
@@ -1422,13 +1447,13 @@ test "vlfs write: every legal crash state replays to pre- or post-txn, never a t
     _ = try writeFile(src, &vol, ino, 0, "stable base\n", test_now, &t_walk, &t_compose);
 
     @memcpy(&img_b, &img_a); // pre-image of the measured transaction
-    const pre_digest = try mountDigest(&img_b, &t_walk);
+    const pre_digest = try mountDigestClone(&img_b, &t_walk);
 
     op_log_n = 0;
     var payload: [5000]u8 = undefined;
     for (&payload, 0..) |*b, i| b.* = @intCast(i % 97);
     _ = try writeFile(src, &vol, ino, 3000, &payload, test_now, &t_walk, &t_compose);
-    const post_digest = try mountDigest(&img_a, &t_walk);
+    const post_digest = try mountDigestClone(&img_a, &t_walk);
     try std.testing.expect(pre_digest != post_digest);
 
     // Flush boundaries in the op log.
@@ -1440,7 +1465,7 @@ test "vlfs write: every legal crash state replays to pre- or post-txn, never a t
             nf += 1;
         }
     }
-    try std.testing.expect(nf >= 3);
+    try std.testing.expect(nf >= 1);
 
     // Enumerate: for each completed-flush boundary k (0 = none), apply the
     // durable prefix plus each legal tail subset — empty, every singleton,
@@ -1491,13 +1516,111 @@ test "vlfs write: every legal crash state replays to pre- or post-txn, never a t
     try std.testing.expect(cases > 200); // real enumeration breadth
 }
 
+test "vlfs write: every interrupted checkpoint state replays to the same committed tree" {
+    try buildImage(empty_regions, &img_a);
+    var disk = RecDisk{ .img = &img_a };
+    var overlay = vlfs.JournalOverlay.init(disk.source());
+    const src = overlay.source();
+    var vol = try vlfs.mount(src, &t_walk);
+
+    // Drain creation and the first allocation, then commit two overwrite
+    // transactions into one live batch. Both rewrite the same data and
+    // inode homes, so an interrupted checkpoint proves sequence-order
+    // replay and newest-wins convergence rather than a one-transaction
+    // special case — while staying inside the 63-write enumeration bound.
+    const ino = try create(src, &vol, vlfs.root_inode, "C.TXT", vlfs.kind_file, test_now, &t_walk, &t_compose);
+    _ = try writeFile(src, &vol, ino, 0, "0", test_now, &t_walk, &t_compose);
+    _ = try vlfs.checkpoint(src, &vol, &t_walk);
+    try std.testing.expectEqual(@as(u32, 0), overlay.len);
+    _ = try writeFile(src, &vol, ino, 0, "1", test_now + 1, &t_walk, &t_compose);
+    _ = try writeFile(src, &vol, ino, 0, "2", test_now + 2, &t_walk, &t_compose);
+    const committed_digest = try mountDigestClone(&img_a, &t_walk);
+    try std.testing.expect(overlay.len > 0);
+    @memcpy(&img_b, &img_a); // exact pre-checkpoint image
+
+    op_log_n = 0;
+    try std.testing.expectEqual(@as(u32, 2), try vlfs.checkpoint(src, &vol, &t_walk));
+    try std.testing.expectEqual(@as(u32, 0), overlay.len);
+
+    var flush_idx: [8]usize = undefined;
+    var nf: usize = 0;
+    for (op_log[0..op_log_n], 0..) |op, i| {
+        if (op.flush) {
+            flush_idx[nf] = i;
+            nf += 1;
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 2), nf); // home writes, then superblock
+    const jlo: u64 = @as(u64, vol.journal_first) * vlfs.sectors_per_block;
+    const jhi: u64 = @as(u64, vol.journal_first + vol.journal_blocks) * vlfs.sectors_per_block;
+    // Phase 1 lands home blocks only — no journal rewrite, no superblock.
+    for (op_log[0..flush_idx[0]]) |op| {
+        try std.testing.expect(!op.flush);
+        try std.testing.expect(!(op.lba >= jlo and op.lba < jhi));
+        try std.testing.expect(op.lba >= 2 * vlfs.sectors_per_block);
+    }
+    // Phase 2 is the ping-ponged superblock slot only, and nothing follows
+    // the second flush. The cursor/overlay reset is in-memory state.
+    for (op_log[flush_idx[0] + 1 .. flush_idx[1]]) |op| {
+        try std.testing.expect(!op.flush);
+        try std.testing.expect(op.lba < 2 * vlfs.sectors_per_block);
+    }
+    try std.testing.expectEqual(flush_idx[1] + 1, op_log_n);
+
+    var cases: usize = 0;
+    for (0..nf + 1) |k| {
+        const boundary: usize = if (k == 0) 0 else flush_idx[k - 1] + 1;
+        const limit: usize = if (k < nf) flush_idx[k] else op_log_n;
+        var window: usize = 0;
+        for (op_log[boundary..limit]) |op| {
+            if (!op.flush) window += 1;
+        }
+        try std.testing.expect(window <= 63);
+        const full: u64 = (@as(u64, 1) << @intCast(window)) - 1;
+        var masks: [256]u64 = undefined;
+        var nm: usize = 0;
+        masks[nm] = 0;
+        nm += 1;
+        masks[nm] = full;
+        nm += 1;
+        for (0..window) |b| {
+            masks[nm] = @as(u64, 1) << @intCast(b);
+            nm += 1;
+            masks[nm] = full & ~(@as(u64, 1) << @intCast(b));
+            nm += 1;
+        }
+        var keep: usize = 1;
+        while (keep < window) : (keep += 1) {
+            const prefix = (@as(u64, 1) << @intCast(keep)) - 1;
+            masks[nm] = prefix;
+            nm += 1;
+            masks[nm] = full & ~prefix;
+            nm += 1;
+        }
+        for (masks[0..nm]) |mask| {
+            crashImage(&img_b, k, mask, &img_crash);
+            const d = try mountDigest(&img_crash, &t_walk);
+            // Checkpoint is not a transaction and has no logical pre/post
+            // state of its own: every interruption must converge to the
+            // one committed tree.
+            try std.testing.expectEqual(committed_digest, d);
+            cases += 1;
+        }
+    }
+    try std.testing.expect(cases > 100);
+}
+
 test "vlfs write: identical operation sequences produce identical images" {
     try buildImage(empty_regions, &img_a);
     try buildImage(empty_regions, &img_b);
     var da = RecDisk{ .img = &img_a, .record = false };
     var db = RecDisk{ .img = &img_b, .record = false };
-    var va = try vlfs.mount(da.source(), &t_walk);
-    var vb = try vlfs.mount(db.source(), &t_walk);
+    var oa = vlfs.JournalOverlay.init(da.source());
+    var ob = vlfs.JournalOverlay.init(db.source());
+    const sa = oa.source();
+    const sb = ob.source();
+    var va = try vlfs.mount(sa, &t_walk);
+    var vb = try vlfs.mount(sb, &t_walk);
     const ops = struct {
         fn run(src: vlfs.SectorSource, vol: *vlfs.Volume, w: *Block, c: *Block) Error!void {
             const d = try create(src, vol, vlfs.root_inode, "D", vlfs.kind_dir, test_now, w, c);
@@ -1507,8 +1630,8 @@ test "vlfs write: identical operation sequences produce identical images" {
             try truncateFile(src, vol, f, 5, test_now, w, c);
         }
     };
-    try ops.run(da.source(), &va, &t_walk, &t_compose);
-    try ops.run(db.source(), &vb, &t_walk, &t_compose);
+    try ops.run(sa, &va, &t_walk, &t_compose);
+    try ops.run(sb, &vb, &t_walk, &t_compose);
     // Byte-identical images — journal tail included — is the determinism
     // receipt the issue asks for.
     try std.testing.expectEqualSlices(u8, &img_a, &img_b);
@@ -1519,7 +1642,8 @@ test "vlfs write: identical operation sequences produce identical images" {
 test "vlfs write: owner_uid — cross-uid refusals, owner proceeds, uid 0 stays world" {
     try buildImage(empty_regions, &img_a);
     var disk = RecDisk{ .img = &img_a, .record = false };
-    const src = disk.source();
+    var overlay = vlfs.JournalOverlay.init(disk.source());
+    const src = overlay.source();
     var vol = try vlfs.mount(src, &t_walk);
 
     const uid_agent: u32 = 2000;

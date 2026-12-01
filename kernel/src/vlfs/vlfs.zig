@@ -14,9 +14,11 @@
 //! i-th 128-byte itable slot (inode 0 is never a file), directories carry
 //! packed 272-byte dirents, and root is inode 1.
 //!
-//! **v1 read semantics.** Reads never consult or dirty the journal (D4: the
-//! journal is empty at every operation boundary). Mount replays committed
-//! transactions when the source can write (D5); a source that cannot write
+//! **v1 read semantics.** Reads never dirty the journal. While a deferred
+//! checkpoint batch is live they consult the bounded dest→journal overlay
+//! through the layering source (D4's #4007 amendment); mount itself starts
+//! cold, replays committed transactions when the source can write (D5), and
+//! a source that cannot write
 //! is refused `journal_unreplayed` rather than silently serving the
 //! pre-transaction state. Any structure that fails a checksum or bounds
 //! check on the read path fails the operation — `bad_inode`, `bad_dirent`,
@@ -150,8 +152,9 @@ pub const Error = error{
     /// dir_full — the directory already holds 1024 live dirents.
     DirFull,
     /// txn_too_large — the operation's payload set exceeds 64 blocks (the
-    /// ADR D7 span bound); under eager checkpointing this is also the
-    /// journal-full answer (the journal holds one transaction).
+    /// ADR D7 span bound). Journal capacity itself is not a refusal: the
+    /// writer checkpoints the live batch before beginning a transaction
+    /// whose worst-case span would not fit.
     TxnTooLarge,
     /// extent_overflow — the file's extent list would exceed 8 inline +
     /// 4 chained extent blocks.
@@ -262,6 +265,20 @@ pub const SectorSource = struct {
     applyStagedFn: ?*const fn (ctx: ?*anyopaque, home: u32, tagblk: *[block_len]u8) u32 = null,
     injectEntryFn: ?*const fn (ctx: ?*anyopaque, dest: u32, entry: *const [tag_entry_len]u8) void = null,
     clearStagedFn: ?*const fn (ctx: ?*anyopaque) void = null,
+    /// Sealed checkpoint replay: merge one journaled tag-home payload into
+    /// the live plaintext home entry-wise. The hook is needed because the
+    /// generic block write cannot know which entries belong to the
+    /// transaction; without it a verbatim write can regress eager entries
+    /// for later journal records sharing the home.
+    mergeTagHomeFn: ?*const fn (ctx: ?*anyopaque, home: u32, payload: *const [block_len]u8) bool = null,
+    /// Deferred-checkpoint observability (#4007): the overlay source uses
+    /// these hooks to learn exactly which journal payload slots became
+    /// committed (after the commit flush) and when a checkpoint batch has
+    /// completed (after the superblock flush). They are not durability
+    /// operations — the journal and FLUSH ordering above remain the wire
+    /// contract.
+    journalCommitFn: ?*const fn (ctx: ?*anyopaque, pos: u32, dests: []const u32) bool = null,
+    journalCheckpointFn: ?*const fn (ctx: ?*anyopaque) void = null,
 
     pub fn readSector(self: SectorSource, lba: u64, out: *[sector_len]u8) bool {
         if (self.total_sectors != 0 and lba >= self.total_sectors) return false;
@@ -343,6 +360,141 @@ pub const SectorSource = struct {
     /// Drop the staged tag-entry set at a txn boundary.
     pub fn clearStaged(self: SectorSource) void {
         if (self.clearStagedFn) |f| f(self.ctx);
+    }
+
+    /// Merge a journaled tag home at checkpoint. Sources without the
+    /// sealed-txn hook write it verbatim — correct where no eager journal
+    /// entries can share the plaintext home.
+    pub fn mergeTagHome(self: SectorSource, home: u32, payload: *const [block_len]u8) bool {
+        const f = self.mergeTagHomeFn orelse return self.writeBlock(home, payload);
+        return f(self.ctx, home, payload);
+    }
+
+    /// Record a committed transaction's contiguous payload slots [pos+1,
+    /// pos+n] with their home dests. False means the overlay's fixed table
+    /// could not represent the commit — a writer invariant failure.
+    pub fn noteJournalCommit(self: SectorSource, pos: u32, dests: []const u32) bool {
+        const f = self.journalCommitFn orelse return true;
+        return f(self.ctx, pos, dests);
+    }
+
+    /// Drop all overlay entries after a checkpoint batch's final flush.
+    pub fn noteJournalCheckpoint(self: SectorSource) void {
+        if (self.journalCheckpointFn) |f| f(self.ctx);
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Journal overlay (ADR 0050 D4, #4007) — the bounded dest→journal read layer
+// ---------------------------------------------------------------------------
+
+/// The live deferred-checkpoint overlay. Entries are journal-order pairs;
+/// lookup scans newest-first. The table is bounded by the journal-region
+/// ceiling, not by workload: every entry consumes one payload block in the
+/// journal, so a represented batch can never exceed it.
+pub const JournalOverlay = struct {
+    inner: SectorSource,
+    entries: [max_journal_blocks]DestRef = undefined,
+    len: u32 = 0,
+
+    pub fn init(inner: SectorSource) JournalOverlay {
+        return .{ .inner = inner };
+    }
+
+    pub fn reset(self: *JournalOverlay) void {
+        self.len = 0;
+    }
+
+    fn selfOf(ctx: ?*anyopaque) *JournalOverlay {
+        return @ptrCast(@alignCast(ctx.?));
+    }
+
+    fn readSectorFn(ctx: ?*anyopaque, lba: u64, out: *[sector_len]u8) bool {
+        return selfOf(ctx).inner.readSector(lba, out);
+    }
+
+    fn writeSectorFn(ctx: ?*anyopaque, lba: u64, data: *const [sector_len]u8) bool {
+        return selfOf(ctx).inner.writeSector(lba, data);
+    }
+
+    fn flushFn(ctx: ?*anyopaque) bool {
+        return selfOf(ctx).inner.flush();
+    }
+
+    fn errFn(ctx: ?*anyopaque) Error {
+        return selfOf(ctx).inner.blockError();
+    }
+
+    fn readBlockFn(ctx: ?*anyopaque, blk: u32, out: *[block_len]u8) bool {
+        const self = selfOf(ctx);
+        var i = self.len;
+        while (i > 0) {
+            i -= 1;
+            const e = self.entries[i];
+            if (e.dest == blk) return self.inner.readBlock(e.src, out);
+        }
+        return self.inner.readBlock(blk, out);
+    }
+
+    fn writeBlockFn(ctx: ?*anyopaque, blk: u32, data: *const [block_len]u8) bool {
+        return selfOf(ctx).inner.writeBlock(blk, data);
+    }
+
+    fn stageBlockFn(ctx: ?*anyopaque, dest: u32, contents: *const [block_len]u8) u32 {
+        return selfOf(ctx).inner.stageBlock(dest, contents);
+    }
+
+    fn applyStagedFn(ctx: ?*anyopaque, home: u32, tagblk: *[block_len]u8) u32 {
+        return selfOf(ctx).inner.applyStaged(home, tagblk);
+    }
+
+    fn injectEntryFn(ctx: ?*anyopaque, dest: u32, entry: *const [tag_entry_len]u8) void {
+        selfOf(ctx).inner.injectEntry(dest, entry);
+    }
+
+    fn clearStagedFn(ctx: ?*anyopaque) void {
+        selfOf(ctx).inner.clearStaged();
+    }
+
+    fn mergeTagHomeFn(ctx: ?*anyopaque, home: u32, payload: *const [block_len]u8) bool {
+        return selfOf(ctx).inner.mergeTagHome(home, payload);
+    }
+
+    fn journalCommitFn(ctx: ?*anyopaque, pos: u32, dests: []const u32) bool {
+        const self = selfOf(ctx);
+        if (self.len + dests.len > self.entries.len) return false;
+        for (dests, 0..) |dest, i| {
+            self.entries[self.len] = .{ .dest = dest, .src = pos + 1 + @as(u32, @intCast(i)) };
+            self.len += 1;
+        }
+        return true;
+    }
+
+    fn journalCheckpointFn(ctx: ?*anyopaque) void {
+        selfOf(ctx).reset();
+    }
+
+    /// The read-through source every mounted operation uses. Writes pass
+    /// through unchanged — journal ordering remains the writer's explicit
+    /// contract; only reads gain the dest→journal substitution.
+    pub fn source(self: *JournalOverlay) SectorSource {
+        return .{
+            .ctx = self,
+            .total_sectors = self.inner.total_sectors,
+            .readFn = readSectorFn,
+            .writeFn = if (self.inner.writeFn != null) writeSectorFn else null,
+            .flushFn = if (self.inner.flushFn != null) flushFn else null,
+            .readBlockFn = readBlockFn,
+            .writeBlockFn = if (self.inner.writable()) writeBlockFn else null,
+            .errFn = if (self.inner.errFn != null) errFn else null,
+            .stageBlockFn = if (self.inner.stageBlockFn != null) stageBlockFn else null,
+            .applyStagedFn = if (self.inner.applyStagedFn != null) applyStagedFn else null,
+            .injectEntryFn = if (self.inner.injectEntryFn != null) injectEntryFn else null,
+            .clearStagedFn = if (self.inner.clearStagedFn != null) clearStagedFn else null,
+            .mergeTagHomeFn = if (self.inner.mergeTagHomeFn != null) mergeTagHomeFn else null,
+            .journalCommitFn = journalCommitFn,
+            .journalCheckpointFn = journalCheckpointFn,
+        };
     }
 };
 
@@ -609,6 +761,11 @@ pub const Volume = struct {
     /// the journal was clean or held only a torn tail). In-memory evidence
     /// for the boot log — never on disk.
     replayed: u32,
+    /// Deferred checkpointing (#4007): the next journal block the write
+    /// path appends at. In-memory only — recovery rediscovers ordering from
+    /// journal_applied plus the validated sequence chain. Reset to
+    /// journal_first after every completed checkpoint batch.
+    journal_cursor: u32 = 0,
 };
 
 /// The live volume state re-expressed as a Superblock record — the shape the
@@ -782,18 +939,18 @@ fn scanJournal(src: SectorSource, sb: Superblock, scratch: *[block_len]u8) Error
     return journalWalk(src, sb, scratch, null);
 }
 
-/// One journaled tag entry recovered from a sealed transaction's tag
-/// payload — the {nonce, tag} the replay's writeBlock(dest) must land.
-const TagEntry = struct { dest: u32, entry: [tag_entry_len]u8 };
-
 /// Replay the live journal transactions (ADR D5): each committed payload
 /// lands on its dest blocks, then FLUSH, then the ping-pong superblock
 /// update (journal_applied = last replayed seq, next_txn_seq = max), then
-/// FLUSH. Idempotent — the same bytes land on the same blocks.
+/// FLUSH. Idempotent — payload bytes and committed tag entries converge
+/// to the same state.
 ///
 /// On a sealed volume each transaction runs in two passes (ADR 0061
-/// #3104): the journaled tag homes land verbatim first and their entries
-/// are recovered, then every sealed dest's payload is written with its
+/// #3104): the journaled tag homes are read first and their entries for
+/// this transaction's sealed dests recovered; writing the plaintext home
+/// merges exactly those entries into the live home (later journal records
+/// can share it, so a verbatim block write would regress their eager
+/// entries). Every sealed dest's payload is then written with its
 /// committed {nonce, tag} injected — the checkpoint lands exactly the
 /// ciphertext the journal carries, so payload and tag always converge as
 /// one pair. A transaction with no tag payloads (a crafted or pre-M172f
@@ -801,7 +958,6 @@ const TagEntry = struct { dest: u32, entry: [tag_entry_len]u8 };
 fn replayJournal(src: SectorSource, sb: *Superblock, count: u32, scratch: *[block_len]u8) Error!void {
     var pos = sb.journal_first;
     var expected = sb.journal_applied + 1;
-    var entries: [max_payload]TagEntry = undefined;
     // Replay exactly the records journalWalk validated. A record that
     // re-validates torn — or any re-read that fails after validation —
     // means the source disagreed with its own answer (#3403): abort the
@@ -817,10 +973,9 @@ fn replayJournal(src: SectorSource, sb: *Superblock, count: u32, scratch: *[bloc
         // Re-read DESC (scratch currently holds COMMIT).
         try journalReread(src, pos, scratch);
         const desc = scratch.*;
-        var entries_n: usize = 0;
         if (sb.seal) |seal_| {
-            // Pass 1: the tag-home payloads land verbatim (plaintext
-            // region) and supply the entries pass 2 injects.
+            // Pass 1: read the tag-home payloads and merge their
+            // recovered entries into the live plaintext homes.
             for (0..n) |i| {
                 const dest = rd32(&desc, jd_entries + 8 * @as(usize, @intCast(i)));
                 if (dest < seal_.tag_first) continue;
@@ -830,11 +985,15 @@ fn replayJournal(src: SectorSource, sb: *Superblock, count: u32, scratch: *[bloc
                     const d2 = rd32(&desc, jd_entries + 8 * @as(usize, @intCast(j)));
                     if (d2 >= seal_.tag_first) continue;
                     const t = tagHomeFor(seal_.tag_first, d2);
-                    if (t.blk != dest or entries_n >= entries.len) continue;
-                    entries[entries_n] = .{ .dest = d2, .entry = tagblk[t.off..][0..tag_entry_len].* };
-                    entries_n += 1;
+                    if (t.blk != dest) continue;
+                    const entry = tagblk[t.off..][0..tag_entry_len].*;
+                    // Arm the pair before the tag-home write itself: the
+                    // seal layer merges exactly these entries into the
+                    // live plaintext home instead of regressing unrelated
+                    // journal entries with a verbatim block write.
+                    src.injectEntry(d2, &entry);
                 }
-                if (!src.writeBlock(dest, &tagblk)) return error.Io;
+                if (!src.mergeTagHome(dest, &tagblk)) return error.Io;
             }
         }
         // Pass 2: sealed dests land with their committed {nonce, tag}
@@ -846,12 +1005,6 @@ fn replayJournal(src: SectorSource, sb: *Superblock, count: u32, scratch: *[bloc
             }
             try journalReread(src, pos + 1 + @as(u32, @intCast(i)), scratch);
             const payload = scratch.*;
-            for (entries[0..entries_n]) |*e| {
-                if (e.dest == dest) {
-                    src.injectEntry(dest, &e.entry);
-                    break;
-                }
-            }
             if (!src.writeBlock(dest, &payload)) return error.Io;
         }
         replayed += 1;
@@ -870,6 +1023,37 @@ fn replayJournal(src: SectorSource, sb: *Superblock, count: u32, scratch: *[bloc
     if (!src.writeBlock(target_slot, &blk)) return error.Io;
     if (!src.flush()) return error.Io;
     sb.slot = @intCast(target_slot);
+}
+
+/// Checkpoint the whole live deferred batch (ADR D4, #4007): validate the
+/// committed journal prefix, replay it in sequence order, FLUSH, ping-pong
+/// the superblock, FLUSH, then reset the in-memory append cursor and drop
+/// the overlay. This is the runtime use of the same replay machinery mount
+/// recovery uses; there is no partial checkpoint.
+pub fn checkpoint(src: SectorSource, vol: *Volume, scratch: *[block_len]u8) Error!u32 {
+    if (vol.journal_cursor == 0) vol.journal_cursor = vol.journal_first;
+    if (vol.journal_cursor == vol.journal_first) return 0;
+    var sb = volumeSuperblock(vol.*, vol.sb_slot);
+    const live = try scanJournal(src, sb, scratch);
+    // Runtime checkpointing is never a prefix: the mount knows exactly how
+    // many committed generations its overlay carries. A short scan means
+    // the journal a commit flush reported durable no longer validates;
+    // refuse with the overlay intact rather than dropping the tail.
+    const outstanding = vol.next_txn_seq -| vol.journal_applied -| 1;
+    if (outstanding == 0) {
+        vol.journal_cursor = vol.journal_first;
+        src.noteJournalCheckpoint();
+        return 0;
+    }
+    if (live != outstanding) return error.BadJournal;
+    try replayJournal(src, &sb, live, scratch);
+    vol.seq = sb.seq;
+    vol.journal_applied = sb.journal_applied;
+    vol.next_txn_seq = sb.next_txn_seq;
+    vol.sb_slot = sb.slot;
+    vol.journal_cursor = vol.journal_first;
+    src.noteJournalCheckpoint();
+    return live;
 }
 
 /// Serialize one superblock sector (512 B; the caller zero-pads the rest of
@@ -992,6 +1176,7 @@ pub fn mountChecked(src: SectorSource, scratch: *[block_len]u8, st: ?*CheckState
         .seal = sb.seal,
         .alloc_hint = sb.data_first,
         .replayed = live,
+        .journal_cursor = sb.journal_first,
     };
 }
 
@@ -1556,9 +1741,10 @@ pub fn countFreeBits(map: []const u8, first_bit: u32, bits: u32) u64 {
 /// M160b (#2990): free data blocks on the volume the source carries —
 /// the chosen superblock's geometry, then the bbitmap's clear bits in
 /// [data_first, volume_blocks), one map block at a time. Read-only and
-/// never replayed: D4's boundary rule means a free-space query only ever
-/// runs when the journal is empty, so the on-disk bbitmap is already the
-/// committed truth.
+/// never replayed: the caller supplies the overlay-read source while a
+/// deferred batch is live, so the bitmap answer is the committed logical
+/// state; after a cold mount the journal has already replayed, so the
+/// on-disk bbitmap is already the committed truth.
 pub fn freeDataBlocks(src: SectorSource, scratch: *[block_len]u8) Error!u64 {
     const sb = try selectSuperblock(src);
     // The free-block count covers the data region only — on v2 the tag

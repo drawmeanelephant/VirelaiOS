@@ -32,7 +32,9 @@
 #     cannot read the disk" is the bet this leg turns into a gate.
 # A python assert runs mkfs.vlfs --check (built in setup) on the killed
 # image BEFORE its remount: only journal_torn/journal_unreplayed infos are
-# legal, and run 02/04/07 must then print `vlfs: replayed` when unreplayed
+# legal; a sealed image may also carry authenticated vz_tag_tear infos (the
+# ADR 0061/#3685 VZ minimal-length host artifact), and run 02/04/07 must
+# then print `vlfs: replayed` when unreplayed
 # txns were seen. Honesty bound: stop() preserves completed requests, so
 # this proves replay + ordering at completed-request granularity, not
 # FLUSH correctness under a host power cut (that is the class-A crash-state
@@ -49,7 +51,7 @@ vgate_note "K=5 consecutive full-spec runs green is the M100g acceptance record 
 # replay seq 1 to see the file at all; the home blocks for those regions
 # carry no trace of it.
 vgate_file mkreplay.py <<'PY'
-import struct, subprocess, sys
+import plistlib, re, struct, subprocess, sys, time
 from pathlib import Path
 
 BLK = 4096
@@ -57,6 +59,34 @@ BLK = 4096
 # ibitmap 514, bbitmap 515, itable 516..523, data region 524.. and the
 # root directory's dirent block is data_first = 524.
 JOURNAL_FIRST, IBITMAP, BBITMAP, ITABLE, DATA_FIRST = 2, 514, 515, 516, 524
+
+
+def detach_existing_image(path):
+    # diskutil image attachments deliberately survive VM exit (their write
+    # pipeline drains asynchronously). Rewriting the backing file under a
+    # stale attachment does not invalidate the kernel driver's served view:
+    # the next boot can read the pre-rewrite bytes. Eject any existing
+    # attachment for this path before replacing it; after the VM process
+    # has exited this is hygiene, not a race with a live writer.
+    target = str(Path(path).resolve())
+    info = plistlib.loads(subprocess.check_output(["hdiutil", "info", "-plist"]))
+    for image in info.get("images", []):
+        ipath = image.get("image-path")
+        if not ipath or str(Path(ipath).resolve()) != target:
+            continue
+        for ent in image.get("system-entities", []):
+            dev = ent.get("dev-entry", "")
+            if not re.fullmatch(r"/dev/disk[0-9]+", dev):
+                continue
+            for _ in range(20):
+                r = subprocess.run(["diskutil", "eject", dev],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if r.returncode == 0:
+                    break
+                time.sleep(0.1)
+            else:
+                raise SystemExit("could not eject stale image attachment " + dev)
+            print("stale image attachment ejected:", dev)
 
 
 def fnv(b):
@@ -140,11 +170,13 @@ if sys.argv[1] == "--seal":
     # crypto in this script).
     passfile, out = sys.argv[2], sys.argv[3]
     tmp = Path(out).with_suffix(".plain.img")
+    detach_existing_image(out)
     tmp.write_bytes(bytes(img))
     sealimg = Path(sys.argv[0]).resolve().parent / "sealimg"
     subprocess.check_call([str(sealimg), passfile, str(tmp), out])
     print("replay-s.img crafted+sealed: committed-uncheckpointed txn seq=1")
 else:
+    detach_existing_image(sys.argv[1])
     Path(sys.argv[1]).write_bytes(bytes(img))
     print("replay.img crafted: committed-uncheckpointed txn seq=1, 5 payloads")
 PY
@@ -629,7 +661,7 @@ vgate_assert 06 serial-absent 'vf: write disk:TAIL.BIN'
 vgate_assert 06 serial-absent 'swordfish'
 vgate_assert 06 serial-absent '[EXC] parking:'
 vgate_assert 06 python <<'PY'
-import os, subprocess, sys
+import os, re, subprocess, sys
 run = os.environ["RUN_DIR"]
 out = subprocess.run([run + "/mkfs.vlfs", "--check",
                       "--passphrase-file", run + "/pass.txt",
@@ -637,8 +669,13 @@ out = subprocess.run([run + "/mkfs.vlfs", "--check",
 open(run + "/killed-s1.findings", "w").write(out.stdout)
 if out.returncode != 0:
     sys.exit("killed vlfs-s.img has hard fsck findings:\n" + out.stdout)
+# ADR 0061/#3685: VZ can persist a tag field minimal-length even when the
+# guest never emits that form. mkfs.vlfs prints vz_tag_tear only after the
+# shifted tag AEAD-opens the block, so accept exactly that authenticated
+# host artifact; a tag failing every depth is still a hard checker failure.
+vz_tear = re.compile(r"info: vz_tag_tear: block [0-9]+ tag field torn depth (?:[1-9]|1[0-5]) \(VZ minimal-length artifact\)")
 for line in out.stdout.splitlines():
-    if not (line.startswith("info: journal_") or line == "check: clean"):
+    if not (line.startswith("info: journal_") or vz_tear.fullmatch(line) or line == "check: clean"):
         sys.exit("unexpected fsck line on killed sealed image: " + line)
 print("killed vlfs-s.img:", out.stdout.strip().replace("\n", " | "))
 PY

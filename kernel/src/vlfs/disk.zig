@@ -39,6 +39,10 @@ const Mount = struct {
 
 var active: ?Mount = null;
 var epoch_ctr: u64 = 0;
+/// The mounted volume's deferred dest→journal overlay (#4007). The Mount
+/// stores sources by value; this backing object must therefore live outside
+/// it for the life of the mount.
+var overlay_ctx: vlfs.JournalOverlay = undefined;
 /// The ADR refusal name of the last failed attach (static text), for the
 /// boot log. null when the last attach succeeded or none ran.
 pub var last_refusal: ?[]const u8 = null;
@@ -103,7 +107,9 @@ pub fn attach(src: vlfs.SectorSource) bool {
     active = null;
     for (&contained_files) |*f| f.* = .{};
     last_replayed = 0;
-    const vol = vlfs.mountChecked(src, &block_scratch, &check_state) catch |err| {
+    overlay_ctx = vlfs.JournalOverlay.init(src);
+    const overlay_src = overlay_ctx.source();
+    const vol = vlfs.mountChecked(overlay_src, &block_scratch, &check_state) catch |err| {
         last_refusal = if (check_state.check_error != null)
             std.fmt.bufPrint(&refusal_buf, "check={s}", .{vlfs.refusalName(err)}) catch "check=io_error"
         else
@@ -111,7 +117,7 @@ pub fn attach(src: vlfs.SectorSource) bool {
         return false;
     };
     epoch_ctr += 1;
-    active = .{ .src = src, .vol = vol, .epoch = epoch_ctr };
+    active = .{ .src = overlay_src, .vol = vol, .epoch = epoch_ctr };
     last_refusal = null;
     last_replayed = vol.replayed;
     return true;
@@ -364,6 +370,13 @@ pub fn attachBlk(ops: *const seal.PromptOps) bool {
         }
     }
     return attach(raw);
+}
+
+/// Free data-block count of the live mount, read through the same
+/// dest→journal overlay every other logical read uses.
+pub fn freeDataBlocks() vlfs.Error!u64 {
+    const m = try mountOr();
+    return vlfs.freeDataBlocks(m.src, &block_scratch);
 }
 
 // --- fs_metadata slot-79 backend (ADR D6: real ContainedOps) ---------------

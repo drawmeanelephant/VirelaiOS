@@ -294,22 +294,21 @@ type checker struct {
 	dek     *[KeyBytes]byte
 	volID   uint64
 	authBad map[uint32]bool
-	// The write frontier of the most recent checkpointed/committed txn
+	// The write frontier of the live checkpoint batch (or, on a drained
+	// journal, the most recent checkpointed/committed txn)
 	// (ADR 0061 residual, #3112/#3124): a hard vm.stop lands inside the
 	// checkpoint copy at 512 B request granularity, so a completed
 	// {home, tag} pair can be torn in the file view even though the guest
 	// tolerates it — replay rewrites the pair or the diverged bytes are
 	// never observed. A bad_block_auth inside the frontier is the
 	// informational journal_torn, not a hard verdict; anywhere else it
-	// stays hard. frontierDests holds the txn's dests; frontierLo/Hi is
-	// the contiguous span of tag-home indices the txn journaled — the
+	// stays hard. frontierDests holds the batch's dests; frontierSpans
+	// holds each transaction's contiguous span of tag-home indices — the
 	// metadata home through the data-dest homes — because the checkpoint
 	// stream churns that whole span and a stranded sector of any home in
-	// it tears a covered entry the same way (hi < lo when the txn
-	// journaled no tag homes).
+	// it tears a covered entry the same way.
 	frontierDests map[uint32]bool
-	frontierLo    int
-	frontierHi    int
+	frontierSpans [][2]int
 }
 
 func (c *checker) fail(code, format string, args ...any) {
@@ -363,7 +362,7 @@ func (c *checker) plain(b uint32) []byte {
 }
 
 // atFrontier reports whether block b sits at the write frontier of the
-// most recent checkpointed/committed txn: a dest of it, or a sealed block
+// live checkpoint batch (or most recent drained txn): a dest of it, or a sealed block
 // whose tag entry lives in the contiguous span of tag homes the txn
 // journaled. See the checker field comment for the kill-time shape this
 // tolerates.
@@ -371,30 +370,44 @@ func (c *checker) atFrontier(b uint32) bool {
 	if c.frontierDests[b] {
 		return true
 	}
-	if c.frontierHi < 0 || b < 2 || b >= c.g.TagFirst {
+	if b < 2 || b >= c.g.TagFirst {
 		return false
 	}
 	idx := int((b - 2) / TagEntriesPerBlock)
-	return idx >= c.frontierLo && idx <= c.frontierHi
+	for _, span := range c.frontierSpans {
+		if idx >= span[0] && idx <= span[1] {
+			return true
+		}
+	}
+	return false
 }
 
-// setFrontier records the most recent txn's dest set as the write
-// frontier: the dests themselves plus the min-to-max span of tag-home
-// indices among them (a sealed dest's own tag home always rides in the
-// same txn, so the span already covers every journaled dest).
+// setFrontier records one transaction's dest set in the write frontier:
+// the dests themselves plus the min-to-max span of tag-home indices among
+// them (a sealed dest's own tag home always rides in the same txn, so the
+// span already covers every journaled dest). Deferred checkpointing makes
+// the frontier the union of the whole live batch's per-transaction spans:
+// a batch checkpoint writes every transaction's homes before its first
+// checkpoint FLUSH, so a kill in that window can strand a sector belonging
+// to any of them.
 func (c *checker) setFrontier(dests []uint32) {
-	c.frontierDests = map[uint32]bool{}
-	c.frontierLo, c.frontierHi = 1<<30, -1
+	if c.frontierDests == nil {
+		c.frontierDests = map[uint32]bool{}
+	}
+	lo, hi := 1<<30, -1
 	for _, d := range dests {
 		c.frontierDests[d] = true
 		if d >= c.g.TagFirst && d < c.g.VolumeBlocks {
-			if idx := int(d - c.g.TagFirst); idx < c.frontierLo {
-				c.frontierLo = idx
+			if idx := int(d - c.g.TagFirst); idx < lo {
+				lo = idx
 			}
-			if idx := int(d - c.g.TagFirst); idx > c.frontierHi {
-				c.frontierHi = idx
+			if idx := int(d - c.g.TagFirst); idx > hi {
+				hi = idx
 			}
 		}
+	}
+	if hi >= lo {
+		c.frontierSpans = append(c.frontierSpans, [2]int{lo, hi})
 	}
 }
 
@@ -438,7 +451,12 @@ func (c *checker) plainJournal(b uint32) []byte {
 	if c.dek == nil {
 		return stored
 	}
-	out, ok := c.sealOpen(b, stored)
+	// Journal records authenticate against the stored tag home, never the
+	// as-replayed overlay: their entries are written eagerly with the
+	// record, and a journaled tag-home payload is a checkpoint carrier for
+	// data dests. Using that payload here would let an older snapshot hide
+	// later journal entries the guest still reads from the live home.
+	out, ok := c.sealOpenEntry(b, stored, c.tagSlotStored(b))
 	if !ok && !c.authBad[b] {
 		c.authBad[b] = true
 		c.note("journal_torn", "journal block %d fails AEAD open", b)
@@ -455,7 +473,10 @@ func (c *checker) plainJournal(b uint32) []byte {
 // depth is retried; a shifted form that opens is the true tag, reported
 // as informational vz_tag_tear rather than bad_block_auth.
 func (c *checker) sealOpen(b uint32, stored []byte) ([]byte, bool) {
-	e := c.tagSlot(b)
+	return c.sealOpenEntry(b, stored, c.tagSlot(b))
+}
+
+func (c *checker) sealOpenEntry(b uint32, stored []byte, e []byte) ([]byte, bool) {
 	var nonce [aeadNonceLen]byte
 	var tag [aeadTagLen]byte
 	copy(nonce[:], e[:aeadNonceLen])
@@ -485,6 +506,15 @@ func (c *checker) sealOpen(b uint32, stored []byte) ([]byte, bool) {
 func (c *checker) tagSlot(b uint32) []byte {
 	slot := b - 2
 	blk := c.read(c.g.TagFirst + slot/TagEntriesPerBlock)
+	return blk[uint64(slot%TagEntriesPerBlock)*TagEntryBytes:][:TagEntryBytes]
+}
+
+// tagSlotStored reads the same slot from the image as stored, bypassing
+// the journal overlay. Journal-record authentication uses this view; home
+// authentication uses tagSlot's as-replayed view.
+func (c *checker) tagSlotStored(b uint32) []byte {
+	slot := b - 2
+	blk := block(c.img, c.g.TagFirst+slot/TagEntriesPerBlock)
 	return blk[uint64(slot%TagEntriesPerBlock)*TagEntryBytes:][:TagEntryBytes]
 }
 
@@ -610,7 +640,6 @@ func checkImage(img []byte, pass []byte) []finding {
 	end := c.g.JournalFirst + c.g.JournalBlocks
 	expected := sb.journalApplied + 1
 	var live int
-	var lastDests []uint32
 scan:
 	for pos < end {
 		desc := c.plainJournal(pos)
@@ -658,7 +687,7 @@ scan:
 		for i := uint32(0); i < n; i++ {
 			c.overlay[dests[i]] = c.plainJournal(pos + 1 + i)
 		}
-		lastDests = dests
+		c.setFrontier(dests)
 		expected++
 		live++
 		pos += n + 2
@@ -667,15 +696,14 @@ scan:
 		c.note("journal_unreplayed", "%d committed transaction(s) pending", live)
 	}
 
-	// The write frontier is bounded by the most recent txn the journal
-	// still describes: the last live record, else the head DESC — the
-	// last applied txn on a drained journal or one torn mid-commit, whose
-	// writes are still the newest thing on the device.
+	// A live batch already added every transaction to the frontier while
+	// scanning. On a drained journal fall back to the head DESC — the last
+	// applied txn or one torn mid-commit, whose writes are still the newest
+	// thing on the device.
 	if live == 0 {
-		lastDests, _ = c.headTxnDests()
-	}
-	if lastDests != nil {
-		c.setFrontier(lastDests)
+		if dests, ok := c.headTxnDests(); ok {
+			c.setFrontier(dests)
+		}
 	}
 
 	// On a sealed volume authenticate the whole sealed span against the
