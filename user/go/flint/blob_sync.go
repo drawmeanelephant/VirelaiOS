@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"sort"
 
 	"virelai/flintstore"
@@ -19,16 +21,17 @@ const maxBlobWireBytes = flintstore.MaxBlobWireBytes
 type blobAtomNeed struct {
 	rel  string
 	name string
-	keys []string // M215b name-aware first, M215a hash-only fallback
+	v2   string
+	v1   string
 }
 
 type blobFileNeed struct {
 	rel      string
 	fileKeys []string // M215b name-aware first, M215a hash-only fallback
-	atoms    []blobAtomNeed
+	atoms    []StoredAtom
 }
 
-func blobNeedsForAtoms(atoms []StoredAtom) ([]blobFileNeed, error) {
+func fileBlobNeeds(atoms []StoredAtom) ([]blobFileNeed, error) {
 	byFile, files := groupAtomsByFile(atoms)
 	out := make([]blobFileNeed, 0, len(files))
 	for _, rel := range files {
@@ -41,19 +44,7 @@ func blobNeedsForAtoms(atoms []StoredAtom) ([]blobFileNeed, error) {
 		if err != nil {
 			return nil, err
 		}
-		need := blobFileNeed{rel: rel, fileKeys: []string{fileV2, fileV1}}
-		for _, a := range group {
-			keyV2, err := atomBodyKey(a)
-			if err != nil {
-				return nil, err
-			}
-			need.atoms = append(need.atoms, blobAtomNeed{
-				rel:  rel,
-				name: a.Name,
-				keys: []string{keyV2, a.Hash},
-			})
-		}
-		out = append(out, need)
+		out = append(out, blobFileNeed{rel: rel, fileKeys: []string{fileV2, fileV1}, atoms: group})
 	}
 	return out, nil
 }
@@ -78,19 +69,12 @@ func blobAtomNeedsForTables(tables ...[]StoredAtom) ([]blobAtomNeed, error) {
 			out = append(out, blobAtomNeed{
 				rel:  a.Span.File,
 				name: a.Name,
-				keys: []string{keyV2, a.Hash},
+				v2:   keyV2,
+				v1:   a.Hash,
 			})
 		}
 	}
 	return out, nil
-}
-
-func localBlobBody(fs FS, root, key string) ([]byte, bool, error) {
-	body, err := readBlob(fs, root, key)
-	if err != nil {
-		return nil, false, err
-	}
-	return body, body != nil, nil
 }
 
 func refusalIs(err error, names ...string) bool {
@@ -116,22 +100,11 @@ func (c *syncClient) blobWrite(key string, body []byte) error {
 	if err != nil {
 		return err
 	}
-	if _, err := c.checkOK(obj, seq); err != nil {
-		return err
-	}
-	if c.blobPresent == nil {
-		c.blobPresent = map[string]bool{}
-	}
-	c.blobPresent[key] = true
-	return nil
+	_, err = c.checkOK(obj, seq)
+	return err
 }
 
 func (c *syncClient) blobRead(key string) ([]byte, error) {
-	if c.blobBodies != nil {
-		if body, ok := c.blobBodies[key]; ok {
-			return append([]byte(nil), body...), nil
-		}
-	}
 	seq := c.nextSeq()
 	req := `{"op":"blob_read","seq":` + vi.Itoa64(int64(seq)) + `,"key":` + q(key) + `}`
 	resp, err := c.send([]byte(req))
@@ -165,315 +138,208 @@ func (c *syncClient) blobRead(key string) ([]byte, error) {
 	if len(body) > maxBlobWireBytes {
 		return nil, refuse("remote_malformed", "blob exceeds wire bound")
 	}
-	if c.blobPresent == nil {
-		c.blobPresent = map[string]bool{}
-	}
-	c.blobPresent[key] = true
 	return body, nil
 }
 
-func (c *syncClient) blobKnownRemote(key string) bool {
-	return c.blobPresent != nil && c.blobPresent[key]
+// readRemoteCandidate distinguishes absence from an occupied, oversized key.
+// The latter cannot accept a replacement in a first-write-wins lane.
+func (c *syncClient) readRemoteCandidate(key string) (body []byte, oversized bool, err error) {
+	body, err = c.blobRead(key)
+	switch {
+	case refusalIs(err, "blob_missing"):
+		return nil, false, nil
+	case refusalIs(err, "blob_too_large"):
+		return nil, true, nil
+	default:
+		return body, false, err
+	}
 }
 
-// remoteBlobPresent probes one key. Missing or oversized bodies are both
-// "not usable here"; transport and server failures remain hard errors.
-func (c *syncClient) remoteBlobPresent(key string) (bool, error) {
-	if c.blobKnownRemote(key) {
-		return true, nil
-	}
-	_, err := c.blobRead(key)
-	if err == nil {
-		return true, nil
-	}
-	if refusalIs(err, "blob_missing", "blob_too_large") {
-		return false, nil
-	}
-	return false, err
-}
-
-func (c *syncClient) uploadOneLocalBlob(fs FS, root, key string) (bool, bool, error) {
-	if c.blobUnsupported {
-		return true, false, nil
-	}
-	body, ok, err := localBlobBody(fs, root, key)
-	if err != nil || !ok {
-		return false, false, err
-	}
-	if len(body) > maxBlobWireBytes {
-		return false, true, nil
-	}
-	if c.blobKnownRemote(key) {
-		return true, false, nil
-	}
-	present, err := c.remoteBlobPresent(key)
-	if err != nil {
-		if refusalIs(err, "usage") {
-			c.blobUnsupported = true
-			return true, false, nil
-		}
-		return false, false, err
-	}
-	if present {
-		return true, false, nil
-	}
-	if err := c.blobWrite(key, body); err != nil {
-		// spec_rev-3/history-only servers answer usage for an unknown op.
-		// Preserve append compatibility with them; a blob-aware pull still
-		// fails closed if the body never becomes fetchable.
-		if refusalIs(err, "usage") {
-			c.blobUnsupported = true
-			return true, false, nil
-		}
-		return false, false, err
-	}
-	return true, false, nil
-}
-
-// uploadAtomNeeds publishes required Atom bodies. A body is acceptable only
-// when a transportable local copy exists or the remote already carries one of
-// its keys; required replication never depends on the optional file lane.
-func (c *syncClient) uploadAtomNeeds(fs FS, root string, atomNeeds []blobAtomNeed) error {
-	for _, atomNeed := range atomNeeds {
-		uploaded := false
-		oversized := false
-		// Prefer a correct name-aware body anywhere over a legacy hash-only
-		// fallback everywhere; the fallback cannot prove which declaration name
-		// its raw bytes carry.
-		for pass := 0; pass < 2 && !uploaded; pass++ {
-			keys := atomNeed.keys[:1]
-			if pass == 1 {
-				keys = atomNeed.keys[1:]
-			}
-			for _, key := range keys {
-				ok, big, err := c.uploadOneLocalBlob(fs, root, key)
-				if err != nil {
-					return err
-				}
-				oversized = oversized || big
-				if ok {
-					uploaded = true
-					break
-				}
-			}
-			if uploaded {
-				break
-			}
-			for _, key := range keys {
-				present, err := c.remoteBlobPresent(key)
-				if err != nil {
-					return err
-				}
-				if present {
-					uploaded = true
-					break
-				}
-			}
-		}
-		if !uploaded {
-			if oversized {
-				return refuse("blob_too_large", atomNeed.name)
-			}
-			return refuse("blob_missing", atomNeed.name)
-		}
-	}
-	return nil
-}
-
-// uploadOptionalFileBlobs replicates exact file representations after all
-// required Atom bodies are accounted for. File blobs are deliberately
-// best-effort: lane exhaustion or an absent/oversized optional body must not
-// block synthesis from the mandatory Atom lane.
-func (c *syncClient) uploadOptionalFileBlobs(fs FS, root string, atoms []StoredAtom) error {
-	needs, err := blobNeedsForAtoms(atoms)
+// planAtomUpload selects the remote body or a local candidate for the v2
+// slot. A local v1 body can populate that slot only after validation against
+// the name-aware identity.
+func (c *syncClient) planAtomUpload(fs FS, root string, need blobAtomNeed, bodies, pending map[string][]byte) error {
+	v2, remoteV2Big, err := c.readRemoteCandidate(need.v2)
 	if err != nil {
 		return err
 	}
-	for _, fileNeed := range needs {
-		done := false
-		for _, key := range fileNeed.fileKeys {
-			if c.blobKnownRemote(key) {
-				done = true
-				break
-			}
-			ok, _, err := c.uploadOneLocalBlob(fs, root, key)
-			if err != nil {
-				if refusalIs(err, "store_too_large") {
-					continue
-				}
-				return err
-			}
-			if ok {
-				done = true
-				break
-			}
-			present, err := c.remoteBlobPresent(key)
-			if err != nil {
-				return err
-			}
-			if present {
-				done = true
-				break
-			}
-		}
-		_ = done // absence is legal for an optional representation
-	}
-	return nil
-}
-
-// remoteAtomBodies reads the first available key for every required Atom in
-// v2-before-v1 order. blob_write is first-write-wins, so neither a write
-// acknowledgement nor key existence can prove which bytes the remote carries;
-// these reads are the pre-append evidence and are cached inside syncClient.
-func (c *syncClient) remoteAtomBodies(atomNeeds []blobAtomNeed) (map[string][]byte, error) {
-	bodies := map[string][]byte{}
-	for _, atomNeed := range atomNeeds {
-		found := false
-		oversized := false
-		for pass := 0; pass < 2 && !found; pass++ {
-			keys := atomNeed.keys[:1]
-			if pass == 1 {
-				keys = atomNeed.keys[1:]
-			}
-			for _, key := range keys {
-				body, err := c.blobRead(key)
-				if err == nil {
-					bodies[key] = body
-					found = true
-					break
-				}
-				if refusalIs(err, "blob_missing") {
-					continue
-				}
-				if refusalIs(err, "blob_too_large") {
-					oversized = true
-					continue
-				}
-				return nil, err
-			}
-		}
-		if !found {
-			if oversized {
-				return nil, refuse("blob_too_large", atomNeed.name)
-			}
-			return nil, refuse("blob_missing", atomNeed.name)
-		}
-	}
-	return bodies, nil
-}
-
-// validateRemoteAtomTablesMaterializable proves the exact remote content lane
-// can synthesize every head before the first append publishes that history.
-func (c *syncClient) validateRemoteAtomTablesMaterializable(atomNeeds []blobAtomNeed, tables ...[]StoredAtom) error {
-	if c.blobUnsupported {
+	if v2 != nil {
+		bodies[need.v2] = v2
 		return nil
 	}
-	bodies, err := c.remoteAtomBodies(atomNeeds)
+	var localV2Big bool
+	if !remoteV2Big {
+		local, err := readBlob(fs, root, need.v2)
+		if err != nil {
+			return err
+		}
+		localV2Big = len(local) > maxBlobWireBytes
+		if local != nil && !localV2Big {
+			bodies[need.v2], pending[need.v2] = local, local
+			return nil
+		}
+	}
+	if bodies[need.v1] != nil {
+		return nil // another name already read this hash-only fallback
+	}
+	v1, remoteV1Big, err := c.readRemoteCandidate(need.v1)
 	if err != nil {
 		return err
 	}
-	return validateAtomTablesMaterializableWithSource(tables, atomBodySourceFromMap(bodies))
+	if v1 != nil {
+		bodies[need.v1] = v1
+		return nil
+	}
+	local, err := readBlob(fs, root, need.v1)
+	if err != nil {
+		return err
+	}
+	if local != nil && !remoteV2Big && len(local) <= maxBlobWireBytes {
+		bodies[need.v2], pending[need.v2] = local, local
+		return nil
+	}
+	if remoteV2Big || localV2Big || remoteV1Big || len(local) > maxBlobWireBytes {
+		return refuse("blob_too_large", need.name)
+	}
+	return refuse("blob_missing", need.name)
 }
 
-// uploadBlobsForAtomSets publishes content for finalAtoms plus the union of
-// every crash-publishable head in coverageTables. Required Atom bodies go
-// first; exact file bodies for the final head are best-effort replicas. The
-// mandatory lane is read back and materialized before signed history may
-// append because first-write-wins can make an acknowledgement mean "some
-// older body", not "the body just sent".
+// uploadOptionalFileBlobs replicates verified exact source when available.
+// Only v2 keys receive new uploads; legacy files can supply their bytes.
+func (c *syncClient) uploadOptionalFileBlobs(fs FS, root string, atoms []StoredAtom) error {
+	needs, err := fileBlobNeeds(atoms)
+	if err != nil {
+		return err
+	}
+	for _, need := range needs {
+		for _, key := range need.fileKeys {
+			body, err := readBlob(fs, root, key)
+			if err != nil || body == nil || len(body) > maxBlobWireBytes || verifyFileBody(need.rel, body, need.atoms) != nil {
+				continue
+			}
+			v2 := need.fileKeys[0]
+			remote, oversized, err := c.readRemoteCandidate(v2)
+			if err != nil {
+				return err
+			}
+			if remote == nil && !oversized {
+				if err := c.blobWrite(v2, body); err != nil && !refusalIs(err, "store_too_large") {
+					return err
+				}
+			}
+			break
+		}
+	}
+	return nil
+}
+
+// uploadBlobsForAtomSets proves the prospective remote lane before writing
+// any body, then checks which bytes landed before history can be appended.
 func (c *syncClient) uploadBlobsForAtomSets(fs FS, root string, finalAtoms []StoredAtom, coverageTables ...[]StoredAtom) error {
 	tables := append([][]StoredAtom{finalAtoms}, coverageTables...)
 	atomNeeds, err := blobAtomNeedsForTables(tables...)
 	if err != nil {
 		return err
 	}
-	if err := c.uploadAtomNeeds(fs, root, atomNeeds); err != nil {
+	if c.blobUnsupported {
+		return nil
+	}
+	bodies, pending := map[string][]byte{}, map[string][]byte{}
+	for _, need := range atomNeeds {
+		if err := c.planAtomUpload(fs, root, need, bodies, pending); err != nil {
+			// Keep compatibility with spec_rev-3 history-only servers.
+			if refusalIs(err, "usage") {
+				c.blobUnsupported = true
+				return nil
+			}
+			return err
+		}
+	}
+	source := atomBodySourceFromMap(bodies)
+	if err := validateAtomTablesMaterializableWithSource(tables, source); err != nil {
 		return err
 	}
-	if err := c.validateRemoteAtomTablesMaterializable(atomNeeds, tables...); err != nil {
-		return err
+	changed := false
+	for _, need := range atomNeeds {
+		key := need.v2
+		body, ok := pending[key]
+		if !ok {
+			continue
+		}
+		if err := c.blobWrite(key, body); err != nil {
+			return err
+		}
+		// Read back the actual winner in case another writer filled the
+		// slot after the absent probe.
+		actual, err := c.blobRead(key)
+		if err != nil {
+			return err
+		}
+		changed = changed || !bytes.Equal(actual, body)
+		bodies[key] = actual
+	}
+	if changed {
+		if err := validateAtomTablesMaterializableWithSource(tables, source); err != nil {
+			return err
+		}
 	}
 	return c.uploadOptionalFileBlobs(fs, root, finalAtoms)
 }
 
-func (c *syncClient) fetchOptionalFileBlob(fs FS, root string, fileNeed blobFileNeed) error {
-	for _, key := range fileNeed.fileKeys {
-		_, ok, err := localBlobBody(fs, root, key)
+func (c *syncClient) fetchOptionalFileBlob(fs FS, root string, need blobFileNeed) error {
+	for _, key := range need.fileKeys {
+		local, err := readBlob(fs, root, key)
 		if err != nil {
-			return err
+			continue
 		}
-		if ok {
-			return nil
-		}
-	}
-	for _, key := range fileNeed.fileKeys {
-		body, err := c.blobRead(key)
-		if err != nil {
-			if refusalIs(err, "blob_missing", "blob_too_large") {
-				continue
+		if local != nil {
+			if verifyFileBody(need.rel, local, need.atoms) == nil {
+				return nil
 			}
+			continue // an occupied slot cannot be repaired by a fetch
+		}
+		body, _, err := c.readRemoteCandidate(key)
+		if err != nil {
 			return err
 		}
-		return storeBlob(fs, root, key, body)
+		if body != nil && verifyFileBody(need.rel, body, need.atoms) == nil {
+			return storeBlob(fs, root, key, body)
+		}
 	}
 	return nil
 }
 
-func (c *syncClient) fetchOneAtomBlob(fs FS, root, rel string, atomNeed blobAtomNeed, staged map[string][]byte) error {
+func (c *syncClient) fetchOneAtomBlob(fs FS, root string, need blobAtomNeed, staged map[string][]byte) error {
 	oversized := false
-	for pass := 0; pass < 2; pass++ {
-		keys := atomNeed.keys[:1]
-		if pass == 1 {
-			keys = atomNeed.keys[1:]
+	for _, key := range []string{need.v2, need.v1} {
+		local, err := readBlob(fs, root, key)
+		if err != nil {
+			return err
 		}
-		for _, key := range keys {
-			_, ok, err := localBlobBody(fs, root, key)
-			if err != nil {
-				return err
-			}
-			if ok {
-				return nil
-			}
+		if local != nil || staged[key] != nil {
+			return nil
 		}
-		for _, key := range keys {
-			body, err := c.blobRead(key)
-			if err != nil {
-				if refusalIs(err, "blob_missing") {
-					continue
-				}
-				if refusalIs(err, "blob_too_large") {
-					oversized = true
-					continue
-				}
-				return err
-			}
-			staged[key] = append([]byte(nil), body...)
+		body, big, err := c.readRemoteCandidate(key)
+		if err != nil {
+			return err
+		}
+		oversized = oversized || big
+		if body != nil {
+			staged[key] = body
 			return nil
 		}
 	}
 	if oversized {
-		return refuse("blob_too_large", rel+" "+atomNeed.name)
+		return refuse("blob_too_large", need.rel+" "+need.name)
 	}
-	return refuse("blob_missing", rel+" "+atomNeed.name)
+	return refuse("blob_missing", need.rel+" "+need.name)
 }
 
-// atomBodySourceWithOverlay reads staged bytes before the committed local
-// lane, preserving the v2-before-v1 lookup order for each Atom. It is the
-// fetch-side pre-commit view: validation can prove remote bytes before they
-// become first-write-wins local state.
+// atomBodySourceWithOverlay models the committed lane after the staged
+// writes: v2 precedes v1, and a local key keeps its first-written bytes.
 func atomBodySourceWithOverlay(fs FS, root string, overlay map[string][]byte) func(StoredAtom) ([]byte, error) {
 	return func(a StoredAtom) ([]byte, error) {
-		key, err := atomBodyKey(a)
-		if err != nil {
-			return nil, err
-		}
-		if body, ok := overlay[key]; ok {
-			return body, nil
-		}
-		if body, ok := overlay[a.Hash]; ok {
-			return body, nil
-		}
-		return readAtomBody(fs, root, a)
+		return readAtomBodyWithOverlay(fs, root, a, overlay)
 	}
 }
 
@@ -498,25 +364,24 @@ func atomBodySourceFromMap(bodies map[string][]byte) func(StoredAtom) ([]byte, e
 // can synthesize every file version that history may publish. The emitter
 // reparses its synthesis against the signed Atom identities; running it here
 // turns a stale hash-only fallback or poisoned first-write body into a
-// pre-publication refusal instead of a later checkout failure. File versions
-// repeat across heads, so the file-identity key dedupes the parse work.
+// pre-publication refusal instead of a later checkout failure. Repeated
+// versions can share a proof only when their identities and spans match.
 func validateAtomTablesMaterializableWithSource(tables [][]StoredAtom, source func(StoredAtom) ([]byte, error)) error {
-	validated := map[string]bool{}
+	validated := map[string][]StoredAtom{}
 	for _, atoms := range tables {
 		byFile, files := groupAtomsByFile(atoms)
 		for _, rel := range files {
 			group := byFile[rel]
-			key, err := fileBlobKey(rel, group)
-			if err != nil {
-				return err
-			}
-			if validated[key] {
+			if slices.EqualFunc(validated[rel], group, func(a, b StoredAtom) bool {
+				return a.Kind == b.Kind && a.Name == b.Name && a.Hash == b.Hash &&
+					a.SigHash == b.SigHash && a.Span == b.Span
+			}) {
 				continue
 			}
 			if _, err := emitCanonicalFileWithBodySource(rel, group, source); err != nil {
 				return err
 			}
-			validated[key] = true
+			validated[rel] = group
 		}
 	}
 	return nil
@@ -534,7 +399,7 @@ func (c *syncClient) fetchBlobsForAtomSets(fs FS, root string, finalAtoms []Stor
 	}
 	staged := map[string][]byte{}
 	for _, atomNeed := range atomNeeds {
-		if err := c.fetchOneAtomBlob(fs, root, atomNeed.rel, atomNeed, staged); err != nil {
+		if err := c.fetchOneAtomBlob(fs, root, atomNeed, staged); err != nil {
 			return err
 		}
 	}
@@ -551,7 +416,7 @@ func (c *syncClient) fetchBlobsForAtomSets(fs FS, root string, finalAtoms []Stor
 			return err
 		}
 	}
-	needs, err := blobNeedsForAtoms(finalAtoms)
+	needs, err := fileBlobNeeds(finalAtoms)
 	if err != nil {
 		return err
 	}

@@ -343,21 +343,24 @@ type fakeStream struct {
 }
 
 type fakeServer struct {
-	streams       map[string]*fakeStream
-	blobs         map[string][]byte
-	disableBlobs  bool
-	authKey       *[32]byte
-	authed        bool
-	nonce         string
-	nonceSeq      uint64
-	appendBatches []int
+	streams         map[string]*fakeStream
+	blobs           map[string][]byte
+	blobReads       map[string]int
+	beforeBlobWrite func(string)
+	disableBlobs    bool
+	authKey         *[32]byte
+	authed          bool
+	nonce           string
+	nonceSeq        uint64
+	appendBatches   []int
 }
 
 func newFakeServer() *fakeServer {
 	return &fakeServer{
-		streams: map[string]*fakeStream{},
-		blobs:   map[string][]byte{},
-		nonce:   "000102030405060708090a0b0c0d0e0f",
+		streams:   map[string]*fakeStream{},
+		blobs:     map[string][]byte{},
+		blobReads: map[string]int{},
+		nonce:     "000102030405060708090a0b0c0d0e0f",
 	}
 }
 
@@ -519,6 +522,9 @@ func (s *fakeServer) handle(reqLine []byte) []byte {
 		if len(body) > maxBlobWireBytes {
 			return refuseResp(seq, "blob_too_large", "")
 		}
+		if s.beforeBlobWrite != nil {
+			s.beforeBlobWrite(key)
+		}
 		if _, ok := s.blobs[key]; !ok {
 			s.blobs[key] = append([]byte(nil), body...)
 		}
@@ -531,6 +537,7 @@ func (s *fakeServer) handle(reqLine []byte) []byte {
 		if len(key) != 64 {
 			return refuseResp(seq, "blob_malformed", "")
 		}
+		s.blobReads[key]++
 		body, ok := s.blobs[key]
 		if !ok {
 			return refuseResp(seq, "blob_missing", key)

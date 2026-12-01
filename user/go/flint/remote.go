@@ -206,8 +206,6 @@ type syncClient struct {
 	seq             uint64
 	rx              []byte
 	inListHint      bool
-	blobPresent     map[string]bool
-	blobBodies      map[string][]byte
 	blobUnsupported bool
 }
 

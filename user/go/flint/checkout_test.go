@@ -310,3 +310,64 @@ func TestCheckoutCanonicalSynthesis(t *testing.T) {
 		t.Fatal("synthesized file re-parses to a different Atom set")
 	}
 }
+
+func TestCheckoutSynthesizesSeparateConstGroups(t *testing.T) {
+	h := newTestHarness(t)
+	const rel = "decls.go"
+	src := []byte(`package p
+
+const (
+	A = iota
+	B
+)
+
+const (
+	C, D = iota, iota+10
+	E, F
+)
+`)
+	writeFile(t, h, "/host/src/"+rel, src)
+	atoms := parseTree(t, h, "/host/src", []string{rel})
+	if err := storeFileBodies(h.fs, h.root, rel, src, atoms); err != nil {
+		t.Fatal(err)
+	}
+	got, err := emitCanonicalFile(h.fs, h.root, rel, atoms)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "package p\n\nconst (\nA = iota\nB\n)\n\nconst (\nC, D = iota, iota+10\nE, F\n)\n"
+	if string(got) != want {
+		t.Fatalf("synthesis changed const groups or duplicated a spec:\n%s", got)
+	}
+}
+
+func TestCheckoutIgnoresCorruptOptionalFileBody(t *testing.T) {
+	h := newTestHarness(t)
+	const rel = "decls.go"
+	writeFile(t, h, "/host/src/"+rel, []byte("package p\nvar A, B = 1, 2\n"))
+	for _, step := range [][]string{
+		{"init", "--name=w", "--src=/host/src"},
+		{"add", "/host/src"},
+		{"commit", "-m", "base"},
+	} {
+		if rc, logs := h.runCmd(step...); rc != 0 {
+			t.Fatalf("%v: %v", step, logs)
+		}
+	}
+	atoms := replayHeadAtoms(t, h, "main")
+	key, err := fileBlobKey(rel, atoms)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, h, blobPath(h.root, key), []byte("package p\nvar Wrong = 3\n"))
+	if rc, logs := h.runCmd("checkout", "--stream=main", "--dir=/host/out"); rc != 0 {
+		t.Fatalf("checkout with corrupt optional file: %v", logs)
+	}
+	got, err := h.fs.ReadFile("/host/out/"+rel, MaxFileReadBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyFileBody(rel, got, atoms); err != nil {
+		t.Fatalf("synthesized output failed identity check: %v", err)
+	}
+}
