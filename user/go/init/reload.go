@@ -9,6 +9,18 @@ import (
 )
 
 func cloneService(s svcmanifest.Service) svcmanifest.Service {
+	if s.Mem != nil {
+		v := *s.Mem
+		s.Mem = &v
+	}
+	if s.CPU != nil {
+		v := *s.CPU
+		s.CPU = &v
+	}
+	if s.Log != nil {
+		v := *s.Log
+		s.Log = &v
+	}
 	s.Argv = append([]string(nil), s.Argv...)
 	s.Requires = append([]string(nil), s.Requires...)
 	s.Wants = append([]string(nil), s.Wants...)
@@ -36,9 +48,22 @@ func sameStrings(a, b []string) bool {
 	return true
 }
 
+func sameMemory(a, b *svcmanifest.MemoryResource) bool {
+	return a == nil && b == nil || a != nil && b != nil && *a == *b
+}
+
+func sameCPU(a, b *svcmanifest.CPUResource) bool {
+	return a == nil && b == nil || a != nil && b != nil && *a == *b
+}
+
+func sameLog(a, b *svcmanifest.LogResource) bool {
+	return a == nil && b == nil || a != nil && b != nil && *a == *b
+}
+
 func sameIdentity(a, b svcmanifest.Service) bool {
 	return a.Name == b.Name && a.Class == b.Class && a.Restart == b.Restart &&
-		sameStrings(a.Argv, b.Argv) && sameStrings(a.Caps, b.Caps)
+		sameStrings(a.Argv, b.Argv) && sameStrings(a.Caps, b.Caps) &&
+		sameMemory(a.Mem, b.Mem) && sameCPU(a.CPU, b.CPU) && sameLog(a.Log, b.Log)
 }
 
 func sameService(a, b svcmanifest.Service) bool {

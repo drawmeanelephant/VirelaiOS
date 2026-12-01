@@ -5,14 +5,14 @@ import (
 	"strings"
 )
 
-// Format emits the complete v1 document in a readable, stable field order.
+// Format emits the complete document in a readable, stable field order.
 // It intentionally avoids encoding/json's reflect-based encoder in the guest.
 func Format(m Manifest) ([]byte, error) {
 	if err := Validate(m); err != nil {
 		return nil, err
 	}
 	var b strings.Builder
-	b.WriteString("{\n  \"version\": 1,\n  \"services\": [\n")
+	b.WriteString("{\n  \"version\": " + strconv.Itoa(m.Version) + ",\n  \"services\": [\n")
 	for i, s := range m.Services {
 		if i > 0 {
 			b.WriteString(",\n")
@@ -35,6 +35,17 @@ func Format(m Manifest) ([]byte, error) {
 		quote(&b, s.Class)
 		b.WriteString(",\n      \"caps\": ")
 		list(&b, s.Caps)
+		if m.Version == 2 {
+			if s.Mem != nil {
+				b.WriteString(",\n      \"mem\": {\"pages\": " + strconv.FormatUint(s.Mem.Pages, 10) + "}")
+			}
+			if s.CPU != nil {
+				b.WriteString(",\n      \"cpu\": {\"ticks\": " + strconv.FormatUint(s.CPU.Ticks, 10) + "}")
+			}
+			if s.Log != nil {
+				b.WriteString(",\n      \"log\": {\"bytes\": " + strconv.FormatUint(s.Log.Bytes, 10) + "}")
+			}
+		}
 		b.WriteString(",\n      \"enabled\": ")
 		b.WriteString(strconv.FormatBool(s.Enabled))
 		b.WriteString("\n    }")

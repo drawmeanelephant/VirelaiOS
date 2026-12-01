@@ -331,3 +331,31 @@ func TestCancelledPartialStopRetriesEvenCachedOriginalContent(t *testing.T) {
 		t.Fatal("original content was incorrectly cached after cancellation", f.launches)
 	}
 }
+
+func TestResourceFieldsAreReloadIdentity(t *testing.T) {
+	a := service("worker", "WORKER.ELF")
+	a.Mem = &svcmanifest.MemoryResource{Pages: 384}
+	a.CPU = &svcmanifest.CPUResource{Ticks: 900}
+	a.Log = &svcmanifest.LogResource{Bytes: 512}
+	b := a
+	b.Mem = &svcmanifest.MemoryResource{Pages: 384}
+	b.CPU = &svcmanifest.CPUResource{Ticks: 900}
+	b.Log = &svcmanifest.LogResource{Bytes: 512}
+	if !sameIdentity(a, b) {
+		t.Fatal("equal resource fields changed identity")
+	}
+	b.Mem.Pages++
+	if sameIdentity(a, b) {
+		t.Fatal("memory change preserved identity")
+	}
+	b.Mem.Pages--
+	b.CPU.Ticks++
+	if sameIdentity(a, b) {
+		t.Fatal("cpu change preserved identity")
+	}
+	b.CPU.Ticks--
+	b.Log.Bytes++
+	if sameIdentity(a, b) {
+		t.Fatal("log change preserved identity")
+	}
+}

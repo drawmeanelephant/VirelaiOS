@@ -1193,11 +1193,91 @@ func Exec(name string, args ...string) (int64, error) {
 	if len(args) > 0 {
 		argvPtr = uintptr(unsafe.Pointer(&block[0]))
 	}
-	r := syscall4(SlotExec, strPtr(name), uintptr(len(name)), argvPtr, uintptr(len(args)))
+	r := svc4(SlotExec, strPtr(name), uintptr(len(name)), argvPtr, uintptr(len(args)))
 	if r < 0 {
 		return 0, errno(-r)
 	}
 	return r, nil
+}
+
+// StreamInherit, StreamClosed and StreamConsole are the kernel sentinels in
+// an exec stream request. Any other value is the parent's open file-handle
+// number.
+const (
+	StreamInherit uint64 = ^uint64(0)
+	StreamClosed  uint64 = ^uint64(0) - 1
+	StreamConsole uint64 = ^uint64(0) - 2
+)
+
+// MaxFileHandle is the kernel's last per-process handle number
+// (file_table.max_handles_per_process is 8).
+const MaxFileHandle uint64 = 7
+
+// ExecStreamSet is the stdin/stdout/stderr endpoint selection for one child.
+// The zero value is invalid as a whole; use InheritStreams (or copy and
+// overwrite one stream) so omitted slots inherit the parent.
+type ExecStreamSet [3]uint64
+
+// InheritStreams is the historical exec behavior: every descriptor inherits
+// the caller's endpoint.
+var InheritStreams = ExecStreamSet{StreamInherit, StreamInherit, StreamInherit}
+
+const execStreamFlag uint64 = 1 << 63
+const execStreamRequestBytes = 32
+
+// ExecWithStreams is Exec plus ADR 0007's explicit stream request. The
+// request is the kernel's 32-byte extern struct: u32 version 1, u32 reserved,
+// then three little-endian u64 stream sources. The conventional argv table
+// stays in x2/x3, with bit 63 set in argc; x4/x5 carry the request pointer
+// and exact size. A stream may inherit, close, select the console, or consume
+// one open parent file handle. On a successful spawn a file handle is consumed
+// into the child; on refusal it remains owned by the caller.
+func ExecWithStreams(name string, streams ExecStreamSet, args ...string) (int64, error) {
+	if name == "" {
+		return 0, errno(ErrEINVAL)
+	}
+	if len(args) > ExecMaxArgs {
+		return 0, errno(ErrEINVAL)
+	}
+	var block [ExecMaxArgs * execSlot]byte
+	for i, a := range args {
+		if len(a) > ExecArgMax {
+			return 0, errno(ErrEINVAL)
+		}
+		copy(block[i*execSlot:], a)
+	}
+	var argvPtr uintptr
+	if len(args) > 0 {
+		argvPtr = uintptr(unsafe.Pointer(&block[0]))
+	}
+	var req [execStreamRequestBytes]byte
+	putU32(req[0:], 1)
+	for i, v := range streams {
+		if v != StreamInherit && v != StreamClosed && v != StreamConsole && v > MaxFileHandle {
+			return 0, errno(ErrEINVAL)
+		}
+		putU64(req[8+i*8:], v)
+	}
+	argc := uint64(len(args)) | execStreamFlag
+	r := svc6(SlotExec, strPtr(name), uintptr(len(name)), argvPtr, uintptr(argc),
+		uintptr(unsafe.Pointer(&req[0])), execStreamRequestBytes)
+	if r < 0 {
+		return 0, errno(-r)
+	}
+	return r, nil
+}
+
+// Setrlimit arms one of the caller's own kernel resource ceilings (slot 54).
+// ResourceMemoryPages is type 0 and ResourceCPUTicks type 1; the kernel
+// reports exceeding them as statuses 140 and 141 respectively. The API is
+// deliberately self-only: a parent cannot arm an already-running child.
+const (
+	ResourceMemoryPages uint64 = 0
+	ResourceCPUTicks    uint64 = 1
+)
+
+func Setrlimit(resource uint64, value uint64) int64 {
+	return svc2(SlotSetrlimit, uintptr(resource), uintptr(value))
 }
 
 // MaxDirEntries is the kernel's sys_dir_list window (handle_dir_list clamps
