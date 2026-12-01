@@ -801,14 +801,18 @@ func (a *app) mouseMove(ev vi.Event) bool {
 	return true
 }
 
-// mouseUp finishes a drag, publishes the non-empty selection to the seat
-// primary when that lane exists, then reports the exact byte count after
-// the repainted selection band.
-func (a *app) mouseUp() bool {
+// mouseUp finishes a drag at the release point — a physical mouse does not
+// owe the app one last move packet before the button comes up — publishes
+// the non-empty selection to the seat primary when that lane exists, then
+// reports the exact byte count after the repainted selection band.
+func (a *app) mouseUp(ev vi.Event) bool {
 	if !a.selDrag {
 		return false
 	}
 	a.selDrag = false
+	if off, ok := a.pageOffsetAt(ev.Arg0, ev.Arg1); ok {
+		a.selCaret = off
+	}
 	sel, ok := a.selectionText()
 	if !ok {
 		return true
@@ -1000,7 +1004,7 @@ func (a *app) handle(ev vi.Event) bool {
 		}
 	case vi.EvMouseUp:
 		if !a.pick.Open {
-			return a.mouseUp()
+			return a.mouseUp(ev)
 		}
 	case vi.EvMouseScroll:
 		if a.pick.Open {

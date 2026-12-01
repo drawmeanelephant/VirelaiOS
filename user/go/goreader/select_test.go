@@ -106,8 +106,9 @@ func TestGateDragGeometrySelectsZookeeper(t *testing.T) {
 			a.mouseMove(vi.Event{Kind: vi.EvMouseMove, Flags: vi.BtnLeft, Arg0: pt[0], Arg1: pt[1]})
 		}
 		last := pts[len(pts)-1]
-		a.mouseMove(vi.Event{Kind: vi.EvMouseMove, Flags: vi.BtnLeft, Arg0: last[0], Arg1: last[1]})
-		a.mouseUp()
+		// The release itself carries the final point: no terminal move packet
+		// is required (the VM gate lost exactly that packet once).
+		a.mouseUp(vi.Event{Kind: vi.EvMouseUp, Flags: vi.BtnLeft, Arg0: last[0], Arg1: last[1]})
 		sel, ok := a.selectionText()
 		if !ok {
 			t.Fatalf("no selection (anchor/caret %d/%d)", a.selAnchor, a.selCaret)
