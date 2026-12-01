@@ -1471,6 +1471,21 @@ fn fileBytes(src: vlfs.SectorSource, vol: vlfs.Volume, ino: u32, out: []u8) vlfs
     return vlfs.read(src, vol, ino, 0, out, &s_walk);
 }
 
+/// Read the DESC of transaction `seq` by scanning the contiguous committed
+/// journal prefix. Deferred checkpointing means the interesting transaction
+/// is no longer always at journal_first.
+fn readTxnDesc(src: vlfs.SectorSource, vol: vlfs.Volume, seq: u64, out: *[vlfs.block_len]u8) !void {
+    var pos = vol.journal_first;
+    var cur = vol.journal_applied + 1;
+    while (cur <= seq) : (cur += 1) {
+        try std.testing.expect(src.readBlock(pos, out));
+        try std.testing.expectEqual(cur, vlfs.rd64(out, vlfs.jd_seq));
+        if (cur == seq) return;
+        pos += vlfs.rd16(out, vlfs.jd_count) + 2;
+    }
+    return error.TestUnexpectedResult;
+}
+
 test "seal: commit journals the tag homes covering a txn's sealed dests" {
     const volume_id: u64 = 0xBEEF;
     const pass = "txn-pass";
@@ -1484,17 +1499,17 @@ test "seal: commit journals the tag homes covering a txn's sealed dests" {
     var ops = p.ops();
     const sb = try vlfs.selectSuperblock(disk.source());
     try std.testing.expectEqual(Outcome.unsealed, unseal(&s, disk.source(), sb, info, &ops));
-    const src = source(&s);
+    var overlay = vlfs.JournalOverlay.init(source(&s));
+    const src = overlay.source();
     var vol = try vlfs.mount(src, &s_walk);
 
     const ino = try vlfs_write.create(src, &vol, vlfs.root_inode, "F.TXT", vlfs.kind_file, test_now, &s_walk, &s_compose);
     _ = try vlfs_write.writeFile(src, &vol, ino, 0, "sealed payload", test_now, &s_walk, &s_compose);
 
-    // The last transaction's DESC (journal cursor is the region start
-    // under eager checkpointing) names a tag-home dest — the updated tag
+    // The last transaction's DESC names a tag-home dest — the updated tag
     // block rode in the same transaction as the payloads it covers.
     var desc: [vlfs.block_len]u8 = undefined;
-    try std.testing.expect(src.readBlock(vol.journal_first, &desc));
+    try readTxnDesc(src, vol, vol.next_txn_seq - 1, &desc);
     const n = vlfs.rd16(&desc, vlfs.jd_count);
     var saw_tag_dest = false;
     for (0..n) |i| {
@@ -1502,7 +1517,8 @@ test "seal: commit journals the tag homes covering a txn's sealed dests" {
         if (dest >= vol.seal.?.tag_first) saw_tag_dest = true;
     }
     try std.testing.expect(saw_tag_dest);
-    // The checkpoint consumed every staged entry — none leaked.
+    // The commit dropped every staged entry — the batch replay recovers
+    // entries from the journaled tag homes, so none may leak across txns.
     try std.testing.expectEqual(@as(u32, 0), s.staged_n);
     // The file's bytes read back through the landed ciphertext+tag pair.
     var out: [16]u8 = undefined;
@@ -1523,7 +1539,8 @@ test "seal: every legal crash state replays to pre/post and leaves no unauthenti
     var ops = p.ops();
     const sb = try vlfs.selectSuperblock(disk_a.source());
     try std.testing.expectEqual(Outcome.unsealed, unseal(&s, disk_a.source(), sb, info, &ops));
-    const src = source(&s);
+    var overlay = vlfs.JournalOverlay.init(source(&s));
+    const src = overlay.source();
     var vol = try vlfs.mount(src, &s_walk);
 
     // A representative op: create + stable write, then the measured txn.
@@ -1554,7 +1571,7 @@ test "seal: every legal crash state replays to pre/post and leaves no unauthenti
     var nthomes: usize = 0;
     {
         var desc: [vlfs.block_len]u8 = undefined;
-        try std.testing.expect(src.readBlock(vol.journal_first, &desc));
+        try readTxnDesc(src, vol, vol.next_txn_seq - 1, &desc);
         const n = vlfs.rd16(&desc, vlfs.jd_count);
         for (0..n) |i| {
             const d = vlfs.rd32(&desc, vlfs.jd_entries + 8 * i);
@@ -1578,7 +1595,7 @@ test "seal: every legal crash state replays to pre/post and leaves no unauthenti
             nf += 1;
         }
     }
-    try std.testing.expect(nf >= 3);
+    try std.testing.expect(nf >= 1);
 
     var cases: usize = 0;
     for (0..nf + 1) |k| {
@@ -1662,6 +1679,163 @@ test "seal: every legal crash state replays to pre/post and leaves no unauthenti
         }
     }
     try std.testing.expect(cases > 200);
+}
+
+test "seal: every interrupted checkpoint state replays the committed tag/payload pairs" {
+    const volume_id: u64 = 0x5E41;
+    const pass = "ckpt-pass";
+    const img = &test_img;
+    var dek: [dek_len]u8 = undefined;
+    const info = formatSealedImage(img, volume_id, pass, &dek);
+    var disk_a = RecDisk{ .img = img, .record = false };
+    var p = FakePrompt{ .input = "ckpt-pass\n", .out = .empty };
+    defer p.out.deinit(std.testing.allocator);
+    var s: Seal = undefined;
+    var ops = p.ops();
+    const sb = try vlfs.selectSuperblock(disk_a.source());
+    try std.testing.expectEqual(Outcome.unsealed, unseal(&s, disk_a.source(), sb, info, &ops));
+    var overlay = vlfs.JournalOverlay.init(source(&s));
+    const src = overlay.source();
+    var vol = try vlfs.mount(src, &s_walk);
+
+    // One small committed transaction. Its home writes all belong to the
+    // manual checkpoint below, so a crash anywhere in that batch must be
+    // logically invisible.
+    const ino = try vlfs_write.create(src, &vol, vlfs.root_inode, "F.TXT", vlfs.kind_file, test_now, &s_walk, &s_compose);
+    try std.testing.expect(overlay.len > 0);
+
+    var dests: [vlfs.max_payload]u32 = undefined;
+    var ndests: usize = 0;
+    var thomes: [vlfs.max_payload]u32 = undefined;
+    var nthomes: usize = 0;
+    {
+        var desc: [vlfs.block_len]u8 = undefined;
+        try readTxnDesc(src, vol, vol.next_txn_seq - 1, &desc);
+        const n = vlfs.rd16(&desc, vlfs.jd_count);
+        for (0..n) |i| {
+            const d = vlfs.rd32(&desc, vlfs.jd_entries + 8 * i);
+            if (d >= vol.seal.?.tag_first) {
+                thomes[nthomes] = d;
+                nthomes += 1;
+            } else {
+                dests[ndests] = d;
+                ndests += 1;
+            }
+        }
+        try std.testing.expect(nthomes > 0);
+    }
+    @memcpy(&img_pre, img);
+
+    disk_a.record = true;
+    op_log_n = 0;
+    try std.testing.expectEqual(@as(u32, 1), try vlfs.checkpoint(src, &vol, &s_walk));
+    disk_a.record = false;
+    try std.testing.expectEqual(@as(u32, 0), overlay.len);
+
+    var flush_idx: [8]usize = undefined;
+    var nf: usize = 0;
+    for (op_log[0..op_log_n], 0..) |op, i| {
+        if (op.flush) {
+            flush_idx[nf] = i;
+            nf += 1;
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 2), nf); // homes, then superblock
+    // ADR 0061's batched ordering, observed on the wire: within the
+    // checkpoint's home phase every journaled tag-home write precedes the
+    // first sealed payload-home write. The injected pair can therefore
+    // never land ciphertext ahead of the tag generation authenticating it.
+    var last_tag_write: usize = 0;
+    var first_payload_write: usize = std.math.maxInt(usize);
+    var saw_tag_write = false;
+    var saw_payload_write = false;
+    for (op_log[0..flush_idx[0]], 0..) |op, i| {
+        const blk: u32 = @intCast(op.lba / vlfs.sectors_per_block);
+        for (thomes[0..nthomes]) |home| {
+            if (blk == home) {
+                last_tag_write = @max(last_tag_write, i);
+                saw_tag_write = true;
+            }
+        }
+        for (dests[0..ndests]) |dest| {
+            if (blk == dest) {
+                first_payload_write = @min(first_payload_write, i);
+                saw_payload_write = true;
+            }
+        }
+    }
+    try std.testing.expect(saw_tag_write and saw_payload_write);
+    try std.testing.expect(last_tag_write < first_payload_write);
+
+    var cases: usize = 0;
+    for (0..nf + 1) |k| {
+        const boundary: usize = if (k == 0) 0 else flush_idx[k - 1] + 1;
+        const limit: usize = if (k < nf) flush_idx[k] else op_log_n;
+        var window: usize = 0;
+        for (op_log[boundary..limit]) |op| {
+            if (!op.flush) window += 1;
+        }
+        var c: usize = 0;
+        while (c < 2 + 4 * window) : (c += 1) {
+            var lo1: usize = 0;
+            var hi1: usize = 0;
+            var lo2: usize = 0;
+            var hi2: usize = 0;
+            if (c == 0) {
+                // empty tail
+            } else if (c == 1) {
+                hi1 = window; // full tail
+            } else {
+                const m = (c - 2) % 4;
+                const a = (c - 2) / 4;
+                switch (m) {
+                    0 => hi1 = a, // prefix
+                    1 => {
+                        lo1 = a; // suffix
+                        hi1 = window;
+                    },
+                    2 => {
+                        lo1 = a; // singleton
+                        hi1 = a + 1;
+                    },
+                    else => {
+                        hi1 = a; // leave-one-out
+                        lo2 = a + 1;
+                        hi2 = window;
+                    },
+                }
+            }
+            crashImage(&img_pre, k, lo1, hi1, lo2, hi2, &img_crash);
+            var disk_c = RecDisk{ .img = &img_crash, .record = false };
+            var sc = makeSeal(volume_id, info.tag_first + info.tag_blocks, info.tag_first, disk_c.source());
+            sc.journal_end = s.journal_end;
+            sc.dek = dek;
+            const src_c = source(&sc);
+            const vol_c = try vlfs.mount(src_c, &s_walk);
+            // Checkpointing has no logical state of its own: the committed
+            // file is present, empty, and readable in every legal crash.
+            const got = try vlfs.lookup(src_c, vol_c, "F.TXT", &s_walk);
+            try std.testing.expectEqual(ino, got.inode);
+            const st = try vlfs.stat(src_c, vol_c, ino, &s_walk);
+            try std.testing.expectEqual(@as(u32, 0), st.size);
+            // Every checkpoint dest home authenticates after the remount,
+            // and so does every sealed block sharing a journaled tag home.
+            for (dests[0..ndests]) |d| {
+                try std.testing.expect(src_c.readBlock(d, &s_walk));
+            }
+            for (thomes[0..nthomes]) |home| {
+                var b2: u32 = 2 + (home - vol.seal.?.tag_first) * vlfs.tag_entries_per_block;
+                const hi = @min(b2 + vlfs.tag_entries_per_block, vol.seal.?.tag_first);
+                while (b2 < hi) : (b2 += 1) {
+                    if (b2 >= sc.journal_end) {
+                        try std.testing.expect(src_c.readBlock(b2, &s_walk));
+                    }
+                }
+            }
+            cases += 1;
+        }
+    }
+    try std.testing.expect(cases > 100);
 }
 
 const test_now: u64 = 1_800_000_000;

@@ -822,6 +822,75 @@ func TestCheckReplayOverlay(t *testing.T) {
 	}
 }
 
+// TestCheckBatchedJournalOverlayLatestWins is the #4007 host-fsck parity
+// case: deferred checkpointing leaves more than one committed transaction
+// contiguous in the journal, and the as-replayed view must apply them in
+// sequence order with the newest payload for a repeated dest winning.
+func TestCheckBatchedJournalOverlayLatestWins(t *testing.T) {
+	w := newImage(t)
+	g := w.g
+	rootBlk := binary.LittleEndian.Uint32(w.inodeRec(RootInode)[inExtents:])
+
+	// The older generation names a free inode. The newer generation writes
+	// the same root block back to the empty directory shape. Only newest-
+	// wins overlay ordering makes the batch check clean.
+	badRoot := append([]byte(nil), block(w.img, rootBlk)...)
+	de := badRoot[:DirentBytes]
+	binary.LittleEndian.PutUint32(de[deInode:], 2)
+	binary.LittleEndian.PutUint16(de[deNameLen:], uint16(len("OLD.TXT")))
+	de[deKind] = kindFile
+	copy(de[deName:], "OLD.TXT")
+	goodRoot := append([]byte(nil), block(w.img, rootBlk)...)
+
+	pos := uint64(g.JournalFirst)
+	journalAppend(w.img, pos, 1, map[uint32][]byte{rootBlk: badRoot})
+	pos += 1 + 1 + 1 // DESC + one payload + COMMIT
+	journalAppend(w.img, pos, 2, map[uint32][]byte{rootBlk: goodRoot})
+
+	var unreplayed string
+	hard := map[string]bool{}
+	for _, f := range checkImage(w.img, nil) {
+		if !f.info {
+			hard[f.code] = true
+		}
+		if f.code == "journal_unreplayed" {
+			unreplayed = f.detail
+		}
+	}
+	if len(hard) != 0 {
+		t.Fatalf("newest batched journal overlay must check clean, got %v", hard)
+	}
+	if unreplayed != "2 committed transaction(s) pending" {
+		t.Fatalf("expected both batched transactions scanned, got %q", unreplayed)
+	}
+}
+
+// TestSetFrontierUnionsLiveBatchSpans pins the batched-checkpoint frontier
+// shape: every live transaction contributes its own tag-home span, but the
+// union must not widen into one envelope covering homes no transaction
+// journaled.
+func TestSetFrontierUnionsLiveBatchSpans(t *testing.T) {
+	g := Geometry{TagFirst: 1000, VolumeBlocks: 2000}
+	c := &checker{g: g}
+	firstData := uint32(2)
+	secondData := uint32(2 + 4*TagEntriesPerBlock)
+	gapData := uint32(2 + 2*TagEntriesPerBlock)
+	firstHome := g.TagFirst + (firstData-2)/TagEntriesPerBlock
+	secondHome := g.TagFirst + (secondData-2)/TagEntriesPerBlock
+
+	c.setFrontier([]uint32{firstData, firstHome})
+	c.setFrontier([]uint32{secondData, secondHome})
+
+	for _, b := range []uint32{firstData, firstData + 1, secondData, secondData + 1} {
+		if !c.atFrontier(b) {
+			t.Fatalf("block %d in a live batch span is not at the frontier", b)
+		}
+	}
+	if c.atFrontier(gapData) {
+		t.Fatalf("block %d in an untouched tag home between batch spans joined the frontier", gapData)
+	}
+}
+
 // --- sealed (v2, ADR 0061) ---------------------------------------------------
 
 func testHex(t *testing.T, s string) []byte {

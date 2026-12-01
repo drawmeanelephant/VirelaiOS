@@ -288,6 +288,23 @@ deployment changes.
   only at checkpoint, post-commit, a mid-checkpoint kill replays
   the committed transaction and re-lands both payload and tag —
   the same convergence v1 proves, now authenticated.
+- **Batched-checkpoint tag ordering (#4007).** Deferred checkpointing
+  does not change the pair rule: every sealed dest's `{nonce, tag}` is
+  committed in a tag-home payload of the same transaction before any
+  home write for that dest. While the batch is live, reads of a tag
+  home go through the dest→journal overlay, so the next transaction's
+  journaled tag home is cumulative over all earlier live transactions.
+  Checkpoint replay lands transactions strictly in sequence order; in
+  each transaction it lands tag-home payloads first, recovers their
+  entries, and only then writes the sealed dest ciphertext with the
+  committed entry injected. A later transaction sharing the tag home
+  then lands the cumulative newer tag block. An interrupted batch is
+  therefore a prefix of idempotent pair updates; mount replay starts
+  again from the journal, in the same order, and converges every
+  ciphertext/tag pair to the newest committed generation. Reversing
+  that order, or serving a tag home from stale home bytes while its
+  update is only in the journal, would violate this ordering and is
+  outside the design.
 - **The proof is card #3043's K=5 crash spec** (card #3043):
   `live-vlfs-crash` re-run under encryption — the spec already runs
   at `vgate_repeat 5` and builds `mkfs.vlfs` in setup, so the
@@ -361,10 +378,10 @@ deployment changes.
 - **Unattended unseal.** Would require a hardware root VZ does
   not provide; if a platform ever offers one, it lands as a new
   ADR, not an amendment here.
-- **Deferred-checkpoint interplay.** ADR 0050's deferred
-  checkpoint batching is orthogonal to sealing but changes which
-  blocks are dirty when; a card taking it up must re-derive the
-  tag-update ordering against this ADR.
+- ~~Deferred-checkpoint interplay~~ **Resolved 2026-12-01 (#4007).**
+  The batched-checkpoint tag-ordering rule is pinned in Crash
+  semantics above: sequence-order replay, cumulative overlay reads of
+  tag homes, tag payload before sealed dest within each transaction.
 - **Ownership enforcement.** The consumer of the D13 bytes is a
   later card; this ADR only keeps its format seat.
 
