@@ -1105,6 +1105,13 @@ not work with 0.17.0 (maker/configurer split) — known issue, do not file.
 > gate. Full-fleet reference wall time: 10,052 s serial (185 members, M40
 > GF6 reference host, 2026-09-06).
 >
+> Every selected or whole-fleet run writes the gitignored
+> `artifacts/fleet-timings/report.json` (schema version 1: selection,
+> revision/dirty state, host, BOOTS/VGATE_ONLY, and per-member id/kind/start/end/
+> wall seconds/rc) plus `summary.md` (slowest-first and failed-member tables).
+> A new run replaces the previous report; interrupted members stay unfinished,
+> never passes.
+>
 > **Dev-shell PATH note (the one canonical paragraph):** fleet members and
 > CI need the modern Homebrew toolchain — `/opt/homebrew/bin` FIRST and
 > `/opt/homebrew/opt/gnu-sed/libexec/gnubin` for GNU sed, byte-for-byte
@@ -1166,6 +1173,7 @@ it are load-bearing rather than incidental:
 | `artifacts/marker-dump.txt` | `zig build marker` / `verify-marker.sh` | Ordered M2_* NVRAM marker ladder (ADR 0004 D4 fallback) |
 | `artifacts/m2-marker-gate.txt` | `verify-marker.sh` | Full marker-gate run log (2026-08-07: ladder ends `M2_MAPD!`) |
 | `artifacts/context.md` | `zig build context` | Full deterministic project snapshot |
+| `artifacts/fleet-timings/report.json` + `summary.md` | `just gate`, `just gates`, `just verify-vz` | Machine-readable fleet selection/result timings and the Markdown slowest-first/failure tables |
 | `\LOADER.TXT` on the ESP | loader (`zig build run`) | Loader-observed placement and handoff-v2 jump inputs |
 | `\RC.TXT` on the ESP | loader, only after pre-exit failure | Non-zero kernel status for the bad-handoff fixture |
 | `\MEMMAP.TXT` on the ESP | boot stub, before handoff | Pre-exit EFI memory map evidence |
