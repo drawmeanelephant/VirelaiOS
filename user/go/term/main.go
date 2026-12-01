@@ -82,6 +82,15 @@ const (
 	markerDone    = "goterm: done status="
 	markerClose   = "goterm: close"
 	markerRestart = "goterm: restart"
+	// Issue #3997: the menubar restart-policy toggle's receipts. The
+	// success marker prints after the crash-safe settings write landed;
+	// the failure marker names the key and target it failed to persist.
+	markerRestartPolicy      = "goterm: restart-policy "
+	markerRestartWriteFailed = "goterm: restart-policy write failed term_restart="
+	// The menubar paste row's receipt counts the clipboard bytes before
+	// their bracketed wrap; the kernel's `tty: paste` marker remains the
+	// ctrl+shift+v path's separate receipt.
+	markerMenuPaste = "goterm: menubar paste "
 	// M125e (#2590): restore markers. `state restored` prints only after
 	// the replay write and env application returned; `state refused` is
 	// the decode's whole-blob rejection (stale/short/over-declared), so
@@ -429,7 +438,7 @@ func runSession(ta *tabapp.TabApp, fd uint32, ts *termState) {
 			// traffic too — the notice lands here, the staged payload is
 			// consumed by SelTake, and the bytes ride editor.Feed.
 			ta.PollSelPaste()
-			n, _ := vi.FileRead(fd, readBuf[:])
+			n, _ := ts.input.read(fd, readBuf[:])
 			if n > 0 {
 				// M190d (#3239): F10 (the kernel's ESC[21~) engages the
 				// menubar. Bytes ahead of the chord feed normally; the
@@ -441,7 +450,7 @@ func runSession(ta *tabapp.TabApp, fd uint32, ts *termState) {
 					}
 					if !restart {
 						menuPerform(menuSession(ta, ts, fd, readBuf[i+len(menuF10):n]),
-							ta, ts, fd, editor, handle)
+							ta, ts, fd, editor, handle, &policy)
 					}
 				} else if n == 1 && readBuf[0] == '?' {
 					// M121c (#2566): a bare '?' keystroke at the prompt opens
@@ -554,7 +563,7 @@ func hintsSession(ta *tabapp.TabApp, ts *termState, fd uint32, editor *shlib.Edi
 	var in [64]byte
 	for {
 		ta.PollStateAsk()
-		n, _ := vi.FileRead(fd, in[:])
+		n, _ := ts.input.read(fd, in[:])
 		if n > 0 {
 			for i := 0; i < n; i++ {
 				c := in[i]
@@ -581,6 +590,7 @@ func hintsSession(ta *tabapp.TabApp, ts *termState, fd uint32, editor *shlib.Edi
 						h.Move(rows - 2)
 					}
 				case c == 0x1b || c == '?':
+					ts.input.unreadFront(in[i+1 : n])
 					goto hintsDone
 				}
 			}
@@ -739,7 +749,7 @@ func findSession(ta *tabapp.TabApp, ts *termState, fd uint32, editor *shlib.Edit
 	var in [64]byte
 	for {
 		ta.PollStateAsk()
-		n, _ := vi.FileRead(fd, in[:])
+		n, _ := ts.input.read(fd, in[:])
 		if n > 0 {
 			for i := 0; i < n; i++ {
 				c := in[i]
@@ -771,6 +781,7 @@ func findSession(ta *tabapp.TabApp, ts *termState, fd uint32, editor *shlib.Edit
 				case c == 0x1b:
 					// Esc clears the highlights (the corpus copy goes
 					// with the overlay) and returns the prompt.
+					ts.input.unreadFront(in[i+1 : n])
 					writeRaw(ts, fd, []byte("\x1b[?1049l"))
 					writeTTY(ts, fd, editor.Repaint())
 					a11yPublish(ta, sessionOutline())
@@ -1109,6 +1120,50 @@ func restartPolicyFromSettings(body string) string {
 		return restartStay
 	}
 	return restartStay
+}
+
+// applyRestartPolicyBody merges one term_restart row into a SETTINGS.TXT
+// body: existing rows for the key are removed (a duplicate cannot outrank
+// the toggle by accident), every other row is preserved, and the canonical
+// row is appended. Pure — the crash-safe write and the seat publish live in
+// applyRestartPolicy.
+func applyRestartPolicyBody(body, policy string) string {
+	var keep []string
+	for _, line := range strings.Split(body, "\n") {
+		raw := strings.TrimSuffix(line, "\r")
+		eq := strings.IndexByte(raw, '=')
+		if eq > 0 && strings.TrimSpace(raw[:eq]) == "term_restart" {
+			continue
+		}
+		if strings.TrimSpace(raw) != "" {
+			keep = append(keep, raw)
+		}
+	}
+	if len(keep) == 0 {
+		return "term_restart=" + policy + "\n"
+	}
+	return strings.Join(keep, "\n") + "\nterm_restart=" + policy + "\n"
+}
+
+// applyRestartPolicy persists the menubar toggle through the same
+// crash-safe settings path the profile apply uses, then publishes the key
+// exactly as a GOSET save does. The in-memory policy moves only after the
+// write lands; a failed write is named with the key, target, and errno so
+// the refusal can never be mistaken for a persisted preference.
+func applyRestartPolicy(ta *tabapp.TabApp, target string, policy *string) bool {
+	if target != restartStay && target != restartExit {
+		return false
+	}
+	cur, _ := vi.ReadFileAll(settingsPath, maxStartupBytes)
+	merged := applyRestartPolicyBody(string(cur), target)
+	if rc := vi.WriteFileSafe(settingsPath, []byte(merged)); rc < 0 {
+		vi.ConsoleLine(markerRestartWriteFailed + target + " rc=" + vi.Itoa64(rc))
+		return false
+	}
+	*policy = target
+	vi.ConsoleLine(markerRestartPolicy + target)
+	vi.PublishSettingChange(uint32(ta.Win), "term_restart", appName)
+	return true
 }
 
 func restartMessage(status int) string {

@@ -27,7 +27,7 @@ func TestSessionOutlineFocus(t *testing.T) {
 }
 
 func TestMenuOutlineBarFocus(t *testing.T) {
-	bar := buildTermBar(new(menuAct))
+	bar := buildTermBar(new(menuRequest), termMenuModel{restartPolicy: restartStay})
 	bar.Activate(0)
 
 	nodes := menuOutline(&bar)
