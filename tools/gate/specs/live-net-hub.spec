@@ -887,7 +887,6 @@ open(os.path.join(bshare, "F1A.SH"), "w").write(
     "echo VMB-F1A-DONE\n")
 open(os.path.join(bshare, "F1C.SH"), "w").write(
     "set N=$(cat /host/CUR)\n"
-    "if test -e /host/BCLONEAPP$N.ELF; then echo VMB-BLOB-BUILD-OK-$N; fi\n"
     "cat /host/BEDIT/a1.go > /host/BCLONE$N/a1.go\n"
     "FLINT.ELF fork main l$N\n"
     "FLINT.ELF init --name=bl$N --src=/host/BCLONE$N --stream=l$N\n"
@@ -902,6 +901,13 @@ open(os.path.join(bshare, "F1C.SH"), "w").write(
     "echo VMB-PULLBACK-READY-$N\n"
     "FLINT.ELF verify --all\n"
     "echo VMB-F1-DONE\n")
+# F1D: the build receipt, chained by the host watcher only after the
+# compile printed build OK — the echo can therefore never fire without
+# the product. Splitting it out of F1C is what lets the push lead the
+# build (see the chain-watcher comment).
+open(os.path.join(bshare, "F1D.SH"), "w").write(
+    "set N=$(cat /host/CUR)\n"
+    "if test -e /host/BCLONEAPP$N.ELF; then echo VMB-BLOB-BUILD-OK-$N; fi\n")
 # F2: the stale push (vm-a advanced l<N> after phase 1), the pull that
 # catches main up, and the accepted `e<N>` push. The local l<N> log keeps
 # the refused sibling; that is the proof of a real head check, not a
@@ -1136,15 +1142,23 @@ open(os.path.join(rd, "vmb-store-legs.txt"), "w").write(
 # spells the principal; the secret split, not a renamed binary, is what
 # makes the client keyless (a renamed copy lands on the ambient floor and
 # is refused at exec before it can run — observed `refused:file_denied`).
-# Phase 1 is deliberately split into clone, build, and daemon-launch
+# Phase 1 is deliberately split into clone, push, build, and receipt
 # inputs. The monitor shell has no sleep/wait primitive and its job slots
 # are not synchronization (F1C starts a background FLINTD, so repeat
 # iterations can find slot 1 occupied or already reaped); --retry-busy only
 # queues clients, it does not choose which queued client wins. A host-side
 # chain watcher therefore waits for vm-b's own serial markers and launches
-# the build and F1C copies of vgate-client only after the previous unit is
-# complete. The compile itself is monitor-exec'd, never a GOSH child (the
-# live-dev-loop task-cap rule).
+# each copy of vgate-client only after the previous unit is complete. The
+# compile itself is monitor-exec'd, never a GOSH child (the live-dev-loop
+# task-cap rule). The ORDER is the load-bearing part: F1C leads the build
+# because only its `l<N>` push must land while vm-a's phase-1 daemon still
+# listens — the daemon exits after 30 idle seconds and the compile alone
+# burns about that long with the wire silent (observed 2026-12-01: F1A
+# done tick 95, build OK tick 125, push tick 140 — create landed in phase
+# 2 and vm-a's pull-back refused stream_missing). The build product is
+# end-of-run evidence with its own 120 s assert grace, so it trails the
+# push instead of blocking it, and F1D prints the receipt only after the
+# watcher has seen build OK.
 open(os.path.join(rd, "vmb-f1a.txt"), "w").write(
     'exec GOSH.ELF -c "source /host/F1A.SH"\n')
 open(os.path.join(rd, "vmb-f1build.txt"), "w").write(
@@ -1154,6 +1168,8 @@ open(os.path.join(rd, "vmb-f1build.txt"), "w").write(
     "exec GOBUILD.ELF /host/BCLONE$N -o /host/BCLONEAPP$N.ELF\n")
 open(os.path.join(rd, "vmb-f1c.txt"), "w").write(
     'exec GOSH.ELF -c "source /host/F1C.SH"\n')
+open(os.path.join(rd, "vmb-f1d.txt"), "w").write(
+    'exec GOSH.ELF -c "source /host/F1D.SH"\n')
 
 # The chain watcher is host plumbing, not evidence: it never fabricates a
 # marker, it only types the next input after the guest itself printed the
@@ -1200,10 +1216,12 @@ while time.time() < deadline and os.path.isdir(rd):
     if n > seen:
         seen = n
         note("f1a completion %d observed" % n)
-        if run_client("vmb-f1build.txt", "gobuild: build OK ->", 300,
-                      "client-a-flint1build.out") == 0:
-            run_client("vmb-f1c.txt", "VMB-F1-DONE", 300,
-                       "client-a-flint1.out")
+        if run_client("vmb-f1c.txt", "VMB-F1-DONE", 300,
+                      "client-a-flint1.out") == 0:
+            if run_client("vmb-f1build.txt", "gobuild: build OK ->", 300,
+                          "client-a-flint1build.out") == 0:
+                run_client("vmb-f1d.txt", "VMB-BLOB-BUILD-OK-", 120,
+                           "client-a-flint1d.out")
     time.sleep(0.3)
 '''
 chain_path = os.path.join(rd, "f1chain.py")
