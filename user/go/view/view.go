@@ -35,6 +35,15 @@ const (
 	keyCopy    = 0x06 // `c` — M124c typed clipboard
 	keySave    = 0x16 // `s` — M162c save-as picker
 
+	// #3994 folder browsing and view modes: `n`/`p` walk the sibling list
+	// (wrapping — the status line says so), `f` toggles fit-to-window, and
+	// `r` hands the containing folder to GOFILES. All four are unshifted
+	// letters the seat leaves to the app.
+	keyNextImage   = 0x11 // `n`
+	keyPrevImage   = 0x13 // `p`
+	keyFit         = 0x09 // `f`
+	keyRevealFiles = 0x15 // `r`
+
 	// The frame stepper (issue #2975): `.` steps forward, `,` steps back,
 	// both wrapping. App-local — neither usage is bound in gotabwm.
 	keyFrameNext = 0x37 // `.`

@@ -49,17 +49,17 @@ const (
 	// #3348 (#1253): the first frame a staged spot (SPT_IMG on the empty
 	// state, SPT_ERR on the error state) painted — the decode receipt the
 	// seat's mascot markers already established.
-	markerSpot = "gview: spot qoi "
-	markerLoaded      = "gview: loaded "
-	markerTitleSet    = "gview: title set"
-	markerPresent     = "gview: present"
-	markerReady       = "gview: ready"
-	markerZoom        = "gview: zoom z="
-	markerPan         = "gview: pan ox="
-	markerQuit        = "gview: quit"
-	markerWinClose    = "gview: win_close"
-	markerResize      = "gview: resize relayout "
-	markerExiting     = "gview: exiting "
+	markerSpot     = "gview: spot qoi "
+	markerLoaded   = "gview: loaded "
+	markerTitleSet = "gview: title set"
+	markerPresent  = "gview: present"
+	markerReady    = "gview: ready"
+	markerZoom     = "gview: zoom z="
+	markerPan      = "gview: pan ox="
+	markerQuit     = "gview: quit"
+	markerWinClose = "gview: win_close"
+	markerResize   = "gview: resize relayout "
+	markerExiting  = "gview: exiting "
 	// M124a-2 (#2677): the drop target's receipt — `<mime> WxH bytes=` on
 	// a decoded image, `no-payload`/`unsupported <tag>`/`decode <mime>`/
 	// `too-large` for the refused shapes.
@@ -116,6 +116,15 @@ const (
 	// M177a (#3142): one line per settings subscription the seat accepts
 	// — the same evidence shape as gocalc's settings-subscribed line.
 	markerSettingSubscribed = "gview: settings subscribed key="
+
+	// #3994: folder browsing, fit-to-window and the GOFILES handoff. The
+	// sibling receipt names the wrap when a step crosses an end; skip names
+	// each malformed/unreadable candidate it excludes.
+	markerSiblings    = "gview: siblings "
+	markerSibling     = "gview: sibling "
+	markerSiblingSkip = "gview: sibling skip "
+	markerFit         = "gview: fit "
+	markerReveal      = "gview: reveal "
 
 	// M162c (#2986): the save-as legs — `pick save` at raise, `pick save
 	// <path>`/`pick cancel` at result, `saved <path> fmt=<png|qoi> n=<bytes>
@@ -207,8 +216,16 @@ type app struct {
 	pick appkit.FilePicker
 
 	zoomIdx        int
+	fit            bool
 	ox, oy         uint32
 	titleAnnounced bool
+
+	// #3994: the opened file's filtered sibling list. siblingDir is the
+	// kernel path joinPath uses; siblingIdx indexes siblingNames for the
+	// current file, or is -1 when the shown pixels have no folder entry.
+	siblingDir   string
+	siblingNames []string
+	siblingIdx   int
 
 	drag           bool
 	dragX, dragY   int
@@ -241,6 +258,13 @@ var (
 	// M197c (#3402): the receipt seam for the live reduce-motion flip —
 	// the guest posts the console line; a host test captures it.
 	motionReceipt = vi.ConsoleLine
+
+	// #3994 seams: the paged directory snapshot, the image-file read and
+	// the GOFILES exec. Host tests swap them so navigation is pinned
+	// without a share or a second process.
+	siblingListDir = vi.ListDirAt
+	readImageFile  = readImage
+	revealExec     = vi.Exec
 )
 
 // audioSeat is the mixer-seat surface the pump drives — *vi.AudioStream
@@ -371,6 +395,7 @@ func main() {
 	if path == "" {
 		vi.ConsoleLine(markerEmpty)
 	} else {
+		a.loadSiblings(path)
 		a.load(path)
 		a.reportLoad()
 	}
@@ -454,21 +479,36 @@ func readHead(path string) []byte {
 	return buf[:n]
 }
 
-// load opens, reads and decodes path, recording the first step that failed.
-func (a *app) load(path string) {
+// imageLoad is one file's load outcome before the app commits to it. The
+// sibling walker uses the same decode path as the initial open but only
+// adopts successes, so a malformed neighbour never destroys the image the
+// user is looking at.
+type imageLoad struct {
+	im             *webrender.Image
+	anim           *frameSrc
+	fm             format
+	st             loadState
+	unsupportedTag string
+	bytes          int
+}
+
+// loadImageFile opens, reads and decodes path, recording the first step
+// that failed. It prints nothing: the initial-open path and the sibling
+// walker print different receipts for the same outcome.
+func loadImageFile(path string) imageLoad {
+	var out imageLoad
+	out.st = loadFailedOpen
 	// VIEW.BIN refused a path past the argv slot bound before touching the file.
 	if len(path) == 0 || len(path) > maxPathLen {
-		a.st = loadFailedOpen
-		return
+		return out
 	}
-	if a.name == "" {
-		a.name = basename(path)
-	}
-	data, st := readImage(path)
+	data, st := readImageFile(path)
 	if st != loadOkay {
-		a.st = st
-		return
+		out.st = st
+		return out
 	}
+	out.bytes = len(data)
+	out.fm = formatOfHeader(data)
 	im, anim, err := decodeForView(data)
 	if err != nil {
 		// "This format has no guest decoder" is a different fact from "these
@@ -476,47 +516,84 @@ func (a *app) load(path string) {
 		// apart for the user. See image_png_guest.go: PNG has no in-guest
 		// decoder because the fork's stdlib image/png drags in fmt/os.
 		if errors.Is(err, webrender.ErrImageUnsupported) {
-			a.st = loadUnsupported
-			a.unsupportedTag = formatOfHeader(data).tag()
+			out.st = loadUnsupported
+			out.unsupportedTag = formatOfHeader(data).tag()
 			// A demuxed-but-unplayable MOV names its codec: "MOV
 			// codec=avc1" (or "MP4 codec=…" on an ISO-BMFF brand) —
 			// the refusal says what the file IS, not just that we
 			// cannot play it.
 			if mce, ok := err.(movCodecError); ok {
-				a.unsupportedTag = mce.tag + " codec=" + mce.fourcc
+				out.unsupportedTag = mce.tag + " codec=" + mce.fourcc
 			}
-			return
+			return out
 		}
-		a.st = loadFailedDecode
-		return
+		out.st = loadFailedDecode
+		return out
 	}
 	if im.Width*im.Height > pixelsMax {
-		a.st = loadTooLarge
+		out.st = loadTooLarge
+		return out
+	}
+	out.im, out.anim, out.st = im, anim, loadOkay
+	return out
+}
+
+// adoptLoad commits res as the shown file. A success ends the old file's
+// playback and resets pan (the old origin meant old pixels); the zoom rung
+// and fit mode are view preferences and deliberately survive sibling
+// navigation. A failure is committed only by the initial-open path — the
+// sibling walker never adopts one.
+func (a *app) adoptLoad(path string, res imageLoad) {
+	a.path, a.name = path, basename(path)
+	if res.st != loadOkay {
+		a.st = res.st
+		a.unsupportedTag = res.unsupportedTag
 		return
 	}
-	a.img = im
-	a.iw, a.ih = uint32(im.Width), uint32(im.Height)
-	a.anim, a.frame = anim, 0
+	a.fm = res.fm
+	a.stopPlay()
+	a.img = res.im
+	a.iw, a.ih = uint32(res.im.Width), uint32(res.im.Height)
+	a.anim, a.frame = res.anim, 0
 	a.st = loadOkay
+	a.unsupportedTag = ""
+	a.ox, a.oy = 0, 0
+}
+
+// printLoadReceipt is the loaded line every successful file open shares,
+// followed by frame 1's stepper receipt for an animation.
+func (a *app) printLoadReceipt(byteCount int) {
 	line := markerLoaded + a.name + " " + u32s(a.iw) + "x" + u32s(a.ih) + " " +
-		a.fm.tag() + " bytes=" + vi.Itoa64(int64(len(data)))
-	if im.Frames > 0 {
+		a.fm.tag() + " bytes=" + vi.Itoa64(int64(byteCount))
+	if a.img.Frames > 0 {
 		// A container that carries more than one image reports its count in
 		// the same receipt; a bound that stopped the GIF walk names itself.
-		line += " frames=" + vi.Itoa64(int64(im.Frames))
+		line += " frames=" + vi.Itoa64(int64(a.img.Frames))
 	}
-	if anim != nil && anim.video != nil {
+	if a.anim != nil && a.anim.video != nil {
 		// The soun track's verdict rides the load receipt: the decoded
 		// codec's name when it is playable, the named refusal when the
 		// demux read a coded entry, and the bare `audio=skipped` for the
 		// honest no-track (or unresolvable-track) case.
-		line += movAudioReceipt(anim.video)
+		line += movAudioReceipt(a.anim.video)
 	}
-	if anim != nil && anim.truncated != "" {
-		line += " truncated=" + anim.truncated
+	if a.anim != nil && a.anim.truncated != "" {
+		line += " truncated=" + a.anim.truncated
 	}
 	vi.ConsoleLine(line)
 	a.announceFrame()
+}
+
+// load opens, reads and decodes path, recording the first step that failed.
+func (a *app) load(path string) {
+	if a.name == "" {
+		a.name = basename(path)
+	}
+	res := loadImageFile(path)
+	a.adoptLoad(path, res)
+	if res.st == loadOkay {
+		a.printLoadReceipt(res.bytes)
+	}
 }
 
 // decodeForView routes a GIF through webrender.DecodeGIFFrames — the
@@ -745,9 +822,12 @@ func (a *app) applyDrop(offer tabapp.DragOffer) bool {
 	a.anim, a.frame = anim, 0
 	a.fm = formatOfHeader(data)
 	a.name = "drop:" + offer.Mime
+	a.path = ""
+	a.siblingNames, a.siblingIdx = nil, -1
 	a.st = loadOkay
 	a.unsupportedTag = ""
 	a.zoomIdx = zoomDefaultIdx
+	a.fit = false
 	a.ox, a.oy = 0, 0
 	vi.ConsoleLine(markerDrop + offer.Mime + " " + u32s(a.iw) + "x" + u32s(a.ih) +
 		" bytes=" + vi.Itoa64(int64(len(data))))
@@ -773,6 +853,132 @@ func (a *app) reportLoad() {
 		}
 		vi.ConsoleLine(markerUnsupported + tag)
 	}
+}
+
+// --- folder browsing (#3994) -------------------------------------------------
+
+// loadSiblings builds the opened file's stable sibling order once at open.
+// The listing seam is the paged snapshot, so the 16-row legacy window cannot
+// silently drop the file the user expects next. Non-image rows are accounted
+// in the receipt by name; malformed payloads are accounted when navigation
+// meets them, because only the decode can prove that fact.
+func (a *app) loadSiblings(path string) {
+	a.siblingIdx = -1
+	dir := dirname(path)
+	if dir == "" {
+		return
+	}
+	items, err := siblingListDir(listDirCanon(dir))
+	if err != nil {
+		vi.ConsoleLine(markerSiblings + "unavailable " + err.Error())
+		return
+	}
+	rows := make([]siblingEntry, 0, len(items))
+	for _, item := range items {
+		rows = append(rows, siblingEntry{Name: item.Name, IsDir: item.IsDir})
+	}
+	plan := planSiblings(rows, basename(path))
+	a.siblingDir = dir
+	a.siblingNames = plan.Names
+	a.siblingIdx = plan.Index
+	line := markerSiblings + "n=" + vi.Itoa64(int64(len(plan.Names))) +
+		" current=" + vi.Itoa64(int64(plan.Index+1)) + "/" + vi.Itoa64(int64(len(plan.Names)))
+	if account := exclusionAccount(plan.Exclusions); account != "" {
+		line += " excluded=" + account
+	}
+	vi.ConsoleLine(line)
+}
+
+// removeSiblingAt excludes a candidate navigation just proved unusable.
+// The current index shifts when the removed row preceded it; the row being
+// shown is never the row removed here.
+func (a *app) removeSiblingAt(idx int) {
+	if idx < 0 || idx >= len(a.siblingNames) {
+		return
+	}
+	a.siblingNames = append(a.siblingNames[:idx], a.siblingNames[idx+1:]...)
+	if idx < a.siblingIdx {
+		a.siblingIdx--
+	}
+}
+
+// siblingSkipReason names why a candidate left the browse list. A decode
+// failure is the card's malformed case; the other load states keep their
+// existing honest names so a permission/size refusal is not misreported as
+// corrupt bytes.
+func siblingSkipReason(st loadState) string {
+	switch st {
+	case loadFailedDecode:
+		return "malformed"
+	case loadUnsupported:
+		return "unsupported"
+	case loadTooLarge:
+		return "too-large"
+	case loadFailedOpen, loadFailedRead:
+		return "unreadable"
+	}
+	return "unreadable"
+}
+
+// stepSibling is n/p: walk the filtered folder order in direction dir,
+// wrapping explicitly at either end. A candidate that cannot be shown is
+// named once, excluded, and stepped past in the same direction; the image
+// on screen remains untouched until a sibling successfully decodes.
+func (a *app) stepSibling(dir int) bool {
+	verb := "next"
+	if dir < 0 {
+		verb = "previous"
+	}
+	if len(a.siblingNames) < 2 || a.siblingIdx < 0 || a.siblingIdx >= len(a.siblingNames) {
+		vi.ConsoleLine(markerSibling + verb + " end")
+		return false
+	}
+	for len(a.siblingNames) > 1 {
+		ni, wrapped := stepSiblingIndex(a.siblingIdx, dir, len(a.siblingNames))
+		name := a.siblingNames[ni]
+		path := joinPath(a.siblingDir, name)
+		res := loadImageFile(path)
+		if res.st != loadOkay {
+			vi.ConsoleLine(markerSiblingSkip + name + " " + siblingSkipReason(res.st))
+			a.removeSiblingAt(ni)
+			continue
+		}
+		a.siblingIdx = ni
+		a.adoptLoad(path, res)
+		a.printLoadReceipt(res.bytes)
+		line := markerSibling + verb + " " + name + " " +
+			vi.Itoa64(int64(ni+1)) + "/" + vi.Itoa64(int64(len(a.siblingNames)))
+		if wrapped {
+			line += " wrap"
+		}
+		vi.ConsoleLine(line)
+		a.pushTitle()
+		return true
+	}
+	vi.ConsoleLine(markerSibling + verb + " end")
+	return false
+}
+
+// revealInFiles is r: the system's reveal handoff — GOFILES opened on the
+// containing folder, the same shape the launcher's reveal verb uses. The
+// receipt names the current file so the handoff is about this image even
+// though GOFILES' argv contract today carries the folder.
+func (a *app) revealInFiles() {
+	if a.path == "" {
+		vi.ConsoleLine(markerReveal + "refused empty")
+		return
+	}
+	dir := dirname(a.path)
+	if dir == "" {
+		vi.ConsoleLine(markerReveal + "refused no-folder " + a.name)
+		return
+	}
+	pid, err := revealExec("GOFILES.ELF", dir)
+	if err != nil {
+		vi.ConsoleLine(markerReveal + "refused " + a.name + " err=" + err.Error())
+		return
+	}
+	vi.ConsoleLine(markerReveal + a.name + " in " + dir + " pid=" + vi.Itoa64(pid))
 }
 
 // stepFrame is the M162a frame stepper: `.` forward, `,` back, wrapping.
@@ -1292,6 +1498,15 @@ func (a *app) handle(ev vi.Event) bool {
 			return a.panBy(0, -1)
 		case keyDown:
 			return a.panBy(0, 1)
+		case keyNextImage:
+			return a.stepSibling(1)
+		case keyPrevImage:
+			return a.stepSibling(-1)
+		case keyFit:
+			return a.toggleFit()
+		case keyRevealFiles:
+			a.revealInFiles()
+			return false
 		case keyFrameNext:
 			return a.stepFrame(1)
 		case keyFramePrev:
@@ -1473,14 +1688,48 @@ func (a *app) pushTitle() {
 	}
 }
 
-// applyZoom steps the zoom table, re-clamps the pan and announces the new zoom.
-// Returns false when the table would not move (both ends), so nothing repaints.
+// displaySize is the geometry every paint/pan path uses: fit-to-window
+// when that mode is on, the numeric zoom table otherwise. Keeping this as
+// one door is what makes fit distinct from a percent rather than a fake
+// extra zoom rung.
+func (a *app) displaySize() winSize {
+	if a.fit {
+		vp := a.viewport()
+		return fitSize(a.iw, a.ih, vp.W, vp.H)
+	}
+	return displayedSize(a.iw, a.ih, a.zoom())
+}
+
+// toggleFit is f: aspect-fit the image inside the current viewport, or
+// leave fit and return to the numeric zoom rung it entered from. Fit is a
+// mode, not a percent — resizing re-derives it from the new viewport while
+// the zoom table stays untouched.
+func (a *app) toggleFit() bool {
+	if a.img == nil {
+		return false
+	}
+	a.fit = !a.fit
+	a.ox, a.oy = 0, 0
+	if a.fit {
+		disp := a.displaySize()
+		vi.ConsoleLine(markerFit + u32s(disp.W) + "x" + u32s(disp.H))
+	} else {
+		vi.ConsoleLine(markerFit + "off " + u32s(a.zoom()) + "%")
+	}
+	a.pushTitle()
+	return true
+}
+
+// applyZoom steps the zoom table, leaves fit mode, re-clamps the pan and
+// announces the new numeric zoom. At a table end the key is inert unless it
+// is leaving fit — that mode change is itself the repaint.
 func (a *app) applyZoom(dir zoomDir) bool {
 	idx := stepZoom(a.zoomIdx, dir)
-	if idx == a.zoomIdx {
+	if idx == a.zoomIdx && !a.fit {
 		return false
 	}
 	a.zoomIdx = idx
+	a.fit = false
 	a.recenterClamp()
 	vi.ConsoleLine(markerZoom + u32s(a.zoom()) + "%")
 	a.pushTitle()
@@ -1492,7 +1741,7 @@ func (a *app) recenterClamp() {
 		return
 	}
 	vp := a.viewport()
-	disp := displayedSize(a.iw, a.ih, a.zoom())
+	disp := a.displaySize()
 	a.ox = clampOrigin(a.ox, a.iw, disp.W, vp.W)
 	a.oy = clampOrigin(a.oy, a.ih, disp.H, vp.H)
 }
@@ -1504,7 +1753,7 @@ func (a *app) panBy(ddx, ddy int32) bool {
 		return false
 	}
 	vp := a.viewport()
-	disp := displayedSize(a.iw, a.ih, a.zoom())
+	disp := a.displaySize()
 	sx := int32(maxU32(1, (vp.W*100/maxU32(1, disp.W))/8))
 	sy := int32(maxU32(1, (vp.H*100/maxU32(1, disp.H))/8))
 	nx := applyDelta(a.ox, ddx*sx, panMax(a.iw, disp.W, vp.W))
@@ -1524,7 +1773,7 @@ func (a *app) dragPan(curX, curY int) bool {
 		return false
 	}
 	vp := a.viewport()
-	disp := displayedSize(a.iw, a.ih, a.zoom())
+	disp := a.displaySize()
 	ddx := (curX - a.dragX) * 100 / int(maxU32(1, disp.W))
 	ddy := (curY - a.dragY) * 100 / int(maxU32(1, disp.H))
 	nx := applyDelta(a.dragOX, int32(-ddx), panMax(a.iw, disp.W, vp.W))
@@ -1603,7 +1852,7 @@ func (a *app) blit(s *canvasSurface, vp viewport) {
 	if a.img == nil || a.iw == 0 || a.ih == 0 {
 		return
 	}
-	disp := displayedSize(a.iw, a.ih, a.zoom())
+	disp := a.displaySize()
 	d := destLayout(vp, disp.W, disp.H)
 	if d.W == 0 || d.H == 0 {
 		return
@@ -1659,7 +1908,7 @@ func (a *app) titleText() string {
 		return appTitle
 	}
 	if a.st == loadOkay {
-		return composeTitle(a.name, a.iw, a.ih, a.fm, a.zoom())
+		return composeTitleMode(a.name, a.iw, a.ih, a.fm, a.zoom(), a.fit)
 	}
 	return a.name
 }
@@ -1674,7 +1923,11 @@ func (a *app) drawTitleBand(s *canvasSurface, vp viewport) {
 func (a *app) drawStatus(s *canvasSurface, vp viewport) {
 	barY := int(vp.Y + vp.H)
 	s.Fill(0, barY, int(a.ta.W), statusH, theme.Current.Surface)
-	text := u32s(a.zoom()) + "%  +/- zoom  0 reset  arrows/drag pan  s save"
+	mode := u32s(a.zoom()) + "%"
+	if a.fit {
+		mode = "fit"
+	}
+	text := mode + " +/- 0 f fit n/p wrap r files s save"
 	if a.anim != nil && len(a.anim.frames) > 1 {
 		f := &a.anim.frames[a.frame]
 		text += "  ./, frame " + u32s(uint32(a.frame+1)) + "/" +

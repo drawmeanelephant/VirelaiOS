@@ -16,31 +16,36 @@ import (
 // `gview: ` for that reason.
 func TestMarkersAreAllGViewPrefixed(t *testing.T) {
 	markers := map[string]string{
-		"open":        markerOpen,
-		"tab-aware":   markerTabAware,
-		"not-tab":     markerNotTabAware,
-		"empty":       markerEmpty,
-		"loaded":      markerLoaded,
-		"title":       markerTitleSet,
-		"present":     markerPresent,
-		"ready":       markerReady,
-		"zoom":        markerZoom,
-		"pan":         markerPan,
-		"quit":        markerQuit,
-		"win_close":   markerWinClose,
-		"resize":      markerResize,
-		"exiting":     markerExiting,
-		"open err":    markerOpenErr,
-		"read err":    markerReadErr,
-		"too large":   markerTooLarge,
-		"decode err":  markerDecodeErr,
-		"unsupported": markerUnsupported,
-		"drop":        markerDrop,
-		"pick":        markerPick,
-		"saved":       markerSaved,
-		"save-refuse": markerSaveRefuse,
-		"play":        markerPlay,
-		"video":       markerVideo,
+		"open":         markerOpen,
+		"tab-aware":    markerTabAware,
+		"not-tab":      markerNotTabAware,
+		"empty":        markerEmpty,
+		"loaded":       markerLoaded,
+		"title":        markerTitleSet,
+		"present":      markerPresent,
+		"ready":        markerReady,
+		"zoom":         markerZoom,
+		"pan":          markerPan,
+		"quit":         markerQuit,
+		"win_close":    markerWinClose,
+		"resize":       markerResize,
+		"exiting":      markerExiting,
+		"open err":     markerOpenErr,
+		"read err":     markerReadErr,
+		"too large":    markerTooLarge,
+		"decode err":   markerDecodeErr,
+		"unsupported":  markerUnsupported,
+		"drop":         markerDrop,
+		"pick":         markerPick,
+		"saved":        markerSaved,
+		"save-refuse":  markerSaveRefuse,
+		"play":         markerPlay,
+		"video":        markerVideo,
+		"siblings":     markerSiblings,
+		"sibling":      markerSibling,
+		"sibling-skip": markerSiblingSkip,
+		"fit":          markerFit,
+		"reveal":       markerReveal,
 	}
 	for what, m := range markers {
 		if !strings.HasPrefix(m, "gview: ") {
@@ -103,7 +108,10 @@ func TestGarbageAndTruncationAreDecodeFailures(t *testing.T) {
 // replaces the shown image and resets the view state — refused shapes name
 // themselves and leave the image alone.
 func TestDropDecodesThroughTheRendererPath(t *testing.T) {
-	a := &app{zoomIdx: 2, ox: 9, oy: 7, st: loadFailedOpen}
+	a := &app{
+		zoomIdx: 2, ox: 9, oy: 7, st: loadFailedOpen,
+		path: "/host/BRWS/02.QOI", siblingNames: []string{"02.QOI"}, siblingIdx: 0,
+	}
 	if !a.applyDrop(tabapp.DragOffer{Mime: "image/png", Blob: readFixture(t, pngFixture)}) {
 		t.Fatal("the PNG fixture drop must apply")
 	}
@@ -115,6 +123,9 @@ func TestDropDecodesThroughTheRendererPath(t *testing.T) {
 	}
 	if a.zoomIdx != zoomDefaultIdx || a.ox != 0 || a.oy != 0 {
 		t.Fatal("a new image must reset zoom and pan")
+	}
+	if a.path != "" || len(a.siblingNames) != 0 || a.siblingIdx != -1 {
+		t.Fatal("a dropped payload has no folder entry; browsing and reveal must not use the old file")
 	}
 	// The refused shapes never replace.
 	img := a.img
