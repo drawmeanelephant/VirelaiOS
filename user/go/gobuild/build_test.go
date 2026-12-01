@@ -35,11 +35,68 @@ func (f *fakeExec) run(image string, args []string, capturePath string) (int64, 
 	if i < len(f.statuses) {
 		st = f.statuses[i]
 	}
+	if st == 0 {
+		writeFakeToolOutput(image, args)
+	}
 	var cap []byte
 	if i < len(f.captures) {
 		cap = []byte(f.captures[i])
 	}
 	return st, 42, cap, nil
+}
+
+// writeFakeToolOutput gives the fake toolchain the one behavior the cache
+// contract depends on: successful children leave a structurally valid output
+// whose bytes change when the source input or a dependency archive changes.
+// The importcfg walk mirrors the real compiler's input surface closely
+// enough for reverse-dependency tests.
+func writeFakeToolOutput(image string, args []string) {
+	out := ""
+	for i, a := range args {
+		if a == "-o" && i+1 < len(args) {
+			out = args[i+1]
+		}
+	}
+	if out == "" {
+		return
+	}
+	var b strings.Builder
+	if image == linkImage || strings.Contains(filepath.Base(image), "link") {
+		b.WriteString("\x7fELF")
+	} else {
+		b.WriteString("!<arch>\n")
+	}
+	b.WriteString(strings.Join(args, "|") + "\n")
+	for _, a := range args {
+		if strings.HasPrefix(a, "@") {
+			if list, err := os.ReadFile(strings.TrimPrefix(a, "@")); err == nil {
+				for _, src := range strings.Fields(string(list)) {
+					if body, err := os.ReadFile(src); err == nil {
+						b.WriteString(src + "=" + sha256HexOf(body) + "\n")
+					}
+				}
+			}
+		}
+		if a == "-importcfg" {
+			continue
+		}
+	}
+	for i, a := range args {
+		if a == "-importcfg" && i+1 < len(args) {
+			if cfg, err := os.ReadFile(args[i+1]); err == nil {
+				for _, line := range strings.Split(string(cfg), "\n") {
+					_, file, ok := strings.Cut(line, "=")
+					if !ok || file == "" {
+						continue
+					}
+					if body, err := os.ReadFile(file); err == nil {
+						b.WriteString(file + "=" + sha256HexOf(body) + "\n")
+					}
+				}
+			}
+		}
+	}
+	_ = os.WriteFile(out, []byte(b.String()), 0o644)
 }
 
 // withFakeExec installs f for the test.
