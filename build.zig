@@ -2131,8 +2131,10 @@ pub fn build(b: *std.Build) void {
         "kernel/src/aead.zig",
         "kernel/src/alloc.zig",
         // ADR 0062 mechanical scaffold: fixed-size bounded ring storage and
-        // sequence/watermark/loss-counter behavior (no event taxonomy yet).
+        // sequence/watermark/loss-counter behavior, plus the canonical packed
+        // event envelope/taxonomy frozen by card #4005.
         "kernel/src/audit_ring.zig",
+        "kernel/src/audit_envelope.zig",
         "kernel/src/app_timers.zig",
         "kernel/src/arp.zig",
         "kernel/src/console.zig",

@@ -1,6 +1,7 @@
 # ADR 0062: Action audit as ownership accounting, not a logging firehose
 
-- Date: 2026-11-25; amended 2026-11-26 after independent review of #3978
+- Date: 2026-11-25; amended 2026-11-26 after independent review of #3978;
+  amended 2026-11-30 by card #4005 to freeze the envelope taxonomy
 - Status: **Proposed** — no audit behavior is accepted yet. Card **#3979**
   covers only the first mechanical scaffold slice; the split below is the arc.
 - Related: ADR 0024 (trust and isolation), ADR 0043 (observability),
@@ -131,7 +132,7 @@ bytes rather than as a native struct layout:
 - 8 bytes: owner principal token;
 - 8 bytes: packed authority kind + authority/capability id;
 - 8 bytes: object generation;
-- 8 bytes: charge delta;
+- 8 bytes: signed two's-complement charge delta;
 - 8 bytes: coalesced-input count, or 1 for an uncoalesced record;
 - 8 bytes: packed plane, object kind, verb, result, charge kind, key
   length, and flags;
@@ -226,6 +227,98 @@ atomically with the mutation, replacing rename is not wired for that
 backend. If a later object type genuinely involves multiple audited
 objects, it emits one fixed-size record per object; readers use the global
 sequence and shared actor/authority to correlate them.
+
+#### D3a. Frozen envelope taxonomy (card #4005 amendment)
+
+The 104-byte encoding is exactly the field order above. Every integer is
+little-endian. The charge delta is a signed two's-complement `i64`; the
+other scalar fields are unsigned. The record has no version negotiation,
+string payload, length-prefixed tail, or owner-controlled formatting. A
+decoder accepts exactly 104 bytes and rejects reserved values rather than
+guessing at a future taxonomy.
+
+| Byte range | Field |
+|---|---|
+| 0–7 | global sequence |
+| 8–15 | kernel monotonic nanoseconds-since-boot timestamp |
+| 16–23 | actor principal token |
+| 24–31 | owner principal token |
+| 32–39 | authority token |
+| 40–47 | object generation |
+| 48–55 | signed charge delta |
+| 56–63 | coalesced-input count |
+| 64–71 | packed taxonomy word |
+| 72–103 | canonical object key bytes |
+
+Principal and authority tokens both use bits 63–56 as the kind byte and
+bits 55–0 as the kind-specific unsigned id/instance bits. Kind zero is
+invalid in both token spaces. Principal kinds are `1` kernel, `2`
+boot/system, `3` process, `4` uid, `5` seat, and `6` service. Authority
+kinds are `1` kernel invariant, `2` permission-word index, `3`
+capability-bit index, and `4` seat-role number. Values outside those
+assignments are reserved and invalid. The permission-word index is the
+grant vocabulary bit index, not a variable-width bitmask copy; the compact
+id never carries a raw object handle.
+
+The packed taxonomy word uses this bit split:
+
+| Bits | Field |
+|---|---|
+| 0–2 | plane |
+| 3–8 | object kind |
+| 9–14 | verb |
+| 15–16 | result |
+| 17–20 | charge kind |
+| 21–26 | canonical object-key length |
+| 27–34 | flags |
+| 35–63 | reserved, must be zero |
+
+No flag bits are assigned in this freeze; flags and all higher reserved
+bits must encode as zero and decode as invalid when nonzero. Plane values
+are `0` authority/grant, `1` denial, `2` object lifecycle, `3` durable
+effect, and `4` input/window routing. Result values are `0` allowed, `1`
+denied, and `2` failed. Charge-kind values are `0` none, `1` bytes, `2`
+CPU nanoseconds, `3` objects, and `4` events; charge kind `none` requires
+a zero delta.
+
+Object-kind zero is invalid. The assigned object kinds and canonical key
+shapes are:
+
+| Value | Object kind | Canonical key |
+|---:|---|---|
+| 1 | process | 8 bytes: little-endian namespace-local process id |
+| 2 | window | 8 bytes: little-endian window id |
+| 3 | surface | 8 bytes: little-endian surface id |
+| 4 | session | 8 bytes: little-endian session id |
+| 5 | snapshot | 8 bytes: little-endian snapshot id |
+| 6 | file | 16 bytes: little-endian filesystem id followed by little-endian inode |
+| 7 | socket | 8 bytes: little-endian generation-tagged socket handle |
+| 8 | network namespace | empty key; generation must be zero |
+| 9 | settings key | exact key bytes, length 1–32 |
+| 10 | content | exactly 32 digest bytes; generation must be zero |
+| 11 | machine | empty key; generation must be zero |
+| 12 | seat | 8 bytes: little-endian seat id |
+| 13 | service | 8 bytes: little-endian service id |
+
+The object generation field remains separate even when a handle or
+instance namespace also carries generation bits. Object kinds 14–63 are
+reserved. Verb zero is invalid; assigned verb values are `1` create, `2`
+destroy, `3` transfer, `4` authorize, `5` bind, `6` listen, `7` connect,
+`8` accept, `9` close, `10` rename, `11` commit, `12` publish, `13`
+capture, `14` route, `15` snapshot, `16` restore, `17` resume, `18`
+execute, `19` exit, `20` request, `21` grant, `22` revoke, `23` measure,
+`24` authenticate, `25` open, `26` start, `27` stop, and `28` suspend.
+Verbs 29–63 are reserved.
+
+The object-key length is the significant prefix length of the 32-byte key
+slot. Bytes after that prefix must be zero, so a key ending in a zero byte
+does not alias the shorter key with the same visible prefix. Global
+sequence zero and coalesce count zero are invalid; the first sequence in a
+journal epoch is 1, and an uncoalesced record has count 1. When a writer
+coalesces into an already accepted summary, the summary keeps the first
+represented input's sequence and timestamp; later represented inputs are
+visible only in the aggregate count and charge delta. Charge-delta or
+count addition overflow refuses the coalesce rather than wrapping.
 
 ### D4. Kernel-owned bounded rings are the mandatory kernel write path
 
