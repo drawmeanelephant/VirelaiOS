@@ -1087,7 +1087,7 @@ EOF
 vgate_assert 05 serial-contains "VirelaiOS kernel has seized control."
 vgate_assert 05 serial-contains "wnd: registered"
 vgate_assert 05 serial-count "exec: loaded GOVIEW.ELF" 1
-vgate_assert 05 serial-count "exec: loaded GOFILES.ELF" 1
+vgate_assert 05 serial-contains "verdict=measured name=GOFILES.ELF"
 vgate_assert 05 serial-contains "gofiles: nav declare /host/BRWS"
 vgate_assert 05 serial-contains "gofiles: ready"
 vgate_assert 05 serial-contains "gview: siblings n=4 current=2/4 excluded=NOTES.TXT(non-image)"
@@ -1118,12 +1118,19 @@ need = [
 pos = [ser.find(x) for x in need]
 if -1 in pos or pos != sorted(pos):
     sys.exit("browse receipt order wrong: %r" % (pos,))
-# 04BAD.PNG must never produce a loaded receipt, and after its one named
-# exclusion the walk must not name it again.
+# 04BAD.PNG must never produce a loaded receipt, and the GOVIEW walk must
+# name its exclusion exactly once. GOFILES' own listing may honestly name the
+# same file after the reveal, so count only GOVIEW's sibling lines.
 if "gview: loaded 04BAD.PNG" in ser:
     sys.exit("malformed sibling loaded")
-if ser.count("04BAD.PNG") != 1:
+if ser.count("gview: sibling skip 04BAD.PNG malformed") != 1:
     sys.exit("malformed sibling must be accounted exactly once by name")
+if sum(1 for line in ser.splitlines() if "gview: sibling" in line and "04BAD.PNG" in line) != 1:
+    sys.exit("malformed sibling remained in the walk after exclusion")
+# The reveal must exec exactly one measured GOFILES process.
+gofiles_execs = re.findall(r"RCPT stage=exec [^\n]*verdict=measured name=GOFILES\.ELF\b", ser)
+if len(gofiles_execs) != 1:
+    sys.exit("GOFILES exec count = %d, want 1" % len(gofiles_execs))
 # Fit is geometry, not a zoom-table rung: the fit leg must not leave a
 # numeric zoom receipt, since f never walks the zoom table.
 if "gview: zoom z=" in ser:
