@@ -884,6 +884,7 @@ open(os.path.join(bshare, "F1A.SH"), "w").write(
     "FLINT.ELF pull --stream=main || sleep 1 ; FLINT.ELF pull --stream=main\n"
     "FLINT.ELF log --stream=main\n"
     "FLINT.ELF checkout --stream=main --dir=/host/BCLONE$N\n"
+    "FLINT.ELF checkout --stream=main --dir=/host/BSRC$N\n"
     "echo VMB-F1A-DONE\n")
 open(os.path.join(bshare, "F1C.SH"), "w").write(
     "set N=$(cat /host/CUR)\n"
@@ -1164,8 +1165,8 @@ open(os.path.join(rd, "vmb-f1a.txt"), "w").write(
 open(os.path.join(rd, "vmb-f1build.txt"), "w").write(
     "set N=$(cat CUR)\n"
     "vf rm BCLONEAPP$N.ELF\n"
-    "vf rm BCLONE$N/.BUILD/ERRORS.TXT\n"
-    "exec GOBUILD.ELF /host/BCLONE$N -o /host/BCLONEAPP$N.ELF\n")
+    "vf rm BSRC$N/.BUILD/ERRORS.TXT\n"
+    "exec GOBUILD.ELF /host/BSRC$N -o /host/BCLONEAPP$N.ELF\n")
 open(os.path.join(rd, "vmb-f1c.txt"), "w").write(
     'exec GOSH.ELF -c "source /host/F1C.SH"\n')
 open(os.path.join(rd, "vmb-f1d.txt"), "w").write(
@@ -1694,7 +1695,7 @@ for rel, want in expect.items():
 app = os.path.join(share_b, "BCLONEAPP" + cur + ".ELF")
 if not os.path.isfile(app) or os.path.getsize(app) < 1024:
     sys.exit("FAIL: GOBUILD product missing or implausibly small")
-errors = os.path.join(clone_dir, ".BUILD", "ERRORS.TXT")
+errors = os.path.join(share_b, "BSRC" + cur, ".BUILD", "ERRORS.TXT")
 if not os.path.isfile(errors) or open(errors, "rb").read() != b"":
     sys.exit("FAIL: GOBUILD diagnostics file missing or non-empty")
 pull_dir = os.path.join(share_a, "APULL" + cur)
