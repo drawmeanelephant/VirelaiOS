@@ -902,13 +902,6 @@ open(os.path.join(bshare, "F1C.SH"), "w").write(
     "echo VMB-PULLBACK-READY-$N\n"
     "FLINT.ELF verify --all\n"
     "echo VMB-F1-DONE\n")
-# F1D: the build receipt, chained by the host watcher only after the
-# compile printed build OK — the echo can therefore never fire without
-# the product. Splitting it out of F1C is what lets the push lead the
-# build (see the chain-watcher comment).
-open(os.path.join(bshare, "F1D.SH"), "w").write(
-    "set N=$(cat /host/CUR)\n"
-    "if test -e /host/BCLONEAPP$N.ELF; then echo VMB-BLOB-BUILD-OK-$N; fi\n")
 # F2: the stale push (vm-a advanced l<N> after phase 1), the pull that
 # catches main up, and the accepted `e<N>` push. The local l<N> log keeps
 # the refused sibling; that is the proof of a real head check, not a
@@ -1158,8 +1151,11 @@ open(os.path.join(rd, "vmb-store-legs.txt"), "w").write(
 # done tick 95, build OK tick 125, push tick 140 — create landed in phase
 # 2 and vm-a's pull-back refused stream_missing). The build product is
 # end-of-run evidence with its own 120 s assert grace, so it trails the
-# push instead of blocking it, and F1D prints the receipt only after the
-# watcher has seen build OK.
+# push instead of blocking it. gobuild's own `build OK ->` line names the
+# per-iteration product, so no separate receipt session is needed — one
+# fewer console client for the F2-F4 phases to queue behind (observed
+# 2026-12-01: a third chained session starved F2/F4 past their 180 s
+# connect budgets).
 open(os.path.join(rd, "vmb-f1a.txt"), "w").write(
     'exec GOSH.ELF -c "source /host/F1A.SH"\n')
 open(os.path.join(rd, "vmb-f1build.txt"), "w").write(
@@ -1169,8 +1165,6 @@ open(os.path.join(rd, "vmb-f1build.txt"), "w").write(
     "exec GOBUILD.ELF /host/BSRC$N -o /host/BCLONEAPP$N.ELF\n")
 open(os.path.join(rd, "vmb-f1c.txt"), "w").write(
     'exec GOSH.ELF -c "source /host/F1C.SH"\n')
-open(os.path.join(rd, "vmb-f1d.txt"), "w").write(
-    'exec GOSH.ELF -c "source /host/F1D.SH"\n')
 
 # The chain watcher is host plumbing, not evidence: it never fabricates a
 # marker, it only types the next input after the guest itself printed the
@@ -1219,10 +1213,8 @@ while time.time() < deadline and os.path.isdir(rd):
         note("f1a completion %d observed" % n)
         if run_client("vmb-f1c.txt", "VMB-F1-DONE", 300,
                       "client-a-flint1.out") == 0:
-            if run_client("vmb-f1build.txt", "gobuild: build OK ->", 300,
-                          "client-a-flint1build.out") == 0:
-                run_client("vmb-f1d.txt", "VMB-BLOB-BUILD-OK-", 120,
-                           "client-a-flint1d.out")
+            run_client("vmb-f1build.txt", "gobuild: build OK ->", 300,
+                       "client-a-flint1build.out")
     time.sleep(0.3)
 '''
 chain_path = os.path.join(rd, "f1chain.py")
@@ -1641,7 +1633,7 @@ while time.time() < deadline:
     # fast discover/fetch read would race the echo client and fail `need`.
     if ("netstat: discover done" in ser_b and "fetch: done" in ser_b
             and "net ping: echo request to 10.0.0.16 sent" in ser_b
-            and "VMB-BLOB-BUILD-OK-" in ser_b):
+            and "gobuild: build OK ->" in ser_b):
         break
     time.sleep(0.5)
 # Artifacts FIRST: the run dir is deleted at gate_end, so both VMs' serials
@@ -1675,7 +1667,7 @@ if missing:
 cur = open(os.path.join(share_b, "CUR"), errors="replace").read().strip()
 if cur not in ("a", "b", "c"):
     sys.exit("FAIL: vm-b iteration token is not pinned: %r" % cur)
-if ("VMB-BLOB-BUILD-OK-" + cur) not in ser_b:
+if ("gobuild: build OK -> /host/BCLONEAPP" + cur + ".ELF") not in ser_b:
     sys.exit("FAIL: this iteration never built the cloned tree")
 if ("VMB-PULLBACK-READY-" + cur) not in ser_b:
     sys.exit("FAIL: vm-b never advanced the pushed stream for vm-a's pull")
