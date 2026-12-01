@@ -137,8 +137,13 @@
 //     document's right edge, one pixel row per buffer line whose width
 //     scales with the line's rune count (the caret's row carries the amber
 //     accent). A press inside the column jumps the caret to that line
-//     (`minimap line=N`), the same landing a goto bar Return produces —
-//     the document body still takes no other mouse input.
+//     (`minimap line=N`), the same landing a goto bar Return produces.
+//
+// #3999: the document body is a pointer editing surface. A left press lands
+// the caret through the same row/cell geometry the painter uses; motion
+// while pressed extends the anchor+caret selection; release prints the
+// receipt. Go buffers paint comments, strings/runes and keywords through a
+// classifier whose stored classes cover only the viewport's byte interval.
 //
 // M153b (#2922): a picker save-as whose name ends in .pdf exports the
 // buffer as a paginated fixed-pitch document through virelai/pdfwrite
@@ -313,6 +318,10 @@ const (
 	markerThemeRepaint = "goedit: settings repaint "
 	markerMiniOn       = "goedit: minimap on"
 	markerMinimap      = "goedit: minimap line="
+
+	// #3999: document pointer editing receipts. `down off=` is the
+	// click-to-caret landing; `up off= sel=` settles the drag.
+	markerPointer = "goedit: pointer "
 
 	// M166a (#2979): the buffer ring's receipts. `buffer switch i=K/N
 	// path=` prints on every user-visible activation — a paged switch, an
@@ -624,6 +633,9 @@ type editor struct {
 	// M149c (#2808): the -minimap flag — the document's right-edge column
 	// of one pixel row per buffer line, and the press-to-jump arm.
 	minimap bool
+	// ptrDrag is the live press-drag selection gesture. It is session input
+	// state, not document state: the selection itself remains sel+cur.
+	ptrDrag bool
 
 	// M192g (#3252): the quick-open palette. recents is the session MRU
 	// (envelope-seeded, open/close-fed); qo is the candidate list built
@@ -977,14 +989,13 @@ func (e *editor) handle(ev vi.Event) bool {
 	if ev.Kind == vi.EvWinBlur {
 		return e.commitAll(e.stage.Flush())
 	}
-	// M123d: a press inside the open banner's strip is the banner's; a
-	// press anywhere else is not — the document takes no mouse input, so
-	// an outside click falls through untouched.
+	// M123d: a press inside the open banner's strip is the banner's; while
+	// the strip stands it owns every press.
 	if e.banner.Open && ev.Kind == vi.EvMouseDown {
 		return e.bannerPress(int(ev.Arg0), int(ev.Arg1))
 	}
 	// M149c: a press inside the minimap column jumps the caret to that
-	// line; the rest of the document still takes no mouse input.
+	// line; the rest of the band is the document's pointer surface.
 	if e.minimap && ev.Kind == vi.EvMouseDown {
 		if line, ok := e.minimapHit(int(ev.Arg0), int(ev.Arg1)); ok {
 			e.minimapJump(line)
@@ -995,6 +1006,15 @@ func (e *editor) handle(ev vi.Event) bool {
 	// bar's — the kit's own convention.
 	if ev.Kind == vi.EvMouseDown && (e.mbar.HitTest(int(ev.Arg0), int(ev.Arg1)) || e.mbar.Active) {
 		e.mbar.OnClick(int(ev.Arg0), int(ev.Arg1))
+		return true
+	}
+	if ev.Kind == vi.EvMouseDown && e.mouseDown(ev) {
+		return true
+	}
+	if ev.Kind == vi.EvMouseMove && e.mouseMove(ev) {
+		return true
+	}
+	if ev.Kind == vi.EvMouseUp && e.mouseUp(ev) {
 		return true
 	}
 	if ev.Kind == vi.EvMouseScroll {
@@ -2489,6 +2509,11 @@ func (e *editor) draw() {
 	// M166b: line is the painted (visible) row; hidden fold lines are
 	// skipped without consuming a row, so a folded block reads as its
 	// opening line plus a `{...}` tail and the close line follows it.
+	synBase, synEnd := e.visibleByteRange()
+	var synCls []byte
+	if isGoPath(e.path) && synEnd > synBase {
+		synCls = classifyGoViewport(e.buf, synBase, synEnd)
+	}
 	top := e.scrollTop
 	if maxTop := e.maxScrollTop(); top > maxTop {
 		top = maxTop
@@ -2541,30 +2566,40 @@ func (e *editor) draw() {
 				c1 = c0 + 1 // a selection starting exactly on the newline
 			}
 			if c0 >= 0 {
-				e.fill(textOrigin+c0*adv, y, (c1-c0)*adv, 8, tok.Selection)
+				e.fill(textX(c0), y, (c1-c0)*adv, 8, tok.Selection)
 			}
 		}
 		// The match paints under this row's text too, the selection's own
 		// trick: the bracket's cell, teal, so the pair reads at a glance.
 		if mOK && mOff >= start && mOff < i {
 			mc := utf8.RuneCount(e.buf[start:mOff])
-			e.fill(textOrigin+mc*adv, y, adv, 8, colMatch)
+			e.fill(textX(mc), y, adv, 8, colMatch)
 		}
 		onCaret := e.cur >= start && e.cur <= i
 		if inDoc && onCaret {
 			// The accent is drawn where it will land, and the text after the
 			// caret moves right one cell, as it will when the accent commits.
 			col := utf8.RuneCount(e.buf[start:e.cur])
-			e.drawText(textOrigin, y, string(e.buf[start:e.cur]), tok.Ink)
-			e.drawPreedit(textOrigin+col*adv, y, pre)
-			e.drawText(textOrigin+(col+1)*adv, y, string(e.buf[e.cur:i]), tok.Ink)
+			if synCls != nil {
+				e.drawGoRange(textX(0), y, start, e.cur, synBase, synCls)
+				e.drawPreedit(textX(col), y, pre)
+				e.drawGoRange(textX(col+1), y, e.cur, i, synBase, synCls)
+			} else {
+				e.drawText(textX(0), y, string(e.buf[start:e.cur]), tok.Ink)
+				e.drawPreedit(textX(col), y, pre)
+				e.drawText(textX(col+1), y, string(e.buf[e.cur:i]), tok.Ink)
+			}
 		} else if i > start {
-			e.drawText(textOrigin, y, string(e.buf[start:i]), tok.Ink)
+			if synCls != nil {
+				e.drawGoRange(textX(0), y, start, i, synBase, synCls)
+			} else {
+				e.drawText(textX(0), y, string(e.buf[start:i]), tok.Ink)
+			}
 		}
 		// M166b: a fold's opening line carries the `{...}` tail a cell past
 		// its text — muted, so it reads as an annotation, not buffer bytes.
 		if e.foldOnLine(start, i) >= 0 {
-			tx := textOrigin + (utf8.RuneCount(e.buf[start:i])+1)*adv
+			tx := textX(utf8.RuneCount(e.buf[start:i]) + 1)
 			if inDoc && onCaret {
 				tx += adv // the staged accent's spare cell, same shift
 			}
@@ -2607,7 +2642,7 @@ func (e *editor) draw() {
 		e.emptyShown = false
 	}
 	if caretRow >= 0 && caretRow < maxLines {
-		e.fill(textOrigin+caretCol*adv, chromeH+4+caretRow*lineH, caretW, 8, colCaret)
+		e.fill(textX(caretCol), textY(caretRow), caretW, 8, colCaret)
 	}
 	// M149c: the minimap column paints over the document's right edge —
 	// after the text so a long line's tail cannot bleed into the strip —

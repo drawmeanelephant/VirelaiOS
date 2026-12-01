@@ -24,63 +24,11 @@ const (
 // a file the parser would reject anyway.
 func classifyGo(buf []byte) []byte {
 	cls := make([]byte, len(buf))
-	i := 0
-	mark := func(to int, c byte) {
-		for ; i < to; i++ {
+	walkGoSpans(buf, func(start, end int, c byte) {
+		for i := start; i < end; i++ {
 			cls[i] = c
 		}
-	}
-	for i < len(buf) {
-		switch buf[i] {
-		case '/':
-			if i+1 < len(buf) && buf[i+1] == '/' {
-				end := i + 2
-				for end < len(buf) && buf[end] != '\n' {
-					end++
-				}
-				mark(end, clsCmt)
-				continue
-			}
-			if i+1 < len(buf) && buf[i+1] == '*' {
-				end := i + 2
-				for end+1 < len(buf) && !(buf[end] == '*' && buf[end+1] == '/') {
-					end++
-				}
-				if end+1 < len(buf) {
-					end += 2 // the closing */
-				} else {
-					end = len(buf)
-				}
-				mark(end, clsCmt)
-				continue
-			}
-			i++
-		case '"', '\'':
-			q := buf[i]
-			end := i + 1
-			for end < len(buf) && buf[end] != q && buf[end] != '\n' {
-				if buf[end] == '\\' {
-					end++
-				}
-				end++
-			}
-			if end < len(buf) && buf[end] == q {
-				end++
-			}
-			mark(end, clsStr)
-		case '`':
-			end := i + 1
-			for end < len(buf) && buf[end] != '`' {
-				end++
-			}
-			if end < len(buf) {
-				end++
-			}
-			mark(end, clsStr)
-		default:
-			i++
-		}
-	}
+	})
 	return cls
 }
 
