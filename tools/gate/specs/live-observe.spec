@@ -269,25 +269,34 @@ ser = open(os.environ["VG_SER"], errors="replace").read()
 share = os.environ["VG_SHARE"]
 
 # Correctness: the observed save is byte-exact on the host — the 13-byte
-# seed plus the fifty injected characters (n grows 23..63). The chords
-# type ten characters per save — five saves, but fifty keystroke->render
-# bursts so the sampler sees real main./virelai/ work, not only the
-# idle event loop's runtime.* leaves.
+# seed plus the fifty injected characters once per repetition. The share
+# deliberately persists across vgate_repeat boots, so session-02 starts
+# from session-01's final bytes; derive this boot's base from VG_TAG
+# rather than pretending every repetition is first. The chords type ten
+# characters per save — five saves, but fifty keystroke->render bursts so
+# the sampler sees real main./virelai/ work, not only the idle event
+# loop's runtime.* leaves.
 typed = "ABCDEFGHIJ" + "KLMNOPQRST" + "UVWXYZ1234" + "56789abcde" + "fghijklmno"
+seed = b"observe-seed\n"
+tag = os.environ["VG_TAG"]
+parts = tag.rsplit("-", 1)
+repetition = int(parts[1]) if len(parts) == 2 and parts[1].isdigit() else 1
+initial = len(seed) + len(typed) * (repetition - 1)
+final = initial + len(typed)
 path = os.path.join(share, "EDIT", "OBSERVE.TXT")
 got = open(path, "rb").read()
-assert got == b"observe-seed\n" + typed.encode(), "saved bytes mismatch: %r" % got
+assert got == seed + typed.encode() * repetition, "saved bytes mismatch: %r" % got
 saves = [int(n) for n in re.findall(
     r"goedit: saved /host/EDIT/OBSERVE\.TXT n=(\d+)", ser)]
-assert saves == [23, 33, 43, 53, 63], saves
-print("OBSERVED save sizes:", saves, "final bytes:", got)
+assert saves == [initial + 10 * i for i in range(1, 6)], saves
+print("OBSERVED save sizes:", saves, "repetition:", repetition, "final bytes:", got)
 
 # Trace leg, quantitative: every save publishes n bytes; at least one
 # decoded write carries exactly the final length with that same result.
 writes = re.findall(
     r"sys_file_write\(fd=\d+, buf=0x[0-9a-f]+, len=(\d+)\) = (\d+)", ser)
 assert writes, "no decoded sys_file_write"
-assert any(int(n) == 63 and int(n) == int(rc) for n, rc in writes), writes
+assert any(int(n) == final and int(n) == int(rc) for n, rc in writes), writes
 print("OBSERVED decoded write lengths:", sorted({int(n) for n, _ in writes}))
 
 # Summary: the one line the combiner owes — saves, drops, profile, heap.
