@@ -127,12 +127,19 @@ fleet_resolve() {
 
 fleet_run_one() {
     # Run one member; echo its id; rc = the member's rc.
-    local id="$1" kind
+    local id="$1" sequence="${2:-0}" kind
+    local -a cmd=()
     kind="$(fleet_kind "$id")"
     case "$kind" in
-        spec)   bash "$ROOT/tools/gate/vgate.sh" "$SPEC_DIR/$id.spec" ;;
-        script) bash "$ROOT/tools/$id.sh" ;;
+        spec)   cmd=(bash "$ROOT/tools/gate/vgate.sh" "$SPEC_DIR/$id.spec") ;;
+        script) cmd=(bash "$ROOT/tools/$id.sh") ;;
     esac
+    if [ -n "${FLEET_REPORT_DIR:-}" ]; then
+        python3 "$FLEET_DIR/fleet-report.py" run-member "$FLEET_REPORT_DIR" \
+            "$sequence" "$id" "$kind" -- "${cmd[@]}"
+    else
+        "${cmd[@]}"
+    fi
 }
 
 fleet_select() {
@@ -188,6 +195,9 @@ fleet_run() {
     fi
 
     local failed=() n=0 rc start
+    FLEET_REPORT_DIR="$ROOT/artifacts/fleet-timings"
+    export FLEET_REPORT_DIR
+    python3 "$FLEET_DIR/fleet-report.py" init "$FLEET_REPORT_DIR" "${sel[@]}"
     echo "=== fleet run: $total member(s): ${sel[*]}"
     fleet_ensure_guest_elfs "${sel[@]}"
     for id in "${sel[@]}"; do
@@ -196,7 +206,7 @@ fleet_run() {
         echo "--- [$n/$total] $(fleet_kind "$id") $id"
         start=$SECONDS
         set +e
-        fleet_run_one "$id"
+        fleet_run_one "$id" "$n"
         rc=$?
         set -e
         if [ "$rc" -eq 0 ]; then
@@ -210,6 +220,7 @@ fleet_run() {
             failed+=("$id")
         fi
     done
+    python3 "$FLEET_DIR/fleet-report.py" finish "$FLEET_REPORT_DIR"
     echo
     if [ "${#failed[@]}" -gt 0 ]; then
         if [ -n "${VGATE_ONLY:-}" ]; then
