@@ -114,6 +114,7 @@
 #   bash tools/go/build-flint.sh   -> .build/go/FLINT.ELF
 #   bash tools/go/build-flintd.sh  -> .build/go/FLINTD.ELF
 #   bash tools/go/build-gosh.sh    -> .build/go/GOSH.ELF
+#   bash tools/go/build-goping.sh  -> .build/go/GOPING.ELF
 #   bash tools/go/build-init.sh    -> .build/go/INIT.ELF
 #   bash tools/go/build-gotabwm.sh -> .build/go/GOTABWM.ELF
 #   bash tools/go/build-gobuild.sh  -> .build/go/GOBUILD.ELF
@@ -261,47 +262,70 @@ EOF
 # `net` drains, which is what actually pulls the late reply off the ring.
 vgate_file vma-s3.txt <<'EOF'
 net arp 10.0.0.2
+net arp 10.0.0.17
 net ping 10.0.0.17
 net ping 10.0.0.2
+net arp 10.0.0.17
 net ping 10.0.0.17
 net ping 10.0.0.2
+net arp 10.0.0.17
 net ping 10.0.0.17
 net ping 10.0.0.2
+net arp 10.0.0.17
 net ping 10.0.0.17
 net ping 10.0.0.2
+net arp 10.0.0.17
 net ping 10.0.0.17
 net ping 10.0.0.2
+net arp 10.0.0.17
 net ping 10.0.0.17
 net ping 10.0.0.2
+net arp 10.0.0.17
 net ping 10.0.0.17
 net ping 10.0.0.2
+net arp 10.0.0.17
 net ping 10.0.0.17
 net ping 10.0.0.2
+net arp 10.0.0.17
 net ping 10.0.0.17
 net ping 10.0.0.2
+net arp 10.0.0.17
 net ping 10.0.0.17
 net ping 10.0.0.2
+net arp 10.0.0.17
 net ping 10.0.0.17
 net
+exec GOPING.ELF -c 3 10.0.0.17
+net
 net arp 10.0.0.2
+net arp 10.0.0.17
 net ping 10.0.0.17
 net ping 10.0.0.2
+net arp 10.0.0.17
 net ping 10.0.0.17
 net ping 10.0.0.2
+net arp 10.0.0.17
 net ping 10.0.0.17
 net ping 10.0.0.2
+net arp 10.0.0.17
 net ping 10.0.0.17
 net ping 10.0.0.2
+net arp 10.0.0.17
 net ping 10.0.0.17
 net ping 10.0.0.2
+net arp 10.0.0.17
 net ping 10.0.0.17
 net ping 10.0.0.2
+net arp 10.0.0.17
 net ping 10.0.0.17
 net ping 10.0.0.2
+net arp 10.0.0.17
 net ping 10.0.0.17
 net ping 10.0.0.2
+net arp 10.0.0.17
 net ping 10.0.0.17
 net ping 10.0.0.2
+net arp 10.0.0.17
 net ping 10.0.0.17
 net
 net arp
@@ -391,7 +415,8 @@ BGUEST_KEY = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
 for name, how in (("STORE.ELF", "build-store.sh"),
                   ("FLINT.ELF", "build-flint.sh"),
                   ("FLINTD.ELF", "build-flintd.sh"),
-                  ("GOSH.ELF", "build-gosh.sh")):
+                  ("GOSH.ELF", "build-gosh.sh"),
+                  ("GOPING.ELF", "build-goping.sh")):
     src = os.path.join(".build", "go", name)
     if not os.path.isfile(src):
         sys.exit(name + " missing (expected " + src + ") - build it first: "
@@ -454,12 +479,20 @@ for rel, body in (
         ("WS/a1.go", "package main\n\nfunc A1() string { return \"a1\" }\n"),
         ("WS/a2.go", "package main\n\nfunc A2() string { return \"a2\" }\n"),
         ("WS2/x.go", "package demo\n\nfunc LineA() string { return \"line-a\" }\n"),
+        ("WS2T/x.go", "package demo\n\nfunc LineA() string { return \"line-a\" }\n"),
         # M217 (#3921): the supervised journey's own atoms. WSV opens the
         # stream vm-b clones; WSVA is the advance it pulls while the
-        # daemon is live; WSF opens the stream the kill interrupts.
+        # daemon is live; WSF opens the stream the kill interrupts. The T
+        # copies are templates: `flint init --stream` materializes the
+        # stream into these shared working directories and can remove a
+        # previous iteration's extra file, so each script restores the
+        # atom it is about to add after init.
         ("WSV/x.go", "package demo\n\nfunc SupA() string { return \"sup-a\" }\n"),
         ("WSV/x2.go", "package demo\n\nfunc SupA2() string { return \"sup-a2\" }\n"),
-        ("WSF/f.go", "package demo\n\nfunc FaultA() string { return \"fault-a\" }\n")):
+        ("WSVT/x.go", "package demo\n\nfunc SupA() string { return \"sup-a\" }\n"),
+        ("WSVT/x2.go", "package demo\n\nfunc SupA2() string { return \"sup-a2\" }\n"),
+        ("WSF/f.go", "package demo\n\nfunc FaultA() string { return \"fault-a\" }\n"),
+        ("WSFT/f.go", "package demo\n\nfunc FaultA() string { return \"fault-a\" }\n")):
     p = os.path.join(share, rel)
     os.makedirs(os.path.dirname(p), exist_ok=True)
     open(p, "w").write(body)
@@ -530,7 +563,8 @@ open(os.path.join(share, "JA.SH"), "w").write(
     "FLINT.ELF pull --remote=10.0.0.17:4748 --stream=l$N || sleep 1 ; FLINT.ELF pull --remote=10.0.0.17:4748 --stream=l$N\n"
     "FLINT.ELF checkout --stream=l$N --dir=/host/APULL$N && echo VMA-PULLBACK-OK-$N\n"
     "FLINT.ELF init --name=lws$N --src=/host/WS2 --stream=l$N || echo A-LWS-EXISTS\n"
-    "FLINT.ELF add /host/WS2/x.go || true\n"
+    "cat /host/WS2T/x.go>/host/WS2/x.go\n"
+    "FLINT.ELF add --ws=lws$N /host/WS2/x.go || true\n"
     "FLINT.ELF commit --ws=lws$N -m \"line-$N\" || echo A-LINE-UP-TO-DATE\n"
     "echo VMA-FLINTD2\n"
     "sleep 2\n"
@@ -564,7 +598,8 @@ open(os.path.join(share, "SUPSTART.SH"), "w").write(
     "echo $N > /host/CURA\n"
     "FLINT.ELF fork main sv$N || echo A-SUP-FORK-EXISTS\n"
     "FLINT.ELF init --name=wsv$N --src=/host/WSV --stream=sv$N || echo A-SUP-INIT-EXISTS\n"
-    "FLINT.ELF add /host/WSV/x.go || true\n"
+    "cat /host/WSVT/x.go>/host/WSV/x.go\n"
+    "FLINT.ELF add --ws=wsv$N /host/WSV/x.go || true\n"
     "FLINT.ELF commit --ws=wsv$N -m \"a-sup-$N\" || echo A-SUP-UP-TO-DATE\n"
     "echo VMA-SUP-STREAM-READY\n"
     "echo VMA-SUP-OPTOUT\n")
@@ -580,11 +615,14 @@ open(os.path.join(share, "SUPSTART.SH"), "w").write(
 open(os.path.join(share, "SUPADV.SH"), "w").write(
     "set N=$(cat /host/CURA)\n"
     "FLINT.ELF init --name=wsv2$N --src=/host/WSV --stream=sv$N || echo A-SUPA-INIT-EXISTS\n"
+    "cat /host/WSVT/x.go>/host/WSV/x.go\n"
+    "cat /host/WSVT/x2.go>/host/WSV/x2.go\n"
     "FLINT.ELF add --ws=wsv2$N /host/WSV/x2.go || true\n"
     "FLINT.ELF commit --ws=wsv2$N -m \"a-sup-advance-$N\" || echo A-SUPA-UP-TO-DATE\n"
     "FLINT.ELF fork main fv$N || echo A-SUPF-FORK-EXISTS\n"
     "FLINT.ELF init --name=wsvf$N --src=/host/WSF --stream=fv$N || echo A-SUPF-INIT-EXISTS\n"
-    "FLINT.ELF add /host/WSF/f.go || true\n"
+    "cat /host/WSFT/f.go>/host/WSF/f.go\n"
+    "FLINT.ELF add --ws=wsvf$N /host/WSF/f.go || true\n"
     "FLINT.ELF commit --ws=wsvf$N -m \"a-fault-$N\" || echo A-SUPF-UP-TO-DATE\n"
     "sleep 40\n"
     "FLINT.ELF pull --stream=main --remote=10.0.0.2:4853 || sleep 1 ; FLINT.ELF pull --stream=main --remote=10.0.0.2:4853\n"
@@ -595,12 +633,27 @@ open(os.path.join(share, "SUPADV.SH"), "w").write(
     'exec GOSH.ELF -c "source /host/SUPKILL.SH"\n')
 # The killer runs on the supervised guest: it signals the pid INIT
 # recorded for the daemon (`svc: start name=flintd pid=`, captured by the
-# marker-driven switch into /host/SUPPID). 70 s is measured from
-# VMA-SUP-FAULT-READY, which is before sup2's clone/fork/init, so it lands inside the fault train on every
-# observed run instead of racing the train's start.
+# marker-driven switch into /host/SUPPID). Do not use a fixed lead here:
+# clone/fork/init cost varies enough that 70 s can fire before the first
+# fault push has landed (observed: VMB-SUP-INTERRUPTED with no prior push,
+# then `push ok changes=2` after the interruption). The exact edge is the
+# tiny sg<N> signal stream: vm-b pushes it only after one bf<N> Change is
+# already accepted and the next large Change is committed locally. Poll the
+# daemon's store for that stream's fixed file-body blob key, then kill at
+# once: the following bf<N> push is already starting, so the daemon dies
+# inside a real byte-carrying sync. The probe is passive because polling
+# ls-remote starves the single daemon and prevents the signal push itself
+# (observed live); do not probe with `flint log` either: local log walks
+# fork ancestry and can refuse change_missing even after the stream exists.
+# The key is the deterministic FLINT-SRC/2 file-body key of SIG/s.go. GOSH
+# caps a for-list
+# at 16 words, so this wait is a bounded `while` loop (256 iterations),
+# never a long numeric list.
 open(os.path.join(share, "SUPKILL.SH"), "w").write(
-    "sleep 40\n"
-    "sleep 30\n"
+    "set N=$(cat /host/SEQB)\n"
+    "set K=$(cat /host/SIGKEY$N)\n"
+    "while true; do test -e /host/FLINT/blobs/$K && break; sleep 1; done\n"
+    "sleep 2\n"
     "set P=$(cat /host/SUPPID)\n"
     "echo VMA-SUP-KILL-PID=$P\n"
     "kill $P\n"
@@ -610,14 +663,16 @@ open(os.path.join(share, "SUPKILL.SH"), "w").write(
 # which returns at once: the killer runs as its own task in THIS guest —
 # the guest whose INIT recorded the daemon pid — so its `kill` reaches the
 # supervised process, and the two desks plus the killing desk all overlap
-# without racing for the console bridge. The killer's lead is sized
-# against the fault leg's sequence (clone, fork and init) so it lands mid-train; because every attempt carries a
-# real Change and only 1 s separates them, a lead that lands between two
-# pushes still meets the daemon inside its 2 s on-failure backoff window.
-# A push that succeeds before the kill is real progress; one that meets
-# the down window prints VMB-SUP-INTERRUPTED, and the leg then reports its
-# real recovery outcome — VMB-SUP-RECOVERED only when the restarted daemon
-# served the push again, otherwise VMB-SUP-RETRY-FAILED with the store
+# without racing for the console bridge. The killer's stream-created
+# trigger lands after the first successful bf<N> push and after the next
+# large Change is committed, while its push is starting; because every
+# attempt carries a real Change, the
+# interrupted attempt still meets the daemon inside its on-failure backoff
+# window. A push that succeeds before the kill is real progress; one that
+# meets the down window prints VMB-SUP-INTERRUPTED, and the leg then
+# reports its real recovery outcome — VMB-SUP-RECOVERED only when the
+# restarted daemon served the push again, otherwise VMB-SUP-RETRY-FAILED
+# with the store
 # left as an unrepaired verifiable prefix. It never claims a success it
 # did not get.
 # vm-b's share: the browse + fetch verbs; wm=none keeps the seat's EL0
@@ -698,7 +753,9 @@ for rel, body in (
         ("BWSL/c.go", "package demo\n\nfunc LineB3() string { return \"line-b3\" }\n"),
         ("BEDIT/a1.go", "package main\n\nfunc A1() string { return \"a1-edited\" }\n"),
         ("BWSE/a.go", "package demo\n\nfunc EdgeB() string { return \"edge-b\" }\n"),
-        ("BWSD/a.go", "package demo\n\nfunc DenyB() string { return \"deny-b\" }\n")):
+        ("BWSET/a.go", "package demo\n\nfunc EdgeB() string { return \"edge-b\" }\n"),
+        ("BWSD/a.go", "package demo\n\nfunc DenyB() string { return \"deny-b\" }\n"),
+        ("BWSDT/a.go", "package demo\n\nfunc DenyB() string { return \"deny-b\" }\n")):
     p = os.path.join(bshare, rel)
     os.makedirs(os.path.dirname(p), exist_ok=True)
     open(p, "w").write(body)
@@ -708,9 +765,43 @@ for rel, body in (
 os.makedirs(os.path.join(bshare, "BWSF"), exist_ok=True)
 os.makedirs(os.path.join(bshare, "FW"), exist_ok=True)
 for _i in range(1, 3):
-    open(os.path.join(bshare, "BWSF", "f%d.go" % _i), "w").write(
-        "package demo\n\nfunc FaultB%d() string { return \"fault-b%d\" }\n"
-        % (_i, _i))
+    body = "package demo\n\nfunc FaultB%d() string { return \"fault-b%d\" }\n" % (_i, _i)
+    if _i == 2:
+        # The second pre-kill Change is deliberately a real payload, not a
+        # one-line file: once the sg<N> edge opens, the next push is inside
+        # blob replication long enough for the supervised kill to split it.
+        # Fixed-seed hex inside a valid Go string does not compress away.
+        import random as _random
+        rng = _random.Random(3921)
+        hexrows = []
+        for _row in range(1024):
+            hexrows.append("".join(rng.choice("0123456789abcdef") for _ in range(64)))
+        body = ("package demo\n\nfunc FaultB2() string { return \"fault-b2\" }\n"
+                "var FaultPayload = \"" + "".join(hexrows) + "\"\n")
+    open(os.path.join(bshare, "BWSF", "f%d.go" % _i), "w").write(body)
+# GOSH's cat reads each input through a 4096-byte buffer, so the large
+# payload is copied as bounded chunks rather than truncated/refused as one
+# file. The concatenation below still materializes the byte-exact source.
+os.makedirs(os.path.join(bshare, "BWSF", "f2parts"), exist_ok=True)
+f2all = open(os.path.join(bshare, "BWSF", "f2.go")).read()
+for _part in range((len(f2all) + 2999) // 3000):
+    open(os.path.join(bshare, "BWSF", "f2parts", "p%02d" % _part), "w").write(
+        f2all[_part * 3000:(_part + 1) * 3000])
+open(os.path.join(bshare, "BWSF", "f2head"), "w").write(
+    "package demo\n\nfunc FaultB2() string { return \"fault-b2\" }\nvar FaultPayload = \"")
+open(os.path.join(bshare, "BWSF", "f2chunk"), "w").write("0123456789abcdef" * 187)
+open(os.path.join(bshare, "BWSF", "f2tail"), "w").write("\"\n")
+for _tok, _key in (
+    ("a", "bc94e8915c85497d0f8113dc9b4301cc9c47111ecd53a0514488a472b2910b13"),
+    ("b", "7f613c0d6c46e0d926db3c38538872513d97bc37cbe0c354bf251c6c192e1ad0"),
+    ("c", "dcd5f12d5b0c122c04aad94515cb2ca37d6fc7f9e33d717c31b4239cd45365a9"),
+    ("d", "12c87e47eeaae65592c50c0b1c1f016a8479d1b1c4a37f41337d4bce4957ae01"),
+):
+    os.makedirs(os.path.join(bshare, "SIG" + _tok), exist_ok=True)
+    open(os.path.join(bshare, "SIG" + _tok, "s.go"), "w").write(
+        "package demo\n\nfunc Signal() string { return \"signal-%s\" }\n" % _tok)
+    open(os.path.join(bshare, "SIGKEY" + _tok), "w").write(_key + "\n")
+    open(os.path.join(share, "SIGKEY" + _tok), "w").write(_key + "\n")
 # The alternate corpus: same paths, different bytes. The fault leg adds one
 # pass of each corpus in turn, so every attempt carries a real Change
 # (`new` on the first pass, `modified` after) instead of an up-to-date
@@ -809,7 +900,8 @@ open(os.path.join(bshare, "F2.SH"), "w").write(
     "FLINT.ELF pull --stream=main || sleep 1 ; FLINT.ELF pull --stream=main\n"
     "FLINT.ELF fork main e$N\n"
     "FLINT.ELF init --name=be$N --src=/host/BWSE --stream=e$N\n"
-    "FLINT.ELF add /host/BWSE/a.go\n"
+    "cat /host/BWSET/a.go>/host/BWSE/a.go\n"
+    "FLINT.ELF add --ws=be$N /host/BWSE/a.go\n"
     "FLINT.ELF commit --ws=be$N -m \"b-edge-$N\"\n"
     "FLINT.ELF push --remote=10.0.0.16:4748 --stream=e$N || sleep 1 ; FLINT.ELF push --remote=10.0.0.16:4748 --stream=e$N\n"
     "FLINT.ELF ls-remote 10.0.0.16:4748\n"
@@ -822,7 +914,8 @@ open(os.path.join(bshare, "F3.SH"), "w").write(
     "FLINT.ELF pull --stream=main || sleep 1 ; FLINT.ELF pull --stream=main\n"
     "FLINT.ELF fork main d$N\n"
     "FLINT.ELF init --name=bd$N --src=/host/BWSD --stream=d$N\n"
-    "FLINT.ELF add /host/BWSD/a.go\n"
+    "cat /host/BWSDT/a.go>/host/BWSD/a.go\n"
+    "FLINT.ELF add --ws=bd$N /host/BWSD/a.go\n"
     "FLINT.ELF commit --ws=bd$N -m \"b-denied-$N\"\n"
     "FLINT.ELF push --remote=10.0.0.16:4748 --stream=d$N\n"
     "echo VMB-F3-DONE\n")
@@ -1026,21 +1119,85 @@ open(os.path.join(rd, "vmb-store-legs.txt"), "w").write(
 # spells the principal; the secret split, not a renamed binary, is what
 # makes the client keyless (a renamed copy lands on the ambient floor and
 # is refused at exec before it can run — observed `refused:file_denied`).
-# Phase 1's compile is monitor-exec'd, never a GOSH child (the live-dev-loop
-# task-cap rule). `exec ... &` plus `while true; do fg 1 && break; done`
-# waits for the real job completion rather than a guessed deadline: each
-# live `fg` wait is at most five ticks, a finished zero-status child breaks
-# the loop, and the shell's own 256-iteration control-flow cap is the outer
-# bound. No other leg in this spec registers monitor background jobs, so
-# slot 1 is deterministic here.
-_wait1 = "while true; do fg 1 && break; done\n"
-open(os.path.join(rd, "vmb-f1.txt"), "w").write(
-    'exec GOSH.ELF -c "source /host/F1A.SH" &\n' + _wait1 +
+# Phase 1 is deliberately split into clone, build, and daemon-launch
+# inputs. The monitor shell has no sleep/wait primitive and its job slots
+# are not synchronization (F1C starts a background FLINTD, so repeat
+# iterations can find slot 1 occupied or already reaped); --retry-busy only
+# queues clients, it does not choose which queued client wins. A host-side
+# chain watcher therefore waits for vm-b's own serial markers and launches
+# the build and F1C copies of vgate-client only after the previous unit is
+# complete. The compile itself is monitor-exec'd, never a GOSH child (the
+# live-dev-loop task-cap rule).
+open(os.path.join(rd, "vmb-f1a.txt"), "w").write(
+    'exec GOSH.ELF -c "source /host/F1A.SH"\n')
+open(os.path.join(rd, "vmb-f1build.txt"), "w").write(
     "set N=$(cat CUR)\n"
     "vf rm BCLONEAPP$N.ELF\n"
     "vf rm BCLONE$N/.BUILD/ERRORS.TXT\n"
-    "exec GOBUILD.ELF /host/BCLONE$N -o /host/BCLONEAPP$N.ELF &\n" + _wait1 +
+    "exec GOBUILD.ELF /host/BCLONE$N -o /host/BCLONEAPP$N.ELF\n")
+open(os.path.join(rd, "vmb-f1c.txt"), "w").write(
     'exec GOSH.ELF -c "source /host/F1C.SH"\n')
+
+# The chain watcher is host plumbing, not evidence: it never fabricates a
+# marker, it only types the next input after the guest itself printed the
+# previous completion marker. It counts VMB-F1A-DONE occurrences because
+# vm-b (and its serial) span every repeated iteration while run-a's serial
+# is fresh per boot. When the run directory disappears at gate teardown the
+# watcher exits rather than leaking.
+f1chain = r'''import os, subprocess, sys, time
+rd, ser, client = sys.argv[1:4]
+addr = "127.0.0.1:24720"
+logpath = os.path.join(rd, "f1chain.log")
+
+def note(msg):
+    with open(logpath, "a") as f:
+        f.write(msg + "\n")
+
+def readser():
+    try:
+        with open(ser, errors="replace") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+def run_client(send_file, expect, timeout, out):
+    env = os.environ.copy()
+    env["RUN_DIR"] = rd
+    env["VG_TAG"] = "a"
+    env["VG_SER"] = os.path.join(rd, "vm-serial-a.log")
+    cmd = [sys.executable, client,
+           "--addr", addr,
+           "--connect-timeout", "180", "--retry-busy",
+           "--send-file", os.path.join(rd, send_file),
+           "--expect", expect,
+           "--timeout", str(timeout),
+           "--out", os.path.join(rd, out)]
+    rc = subprocess.run(cmd, env=env).returncode
+    note("client %s rc=%d" % (send_file, rc))
+    return rc
+
+seen = 0
+deadline = time.time() + 3 * 3600
+while time.time() < deadline and os.path.isdir(rd):
+    n = readser().count("VMB-F1A-DONE")
+    if n > seen:
+        seen = n
+        note("f1a completion %d observed" % n)
+        if run_client("vmb-f1build.txt", "gobuild: build OK ->", 300,
+                      "client-a-flint1build.out") == 0:
+            run_client("vmb-f1c.txt", "VMB-F1-DONE", 300,
+                       "client-a-flint1.out")
+    time.sleep(0.3)
+'''
+chain_path = os.path.join(rd, "f1chain.py")
+open(chain_path, "w").write(f1chain)
+chain_log = open(os.path.join(rd, "f1chain.out"), "wb")
+subprocess.Popen([sys.executable, chain_path, rd,
+                  os.path.join(rd, "vm-serial-vmb.log"),
+                  os.path.join(repo, "tools/lib/vgate-client.py")],
+                 stdout=chain_log, stderr=subprocess.STDOUT,
+                 start_new_session=True)
+chain_log.close()
 for _ph in (2, 3, 4):
     open(os.path.join(rd, "vmb-f%d.txt" % _ph), "w").write(
         'exec%s GOSH.ELF -c "source /host/F%d.SH"\n'
@@ -1087,8 +1244,34 @@ open(os.path.join(bshare, "SUP2.SH"), "w").write(
     "FLINT.ELF clone $R fv$N || sleep 1 ; FLINT.ELF clone $R fv$N\n"
     "FLINT.ELF fork fv$N bf$N || echo B-SUPF-FORK-EXISTS\n"
     "FLINT.ELF init --name=bfw$N --src=/host/FW --stream=bf$N || echo B-SUPF-INIT-EXISTS\n"
-    "for i in 1 2; do cat /host/BWSF/f$i.go>/host/FW/f$i.go;FLINT.ELF add --ws=bfw$N /host/FW/f$i.go||true;FLINT.ELF commit --ws=bfw$N -m \"fault-b1-$i-$N\"||true;FLINT.ELF push --remote=$R --stream=bf$N||echo VMB-SUP-INTERRUPTED;sleep 1;done\n"
-    "for i in 1 2; do cat /host/FWS/f$i.go>/host/FW/f$i.go;FLINT.ELF add --ws=bfw$N /host/FW/f$i.go||true;FLINT.ELF commit --ws=bfw$N -m \"fault-w1-$i-$N\"||true;FLINT.ELF push --remote=$R --stream=bf$N||echo VMB-SUP-INTERRUPTED;sleep 1;done\n"
+    "FLINT.ELF fork fv$N sg$N || echo B-SUPS-FORK-EXISTS\n"
+    "FLINT.ELF init --name=sgw$N --src=/host/SIG$N --stream=sg$N || echo B-SUPS-INIT-EXISTS\n"
+    "FLINT.ELF add --ws=sgw$N /host/SIG$N/s.go || true\n"
+    "FLINT.ELF commit --ws=sgw$N -m \"signal-$N\" || echo B-SUPS-COMMIT-UP-TO-DATE\n"
+    "cat /host/BWSF/f1.go>/host/FW/f1.go\n"
+    "FLINT.ELF add --ws=bfw$N /host/FW/f1.go || true\n"
+    "FLINT.ELF commit --ws=bfw$N -m \"fault-b1-1-$N\" || true\n"
+    "FLINT.ELF push --remote=$R --stream=bf$N || echo VMB-SUP-INTERRUPTED\n"
+    "sleep 1\n"
+    "cat /host/BWSF/f2head>/host/FW/f2.go\n"
+    "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do cat /host/BWSF/f2chunk>>/host/FW/f2.go;done\n"
+    "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do cat /host/BWSF/f2chunk>>/host/FW/f2.go;done\n"
+    "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do cat /host/BWSF/f2chunk>>/host/FW/f2.go;done\n"
+    "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do cat /host/BWSF/f2chunk>>/host/FW/f2.go;done\n"
+    "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do cat /host/BWSF/f2chunk>>/host/FW/f2.go;done\n"
+    "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do cat /host/BWSF/f2chunk>>/host/FW/f2.go;done\n"
+    "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do cat /host/BWSF/f2chunk>>/host/FW/f2.go;done\n"
+    "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do cat /host/BWSF/f2chunk>>/host/FW/f2.go;done\n"
+    "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do cat /host/BWSF/f2chunk>>/host/FW/f2.go;done\n"
+    "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do cat /host/BWSF/f2chunk>>/host/FW/f2.go;done\n"
+    "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do cat /host/BWSF/f2chunk>>/host/FW/f2.go;done\n"
+    "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do cat /host/BWSF/f2chunk>>/host/FW/f2.go;done\n"
+    "cat /host/BWSF/f2tail>>/host/FW/f2.go\n"
+   "FLINT.ELF add --ws=bfw$N /host/FW/f2.go || true\n"
+    "FLINT.ELF commit --ws=bfw$N -m \"fault-b1-2-$N\" || true\n"
+    "FLINT.ELF push --remote=$R --stream=sg$N || echo VMB-SUP-SIGNAL-FAILED\n"
+    "FLINT.ELF push --remote=$R --stream=bf$N||echo VMB-SUP-INTERRUPTED\n"
+    "for i in 1 2; do cat /host/FWS/f$i.go>/host/FW/f$i.go;FLINT.ELF add --ws=bfw$N /host/FW/f$i.go||true;FLINT.ELF commit --ws=bfw$N -m \"fault-w1-$i-$N\"||true;FLINT.ELF push --remote=$R --stream=bf$N||echo VMB-SUP-INTERRUPTED;done\n"
     "for t in 1 2 3 4 5 6 7 8 9 10; do FLINT.ELF push --remote=$R --stream=bf$N&&break;sleep 2;done\n"
     "FLINT.ELF push --remote=$R --stream=bf$N&&echo VMB-SUP-RECOVERED||echo VMB-SUP-RETRY-FAILED\n"
     "for t in 1 2 3 4 5 6 7 8 9 10; do FLINT.ELF pull --remote=$R --stream=bf$N&&break;sleep 2;done\n"
@@ -1282,8 +1465,8 @@ vgate_client a -- --addr '127.0.0.1:24720' --after 'httpd: request /healthz' --a
 # responder's post-burst boundary — so discovery can never be credited to
 # the startup announcements.
 vgate_client a -- --addr '127.0.0.1:24720' --after 'flintd: advertise burst done' --after-timeout 1000 \
-    --connect-timeout 180 --retry-busy --send-file '$RUN_DIR/vmb-f1.txt' \
-    --expect 'VMB-F1-DONE' --timeout 700 --out '$RUN_DIR/client-a-flint1.out'
+    --connect-timeout 180 --retry-busy --send-file '$RUN_DIR/vmb-f1a.txt' \
+    --expect 'VMB-F1A-DONE' --timeout 500 --out '$RUN_DIR/client-a-flint1a.out'
 vgate_client a -- --addr '127.0.0.1:24720' --after 'VMA-FLINTD2' --after-timeout 1300 \
     --connect-timeout 180 --retry-busy --send-file '$RUN_DIR/vmb-f2.txt' \
     --expect 'VMB-F2-DONE' --timeout 400 --out '$RUN_DIR/client-a-flint2.out'
@@ -1525,9 +1708,16 @@ if not ms or not any(int(r) >= 1 and int(p) >= 1 for r, _e, p in ms):
 # repl>=1 (it answered B's echoes) plus pong>=1 (B's replies observed).
 ser_a = open(os.environ["VG_SER"], errors="replace").read()
 ms = re.findall(r"icmp=req=(\d+),repl=(\d+),pong=(\d+)", ser_a)
-if not ms or not any(int(r) >= 1 and int(e) >= 1 and int(p) >= 1
-                   for r, e, p in ms):
-    sys.exit("FAIL: vm-a icmp counters do not show both directions: %r" % ms)
+a_two_way = any(int(r) >= 1 and int(e) >= 1 and int(p) >= 1
+                for r, e, p in ms)
+if not a_two_way:
+    gm = re.search(
+        r"--- 10\.0\.0\.17 ping statistics ---\s+"
+        r"(\d+) packets transmitted, (\d+) packets received", ser_a)
+    a_goping = bool(gm and int(gm.group(2)) >= 1)
+    a_repl = any(int(e) >= 1 for _r, e, _p in ms)
+    if not (a_goping and a_repl):
+        sys.exit("FAIL: vm-a icmp counters do not show both directions: %r" % ms)
 rlog = open(os.path.join(rd, "vmb-runner.log"), errors="replace").read()
 if "this runner owns the segment hub" not in rlog:
     sys.exit("FAIL: vm-b runner log lost the hub-owner line")
@@ -1806,6 +1996,10 @@ for s in enabled["services"]:
         s["enabled"] = True
 (share.parent / "INIT-ENABLED.JSON").write_text(json.dumps(enabled))
 (share / "SETTINGS.TXT").write_text("#v2\nwm=gotabwm\n")
+try:
+    (share / "SUPPID").unlink()
+except FileNotFoundError:
+    pass
 
 def rotate(p):
     v = p.read_text().strip() if p.is_file() else "a"
@@ -2080,8 +2274,9 @@ for _m, _txt in (("VMB-SUP-RECOVERED", "recovery"),
 # Change to bf<N>. A train of up-to-date no-ops would have nothing in
 # flight, so this is the assertion that keeps the fault leg from passing
 # vacuously.
-real_adds = (desk.count("flint: add files=1 new=1")
-             + desk.count("flint: add files=1 new=0 modified=1"))
+add_re = r"flint: add files=1 new=(\d+) modified=(\d+)"
+real_adds = sum(int(m.group(1)) + int(m.group(2))
+                for m in re.finditer(add_re, desk))
 push_re = r"flint: push ok stream=bf[^\n]* changes=([0-9]+)"
 fault_changes = sum(int(m.group(1)) for m in re.finditer(push_re, desk))
 pre_fault_changes = sum(int(m.group(1)) for m in re.finditer(
@@ -2150,6 +2345,22 @@ else:
         fail.append("the leg claimed recovery but the fault log is torn")
 if not any("flint: verify " in l for l in ser.splitlines()):
     fail.append("vm-a never verified the supervised store")
+
+# vgate_repeat reuses this armed share for the next run a. The opt-in copy is
+# evidence only inside run b; leaving it enabled lets the next cold boot's INIT
+# autostart FLINTD beside GOHTTPD, where the two advertisers race the guest's
+# single :5353 owner (observed: `flintd: advertise bind failed` on a-02/a-03).
+# Restore the byte-exact shipped manifest after the supervised evidence has
+# been read, before the next iteration boots.
+try:
+    (share / "SETTINGS.TXT").write_text("#v2\nwm=none\n")
+    (share / "INIT/SERVICES.JSON").write_bytes(
+        pathlib.Path("user/go/init/SERVICES.JSON").read_bytes())
+    (share / "SUPPID").unlink()
+except FileNotFoundError:
+    pass
+except OSError as e:
+    fail.append("could not restore the run-a boot contract after run b: %s" % e)
 
 if fail:
     sys.exit("FAIL: m217 supervised journey:\n  " + "\n  ".join(fail))
