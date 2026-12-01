@@ -103,7 +103,7 @@ VERB_CAP = {
     "fs.read": "file", "fs.write": "file",
     "ui.windows": "window", "ui.screenshot": "window",
     "ui.input": "input",
-    "gosh.run": "term",
+    "gosh.run": "term", "gosh.spawn": "term",
 }
 
 
@@ -123,6 +123,8 @@ class SimDaemon:
         self.row = None
         self.caps = []
         self.hello_written = False
+        self.new_written = False
+        self.spawned_pid = 44
         self.edited = 0  # events injected: perturbs the screenshot bytes
         self.next_full = 0.0  # the session's scale=1 rate bound (mono)
         w.push({
@@ -188,8 +190,10 @@ class SimDaemon:
             self.row = obj["agent"]
             self.caps = ent[1]
             verbs = [v for v, c in VERB_CAP.items() if c in self.caps]
-            if not self.allow_exec and "gosh.run" in verbs:
-                verbs.remove("gosh.run")
+            if not self.allow_exec:
+                for v in ("gosh.run", "gosh.spawn"):
+                    if v in verbs:
+                        verbs.remove(v)
             self.w.push({"ok": True, "session": "ready",
                          "agent": self.row, "caps": self.caps,
                          "verbs": verbs})
@@ -211,14 +215,18 @@ class SimDaemon:
             self.err(rid, "unknown_verb")
             return
         if cap not in self.caps:
-            self.err(rid, "cap_required", "cap missing: " + cap)
+            self.err(
+                rid, "cap_required",
+                "the agent's declared caps do not include this capability: " + cap,
+            )
             return
         extra = [k for k in obj if k not in ("id", "verb")]
         allowed = {"proc.list": (), "proc.get": ("pid",),
                    "fs.read": ("path",), "fs.write": ("path", "data_b64"),
                    "ui.windows": (), "ui.screenshot": ("scale",),
                    "ui.input": ("win", "events"),
-                   "gosh.run": ("cmd", "timeout_ms")}[verb]
+                   "gosh.run": ("cmd", "timeout_ms"),
+                   "gosh.spawn": ("cmd",)}[verb]
         if any(k not in allowed for k in extra):
             self.err(rid, "bad_request")
             return
@@ -233,6 +241,9 @@ class SimDaemon:
             self.err(rid, "bad_request")
         elif pid == 7:
             self.ok(rid, dict(self.PROC_ROW))
+        elif pid == self.spawned_pid:
+            self.ok(rid, {"pid": pid, "name": "GOSH.ELF", "state": "running",
+                          "exit_status": None})
         else:
             self.err(rid, "not_found")
 
@@ -367,6 +378,25 @@ class SimDaemon:
             return
         self.edited += len(events)
         self.ok(rid, {"sent": len(events)})
+
+    def v_gosh_spawn(self, rid, obj):
+        if not self.allow_exec:
+            self.err(rid, "verb_disabled")
+            return
+        cmd = obj.get("cmd")
+        if not isinstance(cmd, str):
+            self.err(rid, "bad_request")
+            return
+        if len(cmd) == 0 or len(cmd) > 192:
+            self.err(rid, "too_large")
+            return
+        if any(ord(c) < 0x20 or ord(c) > 0x7E for c in cmd):
+            self.err(rid, "cmd_rejected")
+            return
+        if any(t in cmd for t in (">", "&", "#")) or cmd.count("'") % 2:
+            self.err(rid, "cmd_rejected")
+            return
+        self.ok(rid, {"pid": self.spawned_pid})
 
     def v_gosh_run(self, rid, obj):
         if not self.allow_exec:
@@ -593,9 +623,9 @@ class TestJourneys(unittest.TestCase):
 
     def test_journey_names(self):
         self.assertEqual(sorted(agentctl.JOURNEYS),
-                         ["badsig", "capsneg", "full", "input", "mute",
-                          "noexec", "preauth", "revoked", "shot",
-                          "unknown"])
+                         ["badsig", "boundary", "capsneg", "full", "geom",
+                          "geom-deny", "input", "mute", "noexec", "preauth",
+                          "revoked", "shot", "unknown"])
         self.assertTrue(agentctl.VANISH.issubset(agentctl.JOURNEYS))
         for name in agentctl.JOURNEYS:
             s, _ = connect_sim()
