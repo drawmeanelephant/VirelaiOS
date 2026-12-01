@@ -89,12 +89,12 @@
 #   bash tools/go/build-goview.sh   ->  .build/go/GOVIEW.ELF
 #   bash tools/go/build-files.sh    ->  .build/go/GOFILES.ELF
 #
-# exec-order: assert-proven -- runs 01-03 end on `user-exec exited
-# status=43`, which only the last viewer's `q`-driven quit produces. Run
-# 04's two viewers are both background jobs, so its exit evidence is the
-# kernel's `procs GOVIEW.ELF exited status=43` row; run 05 ends on its
-# guest shell marker after bounded `fg` dwells. Every acceptance fact is a
-# serial assertion on output only the guest produces.
+# exec-order: assert-proven -- runs 01-02 end on `user-exec exited
+# status=43`, which only the last foreground viewer's `q`-driven quit
+# produces. Runs 03-04 launch their viewers as background jobs, so their
+# exit evidence is the kernel's `procs GOVIEW.ELF exited status=43` row;
+# run 05 ends on its guest shell marker after bounded `fg` dwells. Every
+# acceptance fact is a serial assertion on output only the guest produces.
 
 vgate_name live-image-viewer "M136d (#2770): one boot decodes PNG+JPEG+GIF+SVG+QOI in GOVIEW in sequence — size markers, scanout pixel probes, JPROG named refusal — K=3; run 03 (M202a #3350) pixel-compares an Adam7 interlaced PNG"
 vgate_share seed
@@ -902,7 +902,9 @@ PY
 # through DecodeImage pixel-compared": the image rect is anchored the same
 # way as run 01's probes (serial open rect -> centered image), then the
 # scanout is sampled against the vector's integer expressions — pixels only
-# a working seven-pass walk can scatter into place.
+# a working seven-pass walk can scatter into place. The viewer runs as the
+# shell's background job, so its exit evidence is the kernel's GOVIEW
+# status=43 process row rather than the foreground user-exec row.
 vgate_file script-ipng.txt <<'EOF'
 exec GOVIEW.ELF /host/IPNG.PNG &
 fg 1
@@ -920,7 +922,7 @@ vgate_run 03 -- \
     --script '$RUN_DIR/script-wm.txt' --script-after "virelai> " \
     --script2 '$RUN_DIR/script-ipng.txt' --script2-after "wnd: registered" \
     --input-key 12 --input-key-after "ipng-done" \
-    --script-expect "user-exec exited status=43" --timeout 240
+    --script-expect "procs GOVIEW.ELF exited status=43" --timeout 240
 
 vgate_assert 03 serial-contains "VirelaiOS kernel has seized control."
 vgate_assert 03 serial-contains "wnd: registered"
@@ -929,7 +931,7 @@ vgate_assert 03 serial-count "exec: loaded GOVIEW.ELF" 1
 vgate_assert 03 serial-contains "gview: loaded IPNG.PNG 160x120 PNG bytes=1569"
 vgate_assert 03 serial-contains "snap-ipng"
 vgate_assert 03 serial-contains "gview: quit"
-vgate_assert 03 serial-contains "user-exec exited status=43"
+vgate_assert 03 serial-contains "procs GOVIEW.ELF exited status=43"
 vgate_assert 03 serial-absent "gview: unsupported"
 vgate_assert 03 serial-absent "gview: image-"
 vgate_assert 03 serial-absent "[EXC] parking:"
