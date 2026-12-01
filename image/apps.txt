@@ -57,7 +57,7 @@ GOREC.ELF | Recorder | r | dock=false | v=2 | caps=file,window,audio | icon=ICON
 GOSNAP.ELF | Snapshots | b | dock=false | v=2 | caps=file,window | icon=ICONSNAP
 GOASSIST.ELF | Assistant | y | dock=false | v=2 | caps=file,window | icon=ICONASST
 GOSHEET.ELF | Sheet | x | dock=false | v=2 | caps=file,window | opens=text | icon=ICONSHT
-GOREADER.ELF | Reader | d | dock=false | v=2 | caps=file,window | opens=document | icon=ICONREAD
+GOREADER.ELF | Reader | d | dock=false | v=2 | caps=file,window | opens=document | selection=primary | icon=ICONREAD
 GOCLOCK.ELF | Clock | k | dock=false | v=2 | caps=file,window,timer | opens=text/calendar | icon=ICONCLK
 GOMINE.ELF | Mines | j | dock=false | v=2 | caps=file,window,audio | icon=ICONMINE
 GOSOL.ELF | Solitaire | q | dock=false | v=2 | caps=file,window,audio | icon=ICONSOL

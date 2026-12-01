@@ -23,6 +23,7 @@ import (
 	"virelai/tabapp"
 	"virelai/theme"
 	"virelai/vi"
+	"virelai/vsys"
 	"virelai/webrender"
 	"virelai/widgets"
 )
@@ -55,6 +56,10 @@ const (
 	markerSave         = "goreader: save "
 	markerPrint        = "goreader: print "
 	markerPrintRefused = "goreader: print refused "
+	markerSelect       = "goreader: select "
+	markerCopy         = "goreader: copy "
+	markerNight        = "goreader: night "
+	markerSelPublish   = "goreader: sel publish "
 	markerPresent      = "goreader: present"
 	markerReady        = "goreader: ready"
 	markerQuit         = "goreader: quit"
@@ -73,6 +78,8 @@ const (
 	hitPct     = 45
 	hitCurRGB  = 0x3B82F6
 	hitCurPct  = 55
+	selRGB     = 0x3B82F6
+	selPct     = 35
 	pageMargin = 8 // px of viewport margin around a jumped-to hit
 )
 
@@ -132,6 +139,12 @@ type app struct {
 	texts      []pageText
 	hits       []hitRef
 	hitIdx     int
+	night      bool // display-copy inversion only; the arena page is never touched
+	selOn      bool
+	selDrag    bool
+	selAnchor  int
+	selCaret   int
+	selPrimary bool              // selection text already accepted by the seat primary
 	find       appkit.Find       // the shared Ctrl+F overlay (M191c #3244)
 	pick       appkit.FilePicker // save-a-copy modal; .Open gates key routing
 	bmk        []int             // sorted bookmarked page indexes (≤16)
@@ -176,6 +189,7 @@ func (a *app) renderPage(i int) bool {
 	}
 	a.page_, a.pw, a.ph = p, int(p.Width), int(p.Height)
 	a.pg.pages = int(stats.Pages)
+	a.selOn, a.selDrag, a.selPrimary = false, false, false
 	a.rebuildDisp()
 	return true
 }
@@ -187,6 +201,9 @@ func (a *app) rebuildDisp() {
 		a.disp = make([]uint32, need)
 	}
 	copy(a.disp, a.page_.Pix[:need])
+	if a.night {
+		invertDisplayRGB(a.disp)
+	}
 	for i, h := range a.hits {
 		if h.page != a.pg.page {
 			continue
@@ -201,6 +218,13 @@ func (a *app) rebuildDisp() {
 				rgb, pct = hitCurRGB, hitCurPct
 			}
 			blendRect(a.disp, a.pw, a.pw, a.ph, r, rgb, pct)
+		}
+	}
+	if a.selOn && a.pg.page < len(a.texts) {
+		if s, e, ok := orderedRange(a.selAnchor, a.selCaret); ok {
+			for _, r := range mergeHitRects(a.texts[a.pg.page].glyphs, s, e) {
+				blendRect(a.disp, a.pw, a.pw, a.ph, r, selRGB, selPct)
+			}
 		}
 	}
 }
@@ -628,6 +652,174 @@ func (a *app) printDoc() bool {
 }
 
 // ---------------------------------------------------------------------------
+// Selection, clipboard copy, and night display
+// ---------------------------------------------------------------------------
+
+// pageOffsetAt maps a window-canvas pointer position through the same
+// zoom/scroll transform blit uses, then onto the extracted glyph positions.
+func (a *app) pageOffsetAt(cx, cy uint32) (int, bool) {
+	if a.st != loadOkay || a.pg.page >= len(a.texts) {
+		return 0, false
+	}
+	vp := viewportRect(a.ta.W, a.ta.H, a.find.Open)
+	px, py, ok := canvasToPage(vp, a.pw, a.ph, a.zoom(), a.ox, a.oy, cx, cy)
+	if !ok {
+		return 0, false
+	}
+	return caretOffsetAt(a.texts[a.pg.page], px, py)
+}
+
+// selectionText returns the selected byte range in the page's extracted
+// text. The range is immutable text, so the copy is exact — including the
+// extractor's inserted spaces/newlines — rather than a glyph-name guess.
+func (a *app) selectionText() ([]byte, bool) {
+	if !a.selOn || a.st != loadOkay || a.pg.page >= len(a.texts) {
+		return nil, false
+	}
+	s, e, ok := orderedRange(a.selAnchor, a.selCaret)
+	if !ok {
+		return nil, false
+	}
+	text := a.texts[a.pg.page].text
+	if s < 0 || e > len(text) || s >= e {
+		return nil, false
+	}
+	out := make([]byte, e-s)
+	copy(out, text[s:e])
+	return out, true
+}
+
+// pageExtractState answers what an empty selection means on this page. A
+// nil or short extraction table is itself the extraction-failure state.
+func (a *app) pageExtractState() extractState {
+	if a.pg.page >= len(a.texts) {
+		return extractFailed
+	}
+	return a.texts[a.pg.page].state
+}
+
+// publishPrimary stages the selection with the seat's M124e primary lane.
+// Off-seat there is no lane to ask; vi.SelPublish would spend its whole
+// request timeout discovering that on every drag.
+func (a *app) publishPrimary(sel []byte) bool {
+	if !a.ta.TabAware {
+		return false
+	}
+	if !vi.SelPublish(uint32(a.ta.Win), sel, appName) {
+		a.pendingLog = append(a.pendingLog, markerSelPublish+"refused")
+		return false
+	}
+	a.selPrimary = true
+	a.pendingLog = append(a.pendingLog,
+		markerSelPublish+"primary n="+vi.Itoa64(int64(len(sel))))
+	return true
+}
+
+// copySelection is the copy verb. A typed kernel clipboard write is the
+// first lane; where capability policy refuses it, the seat primary the
+// selection already published is the honest copy lane. Every empty outcome
+// is named rather than silently succeeding.
+func (a *app) copySelection() bool {
+	if a.st != loadOkay {
+		return false
+	}
+	sel, ok := a.selectionText()
+	if !ok {
+		switch a.pageExtractState() {
+		case extractImageOnly:
+			a.pendingLog = append(a.pendingLog, markerCopy+"image-only")
+		case extractFailed:
+			a.pendingLog = append(a.pendingLog, markerCopy+"extraction-failure")
+		default:
+			a.pendingLog = append(a.pendingLog, markerCopy+"empty")
+		}
+		return true
+	}
+	n, rc := vsys.ClipboardSetTyped(vsys.ClipText, sel)
+	if rc >= 0 && n == len(sel) {
+		a.pendingLog = append(a.pendingLog,
+			markerCopy+"text/plain n="+vi.Itoa64(int64(n)))
+		return true
+	}
+	if a.selPrimary || a.publishPrimary(sel) {
+		a.pendingLog = append(a.pendingLog,
+			markerCopy+"primary n="+vi.Itoa64(int64(len(sel))))
+		return true
+	}
+	a.pendingLog = append(a.pendingLog, markerCopy+"refused rc="+vi.Itoa64(rc))
+	return true
+}
+
+// toggleNight flips the display inversion. rebuildDisp copies the pristine
+// arena page first, so day mode is bit-identical after toggling back.
+func (a *app) toggleNight() bool {
+	if a.st != loadOkay {
+		return false
+	}
+	a.night = !a.night
+	word := "off"
+	if a.night {
+		word = "on"
+	}
+	a.rebuildDisp()
+	a.pendingLog = append(a.pendingLog, markerNight+word)
+	return true
+}
+
+// mouseDown begins a text drag at the nearest extraction caret. A click in
+// the desk, chrome, or on a page with no positions is not a selection.
+func (a *app) mouseDown(ev vi.Event) bool {
+	if ev.Flags&vi.BtnLeft == 0 {
+		return false
+	}
+	off, ok := a.pageOffsetAt(ev.Arg0, ev.Arg1)
+	if !ok {
+		had := a.selOn
+		a.selOn, a.selDrag, a.selPrimary = false, false, false
+		if had {
+			a.rebuildDisp()
+			return true
+		}
+		return false
+	}
+	a.selOn, a.selDrag, a.selPrimary = true, true, false
+	a.selAnchor, a.selCaret = off, off
+	return false
+}
+
+func (a *app) mouseMove(ev vi.Event) bool {
+	if !a.selDrag {
+		return false
+	}
+	off, ok := a.pageOffsetAt(ev.Arg0, ev.Arg1)
+	if !ok || off == a.selCaret {
+		return false
+	}
+	a.selCaret = off
+	a.selPrimary = false
+	a.rebuildDisp()
+	return true
+}
+
+// mouseUp finishes a drag, publishes the non-empty selection to the seat
+// primary when that lane exists, then reports the exact byte count after
+// the repainted selection band.
+func (a *app) mouseUp() bool {
+	if !a.selDrag {
+		return false
+	}
+	a.selDrag = false
+	sel, ok := a.selectionText()
+	if !ok {
+		return true
+	}
+	a.publishPrimary(sel)
+	a.pendingLog = append(a.pendingLog,
+		markerSelect+"n="+vi.Itoa64(int64(len(sel))))
+	return true
+}
+
+// ---------------------------------------------------------------------------
 // Input
 // ---------------------------------------------------------------------------
 
@@ -776,6 +968,10 @@ func (a *app) handle(ev vi.Event) bool {
 			}
 			a.ox = nx
 			return true
+		case keyCopy:
+			return a.copySelection()
+		case keyNight:
+			return a.toggleNight()
 		case keyMark:
 			a.toggleBookmark()
 			return true
@@ -793,6 +989,18 @@ func (a *app) handle(ev vi.Event) bool {
 			vi.ConsoleLine(markerQuit)
 			a.flushPos()
 			a.ta.CloseAndExit(exitQuit)
+		}
+	case vi.EvMouseDown:
+		if !a.pick.Open {
+			return a.mouseDown(ev)
+		}
+	case vi.EvMouseMove:
+		if !a.pick.Open {
+			return a.mouseMove(ev)
+		}
+	case vi.EvMouseUp:
+		if !a.pick.Open {
+			return a.mouseUp()
 		}
 	case vi.EvMouseScroll:
 		if a.pick.Open {
@@ -918,7 +1126,15 @@ func (a *app) drawStatus(s *canvasSurface) {
 				text += "*"
 			}
 		}
-		text += "   ^F FIND  N/N HIT  F FIT  +/- ZOOM  B MARK  S SAVE  P PRINT  Q QUIT"
+		if a.selOn {
+			if s, e, ok := orderedRange(a.selAnchor, a.selCaret); ok {
+				text += "   SEL " + u32s(uint32(e-s))
+			}
+		}
+		if a.night {
+			text += "   NIGHT"
+		}
+		text += "   DRAG SEL  C COPY  D NIGHT  ^F FIND  F FIT  +/- ZOOM  B MARK  S SAVE  P PRINT  Q QUIT"
 	case loadRefused:
 		text = "REFUSED: " + a.refuse
 	case loadFailedOpen:

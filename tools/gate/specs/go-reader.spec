@@ -14,10 +14,14 @@
 #     overlay (M191c): 'PAGE' hits on pages 1 and 3 cycle
 #     (`find 'PAGE' hit=1/2 page=1`, `hit=2/2 page=3`), Escape closes the
 #     bar, and n/N repeat the search out of it
-#   ctrl-f backspace x4 Z O O return -> the bar reopens with the surviving
-#     pattern, the backspaces clear it, and 'ZOO' lands on the page-2
-#     `ZOOKEEPER` hit (`find 'ZOO' hit=1/1 page=2`), where the snapshot
-#     probe counts the accent band.
+#   ctrl-f backspace x4 Z O O return escape -> the bar reopens with the
+#     surviving pattern, the backspaces clear it, and 'ZOO' lands on the
+#     page-2 `ZOOKEEPER` hit (`find 'ZOO' hit=1/1 page=2`); Escape closes
+#     the bar so copy/night reach the app, and the snapshot probe counts
+#     the accent band. A pointer drag then selects exactly ZOOKEEPER, `c`
+#     copies it into the kernel clipboard (`clip` prints the live bytes),
+#     and `d` turns on display-only night mode, proven by the second
+#     snapshot's inverted page-crop luminance.
 #
 # Run 02 is the refusal leg plus the M164a (#2988) DCT leg: STROKE.PDF
 # is the M89 corpus's pinned unsupported-stroke negative; the engine's
@@ -27,7 +31,8 @@
 # script3 execs GOREADER on DCT.PDF — the committed one-page fixture
 # (user/go/goreader/testdata/dct.pdf, 1,184 B, license in the directory's
 # SOURCES.txt) carrying one 32x32 baseline-JPEG DCTDecode image placed
-# 1:1 at page pixels (48,32)-(80,64). 'b' produces the post-repaint
+# 1:1 at page pixels (48,32)-(80,64). 'c' names the image-only copy
+# state, then 'b' produces the post-repaint
 # bookmark marker that fires snap-02-1 (the prefix matches on/off so the
 # persisted pos row's restored bookmark cannot flip the trigger across
 # K iterations), and the python block compares the 128x96 page crop at
@@ -106,16 +111,17 @@
 # after the decoded frame paints) and every leg's decision/outcome/child
 # marker set is asserted. A program that never ran cannot pass.
 
-vgate_name go-reader "M143a (#2792) + M143b (#2793): GOREADER opens a corpus PDF - page nav, zoom, find-hit pixel, named refusal; K=3 WEB->GOREADER, GOFILES->GOREADER, GOFILES->GOVIEW open chains"
+vgate_name go-reader "M143a (#2792) + M143b (#2793) + #3996: GOREADER opens a corpus PDF - nav, zoom, find, selectable/copyable text, night mode, named refusals; K=3 open chains"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_repeat 3 BOOTS
 
 vgate_file script.txt <<'EOF'
-exec GOREADER.ELF /host/READER/PAGES.PDF
+exec -u0 GOREADER.ELF /host/READER/PAGES.PDF
 EOF
 
 vgate_file script2.txt <<'EOF'
+clip
 echo rx-reader-journey-ok
 EOF
 
@@ -201,11 +207,15 @@ vgate_run 01 -- \
     --screen '$RUN_DIR/screen-01' \
     --via-virtio --cvc-snap --snapshot-out '$RUN_DIR/snap-01' \
     --script '$RUN_DIR/script.txt' \
-    --input-chords 'pagedown,=,ctrl-f,P,A,G,E,return,return,escape,n,N,ctrl-f,backspace,backspace,backspace,backspace,Z,O,O,return' \
+    --input-chords 'pagedown,=,ctrl-f,P,A,G,E,return,return,escape,n,N,ctrl-f,backspace,backspace,backspace,backspace,Z,O,O,return,escape' \
     --input-chords-after 'goreader: ready' \
+    --pointer-virtio '378,60,d;410,60;452,60;490,60,u' \
+    --pointer-virtio-after "goreader: find 'ZOO' hit=1/1 page=2" \
+    --input-chords2 'c,d' --input-chords2-after 'goreader: select n=9' \
     --script2 '$RUN_DIR/script2.txt' \
-    --script2-after "goreader: find 'ZOO' hit=1/1 page=2" \
+    --script2-after 'goreader: night on' \
     --snapshot-after "goreader: find 'ZOO' hit=1/1 page=2" \
+    --snapshot-after 'goreader: night on' \
     --script-expect 'rx-reader-journey-ok' --timeout 240
 
 vgate_assert 01 serial-contains 'VirelaiOS kernel has seized control.'
@@ -225,6 +235,10 @@ vgate_assert 01 serial-contains 'goreader: find bar'
 vgate_assert 01 serial-contains "goreader: find 'PAGE' hit=1/2 page=1"
 vgate_assert 01 serial-contains "goreader: find 'PAGE' hit=2/2 page=3"
 vgate_assert 01 serial-contains "goreader: find 'ZOO' hit=1/1 page=2"
+vgate_assert 01 serial-contains 'goreader: select n=9'
+vgate_assert 01 serial-contains 'goreader: copy text/plain n=9'
+vgate_assert 01 serial-contains 'clip: ZOOKEEPER'
+vgate_assert 01 serial-contains 'goreader: night on'
 vgate_assert 01 serial-contains 'rx-reader-journey-ok'
 vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 serial-absent 'exited status=139'
@@ -235,7 +249,7 @@ vgate_assert 01 serial-absent 'exited status=139'
 # ~(37,8)-(109,18) -> displayed (55,12)-(164,27) -> canvas (339,28)-(448,43)
 # -> scanout (+40,+24): x 379..488, y 52..67. The probe counts the blended
 # accent over the white page (147,186,250) inside that box, tolerantly.
-vgate_assert 01 snapshot 'snap-01-*.raw' <<'PY'
+vgate_assert 01 snapshot 'snap-01-0.raw' <<'PY'
 import sys
 
 W, H = 1280, 720
@@ -258,6 +272,34 @@ if band < 40:
     sys.exit("only %d accent-band px at the find hit - the ZOOKEEPER band "
              "did not paint" % band)
 print("goreader journey: accent hit band px=%d" % band)
+PY
+
+# Night mode's visual evidence is the same page crop getting darker while
+# the rest of the app's chrome stays outside the crop. snap-01-0 is the
+# day-mode find frame and snap-01-1 is the display-copy inversion; compare
+# mean luminance over the page interior rather than trusting a marker.
+vgate_assert 01 python <<'PY'
+import os, sys
+rd = os.environ["RUN_DIR"]
+W = 1280
+
+def mean_luma(path):
+    raw = open(path, "rb").read()
+    vals = []
+    # The 150% page is scanout x 324..515, y 40..183. Shave the edge so the
+    # crop is page raster only; hit/selection bands are a small minority.
+    for y in range(44, 180):
+        for x in range(328, 512):
+            k = (y * W + x) * 4
+            r, g, b = raw[k + 2], raw[k + 1], raw[k]
+            vals.append((r * 299 + g * 587 + b * 114) // 1000)
+    return sum(vals) / len(vals)
+
+day = mean_luma(os.path.join(rd, "snap-01-0.raw"))
+night = mean_luma(os.path.join(rd, "snap-01-1.raw"))
+if day < 150 or night > 100 or day - night < 100:
+    sys.exit("night inversion means: day %.1f night %.1f" % (day, night))
+print("goreader night: page-crop mean luminance %.1f -> %.1f" % (day, night))
 PY
 
 # --- run 02: the DCT page, then the named refusal ----------------------------
@@ -288,7 +330,7 @@ vgate_run 02 -- \
     --input-chords 'q' --input-chords-after 'rx-reader-refuse-ok' \
     --script3 '$RUN_DIR/script-dct.txt' \
     --script3-after 'goreader: quit' \
-    --input-string 'b' --input-string-after 'goreader: loaded DCT.PDF' \
+    --input-string 'cb' --input-string-after 'goreader: loaded DCT.PDF' \
     --snapshot-after 'goreader: bookmark ' \
     --script-expect 'goreader: bookmark ' --timeout 240
 
@@ -299,6 +341,7 @@ vgate_assert 02 serial-contains 'goreader: present'
 vgate_assert 02 serial-contains 'rx-reader-refuse-ok'
 vgate_assert 02 serial-contains 'goreader: quit'
 vgate_assert 02 serial-contains 'goreader: loaded DCT.PDF pages=1 128x96'
+vgate_assert 02 serial-contains 'goreader: copy image-only'
 vgate_assert 02 serial-contains 'goreader: bookmark '
 vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 serial-absent 'exited status=139'
@@ -1097,8 +1140,11 @@ PY
 # GOREADER's client area (640,360) -- advancing from page 1 to page 2/3 --
 # followed by wheel-down (+1 line) over the top rail (320,10), which the seat
 # must swallow so GOREADER stays on page 2/3 and never reaches page 3/3.
-# Pressing 'q' after the delay flushes GOREADER.POS, proving the changed page
-# position on disk as well as in the serial marker.
+# The same sequence then drags across ZOOKEEPER at the full-viewport 100%
+# geometry (page x 576..703, viewport top y=16): GOREADER publishes the
+# selection through the seat primary, `c` names the primary copy lane, and
+# 'q' flushes GOREADER.POS, proving the changed page position on disk as
+# well as in the serial marker.
 
 vgate_file script-06.txt <<'EOF'
 exec GOTABWM.ELF
@@ -1119,6 +1165,11 @@ rd = os.environ["RUN_DIR"]
 share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
 wshare = os.path.join(rd, "wheel-share")
 os.makedirs(os.path.join(wshare, "READER"), exist_ok=True)
+
+# The seat's primary-selection cap is the manifest row, and this run-scoped
+# share replaces the harness-seeded one wholesale. Carry the repo manifest
+# with it or every publish refuses cap-less by construction.
+shutil.copy(os.path.join("image", "apps.txt"), os.path.join(wshare, "APPS.TXT"))
 
 for dst, src, build in (
     ("GOTABWM.ELF", os.path.join(".build", "go", "GOTABWM.ELF"),
@@ -1144,12 +1195,11 @@ vgate_run 06 -- \
     --script '$RUN_DIR/script-06.txt' \
     --script2 '$RUN_DIR/script2-06.txt' \
     --script2-after 'gotabwm: present' \
-    --pointer-virtio '640,360,w+1;320,10,w+1' \
+    --pointer-virtio '640,360,w+1;320,10,w+1;612,29,d;650,29;688,29,u' \
     --pointer-virtio-after 'goreader: ready' \
     --script3 '$RUN_DIR/script3-06.txt' \
-    --script3-after 'goreader: ready' \
-    --script3-delay 15 \
-    --input-string 'q' \
+    --script3-after 'goreader: select n=9' \
+    --input-string 'cq' \
     --input-string-after 'rx-reader-wheel-ok' \
     --script-expect 'procs GOREADER.ELF exited status=0' --timeout 240
 
@@ -1164,6 +1214,12 @@ vgate_assert 06 serial-contains 'goreader: ready'
 vgate_assert 06 serial-contains 'goreader: page 2/3'
 # Wheel-down over the top rail was swallowed by the seat (no flip to page 3/3).
 vgate_assert 06 serial-absent 'goreader: page 3/3'
+# The drag crossed exactly ZOOKEEPER; the manifest's selection=primary row
+# admits the publish, and the unprivileged copy verb honestly uses that lane.
+vgate_assert 06 serial-contains 'goreader: select n=9'
+vgate_assert 06 serial-contains 'goreader: sel publish primary n=9'
+vgate_assert 06 serial-contains 'gotabwm: sel pub id='
+vgate_assert 06 serial-contains 'goreader: copy primary n=9'
 vgate_assert 06 serial-contains 'rx-reader-wheel-ok'
 vgate_assert 06 serial-contains 'goreader: quit'
 vgate_assert 06 serial-contains 'goreader: pos saved n=1'

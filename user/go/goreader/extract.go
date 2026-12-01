@@ -40,12 +40,28 @@ type glyphPos struct {
 	x0, y0, x1, y1 float64
 }
 
-// pageText is one page's extracted text plus the glyph bands find maps a
-// hit range back onto. glyphs may be empty while text is not (no usable
-// positions), and text may be empty for a picture-only page.
+// extractState is the honest answer a copy verb can give for a page:
+// text extracted, a valid page with no text, a picture-only page, or an
+// extraction failure (the document renders, but this closed-subset walk
+// could not recover its text).
+type extractState uint8
+
+const (
+	extractEmpty extractState = iota
+	extractHasText
+	extractImageOnly
+	extractFailed
+)
+
+// pageText is one page's extracted text plus the glyph bands find and
+// selection map a range back onto; spans is their visual-line grouping.
+// glyphs may be empty while text is not (no usable positions), and state
+// says what an empty page means.
 type pageText struct {
 	text   []byte
 	glyphs []glyphPos
+	spans  []textSpan
+	state  extractState
 }
 
 // ---------------------------------------------------------------------------
@@ -885,6 +901,30 @@ func (x *xobjects) fonts(res xval) map[string]*xfont {
 	return out
 }
 
+// imageNames resolves the page's /Resources → /XObject table to the names
+// whose subtype is /Image. A content-stream Do of one of those names is
+// what makes a textless page honestly image-only rather than blank.
+func (x *xobjects) imageNames(res xval) map[string]bool {
+	xd := x.resolve(xget(res, "XObject"))
+	if xd.k != vDict {
+		return nil
+	}
+	out := make(map[string]bool, len(xd.dict))
+	for _, pr := range xd.dict {
+		if len(out) >= 64 {
+			break
+		}
+		ob := x.resolve(pr.val)
+		if ob.k != vDict {
+			continue
+		}
+		if st := xget(ob, "Subtype"); st.k == vName && eqs(st.b, "Image") {
+			out[string(pr.key)] = true
+		}
+	}
+	return out
+}
+
 // ---------------------------------------------------------------------------
 // The content-stream text walk
 // ---------------------------------------------------------------------------
@@ -923,23 +963,28 @@ func minF(a, b float64) float64 {
 // textWalker accumulates the page text and glyph bands while interpreting
 // just the operators that carry text or move the pen.
 type textWalker struct {
-	fonts    map[string]*xfont
-	mapPage  affine
-	out      pageText
-	ctm      affine
-	gs       [xGStack]affine
-	gdepth   int
-	inText   bool
-	tm, lm   affine
-	font     *xfont
-	size     float64
-	tc, tw   float64
-	tz       float64
-	leading  float64
-	rise     float64
-	havePen  bool
-	lastY    float64
-	lastXEnd float64
+	fonts        map[string]*xfont
+	images       map[string]bool
+	mapPage      affine
+	out          pageText
+	sawText      bool
+	sawImage     bool
+	streamFailed bool
+	mappedGlyphs int
+	ctm          affine
+	gs           [xGStack]affine
+	gdepth       int
+	inText       bool
+	tm, lm       affine
+	font         *xfont
+	size         float64
+	tc, tw       float64
+	tz           float64
+	leading      float64
+	rise         float64
+	havePen      bool
+	lastY        float64
+	lastXEnd     float64
 }
 
 // penIs returns the page-pixel point of a text-space offset under the
@@ -985,6 +1030,9 @@ func (t *textWalker) show(s []byte) {
 	t.separate()
 	for _, c := range s {
 		ch := glyphByte(t.font.names[c])
+		if ch != 0 {
+			t.mappedGlyphs++
+		}
 		w := t.font.widths[c]
 		delta := (w*t.font.matrix*t.size + t.tc) * t.tz
 		if c == 32 {
@@ -1087,21 +1135,25 @@ func (t *textWalker) op(name string, ops []xval) {
 		t.rise = num(0)
 	case "Tj":
 		if len(ops) == 1 && ops[0].k == vStr {
+			t.sawText = true
 			t.show(ops[0].b)
 		}
 	case "'":
 		if len(ops) == 1 && ops[0].k == vStr {
+			t.sawText = true
 			t.nextLine()
 			t.show(ops[0].b)
 		}
 	case "\"":
 		if len(ops) == 3 && ops[2].k == vStr {
+			t.sawText = true
 			t.tw, t.tc = num(0), num(1)
 			t.nextLine()
 			t.show(ops[2].b)
 		}
 	case "TJ":
 		if len(ops) == 1 && ops[0].k == vArr {
+			t.sawText = true
 			for _, it := range ops[0].arr {
 				switch it.k {
 				case vStr:
@@ -1111,6 +1163,10 @@ func (t *textWalker) op(name string, ops []xval) {
 					t.tm = mulA(t.tm, affine{a: 1, d: 1, e: delta})
 				}
 			}
+		}
+	case "Do":
+		if len(ops) == 1 && ops[0].k == vName && t.images[string(ops[0].b)] {
+			t.sawImage = true
 		}
 	}
 }
@@ -1157,6 +1213,23 @@ func pageDims(box [4]float64) (int, int) {
 	return int((box[2]-box[0])*4.0/3.0 + 0.5), int((box[3]-box[1])*4.0/3.0 + 0.5)
 }
 
+// classifyExtract names what the walker actually recovered. Text wins;
+// a text operator that produced no mapped glyph is an extraction failure,
+// a picture with no text operator is image-only, and the remaining valid
+// page is simply empty.
+func classifyExtract(w *textWalker) extractState {
+	if len(w.out.text) > 0 && w.mappedGlyphs > 0 {
+		return extractHasText
+	}
+	if w.streamFailed || w.sawText {
+		return extractFailed
+	}
+	if w.sawImage {
+		return extractImageOnly
+	}
+	return extractEmpty
+}
+
 // extractPages walks one validated document's bytes and returns per-page
 // text+positions in reading order. Engine-accepted docs always reach here;
 // any structural surprise degrades that page (or the doc) to no text —
@@ -1170,18 +1243,22 @@ func extractPages(data []byte) []pageText {
 	out := make([]pageText, len(pages))
 	budget := xMaxDecoded * 4 // whole-document decoded-content budget
 	for i, pg := range pages {
-		w := &textWalker{fonts: x.fonts(pg.res), mapPage: pageMap(pg.box),
+		w := &textWalker{fonts: x.fonts(pg.res), images: x.imageNames(pg.res), mapPage: pageMap(pg.box),
 			ctm: identA, tm: identA, lm: identA, size: 0, tz: 1}
 		for _, ref := range pg.contents {
 			if budget <= 0 {
+				w.streamFailed = true
 				break
 			}
 			stream, ok := x.objStream(ref, &budget)
 			if !ok {
+				w.streamFailed = true
 				continue
 			}
 			w.walkContent(stream)
 		}
+		w.out.spans = textSpans(w.out.glyphs)
+		w.out.state = classifyExtract(w)
 		out[i] = w.out
 	}
 	return out
