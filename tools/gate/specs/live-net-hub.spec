@@ -1298,7 +1298,7 @@ open(os.path.join(bshare, "SUP2.SH"), "w").write(
     "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do cat /host/BWSF/f2chunk>>/host/FW/f2.go;done\n"
     "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do cat /host/BWSF/f2chunk>>/host/FW/f2.go;done\n"
     "cat /host/BWSF/f2tail>>/host/FW/f2.go\n"
-    "cat /host/CURB>>/host/FW/f2.go\n"
+    "echo \"//$N\">>/host/FW/f2.go\n"
    "FLINT.ELF add --ws=bfw$N /host/FW/f2.go || true\n"
     "FLINT.ELF commit --ws=bfw$N -m \"fault-b1-2-$N\" || true\n"
     "FLINT.ELF push --remote=$R --stream=sg$N || echo VMB-SUP-SIGNAL-FAILED\n"
