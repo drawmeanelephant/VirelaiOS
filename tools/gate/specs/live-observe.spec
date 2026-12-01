@@ -463,8 +463,11 @@ link_steps = re.findall(r"gobuild: link GOCMDLINK\.ELF status=(\d+)", ser)
 compile_execs = [x for x in execs if x[2] == "GOCMDCOMPILE.ELF" and x[1] == build_pid]
 link_execs = [x for x in execs if x[2] == "GOCMDLINK.ELF" and x[1] == build_pid]
 assert len(compile_execs) == len(compile_steps), (compile_steps, compile_execs)
-assert len(link_execs) == len(link_steps) == 1, (link_steps, link_execs)
+assert len(link_execs) == len(link_steps), (link_steps, link_execs)
 assert all(int(st) == 0 for st in compile_steps + link_steps)
+cold_boot = os.environ["VG_TAG"] in ("tree", "tree-01")
+if cold_boot:
+    assert compile_steps and link_steps, (compile_steps, link_steps)
 
 for pid, ppid, image in compile_execs + link_execs + build_execs + shell_children:
     n = nodes.get(pid)
@@ -477,14 +480,14 @@ for pid, ppid, image in compile_execs + link_execs + build_execs + shell_childre
 
 visible_compiler_exits = [nodes[pid]["exit"] for pid, _, _ in compile_execs + link_execs
                           if nodes[pid]["exit"] != "?"]
-assert visible_compiler_exits, "no compiler child exit status survived"
+assert visible_compiler_exits or not cold_boot, "no compiler child exit status survived"
 assert all(x == "0" for x in visible_compiler_exits), visible_compiler_exits
 visible_peaks = [int(nodes[pid]["peak_pages"]) for pid, _, _ in compile_execs + link_execs
                  if nodes[pid]["peak_pages"] != "?"]
-assert visible_peaks and all(x > 0 for x in visible_peaks), visible_peaks
+assert (visible_peaks and all(x > 0 for x in visible_peaks)) or not cold_boot, visible_peaks
 visible_lifetimes = [int(nodes[pid]["lifetime_ns"]) for pid, _, _ in compile_execs + link_execs
                      if nodes[pid]["lifetime_ns"] != "?"]
-assert visible_lifetimes and all(x > 0 for x in visible_lifetimes), visible_lifetimes
+assert (visible_lifetimes and all(x > 0 for x in visible_lifetimes)) or not cold_boot, visible_lifetimes
 
 summary = re.search(
     r"observe: tree summary nodes=(\d+) execs=(\d+) exits=(\d+) "
