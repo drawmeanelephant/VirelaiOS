@@ -33,6 +33,8 @@ const (
 	keyFindN   = 0x11 // `n` — next hit (shift+n previous)
 	keyQuitQ   = 0x14 // `q`
 	keyMark    = 0x05 // `b` — toggle a bookmark on the current page
+	keyCopy    = 0x06 // `c` — copy the selection (ctrl+c reaches the same usage)
+	keyNight   = 0x07 // `d` — dark/night display inversion
 	keySaveAs  = 0x16 // `s` — save a byte copy through the picker
 	keyPrint   = 0x13 // `p` — stage the open document on the host print lane (M202c)
 	keyBmPrev  = 0x2F // `[` — jump to the previous bookmark
