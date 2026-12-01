@@ -27,6 +27,8 @@ var consoleFn = vi.ConsoleLine
 //	              [-receipts DIR] [-manifest MF]              M112b: the
 //	                                                        pinned package
 //	                                                        tests + receipts
+//	gobuild cache clean <dir>                              remove the incremental
+//	                                                        cache tree only
 func main() {
 	rc := run(vi.Args())
 	// Yield a tick before exiting so a parent shell polling vi.Wait blocks
@@ -45,6 +47,9 @@ func run(argv []string) int {
 	}
 	if len(args) > 0 && args[0] == "test" {
 		return runTestArgs(args[1:])
+	}
+	if len(args) > 0 && args[0] == "cache" {
+		return runCacheArgs(args[1:])
 	}
 	verb := "build"
 	if len(args) > 0 && (args[0] == "build" || args[0] == "graph") {
@@ -103,7 +108,26 @@ func usage(why string) int {
 	vsys.Println("gobuild:        gobuild graph <dir> [-importcfg CFG] [-pkgdb TBL]")
 	vsys.Println("gobuild:        gobuild fleet [-list FLEET.TXT] [-root SRC] [-outdir DIR] [-refs DIR] [-manifest MF] [-nosmoke]")
 	vsys.Println("gobuild:        gobuild test [-list TESTPKGS.TXT] [-root SRC] [-outdir DIR] [-receipts DIR] [-manifest MF]")
+	vsys.Println("gobuild:        gobuild cache clean <dir>")
 	return 2
+}
+
+// runCacheArgs implements the removal half of the cache contract. Clean is
+// deliberately narrow: it removes only <dir>/.BUILD/C (the content-addressed
+// object and index tree), never sources, workdir importcfgs, diagnostics, or
+// the linked product. It is idempotent — an absent cache is already clean.
+func runCacheArgs(args []string) int {
+	if len(args) != 2 || args[0] != "clean" {
+		return usage("cache: expected cache clean <dir>")
+	}
+	dir := strings.TrimSuffix(args[1], "/")
+	root := cacheRoot(workDir(dir))
+	if err := removeTree(root); err != nil {
+		vsys.Println("gobuild: cache clean failed: " + err.Error())
+		return 1
+	}
+	vsys.Println("gobuild: cache clean " + root)
+	return 0
 }
 
 // runTestArgs parses the test verb's flag set (no positional args — the
@@ -307,6 +331,15 @@ func runBuild(cfg Config) int {
 			" status=" + strconv.FormatInt(st.Status, 10) +
 			" ms=" + strconv.FormatInt(st.Ms, 10))
 	}
+	for _, ev := range res.CacheEvents {
+		vsys.Println("gobuild: " + ev.line())
+	}
+	vsys.Println("gobuild: cache hits=" + strconv.Itoa(res.Cache.Hits) +
+		" misses=" + strconv.Itoa(res.Cache.Misses) +
+		" rebuilds=" + strconv.Itoa(res.Cache.Rebuilds) +
+		" corrupt=" + strconv.Itoa(res.Cache.Corrupt) +
+		" evicted=" + strconv.Itoa(res.Cache.Evicted) +
+		" stores=" + strconv.Itoa(res.Cache.Stores))
 	for _, d := range res.Diags {
 		vsys.Println("gobuild: diag " + d.String())
 	}

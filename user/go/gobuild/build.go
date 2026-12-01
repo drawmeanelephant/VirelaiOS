@@ -23,11 +23,13 @@ type Step struct {
 // SrcFiles is the compiled source set (every local package's files, in
 // build order) — the fleet manifest hashes exactly this set.
 type Result struct {
-	ELF      string
-	Diags    []Diag
-	Steps    []Step
-	Order    []string // local package build order
-	SrcFiles []string // compiled .go files across the local closure
+	ELF         string
+	Diags       []Diag
+	Steps       []Step
+	Order       []string // local package build order
+	SrcFiles    []string // compiled .go files across the local closure
+	Cache       CacheStats
+	CacheEvents []CacheEvent
 }
 
 // Config is one build's wiring. The zero images are the staged toolchain
@@ -135,21 +137,33 @@ func Build(cfg Config) Result {
 }
 
 // driveBuild runs the child-driving half of a build over a resolved graph:
-// one compile child per local package in dependency order plus one link
-// child. Build and the M112b test build share it — the test path differs
+// compile artifacts are satisfied from the validated content-addressed cache
+// when their input keys match, otherwise one compile child per stale local
+// package runs in dependency order; the final link is cached by the same
+// contract. Build and the M112b test build share it — the test path differs
 // only in HOW the graph is loaded (a test variant, an external test
 // package and a generated testmain in place of the program dir).
 func driveBuild(cfg Config, g *Graph, archives map[string]string, res Result) Result {
+	bc := newBuildCacheContext(cfg)
+	cache := bc.cache
+	finish := func() Result {
+		res.Cache = cache.stats
+		res.CacheEvents = append(res.CacheEvents, cache.events...)
+		writeCacheReceipt(cfg.WorkDir, cache.stats, cache.events)
+		return res
+	}
 	fail := func(d Diag) Result {
 		res.Diags = append(res.Diags, d)
 		writeErrors(cfg.WorkDir, res.Diags)
-		return res
+		return finish()
 	}
 
-	// One compile child per local package, in dependency order. Each child
+	// One compile artifact per local package, in dependency order. A child
 	// gets: its own importcfg (direct deps), its file list via a @response
 	// file (argv stays inside the 8x255 budget regardless of file count),
-	// and its fd-1 stream bound to a capture file.
+	// and its fd-1 stream bound to a capture file. Cache hits materialize the
+	// same archive at the same workdir path, so downstream compile/link
+	// composition is identical whether the artifact was reused or rebuilt.
 	for _, pkg := range g.Order {
 		if !pkg.Local {
 			continue
@@ -161,44 +175,112 @@ func driveBuild(cfg Config, g *Graph, archives map[string]string, res Result) Re
 		if err := writeFile(rsp, []byte(strings.Join(pkg.Files, "\n")+"\n")); err != nil {
 			return fail(Diag{Code: "io", File: rsp, Msg: err.Error()})
 		}
-		if err := writeFile(icfg, compileImportcfg(g, cfg.WorkDir, pkg)); err != nil {
+		icfgBytes := compileImportcfg(g, cfg.WorkDir, pkg)
+		if err := writeFile(icfg, icfgBytes); err != nil {
 			return fail(Diag{Code: "io", File: icfg, Msg: err.Error()})
 		}
-		args := []string{"-o", obj, "-p", pkg.Path, "-importcfg", icfg, "@" + rsp}
+		key := bc.compileKey(g, pkg, icfgBytes)
+		if payload, hit := cache.lookup(key, "compile", pkg.Path); hit {
+			if err := materializeArtifact(obj, payload); err == nil {
+				bc.localHashes[pkg.Path] = sha256HexOf(payload)
+				continue
+			} else {
+				cache.events = append(cache.events, CacheEvent{Event: "error", Package: pkg.Path,
+					Key: key, Detail: "materialize"})
+			}
+		}
+
+		// The compiler writes only a sacrificial workdir temp. Validation and
+		// cache publication happen after the child exits successfully; the
+		// final .a appears through atomicWriteFile rather than a truncate in
+		// place.
+		tmpObj := obj + "~"
+		args := []string{"-o", tmpObj, "-p", pkg.Path, "-importcfg", icfg, "@" + rsp}
 		if d, bad := checkArgv(cfg.CompileImage, args); bad {
 			return fail(d)
 		}
+		cache.noteRebuild(pkg.Path, key)
 		st := runStep(cfg, "compile "+pkg.Path, cfg.CompileImage, args, diagFile)
 		res.Steps = append(res.Steps, st.step)
 		res.Diags = append(res.Diags, st.diags...)
 		if st.failed() {
+			_ = os.Remove(tmpObj)
 			writeErrors(cfg.WorkDir, res.Diags)
-			return res
+			return finish()
+		}
+		payload, err := readFile(tmpObj)
+		if err != nil {
+			_ = os.Remove(tmpObj)
+			return fail(Diag{Code: "io", File: tmpObj, Msg: "compiler output unreadable: " + err.Error()})
+		}
+		if !validArchiveBytes(payload) {
+			_ = os.Remove(tmpObj)
+			return fail(Diag{Code: "bad_archive", File: tmpObj,
+				Msg: "bad_archive: compiler status=0 but output is not a Go archive"})
+		}
+		if err := materializeArtifact(obj, payload); err != nil {
+			_ = os.Remove(tmpObj)
+			return fail(Diag{Code: "io", File: obj, Msg: err.Error()})
+		}
+		_ = os.Remove(tmpObj)
+		bc.localHashes[pkg.Path] = sha256HexOf(payload)
+		cache.store(key, "compile", pkg.Path, payload)
+	}
+
+	// One link artifact: the main archive plus the whole-closure importcfg.
+	lcfg := joinPath(cfg.WorkDir, "LINK.CFG")
+	lcfgBytes := linkImportcfg(g, cfg.WorkDir, archives)
+	if err := writeFile(lcfg, lcfgBytes); err != nil {
+		return fail(Diag{Code: "io", File: lcfg, Msg: err.Error()})
+	}
+	linkKey := bc.linkKey(g, archives, lcfgBytes)
+	if payload, hit := cache.lookup(linkKey, "link", "link"); hit {
+		if err := materializeArtifact(cfg.Out, payload); err == nil {
+			res.ELF = cfg.Out
+			writeErrors(cfg.WorkDir, res.Diags)
+			return finish()
+		} else {
+			cache.events = append(cache.events, CacheEvent{Event: "error", Package: "link",
+				Key: linkKey, Detail: "materialize"})
 		}
 	}
 
-	// One link child: the main archive plus the whole-closure importcfg.
-	lcfg := joinPath(cfg.WorkDir, "LINK.CFG")
-	if err := writeFile(lcfg, linkImportcfg(g, cfg.WorkDir, archives)); err != nil {
-		return fail(Diag{Code: "io", File: lcfg, Msg: err.Error()})
-	}
-	args := []string{"-importcfg", lcfg, "-tmpdir", cfg.WorkDir, "-o", cfg.Out,
+	tmpOut := cfg.Out + "~"
+	args := []string{"-importcfg", lcfg, "-tmpdir", cfg.WorkDir, "-o", tmpOut,
 		archivePath(cfg.WorkDir, g.Main.Stem)}
 	if d, bad := checkArgv(cfg.LinkImage, args); bad {
 		return fail(d)
 	}
+	cache.noteRebuild("link", linkKey)
 	st := runStep(cfg, "link", cfg.LinkImage, args,
 		joinPath(cfg.WorkDir, "LINK.diag"))
 	res.Steps = append(res.Steps, st.step)
 	res.Diags = append(res.Diags, st.diags...)
 	if st.failed() {
+		_ = os.Remove(tmpOut)
 		writeErrors(cfg.WorkDir, res.Diags)
-		return res
+		return finish()
 	}
+	payload, err := readFile(tmpOut)
+	if err != nil {
+		_ = os.Remove(tmpOut)
+		return fail(Diag{Code: "io", File: tmpOut, Msg: "linker output unreadable: " + err.Error()})
+	}
+	if !validELFBytes(payload) {
+		_ = os.Remove(tmpOut)
+		return fail(Diag{Code: "bad_elf", File: tmpOut,
+			Msg: "bad_elf: linker status=0 but output is not an ELF"})
+	}
+	if err := materializeArtifact(cfg.Out, payload); err != nil {
+		_ = os.Remove(tmpOut)
+		return fail(Diag{Code: "io", File: cfg.Out, Msg: err.Error()})
+	}
+	_ = os.Remove(tmpOut)
+	cache.store(linkKey, "link", "link", payload)
 
 	res.ELF = cfg.Out
 	writeErrors(cfg.WorkDir, res.Diags)
-	return res
+	return finish()
 }
 
 // stepOut bundles a step's record with the diagnostics its capture carried.
