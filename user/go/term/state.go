@@ -64,8 +64,9 @@ const (
 // the CURRENT session's shell — a restart swaps it so a save always
 // serializes the live environment.
 type termState struct {
-	sh   *shlib.Shell
-	ring []byte
+	sh    *shlib.Shell
+	ring  []byte
+	input ttyInput
 	// clipped records that the ring has evicted bytes — its head may be
 	// mid-line, so save LF-aligns a clipped tail (an untrimmed stream
 	// already starts clean; dropping its first line would lose content).
@@ -671,13 +672,13 @@ type docBuilder struct {
 	sixAbs []int
 
 	// parser state (kernel esc_state numbering, links.go's set)
-	state         uint8
-	csi           [mirrorCSI]uint16
-	csiN          int
-	csiPriv       bool
-	strKind       uint8 // the ESC-string introducer ('P' = DCS)
-	inSixel       bool  // a DCS `q` payload is running
-	utfNeed       uint8
+	state          uint8
+	csi            [mirrorCSI]uint16
+	csiN           int
+	csiPriv        bool
+	strKind        uint8 // the ESC-string introducer ('P' = DCS)
+	inSixel        bool  // a DCS `q` payload is running
+	utfNeed        uint8
 	utfAcc, utfLen uint32
 }
 
