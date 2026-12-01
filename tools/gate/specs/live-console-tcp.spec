@@ -34,9 +34,10 @@ vgate_client 02 -- --addr '127.0.0.1:24698' --connect-timeout 3 --expect-fail
 #         line (a zombie partial would glue `zombie-lineecho ...` together);
 #   big   sends a 3000-byte line with no newline: the bridge refuses it
 #         (`line too long`), drops the client, and cancels the guest line.
-# Harness note: only the LAST client's exit code is enforced and the default
-# capture is shared, so the earlier clients write their own `--out` files and
-# are pinned by the serial/output/python asserts below.
+# Harness note (#4008): fan-in waits for and enforces all four clients. The
+# first three write their own `--out` files; the last uses the default
+# capture, so `client-contains` grades it and the collision check sees four
+# distinct paths.
 vgate_setup_python <<'PY'
 import os
 run = os.environ['RUN_DIR']

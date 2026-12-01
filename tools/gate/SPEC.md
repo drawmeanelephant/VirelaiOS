@@ -60,7 +60,9 @@ vgate_client TAG -- FLAGS...       # (M46 RC2 #1069) a during-run TCP client:
                                    #   (stay connected S s after the payload),
                                    # --timeout S, --connect-timeout S,
                                    # --after-timeout S, --out FILE.
-                                   # Capture: $RUN_DIR/client-TAG.out
+                                   # repeatable; every exit is enforced.
+                                   # Capture: --out FILE, default
+                                   #   $RUN_DIR/client-TAG.out (unique per run)
 vgate_allow_rc TAG RC...           # allowed VMRunner exit codes for TAG (default 0;
                                    # e.g. 1 for death-asserting gates like reboot)
 vgate_assert TAG KIND [args]       # all asserts of a TAG must hold, plus
@@ -78,7 +80,7 @@ Assert KINDs (serial = the run's `vm-serial.log` copy; output = runner stdout):
 | `serial-absent` | STR | STR never occurs (e.g. `[EXC] parking:`) |
 | `serial-echo` | CMD | `gate_serial_has_echo` accepts CMD (colored-or-plain prompt echo) |
 | `output-contains` | STR | STR occurs in runner stdout (e.g. `input-string: ENABLED`) |
-| `client-contains` | STR | STR occurs in the run's `$RUN_DIR/client-TAG.out` (the `vgate_client` capture) |
+| `client-contains` | STR | STR occurs in the run's `$RUN_DIR/client-TAG.out` (the default `vgate_client` capture) |
 | `capture-equals` | FILE FIXTURE | `$RUN_DIR/FILE` is byte-equal to `$RUN_DIR/FIXTURE` (5×0.5 s retry; copied to evidence) |
 | `capture-empty` | FILE | `$RUN_DIR/FILE` missing or zero-length |
 | `share-equals` | RELPATH FILE-OR-LITERAL | the ARMED share's `RELPATH` is byte-equal to the literal, or to `$RUN_DIR/FILE-OR-LITERAL` when that names an existing file (5×0.5 s retry; copied to evidence) |
@@ -119,17 +121,21 @@ Rules:
 - Evidence per run: `artifacts/NAME-serial-TAG.log`,
   `artifacts/NAME-run-TAG.txt`, `artifacts/NAME-report.txt`, referenced
   captures/snapshots, all `VIRELAI_GATE_SUFFIX`-aware.
-- `vgate_client` is launched once per matching run **before** VMRunner with
-  `RUN_DIR`/`VG_SER`/`VG_TAG` in its environment; the harness waits for it
-  after the run and fails the run on a non-zero exit (evidence
-  `artifacts/NAME-client-TAG.{out,log}`). A client that cannot connect within
-  its timeout exits non-zero — so "no listener ⇒ run fails" is the negative
-  default; `--expect-fail` inverts that for a gate asserting refusal. A spec
-  may declare several clients for one run, but **only the last-declared
-  client's exit code is enforced** and the default capture/log names are
-  shared (observed 2026-09-18, M70g G2): give earlier clients their own
-  `--out` and pin them with `python`/`serial-*`/`output-contains` asserts
-  (`live-console-tcp` run 03 is the pattern).
+- `vgate_client` declarations for a matching run are all launched **before**
+  VMRunner with `RUN_DIR`/`VG_SER`/`VG_TAG` in their environment; the harness
+  waits for every client after the run and any non-zero client exit fails the
+  run. A client that cannot connect within its timeout exits non-zero — so
+  "no listener ⇒ run fails" is the negative default; `--expect-fail` inverts
+  that for a gate asserting refusal. A one-client run keeps the historical
+  `client-TAG.{out,log}` names and `client-rc=` report line. In a fan-in run
+  declaration order is the stable client identity (`c01`, `c02`, …): report
+  lines are `client-rc[cNN]=` and per-client evidence is
+  `artifacts/NAME-client-TAG-cNN.{out,log}`. Captures still come from `--out`
+  or the default `$RUN_DIR/client-TAG.out`; two clients in one run may not
+  write the same capture path. A collision is a spec-load refusal naming both
+  client labels and the path, so at most one fan-in client uses the default.
+  That default capture is still the `client-contains` subject and is also
+  copied to the compatibility evidence alias `artifacts/NAME-client-TAG.out`.
 - `VGATE_NO_BUILD=1` skips the build preamble (dev iteration only).
   It is only valid when the already-built runner matches the spec's
   `vgate_runner_flags` (plain vs `-DSPIKE`): a stale-variant binary fails
@@ -178,8 +184,9 @@ Rules:
   Amendments since M40 GF2: issue #1386 (M61f) added the `share-equals`
   and `share-contains` kinds, piloted in `go-selftest.spec`; #2639 (M131b)
   added `vgate_checkpoint` + `vgate_run --from-checkpoint`, piloted in
-  `vgate-warm-smoke.spec`. The serial kinds were deliberately left alone,
-  and no VZ CI enforcement was restored.
+  `vgate-warm-smoke.spec`; #4008 amended `vgate_client` fan-in semantics,
+  piloted in `live-console-tcp.spec`. The serial kinds were deliberately
+  left alone, and no VZ CI enforcement was restored.
 - Since M40 GF5 (issue #940) the spec dir is the class-B fleet's single
   source of truth: dropping a `*.spec` here registers it in `just gate`,
   `just gates`, `just verify-vz`, the `vz-gates.yml` CI shards, and the
