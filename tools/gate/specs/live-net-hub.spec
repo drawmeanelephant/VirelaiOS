@@ -647,17 +647,25 @@ open(os.path.join(share, "SUPADV.SH"), "w").write(
 # fork ancestry and can refuse change_missing even after the stream exists.
 # The key is the deterministic FLINT-SRC/2 file-body key of SIG/s.go. GOSH
 # caps a for-list
-# at 16 words, so this wait is a bounded `while` loop (256 iterations),
-# never a long numeric list.
+# at 16 words, so these waits are bounded `while` loops (256 iterations),
+# never long numeric lists. After the kill the same script waits for the
+# iteration's DONE/s.go file-body key: vm-b pushes that tiny Change only
+# after the fault stream is recovered, remote-verified, and the independent
+# sv<N> pull has finished. The runner can therefore stop on
+# VMA-SUP-RECOVERY-LANDED instead of holding the supervised VM for a fixed
+# five-minute tail.
 open(os.path.join(share, "SUPKILL.SH"), "w").write(
     "set N=$(cat /host/SEQB)\n"
     "set K=$(cat /host/SIGKEY$N)\n"
+    "set D=$(cat /host/DONEKEY$N)\n"
     "while true; do test -e /host/FLINT/blobs/$K && break; sleep 1; done\n"
     "sleep 2\n"
     "set P=$(cat /host/SUPPID)\n"
     "echo VMA-SUP-KILL-PID=$P\n"
     "kill $P\n"
-    "echo VMA-SUP-KILLED\n")
+    "echo VMA-SUP-KILLED\n"
+    "while true; do test -e /host/FLINT/blobs/$D && break; sleep 2; done\n"
+    "echo VMA-SUP-RECOVERY-LANDED\n")
 # Stage 2's tail is the fault hand-off. It prints VMA-SUP-FAULT-READY
 # ("advance and pull are done") and then launches SUPKILL.SH with `exec`,
 # which returns at once: the killer runs as its own task in THIS guest —
@@ -791,17 +799,26 @@ open(os.path.join(bshare, "BWSF", "f2head"), "w").write(
     "package demo\n\nfunc FaultB2() string { return \"fault-b2\" }\nvar FaultPayload = \"")
 open(os.path.join(bshare, "BWSF", "f2chunk"), "w").write("0123456789abcdef" * 187)
 open(os.path.join(bshare, "BWSF", "f2tail"), "w").write("\"\n")
-for _tok, _key in (
-    ("a", "bc94e8915c85497d0f8113dc9b4301cc9c47111ecd53a0514488a472b2910b13"),
-    ("b", "7f613c0d6c46e0d926db3c38538872513d97bc37cbe0c354bf251c6c192e1ad0"),
-    ("c", "dcd5f12d5b0c122c04aad94515cb2ca37d6fc7f9e33d717c31b4239cd45365a9"),
-    ("d", "12c87e47eeaae65592c50c0b1c1f016a8479d1b1c4a37f41337d4bce4957ae01"),
+for _tok, _key, _donekey in (
+    ("a", "bc94e8915c85497d0f8113dc9b4301cc9c47111ecd53a0514488a472b2910b13",
+     "f8a5488b204e3ef8b700e5886730cc7bd688e41e199c7aa0f15818ece6cd3e41"),
+    ("b", "7f613c0d6c46e0d926db3c38538872513d97bc37cbe0c354bf251c6c192e1ad0",
+     "855ba6aa50ab85ad9cb62cd07104d2e358619c511c91f91a74bdd8e953e13008"),
+    ("c", "dcd5f12d5b0c122c04aad94515cb2ca37d6fc7f9e33d717c31b4239cd45365a9",
+     "10a035ed20e2d6202651082fbf53527524f7cf4f4f2690900ca21e0470909260"),
+    ("d", "12c87e47eeaae65592c50c0b1c1f016a8479d1b1c4a37f41337d4bce4957ae01",
+     "cbe8953967409f7fc24a4b3cb47abfe15e5db86142aacb1827b00c60c8bb0ba7"),
 ):
     os.makedirs(os.path.join(bshare, "SIG" + _tok), exist_ok=True)
     open(os.path.join(bshare, "SIG" + _tok, "s.go"), "w").write(
         "package demo\n\nfunc Signal() string { return \"signal-%s\" }\n" % _tok)
+    os.makedirs(os.path.join(bshare, "DONE" + _tok), exist_ok=True)
+    open(os.path.join(bshare, "DONE" + _tok, "s.go"), "w").write(
+        "package demo\n\nfunc Signal() string { return \"done-%s\" }\n" % _tok)
     open(os.path.join(bshare, "SIGKEY" + _tok), "w").write(_key + "\n")
     open(os.path.join(share, "SIGKEY" + _tok), "w").write(_key + "\n")
+    open(os.path.join(bshare, "DONEKEY" + _tok), "w").write(_donekey + "\n")
+    open(os.path.join(share, "DONEKEY" + _tok), "w").write(_donekey + "\n")
 # The alternate corpus: same paths, different bytes. The fault leg adds one
 # pass of each corpus in turn, so every attempt carries a real Change
 # (`new` on the first pass, `modified` after) instead of an up-to-date
@@ -1279,6 +1296,10 @@ open(os.path.join(bshare, "SUP2.SH"), "w").write(
     "FLINT.ELF verify --remote=$R --stream=bf$N&&echo VMB-SUP-REMOTE-VERIFIED||echo VMB-SUP-REMOTE-VERIFY-FAILED\n"
     "FLINT.ELF pull --stream=sv$N || sleep 1 ; FLINT.ELF pull --stream=sv$N\n"
     "FLINT.ELF verify --all\n"
+    "cat /host/DONE$N/s.go>/host/SIG$N/s.go\n"
+    "FLINT.ELF add --ws=sgw$N /host/SIG$N/s.go || true\n"
+    "FLINT.ELF commit --ws=sgw$N -m \"done-$N\" || true\n"
+    "FLINT.ELF push --remote=$R --stream=sg$N || echo VMB-SUP-DONE-FAILED\n"
     "echo VMB-SUP-VERIFIED\n"
     "echo VMB-SUP-FAULT-DONE\n")
 for _n in (1, 2):
@@ -2097,7 +2118,7 @@ vgate_run b -- --screen '$RUN_DIR/screen-sup' --net '$RUN_DIR/b.cap' --net-hub '
     --virtio-fs '$RUN_DIR/share' \
     --script '$RUN_DIR/vma-sup-s1.txt' --script-after 'init: seated' \
     --script2 '$RUN_DIR/vma-sup-s2.txt' --script2-after 'op=create' \
-    --script-expect 'VMA-SUP-KILLED' --script-expect-tail 300 --timeout 660
+    --script-expect 'VMA-SUP-RECOVERY-LANDED' --script-expect-tail 30 --timeout 660
 
 # The two desks are gated only on markers the daemon's own guest prints to
 # its serial, and each desk is one console session: a desk's own markers
