@@ -451,7 +451,12 @@ func (c *checker) plainJournal(b uint32) []byte {
 	if c.dek == nil {
 		return stored
 	}
-	out, ok := c.sealOpen(b, stored)
+	// Journal records authenticate against the stored tag home, never the
+	// as-replayed overlay: their entries are written eagerly with the
+	// record, and a journaled tag-home payload is a checkpoint carrier for
+	// data dests. Using that payload here would let an older snapshot hide
+	// later journal entries the guest still reads from the live home.
+	out, ok := c.sealOpenEntry(b, stored, c.tagSlotStored(b))
 	if !ok && !c.authBad[b] {
 		c.authBad[b] = true
 		c.note("journal_torn", "journal block %d fails AEAD open", b)
@@ -468,7 +473,10 @@ func (c *checker) plainJournal(b uint32) []byte {
 // depth is retried; a shifted form that opens is the true tag, reported
 // as informational vz_tag_tear rather than bad_block_auth.
 func (c *checker) sealOpen(b uint32, stored []byte) ([]byte, bool) {
-	e := c.tagSlot(b)
+	return c.sealOpenEntry(b, stored, c.tagSlot(b))
+}
+
+func (c *checker) sealOpenEntry(b uint32, stored []byte, e []byte) ([]byte, bool) {
 	var nonce [aeadNonceLen]byte
 	var tag [aeadTagLen]byte
 	copy(nonce[:], e[:aeadNonceLen])
@@ -498,6 +506,15 @@ func (c *checker) sealOpen(b uint32, stored []byte) ([]byte, bool) {
 func (c *checker) tagSlot(b uint32) []byte {
 	slot := b - 2
 	blk := c.read(c.g.TagFirst + slot/TagEntriesPerBlock)
+	return blk[uint64(slot%TagEntriesPerBlock)*TagEntryBytes:][:TagEntryBytes]
+}
+
+// tagSlotStored reads the same slot from the image as stored, bypassing
+// the journal overlay. Journal-record authentication uses this view; home
+// authentication uses tagSlot's as-replayed view.
+func (c *checker) tagSlotStored(b uint32) []byte {
+	slot := b - 2
+	blk := block(c.img, c.g.TagFirst+slot/TagEntriesPerBlock)
 	return blk[uint64(slot%TagEntriesPerBlock)*TagEntryBytes:][:TagEntryBytes]
 }
 

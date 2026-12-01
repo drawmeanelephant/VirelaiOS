@@ -1632,6 +1632,39 @@ func TestSealedFrontierTear(t *testing.T) {
 	})
 }
 
+// TestSealedJournalAuthUsesStoredTagHome pins the host/guest parity rule
+// for deferred batches: a journal record is authenticated against the
+// stored tag home that its eager write updated. A tag-home payload in the
+// overlay is a checkpoint carrier for data-dest entries, not evidence
+// about the journal entries the live home still carries.
+func TestSealedJournalAuthUsesStoredTagHome(t *testing.T) {
+	pass := []byte("correct horse battery staple")
+	img, g := sealedImage(t, string(pass))
+	sb, err := parseSuperblock(img, 0)
+	if err != nil || sb == nil {
+		t.Fatalf("superblock: %v", err)
+	}
+	dek, err := unwrapDEK(sb, pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := make([]byte, BlockLen)
+	copy(payload, "journal bytes authenticated by the stored home\n")
+	sealSlotWrite(t, img, g, sb.volumeID, dek, g.JournalFirst, payload)
+
+	c := &checker{img: img, g: g, overlay: map[uint32][]byte{}, volID: sb.volumeID,
+		dek: dek, authBad: map[uint32]bool{}}
+	// The journal head's tag entry lives in the first tag home. Overlaying
+	// a zero checkpoint carrier must not erase the live eager entry.
+	c.overlay[g.TagFirst] = make([]byte, BlockLen)
+	if got := c.plainJournal(g.JournalFirst); !bytes.Equal(got, payload) {
+		t.Fatal("journal open consulted the tag-home overlay instead of the stored home")
+	}
+	if len(c.out) != 0 {
+		t.Fatalf("stored-home journal open reported findings: %v", c.out)
+	}
+}
+
 // TestSealedTornJournalSlot pins the post-FLUSH-window residual named on
 // #3043 (M172e, ADR 0061): a pre-commit kill that tears a journal slot's
 // ciphertext — or its eager tag-entry pair — leaves a journal-region

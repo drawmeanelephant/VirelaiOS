@@ -265,6 +265,12 @@ pub const SectorSource = struct {
     applyStagedFn: ?*const fn (ctx: ?*anyopaque, home: u32, tagblk: *[block_len]u8) u32 = null,
     injectEntryFn: ?*const fn (ctx: ?*anyopaque, dest: u32, entry: *const [tag_entry_len]u8) void = null,
     clearStagedFn: ?*const fn (ctx: ?*anyopaque) void = null,
+    /// Sealed checkpoint replay: merge one journaled tag-home payload into
+    /// the live plaintext home entry-wise. The hook is needed because the
+    /// generic block write cannot know which entries belong to the
+    /// transaction; without it a verbatim write can regress eager entries
+    /// for later journal records sharing the home.
+    mergeTagHomeFn: ?*const fn (ctx: ?*anyopaque, home: u32, payload: *const [block_len]u8) bool = null,
     /// Deferred-checkpoint observability (#4007): the overlay source uses
     /// these hooks to learn exactly which journal payload slots became
     /// committed (after the commit flush) and when a checkpoint batch has
@@ -356,6 +362,14 @@ pub const SectorSource = struct {
         if (self.clearStagedFn) |f| f(self.ctx);
     }
 
+    /// Merge a journaled tag home at checkpoint. Sources without the
+    /// sealed-txn hook write it verbatim — correct where no eager journal
+    /// entries can share the plaintext home.
+    pub fn mergeTagHome(self: SectorSource, home: u32, payload: *const [block_len]u8) bool {
+        const f = self.mergeTagHomeFn orelse return self.writeBlock(home, payload);
+        return f(self.ctx, home, payload);
+    }
+
     /// Record a committed transaction's contiguous payload slots [pos+1,
     /// pos+n] with their home dests. False means the overlay's fixed table
     /// could not represent the commit — a writer invariant failure.
@@ -442,6 +456,10 @@ pub const JournalOverlay = struct {
         selfOf(ctx).inner.clearStaged();
     }
 
+    fn mergeTagHomeFn(ctx: ?*anyopaque, home: u32, payload: *const [block_len]u8) bool {
+        return selfOf(ctx).inner.mergeTagHome(home, payload);
+    }
+
     fn journalCommitFn(ctx: ?*anyopaque, pos: u32, dests: []const u32) bool {
         const self = selfOf(ctx);
         if (self.len + dests.len > self.entries.len) return false;
@@ -473,6 +491,7 @@ pub const JournalOverlay = struct {
             .applyStagedFn = if (self.inner.applyStagedFn != null) applyStagedFn else null,
             .injectEntryFn = if (self.inner.injectEntryFn != null) injectEntryFn else null,
             .clearStagedFn = if (self.inner.clearStagedFn != null) clearStagedFn else null,
+            .mergeTagHomeFn = if (self.inner.mergeTagHomeFn != null) mergeTagHomeFn else null,
             .journalCommitFn = journalCommitFn,
             .journalCheckpointFn = journalCheckpointFn,
         };
@@ -920,18 +939,18 @@ fn scanJournal(src: SectorSource, sb: Superblock, scratch: *[block_len]u8) Error
     return journalWalk(src, sb, scratch, null);
 }
 
-/// One journaled tag entry recovered from a sealed transaction's tag
-/// payload — the {nonce, tag} the replay's writeBlock(dest) must land.
-const TagEntry = struct { dest: u32, entry: [tag_entry_len]u8 };
-
 /// Replay the live journal transactions (ADR D5): each committed payload
 /// lands on its dest blocks, then FLUSH, then the ping-pong superblock
 /// update (journal_applied = last replayed seq, next_txn_seq = max), then
-/// FLUSH. Idempotent — the same bytes land on the same blocks.
+/// FLUSH. Idempotent — payload bytes and committed tag entries converge
+/// to the same state.
 ///
 /// On a sealed volume each transaction runs in two passes (ADR 0061
-/// #3104): the journaled tag homes land verbatim first and their entries
-/// are recovered, then every sealed dest's payload is written with its
+/// #3104): the journaled tag homes are read first and their entries for
+/// this transaction's sealed dests recovered; writing the plaintext home
+/// merges exactly those entries into the live home (later journal records
+/// can share it, so a verbatim block write would regress their eager
+/// entries). Every sealed dest's payload is then written with its
 /// committed {nonce, tag} injected — the checkpoint lands exactly the
 /// ciphertext the journal carries, so payload and tag always converge as
 /// one pair. A transaction with no tag payloads (a crafted or pre-M172f
@@ -939,7 +958,6 @@ const TagEntry = struct { dest: u32, entry: [tag_entry_len]u8 };
 fn replayJournal(src: SectorSource, sb: *Superblock, count: u32, scratch: *[block_len]u8) Error!void {
     var pos = sb.journal_first;
     var expected = sb.journal_applied + 1;
-    var entries: [max_payload]TagEntry = undefined;
     // Replay exactly the records journalWalk validated. A record that
     // re-validates torn — or any re-read that fails after validation —
     // means the source disagreed with its own answer (#3403): abort the
@@ -955,10 +973,9 @@ fn replayJournal(src: SectorSource, sb: *Superblock, count: u32, scratch: *[bloc
         // Re-read DESC (scratch currently holds COMMIT).
         try journalReread(src, pos, scratch);
         const desc = scratch.*;
-        var entries_n: usize = 0;
         if (sb.seal) |seal_| {
-            // Pass 1: the tag-home payloads land verbatim (plaintext
-            // region) and supply the entries pass 2 injects.
+            // Pass 1: read the tag-home payloads and merge their
+            // recovered entries into the live plaintext homes.
             for (0..n) |i| {
                 const dest = rd32(&desc, jd_entries + 8 * @as(usize, @intCast(i)));
                 if (dest < seal_.tag_first) continue;
@@ -968,11 +985,15 @@ fn replayJournal(src: SectorSource, sb: *Superblock, count: u32, scratch: *[bloc
                     const d2 = rd32(&desc, jd_entries + 8 * @as(usize, @intCast(j)));
                     if (d2 >= seal_.tag_first) continue;
                     const t = tagHomeFor(seal_.tag_first, d2);
-                    if (t.blk != dest or entries_n >= entries.len) continue;
-                    entries[entries_n] = .{ .dest = d2, .entry = tagblk[t.off..][0..tag_entry_len].* };
-                    entries_n += 1;
+                    if (t.blk != dest) continue;
+                    const entry = tagblk[t.off..][0..tag_entry_len].*;
+                    // Arm the pair before the tag-home write itself: the
+                    // seal layer merges exactly these entries into the
+                    // live plaintext home instead of regressing unrelated
+                    // journal entries with a verbatim block write.
+                    src.injectEntry(d2, &entry);
                 }
-                if (!src.writeBlock(dest, &tagblk)) return error.Io;
+                if (!src.mergeTagHome(dest, &tagblk)) return error.Io;
             }
         }
         // Pass 2: sealed dests land with their committed {nonce, tag}
@@ -984,12 +1005,6 @@ fn replayJournal(src: SectorSource, sb: *Superblock, count: u32, scratch: *[bloc
             }
             try journalReread(src, pos + 1 + @as(u32, @intCast(i)), scratch);
             const payload = scratch.*;
-            for (entries[0..entries_n]) |*e| {
-                if (e.dest == dest) {
-                    src.injectEntry(dest, &e.entry);
-                    break;
-                }
-            }
             if (!src.writeBlock(dest, &payload)) return error.Io;
         }
         replayed += 1;

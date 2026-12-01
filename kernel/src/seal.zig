@@ -31,8 +31,12 @@
 //! above `journal_end` — is a txn checkpoint write: the write path
 //! stages each sealed dest's {nonce, tag} at append time, appends the
 //! updated tag homes as payloads of the same transaction, and the
-//! checkpoint's writeBlock lands exactly the staged ciphertext. A
-//! mid-checkpoint kill therefore replays payload and tag as one pair —
+//! checkpoint's writeBlock lands exactly the staged ciphertext. Tag-home
+//! checkpoint writes are entry-wise merges of the transaction's recovered
+//! pairs into the live plaintext home, never verbatim replacements:
+//! journal-record entries in the same home are eager state later replay
+//! steps still need. A mid-checkpoint kill therefore replays payload and
+//! tag as one pair —
 //! it can no longer leave a bad_block_auth home the replay tolerates
 //! but --check flags. A staged-miss home write falls back to the eager
 //! pair (the test seam; a crafted or pre-M172f transaction).
@@ -719,6 +723,39 @@ fn sealClearStaged(ctx: ?*anyopaque) void {
     s.staged_n = 0;
 }
 
+/// Checkpoint one journaled tag home: copy the entries recovered for this
+/// transaction's dests into the live plaintext home, preserving every
+/// unrelated slot. The same home can carry eager entries for later journal
+/// records; a verbatim write of the older journaled snapshot would regress
+/// those entries before replay reaches them. A crafted payload with no
+/// recovered entries replays verbatim (the pre-hook shape).
+fn sealMergeTagHome(ctx: ?*anyopaque, home: u32, payload: *const [vlfs.block_len]u8) bool {
+    const s: *Seal = @ptrCast(@alignCast(ctx orelse return false));
+    if (home < s.tag_first or home >= s.volume_blocks) return false;
+    var merges = false;
+    for (s.staged[0..s.staged_n]) |*e| {
+        if (tagHome(e.dest - 2, s).blk == home) {
+            merges = true;
+            break;
+        }
+    }
+    if (!merges) return sealInnerWriteBlock(s, home, payload);
+    if (!sealInnerReadTagBlock(s, home, &s.tagblk)) {
+        s.fail = error.Io;
+        return false;
+    }
+    for (s.staged[0..s.staged_n]) |*e| {
+        const t = tagHome(e.dest - 2, s);
+        if (t.blk != home) continue;
+        @memcpy(s.tagblk[t.off..][0..vlfs.tag_entry_len], payload[t.off..][0..vlfs.tag_entry_len]);
+    }
+    if (!sealInnerWriteBlock(s, home, &s.tagblk)) {
+        s.fail = error.Io;
+        return false;
+    }
+    return true;
+}
+
 /// The armed seal as a SectorSource: same wire shape as the inner source,
 /// with the block hooks running AEAD over the sealed span.
 pub fn source(s: *Seal) vlfs.SectorSource {
@@ -735,6 +772,7 @@ pub fn source(s: *Seal) vlfs.SectorSource {
         .applyStagedFn = sealApplyStaged,
         .injectEntryFn = sealInjectEntry,
         .clearStagedFn = sealClearStaged,
+        .mergeTagHomeFn = sealMergeTagHome,
     };
 }
 
@@ -1836,6 +1874,63 @@ test "seal: every interrupted checkpoint state replays the committed tag/payload
         }
     }
     try std.testing.expect(cases > 100);
+}
+
+test "seal: a deep deferred batch replays without clobbering journal tag entries" {
+    const volume_id: u64 = 0xDEE9;
+    const pass = "deep-pass";
+    const img = &test_img;
+    var dek: [dek_len]u8 = undefined;
+    const info = formatSealedImage(img, volume_id, pass, &dek);
+    var disk_a = RecDisk{ .img = img, .record = false };
+    var p = FakePrompt{ .input = "deep-pass\n", .out = .empty };
+    defer p.out.deinit(std.testing.allocator);
+    var s: Seal = undefined;
+    var ops = p.ops();
+    const sb = try vlfs.selectSuperblock(disk_a.source());
+    try std.testing.expectEqual(Outcome.unsealed, unseal(&s, disk_a.source(), sb, info, &ops));
+    var overlay = vlfs.JournalOverlay.init(source(&s));
+    const src = overlay.source();
+    var vol = try vlfs.mount(src, &s_walk);
+
+    // Build a large file, drain it, then overwrite 35 chunks as one live
+    // deferred batch. The first overwrite's data blocks share tag home
+    // 4071 with journal blocks 440..585; once the batch reaches those
+    // journal blocks, replaying that tag home verbatim would erase the
+    // journal entries the rest of the batch still needs.
+    const chunks = 42;
+    const batch = 35;
+    var chunk: [32768]u8 = undefined;
+    @memset(&chunk, 0x41);
+    const ino = try vlfs_write.create(src, &vol, vlfs.root_inode, "DEEP.BIN", vlfs.kind_file, test_now, &s_walk, &s_compose);
+    for (0..chunks) |i| {
+        _ = try vlfs_write.writeFile(src, &vol, ino, i * chunk.len, &chunk, test_now, &s_walk, &s_compose);
+    }
+    _ = try vlfs.checkpoint(src, &vol, &s_walk);
+    try std.testing.expectEqual(@as(u32, 0), overlay.len);
+
+    @memset(&chunk, 0x62);
+    for (0..batch) |i| {
+        _ = try vlfs_write.writeFile(src, &vol, ino, i * chunk.len, &chunk, test_now + 1, &s_walk, &s_compose);
+    }
+    try std.testing.expect(overlay.len > 0);
+    try std.testing.expect(vol.journal_cursor > 440);
+
+    // Kill before the batch checkpoint: a fresh mount must replay every
+    // committed transaction. The regression this pins failed with io_error
+    // when the first tag-home replay write regressed entries for journal
+    // blocks belonging to later transactions.
+    var disk_c = RecDisk{ .img = img, .record = false };
+    var sc = makeSeal(volume_id, info.tag_first + info.tag_blocks, info.tag_first, disk_c.source());
+    sc.journal_end = s.journal_end;
+    sc.dek = dek;
+    const src_c = source(&sc);
+    const vol_c = try vlfs.mount(src_c, &s_walk);
+    try std.testing.expectEqual(@as(u32, batch), vol_c.replayed);
+
+    var out: [1024]u8 = undefined;
+    try std.testing.expectEqual(@as(usize, out.len), try vlfs.read(src_c, vol_c, ino, 0, &out, &s_walk));
+    for (out) |b| try std.testing.expectEqual(@as(u8, 0x62), b);
 }
 
 const test_now: u64 = 1_800_000_000;

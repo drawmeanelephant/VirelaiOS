@@ -295,16 +295,23 @@ deployment changes.
   home go through the dest→journal overlay, so the next transaction's
   journaled tag home is cumulative over all earlier live transactions.
   Checkpoint replay lands transactions strictly in sequence order; in
-  each transaction it lands tag-home payloads first, recovers their
-  entries, and only then writes the sealed dest ciphertext with the
-  committed entry injected. A later transaction sharing the tag home
-  then lands the cumulative newer tag block. An interrupted batch is
-  therefore a prefix of idempotent pair updates; mount replay starts
-  again from the journal, in the same order, and converges every
-  ciphertext/tag pair to the newest committed generation. Reversing
-  that order, or serving a tag home from stale home bytes while its
-  update is only in the journal, would violate this ordering and is
-  outside the design.
+  each transaction it reads tag-home payloads first, recovers the
+  entries belonging to that transaction's sealed dests, merges exactly
+  those entries into the live plaintext tag home, and only then writes
+  the sealed dest ciphertext with the committed entry injected. The
+  merge is entry-wise, never a verbatim tag-home block write: the same
+  plaintext home can also carry eagerly written entries for later
+  journal records, and copying an older cumulative snapshot over it
+  would regress those entries before replay reaches them. A later
+  transaction sharing the tag home then merges its newer entries in
+  sequence; unrelated slots and journal-record slots are preserved. An
+  interrupted batch is therefore a prefix of idempotent pair updates;
+  mount replay starts again from the journal, in the same order, and
+  converges every ciphertext/tag pair to the newest committed
+  generation. Reversing that order, treating a journaled tag home as a
+  verbatim replacement for the live home, or serving a tag home from
+  stale home bytes while its update is only in the journal would
+  violate this ordering and is outside the design.
 - **The proof is card #3043's K=5 crash spec** (card #3043):
   `live-vlfs-crash` re-run under encryption — the spec already runs
   at `vgate_repeat 5` and builds `mkfs.vlfs` in setup, so the
@@ -381,7 +388,8 @@ deployment changes.
 - ~~Deferred-checkpoint interplay~~ **Resolved 2026-12-01 (#4007).**
   The batched-checkpoint tag-ordering rule is pinned in Crash
   semantics above: sequence-order replay, cumulative overlay reads of
-  tag homes, tag payload before sealed dest within each transaction.
+  tag homes, entry-merged tag payload before sealed dest within each
+  transaction.
 - **Ownership enforcement.** The consumer of the D13 bytes is a
   later card; this ADR only keeps its format seat.
 
