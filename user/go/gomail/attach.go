@@ -29,10 +29,10 @@ import (
 )
 
 const (
-	attachNameMax   = 48            // one saved basename's bound (the drop rule)
-	attachBytesMax  = 224 * 1024    // decoded payload bound — under literalMax
-	attachPerMsgMax = 8             // parts one message may save
-	attachIndexMax  = 64            // ATTACH rows kept, oldest evicted first
+	attachNameMax   = 48         // one saved basename's bound (the drop rule)
+	attachBytesMax  = 224 * 1024 // decoded payload bound — under literalMax
+	attachPerMsgMax = 8          // parts one message may save
+	attachIndexMax  = 64         // ATTACH rows kept, oldest evicted first
 	attachAppsPath  = "/host/APPS.TXT"
 	attachAppsMax   = 8192 // every manifest reader's budget (manifest_buf_max)
 )
@@ -86,49 +86,6 @@ func attachExtFor(mt string) string {
 		return ".vcf"
 	}
 	return ""
-}
-
-// b64decode reverses smtp.go's b64encode alphabet: whitespace ignored
-// (MIME folds at 76), '=' terminates, a bad byte or a truncated tail
-// fails the whole decode — a half-decoded payload never saves.
-func b64decode(s []byte) ([]byte, bool) {
-	var rev [256]byte
-	for i := range rev {
-		rev[i] = 0xff
-	}
-	for i := 0; i < len(b64alpha); i++ {
-		rev[b64alpha[i]] = byte(i)
-	}
-	var out []byte
-	var w uint32
-	nb := 0
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c == '=' {
-			break
-		}
-		v := rev[c]
-		if v == 0xff {
-			if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
-				continue
-			}
-			return nil, false
-		}
-		w = w<<6 | uint32(v)
-		nb++
-		if nb == 4 {
-			out = append(out, byte(w>>16), byte(w>>8), byte(w))
-			w, nb = 0, 0
-		}
-	}
-	if nb == 3 {
-		out = append(out, byte(w>>10), byte(w>>2))
-	} else if nb == 2 {
-		out = append(out, byte(w>>4))
-	} else if nb == 1 {
-		return nil, false // one trailing sextet is not a byte
-	}
-	return out, true
 }
 
 // --- the ATTACH index -------------------------------------------------

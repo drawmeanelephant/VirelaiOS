@@ -1,7 +1,8 @@
 # go-mail.spec -- M187c #3184 + M193a #3253: GOMAIL.ELF — the smallest
 # honest mail client: IMAP4rev1 LIST/SELECT/FETCH (boxes, bounded
 # headers, one readable body) + SMTP submit, over tls.Dial with the
-# pinned fixture chain, plaintext only behind the consent bit, named
+# pinned fixture chain, encoded bodies decoded in bounds, plaintext only
+# behind the consent bit, named
 # refusals for everything else — and now a bounded local cache under
 # /host/MAIL/ (folders + envelopes + last-N bodies, LRU) that `use`
 # writes and `search`/offline legs read. Host Python fixture = the
@@ -11,11 +12,13 @@
 # Run 01 is the card leg: the GOMAIL.TXT account file resolves host/
 # creds/sni, --tls dials 993, and `fetch INBOX 1 2 3` walks the whole
 # journey in one session — LIST, SELECT (3 EXISTS), the bounded
-# ENVELOPE list, a text/plain body read verbatim, a text/html body
-# rendered stripped, and a multipart whose application/pdf attachment
-# lists by name and refuses to open — while the cache write-through
-# lands on the share. Run 02 submits one plaintext message over
-# SMTP+TLS (AUTH PLAIN, dot-stuffed DATA). Run 03 asks for plaintext
+# ENVELOPE list, a base64 text/plain body decoded verbatim, a
+# quoted-printable text/html body decoded then rendered stripped, and a
+# multipart whose application/pdf attachment
+# saves decoded under /host/MAIL — while the cache write-through
+# lands on the share. Run 02 submits a multipart/mixed message over
+# SMTP+TLS (AUTH PLAIN, dot-stuffed DATA) with a bounded base64 PDF
+# attachment. Run 03 asks for plaintext
 # without consent — 'gomail: refuse plaintext' before any dial. Run 04
 # is the consent answer: --plain dials 143 and fetches. Runs 05/06 are
 # the folder legs: `use Sent` LISTs, SELECTs and remembers; `use Lists`
@@ -68,7 +71,7 @@
 # binary is what every run execs under the GOMAIL.ELF name. Fixture
 # transcripts land in $RUN_DIR/maild-<port>.log for the python asserts.
 
-vgate_name go-mail "M187c #3184 + M193a #3253 + M193d #3256 + M196b #3379 + M208a #3822 + M208b #3823: GOMAIL.ELF — IMAP4 fetch/list/read + SMTP submit over tls.Dial (pinned fixture chain), plaintext consent refusal + grant, attachment/html truth-in-bounds, + use-able folders, bounded /host/MAIL cache, offline search + cache-miss legs, + the chain's send --to leg in the contact face's own argv shape, K=3, + the keychain credential — mail-<user> out of the slot-70 store, pass= and --pass refused by name, secret_not_found named, + the no-arg window: boxes/headers/message panes over the cache with an explicit Fetch, K=3 under a live seat, + compose pane send + attachment save/open: .ics -> GOCLOCK merge, .vcf -> GOFILES contact face, .bin saved not run, K=3"
+vgate_name go-mail "M187c #3184 + M193a #3253 + M193d #3256 + M196b #3379 + M208a #3822 + M208b #3823 + MIME-v2 #3998: GOMAIL.ELF — IMAP4 fetch/list/read + SMTP submit over tls.Dial (pinned fixture chain), plaintext consent refusal + grant, attachment/html truth-in-bounds, + use-able folders, bounded /host/MAIL cache, offline search + cache-miss legs, + the chain's send --to leg in the contact face's own argv shape, K=3, + the keychain credential — mail-<user> out of the slot-70 store, pass= and --pass refused by name, secret_not_found named, + the no-arg window: boxes/headers/message panes over the cache with an explicit Fetch, K=3 under a live seat, + compose pane send + attachment save/open: .ics -> GOCLOCK merge, .vcf -> GOFILES contact face, .bin saved not run, K=3, + canonical bounded base64/quoted-printable body decode and multipart/mixed composition with a bounded base64 attachment"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
@@ -85,7 +88,7 @@ EOF
 vgate_file script-02.txt <<'EOF'
 net ip 10.0.0.1
 net arp 10.0.0.2
-exec GOMAIL.ELF --tls send --to=alice@fixture.local --subject=gate-one --body=see-the-report
+exec GOMAIL.ELF --tls send --to=alice@fixture.local --subject=gate-one --body=see-the-report --attach=/host/COMPOSE.PDF
 EOF
 
 vgate_file script-03.txt <<'EOF'
@@ -246,6 +249,13 @@ with open(os.path.join(maildir, "BODIES"), "wb") as f:
             + b"\n" + seed_body7 + b"\n")
 print("go-mail: seeded /host/MAIL cache (BOXES, Lists hdr 7, bodies 9+7)")
 
+# MIME v2: the outbound composition fixture — a small real PDF whose
+# bytes let the SMTP transcript prove Content-Type, base64 encoding, and
+# the exact attachment payload rather than a guessed multipart shape.
+with open(os.path.join(share, "COMPOSE.PDF"), "wb") as f:
+    f.write(b"%PDF-1.4 compose attachment\n")
+print("go-mail: seeded COMPOSE.PDF outbound attachment")
+
 fixture = os.path.join(run, "maild.py")
 with open(fixture, "w") as f:
     f.write('''
@@ -297,13 +307,16 @@ def recvline(conn, buf):
     line, buf = buf.split(b"\\n", 1)
     return line.decode("utf-8", "replace").rstrip("\\r"), buf
 
-# The three fixture messages: a text/plain, a text/html (the client
-# renders it stripped), and a multipart/mixed whose application/pdf
+# The three fixture messages: a base64 text/plain, a quoted-printable
+# text/html (decoded, then rendered stripped), and a multipart/mixed whose
+# application/pdf
 # attachment saves under /host/MAIL/ (M208b — fetched parts land on the
 # share base64-decoded instead of an unconditional refuse).
-import base64
+import base64, quopri
 B1 = b"line one of the gate body\\r\\nsecond line\\r\\nthird line"
-B2 = b"<html><body><p>html <b>hello</b> fixture</p></body></html>"
+B1_B64 = base64.b64encode(B1)
+B2 = b"<html><body><p>html <b>hello</b> fixture cost=now</p></body></html>"
+B2_QP = quopri.encodestring(B2)
 B3 = b"see the attached report"
 PDF_B64 = base64.b64encode(b"%PDF-1.4 gate report bytes")
 # M208b: the Attach box's three messages each carry one hand-off-class
@@ -348,14 +361,14 @@ MSGS = {
         env="\\"Wed, 21 Oct 2026 10:00:00 +0000\\" \\"gate hello\\" "
             "((\\"Alice\\" NIL \\"alice\\" \\"fixture.local\\")) NIL NIL NIL NIL NIL NIL "
             "\\"<m1@fixture.local>\\"",
-        bs="(\\"TEXT\\" \\"PLAIN\\" (\\"CHARSET\\" \\"US-ASCII\\") NIL NIL \\"7BIT\\" %d 3)" % len(B1),
-        parts={"TEXT": B1, "1": B1}),
+        bs="(\\"TEXT\\" \\"PLAIN\\" (\\"CHARSET\\" \\"US-ASCII\\") NIL NIL \\"BASE64\\" %d 3)" % len(B1_B64),
+        parts={"TEXT": B1_B64, "1": B1_B64}),
     2: dict(
         env="\\"Wed, 21 Oct 2026 10:05:00 +0000\\" \\"html issue\\" "
             "((NIL NIL \\"bob\\" \\"fixture.local\\")) NIL NIL NIL NIL NIL NIL "
             "\\"<m2@fixture.local>\\"",
-        bs="(\\"TEXT\\" \\"HTML\\" (\\"CHARSET\\" \\"UTF-8\\") NIL NIL \\"7BIT\\" %d 1)" % len(B2),
-        parts={"TEXT": B2, "1": B2}),
+        bs="(\\"TEXT\\" \\"HTML\\" (\\"CHARSET\\" \\"UTF-8\\") NIL NIL \\"QUOTED-PRINTABLE\\" %d 1)" % len(B2_QP),
+        parts={"TEXT": B2_QP, "1": B2_QP}),
     3: dict(
         env="\\"Wed, 21 Oct 2026 10:10:00 +0000\\" \\"report attached\\" "
             "((\\"Carol\\" NIL \\"carol\\" \\"fixture.local\\")) NIL NIL NIL NIL NIL NIL "
@@ -564,7 +577,7 @@ vgate_assert 01 serial-contains 'gomail: hdr 3 Carol: report attached'
 vgate_assert 01 serial-contains 'gomail: body 1 text/plain'
 vgate_assert 01 serial-contains 'gomail: text line one of the gate body'
 vgate_assert 01 serial-contains 'gomail: html-stripped 2'
-vgate_assert 01 serial-contains 'gomail: text html hello fixture'
+vgate_assert 01 serial-contains 'gomail: text html hello fixture cost=now'
 vgate_assert 01 serial-contains 'gomail: body 3 text/plain'
 vgate_assert 01 serial-contains 'gomail: attach 3 report.pdf application/pdf'
 vgate_assert 01 serial-contains 'gomail: saved /host/MAIL/report.pdf'
@@ -605,8 +618,9 @@ PY
 
 # --- Run 02: SMTP+TLS submit -------------------------------------------
 #
-# One plaintext message: greeting -> EHLO -> AUTH PLAIN -> MAIL/RCPT ->
-# dot-stuffed DATA -> 250 queued -> QUIT.
+# One multipart/mixed message: greeting -> EHLO -> AUTH PLAIN ->
+# MAIL/RCPT -> dot-stuffed DATA carrying the plaintext part and the
+# bounded COMPOSE.PDF attachment as canonical base64 -> 250 queued -> QUIT.
 vgate_run 02 -- \
     --screen '$RUN_DIR/screen-02' \
     --via-virtio \
@@ -626,14 +640,22 @@ vgate_assert 02 serial-absent 'gomail: error'
 vgate_assert 02 serial-absent 'gate-pass'
 vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 python <<'PY'
-import os, sys
+import base64, os, sys
 log = open(os.path.join(os.environ["RUN_DIR"], "maild-26465.log")).read()
+att = base64.b64encode(b"%PDF-1.4 compose attachment\n").decode()
 need = ["c0 tls ok", "c0 rx EHLO virelai",
         "c0 rx AUTH PLAIN AGdhdGUAZ2F0ZS1wYXNz",
         "c0 rx MAIL FROM:<gate@fixture.local>",
         "c0 rx RCPT TO:<alice@fixture.local>",
         "c0 rx DATA", "c0 rx Subject: gate-one",
-        "c0 rx see-the-report", "c0 rx .", "c0 rx QUIT",
+        "c0 rx MIME-Version: 1.0",
+        "c0 rx Content-Type: multipart/mixed",
+        "c0 rx see-the-report",
+        "c0 rx Content-Type: application/pdf; name=\"COMPOSE.PDF\"",
+        "c0 rx Content-Transfer-Encoding: base64",
+        "c0 rx Content-Disposition: attachment; filename=\"COMPOSE.PDF\"",
+        "c0 rx " + att,
+        "c0 rx .", "c0 rx QUIT",
         "tx 250 2.0.0 queued as m001"]
 missing = [n for n in need if n not in log]
 if missing:

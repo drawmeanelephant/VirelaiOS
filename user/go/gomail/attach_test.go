@@ -56,8 +56,11 @@ func TestB64Decode(t *testing.T) {
 	if _, ok := b64decode([]byte("!!!!")); ok {
 		t.Fatal("bad alphabet decoded")
 	}
-	if _, ok := b64decode([]byte("QQ")); !ok {
-		t.Fatal("2-sextet tail refused")
+	if _, ok := b64decode([]byte("QQ")); ok {
+		t.Fatal("unpadded truncated tail decoded")
+	}
+	if _, ok := b64decode([]byte("QQ==")); !ok {
+		t.Fatal("padded one-byte tail refused")
 	}
 }
 
@@ -322,11 +325,16 @@ func TestComposeModelEditAndFields(t *testing.T) {
 	if string(c.body) != "x\n" {
 		t.Fatalf("bs body %q", c.body)
 	}
-	// Recipients split on commas, trimmed.
+	// Recipients and attachment paths split on commas, trimmed.
 	c.to = []byte("a@x, b@y ,, ")
 	got := c.recipients()
 	if len(got) != 2 || got[0] != "a@x" || got[1] != "b@y" {
 		t.Fatalf("rcpts %v", got)
+	}
+	c.attach = []byte("/host/one.pdf, /host/two.txt ,, ")
+	paths := c.attachmentPaths()
+	if len(paths) != 2 || paths[0] != "/host/one.pdf" || paths[1] != "/host/two.txt" {
+		t.Fatalf("paths %v", paths)
 	}
 	// Esc cancels out of the pane.
 	if act := c.composeKey(0x29, 0, false); act != compCancel || c.live {
@@ -357,10 +365,11 @@ func TestComposeSendRunsSendPath(t *testing.T) {
 		say("gomail: sent bytes=100")
 		return nil
 	}
-	v.comp = composeModel{live: true, to: []byte("bob"), subject: []byte("hi"), body: []byte("line")}
+	v.comp = composeModel{live: true, to: []byte("bob"), subject: []byte("hi"), body: []byte("line"), attach: []byte("/host/one.pdf")}
 	v.composeSend()
 	if v.comp.live || len(got.to) != 1 || got.to[0] != "bob" ||
-		got.subject != "hi" || got.body != "line" {
+		got.subject != "hi" || got.body != "line" ||
+		len(got.attach) != 1 || got.attach[0] != "/host/one.pdf" {
 		t.Fatalf("send comp=%+v opts=%+v", v.comp, got)
 	}
 	if v.status != "gomail: sent bytes=100" {
