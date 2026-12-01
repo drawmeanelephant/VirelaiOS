@@ -12,4 +12,4 @@ order: 130
 
 | name | kind | binary | version | owning spec / contract | state |
 |------|------|--------|---------|------------------------|-------|
-| Image Viewer | app | GOVIEW.ELF | ver 1.0.0 | tools/gate/specs/live-image-viewer.spec | shipped |
+| Image Viewer | app | GOVIEW.ELF | ver 1.0.1 | tools/gate/specs/live-image-viewer.spec | shipped |
