@@ -70,8 +70,14 @@ func Run(args []string) error {
 		}
 		return overhead()
 	}
+	if len(args) >= 2 && args[1] == "exec" {
+		if len(args) < 3 {
+			return fmt.Errorf("usage: observe exec <file> [args...]")
+		}
+		return treeSession(args[2], args[3:])
+	}
 	if len(args) < 3 || args[1] != "-p" || len(args)%2 != 1 {
-		return fmt.Errorf("usage: observe -p <pid|name> [-sym <elf>] [-watch <path>] | observe overhead")
+		return fmt.Errorf("usage: observe -p <pid|name> [-sym <elf>] [-watch <path>] | observe exec <file> [args...] | observe overhead")
 	}
 	target, sym, watch := args[2], "", ""
 	for i := 3; i+1 < len(args); i += 2 {
