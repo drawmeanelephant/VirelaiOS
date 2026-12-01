@@ -72,7 +72,7 @@ at all, and `--stale` sorts those rows first.
 | Welcome | GOWELCOME.ELF |  #3307 | 2026-10-24 | appver-1 envelope — tour step + done flag + first owning spec |
 | Top | GOTOP.ELF |  #3249 | 2026-10-23 | appver-1 envelope — sort + active tab persist |
 | Settings | GOSET.ELF |  #3171 | 2026-10-22 | settings table grows past 24 via bounded second bank |
-| Image Viewer | GOVIEW.ELF |  #3155 | 2026-10-22 | MOV demux + Motion-JPEG playback |
+| Image Viewer | GOVIEW.ELF |  #3994 | 2026-12-01 | folder-aware browsing — filtered stable siblings + fit + GOFILES reveal |
 | Sound | GOSOUND.ELF |  #3178 | 2026-10-22 | extract user/go/pcm (with GOREC) |
 | Tabbed Desktop | TABWM.BIN |  #3226 | 2026-10-23 | docs litterbox touched the fallback source |
 | Gostalgia | GOSTALGIA.ELF | #3306 | 2026-10-23 | durable /users/guest home over gsport/vfs HostFS |

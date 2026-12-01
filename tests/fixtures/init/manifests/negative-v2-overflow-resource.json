@@ -1,0 +1,1 @@
+{"version":2,"services":[{"name":"leak","argv":["LEAKCH.ELF"],"class":"boot","restart":{"restart":"never"},"mem":{"pages":262145}}]}

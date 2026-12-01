@@ -1,5 +1,10 @@
 package main
 
+import (
+	"io"
+	"os"
+)
+
 // A small SHA-256 (FIPS 180-4) for the fleet manifest — crypto/sha256 is
 // not in the staged-archive allowlist (tools/go/pkg-table.txt), so the
 // driver cannot import it; the manifest's contract names sha256, so the
@@ -117,11 +122,39 @@ func sha256HexOf(b []byte) string {
 	return string(out)
 }
 
-// sha256File hashes a share file; ok=false when it cannot be read.
+// sha256File streams a share file through the hash. Streaming matters here:
+// the compiler image is tens of megabytes, and keying a build must not hold a
+// second copy of that image in the driver's heap immediately before spawning
+// the real compiler.
 func sha256File(path string) (string, bool) {
-	b, err := readFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return "", false
 	}
-	return sha256HexOf(b), true
+	st := sha256New()
+	buf := make([]byte, 32*1024)
+	for {
+		n, rerr := f.Read(buf)
+		if n > 0 {
+			st.Write(buf[:n])
+		}
+		if rerr != nil {
+			cerr := f.Close()
+			if rerr != io.EOF || cerr != nil {
+				return "", false
+			}
+			break
+		}
+		if n == 0 {
+			_ = f.Close()
+			return "", false
+		}
+	}
+	sum := st.Sum()
+	out := make([]byte, 64)
+	for i, v := range sum {
+		out[2*i] = sha256Hex[v>>4]
+		out[2*i+1] = sha256Hex[v&15]
+	}
+	return string(out), true
 }

@@ -15,6 +15,7 @@ var fixtures = []struct {
 	code Code
 }{
 	{"seat.json", ""},
+	{"v2-resources.json", ""},
 	{"one-shot.json", ""},
 	{"on-failure.json", ""},
 	{"negative-oversize.json", Oversize},
@@ -35,6 +36,8 @@ var fixtures = []struct {
 	{"negative-duplicate-dependency.json", DuplicateDependency},
 	{"negative-too-many-edges.json", TooManyEdges},
 	{"negative-bad-enabled.json", BadEnabled},
+	{"negative-v2-zero-resource.json", BadResource},
+	{"negative-v2-overflow-resource.json", BadResource},
 }
 
 func TestFixtures(t *testing.T) {
@@ -52,7 +55,7 @@ func TestFixtures(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if m.Version != 1 || len(m.Services) != 1 || !m.Services[0].Enabled {
+				if (m.Version != 1 && m.Version != 2) || len(m.Services) != 1 || !m.Services[0].Enabled {
 					t.Fatalf("lost valid service: %+v", m)
 				}
 			} else {
@@ -210,6 +213,64 @@ func TestStringDecoding(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestV2Resources(t *testing.T) {
+	data, err := os.ReadFile("../../../tests/fixtures/init/manifests/v2-resources.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := m.Services[0]
+	if svc.Mem == nil || svc.Mem.Pages != 384 || svc.CPU == nil || svc.CPU.Ticks != 900 || svc.Log == nil || svc.Log.Bytes != 512 {
+		t.Fatalf("resources = %+v/%+v/%+v", svc.Mem, svc.CPU, svc.Log)
+	}
+	formatted, err := Format(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := Parse(formatted)
+	if err != nil {
+		t.Fatalf("v2 format round trip parse: %v", err)
+	}
+	psvc := parsed.Services[0]
+	if psvc.Mem == nil || psvc.Mem.Pages != 384 || psvc.CPU == nil || psvc.CPU.Ticks != 900 || psvc.Log == nil || psvc.Log.Bytes != 512 {
+		t.Fatalf("round-trip resources = %+v/%+v/%+v", psvc.Mem, psvc.CPU, psvc.Log)
+	}
+
+	valid := `{"version":2,"services":[{"name":"a","argv":["USER.BIN"],"class":"boot","restart":{"restart":"never"},"mem":{"pages":262144},"cpu":{"ticks":8640000},"log":{"bytes":8192}}]}`
+	if _, err := Parse([]byte(valid)); err != nil {
+		t.Fatalf("upper resource bounds refused: %v", err)
+	}
+	tests := []struct {
+		name, fragment string
+	}{
+		{"mem-zero", `"mem":{"pages":0}`},
+		{"mem-overflow", `"mem":{"pages":262145}`},
+		{"cpu-zero", `"cpu":{"ticks":0}`},
+		{"cpu-overflow", `"cpu":{"ticks":8640001}`},
+		{"log-zero", `"log":{"bytes":0}`},
+		{"log-overflow", `"log":{"bytes":8193}`},
+		{"fractional", `"mem":{"pages":1.5}`},
+		{"negative", `"mem":{"pages":-1}`},
+		{"uint64-overflow", `"mem":{"pages":18446744073709551616}`},
+		{"wrong-type", `"mem":"384"`},
+		{"wrong-scalar", `"mem":{"pages":"384"}`},
+		{"missing-scalar", `"mem":{}`},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			doc := `{"version":2,"services":[{"name":"a","argv":["USER.BIN"],"class":"boot","restart":{"restart":"never"},` + test.fragment + `}]}`
+			assertCode(t, func() error { _, err := Parse([]byte(doc)); return err }(), BadResource)
+		})
+	}
+	v1resource := `{"version":1,"services":[{"name":"a","argv":["USER.BIN"],"class":"boot","restart":{"restart":"never"},"mem":{"pages":1}}]}`
+	assertCode(t, func() error { _, err := Parse([]byte(v1resource)); return err }(), UnknownKey)
+	unknownResourceKey := strings.Replace(valid, `"pages"`, `"bytes"`, 1)
+	assertCode(t, func() error { _, err := Parse([]byte(unknownResourceKey)); return err }(), UnknownKey)
 }
 
 func TestFormat(t *testing.T) {

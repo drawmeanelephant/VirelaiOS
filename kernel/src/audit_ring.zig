@@ -2,9 +2,9 @@
 //!
 //! This module deliberately carries no audit event taxonomy: object kinds,
 //! actors, authorities, verbs, results, retention classes, and coalescing
-//! policy are unstable until the amended ADR exists. What is stable — and
-//! pinned here — is the mechanical storage contract every later envelope
-//! needs:
+//! policy belong to `audit_envelope.zig` and the later writer-policy cards.
+//! What is stable — and pinned here — is the mechanical storage contract
+//! every envelope plane needs:
 //!
 //!   - fixed-size records in bounded BSS-owned storage;
 //!   - one monotonically advancing sequence number per stored record;

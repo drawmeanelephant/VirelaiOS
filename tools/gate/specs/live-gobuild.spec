@@ -21,9 +21,14 @@
 # local closure refuses closure_too_large before a single child spawns
 # (run 05). Both refuse in the graph phase, so no compile line may appear.
 #
-# TWO boots for the build+run, same reason as live-selfhost-go: the product's
-# run is a separate monitor exec so a build boot never has to host the loop's
-# children AND the product at once. The refusal runs need no product boot.
+# The product's run is a separate monitor exec so a build boot never has to
+# host the loop's children AND the product at once. The refusal runs need no
+# product boot. Issue #4000 adds four cache boots between build and product:
+# fresh-boot no-op hit, host-corrupted helper recovery, leaf-edit reverse
+# slice, and explicit cache clean. Assert-time share mutation is choreography
+# only; each mutation is
+# preceded by the prior boot's completed build marker and followed by asserts
+# on the next boot's driver-produced serial/receipt.
 #
 # HOST PREREQUISITE (fails the gate honestly when missing):
 #   bash tools/go/build-gobuild.sh   -> .build/go/GOBUILD.ELF
@@ -36,13 +41,29 @@
 # driver's own FAIL marker with asserts that read driver-produced text only.
 # A driver that never ran cannot go green. See tools/gate/SPEC.md.
 
-vgate_name live-gobuild "issue #2318 M107a: the guest builds a 6-package program with its own toolchain and the product runs"
+vgate_name live-gobuild "issue #2318 M107a plus #4000: the guest builds and runs a 6-package program; cache hit, corrupt recovery, and reverse-slice rebuild"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_repeat 2 BOOTS
 
 vgate_file script.txt <<'EOF'
 exec GOBUILD.ELF /host/WSP -o /host/WSPPROG.ELF
+EOF
+
+vgate_file script-cache-hit.txt <<'EOF'
+exec GOBUILD.ELF /host/WSP -o /host/WSPPROG2.ELF
+EOF
+
+vgate_file script-cache-corrupt.txt <<'EOF'
+exec GOBUILD.ELF /host/WSP -o /host/WSPPROGC.ELF
+EOF
+
+vgate_file script-cache-edit.txt <<'EOF'
+exec GOBUILD.ELF /host/WSP -o /host/WSPPROG3.ELF
+EOF
+
+vgate_file script-cache-clean.txt <<'EOF'
+exec GOBUILD.ELF cache clean /host/WSP
 EOF
 
 vgate_file script2.txt <<'EOF'
@@ -197,7 +218,7 @@ print("wrote DENIED + OVERCAP fixtures (1 and 65 files)")
 
 # Stale products must not let a broken driver go green (same rule as
 # live-selfhost-go's HELLO.o/HELLO2.ELF sweep).
-for stale in ("WSPPROG.ELF", "WSP/.BUILD", "BAD/.BUILD",
+for stale in ("WSPPROG.ELF", "WSPPROG2.ELF", "WSPPROGC.ELF", "WSPPROG3.ELF", "WSP/.BUILD", "BAD/.BUILD",
               "DENIED/.BUILD", "OVERCAP/.BUILD"):
     p = os.path.join(share, stale)
     if os.path.isdir(p):
@@ -263,7 +284,178 @@ if not os.path.exists(errs):
     sys.exit("FAIL: no ERRORS.TXT (the M107c diagnostics file)")
 if os.path.getsize(errs) != 0:
     sys.exit("FAIL: ERRORS.TXT nonempty on a clean build: " + open(errs).read())
-print("the build's ELF satisfies every loader rule; ERRORS.TXT is clean")
+m = re.search(r"gobuild: cache hits=(\d+) misses=(\d+) rebuilds=(\d+)", ser)
+if not m:
+    sys.exit("FAIL: no cache accounting line")
+if m.groups() != ("0", "7", "7"):
+    sys.exit("FAIL: cold-build cache accounting is hits=%s misses=%s rebuilds=%s, want 0/7/7" % m.groups())
+receipt = open(os.path.join(share, "WSP", ".BUILD", "CACHE.TXT")).read()
+if "hits=0 misses=7 rebuilds=7" not in receipt:
+    sys.exit("FAIL: cache receipt does not record the cold-build accounting: " + receipt)
+print("the build's ELF satisfies every loader rule; cold cache accounting is hits=0 misses=7 rebuilds=7")
+PY
+
+# Run 01hit: the SAME workspace in a fresh boot. Nothing changed, so all six
+# package objects and the link object must hit. The output path intentionally
+# differs (WSPPROG2.ELF): output disposition is not part of the link cache
+# key, so this boot proves a hit is not merely a same-command replay.
+vgate_run 01hit -- --script '$RUN_DIR/script-cache-hit.txt' --script-expect 'gobuild: build OK' --timeout 300
+
+vgate_assert 01hit serial-contains 'exec: loaded GOBUILD.ELF'
+vgate_assert 01hit serial-contains 'gobuild: cache hits=7 misses=0 rebuilds=0'
+vgate_assert 01hit serial-contains 'gobuild: build OK -> /host/WSPPROG2.ELF'
+vgate_assert 01hit serial-absent 'gobuild: compile '
+vgate_assert 01hit serial-absent 'gobuild: link '
+vgate_assert 01hit serial-absent 'gobuild: FAIL'
+vgate_assert 01hit serial-absent '[EXC] parking:'
+vgate_assert 01hit serial-absent 'cannot allocate memory'
+vgate_assert 01hit python <<'PY'
+import os, re, sys
+share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
+first = os.path.join(share, "WSPPROG.ELF")
+second = os.path.join(share, "WSPPROG2.ELF")
+if not os.path.exists(second):
+    sys.exit("FAIL: the no-op build produced no ELF at " + second)
+if open(first, "rb").read() != open(second, "rb").read():
+    sys.exit("FAIL: the cache-hit product differs from the cold-build product")
+croot = os.path.join(share, "WSP", ".BUILD", "C")
+names = []
+if not os.path.isdir(croot):
+    sys.exit("FAIL: no content-addressed cache tree at " + croot)
+for first in sorted(os.listdir(croot)):
+    d1 = os.path.join(croot, first)
+    if not os.path.isdir(d1):
+        continue
+    for second in sorted(os.listdir(d1)):
+        d2 = os.path.join(d1, second)
+        if not os.path.isdir(d2):
+            continue
+        for leafname in sorted(os.listdir(d2)):
+            if leafname.endswith(".A"):
+                names.append(first + second + leafname[:-2])
+if len(names) != 7:
+    sys.exit("FAIL: cache holds %d objects after the no-op build, want 7" % len(names))
+bad = [n for n in names if not re.fullmatch(r"[0-9a-v]{52}", n)]
+if bad:
+    sys.exit("FAIL: non content-addressed cache object names: " + ",".join(bad[:4]))
+leftovers = []
+for root, dirs, files in os.walk(croot):
+    leftovers.extend(n for n in files if n.endswith(".tmp") or n.endswith("~"))
+if leftovers:
+    sys.exit("FAIL: temporary cache publication files survived: " + ",".join(leftovers))
+helper_meta = None
+for root, dirs, files in os.walk(croot):
+    for name in files:
+        if not name.endswith(".M"):
+            continue
+        path = os.path.join(root, name)
+        body = open(path).read()
+        if 'package "helper"' in body:
+            helper_meta = path
+if helper_meta is None:
+    sys.exit("FAIL: no helper cache metadata to corrupt")
+helper_obj = helper_meta[:-2] + ".A"
+with open(helper_obj, "ab") as f:
+    f.write(b"X")
+print("no-op hit product is byte-identical; seven content-addressed objects present; helper object corrupted for the next boot")
+PY
+
+# Run 01corrupt: the host-side one-byte object corruption must be named as a
+# cache corrupt event, removed, and rebuilt. The rebuild is deterministic, so
+# the corrected helper archive has the SAME payload hash and neither main nor
+# the link needlessly rebuilds: exactly one miss/rebuild, six hits.
+vgate_run 01corrupt -- --script '$RUN_DIR/script-cache-corrupt.txt' --script-expect 'gobuild: build OK' --timeout 300
+
+vgate_assert 01corrupt serial-contains 'exec: loaded GOBUILD.ELF'
+vgate_assert 01corrupt serial-contains 'gobuild: cache corrupt helper'
+vgate_assert 01corrupt serial-contains 'hash_mismatch'
+vgate_assert 01corrupt serial-contains 'gobuild: compile helper GOCMDCOMPILE.ELF status=0'
+vgate_assert 01corrupt serial-contains 'gobuild: cache hits=6 misses=1 rebuilds=1 corrupt=1'
+vgate_assert 01corrupt serial-contains 'gobuild: build OK -> /host/WSPPROGC.ELF'
+vgate_assert 01corrupt serial-absent 'gobuild: compile twice '
+vgate_assert 01corrupt serial-absent 'gobuild: compile shout '
+vgate_assert 01corrupt serial-absent 'gobuild: compile join '
+vgate_assert 01corrupt serial-absent 'gobuild: compile punct '
+vgate_assert 01corrupt serial-absent 'gobuild: compile main '
+vgate_assert 01corrupt serial-absent 'gobuild: link '
+vgate_assert 01corrupt serial-absent 'gobuild: FAIL'
+vgate_assert 01corrupt serial-absent '[EXC] parking:'
+vgate_assert 01corrupt serial-absent 'cannot allocate memory'
+vgate_assert 01corrupt share-contains 'WSP/.BUILD/CACHE.TXT' 'hits=6 misses=1 rebuilds=1 corrupt=1'
+vgate_assert 01corrupt python <<'PY'
+import os, re, sys
+share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
+ser = open(os.environ["VG_SER"], errors="replace").read()
+compiles = re.findall(r"gobuild: compile (\S+) GOCMDCOMPILE\.ELF status=(\d+)", ser)
+if compiles != [("helper", "0")]:
+    sys.exit("FAIL: corrupt-entry rebuild compiled %s, want only helper status=0" % repr(compiles))
+if open(os.path.join(share, "WSPPROG.ELF"), "rb").read() != open(os.path.join(share, "WSPPROGC.ELF"), "rb").read():
+    sys.exit("FAIL: corrupt-recovery product differs from the cold-build product")
+leaf = os.path.join(share, "WSP", "twice", "twice.go")
+with open(leaf, "w") as f:
+    f.write("package twice\nfunc Of(s string) string { return s + s + s }\n")
+print("corrupt helper was named, removed, rebuilt, and the recovered product is byte-identical; leaf source edited for the next boot")
+PY
+
+# Run 01edit: the leaf edit must rebuild exactly twice -> shout -> helper ->
+# main plus the link. The independent join and punct packages must hit; a
+# whole-closure rebuild or a leaf-only rebuild both fail this leg.
+vgate_run 01edit -- --script '$RUN_DIR/script-cache-edit.txt' --script-expect 'gobuild: build OK' --timeout 600
+
+vgate_assert 01edit serial-contains 'exec: loaded GOBUILD.ELF'
+vgate_assert 01edit serial-contains 'gobuild: compile twice GOCMDCOMPILE.ELF status=0'
+vgate_assert 01edit serial-contains 'gobuild: compile shout GOCMDCOMPILE.ELF status=0'
+vgate_assert 01edit serial-contains 'gobuild: compile helper GOCMDCOMPILE.ELF status=0'
+vgate_assert 01edit serial-contains 'gobuild: compile main GOCMDCOMPILE.ELF status=0'
+vgate_assert 01edit serial-contains 'gobuild: link GOCMDLINK.ELF status=0'
+vgate_assert 01edit serial-contains 'gobuild: cache hits=2 misses=5 rebuilds=5'
+vgate_assert 01edit serial-contains 'gobuild: build OK -> /host/WSPPROG3.ELF'
+vgate_assert 01edit serial-absent 'gobuild: compile join '
+vgate_assert 01edit serial-absent 'gobuild: compile punct '
+vgate_assert 01edit serial-absent 'gobuild: FAIL'
+vgate_assert 01edit serial-absent '[EXC] parking:'
+vgate_assert 01edit serial-absent 'cannot allocate memory'
+vgate_assert 01edit share-contains 'WSP/.BUILD/CACHE.TXT' 'hits=2 misses=5 rebuilds=5'
+vgate_assert 01edit python <<'PY'
+import os, re, sys
+share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
+ser = open(os.environ["VG_SER"], errors="replace").read()
+compiles = re.findall(r"gobuild: compile (\S+) GOCMDCOMPILE\.ELF status=(\d+)", ser)
+names = sorted(n for n, st in compiles)
+if names != ["helper", "main", "shout", "twice"]:
+    sys.exit("FAIL: leaf edit compiled %s, want exactly helper/main/shout/twice" % names)
+if any(st != "0" for n, st in compiles):
+    sys.exit("FAIL: a reverse-slice compile failed: " + repr(compiles))
+leaf = os.path.join(share, "WSP", "twice", "twice.go")
+with open(leaf, "w") as f:
+    f.write("package twice\nfunc Of(s string) string { return s + s }\n")
+print("leaf edit rebuilt exactly the reverse-dependency slice; fixture source restored for explicit cache clean")
+PY
+
+# Run 01clean: the removal half of the contract runs in the guest. Clean must
+# remove only the content-addressed cache tree: sources, products, receipts,
+# diagnostics and workdir importcfgs all remain. The next repeat therefore
+# starts cold because the cache is gone, not because the host hid the workdir.
+vgate_run 01clean -- --script '$RUN_DIR/script-cache-clean.txt' --script-expect 'gobuild: cache clean' --timeout 120
+
+vgate_assert 01clean serial-contains 'exec: loaded GOBUILD.ELF'
+vgate_assert 01clean serial-contains 'gobuild: cache clean /host/WSP/.BUILD/C'
+vgate_assert 01clean serial-absent 'gobuild: cache clean failed'
+vgate_assert 01clean serial-absent '[EXC] parking:'
+vgate_assert 01clean serial-absent 'cannot allocate memory'
+vgate_assert 01clean python <<'PY'
+import os, sys
+share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
+wsp = os.path.join(share, "WSP")
+if os.path.exists(os.path.join(wsp, ".BUILD", "C")):
+    sys.exit("FAIL: cache clean left the cache tree")
+for rel in ("twice/twice.go", ".BUILD/CACHE.TXT", ".BUILD/ERRORS.TXT", ".BUILD/LINK.CFG"):
+    if not os.path.exists(os.path.join(wsp, rel)):
+        sys.exit("FAIL: cache clean removed non-cache state " + rel)
+for rel in ("WSPPROG.ELF", "WSPPROG2.ELF", "WSPPROGC.ELF", "WSPPROG3.ELF"):
+    if not os.path.exists(os.path.join(share, rel)):
+        sys.exit("FAIL: cache clean removed product " + rel)
+print("cache clean removed only WSP/.BUILD/C; sources, receipts, workdir state, and products remain")
 PY
 
 # Run 02: the product the guest built, executed by the kernel (the RUN half —

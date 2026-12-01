@@ -269,25 +269,34 @@ ser = open(os.environ["VG_SER"], errors="replace").read()
 share = os.environ["VG_SHARE"]
 
 # Correctness: the observed save is byte-exact on the host — the 13-byte
-# seed plus the fifty injected characters (n grows 23..63). The chords
-# type ten characters per save — five saves, but fifty keystroke->render
-# bursts so the sampler sees real main./virelai/ work, not only the
-# idle event loop's runtime.* leaves.
+# seed plus the fifty injected characters once per repetition. The share
+# deliberately persists across vgate_repeat boots, so session-02 starts
+# from session-01's final bytes; derive this boot's base from VG_TAG
+# rather than pretending every repetition is first. The chords type ten
+# characters per save — five saves, but fifty keystroke->render bursts so
+# the sampler sees real main./virelai/ work, not only the idle event
+# loop's runtime.* leaves.
 typed = "ABCDEFGHIJ" + "KLMNOPQRST" + "UVWXYZ1234" + "56789abcde" + "fghijklmno"
+seed = b"observe-seed\n"
+tag = os.environ["VG_TAG"]
+parts = tag.rsplit("-", 1)
+repetition = int(parts[1]) if len(parts) == 2 and parts[1].isdigit() else 1
+initial = len(seed) + len(typed) * (repetition - 1)
+final = initial + len(typed)
 path = os.path.join(share, "EDIT", "OBSERVE.TXT")
 got = open(path, "rb").read()
-assert got == b"observe-seed\n" + typed.encode(), "saved bytes mismatch: %r" % got
+assert got == seed + typed.encode() * repetition, "saved bytes mismatch: %r" % got
 saves = [int(n) for n in re.findall(
     r"goedit: saved /host/EDIT/OBSERVE\.TXT n=(\d+)", ser)]
-assert saves == [23, 33, 43, 53, 63], saves
-print("OBSERVED save sizes:", saves, "final bytes:", got)
+assert saves == [initial + 10 * i for i in range(1, 6)], saves
+print("OBSERVED save sizes:", saves, "repetition:", repetition, "final bytes:", got)
 
 # Trace leg, quantitative: every save publishes n bytes; at least one
 # decoded write carries exactly the final length with that same result.
 writes = re.findall(
     r"sys_file_write\(fd=\d+, buf=0x[0-9a-f]+, len=(\d+)\) = (\d+)", ser)
 assert writes, "no decoded sys_file_write"
-assert any(int(n) == 63 and int(n) == int(rc) for n, rc in writes), writes
+assert any(int(n) == final and int(n) == int(rc) for n, rc in writes), writes
 print("OBSERVED decoded write lengths:", sorted({int(n) for n, _ in writes}))
 
 # Summary: the one line the combiner owes — saves, drops, profile, heap.
@@ -356,6 +365,143 @@ assert 0 <= obs <= 4, "observer task rows out of budget: %r" % rows
 assert gedit >= 1, rows
 assert len(rows) == pool, (len(rows), pool, rows)
 print("OBSERVED tasks pool=%d/64 rows=%r" % (pool, rows))
+PY
+
+# --- #4001 process-tree exec session: shell child plus GOBUILD descendants ---
+# One boot, one root: OBSERVE execs GOSH itself, and the sourced shell flow
+# first spawns a nested shell (the live shell-spawns-child half) and then
+# GOBUILD (the compile/link-tree half). Compile-child assertions below are
+# joined to the driver's own step lines, never a fixed count: #4000's
+# incremental-build work may legitimately change how many compile children
+# exist, while every child the driver reports must still appear in the tree.
+vgate_file tree-observe.txt <<'EOF'
+exec OBSERVE.ELF exec GOSH.ELF -c "source /host/TREEFLOW.SH"
+EOF
+
+vgate_setup_python <<'PY'
+import os, shutil, sys
+share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
+fixtures = {
+    "GOSH.ELF": "bash tools/go/build-gosh.sh",
+    "GOBUILD.ELF": "bash tools/go/build-gobuild.sh",
+    "GOCMDCOMPILE.ELF": "bash tools/go/build-gotool.sh",
+    "GOCMDLINK.ELF": "bash tools/go/build-gotool.sh",
+}
+for name, build in fixtures.items():
+    src = os.path.join(".build", "go", name)
+    if not os.path.exists(src):
+        sys.exit(name + " missing: " + build)
+    shutil.copy(src, os.path.join(share, name))
+
+with open(os.path.join(share, "TREEFLOW.SH"), "w") as f:
+    f.write('exec GOSH.ELF -c "echo tree-child-ok"\n')
+    f.write('exec GOBUILD.ELF /host/TREEBUILD -o /host/TREEBUILD.ELF\n')
+
+os.makedirs(os.path.join(share, "TREEBUILD", "helper"), exist_ok=True)
+with open(os.path.join(share, "TREEBUILD", "main.go"), "w") as f:
+    f.write("package main\nimport \"helper\"\nfunc main() { println(helper.Message()) }\n")
+with open(os.path.join(share, "TREEBUILD", "helper", "helper.go"), "w") as f:
+    f.write("package helper\nfunc Message() string { return \"tree-build-ok\" }\n")
+for stale in ("TREEBUILD.ELF", os.path.join("TREEBUILD", ".BUILD")):
+    path = os.path.join(share, stale)
+    if os.path.isdir(path):
+        shutil.rmtree(path)
+    elif os.path.exists(path):
+        os.remove(path)
+PY
+
+vgate_run tree -- --script '$RUN_DIR/tree-observe.txt' \
+    --script-expect 'observe: tree done' --timeout 300
+
+vgate_assert tree serial-contains 'tree-child-ok'
+vgate_assert tree serial-contains 'gobuild: build OK -> /host/TREEBUILD.ELF'
+vgate_assert tree serial-contains 'observe: tree armed pid='
+vgate_assert tree serial-contains 'observe: exec pid='
+vgate_assert tree serial-contains 'observe: node id='
+vgate_assert tree serial-contains 'observe: tree summary nodes='
+vgate_assert tree serial-contains 'observe: tree done records_dropped='
+vgate_assert tree serial-absent 'observe: tree_too_large'
+vgate_assert tree serial-absent 'observe: tree deadline'
+vgate_assert tree serial-absent '[EXC] parking:'
+vgate_assert tree serial-absent 'fatal error:'
+vgate_assert tree serial-absent 'exited status=139'
+vgate_assert tree python <<'PY'
+import os, re
+ser = open(os.environ["VG_SER"], errors="replace").read()
+
+armed = re.search(r"observe: tree armed pid=(\d+) ppid=\S+ image=GOSH\.ELF", ser)
+assert armed, "no armed root line"
+root_pid = int(armed[1])
+
+execs = [(int(pid), int(ppid), image) for pid, ppid, image in re.findall(
+    r"observe: exec pid=(\d+) ppid=(\d+) image=(\S+)", ser)]
+assert execs, "no dynamic exec events"
+nodes = {}
+for m in re.finditer(
+    r"observe: node id=(\d+) pid=(\d+) ppid=(\S+) image=(\S+) "
+    r"visible_ns=(\d+) peak_pages=(\S+) syscalls_observed=(\d+) exit=(\S+)"
+    r"(?: lifetime_ns=(\d+))?", ser):
+    node = {
+        "id": int(m[1]), "pid": int(m[2]), "ppid": m[3], "image": m[4],
+        "visible_ns": int(m[5]), "peak_pages": m[6],
+        "syscalls": int(m[7]), "exit": m[8],
+        "lifetime_ns": m[9] or "?",
+    }
+    nodes[node["pid"]] = node
+assert nodes, "no node summaries"
+assert root_pid in nodes, "root has no node summary"
+assert nodes[root_pid]["image"] == "GOSH.ELF"
+
+shell_children = [x for x in execs if x[2] == "GOSH.ELF" and x[1] == root_pid]
+assert len(shell_children) == 1, shell_children
+build_execs = [x for x in execs if x[2] == "GOBUILD.ELF" and x[1] == root_pid]
+assert len(build_execs) == 1, build_execs
+build_pid = build_execs[0][0]
+
+compile_steps = re.findall(r"gobuild: compile \S+ GOCMDCOMPILE\.ELF status=(\d+)", ser)
+link_steps = re.findall(r"gobuild: link GOCMDLINK\.ELF status=(\d+)", ser)
+compile_execs = [x for x in execs if x[2] == "GOCMDCOMPILE.ELF" and x[1] == build_pid]
+link_execs = [x for x in execs if x[2] == "GOCMDLINK.ELF" and x[1] == build_pid]
+assert len(compile_execs) == len(compile_steps), (compile_steps, compile_execs)
+assert len(link_execs) == len(link_steps), (link_steps, link_execs)
+assert all(int(st) == 0 for st in compile_steps + link_steps)
+cold_boot = os.environ["VG_TAG"] in ("tree", "tree-01")
+if cold_boot:
+    assert compile_steps and link_steps, (compile_steps, link_steps)
+
+for pid, ppid, image in compile_execs + link_execs + build_execs + shell_children:
+    n = nodes.get(pid)
+    assert n, "missing node summary for %s pid=%d" % (image, pid)
+    assert n["image"] == image, n
+    assert n["ppid"] == str(ppid), n
+    assert n["visible_ns"] >= 0, n
+    if image in ("GOCMDCOMPILE.ELF", "GOCMDLINK.ELF"):
+        assert n["syscalls"] > 0, n
+
+visible_compiler_exits = [nodes[pid]["exit"] for pid, _, _ in compile_execs + link_execs
+                          if nodes[pid]["exit"] != "?"]
+assert visible_compiler_exits or not cold_boot, "no compiler child exit status survived"
+assert all(x == "0" for x in visible_compiler_exits), visible_compiler_exits
+visible_peaks = [int(nodes[pid]["peak_pages"]) for pid, _, _ in compile_execs + link_execs
+                 if nodes[pid]["peak_pages"] != "?"]
+assert (visible_peaks and all(x > 0 for x in visible_peaks)) or not cold_boot, visible_peaks
+visible_lifetimes = [int(nodes[pid]["lifetime_ns"]) for pid, _, _ in compile_execs + link_execs
+                     if nodes[pid]["lifetime_ns"] != "?"]
+assert (visible_lifetimes and all(x > 0 for x in visible_lifetimes)) or not cold_boot, visible_lifetimes
+
+summary = re.search(
+    r"observe: tree summary nodes=(\d+) execs=(\d+) exits=(\d+) "
+    r"tree_too_large=(\d+) records_dropped=(\d+) unresolved=(\d+)", ser)
+assert summary, "no tree summary"
+nodes_n, execs_n, exits_n, too_large, dropped, unresolved = map(int, summary.groups())
+assert nodes_n == len(nodes), (nodes_n, len(nodes))
+assert execs_n == len(execs), (execs_n, len(execs))
+assert too_large == 0, too_large
+assert unresolved == 0, unresolved
+print("OBSERVED process tree: root=%d shell_children=%d build_steps compile=%d link=%d "
+      "tree nodes=%d execs=%d exits=%d records_dropped=%d compiler_exits=%r peaks=%r lifetimes_ns=%r" %
+      (root_pid, len(shell_children), len(compile_steps), len(link_steps),
+       nodes_n, execs_n, exits_n, dropped, visible_compiler_exits, visible_peaks, visible_lifetimes))
 PY
 
 # --- M94g (#2007) combined: fixed-work under tracer+sampler+heap poll ----

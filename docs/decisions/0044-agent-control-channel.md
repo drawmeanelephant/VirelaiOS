@@ -730,6 +730,57 @@ python downsamples the capture at the thumbnail's own 8:1 grid and diffs
 it against the same run's `scale=8` frame within a small per-channel
 tolerance.
 
+#### Amendment (card #4004, bounded MCP adapter)
+
+E2 lands as `tools/agentctl/agentctl_mcp.py`, still with no guest ABI or
+AGENTD wire change. The adapter is explicitly **two host processes**
+because the runner's `--net-tcp-connect-stream` child already owns its
+stdin/stdout as the guest byte stream:
+
+1. `agentctl_mcp.py serve` is the MCP stdio server an MCP client launches.
+   Its stdin/stdout carry only newline-delimited MCP JSON-RPC. It owns the
+   Ed25519 key file and the `agentctl.Session`.
+2. `agentctl_mcp.py bridge` is the `--net-tcp-connect-stream` executable.
+   It is a byte forwarder only: runner-owned stdio on one side, the
+   rendezvous socket on the other.
+3. The rendezvous is one host-local AF_UNIX socket inside a caller-owned
+   0700 bridge directory, gated by a random token file. The server accepts
+   one bridge connection. Neither half listens on TCP; the runner remains
+   the only network-adjacent part of the path. A direct stdio wrapper is
+   impossible because stdio is already the wire, and a loopback TCP bridge
+   is rejected as needless network exposure.
+
+The MCP surface is deliberately bounded: `initialize`, `ping`,
+`tools/list`, `tools/call`, and the initialized notification. The ten tool
+names use underscores (`proc_list`, `fs_read`, `gosh_run`, ...) and map
+onto the existing dotted verbs one-for-one with fixed input schemas and
+`additionalProperties:false`. Every output schema is an explicit
+success-or-structured-refusal union, so a schema-validating client can accept
+a capability denial as a tool error rather than a transport failure. There
+are no resources, prompts, roots, sampling, subscriptions, or
+remote-service ambitions. AGENTD capabilities
+remain authoritative. An AGENTD refusal is a normal MCP tool result with
+`isError:true` and structured content
+`{"source":"agentd","code":<bare code>,"message":<fixed message>}`; the
+small `:detail` suffix (for example `cap_required`'s capability name) is
+preserved only when it exactly follows the daemon's fixed message shape.
+Adapter misuse stays a JSON-RPC error (`-32700`, `-32600`, `-32601`,
+`-32602`); transport/session failure is the server-defined `-32044`.
+
+Redaction is structural, not a filter after the fact: stderr carries only
+fixed event literals (`agentctl-mcp: tools/call`, `session-ready`, and
+kin), never tool arguments, file bytes, command text, command output,
+keys, seeds, bridge tokens, or agentd payload bytes. Class A proves the shape
+with golden transcripts, malformed-request cases, and an end-to-end
+server+bridge redaction test. Run 23 of `go-agentd` is the class-B leg:
+because the runner cannot plumb an independent MCP client's pipes into its
+stream child, `stream-selftest` runs inside that child, spawns the real
+`serve` process with pipes, bridges it to the live guest, and drives the
+MCP handshake and calls synchronously. It proves `initialize`, `tools/list`,
+`proc.list`, an `fs.write`/`fs.read` round trip, `gosh.run`, `ui.windows`,
+and one structured `cap_required:input` denial through MCP, with the
+seed/payload/stdout sentinels absent from serial and runner output.
+
 ### Per-verb red/green matrix (run 01 unless noted)
 
 | Verb | Green | Red |
@@ -783,8 +834,9 @@ The harness prints one `AGENTCTL: ok <step>` or `AGENTCTL: FAIL <step>
   It also needs an auth-deadline story, because the guest's 10 s clock
   starts when the runner dials, before any agent exists (the `rfb-tape.sh`
   race). Same family as ADR 0037 Open issue 1.
-- **E2 — MCP adapter.** An MCP stdio server whose tools map 1:1 onto D3.
-  It sits on top of `agentctl.Session` and needs nothing new in the guest.
+- **E2 — MCP adapter — landed in card #4004.** The bounded adapter and
+  its bridge topology are the amendment above; broader/evolving MCP
+  surface area remains out.
 - **E3 — Exec confinement.** A per-process path root or capability so that
   `gosh.run` stops being an escape hatch. Kernel and ADR 0024 work.
 - **E4 — Richer surface.** Sandbox subdirectories, list, delete, ranged

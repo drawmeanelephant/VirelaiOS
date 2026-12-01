@@ -18,6 +18,7 @@ type fake struct {
 	rows      []Process
 	receipts  []string
 	lines     []string
+	argv      [][]string
 	execErr   error
 	tableErr  error
 	killRC    int64
@@ -29,8 +30,9 @@ type fake struct {
 func (f *fake) hooks() Hooks {
 	return Hooks{
 		Now: func() int64 { return f.now },
-		Exec: func(_ string, _ ...string) (int64, error) {
+		Exec: func(_ string, args ...string) (int64, error) {
 			f.execs++
+			f.argv = append(f.argv, append([]string(nil), args...))
 			if f.execErr != nil {
 				return 0, f.execErr
 			}
@@ -577,5 +579,106 @@ func TestPinnedReceiptThroughGuestHook(t *testing.T) {
 	}
 	if !renamed || string(written) != string(want) {
 		t.Fatalf("receipt %q want %q (published=%v)", written, want, renamed)
+	}
+}
+
+func TestLimitArgumentContract(t *testing.T) {
+	arg := LimitArgument(384, 900)
+	mem, cpu, ok := ParseLimitArgument(arg)
+	if !ok || mem != 384 || cpu != 900 {
+		t.Fatalf("ParseLimitArgument(%q) = (%d,%d,%v)", arg, mem, cpu, ok)
+	}
+	for _, bad := range []string{"", "__virelai_limit_v1:", "__virelai_limit_v1:mem=1", "__virelai_limit_v1:mem=x,cpu=1", "__virelai_limit_v1:mem=1,cpu="} {
+		if _, _, ok := ParseLimitArgument(bad); ok {
+			t.Fatalf("accepted malformed limit %q", bad)
+		}
+	}
+	if len(arg) > vi.ExecArgMax {
+		t.Fatalf("limit argument is %d bytes", len(arg))
+	}
+}
+
+func TestSpawnAppendsResourceLimitContract(t *testing.T) {
+	f := &fake{}
+	s, err := New([]Service{{Name: "worker", Binary: "WORKER.ELF", Args: []string{"job"},
+		Policy: policy(Always), MemPages: 384, CPUTicks: 900}}, f.hooks())
+	if err != nil {
+		t.Fatal(err)
+	}
+	start(t, s)
+	if len(f.argv) != 1 || len(f.argv[0]) != 2 || f.argv[0][0] != "job" {
+		t.Fatalf("argv = %v", f.argv)
+	}
+	mem, cpu, ok := ParseLimitArgument(f.argv[0][1])
+	if !ok || mem != 384 || cpu != 900 {
+		t.Fatalf("appended limit = %q", f.argv[0][1])
+	}
+	if _, err := New([]Service{{Name: "worker", Binary: "WORKER.ELF",
+		Args: make([]string, vi.ExecMaxArgs-1), MemPages: 1, Policy: policy(Never)}}, f.hooks()); err == nil {
+		t.Fatal("accepted no argv slot for the limit contract")
+	}
+}
+
+func TestCaptureHooksAndTailDoNotAlterRestart(t *testing.T) {
+	f := &fake{}
+	var capturedPath, capturedBinary string
+	var capturedArgs []string
+	var tails []string
+	h := f.hooks()
+	h.CaptureExec = func(binary, path string, args ...string) (int64, error) {
+		capturedBinary, capturedPath = binary, path
+		capturedArgs = append([]string(nil), args...)
+		f.nextPID++
+		f.rows = append(f.rows, Process{PID: f.nextPID, Running: true})
+		return f.nextPID, nil
+	}
+	h.OutputTail = func(serviceName, binary string, status int64, logBytes uint64) {
+		tails = append(tails, serviceName+":"+binary+":"+vi.Itoa64(status)+":"+vi.Itoa64(int64(logBytes)))
+	}
+	s, err := New([]Service{{Name: "worker", Binary: "WORKER.ELF", Args: []string{"job"},
+		Policy: policy(Always), MemPages: 384, LogBytes: 512}}, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start(t, s)
+	if capturedBinary != "WORKER.ELF" || capturedPath != CapturePath("worker") {
+		t.Fatalf("capture exec = %q %q", capturedBinary, capturedPath)
+	}
+	if len(capturedArgs) != 2 {
+		t.Fatalf("capture argv = %v", capturedArgs)
+	}
+	if mem, cpu, ok := ParseLimitArgument(capturedArgs[1]); !ok || mem != 384 || cpu != 0 {
+		t.Fatalf("capture limit arg = %q", capturedArgs[1])
+	}
+	exit(t, s, f, StatusKilled)
+	if len(tails) != 1 || tails[0] != "worker:WORKER.ELF:137:512" {
+		t.Fatalf("tails = %v", tails)
+	}
+	if got := view(t, s); got.State != Backoff {
+		t.Fatalf("tail capture changed restart policy: %+v", got)
+	}
+	if len(f.receipts) != 1 {
+		t.Fatalf("receipts = %v", f.receipts)
+	}
+}
+
+func TestOutputCaptureValidationAndPath(t *testing.T) {
+	f := &fake{}
+	_, err := New([]Service{{Name: "worker", Binary: "WORKER.ELF", Policy: policy(Never), LogBytes: 1}}, f.hooks())
+	if err == nil {
+		t.Fatal("missing capture hooks accepted")
+	}
+	if got, want := OutputTailPath("WORKER.ELF"), "/host/APPLOG/WORKER.TAIL"; got != want {
+		t.Fatalf("OutputTailPath = %q, want %q", got, want)
+	}
+	for _, svc := range []Service{
+		{Name: "bad/name", Binary: "WORKER.ELF", Policy: policy(Never)},
+		{Name: "worker", Binary: "WORKER.ELF", Policy: policy(Never), MemPages: MaxMemoryPages + 1},
+		{Name: "worker", Binary: "WORKER.ELF", Policy: policy(Never), CPUTicks: MaxCPUTicks + 1},
+		{Name: "worker", Binary: "WORKER.ELF", Policy: policy(Never), LogBytes: MaxLogBytes + 1},
+	} {
+		if _, err := New([]Service{svc}, f.hooks()); err == nil {
+			t.Fatalf("accepted %+v", svc)
+		}
 	}
 }

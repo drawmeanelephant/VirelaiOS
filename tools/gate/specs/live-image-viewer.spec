@@ -34,9 +34,12 @@
 # the PNG snapshot, inside the padding dwell while the PNG viewer is still
 # topmost — `s` raises GOVIEW's save picker, the typed name resolves to
 # /host/OUT.QOI, Enter writes it. The anchor matters: cv-input paces even
-# string chars per keystroke, and anchoring to `loaded` let the open picker
-# plate straddle snap-0 (observed 0/3); firing after the marker keeps the
-# probe's pixels clean. Then a SIXTH exec reopens OUT.QOI so
+# string chars per keystroke, and anchoring the picker to the same
+# `snap-png` marker let its plate straddle snap-0 (observed 0/3, and a
+# repeat black-client failure under host load). `snap-png-shot` is echoed
+# after one full padding dwell, so the scanout has drained before the
+# picker opens and the remaining dwell still completes the save. Then a
+# SIXTH exec reopens OUT.QOI so
 # `gview: loaded` proves the bytes we wrote are the bytes we show. The `q`
 # for JPROG moved onto `--input-key` (keycode 12) because the chords
 # channel now carries the frame steps.
@@ -75,13 +78,23 @@
 # receipts stay pinned because playback advances silently — the loop
 # receipt is its evidence, not a `gview: frame` line per tick.
 #
-# HOST PREREQUISITE (fails the gate honestly when missing):
-#   bash tools/go/build-goview.sh   ->  .build/go/GOVIEW.ELF
+# Issue #3994 adds run 05 — the folder-browsing leg. BRWS/ holds the
+# stable order 01.PNG, 02.QOI, 03.JPG and malformed 04BAD.PNG beside
+# non-image NOTES.TXT. Opening 02.QOI, the scripted n,n,p,f,r burst proves
+# next, malformed exclusion by name, explicit wrap in both directions,
+# fit-to-window geometry distinct from the zoom table, and the GOFILES
+# reveal handoff.
 #
-# exec-order: assert-proven -- each run ends on `user-exec exited
-# status=43`, which only its last viewer's `q`-driven quit produces (run
-# 01's JPROG, run 02's AVC1); the `fg` dwells pace the sequence and every
-# assert reads output only the guest produces.
+# HOST PREREQUISITES (fail the gate honestly when missing):
+#   bash tools/go/build-goview.sh   ->  .build/go/GOVIEW.ELF
+#   bash tools/go/build-files.sh    ->  .build/go/GOFILES.ELF
+#
+# exec-order: assert-proven -- runs 01-02 end on `user-exec exited
+# status=43`, which only the last foreground viewer's `q`-driven quit
+# produces. Runs 03-04 launch their viewers as background jobs, so their
+# exit evidence is the kernel's `procs GOVIEW.ELF exited status=43` row;
+# run 05 ends on its guest shell marker after bounded `fg` dwells. Every
+# acceptance fact is a serial assertion on output only the guest produces.
 
 vgate_name live-image-viewer "M136d (#2770): one boot decodes PNG+JPEG+GIF+SVG+QOI in GOVIEW in sequence — size markers, scanout pixel probes, JPROG named refusal — K=3; run 03 (M202a #3350) pixel-compares an Adam7 interlaced PNG"
 vgate_share seed
@@ -97,6 +110,12 @@ if not os.path.exists(src):
     sys.exit("GOVIEW.ELF missing (expected " + src + ") - build it first: "
              "bash tools/go/build-goview.sh")
 shutil.copy(src, os.path.join(share, "GOVIEW.ELF"))
+# Run 05's reveal handoff execs the real file manager, not a marker stub.
+files_src = os.path.join(".build", "go", "GOFILES.ELF")
+if not os.path.exists(files_src):
+    sys.exit("GOFILES.ELF missing (expected " + files_src + ") - build it first: "
+             "bash tools/go/build-files.sh")
+shutil.copy(files_src, os.path.join(share, "GOFILES.ELF"))
 shutil.copy("tests/fixtures/png/viewer_160x120.png", os.path.join(share, "TEST.PNG"))
 shutil.copy("user/go/webrender/testdata/jpeg/viewer_160x120.jpg",
             os.path.join(share, "TEST.JPG"))
@@ -192,7 +211,19 @@ aud = mov_with_audio(b"sowt")
 mp4a = mov_with_audio(b"mp4a")
 open(os.path.join(share, "AUD.MOV"), "wb").write(aud)
 open(os.path.join(share, "MP4A.MOV"), "wb").write(mp4a)
-print("staged GOVIEW.ELF + TEST.PNG/JPG/GIF/SVG/QOI + PLAY.GIF + JPROG.JPG "
+# Run 05's folder: three good images in a numeric stable order, one
+# malformed image-admission name, and one non-image file the sibling
+# receipt must account by name. The directory itself is small so every
+# excluded name fits the receipt without hitting its bounded +N form.
+brws = os.path.join(share, "BRWS")
+os.makedirs(brws, exist_ok=True)
+shutil.copy(os.path.join(share, "TEST.PNG"), os.path.join(brws, "01.PNG"))
+shutil.copy(os.path.join(share, "TEST.QOI"), os.path.join(brws, "02.QOI"))
+shutil.copy(os.path.join(share, "TEST.JPG"), os.path.join(brws, "03.JPG"))
+png = open(os.path.join(share, "TEST.PNG"), "rb").read()
+open(os.path.join(brws, "04BAD.PNG"), "wb").write(png[:24] + b"truncated")
+open(os.path.join(brws, "NOTES.TXT"), "w").write("not an image\n")
+print("staged GOVIEW.ELF + GOFILES.ELF + TEST.PNG/JPG/GIF/SVG/QOI + PLAY.GIF + JPROG.JPG "
       "+ CLIP.MOV + AVC1.MOV + IPNG.PNG + AUD.MOV + MP4A.MOV (GIF leg is "
       "the three-frame anim3; PLAY.GIF is ten frames at 50 ms; CLIP.MOV is "
       "ten MJPEG frames at 100 ms; IPNG.PNG is the Adam7 160x120 RGB "
@@ -222,6 +253,7 @@ exec GOVIEW.ELF /host/TEST.PNG &
 fg 1
 echo snap-png
 fg 1
+echo snap-png-shot
 fg 1
 exec GOVIEW.ELF /host/TEST.JPG &
 fg 2
@@ -279,7 +311,7 @@ vgate_run 01 -- \
     --snapshot-after 'snap-qoi' \
     --script '$RUN_DIR/script-wm.txt' --script-after "virelai> " \
     --script2 '$RUN_DIR/script.txt' --script2-after "wnd: registered" \
-    --input-string $'sOUT.QOI\n' --input-string-after "snap-png" \
+    --input-string $'sOUT.QOI\n' --input-string-after "snap-png-shot" \
     --input-chords ".,." --input-chords-after "gview: loaded TEST.GIF" \
     --input-key 12 --input-key-after "gview: unsupported JPEG" \
     --script-expect "user-exec exited status=43" --timeout 240
@@ -298,6 +330,7 @@ vgate_assert 01 serial-contains "gview: loaded PLAY.GIF 160x120 GIF bytes=24121 
 # Every snap marker echoed this boot — a snap file can then never be a
 # stale sibling from an earlier iteration.
 vgate_assert 01 serial-contains "snap-png"
+vgate_assert 01 serial-contains "snap-png-shot"
 vgate_assert 01 serial-contains "snap-jpg"
 vgate_assert 01 serial-contains "snap-gif"
 vgate_assert 01 serial-contains "snap-svg"
@@ -869,7 +902,9 @@ PY
 # through DecodeImage pixel-compared": the image rect is anchored the same
 # way as run 01's probes (serial open rect -> centered image), then the
 # scanout is sampled against the vector's integer expressions — pixels only
-# a working seven-pass walk can scatter into place.
+# a working seven-pass walk can scatter into place. The viewer runs as the
+# shell's background job, so its exit evidence is the kernel's GOVIEW
+# status=43 process row rather than the foreground user-exec row.
 vgate_file script-ipng.txt <<'EOF'
 exec GOVIEW.ELF /host/IPNG.PNG &
 fg 1
@@ -887,7 +922,7 @@ vgate_run 03 -- \
     --script '$RUN_DIR/script-wm.txt' --script-after "virelai> " \
     --script2 '$RUN_DIR/script-ipng.txt' --script2-after "wnd: registered" \
     --input-key 12 --input-key-after "ipng-done" \
-    --script-expect "user-exec exited status=43" --timeout 240
+    --script-expect "procs GOVIEW.ELF exited status=43" --timeout 240
 
 vgate_assert 03 serial-contains "VirelaiOS kernel has seized control."
 vgate_assert 03 serial-contains "wnd: registered"
@@ -896,7 +931,7 @@ vgate_assert 03 serial-count "exec: loaded GOVIEW.ELF" 1
 vgate_assert 03 serial-contains "gview: loaded IPNG.PNG 160x120 PNG bytes=1569"
 vgate_assert 03 serial-contains "snap-ipng"
 vgate_assert 03 serial-contains "gview: quit"
-vgate_assert 03 serial-contains "user-exec exited status=43"
+vgate_assert 03 serial-contains "procs GOVIEW.ELF exited status=43"
 vgate_assert 03 serial-absent "gview: unsupported"
 vgate_assert 03 serial-absent "gview: image-"
 vgate_assert 03 serial-absent "[EXC] parking:"
@@ -962,8 +997,10 @@ PY
 # time) and `underruns=`. The named drift bound is 250 ms: the seat's
 # four-period queue is ~43 ms of drain, so anything inside the window is
 # scheduling noise and anything outside is a broken feed. `q` on the
-# aud-done marker quits the topmost (AUD) viewer for exit 43; MP4A stays
-# parked like run 01's legs.
+# aud-done marker quits the topmost (AUD) viewer for exit 43; because both
+# viewers are background jobs the kernel's `procs GOVIEW.ELF exited
+# status=43` row is the exit evidence here, not the foreground user-exec
+# row runs 01/02 own. MP4A stays parked like run 01's legs.
 vgate_file script-aud.txt <<'EOF'
 exec GOVIEW.ELF /host/MP4A.MOV &
 exec GOVIEW.ELF -play /host/AUD.MOV &
@@ -980,7 +1017,7 @@ vgate_run 04 -- \
     --script '$RUN_DIR/script-wm.txt' --script-after "virelai> " \
     --script2 '$RUN_DIR/script-aud.txt' --script2-after "wnd: registered" \
     --input-key 12 --input-key-after "aud-done" \
-    --script-expect "user-exec exited status=43" --timeout 240
+    --script-expect "procs GOVIEW.ELF exited status=43" --timeout 240
 
 vgate_assert 04 output-contains 'SOUND: virtio-snd attached'
 vgate_assert 04 serial-contains "VirelaiOS kernel has seized control."
@@ -994,7 +1031,7 @@ vgate_assert 04 serial-contains "gview: video frames=10 elapsed_ms="
 vgate_assert 04 serial-contains "audio_frames="
 vgate_assert 04 serial-contains "drift_ms="
 vgate_assert 04 serial-contains "gview: quit"
-vgate_assert 04 serial-contains "user-exec exited status=43"
+vgate_assert 04 serial-contains "procs GOVIEW.ELF exited status=43"
 vgate_assert 04 serial-absent "gview: audio refused"
 vgate_assert 04 serial-absent "gview: audio stream err"
 vgate_assert 04 serial-absent "[EXC] parking:"
@@ -1020,6 +1057,90 @@ if frames != sorted(frames) or frames[-1] < 48000:
     sys.exit("audio_frames not advancing a full loop: %r" % (frames,))
 if re.search(r"gview: video frames=10 elapsed_ms=(\d+)", ser) is None:
     sys.exit("no video loop receipt")
+if ser.count("gview: quit") != 1 or ser.count("procs GOVIEW.ELF exited status=43") != 1:
+    sys.exit("expected exactly one AUD quit -> GOVIEW status=43")
 print("MOV audio: %d loop receipts, last audio_frames=%d, drift max %d ms (bound 250)"
       % (len(drifts), frames[-1], max(drifts)))
+PY
+
+# --- run 05: folder-aware browsing, fit and reveal (#3994) ---------------
+# The chord burst is one input channel because every leg's events are
+# ordered input to the same viewer: n walks 02 -> 03, the next n meets
+# malformed 04BAD.PNG (named and excluded) before wrapping to 01, p wraps
+# back to 03, f derives fit from the current viewport, and r execs GOFILES
+# on the containing folder. This boot runs WND.BIN rather than the tabbed
+# seat, so there is no fullscreen relayout to wait for: the burst anchors
+# on `gview: ready`, with the fixture window at its deterministic 328x264
+# open size. r is last because its handoff may take focus. The shell's
+# bounded fg rows are the same dwell idiom run 01 uses, keeping the boot
+# alive while the burst lands; no snapshot — the evidence is the ordered
+# load/sibling/fit/reveal receipt sequence.
+vgate_run 05 -- \
+    --display --screen '$RUN_DIR/gpu-screen-browse' \
+    --via-virtio --cvc-snap \
+    --script '$RUN_DIR/script-wm.txt' --script-after "virelai> " \
+    --script2 '$RUN_DIR/script-browse.txt' --script2-after "wnd: registered" \
+    --input-chords 'n,n,p,f,r' --input-chords-after "gview: ready" \
+    --script-expect "browse-done" --timeout 240
+
+vgate_file script-browse.txt <<'EOF'
+exec GOVIEW.ELF /host/BRWS/02.QOI &
+fg 1
+fg 1
+fg 1
+echo browse-done
+EOF
+
+vgate_assert 05 serial-contains "VirelaiOS kernel has seized control."
+vgate_assert 05 serial-contains "wnd: registered"
+vgate_assert 05 serial-count "exec: loaded GOVIEW.ELF" 1
+vgate_assert 05 serial-contains "verdict=measured name=GOFILES.ELF"
+vgate_assert 05 serial-contains "gofiles: nav declare /host/BRWS"
+vgate_assert 05 serial-contains "gofiles: ready"
+vgate_assert 05 serial-contains "gview: siblings n=4 current=2/4 excluded=NOTES.TXT(non-image)"
+vgate_assert 05 serial-contains "gview: loaded 02.QOI 160x120 QOI bytes=340"
+vgate_assert 05 serial-contains "gview: loaded 03.JPG 160x120 JPEG bytes=1987"
+vgate_assert 05 serial-contains "gview: sibling next 03.JPG 3/4"
+vgate_assert 05 serial-contains "gview: sibling skip 04BAD.PNG malformed"
+vgate_assert 05 serial-contains "gview: loaded 01.PNG 160x120 PNG bytes=420"
+vgate_assert 05 serial-contains "gview: sibling next 01.PNG 1/3 wrap"
+vgate_assert 05 serial-contains "gview: sibling previous 03.JPG 3/3 wrap"
+vgate_assert 05 serial-contains "gview: fit 314x236"
+vgate_assert 05 serial-contains "gview: reveal 03.JPG in /host/BRWS pid="
+vgate_assert 05 serial-absent "gview: decode err"
+vgate_assert 05 serial-absent "[EXC] parking:"
+vgate_assert 05 python <<'PY'
+import os, re, sys
+ser = open(os.environ["VG_SER"], errors="replace").read()
+need = [
+    "gview: siblings n=4 current=2/4 excluded=NOTES.TXT(non-image)",
+    "gview: loaded 02.QOI",
+    "gview: sibling next 03.JPG 3/4",
+    "gview: sibling skip 04BAD.PNG malformed",
+    "gview: sibling next 01.PNG 1/3 wrap",
+    "gview: sibling previous 03.JPG 3/3 wrap",
+    "gview: fit 314x236",
+    "gview: reveal 03.JPG in /host/BRWS pid=",
+]
+pos = [ser.find(x) for x in need]
+if -1 in pos or pos != sorted(pos):
+    sys.exit("browse receipt order wrong: %r" % (pos,))
+# 04BAD.PNG must never produce a loaded receipt, and the GOVIEW walk must
+# name its exclusion exactly once. GOFILES' own listing may honestly name the
+# same file after the reveal, so count only GOVIEW's sibling lines.
+if "gview: loaded 04BAD.PNG" in ser:
+    sys.exit("malformed sibling loaded")
+if ser.count("gview: sibling skip 04BAD.PNG malformed") != 1:
+    sys.exit("malformed sibling must be accounted exactly once by name")
+if sum(1 for line in ser.splitlines() if "gview: sibling" in line and "04BAD.PNG" in line) != 1:
+    sys.exit("malformed sibling remained in the walk after exclusion")
+# The reveal must exec exactly one measured GOFILES process.
+gofiles_execs = re.findall(r"RCPT stage=exec [^\n]*verdict=measured name=GOFILES\.ELF\b", ser)
+if len(gofiles_execs) != 1:
+    sys.exit("GOFILES exec count = %d, want 1" % len(gofiles_execs))
+# Fit is geometry, not a zoom-table rung: the fit leg must not leave a
+# numeric zoom receipt, since f never walks the zoom table.
+if "gview: zoom z=" in ser:
+    sys.exit("the browsing leg must not leave fit through a numeric zoom key")
+print("browse order, malformed exclusion, wrap receipts, fit geometry and reveal all pinned")
 PY

@@ -830,3 +830,91 @@ func TestFileRenameBinding(t *testing.T) {
 		t.Fatalf("empty to = %d, want -1", r)
 	}
 }
+
+func TestExecWithStreamsEncodesRequestAndArgv(t *testing.T) {
+	prev := SetSyscallHook6ForTest(func(num uintptr, a0, a1, a2, a3, a4, a5 uintptr) int64 {
+		if num != SlotExec {
+			t.Fatalf("slot = %d, want exec", num)
+		}
+		if got := hookStr(a0, a1); got != "TEST.ELF" {
+			t.Fatalf("name = %q", got)
+		}
+		if uint64(a3) != (2|execStreamFlag) || a5 != execStreamRequestBytes {
+			t.Fatalf("argc/request size = (%#x,%d)", a3, a5)
+		}
+		argv := unsafe.Slice((*byte)(unsafe.Pointer(a2)), 2*execSlot)
+		if got := cstrBytes(argv[:execSlot]); got != "alpha" {
+			t.Fatalf("argv[0] = %q", got)
+		}
+		if got := cstrBytes(argv[execSlot:]); got != "beta" {
+			t.Fatalf("argv[1] = %q", got)
+		}
+		req := unsafe.Slice((*byte)(unsafe.Pointer(a4)), execStreamRequestBytes)
+		if got := binary.LittleEndian.Uint32(req[0:]); got != 1 {
+			t.Fatalf("request version = %d", got)
+		}
+		if got := binary.LittleEndian.Uint32(req[4:]); got != 0 {
+			t.Fatalf("request reserved = %d", got)
+		}
+		for i, want := range []uint64{StreamInherit, 4, StreamConsole} {
+			if got := binary.LittleEndian.Uint64(req[8+i*8:]); got != want {
+				t.Fatalf("stream[%d] = %#x, want %#x", i, got, want)
+			}
+		}
+		return 77
+	})
+	defer SetSyscallHook6ForTest(prev)
+	streams := InheritStreams
+	streams[1] = 4
+	streams[2] = StreamConsole
+	pid, err := ExecWithStreams("TEST.ELF", streams, "alpha", "beta")
+	if err != nil || pid != 77 {
+		t.Fatalf("ExecWithStreams = (%d,%v), want (77,nil)", pid, err)
+	}
+}
+
+func TestExecWithStreamsRejectsInvalidStreamAndLegacyExecShape(t *testing.T) {
+	bad := InheritStreams
+	bad[1] = MaxFileHandle + 1
+	if _, err := ExecWithStreams("TEST.ELF", bad); err == nil || err.Error() != "EINVAL" {
+		t.Fatalf("invalid stream error = %v, want EINVAL", err)
+	}
+
+	called6 := false
+	prev6 := SetSyscallHook6ForTest(func(num uintptr, a0, a1, a2, a3, a4, a5 uintptr) int64 {
+		called6 = true
+		return -ErrENOSYS
+	})
+	defer SetSyscallHook6ForTest(prev6)
+	prev := SetSyscallHookForTest(func(num uintptr, a0, a1, a2, a3 uintptr) int64 {
+		if num != SlotExec || a2 == 0 || a3 != 1 {
+			t.Fatalf("legacy exec syscall = (%d,%x,%x,%x)", num, a0, a2, a3)
+		}
+		return 9
+	})
+	defer SetSyscallHookForTest(prev)
+	pid, err := Exec("TEST.ELF", "x")
+	if err != nil || pid != 9 || called6 {
+		t.Fatalf("legacy Exec = (%d,%v,called6=%v), want (9,nil,false)", pid, err, called6)
+	}
+}
+
+func TestSetrlimitBinding(t *testing.T) {
+	prev := SetSyscallHookForTest(func(num uintptr, a0, a1, a2, a3 uintptr) int64 {
+		if num != SlotSetrlimit || a0 != uintptr(ResourceMemoryPages) || a1 != 384 || a2 != 0 || a3 != 0 {
+			t.Fatalf("setrlimit syscall = (%d,%d,%d,%d,%d)", num, a0, a1, a2, a3)
+		}
+		return 0
+	})
+	defer SetSyscallHookForTest(prev)
+	if r := Setrlimit(ResourceMemoryPages, 384); r != 0 {
+		t.Fatalf("Setrlimit = %d", r)
+	}
+}
+
+func cstrBytes(b []byte) string {
+	if i := bytes.IndexByte(b, 0); i >= 0 {
+		return string(b[:i])
+	}
+	return string(b)
+}

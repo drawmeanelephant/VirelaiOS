@@ -121,10 +121,21 @@ func (b *Boot) newService(service svcmanifest.Service) (*bootService, error) {
 	p := service.Restart
 	hooks := b.hooks
 	hooks.Table = func() ([]supervise.Process, error) { return b.rows, nil }
+	memory, cpu, logBytes := uint64(0), uint64(0), uint64(0)
+	if service.Mem != nil {
+		memory = service.Mem.Pages
+	}
+	if service.CPU != nil {
+		cpu = service.CPU.Ticks
+	}
+	if service.Log != nil {
+		logBytes = service.Log.Bytes
+	}
 	child, err := supervise.New([]supervise.Service{{
 		Name: service.Name, Binary: service.Argv[0], Args: service.Argv[1:],
 		Policy: supervise.Policy{Restart: p.Restart, BackoffBaseS: p.BackoffBaseS,
 			BackoffCapS: p.BackoffCapS, MaxRestarts: p.MaxRestarts, Window: p.Window},
+		MemPages: memory, CPUTicks: cpu, LogBytes: logBytes,
 	}}, hooks)
 	return &bootService{config: cloneService(service), child: child}, err
 }

@@ -255,6 +255,62 @@ services must not generate unbounded labels: do not rotate names on
 restart, do not prune other apps' files, and report directory/write errors
 honestly. This does not reserve all 16 labels for init.
 
+### Amendment (2026-12-01, #4006): schema v2 resource ceilings and output tails
+
+Schema **v2** is additive. A v1 document remains exactly v1 and refuses the
+new keys as unknown; a v2 service may omit every resource object and keeps
+v1 behavior. The optional objects are:
+
+```json
+"mem": {"pages": 384},
+"cpu": {"ticks": 900},
+"log": {"bytes": 512}
+```
+
+Each object has exactly one unsigned integer key. Zero, fractional,
+negative, wrongly typed, missing-scalar and overflowing values refuse the
+whole document as `bad-resource`; unknown keys inside the object remain
+`unknown-key`. Bounds are `pages <= 262144` (1 GiB in 4 KiB pages),
+`ticks <= 8640000`, and `bytes <= 8192`. Resource fields are part of
+service identity for reload: changing one replaces the supervised child
+through the normal drain/restart path rather than mutating a live process.
+
+The kernel's existing slot-54 `sys_setrlimit` is deliberately **self-only**:
+init cannot arm an already-selected child after exec, and this amendment
+does not add a kernel parent-arming syscall. Supervision therefore uses an
+explicit delivery contract. When either ceiling is configured, it appends
+one final argv element of the form
+`__virelai_limit_v1:mem=<pages>,cpu=<ticks>` after the manifest argv. A
+resource-limited service binary must parse that contract and call
+`sys_setrlimit` for each nonzero value before performing workload
+allocation. The contract reserves one of the kernel's eight argv slots.
+A binary that does not implement the contract cannot honestly be called
+limited; resource-aware fixtures implement it, and the schema/bounds are
+still enforced fail-closed. Kernel enforcement is the existing memory and
+CPU path: refused memory charges reap status 140 and exceeding CPU ticks
+reaps status 141. Those statuses are ordinary child exits for restart
+policy, so `always`/`on-failure` still consume budgeted restarts and write
+the normal receipt.
+
+A nonzero `log.bytes` captures the child's stdout (stream 1). The pinned
+Go runtime's fatal/pre-crash output also uses stream 1 on Virelai, so this
+captures Go panic output even though stream 2 remains inherited. Because
+an APPLOG label cannot be opened before the first child row exists, stdout
+is first spooled to the transient scratch path
+`/host/INIT/SVC-<service>.OUT`, recreated empty for each incarnation. That
+scratch spool is not the bounded artifact and is deleted after successful
+publication. On every observed exit, including an explicit stop, the
+supervisor reads only the final `log.bytes` bytes and crash-safe-publishes
+exactly those bytes to `/host/APPLOG/<binary-stem>.TAIL`. The file has no
+header: the byte cap is the whole durable artifact's cap, while status and
+restart accounting remain in the CRASH receipt. Tail publication failure is
+reported on serial but never changes restart policy or converts a stop
+into a failure. APPLOG/CRASH label authorization is unchanged; publication
+happens only after the supervisor has spawned the row that proves the
+label. The label namespace is the binary stem, so two services sharing one
+binary also share one tail file; per-service separation would require a
+kernel-side label widening and is out of scope here.
+
 ## 8. Card split and acceptance
 
 Final coordination Touches, with no recursive globs:

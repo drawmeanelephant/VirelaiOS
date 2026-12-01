@@ -371,12 +371,14 @@ def stream_bytes(res):
     return b"".join(res.get("stream") or [])
 
 
-def wait_for_app(s, title, timeout=UI_WAIT):
+def wait_for_app(s, title, timeout=None):
     """Poll ui.windows until a row titled TITLE registers and exactly one
     row is focused; returns the focused strip index. The gate stages the
     app only after the first ui.windows request (the task-pool staging in
     go-agentd.spec run 01), so the poll IS the trigger.
     """
+    if timeout is None:
+        timeout = UI_WAIT
     deadline = time.monotonic() + timeout
     last = "empty window list"
     while True:

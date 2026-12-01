@@ -1,4 +1,4 @@
-// Package svcmanifest owns the bounded JSON v1 service document (ADR 0042).
+// Package svcmanifest owns the bounded JSON v1/v2 service document (ADR 0042).
 // It has no process, graph, settings or supervisor dependencies.
 package svcmanifest
 
@@ -30,8 +30,24 @@ type Service struct {
 	Restart  Policy
 	Class    string
 	Caps     []string
+	Mem      *MemoryResource
+	CPU      *CPUResource
+	Log      *LogResource
 	Enabled  bool
 }
+
+// MemoryResource, CPUResource and LogResource are the additive schema-v2
+// ceilings. A nil object means unlimited (v1 behavior); a present object has
+// a positive value bounded by the constants below.
+type MemoryResource struct{ Pages uint64 }
+type CPUResource struct{ Ticks uint64 }
+type LogResource struct{ Bytes uint64 }
+
+const (
+	MaxMemoryPages uint64 = 262144 // 1 GiB in 4 KiB pages
+	MaxCPUTicks    uint64 = 8640000
+	MaxLogBytes    uint64 = 8192
+)
 
 type Policy struct {
 	Restart      string
@@ -62,6 +78,7 @@ const (
 	DuplicateDependency Code = "duplicate-dependency"
 	TooManyEdges        Code = "too-many-edges"
 	BadEnabled          Code = "bad-enabled"
+	BadResource         Code = "bad-resource"
 )
 
 // Error names the refusal and its field; it never echoes configuration values.
@@ -91,7 +108,7 @@ func Parse(data []byte) (Manifest, error) {
 		return Manifest{}, err
 	}
 	version, ok := unsigned(root["version"])
-	if !ok || version != 1 {
+	if !ok || (version != 1 && version != 2) {
 		return Manifest{}, refuse(BadVersion, "version")
 	}
 	rows, ok := root["services"].([]any)
@@ -101,9 +118,9 @@ func Parse(data []byte) (Manifest, error) {
 	if len(rows) > MaxServices {
 		return Manifest{}, refuse(TooManyServices, "services")
 	}
-	m := Manifest{Version: 1}
+	m := Manifest{Version: int(version)}
 	for _, row := range rows {
-		s, err := readService(row)
+		s, err := readService(row, version)
 		if err != nil {
 			return Manifest{}, err
 		}
@@ -162,8 +179,12 @@ func stringList(v any, code Code, field string) ([]string, error) {
 	return result, nil
 }
 
-func readService(v any) (Service, error) {
-	o, err := object(v, "service", "name", "argv", "requires", "wants", "restart", "class", "caps", "enabled")
+func readService(v any, version uint64) (Service, error) {
+	keys := []string{"name", "argv", "requires", "wants", "restart", "class", "caps", "enabled"}
+	if version == 2 {
+		keys = []string{"name", "argv", "requires", "wants", "restart", "class", "caps", "mem", "cpu", "log", "enabled"}
+	}
+	o, err := object(v, "service", keys...)
 	if err != nil {
 		return Service{}, err
 	}
@@ -220,13 +241,47 @@ func readService(v any) (Service, error) {
 		}
 		s.Restart.MaxRestarts = uint32(n)
 	}
+	if version == 2 {
+		var err error
+		if s.Mem, err = resource(o["mem"], "mem", "pages", func(n uint64) *MemoryResource { return &MemoryResource{Pages: n} }); err != nil {
+			return Service{}, err
+		}
+		if s.CPU, err = resource(o["cpu"], "cpu", "ticks", func(n uint64) *CPUResource { return &CPUResource{Ticks: n} }); err != nil {
+			return Service{}, err
+		}
+		if s.Log, err = resource(o["log"], "log", "bytes", func(n uint64) *LogResource { return &LogResource{Bytes: n} }); err != nil {
+			return Service{}, err
+		}
+	} else if o["mem"] != nil || o["cpu"] != nil || o["log"] != nil {
+		// Unreachable through the strict v1 key set; retained as a semantic guard
+		// for programmatic construction tests that exercise Validate directly.
+		return Service{}, refuse(BadResource, "resource")
+	}
 	return s, nil
+}
+
+func resource[T any](v any, field, scalar string, makeValue func(uint64) *T) (*T, error) {
+	if v == nil {
+		return nil, nil
+	}
+	if _, ok := v.(map[string]any); !ok {
+		return nil, refuse(BadResource, field)
+	}
+	o, err := object(v, field, scalar)
+	if err != nil {
+		return nil, err
+	}
+	n, ok := unsigned(o[scalar])
+	if !ok {
+		return nil, refuse(BadResource, field)
+	}
+	return makeValue(n), nil
 }
 
 // Validate applies the same semantic rules to programmatically built values.
 // Disabled records remain validated, so enabling one never exposes stale junk.
 func Validate(m Manifest) error {
-	if m.Version != 1 {
+	if m.Version != 1 && m.Version != 2 {
 		return refuse(BadVersion, "version")
 	}
 	if len(m.Services) == 0 {
@@ -271,6 +326,18 @@ func Validate(m Manifest) error {
 		}
 		if s.Class != "boot" && s.Class != "on-demand" {
 			return refuse(BadClass, "class")
+		}
+		if (s.Mem != nil || s.CPU != nil || s.Log != nil) && m.Version != 2 {
+			return refuse(BadResource, "resource")
+		}
+		if s.Mem != nil && (s.Mem.Pages == 0 || s.Mem.Pages > MaxMemoryPages) {
+			return refuse(BadResource, "mem.pages")
+		}
+		if s.CPU != nil && (s.CPU.Ticks == 0 || s.CPU.Ticks > MaxCPUTicks) {
+			return refuse(BadResource, "cpu.ticks")
+		}
+		if s.Log != nil && (s.Log.Bytes == 0 || s.Log.Bytes > MaxLogBytes) {
+			return refuse(BadResource, "log.bytes")
 		}
 		deps := make(map[string]bool)
 		for _, list := range [][]string{s.Requires, s.Wants} {
