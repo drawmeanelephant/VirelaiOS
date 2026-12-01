@@ -7,7 +7,8 @@ serial marker, connects to --addr with retry, sends a scripted fixture,
 reads until --expect (or EOF/--timeout), writes the full capture to
 $RUN_DIR/client-$VG_TAG.out, and exits 0 on success.
 
-Environment (set by the harness): RUN_DIR, VG_TAG, VG_SER.
+Environment (set by the harness): RUN_DIR, VG_TAG, VG_SER; VG_CLIENT is the
+stable per-client ordinal label when several clients fan in on one run.
 
 M50 TS4 (#1138, ADR 0024 D7): `--hmac-secret S` answers the host bridge's
 `VIRELAIOS-AUTH/1 hmac-sha256 <hex-challenge>` line with
@@ -40,6 +41,9 @@ import time
 
 def log(msg):
     tag = os.environ.get("VG_TAG", "?")
+    client = os.environ.get("VG_CLIENT", "")
+    if client:
+        tag = f"{tag}/{client}"
     print(f"vgate-client[{tag}]: {msg}", flush=True)
 
 

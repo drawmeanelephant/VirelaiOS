@@ -878,6 +878,97 @@ grep -q '^f1: FAIL warm=cold$' "artifacts/warm-mini-report.txt" \
     || { bad "f1 under off should read 'FAIL warm=cold'"; grep '^f1:' artifacts/warm-mini-report.txt | sed 's/^/      /'; }
 rm -f artifacts/warm-mini-*
 
+# --- vgate_client fan-in (#4008, stub runner, no VM) -------------------------
+# Static fixtures prove the fan-in contract offline: one client keeps the
+# historical names, several clients are all reaped/enforced, an early client's
+# failure outranks the last client's success, and a capture collision refuses
+# before boot. The fixture specs live outside tools/gate/specs, so fleet
+# discovery never registers them.
+echo
+echo "── vgate_client multi-client fan-in (stub runner, no VM) ──"
+
+run_client_fixture() {
+    # run_client_fixture SPEC OUTFILE -> vgate.sh rc (the caller asserts it)
+    : > "$TMP/stub.log"
+    VGATE_NO_BUILD=1 VZ_RUNNER_BIN="$STUB_RUNNER" STUB_VZ_LOG="$TMP/stub.log" \
+        VIRELAI_RUN_DIR_BASE="$TMP" \
+        "$MODERN_BASH" tools/gate/vgate.sh "$1" > "$2" 2>&1
+    return $?
+}
+
+CLIENT_FIXTURES="tools/gate/fixtures/client-fan-in"
+
+rm -f artifacts/vg-client-single-*
+run_client_fixture "$CLIENT_FIXTURES/pass/single-client.spec" "$TMP/vgate-client-single.out"
+client_rc=$?
+[ "$client_rc" = 0 ] && ok "single-client fixture passes (rc=$client_rc)" \
+    || { bad "single-client fixture should pass, got rc=$client_rc"; sed -n '1,18p' "$TMP/vgate-client-single.out" | sed 's/^/      /'; }
+grep -q '^01: client-rc=0$' artifacts/vg-client-single-report.txt \
+    && ok "single-client report keeps the historical client-rc shape" \
+    || bad "single-client report should contain exactly '01: client-rc=0'"
+if grep -q 'client-rc\[' artifacts/vg-client-single-report.txt; then
+    bad "single-client report must not use fan-in ordinal labels"
+else
+    ok "single-client report has no fan-in ordinal label"
+fi
+[ -f artifacts/vg-client-single-client-01.out ] && [ -f artifacts/vg-client-single-client-01.log ] \
+    && ok "single-client evidence keeps client-TAG.{out,log} names" \
+    || bad "single-client evidence names changed"
+grep -q 'refused as expected' artifacts/vg-client-single-client-01.out \
+    && ok "single-client default capture is the client-contains subject" \
+    || bad "single-client default capture missing its refusal marker"
+
+rm -f artifacts/vg-client-fan-pass-*
+run_client_fixture "$CLIENT_FIXTURES/pass/multi-client.spec" "$TMP/vgate-client-fan-pass.out"
+client_rc=$?
+[ "$client_rc" = 0 ] && ok "multi-client positive fixture passes when every client succeeds (rc=$client_rc)" \
+    || { bad "multi-client positive fixture should pass, got rc=$client_rc"; sed -n '1,24p' "$TMP/vgate-client-fan-pass.out" | sed 's/^/      /'; }
+grep -q '^01: client-rc\[c01\]=0$' artifacts/vg-client-fan-pass-report.txt \
+    && grep -q '^01: client-rc\[c02\]=0$' artifacts/vg-client-fan-pass-report.txt \
+    && ok "both client exit codes are reaped and reported in declaration order" \
+    || { bad "report should contain client-rc[c01]=0 and client-rc[c02]=0"; grep 'client-rc' artifacts/vg-client-fan-pass-report.txt | sed 's/^/      /'; }
+for suffix in c01 c02; do
+    [ -f "artifacts/vg-client-fan-pass-client-01-$suffix.out" ] \
+        && [ -f "artifacts/vg-client-fan-pass-client-01-$suffix.log" ] \
+        && grep -q 'refused as expected' "artifacts/vg-client-fan-pass-client-01-$suffix.out" \
+        && ok "client $suffix has stable capture and log evidence" \
+        || bad "client $suffix capture/log evidence missing or wrong"
+done
+[ -f artifacts/vg-client-fan-pass-client-01.out ] \
+    && ok "the default capture keeps its compatibility evidence alias" \
+    || bad "default-capture compatibility evidence alias missing"
+
+rm -f artifacts/vg-client-first-fails-*
+run_client_fixture "$CLIENT_FIXTURES/fail/first-client-fails.spec" "$TMP/vgate-client-first-fails.out"
+client_rc=$?
+[ "$client_rc" = 1 ] && ok "first-client failure fails the run even when the last succeeds (rc=$client_rc)" \
+    || { bad "first-client failure should make vgate exit 1, got rc=$client_rc"; sed -n '1,28p' "$TMP/vgate-client-first-fails.out" | sed 's/^/      /'; }
+grep -q '^01: client-rc\[c01\]=1$' artifacts/vg-client-first-fails-report.txt \
+    && grep -q '^01: client-rc\[c02\]=0$' artifacts/vg-client-first-fails-report.txt \
+    && grep -q '^01: FAIL warm=cold$' artifacts/vg-client-first-fails-report.txt \
+    && ok "the failing first client and successful last client are both named" \
+    || { bad "negative fan-in report shape wrong"; grep -E 'client-rc|^01:' artifacts/vg-client-first-fails-report.txt | sed 's/^/      /'; }
+grep -q '^FAIL: 0/1$' artifacts/vg-client-first-fails-report.txt \
+    && ok "the negative fixture ends FAIL: 0/1 rather than laundering the early failure" \
+    || bad "negative fan-in report should end FAIL: 0/1"
+
+: > "$TMP/stub.log"
+run_client_fixture "$CLIENT_FIXTURES/fail/capture-collision.spec" "$TMP/vgate-client-collision.out"
+client_rc=$?
+[ "$client_rc" = 2 ] && ok "a capture collision refuses at spec load (rc=$client_rc)" \
+    || { bad "capture collision should exit 2, got rc=$client_rc"; sed -n '1,18p' "$TMP/vgate-client-collision.out" | sed 's/^/      /'; }
+collision_out="$(cat "$TMP/vgate-client-collision.out")"
+case "$collision_out" in
+    *"capture collision"*"c01"*"c02"*'client-01.out'*)
+        ok "the collision diagnostic names both declarations and the capture path" ;;
+    *) bad "collision diagnostic missing ordinals/path: $(printf '%s' "$collision_out" | tail -3 | tr '\n' '|')" ;;
+esac
+[ ! -s "$TMP/stub.log" ] && ok "a capture collision never boots the runner" \
+    || bad "capture collision booted the runner (stub.log: $(cat "$TMP/stub.log"))"
+
+rm -f artifacts/vg-client-single-* artifacts/vg-client-fan-pass-* \
+    artifacts/vg-client-first-fails-* artifacts/vg-client-collision-*
+
 # --- VGATE_ONLY (M216i): a filtered run boots a subset and says PARTIAL ---
 # Same stub-runner harness. only-mini declares three cold legs; leg c's
 # assert is deliberately unsatisfiable so the failing-leg case has a

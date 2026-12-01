@@ -46,7 +46,7 @@ VGATE_FMT="boot/src/*.zig kernel/src/*.zig user/src/*.zig build.zig"
 VGATE_RUNNER_FLAGS="" VGATE_REPEAT=1 VGATE_REPEAT_ENV=""
 VGATE_NOTES=() VGATE_FILE_NAMES=() VGATE_FILE_BODIES=()
 VGATE_SETUP_PY=() VGATE_RUN_TAGS=() VGATE_RUN_FLAGS=() VGATE_ALLOW_RC=() VGATE_ASSERTS=()
-VGATE_CLIENT_TAGS=() VGATE_CLIENT_ARGS=()
+VGATE_CLIENT_TAGS=() VGATE_CLIENT_ARGS=() VGATE_CLIENT_ORDS=()
 # ADR 0059 (M131b #2639): warm-checkpoint legs. VGATE_CKPT_* hold the
 # declared base boots; the VGATE_RUN_* triples hold each leg's checkpoint
 # tag, strict pin and deliberate-corruption knob ("" when the leg is cold).
@@ -194,14 +194,90 @@ vgate_client() {
     # vgate_client TAG -- FLAGS... -- launch tools/lib/vgate-client.py in the
     # BACKGROUND for the run tagged TAG (M46 RC2, issue #1069): it waits for an
     # optional serial marker, connects to --addr, sends a fixture, captures the
-    # reply to $RUN_DIR/client-TAG.out, and must exit 0 or the run fails. The
-    # `--` separates the tag from the hook flags. See tools/lib/vgate-client.py
-    # for --addr/--after/--send-file/--send-text/--expect/--expect-fail/--timeout.
-    local tag="$1"; shift
+    # reply to $RUN_DIR/client-TAG.out (or --out FILE), and must exit 0 or the
+    # run fails. Every declaration for TAG is tracked; VGATE_CLIENT_ORDS is its
+    # 1-based declaration order within TAG, the stable fan-in identity.
+    local tag="$1" ord=1 prior; shift
     [ "${1:-}" = "--" ] || { echo "vgate_client $tag missing -- separator" >&2; exit 2; }
     shift
+    for prior in "${VGATE_CLIENT_TAGS[@]}"; do
+        [ "$prior" = "$tag" ] && ord=$((ord + 1))
+    done
     VGATE_CLIENT_TAGS+=("$tag")
+    VGATE_CLIENT_ORDS+=("$ord")
     VGATE_CLIENT_ARGS+=("$([ $# -gt 0 ] && printf '%q ' "$@" || true)")
+}
+
+# vgate_client_capture_key TAG ENCODED-ARGS sets VGATE_CAPTURE_KEY to the
+# logical capture path the client will write, with $RUN_DIR canonicalized so
+# spec-load collision checks compare the same file rather than the same
+# spelling. The path is logical, not absolute: relative --out paths stay
+# relative exactly as Python receives them.
+vgate_client_capture_key() {
+    local tag="$1" encoded="$2" out="" norm=""
+    eval "set -- $encoded"
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --out)
+                [ $# -ge 2 ] || { echo "vgate: vgate_client $tag: --out requires a path" >&2; exit 2; }
+                out="$2"; shift 2 ;;
+            --out=*)
+                out="${1#--out=}"; shift ;;
+            *)
+                shift ;;
+        esac
+    done
+    if [ -n "$out" ]; then
+        norm="$out"
+        norm="${norm//\$\{RUN_DIR\}/@RUN_DIR@}"
+        norm="${norm//\$RUN_DIR/@RUN_DIR@}"
+    else
+        norm="@RUN_DIR@/client-$tag.out"
+    fi
+    VGATE_CAPTURE_KEY="$norm"
+}
+
+# Two clients in one run may not write the same capture. The failure is a
+# spec-load refusal (not a boot-time surprise) and names both declaration
+# ordinals plus the colliding path; ordinals are the stable names used for the
+# per-client fan-in logs and evidence.
+vgate_validate_client_captures() {
+    local ci pi ctag ckey ptag pkey
+    for ci in "${!VGATE_CLIENT_TAGS[@]}"; do
+        ctag="${VGATE_CLIENT_TAGS[$ci]}"
+        vgate_client_capture_key "$ctag" "${VGATE_CLIENT_ARGS[$ci]}"
+        ckey="$VGATE_CAPTURE_KEY"
+        for pi in "${!VGATE_CLIENT_TAGS[@]}"; do
+            [ "$pi" -lt "$ci" ] || continue
+            ptag="${VGATE_CLIENT_TAGS[$pi]}"
+            [ "$ptag" = "$ctag" ] || continue
+            vgate_client_capture_key "$ptag" "${VGATE_CLIENT_ARGS[$pi]}"
+            pkey="$VGATE_CAPTURE_KEY"
+            if [ "$pkey" = "$ckey" ]; then
+                local shown="${ckey//@RUN_DIR@/\$RUN_DIR}"
+                echo "vgate: vgate_client $ctag capture collision: declarations c$(printf '%02d' "${VGATE_CLIENT_ORDS[$pi]}") and c$(printf '%02d' "${VGATE_CLIENT_ORDS[$ci]}") both write $shown — use distinct --out paths" >&2
+                exit 2
+            fi
+        done
+    done
+}
+
+# vgate_client_out_arg ARGS... -> the last --out value in an already-parsed
+# argv, empty when the client will use its default client-TAG.out path.
+vgate_client_out_arg() {
+    local out=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --out)
+                [ $# -ge 2 ] || break
+                out="$2"; shift 2 ;;
+            --out=*)
+                out="${1#--out=}"; shift ;;
+            *)
+                shift ;;
+        esac
+    done
+    printf '%s' "$out"
 }
 
 # --- load the spec (unknown commands fail under set -e) ----------------------
@@ -209,6 +285,7 @@ vgate_client() {
 source "$SPEC"
 [ -n "$VGATE_NAME" ] || { echo "vgate: spec sets no vgate_name" >&2; exit 2; }
 [ "${#VGATE_RUN_TAGS[@]}" -gt 0 ] || { echo "vgate: spec declares no vgate_run" >&2; exit 2; }
+vgate_validate_client_captures
 
 # --- VGATE_ONLY: boot a subset of the declared legs (M216i) -----------------
 # VGATE_ONLY=<tag>[,<tag>…] names BASE vgate_run tags (never the -NN names
@@ -600,7 +677,7 @@ while [ "$n" -lt "$REPEAT" ]; do
         strict="${VGATE_RUN_STRICT[$i]}"
         corrupt="${VGATE_RUN_CORRUPT[$i]}"
         if [ "$REPEAT" -gt 1 ]; then tag="${base}-$(printf '%02d' "$n")"; else tag="$base"; fi
-        client_pid=""
+        client_pids=() client_labels=() client_caps=() client_logs=()
         TOTAL=$((TOTAL + 1))
         echo; echo "=== $VGATE_NAME run $tag ==="
         SHARE="$ARMED_SHARE"
@@ -644,12 +721,21 @@ while [ "$n" -lt "$REPEAT" ]; do
             ckpt_args=("${ckexp[@]}")
             set -- "${runner_args[@]}"
         fi
-        # M46 RC2 (#1069): launch the declared during-run TCP client(s) in the
-        # background BEFORE the VM, so the hook can connect while it boots.
+        # M46 RC2 (#1069): launch every declared during-run TCP client in the
+        # background BEFORE the VM, so the hooks can connect while it boots.
         # The client's positional args are isolated (runner_args preserves the
-        # VMRunner flags; `$@` is reused inside the loop).
+        # VMRunner flags; `$@` is reused inside the loop). A multi-client run
+        # gives each declaration its stable ordinal label (c01, c02, …) for
+        # log/evidence names; a single client keeps the historical unadorned
+        # client-TAG.log / client-TAG.out names byte-for-byte.
+        client_total=0
+        for ci in "${!VGATE_CLIENT_TAGS[@]}"; do
+            [ "${VGATE_CLIENT_TAGS[$ci]}" = "$base" ] && client_total=$((client_total + 1))
+        done
         for ci in "${!VGATE_CLIENT_TAGS[@]}"; do
             [ "${VGATE_CLIENT_TAGS[$ci]}" = "$base" ] || continue
+            cord="${VGATE_CLIENT_ORDS[$ci]}"
+            clabel="$(printf 'c%02d' "$cord")"
             eval "set -- ${VGATE_CLIENT_ARGS[$ci]}"
             cexpanded=()
             for f in "$@"; do
@@ -658,9 +744,20 @@ while [ "$n" -lt "$REPEAT" ]; do
                 cexpanded+=("$f")
             done
             set -- "${cexpanded[@]}"
-            RUN_DIR="$RUN_DIR" VG_TAG="$tag" VG_SER="$RUN_DIR/vm-serial-$tag.log" \
-                python3 tools/lib/vgate-client.py "$@" > "$RUN_DIR/client-$tag.log" 2>&1 &
-            client_pid=$!
+            cap="$(vgate_client_out_arg "$@")"
+            [ -n "$cap" ] || cap="$RUN_DIR/client-$tag.out"
+            if [ "$client_total" -gt 1 ]; then
+                clog="$RUN_DIR/client-$tag-$clabel.log"
+            else
+                clog="$RUN_DIR/client-$tag.log"
+                clabel=""
+            fi
+            RUN_DIR="$RUN_DIR" VG_TAG="$tag" VG_CLIENT="$clabel" VG_SER="$RUN_DIR/vm-serial-$tag.log" \
+                python3 tools/lib/vgate-client.py "$@" > "$clog" 2>&1 &
+            client_pids+=("$!")
+            client_labels+=("$clabel")
+            client_caps+=("$cap")
+            client_logs+=("$clog")
         done
         set -- "${runner_args[@]}"
         warm_field="cold"
@@ -752,12 +849,31 @@ while [ "$n" -lt "$REPEAT" ]; do
         [ -f "$VG_SER" ] && cp "$VG_SER" "$(art "$VGATE_NAME-serial-$tag.log")" || true
         cp "$VG_OUT" "$(art "$VGATE_NAME-run-$tag.txt")"
         run_ok=1
-        if [ -n "$client_pid" ]; then
-            set +e; wait "$client_pid"; client_rc=$?; set -e
-            echo "$tag: client-rc=$client_rc" | tee -a "$REPORT"
-            [ "$client_rc" = 0 ] || run_ok=0
-            [ -f "$RUN_DIR/client-$tag.out" ] && cp "$RUN_DIR/client-$tag.out" "$(art "$VGATE_NAME-client-$tag.out")" || true
-            [ -f "$RUN_DIR/client-$tag.log" ] && cp "$RUN_DIR/client-$tag.log" "$(art "$VGATE_NAME-client-$tag.log")" || true
+        if [ "${#client_pids[@]}" -gt 0 ]; then
+            for cpi in "${!client_pids[@]}"; do
+                set +e; wait "${client_pids[$cpi]}"; client_rc=$?; set -e
+                clabel="${client_labels[$cpi]}"
+                if [ -n "$clabel" ]; then
+                    echo "$tag: client-rc[$clabel]=$client_rc" | tee -a "$REPORT"
+                    evidence_suffix="-$clabel"
+                else
+                    echo "$tag: client-rc=$client_rc" | tee -a "$REPORT"
+                    evidence_suffix=""
+                fi
+                [ "$client_rc" = 0 ] || run_ok=0
+                cap="${client_caps[$cpi]}"
+                clog="${client_logs[$cpi]}"
+                if [ -f "$cap" ] && { [ -n "$clabel" ] || [ "$cap" = "$RUN_DIR/client-$tag.out" ]; }; then
+                    cp "$cap" "$(art "$VGATE_NAME-client-$tag$evidence_suffix.out")" || true
+                fi
+                [ -f "$clog" ] && cp "$clog" "$(art "$VGATE_NAME-client-$tag$evidence_suffix.log")" || true
+                # Compatibility for the pre-fan-in evidence shape: in a
+                # multi-client run the one client using the default capture
+                # still also lands at artifacts/NAME-client-TAG.out.
+                if [ -n "$clabel" ] && [ "$cap" = "$RUN_DIR/client-$tag.out" ] && [ -f "$cap" ]; then
+                    cp "$cap" "$(art "$VGATE_NAME-client-$tag.out")" || true
+                fi
+            done
         fi
         allowed_rc="0"
         for arc in "${VGATE_ALLOW_RC[@]}"; do
