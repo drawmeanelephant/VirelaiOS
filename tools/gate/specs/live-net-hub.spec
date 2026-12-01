@@ -639,9 +639,12 @@ open(os.path.join(share, "SUPADV.SH"), "w").write(
 # then `push ok changes=2` after the interruption). The exact edge is the
 # tiny sg<N> signal stream: vm-b pushes it only after one bf<N> Change is
 # already accepted and the next large Change is committed locally. Poll the
-# daemon's store for that stream's fixed file-body blob key, then kill at
-# once: the following bf<N> push is already starting, so the daemon dies
-# inside a real byte-carrying sync. The probe is passive because polling
+# daemon's store for that stream's fixed file-body blob key, then kill 8 s
+# later: the following bf<N> push is mid-transfer by then (observed
+# 2026-12-01: firing 2 s after the blob landed killed the daemon before
+# the push had even dialed — every push succeeded, no interruption), and
+# the token in the payload keeps the transfer slow on repeat iterations.
+# The probe is passive because polling
 # ls-remote starves the single daemon and prevents the signal push itself
 # (observed live); do not probe with `flint log` either: local log walks
 # fork ancestry and can refuse change_missing even after the stream exists.
@@ -659,7 +662,7 @@ open(os.path.join(share, "SUPKILL.SH"), "w").write(
     "set K=$(cat /host/SIGKEY$N)\n"
     "set D=$(cat /host/DONEKEY$N)\n"
     "while true; do test -e /host/FLINT/blobs/$K && break; sleep 1; done\n"
-    "sleep 2\n"
+    "sleep 8\n"
     "set P=$(cat /host/SUPPID)\n"
     "echo VMA-SUP-KILL-PID=$P\n"
     "kill $P\n"
@@ -1295,6 +1298,7 @@ open(os.path.join(bshare, "SUP2.SH"), "w").write(
     "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do cat /host/BWSF/f2chunk>>/host/FW/f2.go;done\n"
     "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do cat /host/BWSF/f2chunk>>/host/FW/f2.go;done\n"
     "cat /host/BWSF/f2tail>>/host/FW/f2.go\n"
+    "cat /host/CURB>>/host/FW/f2.go\n"
    "FLINT.ELF add --ws=bfw$N /host/FW/f2.go || true\n"
     "FLINT.ELF commit --ws=bfw$N -m \"fault-b1-2-$N\" || true\n"
     "FLINT.ELF push --remote=$R --stream=sg$N || echo VMB-SUP-SIGNAL-FAILED\n"
