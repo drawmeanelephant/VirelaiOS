@@ -11,6 +11,8 @@ func virCounterTicks() uint64
 //go:noescape
 func virCounterFreq() uint64
 
+func counterFrequency() uint64 { return virCounterFreq() }
+
 func platformNano() int64 {
 	return ticksToNanos(virCounterTicks(), virCounterFreq())
 }

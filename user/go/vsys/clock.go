@@ -30,6 +30,12 @@ const SlotTime uintptr = 66
 // returns 0 (the host has no VirelaiOS counter) — inject nowFn in tests.
 func Nanotime() int64 { return nowFn() }
 
+// TicksToNanos converts a CNTPCT_EL0 duration with the boot counter
+// frequency. It is for evidence carried as raw counter timestamps (trace
+// records), where nanotime's current-time read cannot recover a historical
+// interval. Zero means either a zero duration or no available frequency.
+func TicksToNanos(ticks uint64) int64 { return ticksToNanos(ticks, counterFrequency()) }
+
 // Now returns Unix wall-clock seconds from the kernel's existing sys_time
 // slot. -ENOSYS means the firmware supplied no usable epoch: callers must
 // not turn Nanotime into a calendar date. The host gateway returns -ENOSYS

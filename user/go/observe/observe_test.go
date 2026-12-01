@@ -51,6 +51,7 @@ func TestRunRejectsBadArgv(t *testing.T) {
 		{"observe", "-p"},
 		{"observe", "overhead", "extra"},
 		{"observe", "-p", "GOEDIT.ELF", "-bogus", "x"},
+		{"observe", "exec"},
 	} {
 		if err := Run(args); err == nil {
 			t.Fatalf("argv %v unexpectedly accepted", args)
