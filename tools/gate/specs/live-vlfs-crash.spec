@@ -32,7 +32,9 @@
 #     cannot read the disk" is the bet this leg turns into a gate.
 # A python assert runs mkfs.vlfs --check (built in setup) on the killed
 # image BEFORE its remount: only journal_torn/journal_unreplayed infos are
-# legal, and run 02/04/07 must then print `vlfs: replayed` when unreplayed
+# legal; a sealed image may also carry authenticated vz_tag_tear infos (the
+# ADR 0061/#3685 VZ minimal-length host artifact), and run 02/04/07 must
+# then print `vlfs: replayed` when unreplayed
 # txns were seen. Honesty bound: stop() preserves completed requests, so
 # this proves replay + ordering at completed-request granularity, not
 # FLUSH correctness under a host power cut (that is the class-A crash-state
@@ -629,7 +631,7 @@ vgate_assert 06 serial-absent 'vf: write disk:TAIL.BIN'
 vgate_assert 06 serial-absent 'swordfish'
 vgate_assert 06 serial-absent '[EXC] parking:'
 vgate_assert 06 python <<'PY'
-import os, subprocess, sys
+import os, re, subprocess, sys
 run = os.environ["RUN_DIR"]
 out = subprocess.run([run + "/mkfs.vlfs", "--check",
                       "--passphrase-file", run + "/pass.txt",
@@ -637,8 +639,13 @@ out = subprocess.run([run + "/mkfs.vlfs", "--check",
 open(run + "/killed-s1.findings", "w").write(out.stdout)
 if out.returncode != 0:
     sys.exit("killed vlfs-s.img has hard fsck findings:\n" + out.stdout)
+# ADR 0061/#3685: VZ can persist a tag field minimal-length even when the
+# guest never emits that form. mkfs.vlfs prints vz_tag_tear only after the
+# shifted tag AEAD-opens the block, so accept exactly that authenticated
+# host artifact; a tag failing every depth is still a hard checker failure.
+vz_tear = re.compile(r"info: vz_tag_tear: block [0-9]+ tag field torn depth (?:[1-9]|1[0-5]) \(VZ minimal-length artifact\)")
 for line in out.stdout.splitlines():
-    if not (line.startswith("info: journal_") or line == "check: clean"):
+    if not (line.startswith("info: journal_") or vz_tear.fullmatch(line) or line == "check: clean"):
         sys.exit("unexpected fsck line on killed sealed image: " + line)
 print("killed vlfs-s.img:", out.stdout.strip().replace("\n", " | "))
 PY
