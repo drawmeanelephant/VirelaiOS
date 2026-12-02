@@ -258,71 +258,7 @@ func loadAuthKeys() ([]AuthKey, bool) {
 }
 
 func parseAuthKeys(body string) ([]AuthKey, bool) {
-	lines := splitLines(body)
-	if len(lines) == 0 || lines[0] != "#v1" {
-		return nil, false
-	}
-	var keys []AuthKey
-	for _, line := range lines[1:] {
-		if line == "" || line[0] == '#' {
-			continue
-		}
-		user, algo, hexKey, ok := split3(line)
-		if !ok || algo != algoEd25519 {
-			return nil, false
-		}
-		pub, ok := parseHex32(hexKey)
-		if !ok {
-			return nil, false
-		}
-		keys = append(keys, AuthKey{User: user, Pub: pub})
-	}
-	return keys, len(keys) > 0
-}
-
-func split3(line string) (a, b, c string, ok bool) {
-	i := indexByteStr(line, '\t')
-	if i < 0 {
-		return "", "", "", false
-	}
-	j := indexByteStr(line[i+1:], '\t')
-	if j < 0 {
-		return "", "", "", false
-	}
-	j += i + 1
-	return line[:i], line[i+1 : j], line[j+1:], true
-}
-
-func indexByteStr(s string, c byte) int {
-	for i := 0; i < len(s); i++ {
-		if s[i] == c {
-			return i
-		}
-	}
-	return -1
-}
-
-func splitLines(s string) []string {
-	var out []string
-	start := 0
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\n' {
-			line := s[start:i]
-			if len(line) > 0 && line[len(line)-1] == '\r' {
-				line = line[:len(line)-1]
-			}
-			out = append(out, line)
-			start = i + 1
-		}
-	}
-	if start < len(s) {
-		line := s[start:]
-		if len(line) > 0 && line[len(line)-1] == '\r' {
-			line = line[:len(line)-1]
-		}
-		out = append(out, line)
-	}
-	return out
+	return parseAuthorizedKeys(body)
 }
 
 func runGosh(cmd string, outPath string) ([]byte, uint32, error) {

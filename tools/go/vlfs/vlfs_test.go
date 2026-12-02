@@ -822,6 +822,75 @@ func TestCheckReplayOverlay(t *testing.T) {
 	}
 }
 
+// TestCheckBatchedJournalOverlayLatestWins is the #4007 host-fsck parity
+// case: deferred checkpointing leaves more than one committed transaction
+// contiguous in the journal, and the as-replayed view must apply them in
+// sequence order with the newest payload for a repeated dest winning.
+func TestCheckBatchedJournalOverlayLatestWins(t *testing.T) {
+	w := newImage(t)
+	g := w.g
+	rootBlk := binary.LittleEndian.Uint32(w.inodeRec(RootInode)[inExtents:])
+
+	// The older generation names a free inode. The newer generation writes
+	// the same root block back to the empty directory shape. Only newest-
+	// wins overlay ordering makes the batch check clean.
+	badRoot := append([]byte(nil), block(w.img, rootBlk)...)
+	de := badRoot[:DirentBytes]
+	binary.LittleEndian.PutUint32(de[deInode:], 2)
+	binary.LittleEndian.PutUint16(de[deNameLen:], uint16(len("OLD.TXT")))
+	de[deKind] = kindFile
+	copy(de[deName:], "OLD.TXT")
+	goodRoot := append([]byte(nil), block(w.img, rootBlk)...)
+
+	pos := uint64(g.JournalFirst)
+	journalAppend(w.img, pos, 1, map[uint32][]byte{rootBlk: badRoot})
+	pos += 1 + 1 + 1 // DESC + one payload + COMMIT
+	journalAppend(w.img, pos, 2, map[uint32][]byte{rootBlk: goodRoot})
+
+	var unreplayed string
+	hard := map[string]bool{}
+	for _, f := range checkImage(w.img, nil) {
+		if !f.info {
+			hard[f.code] = true
+		}
+		if f.code == "journal_unreplayed" {
+			unreplayed = f.detail
+		}
+	}
+	if len(hard) != 0 {
+		t.Fatalf("newest batched journal overlay must check clean, got %v", hard)
+	}
+	if unreplayed != "2 committed transaction(s) pending" {
+		t.Fatalf("expected both batched transactions scanned, got %q", unreplayed)
+	}
+}
+
+// TestSetFrontierUnionsLiveBatchSpans pins the batched-checkpoint frontier
+// shape: every live transaction contributes its own tag-home span, but the
+// union must not widen into one envelope covering homes no transaction
+// journaled.
+func TestSetFrontierUnionsLiveBatchSpans(t *testing.T) {
+	g := Geometry{TagFirst: 1000, VolumeBlocks: 2000}
+	c := &checker{g: g}
+	firstData := uint32(2)
+	secondData := uint32(2 + 4*TagEntriesPerBlock)
+	gapData := uint32(2 + 2*TagEntriesPerBlock)
+	firstHome := g.TagFirst + (firstData-2)/TagEntriesPerBlock
+	secondHome := g.TagFirst + (secondData-2)/TagEntriesPerBlock
+
+	c.setFrontier([]uint32{firstData, firstHome})
+	c.setFrontier([]uint32{secondData, secondHome})
+
+	for _, b := range []uint32{firstData, firstData + 1, secondData, secondData + 1} {
+		if !c.atFrontier(b) {
+			t.Fatalf("block %d in a live batch span is not at the frontier", b)
+		}
+	}
+	if c.atFrontier(gapData) {
+		t.Fatalf("block %d in an untouched tag home between batch spans joined the frontier", gapData)
+	}
+}
+
 // --- sealed (v2, ADR 0061) ---------------------------------------------------
 
 func testHex(t *testing.T, s string) []byte {
@@ -1561,6 +1630,39 @@ func TestSealedFrontierTear(t *testing.T) {
 			t.Fatal("torn pair on a journal-less image did not flag bad_block_auth")
 		}
 	})
+}
+
+// TestSealedJournalAuthUsesStoredTagHome pins the host/guest parity rule
+// for deferred batches: a journal record is authenticated against the
+// stored tag home that its eager write updated. A tag-home payload in the
+// overlay is a checkpoint carrier for data-dest entries, not evidence
+// about the journal entries the live home still carries.
+func TestSealedJournalAuthUsesStoredTagHome(t *testing.T) {
+	pass := []byte("correct horse battery staple")
+	img, g := sealedImage(t, string(pass))
+	sb, err := parseSuperblock(img, 0)
+	if err != nil || sb == nil {
+		t.Fatalf("superblock: %v", err)
+	}
+	dek, err := unwrapDEK(sb, pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := make([]byte, BlockLen)
+	copy(payload, "journal bytes authenticated by the stored home\n")
+	sealSlotWrite(t, img, g, sb.volumeID, dek, g.JournalFirst, payload)
+
+	c := &checker{img: img, g: g, overlay: map[uint32][]byte{}, volID: sb.volumeID,
+		dek: dek, authBad: map[uint32]bool{}}
+	// The journal head's tag entry lives in the first tag home. Overlaying
+	// a zero checkpoint carrier must not erase the live eager entry.
+	c.overlay[g.TagFirst] = make([]byte, BlockLen)
+	if got := c.plainJournal(g.JournalFirst); !bytes.Equal(got, payload) {
+		t.Fatal("journal open consulted the tag-home overlay instead of the stored home")
+	}
+	if len(c.out) != 0 {
+		t.Fatalf("stored-home journal open reported findings: %v", c.out)
+	}
 }
 
 // TestSealedTornJournalSlot pins the post-FLUSH-window residual named on

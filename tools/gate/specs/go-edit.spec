@@ -1711,3 +1711,109 @@ if got != want:
 print("formatted save verified on the host: %r (%d bytes)" % (got, len(got)))
 PY
 done
+
+# --- #3999 run 23: document pointer editing + bounded Go syntax paint ----
+# The leg boots seatless like runs 10/13/14 so the document's own pixels are
+# really on gpu_fb. PTR.GO is long enough to wheel: w+2 scrolls the first two
+# lines off, then a press/drag/release on the row now showing line 4 lands in
+# buffer coordinates through the same row/cell geometry the painter uses.
+# `down off=42` is click-to-caret at line 4 column 1; `up off=46 sel=4` is
+# the four-byte drag selection. The snapshot probe reads keyword, string and
+# comment colors from the window's document band.
+vgate_setup_python <<'PY'
+import os
+share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
+ed = os.path.join(share, "EDIT")
+os.makedirs(ed, exist_ok=True)
+lines = [
+    "package main",
+    "// var comment",
+    "func main() {",
+    's := "func"',
+    "println(s)",
+    "}",
+]
+for i in range(7, 46):
+    lines.append("// filler %02d" % i)
+body = ("\n".join(lines) + "\n").encode()
+assert body.index(b's := "func"') == 42
+with open(os.path.join(ed, "PTR.GO"), "wb") as f:
+    f.write(body)
+print("staged PTR.GO (%d bytes)" % len(body))
+PY
+
+vgate_file script-23.txt <<'EOF'
+exec GOEDIT.ELF /host/EDIT/PTR.GO
+EOF
+
+vgate_file script3-23.txt <<'EOF'
+echo rx-goedit-pointer-ok
+EOF
+
+vgate_run 23 -- \
+    --screen '$RUN_DIR/screen-23' \
+    --via-virtio \
+    --snapshot-out '$RUN_DIR/snap-23' \
+    --script '$RUN_DIR/script-23.txt' \
+    --pointer-virtio '400,300,w+2;39,70,d;69,70;69,70,u' \
+    --pointer-virtio-after 'goedit: present' \
+    --snapshot-after 'rx-goedit-pointer-ok' \
+    --script3 '$RUN_DIR/script3-23.txt' \
+    --script3-after 'goedit: pointer up off=46 sel=4' \
+    --script3-delay 5 \
+    --script-expect 'rx-goedit-pointer-ok' --timeout 240
+
+vgate_assert 23 serial-contains 'exec: loaded GOEDIT.ELF'
+vgate_assert 23 serial-contains 'goedit: read /host/EDIT/PTR.GO n='
+vgate_assert 23 serial-contains 'goedit: present'
+# After w+2, row 1 on glass is file line 4. Its byte start is 42: the press
+# parks there, and the drag release leaves caret 46 with four bytes selected.
+vgate_assert 23 serial-contains 'goedit: pointer down off=42'
+vgate_assert 23 serial-contains 'goedit: pointer up off=46 sel=4'
+vgate_assert 23 serial-contains 'goedit: status line=4/46 col=5 sel=4'
+vgate_assert 23 serial-contains 'rx-goedit-pointer-ok'
+vgate_assert 23 serial-absent '[EXC] parking:'
+vgate_assert 23 serial-absent 'exited status=139'
+
+# Pixel evidence, not just serial: with scrollTop=2 the `func` keyword is row
+# 0, the `"func"` literal row 1 (right of the selection), and filler comments
+# fill rows below. The window is declared at (32,32,512,384), so row 0's
+# glyph band is guest y [60,68) and row 1's is [70,78).
+vgate_assert 23 snapshot 'snap-23-*.raw' <<'PY'
+import sys
+
+W, H = 1280, 720
+raw = open(sys.argv[1], "rb").read()
+need = W * H * 4
+if len(raw) < need:
+    sys.exit("snapshot is %d bytes, want at least %d (%dx%d BGRX)"
+             % (len(raw), need, W, H))
+
+def close(px, r, g, b, tol):
+    return max(abs(px[2] - r), abs(px[1] - g), abs(px[0] - b)) <= tol
+
+def count(r, g, b, x0, x1, y0, y1, tol=10):
+    n = 0
+    for y in range(y0, y1):
+        base = y * W * 4
+        for x in range(x0, x1):
+            k = base + x * 4
+            if close(raw[k:k + 3], r, g, b, tol):
+                n += 1
+    return n
+
+X0, X1 = 32, 544
+# Run 15 leaves SETTINGS.TXT theme=light on the shared fixture tree, so accept
+# the shipped palette whichever theme this full-spec ordering boots into.
+accent = max(count(0x3b, 0x82, 0xf6, X0, X1, 60, 68),
+             count(0x25, 0x63, 0xeb, X0, X1, 60, 68))
+warning = max(count(0xf5, 0x9e, 0x0b, X0, X1, 70, 78),
+              count(0xd9, 0x77, 0x06, X0, X1, 70, 78))
+success = max(count(0x22, 0xc5, 0x5e, X0, X1, 95, 416),
+              count(0x16, 0xa3, 0x4a, X0, X1, 95, 416))
+assert accent >= 10, "func did not paint in the keyword accent (%d px)" % accent
+assert warning >= 10, "the string literal did not paint warning-colored (%d px)" % warning
+assert success >= 100, "comment rows did not paint success-colored (%d px)" % success
+print("goedit pointer+syntax leg: keyword px=%d string px=%d comment px=%d"
+      % (accent, warning, success))
+PY

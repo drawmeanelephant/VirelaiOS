@@ -26,6 +26,8 @@ func TestTermMarkerShapes(t *testing.T) {
 		{markerDone, "goterm: done status="},
 		{markerClose, "goterm: close"},
 		{markerRestart, "goterm: restart"},
+		{markerRestartPolicy, "goterm: restart-policy "},
+		{markerRestartWriteFailed, "goterm: restart-policy write failed term_restart="},
 		{markerOK, "goterm OK"},
 		{markerMonitor, "goterm: monitor"},
 		{markerMonErr, "goterm: monitor failed"},

@@ -327,6 +327,7 @@
 //          [--net-tcp-connect-ssh-exec <cmd>] [--net-tcp-connect-ssh-user <name>]
 //          [--net-tcp-connect-ssh-pty <cols>x<rows>]
 //          [--net-tcp-connect-ssh-keys <file>]
+//          [--net-tcp-connect-ssh-rekeys <n>]
 //          [--net-tcp-connect-ssh-session-file <path>]
 //          (M45 SH7, issue #1083,
 //          ADR 0020 Amendment B: the host INITIATES an inbound TCP
@@ -1470,6 +1471,14 @@ while idx < arguments.count {
             fail("--net-tcp-connect-ssh-keys could not read '\(path)': \(error).")
         }
         idx += 2
+    } else if arg == "--net-tcp-connect-ssh-rekeys", idx + 1 < arguments.count {
+        // #4003: deterministic evidence for RFC 4253 rekeying — complete
+        // n full key exchanges after userauth and before channel open.
+        guard let n = Int(arguments[idx + 1]), n >= 0, n <= 16 else {
+            fail("--net-tcp-connect-ssh-rekeys requires a count in 0...16, got '\(arguments[idx + 1])'.")
+        }
+        netTcpConnectSSHRekeys = n
+        idx += 2
     } else if arg == "--net-tcp-connect-ssh-session-file", idx + 1 < arguments.count {
         // M168f (#2962): CHANNEL_DATA lands here byte-for-byte — the
         // gate's ssh-session-<tag>.bin evidence.
@@ -2338,9 +2347,9 @@ if netTcpConnectStreamExec != nil && (netTcpClients.isEmpty || netTcpClients.fir
 if netTcpConnectStreamExec == nil && (!netTcpConnectStreamArgs.isEmpty || netTcpConnectIntruder) {
     fail("--net-tcp-connect-stream-arg and --net-tcp-connect-intruder require --net-tcp-connect-stream")
 }
-if netTcpConnectSSHPty != nil || netTcpConnectSSHKeys != nil || netTcpConnectSSHSessionFile != nil {
+if netTcpConnectSSHPty != nil || netTcpConnectSSHKeys != nil || netTcpConnectSSHSessionFile != nil || netTcpConnectSSHRekeys != 0 {
     guard netTcpConnectSSHMode else {
-        fail("--net-tcp-connect-ssh-pty/-ssh-keys/-ssh-session-file require a :ssh --net-tcp-connect target.")
+        fail("--net-tcp-connect-ssh-pty/-ssh-keys/-ssh-rekeys/-ssh-session-file require a :ssh --net-tcp-connect target.")
     }
 }
 if netTcpConnectSSHKeys != nil && netTcpConnectSSHPty == nil {
@@ -3015,6 +3024,7 @@ if let netCapturePath {
                         let server = SSHServer(config: cfg)
                         server.logSink = { line in print("SSH-SRV: \(line)") }
                         conn.sshServer = server
+                        conn.sshGuestNext = seq &+ 1
                         print("NET-TCP-SSH: connection accepted (guest SYN seq 0x\(hex32(seq))); awaiting the version exchange")
                     }
                     let synAckOpts: [UInt8] = netTcpRespondOptionsMode ? netTcpOptionsSynAck : []
@@ -3079,7 +3089,10 @@ if let netCapturePath {
                         // its output with this ACK; when nothing is pending
                         // the ACK goes out bare.
                         if let server = conn.sshServer {
-                            conn.sshTx.append(contentsOf: server.feed(payload))
+                            let fresh = conn.sshFreshPayload(seq, payload)
+                            if !fresh.isEmpty {
+                                conn.sshTx.append(contentsOf: server.feed(fresh))
+                            }
                         }
                         if !netTcpRespondSSHSendChunk(conn, &reply, buf, n, arpHostMAC, hostPort, seq, payload.count) {
                             let replyLen = buildTcpReply(&reply, buf, n, arpHostMAC, hostPort, conn.srvNxt, seq &+ UInt32(payload.count), 0x10, [])
@@ -3652,7 +3665,7 @@ if let guestIP = netTcpConnectGuestIP, let guestPort = netTcpConnectPort {
     }
     if netTcpConnectSSHMode {
         let ptyDesc = netTcpConnectSSHPty.map { " pty=\($0.cols)x\($0.rows)" } ?? ""
-        print("NET-TCP-CONNECT-SSH: ENABLED (M70g G1, #1491) user=\(netTcpConnectSSHUser) exec=\(netTcpConnectSSHExec.debugDescription) hostpin=\(SSHFixtures.hexString(netTcpConnectSSHHostPin))\(ptyDesc)")
+        print("NET-TCP-CONNECT-SSH: ENABLED (M70g G1, #1491) user=\(netTcpConnectSSHUser) exec=\(netTcpConnectSSHExec.debugDescription) hostpin=\(SSHFixtures.hexString(netTcpConnectSSHHostPin))\(ptyDesc) rekeys=\(netTcpConnectSSHRekeys)")
         if let path = netTcpConnectSSHSessionFile {
             print("NET-TCP-CONNECT-SSH: session capture -> \(path) (M168f, #2962)")
         }

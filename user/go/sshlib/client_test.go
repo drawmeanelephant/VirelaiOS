@@ -169,6 +169,39 @@ func TestClientAuthRejected(t *testing.T) {
 	}
 }
 
+func TestClientCoalescedReplyNewkeysDefersService(t *testing.T) {
+	hostSeed, _ := ParseHex32("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+	userSeed, _ := ParseHex32("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb")
+	alice, _ := ParseHex32("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+	bob, _ := ParseHex32("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb")
+	hostPub := ed25519.EdDerivePublic(hostSeed)
+	cc, sc := testClientCfg(userSeed, hostSeed, alice, bob, hostPub, true, true, "VIRELAI-GATE-EXEC")
+	cl := NewClient(cc)
+	srv := NewServer(sc)
+
+	out := cl.Start()
+	out = srv.Feed(out)
+	out = cl.Feed(out)
+	out = srv.Feed(out) // ECDH_REPLY and the server's plaintext NEWKEYS in one feed
+	first := cl.Feed(out)
+	if cl.Failed() || len(first) != 16 {
+		t.Fatalf("client NEWKEYS write was %d bytes err=%s; want min-pad plaintext only", len(first), cl.ErrName)
+	}
+	if !cl.Pending() {
+		t.Fatal("coalesced server NEWKEYS did not leave visible deferred work")
+	}
+	if more := cl.Feed(nil); len(more) != 0 {
+		t.Fatalf("NEWKEYS follow-up wrote %d bytes before SERVICE_REQUEST", len(more))
+	}
+	if cl.phase != phaseEncrypted || !cl.Pending() {
+		t.Fatalf("after buffered NEWKEYS phase=%d pending=%v", cl.phase, cl.Pending())
+	}
+	second := cl.Feed(nil)
+	if len(second) == 0 {
+		t.Fatal("deferred SERVICE_REQUEST was not emitted by the follow-up Feed")
+	}
+}
+
 func TestClientTamperedMAC(t *testing.T) {
 	hostSeed, _ := ParseHex32("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
 	userSeed, _ := ParseHex32("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb")
@@ -190,9 +223,6 @@ func TestClientTamperedMAC(t *testing.T) {
 		out = cl.Feed(out)
 		if len(out) == 0 && !cl.Closed() {
 			out = cl.Feed(nil)
-		}
-		if cl.flushAfterNewkeys {
-			t.Fatal("flushAfterNewkeys still set after Feed returned")
 		}
 		if !sawClientNewkeys && cl.sendCipher != nil && cl.phase == phaseKex {
 			// The Feed that sent our NEWKEYS must not also carry ciphertext.

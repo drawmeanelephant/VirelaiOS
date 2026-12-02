@@ -167,13 +167,42 @@ func (m model) renderQuickLook() string {
 		}
 	default:
 		// qlImage: the body is a blank band — the sixel's tiles cover it.
+		// A page render refusal owns the band instead, so a failed target
+		// page is visibly a refusal rather than a mysteriously empty page.
+		if m.ql.doc && m.ql.pageErr != "" {
+			rows := []string{
+				"page " + vi.Itoa64(int64(m.ql.page+1)) + "/" + vi.Itoa64(int64(m.ql.pages)),
+				"refused " + m.ql.pageErr,
+			}
+			for i := 0; i < body; i++ {
+				if i >= len(rows) {
+					lines = append(lines, strings.Repeat(" ", m.cols))
+					continue
+				}
+				row := clipVis(rows[i], m.cols-1)
+				lines = append(lines, colWarn+" "+row+colReset+
+					strings.Repeat(" ", m.cols-1-visLen(row)))
+			}
+			break
+		}
 		for i := 0; i < body; i++ {
 			lines = append(lines, strings.Repeat(" ", m.cols))
 		}
 	}
 	lines = append(lines, m.statusLine())
+	hint := "space/esc close · enter/o open"
+	switch {
+	case m.ql.ct != nil:
+		hint = "space/esc close · j/k mail · n/N card · m mail · o open"
+	case m.ql.doc:
+		hint = "space/esc close · n/N page · enter/o open"
+	case m.ql.kind == qlImage:
+		hint = "space/esc close · =/- zoom · hjkl pan · enter/o open"
+	case m.ql.kind == qlText:
+		hint = "space/esc close · j/k scroll · enter/o open"
+	}
 	lines = append(lines, colDim+" "+
-		clipVis("space/esc close · j/k scroll", m.cols-2)+colReset)
+		clipVis(hint, m.cols-2)+colReset)
 	frame := framePrologue + strings.Join(lines, "\n")
 	if m.ql.kind == qlImage && len(m.ql.sixel) > 0 {
 		var b strings.Builder

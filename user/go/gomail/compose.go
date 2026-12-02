@@ -17,14 +17,16 @@ package main
 import "strings"
 
 const (
-	compFieldMax = 120      // To / Subject byte bound
-	compBodyMax  = 4 * 1024 // Body byte bound
+	compFieldMax  = 120      // To / Subject byte bound
+	compAttachMax = 240      // comma-separated attachment paths byte bound
+	compBodyMax   = 4 * 1024 // Body byte bound
 )
 
 const (
-	compFieldTo = iota // field ring: To -> Subject -> Body
+	compFieldTo = iota // field ring: To -> Subject -> Body -> Attach
 	compFieldSubject
 	compFieldBody
+	compFieldAttach
 	compFieldCount
 )
 
@@ -35,6 +37,7 @@ type composeModel struct {
 	to      []byte
 	subject []byte
 	body    []byte
+	attach  []byte
 	field   int
 }
 
@@ -55,13 +58,18 @@ func (c *composeModel) buf() *[]byte {
 		return &c.to
 	case compFieldSubject:
 		return &c.subject
+	case compFieldBody:
+		return &c.body
 	}
-	return &c.body
+	return &c.attach
 }
 
 func (c *composeModel) fieldBound() int {
-	if c.field == compFieldBody {
+	switch c.field {
+	case compFieldBody:
 		return compBodyMax
+	case compFieldAttach:
+		return compAttachMax
 	}
 	return compFieldMax
 }
@@ -70,8 +78,18 @@ func (c *composeModel) fieldBound() int {
 // separate, whitespace trims, empties drop — a bare "alice" is one
 // rcpt, "alice, carol" two.
 func (c *composeModel) recipients() []string {
+	return commaList(string(c.to))
+}
+
+// attachmentPaths decodes the Attach field into --attach paths: commas
+// separate, whitespace trims, empties drop.
+func (c *composeModel) attachmentPaths() []string {
+	return commaList(string(c.attach))
+}
+
+func commaList(s string) []string {
 	var out []string
-	for _, t := range strings.Split(string(c.to), ",") {
+	for _, t := range strings.Split(s, ",") {
 		if t = strings.TrimSpace(t); t != "" {
 			out = append(out, t)
 		}
@@ -148,6 +166,7 @@ func (c *composeModel) composeLines() []string {
 	for _, l := range strings.Split(string(c.body), "\n") {
 		out = append(out, "  "+l)
 	}
+	out = append(out, fieldRow("Attach", string(c.attach), c.field == compFieldAttach))
 	out = append(out, "")
 	out = append(out, "tab/enter next · ctrl-s send · esc cancel")
 	return out

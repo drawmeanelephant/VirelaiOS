@@ -39,7 +39,12 @@ type ClientConfig struct {
 	Ident     string
 	Cookie    []byte
 	Ephemeral []byte
-	Log       func(string)
+	// Zero selects the RFC hygiene bound (2^20 packets / 1 GiB). Tests and
+	// gates can lower either knob; reaching it starts a rekey instead of
+	// closing the session.
+	RekeyAfterPackets uint64
+	RekeyAfterBytes   uint64
+	Log               func(string)
 }
 
 // Client is one outbound SSH-2 session.
@@ -58,6 +63,10 @@ type Client struct {
 	recvCipher        *Cipher
 	sendSeq           uint64
 	recvSeq           uint64
+	ephSecret         []byte
+	rekey             rekeyState
+	recvEncBytes      uint64
+	recvEncPackets    uint64
 	flushAfterNewkeys bool
 	pendingService    bool
 	encBytes          uint64
@@ -95,12 +104,16 @@ func NewClient(cfg ClientConfig) *Client {
 	if cfg.User == "" {
 		cfg.User = "virelai"
 	}
-	return &Client{
+	cl := &Client{
 		cfg:      cfg,
 		phase:    phaseVersion,
 		ExitCode: ExitTransport,
 		Stage:    "kex",
 	}
+	if len(cfg.Ephemeral) == 32 {
+		cl.ephSecret = append([]byte(nil), cfg.Ephemeral...)
+	}
+	return cl
 }
 
 func (c *Client) Closed() bool { return c.phase == phaseClosed || c.phase == phaseFailed }
@@ -127,8 +140,27 @@ func (c *Client) Feed(data []byte) []byte {
 	return out
 }
 
+// Pending reports whether a nil Feed can make progress without new network
+// bytes: either a complete plaintext packet is already buffered behind the
+// deliberate NEWKEYS flush, or SERVICE_REQUEST is waiting for its deferred
+// send. It is the production caller's signal to re-enter the machine after
+// it has yielded, rather than dropping that deferred work on the floor.
+func (c *Client) Pending() bool {
+	if c.Closed() {
+		return false
+	}
+	if c.pendingService && !c.rekey.active {
+		return true
+	}
+	if !c.flushAfterNewkeys || c.phase != phaseKex || len(c.input) < 4 {
+		return false
+	}
+	packetLength := int(c.input[0])<<24 | int(c.input[1])<<16 | int(c.input[2])<<8 | int(c.input[3])
+	return packetLength < 5 || packetLength > PktMaxTotal-4 || len(c.input) >= 4+packetLength
+}
+
 func (c *Client) process() {
-	if c.pendingService {
+	if c.pendingService && !c.rekey.active {
 		c.pendingService = false
 		c.sendServiceRequest()
 		return
@@ -151,8 +183,11 @@ func (c *Client) process() {
 			// feed — a combined NEWKEYS||SERVICE_REQUEST was observed as
 			// "bad encrypted length" on VZ (live-ssh-nocred / negative 02).
 			if c.flushAfterNewkeys {
-				c.flushAfterNewkeys = false
-				return
+				if payload[0] == MsgNewKeys {
+					c.flushAfterNewkeys = false
+				} else {
+					return
+				}
 			}
 		case phaseEncrypted:
 			payload, ok := c.nextEncrypted()
@@ -275,10 +310,15 @@ func (c *Client) handleKex(payload []byte) {
 			c.fail("kex", "BadKexReply", ExitKex, "malformed NEWKEYS")
 			return
 		}
-		if c.sendCipher == nil {
+		if c.sendCipher == nil || len(c.rekey.pendingRecv) != CipherKeyLen {
 			c.fail("kex", "UnexpectedMessage", ExitKex, "NEWKEYS before reply")
 			return
 		}
+		var recv Cipher
+		copy(recv.Key[:], c.rekey.pendingRecv)
+		Wipe(c.rekey.pendingRecv)
+		c.rekey.pendingRecv = nil
+		c.recvCipher = &recv
 		c.cfg.Log("newkeys received; cipher installed")
 		c.phase = phaseEncrypted
 		if !c.checkPin() {
@@ -352,8 +392,7 @@ func (c *Client) sendECDHInit() {
 		return
 	}
 	c.qC = qC[:]
-	// Stash the secret in Ephemeral so handleECDHReply can reuse it.
-	c.cfg.Ephemeral = append([]byte(nil), eph[:]...)
+	c.ephSecret = append(c.ephSecret[:0], eph[:]...)
 	Wipe(eph[:])
 	var w Writer
 	w.Byte(MsgKexECDHInit)
@@ -380,14 +419,14 @@ func (c *Client) handleECDHReply(payload []byte) {
 		return
 	}
 	c.hostKey = host
-	if len(c.cfg.Ephemeral) != 32 {
+	if len(c.ephSecret) != 32 {
 		c.fail("kex", "BadEphemeralKey", ExitKex, "missing ephemeral")
 		return
 	}
 	var eph, qSa [32]byte
-	copy(eph[:], c.cfg.Ephemeral)
-	Wipe(c.cfg.Ephemeral)
-	c.cfg.Ephemeral = nil
+	copy(eph[:], c.ephSecret)
+	Wipe(c.ephSecret)
+	c.ephSecret = nil
 	copy(qSa[:], qS)
 	kRaw, ok := ed25519.X25519(eph, qSa)
 	Wipe(eph[:])
@@ -405,19 +444,34 @@ func (c *Client) handleECDHReply(payload []byte) {
 		c.fail("kex", "BadSignature", ExitKex, "host-key signature")
 		return
 	}
-	c.sessionID = h[:]
-	keyC2S := DeriveKey(CipherKeyLen, kMpint, h[:], 'C', h[:])
-	keyS2C := DeriveKey(CipherKeyLen, kMpint, h[:], 'D', h[:])
+	if c.rekey.active && (!c.cfg.HasPin || c.cfg.HostPin != host) {
+		c.fail("auth", "HostKeyMismatch", ExitPin, "host key changed during rekey")
+		return
+	}
+	// RFC 4253 §7.2: session_id is the first exchange hash and is the
+	// final KDF input for every later rekey's H.
+	if c.sessionID == nil {
+		c.sessionID = append([]byte(nil), h[:]...)
+	}
+	keyC2S := DeriveKey(CipherKeyLen, kMpint, h[:], 'C', c.sessionID)
+	keyS2C := DeriveKey(CipherKeyLen, kMpint, h[:], 'D', c.sessionID)
+	// NEWKEYS itself is carried under the old cipher (or plaintext for the
+	// initial exchange); the new send cipher applies only to following
+	// packets. The peer's NEWKEYS installs pendingRecv after that packet
+	// has been authenticated under the old receive cipher.
 	c.sendPacket([]byte{MsgNewKeys})
-	var send, recv Cipher
+	var send Cipher
 	copy(send.Key[:], keyC2S)
-	copy(recv.Key[:], keyS2C)
 	c.sendCipher = &send
-	c.recvCipher = &recv
+	c.rekey.pendingRecv = append(c.rekey.pendingRecv[:0], keyS2C...)
 	Wipe(keyC2S)
 	Wipe(keyS2C)
-	c.cfg.Log("ecdh reply accepted; host key verified")
-	c.flushAfterNewkeys = true
+	if c.rekey.active {
+		c.cfg.Log("rekey ecdh reply accepted; newkeys sent")
+	} else {
+		c.cfg.Log("ecdh reply accepted; host key verified")
+		c.flushAfterNewkeys = true
+	}
 }
 
 func verifyHostSig(sigBlob, h []byte, host [32]byte) bool {
@@ -476,6 +530,8 @@ func (c *Client) nextEncrypted() ([]byte, bool) {
 	}
 	c.input = c.input[wire:]
 	c.recvSeq++
+	c.recvEncPackets++
+	c.recvEncBytes += uint64(wire)
 	payload, ok := DecodePacket(plain, AlignAEAD)
 	if !ok {
 		c.fail("protocol", "BadPacket", ExitTransport, "malformed encrypted frame")
@@ -484,11 +540,102 @@ func (c *Client) nextEncrypted() ([]byte, bool) {
 	return payload, true
 }
 
+// startRekey opens one RFC 4253 §9 exchange. The KEXINIT itself is sealed
+// under the old cipher; sequence numbers keep running.
+func (c *Client) startRekey() bool {
+	if c.phase != phaseEncrypted || c.sendCipher == nil || c.rekey.active || c.Closed() {
+		return false
+	}
+	c.rekey.active = true
+	c.rekey.sentInit = true
+	c.rekey.recvInit = false
+	c.sendKexInit()
+	c.cfg.Log("rekey kexinit sent")
+	return true
+}
+
+func (c *Client) rekeyDue() bool {
+	packets, bytes := rekeyLimits(c.cfg.RekeyAfterPackets, c.cfg.RekeyAfterBytes)
+	return c.encPackets >= packets || c.encBytes >= bytes ||
+		c.recvEncPackets >= packets || c.recvEncBytes >= bytes
+}
+
+func (c *Client) maybeStartRekey(payload []byte) {
+	if len(payload) == 0 || kexWireMessage(payload) || payload[0] == MsgDisconnect {
+		return
+	}
+	if c.rekeyDue() {
+		c.startRekey()
+	}
+}
+
+func (c *Client) refuseConcurrentRekey() {
+	c.sendPacket(disconnectPayload(3, "concurrent rekey"))
+	c.fail("kex", "ConcurrentRekey", ExitKex, "concurrent rekey")
+}
+
+func (c *Client) handleRekeyKexInit(payload []byte) {
+	if c.rekey.recvInit {
+		c.refuseConcurrentRekey()
+		return
+	}
+	if !c.rekey.active {
+		c.rekey.active = true
+	}
+	if !c.parseServerKexInit(payload) {
+		return
+	}
+	c.rekey.recvInit = true
+	if !c.rekey.sentInit {
+		c.rekey.sentInit = true
+		c.sendKexInit()
+		c.cfg.Log("rekey kexinit sent")
+	}
+	c.cfg.Log("rekey kexinit received")
+	c.sendECDHInit()
+}
+
+func (c *Client) handleRekeyNewkeys(payload []byte) {
+	if len(payload) != 1 {
+		c.fail("kex", "BadKexReply", ExitKex, "malformed rekey NEWKEYS")
+		return
+	}
+	if !c.rekey.active || len(c.rekey.pendingRecv) != CipherKeyLen {
+		c.fail("kex", "UnexpectedMessage", ExitKex, "rekey NEWKEYS before reply")
+		return
+	}
+	var recv Cipher
+	copy(recv.Key[:], c.rekey.pendingRecv)
+	Wipe(c.rekey.pendingRecv)
+	c.rekey.pendingRecv = nil
+	c.recvCipher = &recv
+	c.rekey.active = false
+	c.rekey.sentInit = false
+	c.rekey.recvInit = false
+	c.encPackets = 0
+	c.encBytes = 0
+	c.recvEncPackets = 0
+	c.recvEncBytes = 0
+	c.cfg.Log("rekey complete; cipher installed")
+}
+
 func (c *Client) handleEncrypted(payload []byte) {
 	if len(payload) == 0 {
 		return
 	}
 	switch payload[0] {
+	case MsgKexInit:
+		c.handleRekeyKexInit(payload)
+	case MsgKexECDHReply:
+		if !c.rekey.active {
+			c.fail("kex", "UnexpectedMessage", ExitKex, "KEX_ECDH_REPLY outside rekey")
+			return
+		}
+		c.handleECDHReply(payload)
+	case MsgKexECDHInit:
+		c.fail("kex", "UnexpectedMessage", ExitKex, "KEX_ECDH_INIT sent to a client")
+	case MsgNewKeys:
+		c.handleRekeyNewkeys(payload)
 	case MsgIgnore, MsgDebug, MsgUserauthBanner:
 	case MsgDisconnect:
 		c.fail("disconnect", "PeerDisconnect", ExitTransport, "peer disconnect")
@@ -536,6 +683,9 @@ func (c *Client) handleEncrypted(payload []byte) {
 		c.phase = phaseClosed
 	default:
 		c.cfg.Log("unhandled message")
+	}
+	if !c.Closed() && !kexWireMessage(payload) {
+		c.maybeStartRekey(payload)
 	}
 }
 
@@ -723,14 +873,12 @@ func (c *Client) handleChannelReq(payload []byte) {
 }
 
 func (c *Client) sendPacket(payload []byte) {
+	if c.sendCipher != nil {
+		c.maybeStartRekey(payload)
+	}
 	align := AlignPlain
 	if c.sendCipher != nil {
 		align = AlignAEAD
-		c.encPackets++
-		if c.encPackets > rekeyMaxPackets || c.encBytes > rekeyMaxBytes {
-			c.fail("bound", "NoRekey", ExitBound, "no-rekey bound")
-			return
-		}
 	}
 	pad := make([]byte, PaddingLen(len(payload), align))
 	_ = c.cfg.Entropy(pad)
@@ -743,6 +891,7 @@ func (c *Client) sendPacket(payload []byte) {
 		ct, tag := c.sendCipher.Seal(frame, c.sendSeq)
 		c.out = append(c.out, ct...)
 		c.out = append(c.out, tag...)
+		c.encPackets++
 		c.encBytes += uint64(len(ct) + len(tag))
 	} else {
 		c.out = append(c.out, frame...)
@@ -762,8 +911,11 @@ func (c *Client) fail(stage, name string, code int, reason string) {
 // malformed file; found is false when the host:port has no pin.
 func ParseKnownHosts(body, host string, port uint16) (pin [32]byte, found, ok bool) {
 	lines := splitLines(body)
-	if len(lines) == 0 || lines[0] != "#v1" {
+	if len(lines) == 0 {
 		return pin, false, false
+	}
+	if lines[0] != "#v1" {
+		return parseKnownHostsOpenSSH(lines, host, port)
 	}
 	wantPort := itoaPort(port)
 	for _, line := range lines[1:] {

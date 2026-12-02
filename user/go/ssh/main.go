@@ -139,6 +139,22 @@ func main() {
 			_ = conn.Close()
 			failRun(cl, kexOK)
 		}
+		// The transport deliberately defers the first SERVICE_REQUEST (and
+		// sometimes the server's NEWKEYS itself) to a later Feed so plaintext
+		// client NEWKEYS and the first ciphertext do not share a runner feed.
+		// Re-enter while the state machine says buffered/deferred work can
+		// progress; the sleep is the yield that keeps the two writes apart.
+		for cl.Pending() {
+			vi.Sleep(1)
+			more := cl.Feed(nil)
+			if len(more) == 0 {
+				continue
+			}
+			if err := pacedSend(conn, more, &leftover); err != nil {
+				_ = conn.Close()
+				failRun(cl, kexOK)
+			}
+		}
 	}
 	if len(cl.Stdout) > stdoutOff {
 		vi.Console(string(cl.Stdout[stdoutOff:]))

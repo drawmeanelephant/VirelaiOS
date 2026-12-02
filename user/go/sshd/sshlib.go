@@ -62,23 +62,24 @@ const (
 func newServer(cfg serverConfig) *Server { return sshlib.NewServer(cfg) }
 
 var (
-	parseHex       = sshlib.ParseHex
-	parseHex32     = sshlib.ParseHex32
-	encodeHex      = sshlib.EncodeHex
-	wipe           = sshlib.Wipe
-	edDerivePublic = ed25519.EdDerivePublic
-	edSign         = ed25519.EdSign
-	edVerify       = ed25519.EdVerify
-	x25519         = ed25519.X25519
-	x25519Base     = ed25519.X25519Base
-	sha256Sum      = sshlib.SHA256Sum
-	encodePacket   = sshlib.EncodePacket
-	decodePacket   = sshlib.DecodePacket
-	paddingLen     = sshlib.PaddingLen
-	exchangeHash   = sshlib.ExchangeHash
-	deriveKey      = sshlib.DeriveKey
-	mpint          = sshlib.Mpint
-	containsName   = sshlib.ContainsName
-	chachaBlock    = sshlib.ChaChaBlock
-	poly1305Tag    = sshlib.Poly1305Tag
+	parseHex            = sshlib.ParseHex
+	parseHex32          = sshlib.ParseHex32
+	parseAuthorizedKeys = sshlib.ParseAuthorizedKeys
+	encodeHex           = sshlib.EncodeHex
+	wipe                = sshlib.Wipe
+	edDerivePublic      = ed25519.EdDerivePublic
+	edSign              = ed25519.EdSign
+	edVerify            = ed25519.EdVerify
+	x25519              = ed25519.X25519
+	x25519Base          = ed25519.X25519Base
+	sha256Sum           = sshlib.SHA256Sum
+	encodePacket        = sshlib.EncodePacket
+	decodePacket        = sshlib.DecodePacket
+	paddingLen          = sshlib.PaddingLen
+	exchangeHash        = sshlib.ExchangeHash
+	deriveKey           = sshlib.DeriveKey
+	mpint               = sshlib.Mpint
+	containsName        = sshlib.ContainsName
+	chachaBlock         = sshlib.ChaChaBlock
+	poly1305Tag         = sshlib.Poly1305Tag
 )

@@ -321,6 +321,33 @@ final class NetTcpSrvConn {
     var sshServer: SSHServer?
     var sshTx: [UInt8] = []
     var sshTxOffset = 0
+    // The SSH responder is a byte-stream endpoint, not a second copy of
+    // the guest's retransmission: capture observes every guest segment,
+    // including a retried NEWKEYS. Track the in-order bound and feed only
+    // bytes not already seen, or plaintext NEWKEYS can be decrypted as an
+    // AEAD length after its first copy already completed the handshake.
+    var sshGuestNext: UInt32?
+
+    func sshFreshPayload(_ seq: UInt32, _ payload: [UInt8]) -> [UInt8] {
+        guard !payload.isEmpty else { return [] }
+        guard let next = sshGuestNext else {
+            sshGuestNext = seq &+ UInt32(payload.count)
+            return payload
+        }
+        let delta = Int32(bitPattern: seq &- next)
+        if delta > 0 {
+            print("NET-TCP-SSH: dropped out-of-order seq 0x\(hex32(seq)) want 0x\(hex32(next))")
+            return []
+        }
+        let overlap = Int(next &- seq)
+        if overlap >= payload.count {
+            print("NET-TCP-SSH: ignored retransmit seq 0x\(hex32(seq)) (acked through 0x\(hex32(next)))")
+            return []
+        }
+        let fresh = overlap == 0 ? payload : Array(payload[overlap...])
+        sshGuestNext = next &+ UInt32(fresh.count)
+        return fresh
+    }
     // #2349: the `:relay` upstream state machine (dedup + window/MSS
     // pacing) lives in VMTcp so `swift test` drives it without a VM.
     let relay = NetTcpRelay()
@@ -441,6 +468,8 @@ var netTcpConnectSSHExec = "echo VIRELAI-SSH-SERVER-OK-ARGV2"
 var netTcpConnectSSHPty: (cols: UInt32, rows: UInt32)?
 
 var netTcpConnectSSHKeys: SSHKeyScript?
+
+var netTcpConnectSSHRekeys = 0
 
 var netTcpConnectSSHSessionFile: String?
 
@@ -1623,7 +1652,8 @@ extension NetTcpClient {
                         user: netTcpConnectSSHUser,
                         execCommand: netTcpConnectSSHExec,
                         pty: netTcpConnectSSHPty,
-                        keyScript: netTcpConnectSSHKeys
+                        keyScript: netTcpConnectSSHKeys,
+                        rekeysBeforeChannel: netTcpConnectSSHRekeys
                     )
                     let client = SSHClient(config: cfg)
                     client.logSink = { line in print("SSH-CLI: \(line)") }

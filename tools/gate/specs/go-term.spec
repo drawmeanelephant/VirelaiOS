@@ -41,8 +41,9 @@
 #
 # M154d (#2928) adds tagged legs d1/d2/d3: the daily loop, K=3 — an OSC 52
 # "remote" copy read back by the monitor `clip`, a Ctrl+Shift+V bracketed
-# paste (one edit, one Enter submit), a Ctrl+Shift+F find over the search
-# space, and `term-profile next` under the seat with leg 03's rail probe.
+# paste (one edit, one Enter submit), a Ctrl+Shift+F kernel-search
+# regression, then issue #3997's menubar-driven find/profile/restart
+# control surface under the seat with leg 03's rail probe.
 #
 # Issue #3251 adds leg 05: notify-on-finish — a foreground command that ran
 # past term_notify_seconds (default 5 s) while the tab was unfocused posts
@@ -295,7 +296,7 @@ print("seeded LINK.SH + GOTERM-PROFILES.TXT")
 # is now staged, so wm=none keeps the compiled auto-seat default from
 # launching a second seat in legs 01/02 (go-assist's precedent).
 with open(os.path.join(share, "SETTINGS.TXT"), "w") as fh:
-    fh.write("#v2\nwm=none\n")
+    fh.write("#v2\nwm=none\nterm_restart=stay\n")
 print("seeded SETTINGS.TXT (#v2 wm=none)")
 PY
 
@@ -536,18 +537,26 @@ PY
 #            the bar (its keypress is captured, never queued). Each fed
 #            char klogs its live count, so the last `tty: search:` line is
 #            the full-pattern 'seek154d' count over the pasted block's
-#            painted rows. Then `term-profile dusk` / `term-profile next` —
-#            typed as chords so the cycle lands after the search — publish
-#            dusk then wrap back to day; the settings broadcast re-themes
-#            the seat's rail and leg 03's modal-pixel probe proves the
-#            repaint on the scanout.
+#            painted rows. Issue #3997 then drives the appkit menubar:
+#            View -> Find opens the capture-ring find bar over the same
+#            token. The second chord batch waits for `goterm: find close`
+#            before Profile applies dusk by its dynamic row and cycles
+#            next/previous/next back through day (the serial receipts pin
+#            the active marker in both states), so the overlay-closing Esc
+#            can never swallow the next F10 in one tty read. Edit -> Paste
+#            then reads the same clipboard through the capability-gated slot
+#            and submits it as a second bracketed one-edit paste; Terminal
+#            toggles term_restart stay -> exit -> stay through SETTINGS.TXT.
+#            The final day publish re-themes the seat's rail and leg 03's
+#            modal-pixel probe proves the repaint on the scanout.
 #
 # The entering share state is always term_profile=day/theme=light (legs
 # 03/04 leave it and every d-run ends having restored it), so the three
 # boots are identical in choreography and result — K=3 repetition
 # evidence, not three variants. The two trailing echoes are choreography:
-# `echo dfin` is the snapshot trigger (~2.5 s of chord pacing after the
-# day publish, long past the seat's repaint), `echo ddun` is the run's
+# `echo dfin` is the snapshot trigger (the menu burst's fixed chord
+# pacing leaves the final day publish long past the seat's repaint),
+# `echo ddun` is the run's
 # script-expect, giving the kind-4 frame its landing window.
 vgate_file script-seatd.txt <<'EOF'
 vf rm SESSION.TABS
@@ -595,8 +604,10 @@ vgate_run d1 -- --display --input \
     --input-string-after 'goterm: prompt' \
     --script3 '$RUN_DIR/script3-d.txt' \
     --script3-after 'goterm: line source DCLIP.SH' --script3-delay 1 \
-    --input-chords 'ctrl-shift-v,return,ctrl-shift-f,s,e,e,k,1,5,4,d,escape,t,e,r,m,-,p,r,o,f,i,l,e,space,d,u,s,k,return,t,e,r,m,-,p,r,o,f,i,l,e,space,n,e,x,t,return,e,c,h,o,space,d,f,i,n,return,e,c,h,o,space,d,d,u,n,return' \
+    --input-chords 'ctrl-shift-v,return,ctrl-shift-f,s,e,e,k,1,5,4,d,escape,f10,v,f,s,e,e,k,1,5,4,d,return,escape' \
     --input-chords-after 'clip: echo row-alpha' \
+    --input-chords2 'f10,p,return,f10,p,n,f10,p,v,f10,p,n,f10,e,p,return,f10,t,r,f10,t,r,e,c,h,o,space,d,f,i,n,return,e,c,h,o,space,d,d,u,n,return' \
+    --input-chords2-after 'goterm: find close' \
     --snapshot-after 'goterm: line echo dfin' \
     --script-expect 'goterm: line echo ddun' --timeout 300
 
@@ -614,11 +625,24 @@ vgate_assert d1 serial-contains 'clip: echo row-alpha'
 # Phase 2: the bracketed paste — payload + 12 B wrap in one push, one
 # submit marker leading with the pasted block's first line.
 vgate_assert d1 serial-contains 'tty: paste 61 bytes'
+vgate_assert d1 serial-contains 'goterm: menubar paste 49 bytes'
 vgate_assert d1 serial-contains 'goterm: line echo row-alpha'
-# Phase 3: the search fed its pattern (counts pinned in python below),
-# then the profile cycle dusk -> next -> day with the seat's re-theme
-# broadcast in between.
+# Phase 3: the kernel search fed its pattern (counts pinned in python
+# below), then the menubar surface with the seat's re-theme broadcast.
 vgate_assert d1 serial-contains 'tty: search: '
+# Issue #3997: the SAME boot then drives the appkit menubar rather than
+# line commands — the capture-ring find, the dynamic Profile menu (both
+# active-marker directions appear across the cycle), and the restart
+# policy's exit -> stay round trip.
+vgate_assert d1 serial-contains 'goterm: menubar open'
+vgate_assert d1 serial-contains 'goterm: menubar profiles *dusk day'
+vgate_assert d1 serial-contains 'goterm: menubar profiles dusk *day'
+vgate_assert d1 serial-contains 'goterm: menubar restart=stay'
+vgate_assert d1 serial-contains 'goterm: menubar restart=exit'
+vgate_assert d1 serial-contains 'goterm: find open'
+vgate_assert d1 serial-contains 'goterm: find hit '
+vgate_assert d1 serial-contains 'goterm: restart-policy exit'
+vgate_assert d1 serial-contains 'goterm: restart-policy stay'
 vgate_assert d1 serial-contains 'goterm: profile dusk'
 vgate_assert d1 serial-contains 'goterm: profile day'
 vgate_assert d1 serial-contains 'gotabwm: settings broadcast key=theme'
@@ -628,12 +652,13 @@ vgate_assert d1 serial-absent '[EXC] parking:'
 vgate_assert d1 serial-absent 'exited status=139'
 vgate_assert d1 share-contains SETTINGS.TXT 'term_profile=day'
 vgate_assert d1 share-contains SETTINGS.TXT 'theme=light'
+vgate_assert d1 share-contains SETTINGS.TXT 'term_restart=stay'
 vgate_assert d1 python <<'PY'
 import os, re
 ser = open(os.environ["VG_SER"], errors="replace").read()
 
 # Phase order: clip readback -> paste push -> ONE submit -> search -> the
-# dusk/day cycle -> the two choreography echoes.
+# menubar surface -> the two choreography echoes.
 i_clip = ser.find("clip: echo row-alpha")
 assert i_clip >= 0, "monitor clip never showed the OSC 52 payload"
 clip_seg = ser[i_clip:i_clip + 120]
@@ -666,14 +691,50 @@ counts = [int(x) for x in re.findall(r"tty: search: (\d+) matches", ser[i_search
 assert counts, "the search bar fed no pattern"
 assert counts[-1] >= 1, "full pattern 'seek154d' found %d matches" % counts[-1]
 
-i_dusk = ser.find("goterm: profile dusk", i_search)
-assert i_dusk > i_search, "term-profile dusk missing after the search"
-i_day = ser.find("goterm: profile day", i_dusk)
-assert i_day > i_dusk, "term-profile next did not cycle dusk -> day"
-i_dfin = ser.find("goterm: line echo dfin", i_day)
+# The menubar-driven find is AFTER the kernel search regression: the row
+# opens GOTERM's capture-ring bar, the same pattern narrows live, Enter
+# steps to a hit, and Esc closes it before the profile rows fire.
+i_menu_find = ser.find("goterm: find open", i_search)
+assert i_menu_find > i_search, "the menubar find row never opened the bar"
+menu_counts = [int(x) for x in re.findall(r"goterm: find n=(\d+)", ser[i_menu_find:])]
+assert menu_counts, "the menubar find typed no pattern"
+assert menu_counts[-1] >= 1, "menubar find full pattern found %d matches" % menu_counts[-1]
+i_menu_hit = ser.find("goterm: find hit ", i_menu_find)
+i_menu_close = ser.find("goterm: find close", i_menu_hit)
+assert i_menu_hit > i_menu_find and i_menu_close > i_menu_hit, "menubar find did not hit then close"
+
+# Profile rows: apply dusk by its dynamic row, next wraps dusk -> day,
+# previous returns day -> dusk, and next lands day again. The active
+# marker printed at the NEXT menu open is the settings record's own '*'
+# projection, proving both directions of the dynamic list.
+i_dusk1 = ser.find("goterm: profile dusk", i_menu_close)
+assert i_dusk1 > i_menu_close, "menubar profile apply missing after the find"
+i_mark_dusk = ser.find("goterm: menubar profiles *dusk day", i_dusk1)
+i_day1 = ser.find("goterm: profile day", i_mark_dusk)
+assert i_mark_dusk > i_dusk1 and i_day1 > i_mark_dusk, "dusk active marker/apply-next order wrong"
+i_mark_day = ser.find("goterm: menubar profiles dusk *day", i_day1)
+i_dusk2 = ser.find("goterm: profile dusk", i_mark_day)
+assert i_mark_day > i_day1 and i_dusk2 > i_mark_day, "day active marker/apply-prev order wrong"
+i_day2 = ser.find("goterm: profile day", i_dusk2)
+assert i_day2 > i_dusk2, "the final menubar next did not restore day"
+
+# The Terminal menu toggle writes term_restart=exit, the second open
+# re-reads that state (menubar restart=exit), and the second toggle
+# persists stay again. The tail echoes run only after the write receipts.
+i_menu_paste = ser.find("goterm: menubar paste 49 bytes", i_day2)
+assert i_menu_paste > i_day2, "menubar paste missing after the profile cycle"
+i_menu_paste_line = ser.find("goterm: line echo row-alpha", i_menu_paste)
+assert i_menu_paste_line > i_menu_paste, "menubar paste did not submit its bracketed payload"
+i_restart_exit = ser.find("goterm: restart-policy exit", i_menu_paste_line)
+i_menu_restart_exit = ser.find("goterm: menubar restart=exit", i_restart_exit)
+i_restart_stay = ser.find("goterm: restart-policy stay", i_menu_restart_exit)
+assert (i_restart_exit > i_menu_paste_line and i_menu_restart_exit > i_restart_exit
+        and i_restart_stay > i_menu_restart_exit), "restart toggle round trip out of order"
+i_dfin = ser.find("goterm: line echo dfin", i_restart_stay)
 i_ddun = ser.find("goterm: line echo ddun", i_dfin)
-assert i_dfin > i_day and i_ddun > i_dfin, "tail echoes out of order"
-print("daily loop OK: clip -> paste 61B one submit -> search %d hit(s) -> dusk -> day"
+assert i_dfin > i_restart_stay and i_ddun > i_dfin, "tail echoes out of order"
+print("daily loop OK: clip -> paste 61B one submit -> kernel search %d hit(s) -> "
+      "menubar find/profile cycle/paste/restart round trip -> day"
       % counts[-1])
 PY
 
@@ -711,8 +772,10 @@ vgate_run d2 -- --display --input \
     --input-string-after 'goterm: prompt' \
     --script3 '$RUN_DIR/script3-d.txt' \
     --script3-after 'goterm: line source DCLIP.SH' --script3-delay 1 \
-    --input-chords 'ctrl-shift-v,return,ctrl-shift-f,s,e,e,k,1,5,4,d,escape,t,e,r,m,-,p,r,o,f,i,l,e,space,d,u,s,k,return,t,e,r,m,-,p,r,o,f,i,l,e,space,n,e,x,t,return,e,c,h,o,space,d,f,i,n,return,e,c,h,o,space,d,d,u,n,return' \
+    --input-chords 'ctrl-shift-v,return,ctrl-shift-f,s,e,e,k,1,5,4,d,escape,f10,v,f,s,e,e,k,1,5,4,d,return,escape' \
     --input-chords-after 'clip: echo row-alpha' \
+    --input-chords2 'f10,p,return,f10,p,n,f10,p,v,f10,p,n,f10,e,p,return,f10,t,r,f10,t,r,e,c,h,o,space,d,f,i,n,return,e,c,h,o,space,d,d,u,n,return' \
+    --input-chords2-after 'goterm: find close' \
     --snapshot-after 'goterm: line echo dfin' \
     --script-expect 'goterm: line echo ddun' --timeout 300
 
@@ -726,8 +789,22 @@ vgate_assert d2 serial-contains 'goterm: prompt'
 vgate_assert d2 serial-contains 'goterm: line source DCLIP.SH'
 vgate_assert d2 serial-contains 'clip: echo row-alpha'
 vgate_assert d2 serial-contains 'tty: paste 61 bytes'
+vgate_assert d2 serial-contains 'goterm: menubar paste 49 bytes'
 vgate_assert d2 serial-contains 'goterm: line echo row-alpha'
 vgate_assert d2 serial-contains 'tty: search: '
+# Issue #3997: the SAME boot then drives the appkit menubar rather than
+# line commands — the capture-ring find, the dynamic Profile menu (both
+# active-marker directions appear across the cycle), and the restart
+# policy's exit -> stay round trip.
+vgate_assert d2 serial-contains 'goterm: menubar open'
+vgate_assert d2 serial-contains 'goterm: menubar profiles *dusk day'
+vgate_assert d2 serial-contains 'goterm: menubar profiles dusk *day'
+vgate_assert d2 serial-contains 'goterm: menubar restart=stay'
+vgate_assert d2 serial-contains 'goterm: menubar restart=exit'
+vgate_assert d2 serial-contains 'goterm: find open'
+vgate_assert d2 serial-contains 'goterm: find hit '
+vgate_assert d2 serial-contains 'goterm: restart-policy exit'
+vgate_assert d2 serial-contains 'goterm: restart-policy stay'
 vgate_assert d2 serial-contains 'goterm: profile dusk'
 vgate_assert d2 serial-contains 'goterm: profile day'
 vgate_assert d2 serial-contains 'gotabwm: settings broadcast key=theme'
@@ -737,6 +814,7 @@ vgate_assert d2 serial-absent '[EXC] parking:'
 vgate_assert d2 serial-absent 'exited status=139'
 vgate_assert d2 share-contains SETTINGS.TXT 'term_profile=day'
 vgate_assert d2 share-contains SETTINGS.TXT 'theme=light'
+vgate_assert d2 share-contains SETTINGS.TXT 'term_restart=stay'
 vgate_assert d2 python <<'PY'
 import os, re
 ser = open(os.environ["VG_SER"], errors="replace").read()
@@ -771,14 +849,50 @@ counts = [int(x) for x in re.findall(r"tty: search: (\d+) matches", ser[i_search
 assert counts, "the search bar fed no pattern"
 assert counts[-1] >= 1, "full pattern 'seek154d' found %d matches" % counts[-1]
 
-i_dusk = ser.find("goterm: profile dusk", i_search)
-assert i_dusk > i_search, "term-profile dusk missing after the search"
-i_day = ser.find("goterm: profile day", i_dusk)
-assert i_day > i_dusk, "term-profile next did not cycle dusk -> day"
-i_dfin = ser.find("goterm: line echo dfin", i_day)
+# The menubar-driven find is AFTER the kernel search regression: the row
+# opens GOTERM's capture-ring bar, the same pattern narrows live, Enter
+# steps to a hit, and Esc closes it before the profile rows fire.
+i_menu_find = ser.find("goterm: find open", i_search)
+assert i_menu_find > i_search, "the menubar find row never opened the bar"
+menu_counts = [int(x) for x in re.findall(r"goterm: find n=(\d+)", ser[i_menu_find:])]
+assert menu_counts, "the menubar find typed no pattern"
+assert menu_counts[-1] >= 1, "menubar find full pattern found %d matches" % menu_counts[-1]
+i_menu_hit = ser.find("goterm: find hit ", i_menu_find)
+i_menu_close = ser.find("goterm: find close", i_menu_hit)
+assert i_menu_hit > i_menu_find and i_menu_close > i_menu_hit, "menubar find did not hit then close"
+
+# Profile rows: apply dusk by its dynamic row, next wraps dusk -> day,
+# previous returns day -> dusk, and next lands day again. The active
+# marker printed at the NEXT menu open is the settings record's own '*'
+# projection, proving both directions of the dynamic list.
+i_dusk1 = ser.find("goterm: profile dusk", i_menu_close)
+assert i_dusk1 > i_menu_close, "menubar profile apply missing after the find"
+i_mark_dusk = ser.find("goterm: menubar profiles *dusk day", i_dusk1)
+i_day1 = ser.find("goterm: profile day", i_mark_dusk)
+assert i_mark_dusk > i_dusk1 and i_day1 > i_mark_dusk, "dusk active marker/apply-next order wrong"
+i_mark_day = ser.find("goterm: menubar profiles dusk *day", i_day1)
+i_dusk2 = ser.find("goterm: profile dusk", i_mark_day)
+assert i_mark_day > i_day1 and i_dusk2 > i_mark_day, "day active marker/apply-prev order wrong"
+i_day2 = ser.find("goterm: profile day", i_dusk2)
+assert i_day2 > i_dusk2, "the final menubar next did not restore day"
+
+# The Terminal menu toggle writes term_restart=exit, the second open
+# re-reads that state (menubar restart=exit), and the second toggle
+# persists stay again. The tail echoes run only after the write receipts.
+i_menu_paste = ser.find("goterm: menubar paste 49 bytes", i_day2)
+assert i_menu_paste > i_day2, "menubar paste missing after the profile cycle"
+i_menu_paste_line = ser.find("goterm: line echo row-alpha", i_menu_paste)
+assert i_menu_paste_line > i_menu_paste, "menubar paste did not submit its bracketed payload"
+i_restart_exit = ser.find("goterm: restart-policy exit", i_menu_paste_line)
+i_menu_restart_exit = ser.find("goterm: menubar restart=exit", i_restart_exit)
+i_restart_stay = ser.find("goterm: restart-policy stay", i_menu_restart_exit)
+assert (i_restart_exit > i_menu_paste_line and i_menu_restart_exit > i_restart_exit
+        and i_restart_stay > i_menu_restart_exit), "restart toggle round trip out of order"
+i_dfin = ser.find("goterm: line echo dfin", i_restart_stay)
 i_ddun = ser.find("goterm: line echo ddun", i_dfin)
-assert i_dfin > i_day and i_ddun > i_dfin, "tail echoes out of order"
-print("daily loop OK: clip -> paste 61B one submit -> search %d hit(s) -> dusk -> day"
+assert i_dfin > i_restart_stay and i_ddun > i_dfin, "tail echoes out of order"
+print("daily loop OK: clip -> paste 61B one submit -> kernel search %d hit(s) -> "
+      "menubar find/profile cycle/paste/restart round trip -> day"
       % counts[-1])
 PY
 
@@ -813,8 +927,10 @@ vgate_run d3 -- --display --input \
     --input-string-after 'goterm: prompt' \
     --script3 '$RUN_DIR/script3-d.txt' \
     --script3-after 'goterm: line source DCLIP.SH' --script3-delay 1 \
-    --input-chords 'ctrl-shift-v,return,ctrl-shift-f,s,e,e,k,1,5,4,d,escape,t,e,r,m,-,p,r,o,f,i,l,e,space,d,u,s,k,return,t,e,r,m,-,p,r,o,f,i,l,e,space,n,e,x,t,return,e,c,h,o,space,d,f,i,n,return,e,c,h,o,space,d,d,u,n,return' \
+    --input-chords 'ctrl-shift-v,return,ctrl-shift-f,s,e,e,k,1,5,4,d,escape,f10,v,f,s,e,e,k,1,5,4,d,return,escape' \
     --input-chords-after 'clip: echo row-alpha' \
+    --input-chords2 'f10,p,return,f10,p,n,f10,p,v,f10,p,n,f10,e,p,return,f10,t,r,f10,t,r,e,c,h,o,space,d,f,i,n,return,e,c,h,o,space,d,d,u,n,return' \
+    --input-chords2-after 'goterm: find close' \
     --snapshot-after 'goterm: line echo dfin' \
     --script-expect 'goterm: line echo ddun' --timeout 300
 
@@ -828,8 +944,22 @@ vgate_assert d3 serial-contains 'goterm: prompt'
 vgate_assert d3 serial-contains 'goterm: line source DCLIP.SH'
 vgate_assert d3 serial-contains 'clip: echo row-alpha'
 vgate_assert d3 serial-contains 'tty: paste 61 bytes'
+vgate_assert d3 serial-contains 'goterm: menubar paste 49 bytes'
 vgate_assert d3 serial-contains 'goterm: line echo row-alpha'
 vgate_assert d3 serial-contains 'tty: search: '
+# Issue #3997: the SAME boot then drives the appkit menubar rather than
+# line commands — the capture-ring find, the dynamic Profile menu (both
+# active-marker directions appear across the cycle), and the restart
+# policy's exit -> stay round trip.
+vgate_assert d3 serial-contains 'goterm: menubar open'
+vgate_assert d3 serial-contains 'goterm: menubar profiles *dusk day'
+vgate_assert d3 serial-contains 'goterm: menubar profiles dusk *day'
+vgate_assert d3 serial-contains 'goterm: menubar restart=stay'
+vgate_assert d3 serial-contains 'goterm: menubar restart=exit'
+vgate_assert d3 serial-contains 'goterm: find open'
+vgate_assert d3 serial-contains 'goterm: find hit '
+vgate_assert d3 serial-contains 'goterm: restart-policy exit'
+vgate_assert d3 serial-contains 'goterm: restart-policy stay'
 vgate_assert d3 serial-contains 'goterm: profile dusk'
 vgate_assert d3 serial-contains 'goterm: profile day'
 vgate_assert d3 serial-contains 'gotabwm: settings broadcast key=theme'
@@ -839,6 +969,7 @@ vgate_assert d3 serial-absent '[EXC] parking:'
 vgate_assert d3 serial-absent 'exited status=139'
 vgate_assert d3 share-contains SETTINGS.TXT 'term_profile=day'
 vgate_assert d3 share-contains SETTINGS.TXT 'theme=light'
+vgate_assert d3 share-contains SETTINGS.TXT 'term_restart=stay'
 vgate_assert d3 python <<'PY'
 import os, re
 ser = open(os.environ["VG_SER"], errors="replace").read()
@@ -873,14 +1004,50 @@ counts = [int(x) for x in re.findall(r"tty: search: (\d+) matches", ser[i_search
 assert counts, "the search bar fed no pattern"
 assert counts[-1] >= 1, "full pattern 'seek154d' found %d matches" % counts[-1]
 
-i_dusk = ser.find("goterm: profile dusk", i_search)
-assert i_dusk > i_search, "term-profile dusk missing after the search"
-i_day = ser.find("goterm: profile day", i_dusk)
-assert i_day > i_dusk, "term-profile next did not cycle dusk -> day"
-i_dfin = ser.find("goterm: line echo dfin", i_day)
+# The menubar-driven find is AFTER the kernel search regression: the row
+# opens GOTERM's capture-ring bar, the same pattern narrows live, Enter
+# steps to a hit, and Esc closes it before the profile rows fire.
+i_menu_find = ser.find("goterm: find open", i_search)
+assert i_menu_find > i_search, "the menubar find row never opened the bar"
+menu_counts = [int(x) for x in re.findall(r"goterm: find n=(\d+)", ser[i_menu_find:])]
+assert menu_counts, "the menubar find typed no pattern"
+assert menu_counts[-1] >= 1, "menubar find full pattern found %d matches" % menu_counts[-1]
+i_menu_hit = ser.find("goterm: find hit ", i_menu_find)
+i_menu_close = ser.find("goterm: find close", i_menu_hit)
+assert i_menu_hit > i_menu_find and i_menu_close > i_menu_hit, "menubar find did not hit then close"
+
+# Profile rows: apply dusk by its dynamic row, next wraps dusk -> day,
+# previous returns day -> dusk, and next lands day again. The active
+# marker printed at the NEXT menu open is the settings record's own '*'
+# projection, proving both directions of the dynamic list.
+i_dusk1 = ser.find("goterm: profile dusk", i_menu_close)
+assert i_dusk1 > i_menu_close, "menubar profile apply missing after the find"
+i_mark_dusk = ser.find("goterm: menubar profiles *dusk day", i_dusk1)
+i_day1 = ser.find("goterm: profile day", i_mark_dusk)
+assert i_mark_dusk > i_dusk1 and i_day1 > i_mark_dusk, "dusk active marker/apply-next order wrong"
+i_mark_day = ser.find("goterm: menubar profiles dusk *day", i_day1)
+i_dusk2 = ser.find("goterm: profile dusk", i_mark_day)
+assert i_mark_day > i_day1 and i_dusk2 > i_mark_day, "day active marker/apply-prev order wrong"
+i_day2 = ser.find("goterm: profile day", i_dusk2)
+assert i_day2 > i_dusk2, "the final menubar next did not restore day"
+
+# The Terminal menu toggle writes term_restart=exit, the second open
+# re-reads that state (menubar restart=exit), and the second toggle
+# persists stay again. The tail echoes run only after the write receipts.
+i_menu_paste = ser.find("goterm: menubar paste 49 bytes", i_day2)
+assert i_menu_paste > i_day2, "menubar paste missing after the profile cycle"
+i_menu_paste_line = ser.find("goterm: line echo row-alpha", i_menu_paste)
+assert i_menu_paste_line > i_menu_paste, "menubar paste did not submit its bracketed payload"
+i_restart_exit = ser.find("goterm: restart-policy exit", i_menu_paste_line)
+i_menu_restart_exit = ser.find("goterm: menubar restart=exit", i_restart_exit)
+i_restart_stay = ser.find("goterm: restart-policy stay", i_menu_restart_exit)
+assert (i_restart_exit > i_menu_paste_line and i_menu_restart_exit > i_restart_exit
+        and i_restart_stay > i_menu_restart_exit), "restart toggle round trip out of order"
+i_dfin = ser.find("goterm: line echo dfin", i_restart_stay)
 i_ddun = ser.find("goterm: line echo ddun", i_dfin)
-assert i_dfin > i_day and i_ddun > i_dfin, "tail echoes out of order"
-print("daily loop OK: clip -> paste 61B one submit -> search %d hit(s) -> dusk -> day"
+assert i_dfin > i_restart_stay and i_ddun > i_dfin, "tail echoes out of order"
+print("daily loop OK: clip -> paste 61B one submit -> kernel search %d hit(s) -> "
+      "menubar find/profile cycle/paste/restart round trip -> day"
       % counts[-1])
 PY
 

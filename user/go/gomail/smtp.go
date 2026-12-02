@@ -2,8 +2,9 @@ package main
 
 // smtp.go — the SMTP submission (RFC 5321/6409) subset GOMAIL speaks:
 // 220 greeting, EHLO, AUTH PLAIN, MAIL FROM, RCPT TO per recipient,
-// DATA with dot-stuffing, QUIT. Plaintext bodies only — the message the
-// client builds is Content-Type: text/plain and nothing else. STARTTLS
+// DATA with dot-stuffing, QUIT. A plain message is Content-Type:
+// text/plain; a send with attachments composes bounded multipart/mixed
+// parts with canonical base64 payloads and sanitized filenames. STARTTLS
 // is out of scope by the card's own words: TLS rides tls.Dial at the
 // transport boundary (dial.go), never an in-protocol upgrade.
 
@@ -142,22 +143,233 @@ func b64encode(p []byte) string {
 	return string(out)
 }
 
+// normalizeCRLF renders the text body's line endings in SMTP form.
+func normalizeCRLF(body string) string {
+	body = strings.ReplaceAll(body, "\r\n", "\n")
+	body = strings.ReplaceAll(body, "\r", "\n")
+	return strings.ReplaceAll(body, "\n", "\r\n")
+}
+
 // buildMessage renders the submit payload: minimal headers + a
-// normalised-CRLF plaintext body.
+// normalised-CRLF plaintext body. With no attachments this byte shape is
+// exactly the pre-multipart one.
 func buildMessage(from string, to []string, subject, body string) []byte {
+	return buildMessageWithAttachments(from, to, subject, body, nil)
+}
+
+// sendAttachment is one bounded local file staged for multipart
+// composition: path is where it came from, name the sanitized basename the
+// wire declares, mime the part's Content-Type, data the decoded payload.
+type sendAttachment struct {
+	path string
+	name string
+	mime string
+	data []byte
+}
+
+const (
+	sendAttachCountMax = 4          // files one composed message may carry
+	sendAttachBytesMax = 64 * 1024  // one decoded file's ceiling
+	sendAttachTotalMax = 128 * 1024 // decoded bytes across the whole message
+)
+
+// sendReadFile is the local-file seam — vi.ReadFileAll on the guest, a
+// stub in tests.
+var sendReadFile = vi.ReadFileAll
+
+// loadSendAttachments reads and validates the --attach list before any
+// socket opens. The read ceiling is max+1 so a too-large file is a named
+// refusal rather than silent truncation (ReadFileAll truncates at its cap).
+func loadSendAttachments(paths []string) ([]sendAttachment, error) {
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	if len(paths) > sendAttachCountMax {
+		return nil, protoErr("refuse attach count", "")
+	}
+	out := make([]sendAttachment, 0, len(paths))
+	total := 0
+	for _, path := range paths {
+		if path == "" {
+			return nil, protoErr("refuse attach empty", "")
+		}
+		data, rc := sendReadFile(path, sendAttachBytesMax+1)
+		if rc < 0 {
+			return nil, protoErr("refuse attach unreadable ", path)
+		}
+		if len(data) > sendAttachBytesMax {
+			return nil, protoErr("refuse attach too-large ", path)
+		}
+		total += len(data)
+		if total > sendAttachTotalMax {
+			return nil, protoErr("refuse attach total", "")
+		}
+		name := sanitizeAttachName(path)
+		out = append(out, sendAttachment{
+			path: path, name: name, mime: attachmentMIME(path, data), data: data,
+		})
+	}
+	return out, nil
+}
+
+// attachmentMIME is the small truthful media table for outbound parts:
+// magic first where the format has one, the extension second, and
+// application/octet-stream when neither can honestly say more. This is not
+// the desk's broad virelai/mime family table — the wire needs the exact
+// MIME spelling.
+func attachmentMIME(name string, data []byte) string {
+	has := func(prefix string) bool { return strings.HasPrefix(string(data), prefix) }
+	switch {
+	case has("%PDF-"):
+		return "application/pdf"
+	case has("\x89PNG\r\n\x1a\n"):
+		return "image/png"
+	case len(data) >= 3 && data[0] == 0xff && data[1] == 0xd8 && data[2] == 0xff:
+		return "image/jpeg"
+	case has("GIF87a") || has("GIF89a"):
+		return "image/gif"
+	case has("qoif"):
+		return "image/qoi"
+	case len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP":
+		return "image/webp"
+	case len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WAVE":
+		return "audio/wav"
+	case has("PK\x03\x04"):
+		return "application/zip"
+	case has("\x1f\x8b"):
+		return "application/gzip"
+	case has("OggS"):
+		return "audio/ogg"
+	case has("ID3"):
+		return "audio/mpeg"
+	case has("\x7fELF"):
+		return "application/octet-stream"
+	}
+	ext := ""
+	if i := strings.LastIndexByte(name, '.'); i >= 0 && i+1 < len(name) {
+		ext = lowerASCII(name[i+1:])
+	}
+	switch ext {
+	case "txt", "text", "log":
+		return "text/plain"
+	case "md", "markdown":
+		return "text/markdown"
+	case "html", "htm":
+		return "text/html"
+	case "csv":
+		return "text/csv"
+	case "json":
+		return "application/json"
+	case "ics":
+		return "text/calendar"
+	case "vcf":
+		return "text/vcard"
+	case "svg":
+		return "image/svg+xml"
+	case "png":
+		return "image/png"
+	case "jpg", "jpeg":
+		return "image/jpeg"
+	case "gif":
+		return "image/gif"
+	case "qoi":
+		return "image/qoi"
+	case "webp":
+		return "image/webp"
+	case "pdf":
+		return "application/pdf"
+	case "zip":
+		return "application/zip"
+	case "gz":
+		return "application/gzip"
+	case "wav":
+		return "audio/wav"
+	case "mp3":
+		return "audio/mpeg"
+	case "ogg":
+		return "audio/ogg"
+	case "go", "zig", "c", "h", "py", "rs", "sh":
+		return "text/plain"
+	}
+	return "application/octet-stream"
+}
+
+// b64Lines renders canonical MIME base64: the standard alphabet folded at
+// 76 columns with CRLF and a final line ending.
+func b64Lines(data []byte) string {
+	flat := b64encode(data)
+	var b strings.Builder
+	for len(flat) > 76 {
+		b.WriteString(flat[:76])
+		b.WriteString("\r\n")
+		flat = flat[76:]
+	}
+	b.WriteString(flat)
+	b.WriteString("\r\n")
+	return b.String()
+}
+
+// multipartBoundary chooses a delimiter absent from the text body. The
+// base64 attachment bytes cannot contain '-' by alphabet, so the body is
+// the only variable payload to check.
+func multipartBoundary(body string) string {
+	base := "gomail-mime-boundary"
+	for i := 1; ; i++ {
+		cand := base
+		if i > 1 {
+			cand += "-" + itoa(int64(i))
+		}
+		if !strings.Contains(body, cand) {
+			return cand
+		}
+	}
+}
+
+// buildMessageWithAttachments renders multipart/mixed when atts is
+// non-empty: part 1 is the same normalised text body, each following part
+// a bounded base64 file with an exact Content-Type and a sanitized
+// filename. No attachment means the historical single-part plaintext form.
+func buildMessageWithAttachments(from string, to []string, subject, body string, atts []sendAttachment) []byte {
+	if len(atts) == 0 {
+		var b strings.Builder
+		b.WriteString("From: " + from + "\r\n")
+		b.WriteString("To: " + strings.Join(to, ", ") + "\r\n")
+		b.WriteString("Subject: " + subject + "\r\n")
+		b.WriteString("Content-Type: text/plain; charset=utf-8\r\n")
+		b.WriteString("\r\n")
+		norm := normalizeCRLF(body)
+		b.WriteString(norm)
+		if len(body) > 0 && !strings.HasSuffix(norm, "\r\n") {
+			b.WriteString("\r\n")
+		}
+		return []byte(b.String())
+	}
+
+	norm := normalizeCRLF(body)
+	boundary := multipartBoundary(norm)
 	var b strings.Builder
 	b.WriteString("From: " + from + "\r\n")
 	b.WriteString("To: " + strings.Join(to, ", ") + "\r\n")
 	b.WriteString("Subject: " + subject + "\r\n")
+	b.WriteString("MIME-Version: 1.0\r\n")
+	b.WriteString("Content-Type: multipart/mixed; boundary=\"" + boundary + "\"\r\n")
+	b.WriteString("\r\n")
+	b.WriteString("--" + boundary + "\r\n")
 	b.WriteString("Content-Type: text/plain; charset=utf-8\r\n")
 	b.WriteString("\r\n")
-	// Normalise bare LF to CRLF.
-	body = strings.ReplaceAll(body, "\r\n", "\n")
-	body = strings.ReplaceAll(body, "\r", "\n")
-	b.WriteString(strings.ReplaceAll(body, "\n", "\r\n"))
-	if len(body) > 0 && !strings.HasSuffix(body, "\n") {
+	b.WriteString(norm)
+	if len(norm) == 0 || !strings.HasSuffix(norm, "\r\n") {
 		b.WriteString("\r\n")
 	}
+	for _, a := range atts {
+		b.WriteString("--" + boundary + "\r\n")
+		b.WriteString("Content-Type: " + a.mime + "; name=\"" + a.name + "\"\r\n")
+		b.WriteString("Content-Transfer-Encoding: base64\r\n")
+		b.WriteString("Content-Disposition: attachment; filename=\"" + a.name + "\"\r\n")
+		b.WriteString("\r\n")
+		b.WriteString(b64Lines(a.data))
+	}
+	b.WriteString("--" + boundary + "--\r\n")
 	return []byte(b.String())
 }
 

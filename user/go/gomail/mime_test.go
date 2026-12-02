@@ -21,6 +21,118 @@ func mustParse(t *testing.T, s string) []form {
 	return l
 }
 
+// --- canonical transfer decoding -------------------------------------------
+
+func TestB64DecodeCanonicalAndMalformed(t *testing.T) {
+	// RFC examples, including both padding widths.
+	for _, tc := range []struct{ wire, want string }{
+		{"", ""},
+		{"QQ==", "A"},
+		{"QUI=", "AB"},
+		{"QUJD", "ABC"},
+		{"QUJDRA==", "ABCD"},
+	} {
+		got, why := b64decodeCanon([]byte(tc.wire), 64)
+		if why != "" || string(got) != tc.want {
+			t.Fatalf("decode %q = %q why=%q", tc.wire, got, why)
+		}
+	}
+	// MIME folding whitespace is ignored inside an otherwise canonical stream.
+	got, why := b64decodeCanon([]byte("QkVHSU46VkNB\r\nTEVOREFS"), 64)
+	if why != "" || string(got) != "BEGIN:VCALENDAR" {
+		t.Fatalf("folded = %q why=%q", got, why)
+	}
+	// Malformed shapes fail whole-stream: bad alphabet, incomplete or
+	// misplaced padding, excess padding, and non-zero canonical pad bits.
+	for _, bad := range []string{
+		"!!!!", "Q", "QQ", "QUI", "QQ=Q", "====", "AAAA==",
+		"QR==", "QQL=", "QU==", "QUJ=",
+	} {
+		if got, why := b64decodeCanon([]byte(bad), 64); why != "base64" || got != nil {
+			t.Fatalf("malformed %q decoded %q why=%q", bad, got, why)
+		}
+	}
+	// The output ceiling refuses before producing a truncated prefix.
+	if got, why := b64decodeCanon([]byte("QUJD"), 2); why != "too-large" || got != nil {
+		t.Fatalf("bound got %q why=%q", got, why)
+	}
+	if got, why := b64decodeCanon([]byte("QUJD"), 3); why != "" || string(got) != "ABC" {
+		t.Fatalf("exact bound got %q why=%q", got, why)
+	}
+}
+
+func TestQPDecodeCanonicalAndMalformed(t *testing.T) {
+	got, why := qpDecodeCanon([]byte("hello=20world=0Asecond=20line"), 128)
+	if why != "" || string(got) != "hello world\nsecond line" {
+		t.Fatalf("hex decode = %q why=%q", got, why)
+	}
+	// Lowercase hex is valid input; a soft break contributes no byte.
+	got, why = qpDecodeCanon([]byte("one=20=\r\ntwo=ff"), 128)
+	if why != "" || string(got) != "one two\xff" {
+		t.Fatalf("soft/lower decode = %q why=%q", got, why)
+	}
+	for _, bad := range []string{"tail=", "bad=0", "bad=zz", "bad=\nnext", "=X1", "==20"} {
+		if got, why := qpDecodeCanon([]byte(bad), 128); why != "quoted-printable" || got != nil {
+			t.Fatalf("malformed %q decoded %q why=%q", bad, got, why)
+		}
+	}
+	if got, why := qpDecodeCanon([]byte("abcdef"), 3); why != "too-large" || got != nil {
+		t.Fatalf("bound got %q why=%q", got, why)
+	}
+}
+
+func TestDecodeTransferPolicy(t *testing.T) {
+	wire := []byte("wire")
+	for _, enc := range []string{"", "7BIT", "8bit", "binary"} {
+		got, why := decodeTransfer(enc, wire, 10)
+		if why != "" || string(got) != "wire" {
+			t.Fatalf("identity %q got=%q why=%q", enc, got, why)
+		}
+	}
+	if _, why := decodeTransfer("x-unknown", wire, 10); why != "encoding" {
+		t.Fatalf("unknown encoding why=%q", why)
+	}
+}
+
+// encodedReadScript is the two-command transcript readOne drives:
+// BODYSTRUCTURE first, then the literal body section it selected.
+func encodedReadScript(media, sub, enc, payload string) string {
+	return `* 1 FETCH (BODYSTRUCTURE ("` + media + `" "` + sub + `" ("CHARSET" "UTF-8") NIL NIL "` + enc + `" ` +
+		itoa(int64(len(payload))) + ` 1))` + "\r\n" +
+		"a1 OK Fetch completed\r\n" +
+		"* 1 FETCH (BODY[TEXT] {" + itoa(int64(len(payload))) + "}\r\n" + payload + ")\r\n" +
+		"a2 OK Fetch completed\r\n"
+}
+
+func TestReadOneDecodesEncodedTextBodies(t *testing.T) {
+	plain := "encoded plain body\r\nsecond line"
+	c, _ := newScriptedIMAP(encodedReadScript("TEXT", "PLAIN", "BASE64", b64encode([]byte(plain))))
+	mime, data, err := readOne(c, "INBOX", 1)
+	if err != nil || mime != "text/plain" || string(data) != plain {
+		t.Fatalf("base64 read mime=%q data=%q err=%v", mime, data, err)
+	}
+
+	htmlWire := "=3Chtml=3E=3Cbody=3E=3Cp=3Equoted html=3C/p=3E=3C/body=3E=3C/html=3E"
+	c2, _ := newScriptedIMAP(encodedReadScript("TEXT", "HTML", "QUOTED-PRINTABLE", htmlWire))
+	mime, data, err = readOne(c2, "INBOX", 1)
+	if err != nil || mime != "text/html" ||
+		string(data) != "<html><body><p>quoted html</p></body></html>" {
+		t.Fatalf("qp read mime=%q data=%q err=%v", mime, data, err)
+	}
+	if stripped := stripHTML(string(data)); !strings.Contains(stripped, "quoted html") ||
+		strings.Contains(stripped, "<p>") {
+		t.Fatalf("decoded html strip %q", stripped)
+	}
+}
+
+func TestReadOneRefusesMalformedEncodedBody(t *testing.T) {
+	c, _ := newScriptedIMAP(encodedReadScript("TEXT", "PLAIN", "QUOTED-PRINTABLE", "bad=zz"))
+	_, _, err := readOne(c, "INBOX", 1)
+	if err == nil || err.Error() != "gomail: refuse 1 body quoted-printable" {
+		t.Fatalf("malformed read err=%v", err)
+	}
+}
+
 func TestWalkSinglePart(t *testing.T) {
 	root := walkPart(mustParse(t,
 		`("TEXT" "PLAIN" ("CHARSET" "US-ASCII") NIL NIL "7BIT" 52 3)`), "")
