@@ -1595,8 +1595,12 @@ vgate_assert a serial-absent '[EXC]'
 # One capture: the ARP settle/train precedes the browse, and the GOSH's
 # post-chain marker stops it after the resolution and the fetch response.
 # The B->A echo is not in this capture (the ping client has its own --out by
-# construction); the python block below judges it on vm-b's serial.
-vgate_assert a client-contains 'net: dhcp bound ip=10.0.0.17'
+# construction); the python block below judges it on vm-b's serial. The capture
+# pins the lease state from the bare `net` report: vm-b spans all three boots,
+# so by iteration 3 its one-hour lease is past T1 and `net dhcp` is a renewal
+# transition, not the young-lease `net: dhcp bound` print. The initial bind
+# line itself remains a mandatory vm-b serial leg below.
+vgate_assert a client-contains 'dhcp=bound,ip=10.0.0.17'
 vgate_assert a client-contains 'fetch: connected'
 vgate_assert a client-contains 'fetch: done'
 vgate_assert a client-contains '"status":"ok"'
@@ -1622,6 +1626,7 @@ vgate_assert a python <<'PY'
 import os, re, shutil, sys, time
 rd = os.environ["RUN_DIR"]
 suffix = os.environ.get("VIRELAI_GATE_SUFFIX", "")
+artifact_tag = "-" + os.environ.get("VG_TAG", "run") + suffix
 share_a = os.environ["VG_SHARE"]
 share_b = os.path.join(rd, "share-vmb")
 ser_b_path = os.path.join(rd, "vm-serial-vmb.log")
@@ -1645,10 +1650,10 @@ while time.time() < deadline:
 # the evidence on disk.
 os.makedirs("artifacts", exist_ok=True)
 if os.path.isfile(ser_b_path):
-    shutil.copy(ser_b_path, "artifacts/live-net-hub-serial-vmb%s.log" % suffix)
+    shutil.copy(ser_b_path, "artifacts/live-net-hub-serial-vmb%s.log" % artifact_tag)
 rlog_path = os.path.join(rd, "vmb-runner.log")
 if os.path.isfile(rlog_path):
-    shutil.copy(rlog_path, "artifacts/live-net-hub-run-vmb%s.txt" % suffix)
+    shutil.copy(rlog_path, "artifacts/live-net-hub-run-vmb%s.txt" % artifact_tag)
 ser_a = open(os.environ["VG_SER"], errors="replace").read()
 resolved = ("netstat: discover service v206b._http._tcp.local "
             "host=v206b.local port=8080 addr=10.0.0.16")
@@ -1775,19 +1780,29 @@ PY
 #     vm-a's, while vm-a's serial names the wire refusals.
 # Each of the four phases is judged by its own client capture as well.
 vgate_assert a python <<'PY'
-import glob, json, os, shutil, sys
+import glob, json, os, shutil, sys, time
 rd = os.environ["RUN_DIR"]
 suffix = os.environ.get("VIRELAI_GATE_SUFFIX", "")
+artifact_tag = "-" + os.environ.get("VG_TAG", "run") + suffix
 share_a = os.environ["VG_SHARE"]
 share_b = os.path.join(rd, "share-vmb")
-ser_a = open(os.environ["VG_SER"], errors="replace").read()
+ser_a_path = os.environ["VG_SER"]
+deadline = time.time() + 60
+while True:
+    ser_a = open(ser_a_path, errors="replace").read()
+    flintd_starts = ser_a.count("flintd: listening port=4748")
+    if "VMA-FA-DONE" in ser_a and flintd_starts >= 4:
+        break
+    if time.time() >= deadline:
+        break
+    time.sleep(0.5)
 ser_b_path = os.path.join(rd, "vm-serial-vmb.log")
 ser_b = open(ser_b_path, errors="replace").read() if os.path.isfile(ser_b_path) else ""
 os.makedirs("artifacts", exist_ok=True)
 for n in (1, 2, 3, 4):
     cap = os.path.join(rd, "client-a-flint%d.out" % n)
     if os.path.isfile(cap):
-        shutil.copy(cap, "artifacts/live-net-hub-flint%d%s.out" % (n, suffix))
+        shutil.copy(cap, "artifacts/live-net-hub-flint%d%s.out" % (n, artifact_tag))
 
 discovered = ("netstat: discover service hubflint._flint._tcp.local "
               "host=hubflint.local port=4748 addr=10.0.0.16")
@@ -1831,8 +1846,8 @@ if missing:
     sys.exit("FAIL: vm-a serial missing FLINTD/sync lines: " + " | ".join(missing))
 if "flintd: advertise bind failed" in ser_a:
     sys.exit("FAIL: a second :5353 owner was attempted in vm-a")
-if ser_a.count("flintd: advertising hubflint._flint._tcp.local") < 4:
-    sys.exit("FAIL: fewer than four staged FLINTD lifecycles on vm-a")
+if flintd_starts < 4:
+    sys.exit("FAIL: fewer than four staged FLINTD lifecycles on vm-a (%d listening starts)" % flintd_starts)
 if "sig_invalid" in ser_a:
     sys.exit("FAIL: vm-a verify --all found an invalid signature")
 
@@ -2190,14 +2205,20 @@ rd = os.environ["RUN_DIR"]
 share = pathlib.Path(os.environ["VG_SHARE"])
 bshare = pathlib.Path(rd) / "share-vmb"
 suffix = os.environ.get("VIRELAI_GATE_SUFFIX", "")
+artifact_tag = "-" + os.environ.get("VG_TAG", "run") + suffix
 ser = open(os.environ["VG_SER"], errors="replace").read()
 ser_b_path = os.path.join(rd, "vm-serial-vmb.log")
 ser_b = open(ser_b_path, errors="replace").read() if os.path.isfile(ser_b_path) else ""
 os.makedirs("artifacts", exist_ok=True)
+if os.path.isfile(ser_b_path):
+    shutil.copyfile(ser_b_path, "artifacts/live-net-hub-serial-vmb%s.log" % artifact_tag)
+rlog_path = os.path.join(rd, "vmb-runner.log")
+if os.path.isfile(rlog_path):
+    shutil.copyfile(rlog_path, "artifacts/live-net-hub-run-vmb%s.txt" % artifact_tag)
 for n in (1, 2):
     p = os.path.join(rd, "client-b-sup%d.out" % n)
     if os.path.isfile(p):
-        shutil.copyfile(p, "artifacts/live-net-hub-sup%d%s.out" % (n, suffix))
+        shutil.copyfile(p, "artifacts/live-net-hub-sup%d%s.out" % (n, artifact_tag))
 
 fail = []
 # --- the default boot owns no FLINTD ---------------------------------------
