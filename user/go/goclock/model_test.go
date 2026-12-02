@@ -102,6 +102,83 @@ func TestFormatElapsed(t *testing.T) {
 	}
 }
 
+// A lap is the running elapsed distance since the previous lap. Pauses do
+// not count because Elapsed itself does not count them; a paused watch
+// refuses Lap rather than minting a row whose clock is not moving.
+func TestStopwatchLaps(t *testing.T) {
+	var sw Stopwatch
+	if _, ok := sw.Lap(0); ok {
+		t.Fatal("a stopped watch must refuse Lap")
+	}
+	sw.Toggle(1_000_000_000) // start at t=1s
+	lap, ok := sw.Lap(2_200_000_000)
+	if !ok || lap != 1_200_000_000 {
+		t.Fatalf("first Lap = %d,%v, want 1.2s,true", lap, ok)
+	}
+	sw.Toggle(3_000_000_000) // pause at t=3s, 2s measured
+	if _, ok := sw.Lap(4_000_000_000); ok {
+		t.Fatal("a paused watch must refuse Lap")
+	}
+	sw.Toggle(5_000_000_000) // resume; pause time is outside the measurement
+	lap, ok = sw.Lap(5_500_000_000)
+	if !ok || lap != 1_300_000_000 {
+		t.Fatalf("second Lap = %d,%v, want 1.3s,true", lap, ok)
+	}
+	if len(sw.laps) != 2 || sw.laps[0] != 1_200_000_000 || sw.laps[1] != 1_300_000_000 {
+		t.Fatalf("laps = %v, want [1.2s 1.3s]", sw.laps)
+	}
+	sw.Reset()
+	if len(sw.laps) != 0 {
+		t.Fatalf("Reset kept %d laps, want none", len(sw.laps))
+	}
+	sw.Toggle(10_000_000_000)
+	lap, ok = sw.Lap(11_000_000_000)
+	if !ok || lap != 1_000_000_000 {
+		t.Fatalf("post-reset Lap = %d,%v, want 1s,true", lap, ok)
+	}
+}
+
+// Lap rows carry centiseconds: the big face repaints at 1 Hz, but the lap
+// instant itself is a real monotonic measurement and the design rows speak
+// MM:SS.cc (hours prefix only once a lap crosses an hour).
+func TestFormatLap(t *testing.T) {
+	for in, want := range map[int64]string{
+		0:                  "00:00.00",
+		9_999_999:          "00:00.00", // sub-centisecond floors, never rounds up
+		10_000_000:         "00:00.01",
+		58_200_000_000:     "00:58.20",
+		60_120_000_000:     "01:00.12",
+		3_599_990_000_000:  "59:59.99",
+		3_600_000_000_000:  "1:00:00.00",
+		36_610_100_000_000: "10:10:10.10",
+		-1:                 "00:00.00",
+	} {
+		if got := FormatLap(in); got != want {
+			t.Fatalf("FormatLap(%d) = %q, want %q", in, got, want)
+		}
+	}
+	if got := lapRow(3, 58_200_000_000); got != "lap 3   00:58.20" {
+		t.Fatalf("lapRow = %q", got)
+	}
+}
+
+func TestLapRowsNewestFirst(t *testing.T) {
+	rows := lapRows([]int64{60_120_000_000, 59_840_000_000, 58_200_000_000}, 11)
+	want := []string{"lap 3   00:58.20", "lap 2   00:59.84", "lap 1   01:00.12"}
+	if len(rows) != len(want) {
+		t.Fatalf("lapRows len = %d, want %d (%v)", len(rows), len(want), rows)
+	}
+	for i := range want {
+		if rows[i] != want[i] {
+			t.Fatalf("lapRows[%d] = %q, want %q", i, rows[i], want[i])
+		}
+	}
+	rows = lapRows([]int64{1, 2, 3}, 2)
+	if len(rows) != 2 || rows[0] != "lap 3   00:00.00" || rows[1] != "lap 2   00:00.00" {
+		t.Fatalf("capped lapRows = %v", rows)
+	}
+}
+
 func TestDigitEntry(t *testing.T) {
 	e := NewDigitEntry(4)
 	for _, d := range []int{0, 7, 3, 0} {

@@ -17,8 +17,8 @@
 // a seat toast through vi.Notify and prints `goclock: fired <id>`; a
 // daily alarm re-arms 86400 s out, a once alarm switches its row off.
 //
-// Input: Left/Right/Tab or a strip click switches tabs; Space/'s' and 'r'
-// drive the stopwatch; on the Timer tab digits 1–5 arm presets, 'e'
+// Input: Left/Right/Tab or a strip click switches tabs; Space/'s', 'l' and
+// 'r' drive the stopwatch; on the Timer tab digits 1–5 arm presets, 'e'
 // opens the custom-seconds entry and 'x' cancels; on the Alarm tab four
 // digits + Return add a daily alarm ('o' a once), Up/Down pick a row,
 // Space toggles it, 'e' edits its time in place (M193b), 'l' opens the
@@ -66,6 +66,8 @@ const (
 	markerSwStart  = "goclock: stopwatch start"
 	markerSwStop   = "goclock: stopwatch stop elapsed="
 	markerSwReset  = "goclock: stopwatch reset"
+	markerSwLap    = "goclock: stopwatch lap "
+	markerSwLapNo  = "goclock: stopwatch lap refused"
 	markerTArm     = "goclock: timer armed "
 	markerTCancel  = "goclock: timer cancel"
 	markerTRefuse  = "goclock: timer refused"
@@ -129,6 +131,7 @@ var (
 	hintR  = widgets.Rect{X: 16, Y: 136, W: 608, H: 16}
 	btnR0  = widgets.Rect{X: 16, Y: 164, W: 148, H: 28}
 	btnR1  = widgets.Rect{X: 172, Y: 164, W: 148, H: 28}
+	btnR2  = widgets.Rect{X: 328, Y: 164, W: 148, H: 28}
 	// worldRowR returns the i-th World row's plate — the gate's probe
 	// rects in the spec comment compute from these exact constants.
 )
@@ -147,6 +150,10 @@ func presetR(i int) widgets.Rect {
 // alarmRowR returns the i-th Alarm list row's plate: seven rows fit the
 // band under the buttons.
 func alarmRowR(i int) widgets.Rect {
+	return widgets.Rect{X: 16, Y: 200 + i*18, W: 608, H: 16}
+}
+
+func lapRowR(i int) widgets.Rect {
 	return widgets.Rect{X: 16, Y: 200 + i*18, W: 608, H: 16}
 }
 
@@ -188,7 +195,7 @@ type app struct {
 	// appkit modal that owns every event until it answers.
 	dlg *appkit.Dialog
 
-	buttons       [2]widgets.Button
+	buttons       [3]widgets.Button
 	presetButtons [5]widgets.Button
 	paintedEpoch  int64
 	ktArmed       bool
@@ -476,6 +483,8 @@ func (a *app) key(ev vi.Event) bool {
 				vi.ConsoleLine(markerSwStop + vi.Itoa64(a.sw.Elapsed(a.nano())/1_000_000_000))
 			}
 			return true
+		case 'l', 'L':
+			return a.lapStopwatch()
 		case 'r', 'R':
 			a.sw.Reset()
 			vi.ConsoleLine(markerSwReset)
@@ -556,6 +565,9 @@ func (a *app) click(x, y int) bool {
 			vi.ConsoleLine(markerSwReset)
 			return true
 		}
+		if a.buttons[2].HitTest(x, y) {
+			return a.lapStopwatch()
+		}
 	case tabTimer:
 		if !a.timerEdit {
 			for i := 0; i < len(timerPresets); i++ {
@@ -600,6 +612,16 @@ func (a *app) setTab(t int) bool {
 }
 
 // --- tab actions -------------------------------------------------------------
+
+func (a *app) lapStopwatch() bool {
+	lap, ok := a.sw.Lap(a.nano())
+	if !ok {
+		vi.ConsoleLine(markerSwLapNo)
+		return false
+	}
+	vi.ConsoleLine(markerSwLap + vi.Itoa64(int64(len(a.sw.laps))) + " ns=" + vi.Itoa64(lap))
+	return true
+}
 
 func (a *app) armCountdown() bool {
 	e := a.entryFor(tabTimer)

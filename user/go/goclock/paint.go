@@ -87,9 +87,9 @@ func (a *app) paintWorld(cv widgets.Canvas) {
 func (a *app) paintStopwatch(cv widgets.Canvas) {
 	th := theme.Current
 	drawText(cv, displayR, FormatElapsed(a.sw.Elapsed(a.nano())), th.Ink, th.Surface)
-	hint := "space start/pause - r reset"
+	hint := "space start/pause - l lap - r reset"
 	if a.sw.Running() {
-		hint = "running - space stops - r resets"
+		hint = "running - space stops - l laps - r resets"
 	}
 	drawText(cv, hintR, hint, th.InkMuted, th.Surface)
 	a.buttons[0] = widgets.Button{R: btnR0, Label: "Start"}
@@ -97,8 +97,13 @@ func (a *app) paintStopwatch(cv widgets.Canvas) {
 		a.buttons[0].Label = "Pause"
 	}
 	a.buttons[1] = widgets.Button{R: btnR1, Label: "Reset"}
+	a.buttons[2] = widgets.Button{R: btnR2, Label: "Lap"}
 	a.buttons[0].Draw(cv)
 	a.buttons[1].Draw(cv)
+	a.buttons[2].Draw(cv)
+	for row, text := range lapRows(a.sw.laps, 11) {
+		drawText(cv, lapRowR(row), text, th.InkMuted, th.Surface)
+	}
 }
 
 func (a *app) paintTimer(cv widgets.Canvas) {
