@@ -35,6 +35,8 @@ const alloc = @import("alloc.zig"); // claim 0826: the process owns its pages (t
 const memmap = @import("memmap.zig"); // host-test fixture view (page-ownership tests arm the allocator)
 const mmu = @import("mmu.zig"); // #2116: the per-root page-table tree dies with the process
 const svclock = @import("svclock.zig");
+const audit_journal = @import("audit_journal.zig");
+const audit_envelope = @import("audit_envelope.zig");
 
 /// M113c (#2419, ADR 0054 D8): every grant word — the vocabulary ceiling
 /// a row may express and `set_grant`'s clamp. Defined HERE rather than
@@ -372,6 +374,11 @@ const Process = struct {
     name_buf: [name_max]u8 = @as([name_max]u8, @splat(@as(u8, 0))),
     name_len: usize = 0,
     state: State = .free,
+    /// Boot-local reuse-resistant process instance identity. Zero means no
+    /// instance; creation assigns a nonzero monotonic u56 value, so recycling
+    /// a descriptor or pid never recreates the same audit identity in one
+    /// boot/journal epoch.
+    instance: u56 = 0,
     image: Image = .{},
     addr_space: AddrSpace = .{},
     runtime_usage: RuntimeReceipt = .{},
@@ -450,6 +457,10 @@ const Process = struct {
 
 var processes: [max_processes]Process = @as([max_processes]Process, @splat(@as(Process, .{})));
 var registry_count: usize = 0;
+/// Next boot-local process instance id. The u56 bound is the audit principal
+/// token's instance field width; exhaustion refuses creation rather than
+/// wrapping into an aliasing identity.
+var next_instance: u64 = 1;
 /// The most recently created process (the "current" program — what
 /// `exec.loaded()` reports).
 var current_id: ?usize = null;
@@ -550,6 +561,7 @@ fn apply_spec(space: *AddrSpace, spec: AddrSpaceSpec) void {
 pub fn init() void {
     for (&processes) |*p| reset_process(p);
     registry_count = 0;
+    next_instance = 1;
     current_id = null;
     exit_report_head = 0;
     exit_report_count = 0;
@@ -913,8 +925,9 @@ pub fn create(
 /// `kernel_stack` records the pages the process owns. Takes the first
 /// free slot; when the registry is full, recycles the OLDEST exited
 /// process (never a created/running one) and frees its owned pages.
-/// Returns null only when every slot holds a live (created/running)
-/// process. M50 TS1 (#1135): `actor` is stored on the descriptor;
+/// Returns null when every slot holds a live (created/running) process,
+/// or when the boot-local instance namespace is exhausted. M50 TS1 (#1135):
+/// `actor` is stored on the descriptor;
 /// `exec` preserves it, and no syscall can change it.
 pub fn create_as(
     name: []const u8,
@@ -925,6 +938,7 @@ pub fn create_as(
 ) ?usize {
     const taken = svclock.acquire_missing(svclock.dom_bit(.kernel));
     defer svclock.release_set(taken);
+    if (next_instance > std.math.maxInt(u56)) return null;
     var id: usize = 0;
     var oldest_exited: ?usize = null;
     while (id < max_processes) : (id += 1) {
@@ -941,6 +955,8 @@ pub fn create_as(
         registry_count -%= 1;
         id = recycled;
     }
+    const new_instance: u56 = @intCast(next_instance);
+    next_instance += 1;
     const take = @min(name.len, name_max);
     @memcpy(processes[id].name_buf[0..take], name[0..take]);
     processes[id].name_len = take;
@@ -957,11 +973,13 @@ pub fn create_as(
     processes[id].uid = actor.uid;
     processes[id].caps = actor.caps;
     processes[id].state = .created;
+    processes[id].instance = new_instance;
     // Issue #1228: a fresh (or recycled) descriptor carries no fault
     // handler — the new image registers its own via slot 75.
     processes[id].exnotify_handler = 0;
     registry_count +%= 1;
     current_id = id;
+    _ = audit_journal.writeProcessCreate(id, new_instance) catch 0;
     return id;
 }
 
@@ -1023,6 +1041,13 @@ pub fn memory_snapshot(id: usize) ?struct {
         index += 1;
     }
     return result;
+}
+
+/// The boot-local reuse-resistant instance identity assigned at create.
+/// Null means an invalid/free descriptor; zero is never a live instance.
+pub fn instance(id: usize) ?u56 {
+    if (id >= max_processes or processes[id].state == .free) return null;
+    return processes[id].instance;
 }
 
 /// The principal a process was created with (ADR 0024 D2). Returns null for
@@ -1243,6 +1268,7 @@ pub fn on_task_exit(task_id: usize, status: u64) ?usize {
             status;
         processes[id].state = .exited;
         processes[id].exit_status = final_status;
+        _ = audit_journal.writeProcessExit(id, processes[id].instance) catch 0;
         // Claim 4613: the lifecycle reap keys the page release on the LAST
         // exiting task's slot.
         processes[id].task_id = task_id;
@@ -1357,6 +1383,7 @@ pub const ProcessInfo = struct {
     uid: u32 = uid_user,
     caps: u32 = 0,
     state: State,
+    instance: u56 = 0,
     task_id: ?usize,
     entry_va: u64,
     content_len: u64,
@@ -1509,6 +1536,7 @@ pub fn info(id: usize) ?ProcessInfo {
         .uid = p.uid,
         .caps = p.caps,
         .state = p.state,
+        .instance = p.instance,
         .task_id = p.task_id,
         .entry_va = p.image.entry_va,
         .content_len = p.image.content_len,
@@ -1750,6 +1778,52 @@ test "process: bounded registry recycles the oldest exited, never a live one" {
     _ = bind(ids[1], 10);
     _ = create("RUNNING-KEPT", .{}, .{}, .{});
     try std.testing.expectEqualStrings("P", info(ids[1]).?.name);
+}
+
+test "process: audit instance identity is nonreused across descriptor recycling" {
+    audit_journal.init();
+    init();
+
+    var ids: [max_processes]usize = undefined;
+    for (0..max_processes) |i| {
+        ids[i] = create("P", .{ .entry_va = @intCast(i), .content_len = 1 }, .{}, .{}).?;
+    }
+    const first_instance = instance(ids[0]).?;
+    try std.testing.expect(first_instance != 0);
+
+    _ = bind(ids[0], 9);
+    try std.testing.expectEqual(@as(?usize, ids[0]), on_task_exit(9, 1));
+    _ = take_exit_report();
+    const recycled = create("NEW", .{}, .{}, .{}).?;
+    try std.testing.expectEqual(ids[0], recycled);
+    const recycled_instance = instance(recycled).?;
+    try std.testing.expect(recycled_instance != first_instance);
+    try std.testing.expect(recycled_instance > first_instance);
+    try std.testing.expectEqual(recycled_instance, info(recycled).?.instance);
+
+    var entries: [max_processes + 2]audit_journal.Entry = undefined;
+    const read = audit_journal.readPlaneSince(.lifecycle, 0, &entries);
+    try std.testing.expect(read.complete);
+    try std.testing.expectEqual(@as(usize, max_processes + 2), read.count);
+    for (entries, 0..) |entry, index| {
+        const record = audit_envelope.decode(&entry.payload) catch unreachable;
+        try std.testing.expectEqual(@as(u64, index + 1), record.sequence);
+        try std.testing.expectEqual(audit_envelope.Plane.lifecycle, record.plane);
+        try std.testing.expectEqual(audit_envelope.ObjectKind.process, record.object_kind);
+        try std.testing.expectEqual(@as(usize, audit_envelope.record_bytes), entry.payload.len);
+    }
+
+    const exit_record = audit_envelope.decode(&entries[max_processes].payload) catch unreachable;
+    try std.testing.expectEqual(audit_envelope.Verb.exit, exit_record.verb);
+    try std.testing.expectEqual(@as(u64, first_instance), exit_record.object_generation);
+    try std.testing.expectEqual(@as(u64, ids[0]), std.mem.readInt(u64, exit_record.object_key.bytes[0..8], .little));
+
+    const create_record = audit_envelope.decode(&entries[max_processes + 1].payload) catch unreachable;
+    try std.testing.expectEqual(audit_envelope.Verb.create, create_record.verb);
+    try std.testing.expectEqual(@as(u64, recycled_instance), create_record.object_generation);
+    try std.testing.expectEqual(audit_journal.processPrincipal(recycled_instance), create_record.owner);
+    try std.testing.expectEqual(audit_journal.processPrincipal(first_instance), exit_record.actor);
+    try std.testing.expectEqual(@as(u64, recycled), std.mem.readInt(u64, create_record.object_key.bytes[0..8], .little));
 }
 
 test "process: on_task_exit is a no-op for unbound slots and find_by_task" {
