@@ -46,6 +46,8 @@ type Stopwatch struct {
 	running bool
 	acc     int64
 	since   int64
+	lapBase int64
+	laps    []int64
 }
 
 // Running reports whether the watch is counting.
@@ -69,11 +71,25 @@ func (s *Stopwatch) Toggle(now int64) {
 	s.running = !s.running
 }
 
+// Lap records the running elapsed distance since the previous lap.
+func (s *Stopwatch) Lap(now int64) (int64, bool) {
+	if !s.running {
+		return 0, false
+	}
+	total := s.Elapsed(now)
+	lap := total - s.lapBase
+	s.lapBase = total
+	s.laps = append(s.laps, lap)
+	return lap, true
+}
+
 // Reset stops the watch and zeroes the bank.
 func (s *Stopwatch) Reset() {
 	s.running = false
 	s.acc = 0
 	s.since = 0
+	s.lapBase = 0
+	s.laps = nil
 }
 
 // FormatElapsed renders nanos as H:MM:SS — sub-second precision is a
@@ -84,6 +100,38 @@ func FormatElapsed(ns int64) string {
 	}
 	s := ns / 1_000_000_000
 	return itoa(s/3600) + ":" + two((s/60)%60) + ":" + two(s%60)
+}
+
+// FormatLap renders nanos as MM:SS.cc under an hour, H:MM:SS.cc past it.
+func FormatLap(ns int64) string {
+	if ns < 0 {
+		ns = 0
+	}
+	cs := ns / 10_000_000
+	s := cs / 100
+	if s >= 3600 {
+		return itoa(s/3600) + ":" + two((s/60)%60) + ":" + two(s%60) + "." + two(cs%100)
+	}
+	return two(s/60) + ":" + two(s%60) + "." + two(cs%100)
+}
+
+func lapRow(n int, ns int64) string {
+	return "lap " + itoa(int64(n)) + "   " + FormatLap(ns)
+}
+
+func lapRows(laps []int64, max int) []string {
+	if max <= 0 || len(laps) == 0 {
+		return nil
+	}
+	oldest := len(laps) - max
+	if oldest < 0 {
+		oldest = 0
+	}
+	out := make([]string, 0, len(laps)-oldest)
+	for i := len(laps) - 1; i >= oldest; i-- {
+		out = append(out, lapRow(i+1, laps[i]))
+	}
+	return out
 }
 
 // itoa is the model's own non-negative integer render (the package stays

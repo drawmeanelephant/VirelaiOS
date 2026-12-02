@@ -1,5 +1,5 @@
 # go-clock.spec -- GOCLOCK.ELF (M144a #2794 + M144b #2795 + M152b #2916
-# + M187d #3185 + M193b #3254)
+# + M187d #3185 + M193b #3254 + #4026)
 # class-B gate: the four-tab clock app (World / Stopwatch / Timer / Alarm)
 # hosted by the live Go seat, with every app deadline multiplexed onto the
 # process's ONE kernel app timer (sys_timer_set / EvTimer kind 9,
@@ -32,7 +32,8 @@
 #           and focuses GOCLOCK's tab — dismiss/focus markers bound to
 #           the sender id the `notify id=` line named.
 #   run 03  the stopwatch + alarm surface: the watch ticks via the same
-#           multiplexed timer (start/stop/reset markers), and a 4-digit
+#           multiplexed timer (start plus keyboard and pointer Lap markers),
+#           and a 4-digit
 #           HHMM entry arms the daily alarm (`goclock: alarm armed
 #           HH:MM`), then cancels.
 #   run 04  M144b save half: chords arm 23:59 — the app publishes
@@ -112,7 +113,7 @@
 # exec-order: assert-proven -- each run ends on a marker only its own
 # stage chain can produce.
 
-vgate_name go-clock "issue #2794 M144a + #2795 M144b + #2916 M152b + #3185 M187d + #3254 M193b + #3256 M193d + #3782: GOCLOCK.ELF — world clock, stopwatch, timer, alarm->toast over one multiplexed kernel timer; the gocal3 alarm list (up to 7, once/daily, toggled, summary'd) persists through save_state + its own share file, gocal1/gocal2 still read, late-fire on start; the .ics import verb lands VEVENTs into the same store and the export verb writes it back — alarms edit in place and re-import their own export, the chain leg proving edit -> export -> re-parse inside one boot; 'l' labels a row through the appkit prompt and the label rides the row and the fired toast"
+vgate_name go-clock "issue #2794 M144a + #2795 M144b + #2916 M152b + #3185 M187d + #3254 M193b + #3256 M193d + #3782 + #4026: GOCLOCK.ELF — world clock, stopwatch with laps, timer, alarm->toast over one multiplexed kernel timer; the gocal3 alarm list (up to 7, once/daily, toggled, summary'd) persists through save_state + its own share file, gocal1/gocal2 still read, late-fire on start; the .ics import verb lands VEVENTs into the same store and the export verb writes it back — alarms edit in place and re-import their own export, the chain leg proving edit -> export -> re-parse inside one boot; #4026's Lap control records and rows stopwatch splits; 'l' labels a row through the appkit prompt and the label rides the row and the fired toast"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_repeat 3 BOOTS
@@ -487,15 +488,21 @@ EOF
 # on the rx marker after goclock's clean-exit pair prints. 'x' deletes the
 # picked alarm row first — with M144b persistence an armed-at-exit alarm
 # would leak a GOCLOCK.ALARM file and an armed state blob into run 04's
-# boot.
+# boot. The first lap is the 'l' key, the second a pointer press inside
+# the Lap plate (btnR2 centre 402,178); input-chords2 waits for lap 2, so
+# the alarm half cannot jump tabs before the click wiring has fired.
 vgate_run 03 -- \
     --screen '$RUN_DIR/screen-03' \
     --via-virtio \
     --script '$RUN_DIR/script-03.txt' \
     --script2 '$RUN_DIR/script2-03.txt' \
     --script2-after 'gotabwm: mode live' \
-    --input-chords 'right,s,right,right,2,3,5,9,return,x,q' \
+    --input-chords 'right,s,l' \
     --input-chords-after 'goclock: painted epoch=' \
+    --pointer-virtio '402,178,d;402,178,u' \
+    --pointer-virtio-after 'goclock: stopwatch lap 1 ' \
+    --input-chords2 'right,right,2,3,5,9,return,x,q' \
+    --input-chords2-after 'goclock: stopwatch lap 2 ' \
     --script3 '$RUN_DIR/script3-03.txt' \
     --script3-after 'goclock OK' \
     --script-expect 'rx-goclock-ok' --timeout 300
@@ -503,6 +510,9 @@ vgate_run 03 -- \
 vgate_assert 03 serial-contains 'exec: loaded GOCLOCK.ELF'
 vgate_assert 03 serial-contains 'goclock: tab stopwatch'
 vgate_assert 03 serial-contains 'goclock: stopwatch start'
+vgate_assert 03 serial-contains 'goclock: stopwatch lap 1 ns='
+vgate_assert 03 serial-contains 'goclock: stopwatch lap 2 ns='
+vgate_assert 03 serial-absent 'goclock: stopwatch lap refused'
 vgate_assert 03 serial-contains 'goclock: tab timer'
 vgate_assert 03 serial-contains 'goclock: tab alarm'
 vgate_assert 03 serial-contains 'goclock: alarm armed 23:59 daily'
