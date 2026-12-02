@@ -1791,7 +1791,8 @@ deadline = time.time() + 60
 while True:
     ser_a = open(ser_a_path, errors="replace").read()
     flintd_starts = ser_a.count("flintd: listening port=4748")
-    if "VMA-FA-DONE" in ser_a and flintd_starts >= 4:
+    flintd_advertises = ser_a.count("flintd: advertising hubflint._flint._tcp.local")
+    if "VMA-FA-DONE" in ser_a and flintd_starts >= 4 and flintd_advertises >= 4:
         break
     if time.time() >= deadline:
         break
@@ -1846,8 +1847,8 @@ if missing:
     sys.exit("FAIL: vm-a serial missing FLINTD/sync lines: " + " | ".join(missing))
 if "flintd: advertise bind failed" in ser_a:
     sys.exit("FAIL: a second :5353 owner was attempted in vm-a")
-if flintd_starts < 4:
-    sys.exit("FAIL: fewer than four staged FLINTD lifecycles on vm-a (%d listening starts)" % flintd_starts)
+if flintd_starts < 4 or flintd_advertises < 4:
+    sys.exit("FAIL: fewer than four staged FLINTD lifecycles on vm-a (%d listening starts, %d advertisements)" % (flintd_starts, flintd_advertises))
 if "sig_invalid" in ser_a:
     sys.exit("FAIL: vm-a verify --all found an invalid signature")
 
