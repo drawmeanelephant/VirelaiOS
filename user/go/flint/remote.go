@@ -207,6 +207,8 @@ type syncClient struct {
 	rx              []byte
 	inListHint      bool
 	blobUnsupported bool
+	specRev         uint64
+	specRevKnown    bool
 }
 
 func (c *syncClient) close() { _ = c.conn.Close() }
@@ -378,6 +380,42 @@ func jsonFieldUint(obj map[string]json.RawMessage, name string) (uint64, bool) {
 	return v, true
 }
 
+// carrySpecRev records the additive hello drift signal. Absence, a
+// non-integer value, or an out-of-range value means "unannounced" — never a
+// refusal; proto remains the only compatibility gate.
+func (c *syncClient) carrySpecRev(obj map[string]json.RawMessage) {
+	c.specRev = 0
+	c.specRevKnown = false
+	if v, ok := jsonFieldUint(obj, "spec_rev"); ok {
+		c.specRev = v
+		c.specRevKnown = true
+	}
+}
+
+func (c *syncClient) specRevString() string {
+	if !c.specRevKnown {
+		return "unannounced"
+	}
+	return strconv.FormatUint(c.specRev, 10)
+}
+
+// printBlobUnsupported makes the pre-upstream content degradation visible:
+// a usage refusal for a legacy blob verb means this push/pull can carry
+// history but not the M215 content lane. spec_rev tells the operator whether
+// that is a genuinely pre-content peer or the rev-4 upstream wire this
+// client has not implemented yet.
+func (c *syncClient) printBlobUnsupported(op string) {
+	content := "unannounced"
+	if c.specRevKnown {
+		content = "none"
+		if c.specRev >= 4 {
+			content = "upstream-manifest"
+		}
+	}
+	consoleFn("flint: remote spec_rev=" + c.specRevString() + " content=" + content +
+		" degraded=history-only unknown-op=" + op)
+}
+
 // refuseStreamMissing re-refuses stream_missing naming the streams the
 // remote actually has (the flint-client #36/#37 behavior): a bare refusal
 // still tells the user what to clone or pull.
@@ -436,6 +474,7 @@ func (c *syncClient) handshake(key *[32]byte) error {
 				if _, err := c.checkOK(obj2, seq2); err != nil {
 					return err
 				}
+				c.carrySpecRev(obj2)
 				proto, _ := jsonFieldStr(obj2, "proto")
 				if proto != protoVersion {
 					return refuse("proto_version", "")
@@ -448,6 +487,7 @@ func (c *syncClient) handshake(key *[32]byte) error {
 	if _, err := c.checkOK(obj, seq); err != nil {
 		return err
 	}
+	c.carrySpecRev(obj)
 	proto, _ := jsonFieldStr(obj, "proto")
 	if proto != protoVersion {
 		return refuse("proto_version", "")
@@ -824,6 +864,9 @@ func cmdLsRemote(fs FS, root string, args []string) error {
 		return err
 	}
 	defer client.close()
+	if client.specRevKnown {
+		consoleFn("flint: remote spec_rev=" + client.specRevString())
+	}
 
 	streams, err := client.list()
 	if err != nil {

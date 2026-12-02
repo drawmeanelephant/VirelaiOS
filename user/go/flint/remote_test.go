@@ -20,8 +20,8 @@ import (
 
 // ---------------------------------------------------------------------------
 // Golden transcript replay: testdata/sync/*.ndjson is pinned verbatim from
-// drawmeanelephant/flint-server @ 3e18fc0c13be9fbcc46f3561b12d254760bcaced
-// (VirelaiOS proprietary source-available license — not GPL-family). Lines
+// drawmeanelephant/flint-server @ 492ec039c81213f495d33af6eeeda8f39cd09e07
+// (SPECREV 4; VirelaiOS proprietary source-available license — not GPL-family). Lines
 // starting `> ` are requests a conforming client emits; `< ` are responses.
 // The tests below drive the real client ops and compare every emitted
 // request line byte-for-byte.
@@ -133,6 +133,9 @@ func TestGoldenHelloList(t *testing.T) {
 	streams, err := c.list()
 	if err != nil {
 		t.Fatalf("list: %v", err)
+	}
+	if !c.specRevKnown || c.specRev != 4 {
+		t.Fatalf("hello spec_rev known=%v value=%d, want upstream 4", c.specRevKnown, c.specRev)
 	}
 	if len(streams) != 0 {
 		t.Fatalf("expected empty stream list, got %v", streams)
@@ -249,6 +252,9 @@ func TestGoldenAuthRefuse(t *testing.T) {
 	if re, ok := err.(*RefuseError); !ok || re.Code != "auth_required" {
 		t.Fatalf("handshake: expected auth_required, got %v", err)
 	}
+	if !c.specRevKnown || c.specRev != 4 {
+		t.Fatalf("auth-challenge hello spec_rev known=%v value=%d, want upstream 4", c.specRevKnown, c.specRev)
+	}
 
 	if _, err := c.list(); err == nil {
 		t.Fatal("list before auth: expected refusal")
@@ -291,6 +297,34 @@ func TestComputeAuthHMAC(t *testing.T) {
 		t.Fatal("expected refusal on bad nonce")
 	} else if re, ok := err.(*RefuseError); !ok || re.Code != "auth_failed" {
 		t.Fatalf("expected auth_failed, got %v", err)
+	}
+}
+
+func TestHandshakeLegacyAuthRequiredHelloCarriesSpecRev(t *testing.T) {
+	var key [32]byte
+	steps := []wireStep{
+		{
+			op:   "hello",
+			want: `{"op":"hello","seq":1,"proto":"FLINT-SYNC/1"}`,
+			give: `{"seq":1,"ok":false,"refuse":"auth_required","detail":"000102030405060708090a0b0c0d0e0f"}`,
+		},
+		{op: "auth", want: "", give: `{"seq":2,"ok":true}`},
+		{
+			op:   "hello",
+			want: `{"op":"hello","seq":3,"proto":"FLINT-SYNC/1"}`,
+			give: `{"seq":3,"ok":true,"proto":"FLINT-SYNC/1","server":"flintd","spec_rev":4}`,
+		},
+	}
+	conn := &scriptConn{t: t, steps: steps}
+	c := &syncClient{conn: conn}
+	if err := c.handshake(&key); err != nil {
+		t.Fatalf("legacy auth handshake: %v", err)
+	}
+	if !c.specRevKnown || c.specRev != 4 {
+		t.Fatalf("post-auth hello spec_rev known=%v value=%d, want 4", c.specRevKnown, c.specRev)
+	}
+	if len(conn.steps) != 0 {
+		t.Fatalf("%d transcript steps unconsumed", len(conn.steps))
 	}
 }
 
@@ -353,6 +387,9 @@ type fakeServer struct {
 	nonce           string
 	nonceSeq        uint64
 	appendBatches   []int
+	// specRev is emitted verbatim in hello when non-nil, including malformed
+	// values so tests can prove non-integer revisions degrade to unannounced.
+	specRev any
 }
 
 func newFakeServer() *fakeServer {
@@ -409,6 +446,9 @@ func (s *fakeServer) handle(reqLine []byte) []byte {
 			return refuseResp(seq, "proto_version", "")
 		}
 		m := map[string]any{"ok": true, "proto": protoVersion, "server": "flintd"}
+		if s.specRev != nil {
+			m["spec_rev"] = s.specRev
+		}
 		if s.authKey != nil {
 			// Like real flintd: every hello regenerates the session nonce
 			// (and un-auths the session).
@@ -1389,6 +1429,7 @@ func TestRemoteAuthSession(t *testing.T) {
 
 	srv := newFakeServer()
 	srv.authKey = &key
+	srv.specRev = 4
 	h := newRemoteHarness(t, srv)
 	st, lines := mkSignedStream(t, h, "main", 1)
 	srv.addStream(st, lines)
@@ -1410,7 +1451,8 @@ func TestRemoteAuthSession(t *testing.T) {
 	// Right secret → session opens.
 	h.remoteHex = strings.Repeat("ab", 32)
 	rc, logs = h.runCmd("ls-remote", "10.0.0.2:4748")
-	if rc != 0 || len(logs) != 1 || !strings.HasPrefix(logs[0], "flint: stream main id=") {
+	if rc != 0 || len(logs) != 2 || logs[0] != "flint: remote spec_rev=4" ||
+		!strings.HasPrefix(logs[1], "flint: stream main id=") {
 		t.Fatalf("authed ls-remote: rc=%d logs=%v", rc, logs)
 	}
 
@@ -1741,12 +1783,61 @@ func TestRemotePushHistoryOnlyServerKeepsAppendCompatibility(t *testing.T) {
 	if rc != 0 {
 		t.Fatalf("push to history-only server: rc=%d logs=%v", rc, logs)
 	}
-	mustOneLog(t, logs, "flint: push ok stream=main changes=1")
+	if len(logs) != 2 ||
+		logs[0] != "flint: remote spec_rev=unannounced content=unannounced degraded=history-only unknown-op=blob_read" ||
+		logs[1] != "flint: push ok stream=main changes=1" {
+		t.Fatalf("history-only degradation logs=%v", logs)
+	}
 	if len(srv.blobs) != 0 {
 		t.Fatalf("history-only server received %d blobs", len(srv.blobs))
 	}
 	if len(srv.streams) != 1 {
 		t.Fatalf("push did not create the stream: %d", len(srv.streams))
+	}
+}
+
+func TestRemoteSpecRevUnknownOpEvidence(t *testing.T) {
+	cases := []struct {
+		name    string
+		specRev any
+		want    string
+	}{
+		{"rev3 history-only", 3, "flint: remote spec_rev=3 content=none degraded=history-only unknown-op=blob_read"},
+		{"rev4 upstream", 4, "flint: remote spec_rev=4 content=upstream-manifest degraded=history-only unknown-op=blob_read"},
+		{"unannounced peer", nil, "flint: remote spec_rev=unannounced content=unannounced degraded=history-only unknown-op=blob_read"},
+		{"non-integer spec_rev", 3.5, "flint: remote spec_rev=unannounced content=unannounced degraded=history-only unknown-op=blob_read"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newFakeServer()
+			srv.disableBlobs = true
+			srv.specRev = tc.specRev
+			h := newRemoteHarness(t, srv)
+			commitSampleForBlobTest(t, h)
+			rc, logs := h.runCmd("push", "--remote=10.0.0.2:4748", "--stream=main")
+			if rc != 0 {
+				t.Fatalf("push rc=%d logs=%v", rc, logs)
+			}
+			if len(logs) != 2 || logs[0] != tc.want || logs[1] != "flint: push ok stream=main changes=1" {
+				t.Fatalf("logs=%v, want degradation %q then push ok", logs, tc.want)
+			}
+		})
+	}
+}
+
+func TestRemoteLsRemotePrintsAnnouncedSpecRev(t *testing.T) {
+	srv := newFakeServer()
+	srv.specRev = 4
+	h := newRemoteHarness(t, srv)
+	st, lines := mkSignedStream(t, h, "main", 1)
+	srv.addStream(st, lines)
+	rc, logs := h.runCmd("ls-remote", "--remote=10.0.0.2:4748")
+	if rc != 0 {
+		t.Fatalf("ls-remote rc=%d logs=%v", rc, logs)
+	}
+	if len(logs) != 2 || logs[0] != "flint: remote spec_rev=4" ||
+		!strings.HasPrefix(logs[1], "flint: stream main id=") {
+		t.Fatalf("ls-remote logs=%v", logs)
 	}
 }
 

@@ -159,8 +159,10 @@ func boolField(t *testing.T, obj map[string]json.RawMessage, name string) bool {
 	return b
 }
 
-// TestHelloListHeadsGolden replays the pinned host-server transcript against
-// the guest dispatcher and compares every response byte-for-byte.
+// TestHelloListHeadsGolden replays the pinned upstream rev-4 transcript
+// against the guest dispatcher. During the M218 transition the one deliberate
+// byte difference is hello's spec_rev: upstream is 4, while the guest
+// truthfully announces 1. Everything else remains byte-for-byte.
 func TestHelloListHeadsGolden(t *testing.T) {
 	// A store root with an empty streams/ directory.
 	fs := flintstore.NewMemFS()
@@ -185,6 +187,10 @@ func TestHelloListHeadsGolden(t *testing.T) {
 			responses = append(responses, strings.TrimPrefix(line, "< "))
 		}
 	}
+	if len(responses) == 0 || !strings.Contains(responses[0], `"spec_rev":4`) {
+		t.Fatal("upstream hello fixture lost its pinned spec_rev=4")
+	}
+	responses[0] = strings.Replace(responses[0], `"spec_rev":4`, `"spec_rev":1`, 1)
 	conn := &scriptConn{chunks: [][]byte{[]byte(strings.Join(requests, "\n") + "\n")}}
 	serveSession(conn, root, nil)
 	want := strings.Join(responses, "\n") + "\n"
@@ -686,7 +692,7 @@ func TestAuthChallengeGoldenAndGating(t *testing.T) {
 	hello := `{"op":"hello","seq":1,"proto":"FLINT-SYNC/1"}`
 	conn := serveWithCfg(cfg, hello, `{"op":"list","seq":2}`)
 	resps := conn.responses(t)
-	wantHello := `{"seq":1,"ok":true,"proto":"FLINT-SYNC/1","server":"flintd","nonce":"000102030405060708090a0b0c0d0e0f"}`
+	wantHello := `{"seq":1,"ok":true,"proto":"FLINT-SYNC/1","server":"flintd","nonce":"000102030405060708090a0b0c0d0e0f","spec_rev":1}`
 	if lines := strings.Split(strings.TrimSuffix(conn.out.String(), "\n"), "\n"); lines[0] != wantHello {
 		t.Fatalf("hello golden mismatch:\n got: %s\nwant: %s", lines[0], wantHello)
 	}

@@ -247,8 +247,10 @@ func (c *syncClient) uploadBlobsForAtomSets(fs FS, root string, finalAtoms []Sto
 	bodies, pending := map[string][]byte{}, map[string][]byte{}
 	for _, need := range atomNeeds {
 		if err := c.planAtomUpload(fs, root, need, bodies, pending); err != nil {
-			// Keep compatibility with spec_rev-3 history-only servers.
+			// Keep compatibility with pre-content history-only servers, but
+			// say which wire shape caused the degradation.
 			if refusalIs(err, "usage") {
+				c.printBlobUnsupported("blob_read")
 				c.blobUnsupported = true
 				return nil
 			}
@@ -267,6 +269,11 @@ func (c *syncClient) uploadBlobsForAtomSets(fs FS, root string, finalAtoms []Sto
 			continue
 		}
 		if err := c.blobWrite(key, body); err != nil {
+			if refusalIs(err, "usage") {
+				c.printBlobUnsupported("blob_write")
+				c.blobUnsupported = true
+				return nil
+			}
 			return err
 		}
 		// Read back the actual winner in case another writer filled the

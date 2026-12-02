@@ -37,6 +37,11 @@ const (
 	defaultPort  = 4748
 	protoVersion = "FLINT-SYNC/1"
 	serverName   = "flintd"
+	// specRev is the highest upstream flint-server revision this daemon
+	// truthfully serves. The M215 blob_read/blob_write lane is a transitional
+	// VirelaiOS extension outside upstream numbering; rev-2 store_io, rev-3
+	// deposit, and the rev-4 signed-manifest ops are not implemented yet.
+	specRev      = 1
 	maxLineBytes = flintstore.MaxLineBytes
 	nsPerSecond  = int64(1000 * 1000 * 1000)
 	maxIdleExitS = int64(3600)
