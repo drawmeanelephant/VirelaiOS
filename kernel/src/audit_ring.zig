@@ -161,6 +161,19 @@ pub fn Ring(comptime payload_bytes: usize, comptime capacity: usize) type {
             return .{ .count = count, .watermark = next_watermark, .missed = missed, .complete = true };
         }
 
+        /// Restore the empty boot state in place without copying the bounded
+        /// record storage through the caller's stack. Boot/host-test setup only.
+        pub fn reset(self: *@This()) void {
+            @memset(std.mem.asBytes(&self.records), 0);
+            @memset(std.mem.asBytes(&self.sequences), 0);
+            self.oldest_index = 0;
+            self.len = 0;
+            self.next_sequence = 1;
+            self.written_count = 0;
+            self.overwritten_count = 0;
+            self.dropped_count = 0;
+        }
+
         pub fn stats(self: *const @This()) Stats {
             return .{
                 .written = self.written_count,

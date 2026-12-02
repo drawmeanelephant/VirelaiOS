@@ -95,12 +95,12 @@ export fn _start() callconv(.c) noreturn {
     var word: u32 = 1;
     check((threads.wake(&word, 1) catch fatal("wake-before", null)) == 0);
     check((threads.wait(&word, 0, 0) catch fatal("lost-wake", null)) == .changed);
-    check(native.call(74, .{ 2, @intFromPtr(&word), 1, 1, 0, 0 }) == -1);
+    check(native.call(74, .{ 2, @intFromPtr(&word), 1, 1_000_000, 0, 0 }) == -12);
     if (threads.wait(&word, 1, 1)) |_| fatal("precision", null) else |err| check(err == error.UnsupportedPrecision);
     const start = counter();
     check((threads.wait(&word, 1, 1_000_000_000) catch fatal("timeout", null)) == .timed_out);
     check(counter() - start >= frequency());
-    _ = native.consoleChunk("zig-threads: lost-wake=changed fine=refused coarse=not-early\n");
+    _ = native.consoleChunk("zig-threads: lost-wake=changed raw-fine=timed-out wrapper-fine=refused coarse=not-early\n");
     _ = native.consoleChunk("zig-threads: done\n");
     native.exit(0);
 }

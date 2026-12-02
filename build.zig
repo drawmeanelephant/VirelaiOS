@@ -2135,6 +2135,7 @@ pub fn build(b: *std.Build) void {
         // event envelope/taxonomy frozen by card #4005.
         "kernel/src/audit_ring.zig",
         "kernel/src/audit_envelope.zig",
+        "kernel/src/audit_journal.zig",
         "kernel/src/app_timers.zig",
         "kernel/src/arp.zig",
         "kernel/src/console.zig",

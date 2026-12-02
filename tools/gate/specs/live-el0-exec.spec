@@ -242,7 +242,7 @@ echo rx-zig-threads-ok
 EOF
 vgate_run threads -- --script '$RUN_DIR/threads.txt' --script-after 'tasks user-el0 reaped' --script2 '$RUN_DIR/threads-after.txt' --script2-after 'procs ZTHREAD.BIN exited status=0' --script2-delay 1 --script-expect 'rx-zig-threads-ok' --timeout 180
 vgate_assert threads serial-exact 'zig-threads: independent=16 joined=16 count=64 capacity=refused' 1
-vgate_assert threads serial-exact 'zig-threads: lost-wake=changed fine=refused coarse=not-early' 1
+vgate_assert threads serial-exact 'zig-threads: lost-wake=changed raw-fine=timed-out wrapper-fine=refused coarse=not-early' 1
 vgate_assert threads serial-exact 'zig-threads: done' 1
 vgate_assert threads serial-absent '[EXC]'
 vgate_assert threads serial-absent 'zig-threads: FAIL'
