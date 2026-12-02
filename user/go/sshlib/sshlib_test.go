@@ -853,7 +853,7 @@ func TestClientChannelIllegalTransitions(t *testing.T) {
 			return w.B
 		}(), "", nil},
 		{"exec/unknown msg 200", "exec", []byte{200}, "", nil},
-		{"exec/newkeys mid-session (observed)", "exec", []byte{MsgNewKeys}, "", nil},
+		{"exec/newkeys mid-session refused", "exec", []byte{MsgNewKeys}, "UnexpectedMessage", nil},
 		{"exec/empty payload ignored", "exec", nil, "", nil},
 	}
 	for _, tc := range cases {

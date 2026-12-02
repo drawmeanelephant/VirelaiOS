@@ -34,6 +34,9 @@ public final class SSHClient {
         /// The parsed `--net-tcp-connect-ssh-keys` script, evaluated against
         /// the decrypted channel stream once the shell is live.
         public var keyScript: SSHKeyScript?
+        /// Number of complete RFC 4253 rekeys to perform after publickey
+        /// authentication and before opening the session channel.
+        public var rekeysBeforeChannel: Int
         public var cookieOverride: [UInt8]?
         public var ephemeralOverride: [UInt8]?
         public var versionLine: String
@@ -45,6 +48,7 @@ public final class SSHClient {
             execCommand: String = "echo VIRELAI-SSH-SERVER-OK-ARGV2",
             pty: (cols: UInt32, rows: UInt32)? = nil,
             keyScript: SSHKeyScript? = nil,
+            rekeysBeforeChannel: Int = 0,
             cookieOverride: [UInt8]? = nil,
             ephemeralOverride: [UInt8]? = nil,
             versionLine: String = "SSH-2.0-VirelaiOS_1.0"
@@ -55,6 +59,7 @@ public final class SSHClient {
             self.execCommand = execCommand
             self.pty = pty
             self.keyScript = keyScript
+            self.rekeysBeforeChannel = rekeysBeforeChannel
             self.cookieOverride = cookieOverride
             self.ephemeralOverride = ephemeralOverride
             self.versionLine = versionLine
@@ -94,6 +99,12 @@ public final class SSHClient {
     private var recvCipher: SSHOpenSSHCipher?
     private var sendSeq: UInt64 = 0
     private var recvSeq: UInt64 = 0
+    private var rekeyActive = false
+    private var rekeySentInit = false
+    private var rekeyRecvInit = false
+    private var rekeysRemaining = 0
+    private var rekeysCompleted = 0
+    private var pendingChannelOpen = false
     private var serverChannel: UInt32 = 0
     private var localChannel: UInt32 = 0
     private var authed = false
@@ -123,6 +134,7 @@ public final class SSHClient {
             rawRepresentation: Data(config.userKeySeed)
         )
         keyScript = config.keyScript
+        rekeysRemaining = config.rekeysBeforeChannel
     }
 
     public var isClosed: Bool { phase == .closed || phase == .failed }
@@ -370,16 +382,22 @@ public final class SSHClient {
             fail("host-key signature does not verify")
             return
         }
-        sessionId = h
+        // RFC 4253 §7.2: session_id is the first exchange hash forever;
+        // every rekey derives from its own H plus that original identifier.
+        if sessionId.isEmpty { sessionId = h }
         pendingSendKey = SSHKDF.deriveKey(
             length: SSHOpenSSHCipher.keyLength, kMpint: kMpint, h: h,
-            letter: Character("C").asciiValue!, sessionId: h
+            letter: Character("C").asciiValue!, sessionId: sessionId
         )
         pendingRecvKey = SSHKDF.deriveKey(
             length: SSHOpenSSHCipher.keyLength, kMpint: kMpint, h: h,
-            letter: Character("D").asciiValue!, sessionId: h
+            letter: Character("D").asciiValue!, sessionId: sessionId
         )
-        log("ecdh reply accepted; host key pinned")
+        if rekeyActive {
+            log("rekey ecdh reply accepted; host key pinned")
+        } else {
+            log("ecdh reply accepted; host key pinned")
+        }
     }
 
     private func sendServiceAndAuth() {
@@ -584,9 +602,89 @@ public final class SSHClient {
         }
     }
 
+    private func startRekey() {
+        guard phase == .encrypted, sendCipher != nil, !rekeyActive else { return }
+        rekeyActive = true
+        rekeySentInit = true
+        rekeyRecvInit = false
+        rekeysRemaining -= 1
+        sendKexInit()
+        log("rekey kexinit sent")
+    }
+
+    private func disconnectPayload(reason: UInt32, message: String) -> [UInt8] {
+        var w = SSHWriter()
+        w.byte(SSHServer.msgDisconnect)
+        w.uint32(reason)
+        w.string(message)
+        w.string("en")
+        return w.bytes
+    }
+
+    private func refuseConcurrentRekey() {
+        sendPacket(disconnectPayload(reason: 3, message: "concurrent rekey"))
+        fail("concurrent rekey")
+    }
+
+    private func handleRekeyKexInit(_ payload: [UInt8]) {
+        if rekeyRecvInit {
+            refuseConcurrentRekey()
+            return
+        }
+        if !rekeyActive { rekeyActive = true }
+        guard parseServerKexInit(payload) else { return }
+        rekeyRecvInit = true
+        if !rekeySentInit {
+            rekeySentInit = true
+            sendKexInit()
+            log("rekey kexinit sent")
+        }
+        log("rekey kexinit received")
+        sendECDHInit()
+    }
+
+    private func handleRekeyNewkeys(_ payload: [UInt8]) {
+        guard payload == [SSHServer.msgNewKeys] else {
+            fail("malformed rekey NEWKEYS")
+            return
+        }
+        guard rekeyActive, pendingRecvKey.count == SSHOpenSSHCipher.keyLength else {
+            fail("rekey NEWKEYS before reply")
+            return
+        }
+        recvCipher = SSHOpenSSHCipher(key: pendingRecvKey)
+        sendPacket([SSHServer.msgNewKeys])
+        sendCipher = SSHOpenSSHCipher(key: pendingSendKey)
+        pendingRecvKey = []
+        pendingSendKey = []
+        rekeyActive = false
+        rekeySentInit = false
+        rekeyRecvInit = false
+        rekeysCompleted += 1
+        log("rekey complete \(rekeysCompleted); cipher installed")
+        if rekeysRemaining > 0 {
+            startRekey()
+        } else if pendingChannelOpen {
+            pendingChannelOpen = false
+            sendChannelOpen()
+        }
+    }
+
     private func handleEncrypted(_ payload: [UInt8]) {
         guard let kind = payload.first else { return }
         switch kind {
+        case SSHServer.msgKexInit:
+            handleRekeyKexInit(payload)
+        case SSHServer.msgKexEcdhReply:
+            guard rekeyActive else {
+                fail("KEX_ECDH_REPLY outside rekey")
+                return
+            }
+            handleECDHReply(payload)
+        case SSHServer.msgKexEcdhInit:
+            fail("KEX_ECDH_INIT sent to a client")
+        case SSHServer.msgNewKeys:
+            handleRekeyNewkeys(payload)
         case SSHServer.msgIgnore, SSHServer.msgDebug:
             break
         case SSHServer.msgDisconnect:
@@ -600,7 +698,12 @@ public final class SSHClient {
         case SSHServer.msgUserauthSuccess:
             authed = true
             log("publickey accepted user=\(config.user) key=ssh-ed25519")
-            sendChannelOpen()
+            if rekeysRemaining > 0 {
+                pendingChannelOpen = true
+                startRekey()
+            } else {
+                sendChannelOpen()
+            }
         case SSHServer.msgChannelOpenConfirmation:
             var r = SSHReader(payload)
             _ = try? r.byte()
