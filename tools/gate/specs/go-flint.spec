@@ -69,6 +69,11 @@
 # the task-slot/file-channel reclamation race the M103 gate relies on
 # vi.Sleep(1) to absorb (observed: `gosh: FLINT.ELF: not found` +
 # stream_missing on the immediately-next invocation after a socket session).
+# M218a (#4036) pins that upstream oracle at rev=492ec039/SPECREV=4, asserts
+# `flint: remote spec_rev=4` in run 11, uses runs 28/29 to prove the guest
+# daemon's transitional `spec_rev=1` plus named unknown-op refusal, and runs
+# a real pinned rev-3 upstream flintd on lane 4753 in run 32 so the guest
+# prints its rev-3/history-only unknown-blob-op degradation.
 #
 # Runs 14-15 (M101c #2315): the install seam. The publisher artifact is
 # the SIGNED release Change — a stream `rel` whose head covers
@@ -316,6 +321,12 @@ vgate_file script-13.txt <<'EOF'
 net ip 10.0.0.1
 net arp 10.0.0.2
 exec GOSH.ELF -c "source /host/FLINTJ/13.SH"
+EOF
+
+vgate_file script-32.txt <<'EOF'
+net ip 10.0.0.1
+net arp 10.0.0.2
+exec GOSH.ELF -c "source /host/FLINTJ/32.SH"
 EOF
 
 # One GOSH.ELF -c pipeline: monitor `exec` lines all feed at boot —
@@ -763,6 +774,17 @@ flintd_rev = subprocess.run(
     ["git", "-C", flint_server_dir, "rev-parse", "HEAD"],
     capture_output=True, text=True,
 ).stdout.strip()
+# M218a pins the upstream rev-4 oracle exactly; do not silently chase a
+# moving flint-server main. spec-r4 is the upstream revision name, but no
+# such git tag had been published when pinned.
+PINNED_FLINT_SERVER_REV = "492ec039c81213f495d33af6eeeda8f39cd09e07"
+if flintd_rev != PINNED_FLINT_SERVER_REV:
+    sys.exit("flint-server oracle drift: HEAD=%s, pinned=%s" %
+             (flintd_rev, PINNED_FLINT_SERVER_REV))
+specrev_path = os.path.join(flint_server_dir, "SPECREV")
+specrev = open(specrev_path, encoding="utf-8").read().strip()
+if specrev != "4":
+    sys.exit("flint-server SPECREV=%s, pinned oracle wants 4" % specrev)
 subprocess.check_call(["zig", "build"], cwd=flint_server_dir)
 flintd = os.path.join(flint_server_dir, "zig-out", "bin", "flintd")
 if not os.path.isfile(flintd):
@@ -828,7 +850,53 @@ for _ in range(100):
         time.sleep(0.1)
 if not flintd_up:
     sys.exit("flintd did not come up on 127.0.0.1:4749 (see flintd.log)")
-print("flintd: serving %s on 127.0.0.1:4749 pid=%d rev=%s" % (flintd_store, flintd_proc.pid, flintd_rev))
+print("flintd: serving %s on 127.0.0.1:4749 pid=%d rev=%s spec_rev=%s" % (flintd_store, flintd_proc.pid, flintd_rev, specrev))
+
+# Run 32's compatibility peer is the real upstream server at the rev-3
+# introduction commit, not a patched rev-4 binary. It is built fresh in the
+# run directory from the pinned commit's git archive; this is a history-only
+# fixture, while 492ec039/SPECREV=4 above remains the adoption oracle.
+PINNED_FLINT_SERVER_REV3 = "4ce827e969224f8f2265b0d3d72fd21efae3a402"
+rev3_root = os.path.join(run, "flint-server-r3")
+os.makedirs(rev3_root, exist_ok=True)
+rev3_archive = subprocess.check_output(
+    ["git", "-C", flint_server_dir, "archive", PINNED_FLINT_SERVER_REV3])
+subprocess.run(["tar", "-x", "-C", rev3_root], input=rev3_archive, check=True)
+rev3_specrev = open(os.path.join(rev3_root, "SPECREV"), encoding="utf-8").read().strip()
+if rev3_specrev != "3":
+    sys.exit("rev-3 compatibility fixture SPECREV=%s, want 3" % rev3_specrev)
+subprocess.check_call(["zig", "build"], cwd=rev3_root)
+rev3_flintd = os.path.join(rev3_root, "zig-out", "bin", "flintd")
+if not os.path.isfile(rev3_flintd):
+    sys.exit("rev-3 flintd missing after zig build (expected " + rev3_flintd + ")")
+rev3_store = os.path.join(run, "flintd-r3-store")
+os.makedirs(os.path.join(rev3_store, "streams"), exist_ok=True)
+subprocess.run([sys.executable,
+                os.path.join("tools", "lib", "port_guard.py"),
+                "4753"],
+               check=True)
+time.sleep(0.2)
+rev3_log = open(os.path.join(run, "flintd-r3.log"), "wb")
+rev3_proc = subprocess.Popen(
+    [rev3_flintd, "serve", "--store=" + rev3_store,
+     "--listen=127.0.0.1:4753"],
+    stdout=rev3_log, stderr=subprocess.STDOUT, start_new_session=True,
+)
+rev3_up = False
+for _ in range(100):
+    try:
+        s3 = socket.create_connection(("127.0.0.1", 4753), 0.2)
+        s3.close()
+        rev3_up = True
+        break
+    except OSError:
+        if rev3_proc.poll() is not None:
+            break
+        time.sleep(0.1)
+if not rev3_up:
+    sys.exit("rev-3 flintd did not come up on 127.0.0.1:4753 (see flintd-r3.log)")
+print("flintd-r3: serving %s on 127.0.0.1:4753 pid=%d rev=%s spec_rev=%s" %
+      (rev3_store, rev3_proc.pid, PINNED_FLINT_SERVER_REV3, rev3_specrev))
 
 
 def stage_sync_share(share_dir, auth_hex, script_name, script_body):
@@ -872,6 +940,27 @@ stage_sync_share(
     "cd" * 32,
     "13.SH",
     "FLINT.ELF clone 10.0.0.2:4749 main\n",
+)
+
+# M218a (#4036): a small content-bearing workspace whose push must degrade
+# visibly when the real rev-3 peer refuses the transitional blob verbs. The
+# server has no auth key, so the rev signal comes straight from its hello.
+stage_sync_share(
+    os.path.join(run, "specrev-share"),
+    AUTH_KEY_HEX,
+    "32.SH",
+    "FLINT.ELF init --name=w --src=/host/SRCTRUTH\n"
+    "FLINT.ELF add /host/SRCTRUTH\n"
+    "FLINT.ELF commit -m specrev\n"
+    "FLINT.ELF push --remote=10.0.0.2:4753 --stream=main\n",
+)
+specrev_src = os.path.join(run, "specrev-share", "SRCTRUTH")
+os.makedirs(specrev_src, exist_ok=True)
+open(os.path.join(specrev_src, "calc.go"), "w", encoding="utf-8").write(
+    "package calc\n\n"
+    "func Add(a int, b int) int {\n"
+    "\treturn a + b\n"
+    "}\n"
 )
 
 # ---- M101c (#2315): the release stream + install shares -------------------
@@ -2027,6 +2116,7 @@ vgate_run 11 -- \
     --script-expect 'flint: clone ok stream=main changes=1' \
     --script-expect-tail 3 --timeout 180
 
+vgate_assert 11 serial-contains 'flint: remote spec_rev=4'
 vgate_assert 11 serial-contains 'flint: stream main id=0199de2d-dc00-7000-8000-00000000a010 head=0199de2d-dc00-7000-8000-00000000a001'
 vgate_assert 11 serial-contains 'flint: clone ok stream=main changes=1'
 vgate_assert 11 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
@@ -3115,7 +3205,7 @@ vgate_assert 28 serial-contains 'flintd: session close'
 vgate_assert 28 serial-absent '[EXC] parking:'
 vgate_assert 28 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
 vgate_assert 28 output-contains 'NET-TCP-STREAM: ENABLED'
-vgate_assert 28 output-contains 'FLINTD-PROBE: ok hello proto=FLINT-SYNC/1 server=flintd'
+vgate_assert 28 output-contains 'FLINTD-PROBE: ok hello proto=FLINT-SYNC/1 server=flintd spec_rev=1'
 vgate_assert 28 output-contains 'FLINTD-PROBE: ok list streams=3'
 vgate_assert 28 output-contains 'FLINTD-PROBE: ok open name=seed head='
 vgate_assert 28 output-contains 'FLINTD-PROBE: ok heads matches open'
@@ -3123,6 +3213,7 @@ vgate_assert 28 output-contains 'FLINTD-PROBE: ok read default changes=256 more=
 vgate_assert 28 output-contains 'FLINTD-PROBE: ok read paged raw=300 verified=300'
 vgate_assert 28 output-contains 'FLINTD-PROBE: ok coalesced two requests one write'
 vgate_assert 28 output-contains 'FLINTD-PROBE: ok fragmented request bytes='
+vgate_assert 28 output-contains 'FLINTD-PROBE: ok unknown op refused usage detail=unknown op'
 vgate_assert 28 output-contains 'FLINTD-PROBE: ok recovered contiguous suffix and record head='
 vgate_assert 28 output-contains 'FLINTD-PROBE: ok create/append stale_head sig_invalid message_invalid atomic batch'
 vgate_assert 28 output-contains 'FLINTD-PROBE: ok auth not enabled refuses usage'
@@ -3187,7 +3278,8 @@ transcript = open(os.path.join(run, "flintd-transcript.txt"), "r", encoding="utf
 for needle in ('"op":"read"', '"refuse":"change_missing"', '"refuse":"stream_torn"',
                '"refuse":"store_too_large"', '"op":"append"', '"op":"create"',
                '"refuse":"stale_head"', '"refuse":"sig_invalid"',
-               '"refuse":"message_invalid"', '"refuse":"stream_exists"'):
+               '"refuse":"message_invalid"', '"refuse":"stream_exists"', '"spec_rev":1',
+               '"op":"m218_unknown_op"'):
     if needle not in transcript:
         sys.exit("transcript missing %s" % needle)
 if "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60" in transcript:
@@ -3273,7 +3365,7 @@ vgate_assert 29 serial-contains ' name=stream_exists'
 vgate_assert 29 serial-contains 'flintd: session close'
 vgate_assert 29 serial-absent '[EXC] parking:'
 vgate_assert 29 output-contains 'NET-TCP-STREAM: ENABLED'
-vgate_assert 29 output-contains 'FLINTD-PROBE: ok hello challenge nonce=16 bytes'
+vgate_assert 29 output-contains 'FLINTD-PROBE: ok hello challenge nonce=16 bytes spec_rev=1'
 vgate_assert 29 output-contains 'FLINTD-PROBE: ok protected verb refused auth_required'
 vgate_assert 29 output-contains 'FLINTD-PROBE: ok authenticated'
 vgate_assert 29 output-contains 'FLINTD-PROBE: ok author_not_allowed left the log unchanged'
@@ -3404,4 +3496,39 @@ out = open(os.path.join(run, "run-31.out"), errors="replace").read()
 if "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60" in out:
     sys.exit("FAIL: signing seed hex reached run-31.out")
 print("run-31 rename/mv stage, render, commit, and checkout round-trip verified")
+PY
+
+# ---- 32: M218a rev-3 upstream peer degrades content transfer visibly ------
+vgate_run 32 -- \
+    --cvc-file '$RUN_DIR/specrev-share' \
+    --virtio-fs '$RUN_DIR/specrev-share' \
+    --net '$RUN_DIR/cap32.bin' --net-arp-respond 10.0.0.2 \
+    --net-tcp-respond 10.0.0.2:4753:relay --net-tcp-respond-relay 127.0.0.1:4753 \
+    --script '$RUN_DIR/script-32.txt' \
+    --script-expect 'flint: push ok stream=main changes=1' \
+    --script-expect-tail 3 --timeout 180
+
+vgate_assert 32 serial-contains 'flint: remote spec_rev=3 content=none degraded=history-only unknown-op=blob_read'
+vgate_assert 32 serial-contains 'flint: push ok stream=main changes=1'
+vgate_assert 32 serial-absent '[EXC] parking:'
+vgate_assert 32 python <<'PY'
+import json, os, sys
+run = os.environ["RUN_DIR"]
+store = os.path.join(run, "flintd-r3-store")
+streams = os.path.join(store, "streams")
+names = sorted(os.listdir(streams))
+if len(names) != 2 or not any(n.endswith(".json") for n in names) or not any(n.endswith(".jsonl") for n in names):
+    sys.exit("rev-3 peer did not receive exactly one stream: %r" % names)
+if os.path.exists(os.path.join(store, "blobs")):
+    sys.exit("rev-3 history-only peer unexpectedly carries a blobs lane")
+rec_name = next(n for n in names if n.endswith(".json"))
+rec = json.load(open(os.path.join(streams, rec_name), encoding="utf-8"))
+log_name = rec_name[:-5] + ".jsonl"
+lines = open(os.path.join(streams, log_name), encoding="utf-8").read().splitlines()
+if rec.get("name") != "main" or len(lines) != 1 or rec.get("head") != json.loads(lines[0]).get("id"):
+    sys.exit("rev-3 history append is wrong: record=%r lines=%d" % (rec, len(lines)))
+out = open(os.path.join(run, "run-32.out"), errors="replace").read()
+if "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60" in out:
+    sys.exit("FAIL: signing seed hex reached run-32.out")
+print("run-32 rev-3 history-only degradation verified: signed history landed, no content lane")
 PY

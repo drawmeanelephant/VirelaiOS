@@ -192,7 +192,7 @@ func (s *session) handleHello(seq uint64, obj map[string]json.RawMessage) ([]byt
 	s.helloDone = true
 	if s.cfg.authKey == nil {
 		s.authed = true
-		return jsonLine(helloResponse{Seq: seq, OK: true, Proto: protoVersion, Server: serverName}), false
+		return jsonLine(helloResponse{Seq: seq, OK: true, Proto: protoVersion, Server: serverName, SpecRev: specRev}), false
 	}
 	s.authed = false
 	if err := randomFn(s.nonce[:]); err != nil {
@@ -200,7 +200,7 @@ func (s *session) handleHello(seq uint64, obj map[string]json.RawMessage) ([]byt
 	}
 	s.nonceHex = encodeHex(s.nonce[:])
 	return jsonLine(helloResponse{
-		Seq: seq, OK: true, Proto: protoVersion, Server: serverName, Nonce: s.nonceHex,
+		Seq: seq, OK: true, Proto: protoVersion, Server: serverName, Nonce: s.nonceHex, SpecRev: specRev,
 	}), false
 }
 
@@ -573,11 +573,12 @@ func refusalForStoreError(seq uint64, err error) []byte {
 // ---------------------------------------------------------------------------
 
 type helloResponse struct {
-	Seq    uint64 `json:"seq"`
-	OK     bool   `json:"ok"`
-	Proto  string `json:"proto"`
-	Server string `json:"server"`
-	Nonce  string `json:"nonce,omitempty"`
+	Seq     uint64 `json:"seq"`
+	OK      bool   `json:"ok"`
+	Proto   string `json:"proto"`
+	Server  string `json:"server"`
+	Nonce   string `json:"nonce,omitempty"`
+	SpecRev int    `json:"spec_rev"`
 }
 
 type okResponse struct {

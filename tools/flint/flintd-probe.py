@@ -363,9 +363,11 @@ def auth_mode(args):
         nonce = obj.get("nonce")
         if obj.get("proto") != "FLINT-SYNC/1" or obj.get("server") != "flintd":
             raise RuntimeError("auth hello shape: %r" % obj)
+        if obj.get("spec_rev") != 1:
+            raise RuntimeError("auth hello spec_rev = %r, want 1" % obj.get("spec_rev"))
         if not isinstance(nonce, str) or len(nonce) != 32:
             raise RuntimeError("hello did not carry a 16-byte nonce: %r" % obj)
-        note("hello challenge nonce=%d bytes" % (len(nonce) // 2))
+        note("hello challenge nonce=%d bytes spec_rev=1" % (len(nonce) // 2))
 
         _, obj = wire.request({"op": "list"})
         expect_refuse(wire, obj, "auth_required", "list before auth")
@@ -475,7 +477,9 @@ def main(argv):
         expect_ok(wire, obj, "hello")
         if obj.get("proto") != "FLINT-SYNC/1" or obj.get("server") != "flintd":
             raise RuntimeError("hello shape: %r" % obj)
-        note("hello proto=FLINT-SYNC/1 server=flintd")
+        if obj.get("spec_rev") != 1:
+            raise RuntimeError("hello spec_rev = %r, want 1" % obj.get("spec_rev"))
+        note("hello proto=FLINT-SYNC/1 server=flintd spec_rev=1")
 
         _, obj = wire.request({"op": "list"})
         expect_ok(wire, obj, "list")
@@ -570,6 +574,14 @@ def main(argv):
         wire.send_raw(b'{"op":\n')
         obj = wire.response(0)
         expect_refuse(wire, obj, "usage", "malformed json")
+
+        # Unknown ops degrade by name instead of disappearing into a closed
+        # connection or a generic parse failure.
+        _, obj = wire.request({"op": "m218_unknown_op"})
+        expect_refuse(wire, obj, "usage", "unknown op")
+        if obj.get("detail") != "unknown op":
+            raise RuntimeError("unknown op detail = %r" % obj.get("detail"))
+        note("unknown op refused usage detail=unknown op")
 
         _, obj = wire.request({"op": "read", "stream":
                                "0199de2d-dc00-7000-8000-00000000ffff"})

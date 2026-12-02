@@ -220,11 +220,23 @@ func (c *syncClient) uploadOptionalFileBlobs(fs FS, root string, atoms []StoredA
 			v2 := need.fileKeys[0]
 			remote, oversized, err := c.readRemoteCandidate(v2)
 			if err != nil {
+				if refusalIs(err, "usage") {
+					c.printBlobUnsupported("blob_read")
+					c.blobUnsupported = true
+					return nil
+				}
 				return err
 			}
 			if remote == nil && !oversized {
-				if err := c.blobWrite(v2, body); err != nil && !refusalIs(err, "store_too_large") {
-					return err
+				if err := c.blobWrite(v2, body); err != nil {
+					if refusalIs(err, "usage") {
+						c.printBlobUnsupported("blob_write")
+						c.blobUnsupported = true
+						return nil
+					}
+					if !refusalIs(err, "store_too_large") {
+						return err
+					}
 				}
 			}
 			break
@@ -247,8 +259,10 @@ func (c *syncClient) uploadBlobsForAtomSets(fs FS, root string, finalAtoms []Sto
 	bodies, pending := map[string][]byte{}, map[string][]byte{}
 	for _, need := range atomNeeds {
 		if err := c.planAtomUpload(fs, root, need, bodies, pending); err != nil {
-			// Keep compatibility with spec_rev-3 history-only servers.
+			// Keep compatibility with pre-content history-only servers, but
+			// say which wire shape caused the degradation.
 			if refusalIs(err, "usage") {
+				c.printBlobUnsupported("blob_read")
 				c.blobUnsupported = true
 				return nil
 			}
@@ -267,6 +281,11 @@ func (c *syncClient) uploadBlobsForAtomSets(fs FS, root string, finalAtoms []Sto
 			continue
 		}
 		if err := c.blobWrite(key, body); err != nil {
+			if refusalIs(err, "usage") {
+				c.printBlobUnsupported("blob_write")
+				c.blobUnsupported = true
+				return nil
+			}
 			return err
 		}
 		// Read back the actual winner in case another writer filled the
@@ -392,6 +411,9 @@ func validateAtomTablesMaterializableWithSource(tables [][]StoredAtom, source fu
 // append or crash recovery could make visible; finalAtoms supplies the
 // optional exact file representations.
 func (c *syncClient) fetchBlobsForAtomSets(fs FS, root string, finalAtoms []StoredAtom, coverageTables ...[]StoredAtom) error {
+	if c.blobUnsupported {
+		return nil
+	}
 	tables := append([][]StoredAtom{finalAtoms}, coverageTables...)
 	atomNeeds, err := blobAtomNeedsForTables(tables...)
 	if err != nil {
@@ -400,6 +422,11 @@ func (c *syncClient) fetchBlobsForAtomSets(fs FS, root string, finalAtoms []Stor
 	staged := map[string][]byte{}
 	for _, atomNeed := range atomNeeds {
 		if err := c.fetchOneAtomBlob(fs, root, atomNeed, staged); err != nil {
+			if refusalIs(err, "usage") {
+				c.printBlobUnsupported("blob_read")
+				c.blobUnsupported = true
+				return nil
+			}
 			return err
 		}
 	}
@@ -422,6 +449,11 @@ func (c *syncClient) fetchBlobsForAtomSets(fs FS, root string, finalAtoms []Stor
 	}
 	for _, fileNeed := range needs {
 		if err := c.fetchOptionalFileBlob(fs, root, fileNeed); err != nil {
+			if refusalIs(err, "usage") {
+				c.printBlobUnsupported("blob_read")
+				c.blobUnsupported = true
+				return nil
+			}
 			if refusalIs(err, "store_too_large") {
 				continue
 			}
