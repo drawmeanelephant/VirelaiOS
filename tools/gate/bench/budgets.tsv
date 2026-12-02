@@ -87,6 +87,21 @@
 # sample: 19822 KiB/s (K=3: 19822/17664/17266); the -75% margin family
 # is kept.
 #
+# card #4002 (same host, 2026-12-01): the protocol-matrix pins. The
+# matrix ran K=3 on this branch after the final fixture shape; per-row
+# samples were tcp6 connects avg_us 695/2124/1396, udp4 echo avg_us
+# 349/1063/522, h2 stream avg_us 1421/1886/1701, tls handshake avg_us
+# 186467/169911/175947, ws echo avg_us 4025/3056/2783, ws bulk KiB/s
+# 1555/1390/3045. Additional same-shape development observations before
+# only the ws-bulk windowing fix were tcp6 193/581, udp4 1742/1331,
+# h2 2385/2545, tls 152670/154178, ws echo 2163/2060; they are cited
+# where they are the best measured baseline. The microsecond rows show
+# host-scheduler noise of up to ~11x on tcp6 and ~5x on udp4 even though
+# each number is already an average over 8/64 round trips, so those rows
+# carry wider named margins; the crypto and protocol rows stay at the
+# corpus's x2/x4 families, and ws-bulk keeps the network rows' -75%
+# throughput family.
+#
 id	cmp	budget	baseline	margin	ref
 boot-shell	<=	4	1	x4	#2485
 gosh-cmd-ls	<=	0.05	0.01	+400%	#2485
@@ -106,3 +121,9 @@ timer-jitter	<=	23480	4696	x5	#3040; new leg, best observed of four boots (tail:
 net-rx	>=	4955.5	19822	-75%	#3156; re-pinned post-M179d 16 KiB receive window, best of K=3 samples 19822/17664/17266 on this host
 net-tx-bulk	>=	1737	6948	-75%	#3877; measured 2026-11-01 on this host (K=3 samples [5038,6948,—] best=6948, same -75% margin as the other rows)
 net-tx	>=	83	332	-75%	#3147; best of 6 same-shape samples across two runs on this host (71/139/176/193/302/332 — ~4.7x spread)
+net-tcp6	<=	3088	193	x16	#4002; best same-shape observation 193, final K=3 695/2124/1396 — sub-ms scheduler noise measured ~11x
+net-udp4	<=	2792	349	x8	#4002; best of K=3 349/1063/522, development samples 1742/1331 — echo cost measured ~5x spread
+h2-stream	<=	5684	1421	x4	#4002; best of K=3 1421/1886/1701, development samples 2385/2545
+tls-handshake	<=	305340	152670	x2	#4002; best same-shape observation 152670, final K=3 186467/169911/175947
+ws-echo	<=	8240	2060	x4	#4002; best same-shape observation 2060, final K=3 4025/3056/2783
+ws-bulk	>=	761.25	3045	-75%	#4002; best of final-shape K=3 1555/1390/3045, same -75% throughput margin family
