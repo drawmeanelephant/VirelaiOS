@@ -198,6 +198,10 @@ type ServerConfig struct {
 	// plane as an interactive session. The callback must be bounded: it runs
 	// synchronously inside Feed.
 	AllowDirectTCPIP func(DirectTarget) bool
+	// DisableSession makes the endpoint refuse a well-formed session open
+	// as an unsupported channel type. The default preserves GOSSHD's shell
+	// profile; single-purpose data endpoints set it.
+	DisableSession bool
 	// Zero selects the RFC hygiene bound (2^20 packets / 1 GiB). Tests and
 	// gates can lower either knob; reaching it starts a rekey instead of
 	// closing the session.
@@ -231,6 +235,7 @@ type Server struct {
 	localWin         uint32
 	winConsumed      uint32
 	execRan          bool
+	authed           bool
 	chanOpen         bool
 	chanKind         channelKind
 	direct           DirectTarget
@@ -693,6 +698,14 @@ func (s *Server) handleEncrypted(payload []byte) {
 	if len(payload) == 0 {
 		return
 	}
+	// RFC 4254's connection protocol starts only after userauth. The
+	// channel plane is the authority-bearing half of the server, so a
+	// pre-auth open/data/window message is a protocol failure, never a
+	// quietly unauthenticated channel.
+	if payload[0] >= MsgGlobalRequest && payload[0] <= MsgChannelFail && !s.authed {
+		s.fail("connection protocol before userauth")
+		return
+	}
 	switch payload[0] {
 	case MsgKexInit:
 		s.handleRekeyKexInit(payload)
@@ -816,6 +829,7 @@ func (s *Server) handleUserauth(payload []byte) {
 		return
 	}
 	s.sendPacket([]byte{MsgUserauthOK})
+	s.authed = true
 	s.cfg.Log("publickey accepted user=" + user + " key=ssh-ed25519")
 }
 
@@ -893,6 +907,11 @@ func (s *Server) handleChannelOpen(payload []byte) {
 	if s.chanOpen {
 		s.sendChannelOpenFail(sender, OpenFailResourceShortage, "channel already open")
 		s.cfg.Log("channel open refused: channel already open")
+		return
+	}
+	if kind == channelKindSession && s.cfg.DisableSession {
+		s.sendChannelOpenFail(sender, OpenFailUnknownChannelType, "unsupported channel type")
+		s.cfg.Log("channel open refused: unsupported channel type")
 		return
 	}
 	if kind == channelKindDirect {
