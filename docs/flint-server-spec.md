@@ -107,7 +107,7 @@ Revision meaning relevant to this migration:
 | absent or non-integer `spec_rev` | `unannounced`; use the `proto` gate and explicit unknown-op evidence, never inference |
 | `spec_rev` 1 or 2 | pre-content history wire (rev 2 adds the `store_io` refusal vocabulary) |
 | `spec_rev` 3 | history-only for content migration; rev 3 adds `deposit` but no content transfer |
-| `spec_rev` 4 | upstream signed-manifest/content-addressed wire: `put_manifest`, `get_manifest`, `blob_put`, `blob_get`, with `manifest_torn`, `blob_missing`, and `blob_malformed` refusals |
+| `spec_rev` 4 | upstream signed-manifest/content-addressed wire: `put_manifest`, `get_manifest`, `blob_put`, `blob_get`; `manifests/<stream>.jsonl` plus sharded `blobs/<2hex>/<62hex>`; `manifest_torn`, `blob_missing`, `blob_malformed`, and `change_too_large` refusals |
 
 The current in-guest `FLINTD.ELF` announces `spec_rev=1`. That is a
 truthful lower revision, not a claim that the legacy content lane is part

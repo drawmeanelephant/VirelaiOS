@@ -235,9 +235,11 @@ and loosens, never tightens, the bound.
 **M218a amendment — upstream rev-4 adoption, not a fork.** The remote content
 wire target is upstream `flint-server` **spec revision 4**: signed manifests
 (`put_manifest`/`get_manifest`) plus content-addressed bodies
-(`blob_put`/`blob_get`), with `manifest_torn`, `blob_missing`, and
-`blob_malformed` as named content refusals. The pinned oracle is upstream
-commit `492ec039c81213f495d33af6eeeda8f39cd09e07`, whose `SPECREV` file is
+(`blob_put`/`blob_get`). The rev-4 store layout adds the signed-inventory
+`manifests/<stream>.jsonl` log and sharded `blobs/<2hex>/<62hex>` content
+files; its named content/oversize refusals include `manifest_torn`,
+`blob_missing`, `blob_malformed`, and `change_too_large`. The pinned oracle
+is upstream commit `492ec039c81213f495d33af6eeeda8f39cd09e07`, whose `SPECREV` file is
 `4`; upstream calls such a revision `spec-r4` by convention, but no such git
 tag had been published when observed on 2026-12-02. The oracle input
 carries the VirelaiOS Proprietary Source-Available License 1.0 (not a
