@@ -369,6 +369,12 @@ func paintChrome(scan []byte, width, height int, clock string) int {
 		tw := seatTextWidth(tag, seatSmallPx)
 		bx -= tw
 		seatText(c, clip, bx, ty, seatSmallPx, tag, rgb)
+		bx -= 6
+	}
+	if tag, rgb, ok := remoteSeatBadge(); ok {
+		tw := seatTextWidth(tag, seatSmallPx)
+		bx -= tw
+		seatText(c, clip, bx, ty, seatSmallPx, tag, rgb)
 	}
 	return written
 }
