@@ -1802,7 +1802,7 @@ test "monitor: syscalls is registered and reports deterministic rows" {
     try std.testing.expectEqualStrings("numbered syscall table and counters", lookup("syscalls").?.help);
     try std.testing.expectEqual(ExecError.none, exec(&mon, &.{"syscalls"}));
     try std.testing.expectEqualStrings(
-        "syscalls: slots=64 implemented=97\n" ++
+        "syscalls: slots=64 implemented=98\n" ++
             "  0 sys_ping calls=0\n" ++
             "  1 sys_write calls=0\n" ++
             "  2 sys_yield calls=0\n" ++
@@ -1903,7 +1903,8 @@ test "monitor: syscalls is registered and reports deterministic rows" {
             "  95 sys_timer_set_ns calls=0\n" ++
             // M196a (#3351): slot 96 is implemented and reportable —
             // the secret provisioning seam is a live syscall.
-            "  96 sys_secret_set calls=0\n",
+            "  96 sys_secret_set calls=0\n" ++
+            "  97 sys_audit_read calls=0\n",
         env.mock.contents(),
     );
 }

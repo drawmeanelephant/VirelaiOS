@@ -43,6 +43,7 @@ const (
 	SlotSleepNs            uintptr = 94
 	SlotTimerSetNs         uintptr = 95
 	SlotSecretSet          uintptr = 96
+	SlotAuditRead          uintptr = 97
 )
 
 type SyscallArgKind uint8
@@ -174,6 +175,7 @@ var SyscallSlots = [...]SyscallSlot{
 	{SlotSleepNs, "sys_sleep_ns", 1, [6]SyscallArg{{Kind: ArgInt}}},
 	{SlotTimerSetNs, "sys_timer_set_ns", 1, [6]SyscallArg{{Kind: ArgInt}}},
 	{SlotSecretSet, "sys_secret_set", 6, [6]SyscallArg{{Kind: ArgRedacted}, {Kind: ArgRedacted}, {Kind: ArgRedacted}, {Kind: ArgRedacted}, {Kind: ArgRedacted}, {Kind: ArgRedacted}}},
+	{SlotAuditRead, "sys_audit_read", 4, [6]SyscallArg{{Kind: ArgInt}, {Kind: ArgInt}, {Kind: ArgPtr}, {Kind: ArgInt}}},
 }
 
 var SyscallVariants = [...]SyscallVariant{

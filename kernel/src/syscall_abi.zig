@@ -189,6 +189,7 @@ pub const slots = [_]Slot{
     // read. Redacted like slot 70: an arg can carry a secret value, so
     // the whole call stays out of strace (never-logged contract).
     row(96, "sys_secret_set", .{ .redacted, .redacted, .redacted, .redacted, .redacted, .redacted }),
+    row(97, "sys_audit_read", .{ .int, .int, .ptr, .int }),
 };
 
 // op-dependent shapes override the base row. No pointed-to output or binary

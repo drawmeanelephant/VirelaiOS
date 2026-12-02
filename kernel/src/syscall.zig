@@ -105,6 +105,8 @@ pub const shared_mmap = @import("shared_mmap.zig"); // M33 SB2 (claim 8878): the
 pub const secret = @import("secret.zig"); // M50 TS5 (issue #1139, ADR 0024 D8): the SECRETS.TXT secret store behind sys_secret_get
 pub const grant = @import("grant.zig"); // M113c (#2419, ADR 0054 Part II): the grant table behind the word gates + slot 89
 pub const measure = @import("measure.zig"); // M113b/c: the receipt format the word-denial lines reuse
+pub const audit_journal = @import("audit_journal.zig"); // M217b (#4032): the bounded ADR 0062 journal behind slot 97
+pub const audit_envelope = @import("audit_envelope.zig"); // M217b: the canonical fixed-size record decoder mirror
 pub const vsock_ctl = @import("vsock_ctl.zig"); // M115d (#2463, ADR 0056): the virelai-ctl/1 session behind slot 93
 pub const road_pops = @import("road_pops.zig"); // M115d (#2463): the tee console the ctl session's markers ride
 
@@ -405,6 +407,18 @@ pub const sys_secret_get: u64 = 70;
 /// `status` reads the asker's own verdict. Excluded from strace like
 /// slot 70 (never-logged contract).
 pub const sys_secret_set: u64 = 96;
+/// M217b (#4032, ADR 0007/0054 amendments): the bounded binary batch
+/// reader for the ADR 0062 action journal — `sys_audit_read(plane,
+/// watermark, ptr, len)`. This is a separate first-free slot rather than
+/// slot-89 op 3 because the journal is evidence for every plane, not a
+/// grant-table administration operation; slot 89 op 2 remains only the
+/// legacy textual denial-receipt compatibility lane.
+pub const sys_audit_read: u64 = 97;
+pub const audit_read_version: u64 = 1;
+pub const audit_read_header_bytes: usize = 96;
+pub const audit_read_max_records: usize = 32;
+pub const audit_read_min_bytes: usize = audit_read_header_bytes + audit_journal.record_bytes;
+pub const audit_read_max_bytes: usize = audit_read_header_bytes + audit_read_max_records * audit_journal.record_bytes;
 /// M50 TS4 (issue #1138, ADR 0024 D6/D10): `sys_tty_net_auth(op, buf, len)` —
 /// slot 71. The delegated net-auth channel: op 0 copies the fresh challenge
 /// OUT, op 1 copies the buffered client reply line OUT, op 2 copies the
@@ -600,6 +614,8 @@ var udp_recv_from_scratch: [udp.recv_from_max]u8 = undefined;
 var grant_admin_scratch: [grant.line_max]u8 = undefined;
 /// M161a: op 2's marshal buffer — the header plus a whole ring's receipts.
 var denial_read_scratch: [8 + grant.denial_ring_len * measure.receipt_max]u8 = undefined;
+var audit_read_entries: [audit_read_max_records]audit_journal.Entry = undefined;
+var audit_read_scratch: [audit_read_max_bytes]u8 = undefined;
 /// Milestone 12 (claim 7483): fixed BSS scratch for TCP send payload.
 var tcp_send_staging: [tcp.payload_max]u8 = undefined;
 /// Milestone 14 (claim 0169): fixed BSS scratch for the clipboard (set
@@ -682,6 +698,7 @@ fn handler_for(comptime number: u64) Handler {
         sys_getpid => handle_getpid,
         sys_scanout_read => handle_scanout_read,
         sys_grant_admin => handle_grant_admin,
+        sys_audit_read => handle_audit_read,
         sys_gpucomp => handle_gpucomp,
         sys_win_open => handle_win_open,
         sys_win_fill => handle_win_fill,
@@ -813,7 +830,7 @@ fn doms_of(number: u64) u5 {
         sys_write => f,
         sys_win_open, sys_win_fill, sys_win_present, sys_win_close, sys_win_move, sys_win_raise, sys_win_get, sys_win_query, sys_win_set_visible, sys_win_fill_batch, sys_win_resize, 48, sys_win_raise_front, sys_win_lower_back, 52, sys_win_set_unsaved, sys_win_set_title, sys_drag_read, sys_font_size => w,
         sys_ipc_send, sys_ipc_recv, sys_poll_event, sys_wait_event, sys_timer_set, sys_timer_cancel, sys_notify, sys_wmctl, sys_timer_set_ns => e,
-        sys_procs, sys_wait, sys_kill, sys_clipboard_set, sys_clipboard_get, sys_audio_info, sys_audio_play, sys_audio_volume, sys_audio_mute, sys_audio_rec_info, sys_audio_rec, sys_pipe_read, sys_pipe_write, 54, sys_mmap, sys_munmap, sys_time, sys_time_set, sys_tty_attach, sys_principal, sys_secret_get, sys_tty_net_auth, sys_getrandom, sys_thread, sys_futex, sys_exnotify, sys_profile, sys_memstat, sys_getpid, sys_scanout_read, sys_gpucomp => k,
+        sys_procs, sys_wait, sys_kill, sys_clipboard_set, sys_clipboard_get, sys_audio_info, sys_audio_play, sys_audio_volume, sys_audio_mute, sys_audio_rec_info, sys_audio_rec, sys_pipe_read, sys_pipe_write, 54, sys_mmap, sys_munmap, sys_time, sys_time_set, sys_tty_attach, sys_principal, sys_secret_get, sys_tty_net_auth, sys_getrandom, sys_thread, sys_futex, sys_exnotify, sys_profile, sys_memstat, sys_getpid, sys_scanout_read, sys_gpucomp, sys_audit_read => k,
         sys_exit => svclock.all_bits,
         else => 0,
     };
@@ -2685,6 +2702,117 @@ fn grant_row_names_caller(pid: usize, row_name: []const u8) bool {
     const pinfo = process.info(pid) orelse return false;
     const take = @min(row_name.len, process.name_max);
     return std.ascii.eqlIgnoreCase(pinfo.name, row_name[0..take]);
+}
+
+/// The audit word is deliberately not routed through the mode-gated
+/// action-word seam: an evidence reader never gains authority merely
+/// because the boot is still in `mode=audit`. The seat writes consent into
+/// GRANTS.TXT; exec measurement plus any manifest ceiling decide whether
+/// this process carries the `audit` word.
+fn audit_reader_authorized(pid: usize) bool {
+    return (process.word_mask(pid) & grant.word_audit) != 0;
+}
+
+/// Name the unauthorized audit-reader refusal in the authoritative
+/// journal: actor/owner are the calling process instance when one exists
+/// (falling back to its uid principal), authority is permission-word
+/// `audit` (bit 10), the object is the machine-scoped journal surface,
+/// and the verb is `request` with result `denied`. The textual receipt
+/// ring remains compatibility diagnostics and is not the authority for
+/// this decision.
+fn write_audit_reader_denial(pid: usize) void {
+    const inst = process.instance(pid) orelse 0;
+    const pr = process.principal(pid) orelse return;
+    const actor = if (inst != 0) audit_journal.processPrincipal(inst) else audit_journal.uidPrincipal(pr.uid);
+    _ = audit_journal.writeOverwrite(.{
+        .actor = actor,
+        .owner = actor,
+        .authority = audit_journal.permissionWordAuthority(@intCast(@ctz(grant.word_audit))),
+        .object_generation = 0,
+        .charge_delta = 0,
+        .plane = .denial,
+        .object_kind = .machine,
+        .verb = .request,
+        .result = .denied,
+        .charge_kind = .none,
+        .object_key = audit_envelope.ObjectKey.empty(),
+    }) catch 0;
+}
+
+fn audit_plane(index: u64) ?audit_envelope.Plane {
+    return switch (index) {
+        0 => .authority,
+        1 => .denial,
+        2 => .lifecycle,
+        3 => .durable,
+        4 => .input_window,
+        else => null,
+    };
+}
+
+fn put_audit_u64(out: []u8, offset: usize, value: u64) void {
+    std.mem.writeInt(u64, out[offset..][0..8], value, .little);
+}
+
+/// Marshal one bounded per-plane batch into the shared scratch. The first
+/// twelve little-endian u64 words are version, plane, first ring sequence,
+/// next watermark, count, completeness, missed count, and the cumulative
+/// written/overwritten/dropped/coalesced/suppressed plane counters. Whole
+/// canonical 104-byte records follow immediately; there are no partial
+/// records. `first_sequence` is zero when count is zero. A false
+/// completeness word means output capacity, not journal loss, ended the
+/// batch; `missed` is the plane-local sequence gap caused by overwrite
+/// before the first retained record.
+fn marshal_audit_batch(plane: audit_envelope.Plane, watermark: u64, capacity: usize) usize {
+    const entries = audit_read_entries[0..capacity];
+    const batch = audit_journal.readPlaneSince(plane, watermark, entries);
+    const accounting = audit_journal.accounting();
+    const plane_index: usize = @intCast(@backingInt(plane));
+    const stats = accounting.planes[plane_index];
+    const first_sequence: u64 = if (batch.count == 0) 0 else entries[0].sequence;
+    const out = audit_read_scratch[0..];
+    put_audit_u64(out, 0, audit_read_version);
+    put_audit_u64(out, 8, @intCast(@backingInt(plane)));
+    put_audit_u64(out, 16, first_sequence);
+    put_audit_u64(out, 24, batch.watermark);
+    put_audit_u64(out, 32, @intCast(batch.count));
+    put_audit_u64(out, 40, if (batch.complete) 1 else 0);
+    put_audit_u64(out, 48, batch.missed);
+    put_audit_u64(out, 56, stats.written);
+    put_audit_u64(out, 64, stats.overwritten);
+    put_audit_u64(out, 72, stats.dropped);
+    put_audit_u64(out, 80, stats.coalesced);
+    put_audit_u64(out, 88, stats.suppressed);
+    var offset = audit_read_header_bytes;
+    for (entries[0..batch.count]) |entry| {
+        out[offset..][0..audit_journal.record_bytes].* = entry.payload;
+        offset += audit_journal.record_bytes;
+    }
+    return offset;
+}
+
+/// `sys_audit_read(plane, watermark, ptr, len)` — copy at most 32 whole
+/// fixed-size records newer than the caller's plane-local watermark. The
+/// caller must carry the measured `audit` grant word. An unauthorized
+/// caller receives EACCES and the refusal itself enters the denial plane
+/// as the machine/request/denied record described above. `len` must cover
+/// the 96-byte header plus at least one 104-byte record; larger buffers
+/// are capacity, not a requirement, and the return value is the exact byte
+/// count copied out.
+fn handle_audit_read(args: Args, _: *exceptions.VectorFrame) u64 {
+    const plane = audit_plane(args[0]) orelse return error_result(.einval);
+    const len: usize = @intCast(args[3]);
+    if (len < audit_read_min_bytes) return error_result(.einval);
+    const pid = process.find_by_task(scheduler.current_id()) orelse return error_result(.eacces);
+    if (!audit_reader_authorized(pid)) {
+        write_audit_reader_denial(pid);
+        return error_result(.eacces);
+    }
+    const fit_records = (len - audit_read_header_bytes) / audit_journal.record_bytes;
+    const capacity = @min(fit_records, audit_read_max_records);
+    const n = marshal_audit_batch(plane, args[1], capacity);
+    if (uaccess.copy_out(args[2], audit_read_scratch[0..n], n) != .ok) return error_result(.efault);
+    return @intCast(n);
 }
 
 /// M113c (#2419, ADR 0054 D7, ADR 0007 amendment): slot 89 —
@@ -6070,4 +6198,129 @@ test "M171b (#3035): slots 24/25 move up to the reply cap — bounds, partial re
     try std.testing.expectEqual(@as(u64, 8192), handle_file_read(.{ @intCast(fd), @intFromPtr(&dst), dst.len, 0, 0, 0 }, &frame));
     try std.testing.expectEqualSlices(u8, big[file_io_max..], dst[0..8192]);
     try std.testing.expectEqual(@as(u64, 0), handle_file_read(.{ @intCast(fd), @intFromPtr(&dst), 8, 0, 0, 0 }, &frame));
+}
+
+test "M217b (#4032): audit batch marshal exposes watermarks counters and loss" {
+    audit_journal.init();
+    defer audit_journal.init();
+
+    for (0..3) |_| {
+        _ = audit_journal.writeOverwrite(.{
+            .actor = audit_journal.kernelPrincipal(),
+            .owner = audit_journal.kernelPrincipal(),
+            .authority = audit_journal.kernelInvariantAuthority(.process_lifecycle),
+            .object_generation = 0,
+            .charge_delta = 0,
+            .plane = .lifecycle,
+            .object_kind = .machine,
+            .verb = .request,
+            .result = .allowed,
+            .charge_kind = .none,
+            .object_key = audit_envelope.ObjectKey.empty(),
+        }) catch unreachable;
+    }
+
+    const n = marshal_audit_batch(.lifecycle, 0, 2);
+    try std.testing.expectEqual(@as(usize, audit_read_header_bytes + 2 * audit_journal.record_bytes), n);
+    const out = audit_read_scratch[0..n];
+    try std.testing.expectEqual(audit_read_version, std.mem.readInt(u64, out[0..8], .little));
+    try std.testing.expectEqual(@as(u64, 2), std.mem.readInt(u64, out[8..16], .little));
+    try std.testing.expectEqual(@as(u64, 1), std.mem.readInt(u64, out[16..24], .little));
+    try std.testing.expectEqual(@as(u64, 2), std.mem.readInt(u64, out[24..32], .little));
+    try std.testing.expectEqual(@as(u64, 2), std.mem.readInt(u64, out[32..40], .little));
+    try std.testing.expectEqual(@as(u64, 0), std.mem.readInt(u64, out[40..48], .little));
+    try std.testing.expectEqual(@as(u64, 0), std.mem.readInt(u64, out[48..56], .little));
+    try std.testing.expectEqual(@as(u64, 3), std.mem.readInt(u64, out[56..64], .little));
+    try std.testing.expectEqual(@as(u64, 0), std.mem.readInt(u64, out[64..72], .little));
+    try std.testing.expectEqual(@as(u64, 0), std.mem.readInt(u64, out[80..88], .little));
+    try std.testing.expectEqual(@as(u64, 0), std.mem.readInt(u64, out[88..96], .little));
+    _ = try audit_envelope.decode(out[audit_read_header_bytes..][0..audit_journal.record_bytes]);
+
+    const rest = marshal_audit_batch(.lifecycle, 2, audit_read_max_records);
+    try std.testing.expectEqual(@as(usize, audit_read_header_bytes + audit_journal.record_bytes), rest);
+    try std.testing.expectEqual(@as(u64, 3), std.mem.readInt(u64, audit_read_scratch[16..24], .little));
+    try std.testing.expectEqual(@as(u64, 3), std.mem.readInt(u64, audit_read_scratch[24..32], .little));
+    try std.testing.expectEqual(@as(u64, 1), std.mem.readInt(u64, audit_read_scratch[32..40], .little));
+    try std.testing.expectEqual(@as(u64, 1), std.mem.readInt(u64, audit_read_scratch[40..48], .little));
+}
+
+test "M217b (#4032): unauthorized audit reader denial shape is authoritative" {
+    audit_journal.init();
+    defer audit_journal.init();
+    const actor = audit_journal.processPrincipal(77);
+    _ = try audit_journal.writeOverwrite(.{
+        .actor = actor,
+        .owner = actor,
+        .authority = audit_journal.permissionWordAuthority(@intCast(@ctz(grant.word_audit))),
+        .object_generation = 0,
+        .charge_delta = 0,
+        .plane = .denial,
+        .object_kind = .machine,
+        .verb = .request,
+        .result = .denied,
+        .charge_kind = .none,
+        .object_key = audit_envelope.ObjectKey.empty(),
+    });
+    var entries: [1]audit_journal.Entry = undefined;
+    const batch = audit_journal.readPlaneSince(.denial, 0, &entries);
+    try std.testing.expectEqual(@as(usize, 1), batch.count);
+    const record = try audit_envelope.decode(&entries[0].payload);
+    try std.testing.expectEqual(audit_envelope.Plane.denial, record.plane);
+    try std.testing.expectEqual(audit_envelope.ObjectKind.machine, record.object_kind);
+    try std.testing.expectEqual(audit_envelope.Verb.request, record.verb);
+    try std.testing.expectEqual(audit_envelope.Result.denied, record.result);
+    try std.testing.expectEqual(actor, record.actor);
+}
+
+test "M217b (#4032): audit read refuses unauthorized caller then serves authorized batch" {
+    userspace.init();
+    init(io_test_writer);
+    _ = scheduler.init();
+    _ = scheduler.register_worker(0x2000);
+    _ = scheduler.register_user(0x3000, 0); // task 2 = process 0 (boot payload)
+    scheduler.start();
+    audit_journal.init();
+    defer audit_journal.init();
+    defer set_user_regions(.{ .base = 0, .len = 0 }, .{ .base = 0, .len = 0 });
+    var frame: exceptions.VectorFrame = @splat(0);
+    try std.testing.expect(scheduler.yield_current());
+    try std.testing.expectEqual(@as(usize, 2), scheduler.current_id());
+
+    var out: [audit_read_min_bytes]u8 = @splat(0);
+    const out_addr = @intFromPtr(&out);
+    set_user_regions(.{ .base = 0, .len = 0 }, .{ .base = out_addr, .len = out.len });
+
+    // Ambient process 0 has no audit word: EACCES, and the refusal itself
+    // is the first denial-plane record.
+    try std.testing.expectEqual(error_result(.eacces), handle_audit_read(.{ 2, 0, out_addr, out.len, 0, 0 }, &frame));
+    var denial_entries: [1]audit_journal.Entry = undefined;
+    const denial_batch = audit_journal.readPlaneSince(.denial, 0, &denial_entries);
+    try std.testing.expectEqual(@as(usize, 1), denial_batch.count);
+    const denial = try audit_envelope.decode(&denial_entries[0].payload);
+    try std.testing.expect(denial.plane == .denial and denial.object_kind == .machine and denial.verb == .request and denial.result == .denied);
+
+    // Give the same measured process the audit word and one lifecycle
+    // record; the syscall then copies exactly the header plus that whole
+    // record through the armed user window.
+    process.set_grant(0, process.word_ambient | grant.word_audit, process.word_ambient | grant.word_audit, @as([32]u8, @splat(0)), true);
+    _ = try audit_journal.writeOverwrite(.{
+        .actor = audit_journal.kernelPrincipal(),
+        .owner = audit_journal.processPrincipal(1),
+        .authority = audit_journal.kernelInvariantAuthority(.process_lifecycle),
+        .object_generation = 1,
+        .charge_delta = 0,
+        .plane = .lifecycle,
+        .object_kind = .process,
+        .verb = .create,
+        .result = .allowed,
+        .charge_kind = .objects,
+        .object_key = audit_envelope.ObjectKey.fromU64(0),
+    });
+    const n = handle_audit_read(.{ 2, 0, out_addr, out.len, 0, 0 }, &frame);
+    try std.testing.expectEqual(@as(u64, audit_read_min_bytes), n);
+    try std.testing.expectEqual(audit_read_version, std.mem.readInt(u64, out[0..8], .little));
+    try std.testing.expectEqual(@as(u64, 2), std.mem.readInt(u64, out[8..16], .little));
+    try std.testing.expectEqual(@as(u64, 1), std.mem.readInt(u64, out[32..40], .little));
+    const record = try audit_envelope.decode(out[audit_read_header_bytes..][0..audit_journal.record_bytes]);
+    try std.testing.expect(record.plane == .lifecycle and record.object_kind == .process and record.verb == .create);
 }

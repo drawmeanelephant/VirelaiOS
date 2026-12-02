@@ -158,7 +158,7 @@ test "syscall: M94 trace and profile control and remaining observability stub ar
 
 test "syscall: ABI metadata covers every registered row without pointers" {
     const abi = syscall.abi;
-    try std.testing.expectEqual(@as(usize, 97), abi.slots.len);
+    try std.testing.expectEqual(@as(usize, 98), abi.slots.len);
     for (&abi.slots, 0..) |slot, index| {
         try std.testing.expectEqual(index, slot.number);
         try std.testing.expectEqualStrings(slot.name(), entry_info(index).?.name);
@@ -180,7 +180,7 @@ test "syscall: ABI metadata covers every registered row without pointers" {
             try std.testing.expect(earlier.number != item.number or earlier.selector != item.selector or earlier.op != item.op);
         }
     }
-    try std.testing.expect(abi.lookup(97) == null); // first free slot after M196a's slot-96 provisioning row; 89 was ADR 0054's reservation
+    try std.testing.expect(abi.lookup(98) == null); // first free slot after M217b's slot-97 audit reader; 89 was ADR 0054's reservation
     try std.testing.expectEqual(abi.ArgKind.string, abi.shape(79, .{ 0, 0, 0, 0, 0, 0 }).?.args[1].kind);
     try std.testing.expectEqual(abi.ArgKind.fd, abi.shape(80, .{ 2, 0, 0, 0, 0, 0 }).?.args[1].kind);
     try std.testing.expectEqual(abi.ArgKind.int, abi.shape(27, .{ 0, 0, 0, 0x8000000000000002, 0, 0 }).?.args[0].kind);
@@ -216,7 +216,7 @@ test "syscall: runtime table has 128 slots and eighty-four registered rows" {
             implemented += 1;
         }
     }
-    try std.testing.expectEqual(@as(usize, 97), implemented);
+    try std.testing.expectEqual(@as(usize, 98), implemented);
     try std.testing.expectEqualStrings("sys_socket", entry_info(80).?.name);
     try std.testing.expectEqualStrings("sys_fs_metadata", entry_info(79).?.name);
     try std.testing.expectEqualStrings("sys_pipe_read", entry_info(sys_pipe_read).?.name);
@@ -313,14 +313,14 @@ test "syscall: adapter decodes x8 and x0-x5 and unknown numbers return ENOSYS" {
     // In-range slots outside the implemented set still return ENOSYS:
     // 89 is implemented (M113c #2419) — a non-process caller gets the
     // slot's own EINVAL rather than ENOSYS; 91/92 landed with M118c
-    // (#2481), 94/95 with card #3036 and 96 with M196a (#3351), so 97 is
-    // the first free slot.
+    // (#2481), 94/95 with card #3036, 96 with M196a (#3351), and 97 with
+    // M217b (#4032), so 98 is the first free slot.
     try std.testing.expect(exceptions.frame_write(&frame, 8, 89));
     try std.testing.expect(handle_svc(&frame, svc_immediate));
     try std.testing.expectEqual(error_result(.einval), exceptions.frame_read(&frame, 0));
     try std.testing.expectEqual(@as(u64, 1), call_count(89));
 
-    try std.testing.expect(exceptions.frame_write(&frame, 8, 97));
+    try std.testing.expect(exceptions.frame_write(&frame, 8, 98));
     try std.testing.expect(handle_svc(&frame, svc_immediate));
     try std.testing.expectEqual(error_result(.enosys), exceptions.frame_read(&frame, 0));
 }
@@ -1439,7 +1439,7 @@ test "syscall: counters are monotonic and report is deterministic" {
     var con = mock.console();
     report(&con);
     try std.testing.expectEqualStrings(
-        "syscalls: slots=64 implemented=97\n" ++
+        "syscalls: slots=64 implemented=98\n" ++
             "  0 sys_ping calls=2\n" ++
             "  1 sys_write calls=0\n" ++
             "  2 sys_yield calls=0\n" ++
@@ -1538,7 +1538,8 @@ test "syscall: counters are monotonic and report is deterministic" {
             "  94 sys_sleep_ns calls=0\n" ++
             "  95 sys_timer_set_ns calls=0\n" ++
             // M196a (#3351): slot 96 is implemented and reportable.
-            "  96 sys_secret_set calls=0\n",
+            "  96 sys_secret_set calls=0\n" ++
+            "  97 sys_audit_read calls=0\n",
         mock.contents(),
     );
 }
@@ -2968,7 +2969,7 @@ test "syscall: slot-65 cmd 22 GPU3D — typed descriptor boundary on the existin
 
     // Slot count/table unchanged: cmd 22 is the only new kernel entry,
     // and it rides slot 65 — the dispatch table itself did not grow.
-    try std.testing.expectEqual(@as(usize, 97), syscall.abi.slots.len);
+    try std.testing.expectEqual(@as(usize, 98), syscall.abi.slots.len);
     gpu3d_device.reset_state();
 }
 
@@ -6306,7 +6307,7 @@ test "syscall: SYS_TIME (slot 66, #1058) returns the firmware wall-clock epoch" 
     // #2398 slot 88 (sys_scanout_read); M111b #2409 slots 89 (the ADR-0054
     // reservation row) + 90 (sys_gpucomp); M118c #2481 slots 91/92
     // (sys_audio_rec_info, sys_audio_rec).
-    try std.testing.expectEqual(@as(usize, 97), syscall.implemented_count);
+    try std.testing.expectEqual(@as(usize, 98), syscall.implemented_count);
 
     const saved_epoch = timer.boot_epoch_secs;
     const saved_ticks = timer.ticks;
@@ -6593,7 +6594,7 @@ test "syscall: M50 TS3 gate table is explicit, bounded, and exactly the ADR 0024
         try std.testing.expect(gate.number < syscall.implemented_count);
         try std.testing.expect(entry_info(gate.number) != null);
     }
-    try std.testing.expectEqual(@as(usize, 97), syscall.implemented_count);
+    try std.testing.expectEqual(@as(usize, 98), syscall.implemented_count);
 }
 
 test "syscall: no slot can raise uid/caps (TS3 consumes caps, adds no setter)" {
