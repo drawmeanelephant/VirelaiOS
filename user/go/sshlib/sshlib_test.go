@@ -1714,3 +1714,446 @@ func TestServerSessionWriteAndClose(t *testing.T) {
 		t.Fatal("second CloseSession emitted packets")
 	}
 }
+
+// --- direct-tcpip channel plane (M220a) ------------------------------------
+
+func directOpenSized(sender, window, maxPkt uint32, host string, port uint32) []byte {
+	var w Writer
+	w.Byte(MsgChannelOpen)
+	w.StrS(ChanDirectTCPIP)
+	w.U32(sender)
+	w.U32(window)
+	w.U32(maxPkt)
+	w.StrS(host)
+	w.U32(port)
+	w.StrS("192.0.2.10")
+	w.U32(5150)
+	return w.B
+}
+
+func bareOpen(typ string, maxPkt uint32) []byte {
+	var w Writer
+	w.Byte(MsgChannelOpen)
+	w.StrS(typ)
+	w.U32(0)
+	w.U32(LocalWindow)
+	w.U32(maxPkt)
+	return w.B
+}
+
+func directServerCfg(t *testing.T, allow func(DirectTarget) bool) ServerConfig {
+	t.Helper()
+	cfg := serverCfg(t)
+	cfg.AllowDirectTCPIP = allow
+	return cfg
+}
+
+func allowRFBDirect(target DirectTarget) bool {
+	return target.Host == "virelai-rfb" && target.Port == 5900
+}
+
+func directClient(t *testing.T, srv *Server, window, maxPkt uint32) *scriptedClient {
+	t.Helper()
+	c := kexedClient(t, srv)
+	out := c.feedEnc(srv.Feed(c.packet(directOpenSized(0, window, maxPkt, "virelai-rfb", 5900))))
+	if len(out) != 1 || out[0][0] != MsgChannelConfirm {
+		t.Fatalf("direct open = %x", out)
+	}
+	return c
+}
+
+func parseConfirm(t *testing.T, p []byte) (recipient, sender, window, maxPkt uint32) {
+	t.Helper()
+	r := Reader{B: p}
+	b, _ := r.Byte()
+	recipient, _ = r.U32()
+	sender, _ = r.U32()
+	window, _ = r.U32()
+	maxPkt, _ = r.U32()
+	if b != MsgChannelConfirm || r.Remaining() != 0 {
+		t.Fatalf("confirm = %x", p)
+	}
+	return recipient, sender, window, maxPkt
+}
+
+func parseOpenFailure(t *testing.T, p []byte) (recipient, reason uint32, message, lang string) {
+	t.Helper()
+	r := Reader{B: p}
+	b, _ := r.Byte()
+	recipient, _ = r.U32()
+	reason, _ = r.U32()
+	message, _ = r.StrUTF8()
+	lang, _ = r.StrUTF8()
+	if b != MsgChannelOpenFail || r.Remaining() != 0 {
+		t.Fatalf("open failure = %x", p)
+	}
+	return recipient, reason, message, lang
+}
+
+func dataPayload(t *testing.T, p []byte) []byte {
+	t.Helper()
+	r := Reader{B: p}
+	b, _ := r.Byte()
+	recip, _ := r.U32()
+	d, ok := r.Str()
+	if b != MsgChannelData || recip != 0 || !ok || r.Remaining() != 0 {
+		t.Fatalf("data packet = %x", p)
+	}
+	return d
+}
+
+func TestServerDirectTCPIPOpenConfirmAndRefusals(t *testing.T) {
+	var admitted DirectTarget
+	calls := 0
+	cfg := directServerCfg(t, func(target DirectTarget) bool {
+		calls++
+		admitted = target
+		return allowRFBDirect(target)
+	})
+	srv := NewServer(cfg)
+	c := kexedClient(t, srv)
+	feed := func(p []byte) [][]byte { return c.feedEnc(srv.Feed(c.packet(p))) }
+
+	out := feed(directOpenSized(7, LocalWindow, LocalMaxPacket, "virelai-rfb", 5900))
+	if len(out) != 1 {
+		t.Fatalf("direct open replies = %x", out)
+	}
+	recipient, sender, window, maxPkt := parseConfirm(t, out[0])
+	if recipient != 7 || sender != ServerChanID || window != LocalWindow || maxPkt != LocalMaxPacket {
+		t.Fatalf("confirm recipient=%d sender=%d window=%d max=%d", recipient, sender, window, maxPkt)
+	}
+	if calls != 1 || admitted.Host != "virelai-rfb" || admitted.Port != 5900 ||
+		admitted.OriginatorHost != "192.0.2.10" || admitted.OriginatorPort != 5150 {
+		t.Fatalf("admitted target = %+v calls=%d", admitted, calls)
+	}
+	opened, ok := srv.DirectTCPIP()
+	if !ok || opened != admitted {
+		t.Fatalf("DirectTCPIP = %+v ok=%v want %+v", opened, ok, admitted)
+	}
+	if srv.Session() {
+		t.Fatal("direct-tcpip entered session mode")
+	}
+
+	// The connection serves one channel. A second open is a bounded wire
+	// refusal, not a state overwrite and not a transport failure.
+	out = feed(chanOpenSized(9, LocalWindow, LocalMaxPacket))
+	if len(out) != 1 {
+		t.Fatalf("second open replies = %x", out)
+	}
+	recipient, reason, message, lang := parseOpenFailure(t, out[0])
+	if recipient != 9 || reason != OpenFailResourceShortage || message != "channel already open" || lang != "en" {
+		t.Fatalf("second open failure recipient=%d reason=%d message=%q lang=%q", recipient, reason, message, lang)
+	}
+	if srv.Failed() {
+		t.Fatal("second open refusal failed the transport")
+	}
+
+	// direct-tcpip is data-only: even a session-shaped request is refused.
+	out = feed(chanReq(ServerChanID, ReqExec, true, func(w *Writer) { w.StrS("echo no") }))
+	if len(out) != 1 || out[0][0] != MsgChannelFail {
+		t.Fatalf("direct exec request = %x", out)
+	}
+	if srv.Failed() {
+		t.Fatal("direct channel request refusal failed the transport")
+	}
+
+	// A wrong target is administratively prohibited and does not burn the
+	// connection: the exact allowed target can still open afterwards.
+	srv2 := NewServer(directServerCfg(t, allowRFBDirect))
+	c2 := kexedClient(t, srv2)
+	feed2 := func(p []byte) [][]byte { return c2.feedEnc(srv2.Feed(c2.packet(p))) }
+	out = feed2(directOpenSized(3, LocalWindow, LocalMaxPacket, "127.0.0.1", 5900))
+	if len(out) != 1 {
+		t.Fatalf("wrong target replies = %x", out)
+	}
+	recipient, reason, message, lang = parseOpenFailure(t, out[0])
+	if recipient != 3 || reason != OpenFailAdminProhibited || message != "direct-tcpip target refused" || lang != "en" {
+		t.Fatalf("target refusal recipient=%d reason=%d message=%q lang=%q", recipient, reason, message, lang)
+	}
+	if srv2.Failed() || srv2.Closed() {
+		t.Fatal("target refusal closed the transport")
+	}
+	if out = feed2(directOpenSized(4, LocalWindow, LocalMaxPacket, "virelai-rfb", 5900)); len(out) != 1 || out[0][0] != MsgChannelConfirm {
+		t.Fatalf("allowed target after refusal = %x", out)
+	}
+
+	// No callback means no direct-tcpip target at all.
+	srv3 := NewServer(serverCfg(t))
+	c3 := kexedClient(t, srv3)
+	out = c3.feedEnc(srv3.Feed(c3.packet(directOpenSized(5, LocalWindow, LocalMaxPacket, "virelai-rfb", 5900))))
+	if len(out) != 1 {
+		t.Fatalf("nil callback replies = %x", out)
+	}
+	_, reason, message, _ = parseOpenFailure(t, out[0])
+	if reason != OpenFailAdminProhibited || message != "direct-tcpip target refused" {
+		t.Fatalf("nil callback refusal reason=%d message=%q", reason, message)
+	}
+
+	// Unknown channel types use the RFC's unknown-channel-type refusal.
+	srv4 := NewServer(serverCfg(t))
+	c4 := kexedClient(t, srv4)
+	out = c4.feedEnc(srv4.Feed(c4.packet(bareOpen("x11", LocalMaxPacket))))
+	if len(out) != 1 {
+		t.Fatalf("unknown type replies = %x", out)
+	}
+	_, reason, message, _ = parseOpenFailure(t, out[0])
+	if reason != OpenFailUnknownChannelType || message != "unsupported channel type" {
+		t.Fatalf("unknown type refusal reason=%d message=%q", reason, message)
+	}
+	if srv4.Failed() {
+		t.Fatal("unknown channel type refusal failed the transport")
+	}
+}
+
+func TestServerDirectTCPIPMalformedOpens(t *testing.T) {
+	trailingDirect := directOpenSized(0, LocalWindow, LocalMaxPacket, "virelai-rfb", 5900)
+	trailingDirect = append(trailingDirect, 0)
+	trailingSession := chanOpenSized(0, LocalWindow, LocalMaxPacket)
+	trailingSession = append(trailingSession, 0)
+	var missingPort Writer
+	missingPort.Byte(MsgChannelOpen)
+	missingPort.StrS(ChanDirectTCPIP)
+	missingPort.U32(0)
+	missingPort.U32(LocalWindow)
+	missingPort.U32(LocalMaxPacket)
+	missingPort.StrS("virelai-rfb")
+
+	cases := []struct {
+		name string
+		p    []byte
+	}{
+		{"direct no target fields", bareOpen(ChanDirectTCPIP, LocalMaxPacket)},
+		{"direct missing port and originator", missingPort.B},
+		{"direct trailing garbage", trailingDirect},
+		{"direct max packet zero", directOpenSized(0, LocalWindow, 0, "virelai-rfb", 5900)},
+		{"session trailing garbage", trailingSession},
+		{"session max packet zero", chanOpenSized(0, LocalWindow, 0)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := NewServer(directServerCfg(t, func(DirectTarget) bool { return true }))
+			c := kexedClient(t, srv)
+			srv.Feed(c.packet(tc.p))
+			if !srv.Failed() {
+				t.Fatal("malformed channel open accepted")
+			}
+		})
+	}
+}
+
+func TestServerDirectTCPIPBidirectionalDataAndHalfClose(t *testing.T) {
+	srv := NewServer(directServerCfg(t, allowRFBDirect))
+	c := directClient(t, srv, LocalWindow, LocalMaxPacket)
+	feed := func(p []byte) [][]byte { return c.feedEnc(srv.Feed(c.packet(p))) }
+
+	if out := feed(chanDataRaw([]byte("RFB 003.008\n"))); len(out) != 0 {
+		t.Fatalf("client data reply = %x", out)
+	}
+	evs := srv.Drain()
+	if len(evs) != 1 || evs[0].Kind != InData || string(evs[0].Data) != "RFB 003.008\n" {
+		t.Fatalf("client data drain = %+v", evs)
+	}
+	out := c.feedEnc(srv.Write([]byte("RFB 003.008\n")))
+	if len(out) != 1 || string(dataPayload(t, out[0])) != "RFB 003.008\n" {
+		t.Fatalf("server data = %x", out)
+	}
+
+	// Client EOF is a half-close: it reaches Drain, the transport stays up,
+	// and the server→client byte stream remains writable.
+	if out := feed(chanEOF()); len(out) != 0 {
+		t.Fatalf("client eof reply = %x", out)
+	}
+	evs = srv.Drain()
+	if len(evs) != 1 || evs[0].Kind != InEOF {
+		t.Fatalf("client eof drain = %+v", evs)
+	}
+	out = c.feedEnc(srv.Write([]byte("frame after input eof")))
+	if len(out) != 1 || string(dataPayload(t, out[0])) != "frame after input eof" {
+		t.Fatalf("post-client-eof write = %x", out)
+	}
+	if srv.Closed() || srv.Failed() {
+		t.Fatal("client half-close closed or failed the transport")
+	}
+
+	// Server EOF is sent exactly once; after it the server may not append
+	// data to its closed half.
+	out = c.feedEnc(srv.SendEOF())
+	if len(out) != 1 || out[0][0] != MsgChannelEOF {
+		t.Fatalf("server eof = %x", out)
+	}
+	r := Reader{B: out[0]}
+	_, _ = r.Byte()
+	recip, _ := r.U32()
+	if recip != 0 || r.Remaining() != 0 {
+		t.Fatalf("server eof recipient = %d", recip)
+	}
+	if out := srv.SendEOF(); len(out) != 0 {
+		t.Fatal("second SendEOF emitted packets")
+	}
+	if out := srv.Write([]byte("late")); len(out) != 0 {
+		t.Fatal("write after server EOF emitted packets")
+	}
+}
+
+func TestServerDirectTCPIPServerEOFLeavesInboundOpen(t *testing.T) {
+	srv := NewServer(directServerCfg(t, allowRFBDirect))
+	c := directClient(t, srv, LocalWindow, LocalMaxPacket)
+	feed := func(p []byte) [][]byte { return c.feedEnc(srv.Feed(c.packet(p))) }
+
+	out := c.feedEnc(srv.SendEOF())
+	if len(out) != 1 || out[0][0] != MsgChannelEOF {
+		t.Fatalf("server eof = %x", out)
+	}
+	if out := feed(chanDataRaw([]byte("client still writing"))); len(out) != 0 {
+		t.Fatalf("post-server-eof client data reply = %x", out)
+	}
+	evs := srv.Drain()
+	if len(evs) != 1 || evs[0].Kind != InData || string(evs[0].Data) != "client still writing" {
+		t.Fatalf("post-server-eof drain = %+v", evs)
+	}
+	if out := feed(chanEOF()); len(out) != 0 {
+		t.Fatalf("client eof reply = %x", out)
+	}
+	evs = srv.Drain()
+	if len(evs) != 1 || evs[0].Kind != InEOF {
+		t.Fatalf("client eof drain = %+v", evs)
+	}
+	if srv.Failed() || srv.Closed() {
+		t.Fatal("half-close sequence closed or failed the transport")
+	}
+
+	// EOF is a real half-close boundary in the other direction too: bytes
+	// after the client's EOF are a protocol failure, not a late stream.
+	feed(chanDataRaw([]byte("after client eof")))
+	if !srv.Failed() {
+		t.Fatal("client data after EOF accepted")
+	}
+}
+
+func TestServerDirectTCPIPOutboundWindowAndEOFOrdering(t *testing.T) {
+	srv := NewServer(directServerCfg(t, allowRFBDirect))
+	c := directClient(t, srv, 32768, 32768)
+	feed := func(p []byte) [][]byte { return c.feedEnc(srv.Feed(c.packet(p))) }
+
+	body := make([]byte, 100<<10)
+	for i := range body {
+		body[i] = byte(i)
+	}
+	var received []byte
+	received = append(received, collectData(t, c.feedEnc(srv.Write(body)))...)
+	if len(received) != 32768 {
+		t.Fatalf("first flush = %d want 32768", len(received))
+	}
+
+	// EOF must not overtake a window-blocked byte stream. It leaves only
+	// after the final CHANNEL_DATA packet the last adjust admits.
+	if out := c.feedEnc(srv.SendEOF()); len(out) != 0 {
+		t.Fatalf("eof before windowed tail = %x", out)
+	}
+	received = append(received, collectData(t, feed(winAdjust(32768)))...)
+	if len(received) != 65536 {
+		t.Fatalf("after first adjust = %d want 65536", len(received))
+	}
+	pkts := feed(winAdjust(36864))
+	if len(pkts) < 2 || pkts[len(pkts)-1][0] != MsgChannelEOF {
+		t.Fatalf("final adjust packets = %x", pkts)
+	}
+	for _, p := range pkts[:len(pkts)-1] {
+		received = append(received, dataPayload(t, p)...)
+	}
+	if !bytes.Equal(received, body) {
+		t.Fatalf("delivered %d want %d", len(received), len(body))
+	}
+	if srv.Closed() || srv.Failed() {
+		t.Fatal("eof half-close closed or failed the transport")
+	}
+}
+
+func TestServerDirectTCPIPInboundWindow(t *testing.T) {
+	srv := NewServer(directServerCfg(t, allowRFBDirect))
+	c := directClient(t, srv, LocalWindow, LocalMaxPacket)
+	feed := func(p []byte) [][]byte { return c.feedEnc(srv.Feed(c.packet(p))) }
+	half := int(LocalWindow / 2)
+
+	if out := feed(chanDataRaw(bytes.Repeat([]byte{'r'}, half/2))); len(out) != 0 {
+		t.Fatalf("data reply = %x", out)
+	}
+	if out := feed(chanDataRaw(bytes.Repeat([]byte{'r'}, half/2))); len(out) != 0 {
+		t.Fatalf("data reply 2 = %x", out)
+	}
+	evs := srv.Drain()
+	if len(evs) != 2 || evs[0].Kind != InData || evs[1].Kind != InData {
+		t.Fatalf("drain = %+v", evs)
+	}
+	out := c.feedEnc(srv.Take())
+	if len(out) != 1 || out[0][0] != MsgChannelWindow {
+		t.Fatalf("adjust = %x", out)
+	}
+	r := Reader{B: out[0]}
+	_, _ = r.Byte()
+	recip, _ := r.U32()
+	add, _ := r.U32()
+	if recip != 0 || add != uint32(half) {
+		t.Fatalf("adjust recip=%d add=%d", recip, add)
+	}
+
+	// The same advertised window is a hard bound on direct-tcpip input.
+	srv2 := NewServer(directServerCfg(t, allowRFBDirect))
+	c2 := directClient(t, srv2, LocalWindow, LocalMaxPacket)
+	for i := 0; i < 4; i++ {
+		c2.feedEnc(srv2.Feed(c2.packet(chanDataRaw(bytes.Repeat([]byte{0x78}, 33000)))))
+	}
+	if !srv2.Failed() {
+		t.Fatal("past-window direct-tcpip data accepted")
+	}
+}
+
+func TestServerDirectTCPIPCloseWaitsForWindowedTail(t *testing.T) {
+	srv := NewServer(directServerCfg(t, allowRFBDirect))
+	c := directClient(t, srv, 1024, 1024)
+	feed := func(p []byte) [][]byte { return c.feedEnc(srv.Feed(c.packet(p))) }
+
+	body := make([]byte, 4096)
+	for i := range body {
+		body[i] = byte(i)
+	}
+	var received []byte
+	received = append(received, collectData(t, c.feedEnc(srv.Write(body)))...)
+	if len(received) != 1024 {
+		t.Fatalf("first flush = %d want 1024", len(received))
+	}
+	if out := c.feedEnc(srv.CloseChannel()); len(out) != 0 {
+		t.Fatalf("close before windowed tail = %x", out)
+	}
+	if srv.Closed() {
+		t.Fatal("channel closed before its byte stream")
+	}
+
+	// The middle adjust admits data only: EOF and CLOSE still wait behind
+	// the final window-blocked tail.
+	pkts := feed(winAdjust(2048))
+	for _, p := range pkts {
+		received = append(received, dataPayload(t, p)...)
+	}
+	if len(received) != 3072 {
+		t.Fatalf("after middle adjust = %d want 3072", len(received))
+	}
+	if srv.Closed() {
+		t.Fatal("channel closed with a tail still queued")
+	}
+
+	pkts = feed(winAdjust(1024))
+	if len(pkts) != 3 || pkts[0][0] != MsgChannelData || pkts[1][0] != MsgChannelEOF || pkts[2][0] != MsgChannelClose {
+		t.Fatalf("final close packets = %x", pkts)
+	}
+	received = append(received, dataPayload(t, pkts[0])...)
+	if !bytes.Equal(received, body) {
+		t.Fatalf("delivered %d want %d", len(received), len(body))
+	}
+	if !srv.Closed() || srv.Failed() {
+		t.Fatalf("close state closed=%v failed=%v", srv.Closed(), srv.Failed())
+	}
+	if out := srv.CloseChannel(); len(out) != 0 {
+		t.Fatal("second CloseChannel emitted packets")
+	}
+}
