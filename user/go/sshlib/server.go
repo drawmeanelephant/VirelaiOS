@@ -71,6 +71,48 @@ const (
 	phaseClosed
 )
 
+// rekeyState is the single in-flight RFC 4253 §9 exchange. One peer's
+// KEXINIT is expected while sentInit is still waiting for its counterpart;
+// a second peer KEXINIT after recvInit is the bounded concurrent-rekey
+// refusal. pendingRecv is installed only after the peer's NEWKEYS packet
+// has itself been opened under the old receive cipher.
+type rekeyState struct {
+	active      bool
+	sentInit    bool
+	recvInit    bool
+	pendingRecv []byte
+}
+
+func kexWireMessage(payload []byte) bool {
+	if len(payload) == 0 {
+		return false
+	}
+	switch payload[0] {
+	case MsgKexInit, MsgKexECDHInit, MsgKexECDHReply, MsgNewKeys:
+		return true
+	}
+	return false
+}
+
+func rekeyLimits(packets, bytes uint64) (uint64, uint64) {
+	if packets == 0 {
+		packets = rekeyMaxPackets
+	}
+	if bytes == 0 {
+		bytes = rekeyMaxBytes
+	}
+	return packets, bytes
+}
+
+func disconnectPayload(reason uint32, message string) []byte {
+	var w Writer
+	w.Byte(MsgDisconnect)
+	w.U32(reason)
+	w.StrS(message)
+	w.StrS("en")
+	return w.B
+}
+
 // AuthKey is one SSH/AUTHORIZED_KEYS row: a user name and a 32-byte
 // ssh-ed25519 public key.
 type AuthKey struct {
@@ -121,6 +163,11 @@ type ServerConfig struct {
 	Ident     string
 	Cookie    []byte // optional deterministic KEXINIT cookie
 	Ephemeral []byte // optional deterministic X25519 secret
+	// Zero selects the RFC hygiene bound (2^20 packets / 1 GiB). Tests and
+	// gates can lower either knob; reaching it starts a rekey instead of
+	// closing the session.
+	RekeyAfterPackets uint64
+	RekeyAfterBytes   uint64
 }
 
 type Server struct {
@@ -138,6 +185,11 @@ type Server struct {
 	recvCipher  *Cipher
 	sendSeq     uint64
 	recvSeq     uint64
+	rekey       rekeyState
+	encBytes    uint64
+	encPackets  uint64
+	recvBytes   uint64
+	recvPackets uint64
 	clientChan  uint32
 	remoteWin   uint32
 	remoteMax   uint32
@@ -340,6 +392,13 @@ func (s *Server) handleKex(payload []byte) {
 			s.fail("malformed NEWKEYS")
 			return
 		}
+		if len(s.rekey.pendingRecv) == CipherKeyLen {
+			var recv Cipher
+			copy(recv.Key[:], s.rekey.pendingRecv)
+			Wipe(s.rekey.pendingRecv)
+			s.rekey.pendingRecv = nil
+			s.recvCipher = &recv
+		}
 		s.cfg.Log("newkeys received; cipher installed")
 		s.phase = phaseEncrypted
 	case MsgDisconnect:
@@ -436,17 +495,27 @@ func (s *Server) performKex() {
 	s.sendPacket(reply.B)
 	s.sendPacket([]byte{MsgNewKeys})
 
-	s.sessionID = h[:]
-	keyC2S := DeriveKey(CipherKeyLen, kMpint, h[:], 'C', h[:])
-	keyS2C := DeriveKey(CipherKeyLen, kMpint, h[:], 'D', h[:])
-	var recv, send Cipher
-	copy(recv.Key[:], keyC2S)
+	// RFC 4253 §7.2: session_id remains the first exchange hash forever;
+	// a rekey derives fresh keys from its own H plus that original id.
+	if s.sessionID == nil {
+		s.sessionID = append([]byte(nil), h[:]...)
+	}
+	keyC2S := DeriveKey(CipherKeyLen, kMpint, h[:], 'C', s.sessionID)
+	keyS2C := DeriveKey(CipherKeyLen, kMpint, h[:], 'D', s.sessionID)
+	// NEWKEYS is still sealed under the old send cipher (or plaintext in
+	// the initial exchange). The new send cipher applies to what follows;
+	// the new receive cipher waits for the peer's authenticated NEWKEYS.
+	var send Cipher
 	copy(send.Key[:], keyS2C)
-	s.recvCipher = &recv
 	s.sendCipher = &send
+	s.rekey.pendingRecv = append(s.rekey.pendingRecv[:0], keyC2S...)
 	Wipe(keyC2S)
 	Wipe(keyS2C)
-	s.cfg.Log("ecdh reply sent; newkeys sent")
+	if s.rekey.active {
+		s.cfg.Log("rekey ecdh reply sent; newkeys sent")
+	} else {
+		s.cfg.Log("ecdh reply sent; newkeys sent")
+	}
 }
 
 func (s *Server) nextEncrypted() ([]byte, bool) {
@@ -473,6 +542,8 @@ func (s *Server) nextEncrypted() ([]byte, bool) {
 	}
 	s.input = s.input[wire:]
 	s.recvSeq++
+	s.recvPackets++
+	s.recvBytes += uint64(wire)
 	payload, ok := DecodePacket(plain, AlignAEAD)
 	if !ok {
 		s.fail("malformed encrypted frame")
@@ -481,11 +552,116 @@ func (s *Server) nextEncrypted() ([]byte, bool) {
 	return payload, true
 }
 
+// startRekey opens one RFC 4253 §9 exchange under the old cipher. The
+// packet sequence numbers continue; only the keys change at NEWKEYS.
+func (s *Server) startRekey() bool {
+	if s.phase != phaseEncrypted || s.sendCipher == nil || s.rekey.active || s.Closed() {
+		return false
+	}
+	s.rekey.active = true
+	s.rekey.sentInit = true
+	s.rekey.recvInit = false
+	s.sendKexInit()
+	s.cfg.Log("rekey kexinit sent")
+	return true
+}
+
+func (s *Server) rekeyDue() bool {
+	packets, bytes := rekeyLimits(s.cfg.RekeyAfterPackets, s.cfg.RekeyAfterBytes)
+	return s.encPackets >= packets || s.encBytes >= bytes ||
+		s.recvPackets >= packets || s.recvBytes >= bytes
+}
+
+func (s *Server) maybeStartRekey(payload []byte) {
+	if len(payload) == 0 || kexWireMessage(payload) || payload[0] == MsgDisconnect {
+		return
+	}
+	if s.rekeyDue() {
+		s.startRekey()
+	}
+}
+
+func (s *Server) refuseConcurrentRekey() {
+	s.sendPacket(disconnectPayload(3, "concurrent rekey"))
+	s.fail("concurrent rekey")
+}
+
+func (s *Server) handleRekeyKexInit(payload []byte) {
+	if s.rekey.recvInit {
+		s.refuseConcurrentRekey()
+		return
+	}
+	if !s.rekey.active {
+		s.rekey.active = true
+	}
+	if !s.parseClientKexInit(payload) {
+		return
+	}
+	s.rekey.recvInit = true
+	if !s.rekey.sentInit {
+		s.rekey.sentInit = true
+		s.sendKexInit()
+		s.cfg.Log("rekey kexinit sent")
+	}
+	s.cfg.Log("rekey kexinit received")
+}
+
+func (s *Server) handleRekeyECDHInit(payload []byte) {
+	if !s.rekey.active || !s.rekey.sentInit || !s.rekey.recvInit {
+		s.fail("KEX_ECDH_INIT outside rekey")
+		return
+	}
+	r := Reader{B: payload}
+	if b, ok := r.Byte(); !ok || b != MsgKexECDHInit {
+		s.fail("malformed rekey KEX_ECDH_INIT")
+		return
+	}
+	q, ok := r.Str()
+	if !ok || len(q) != 32 || r.Remaining() != 0 {
+		s.fail("malformed rekey KEX_ECDH_INIT")
+		return
+	}
+	s.qC = append([]byte(nil), q...)
+	s.performKex()
+}
+
+func (s *Server) handleRekeyNewkeys(payload []byte) {
+	if len(payload) != 1 {
+		s.fail("malformed rekey NEWKEYS")
+		return
+	}
+	if !s.rekey.active || len(s.rekey.pendingRecv) != CipherKeyLen {
+		s.fail("rekey NEWKEYS before reply")
+		return
+	}
+	var recv Cipher
+	copy(recv.Key[:], s.rekey.pendingRecv)
+	Wipe(s.rekey.pendingRecv)
+	s.rekey.pendingRecv = nil
+	s.recvCipher = &recv
+	s.rekey.active = false
+	s.rekey.sentInit = false
+	s.rekey.recvInit = false
+	s.encPackets = 0
+	s.encBytes = 0
+	s.recvPackets = 0
+	s.recvBytes = 0
+	s.cfg.Log("rekey complete; cipher installed")
+}
+
 func (s *Server) handleEncrypted(payload []byte) {
 	if len(payload) == 0 {
 		return
 	}
 	switch payload[0] {
+	case MsgKexInit:
+		s.handleRekeyKexInit(payload)
+	case MsgKexECDHInit:
+		s.handleRekeyECDHInit(payload)
+	case MsgKexECDHReply:
+		s.fail("KEX_ECDH_REPLY sent to a server")
+	case MsgNewKeys:
+		s.handleRekeyNewkeys(payload)
 	case MsgIgnore, MsgDebug:
 	case MsgDisconnect:
 		s.cfg.Log("client disconnect")
@@ -523,6 +699,9 @@ func (s *Server) handleEncrypted(payload []byte) {
 		s.phase = phaseClosed
 	default:
 		s.cfg.Log("unhandled message")
+	}
+	if !s.Closed() && !kexWireMessage(payload) {
+		s.maybeStartRekey(payload)
 	}
 }
 
@@ -984,6 +1163,9 @@ func (s *Server) sendExitStatus(status uint32) {
 }
 
 func (s *Server) sendPacket(payload []byte) {
+	if s.sendCipher != nil {
+		s.maybeStartRekey(payload)
+	}
 	align := AlignPlain
 	if s.sendCipher != nil {
 		align = AlignAEAD
@@ -999,6 +1181,8 @@ func (s *Server) sendPacket(payload []byte) {
 		ct, tag := s.sendCipher.Seal(frame, s.sendSeq)
 		s.out = append(s.out, ct...)
 		s.out = append(s.out, tag...)
+		s.encPackets++
+		s.encBytes += uint64(len(ct) + len(tag))
 	} else {
 		s.out = append(s.out, frame...)
 	}

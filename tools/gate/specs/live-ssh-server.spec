@@ -508,3 +508,89 @@ for seed in (
         sys.exit("FAIL: a private seed appears in the runner or session output")
 print("ssh-tui ok: title + 100x30 in ssh-session-06.bin (%d bytes)" % len(data))
 PY
+
+# --- #4003 run 07: three RFC 4253 rekeys before channel open -------------
+# The runner client completes K=3 full rekeys after publickey auth and
+# before CHANNEL_OPEN. Sequence numbers keep running; each NEWKEYS pair
+# installs fresh chacha20-poly1305 keys in both directions.
+vgate_run 07 -- --net '$RUN_DIR/cap7.bin' --net-arp-respond 10.0.0.2 \
+    --net-tcp-connect 10.0.0.1:2222:ssh \
+    --net-tcp-connect-ssh-rekeys 3 \
+    --net-tcp-connect-after 'sshd: listen' \
+    --script '$RUN_DIR/script-1.txt' \
+    --script-expect 'sshd: bye' \
+    --timeout 150
+
+vgate_assert 07 output-contains 'NET-TCP-CONNECT-SSH: ENABLED'
+vgate_assert 07 output-contains 'rekeys=3'
+vgate_assert 07 output-contains 'SSH-CLI: publickey accepted user=alice key=ssh-ed25519'
+vgate_assert 07 output-contains 'SSH-CLI: rekey complete 1; cipher installed'
+vgate_assert 07 output-contains 'SSH-CLI: rekey complete 2; cipher installed'
+vgate_assert 07 output-contains 'SSH-CLI: rekey complete 3; cipher installed'
+vgate_assert 07 output-contains 'SSH-CLI: exec echo VIRELAI-SSH-SERVER-OK-ARGV2'
+vgate_assert 07 output-contains 'SSH-CLI: stdout VIRELAI-SSH-SERVER-OK-ARGV2'
+vgate_assert 07 output-contains 'SSH-CLI: exit-status=0'
+vgate_assert 07 serial-contains 'sshd: auth-ok user=alice key=ssh-ed25519'
+vgate_assert 07 serial-contains 'sshd: exec echo VIRELAI-SSH-SERVER-OK-ARGV2'
+vgate_assert 07 serial-contains 'sshd: gosh rc=0'
+vgate_assert 07 serial-contains 'sshd: bye'
+vgate_assert 07 serial-absent 'sshd: error'
+vgate_assert 07 serial-absent '[EXC] parking:'
+vgate_assert 07 python <<'PY'
+import os, sys
+out = open(os.path.join(os.environ["RUN_DIR"], "run-07.out"), errors="replace").read()
+for n in (1, 2, 3):
+    marker = "SSH-CLI: rekey complete %d; cipher installed" % n
+    if out.count(marker) != 1:
+        sys.exit("FAIL: %r count=%d want 1" % (marker, out.count(marker)))
+if out.count("SSH-CLI: rekey complete") != 3:
+    sys.exit("FAIL: rekey completion count is not exactly K=3")
+first = out.index("SSH-CLI: rekey complete 3; cipher installed")
+open_at = out.index("SSH-CLI: channel-open session")
+if not first < open_at:
+    sys.exit("FAIL: channel opened before the third rekey completed")
+print("ssh rekey ok: exactly K=3 complete rekeys preceded channel open")
+PY
+
+# --- #4003 run 08: OpenSSH authorized_keys line ---------------------------
+# The same RFC 8032 TEST 2 public key as the #v1 legs, encoded as the plain
+# OpenSSH subset (`ssh-ed25519 <base64-blob>`). This boot rewrites the shared
+# file before launching sshd; the earlier legs remain the live #v1 fallback.
+vgate_file script-openssh-keys.txt <<'EOF'
+net ip 10.0.0.1
+net arp 10.0.0.2
+echo ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAID1AF8PoQ4lakrcKp00bfrycmCzPLsSWjMDNVfEq9GYM > SSH/AUTHORIZED_KEYS
+cat SSH/AUTHORIZED_KEYS
+exec GOSSHD.ELF
+EOF
+
+vgate_run 08 -- --net '$RUN_DIR/cap8.bin' --net-arp-respond 10.0.0.2 \
+    --net-tcp-connect 10.0.0.1:2222:ssh \
+    --net-tcp-connect-after 'sshd: listen' \
+    --script '$RUN_DIR/script-openssh-keys.txt' \
+    --script-expect 'sshd: bye' \
+    --timeout 120
+
+vgate_assert 08 output-contains 'SSH-CLI: publickey accepted user=alice key=ssh-ed25519'
+vgate_assert 08 output-contains 'SSH-CLI: stdout VIRELAI-SSH-SERVER-OK-ARGV2'
+vgate_assert 08 output-contains 'SSH-CLI: exit-status=0'
+vgate_assert 08 serial-contains 'sshd: auth-ok user=alice key=ssh-ed25519'
+vgate_assert 08 serial-contains 'sshd: exec echo VIRELAI-SSH-SERVER-OK-ARGV2'
+vgate_assert 08 serial-contains 'sshd: gosh rc=0'
+vgate_assert 08 serial-contains 'sshd: bye'
+vgate_assert 08 serial-absent 'sshd: error'
+vgate_assert 08 serial-absent '[EXC] parking:'
+vgate_assert 08 python <<'PY'
+import os, re, sys
+ser = open(os.environ["VG_SER"], errors="replace").read()
+# Strip ANSI so the cat output, not the echoed write/cat command text, is
+# compared as a whole serial line.
+ser = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", ser)
+want = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAID1AF8PoQ4lakrcKp00bfrycmCzPLsSWjMDNVfEq9GYM"
+lines = [line.strip("\r") for line in ser.splitlines()]
+if want not in lines:
+    sys.exit("FAIL: cat did not print the OpenSSH authorized_keys line as a whole line")
+if "#v1" in lines:
+    sys.exit("FAIL: key-format leg still carried the legacy header")
+print("openssh authorized_keys ok: guest observed the exact base64 key line")
+PY
