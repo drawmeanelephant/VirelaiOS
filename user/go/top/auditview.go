@@ -55,6 +55,9 @@ const (
 	// krcptMax caps the kernel receipts drained per refresh — the ring's
 	// own bound, so the view can never hold more than it publishes.
 	krcptMax = 32
+	// journalRowsMax caps the structured records retained for display in
+	// each journal plane. The section is evidence, not an export lane.
+	journalRowsMax = 16
 	// uidAgent is the agent principal (ADR 0052 amendment, M173b #3041);
 	// vi carries UidSystem/UidUser but the agent constant is M173d's —
 	// duplicated here the way shlib duplicates uidSystem.
@@ -98,6 +101,19 @@ type krcpt struct {
 	display string
 }
 
+// journalPlane is GOTOP's per-plane slot-97 reader state. Watermark is
+// plane-local and persistent across refreshes, so each refresh drains
+// only records newer than the last batch. Header carries the kernel's
+// cumulative loss counters even when no new records arrived.
+type journalPlane struct {
+	watermark uint64
+	header    vi.AuditBatchHeader
+	rows      []vi.AuditRecord
+	err       int64
+	decodeErr bool
+	sampled   bool
+}
+
 // auditFilter is the `u`-key principal filter: all rows, only the
 // human's (uid_user) receipts, or only the agent's (uid_agent + the
 // lane's own trail).
@@ -128,6 +144,8 @@ type AgentView struct {
 	anBad         int
 	denialsErr    int64  // the op-2 errno, 0 when the ring was served
 	denialDropped uint64 // receipts the ring evicted unread
+	lifeJournal   journalPlane
+	denialJournal journalPlane
 	filter        auditFilter
 	refreshed     bool
 }
@@ -135,10 +153,13 @@ type AgentView struct {
 // Seams: the syscall-adjacent calls as package vars so host tests can
 // stage a lane without the kernel (the same discipline agentd uses).
 var (
-	agentListFn    = vi.ListDirAt
-	agentReadFn    = vi.ReadFileAll
-	agentKeyFn     = shlib.StoreGet
-	agentDenialsFn = func(c uint64) ([]string, uint64, uint64, int64) { return vi.GrantDenials(c) }
+	agentListFn      = vi.ListDirAt
+	agentReadFn      = vi.ReadFileAll
+	agentKeyFn       = shlib.StoreGet
+	agentDenialsFn   = func(c uint64) ([]string, uint64, uint64, int64) { return vi.GrantDenials(c) }
+	agentAuditReadFn = func(p vi.AuditPlane, watermark uint64) (vi.AuditBatch, int64, error) {
+		return vi.AuditReadBatch(p, watermark)
+	}
 )
 
 // NewAgentView builds an empty view.
@@ -188,10 +209,32 @@ func (v *AgentView) Refresh() {
 			}
 		}
 	}
+	v.refreshJournal(&v.lifeJournal, vi.AuditPlaneLifecycle)
+	v.refreshJournal(&v.denialJournal, vi.AuditPlaneDenial)
 	v.listed = v.readLane(agentCanon, agentHostDir, v.key, v.hasKey,
 		"agent", "agent", &v.rows, &v.nVerif, &v.nBad)
 	v.alisted = v.readLane(assistCanon, assistHostDir, v.akey, v.hasAKey,
 		"assist", "user", &v.arows, &v.anVerif, &v.anBad)
+}
+
+// refreshJournal drains one bounded batch of the structured journal. A
+// syscall or decode failure is kept as this plane's own state; a missing
+// slot on an old kernel never masquerades as an empty journal.
+func (v *AgentView) refreshJournal(p *journalPlane, plane vi.AuditPlane) {
+	b, rc, err := agentAuditReadFn(plane, p.watermark)
+	p.err = rc
+	p.decodeErr = err != nil
+	if rc < 0 || err != nil {
+		return
+	}
+	p.sampled = true
+	p.header = b.Header
+	p.watermark = b.Header.Watermark
+	p.rows = append(p.rows, b.Records...)
+	if len(p.rows) > journalRowsMax {
+		copy(p.rows, p.rows[len(p.rows)-journalRowsMax:])
+		p.rows = p.rows[:journalRowsMax]
+	}
 }
 
 // readLane samples one receipt lane: the RCPT-* names newest-first,
@@ -392,7 +435,100 @@ func (v *AgentView) Lines() []string {
 			}
 		}
 	}
+	out = append(out, "", "audit journal (slot 97):")
+	out = append(out, "  "+journalLine("lifecycle", &v.lifeJournal))
+	out = append(out, "  "+journalLine("denial", &v.denialJournal))
+	for _, row := range journalRecent(&v.lifeJournal, &v.denialJournal) {
+		out = append(out, "  "+journalRecordLine(row))
+	}
 	return out
+}
+
+func journalLine(name string, p *journalPlane) string {
+	if p.err < 0 {
+		return name + ": refused " + vi.ErrnoName(p.err)
+	}
+	if p.decodeErr {
+		return name + ": decode error"
+	}
+	if !p.sampled {
+		return name + ": unsampled"
+	}
+	complete := "no"
+	if p.header.Complete() {
+		complete = "yes"
+	}
+	return name + " wm=" + vi.Itoa64(int64(p.header.Watermark)) +
+		" first=" + vi.Itoa64(int64(p.header.FirstSequence)) +
+		" n=" + vi.Itoa64(int64(p.header.Count)) +
+		" missed=" + vi.Itoa64(int64(p.header.Missed)) +
+		" written=" + vi.Itoa64(int64(p.header.Written)) +
+		" overwritten=" + vi.Itoa64(int64(p.header.Overwritten)) +
+		" dropped=" + vi.Itoa64(int64(p.header.Dropped)) +
+		" coalesced=" + vi.Itoa64(int64(p.header.Coalesced)) +
+		" suppressed=" + vi.Itoa64(int64(p.header.Suppressed)) +
+		" complete=" + complete
+}
+
+// journalRecent merges the retained lifecycle/denial rows in global
+// sequence order. The retained rows are only the view's bounded evidence
+// window; watermarks and counters above are the completeness authority.
+func journalRecent(planes ...*journalPlane) []vi.AuditRecord {
+	var all []vi.AuditRecord
+	for _, p := range planes {
+		all = append(all, p.rows...)
+	}
+	for i := 1; i < len(all); i++ {
+		for j := i; j > 0 && all[j].Sequence < all[j-1].Sequence; j-- {
+			all[j], all[j-1] = all[j-1], all[j]
+		}
+	}
+	if len(all) > journalRowsMax {
+		all = all[len(all)-journalRowsMax:]
+	}
+	return all
+}
+
+func journalRecordLine(r vi.AuditRecord) string {
+	kind := "principal"
+	switch r.ActorKind() {
+	case uint8(vi.AuditPrincipalKernel):
+		kind = "kernel"
+	case uint8(vi.AuditPrincipalBootSystem):
+		kind = "boot"
+	case uint8(vi.AuditPrincipalProcess):
+		kind = "process"
+	case uint8(vi.AuditPrincipalUID):
+		kind = "uid"
+	case uint8(vi.AuditPrincipalSeat):
+		kind = "seat"
+	case uint8(vi.AuditPrincipalService):
+		kind = "service"
+	}
+	name := r.Plane.String() + " seq=" + vi.Itoa64(int64(r.Sequence)) +
+		" " + r.ObjectKind.String() + " " + r.Verb.String() + " " + r.Result.String() +
+		" actor=" + kind + ":" + vi.Itoa64(int64(r.ActorID()))
+	if r.IsAuditReaderDenial() {
+		name += " refusal=audit-reader"
+	}
+	return name
+}
+
+func journalMarker(name string, p *journalPlane) string {
+	if p.err < 0 {
+		return name + "=err"
+	}
+	if p.decodeErr {
+		return name + "=decodeerr"
+	}
+	if !p.sampled {
+		return name + "=?"
+	}
+	return name + "wm=" + vi.Itoa64(int64(p.header.Watermark)) +
+		" " + name + "missed=" + vi.Itoa64(int64(p.header.Missed)) +
+		" " + name + "ov=" + vi.Itoa64(int64(p.header.Overwritten)) +
+		" " + name + "co=" + vi.Itoa64(int64(p.header.Coalesced)) +
+		" " + name + "sup=" + vi.Itoa64(int64(p.header.Suppressed))
 }
 
 func keyText(ok bool) string {
@@ -420,7 +556,9 @@ func (v *AgentView) Marker() string {
 		" assist n=" + vi.Itoa64(int64(len(v.arows))) +
 		" verified=" + vi.Itoa64(int64(v.anVerif)) +
 		" bad=" + vi.Itoa64(int64(v.anBad)) +
-		" akey=" + keyText(v.hasAKey)
+		" akey=" + keyText(v.hasAKey) +
+		" auditj " + journalMarker("life", &v.lifeJournal) +
+		" " + journalMarker("denial", &v.denialJournal)
 }
 
 // RowMarker is one visible row's serial line (bounded callers cap the
