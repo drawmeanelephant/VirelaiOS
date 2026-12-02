@@ -86,168 +86,240 @@ func verifyFileBody(rel string, body []byte, atoms []StoredAtom) error {
 // readAtomBody reads the M215b name-aware body first, then the M215a
 // hash-only key as a compatibility fallback for pre-rename stores.
 func readAtomBody(fs FS, root string, a StoredAtom) ([]byte, error) {
+	return readAtomBodyWithOverlay(fs, root, a, nil)
+}
+
+func readAtomBodyWithOverlay(fs FS, root string, a StoredAtom, staged map[string][]byte) ([]byte, error) {
 	key, err := atomBodyKey(a)
 	if err != nil {
 		return nil, err
 	}
-	body, err := readBlob(fs, root, key)
-	if err != nil || body != nil {
-		return body, err
+	for _, key := range []string{key, a.Hash} {
+		body, err := readBlob(fs, root, key)
+		if err != nil || body != nil {
+			return body, err
+		}
+		if body, ok := staged[key]; ok {
+			return body, nil
+		}
 	}
-	return readBlob(fs, root, a.Hash)
+	return nil, nil
 }
 
-// emitCanonicalFile synthesizes a parseable source file carrying exactly
-// `atoms`: the language's package clause (Go only — derived from the
-// qualified names, which the table always carries) plus every Atom body,
-// read from blobs/<atom.hash>, in Span order. All `const` Atoms share one
-// group so a valueless spec keeps its iota index; spans sharing a byte
-// range (multi-name specs) emit once. A missing Atom body is the
-// `body_missing` refusal a pre-content-store stream must produce. The
-// synthesized bytes are verified by re-parse: anything short of the exact
-// Atom set is `body_mismatch`.
+// emitCanonicalFile rebuilds a source file from the mandatory Atom lane.
 func emitCanonicalFile(fs FS, root, rel string, atoms []StoredAtom) ([]byte, error) {
-	var out bytes.Buffer
-	goFile := strings.HasSuffix(rel, ".go")
-	if goFile {
-		pkg := ""
-		for _, a := range atoms {
-			if i := strings.IndexByte(a.Name, '.'); i > 0 {
-				pkg = a.Name[:i]
-				break
-			}
-		}
-		out.WriteString("package ")
-		out.WriteString(pkg)
-		out.WriteString("\n\n")
+	return emitCanonicalFileWithBodySource(rel, atoms, func(a StoredAtom) ([]byte, error) {
+		return readAtomBody(fs, root, a)
+	})
+}
+
+func goKeyword(kind string) string {
+	switch kind {
+	case "var":
+		return "var "
+	case "type", "type_alias", "struct", "interface":
+		return "type "
 	}
-	// On Go the GenDecl keyword sits outside a spec's span; the atom body is
-	// bare spec text and needs its keyword back. Zig spans cover the whole
-	// declaration, so their bodies are emitted verbatim.
-	goKeyword := func(kind string) string {
-		if !goFile {
-			return ""
-		}
-		switch kind {
-		case "var":
-			return "var "
-		case "type", "type_alias", "struct", "interface":
-			return "type "
-		}
-		return ""
-	}
-	bodyOf := func(a StoredAtom) ([]byte, error) {
-		body, err := readAtomBody(fs, root, a)
-		if err != nil {
-			return nil, err
-		}
-		if body == nil {
-			return nil, refuse("body_missing", rel+" "+a.Name)
-		}
-		return body, nil
-	}
-	type spanKey struct{ start, end uint32 }
-	seen := map[spanKey]bool{}
-	var consts []StoredAtom
-	var others []StoredAtom
-	for _, a := range atoms {
-		k := spanKey{a.Span.Start, a.Span.End}
-		if seen[k] {
+	return ""
+}
+
+type emissionSpec struct {
+	atoms      []StoredAtom
+	body       []byte
+	constIndex int // -1 for an explicit const spec
+	start, end uint32
+}
+
+func (s *emissionSpec) writeTo(out *bytes.Buffer) {
+	s.start = uint32(out.Len())
+	out.WriteString(strings.TrimRight(string(s.body), "\n"))
+	s.end = uint32(out.Len())
+	out.WriteByte('\n')
+}
+
+// goConstGroupStarts recovers the boundaries constrained by implicit iota
+// indices. Raw spans carry only spec text, so explicit specs outside those
+// groups are emitted on their own.
+func goConstGroupStarts(rel string, specs []emissionSpec) ([]int, error) {
+	starts := make([]int, len(specs))
+	runStart, lastImplicit := 0, -1
+	for i := range specs {
+		starts[i] = i
+		spec := &specs[i]
+		a := spec.atoms[0]
+		if a.Kind != "const" {
+			runStart, lastImplicit = i+1, -1
 			continue
 		}
-		seen[k] = true
-		if a.Kind == "const" {
-			consts = append(consts, a)
-		} else {
-			others = append(others, a)
+		index, ok := parser.MatchGoConstSpec(spec.body, a.Name, a.Hash, a.SigHash, i-runStart)
+		if !ok {
+			return nil, refuse("body_mismatch", rel)
 		}
-	}
-	var decls []string
-	writeBody := func(a StoredAtom) error {
-		body, err := bodyOf(a)
-		if err != nil {
-			return err
+		spec.constIndex = index
+		if index < 0 {
+			continue
 		}
-		decls = append(decls, goKeyword(a.Kind)+strings.TrimRight(string(body), "\n"))
-		return nil
-	}
-	if len(consts) > 0 {
-		var group strings.Builder
-		group.WriteString("const (\n")
-		for _, a := range consts {
-			body, err := bodyOf(a)
-			if err != nil {
-				return nil, err
-			}
-			group.WriteString(strings.TrimRight(string(body), "\n"))
-			group.WriteByte('\n')
+		start := i - index
+		if lastImplicit >= start && starts[lastImplicit] != start {
+			return nil, refuse("body_mismatch", rel)
 		}
-		group.WriteString(")")
-		decls = append(decls, group.String())
-	}
-	for _, a := range others {
-		if err := writeBody(a); err != nil {
-			return nil, err
+		for j := max(start, lastImplicit+1); j <= i; j++ {
+			starts[j] = start
 		}
+		lastImplicit = i
 	}
-	// Declarations join on a blank line; the file ends on a single newline.
-	out.WriteString(strings.Join(decls, "\n\n"))
-	out.WriteByte('\n')
-	content := out.Bytes()
+	return starts, nil
+}
+
+// emitCanonicalFileWithBodySource is the validation core shared by local
+// materialization and sync pre-publication proofs. The source follows the
+// same v2-then-v1 key posture as readAtomBody; callers decide whether it is
+// backed by the committed local lane, staged fetch bytes, or remote bytes.
+func emitCanonicalFileWithBodySource(rel string, atoms []StoredAtom, source func(StoredAtom) ([]byte, error)) ([]byte, error) {
 	p, ok := parser.ForPath(rel)
 	if !ok {
 		return nil, refuse("body_mismatch", rel)
 	}
+	goFile := p.Language() == "go"
+	var header string
+	if goFile && len(atoms) > 0 {
+		pkg, _, _ := strings.Cut(atoms[0].Name, ".")
+		header = "package " + pkg + "\n\n"
+	}
+
+	// Equal spans are one declaration, but every Atom key supplies a body
+	// that must be checked before it can enter a first-write-wins lane.
+	bySpan := map[Span]int{}
+	var specs []emissionSpec
+	for _, a := range atoms {
+		if i, ok := bySpan[a.Span]; ok {
+			specs[i].atoms = append(specs[i].atoms, a)
+			continue
+		}
+		body, err := requiredAtomBody(rel, a, source)
+		if err != nil {
+			return nil, err
+		}
+		bySpan[a.Span] = len(specs)
+		specs = append(specs, emissionSpec{atoms: []StoredAtom{a}, body: body})
+	}
+	var starts []int
+	if goFile {
+		var err error
+		starts, err = goConstGroupStarts(rel, specs)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	var out bytes.Buffer
+	out.WriteString(header)
+	for i := 0; i < len(specs); {
+		spec := &specs[i]
+		if i != 0 {
+			out.WriteByte('\n')
+		}
+		if goFile && spec.atoms[0].Kind == "const" {
+			out.WriteString("const (\n")
+			start := i
+			for {
+				specs[i].writeTo(&out)
+				i++
+				if i == len(specs) || starts[i] != start {
+					break
+				}
+			}
+			out.WriteString(")\n")
+			continue
+		}
+		if goFile {
+			out.WriteString(goKeyword(spec.atoms[0].Kind))
+		}
+		spec.writeTo(&out)
+		i++
+	}
+	content := out.Bytes()
 	parsed, err := p.Parse(rel, content)
 	if err != nil {
 		return nil, refuse("body_mismatch", rel)
 	}
-	if !sameAtomIdentities(parsed, atoms) {
+	for _, spec := range specs {
+		// Check the identities supplied by these exact bytes. Comparing
+		// only the file-wide set would accept bodies swapped between keys.
+		n := 0
+		for n < len(parsed) && parsed[n].Start < spec.end {
+			if parsed[n].Start < spec.start || parsed[n].End > spec.end {
+				return nil, refuse("body_mismatch", rel)
+			}
+			n++
+		}
+		if !sameAtomIdentities(parsed[:n], spec.atoms) {
+			return nil, refuse("body_mismatch", rel)
+		}
+		parsed = parsed[n:]
+		for _, a := range spec.atoms[1:] {
+			body, err := requiredAtomBody(rel, a, source)
+			if err != nil {
+				return nil, err
+			}
+			if bytes.Equal(body, spec.body) {
+				continue // the full-file parse already proved these bytes
+			}
+			if goFile && a.Kind == "const" {
+				index, ok := parser.MatchGoConstSpec(body, a.Name, a.Hash, a.SigHash, spec.constIndex)
+				if !ok || index != spec.constIndex {
+					return nil, refuse("body_mismatch", rel)
+				}
+				continue
+			}
+			keyword := ""
+			if goFile {
+				keyword = goKeyword(a.Kind)
+			}
+			if verifyFileBody(rel, []byte(header+keyword+string(body)+"\n"), spec.atoms) != nil {
+				return nil, refuse("body_mismatch", rel)
+			}
+		}
+	}
+	if len(parsed) != 0 {
 		return nil, refuse("body_mismatch", rel)
 	}
 	return content, nil
 }
 
-// planFileMaterialization resolves the bytes a file must hold so its
-// re-parse reproduces `atoms` (the file's entries in the target Atom table,
-// already in table order). Fast path: a file body blob keyed by the
-// Atom-hash tuple stores the version verbatim — byte-exact, so spans land
-// identically too. Otherwise the file is synthesized canonically and the
-// result is stored under the tuple so the next materialization is
-// byte-stable.
+func requiredAtomBody(rel string, a StoredAtom, source func(StoredAtom) ([]byte, error)) ([]byte, error) {
+	body, err := source(a)
+	if err == nil && body == nil {
+		err = refuse("body_missing", rel+" "+a.Name)
+	}
+	return body, err
+}
+
+// planFileMaterialization prefers a verified exact representation. The
+// mandatory Atom lane supplies the source when neither replica is usable.
 func planFileMaterialization(fs FS, root, rel string, atoms []StoredAtom) ([]byte, error) {
 	key, err := fileBlobKey(rel, atoms)
 	if err != nil {
 		return nil, err
 	}
-	body, err := readBlob(fs, root, key)
+	body, readErr := readBlob(fs, root, key)
+	if readErr == nil && body != nil && verifyFileBody(rel, body, atoms) == nil {
+		return body, nil
+	}
+	legacyKey, err := fileBlobKeyV1(rel, atoms)
 	if err != nil {
 		return nil, err
 	}
-	if body == nil {
-		// M215a stores used the name-insensitive FLINT-SRC/1 tuple. Read it
-		// only as a compatibility fallback; new writes always use the v2 key.
-		legacyKey, kerr := fileBlobKeyV1(rel, atoms)
-		if kerr != nil {
-			return nil, kerr
-		}
-		body, err = readBlob(fs, root, legacyKey)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if body != nil {
-		if err := verifyFileBody(rel, body, atoms); err != nil {
-			return nil, err
-		}
-		return body, nil
+	if legacy, err := readBlob(fs, root, legacyKey); err == nil && legacy != nil && verifyFileBody(rel, legacy, atoms) == nil {
+		return legacy, nil
 	}
 	content, err := emitCanonicalFile(fs, root, rel, atoms)
 	if err != nil {
 		return nil, err
 	}
-	if err := storeBlob(fs, root, key, content); err != nil {
-		return nil, err
+	if readErr == nil && body == nil {
+		// Caching the verified synthesis is optional too.
+		_ = storeBlob(fs, root, key, content)
 	}
 	return content, nil
 }

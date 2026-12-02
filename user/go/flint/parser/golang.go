@@ -1,10 +1,12 @@
 package parser
 
 import (
+	"encoding/hex"
 	"go/ast"
 	goparser "go/parser"
 	"go/scanner"
 	"go/token"
+	"strings"
 )
 
 // goParser turns Go source into Atoms via go/parser + go/ast
@@ -99,6 +101,48 @@ func (gp goParser) Parse(file string, src []byte) ([]Atom, error) {
 	return atoms, nil
 }
 
+// MatchGoConstSpec recovers an implicit spec's signed iota index. An
+// explicit spec carries no index in its hash and returns -1 when matched.
+func MatchGoConstSpec(body []byte, qualifiedName, hash, sigHash string, maxIndex int) (int, bool) {
+	pkg, name, ok := strings.Cut(qualifiedName, ".")
+	if !ok {
+		return 0, false
+	}
+	src := []byte("package " + pkg + "\nconst (\n" + string(body) + "\n)")
+	fset := token.NewFileSet()
+	f, err := goparser.ParseFile(fset, "", src, goparser.SkipObjectResolution)
+	if err != nil || f.Name.Name != pkg || len(f.Decls) != 1 {
+		return 0, false
+	}
+	decl, ok := f.Decls[0].(*ast.GenDecl)
+	if !ok || decl.Tok != token.CONST || len(decl.Specs) != 1 {
+		return 0, false
+	}
+	spec := decl.Specs[0].(*ast.ValueSpec)
+	for _, n := range spec.Names {
+		if n.Name != name {
+			continue
+		}
+		toks := goDeclTokens(fset, src, spec.Pos(), spec.End())
+		blank := fset.Position(n.Pos()).Offset
+		matches := func(index int) bool {
+			h, sig := canonize("const", qualifiedName, toks, blank, 1<<60, index, nil)
+			return hex.EncodeToString(h[:]) == hash && hex.EncodeToString(sig[:]) == sigHash
+		}
+		if len(spec.Values) > 0 {
+			return -1, matches(-1)
+		}
+		// Index zero would be a group with no initializer to repeat.
+		for index := 1; index <= maxIndex; index++ {
+			if matches(index) {
+				return index, true
+			}
+		}
+		break
+	}
+	return 0, false
+}
+
 func dropName(name string) bool { return name == "_" || name == "init" }
 
 // errOffset pulls a byte offset out of a go/parser error (scanner.ErrorList
@@ -189,13 +233,7 @@ func goAtom(fset *token.FileSet, file string, src []byte, kind, qname string,
 	pos, end, namePos token.Pos, sigOff, iota int, sink map[string]string) Atom {
 	start := int(fset.Position(pos).Offset)
 	stop := int(fset.Position(end).Offset)
-	toks := goScan(src)
-	var in []ctok
-	for _, t := range toks {
-		if t.text != "" && t.start >= start && t.start < stop {
-			in = append(in, t)
-		}
-	}
+	in := goDeclTokens(fset, src, pos, end)
 	blank := int(fset.Position(namePos).Offset)
 	sigCut := 1 << 60
 	switch {
@@ -215,6 +253,18 @@ func goAtom(fset *token.FileSet, file string, src []byte, kind, qname string,
 		Start: uint32(start), End: uint32(stop),
 		Hash: sh, SigHash: ss,
 	}
+}
+
+func goDeclTokens(fset *token.FileSet, src []byte, pos, end token.Pos) []ctok {
+	start := fset.Position(pos).Offset
+	stop := fset.Position(end).Offset
+	var in []ctok
+	for _, t := range goScan(src) {
+		if t.text != "" && t.start >= start && t.start < stop {
+			in = append(in, t)
+		}
+	}
+	return in
 }
 
 // goScan tokenizes a whole file with go/scanner; comments and synthetic

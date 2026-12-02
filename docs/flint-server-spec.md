@@ -37,9 +37,9 @@ should serve this protocol so guest and host are interchangeable endpoints.
   secrets — it verifies signatures, it does not sign). The M215a
   amendment adds `blobs/<hex64>` and its `blobs.count` sibling (Atom and
   file bodies keyed by the M215b name-aware identity digests in ADR 0049
-  §Store, with the M215a hash-only keys retained as read compatibility):
-  additive and ignored by the verbs in this spec; blob transport remains
-  §7's named deferred work until M215c.
+  §Store, with the M215a hash-only keys retained as read compatibility).
+  M215c makes the lane transportable through the `blob_read`/`blob_write`
+  verbs in §2.5.
 - **Changes cross the wire as raw JSONL line bytes, verbatim.** The server
   never re-serializes a Change for transport; a pulled `.jsonl` written
   from those bytes is byte-identical to the pushed original, so canonical
@@ -122,6 +122,8 @@ Refusal:
 | `read` | `stream`, `after` (optional change id), `limit` (optional, default 256, max 1024) | `record`, `head`, `changes:[<raw line>,…]`, `more` | `stream_missing`, `change_missing` (unknown `after`) |
 | `create` | `record:<Stream>` | `ok:true` | `stream_exists`, `stream_malformed`, `stream_missing`/`change_missing` (bad `forked_from`) |
 | `append` | `stream` (id), `expected_head` (nullable), `changes:[<raw line>,…]` | `head:<new head>` | `stream_missing`, `stale_head`, `change_malformed`, `sig_invalid`, `message_invalid`, `store_too_large`, `author_not_allowed` |
+| `blob_write` | `key`, `hex` | `ok:true` | `blob_malformed`, `blob_too_large`, `store_too_large` |
+| `blob_read` | `key` | `hex:<lowercase hex>` | `blob_missing`, `blob_malformed`, `blob_too_large`, `store_too_large` |
 
 `stream`/`after` fields take canonical lowercase UUID strings; `open` also
 accepts a stream **name**.
@@ -174,12 +176,72 @@ interpret them.
 - Write `streams/<id>.json` only. The `.jsonl` is created lazily by the
   first `append` — identical to the guest `fork`, which writes no log.
 
-### 2.5 Wire-only refusal names (additions to the vocabulary)
+### 2.5 Blob transport — M215 content bodies
+
+`blob_write` and `blob_read` replicate the ADR 0049 M215a `blobs/` lane.
+Their `key` is exactly the flat lane key (`blobs/<hex64>`): an Atom-body or
+file-body identity digest derived from the signed Atom table. Unlike a
+content hash, it is **not** a SHA-256 of the body bytes. Canonical-equivalent
+source representations therefore share a key by design. A write for a key
+already present is idempotently `ok:true` and leaves the first body in
+place; materialization never trusts the key alone — the client reparses a
+body against the signed Atom table before using it. Push therefore treats a
+write acknowledgement only as a write attempt: before the first dependent
+`append`, it reads the mandatory Atom lane back and proves those exact remote
+bytes materialize every crash-publishable head. Pull/clone symmetrically
+validate fetched required bodies before committing them to the local
+first-write-wins lane.
+
+`blob_write` fields:
+
+- `key`: exactly 64 lowercase hex characters, else `blob_malformed`.
+- `hex`: the body as even-length lowercase hex, else `blob_malformed`.
+  Empty bodies are `blob_malformed`. The decoded body is at most **1,800,000 bytes**; larger bodies refuse
+  `blob_too_large`. Hex doubling keeps the request inside the 4 MiB NDJSON
+  line bound.
+- Storing the body obeys the lane's usual bounds: one body at most 4 MiB
+  and at most 4096 lane entries, both `store_too_large`. The wire cap is
+  deliberately stricter than the store cap; an oversized lane entry that
+  cannot cross the wire is named, never truncated.
+
+`blob_read` fields:
+
+- `key`: exactly 64 lowercase hex characters, else `blob_malformed`.
+- A missing key refuses `blob_missing`. A stored body over the 1,800,000
+  byte wire cap but within the 4 MiB store-file cap refuses `blob_too_large`;
+  a still-larger corrupt lane entry remains `store_too_large`. Otherwise the response carries
+  `hex`, the complete body as lowercase hex.
+
+Missing or non-string `key`/`hex` fields are malformed requests (`usage`),
+not blob-shape failures. Blob bodies carry no author field, so `--allow-author` has no additional
+per-blob meaning. The connection-authentication posture is unchanged: when
+`--auth-key` is configured, both blob verbs refuse `auth_required` until
+`auth` succeeds. Integrity remains anchored in the signed Changes and the
+client-side verify-before-materialize gate.
+
+Client ordering is part of the contract:
+
+- `push` writes the blob bodies needed by the stream head it is about to
+  publish **before** the first `append` that can publish it. Atom bodies
+  are required (they let later merges synthesize new file combinations);
+  file bodies ride beside them when the local lane has them. During the
+  host-server migration a spec_rev-3 remote that answers `usage` for the
+  unknown blob verb remains a history-only remote: the push may continue
+  without bodies, but no conforming pull/clone may treat that history as
+  materializable until the bodies later become fetchable.
+- `pull` and `clone` first verify every fetched Change (keyring plus
+  Ed25519, exactly as before), then read the bodies missing locally, and
+  only then publish the fetched history into the local store. If a
+  required body cannot be fetched, the command refuses `blob_missing`;
+  checkout never sees a successful replica that lacks its live Atom bodies.
+
+### 2.6 Wire-only refusal names (additions to the vocabulary)
 
 `proto_version`, `auth_required`, `auth_failed`, `author_not_allowed`,
-`store_not_found`, `store_missing`. Everything else is the existing ADR/Go
-vocabulary — a refusal arriving over the wire prints on the client as
-`flint: refuse <name>` with no translation table.
+`store_not_found`, `store_missing`, `blob_missing`, `blob_malformed`,
+`blob_too_large`. Everything else is the existing ADR/Go vocabulary — a
+refusal arriving over the wire prints on the client as `flint: refuse
+<name>` with no translation table.
 
 ## 3. Host deltas
 
@@ -279,8 +341,8 @@ Remote resolution order: `--remote=<url>` flag → `FLINT_REMOTE` env →
 | Verb | Notes |
 |---|---|
 | `clone <remote> --stream=<name\|id> --name=<ws> --src=<dir>` | Init a store, create the stream record(s) — following `forked_from` chains — replay `read` verbatim, then create the workspace. Prints `flint: clone ok stream=<name> changes=<n>`. |
-| `push [--remote] [--stream=<s>]` | `create` any streams the server lacks, then `append` the client's unsent suffix. Prints `flint: push ok stream=<s> changes=<n>`; `flint: push up to date`. |
-| `pull [--remote] [--stream=<s>]` | `heads`/`read after=<head>`; appends returned raw lines and rolls the local record head forward. Prints `flint: pull ok stream=<s> changes=<n>`; `flint: pull up to date`. Refuses `fork_needed` when the remote head diverges from the local head (neither is a prefix) — the client resolves divergence with `fork`/`merge`, never silent overwrite. |
+| `push [--remote] [--stream=<s>]` | `blob_write` the bodies needed by every crash-publishable head being published, read back and validate the mandatory Atom lane, `create` any streams the server lacks, then `append` the client's unsent suffix. Prints `flint: push ok stream=<s> changes=<n>`; `flint: push up to date`. |
+| `pull [--remote] [--stream=<s>]` | `heads`/`read after=<head>`; verifies returned lines, `blob_read`s missing bodies into staging, validates the complete mandatory Atom lane, commits those bodies locally, then appends the raw lines and rolls the local record head forward. Prints `flint: pull ok stream=<s> changes=<n>`; `flint: pull up to date`. Refuses `fork_needed` when the remote head diverges from the local head (neither is a prefix) — the client resolves divergence with `fork`/`merge`, never silent overwrite. |
 
 Every pulled Change is re-verified client-side (`sig_invalid` aborts the
 pull and writes nothing) — integrity must not depend on the transport.
@@ -320,8 +382,8 @@ lands in this repo in order.
 - TLS / transport encryption (loopback, LAN, or `--stdio` under an
   authenticated channel; TLS can layer on later without changing the
   protocol).
-- Content store / blob transport, checkout, materialization (FLINT M1
-  scope in VirelaiOS).
+- Checkout/materialization policy beyond the client ordering in §2.5 —
+  the emitter itself stays in the guest/workspace implementation.
 - `ws/`, `MERGE.json`, `ATOMS.jsonl`/`STAGE.jsonl` sync — workspace state
   stays per-host; only `streams/` replicates.
 - Multi-store serving, per-stream ACLs, quotas, rate limits, discovery.

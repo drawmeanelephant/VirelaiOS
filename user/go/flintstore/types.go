@@ -17,11 +17,18 @@ const (
 	MaxFileReadBytes = 4 * 1024 * 1024
 	// MaxAtoms bounds a workspace ATOMS.jsonl/STAGE.jsonl (4096).
 	MaxAtoms = 4096
+	// MaxBlobEntries bounds the blob lane independently of the workspace
+	// Atom-table bound (4096), as the wire spec requires.
+	MaxBlobEntries = 4096
 	// MaxChanges is the global change-count bound (4096) and the per-stream
 	// cap the wire protocol applies.
 	MaxChanges = 4096
 	// MaxLineBytes bounds one wire NDJSON request/response line (4 MiB).
 	MaxLineBytes = 4 * 1024 * 1024
+	// MaxBlobWireBytes bounds one decoded blob body crossing the wire. Hex
+	// encoding doubles the payload, so 1,800,000 decoded bytes stay inside
+	// MaxLineBytes with room for the NDJSON envelope.
+	MaxBlobWireBytes = 1_800_000
 	// MaxMessageBytes bounds a Change message (512 UTF-8 bytes).
 	MaxMessageBytes = 512
 	// MaxStreamNameBytes bounds a stream name (`[a-z0-9-]{1,32}`).
