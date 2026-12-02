@@ -2,13 +2,14 @@
 // entry takes over the frame with a mime-sniffed preview: a decoded image
 // painted through the terminal's sixel image layer (webrender.DecodeImage
 // + the M85a primary protocol, the same encoder imgcat proved), the first
-// qlTextLines of a text file, page one of a document rendered by the M89
-// pdf engine into the same sixel path at the same 96x64 cap (M192e
-// #3250), a .vcf's painted contact card with its GOMAIL hand-off (M193c
-// #3255), or a type/size/mtime card for everything else (mtime by the
-// M134a slot-79 stat — meta_guest.go/meta_host.go own the platform
-// half). Space or Esc hands the frame back to the list; j/k scroll a
-// text arm taller than the pane.
+// qlTextLines of a text file, a document page rendered by the M89 pdf
+// engine into the same sixel path at the same 96x64 cap (M192e #3250),
+// a .vcf's painted contact card with its GOMAIL hand-off (M193c #3255),
+// or a type/size/mtime card for everything else (mtime by the M134a
+// slot-79 stat — meta_guest.go/meta_host.go own the platform half).
+// Space or Esc hands the frame back to the list; j/k scroll a text arm
+// taller than the pane, n/N step document pages, =/- zoom an image arm,
+// h/j/k/l pan a zoomed image, and o/Enter reuses the open dispatch.
 //
 // The model stays pure: openQuickLook decides and marks, render.go owns
 // the frame (the sixel is bytes appended after a CUP — image cells
@@ -40,6 +41,12 @@ const (
 	// the thumbnail is scaled inside it, never emitted past it.
 	qlImageMaxW = 96
 	qlImageMaxH = 64
+	// qlZoomMax is the image inspector's magnification bound: zero is the
+	// fit-to-pane raster, each step doubles it, and 3 stops at 8x. The
+	// source decoder and the sixel bank cap both allocations either side.
+	qlZoomMax = 3
+	// qlPanStep is one bounded viewport move in logical scaled pixels.
+	qlPanStep = 8
 	// One read serves the sniff head AND the arm's body (the decode
 	// buffer for an image, the line source for text).
 	maxQuickBytes = vi.MaxFileBytes
@@ -78,8 +85,14 @@ type quickLook struct {
 	sixel      []byte // encoded once at open; re-placed by every frame
 	cellW      uint32 // the grid rung at open (tile geometry)
 	cellH      uint32
-	doc        bool // the raster is a document's page one, not an image file
-	pages      int  // the document's page count (the subtitle's 1/N)
+	img        *webrender.Image // qlImage files: decoded source for zoom/pan
+	zoom       int              // qlImage files: 0 fit .. qlZoomMax (powers of two)
+	panX, panY int              // logical scaled-pixel viewport origin, clamped
+	doc        bool             // the raster is a document page, not an image file
+	pages      int              // the document's page count (the subtitle's page/N)
+	page       int              // zero-based page currently rendered
+	pageErr    string           // a named render refusal for the current page
+	docData    []byte           // admitted document bytes, retained for page steps
 
 	// M193c (#3255): the contact-card face's payload on the card arm —
 	// non-nil when the pane shows a .vcf's parsed cards instead of the
@@ -113,11 +126,11 @@ var statTimes = fileTimes
 // termCell is the grid rung seam — vi.TerminalCell in both builds.
 var termCell = vi.TerminalCell
 
-// qlRenderPage is the document arm's render seam — pdf.Render page zero
-// in both builds. A var so the host tests can pin the refusal arm
-// without standing up the engine.
-var qlRenderPage = func(src pdf.Source, arena []byte, l *pdf.Ledger) (pdf.Page, pdf.Stats, pdf.Failure) {
-	return pdf.Render(src, 0, arena, l)
+// qlRenderPage is the document arm's render seam — pdf.Render in both
+// builds. A var so the host tests can pin the refusal arm and observe
+// page selection without standing up the engine.
+var qlRenderPage = func(src pdf.Source, page int, arena []byte, l *pdf.Ledger) (pdf.Page, pdf.Stats, pdf.Failure) {
+	return pdf.Render(src, page, arena, l)
 }
 
 // qlPDFNanos is the render deadline's clock — vi.Nanos in both builds.
@@ -328,10 +341,12 @@ func (m *model) closeQuickLook() {
 }
 
 // qlKey is the modeQuickLook keyboard contract: space/Esc/backspace close,
-// the nav keys scroll a text arm inside its 40-line window, Ctrl-C quits.
-// The contact face owns its own contract (contactKey — M193c). Every other
-// key is swallowed — the pane owns the keyboard while it stands, like
-// every other modal surface in this app.
+// text scrolls inside its 40-line window, document pages step with n/N or
+// the horizontal arrows, an image arm zooms with =/- and pans with h/j/k/l,
+// and o/Enter dispatches the previewed file through the ordinary default-open
+// path. The contact face owns its own contract (contactKey — M193c) except
+// for that same explicit open hand-off. Every other key is swallowed — the
+// pane owns the keyboard while it stands, like every other modal surface.
 func (m *model) qlKey(ev keys.Event) {
 	if m.ql.ct != nil {
 		m.contactKey(ev)
@@ -340,14 +355,44 @@ func (m *model) qlKey(ev keys.Event) {
 	switch ev.Key {
 	case keys.KeyEsc, keys.KeyBackspace:
 		m.closeQuickLook()
+	case keys.KeyEnter:
+		m.qlOpenDefault()
 	case keys.KeyDown:
-		m.qlScroll(1)
+		if m.ql.kind == qlImage && !m.ql.doc {
+			m.qlPanImage(0, qlPanStep)
+		} else {
+			m.qlScroll(1)
+		}
 	case keys.KeyUp:
-		m.qlScroll(-1)
+		if m.ql.kind == qlImage && !m.ql.doc {
+			m.qlPanImage(0, -qlPanStep)
+		} else {
+			m.qlScroll(-1)
+		}
+	case keys.KeyRight:
+		if m.ql.doc {
+			m.qlDocStep(1)
+		} else {
+			m.qlPanImage(qlPanStep, 0)
+		}
+	case keys.KeyLeft:
+		if m.ql.doc {
+			m.qlDocStep(-1)
+		} else {
+			m.qlPanImage(-qlPanStep, 0)
+		}
 	case keys.KeyPageDown:
-		m.qlScroll(m.bodyRows())
+		if m.ql.doc {
+			m.qlDocStep(1)
+		} else {
+			m.qlScroll(m.bodyRows())
+		}
 	case keys.KeyPageUp:
-		m.qlScroll(-m.bodyRows())
+		if m.ql.doc {
+			m.qlDocStep(-1)
+		} else {
+			m.qlScroll(-m.bodyRows())
+		}
 	case keys.KeyHome:
 		m.ql.scroll = 0
 	case keys.KeyEnd:
@@ -359,9 +404,33 @@ func (m *model) qlKey(ev keys.Event) {
 		case ' ':
 			m.closeQuickLook()
 		case 'j':
-			m.qlScroll(1)
+			if m.ql.kind == qlImage && !m.ql.doc {
+				m.qlPanImage(0, qlPanStep)
+			} else {
+				m.qlScroll(1)
+			}
 		case 'k':
-			m.qlScroll(-1)
+			if m.ql.kind == qlImage && !m.ql.doc {
+				m.qlPanImage(0, -qlPanStep)
+			} else {
+				m.qlScroll(-1)
+			}
+		case 'h':
+			m.qlPanImage(-qlPanStep, 0)
+		case 'l':
+			m.qlPanImage(qlPanStep, 0)
+		case 'n':
+			m.qlDocStep(1)
+		case 'N':
+			m.qlDocStep(-1)
+		case '=', '+':
+			m.qlZoomImage(1)
+		case '-':
+			m.qlZoomImage(-1)
+		case '0':
+			m.qlZoomReset()
+		case 'o':
+			m.qlOpenDefault()
 		}
 	}
 }
@@ -403,10 +472,195 @@ func (m *model) qlHandleScroll(ev vi.Event) bool {
 	return m.ql.scroll != before
 }
 
-// armImage is the image arm's load: decode, scale inside the bank bound,
-// encode once. ok=false leaves kind at qlCard — an image that will not
-// decode or encode is still named type=image on the card, never painted
-// as text.
+// qlImageGeometry is the inspector's logical zoom geometry. zoom=0 is the
+// same fit-to-pane raster QuickLook always showed; each positive zoom step
+// doubles that logical image, while the emitted viewport remains inside the
+// kernel image bank's fixed 96x64 bound.
+func qlImageGeometry(im *webrender.Image, zoom int) (logicalW, logicalH, outW, outH int) {
+	if im == nil || im.Width < 1 || im.Height < 1 {
+		return 0, 0, 0, 0
+	}
+	if zoom < 0 {
+		zoom = 0
+	}
+	if zoom > qlZoomMax {
+		zoom = qlZoomMax
+	}
+	baseW, baseH := fitDims(im.Width, im.Height, qlImageMaxW, qlImageMaxH)
+	scale := 1 << zoom
+	logicalW, logicalH = baseW*scale, baseH*scale
+	outW, outH = logicalW, logicalH
+	if outW > qlImageMaxW {
+		outW = qlImageMaxW
+	}
+	if outH > qlImageMaxH {
+		outH = qlImageMaxH
+	}
+	return logicalW, logicalH, outW, outH
+}
+
+// qlImageView renders the zoomed viewport by nearest-neighbour sampling the
+// decoded source. pan is in logical scaled pixels and is clamped to the
+// viewport; at fit zoom the logical image is wholly visible, so both pan
+// clamps are zero. No backing logical image is ever allocated.
+func qlImageView(im *webrender.Image, zoom, panX, panY int) (*webrender.Image, int, int) {
+	logicalW, logicalH, outW, outH := qlImageGeometry(im, zoom)
+	if outW < 1 || outH < 1 {
+		return nil, 0, 0
+	}
+	maxX, maxY := logicalW-outW, logicalH-outH
+	if maxX < 0 {
+		maxX = 0
+	}
+	if maxY < 0 {
+		maxY = 0
+	}
+	if panX < 0 {
+		panX = 0
+	}
+	if panY < 0 {
+		panY = 0
+	}
+	if panX > maxX {
+		panX = maxX
+	}
+	if panY > maxY {
+		panY = maxY
+	}
+	out := &webrender.Image{Width: outW, Height: outH, Pix: make([]uint32, outW*outH)}
+	for y := 0; y < outH; y++ {
+		sy := (panY + y) * im.Height / logicalH
+		if sy >= im.Height {
+			sy = im.Height - 1
+		}
+		for x := 0; x < outW; x++ {
+			sx := (panX + x) * im.Width / logicalW
+			if sx >= im.Width {
+				sx = im.Width - 1
+			}
+			out.Pix[y*outW+x] = im.Pix[sy*im.Width+sx]
+		}
+	}
+	return out, panX, panY
+}
+
+// redrawImage encodes the current zoom/pan viewport. It is the only place
+// image inspection mutates the sixel payload, so every repaint continues to
+// use the same append-after-frame path as the original fit view.
+func (ql *quickLook) redrawImage() string {
+	if ql.img == nil || ql.doc {
+		return ""
+	}
+	view, panX, panY := qlImageView(ql.img, ql.zoom, ql.panX, ql.panY)
+	seq, err := sixelEncode(view)
+	if err != nil {
+		return err.Error()
+	}
+	ql.panX, ql.panY = panX, panY
+	ql.thW, ql.thH = view.Width, view.Height
+	ql.sixel = seq
+	ql.cellW, ql.cellH = termCell()
+	return ""
+}
+
+func (m *model) qlImageMarker() {
+	ql := m.ql
+	m.emit(markerQuick + ql.name +
+		" zoom=" + vi.Itoa64(int64(1<<ql.zoom)) + "x" +
+		" pan=" + vi.Itoa64(int64(ql.panX)) + "," + vi.Itoa64(int64(ql.panY)) +
+		" view=" + vi.Itoa64(int64(ql.thW)) + "x" + vi.Itoa64(int64(ql.thH)))
+}
+
+// qlZoomImage changes the bounded power-of-two zoom while preserving the
+// viewport's logical centre. At either end the status says so rather than
+// pretending the magnification changed.
+func (m *model) qlZoomImage(delta int) {
+	ql := &m.ql
+	if ql.kind != qlImage || ql.doc || ql.img == nil {
+		return
+	}
+	target := ql.zoom + delta
+	if target < 0 || target > qlZoomMax {
+		m.status = "quicklook: zoom bounded at " + vi.Itoa64(int64(1<<ql.zoom)) + "x"
+		return
+	}
+	oldZoom, oldPX, oldPY := ql.zoom, ql.panX, ql.panY
+	oldLW, oldLH, oldOW, oldOH := qlImageGeometry(ql.img, ql.zoom)
+	cx, cy := ql.panX+oldOW/2, ql.panY+oldOH/2
+	ql.zoom = target
+	newLW, newLH, newOW, newOH := qlImageGeometry(ql.img, ql.zoom)
+	if oldLW > 0 {
+		ql.panX = cx*newLW/oldLW - newOW/2
+	}
+	if oldLH > 0 {
+		ql.panY = cy*newLH/oldLH - newOH/2
+	}
+	if fail := ql.redrawImage(); fail != "" {
+		ql.zoom, ql.panX, ql.panY = oldZoom, oldPX, oldPY
+		m.status = "quicklook zoom: " + fail
+		return
+	}
+	m.qlImageMarker()
+	m.status = "quicklook zoom " + vi.Itoa64(int64(1<<ql.zoom)) + "x"
+}
+
+// qlZoomReset returns an image to its fit-to-pane view and clears pan.
+func (m *model) qlZoomReset() {
+	if m.ql.kind != qlImage || m.ql.doc || m.ql.img == nil || m.ql.zoom == 0 {
+		return
+	}
+	m.ql.zoom, m.ql.panX, m.ql.panY = 0, 0, 0
+	if fail := m.ql.redrawImage(); fail != "" {
+		m.status = "quicklook zoom: " + fail
+		return
+	}
+	m.qlImageMarker()
+	m.status = "quicklook zoom 1x"
+}
+
+// qlPanImage moves the zoomed viewport by a bounded step. At fit zoom the
+// clamps leave the origin at zero, so no marker claims movement that did
+// not happen.
+func (m *model) qlPanImage(dx, dy int) {
+	ql := &m.ql
+	if ql.kind != qlImage || ql.doc || ql.img == nil || ql.zoom == 0 {
+		return
+	}
+	beforeX, beforeY := ql.panX, ql.panY
+	ql.panX += dx
+	ql.panY += dy
+	if fail := ql.redrawImage(); fail != "" {
+		m.status = "quicklook pan: " + fail
+		return
+	}
+	if ql.panX == beforeX && ql.panY == beforeY {
+		m.status = "quicklook: pan bounded"
+		return
+	}
+	m.qlImageMarker()
+	m.status = "quicklook pan " + vi.Itoa64(int64(ql.panX)) + "," + vi.Itoa64(int64(ql.panY))
+}
+
+// qlOpenDefault hands the previewed path to the same default-open dispatch
+// a list-row Enter uses. Archive members have bytes but no executable host
+// path, so the pane names that boundary instead of fabricating a target.
+func (m *model) qlOpenDefault() {
+	if m.ql.path == "" {
+		m.status = "quicklook: no file path to open"
+		return
+	}
+	if m.tar != nil {
+		m.status = "quicklook: archive member has no open path"
+		return
+	}
+	m.openDispatch(m.ql.name, m.ql.path)
+}
+
+// armImage is the image arm's load: decode once, then scale/encode the
+// fit-to-pane view. The decoded source stays in ql.img so zoom and pan can
+// crop a new bounded view without re-reading or re-decoding the file.
+// ok=false leaves kind at qlCard — an image that will not decode or encode
+// is still named type=image on the card, never painted as text.
 func (ql *quickLook) armImage(data []byte) bool {
 	im, err := decodeImage(data)
 	if err != nil || im == nil || im.Width < 1 || im.Height < 1 ||
@@ -419,6 +673,7 @@ func (ql *quickLook) armImage(data []byte) bool {
 		return false
 	}
 	ql.kind = qlImage
+	ql.img = im
 	ql.imgW, ql.imgH = im.Width, im.Height
 	ql.thW, ql.thH = th.Width, th.Height
 	ql.sixel = seq
@@ -426,12 +681,13 @@ func (ql *quickLook) armImage(data []byte) bool {
 	return true
 }
 
-// armDocument is the document arm's load: page one through the M89
+// armDocument is the document arm's load: page zero through the M89
 // engine inside the pane's own bounds — the preview read cap as the
 // source admission, the ledger's work bound plus a pdf.MaxNanos
 // deadline so a hostile document can never hang the grid — then the
-// image arm's sixel path at the same 96x64 cap. The raster is marked
-// doc so the marker and facts row name the page, not an image file.
+// image arm's sixel path at the same 96x64 cap. The admitted bytes stay
+// in docData so n/N can re-render one page at a time; there is no
+// continuous-scroll document model and no second editor behind the pane.
 // ok=false leaves kind at qlCard and names the refusal on ql.refuse:
 // SourceLimit when the source never fit the read, the engine's own
 // code word otherwise — never a silent card.
@@ -440,6 +696,20 @@ func (ql *quickLook) armDocument(data []byte) bool {
 		ql.refuse = "SourceLimit" // the pane's read bound — goreader's word
 		return false
 	}
+	ql.docData = data
+	_, fail := ql.renderDocumentPage(0)
+	if fail != "" {
+		ql.refuse = fail
+		ql.docData = nil
+		return false
+	}
+	return true
+}
+
+// renderDocumentPage renders one admitted page and replaces the pane's
+// sixel view only after the page, raster geometry, scaling, and encoding
+// all succeed. The failure string is the engine/encoder's own code word.
+func (ql *quickLook) renderDocumentPage(page int) (pdf.Stats, string) {
 	qlPDFHooks.Do(func() {
 		pdf.SetImageDecoder(func(data []byte) (w, h int, pix []uint32, err error) {
 			im, err := decodeImage(data)
@@ -455,30 +725,70 @@ func (ql *quickLook) armDocument(data []byte) bool {
 	l := &pdf.Ledger{Max: pdf.MaxWork}
 	l.Now = qlPDFNanos
 	l.Deadline = qlPDFNanos() + pdf.MaxNanos
-	p, st, f := qlRenderPage(&qlPDFSource{data: data}, qlPDFArena, l)
+	p, st, f := qlRenderPage(&qlPDFSource{data: ql.docData}, page, qlPDFArena, l)
 	if f.Code != pdf.OK {
-		ql.refuse = f.Error()
-		return false
+		return st, f.Error()
 	}
 	if p.Width < 1 || p.Height < 1 || len(p.Pix) != p.Width*p.Height {
-		ql.refuse = "Malformed"
-		return false
+		return st, "Malformed"
 	}
 	th := thumbnail(&webrender.Image{Width: p.Width, Height: p.Height, Pix: p.Pix},
 		qlImageMaxW, qlImageMaxH)
 	seq, err := sixelEncode(th)
 	if err != nil {
-		ql.refuse = err.Error()
-		return false
+		return st, err.Error()
 	}
 	ql.kind = qlImage
 	ql.doc = true
 	ql.pages = int(st.Pages)
+	ql.page = page
+	ql.pageErr = ""
 	ql.imgW, ql.imgH = p.Width, p.Height
 	ql.thW, ql.thH = th.Width, th.Height
 	ql.sixel = seq
 	ql.cellW, ql.cellH = termCell()
-	return true
+	return st, ""
+}
+
+// qlDocStep moves the document inspector one page in either direction,
+// clamped rather than wrapping. A target page that fails to render is the
+// page the pane names: the old raster is dropped and pageErr/subtitle state
+// the refusal instead of silently showing page one under a page-two label.
+func (m *model) qlDocStep(delta int) {
+	ql := &m.ql
+	if !ql.doc || len(ql.docData) == 0 {
+		return
+	}
+	if ql.pages < 2 {
+		m.status = "quicklook: document has one page"
+		return
+	}
+	target := ql.page + delta
+	if target < 0 {
+		target = 0
+	}
+	if target >= ql.pages {
+		target = ql.pages - 1
+	}
+	if target == ql.page {
+		m.status = "quicklook: already page " + vi.Itoa64(int64(target+1)) + "/" + vi.Itoa64(int64(ql.pages))
+		return
+	}
+	ql.page = target
+	_, fail := ql.renderDocumentPage(target)
+	label := " page " + vi.Itoa64(int64(target+1)) + "/" + vi.Itoa64(int64(ql.pages))
+	if fail != "" {
+		ql.pageErr = fail
+		ql.sixel = nil
+		ql.thW, ql.thH = 0, 0
+		m.emit(markerQuick + ql.name + label + " refused=" + fail)
+		m.status = "quicklook page " + vi.Itoa64(int64(target+1)) + ": " + fail
+		return
+	}
+	m.emit(markerQuick + ql.name + label + " " +
+		vi.Itoa64(int64(ql.imgW)) + "x" + vi.Itoa64(int64(ql.imgH)) +
+		" thumb=" + vi.Itoa64(int64(ql.thW)) + "x" + vi.Itoa64(int64(ql.thH)))
+	m.status = "quicklook page " + vi.Itoa64(int64(target+1)) + "/" + vi.Itoa64(int64(ql.pages))
 }
 
 // qlTiles is the thumbnail's footprint in cells on the rung it was armed
@@ -523,11 +833,19 @@ func (m model) qlSubtitle() string {
 	switch m.ql.kind {
 	case qlImage:
 		if m.ql.doc {
-			return "pdf page 1/" + vi.Itoa64(int64(m.ql.pages)) + " · " +
+			sub := "pdf page " + vi.Itoa64(int64(m.ql.page+1)) + "/" + vi.Itoa64(int64(m.ql.pages))
+			if m.ql.pageErr != "" {
+				return sub + " · refused " + m.ql.pageErr
+			}
+			return sub + " · " +
 				vi.Itoa64(int64(m.ql.imgW)) + "x" + vi.Itoa64(int64(m.ql.imgH))
 		}
-		return "image " + vi.Itoa64(int64(m.ql.imgW)) + "x" +
+		sub := "image " + vi.Itoa64(int64(m.ql.imgW)) + "x" +
 			vi.Itoa64(int64(m.ql.imgH))
+		if m.ql.zoom > 0 {
+			sub += " · zoom " + vi.Itoa64(int64(1<<m.ql.zoom)) + "x"
+		}
+		return sub
 	case qlText:
 		return "text · " + vi.Itoa64(int64(len(m.ql.lines))) + " lines"
 	default:
@@ -592,19 +910,14 @@ func quickLines(data []byte) []string {
 	return lines
 }
 
-// thumbnail scales im to the largest whole-pixel fit inside maxW x maxH,
-// nearest-neighbour both ways (a small image reads as a clean zoom, never
-// a smear). An image already inside the bounds passes through.
-func thumbnail(im *webrender.Image, maxW, maxH int) *webrender.Image {
-	if im == nil || im.Width < 1 || im.Height < 1 {
-		return im
-	}
-	s := float64(maxW) / float64(im.Width)
-	if t := float64(maxH) / float64(im.Height); t < s {
+// fitDims is the largest whole-pixel fit inside maxW x maxH.
+func fitDims(w, h, maxW, maxH int) (int, int) {
+	s := float64(maxW) / float64(w)
+	if t := float64(maxH) / float64(h); t < s {
 		s = t
 	}
-	outW := int(float64(im.Width) * s)
-	outH := int(float64(im.Height) * s)
+	outW := int(float64(w) * s)
+	outH := int(float64(h) * s)
 	if outW < 1 {
 		outW = 1
 	}
@@ -617,6 +930,17 @@ func thumbnail(im *webrender.Image, maxW, maxH int) *webrender.Image {
 	if outH > maxH {
 		outH = maxH
 	}
+	return outW, outH
+}
+
+// thumbnail scales im to the largest whole-pixel fit inside maxW x maxH,
+// nearest-neighbour both ways (a small image reads as a clean zoom, never
+// a smear). An image already inside the bounds passes through.
+func thumbnail(im *webrender.Image, maxW, maxH int) *webrender.Image {
+	if im == nil || im.Width < 1 || im.Height < 1 {
+		return im
+	}
+	outW, outH := fitDims(im.Width, im.Height, maxW, maxH)
 	if outW == im.Width && outH == im.Height {
 		return im
 	}
@@ -1026,6 +1350,8 @@ func (m *model) contactKey(ev keys.Event) {
 			m.contactCardStep(-1)
 		case 'm':
 			m.contactMail()
+		case 'o':
+			m.qlOpenDefault()
 		}
 	}
 }

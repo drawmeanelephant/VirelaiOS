@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"virelai/pdf"
 	"virelai/rss/keys"
 	"virelai/vi"
 	"virelai/webrender"
@@ -37,6 +38,38 @@ func pdfDoc(content string) []byte {
 		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 48] /Contents 4 0 R >>",
 		fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(content), content),
 	}
+	var b bytes.Buffer
+	b.WriteString("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+	offsets := make([]int, len(objects)+1)
+	for i, o := range objects {
+		offsets[i+1] = b.Len()
+		fmt.Fprintf(&b, "%d 0 obj\n%s\nendobj\n", i+1, o)
+	}
+	start := b.Len()
+	fmt.Fprintf(&b, "xref\n0 %d\n0000000000 65535 f \n", len(offsets))
+	for _, off := range offsets[1:] {
+		fmt.Fprintf(&b, "%010d 00000 n \n", off)
+	}
+	fmt.Fprintf(&b, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n",
+		len(offsets), start)
+	return b.Bytes()
+}
+
+// pdfPages is pdfDoc generalized to a page tree: each page is the same
+// 72x48 pt raster with its own content stream. The byte discipline is the
+// same exact classic-xref shape; only the Kids array and Count change.
+func pdfPages(contents ...string) []byte {
+	objects := []string{"<< /Type /Catalog /Pages 2 0 R >>", ""}
+	kids := make([]string, 0, len(contents))
+	for i, content := range contents {
+		pageObj, contentObj := 3+i*2, 4+i*2
+		kids = append(kids, fmt.Sprintf("%d 0 R", pageObj))
+		objects = append(objects,
+			fmt.Sprintf("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 48] /Contents %d 0 R >>", contentObj),
+			fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(content), content))
+	}
+	objects[1] = fmt.Sprintf("<< /Type /Pages /Kids [%s] /Count %d >>",
+		strings.Join(kids, " "), len(contents))
 	var b bytes.Buffer
 	b.WriteString("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
 	offsets := make([]int, len(objects)+1)
@@ -188,6 +221,160 @@ func TestQuickLookDocumentArmPageOne(t *testing.T) {
 	}
 	if got := pendingJoined(&m); !strings.Contains(got, markerQuickClose) {
 		t.Fatalf("close marker missing: %q", got)
+	}
+}
+
+func TestQuickLookDocumentStepsPages(t *testing.T) {
+	red := "1 0 0 rg 0 0 72 48 re f"
+	blue := "0 0 1 rg 0 0 72 48 re f"
+	fileBacker(t, map[string][]byte{"/host/FM/PAGE2.PDF": pdfPages(red, blue)})
+	m := testModel(entry("PAGE2.PDF", false))
+	m.handleKey(runeKey(' '))
+	if m.ql.pages != 2 || m.ql.page != 0 {
+		t.Fatalf("open page = %d/%d, want page zero of two", m.ql.page+1, m.ql.pages)
+	}
+	first := append([]byte(nil), m.ql.sixel...)
+	m.handleKey(runeKey('n'))
+	if m.ql.page != 1 || m.ql.pageErr != "" {
+		t.Fatalf("n stepped to page=%d err=%q, want page two cleanly", m.ql.page+1, m.ql.pageErr)
+	}
+	if bytes.Equal(first, m.ql.sixel) {
+		t.Fatal("stepping to a different coloured page must re-render the sixel")
+	}
+	if got := pendingJoined(&m); !strings.Contains(got,
+		markerQuick+"PAGE2.PDF page 2/2 96x64 thumb=96x64") {
+		t.Fatalf("page-step marker missing: %q", got)
+	}
+	if !strings.Contains(m.render(), "pdf page 2/2 · 96x64") {
+		t.Fatal("the facts row must follow the current page")
+	}
+	m.handleKey(runeKey('n'))
+	if m.ql.page != 1 || m.status != "quicklook: already page 2/2" {
+		t.Fatalf("forward clamp page=%d status=%q", m.ql.page+1, m.status)
+	}
+	m.handleKey(runeKey('N'))
+	if m.ql.page != 0 {
+		t.Fatalf("N stepped back to page %d, want page one", m.ql.page+1)
+	}
+	if got := pendingJoined(&m); !strings.Contains(got, markerQuick+"PAGE2.PDF page 1/2") {
+		t.Fatalf("backward page marker missing: %q", got)
+	}
+}
+
+func TestQuickLookDocumentPageFailureIsNamed(t *testing.T) {
+	fileBacker(t, map[string][]byte{
+		"/host/FM/FRAGILE.PDF": pdfPages("1 0 0 rg 0 0 72 48 re f", "0 0 1 rg 0 0 72 48 re f"),
+	})
+	prev := qlRenderPage
+	var requested []int
+	qlRenderPage = func(src pdf.Source, page int, arena []byte, l *pdf.Ledger) (pdf.Page, pdf.Stats, pdf.Failure) {
+		requested = append(requested, page)
+		if page == 1 {
+			return pdf.Page{}, pdf.Stats{}, pdf.Failure{Code: pdf.Malformed}
+		}
+		return prev(src, page, arena, l)
+	}
+	t.Cleanup(func() { qlRenderPage = prev })
+	m := testModel(entry("FRAGILE.PDF", false))
+	m.handleKey(runeKey(' '))
+	m.handleKey(runeKey('n'))
+	if len(requested) != 2 || requested[0] != 0 || requested[1] != 1 {
+		t.Fatalf("rendered page sequence = %v, want [0 1]", requested)
+	}
+	if m.ql.page != 1 || m.ql.pageErr != "Malformed" || len(m.ql.sixel) != 0 {
+		t.Fatalf("failed target page = page %d err=%q sixel=%d", m.ql.page+1, m.ql.pageErr, len(m.ql.sixel))
+	}
+	if got := pendingJoined(&m); !strings.Contains(got,
+		markerQuick+"FRAGILE.PDF page 2/2 refused=Malformed") {
+		t.Fatalf("page refusal marker missing: %q", got)
+	}
+	frame := m.render()
+	if !strings.Contains(frame, "refused Malformed") || !strings.Contains(frame, "page 2/2") {
+		t.Fatal("the failed page must own the pane's visible refusal")
+	}
+	m.handleKey(runeKey('N'))
+	if m.ql.page != 0 || m.ql.pageErr != "" || len(m.ql.sixel) == 0 {
+		t.Fatalf("stepping back did not restore page one: page=%d err=%q sixel=%d",
+			m.ql.page+1, m.ql.pageErr, len(m.ql.sixel))
+	}
+}
+
+func TestQuickLookImageZoomPanBounded(t *testing.T) {
+	fileBacker(t, map[string][]byte{"/host/FM/LOOK.QOI": qoi(16, 16, 255, 0, 0)})
+	m := testModel(entry("LOOK.QOI", false))
+	m.handleKey(runeKey(' '))
+	m.handleKey(runeKey('='))
+	if m.ql.zoom != 1 || m.ql.panX != 16 || m.ql.panY != 32 || m.ql.thW != 96 || m.ql.thH != 64 {
+		t.Fatalf("2x view = zoom %d pan %d,%d thumb %dx%d", m.ql.zoom, m.ql.panX, m.ql.panY, m.ql.thW, m.ql.thH)
+	}
+	if got := pendingJoined(&m); !strings.Contains(got,
+		markerQuick+"LOOK.QOI zoom=2x pan=16,32 view=96x64") {
+		t.Fatalf("zoom marker missing: %q", got)
+	}
+	m.handleKey(runeKey('h'))
+	if m.ql.panX != 8 || m.ql.panY != 32 {
+		t.Fatalf("h panned to %d,%d, want 8,32", m.ql.panX, m.ql.panY)
+	}
+	if got := pendingJoined(&m); !strings.Contains(got,
+		markerQuick+"LOOK.QOI zoom=2x pan=8,32 view=96x64") {
+		t.Fatalf("pan marker missing: %q", got)
+	}
+	for i := 0; i < 4; i++ {
+		m.handleKey(runeKey('h'))
+	}
+	if m.ql.panX != 0 {
+		t.Fatalf("left pan must clamp at zero, got %d", m.ql.panX)
+	}
+	m.handleKey(runeKey('-'))
+	if m.ql.zoom != 0 || m.ql.panX != 0 || m.ql.panY != 0 || m.ql.thW != 64 || m.ql.thH != 64 {
+		t.Fatalf("zoom out did not restore fit: zoom=%d pan=%d,%d thumb=%dx%d",
+			m.ql.zoom, m.ql.panX, m.ql.panY, m.ql.thW, m.ql.thH)
+	}
+	m.handleKey(runeKey('-'))
+	if m.ql.zoom != 0 || !strings.Contains(m.status, "zoom bounded") {
+		t.Fatalf("zoom floor = zoom %d status %q", m.ql.zoom, m.status)
+	}
+	for i := 0; i < 3; i++ {
+		m.handleKey(runeKey('='))
+	}
+	m.handleKey(runeKey('='))
+	if m.ql.zoom != qlZoomMax {
+		t.Fatalf("zoom ceiling clamped at %d, got %d", qlZoomMax, m.ql.zoom)
+	}
+}
+
+func TestQuickLookImageViewCropsAndClamps(t *testing.T) {
+	pix := make([]uint32, 16)
+	for i := range pix {
+		pix[i] = 0xff000000 | uint32(i)
+	}
+	im := &webrender.Image{Width: 4, Height: 4, Pix: pix}
+	view, panX, panY := qlImageView(im, 1, 64, 64)
+	if panX != 32 || panY != 64 || view.Width != 96 || view.Height != 64 {
+		t.Fatalf("view=%dx%d pan=%d,%d, want 96x64 at clamp 32,64", view.Width, view.Height, panX, panY)
+	}
+	if view.Pix[0] != pix[9] || view.Pix[len(view.Pix)-1] != pix[15] {
+		t.Fatalf("bottom-right crop endpoints = %08x/%08x, want %08x/%08x",
+			view.Pix[0], view.Pix[len(view.Pix)-1], pix[9], pix[15])
+	}
+	view, panX, panY = qlImageView(im, 1, -100, -100)
+	if panX != 0 || panY != 0 || view.Pix[0] != pix[0] {
+		t.Fatalf("negative pan = %d,%d first=%08x, want origin crop", panX, panY, view.Pix[0])
+	}
+}
+
+func TestQuickLookOpenDefaultUsesOpenDispatch(t *testing.T) {
+	fileBacker(t, map[string][]byte{"/host/FM/LOOK.QOI": qoi(16, 16, 255, 0, 0)})
+	m := testModel(entry("LOOK.QOI", false))
+	m.handleKey(runeKey(' '))
+	m.handleKey(runeKey('o'))
+	if got := pendingJoined(&m); !strings.Contains(got,
+		markerOpenFile+"LOOK.QOI type=image handler=GOVIEW.ELF") {
+		t.Fatalf("quicklook open did not use the default dispatch: %q", got)
+	}
+	r, ok := m.takeLaunch()
+	if !ok || r.bin != "GOVIEW.ELF" || r.path != "/host/FM/LOOK.QOI" {
+		t.Fatalf("launch = %+v ok=%v, want GOVIEW.ELF on /host/FM/LOOK.QOI", r, ok)
 	}
 }
 

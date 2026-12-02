@@ -629,7 +629,7 @@ vgate_run 03 -- \
     --screen '$RUN_DIR/fileman-default-open-screen' \
     --input --via-virtio \
     --script '$RUN_DIR/script7.txt' \
-    --input-chords 'return' \
+    --input-chords 'space,o' \
     --input-chords-after 'gofiles: ready' \
     --script3 '$RUN_DIR/script8.txt' \
     --script3-after 'goedit: present' \
@@ -637,6 +637,7 @@ vgate_run 03 -- \
 
 vgate_assert 03 serial-contains 'exec: loaded GOFILES.ELF'
 vgate_assert 03 serial-contains 'gofiles: list /host/FM3 n=1'
+vgate_assert 03 serial-contains 'gofiles: quicklook README.TXT kind=text lines=1'
 vgate_assert 03 serial-contains 'gofiles: open file README.TXT type=text handler=GOEDIT.ELF'
 vgate_assert 03 serial-contains 'gofiles: open launched README.TXT handler=GOEDIT.ELF pid='
 vgate_assert 03 serial-contains 'goedit: open id='
@@ -1526,7 +1527,7 @@ vgate_run 16 -- \
     --screen '$RUN_DIR/fileman-quicklook-screen' \
     --input --via-virtio \
     --script '$RUN_DIR/script-16.txt' \
-    --input-chords 'space,escape,t' \
+    --input-chords 'space,=,h,escape,t' \
     --input-chords-after 'gofiles: ready' \
     --screenshot-after 'gofiles: grid tiles decoded=1' \
     --script2 '$RUN_DIR/script2-16.txt' \
@@ -1545,6 +1546,10 @@ vgate_assert 16 serial-contains 'gofiles: entry WORDS.TXT file'
 vgate_assert 16 serial-contains 'gofiles: list icon qoi n=2'
 # The DECISION marker names the arm and the decoded dims the pane scaled.
 vgate_assert 16 serial-contains 'gofiles: quicklook LOOK.QOI kind=image 16x16 thumb=64x64'
+# = zooms the fit raster to 2x around its centre; h pans that bounded
+# viewport left. Both markers are post-paint receipts for re-encoded sixels.
+vgate_assert 16 serial-contains 'gofiles: quicklook LOOK.QOI zoom=2x pan=16,32 view=96x64'
+vgate_assert 16 serial-contains 'gofiles: quicklook LOOK.QOI zoom=2x pan=8,32 view=96x64'
 # Esc closed the pane; the window then tore down through dui close.
 vgate_assert 16 serial-contains 'gofiles: quicklook close'
 
@@ -2524,14 +2529,14 @@ vgate_assert 21 serial-absent 'exited status=139'
 # --- M192e (#3250) run 22: QuickLook's document arm -------------------
 # FMPDF holds two rows, name-sorted: BAD.PDF (a text file wearing the
 # extension — the engine's UnsupportedStructure is the card's named
-# refusal) then PAGE.PDF (a real single-page document — two field fills,
-# red left / blue right, on the 72x48 pt MediaBox that rasterizes at
-# exactly the pane's 96x64 bank bound). Space on BAD.PDF cards it with
-# the refusal named on the marker; escape hands the frame back; j + space
-# lands page one in the pane. The pdf marker is the LAST event before
-# teardown, so it anchors both the scanout and the close script — the
-# pane still stands when the capture reads it (the run-16 barrier
-# pattern: markers flush post-paint).
+# refusal) then PAGE.PDF (a real two-page document on the 72x48 pt
+# MediaBox that rasterizes at exactly the pane's 96x64 bank bound). Space
+# on BAD.PDF cards it with the refusal named on the marker; escape hands
+# the frame back; j + space lands page one in the pane, and n steps to
+# page two. The page-step marker is the LAST event before teardown, so it
+# anchors both the scanout and the close script — the pane still stands
+# when the capture reads it (the run-16 barrier pattern: markers flush
+# post-paint).
 vgate_file script-22.txt <<'EOFQ'
 exec GOFILES.ELF /host/FMPDF
 EOFQ
@@ -2551,13 +2556,22 @@ os.makedirs(fmpdf, exist_ok=True)
 # ascending object offsets, a Size/Root trailer, the %%EOF tail. The
 # 72x48 pt MediaBox rasterizes at 96x64 — the pane's bank bound — so
 # the thumbnail passes through unscaled.
-content = "1 0 0 rg 0 0 36 48 re f 0 0 1 rg 36 0 36 48 re f"
-objects = [
-    "<< /Type /Catalog /Pages 2 0 R >>",
-    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 48] /Contents 4 0 R >>",
-    "<< /Length %d >>\nstream\n%s\nendstream" % (len(content), content),
+contents = [
+    # Page one keeps the original red/blue proof; page two is green/yellow
+    # so the scanout can only match after the n page step re-renders it.
+    "1 0 0 rg 0 0 36 48 re f 0 0 1 rg 36 0 36 48 re f",
+    "0 1 0 rg 0 0 36 48 re f 1 1 0 rg 36 0 36 48 re f",
 ]
+objects = ["<< /Type /Catalog /Pages 2 0 R >>", None]
+kids = []
+for i, content in enumerate(contents):
+    page_obj, content_obj = 3 + i * 2, 4 + i * 2
+    kids.append("%d 0 R" % page_obj)
+    objects += [
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 48] /Contents %d 0 R >>" % content_obj,
+        "<< /Length %d >>\nstream\n%s\nendstream" % (len(content), content),
+    ]
+objects[1] = "<< /Type /Pages /Kids [%s] /Count %d >>" % (" ".join(kids), len(contents))
 pdf = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
 offsets = []
 for i, o in enumerate(objects):
@@ -2573,19 +2587,19 @@ with open(os.path.join(fmpdf, "PAGE.PDF"), "wb") as f:
     f.write(bytes(pdf))
 with open(os.path.join(fmpdf, "BAD.PDF"), "wb") as f:
     f.write(b"a text file that borrowed a .pdf name\n")
-print("staged FMPDF: BAD.PDF + PAGE.PDF (%d bytes, red/blue page one)" % len(pdf))
+print("staged FMPDF: BAD.PDF + two-page PAGE.PDF (%d bytes)" % len(pdf))
 PY
 
 vgate_run 22 -- \
     --screen '$RUN_DIR/fileman-quicklook-pdf' \
     --input --via-virtio \
     --script '$RUN_DIR/script-22.txt' \
-    --input-chords 'space,escape,j,space' \
+    --input-chords 'space,escape,j,space,n' \
     --input-chords-after 'gofiles: ready' \
-    --screenshot-after 'gofiles: quicklook PAGE.PDF kind=pdf' \
+    --screenshot-after 'gofiles: quicklook PAGE.PDF page 2/2' \
     --screenshot-after-delay 1 \
     --script2 '$RUN_DIR/script2-22.txt' \
-    --script2-after 'gofiles: quicklook PAGE.PDF kind=pdf' \
+    --script2-after 'gofiles: quicklook PAGE.PDF page 2/2' \
     --script2-delay 3 \
     --script-expect 'gofiles OK' --timeout 240
 
@@ -2596,8 +2610,10 @@ vgate_assert 22 serial-contains 'gofiles: entry PAGE.PDF file'
 # The non-document wears the engine's refusal by name on the card marker.
 vgate_assert 22 serial-contains 'gofiles: quicklook BAD.PDF kind=card type=document refused=UnsupportedStructure'
 vgate_assert 22 serial-contains 'gofiles: quicklook close'
-# Page one armed the sixel path at the bank bound — named, not an image.
+# Page one armed the sixel path at the bank bound; n re-rendered page two
+# through the same bounded path, with the honest 2/2 position in the receipt.
 vgate_assert 22 serial-contains 'gofiles: quicklook PAGE.PDF kind=pdf 96x64 thumb=96x64'
+vgate_assert 22 serial-contains 'gofiles: quicklook PAGE.PDF page 2/2 96x64 thumb=96x64'
 vgate_assert 22 serial-contains 'gofiles: close'
 vgate_assert 22 serial-contains 'gofiles OK'
 vgate_assert 22 serial-contains 'rx-go-fileman-quicklook-pdf-ok'
@@ -2669,14 +2685,14 @@ def count(x0, x1, y0, y1, pred):
                 n += 1
     return n
 
-# Page one's fills: red on the thumb's left half, blue on the right.
-red = count(490, 560, 392, 504,
-            lambda r, g, b: r >= 150 and r >= g + 60 and r >= b + 60)
-blue = count(592, 662, 392, 504,
-             lambda r, g, b: b >= 150 and b >= r + 60 and b >= g + 60)
-print("pdf page-one sixel: red=%d blue=%d" % (red, blue))
-assert red >= 2000, "page-one left field ink absent from the pane"
-assert blue >= 2000, "page-one right field ink absent from the pane"
+# Page two's fills: green on the thumb's left half, yellow on the right.
+green = count(490, 560, 392, 504,
+              lambda r, g, b: g >= 150 and g >= r + 60 and g >= b + 60)
+yellow = count(592, 662, 392, 504,
+               lambda r, g, b: r >= 150 and g >= 150 and r >= b + 60 and g >= b + 60)
+print("pdf page-two sixel: green=%d yellow=%d" % (green, yellow))
+assert green >= 2000, "page-two left field ink absent from the pane"
+assert yellow >= 2000, "page-two right field ink absent from the pane"
 PY
 # --- M193d (#3256): runs c1-c3 — the comms chain leg, K=3 --------------
 # The run-21 path again — seeded CONTACT.VCF, right-click "Open With…",
