@@ -70,12 +70,12 @@ func TestMinimapHitMapsPressToLine(t *testing.T) {
 }
 
 // TestMinimapJumpLandsCaret: a column press parks the caret at the line's
-// start and drops any selection — the goto bar's landing through the
-// document's only mouse input.
+// start and drops any selection — the goto bar's landing through the column,
+// while the rest of the document band is #3999's pointer surface.
 func TestMinimapJumpLandsCaret(t *testing.T) {
 	e := miniEditor("one\ntwo\nthree\n")
 	e.sel, e.selSet = 0, true
-	if !e.handle(vi.Event{Kind: vi.EvMouseDown, Arg0: uint32(natW - 8), Arg1: chromeH + 1}) {
+	if !e.handle(vi.Event{Kind: vi.EvMouseDown, Flags: vi.BtnLeft, Arg0: uint32(natW - 8), Arg1: chromeH + 1}) {
 		t.Fatal("a press inside the column must repaint")
 	}
 	if e.cur != 4 {
@@ -84,23 +84,24 @@ func TestMinimapJumpLandsCaret(t *testing.T) {
 	if e.selSet {
 		t.Fatal("the jump must drop the selection")
 	}
-	// A press outside the column is not the minimap's — the document takes
-	// no mouse input, so nothing moves and nothing repaints.
+	// A document press one pixel outside the column is not the minimap's:
+	// it clamps inside line 1 through the ordinary hit test.
 	e = miniEditor("one\ntwo\nthree\n")
-	if e.handle(vi.Event{Kind: vi.EvMouseDown, Arg0: uint32(natW - miniW - 1), Arg1: chromeH + 1}) {
-		t.Fatal("a press outside the column must not repaint")
+	if !e.handle(vi.Event{Kind: vi.EvMouseDown, Flags: vi.BtnLeft, Arg0: uint32(natW - miniW - 1), Arg1: uint32(textY(0) + 2)}) {
+		t.Fatal("a document press outside the column must repaint")
 	}
-	if e.cur != len(e.buf) {
-		t.Fatalf("caret moved to %d on an outside press", e.cur)
+	if e.cur != 3 {
+		t.Fatalf("outside-column caret = %d want 3 (end of line 1)", e.cur)
 	}
-	// With the flag off the same press is inert.
+	// The document surface does not depend on the minimap flag: with it off,
+	// even the right-edge pixels are ordinary text geometry.
 	e = usEditor("one\ntwo\nthree\n")
 	e.ta = &tabapp.TabApp{Win: 1, W: natW, H: natH}
-	if e.handle(vi.Event{Kind: vi.EvMouseDown, Arg0: uint32(natW - 8), Arg1: chromeH + 1}) {
-		t.Fatal("a press must not repaint with -minimap off")
+	if !e.handle(vi.Event{Kind: vi.EvMouseDown, Flags: vi.BtnLeft, Arg0: uint32(natW - 8), Arg1: uint32(textY(0) + 2)}) {
+		t.Fatal("a right-edge document press must repaint with -minimap off")
 	}
-	if e.cur != len(e.buf) {
-		t.Fatalf("caret moved to %d with -minimap off", e.cur)
+	if e.cur != 3 {
+		t.Fatalf("minimap-off caret = %d want 3 (end of line 1)", e.cur)
 	}
 }
 
@@ -174,4 +175,3 @@ func TestPollThemeChange(t *testing.T) {
 		t.Fatal("an empty poll must not repaint")
 	}
 }
-
