@@ -69,6 +69,10 @@ vf write 1 4
 vf fsync 1
 vf close 1
 vf close 0
+vf open hf3/existing.bin
+vf write 0 3
+vf close 0
+vf mv hf3/renamed.bin hf3/existing.bin
 vf ls
 echo rx-vf3-mutate
 EOF
@@ -86,8 +90,10 @@ vgate_file script-delete.txt <<'EOF'
 vf ls
 vf cat big.bin
 vf ls sub
-vf cat sub/hello.txt
+# M221a: the custom channel follows the host share's case-folded path too.
+vf cat SUB/HELLO.TXT
 vf rm hf3/renamed.bin
+vf rm hf3/existing.bin
 vf mkdir hf3
 echo rx-vf3-delete
 EOF
@@ -190,6 +196,8 @@ vgate_assert mutate serial-contains "vf: probe 32k ok len=0x8000 cksum=0x0000 fr
 vgate_assert mutate serial-contains "big.bin"
 vgate_assert mutate serial-contains "vf: cat big.bin size=100000"
 vgate_assert mutate serial-contains "vf: cat ok bytes=100000 rts="
+vgate_assert mutate serial-contains "vf: cat-rate bytes=100000 ns="
+vgate_assert mutate serial-contains "vf: write-rate bytes=100000 ns="
 vgate_assert mutate serial-contains "cksum=0xd986"
 vgate_assert mutate serial-contains "sub/"
 # #2853: repeated dir_open/page/close sequences on one share — the second
@@ -213,7 +221,8 @@ vgate_assert mutate serial-exact "vf: open hf3/renamed.bin append h=1" 1
 vgate_assert mutate serial-exact "vf: write 1 n=4 wrote=4 chunks=1" 1
 vgate_assert mutate serial-exact "vf: fsync 1 ok" 1
 vgate_assert mutate serial-exact "vf: close 1 ok" 1
-vgate_assert mutate serial-exact "vf: close 0 ok" 1
+vgate_assert mutate serial-exact "vf: close 0 ok" 2
+vgate_assert mutate serial-exact "error: vf mv: hf3/renamed.bin: already exists on the host share" 1
 vgate_assert mutate serial-exact "rx-vf3-mutate" 1
 vgate_assert mutate output-contains "VF-PROBE: wrote 32768/32768 bytes (write buffers 32768)"
 vgate_assert mutate output-contains "VF-FILE: RENAME hf3/new.bin"
@@ -277,6 +286,7 @@ vgate_assert delete serial-contains "sub/"
 vgate_assert delete serial-contains "vf: cat ok bytes=10 rts=1 cksum=0x249d"
 vgate_assert delete serial-absent "vf: probe 32k FAILED"
 vgate_assert delete serial-exact "vf: rm hf3/renamed.bin ok" 1
+vgate_assert delete serial-exact "vf: rm hf3/existing.bin ok" 1
 vgate_assert delete serial-contains "already exists on the host share"
 vgate_assert delete serial-exact "rx-vf3-delete" 1
 vgate_assert delete output-contains "VF-FILE: DELETE hf3/renamed.bin"

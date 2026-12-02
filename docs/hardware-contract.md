@@ -544,6 +544,16 @@ Non-PCI platform facts:
   - The custom-virtio negative remains pinned: VZ refuses it at
     `validateSaveRestoreSupport` on this host. VirtioFS remains explicit
     (`--virtio-fs`); the boot default and `/host` API are unchanged.
+  - M221a transport contract: the request queue observed above has 16
+    descriptors. Each FUSE exchange costs two descriptors, so the guest
+    owns at most eight independent request/reply lanes; lane zero is the
+    control lane and up to seven bulk READs are in flight. A timed-out
+    lane stays quarantined until its real completion and never makes a
+    later exchange reuse DMA-armed storage. FUSE_STATFS is served at the
+    root node with block counts interpreted in `frsize` units when the
+    FUSE 7.4+ field is present; allocated-size facts come from FUSE
+    `st_blocks` in 512-byte units. The 2,048-byte per-request I/O cap is
+    unchanged.
 - **M115a (#2460) — `VZVirtioSocketDevice` (`--vsock`): [observed]
   2026-10-17, macOS 27.2 (26B5112a), arm64, `live-vsock-restore`:**
   - **Configuration-eligible.** `config.socketDevices` carrying a
