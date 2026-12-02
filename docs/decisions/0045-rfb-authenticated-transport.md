@@ -1,26 +1,28 @@
 # ADR 0045: Authenticated remote-desktop transport — RFB over an SSH channel terminated in-seat
 
 - Date: 2026-10-12
-- Status: **Proposed** — awaiting owner review. No code lands here; this
-  ADR is the card (#2204) and, if approved, the split below is the arc.
-- Card: **#2204** (Go apps second pass, program index #2205). Depends on
-  #2145 (agentd) reaching owner close-out — satisfied: `AGENTD.ELF`
-  landed, `go-agentd` 8/8 on the reference host (ADR 0044).
+- Status: **Accepted (design)** — ratified against the 2026-12-02 tree by
+  M220a (#4045). The direct-tcpip channel plane in D1a is implemented;
+  the seat endpoint and end-to-end gate remain cards #4046/#4047.
+- Card: **#2204** (Go apps second pass, program index #2205), carried
+  forward as milestone **M220** (index #4044). Depends on #2145 (agentd)
+  reaching owner close-out — satisfied: `AGENTD.ELF` landed, `go-agentd`
+  8/8 on the reference host (ADR 0044).
 - Related: ADR 0024 (trust baseline), ADR 0025 (SSH profile), ADR 0037
   (remote display — serving shape and auth posture), ADR 0044 (agent
   control channel), ADR 0007 M97g amendments (clipboard consent, F4).
 
 > `user/go/rfb` is a complete RFB 3.8 server codec that offers exactly
-> security-type None, restricted by ADR 0037 D6 to the hermetic runner:
-> "remote use is unsupported until an authenticated transport exists."
-> This ADR picks that transport. Decision: **an SSH-2 channel inside the
-> existing sshlib server profile, terminated by the seat itself** — the
-> standard `ssh -L` shape, so the codec's None posture is never asked to
-> carry a routable byte. Full remote desktop is the goal; read-only
-> viewing is the default posture within it; and it is a small milestone
-> arc, not one card.
+> security-type None on its own wire. M213c later added a separate
+> hermetic VeNCrypt 0.2/X509Plain termination in front of the same codec;
+> that lane is evidence apparatus, not the maintained-client workflow this
+> ADR chooses. Decision: **an SSH-2 channel inside the existing sshlib
+> server profile, terminated by the seat itself** — the standard `ssh -L`
+> shape, so the codec's None posture is never asked to carry a routable
+> byte. Full remote desktop is the goal; read-only viewing is the default
+> posture within it; and it is a small milestone arc, not one card.
 
-## Grounding (observed in tree `d83e15a7`, 2026-10-12)
+## Original grounding (observed in tree `d83e15a7`, 2026-10-12)
 
 - **The codec is transport-agnostic by requirement.** `rfb.NewSession`
   takes an `io.Reader`/`io.Writer` pair; it does not listen, dial,
@@ -102,11 +104,63 @@
   observed 1,769,632 B (ADR 0044 amendment). sshlib is ~3.6 kLOC shared
   with GOSSH/GOSSHD.
 
+## D1a. M220a ratification amendment (observed in tree `1100cfe7`, 2026-12-02)
+
+The SSH/`direct-tcpip` design is ratified. The original grounding above is
+kept as the proposal's history; these are the current facts and the exact
+channel contract:
+
+- **sshlib reality.** The server is no longer exec-shaped: pty+shell
+  interactive sessions already use a long-lived channel with inbound
+  `Drain` events and outbound windowed `Write` (#2960). M220a generalized
+  that single-channel plane rather than building a second one. There is
+  still one channel per SSH connection, no `tcpip-forward`, and no guest
+  `-R`.
+- **Implemented plane.** `ServerConfig.AllowDirectTCPIP` is a bounded,
+  synchronous admission callback over the wire-decoded `DirectTarget`
+  (`Host`, `Port`, `OriginatorHost`, `OriginatorPort`). nil or false
+  refuses the open; true confirms a data-only channel. The application
+  reads the confirmed target with `DirectTCPIP`, receives client bytes and
+  EOF through `Drain`, writes with `Write`, half-closes with `SendEOF`,
+  and closes without a session exit-status with `CloseChannel`. Channel
+  requests on this channel are refused; outbound data, EOF, and CLOSE
+  preserve wire order behind window-blocked data.
+- **Exact seat target.** The seat endpoint's allowlist is exactly the
+  case-sensitive host string **`virelai-rfb`** at port **5900** — the
+  `ssh -L <local-port>:virelai-rfb:5900` shape. The originator host/port
+  fields are parsed and exposed as provenance but ignored for admission.
+  sshlib deliberately does not hardcode this target; the seat's M220b
+  callback does, so the library remains a bounded channel mechanism rather
+  than a TCP proxy.
+- **Exact refusal vocabulary.** A well-formed open receives exactly one
+  of these wire outcomes:
+
+  | Open | Wire outcome | Transport |
+  |---|---|---|
+  | allowlisted target | `SSH_MSG_CHANNEL_OPEN_CONFIRMATION` | stays up |
+  | any other `direct-tcpip` host or port | `SSH_MSG_CHANNEL_OPEN_FAILURE`, reason 1 (administratively prohibited), description `direct-tcpip target refused`, language `en` | stays up |
+  | unsupported channel type | `SSH_MSG_CHANNEL_OPEN_FAILURE`, reason 3 (unknown channel type), description `unsupported channel type`, language `en` | stays up |
+  | second channel while one is open | `SSH_MSG_CHANNEL_OPEN_FAILURE`, reason 4 (resource shortage), description `channel already open`, language `en` | stays up |
+  | malformed `session`/`direct-tcpip` open — missing or trailing type-specific fields, or zero maximum packet | no open failure; protocol failure | fails closed |
+
+  Reason 2 (connect failed) is never emitted in v1: the implementation
+  does not attempt a TCP connect, so there is no connect failure to report.
+- **VeNCrypt reality.** The TLS-server premise in the original proposal
+  is stale: M135 landed the TLS 1.3 server half, and M213c landed a
+  hermetic VeNCrypt 0.2/X509Plain lane plus tools-side verifier. That lane
+  remains useful direct-RFB evidence and is unchanged, but it is not the
+  maintained stock SSH/VNC workflow this milestone exists to serve.
+- **Reachability reality.** The original "no routable guest TCP" posture
+  is also historical: bridged/LAN guest networking now exists. The
+  security invariant does not move — remote desktop is never bare RFB;
+  only the explicit authenticated SSH endpoint may be exposed when M220b
+  starts it. Hermetic operation remains the default and test posture.
+
 ## D1. Carrier: an SSH-2 channel through sshlib, terminated by the seat
 
 The transport is an SSH-2 session per the ADR 0025 D2 profile, ending
 **inside the seat process**. The seat runs the sshlib server profile on
-`vi.Listen`; the viewer's client opens a `direct-tcpip` channel whose
+an explicit socket listener; the viewer's client opens a `direct-tcpip` channel whose
 bytes are pumped to `rfb.NewSession` in-process — the same codec, the
 same `consumeSeatEvent` input path, the same frame-diff loop the
 hermetic server uses today. RFB's `security-type None` never leaves the
@@ -118,11 +172,11 @@ protocol.
 chosen shape so that **stock tooling works unmodified**: a client that
 can SSH and forward a port — `ssh -L`, OpenSSH, PuTTY, any
 VNC-over-SSH recipe — can reach the desktop with no new wire format.
-The seat accepts `direct-tcpip` for exactly one advertised target (the
-in-process codec; the channel request names it, e.g. `virelai-rfb`)
-and refuses every other target, every `session`/`exec` variant it does
-not implement, and `tcpip-forward` — the seat is an RFB endpoint, not
-a general TCP proxy (and could not proxy anyway: no guest loopback).
+The seat accepts `direct-tcpip` for exactly one advertised target — host
+`virelai-rfb`, port 5900, naming the in-process codec — and refuses every
+other target, every `session`/`exec` variant it does not implement, and
+`tcpip-forward` — the seat is an RFB endpoint, not a general TCP proxy
+(and could not proxy anyway: no guest TCP loopback).
 
 The multiplexing consequence is worth stating even post-M99f: the
 table is bounded (4 connections), and SSH channels recover
@@ -135,11 +189,11 @@ possible extension, not this arc).
 || agentd JSONL | sshlib SSH channel | new dedicated transport |
 |---|---|---|---|
 | Auth | HMAC-SHA256 shared secret (`agent-hmac`), per-connection challenge | Ed25519 publickey vs `AUTHORIZED_KEYS` + pinned host key | would need a third credential domain and a third crypto profile |
-| Confidentiality | **none post-auth — plaintext** (ADR 0044 D2 "not provided") | AEAD every packet; forward secrecy | only if a TLS server existed — M53 shipped a client only |
+| Confidentiality | **none post-auth — plaintext** (ADR 0044 D2 "not provided") | AEAD every packet; forward secrecy | possible in principle — the M135 TLS 1.3 server half now exists — but only after inventing another credential/profile integration |
 | Shape | request/response lines, ≤8192 B, base64 bytes, ≤4096 B/call | bidirectional byte stream, channel flow control | would be built for streaming |
 | Fit for a framebuffer | bad: one raw frame is 3,686,400 B → ~4.9 MB base64 → ~600 lines **per frame**, ordered behind every other request; input head-of-line blocked behind frame sends | natural: the codec is already `io.Reader`/`io.Writer` | natural, at the cost of building everything |
 | Tooling | `agentctl.py` only | stock `ssh -L` + any VNC client recipe | nothing |
-| Exists today | yes | server profile yes; `direct-tcpip` + a bidirectional channel **no** | no |
+| Exists today | yes | server profile yes; the bounded `direct-tcpip` channel plane yes as of M220a | partial pieces only (TLS server yes; transport product no) |
 
 **agentd JSONL is rejected as the RFB carrier**, not because it is
 immature — it is landed and green — but because its shape is wrong for
@@ -156,10 +210,11 @@ intermediate — and it belongs to 0044's E5 epic, not to this transport.
 
 **A new dedicated authenticated transport is rejected**: it duplicates
 auth machinery the tree already proved twice (HMAC in agentd, full
-SSH-2 in sshlib), invents a third credential domain, speaks to no stock
-tooling, and the only crypto that would make it competitive (a Go TLS
-server) does not exist — M53 was client-only (ADR 0037 D6, Open
-issue 3).
+SSH-2 in sshlib), invents a third credential domain, and speaks to no
+stock tooling. The historical TLS-server gap no longer applies — M135
+landed that half and M213c uses it for VeNCrypt evidence — but the
+existence of the primitive does not make a third remote-desktop
+credential domain or wire format the right product.
 
 **Fronting RFB on GOSSHD is rejected** even though it is the intuitive
 "SSH server serves RFB" topology: GOSSHD is a separate process from the
@@ -183,7 +238,7 @@ difference:
 - **Client auth:** `publickey` with `ssh-ed25519` against the existing
   `SSH/AUTHORIZED_KEYS` share file. No second identity file, no
   password auth, no `none` method, no unauthenticated channel open.
-- **Startup posture (fail closed, before `vi.Listen`),** the agentd D2
+- **Startup posture (fail closed, before the listener binds),** the agentd D2
   order: uid must be `uid_user` with caps 0; the host-key secret must
   be present; `SSH/AUTHORIZED_KEYS` must exist and hold ≥1 key;
   explicit start flag required. Any failure prints one marker and the
@@ -197,7 +252,7 @@ difference:
   None — correct, because the channel is the authentication boundary.
   A session-level `authed` marker in the seat's logs records which
   carrier a session rode so a gate can assert pixels only ever crossed
-  an authenticated channel (cheap honesty, T2's detail).
+  an authenticated channel (cheap honesty, M220b's detail).
 - **Never-logged contract** as in ADR 0044 D6: the seed, KEX material,
   and client keys never reach serial, `APPLOG`, or crash receipts.
 
@@ -225,7 +280,7 @@ consent layer the card asks for, built on the M97g-F4 precedent:
   silently drive.
 - **The arm is an explicit operator act**, not a negotiated client
   request: a distinct start flag (e.g. serving flag plus `-input`;
-  exact argv is T2's) — the same authority class as "whoever configures
+  exact argv is M220b's) — the same authority class as "whoever configures
   and starts the seat." There is **no RFB-side or channel-side request
   that can grant it**: a viewer asking for input authority is a refusal,
   not a negotiation.
@@ -242,27 +297,25 @@ consent layer the card asks for, built on the M97g-F4 precedent:
 
 ## D4. Exposure: hermetic by default; routable only ever over SSH
 
-- **The default does not move.** Today there is no routable path to
-  guest TCP at all (Grounding: recorded negatives). The SSH endpoint
-  binds only on explicit start under the D2 posture checks — never the
-  boot path, never autostart, no `SERVICES.JSON` row. A boot that never
-  starts it is byte-identical to today.
-- **What may bind a routable listener, when one day one can:** an
-  SSH-terminating endpoint only. If a future card creates reachability
-  (a NAT/host port-forward story — ADR 0037 Open issue 1 — or guest
-  `-R` dial-out — Open issue 2, needing client-side `tcpip-forward`),
-  the remote surface is this SSH channel. **Direct RFB/None on any
-  routable socket remains refused in every posture**: the codec's
+- **The default does not move.** Bridged/LAN guest networking exists
+  now, but no remote-desktop endpoint exists unless the operator starts
+  one. The SSH endpoint binds only on explicit start under the D2
+  posture checks — never the boot path, never autostart, no
+  `SERVICES.JSON` row. A boot that never starts it is byte-identical
+  to today.
+- **What may bind a routable listener:** an SSH-terminating endpoint
+  only. On a hermetic runner attachment it is same-user test evidence;
+  on a bridged/LAN attachment it can be genuinely remote because the
+  carrier is already authenticated and encrypted. **Direct RFB/None on
+  any routable socket remains refused in every posture**: the codec's
   None-only restriction is a load-bearing decision (ADR 0037 D6), not a
-  gap this arc relaxes. `--rfb-hermetic` stays the test-only listener
-  it is.
-- **What this ADR does not claim:** real-machine remote reachability.
-  It does not exist today; the authenticated transport is designed so
-  that when a reachability card lands, remote access arrives already
-  authenticated and encrypted. On today's topology the practical
-  deployment is the runner's hermetic stream (gates, same-user
-  operation) and, on real iron, a host-side `ssh -L`-style bridge whose
-  guest leg is this channel.
+  gap this arc relaxes. `--rfb-hermetic` and `--rfb-vencrypt` stay
+  separate, explicit test lanes.
+- **What this ADR does not claim:** a production reachability or
+  publication product — no NAT port-forward, no guest `-R`, no discovery
+  advertisement, no boot-time service. Those are separate cards if they
+  are ever wanted. M220c's evidence is the hermetic authenticated journey;
+  the wire shape is the same one a LAN client uses.
 - **Co-tenancy honesty:** post-M99f the seat's listener no longer
   starves other guest TCP services — agentd, GOSSHD and the seat's
   endpoint can hold listeners simultaneously (the socket table's own
@@ -274,28 +327,28 @@ consent layer the card asks for, built on the M97g-F4 precedent:
 ## D5. Scope lines: an arc, not a card
 
 The work below is bigger than one card and each shard is independently
-landable with disjoint touches. If this ADR is approved, the split is:
+landable with disjoint touches. The ratified split is:
 
 | Card | Deliverable | Touches (indicative) |
 |---|---|---|
-| **T1 — sshlib server channels** | `user/go/sshlib` server grows `direct-tcpip` channel opens with a bounded target allowlist callback, and a real bidirectional channel-data path (window/adjust flow control, EOF/close both directions) — the current `session`+exec-then-close path is not one. Class-A unit tests: open/confirm, target refusal, window exhaustion, half-close. No seat or sshd change. | `user/go/sshlib/**`, `user/go/sshd` tests only |
-| **T2 — seat SSH endpoint + RFB session** | `GOTABWM.ELF` remote mode: explicit start flag, D2 posture checks, sshlib server profile on `vi.Listen`, `direct-tcpip` target `virelai-rfb` → in-process `rfb.Session`; view-only default, input arm flag, seat indicator while live, `authed` markers. Reuses `rfbserver.go`'s diff/input/drop machinery over a channel adapter. | `user/go/gotabwm/**`, `docs/decisions/0045` (status flip), `docs/testing.md` |
-| **T3 — class-B gate `live-rfb-ssh`** | Hermetic `--net` spec proving the authenticated path end to end: pinned host key + authorized client key → direct-tcpip → RFB handshake → pixels + armed input; negatives — bad client key refused before any channel, non-`virelai-rfb` target refused, view-only mode drops input, key material never logged; the None listener is **not** bound in these runs. Needs a host-side SSH client that opens `direct-tcpip` (extend the runner's `:ssh` stream client or a scripted peer — T3's call). | `tools/gate/specs/live-rfb-ssh.spec`, runner stream client if needed |
-| **T4 — docs/closeout** | status row, ADR → Accepted with observed figures, acceptance comment on #2204's program index. | `docs/status.md`, this ADR |
+| **M220a #4045 — ratification + channel plane** | This amendment; `user/go/sshlib` grows `direct-tcpip` opens with a bounded target allowlist callback on the existing long-lived channel plane (window/adjust flow control, bidirectional data, EOF/half-close, close ordering). Class-A unit tests cover open/confirm, target refusal, malformed opens, window exhaustion, bidirectional data, and half-close. No seat or RFB wiring. | `user/go/sshlib/*`, `user/go/sshd/*`, this ADR |
+| **M220b #4046 — seat SSH endpoint + RFB session** | `GOTABWM.ELF` remote mode: explicit start flag, D2 posture checks, sshlib server profile, exact target `virelai-rfb`:5900 → in-process `rfb.Session`; view-only default, input arm flag, seat indicator while live, `authed` markers. Reuses `rfbserver.go`'s diff/input/drop machinery over a channel adapter. | `user/go/gotabwm/*`, `user/go/rfb/*`, this ADR |
+| **M220c #4047 — class-B gate `live-rfb-ssh`** | Hermetic `--net` spec proving the authenticated path end to end: pinned host key + authorized client key → direct-tcpip → RFB handshake → pixels + armed input; negatives — bad client key refused before any channel, non-`virelai-rfb` target refused, view-only mode drops input, key material never logged; the None listener is **not** bound in these runs. | `tools/gate/specs/live-rfb-ssh.spec`, runner stream client if needed, `tools/gate/specs/live-rfb.spec`, `docs/testing.md` |
 
 **Explicit non-goals for the whole arc** (stated so no card "discovers"
 them mid-flight):
 
 - No codec change. `user/go/rfb` offers None, period; no guest-side
-  VNC password, no new security type. (VeNCrypt/TLS remains the ADR
-  0037 Open-issue-3 card — the alternative direct-RFB future, needing
-  a Go TLS server that does not exist.)
+  VNC password and no new security type inside the codec. The existing
+  hermetic VeNCrypt/X509Plain lane is outside this arc and unchanged.
 - No kernel change, no new syscall, no runner flag required by this
   design. Reachability work, whenever it lands, is its own card and may
   then touch the runner.
-- No LAN/remote exposure in this arc; no NAT port-forward claim; no
-  guest `-R` (follow-up). No multi-viewer. No RFB clipboard channel,
-  audio, file transfer, or desktop-resize beyond the codec's bounds.
+- No reachability product beyond the network attachment the operator
+  already booted: no NAT port-forward claim, no guest `-R` (follow-up),
+  no discovery advertisement, no boot-time service. No multi-viewer. No
+  RFB clipboard channel, audio, file transfer, or desktop-resize beyond
+  the codec's bounds.
 - No boot-path or autostart wiring. No weakening of `--rfb-hermetic`,
   the codec posture, or the `live-rfb` negatives.
 - No `session`/exec or `tcpip-forward` on the seat's endpoint in v1 —
@@ -312,11 +365,12 @@ them mid-flight):
   scanout, input fan-out); this concentrates remote-desktop authority
   there deliberately, under F4's visibility rule, rather than inventing
   a cross-process authority story.
-- sshlib's server profile stops being exec-shaped: a maintained
-  bidirectional channel is the real new code (T1).
+- sshlib's server profile is channel-shaped rather than exec-shaped:
+  the existing interactive-session plane now also carries one bounded
+  direct-tcpip stream (M220a).
 - Remote use stops being "unsupported" **over the authenticated
   channel only**. The sentence in `rfb/doc.go` remains true of bare
-  sockets; a docs touch in T2 narrows it honestly rather than deleting
+  sockets; a docs touch in M220b narrows it honestly rather than deleting
   it.
 - When a reachability card lands later, no re-design is needed: the
   remote surface is already authenticated and encrypted.
@@ -324,15 +378,17 @@ them mid-flight):
 ## Risks and stop conditions
 
 - **ELF ceiling.** sshlib's server profile inside `GOTABWM.ELF` may push
-  the image over 2,097,152 B. Measure first (T2 gate of entry); if it
+  the image over 2,097,152 B. Measure first (M220b gate of entry); if it
   does not fit, profile the server to the RFB subset (no exec/GOSH
   plumbing) — **copying sshlib is forbidden**; record any extraction as
   an amendment here and in the claim's Touches. If it still does not
   fit, stop and report; do not grow `exec_program_max` for this.
 - **Channel correctness is the risky code.** A half-implemented
-  bidirectional channel (the current server path is send-then-close)
-  can wedge a viewer or leak flow-control state; T1's class-A matrix
-  exists for that reason.
+  bidirectional channel can wedge a viewer or leak flow-control state;
+  M220a's class-A matrix covers open/refusal, malformed opens, window
+  exhaustion/adjust, bidirectional data, EOF half-close, and close
+  ordering. The remaining risk is integration: M220b must pump the plane
+  without blocking the seat.
 - **Attack surface in the trust hub.** The seat terminating SSH means
   KEX/auth/codec hostile-input handling all live in the compositor's
   process. Mitigations: fail-closed posture, one viewer session in v1
@@ -345,8 +401,9 @@ them mid-flight):
   wrong for this job regardless of maturity (D1). "Needs virtio input
   injection first" does not apply: the recorded injection path is
   in-seat synthesis (ADR 0037 S2/D1) and already ships. The design is
-  ready to decide; only reachability is legitimately deferred — and
-  it is deferred to a named card, not silently assumed.
+  ready to decide. Reachability is no longer hypothetical as a network
+  capability; what remains deliberately absent is any remote-desktop
+  endpoint unless the operator explicitly starts the authenticated one.
 
 ## Rejected alternatives
 
@@ -354,7 +411,8 @@ them mid-flight):
   (request/response, base64, fragmentation), no confidentiality, wrong
   authority model.
 - **A new dedicated authenticated transport** — third credential
-  domain, no tooling, and no TLS server exists to give it teeth.
+  domain and no maintained-client tooling; the TLS server primitive now
+  exists, but the primitive does not answer the product cost.
 - **GOSSHD-fronted RFB** — no loopback, no cross-process input, no
   non-seat scanout; revives the seam ADR 0037 §S6 measured and
   rejected.
@@ -372,9 +430,12 @@ them mid-flight):
 
 1. Guest SSH `-R` dial-out (the pure-SSH real-device path; needs
    client-side `tcpip-forward`) — ADR 0037 Open issue 2.
-2. A production host→guest reachability path — ADR 0037 Open issue 1.
-3. VeNCrypt/TLS direct RFB — needs a Go TLS server; ADR 0037 Open
-   issue 3.
+2. A production remote-access publication/policy story (for example a
+   deliberate LAN advertisement or host port-forward), if the owner
+   wants more than "start the endpoint on the attachment you booted."
+3. Maintained-client direct RFB through the existing VeNCrypt lane, if
+   the owner wants a non-SSH remote-desktop path; M213c is evidence
+   apparatus, not that product.
 4. `session`/exec multiplexing on the seat's endpoint (shell + desktop
    over one connection).
 5. A bounded one-shot screenshot verb on agentd (ADR 0044 E5) as the
@@ -384,23 +445,25 @@ them mid-flight):
 
 ## Observed vs inferred (AGENTS.md)
 
-- **Observed** (read from the tree at `d83e15a7` or cited from landed
-  ADRs): codec shape and None posture; in-seat server and its drop
-  discipline; sshlib server accepting `session` only, exec-then-close
-  channel path, no `direct-tcpip`/`-R` anywhere in tree; agentd line
-  limits, base64 payload rule, and its stated no-confidentiality;
-  `SECRETS.TXT` app-binding and `SSH/AUTHORIZED_KEYS` format;
-  the M99f bounded socket table and coexisting listeners; no TCP
-  loopback; absent host→guest reachability;
+- **Observed** (original proposal facts read from `d83e15a7`;
+  ratification facts read from `1100cfe7`): codec shape and None
+  posture; in-seat server and its drop discipline; sshlib's long-lived
+  interactive channel plane and the M220a bounded direct-tcpip plane;
+  no `tcpip-forward` or `-R`; agentd line limits, base64 payload rule,
+  and its stated no-confidentiality; `SECRETS.TXT` app-binding and
+  `SSH/AUTHORIZED_KEYS` format; the M99f bounded socket table and
+  coexisting listeners; no guest TCP loopback; bridged/LAN guest
+  networking; the TLS 1.3 server half and M213c hermetic VeNCrypt lane;
   the F4 consent rule; the 2 MiB ELF ceiling and AGENTD's observed
   size.
 - **Inferred (design judgment, not measurement):** `direct-tcpip` is
   the right channel shape for stock tooling; the in-seat SSH endpoint
-  fits the ELF ceiling with profiling (flagged as T2's entry
+  fits the ELF ceiling with profiling (flagged as M220b's entry
   measurement, not assumed); seat-termination's attack-surface cost is
   worth the zero-new-seam benefit. The base64/fragmentation arithmetic
   in D1's table is computed from observed constants, not measured on
   the wire.
 - **Not decided here:** the exact start-flag argv, the host-key secret
-  name, the channel target string, the indicator's visual form — all
-  T2's, recorded there when implemented.
+  name, and the indicator's visual form — M220b's, recorded there when
+  implemented. The channel target is decided here: host `virelai-rfb`,
+  port 5900, with originator fields ignored for admission.
