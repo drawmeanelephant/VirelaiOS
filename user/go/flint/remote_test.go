@@ -1774,6 +1774,40 @@ func TestRemotePullMissingAtomBodyRefusesBeforeAppend(t *testing.T) {
 	}
 }
 
+func TestRemoteCloneUnknownBlobOpDegradesHistoryOnly(t *testing.T) {
+	srv := newFakeServer()
+	h1 := newRemoteHarness(t, srv)
+	commitSampleForBlobTest(t, h1)
+	if rc, logs := h1.runCmd("push", "--remote=10.0.0.2:4748", "--stream=main"); rc != 0 {
+		t.Fatalf("initial push: %v", logs)
+	}
+
+	srv.disableBlobs = true
+	srv.specRev = 3
+	h2 := newRemoteHarness(t, srv)
+	rc, logs := h2.runCmd("clone", "10.0.0.2:4748", "main")
+	if rc != 0 {
+		t.Fatalf("clone to history-only peer: rc=%d logs=%v", rc, logs)
+	}
+	if len(logs) != 2 ||
+		logs[0] != "flint: remote spec_rev=3 content=none degraded=history-only unknown-op=blob_read" ||
+		logs[1] != "flint: clone ok stream=main changes=1" {
+		t.Fatalf("clone degradation logs=%v", logs)
+	}
+	idx, err := LoadStoreIndex(h2.fs, h2.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(idx.Streams) != 1 {
+		t.Fatalf("history-only clone streams=%d, want 1", len(idx.Streams))
+	}
+	rc, checkoutLogs := h2.runCmd("checkout", "--stream=main", "--dir=/host/out")
+	if rc != 1 || len(checkoutLogs) != 1 ||
+		!strings.HasPrefix(checkoutLogs[0], "flint: refuse body_missing ") {
+		t.Fatalf("history-only replica materialized: rc=%d logs=%v", rc, checkoutLogs)
+	}
+}
+
 func TestRemotePushHistoryOnlyServerKeepsAppendCompatibility(t *testing.T) {
 	srv := newFakeServer()
 	srv.disableBlobs = true

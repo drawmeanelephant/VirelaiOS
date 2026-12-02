@@ -291,8 +291,13 @@ Client ordering is part of the contract:
 - `pull` and `clone` first verify every fetched Change (keyring plus
   Ed25519, exactly as before), then read the bodies missing locally, and
   only then publish the fetched history into the local store. If a
-  required body cannot be fetched, the command refuses `blob_missing`;
-  checkout never sees a successful replica that lacks its live Atom bodies.
+  required body is absent from a server that otherwise speaks the legacy
+  blob verbs, the command refuses `blob_missing`. If the peer answers
+  `usage` because those verbs are unknown, the command prints the same
+  history-only degradation as `push` and may publish verified history
+  without bodies; checkout/materialization still refuses that replica
+  until the required bodies or rev-4 content later become fetchable and
+  verifiable.
 
 ### 2.6 Wire-only refusal names (additions to the vocabulary)
 

@@ -151,6 +151,34 @@ func TestBlobValidationRejectsBodiesSwappedBetweenKeys(t *testing.T) {
 	}
 }
 
+func TestUploadOptionalFileBlobsUnknownOpDegrades(t *testing.T) {
+	srv := newFakeServer()
+	srv.disableBlobs = true
+	h := newTestHarness(t)
+	const rel = "decls.go"
+	src := []byte("package p\nvar A = 1\n")
+	writeFile(t, h, "/host/src/"+rel, src)
+	atoms := parseTree(t, h, "/host/src", []string{rel})
+	if err := storeFileBodies(h.fs, h.root, rel, src, atoms); err != nil {
+		t.Fatal(err)
+	}
+	client := &syncClient{conn: &loopConn{srv: srv}, specRev: 4, specRevKnown: true}
+	prevConsole := consoleFn
+	defer func() { consoleFn = prevConsole }()
+	logs := []string{}
+	consoleFn = func(line string) { logs = append(logs, line) }
+	if err := client.uploadOptionalFileBlobs(h.fs, h.root, atoms); err != nil {
+		t.Fatalf("optional file upload to an unknown-op peer: %v", err)
+	}
+	want := "flint: remote spec_rev=4 content=upstream-manifest degraded=history-only unknown-op=blob_read"
+	if len(logs) != 1 || logs[0] != want {
+		t.Fatalf("logs=%v, want %q", logs, want)
+	}
+	if !client.blobUnsupported {
+		t.Fatal("unknown-op optional upload did not latch blobUnsupported")
+	}
+}
+
 func TestRemoteSkipsCorruptOptionalFileReplica(t *testing.T) {
 	srv := newFakeServer()
 	src := newRemoteHarness(t, srv)
