@@ -114,6 +114,13 @@ func (m *model) openFile() {
 		m.status = "open: path too long"
 		return
 	}
+	m.openDispatch(name, path)
+}
+
+// openDispatch is the one default-handler handoff. Both the list row's
+// Enter/double-click and QuickLook's explicit open action use it, so the
+// inspector can never grow a second exec policy beside mime.Open.
+func (m *model) openDispatch(name, path string) {
 	req, openErr := resolveFile(path)
 	if openErr != nil {
 		m.refuseOpen(name, openErr)
