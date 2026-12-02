@@ -1854,6 +1854,13 @@ def serve_h2(sock):
 
 
 def tls_server(port, conns):
+    # No accept deadline, deliberately: setup launches these servers once
+    # for the whole fleet pass and the proto leg is the spec's LAST leg —
+    # in a full K=3 pass the first connection arrives tens of minutes
+    # after listen (observed: a 300 s deadline expired ~20 min before
+    # proto-01, failing the leg with `tls: transport failed`). The conns
+    # bound ends the server after the pass's connections, and the port
+    # lane guard reaps anything left over.
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_3
     ctx.maximum_version = ssl.TLSVersion.TLSv1_3
@@ -1863,7 +1870,6 @@ def tls_server(port, conns):
     ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     ls.bind(("127.0.0.1", port))
     ls.listen(8)
-    ls.settimeout(300)
     done = 0
     while done < conns:
         try:
@@ -1952,7 +1958,6 @@ def ws_server(port, conns):
     ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     ls.bind(("127.0.0.1", port))
     ls.listen(4)
-    ls.settimeout(300)
     done = 0
     while done < conns:
         try:
