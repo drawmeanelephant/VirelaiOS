@@ -1,13 +1,178 @@
 package main
 
-// mime.go — the BODYSTRUCTURE walk and the plaintext-only policy the
-// card's "truth in bounds" names: text/plain renders, text/html renders
-// as stripped text, every other leaf lists as an attachment by name and
-// refuses to open. No decoders beyond the strip — no base64 payload is
-// rendered (a base64 text part prints its refusal note, not decoded
-// garbage).
+// mime.go — the BODYSTRUCTURE walk, the canonical bounded transfer
+// decoders, and the plaintext policy the card's "truth in bounds" names:
+// text/plain renders, text/html renders as stripped text, every other leaf
+// lists as an attachment by name and refuses to open. base64 and
+// quoted-printable text parts decode before the render/cache path; a
+// malformed or over-bound stream is a named refusal, never partial text.
 
 import "strings"
+
+// --- canonical transfer decoding -------------------------------------------
+
+// decodeTransfer reverses one Content-Transfer-Encoding into at most maxOut
+// bytes. The empty string means success; otherwise the result names the
+// failing encoding or "too-large" — the caller turns it into the named
+// refusal and never renders a partial decode. 7bit/8bit/binary (and an
+// absent encoding) pass through unchanged. An unknown encoding is malformed
+// for this client: pretending it was identity would render wire noise.
+func decodeTransfer(enc string, wire []byte, maxOut int) ([]byte, string) {
+	switch lowerASCII(enc) {
+	case "", "7bit", "8bit", "binary":
+		return wire, ""
+	case "base64":
+		return b64decodeCanon(wire, maxOut)
+	case "quoted-printable":
+		return qpDecodeCanon(wire, maxOut)
+	}
+	return nil, "encoding"
+}
+
+// b64decodeCanon is the RFC 2045 base64 reader, strict about the things a
+// canonical stream can promise: alphabet bytes only (ASCII whitespace
+// ignored for the 76-column folds), a length in whole quartets, padding
+// only at the tail, and zero pad bits. maxOut is a hard output ceiling —
+// crossing it is a bound failure, not truncation.
+func b64decodeCanon(s []byte, maxOut int) ([]byte, string) {
+	var rev [256]byte
+	for i := range rev {
+		rev[i] = 0xff
+	}
+	for i := 0; i < len(b64alpha); i++ {
+		rev[b64alpha[i]] = byte(i)
+	}
+	clean := make([]byte, 0, len(s))
+	for _, c := range s {
+		if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+			continue
+		}
+		if c != '=' && rev[c] == 0xff {
+			return nil, "base64"
+		}
+		clean = append(clean, c)
+	}
+	if len(clean)%4 != 0 {
+		return nil, "base64"
+	}
+	pad := 0
+	for len(clean) > 0 && clean[len(clean)-1] == '=' {
+		pad++
+		clean = clean[:len(clean)-1]
+	}
+	if pad > 2 || (pad > 0 && len(clean)%4 == 0) {
+		return nil, "base64"
+	}
+	for _, c := range clean {
+		if c == '=' {
+			return nil, "base64"
+		}
+	}
+	if pad == 2 {
+		// xx== encodes one byte: the second sextet carries only its top
+		// two bits, so the low four canonical pad bits must be zero.
+		if len(clean) == 0 || rev[clean[len(clean)-1]]&0x0f != 0 {
+			return nil, "base64"
+		}
+	}
+	if pad == 1 {
+		// xxx= encodes two bytes: the third sextet's low two bits pad.
+		if len(clean) == 0 || rev[clean[len(clean)-1]]&0x03 != 0 {
+			return nil, "base64"
+		}
+	}
+	maxBytes := (len(clean) / 4) * 3
+	if rem := len(clean) % 4; rem == 2 {
+		maxBytes++
+	} else if rem == 3 {
+		maxBytes += 2
+	}
+	if maxBytes > maxOut {
+		return nil, "too-large"
+	}
+	out := make([]byte, 0, maxBytes)
+	var w uint32
+	nb := 0
+	emit := func() {
+		switch nb {
+		case 4:
+			out = append(out, byte(w>>16), byte(w>>8), byte(w))
+		case 3:
+			out = append(out, byte(w>>10), byte(w>>2))
+		case 2:
+			out = append(out, byte(w>>4))
+		}
+		w, nb = 0, 0
+	}
+	for _, c := range clean {
+		w = w<<6 | uint32(rev[c])
+		nb++
+		if nb == 4 {
+			emit()
+		}
+	}
+	if nb != 0 {
+		emit()
+	}
+	return out, ""
+}
+
+// qpDecodeCanon is the RFC 2045 quoted-printable reader: '=<hex><hex>'
+// decodes one byte, '=<CRLF>' is the soft line break, and every other '='
+// form fails the whole stream. maxOut is a hard ceiling, never truncation.
+func qpDecodeCanon(s []byte, maxOut int) ([]byte, string) {
+	out := make([]byte, 0, len(s))
+	hex := func(c byte) (byte, bool) {
+		switch {
+		case c >= '0' && c <= '9':
+			return c - '0', true
+		case c >= 'A' && c <= 'F':
+			return c - 'A' + 10, true
+		case c >= 'a' && c <= 'f':
+			return c - 'a' + 10, true
+		}
+		return 0, false
+	}
+	put := func(c byte) bool {
+		if len(out) >= maxOut {
+			return false
+		}
+		out = append(out, c)
+		return true
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c != '=' {
+			if !put(c) {
+				return nil, "too-large"
+			}
+			continue
+		}
+		if i+2 < len(s) && s[i+1] == '\r' && s[i+2] == '\n' {
+			i += 2
+			continue
+		}
+		if i+2 >= len(s) {
+			return nil, "quoted-printable"
+		}
+		hi, ok1 := hex(s[i+1])
+		lo, ok2 := hex(s[i+2])
+		if !ok1 || !ok2 {
+			return nil, "quoted-printable"
+		}
+		if !put(hi<<4 | lo) {
+			return nil, "too-large"
+		}
+		i += 2
+	}
+	return out, ""
+}
+
+// b64decode is the attachment path's bounded canonical base64 decode.
+func b64decode(s []byte) ([]byte, bool) {
+	out, why := b64decodeCanon(s, attachBytesMax)
+	return out, why == ""
+}
 
 // partInfo is one node of a decoded BODYSTRUCTURE.
 type partInfo struct {

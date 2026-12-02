@@ -374,6 +374,7 @@ func (v *mailView) composeSend() {
 		to:      v.comp.recipients(),
 		subject: string(v.comp.subject),
 		body:    string(v.comp.body),
+		attach:  v.comp.attachmentPaths(),
 	}
 	last := ""
 	sayTap = func(s string) { last = s }
@@ -575,19 +576,19 @@ func (u *mailUI) draw() {
 			widgets.DrawText(cv, r.Inset(tok.PadXS+2), line, uidraw.Opaque(tok.Text))
 		}
 	} else {
-	rows := bodyR.H / viewRowH
-	for i := 0; i < rows && i+v.bodyAt < len(v.body); i++ {
-		line := v.body[i+v.bodyAt]
-		r := widgets.Rect{X: bodyR.X, Y: bodyR.Y + i*viewRowH, W: bodyR.W, H: viewRowH}
-		widgets.DrawText(cv, r.Inset(tok.PadXS+2), line, uidraw.Opaque(tok.Text))
-	}
-	if len(v.body) == 0 {
-		hint := "(no message)"
-		if len(v.hdrs) > 0 {
-			hint = "(no cached body — f fetches)"
+		rows := bodyR.H / viewRowH
+		for i := 0; i < rows && i+v.bodyAt < len(v.body); i++ {
+			line := v.body[i+v.bodyAt]
+			r := widgets.Rect{X: bodyR.X, Y: bodyR.Y + i*viewRowH, W: bodyR.W, H: viewRowH}
+			widgets.DrawText(cv, r.Inset(tok.PadXS+2), line, uidraw.Opaque(tok.Text))
 		}
-		widgets.DrawText(cv, bodyR.Inset(tok.PadXS+2), hint, uidraw.Opaque(tok.Muted))
-	}
+		if len(v.body) == 0 {
+			hint := "(no message)"
+			if len(v.hdrs) > 0 {
+				hint = "(no cached body — f fetches)"
+			}
+			widgets.DrawText(cv, bodyR.Inset(tok.PadXS+2), hint, uidraw.Opaque(tok.Muted))
+		}
 	}
 
 	// The status strip — the last named line: a fetch marker or refusal,

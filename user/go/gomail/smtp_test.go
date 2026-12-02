@@ -64,6 +64,154 @@ func TestSMTPRecordedSession(t *testing.T) {
 	}
 }
 
+func TestParseArgsAttach(t *testing.T) {
+	o, ok := parseArgs([]string{"--tls", "send", "--to=a@x", "--attach=/host/one.pdf", "--attach", "/host/two.txt"})
+	if !ok || o.verb != "send" || len(o.attach) != 2 ||
+		o.attach[0] != "/host/one.pdf" || o.attach[1] != "/host/two.txt" {
+		t.Fatalf("parse %+v ok=%v", o, ok)
+	}
+}
+
+func TestBuildMultipartMessage(t *testing.T) {
+	pdf := []byte("%PDF-1.4 compose fixture\n")
+	atts := []sendAttachment{{
+		path: "/host/final report.pdf", name: sanitizeAttachName("/host/final report.pdf"),
+		mime: attachmentMIME("/host/final report.pdf", pdf), data: pdf,
+	}}
+	msg := string(buildMessageWithAttachments("gate@fixture.local",
+		[]string{"alice@fixture.local"}, "with file", "see attached\nsecond", atts))
+	for _, want := range []string{
+		"MIME-Version: 1.0\r\n",
+		"Content-Type: multipart/mixed; boundary=\"gomail-mime-boundary\"\r\n",
+		"--gomail-mime-boundary\r\nContent-Type: text/plain; charset=utf-8\r\n",
+		"see attached\r\nsecond\r\n",
+		"Content-Type: application/pdf; name=\"final_report.pdf\"\r\n",
+		"Content-Transfer-Encoding: base64\r\n",
+		"Content-Disposition: attachment; filename=\"final_report.pdf\"\r\n",
+		b64encode(pdf) + "\r\n",
+		"--gomail-mime-boundary--\r\n",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("multipart missing %q in\n%q", want, msg)
+		}
+	}
+	// The single-part shape is byte-for-byte the pre-multipart contract.
+	plain := buildMessage("f", []string{"t"}, "s", "body")
+	multiNil := buildMessageWithAttachments("f", []string{"t"}, "s", "body", nil)
+	if string(plain) != string(multiNil) || strings.Contains(string(plain), "multipart") {
+		t.Fatalf("singlepart drift:\n%q\n---\n%q", plain, multiNil)
+	}
+	// A body carrying the first boundary spelling forces a different one.
+	collision := string(buildMessageWithAttachments("f", []string{"t"}, "s",
+		"mentions gomail-mime-boundary", atts))
+	if strings.Contains(collision, "boundary=\"gomail-mime-boundary\"") ||
+		!strings.Contains(collision, "boundary=\"gomail-mime-boundary-2\"") {
+		t.Fatalf("boundary collision unresolved\n%s", collision)
+	}
+}
+
+func TestB64LinesCanonicalFold(t *testing.T) {
+	payload := make([]byte, 120)
+	for i := range payload {
+		payload[i] = byte(i)
+	}
+	lines := strings.Split(strings.TrimSuffix(b64Lines(payload), "\r\n"), "\r\n")
+	for _, line := range lines {
+		if len(line) > 76 {
+			t.Fatalf("overlong line %d", len(line))
+		}
+	}
+	joined := strings.Join(lines, "")
+	if joined != b64encode(payload) {
+		t.Fatal("fold changed stream")
+	}
+	decoded, why := b64decodeCanon([]byte(strings.Join(lines, "\r\n")), len(payload))
+	if why != "" || string(decoded) != string(payload) {
+		t.Fatalf("canonical fold decode why=%q len=%d", why, len(decoded))
+	}
+}
+
+func TestAttachmentMIME(t *testing.T) {
+	cases := []struct {
+		name string
+		data []byte
+		want string
+	}{
+		{"/x/report.pdf", []byte("not really pdf"), "application/pdf"},
+		{"/x/wrong.bin", []byte("%PDF-1.7\n"), "application/pdf"},
+		{"/x/picture.png", []byte("\x89PNG\r\n\x1a\nrest"), "image/png"},
+		{"/x/card.vcf", []byte("BEGIN:VCARD"), "text/vcard"},
+		{"/x/invite.ics", []byte("BEGIN:VCALENDAR"), "text/calendar"},
+		{"/x/blob", []byte{0, 1, 2}, "application/octet-stream"},
+		{"/x/source.go", []byte("package main"), "text/plain"},
+	}
+	for _, tc := range cases {
+		if got := attachmentMIME(tc.name, tc.data); got != tc.want {
+			t.Fatalf("mime %s = %q want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// swapSendRead installs a map-backed attachment file seam.
+func swapSendRead(t *testing.T, files map[string][]byte) {
+	t.Helper()
+	old := sendReadFile
+	sendReadFile = func(path string, max int) ([]byte, int64) {
+		b, ok := files[path]
+		if !ok {
+			return nil, -1
+		}
+		if len(b) > max {
+			return append([]byte(nil), b[:max]...), int64(max)
+		}
+		return append([]byte(nil), b...), int64(len(b))
+	}
+	t.Cleanup(func() { sendReadFile = old })
+}
+
+func TestLoadSendAttachmentsAndBounds(t *testing.T) {
+	pdf := []byte("%PDF-1.4 bounded")
+	files := map[string][]byte{
+		"/host/final report.pdf": pdf,
+		"/host/notes.txt":        []byte("notes"),
+	}
+	swapSendRead(t, files)
+	atts, err := loadSendAttachments([]string{"/host/final report.pdf", "/host/notes.txt"})
+	if err != nil || len(atts) != 2 {
+		t.Fatalf("load atts=%+v err=%v", atts, err)
+	}
+	if atts[0].name != "final_report.pdf" || atts[0].mime != "application/pdf" ||
+		string(atts[0].data) != string(pdf) {
+		t.Fatalf("first %+v", atts[0])
+	}
+	if atts[1].mime != "text/plain" {
+		t.Fatalf("second %+v", atts[1])
+	}
+
+	// Missing files, the per-file ceiling, the count ceiling, and the
+	// aggregate ceiling are all named before any socket work.
+	if _, err := loadSendAttachments([]string{"/host/missing.pdf"}); err == nil ||
+		!strings.Contains(err.Error(), "refuse attach unreadable") {
+		t.Fatalf("unreadable %v", err)
+	}
+	files["/host/big.bin"] = make([]byte, sendAttachBytesMax+1)
+	if _, err := loadSendAttachments([]string{"/host/big.bin"}); err == nil ||
+		!strings.Contains(err.Error(), "refuse attach too-large") {
+		t.Fatalf("too-large %v", err)
+	}
+	delete(files, "/host/big.bin")
+	if _, err := loadSendAttachments([]string{"/host/notes.txt", "/host/notes.txt", "/host/notes.txt", "/host/notes.txt", "/host/notes.txt"}); err == nil ||
+		!strings.Contains(err.Error(), "refuse attach count") {
+		t.Fatalf("count %v", err)
+	}
+	files["/host/half1.bin"] = make([]byte, sendAttachBytesMax)
+	files["/host/half2.bin"] = make([]byte, sendAttachBytesMax)
+	if _, err := loadSendAttachments([]string{"/host/half1.bin", "/host/half2.bin", "/host/notes.txt"}); err == nil ||
+		!strings.Contains(err.Error(), "refuse attach total") {
+		t.Fatalf("total %v", err)
+	}
+}
+
 func TestSMTPRefusals(t *testing.T) {
 	// greeting refusal
 	fc := &fakeConn{reads: []byte("554 go away\r\n")}

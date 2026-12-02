@@ -19,6 +19,7 @@
 //	  read [mbox] <seq>        BODYSTRUCTURE + readable part / attachments
 //	  search <q>               substring over the local cache (no dial)
 //	  send                     --to A [...] --subject S --body T|--body-file P
+//	                           [--attach P ...]
 //	  open <name>              saved attachment -> opens= handler; named
 //	                          refusal for unknown names / unrouted types
 //	  <out-of-scope verb>      named refusal (idle notify copy move
@@ -116,6 +117,7 @@ type options struct {
 	subject  string
 	body     string
 	bodyFile string
+	attach   []string
 }
 
 func usage() {
@@ -123,7 +125,8 @@ func usage() {
 	vi.ConsoleLine("                  [--from A] [--sni NAME] [--tls] [--plain] [--max N]")
 	vi.ConsoleLine("                  fetch <mbox> [seq ...] | boxes | use <box> |")
 	vi.ConsoleLine("                  headers [mbox] | read [mbox] <seq> | search <q> |")
-	vi.ConsoleLine("                  send --to A --subject S --body T | open <name>")
+	vi.ConsoleLine("                  send --to A --subject S --body T [--attach P] |")
+	vi.ConsoleLine("                  open <name>")
 }
 
 // cliArgs drops argv[0] when it is the image name (the kernel's ELF gap
@@ -281,6 +284,12 @@ func parseArgs(args []string) (options, bool) {
 				return o, false
 			}
 			o.bodyFile = v
+		case "--attach":
+			v, ok := next()
+			if !ok || v == "" {
+				return o, false
+			}
+			o.attach = append(o.attach, v)
 		default:
 			if len(a) > 0 && a[0] == '-' {
 				return o, false
@@ -590,14 +599,17 @@ func readOne(c *imapClient, mbox string, seq int) (string, []byte, error) {
 		saveAttachments(c, mbox, seq, root)
 		return "", nil, protoErr("refuse ", itoa(int64(seq))+" no readable text")
 	}
-	if body.encoding == "base64" || body.encoding == "quoted-printable" {
-		return "", nil, protoErr("refuse ", itoa(int64(seq))+" encoded body "+body.encoding)
-	}
 	data, err := c.section(seq, body.section())
 	if err != nil {
 		return "", nil, err
 	}
-	if len(data) > bodyByteMax {
+	if body.encoding == "base64" || body.encoding == "quoted-printable" {
+		decoded, why := decodeTransfer(body.encoding, data, bodyByteMax)
+		if why != "" {
+			return "", nil, protoErr("refuse ", itoa(int64(seq))+" body "+why)
+		}
+		data = decoded
+	} else if len(data) > bodyByteMax {
 		data = data[:bodyByteMax]
 	}
 	printBodyRows(seq, body.mimeType(), body.sub == "html", data)
@@ -730,6 +742,10 @@ func runSend(cfg Config, o options) error {
 		}
 		body = string(b)
 	}
+	atts, err := loadSendAttachments(o.attach)
+	if err != nil {
+		return err
+	}
 	from := cfg.fromAddr()
 	if from == "" {
 		return protoErr("send needs from (file or --from)", "")
@@ -752,7 +768,7 @@ func runSend(cfg Config, o options) error {
 		return err
 	}
 	say("gomail: smtp ready")
-	msg := buildMessage(from, o.to, o.subject, body)
+	msg := buildMessageWithAttachments(from, o.to, o.subject, body, atts)
 	say("gomail: mail " + from)
 	for _, t := range o.to {
 		say("gomail: rcpt " + t)
