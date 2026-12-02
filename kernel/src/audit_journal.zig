@@ -1,0 +1,461 @@
+//! Kernel-owned ADR 0062 action journal core.
+//!
+//! Five bounded plane rings sit behind one serialized writer. Every accepted
+//! record takes one boot-local global sequence and one monotonic nanosecond
+//! timestamp before entering only its named plane. The writer never allocates,
+//! formats, blocks on host I/O, or emits serial text. No libc, no POSIX.
+
+const std = @import("std");
+const audit_envelope = @import("audit_envelope.zig");
+const audit_ring = @import("audit_ring.zig");
+const spinlock = @import("spinlock.zig");
+const timer = @import("timer.zig");
+
+pub const plane_count = audit_envelope.plane_count;
+pub const records_per_plane = audit_envelope.default_records_per_plane;
+pub const record_bytes = audit_envelope.record_bytes;
+
+const PlaneRing = audit_ring.Ring(record_bytes, records_per_plane);
+pub const Entry = PlaneRing.Entry;
+pub const ReadResult = PlaneRing.ReadResult;
+
+/// Kernel-invariant authority ids used by the first wired lanes. These are
+/// compact audit authority ids, not syscall or grant-vocabulary values.
+pub const KernelInvariant = enum(u8) {
+    process_lifecycle = 1,
+};
+
+pub fn kernelPrincipal() u64 {
+    return audit_envelope.principalToken(.kernel, 0);
+}
+
+pub fn bootSystemPrincipal() u64 {
+    return audit_envelope.principalToken(.boot_system, 0);
+}
+
+pub fn processPrincipal(instance: u56) u64 {
+    return audit_envelope.principalToken(.process, instance);
+}
+
+pub fn uidPrincipal(uid: u32) u64 {
+    return audit_envelope.principalToken(.uid, uid);
+}
+
+pub fn seatPrincipal(id: u56) u64 {
+    return audit_envelope.principalToken(.seat, id);
+}
+
+pub fn servicePrincipal(id: u56) u64 {
+    return audit_envelope.principalToken(.service, id);
+}
+
+pub fn kernelInvariantAuthority(invariant: KernelInvariant) u64 {
+    return audit_envelope.authorityToken(.kernel_invariant, @intCast(@backingInt(invariant)));
+}
+
+pub fn permissionWordAuthority(index: u56) u64 {
+    return audit_envelope.authorityToken(.permission_word, index);
+}
+
+pub fn capabilityBitAuthority(index: u56) u64 {
+    return audit_envelope.authorityToken(.capability_bit, index);
+}
+
+pub fn seatRoleAuthority(role: u56) u64 {
+    return audit_envelope.authorityToken(.seat_role, role);
+}
+
+/// One uncoalesced journal input. Sequence, timestamp, flags, and the count
+/// are owned by the journal core; writers cannot supply or format them.
+pub const EventInput = struct {
+    actor: u64,
+    owner: u64,
+    authority: u64,
+    object_generation: u64,
+    charge_delta: i64,
+    plane: audit_envelope.Plane,
+    object_kind: audit_envelope.ObjectKind,
+    verb: audit_envelope.Verb,
+    result: audit_envelope.Result,
+    charge_kind: audit_envelope.ChargeKind,
+    object_key: audit_envelope.ObjectKey,
+};
+
+pub const WriteError = error{
+    InvalidEnvelope,
+    SequenceExhausted,
+};
+
+pub const WriterAccounting = struct {
+    calls: u64 = 0,
+    accepted: u64 = 0,
+    encode_refused: u64 = 0,
+    sequence_exhausted: u64 = 0,
+    cost_ns_total: u64 = 0,
+    cost_ns_max: u64 = 0,
+};
+
+pub const PlaneAccounting = struct {
+    written: u64 = 0,
+    overwritten: u64 = 0,
+    dropped: u64 = 0,
+    retained: usize = 0,
+    retained_bytes: usize = 0,
+    coalesced: u64 = 0,
+    suppressed: u64 = 0,
+};
+
+pub const Accounting = struct {
+    newest_sequence: u64 = 0,
+    writer: WriterAccounting = .{},
+    planes: [plane_count]PlaneAccounting = @as([plane_count]PlaneAccounting, @splat(PlaneAccounting{})),
+};
+
+var plane_rings: [plane_count]PlaneRing = @as([plane_count]PlaneRing, @splat(PlaneRing{}));
+var plane_coalesced: [plane_count]u64 = @as([plane_count]u64, @splat(@as(u64, 0)));
+var plane_suppressed: [plane_count]u64 = @as([plane_count]u64, @splat(@as(u64, 0)));
+var journal_lock: spinlock.IrqSaveSpinlock = .{};
+var next_sequence: u64 = 1;
+var last_timestamp_ns: u64 = 0;
+var writer_accounting: WriterAccounting = .{};
+
+fn planeIndex(plane: audit_envelope.Plane) usize {
+    return @intCast(@backingInt(plane));
+}
+
+fn accountCost(start_ns: u64) void {
+    const end_ns = timer.now_ns();
+    const delta = if (end_ns >= start_ns) end_ns - start_ns else 0;
+    writer_accounting.cost_ns_total +|= delta;
+    writer_accounting.cost_ns_max = @max(writer_accounting.cost_ns_max, delta);
+}
+
+/// Reset the journal (boot and host-test fixture setup). Never a runtime
+/// erase operation: runtime readers use watermarks and sequence gaps instead.
+pub fn init() void {
+    const daif = journal_lock.lock();
+    defer journal_lock.unlock(daif);
+    for (&plane_rings) |*ring| ring.reset();
+    plane_coalesced = @as([plane_count]u64, @splat(@as(u64, 0)));
+    plane_suppressed = @as([plane_count]u64, @splat(@as(u64, 0)));
+    next_sequence = 1;
+    last_timestamp_ns = 0;
+    writer_accounting = .{};
+}
+
+/// Accept one uncoalesced event into exactly its named plane. Full planes use
+/// the ring's bounded overwrite primitive; the overwrite counters and global
+/// sequence gaps expose that loss. Retention/coalescing policy beyond this
+/// mechanical choice belongs to the later denial-policy card.
+pub fn writeOverwrite(input: EventInput) WriteError!u64 {
+    const cost_start_ns = timer.now_ns();
+    const daif = journal_lock.lock();
+    defer journal_lock.unlock(daif);
+
+    writer_accounting.calls +|= 1;
+    if (next_sequence == std.math.maxInt(u64)) {
+        writer_accounting.sequence_exhausted +|= 1;
+        accountCost(cost_start_ns);
+        return error.SequenceExhausted;
+    }
+
+    const timestamp_ns = @max(timer.now_ns(), last_timestamp_ns);
+    const sequence = next_sequence;
+    const record = audit_envelope.Record{
+        .sequence = sequence,
+        .timestamp_ns = timestamp_ns,
+        .actor = input.actor,
+        .owner = input.owner,
+        .authority = input.authority,
+        .object_generation = input.object_generation,
+        .charge_delta = input.charge_delta,
+        .coalesce_count = 1,
+        .plane = input.plane,
+        .object_kind = input.object_kind,
+        .verb = input.verb,
+        .result = input.result,
+        .charge_kind = input.charge_kind,
+        .flags = 0,
+        .object_key = input.object_key,
+    };
+    var bytes: [record_bytes]u8 = undefined;
+    audit_envelope.encode(record, &bytes) catch {
+        writer_accounting.encode_refused +|= 1;
+        accountCost(cost_start_ns);
+        return error.InvalidEnvelope;
+    };
+
+    plane_rings[planeIndex(input.plane)].writeOverwrite(&bytes);
+    next_sequence += 1;
+    last_timestamp_ns = timestamp_ns;
+    writer_accounting.accepted +|= 1;
+    accountCost(cost_start_ns);
+    return sequence;
+}
+
+/// Copy whole records newer than the caller's per-plane ring watermark. The
+/// entry sequence is the plane-local storage sequence; cross-plane ordering is
+/// carried by the global sequence inside each 104-byte payload. This internal
+/// bounded snapshot primitive is not a syscall ABI or export lane.
+pub fn readPlaneSince(plane: audit_envelope.Plane, watermark: u64, out: []Entry) ReadResult {
+    const daif = journal_lock.lock();
+    defer journal_lock.unlock(daif);
+    return plane_rings[planeIndex(plane)].readSince(watermark, out);
+}
+
+/// Snapshot writer and plane loss/retention accounting. Coalesce/suppression
+/// counters are present for the ADR 0062 contract and remain zero until the
+/// later policy card implements those decisions.
+pub fn accounting() Accounting {
+    const daif = journal_lock.lock();
+    defer journal_lock.unlock(daif);
+    var out = Accounting{
+        .newest_sequence = next_sequence - 1,
+        .writer = writer_accounting,
+    };
+    for (&plane_rings, 0..) |*ring, i| {
+        const s = ring.stats();
+        out.planes[i] = .{
+            .written = s.written,
+            .overwritten = s.overwritten,
+            .dropped = s.dropped,
+            .retained = s.retained,
+            .retained_bytes = s.retained_bytes,
+            .coalesced = plane_coalesced[i],
+            .suppressed = plane_suppressed[i],
+        };
+    }
+    return out;
+}
+
+fn writeProcessLifecycle(pid: usize, instance: u56, verb: audit_envelope.Verb, charge_delta: i64) WriteError!u64 {
+    return writeOverwrite(.{
+        .actor = if (verb == .exit) processPrincipal(instance) else kernelPrincipal(),
+        .owner = processPrincipal(instance),
+        .authority = kernelInvariantAuthority(.process_lifecycle),
+        .object_generation = instance,
+        .charge_delta = charge_delta,
+        .plane = .lifecycle,
+        .object_kind = .process,
+        .verb = verb,
+        .result = .allowed,
+        .charge_kind = .objects,
+        .object_key = audit_envelope.ObjectKey.fromU64(pid),
+    });
+}
+
+/// Exact process-create lane record. The kernel is the actor because the
+/// registry transition is kernel-owned; the new process instance is the owner
+/// charged for the object. The process id is only the namespace-local object
+/// key — reuse resistance comes from the instance in the generation field and
+/// owner token.
+pub fn writeProcessCreate(pid: usize, instance: u56) WriteError!u64 {
+    return writeProcessLifecycle(pid, instance, .create, 1);
+}
+
+/// Exact process-exit lane record. The exiting instance is the actor and
+/// remains the owner charged for the object leaving the registry (delta -1).
+pub fn writeProcessExit(pid: usize, instance: u56) WriteError!u64 {
+    return writeProcessLifecycle(pid, instance, .exit, -1);
+}
+
+var test_clock_ns: u64 = 0;
+
+fn testNowNs() u64 {
+    test_clock_ns += 25;
+    return test_clock_ns;
+}
+
+fn installTestClock() void {
+    test_clock_ns = 0;
+    timer.now_ns_hook = testNowNs;
+}
+
+fn removeTestClock() void {
+    timer.now_ns_hook = null;
+    test_clock_ns = 0;
+}
+
+fn lifecycleInput(instance: u56) EventInput {
+    return .{
+        .actor = processPrincipal(instance),
+        .owner = processPrincipal(instance),
+        .authority = kernelInvariantAuthority(.process_lifecycle),
+        .object_generation = instance,
+        .charge_delta = 1,
+        .plane = .lifecycle,
+        .object_kind = .process,
+        .verb = .create,
+        .result = .allowed,
+        .charge_kind = .objects,
+        .object_key = audit_envelope.ObjectKey.fromU64(0),
+    };
+}
+
+fn denialInput() EventInput {
+    return .{
+        .actor = kernelPrincipal(),
+        .owner = bootSystemPrincipal(),
+        .authority = permissionWordAuthority(7),
+        .object_generation = 0,
+        .charge_delta = 0,
+        .plane = .denial,
+        .object_kind = .network_namespace,
+        .verb = .connect,
+        .result = .denied,
+        .charge_kind = .none,
+        .object_key = audit_envelope.ObjectKey.empty(),
+    };
+}
+
+test "audit_journal: global sequence and monotonic timestamps order records across planes" {
+    init();
+    installTestClock();
+    defer removeTestClock();
+
+    var authority_input = lifecycleInput(7);
+    authority_input.plane = .authority;
+    authority_input.verb = .authorize;
+    const first = try writeOverwrite(authority_input);
+    const second = try writeOverwrite(lifecycleInput(8));
+    try std.testing.expectEqual(@as(u64, 1), first);
+    try std.testing.expectEqual(@as(u64, 2), second);
+
+    var authority_entries: [1]Entry = undefined;
+    var lifecycle_entries: [1]Entry = undefined;
+    const authority_read = readPlaneSince(.authority, 0, &authority_entries);
+    const lifecycle_read = readPlaneSince(.lifecycle, 0, &lifecycle_entries);
+    try std.testing.expect(authority_read.complete);
+    try std.testing.expect(lifecycle_read.complete);
+    try std.testing.expectEqual(@as(usize, 1), authority_read.count);
+    try std.testing.expectEqual(@as(usize, 1), lifecycle_read.count);
+    try std.testing.expectEqual(@as(u64, 1), authority_entries[0].sequence);
+    try std.testing.expectEqual(@as(u64, 1), lifecycle_entries[0].sequence);
+
+    const authority_record = try audit_envelope.decode(&authority_entries[0].payload);
+    const lifecycle_record = try audit_envelope.decode(&lifecycle_entries[0].payload);
+    try std.testing.expectEqual(first, authority_record.sequence);
+    try std.testing.expectEqual(second, lifecycle_record.sequence);
+    try std.testing.expect(authority_record.timestamp_ns <= lifecycle_record.timestamp_ns);
+
+    const account = accounting();
+    try std.testing.expectEqual(@as(u64, 2), account.newest_sequence);
+    try std.testing.expectEqual(@as(u64, 2), account.writer.calls);
+    try std.testing.expectEqual(@as(u64, 2), account.writer.accepted);
+    try std.testing.expectEqual(@as(u64, 0), account.writer.encode_refused);
+}
+
+test "audit_journal: plane overwrite loss cannot evict another plane's records" {
+    init();
+    var i: usize = 0;
+    while (i < records_per_plane + 1) : (i += 1) {
+        _ = try writeOverwrite(denialInput());
+    }
+    const lifecycle_sequence = try writeOverwrite(lifecycleInput(99));
+
+    var lifecycle_entries: [1]Entry = undefined;
+    const lifecycle_read = readPlaneSince(.lifecycle, 0, &lifecycle_entries);
+    try std.testing.expect(lifecycle_read.complete);
+    try std.testing.expectEqual(@as(usize, 1), lifecycle_read.count);
+    const lifecycle_record = try audit_envelope.decode(&lifecycle_entries[0].payload);
+    try std.testing.expectEqual(lifecycle_sequence, lifecycle_record.sequence);
+    try std.testing.expectEqual(@as(u64, records_per_plane + 2), lifecycle_record.sequence);
+
+    var denial_entries: [records_per_plane]Entry = undefined;
+    const denial_read = readPlaneSince(.denial, 0, &denial_entries);
+    try std.testing.expect(denial_read.complete);
+    try std.testing.expectEqual(@as(usize, records_per_plane), denial_read.count);
+    try std.testing.expectEqual(@as(u64, 1), denial_read.missed);
+    const first_denial = try audit_envelope.decode(&denial_entries[0].payload);
+    const last_denial = try audit_envelope.decode(&denial_entries[records_per_plane - 1].payload);
+    try std.testing.expectEqual(@as(u64, 2), first_denial.sequence);
+    try std.testing.expectEqual(@as(u64, records_per_plane + 1), last_denial.sequence);
+
+    const account = accounting();
+    try std.testing.expectEqual(@as(u64, records_per_plane + 1), account.planes[@intCast(@backingInt(audit_envelope.Plane.denial))].written);
+    try std.testing.expectEqual(@as(u64, 1), account.planes[@intCast(@backingInt(audit_envelope.Plane.denial))].overwritten);
+    try std.testing.expectEqual(@as(u64, 1), account.planes[@intCast(@backingInt(audit_envelope.Plane.lifecycle))].written);
+    try std.testing.expectEqual(@as(u64, 0), account.planes[@intCast(@backingInt(audit_envelope.Plane.lifecycle))].overwritten);
+}
+
+test "audit_journal: process lifecycle records use the exact fixed-size envelope layout" {
+    init();
+    installTestClock();
+    defer removeTestClock();
+
+    const create_sequence = try writeProcessCreate(3, 0x1234);
+    const exit_sequence = try writeProcessExit(3, 0x1234);
+    try std.testing.expectEqual(create_sequence + 1, exit_sequence);
+
+    var entries: [2]Entry = undefined;
+    const read = readPlaneSince(.lifecycle, 0, &entries);
+    try std.testing.expect(read.complete);
+    try std.testing.expectEqual(@as(usize, 2), read.count);
+
+    const create_record = try audit_envelope.decode(&entries[0].payload);
+    try std.testing.expectEqual(create_sequence, create_record.sequence);
+    try std.testing.expectEqual(kernelPrincipal(), create_record.actor);
+    try std.testing.expectEqual(processPrincipal(0x1234), create_record.owner);
+    try std.testing.expectEqual(kernelInvariantAuthority(.process_lifecycle), create_record.authority);
+    try std.testing.expectEqual(@as(u64, 0x1234), create_record.object_generation);
+    try std.testing.expectEqual(@as(i64, 1), create_record.charge_delta);
+    try std.testing.expectEqual(@as(u64, 1), create_record.coalesce_count);
+    try std.testing.expectEqual(audit_envelope.Plane.lifecycle, create_record.plane);
+    try std.testing.expectEqual(audit_envelope.ObjectKind.process, create_record.object_kind);
+    try std.testing.expectEqual(audit_envelope.Verb.create, create_record.verb);
+    try std.testing.expectEqual(audit_envelope.Result.allowed, create_record.result);
+    try std.testing.expectEqual(audit_envelope.ChargeKind.objects, create_record.charge_kind);
+    try std.testing.expectEqual(@as(u8, 8), create_record.object_key.len);
+    try std.testing.expectEqual(@as(u64, 3), std.mem.readInt(u64, entries[0].payload[audit_envelope.object_key_offset..][0..8], .little));
+    for (entries[0].payload[audit_envelope.object_key_offset + 8 .. audit_envelope.object_key_offset + audit_envelope.key_bytes]) |b| {
+        try std.testing.expectEqual(@as(u8, 0), b);
+    }
+
+    const exit_record = try audit_envelope.decode(&entries[1].payload);
+    try std.testing.expectEqual(exit_sequence, exit_record.sequence);
+    try std.testing.expectEqual(audit_envelope.Verb.exit, exit_record.verb);
+    try std.testing.expectEqual(@as(i64, -1), exit_record.charge_delta);
+    try std.testing.expectEqual(processPrincipal(0x1234), exit_record.actor);
+    try std.testing.expectEqual(create_record.owner, exit_record.owner);
+    try std.testing.expectEqual(create_record.object_generation, exit_record.object_generation);
+    try std.testing.expect(create_record.timestamp_ns <= exit_record.timestamp_ns);
+
+    try std.testing.expectEqual(@as(usize, record_bytes), entries[0].payload.len);
+    try std.testing.expectEqual(create_sequence, std.mem.readInt(u64, entries[0].payload[audit_envelope.sequence_offset..][0..8], .little));
+    try std.testing.expectEqual(processPrincipal(0x1234), std.mem.readInt(u64, entries[0].payload[audit_envelope.owner_offset..][0..8], .little));
+    try std.testing.expectEqual(@as(u64, 1), std.mem.readInt(u64, entries[0].payload[audit_envelope.coalesce_count_offset..][0..8], .little));
+}
+
+test "audit_journal: invalid input and sequence exhaustion are refused with measured writer cost" {
+    init();
+    installTestClock();
+    defer removeTestClock();
+
+    var invalid = lifecycleInput(1);
+    invalid.object_key.len = audit_envelope.key_bytes + 1;
+    try std.testing.expectError(error.InvalidEnvelope, writeOverwrite(invalid));
+
+    next_sequence = std.math.maxInt(u64);
+    try std.testing.expectError(error.SequenceExhausted, writeOverwrite(lifecycleInput(1)));
+
+    const account = accounting();
+    try std.testing.expectEqual(@as(u64, 2), account.writer.calls);
+    try std.testing.expectEqual(@as(u64, 0), account.writer.accepted);
+    try std.testing.expectEqual(@as(u64, 1), account.writer.encode_refused);
+    try std.testing.expectEqual(@as(u64, 1), account.writer.sequence_exhausted);
+    // The injected clock advances 25 ns at every read. Encode refusal reads
+    // entry, timestamp, and cost sample; sequence exhaustion skips timestamp.
+    try std.testing.expectEqual(@as(u64, 50), account.writer.cost_ns_max);
+    try std.testing.expectEqual(@as(u64, 75), account.writer.cost_ns_total);
+}
+
+test "audit_journal: typed principal and authority helpers preserve the frozen kind split" {
+    try std.testing.expectEqual(audit_envelope.PrincipalKind.kernel, audit_envelope.principalKind(kernelPrincipal()).?);
+    try std.testing.expectEqual(@as(u56, 0), audit_envelope.principalId(kernelPrincipal()));
+    try std.testing.expectEqual(audit_envelope.PrincipalKind.process, audit_envelope.principalKind(processPrincipal(0xabc)).?);
+    try std.testing.expectEqual(@as(u56, 0xabc), audit_envelope.principalId(processPrincipal(0xabc)));
+    try std.testing.expectEqual(audit_envelope.AuthorityKind.kernel_invariant, audit_envelope.authorityKind(kernelInvariantAuthority(.process_lifecycle)).?);
+    try std.testing.expectEqual(@as(u56, 1), audit_envelope.authorityId(kernelInvariantAuthority(.process_lifecycle)));
+    try std.testing.expectEqual(audit_envelope.AuthorityKind.permission_word, audit_envelope.authorityKind(permissionWordAuthority(9)).?);
+    try std.testing.expectEqual(@as(u56, 9), audit_envelope.authorityId(permissionWordAuthority(9)));
+}
