@@ -41,7 +41,7 @@ ZIG_OUT = os.path.join(ROOT, "kernel", "src", "grant_fleet.zig")
 # kernel/src/grant.zig `vocab` — canonical mask order, one byte-shape per
 # word set (vi.GrantWordsCanonical renders the same order).
 VOCAB = ["file", "window", "audio", "timer", "memory",
-         "process", "debug", "net", "term", "net-mdns"]
+         "process", "debug", "net", "term", "net-mdns", "audit"]
 WORD_BIT = {w: 1 << i for i, w in enumerate(VOCAB)}
 
 # kernel/src/grant.zig name_max: a row name is the exec-recorded share

@@ -61,8 +61,8 @@ type GrantRow struct {
 // kernel's bit order; renderers canonicalize to it. `net-mdns` (#3444)
 // is the LAN discovery/advertise service right — ops pointed at UDP
 // :5353 carry it in place of `net`.
-var GrantWordVocab = [10]string{
-	"file", "window", "audio", "timer", "memory", "process", "debug", "net", "term", "net-mdns",
+var GrantWordVocab = [11]string{
+	"file", "window", "audio", "timer", "memory", "process", "debug", "net", "term", "net-mdns", "audit",
 }
 
 // GrantWordKnown reports whether w is a word of the grant vocabulary.
