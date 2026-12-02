@@ -123,8 +123,16 @@ for prog in "${@:-$REPO/tools/go/hello.go}"; do
         # the same order of surface GOREAD links.
         GOSELFHOST) strip="-s -w" ;;
     esac
-    log "building $prog -> $out (ldflags: $strip)"
-    GOOS=virelai GOARCH=arm64 go build -o "$out" \
+    # GONETRATE's protocol-matrix modes validate the pinned AutoClaw TLS
+    # fixture chain, so it builds with the gate trust roots exactly like
+    # build-web.sh's --gate fixtures. The tag is part of the gate fixture's
+    # shape, not a caller-supplied build variation.
+    tags=""
+    case "$base" in
+        GONETRATE) tags="-tags virelai_gate_roots" ;;
+    esac
+    log "building $prog -> $out (ldflags: $strip${tags:+ $tags})"
+    GOOS=virelai GOARCH=arm64 go build -o "$out" $tags \
         -ldflags "${GO_LDFLAGS_VALUE:-$strip}" "$prog" || rc=1
 
     # Issue #1163 phase 2: the kernel's gap loader maps a GOOS=virelai

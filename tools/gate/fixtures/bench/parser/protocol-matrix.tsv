@@ -1,0 +1,7 @@
+# id<TAB>intact serial metric line<TAB>expected extracted value
+net-tcp6	gonetrate: rate proto=tcp6 connects=8 us=123456 avg_us=15432	15432
+net-udp4	gonetrate: rate proto=udp4 datagrams=64 payload=512 us=64000 avg_us=1000	1000
+h2-stream	gonetrate: rate proto=h2 requests=16 streams=1-31 us=32000 avg_us=2000	2000
+tls-handshake	gonetrate: rate proto=tls handshakes=8 us=80000 avg_us=10000	10000
+ws-echo	gonetrate: rate proto=ws echo_frames=64 us=96000 avg_us=1500	1500
+ws-bulk	gonetrate: rate proto=wsbulk bytes=262144 us=250000 kib_s=2048	2048

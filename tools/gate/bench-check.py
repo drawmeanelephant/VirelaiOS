@@ -67,6 +67,39 @@ HISTORY_COLS = ["date", "rev", "host", "id", "value", "budget", "verdict"]
 REF_RE = re.compile(r"^(#\d+|issue:\d+|gate:[A-Za-z0-9._-]+)(;.*)?$")
 MARGIN_RE = re.compile(r"^(x(\d+(?:\.\d+)?)|([+-])(\d+(?:\.\d+)?)(%?))$")
 
+# Protocol-matrix measurement grammar (#4002). These regexes are the
+# class-A-testable parser surface live-bench's generated benchlib imports;
+# the spec does not fork them. Every pattern anchors on the fixture's
+# whole metric prefix and captures exactly the corpus row's value field.
+MEASURE_PATTERNS = {
+    "net-tcp6": r"gonetrate: rate proto=tcp6 connects=\d+ us=\d+ avg_us=(\d+)",
+    "net-udp4": r"gonetrate: rate proto=udp4 datagrams=\d+ payload=\d+ us=\d+ avg_us=(\d+)",
+    "h2-stream": r"gonetrate: rate proto=h2 requests=\d+ streams=\d+-\d+ us=\d+ avg_us=(\d+)",
+    "tls-handshake": r"gonetrate: rate proto=tls handshakes=\d+ us=\d+ avg_us=(\d+)",
+    "ws-echo": r"gonetrate: rate proto=ws echo_frames=\d+ us=\d+ avg_us=(\d+)",
+    "ws-bulk": r"gonetrate: rate proto=wsbulk bytes=\d+ us=\d+ kib_s=(\d+)",
+}
+
+
+def extract_measure(row_id, serial):
+    """Extract one protocol-matrix measurement from serial text.
+
+    The fixture prints every metric line twice because serial chatter can
+    tear one copy; the parser takes the LAST intact copy, the same rule
+    live-bench uses for the older network rows. None means the instrument
+    never reported a complete line — never a zero measurement.
+    """
+    pattern = MEASURE_PATTERNS.get(row_id)
+    if pattern is None:
+        raise KeyError("no protocol-matrix parser for %r" % row_id)
+    # End-of-line anchoring is the integrity rule, not a nicety: every
+    # pattern captures the line's LAST field, so an unanchored regex
+    # would read a serial-torn copy's partial digits as a complete (and
+    # smaller) measurement. A torn copy must extract NOTHING; the intact
+    # duplicate copy is the measurement.
+    found = re.findall(pattern + r"\r?$", serial, re.MULTILINE)
+    return float(found[-1]) if found else None
+
 
 def parse_table(path, want_cols, errors):
     """Parse one TSV table; return (header, rows) or ([], []) on failure.
@@ -473,6 +506,49 @@ def selftest(errors_out):
             elif not expect_fail and errs:
                 for e in errs:
                     errors_out.append("selftest %s: %s" % (label, e))
+                bad += 1
+            else:
+                ok += 1
+
+    # Parser fixtures (#4002): one row per protocol-matrix measurement
+    # shape. Each fixture line is an intact serial metric line and the
+    # expected extracted value; a truncated negative line must extract
+    # None rather than degenerating to zero.
+    parser_fixture = os.path.join(FIXTURES, "parser", "protocol-matrix.tsv")
+    if not os.path.exists(parser_fixture):
+        errors_out.append("bench-check selftest: parser fixture missing: %s"
+                          % parser_fixture)
+        bad += 1
+    else:
+        rows = []
+        with open(parser_fixture, encoding="utf-8") as f:
+            for lineno, line in enumerate(f, 1):
+                line = line.rstrip("\n")
+                if not line or line.startswith("#"):
+                    continue
+                parts = line.split("\t")
+                if len(parts) != 3:
+                    errors_out.append("selftest parser:%d: want id<TAB>line<TAB>value"
+                                      % lineno)
+                    bad += 1
+                    continue
+                rows.append((lineno, parts[0], parts[1], parts[2]))
+        for lineno, rid, line, want_text in rows:
+            try:
+                want = float(want_text)
+                got = extract_measure(rid, line + "\n")
+            except (KeyError, ValueError):
+                errors_out.append("selftest parser:%d: bad row id/value for %r"
+                                  % (lineno, rid))
+                bad += 1
+                continue
+            if got != want:
+                errors_out.append("selftest parser:%d: %s extracted %r, want %r"
+                                  % (lineno, rid, got, want))
+                bad += 1
+            elif extract_measure(rid, line.rsplit(" ", 1)[0] + "\n") is not None:
+                errors_out.append("selftest parser:%d: %s extracted a truncated line"
+                                  % (lineno, rid))
                 bad += 1
             else:
                 ok += 1

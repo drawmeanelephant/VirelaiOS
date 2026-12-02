@@ -5,11 +5,11 @@
 // the byte stream to a real host-side source/sink (netrate.py on
 // 127.0.0.1), then moves a FIXED 4 MiB stream in one direction:
 //
-//   rx — reads the stream to completion, FNV-1a's every byte, and compares
-//        each byte against the deterministic pattern it expects (the
-//        card's guest-side checksum check);
-//   tx — writes the same deterministic pattern (the host sink checks the
-//        upload's byte count and checksum).
+//	rx — reads the stream to completion, FNV-1a's every byte, and compares
+//	     each byte against the deterministic pattern it expects (the
+//	     card's guest-side checksum check);
+//	tx — writes the same deterministic pattern (the host sink checks the
+//	     upload's byte count and checksum).
 //
 // Why vi.Conn and not vsys.Conn: the guest net stack has NO interrupts —
 // virtio_net.net_rx_drain() runs inside net syscalls and the shell idle
@@ -26,13 +26,22 @@
 // close sit outside the number — and the receipt is
 // `gonetrate: rate dir=<rx|tx> bytes=<n> us=<t> kib_s=<r>`, the line
 // live-bench's net-rx/net-tx rows read.
+//
+// Issue #4002 extends the same fixture with the protocol-matrix modes:
+// TCPv6 connect cost, UDPv4 echo cost, sequential h2 stream reuse, TLS
+// handshake cost, and WebSocket echo/bulk rows. Each mode prints a
+// distinct `gonetrate: rate proto=...` receipt; `proto` runs the whole
+// deterministic matrix in one boot and ends with `proto matrix done`.
 package main
 
 import (
 	_ "runtime" // the linkname target below (see tools/go/goargs.go)
 	_ "unsafe"
 
+	"virelai/h2"
+	"virelai/tls"
 	"virelai/vi"
+	"virelai/ws"
 )
 
 //go:linkname args runtime.VirelaiArgs
@@ -86,29 +95,50 @@ func (p *pattern) next() byte {
 func main() {
 	a := args()
 	if len(a) < 3 {
-		fail("usage: exec GONETRATE.ELF <rx|tx> <port>")
+		fail("usage: exec GONETRATE.ELF <rx|tx|txb|tcp6|udp4|h2|tls|ws-echo|ws-bulk|proto> <port>")
 	}
-	dir := a[1]
+	mode := a[1]
 	port := atoi(a[2])
-	if dir != "rx" && dir != "tx" && dir != "txb" {
-		fail("bad direction " + dir + " (want rx, tx or txb)")
-	}
 	if port <= 0 || port > 65535 {
 		fail("bad port " + a[2])
 	}
 
-	conn, err := vi.Dial("10.0.0.2", uint16(port))
-	if err != nil {
-		fail("dial " + err.Error())
-	}
-	println("gonetrate: connected dir=" + dir)
-
-	if dir == "rx" {
-		runRx(conn)
-	} else if dir == "tx" {
-		runTx(conn)
-	} else {
-		runTxb(conn)
+	switch mode {
+	case "rx", "tx", "txb":
+		conn, err := vi.Dial(relayIPv4, uint16(port))
+		if err != nil {
+			fail("dial " + err.Error())
+		}
+		println("gonetrate: connected dir=" + mode)
+		if mode == "rx" {
+			runRx(conn)
+		} else if mode == "tx" {
+			runTx(conn)
+		} else {
+			runTxb(conn)
+		}
+	case "tcp6":
+		runTCP6(uint16(port))
+	case "udp4":
+		runUDP4(uint16(port))
+	case "h2":
+		runH2(uint16(port))
+	case "tls":
+		runTLSHandshake(uint16(port))
+	case "ws-echo":
+		runWSEcho(uint16(port))
+	case "ws-bulk":
+		runWSBulk(uint16(port))
+	case "proto":
+		runTCP6(protoTCP6Port)
+		runUDP4(protoUDPPort)
+		runH2(protoTLSPort)
+		runTLSHandshake(protoTLSPort)
+		runWSEcho(protoWSPort)
+		runWSBulk(protoWSPort)
+		println("gonetrate: proto matrix done")
+	default:
+		fail("bad mode " + mode + " (want rx, tx, txb, tcp6, udp4, h2, tls, ws-echo or ws-bulk)")
 	}
 }
 
@@ -248,6 +278,303 @@ func runTxb(conn *vi.Conn) {
 
 	println("gonetrate: fnv 0x" + hex64(hash))
 	report("tx", bytes, nanos)
+}
+
+const (
+	// relayIPv4 is the deterministic host endpoint behind the runner's
+	// virtio-net relay. tlsName is the pinned chain's DNSName; validation
+	// uses the name even though the transport dials the literal relay.
+	relayIPv4 = "10.0.0.2"
+	tcp6Addr  = "2001:db8:64::ff:fe00:2"
+	tlsName   = "leaf.example.com"
+
+	udpEchoPort = uint16(42000)
+
+	protoTCP6Port = uint16(24663)
+	protoUDPPort  = uint16(24664)
+	protoTLSPort  = uint16(24665)
+	protoWSPort   = uint16(24666)
+)
+
+// runTCP6 measures eight complete TCPv6 connect handshakes against the
+// runner's deterministic responder. NDP resolution sits outside the
+// number (the script performs it before exec); close is outside it too.
+// The runner's echo responder deliberately is not a reassembly-capable
+// TCP endpoint, so the deterministic v6 row is the shipped bounded-client
+// handshake cost rather than a bulk stream pretending otherwise.
+func runTCP6(port uint16) {
+	const conns = 8
+	var elapsed int64
+	for i := 0; i < conns; i++ {
+		t0 := vi.Nanos()
+		conn, err := vi.Dial(tcp6Addr, port)
+		elapsed += vi.Nanos() - t0
+		if err != nil {
+			fail("tcp6 dial " + err.Error())
+		}
+		conn.Close()
+	}
+	line := "gonetrate: rate proto=tcp6 connects=" + vi.Itoa64(conns) +
+		" us=" + vi.Itoa64(elapsed/1000) +
+		" avg_us=" + vi.Itoa64(elapsed/1000/conns)
+	println(line)
+	println(line)
+	println("gonetrate: GONETRATE OK")
+}
+
+// runUDP4 measures synchronous echo round trips over the owned UDP seam:
+// a fixed 512-byte datagram is sent only after the previous echo returns,
+// and every echo is checked against the sender tuple and payload.
+func runUDP4(port uint16) {
+	if rc := vi.UDPListen(udpEchoPort); rc < 0 {
+		fail("udp bind rc=" + vi.Itoa64(rc))
+	}
+	defer vi.UDPClose(udpEchoPort)
+	dst := [4]byte{10, 0, 0, 2}
+	const rounds = 64
+	payload := make([]byte, 512)
+	pat := pattern{s: patternSeed}
+	for i := range payload {
+		payload[i] = pat.next()
+	}
+	buf := make([]byte, 4+8+512)
+	deadline := vi.Nanos() + 60_000_000_000
+	t0 := vi.Nanos()
+	for r := 0; r < rounds; r++ {
+		if rc := vi.UDPSendFrom(dst, port, udpEchoPort, payload); rc != int64(len(payload)) {
+			fail("udp send rc=" + vi.Itoa64(rc))
+		}
+		for {
+			n := vi.UDPRecvFrom(udpEchoPort, buf)
+			if n < 0 {
+				fail("udp recv rc=" + vi.Itoa64(n))
+			}
+			if n > 0 {
+				if n != int64(len(buf)) {
+					fail("udp echo length " + vi.Itoa64(n))
+				}
+				if buf[0] != dst[0] || buf[1] != dst[1] || buf[2] != dst[2] || buf[3] != dst[3] {
+					fail("udp echo source mismatch")
+				}
+				sport := uint16(buf[4])<<8 | uint16(buf[5])
+				dport := uint16(buf[6])<<8 | uint16(buf[7])
+				if sport != port || dport != udpEchoPort {
+					fail("udp echo ports mismatch")
+				}
+				for i := range payload {
+					if buf[12+i] != payload[i] {
+						fail("udp echo payload mismatch")
+					}
+				}
+				break
+			}
+			if vi.Nanos() >= deadline {
+				fail("udp echo timeout")
+			}
+			vi.SleepNs(pollNs)
+		}
+	}
+	nanos := vi.Nanos() - t0
+	line := "gonetrate: rate proto=udp4 datagrams=" + vi.Itoa64(rounds) +
+		" payload=" + vi.Itoa64(int64(len(payload))) +
+		" us=" + vi.Itoa64(nanos/1000) +
+		" avg_us=" + vi.Itoa64(nanos/1000/rounds)
+	println(line)
+	println(line)
+	println("gonetrate: GONETRATE OK")
+}
+
+// runH2 measures sixteen sequential GETs on one already-established h2
+// connection. Dial, TLS handshake, and the server settings exchange sit
+// outside the timed region; the stream-id interval proves one connection
+// carried every request.
+func runH2(port uint16) {
+	tc, err := tls.DialALPN(relayIPv4, port, tlsName, []string{"h2"})
+	if err != nil {
+		fail("h2 tls dial " + err.Error())
+	}
+	if tc.ALPN() != "h2" {
+		fail("h2 alpn " + tc.ALPN())
+	}
+	tc.SetDeadline(vi.Nanos() + 60_000_000_000)
+	hc := h2.NewConn(tc)
+	const requests = 16
+	first := hc.NextStreamID()
+	t0 := vi.Nanos()
+	for i := 0; i < requests; i++ {
+		resp, err := hc.Get(tlsName, "/bench")
+		if err != nil {
+			tc.Close()
+			fail("h2 get " + err.Error())
+		}
+		if resp.Status != 200 || string(resp.Body) != "h2-bench-ok\n" {
+			tc.Close()
+			fail("h2 response mismatch")
+		}
+	}
+	nanos := vi.Nanos() - t0
+	last := hc.NextStreamID() - 2
+	tc.Close()
+	line := "gonetrate: rate proto=h2 requests=" + vi.Itoa64(requests) +
+		" streams=" + vi.Itoa64(int64(first)) + "-" + vi.Itoa64(int64(last)) +
+		" us=" + vi.Itoa64(nanos/1000) +
+		" avg_us=" + vi.Itoa64(nanos/1000/requests)
+	println(line)
+	println(line)
+	println("gonetrate: GONETRATE OK")
+}
+
+// runTLSHandshake measures eight complete TLS 1.3 handshakes on fresh TCP
+// connections. The TCP connect is outside the number; certificate chain
+// validation and key establishment are inside it.
+func runTLSHandshake(port uint16) {
+	const handshakes = 8
+	var elapsed int64
+	for i := 0; i < handshakes; i++ {
+		conn, err := vi.Dial(relayIPv4, port)
+		if err != nil {
+			fail("tls tcp dial " + err.Error())
+		}
+		t0 := vi.Nanos()
+		c, err := tls.Handshake(conn, tlsName, vi.Nanos()+30_000_000_000)
+		elapsed += vi.Nanos() - t0
+		if err != nil {
+			fail("tls handshake " + err.Error())
+		}
+		c.Close()
+	}
+	line := "gonetrate: rate proto=tls handshakes=" + vi.Itoa64(handshakes) +
+		" us=" + vi.Itoa64(elapsed/1000) +
+		" avg_us=" + vi.Itoa64(elapsed/1000/handshakes)
+	println(line)
+	println(line)
+	println("gonetrate: GONETRATE OK")
+}
+
+type wsPipe struct{ conn *vi.Conn }
+
+func (p wsPipe) Read(b []byte) (int, error)  { return p.conn.Recv(b) }
+func (p wsPipe) Write(b []byte) (int, error) { return p.conn.Send(b) }
+
+func dialWS(port uint16) (*vi.Conn, *ws.Conn) {
+	conn, err := vi.Dial(relayIPv4, port)
+	if err != nil {
+		fail("ws dial " + err.Error())
+	}
+	conn.SetRecvDeadline(60_000_000_000)
+	c, err := ws.Dial(wsPipe{conn: conn}, ws.Options{Host: relayIPv4, Rand: vi.Random})
+	if err != nil {
+		conn.Close()
+		fail("ws handshake " + err.Error())
+	}
+	return conn, c
+}
+
+// runWSEcho measures 64 synchronous small echo frames on one WebSocket.
+func runWSEcho(port uint16) {
+	conn, c := dialWS(port)
+	const frames = 64
+	payload := []byte("ws-echo")
+	t0 := vi.Nanos()
+	for i := 0; i < frames; i++ {
+		if err := c.Send(ws.OpText, payload); err != nil {
+			conn.Close()
+			fail("ws send " + err.Error())
+		}
+		op, echo, err := c.ReadMessage()
+		if err != nil {
+			conn.Close()
+			fail("ws read " + err.Error())
+		}
+		if op != ws.OpText || string(echo) != string(payload) {
+			conn.Close()
+			fail("ws echo mismatch")
+		}
+	}
+	nanos := vi.Nanos() - t0
+	c.Close(1000)
+	conn.Close()
+	line := "gonetrate: rate proto=ws echo_frames=" + vi.Itoa64(frames) +
+		" us=" + vi.Itoa64(nanos/1000) +
+		" avg_us=" + vi.Itoa64(nanos/1000/frames)
+	println(line)
+	println(line)
+	println("gonetrate: GONETRATE OK")
+}
+
+// runWSBulk streams 64 binary frames of 4 KiB through the echo fixture
+// with a four-frame sliding window. Unlike the small echo row, reads lag
+// sends deliberately: up to four frames are in flight, so the number is
+// sustained round-trip throughput rather than a synchronous ping cost.
+// The bounded window is the honest shape for this relay/guest pair — an
+// unbounded 512 KiB blast can fill the guest's small receive window while
+// the client is still sending, which is a deadlock measurement, not a
+// throughput measurement. Every frame carries its index and the same
+// deterministic xorshift tail; echoes are validated byte-exact.
+func runWSBulk(port uint16) {
+	conn, c := dialWS(port)
+	const frames = 64
+	const frameBytes = 4 * 1024
+	const window = 4
+	payload := make([]byte, frameBytes)
+	pat := pattern{s: patternSeed}
+	for i := range payload {
+		payload[i] = pat.next()
+	}
+	prepare := func(seq int) {
+		payload[0] = byte(seq)
+		payload[1] = byte(seq >> 8)
+		payload[2] = byte(seq >> 16)
+		payload[3] = byte(seq >> 24)
+	}
+	t0 := vi.Nanos()
+	for i := 0; i < window; i++ {
+		prepare(i)
+		if err := c.Send(ws.OpBinary, payload); err != nil {
+			conn.Close()
+			fail("ws bulk send " + err.Error())
+		}
+	}
+	sent := window
+	received := 0
+	var total int64
+	for received < frames {
+		op, echo, err := c.ReadMessage()
+		if err != nil {
+			conn.Close()
+			fail("ws bulk read " + err.Error())
+		}
+		if op != ws.OpBinary || len(echo) != len(payload) {
+			conn.Close()
+			fail("ws bulk echo shape mismatch")
+		}
+		prepare(received)
+		for j := range echo {
+			if echo[j] != payload[j] {
+				conn.Close()
+				fail("ws bulk echo mismatch")
+			}
+		}
+		received++
+		total += int64(len(echo))
+		if sent < frames {
+			prepare(sent)
+			if err := c.Send(ws.OpBinary, payload); err != nil {
+				conn.Close()
+				fail("ws bulk send " + err.Error())
+			}
+			sent++
+		}
+	}
+	nanos := vi.Nanos() - t0
+	c.Close(1000)
+	conn.Close()
+	line := "gonetrate: rate proto=wsbulk bytes=" + vi.Itoa64(total) +
+		" us=" + vi.Itoa64(nanos/1000) +
+		" kib_s=" + vi.Itoa64(total*1_000_000_000/1024/nanos)
+	println(line)
+	println(line)
+	println("gonetrate: GONETRATE OK")
 }
 
 // report prints the corpus row's metric line and the run's done marker.

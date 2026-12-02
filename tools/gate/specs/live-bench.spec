@@ -39,7 +39,11 @@
 #     no-completion bounce needs >1 online core, so a no-metric attempt
 #     is a hang and stays a hard FAIL.
 # Every other leg is single-attempt: no metric there is a hard FAIL —
-# extend the policy if starvation/variance is ever observed on them.
+# extend the policy if starvation/variance is ever observed on them. The
+# #4002 protocol matrix is in this single-attempt class: its endpoints
+# are deterministic and its rows are small bounded synchronous costs (or
+# one bounded bulk stream), so a missing line is a broken measurement,
+# never a retryable draw.
 #
 # FORCED-BREACH NEGATIVE (the card's second deliverable): set
 # LIVE_BENCH_BUDGETS to a sabotaged budgets.tsv (e.g. inflate the hf-read
@@ -54,7 +58,10 @@
 # net legs also need the setup-started host servers: netrate.py `serve`
 # on 127.0.0.1:24660 (the rx source) and `sink` on 127.0.0.1:24661 (the
 # tx sink) behind the runner's `--net-tcp-respond :relay` endpoint — the
-# rows measure the guest stack PLUS the host relay, not a NAT path.
+# rows measure the guest stack PLUS the host relay, not a NAT path. The
+# #4002 protocol-matrix leg adds protobench.py on 127.0.0.1:24665 (the
+# pinned-chain TLS/h2 endpoint) and :24666 (the WebSocket echo fixture),
+# while TCPv6/UDPv4 use the runner's own deterministic responders.
 
 vgate_name live-bench "M119b: run the benchmark corpus on VZ, fail on budget breach"
 vgate_share seed
@@ -108,6 +115,21 @@ vgate_file script-smp.txt <<'EOF'
 exec GOSCALE.ELF
 EOF
 
+# protocol-matrix (#4002): one network boot carries the deterministic
+# protocol rows. The first script resolves the v4 relay peer; the second
+# waits for the bounded RS train, resolves the v6 echo peer, then runs
+# every measurement in one GONETRATE process. Each measurement prints its
+# own corpus line; the run ends only on the matrix-complete marker.
+vgate_file script-proto1.txt <<'EOF'
+net ip 10.0.0.1
+net arp 10.0.0.2
+echo proto-net-ready
+EOF
+vgate_file script-proto2.txt <<'EOF'
+net ndp 2001:db8:64::ff:fe00:2
+exec GONETRATE.ELF proto 24663
+EOF
+
 vgate_file benchlib.py <<'PY'
 """live-bench shared helper — the python asserts import this from RUN_DIR.
 
@@ -158,6 +180,8 @@ def wm_field(ser, name):
 def measure(row_id, ser):
     """Extract the corpus row's metric from a run's serial log; None when
     the instrument never reported (the starvation path)."""
+    if row_id in bench_check.MEASURE_PATTERNS:
+        return bench_check.extract_measure(row_id, ser)
     if row_id in ("wm-present-cadence", "wm-present-latency",
                   "seat-key-latency"):
         field = ("present_avg_ms" if row_id == "wm-present-cadence"
@@ -354,6 +378,32 @@ for mode, port in (("serve", 24660), ("sink", 24661), ("sink2", 24662)):
     proc = subprocess.Popen(argv, stdout=out, stderr=subprocess.STDOUT,
                             start_new_session=True)
     print("live-bench: netrate %s pid=%d on 127.0.0.1:%d"
+          % (mode, proc.pid, port))
+time.sleep(0.3)
+PY
+
+# The protocol-matrix host fixtures (#4002). protobench.py carries two
+# deterministic endpoints behind relay ports: a TLS 1.3 server using the
+# pinned in-tree chain (ALPN h2 answers the fixed h2 response; no-ALPN
+# connections are handshake-only) and a cleartext WebSocket echo server.
+# Both are host-side fixtures: the rows measure the guest protocol stack
+# plus the relay, never a mocked in-guest peer.
+vgate_setup_python <<'PY'
+import os, subprocess, sys, time
+rd = os.environ["RUN_DIR"]
+proto = os.path.join(rd, "protobench.py")
+for port in (24665, 24666):
+    subprocess.run([sys.executable,
+                    os.path.join("tools", "lib", "port_guard.py"),
+                    str(port)],
+                   check=True)
+time.sleep(0.2)
+for mode, port, conns in (("tls", 24665, 64), ("ws", 24666, 16)):
+    out = open(os.path.join(rd, "protobench-%s.out" % mode), "wb")
+    proc = subprocess.Popen(
+        [sys.executable, proto, mode, str(port), str(conns)],
+        stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+    print("live-bench: protobench %s pid=%d on 127.0.0.1:%d"
           % (mode, proc.pid, port))
 time.sleep(0.3)
 PY
@@ -1719,11 +1769,257 @@ for p in sorted(glob.glob(os.path.join(os.environ["RUN_DIR"],
 benchlib.leg_verdict("net-tx-bulk", samples)
 PY
 
+# --- run 14: protocol matrix (#4002) -----------------------------------------
+# One deterministic network boot measures the shipped protocol matrix
+# beyond IPv4 TCP bulk throughput:
+#   net-tcp6       eight complete bounded-client connect handshakes
+#                  against the runner's TCPv6 responder (mean connect
+#                  cost, us; NDP resolution and close excluded);
+#   net-udp4       64 synchronous 512-B datagram echoes through the owned
+#                  UDP seam (mean round-trip cost, us);
+#   h2-stream      16 sequential GETs on ONE negotiated-h2 TLS connection
+#                  (mean stream-reuse cost, us; connection setup excluded);
+#   tls-handshake  eight complete pinned-chain TLS 1.3 handshakes on fresh
+#                  TCP connections (mean cost, us; TCP connect excluded);
+#   ws-echo        64 synchronous small WebSocket echoes (mean cost, us);
+#   ws-bulk        64 x 4 KiB binary frames through the echo fixture
+#                  with a four-frame sliding window (payload throughput,
+#                  KiB/s).
+vgate_file protobench.py <<'PY'
+#!/usr/bin/env python3
+"""protobench.py — deterministic host endpoints for live-bench #4002.
+
+Modes:
+  tls <port> <conns> — TLS 1.3 with the pinned in-tree Ed25519 chain.
+      ALPN h2 connections receive the fixed `h2-bench-ok\n` response on
+      every request stream; connections without ALPN are closed after the
+      handshake, which is exactly the handshake-cost endpoint.
+  ws  <port> <conns> — RFC 6455 echo: text/binary echoed whole, ping
+      answered, close answered. No compression or fragmentation synthesis.
+"""
+import base64
+import hashlib
+import os
+import socket
+import ssl
+import sys
+
+ROOT = os.getcwd()
+CHAIN = os.path.join(ROOT, "user/src/lib/tls/vectors/fx/chain-ec.pem")
+KEY = os.path.join(ROOT, "user/src/lib/tls/vectors/fx/leaf-ec.key")
+BODY = b"h2-bench-ok\n"
+PREFACE = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+
+
+def read_exact(sock, n):
+    out = bytearray()
+    while len(out) < n:
+        chunk = sock.recv(n - len(out))
+        if not chunk:
+            raise EOFError("peer closed")
+        out += chunk
+    return bytes(out)
+
+
+def h2frame(typ, flags, sid, payload=b""):
+    return (len(payload).to_bytes(3, "big") + bytes([typ, flags]) +
+            (sid & 0x7fffffff).to_bytes(4, "big") + payload)
+
+
+def serve_h2(sock):
+    # RFC 9113 §3.5: the server's first frame is its SETTINGS. Empty
+    # settings are valid; the client's codec applies the defaults.
+    sock.sendall(h2frame(4, 0, 0))
+    if read_exact(sock, len(PREFACE)) != PREFACE:
+        raise ValueError("bad h2 client preface")
+    while True:
+        head = read_exact(sock, 9)
+        length = int.from_bytes(head[:3], "big")
+        typ, flags = head[3], head[4]
+        sid = int.from_bytes(head[5:9], "big") & 0x7fffffff
+        payload = read_exact(sock, length) if length else b""
+        if typ == 4:  # SETTINGS
+            if not (flags & 1):
+                sock.sendall(h2frame(4, 1, 0))  # ACK
+        elif typ == 6 and len(payload) == 8 and not (flags & 1):  # PING
+            sock.sendall(h2frame(6, 1, 0, payload))
+        elif typ == 1 and sid and (flags & 1):  # HEADERS + END_STREAM
+            # Indexed static-table field 8 is `:status: 200`; DATA closes
+            # the stream. HPACK state is irrelevant because the client
+            # never indexes either.
+            sock.sendall(h2frame(1, 4, sid, b"\x88") +
+                         h2frame(0, 1, sid, BODY))
+        elif typ == 7:  # GOAWAY
+            return
+
+
+def tls_server(port, conns):
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.maximum_version = ssl.TLSVersion.TLSv1_3
+    ctx.load_cert_chain(CHAIN, KEY)
+    ctx.set_alpn_protocols(["h2"])
+    ls = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    ls.bind(("127.0.0.1", port))
+    ls.listen(8)
+    ls.settimeout(300)
+    done = 0
+    while done < conns:
+        try:
+            raw, _ = ls.accept()
+        except socket.timeout:
+            break
+        try:
+            raw.settimeout(20)
+            conn = ctx.wrap_socket(raw, server_side=True)
+            if conn.selected_alpn_protocol() == "h2":
+                serve_h2(conn)
+            conn.close()
+            done += 1
+        except (EOFError, ssl.SSLError, OSError, ValueError) as e:
+            print("protobench: tls conn refused: %r" % (e,), flush=True)
+            try:
+                raw.close()
+            except OSError:
+                pass
+    ls.close()
+
+
+def ws_accept(key):
+    magic = key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+    return base64.b64encode(hashlib.sha1(magic.encode()).digest()).decode()
+
+
+def ws_send(sock, op, payload):
+    n = len(payload)
+    if n < 126:
+        head = bytes([0x80 | op, n])
+    elif n <= 0xffff:
+        head = bytes([0x80 | op, 126]) + n.to_bytes(2, "big")
+    else:
+        head = bytes([0x80 | op, 127]) + n.to_bytes(8, "big")
+    sock.sendall(head + payload)
+
+
+def serve_ws(sock):
+    head = bytearray()
+    while b"\r\n\r\n" not in head:
+        chunk = sock.recv(2048)
+        if not chunk:
+            raise EOFError("handshake eof")
+        head += chunk
+        if len(head) > 8192:
+            raise ValueError("ws head too large")
+    lines = bytes(head).split(b"\r\n\r\n", 1)[0].split(b"\r\n")
+    key = None
+    for line in lines[1:]:
+        name, _, value = line.partition(b":")
+        if name.strip().lower() == b"sec-websocket-key":
+            key = value.strip().decode()
+    if not key:
+        raise ValueError("ws key missing")
+    sock.sendall(("HTTP/1.1 101 Switching Protocols\r\n"
+                  "Upgrade: websocket\r\n"
+                  "Connection: Upgrade\r\n"
+                  "Sec-WebSocket-Accept: %s\r\n\r\n" % ws_accept(key)).encode())
+    while True:
+        h = read_exact(sock, 2)
+        fin, op = h[0] & 0x80, h[0] & 0x0f
+        masked, n = h[1] & 0x80, h[1] & 0x7f
+        if n == 126:
+            n = int.from_bytes(read_exact(sock, 2), "big")
+        elif n == 127:
+            n = int.from_bytes(read_exact(sock, 8), "big")
+        mask = read_exact(sock, 4) if masked else b""
+        payload = bytearray(read_exact(sock, n))
+        if masked:
+            for i in range(n):
+                payload[i] ^= mask[i % 4]
+        if op == 8:  # close
+            ws_send(sock, 8, bytes(payload[:125]))
+            return
+        if op == 9:  # ping
+            ws_send(sock, 10, bytes(payload[:125]))
+        elif op in (1, 2):
+            if not fin:
+                raise ValueError("fragmented fixture input unsupported")
+            ws_send(sock, op, bytes(payload))
+
+
+def ws_server(port, conns):
+    ls = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    ls.bind(("127.0.0.1", port))
+    ls.listen(4)
+    ls.settimeout(300)
+    done = 0
+    while done < conns:
+        try:
+            conn, _ = ls.accept()
+        except socket.timeout:
+            break
+        try:
+            conn.settimeout(60)
+            serve_ws(conn)
+            done += 1
+        except (EOFError, OSError, ValueError) as e:
+            print("protobench: ws conn refused: %r" % (e,), flush=True)
+        finally:
+            conn.close()
+    ls.close()
+
+
+def main():
+    mode, port, conns = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+    if mode == "tls":
+        tls_server(port, conns)
+    elif mode == "ws":
+        ws_server(port, conns)
+    else:
+        sys.exit("usage: protobench.py <tls|ws> <port> <conns>")
+
+
+if __name__ == "__main__":
+    main()
+PY
+
+vgate_run proto -- --net '$RUN_DIR/proto.bin' --net-arp-respond 10.0.0.2 \
+    --net-ra-respond '2001:db8:64::/64' \
+    --net-ndp-respond '2001:db8:64::ff:fe00:2' \
+    --net-tcp6-respond '[2001:db8:64::ff:fe00:2]:24663' \
+    --net-udp-respond 10.0.0.2:24664 \
+    --net-tcp-respond 10.0.0.2:24665:relay --net-tcp-respond-relay 127.0.0.1:24665 \
+    --net-tcp-respond 10.0.0.2:24666:relay --net-tcp-respond-relay 127.0.0.1:24666 \
+    --script '$RUN_DIR/script-proto1.txt' \
+    --script2 '$RUN_DIR/script-proto2.txt' --script2-after 'net: v6 rs=3' \
+    --script-expect 'gonetrate: proto matrix done' --timeout 300
+
+vgate_assert proto serial-contains 'VirelaiOS kernel has seized control.'
+vgate_assert proto serial-contains 'net: v6 rs=3'
+vgate_assert proto serial-contains 'exec: loaded GONETRATE.ELF'
+vgate_assert proto serial-absent 'gonetrate: FAIL'
+vgate_assert proto serial-absent '[EXC]'
+vgate_assert proto python <<'PY'
+import os, sys
+sys.path.insert(0, os.environ["RUN_DIR"])
+import benchlib
+ser = open(os.environ["VG_SER"], errors="replace").read()
+for row in ("net-tcp6", "net-udp4", "h2-stream", "tls-handshake",
+            "ws-echo", "ws-bulk"):
+    v = benchlib.measure(row, ser)
+    if v is None:
+        sys.exit("bench: no measurement line for " + row)
+    benchlib.check(row, v)
+if "streams=1-31" not in ser:
+    sys.exit("bench: h2 stream ids did not prove one-connection reuse")
+PY
+
 # --- trend table (#2936) -----------------------------------------------------
 # The last assert on the last leg: every measurement of the run is in
 # artifacts/bench/history.tsv by now, so print the regression table over
 # it. Informational — flags warn; they never fail the run.
-vgate_assert nettxc python <<'PY'
+vgate_assert proto python <<'PY'
 import os, sys
 sys.path.insert(0, os.environ["RUN_DIR"])
 import benchlib
