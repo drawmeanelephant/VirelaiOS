@@ -4,6 +4,8 @@
 // The channel layer also serves one interactive session (#2960): pty-req +
 // shell enter session mode, inbound CHANNEL_DATA is queued for the app
 // behind Drain, and Write/CloseSession give the app a windowed outbound.
+// M220a generalizes the same single-channel data plane to one bounded,
+// application-allowlisted direct-tcpip target.
 
 package sshlib
 
@@ -48,11 +50,20 @@ const (
 	MethodNone      = "none"
 	MethodPubKey    = "publickey"
 	ChanSession     = "session"
+	ChanDirectTCPIP = "direct-tcpip"
 	ReqExec         = "exec"
 	ReqPty          = "pty-req"
 	ReqShell        = "shell"
 	ReqWindowChange = "window-change"
 	ReqExitStatus   = "exit-status"
+
+	// RFC 4254 §6.1 channel-open failure reason codes. The server never
+	// attempts a TCP connect for direct-tcpip: admission is the allowlist,
+	// so OpenFailConnectFailed is exported for completeness but unused here.
+	OpenFailAdminProhibited    uint32 = 1
+	OpenFailConnectFailed      uint32 = 2
+	OpenFailUnknownChannelType uint32 = 3
+	OpenFailResourceShortage   uint32 = 4
 
 	IdentLine = "SSH-2.0-VirelaiOS_1.0"
 
@@ -134,7 +145,25 @@ type Pty struct {
 	Modes      []byte
 }
 
-// InKind names the Drain event kinds an interactive session queues.
+// DirectTarget is the RFC 4254 §7.2 direct-tcpip open payload. Host/Port
+// name the target the client asked for; OriginatorHost/OriginatorPort are
+// peer-supplied provenance only and are never authority by themselves.
+type DirectTarget struct {
+	Host           string
+	Port           uint32
+	OriginatorHost string
+	OriginatorPort uint32
+}
+
+type channelKind byte
+
+const (
+	channelKindNone channelKind = iota
+	channelKindSession
+	channelKindDirect
+)
+
+// InKind names the client-to-application events Drain can queue.
 type InKind byte
 
 const (
@@ -143,7 +172,7 @@ const (
 	InEOF                      // client CHANNEL_EOF — half-close of stdin
 )
 
-// InEvent is one client→app event on the session channel, in wire order.
+// InEvent is one client→app event on the open channel, in wire order.
 type InEvent struct {
 	Kind       InKind
 	Data       []byte
@@ -163,6 +192,12 @@ type ServerConfig struct {
 	Ident     string
 	Cookie    []byte // optional deterministic KEXINIT cookie
 	Ephemeral []byte // optional deterministic X25519 secret
+	// AllowDirectTCPIP is the bounded admission callback for direct-tcpip.
+	// nil (or false) refuses the open without failing the transport; true
+	// confirms a data-only channel whose bytes use the same Drain/Write
+	// plane as an interactive session. The callback must be bounded: it runs
+	// synchronously inside Feed.
+	AllowDirectTCPIP func(DirectTarget) bool
 	// Zero selects the RFC hygiene bound (2^20 packets / 1 GiB). Tests and
 	// gates can lower either knob; reaching it starts a rekey instead of
 	// closing the session.
@@ -171,41 +206,46 @@ type ServerConfig struct {
 }
 
 type Server struct {
-	cfg         ServerConfig
-	HostPub     [32]byte
-	phase       phase
-	input       []byte
-	out         []byte
-	banners     int
-	clientVer   string
-	iC, iS      []byte
-	qC, qS      []byte
-	sessionID   []byte
-	sendCipher  *Cipher
-	recvCipher  *Cipher
-	sendSeq     uint64
-	recvSeq     uint64
-	rekey       rekeyState
-	encBytes    uint64
-	encPackets  uint64
-	recvBytes   uint64
-	recvPackets uint64
-	clientChan  uint32
-	remoteWin   uint32
-	remoteMax   uint32
-	localWin    uint32
-	winConsumed uint32
-	execRan     bool
-	chanOpen    bool
-	pty         Pty
-	ptyGranted  bool
-	session     bool
-	inQ         []InEvent
-	outQ        []byte
-	clientEOF   bool
-	closeSent   bool
-	closed      bool
-	failed      bool
+	cfg              ServerConfig
+	HostPub          [32]byte
+	phase            phase
+	input            []byte
+	out              []byte
+	banners          int
+	clientVer        string
+	iC, iS           []byte
+	qC, qS           []byte
+	sessionID        []byte
+	sendCipher       *Cipher
+	recvCipher       *Cipher
+	sendSeq          uint64
+	recvSeq          uint64
+	rekey            rekeyState
+	encBytes         uint64
+	encPackets       uint64
+	recvBytes        uint64
+	recvPackets      uint64
+	clientChan       uint32
+	remoteWin        uint32
+	remoteMax        uint32
+	localWin         uint32
+	winConsumed      uint32
+	execRan          bool
+	chanOpen         bool
+	chanKind         channelKind
+	direct           DirectTarget
+	pty              Pty
+	ptyGranted       bool
+	session          bool
+	inQ              []InEvent
+	outQ             []byte
+	clientEOF        bool
+	serverEOFPending bool
+	serverEOFSent    bool
+	closePending     bool
+	closeSent        bool
+	closed           bool
+	failed           bool
 }
 
 func NewServer(cfg ServerConfig) *Server {
@@ -677,17 +717,7 @@ func (s *Server) handleEncrypted(payload []byte) {
 	case MsgChannelData:
 		s.handleChannelData(payload)
 	case MsgChannelWindow:
-		r := Reader{B: payload}
-		_, _ = r.Byte()
-		_, _ = r.U32()
-		if add, ok := r.U32(); ok {
-			if s.remoteWin+add < s.remoteWin {
-				s.remoteWin = ^uint32(0)
-			} else {
-				s.remoteWin += add
-			}
-			s.flushChannel()
-		}
+		s.handleWindowAdjust(payload)
 	case MsgChannelEOF:
 		s.handleChannelEOF(payload)
 	case MsgChannelClose:
@@ -829,20 +859,77 @@ func (s *Server) handleChannelOpen(payload []byte) {
 	sender, ok2 := r.U32()
 	window, ok3 := r.U32()
 	maxPkt, ok4 := r.U32()
-	if !ok1 || !ok2 || !ok3 || !ok4 || r.Remaining() != 0 {
+	if !ok1 || !ok2 || !ok3 || !ok4 {
 		s.fail("malformed channel open")
 		return
 	}
-	if typ != ChanSession || maxPkt == 0 {
-		s.fail("unsupported channel type")
+
+	var target DirectTarget
+	kind := channelKindNone
+	switch typ {
+	case ChanSession:
+		if r.Remaining() != 0 {
+			s.fail("malformed session channel open")
+			return
+		}
+		kind = channelKindSession
+	case ChanDirectTCPIP:
+		var ok bool
+		target, ok = parseDirectTarget(&r)
+		if !ok {
+			s.fail("malformed direct-tcpip channel open")
+			return
+		}
+		kind = channelKindDirect
+	default:
+		s.sendChannelOpenFail(sender, OpenFailUnknownChannelType, "unsupported channel type")
+		s.cfg.Log("channel open refused: unsupported channel type")
 		return
 	}
+	if maxPkt == 0 {
+		s.fail("malformed channel open")
+		return
+	}
+	if s.chanOpen {
+		s.sendChannelOpenFail(sender, OpenFailResourceShortage, "channel already open")
+		s.cfg.Log("channel open refused: channel already open")
+		return
+	}
+	if kind == channelKindDirect {
+		if s.cfg.AllowDirectTCPIP == nil || !s.cfg.AllowDirectTCPIP(target) {
+			s.sendChannelOpenFail(sender, OpenFailAdminProhibited, "direct-tcpip target refused")
+			s.cfg.Log("channel open direct-tcpip refused")
+			return
+		}
+		s.direct = target
+	}
+	s.confirmChannel(kind, sender, window, maxPkt)
+}
+
+func parseDirectTarget(r *Reader) (DirectTarget, bool) {
+	var target DirectTarget
+	host, ok1 := r.StrUTF8()
+	port, ok2 := r.U32()
+	originHost, ok3 := r.StrUTF8()
+	originPort, ok4 := r.U32()
+	if !ok1 || !ok2 || !ok3 || !ok4 || r.Remaining() != 0 {
+		return target, false
+	}
+	target.Host = host
+	target.Port = port
+	target.OriginatorHost = originHost
+	target.OriginatorPort = originPort
+	return target, true
+}
+
+func (s *Server) confirmChannel(kind channelKind, sender, window, maxPkt uint32) {
 	s.clientChan = sender
 	s.remoteWin = window
 	s.remoteMax = maxPkt
 	s.localWin = LocalWindow
 	s.winConsumed = 0
 	s.chanOpen = true
+	s.chanKind = kind
 	var w Writer
 	w.Byte(MsgChannelConfirm)
 	w.U32(sender)
@@ -850,7 +937,21 @@ func (s *Server) handleChannelOpen(payload []byte) {
 	w.U32(LocalWindow)
 	w.U32(LocalMaxPacket)
 	s.sendPacket(w.B)
-	s.cfg.Log("channel open session confirmed")
+	if kind == channelKindDirect {
+		s.cfg.Log("channel open direct-tcpip confirmed")
+	} else {
+		s.cfg.Log("channel open session confirmed")
+	}
+}
+
+func (s *Server) sendChannelOpenFail(recipient, reason uint32, message string) {
+	var w Writer
+	w.Byte(MsgChannelOpenFail)
+	w.U32(recipient)
+	w.U32(reason)
+	w.StrS(message)
+	w.StrS("en")
+	s.sendPacket(w.B)
 }
 
 func (s *Server) handleChannelReq(payload []byte) {
@@ -859,8 +960,13 @@ func (s *Server) handleChannelReq(payload []byte) {
 	recip, ok1 := r.U32()
 	req, ok2 := r.StrUTF8()
 	want, ok3 := r.BoolVal()
-	if !ok1 || !ok2 || !ok3 || recip != ServerChanID {
+	if !ok1 || !ok2 || !ok3 || recip != ServerChanID || !s.chanOpen {
 		s.fail("malformed channel request")
+		return
+	}
+	if s.chanKind != channelKindSession {
+		s.refuseReq(want)
+		s.cfg.Log("channel request refused: direct-tcpip carries data only")
 		return
 	}
 	switch req {
@@ -977,6 +1083,26 @@ func (s *Server) handleWindowChange(r *Reader, want bool) {
 	s.inQ = append(s.inQ, InEvent{Kind: InResize, Cols: cols, Rows: rows, PxW: pxw, PxH: pxh})
 }
 
+// handleWindowAdjust credits outbound window for the one open channel.
+// The adjust is transport input like any other: a wrong recipient or a
+// malformed frame fails closed rather than corrupting flow control.
+func (s *Server) handleWindowAdjust(payload []byte) {
+	r := Reader{B: payload}
+	_, _ = r.Byte()
+	recip, ok1 := r.U32()
+	add, ok2 := r.U32()
+	if !ok1 || !ok2 || r.Remaining() != 0 || recip != ServerChanID || !s.chanOpen {
+		s.fail("malformed window adjust")
+		return
+	}
+	if s.remoteWin+add < s.remoteWin {
+		s.remoteWin = ^uint32(0)
+	} else {
+		s.remoteWin += add
+	}
+	s.flushChannel()
+}
+
 // handleChannelData queues client→app bytes (§5.2): the advertised local
 // window is a hard bound on the input queue — a peer that overruns it
 // fails the transport. Window credit is returned by Drain: the app says
@@ -988,6 +1114,10 @@ func (s *Server) handleChannelData(payload []byte) {
 	data, ok2 := r.Str()
 	if !ok1 || !ok2 || r.Remaining() != 0 || recip != ServerChanID || !s.chanOpen {
 		s.fail("malformed channel data")
+		return
+	}
+	if s.clientEOF {
+		s.fail("channel data after eof")
 		return
 	}
 	if uint32(len(data)) > s.localWin {
@@ -1006,7 +1136,11 @@ func (s *Server) handleChannelData(payload []byte) {
 func (s *Server) handleChannelEOF(payload []byte) {
 	r := Reader{B: payload}
 	_, _ = r.Byte()
-	recip, _ := r.U32()
+	recip, ok := r.U32()
+	if !ok || r.Remaining() != 0 {
+		s.fail("malformed channel eof")
+		return
+	}
 	s.cfg.Log("channel eof from client")
 	if !s.chanOpen || recip != ServerChanID {
 		s.phase = phaseClosed
@@ -1052,6 +1186,13 @@ func (s *Server) Session() bool { return s.session }
 // ran — the app's geometry and TERM for the session (#2960).
 func (s *Server) PtyGranted() (Pty, bool) { return s.pty, s.ptyGranted }
 
+// DirectTCPIP returns the confirmed direct-tcpip target, or false while
+// the one channel is absent or belongs to a session. The target was already
+// admitted by AllowDirectTCPIP; this is the application adapter's copy.
+func (s *Server) DirectTCPIP() (DirectTarget, bool) {
+	return s.direct, s.chanOpen && s.chanKind == channelKindDirect
+}
+
 // Drain pops every queued client→app event — CHANNEL_DATA bytes,
 // window-change resizes, the client's EOF — in wire order. The next Drain
 // returns only what arrived since. Draining is also what returns window
@@ -1073,16 +1214,46 @@ func (s *Server) Drain() []InEvent {
 	return ev
 }
 
-// Write queues p as CHANNEL_DATA for the session and seals what the remote
-// window and the peer's max packet allow right now, returning the fresh
-// wire bytes (plus anything else already pending). The rest stays queued —
-// the Feed that takes the WINDOW_ADJUST covering it emits it; nothing is
-// dropped while the channel lives.
+// Write queues p as CHANNEL_DATA for the open channel and seals what the
+// remote window and the peer's max packet allow right now, returning the
+// fresh wire bytes (plus anything else already pending). The rest stays
+// queued — the Feed that takes the WINDOW_ADJUST covering it emits it;
+// nothing is dropped while the channel lives. Once EOF or close has been
+// requested the wire half of the channel is finished and Write refuses.
 func (s *Server) Write(p []byte) []byte {
-	if s.Closed() || !s.chanOpen {
+	if s.Closed() || !s.chanOpen || s.serverEOFPending || s.serverEOFSent || s.closePending || s.closeSent {
 		return nil
 	}
 	s.outQ = append(s.outQ, p...)
+	s.flushChannel()
+	return s.Take()
+}
+
+// SendEOF half-closes the server→client byte stream without closing the
+// channel. If outbound data is window-blocked the EOF stays pending behind
+// it — wire order is never inverted — and the WINDOW_ADJUST that admits the
+// tail emits it. Client→server data remains legal after this point.
+func (s *Server) SendEOF() []byte {
+	if s.Closed() || !s.chanOpen || s.serverEOFPending || s.serverEOFSent || s.closePending || s.closeSent {
+		return nil
+	}
+	s.serverEOFPending = true
+	s.flushChannel()
+	return s.Take()
+}
+
+// CloseChannel closes the one channel without a session exit-status. EOF
+// and CLOSE are queued behind any window-blocked data so a direct-tcpip
+// stream is never truncated by flow control; the transport closes when the
+// CLOSE is emitted. A second call is a no-op.
+func (s *Server) CloseChannel() []byte {
+	if s.Closed() || !s.chanOpen || s.closePending || s.closeSent {
+		return nil
+	}
+	if !s.serverEOFSent {
+		s.serverEOFPending = true
+	}
+	s.closePending = true
 	s.flushChannel()
 	return s.Take()
 }
@@ -1103,6 +1274,7 @@ func (s *Server) CloseSession(status uint32) []byte {
 	}
 	s.sendExitStatus(status)
 	s.sendPacket(s.channelHeader(MsgChannelEOF))
+	s.serverEOFSent = true
 	s.sendPacket(s.channelHeader(MsgChannelClose))
 	s.cfg.Log("session closed")
 	s.phase = phaseClosed
@@ -1126,7 +1298,9 @@ func (s *Server) sendChannelData(data []byte) {
 }
 
 // flushChannel seals queued CHANNEL_DATA up to what the remote window and
-// the peer's max packet allow; the remainder waits for WINDOW_ADJUST.
+// the peer's max packet allow; the remainder waits for WINDOW_ADJUST. EOF
+// and CLOSE are ordered after the byte stream they terminate: they leave
+// only once the queue has actually drained.
 func (s *Server) flushChannel() {
 	for len(s.outQ) > 0 {
 		room := int(s.remoteWin)
@@ -1149,6 +1323,18 @@ func (s *Server) flushChannel() {
 		s.sendPacket(w.B)
 		s.remoteWin -= uint32(room)
 		s.outQ = s.outQ[room:]
+	}
+	if s.serverEOFPending && !s.serverEOFSent {
+		s.sendPacket(s.channelHeader(MsgChannelEOF))
+		s.serverEOFPending = false
+		s.serverEOFSent = true
+	}
+	if s.closePending && !s.closeSent && !s.serverEOFPending {
+		s.sendPacket(s.channelHeader(MsgChannelClose))
+		s.closeSent = true
+		s.closePending = false
+		s.cfg.Log("channel closed")
+		s.phase = phaseClosed
 	}
 }
 
