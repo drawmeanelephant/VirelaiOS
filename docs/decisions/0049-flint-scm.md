@@ -232,6 +232,38 @@ guest's paged snapshot stops at 256 entries and the lane can legitimately
 reach 4096. The count is bumped after bodies land, so a crash undercounts
 and loosens, never tightens, the bound.
 
+**M218a amendment — upstream rev-4 adoption, not a fork.** The remote content
+wire target is upstream `flint-server` **spec revision 4**: signed manifests
+(`put_manifest`/`get_manifest`) plus content-addressed bodies
+(`blob_put`/`blob_get`), with `manifest_torn`, `blob_missing`, and
+`blob_malformed` as named content refusals. The pinned oracle is upstream
+commit `492ec039c81213f495d33af6eeeda8f39cd09e07`, whose `SPECREV` file is
+`4`; upstream calls such a revision `spec-r4` by convention, but no such git
+tag had been published when observed on 2026-12-02. The oracle input
+carries the VirelaiOS Proprietary Source-Available License 1.0 (not a
+GPL-family license). Later upstream `main` is not authority for M218; only a
+later spec revision deliberately re-pinned by a card is.
+
+The M215 flat identity-digest lane remains the local store format and the
+transitional guest-to-guest transport. It is not upstream rev 4 and must not
+be renamed as if it were. Migration is additive and dual-read: existing
+signed Changes, stream logs, Atom tables, and `blobs/` entries are never
+rewritten by this card; readers may consult both the legacy lane and the
+upstream manifest/content lane while M218b inventories coverage and M218c
+implements the upstream wire. `spec_rev` is drift evidence, not a negotiated
+feature bitmap: `proto` remains the hard compatibility gate, while absent or
+non-integer `spec_rev` is tolerated as `unannounced`.
+
+Until the upstream wire exists, `FLINTD.ELF` truthfully announces
+`spec_rev=1`. It must not claim rev 2/3/4 because it does not implement the
+rev-2 `store_io` refusal vocabulary, rev-3 `deposit`, or the rev-4 content
+ops. Its legacy `blob_read`/`blob_write` support is a VirelaiOS-private
+transition extension outside upstream numbering. A client that sees `usage`
+for those verbs therefore prints whether the peer is genuinely pre-content
+(`spec_rev<4` or unannounced) or is upstream rev 4 whose signed-manifest
+wire this client does not yet implement; in both cases the transfer is
+visibly degraded to history-only rather than silently omitting content.
+
 - **Index.** Every invocation scans `streams/` and its own workspace into
   Go maps: Changes by id, Streams by id and by name, Atoms by id and by
   `(file, kind, name)`. There is no query engine; FLINT M1 builds one on these

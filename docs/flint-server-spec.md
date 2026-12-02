@@ -18,10 +18,13 @@ repository; "the client" means the `flint` binary in
 - `user/go/flint/testdata/sig/` → `testdata/sig/` (Ed25519 vectors,
   verbatim)
 
-The Go implementation stays the reference oracle for store semantics. No
-guest implementation of the daemon exists yet — the wire protocol defined in
-§2 is **new design**, and when `FLINTD.ELF` lands in VirelaiOS (FLINT M1) it
-should serve this protocol so guest and host are interchangeable endpoints.
+The Go implementation stays the reference oracle for store semantics. The
+in-guest daemon now lives at `user/go/flintd/`; guest and host endpoints are
+intended to be interchangeable, but only when they implement the same pinned
+wire revision. M218a records that the shared remote-content target is
+upstream `flint-server` spec revision 4 (§2.0); the earlier M215
+`blob_read`/`blob_write` lane in §2.5 is a transitional VirelaiOS extension,
+not the rev-4 upstream content wire.
 
 ## 0. Identity and hard rules
 
@@ -38,8 +41,10 @@ should serve this protocol so guest and host are interchangeable endpoints.
   amendment adds `blobs/<hex64>` and its `blobs.count` sibling (Atom and
   file bodies keyed by the M215b name-aware identity digests in ADR 0049
   §Store, with the M215a hash-only keys retained as read compatibility).
-  M215c makes the lane transportable through the `blob_read`/`blob_write`
-  verbs in §2.5.
+  M215c makes the lane transportable through the transitional
+  `blob_read`/`blob_write` verbs in §2.5. M218a adopts upstream rev-4
+  manifests/content-addressed blobs as the target wire (§2.0) without
+  rewriting the existing lane.
 - **Changes cross the wire as raw JSONL line bytes, verbatim.** The server
   never re-serializes a Change for transport; a pulled `.jsonl` written
   from those bytes is byte-identical to the pushed original, so canonical
@@ -79,6 +84,55 @@ complete JSON object — a request or a response. The framing matches the
 agent-channel precedent (ADR 0044: NDJSON on a single stream), so the
 protocol is transport-agnostic.
 
+### 2.0 Protocol revision and content migration (M218a)
+
+`hello` responses may carry the additive non-negative integer `spec_rev`.
+It is evidence about which upstream protocol-visible revision an endpoint
+implemented, not a negotiation result and not a feature bitmap. Absence, a
+non-integer value, or an out-of-range value is tolerated as `unannounced`;
+`proto:"FLINT-SYNC/1"` remains the hard compatibility gate.
+
+VirelaiOS adopts upstream `flint-server` revision 4 as the remote content
+model. The pinned oracle is upstream commit
+`492ec039c81213f495d33af6eeeda8f39cd09e07` with `SPECREV` `4`; upstream's
+naming convention calls this `spec-r4`, although no such git tag had been
+published when observed on 2026-12-02. The oracle input is under the VirelaiOS
+Proprietary Source-Available License 1.0 (not GPL-family). Do not chase
+newer upstream `main` unless a later card re-pins a newer spec revision.
+
+Revision meaning relevant to this migration:
+
+| peer evidence | compatibility meaning |
+|---|---|
+| absent or non-integer `spec_rev` | `unannounced`; use the `proto` gate and explicit unknown-op evidence, never inference |
+| `spec_rev` 1 or 2 | pre-content history wire (rev 2 adds the `store_io` refusal vocabulary) |
+| `spec_rev` 3 | history-only for content migration; rev 3 adds `deposit` but no content transfer |
+| `spec_rev` 4 | upstream signed-manifest/content-addressed wire: `put_manifest`, `get_manifest`, `blob_put`, `blob_get`, with `manifest_torn`, `blob_missing`, and `blob_malformed` refusals |
+
+The current in-guest `FLINTD.ELF` announces `spec_rev=1`. That is a
+truthful lower revision, not a claim that the legacy content lane is part
+of upstream rev 1: the daemon has not implemented rev-2 `store_io`, rev-3
+`deposit`, or rev-4 signed-manifest/content ops. Its M215
+`blob_read`/`blob_write` verbs are a VirelaiOS-private transition extension
+outside upstream numbering, so the integer cannot describe them.
+
+Migration is additive and dual-read. Existing signed Changes, stream logs,
+Atom tables, and `blobs/` entries are never rewritten for protocol
+migration. The legacy lane remains valid for guest-to-guest transfers while
+M218b inventories complete coverage and M218c implements the upstream rev-4
+wire. During the transition:
+
+- a rev-3-or-older peer that answers `usage` for a legacy blob verb is a
+  history-only peer; history may transfer, but content is unavailable;
+- a rev-4 peer answering `usage` for `blob_read`/`blob_write` is not an
+  empty-content peer — it is evidence that the local client still speaks
+  the wrong content wire. The degradation must print
+  `content=upstream-manifest` rather than being silent;
+- an unknown or unannounced peer's `usage` refusal is printed as unknown-op
+  degradation. No client may treat the resulting history-only replica as
+  materializable content until the required bodies or rev-4 manifests are
+  later fetched and verified.
+
 ### 2.1 Envelope
 
 Request:
@@ -114,7 +168,7 @@ Refusal:
 
 | `op` | Request fields | Response fields | Refusals |
 |---|---|---|---|
-| `hello` | `proto` | `proto:"FLINT-SYNC/1"`, `server:"flintd"` | `proto_version` on mismatch; `auth_required` when `--auth-key` is set and no `auth` has succeeded |
+| `hello` | `proto` | `proto:"FLINT-SYNC/1"`, `server:"flintd"`, optional `spec_rev:<non-negative int>` | `proto_version` on mismatch; `auth_required` when `--auth-key` is set and no `auth` has succeeded |
 | `auth` | `nonce`, `hmac` | `ok:true` | `auth_failed`; only present with `--auth-key` (§3.2) |
 | `list` | — | `streams:[<record>, …]` | — |
 | `heads` | — | `heads:{<id>:<head|null>, …}` | — |
@@ -176,9 +230,11 @@ interpret them.
 - Write `streams/<id>.json` only. The `.jsonl` is created lazily by the
   first `append` — identical to the guest `fork`, which writes no log.
 
-### 2.5 Blob transport — M215 content bodies
+### 2.5 Transitional blob transport — M215 content bodies
 
 `blob_write` and `blob_read` replicate the ADR 0049 M215a `blobs/` lane.
+They are the transitional VirelaiOS extension described in §2.0, not the
+upstream rev-4 `blob_put`/`blob_get` wire.
 Their `key` is exactly the flat lane key (`blobs/<hex64>`): an Atom-body or
 file-body identity digest derived from the signed Atom table. Unlike a
 content hash, it is **not** a SHA-256 of the body bytes. Canonical-equivalent
@@ -225,10 +281,13 @@ Client ordering is part of the contract:
   publish **before** the first `append` that can publish it. Atom bodies
   are required (they let later merges synthesize new file combinations);
   file bodies ride beside them when the local lane has them. During the
-  host-server migration a spec_rev-3 remote that answers `usage` for the
-  unknown blob verb remains a history-only remote: the push may continue
-  without bodies, but no conforming pull/clone may treat that history as
-  materializable until the bodies later become fetchable.
+  host-server migration a rev-3-or-older remote that answers `usage` for
+  the unknown blob verb remains a history-only remote: the push may
+  continue without bodies, but no conforming pull/clone may treat that
+  history as materializable until the bodies later become fetchable. A
+  rev-4 remote answering `usage` is upstream-wire drift instead: the push
+  is still degraded to history-only, but the client must print the rev-4
+  signed-manifest evidence rather than mislabelling the peer as contentless.
 - `pull` and `clone` first verify every fetched Change (keyring plus
   Ed25519, exactly as before), then read the bodies missing locally, and
   only then publish the fetched history into the local store. If a
