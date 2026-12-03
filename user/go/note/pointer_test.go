@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"testing"
 
+	"virelai/appkit"
 	"virelai/tabapp"
 	"virelai/vi"
 	"virelai/webrender/font"
@@ -11,6 +12,10 @@ import (
 
 func pointerTestApp(body string) *app {
 	a := &app{buf: NewBuffer(), top: 1, ta: &tabapp.TabApp{W: natW, H: natH}}
+	a.find = appkit.NewFind()
+	a.find.Scan = a.findScan
+	a.find.Show = a.findShow
+	a.find.Miss = a.findMiss
 	a.buf.Load([]byte(body))
 	return a
 }
@@ -189,5 +194,112 @@ func TestCaretInputRevealsAfterWheelScroll(t *testing.T) {
 	}
 	if a.buf.Cursor() != 1 {
 		t.Fatalf("caret key cursor = %d want 1", a.buf.Cursor())
+	}
+}
+
+func openFindForTest(t *testing.T, a *app) {
+	t.Helper()
+	ev := vi.Event{Kind: vi.EvKeyDown, Flags: modCtrl, Arg1: keyF}
+	if !a.input(ev) || !a.find.Open {
+		t.Fatal("Ctrl-F did not open the find bar")
+	}
+}
+
+func typeFindPattern(t *testing.T, a *app, pat string) {
+	t.Helper()
+	for _, ch := range pat {
+		if !a.input(keyDown(0, uint32(ch))) {
+			t.Fatalf("find pattern rune %q was not accepted", ch)
+		}
+	}
+}
+
+func TestChromeKeysDoNotRevealAfterWheelScroll(t *testing.T) {
+	_, restore := fakeSaveGateway(t)
+	defer restore()
+
+	a := pointerTestApp(pointerTestLines(90))
+	a.path = defaultPath
+	x, y := textOrigin+20, chromeH+40
+	if !a.input(wheelAt(x, y, 40)) || a.top != 41 {
+		t.Fatalf("wheel input top = %d want 41", a.top)
+	}
+
+	openFindForTest(t, a)
+	if a.top != 41 {
+		t.Fatalf("Ctrl-F revealed the caret: top = %d want 41", a.top)
+	}
+	typeFindPattern(t, a, "line")
+	if a.top != 41 {
+		t.Fatalf("editing the find pattern revealed the caret: top = %d want 41", a.top)
+	}
+	if !a.input(keyDown(0x29, 0x1b)) || a.find.Open {
+		t.Fatal("Escape did not close the find bar")
+	}
+	if a.top != 41 {
+		t.Fatalf("closing find revealed the caret: top = %d want 41", a.top)
+	}
+
+	save := vi.Event{Kind: vi.EvKeyDown, Flags: modCtrl, Arg1: keyS}
+	if !a.input(save) {
+		t.Fatal("Ctrl-S did not report a frame change")
+	}
+	if a.top != 41 {
+		t.Fatalf("Ctrl-S revealed the caret: top = %d want 41", a.top)
+	}
+}
+
+func TestFindStepRevealsAfterWheelScroll(t *testing.T) {
+	a := pointerTestApp(pointerTestLines(90))
+	x, y := textOrigin+20, chromeH+40
+	if !a.input(wheelAt(x, y, 40)) || a.top != 41 {
+		t.Fatalf("wheel input top = %d want 41", a.top)
+	}
+	openFindForTest(t, a)
+	typeFindPattern(t, a, "line")
+	if !a.input(keyDown(0x28, '\r')) {
+		t.Fatal("find Enter did not report a frame change")
+	}
+	if a.buf.Cursor() != 0 {
+		t.Fatalf("first hit cursor = %d want 0", a.buf.Cursor())
+	}
+	if a.top != 1 {
+		t.Fatalf("successful find step left top = %d want 1", a.top)
+	}
+}
+
+func TestFindMissDoesNotRevealAfterWheelScroll(t *testing.T) {
+	a := pointerTestApp(pointerTestLines(90))
+	x, y := textOrigin+20, chromeH+40
+	if !a.input(wheelAt(x, y, 40)) || a.top != 41 {
+		t.Fatalf("wheel input top = %d want 41", a.top)
+	}
+	openFindForTest(t, a)
+	typeFindPattern(t, a, "zz")
+	if !a.input(keyDown(0x28, '\r')) {
+		t.Fatal("find miss did not report a frame change")
+	}
+	if a.top != 41 {
+		t.Fatalf("find miss revealed the caret: top = %d want 41", a.top)
+	}
+}
+
+func TestFindCloseClampsWithoutCaretReveal(t *testing.T) {
+	a := pointerTestApp(pointerTestLines(90))
+	x, y := textOrigin+20, chromeH+40
+	openFindForTest(t, a)
+	openMax := a.maxTop()
+	if !a.input(wheelAt(x, y, 99)) || a.top != openMax {
+		t.Fatalf("open-find wheel top = %d want maximum %d", a.top, openMax)
+	}
+	if !a.input(keyDown(0x29, 0x1b)) || a.find.Open {
+		t.Fatal("Escape did not close the find bar")
+	}
+	closedMax := a.maxTop()
+	if openMax <= closedMax {
+		t.Fatalf("test geometry does not exercise clamping: open max %d closed max %d", openMax, closedMax)
+	}
+	if a.top != closedMax {
+		t.Fatalf("closing find left top = %d want clamped maximum %d", a.top, closedMax)
 	}
 }

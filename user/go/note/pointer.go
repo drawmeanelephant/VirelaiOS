@@ -103,8 +103,11 @@ func (a *app) pointer(ev vi.Event) bool {
 }
 
 func (a *app) input(ev vi.Event) bool {
-	if a.key(ev) {
-		a.top = a.buf.Follow(a.top, a.rowsIn())
+	if r := a.keyEffect(ev); r.repaint {
+		if r.reveal {
+			a.top = a.buf.Follow(a.top, a.rowsIn())
+		}
+		a.top = clamp(a.top, 1, a.maxTop())
 		return true
 	}
 	return a.pointer(ev)
