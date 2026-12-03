@@ -21,7 +21,7 @@
 # ordering the fix keeps: a session re-exec runs the bare bin and the
 # blob's path wins.
 
-vgate_name go-note "M192b #3247: NOTE.ELF appver 1 envelope — type/save/close/reopen round-trip, first owning gate; #3706 opens=text argv hand-off"
+vgate_name go-note "M192b #3247: NOTE.ELF appver 1 envelope — type/save/close/reopen round-trip, first owning gate; #3706 opens=text argv hand-off; #4073 pointer caret + wheel scroll"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
@@ -49,6 +49,18 @@ vgate_file script3-02.txt <<'EOF'
 echo rx-go-note-argv-restored
 EOF
 
+vgate_file script-03.txt <<'EOF'
+echo rx-go-note-pointer-boot
+EOF
+
+vgate_file script2-03.txt <<'EOF'
+exec NOTE.ELF /host/POINT.TXT
+EOF
+
+vgate_file script3-03.txt <<'EOF'
+echo rx-go-note-pointer-done
+EOF
+
 vgate_setup_python <<'PY'
 import os, shutil, sys
 share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
@@ -65,6 +77,10 @@ for name, how in (("NOTE", "build-note.sh"),
 with open(os.path.join(share, "HANDOFF.TXT"), "w") as f:
     f.write("handoff")
 print("staged HANDOFF.TXT argv fixture (7 bytes)")
+point = "\n".join("line-%02d" % i for i in range(1, 91))
+with open(os.path.join(share, "POINT.TXT"), "w") as f:
+    f.write(point)
+print("staged POINT.TXT pointer fixture (%d bytes, 90 lines)" % len(point))
 PY
 
 # The seat autostarts (wm=gotabwm default); exec NOTE once the seat is live.
@@ -125,6 +141,19 @@ vgate_assert 01 serial-absent 'note: save error'
 vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 serial-absent 'exited status=139'
 
+vgate_assert 01 python <<'PY'
+import os
+share = os.environ.get("VG_SHARE")
+removed = []
+if share:
+    for name in ("SESSION.TABS", "SESSION.PANES"):
+        path = os.path.join(share, name)
+        if os.path.isfile(path):
+            os.remove(path)
+            removed.append(name)
+print("go-note 01 hygiene: removed session state " + ",".join(removed))
+PY
+
 # --- #3706 run 02: the opens=text argv hand-off ----------------------------
 # The seat's Open With dispatch execs the handler bin with the path as
 # argv[1] (the M124d convention; `exec NOTE.ELF /host/HANDOFF.TXT` is
@@ -173,3 +202,78 @@ vgate_assert 02 serial-absent 'note: state stale'
 vgate_assert 02 serial-absent 'note: save error'
 vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 serial-absent 'exited status=139'
+
+vgate_assert 02 python <<'PY'
+import os
+share = os.environ.get("VG_SHARE")
+removed = []
+if share:
+    for name in ("SESSION.TABS", "SESSION.PANES"):
+        path = os.path.join(share, name)
+        if os.path.isfile(path):
+            os.remove(path)
+            removed.append(name)
+print("go-note 02 hygiene: removed session state " + ",".join(removed))
+PY
+
+vgate_run 03 -- \
+    --screen '$RUN_DIR/note-pointer-screen' \
+    --via-virtio \
+    --script '$RUN_DIR/script-03.txt' \
+    --script2 '$RUN_DIR/script2-03.txt' \
+    --script2-after 'gotabwm: mode live' \
+    --pointer-virtio '30,710,c;30,130,c;640,360,w+40;640,360,w+5;30,710,w-1;30,22,w-1;640,360,w-2' \
+    --pointer-virtio-after 'note: ready' \
+    --input-chords 'ctrl-shift-w' \
+    --input-chords-after 'note: wheel top=21' \
+    --script3 '$RUN_DIR/script3-03.txt' \
+    --script3-after 'note: exiting 0' \
+    --script-expect 'rx-go-note-pointer-done' --timeout 300
+
+vgate_assert 03 serial-contains 'wm: autostart gotabwm (settings wm=gotabwm)'
+vgate_assert 03 serial-contains 'gotabwm: mode live'
+vgate_assert 03 serial-contains 'exec: loaded NOTE.ELF'
+vgate_assert 03 serial-contains 'note: loaded ok n=719'
+vgate_assert 03 serial-contains 'note: tab title POINT.TXT'
+vgate_assert 03 serial-contains 'note: ready'
+vgate_assert 03 serial-contains 'note: resize relayout'
+vgate_assert 03 serial-exact 'note: pointer line=11 col=3' 1
+vgate_assert 03 serial-exact 'note: wheel top=23' 1
+vgate_assert 03 serial-exact 'note: wheel top=21' 1
+vgate_assert 03 serial-contains 'note: win_close'
+vgate_assert 03 serial-contains 'note: exiting 0'
+vgate_assert 03 serial-contains 'rx-go-note-pointer-done'
+vgate_assert 03 serial-absent 'note: saved ok'
+vgate_assert 03 serial-absent 'note: save error'
+vgate_assert 03 serial-absent '[EXC] parking:'
+vgate_assert 03 serial-absent 'exited status=139'
+
+vgate_assert 03 python <<'PY'
+import os, sys
+
+ser = open(os.environ["VG_SER"], errors="replace").read()
+if ser.count("note: pointer line=") != 1:
+    sys.exit("pointer click marker count %d want 1" % ser.count("note: pointer line="))
+if ser.count("note: wheel top=") != 2:
+    sys.exit("wheel marker count %d want 2 (clamped and outside-canvas wheels must be silent)" %
+             ser.count("note: wheel top="))
+positions = []
+for marker in ("note: resize relayout", "note: pointer line=11 col=3",
+               "note: wheel top=23", "note: wheel top=21"):
+    at = ser.find(marker)
+    if at < 0:
+        sys.exit("missing " + marker)
+    positions.append(at)
+if positions != sorted(positions):
+    sys.exit("pointer/wheel marker ordering broken: %r" % (positions,))
+for leaked in ("note: wheel top=22", "note: wheel top=20", "note: wheel top=19"):
+    if leaked in ser:
+        sys.exit("an outside-canvas or clamped wheel leaked as " + leaked)
+point = "\n".join("line-%02d" % i for i in range(1, 91))
+path = os.path.join(os.environ["VG_SHARE"], "POINT.TXT")
+if not os.path.exists(path):
+    sys.exit("POINT.TXT missing on the share")
+if open(path).read() != point:
+    sys.exit("POINT.TXT changed: pointer or wheel input dirtied the clean buffer")
+print("go-note 03: click caret line=11 col=3; wheel clamped at top=23 then returned top=21; clean file unchanged")
+PY

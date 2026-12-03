@@ -118,6 +118,8 @@ const (
 	markerFind        = "note: find '"
 	markerFindMiss    = "note: find miss '"
 	markerResize      = "note: resize relayout"
+	markerPointer     = "note: pointer line="
+	markerWheel       = "note: wheel top="
 	markerClose       = "note: win_close"
 	markerDrop        = "note: drop "
 	markerPresents    = "note: presents n="
@@ -363,8 +365,7 @@ func main() {
 			// loop cannot distinguish a save (frame change, not an edit)
 			// from typing, and setting it here re-dirtied the buffer on
 			// Ctrl-S and dirtied it on a plain arrow press.
-			if a.key(ev) {
-				a.top = a.buf.Follow(a.top, a.rowsIn())
+			if a.input(ev) {
 				a.draw()
 				a.flushFindLog()
 				a.publish()
@@ -935,9 +936,8 @@ func (a *app) draw() {
 	a.drawText(textOrigin, 8, title, tok.Ink)
 
 	rows := a.rowsIn()
-	a.top = a.buf.Follow(a.top, rows)
 	cols := a.colsIn()
-	y := chromeH + 4
+	y := textY(0)
 	for _, row := range a.buf.View(a.top, rows, cols) {
 		a.drawText(textOrigin, y, row.Text, tok.Ink)
 		if row.Col >= 0 {
@@ -949,7 +949,7 @@ func (a *app) draw() {
 			if col > cols {
 				col = cols
 			}
-			a.fill(textOrigin+col*font.Advance(1), y, caretW, 8, tok.Caret)
+			a.fill(textX(col), y, caretW, 8, tok.Caret)
 		}
 		y += lineH
 	}
