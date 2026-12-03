@@ -433,14 +433,11 @@ pub fn available() bool {
 }
 
 /// The legacy queue-5 file channel, armed. Bulk stat/read/write traffic
-/// prefers it over the FUSE backend when BOTH channels are armed: one
-/// exchange carries up to 32 KiB and waits a 320M-spin budget with a
-/// re-kick retry, while a FUSE transact carries 2 KiB and has no retry —
-/// a streamed exec or a multi-MiB file read over FUSE is thousands of
-/// short-budget polls that poison fs_ready on the first timeout under
-/// host load (observed: `exec` refusing streamed ELFs as
-/// "truncated image" mid-segment). The B3 metadata backend stays
-/// FUSE-only — the legacy channel has no pinned lookups.
+/// still prefers it when BOTH channels are armed because one exchange
+/// carries up to 32 KiB; the FUSE transport now pipelines bounded lane
+/// batches and quarantines timed-out lanes without poisoning fs_ready, but
+/// its negotiated 2 KiB ceiling remains the narrower wire. The B3 metadata
+/// backend stays FUSE-only — the legacy channel has no pinned lookups.
 fn cvc_file_armed() bool {
     return virtio_custom.cv_ready and virtio_custom.has_file_queue;
 }
@@ -997,6 +994,14 @@ pub fn stat(raw_path: []const u8, out: *StatResult) u8 {
         if (status == st_ok) {
             out.size = result.size;
             out.is_dir = result.is_dir;
+            out.mtime_sec = result.mtime_sec;
+            out.mtime_nsec = result.mtime_nsec;
+            out.has_mtime = result.has_mtime;
+            out.ctime_sec = result.ctime_sec;
+            out.ctime_nsec = result.ctime_nsec;
+            out.has_ctime = result.has_ctime;
+            out.alloc_bytes = result.alloc_bytes;
+            out.has_alloc = result.has_alloc;
         }
         return status;
     }
@@ -1055,7 +1060,19 @@ pub fn statfs(raw_path: []const u8, out: *StatfsResult) StatfsStatus {
     out.* = .{};
     if (!available()) return .unsupported;
     if (builtin.is_test and test_share != null) return .unsupported;
-    if (prefer_fuse()) return .unsupported;
+    // STATFS is metadata, not bulk traffic: like STAT, it follows the
+    // pinned FUSE backend whenever one is armed even while the wider cv
+    // queue remains preferred for file bytes.
+    if (virtio_fs.available()) {
+        var fs = virtio_fs.StatfsResult{};
+        const status = virtio_fs.statfs(&fs);
+        if (status != .ok) return if (status == .unsupported) .unsupported else .failed;
+        out.total = fs.total;
+        out.free = fs.free;
+        out.avail = fs.avail;
+        out.block_size = fs.block_size;
+        return .ok;
+    }
     const n = exchange(op_statfs, 0, path, &vf_reply_buf) orelse return .failed;
     const rep = decode_reply(vf_reply_buf[0..n]);
     if (rep.status != st_ok) return .unsupported;
@@ -1183,6 +1200,7 @@ pub fn read_at_into(raw_path: []const u8, offset: u64, out: []u8) ?usize {
     const path = clean_path(raw_path);
     if (!available()) return null;
     if (out.len == 0) return 0;
+    if (prefer_fuse() and !(builtin.is_test and test_share != null)) return virtio_fs.stream_read_at_into(path, offset, out);
     var off = offset;
     var done: usize = 0;
     while (done < out.len) {

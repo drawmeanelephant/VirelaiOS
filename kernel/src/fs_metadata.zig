@@ -75,6 +75,10 @@ pub const Metadata = struct {
     host_mode: u32,
     host_uid: u32,
     host_gid: u32,
+    /// FUSE st_blocks (512-byte units). `has_allocated_size` separates a
+    /// truthful zero allocation from a backend shape that carries no fact.
+    allocated_blocks: u64 = 0,
+    has_allocated_size: bool = false,
 
     pub fn validate(self: Metadata) Error!void {
         if (self.identity.filesystem == 0 or self.identity.inode == 0)
@@ -83,6 +87,7 @@ pub const Metadata = struct {
             if (t.nanoseconds >= 1_000_000_000) return error.InvalidMetadata;
         }
         if (try kindFromMode(self.host_mode) != self.kind) return error.InvalidMetadata;
+        if (self.allocated_blocks > std.math.maxInt(u64) / 512) return error.InvalidMetadata;
     }
 
     /// Boris's watch prerequisite, not a watcher or a filesystem change feed.
@@ -136,6 +141,8 @@ pub fn decodeFuseAttr(filesystem: u64, bytes: []const u8) Error!Metadata {
         .host_mode = mode,
         .host_uid = read32(bytes, 68),
         .host_gid = read32(bytes, 72),
+        .allocated_blocks = read64(bytes, 16),
+        .has_allocated_size = true,
     };
     try result.validate();
     return result;
@@ -669,6 +676,7 @@ fn testAttr(inode: u64, mode: u32) [fuse_attr_bytes]u8 {
     var bytes = @as([fuse_attr_bytes]u8, @splat(@as(u8, 0)));
     std.mem.writeInt(u64, bytes[0..8], inode, .little);
     std.mem.writeInt(u64, bytes[8..16], 0x1_0000_0017, .little);
+    std.mem.writeInt(u64, bytes[16..24], 9, .little);
     std.mem.writeInt(i64, bytes[24..32], -1, .little);
     std.mem.writeInt(u64, bytes[32..40], 1_790_897_123, .little);
     std.mem.writeInt(u64, bytes[40..48], 1_790_897_124, .little);
@@ -890,6 +898,8 @@ test "metadata: FUSE facts preserve 64-bit sizes and all timestamps" {
     try std.testing.expectEqual(@as(u32, 0o100640), value.host_mode);
     try std.testing.expectEqual(@as(u32, 501), value.host_uid);
     try std.testing.expectEqual(@as(u32, 20), value.host_gid);
+    try std.testing.expectEqual(@as(u64, 9), value.allocated_blocks);
+    try std.testing.expect(value.has_allocated_size);
 }
 
 test "metadata: all seven FUSE kinds are distinguished" {
@@ -922,6 +932,9 @@ test "metadata: zero identities invalid kinds and nanoseconds refuse" {
         std.mem.writeInt(u32, attr[off..][0..4], 1_000_000_000, .little);
         try std.testing.expectError(error.InvalidMetadata, decodeFuseAttr(7, &attr));
     }
+    attr = testAttr(1, 0o040755);
+    std.mem.writeInt(u64, attr[16..24], std.math.maxInt(u64), .little);
+    try std.testing.expectError(error.InvalidMetadata, decodeFuseAttr(7, &attr));
 }
 
 test "metadata: valid epoch zero comes from actual reply bytes" {

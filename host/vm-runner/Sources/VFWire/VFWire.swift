@@ -484,10 +484,30 @@ public final class FileHandleTable {
             } else {
                 try fh.seek(toOffset: slots[handle].cursor)
             }
-            try fh.write(contentsOf: data)
-            let count = UInt64(data.count)
-            slots[handle].cursor += count
-            return (count, VFWire.stOk)
+            // FileHandle.write neither exposes nor guarantees a short-count
+            // result. POSIX write does: advance the cursor by exactly the
+            // bytes the kernel confirmed, and report a confirmed prefix even
+            // when a later chunk in this same request fails.
+            var total = 0
+            var firstError: Error? = nil
+            while total < data.count {
+                let written = data[total...].withUnsafeBytes { bytes in
+                    Darwin.write(fh.fileDescriptor, bytes.baseAddress, bytes.count)
+                }
+                if written < 0 {
+                    firstError = NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                    break
+                }
+                if written == 0 { break }
+                total += written
+            }
+            if total > 0 {
+                let count = UInt64(total)
+                slots[handle].cursor += count
+                return (count, VFWire.stOk)
+            }
+            if let firstError { throw firstError }
+            return (0, VFWire.stOk)
         } catch {
             return (nil, VFWire.stHostError)
         }

@@ -16,7 +16,10 @@
 # share and vlfs.img persist across iterations, so each write is an
 # idempotent whole-file replace and each refusal deterministic. Legs
 # end on `m134d-done`, a marker only the probe ELF prints -- exec
-# ordering is proven, never assumed.
+# ordering is proven, never assumed. M221a parity: `absent` also arms
+# --virtio-fs, so its metadata/statfs/facts assertions exercise FUSE while
+# the custom queue still carries bulk vf traffic; later legs omit it and
+# repeat the facts/free-space assertions on the legacy channel.
 
 vgate_name live-fs "write/ls/cat persist through reboot on the host share on VZ + M134d storage acceptance journey K=3"
 vgate_share arm
@@ -361,7 +364,7 @@ if res.returncode != 0:
 PY
 
 # --- leg absent: no --data-disk — mount rows enumerated, /disk not_mounted --
-vgate_run absent -- --script '$RUN_DIR/script-absent.txt' --script-expect 'm134d-done' --timeout 60
+vgate_run absent -- --virtio-fs '$RUN_DIR/share' --script '$RUN_DIR/script-absent.txt' --script-expect 'm134d-done' --timeout 60
 vgate_assert absent serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert absent serial-contains 'vf ls: disk:/: not_mounted'
 vgate_assert absent serial-contains 'vf cat: disk:M134D.TXT: not_mounted'
@@ -375,7 +378,6 @@ vgate_assert absent serial-contains 'm134d-mount usb4 not_mounted fat32 ro'
 vgate_assert absent serial-contains 'm134d-done'
 vgate_assert absent serial-absent 'vlfs: mounted /disk'
 vgate_assert absent serial-absent '[EXC] parking:'
-vgate_assert absent output-contains 'VF-FILE: STAT pinned-mtime.txt → file size=7 mtime=1700000123'
 # M160a (#2981): the stat record's ctime_sec equals the staged file's
 # host st_ctime, read after the run — nothing mutates it between the
 # setup python's stage and this check, so the equality is exact.
@@ -412,13 +414,13 @@ v = os.statvfs(share)
 host = v.f_bavail * v.f_frsize
 if abs(guest - host) > 64 * 1024 * 1024:
     sys.exit("FAIL: guest host free=%d not within 64 MiB of statvfs %d" % (guest, host))
-f = re.search(rb"m134d-facts alloc=(\d+) birth=(\d+)", ser)
+f = re.search(rb"m134d-facts alloc=(\d+) birth=(\?)", ser)
 if not f:
-    sys.exit("FAIL: no m134d-facts birth/alloc on serial")
+    sys.exit("FAIL: no virtiofs m134d-facts alloc with birth absent on serial")
 if int(f.group(1)) < 7:
     sys.exit("FAIL: host alloc=%d below the staged file's size" % int(f.group(1)))
-print("m134d free host=%d within 64 MiB of statvfs %d; facts alloc=%d birth=%d"
-      % (guest, host, int(f.group(1)), int(f.group(2))))
+print("m134d virtiofs free host=%d within 64 MiB of statvfs %d; facts alloc=%d birth absent"
+      % (guest, host, int(f.group(1))))
 PY
 
 # --- leg mounted: /disk opted in — journaled write, read-back, FLUSH -------
@@ -455,6 +457,10 @@ if not f:
 if int(f.group(1)) < 24:
     sys.exit("FAIL: disk alloc=%d below the staged file's 24 bytes" % int(f.group(1)))
 print("m134d free disk=%d (< 16 MiB); dfacts alloc=%d" % (disk, int(f.group(1))))
+hf = re.search(rb"m134d-facts alloc=(\d+) birth=(\d+)", ser)
+if not hf:
+    sys.exit("FAIL: custom-channel m134d-facts birth/alloc absent on serial")
+print("m134d custom-channel facts alloc=%d birth=%d" % (int(hf.group(1)), int(hf.group(2))))
 PY
 
 # --- leg corrupt: the M134c mount-time check refuses by name ---------------

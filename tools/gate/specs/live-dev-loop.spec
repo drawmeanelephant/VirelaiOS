@@ -491,6 +491,10 @@ vgate_assert 02 serial-contains 'gobuild: compile helper GOCMDCOMPILE.ELF status
 vgate_assert 02 serial-contains 'gobuild: compile main GOCMDCOMPILE.ELF status=0'
 vgate_assert 02 serial-contains 'gobuild: link GOCMDLINK.ELF status=0'
 vgate_assert 02 serial-contains 'gobuild: build OK -> /host/LOOPAPP.ELF'
+# M221a: the monitor's measured exec-load receipt makes the large-exec
+# load path a number, not an inference from success. The archives themselves
+# still ride the virtio-fs contained backend in this leg.
+vgate_assert 02 serial-contains 'exec: load-rate bytes='
 vgate_assert 02 serial-contains 'devloop: answer=43'
 vgate_assert 02 serial-contains 'procs LOOPAPP.ELF exited status=0'
 # The M107d review surface on the staged fix: the staged-set counts, and

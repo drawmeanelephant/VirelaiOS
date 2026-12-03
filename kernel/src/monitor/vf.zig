@@ -15,6 +15,7 @@ const parseInt = mon.parseInt;
 const kernel_vf_allowed = mon.kernel_vf_allowed;
 const trust_denied = mon.trust_denied;
 const virtio_file = mon.virtio_file;
+const timer = mon.timer;
 const file_table = mon.file_table;
 const vlfs = @import("../vlfs/vlfs.zig");
 const vlfs_disk = @import("../vlfs/disk.zig");
@@ -22,6 +23,7 @@ const vlfs_disk = @import("../vlfs/disk.zig");
 /// Shared write-path scratch (host-share `write` and `vf write` disk
 /// chunks both stage through it).
 pub var cmd_write_buf: [virtio_file.reply_cap]u8 align(16) = undefined;
+var vf_cat_window: [virtio_file.reply_cap]u8 align(16) = undefined;
 pub fn cmd_vf(m: *Monitor, args: []const []const u8) ExecError {
     if (args.len == 0) return cmd_vf_usage(m);
     // M100d (issue #2309): a /disk path routes to the VLFS volume whether
@@ -124,6 +126,18 @@ fn cmd_vf_close(m: *Monitor, args: []const []const u8) ExecError {
     return .none;
 }
 
+fn print_rate(m: *Monitor, label: []const u8, bytes: u64, ns: u64) void {
+    m.console.puts(label);
+    m.console.puts(" bytes=");
+    m.console.print_u64(bytes);
+    m.console.puts(" ns=");
+    m.console.print_u64(ns);
+    m.console.puts(" bps=");
+    const bps: u64 = if (ns == 0) 0 else @intCast(@as(u128, bytes) * 1_000_000_000 / ns);
+    m.console.print_u64(bps);
+    m.console.puts("\n");
+}
+
 /// `vf write <h> <n>` — stream n probe-pattern bytes through the cursor;
 /// `vf write /disk/<path> <n>` — the same fill on the VLFS volume.
 fn cmd_vf_write(m: *Monitor, args: []const []const u8) ExecError {
@@ -138,8 +152,10 @@ fn cmd_vf_write(m: *Monitor, args: []const []const u8) ExecError {
     const n = parseInt(args[1]) catch return cmd_vf_usage(m);
     if (n == 0) return cmd_vf_usage(m);
     if (handle > std.math.maxInt(u16)) return cmd_vf_usage(m); // #2089
+    const start_ns = timer.now_ns();
     const res = virtio_file.write_pattern(@intCast(handle), n);
     if (res.status != virtio_file.st_ok) return vf_err(m, "write", args[0], res.status);
+    print_rate(m, "vf: write-rate", res.total, timer.now_ns() - start_ns);
     m.console.puts("vf: write ");
     m.console.puts(args[0]);
     m.console.puts(" n=");
@@ -374,22 +390,20 @@ fn cmd_vf_cat(m: *Monitor, args: []const []const u8) ExecError {
     var off: u64 = 0;
     var rts: usize = 0;
     var total: u64 = 0;
-    while (true) {
-        const rr = virtio_file.read(path, off);
-        if (rr.status != virtio_file.st_ok) {
-            if (rr.status == virtio_file.st_not_found) break; // raced delete: honest partial
-            err_prefix(m);
-            m.console.puts("vf cat: ");
-            m.console.puts(path);
-            m.console.puts(": ");
-            m.console.print_line(vf_status_text(rr.status));
-            return .invalid_argument;
-        }
-        if (rr.data.len == 0) break; // EOF
+    const start_ns = timer.now_ns();
+    while (off < st_res.size) {
+        const take: usize = @intCast(@min(@as(u64, virtio_file.read_chunk_max), st_res.size - off));
+        const n = virtio_file.read_at_into(path, off, vf_cat_window[0..take]) orelse {
+            var now: virtio_file.StatResult = .{};
+            const now_status = virtio_file.stat(path, &now);
+            if (now_status != virtio_file.st_ok or now.size < off + take) break; // raced shrink/delete: honest partial
+            return vf_err(m, "cat", path, virtio_file.st_host_error);
+        };
+        if (n == 0) break;
         rts += 1;
-        total += rr.data.len;
-        acc.add(rr.data);
-        off += rr.data.len;
+        total += n;
+        acc.add(vf_cat_window[0..n]);
+        off += n;
     }
     m.console.puts("vf: cat ok bytes=");
     m.console.print_u64(total);
@@ -398,6 +412,7 @@ fn cmd_vf_cat(m: *Monitor, args: []const []const u8) ExecError {
     m.console.puts(" cksum=0x");
     m.console.puts(&vf_hex16(acc.finish()));
     m.console.puts("\n");
+    print_rate(m, "vf: cat-rate", total, timer.now_ns() - start_ns);
     return .none;
 }
 

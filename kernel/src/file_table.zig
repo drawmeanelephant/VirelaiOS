@@ -852,7 +852,11 @@ pub fn metadata_facts(pid: u64, root_bytes: []const u8, relative: []const u8, ou
         }
         return 0;
     }
-    _ = metadata.stat(backend, auth.authorizer(), relative) catch |err| return metadata_errno(err);
+    const value = metadata.stat(backend, auth.authorizer(), relative) catch |err| return metadata_errno(err);
+    if (value.has_allocated_size) {
+        out.flags |= metadata.fact_has_alloc;
+        out.alloc_bytes = value.allocated_blocks * 512;
+    }
     return 0;
 }
 

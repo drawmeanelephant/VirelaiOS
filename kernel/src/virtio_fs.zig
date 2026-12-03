@@ -43,11 +43,10 @@ const max_queue: u16 = @intCast(descriptor_count);
 const root_nodeid: u64 = 1;
 const fuse_in_header_len: usize = 40;
 const fuse_out_header_len: usize = 16;
-// One transact's poll budget. The cvc file channel uses 320M spins
-// (~1.5-2 s) for the same bounded-wait job; the FUSE path's much
-// shorter budget makes a streamed exec (>2 MiB: ~2.5k open/read/
-// release triples) a near-certain first-timeout victim on a loaded
-// host, and the timeout poisons fs_ready for the rest of the boot.
+// One lane's poll budget. The cvc file channel uses the same 320M-spin
+// bounded wait (~1.5-2 s); a timeout now quarantines only that lane's
+// dedicated buffers instead of poisoning fs_ready or reusing DMA-armed
+// storage.
 const poll_budget: usize = 320_000_000;
 // Legacy caching is optional; one short-path entry plus root keeps the
 // encoded kernel below the unchanged 16 MiB loader ceiling. Longer paths
@@ -98,6 +97,11 @@ const Node = struct {
     nodeid: u64 = 0,
     mode: u32 = 0,
     size: u64 = 0,
+    blocks: u64 = 0,
+    mtime_sec: u64 = 0,
+    mtime_nsec: u32 = 0,
+    ctime_sec: u64 = 0,
+    ctime_nsec: u32 = 0,
     valid: bool = false,
 };
 
@@ -122,6 +126,14 @@ pub const DirectoryEntry = struct {
 pub const StatResult = struct {
     size: u64 = 0,
     is_dir: bool = false,
+    mtime_sec: u64 = 0,
+    mtime_nsec: u32 = 0,
+    has_mtime: bool = false,
+    ctime_sec: u64 = 0,
+    ctime_nsec: u32 = 0,
+    has_ctime: bool = false,
+    alloc_bytes: u64 = 0,
+    has_alloc: bool = false,
 };
 
 pub const ReadChunkResult = struct {
@@ -170,6 +182,26 @@ var reply_buf: [max_message]u8 align(64) = undefined;
 var read_result_buf: [max_io]u8 align(16) = undefined;
 var read_result_len: usize = 0;
 
+/// One request/reply pair per in-flight FUSE exchange. Dedicated storage is
+/// the timeout contract: a late device completion may still write this lane,
+/// but it can never overwrite a newer exchange's buffers. A chain costs two
+/// descriptors, so a 16-entry queue carries at most eight live exchanges.
+const lane_count = descriptor_count / 2;
+const LaneState = enum { free, armed, complete };
+const Lane = struct {
+    request: [max_message]u8 align(64) = undefined,
+    reply: [max_message]u8 align(64) = undefined,
+    state: LaneState = .free,
+    orphaned: bool = false,
+    used_len: u32 = 0,
+    unique: u64 = 0,
+    opcode: u32 = 0,
+};
+var lanes: [lane_count]Lane = @splat(.{});
+pub var fs_timeout_count: u32 = 0;
+pub var fs_orphan_recovered_count: u32 = 0;
+pub var fs_stale_used_count: u32 = 0;
+
 const flag_next: u16 = 1;
 const flag_write: u16 = 2;
 const fuse_init: u32 = 26;
@@ -189,6 +221,7 @@ const fuse_read: u32 = 15;
 const fuse_write: u32 = 16;
 const fuse_release: u32 = 18;
 const fuse_fsync: u32 = 20;
+const fuse_statfs: u32 = 17;
 const fuse_opendir: u32 = 27;
 const fuse_readdir: u32 = 28;
 const fuse_releasedir: u32 = 29;
@@ -442,6 +475,7 @@ fn init_ring(q: *Queue, queue_index: u16, wanted: u16) bool {
 /// unsupported tag, feature set, queue layout, or FUSE protocol version.
 pub fn init() bool {
     reset_identity_nodes(); // Device reset ends the previous pin lifetime.
+    reset_lanes();
     fs_ready = false;
     fs_initialized = false;
     fs_init_stage = 1; // transport reset
@@ -504,7 +538,7 @@ pub fn init() bool {
         return false;
     }
     fs_minor = @min(read32(reply, 4), 31);
-    fs_max_write = @min(read32(reply, 20), @as(u32, @intCast(max_io)));
+    fs_max_write = @min(read32(reply, 24), @as(u32, @intCast(max_io)));
     if (fs_max_write == 0) fs_max_write = @intCast(max_io);
     fs_request_queue_size = request_queue.size;
     fs_initialized = true;
@@ -531,9 +565,155 @@ pub fn write_chunk_limit() usize {
     return @intCast(@min(fs_max_write, @as(u32, @intCast(max_io))));
 }
 
-/// The queue transport serializes all FUSE requests. It submits a
-/// device-readable request and a device-writable reply buffer, then polls
-/// the used ring; VZ's FUSE backend does not require guest IRQs.
+/// Reset lane ownership only while the device is reset/reinitialized; a lane
+/// can never be recycled while an armed descriptor may still write it.
+fn reset_lanes() void {
+    for (&lanes) |*lane| {
+        lane.state = .free;
+        lane.orphaned = false;
+        lane.used_len = 0;
+        lane.unique = 0;
+        lane.opcode = 0;
+    }
+}
+
+fn live_lane_count() usize {
+    return @min(lane_count, @as(usize, request_queue.size) / 2);
+}
+
+fn lane_head(index: usize) u16 {
+    return @intCast(index * 2);
+}
+
+fn reap_used_lanes() void {
+    mmu.invalidate_dcache_range(@intFromPtr(&request_queue.used), @sizeOf(VirtqUsed));
+    while (request_queue.used.idx != request_queue.last_used) {
+        const ring_slot = request_queue.last_used % request_queue.size;
+        const used = request_queue.used.ring[ring_slot];
+        request_queue.last_used +%= 1;
+        if ((used.id & 1) != 0 or used.id / 2 >= live_lane_count()) {
+            fs_stale_used_count +%= 1;
+            continue;
+        }
+        const lane = &lanes[used.id / 2];
+        if (lane.state != .armed or lane_head(used.id / 2) != used.id) {
+            fs_stale_used_count +%= 1;
+            continue;
+        }
+        lane.used_len = used.len;
+        if (lane.orphaned) {
+            lane.state = .free;
+            lane.orphaned = false;
+            fs_orphan_recovered_count +%= 1;
+        } else {
+            lane.state = .complete;
+        }
+    }
+}
+
+fn find_free_lane() ?usize {
+    reap_used_lanes();
+    var i: usize = 0;
+    while (i < live_lane_count()) : (i += 1) {
+        if (lanes[i].state == .free) return i;
+    }
+    return null;
+}
+
+fn wait_free_lane() ?usize {
+    var spins: usize = 0;
+    while (spins < poll_budget) : (spins += 1) {
+        reap_used_lanes();
+        if (find_free_lane()) |index| return index;
+    }
+    return null;
+}
+
+fn post_lane(index: usize, opcode: u32, nodeid: u64, payload: []const u8) bool {
+    if (index >= live_lane_count() or lanes[index].state != .free) return false;
+    const lane = &lanes[index];
+    lane.unique = next_unique;
+    next_unique +%= 1;
+    lane.opcode = opcode;
+    const request_len = encode_fuse_request(opcode, lane.unique, nodeid, payload, &lane.request) orelse return false;
+    const head = lane_head(index);
+    request_queue.desc[head] = .{
+        .addr = mmu.to_phys(@intFromPtr(&lane.request)),
+        .len = @intCast(request_len),
+        .flags = flag_next,
+        .next = head + 1,
+    };
+    request_queue.desc[head + 1] = .{
+        .addr = mmu.to_phys(@intFromPtr(&lane.reply)),
+        .len = @intCast(lane.reply.len),
+        .flags = flag_write,
+        .next = 0,
+    };
+    request_queue.avail.ring[request_queue.avail.idx % request_queue.size] = head;
+    request_queue.avail.idx +%= 1;
+    lane.state = .armed;
+    lane.orphaned = false;
+    lane.used_len = 0;
+    mmu.clean_dcache_range(@intFromPtr(&lane.request), request_len);
+    mmu.clean_dcache_range(@intFromPtr(&lane.reply), lane.reply.len);
+    mmu.clean_dcache_range(@intFromPtr(&request_queue.desc), @sizeOf([descriptor_count]VirtqDesc));
+    mmu.clean_dcache_range(@intFromPtr(&request_queue.avail), @sizeOf(VirtqAvail));
+    mmio.mmio_write16(fs_notify + @as(u64, request_queue.notify_off) * notify_multiplier, 1);
+    return true;
+}
+
+fn finish_lane(index: usize) ?[]const u8 {
+    const lane = &lanes[index];
+    if (lane.state != .complete) return null;
+    const len = lane.used_len;
+    if (len > lane.reply.len) {
+        lane.state = .free;
+        return null;
+    }
+    if (lane.opcode == fuse_forget) {
+        lane.state = .free;
+        return "";
+    }
+    if (len < fuse_out_header_len) {
+        lane.state = .free;
+        return null;
+    }
+    mmu.invalidate_dcache_range(@intFromPtr(&lane.reply), len);
+    const decoded = decode_fuse_reply(lane.reply[0..len], lane.unique) orelse {
+        lane.state = .free;
+        return null;
+    };
+    fs_error = decoded.errno;
+    lane.state = .free;
+    if (fs_error != 0) return null;
+    return decoded.body;
+}
+
+fn orphan_lane(index: usize) void {
+    if (lanes[index].state == .armed) {
+        lanes[index].orphaned = true;
+        fs_timeout_count +%= 1;
+    } else if (lanes[index].state == .complete) {
+        lanes[index].state = .free;
+    }
+}
+
+fn wait_lane(index: usize) ?[]const u8 {
+    var spins: usize = 0;
+    while (spins < poll_budget) : (spins += 1) {
+        reap_used_lanes();
+        if (lanes[index].state == .complete) return finish_lane(index);
+    }
+    // A timeout means this exchange's completion is unknown, never that the
+    // device is dead. The lane remains quarantined until the real completion;
+    // other lanes keep serving later requests and fs_ready survives.
+    orphan_lane(index);
+    return null;
+}
+
+/// Synchronous FUSE exchange over one bounded lane. Multiple lanes let bulk
+/// readers pipeline requests while keeping this simple ownership contract for
+/// metadata and mutation operations.
 fn transact(opcode: u32, nodeid: u64, payload: []const u8) ?[]const u8 {
     if (builtin.is_test) {
         if (test_exchange) |exchange| {
@@ -543,53 +723,154 @@ fn transact(opcode: u32, nodeid: u64, payload: []const u8) ?[]const u8 {
     }
     if (!fs_ready or payload.len > max_payload) return null;
     fs_error = 0;
-    const unique = next_unique;
-    const request_len = encode_fuse_request(opcode, unique, nodeid, payload, &request_buf) orelse return null;
-    next_unique +%= 1;
+    const index = wait_free_lane() orelse return null;
+    if (!post_lane(index, opcode, nodeid, payload)) return null;
+    return wait_lane(index);
+}
 
-    request_queue.desc[0] = .{
-        .addr = mmu.to_phys(@intFromPtr(&request_buf)),
-        .len = @intCast(request_len),
-        .flags = flag_next,
-        .next = 1,
-    };
-    request_queue.desc[1] = .{
-        .addr = mmu.to_phys(@intFromPtr(&reply_buf)),
-        .len = @intCast(reply_buf.len),
-        .flags = flag_write,
-        .next = 0,
-    };
-    request_queue.avail.ring[request_queue.avail.idx % request_queue.size] = 0;
-    request_queue.avail.idx +%= 1;
-    mmu.clean_dcache_range(@intFromPtr(&request_buf), request_len);
-    mmu.clean_dcache_range(@intFromPtr(&reply_buf), reply_buf.len);
-    mmu.clean_dcache_range(@intFromPtr(&request_queue.desc), @sizeOf([descriptor_count]VirtqDesc));
-    mmu.clean_dcache_range(@intFromPtr(&request_queue.avail), @sizeOf(VirtqAvail));
-    mmio.mmio_write16(
-        fs_notify + @as(u64, request_queue.notify_off) * notify_multiplier,
-        1,
-    );
+pub const StatfsResult = struct {
+    total: u64 = 0,
+    free: u64 = 0,
+    avail: u64 = 0,
+    block_size: u32 = 0,
+};
 
-    var spins: usize = 0;
-    while (spins < poll_budget) : (spins += 1) {
-        mmu.invalidate_dcache_range(@intFromPtr(&request_queue.used), @sizeOf(VirtqUsed));
-        if (request_queue.used.idx == request_queue.last_used) continue;
-        const slot = request_queue.last_used % request_queue.size;
-        const used = request_queue.used.ring[slot];
-        request_queue.last_used +%= 1;
-        if (used.id != 0 or used.len > reply_buf.len) return null;
-        // FUSE_FORGET has no reply. The used descriptor still acknowledges
-        // consumption, so the request storage can safely be reused.
-        if (opcode == fuse_forget) return "";
-        if (used.len < fuse_out_header_len) return null;
-        mmu.invalidate_dcache_range(@intFromPtr(&reply_buf), used.len);
-        const decoded = decode_fuse_reply(reply_buf[0..used.len], unique) orelse return null;
-        fs_error = decoded.errno;
-        if (fs_error != 0) return null;
-        return decoded.body;
+pub const StatfsStatus = enum { ok, unsupported, failed };
+
+/// FUSE_STATFS at the mount root. `blocks/bfree/bavail` are counted in the
+/// reply's fragment size when present (FUSE 7.4+), falling back to bsize on
+/// the 48-byte legacy shape; unsupported stays a named status, never zeroed
+/// free-space facts.
+pub fn statfs(out: *StatfsResult) StatfsStatus {
+    out.* = .{};
+    if (!available()) return .unsupported;
+    const saved = fs_lock.lock();
+    defer fs_lock.unlock(saved);
+    const empty = [_]u8{};
+    fs_error = 0;
+    const reply = transact(fuse_statfs, root_nodeid, &empty) orelse {
+        return if (fs_error == -38 or fs_error == -95) .unsupported else .failed;
+    };
+    if (reply.len < 48) return .failed;
+    const bsize = read32(reply, 40);
+    const frsize = if (reply.len >= 56) read32(reply, 48) else 0;
+    out.block_size = if (frsize != 0) frsize else bsize;
+    if (out.block_size == 0) return .failed;
+    out.total = read64(reply, 0);
+    out.free = read64(reply, 8);
+    out.avail = read64(reply, 16);
+    return .ok;
+}
+
+const StreamJob = struct {
+    active: bool = false,
+    offset: u64 = 0,
+    dest: usize = 0,
+    remaining: usize = 0,
+};
+
+fn encode_read_input(fh: u64, offset: u64, len: usize, input: *[40]u8) void {
+    @memset(input, 0);
+    write64(input, 0, fh);
+    write64(input, 8, offset);
+    write32(input, 16, @intCast(len));
+}
+
+/// Exact-range bulk read: one OPEN, then up to queue-size/2 independent
+/// FUSE_READ exchanges in flight. Absolute offsets make completion order
+/// irrelevant; a legal short non-EOF reply is continued, never slide-shifted
+/// into the wrong destination byte.
+pub fn stream_read_at_into(raw_path: []const u8, offset: u64, out: []u8) ?usize {
+    if (!available()) return null;
+    if (out.len == 0) return 0;
+    const saved = fs_lock.lock();
+    defer fs_lock.unlock(saved);
+    const node = resolve_path(raw_path) orelse return null;
+    if ((node.mode & file_type_mask) == file_type_dir) return null;
+    var open_input: [8]u8 = @splat(0);
+    write32(&open_input, 0, open_read_only);
+    const opened = transact(fuse_open, node.nodeid, &open_input) orelse return null;
+    if (opened.len < 8) return null;
+    const fh = read64(opened, 0);
+    defer {
+        var release_input: [24]u8 = @splat(0);
+        write64(&release_input, 0, fh);
+        _ = transact(fuse_release, node.nodeid, &release_input);
     }
-    fs_ready = false; // Do not reuse buffers while a timed-out DMA is armed.
-    return null;
+
+    var jobs: [lane_count]StreamJob = @splat(.{});
+    var next: usize = 0;
+    var received: usize = 0;
+    var active: usize = 0;
+    var failed = false;
+    while (!failed and received < out.len) {
+        while (next < out.len) {
+            var free_index: ?usize = null;
+            // Lane zero is the control lane: OPEN/RELEASE/error cleanup can
+            // still complete while bulk lanes carry orphaned late requests.
+            var scan: usize = 1;
+            while (scan < live_lane_count()) : (scan += 1) {
+                if (lanes[scan].state == .free and !jobs[scan].active) {
+                    free_index = scan;
+                    break;
+                }
+            }
+            const lane_index = free_index orelse break;
+            const want = @min(max_io, out.len - next);
+            var input: [40]u8 = undefined;
+            encode_read_input(fh, offset + next, want, &input);
+            if (!post_lane(lane_index, fuse_read, node.nodeid, &input)) {
+                failed = true;
+                break;
+            }
+            jobs[lane_index] = .{ .active = true, .offset = offset + next, .dest = next, .remaining = want };
+            next += want;
+            active += 1;
+        }
+        if (active == 0) break;
+        var spins: usize = 0;
+        var progressed = false;
+        while (spins < poll_budget and !progressed) {
+            reap_used_lanes();
+            var lane_index: usize = 0;
+            while (lane_index < live_lane_count()) : (lane_index += 1) {
+                if (!jobs[lane_index].active or lanes[lane_index].state != .complete) continue;
+                const body = finish_lane(lane_index) orelse {
+                    failed = true;
+                    break;
+                };
+                var job = &jobs[lane_index];
+                if (body.len == 0 or body.len > job.remaining or body.len > out.len - job.dest) {
+                    failed = true;
+                    break;
+                }
+                @memcpy(out[job.dest..][0..body.len], body);
+                job.dest += body.len;
+                job.offset += body.len;
+                job.remaining -= body.len;
+                received += body.len;
+                progressed = true;
+                if (job.remaining == 0) {
+                    job.active = false;
+                    active -= 1;
+                } else {
+                    var input: [40]u8 = undefined;
+                    encode_read_input(fh, job.offset, job.remaining, &input);
+                    if (!post_lane(lane_index, fuse_read, node.nodeid, &input)) failed = true;
+                }
+            }
+            if (!progressed) spins += 1;
+        }
+        if (!progressed) {
+            var lane_index: usize = 0;
+            while (lane_index < live_lane_count()) : (lane_index += 1) {
+                if (jobs[lane_index].active) orphan_lane(lane_index);
+            }
+            failed = true;
+        }
+    }
+    if (failed or received != out.len) return null;
+    return received;
 }
 
 pub const Root = struct { path: []const u8 };
@@ -1973,6 +2254,11 @@ fn getattr(nodeid: u64) ?Node {
     return .{
         .nodeid = nodeid,
         .size = read64(reply, attr + 8),
+        .blocks = read64(reply, attr + 16),
+        .mtime_sec = read64(reply, attr + 32),
+        .mtime_nsec = read32(reply, attr + 52),
+        .ctime_sec = read64(reply, attr + 40),
+        .ctime_nsec = read32(reply, attr + 56),
         .mode = read32(reply, attr + 60),
         .valid = true,
     };
@@ -2010,9 +2296,20 @@ pub fn stat(raw_path: []const u8, out: *StatResult) u8 {
     if (!available()) return st_host_error;
     const saved = fs_lock.lock();
     defer fs_lock.unlock(saved);
-    const node = node_stat(raw_path) orelse return status_from_error();
+    const resolved = node_stat(raw_path) orelse return status_from_error();
+    const node = getattr(resolved.nodeid) orelse return status_from_error();
     out.size = node.size;
     out.is_dir = (node.mode & file_type_mask) == file_type_dir;
+    out.mtime_sec = node.mtime_sec;
+    out.mtime_nsec = node.mtime_nsec;
+    out.has_mtime = true;
+    out.ctime_sec = node.ctime_sec;
+    out.ctime_nsec = node.ctime_nsec;
+    out.has_ctime = true;
+    if (node.blocks <= std.math.maxInt(u64) / 512) {
+        out.alloc_bytes = node.blocks * 512;
+        out.has_alloc = true;
+    }
     return st_ok;
 }
 
@@ -2569,4 +2866,8 @@ comptime {
     if (builtin.cpu.arch == .aarch64) {
         _ = @sizeOf(VirtqDesc);
     }
+}
+
+test "fuse statfs keeps the wire opcode" {
+    try std.testing.expectEqual(@as(u32, 17), fuse_statfs);
 }

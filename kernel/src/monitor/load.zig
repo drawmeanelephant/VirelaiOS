@@ -23,6 +23,7 @@ const process = mon.process;
 const scheduler = mon.scheduler;
 const virtio_file = mon.virtio_file;
 const smp = mon.smp;
+const timer = mon.timer;
 // ---------------------------------------------------------------------------
 // Task lifecycle command (claim 6729)
 // ---------------------------------------------------------------------------
@@ -196,6 +197,7 @@ pub fn cmd_exec(m: *Monitor, args: []const []const u8) ExecError {
     }
     const name = if (rest.len >= 1) rest[0] else esp_exec.default_name;
     const prog_args = if (rest.len >= 2) rest[1..] else &.{};
+    const load_start_ns = timer.now_ns();
     const result = if (pinned)
         esp_exec.exec_file_pinned_as(name, prog_args, pin, spawn_principal)
     else
@@ -221,6 +223,15 @@ pub fn cmd_exec(m: *Monitor, args: []const []const u8) ExecError {
             else
                 std.fmt.bufPrint(&buf, "exec: loaded {s} size=0x{x:0>16} entry=0x{x:0>16} stack=0x{x:0>16} head=0x{x:0>16}\n", .{ info.name, info.content_len, info.entry_va, info.stack_va, head_value }) catch return .not_implemented;
             m.console.puts(line);
+            const load_ns = timer.now_ns() - load_start_ns;
+            const bps: u64 = if (load_ns == 0) 0 else @intCast(@as(u128, info.content_len) * 1_000_000_000 / load_ns);
+            m.console.puts("exec: load-rate bytes=");
+            m.console.print_u64(info.content_len);
+            m.console.puts(" ns=");
+            m.console.print_u64(load_ns);
+            m.console.puts(" bps=");
+            m.console.print_u64(bps);
+            m.console.puts("\n");
             return .none;
         },
         .no_disk => {
