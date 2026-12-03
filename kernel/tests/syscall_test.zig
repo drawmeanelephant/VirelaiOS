@@ -2589,6 +2589,112 @@ test "syscall: slot 28 sys_exec success preserves the caller task (issue #1333)"
     try std.testing.expectEqualStrings("USER.BIN", process.info(1).?.name);
 }
 
+test "M219a: sys_exec inherits/arm ceilings atomically and checks the live parent" {
+    userspace.init();
+    init(test_writer);
+    mmu.reset();
+    arm_sys_exec_allocator();
+    _ = mmu.build_user_root(userspace.text_va, 0x1000, 64, userspace.stack_va, 0x2000, 8192) orelse return error.TestUnexpectedResult;
+    _ = scheduler.init();
+    _ = scheduler.register_worker(0x2000);
+    _ = scheduler.register_user(0x3000, 0);
+    scheduler.start();
+    try std.testing.expect(scheduler.yield_current());
+    try std.testing.expectEqual(@as(usize, 2), scheduler.current_id());
+    const parent = process.find_by_task(2).?;
+
+    var frame = fresh_frame();
+    try std.testing.expectEqual(@as(u64, 0), dispatch(sys_setrlimit, .{ 0, 16, 0, 0, 0, 0 }, &frame));
+    try std.testing.expectEqual(@as(u64, 0), dispatch(sys_setrlimit, .{ 1, 200, 0, 0, 0, 0 }, &frame));
+    try std.testing.expectEqual(error_result(.eacces), dispatch(sys_setrlimit, .{ 0, 17, 0, 0, 0, 0 }, &frame));
+    try std.testing.expectEqual(error_result(.eacces), dispatch(sys_setrlimit, .{ 1, 0, 0, 0, 0, 0 }, &frame));
+    try std.testing.expectEqual(@as(u64, 16), process.getrusage(parent).?.mem_limit);
+    try std.testing.expectEqual(@as(u64, 200), process.getrusage(parent).?.cpu_limit);
+
+    // A created-but-never-bound descriptor deliberately makes the legacy
+    // `process.current()` answer stale. Authority and inheritance must
+    // still follow the live calling task (the M133d identity rule), not
+    // this descriptor's lower ceiling.
+    const stale = process.create("STALE", .{}, .{}, .{}).?;
+    try std.testing.expect(process.setrlimit(stale, 0, 4));
+    try std.testing.expect(process.setrlimit(stale, 1, 40));
+
+    const content = "user: hello from the ESP\n";
+    var img = @as([(24 + 25)]u8, @splat(@as(u8, 0)));
+    std.mem.writeInt(u32, img[0..4], 0x314b5344, .little);
+    std.mem.writeInt(u64, img[8..16], 24, .little);
+    std.mem.writeInt(u64, img[16..24], 24 + 25, .little);
+    @memcpy(img[24..], content);
+    var share_files = [_]virtio_file.TestFile{
+        .{ .name = "USER.BIN", .data = img[0..] },
+    };
+    virtio_file.set_test_share(&share_files);
+    defer virtio_file.set_test_share(null);
+
+    var wire: extern struct {
+        request: syscall.ExecSpawnRequestV2,
+        path: [8]u8,
+    } align(4096) = .{ .request = .{}, .path = "USER.BIN".* };
+    const request_addr = @intFromPtr(&wire.request);
+    const path_addr = @intFromPtr(&wire.path);
+    set_user_regions(.{ .base = 0, .len = 0 }, .{ .base = @intFromPtr(&wire), .len = @sizeOf(@TypeOf(wire)) });
+
+    // Legacy spawn (no control pointer) inherits both ceilings from the
+    // live parent. The child is inspectable before the host test ever
+    // yields to it; its first user-mode instruction is still in the future.
+    const inherited_pid = dispatch(sys_exec, .{ path_addr, wire.path.len, 0, 0, 0, 0 }, &frame);
+    try std.testing.expect(inherited_pid < error_result(.einval));
+    const inherited = process.getrusage(@intCast(inherited_pid)).?;
+    try std.testing.expectEqual(@as(u64, 16), inherited.mem_limit);
+    try std.testing.expectEqual(@as(u64, 200), inherited.cpu_limit);
+    try std.testing.expectEqual(@as(u64, 16), process.getrusage(parent).?.mem_limit);
+    try std.testing.expectEqual(@as(u64, 200), process.getrusage(parent).?.cpu_limit);
+    // A successful loader re-arms the global uaccess view for the child;
+    // restore this test's wire window before the next syscall marshals it.
+    set_user_regions(.{ .base = 0, .len = 0 }, .{ .base = @intFromPtr(&wire), .len = @sizeOf(@TypeOf(wire)) });
+
+    // v2 marshalling refusals map exactly and create no process.
+    const before = process.count();
+    wire.request.flags = 1 << 7;
+    try std.testing.expectEqual(error_result(.einval), dispatch(sys_exec, .{ path_addr, wire.path.len, 0, syscall.exec_stream_flag, request_addr, @sizeOf(syscall.ExecSpawnRequestV2) }, &frame));
+    wire.request.flags = syscall.exec_arm_memory;
+    wire.request.mem_pages = 8;
+    wire.request.cpu_ticks = 100; // nonzero without exec_arm_cpu
+    try std.testing.expectEqual(error_result(.einval), dispatch(sys_exec, .{ path_addr, wire.path.len, 0, syscall.exec_stream_flag, request_addr, @sizeOf(syscall.ExecSpawnRequestV2) }, &frame));
+    try std.testing.expectEqual(error_result(.einval), dispatch(sys_exec, .{ path_addr, wire.path.len, 0, syscall.exec_stream_flag, request_addr, @sizeOf(syscall.ExecSpawnRequestV2) - 1 }, &frame));
+    try std.testing.expectEqual(error_result(.efault), dispatch(sys_exec, .{ path_addr, wire.path.len, 0, syscall.exec_stream_flag, uaccess.diagnostic_unmapped, @sizeOf(syscall.ExecSpawnRequestV2) }, &frame));
+    try std.testing.expectEqual(before, process.count());
+
+    // Ordinary authority may narrow within the live parent's ceilings, but
+    // may neither widen them nor explicitly reinstall unlimited (zero).
+    wire.request.flags = syscall.exec_arm_memory | syscall.exec_arm_cpu;
+    wire.request.mem_pages = 17;
+    wire.request.cpu_ticks = 100;
+    try std.testing.expectEqual(error_result(.eacces), dispatch(sys_exec, .{ path_addr, wire.path.len, 0, syscall.exec_stream_flag, request_addr, @sizeOf(syscall.ExecSpawnRequestV2) }, &frame));
+    wire.request.mem_pages = 8;
+    wire.request.cpu_ticks = 0;
+    try std.testing.expectEqual(error_result(.eacces), dispatch(sys_exec, .{ path_addr, wire.path.len, 0, syscall.exec_stream_flag, request_addr, @sizeOf(syscall.ExecSpawnRequestV2) }, &frame));
+    try std.testing.expectEqual(before, process.count());
+
+    wire.request.mem_pages = 8;
+    wire.request.cpu_ticks = 100;
+    const armed_pid = dispatch(sys_exec, .{ path_addr, wire.path.len, 0, syscall.exec_stream_flag, request_addr, @sizeOf(syscall.ExecSpawnRequestV2) }, &frame);
+    try std.testing.expect(armed_pid < error_result(.einval));
+    const armed = process.getrusage(@intCast(armed_pid)).?;
+    try std.testing.expectEqual(@as(u64, 8), armed.mem_limit);
+    try std.testing.expectEqual(@as(u64, 100), armed.cpu_limit);
+    set_user_regions(.{ .base = 0, .len = 0 }, .{ .base = @intFromPtr(&wire), .len = @sizeOf(@TypeOf(wire)) });
+
+    // Equality with the parent ceiling is not widening.
+    wire.request.mem_pages = 16;
+    wire.request.cpu_ticks = 200;
+    const equal_pid = dispatch(sys_exec, .{ path_addr, wire.path.len, 0, syscall.exec_stream_flag, request_addr, @sizeOf(syscall.ExecSpawnRequestV2) }, &frame);
+    try std.testing.expect(equal_pid < error_result(.einval));
+    const equal = process.getrusage(@intCast(equal_pid)).?;
+    try std.testing.expectEqual(@as(u64, 16), equal.mem_limit);
+    try std.testing.expectEqual(@as(u64, 200), equal.cpu_limit);
+}
+
 test "syscall: slot 29 sys_kill arms a process target and maps refusals" {
     userspace.init();
     init(test_writer);

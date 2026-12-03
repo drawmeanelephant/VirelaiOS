@@ -988,6 +988,19 @@ fn handle_setrlimit(args: Args, _: *exceptions.VectorFrame) u64 {
     // to land on an unrelated fresh process (M133d #2758: an `oom` child
     // armed a GOSTORM's mem_limit, which then reaped status=140).
     const current_pid = process.find_by_task(scheduler.current_id()) orelse return error_result(.eacces);
+    const usage = process.getrusage(current_pid) orelse return error_result(.eacces);
+    const current_limit: u64 = switch (rtype) {
+        0 => usage.mem_limit,
+        1 => usage.cpu_limit,
+        else => return error_result(.einval),
+    };
+    // M219a: a ceiling is authority, not advice. Once nonzero it ratchets
+    // downward only; raising it or restoring unlimited requires the same
+    // process-admin capability that may widen a child's spawn ceiling.
+    if (current_limit != 0 and (value == 0 or value > current_limit)) {
+        const principal = process.principal(current_pid) orelse process.default_principal;
+        if (!principal.has(process.cap_proc_admin)) return error_result(.eacces);
+    }
     if (process.setrlimit(current_pid, rtype, value)) {
         return 0;
     }
@@ -4102,6 +4115,28 @@ fn handle_vsock_ctl(args: Args, _: *exceptions.VectorFrame) u64 {
 /// bit 63 in argc, request pointer in x4, exact request size in x5.
 pub const exec_stream_flag: u64 = @as(u64, 1) << 63;
 
+/// M219a (#4041, ADR 0007 slot 28 v2): the 48-byte spawn request. The first
+/// 32 bytes are exactly the v1 stream request except that `reserved` is now
+/// the ceiling flag word; v1 keeps `reserved == 0`. Bits 0/1 mark explicit
+/// memory-page/CPU-tick ceilings; an unmarked value field must be zero.
+/// Explicit zero means unlimited and is therefore privilege-checked like any
+/// other widening. The ABI has no pid field: authority is evaluated against
+/// the syscall caller itself, and the pair is applied only to the child this
+/// same invocation creates before that child is published.
+pub const ExecSpawnRequestV2 = extern struct {
+    version: u32 = 2,
+    flags: u32 = 0,
+    sources: [3]u64 = @as([3]u64, @splat(@as(u64, file_table.stream_inherit))),
+    mem_pages: u64 = 0,
+    cpu_ticks: u64 = 0,
+};
+pub const exec_arm_memory: u32 = 1 << 0;
+pub const exec_arm_cpu: u32 = 1 << 1;
+pub const exec_arm_flags: u32 = exec_arm_memory | exec_arm_cpu;
+comptime {
+    if (@sizeOf(ExecSpawnRequestV2) != 48) @compileError("slot-28 v2 spawn request must be 48 bytes");
+}
+
 fn handle_exec(args: Args, _: *exceptions.VectorFrame) u64 {
     const path_ptr = args[0];
     const path_len = args[1];
@@ -4112,11 +4147,39 @@ fn handle_exec(args: Args, _: *exceptions.VectorFrame) u64 {
     if (path_len == 0 or path_len > virtio_file.path_max) return error_result(.einval);
     if (argc > esp_exec.max_exec_args) return error_result(.einval);
     // The caller must be a process (an EL1h task cannot exec from EL0).
+    // Resolve the LIVE caller by task, never `process.current()` (M133d):
+    // ceiling authority is checked against this exact parent identity.
     const caller = process.find_by_task(scheduler.current_id()) orelse return error_result(.einval);
+    const caller_principal = process.principal(caller) orelse process.default_principal;
     var request = file_table.StreamRequest{};
+    var resources: process.SpawnResourceOverrides = .{};
+    if (process.getrusage(caller)) |usage| {
+        resources.inherit_mem_pages = usage.mem_limit;
+        resources.inherit_cpu_ticks = usage.cpu_limit;
+    }
     if ((args[3] & exec_stream_flag) != 0) {
-        if (args[5] != @sizeOf(file_table.StreamRequest)) return error_result(.einval);
-        if (uaccess.copy_in(std.mem.asBytes(&request), args[4], @sizeOf(file_table.StreamRequest)) != .ok) return error_result(.efault);
+        if (args[5] == @sizeOf(file_table.StreamRequest)) {
+            if (uaccess.copy_in(std.mem.asBytes(&request), args[4], @sizeOf(file_table.StreamRequest)) != .ok) return error_result(.efault);
+        } else if (args[5] == @sizeOf(ExecSpawnRequestV2)) {
+            var spawn = ExecSpawnRequestV2{};
+            if (uaccess.copy_in(std.mem.asBytes(&spawn), args[4], @sizeOf(ExecSpawnRequestV2)) != .ok) return error_result(.efault);
+            if (spawn.version != 2 or (spawn.flags & ~exec_arm_flags) != 0) return error_result(.einval);
+            if ((spawn.flags & exec_arm_memory) == 0 and spawn.mem_pages != 0) return error_result(.einval);
+            if ((spawn.flags & exec_arm_cpu) == 0 and spawn.cpu_ticks != 0) return error_result(.einval);
+            request = .{ .version = 1, .reserved = 0, .sources = spawn.sources };
+            if ((spawn.flags & exec_arm_memory) != 0) resources.mem_pages = spawn.mem_pages;
+            if ((spawn.flags & exec_arm_cpu) != 0) resources.cpu_ticks = spawn.cpu_ticks;
+        } else {
+            return error_result(.einval);
+        }
+    }
+    if (resources.mem_pages) |value| {
+        const parent_limit = resources.inherit_mem_pages orelse 0;
+        if (parent_limit != 0 and (value == 0 or value > parent_limit) and !caller_principal.has(process.cap_proc_admin)) return error_result(.eacces);
+    }
+    if (resources.cpu_ticks) |value| {
+        const parent_limit = resources.inherit_cpu_ticks orelse 0;
+        if (parent_limit != 0 and (value == 0 or value > parent_limit) and !caller_principal.has(process.cap_proc_admin)) return error_result(.eacces);
     }
     var plan: file_table.StreamPlan = .{};
     const prepared = file_table.prepare_streams(caller, request, &plan);
@@ -4151,9 +4214,8 @@ fn handle_exec(args: Args, _: *exceptions.VectorFrame) u64 {
     // is gated on operator provisioning — the loader refuses an
     // AGENTD.ELF-named image that is not uid_system-owned in OWNERS.TXT
     // (`name_unprovisioned` → EACCES) before any spawn happens.
-    const caller_principal = process.principal(caller) orelse process.default_principal;
     const principal = esp_exec.el0_spawn_principal(path_buf[0..path_len], caller_principal);
-    const res = esp_exec.exec_file_streams_as(path_buf[0..path_len], exec_args, principal, &plan);
+    const res = esp_exec.exec_file_streams_as(path_buf[0..path_len], exec_args, principal, &plan, resources);
     return switch (res) {
         .ok => blk: {
             // The pid is set at the loader's success point; a missing
