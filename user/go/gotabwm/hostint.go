@@ -147,7 +147,7 @@ func hostintSeatTick() {
 	if hostintEngine == nil {
 		return
 	}
-	hostintEngine.Poll()
+	hostintLanePoll()
 	hostclipPoll()
 	hostnotifyPoll()
 	if outboxTickFn != nil {
@@ -158,6 +158,15 @@ func hostintSeatTick() {
 	}
 	if printTickFn != nil {
 		printTickFn()
+	}
+}
+
+// hostintLanePoll is the input-path half: inbound lane records apply at the
+// gesture's cadence, while every outbound emit stays inside the heartbeat's
+// hostintSeatTick rate bound.
+func hostintLanePoll() {
+	if hostintEngine != nil {
+		hostintEngine.Poll()
 	}
 }
 

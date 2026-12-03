@@ -128,6 +128,31 @@ func TestHostNotifyOneRecordPerTick(t *testing.T) {
 	}
 }
 
+func TestHostNotifyInputPollDoesNotEmit(t *testing.T) {
+	resetSeatForTest(t)
+	f := newNotifyFixture(t, strings.Repeat("c8", 32))
+	hostintSeatInit()
+	f.plantArmed(7, hostint.LaneClip|hostint.LaneNotify)
+	hostintSeatTick()
+
+	f.plantClipIn(7, 1, "paste me")
+	hostintLanePoll()
+	if string(f.clip) != "paste me" {
+		t.Fatalf("input poll clip = %q", f.clip)
+	}
+	if _, ok, _ := notifyPush(4, "build done", seatTick); !ok {
+		t.Fatal("toast refused")
+	}
+	hostintLanePoll()
+	if recs := f.notifyRecords(); len(recs) != 0 {
+		t.Fatalf("input poll emitted %+v", recs)
+	}
+	hostintSeatTick()
+	if recs := f.notifyRecords(); len(recs) != 1 || string(recs[0].Payload) != "build done" {
+		t.Fatalf("heartbeat emit %+v", f.notifyRecords())
+	}
+}
+
 func TestHostNotifyBackpressuredHolds(t *testing.T) {
 	resetSeatForTest(t)
 	f := newNotifyFixture(t, strings.Repeat("c8", 32))

@@ -201,6 +201,9 @@
 #   bash tools/go/build-goself.sh   ->  .build/go/GOSELF.ELF
 
 vgate_name go-selftest "issues #1382-#1386 M61b-f: GOSELF.ELF runs the guest self-test cases over host-seeded intake fixtures, the file-ABI case pack and the window receipt; the host reads REPORT.txt and every OUT/ receipt on the share (share-assert pilot)"
+# M221b (#4050) scan result: NOT evidence-transport-only. The file-ABI
+# cases below make host-share writes/renames/fsync/delete/directory semantics
+# the behavior under test, so this spec stays on the custom file channel.
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 

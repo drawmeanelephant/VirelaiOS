@@ -861,6 +861,11 @@ fn kernel_main(base: u64, size: u64, st: *const SystemTable, handoff_rec: *Hando
     // shell runs without interrupt noise; the claim-9187 timer PPI stays
     // armed and the polled console paths are untouched.
     custom_virtio_spike();
+    if (!virtio_custom.has_file_queue) {
+        _ = file_table.load_trust_from_share();
+        _ = secret.init_from_share();
+        _ = grant.init_from_share();
+    }
     // M113b (#2418, ADR 0054 D5): the chain receipt's second publication
     // surface is the share file `RCPT.TXT` — the surface every
     // file-channel gate already reads — written after the spike because

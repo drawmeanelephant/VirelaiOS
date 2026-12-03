@@ -7,7 +7,10 @@
 # exec-order: intentional -- flat refusal is synchronous; the CLI launcher
 # waits for every child and the recovery stage is anchored on its reap.
 vgate_name live-oliver "pinned Oliver: native library + bounded render/meta, EOF, isolated streams and argv boundaries"
-vgate_share seed
+# M221b (#4050): static scan — the share carries fixtures in and
+# evidence/goldens out only; no file-channel transport semantics are the
+# behavior under test.
+vgate_share seed-virtiofs
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_repeat 1
 vgate_fmt user/zig/oliver*.zig tests/oliver-spike/flat-boundary.zig

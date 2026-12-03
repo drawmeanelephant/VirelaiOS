@@ -3,7 +3,10 @@
 # Twelve children/boot bound the harness after an uncharacterised late refusal.
 # exec-order: assert-proven -- done follows all waits; task/page snapshots prove cleanup.
 vgate_name live-k4o "k4o CLI host goldens, explicit refusals and resource budgets"
-vgate_share arm
+# M221b (#4050): static scan — the share carries fixtures in and
+# evidence/goldens out only; no file-channel transport semantics are the
+# behavior under test.
+vgate_share arm-virtiofs
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_fmt user/zig/k4o.zig user/zig/k4o/*.zig
 vgate_repeat 1

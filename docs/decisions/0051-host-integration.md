@@ -900,3 +900,36 @@ seam instead — stated, not discovered mid-flight.)
   the pipe, and the audit receipts (which keep landing regardless)
   record that the freeze happened. A guest-directed imperative stays a
   non-goal.
+
+## M221b amendment (#4050): the carrier is the armed share, not the custom transport
+
+D1's "signed lane files over `--cvc-file`" decision is a decision about the
+**file carrier**, not about custom-virtio queue 5. The lane records are
+ordinary signed files under the share root; either host file transport can
+carry them unchanged:
+
+- `--cvc-file` remains valid and keeps its existing precedence when both
+  transports are armed;
+- `--virtio-fs` carries the same `/host` tree on Apple's standard,
+  save/restore-eligible VirtioFS device;
+- a profile share reaches the lanes through whichever of those two
+  transports the boot armed.
+
+The runner therefore resolves one armed host share for every host-integration
+lane (`clip`, `drop`, `notify`, `outbox`, `speech`, `print`) instead of
+testing `cvcFileEnabled`. No share is still a fatal argument error, now naming
+all three honest provisions (`--cvc-file`, `--virtio-fs`, or a profile share).
+The envelope, credential, consent, epoch/seq, bounds, byte-silence, and
+never-logged rules are unchanged; this amendment moves no input onto the
+channel. The seat's cadence is the one this ADR already states: the focused
+key path polls inbound lane records at the gesture, while outbound emits stay
+inside the once-per-heartbeat composite tick; damage passes never emit. That
+cadence pin keeps the share transport from becoming a per-input-event lane
+clock and changes no record semantics. Because the credential's app binding
+is evaluated against the share's `OWNERS.TXT`, a VirtioFS-only boot loads
+that ownership metadata at the same post-probe arming point the custom
+transport already used, then reloads the secret/grant stores in the queue-5
+order so their by-construction secret class survives the ownership-table
+reset (a both-armed boot still reloads the custom channel's file).
+`live-hostint` is the VirtioFS-armed acceptance leg set, while the per-lane
+custom-virtio gates continue to pin the legacy transport.

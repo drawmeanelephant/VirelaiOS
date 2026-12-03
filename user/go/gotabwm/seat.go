@@ -787,6 +787,11 @@ func compositeTick(scan []byte, ticks uint64, presents *int) {
 	// gestures live. It runs before the paint so this pass's own present
 	// cannot arm what it is about to show for the first time.
 	armSecretAsk()
+	// M108b (#2325): the heartbeat lane pass runs before the chrome paint so
+	// a host-sourced clipboard write this tick is already badged on the same
+	// presented frame. Damage passes never emit; input gestures poll inbound
+	// only. Every outbound emit keeps the lane's one-per-heartbeat rate bound.
+	hostintSeatTick()
 	presented := compositePaint(scan, ticks, presents)
 	if restoreWitnessMode && presented && ticks%8 == 0 {
 		vi.ConsoleLine(restoreWitnessLine())
@@ -890,10 +895,6 @@ func compositePaint(scan []byte, ticks uint64, presents *int) (presented bool) {
 		railPx = paintRail(scan, vi.ScanoutWidth, vi.ScanoutHeight, RailHeight, &tabs, railHover, railCloseHover)
 		markRail()
 	}
-	// M108b (#2325): the lane pass runs before the chrome paint so a
-	// host-sourced clipboard write this tick is already badged on the same
-	// presented frame.
-	hostintSeatTick()
 	// M109e (#2401): the agent watch runs in the same lane pass — a
 	// session receipt seen this tick is badged on the same frame.
 	agentSeatTick()
@@ -1182,7 +1183,7 @@ func consumeSeatEvent(e vi.Event) bool {
 		// user pastes with ctrl-v would otherwise sit unapplied for up to a
 		// full tick after their gesture. Per-key polling makes the lane
 		// land within the keystroke that asked for it.
-		hostintSeatTick()
+		hostintLanePoll()
 		// Yield only when the launcher is closed: a hosted client (GOEDIT
 		// ctrl-s) needs a scheduling slice to drain KEY_DOWN before the
 		// next virtio chord. #2260: this used to park a whole scheduler
