@@ -67,9 +67,6 @@ func cmdCommit(fs FS, root string, uuidGen *UUIDGen, args []string) error {
 	if err != nil {
 		return err
 	}
-	if len(stage) == 0 {
-		return refuse("nothing_to_commit", "")
-	}
 	if idx.ChangeCount+1 > MaxChanges {
 		return refuse("store_too_large", "changes")
 	}
@@ -81,12 +78,48 @@ func cmdCommit(fs FS, root string, uuidGen *UUIDGen, args []string) error {
 		return err
 	}
 	defer sshlib.Wipe(seed[:])
+	manifestSeed := seed
 
 	st, _, err := LoadStream(fs, root, ws.Stream)
 	if err != nil {
 		return err
 	}
 	expectedHead := copyStrPtr(st.Head)
+
+	// The rev-4 inventory is independent of semantic staging: commit walks the
+	// complete workspace so comment-only bytes, assets, scripts, deletions, and
+	// unsupported entries are signed even when the atom Op set is empty.
+	inventory, err := CaptureInventory(fs, root, ws.Src)
+	if err != nil {
+		return err
+	}
+	inventoryChanged := false
+	if expectedHead == nil {
+		inventoryChanged = len(inventory) != 0
+	} else {
+		// A fork's initial head lives in the origin stream's log, and the
+		// manifest log is keyed by the Change's own stream rather than by the
+		// workspace's current stream.
+		parentStream := st.ID
+		allChanges, err := LoadAllStreamChanges(fs, root, idx)
+		if err != nil {
+			return err
+		}
+		for i := range allChanges {
+			if allChanges[i].ID == *expectedHead {
+				parentStream = allChanges[i].Stream
+				break
+			}
+		}
+		parentManifest, err := FindManifest(fs, root, parentStream, *expectedHead)
+		if err != nil {
+			return err
+		}
+		inventoryChanged = parentManifest == nil || !ManifestFilesEqual(parentManifest.Files, inventory)
+	}
+	if len(stage) == 0 && !inventoryChanged {
+		return refuse("nothing_to_commit", "")
+	}
 
 	ts, err := uuidGen.NowMs()
 	if err != nil {
@@ -109,18 +142,33 @@ func cmdCommit(fs FS, root string, uuidGen *UUIDGen, args []string) error {
 	if err := signChangeWithSeed(&c, seed[:]); err != nil {
 		return err
 	}
+	manifest := Manifest{Stream: st.ID, Change: c.ID, Files: inventory}
+	if err := SignManifestWithSeed(&manifest, manifestSeed[:]); err != nil {
+		sshlib.Wipe(manifestSeed[:])
+		return err
+	}
+	sshlib.Wipe(manifestSeed[:])
+	if _, err := MarshalManifestLine(&manifest); err != nil {
+		return err
+	}
 
 	if beforeCommitAppend != nil {
 		beforeCommitAppend()
 	}
 
 	// Commit order: (1) append Change + FileSync, (2) rewrite Stream record,
-	// (3) remove STAGE.jsonl.
+	// (3) append the signed inventory, (4) remove STAGE.jsonl.
 	if _, err := AppendStreamChange(fs, root, st.ID, expectedHead, c); err != nil {
 		return err
 	}
-	if err := fs.Remove(workspaceStagePath(root, ws.Name)); err != nil {
+	if err := AppendManifest(fs, root, &manifest); err != nil {
 		return err
+	}
+	stagePath := workspaceStagePath(root, ws.Name)
+	if fs.Exists(stagePath) {
+		if err := fs.Remove(stagePath); err != nil {
+			return err
+		}
 	}
 
 	parentStr := "none"

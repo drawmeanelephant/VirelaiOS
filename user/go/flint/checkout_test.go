@@ -217,6 +217,20 @@ func TestCheckoutBodyMissing(t *testing.T) {
 	h.runCmd("add", "/host/src")
 	h.runCmd("commit", "-m", "base")
 
+	// Removing the manifest makes this head stand in for a pre-content
+	// revision; checkout must then use the legacy Atom lane, whose flat blob
+	// files the loop below removes.
+	wsBytes, err := h.fs.ReadFile(workspaceConfigPath(h.root, "w"), MaxFileReadBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ws Workspace
+	if err := json.Unmarshal(wsBytes, &ws); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.fs.Remove(ManifestLogPath(h.root, ws.Stream)); err != nil {
+		t.Fatal(err)
+	}
 	entries, err := h.fs.List(blobsDir(h.root))
 	if err != nil {
 		t.Fatal(err)

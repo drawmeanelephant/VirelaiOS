@@ -266,6 +266,48 @@ for those verbs therefore prints whether the peer is genuinely pre-content
 wire this client does not yet implement; in both cases the transfer is
 visibly degraded to history-only rather than silently omitting content.
 
+**M218b amendment — complete local signed inventories.** `flint commit` now
+writes the rev-4-shaped inventory lane locally, independently of whether the
+semantic staged Op set is empty. The inventory walk covers every regular file
+under the workspace source root, not only paths accepted by `parser.ForPath`;
+paths are normalized relative slash paths sorted bytewise in the signed
+manifest. Each in-bounds regular file is stored by exact-byte SHA-256 in
+sharded `blobs/<2hex>/<62hex>` and bound as `{path, blob, bytes, mode}`. A
+non-regular entry is explicit `{blob:null, bytes:0, mode:0,
+reason:"unsupported"}`; a file over the rev-4 1,800,000-byte blob bound is
+explicit `{blob:null, reason:"too_large"}` with its observed size and mode.
+Null
+blob rows are inventory facts, never silent omissions, and checkout refuses
+`blob_missing <path>` before writing a partial tree.
+
+Content-only revisions therefore follow the pinned upstream semantics: a
+deletion of a non-source file, a comment-only source edit, or any other exact
+byte change can commit with `ops:[]` when the semantic Atom table did not
+move. A byte-identical tree with no staged Ops still refuses
+`nothing_to_commit`. Existing signed Changes are never rewritten. A revision
+without a manifest — including all genuinely pre-content history — remains on
+the M215 Atom/file-body dual-read path, so its `body_missing` and
+`blob_missing` refusals stay explicit. The M215 Atom bodies remain required
+for semantic merge because a merge can synthesize a file version that never
+existed verbatim. Merge-created Changes capture the merged tree into the same
+manifest lane after materialization.
+
+Manifest lines are Ed25519-signed by the Change author. The signed preimage is
+upstream's `flint-manifest-v1\n` domain plus the canonical JSON object in
+`stream`, `change`, `author`, `files` order (`sig` excluded). Checkout accepts
+a manifest only when it is bound to the head Change id/stream and author and
+both the Change and manifest signatures verify; because a bare fork's first
+head is signed for its origin stream, that lookup follows the head Change's
+own stream rather than the checkout stream's name. The inventory reader
+requires every row's `path`, `blob`, `bytes`, and `mode` fields to be present
+and authenticates every content-addressed blob before the first destination
+write. Existing link-like or non-directory destination prefixes refuse
+`path_unsafe` before writes rather than letting a manifest write escape
+through them. Occupied content slots are first-write-wins:
+exact bytes are reused, while a mismatch is `blob_malformed` and fails before
+history or checkout writes. The remote transport of these manifests remains
+M218c; this amendment establishes the local store and checkout semantics only.
+
 - **Index.** Every invocation scans `streams/` and its own workspace into
   Go maps: Changes by id, Streams by id and by name, Atoms by id and by
   `(file, kind, name)`. There is no query engine; FLINT M1 builds one on these
@@ -275,7 +317,9 @@ visibly degraded to history-only rather than silently omitting content.
   The store holds at most 4096 Atoms per workspace and 4096 Changes. Past
   a bound, FLINT refuses with `store_too_large`, naming the bound.
 - **Commit order.** (1) Append the Change line, then `FileSync`.
-  (2) Rewrite the Stream record. (3) Remove `STAGE.jsonl`. On load, the log
+  (2) Rewrite the Stream record. (3) Append the signed complete-inventory
+  manifest for content-bearing revisions. (4) Remove `STAGE.jsonl` when a
+  semantic stage existed. On load, the log
   is the truth. If the log's last Change has `parent == record.head`, the
   record is stale, so roll the head forward. A final line with no trailing
   `\n` is a torn append: refuse with `stream_torn` and never auto-truncate.

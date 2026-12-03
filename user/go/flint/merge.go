@@ -681,6 +681,7 @@ func cmdMerge(fs FS, root string, uuidGen *UUIDGen, args []string) int {
 		return runErr(err)
 	}
 	defer sshlib.Wipe(seed[:])
+	manifestSeed := seed
 
 	expectedHead := copyStrPtr(intoSt.Head)
 	mergedHead := copyStrPtr(fromSt.Head)
@@ -767,6 +768,23 @@ func cmdMerge(fs FS, root string, uuidGen *UUIDGen, args []string) int {
 	}
 	written, err := execMaterialization(fs, plans)
 	if err != nil {
+		return runErr(err)
+	}
+	// A merge Change is a revision too: once the merged tree is on disk,
+	// capture and append its complete inventory before publishing the merged
+	// Atom table as the workspace state.
+	inventory, err := CaptureInventory(fs, root, ws.Src)
+	if err != nil {
+		sshlib.Wipe(manifestSeed[:])
+		return runErr(err)
+	}
+	manifest := Manifest{Stream: intoSt.ID, Change: c.ID, Files: inventory}
+	if err := SignManifestWithSeed(&manifest, manifestSeed[:]); err != nil {
+		sshlib.Wipe(manifestSeed[:])
+		return runErr(err)
+	}
+	sshlib.Wipe(manifestSeed[:])
+	if err := AppendManifest(fs, root, &manifest); err != nil {
 		return runErr(err)
 	}
 	if err := WriteWorkspaceAtoms(fs, root, ws.Name, updatedAtoms); err != nil {

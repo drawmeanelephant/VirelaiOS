@@ -118,9 +118,12 @@ outside upstream numbering, so the integer cannot describe them.
 
 Migration is additive and dual-read. Existing signed Changes, stream logs,
 Atom tables, and `blobs/` entries are never rewritten for protocol
-migration. The legacy lane remains valid for guest-to-guest transfers while
-M218b inventories complete coverage and M218c implements the upstream rev-4
-wire. During the transition:
+migration. M218b establishes the rev-4-shaped local inventory lane: each
+commit or merge revision receives a signed complete manifest; regular files
+use exact-byte SHA-256 ids under sharded `blobs/<2hex>/<62hex>`, while
+unsupported and oversized entries are explicit null-blob rows. The legacy
+M215 lane remains valid for semantic merge and guest-to-guest transfers
+while M218c implements the upstream rev-4 wire. During the transition:
 
 - a rev-3-or-older peer that answers `usage` for a legacy blob verb is a
   history-only peer; history may transfer, but content is unavailable;
