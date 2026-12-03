@@ -325,6 +325,8 @@
 //          [--net-tcp-connect-mac <hex>] (M50 TS4 replay: send this
 //           pre-recorded MAC line instead of computing one)
 //          [--net-tcp-connect-ssh-exec <cmd>] [--net-tcp-connect-ssh-user <name>]
+//          [--net-tcp-connect-ssh-direct <host>:<port>]
+//          [--net-tcp-connect-ssh-userkey-file <hex-file>]
 //          [--net-tcp-connect-ssh-pty <cols>x<rows>]
 //          [--net-tcp-connect-ssh-keys <file>]
 //          [--net-tcp-connect-ssh-rekeys <n>]
@@ -1519,6 +1521,32 @@ while idx < arguments.count {
     } else if arg == "--net-tcp-connect-ssh-user", idx + 1 < arguments.count {
         netTcpConnectSSHUser = arguments[idx + 1]
         idx += 2
+    } else if arg == "--net-tcp-connect-ssh-direct", idx + 1 < arguments.count {
+        // M220c (#4047): open one direct-tcpip channel instead of a session.
+        let token = arguments[idx + 1]
+        let halves = token.split(separator: ":", omittingEmptySubsequences: false)
+        guard halves.count == 2, !halves[0].isEmpty,
+              let port = UInt32(halves[1]), port > 0, port <= 65535
+        else {
+            fail("--net-tcp-connect-ssh-direct requires <host>:<port>, got '\(token)'.")
+        }
+        netTcpConnectSSHDirectTarget = (String(halves[0]), port)
+        idx += 2
+    } else if arg == "--net-tcp-connect-ssh-userkey-file", idx + 1 < arguments.count {
+        // M220c: the private seed travels by path, never as argv text the
+        // runner log can echo. The file holds exactly one hex Ed25519 seed.
+        let path = arguments[idx + 1]
+        do {
+            let text = try String(contentsOfFile: path, encoding: .utf8)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let seed = SSHFixtures.hex(text), seed.count == 32 else {
+                fail("--net-tcp-connect-ssh-userkey-file '\(path)' does not hold a 32-byte hex Ed25519 seed.")
+            }
+            netTcpConnectSSHUserSeed = seed
+        } catch {
+            fail("--net-tcp-connect-ssh-userkey-file could not read '\(path)': \(error).")
+        }
+        idx += 2
     } else if arg == "--net-tcp-connect-after", idx + 1 < arguments.count {
         netTcpConnectAfter = arguments[idx + 1]
         idx += 2
@@ -2341,16 +2369,19 @@ if netTcpConnectGuestIP != nil, netCapturePath == nil {
 if nativeSocketProbeMode != nil && (netCapturePath == nil || netNatEnabled || netTcpConnectGuestIP != nil) {
     fail("--net-native-preview requires hermetic --net, no NAT or other connecting peer")
 }
-if netTcpConnectStreamExec != nil && (netTcpClients.isEmpty || netTcpClients.first!.sshMode || !netTcpClients.first!.payload.isEmpty || netNatEnabled) {
-    fail("--net-tcp-connect-stream requires --net-tcp-connect <ip>:<port> with --net; no SSH, payload, or NAT")
+if netTcpConnectStreamExec != nil && (netTcpClients.isEmpty || (netTcpClients.first!.sshMode && netTcpConnectSSHDirectTarget == nil) || !netTcpClients.first!.payload.isEmpty || netNatEnabled) {
+    fail("--net-tcp-connect-stream requires --net-tcp-connect <ip>:<port> with --net; no payload or NAT; SSH streams require --net-tcp-connect-ssh-direct")
 }
 if netTcpConnectStreamExec == nil && (!netTcpConnectStreamArgs.isEmpty || netTcpConnectIntruder) {
     fail("--net-tcp-connect-stream-arg and --net-tcp-connect-intruder require --net-tcp-connect-stream")
 }
-if netTcpConnectSSHPty != nil || netTcpConnectSSHKeys != nil || netTcpConnectSSHSessionFile != nil || netTcpConnectSSHRekeys != 0 {
+if netTcpConnectSSHPty != nil || netTcpConnectSSHKeys != nil || netTcpConnectSSHSessionFile != nil || netTcpConnectSSHRekeys != 0 || netTcpConnectSSHDirectTarget != nil {
     guard netTcpConnectSSHMode else {
-        fail("--net-tcp-connect-ssh-pty/-ssh-keys/-ssh-rekeys/-ssh-session-file require a :ssh --net-tcp-connect target.")
+        fail("--net-tcp-connect-ssh-pty/-ssh-keys/-ssh-rekeys/-ssh-session-file/-ssh-direct require a :ssh --net-tcp-connect target.")
     }
+}
+if netTcpConnectSSHDirectTarget != nil && (netTcpConnectSSHPty != nil || netTcpConnectSSHKeys != nil) {
+    fail("--net-tcp-connect-ssh-direct is a data-only channel; it cannot combine with --net-tcp-connect-ssh-pty/-ssh-keys.")
 }
 if netTcpConnectSSHKeys != nil && netTcpConnectSSHPty == nil {
     fail("--net-tcp-connect-ssh-keys requires --net-tcp-connect-ssh-pty <cols>x<rows> (the script drives a live shell).")
@@ -3665,7 +3696,8 @@ if let guestIP = netTcpConnectGuestIP, let guestPort = netTcpConnectPort {
     }
     if netTcpConnectSSHMode {
         let ptyDesc = netTcpConnectSSHPty.map { " pty=\($0.cols)x\($0.rows)" } ?? ""
-        print("NET-TCP-CONNECT-SSH: ENABLED (M70g G1, #1491) user=\(netTcpConnectSSHUser) exec=\(netTcpConnectSSHExec.debugDescription) hostpin=\(SSHFixtures.hexString(netTcpConnectSSHHostPin))\(ptyDesc) rekeys=\(netTcpConnectSSHRekeys)")
+        let directDesc = netTcpConnectSSHDirectTarget.map { " direct=\($0.host):\($0.port)" } ?? ""
+        print("NET-TCP-CONNECT-SSH: ENABLED (M70g G1, #1491) user=\(netTcpConnectSSHUser) exec=\(netTcpConnectSSHExec.debugDescription) hostpin=\(SSHFixtures.hexString(netTcpConnectSSHHostPin))\(ptyDesc)\(directDesc) rekeys=\(netTcpConnectSSHRekeys)")
         if let path = netTcpConnectSSHSessionFile {
             print("NET-TCP-CONNECT-SSH: session capture -> \(path) (M168f, #2962)")
         }

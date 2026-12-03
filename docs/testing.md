@@ -811,6 +811,48 @@ simulation. The `gosh.run` capture contract is pinned as observed
 stdout; an external app's fd-1 output bypasses it and `AGENTD.OUT` is
 written empty; a pipeline naming an external refuses before any write.
 
+## Authenticated remote framebuffer (M220, issue #4044)
+
+`live-rfb-ssh` is the M220c class-B end-to-end gate for the bounded local
+authenticated remote-desktop journey. It boots `GOTABWM.ELF --rfb-ssh` (run
+01 with `--input`), provisions the seat's app-bound Ed25519 host key plus one
+authorized client key, and drives the runner's existing pure byte-stream SSH
+client to the seat's SSH listener. The client pins the host key, completes
+publickey authentication, opens exactly one `direct-tcpip` channel to the
+logical `virelai-rfb:5900` target, and pipes the decrypted channel to the
+independent `rfbprobe` stdin/stdout harness. The probe validates the RFB
+handshake and Calc's pinned 16x16 button patch, then injects the armed
+Ctrl+Space and pointer input; the gate compares guest-side frame/input and
+launcher receipts and also preserves the decrypted channel bytes as a binary
+artifact that starts with `RFB 003.008\n` and contains the Calc patch update
+header.
+
+Four independent boots separate positive and negative evidence:
+
+| run | proves |
+|-----|--------|
+| 01 | pinned host key + authorized key -> `direct-tcpip` -> RFB frames + armed input, while a direct TCP SYN to bare 5900 never completes and no None/VeNCrypt listener marker exists |
+| 02 | an unauthorized client key is refused during publickey authentication before any channel open |
+| 03 | a valid client key still cannot open the non-allowlisted `127.0.0.1:5900` target (`administratively prohibited`) |
+| 04 | `--rfb-ssh` without `--input` remains a framed view-only session: key and pointer events are dropped with the named view-only receipt |
+
+The spec scans runner output and serial for every private seed used in the
+posture; private client keys are passed to the runner by file path, never as
+argv text. Host prerequisites are the guest ELFs and probe:
+
+```bash
+bash tools/go/build-gotabwm.sh
+bash tools/go/build-gocalc.sh
+bash tools/go/rfbprobe/build.sh
+just gate live-rfb-ssh
+```
+
+`live-rfb` remains the regression control for the hermetic raw/None and
+VeNCrypt lanes. `live-rfb-ssh` does not claim a product VNC server: it is one
+authenticated local client, one bounded channel, one framebuffer target, with
+no general TCP proxying, reverse forwarding, password security type,
+clipboard, audio, multi-viewer, or boot-autostart claim.
+
 ## Virtio GPU 3D (M102, issue #2160)
 
 `live-gpu3d` is the M102f2 class-B acceptance gate: eight independent

@@ -21,6 +21,22 @@ import CryptoKit
 import Foundation
 
 public final class SSHClient {
+    /// RFC 4254 §7.2 direct-tcpip target. Host/Port are admission input for
+    /// the server; the originator fields are wire provenance only.
+    public struct DirectTCPIPTarget: Equatable {
+        public var host: String
+        public var port: UInt32
+        public var originatorHost: String
+        public var originatorPort: UInt32
+
+        public init(host: String, port: UInt32, originatorHost: String, originatorPort: UInt32) {
+            self.host = host
+            self.port = port
+            self.originatorHost = originatorHost
+            self.originatorPort = originatorPort
+        }
+    }
+
     public struct Config {
         /// The client's `ssh-ed25519` seed (32 bytes).
         public var userKeySeed: [UInt8]
@@ -28,6 +44,9 @@ public final class SSHClient {
         public var hostPublicKey: [UInt8]
         public var user: String
         public var execCommand: String
+        /// M220c (#4047): when set the one channel is direct-tcpip to this
+        /// target instead of a session. The channel carries bytes only.
+        public var directTarget: DirectTCPIPTarget?
         /// M168f (#2962): when set the channel request is `pty-req`
         /// (TERM=xterm-256color) + `shell` instead of `exec`.
         public var pty: (cols: UInt32, rows: UInt32)?
@@ -46,6 +65,7 @@ public final class SSHClient {
             hostPublicKey: [UInt8],
             user: String = "alice",
             execCommand: String = "echo VIRELAI-SSH-SERVER-OK-ARGV2",
+            directTarget: DirectTCPIPTarget? = nil,
             pty: (cols: UInt32, rows: UInt32)? = nil,
             keyScript: SSHKeyScript? = nil,
             rekeysBeforeChannel: Int = 0,
@@ -57,6 +77,7 @@ public final class SSHClient {
             self.hostPublicKey = hostPublicKey
             self.user = user
             self.execCommand = execCommand
+            self.directTarget = directTarget
             self.pty = pty
             self.keyScript = keyScript
             self.rekeysBeforeChannel = rekeysBeforeChannel
@@ -123,6 +144,10 @@ public final class SSHClient {
     private var localWindowLeft: UInt32 = SSHServer.localWindow
     private var windowConsumed: UInt32 = 0
     private var pendingData: [UInt8] = []
+    // The direct-tcpip half-close is queued behind window-blocked data;
+    // sending EOF early would invert the byte stream's wire order.
+    private var directInputEOFRequested = false
+    private var directInputEOFSent = false
     private var keyScript: SSHKeyScript?
     private var scriptCursor = 0
     private var scriptDoneLogged = false
@@ -158,6 +183,33 @@ public final class SSHClient {
         guard phase != .failed, phase != .closed else { return [] }
         input.append(contentsOf: data)
         process()
+        return drainOut()
+    }
+
+    /// Queue bytes on a confirmed direct-tcpip channel and return any freshly
+    /// sealed wire bytes. The caller serializes this with feed(_:) — the
+    /// state machine is intentionally pure, not internally locked.
+    public func writeDirectTCPIPData(_ data: [UInt8]) -> [UInt8] {
+        guard phase == .encrypted, config.directTarget != nil, channelOpen,
+              !data.isEmpty, !directInputEOFRequested
+        else { return [] }
+        queueChannelData(data)
+        return drainOut()
+    }
+
+    /// Half-close client→server input on a direct-tcpip channel. EOF is
+    /// emitted only after every queued CHANNEL_DATA byte has entered the
+    /// wire window; the server's channel close remains the connection end.
+    public func endDirectTCPIPInput() -> [UInt8] {
+        guard phase == .encrypted, config.directTarget != nil, channelOpen,
+              !directInputEOFRequested
+        else { return [] }
+        directInputEOFRequested = true
+        flushPendingData()
+        return drainOut()
+    }
+
+    private func drainOut() -> [UInt8] {
         let result = out
         out.removeAll(keepingCapacity: true)
         return result
@@ -445,6 +497,19 @@ public final class SSHClient {
     private func sendChannelOpen() {
         var open = SSHWriter()
         open.byte(SSHServer.msgChannelOpen)
+        if let target = config.directTarget {
+            open.string("direct-tcpip")
+            open.uint32(localChannel)
+            open.uint32(SSHServer.localWindow)
+            open.uint32(SSHServer.localMaxPacket)
+            open.string(target.host)
+            open.uint32(target.port)
+            open.string(target.originatorHost)
+            open.uint32(target.originatorPort)
+            sendPacket(open.bytes)
+            log("channel-open direct-tcpip \(target.host):\(target.port)")
+            return
+        }
         open.string(SSHServer.sessionType)
         open.uint32(localChannel)
         open.uint32(SSHServer.localWindow)
@@ -528,6 +593,13 @@ public final class SSHClient {
         return w.bytes
     }
 
+    static func channelEOFPayload(recipient: UInt32) -> [UInt8] {
+        var w = SSHWriter()
+        w.byte(SSHServer.msgChannelEof)
+        w.uint32(recipient)
+        return w.bytes
+    }
+
     private func sendPtyRequest(cols: UInt32, rows: UInt32) {
         sendPacket(Self.ptyRequestPayload(recipient: serverChannel, cols: cols, rows: rows))
         outstandingRequest = .ptyReq
@@ -551,6 +623,11 @@ public final class SSHClient {
             ))
             pendingData.removeFirst(n)
             remoteWindow -= UInt32(n)
+        }
+        if config.directTarget != nil && directInputEOFRequested && pendingData.isEmpty && !directInputEOFSent {
+            sendPacket(Self.channelEOFPayload(recipient: serverChannel))
+            directInputEOFSent = true
+            log("direct-tcpip input eof")
         }
     }
 
@@ -722,12 +799,31 @@ public final class SSHClient {
             remoteMaxPacket = maxPacket
             serverChannel = sender
             channelOpen = true
-            log("channel confirmed remote=\(sender)")
-            if let pty = config.pty {
-                sendPtyRequest(cols: pty.cols, rows: pty.rows)
+            if config.directTarget != nil {
+                log("direct-tcpip channel open remote=\(sender)")
             } else {
-                sendExec()
+                log("channel confirmed remote=\(sender)")
+                if let pty = config.pty {
+                    sendPtyRequest(cols: pty.cols, rows: pty.rows)
+                } else {
+                    sendExec()
+                }
             }
+        case SSHServer.msgChannelOpenFailure:
+            var r = SSHReader(payload)
+            _ = try? r.byte()
+            guard let recip = try? r.uint32(), recip == localChannel,
+                  let reason = try? r.uint32(),
+                  let messageBytes = try? r.string(),
+                  let _ = try? r.string(),
+                  r.remaining == 0
+            else {
+                fail("malformed channel open failure")
+                return
+            }
+            let message = String(decoding: messageBytes, as: UTF8.self)
+            log("channel open refused reason=\(reason) message=\(message)")
+            phase = .closed
         case SSHServer.msgChannelSuccess:
             switch outstandingRequest {
             case .ptyReq:

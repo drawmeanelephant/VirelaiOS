@@ -799,13 +799,16 @@ final class VSSHTests: XCTestCase {
     /// verified pty-req, with every step asserted. Returns after the
     /// client emitted pty-req; the test then grants or refuses it.
     private func ptyHandshake(
-        script: SSHKeyScript? = nil, cols: UInt32 = 80, rows: UInt32 = 24
+        script: SSHKeyScript? = nil, cols: UInt32 = 80, rows: UInt32 = 24,
+        directTarget: SSHClient.DirectTCPIPTarget? = nil,
+        confirmOpen: Bool = true
     ) throws -> (client: SSHClient, srv: PtyTestServer) {
         let client = SSHClient(config: SSHClient.Config(
             userKeySeed: hex(SSHFixtures.userKeySeedHex),
             hostPublicKey: hex(SSHFixtures.hostPublicKeyHex),
             user: "alice",
-            pty: (cols: cols, rows: rows),
+            directTarget: directTarget,
+            pty: directTarget == nil ? (cols: cols, rows: rows) : nil,
             keyScript: script,
             cookieOverride: hex("0102030405060708090a0b0c0d0e0f00"),
             ephemeralOverride: hex(Self.aliceSecretHex)
@@ -888,12 +891,26 @@ final class VSSHTests: XCTestCase {
         XCTAssertEqual(pkts.count, 1)
         var or = SSHReader(pkts[0])
         XCTAssertEqual(try or.byte(), SSHServer.msgChannelOpen)
-        XCTAssertEqual(try or.stringUTF8(), "session")
-        XCTAssertEqual(try or.uint32(), 0)
-        XCTAssertEqual(try or.uint32(), SSHServer.localWindow)
-        XCTAssertEqual(try or.uint32(), SSHServer.localMaxPacket)
+        if let target = directTarget {
+            XCTAssertEqual(try or.stringUTF8(), "direct-tcpip")
+            XCTAssertEqual(try or.uint32(), 0)
+            XCTAssertEqual(try or.uint32(), SSHServer.localWindow)
+            XCTAssertEqual(try or.uint32(), SSHServer.localMaxPacket)
+            XCTAssertEqual(try or.stringUTF8(), target.host)
+            XCTAssertEqual(try or.uint32(), target.port)
+            XCTAssertEqual(try or.stringUTF8(), target.originatorHost)
+            XCTAssertEqual(try or.uint32(), target.originatorPort)
+            XCTAssertEqual(or.remaining, 0)
+        } else {
+            XCTAssertEqual(try or.stringUTF8(), "session")
+            XCTAssertEqual(try or.uint32(), 0)
+            XCTAssertEqual(try or.uint32(), SSHServer.localWindow)
+            XCTAssertEqual(try or.uint32(), SSHServer.localMaxPacket)
+        }
+        guard confirmOpen else { return (client, srv) }
 
-        // OPEN_CONFIRMATION → the §6.2 pty-req, every field asserted.
+        // OPEN_CONFIRMATION → the §6.2 pty-req, every field asserted. A
+        // direct-tcpip channel instead becomes a byte stream immediately.
         var oc = SSHWriter()
         oc.byte(SSHServer.msgChannelOpenConfirmation)
         oc.uint32(0)
@@ -901,6 +918,11 @@ final class VSSHTests: XCTestCase {
         oc.uint32(1 << 17)
         oc.uint32(32768)
         pkts = srv.open(client.feed(srv.packet(oc.bytes)))
+        if directTarget != nil {
+            XCTAssertEqual(pkts.count, 0)
+            XCTAssertTrue(client.events.contains { $0.contains("direct-tcpip channel open remote=42") })
+            return (client, srv)
+        }
         XCTAssertEqual(pkts.count, 1)
         var pr = SSHReader(pkts[0])
         XCTAssertEqual(try pr.byte(), SSHServer.msgChannelRequest)
@@ -933,6 +955,58 @@ final class VSSHTests: XCTestCase {
         // With an `after` op armed the client waits on the stream.
         XCTAssertEqual(pkts.count, 0)
         XCTAssertTrue(client.events.contains { $0.contains("shell granted; pty session live") })
+    }
+
+
+    func testClientDirectTCPIPDataAndInputEOF() throws {
+        let target = SSHClient.DirectTCPIPTarget(
+            host: "virelai-rfb", port: 5900,
+            originatorHost: "10.0.0.2", originatorPort: 12345
+        )
+        let (client, srv) = try ptyHandshake(directTarget: target)
+
+        // Probe output becomes CHANNEL_DATA to the server channel; input EOF
+        // is a second, ordered message. No session request is ever sent.
+        var wire = client.writeDirectTCPIPData(Array("RFB 003.008\n".utf8))
+        var pkts = srv.open(wire)
+        XCTAssertEqual(pkts.count, 1)
+        var data = SSHReader(pkts[0])
+        XCTAssertEqual(try data.byte(), SSHServer.msgChannelData)
+        XCTAssertEqual(try data.uint32(), 42)
+        XCTAssertEqual(try data.string(), Array("RFB 003.008\n".utf8))
+        XCTAssertEqual(data.remaining, 0)
+
+        wire = client.endDirectTCPIPInput()
+        pkts = srv.open(wire)
+        XCTAssertEqual(pkts, [SSHClient.channelEOFPayload(recipient: 42)])
+        XCTAssertTrue(client.events.contains { $0.contains("direct-tcpip input eof") })
+        XCTAssertTrue(client.writeDirectTCPIPData(Array("late".utf8)).isEmpty)
+
+        // Server→viewer bytes accumulate as the decrypted stream artifact.
+        _ = client.feed(srv.channelData(Array("RFB server bytes".utf8)))
+        XCTAssertEqual(client.stdout, Array("RFB server bytes".utf8))
+        XCTAssertFalse(client.failed)
+    }
+
+    func testClientDirectTCPIPReportsOpenRefusalWithoutProtocolFailure() throws {
+        let target = SSHClient.DirectTCPIPTarget(
+            host: "127.0.0.1", port: 5900,
+            originatorHost: "10.0.0.2", originatorPort: 12345
+        )
+        let (client, srv) = try ptyHandshake(directTarget: target, confirmOpen: false)
+        var failure = SSHWriter()
+        failure.byte(SSHServer.msgChannelOpenFailure)
+        failure.uint32(0)
+        failure.uint32(1)
+        failure.string("direct-tcpip target refused")
+        failure.string("en")
+        let out = client.feed(srv.packet(failure.bytes))
+        XCTAssertTrue(out.isEmpty)
+        XCTAssertTrue(client.isClosed)
+        XCTAssertFalse(client.failed)
+        XCTAssertTrue(client.events.contains {
+            $0.contains("channel open refused reason=1 message=direct-tcpip target refused")
+        })
     }
 
     func testClientPtySessionScriptedKeys() throws {

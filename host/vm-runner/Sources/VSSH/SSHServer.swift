@@ -107,6 +107,7 @@ public final class SSHServer {
     public static let msgUserauthSuccess: UInt8 = 52
     public static let msgChannelOpen: UInt8 = 90
     public static let msgChannelOpenConfirmation: UInt8 = 91
+    public static let msgChannelOpenFailure: UInt8 = 92
     public static let msgChannelWindowAdjust: UInt8 = 93
     public static let msgChannelData: UInt8 = 94
     public static let msgChannelEof: UInt8 = 96
