@@ -306,9 +306,10 @@ func TestRFBDeathReleasesHeldPointer(t *testing.T) {
 
 func rfbTestServer() *rfbServer {
 	return &rfbServer{
-		scan:      make([]byte, vi.ScanoutFbBytes),
-		presented: 1,
-		input:     make(chan remoteInput, rfbInputLimit),
+		scan:       make([]byte, vi.ScanoutFbBytes),
+		presented:  1,
+		input:      make(chan remoteInput, rfbInputLimit),
+		inputArmed: true,
 	}
 }
 

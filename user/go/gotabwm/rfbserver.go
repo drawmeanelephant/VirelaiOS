@@ -79,6 +79,8 @@ type rfbServer struct {
 	presented   uint64
 	input       chan remoteInput
 	closed      atomic.Bool
+	inputArmed  bool
+	viewOnlyLog uint8  // worker goroutine only: bit 1 key, bit 2 pointer
 	lastPoint   uint32 // seat goroutine only; release at this point on death
 	lastButtons uint8
 }
@@ -87,19 +89,27 @@ type rfbServer struct {
 // lane with its staged credential paths (share files the run sets up).
 type rfbConfig struct {
 	vencrypt           bool
+	ssh                bool
+	inputArm           bool
 	certPath, seedPath string
 	credPath           string
 }
 
 // rfbRequested parses the operator's opt-in. Exactly "--rfb-hermetic" is
-// the None lane; "--rfb-vencrypt CERT SEED CRED" is the TLS lane. Neither
-// is ever implied — no argument, no listener.
+// the None lane; "--rfb-vencrypt CERT SEED CRED" is the TLS lane;
+// "--rfb-ssh [--input]" is the authenticated seat lane. Neither is ever
+// implied — no argument, no listener. The SSH lane is view-only unless the
+// operator separately writes --input on the invocation.
 func rfbRequested(args []string) *rfbConfig {
 	switch {
 	case len(args) == 2 && args[1] == "--rfb-hermetic":
 		return &rfbConfig{}
 	case len(args) == 5 && args[1] == "--rfb-vencrypt":
 		return &rfbConfig{vencrypt: true, certPath: args[2], seedPath: args[3], credPath: args[4]}
+	case len(args) == 2 && args[1] == "--rfb-ssh":
+		return &rfbConfig{ssh: true}
+	case len(args) == 3 && args[1] == "--rfb-ssh" && args[2] == "--input":
+		return &rfbConfig{ssh: true, inputArm: true}
 	}
 	return nil
 }
@@ -112,6 +122,9 @@ func startRFB(args []string, scan []byte) *rfbServer {
 	if len(scan) != vi.ScanoutFbBytes {
 		vi.ConsoleLine("gotabwm: rfb scanout refused")
 		return nil
+	}
+	if cfg.ssh {
+		return startRFBSSH(cfg, scan)
 	}
 	var conn *vi.Conn
 	var err error
@@ -127,7 +140,7 @@ func startRFB(args []string, scan []byte) *rfbServer {
 		vi.ConsoleLine("gotabwm: rfb listen refused " + err.Error())
 		return nil
 	}
-	s := &rfbServer{scan: scan, input: make(chan remoteInput, rfbInputLimit)}
+	s := &rfbServer{scan: scan, input: make(chan remoteInput, rfbInputLimit), inputArmed: true}
 	if cfg.vencrypt {
 		vi.ConsoleLine(markerRFBListenTLS)
 	} else {
@@ -493,10 +506,16 @@ func (s *rfbServer) run(session *rfb.Session, ready func() (int64, int64), idle 
 			}
 			pending = &req
 		case rfb.KeyInput:
+			if !s.inputAllowed(rfb.KeyInput) {
+				continue
+			}
 			if e, ok := mods.key(msg.Key); ok && !s.enqueue(remoteInput{event: e, kind: rfb.KeyInput}) {
 				return rfbDropFlood
 			}
 		case rfb.PointerInput:
+			if !s.inputAllowed(rfb.PointerInput) {
+				continue
+			}
 			// ReadMessage already rejects coordinates outside the 1280x720
 			// session. Ignore wheel/extra button bits, which have no seat
 			// representation, without disconnecting an otherwise valid viewer.
@@ -521,6 +540,24 @@ func mergeRFBRequests(a, b rfb.Request) rfb.Request {
 		Incremental: a.Incremental && b.Incremental,
 		Rectangle:   rfb.Rectangle{X: x0, Y: y0, Width: x1 - x0, Height: y1 - y0},
 	}
+}
+
+// inputAllowed is the seat-authority boundary for remote input. A view-only
+// session stays alive and receives frames; each input kind is refused with
+// one named receipt instead of being silently swallowed or negotiated away.
+func (s *rfbServer) inputAllowed(kind rfb.MessageKind) bool {
+	if s.inputArmed {
+		return true
+	}
+	bit := uint8(1)
+	if kind == rfb.PointerInput {
+		bit = 2
+	}
+	if s.viewOnlyLog&bit == 0 {
+		s.viewOnlyLog |= bit
+		vi.ConsoleLine(markerRFBViewOnlyRefuse)
+	}
+	return false
 }
 
 func rfbDropReason(err error) string {

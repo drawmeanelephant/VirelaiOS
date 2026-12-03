@@ -232,8 +232,8 @@ Reused verbatim from the proven server, with one provisioning
 difference:
 
 - **Host key:** an Ed25519 seed in `SECRETS.TXT`, **app-bound to
-  `GOTABWM.ELF`** under a distinct key name (implementation card picks
-  it; `ssh-host-ed25519` stays GOSSHD's). GOSSHD's own key is not
+  `GOTABWM.ELF`** under the key name **`seat-rfb-host-ed25519`**
+  (`ssh-host-ed25519` stays GOSSHD's). GOSSHD's own key is not
   shared: separate image, separate credential, separate blast radius.
 - **Client auth:** `publickey` with `ssh-ed25519` against the existing
   `SSH/AUTHORIZED_KEYS` share file. No second identity file, no
@@ -279,15 +279,15 @@ consent layer the card asks for, built on the M97g-F4 precedent:
   keeps the session — a remote viewer may always watch; it may not
   silently drive.
 - **The arm is an explicit operator act**, not a negotiated client
-  request: a distinct start flag (e.g. serving flag plus `-input`;
-  exact argv is M220b's) — the same authority class as "whoever configures
-  and starts the seat." There is **no RFB-side or channel-side request
+  request: the arm is the separate argv token in
+  **`GOTABWM.ELF --rfb-ssh --input`** — the same authority class as
+  "whoever configures and starts the seat." There is **no RFB-side or channel-side request
   that can grant it**: a viewer asking for input authority is a refusal,
   not a negotiation.
 - **Visibility, per M97g-F4:** while any remote session is live the
-  seat paints a remote-session indicator in chrome it owns (rail/tray
-  state — the seat already renders indicators for exactly this class of
-  state). Remote control is never invisible to the person physically at
+  seat paints **`REMOTE`** in Accent in the clock panel's badge row;
+  when input authority is armed the indicator becomes **`REMOTE+`** in
+  Danger. Remote control is never invisible to the person physically at
   the machine, whose hardware input preempts and who can kill the mode
   outright. This is the clipboard-consent analog: seat as choke point
   **plus** user-visible signal.
@@ -332,7 +332,7 @@ landable with disjoint touches. The ratified split is:
 | Card | Deliverable | Touches (indicative) |
 |---|---|---|
 | **M220a #4045 — ratification + channel plane** | This amendment; `user/go/sshlib` grows `direct-tcpip` opens with a bounded target allowlist callback on the existing long-lived channel plane (window/adjust flow control, bidirectional data, EOF/half-close, close ordering). Class-A unit tests cover open/confirm, target refusal, malformed opens, window exhaustion, bidirectional data, and half-close. No seat or RFB wiring. | `user/go/sshlib/*`, `user/go/sshd/*`, this ADR |
-| **M220b #4046 — seat SSH endpoint + RFB session** | `GOTABWM.ELF` remote mode: explicit start flag, D2 posture checks, sshlib server profile, exact target `virelai-rfb`:5900 → in-process `rfb.Session`; view-only default, input arm flag, seat indicator while live, `authed` markers. Reuses `rfbserver.go`'s diff/input/drop machinery over a channel adapter. | `user/go/gotabwm/*`, `user/go/rfb/*`, this ADR |
+| **M220b #4046 — seat SSH endpoint + RFB session** | `GOTABWM.ELF` remote mode: explicit start flag, D2 posture checks, sshlib server profile, exact target `virelai-rfb`:5900 → in-process `rfb.Session`; view-only default, input arm flag, seat indicator while live, `authed` markers. Reuses `rfbserver.go`'s diff/input/drop machinery over a channel adapter. | `user/go/gotabwm/*`, `user/go/rfb/*`, `user/go/sshlib/*`, this ADR |
 | **M220c #4047 — class-B gate `live-rfb-ssh`** | Hermetic `--net` spec proving the authenticated path end to end: pinned host key + authorized client key → direct-tcpip → RFB handshake → pixels + armed input; negatives — bad client key refused before any channel, non-`virelai-rfb` target refused, view-only mode drops input, key material never logged; the None listener is **not** bound in these runs. | `tools/gate/specs/live-rfb-ssh.spec`, runner stream client if needed, `tools/gate/specs/live-rfb.spec`, `docs/testing.md` |
 
 **Explicit non-goals for the whole arc** (stated so no card "discovers"
@@ -354,6 +354,34 @@ them mid-flight):
 - No `session`/exec or `tcpip-forward` on the seat's endpoint in v1 —
   multiplexed shell-over-the-same-connection is a recorded possible
   extension, not a commitment.
+
+## D5a. M220b implementation facts
+
+The previously open implementation choices are now fixed:
+
+- **Argv.** `GOTABWM.ELF --rfb-ssh` starts the authenticated endpoint in
+  view-only posture. `GOTABWM.ELF --rfb-ssh --input` is the only input-armed
+  form. No other argv combination implies a listener.
+- **Listener.** The endpoint uses guest TCP port **2223** so it can coexist
+  with GOSSHD's 2222 listener within the bounded socket table. The SSH
+  channel target remains exactly `virelai-rfb`:5900; 5900 is the logical
+  in-process RFB target, not a second bare socket.
+- **Host key.** The app-bound secret name is **`seat-rfb-host-ed25519`**.
+  Its value is the hex-encoded Ed25519 seed shape sshlib already parses.
+- **Indicator.** The clock-panel badge is `REMOTE` in Accent for a live
+  view-only viewer and `REMOTE+` in Danger when input is armed.
+- **Server profile.** The seat sets sshlib's direct-only profile: session
+  opens are refused as unsupported channel types, and connection-protocol
+  messages before successful userauth fail the transport closed. The latter
+  is a shared sshlib enforcement fix, not a seat-local bypass: the channel
+  plane is authority-bearing and must never be reachable pre-auth.
+- **Measured size.** Before wiring, the prepared HEAD's `GOTABWM.ELF`
+  measured **3,342,496 B**. After the endpoint and sshlib enforcement work it
+  measures **3,473,568 B** (+131,072 B), under the current
+  `exec_image_max`/build ceiling of **33,554,432 B**. The older 2,097,152 B
+  figure in the original grounding is stale for the M72a gap-layout ELF
+  loader; the measurement is still recorded because the card made size an
+  explicit gate of entry.
 
 ## Consequences
 
@@ -377,12 +405,14 @@ them mid-flight):
 
 ## Risks and stop conditions
 
-- **ELF ceiling.** sshlib's server profile inside `GOTABWM.ELF` may push
-  the image over 2,097,152 B. Measure first (M220b gate of entry); if it
-  does not fit, profile the server to the RFB subset (no exec/GOSH
-  plumbing) — **copying sshlib is forbidden**; record any extraction as
-  an amendment here and in the claim's Touches. If it still does not
-  fit, stop and report; do not grow `exec_program_max` for this.
+- **ELF ceiling.** The original 2,097,152 B figure is stale: M72a's
+  gap-layout loader and the build script enforce 33,554,432 B, and the
+  pre-wiring seat already measured 3,342,496 B. M220b still measures and
+  reports the delta as a size risk (3,473,568 B after wiring). If growth
+  approaches the current loader ceiling, profile the server to the RFB
+  subset — **copying sshlib is forbidden**; record any extraction as an
+  amendment here and in the claim's Touches. Do not grow the loader bound
+  for this feature.
 - **Channel correctness is the risky code.** A half-implemented
   bidirectional channel can wedge a viewer or leak flow-control state;
   M220a's class-A matrix covers open/refusal, malformed opens, window
@@ -454,8 +484,8 @@ them mid-flight):
   `SSH/AUTHORIZED_KEYS` format; the M99f bounded socket table and
   coexisting listeners; no guest TCP loopback; bridged/LAN guest
   networking; the TLS 1.3 server half and M213c hermetic VeNCrypt lane;
-  the F4 consent rule; the 2 MiB ELF ceiling and AGENTD's observed
-  size.
+  the F4 consent rule; the M72a 32 MiB ELF loader ceiling and the seat
+  sizes recorded in D5a.
 - **Inferred (design judgment, not measurement):** `direct-tcpip` is
   the right channel shape for stock tooling; the in-seat SSH endpoint
   fits the ELF ceiling with profiling (flagged as M220b's entry
@@ -463,7 +493,7 @@ them mid-flight):
   worth the zero-new-seam benefit. The base64/fragmentation arithmetic
   in D1's table is computed from observed constants, not measured on
   the wire.
-- **Not decided here:** the exact start-flag argv, the host-key secret
-  name, and the indicator's visual form — M220b's, recorded there when
-  implemented. The channel target is decided here: host `virelai-rfb`,
+- **Decided by M220b:** argv `--rfb-ssh [--input]`, host-key secret
+  `seat-rfb-host-ed25519`, SSH listener port 2223, and the `REMOTE` /
+  `REMOTE+` clock-panel badge. The channel target is host `virelai-rfb`,
   port 5900, with originator fields ignored for admission.

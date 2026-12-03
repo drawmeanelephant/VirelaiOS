@@ -1114,13 +1114,104 @@ func serverCfg(t *testing.T) ServerConfig {
 	}
 }
 
-func kexedClient(t *testing.T, srv *Server) *scriptedClient {
+func serviceRequestPayload() []byte {
+	var w Writer
+	w.Byte(MsgServiceRequest)
+	w.StrS(SvcUserauth)
+	return w.B
+}
+
+func userauthNonePayload(user string) []byte {
+	var w Writer
+	w.Byte(MsgUserauthReq)
+	w.StrS(user)
+	w.StrS(SvcConnection)
+	w.StrS(MethodNone)
+	return w.B
+}
+
+func userauthPubkeyPayload(user string, seed [32]byte, session []byte) []byte {
+	pub := ed25519.EdDerivePublic(seed)
+	var kb Writer
+	kb.StrS(AlgoEd25519)
+	kb.Str(pub[:])
+	var signed Writer
+	signed.Str(session)
+	signed.Byte(MsgUserauthReq)
+	signed.StrS(user)
+	signed.StrS(SvcConnection)
+	signed.StrS(MethodPubKey)
+	signed.BoolVal(true)
+	signed.StrS(AlgoEd25519)
+	signed.Str(kb.B)
+	sig := ed25519.EdSign(signed.B, seed)
+	var sb Writer
+	sb.StrS(AlgoEd25519)
+	sb.Str(sig[:])
+	var w Writer
+	w.Byte(MsgUserauthReq)
+	w.StrS(user)
+	w.StrS(SvcConnection)
+	w.StrS(MethodPubKey)
+	w.BoolVal(true)
+	w.StrS(AlgoEd25519)
+	w.Str(kb.B)
+	w.Str(sb.B)
+	Wipe(sig[:])
+	return w.B
+}
+
+func (c *scriptedClient) authenticate(t *testing.T, srv *Server) {
+	t.Helper()
+	seed := mustHex32B(t, "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb")
+	out := c.feedEnc(srv.Feed(c.packet(serviceRequestPayload())))
+	if len(out) != 1 || out[0][0] != MsgServiceAccept {
+		t.Fatalf("service accept = %x", out)
+	}
+	out = c.feedEnc(srv.Feed(c.packet(userauthNonePayload("alice"))))
+	if len(out) != 1 || out[0][0] != MsgUserauthFail {
+		t.Fatalf("none auth offer = %x", out)
+	}
+	out = c.feedEnc(srv.Feed(c.packet(userauthPubkeyPayload("alice", seed, c.session))))
+	if len(out) != 1 || out[0][0] != MsgUserauthOK {
+		t.Fatalf("publickey auth = %x", out)
+	}
+}
+
+func kexedClientNoAuth(t *testing.T, srv *Server) *scriptedClient {
 	c := &scriptedClient{t: t, eph: mustHex32B(t, rfc7748AliceHex)}
 	out := srv.Feed(c.hello())
 	c.takeKexInit(out)
 	out = srv.Feed(c.ecdhInit())
 	srv.Feed(c.finishKex(out, srv.HostPub))
 	return c
+}
+
+func kexedClient(t *testing.T, srv *Server) *scriptedClient {
+	c := kexedClientNoAuth(t, srv)
+	c.authenticate(t, srv)
+	return c
+}
+
+func TestServerConnectionProtocolBeforeUserauthFailsClosed(t *testing.T) {
+	for _, msg := range []struct {
+		name string
+		p    []byte
+	}{
+		{"channel open", chanOpenSized(0, LocalWindow, LocalMaxPacket)},
+		{"direct open", directOpenSized(0, LocalWindow, LocalMaxPacket, "virelai-rfb", 5900)},
+		{"channel data", chanData(ServerChanID, "x")},
+		{"window adjust", winAdjust(1)},
+	} {
+		t.Run(msg.name, func(t *testing.T) {
+			srv := NewServer(serverCfg(t))
+			c := kexedClientNoAuth(t, srv)
+			srv.Feed(c.packet(msg.p))
+			if !srv.Failed() {
+				t.Fatal("connection protocol accepted before userauth")
+			}
+		})
+	}
 }
 
 func TestServerVersionAndPlainNegatives(t *testing.T) {
@@ -1326,9 +1417,7 @@ func TestServerEncryptedIllegalTransitions(t *testing.T) {
 		{"channel open non-session", [][]byte{open("direct-tcpip", 32768)}, true, nil},
 		{"channel open maxpkt 0", [][]byte{open(ChanSession, 0)}, true, nil},
 		{"channel open malformed", [][]byte{{MsgChannelOpen, 0, 0}}, true, nil},
-		{"channel open before auth (observed)", [][]byte{open(ChanSession, 32768)}, false, func(t *testing.T, c *scriptedClient, out [][]byte) {
-			// Observed: the server confirms a session channel with no
-			// userauth first — it is a test fixture, not an auth gate.
+		{"channel open session", [][]byte{open(ChanSession, 32768)}, false, func(t *testing.T, c *scriptedClient, out [][]byte) {
 			if len(out) != 1 || out[0][0] != MsgChannelConfirm {
 				t.Fatalf("out = %x", out)
 			}
@@ -2155,5 +2244,27 @@ func TestServerDirectTCPIPCloseWaitsForWindowedTail(t *testing.T) {
 	}
 	if out := srv.CloseChannel(); len(out) != 0 {
 		t.Fatal("second CloseChannel emitted packets")
+	}
+}
+
+func TestServerDisableSessionRefusesSessionOpen(t *testing.T) {
+	cfg := directServerCfg(t, allowRFBDirect)
+	cfg.DisableSession = true
+	srv := NewServer(cfg)
+	c := kexedClient(t, srv)
+	out := c.feedEnc(srv.Feed(c.packet(chanOpenSized(11, LocalWindow, LocalMaxPacket))))
+	if len(out) != 1 {
+		t.Fatalf("disabled session replies = %x", out)
+	}
+	recipient, reason, message, lang := parseOpenFailure(t, out[0])
+	if recipient != 11 || reason != OpenFailUnknownChannelType || message != "unsupported channel type" || lang != "en" {
+		t.Fatalf("disabled session refusal recipient=%d reason=%d message=%q lang=%q", recipient, reason, message, lang)
+	}
+	if srv.Failed() || srv.Closed() {
+		t.Fatal("session refusal closed the direct-only transport")
+	}
+	out = c.feedEnc(srv.Feed(c.packet(directOpenSized(12, LocalWindow, LocalMaxPacket, "virelai-rfb", 5900))))
+	if len(out) != 1 || out[0][0] != MsgChannelConfirm {
+		t.Fatalf("direct target after session refusal = %x", out)
 	}
 }

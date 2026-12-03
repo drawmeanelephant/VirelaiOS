@@ -2,7 +2,7 @@
 // It consumes and produces bytes on an io.Reader/io.Writer pair. It does not
 // listen, dial, authenticate a transport, compose a frame, or inject input.
 // A seat can use it over the hermetic test connection now; an SSH channel can
-// carry the same bytes later.
+// carry the same bytes inside the authenticated transport.
 //
 // # Trust boundary
 //
@@ -10,8 +10,9 @@
 // supplies NO authentication or confidentiality. ADR 0037 D6 restricts use
 // to the trusted hermetic runner and a same-user, localhost-only test bridge.
 // Never expose this codec as direct RFB on a routable network. Remote use is
-// unsupported until an authenticated transport exists. Pointer and key
-// messages carry the local seat's authority; the caller must enforce the
+// supported only inside the seat's authenticated SSH channel (ADR 0045); the
+// bare codec remains unauthenticated. Pointer and key messages carry the
+// local seat's authority; the caller must enforce the
 // transport/exposure boundary before forwarding them.
 //
 // # Connection
