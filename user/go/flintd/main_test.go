@@ -199,6 +199,45 @@ func TestHelloListHeadsGolden(t *testing.T) {
 	}
 }
 
+// TestUpstreamContentOpsGolden replays the rev-4 content transcript derived
+// from the pinned upstream oracle. The guest daemon still truthfully announces
+// spec_rev=1 because deposit/store_io are outside this transition card; every
+// other response is byte-for-byte the upstream envelope.
+func TestUpstreamContentOpsGolden(t *testing.T) {
+	fs := flintstore.NewMemFS()
+	root := "/host/FLINT"
+	if err := fs.Mkdir(flintstore.StreamsDir(root)); err != nil {
+		t.Fatal(err)
+	}
+	old := storeFS
+	storeFS = fs
+	defer func() { storeFS = old }()
+
+	raw, err := os.ReadFile(filepath.Join("..", "flint", "testdata", "sync", "upstream_ops.ndjson"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var requests, responses []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		switch {
+		case strings.HasPrefix(line, "> "):
+			requests = append(requests, strings.TrimPrefix(line, "> "))
+		case strings.HasPrefix(line, "< "):
+			responses = append(responses, strings.TrimPrefix(line, "< "))
+		}
+	}
+	if len(responses) == 0 || !strings.Contains(responses[0], `"spec_rev":4`) {
+		t.Fatal("upstream content fixture lost its pinned spec_rev=4")
+	}
+	responses[0] = strings.Replace(responses[0], `"spec_rev":4`, `"spec_rev":1`, 1)
+	conn := &scriptConn{chunks: [][]byte{[]byte(strings.Join(requests, "\n") + "\n")}}
+	serveSession(conn, root, nil)
+	want := strings.Join(responses, "\n") + "\n"
+	if conn.out.String() != want {
+		t.Fatalf("upstream content golden mismatch:\n got: %q\nwant: %q", conn.out.String(), want)
+	}
+}
+
 // TestReadRawBytesAndPagination proves a seeded store is served as the
 // original raw Change line bytes (never a re-serialized Change) and that the
 // default 256 / maximum-1024 pagination and `more` flag are exact.

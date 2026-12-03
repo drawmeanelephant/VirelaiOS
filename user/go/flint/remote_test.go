@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 	ved25519 "virelai/ed25519"
+	"virelai/flintstore"
 
 	"virelai/sshlib"
 )
@@ -231,6 +232,157 @@ func TestGoldenPushPull(t *testing.T) {
 	}
 }
 
+func TestGoldenUpstreamContentOps(t *testing.T) {
+	steps := loadTranscript(t, "upstream_ops.ndjson")
+	c := &syncClient{conn: &scriptConn{t: t, steps: steps}}
+	if err := c.handshake(nil); err != nil {
+		t.Fatalf("handshake: %v", err)
+	}
+	if !c.specRevKnown || c.specRev != 4 {
+		t.Fatalf("hello spec_rev known=%v value=%d, want upstream 4", c.specRevKnown, c.specRev)
+	}
+
+	var rec Stream
+	if err := json.Unmarshal(transcriptField(t, steps[1].want, "record"), &rec); err != nil {
+		t.Fatalf("record: %v", err)
+	}
+	if err := c.create(&rec); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	var rawChanges []string
+	if err := json.Unmarshal(transcriptField(t, steps[2].want, "changes"), &rawChanges); err != nil {
+		t.Fatalf("changes: %v", err)
+	}
+	changes := make([][]byte, 0, len(rawChanges))
+	for _, line := range rawChanges {
+		changes = append(changes, []byte(line))
+	}
+	head, err := c.append(transcriptStr(t, steps[2].want, "stream"), nil, changes)
+	if err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	if head != "0199de2d-dc00-7000-8000-000000000101" {
+		t.Fatalf("append head=%q", head)
+	}
+
+	blobHex := transcriptStr(t, steps[3].want, "hex")
+	blobBody, err := hex.DecodeString(blobHex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blobID := transcriptStr(t, steps[3].want, "id")
+	for _, step := range []int{3, 4} {
+		if err := c.blobPut(blobID, blobBody); err != nil {
+			t.Fatalf("blob_put step %d: %v", step+1, err)
+		}
+	}
+	zigBody, err := hex.DecodeString(transcriptStr(t, steps[5].want, "hex"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.blobPut(transcriptStr(t, steps[5].want, "id"), zigBody); err != nil {
+		t.Fatalf("blob_put zig: %v", err)
+	}
+	if err := c.blobPut(transcriptStr(t, steps[6].want, "id"), blobBody); err == nil {
+		t.Fatal("mismatched blob_put unexpectedly succeeded")
+	} else if re, ok := err.(*RefuseError); !ok || re.Code != "blob_malformed" {
+		t.Fatalf("mismatched blob_put: %v", err)
+	}
+	// A client never emits invalid hex through blobPut (it hex-encodes bytes);
+	// replay this oracle-shaped request through the transport to pin the
+	// server refusal envelope without pretending the typed helper can produce it.
+	_ = c.nextSeq()
+	if _, err := c.send([]byte(steps[7].want + "\n")); err != nil {
+		t.Fatalf("invalid-hex blob_put transport: %v", err)
+	}
+	if _, err := c.blobGet(transcriptStr(t, steps[8].want, "id")); err == nil {
+		t.Fatal("missing blob_get unexpectedly succeeded")
+	} else if re, ok := err.(*RefuseError); !ok || re.Code != "blob_missing" {
+		t.Fatalf("missing blob_get: %v", err)
+	}
+
+	putLines := func(step int) []string {
+		t.Helper()
+		var lines []string
+		if err := json.Unmarshal(transcriptField(t, steps[step].want, "lines"), &lines); err != nil {
+			t.Fatalf("lines step %d: %v", step+1, err)
+		}
+		return lines
+	}
+	stored, err := c.putManifest(transcriptStr(t, steps[9].want, "stream"), putLines(9))
+	if err != nil || stored != 2 {
+		t.Fatalf("put_manifest stored=%d err=%v, want 2", stored, err)
+	}
+	stored, err = c.putManifest(transcriptStr(t, steps[10].want, "stream"), putLines(10))
+	if err != nil || stored != 0 {
+		t.Fatalf("idempotent put_manifest stored=%d err=%v, want 0", stored, err)
+	}
+	for _, tc := range []struct {
+		step       int
+		wantRefuse string
+	}{
+		{11, "change_malformed"},
+		{12, "manifest_torn"},
+		{13, "change_malformed"},
+		{14, "change_missing"},
+	} {
+		if _, err := c.putManifest(transcriptStr(t, steps[tc.step].want, "stream"), putLines(tc.step)); err == nil {
+			t.Fatalf("put_manifest step %d unexpectedly succeeded", tc.step+1)
+		} else if re, ok := err.(*RefuseError); !ok || re.Code != tc.wantRefuse {
+			t.Fatalf("put_manifest step %d: want %s, got %v", tc.step+1, tc.wantRefuse, err)
+		}
+	}
+
+	all, err := c.getManifest(transcriptStr(t, steps[15].want, "stream"), nil)
+	if err != nil || len(all) != 2 {
+		t.Fatalf("get_manifest null lines=%d err=%v, want 2", len(all), err)
+	}
+	if all[0] != putLines(9)[0] || all[1] != putLines(9)[1] {
+		t.Fatal("get_manifest null did not return raw signed lines verbatim")
+	}
+	after100 := "0199de2d-dc00-7000-8000-000000000100"
+	suffix, err := c.getManifest(transcriptStr(t, steps[16].want, "stream"), &after100)
+	if err != nil || len(suffix) != 1 || suffix[0] != putLines(9)[1] {
+		t.Fatalf("get_manifest after first lines=%v err=%v", suffix, err)
+	}
+	after101 := "0199de2d-dc00-7000-8000-000000000101"
+	empty, err := c.getManifest(transcriptStr(t, steps[17].want, "stream"), &after101)
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("get_manifest at head lines=%v err=%v", empty, err)
+	}
+	after999 := "0199de2d-dc00-7000-8000-000000000999"
+	if _, err := c.getManifest(transcriptStr(t, steps[18].want, "stream"), &after999); err == nil {
+		t.Fatal("get_manifest unknown cursor unexpectedly succeeded")
+	} else if re, ok := err.(*RefuseError); !ok || re.Code != "change_missing" {
+		t.Fatalf("get_manifest unknown cursor: %v", err)
+	}
+	c.inListHint = true
+	_, missingStreamErr := c.getManifest(transcriptStr(t, steps[19].want, "stream"), nil)
+	c.inListHint = false
+	if missingStreamErr == nil {
+		t.Fatal("get_manifest missing stream unexpectedly succeeded")
+	} else if re, ok := missingStreamErr.(*RefuseError); !ok || re.Code != "stream_missing" {
+		t.Fatalf("get_manifest missing stream: %v", missingStreamErr)
+	}
+	gotBody, err := c.blobGet(blobID)
+	if err != nil {
+		t.Fatalf("blob_get: %v", err)
+	}
+	if !bytes.Equal(gotBody, blobBody) {
+		t.Fatalf("blob_get bytes differ: got %x want %x", gotBody, blobBody)
+	}
+	heads, err := c.heads()
+	if err != nil {
+		t.Fatalf("heads: %v", err)
+	}
+	if heads[rec.ID] == nil || *heads[rec.ID] != head {
+		t.Fatalf("manifest/blob publication moved heads=%v", heads)
+	}
+	if len(c.conn.(*scriptConn).steps) != 0 {
+		t.Fatalf("%d transcript steps unconsumed", len(c.conn.(*scriptConn).steps))
+	}
+}
+
 func TestGoldenAuthRefuse(t *testing.T) {
 	steps := loadTranscript(t, "auth_refuse.ndjson")
 	// The auth request's hmac is key-dependent; the pinned zeros key is
@@ -379,6 +531,9 @@ type fakeStream struct {
 type fakeServer struct {
 	streams         map[string]*fakeStream
 	blobs           map[string][]byte
+	contentBlobs    map[string][]byte
+	manifests       map[string][]string
+	enableUpstream  bool
 	blobReads       map[string]int
 	beforeBlobWrite func(string)
 	disableBlobs    bool
@@ -394,10 +549,12 @@ type fakeServer struct {
 
 func newFakeServer() *fakeServer {
 	return &fakeServer{
-		streams:   map[string]*fakeStream{},
-		blobs:     map[string][]byte{},
-		blobReads: map[string]int{},
-		nonce:     "000102030405060708090a0b0c0d0e0f",
+		streams:      map[string]*fakeStream{},
+		blobs:        map[string][]byte{},
+		contentBlobs: map[string][]byte{},
+		manifests:    map[string][]string{},
+		blobReads:    map[string]int{},
+		nonce:        "000102030405060708090a0b0c0d0e0f",
 	}
 }
 
@@ -586,6 +743,146 @@ func (s *fakeServer) handle(reqLine []byte) []byte {
 			return refuseResp(seq, "blob_too_large", "")
 		}
 		return resp(seq, map[string]any{"ok": true, "hex": hex.EncodeToString(body)})
+	case "blob_put":
+		if !s.enableUpstream {
+			return refuseResp(seq, "usage", "unknown op")
+		}
+		id, _ := jsonFieldStr(req, "id")
+		hexBody, _ := jsonFieldStr(req, "hex")
+		body, err := hex.DecodeString(hexBody)
+		if len(id) != 64 || err != nil || len(body) > flintstore.MaxBlobBytes {
+			return refuseResp(seq, "blob_malformed", "blob id does not match content")
+		}
+		sum := sha256.Sum256(body)
+		if hex.EncodeToString(sum[:]) != id {
+			return refuseResp(seq, "blob_malformed", "blob id does not match content")
+		}
+		if _, ok := s.contentBlobs[id]; !ok {
+			s.contentBlobs[id] = append([]byte(nil), body...)
+		}
+		return resp(seq, map[string]any{"ok": true})
+	case "blob_get":
+		if !s.enableUpstream {
+			return refuseResp(seq, "usage", "unknown op")
+		}
+		id, _ := jsonFieldStr(req, "id")
+		body, ok := s.contentBlobs[id]
+		if len(id) != 64 {
+			return refuseResp(seq, "blob_malformed", "invalid blob id")
+		}
+		if !ok {
+			return refuseResp(seq, "blob_missing", "blob not found")
+		}
+		sum := sha256.Sum256(body)
+		if hex.EncodeToString(sum[:]) != id {
+			return refuseResp(seq, "blob_malformed", "blob id does not match content")
+		}
+		return resp(seq, map[string]any{"ok": true, "hex": hex.EncodeToString(body)})
+	case "put_manifest":
+		if !s.enableUpstream {
+			return refuseResp(seq, "usage", "unknown op")
+		}
+		arg, _ := jsonFieldStr(req, "stream")
+		fs := s.streamByNameOrID(arg)
+		if fs == nil {
+			return refuseResp(seq, "stream_missing", "stream not found")
+		}
+		var lines []string
+		if raw, ok := req["lines"]; !ok || json.Unmarshal(raw, &lines) != nil {
+			return refuseResp(seq, "usage", "lines must be an array")
+		}
+		if len(lines) == 0 || len(lines) > 256 {
+			return refuseResp(seq, "change_malformed", "malformed change")
+		}
+		existing := append([]string(nil), s.manifests[fs.rec.ID]...)
+		stored := 0
+		for _, line := range lines {
+			m, err := flintstore.ParseManifestLine([]byte(line))
+			if err != nil {
+				return refuseResp(seq, flintstore.RefusalName(err), "malformed change")
+			}
+			if m.Stream != fs.rec.ID {
+				return refuseResp(seq, "change_malformed", "malformed change")
+			}
+			dup := false
+			for _, prior := range existing {
+				pm, _ := flintstore.ParseManifestLine([]byte(prior))
+				if pm.Change == m.Change {
+					if prior != line {
+						return refuseResp(seq, "change_malformed", "id conflict")
+					}
+					dup = true
+					break
+				}
+			}
+			if dup {
+				continue
+			}
+			var bound *Change
+			for _, rawLine := range fs.lines {
+				c, err := ParseChange(rawLine)
+				if err == nil && c.ID == m.Change {
+					bound = &c
+					break
+				}
+			}
+			if bound == nil {
+				return refuseResp(seq, "change_missing", "change not found")
+			}
+			if bound.Author != m.Author || !flintstore.VerifyManifestSig(&m) {
+				return refuseResp(seq, "sig_invalid", "signature verification failed")
+			}
+			existing = append(existing, line)
+			stored++
+		}
+		s.manifests[fs.rec.ID] = existing
+		return resp(seq, map[string]any{"ok": true, "stored": stored})
+	case "get_manifest":
+		if !s.enableUpstream {
+			return refuseResp(seq, "usage", "unknown op")
+		}
+		arg, _ := jsonFieldStr(req, "stream")
+		fs := s.streams[arg]
+		if fs == nil {
+			return refuseResp(seq, "stream_missing", "stream not found")
+		}
+		var after *string
+		if raw, ok := req["after"]; ok {
+			_ = json.Unmarshal(raw, &after)
+		}
+		wanted := map[string]bool{}
+		if after != nil {
+			found := -1
+			ids := []string{}
+			for _, rawLine := range fs.lines {
+				c, err := ParseChange(rawLine)
+				if err != nil {
+					return refuseResp(seq, "change_malformed", "malformed change")
+				}
+				ids = append(ids, c.ID)
+				if c.ID == *after {
+					found = len(ids) - 1
+				}
+			}
+			if found < 0 {
+				return refuseResp(seq, "change_missing", "after change not found in stream")
+			}
+			for _, id := range ids[found+1:] {
+				wanted[id] = true
+			}
+		}
+		out := []string{}
+		for _, line := range s.manifests[arg] {
+			m, err := flintstore.ParseManifestLine([]byte(line))
+			if err != nil {
+				return refuseResp(seq, "manifest_torn", "manifest log torn or path not normalized")
+			}
+			if after != nil && !wanted[m.Change] {
+				continue
+			}
+			out = append(out, line)
+		}
+		return resp(seq, map[string]any{"ok": true, "lines": out})
 	case "create":
 		raw, ok := req["record"]
 		if !ok {
@@ -1606,6 +1903,179 @@ func TestRemoteBlobRoundTripCloneCheckout(t *testing.T) {
 	}
 	if want := readCorpusFile(t, "go/sample.go"); !bytes.Equal(got, want) {
 		t.Fatalf("checked out source differs: got %d bytes want %d", len(got), len(want))
+	}
+}
+
+func TestRemoteUpstreamContentRoundTripCloneCheckout(t *testing.T) {
+	srv := newFakeServer()
+	srv.enableUpstream = true
+	h1 := newRemoteHarness(t, srv)
+	commitSampleForBlobTest(t, h1)
+	if rc, logs := h1.runCmd("push", "--remote=10.0.0.2:4748", "--stream=main"); rc != 0 {
+		t.Fatalf("push: %v", logs)
+	}
+	idx, err := LoadStoreIndex(h1.fs, h1.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := idx.StreamsByName["main"]
+	if st == nil {
+		t.Fatal("fixture stream missing")
+	}
+	if len(srv.contentBlobs) == 0 {
+		t.Fatal("push uploaded no upstream content blobs")
+	}
+	if len(srv.manifests[st.ID]) == 0 {
+		t.Fatal("push uploaded no upstream signed manifest lines")
+	}
+	if len(srv.blobs) == 0 {
+		t.Fatal("push stopped dual-writing legacy atom blobs")
+	}
+
+	h2 := newRemoteHarness(t, srv)
+	if rc, logs := h2.runCmd("clone", "10.0.0.2:4748", "main"); rc != 0 {
+		t.Fatalf("clone: %v", logs)
+	}
+	if _, err := h2.fs.ReadFile(ManifestLogPath(h2.root, st.ID), MaxFileReadBytes); err != nil {
+		t.Fatalf("clone did not commit upstream manifest locally: %v", err)
+	}
+	if rc, logs := h2.runCmd("checkout", "--stream=main", "--dir=/host/out"); rc != 0 {
+		t.Fatalf("checkout: %v", logs)
+	}
+	got, err := h2.fs.ReadFile("/host/out/go/sample.go", MaxFileReadBytes)
+	if err != nil {
+		t.Fatalf("read checked out source: %v", err)
+	}
+	if want := readCorpusFile(t, "go/sample.go"); !bytes.Equal(got, want) {
+		t.Fatalf("checked out source differs: got %d bytes want %d", len(got), len(want))
+	}
+}
+
+func TestRemoteUpstreamCloneRepairsOutOfOrderManifestLog(t *testing.T) {
+	srv := newFakeServer()
+	srv.enableUpstream = true
+	h1 := newRemoteHarness(t, srv)
+	commitSampleForBlobTest(t, h1)
+	src := readCorpusFile(t, "go/sample.go")
+	edited := bytes.Replace(src, []byte("return a + b"), []byte("return a + b + 1"), 1)
+	if bytes.Equal(edited, src) {
+		t.Fatal("sample corpus does not contain the pinned addition body")
+	}
+	if err := h1.fs.WriteFileSafe("/host/src/go/sample.go", edited); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range [][]string{{"add", "/host/src"}, {"commit", "-m", "second"}} {
+		if rc, logs := h1.runCmd(step...); rc != 0 {
+			t.Fatalf("%v: %v", step, logs)
+		}
+	}
+	if rc, logs := h1.runCmd("push", "--remote=10.0.0.2:4748", "--stream=main"); rc != 0 {
+		t.Fatalf("push: %v", logs)
+	}
+	idx, err := LoadStoreIndex(h1.fs, h1.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := idx.StreamsByName["main"]
+	if st == nil || len(srv.manifests[st.ID]) != 2 {
+		t.Fatalf("fixture stream=%v uploaded manifests=%d", st != nil, len(srv.manifests[st.ID]))
+	}
+	lines := srv.manifests[st.ID]
+	lines[0], lines[1] = lines[1], lines[0]
+
+	h2 := newRemoteHarness(t, srv)
+	if rc, logs := h2.runCmd("clone", "10.0.0.2:4748", "main"); rc != 0 {
+		t.Fatalf("clone: %v", logs)
+	}
+	rawManifests, err := h2.fs.ReadFile(ManifestLogPath(h2.root, st.ID), MaxFileReadBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifestLines, err := ReadJSONLLines(rawManifests)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawChanges, err := h2.fs.ReadFile("/host/FLINT/streams/"+st.ID+".jsonl", MaxFileReadBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changeLines, err := ReadJSONLLines(rawChanges)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(manifestLines) != len(changeLines) || len(changeLines) != 2 {
+		t.Fatalf("manifests=%d changes=%d, want 2/2", len(manifestLines), len(changeLines))
+	}
+	for i := range changeLines {
+		chg, err := ParseChange(changeLines[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := flintstore.ParseManifestLine(manifestLines[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.Change != chg.ID {
+			t.Fatalf("manifest order[%d]=%s, want stream order %s", i, m.Change, chg.ID)
+		}
+	}
+}
+
+func TestRemoteUpstreamCloneRejectsBadSignatureAndBlobBeforeHistory(t *testing.T) {
+	for _, poison := range []string{"manifest-sig", "blob-body"} {
+		t.Run(poison, func(t *testing.T) {
+			srv := newFakeServer()
+			srv.enableUpstream = true
+			h1 := newRemoteHarness(t, srv)
+			commitSampleForBlobTest(t, h1)
+			if rc, logs := h1.runCmd("push", "--remote=10.0.0.2:4748", "--stream=main"); rc != 0 {
+				t.Fatalf("push: %v", logs)
+			}
+			idx, err := LoadStoreIndex(h1.fs, h1.root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st := idx.StreamsByName["main"]
+			if st == nil {
+				t.Fatal("fixture stream missing")
+			}
+			if poison == "manifest-sig" {
+				line := srv.manifests[st.ID][0]
+				var fields map[string]any
+				if err := json.Unmarshal([]byte(line), &fields); err != nil {
+					t.Fatal(err)
+				}
+				fields["sig"] = strings.Repeat("00", 64)
+				bad, err := json.Marshal(fields)
+				if err != nil {
+					t.Fatal(err)
+				}
+				srv.manifests[st.ID][0] = string(bad)
+			} else {
+				for id := range srv.contentBlobs {
+					srv.contentBlobs[id] = []byte("poison")
+					break
+				}
+			}
+
+			h2 := newRemoteHarness(t, srv)
+			rc, logs := h2.runCmd("clone", "10.0.0.2:4748", "main")
+			if rc == 0 {
+				t.Fatalf("clone unexpectedly succeeded: %v", logs)
+			}
+			want := "flint: refuse sig_invalid"
+			if poison == "blob-body" {
+				want = "flint: refuse blob_malformed"
+			}
+			mustOneLog(t, logs, want)
+			idx2, err := LoadStoreIndex(h2.fs, h2.root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(idx2.Streams) != 0 {
+				t.Fatalf("invalid upstream content clone wrote %d stream records", len(idx2.Streams))
+			}
+		})
 	}
 }
 
