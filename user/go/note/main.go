@@ -190,6 +190,10 @@ type app struct {
 	top   int
 	dirty bool
 
+	// independentScroll means the user wheel-scrolled the caret out of view.
+	// Chrome-induced occlusion is not independent scrolling.
+	independentScroll bool
+
 	// The find overlay (M191c #3244): Ctrl-F docks the shared appkit bar at
 	// the bottom, its Scan walks the buffer through virelai/find and Show
 	// lands the caret on the hit the overlay picks. hits is the ordinal
@@ -268,7 +272,7 @@ func main() {
 		// the repaint the splice earned.
 		DropTarget: func(offer tabapp.DragOffer) {
 			vi.ConsoleLine(a.drop(offer))
-			a.top = a.buf.Follow(a.top, a.rowsIn())
+			a.revealCaret()
 			a.draw()
 			a.publish()
 		},
@@ -308,7 +312,7 @@ func main() {
 	// loop drives, deduped on the encoded bytes so a key that moved
 	// nothing costs a compare, never a write.
 	a.publish()
-	a.top = a.buf.Follow(a.top, a.rowsIn())
+	a.revealCaret()
 	a.draw()
 	// ready means the first frame is BUILT AND PRESENTED, which is why it comes
 	// after draw() and not before: the seat specs release injected input here.
@@ -335,6 +339,7 @@ func main() {
 			vi.Sleep(1)
 			continue
 		}
+		rowsBefore := a.rowsIn()
 		switch a.ta.Dispatch(ev) {
 		case tabapp.ActionClosed:
 			vi.ConsoleLine(markerClose)
@@ -356,7 +361,7 @@ func main() {
 			vi.ConsoleLine(markerExiting + vi.Itoa64(0))
 			a.ta.CloseAndExit(0)
 		case tabapp.ActionResized:
-			a.relayout()
+			a.relayout(rowsBefore)
 			a.draw()
 			a.flushFindLog()
 			vi.ConsoleLine(markerResize)
@@ -707,7 +712,7 @@ func (a *app) applyRestored() string {
 		tag = " dirty"
 	}
 	a.buf.SetCursor(st.cur)
-	a.top = a.buf.Follow(a.top, a.rowsIn())
+	a.revealCaret()
 	return markerState + "restored cur=" + vi.Itoa64(int64(a.buf.Cursor())) +
 		" path=" + a.path + tag
 }

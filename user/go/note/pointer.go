@@ -57,9 +57,24 @@ func (a *app) maxTop() int {
 	return m
 }
 
-func (a *app) relayout() {
+func (a *app) caretVisible(rows int) bool {
+	line := a.buf.Line()
+	return line >= a.top && line < a.top+rows
+}
+
+func (a *app) revealCaret() {
 	a.top = a.buf.Follow(a.top, a.rowsIn())
+	a.independentScroll = false
+}
+
+func (a *app) relayout(rowsBeforeResize int) {
+	if !a.independentScroll || a.caretVisible(rowsBeforeResize) {
+		a.revealCaret()
+	}
 	a.top = clamp(a.top, 1, a.maxTop())
+	if a.caretVisible(a.rowsIn()) {
+		a.independentScroll = false
+	}
 }
 
 func (a *app) scrollBy(delta int) bool {
@@ -90,7 +105,7 @@ func (a *app) pointer(ev vi.Event) bool {
 			return false
 		}
 		a.buf.SetCursor(a.hitText(x, y))
-		a.top = a.buf.Follow(a.top, a.rowsIn())
+		a.revealCaret()
 		vi.ConsoleLine(pointerMarker(a.buf.Line(), a.buf.Col()))
 		return true
 	case vi.EvMouseScroll:
@@ -101,6 +116,7 @@ func (a *app) pointer(ev vi.Event) bool {
 		if !a.scrollBy(s.Delta) {
 			return false
 		}
+		a.independentScroll = !a.caretVisible(a.rowsIn())
 		vi.ConsoleLine(wheelMarker(a.top))
 		return true
 	}
@@ -110,9 +126,12 @@ func (a *app) pointer(ev vi.Event) bool {
 func (a *app) input(ev vi.Event) bool {
 	if r := a.keyEffect(ev); r.repaint {
 		if r.reveal {
-			a.top = a.buf.Follow(a.top, a.rowsIn())
+			a.revealCaret()
 		}
 		a.top = clamp(a.top, 1, a.maxTop())
+		if a.caretVisible(a.rowsIn()) {
+			a.independentScroll = false
+		}
 		return true
 	}
 	return a.pointer(ev)
