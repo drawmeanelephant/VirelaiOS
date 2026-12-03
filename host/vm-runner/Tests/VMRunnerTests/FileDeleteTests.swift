@@ -134,44 +134,49 @@ final class FileDeleteTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: outside) }
         try Data("outside".utf8).write(to: outside.appendingPathComponent("victim.txt"))
         try FileManager.default.createSymbolicLink(atPath: root.appendingPathComponent("escape").path, withDestinationPath: outside.path)
+        try FileManager.default.createSymbolicLink(atPath: root.appendingPathComponent("rel-escape").path, withDestinationPath: "../\(outside.lastPathComponent)")
         XCTAssertEqual(delete(root, "escape/victim.txt"), VFWire.stHostError)
+        XCTAssertEqual(delete(root, "rel-escape/victim.txt"), VFWire.stHostError)
         XCTAssertTrue(entryExists(root.appendingPathComponent("escape")))
+        XCTAssertTrue(entryExists(root.appendingPathComponent("rel-escape")))
         XCTAssertEqual(String(decoding: try Data(contentsOf: outside.appendingPathComponent("victim.txt")), as: UTF8.self), "outside")
     }
 
-    func testInRootIntermediateSymlinkIsNotFollowed() throws {
+    func testInRootIntermediateSymlinkDeletesThroughBeneathResolution() throws {
         let root = try temporaryShare()
         try FileManager.default.createDirectory(at: root.appendingPathComponent("target"), withIntermediateDirectories: false)
         try write(root, "target/victim.txt", "victim")
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("target/empty"), withIntermediateDirectories: false)
         try FileManager.default.createSymbolicLink(atPath: root.appendingPathComponent("alias").path, withDestinationPath: "target")
-        XCTAssertEqual(delete(root, "alias/victim.txt"), VFWire.stHostError)
-        XCTAssertEqual(try read(root, "target/victim.txt"), "victim")
+        XCTAssertEqual(delete(root, "alias/victim.txt"), VFWire.stOk)
+        XCTAssertEqual(delete(root, "alias/empty"), VFWire.stOk)
+        XCTAssertFalse(entryExists(root.appendingPathComponent("target/victim.txt")))
+        XCTAssertFalse(entryExists(root.appendingPathComponent("target/empty")))
+        XCTAssertTrue(entryExists(root.appendingPathComponent("target")))
         XCTAssertTrue(entryExists(root.appendingPathComponent("alias")))
     }
 
-    func testParentReplacementAfterPinCannotEscapeShare() throws {
+    func testParentRenameOutOfRootAfterOpenIsRefusedAndVictimPreserved() throws {
         let root = try temporaryShare()
         let outside = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: outside) }
-        try Data("outside".utf8).write(to: outside.appendingPathComponent("victim"))
         try FileManager.default.createDirectory(at: root.appendingPathComponent("real"), withIntermediateDirectories: false)
         try write(root, "real/victim", "inside")
         let real = root.appendingPathComponent("real")
-        let away = root.appendingPathComponent("away")
+        let moved = outside.appendingPathComponent("real")
 
         let status = VFWire.deleteForTesting(root: root, payload: Array("real/victim".utf8)) {
-            XCTAssertEqual(Darwin.rename(real.path, away.path), 0)
-            XCTAssertEqual(Darwin.symlink(outside.path, real.path), 0)
+            XCTAssertEqual(Darwin.rename(real.path, moved.path), 0)
+            XCTAssertEqual(Darwin.symlink(moved.path, real.path), 0)
         }
 
-        XCTAssertEqual(status, VFWire.stOk)
-        XCTAssertFalse(entryExists(away.appendingPathComponent("victim")))
-        XCTAssertEqual(String(decoding: try Data(contentsOf: outside.appendingPathComponent("victim")), as: UTF8.self), "outside")
+        XCTAssertEqual(status, VFWire.stHostError)
+        XCTAssertEqual(String(decoding: try Data(contentsOf: moved.appendingPathComponent("victim")), as: UTF8.self), "inside")
         XCTAssertTrue(entryExists(real))
     }
 
-    func testLeafReplacementWithNonEmptyDirectoryNeverRecurses() throws {
+    func testLeafReplacementBeforeUnlinkWithNonEmptyDirectoryNeverRecurses() throws {
         let root = try temporaryShare()
         try write(root, "leaf", "original")
         let leaf = root.appendingPathComponent("leaf")

@@ -7,48 +7,61 @@ import Darwin
 
 extension VFWire {
     /// DELETE [path]: the payload is the raw root-relative path bytes. The
-    /// operation acts on the leaf directory entry itself: unlinkat(2) for a
-    /// non-directory (including a symlink), unlinkat(2)+AT_REMOVEDIR for a
-    /// directory. There is deliberately no FileManager.removeItem call here —
-    /// that API is recursive for a non-empty directory.
+    /// share root is pinned once as a directory descriptor, and the leaf is
+    /// removed with unlinkat(2)+AT_RESOLVE_BENEATH so the kernel constrains
+    /// the whole resolution to that pinned hierarchy. Plain unlink removes
+    /// non-directories (including symlinks themselves); when macOS reports
+    /// EPERM for a directory, the same beneath-constrained path is retried
+    /// with AT_REMOVEDIR. There is deliberately no FileManager.removeItem
+    /// call here — that API is recursive for a non-empty directory.
     public static func delete(root: URL, payload: [UInt8]) -> UInt8 {
-        deleteForTesting(root: root, payload: payload, afterParentOpen: nil)
+        deleteForTesting(root: root, payload: payload, afterRootOpen: nil)
     }
 
-    static func deleteForTesting(root: URL, payload: [UInt8], afterParentOpen: (() -> Void)?) -> UInt8 {
+    static func deleteForTesting(root: URL, payload: [UInt8], afterRootOpen: (() -> Void)?) -> UInt8 {
         guard let path = String(bytes: payload, encoding: .utf8),
-              let target = deletePath(path: path) else {
+              let relativePath = deletePath(path: path) else {
             return stHostError
         }
         #if canImport(Darwin)
-        let parent = openDeleteParent(root: root, components: target.parentComponents)
-        guard parent.error == 0 else {
-            return parent.error == ENOENT ? stNotFound : stHostError
+        var openError: Int32 = 0
+        let rootFD = root.path.withCString { rootPath in
+            let fd = open(rootPath, O_SEARCH | O_DIRECTORY | O_CLOEXEC)
+            if fd < 0 { openError = errno }
+            return fd
         }
-        defer { close(parent.fd) }
+        guard rootFD >= 0 else {
+            return openError == ENOENT ? stNotFound : stHostError
+        }
+        defer { close(rootFD) }
 
-        afterParentOpen?()
+        afterRootOpen?()
 
-        var sb = stat()
-        var statError: Int32 = 0
-        let statRC = target.leaf.withCString { leaf in
-            let rc = fstatat(parent.fd, leaf, &sb, AT_SYMLINK_NOFOLLOW)
-            if rc != 0 { statError = errno }
+        var firstError: Int32 = 0
+        let firstRC = relativePath.withCString { leafPath in
+            let rc = unlinkat(rootFD, leafPath, AT_RESOLVE_BENEATH)
+            if rc != 0 { firstError = errno }
             return rc
         }
-        guard statRC == 0 else {
-            return statError == ENOENT ? stNotFound : stHostError
-        }
+        if firstRC == 0 { return stOk }
 
-        let flags = (sb.st_mode & S_IFMT) == S_IFDIR ? AT_REMOVEDIR : 0
-        var unlinkError: Int32 = 0
-        let unlinkRC = target.leaf.withCString { leaf in
-            let rc = unlinkat(parent.fd, leaf, flags)
-            if rc != 0 { unlinkError = errno }
-            return rc
+        // macOS unlinkat(2) reports EPERM for a directory without
+        // AT_REMOVEDIR (EISDIR is accepted defensively for the same shape).
+        // Retrying the directory form does not reintroduce a type-confusion
+        // escape: both resolutions are independent atomic unlinkat operations
+        // constrained beneath rootFD, and AT_REMOVEDIR is non-recursive.
+        var finalError = firstError
+        if firstError == EPERM || firstError == EISDIR {
+            var secondError: Int32 = 0
+            let secondRC = relativePath.withCString { leafPath in
+                let rc = unlinkat(rootFD, leafPath, AT_RESOLVE_BENEATH | AT_REMOVEDIR)
+                if rc != 0 { secondError = errno }
+                return rc
+            }
+            if secondRC == 0 { return stOk }
+            finalError = secondError
         }
-        guard unlinkRC != 0 else { return stOk }
-        return unlinkError == ENOENT ? stNotFound : stHostError
+        return finalError == ENOENT ? stNotFound : stHostError
         #else
         // No platform-specific non-recursive primitive wired yet: refuse
         // before mutation rather than falling back to a recursive remove.
@@ -56,56 +69,17 @@ extension VFWire {
         #endif
     }
 
-    private struct DeletePath {
-        let parentComponents: [String]
-        let leaf: String
-    }
-
-    private static func deletePath(path: String) -> DeletePath? {
+    private static func deletePath(path: String) -> String? {
         guard !path.hasPrefix("/"), !path.utf8.contains(0) else { return nil }
         let components = path.split(separator: "/")
         guard let leaf = components.last, leaf != ".", leaf != "..",
               !components.contains(where: { $0 == ".." || $0.contains("\\") }) else {
             return nil
         }
-        // Delete acts on the leaf entry, not its symlink target. The parent
-        // chain is validated lexically here and pinned with no-follow
-        // directory descriptors before the leaf is inspected or removed.
-        return DeletePath(
-            parentComponents: components.dropLast().map(String.init),
-            leaf: String(leaf)
-        )
+        // Delete acts on the leaf entry, not its symlink target. Intermediate
+        // symlinks may be followed only when AT_RESOLVE_BENEATH keeps every
+        // step inside the pinned share root; escaping resolutions fail in the
+        // kernel with ENOTCAPABLE before any outside mutation is possible.
+        return components.map(String.init).joined(separator: "/")
     }
-
-    #if canImport(Darwin)
-    private static func openDeleteParent(root: URL, components: [String]) -> (fd: Int32, error: Int32) {
-        // The root itself is host configuration: open(2) follows that
-        // configured alias once, then the descriptor pins the directory.
-        // Every guest-supplied parent component below it must be a real
-        // directory, never a symlink.
-        var openError: Int32 = 0
-        var current = root.path.withCString { path in
-            let fd = open(path, O_SEARCH | O_DIRECTORY | O_CLOEXEC)
-            if fd < 0 { openError = errno }
-            return fd
-        }
-        guard current >= 0 else { return (-1, openError) }
-
-        for component in components where component != "." {
-            var componentError: Int32 = 0
-            let next = component.withCString { name in
-                let fd = openat(current, name, O_SEARCH | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
-                if fd < 0 { componentError = errno }
-                return fd
-            }
-            guard next >= 0 else {
-                close(current)
-                return (-1, componentError)
-            }
-            close(current)
-            current = next
-        }
-        return (current, 0)
-    }
-    #endif
 }
