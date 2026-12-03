@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"virelai/appkit"
+	"virelai/tabapp"
 	"virelai/vi"
 )
 
@@ -286,6 +287,107 @@ func TestSayDedupOnUtterance(t *testing.T) {
 	}
 	if len(s.says) != 1 {
 		t.Fatalf("unchanged utterance re-staged: %v", s.says)
+	}
+}
+
+func deepOutline(n int) []appkit.Node {
+	nodes := make([]appkit.Node, 0, n)
+	for i := 0; i < n; i++ {
+		role := appkit.RoleTreeItem
+		depth := 1 + i%3
+		if i == 0 {
+			role = appkit.RoleWindow
+			depth = 0
+		}
+		nodes = append(nodes, appkit.Node{
+			Depth: depth, Role: role,
+			Name: "node " + vi.Itoa64(int64(i)),
+		})
+	}
+	return nodes
+}
+
+func TestScrollKeysWheelAndMarkers(t *testing.T) {
+	var s stubs
+	s.install(t)
+	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, self: 9}
+	s.rows = []vi.WmWindowRow{{ID: 5, Focused: true}}
+	s.files = map[string][]byte{"/host/A11Y.5": appkit.EncodeOutline(deepOutline(64))}
+	if !a.poll() || len(a.nodes) != 64 {
+		t.Fatalf("deep outline poll state=%d nodes=%d", a.state, len(a.nodes))
+	}
+	if got := a.positionLabel(); got != "nodes 1-25/64" {
+		t.Fatalf("initial position = %q", got)
+	}
+
+	if !a.handle(vi.Event{Kind: vi.EvKeyDown, Arg0: 0x4e}) || a.scroll != 25 {
+		t.Fatalf("PageDown scroll=%d", a.scroll)
+	}
+	if s.console[len(s.console)-1] != "goa11y: scroll top=25 of=64" {
+		t.Fatalf("PageDown marker = %q", s.console[len(s.console)-1])
+	}
+	if a.handle(vi.Event{Kind: vi.EvMouseScroll, Flags: 0, Arg0: 0x8001}) {
+		t.Fatal("synthesized PageDown scroll double-scrolled")
+	}
+	if a.scroll != 25 {
+		t.Fatalf("synthesized scroll moved top to %d", a.scroll)
+	}
+	if !a.handle(vi.Event{Kind: vi.EvKeyDown, Arg0: 0x4b}) || a.scroll != 0 {
+		t.Fatalf("PageUp scroll=%d", a.scroll)
+	}
+	if !a.handle(vi.Event{Kind: vi.EvMouseScroll, Flags: vi.ScrollWheel, Arg0: 0x8003}) || a.scroll != 3 {
+		t.Fatalf("wheel down scroll=%d", a.scroll)
+	}
+	if !a.handle(vi.Event{Kind: vi.EvMouseScroll, Flags: vi.ScrollWheel, Arg0: 0x0002}) || a.scroll != 1 {
+		t.Fatalf("wheel up scroll=%d", a.scroll)
+	}
+	if a.handle(vi.Event{Kind: vi.EvMouseScroll, Flags: vi.ScrollWheel, Arg0: 0xc002}) || a.scroll != 1 {
+		t.Fatalf("horizontal wheel scroll=%d", a.scroll)
+	}
+	if !a.handle(vi.Event{Kind: vi.EvKeyDown, Arg0: 0x4d}) || a.scroll != 39 {
+		t.Fatalf("End scroll=%d", a.scroll)
+	}
+	if s.console[len(s.console)-1] != "goa11y: scroll top=39 of=64" {
+		t.Fatalf("End marker = %q", s.console[len(s.console)-1])
+	}
+	if got := a.positionLabel(); got != "nodes 40-64/64" {
+		t.Fatalf("end position = %q", got)
+	}
+	if !a.handle(vi.Event{Kind: vi.EvKeyDown, Arg0: 0x4a}) || a.scroll != 0 {
+		t.Fatalf("Home scroll=%d", a.scroll)
+	}
+}
+
+func TestScrollClampOnResizeAndNewOutline(t *testing.T) {
+	var s stubs
+	s.install(t)
+	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, self: 9}
+	s.rows = []vi.WmWindowRow{{ID: 5, Focused: true}}
+	s.files = map[string][]byte{"/host/A11Y.5": appkit.EncodeOutline(deepOutline(64))}
+	a.poll()
+	if !a.handle(vi.Event{Kind: vi.EvKeyDown, Arg0: 0x4d}) || a.scroll != 39 {
+		t.Fatalf("End scroll=%d", a.scroll)
+	}
+
+	a.ta.H = 700
+	a.clampScroll()
+	if a.scroll != 16 {
+		t.Fatalf("resize-clamped scroll=%d want 16", a.scroll)
+	}
+	if got := a.positionLabel(); got != "nodes 17-64/64" {
+		t.Fatalf("resized position = %q", got)
+	}
+
+	a.ta.H = natH
+	s.files["/host/A11Y.5"] = appkit.EncodeOutline(deepOutline(30))
+	if !a.poll() {
+		t.Fatal("smaller outline did not report")
+	}
+	if a.scroll != 5 {
+		t.Fatalf("new-outline clamped scroll=%d want 5", a.scroll)
+	}
+	if got := a.positionLabel(); got != "nodes 6-30/30" {
+		t.Fatalf("smaller-outline position = %q", got)
 	}
 }
 
