@@ -35,9 +35,9 @@ func stateRank(s uint64) int {
 	return 3
 }
 
-// visibleProcs applies the name filter and the sort column to a snapshot.
+// visibleProcs applies the name filter, sort column and direction to a snapshot.
 // It is pure: the same snapshot always renders the same table.
-func visibleProcs(snap snapshot, col sortCol, filter string) []procInfo {
+func visibleProcs(snap snapshot, col sortCol, dir sortDir, filter string) []procInfo {
 	rows := snap.procs
 	if filter != "" {
 		f := strings.ToLower(filter)
@@ -52,19 +52,43 @@ func visibleProcs(snap snapshot, col sortCol, filter string) []procInfo {
 	out := make([]procInfo, len(rows))
 	copy(out, rows)
 	sort.SliceStable(out, func(i, j int) bool {
-		switch col {
-		case sortName:
-			if out[i].name != out[j].name {
-				return out[i].name < out[j].name
-			}
-		case sortState:
-			if ri, rj := stateRank(out[i].state), stateRank(out[j].state); ri != rj {
-				return ri < rj
-			}
+		cmp := compareProcRows(out[i], out[j], col)
+		if dir == sortDesc {
+			return cmp > 0
 		}
-		return out[i].pid < out[j].pid
+		return cmp < 0
 	})
 	return out
+}
+
+func compareProcRows(a, b procInfo, col sortCol) int {
+	switch col {
+	case sortName:
+		if a.name != b.name {
+			if a.name < b.name {
+				return -1
+			}
+			return 1
+		}
+	case sortState:
+		if ra, rb := stateRank(a.state), stateRank(b.state); ra != rb {
+			if ra < rb {
+				return -1
+			}
+			return 1
+		}
+	}
+	return compareUint64(a.pid, b.pid)
+}
+
+func compareUint64(a, b uint64) int {
+	if a < b {
+		return -1
+	}
+	if a > b {
+		return 1
+	}
+	return 0
 }
 
 // countStates tallies the snapshot by state code.
