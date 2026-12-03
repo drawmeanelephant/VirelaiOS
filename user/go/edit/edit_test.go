@@ -301,7 +301,7 @@ func TestMarkDirtyIsAnEdge(t *testing.T) {
 
 // editKernel is an in-memory kernel for the save() flow's syscalls: the
 // lease rows (time/random/procs/file-ABI) plus WriteFileSafe's
-// temp+fsync+delete+rename publish. It captures console writes so the
+// temp+fsync+atomic-replace publish. It captures console writes so the
 // lease markers are pinned on the host, the way the gate greps them live.
 type editKernel struct {
 	files   map[string][]byte
@@ -401,9 +401,12 @@ func installEditKernel(t *testing.T, now int64) *editKernel {
 			delete(k.files, path)
 			return 0
 		case vi.SlotFileRename:
-			from, to := hookStrAt(a0, a1), hookStrAt(a2, a3)
+			from, to := hookStrAt(a0, a1&^vi.FileRenameReplace), hookStrAt(a2, a3)
 			if _, ok := k.files[from]; !ok {
 				return -vi.ErrENOENT
+			}
+			if _, ok := k.files[to]; ok && a1&vi.FileRenameReplace == 0 {
+				return vi.ErrFileExists
 			}
 			k.files[to] = k.files[from]
 			delete(k.files, from)

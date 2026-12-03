@@ -86,12 +86,13 @@ var (
 	FileClose     = vi.FileClose     // slot 26 sys_file_close
 	DirList       = vi.DirList       // slot 27 sys_dir_list
 	FileDelete    = vi.FileDelete    // slot 34 sys_file_delete
-	FileRename    = vi.FileRename    // slot 35 sys_file_rename
+	FileRename    = vi.FileRename    // slot 35 sys_file_rename, preserve-existing
+	FileReplace   = vi.FileReplace   // slot 35 sys_file_rename, atomic replacement
 	FileTruncate  = vi.FileTruncate  // slot 36 sys_file_truncate
 	FileSync      = vi.FileSync      // slot 77 sys_file_sync
 	FileExists    = vi.FileExists    // slot 23 sys_file_open (probe open)
 	ReadFileAll   = vi.ReadFileAll   // slots 23+24+26
-	WriteFileSafe = vi.WriteFileSafe // slots 23+25+77+26+34+35 (safe publish)
+	WriteFileSafe = vi.WriteFileSafe // slots 23+25+77+26+35 (atomic safe publish)
 	FileAppend    = vi.FileAppend    // slots 23+25+26
 
 	// Clock: wall time is slot 66 sys_time; the monotonic clock is the

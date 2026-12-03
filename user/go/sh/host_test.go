@@ -89,6 +89,10 @@ func hostBytes(ptr, n uintptr) []byte {
 
 func hostString(ptr, n uintptr) string { return string(hostBytes(ptr, n)) }
 
+func hostPath(ptr, n uintptr) string {
+	return string(hostBytes(ptr, n&^vi.FileRenameReplace))
+}
+
 func le64(b []byte, v uint64) {
 	for i := 0; i < 8; i++ {
 		b[i] = byte(v >> (8 * i))
@@ -104,7 +108,7 @@ func le32put(b []byte, v uint32) {
 func (k *fakeKernel) svc(num, a0, a1, a2, a3 uintptr) int64 {
 	switch num {
 	case vi.SlotFileOpen:
-		return k.open(hostString(a0, a1), uint32(a2))
+		return k.open(hostPath(a0, a1), uint32(a2))
 	case vi.SlotFileRead:
 		return k.read(uint32(a0), a1, a2)
 	case vi.SlotFileWrite:
@@ -116,18 +120,18 @@ func (k *fakeKernel) svc(num, a0, a1, a2, a3 uintptr) int64 {
 		if k.delErr != 0 {
 			return k.delErr
 		}
-		if _, ok := k.files[hostString(a0, a1)]; !ok {
+		if _, ok := k.files[hostPath(a0, a1)]; !ok {
 			return -vi.ErrENOENT
 		}
-		delete(k.files, hostString(a0, a1))
+		delete(k.files, hostPath(a0, a1))
 		return 0
 	case vi.SlotFileRename:
-		old, nw := hostString(a0, a1), hostString(a2, a3)
+		old, nw := hostPath(a0, a1), hostPath(a2, a3)
 		if _, ok := k.files[old]; !ok {
 			return -vi.ErrENOENT
 		}
-		if _, ok := k.files[nw]; ok {
-			return vi.ErrFileExists // the HF rename is no-overwrite
+		if _, ok := k.files[nw]; ok && a1&vi.FileRenameReplace == 0 {
+			return vi.ErrFileExists // preserve-existing rename
 		}
 		k.files[nw] = k.files[old]
 		delete(k.files, old)
@@ -135,7 +139,7 @@ func (k *fakeKernel) svc(num, a0, a1, a2, a3 uintptr) int64 {
 	case vi.SlotFileSync:
 		return 0
 	case vi.SlotDirList:
-		return k.dirList(hostString(a0, a1), a2, a3)
+		return k.dirList(hostPath(a0, a1), a2, a3)
 	case vi.SlotProcs:
 		return k.procRows(a0, a1)
 	case vi.SlotPipeWrite:
@@ -169,7 +173,7 @@ func (k *fakeKernel) svc(num, a0, a1, a2, a3 uintptr) int64 {
 
 func (k *fakeKernel) svc6(num, a0, a1, a2, a3, a4, a5 uintptr) int64 {
 	if num == vi.SlotVsockCtl && k.vsock != nil {
-		return k.vsock(hostString(a0, a1), hostString(a2, a3), hostBytes(a4, a5))
+		return k.vsock(hostPath(a0, a1), hostPath(a2, a3), hostBytes(a4, a5))
 	}
 	return -vi.ErrENOSYS
 }

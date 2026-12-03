@@ -88,7 +88,7 @@ func newTrashTestFS() *trashTestFS {
 }
 
 func (f *trashTestFS) path(ptr, n uintptr) string {
-	return string(unsafe.Slice((*byte)(unsafe.Pointer(ptr)), int(n)))
+	return hookStr(ptr, n)
 }
 
 func (f *trashTestFS) syscall(num uintptr, a0, a1, a2, a3 uintptr) int64 {
@@ -145,7 +145,7 @@ func (f *trashTestFS) syscall(num uintptr, a0, a1, a2, a3 uintptr) int64 {
 		if !ok {
 			return -ErrEBADF
 		}
-		data := unsafe.Slice((*byte)(unsafe.Pointer(a1)), int(a2))
+		data := hookBytes(a1, a2)
 		cursor := f.cursors[uint64(a0)]
 		end := cursor + len(data)
 		if end > len(f.files[path]) {
@@ -172,7 +172,8 @@ func (f *trashTestFS) syscall(num uintptr, a0, a1, a2, a3 uintptr) int64 {
 		return 0
 	case SlotFileRename:
 		from, to := f.path(a0, a1), f.path(a2, a3)
-		if _, exists := f.files[to]; exists {
+		replace := a1&FileRenameReplace != 0
+		if _, exists := f.files[to]; exists && !replace {
 			return ErrFileExists
 		}
 		body, exists := f.files[from]
@@ -662,18 +663,14 @@ func TestFileAppendWritesLongRows(t *testing.T) {
 // the one strPtr handed the seam (still live inside the call), so this is
 // the same contract the guest assembly reads through — test-only.
 func hookStr(a0, a1 uintptr) string {
-	if a0 == 0 || a1 == 0 {
-		return ""
-	}
-	return string(unsafe.Slice((*byte)(unsafe.Pointer(a0)), a1))
+	return string(hookBytes(a0, a1&^FileRenameReplace))
 }
 
 // WriteFileSafe's publish order is the contract: open the one-byte temp
 // (~, M81e #1765 — a longer suffix cannot publish near max_path_len), write,
-// FSYNC, close, delete the live file, rename the temp over it. The fsync
-// and the rename are what make a crash leave either the old bytes or no
-// file — never a partial one.
-func TestWriteFileSafePublishesByRename(t *testing.T) {
+// FSYNC, close, then atomically replace the live file with the temp. There is
+// no delete of the live path anywhere in the sequence.
+func TestWriteFileSafePublishesByAtomicReplace(t *testing.T) {
 	var seq []uintptr
 	prev := SetSyscallHookForTest(func(num uintptr, a0, a1, a2, a3 uintptr) int64 {
 		seq = append(seq, num)
@@ -691,16 +688,16 @@ func TestWriteFileSafePublishesByRename(t *testing.T) {
 		case SlotFileSync, SlotFileClose:
 			return 0
 		case SlotFileDelete:
-			if got := hookStr(a0, a1); got != "/host/SET.TXT" {
-				t.Fatalf("delete = %q, want the live path", got)
-			}
-			return 0
+			t.Fatalf("WriteFileSafe deleted %q before replacement", hookStr(a0, a1))
 		case SlotFileRename:
+			if a1&FileRenameReplace == 0 {
+				t.Fatalf("rename missing replacement bit: a1=%#x", a1)
+			}
 			if got := hookStr(a0, a1); got != "/host/SET.TXT~" {
-				t.Fatalf("rename from = %q, want the temp", got)
+				t.Fatalf("replace from = %q, want the temp", got)
 			}
 			if got := hookStr(a2, a3); got != "/host/SET.TXT" {
-				t.Fatalf("rename to = %q, want the live path", got)
+				t.Fatalf("replace to = %q, want the live path", got)
 			}
 			return 0
 		}
@@ -712,7 +709,7 @@ func TestWriteFileSafePublishesByRename(t *testing.T) {
 	if rc := WriteFileSafe("/host/SET.TXT", []byte("#v2\nwm=none\n")); rc != 0 {
 		t.Fatalf("WriteFileSafe = %d, want 0", rc)
 	}
-	want := []uintptr{SlotFileOpen, SlotFileWrite, SlotFileSync, SlotFileClose, SlotFileDelete, SlotFileRename}
+	want := []uintptr{SlotFileOpen, SlotFileWrite, SlotFileSync, SlotFileClose, SlotFileRename}
 	if len(seq) != len(want) {
 		t.Fatalf("call seq = %v, want %v", seq, want)
 	}
@@ -723,30 +720,197 @@ func TestWriteFileSafePublishesByRename(t *testing.T) {
 	}
 }
 
-// Every failure path removes the temp and reports the failing code: the
-// live file is left exactly as it was (old bytes or absent), never partial.
+// writeSafeTestFS is the host-side fault-injection kernel for the publish
+// primitive: enough of the file table to prove which bytes survive, not just
+// which slots were called.
+type writeSafeTestFS struct {
+	files       map[string][]byte
+	handles     map[uint64]string
+	cursors     map[uint64]int
+	next        uint64
+	renameErr   int64
+	replaceMode []bool
+	deletes     []string
+}
+
+func newWriteSafeTestFS() *writeSafeTestFS {
+	return &writeSafeTestFS{
+		files:   map[string][]byte{},
+		handles: map[uint64]string{},
+		cursors: map[uint64]int{},
+	}
+}
+
+func (f *writeSafeTestFS) path(ptr, n uintptr) string {
+	return hookStr(ptr, n)
+}
+
+func (f *writeSafeTestFS) syscall(num uintptr, a0, a1, a2, a3 uintptr) int64 {
+	switch num {
+	case SlotFileOpen:
+		path, flags := f.path(a0, a1), uint32(a2)
+		if flags&ModeWrite != 0 {
+			if flags&ModeAppend == 0 {
+				f.files[path] = nil
+			}
+			f.next++
+			f.handles[f.next] = path
+			f.cursors[f.next] = len(f.files[path])
+			return int64(f.next)
+		}
+		if flags&ModeRead != 0 {
+			if _, ok := f.files[path]; !ok {
+				return ErrFileNotFound
+			}
+			f.next++
+			f.handles[f.next] = path
+			f.cursors[f.next] = 0
+			return int64(f.next)
+		}
+		return -ErrEINVAL
+	case SlotFileWrite:
+		path, ok := f.handles[uint64(a0)]
+		if !ok {
+			return -ErrEBADF
+		}
+		data := hookBytes(a1, a2)
+		cursor := f.cursors[uint64(a0)]
+		end := cursor + len(data)
+		if end > len(f.files[path]) {
+			f.files[path] = append(f.files[path], make([]byte, end-len(f.files[path]))...)
+		}
+		copy(f.files[path][cursor:end], data)
+		f.cursors[uint64(a0)] = end
+		return int64(len(data))
+	case SlotFileClose:
+		delete(f.handles, uint64(a0))
+		delete(f.cursors, uint64(a0))
+		return 0
+	case SlotFileSync:
+		if _, ok := f.handles[uint64(a0)]; !ok {
+			return -ErrEBADF
+		}
+		return 0
+	case SlotFileDelete:
+		path := f.path(a0, a1)
+		f.deletes = append(f.deletes, path)
+		if _, ok := f.files[path]; !ok {
+			return ErrFileNotFound
+		}
+		delete(f.files, path)
+		return 0
+	case SlotFileRename:
+		from, to := f.path(a0, a1), f.path(a2, a3)
+		replace := a1&FileRenameReplace != 0
+		f.replaceMode = append(f.replaceMode, replace)
+		if f.renameErr != 0 {
+			return f.renameErr
+		}
+		body, exists := f.files[from]
+		if !exists {
+			return ErrFileNotFound
+		}
+		if _, exists := f.files[to]; exists && !replace {
+			return ErrFileExists
+		}
+		f.files[to] = body
+		delete(f.files, from)
+		return 0
+	}
+	return -ErrENOSYS
+}
+
+func TestWriteFileSafeSuccessfulReplacementKeepsNoTemp(t *testing.T) {
+	fs := newWriteSafeTestFS()
+	fs.files["/host/SET.TXT"] = []byte("old durable bytes")
+	prev := SetSyscallHookForTest(fs.syscall)
+	defer SetSyscallHookForTest(prev)
+
+	if rc := WriteFileSafe("/host/SET.TXT", []byte("new durable bytes")); rc != 0 {
+		t.Fatalf("WriteFileSafe = %d, want 0", rc)
+	}
+	if got := string(fs.files["/host/SET.TXT"]); got != "new durable bytes" {
+		t.Fatalf("target = %q, want replacement", got)
+	}
+	if _, ok := fs.files["/host/SET.TXT~"]; ok {
+		t.Fatal("temp survived a successful replacement")
+	}
+	if len(fs.deletes) != 0 {
+		t.Fatalf("successful publish deleted paths: %v", fs.deletes)
+	}
+	if len(fs.replaceMode) != 1 || !fs.replaceMode[0] {
+		t.Fatalf("replacement modes = %v, want one replacement rename", fs.replaceMode)
+	}
+}
+
+func TestWriteFileSafeFirstSaveUsesTheSameAtomicReplace(t *testing.T) {
+	fs := newWriteSafeTestFS()
+	prev := SetSyscallHookForTest(fs.syscall)
+	defer SetSyscallHookForTest(prev)
+
+	if rc := WriteFileSafe("/host/NEW.TXT", []byte("first bytes")); rc != 0 {
+		t.Fatalf("WriteFileSafe = %d, want 0", rc)
+	}
+	if got := string(fs.files["/host/NEW.TXT"]); got != "first bytes" {
+		t.Fatalf("first save = %q", got)
+	}
+	if len(fs.deletes) != 0 {
+		t.Fatalf("first save deleted paths: %v", fs.deletes)
+	}
+	if len(fs.replaceMode) != 1 || !fs.replaceMode[0] {
+		t.Fatalf("replacement modes = %v, want one replacement rename", fs.replaceMode)
+	}
+}
+
+// Injected replacement refusals are the regression test for #4088: the old
+// target must remain intact, cleanup may remove only the sacrificial temp,
+// and an unsupported backend is an honest refusal rather than a
+// delete-then-rename fallback.
+func TestWriteFileSafeRenameFailurePreservesTargetAndDeletesOnlyTemp(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  int64
+	}{
+		{"backend refusal", -ErrEACCES},
+		{"unsupported replacement", -ErrENOSYS},
+		{"older legacy host failure", -ErrEINVAL},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := newWriteSafeTestFS()
+			fs.files["/host/SET.TXT"] = []byte("old durable bytes")
+			fs.renameErr = tc.err
+			prev := SetSyscallHookForTest(fs.syscall)
+			defer SetSyscallHookForTest(prev)
+
+			if rc := WriteFileSafe("/host/SET.TXT", []byte("new durable bytes")); rc != tc.err {
+				t.Fatalf("WriteFileSafe = %d, want injected %d", rc, tc.err)
+			}
+			if got := string(fs.files["/host/SET.TXT"]); got != "old durable bytes" {
+				t.Fatalf("old target changed after rename failure: %q", got)
+			}
+			if _, ok := fs.files["/host/SET.TXT~"]; ok {
+				t.Fatal("temp survived failed replacement cleanup")
+			}
+			if len(fs.deletes) != 1 || fs.deletes[0] != "/host/SET.TXT~" {
+				t.Fatalf("deletes = %v, want only the sacrificial temp", fs.deletes)
+			}
+			if len(fs.replaceMode) != 1 || !fs.replaceMode[0] {
+				t.Fatalf("replacement modes = %v, want one replacement rename", fs.replaceMode)
+			}
+		})
+	}
+}
+
+// Every pre-publish failure path removes the temp and reports the failing
+// code; the live file is never opened, truncated, or deleted.
 func TestWriteFileSafeFailureLeavesNoTemp(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		fail  uintptr // the slot that fails
-		check func(*testing.T, []uintptr)
+		name string
+		fail uintptr // the slot that fails
 	}{
-		{"write", SlotFileWrite, func(t *testing.T, seq []uintptr) {
-			if seq[len(seq)-1] != SlotFileDelete {
-				t.Fatalf("last call = %d, want the temp delete", seq[len(seq)-1])
-			}
-		}},
-		{"sync", SlotFileSync, func(t *testing.T, seq []uintptr) {
-			if seq[len(seq)-1] != SlotFileDelete {
-				t.Fatalf("last call = %d, want the temp delete", seq[len(seq)-1])
-			}
-		}},
-		{"rename", SlotFileRename, func(t *testing.T, seq []uintptr) {
-			// delete(live) -> rename fails -> delete(temp): two deletes.
-			if seq[len(seq)-1] != SlotFileDelete || seq[len(seq)-2] != SlotFileRename {
-				t.Fatalf("tail = %v, want rename then temp delete", seq[len(seq)-2:])
-			}
-		}},
+		{"write", SlotFileWrite},
+		{"sync", SlotFileSync},
+		{"rename", SlotFileRename},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var seq []uintptr
@@ -761,6 +925,9 @@ func TestWriteFileSafeFailureLeavesNoTemp(t *testing.T) {
 				case SlotFileWrite:
 					return int64(a2)
 				case SlotFileDelete:
+					if got := hookStr(a0, a1); got != "/host/SET.TXT~" {
+						t.Fatalf("cleanup delete = %q, want only the temp", got)
+					}
 					return 0
 				case SlotFileSync, SlotFileClose, SlotFileRename:
 					return 0
@@ -773,40 +940,10 @@ func TestWriteFileSafeFailureLeavesNoTemp(t *testing.T) {
 			if rc := WriteFileSafe("/host/SET.TXT", []byte("body")); rc != -ErrEACCES {
 				t.Fatalf("WriteFileSafe = %d, want -7", rc)
 			}
-			tc.check(t, seq)
+			if seq[len(seq)-1] != SlotFileDelete {
+				t.Fatalf("last call = %d, want the temp delete", seq[len(seq)-1])
+			}
 		})
-	}
-}
-
-// An absent live file is not a publish failure: the delete reports ENOENT
-// and the rename proceeds (first save on a fresh share).
-func TestWriteFileSafeFirstSaveHasNothingToDelete(t *testing.T) {
-	var seq []uintptr
-	prev := SetSyscallHookForTest(func(num uintptr, a0, a1, a2, a3 uintptr) int64 {
-		seq = append(seq, num)
-		if num == SlotFileDelete {
-			return ErrFileNotFound // nothing live yet
-		}
-		switch num {
-		case SlotGetpid:
-			return 42
-		case SlotFileOpen:
-			return 1
-		case SlotFileWrite:
-			return int64(a2)
-		case SlotFileSync, SlotFileClose, SlotFileRename:
-			return 0
-		}
-		t.Fatalf("unexpected slot %d", num)
-		return 0
-	})
-	defer SetSyscallHookForTest(prev)
-
-	if rc := WriteFileSafe("/host/SET.TXT", []byte("body")); rc != 0 {
-		t.Fatalf("WriteFileSafe = %d, want 0", rc)
-	}
-	if seq[len(seq)-1] != SlotFileRename {
-		t.Fatalf("last call = %d, want the rename", seq[len(seq)-1])
 	}
 }
 
@@ -958,6 +1095,9 @@ func TestFileRenameBinding(t *testing.T) {
 		if num != SlotFileRename {
 			t.Fatalf("slot %d, want file_rename", num)
 		}
+		if a1&FileRenameReplace != 0 {
+			t.Fatalf("preserve-existing rename carried replacement bit: a1=%#x", a1)
+		}
 		if got := hookStr(a0, a1); got != "/host/A" {
 			t.Fatalf("from = %q", got)
 		}
@@ -974,6 +1114,42 @@ func TestFileRenameBinding(t *testing.T) {
 		t.Fatalf("empty from = %d, want -1", r)
 	}
 	if r := FileRename("/host/A", ""); r != -ErrEINVAL {
+		t.Fatalf("empty to = %d, want -1", r)
+	}
+}
+
+func TestFileReplaceBindingSetsOnlyLengthBit63(t *testing.T) {
+	called := false
+	prev := SetSyscallHookForTest(func(num uintptr, a0, a1, a2, a3 uintptr) int64 {
+		called = true
+		if num != SlotFileRename {
+			t.Fatalf("slot %d, want file_rename", num)
+		}
+		if a1&FileRenameReplace == 0 {
+			t.Fatalf("replacement rename missing bit 63: a1=%#x", a1)
+		}
+		if got, want := a1&^FileRenameReplace, uintptr(len("/host/A")); got != want {
+			t.Fatalf("replacement source length = %d, want %d", got, want)
+		}
+		if got := hookStr(a0, a1); got != "/host/A" {
+			t.Fatalf("from = %q", got)
+		}
+		if got := hookStr(a2, a3); got != "/host/B" {
+			t.Fatalf("to = %q", got)
+		}
+		return 0
+	})
+	defer SetSyscallHookForTest(prev)
+	if r := FileReplace("/host/A", "/host/B"); r != 0 {
+		t.Fatalf("FileReplace = %d, want 0", r)
+	}
+	if !called {
+		t.Fatal("FileReplace did not reach the syscall seam")
+	}
+	if r := FileReplace("", "/host/B"); r != -ErrEINVAL {
+		t.Fatalf("empty from = %d, want -1", r)
+	}
+	if r := FileReplace("/host/A", ""); r != -ErrEINVAL {
 		t.Fatalf("empty to = %d, want -1", r)
 	}
 }

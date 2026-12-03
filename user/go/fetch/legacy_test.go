@@ -412,8 +412,8 @@ func TestOnlineFetchExitsFortyTwo(t *testing.T) {
 
 // TestOnlineDownloadPublishesBodyAndExitsZero drives --download end to end
 // over the fake vi seam: no preflight (download never had one), the body is
-// published through WriteFileSafe (temp -> write -> fsync -> delete ->
-// rename), and the process exits 0.
+// published through WriteFileSafe (temp -> write -> fsync -> atomic
+// replacement), and the process exits 0.
 func TestOnlineDownloadPublishesBodyAndExitsZero(t *testing.T) {
 	probe := &exitProbe{}
 	payload := "Hello from VirelaiOS Host!\n"
@@ -501,13 +501,12 @@ func TestOnlineDownloadPublishesBodyAndExitsZero(t *testing.T) {
 		t.Fatalf("published body = %q want %q (files: %v)", got, payload, files)
 	}
 	// The publish order is the crash-safe contract, not an implementation
-	// detail: open temp, write, fsync, close, delete target, rename.
+	// detail: open temp, write, fsync, close, atomically replace the target.
 	wantOps := []string{
 		"open " + legacyDefaultDest + "~",
 		"write " + legacyDefaultDest + "~",
 		"sync " + legacyDefaultDest + "~",
 		"close " + legacyDefaultDest + "~",
-		"delete " + legacyDefaultDest,
 		"rename " + legacyDefaultDest + "~ -> " + legacyDefaultDest,
 	}
 	if strings.Join(ops, "|") != strings.Join(wantOps, "|") {
@@ -516,7 +515,7 @@ func TestOnlineDownloadPublishesBodyAndExitsZero(t *testing.T) {
 }
 
 func cstringAt(ptr, length uintptr) string {
-	b := hookBytesAt(ptr, length)
+	b := hookBytesAt(ptr, length&^(vi.FileRenameReplace))
 	for i, c := range b {
 		if c == 0 {
 			return string(b[:i])

@@ -251,8 +251,8 @@ func fakeSaveGateway(t *testing.T) (*[]uintptr, func()) {
 		case vi.SlotFileSync, vi.SlotFileClose, vi.SlotFileDelete:
 			return 0
 		case vi.SlotFileRename:
-			if a1 != tmpPathLen {
-				t.Fatalf("rename from length = %d, want %d (the temp)", a1, tmpPathLen)
+			if a1 != tmpPathLen|vi.FileRenameReplace {
+				t.Fatalf("replace from length = %#x, want %#x (the temp plus replacement bit)", a1, tmpPathLen|vi.FileRenameReplace)
 			}
 			if a3 != livePathLen {
 				t.Fatalf("rename to length = %d, want %d (the live path)", a3, livePathLen)
