@@ -873,6 +873,93 @@ func TestExecWithStreamsEncodesRequestAndArgv(t *testing.T) {
 	}
 }
 
+func TestExecWithSpawnControlsEncodesV2RequestAndArgv(t *testing.T) {
+	prev := SetSyscallHook6ForTest(func(num uintptr, a0, a1, a2, a3, a4, a5 uintptr) int64 {
+		if num != SlotExec {
+			t.Fatalf("slot = %d, want exec", num)
+		}
+		if got := hookStr(a0, a1); got != "TEST.ELF" {
+			t.Fatalf("name = %q", got)
+		}
+		if uint64(a3) != (2|execStreamFlag) || a5 != execSpawnRequestBytes {
+			t.Fatalf("argc/request size = (%#x,%d)", a3, a5)
+		}
+		argv := unsafe.Slice((*byte)(unsafe.Pointer(a2)), 2*execSlot)
+		if got := cstrBytes(argv[:execSlot]); got != "alpha" {
+			t.Fatalf("argv[0] = %q", got)
+		}
+		if got := cstrBytes(argv[execSlot:]); got != "beta" {
+			t.Fatalf("argv[1] = %q", got)
+		}
+		req := unsafe.Slice((*byte)(unsafe.Pointer(a4)), execSpawnRequestBytes)
+		if got := binary.LittleEndian.Uint32(req[0:]); got != 2 {
+			t.Fatalf("request version = %d", got)
+		}
+		if got := binary.LittleEndian.Uint32(req[4:]); got != execArmMemoryFlag|execArmCPUFlag {
+			t.Fatalf("request flags = %#x", got)
+		}
+		for i, want := range []uint64{StreamInherit, 4, StreamConsole} {
+			if got := binary.LittleEndian.Uint64(req[8+i*8:]); got != want {
+				t.Fatalf("stream[%d] = %#x, want %#x", i, got, want)
+			}
+		}
+		if got := binary.LittleEndian.Uint64(req[32:]); got != 384 {
+			t.Fatalf("mem_pages = %d", got)
+		}
+		if got := binary.LittleEndian.Uint64(req[40:]); got != 900 {
+			t.Fatalf("cpu_ticks = %d", got)
+		}
+		return 78
+	})
+	defer SetSyscallHook6ForTest(prev)
+	streams := InheritStreams
+	streams[1] = 4
+	streams[2] = StreamConsole
+	pid, err := ExecWithSpawnControls("TEST.ELF", streams, ExecResourceOverrides{
+		ArmMemory: true, MemPages: 384, ArmCPU: true, CPUTicks: 900,
+	}, "alpha", "beta")
+	if err != nil || pid != 78 {
+		t.Fatalf("ExecWithSpawnControls = (%d,%v), want (78,nil)", pid, err)
+	}
+}
+
+func TestExecWithSpawnControlsRejectsBadShapeAndAllowsArmedZero(t *testing.T) {
+	calls := 0
+	prev := SetSyscallHook6ForTest(func(num uintptr, a0, a1, a2, a3, a4, a5 uintptr) int64 {
+		calls++
+		req := unsafe.Slice((*byte)(unsafe.Pointer(a4)), execSpawnRequestBytes)
+		if got := binary.LittleEndian.Uint32(req[4:]); got != execArmMemoryFlag|execArmCPUFlag {
+			t.Fatalf("armed-zero flags = %#x", got)
+		}
+		if got := binary.LittleEndian.Uint64(req[32:]); got != 0 {
+			t.Fatalf("armed-zero mem_pages = %d", got)
+		}
+		if got := binary.LittleEndian.Uint64(req[40:]); got != 0 {
+			t.Fatalf("armed-zero cpu_ticks = %d", got)
+		}
+		return 12
+	})
+	defer SetSyscallHook6ForTest(prev)
+	if _, err := ExecWithSpawnControls("TEST.ELF", InheritStreams, ExecResourceOverrides{MemPages: 1}); err == nil || err.Error() != "EINVAL" {
+		t.Fatalf("unflagged memory error = %v, want EINVAL", err)
+	}
+	if _, err := ExecWithSpawnControls("TEST.ELF", InheritStreams, ExecResourceOverrides{CPUTicks: 1}); err == nil || err.Error() != "EINVAL" {
+		t.Fatalf("unflagged cpu error = %v, want EINVAL", err)
+	}
+	bad := InheritStreams
+	bad[0] = MaxFileHandle + 1
+	if _, err := ExecWithSpawnControls("TEST.ELF", bad, ExecResourceOverrides{}); err == nil || err.Error() != "EINVAL" {
+		t.Fatalf("invalid stream error = %v, want EINVAL", err)
+	}
+	if calls != 0 {
+		t.Fatalf("invalid requests reached syscall %d times", calls)
+	}
+	pid, err := ExecWithSpawnControls("TEST.ELF", InheritStreams, ExecResourceOverrides{ArmMemory: true, ArmCPU: true})
+	if err != nil || pid != 12 || calls != 1 {
+		t.Fatalf("armed-zero spawn = (%d,%v,calls=%d), want (12,nil,1)", pid, err, calls)
+	}
+}
+
 func TestExecWithStreamsRejectsInvalidStreamAndLegacyExecShape(t *testing.T) {
 	bad := InheritStreams
 	bad[1] = MaxFileHandle + 1

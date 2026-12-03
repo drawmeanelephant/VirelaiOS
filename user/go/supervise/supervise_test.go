@@ -19,6 +19,7 @@ type fake struct {
 	receipts  []string
 	lines     []string
 	argv      [][]string
+	resources []ResourceCeilings
 	execErr   error
 	tableErr  error
 	killRC    int64
@@ -30,9 +31,10 @@ type fake struct {
 func (f *fake) hooks() Hooks {
 	return Hooks{
 		Now: func() int64 { return f.now },
-		Exec: func(_ string, args ...string) (int64, error) {
+		Exec: func(_ string, resources ResourceCeilings, args ...string) (int64, error) {
 			f.execs++
 			f.argv = append(f.argv, append([]string(nil), args...))
+			f.resources = append(f.resources, resources)
 			if f.execErr != nil {
 				return 0, f.execErr
 			}
@@ -422,11 +424,11 @@ func TestFlatServicesAndImmutableArgv(t *testing.T) {
 	h := f.hooks()
 	var got string
 	exec := h.Exec
-	h.Exec = func(binary string, argv ...string) (int64, error) {
+	h.Exec = func(binary string, resources ResourceCeilings, argv ...string) (int64, error) {
 		if binary == "A.ELF" {
 			got = argv[0]
 		}
-		return exec(binary, argv...)
+		return exec(binary, resources, argv...)
 	}
 	s, err := New([]Service{
 		{Name: "a", Binary: "A.ELF", Args: args, Policy: policy(Never)},
@@ -582,40 +584,61 @@ func TestPinnedReceiptThroughGuestHook(t *testing.T) {
 	}
 }
 
-func TestLimitArgumentContract(t *testing.T) {
-	arg := LimitArgument(384, 900)
-	mem, cpu, ok := ParseLimitArgument(arg)
-	if !ok || mem != 384 || cpu != 900 {
-		t.Fatalf("ParseLimitArgument(%q) = (%d,%d,%v)", arg, mem, cpu, ok)
-	}
-	for _, bad := range []string{"", "__virelai_limit_v1:", "__virelai_limit_v1:mem=1", "__virelai_limit_v1:mem=x,cpu=1", "__virelai_limit_v1:mem=1,cpu="} {
-		if _, _, ok := ParseLimitArgument(bad); ok {
-			t.Fatalf("accepted malformed limit %q", bad)
-		}
-	}
-	if len(arg) > vi.ExecArgMax {
-		t.Fatalf("limit argument is %d bytes", len(arg))
-	}
-}
-
-func TestSpawnAppendsResourceLimitContract(t *testing.T) {
+func TestSpawnArmsResourceLimitsWithoutArgv(t *testing.T) {
 	f := &fake{}
-	s, err := New([]Service{{Name: "worker", Binary: "WORKER.ELF", Args: []string{"job"},
+	args := make([]string, vi.ExecMaxArgs-1)
+	for i := range args {
+		args[i] = "arg" + vi.Itoa64(int64(i))
+	}
+	s, err := New([]Service{{Name: "worker", Binary: "WORKER.ELF", Args: args,
 		Policy: policy(Always), MemPages: 384, CPUTicks: 900}}, f.hooks())
 	if err != nil {
 		t.Fatal(err)
 	}
 	start(t, s)
-	if len(f.argv) != 1 || len(f.argv[0]) != 2 || f.argv[0][0] != "job" {
+	if len(f.argv) != 1 || len(f.argv[0]) != len(args) {
 		t.Fatalf("argv = %v", f.argv)
 	}
-	mem, cpu, ok := ParseLimitArgument(f.argv[0][1])
-	if !ok || mem != 384 || cpu != 900 {
-		t.Fatalf("appended limit = %q", f.argv[0][1])
+	for i := range args {
+		if f.argv[0][i] != args[i] {
+			t.Fatalf("argv[%d] = %q, want %q (all argv %v)", i, f.argv[0][i], args[i], f.argv[0])
+		}
 	}
-	if _, err := New([]Service{{Name: "worker", Binary: "WORKER.ELF",
-		Args: make([]string, vi.ExecMaxArgs-1), MemPages: 1, Policy: policy(Never)}}, f.hooks()); err == nil {
-		t.Fatal("accepted no argv slot for the limit contract")
+	if len(f.resources) != 1 || f.resources[0] != (ResourceCeilings{MemPages: 384, CPUTicks: 900}) {
+		t.Fatalf("resources = %+v", f.resources)
+	}
+}
+
+func TestGuestExecArmsResourcesThroughSpawnControls(t *testing.T) {
+	prev := vi.SetSyscallHook6ForTest(func(num uintptr, a0, a1, a2, a3, a4, a5 uintptr) int64 {
+		if num != vi.SlotExec {
+			t.Fatalf("slot = %d, want exec", num)
+		}
+		if uint64(a3) != 1|(uint64(1)<<63) || a5 != 48 {
+			t.Fatalf("argc/request size = (%#x,%d)", a3, a5)
+		}
+		if got := string(hookBytes(a2, 4)); got != "job\x00" {
+			t.Fatalf("argv[0] bytes = %q", got)
+		}
+		req := hookBytes(a4, 48)
+		if got := binary.LittleEndian.Uint32(req[0:]); got != 2 {
+			t.Fatalf("request version = %d", got)
+		}
+		if got := binary.LittleEndian.Uint32(req[4:]); got != 3 {
+			t.Fatalf("request flags = %#x", got)
+		}
+		if got := binary.LittleEndian.Uint64(req[32:]); got != 384 {
+			t.Fatalf("mem_pages = %d", got)
+		}
+		if got := binary.LittleEndian.Uint64(req[40:]); got != 900 {
+			t.Fatalf("cpu_ticks = %d", got)
+		}
+		return 91
+	})
+	defer vi.SetSyscallHook6ForTest(prev)
+	pid, err := GuestHooks().Exec("WORKER.ELF", ResourceCeilings{MemPages: 384, CPUTicks: 900}, "job")
+	if err != nil || pid != 91 {
+		t.Fatalf("GuestHooks Exec = (%d,%v), want (91,nil)", pid, err)
 	}
 }
 
@@ -625,9 +648,10 @@ func TestCaptureHooksAndTailDoNotAlterRestart(t *testing.T) {
 	var capturedArgs []string
 	var tails []string
 	h := f.hooks()
-	h.CaptureExec = func(binary, path string, args ...string) (int64, error) {
+	h.CaptureExec = func(binary, path string, resources ResourceCeilings, args ...string) (int64, error) {
 		capturedBinary, capturedPath = binary, path
 		capturedArgs = append([]string(nil), args...)
+		f.resources = append(f.resources, resources)
 		f.nextPID++
 		f.rows = append(f.rows, Process{PID: f.nextPID, Running: true})
 		return f.nextPID, nil
@@ -644,11 +668,11 @@ func TestCaptureHooksAndTailDoNotAlterRestart(t *testing.T) {
 	if capturedBinary != "WORKER.ELF" || capturedPath != CapturePath("worker") {
 		t.Fatalf("capture exec = %q %q", capturedBinary, capturedPath)
 	}
-	if len(capturedArgs) != 2 {
+	if len(capturedArgs) != 1 || capturedArgs[0] != "job" {
 		t.Fatalf("capture argv = %v", capturedArgs)
 	}
-	if mem, cpu, ok := ParseLimitArgument(capturedArgs[1]); !ok || mem != 384 || cpu != 0 {
-		t.Fatalf("capture limit arg = %q", capturedArgs[1])
+	if len(f.resources) != 1 || f.resources[0] != (ResourceCeilings{MemPages: 384}) {
+		t.Fatalf("capture resources = %+v", f.resources)
 	}
 	exit(t, s, f, StatusKilled)
 	if len(tails) != 1 || tails[0] != "worker:WORKER.ELF:137:512" {

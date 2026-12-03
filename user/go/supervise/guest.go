@@ -10,7 +10,10 @@ import (
 // There is no sys_wait, death notification, or dependency/manifest import.
 func GuestHooks() Hooks {
 	return Hooks{
-		Now: vi.Nanos, Exec: vi.Exec, Kill: vi.Kill, Random: vi.Random,
+		Now: vi.Nanos, Kill: vi.Kill, Random: vi.Random,
+		Exec: func(binary string, resources ResourceCeilings, args ...string) (int64, error) {
+			return vi.ExecWithSpawnControls(binary, vi.InheritStreams, spawnOverrides(resources), args...)
+		},
 		Receipt: vi.WriteCrashReceipt, Serial: vi.ConsoleLine,
 		CaptureExec: captureExec, OutputTail: outputTail,
 		Table: func() ([]Process, error) {
@@ -30,12 +33,25 @@ func GuestHooks() Hooks {
 	}
 }
 
+func spawnOverrides(ceilings ResourceCeilings) vi.ExecResourceOverrides {
+	var overrides vi.ExecResourceOverrides
+	if ceilings.MemPages != 0 {
+		overrides.ArmMemory = true
+		overrides.MemPages = ceilings.MemPages
+	}
+	if ceilings.CPUTicks != 0 {
+		overrides.ArmCPU = true
+		overrides.CPUTicks = ceilings.CPUTicks
+	}
+	return overrides
+}
+
 // captureExec redirects the child's stdout (stream 1) into the transient
 // service spool. The Go runtime's fatal/pre-crash writes also use stream 1 in
 // this fork, so this captures the operational bytes that matter for a crash
 // tail. A successful exec consumes the parent's handle; on refusal the parent
 // closes it here.
-func captureExec(binary, capturePath string, args ...string) (int64, error) {
+func captureExec(binary, capturePath string, resources ResourceCeilings, args ...string) (int64, error) {
 	// Recreate the transient spool as an append-only stream: a capture is by
 	// nature append-only (the M81e2 publish guard's append exemption), and the
 	// durable tail is separately republished with WriteFileSafe after the
@@ -55,7 +71,7 @@ func captureExec(binary, capturePath string, args ...string) (int64, error) {
 	}
 	streams := vi.InheritStreams
 	streams[1] = uint64(h)
-	pid, err := vi.ExecWithStreams(binary, streams, args...)
+	pid, err := vi.ExecWithSpawnControls(binary, streams, spawnOverrides(resources), args...)
 	if err != nil {
 		vi.FileClose(uint32(h))
 		return 0, err

@@ -59,6 +59,14 @@ const (
 	Failed   State = "failed"
 )
 
+// ResourceCeilings is the supervisor-domain ceiling pair handed to a spawn
+// hook. Zero means no manifest ceiling in that dimension; schema v2 rejects
+// explicit zero, so the hook never has to guess whether zero is armed.
+type ResourceCeilings struct {
+	MemPages uint64
+	CPUTicks uint64
+}
+
 type Service struct {
 	// Name is the supervisor-facing service identity (svc: lines, lookups).
 	// Receipts are labelled by the BINARY's stem instead — the #2085 label
@@ -68,9 +76,8 @@ type Service struct {
 	Binary string
 	Args   []string
 	Policy Policy
-	// MemPages and CPUTicks are schema-v2 ceilings. sys_setrlimit is
-	// self-only, so spawn appends a typed LimitArgument; the service binary
-	// contract is to parse and arm it before doing workload allocation.
+	// MemPages and CPUTicks are schema-v2 ceilings. Spawn carries them in
+	// the kernel's slot-28 v2 request, which arms the child before publication.
 	MemPages uint64
 	CPUTicks uint64
 	// LogBytes is the retained stdout-tail byte cap. Zero disables capture.
@@ -95,7 +102,7 @@ type Process struct {
 // receipt; a failed publication fails closed rather than silently restarting.
 type Hooks struct {
 	Now     func() int64 // monotonic nanoseconds
-	Exec    func(string, ...string) (int64, error)
+	Exec    func(string, ResourceCeilings, ...string) (int64, error)
 	Table   func() ([]Process, error)
 	Kill    func(uint64) int64
 	Random  func([]byte) (int, error)
@@ -105,7 +112,7 @@ type Hooks struct {
 	// publishes that spool's bounded tail after an observed exit. They are
 	// required only when a service has LogBytes nonzero, so flat users that
 	// do not capture output keep the original hook set.
-	CaptureExec func(binary, capturePath string, args ...string) (int64, error)
+	CaptureExec func(binary, capturePath string, resources ResourceCeilings, args ...string) (int64, error)
 	OutputTail  func(serviceName, binary string, status int64, logBytes uint64)
 }
 
@@ -142,8 +149,7 @@ func New(services []Service, hooks Hooks) (*Supervisor, error) {
 	s := &Supervisor{hooks: hooks}
 	for _, service := range services {
 		if vi.CrashReceiptPath(receiptLabel(service.Binary)) == "" || service.Binary == "" || strings.IndexByte(service.Binary, 0) >= 0 ||
-			len(service.Binary) > 255 || len(service.Args) > vi.ExecMaxArgs ||
-			(service.MemPages != 0 || service.CPUTicks != 0) && len(service.Args) >= vi.ExecMaxArgs-1 {
+			len(service.Binary) > 255 || len(service.Args) > vi.ExecMaxArgs {
 			return nil, errors.New("supervise: invalid service " + service.Name)
 		}
 		for _, arg := range service.Args {
@@ -300,15 +306,13 @@ func (s *Supervisor) spawn(c *child, now int64, retry bool) {
 		c.streak++
 	}
 	args := append([]string(nil), c.service.Args...)
-	if c.service.MemPages != 0 || c.service.CPUTicks != 0 {
-		args = append(args, LimitArgument(c.service.MemPages, c.service.CPUTicks))
-	}
+	resources := ResourceCeilings{MemPages: c.service.MemPages, CPUTicks: c.service.CPUTicks}
 	var pid int64
 	var err error
 	if c.service.LogBytes != 0 {
-		pid, err = s.hooks.CaptureExec(c.service.Binary, CapturePath(c.service.Name), args...)
+		pid, err = s.hooks.CaptureExec(c.service.Binary, CapturePath(c.service.Name), resources, args...)
 	} else {
-		pid, err = s.hooks.Exec(c.service.Binary, args...)
+		pid, err = s.hooks.Exec(c.service.Binary, resources, args...)
 	}
 	if err != nil || pid <= 0 {
 		s.finish(c, StatusUnknown, s.hooks.Now())
@@ -386,36 +390,6 @@ func CapturePath(serviceName string) string {
 // crash receipt label so the kernel's spawned-row APPLOG binding authorizes it.
 func OutputTailPath(binary string) string {
 	return vi.AppLogDir + "/" + receiptLabel(binary) + ".TAIL"
-}
-
-const limitArgPrefix = "__virelai_limit_v1:"
-
-// LimitArgument is the typed self-arming contract appended after the
-// manifest argv when either resource ceiling is configured.
-func LimitArgument(memPages, cpuTicks uint64) string {
-	return limitArgPrefix + "mem=" + strconv.FormatUint(memPages, 10) +
-		",cpu=" + strconv.FormatUint(cpuTicks, 10)
-}
-
-// ParseLimitArgument decodes LimitArgument. It is exported for service
-// binaries implementing the self-only sys_setrlimit delivery contract.
-func ParseLimitArgument(arg string) (memPages, cpuTicks uint64, ok bool) {
-	if !strings.HasPrefix(arg, limitArgPrefix) {
-		return 0, 0, false
-	}
-	parts := strings.Split(strings.TrimPrefix(arg, limitArgPrefix), ",")
-	if len(parts) != 2 || !strings.HasPrefix(parts[0], "mem=") || !strings.HasPrefix(parts[1], "cpu=") {
-		return 0, 0, false
-	}
-	mem, err := strconv.ParseUint(strings.TrimPrefix(parts[0], "mem="), 10, 64)
-	if err != nil {
-		return 0, 0, false
-	}
-	cpu, err := strconv.ParseUint(strings.TrimPrefix(parts[1], "cpu="), 10, 64)
-	if err != nil {
-		return 0, 0, false
-	}
-	return mem, cpu, true
 }
 
 func validServiceName(name string) bool {

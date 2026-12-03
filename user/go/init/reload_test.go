@@ -359,3 +359,85 @@ func TestResourceFieldsAreReloadIdentity(t *testing.T) {
 		t.Fatal("log change preserved identity")
 	}
 }
+
+func TestReloadResourceIdentityChangedCeilingsAndExactArgv(t *testing.T) {
+	argv := []string{"WORKER.ELF"}
+	for i := 0; i < vi.ExecMaxArgs-1; i++ {
+		argv = append(argv, "arg"+vi.Itoa64(int64(i)))
+	}
+	worker := service("worker", "WORKER.ELF")
+	worker.Class = "on-demand"
+	worker.Argv = append([]string(nil), argv...)
+	worker.Mem = &svcmanifest.MemoryResource{Pages: 384}
+	worker.CPU = &svcmanifest.CPUResource{Ticks: 900}
+	m := svcmanifest.Manifest{Version: 2, Services: []svcmanifest.Service{
+		service("seat", "GOTABWM.ELF"), worker,
+	}}
+	f := &fakeBoot{}
+	b, err := NewBoot(m, "GOTABWM.ELF", false, f.hooks())
+	if err != nil {
+		t.Fatal(err)
+	}
+	launchIndex := func(binary string) int {
+		for i := len(f.launches) - 1; i >= 0; i-- {
+			if f.launches[i] == binary {
+				return i
+			}
+		}
+		return -1
+	}
+	for i := 0; i < 4 && launchIndex("WORKER.ELF") < 0; i++ {
+		tick(t, b, f)
+	}
+	first := launchIndex("WORKER.ELF")
+	if first < 0 {
+		t.Fatalf("worker did not launch: %v", f.launches)
+	}
+	if want := argv[1:]; !reflect.DeepEqual(f.argv[first], want) {
+		t.Fatalf("worker argv = %v, want exactly %v", f.argv[first], want)
+	}
+	firstResources := f.resources[first]
+	if firstResources != (supervise.ResourceCeilings{MemPages: 384, CPUTicks: 900}) {
+		t.Fatalf("first resources = %+v", firstResources)
+	}
+
+	child := b.services["worker"].child
+	launches := len(f.launches)
+	if err := b.Reload(cloneManifest(m)); err != nil {
+		t.Fatal(err)
+	}
+	if b.services["worker"].child != child {
+		t.Fatal("unchanged resource identity replaced the supervisor")
+	}
+	if len(f.launches) != launches {
+		t.Fatalf("unchanged resource identity relaunched: %v", f.launches)
+	}
+
+	changed := cloneManifest(m)
+	for i := range changed.Services {
+		if changed.Services[i].Name == "worker" {
+			changed.Services[i].Mem.Pages = 512
+			changed.Services[i].CPU.Ticks = 1200
+		}
+	}
+	if err := b.Reload(changed); err != nil {
+		t.Fatal(err)
+	}
+	if b.services["worker"].child == child {
+		t.Fatal("changed ceilings preserved the supervisor")
+	}
+	for i := 0; i < 5; i++ {
+		tick(t, b, f)
+	}
+	second := launchIndex("WORKER.ELF")
+	if second <= first {
+		t.Fatalf("changed ceilings did not relaunch worker: %v", f.launches)
+	}
+	if want := argv[1:]; !reflect.DeepEqual(f.argv[second], want) {
+		t.Fatalf("replacement argv = %v, want exactly %v", f.argv[second], want)
+	}
+	secondResources := f.resources[second]
+	if secondResources != (supervise.ResourceCeilings{MemPages: 512, CPUTicks: 1200}) {
+		t.Fatalf("replacement resources = %+v", secondResources)
+	}
+}

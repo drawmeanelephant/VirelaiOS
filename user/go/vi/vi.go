@@ -1172,27 +1172,37 @@ const (
 	execSlot    = ExecArgMax + 1
 )
 
+func checkExecArgs(name string, args []string) error {
+	if name == "" || len(args) > ExecMaxArgs {
+		return errno(ErrEINVAL)
+	}
+	for _, a := range args {
+		if len(a) > ExecArgMax {
+			return errno(ErrEINVAL)
+		}
+	}
+	return nil
+}
+
+func packExecArgs(block *[ExecMaxArgs * execSlot]byte, args []string) uintptr {
+	for i, a := range args {
+		copy(block[i*execSlot:], a)
+	}
+	if len(args) == 0 {
+		return 0
+	}
+	return uintptr(unsafe.Pointer(&block[0]))
+}
+
 // Exec loads name from the host share into a fresh process and returns its
 // pid (ADR 0007 slot 28). args is the card-3e argv list (at most ExecMaxArgs
 // strings, each at most ExecArgMax bytes); a missing list is argc=0.
 func Exec(name string, args ...string) (int64, error) {
-	if name == "" {
-		return 0, errno(ErrEINVAL)
-	}
-	if len(args) > ExecMaxArgs {
-		return 0, errno(ErrEINVAL)
+	if err := checkExecArgs(name, args); err != nil {
+		return 0, err
 	}
 	var block [ExecMaxArgs * execSlot]byte
-	for i, a := range args {
-		if len(a) > ExecArgMax {
-			return 0, errno(ErrEINVAL)
-		}
-		copy(block[i*execSlot:], a)
-	}
-	var argvPtr uintptr
-	if len(args) > 0 {
-		argvPtr = uintptr(unsafe.Pointer(&block[0]))
-	}
+	argvPtr := packExecArgs(&block, args)
 	r := svc4(SlotExec, strPtr(name), uintptr(len(name)), argvPtr, uintptr(len(args)))
 	if r < 0 {
 		return 0, errno(-r)
@@ -1224,6 +1234,25 @@ var InheritStreams = ExecStreamSet{StreamInherit, StreamInherit, StreamInherit}
 
 const execStreamFlag uint64 = 1 << 63
 const execStreamRequestBytes = 32
+const execSpawnRequestBytes = 48
+
+const (
+	execArmMemoryFlag uint32 = 1 << 0
+	execArmCPUFlag    uint32 = 1 << 1
+)
+
+func validExecStream(v uint64) bool {
+	return v == StreamInherit || v == StreamClosed || v == StreamConsole || v <= MaxFileHandle
+}
+
+func checkExecStreams(streams ExecStreamSet) error {
+	for _, v := range streams {
+		if !validExecStream(v) {
+			return errno(ErrEINVAL)
+		}
+	}
+	return nil
+}
 
 // ExecWithStreams is Exec plus ADR 0007's explicit stream request. The
 // request is the kernel's 32-byte extern struct: u32 version 1, u32 reserved,
@@ -1233,34 +1262,81 @@ const execStreamRequestBytes = 32
 // one open parent file handle. On a successful spawn a file handle is consumed
 // into the child; on refusal it remains owned by the caller.
 func ExecWithStreams(name string, streams ExecStreamSet, args ...string) (int64, error) {
-	if name == "" {
-		return 0, errno(ErrEINVAL)
+	if err := checkExecArgs(name, args); err != nil {
+		return 0, err
 	}
-	if len(args) > ExecMaxArgs {
-		return 0, errno(ErrEINVAL)
+	if err := checkExecStreams(streams); err != nil {
+		return 0, err
 	}
 	var block [ExecMaxArgs * execSlot]byte
-	for i, a := range args {
-		if len(a) > ExecArgMax {
-			return 0, errno(ErrEINVAL)
-		}
-		copy(block[i*execSlot:], a)
-	}
-	var argvPtr uintptr
-	if len(args) > 0 {
-		argvPtr = uintptr(unsafe.Pointer(&block[0]))
-	}
+	argvPtr := packExecArgs(&block, args)
 	var req [execStreamRequestBytes]byte
 	putU32(req[0:], 1)
 	for i, v := range streams {
-		if v != StreamInherit && v != StreamClosed && v != StreamConsole && v > MaxFileHandle {
-			return 0, errno(ErrEINVAL)
-		}
 		putU64(req[8+i*8:], v)
 	}
 	argc := uint64(len(args)) | execStreamFlag
 	r := svc6(SlotExec, strPtr(name), uintptr(len(name)), argvPtr, uintptr(argc),
 		uintptr(unsafe.Pointer(&req[0])), execStreamRequestBytes)
+	if r < 0 {
+		return 0, errno(-r)
+	}
+	return r, nil
+}
+
+// ExecResourceOverrides is the optional ceiling pair in ADR 0007's slot-28
+// v2 spawn request. ArmMemory/ArmCPU mark an override present; an armed zero
+// is the kernel's explicit-unlimited value and is authority-checked there.
+// An unarmed dimension must keep its value zero, matching the wire contract.
+type ExecResourceOverrides struct {
+	ArmMemory bool
+	ArmCPU    bool
+	MemPages  uint64
+	CPUTicks  uint64
+}
+
+func checkExecResources(resources ExecResourceOverrides) error {
+	if !resources.ArmMemory && resources.MemPages != 0 ||
+		!resources.ArmCPU && resources.CPUTicks != 0 {
+		return errno(ErrEINVAL)
+	}
+	return nil
+}
+
+// ExecWithSpawnControls is Exec plus the 48-byte slot-28 v2 spawn-control
+// request: stream bindings in their v1 positions, flag-selected memory/CPU
+// ceiling overrides at bytes 32/40. The kernel applies the final pair before
+// publishing the child, so no user-mode instruction can run unarmed.
+func ExecWithSpawnControls(name string, streams ExecStreamSet, resources ExecResourceOverrides, args ...string) (int64, error) {
+	if err := checkExecArgs(name, args); err != nil {
+		return 0, err
+	}
+	if err := checkExecStreams(streams); err != nil {
+		return 0, err
+	}
+	if err := checkExecResources(resources); err != nil {
+		return 0, err
+	}
+	var block [ExecMaxArgs * execSlot]byte
+	argvPtr := packExecArgs(&block, args)
+	var req [execSpawnRequestBytes]byte
+	putU32(req[0:], 2)
+	var flags uint32
+	if resources.ArmMemory {
+		flags |= execArmMemoryFlag
+	}
+	if resources.ArmCPU {
+		flags |= execArmCPUFlag
+	}
+	putU32(req[4:], flags)
+	for i, v := range streams {
+		putU64(req[8+i*8:], v)
+	}
+	putU64(req[32:], resources.MemPages)
+	putU64(req[40:], resources.CPUTicks)
+	argc := uint64(len(args)) | execStreamFlag
+	r := svc6(SlotExec, strPtr(name), uintptr(len(name)), argvPtr, uintptr(argc),
+		uintptr(unsafe.Pointer(&req[0])), execSpawnRequestBytes)
 	if r < 0 {
 		return 0, errno(-r)
 	}
