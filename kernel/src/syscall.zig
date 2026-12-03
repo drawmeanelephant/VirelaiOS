@@ -885,6 +885,7 @@ pub fn dispatch(number: u64, args: Args, frame: *exceptions.VectorFrame) u64 {
                 // refusal — the receipt names WHICH layer denied, not
                 // just the word (`word=` still carries the word).
                 if ((process.grant_words(pid) >> bit) & 1 != 0) {
+                    write_word_denial(pid, bit);
                     grant.emit_denial(pid, "caps", grant.wordName(bit));
                 } else {
                     emit_word_denial(pid, bit);
@@ -2673,13 +2674,45 @@ fn handle_secret_set(args: Args, _: *exceptions.VectorFrame) u64 {
 // M113c (#2419, ADR 0054 Part II): the word gates + slot 89 sys_grant_admin
 // ---------------------------------------------------------------------------
 
+/// Write the structured half of one syscall word-gate denial. The actor and
+/// charged owner are the calling process instance when it exists, authority is
+/// the missing permission-word bit, and the object is the fixed namespace the
+/// decision guarded: network namespace for network open rights, machine for the
+/// other word groups whose object cannot yet be named honestly. `authorize` is
+/// the verb because this record is the permission decision itself; no path,
+/// handle, or endpoint is minted by a refused call. The M217c journal policy
+/// coalesces or suppresses repeats; callers ignore only the sequence result.
+fn write_word_denial(pid: usize, bit: u5) void {
+    const inst = process.instance(pid) orelse 0;
+    const pr = process.principal(pid) orelse return;
+    const actor = if (inst != 0) audit_journal.processPrincipal(inst) else audit_journal.uidPrincipal(pr.uid);
+    const net_bit: u5 = @intCast(@ctz(grant.word_net));
+    const mdns_bit: u5 = @intCast(@ctz(grant.word_net_mdns));
+    _ = audit_journal.writeOverwrite(.{
+        .actor = actor,
+        .owner = actor,
+        .authority = audit_journal.permissionWordAuthority(bit),
+        .object_generation = 0,
+        .charge_delta = 0,
+        .plane = .denial,
+        .object_kind = if (bit == net_bit or bit == mdns_bit) .network_namespace else .machine,
+        .verb = .authorize,
+        .result = .denied,
+        .charge_kind = .none,
+        .object_key = audit_envelope.ObjectKey.empty(),
+    }) catch 0;
+}
+
 /// D9/D4: publish one audit receipt for a would-be word denial (audit
 /// mode) or the actual denial (enforce). The `name=` and `sha256=` are
 /// the caller's recorded image and its exec measurement — the receipt
 /// names WHO was denied, not what it asked for (the `word=` field does
 /// that). M161a routes every word denial through grant.emit_denial so
-/// the receipt also lands in the EL0-readable ring (slot 89 op 2).
+/// the receipt also lands in the EL0-readable ring (slot 89 op 2); M217c
+/// writes the structured journal record in parallel, leaving the textual
+/// ring as compatibility/live diagnostics rather than evidence.
 fn emit_word_denial(pid: usize, bit: u5) void {
+    write_word_denial(pid, bit);
     const wname = grant.wordName(bit);
     grant.emit_denial(pid, wname, wname);
 }
@@ -6198,6 +6231,46 @@ test "M171b (#3035): slots 24/25 move up to the reply cap — bounds, partial re
     try std.testing.expectEqual(@as(u64, 8192), handle_file_read(.{ @intCast(fd), @intFromPtr(&dst), dst.len, 0, 0, 0 }, &frame));
     try std.testing.expectEqualSlices(u8, big[file_io_max..], dst[0..8192]);
     try std.testing.expectEqual(@as(u64, 0), handle_file_read(.{ @intCast(fd), @intFromPtr(&dst), 8, 0, 0, 0 }, &frame));
+}
+
+test "M217c (#4033): syscall word denial shape enters the structured journal" {
+    userspace.init();
+    init(io_test_writer);
+    _ = scheduler.init();
+    _ = scheduler.register_worker(0x2000);
+    _ = scheduler.register_user(0x3000, 0); // task 2 = process 0 (boot payload)
+    scheduler.start();
+    audit_journal.init();
+    defer audit_journal.init();
+    try std.testing.expect(scheduler.yield_current());
+    try std.testing.expectEqual(@as(usize, 2), scheduler.current_id());
+
+    const instance = process.instance(0).?;
+    try std.testing.expect(instance != 0);
+    const file_bit: u5 = @intCast(@ctz(grant.word_file));
+    const net_bit: u5 = @intCast(@ctz(grant.word_net));
+    write_word_denial(0, file_bit);
+    write_word_denial(0, net_bit);
+
+    var entries: [2]audit_journal.Entry = undefined;
+    const batch = audit_journal.readPlaneSince(.denial, 0, &entries);
+    try std.testing.expect(batch.complete);
+    try std.testing.expectEqual(@as(usize, 2), batch.count);
+
+    const file_record = try audit_envelope.decode(&entries[0].payload);
+    try std.testing.expectEqual(audit_journal.processPrincipal(instance), file_record.actor);
+    try std.testing.expectEqual(file_record.actor, file_record.owner);
+    try std.testing.expectEqual(audit_journal.permissionWordAuthority(file_bit), file_record.authority);
+    try std.testing.expectEqual(audit_envelope.Plane.denial, file_record.plane);
+    try std.testing.expectEqual(audit_envelope.ObjectKind.machine, file_record.object_kind);
+    try std.testing.expectEqual(audit_envelope.Verb.authorize, file_record.verb);
+    try std.testing.expectEqual(audit_envelope.Result.denied, file_record.result);
+    try std.testing.expectEqual(@as(u64, 1), file_record.coalesce_count);
+
+    const net_record = try audit_envelope.decode(&entries[1].payload);
+    try std.testing.expectEqual(audit_journal.permissionWordAuthority(net_bit), net_record.authority);
+    try std.testing.expectEqual(audit_envelope.ObjectKind.network_namespace, net_record.object_kind);
+    try std.testing.expectEqual(@as(u64, 0), net_record.object_generation);
 }
 
 test "M217b (#4032): audit batch marshal exposes watermarks counters and loss" {
