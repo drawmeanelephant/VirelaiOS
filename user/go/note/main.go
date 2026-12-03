@@ -356,7 +356,7 @@ func main() {
 			vi.ConsoleLine(markerExiting + vi.Itoa64(0))
 			a.ta.CloseAndExit(0)
 		case tabapp.ActionResized:
-			a.top = a.buf.Follow(a.top, a.rowsIn())
+			a.relayout()
 			a.draw()
 			a.flushFindLog()
 			vi.ConsoleLine(markerResize)

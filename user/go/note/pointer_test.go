@@ -303,3 +303,34 @@ func TestFindCloseClampsWithoutCaretReveal(t *testing.T) {
 		t.Fatalf("closing find left top = %d want clamped maximum %d", a.top, closedMax)
 	}
 }
+
+func TestResizeClampsWheelScrolledViewport(t *testing.T) {
+	a := pointerTestApp(pointerTestLines(90))
+	x, y := textOrigin+20, chromeH+40
+	for i := 0; i < 69; i++ {
+		if !a.input(keyDown(hidDown, 0)) {
+			t.Fatalf("Down %d did not move the caret", i+1)
+		}
+	}
+	if a.buf.Line() != 70 {
+		t.Fatalf("caret line = %d want 70", a.buf.Line())
+	}
+	if !a.input(wheelAt(x, y, 99)) || a.top != 57 {
+		t.Fatalf("wheel-to-bottom top = %d want 57", a.top)
+	}
+
+	a.ta.H = 444
+	if rows := a.rowsIn(); rows != 40 {
+		t.Fatalf("grown rowsIn = %d want 40", rows)
+	}
+	a.relayout()
+	if a.top != 51 {
+		t.Fatalf("resize left top = %d want clamped maximum 51", a.top)
+	}
+	if a.input(wheelAt(x, y, 1)) {
+		t.Fatal("wheel-down at the clamped bottom was accepted")
+	}
+	if a.top != 51 {
+		t.Fatalf("wheel-down at bottom changed top = %d want 51", a.top)
+	}
+}

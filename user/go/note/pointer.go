@@ -57,6 +57,11 @@ func (a *app) maxTop() int {
 	return m
 }
 
+func (a *app) relayout() {
+	a.top = a.buf.Follow(a.top, a.rowsIn())
+	a.top = clamp(a.top, 1, a.maxTop())
+}
+
 func (a *app) scrollBy(delta int) bool {
 	next := clamp(a.top+delta, 1, a.maxTop())
 	if next == a.top {
