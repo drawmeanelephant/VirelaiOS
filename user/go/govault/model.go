@@ -154,6 +154,11 @@ const (
 	scrList
 	// scrAdd is the add-vaultlib.Entry face: name, masked secret, note.
 	scrAdd
+	// scrEdit is the same bounded form over the selected entry, prefilled so
+	// an untouched field submits exactly the value it already holds.
+	scrEdit
+	// scrDelete is the delete confirmation face: only an explicit yes removes.
+	scrDelete
 	// scrReceipts is the receipts face: the vault's own receipts file
 	// listed back, read-only (M148b).
 	scrReceipts
@@ -192,6 +197,18 @@ type model struct {
 	armed uint64 // ticks the physical timer was last armed for — test seam
 }
 
+// unlockedScreen reports whether a face is past the unlock boundary. These
+// faces share the activity deadline, the OPEN chrome state, and the lock
+// transition; a mutation face left behind after its entries were wiped would
+// be a lie, so the set is defined exactly once.
+func unlockedScreen(scr screen) bool {
+	switch scr {
+	case scrList, scrAdd, scrEdit, scrDelete, scrReceipts, scrExport, scrImport:
+		return true
+	}
+	return false
+}
+
 // lock wipes every byte of session material and returns to the locked face.
 // The clip deadline survives: the clipboard is still holding the plaintext
 // we put there, locked or not.
@@ -205,8 +222,7 @@ func (m *model) lock() {
 	m.rcpts = nil
 	m.dl.stopIdle()
 	m.dl.stopTick()
-	if m.scr == scrList || m.scr == scrAdd || m.scr == scrReceipts ||
-		m.scr == scrExport || m.scr == scrImport {
+	if unlockedScreen(m.scr) {
 		m.scr = scrLocked
 	}
 }
@@ -276,6 +292,86 @@ func (m *model) addEntry(name, secret, note, totp []byte) bool {
 	}
 	m.entries = append(m.entries, e)
 	m.sel = len(m.entries) - 1
+	return true
+}
+
+// zeroEntry wipes one row's fields in place. editEntry and deleteEntry use
+// it for the copies they retire; live rows still go through ZeroEntries on
+// lock with the rest of the session.
+func zeroEntry(e *vaultlib.Entry) {
+	vaultlib.Zero(e.Name)
+	vaultlib.Zero(e.Secret)
+	vaultlib.Zero(e.Note)
+	vaultlib.Zero(e.Totp)
+}
+
+// entryFieldsValid is the shared mutation bound: a required bounded name and
+// bounded optional fields. The TOTP text is canonical already — intake owns
+// that parse, just as addEntry documents.
+func entryFieldsValid(name, secret, note, totp []byte) bool {
+	return len(name) > 0 && len(name) <= vaultlib.MaxName &&
+		len(secret) <= vaultlib.MaxSecret && len(note) <= vaultlib.MaxNote &&
+		len(totp) <= vaultlib.MaxTotp
+}
+
+// editEntry replaces one row with cloned field bytes. The replacement is
+// validated and fully built before the old row is wiped, so a refusal leaves
+// the entry byte-for-byte intact. The row's reveal is dropped: committing a
+// rotated secret must not face it up without the user's reveal verb.
+func (m *model) editEntry(index int, name, secret, note, totp []byte) bool {
+	if index < 0 || index >= len(m.entries) || !entryFieldsValid(name, secret, note, totp) {
+		return false
+	}
+	next := vaultlib.Entry{Name: append([]byte(nil), name...), Secret: append([]byte(nil), secret...)}
+	if len(note) > 0 {
+		next.Note = append([]byte(nil), note...)
+	}
+	if len(totp) > 0 {
+		next.Totp = append([]byte(nil), totp...)
+	}
+	zeroEntry(&m.entries[index])
+	m.entries[index] = next
+	m.sel = index
+	delete(m.shown, index)
+	return true
+}
+
+// deleteEntry removes one row after wiping its fields. Reveal state is keyed
+// by row index, so the surviving rows' bits shift with them; the removed
+// row's own bit drops rather than being inherited by its neighbour.
+func (m *model) deleteEntry(index int) bool {
+	if index < 0 || index >= len(m.entries) {
+		return false
+	}
+	zeroEntry(&m.entries[index])
+	copy(m.entries[index:], m.entries[index+1:])
+	m.entries[len(m.entries)-1] = vaultlib.Entry{}
+	m.entries = m.entries[:len(m.entries)-1]
+	if len(m.entries) == 0 {
+		m.sel = 0
+	} else {
+		if m.sel > index {
+			m.sel--
+		}
+		if m.sel >= len(m.entries) {
+			m.sel = len(m.entries) - 1
+		}
+		if m.sel < 0 {
+			m.sel = 0
+		}
+	}
+	shown := make(map[int]bool, len(m.shown))
+	for i, up := range m.shown {
+		if !up || i == index {
+			continue
+		}
+		if i > index {
+			shown[i-1] = true
+		} else {
+			shown[i] = true
+		}
+	}
+	m.shown = shown
 	return true
 }
 

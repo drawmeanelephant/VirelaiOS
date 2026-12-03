@@ -30,7 +30,9 @@ import (
 // carries the merge counts (added=N skipped=M), never an entry's name.
 // M196d (#3433) adds the provisioning arc: the staged ask and its terminal
 // verdict are both rows, so the audit file shows the consent, not just the
-// request — the name field is the store key the ask staged.
+// request — the name field is the store key the ask staged. #4072 adds the
+// entry mutation rows: edit carries the row's post-edit name, delete the
+// removed row's name; neither action carries field material.
 const (
 	actUnlock      = "unlock"
 	actUnlockFail  = "unlock-failed"
@@ -41,6 +43,8 @@ const (
 	actProvision   = "provision"
 	actProvGrant   = "provision-grant"
 	actProvDeny    = "provision-deny"
+	actEdit        = "edit"
+	actDelete      = "delete"
 	rcptCorruptRow = "corrupt" // serial marker for a row that did not parse
 )
 

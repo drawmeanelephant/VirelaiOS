@@ -88,7 +88,7 @@ at all, and `--stale` sorts those rows first.
 | Solitaire | GOSOL.ELF |  #2918 | 2026-10-21 | undo-in-blob + stats + chime |
 | Emoji | GOEMOJI.ELF |  #2917 | 2026-10-21 | v2 — recents + favorites shelf, save_state v2 |
 | IRC | GOIRC.ELF |  #2919 | 2026-10-21 | v2 — /hl highlight rules, bounded per-channel logs |
-| Vault | GOVAULT.ELF |  #3240 | 2026-10-23 | PWR Lock row + ctrl+shift-l screen lock |
+| Vault | GOVAULT.ELF |  #4072 | 2026-12-03 | entry edit/delete verbs with confirm, receipts, and persistence |
 | Mail | GOMAIL.ELF |  #3253 | 2026-10-23 | folder browse over real LIST + bounded /host/MAIL cache, offline search |
 | Accessibility | GOA11Y.ELF |  #3143 | 2026-10-22 | appkit a11y outlines + GOA11Y reader |
 | Paint | GOPAINT.ELF |  #3455 | 2026-10-25 | manifest promotion — the gate-proven `opens=image` row ships |

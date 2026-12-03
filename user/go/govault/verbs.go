@@ -21,8 +21,7 @@ func (a *app) handle(ev vi.Event) bool {
 	if ev.Kind == vi.EvTimer {
 		return a.onTimer()
 	}
-	if a.m.scr == scrList || a.m.scr == scrAdd || a.m.scr == scrReceipts ||
-		a.m.scr == scrExport || a.m.scr == scrImport {
+	if unlockedScreen(a.m.scr) {
 		a.m.dl.activity(nowFn())
 		defer a.rearm()
 	}
@@ -48,6 +47,10 @@ func (a *app) handle(ev vi.Event) bool {
 		return a.keyList(ev)
 	case scrAdd:
 		return a.keyAdd(ev)
+	case scrEdit:
+		return a.keyEdit(ev)
+	case scrDelete:
+		return a.keyDelete(ev)
 	case scrReceipts:
 		return a.keyReceipts(ev)
 	case scrExport:
@@ -274,10 +277,15 @@ func (a *app) keyList(ev vi.Event) bool {
 		a.openReceipts()
 		return true
 	case 'a':
+		a.clearEntryFields()
+		a.mutSel = -1
 		a.m.scr = scrAdd
-		a.focus = 0
 		a.status = ""
 		return true
+	case 'E':
+		return a.startEdit()
+	case 'd':
+		return a.startDelete()
 	case 'e':
 		a.openPick(appkit.PickSave)
 		return true
@@ -483,17 +491,59 @@ func (a *app) copy() {
 	notifyFn(a.ta, "copied; clears 30s")
 }
 
-func (a *app) keyAdd(ev vi.Event) bool {
+// startEdit opens the shared entry form over the selected row. Every field
+// is copied into the bounded input buffers — the secret and seed stay masked
+// in the UI — so an untouched field honestly submits the value it already
+// held, and clearing a field is an intentional edit rather than an ambiguity.
+func (a *app) startEdit() bool {
+	if a.m.sel < 0 || a.m.sel >= len(a.m.entries) {
+		return false
+	}
+	e := &a.m.entries[a.m.sel]
+	a.clearEntryFields()
+	a.add[0].set(e.Name)
+	a.add[1].set(e.Secret)
+	a.add[2].set(e.Note)
+	a.add[3].set(e.Totp)
+	a.mutSel = a.m.sel
+	a.m.scr = scrEdit
+	a.status = ""
+	return true
+}
+
+// startDelete arms the explicit confirm over the selected row. No bytes are
+// copied for the prompt; the face reads the row's public metadata in place.
+func (a *app) startDelete() bool {
+	if a.m.sel < 0 || a.m.sel >= len(a.m.entries) {
+		return false
+	}
+	a.mutSel = a.m.sel
+	a.m.scr = scrDelete
+	a.status = ""
+	return true
+}
+
+// keyEntryForm is the add/edit form's one input contract. Escape cancels
+// into the list with every copied byte wiped; ctrl-l is the safe-direction
+// lock even while a mutation stands.
+func (a *app) keyEntryForm(ev vi.Event, submit func()) bool {
+	if ev.Flags&modCtrl != 0 && (ev.Arg1 == keyCtrlL || ev.Arg1 == keyL) {
+		a.lockSession(false)
+		a.rearm()
+		return true
+	}
 	fs := []*field{&a.add[0], &a.add[1], &a.add[2], &a.add[3]}
 	f := fs[a.focus]
 	switch ev.Arg0 {
 	case hidEsc:
-		a.add[0].clear()
-		a.add[1].clear()
-		a.add[2].clear()
-		a.add[3].clear()
+		status := "add cancelled"
+		if a.m.scr == scrEdit {
+			status = "edit cancelled"
+		}
+		a.clearEntryFields()
+		a.mutSel = -1
 		a.m.scr = scrList
-		a.status = "add cancelled"
+		a.status = status
 		return true
 	case hidUp:
 		if a.focus > 0 {
@@ -520,7 +570,7 @@ func (a *app) keyAdd(ev vi.Event) bool {
 			a.focus++
 			return true
 		}
-		a.commitAdd()
+		submit()
 		return true
 	}
 	if r, ok := printable(ev); ok {
@@ -529,41 +579,148 @@ func (a *app) keyAdd(ev vi.Event) bool {
 	return false
 }
 
+func (a *app) keyAdd(ev vi.Event) bool {
+	return a.keyEntryForm(ev, a.commitAdd)
+}
+
+func (a *app) keyEdit(ev vi.Event) bool {
+	return a.keyEntryForm(ev, a.commitEdit)
+}
+
+// formTotp parses the optional fourth field once for both mutation verbs.
+// The empty field honestly means no seed; a non-empty field must parse or
+// the whole form refuses before any entry bytes are touched.
+func (a *app) formTotp() ([]byte, bool) {
+	if len(a.add[3].buf) == 0 {
+		return nil, true
+	}
+	return parseOTPSecret(a.add[3].buf)
+}
+
+// refuseFormTotp is the shared named refusal: bad seed text never lands half
+// in the vault. The form's copies are still wiped on the way out.
+func (a *app) refuseFormTotp() {
+	a.clearEntryFields()
+	a.mutSel = -1
+	vi.ConsoleLine(markerRefused + "bad totp")
+	a.status = "totp: not a base32 seed"
+	a.m.scr = scrList
+}
+
 // commitAdd stores the four fields as an vaultlib.Entry and publishes the vault. The
 // field buffers are cleared (zeroed) either way — the session copy is the
 // vaultlib.Entry's own clone. A non-empty totp field must parse: the refusal names
 // itself and keeps the vaultlib.Entry unstored, so a mistyped seed never lands half
 // in the vault.
 func (a *app) commitAdd() {
-	var totp []byte
-	if len(a.add[3].buf) > 0 {
-		t, ok := parseOTPSecret(a.add[3].buf)
-		if !ok {
-			a.add[0].clear()
-			a.add[1].clear()
-			a.add[2].clear()
-			a.add[3].clear()
-			a.focus = 0
-			vi.ConsoleLine(markerRefused + "bad totp")
-			a.status = "totp: not a base32 seed"
-			a.m.scr = scrList
-			return
-		}
-		totp = t
+	totp, valid := a.formTotp()
+	if !valid {
+		a.refuseFormTotp()
+		return
 	}
 	ok := a.m.addEntry(a.add[0].buf, a.add[1].buf, a.add[2].buf, totp)
 	vaultlib.Zero(totp)
-	a.add[0].clear()
-	a.add[1].clear()
-	a.add[2].clear()
-	a.add[3].clear()
-	a.focus = 0
+	a.clearEntryFields()
 	if !ok {
 		vi.ConsoleLine(markerRefused + "empty name")
 		a.status = "name required"
 		return
 	}
 	vi.ConsoleLine(markerAdded)
+	a.save()
+	a.m.scr = scrList
+	a.status = ""
+}
+
+// commitEdit replaces the armed row through the model's validate-then-swap
+// path, receipts the post-edit name, and republishes through save(). The old
+// row copies and the form copies are both wiped by their respective owners;
+// a refusal before the swap leaves the vault entry untouched.
+func (a *app) commitEdit() {
+	index := a.mutSel
+	if index < 0 || index >= len(a.m.entries) {
+		a.clearEntryFields()
+		a.mutSel = -1
+		a.m.scr = scrList
+		a.status = "edit cancelled"
+		return
+	}
+	totp, valid := a.formTotp()
+	if !valid {
+		a.refuseFormTotp()
+		return
+	}
+	ok := a.m.editEntry(index, a.add[0].buf, a.add[1].buf, a.add[2].buf, totp)
+	vaultlib.Zero(totp)
+	a.clearEntryFields()
+	a.mutSel = -1
+	if !ok {
+		vi.ConsoleLine(markerRefused + "empty name")
+		a.status = "name required"
+		return
+	}
+	a.receipt(actEdit, a.m.entries[index].Name)
+	vi.ConsoleLine(markerEdited)
+	a.save()
+	a.m.scr = scrList
+	a.status = ""
+}
+
+// keyDelete is the confirm face's whole contract: y yes, n/escape no. Any
+// other key leaves the prompt standing rather than being mistaken for an
+// answer.
+func (a *app) keyDelete(ev vi.Event) bool {
+	if ev.Flags&modCtrl != 0 && (ev.Arg1 == keyCtrlL || ev.Arg1 == keyL) {
+		a.lockSession(false)
+		a.rearm()
+		return true
+	}
+	if ev.Arg0 == hidEsc {
+		a.cancelDelete()
+		return true
+	}
+	switch ev.Arg1 {
+	case 'y', 'Y':
+		a.commitDelete()
+		return true
+	case 'n', 'N':
+		a.cancelDelete()
+		return true
+	}
+	return false
+}
+
+func (a *app) cancelDelete() {
+	a.mutSel = -1
+	a.m.scr = scrList
+	a.status = "delete cancelled"
+	vi.ConsoleLine(markerDeleteCancel)
+}
+
+// commitDelete removes exactly the row the prompt was armed over. The name
+// copy exists only long enough to write the audit row after the entry's own
+// bytes have been wiped; the serial marker carries no name.
+func (a *app) commitDelete() {
+	index := a.mutSel
+	if index < 0 || index >= len(a.m.entries) {
+		a.mutSel = -1
+		a.m.scr = scrList
+		a.status = "delete cancelled"
+		return
+	}
+	name := append([]byte(nil), a.m.entries[index].Name...)
+	if !a.m.deleteEntry(index) {
+		vaultlib.Zero(name)
+		a.mutSel = -1
+		a.m.scr = scrList
+		vi.ConsoleLine(markerRefused + "delete")
+		a.status = "delete refused"
+		return
+	}
+	a.mutSel = -1
+	a.receipt(actDelete, name)
+	vaultlib.Zero(name)
+	vi.ConsoleLine(markerDeleted)
 	a.save()
 	a.m.scr = scrList
 	a.status = ""

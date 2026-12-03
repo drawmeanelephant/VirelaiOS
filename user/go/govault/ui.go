@@ -60,6 +60,15 @@ func (f *field) clear() {
 	f.buf = f.buf[:0]
 }
 
+// set replaces the buffer with its own copy of b. The copied bytes are the
+// same bounded field input insert() would have built, so cancel/commit/lock
+// can wipe them through clear() without aliasing the vault entry they came
+// from.
+func (f *field) set(b []byte) {
+	f.clear()
+	f.buf = append(f.buf, b...)
+}
+
 // shown is what the field paints: the text, or one bullet per rune.
 func (f *field) shown() string {
 	if !f.masked {
@@ -129,7 +138,7 @@ func (a *app) draw() {
 	a.fill(cv, 0, chromeH, w, h-chromeH, tok.Bg)
 
 	state := "LOCKED"
-	if a.m.scr == scrList || a.m.scr == scrAdd || a.m.scr == scrReceipts {
+	if unlockedScreen(a.m.scr) {
 		state = "OPEN"
 	}
 	a.text(cv, pad, 8, appTitle+"   "+state, tok.Ink)
@@ -145,7 +154,11 @@ func (a *app) draw() {
 	case scrList:
 		a.drawList(cv, w, h)
 	case scrAdd:
-		a.drawAdd(cv, w, h)
+		a.drawEntryForm(cv, w, h, "New entry")
+	case scrEdit:
+		a.drawEntryForm(cv, w, h, "Edit entry")
+	case scrDelete:
+		a.drawDelete(cv, w, h)
 	case scrReceipts:
 		a.drawReceipts(cv, w, h)
 	case scrExport:
@@ -220,7 +233,7 @@ func (a *app) drawList(cv widgets.Canvas, w, h int) {
 	}
 	y := chromeH + 8
 	for i := range a.m.entries {
-		if y+rowH > h-56 {
+		if y+rowH > h-68 {
 			break
 		}
 		if i == a.m.sel {
@@ -258,11 +271,11 @@ func (a *app) drawList(cv widgets.Canvas, w, h int) {
 		a.text(cv, pad+376, y+3, note, tok.InkMuted)
 		y += rowH
 	}
-	// The verb hints take two lines: at the native 512 px width one row
-	// already clipped its tail, and 'p provision' made that worse — the
-	// row bound above keeps the last entry row clear of the pair.
-	a.text(cv, pad, h-44, "a add · r reveal · c copy · p provision", tok.Muted)
-	a.text(cv, pad, h-32, "e export · i import · v receipts · ctrl-l lock", tok.Muted)
+	// The verb hints take three lines now that mutation has its own verbs;
+	// the row bound above keeps the last entry row clear of the trio.
+	a.text(cv, pad, h-56, "a add · E edit · d delete · r reveal · c copy", tok.Muted)
+	a.text(cv, pad, h-44, "p provision · e export · i import", tok.Muted)
+	a.text(cv, pad, h-32, "v receipts · ctrl-l lock", tok.Muted)
 }
 
 // sixDigits renders a TOTP value as its zero-padded six-digit string.
@@ -311,15 +324,36 @@ func (a *app) drawReceipts(cv widgets.Canvas, w, h int) {
 	a.text(cv, pad, h-32, "v back · ctrl-l lock · esc back", tok.Muted)
 }
 
-func (a *app) drawAdd(cv widgets.Canvas, w, h int) {
+// drawEntryForm is the shared bounded add/edit face: same four fields, same
+// masked secret/seed rows, same submit contract. The title is the only thing
+// that changes; diverging the shape would make edit a second form to audit.
+func (a *app) drawEntryForm(cv widgets.Canvas, w, h int, title string) {
 	tok := theme.Current
-	a.text(cv, pad, chromeH+16, "New entry", tok.Text)
+	a.text(cv, pad, chromeH+16, title, tok.Text)
 	a.fieldRow(cv, chromeH+44, &a.add[0], a.focus == 0)
 	a.fieldRow(cv, chromeH+44+fieldH+10, &a.add[1], a.focus == 1)
 	a.fieldRow(cv, chromeH+44+2*(fieldH+10), &a.add[2], a.focus == 2)
 	a.fieldRow(cv, chromeH+44+3*(fieldH+10), &a.add[3], a.focus == 3)
 	a.text(cv, pad, chromeH+44+3*(fieldH+10)+fieldH+8, "totp: base32 seed or otpauth:// URI (optional)", tok.Muted)
 	a.text(cv, pad, h-32, "tab next · ⏎ store · esc cancel", tok.Muted)
+}
+
+// drawDelete is the explicit confirm step: the row's name is metadata the
+// list already paints, and only y answers yes. Secret material never appears
+// on this face.
+func (a *app) drawDelete(cv widgets.Canvas, w, h int) {
+	tok := theme.Current
+	a.text(cv, pad, chromeH+16, "Delete entry?", tok.Text)
+	name := ""
+	if a.mutSel >= 0 && a.mutSel < len(a.m.entries) {
+		name = string(a.m.entries[a.mutSel].Name)
+	}
+	if len(name) > 32 {
+		name = name[:32]
+	}
+	a.text(cv, pad, chromeH+40, name, tok.Text)
+	a.text(cv, pad, chromeH+60, "this removes the stored secret", tok.Muted)
+	a.text(cv, pad, h-32, "y delete · n cancel · esc cancel", tok.Muted)
 }
 
 // drawExport is the bundle-passphrase face after a save pick: two masked
