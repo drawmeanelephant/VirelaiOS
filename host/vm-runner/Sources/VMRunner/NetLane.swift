@@ -460,6 +460,11 @@ var netTcpConnectSSHUser = "alice"
 
 var netTcpConnectSSHExec = "echo VIRELAI-SSH-SERVER-OK-ARGV2"
 
+// M220c (#4047): optional RFC 4254 direct-tcpip target for the SSH client.
+// The runner remains the byte-stream endpoint; no host TCP listener or proxy
+// is involved. nil preserves the original session-exec client.
+var netTcpConnectSSHDirectTarget: (host: String, port: UInt32)?
+
 // M168f (#2962): the scripted pty session. `netTcpConnectSSHPty` switches
 // the channel request to pty-req + shell; `netTcpConnectSSHKeys` is the
 // parsed line script each client's SSHClient walks against the decrypted
@@ -539,6 +544,10 @@ final class NetTcpClient {
     // M168f (#2962): how much of `sshClient.stdout` has already landed in
     // the --net-tcp-connect-ssh-session-file capture.
     var sshSessionWritten = 0
+    // M220c: how much decrypted direct-tcpip output has been forwarded to
+    // the stream probe, plus the lifetime client→server byte count (bounded).
+    var sshStreamWritten = 0
+    var sshStreamTxBytes = 0
     // M99f (#2184): the guest's advertised window, refreshed on every
     // inbound segment. The guest kernel reports 0 while its one-slot RX
     // buffer holds an unconsumed segment, and the guest emits a
@@ -1639,18 +1648,19 @@ extension NetTcpClient {
             if isSynAck {
                 ack = seq &+ 1
                 self.seq = netTcpCliIsn &+ 1
-                if isStreamClient {
-                    let replyLen = buildTcpFrameExplicit(&reply, netTcpGuestMAC, [0x02, 0x00, 0x00, 0x00, 0x00, 0x02], netTcpCliSrcIP, guestIP, cliPort, guestPort, self.seq, ack, 0x10, [])
-                    try? netCaptureReadSocket?.write(contentsOf: Data(reply[0..<replyLen]))
-                    state = 2
-                    startStream()
-                    print("NET-TCP-STREAM: handshake complete; probe launched")
-                } else if sshMode {
+                if sshMode {
+                    let direct = netTcpConnectSSHDirectTarget.map {
+                        SSHClient.DirectTCPIPTarget(
+                            host: $0.host, port: $0.port,
+                            originatorHost: "10.0.0.2", originatorPort: UInt32(cliPort)
+                        )
+                    }
                     let cfg = SSHClient.Config(
                         userKeySeed: netTcpConnectSSHUserSeed,
                         hostPublicKey: netTcpConnectSSHHostPin,
                         user: netTcpConnectSSHUser,
                         execCommand: netTcpConnectSSHExec,
+                        directTarget: direct,
                         pty: netTcpConnectSSHPty,
                         keyScript: netTcpConnectSSHKeys,
                         rekeysBeforeChannel: netTcpConnectSSHRekeys
@@ -1662,11 +1672,21 @@ extension NetTcpClient {
                     sshTxOffset = 0
                     sshGuestDataSeen = false
                     state = 2
+                    if isStreamClient {
+                        startStream()
+                        print("NET-TCP-STREAM: SSH direct-tcpip probe launched")
+                    }
                     if !sshSendChunk() {
                         let replyLen = buildTcpFrameExplicit(&reply, netTcpGuestMAC, [0x02, 0x00, 0x00, 0x00, 0x00, 0x02], netTcpCliSrcIP, guestIP, cliPort, guestPort, self.seq, ack, 0x10, [])
                         try? netCaptureReadSocket?.write(contentsOf: Data(reply[0..<replyLen]))
                     }
                     print("NET-TCP-CONNECT: handshake complete (server ISN 0x\(hex32(seq)), ack 0x\(hex32(ack))); SSH client started")
+                } else if isStreamClient {
+                    let replyLen = buildTcpFrameExplicit(&reply, netTcpGuestMAC, [0x02, 0x00, 0x00, 0x00, 0x00, 0x02], netTcpCliSrcIP, guestIP, cliPort, guestPort, self.seq, ack, 0x10, [])
+                    try? netCaptureReadSocket?.write(contentsOf: Data(reply[0..<replyLen]))
+                    state = 2
+                    startStream()
+                    print("NET-TCP-STREAM: handshake complete; probe launched")
                 } else {
                 // M50 TS4 (#1138, ADR 0024 D6): in auth mode the
                 // guest mints + sends its challenge once the
@@ -1732,7 +1752,7 @@ extension NetTcpClient {
                 try? netCaptureReadSocket?.write(contentsOf: Data(reply[0..<replyLen]))
                 state = 3
                 print("NET-TCP-CONNECT: the guest sent FIN; ACKed and closed")
-            } else if isStreamClient {
+            } else if isStreamClient && !sshMode {
                 netTcpStreamLock.lock()
                 if !payload.isEmpty {
                     if netTcpConnectIntruder && !intruderSent {
@@ -1765,6 +1785,9 @@ extension NetTcpClient {
                 streamPump()
                 netTcpStreamLock.unlock()
             } else if sshMode {
+                let streamBacked = isStreamClient
+                if streamBacked { netTcpStreamLock.lock() }
+                defer { if streamBacked { netTcpStreamLock.unlock() } }
                 if (flags & 0x02) != 0 {
                     // SYN-ACK retransmit after ESTABLISHED. Re-ACK
                     // only — another SSH chunk would overflow RX.
@@ -1780,7 +1803,9 @@ extension NetTcpClient {
                             if let client = sshClient {
                                 sshTx.append(contentsOf: client.feed(fresh))
                                 // M168f (#2962): spill CHANNEL_DATA into
-                                // the session capture as it lands.
+                                // the session capture as it lands. In the
+                                // M220c direct-tcpip lane these are the RFB
+                                // bytes the SSH transport carries.
                                 if let path = netTcpConnectSSHSessionFile,
                                    client.stdout.count > sshSessionWritten {
                                     netTcpAppendFile(
@@ -1788,6 +1813,11 @@ extension NetTcpClient {
                                         Array(client.stdout[sshSessionWritten...])
                                     )
                                     sshSessionWritten = client.stdout.count
+                                }
+                                if streamBacked, client.stdout.count > sshStreamWritten {
+                                    let bytes = Array(client.stdout[sshStreamWritten...])
+                                    sshStreamWritten = client.stdout.count
+                                    try? streamInput?.write(contentsOf: Data(bytes))
                                 }
                             }
                         }
@@ -1807,6 +1837,10 @@ extension NetTcpClient {
                         try? netCaptureReadSocket?.write(contentsOf: Data(reply[0..<replyLen]))
                     }
                     if let client = sshClient, client.isClosed, sshTx.isEmpty {
+                        if streamBacked {
+                            try? streamInput?.close()
+                            streamInput = nil
+                        }
                         let finLen = buildTcpFrameExplicit(&reply, netTcpGuestMAC, [0x02, 0x00, 0x00, 0x00, 0x00, 0x02], netTcpCliSrcIP, guestIP, cliPort, guestPort, self.seq, ack, 0x11, [])
                         try? netCaptureReadSocket?.write(contentsOf: Data(reply[0..<finLen]))
                         self.seq = self.seq &+ 1
@@ -1931,14 +1965,28 @@ extension NetTcpClient {
                 guard let self else { break }
                 let bytes = Array(buf[..<n])
                 netTcpStreamLock.lock()
-                if self.streamTx.count + bytes.count > netTcpStreamMaxTx {
-                    self.streamDone = true
-                    netTcpStreamLock.unlock()
-                    print("NET-TCP-STREAM: outbound byte bound exceeded")
-                    break
+                if self.sshMode {
+                    if self.sshStreamTxBytes + bytes.count > netTcpStreamMaxTx {
+                        self.streamDone = true
+                        netTcpStreamLock.unlock()
+                        print("NET-TCP-STREAM: SSH outbound byte bound exceeded")
+                        break
+                    }
+                    self.sshStreamTxBytes += bytes.count
+                    if let client = self.sshClient {
+                        self.sshTx.append(contentsOf: client.writeDirectTCPIPData(bytes))
+                        _ = self.sshSendChunk()
+                    }
+                } else {
+                    if self.streamTx.count + bytes.count > netTcpStreamMaxTx {
+                        self.streamDone = true
+                        netTcpStreamLock.unlock()
+                        print("NET-TCP-STREAM: outbound byte bound exceeded")
+                        break
+                    }
+                    self.streamTx.append(contentsOf: bytes)
+                    self.streamPump()
                 }
-                self.streamTx.append(contentsOf: bytes)
-                self.streamPump()
                 netTcpStreamLock.unlock()
             }
             proc.waitUntilExit()
@@ -1954,7 +2002,18 @@ extension NetTcpClient {
                 netTcpStreamLock.lock()
                 try? self.streamInput?.close()
                 self.streamInput = nil
-                if status == 0 && !self.streamDone {
+                if self.sshMode {
+                    if status == 0 && !self.streamDone {
+                        self.streamEOF = true
+                        if let client = self.sshClient {
+                            self.sshTx.append(contentsOf: client.endDirectTCPIPInput())
+                            _ = self.sshSendChunk()
+                        }
+                    } else {
+                        self.streamDone = true
+                        self.streamReset()
+                    }
+                } else if status == 0 && !self.streamDone {
                     self.streamEOF = true
                     self.streamPump()
                 } else {

@@ -28,6 +28,8 @@ vgate_file script.txt <<'EOF'
 net ip 10.0.0.1
 net arp 10.0.0.2
 set GOMAXPROCS=1
+vf rm SESSION.TABS
+vf rm SESSION.PANES
 exec GOTABWM.ELF --rfb-hermetic
 EOF
 
@@ -40,6 +42,8 @@ vgate_file script-venc.txt <<'EOF'
 net ip 10.0.0.1
 net arp 10.0.0.2
 set GOMAXPROCS=1
+vf rm SESSION.TABS
+vf rm SESSION.PANES
 exec GOTABWM.ELF --rfb-vencrypt /host/TLS.CRT /host/TLS.SEED /host/RFB.CRED
 EOF
 
