@@ -220,16 +220,18 @@ func (a *app) lockSession(idle bool) {
 	}
 }
 
-// save reseals the session under the SAME salt and iteration count the
-// unlock proved, with a fresh nonce per publish, through WriteFileSafe — a
-// crash keeps the old file, never a half-written one.
-func (a *app) save() bool {
+// saveEntries reseals the supplied rows under the SAME salt and iteration
+// count the unlock proved, with a fresh nonce per publish, through
+// WriteFileSafe — a crash keeps the old file, never a half-written one.
+// Mutation verbs pass a staged row copy so a refused write cannot commit in
+// memory; the ordinary session save passes the live rows unchanged.
+func (a *app) saveEntries(entries []vaultlib.Entry) bool {
 	nonce := make([]byte, vaultlib.NonceLen)
 	if !randFill(nonce) {
 		vi.ConsoleLine(markerSaveErr + vi.Itoa64(-int64(vi.ErrENOSYS)))
 		return false
 	}
-	file, err := vaultlib.SealWithKey(vaultlib.FileMagic, vaultlib.FileVersion, a.m.key, a.m.salt, nonce, a.m.iters, a.m.entries)
+	file, err := vaultlib.SealWithKey(vaultlib.FileMagic, vaultlib.FileVersion, a.m.key, a.m.salt, nonce, a.m.iters, entries)
 	if err != nil {
 		vi.ConsoleLine(markerSaveErr + vi.Itoa64(-int64(vi.ErrEINVAL)))
 		return false
@@ -253,6 +255,38 @@ func (a *app) save() bool {
 	// the sealed text — ciphertext is not secret material to shed.
 	a.file = append(a.file[:0], file...)
 	vi.ConsoleLine(markerSaved)
+	return true
+}
+
+// save publishes the live session rows. Entry mutations use saveEntries
+// through publishMutation because their rows are staged until the durable
+// write succeeds.
+func (a *app) save() bool { return a.saveEntries(a.m.entries) }
+
+// stageMutation deep-copies the entry state a mutation verb intends to
+// change. The live rows stay authoritative until the staged frame publishes.
+func (a *app) stageMutation() model {
+	return model{
+		entries: cloneEntries(a.m.entries),
+		sel:     a.m.sel,
+		shown:   cloneShown(a.m.shown),
+	}
+}
+
+// publishMutation is the entry-mutation commit protocol: durable publication
+// first, in-memory commit second. A refused write zeroes the staged copy and
+// leaves the live session byte-for-byte intact; a successful write adopts the
+// staged rows and zeroes the retired live copies.
+func (a *app) publishMutation(staged model) bool {
+	if !a.saveEntries(staged.entries) {
+		vaultlib.ZeroEntries(staged.entries)
+		return false
+	}
+	oldEntries := a.m.entries
+	a.m.entries = staged.entries
+	a.m.sel = staged.sel
+	a.m.shown = staged.shown
+	vaultlib.ZeroEntries(oldEntries)
 	return true
 }
 

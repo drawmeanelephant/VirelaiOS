@@ -11,8 +11,8 @@ func TestFieldWipesItsBytes(t *testing.T) {
 	f.insert('p')
 	f.insert('a')
 	f.insert('é') // two bytes — the rune-whole case
-	if got := f.shown(); got != "***" {
-		t.Fatalf("masked show=%q, want three bullets", got)
+	if got := f.shown(); got != "********" {
+		t.Fatalf("masked show=%q, want the fixed bullet width", got)
 	}
 	f.backspace()
 	if string(f.buf) != "pa" {
@@ -27,5 +27,23 @@ func TestFieldWipesItsBytes(t *testing.T) {
 	}
 	if got := f.shown(); got != "" {
 		t.Fatalf("cleared field shows %q", got)
+	}
+}
+
+// Masked input length is indistinguishable at the paint boundary. This is
+// what lets edit prefill the existing secret without publishing its exact
+// length through the form's bullets.
+func TestMaskedFieldHidesInputLength(t *testing.T) {
+	short := newField("secret", 16, true)
+	long := newField("secret", 16, true)
+	short.insert('x')
+	for range "longer-secret" {
+		long.insert('x')
+	}
+	if short.shown() != long.shown() {
+		t.Fatalf("masked lengths differ: short=%q long=%q", short.shown(), long.shown())
+	}
+	if short.shown() != "********" {
+		t.Fatalf("non-empty mask=%q, want fixed bullets", short.shown())
 	}
 }

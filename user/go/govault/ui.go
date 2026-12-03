@@ -17,9 +17,10 @@ import (
 	"virelai/widgets"
 )
 
-// field is one input row. buf holds UTF-8; masked fields paint one '*' per
-// rune. Kept as bytes so clear() can zero secret input — a string field
-// could never be wiped.
+// field is one input row. buf holds UTF-8; masked fields paint one fixed
+// bullet width whenever non-empty because input length is information too.
+// Kept as bytes so clear() can zero secret input — a string field could
+// never be wiped.
 type field struct {
 	label  string
 	buf    []byte
@@ -69,17 +70,17 @@ func (f *field) set(b []byte) {
 	f.buf = append(f.buf, b...)
 }
 
-// shown is what the field paints: the text, or one bullet per rune.
+// shown is what the field paints: the text, or the vault's fixed bullet
+// width for any non-empty masked input. The fixed width is deliberate: a
+// prefilled edit secret must disclose presence, never exact length.
 func (f *field) shown() string {
 	if !f.masked {
 		return string(f.buf)
 	}
-	n := utf8.RuneCount(f.buf)
-	out := make([]byte, n)
-	for i := range out {
-		out[i] = '*'
+	if len(f.buf) == 0 {
+		return ""
 	}
-	return string(out)
+	return "********"
 }
 
 // --- drawing ---------------------------------------------------------------
@@ -196,7 +197,11 @@ func (a *app) fieldRow(cv widgets.Canvas, y int, f *field, focused bool) {
 	a.fill(cv, fx, y+fieldH-1, fw, 1, tok.Border)
 	a.text(cv, fx+4, y+5, f.shown(), tok.Ink)
 	if focused {
-		caretX := fx + 4 + font.Advance(1)*utf8.RuneCount(f.buf)
+		caretRunes := utf8.RuneCount(f.buf)
+		if f.masked && len(f.buf) > 0 {
+			caretRunes = len(f.shown())
+		}
+		caretX := fx + 4 + font.Advance(1)*caretRunes
 		a.fill(cv, caretX, y+4, 2, fieldH-8, tok.Accent)
 	}
 }
