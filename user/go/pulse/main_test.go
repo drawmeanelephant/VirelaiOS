@@ -49,7 +49,7 @@ func TestSelectionMovesWithJK(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		m = press(m, "j")
 	}
-	if want := len(visibleProcs(m.snap, m.sortCol, m.filter)) - 1; m.sel != want {
+	if want := len(visibleProcs(m.snap, m.sortCol, m.sortDir, m.filter)) - 1; m.sel != want {
 		t.Fatalf("j at bottom: sel = %d, want %d", m.sel, want)
 	}
 }
@@ -69,6 +69,53 @@ func TestSortCyclesWithS(t *testing.T) {
 	}
 }
 
+func TestTabsCycleWithHL(t *testing.T) {
+	m := testModel()
+	m = press(m, "l")
+	if m.tab != tabProcs {
+		t.Fatalf("l from overview: tab = %v, want processes", m.tab)
+	}
+	m = press(m, "l")
+	if m.tab != tabNet {
+		t.Fatalf("l from processes: tab = %v, want network", m.tab)
+	}
+	m = press(m, "h")
+	if m.tab != tabProcs {
+		t.Fatalf("h from network: tab = %v, want processes", m.tab)
+	}
+	m = press(m, "h")
+	if m.tab != tabOverview {
+		t.Fatalf("h from processes: tab = %v, want overview", m.tab)
+	}
+	m = press(m, "h")
+	if m.tab != tabStorage {
+		t.Fatalf("h at overview did not wrap to storage: tab = %v", m.tab)
+	}
+	m = press(m, "l")
+	if m.tab != tabOverview {
+		t.Fatalf("l at storage did not wrap to overview: tab = %v", m.tab)
+	}
+}
+
+func TestSortDirectionTogglesWithShiftS(t *testing.T) {
+	m := press(testModel(), "2")
+	if m.sortDir != sortAsc {
+		t.Fatalf("initial direction = %v, want ascending", m.sortDir)
+	}
+	m = press(m, "S")
+	if m.sortDir != sortDesc {
+		t.Fatalf("after S: direction = %v, want descending", m.sortDir)
+	}
+	m = press(m, "s")
+	if m.sortCol != sortName || m.sortDir != sortDesc {
+		t.Fatalf("s after S: col = %v dir = %v, want name descending", m.sortCol, m.sortDir)
+	}
+	m = press(m, "S")
+	if m.sortDir != sortAsc {
+		t.Fatalf("second S: direction = %v, want ascending", m.sortDir)
+	}
+}
+
 func TestFilterNarrowsTable(t *testing.T) {
 	m := press(testModel(), "2")
 	m = press(m, "/")
@@ -81,7 +128,7 @@ func TestFilterNarrowsTable(t *testing.T) {
 	if m.filter != "note" {
 		t.Fatalf("filter = %q, want %q", m.filter, "note")
 	}
-	rows := visibleProcs(m.snap, m.sortCol, m.filter)
+	rows := visibleProcs(m.snap, m.sortCol, m.sortDir, m.filter)
 	if len(rows) != 1 || rows[0].name != "NOTE.ELF" {
 		t.Fatalf("filtered rows = %+v, want only NOTE.ELF", rows)
 	}
@@ -146,8 +193,10 @@ func TestHelpOverlayToggles(t *testing.T) {
 	if !m.help {
 		t.Fatal("? did not open help")
 	}
-	if !strings.Contains(m.View().Content, "switch tab") {
-		t.Fatal("help view missing the key list")
+	for _, want := range []string{"switch tab", "previous / next tab", "reverse sort direction"} {
+		if !strings.Contains(m.View().Content, want) {
+			t.Fatalf("help view missing %q", want)
+		}
 	}
 	m = press(m, "?")
 	if m.help {
@@ -186,9 +235,18 @@ func TestViewCarriesTabsAndTitle(t *testing.T) {
 func TestViewShowsProcessRows(t *testing.T) {
 	m := press(testModel(), "2")
 	view := m.View().Content
-	for _, want := range []string{"GOTABWM.ELF", "PULSE.ELF", "running", "PID*"} {
+	for _, want := range []string{"GOTABWM.ELF", "PULSE.ELF", "running", "PID*", "sort: pid asc"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("processes view missing %q", want)
+		}
+	}
+}
+
+func TestFooterDocumentsBidirectionalNavigationAndReverseSort(t *testing.T) {
+	view := testModel().View().Content
+	for _, want := range []string{"1-4/h/l tabs", "s sort", "S reverse"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("footer missing %q", want)
 		}
 	}
 }

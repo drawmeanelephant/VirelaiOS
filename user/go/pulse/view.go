@@ -82,7 +82,7 @@ func (m model) renderLines() []string {
 		lines = append(lines, m.bodyLines()...)
 	}
 	lines = append(lines, strings.Repeat("-", viewWidth))
-	lines = append(lines, styleDim.Render(" 1-4 tabs · j/k move · / filter · s sort · x kill · r refresh · ? help · q quit"))
+	lines = append(lines, styleDim.Render(" 1-4/h/l tabs · j/k · / filter · s sort · S reverse · x kill · r refresh · ? · q"))
 	if m.notice != "" {
 		lines = append(lines, styleNotice.Render(" "+m.notice))
 	}
@@ -177,7 +177,7 @@ func stateStyle(s uint64) lipgloss.Style {
 }
 
 func (m model) procsLines() []string {
-	rows := visibleProcs(m.snap, m.sortCol, m.filter)
+	rows := visibleProcs(m.snap, m.sortCol, m.sortDir, m.filter)
 	var lines []string
 	head := "  " + padRight("PID", 8) + padRight("NAME", 18) + padRight("STATE", 8)
 	if m.usage.ok {
@@ -224,7 +224,7 @@ func (m model) procsLines() []string {
 	if m.filtering {
 		filt += "_"
 	}
-	lines = append(lines, styleDim.Render("  sort: "+m.sortCol.name()+"   filter: \""+filt+"\""))
+	lines = append(lines, styleDim.Render("  sort: "+m.sortCol.name()+" "+m.sortDir.name()+"   filter: \""+filt+"\""))
 	if m.confirm && m.sel >= 0 && m.sel < len(rows) {
 		p := rows[m.sel]
 		dlg := styleDialog.Render(
@@ -280,8 +280,10 @@ func (m model) storageLines() []string {
 func (m model) helpLines() []string {
 	body := strings.Join([]string{
 		"1-4      switch tab",
+		"h / l    previous / next tab (wraps)",
 		"j / k    move selection (processes)",
-		"s        cycle sort column: pid > name > state",
+		"s/enter  cycle sort column: pid > name > state",
+		"S        reverse sort direction (asc/desc, kept across columns)",
 		"/        filter by name (enter/esc done, backspace erases)",
 		"x then y kill the selected process (asks first)",
 		"r        refresh now (the timer already polls at 1 Hz)",

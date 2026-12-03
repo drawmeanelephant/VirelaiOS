@@ -46,3 +46,71 @@ func (c sortCol) name() string {
 	}
 	return "?"
 }
+
+// Tabs of the monitor.
+type tab int
+
+const (
+	tabOverview tab = iota
+	tabProcs
+	tabNet
+	tabStorage
+	tabCount
+)
+
+func (t tab) name() string {
+	switch t {
+	case tabOverview:
+		return "Overview"
+	case tabProcs:
+		return "Processes"
+	case tabNet:
+		return "Network"
+	case tabStorage:
+		return "Storage"
+	}
+	return "?"
+}
+
+func (t tab) tag() string {
+	switch t {
+	case tabOverview:
+		return "overview"
+	case tabProcs:
+		return "processes"
+	case tabNet:
+		return "network"
+	case tabStorage:
+		return "storage"
+	}
+	return "?"
+}
+
+func (t tab) next() tab { return (t + 1) % tabCount }
+
+func (t tab) prev() tab { return (t + tabCount - 1) % tabCount }
+
+// Sort directions for the process table.
+type sortDir int
+
+const (
+	sortAsc sortDir = iota
+	sortDesc
+)
+
+func (d sortDir) name() string {
+	switch d {
+	case sortAsc:
+		return "asc"
+	case sortDesc:
+		return "desc"
+	}
+	return "?"
+}
+
+func (d sortDir) toggled() sortDir {
+	if d == sortAsc {
+		return sortDesc
+	}
+	return sortAsc
+}

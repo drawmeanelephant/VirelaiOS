@@ -29,6 +29,8 @@ const (
 	markerPainted  = "pulse: painted"
 	markerReady    = "pulse: ready"
 	markerKey      = "pulse: key "
+	markerTab      = "pulse: tab="
+	markerSort     = "pulse: sort col="
 	markerTick     = "pulse: tick"
 	markerRepaint  = "pulse: repainted"
 	markerKill     = "pulse: kill "
@@ -104,6 +106,7 @@ func main() {
 		n, _ := vi.FileRead(fd, in[:])
 		if n > 0 {
 			for _, b := range in[:n] {
+				beforeTab, beforeCol, beforeDir := m.tab, m.sortCol, m.sortDir
 				next, _ := m.Update(keyPress(b))
 				m = next.(model)
 				if m.quit {
@@ -113,6 +116,12 @@ func main() {
 					shutdown(ta, fd, 4)
 				}
 				vi.Sleep(1)
+				if m.tab != beforeTab {
+					vi.ConsoleLine(markerTab + m.tab.tag())
+				}
+				if m.sortCol != beforeCol || m.sortDir != beforeDir {
+					vi.ConsoleLine(markerSort + m.sortCol.name() + " dir=" + m.sortDir.name())
+				}
 				if b == ' ' {
 					vi.ConsoleLine(markerKey + "space")
 				} else {

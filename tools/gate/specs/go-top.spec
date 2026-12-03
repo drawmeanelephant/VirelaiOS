@@ -38,9 +38,11 @@
 # `pulse: usage cpux10= memused= memtotal=` right after `pulse: ready` when
 # the v2 rows arrived — absent on a v1 kernel — and a `2` chord repaints the
 # Processes tab with real CPU%/MEM columns over the same busy guest. The
-# `2` rides after `pulse: tick` (the armed 1 Hz timer's first marker), the
-# close waits on `pulse: key 2`, and the run ends on `pulse OK`, so the
-# leg pins face + tick + key + named quit.
+# `2` rides after `pulse: tick` (the armed 1 Hz timer's first marker). The
+# same burst then proves #4074's navigation verbs: `l`/`h` cycle tabs in both
+# directions, `s` advances the process sort column, and `S` reverses its
+# direction. The close waits on `pulse: key S`, and the run ends on
+# `pulse OK`, so the leg pins face + tick + keys + named quit.
 #
 # Run 06 (issue #2411, M111d) is the gpu tab leg: GPUTRIANGLE's `gemm`
 # journey runs one real Metal compute submit first (slot-90 sys_gpucomp,
@@ -88,7 +90,7 @@
 #   bash tools/go/build-gputriangle.sh              -> .build/go/GPUTRIANGLE.ELF
 #   bash tools/go/build-gotabwm.sh                  -> .build/go/GOTABWM.ELF
 
-vgate_name go-top "issue #1566 M71g: GOTOP.ELF lists a live pid and kills it in Zig TABWM on VZ; #2197: `/` filter leg; #2411: `c` gpu tab over real slot-90 counters; #2421: `t` trust tab — real grant posture + receipts; #3249: appver-1 sort+tab persistence under the Go seat"
+vgate_name go-top "issue #1566 M71g: GOTOP.ELF lists a live pid and kills it in Zig TABWM on VZ; #2197: `/` filter leg; #2411: `c` gpu tab over real slot-90 counters; #2421: `t` trust tab — real grant posture + receipts; #3249: appver-1 sort+tab persistence under the Go seat; #4074: PULSE bidirectional tabs + reverse sort"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
@@ -552,9 +554,12 @@ PY
 # columns) before the close. M194f (#3286) completes the owning-leg shape
 # and repairs the chord race at once: the `2` rides AFTER `pulse: tick` —
 # on a GOSCALE-busy guest the ready-anchored chord could outrun HID
-# routing and never land — and the close waits on `pulse: key 2`, so the
-# leg proves tick + key + repaint before the named quit, and the run ends
-# on `pulse OK`, the last line of the app's own exit path.
+# routing and never land. #4074 extends the same deterministic burst: `l`
+# cycles processes -> network, `h` cycles back, `s` advances pid -> name,
+# and shift-`S` reverses that column ascending -> descending. The close
+# waits on `pulse: key S`, so the leg proves tick + keys + repaint before
+# the named quit, and the run ends on `pulse OK`, the last line of the
+# app's own exit path.
 vgate_file script4p.txt <<'EOS'
 exec GOSCALE.ELF
 EOS
@@ -573,10 +578,10 @@ vgate_run 04 -- \
     --script '$RUN_DIR/script4p.txt' \
     --script2 '$RUN_DIR/script4q.txt' \
     --script2-after 'goscale: released m=4' \
-    --input-chords '2' \
+    --input-chords '2,l,h,s,S' \
     --input-chords-after 'pulse: tick' \
     --script3 '$RUN_DIR/script4r.txt' \
-    --script3-after 'pulse: key 2' \
+    --script3-after 'pulse: key S' \
     --script-expect 'pulse OK' --timeout 240
 
 vgate_assert 04 serial-contains 'exec: loaded GOSCALE.ELF'
@@ -585,6 +590,13 @@ vgate_assert 04 serial-contains 'pulse: ready'
 vgate_assert 04 serial-contains 'pulse: procs '
 vgate_assert 04 serial-contains 'pulse: usage cpux10='
 vgate_assert 04 serial-contains 'pulse: key 2'
+vgate_assert 04 serial-contains 'pulse: key l'
+vgate_assert 04 serial-contains 'pulse: key h'
+vgate_assert 04 serial-contains 'pulse: key s'
+vgate_assert 04 serial-contains 'pulse: key S'
+vgate_assert 04 serial-contains 'pulse: tab=network'
+vgate_assert 04 serial-contains 'pulse: sort col=name dir=asc'
+vgate_assert 04 serial-contains 'pulse: sort col=name dir=desc'
 vgate_assert 04 serial-contains 'pulse: repainted'
 vgate_assert 04 serial-contains 'pulse: tick'
 vgate_assert 04 serial-contains 'pulse: close'
@@ -600,6 +612,20 @@ if not m:
 if int(m.group(2)) == 0 or int(m.group(3)) == 0:
     sys.exit("FAIL: pulse usage has no real memory figures: %r" % m.group(0))
 print("pulse usage ok: cpux10=%s memused=%sB memtotal=%sB" % m.groups())
+
+def pos(needle, start=0):
+    i = ser.find(needle, start)
+    if i < 0:
+        sys.exit("FAIL: missing %r after byte %d" % (needle, start))
+    return i
+
+key2 = pos("pulse: key 2")
+network = pos("pulse: tab=network", key2)
+back = pos("pulse: tab=processes", network)
+sort_asc = pos("pulse: sort col=name dir=asc", back)
+sort_desc = pos("pulse: sort col=name dir=desc", sort_asc)
+pos("pulse: key S", sort_desc)
+print("pulse navigation ok: digit tab, l/h cycle, sort column+direction")
 PY
 
 

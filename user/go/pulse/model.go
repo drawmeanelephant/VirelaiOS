@@ -15,34 +15,9 @@ import (
 	"virelai/vi"
 )
 
-// Tabs of the monitor.
-type tab int
-
-const (
-	tabOverview tab = iota
-	tabProcs
-	tabNet
-	tabStorage
-	tabCount
-)
-
-func (t tab) name() string {
-	switch t {
-	case tabOverview:
-		return "Overview"
-	case tabProcs:
-		return "Processes"
-	case tabNet:
-		return "Network"
-	case tabStorage:
-		return "Storage"
-	}
-	return "?"
-}
-
-// procInfo, snapshot and sortCol live in types.go: they are untagged there
-// because the host stub and the pure derive layer must see them without the
-// pulse tag (see that file's header).
+// procInfo, snapshot, sortCol, sortDir and tab live in types.go: they are
+// untagged there because the host stub and the pure derive layer must see them
+// without the pulse tag (see that file's header).
 
 // --- Real utilization (issue #2198, ADR 0047) --------------------------------
 //
@@ -139,6 +114,7 @@ type model struct {
 	ticks     uint64
 	sel       int
 	sortCol   sortCol
+	sortDir   sortDir
 	filter    string
 	filtering bool
 	confirm   bool
@@ -152,7 +128,7 @@ type model struct {
 }
 
 func newModel(killFn func(uint64) int64, snapFn func() snapshot) model {
-	m := model{killFn: killFn, snapFn: snapFn, usageFn: newUsagePoller().poll}
+	m := model{sortDir: sortAsc, killFn: killFn, snapFn: snapFn, usageFn: newUsagePoller().poll}
 	m.refresh()
 	return m
 }
@@ -171,7 +147,7 @@ func (m *model) refresh() {
 }
 
 func (m *model) clampSel() {
-	n := len(visibleProcs(m.snap, m.sortCol, m.filter))
+	n := len(visibleProcs(m.snap, m.sortCol, m.sortDir, m.filter))
 	if n == 0 {
 		m.sel = 0
 		return

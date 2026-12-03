@@ -51,6 +51,12 @@ func (m *model) handleKey(text string) {
 	case "1", "2", "3", "4":
 		m.tab = tab(text[0] - '1')
 		m.notice = ""
+	case "h":
+		m.tab = m.tab.prev()
+		m.notice = ""
+	case "l":
+		m.tab = m.tab.next()
+		m.notice = ""
 	case "j":
 		if m.tab == tabProcs {
 			m.sel++
@@ -67,6 +73,11 @@ func (m *model) handleKey(text string) {
 			m.sortCol = (m.sortCol + 1) % 3
 			m.clampSel()
 		}
+	case "S":
+		if m.tab == tabProcs {
+			m.sortDir = m.sortDir.toggled()
+			m.clampSel()
+		}
 	case "\n":
 		// Return cycles the sort column too (matches the "enter sorts"
 		// binding in the design).
@@ -80,7 +91,7 @@ func (m *model) handleKey(text string) {
 		}
 	case "x":
 		if m.tab == tabProcs {
-			rows := visibleProcs(m.snap, m.sortCol, m.filter)
+			rows := visibleProcs(m.snap, m.sortCol, m.sortDir, m.filter)
 			if m.sel >= 0 && m.sel < len(rows) {
 				m.confirm = true
 			} else {
@@ -102,7 +113,7 @@ func (m *model) handleKey(text string) {
 // doKill arms the selected process for termination (slot 29) and reports the
 // honest result: exit status 137 follows through the kernel's exit path.
 func (m *model) doKill() {
-	rows := visibleProcs(m.snap, m.sortCol, m.filter)
+	rows := visibleProcs(m.snap, m.sortCol, m.sortDir, m.filter)
 	m.confirm = false
 	if m.sel < 0 || m.sel >= len(rows) {
 		m.notice = "kill: no process selected"

@@ -27,7 +27,7 @@ func pids(rows []procInfo) []uint64 {
 }
 
 func TestVisibleProcsSortsByPID(t *testing.T) {
-	got := pids(visibleProcs(stubSnap(), sortPID, ""))
+	got := pids(visibleProcs(stubSnap(), sortPID, sortAsc, ""))
 	want := []uint64{1, 2, 5, 9}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("pid sort = %v, want %v", got, want)
@@ -35,7 +35,7 @@ func TestVisibleProcsSortsByPID(t *testing.T) {
 }
 
 func TestVisibleProcsSortsByName(t *testing.T) {
-	got := pids(visibleProcs(stubSnap(), sortName, ""))
+	got := pids(visibleProcs(stubSnap(), sortName, sortAsc, ""))
 	want := []uint64{5, 1, 2, 9} // ALPHA, GOTABWM, PULSE, ZED
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("name sort = %v, want %v", got, want)
@@ -43,26 +43,70 @@ func TestVisibleProcsSortsByName(t *testing.T) {
 }
 
 func TestVisibleProcsSortsByStateLiveFirst(t *testing.T) {
-	got := pids(visibleProcs(stubSnap(), sortState, ""))
+	got := pids(visibleProcs(stubSnap(), sortState, sortAsc, ""))
 	want := []uint64{1, 2, 5, 9} // running, running, created, exited
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("state sort = %v, want %v", got, want)
 	}
 }
 
+func TestVisibleProcsSortDirections(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		col  sortCol
+		asc  []uint64
+		desc []uint64
+	}{
+		{"pid", sortPID, []uint64{1, 2, 5, 9}, []uint64{9, 5, 2, 1}},
+		{"name", sortName, []uint64{5, 1, 2, 9}, []uint64{9, 2, 1, 5}},
+		{"state", sortState, []uint64{1, 2, 5, 9}, []uint64{9, 5, 2, 1}},
+	} {
+		if got := pids(visibleProcs(stubSnap(), tc.col, sortAsc, "")); !reflect.DeepEqual(got, tc.asc) {
+			t.Fatalf("%s ascending = %v, want %v", tc.name, got, tc.asc)
+		}
+		if got := pids(visibleProcs(stubSnap(), tc.col, sortDesc, "")); !reflect.DeepEqual(got, tc.desc) {
+			t.Fatalf("%s descending = %v, want %v", tc.name, got, tc.desc)
+		}
+	}
+}
+
+func TestTabCycleWrapsBothDirections(t *testing.T) {
+	if got := tabOverview.next(); got != tabProcs {
+		t.Fatalf("overview next = %v, want processes", got)
+	}
+	if got := tabStorage.next(); got != tabOverview {
+		t.Fatalf("storage next = %v, want overview", got)
+	}
+	if got := tabOverview.prev(); got != tabStorage {
+		t.Fatalf("overview prev = %v, want storage", got)
+	}
+	if got := tabProcs.prev(); got != tabOverview {
+		t.Fatalf("processes prev = %v, want overview", got)
+	}
+}
+
+func TestSortDirNamesAndToggle(t *testing.T) {
+	if sortAsc.name() != "asc" || sortDesc.name() != "desc" {
+		t.Fatalf("direction names = %q/%q, want asc/desc", sortAsc.name(), sortDesc.name())
+	}
+	if sortAsc.toggled() != sortDesc || sortDesc.toggled() != sortAsc {
+		t.Fatal("direction toggle did not invert both ways")
+	}
+}
+
 func TestVisibleProcsFiltersCaseInsensitively(t *testing.T) {
-	got := visibleProcs(stubSnap(), sortPID, "elf")
+	got := visibleProcs(stubSnap(), sortPID, sortAsc, "elf")
 	if len(got) != 3 {
 		t.Fatalf("filter 'elf' matched %d rows, want 3", len(got))
 	}
-	got = visibleProcs(stubSnap(), sortPID, "ZED")
+	got = visibleProcs(stubSnap(), sortPID, sortAsc, "ZED")
 	if len(got) != 1 || got[0].pid != 9 {
 		t.Fatalf("filter 'ZED' = %+v, want pid 9 only", got)
 	}
 }
 
 func TestVisibleProcsEmptySnapshot(t *testing.T) {
-	if got := visibleProcs(snapshot{}, sortPID, ""); len(got) != 0 {
+	if got := visibleProcs(snapshot{}, sortPID, sortAsc, ""); len(got) != 0 {
 		t.Fatalf("empty snapshot gave %d rows", len(got))
 	}
 }
