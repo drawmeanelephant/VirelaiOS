@@ -62,6 +62,18 @@ final class FileRenameTests: XCTestCase {
         XCTAssertEqual(try read(root, "fresh"), "new")
     }
 
+    func testNoOverwriteRefusesExistingDirectoryAndKeepsTree() throws {
+        let root = try temporaryShare()
+        let output = root.appendingPathComponent("output")
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: false)
+        try write(root, "output/keep", "user data")
+        try write(root, "stage", "new")
+        XCTAssertEqual(try rename(root, "stage", "output", .preserveExisting), VFWire.stExists)
+        XCTAssertEqual(try read(root, "output/keep"), "user data")
+        XCTAssertEqual(try read(root, "stage"), "new")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: output.path))
+    }
+
     func testMissingSourceReportsErrorWithoutChangingPublication() throws {
         let root = try temporaryShare()
         try write(root, "output", "original")

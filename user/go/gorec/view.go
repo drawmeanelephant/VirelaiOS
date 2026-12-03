@@ -113,9 +113,18 @@ func viewClipPath(n int) string {
 	return "/host/GOREC/CLIP-" + vi.Itoa64(int64(n)) + ".WAV"
 }
 
-// nextViewClipPath picks the lowest free bounded clip name. The scan is
-// explicitly capped: a full set is a named refusal, never an overwrite of
-// CLIP.WAV and never an unbounded walk of the share.
+func viewClipCandidates() []string {
+	paths := make([]string, 0, viewClipCap)
+	for n := 1; n <= viewClipCap; n++ {
+		paths = append(paths, viewClipPath(n))
+	}
+	return paths
+}
+
+// nextViewClipPath picks the lowest apparently free bounded clip name. The
+// scan is only a pre-capture hint: publication rescans the same bounded set
+// through atomic preserve-existing renames, so probe uncertainty or a writer
+// arriving during capture cannot turn a clip into replacement.
 func nextViewClipPath() (string, bool) {
 	for n := 1; n <= viewClipCap; n++ {
 		path := viewClipPath(n)
@@ -138,7 +147,7 @@ func (v *view) record() {
 		v.note("gorec: record refused clip_full cap=" + vi.Itoa64(int64(viewClipCap)))
 		return
 	}
-	v.note("gorec: clip target " + path)
+	v.note("gorec: clip scan " + path)
 	v.busy = true
 	old := console
 	console = func(s string) {
@@ -147,9 +156,17 @@ func (v *view) record() {
 		v.draw()
 		v.ta.Present()
 	}
-	rc := record(v.seconds, path)
+	publishFull := false
+	rc := recordWithPublish(v.seconds, path, func(_ string, body []byte) (string, int64) {
+		published, rc := writeFileNoOverwriteAny(viewClipCandidates(), body)
+		publishFull = rc == vi.ErrFileExists
+		return published, rc
+	})
 	console = old
 	v.busy = false
+	if publishFull {
+		v.note("gorec: record refused clip_full cap=" + vi.Itoa64(int64(viewClipCap)))
+	}
 	if rc == 0 {
 		v.say("gorec: clip ready — play it back with Sound")
 	}
@@ -162,12 +179,14 @@ func (v *view) key(ev vi.Event) bool {
 	if ev.Arg0 == 0x29 || ev.Arg1 == 0x1b {
 		return true
 	}
-	if ev.Arg1 >= '1' && ev.Arg1 < '1'+uint32(len(viewDurations)) {
-		v.selectDuration(int(ev.Arg1 - '1'))
-		return false
-	}
-	if ev.Arg1 == 'r' || ev.Arg1 == 'R' {
-		v.record()
+	if ev.Flags&(vi.ModCtrl|vi.ModAlt|vi.ModCmd) == 0 {
+		if ev.Arg1 >= '1' && ev.Arg1 < '1'+uint32(len(viewDurations)) {
+			v.selectDuration(int(ev.Arg1 - '1'))
+			return false
+		}
+		if ev.Arg1 == 'r' || ev.Arg1 == 'R' {
+			v.record()
+		}
 	}
 	return false
 }

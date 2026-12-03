@@ -268,8 +268,8 @@ func checkFile(fset *token.FileSet, path string) []string {
 		if !ok || fd.Body == nil {
 			continue
 		}
-		// vi.WriteFileSafe's own temp is the sanctioned truncation.
-		inPublish := fd.Name.Name == "WriteFileSafe"
+		// The publish primitives' own temp is the sanctioned truncation.
+		inPublish := fd.Name.Name == "WriteFileSafe" || fd.Name.Name == "WriteFileNoOverwriteAny"
 		ast.Inspect(fd.Body, func(n ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)
 			if !ok {

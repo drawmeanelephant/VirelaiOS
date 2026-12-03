@@ -17,7 +17,7 @@
 #   bash tools/go/build-gorec.sh    ->  .build/go/GOREC.ELF
 #   bash tools/go/build-gotabwm.sh  ->  .build/go/GOTABWM.ELF (run 02's seat)
 
-vgate_name live-sound-record "M118d (#2482) + #4080: GOREC.ELF records N s to WAV via WriteFileSafe — the host recomputes header, duration and sha256 off the share — and the windowed face picks bounded durations and numbered clip names"
+vgate_name live-sound-record "M118d (#2482) + #4080: GOREC.ELF records N s to WAV via the shared capture pipeline — the host recomputes header, duration and sha256 off the share — and the windowed face picks bounded durations and atomic numbered clip names"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_repeat 1 BOOTS
@@ -83,8 +83,8 @@ PY
 # launcher's click. It must open the windowed view — `gorec: view open id=`
 # on serial — never fall to the usage line. The injected `1,r,escape`
 # chooses the 1 s preset, records against the no-audio ENXIO refusal, and
-# closes. With CLIP.WAV already occupied the target must be CLIP-2.WAV and
-# the seed must survive byte-for-byte: the live leg honestly proves choice,
+# closes. With CLIP.WAV already occupied the pre-capture scan hint must be CLIP-2.WAV
+# and the seed must survive byte-for-byte: the live leg honestly proves choice,
 # not publication, because this boot has no capture device. The leg boots
 # the seat like its sibling bare-launch legs: GOTABWM.ELF on the share, a
 # scanout for the compositor, and the exec held until `gotabwm: mode live`.
@@ -102,7 +102,7 @@ vgate_assert 02 serial-contains 'gotabwm: mode live'
 vgate_assert 02 serial-contains 'exec: loaded GOREC.ELF'
 vgate_assert 02 serial-contains 'gorec: view open id='
 vgate_assert 02 serial-contains 'gorec: duration seconds=1'
-vgate_assert 02 serial-contains 'gorec: clip target /host/GOREC/CLIP-2.WAV'
+vgate_assert 02 serial-contains 'gorec: clip scan /host/GOREC/CLIP-2.WAV'
 vgate_assert 02 serial-contains 'gorec: cap ready=0'
 vgate_assert 02 serial-contains 'gorec: refused ENXIO at=0 of=96000'
 vgate_assert 02 serial-contains 'gorec: done'
