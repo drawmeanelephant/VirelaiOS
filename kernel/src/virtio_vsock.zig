@@ -27,6 +27,7 @@ const std = @import("std");
 const mmio = @import("mmio.zig");
 const mmu = @import("mmu.zig");
 const pci = @import("pci.zig");
+const spinlock = @import("spinlock.zig");
 const evidence = @import("evidence.zig");
 
 /// Modern virtio-pci DID for virtio device ID 19 (vsock): 0x1040 + 19.
@@ -158,9 +159,18 @@ var ev_queue: Queue = undefined; // queue 2: transport events
 
 var rx_bufs: [rx_buf_count][rx_buf_size]u8 align(64) = undefined;
 var ev_bufs: [ev_buf_count][ev_buf_size]u8 align(64) = undefined;
-/// Header + one message-sized payload: the ctl client (M115b) sends real
-/// lines, not just control packets.
+/// Header + one message-sized payload per tx descriptor. The device reads
+/// asynchronously, so concurrent ctl/input traffic must never overwrite one
+/// shared staging buffer before the used ring retires it.
+var tx_bufs: [descriptor_count][hdr_size + rx_buf_size]u8 align(64) = undefined;
+var tx_inuse: [descriptor_count]bool = @splat(false);
+var tx_inflight: u16 = 0;
+/// Test-only fixed-header scratch (the wire layout test predates per-slot
+/// tx buffers).
 var tx_buf: [hdr_size + rx_buf_size]u8 align(64) = undefined;
+var tx_lock: spinlock.Spinlock = spinlock.Spinlock.init();
+var rx_lock: spinlock.Spinlock = spinlock.Spinlock.init();
+var connect_lock: spinlock.Spinlock = spinlock.Spinlock.init();
 
 /// Ephemeral guest source ports, bumping per connect so consecutive
 /// `vsock <port>` commands are distinct connections to the host.
@@ -458,6 +468,38 @@ fn pop_used(q: *Queue) ?VirtqUsedElem {
     return used;
 }
 
+/// Reclaim completed tx descriptors. Called only under tx_lock.
+fn drain_tx_locked() void {
+    while (tx_inflight > 0) {
+        const used = pop_used(&tx_queue) orelse break;
+        if (used.id < descriptor_count and tx_inuse[used.id]) {
+            tx_inuse[used.id] = false;
+            tx_inflight -= 1;
+        }
+    }
+}
+
+/// Allocate one tx slot whose backing store stays untouched until the used
+/// ring retires it. A short bounded reclaim spin covers the normal case —
+/// the device consumes a packet almost immediately — without letting a dead
+/// device wedge the shell forever.
+fn alloc_tx_locked() ?u16 {
+    var spins: usize = 0;
+    while (spins < 10_000) : (spins += 1) {
+        drain_tx_locked();
+        if (tx_inflight < tx_queue.size) {
+            for (0..tx_queue.size) |i| {
+                if (!tx_inuse[i]) {
+                    tx_inuse[i] = true;
+                    tx_inflight += 1;
+                    return @intCast(i);
+                }
+            }
+        }
+    }
+    return null;
+}
+
 /// One guest→host stream connect: OP_REQUEST on the tx queue, then poll
 /// the rx ring for the peer's answer. A RESPONSE to this exact
 /// (src_port, dst_port) pair is `.connected`, an OP_RST is `.refused`, and
@@ -465,27 +507,37 @@ fn pop_used(q: *Queue) ?VirtqUsedElem {
 /// the save/restore probe measures. Any rx packet the pair does not match
 /// is consumed and its buffer reposted.
 pub fn connect(dst_port: u32) ConnectResult {
+    connect_lock.lock();
+    defer connect_lock.unlock();
     if (!vs_ready) return .timeout;
     const src_port = next_src_port;
     next_src_port +%= 1;
     vs_last_src_port = src_port;
+    connect_src_port = src_port;
+    connect_dst_port = dst_port;
+    connect_result = .timeout;
 
-    @memset(tx_buf[0..hdr_size], 0);
-    write64(&tx_buf, hdr_src_cid, vs_guest_cid);
-    write64(&tx_buf, hdr_dst_cid, host_cid);
-    write32(&tx_buf, hdr_src_port, src_port);
-    write32(&tx_buf, hdr_dst_port, dst_port);
-    write32(&tx_buf, hdr_len, 0);
-    write16(&tx_buf, hdr_type, type_stream);
-    write16(&tx_buf, hdr_op, op_request);
-    write32(&tx_buf, hdr_flags, 0);
-    write32(&tx_buf, hdr_buf_alloc, rx_credit);
-    write32(&tx_buf, hdr_fwd_cnt, 0);
-    mmu.clean_dcache_range(@intFromPtr(&tx_buf), hdr_size);
+    tx_lock.lock();
+    const desc_index = alloc_tx_locked() orelse {
+        tx_lock.unlock();
+        return .timeout;
+    };
+    const buf = &tx_bufs[desc_index];
+    @memset(buf[0..hdr_size], 0);
+    write64(buf, hdr_src_cid, vs_guest_cid);
+    write64(buf, hdr_dst_cid, host_cid);
+    write32(buf, hdr_src_port, src_port);
+    write32(buf, hdr_dst_port, dst_port);
+    write32(buf, hdr_len, 0);
+    write16(buf, hdr_type, type_stream);
+    write16(buf, hdr_op, op_request);
+    write32(buf, hdr_flags, 0);
+    write32(buf, hdr_buf_alloc, rx_credit);
+    write32(buf, hdr_fwd_cnt, 0);
+    mmu.clean_dcache_range(@intFromPtr(buf), hdr_size);
 
-    const desc_index: u16 = @intCast(tx_queue.avail.idx % tx_queue.size);
     tx_queue.desc[desc_index] = .{
-        .addr = mmu.to_phys(@intFromPtr(&tx_buf)),
+        .addr = mmu.to_phys(@intFromPtr(buf)),
         .len = hdr_size,
         .flags = 0, // device reads the request header
         .next = 0,
@@ -493,36 +545,13 @@ pub fn connect(dst_port: u32) ConnectResult {
     tx_queue.avail.ring[tx_queue.avail.idx % tx_queue.size] = desc_index;
     tx_queue.avail.idx +%= 1;
     kick(&tx_queue, 1);
+    tx_lock.unlock();
 
     var spins: usize = 0;
     var result: ConnectResult = .timeout;
     while (result == .timeout and spins < poll_budget) : (spins += 1) {
-        while (pop_used(&rx_queue)) |used| {
-            if (used.id >= rx_buf_count) continue;
-            const buf = rx_bufs[used.id][0..];
-            mmu.invalidate_dcache_range(@intFromPtr(buf.ptr), @min(buf.len, used.len));
-            // The consumed buffer goes straight back on the avail ring so
-            // the peer always has somewhere to put the next packet.
-            post_buffer(&rx_queue, buf, @intCast(used.id));
-            if (used.len < hdr_size) continue;
-            const r_op = read16(buf, hdr_op);
-            const r_src_port = read32(buf, hdr_src_port);
-            const r_dst_port = read32(buf, hdr_dst_port);
-            if (r_dst_port != src_port or r_src_port != dst_port) continue;
-            if (r_op == op_response) {
-                result = .connected;
-                if (open_conn) |conn| {
-                    conn.src_port = src_port;
-                    conn.dst_port = dst_port;
-                    conn.tx_cnt = 0;
-                    conn.rx_cnt = 0;
-                    conn.peer_buf_alloc = read32(buf, hdr_buf_alloc);
-                    conn.peer_fwd_cnt = read32(buf, hdr_fwd_cnt);
-                    conn.peer_eof = false;
-                }
-            }
-            if (r_op == op_rst) result = .refused;
-        }
+        drain_rx();
+        if (connect_result != .timeout) result = connect_result;
     }
     // Flush the reposted rx buffers before the result is returned.
     kick(&rx_queue, 0);
@@ -530,39 +559,189 @@ pub fn connect(dst_port: u32) ConnectResult {
 }
 
 // ---------------------------------------------------------------------------
-// M115b (#2461, ADR 0056): the stream data path — the `vsock ctl` client's
-// send/recv/shutdown on top of connect(). One outstanding connection at a
-// time (the monitor serializes commands); Conn records the port pair and
-// both ends' credit counters so OP_RW packets stay inside the peer window.
+// M115b (#2461, ADR 0056) + M221c (#4051): stream connections. The transport
+// keeps a small table of guest-initiated streams so the long-lived input
+// session and short ctl sessions coexist; every rx packet is demuxed by its
+// port pair into that connection's bounded FIFO. The table is fixed-size,
+// BSS-resident, and never exposed to userspace.
 // ---------------------------------------------------------------------------
 
-/// A live stream connection's wire state.
+pub const max_conns = 4;
+pub const conn_rx_cap: usize = rx_credit;
+
+/// A live stream connection's wire state and bounded receive FIFO.
 pub const Conn = struct {
     src_port: u32 = 0,
     dst_port: u32 = 0,
     /// Payload bytes we have sent (our tx counter).
     tx_cnt: u32 = 0,
-    /// Payload bytes we have consumed — advertised as `fwd_cnt`.
+    /// Payload bytes the client has consumed — advertised as `fwd_cnt`.
     rx_cnt: u32 = 0,
+    /// Payload bytes the device has delivered into the FIFO. The gap
+    /// rx_received - rx_cnt is exactly the occupied receive window.
+    rx_received: u32 = 0,
     /// Peer's advertised receive window and consumption counter, taken
     /// from the most recent matching packet (RESPONSE sets both).
     peer_buf_alloc: u32 = 0,
     peer_fwd_cnt: u32 = 0,
     /// Peer sent SHUTDOWN for its TX direction — no more data will come.
     peer_eof: bool = false,
+    peer_reset: bool = false,
+    active: bool = false,
+    table_index: usize = max_conns,
+    rx_head: usize = 0,
+    rx_len: usize = 0,
+    rx_overflow: u64 = 0,
+    rx: [conn_rx_cap]u8 = undefined,
+
+    fn push(self: *Conn, bytes: []const u8) void {
+        for (bytes) |b| {
+            if (self.rx_len == conn_rx_cap) {
+                self.rx_overflow +%= 1;
+                continue;
+            }
+            const pos = (self.rx_head + self.rx_len) % conn_rx_cap;
+            self.rx[pos] = b;
+            self.rx_len += 1;
+        }
+    }
 };
+
+var conn_table: [max_conns]?*Conn = @splat(null);
 
 /// Set by open() right before it polls, so the RESPONSE handler can hand
 /// the freshly connected pair's credit back out. Cleared after return.
 var open_conn: ?*Conn = null;
+var connect_src_port: u32 = 0;
+var connect_dst_port: u32 = 0;
+var connect_result: ConnectResult = .timeout;
+var recv_hint_conn: ?*Conn = null;
+
+fn attach_conn(conn: *Conn) void {
+    if (conn.active) return;
+    for (&conn_table, 0..) |*slot, i| {
+        if (slot.* == null) {
+            slot.* = conn;
+            conn.table_index = i;
+            conn.active = true;
+            return;
+        }
+    }
+}
+
+/// Remove `conn` from the demux table. The caller owns the storage; packets
+/// arriving after close are simply unmatched and their ring slots reposted.
+pub fn close(conn: *Conn) void {
+    rx_lock.lock();
+    defer rx_lock.unlock();
+    if (conn.table_index < max_conns and conn_table[conn.table_index] == conn) {
+        conn_table[conn.table_index] = null;
+    }
+    conn.table_index = max_conns;
+    conn.active = false;
+}
+
+fn conn_for_ports(src_port: u32, dst_port: u32) ?*Conn {
+    for (conn_table) |slot| {
+        if (slot) |conn| {
+            if (conn.active and conn.src_port == dst_port and conn.dst_port == src_port) return conn;
+        }
+    }
+    return null;
+}
+
+fn process_rx_packet(buf: []const u8, used_len: usize) void {
+    if (used_len < hdr_size) return;
+    const r_op = read16(buf, hdr_op);
+    const r_src_port = read32(buf, hdr_src_port);
+    const r_dst_port = read32(buf, hdr_dst_port);
+    const plen: usize = @intCast(read32(buf, hdr_len));
+
+    if (r_dst_port == connect_src_port and r_src_port == connect_dst_port) {
+        if (r_op == op_response) {
+            connect_result = .connected;
+            if (open_conn) |conn| {
+                conn.src_port = connect_src_port;
+                conn.dst_port = connect_dst_port;
+                conn.tx_cnt = 0;
+                conn.rx_cnt = 0;
+                conn.rx_received = 0;
+                conn.peer_buf_alloc = read32(buf, hdr_buf_alloc);
+                conn.peer_fwd_cnt = read32(buf, hdr_fwd_cnt);
+                conn.peer_eof = false;
+                conn.peer_reset = false;
+                conn.rx_head = 0;
+                conn.rx_len = 0;
+                conn.rx_overflow = 0;
+                attach_conn(conn);
+            }
+        }
+        if (r_op == op_rst) connect_result = .refused;
+    }
+
+    var conn = conn_for_ports(r_src_port, r_dst_port);
+    if (conn == null) {
+        if (recv_hint_conn) |hint| {
+            if (hint.src_port == r_dst_port and hint.dst_port == r_src_port) conn = hint;
+        }
+    }
+    const c = conn orelse return;
+    c.peer_buf_alloc = read32(buf, hdr_buf_alloc);
+    c.peer_fwd_cnt = read32(buf, hdr_fwd_cnt);
+    if (r_op == op_rst) {
+        c.peer_reset = true;
+        return;
+    }
+    if (r_op == op_shutdown) {
+        c.peer_eof = true;
+        return;
+    }
+    if (r_op == op_rw and plen > 0) {
+        // used_len and plen are BOTH device-written claims — bound each by
+        // the physical slot, never one by the other (issue #3398).
+        if (plen > buf.len - hdr_size or used_len < hdr_size + plen) {
+            rx_dropped_bad_len +%= 1;
+            return;
+        }
+        c.push(buf[hdr_size .. hdr_size + plen]);
+        c.rx_received +%= @intCast(plen);
+    }
+}
+
+/// Bounded nonblocking drain of the rx ring into every registered stream.
+/// Safe to call from the idle pump and from stream clients; the ring itself
+/// is serialized by rx_lock and each completed slot is reposted exactly once.
+pub fn drain_rx() void {
+    if (!vs_ready) return;
+    rx_lock.lock();
+    defer rx_lock.unlock();
+    var reposted = false;
+    while (pop_used(&rx_queue)) |used| {
+        if (used.id >= rx_buf_count) continue;
+        const buf = rx_bufs[used.id][0..];
+        mmu.invalidate_dcache_range(@intFromPtr(buf.ptr), @min(buf.len, used.len));
+        process_rx_packet(buf, @intCast(used.len));
+        post_buffer(&rx_queue, buf, @intCast(used.id));
+        reposted = true;
+    }
+    if (reposted) kick(&rx_queue, 0);
+}
 
 /// Connect and keep the connection: same REQUEST/RESPONSE/RST poll as the
 /// probe, but a `.connected` verdict leaves `conn` armed for send/recv —
-/// the caller owns teardown (shutdown or rst).
+/// the caller owns teardown (shutdown/rst plus close).
 pub fn open(dst_port: u32, conn: *Conn) ConnectResult {
     conn.* = .{};
     open_conn = conn;
-    defer open_conn = null;
+    connect_src_port = next_src_port;
+    connect_dst_port = dst_port;
+    connect_result = .timeout;
+    defer {
+        open_conn = null;
+        connect_src_port = 0;
+        connect_dst_port = 0;
+        connect_result = .timeout;
+    }
     return connect(dst_port);
 }
 
@@ -570,27 +749,30 @@ pub fn open(dst_port: u32, conn: *Conn) ConnectResult {
 /// `.no_credit` means the peer's buf_alloc cannot take it yet; `.ok`
 /// advances the connection's tx counter.
 pub fn send(conn: *Conn, bytes: []const u8) enum { ok, no_credit } {
-    if (!vs_ready or bytes.len == 0 or bytes.len > rx_buf_size) return .no_credit;
+    if (!vs_ready or !conn.active or bytes.len == 0 or bytes.len > rx_buf_size) return .no_credit;
     const in_flight = conn.tx_cnt -% conn.peer_fwd_cnt;
     if (conn.peer_buf_alloc < in_flight or bytes.len > conn.peer_buf_alloc - in_flight) {
         return .no_credit;
     }
-    @memcpy(tx_buf[hdr_size .. hdr_size + bytes.len], bytes);
-    write64(&tx_buf, hdr_src_cid, vs_guest_cid);
-    write64(&tx_buf, hdr_dst_cid, host_cid);
-    write32(&tx_buf, hdr_src_port, conn.src_port);
-    write32(&tx_buf, hdr_dst_port, conn.dst_port);
-    write32(&tx_buf, hdr_len, @intCast(bytes.len));
-    write16(&tx_buf, hdr_type, type_stream);
-    write16(&tx_buf, hdr_op, op_rw);
-    write32(&tx_buf, hdr_flags, 0);
-    write32(&tx_buf, hdr_buf_alloc, rx_credit);
-    write32(&tx_buf, hdr_fwd_cnt, conn.rx_cnt);
-    mmu.clean_dcache_range(@intFromPtr(&tx_buf), hdr_size + bytes.len);
+    tx_lock.lock();
+    defer tx_lock.unlock();
+    const desc_index = alloc_tx_locked() orelse return .no_credit;
+    const buf = &tx_bufs[desc_index];
+    @memcpy(buf[hdr_size .. hdr_size + bytes.len], bytes);
+    write64(buf, hdr_src_cid, vs_guest_cid);
+    write64(buf, hdr_dst_cid, host_cid);
+    write32(buf, hdr_src_port, conn.src_port);
+    write32(buf, hdr_dst_port, conn.dst_port);
+    write32(buf, hdr_len, @intCast(bytes.len));
+    write16(buf, hdr_type, type_stream);
+    write16(buf, hdr_op, op_rw);
+    write32(buf, hdr_flags, 0);
+    write32(buf, hdr_buf_alloc, rx_credit);
+    write32(buf, hdr_fwd_cnt, conn.rx_cnt);
+    mmu.clean_dcache_range(@intFromPtr(buf), hdr_size + bytes.len);
 
-    const desc_index: u16 = @intCast(tx_queue.avail.idx % tx_queue.size);
     tx_queue.desc[desc_index] = .{
-        .addr = mmu.to_phys(@intFromPtr(&tx_buf)),
+        .addr = mmu.to_phys(@intFromPtr(buf)),
         .len = @intCast(hdr_size + bytes.len),
         .flags = 0,
         .next = 0,
@@ -602,60 +784,42 @@ pub fn send(conn: *Conn, bytes: []const u8) enum { ok, no_credit } {
     return .ok;
 }
 
-/// One drain of the rx ring against `conn`: copies at most one packet's
-/// payload into `out`. `.data` reports consumed bytes (rx_cnt advanced —
-/// the buffers repost underneath it, so our advertised window is always
-/// the full ring), `.eof` is the peer's SHUTDOWN, `.reset` a peer RST,
-/// `.none` an empty poll.
+/// One nonblocking receive step against `conn`: first return bytes already
+/// demuxed into its FIFO, then drain the rx ring once and check again.
+/// `.data` reports consumed bytes (rx_cnt advanced and a CREDIT_UPDATE is
+/// emitted), `.eof` is the peer's SHUTDOWN, `.reset` a peer RST, `.none` an
+/// empty poll.
 pub const RecvVerdict = enum { data, eof, reset, none };
 pub const RecvResult = struct { verdict: RecvVerdict, len: usize = 0 };
 
-pub fn recv(conn: *Conn, out: []u8) RecvResult {
-    var result: RecvResult = .{ .verdict = .none };
-    while (pop_used(&rx_queue)) |used| {
-        if (used.id >= rx_buf_count) continue;
-        const buf = rx_bufs[used.id][0..];
-        mmu.invalidate_dcache_range(@intFromPtr(buf.ptr), @min(buf.len, used.len));
-        defer post_buffer(&rx_queue, buf, @intCast(used.id));
-        if (used.len < hdr_size) continue;
-        const r_src_port = read32(buf, hdr_src_port);
-        const r_dst_port = read32(buf, hdr_dst_port);
-        if (r_dst_port != conn.src_port or r_src_port != conn.dst_port) continue;
-        // Every matching packet carries the peer's current credit pair.
-        conn.peer_buf_alloc = read32(buf, hdr_buf_alloc);
-        conn.peer_fwd_cnt = read32(buf, hdr_fwd_cnt);
-        const r_op = read16(buf, hdr_op);
-        const plen: usize = @intCast(read32(buf, hdr_len));
-        if (r_op == op_rst) {
-            result = .{ .verdict = .reset };
-            break;
-        }
-        if (r_op == op_shutdown) {
-            conn.peer_eof = true;
-            result = .{ .verdict = .eof };
-            break;
-        }
-        if (r_op == op_rw and plen > 0) {
-            // used.len and plen are BOTH device-written claims — bound
-            // each by the physical slot, never one by the other (issue
-            // #3398: a used.len = 4096 on this 2048-byte slot let an
-            // OP_RW plen = 3000 read 44 bytes into adjacent BSS).
-            if (used.len > buf.len or plen > buf.len - hdr_size or
-                used.len < hdr_size + plen)
-            {
-                rx_dropped_bad_len +%= 1;
-                continue;
-            }
-            const n = @min(plen, out.len);
-            @memcpy(out[0..n], buf[hdr_size .. hdr_size + n]);
-            conn.rx_cnt +%= @intCast(plen);
-            result = .{ .verdict = .data, .len = n };
-            break;
-        }
-        // CREDIT_UPDATE and other ops only refresh the credit pair above.
+fn pop_conn_bytes(conn: *Conn, out: []u8) usize {
+    rx_lock.lock();
+    defer rx_lock.unlock();
+    const n = @min(out.len, conn.rx_len);
+    for (out[0..n], 0..) |*dst, i| {
+        dst.* = conn.rx[(conn.rx_head + i) % conn_rx_cap];
     }
-    kick(&rx_queue, 0);
-    return result;
+    conn.rx_head = (conn.rx_head + n) % conn_rx_cap;
+    conn.rx_len -= n;
+    conn.rx_cnt +%= @intCast(n);
+    return n;
+}
+
+pub fn recv(conn: *Conn, out: []u8) RecvResult {
+    var n = pop_conn_bytes(conn, out);
+    if (n == 0) {
+        recv_hint_conn = conn;
+        drain_rx();
+        recv_hint_conn = null;
+        n = pop_conn_bytes(conn, out);
+    }
+    if (n != 0) {
+        write_ctl(conn, op_credit_update, 0);
+        return .{ .verdict = .data, .len = n };
+    }
+    if (conn.peer_reset) return .{ .verdict = .reset };
+    if (conn.peer_eof) return .{ .verdict = .eof };
+    return .{ .verdict = .none };
 }
 
 /// Clean close: OP_SHUTDOWN for both directions. The peer may still RST;
@@ -667,24 +831,28 @@ pub fn shutdown(conn: *Conn) void {
 /// Abortive close: OP_RST — also the answer to a peer misbehaving.
 pub fn rst(conn: *Conn) void {
     write_ctl(conn, op_rst, 0);
+    close(conn);
 }
 
 fn write_ctl(conn: *Conn, op: u16, flags: u32) void {
-    if (!vs_ready) return;
-    @memset(tx_buf[0..hdr_size], 0);
-    write64(&tx_buf, hdr_src_cid, vs_guest_cid);
-    write64(&tx_buf, hdr_dst_cid, host_cid);
-    write32(&tx_buf, hdr_src_port, conn.src_port);
-    write32(&tx_buf, hdr_dst_port, conn.dst_port);
-    write16(&tx_buf, hdr_type, type_stream);
-    write16(&tx_buf, hdr_op, op);
-    write32(&tx_buf, hdr_flags, flags);
-    write32(&tx_buf, hdr_buf_alloc, rx_credit);
-    write32(&tx_buf, hdr_fwd_cnt, conn.rx_cnt);
-    mmu.clean_dcache_range(@intFromPtr(&tx_buf), hdr_size);
-    const desc_index: u16 = @intCast(tx_queue.avail.idx % tx_queue.size);
+    if (!vs_ready or !conn.active) return;
+    tx_lock.lock();
+    defer tx_lock.unlock();
+    const desc_index = alloc_tx_locked() orelse return;
+    const buf = &tx_bufs[desc_index];
+    @memset(buf[0..hdr_size], 0);
+    write64(buf, hdr_src_cid, vs_guest_cid);
+    write64(buf, hdr_dst_cid, host_cid);
+    write32(buf, hdr_src_port, conn.src_port);
+    write32(buf, hdr_dst_port, conn.dst_port);
+    write16(buf, hdr_type, type_stream);
+    write16(buf, hdr_op, op);
+    write32(buf, hdr_flags, flags);
+    write32(buf, hdr_buf_alloc, rx_credit);
+    write32(buf, hdr_fwd_cnt, conn.rx_cnt);
+    mmu.clean_dcache_range(@intFromPtr(buf), hdr_size);
     tx_queue.desc[desc_index] = .{
-        .addr = mmu.to_phys(@intFromPtr(&tx_buf)),
+        .addr = mmu.to_phys(@intFromPtr(buf)),
         .len = hdr_size,
         .flags = 0,
         .next = 0,
@@ -752,6 +920,8 @@ test "virtio_vsock: recv() bounds plen by the rx slot, not the claimed used.len"
     var notify_sink: [64]u8 align(64) = @splat(0);
     arm_test_rings(&notify_sink);
     var conn: Conn = .{ .src_port = 30000, .dst_port = 1208 };
+    vs_ready = true;
+    defer vs_ready = false;
     const drops_before = rx_dropped_bad_len;
     var out: [512]u8 = undefined;
 
@@ -820,7 +990,8 @@ test "virtio_vsock: recv() bounds plen by the rx slot, not the claimed used.len"
     try std.testing.expectEqual(RecvVerdict.data, r.verdict);
     try std.testing.expectEqual(@as(usize, 512), r.len); // out.len wins
     for (out) |b| try std.testing.expectEqual(@as(u8, 0x5A), b);
-    try std.testing.expectEqual(@as(u32, rx_buf_size - hdr_size), conn.rx_cnt);
+    try std.testing.expectEqual(@as(u32, 512), conn.rx_cnt);
+    try std.testing.expectEqual(@as(u32, rx_buf_size - hdr_size), conn.rx_received);
 }
 
 test "virtio_vsock: connect() reads fixed header offsets under a lying used.len" {

@@ -638,6 +638,7 @@ pub fn session(c: console.Console, verb: []const u8, name: []const u8, mode: Mod
     }
 
     virtio_vsock.shutdown(&conn);
+    virtio_vsock.close(&conn);
     c.print_line("vsock-ctl: closed");
     return v;
 }

@@ -47,6 +47,11 @@ pub fn selected_layout() KeyboardLayout {
 
 pub const max_fifo: usize = 64;
 
+/// Canonical custom-virtio input payload sizes (queue 3 / virelai-input/1).
+pub const keyboard_report_len: usize = 8;
+pub const pointer_report_len: usize = 5;
+pub const wheel_report_len: usize = 8;
+
 /// The longest key sequence the keymap can produce (a modified function key
 /// or Insert, e.g. `ESC [ 15;5~`).
 pub const max_key_bytes: usize = 7;
@@ -1206,6 +1211,37 @@ fn decode_usb_pointer_report(d: xhci.EnumDevice, rep: []const u8) void {
     @memcpy(&canonical, payload);
     canonical[0] &= 7; // descriptor: three button bits, five padding bits
     decode_pointer_report(&canonical);
+}
+
+/// Decode one canonical custom-input payload by kind. This is the shared
+/// queue-3/virelai-input seam: kind 1 keyboard boot report, kind 2 absolute
+/// pointer, kind 5 wheel. Returns false for an unknown kind or a wrong-size
+/// payload; valid reports take exactly the same decode path as the custom
+/// queue hooks, including the registered-WM pointer/wheel fanout.
+pub fn inject_custom_report(kind: u8, payload: []const u8) bool {
+    switch (kind) {
+        1 => {
+            if (payload.len != keyboard_report_len) return false;
+            decode_keyboard_report(payload);
+            return true;
+        },
+        2 => {
+            if (payload.len != pointer_report_len) return false;
+            decode_pointer_report(payload);
+            if (driving_award.wm_owns_input) {
+                const st = pointer_state();
+                if (st.valid) driving_award.wm_fan_pointer(st.x, st.y, st.buttons);
+            }
+            return true;
+        },
+        5 => {
+            if (payload.len != wheel_report_len) return false;
+            const w = decode_wheel_report(payload) orelse return false;
+            driving_award.dispatch_wheel(w.x, w.y, w.dy, w.dx, report().kb_mods);
+            return true;
+        },
+        else => return false,
+    }
 }
 
 /// Decode the next globally ordered native report. The transport discards

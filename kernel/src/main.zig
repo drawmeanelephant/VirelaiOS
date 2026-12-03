@@ -68,6 +68,7 @@ const fbtext = @import("text.zig"); // milestone six card G2 (claim 3194): frame
 const road_pops = @import("road_pops.zig"); // milestone six card G3 (claim 1574): the Road Pops tee — the boot terminal on the screen
 const xhci = @import("xhci.zig"); // milestone seven card I1 (claim 4272): the XHCI host-controller transport (keyboard/pointer live behind it)
 const input = @import("input.zig"); // milestone seven card I3 (claim 6050): the keyboard/pointer event FIFO + keycode decode feeding Road Pops
+const vsock_input = @import("vsock_input.zig"); // M221c (#4051): saveable vsock input channel
 const driving_award = @import("driving_award.zig"); // milestone six card G5 (claim 1543): Driving Award, the window manager (Road Pops is window 0; a clock overlay is window 1)
 const smp = @import("smp.zig"); // milestone twenty-eight (claim 6438): SMP secondary core bringup and IPI
 
@@ -1288,7 +1289,7 @@ fn kernel_main(base: u64, size: u64, st: *const SystemTable, handoff_rec: *Hando
     // input channel feeds the SAME FIFO, so its pool being armed wires the
     // read source too — injected keys then reach the line editor exactly
     // like USB keys do.
-    if (input.armed() or virtio_custom.input_armed) road_pops.set_read_source(rp_read_source);
+    if (input.armed() or virtio_custom.input_armed or virtio_vsock.vs_ready) road_pops.set_read_source(rp_read_source);
     // #3731: the kind-4 snapshot seam's pending-damage probe — a request
     // stays armed while a composite could still change the scene, so the
     // stream never ships a pre-composite frame (the wallpaper-crop
@@ -2047,6 +2048,7 @@ fn cv_idle_input_pump() void {
 fn idle_pump() void {
     virtio_balloon.balloon_poll();
     cv_idle_input_pump();
+    vsock_input.pump();
     // Same seat guard as the shell loop: a registered WM owns the user
     // layer and publishes its own frames.
     if (!wm_server.registered()) _ = driving_award.drain(timer.ticks);

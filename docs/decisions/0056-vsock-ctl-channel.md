@@ -328,3 +328,51 @@ rollback <yes|no> snaps <n>` summary plus the `top: profile` serial
 marker the `go-top` spec asserts (run 08 mints a profile, plants
 `base.img.prev` and two `.vzsave`s, and checks the rendered row against
 the armed state).
+
+## Amendment — M221c (#4051): `virelai-input/1` on the same saveable transport
+
+M221c adds a second, separately armed service beside `virelai-ctl/1`; it
+does not widen the ctl verb surface or make input a general host trusted
+path.
+
+- **Endpoint.** Guest-initiated stream to `VMADDR_CID_HOST:1210` (the
+  runner's `--vsock-input-port`, default **1210**), armed only by the
+  explicit pair `--vsock --vsock-input`. `--vsock-input` without
+  `--vsock`, or a port flag without the service flag, is a runner arg
+  error. Port 1208 remains the probe, 1209 ctl, 1210 input.
+- **Credential.** `SECRETS.TXT` carries a distinct
+  `vsock-input<TAB>0<TAB><value>` uid_system row. No row means the same
+  fail-closed posture as ctl: the host prints
+  `VSOCK-INPUT: refuse no_credential` and does not listen; the guest's
+  `vsock input` command prints `vsock-input: refuse no_credential` and
+  does not connect.
+- **Pre-auth wire.** The greeting/auth exchange is the ctl shape with a
+  distinct protocol label and MAC domain:
+  `virelai-input/1` and `VIRELAI-INPUT/1 hmac-sha256`. A captured ctl or
+  input MAC therefore answers neither the other service nor a later
+  challenge. Post-auth confidentiality/integrity remain out of scope in
+  the same way as D6.
+- **Post-auth wire.** The stream carries the fixed 16-byte records of
+  custom-virtio queue 3 verbatim: `[kind][flags][len LE][payload]`,
+  kind 1 keyboard boot report (8-byte payload), kind 2 absolute pointer
+  (5), kind 5 wheel (8); flags and the length high byte must be zero and
+  len must exactly match the kind. Records are in stream order. Unknown
+  kinds, wrong lengths, or nonzero flag/length-high bytes are malformed:
+  counted, never dispatched. There is no length-prefixed escape hatch
+  and no other kind on this channel.
+- **Bound and coexistence.** The virtio-vsock transport keeps a small
+  fixed connection table (four guest-initiated streams) instead of the
+  original one-outstanding-connection statics. Each stream owns a
+  bounded receive FIFO matching its advertised credit window; the guest
+  input pump drains at most four transport packets per scheduler idle
+  pass. This preserves ctl's short sessions beside the long-lived input
+  session without either one starving the ring. Host scripted writes are
+  FIFO on one serial session queue with a bounded pending-write count.
+- **Dispatch.** Valid payloads enter the same input decoders as custom
+  queue 3. Keyboard bytes use the ordinary input FIFO/terminal focus
+  path; pointer and wheel reports use the same WM fanout/routing. The
+  custom-virtio input queue remains the fallback and is unchanged.
+- **Boot default.** Nothing changes: no `--vsock`, `--vsock-input`, or
+  input listener is armed unless the operator/spec asks for it, and the
+  guest stream is opened only by the explicit `vsock input` monitor
+  command.
