@@ -156,7 +156,24 @@ final class FileDeleteTests: XCTestCase {
         XCTAssertTrue(entryExists(root.appendingPathComponent("alias")))
     }
 
-    func testParentRenameOutOfRootAfterOpenIsRefusedAndVictimPreserved() throws {
+    func testAbsoluteInRootIntermediateSymlinkIsRefusedAsIntentionalHardening() throws {
+        // AT_RESOLVE_BENEATH refuses an absolute symlink restart even when the
+        // target is inside the share. Supporting it would require readlink +
+        // rewrite in userspace, a check-then-use resolver.
+        let root = try temporaryShare()
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("target"), withIntermediateDirectories: false)
+        try write(root, "target/victim.txt", "victim")
+        try FileManager.default.createSymbolicLink(atPath: root.appendingPathComponent("absolute-alias").path, withDestinationPath: root.appendingPathComponent("target").path)
+
+        XCTAssertEqual(delete(root, "absolute-alias/victim.txt"), VFWire.stHostError)
+        XCTAssertEqual(try read(root, "target/victim.txt"), "victim")
+        XCTAssertTrue(entryExists(root.appendingPathComponent("absolute-alias")))
+    }
+
+    func testPreCallParentRenameOutOfRootAfterOpenIsRefusedAndVictimPreserved() throws {
+        // The hook runs after the root is pinned and before the first unlinkat
+        // attempt. This pins the pre-call replacement case only; an ancestor
+        // renamed during kernel resolution is the documented residual.
         let root = try temporaryShare()
         let outside = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
