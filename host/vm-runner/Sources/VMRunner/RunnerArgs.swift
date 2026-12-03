@@ -457,6 +457,15 @@ var script3Path: String?
 
 var script3After: String?
 
+// M221d (#4052): a fourth scripted phase. The seated persistence
+// journey has four host-ordered stages — seat/screenshot, monitor-launched
+// snapshot, serial shell launch, then shell input — and the destructive
+// snapshot verb must remain a monitor-spawned operator principal rather
+// than a child of that shell. Same forward-once machinery, no new semantics.
+var script4Path: String?
+
+var script4After: String?
+
 var customVirtioEnabled = false
 
 // Claim 3141 (issue #523 item 3): `--cvc-echo` runs the HOST-initiated push

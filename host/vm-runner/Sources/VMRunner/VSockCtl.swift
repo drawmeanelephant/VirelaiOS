@@ -23,9 +23,12 @@ final class VSockCtlSession {
     private let queue = DispatchQueue(label: "vsock-ctl-session")
     private let onDone: (VSockCtlSession) -> Void
     /// M115d (#2463): runs AFTER the reply is written when the request
-    /// was an accepted suspend — the runner's stop+exit tail. The reply
-    /// ordering is the wire contract: `ok:true` lands first so the saved
-    /// guest's first post-restore read is its answer.
+    /// was an accepted suspend — the runner's stop+exit tail. M221d
+    /// (#4052) measured the boundary on macOS 27.3: the host endpoint
+    /// accepts the write, but the paused VM never runs again in this
+    /// process and the reply did not reach the frozen guest's posted
+    /// buffers. The post-restore guest observed the named timeout; only
+    /// the host-side accept marker existed.
     private let onSuspendAccepted: (() -> Void)?
 
     /// M115e (#2464): the named-snapshot driver, shared by every session
@@ -159,9 +162,11 @@ final class VSockCtlSession {
             if let code = Self.replyCode(reply) {
                 print("VSOCK-CTL: reply code=\(code)\(fatal ? " (session closed)" : "")")
             }
-            // M115d (#2463): an accepted suspend replies ok FIRST (the
-            // guest freezes mid-read and finds the answer on restore),
-            // then the runner stops the VM and the run ends.
+            // M115d (#2463): an accepted suspend is acknowledged on the
+            // host endpoint first, then the runner stops the VM and the
+            // run ends. Do not read this as guest delivery: on the
+            // measured M221d host it did not cross the paused-machine
+            // boundary.
             if session.acceptedSuspend {
                 print("VSOCK-CTL: reply ok=true verb=suspend")
                 onSuspendAccepted?()

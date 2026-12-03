@@ -69,6 +69,14 @@ func startScript3Input() {
     forwardScriptOnce(path: path, after: after, label: "script3", settle: script3Delay)
 }
 
+// M221d (#4052): the fourth phase, deliberately identical to script3.
+// Keeping the phase mechanism dumb is what lets the gate prove ordering
+// from serial markers rather than encode journey policy in the runner.
+func startScript4Input() {
+    guard let path = script4Path, let after = script4After else { return }
+    forwardScriptOnce(path: path, after: after, label: "script4", settle: 0.5)
+}
+
 // Marker-watch deadline policy for the scripted-input injectors
 // (--input-key, --input-string): M73z (#1638) + #2703 — a gate may anchor
 // input on a marker deep into a long run (boot 04's `gotabwm: alt-tab
