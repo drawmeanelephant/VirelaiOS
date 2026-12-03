@@ -337,6 +337,44 @@ net arp 10.0.0.2
 exec GOSH.ELF -c "source /host/FLINTJ/36.SH"
 EOF
 
+vgate_file script-37.txt <<'EOF'
+net ip 10.0.0.1
+net arp 10.0.0.2
+exec GOSH.ELF -c "source /host/FLINTJ/37.SH"
+EOF
+
+vgate_file script-38.txt <<'EOF'
+net ip 10.0.0.1
+net arp 10.0.0.2
+exec GOSH.ELF -c "source /host/FLINTJ/38.SH"
+EOF
+
+vgate_file script-39.txt <<'EOF'
+net ip 10.0.0.1
+net arp 10.0.0.2
+exec GOSH.ELF -c "source /host/FLINTJ/39.SH"
+EOF
+
+vgate_file script-40.txt <<'EOF'
+net ip 10.0.0.1
+net arp 10.0.0.2
+exec GOSH.ELF -c "source /host/FLINTJ/40.SH"
+EOF
+
+vgate_file script-41.txt <<'EOF'
+net ip 10.0.0.1
+net arp 10.0.0.2
+exec FLINTD.ELF --store=/host/FLINT --port=4748
+EOF
+
+vgate_file script-42.txt <<'EOF'
+exec GOSH.ELF -c "source /host/FLINTJ/42.SH"
+EOF
+
+vgate_file script-43.txt <<'EOF'
+exec GOSH.ELF -c "source /host/FLINTJ/43.SH"
+EOF
+
 # One GOSH.ELF -c pipeline: monitor `exec` lines all feed at boot —
 # they do NOT sequence (observed `exec GOHELLO.ELF` racing ahead of the
 # install that had not run yet). gosh's `;` chain sequences in-process,
@@ -983,6 +1021,37 @@ if not rev4_empty_up:
     sys.exit("empty rev-4 flintd did not come up on 127.0.0.1:4754 (see flintd-r4-empty.log)")
 print("flintd-r4-empty: serving %s on 127.0.0.1:4754 pid=%d spec_rev=%s" %
       (rev4_empty_store, rev4_empty_proc.pid, specrev))
+
+# M218d uses a second empty rev-4 store so its acceptance stream can keep the
+# canonical `main` name without colliding with run 36's pinned push fixture.
+accept_upstream_store = os.path.join(run, "flintd-accept-store")
+os.makedirs(os.path.join(accept_upstream_store, "streams"), exist_ok=True)
+subprocess.run([sys.executable,
+                os.path.join("tools", "lib", "port_guard.py"),
+                "4755"],
+               check=True)
+time.sleep(0.2)
+accept_upstream_log = open(os.path.join(run, "flintd-accept.log"), "wb")
+accept_upstream_proc = subprocess.Popen(
+    [flintd, "serve", "--store=" + accept_upstream_store,
+     "--listen=127.0.0.1:4755"],
+    stdout=accept_upstream_log, stderr=subprocess.STDOUT, start_new_session=True,
+)
+accept_upstream_up = False
+for _ in range(100):
+    try:
+        s5 = socket.create_connection(("127.0.0.1", 4755), 0.2)
+        s5.close()
+        accept_upstream_up = True
+        break
+    except OSError:
+        if accept_upstream_proc.poll() is not None:
+            break
+        time.sleep(0.1)
+if not accept_upstream_up:
+    sys.exit("acceptance rev-4 flintd did not come up on 127.0.0.1:4755 (see flintd-accept.log)")
+print("flintd-accept: serving %s on 127.0.0.1:4755 pid=%d spec_rev=%s" %
+      (accept_upstream_store, accept_upstream_proc.pid, specrev))
 
 
 def stage_sync_share(share_dir, auth_hex, script_name, script_body):
@@ -1839,7 +1908,188 @@ open(os.path.join(m113f_share, "FLINTJ", "M113F.SH"),
 )
 
 
-print("staged FLINT.ELF, GOSH.ELF, STORE.ELF, /host/FLINTC, /host/FLINTW, /host/FLINTV, /host/FLINTJ, nosign-share, clean-share, conflict-share, sync-share, badauth-share, store-share, tp-share, caps-share, and m113f-share (%d files, %d atoms)" % (manifest["files"], len(atoms)))
+accept_fixture = os.path.join("user", "go", "flint", "testdata", "acceptance")
+accept_asset = (bytes(range(256)) * 7031) + bytes(range(64))
+if len(accept_asset) != 1800000:
+    sys.exit("acceptance asset length=%d, want 1800000" % len(accept_asset))
+
+accept_share = os.path.join(run, "accept-share")
+for sub in ("SRC", "FLINTJ"):
+    os.makedirs(os.path.join(accept_share, sub), exist_ok=True)
+for name in ("FLINT.ELF", "GOSH.ELF", "FLINTD.ELF"):
+    shutil.copy(os.path.join(".build", "go", name), os.path.join(accept_share, name))
+open(os.path.join(accept_share, "OWNERS.TXT"), "w", encoding="utf-8").write(
+    "#v1\nFLINT.ELF\t644\t0\t-\nGOSH.ELF\t644\t0\t-\nFLINTD.ELF\t644\t0\t-\n")
+open(os.path.join(accept_share, "SECRETS.TXT"), "w", encoding="utf-8").write(
+    "#v1\nagent-sign\t1000\t" + SEED_HEX + "\tFLINT.ELF\n")
+for rel in ("calc.go", "util.zig", "README.md", "tool.sh", os.path.join("docs", "note.txt")):
+    dst = os.path.join(accept_share, "SRC", rel)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.copy(os.path.join(accept_fixture, rel), dst)
+os.chmod(os.path.join(accept_share, "SRC", "tool.sh"), 0o755)
+open(os.path.join(accept_share, "SRC", "asset.bin"), "wb").write(accept_asset)
+shutil.copy(os.path.join(accept_fixture, "README-v2.md"),
+            os.path.join(accept_share, "FLINTJ", "README-v2.md"))
+open(os.path.join(accept_share, "FLINTJ", "37.SH"), "w", encoding="utf-8").write(
+    "FLINT.ELF init --name=accept --src=/host/SRC\n"
+    "FLINT.ELF add /host/SRC\n"
+    "FLINT.ELF commit -m accept-base\n"
+    "FLINT.ELF push --remote=10.0.0.2:4755 --stream=main\n"
+    "echo ACCEPT-BASE-PUSH-DONE\n")
+open(os.path.join(accept_share, "FLINTJ", "39.SH"), "w", encoding="utf-8").write(
+    "cat /host/FLINTJ/README-v2.md > /host/SRC/README.md\n"
+    "FLINT.ELF add /host/SRC\n"
+    "FLINT.ELF commit -m accept-rev2\n"
+    "FLINT.ELF push --remote=10.0.0.2:4755 --stream=main\n"
+    "echo ACCEPT-REV2-PUSH-DONE\n")
+
+accept_clone_share = os.path.join(run, "accept-clone-share")
+for sub in ("FLINTJ", "FLINT"):
+    os.makedirs(os.path.join(accept_clone_share, sub), exist_ok=True)
+for name in ("FLINT.ELF", "GOSH.ELF", "FLINTD.ELF"):
+    shutil.copy(os.path.join(".build", "go", name), os.path.join(accept_clone_share, name))
+open(os.path.join(accept_clone_share, "OWNERS.TXT"), "w", encoding="utf-8").write(
+    "#v1\nFLINT.ELF\t644\t0\t-\nGOSH.ELF\t644\t0\t-\nFLINTD.ELF\t644\t0\t-\n")
+open(os.path.join(accept_clone_share, "SECRETS.TXT"), "w", encoding="utf-8").write("#v1\n")
+open(os.path.join(accept_clone_share, "FLINT", "TRUSTED.TXT"), "w", encoding="utf-8").write(
+    "#v1\nkey=" + good_changes[-1]["author"] + " name=acceptance-publisher\n")
+open(os.path.join(accept_clone_share, "FLINTJ", "38.SH"), "w", encoding="utf-8").write(
+    "FLINT.ELF clone 10.0.0.2:4755 main\n"
+    "FLINT.ELF checkout --stream=main --dir=/host/OUT1\n"
+    "echo ACCEPT-BASE-CLONE-DONE\n")
+open(os.path.join(accept_clone_share, "FLINTJ", "40.SH"), "w", encoding="utf-8").write(
+    "FLINT.ELF pull --stream=main\n"
+    "FLINT.ELF checkout --stream=main --dir=/host/OUT2\n"
+    "echo ACCEPT-PULL-DONE\n")
+open(os.path.join(accept_clone_share, "FLINTJ", "42.SH"), "w", encoding="utf-8").write(
+    "FLINT.ELF checkout --stream=main --dir=/host/OUTMISS\n")
+open(os.path.join(accept_clone_share, "FLINTJ", "43.SH"), "w", encoding="utf-8").write(
+    "FLINT.ELF checkout --stream=main --dir=/host/OUTCORRUPT\n")
+
+accept_probe = os.path.join(run, "accept-probe.py")
+open(accept_probe, "w", encoding="utf-8").write(r'''#!/usr/bin/env python3
+import json
+import os
+import sys
+
+
+def fail(msg):
+    sys.stderr.write("ACCEPT-PROBE: FAIL " + msg + "\n")
+    sys.stderr.flush()
+    sys.exit(1)
+
+
+def note(msg):
+    sys.stderr.write("ACCEPT-PROBE: ok " + msg + "\n")
+    sys.stderr.flush()
+
+
+meta = None
+for arg in sys.argv[1:]:
+    if arg.startswith("--meta="):
+        meta = json.load(open(arg[len("--meta="):], encoding="utf-8"))
+if meta is None:
+    fail("missing --meta")
+
+
+class Wire:
+    def __init__(self, transcript_path):
+        self.rx = b""
+        self.seq = 0
+        self.transcript = open(transcript_path, "w", encoding="utf-8")
+
+    def record(self, prefix, line):
+        text = line.decode("utf-8")
+        if len(text) > 2048:
+            text = text[:512] + "<elided %d chars>" % (len(text) - 640) + text[-128:]
+        self.transcript.write(prefix + text + "\n")
+        self.transcript.flush()
+
+    def request(self, obj):
+        self.seq += 1
+        obj = dict(obj)
+        obj["seq"] = self.seq
+        line = json.dumps(obj, separators=(",", ":")).encode("utf-8")
+        self.record("> ", line)
+        sys.stdout.buffer.write(line + b"\n")
+        sys.stdout.buffer.flush()
+        return self.response(self.seq)
+
+    def response(self, seq):
+        while True:
+            while b"\n" not in self.rx:
+                chunk = os.read(0, 4096)
+                if not chunk:
+                    fail("guest closed before seq=%d" % seq)
+                self.rx += chunk
+                if len(self.rx) > 4 * 1024 * 1024 + 2:
+                    fail("response line exceeded the 4 MiB bound")
+            line, self.rx = self.rx.split(b"\n", 1)
+            if line.endswith(b"\r"):
+                line = line[:-1]
+            self.record("< ", line)
+            obj = json.loads(line)
+            if obj.get("seq") != seq:
+                fail("seq %r, want %d" % (obj.get("seq"), seq))
+            if not obj.get("ok"):
+                fail("request seq=%d refused %r" % (seq, obj.get("refuse")))
+            return obj
+
+    def close(self):
+        self.transcript.close()
+
+
+wire = Wire(meta["transcript"])
+try:
+    hello = wire.request({"op": "hello", "proto": "FLINT-SYNC/1"})
+    if hello.get("proto") != "FLINT-SYNC/1" or hello.get("server") != "flintd":
+        fail("bad hello shape %r" % hello)
+    note("hello server=flintd")
+
+    opened = wire.request({"op": "open", "stream": meta["stream_name"]})
+    rec = opened.get("record") or {}
+    if rec.get("id") != meta["stream_id"] or rec.get("head") != meta["head"]:
+        fail("open record does not name the pulled head: %r" % rec)
+
+    page = wire.request({"op": "read", "stream": meta["stream_id"], "limit": 256})
+    changes = page.get("changes") or []
+    if changes != meta["changes"]:
+        fail("served raw Change lines differ from the pinned upstream replica")
+    manifests = wire.request({"op": "get_manifest", "stream": meta["stream_id"], "after": None})
+    lines = manifests.get("lines") or []
+    if lines != meta["manifest_lines"]:
+        fail("served raw manifest lines differ from the pinned upstream replica")
+    if len(lines) != 2 or json.loads(lines[-1]).get("change") != meta["head"]:
+        fail("final manifest is not bound to the pulled head")
+    note("revision head=%s changes=%d manifests=%d" % (meta["head"], len(changes), len(lines)))
+
+    blob_root = meta["blob_root"]
+    rows = json.loads(lines[-1]).get("files") or []
+    largest = 0
+    largest_hex = 0
+    for row in rows:
+        blob = row.get("blob")
+        if not isinstance(blob, str):
+            fail("acceptance row has no content blob: %r" % row)
+        got = wire.request({"op": "blob_get", "id": blob})
+        body = open(os.path.join(blob_root, blob[:2], blob[2:]), "rb").read()
+        want_hex = body.hex()
+        if got.get("hex") != want_hex:
+            fail("blob_get bytes differ for " + row.get("path", "?"))
+        largest = max(largest, len(body))
+        largest_hex = max(largest_hex, len(want_hex))
+    if largest != meta["largest_blob_bytes"]:
+        fail("largest served blob=%d, meta=%d" % (largest, meta["largest_blob_bytes"]))
+    note("blobs=%d largest_blob_bytes=%d largest_hex_bytes=%d" % (len(rows), largest, largest_hex))
+finally:
+    wire.close()
+
+sys.stderr.write("ACCEPT-PROBE: PASS cross-implementation serve\n")
+sys.stderr.flush()
+''')
+os.chmod(accept_probe, 0o755)
+
+print("staged FLINT.ELF, GOSH.ELF, STORE.ELF, /host/FLINTC, /host/FLINTW, /host/FLINTV, /host/FLINTJ, nosign-share, clean-share, conflict-share, sync-share, badauth-share, store-share, tp-share, caps-share, m113f-share, accept-share, and accept-clone-share (%d files, %d atoms)" % (manifest["files"], len(atoms)))
 PY
 
 # ---- 01: M103a in-guest parse-corpus over /host/FLINTC -----------------------
@@ -3838,4 +4088,350 @@ blob_path = os.path.join(store, "blobs", blob[:2], blob[2:])
 if not os.path.isfile(blob_path) or open(blob_path, "rb").read() != body:
     sys.exit("upstream sharded content blob missing or byte-different")
 print("run-36 upstream rev-4 blob/manifest push verified on the pinned oracle")
+PY
+
+# ---- 37: M218d publish the complete mixed acceptance tree upstream ----
+vgate_run 37 -- \
+    --cvc-file '$RUN_DIR/accept-share' \
+    --virtio-fs '$RUN_DIR/accept-share' \
+    --net '$RUN_DIR/cap37.bin' --net-arp-respond 10.0.0.2 \
+    --net-tcp-respond 10.0.0.2:4755:relay --net-tcp-respond-relay 127.0.0.1:4755 \
+    --script '$RUN_DIR/script-37.txt' \
+    --script-expect 'ACCEPT-BASE-PUSH-DONE' \
+    --script-expect-tail 3 --timeout 420
+
+vgate_assert 37 serial-contains 'flint: commit ok id='
+vgate_assert 37 serial-contains 'flint: remote spec_rev=4 content=upstream-manifest degraded=legacy-atom-only unknown-op=blob_read'
+vgate_assert 37 serial-contains 'flint: push ok stream=main changes=1'
+vgate_assert 37 serial-absent '[EXC] parking:'
+vgate_assert 37 python <<'PY'
+import hashlib, json, os, sys
+
+run = os.environ["RUN_DIR"]
+share = os.path.join(run, "accept-share")
+store = os.path.join(run, "flintd-accept-store")
+
+def tree(root):
+    out = {}
+    for base, dirs, files in os.walk(root):
+        dirs.sort()
+        for name in sorted(files):
+            path = os.path.join(base, name)
+            rel = os.path.relpath(path, root).replace(os.sep, "/")
+            out[rel] = open(path, "rb").read()
+    return out
+
+want = tree(os.path.join(share, "SRC"))
+fixture = os.path.join("user", "go", "flint", "testdata", "acceptance")
+fixture_want = {}
+for rel in ("calc.go", "util.zig", "README.md", "tool.sh", "docs/note.txt"):
+    fixture_want[rel] = open(os.path.join(fixture, rel), "rb").read()
+fixture_want["asset.bin"] = (bytes(range(256)) * 7031) + bytes(range(64))
+if want != fixture_want:
+    sys.exit("staged acceptance source tree differs from the checked-in fixtures")
+if sorted(want) != ["README.md", "asset.bin", "calc.go", "docs/note.txt", "tool.sh", "util.zig"]:
+    sys.exit("acceptance source tree paths wrong: %r" % sorted(want))
+if len(want["asset.bin"]) != 1800000:
+    sys.exit("asset.bin bytes=%d, want 1800000" % len(want["asset.bin"]))
+
+streams = os.path.join(store, "streams")
+recs = []
+for name in os.listdir(streams):
+    if name.endswith(".json"):
+        rec = json.load(open(os.path.join(streams, name), encoding="utf-8"))
+        if rec.get("name") == "main":
+            recs.append(rec)
+if len(recs) != 1:
+    sys.exit("upstream accept records=%d, want 1" % len(recs))
+rec = recs[0]
+changes = [json.loads(l) for l in open(os.path.join(streams, rec["id"] + ".jsonl"), encoding="utf-8").read().splitlines()]
+if len(changes) != 1 or rec.get("head") != changes[0].get("id"):
+    sys.exit("upstream accept history wrong: lines=%d head=%r" % (len(changes), rec.get("head")))
+manifest_lines = open(os.path.join(store, "manifests", rec["id"] + ".jsonl"), encoding="utf-8").read().splitlines()
+if len(manifest_lines) != 1:
+    sys.exit("upstream accept manifest lines=%d, want 1" % len(manifest_lines))
+manifest = json.loads(manifest_lines[0])
+if manifest.get("stream") != rec["id"] or manifest.get("change") != changes[0]["id"] or manifest.get("author") != changes[0].get("author"):
+    sys.exit("accept manifest is not bound to the base head")
+rows = {row["path"]: row for row in manifest["files"]}
+if sorted(rows) != sorted(want):
+    sys.exit("accept manifest paths %r differ from source tree" % sorted(rows))
+for rel, body in want.items():
+    row = rows[rel]
+    blob = hashlib.sha256(body).hexdigest()
+    want_mode = 755 if rel == "tool.sh" else 644
+    if row.get("blob") != blob or row.get("bytes") != len(body) or row.get("mode") != want_mode or row.get("reason") is not None:
+        sys.exit("accept manifest row for %s is not exact inventory: %r" % (rel, row))
+    path = os.path.join(store, "blobs", blob[:2], blob[2:])
+    if not os.path.isfile(path) or open(path, "rb").read() != body:
+        sys.exit("upstream acceptance blob missing or byte-different for " + rel)
+print("run-37 pinned upstream accepted the complete mixed tree, including the 1800000-byte blob")
+PY
+
+# ---- 38: M218d clone that upstream revision and byte-compare checkout ----
+vgate_run 38 -- \
+    --cvc-file '$RUN_DIR/accept-clone-share' \
+    --virtio-fs '$RUN_DIR/accept-clone-share' \
+    --net '$RUN_DIR/cap38.bin' --net-arp-respond 10.0.0.2 \
+    --net-tcp-respond 10.0.0.2:4755:relay --net-tcp-respond-relay 127.0.0.1:4755 \
+    --script '$RUN_DIR/script-38.txt' \
+    --script-expect 'ACCEPT-BASE-CLONE-DONE' \
+    --script-expect-tail 3 --timeout 420
+
+vgate_assert 38 serial-contains 'flint: clone ok stream=main changes=1'
+vgate_assert 38 serial-contains 'flint: checkout ok stream=main files=6'
+vgate_assert 38 serial-absent '[EXC] parking:'
+vgate_assert 38 python <<'PY'
+import json, os, sys
+
+run = os.environ["RUN_DIR"]
+publisher = os.path.join(run, "accept-share")
+clone = os.path.join(run, "accept-clone-share")
+upstream = os.path.join(run, "flintd-accept-store")
+
+def tree(root):
+    out = {}
+    for base, dirs, files in os.walk(root):
+        dirs.sort()
+        for name in sorted(files):
+            path = os.path.join(base, name)
+            rel = os.path.relpath(path, root).replace(os.sep, "/")
+            out[rel] = open(path, "rb").read()
+    return out
+
+fixture = os.path.join("user", "go", "flint", "testdata", "acceptance")
+want = {}
+for rel in ("calc.go", "util.zig", "README.md", "tool.sh", "docs/note.txt"):
+    want[rel] = open(os.path.join(fixture, rel), "rb").read()
+want["asset.bin"] = (bytes(range(256)) * 7031) + bytes(range(64))
+if tree(os.path.join(publisher, "SRC")) != want:
+    sys.exit("publisher source no longer matches the base acceptance fixtures")
+got = tree(os.path.join(clone, "OUT1"))
+if got != want:
+    sys.exit("base checkout is not byte-identical to the acceptance fixture tree")
+
+recs = []
+for name in os.listdir(os.path.join(upstream, "streams")):
+    if name.endswith(".json"):
+        rec = json.load(open(os.path.join(upstream, "streams", name), encoding="utf-8"))
+        if rec.get("name") == "main":
+            recs.append(rec)
+if len(recs) != 1:
+    sys.exit("upstream accept records=%d, want 1" % len(recs))
+stream_id = recs[0]["id"]
+for leaf in (stream_id + ".jsonl",):
+    up = open(os.path.join(upstream, "streams", leaf), "rb").read()
+    down = open(os.path.join(clone, "FLINT", "streams", leaf), "rb").read()
+    if down != up:
+        sys.exit("cloned raw history is not byte-identical to pinned upstream")
+up_manifest = open(os.path.join(upstream, "manifests", stream_id + ".jsonl"), "rb").read()
+down_manifest = open(os.path.join(clone, "FLINT", "manifests", stream_id + ".jsonl"), "rb").read()
+if down_manifest != up_manifest:
+    sys.exit("cloned raw manifests are not byte-identical to pinned upstream")
+print("run-38 clone landed byte-identical history/manifests and checkout bytes")
+PY
+
+# ---- 39: M218d publish a content-only second revision upstream ----
+vgate_run 39 -- \
+    --cvc-file '$RUN_DIR/accept-share' \
+    --virtio-fs '$RUN_DIR/accept-share' \
+    --net '$RUN_DIR/cap39.bin' --net-arp-respond 10.0.0.2 \
+    --net-tcp-respond 10.0.0.2:4755:relay --net-tcp-respond-relay 127.0.0.1:4755 \
+    --script '$RUN_DIR/script-39.txt' \
+    --script-expect 'ACCEPT-REV2-PUSH-DONE' \
+    --script-expect-tail 3 --timeout 420
+
+vgate_assert 39 serial-contains ' ops=0 parent='
+vgate_assert 39 serial-contains 'flint: remote spec_rev=4 content=upstream-manifest degraded=legacy-atom-only unknown-op=blob_read'
+vgate_assert 39 serial-contains 'flint: push ok stream=main changes=1'
+vgate_assert 39 serial-absent '[EXC] parking:'
+vgate_assert 39 python <<'PY'
+import hashlib, json, os, sys
+
+run = os.environ["RUN_DIR"]
+store = os.path.join(run, "flintd-accept-store")
+streams = os.path.join(store, "streams")
+recs = []
+for name in os.listdir(streams):
+    if name.endswith(".json"):
+        rec = json.load(open(os.path.join(streams, name), encoding="utf-8"))
+        if rec.get("name") == "main":
+            recs.append(rec)
+if len(recs) != 1:
+    sys.exit("upstream accept records=%d, want 1" % len(recs))
+rec = recs[0]
+changes = [json.loads(l) for l in open(os.path.join(streams, rec["id"] + ".jsonl"), encoding="utf-8").read().splitlines()]
+if len(changes) != 2 or rec.get("head") != changes[-1].get("id") or changes[-1].get("parent") != changes[0].get("id"):
+    sys.exit("upstream accept two-revision chain wrong")
+if changes[-1].get("ops") != []:
+    sys.exit("second acceptance revision is not the content-only ops=[] change")
+manifest_lines = open(os.path.join(store, "manifests", rec["id"] + ".jsonl"), encoding="utf-8").read().splitlines()
+if len(manifest_lines) != 2 or json.loads(manifest_lines[-1]).get("change") != changes[-1]["id"]:
+    sys.exit("upstream accept manifests do not cover both revisions in order")
+rows = {row["path"]: row for row in json.loads(manifest_lines[-1])["files"]}
+readme = open(os.path.join(run, "accept-share", "SRC", "README.md"), "rb").read()
+if rows["README.md"].get("blob") != hashlib.sha256(readme).hexdigest() or rows["README.md"].get("bytes") != len(readme):
+    sys.exit("second upstream manifest does not bind the rev2 README bytes")
+print("run-39 content-only second revision reached pinned upstream")
+PY
+
+# ---- 40: M218d pull the second revision and byte-compare checkout ----
+vgate_run 40 -- \
+    --cvc-file '$RUN_DIR/accept-clone-share' \
+    --virtio-fs '$RUN_DIR/accept-clone-share' \
+    --net '$RUN_DIR/cap40.bin' --net-arp-respond 10.0.0.2 \
+    --net-tcp-respond 10.0.0.2:4755:relay --net-tcp-respond-relay 127.0.0.1:4755 \
+    --script '$RUN_DIR/script-40.txt' \
+    --script-expect 'ACCEPT-PULL-DONE' \
+    --script-expect-tail 3 --timeout 420
+
+vgate_assert 40 serial-contains 'flint: pull ok stream=main changes=1'
+vgate_assert 40 serial-contains 'flint: checkout ok stream=main files=6'
+vgate_assert 40 serial-absent '[EXC] parking:'
+vgate_assert 40 python <<'PY'
+import json, os, shutil, sys
+
+run = os.environ["RUN_DIR"]
+publisher = os.path.join(run, "accept-share")
+clone = os.path.join(run, "accept-clone-share")
+upstream = os.path.join(run, "flintd-accept-store")
+
+def tree(root):
+    out = {}
+    for base, dirs, files in os.walk(root):
+        dirs.sort()
+        for name in sorted(files):
+            path = os.path.join(base, name)
+            rel = os.path.relpath(path, root).replace(os.sep, "/")
+            out[rel] = open(path, "rb").read()
+    return out
+
+fixture = os.path.join("user", "go", "flint", "testdata", "acceptance")
+want = {}
+for rel in ("calc.go", "util.zig", "tool.sh", "docs/note.txt"):
+    want[rel] = open(os.path.join(fixture, rel), "rb").read()
+want["README.md"] = open(os.path.join(fixture, "README-v2.md"), "rb").read()
+want["asset.bin"] = (bytes(range(256)) * 7031) + bytes(range(64))
+if tree(os.path.join(publisher, "SRC")) != want:
+    sys.exit("publisher source no longer matches the rev2 acceptance fixtures")
+if tree(os.path.join(clone, "OUT2")) != want:
+    sys.exit("pulled checkout is not byte-identical to the rev2 acceptance fixture tree")
+
+recs = []
+for name in os.listdir(os.path.join(upstream, "streams")):
+    if name.endswith(".json"):
+        rec = json.load(open(os.path.join(upstream, "streams", name), encoding="utf-8"))
+        if rec.get("name") == "main":
+            recs.append(rec)
+if len(recs) != 1:
+    sys.exit("upstream accept records=%d, want 1" % len(recs))
+rec = recs[0]
+stream_id = rec["id"]
+stream_log = open(os.path.join(upstream, "streams", stream_id + ".jsonl"), "rb").read()
+manifest_log = open(os.path.join(upstream, "manifests", stream_id + ".jsonl"), "rb").read()
+if open(os.path.join(clone, "FLINT", "streams", stream_id + ".jsonl"), "rb").read() != stream_log:
+    sys.exit("pulled raw history is not byte-identical to pinned upstream")
+if open(os.path.join(clone, "FLINT", "manifests", stream_id + ".jsonl"), "rb").read() != manifest_log:
+    sys.exit("pulled raw manifests are not byte-identical to pinned upstream")
+changes = stream_log.decode("utf-8").splitlines()
+manifest_lines = manifest_log.decode("utf-8").splitlines()
+if len(changes) != 2 or len(manifest_lines) != 2 or rec.get("head") != json.loads(changes[-1]).get("id"):
+    sys.exit("acceptance upstream replica is not the two-revision head")
+final_rows = json.loads(manifest_lines[-1])["files"]
+largest = max(int(row["bytes"]) for row in final_rows)
+meta = {
+    "stream_id": stream_id,
+    "stream_name": "main",
+    "head": rec["head"],
+    "changes": changes,
+    "manifest_lines": manifest_lines,
+    "blob_root": os.path.join(upstream, "blobs"),
+    "largest_blob_bytes": largest,
+    "transcript": os.path.join(run, "accept-transcript.txt"),
+}
+open(os.path.join(run, "acceptance-meta.json"), "w", encoding="utf-8").write(
+    json.dumps(meta, separators=(",", ":")) + "\n")
+
+readme_blob = next(row["blob"] for row in final_rows if row["path"] == "README.md")
+for label in ("missing", "corrupt"):
+    dst = os.path.join(run, "accept-" + label + "-share")
+    shutil.copytree(clone, dst, ignore=shutil.ignore_patterns("OUT1", "OUT2"))
+    blob_path = os.path.join(dst, "FLINT", "blobs", readme_blob[:2], readme_blob[2:])
+    if label == "missing":
+        os.unlink(blob_path)
+    else:
+        open(blob_path, "wb").write(b"corrupt acceptance blob")
+print("run-40 pull synchronized byte-identical history/manifests and checkout bytes")
+PY
+
+# ---- 41: M218d the pulled guest store serves the same revision to a host probe
+vgate_run 41 -- \
+    --net '$RUN_DIR/cap41.bin' --net-arp-respond 10.0.0.2 \
+    --cvc-file '$RUN_DIR/accept-clone-share' \
+    --virtio-fs '$RUN_DIR/accept-clone-share' \
+    --net-tcp-connect 10.0.0.1:4748 \
+    --net-tcp-connect-stream '$RUN_DIR/accept-probe.py' \
+    --net-tcp-connect-stream-arg '--meta=$RUN_DIR/acceptance-meta.json' \
+    --net-tcp-connect-after 'flintd: listening port=4748' \
+    --script '$RUN_DIR/script-41.txt' \
+    --script-expect 'flintd: session close' --script-expect-tail 0 --timeout 420
+
+vgate_assert 41 serial-contains 'flintd: listening port=4748'
+vgate_assert 41 serial-contains ' op=blob_get'
+vgate_assert 41 serial-contains 'flintd: session close'
+vgate_assert 41 serial-absent '[EXC] parking:'
+vgate_assert 41 output-contains 'ACCEPT-PROBE: ok hello server=flintd'
+vgate_assert 41 output-contains 'ACCEPT-PROBE: ok revision head='
+vgate_assert 41 output-contains 'changes=2 manifests=2'
+vgate_assert 41 output-contains 'ACCEPT-PROBE: ok blobs=6 largest_blob_bytes=1800000 largest_hex_bytes=3600000'
+vgate_assert 41 output-contains 'ACCEPT-PROBE: PASS cross-implementation serve'
+vgate_assert 41 output-contains 'NET-TCP-STREAM: probe exited status=0'
+vgate_assert 41 python <<'PY'
+import os, sys
+run = os.environ["RUN_DIR"]
+transcript = open(os.path.join(run, "accept-transcript.txt"), encoding="utf-8").read()
+for needle in ('"op":"read"', '"op":"get_manifest"', '"op":"blob_get"', "<elided "):
+    if needle not in transcript:
+        sys.exit("acceptance transcript missing " + needle)
+if "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60" in transcript:
+    sys.exit("signing seed leaked into the acceptance transcript")
+print("run-41 guest daemon served byte-identical history, manifests, and blobs to the host probe")
+PY
+
+# ---- 42: M218d a missing pulled blob refuses before checkout writes ----
+vgate_run 42 -- \
+    --cvc-file '$RUN_DIR/accept-missing-share' \
+    --virtio-fs '$RUN_DIR/accept-missing-share' \
+    --script '$RUN_DIR/script-42.txt' \
+    --script-expect 'flint: refuse blob_missing README.md' \
+    --script-expect-tail 3 --timeout 180
+
+vgate_assert 42 serial-contains 'flint: refuse blob_missing README.md'
+vgate_assert 42 serial-absent 'flint: checkout ok'
+vgate_assert 42 serial-absent '[EXC] parking:'
+vgate_assert 42 python <<'PY'
+import os, sys
+out = os.path.join(os.environ["RUN_DIR"], "accept-missing-share", "OUTMISS")
+if os.path.exists(out) and os.listdir(out):
+    sys.exit("blob_missing checkout wrote a partial tree: %r" % os.listdir(out))
+print("run-42 missing blob refused before checkout writes")
+PY
+
+# ---- 43: M218d a corrupt pulled blob refuses before checkout writes ----
+vgate_run 43 -- \
+    --cvc-file '$RUN_DIR/accept-corrupt-share' \
+    --virtio-fs '$RUN_DIR/accept-corrupt-share' \
+    --script '$RUN_DIR/script-43.txt' \
+    --script-expect 'flint: refuse blob_malformed README.md' \
+    --script-expect-tail 3 --timeout 180
+
+vgate_assert 43 serial-contains 'flint: refuse blob_malformed README.md'
+vgate_assert 43 serial-absent 'flint: checkout ok'
+vgate_assert 43 serial-absent '[EXC] parking:'
+vgate_assert 43 python <<'PY'
+import os, sys
+out = os.path.join(os.environ["RUN_DIR"], "accept-corrupt-share", "OUTCORRUPT")
+if os.path.exists(out) and os.listdir(out):
+    sys.exit("blob_malformed checkout wrote a partial tree: %r" % os.listdir(out))
+print("run-43 corrupt blob refused before checkout writes")
 PY
