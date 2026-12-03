@@ -85,8 +85,11 @@ func (k *fakeMetaKernel) fillPage(out uintptr, offset, limit uint64) int64 {
 		e.nameLen = uint16(len(it.Name))
 		if it.IsDir {
 			putU32(e.meta[metaKindOff:], metaKindDir)
+		} else {
+			putU32(e.meta[metaKindOff:], it.Kind)
 		}
 		putU64le(e.meta[metaSizeOff:], it.Size)
+		putU32(e.meta[metaHostModeOff:], it.Mode)
 	}
 	if k.mutate != nil {
 		return k.mutate(p, int64(n))
@@ -417,6 +420,18 @@ func TestDirPageDecodesCtime(t *testing.T) {
 	}
 	if items[0].CtimeSec != 1_700_000_999 || items[0].CtimeNsec != 42 {
 		t.Fatalf("ctime = %d.%d", items[0].CtimeSec, items[0].CtimeNsec)
+	}
+}
+
+func TestDirPageDecodesKindAndMode(t *testing.T) {
+	k := &fakeMetaKernel{pageErrAt: -1, entries: []DirItem{{Name: "RUN.SH", Kind: 0, Mode: 0o100755}}}
+	defer installMetaKernel(k)()
+	items, err := ListDirAt("/")
+	if err != nil {
+		t.Fatalf("ListDirAt err = %v", err)
+	}
+	if len(items) != 1 || items[0].Kind != 0 || items[0].Mode != 0o100755 {
+		t.Fatalf("kind/mode = %+v", items)
 	}
 }
 

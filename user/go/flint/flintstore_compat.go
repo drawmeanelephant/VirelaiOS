@@ -11,20 +11,22 @@ import (
 )
 
 type (
-	Span        = flintstore.Span
-	StoredAtom  = flintstore.StoredAtom
-	Op          = flintstore.Op
-	ForkOrigin  = flintstore.ForkOrigin
-	Stream      = flintstore.Stream
-	Workspace   = flintstore.Workspace
-	Change      = flintstore.Change
-	StoreIndex  = flintstore.StoreIndex
-	RefuseError = flintstore.RefuseError
-	FSError     = flintstore.FSError
-	DirEntry    = flintstore.DirEntry
-	FS          = flintstore.FS
-	UUIDGen     = flintstore.UUIDGen
-	memFS       = flintstore.MemFS
+	Span         = flintstore.Span
+	StoredAtom   = flintstore.StoredAtom
+	Op           = flintstore.Op
+	ForkOrigin   = flintstore.ForkOrigin
+	Stream       = flintstore.Stream
+	Workspace    = flintstore.Workspace
+	Change       = flintstore.Change
+	Manifest     = flintstore.Manifest
+	ManifestFile = flintstore.ManifestFile
+	StoreIndex   = flintstore.StoreIndex
+	RefuseError  = flintstore.RefuseError
+	FSError      = flintstore.FSError
+	DirEntry     = flintstore.DirEntry
+	FS           = flintstore.FS
+	UUIDGen      = flintstore.UUIDGen
+	memFS        = flintstore.MemFS
 )
 
 // AtomKey uniquely identifies a declaration in a working tree by
@@ -45,6 +47,7 @@ const (
 	MaxStreamNameBytes = flintstore.MaxStreamNameBytes
 	DefaultReadLimit   = flintstore.DefaultReadLimit
 	MaxReadLimit       = flintstore.MaxReadLimit
+	MaxBlobBytes       = flintstore.MaxBlobBytes
 )
 
 // activeFS is the process-wide store backend (guestFS in the guest, MemFS in
@@ -144,6 +147,46 @@ func AppendStreamChange(fs FS, root, streamID string, expectedHead *string, c Ch
 func LoadAllStreamChanges(fs FS, root string, idx *StoreIndex) ([]Change, error) {
 	return flintstore.LoadAllStreamChanges(fs, root, idx)
 }
+
+func ManifestLogPath(root, streamID string) string {
+	return flintstore.ManifestLogPath(root, streamID)
+}
+
+func CaptureInventory(fs FS, root, src string) ([]flintstore.ManifestFile, error) {
+	return flintstore.CaptureInventory(fs, root, src)
+}
+
+func FindManifest(fs FS, root, streamID, changeID string) (*Manifest, error) {
+	return flintstore.FindManifest(fs, root, streamID, changeID)
+}
+
+func ManifestFilesEqual(a, b []flintstore.ManifestFile) bool {
+	return flintstore.ManifestFilesEqual(a, b)
+}
+
+func SignManifestWithSeed(m *Manifest, seed []byte) error {
+	return flintstore.SignManifestWithSeed(m, seed)
+}
+
+func MarshalManifestLine(m *Manifest) ([]byte, error) {
+	return flintstore.MarshalManifestLine(m)
+}
+
+func AppendManifest(fs FS, root string, m *Manifest) error {
+	return flintstore.AppendManifest(fs, root, m)
+}
+
+func ContentBlobPath(root, blobID string) string {
+	return flintstore.ContentBlobPath(root, blobID)
+}
+
+func BlobID(body []byte) string { return flintstore.BlobID(body) }
+
+func ReadContentBlob(fs FS, root, blobID string) ([]byte, error) {
+	return flintstore.ReadContentBlob(fs, root, blobID)
+}
+
+func VerifyManifestSig(m *Manifest) bool { return flintstore.VerifyManifestSig(m) }
 
 func ParseChange(line []byte) (Change, error) { return flintstore.ParseChange(line) }
 

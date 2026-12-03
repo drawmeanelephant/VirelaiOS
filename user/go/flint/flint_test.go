@@ -998,8 +998,13 @@ func TestCommitAndVerifyRefusals(t *testing.T) {
 		t.Fatal("init failed")
 	}
 
-	// 1. nothing_to_commit when stage is empty.
-	rc, logs := h.runCmd("commit", "-m", "empty")
+	// 1. An unstaged content difference is a legal empty-Ops rev-4 commit;
+	// only a second byte-identical attempt refuses nothing_to_commit.
+	rc, logs := h.runCmd("commit", "-m", "inventory")
+	if rc != 0 || len(logs) != 1 || !strings.Contains(logs[0], " ops=0 ") {
+		t.Fatalf("expected empty-Ops inventory commit, got rc=%d logs=%v", rc, logs)
+	}
+	rc, logs = h.runCmd("commit", "-m", "empty")
 	if rc != 1 || len(logs) != 1 || logs[0] != "flint: refuse nothing_to_commit" {
 		t.Fatalf("expected nothing_to_commit, got rc=%d logs=%v", rc, logs)
 	}
@@ -1038,7 +1043,7 @@ func TestCommitAndVerifyRefusals(t *testing.T) {
 	if rc != 1 || len(logs) != 1 || logs[0] != "flint: refuse secret_not_found" {
 		t.Fatalf("expected secret_not_found, got rc=%d logs=%v", rc, logs)
 	}
-	if wroteAny || h.fs.Exists(logPath) || !h.fs.Exists("/host/FLINT/ws/w/STAGE.jsonl") {
+	if wroteAny || !h.fs.Exists("/host/FLINT/ws/w/STAGE.jsonl") {
 		t.Fatalf("secret_not_found must not write or remove any file (wroteAny=%v)", wroteAny)
 	}
 	stageAfter, _ := h.fs.ReadFile("/host/FLINT/ws/w/STAGE.jsonl", MaxFileReadBytes)
@@ -1067,6 +1072,7 @@ func TestCommitAndVerifyRefusals(t *testing.T) {
 	h.secretHex = testRFC8032SeedHex
 
 	// 5. stale_head: concurrent head move before AppendStreamChange.
+	logBefore, _ := h.fs.ReadFile(logPath, MaxFileReadBytes)
 	beforeCommitAppend = func() {
 		moved := "0199de2d-dc00-7000-8000-000000000777"
 		st := Stream{
@@ -1082,7 +1088,8 @@ func TestCommitAndVerifyRefusals(t *testing.T) {
 	if rc != 1 || len(logs) != 1 || logs[0] != "flint: refuse stale_head" {
 		t.Fatalf("expected stale_head, got rc=%d logs=%v", rc, logs)
 	}
-	if h.fs.Exists(logPath) {
+	logAfter, _ := h.fs.ReadFile(logPath, MaxFileReadBytes)
+	if !bytes.Equal(logBefore, logAfter) {
 		t.Fatal("stale_head must not append to stream log")
 	}
 
