@@ -44,13 +44,14 @@ import (
 // The syscall seams, as vars so host tests inject fakes (the gotabwm
 // session.go convention). The guest uses the vi bindings unchanged.
 var (
-	capQuery   = vi.AudioCapQuery
-	capture    = vi.AudioCapture
-	writeFile  = vi.WriteFileSafe
-	mkdir      = guestMkdir
-	fileExists = vi.FileExists
-	console    = vi.ConsoleLine
-	args       = vi.Args
+	capQuery                = vi.AudioCapQuery
+	capture                 = vi.AudioCapture
+	writeFile               = vi.WriteFileSafe
+	writeFileNoOverwriteAny = vi.WriteFileNoOverwriteAny
+	mkdir                   = guestMkdir
+	fileExists              = vi.FileExists
+	console                 = vi.ConsoleLine
+	args                    = vi.Args
 )
 
 func main() {
@@ -86,6 +87,12 @@ func run(argv []string) int {
 // crash-safe, print the receipt. The view tees the same console lines
 // into its log, so every word is identical whichever way it was reached.
 func record(secs int, path string) int {
+	return recordWithPublish(secs, path, func(path string, body []byte) (string, int64) {
+		return path, writeFile(path, body)
+	})
+}
+
+func recordWithPublish(secs int, path string, publish func(string, []byte) (string, int64)) int {
 	total := pcm.CaptureBytes(secs)
 
 	info, err := capQuery()
@@ -129,13 +136,14 @@ func record(secs int, path string) int {
 
 	pcm.WriteWavHeader(body[:pcm.WavHeaderLen], total)
 	ensureDirs(path)
-	if rc := writeFile(path, body); rc < 0 {
+	published, rc := publish(path, body)
+	if rc < 0 {
 		console("gorec: write refused rc=" + vi.Itoa64(rc))
 		return 1
 	}
 
 	sum := sha256.Sum256(body)
-	console("gorec: wrote " + path +
+	console("gorec: wrote " + published +
 		" seconds=" + vi.Itoa64(int64(secs)) +
 		" frames=" + vi.Itoa64(int64(pcm.CaptureFrames(total))) +
 		" bytes=" + vi.Itoa64(int64(total)) +

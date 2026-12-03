@@ -17,17 +17,21 @@ import (
 // a deterministic byte pattern (frame index mod 251 — nonzero, frame-aligned
 // variation) and records every write/mkdir/console line.
 type fakeRig struct {
-	capInfo     vi.AudioCapInfo
-	capErr      error // first-error injection: every call fails with it
-	failAt      int   // if >0, the capture call index (1-based) that fails
-	writeRC     int64 // WriteFileSafe's answer
-	lines       []string
-	writes      []fakeWrite
-	mkdirs      []string
-	calls       []int // the len of each capture request, in order
-	exists      map[string]bool
-	existsCalls []string
-	fill        func(buf []byte, off int)
+	capInfo       vi.AudioCapInfo
+	capErr        error // first-error injection: every call fails with it
+	failAt        int   // if >0, the capture call index (1-based) that fails
+	writeRC       int64 // WriteFileSafe's answer
+	lines         []string
+	writes        []fakeWrite
+	mkdirs        []string
+	calls         []int // the len of each capture request, in order
+	exists        map[string]bool
+	dirs          map[string]bool
+	hidden        map[string]bool
+	existsCalls   []string
+	publishCalls  [][]string
+	beforePublish func()
+	fill          func(buf []byte, off int)
 }
 type fakeWrite struct {
 	path string
@@ -36,12 +40,18 @@ type fakeWrite struct {
 
 func (f *fakeRig) install(t *testing.T) {
 	t.Helper()
-	oldQ, oldC, oldW, oldM, oldE, oldCon := capQuery, capture, writeFile, mkdir, fileExists, console
+	oldQ, oldC, oldW, oldWN, oldM, oldE, oldCon := capQuery, capture, writeFile, writeFileNoOverwriteAny, mkdir, fileExists, console
 	t.Cleanup(func() {
-		capQuery, capture, writeFile, mkdir, fileExists, console = oldQ, oldC, oldW, oldM, oldE, oldCon
+		capQuery, capture, writeFile, writeFileNoOverwriteAny, mkdir, fileExists, console = oldQ, oldC, oldW, oldWN, oldM, oldE, oldCon
 	})
 	if f.exists == nil {
 		f.exists = make(map[string]bool)
+	}
+	if f.dirs == nil {
+		f.dirs = make(map[string]bool)
+	}
+	if f.hidden == nil {
+		f.hidden = make(map[string]bool)
 	}
 	if f.fill == nil {
 		f.fill = func(buf []byte, off int) {
@@ -71,6 +81,21 @@ func (f *fakeRig) install(t *testing.T) {
 			f.exists[path] = true
 		}
 		return f.writeRC
+	}
+	writeFileNoOverwriteAny = func(paths []string, b []byte) (string, int64) {
+		f.publishCalls = append(f.publishCalls, append([]string(nil), paths...))
+		if f.beforePublish != nil {
+			f.beforePublish()
+		}
+		for _, path := range paths {
+			if f.exists[path] || f.dirs[path] || f.hidden[path] {
+				continue
+			}
+			f.writes = append(f.writes, fakeWrite{path: path, body: append([]byte(nil), b...)})
+			f.exists[path] = true
+			return path, 0
+		}
+		return "", vi.ErrFileExists
 	}
 	fileExists = func(path string) bool {
 		f.existsCalls = append(f.existsCalls, path)
@@ -319,7 +344,7 @@ func TestViewRecordRunsTheSharedPipeline(t *testing.T) {
 	v := newView(&tabapp.TabApp{W: viewW, H: viewH})
 	v.record()
 	path := viewClipPath(1)
-	if !f.hasLine("gorec: clip target " + path) {
+	if !f.hasLine("gorec: clip scan " + path) {
 		t.Fatalf("no clip target line in %v", f.lines)
 	}
 	if !f.hasLine("gorec: wrote " + path + " seconds=" + vi.Itoa64(int64(viewDefaultSeconds))) {
@@ -451,9 +476,92 @@ func TestViewRecordPublishesNumberedClips(t *testing.T) {
 		t.Fatalf("numbered paths %q then %q, want %q then %q",
 			f.writes[0].path, f.writes[1].path, viewClipPath(2), viewClipPath(3))
 	}
-	if !f.hasLine("gorec: clip target "+viewClipPath(2)) ||
-		!f.hasLine("gorec: clip target "+viewClipPath(3)) {
+	if !f.hasLine("gorec: clip scan "+viewClipPath(2)) ||
+		!f.hasLine("gorec: clip scan "+viewClipPath(3)) {
 		t.Fatalf("target lines missing in %v", f.lines)
+	}
+}
+
+// The pre-capture scan is only a hint: a host or sibling writer can claim
+// that name while capture runs. Publication must move atomically to the next
+// free bounded name and the receipt must name the file that really landed.
+func TestViewRecordPublishesAroundCreationAfterScan(t *testing.T) {
+	f := &fakeRig{capInfo: readyInfo()}
+	f.install(t)
+	f.exists[viewClipPath(1)] = true
+	f.beforePublish = func() { f.exists[viewClipPath(2)] = true }
+	v := newView(&tabapp.TabApp{W: viewW, H: viewH})
+	v.record()
+	if len(f.writes) != 1 || f.writes[0].path != viewClipPath(3) {
+		t.Fatalf("writes=%v, want only %s", f.writes, viewClipPath(3))
+	}
+	if !f.hasLine("gorec: clip scan " + viewClipPath(2)) {
+		t.Fatalf("scan hint missing in %v", f.lines)
+	}
+	if !f.hasLine("gorec: wrote " + viewClipPath(3)) {
+		t.Fatalf("receipt does not name the atomic winner in %v", f.lines)
+	}
+	if len(f.publishCalls) != 1 || len(f.publishCalls[0]) != viewClipCap {
+		t.Fatalf("publish candidates=%v, want one bounded %d-name scan", f.publishCalls, viewClipCap)
+	}
+}
+
+// A directory or an unreadable occupant is not a free name merely because
+// the read probe cannot open it. The publish path treats those names as
+// occupied and still lands the clip at the next atomic no-overwrite name.
+func TestViewRecordSkipsProbeInvisibleOccupants(t *testing.T) {
+	f := &fakeRig{capInfo: readyInfo()}
+	f.install(t)
+	f.dirs[viewClipPath(1)] = true
+	f.hidden[viewClipPath(2)] = true
+	v := newView(&tabapp.TabApp{W: viewW, H: viewH})
+	v.record()
+	if len(f.writes) != 1 || f.writes[0].path != viewClipPath(3) {
+		t.Fatalf("writes=%v, want only %s", f.writes, viewClipPath(3))
+	}
+	if !f.hasLine("gorec: wrote " + viewClipPath(3)) {
+		t.Fatalf("receipt does not name the atomic winner in %v", f.lines)
+	}
+}
+
+// Plain digits and r are the picker/record keys; modified chords must not
+// activate them accidentally when another layer lets the key through.
+func TestViewModifiedKeysDoNotPickOrRecord(t *testing.T) {
+	f := &fakeRig{capInfo: readyInfo()}
+	f.install(t)
+	v := newView(&tabapp.TabApp{W: viewW, H: viewH})
+	for _, flags := range []uint16{vi.ModCtrl, vi.ModAlt, vi.ModCmd} {
+		v.key(vi.Event{Kind: vi.EvKeyDown, Flags: flags, Arg1: '1'})
+		if v.seconds != viewDefaultSeconds {
+			t.Fatalf("modified digit changed seconds to %d", v.seconds)
+		}
+		v.key(vi.Event{Kind: vi.EvKeyDown, Flags: flags, Arg1: 'r'})
+	}
+	if len(f.calls) != 0 || len(f.writes) != 0 {
+		t.Fatalf("modified record keys touched capture/write: calls=%v writes=%v", f.calls, f.writes)
+	}
+}
+
+// If the namespace fills after the pre-capture scan, atomic publication still
+// refuses by name and writes nothing rather than replacing a late occupant.
+func TestViewRecordPublishCapAfterCaptureWritesNothing(t *testing.T) {
+	f := &fakeRig{capInfo: readyInfo()}
+	f.install(t)
+	f.beforePublish = func() {
+		for n := 1; n <= viewClipCap; n++ {
+			f.exists[viewClipPath(n)] = true
+		}
+	}
+	v := newView(&tabapp.TabApp{W: viewW, H: viewH})
+	v.record()
+	if len(f.writes) != 0 {
+		t.Fatalf("full atomic namespace wrote anyway: %v", f.writes)
+	}
+	if len(f.publishCalls) != 1 || len(f.publishCalls[0]) != viewClipCap {
+		t.Fatalf("publish candidates=%v, want one bounded %d-name scan", f.publishCalls, viewClipCap)
+	}
+	if !f.hasLine("gorec: record refused clip_full cap=32") {
+		t.Fatalf("no clip_full refusal in %v", f.lines)
 	}
 }
 

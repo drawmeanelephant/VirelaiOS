@@ -759,6 +759,68 @@ func WriteFileSafe(path string, b []byte) int64 {
 	return 0
 }
 
+func noOverwriteTemp(path string) string {
+	if pid, ok := SelfPid(); ok {
+		return path + "~" + Itoa64(int64(pid))
+	}
+	var entropy [4]byte
+	if n, err := Random(entropy[:]); err == nil && n == len(entropy) {
+		const digs = "0123456789abcdef"
+		suffix := make([]byte, 8)
+		for i, b := range entropy {
+			suffix[2*i] = digs[b>>4]
+			suffix[2*i+1] = digs[b&0xf]
+		}
+		return path + "~" + string(suffix)
+	}
+	return path + "~"
+}
+
+// WriteFileNoOverwriteAny publishes b to the first path in paths whose
+// destination does not exist. The body is staged and fsynced once through a
+// process-unique sacrificial `~` temp, then each publish attempt is the file
+// channel's atomic preserve-existing rename. An existing
+// destination — regular file or directory — is EEXIST and the next candidate
+// is tried; the destination is never deleted or truncated. Any other error
+// stops the scan, removes the temp, and returns the kernel's code. If every
+// candidate exists the result is ("", ErrFileExists).
+func WriteFileNoOverwriteAny(paths []string, b []byte) (string, int64) {
+	if len(paths) == 0 || paths[0] == "" {
+		return "", -ErrEINVAL
+	}
+	for _, path := range paths {
+		if path == "" {
+			return "", -ErrEINVAL
+		}
+	}
+	tmp := noOverwriteTemp(paths[0])
+	h, r := FileOpen(tmp, ModeWrite|ModeCreate)
+	if r < 0 {
+		return "", r
+	}
+	if _, wr := FileWriteAll(uint32(h), b); wr < 0 {
+		FileClose(uint32(h))
+		_ = FileDelete(tmp)
+		return "", wr
+	}
+	if rc := FileSync(uint32(h)); rc < 0 {
+		FileClose(uint32(h))
+		_ = FileDelete(tmp)
+		return "", rc
+	}
+	FileClose(uint32(h))
+	for _, path := range paths {
+		if rc := FileRename(tmp, path); rc == 0 {
+			return path, 0
+		} else if rc != ErrFileExists {
+			_ = FileDelete(tmp)
+			return "", rc
+		}
+	}
+	_ = FileDelete(tmp)
+	return "", ErrFileExists
+}
+
 // WriteFilePublish is WriteFileSafe for a writer that can also APPEND — the
 // one seam the shell host hooks go through (M81e2 #1787). It is the whole
 // "which of these two contracts applies" decision, in one place, so no

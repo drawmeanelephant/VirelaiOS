@@ -634,6 +634,8 @@ func TestFileSyncBinding(t *testing.T) {
 func TestFileAppendWritesLongRows(t *testing.T) {
 	prev := SetSyscallHookForTest(func(num uintptr, a0, a1, a2, a3 uintptr) int64 {
 		switch num {
+		case SlotGetpid:
+			return 42
 		case SlotFileOpen:
 			return 1
 		case SlotFileWrite:
@@ -786,6 +788,8 @@ func TestWriteFileSafeFirstSaveHasNothingToDelete(t *testing.T) {
 			return ErrFileNotFound // nothing live yet
 		}
 		switch num {
+		case SlotGetpid:
+			return 42
 		case SlotFileOpen:
 			return 1
 		case SlotFileWrite:
@@ -803,6 +807,149 @@ func TestWriteFileSafeFirstSaveHasNothingToDelete(t *testing.T) {
 	}
 	if seq[len(seq)-1] != SlotFileRename {
 		t.Fatalf("last call = %d, want the rename", seq[len(seq)-1])
+	}
+}
+
+func TestWriteFileNoOverwriteAnyRetriesExistingNames(t *testing.T) {
+	var seq []uintptr
+	var renames []string
+	var deletes []string
+	renameCalls := 0
+	prev := SetSyscallHookForTest(func(num uintptr, a0, a1, a2, a3 uintptr) int64 {
+		seq = append(seq, num)
+		switch num {
+		case SlotGetpid:
+			return 42
+		case SlotFileOpen:
+			if got := hookStr(a0, a1); got != "/host/GOREC/CLIP.WAV~42" {
+				t.Fatalf("open = %q, want the process-unique temp", got)
+			}
+			return 1
+		case SlotFileWrite:
+			return int64(a2)
+		case SlotFileSync, SlotFileClose:
+			return 0
+		case SlotFileDelete:
+			deletes = append(deletes, hookStr(a0, a1))
+			return 0
+		case SlotFileRename:
+			from, to := hookStr(a0, a1), hookStr(a2, a3)
+			renames = append(renames, from+" -> "+to)
+			renameCalls++
+			if renameCalls == 1 {
+				return ErrFileExists
+			}
+			return 0
+		}
+		t.Fatalf("unexpected slot %d", num)
+		return 0
+	})
+	defer SetSyscallHookForTest(prev)
+
+	path, rc := WriteFileNoOverwriteAny([]string{"/host/GOREC/CLIP.WAV", "/host/GOREC/CLIP-2.WAV"}, []byte("wav"))
+	if rc != 0 || path != "/host/GOREC/CLIP-2.WAV" {
+		t.Fatalf("WriteFileNoOverwriteAny = (%q,%d), want CLIP-2 success", path, rc)
+	}
+	wantRenames := []string{
+		"/host/GOREC/CLIP.WAV~42 -> /host/GOREC/CLIP.WAV",
+		"/host/GOREC/CLIP.WAV~42 -> /host/GOREC/CLIP-2.WAV",
+	}
+	if len(renames) != len(wantRenames) {
+		t.Fatalf("renames=%v, want %v", renames, wantRenames)
+	}
+	for i := range wantRenames {
+		if renames[i] != wantRenames[i] {
+			t.Fatalf("renames=%v, want %v", renames, wantRenames)
+		}
+	}
+	if len(deletes) != 0 {
+		t.Fatalf("successful publish deleted paths: %v", deletes)
+	}
+	opens, writes := 0, 0
+	for _, num := range seq {
+		if num == SlotFileOpen {
+			opens++
+		}
+		if num == SlotFileWrite {
+			writes++
+		}
+	}
+	if opens != 1 || writes != 1 {
+		t.Fatalf("collision retry restaged the body: opens=%d writes=%d seq=%v", opens, writes, seq)
+	}
+}
+
+func TestWriteFileNoOverwriteAnyAllExistingDeletesOnlyTemp(t *testing.T) {
+	var deletes []string
+	renameCalls := 0
+	prev := SetSyscallHookForTest(func(num uintptr, a0, a1, a2, a3 uintptr) int64 {
+		switch num {
+		case SlotGetpid:
+			return 42
+		case SlotFileOpen:
+			return 1
+		case SlotFileWrite:
+			return int64(a2)
+		case SlotFileSync, SlotFileClose:
+			return 0
+		case SlotFileDelete:
+			deletes = append(deletes, hookStr(a0, a1))
+			return 0
+		case SlotFileRename:
+			renameCalls++
+			return ErrFileExists
+		}
+		t.Fatalf("unexpected slot %d", num)
+		return 0
+	})
+	defer SetSyscallHookForTest(prev)
+
+	path, rc := WriteFileNoOverwriteAny([]string{"/host/GOREC/CLIP.WAV", "/host/GOREC/CLIP-2.WAV"}, []byte("wav"))
+	if rc != ErrFileExists || path != "" {
+		t.Fatalf("WriteFileNoOverwriteAny = (%q,%d), want empty/EEXIST", path, rc)
+	}
+	if renameCalls != 2 {
+		t.Fatalf("rename attempts=%d, want 2", renameCalls)
+	}
+	if len(deletes) != 1 || deletes[0] != "/host/GOREC/CLIP.WAV~42" {
+		t.Fatalf("deletes=%v, want only the staged temp", deletes)
+	}
+}
+
+func TestWriteFileNoOverwriteAnyErrorDeletesOnlyTemp(t *testing.T) {
+	var deletes []string
+	renameCalls := 0
+	prev := SetSyscallHookForTest(func(num uintptr, a0, a1, a2, a3 uintptr) int64 {
+		switch num {
+		case SlotGetpid:
+			return 42
+		case SlotFileOpen:
+			return 1
+		case SlotFileWrite:
+			return int64(a2)
+		case SlotFileSync, SlotFileClose:
+			return 0
+		case SlotFileDelete:
+			deletes = append(deletes, hookStr(a0, a1))
+			return 0
+		case SlotFileRename:
+			renameCalls++
+			return -ErrEACCES
+		}
+		t.Fatalf("unexpected slot %d", num)
+		return 0
+	})
+	defer SetSyscallHookForTest(prev)
+
+	path, rc := WriteFileNoOverwriteAny([]string{"/host/GOREC/CLIP.WAV", "/host/GOREC/CLIP-2.WAV"}, []byte("wav"))
+	if rc != -ErrEACCES || path != "" {
+		t.Fatalf("WriteFileNoOverwriteAny = (%q,%d), want empty/-EACCES", path, rc)
+	}
+	if renameCalls != 1 {
+		t.Fatalf("rename attempts=%d, want stop after first hard error", renameCalls)
+	}
+	if len(deletes) != 1 || deletes[0] != "/host/GOREC/CLIP.WAV~42" {
+		t.Fatalf("deletes=%v, want only the staged temp", deletes)
 	}
 }
 
