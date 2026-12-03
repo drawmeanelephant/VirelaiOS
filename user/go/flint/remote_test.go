@@ -317,16 +317,19 @@ func TestGoldenUpstreamContentOps(t *testing.T) {
 	if err != nil || stored != 0 {
 		t.Fatalf("idempotent put_manifest stored=%d err=%v, want 0", stored, err)
 	}
-	for step, wantRefuse := range map[int]string{
-		11: "change_malformed",
-		12: "manifest_torn",
-		13: "change_malformed",
-		14: "change_missing",
+	for _, tc := range []struct {
+		step       int
+		wantRefuse string
+	}{
+		{11, "change_malformed"},
+		{12, "manifest_torn"},
+		{13, "change_malformed"},
+		{14, "change_missing"},
 	} {
-		if _, err := c.putManifest(transcriptStr(t, steps[step].want, "stream"), putLines(step)); err == nil {
-			t.Fatalf("put_manifest step %d unexpectedly succeeded", step+1)
-		} else if re, ok := err.(*RefuseError); !ok || re.Code != wantRefuse {
-			t.Fatalf("put_manifest step %d: want %s, got %v", step+1, wantRefuse, err)
+		if _, err := c.putManifest(transcriptStr(t, steps[tc.step].want, "stream"), putLines(tc.step)); err == nil {
+			t.Fatalf("put_manifest step %d unexpectedly succeeded", tc.step+1)
+		} else if re, ok := err.(*RefuseError); !ok || re.Code != tc.wantRefuse {
+			t.Fatalf("put_manifest step %d: want %s, got %v", tc.step+1, tc.wantRefuse, err)
 		}
 	}
 
