@@ -33,6 +33,9 @@
 # the prompt survives them, and a Deny press answers it. Run 08's early
 # 'g' is the type-through probe: a grant may never precede the armed
 # marker (the order assert is the red half on an unarmed-seat build).
+# #4072 (run 12) is the mutation leg: edit preserves untouched fields,
+# invalid TOTP refuses by name, delete stands behind an explicit confirm,
+# and the lock->unlock count proves the published round-trip.
 #
 # REPEAT SEMANTICS: vgate_repeat 3 re-runs EVERY leg, and the armed share
 # persists across iterations — so each leg must be iteration-safe. Run 01
@@ -61,7 +64,7 @@
 #   bash tools/go/build-gomail.sh   ->  .build/go/GOMAIL.ELF
 #   bash tools/go/build-goirc.sh    ->  .build/go/GOIRC.ELF
 
-vgate_name go-vault "M148a #2804 + M148b #2805 + M196d #3433 + M196e #3445 + M216l #3951: PBKDF2/AES-GCM vault — masked unlock, entry store, per-entry reveal, copy-with-expiry on the seat selection, idle lock, named refusals, receipts file + Receipts view; K=3, + the slot-96 provision leg: 'p' asks, the seat consents, GOMAIL reads the bound row back, + the acceptance journey: two consent-provisioned rows (GOMAIL+GOIRC consume, ghost names secret_not_found), + the secret-ask arm delay: no grant before armed, pointer Grant/Deny answers, outside presses swallowed"
+vgate_name go-vault "M148a #2804 + M148b #2805 + M196d #3433 + M196e #3445 + M216l #3951: PBKDF2/AES-GCM vault — masked unlock, entry store, per-entry reveal, copy-with-expiry on the seat selection, idle lock, named refusals, receipts file + Receipts view; K=3, + the slot-96 provision leg: 'p' asks, the seat consents, GOMAIL reads the bound row back, + the acceptance journey: two consent-provisioned rows (GOMAIL+GOIRC consume, ghost names secret_not_found), + the secret-ask arm delay: no grant before armed, pointer Grant/Deny answers, outside presses swallowed, + #4072 entry edit/delete mutation verbs with confirm, receipts, and persistence"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_repeat 3
@@ -1152,3 +1155,91 @@ print("outside presses swallowed: no focus/rail/power marker while the "
 PY
 vgate_assert 11 share-contains GOVAULT/RECEIPTS.TXT 'provision mail-out'
 vgate_assert 11 share-contains GOVAULT/RECEIPTS.TXT 'provision-deny mail-out'
+
+# --- run 12 (#4072): edit/delete mutation verbs -----------------------------
+# Self-contained like run 06: the vault is recreated inside the leg. The
+# journey is add two entries, refuse a bad TOTP seed by name, rotate the
+# first entry's secret while leaving its other fields untouched, exercise
+# delete's explicit cancel before confirming it, then lock and unlock. The
+# final unlocked n=1 is the live persistence round-trip: the deleted row is
+# still gone after the sealed file is re-opened. Serial markers carry no row
+# names or secret material; the receipt file carries the audit names.
+vgate_file script-12.txt <<'EOF2'
+set GOMAXPROCS=1
+vf rm GOTABWM.DEMO
+vf rm SESSION.TABS
+vf rm GOVAULT/VAULT.BIN
+wm
+exec GOTABWM.ELF
+EOF2
+
+vgate_file script2-12.txt <<'EOF2'
+dui focus 0
+exec GOVAULT.ELF
+EOF2
+
+vgate_run 12 -- \
+    --screen '$RUN_DIR/vault-screen-12' \
+    --via-virtio \
+    --script '$RUN_DIR/script-12.txt' \
+    --script2 '$RUN_DIR/script2-12.txt' \
+    --script2-after 'gotabwm: registered' \
+    --input-chords 'h,u,n,t,e,r,2,return,h,u,n,t,e,r,2,return,a,o,n,e,tab,o,l,d,p,a,s,s,tab,f,i,r,s,t,return,return,a,g,o,n,e,tab,k,i,l,l,m,e,tab,t,r,a,s,h,return,return,up,E,tab,tab,tab,0,return,E,tab,backspace,backspace,backspace,backspace,backspace,backspace,backspace,r,o,t,a,t,e,d,9,tab,tab,return,down,d,n,d,y,ctrl-l,h,u,n,t,e,r,2,return,escape,escape' \
+    --input-chords-after 'govault: new vault' \
+    --script-expect 'govault: exiting 0' --timeout 240
+
+vgate_assert 12 serial-contains 'gotabwm: registered'
+vgate_assert 12 serial-contains 'exec: loaded GOVAULT.ELF'
+vgate_assert 12 serial-contains 'govault: new vault'
+vgate_assert 12 serial-contains 'govault: added'
+vgate_assert 12 serial-contains 'govault: refused bad totp'
+vgate_assert 12 serial-contains 'govault: edited'
+vgate_assert 12 serial-contains 'govault: delete cancelled'
+vgate_assert 12 serial-contains 'govault: deleted'
+vgate_assert 12 serial-contains 'govault: locked'
+vgate_assert 12 serial-contains 'govault: unlocked n=1'
+vgate_assert 12 serial-contains 'govault: exiting 0'
+# The mutation/persistence ordering is the proof, not just marker presence:
+# each mutation is followed by the crash-safe publish, and the re-opened
+# vault still has exactly the one surviving row.
+vgate_assert 12 python <<'PY'
+import os, sys
+ser = open(os.environ["VG_SER"], "rb").read().decode("utf-8", "replace")
+def pos(marker, start=0):
+    i = ser.find(marker, start)
+    if i < 0:
+        sys.exit("missing %r after %d" % (marker, start))
+    return i
+p = pos("govault: refused bad totp")
+p = pos("govault: edited", p)
+p = pos("govault: saved", p)
+p = pos("govault: delete cancelled", p)
+p = pos("govault: deleted", p)
+p = pos("govault: saved", p)
+p = pos("govault: locked", p)
+p = pos("govault: unlocked n=1", p)
+print("mutation arc ordered: refusal -> edit+save -> cancel -> delete+save -> re-open n=1")
+PY
+# The receipt lane carries edit/delete metadata rows, never field material.
+vgate_assert 12 share-contains GOVAULT/RECEIPTS.TXT 'edit one'
+vgate_assert 12 share-contains GOVAULT/RECEIPTS.TXT 'delete gone'
+# No passphrase or entry field material reaches serial, and the sealed vault
+# on the share carries none either. The state blob contract is unchanged:
+# only the vault path may appear in SESSION.TABS when the seat snapshots.
+vgate_assert 12 serial-absent 'hunter2'
+vgate_assert 12 serial-absent 'oldpass'
+vgate_assert 12 serial-absent 'rotated9'
+vgate_assert 12 serial-absent 'killme'
+vgate_assert 12 serial-absent '[EXC] parking:'
+vgate_assert 12 serial-absent 'exited status=139'
+vgate_assert 12 python <<'PY'
+import os
+share = os.environ["VG_SHARE"]
+b = open(os.path.join(share, "GOVAULT", "VAULT.BIN"), "rb").read()
+if b[:4] != b"GVLT":
+    raise SystemExit("vault magic = %r, want GVLT" % b[:4])
+for pt in (b"hunter2", b"oldpass", b"rotated9", b"killme", b"first", b"trash"):
+    if pt in b:
+        raise SystemExit("PLAINTEXT material in the sealed vault: %r" % pt)
+print("mutation vault: GVLT sealed, no passphrase/field plaintext (%d bytes)" % len(b))
+PY

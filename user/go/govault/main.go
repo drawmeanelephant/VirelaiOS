@@ -2,8 +2,9 @@
 // (#2805), M156c (#2933): the secrets store gets a face, a bundle format and
 // a state hook. One unlock-gated vault file (GVLT framing, PBKDF2-HMAC-SHA256
 // -> AES-256-GCM, written through vi.WriteFileSafe so a crash keeps the old
-// file), a masked passphrase field, a per-vaultlib.Entry reveal, a copy that expires,
-// an idle lock, and a plaintext receipts file with its own read-only face.
+// file), a masked passphrase field, entry add/edit/delete with an explicit
+// delete confirm, a per-vaultlib.Entry reveal, a copy that expires, an idle
+// lock, and a plaintext receipts file with its own read-only face.
 // M156c adds: GVLX export/import bundles (same frame, distinct magic, their
 // own passphrase) through the shared picker, a merge that never overwrites,
 // the M125a save_state blob (the vault's path — nothing secret), and a TOTP
@@ -75,52 +76,55 @@ const (
 // Marker vocabulary. n= and rc= are the only payloads — counts and kernel
 // codes, never secret material.
 const (
-	markerOpen       = "govault: open id="
-	markerDeclare    = "govault: declare accepted"
-	markerDeclRef    = "govault: declare refused"
-	markerPresent    = "govault: present"
-	markerNew        = "govault: new vault"
-	markerLocked     = "govault: locked"
-	markerBad        = "govault: bad file"
-	markerLoadErr    = "govault: load error rc="
-	markerIters      = "govault: iterations "
-	markerUnlocked   = "govault: unlocked n="
-	markerUnlockBad  = "govault: unlock failed"
-	markerMismatch   = "govault: passphrase mismatch"
-	markerAdded      = "govault: added"
-	markerRefused    = "govault: refused "
-	markerSaved      = "govault: saved"
-	markerSaveErr    = "govault: save refused rc="
-	markerRevealed   = "govault: revealed"
-	markerHidden     = "govault: hidden"
-	markerCopied     = "govault: copied"
-	markerCopyErr    = "govault: copy refused"
-	markerExpired    = "govault: clip expired"
-	markerKept       = "govault: clip kept"
-	markerClipRef    = "govault: clip expire refused"
-	markerIdle       = "govault: locked idle"
-	markerRcpts      = "govault: receipts n="
-	markerRcpt       = "govault: rcpt i="
-	markerRcptsEnd   = "govault: receipts end"
-	markerRcptRef    = "govault: receipt refused rc="
-	markerPickOpen   = "govault: pick open "
-	markerPickSave   = "govault: pick save "
-	markerPickCancel = "govault: pick cancel"
-	markerExport     = "govault: export n="
-	markerExportErr  = "govault: export refused rc="
-	markerImport     = "govault: import "
-	markerImportBad  = "govault: import bad file"
-	markerImportErr  = "govault: import refused rc="
-	markerClock      = "govault: clock epoch="
-	markerProvision  = "govault: provision "
-	markerProvGrant  = "govault: provision-grant "
-	markerProvDeny   = "govault: provision-deny "
-	markerProvRef    = "govault: provision refused "
-	markerStateSave  = "govault: state saved"
-	markerStateRest  = "govault: state restored"
-	markerClose      = "govault: close"
-	markerOK         = "govault OK"
-	markerExiting    = "govault: exiting "
+	markerOpen         = "govault: open id="
+	markerDeclare      = "govault: declare accepted"
+	markerDeclRef      = "govault: declare refused"
+	markerPresent      = "govault: present"
+	markerNew          = "govault: new vault"
+	markerLocked       = "govault: locked"
+	markerBad          = "govault: bad file"
+	markerLoadErr      = "govault: load error rc="
+	markerIters        = "govault: iterations "
+	markerUnlocked     = "govault: unlocked n="
+	markerUnlockBad    = "govault: unlock failed"
+	markerMismatch     = "govault: passphrase mismatch"
+	markerAdded        = "govault: added"
+	markerEdited       = "govault: edited"
+	markerDeleted      = "govault: deleted"
+	markerDeleteCancel = "govault: delete cancelled"
+	markerRefused      = "govault: refused "
+	markerSaved        = "govault: saved"
+	markerSaveErr      = "govault: save refused rc="
+	markerRevealed     = "govault: revealed"
+	markerHidden       = "govault: hidden"
+	markerCopied       = "govault: copied"
+	markerCopyErr      = "govault: copy refused"
+	markerExpired      = "govault: clip expired"
+	markerKept         = "govault: clip kept"
+	markerClipRef      = "govault: clip expire refused"
+	markerIdle         = "govault: locked idle"
+	markerRcpts        = "govault: receipts n="
+	markerRcpt         = "govault: rcpt i="
+	markerRcptsEnd     = "govault: receipts end"
+	markerRcptRef      = "govault: receipt refused rc="
+	markerPickOpen     = "govault: pick open "
+	markerPickSave     = "govault: pick save "
+	markerPickCancel   = "govault: pick cancel"
+	markerExport       = "govault: export n="
+	markerExportErr    = "govault: export refused rc="
+	markerImport       = "govault: import "
+	markerImportBad    = "govault: import bad file"
+	markerImportErr    = "govault: import refused rc="
+	markerClock        = "govault: clock epoch="
+	markerProvision    = "govault: provision "
+	markerProvGrant    = "govault: provision-grant "
+	markerProvDeny     = "govault: provision-deny "
+	markerProvRef      = "govault: provision refused "
+	markerStateSave    = "govault: state saved"
+	markerStateRest    = "govault: state restored"
+	markerClose        = "govault: close"
+	markerOK           = "govault OK"
+	markerExiting      = "govault: exiting "
 )
 
 // Seams — the vi/vsys calls that cross the raw syscall gateway degrade to
@@ -202,9 +206,10 @@ func loadGuestTheme() {
 func main() {
 	loadGuestTheme()
 	a := &app{
-		path: vaultPath,
-		pass: newField("passphrase", 64, true),
-		conf: newField("confirm", 64, true),
+		path:   vaultPath,
+		pass:   newField("passphrase", 64, true),
+		conf:   newField("confirm", 64, true),
+		mutSel: -1,
 	}
 	a.add[0] = newField("name", vaultlib.MaxName, false)
 	a.add[1] = newField("secret", vaultlib.MaxSecret, true)
@@ -249,8 +254,7 @@ func main() {
 	}
 	loop.OnExit = func(status int) {
 		a.m.lock()
-		a.pass.clear()
-		a.conf.clear()
+		a.clearInputs()
 		vi.ConsoleLine(markerClose)
 		vi.ConsoleLine(markerOK)
 		vi.ConsoleLine(markerExiting + vi.Itoa64(int64(status)))

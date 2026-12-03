@@ -28,6 +28,10 @@ type app struct {
 	conf  field // masked confirm (new + export)
 	focus int   // field index inside the current face
 	add   [4]field
+	// mutSel is the row an edit/delete face stands over; -1 when no mutation
+	// is armed. Keeping the index outside the model keeps the list selection
+	// itself untouched while the confirm/form owns input.
+	mutSel int
 
 	pick     appkit.FilePicker
 	picking  bool   // the picker plate owns input while open
@@ -179,18 +183,31 @@ func (a *app) pullSel() ([]byte, bool) {
 	return selPull(uint32(a.ta.Win), appName)
 }
 
+// clearEntryFields wipes the four shared add/edit form buffers. They can
+// hold a second plaintext copy of a row while edit stands, so every cancel,
+// commit, lock and exit path funnels through this one wipe.
+func (a *app) clearEntryFields() {
+	for i := range a.add {
+		a.add[i].clear()
+	}
+	a.focus = 0
+}
+
+// clearInputs wipes every input buffer the session can hold. The passphrase
+// pair is always secret; the entry form is secret whenever edit prefilled it.
+func (a *app) clearInputs() {
+	a.pass.clear()
+	a.conf.clear()
+	a.clearEntryFields()
+}
+
 // lockSession wipes the session and returns to the locked face. The clip
 // deadline is deliberately untouched — the shared buffer still holds the
 // plaintext we put there and the lease still runs.
 func (a *app) lockSession(idle bool) {
 	a.m.lock()
-	a.pass.clear()
-	a.conf.clear()
-	a.focus = 0
-	a.add[0].clear()
-	a.add[1].clear()
-	a.add[2].clear()
-	a.add[3].clear()
+	a.clearInputs()
+	a.mutSel = -1
 	a.picking = false // a lock closes the picker with the faces under it
 	a.pick.Open = false
 	if idle {

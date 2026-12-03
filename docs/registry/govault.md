@@ -12,4 +12,4 @@ order: 290
 
 | name | kind | binary | version | owning spec / contract | state |
 |------|------|--------|---------|------------------------|-------|
-| Vault | app | GOVAULT.ELF | appver 1, ver 1.0.0 | tools/gate/specs/go-vault.spec | shipped |
+| Vault | app | GOVAULT.ELF | appver 1, ver 1.1.0 | tools/gate/specs/go-vault.spec | shipped |
