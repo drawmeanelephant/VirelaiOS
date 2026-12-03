@@ -17,15 +17,17 @@ import (
 // a deterministic byte pattern (frame index mod 251 — nonzero, frame-aligned
 // variation) and records every write/mkdir/console line.
 type fakeRig struct {
-	capInfo vi.AudioCapInfo
-	capErr  error // first-error injection: every call fails with it
-	failAt  int   // if >0, the capture call index (1-based) that fails
-	writeRC int64 // WriteFileSafe's answer
-	lines   []string
-	writes  []fakeWrite
-	mkdirs  []string
-	calls   []int // the len of each capture request, in order
-	fill    func(buf []byte, off int)
+	capInfo     vi.AudioCapInfo
+	capErr      error // first-error injection: every call fails with it
+	failAt      int   // if >0, the capture call index (1-based) that fails
+	writeRC     int64 // WriteFileSafe's answer
+	lines       []string
+	writes      []fakeWrite
+	mkdirs      []string
+	calls       []int // the len of each capture request, in order
+	exists      map[string]bool
+	existsCalls []string
+	fill        func(buf []byte, off int)
 }
 type fakeWrite struct {
 	path string
@@ -34,10 +36,13 @@ type fakeWrite struct {
 
 func (f *fakeRig) install(t *testing.T) {
 	t.Helper()
-	oldQ, oldC, oldW, oldM, oldCon := capQuery, capture, writeFile, mkdir, console
+	oldQ, oldC, oldW, oldM, oldE, oldCon := capQuery, capture, writeFile, mkdir, fileExists, console
 	t.Cleanup(func() {
-		capQuery, capture, writeFile, mkdir, console = oldQ, oldC, oldW, oldM, oldCon
+		capQuery, capture, writeFile, mkdir, fileExists, console = oldQ, oldC, oldW, oldM, oldE, oldCon
 	})
+	if f.exists == nil {
+		f.exists = make(map[string]bool)
+	}
 	if f.fill == nil {
 		f.fill = func(buf []byte, off int) {
 			for i := range buf {
@@ -62,7 +67,14 @@ func (f *fakeRig) install(t *testing.T) {
 	}
 	writeFile = func(path string, b []byte) int64 {
 		f.writes = append(f.writes, fakeWrite{path: path, body: append([]byte(nil), b...)})
+		if f.writeRC >= 0 {
+			f.exists[path] = true
+		}
 		return f.writeRC
+	}
+	fileExists = func(path string) bool {
+		f.existsCalls = append(f.existsCalls, path)
+		return f.exists[path]
 	}
 	mkdir = func(dir string) int64 { f.mkdirs = append(f.mkdirs, dir); return 0 }
 	console = func(s string) { f.lines = append(f.lines, s) }
@@ -306,16 +318,20 @@ func TestViewRecordRunsTheSharedPipeline(t *testing.T) {
 	f.install(t)
 	v := newView(&tabapp.TabApp{W: viewW, H: viewH})
 	v.record()
-	if !f.hasLine("gorec: wrote " + viewPath + " seconds=" + vi.Itoa64(viewSeconds)) {
+	path := viewClipPath(1)
+	if !f.hasLine("gorec: clip target " + path) {
+		t.Fatalf("no clip target line in %v", f.lines)
+	}
+	if !f.hasLine("gorec: wrote " + path + " seconds=" + vi.Itoa64(int64(viewDefaultSeconds))) {
 		t.Fatalf("no wrote line in %v", f.lines)
 	}
-	if len(f.writes) != 1 || f.writes[0].path != viewPath {
+	if len(f.writes) != 1 || f.writes[0].path != path {
 		t.Fatalf("writes=%v", f.writes)
 	}
 	// The in-window log mirrors the console: cap + wrote lines are in it.
 	var inLog bool
 	for _, l := range v.lines {
-		if strings.Contains(l, "gorec: wrote "+viewPath) {
+		if strings.Contains(l, "gorec: wrote "+path) {
 			inLog = true
 		}
 	}
@@ -327,6 +343,143 @@ func TestViewRecordRunsTheSharedPipeline(t *testing.T) {
 	}
 	if v.busy {
 		t.Fatal("busy flag stuck after the record")
+	}
+}
+
+// The digit keys choose exactly the bounded durations, and only a real
+// change prints the selection receipt.
+func TestViewDurationKeysSelectBoundedPreset(t *testing.T) {
+	f := &fakeRig{capInfo: readyInfo()}
+	f.install(t)
+	v := newView(&tabapp.TabApp{W: viewW, H: viewH})
+	seq := []struct {
+		key  byte
+		want int
+	}{
+		{'1', 1},
+		{'4', 30},
+		{'3', 10},
+		{'2', 5},
+	}
+	for _, tc := range seq {
+		if v.key(vi.Event{Kind: vi.EvKeyDown, Arg1: uint32(tc.key)}) {
+			t.Fatalf("key %q asked to close", tc.key)
+		}
+		if v.seconds != tc.want {
+			t.Fatalf("key %q seconds=%d, want %d", tc.key, v.seconds, tc.want)
+		}
+		wantLine := "gorec: duration seconds=" + vi.Itoa64(int64(tc.want))
+		if !f.hasLine(wantLine) {
+			t.Fatalf("key %q missing %q in %v", tc.key, wantLine, f.lines)
+		}
+	}
+	before := len(f.lines)
+	v.key(vi.Event{Kind: vi.EvKeyDown, Arg1: '2'})
+	if len(f.lines) != before {
+		t.Fatalf("repeating the live choice printed again: %v", f.lines)
+	}
+	v.key(vi.Event{Kind: vi.EvKeyDown, Arg1: '9'})
+	if v.seconds != 5 {
+		t.Fatalf("out-of-picker key changed seconds to %d", v.seconds)
+	}
+}
+
+// The picker buttons' hit tests agree with their painted rects: a click in
+// the 10s button selects 10s, and the live choice is the accented one.
+func TestViewDurationButtonClickSelects(t *testing.T) {
+	f := &fakeRig{capInfo: readyInfo()}
+	f.install(t)
+	v := newView(&tabapp.TabApp{W: viewW, H: viewH})
+	if !v.durationBtn(1).Focused {
+		t.Fatal("the default 5s button is not marked selected")
+	}
+	b := v.durationBtn(2)
+	v.click(b.R.X+b.R.W/2, b.R.Y+b.R.H/2)
+	if v.seconds != 10 {
+		t.Fatalf("click seconds=%d, want 10", v.seconds)
+	}
+	if !v.durationBtn(2).Focused || v.durationBtn(1).Focused {
+		t.Fatal("the selected duration button did not follow the click")
+	}
+	if !f.hasLine("gorec: duration seconds=10") {
+		t.Fatalf("no click selection receipt in %v", f.lines)
+	}
+}
+
+// A selected duration reaches the shared pipeline unchanged: 1s is the
+// 96,000-byte PCM body, the ring-tail call ladder, and the receipt's arithmetic.
+func TestViewRecordUsesSelectedDuration(t *testing.T) {
+	f := &fakeRig{capInfo: readyInfo()}
+	f.install(t)
+	v := newView(&tabapp.TabApp{W: viewW, H: viewH})
+	v.key(vi.Event{Kind: vi.EvKeyDown, Arg1: '1'})
+	v.record()
+	if len(f.writes) != 1 {
+		t.Fatalf("writes=%v", f.writes)
+	}
+	wantCalls := []int{65536, 30464}
+	if len(f.calls) != len(wantCalls) {
+		t.Fatalf("capture calls %v, want %v", f.calls, wantCalls)
+	}
+	for i := range wantCalls {
+		if f.calls[i] != wantCalls[i] {
+			t.Fatalf("capture calls %v, want %v", f.calls, wantCalls)
+		}
+	}
+	if len(f.writes[0].body) != pcm.WavHeaderLen+96000 {
+		t.Fatalf("body len=%d, want %d", len(f.writes[0].body), pcm.WavHeaderLen+96000)
+	}
+	if !f.hasLine("gorec: wrote /host/GOREC/CLIP.WAV seconds=1 frames=48000 bytes=96000") {
+		t.Fatalf("no 1s receipt in %v", f.lines)
+	}
+}
+
+// Numbered publication is lowest-free and never overwriting: with CLIP.WAV
+// already present, two records land CLIP-2.WAV then CLIP-3.WAV because the
+// fake publish makes each prior name exist.
+func TestViewRecordPublishesNumberedClips(t *testing.T) {
+	f := &fakeRig{capInfo: readyInfo()}
+	f.install(t)
+	f.exists[viewClipPath(1)] = true
+	v := newView(&tabapp.TabApp{W: viewW, H: viewH})
+	v.record()
+	v.record()
+	if len(f.writes) != 2 {
+		t.Fatalf("writes=%v", f.writes)
+	}
+	if f.writes[0].path != viewClipPath(2) || f.writes[1].path != viewClipPath(3) {
+		t.Fatalf("numbered paths %q then %q, want %q then %q",
+			f.writes[0].path, f.writes[1].path, viewClipPath(2), viewClipPath(3))
+	}
+	if !f.hasLine("gorec: clip target "+viewClipPath(2)) ||
+		!f.hasLine("gorec: clip target "+viewClipPath(3)) {
+		t.Fatalf("target lines missing in %v", f.lines)
+	}
+}
+
+// The cap is a hard bounded scan: all 32 names present refuses clip_full
+// before capture/write, and CLIP-33.WAV is never even probed.
+func TestViewRecordClipCapRefusesBeforeCapture(t *testing.T) {
+	f := &fakeRig{capInfo: readyInfo()}
+	f.install(t)
+	for n := 1; n <= viewClipCap; n++ {
+		f.exists[viewClipPath(n)] = true
+	}
+	v := newView(&tabapp.TabApp{W: viewW, H: viewH})
+	v.record()
+	if len(f.calls) != 0 || len(f.writes) != 0 {
+		t.Fatalf("cap refusal touched capture/write: calls=%v writes=%v", f.calls, f.writes)
+	}
+	if !f.hasLine("gorec: record refused clip_full cap=32") {
+		t.Fatalf("no clip_full refusal in %v", f.lines)
+	}
+	if len(f.existsCalls) != viewClipCap {
+		t.Fatalf("existence probes=%d, want exactly %d", len(f.existsCalls), viewClipCap)
+	}
+	for _, path := range f.existsCalls {
+		if strings.Contains(path, "CLIP-33") {
+			t.Fatalf("scan passed the cap: %v", f.existsCalls)
+		}
 	}
 }
 

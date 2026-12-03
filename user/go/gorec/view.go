@@ -2,12 +2,12 @@
 // launch (the launcher's "Recorder" row) opens.
 //
 // The view is the same recorder, honestly presented: the capture tuple the
-// kernel answered, a Record button (or 'r') that runs the shared record()
-// pipeline for viewSeconds into viewPath, and a log carrying the same
-// gorec: lines the headless form prints — the console tee means the window
-// shows every word serial gets, including the named refusals (ENXIO no
-// capture source, ETIMEDOUT mic-denied, the write refusals). A record that
-// cannot happen is shown, never faked.
+// kernel answered, a bounded 1/5/10/30-second picker, a Record button (or
+// 'r') that runs the shared record() pipeline into the next numbered clip
+// name, and a log carrying the same gorec: lines the headless form prints —
+// the console tee means the window shows every word serial gets, including
+// the named refusals (ENXIO no capture source, ETIMEDOUT mic-denied, the
+// write refusals). A record that cannot happen is shown, never faked.
 //
 // On a window-less boot (win_open refused: no seat, serial console) the
 // bare launch falls back to the usage line and status 2 — a headless
@@ -28,19 +28,22 @@ const (
 	viewW     = 480
 	viewH     = 320
 
-	// viewSeconds is the fixed clip the Record gesture takes — short
-	// enough that the window is only briefly busy, long enough to be a
-	// real recording. The CLI form still takes any 1..pcm.MaxRecordSeconds.
-	viewSeconds = 5
+	// viewDefaultSeconds is the picker's starting choice — short enough
+	// that the window is only briefly busy, long enough to be a real
+	// recording. The CLI form still takes any 1..pcm.MaxRecordSeconds.
+	viewDefaultSeconds = 5
 
-	// viewPath is the fixed clip path the gesture publishes (overwritten
-	// per record — WriteFileSafe, never an in-place truncate). The CLI
-	// form keeps the caller's path.
-	viewPath = "/host/GOREC/CLIP.WAV"
+	// viewClipCap bounds the auto-numbered windowed names: CLIP.WAV,
+	// CLIP-2.WAV, … CLIP-32.WAV. At the cap the record refuses by name
+	// instead of overwriting or scanning without bound. The CLI form keeps
+	// the caller's exact path.
+	viewClipCap = 32
 
 	// viewLogMax bounds the on-window log; older lines scroll off.
 	viewLogMax = 10
 )
+
+var viewDurations = [...]int{1, 5, 10, 30}
 
 var openViewWindow = tabapp.Init // seam, the seam-var convention this file's package already uses
 
@@ -51,11 +54,12 @@ type view struct {
 	ta      *tabapp.TabApp
 	capLine string
 	lines   []string
+	seconds int
 	busy    bool
 }
 
 func newView(ta *tabapp.TabApp) *view {
-	v := &view{ta: ta}
+	v := &view{ta: ta, seconds: viewDefaultSeconds}
 	info, err := capQuery()
 	if err != nil {
 		v.capLine = "capture query refused: " + err.Error()
@@ -67,8 +71,15 @@ func newView(ta *tabapp.TabApp) *view {
 			" ring=" + vi.Itoa64(int64(info.RingBytes))
 	}
 	v.say("gorec: window open")
-	v.say("gorec: 'r' or Record captures " + vi.Itoa64(viewSeconds) + " s to " + viewPath)
+	v.say("gorec: keys 1/2/3/4 pick 1s/5s/10s/30s; 'r' or Record captures")
 	return v
+}
+
+// note reports one view gesture on both channels: serial for the live gate,
+// the bounded log for the person in the window.
+func (v *view) note(s string) {
+	console(s)
+	v.say(s)
 }
 
 // say appends a line to the bounded on-window log.
@@ -79,6 +90,42 @@ func (v *view) say(s string) {
 	}
 }
 
+// selectDuration applies one bounded picker choice. A repeat of the live
+// choice is quiet; a real change is named on serial and in the window so
+// both the person and the gate can see what the next Record will capture.
+func (v *view) selectDuration(i int) {
+	if i < 0 || i >= len(viewDurations) {
+		return
+	}
+	secs := viewDurations[i]
+	if v.seconds == secs {
+		return
+	}
+	v.seconds = secs
+	v.note("gorec: duration seconds=" + vi.Itoa64(int64(secs)))
+}
+
+// viewClipPath renders the windowed recorder's nth bounded clip name.
+func viewClipPath(n int) string {
+	if n == 1 {
+		return "/host/GOREC/CLIP.WAV"
+	}
+	return "/host/GOREC/CLIP-" + vi.Itoa64(int64(n)) + ".WAV"
+}
+
+// nextViewClipPath picks the lowest free bounded clip name. The scan is
+// explicitly capped: a full set is a named refusal, never an overwrite of
+// CLIP.WAV and never an unbounded walk of the share.
+func nextViewClipPath() (string, bool) {
+	for n := 1; n <= viewClipCap; n++ {
+		path := viewClipPath(n)
+		if !fileExists(path) {
+			return path, true
+		}
+	}
+	return "", false
+}
+
 // record runs the shared pipeline with the console tee'd into the log: a
 // repaint per line keeps the window live while the bounded ring loop
 // blocks between calls.
@@ -86,6 +133,12 @@ func (v *view) record() {
 	if v.busy {
 		return
 	}
+	path, ok := nextViewClipPath()
+	if !ok {
+		v.note("gorec: record refused clip_full cap=" + vi.Itoa64(int64(viewClipCap)))
+		return
+	}
+	v.note("gorec: clip target " + path)
 	v.busy = true
 	old := console
 	console = func(s string) {
@@ -94,7 +147,7 @@ func (v *view) record() {
 		v.draw()
 		v.ta.Present()
 	}
-	rc := record(viewSeconds, viewPath)
+	rc := record(v.seconds, path)
 	console = old
 	v.busy = false
 	if rc == 0 {
@@ -102,12 +155,16 @@ func (v *view) record() {
 	}
 }
 
-// key applies one key event; 'r'/'R' records, Esc (usage 0x29 / char
-// 0x1b, the appkit code) asks to close. Returns whether the close was
-// requested.
+// key applies one key event; '1'..'4' pick the bounded durations, 'r'/'R'
+// records, and Esc (usage 0x29 / char 0x1b, the appkit code) asks to close.
+// Returns whether the close was requested.
 func (v *view) key(ev vi.Event) bool {
 	if ev.Arg0 == 0x29 || ev.Arg1 == 0x1b {
 		return true
+	}
+	if ev.Arg1 >= '1' && ev.Arg1 < '1'+uint32(len(viewDurations)) {
+		v.selectDuration(int(ev.Arg1 - '1'))
+		return false
 	}
 	if ev.Arg1 == 'r' || ev.Arg1 == 'R' {
 		v.record()
@@ -115,8 +172,15 @@ func (v *view) key(ev vi.Event) bool {
 	return false
 }
 
-// click applies a mouse-down point; a hit on the Record button records.
+// click applies a mouse-down point; a hit on a duration button selects it,
+// and a hit on the Record button records.
 func (v *view) click(x, y int) {
+	for i := range viewDurations {
+		if b := v.durationBtn(i); b.HitTest(x, y) {
+			v.selectDuration(i)
+			return
+		}
+	}
 	if b := v.recordBtn(); b.HitTest(x, y) {
 		v.record()
 	}
@@ -126,6 +190,18 @@ func (v *view) click(x, y int) {
 // native-sized and scaled, so the hit test and the draw agree).
 func (v *view) recordBtn() widgets.Button {
 	return widgets.Button{R: v.scale(widgets.Rect{X: 8, Y: 44, W: 96, H: 24}), Label: "Record"}
+}
+
+// durationBtn is one picker button in the same current-canvas agreement as
+// recordBtn. Focused marks the live choice; it is selection state here, not
+// keyboard focus.
+func (v *view) durationBtn(i int) widgets.Button {
+	label := vi.Itoa64(int64(viewDurations[i])) + "s"
+	return widgets.Button{
+		R:       v.scale(widgets.Rect{X: 112 + i*50, Y: 44, W: 44, H: 24}),
+		Label:   label,
+		Focused: v.seconds == viewDurations[i],
+	}
 }
 
 // scale maps a native rect into the live canvas, the demo's pattern.
@@ -153,6 +229,11 @@ func (v *view) draw() {
 	btn := v.recordBtn()
 	btn.Disabled = v.busy
 	btn.Draw(cv)
+	for i := range viewDurations {
+		b := v.durationBtn(i)
+		b.Disabled = v.busy
+		b.Draw(cv)
+	}
 	(&widgets.List{
 		R:     v.scale(widgets.Rect{X: 8, Y: 76, W: viewW - 16, H: viewH - 84}),
 		Items: v.lines,

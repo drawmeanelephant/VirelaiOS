@@ -44,12 +44,13 @@ import (
 // The syscall seams, as vars so host tests inject fakes (the gotabwm
 // session.go convention). The guest uses the vi bindings unchanged.
 var (
-	capQuery  = vi.AudioCapQuery
-	capture   = vi.AudioCapture
-	writeFile = vi.WriteFileSafe
-	mkdir     = guestMkdir
-	console   = vi.ConsoleLine
-	args      = vi.Args
+	capQuery   = vi.AudioCapQuery
+	capture    = vi.AudioCapture
+	writeFile  = vi.WriteFileSafe
+	mkdir      = guestMkdir
+	fileExists = vi.FileExists
+	console    = vi.ConsoleLine
+	args       = vi.Args
 )
 
 func main() {
