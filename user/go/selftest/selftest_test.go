@@ -219,13 +219,13 @@ func (f *fakeFS) syscalls() *syscalls {
 			return -vi.ErrENOENT
 		},
 		secretGet: func(dst []vi.SecretRecord) (int, int64) { return 0, 0 },
-		open:     f.open,
-		read:     f.read,
-		write:    f.writeGuarded,
-		truncate: f.truncate,
-		sync:     f.syncHandle,
-		remove:   f.remove,
-		list:     f.list,
+		open:      f.open,
+		read:      f.read,
+		write:     f.writeGuarded,
+		truncate:  f.truncate,
+		sync:      f.syncHandle,
+		remove:    f.remove,
+		list:      f.list,
 		close: func(h uint32) {
 			delete(f.handles, int64(h))
 			delete(f.hflags, int64(h))
@@ -1732,11 +1732,11 @@ func TestEveryM66aCaseWritesAReceipt(t *testing.T) {
 	}
 }
 
-// fakeWriteSafe models vi.WriteFileSafe's ORDER — temp, fsync, delete target,
-// rename — so a case that depends on the sequence is testable without the
+// fakeWriteSafe models vi.WriteFileSafe's ORDER — temp, fsync, atomic
+// replacement — so a case that depends on the sequence is testable without the
 // kernel. The knobs fail the same way the real publish does: a refused write
-// or a refused fsync leaves the target as it was (vi.WriteFileSafe removes the
-// temp on every failure and never touches the live file before the rename).
+// or a refused fsync leaves the target as it was (vi.WriteFileSafe attempts
+// temp-only cleanup on failure and never touches the live file before replacement).
 func (f *fakeFS) writeSafe(path string, b []byte) int64 {
 	tmp := path + "~"
 	if f.denyWrite || (f.denyPath != "" && (f.denyPath == path || f.denyPath == tmp)) {
@@ -1753,7 +1753,7 @@ func (f *fakeFS) writeSafe(path string, b []byte) int64 {
 }
 
 // fakePublish models vi.WriteFilePublish's TWO contracts over the fake
-// filesystem: a replace takes the writeSafe order (temp, fsync, rename), and
+// filesystem: a replace takes the writeSafe order (temp, fsync, atomic replacement), and
 // an append adds to the live file in place. Modelling them separately is the
 // point — a fake that implemented both as "writeSafe" would let a case that
 // rewrote the whole file per append pass, which is exactly the regression
