@@ -1,13 +1,17 @@
 // Command goa11y is GOA11Y.ELF — the M177b (issue #3143) accessibility
-// outline reader. It opens a tab, asks the seat's WINDOWS_QUERY (kind 16)
-// every 500 ms which window holds the focus, reads that window's
-// published outline at /host/A11Y.<win>, and paints it as an indented
-// list. Every change prints `goa11y: focus win=<id> nodes=<n>` plus one
+// outline reader. It opens a tab and asks the seat's WINDOWS_QUERY (kind 16)
+// every 500 ms. The mirror's target is the last focused window other than
+// the reader: focusing GOA11Y itself does not retarget the mirror, so the
+// user can inspect another app's outline, focus or point at the reader, and
+// scroll that same outline. The target is read at /host/A11Y.<win> and
+// painted as an indented list. Every change prints
+// `goa11y: focus win=<id> nodes=<n>` plus one
 // `goa11y: node <i> <role> <state> <name>` line per node; a focused
 // window with no published outline prints `goa11y: no outline win=<id>`,
 // and a file that is not the v1 grammar prints `goa11y: bad outline
 // win=<id>` — a missing or malformed file is a named state, never a
-// crash.
+// crash. A reader focused before any non-reader target exists prints
+// `goa11y: no target`.
 //
 // The M197b (issue #3382) narration verbs layer the reader's voice on
 // that focus-follow loop: -announce prints the report's utterance as
@@ -46,6 +50,7 @@ const (
 	markerNoOutline = "goa11y: no outline win="
 	markerBadFile   = "goa11y: bad outline win="
 	markerNoFocus   = "goa11y: no focus"
+	markerNoTarget  = "goa11y: no target"
 	markerQueryFail = "goa11y: query "
 	markerScroll    = "goa11y: scroll top="
 	markerClose     = "goa11y: done"
@@ -82,6 +87,7 @@ const (
 	viewNoOutline         // focused window, no A11Y file
 	viewBadOutline        // file present, not the v1 grammar
 	viewOutline           // decoded outline
+	viewNoTarget          // reader focused before any live non-reader target
 )
 
 type app struct {
@@ -99,6 +105,13 @@ type app struct {
 	nodes  []appkit.Node
 	scroll int
 
+	// target is the mirror's explicit selection: the last focused window
+	// other than this reader. Focus on the reader is transparent for target
+	// selection — it leaves target alone — so keyboard and wheel input can
+	// scroll the outline the user was already inspecting.
+	target    uint32
+	targetSet bool
+
 	// Dedup: the last reported outcome's identity — focused window plus
 	// the file bytes it was read from — so the 500 ms poll stays silent
 	// until the outline actually moves.
@@ -115,25 +128,51 @@ type app struct {
 	annText string
 }
 
-// focusedWin answers the seat query and returns the focused window's id,
-// or false when the seat gave no focused row.
-func focusedWin(win uint32, self string) (uint32, view, bool) {
-	rows, err := wmWindows(win, self)
-	if err != nil {
-		return 0, viewQueryFail, false
-	}
+// selectTarget applies the mirror's target rule to one answered seat query.
+// A focused non-reader window becomes the target outright. Focus on the
+// reader is transparent: while that target still has a row on the strip, the
+// reader keeps mirroring it instead of retargeting at itself. A target whose
+// row vanished is dropped; a reader focused before any target exists is the
+// named no-target state.
+func (a *app) selectTarget(rows []vi.WmWindowRow) (uint32, view, bool) {
+	focused := uint32(0)
+	hasFocus := false
+	targetLive := false
 	for _, r := range rows {
+		if a.targetSet && r.ID == a.target {
+			targetLive = true
+		}
 		if r.Focused {
-			return r.ID, viewIdle, true
+			focused = r.ID
+			hasFocus = true
 		}
 	}
-	return 0, viewNoFocus, false
+	if a.targetSet && !targetLive {
+		a.target = 0
+		a.targetSet = false
+	}
+	if !hasFocus {
+		return 0, viewNoFocus, false
+	}
+	if focused != a.self {
+		a.target = focused
+		a.targetSet = true
+		return focused, viewIdle, true
+	}
+	if a.targetSet {
+		return a.target, viewIdle, true
+	}
+	return 0, viewNoTarget, false
 }
 
 // poll runs one query/read cycle and reports only on change. It returns
 // whether the painted state moved.
 func (a *app) poll() bool {
-	win, st, ok := focusedWin(a.self, appName)
+	rows, err := wmWindows(a.self, appName)
+	if err != nil {
+		return a.report(viewQueryFail, 0, nil)
+	}
+	win, st, ok := a.selectTarget(rows)
 	if !ok {
 		return a.report(st, 0, nil)
 	}
@@ -191,6 +230,8 @@ func (a *app) print() {
 		console(markerBadFile + vi.Itoa64(int64(a.win)))
 	case viewNoFocus:
 		console(markerNoFocus)
+	case viewNoTarget:
+		console(markerNoTarget)
 	case viewQueryFail:
 		console(markerQueryFail + "refused")
 	}
@@ -271,6 +312,8 @@ func (a *app) statusLine() string {
 		return "windows_query refused — no Go seat answers"
 	case viewNoFocus:
 		return "no focused window"
+	case viewNoTarget:
+		return "focus another window to inspect it"
 	case viewNoOutline:
 		return "focused window publishes no outline"
 	case viewBadOutline:
@@ -402,6 +445,13 @@ func (a *app) handle(ev vi.Event) bool {
 	}
 	switch ev.Kind {
 	case vi.EvKeyDown:
+		// The advertised contract is exact plain nav keys. Reject the raw
+		// event's modifier bits — not just appkit.Key's Ctrl/Shift/Alt view,
+		// which cannot represent Cmd. Shift+Home/End are rejected too: the
+		// reader has no selection extension contract for those chords.
+		if ev.Flags&(vi.ModShift|vi.ModCtrl|vi.ModAlt|vi.ModCmd) != 0 {
+			return false
+		}
 		k, ok := appkit.NormalizeKey(ev)
 		if !ok {
 			return false

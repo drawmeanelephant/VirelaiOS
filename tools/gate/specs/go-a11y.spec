@@ -607,14 +607,15 @@ print("run-02 hygiene: SETTINGS.TXT reseeded (wm=none); dropped %d stale "
 PY
 
 # ===========================================================================
-# Run 03 (#4079): deep-outline viewport scrolling. The rendezvous name embeds
-# the kernel-assigned window id, and the only windows in this boot are user
-# ids 2..9 (the kernel's bounded user-window range), so the fixture stages
-# the same 64-node outline at every A11Y.<id> GOA11Y can possibly read.
-# GOA11Y publishes nothing itself, so the focused reader's file remains the
-# fixture for the whole leg. The key batch ends on Home; the wheel starts
-# only after that last key's `top=0` marker, and the PgDn/PgUp batch starts
-# only after the wheel pair's `top=1` marker.
+# Run 03 (#4079): deep-outline viewport scrolling in the production shape.
+# GOA11Y declares first, then a separate GODEMO -deep-a11y process declares,
+# takes focus, and publishes its bounded 64-node outline at its own window
+# id. Once the reader has mirrored that target, ctrl-1 focuses the reader's
+# first rail cell. The wheel pair starts only after the seat's A11y focus
+# marker, and the End/Home/PgDn/PgUp batch starts only after the wheel pair:
+# every content key reaches GOA11Y after the focus transition has completed,
+# while the mirrored target must remain GODEMO's outline — never the reader's
+# own missing A11Y.<id> file.
 
 vgate_file script-03.txt <<'EOF'
 vf rm GOTABWM.DEMO
@@ -644,22 +645,22 @@ for dst, src, build in (
      "bash tools/go/build-gotabwm.sh"),
     ("GOA11Y.ELF", os.path.join(".build", "go", "GOA11Y.ELF"),
      "bash tools/go/build-goa11y.sh"),
+    ("GODEMO.ELF", os.path.join(".build", "go", "GODEMO.ELF"),
+     "bash tools/go/build-appkitdemo.sh"),
 ):
     if not os.path.exists(src):
         sys.exit(dst + " missing (expected " + src + ") - build it first: " + build)
     shutil.copy(src, os.path.join(share, dst))
+for src, dst in (("Inter-Regular.ttf", "INTER.TTF"),
+                 ("VirelaiChrome-Regular.ttf", "CHROME.TTF")):
+    p = os.path.join("image", "fonts", src)
+    if not os.path.isfile(p):
+        sys.exit("font %s missing" % p)
+    shutil.copy(p, os.path.join(share, dst))
 shutil.copy(os.path.join("image", "apps.txt"), os.path.join(share, "APPS.TXT"))
 with open(os.path.join(share, "SETTINGS.TXT"), "w") as fh:
     fh.write("#v2\nwm=none\n")
-lines = ["0 window - Deep", "1 tree - listing"]
-lines += ["1 treeitem - node %02d" % i for i in range(2, 64)]
-body = "#a11y v1\n" + "\n".join(lines) + "\n"
-if len(body.encode()) > 4096:
-    sys.exit("deep outline fixture over the 4 KiB grammar bound")
-for win in range(2, 10):
-    with open(os.path.join(share, "A11Y.%d" % win), "w") as fh:
-        fh.write(body)
-print("scroll-share staged: GOTABWM.ELF + GOA11Y.ELF + 64-node fixture for wins 2..9")
+print("scroll-share staged: GOTABWM.ELF + GOA11Y.ELF + GODEMO.ELF deep target")
 PY
 
 vgate_run 03 -- \
@@ -669,11 +670,13 @@ vgate_run 03 -- \
     --script '$RUN_DIR/script-03.txt' \
     --script2 '$RUN_DIR/script2-03.txt' \
     --script2-after 'gotabwm: mode live' \
-    --input-chords 'ctrl-shift-p,a,1,1,y,return,end,home' \
-    --input-chords-after 'goa11y: declare accepted' \
+    --host-serial-send 'exec GODEMO.ELF -deep-a11y' \
+    --host-cmd-after 'goa11y: declare accepted:send-serial' \
+    --input-chords 'ctrl-1' \
+    --input-chords-after ' nodes=64' \
     --pointer-virtio '300,200,w+3;300,200,w-2' \
-    --pointer-virtio-after 'goa11y: scroll top=0 of=64' \
-    --input-chords2 'pagedown,pageup' \
+    --pointer-virtio-after 'gotabwm: alt-tab id=' \
+    --input-chords2 'end,home,pagedown,pageup' \
     --input-chords2-after 'goa11y: scroll top=1 of=64' \
     --script3 '$RUN_DIR/script3-03.txt' \
     --script3-after 'goa11y: scroll top=1 of=64' \
@@ -685,6 +688,9 @@ vgate_assert 03 serial-contains 'gotabwm: mode live'
 vgate_assert 03 serial-contains 'exec: loaded GOA11Y.ELF'
 vgate_assert 03 serial-contains 'goa11y: declare accepted'
 vgate_assert 03 serial-contains 'goa11y: present'
+vgate_assert 03 output-contains 'host-ui: cmd=send-serial vm=1 state=performed sent=1'
+vgate_assert 03 serial-contains 'exec: loaded GODEMO.ELF'
+vgate_assert 03 serial-contains 'godialog: painted'
 vgate_assert 03 serial-contains 'goa11y: focus win='
 vgate_assert 03 serial-contains ' nodes=64'
 vgate_assert 03 serial-contains 'goa11y: scroll top=0 of=64'
@@ -700,30 +706,54 @@ vgate_assert 03 serial-absent 'exited status=139'
 vgate_assert 03 python <<'PY'
 import os, re, sys
 ser = open(os.environ["VG_SER"], errors="replace").read()
+
+# The production shape: the reader's own id never becomes the mirrored
+# outline. A distinct target id carries every 64-node focus report, the
+# target's staged file exists at that id, and no file exists at the reader's.
+mopen = re.search(r"^goa11y: open id=([0-9]+)$", ser, re.M)
+if not mopen:
+    sys.exit("goa11y open id missing")
+reader = int(mopen.group(1))
+focuses = re.findall(r"^goa11y: focus win=([0-9]+) nodes=64$", ser, re.M)
+if not focuses:
+    sys.exit("no 64-node target focus report")
+if len(set(focuses)) != 1:
+    sys.exit("mirrored target changed during the scroll leg: %r" % focuses)
+target = int(focuses[0])
+if target == reader:
+    sys.exit("reader mirrored its own id %d" % reader)
+share = os.path.join(os.environ["RUN_DIR"], "scroll-share")
+if not os.path.isfile(os.path.join(share, "A11Y.%d" % target)):
+    sys.exit("target outline A11Y.%d missing from the share" % target)
+if os.path.exists(os.path.join(share, "A11Y.%d" % reader)):
+    sys.exit("reader-id outline A11Y.%d exists" % reader)
+
 lines = [ln for ln in ser.splitlines() if ln.startswith("goa11y: scroll ")]
 if any(re.fullmatch(r"goa11y: scroll top=[0-9]+ of=64", ln) is None for ln in lines):
     sys.exit("scroll marker carried content or a bad total: %r" % lines)
+# ctrl-1 must have put the keyboard on the reader before the first scroll;
+# otherwise the key evidence does not exercise the follow-up's user flow.
+first = ser.find(lines[0]) if lines else -1
+seat_focus = re.findall(r"^gotabwm: tab focus id=([0-9]+)$", ser[:first], re.M)
+if not seat_focus or int(seat_focus[-1]) != reader:
+    sys.exit("last seat focus before scrolling was %r, want reader id %d"
+             % (seat_focus[-1] if seat_focus else None, reader))
+
 seq = [int(re.search(r"top=([0-9]+)", ln).group(1)) for ln in lines]
 if len(seq) < 6:
     sys.exit("too few scroll markers: %r" % seq)
-if seq[0] <= 0 or seq[1] != 0:
-    sys.exit("End/Home prefix %r: want nonzero end then top 0" % seq[:2])
-try:
-    i3 = seq.index(3, 1)
-    i1 = seq.index(1, i3 + 1)
-except ValueError:
-    sys.exit("wheel pair 3 -> 1 missing in %r" % seq)
-if i3 != 2 or i1 != 3:
-    sys.exit("wheel pair interleaved with keys: %r" % seq)
-if len(seq) < i1 + 3:
-    sys.exit("PgDn/PgUp markers missing after wheel: %r" % seq)
-if seq[i1 + 1] <= seq[i1] or seq[i1 + 2] >= seq[i1 + 1]:
+if seq[:2] != [3, 1]:
+    sys.exit("wheel pair prefix %r: want exactly 3 -> 1" % seq[:2])
+if len(seq) < 6 or seq[2] <= seq[1] or seq[3] != 0:
+    sys.exit("End/Home did not move down then home after the wheel: %r" % seq)
+if seq[4] <= seq[3] or seq[5] >= seq[4]:
     sys.exit("PgDn/PgUp did not move down then up: %r" % seq)
-print("go-a11y 03 scroll: End/Home then wheel 3->1, then PgDn/PgUp: %r" % seq)
+print("go-a11y 03 scroll: target win=%d reader win=%d stayed distinct; sequence %r"
+      % (target, reader, seq))
 PY
 
 vgate_assert 03 python <<'PY'
-import os
+import glob, os
 share = os.path.join(os.environ["RUN_DIR"], "scroll-share")
 dropped = 0
 for name in ("SESSION.TABS", "SESSION.PANES", "SNAPSHOT.BUNDLE",
@@ -732,5 +762,10 @@ for name in ("SESSION.TABS", "SESSION.PANES", "SNAPSHOT.BUNDLE",
     if os.path.isfile(path):
         os.remove(path)
         dropped += 1
-print("run-03 hygiene: dropped %d seat state file(s)" % dropped)
+outlines = [p for p in glob.glob(os.path.join(share, "A11Y.*"))
+            if os.path.isfile(p)]
+for path in outlines:
+    os.remove(path)
+print("run-03 hygiene: dropped %d seat state file(s) + %d outline(s)"
+      % (dropped, len(outlines)))
 PY
