@@ -3026,3 +3026,57 @@ registry's one-owner-per-(Chord, Scope) rule is the enforcement, so no
 reservation row was needed here. `ctrl+shift+n` stays bound; M216d
 changes only what the action does (pin becomes a toggle through the
 rail menu's path), not the chord.
+
+## Amendment (2026-12-02, card #4032 — slot 97 `sys_audit_read`, the bounded ADR 0062 batch reader)
+
+M217b allocates the first free slot, **97**, rather than adding slot-89 op
+3. Slot 89 administers grant rows and its op 2 remains the legacy textual
+denial-receipt compatibility lane; the structured action journal is
+machine evidence for every plane, not a grant-table operation. Every
+existing number stays frozen; `implemented_count` is now **98** (rows
+0–97) and slot 98 is the first free slot.
+
+`sys_audit_read(plane, watermark, ptr, len)` copies one bounded batch of
+whole canonical audit records from one journal plane:
+
+| argument | meaning |
+|----------|---------|
+| `plane` | ADR 0062 plane number: 0 authority, 1 denial, 2 lifecycle, 3 durable, 4 input_window |
+| `watermark` | the caller's plane-local ring watermark; 0 starts at the oldest retained record |
+| `ptr` | user output buffer |
+| `len` | output buffer length in bytes |
+
+The output is a fixed **96-byte header** of twelve little-endian u64
+words followed immediately by whole **104-byte** canonical records. There
+are never partial records. Header words, in order:
+
+| word | meaning |
+|------|---------|
+| 0 | format version, currently 1 |
+| 1 | plane number echoed |
+| 2 | first copied plane-local ring sequence, or 0 when count is 0 |
+| 3 | next watermark: the last copied ring sequence, or the input watermark when nothing copied |
+| 4 | copied record count |
+| 5 | completeness: 1 when every currently retained newer record fit, 0 when output capacity ended the batch |
+| 6 | missed plane-local records overwritten before the first retained record newer than the input watermark |
+| 7 | cumulative plane records written |
+| 8 | cumulative plane records overwritten |
+| 9 | cumulative plane writes dropped before entry |
+| 10 | cumulative plane records coalesced |
+| 11 | cumulative plane records suppressed |
+
+`len` must cover the header plus at least one record (200 bytes); one
+call copies at most **32 records** (3,424 bytes total), so kernel work
+and the user-memory copy are bounded independently of ring size. Extra
+capacity is capacity, not a request for padding: the return value is the
+exact byte count copied. A reader repeats with the returned watermark
+when completeness is 0. `missed` is loss caused by overwrite before the
+live window; an incomplete batch is not loss. Global sequence values are
+inside the 104-byte records and may skip across planes even without loss;
+the plane-local sequence/watermark fields are the contiguity proof.
+
+Errors are `EINVAL` for an unknown plane or an undersized buffer,
+`EFAULT` for an output copy that fails the uaccess window, and `EACCES`
+when the caller lacks the measured `audit` grant word. The unauthorized
+reader refusal is itself written to the journal's denial plane before
+`EACCES` returns (the authority model is ADR 0054's M217b amendment).

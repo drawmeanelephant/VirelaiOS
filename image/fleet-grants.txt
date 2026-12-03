@@ -13,7 +13,7 @@
 #             made — or `-` when the audit could not run it.
 #   MASK      the authored grant word set, in vocabulary order
 #             (file window audio timer memory process debug net term
-#             net-mdns).
+#             net-mdns audit).
 #   REASON    `-` when MASK == OBSERVED; otherwise the named reason the
 #             mask is wider than observed — the card's rule is mask ⊇
 #             observed and never wider without a named reason.
@@ -40,7 +40,7 @@ PULSE.ELF	window,memory,process,debug	file,window,timer,memory,process,debug,ter
 GOSH.ELF	file,memory,process,debug	file,memory,process,debug,term	declared caps=file,process,term; audited via -c only — the interactive path was not exercised
 GOHELP.ELF	window,memory,process,debug	file,window,memory,process,debug,term	surface: ReadFileAll for help topics + TtyAttach for the tty pane (user/go/help)
 GOWELCOME.ELF	-	file,window,memory,process,debug	surface: ReadFileAll for the SETTINGS.TXT theme load + Exec for the one-click launchers (user/go/welcome); new app, not yet audited
-GOTOP.ELF	file,window,memory,process,debug	file,window,memory,process,debug,net	surface: NetStats* pane — slot 62 sys_net_stats is net-grouped (user/go/top)
+GOTOP.ELF	file,window,memory,process,debug	file,window,memory,process,debug,net,audit	surface: NetStats* pane — slot 62 sys_net_stats is net-grouped (user/go/top); audit journal reader (M217b)
 GOSET.ELF	window,memory,process,debug	file,window,audio,memory,process,debug	declared caps=file; surface: the audio_volume row applies through slot 44 — vi.AudioVolume (user/go/goset)
 GODIFF.ELF	memory,process,debug	file,memory,process,debug	declared caps=file; a diff tool reads both inputs
 GOVIEW.ELF	window,memory,process,debug	file,window,audio,timer,memory,process,debug	opens=image handler contract; no image was handed in the audit window; surface: TimerSetNs playback arm + EvTimer dispatch + AudioStream* mixer seat for MOV soun playback (user/go/view/main.go) — M202b (#3385) landed the track without the word (#3778)

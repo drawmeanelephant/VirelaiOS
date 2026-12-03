@@ -610,6 +610,9 @@ PY
 # under the shared agent-hmac row (served to GOTOP.ELF through the same
 # app-bound SECRETS.TXT entry AGENTD uses). The leg fails before the tab
 # exists: `top: tab=agent` and the `top: agent` markers are never printed.
+# M217b (#4032) extends this leg: the same tab drains slot 97, so its
+# marker must carry a nonzero lifecycle watermark plus overwrite/coalesce/
+# suppression counter fields.
 vgate_file script5a.txt <<'EOS'
 dui close 2
 echo rx-gotop-agent-ok
@@ -630,6 +633,23 @@ vgate_assert 05 serial-contains 'exec: loaded GOTOP.ELF'
 vgate_assert 05 serial-contains 'top: ready'
 vgate_assert 05 serial-contains 'top: tab=agent'
 vgate_assert 05 serial-contains 'top: agent n=6 verified=4 bad=2 key=yes'
+vgate_assert 05 serial-absent 'auditj life=err'
+vgate_assert 05 serial-absent 'auditj denial=err'
+vgate_assert 05 python <<'PY_M217B'
+import os, re, sys
+ser = open(os.environ["VG_SER"], errors="replace").read()
+marks = [l for l in ser.splitlines() if l.startswith("top: agent n=") and " auditj " in l]
+if not marks:
+    sys.exit("FAIL: no agent marker carries the slot-97 audit journal summary")
+m = re.search(r"auditj lifewm=(\d+) lifemissed=(\d+) lifeov=(\d+) lifeco=(\d+) lifesup=(\d+) denialwm=(\d+)", marks[-1])
+if not m:
+    sys.exit("FAIL: audit journal summary is missing watermark/loss fields: %r" % marks[-1])
+life_wm, missed, overwritten, coalesced, suppressed, denial_wm = map(int, m.groups())
+if life_wm == 0:
+    sys.exit("FAIL: lifecycle watermark is zero — no journal batch was drained: %r" % marks[-1])
+print("gotop audit journal ok: lifewm=%d missed=%d ov=%d co=%d sup=%d denialwm=%d"
+      % (life_wm, missed, overwritten, coalesced, suppressed, denial_wm))
+PY_M217B
 vgate_assert 05 serial-contains 'top: agent rcpt lane=agent agent=viewer verb=fs.read result=cap_required:file mark=v'
 # #3391 F4: the replayed seq-2 body under the seq-8 name marks forged.
 vgate_assert 05 serial-contains 'top: agent rcpt lane=agent agent=devin verb=fs.write result=ok mark=!'

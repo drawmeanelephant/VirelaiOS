@@ -508,3 +508,109 @@ func TestAgentViewRingRefused(t *testing.T) {
 		t.Fatalf("a refused ring must say so:\n%s", v.Lines())
 	}
 }
+
+func fakeAgentAuditJournal(t *testing.T, batches map[vi.AuditPlane][]vi.AuditBatch) {
+	t.Helper()
+	prev := agentAuditReadFn
+	calls := map[vi.AuditPlane][]uint64{}
+	agentAuditReadFn = func(p vi.AuditPlane, watermark uint64) (vi.AuditBatch, int64, error) {
+		calls[p] = append(calls[p], watermark)
+		queue := batches[p]
+		if len(queue) == 0 {
+			return vi.AuditBatch{}, -vi.ErrEACCES, nil
+		}
+		b := queue[0]
+		batches[p] = queue[1:]
+		return b, 0, nil
+	}
+	t.Cleanup(func() {
+		agentAuditReadFn = prev
+		_ = calls
+	})
+}
+
+func testTopAuditBatch(plane vi.AuditPlane, first, watermark, missed uint64, records ...vi.AuditRecord) vi.AuditBatch {
+	return vi.AuditBatch{
+		Header: vi.AuditBatchHeader{
+			Version:       vi.AuditReadVersion,
+			Plane:         uint64(plane),
+			FirstSequence: first,
+			Watermark:     watermark,
+			Count:         uint64(len(records)),
+			CompleteWord:  1,
+			Missed:        missed,
+			Written:       watermark,
+			Overwritten:   missed,
+		},
+		Records: records,
+	}
+}
+
+func TestAgentViewAuditJournalSection(t *testing.T) {
+	files := map[string][]byte{}
+	fakeAgentLane(t, files, nil, true)
+	lifeRecord := vi.AuditRecord{
+		Sequence:   7,
+		Actor:      uint64(vi.AuditPrincipalProcess)<<56 | 44,
+		Owner:      uint64(vi.AuditPrincipalProcess)<<56 | 44,
+		Plane:      vi.AuditPlaneLifecycle,
+		ObjectKind: vi.AuditObjectProcess,
+		Verb:       vi.AuditVerbCreate,
+		Result:     vi.AuditResultAllowed,
+	}
+	denialRecord := vi.AuditRecord{
+		Sequence:   8,
+		Actor:      uint64(vi.AuditPrincipalProcess)<<56 | 45,
+		Owner:      uint64(vi.AuditPrincipalProcess)<<56 | 45,
+		Authority:  uint64(vi.AuditAuthorityPermissionWord)<<56 | 10,
+		Plane:      vi.AuditPlaneDenial,
+		ObjectKind: vi.AuditObjectMachine,
+		Verb:       vi.AuditVerbRequest,
+		Result:     vi.AuditResultDenied,
+	}
+	batches := map[vi.AuditPlane][]vi.AuditBatch{
+		vi.AuditPlaneLifecycle: {testTopAuditBatch(vi.AuditPlaneLifecycle, 3, 6, 2, lifeRecord)},
+		vi.AuditPlaneDenial:    {testTopAuditBatch(vi.AuditPlaneDenial, 1, 1, 0, denialRecord)},
+	}
+	fakeAgentAuditJournal(t, batches)
+
+	v := NewAgentView()
+	v.Refresh()
+	lines := strings.Join(v.Lines(), "\n")
+	for _, want := range []string{
+		"audit journal (slot 97):",
+		"lifecycle wm=6 first=3 n=1 missed=2 written=6 overwritten=2",
+		"denial wm=1 first=1 n=1 missed=0 written=1 overwritten=0",
+		"lifecycle seq=7 process create allowed actor=process:44",
+		"denial seq=8 machine request denied actor=process:45 refusal=audit-reader",
+	} {
+		if !strings.Contains(lines, want) {
+			t.Fatalf("lines missing %q:\n%s", want, lines)
+		}
+	}
+	marker := v.Marker()
+	for _, want := range []string{"lifewm=6", "lifemissed=2", "lifeov=2", "denialwm=1", "denialov=0"} {
+		if !strings.Contains(marker, want) {
+			t.Fatalf("marker missing %q: %s", want, marker)
+		}
+	}
+}
+
+func TestAgentViewAuditJournalRefusalIsVisible(t *testing.T) {
+	files := map[string][]byte{}
+	fakeAgentLane(t, files, nil, true)
+	prev := agentAuditReadFn
+	agentAuditReadFn = func(p vi.AuditPlane, watermark uint64) (vi.AuditBatch, int64, error) {
+		return vi.AuditBatch{}, -vi.ErrENOSYS, nil
+	}
+	t.Cleanup(func() { agentAuditReadFn = prev })
+	v := NewAgentView()
+	v.Refresh()
+	lines := strings.Join(v.Lines(), "\n")
+	if !strings.Contains(lines, "lifecycle: refused ENOSYS") || !strings.Contains(lines, "denial: refused ENOSYS") {
+		t.Fatalf("journal refusal not visible:\n%s", lines)
+	}
+	if !strings.Contains(v.Marker(), "life=err") {
+		t.Fatalf("marker does not name refusal: %s", v.Marker())
+	}
+}

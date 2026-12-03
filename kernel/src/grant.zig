@@ -120,7 +120,12 @@ pub const word_term: u32 = 1 << 8;
 /// and a `net-mdns` consent never opens unicast egress — each word stays
 /// one thing.
 pub const word_net_mdns: u32 = 1 << 9;
-pub const word_count: usize = 10;
+/// M217b (#4032, ADR 0054 amendment): the audit-reader right — batch
+/// reads of the kernel-owned structured journal. Always reader-enforced;
+/// the audit/enforce word-gate posture governs action words, not the
+/// authority to read evidence.
+pub const word_audit: u32 = 1 << 10;
+pub const word_count: usize = 11;
 pub const baseline: u32 = (1 << word_count) - 1;
 
 /// M116b (#2468): the ambient word set — what a process no row names
@@ -155,7 +160,7 @@ pub const baseline: u32 = (1 << word_count) - 1;
 /// Rows still express the whole vocabulary against `baseline` — a fleet
 /// or consented app's row keeps its `net`/`file`/`audio`/`net-mdns`
 /// words.
-pub const ambient: u32 = baseline & ~(word_file | word_audio | word_net | word_net_mdns);
+pub const ambient: u32 = baseline & ~(word_file | word_audio | word_net | word_net_mdns | word_audit);
 
 /// M188a (#3186, ADR 0054 amendment): the manifest `caps=` ceiling.
 /// `image/apps.txt`'s declared words reach exec as a NARROW-ONLY bound:
@@ -169,7 +174,7 @@ pub const ambient: u32 = baseline & ~(word_file | word_audio | word_net | word_n
 /// declare those away, they are how a process exists at all.
 pub const caps_floor: u32 = word_memory | word_process | word_debug;
 
-const vocab = [word_count][]const u8{ "file", "window", "audio", "timer", "memory", "process", "debug", "net", "term", "net-mdns" };
+const vocab = [word_count][]const u8{ "file", "window", "audio", "timer", "memory", "process", "debug", "net", "term", "net-mdns", "audit" };
 
 comptime {
     // process.zig carries its own constants (one-way dependency); a
@@ -1675,14 +1680,14 @@ test "grant: word masks only narrow — no EL0 path widens past the baseline" {
         }
     }
     // The baseline itself remains the full vocabulary ceiling.
-    try std.testing.expectEqual(@as(u32, 0x3ff), baseline);
+    try std.testing.expectEqual(@as(u32, 0x7ff), baseline);
 }
 
 test "grant: the ambient floor drops the boundary words, keeps existence (M116b)" {
     init();
-    // The no-row floor: file/audio/net/net-mdns are row-only words now.
+    // The no-row floor: file/audio/net/net-mdns/audit are row-only words now.
     try std.testing.expectEqual(
-        baseline & ~(word_file | word_audio | word_net | word_net_mdns),
+        baseline & ~(word_file | word_audio | word_net | word_net_mdns | word_audit),
         ambient,
     );
     // debug stays: sys_ping/sys_write/sys_exit are existence verbs —

@@ -327,6 +327,8 @@ The word → slot-group map (the declared default M113c lands):
 | `term` | 67, 71 |
 | `net-mdns` | the mDNS endpoint: UDP ops pointed at port 5353 — slot 9's bind port, slots 10/84's destination port |
 
+**M217b amendment:** `audit` is the journal-reader word (bit 10), but it is intentionally not a D9 slot-group row; slot 97 checks it explicitly so `mode=audit` never makes evidence readable without consent. See the amendment below.
+
 Slots in no group (4 `sleep`, 66/78 `time`, 72 `getrandom`, and any
 ungated remainder) stay open in every word set — they are services, not
 powers. The query/read surface for the trust viewer is `sys_grant_query`
@@ -447,3 +449,39 @@ edits, so later cards do not collide.
   flight; M113d conforms to whatever lands).
 - Whether `enforce` mode and a narrowed baseline (e.g. baseline minus
   `net`) belong to one owner decision or two (M113f's data informs it).
+
+## Amendment (2026-12-02, card #4032 — the `audit` reader word)
+
+`audit` joins the grant vocabulary as bit 10 (after `net-mdns`). One word
+means one thing: authority to batch-read the kernel-owned ADR 0062 action
+journal through ADR 0007 slot 97. The word is part of the baseline
+vocabulary but is **not ambient**: a row-less process cannot read the
+journal. It participates in the ordinary measured-grant machinery — base
+or user rows propose it, exec measurement binds the row, wildcard rows
+can only narrow, and a manifest `caps=` ceiling can still strip it — so
+the user-mediated consent model is unchanged.
+
+The reader check is deliberately explicit inside `sys_audit_read`, not a
+D9 action-slot group. D9's mode gate exists to observe or enforce action
+words: in `mode=audit` a missing action word receipts but does not
+refuse. Letting that seam govern the evidence reader would make the
+journal world-readable in the default audit posture. Slot 97 therefore
+always returns `EACCES` when the calling process's measured word mask
+lacks `audit`, regardless of `mode=audit|enforce`.
+
+The refusal is itself evidence. Before returning `EACCES`, the kernel
+appends one canonical record to the journal's denial plane with:
+
+- actor and owner: the calling process instance when one exists,
+  otherwise its uid principal;
+- authority: permission-word `audit` (word index 10);
+- object: `machine` with the canonical empty key and generation 0 — the
+  machine-scoped journal surface, not a new object lane;
+- verb/result: `request`/`denied`;
+- charge: `none` with delta 0.
+
+This is the named unauthorized-reader refusal. The older textual denial
+ring remains compatibility diagnostics; it is not the authority for this
+decision. GOTOP's fleet row carries `audit` because GOTOP is the minimal
+evidence surface for this card; the word is not a general UI concession
+and does not authorize persistent export.
