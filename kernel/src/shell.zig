@@ -4481,6 +4481,7 @@ test "shell: mock-fed end-to-end session produces the exact transcript" {
         "  forensics   last-words recorder: on|off|dump|reset (off by default)\n" ++
         "  dmesg       system log viewer: last bytes of serial output (D12)\n" ++
         "  time        command timing: measure elapsed ticks and wall-clock time (D13)\n" ++
+        "  auditbench  ADR 0062 audit self-cost benchmark: writer/non-event-guard/sustained-overhead/full-plane-drain measurements (M217d)\n" ++
         "  which       locate a command: shell builtin, monitor command, or host-share application (D16; HF6: the ESP is gone)\n" ++
         "type 'help <command>' for details on a single command.\n" ++
         "type 'help <topic>' for a topic page (networking, windows, storage, graphics).\n" ++

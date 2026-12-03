@@ -200,6 +200,11 @@ def measure(row_id, ser):
         "seat-mbox-burst": r"mburst: accepted=(\d+) of \d+ refused=\d+",
         "go-rss": r"top: row pid=\d+ name=GOCALC\.ELF .* mem=(\d+)",
         "timer-jitter": r"timertest: jitter n=\d+ max_late_us=(\d+)",
+        "audit-write-mean": r"(?m)^auditbench: write samples=16384 mean_ns=(\d+) p95_ns=\d+ max_ns=\d+\r?$",
+        "audit-write-p95": r"(?m)^auditbench: write samples=16384 mean_ns=\d+ p95_ns=(\d+) max_ns=\d+\r?$",
+        "audit-guard-mean": r"(?m)^auditbench: guard iterations=100000 repeats=5 mean_ns=(\d+)\r?$",
+        "audit-sustained-overhead": r"(?m)^auditbench: sustained target_events_per_s=1000 events_per_s=\d+ off_ns=\d+ on_ns=\d+ overhead_ppm=(\d+)\r?$",
+        "audit-drain-max": r"(?m)^auditbench: drain records=192 repeats=16 mean_us=\d+ max_us=(\d+)\r?$",
         "net-rx": r"gonetrate: rate dir=rx bytes=\d+ us=\d+ kib_s=(\d+)",
         "net-tx": r"gonetrate: rate dir=tx bytes=\d+ us=\d+ kib_s=(\d+)",
         "net-tx-bulk": r"gonetrate: rate dir=tx bytes=\d+ us=\d+ kib_s=(\d+)",
@@ -970,6 +975,68 @@ if v is None:
     sys.exit("bench: no `timertest: jitter ... max_late_us=` line — "
              "the sweep never reported")
 benchlib.check("timer-jitter", v)
+PY
+
+
+# --- runs 09a-c: audit self-cost (M217d #4034, K=3 samples) ------------------
+# ADR 0062 D7's synthetic measurement is deliberately kernel-side: the
+# monitor command runs the production writer core against a separate
+# in-memory fixture, so the live evidence planes are never overwritten or
+# coalesced by the benchmark. Each boot reports write mean/p95, the
+# uncovered-event guard delta, fixed-work overhead paced near 1000
+# writes/second, and a full 192-record plane drain. K=3 because these are
+# timing measurements on a virtualized reference host; the leg verdict is
+# the direction-aware best sample exactly like the other unstable timing
+# legs. A missing metric is a failure, never starvation: the command is
+# synchronous and either reports or the boot is broken.
+vgate_file script-auditbench.txt <<'EOF'
+auditbench
+echo auditbench-done
+EOF
+
+vgate_run audita -- --script '$RUN_DIR/script-auditbench.txt' \
+    --script-expect 'auditbench-done' --timeout 180
+vgate_run auditb -- --script '$RUN_DIR/script-auditbench.txt' \
+    --script-expect 'auditbench-done' --timeout 180
+vgate_run auditc -- --script '$RUN_DIR/script-auditbench.txt' \
+    --script-expect 'auditbench-done' --timeout 180
+
+for tag in audita auditb auditc; do
+    vgate_assert "$tag" serial-contains 'VirelaiOS kernel has seized control.'
+    vgate_assert "$tag" serial-contains 'auditbench: write samples=16384'
+    vgate_assert "$tag" serial-contains 'auditbench: guard iterations=100000'
+    vgate_assert "$tag" serial-contains 'auditbench: sustained target_events_per_s=1000'
+    vgate_assert "$tag" serial-contains 'auditbench: drain records=192'
+    vgate_assert "$tag" serial-contains 'auditbench-done'
+    vgate_assert "$tag" serial-absent '[EXC]'
+done
+
+vgate_assert auditc python <<'PY'
+import glob, os, sys
+sys.path.insert(0, os.environ["RUN_DIR"])
+import benchlib
+rows = ("audit-write-mean", "audit-write-p95", "audit-guard-mean",
+        "audit-sustained-overhead", "audit-drain-max")
+samples = {row: [] for row in rows}
+for path in sorted(glob.glob(os.path.join(os.environ["RUN_DIR"],
+                                          "vm-serial-audit*.log"))):
+    ser = open(path, errors="replace").read()
+    for row in rows:
+        v = benchlib.measure(row, ser)
+        if v is not None:
+            samples[row].append(v)
+for row in rows:
+    benchlib.leg_verdict(row, samples[row])
+# The sustained comparison is only meaningful when the paced writer really
+# ran near the required 1000 events/second. This is not a separate budget;
+# it is the validity gate for the overhead sample.
+ser = open(os.environ["VG_SER"], errors="replace").read()
+import re
+rates = [int(x) for x in re.findall(
+    r"auditbench: sustained target_events_per_s=1000 events_per_s=(\d+)", ser)]
+if not rates or min(rates) < 900 or max(rates) > 1100:
+    sys.exit("bench: audit sustained write rate outside 900..1100 events/s: %r"
+             % (rates,))
 PY
 
 # --- runs 10a-c: seat-key (M170f #3040, K=3 samples) -------------------------

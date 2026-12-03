@@ -163,6 +163,7 @@ fn cntfrq() u64 {
 
 /// Read the physical counter register (CNTPCT_EL0) on AArch64; 0 in host tests or on non-aarch64.
 pub fn cntpct() u64 {
+    if (counter_ticks_hook) |h| return h();
     if (comptime builtin.cpu.arch != .aarch64 or builtin.is_test) return 0;
     var v: u64 = 0;
     asm volatile ("mrs %[v], cntpct_el0"
@@ -205,9 +206,27 @@ var last_fire: [4]FireKind = @as([4]FireKind, @splat(FireKind.none));
 /// dependency (the scheduler already sits above timer for `now_ns`).
 pub var deadline_wake_hook: ?*const fn (core: u32) void = null;
 
-/// Injected clock for host tests (the wm_server.zig:236 precedent):
+/// Injected clocks for host tests (the wm_server.zig:236 precedent):
 /// production reads CNTPCT and converts by CNTFRQ.
+pub var counter_ticks_hook: ?*const fn () u64 = null;
 pub var now_ns_hook: ?*const fn () u64 = null;
+
+fn ticksToNsFreq(tick_count: u64, frequency: u64) u64 {
+    if (frequency == 0) return 0;
+    if (frequency == 24_000_000) {
+        // 1e9/24e6 reduces exactly to 125/3. Splitting the tick count keeps
+        // the product in u64 while preserving floor division exactly.
+        const q = tick_count / 3;
+        const r = tick_count % 3;
+        return q * 125 + (r * 125) / 3;
+    }
+    return @intCast(@as(u128, tick_count) * 1_000_000_000 / frequency);
+}
+
+/// Convert CNTPCT ticks to nanoseconds in this boot's counter frequency.
+pub fn ticksToNs(tick_count: u64) u64 {
+    return ticksToNsFreq(tick_count, freq);
+}
 
 /// Monotonic nanoseconds since boot: CNTPCT scaled by CNTFRQ. 0 until
 /// `init` reads the frequency — and in host tests unless `now_ns_hook`
@@ -215,7 +234,18 @@ pub var now_ns_hook: ?*const fn () u64 = null;
 pub fn now_ns() u64 {
     if (now_ns_hook) |h| return h();
     if (freq == 0) return 0;
-    return @intCast(@as(u128, cntpct()) * 1_000_000_000 / freq);
+    return ticksToNs(cntpct());
+}
+
+/// Monotonic nanoseconds for hot accounting paths. The virtual counter is
+/// the architected guest counter and was observed to be dramatically cheaper
+/// to read on the reference host than the physical-counter system register;
+/// both counters share CNTFRQ. Host tests still honor `now_ns_hook` so
+/// journal fixtures keep their injected monotonic clock.
+pub fn now_fast_ns() u64 {
+    if (now_ns_hook) |h| return h();
+    if (freq == 0) return 0;
+    return ticksToNs(cntvct());
 }
 
 /// CNTPCT ticks at or after `ns` (ceil — the comparator never arms
@@ -457,7 +487,8 @@ fn profile_arm_local(c: usize) void {
     asm volatile ("isb");
 }
 
-fn cntvct() u64 {
+pub fn cntvct() u64 {
+    if (counter_ticks_hook) |h| return h();
     if (comptime builtin.is_test or builtin.cpu.arch != .aarch64) return 0;
     return asm volatile ("mrs %[v], cntvct_el0"
         : [v] "=r" (-> u64),
@@ -984,4 +1015,17 @@ test "timer: probe_done drains once through maybe_heartbeat" {
     mock.reset();
     maybe_heartbeat(&con);
     try std.testing.expectEqual(@as(usize, 0), mock.contents().len);
+}
+
+test "timer: 24 MHz tick conversion is exact against the wide-ratio reference" {
+    var x: u64 = 1;
+    for (0..1024) |_| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        const tick_count = x & 0x0003_ffff_ffff_ffff;
+        const want: u64 = @intCast(@as(u128, tick_count) * 1_000_000_000 / 24_000_000);
+        try std.testing.expectEqual(want, ticksToNsFreq(tick_count, 24_000_000));
+    }
+    try std.testing.expectEqual(@as(u64, 0), ticksToNsFreq(123, 0));
 }

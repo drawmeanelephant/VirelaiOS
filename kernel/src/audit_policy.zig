@@ -19,6 +19,25 @@ pub fn applies(record: *const audit_envelope.Record) bool {
     return record.plane == .denial and record.result == .denied;
 }
 
+/// The conservative event-coverage predicate for hot-path non-event filtering.
+/// The current audited lanes are process lifecycle create/exit, authority
+/// authorize/grant/revoke transitions, and denied denial-plane outcomes. An
+/// allowed input/window route is the representative non-event: filtering it
+/// must never write a journal record.
+pub fn coversEvent(
+    plane: audit_envelope.Plane,
+    object_kind: audit_envelope.ObjectKind,
+    verb: audit_envelope.Verb,
+    result: audit_envelope.Result,
+) bool {
+    return switch (plane) {
+        .authority => verb == .authorize or verb == .grant or verb == .revoke,
+        .denial => result == .denied,
+        .lifecycle => object_kind == .process and (verb == .create or verb == .exit),
+        .durable, .input_window => false,
+    };
+}
+
 pub const MatchingDecision = union(enum) {
     /// Merge the input into the retained summary carried by the union payload.
     coalesce: audit_envelope.Record,

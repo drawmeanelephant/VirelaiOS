@@ -20,6 +20,7 @@ const fmtDropLine = mon.fmtDropLine;
 const lookup = mon.lookup;
 const exec = mon.exec;
 const alloc = mon.alloc;
+const audit_journal = mon.audit_journal;
 const svclock = mon.svclock;
 const exceptions = mon.exceptions;
 const gic = mon.gic;
@@ -804,6 +805,55 @@ pub fn cmd_pci(m: *Monitor, args: []const []const u8) ExecError {
     m.console.puts("pci: found=");
     m.console.print_hex(@intCast(found));
     m.console.puts("\n");
+    return .none;
+}
+
+/// ADR 0062 D7 measurement surface (#4034). The kernel prints every metric
+/// twice because a serial tear must never turn a partial number into a
+/// measurement; live-bench's parser takes the last intact copy.
+pub fn cmd_auditbench(m: *Monitor, args: []const []const u8) ExecError {
+    _ = args;
+    const report = audit_journal.measureSelfCost() catch |err| {
+        err_prefix(m);
+        switch (err) {
+            error.ClockUnavailable => m.console.print_line("auditbench: monotonic clock unavailable"),
+            error.FixtureUnavailable => m.console.print_line("auditbench: could not allocate the transient benchmark fixture"),
+            error.WriterRejected => m.console.print_line("auditbench: synthetic writer rejected an input"),
+            error.DrainIncomplete => m.console.print_line("auditbench: full-plane drain copied an incomplete batch"),
+        }
+        return if (err == error.ClockUnavailable) .not_implemented else .machine_failed;
+    };
+
+    var copy: usize = 0;
+    while (copy < 2) : (copy += 1) {
+        m.console.puts("auditbench: write samples=16384 mean_ns=");
+        m.console.print_u64(report.write_mean_ns);
+        m.console.puts(" p95_ns=");
+        m.console.print_u64(report.write_p95_ns);
+        m.console.puts(" max_ns=");
+        m.console.print_u64(report.write_max_ns);
+        m.console.puts("\n");
+
+        m.console.puts("auditbench: guard iterations=100000 repeats=5 mean_ns=");
+        m.console.print_u64(report.guard_mean_ns);
+        m.console.puts("\n");
+
+        m.console.puts("auditbench: sustained target_events_per_s=1000 events_per_s=");
+        m.console.print_u64(report.sustained_events_per_second);
+        m.console.puts(" off_ns=");
+        m.console.print_u64(report.sustained_off_ns);
+        m.console.puts(" on_ns=");
+        m.console.print_u64(report.sustained_on_ns);
+        m.console.puts(" overhead_ppm=");
+        m.console.print_u64(report.sustained_overhead_ppm);
+        m.console.puts("\n");
+
+        m.console.puts("auditbench: drain records=192 repeats=16 mean_us=");
+        m.console.print_u64(report.drain_mean_us);
+        m.console.puts(" max_us=");
+        m.console.print_u64(report.drain_max_us);
+        m.console.puts("\n");
+    }
     return .none;
 }
 
