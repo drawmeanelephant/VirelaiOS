@@ -171,6 +171,16 @@ dui
 echo rx-gotabwm-hid-drag-ok
 EOF
 
+
+vgate_file script-vsock.txt <<'EOF'
+set GOMAXPROCS=1
+vf rm SESSION.TABS
+vf open GOTABWM.DEMO
+vsock input
+wm
+exec GOTABWM.ELF
+EOF
+
 # M79a (#1704): the seat's bounded demo choreography (auto-close, the
 # reorder/pin/split chain, the run budget) is DEMO mode, opted in by the
 # PRESENCE of /host/GOTABWM.DEMO. This spec's runs drive it -- run 04's
@@ -270,6 +280,9 @@ with open(os.path.join(ed, "M87.TXT"), "wb") as f:
 with open(os.path.join(share, "SETTINGS.TXT"), "w") as f:
     f.write("#v2\nwm=none\n")
 print("seeded SETTINGS.TXT (wm=none: shim-only boot, explicit seat opt-in)")
+with open(os.path.join(share, "SECRETS.TXT"), "w") as f:
+    f.write("#v1\nvsock-input\t0\t" + "5a" * 32 + "\n")
+print("seeded SECRETS.TXT (vsock-input)")
 PY
 
 vgate_run 01 -- \
@@ -2814,3 +2827,28 @@ print("M216e: dirty id=%s on@%d close@%d toast@%d dismiss@%d reopen@%d "
       "restored@%d saved-n12@%d" % (
           uns_m.group(1), uns_i, close_i, uc_i, dism_i, reop_i, rest_i, save_i))
 PY
+
+# M221c (#4051) parallel leg: run 02's rail drag rides the authenticated
+# saveable vsock-input stream. This leg is intentionally additive — the
+# custom-virtio fallback legs above remain unchanged.
+vgate_run vsockdrag -- \
+    --screen '$RUN_DIR/screen-vsockdrag' \
+    --vsock --vsock-input \
+    --script '$RUN_DIR/script-vsock.txt' \
+    --script2 '$RUN_DIR/script2.txt' \
+    --script2-after 'gotabwm: win focus' \
+    --pointer-virtio '320,10,d;960,10,u' \
+    --pointer-virtio-after 'gotabwm: rail n=2' \
+    --script3 '$RUN_DIR/script3-drag.txt' \
+    --script3-after 'wm: unregistered, shim resumed' \
+    --script-expect 'rx-gotabwm-hid-drag-ok' --timeout 300
+
+vgate_assert vsockdrag output-contains 'VSOCK-INPUT: authed'
+vgate_assert vsockdrag serial-contains 'vsock-input: authed'
+vgate_assert vsockdrag serial-contains 'gotabwm: rail n=2'
+vgate_assert vsockdrag serial-contains 'gotabwm: ptr'
+vgate_assert vsockdrag serial-contains 'gotabwm: rail-click id='
+vgate_assert vsockdrag serial-contains 'gotabwm: reorder 0->1'
+vgate_assert vsockdrag serial-contains 'rx-gotabwm-hid-drag-ok'
+vgate_assert vsockdrag serial-absent '[EXC] parking:'
+vgate_assert vsockdrag serial-absent 'exited status=139'

@@ -105,7 +105,7 @@ func startKeyInject() {
                text.contains(marker) {
                 Thread.sleep(forTimeInterval: 0.5) // let the armed ring settle
                 #if SPIKE
-                if viaVirtioEnabled {
+                if inputWireEnabled {
                     // Claim 9588: ride the custom-virtio INPUT queue — no
                     // view, no NSEvent, no window (headless-safe). KeyDown
                     // only, the same single-report shape as the synthesized
@@ -311,7 +311,7 @@ func startChordInject(csv inputCsv: String?, after inputAfter: String?) {
             if let log = try? String(contentsOf: serialURL, encoding: .utf8), log.contains(marker) {
                 Thread.sleep(forTimeInterval: 1.0) // let the armed ring settle
                 #if SPIKE
-                if viaVirtioEnabled && !chordsViaView {
+                if inputWireEnabled && !chordsViaView {
                     // Claim 9588: chords ride the custom-virtio INPUT queue —
                     // keyDown + keyUp per token as HID reports, no view, no
                     // window, headless-safe. (--chords-view forces the view
@@ -329,7 +329,9 @@ func startChordInject(csv inputCsv: String?, after inputAfter: String?) {
                         strokes.append(CustomVirtioSpike.HidStroke(mods: mods, usage: usage, isDown: true))
                         strokes.append(CustomVirtioSpike.HidStroke(mods: 0, usage: 0, isDown: false))
                     }
-                    FileHandle.standardOutput.write(Data("CHORD-SEQ: typed \(csv.debugDescription) over the custom-virtio INPUT queue after \"\(marker)\" transport=cv-input\n".utf8))
+                    let desc = vsockInputEnabled ? "<redacted \(csv.count) chars>" : csv.debugDescription
+                    let transport = vsockInputEnabled ? "vsock-input" : "cv-input"
+                    FileHandle.standardOutput.write(Data("CHORD-SEQ: typed \(desc) over the input wire after \"\(marker)\" transport=\(transport)\n".utf8))
                     CustomVirtioSpike.injectStrokes(strokes, sequenceTag: "chord-seq")
                     sent = true
                     break
@@ -664,7 +666,7 @@ func startKeyStringInject() {
             if let log = try? String(contentsOf: serialURL, encoding: .utf8), log.contains(marker) {
                 Thread.sleep(forTimeInterval: 0.5) // let the armed ring settle
                 #if SPIKE
-                if viaVirtioEnabled {
+                if inputWireEnabled {
                     // Claim 9588: type through the custom-virtio INPUT queue
                     // — keyDown + keyUp per char as HID reports, no view, no
                     // window, headless-safe.
@@ -682,7 +684,9 @@ func startKeyStringInject() {
                         strokes.append(CustomVirtioSpike.HidStroke(mods: mods, usage: usage, isDown: true))
                         strokes.append(CustomVirtioSpike.HidStroke(mods: 0, usage: 0, isDown: false))
                     }
-                    FileHandle.standardOutput.write(Data("KEY-SEQ: typed \(text.debugDescription) over the custom-virtio INPUT queue after \"\(marker)\" transport=cv-input\n".utf8))
+                    let desc = vsockInputEnabled ? "<redacted \(text.count) chars>" : text.debugDescription
+                    let transport = vsockInputEnabled ? "vsock-input" : "cv-input"
+                    FileHandle.standardOutput.write(Data("KEY-SEQ: typed \(desc) over the input wire after \"\(marker)\" transport=\(transport)\n".utf8))
                     CustomVirtioSpike.injectStrokes(strokes, sequenceTag: "key-seq")
                     sent = true
                     break

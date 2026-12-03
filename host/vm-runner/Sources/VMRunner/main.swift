@@ -36,7 +36,7 @@
 //          (validateSaveRestoreSupport + the full cycle); a refusal is
 //          printed as `VZ-RESTORE: validateSaveRestoreSupport REFUSED ...`
 //          before the error exit.
-//         [--vsock [--vsock-port <n>] [--vsock-ctl [--vsock-ctl-port <n>]]]
+//         [--vsock [--vsock-port <n>] [--vsock-ctl [--vsock-ctl-port <n>]] [--vsock-input [--vsock-input-port <n>]]]
 //          (M115a, #2460: attach Apple's
 //          VZVirtioSocketDevice and arm a host listener on port <n>,
 //          default 1208. A guest connect to that port is accepted and
@@ -45,7 +45,10 @@
 //          --vsock-ctl-port, default 1209 — the HMAC-challenged
 //          suspend/snapshot wire, keyed by the share's vsock-ctl
 //          SECRETS.TXT row (either host channel's share is read); no
-//          row, no listener. M115d, #2463: `suspend` is armed — pause,
+//          row, no listener. M221c, #4051: --vsock-input arms the separate
+//          authenticated fixed-record input endpoint on port 1210, keyed by
+//          the share's vsock-input row; no row, no listener. M115d, #2463:
+//          `suspend` is armed — pause,
 //          save into the profile's saved-state/, reply ok, stop, exit.)
 //         [--profile <path>] (M115c, #2462: boot from a .virelaivm bundle —
 //          a manifest-gated directory holding efi-vars.bin, the PERSISTENT
@@ -571,8 +574,8 @@ while idx < arguments.count {
                       "--script", "--script-after", "--script-expect", "--script-expect-tail",
                       "--script2", "--script2-after", "--script2-delay",
                       "--script3", "--script3-after", "--script3-delay",
-                      "--usb-msd", "--virtio-fs", "--vsock-port", "--vsock-ctl-port"]
-        let bare = ["--vz-restore", "--display", "--input", "--custom-virtio", "--gpu3d-metal", "--vsock", "--vsock-ctl"]
+                      "--usb-msd", "--virtio-fs", "--vsock-port", "--vsock-ctl-port", "--vsock-input-port"]
+        let bare = ["--vz-restore", "--display", "--input", "--custom-virtio", "--gpu3d-metal", "--vsock", "--vsock-ctl", "--vsock-input"]
         guard valued.contains(arg) || bare.contains(arg) else {
             fail("--vz-restore is a standalone headless save/restore probe; supports only --overlay-base, --vars, --serial, --cpus, --timeout, --vz-restore-save/--vz-restore-load <dir>, --vz-restore-witness <serial-line>, --vz-restore-verify-command/--vz-restore-verify-output, --vz-restore-settle <marker>, the --script* family on --vz-restore-load, --virtio-fs <host-dir>, and the device knobs --display, --input, --usb-msd, --custom-virtio, --gpu3d-metal, --vsock.")
         }
@@ -781,6 +784,16 @@ while idx < arguments.count {
         vsockCtlPort = port
         vsockCtlPortSet = true
         idx += 2
+    } else if arg == "--vsock-input" {
+        vsockInputEnabled = true
+        idx += 1
+    } else if arg == "--vsock-input-port", idx + 1 < arguments.count {
+        guard let port = UInt32(arguments[idx + 1]), port != 0 else {
+            fail("--vsock-input-port requires a numeric port value in 1...4294967294.")
+        }
+        vsockInputPort = port
+        vsockInputPortSet = true
+        idx += 2
     } else if arg == "--cpus", idx + 1 < arguments.count {
         guard let n = Int(arguments[idx + 1]), n >= 1, n <= 8 else {
             fail("--cpus requires a count in 1...8, got '\(arguments[idx + 1])'.")
@@ -912,9 +925,11 @@ while idx < arguments.count {
         // Claim 9367: pointer injection over the custom-virtio INPUT queue
         // (kind-2 absolute-pointer messages) — implies --via-virtio.
         pointerVirtioScript = arguments[idx + 1]
-        viaVirtioEnabled = true
-        customVirtioEnabled = true
-        cvcEchoEnabled = true
+        if !argumentsRequestVsockInput {
+            viaVirtioEnabled = true
+            customVirtioEnabled = true
+            cvcEchoEnabled = true
+        }
         idx += 2
     } else if arg == "--pointer-virtio-after", idx + 1 < arguments.count {
         pointerVirtioAfter = arguments[idx + 1]
@@ -1861,6 +1876,12 @@ if vsockCtlEnabled, !vsockEnabled {
 }
 if vsockCtlPortSet, !vsockCtlEnabled {
     fail("--vsock-ctl-port requires --vsock-ctl.")
+}
+if vsockInputEnabled, !vsockEnabled {
+    fail("--vsock-input requires --vsock (the input channel rides the same socket device).")
+}
+if vsockInputPortSet, !vsockInputEnabled {
+    fail("--vsock-input-port requires --vsock-input.")
 }
 if vzRestoreWitness != nil, !vzRestore {
     fail("--vz-restore-witness requires --vz-restore.")
@@ -3569,22 +3590,24 @@ if let dataDiskPath {
     print("  data-disk: ENABLED (M100b, issue #2307, ADR 0050) — second virtio-blk function id 'virelai-vlfs', raw read-write via kernel block device, sync .full (\(dataDiskPath)); the guest's GET_ID probe names it")
 }
 if let kc = inputKeyCode {
-    if viaVirtioEnabled {
+    if inputWireEnabled {
         print("  input-key: ENABLED (milestone seven card I2, claim 4116) — keyDown keyCode \(kc) rides the custom-virtio INPUT queue (claim 9588; HID-shaped messages, no view) after \"\(inputKeyAfter ?? "usb: enumerated")\"")
     } else {
         print("  input-key: ENABLED (milestone seven card I2, claim 4116) — synthesized keyDown keyCode \(kc) dispatched to the view after \"\(inputKeyAfter ?? "usb: enumerated")\" (the minimal I2 report seam; the full scripted surface is I3)")
     }
 }
 if let s = inputString {
-    if viaVirtioEnabled {
-        print("  input-string: ENABLED (milestone seven card I3, claim 6050) — typing \(s.debugDescription) over the custom-virtio INPUT queue (claim 9588; HID-shaped messages, no view) after \"\(inputStringAfter ?? "virelai> ")\"")
+    if inputWireEnabled {
+        let desc = vsockInputEnabled ? "<redacted \(s.count) chars>" : s.debugDescription
+        print("  input-string: ENABLED (milestone seven card I3, claim 6050) — typing \(desc) over the input wire (HID-shaped fixed records, no view) after \"\(inputStringAfter ?? "virelai> ")\"")
     } else {
         print("  input-string: ENABLED (milestone seven card I3, claim 6050) — typing \(s.debugDescription) into the view after \"\(inputStringAfter ?? "virelai> ")\" (keyDown + keyUp per char, shift for uppercase)")
     }
 }
 if let s = inputChords {
-    if viaVirtioEnabled && !chordsViaView {
-        print("  input-chords: ENABLED (milestone eight card U2, claim 1809) — typing \(s.debugDescription) over the custom-virtio INPUT queue (claim 9588; HID-shaped messages, no view, 0.25 s/stroke fixed pacing) after \"\(inputChordsAfter ?? "userspace: el0=1")\"")
+    if inputWireEnabled && !chordsViaView {
+        let desc = vsockInputEnabled ? "<redacted \(s.count) chars>" : s.debugDescription
+        print("  input-chords: ENABLED (milestone eight card U2, claim 1809) — typing \(desc) over the input wire (HID-shaped fixed records, no view, 0.25 s/stroke fixed pacing) after \"\(inputChordsAfter ?? "userspace: el0=1")\"")
     } else if chordsViaView {
         print("  input-chords: ENABLED (milestone eight card U2, claim 1809) — typing \(s.debugDescription) into the VZVirtualMachineView (--chords-view forces the view path despite the armed custom-virtio INPUT queue; \(inputChordsDelay) s per keystroke) after \"\(inputChordsAfter ?? "userspace: el0=1")\"")
     } else {
@@ -3592,8 +3615,9 @@ if let s = inputChords {
     }
 }
 if let s = inputChords2 {
-    if viaVirtioEnabled && !chordsViaView {
-        print("  input-chords2: ENABLED — typing \(s.debugDescription) over the custom-virtio INPUT queue after \"\(inputChords2After ?? "userspace: el0=1")\"")
+    if inputWireEnabled && !chordsViaView {
+        let desc = vsockInputEnabled ? "<redacted \(s.count) chars>" : s.debugDescription
+        print("  input-chords2: ENABLED — typing \(desc) over the input wire after \"\(inputChords2After ?? "userspace: el0=1")\"")
     } else {
         print("  input-chords2: ENABLED — typing \(s.debugDescription) into the view after \"\(inputChords2After ?? "userspace: el0=1")\"")
     }
@@ -3856,6 +3880,23 @@ runner.queue.async {
                     print("VSOCK-CTL: host listener armed port=\(vsockCtlPort) suspend=\(suspendUnsupported != nil ? "unsupported" : (activeProfile == nil ? "no_state" : "armed"))")
                 } else {
                     print("VSOCK-CTL: refuse no_credential (no vsock-ctl row in the armed share's SECRETS.TXT)")
+                }
+            }
+            // M221c (#4051): the input endpoint is likewise fail-closed —
+            // no vsock-input credential, no listener. It reuses the same
+            // socket device but never the ctl port, credential, or verbs.
+            if vsockInputEnabled {
+                let inputShareDirs = [cvcFileShareDir, virtioFSShareDir].compactMap { $0 }
+                if let key = inputShareDirs.lazy.compactMap({
+                    VSockInputWire.loadKey(shareDir: URL(fileURLWithPath: $0, isDirectory: true))
+                }).first {
+                    let delegate = VSockInputListenerDelegate(key: key)
+                    vsockInputDelegate = delegate
+                    vsockInputListener.delegate = delegate
+                    socketDevice.setSocketListener(vsockInputListener, forPort: vsockInputPort)
+                    print("VSOCK-INPUT: host listener armed port=\(vsockInputPort)")
+                } else {
+                    print("VSOCK-INPUT: refuse no_credential (no vsock-input row in the armed share's SECRETS.TXT)")
                 }
             }
         } else {

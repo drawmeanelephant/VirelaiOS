@@ -362,6 +362,18 @@ var vsockCtlPort: UInt32 = VSCtl.defaultPort
 
 var vsockCtlPortSet = false
 
+// M221c (#4051): the saveable virelai-input/1 endpoint on the same socket
+// device. It is explicit opt-in, never implied by --input or --display.
+var vsockInputEnabled = false
+
+var vsockInputPort: UInt32 = VSockInputWire.defaultPort
+
+var vsockInputPortSet = false
+
+/// True when scripted HID input can ride a fixed-record host→guest wire:
+/// the legacy custom-virtio queue or the saveable authenticated vsock input.
+var inputWireEnabled: Bool { viaVirtioEnabled || vsockInputEnabled }
+
 var cpuCount = 2
 
 var cpusExplicit = false
@@ -701,6 +713,7 @@ var secureBootDbEfiPaths: [String] = []
 var secureBootDbHashes: [String] = []
 
 var idx = arguments.count > 1 && arguments[1].hasPrefix("--") ? 1 : 2
+let argumentsRequestVsockInput = arguments.contains("--vsock-input")
 
 var documentProfileURL: URL? = nil
 

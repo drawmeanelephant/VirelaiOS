@@ -121,7 +121,7 @@ func setupDisplayWindow() {
     //   - a bare human --display watch (no scripts, no evidence, no input)
     // VIRELAI_WINDOW_BG stays the explicit override: any non-"0" value
     // forces background even for a key-needing run; "0" forces foreground.
-    let chordsOnView = (inputChords != nil || inputChords2 != nil) && (!viaVirtioEnabled || chordsViaView)
+    let chordsOnView = (inputChords != nil || inputChords2 != nil) && (!inputWireEnabled || chordsViaView)
     let viewPostedInput = inputKeyCode != nil || inputString != nil || chordsOnView
     let bareDisplay = displayMode && scriptPath == nil && script2Path == nil && script3Path == nil
         && screenshotPath == nil && !wantPointer && !nativeInput && !viewPostedInput

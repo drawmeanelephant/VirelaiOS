@@ -136,6 +136,11 @@ var vsockCtlDelegate: VSockCtlListenerDelegate?
 
 let vsockCtlListener = VZVirtioSocketListener()
 
+// M221c (#4051): the input listener + credential-bearing delegate.
+var vsockInputDelegate: VSockInputListenerDelegate?
+
+let vsockInputListener = VZVirtioSocketListener()
+
 // Held strongly: `VZVirtualMachine.delegate` is a weak property, so a
 // temporary would be deallocated immediately and never called.
 let vmDelegate = VMRunnerDelegate()

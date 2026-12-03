@@ -363,6 +363,13 @@ enum CustomVirtioSpike {
     /// preserved); shape or write failures report loudly on stderr.
     @discardableResult
     static func enqueueMessageNow(_ msg: Data, label: String) -> Bool {
+        if vsockInputEnabled {
+            return VSockInputHub.shared.enqueueFrame(msg) { ok in
+                if !ok {
+                    FileHandle.standardError.write(Data("ERROR: VSOCK-INPUT: write failed (sequence element not delivered)\n".utf8))
+                }
+            }
+        }
         guard let device, let queue = device.queue(at: 3) else {
             FileHandle.standardError.write(Data("ERROR: CUSTOM-VIRTIO-INPUT: queue 3 unavailable (device \(device == nil ? "nil" : "present"))\n".utf8))
             return true // unrecoverable: do not retry-spin the sequence

@@ -21,6 +21,7 @@ const virtio_vsock = mon.virtio_vsock;
 const dns = mon.dns;
 const events = mon.events;
 const vsock_ctl = @import("../vsock_ctl.zig");
+const vsock_input = @import("../vsock_input.zig");
 const net_tcp = @import("net_tcp.zig");
 const cmd_net_tcp = net_tcp.cmd_net_tcp;
 const net6 = @import("net6.zig");
@@ -46,6 +47,36 @@ pub fn cmd_vsock(m: *Monitor, args: []const []const u8) ExecError {
     // gate's auth negatives.
     if (args.len > 0 and std.mem.eql(u8, args[0], "ctl")) {
         vsock_ctl.run(m.console, args[1..]);
+        return .none;
+    }
+    // M221c (#4051): explicit opt-in saveable input channel. `vsock input`
+    // opens/authenticates the long-lived stream; the scheduler idle pump
+    // drains its fixed queue-3-equivalent frames. Status/off are explicit,
+    // never a boot default.
+    if (args.len > 0 and std.mem.eql(u8, args[0], "input")) {
+        if (args.len > 1 and std.mem.eql(u8, args[1], "status")) {
+            vsock_input.print_status(m.console);
+            return .none;
+        }
+        if (args.len > 1 and std.mem.eql(u8, args[1], "off")) {
+            vsock_input.stop();
+            m.console.print_line("vsock-input: disarmed");
+            return .none;
+        }
+        switch (vsock_input.start()) {
+            .armed => {
+                m.console.print_line("vsock-input: armed port=1210");
+                m.console.print_line("vsock-input: authed");
+            },
+            .already_armed => m.console.print_line("vsock-input: already armed"),
+            .no_device => m.console.print_line("vsock-input: absent (no virtio-vsock device armed)"),
+            .no_credential => m.console.print_line("vsock-input: refuse no_credential"),
+            .connect_refused => m.console.print_line("vsock-input: connect refused"),
+            .connect_timeout => m.console.print_line("vsock-input: connect timeout"),
+            .bad_greeting => m.console.print_line("vsock-input: refuse bad_greeting"),
+            .auth_failed => m.console.print_line("vsock-input: auth_failed"),
+            .io_error => m.console.print_line("vsock-input: io_error"),
+        }
         return .none;
     }
     if (!virtio_vsock.vs_ready) {
