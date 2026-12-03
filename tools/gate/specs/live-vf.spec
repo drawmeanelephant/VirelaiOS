@@ -19,7 +19,9 @@
 #     mutate:   vf mkdir hf3 -> open hf3/new.bin -> write 100k pattern bytes
 #               -> fsync -> mv -> open append -> write 4 bytes -> fsync -> close.
 #     readback: vf cat hf3/renamed.bin -> verified byte-exact after reboot.
-#     delete:   vf rm hf3/renamed.bin -> verified gone; hf3 dir survived.
+#     delete:   vf rm hf3/renamed.bin -> verified gone; hf3 dir survived;
+#               a non-empty hf3del refuses with its file still readable,
+#               then file + empty-dir deletes succeed.
 #
 #   Phase 4 (HF4 -- issue #738): APP DELIVERY, one boot: drop-and-exec
 #   HF4APP.ELF with no image rebuild; headless GOSH reads the two-row
@@ -95,6 +97,14 @@ vf cat SUB/HELLO.TXT
 vf rm hf3/renamed.bin
 vf rm hf3/existing.bin
 vf mkdir hf3
+vf mkdir hf3del
+vf open hf3del/keep.bin
+vf write 0 1
+vf close 0
+vf rm hf3del
+vf cat hf3del/keep.bin
+vf rm hf3del/keep.bin
+vf rm hf3del
 echo rx-vf3-delete
 EOF
 
@@ -288,6 +298,11 @@ vgate_assert delete serial-absent "vf: probe 32k FAILED"
 vgate_assert delete serial-exact "vf: rm hf3/renamed.bin ok" 1
 vgate_assert delete serial-exact "vf: rm hf3/existing.bin ok" 1
 vgate_assert delete serial-contains "already exists on the host share"
+vgate_assert delete serial-exact "error: vf rm: hf3del: host file-channel error" 1
+vgate_assert delete serial-exact "vf: cat hf3del/keep.bin size=1" 1
+vgate_assert delete serial-exact "vf: cat ok bytes=1 rts=1 cksum=0xffff" 1
+vgate_assert delete serial-exact "vf: rm hf3del/keep.bin ok" 1
+vgate_assert delete serial-exact "vf: rm hf3del ok" 1
 vgate_assert delete serial-exact "rx-vf3-delete" 1
 vgate_assert delete output-contains "VF-FILE: DELETE hf3/renamed.bin"
 vgate_assert delete python <<'PY'
@@ -299,6 +314,8 @@ if os.path.exists(rp):
     print("HF3-DISK: renamed.bin still present after delete", file=sys.stderr); sys.exit(1)
 if not os.path.isdir(hd):
     print("HF3-DISK: hf3 directory missing after delete", file=sys.stderr); sys.exit(1)
+if os.path.exists(os.path.join(share, "hf3del")):
+    print("HF3-DISK: hf3del still present after empty-dir delete", file=sys.stderr); sys.exit(1)
 PY
 
 # --- Run 4: app ---
