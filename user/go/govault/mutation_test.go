@@ -17,6 +17,8 @@ const mutationSeed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
 type mutationCapture struct {
 	writes   [][]byte
 	receipts []byte
+	attempts int
+	fail     bool
 }
 
 func mutationEntries() []vaultlib.Entry {
@@ -60,6 +62,10 @@ func installMutationSeams(t *testing.T) *mutationCapture {
 		if path != vaultPath {
 			t.Errorf("write path = %q, want %q", path, vaultPath)
 		}
+		cap.attempts++
+		if cap.fail {
+			return -vi.ErrENOSPC
+		}
 		cap.writes = append(cap.writes, append([]byte(nil), b...))
 		return 0
 	}
@@ -85,6 +91,12 @@ func keyCode(c uint32) vi.Event {
 
 func hidKey(hid uint32) vi.Event {
 	return vi.Event{Kind: vi.EvKeyDown, Arg0: hid}
+}
+
+func typeRunes(key func(vi.Event) bool, s string) {
+	for _, r := range s {
+		key(runeKey(r))
+	}
 }
 
 func assertFieldsZero(t *testing.T, a *app) {
@@ -399,4 +411,229 @@ func TestDeleteSelectionClampAndRevealIdentity(t *testing.T) {
 		t.Fatalf("head delete: entries=%v shown=%v", m.entries, m.shown)
 	}
 	assertEntryZeroed(t, oldHead)
+}
+
+// Add uses the same save-then-commit protocol as the mutation verbs: a
+// refused publish leaves the live vault untouched and keeps the form armed,
+// and the retry is the publish that commits memory and durable storage together.
+func TestAddSaveFailureDoesNotCommitAndCanRetry(t *testing.T) {
+	cap := installMutationSeams(t)
+	a := mutationApp(t)
+	if !a.keyList(runeKey('a')) || a.m.scr != scrAdd {
+		t.Fatalf("'a' did not open the add face: scr=%d", a.m.scr)
+	}
+	typeRunes(a.keyAdd, "new")
+	a.keyAdd(keyCode(codeTab))
+	typeRunes(a.keyAdd, "newsecret")
+	a.keyAdd(keyCode(codeTab))
+	typeRunes(a.keyAdd, "newnote")
+	a.keyAdd(keyCode(codeTab))
+	cap.fail = true
+	a.keyAdd(keyCode(codeReturn))
+
+	if a.m.scr != scrAdd || a.status != "save refused — add not published" {
+		t.Fatalf("failed add publish: scr=%d status=%q", a.m.scr, a.status)
+	}
+	if len(a.m.entries) != 2 || string(a.m.entries[0].Name) != "wifi" {
+		t.Fatalf("failed add publish mutated live memory: %+v", a.m.entries)
+	}
+	if cap.attempts != 1 || len(cap.writes) != 0 || len(cap.receipts) != 0 {
+		t.Fatalf("failed add publish: attempts=%d writes=%d receipts=%q", cap.attempts, len(cap.writes), cap.receipts)
+	}
+
+	cap.fail = false
+	a.keyAdd(keyCode(codeReturn))
+	if a.m.scr != scrList || len(a.m.entries) != 3 || string(a.m.entries[2].Name) != "new" ||
+		string(a.m.entries[2].Secret) != "newsecret" {
+		t.Fatalf("retry after add failure: scr=%d entries=%+v", a.m.scr, a.m.entries)
+	}
+	if cap.attempts != 2 || len(cap.writes) != 1 {
+		t.Fatalf("retry publish count: attempts=%d writes=%d", cap.attempts, len(cap.writes))
+	}
+	round := openLastWrite(t, cap)
+	if len(round) != 3 || string(round[2].Name) != "new" || string(round[2].Secret) != "newsecret" {
+		t.Fatalf("published retry entries = %+v", round)
+	}
+}
+
+// Import is an entry mutation too: its audit row and success marker belong
+// only to a merge that reached the vault file. A refused publish leaves the
+// live vault untouched, and the import face can be retried with the bundle
+// passphrase re-entered.
+func TestImportSaveFailureDoesNotCommitAndCanRetry(t *testing.T) {
+	cap := installMutationSeams(t)
+	a := mutationApp(t)
+
+	bundleKey, err := vaultlib.DeriveKey(testPass, testSalt, testIters)
+	if err != nil {
+		t.Fatalf("DeriveKey: %v", err)
+	}
+	bundle, err := vaultlib.SealWithKey(vaultlib.ExportMagic, vaultlib.FileVersion, bundleKey, testSalt, testNonce, testIters,
+		[]vaultlib.Entry{{Name: []byte("imported"), Secret: []byte("importsec")}})
+	vaultlib.Zero(bundleKey)
+	if err != nil {
+		t.Fatalf("SealWithKey: %v", err)
+	}
+	importPath := "/host/GOVAULT/IMPORT.GVLX"
+	oldRead := readAll
+	t.Cleanup(func() { readAll = oldRead })
+	readAll = func(path string, max int) ([]byte, int64) {
+		if path != importPath {
+			t.Errorf("read path = %q, want %q", path, importPath)
+		}
+		return append([]byte(nil), bundle...), int64(len(bundle))
+	}
+
+	a.pickPath = importPath
+	a.m.scr = scrImport
+	a.pass.set(testPass)
+	cap.fail = true
+	a.importBundle()
+
+	if a.m.scr != scrImport || a.status != "save refused — import not published" {
+		t.Fatalf("failed import publish: scr=%d status=%q", a.m.scr, a.status)
+	}
+	if len(a.m.entries) != 2 || string(a.m.entries[0].Name) != "wifi" {
+		t.Fatalf("failed import publish mutated live memory: %+v", a.m.entries)
+	}
+	if cap.attempts != 1 || len(cap.writes) != 0 || len(cap.receipts) != 0 {
+		t.Fatalf("failed import publish: attempts=%d writes=%d receipts=%q", cap.attempts, len(cap.writes), cap.receipts)
+	}
+
+	a.pass.set(testPass)
+	cap.fail = false
+	a.importBundle()
+	if a.m.scr != scrList || len(a.m.entries) != 3 || string(a.m.entries[2].Name) != "imported" ||
+		string(a.m.entries[2].Secret) != "importsec" {
+		t.Fatalf("retry after import failure: scr=%d entries=%+v", a.m.scr, a.m.entries)
+	}
+	if cap.attempts != 2 || len(cap.writes) != 1 {
+		t.Fatalf("retry publish count: attempts=%d writes=%d", cap.attempts, len(cap.writes))
+	}
+	if string(cap.receipts) != "1729440000 import added=1 skipped=0\n" {
+		t.Fatalf("retry receipts = %q", cap.receipts)
+	}
+	round := openLastWrite(t, cap)
+	if len(round) != 3 || string(round[2].Name) != "imported" || string(round[2].Secret) != "importsec" {
+		t.Fatalf("published retry entries = %+v", round)
+	}
+}
+
+// A refused publish is not an edit. The live row, the audit log and the
+// success marker path all stay untouched; because the form remains armed,
+// correcting the storage failure and submitting again is a real retry rather
+// than a silent loss of the user's input.
+func TestEditSaveFailureDoesNotCommitAndCanRetry(t *testing.T) {
+	cap := installMutationSeams(t)
+	a := mutationApp(t)
+	if !a.keyList(runeKey('E')) {
+		t.Fatal("'E' did not open the edit face")
+	}
+	a.keyEdit(keyCode(codeTab)) // name -> secret
+	a.keyEdit(runeKey('!'))
+	a.keyEdit(keyCode(codeTab)) // secret -> note
+	a.keyEdit(keyCode(codeTab)) // note -> totp
+	cap.fail = true
+	a.keyEdit(keyCode(codeReturn))
+
+	if a.m.scr != scrEdit || a.mutSel != 0 || a.status != "save refused — edit not published" {
+		t.Fatalf("failed edit publish: scr=%d mutSel=%d status=%q", a.m.scr, a.mutSel, a.status)
+	}
+	if string(a.m.entries[0].Secret) != "s3cr3t" {
+		t.Fatalf("failed edit publish mutated live memory: %+v", a.m.entries[0])
+	}
+	if cap.attempts != 1 || len(cap.writes) != 0 || len(cap.receipts) != 0 {
+		t.Fatalf("failed edit publish: attempts=%d writes=%d receipts=%q", cap.attempts, len(cap.writes), cap.receipts)
+	}
+
+	cap.fail = false
+	a.keyEdit(keyCode(codeReturn))
+	if a.m.scr != scrList || string(a.m.entries[0].Secret) != "s3cr3t!" {
+		t.Fatalf("retry after publish failure: scr=%d entry=%+v", a.m.scr, a.m.entries[0])
+	}
+	if cap.attempts != 2 || len(cap.writes) != 1 {
+		t.Fatalf("retry publish count: attempts=%d writes=%d", cap.attempts, len(cap.writes))
+	}
+	if string(cap.receipts) != "1729440000 edit wifi\n" {
+		t.Fatalf("retry receipts = %q", cap.receipts)
+	}
+	round := openLastWrite(t, cap)
+	if string(round[0].Secret) != "s3cr3t!" {
+		t.Fatalf("published retry secret = %q", round[0].Secret)
+	}
+}
+
+// Delete has the same save-then-commit contract: a refused publish leaves
+// the row live and the confirm armed, with no audit row claiming a removal
+// that did not reach the vault file.
+func TestDeleteSaveFailureDoesNotCommitAndCanRetry(t *testing.T) {
+	cap := installMutationSeams(t)
+	a := mutationApp(t)
+	if !a.keyList(runeKey('d')) {
+		t.Fatal("'d' did not arm the delete confirm")
+	}
+	cap.fail = true
+	a.keyDelete(runeKey('y'))
+
+	if a.m.scr != scrDelete || a.mutSel != 0 || a.status != "save refused — delete not published" {
+		t.Fatalf("failed delete publish: scr=%d mutSel=%d status=%q", a.m.scr, a.mutSel, a.status)
+	}
+	if len(a.m.entries) != 2 || string(a.m.entries[0].Name) != "wifi" {
+		t.Fatalf("failed delete publish mutated live memory: %+v", a.m.entries)
+	}
+	if cap.attempts != 1 || len(cap.writes) != 0 || len(cap.receipts) != 0 {
+		t.Fatalf("failed delete publish: attempts=%d writes=%d receipts=%q", cap.attempts, len(cap.writes), cap.receipts)
+	}
+
+	cap.fail = false
+	a.keyDelete(runeKey('y'))
+	if a.m.scr != scrList || len(a.m.entries) != 1 || string(a.m.entries[0].Name) != "bank" {
+		t.Fatalf("retry after delete failure: scr=%d entries=%+v", a.m.scr, a.m.entries)
+	}
+	if cap.attempts != 2 || len(cap.writes) != 1 {
+		t.Fatalf("retry publish count: attempts=%d writes=%d", cap.attempts, len(cap.writes))
+	}
+	if string(cap.receipts) != "1729440000 delete wifi\n" {
+		t.Fatalf("retry receipts = %q", cap.receipts)
+	}
+}
+
+// An empty-name refusal leaves the edit form armed and correctable. The row
+// is not mutated, nothing publishes, and fixing the visible mistake can land
+// without reopening or re-entering the rest of the form.
+func TestEditEmptyNameStaysArmedAndCorrectable(t *testing.T) {
+	cap := installMutationSeams(t)
+	a := mutationApp(t)
+	if !a.keyList(runeKey('E')) {
+		t.Fatal("'E' did not open the edit face")
+	}
+	for range "wifi" {
+		a.keyEdit(keyCode(codeBackspace))
+	}
+	a.keyEdit(keyCode(codeTab))
+	a.keyEdit(keyCode(codeTab))
+	a.keyEdit(keyCode(codeTab))
+	a.keyEdit(keyCode(codeReturn))
+
+	if a.m.scr != scrEdit || a.mutSel != 0 || a.status != "name required" {
+		t.Fatalf("empty-name refusal: scr=%d mutSel=%d status=%q", a.m.scr, a.mutSel, a.status)
+	}
+	if string(a.m.entries[0].Name) != "wifi" || cap.attempts != 0 || len(cap.receipts) != 0 {
+		t.Fatalf("empty-name refusal mutated state: entry=%+v attempts=%d receipts=%q", a.m.entries[0], cap.attempts, cap.receipts)
+	}
+
+	for range "123" {
+		a.keyEdit(hidKey(hidUp))
+	}
+	a.keyEdit(runeKey('x'))
+	a.keyEdit(keyCode(codeTab))
+	a.keyEdit(keyCode(codeTab))
+	a.keyEdit(keyCode(codeTab))
+	a.keyEdit(keyCode(codeReturn))
+	if a.m.scr != scrList || string(a.m.entries[0].Name) != "x" {
+		t.Fatalf("corrected edit: scr=%d entry=%+v", a.m.scr, a.m.entries[0])
+	}
+	if string(cap.receipts) != "1729440000 edit x\n" {
+		t.Fatalf("corrected edit receipts = %q", cap.receipts)
+	}
 }

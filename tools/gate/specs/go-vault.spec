@@ -573,6 +573,21 @@ vgate_assert 07 serial-absent 'GEZDGNBVGY3TQOJQ'
 vgate_assert 07 serial-absent 'xport1'
 vgate_assert 07 serial-absent '[EXC] parking:'
 vgate_assert 07 serial-absent 'exited status=139'
+# Import is an entry mutation: the crash-safe vault publish lands before the
+# import success marker and audit row, never after them.
+vgate_assert 07 python <<'PY'
+import os, sys
+ser = open(os.environ["VG_SER"], "rb").read().decode("utf-8", "replace")
+def pos(marker, start=0):
+    i = ser.find(marker, start)
+    if i < 0:
+        sys.exit("missing %r after %d" % (marker, start))
+    return i
+p = pos("govault: pick open /host/GOVAULT/EXPORT.GVLX")
+p = pos("govault: saved", p)
+p = pos("govault: import added=3 skipped=0", p)
+print("import publish ordered: pick -> save -> import marker")
+PY
 # The TOTP probe's guest leg: the wall clock the codes are computed
 # against, within ±30 s of the host clock at verdict time.
 vgate_assert 07 python <<'PY'
@@ -1200,8 +1215,8 @@ vgate_assert 12 serial-contains 'govault: locked'
 vgate_assert 12 serial-contains 'govault: unlocked n=1'
 vgate_assert 12 serial-contains 'govault: exiting 0'
 # The mutation/persistence ordering is the proof, not just marker presence:
-# each mutation is followed by the crash-safe publish, and the re-opened
-# vault still has exactly the one surviving row.
+# each mutation's crash-safe publish precedes its committed marker, and the
+# re-opened vault still has exactly the one surviving row.
 vgate_assert 12 python <<'PY'
 import os, sys
 ser = open(os.environ["VG_SER"], "rb").read().decode("utf-8", "replace")
@@ -1210,15 +1225,20 @@ def pos(marker, start=0):
     if i < 0:
         sys.exit("missing %r after %d" % (marker, start))
     return i
-p = pos("govault: refused bad totp")
+p = pos("govault: unlocked n=0")
+p = pos("govault: saved", p)
+p = pos("govault: added", p)
+p = pos("govault: saved", p)
+p = pos("govault: added", p)
+p = pos("govault: refused bad totp", p)
+p = pos("govault: saved", p)
 p = pos("govault: edited", p)
-p = pos("govault: saved", p)
 p = pos("govault: delete cancelled", p)
-p = pos("govault: deleted", p)
 p = pos("govault: saved", p)
+p = pos("govault: deleted", p)
 p = pos("govault: locked", p)
 p = pos("govault: unlocked n=1", p)
-print("mutation arc ordered: refusal -> edit+save -> cancel -> delete+save -> re-open n=1")
+print("mutation arc ordered: save+add x2 -> refusal -> save+edit -> cancel -> save+delete -> re-open n=1")
 PY
 # The receipt lane carries edit/delete metadata rows, never field material.
 vgate_assert 12 share-contains GOVAULT/RECEIPTS.TXT 'edit one'

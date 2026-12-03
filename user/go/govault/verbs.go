@@ -455,10 +455,14 @@ func (a *app) importBundle() {
 		a.status = "import: unlock failed"
 		return
 	}
-	added, skipped := a.m.mergeEntries(entries)
+	staged := a.stageMutation()
+	added, skipped := staged.mergeEntries(entries)
 	vaultlib.ZeroEntries(entries)
+	if !a.publishMutation(staged) {
+		a.status = "save refused — import not published"
+		return
+	}
 	a.receipt(actImport, []byte("added="+vi.Itoa64(int64(added))+" skipped="+vi.Itoa64(int64(skipped))))
-	a.save()
 	vi.ConsoleLine(markerImport + "added=" + vi.Itoa64(int64(added)) +
 		" skipped=" + vi.Itoa64(int64(skipped)))
 	if a.m.hasTotp() {
@@ -607,35 +611,39 @@ func (a *app) refuseFormTotp() {
 	a.m.scr = scrList
 }
 
-// commitAdd stores the four fields as an vaultlib.Entry and publishes the vault. The
-// field buffers are cleared (zeroed) either way — the session copy is the
-// vaultlib.Entry's own clone. A non-empty totp field must parse: the refusal names
-// itself and keeps the vaultlib.Entry unstored, so a mistyped seed never lands half
-// in the vault.
+// commitAdd stores the four fields as a vaultlib.Entry through the same
+// save-then-commit protocol as edit/delete. The field buffers stay armed after
+// a refused publish so the user can retry or cancel honestly; a successful
+// publish commits memory before the success marker.
 func (a *app) commitAdd() {
 	totp, valid := a.formTotp()
 	if !valid {
 		a.refuseFormTotp()
 		return
 	}
-	ok := a.m.addEntry(a.add[0].buf, a.add[1].buf, a.add[2].buf, totp)
-	vaultlib.Zero(totp)
-	a.clearEntryFields()
-	if !ok {
+	defer vaultlib.Zero(totp)
+	staged := a.stageMutation()
+	if !staged.addEntry(a.add[0].buf, a.add[1].buf, a.add[2].buf, totp) {
+		vaultlib.ZeroEntries(staged.entries)
+		a.clearEntryFields()
 		vi.ConsoleLine(markerRefused + "empty name")
 		a.status = "name required"
 		return
 	}
-	vi.ConsoleLine(markerAdded)
-	a.save()
+	if !a.publishMutation(staged) {
+		a.status = "save refused — add not published"
+		return
+	}
+	a.clearEntryFields()
 	a.m.scr = scrList
 	a.status = ""
+	vi.ConsoleLine(markerAdded)
 }
 
-// commitEdit replaces the armed row through the model's validate-then-swap
-// path, receipts the post-edit name, and republishes through save(). The old
-// row copies and the form copies are both wiped by their respective owners;
-// a refusal before the swap leaves the vault entry untouched.
+// commitEdit validates the form, stages the replacement row, and publishes
+// that staged vault before any live session state changes. Only a successful
+// durable write commits the edit, writes the audit row, and prints the success
+// marker; a refused write leaves the armed form intact for correction or retry.
 func (a *app) commitEdit() {
 	index := a.mutSel
 	if index < 0 || index >= len(a.m.entries) {
@@ -650,20 +658,32 @@ func (a *app) commitEdit() {
 		a.refuseFormTotp()
 		return
 	}
-	ok := a.m.editEntry(index, a.add[0].buf, a.add[1].buf, a.add[2].buf, totp)
-	vaultlib.Zero(totp)
-	a.clearEntryFields()
-	a.mutSel = -1
-	if !ok {
+	defer vaultlib.Zero(totp)
+	if !entryFieldsValid(a.add[0].buf, a.add[1].buf, a.add[2].buf, totp) {
 		vi.ConsoleLine(markerRefused + "empty name")
 		a.status = "name required"
 		return
 	}
-	a.receipt(actEdit, a.m.entries[index].Name)
-	vi.ConsoleLine(markerEdited)
-	a.save()
+	staged := a.stageMutation()
+	if !staged.editEntry(index, a.add[0].buf, a.add[1].buf, a.add[2].buf, totp) {
+		vaultlib.ZeroEntries(staged.entries)
+		a.clearEntryFields()
+		a.mutSel = -1
+		a.m.scr = scrList
+		vi.ConsoleLine(markerRefused + "edit")
+		a.status = "edit refused"
+		return
+	}
+	if !a.publishMutation(staged) {
+		a.status = "save refused — edit not published"
+		return
+	}
+	a.clearEntryFields()
+	a.mutSel = -1
 	a.m.scr = scrList
 	a.status = ""
+	a.receipt(actEdit, a.m.entries[index].Name)
+	vi.ConsoleLine(markerEdited)
 }
 
 // keyDelete is the confirm face's whole contract: y yes, n/escape no. Any
@@ -697,9 +717,12 @@ func (a *app) cancelDelete() {
 	vi.ConsoleLine(markerDeleteCancel)
 }
 
-// commitDelete removes exactly the row the prompt was armed over. The name
-// copy exists only long enough to write the audit row after the entry's own
-// bytes have been wiped; the serial marker carries no name.
+// commitDelete stages exactly the row removal the prompt was armed over and
+// publishes that staged vault before any live session state changes. Only a
+// successful durable write removes the row, writes the audit row, and prints
+// the success marker; a refused write leaves the confirm armed for retry or
+// an explicit cancel. The name copy exists only long enough to write the
+// audit row after publication; the serial marker carries no name.
 func (a *app) commitDelete() {
 	index := a.mutSel
 	if index < 0 || index >= len(a.m.entries) {
@@ -709,7 +732,9 @@ func (a *app) commitDelete() {
 		return
 	}
 	name := append([]byte(nil), a.m.entries[index].Name...)
-	if !a.m.deleteEntry(index) {
+	staged := a.stageMutation()
+	if !staged.deleteEntry(index) {
+		vaultlib.ZeroEntries(staged.entries)
 		vaultlib.Zero(name)
 		a.mutSel = -1
 		a.m.scr = scrList
@@ -717,13 +742,17 @@ func (a *app) commitDelete() {
 		a.status = "delete refused"
 		return
 	}
+	if !a.publishMutation(staged) {
+		vaultlib.Zero(name)
+		a.status = "save refused — delete not published"
+		return
+	}
 	a.mutSel = -1
+	a.m.scr = scrList
+	a.status = ""
 	a.receipt(actDelete, name)
 	vaultlib.Zero(name)
 	vi.ConsoleLine(markerDeleted)
-	a.save()
-	a.m.scr = scrList
-	a.status = ""
 }
 
 // receipt appends one row to the vault's own receipts file: time, action,

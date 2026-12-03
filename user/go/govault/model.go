@@ -305,6 +305,30 @@ func zeroEntry(e *vaultlib.Entry) {
 	vaultlib.Zero(e.Totp)
 }
 
+// cloneEntries deep-copies the rows for a staged mutation. Save-then-commit
+// publishes this copy first; the live rows stay intact until the durable
+// write succeeds, and whichever copy is retired is zeroed by its owner.
+func cloneEntries(entries []vaultlib.Entry) []vaultlib.Entry {
+	out := make([]vaultlib.Entry, len(entries))
+	for i := range entries {
+		out[i].Name = append([]byte(nil), entries[i].Name...)
+		out[i].Secret = append([]byte(nil), entries[i].Secret...)
+		out[i].Note = append([]byte(nil), entries[i].Note...)
+		out[i].Totp = append([]byte(nil), entries[i].Totp...)
+	}
+	return out
+}
+
+// cloneShown copies reveal state for the staged model. Reveal indexes are row
+// state, so a failed publish must not shift or drop the live map.
+func cloneShown(shown map[int]bool) map[int]bool {
+	out := make(map[int]bool, len(shown))
+	for i, up := range shown {
+		out[i] = up
+	}
+	return out
+}
+
 // entryFieldsValid is the shared mutation bound: a required bounded name and
 // bounded optional fields. The TOTP text is canonical already — intake owns
 // that parse, just as addEntry documents.
