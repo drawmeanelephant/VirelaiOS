@@ -10,8 +10,11 @@ import (
 
 // DirEntry is one directory listing item returned by FS.List.
 type DirEntry struct {
-	Name  string
-	IsDir bool
+	Name        string
+	IsDir       bool
+	Size        uint64
+	Mode        uint32
+	Unsupported bool
 }
 
 // FS abstracts the guest /host file channel for FLINT and provides an
@@ -175,7 +178,13 @@ func (GuestFS) List(dir string) ([]DirEntry, error) {
 	if items, err := vi.ListDirAt(CanonShareDir(dir)); err == nil {
 		out := make([]DirEntry, 0, len(items))
 		for _, it := range items {
-			out = append(out, DirEntry{Name: it.Name, IsDir: it.IsDir})
+			out = append(out, DirEntry{
+				Name:        it.Name,
+				IsDir:       it.IsDir,
+				Size:        it.Size,
+				Mode:        it.Mode,
+				Unsupported: !it.IsDir && it.Kind > 1,
+			})
 		}
 		sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 		return out, nil
@@ -219,8 +228,10 @@ func (GuestFS) Exists(path string) bool {
 
 // MemFS is an in-memory FS implementation for host unit tests.
 type MemFS struct {
-	Files map[string][]byte
-	Dirs  map[string]bool
+	Files       map[string][]byte
+	Dirs        map[string]bool
+	Unsupported map[string]bool
+	Modes       map[string]uint32
 	// BeforeWrite, when set, runs before each mutating operation. Tests use
 	// it to inject a deterministic crash window between store writes.
 	BeforeWrite func(op, path string) error
@@ -229,8 +240,10 @@ type MemFS struct {
 // NewMemFS returns an empty in-memory FS with /host present.
 func NewMemFS() *MemFS {
 	return &MemFS{
-		Files: map[string][]byte{},
-		Dirs:  map[string]bool{"/host": true},
+		Files:       map[string][]byte{},
+		Dirs:        map[string]bool{"/host": true},
+		Unsupported: map[string]bool{},
+		Modes:       map[string]uint32{},
 	}
 }
 
@@ -350,6 +363,7 @@ func (m *MemFS) List(dir string) ([]DirEntry, error) {
 	}
 	prefix := dir + "/"
 	children := map[string]bool{} // name -> isDir
+	extra := map[string]DirEntry{}
 	foundDir := m.Dirs[dir]
 	for p := range m.Dirs {
 		if strings.HasPrefix(p, prefix) {
@@ -362,6 +376,16 @@ func (m *MemFS) List(dir string) ([]DirEntry, error) {
 				children[rest[:i]] = true
 			} else {
 				children[rest] = true
+			}
+		}
+	}
+	for p := range m.Unsupported {
+		if strings.HasPrefix(p, prefix) {
+			foundDir = true
+			rest := p[len(prefix):]
+			if rest != "" && strings.IndexByte(rest, '/') < 0 {
+				children[rest] = false
+				extra[rest] = DirEntry{Unsupported: true}
 			}
 		}
 	}
@@ -386,7 +410,18 @@ func (m *MemFS) List(dir string) ([]DirEntry, error) {
 	}
 	out := make([]DirEntry, 0, len(children))
 	for name, isDir := range children {
-		out = append(out, DirEntry{Name: name, IsDir: isDir})
+		e := DirEntry{Name: name, IsDir: isDir}
+		if x, ok := extra[name]; ok {
+			e.Unsupported = x.Unsupported
+		}
+		child := prefix + name
+		if body, ok := m.Files[child]; ok {
+			e.Size = uint64(len(body))
+		}
+		if mode, ok := m.Modes[child]; ok {
+			e.Mode = mode
+		}
+		out = append(out, e)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
@@ -400,6 +435,10 @@ func (m *MemFS) Remove(path string) error {
 		}
 	}
 	if _, ok := m.Files[path]; !ok {
+		if m.Unsupported[path] {
+			delete(m.Unsupported, path)
+			return nil
+		}
 		if !m.Dirs[path] {
 			return newFSErr("remove", path, vi.ErrFileNotFound)
 		}
@@ -407,6 +446,7 @@ func (m *MemFS) Remove(path string) error {
 		return nil
 	}
 	delete(m.Files, path)
+	delete(m.Modes, path)
 	return nil
 }
 
@@ -415,8 +455,10 @@ func (m *MemFS) Exists(path string) bool {
 	if m.Dirs[path] {
 		return true
 	}
-	_, ok := m.Files[path]
-	return ok
+	if _, ok := m.Files[path]; ok {
+		return true
+	}
+	return m.Unsupported[path]
 }
 
 // EnsureDirAll creates path and its missing parents.

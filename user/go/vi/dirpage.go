@@ -75,6 +75,7 @@ const (
 	metaSizeOff      = 24
 	metaCtimeSecOff  = 64
 	metaCtimeNsecOff = 72
+	metaHostModeOff  = 80
 )
 
 // DirItem is one listing row: the name plus the metadata fields a
@@ -87,6 +88,8 @@ type DirItem struct {
 	Size      uint64
 	CtimeSec  int64
 	CtimeNsec uint32
+	Kind      uint32
+	Mode      uint32
 }
 
 // ErrTreeLimit is the named refusal for a directory too large to list
@@ -154,6 +157,8 @@ func dirPages(token uint64) ([]DirItem, int64) {
 				Size:      binary.LittleEndian.Uint64(e.meta[metaSizeOff:]),
 				CtimeSec:  int64(binary.LittleEndian.Uint64(e.meta[metaCtimeSecOff:])),
 				CtimeNsec: binary.LittleEndian.Uint32(e.meta[metaCtimeNsecOff:]),
+				Kind:      binary.LittleEndian.Uint32(e.meta[metaKindOff:]),
+				Mode:      binary.LittleEndian.Uint32(e.meta[metaHostModeOff:]),
 			})
 		}
 		if page.end == 1 {
