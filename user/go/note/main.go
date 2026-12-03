@@ -118,6 +118,8 @@ const (
 	markerFind        = "note: find '"
 	markerFindMiss    = "note: find miss '"
 	markerResize      = "note: resize relayout"
+	markerPointer     = "note: pointer line="
+	markerWheel       = "note: wheel top="
 	markerClose       = "note: win_close"
 	markerDrop        = "note: drop "
 	markerPresents    = "note: presents n="
@@ -354,7 +356,7 @@ func main() {
 			vi.ConsoleLine(markerExiting + vi.Itoa64(0))
 			a.ta.CloseAndExit(0)
 		case tabapp.ActionResized:
-			a.top = a.buf.Follow(a.top, a.rowsIn())
+			a.relayout()
 			a.draw()
 			a.flushFindLog()
 			vi.ConsoleLine(markerResize)
@@ -363,8 +365,7 @@ func main() {
 			// loop cannot distinguish a save (frame change, not an edit)
 			// from typing, and setting it here re-dirtied the buffer on
 			// Ctrl-S and dirtied it on a plain arrow press.
-			if a.key(ev) {
-				a.top = a.buf.Follow(a.top, a.rowsIn())
+			if a.input(ev) {
 				a.draw()
 				a.flushFindLog()
 				a.publish()
@@ -520,8 +521,8 @@ func (a *app) findScan(pat string) int {
 	return len(a.hits)
 }
 
-// findShow lands the caret on hit i — the overlay picked the ordinal, the
-// draw scrolls it into view through the usual Follow. The marker waits on
+// findShow lands the caret on hit i — the overlay picked the ordinal, and the
+// input path's caret-reveal rule scrolls it into view. The marker waits on
 // findLog so it prints after the frame that shows the hit.
 func (a *app) findShow(i int) {
 	a.buf.SetCursor(a.hits[i])
@@ -760,9 +761,19 @@ func (a *app) colsIn() int {
 // delete remove; the arrows move the caret. Tab inserts nothing (insertionFor
 // rejects it, because the WM owns that chord) despite reading like a text key.
 // Every other chord belongs to the WM and is left alone.
-func (a *app) key(ev vi.Event) bool {
+func (a *app) key(ev vi.Event) bool { return a.keyEffect(ev).repaint }
+
+type keyResult struct {
+	repaint bool
+	reveal  bool
+}
+
+// keyEffect separates a repaint from caret reveal: save and find chrome repaint
+// without meaning "jump the wheel-scrolled viewport back to the caret", while
+// caret movement, edits, and a successful find step do.
+func (a *app) keyEffect(ev vi.Event) keyResult {
 	if ev.Kind != vi.EvKeyDown {
-		return false
+		return keyResult{}
 	}
 	if a.find.Open {
 		// The bar owns the keyboard while it is up — Escape dismisses,
@@ -770,43 +781,54 @@ func (a *app) key(ev vi.Event) bool {
 		// does not take is swallowed, not typed into the document.
 		k, ok := appkit.NormalizeKey(ev)
 		if !ok {
-			return false
+			return keyResult{}
 		}
-		return a.find.OnKey(k)
+		before := a.buf.Cursor()
+		repaint := a.find.OnKey(k)
+		reveal := repaint && (a.buf.Cursor() != before ||
+			(k.Named() == appkit.NamedEnter && a.find.Total > 0))
+		return keyResult{repaint: repaint, reveal: reveal}
 	}
 	if isSave(ev) {
 		vi.ConsoleLine(a.save())
 		vi.ConsoleLine(a.cursorMarker())
-		return true
+		return keyResult{repaint: true}
 	}
 	if isFind(ev) {
 		a.find.Present()
 		a.findLog = markerFindBar
-		return true
+		return keyResult{repaint: true}
 	}
 	if ev.Flags&modCtrl != 0 {
-		return false
+		return keyResult{}
 	}
 	switch ev.Arg0 {
 	case hidLeft:
-		return a.buf.Left()
+		moved := a.buf.Left()
+		return keyResult{repaint: moved, reveal: moved}
 	case hidRight:
-		return a.buf.Right()
+		moved := a.buf.Right()
+		return keyResult{repaint: moved, reveal: moved}
 	case hidUp:
-		return a.buf.Up()
+		moved := a.buf.Up()
+		return keyResult{repaint: moved, reveal: moved}
 	case hidDown:
-		return a.buf.Down()
+		moved := a.buf.Down()
+		return keyResult{repaint: moved, reveal: moved}
 	}
 	if ev.Arg1 == codeBackspace {
-		return a.edit(a.buf.Backspace())
+		changed := a.edit(a.buf.Backspace())
+		return keyResult{repaint: changed, reveal: changed}
 	}
 	if ev.Arg1 == codeDelete {
-		return a.edit(a.buf.Delete())
+		changed := a.edit(a.buf.Delete())
+		return keyResult{repaint: changed, reveal: changed}
 	}
 	if ch, ok := insertionFor(ev); ok {
-		return a.edit(a.buf.InsertRune(ch))
+		changed := a.edit(a.buf.InsertRune(ch))
+		return keyResult{repaint: changed, reveal: changed}
 	}
-	return false
+	return keyResult{}
 }
 
 // edit records a buffer mutation: the frame changed and the buffer is now
@@ -935,9 +957,8 @@ func (a *app) draw() {
 	a.drawText(textOrigin, 8, title, tok.Ink)
 
 	rows := a.rowsIn()
-	a.top = a.buf.Follow(a.top, rows)
 	cols := a.colsIn()
-	y := chromeH + 4
+	y := textY(0)
 	for _, row := range a.buf.View(a.top, rows, cols) {
 		a.drawText(textOrigin, y, row.Text, tok.Ink)
 		if row.Col >= 0 {
@@ -949,7 +970,7 @@ func (a *app) draw() {
 			if col > cols {
 				col = cols
 			}
-			a.fill(textOrigin+col*font.Advance(1), y, caretW, 8, tok.Caret)
+			a.fill(textX(col), y, caretW, 8, tok.Caret)
 		}
 		y += lineH
 	}
