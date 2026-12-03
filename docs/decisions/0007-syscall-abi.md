@@ -2,6 +2,40 @@
 
 Status: **accepted** · Date: 2026-08-10 · Milestone: three (claim 3594)
 
+## M219a amendment (2026-12-21, #4041): spawn-time resource ceilings on slot 28
+
+Slot 28 gains a versioned 48-byte spawn-control request, using the existing
+bit-63/x4/x5 marshalling channel. Version 1 remains exactly the 32-byte B1
+stream request. Version 2 is
+`[version:u32=2, flags:u32, sources:3*u64, mem_pages:u64, cpu_ticks:u64]`:
+the first 32 bytes carry the unchanged stream fields (the former reserved
+word is the v2 flag word), bit 0 marks an explicit memory-page ceiling and
+bit 1 marks an explicit CPU-tick ceiling. Other flag bits, a nonzero value
+whose bit is clear, an unsupported version/size pair, or any other exact
+size is `EINVAL`; an unreadable request is `EFAULT`. The shape is frozen at
+48 bytes and has no process-id field.
+
+Every EL0 child inherits the live calling parent's memory/CPU ceiling pair
+when no explicit override is supplied. An explicit override replaces only
+its dimension for the child created by that same invocation. Narrowing or
+equality needs no capability; widening a nonzero parent ceiling, including
+explicit zero (unlimited), requires `CAP_PROC_ADMIN` and otherwise returns
+`EACCES` before streams are reserved or the image is loaded. Authority is
+evaluated against the task resolved by `find_by_task(scheduler.current_id())`,
+never `process.current()` or a caller-supplied pid. A kernel/monitor spawn
+has no parent and remains unlimited unless a kernel-internal caller arms it.
+
+The loader applies the final pair after creating/binding the child and
+before stream commit plus task publication, so no user-mode instruction can
+execute before the ceilings exist. Loader backing pages are spawn work, not
+the child's dynamic charge; existing enforcement still begins with charged
+demand pages and CPU ticks after publication. `sys_setrlimit` (54) remains
+strictly self-only, and this amendment creates neither a mutable
+arbitrary-pid syscall nor a cgroup hierarchy. Because a ceiling is authority
+rather than advice, slot 54 is also a downward ratchet once that dimension is
+nonzero: lowering or restating it succeeds, while raising it or restoring
+zero/unlimited requires `CAP_PROC_ADMIN` and otherwise returns `EACCES`.
+
 ## B1 amendment (2026-10-01, #1868): bounded process standard streams
 
 This additive wire amendment is submitted for approval with B1. It uses
@@ -19,8 +53,9 @@ are unchanged. A3 owns the SDK/std adapter and C1 owns Oliver's actual CLI.
   physical console unless explicitly redirected.
 - **Spawn:** legacy slot 28 inherits all three caller bindings. Existing
   path/argv conventions remain unchanged. To supply bindings, set bit 63
-  of x3 (argc), x4 to a request pointer and x5 to exactly 32. Low argc bits
-  keep their existing bound. Without that bit, x4/x5 remain ignored.
+  of x3 (argc), x4 to a request pointer and x5 to exactly 32 for v1 (the later
+  M219a v2 request uses exactly 48). Low argc bits keep their existing
+  bound. Without that bit, x4/x5 remain ignored.
   The request is little-endian `[version:u32=1, reserved:u32=0,
   sources:3*u64]`, ordered stdin, stdout, stderr. Unsupported version,
   nonzero reserved or wrong size is `EINVAL`; a bad pointer is `EFAULT`.

@@ -1599,6 +1599,52 @@ pub fn take_exit_report() ?ExitReport {
 // Arc5 issue #246: per-process resource limits
 // ---------------------------------------------------------------------------
 
+/// M219a (#4041): the optional spawn-time ceiling overrides carried by the
+/// slot-28 v2 request. Null means "inherit the spawning parent's current
+/// ceiling"; a value means "arm exactly this ceiling". Zero remains the
+/// existing unlimited encoding. The overrides are narrowed/authorized at
+/// the syscall boundary before the loader runs; this write is the atomic
+/// application point inside process creation.
+pub const SpawnResourceOverrides = struct {
+    mem_pages: ?u64 = null,
+    cpu_ticks: ?u64 = null,
+    /// The syscall boundary's snapshot of the live caller's pair. Null means
+    /// a kernel-internal caller did not take one and the loader falls back to
+    /// the task spawn provenance (null provenance then means unlimited).
+    inherit_mem_pages: ?u64 = null,
+    inherit_cpu_ticks: ?u64 = null,
+};
+
+/// Arm a fresh child's memory/CPU ceilings BEFORE its task is published.
+/// The base is the recorded spawning parent's current pair (a kernel-context
+/// spawn has no parent and starts unlimited), then the slot-28 explicit
+/// overrides replace their dimension. The task cannot have run user code yet:
+/// every exec path calls this after `set_spawner` and before
+/// `scheduler.publish_task`. Loader backing pages are spawn work, not the
+/// child's dynamic charge; enforcement starts with the first user-mode
+/// instruction, which is the atomic boundary the ABI promises.
+pub fn arm_spawn_limits(id: usize, parent: ?usize, overrides: SpawnResourceOverrides) void {
+    if (id >= max_processes or processes[id].state == .free) return;
+    var mem_limit: u64 = 0;
+    var cpu_limit: u64 = 0;
+    if (overrides.inherit_mem_pages) |value| {
+        mem_limit = value;
+    } else if (parent) |parent_id| {
+        if (getrusage(parent_id)) |usage| mem_limit = usage.mem_limit;
+    }
+    if (overrides.inherit_cpu_ticks) |value| {
+        cpu_limit = value;
+    } else if (parent) |parent_id| {
+        if (getrusage(parent_id)) |usage| cpu_limit = usage.cpu_limit;
+    }
+    if (overrides.mem_pages) |value| mem_limit = value;
+    if (overrides.cpu_ticks) |value| cpu_limit = value;
+    const p = &processes[id];
+    p.mem_limit = mem_limit;
+    p.cpu_limit = cpu_limit;
+    p.mem_refused = false;
+}
+
 /// Set a per-process resource limit. type 0 = memory pages, type 1 = CPU ticks.
 /// Returns true on success, false on invalid type or process not found.
 pub fn setrlimit(id: usize, rtype: u64, value: u64) bool {

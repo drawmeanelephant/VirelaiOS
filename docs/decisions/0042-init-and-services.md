@@ -292,6 +292,17 @@ reaps status 141. Those statuses are ordinary child exits for restart
 policy, so `always`/`on-failure` still consume budgeted restarts and write
 the normal receipt.
 
+#### M219a kernel substrate amendment (2026-12-21, #4041)
+
+ADR 0007 now defines the kernel's atomic slot-28 v2 spawn-time ceiling
+request. It is the mechanism a supervisor can use to arm schema v2
+`mem.pages`/`cpu.ticks` before the child enters user mode, while preserving
+self-only slot 54 and without adding a mutable arbitrary-pid syscall. The
+schema meaning, bounds, restart identity rules, and refusal statuses above
+are unchanged; adopting the kernel request in init's launcher is a separate
+userland change, not retroactive evidence that the argv contract has already
+disappeared.
+
 A nonzero `log.bytes` captures the child's stdout (stream 1). The pinned
 Go runtime's fatal/pre-crash output also uses stream 1 on Virelai, so this
 captures Go panic output even though stream 2 remains inherited. Because
