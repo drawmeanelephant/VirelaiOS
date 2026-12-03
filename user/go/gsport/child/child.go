@@ -82,7 +82,12 @@ type Hooks struct {
 // gsport/fsys for the log-ring read.
 func GuestHooks() Hooks {
 	h := supervise.GuestHooks()
-	h.Exec = proc.Spawn
+	h.Exec = func(name string, ceilings supervise.ResourceCeilings, args ...string) (int64, error) {
+		if ceilings.MemPages != 0 || ceilings.CPUTicks != 0 {
+			return 0, errors.New("child: resource ceilings unsupported")
+		}
+		return proc.Spawn(name, args...)
+	}
 	h.Kill = func(pid uint64) int64 {
 		if err := proc.Kill(int64(pid)); err != nil {
 			var ae *abi.Error

@@ -292,7 +292,7 @@ reaps status 141. Those statuses are ordinary child exits for restart
 policy, so `always`/`on-failure` still consume budgeted restarts and write
 the normal receipt.
 
-#### M219a kernel substrate amendment (2026-12-21, #4041)
+#### M219a kernel substrate amendment (2026-12-02, #4041)
 
 ADR 0007 now defines the kernel's atomic slot-28 v2 spawn-time ceiling
 request. It is the mechanism a supervisor can use to arm schema v2
@@ -302,6 +302,18 @@ schema meaning, bounds, restart identity rules, and refusal statuses above
 are unchanged; adopting the kernel request in init's launcher is a separate
 userland change, not retroactive evidence that the argv contract has already
 disappeared.
+
+#### M219b userland adoption amendment (2026-12-03, #4042)
+
+INIT's supervisor now uses the slot-28 v2 request for managed spawns.
+`mem.pages`/`cpu.ticks` become flag-selected ceiling overrides in the same
+request that carries any stdout-capture stream binding, while the manifest
+argv is passed exactly with no trailing control element. The
+`__virelai_limit_v1` delivery contract is retired: service binaries are not
+required to parse it or self-arm, and the argv slot it consumed is restored.
+Schema-v2 grammar, bounds, document bytes, reload identity rules, refusal
+statuses, and output-tail behavior are unchanged; the kernel request, not
+service cooperation, arms the enforcement ceilings.
 
 A nonzero `log.bytes` captures the child's stdout (stream 1). The pinned
 Go runtime's fatal/pre-crash output also uses stream 1 on Virelai, so this

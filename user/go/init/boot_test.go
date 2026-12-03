@@ -12,22 +12,24 @@ import (
 )
 
 type fakeBoot struct {
-	now      int64
-	rows     []supervise.Process
-	launches []string
-	argv     [][]string
-	kills    []uint64
-	markers  []string
-	failExec bool
+	now       int64
+	rows      []supervise.Process
+	launches  []string
+	argv      [][]string
+	resources []supervise.ResourceCeilings
+	kills     []uint64
+	markers   []string
+	failExec  bool
 }
 
 func (f *fakeBoot) hooks() supervise.Hooks {
 	return supervise.Hooks{
 		Now:   func() int64 { return f.now },
 		Table: func() ([]supervise.Process, error) { return f.rows, nil },
-		Exec: func(binary string, args ...string) (int64, error) {
+		Exec: func(binary string, resources supervise.ResourceCeilings, args ...string) (int64, error) {
 			f.launches = append(f.launches, binary)
 			f.argv = append(f.argv, append([]string(nil), args...))
+			f.resources = append(f.resources, resources)
 			if f.failExec {
 				return -1, errors.New("exec")
 			}
@@ -446,8 +448,10 @@ func TestResourceFieldsReachSupervisor(t *testing.T) {
 	var capturePath string
 	var captureArgs []string
 	hooks := bf.hooks()
-	hooks.CaptureExec = func(binary, path string, args ...string) (int64, error) {
+	var captureResources supervise.ResourceCeilings
+	hooks.CaptureExec = func(binary, path string, resources supervise.ResourceCeilings, args ...string) (int64, error) {
 		capturePath = path
+		captureResources = resources
 		captureArgs = append([]string(nil), args...)
 		pid := int64(len(bf.rows) + 1)
 		bf.rows = append(bf.rows, supervise.Process{PID: pid, Running: true})
@@ -470,11 +474,10 @@ func TestResourceFieldsReachSupervisor(t *testing.T) {
 	if capturePath != supervise.CapturePath("leak") {
 		t.Fatalf("capture path = %q", capturePath)
 	}
-	if len(captureArgs) != 2 || captureArgs[0] != "leak" {
+	if len(captureArgs) != 1 || captureArgs[0] != "leak" {
 		t.Fatalf("capture args = %v", captureArgs)
 	}
-	mem, cpu, ok := supervise.ParseLimitArgument(captureArgs[1])
-	if !ok || mem != 384 || cpu != 900 {
-		t.Fatalf("mapped limit = %q", captureArgs[1])
+	if captureResources != (supervise.ResourceCeilings{MemPages: 384, CPUTicks: 900}) {
+		t.Fatalf("mapped resources = %+v", captureResources)
 	}
 }

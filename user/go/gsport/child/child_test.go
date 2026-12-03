@@ -32,7 +32,7 @@ func (f *fakeTable) hooks() Hooks {
 	return Hooks{
 		Sup: supervise.Hooks{
 			Now: func() int64 { return f.now },
-			Exec: func(name string, args ...string) (int64, error) {
+			Exec: func(name string, _ supervise.ResourceCeilings, args ...string) (int64, error) {
 				if f.execErr != nil {
 					return 0, f.execErr
 				}
