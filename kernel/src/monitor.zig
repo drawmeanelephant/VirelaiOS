@@ -17,6 +17,7 @@
 
 const std = @import("std");
 pub const alloc = @import("alloc.zig");
+pub const audit_journal = @import("audit_journal.zig"); // M217d (#4034): ADR 0062 self-cost benchmark behind `auditbench`
 pub const console = @import("console.zig");
 pub const esp_exec = @import("exec.zig"); // claim 6783: load a user program from the host share and enter it at EL0
 pub const svclock = @import("svclock.zig"); // claim 9498 follow-on: per-service-domain locks — commands take the kernel lock plus their domain(s)
@@ -325,8 +326,8 @@ pub const Command = struct {
 /// grows it 54 -> 55 (`sym`). Milestone twenty-two D5 (issue #328)
 /// grows it 55 -> 56 (`strace`). Milestone twenty-two D6 (issue #329)
 /// grows it 56 -> 57 (`ps`). M115a (issue #2460) grows it 78 -> 79
-/// (`vsock`).
-pub const registry_count: usize = 79; // 78 + `vsock` (M115a #2460)
+/// (`vsock`). M217d (issue #4034) grows it 79 -> 80 (`auditbench`).
+pub const registry_count: usize = 80; // 79 + `auditbench` (M217d #4034)
 
 /// `sym <file>` reads at most this many bytes for on-disk symtab inspection
 /// (M22 D3). ELF symbol tables live near the file tail; 64 KiB covers every
@@ -424,6 +425,7 @@ pub fn ensure_registry() []const Command {
             .{ .name = "find", .dom = svclock.dom_bit(.file), .help = "recursive file search with glob patterns ('find / -name \"*.BIN\"' — bounded 3 levels, 256 results)", .usage = "find <dir> -name <pattern>", .category = .storage, .min_args = 3, .max_args = 3, .handler = fs.cmd_find },
             .{ .name = "dmesg", .help = "system log viewer: last bytes of serial output (D12)", .usage = "dmesg", .category = .system, .handler = sys.cmd_dmesg },
             .{ .name = "time", .help = "command timing: measure elapsed ticks and wall-clock time (D13)", .usage = "time <command> [args...]", .category = .system, .min_args = 1, .handler = sys.cmd_time },
+            .{ .name = "auditbench", .help = "ADR 0062 audit self-cost benchmark: writer/non-event-guard/sustained-overhead/full-plane-drain measurements (M217d)", .usage = "auditbench", .category = .system, .max_args = 0, .handler = sys.cmd_auditbench },
             .{ .name = "which", .dom = svclock.dom_bit(.file), .help = "locate a command: shell builtin, monitor command, or host-share application (D16; HF6: the ESP is gone)", .usage = "which <name>", .category = .system, .min_args = 1, .max_args = 1, .handler = misc.cmd_which },
             .{ .name = "inventory", .dom = svclock.dom_bit(.file), .help = "list all installed applications from APPS.TXT with sizes and types (D16)", .usage = "inventory", .category = .storage, .handler = fs.cmd_inventory },
         };

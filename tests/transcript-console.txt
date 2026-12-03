@@ -89,6 +89,7 @@ system
   forensics   last-words recorder: on|off|dump|reset (off by default)
   dmesg       system log viewer: last bytes of serial output (D12)
   time        command timing: measure elapsed ticks and wall-clock time (D13)
+  auditbench  ADR 0062 audit self-cost benchmark: writer/non-event-guard/sustained-overhead/full-plane-drain measurements (M217d)
   which       locate a command: shell builtin, monitor command, or host-share application (D16; HF6: the ESP is gone)
 type 'help <command>' for details on a single command.
 type 'help <topic>' for a topic page (networking, windows, storage, graphics).

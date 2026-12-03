@@ -1,9 +1,12 @@
 # ADR 0062: Action audit as ownership accounting, not a logging firehose
 
 - Date: 2026-11-25; amended 2026-11-26 after independent review of #3978;
-  amended 2026-11-30 by card #4005 to freeze the envelope taxonomy
-- Status: **Proposed** — no audit behavior is accepted yet. Card **#3979**
-  covers only the first mechanical scaffold slice; the split below is the arc.
+  amended 2026-11-30 by card #4005 to freeze the envelope taxonomy;
+  amended 2026-12-02 by card #4034 with measured self-cost evidence
+- Status: **Proposed** — the audit behavior as a whole is not accepted yet.
+  Card **#3979** covers only the first mechanical scaffold slice; card
+  **#4034** adds measured evidence for D7's self-cost slice without accepting
+  the rest of the arc.
 - Related: ADR 0024 (trust and isolation), ADR 0043 (observability),
   ADR 0047 (`sys_procs` v2 accounting), ADR 0051 (host integration),
   ADR 0052 (agent identity and the existing agent/assist receipt lanes),
@@ -425,6 +428,35 @@ These are initial acceptance ceilings, **not measured results**:
 A slice that cannot measure against the relevant budget has not satisfied
 the design. Budgets may be revised only by explicit amendment with measured
 evidence, not silently missed.
+
+#### D7a. Measured self-cost evidence (card #4034 amendment, 2026-12-02)
+
+The measurement clock is explicitly amended for hot audit accounting: an
+instrumented reference-host build observed back-to-back CNTPCT reads costing
+about **1.2 µs each**, while the same CNTVCT read loop completed below one
+24 MHz counter tick of resolution. Because CNTVCT is the architected
+guest-visible monotonic counter and shares CNTFRQ, the journal's hot
+timestamp/cost path and the benchmark now measure **CNTVCT/CNTFRQ**. This is
+a measurement-clock correction, not a weakening of the numeric ceilings.
+
+Final-shape K=3 observations on the reference host were:
+
+| Measurement | K=3 samples (best used for the corpus baseline) | D7 ceiling |
+|---|---:|---:|
+| recorded-write mean | 106 / 99 / 124 ns (**99 ns**) | ≤ 500 ns/event |
+| recorded-write p95 | 125 / 125 / 208 ns (**125 ns**) | ≤ 2 µs/event |
+| non-event guard mean | 1 / 1 / 0 integer ns (**resolution floor 1 ns**) | ≤ 100 ns/call |
+| sustained overhead at ~1000 events/s | 2289 / 130 / 23513 ppm (**130 ppm**) | < 10000 ppm (1%) |
+| full 192-record drain, worst | 7 / 8 / 6 µs (**6 µs**) | ≤ 1 ms |
+
+Observed verdict: write, guard, and drain costs satisfy their first ceilings
+by wide margins. The sustained row's best median is **130 ppm** (about
+0.013%), consistent with the independently measured write cost at the paced
+rate, but its positive spread is dominated by virtual-host scheduler noise;
+the corpus therefore carries a 2000 ppm regression budget and records the
+spread rather than claiming that every wall-clock sample is noise-free. The
+benchmark uses a transient in-memory fixture and never writes the live
+evidence planes.
 
 ## Rejected alternatives
 

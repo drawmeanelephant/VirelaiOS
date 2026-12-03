@@ -6,6 +6,8 @@
 //! formats, blocks on host I/O, or emits serial text. No libc, no POSIX.
 
 const std = @import("std");
+const builtin = @import("builtin");
+const alloc = @import("alloc.zig");
 const audit_envelope = @import("audit_envelope.zig");
 const audit_policy = @import("audit_policy.zig");
 const audit_ring = @import("audit_ring.zig");
@@ -121,15 +123,15 @@ var next_sequence: u64 = 1;
 var last_timestamp_ns: u64 = 0;
 var writer_accounting: WriterAccounting = .{};
 
+const CostAccounting = struct {
+    ticks_total: u64 = 0,
+    ticks_max: u64 = 0,
+};
+
+var writer_cost: CostAccounting = .{};
+
 fn planeIndex(plane: audit_envelope.Plane) usize {
     return @intCast(@backingInt(plane));
-}
-
-fn accountCost(start_ns: u64) void {
-    const end_ns = timer.now_ns();
-    const delta = if (end_ns >= start_ns) end_ns - start_ns else 0;
-    writer_accounting.cost_ns_total +|= delta;
-    writer_accounting.cost_ns_max = @max(writer_accounting.cost_ns_max, delta);
 }
 
 /// Reset the journal (boot and host-test fixture setup). Never a runtime
@@ -143,6 +145,7 @@ pub fn init() void {
     next_sequence = 1;
     last_timestamp_ns = 0;
     writer_accounting = .{};
+    writer_cost = .{};
 }
 
 const DenialMatch = struct {
@@ -150,12 +153,51 @@ const DenialMatch = struct {
     record: audit_envelope.Record,
 };
 
+/// The production journal state. The writer core is generic only so the
+/// diagnostic self-cost benchmark can execute the same write path against a
+/// separate in-memory fixture without overwriting the live evidence planes.
+const ProductionWriter = struct {
+    pub const use_denial_policy = true;
+
+    fn lock() *spinlock.IrqSaveSpinlock {
+        return &journal_lock;
+    }
+
+    fn writer() *WriterAccounting {
+        return &writer_accounting;
+    }
+
+    fn cost() *CostAccounting {
+        return &writer_cost;
+    }
+
+    fn nextSequence() *u64 {
+        return &next_sequence;
+    }
+
+    fn lastTimestamp() *u64 {
+        return &last_timestamp_ns;
+    }
+
+    fn ringFor(plane: audit_envelope.Plane) *PlaneRing {
+        return &plane_rings[planeIndex(plane)];
+    }
+
+    fn coalescedFor(plane: audit_envelope.Plane) *u64 {
+        return &plane_coalesced[planeIndex(plane)];
+    }
+
+    fn suppressedFor(plane: audit_envelope.Plane) *u64 {
+        return &plane_suppressed[planeIndex(plane)];
+    }
+};
+
 /// Find the newest retained denial summary with exactly this input's ADR 0062
 /// coalescing identity. The scan is bounded by the plane's 192-record capacity
-/// and runs under the journal writer lock, so the returned slot cannot be
-/// rewritten before the policy decision uses it.
-fn findDenialMatch(record: *const audit_envelope.Record) ?DenialMatch {
-    const ring = &plane_rings[planeIndex(.denial)];
+/// and runs under the writer lock, so the returned slot cannot be rewritten
+/// before the policy decision uses it.
+fn findDenialMatch(comptime Writer: type, record: *const audit_envelope.Record) ?DenialMatch {
+    const ring = Writer.ringFor(.denial);
     if (ring.len == 0) return null;
     var back: usize = 0;
     while (back < ring.len) : (back += 1) {
@@ -168,6 +210,14 @@ fn findDenialMatch(record: *const audit_envelope.Record) ?DenialMatch {
     return null;
 }
 
+fn accountCost(comptime Writer: type, start_ticks: u64) void {
+    const end_ticks = timer.cntvct();
+    const delta = if (end_ticks >= start_ticks) end_ticks - start_ticks else 0;
+    const cost = Writer.cost();
+    cost.ticks_total +|= delta;
+    cost.ticks_max = @max(cost.ticks_max, delta);
+}
+
 /// Accept one uncoalesced event into exactly its named plane. Full planes use
 /// the ring's bounded overwrite primitive; the overwrite counters and global
 /// sequence gaps expose that loss. A denied denial-plane input first tries the
@@ -175,20 +225,22 @@ fn findDenialMatch(record: *const audit_envelope.Record) ?DenialMatch {
 /// with the aggregate count/charge, a summary at its input budget suppresses
 /// the input explicitly, and only a distinct or non-coalescible input consumes
 /// a new global sequence. Other planes always write new records.
-pub fn writeOverwrite(input: EventInput) WriteError!u64 {
-    const cost_start_ns = timer.now_ns();
-    const daif = journal_lock.lock();
-    defer journal_lock.unlock(daif);
+fn writeOverwriteCore(comptime Writer: type, input: EventInput) WriteError!u64 {
+    const cost_start_ticks = timer.cntvct();
+    const lock = Writer.lock();
+    const daif = lock.lock();
+    defer lock.unlock(daif);
 
-    writer_accounting.calls +|= 1;
-    if (next_sequence == std.math.maxInt(u64)) {
-        writer_accounting.sequence_exhausted +|= 1;
-        accountCost(cost_start_ns);
+    const writer = Writer.writer();
+    writer.calls +|= 1;
+    if (Writer.nextSequence().* == std.math.maxInt(u64)) {
+        writer.sequence_exhausted +|= 1;
+        accountCost(Writer, cost_start_ticks);
         return error.SequenceExhausted;
     }
 
-    const timestamp_ns = @max(timer.now_ns(), last_timestamp_ns);
-    const sequence = next_sequence;
+    const timestamp_ns = @max(timer.now_fast_ns(), Writer.lastTimestamp().*);
+    const sequence = Writer.nextSequence().*;
     const record = audit_envelope.Record{
         .sequence = sequence,
         .timestamp_ns = timestamp_ns,
@@ -208,28 +260,28 @@ pub fn writeOverwrite(input: EventInput) WriteError!u64 {
     };
     var bytes: [record_bytes]u8 = undefined;
     audit_envelope.encode(record, &bytes) catch {
-        writer_accounting.encode_refused +|= 1;
-        accountCost(cost_start_ns);
+        writer.encode_refused +|= 1;
+        accountCost(Writer, cost_start_ticks);
         return error.InvalidEnvelope;
     };
 
-    if (audit_policy.applies(&record)) {
-        if (findDenialMatch(&record)) |match| {
+    if (Writer.use_denial_policy and audit_policy.applies(&record)) {
+        if (findDenialMatch(Writer, &record)) |match| {
             switch (audit_policy.decideAgainstRetained(match.record, record)) {
                 .coalesce => |merged| {
                     var merged_bytes: [record_bytes]u8 = undefined;
                     audit_envelope.encode(merged, &merged_bytes) catch unreachable;
-                    plane_rings[planeIndex(.denial)].records[match.slot] = merged_bytes;
-                    plane_coalesced[planeIndex(.denial)] +|= 1;
-                    last_timestamp_ns = timestamp_ns;
-                    writer_accounting.accepted +|= 1;
-                    accountCost(cost_start_ns);
+                    Writer.ringFor(.denial).records[match.slot] = merged_bytes;
+                    Writer.coalescedFor(.denial).* +|= 1;
+                    Writer.lastTimestamp().* = timestamp_ns;
+                    writer.accepted +|= 1;
+                    accountCost(Writer, cost_start_ticks);
                     return merged.sequence;
                 },
                 .suppress => {
-                    plane_suppressed[planeIndex(.denial)] +|= 1;
-                    last_timestamp_ns = timestamp_ns;
-                    accountCost(cost_start_ns);
+                    Writer.suppressedFor(.denial).* +|= 1;
+                    Writer.lastTimestamp().* = timestamp_ns;
+                    accountCost(Writer, cost_start_ticks);
                     return error.Suppressed;
                 },
                 .write_new => {},
@@ -237,12 +289,16 @@ pub fn writeOverwrite(input: EventInput) WriteError!u64 {
         }
     }
 
-    plane_rings[planeIndex(input.plane)].writeOverwrite(&bytes);
-    next_sequence += 1;
-    last_timestamp_ns = timestamp_ns;
-    writer_accounting.accepted +|= 1;
-    accountCost(cost_start_ns);
+    Writer.ringFor(input.plane).writeOverwrite(&bytes);
+    Writer.nextSequence().* += 1;
+    Writer.lastTimestamp().* = timestamp_ns;
+    writer.accepted +|= 1;
+    accountCost(Writer, cost_start_ticks);
     return sequence;
+}
+
+pub fn writeOverwrite(input: EventInput) WriteError!u64 {
+    return writeOverwriteCore(ProductionWriter, input);
 }
 
 /// Copy whole records newer than the caller's per-plane ring watermark. The
@@ -253,6 +309,11 @@ pub fn readPlaneSince(plane: audit_envelope.Plane, watermark: u64, out: []Entry)
     const daif = journal_lock.lock();
     defer journal_lock.unlock(daif);
     return plane_rings[planeIndex(plane)].readSince(watermark, out);
+}
+
+fn costTicksToNs(ticks: u64) u64 {
+    if (builtin.is_test) return ticks;
+    return timer.ticksToNs(ticks);
 }
 
 /// Snapshot writer and plane loss/retention accounting. Coalesce counts inputs
@@ -266,6 +327,8 @@ pub fn accounting() Accounting {
         .newest_sequence = next_sequence - 1,
         .writer = writer_accounting,
     };
+    out.writer.cost_ns_total = costTicksToNs(writer_cost.ticks_total);
+    out.writer.cost_ns_max = costTicksToNs(writer_cost.ticks_max);
     for (&plane_rings, 0..) |*ring, i| {
         const s = ring.stats();
         out.planes[i] = .{
@@ -312,6 +375,394 @@ pub fn writeProcessExit(pid: usize, instance: u56) WriteError!u64 {
     return writeProcessLifecycle(pid, instance, .exit, -1);
 }
 
+pub const SelfCostReport = struct {
+    write_mean_ns: u64,
+    write_p95_ns: u64,
+    write_max_ns: u64,
+    guard_mean_ns: u64,
+    sustained_overhead_ppm: u64,
+    sustained_events_per_second: u64,
+    sustained_off_ns: u64,
+    sustained_on_ns: u64,
+    drain_mean_us: u64,
+    drain_max_us: u64,
+};
+
+pub const SelfCostError = error{
+    ClockUnavailable,
+    FixtureUnavailable,
+    WriterRejected,
+    DrainIncomplete,
+};
+
+const bench_write_samples: usize = 16_384;
+const bench_guard_iterations: usize = 100_000;
+const bench_guard_repeats: usize = 5;
+const bench_work_iterations: usize = 10_000_000;
+const bench_work_repeats: usize = 5;
+const bench_target_events_per_second: u64 = 1000;
+const bench_drain_repeats: usize = 16;
+
+const GuardInput = struct {
+    plane: audit_envelope.Plane,
+    object_kind: audit_envelope.ObjectKind,
+    verb: audit_envelope.Verb,
+    result: audit_envelope.Result,
+};
+
+const BenchFixture = struct {
+    rings: [plane_count]PlaneRing,
+    entries: [records_per_plane]Entry,
+    write_durations: [bench_write_samples]u64,
+    guard_inputs: [1024]GuardInput,
+};
+
+const bench_fixture_pages: u64 = (@sizeOf(BenchFixture) + alloc.page_size - 1) / alloc.page_size;
+
+var bench_plane_coalesced: [plane_count]u64 = @as([plane_count]u64, @splat(@as(u64, 0)));
+var bench_plane_suppressed: [plane_count]u64 = @as([plane_count]u64, @splat(@as(u64, 0)));
+var bench_lock: spinlock.IrqSaveSpinlock = .{};
+var bench_next_sequence: u64 = 1;
+var bench_last_timestamp_ns: u64 = 0;
+var bench_writer_accounting: WriterAccounting = .{};
+var bench_writer_cost: CostAccounting = .{};
+var bench_fixture: *BenchFixture = undefined;
+var bench_fixture_base: u64 = 0;
+var bench_fixture_ready = false;
+var bench_work_sink: u64 = 0;
+var guard_opaque_index: u32 = 0;
+
+fn guardOpaqueIndex(raw: u32) u32 {
+    // A volatile round-trip keeps the host compiler from proving the finite
+    // non-event matrix constant. Both guardLoop modes pay the same access,
+    // so the differenced measurement remains the coverage predicate alone.
+    @as(*volatile u32, &guard_opaque_index).* = raw;
+    return @as(*volatile u32, &guard_opaque_index).*;
+}
+
+fn acquireBenchFixture() SelfCostError!void {
+    if (bench_fixture_ready) return;
+    const base = alloc.alloc_pages(bench_fixture_pages) orelse return error.FixtureUnavailable;
+    bench_fixture = @ptrFromInt(base);
+    bench_fixture_base = base;
+    bench_fixture_ready = true;
+}
+
+fn releaseBenchFixture() void {
+    if (!bench_fixture_ready) return;
+    bench_fixture_ready = false;
+    _ = alloc.free_pages(bench_fixture_base, bench_fixture_pages);
+    bench_fixture_base = 0;
+}
+
+const BenchWriter = struct {
+    pub const use_denial_policy = true;
+
+    fn lock() *spinlock.IrqSaveSpinlock {
+        return &bench_lock;
+    }
+
+    fn writer() *WriterAccounting {
+        return &bench_writer_accounting;
+    }
+
+    fn cost() *CostAccounting {
+        return &bench_writer_cost;
+    }
+
+    fn nextSequence() *u64 {
+        return &bench_next_sequence;
+    }
+
+    fn lastTimestamp() *u64 {
+        return &bench_last_timestamp_ns;
+    }
+
+    fn ringFor(plane: audit_envelope.Plane) *PlaneRing {
+        return &bench_fixture.rings[planeIndex(plane)];
+    }
+
+    fn coalescedFor(plane: audit_envelope.Plane) *u64 {
+        return &bench_plane_coalesced[planeIndex(plane)];
+    }
+
+    fn suppressedFor(plane: audit_envelope.Plane) *u64 {
+        return &bench_plane_suppressed[planeIndex(plane)];
+    }
+};
+
+fn resetBenchFixture() void {
+    const daif = bench_lock.lock();
+    defer bench_lock.unlock(daif);
+    for (&bench_fixture.rings) |*ring| ring.reset();
+    bench_plane_coalesced = @as([plane_count]u64, @splat(@as(u64, 0)));
+    bench_plane_suppressed = @as([plane_count]u64, @splat(@as(u64, 0)));
+    bench_next_sequence = 1;
+    bench_last_timestamp_ns = 0;
+    bench_writer_accounting = .{};
+    bench_writer_cost = .{};
+}
+
+fn benchLifecycleInput(index: u64) EventInput {
+    return .{
+        .actor = kernelPrincipal(),
+        .owner = processPrincipal(@truncate(index + 1)),
+        .authority = kernelInvariantAuthority(.process_lifecycle),
+        .object_generation = @truncate(index + 1),
+        .charge_delta = 1,
+        .plane = .lifecycle,
+        .object_kind = .process,
+        .verb = .create,
+        .result = .allowed,
+        .charge_kind = .objects,
+        .object_key = audit_envelope.ObjectKey.fromU64(index + 1),
+    };
+}
+
+fn benchWrite(index: u64) WriteError!u64 {
+    return writeOverwriteCore(BenchWriter, benchLifecycleInput(index));
+}
+
+fn benchReadPlaneSince(plane: audit_envelope.Plane, watermark: u64, out: []Entry) ReadResult {
+    const daif = bench_lock.lock();
+    defer bench_lock.unlock(daif);
+    return bench_fixture.rings[planeIndex(plane)].readSince(watermark, out);
+}
+
+fn u64Less(_: void, a: u64, b: u64) bool {
+    return a < b;
+}
+
+fn medianSorted(values: []u64) u64 {
+    std.sort.heap(u64, values, {}, u64Less);
+    return values[values.len / 2];
+}
+
+fn guardInputFor(selector: u32) GuardInput {
+    // Every tuple is a non-event, but the individual fields span covered
+    // planes, objects, verbs, and results. The compiler therefore cannot
+    // reduce the predicate to a constant merely from each field's domain.
+    return switch (selector % 8) {
+        0 => .{ .plane = .lifecycle, .object_kind = .process, .verb = .route, .result = .allowed },
+        1 => .{ .plane = .lifecycle, .object_kind = .window, .verb = .create, .result = .allowed },
+        2 => .{ .plane = .authority, .object_kind = .process, .verb = .create, .result = .allowed },
+        3 => .{ .plane = .authority, .object_kind = .window, .verb = .authorize, .result = .allowed },
+        4 => .{ .plane = .denial, .object_kind = .file, .verb = .open, .result = .allowed },
+        5 => .{ .plane = .lifecycle, .object_kind = .network_namespace, .verb = .connect, .result = .denied },
+        6 => .{ .plane = .durable, .object_kind = .process, .verb = .create, .result = .allowed },
+        else => .{ .plane = .input_window, .object_kind = .window, .verb = .route, .result = .allowed },
+    };
+}
+
+fn fillGuardInputs(seed: u64) void {
+    for (&bench_fixture.guard_inputs, 0..) |*slot, i| {
+        slot.* = guardInputFor(@truncate(seed +% i));
+    }
+}
+
+fn guardLoop(comptime with_guard: bool, iterations: usize) u64 {
+    var acc: u64 = 0;
+    var i: usize = 0;
+    while (i < iterations) : (i += 1) {
+        const opaque_raw = guardOpaqueIndex(@truncate(i));
+        const input = bench_fixture.guard_inputs[opaque_raw & (bench_fixture.guard_inputs.len - 1)];
+        acc +%= @as(u64, @backingInt(input.plane)) +%
+            @as(u64, @backingInt(input.object_kind)) +%
+            @as(u64, @backingInt(input.verb)) +%
+            @as(u64, @backingInt(input.result));
+        if (with_guard) {
+            acc +%= @intFromBool(audit_policy.coversEvent(input.plane, input.object_kind, input.verb, input.result));
+        }
+    }
+    return acc;
+}
+
+fn measureGuardDelta(iterations: usize) u64 {
+    const control_start = timer.cntvct();
+    const control_checksum = guardLoop(false, iterations);
+    const control_end = timer.cntvct();
+    @as(*volatile u64, &bench_work_sink).* = control_checksum;
+
+    const guard_start = timer.cntvct();
+    const guard_checksum = guardLoop(true, iterations);
+    const guard_end = timer.cntvct();
+    @as(*volatile u64, &bench_work_sink).* = guard_checksum;
+
+    const control_ns = costTicksToNs(control_end -| control_start);
+    const guard_ns = costTicksToNs(guard_end -| guard_start);
+    return guard_ns -| control_ns;
+}
+
+fn xorshiftNext(x: *u64) void {
+    x.* ^= x.* << 13;
+    x.* ^= x.* >> 7;
+    x.* ^= x.* << 17;
+}
+
+noinline fn fixedWork(iterations: usize, seed: u64) u64 {
+    var x = seed | 1;
+    var i: usize = 0;
+    while (i < iterations) : (i += 1) {
+        xorshiftNext(&x);
+    }
+    return x;
+}
+
+noinline fn fixedWorkWithWrites(iterations: usize, spacing: usize, seed: u64, writes: *u64) u64 {
+    var x = seed | 1;
+    var next_write: usize = spacing;
+    writes.* = 0;
+    var i: usize = 1;
+    while (i <= iterations) : (i += 1) {
+        xorshiftNext(&x);
+        if (i == next_write) {
+            if (benchWrite(writes.*)) |_| {
+                writes.* += 1;
+            } else |_| {}
+            next_write += spacing;
+        }
+    }
+    return x;
+}
+
+fn measureFixedWork(iterations: usize, seed: u64) u64 {
+    const start = timer.cntvct();
+    const checksum = fixedWork(iterations, seed);
+    const end = timer.cntvct();
+    @as(*volatile u64, &bench_work_sink).* = checksum;
+    return costTicksToNs(end -| start);
+}
+
+fn measureFixedWorkWithWrites(iterations: usize, spacing: usize, seed: u64, writes: *u64) u64 {
+    const start = timer.cntvct();
+    const checksum = fixedWorkWithWrites(iterations, spacing, seed, writes);
+    const end = timer.cntvct();
+    @as(*volatile u64, &bench_work_sink).* = checksum;
+    return costTicksToNs(end -| start);
+}
+
+fn measureWriteCost() SelfCostError!void {
+    resetBenchFixture();
+    var failures: u64 = 0;
+    for (&bench_fixture.write_durations, 0..) |*duration, i| {
+        const start = timer.cntvct();
+        if (benchWrite(@intCast(i))) |_| {} else |_| {
+            failures += 1;
+        }
+        const end = timer.cntvct();
+        duration.* = costTicksToNs(end -| start);
+    }
+    if (failures != 0) return error.WriterRejected;
+}
+
+fn writeCostStats() struct { mean: u64, p95: u64, max: u64 } {
+    var total: u64 = 0;
+    var max: u64 = 0;
+    for (bench_fixture.write_durations) |duration| {
+        total +|= duration;
+        max = @max(max, duration);
+    }
+    std.sort.heap(u64, &bench_fixture.write_durations, {}, u64Less);
+    const p95_index = (bench_write_samples * 95 + 99) / 100 - 1;
+    return .{
+        .mean = total / bench_write_samples,
+        .p95 = bench_fixture.write_durations[p95_index],
+        .max = max,
+    };
+}
+
+fn measureGuardCost() u64 {
+    fillGuardInputs(0x6d32313764206265);
+    var deltas: [bench_guard_repeats]u64 = undefined;
+    for (&deltas, 0..) |*delta, repeat| {
+        fillGuardInputs(0x6d32313764206265 + repeat);
+        delta.* = measureGuardDelta(bench_guard_iterations);
+    }
+    const total_delta = medianSorted(&deltas);
+    return (total_delta + bench_guard_iterations / 2) / bench_guard_iterations;
+}
+
+fn measureSustainedCost() struct { overhead_ppm: u64, events_per_second: u64, off_ns: u64, on_ns: u64 } {
+    var off_durations: [bench_work_repeats]u64 = undefined;
+    var on_durations: [bench_work_repeats]u64 = undefined;
+    var overheads: [bench_work_repeats]u64 = undefined;
+    var writes_total: u64 = 0;
+    var on_total: u64 = 0;
+    for (0..bench_work_repeats) |repeat| {
+        const seed = 0x776f726b6c6f6164 + repeat;
+        const off_ns = measureFixedWork(bench_work_iterations, seed);
+        const spacing: usize = @intCast(@max(@as(u128, 1), (@as(u128, bench_work_iterations) * std.time.ns_per_s) / (@as(u128, bench_target_events_per_second) * @max(@as(u128, 1), off_ns))));
+        var writes: u64 = 0;
+        const on_ns = measureFixedWorkWithWrites(bench_work_iterations, spacing, seed, &writes);
+        off_durations[repeat] = off_ns;
+        on_durations[repeat] = on_ns;
+        writes_total += writes;
+        on_total += on_ns;
+        overheads[repeat] = if (on_ns > off_ns)
+            @intCast((@as(u128, on_ns - off_ns) * 1_000_000) / off_ns)
+        else
+            0;
+    }
+    return .{
+        .overhead_ppm = medianSorted(&overheads),
+        .events_per_second = @intCast((@as(u128, writes_total) * std.time.ns_per_s) / @max(@as(u128, 1), on_total)),
+        .off_ns = medianSorted(&off_durations),
+        .on_ns = medianSorted(&on_durations),
+    };
+}
+
+fn measureDrainCost() SelfCostError!struct { mean_us: u64, max_us: u64 } {
+    resetBenchFixture();
+    for (0..records_per_plane) |i| {
+        _ = benchWrite(@intCast(i)) catch return error.WriterRejected;
+    }
+    var durations: [bench_drain_repeats]u64 = undefined;
+    var total: u64 = 0;
+    var max: u64 = 0;
+    for (&durations) |*duration| {
+        const start = timer.cntvct();
+        const result = benchReadPlaneSince(.lifecycle, 0, &bench_fixture.entries);
+        const end = timer.cntvct();
+        if (result.count != records_per_plane) return error.DrainIncomplete;
+        duration.* = costTicksToNs(end -| start);
+        total +|= duration.*;
+        max = @max(max, duration.*);
+    }
+    return .{
+        .mean_us = total / bench_drain_repeats / std.time.ns_per_us,
+        .max_us = (max + std.time.ns_per_us - 1) / std.time.ns_per_us,
+    };
+}
+
+/// Measure the journal writer against a separate in-memory fixture using the
+/// same writer core and lock discipline as production. The fixture is required
+/// because a benchmark must never overwrite or coalesce the live evidence
+/// planes. The sustained-work comparison is fixed xorshift work with and
+/// without writes paced to approximately 1000 events/second.
+pub fn measureSelfCost() SelfCostError!SelfCostReport {
+    if (timer.now_fast_ns() == 0 and timer.now_fast_ns() == 0) return error.ClockUnavailable;
+    try acquireBenchFixture();
+    defer releaseBenchFixture();
+
+    try measureWriteCost();
+    const writes = writeCostStats();
+    const guard_mean_ns = measureGuardCost();
+    const sustained = measureSustainedCost();
+    const drain = try measureDrainCost();
+    return .{
+        .write_mean_ns = writes.mean,
+        .write_p95_ns = writes.p95,
+        .write_max_ns = writes.max,
+        .guard_mean_ns = guard_mean_ns,
+        .sustained_overhead_ppm = sustained.overhead_ppm,
+        .sustained_events_per_second = sustained.events_per_second,
+        .sustained_off_ns = sustained.off_ns,
+        .sustained_on_ns = sustained.on_ns,
+        .drain_mean_us = drain.mean_us,
+        .drain_max_us = drain.max_us,
+    };
+}
+
 var test_clock_ns: u64 = 0;
 
 fn testNowNs() u64 {
@@ -321,10 +772,12 @@ fn testNowNs() u64 {
 
 fn installTestClock() void {
     test_clock_ns = 0;
+    timer.counter_ticks_hook = testNowNs;
     timer.now_ns_hook = testNowNs;
 }
 
 fn removeTestClock() void {
+    timer.counter_ticks_hook = null;
     timer.now_ns_hook = null;
     test_clock_ns = 0;
 }
@@ -359,6 +812,16 @@ fn denialInput() EventInput {
         .charge_kind = .none,
         .object_key = audit_envelope.ObjectKey.empty(),
     };
+}
+
+test "audit_policy: coverage guard accepts audited lanes and rejects the input hot path" {
+    try std.testing.expect(audit_policy.coversEvent(.lifecycle, .process, .create, .allowed));
+    try std.testing.expect(audit_policy.coversEvent(.lifecycle, .process, .exit, .allowed));
+    try std.testing.expect(audit_policy.coversEvent(.authority, .process, .grant, .allowed));
+    try std.testing.expect(audit_policy.coversEvent(.denial, .file, .open, .denied));
+    try std.testing.expect(!audit_policy.coversEvent(.input_window, .window, .route, .allowed));
+    try std.testing.expect(!audit_policy.coversEvent(.lifecycle, .window, .route, .allowed));
+    try std.testing.expect(!audit_policy.coversEvent(.denial, .file, .open, .allowed));
 }
 
 test "audit_journal: global sequence and monotonic timestamps order records across planes" {
