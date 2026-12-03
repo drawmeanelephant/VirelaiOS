@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const audit_envelope = @import("audit_envelope.zig");
+const audit_policy = @import("audit_policy.zig");
 const audit_ring = @import("audit_ring.zig");
 const spinlock = @import("spinlock.zig");
 const timer = @import("timer.zig");
@@ -84,6 +85,7 @@ pub const EventInput = struct {
 pub const WriteError = error{
     InvalidEnvelope,
     SequenceExhausted,
+    Suppressed,
 };
 
 pub const WriterAccounting = struct {
@@ -143,10 +145,36 @@ pub fn init() void {
     writer_accounting = .{};
 }
 
+const DenialMatch = struct {
+    slot: usize,
+    record: audit_envelope.Record,
+};
+
+/// Find the newest retained denial summary with exactly this input's ADR 0062
+/// coalescing identity. The scan is bounded by the plane's 192-record capacity
+/// and runs under the journal writer lock, so the returned slot cannot be
+/// rewritten before the policy decision uses it.
+fn findDenialMatch(record: *const audit_envelope.Record) ?DenialMatch {
+    const ring = &plane_rings[planeIndex(.denial)];
+    if (ring.len == 0) return null;
+    var back: usize = 0;
+    while (back < ring.len) : (back += 1) {
+        const slot = (ring.oldest_index + ring.len - 1 - back) % records_per_plane;
+        const retained = audit_envelope.decode(&ring.records[slot]) catch continue;
+        if (audit_envelope.coalesceIdentityMatches(&retained, record)) {
+            return .{ .slot = slot, .record = retained };
+        }
+    }
+    return null;
+}
+
 /// Accept one uncoalesced event into exactly its named plane. Full planes use
 /// the ring's bounded overwrite primitive; the overwrite counters and global
-/// sequence gaps expose that loss. Retention/coalescing policy beyond this
-/// mechanical choice belongs to the later denial-policy card.
+/// sequence gaps expose that loss. A denied denial-plane input first tries the
+/// D5 containment policy: an identical retained summary is rewritten in place
+/// with the aggregate count/charge, a summary at its input budget suppresses
+/// the input explicitly, and only a distinct or non-coalescible input consumes
+/// a new global sequence. Other planes always write new records.
 pub fn writeOverwrite(input: EventInput) WriteError!u64 {
     const cost_start_ns = timer.now_ns();
     const daif = journal_lock.lock();
@@ -185,6 +213,30 @@ pub fn writeOverwrite(input: EventInput) WriteError!u64 {
         return error.InvalidEnvelope;
     };
 
+    if (audit_policy.applies(&record)) {
+        if (findDenialMatch(&record)) |match| {
+            switch (audit_policy.decideAgainstRetained(match.record, record)) {
+                .coalesce => |merged| {
+                    var merged_bytes: [record_bytes]u8 = undefined;
+                    audit_envelope.encode(merged, &merged_bytes) catch unreachable;
+                    plane_rings[planeIndex(.denial)].records[match.slot] = merged_bytes;
+                    plane_coalesced[planeIndex(.denial)] +|= 1;
+                    last_timestamp_ns = timestamp_ns;
+                    writer_accounting.accepted +|= 1;
+                    accountCost(cost_start_ns);
+                    return merged.sequence;
+                },
+                .suppress => {
+                    plane_suppressed[planeIndex(.denial)] +|= 1;
+                    last_timestamp_ns = timestamp_ns;
+                    accountCost(cost_start_ns);
+                    return error.Suppressed;
+                },
+                .write_new => {},
+            }
+        }
+    }
+
     plane_rings[planeIndex(input.plane)].writeOverwrite(&bytes);
     next_sequence += 1;
     last_timestamp_ns = timestamp_ns;
@@ -203,9 +255,10 @@ pub fn readPlaneSince(plane: audit_envelope.Plane, watermark: u64, out: []Entry)
     return plane_rings[planeIndex(plane)].readSince(watermark, out);
 }
 
-/// Snapshot writer and plane loss/retention accounting. Coalesce/suppression
-/// counters are present for the ADR 0062 contract and remain zero until the
-/// later policy card implements those decisions.
+/// Snapshot writer and plane loss/retention accounting. Coalesce counts inputs
+/// merged into an existing summary after its first write; suppression counts
+/// inputs refused by the denial-plane budget; overwrite/drop counters remain
+/// the ring's storage-loss accounting.
 pub fn accounting() Accounting {
     const daif = journal_lock.lock();
     defer journal_lock.unlock(daif);
@@ -345,11 +398,124 @@ test "audit_journal: global sequence and monotonic timestamps order records acro
     try std.testing.expectEqual(@as(u64, 0), account.writer.encode_refused);
 }
 
+test "audit_journal: identical denial flood coalesces in place without consuming sequences" {
+    init();
+    installTestClock();
+    defer removeTestClock();
+
+    var input = denialInput();
+    input.charge_kind = .events;
+    input.charge_delta = 2;
+    const first = try writeOverwrite(input);
+    try std.testing.expectEqual(@as(u64, 1), first);
+
+    var initial_entries: [1]Entry = undefined;
+    _ = readPlaneSince(.denial, 0, &initial_entries);
+    const initial_record = try audit_envelope.decode(&initial_entries[0].payload);
+    const first_timestamp = initial_record.timestamp_ns;
+
+    var i: u64 = 1;
+    while (i < audit_policy.denial_series_input_budget) : (i += 1) {
+        try std.testing.expectEqual(first, try writeOverwrite(input));
+    }
+
+    var entries: [1]Entry = undefined;
+    const read = readPlaneSince(.denial, 0, &entries);
+    try std.testing.expect(read.complete);
+    try std.testing.expectEqual(@as(usize, 1), read.count);
+    const record = try audit_envelope.decode(&entries[0].payload);
+    try std.testing.expectEqual(first, record.sequence);
+    try std.testing.expectEqual(first_timestamp, record.timestamp_ns);
+    try std.testing.expectEqual(audit_policy.denial_series_input_budget, record.coalesce_count);
+    try std.testing.expectEqual(@as(i64, 2 * @as(i64, @intCast(audit_policy.denial_series_input_budget))), record.charge_delta);
+
+    const denial_index: usize = @intCast(@backingInt(audit_envelope.Plane.denial));
+    const account = accounting();
+    try std.testing.expectEqual(@as(u64, 1), account.newest_sequence);
+    try std.testing.expectEqual(audit_policy.denial_series_input_budget, account.writer.calls);
+    try std.testing.expectEqual(audit_policy.denial_series_input_budget, account.writer.accepted);
+    try std.testing.expectEqual(@as(u64, 1), account.planes[denial_index].written);
+    try std.testing.expectEqual(audit_policy.denial_series_input_budget - 1, account.planes[denial_index].coalesced);
+    try std.testing.expectEqual(@as(u64, 0), account.planes[denial_index].suppressed);
+    try std.testing.expectEqual(@as(u64, 0), account.planes[denial_index].overwritten);
+
+    const lifecycle_sequence = try writeOverwrite(lifecycleInput(44));
+    try std.testing.expectEqual(@as(u64, 2), lifecycle_sequence);
+}
+
+test "audit_journal: denial inputs past the series budget suppress without consuming sequence" {
+    init();
+
+    const first = try writeOverwrite(denialInput());
+    var i: u64 = 1;
+    while (i < audit_policy.denial_series_input_budget) : (i += 1) {
+        _ = try writeOverwrite(denialInput());
+    }
+
+    var extra: usize = 0;
+    while (extra < 3) : (extra += 1) {
+        try std.testing.expectError(error.Suppressed, writeOverwrite(denialInput()));
+    }
+
+    var distinct = denialInput();
+    distinct.authority = permissionWordAuthority(8);
+    const second = try writeOverwrite(distinct);
+    try std.testing.expectEqual(first + 1, second);
+    try std.testing.expectEqual(@as(u64, 2), second);
+
+    var entries: [2]Entry = undefined;
+    const read = readPlaneSince(.denial, 0, &entries);
+    try std.testing.expect(read.complete);
+    try std.testing.expectEqual(@as(usize, 2), read.count);
+    const summary = try audit_envelope.decode(&entries[0].payload);
+    const distinct_record = try audit_envelope.decode(&entries[1].payload);
+    try std.testing.expectEqual(@as(u64, 1), summary.sequence);
+    try std.testing.expectEqual(audit_policy.denial_series_input_budget, summary.coalesce_count);
+    try std.testing.expectEqual(@as(u64, 2), distinct_record.sequence);
+    try std.testing.expectEqual(@as(u64, 1), distinct_record.coalesce_count);
+
+    const denial_index: usize = @intCast(@backingInt(audit_envelope.Plane.denial));
+    const account = accounting();
+    try std.testing.expectEqual(@as(u64, 2), account.newest_sequence);
+    try std.testing.expectEqual(audit_policy.denial_series_input_budget + 4, account.writer.calls);
+    try std.testing.expectEqual(audit_policy.denial_series_input_budget + 1, account.writer.accepted);
+    try std.testing.expectEqual(@as(u64, 2), account.planes[denial_index].written);
+    try std.testing.expectEqual(audit_policy.denial_series_input_budget - 1, account.planes[denial_index].coalesced);
+    try std.testing.expectEqual(@as(u64, 3), account.planes[denial_index].suppressed);
+}
+
+test "audit_journal: aggregate overflow starts a disjoint denial summary rather than wrapping" {
+    init();
+
+    var input = denialInput();
+    input.charge_kind = .events;
+    input.charge_delta = std.math.maxInt(i64);
+    const first = try writeOverwrite(input);
+    const second = try writeOverwrite(input);
+    try std.testing.expectEqual(first + 1, second);
+
+    var entries: [2]Entry = undefined;
+    const read = readPlaneSince(.denial, 0, &entries);
+    try std.testing.expectEqual(@as(usize, 2), read.count);
+    for (entries) |entry| {
+        const record = try audit_envelope.decode(&entry.payload);
+        try std.testing.expectEqual(@as(u64, 1), record.coalesce_count);
+        try std.testing.expectEqual(std.math.maxInt(i64), record.charge_delta);
+    }
+
+    const denial_index: usize = @intCast(@backingInt(audit_envelope.Plane.denial));
+    const account = accounting();
+    try std.testing.expectEqual(@as(u64, 2), account.planes[denial_index].written);
+    try std.testing.expectEqual(@as(u64, 0), account.planes[denial_index].coalesced);
+}
+
 test "audit_journal: plane overwrite loss cannot evict another plane's records" {
     init();
     var i: usize = 0;
     while (i < records_per_plane + 1) : (i += 1) {
-        _ = try writeOverwrite(denialInput());
+        var input = denialInput();
+        input.authority = permissionWordAuthority(@intCast(i + 1));
+        _ = try writeOverwrite(input);
     }
     const lifecycle_sequence = try writeOverwrite(lifecycleInput(99));
 
