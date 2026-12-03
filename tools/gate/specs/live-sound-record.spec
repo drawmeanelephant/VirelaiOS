@@ -17,7 +17,7 @@
 #   bash tools/go/build-gorec.sh    ->  .build/go/GOREC.ELF
 #   bash tools/go/build-gotabwm.sh  ->  .build/go/GOTABWM.ELF (run 02's seat)
 
-vgate_name live-sound-record "M118d (#2482): GOREC.ELF records N s to WAV via WriteFileSafe — the host recomputes header, duration and sha256 off the share"
+vgate_name live-sound-record "M118d (#2482) + #4080: GOREC.ELF records N s to WAV via WriteFileSafe — the host recomputes header, duration and sha256 off the share — and the windowed face picks bounded durations and numbered clip names"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_repeat 1 BOOTS
@@ -46,7 +46,14 @@ if not os.path.exists(wsrc):
     sys.exit("GOTABWM.ELF missing — build it first: "
              "bash tools/go/build-gotabwm.sh")
 shutil.copy(wsrc, os.path.join(share, "GOTABWM.ELF"))
-print("staged GOTABWM.ELF into share (%d bytes)" % os.path.getsize(wsrc))
+# Run 02's numbered-name proof starts with CLIP.WAV already occupied. The
+# bytes are pinned in clipseed.expected so the share assert can prove the
+# occupied clip survived byte-for-byte.
+gdir = os.path.join(share, "GOREC")
+os.makedirs(gdir, exist_ok=True)
+with open(os.path.join(gdir, "CLIP.WAV"), "wb") as fh:
+    fh.write(b"seeded clip - do not overwrite\n")
+print("staged GOTABWM.ELF into share (%d bytes); occupied GOREC/CLIP.WAV" % os.path.getsize(wsrc))
 PY
 
 # Run 01 -- the stock VM's named refusal. No --sound device on the bus, so
@@ -72,23 +79,35 @@ if os.path.exists(p):
     sys.exit("the absent-device refusal left a file behind: " + p)
 PY
 
-# Run 02 -- M122c (#2572): a BARE `exec GOREC.ELF` is the launcher's click.
-# It must open the windowed view — `gorec: view open id=` on serial — never
-# fall to the usage line. The run ends on the marker; the window is torn
-# down with the boot. The leg boots the seat like its sibling bare-launch
-# legs (go-infer/go-welcome run 01): GOTABWM.ELF on the share, a scanout
-# for the compositor, and the exec held until `gotabwm: mode live` — a
-# seat still in its window phase already answers WinOpen, but the
-# registered-WM gate is what tabapp.Init's declare needs.
+# Run 02 -- M122c (#2572) + #4080: a BARE `exec GOREC.ELF` is the
+# launcher's click. It must open the windowed view — `gorec: view open id=`
+# on serial — never fall to the usage line. The injected `1,r,escape`
+# chooses the 1 s preset, records against the no-audio ENXIO refusal, and
+# closes. With CLIP.WAV already occupied the target must be CLIP-2.WAV and
+# the seed must survive byte-for-byte: the live leg honestly proves choice,
+# not publication, because this boot has no capture device. The leg boots
+# the seat like its sibling bare-launch legs: GOTABWM.ELF on the share, a
+# scanout for the compositor, and the exec held until `gotabwm: mode live`.
 vgate_file script-view.txt <<'EOF'
 exec GOREC.ELF
 EOF
 
-vgate_run 02 -- --screen '$RUN_DIR/screen-02' --script '$RUN_DIR/script-view.txt' --script-after 'gotabwm: mode live' --script-expect 'gorec: view open id=' --timeout 180
+vgate_file clipseed.expected <<'EOF'
+seeded clip - do not overwrite
+EOF
+
+vgate_run 02 -- --screen '$RUN_DIR/screen-02' --input --via-virtio --script '$RUN_DIR/script-view.txt' --script-after 'gotabwm: mode live' --input-chords '1,r,escape' --input-chords-after 'gorec: view open id=' --script-expect 'gorec: done' --timeout 180
 
 vgate_assert 02 serial-contains 'gotabwm: mode live'
 vgate_assert 02 serial-contains 'exec: loaded GOREC.ELF'
 vgate_assert 02 serial-contains 'gorec: view open id='
+vgate_assert 02 serial-contains 'gorec: duration seconds=1'
+vgate_assert 02 serial-contains 'gorec: clip target /host/GOREC/CLIP-2.WAV'
+vgate_assert 02 serial-contains 'gorec: cap ready=0'
+vgate_assert 02 serial-contains 'gorec: refused ENXIO at=0 of=96000'
+vgate_assert 02 serial-contains 'gorec: done'
+vgate_assert 02 share-equals GOREC/CLIP.WAV clipseed.expected
+vgate_assert 02 serial-absent 'gorec: wrote'
 vgate_assert 02 serial-absent 'gorec: window refused'
 vgate_assert 02 serial-absent 'gorec: usage:'
 vgate_assert 02 serial-absent '[EXC] parking'
