@@ -304,6 +304,50 @@ func TestFindCloseClampsWithoutCaretReveal(t *testing.T) {
 	}
 }
 
+func TestWidthResizePreservesOffCaretWheelViewport(t *testing.T) {
+	a := pointerTestApp(pointerTestLines(90))
+	x, y := textOrigin+20, chromeH+40
+	if a.buf.Line() != 1 {
+		t.Fatalf("initial caret line = %d want 1", a.buf.Line())
+	}
+	if !a.input(wheelAt(x, y, 40)) || a.top != 41 {
+		t.Fatalf("wheel input top = %d want 41", a.top)
+	}
+
+	rowsBefore := a.rowsIn()
+	a.ta.W += 128
+	a.relayout(rowsBefore)
+	if a.top != 41 {
+		t.Fatalf("width-only resize revealed the off-screen caret: top = %d want 41", a.top)
+	}
+}
+
+func TestShrinkResizeFollowsCaretVisibleBeforeResize(t *testing.T) {
+	a := pointerTestApp(pointerTestLines(90))
+	x, y := textOrigin+20, chromeH+40
+	for i := 0; i < 69; i++ {
+		if !a.input(keyDown(hidDown, 0)) {
+			t.Fatalf("Down %d did not move the caret", i+1)
+		}
+	}
+	if !a.input(wheelAt(x, y, 99)) || a.top != 57 {
+		t.Fatalf("wheel-to-bottom top = %d want 57", a.top)
+	}
+	if a.buf.Line() != 70 {
+		t.Fatalf("caret line = %d want 70", a.buf.Line())
+	}
+
+	rowsBefore := a.rowsIn()
+	a.ta.H = 136
+	if rows := a.rowsIn(); rows != 10 {
+		t.Fatalf("shrunk rowsIn = %d want 10", rows)
+	}
+	a.relayout(rowsBefore)
+	if a.top != 61 {
+		t.Fatalf("shrink resize left top = %d want caret-following 61", a.top)
+	}
+}
+
 func TestResizeClampsWheelScrolledViewport(t *testing.T) {
 	a := pointerTestApp(pointerTestLines(90))
 	x, y := textOrigin+20, chromeH+40
@@ -319,11 +363,12 @@ func TestResizeClampsWheelScrolledViewport(t *testing.T) {
 		t.Fatalf("wheel-to-bottom top = %d want 57", a.top)
 	}
 
+	rowsBefore := a.rowsIn()
 	a.ta.H = 444
 	if rows := a.rowsIn(); rows != 40 {
 		t.Fatalf("grown rowsIn = %d want 40", rows)
 	}
-	a.relayout()
+	a.relayout(rowsBefore)
 	if a.top != 51 {
 		t.Fatalf("resize left top = %d want clamped maximum 51", a.top)
 	}

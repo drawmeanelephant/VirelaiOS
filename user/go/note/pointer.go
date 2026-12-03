@@ -57,8 +57,12 @@ func (a *app) maxTop() int {
 	return m
 }
 
-func (a *app) relayout() {
-	a.top = a.buf.Follow(a.top, a.rowsIn())
+func (a *app) relayout(rowsBeforeResize int) {
+	line := a.buf.Line()
+	caretVisible := line >= a.top && line < a.top+rowsBeforeResize
+	if caretVisible {
+		a.top = a.buf.Follow(a.top, a.rowsIn())
+	}
 	a.top = clamp(a.top, 1, a.maxTop())
 }
 

@@ -335,6 +335,7 @@ func main() {
 			vi.Sleep(1)
 			continue
 		}
+		rowsBefore := a.rowsIn()
 		switch a.ta.Dispatch(ev) {
 		case tabapp.ActionClosed:
 			vi.ConsoleLine(markerClose)
@@ -356,7 +357,7 @@ func main() {
 			vi.ConsoleLine(markerExiting + vi.Itoa64(0))
 			a.ta.CloseAndExit(0)
 		case tabapp.ActionResized:
-			a.relayout()
+			a.relayout(rowsBefore)
 			a.draw()
 			a.flushFindLog()
 			vi.ConsoleLine(markerResize)

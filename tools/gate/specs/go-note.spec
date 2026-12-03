@@ -223,7 +223,7 @@ vgate_run 03 -- \
     --script2 '$RUN_DIR/script2-03.txt' \
     --script2-after 'gotabwm: mode live' \
     --pointer-virtio '30,710,c;30,130,c;640,360,w+40;640,360,w+5;30,710,w-1;30,22,w-1;640,360,w-2' \
-    --pointer-virtio-after 'note: ready' \
+    --pointer-virtio-after 'note: resize relayout' \
     --input-chords 'ctrl-shift-w' \
     --input-chords-after 'note: wheel top=21' \
     --script3 '$RUN_DIR/script3-03.txt' \
