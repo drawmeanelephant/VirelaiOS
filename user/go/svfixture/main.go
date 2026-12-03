@@ -4,17 +4,24 @@ package main
 
 import (
 	"strconv"
+	"strings"
+	"sync/atomic"
 
 	"virelai/supervise"
 	"virelai/vi"
 )
 
 const (
-	restartLabel  = "SVFIX-RESTART"
-	neverLabel    = "SVFIX-NEVER"
-	receipt5Path  = "/host/SVFIX5.TXT"
-	fixtureBudget = int64(180e9)
+	restartLabel       = "SVFIX-RESTART"
+	neverLabel         = "SVFIX-NEVER"
+	receipt5Path       = "/host/SVFIX5.TXT"
+	fixtureBudget      = int64(180e9)
+	uncoopBlockBytes   = 512 * 1024
+	uncoopMemoryBlocks = 24
 )
+
+var uncoopRetained [][]byte
+var uncoopCPUSink uint64
 
 func fail(message string) {
 	vi.ConsoleLine("svfixture: FAIL " + message)
@@ -23,6 +30,9 @@ func fail(message string) {
 
 func main() {
 	args := vi.Args()
+	if mode, ok := uncooperativeMode(args); ok {
+		runUncooperative(mode)
+	}
 	if childMode(args) {
 		vi.ConsoleLine("svfixture: child alive")
 		for {
@@ -105,4 +115,37 @@ func main() {
 
 func childMode(args []string) bool {
 	return len(args) == 2 && args[1] == "child"
+}
+
+func uncooperativeMode(args []string) (string, bool) {
+	if len(args) >= 2 && (args[1] == "memhog" || args[1] == "cpuburn") {
+		return args[1], true
+	}
+	return "", false
+}
+
+func uncooperativeFillLine(mode string) string {
+	return "svfixture: uncooperative mode=" + mode + " fill-start " +
+		strings.Repeat("x", 600) + " fill-end"
+}
+
+func runUncooperative(mode string) {
+	vi.ConsoleLine(uncooperativeFillLine(mode))
+	if mode == "memhog" {
+		vi.Sleep(6)
+		for i := 0; i < uncoopMemoryBlocks; i++ {
+			block := make([]byte, uncoopBlockBytes)
+			for j := range block {
+				block[j] = byte(i + j)
+			}
+			uncoopRetained = append(uncoopRetained, block)
+		}
+		vi.ConsoleLine("svfixture: memhog completed without enforcement")
+		for {
+			vi.Sleep(1)
+		}
+	}
+	for {
+		atomic.AddUint64(&uncoopCPUSink, 1)
+	}
 }

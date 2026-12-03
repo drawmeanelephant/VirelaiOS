@@ -10,6 +10,90 @@ import (
 	"testing"
 )
 
+func TestResourceGateAssertionRejectsBrokenEvidence(t *testing.T) {
+	spec, err := os.ReadFile("../../../tools/gate/specs/live-supervise.spec")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, script, ok := strings.Cut(string(spec), "vgate_assert resource1 python <<'PY'\n")
+	if !ok {
+		t.Fatal("missing resource gate assertion")
+	}
+	script, _, ok = strings.Cut(script, "\nPY\n")
+	if !ok {
+		t.Fatal("unterminated resource gate assertion")
+	}
+	for _, mode := range []string{"healthy", "wrong-cpu-status", "missing-restart", "short-tail"} {
+		t.Run(mode, func(t *testing.T) {
+			run := t.TempDir()
+			share := filepath.Join(run, "share")
+			for _, dir := range []string{share, filepath.Join(share, "APPLOG"), filepath.Join(share, "CRASH"), filepath.Join(share, "INIT"), filepath.Join(run, "artifacts")} {
+				if err := os.Mkdir(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write := func(path string, body []byte) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(run, path), body, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var serial strings.Builder
+			now := int64(1e9)
+			serial.WriteString("init: seated\n")
+			switched := false
+			for _, svc := range []struct {
+				name, stem string
+				status     int
+			}{{"memuncoop", "SVFIXMEM", 140}, {"cpuuncoop", "SVFIXCPU", 141}} {
+				if svc.name == "cpuuncoop" && !switched {
+					serial.WriteString("vf: mv INIT/CPU.JSON -> INIT/SERVICES.JSON ok\n")
+					serial.WriteString("init: reload applied\n")
+					switched = true
+				}
+				status := svc.status
+				if mode == "wrong-cpu-status" && svc.name == "cpuuncoop" {
+					status = 140
+				}
+				for i := 0; i < 3; i++ {
+					serial.WriteString(fmt.Sprintf("svc: start name=%s pid=%d t_ns=%d\n", svc.name, 10+i, now))
+					now += 1e9
+					serial.WriteString(fmt.Sprintf("procs %s.ELF exited status=%d\n", svc.stem, status))
+					serial.WriteString(fmt.Sprintf("svc: exit name=%s status=%d t_ns=%d\n", svc.name, status, now))
+					if i < 2 && mode != "missing-restart" {
+						serial.WriteString(fmt.Sprintf("svc: backoff name=%s k=%d delay_s=1 t_ns=%d\n", svc.name, i+1, now))
+						now += 1e9
+					}
+				}
+				serial.WriteString(fmt.Sprintf("svc: failed name=%s reason=restart-limit t_ns=%d\n", svc.name, now))
+			}
+			serial.WriteString("procs: id=1 name=SVFIXMEM.ELF uid=0 caps=0 state=exited task=- stack=0x0 exit=140\n")
+			serial.WriteString("procs: id=2 name=SVFIXCPU.ELF uid=0 caps=0 state=exited task=- stack=0x0 exit=141\n")
+			write("serial.log", []byte(serial.String()))
+			tail := make([]byte, 512)
+			for i := range tail {
+				tail[i] = 'x'
+			}
+			copy(tail[502:], " fill-end\n")
+			if mode == "short-tail" {
+				tail = tail[:511]
+			}
+			for _, stem := range []string{"SVFIXMEM", "SVFIXCPU"} {
+				write(filepath.Join("share", "APPLOG", stem+".TAIL"), tail)
+				write(filepath.Join("share", "CRASH", stem+".TXT"), []byte("x"))
+			}
+			cmd := exec.Command("python3", "-c", script)
+			cmd.Dir = run
+			cmd.Env = append(os.Environ(), "RUN_DIR="+run, "VG_SHARE="+share,
+				"VG_SER="+filepath.Join(run, "serial.log"), "VG_TAG=resource1", "VIRELAI_GATE_SUFFIX=")
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != (mode == "healthy") {
+				t.Fatalf("mode %s: err=%v\n%s", mode, err, out)
+			}
+		})
+	}
+}
+
 // These are host tests of the spec's actual Python assertion, not VZ evidence.
 // The synthetic healthy transcript must pass; missing restarts, zero backoff,
 // and missing receipt bytes must each fail that same assertion.
