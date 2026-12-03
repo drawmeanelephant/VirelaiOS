@@ -929,11 +929,38 @@ not `vgate_repeat`-safe.
 | 09 | M103d (#2254): on `--cvc-file $RUN_DIR/conflict-share` (machine B), `GOSH.ELF -c "source /host/FLINTJ/09.SH"` runs `init --name=b --src=/host/SRCB --stream=feature`, edits `calc.X`, adds, and commits `-m feat` |
 | 10 | M103d (#2254): on `--cvc-file $RUN_DIR/conflict-share` (machine A), `GOSH.ELF -c "source /host/FLINTJ/10.SH"` edits `calc.X` differently, commits `-m main`, and runs `merge feature`, proving `flint: merge conflict atom=calc.X type=concurrent_modify` and `flint: merge conflicts=1` with `main`'s record `head` and log unchanged and `MERGE.json` holding the single conflict |
 
+M218d cross-implementation acceptance uses the pinned upstream `flint-server`
+oracle at commit `492ec039c81213f495d33af6eeeda8f39cd09e07` (SPECREV=4) and
+claims compatibility with that revision only. Runs 37-40 publish a complete
+mixed tree (`calc.go`, `util.zig`, Markdown, a shell script, nested text, and
+a deterministic binary asset), clone and pull it back through the pinned
+upstream, and byte-compare both checked-out trees and the replicated raw
+history/manifest logs host-side. Run 41 starts the pulled guest store in
+`FLINTD.ELF`; a host probe reads back the two raw Change lines, two raw
+manifest lines, and every blob and byte-compares them with the upstream
+replica. Runs 42-43 prove missing and corrupt pulled blobs refuse checkout
+before writing a partial tree.
+
+The transport bounds are explicit, not extrapolated: file blobs are bounded
+at 1,800,000 bytes and the acceptance binary is exactly that size; its
+lowercase hex wire body is 3,600,000 bytes, inside the 4 MiB NDJSON line
+bound. `append` batches carry at most 1024 bytes of escaped Change payload
+(a single larger Change still ships alone), `read` pages default to 256 and
+clamp at 1024 entries, and `put_manifest` carries 1-256 raw lines per batch.
+The acceptance evidence therefore covers the pinned rev-4 surface at those
+bounds, not partial clone, lazy materialization, garbage collection, or any
+newer upstream revision.
+
 Host prerequisites:
 
 ```bash
 bash tools/go/build-flint.sh   # FLINT.ELF (8 MiB budget; bans crypto/*)
 bash tools/go/build-gosh.sh    # GOSH.ELF (journey runner for runs 02+)
+bash tools/go/build-store.sh   # STORE.ELF
+bash tools/go/build-go.sh      # GOHELLO.ELF
+bash tools/go/build-goset.sh   # GOSET.ELF (runs 22/24)
+bash tools/go/build-gotop.sh   # GOTOP.ELF (run 25)
+bash tools/go/build-flintd.sh  # FLINTD.ELF (runs 28/29/41)
 just gate go-flint
 ```
 
