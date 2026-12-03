@@ -592,10 +592,8 @@ order is the beat order:
   laid-out page reaching the scanout. No staged line and no harness echo can
   produce one, and the spec asserts them at **line start and in order**, with
   the other half of the beat required to be absent from the run.
-- **The beat is two boots for one hard reason and one conservative one**, both
-  spelled out in the spec header. Hard: the runner forwards at most three
-  command phases per boot (`--script` / `--script2` / `--script3`), and four
-  phase-gated execs need four. Conservative: the seat's *proven* envelope is
+- **The beat remains two boots as a conservative envelope choice.** The seat's
+  *proven* envelope is
   three Go runtimes — itself plus two clients (M65d / #1442) — so each boot
   stages two client apps, the shape `go-wm-default` (one) and `go-wm-tabs`
   (two) already prove. Four live Go runtimes have not been tried; that is an
@@ -709,6 +707,21 @@ the **cacheDisplay** render — the same guest framebuffer, same 2560x1440.
 - The guest's serial log is evidence, not a fixture: it is saved under the
 gitignored `artifacts/`, and the capture is greppable to its marker there
   (`shot-web` appears in the log, and each file's release marker preceding it).
+
+## M221d seated scanout restore evidence
+
+`live-persistence` iteration 1 is the canonical saveable-scanout journey.
+Its profile seeds `SETTINGS.TXT`, `SESSION.TABS`, and `VZRESTORE.WITNESS`;
+the boot explicitly arms `virelai-input/1`, seats GOTABWM on virtio-gpu,
+and injects ctrl-shift-3 over the authenticated vsock-input wire. The seat
+publishes `/host/SHOTS/SHOT-<unix>.png` before suspend and again after
+cross-process `--resume`; the gate validates PNG magic, IHDR, the 1280×720
+shape, the exact restored session witness, and unchanged `/host` + `/disk`
+fixture checksums. The same leg pins the measured vsock boundary: a saved
+stream is not a live post-restore peer (`vsock-ctl: reply timeout`,
+`suspend: io_error`), so the probe explicitly disarms and re-arms input
+before the second scanout chord. This is exact guest-observed evidence, not
+a host-side screenshot inference or a fallback claim.
 
 ## M72c host scanout tape
 

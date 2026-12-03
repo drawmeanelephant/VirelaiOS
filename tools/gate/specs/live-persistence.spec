@@ -5,6 +5,14 @@
 # receipt M91's persistence exception never had ("the machine keeps
 # itself", index #2448).
 #
+# M221d (#4052) seats iteration 1 for real: the share carries SETTINGS +
+# SESSION.TABS + VZRESTORE.WITNESS, the script explicitly seats GOTABWM
+# on virtio-gpu after arming input, and the authenticated vsock-input wire
+# drives ctrl-shift-3. The seat publishes
+# /host/SHOTS/SHOT-<unix>.png before suspend and again after
+# --resume, so scanout evidence and vsock-after-restore are both guest-observed
+# facts, not host-side inference.
+#
 # Per iteration k (1..3), five runs on $RUN_DIR/prof.virelaivm:
 #   j<k>  — virtio-fs share + vsock ctl. The monitor writes byte-fixtures
 #           to BOTH surfaces (/host share + journaled /disk VLFS), loads
@@ -18,8 +26,10 @@
 #           and on a Code=12 host a post-resume guest leg never runs —
 #           the only honest place to park a checkpoint is while the
 #           machine is live.
-#   r<k>  — `--resume` restores the saved machine; GOSH reads its
-#           suspend reply, $JRN survives, the clipboard and both fixture
+#   r<k>  — `--resume` restores the saved machine; GOSH records exactly
+#           one ctl outcome (the old positive reply contract or the
+#           measured cross-process `reply timeout` / `suspend: io_error`
+#           boundary), $JRN survives, and the clipboard plus both fixture
 #           surfaces read back byte-identical.
 #   st<k> — a fresh profile boot stages the signed update: `sysinfo`
 #           shows version=dev, GOUPD.ELF writes UPDATE/ to the share.
@@ -39,7 +49,8 @@
 # VZErrorDomain Code=12 on some hosts — the bound live-vz-restore,
 # live-vsock-restore, live-suspend-resume and go-snap all pin. Every r<k>
 # accepts ONLY the two honest shapes: `SUSPEND-RESUME: restored` + the
-# full state transcript, or `restore refused code=12`. A silent boot, any
+# full state transcript (including exactly one named ctl outcome), or
+# `restore refused code=12`. A silent boot, any
 # other error, or a missing marker fails. Save legs, staging, apply and
 # rollback are unaffected by the bound — they run for real everywhere.
 #
@@ -84,7 +95,11 @@ def sha(path):
 # --- guest ELFs: fail closed before anything else touches the profile ------
 for app, chk in (("GOSH",   ["bash", "tools/go/ensure-guest-elf.sh", "check", "GOSH"]),
                  ("GOSNAP", ["bash", "tools/go/build-gosnap.sh", "check"]),
-                 ("GOUPD",  ["bash", "tools/go/ensure-guest-elf.sh", "check", "GOUPD"])):
+                 ("GOUPD",  ["bash", "tools/go/ensure-guest-elf.sh", "check", "GOUPD"]),
+                 # fleet.sh's needed-by scan predates GOTABWM as a persistence
+                 # payload, so this leg ensures+stamps it here rather than
+                 # trusting a foreign leftover.
+                 ("GOTABWM", ["bash", "tools/go/ensure-guest-elf.sh", "ensure", "GOTABWM"])):
     r = subprocess.run(chk, capture_output=True, text=True, cwd=repo)
     if r.returncode != 0:
         sys.exit("%s.ELF freshness refused: %s%s" % (app, r.stdout, r.stderr))
@@ -122,7 +137,7 @@ print("profile minted; base.img is a private copy of artifacts/disk.img")
 
 # --- share seeding ----------------------------------------------------------
 share = os.path.join(prof, "share")
-for app in ("GOSH", "GOSNAP", "GOUPD"):
+for app in ("GOSH", "GOSNAP", "GOUPD", "GOTABWM"):
     src = os.path.join(".build", "go", app + ".ELF")
     if not os.path.exists(src):
         sys.exit(app + ".ELF missing (expected " + src + ")")
@@ -130,9 +145,28 @@ for app in ("GOSH", "GOSNAP", "GOUPD"):
 open(os.path.join(share, "SECRETS.TXT"), "w").write(
     "#v1\n"
     "vsock-ctl\t0\t" + "a5" * 32 + "\n"
+    "vsock-input\t0\t" + "5a" * 32 + "\n"
     "os-update\t1000\t" + SEED + "\tGOUPD.ELF\n")
 open(os.path.join(share, "OWNERS.TXT"), "w").write(
-    "#v1\nGOUPD.ELF\t644\t0\t-\n")
+    "#v1\nGOUPD.ELF\t644\t0\t-\nGOTABWM.ELF\t644\t0\t-\n")
+
+# Iteration 1 is the M221d seated restore journey. wm=none keeps the
+# kernel shim up until the script arms vsock input and explicitly execs the
+# seat (the ordering the chord needs); the witness file opts into the composite-only
+# restore witness path; the v2 SESSION.TABS fixture is the exact
+# live-vz-restore shape (Notes pinned/active, Calc unpinned). The rows'
+# placeholder binaries need not exist: the file echo is the persisted session
+# state being proved, and a valid file also suppresses first-boot workspace
+# exec fan-out on the memory-restore journey.
+open(os.path.join(share, "SETTINGS.TXT"), "wb").write(
+    b"#v2\nwm=none\ntheme=light\n")
+open(os.path.join(share, "VZRESTORE.WITNESS"), "wb").write(b"wake-fuse-ok\n")
+def tabrec(title, flags, binary):
+    return (title.encode().ljust(32, b"\0") + bytes([flags]) + bytes(12) +
+            binary.encode().ljust(24, b"\0"))
+open(os.path.join(share, "SESSION.TABS"), "wb").write(
+    bytes([2, 2, 2, 7, 0, 0]) +
+    tabrec("Notes", 1, "NOTE.ELF") + tabrec("Calc", 0, "GOCALC.ELF"))
 nxt = os.path.join(share, "NEXT")
 os.makedirs(nxt)
 shutil.copy(new_k, os.path.join(nxt, "KERNEL.BIN"))
@@ -150,9 +184,14 @@ if r.returncode != 0:
     sys.exit("mkfs.vlfs refused the profile data disk: " + r.stdout + r.stderr)
 
 for i in (1, 2, 3):
-    # The GOSH exec phase (script2, fired after the snapshot verdict) is
-    # identical every iteration; the suspend input and the post-restore
-    # probe are per-iteration ($JRN k, marker k, resumed-k k).
+    # The GOSH exec/input phases are identical every iteration; iteration
+    # 1's snapshot is a separate monitor-spawned phase because destructive
+    # ctl verbs are refused for a shell child (EACCES is the operator-class
+    # boundary, not a credential failure). The post-restore input probe
+    # explicitly disarms the stale saved stream before re-arming: the host
+    # endpoint process did not survive the suspend boundary, so the saved
+    # connection is state, not a live peer.
+    input_probe = ("vsock input off\r" + "vsock input\r" + "vsock input status\r") if i == 1 else ""
     open(os.path.join(run, "gosh-sv%d.bin" % i), "wb").write(
         ("export JRN=1%d\r" % i
          + "echo pre-n=$JRN\r"
@@ -160,13 +199,14 @@ for i in (1, 2, 3):
     open(os.path.join(run, "gosh-ld%d.bin" % i), "wb").write(
         ("echo post-n=$JRN\r"
          + "monitor\r"
+         + input_probe
          + "clip\r"
          + "vf cat /disk/JP-DISK.TXT\r"
          + "vf cat JP-HOST.TXT\r"
          + "echo resumed-k%d\r" % i).encode())
-print("staged share: GOSH+GOSNAP+GOUPD, SECRETS.TXT (vsock-ctl + "
-      "os-update->GOUPD.ELF), OWNERS.TXT, NEXT/ payload; vlfs.img "
-      "formatted; 3x sv/ld input pairs")
+print("staged share: GOSH+GOSNAP+GOUPD+GOTABWM, SECRETS.TXT (vsock-ctl + "
+      "vsock-input + os-update->GOUPD.ELF), OWNERS.TXT, seated session "
+      "fixture, NEXT/ payload; vlfs.img formatted; 3x sv/ld input pairs")
 PY
 
 # The minted bundle loads: manifest + members + the patched config read
@@ -181,23 +221,46 @@ write JP-HOST.TXT host-bytes-j1-0123456789abcdef
 write /disk/JP-DISK.TXT disk-bytes-j1-0123456789abcdef
 vf cat /disk/JP-DISK.TXT
 vf cat JP-HOST.TXT
-exec GOSNAP.ELF save J-1
+set GOMAXPROCS=1
+vsock input
+wm
+exec GOTABWM.ELF
 EOF
 
 vgate_file gosh-exec.txt <<'EOF'
 exec GOSH.ELF serial
 EOF
 
+vgate_file gosnap-j1.txt <<'EOF'
+exec GOSNAP.ELF save J-1
+EOF
+
 vgate_run j1 -- --profile '$RUN_DIR/prof.virelaivm' --virtio-fs '$RUN_DIR/prof.virelaivm/share' \
-  --overlay-base '$RUN_DIR/base.img' --vsock --vsock-ctl \
+  --overlay-base '$RUN_DIR/base.img' --vsock --vsock-ctl --vsock-input \
+  --screen '$RUN_DIR/screen-j1' \
+  --input-chords 'ctrl-shift-3' --input-chords-after 'gotabwm: present' \
   --script '$RUN_DIR/script-j1.txt' \
-  --script2 '$RUN_DIR/gosh-exec.txt' --script2-after 'gosnap: save J-1 ok' \
-  --script3 '$RUN_DIR/gosh-sv1.bin' --script3-after 'gosh: attached' \
+  --script2 '$RUN_DIR/gosnap-j1.txt' --script2-after 'gotabwm: shot saved ' \
+  --script3 '$RUN_DIR/gosh-exec.txt' --script3-after 'gosnap: save J-1 ok' \
+  --script4 '$RUN_DIR/gosh-sv1.bin' --script4-after 'gosh: attached' \
   --timeout 300
 vgate_assert j1 serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert j1 serial-contains 'vsock: ready did=0x1053'
 vgate_assert j1 output-contains 'VSOCK-CTL: host listener armed port=1209 suspend=armed'
 vgate_assert j1 output-contains 'VSOCK-CTL: snapshot=armed restore=armed'
+vgate_assert j1 output-contains 'VSOCK-INPUT: host listener armed port=1210'
+vgate_assert j1 output-contains 'VSOCK-INPUT: authed'
+vgate_assert j1 output-contains 'transport=vsock-input'
+vgate_assert j1 serial-contains 'vsock-input: armed port=1210'
+vgate_assert j1 serial-contains 'vsock-input: authed'
+vgate_assert j1 serial-contains 'gotabwm: restore witness mode'
+vgate_assert j1 serial-contains 'gotabwm: settings wm=none'
+vgate_assert j1 serial-contains 'gotabwm: session titles=Notes,Calc pin=1,0 active=1'
+vgate_assert j1 serial-contains 'gotabwm: present'
+vgate_assert j1 serial-contains 'gotabwm: shot saved /host/SHOTS/SHOT-'
+vgate_assert j1 serial-contains ' mode=full w=1280 h=720 bytes='
+vgate_assert j1 serial-count 'gotabwm: shot saved ' 1
+vgate_assert j1 serial-absent 'gotabwm: shot refused'
 vgate_assert j1 serial-contains 'vsock-ctl: authed'
 vgate_assert j1 serial-count 'vsock-ctl: authed' 2
 vgate_assert j1 output-contains 'VSOCK-CTL: snapshot saved J-1.vzsave'
@@ -211,9 +274,12 @@ vgate_assert j1 output-contains 'VSOCK-CTL: suspend paused; saving'
 vgate_assert j1 output-contains 'VSOCK-CTL: suspend saved state.vzsave'
 vgate_assert j1 output-contains 'VSOCK-CTL: reply ok=true verb=suspend'
 vgate_assert j1 output-contains 'VSOCK-CTL: suspend stopping'
-# Exactly ONE ctl reply was ever delivered in-guest: the snapshot's. The
-# suspend reply is written into the frozen machine's posted buffers — its
-# first post-restore read is the answer, so it can NEVER print in j1.
+# Exactly ONE ctl reply is delivered in-guest before the freeze: the
+# snapshot's. On the measured macOS 27.3 host the suspend reply is written
+# to the host endpoint while the VM is paused, but never reaches the
+# frozen guest's posted buffers. Even on a host whose virtio-vsock write
+# path is synchronous, the paused guest cannot print it in j1; r1 names
+# whichever exact outcome the restore transcript carries.
 vgate_assert j1 serial-exact 'vsock-ctl: reply id=1 ok=true' 1
 vgate_assert j1 serial-absent 'suspend: ok'
 vgate_assert j1 serial-absent '[EXC]'
@@ -227,19 +293,29 @@ snap = prof / "share" / "SNAPSHOTS" / "J-1.vzsave"
 assert snap.exists() and snap.stat().st_size > 0, "no named snapshot"
 mark = (prof / "share" / "SUSPEND.MARK").read_text()
 assert mark.strip() == "virelai-suspend-request/1 seq=1", mark
-print("j1: state.vzsave + SNAPSHOTS/J-1.vzsave on the profile, mark seq=1")
+shots = sorted((prof / "share" / "SHOTS").glob("SHOT-*.png"))
+assert len(shots) == 1, shots
+png = shots[0].read_bytes()
+assert png[:8] == b"\x89PNG\r\n\x1a\n", shots[0]
+assert png[12:16] == b"IHDR", "missing IHDR"
+w = int.from_bytes(png[16:20], "big"); h = int.from_bytes(png[20:24], "big")
+assert (w, h) == (1280, 720), (w, h)
+print("j1: state + snapshot + one %dx%d PNG scanout on the profile, mark seq=1" % (w, h))
 PY
 
 vgate_run r1 -- --resume '$RUN_DIR/prof.virelaivm' --virtio-fs '$RUN_DIR/prof.virelaivm/share' \
-  --overlay-base '$RUN_DIR/base.img' --vsock --vsock-ctl \
+  --overlay-base '$RUN_DIR/base.img' --vsock --vsock-ctl --vsock-input \
+  --screen '$RUN_DIR/screen-r1' \
+  --input-chords 'ctrl-shift-3' --input-chords-after 'vsock-input: authed' \
   --script-after 'vsock-ctl: closed' --script '$RUN_DIR/gosh-ld1.bin' \
-  --script-expect 'resumed-k1' --timeout 120
+  --script-expect 'gotabwm: shot saved ' --timeout 120
 vgate_allow_rc r1 0 1
 vgate_assert r1 output-contains 'SUSPEND-RESUME: armed state='
 vgate_assert r1 python <<'PY'
 import os, re, sys
 from pathlib import Path
 run = Path(os.environ["RUN_DIR"])
+prof = run / "prof.virelaivm"
 out = Path(os.environ["RUN_DIR"], "run-%s.out" % os.environ["VG_TAG"]).read_bytes()
 sp = Path(os.environ["VG_SER"])
 serial = sp.read_bytes() if sp.exists() else b""
@@ -248,18 +324,45 @@ if b"SUSPEND-RESUME: restore refused code=12" in out:
     print("bound: restoreMachineStateFrom -> VZErrorDomain Code=12 (M119e)")
     sys.exit(0)
 assert b"SUSPEND-RESUME: restored" in out, out[-800:]
-for needle in (b"vsock-ctl: reply id=1 ok=true", b"vsock-ctl: closed",
-               b"suspend: ok", b"post-n=11", b"clip: jp-clip-1",
+for needle in (b"vsock-ctl: closed", b"post-n=11",
+               b"gotabwm: restore witness wm=none theme=light file=wake-fuse-ok Notes,Calc pin=1,0 active=1",
+               b"vsock-input: disarmed", b"vsock-input: armed port=1210",
+               b"vsock-input: authed", b"vsock-input: armed frames=",
+               b"gotabwm: shot saved /host/SHOTS/SHOT-",
+               b"clip: jp-clip-1",
                b"vf: cat disk:JP-DISK.TXT size=", b"vf: cat JP-HOST.TXT size="):
     assert needle in serial, (needle, serial[-1500:])
-save_ser = (run / "run-j1.serial").read_bytes()
+assert b"resumed-k1" in serial, serial[-1500:]
+assert b"gotabwm: shot refused" not in serial, serial[-1500:]
+ctl_positive = all(x in serial for x in (b"vsock-ctl: reply id=1 ok=true", b"suspend: ok"))
+ctl_negative = all(x in serial for x in (b"vsock-ctl: reply timeout", b"suspend: io_error"))
+assert ctl_positive != ctl_negative, "exactly one ctl restore outcome must be proven"
+print("r1 ctl outcome:", "positive reply" if ctl_positive else "cross-process timeout")
+# The second scanout is ordered after an explicit re-arm, and the host
+# labels its injection transport. This is the positive half of the
+# vsock-after-restore evidence, independent of which ctl outcome the host
+# delivered.
+ia = serial.index(b"vsock-input: disarmed")
+ib = serial.index(b"vsock-input: armed port=1210", ia)
+ic = serial.index(b"vsock-input: authed", ib)
+serial.index(b"gotabwm: shot saved /host/SHOTS/SHOT-", ic)
+assert b"VSOCK-INPUT: authed" in out, out[-1200:]
+assert b"transport=vsock-input" in out, out[-1200:]
+assert b"ERROR: CUSTOM-VIRTIO-INPUT" not in out, out[-1200:]
+save_ser = (run / "vm-serial-j1.log").read_bytes()
 def cksum(ser, name):
     m = re.search(rb"vf: cat (disk:)?%s size=(\d+)[\s\S]*?cksum=0x([0-9a-f]{4})" % re.escape(name), ser)
     assert m, (name, ser[-1500:])
     return m.group(2), m.group(3)
 assert cksum(save_ser, b"JP-DISK.TXT") == cksum(serial, b"JP-DISK.TXT"), "/disk bytes changed"
 assert cksum(save_ser, b"JP-HOST.TXT") == cksum(serial, b"JP-HOST.TXT"), "/host bytes changed"
-print("r1: seat state + /disk + /host bytes intact across save/restore")
+shots = sorted((prof / "share" / "SHOTS").glob("SHOT-*.png"))
+assert len(shots) >= 2, shots
+for shot in shots[-2:]:
+    png = shot.read_bytes()
+    assert png[:8] == b"\x89PNG\r\n\x1a\n" and png[12:16] == b"IHDR", shot
+    assert (int.from_bytes(png[16:20], "big"), int.from_bytes(png[20:24], "big")) == (1280, 720), shot
+print("r1: seated witness + vsock-input scanout + /disk + /host bytes intact across save/restore")
 PY
 
 vgate_file script-stage.txt <<'EOF'
@@ -395,6 +498,7 @@ vgate_assert r2 python <<'PY'
 import os, re, sys
 from pathlib import Path
 run = Path(os.environ["RUN_DIR"])
+prof = run / "prof.virelaivm"
 out = Path(os.environ["RUN_DIR"], "run-%s.out" % os.environ["VG_TAG"]).read_bytes()
 sp = Path(os.environ["VG_SER"])
 serial = sp.read_bytes() if sp.exists() else b""
@@ -403,17 +507,19 @@ if b"SUSPEND-RESUME: restore refused code=12" in out:
     print("bound: restoreMachineStateFrom -> VZErrorDomain Code=12 (M119e)")
     sys.exit(0)
 assert b"SUSPEND-RESUME: restored" in out, out[-800:]
-for needle in (b"vsock-ctl: reply id=1 ok=true", b"vsock-ctl: closed",
-               b"suspend: ok", b"post-n=12", b"clip: jp-clip-2"):
+for needle in (b"vsock-ctl: closed", b"post-n=12", b"clip: jp-clip-2"):
     assert needle in serial, (needle, serial[-1500:])
-save_ser = (run / "run-j2.serial").read_bytes()
+ctl_positive = all(x in serial for x in (b"vsock-ctl: reply id=1 ok=true", b"suspend: ok"))
+ctl_negative = all(x in serial for x in (b"vsock-ctl: reply timeout", b"suspend: io_error"))
+assert ctl_positive != ctl_negative, "exactly one ctl restore outcome must be proven"
+save_ser = (run / "vm-serial-j2.log").read_bytes()
 def cksum(ser, name):
     m = re.search(rb"vf: cat (disk:)?%s size=(\d+)[\s\S]*?cksum=0x([0-9a-f]{4})" % re.escape(name), ser)
     assert m, (name, ser[-1500:])
     return m.group(2), m.group(3)
 assert cksum(save_ser, b"JP-DISK.TXT") == cksum(serial, b"JP-DISK.TXT"), "/disk bytes changed"
 assert cksum(save_ser, b"JP-HOST.TXT") == cksum(serial, b"JP-HOST.TXT"), "/host bytes changed"
-print("r2: seat state + /disk + /host bytes intact across save/restore")
+print("r2: state + /disk + /host bytes intact; ctl outcome", "positive reply" if ctl_positive else "cross-process timeout")
 PY
 
 vgate_run st2 -- --profile '$RUN_DIR/prof.virelaivm' --cvc-file '$RUN_DIR/prof.virelaivm/share' \
@@ -526,6 +632,7 @@ vgate_assert r3 python <<'PY'
 import os, re, sys
 from pathlib import Path
 run = Path(os.environ["RUN_DIR"])
+prof = run / "prof.virelaivm"
 out = Path(os.environ["RUN_DIR"], "run-%s.out" % os.environ["VG_TAG"]).read_bytes()
 sp = Path(os.environ["VG_SER"])
 serial = sp.read_bytes() if sp.exists() else b""
@@ -534,17 +641,19 @@ if b"SUSPEND-RESUME: restore refused code=12" in out:
     print("bound: restoreMachineStateFrom -> VZErrorDomain Code=12 (M119e)")
     sys.exit(0)
 assert b"SUSPEND-RESUME: restored" in out, out[-800:]
-for needle in (b"vsock-ctl: reply id=1 ok=true", b"vsock-ctl: closed",
-               b"suspend: ok", b"post-n=13", b"clip: jp-clip-3"):
+for needle in (b"vsock-ctl: closed", b"post-n=13", b"clip: jp-clip-3"):
     assert needle in serial, (needle, serial[-1500:])
-save_ser = (run / "run-j3.serial").read_bytes()
+ctl_positive = all(x in serial for x in (b"vsock-ctl: reply id=1 ok=true", b"suspend: ok"))
+ctl_negative = all(x in serial for x in (b"vsock-ctl: reply timeout", b"suspend: io_error"))
+assert ctl_positive != ctl_negative, "exactly one ctl restore outcome must be proven"
+save_ser = (run / "vm-serial-j3.log").read_bytes()
 def cksum(ser, name):
     m = re.search(rb"vf: cat (disk:)?%s size=(\d+)[\s\S]*?cksum=0x([0-9a-f]{4})" % re.escape(name), ser)
     assert m, (name, ser[-1500:])
     return m.group(2), m.group(3)
 assert cksum(save_ser, b"JP-DISK.TXT") == cksum(serial, b"JP-DISK.TXT"), "/disk bytes changed"
 assert cksum(save_ser, b"JP-HOST.TXT") == cksum(serial, b"JP-HOST.TXT"), "/host bytes changed"
-print("r3: seat state + /disk + /host bytes intact across save/restore")
+print("r3: state + /disk + /host bytes intact; ctl outcome", "positive reply" if ctl_positive else "cross-process timeout")
 PY
 
 vgate_run st3 -- --profile '$RUN_DIR/prof.virelaivm' --cvc-file '$RUN_DIR/prof.virelaivm/share' \

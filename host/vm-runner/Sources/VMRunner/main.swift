@@ -232,6 +232,8 @@
 //          scripted phase, forwarded once after its own serial marker)
 //         [--script3 <file> --script3-after <text>] (claim 7786: a third
 //          scripted phase, forwarded once after its own serial marker)
+//         [--script4 <file> --script4-after <text>] (M221d #4052: a fourth
+//          scripted phase, forwarded once after its own serial marker)
 //         [--net <capture-file>] (milestone five card N1, claim 1373: attach
 //          one VZVirtioNetworkDeviceConfiguration with a
 //          VZFileHandleNetworkDeviceAttachment so the guest's virtio-net TX
@@ -574,6 +576,7 @@ while idx < arguments.count {
                       "--script", "--script-after", "--script-expect", "--script-expect-tail",
                       "--script2", "--script2-after", "--script2-delay",
                       "--script3", "--script3-after", "--script3-delay",
+                      "--script4", "--script4-after",
                       "--usb-msd", "--virtio-fs", "--vsock-port", "--vsock-ctl-port", "--vsock-input-port"]
         let bare = ["--vz-restore", "--display", "--input", "--custom-virtio", "--gpu3d-metal", "--vsock", "--vsock-ctl", "--vsock-input"]
         guard valued.contains(arg) || bare.contains(arg) else {
@@ -904,6 +907,12 @@ while idx < arguments.count {
         idx += 2
     } else if arg == "--script3-after", idx + 1 < arguments.count {
         script3After = arguments[idx + 1]
+        idx += 2
+    } else if arg == "--script4", idx + 1 < arguments.count {
+        script4Path = arguments[idx + 1]
+        idx += 2
+    } else if arg == "--script4-after", idx + 1 < arguments.count {
+        script4After = arguments[idx + 1]
         idx += 2
     } else if arg == "--custom-virtio" {
         customVirtioEnabled = true
@@ -3541,6 +3550,8 @@ if consoleMode {
     if let script2After { print("  script2-after: \"\(script2After)\"  (forward script2 once after this serial text appears)") }
     if let script3Path { print("  script3: \(script3Path)  (claim 7786: forwarded once after script3-after appears)") }
     if let script3After { print("  script3-after: \"\(script3After)\"  (forward script3 once after this serial text appears)") }
+    if let script4Path { print("  script4: \(script4Path)  (M221d: forwarded once after script4-after appears)") }
+    if let script4After { print("  script4-after: \"\(script4After)\"  (forward script4 once after this serial text appears)") }
     if let screenshotAfter { print("  screenshot-after: \"\(screenshotAfter)\"  (capture the framebuffer once after this serial text appears)") }
     if hostWriteAfter != nil {
         print("  host-write: \(hostWritePath ?? "<none>")  (M81f #1766: write \(hostWriteContent?.count ?? 0) bytes into the share once \"\(hostWriteAfter!)\" appears)")
@@ -3928,6 +3939,7 @@ runner.queue.async {
                 forwardScriptOnce(path: scriptPath!, after: "virelai> ", label: "script", settle: 0.5)
                 startScript2Input()
                 startScript3Input()
+                startScript4Input()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { scriptPoll() }
             })
             probe.startFromSavedState()
@@ -4042,6 +4054,7 @@ if hostSessionMode {
     startScriptInput()
     startScript2Input()
     startScript3Input()
+    startScript4Input()
     startNetInject()
     startNetTcpConnect()
     startNativeSocketProbe()

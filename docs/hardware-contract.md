@@ -585,6 +585,46 @@ Non-PCI platform facts:
     marker + host-poll path (the M115 index's named fallback), since
     `VZVirtioFileSystemDeviceConfiguration` is already proven
     restore-safe (M83g above).
+- **M221d (#4052) — seated scanout + cross-process vsock boundary:
+  [observed] 2026-12-03, macOS 27.3, arm64, `live-persistence`:**
+  - VirtioFS, `VZVirtioSocketDevice`, virtio-gpu scanout, GOTABWM session
+    state, and authenticated `virelai-input/1` compose in one restore
+    journey. The seat publishes `SHOT-<unix>.png` under `/host/SHOTS`
+    before suspend; after `--resume` it publishes another valid PNG whose
+    signature/IHDR dimensions the gate reads as 1280×720, while the exact
+    witness line (`wm=none theme=light file=wake-fuse-ok Notes,Calc
+    pin=1,0 active=1`) and the `/host` + `/disk` fixture checksums survive.
+  - A live virtio-vsock stream is **not** a live peer after the host
+    endpoint process exits. The suspend verb's host endpoint accepts its
+    `ok` write while the VM is paused, but the machine never runs again
+    in that process, so the bytes are not flushed into the frozen guest's
+    posted buffers. Post-restore the guest's exact evidence is
+    `vsock-ctl: reply timeout` / `suspend: io_error`; the input channel
+    likewise remains locally `armed` against a dead peer until explicitly
+    disarmed. `vsock input off` then `vsock input` establishes a fresh
+    authenticated post-restore stream, and the scanout chord works over
+    it. This is the measured boundary, not a portability claim.
+  - The bounded warm-adoption cohort was rejected without conversion:
+    `fleet-census --legs` classes every leg of `live-el0-exec` (9/9),
+    `live-strace` (7/7), and `live-observe` (6/6) as device-ineligible
+    because `vgate_share seed` arms the unsaveable custom-virtio file
+    device. Exact marker parity is therefore unreachable without changing
+    the workload shape, which warm adoption may not do.
+  - The same host recorded exact blocked evidence for the standalone
+    `live-vz-restore` probe on macOS 27.3 (26C5056a): validation and save
+    completed, then `restoreMachineStateFrom` refused `VZErrorDomain`
+    Code=12 ("invalid argument") on the same-process base/gpu/usb legs and
+    the cross-process headless/virtio-fs load legs (13/18 runs passed; the
+    five restore-dependent legs above failed before any guest resume). In
+    the same session `live-persistence` profile `--resume` restored
+    successfully 3/3 times, so this is recorded as the standalone probe's
+    exact blocked shape on this host, not as a guest state-corruption
+    verdict or a cross-host portability fact.
+    `vgate-warm-smoke` exposed the same boundary through the checkpoint
+    loader: both strict warm legs refused rc=75 with `warm=refused(12)`
+    before their guest scripts could run, while the non-strict fallback leg
+    cold-booted once and passed as `warm=fallback(12)`. No warm speedup or
+    parity claim is made from that shape.
 - **M131d (#2641) — warm-checkpoint fleet census + the vz-restore flag
   bound: [observed] 2026-10-19, macOS 27.2 (26B5112a), arm64:**
   - The runner's `--vz-restore` mode is a standalone headless probe with a
