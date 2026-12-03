@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-import VFWire
+@testable import VFWire
 #if canImport(Darwin)
 import Darwin
 #else
@@ -63,6 +63,25 @@ final class FileDeleteTests: XCTestCase {
     func testMissingPathIsNotFound() throws {
         let root = try temporaryShare()
         XCTAssertEqual(delete(root, "missing"), VFWire.stNotFound)
+        XCTAssertEqual(delete(root, "missing/nested"), VFWire.stNotFound)
+    }
+
+    func testNonDirectoryIntermediateIsHostError() throws {
+        let root = try temporaryShare()
+        try write(root, "notdir", "file")
+        XCTAssertEqual(delete(root, "notdir/leaf"), VFWire.stHostError)
+        XCTAssertEqual(try read(root, "notdir"), "file")
+    }
+
+    func testExecuteOnlyParentStillDeletes() throws {
+        let root = try temporaryShare()
+        let dir = root.appendingPathComponent("execute-only")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        try write(root, "execute-only/victim", "victim")
+        XCTAssertEqual(chmod(dir.path, 0o300), 0)
+        defer { chmod(dir.path, 0o700) }
+        XCTAssertEqual(delete(root, "execute-only/victim"), VFWire.stOk)
+        XCTAssertFalse(entryExists(dir.appendingPathComponent("victim")))
     }
 
     func testLeafSymlinkToFileDeletesOnlyTheLink() throws {
@@ -118,6 +137,54 @@ final class FileDeleteTests: XCTestCase {
         XCTAssertEqual(delete(root, "escape/victim.txt"), VFWire.stHostError)
         XCTAssertTrue(entryExists(root.appendingPathComponent("escape")))
         XCTAssertEqual(String(decoding: try Data(contentsOf: outside.appendingPathComponent("victim.txt")), as: UTF8.self), "outside")
+    }
+
+    func testInRootIntermediateSymlinkIsNotFollowed() throws {
+        let root = try temporaryShare()
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("target"), withIntermediateDirectories: false)
+        try write(root, "target/victim.txt", "victim")
+        try FileManager.default.createSymbolicLink(atPath: root.appendingPathComponent("alias").path, withDestinationPath: "target")
+        XCTAssertEqual(delete(root, "alias/victim.txt"), VFWire.stHostError)
+        XCTAssertEqual(try read(root, "target/victim.txt"), "victim")
+        XCTAssertTrue(entryExists(root.appendingPathComponent("alias")))
+    }
+
+    func testParentReplacementAfterPinCannotEscapeShare() throws {
+        let root = try temporaryShare()
+        let outside = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: outside) }
+        try Data("outside".utf8).write(to: outside.appendingPathComponent("victim"))
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("real"), withIntermediateDirectories: false)
+        try write(root, "real/victim", "inside")
+        let real = root.appendingPathComponent("real")
+        let away = root.appendingPathComponent("away")
+
+        let status = VFWire.deleteForTesting(root: root, payload: Array("real/victim".utf8)) {
+            XCTAssertEqual(Darwin.rename(real.path, away.path), 0)
+            XCTAssertEqual(Darwin.symlink(outside.path, real.path), 0)
+        }
+
+        XCTAssertEqual(status, VFWire.stOk)
+        XCTAssertFalse(entryExists(away.appendingPathComponent("victim")))
+        XCTAssertEqual(String(decoding: try Data(contentsOf: outside.appendingPathComponent("victim")), as: UTF8.self), "outside")
+        XCTAssertTrue(entryExists(real))
+    }
+
+    func testLeafReplacementWithNonEmptyDirectoryNeverRecurses() throws {
+        let root = try temporaryShare()
+        try write(root, "leaf", "original")
+        let leaf = root.appendingPathComponent("leaf")
+
+        let status = VFWire.deleteForTesting(root: root, payload: Array("leaf".utf8)) {
+            XCTAssertEqual(Darwin.unlink(leaf.path), 0)
+            XCTAssertEqual(Darwin.mkdir(leaf.path, 0o700), 0)
+            XCTAssertTrue(FileManager.default.createFile(atPath: leaf.appendingPathComponent("keep").path, contents: Data("keep".utf8)))
+        }
+
+        XCTAssertEqual(status, VFWire.stHostError)
+        XCTAssertTrue(entryExists(leaf))
+        XCTAssertEqual(try read(root, "leaf/keep"), "keep")
     }
 
     func testRootAliasesAreRefusedAndShareSurvives() throws {
