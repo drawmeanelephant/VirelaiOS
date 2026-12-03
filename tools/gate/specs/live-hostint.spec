@@ -114,11 +114,16 @@
 #   bash tools/go/build-gosh.sh      ->  .build/go/GOSH.ELF
 #   bash tools/go/build-agentd.sh    ->  .build/go/AGENTD.ELF
 #   bash tools/go/build-gocalc.sh    ->  .build/go/GOCALC.ELF
+#   bash tools/go/build-goedit.sh    ->  .build/go/GOEDIT.ELF
 #   bash tools/go/build-goreader.sh  ->  .build/go/GOREADER.ELF
 #   GO_BUILD_NAME=GOCOMP bash tools/go/build-go.sh user/go/compose/main.go
 
 vgate_name live-hostint "M108e #2329: standing host-integration acceptance -- all lanes + negatives (ADR 0051)"
-vgate_share seed
+# M221b (#4050): the lanes are signed files in the armed share, not clients
+# of the custom-virtio file queue. This acceptance gate therefore arms the
+# standard VirtioFS transport; the per-lane custom-virtio specs keep the
+# legacy transport pinned.
+vgate_share seed-virtiofs
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_repeat 1 BOOTS
 
@@ -135,12 +140,8 @@ EOF
 vgate_file script-clip.txt <<'EOF'
 clip
 clip m108e-guest-copy-02
-vf open INBOX/PLANTED.BIN
-vf write 0 32
-vf close 0
-vf open HOSTINT/DROP-00000042
-vf write 0 64
-vf close 0
+write INBOX/PLANTED.BIN xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+write HOSTINT/DROP-00000042 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 exec GOCOMP.ELF
 EOF
 
@@ -302,14 +303,15 @@ run = os.environ["RUN_DIR"]
 sys.path.insert(0, os.path.join("tools", "agentctl"))
 import agentctl
 # Run 05 stages on the armed share — the companion resolves argv's
-# first --cvc-file (the harness's own), so the audit lane must live on
-# the seeded share for host-agent: to see receipts.
+# `--cvc-file`/`--virtio-fs` share (the harness's own), so the audit
+# lane must live on the seeded share for host-agent: to see receipts.
 share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
 for name, build in (
     ("GOFILES.ELF", "bash tools/go/build-files.sh"),
     ("GOSH.ELF", "bash tools/go/build-gosh.sh"),
     ("AGENTD.ELF", "bash tools/go/build-agentd.sh"),
     ("GOCALC.ELF", "bash tools/go/build-gocalc.sh"),
+    ("GOEDIT.ELF", "bash tools/go/build-goedit.sh"),
 ):
     src = os.path.join(".build", "go", name)
     if not os.path.isfile(src):
@@ -365,7 +367,7 @@ dx = os.path.join(share, "DRAGX")
 os.makedirs(dx, exist_ok=True)
 open(os.path.join(dx, "EDGE.TXT"), "w").write("off the glass\n")
 
-print("staged v2 journey: +4 ELFs, agentd keyring + audit lane, DOCS/NFY"
+print("staged v2 journey: +5 ELFs, agentd keyring + audit lane, DOCS/NFY"
       " fixtures, TRIP.QOI + dest05")
 PY
 
@@ -566,7 +568,7 @@ PY
 # the flags are the consent switch, not the row.
 vgate_run 02 -- \
     --screen '$RUN_DIR/screen-02' \
-    --cvc-file '$RUN_DIR/off-share' \
+    --virtio-fs '$RUN_DIR/off-share' \
     --script '$RUN_DIR/script-seat.txt' \
     --script-expect 'gotabwm: mode live' --script-expect-tail 10 --timeout 180
 
@@ -595,7 +597,7 @@ PY
 # closed per lane, never a boot failure) and nothing is created.
 vgate_run 03 -- \
     --screen '$RUN_DIR/screen-03' \
-    --cvc-file '$RUN_DIR/nocred-share' \
+    --virtio-fs '$RUN_DIR/nocred-share' \
     --host-clipboard --host-drop --host-notify \
     --script '$RUN_DIR/script-seat.txt' \
     --script-expect 'gotabwm: mode live' --script-expect-tail 8 --timeout 180
@@ -801,7 +803,8 @@ vgate_assert 05 serial-contains 'gotabwm: hostint outbox seq=1 name=HELLO.TXT'
 vgate_assert 05 output-contains 'host-outbox: file seq=1 name=HELLO.TXT'
 # The M127e agent leg: the Ed25519 session ran the full journey while
 # the companion watched AGENT/AUDIT and lane-agent froze/thawed the
-# stream child mid-session.
+# stream child mid-session. F3 (#3391): the open receipt exists only
+# after the auth verdict, so both watchers name agent=devin at open.
 vgate_assert 05 serial-contains 'agentd: start exec=on'
 vgate_assert 05 serial-contains 'agentd: listen 4747'
 vgate_assert 05 serial-contains 'agentd: auth ok agent=devin'
@@ -810,7 +813,7 @@ vgate_assert 05 output-contains 'NET-TCP-STREAM: ENABLED'
 vgate_assert 05 output-contains 'AGENTCTL: PASS full'
 vgate_assert 05 output-contains 'NET-TCP-STREAM: probe exited status=0'
 vgate_assert 05 output-contains 'host-agent: watch'
-vgate_assert 05 output-contains 'host-agent: session open agent=-'
+vgate_assert 05 output-contains 'host-agent: session open agent=devin'
 vgate_assert 05 output-contains 'host-agent: session close agent=devin'
 vgate_assert 05 output-contains 'host-agent: lane paused pid='
 vgate_assert 05 output-contains 'host-agent: lane resumed pid='
@@ -818,7 +821,7 @@ vgate_assert 05 output-contains 'host-ui: cmd=lane-agent vm=1 state=performed pa
 vgate_assert 05 output-contains 'host-ui: cmd=lane-agent vm=1 state=performed paused=0'
 # The seat's own agentwatch mirror read the same lane.
 vgate_assert 05 serial-contains 'gotabwm: agent watch'
-vgate_assert 05 serial-contains 'gotabwm: agent session open agent=-'
+vgate_assert 05 serial-contains 'gotabwm: agent session open agent=devin'
 vgate_assert 05 serial-contains 'gotabwm: agent session close agent=devin'
 # Never-logged: lane key, receipt key, agent seed stay off serial/stdout.
 vgate_assert 05 serial-absent '[EXC] parking:'
@@ -1052,6 +1055,7 @@ vgate_run 08 -- \
     --script '$RUN_DIR/script-seat.txt' \
     --script2 '$RUN_DIR/script2-08.txt' --script2-after 'gotabwm: hostint armed' \
     --host-print --host-print-dir '$RUN_DIR/printdest' \
+    --via-virtio \
     --input-chords 'p' --input-chords-after 'goreader: ready' \
     --script-expect 'gotabwm: hostint print seq=1' --script-expect-tail 40 --timeout 300
 
@@ -1115,9 +1119,10 @@ PY
 # nothing is emitted, and the refusal is named on serial.
 vgate_run 09 -- \
     --screen '$RUN_DIR/screen-09' \
-    --cvc-file '$RUN_DIR/off-share' \
+    --virtio-fs '$RUN_DIR/off-share' \
     --script '$RUN_DIR/script-seat.txt' \
     --script2 '$RUN_DIR/script2-08.txt' --script2-after 'gotabwm: mode live' \
+    --via-virtio \
     --input-chords 'p' --input-chords-after 'goreader: ready' \
     --script-expect 'goreader: print refused lane_disabled' \
     --script-expect-tail 10 --timeout 180
@@ -1189,8 +1194,9 @@ PY
 
 vgate_run 10 -- \
     --screen '$RUN_DIR/screen-10' \
-    --cvc-file '$RUN_DIR/flood-share' \
+    --virtio-fs '$RUN_DIR/flood-share' \
     --script '$RUN_DIR/script-seat.txt' \
+    --script2 '$RUN_DIR/script-read.txt' --script2-after 'gotabwm: hostint clip-in seq=1' \
     --host-clipboard --host-pasteboard 'virelai-r10-clip' \
     --host-clip-in 'r10-paste' --host-clip-in-after 'gotabwm: hostint armed' \
     --host-outbox --host-outbox-dir '$RUN_DIR/dest10' \

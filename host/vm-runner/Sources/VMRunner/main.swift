@@ -107,8 +107,9 @@
 //          clipboard lane — signed VHI1 record files in <share>/HOSTINT/.
 //          Guest→host: seat-emitted CLIP_OUT is mirrored to the
 //          pasteboard; host→guest: changeCount polls emit CLIP_IN the
-//          seat applies. Requires --cvc-file and a `host-int` row in the
-//          share's SECRETS.TXT; OFF by default — no directory, no
+//          seat applies. Requires an armed share (--cvc-file, --virtio-fs,
+//          or a profile share) and a `host-int` row in the share's
+//          SECRETS.TXT; OFF by default — no directory, no
 //          records, no pasteboard read.)
 //         [--host-pasteboard <name>] (retarget the clipboard lane to
 //          NSPasteboard(name:) — mandatory for gates so a run never
@@ -121,7 +122,7 @@
 //          lane — the display view registers .fileURL; dropped files land
 //          in <share>/INBOX/ via temp+rename (≤64 MiB/file, ≤16/gesture)
 //          and a signed DROP record announces each for the seat's toast.
-//          Requires --cvc-file, the `host-int` SECRETS.TXT row, and a
+//          Requires an armed share, the `host-int` SECRETS.TXT row, and a
 //          display path; OFF by default — no INBOX/, no drag target, no
 //          records.)
 //         [--host-drop-file <path>] [--host-drop-after <marker>]
@@ -133,8 +134,8 @@
 //          the runner posts as a UNUserNotificationCenter banner. Banners
 //          exist only under the `just session` bundle; the bare runner
 //          consumes records and logs `host-notify: dropped
-//          reason=no_bundle` per record instead. Requires --cvc-file and
-//          the `host-int` SECRETS.TXT row; OFF by default — no records
+//          reason=no_bundle` per record instead. Requires an armed share
+//          and the `host-int` SECRETS.TXT row; OFF by default — no records
 //          polled, no center touched.)
 //         [--host-outbox] (M127d #2602, ADR 0051 V2-D5: the guest→host
 //          export lane — GOSH `export` / GOFILES "Export to Host" stage
@@ -142,8 +143,8 @@
 //          OUTBOX record and the runner verifies, then moves the payload
 //          to --host-outbox-dir (default ~/Downloads). Caps: ≤64 MiB/file
 //          at move time, ≤64 exports/epoch, ≤1 record per tick. Requires
-//          --cvc-file and the `host-int` SECRETS.TXT row; OFF by default
-//          — no OUTBOX/, no records.)
+//          an armed share and the `host-int` SECRETS.TXT row; OFF by
+//          default — no OUTBOX/, no records.)
 //         [--host-outbox-dir <path>] (modifier on --host-outbox: the
 //          export landing. Default ~/Downloads — the flag is the gate
 //          redirect, so a class-B run never touches a real Downloads.)
@@ -152,8 +153,8 @@
 //          SAY-<hex> intent markers; the seat signs a SPEAK record and
 //          the runner verifies, then hands the bounded UTF-8 utterance
 //          to NSSpeechSynthesizer — queued, never blocking the VM.
-//          Requires --cvc-file and the `host-int` SECRETS.TXT row; OFF
-//          by default — no SAY/, no records.)
+//          Requires an armed share and the `host-int` SECRETS.TXT row;
+//          OFF by default — no SAY/, no records.)
 //         [--host-print] (M202c #3386, ADR 0051: the guest→host print
 //          lane — the print verbs in GOEDIT/WEB/GOREADER stage
 //          <share>/PRINT/<name>.pdf + a PREQ-<hex> intent marker; the
@@ -163,8 +164,8 @@
 //          takes the consent-free degrade: the PDF moves to
 //          --host-print-dir (default ~/Downloads), receipt `saved`. Caps:
 //          ≤4 MiB/job, ≤16 jobs/epoch, ≤1 record per tick. Requires
-//          --cvc-file and the `host-int` SECRETS.TXT row; OFF by default
-//          — no PRINT/, no records.)
+//          an armed share and the `host-int` SECRETS.TXT row; OFF by
+//          default — no PRINT/, no records.)
 //         [--host-print-dir <path>] (modifier on --host-print: the
 //          degrade landing. Default ~/Downloads — the flag is the gate
 //          redirect, so a class-B run never touches a real Downloads.)
@@ -991,14 +992,14 @@ while idx < arguments.count {
     } else if arg == "--host-notify" {
         // M108d (#2328, ADR 0051 D5): the notify-out lane — seat toasts
         // become signed NOTIFY_OUT records the runner maps to banners
-        // (bundled) or no_bundle drops (bare). Modifier on --cvc-file;
+        // (bundled) or no_bundle drops (bare). Modifier on the armed share;
         // never touches the queue shape.
         hostNotifyFlag = true
         idx += 1
     } else if arg == "--host-outbox" {
         // M127d (#2602, ADR 0051 V2-D5): the guest→host export lane —
         // REQ-marked payloads under OUTBOX/ become signed records the
-        // runner verifies and moves out. Modifier on --cvc-file.
+        // runner verifies and moves out. Modifier on the armed share.
         hostOutboxFlag = true
         idx += 1
     } else if arg == "--host-outbox-dir", idx + 1 < arguments.count {
@@ -1015,7 +1016,7 @@ while idx < arguments.count {
     } else if arg == "--host-speech" {
         // M186d (#3181, ADR 0051 V2-D8): the speech lane — SAY-marked
         // utterances become signed SPEAK records the runner feeds
-        // NSSpeechSynthesizer. Modifier on --cvc-file.
+        // NSSpeechSynthesizer. Modifier on the armed share.
         hostSpeechFlag = true
         idx += 1
     } else if arg == "--cvc-console-file", idx + 1 < arguments.count {
@@ -2517,15 +2518,16 @@ if hostWriteAfter != nil || hostWritePath != nil || hostWriteContent != nil {
         fail("--host-write-after requires --cvc-file <share-dir> (the mutation must land in the share the guest reads).")
     }
 }
-// M108b (#2325, ADR 0051 D6): the lane flags are modifiers on --cvc-file —
-// the share IS the transport, so a lane flag without it is a fatal argument
-// error (loud, never a silent ignore — the --via-virtio rule).
+// M108b (#2325, ADR 0051 D6) + M221b (#4050): the lane flags are modifiers
+// on the armed host share — over EITHER file transport or a profile share —
+// so a lane flag without any share is a fatal argument error (loud, never a
+// silent ignore — the --via-virtio rule).
 if hostClipboardFlag || hostPasteboardName != nil || hostClipInText != nil || hostClipInAfter != nil || hostClipInFile != nil || hostClipInMime != nil {
     guard hostClipboardFlag else {
         fail("--host-pasteboard/--host-clip-in/--host-clip-in-after are modifiers on --host-clipboard (no lane to redirect or inject into).")
     }
-    guard cvcFileEnabled else {
-        fail("--host-clipboard requires --cvc-file <share-dir> (the lanes are signed files in that share — ADR 0051 D1).")
+    if let refusal = hostIntTransportRefusal(flag: "--host-clipboard", cvcFileShareDir: cvcFileShareDir, virtioFSShareDir: virtioFSShareDir) {
+        fail(refusal)
     }
     if hostClipInAfter != nil, hostClipInText == nil, hostClipInFile == nil {
         fail("--host-clip-in-after requires --host-clip-in <text> or --host-clip-in-file <path> (there is no pasteboard write to schedule).")
@@ -2543,13 +2545,13 @@ if hostClipboardFlag || hostPasteboardName != nil || hostClipInText != nil || ho
     }
 }
 // M108c (#2326, ADR 0051 D6): the drop lane is the same shape — a modifier
-// on --cvc-file, its hooks modifiers on the lane.
+// on the armed share, its hooks modifiers on the lane.
 if hostDropFlag || !hostDropFiles.isEmpty || hostDropAfter != nil {
     guard hostDropFlag else {
         fail("--host-drop-file/--host-drop-after are modifiers on --host-drop (no lane to inject into).")
     }
-    guard cvcFileEnabled else {
-        fail("--host-drop requires --cvc-file <share-dir> (the lanes are signed files in that share — ADR 0051 D1).")
+    if let refusal = hostIntTransportRefusal(flag: "--host-drop", cvcFileShareDir: cvcFileShareDir, virtioFSShareDir: virtioFSShareDir) {
+        fail(refusal)
     }
     if hostDropAfter != nil, hostDropFiles.isEmpty {
         fail("--host-drop-after requires --host-drop-file <path> (there is no drop to schedule).")
@@ -2563,8 +2565,8 @@ if hostDropFlag || !hostDropFiles.isEmpty || hostDropAfter != nil {
 // M108d (#2328, ADR 0051 D6): notify-out is the same modifier shape — no
 // display prerequisite (banners do not need the VM window).
 if hostNotifyFlag {
-    guard cvcFileEnabled else {
-        fail("--host-notify requires --cvc-file <share-dir> (the lanes are signed files in that share — ADR 0051 D1).")
+    if let refusal = hostIntTransportRefusal(flag: "--host-notify", cvcFileShareDir: cvcFileShareDir, virtioFSShareDir: virtioFSShareDir) {
+        fail(refusal)
     }
 }
 // M127d (#2602, ADR 0051 V2-D5): the outbox lane is the same modifier
@@ -2573,15 +2575,15 @@ if hostOutboxFlag || hostOutboxDir != nil {
     guard hostOutboxFlag else {
         fail("--host-outbox-dir is a modifier on --host-outbox (no lane to redirect).")
     }
-    guard cvcFileEnabled else {
-        fail("--host-outbox requires --cvc-file <share-dir> (the lanes are signed files in that share — ADR 0051 D1).")
+    if let refusal = hostIntTransportRefusal(flag: "--host-outbox", cvcFileShareDir: cvcFileShareDir, virtioFSShareDir: virtioFSShareDir) {
+        fail(refusal)
     }
 }
 // M186d (#3181, ADR 0051 V2-D8): the speech lane is the same modifier
 // shape — no display prerequisite (speech is not a window gesture).
 if hostSpeechFlag {
-    guard cvcFileEnabled else {
-        fail("--host-speech requires --cvc-file <share-dir> (the lanes are signed files in that share — ADR 0051 D1).")
+    if let refusal = hostIntTransportRefusal(flag: "--host-speech", cvcFileShareDir: cvcFileShareDir, virtioFSShareDir: virtioFSShareDir) {
+        fail(refusal)
     }
 }
 // M202c (#3386): the print lane is the same modifier shape — no display
@@ -2591,8 +2593,8 @@ if hostPrintFlag || hostPrintDir != nil {
     guard hostPrintFlag else {
         fail("--host-print-dir is a modifier on --host-print (no lane to redirect).")
     }
-    guard cvcFileEnabled else {
-        fail("--host-print requires --cvc-file <share-dir> (the lanes are signed files in that share — ADR 0051 D1).")
+    if let refusal = hostIntTransportRefusal(flag: "--host-print", cvcFileShareDir: cvcFileShareDir, virtioFSShareDir: virtioFSShareDir) {
+        fail(refusal)
     }
 }
 // Claim 9367: --pointer-virtio rides the four-queue device; the after-marker
@@ -3727,7 +3729,11 @@ if netVmnetEnabled {
 // display view, so a headless runner refuses lane_disabled at arm and the
 // drop bit never enters the mask.
 if hostClipboardFlag || hostDropFlag || hostNotifyFlag || hostOutboxFlag || hostSpeechFlag || hostPrintFlag {
-    let shareURL = URL(fileURLWithPath: cvcFileShareDir!, isDirectory: true)
+    // Validation above already proved a share exists for every requested
+    // lane; the transport that owns it is irrelevant to the lane codec —
+    // the records are files either way.
+    let shareURL = URL(fileURLWithPath: hostIntShareDir(
+        cvcFileShareDir: cvcFileShareDir, virtioFSShareDir: virtioFSShareDir)!, isDirectory: true)
     var mask: UInt8 = 0
     var requested: [String] = []
     if hostClipboardFlag {

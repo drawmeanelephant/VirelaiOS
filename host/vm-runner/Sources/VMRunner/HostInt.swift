@@ -3,13 +3,13 @@ import Foundation
 
 // MARK: - HostInt — the M108 host-integration lane codec (ADR 0051)
 //
-// The lanes are signed VHI1 records carried as FILES in the --cvc-file
-// share's HOSTINT/ directory — no new virtqueue, no new syscall, no kernel
-// diff. One record per file: an 18-byte fixed header, a ≤512-byte payload,
-// then an HMAC-SHA256 tag over the header+payload under the share's
-// SECRETS.TXT `host-int` row (value bytes verbatim — the credential both
-// ends read; the guest side gets it through sys_secret_get bound to the
-// seat's image).
+// The lanes are signed VHI1 records carried as FILES in the armed host
+// share's HOSTINT/ directory — over either host file transport, with no
+// new virtqueue, no new syscall, no lane-wire kernel diff. One record per
+// file: an 18-byte fixed header, a ≤512-byte payload, then an HMAC-SHA256
+// tag over the header+payload under the share's SECRETS.TXT `host-int` row
+// (value bytes verbatim — the credential both ends read; the guest side gets it
+// through sys_secret_get bound to the seat's image).
 //
 // This file is the shared half every lane builds on: the wire codec, the
 // filename grammar, the refusal vocabulary, the record file IO (temp+rename

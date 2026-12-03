@@ -4,7 +4,12 @@
 # PCM digest proves the submitted buffer, not audible output/capture.
 
 vgate_name live-zig-fart "C4 bounded deterministic native fart-app synthesis"
-vgate_share arm
+# M221b (#4050): static scan — the share carries fixtures in and
+# evidence/goldens out only; no file-channel transport semantics are the
+# behavior under test. The unsupported leg also performs the cross-leg
+# evidence sweep, so its sibling dependence stays explicit.
+# warm-cold: unsupported (f) its python assert reads every sibling leg's serial log for the fleet-wide receipt sweep (ADR 0059 D7(f))
+vgate_share arm-virtiofs
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_repeat 1 BOOTS
 vgate_note "Finite PCM confirmation and native device refusal are reported separately; no audible/capture claim."

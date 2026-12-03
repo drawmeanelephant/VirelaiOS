@@ -476,9 +476,28 @@ var cvcFileShareDir: String?
 
 var cvcFileEnabled: Bool { cvcFileShareDir != nil }
 
+/// M221b (#4050): the share the host-integration lanes sign into — the
+/// armed host share regardless of which transport carries it. `--cvc-file`
+/// wins when both are present, the same precedence `--apply-update` and the
+/// machine menu already use; `--virtio-fs` is the save/restore-safe
+/// alternative, and a profile share reaches this resolution through whichever
+/// one of the two the boot armed.
+func hostIntShareDir(cvcFileShareDir: String?, virtioFSShareDir: String?) -> String? {
+    cvcFileShareDir ?? virtioFSShareDir
+}
+
+/// The lane flags' transport refusal, one vocabulary for every lane: absent
+/// every host share the request is a parse error — loud, never a silent
+/// lane-less boot.
+func hostIntTransportRefusal(flag: String, cvcFileShareDir: String?, virtioFSShareDir: String?) -> String? {
+    guard hostIntShareDir(cvcFileShareDir: cvcFileShareDir, virtioFSShareDir: virtioFSShareDir) == nil else { return nil }
+    return "\(flag) requires --cvc-file <share-dir>, --virtio-fs <share-dir>, or a profile share (the lanes are signed files in the armed share — ADR 0051 D1)."
+}
+
 // M108b (#2325, ADR 0051): the host-integration lanes are signed VHI1
-// record files under <share>/HOSTINT/ — modifiers on --cvc-file, so the
-// share is the transport. `--host-clipboard` arms the clipboard lane both
+// record files under <share>/HOSTINT/ — modifiers on the armed host share
+// (either file transport, or a profile's share). `--host-clipboard` arms the
+// clipboard lane both
 // directions (seat-emitted CLIP_OUT records are mirrored to the
 // pasteboard; pasteboard changeCount bumps become CLIP_IN records the
 // seat applies). OFF by default: no lane flag means no HOSTINT/ is ever
