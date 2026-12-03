@@ -221,7 +221,7 @@ func (c *syncClient) uploadOptionalFileBlobs(fs FS, root string, atoms []StoredA
 			remote, oversized, err := c.readRemoteCandidate(v2)
 			if err != nil {
 				if refusalIs(err, "usage") {
-					c.printBlobUnsupported("blob_read")
+					printLegacyBlobUnsupported(c, "blob_read")
 					c.blobUnsupported = true
 					return nil
 				}
@@ -230,7 +230,7 @@ func (c *syncClient) uploadOptionalFileBlobs(fs FS, root string, atoms []StoredA
 			if remote == nil && !oversized {
 				if err := c.blobWrite(v2, body); err != nil {
 					if refusalIs(err, "usage") {
-						c.printBlobUnsupported("blob_write")
+						printLegacyBlobUnsupported(c, "blob_write")
 						c.blobUnsupported = true
 						return nil
 					}
@@ -262,7 +262,7 @@ func (c *syncClient) uploadBlobsForAtomSets(fs FS, root string, finalAtoms []Sto
 			// Keep compatibility with pre-content history-only servers, but
 			// say which wire shape caused the degradation.
 			if refusalIs(err, "usage") {
-				c.printBlobUnsupported("blob_read")
+				printLegacyBlobUnsupported(c, "blob_read")
 				c.blobUnsupported = true
 				return nil
 			}
@@ -282,7 +282,7 @@ func (c *syncClient) uploadBlobsForAtomSets(fs FS, root string, finalAtoms []Sto
 		}
 		if err := c.blobWrite(key, body); err != nil {
 			if refusalIs(err, "usage") {
-				c.printBlobUnsupported("blob_write")
+				printLegacyBlobUnsupported(c, "blob_write")
 				c.blobUnsupported = true
 				return nil
 			}
@@ -423,7 +423,7 @@ func (c *syncClient) fetchBlobsForAtomSets(fs FS, root string, finalAtoms []Stor
 	for _, atomNeed := range atomNeeds {
 		if err := c.fetchOneAtomBlob(fs, root, atomNeed, staged); err != nil {
 			if refusalIs(err, "usage") {
-				c.printBlobUnsupported("blob_read")
+				printLegacyBlobUnsupported(c, "blob_read")
 				c.blobUnsupported = true
 				return nil
 			}
@@ -450,7 +450,7 @@ func (c *syncClient) fetchBlobsForAtomSets(fs FS, root string, finalAtoms []Stor
 	for _, fileNeed := range needs {
 		if err := c.fetchOptionalFileBlob(fs, root, fileNeed); err != nil {
 			if refusalIs(err, "usage") {
-				c.printBlobUnsupported("blob_read")
+				printLegacyBlobUnsupported(c, "blob_read")
 				c.blobUnsupported = true
 				return nil
 			}

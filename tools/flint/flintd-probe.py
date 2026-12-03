@@ -309,6 +309,33 @@ def raw_change(rec):
     return json.dumps(rec, separators=(",", ":"))
 
 
+MANIFEST_DOMAIN = b"flint-manifest-v1\n"
+
+
+def manifest_row(path, blob, size, mode, reason=None):
+    row = {"path": path, "blob": blob, "bytes": size, "mode": mode}
+    if reason is not None:
+        row["reason"] = reason
+    return row
+
+
+def manifest_sig_msg(manifest):
+    canon = {"stream": manifest["stream"], "change": manifest["change"],
+             "author": manifest["author"], "files": manifest["files"]}
+    return MANIFEST_DOMAIN + json.dumps(canon, separators=(",", ":")).encode("utf-8")
+
+
+def make_manifest(stream, change_id, rows, seed):
+    rec = {"stream": stream, "change": change_id,
+           "author": ed_public_key(seed).hex(), "files": rows}
+    rec["sig"] = ed_sign(manifest_sig_msg(rec), seed).hex()
+    return rec
+
+
+def raw_manifest(rec):
+    return json.dumps(rec, separators=(",", ":"))
+
+
 def flip_sig(rec):
     """Corrupt the last signature nibble: a syntactically valid, wrong sig."""
     sig = rec["sig"]
@@ -672,6 +699,80 @@ def main(argv):
                 for line in got:
                     fh.write(line + "\n")
         note("create/append stale_head sig_invalid message_invalid atomic batch")
+
+        # --- upstream rev-4 content wire: blobs before signed manifests ----
+        content_body = b"package main\n\nfunc Add(a, b int) int { return a + b }\n"
+        content_id = hashlib.sha256(content_body).hexdigest()
+        content_hex = content_body.hex()
+        _, obj = wire.request({"op": "blob_put", "id": content_id, "hex": content_hex})
+        expect_ok(wire, obj, "blob_put")
+        _, obj = wire.request({"op": "blob_put", "id": content_id, "hex": content_hex})
+        expect_ok(wire, obj, "idempotent blob_put")
+        _, obj = wire.request({"op": "blob_get", "id": content_id})
+        expect_ok(wire, obj, "blob_get")
+        if obj.get("hex") != content_hex:
+            raise RuntimeError("blob_get hex differs")
+        note("blob_put/blob_get exact bytes idempotent")
+
+        zero_id = "00" * 32
+        _, obj = wire.request({"op": "blob_put", "id": zero_id, "hex": content_hex})
+        expect_refuse(wire, obj, "blob_malformed", "blob id/content mismatch")
+        _, obj = wire.request({"op": "blob_get", "id": "11" * 32})
+        expect_refuse(wire, obj, "blob_missing", "missing content blob")
+        note("blob_malformed and blob_missing named")
+
+        rows = [manifest_row("go/sample.go", content_id, len(content_body), 644)]
+        m_second = raw_manifest(make_manifest(wire_id, second["id"], rows, seed))
+        _, obj = wire.request({"op": "put_manifest", "stream": "wire", "lines": [m_second]})
+        expect_ok(wire, obj, "put_manifest")
+        if obj.get("stored") != 1:
+            raise RuntimeError("put_manifest stored=%r, want 1" % obj.get("stored"))
+        _, obj = wire.request({"op": "put_manifest", "stream": wire_id, "lines": [m_second]})
+        expect_ok(wire, obj, "idempotent put_manifest")
+        if obj.get("stored") != 0:
+            raise RuntimeError("idempotent put_manifest stored=%r, want 0" % obj.get("stored"))
+
+        _, obj = wire.request({"op": "get_manifest", "stream": wire_id, "after": None})
+        expect_ok(wire, obj, "get_manifest")
+        if obj.get("lines") != [m_second]:
+            raise RuntimeError("get_manifest did not return the raw signed line: %r" % obj)
+        _, obj = wire.request({"op": "get_manifest", "stream": wire_id, "after": first["id"]})
+        expect_ok(wire, obj, "get_manifest after first")
+        if obj.get("lines") != [m_second]:
+            raise RuntimeError("get_manifest after first = %r" % obj.get("lines"))
+        _, obj = wire.request({"op": "get_manifest", "stream": wire_id, "after": second["id"]})
+        expect_ok(wire, obj, "get_manifest at head")
+        if obj.get("lines") != []:
+            raise RuntimeError("get_manifest at head = %r" % obj.get("lines"))
+        note("put_manifest/get_manifest raw line cursor stored=1/0")
+
+        conflict = json.loads(m_second)
+        conflict["files"] = [manifest_row("other.go", content_id, len(content_body), 644)]
+        conflict["sig"] = ed_sign(manifest_sig_msg(conflict), seed).hex()
+        _, obj = wire.request({"op": "put_manifest", "stream": wire_id,
+                               "lines": [raw_manifest(conflict)]})
+        expect_refuse(wire, obj, "change_malformed", "manifest id conflict")
+
+        bad_sig_m = json.loads(raw_manifest(make_manifest(wire_id, first["id"], rows, seed)))
+        bad_sig_m = flip_sig(bad_sig_m)
+        _, obj = wire.request({"op": "put_manifest", "stream": wire_id,
+                               "lines": [raw_manifest(bad_sig_m)]})
+        expect_refuse(wire, obj, "sig_invalid", "bad manifest signature")
+
+        escape = make_manifest(wire_id, first["id"],
+                               [manifest_row("../escape.go", content_id, len(content_body), 644)], seed)
+        _, obj = wire.request({"op": "put_manifest", "stream": wire_id,
+                               "lines": [raw_manifest(escape)]})
+        expect_refuse(wire, obj, "manifest_torn", "manifest path escape")
+
+        missing_change = make_manifest(wire_id, "0199de2d-dc00-7000-8000-00000000d199", rows, seed)
+        _, obj = wire.request({"op": "put_manifest", "stream": wire_id,
+                               "lines": [raw_manifest(missing_change)]})
+        expect_refuse(wire, obj, "change_missing", "manifest for missing change")
+        _, obj = wire.request({"op": "get_manifest", "stream": wire_id,
+                               "after": "0199de2d-dc00-7000-8000-00000000d199"})
+        expect_refuse(wire, obj, "change_missing", "get_manifest unknown cursor")
+        note("manifest conflict sig_invalid manifest_torn change_missing named")
 
         # Without --auth-key the auth verb refuses usage; the session lives.
         _, obj = wire.request({"op": "auth", "nonce": "00" * 16, "hmac": "00" * 32})

@@ -168,6 +168,14 @@ func (s *session) handleLine(raw []byte) ([]byte, bool) {
 			resp = s.handleBlobWrite(seq, obj)
 		case "blob_read":
 			resp = s.handleBlobRead(seq, obj)
+		case "put_manifest":
+			resp = s.handlePutManifest(seq, obj)
+		case "get_manifest":
+			resp = s.handleGetManifest(seq, obj)
+		case "blob_put":
+			resp = s.handleBlobPut(seq, obj)
+		case "blob_get":
+			resp = s.handleBlobGet(seq, obj)
 		default:
 			resp = refusalLine(seq, "usage", "unknown op")
 		}
@@ -373,6 +381,325 @@ func (s *session) handleBlobRead(seq uint64, obj map[string]json.RawMessage) []b
 	return jsonLine(blobReadResponse{Seq: seq, OK: true, Hex: hex.EncodeToString(body)})
 }
 
+// handleBlobPut stores one upstream rev-4 content-addressed blob. Unlike the
+// transitional M215 lane, the id is the SHA-256 of the exact decoded bytes;
+// empty files are valid content, and an id/body mismatch is blob_malformed.
+func (s *session) handleBlobPut(seq uint64, obj map[string]json.RawMessage) []byte {
+	id, ok := jsonString(obj["id"])
+	if !ok {
+		return refusalLine(seq, "usage", "missing id")
+	}
+	hexBody, ok := jsonString(obj["hex"])
+	if !ok {
+		return refusalLine(seq, "usage", "missing hex")
+	}
+	if len(id) != 64 || !validLowerHex(id) || len(hexBody)%2 != 0 || !validLowerHex(hexBody) {
+		return refusalLine(seq, "blob_malformed", "blob id does not match content")
+	}
+	body, err := hex.DecodeString(hexBody)
+	if err != nil {
+		return refusalLine(seq, "blob_malformed", "blob id does not match content")
+	}
+	if len(body) > flintstore.MaxBlobBytes {
+		return refusalLine(seq, "change_too_large", "blob exceeds 1,800,000 bytes")
+	}
+	if flintstore.BlobID(body) != id {
+		return refusalLine(seq, "blob_malformed", "blob id does not match content")
+	}
+	if _, err := flintstore.WriteContentBlob(storeFS, s.cfg.root, body); err != nil {
+		return refusalForStoreError(seq, err)
+	}
+	return jsonLine(okResponse{Seq: seq, OK: true})
+}
+
+// handleBlobGet returns one authenticated content-addressed blob as lowercase
+// hex. ReadContentBlob re-checks the id against the bytes on every read.
+func (s *session) handleBlobGet(seq uint64, obj map[string]json.RawMessage) []byte {
+	id, ok := jsonString(obj["id"])
+	if !ok {
+		return refusalLine(seq, "usage", "missing id")
+	}
+	if len(id) != 64 || !validLowerHex(id) {
+		return refusalLine(seq, "blob_malformed", "invalid blob id")
+	}
+	body, err := flintstore.ReadContentBlob(storeFS, s.cfg.root, id)
+	if err != nil {
+		return refusalForStoreError(seq, err)
+	}
+	return jsonLine(blobReadResponse{Seq: seq, OK: true, Hex: hex.EncodeToString(body)})
+}
+
+type manifestLogEntry struct {
+	raw      string
+	manifest flintstore.Manifest
+}
+
+// readManifestLogEntries loads the rev-4 manifest log as verbatim line
+// strings plus their parsed forms. A missing log is empty; malformed lines
+// and bad signatures make the whole log manifest_torn.
+func readManifestLogEntries(root, streamID string) ([]manifestLogEntry, error) {
+	path := flintstore.ManifestLogPath(root, streamID)
+	if !storeFS.Exists(path) {
+		return nil, nil
+	}
+	raw, err := storeFS.ReadFile(path, flintstore.MaxFileReadBytes)
+	if err != nil {
+		if flintstore.RefusalName(err) == "store_too_large" {
+			return nil, err
+		}
+		return nil, flintstore.Refuse("manifest_torn", "")
+	}
+	lines, err := flintstore.ReadJSONLLines(raw)
+	if err != nil {
+		return nil, flintstore.Refuse("manifest_torn", "")
+	}
+	if len(lines) > flintstore.MaxManifestLines {
+		return nil, flintstore.Refuse("store_too_large", "manifests")
+	}
+	out := make([]manifestLogEntry, 0, len(lines))
+	for _, line := range lines {
+		m, err := flintstore.ParseManifestLine(line)
+		if err != nil {
+			return nil, err
+		}
+		if m.Stream != streamID || !flintstore.VerifyManifestSig(&m) {
+			return nil, flintstore.Refuse("manifest_torn", "")
+		}
+		out = append(out, manifestLogEntry{raw: string(line), manifest: m})
+	}
+	return out, nil
+}
+
+func manifestParseRefusal(seq uint64, err error) []byte {
+	if re, ok := err.(*flintstore.RefuseError); ok && re.Code == "manifest_torn" && re.Detail == "path" {
+		return refusalLine(seq, "manifest_torn", "manifest log torn or path not normalized")
+	}
+	return refusalLine(seq, "change_malformed", "malformed change")
+}
+
+// handlePutManifest validates and appends upstream rev-4 signed inventory
+// lines. The whole batch validates before anything is written; resending a
+// byte-identical line is idempotent, while the same change id under different
+// bytes is an id conflict.
+func (s *session) handlePutManifest(seq uint64, obj map[string]json.RawMessage) []byte {
+	streamArg, ok := jsonString(obj["stream"])
+	if !ok {
+		return refusalLine(seq, "usage", "missing stream")
+	}
+	if streamArg == "" {
+		return refusalLine(seq, "usage", "empty stream")
+	}
+	raw, present := obj["lines"]
+	if !present {
+		return refusalLine(seq, "usage", "missing lines")
+	}
+	if trimmed := bytes.TrimSpace(raw); len(trimmed) == 0 || trimmed[0] != '[' {
+		return refusalLine(seq, "usage", "lines must be an array")
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return refusalLine(seq, "usage", "lines must be an array")
+	}
+	lines := make([]string, 0, len(items))
+	for _, item := range items {
+		var line string
+		if err := json.Unmarshal(item, &line); err != nil {
+			return refusalLine(seq, "change_malformed", "manifest line must be a raw JSONL string")
+		}
+		lines = append(lines, string(bytes.TrimRight([]byte(line), "\r\n")))
+	}
+	if len(lines) == 0 || len(lines) > 256 {
+		return refusalLine(seq, "change_malformed", "malformed change")
+	}
+
+	idx, err := flintstore.LoadStoreIndexStrict(storeFS, s.cfg.root)
+	if err != nil {
+		return refusalForStoreError(seq, err)
+	}
+	st := idx.FindByNameOrID(streamArg)
+	if st == nil {
+		return refusalLine(seq, "stream_missing", "stream not found")
+	}
+	loaded, err := flintstore.LoadStreamFull(storeFS, s.cfg.root, st.ID)
+	if err != nil {
+		return refusalForStoreError(seq, err)
+	}
+	entries, err := readManifestLogEntries(s.cfg.root, st.ID)
+	if err != nil {
+		if re, ok := err.(*flintstore.RefuseError); ok && re.Code == "manifest_torn" {
+			return refusalLine(seq, "manifest_torn", "manifest log torn or path not normalized")
+		}
+		return refusalForStoreError(seq, err)
+	}
+
+	type pendingManifest struct {
+		raw string
+		m   flintstore.Manifest
+	}
+	pending := []pendingManifest{}
+	var appendBuf bytes.Buffer
+	for _, line := range lines {
+		m, err := flintstore.ParseManifestLine([]byte(line))
+		if err != nil {
+			return manifestParseRefusal(seq, err)
+		}
+		if m.Stream != st.ID {
+			return refusalLine(seq, "change_malformed", "malformed change")
+		}
+		duplicate := false
+		conflict := false
+		for _, entry := range entries {
+			if entry.manifest.Change == m.Change {
+				duplicate = entry.raw == line
+				conflict = entry.raw != line
+				break
+			}
+		}
+		if !duplicate && !conflict {
+			for _, pm := range pending {
+				if pm.m.Change == m.Change {
+					duplicate = pm.raw == line
+					conflict = pm.raw != line
+					break
+				}
+			}
+		}
+		if conflict {
+			return refusalLine(seq, "change_malformed", "id conflict")
+		}
+		if duplicate {
+			continue
+		}
+
+		var bound *flintstore.Change
+		for i := range loaded.Changes {
+			if loaded.Changes[i].ID == m.Change {
+				bound = &loaded.Changes[i]
+				break
+			}
+		}
+		if bound == nil {
+			return refusalLine(seq, "change_missing", "change not found")
+		}
+		if bound.Author != m.Author {
+			return refusalLine(seq, "change_malformed", "malformed change")
+		}
+		if !flintstore.VerifyManifestSig(&m) {
+			return refusalLine(seq, "sig_invalid", "signature verification failed")
+		}
+		if s.cfg.allowAuthors != nil && !s.cfg.allowAuthors[m.Author] {
+			return refusalLine(seq, "author_not_allowed", "author not in allowlist")
+		}
+		pending = append(pending, pendingManifest{raw: line, m: m})
+		appendBuf.WriteString(line)
+		appendBuf.WriteByte('\n')
+	}
+
+	if len(entries)+len(pending) > flintstore.MaxManifestLines {
+		return refusalLine(seq, "store_too_large", "store bound exceeded")
+	}
+	logPath := flintstore.ManifestLogPath(s.cfg.root, st.ID)
+	existingLen := 0
+	if storeFS.Exists(logPath) {
+		existing, err := storeFS.ReadFile(logPath, flintstore.MaxFileReadBytes)
+		if err != nil {
+			return refusalForStoreError(seq, err)
+		}
+		existingLen = len(existing)
+	}
+	if existingLen+appendBuf.Len() > flintstore.MaxFileReadBytes {
+		return refusalLine(seq, "store_too_large", "store bound exceeded")
+	}
+	if len(pending) > 0 {
+		if err := flintstore.EnsureDirAll(storeFS, s.cfg.root+"/manifests"); err != nil {
+			return refusalForStoreError(seq, err)
+		}
+		if err := storeFS.AppendSync(logPath, appendBuf.Bytes()); err != nil {
+			return refusalForStoreError(seq, err)
+		}
+	}
+	return jsonLine(putManifestResponse{Seq: seq, OK: true, Stored: len(pending)})
+}
+
+// handleGetManifest returns verbatim rev-4 manifest lines whose bound Change
+// is after the same history cursor `read` uses. A null after selects the
+// whole manifest log; manifest publication never moves the stream head.
+func (s *session) handleGetManifest(seq uint64, obj map[string]json.RawMessage) []byte {
+	streamID, ok := jsonString(obj["stream"])
+	if !ok {
+		return refusalLine(seq, "usage", "missing stream")
+	}
+	if streamID == "" {
+		return refusalLine(seq, "usage", "empty stream")
+	}
+	var after *string
+	if raw, present := obj["after"]; present {
+		if string(bytes.TrimSpace(raw)) != "null" {
+			var value string
+			if err := json.Unmarshal(raw, &value); err != nil {
+				return refusalLine(seq, "usage", "invalid after")
+			}
+			if value != "" {
+				after = &value
+			}
+		}
+	}
+
+	idx, err := flintstore.LoadStoreIndexStrict(storeFS, s.cfg.root)
+	if err != nil {
+		return refusalForStoreError(seq, err)
+	}
+	st := idx.FindByID(streamID)
+	if st == nil {
+		return refusalLine(seq, "stream_missing", "stream not found")
+	}
+	loaded, err := flintstore.LoadStreamFull(storeFS, s.cfg.root, st.ID)
+	if err != nil {
+		return refusalForStoreError(seq, err)
+	}
+	var wanted map[string]bool
+	if after != nil {
+		matched := false
+		for i := range loaded.Changes {
+			if loaded.Changes[i].ID == *after {
+				wanted = map[string]bool{}
+				for _, c := range loaded.Changes[i+1:] {
+					wanted[c.ID] = true
+				}
+				matched = true
+				break
+			}
+		}
+		if !matched && loaded.Stream.ForkedFrom != nil {
+			reachable, rerr := flintstore.ChangeReachableInForkChain(
+				storeFS, s.cfg.root, loaded.Stream.ForkedFrom.Stream,
+				*after, &loaded.Stream.ForkedFrom.Change, len(idx.Streams)+1)
+			if rerr != nil {
+				return refusalForStoreError(seq, rerr)
+			}
+			matched = reachable
+		}
+		if !matched {
+			return refusalLine(seq, "change_missing", "after change not found in stream")
+		}
+	}
+	entries, err := readManifestLogEntries(s.cfg.root, st.ID)
+	if err != nil {
+		if re, ok := err.(*flintstore.RefuseError); ok && re.Code == "manifest_torn" {
+			return refusalLine(seq, "manifest_torn", "manifest log torn or path not normalized")
+		}
+		return refusalForStoreError(seq, err)
+	}
+	lines := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if wanted != nil && !wanted[entry.manifest.Change] {
+			continue
+		}
+		lines = append(lines, entry.raw)
+	}
+	return jsonLine(getManifestResponse{Seq: seq, OK: true, Lines: lines})
+}
+
 func handleList(seq uint64, root string) []byte {
 	idx, err := flintstore.LoadStoreIndexStrict(storeFS, root)
 	if err != nil {
@@ -554,6 +881,14 @@ func refusalForStoreError(seq uint64, err error) []byte {
 		detail = "invalid commit message"
 	case "author_not_allowed":
 		detail = "author not in allowlist"
+	case "manifest_torn":
+		detail = "manifest log torn or path not normalized"
+	case "blob_missing":
+		detail = "blob not found"
+	case "blob_malformed":
+		detail = "blob id does not match content"
+	case "change_too_large":
+		detail = "blob exceeds 1,800,000 bytes"
 	case "store_malformed":
 		detail = "malformed store metadata"
 	case "stream_too_large":
@@ -590,6 +925,18 @@ type blobReadResponse struct {
 	Seq uint64 `json:"seq"`
 	OK  bool   `json:"ok"`
 	Hex string `json:"hex"`
+}
+
+type putManifestResponse struct {
+	Seq    uint64 `json:"seq"`
+	OK     bool   `json:"ok"`
+	Stored int    `json:"stored"`
+}
+
+type getManifestResponse struct {
+	Seq   uint64   `json:"seq"`
+	OK    bool     `json:"ok"`
+	Lines []string `json:"lines"`
 }
 
 type appendResponse struct {

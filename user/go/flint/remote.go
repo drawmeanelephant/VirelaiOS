@@ -207,6 +207,8 @@ type syncClient struct {
 	rx              []byte
 	inListHint      bool
 	blobUnsupported bool
+	upstreamState   int
+	upstreamContent bool
 	specRev         uint64
 	specRevKnown    bool
 }
@@ -1186,6 +1188,9 @@ func cmdClone(fs FS, root string, args []string) error {
 		if err != nil {
 			return err
 		}
+		if err := client.fetchUpstreamContent(fs, root, payload.record.ID, nil, payload.rawLines); err != nil {
+			return err
+		}
 		if err := client.fetchBlobsForAtomSets(fs, root, atoms, coverage...); err != nil {
 			return err
 		}
@@ -1367,6 +1372,9 @@ func cmdPull(fs FS, root string, args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := client.fetchUpstreamContent(fs, root, localSt.ID, afterArg, fetched); err != nil {
+		return err
+	}
 	if err := client.fetchBlobsForAtomSets(fs, root, atoms, coverage...); err != nil {
 		return err
 	}
@@ -1529,6 +1537,9 @@ func pushSingleStream(fs FS, root string, client *syncClient, serverHeads map[st
 	if err != nil {
 		return 0, wasCreated, err
 	}
+	if err := client.uploadUpstreamBlobs(fs, root, streamID, publishIDs); err != nil {
+		return 0, wasCreated, err
+	}
 	if err := client.uploadBlobsForAtomSets(fs, root, atoms, coverage...); err != nil {
 		return 0, wasCreated, err
 	}
@@ -1539,6 +1550,13 @@ func pushSingleStream(fs FS, root string, client *syncClient, serverHeads map[st
 		batchEnd := appendBatchEnd(rawLines, batchStart)
 		newHead, err := client.append(streamID, curExpected, rawLines[batchStart:batchEnd])
 		if err != nil {
+			return sent, wasCreated, err
+		}
+		batchIDs, idErr := idsOfRawChanges(rawLines[batchStart:batchEnd])
+		if idErr != nil {
+			return sent, wasCreated, idErr
+		}
+		if err := client.putUpstreamManifests(fs, root, streamID, batchIDs); err != nil {
 			return sent, wasCreated, err
 		}
 		curExpected = &newHead

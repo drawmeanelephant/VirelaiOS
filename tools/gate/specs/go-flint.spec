@@ -73,7 +73,9 @@
 # `flint: remote spec_rev=4` in run 11, uses runs 28/29 to prove the guest
 # daemon's transitional `spec_rev=1` plus named unknown-op refusal, and runs
 # a real pinned rev-3 upstream flintd on lane 4753 in run 32 so the guest
-# prints its rev-3/history-only unknown-blob-op degradation.
+# prints its rev-3/history-only unknown-blob-op degradation. Run 36 pushes
+# the same content-bearing replica to the pinned rev-4 oracle and verifies
+# the upstream sharded blob plus signed manifest landed server-side.
 #
 # Runs 14-15 (M101c #2315): the install seam. The publisher artifact is
 # the SIGNED release Change — a stream `rel` whose head covers
@@ -327,6 +329,12 @@ vgate_file script-32.txt <<'EOF'
 net ip 10.0.0.1
 net arp 10.0.0.2
 exec GOSH.ELF -c "source /host/FLINTJ/32.SH"
+EOF
+
+vgate_file script-36.txt <<'EOF'
+net ip 10.0.0.1
+net arp 10.0.0.2
+exec GOSH.ELF -c "source /host/FLINTJ/36.SH"
 EOF
 
 # One GOSH.ELF -c pipeline: monitor `exec` lines all feed at boot —
@@ -944,6 +952,38 @@ if not rev3_up:
 print("flintd-r3: serving %s on 127.0.0.1:4753 pid=%d rev=%s spec_rev=%s" %
       (rev3_store, rev3_proc.pid, PINNED_FLINT_SERVER_REV3, rev3_specrev))
 
+# Run 36 needs a rev-4 upstream peer whose store does not already contain the
+# seeded `main` stream used by the M101 runs. Serve the same pinned binary on
+# a dedicated lane with an empty store rather than overloading that fixture.
+rev4_empty_store = os.path.join(run, "flintd-r4-empty-store")
+os.makedirs(os.path.join(rev4_empty_store, "streams"), exist_ok=True)
+subprocess.run([sys.executable,
+                os.path.join("tools", "lib", "port_guard.py"),
+                "4754"],
+               check=True)
+time.sleep(0.2)
+rev4_empty_log = open(os.path.join(run, "flintd-r4-empty.log"), "wb")
+rev4_empty_proc = subprocess.Popen(
+    [flintd, "serve", "--store=" + rev4_empty_store,
+     "--listen=127.0.0.1:4754"],
+    stdout=rev4_empty_log, stderr=subprocess.STDOUT, start_new_session=True,
+)
+rev4_empty_up = False
+for _ in range(100):
+    try:
+        s4 = socket.create_connection(("127.0.0.1", 4754), 0.2)
+        s4.close()
+        rev4_empty_up = True
+        break
+    except OSError:
+        if rev4_empty_proc.poll() is not None:
+            break
+        time.sleep(0.1)
+if not rev4_empty_up:
+    sys.exit("empty rev-4 flintd did not come up on 127.0.0.1:4754 (see flintd-r4-empty.log)")
+print("flintd-r4-empty: serving %s on 127.0.0.1:4754 pid=%d spec_rev=%s" %
+      (rev4_empty_store, rev4_empty_proc.pid, specrev))
+
 
 def stage_sync_share(share_dir, auth_hex, script_name, script_body):
     os.makedirs(os.path.join(share_dir, "FLINTJ"), exist_ok=True)
@@ -999,6 +1039,9 @@ stage_sync_share(
     "FLINT.ELF add /host/SRCTRUTH\n"
     "FLINT.ELF commit -m specrev\n"
     "FLINT.ELF push --remote=10.0.0.2:4753 --stream=main\n",
+)
+open(os.path.join(run, "specrev-share", "FLINTJ", "36.SH"), "w", encoding="utf-8").write(
+    "FLINT.ELF push --remote=10.0.0.2:4754 --stream=main\n",
 )
 specrev_src = os.path.join(run, "specrev-share", "SRCTRUTH")
 os.makedirs(specrev_src, exist_ok=True)
@@ -3143,7 +3186,8 @@ PY
 # coalesced and >1460-byte fragmented requests, a ~100 KiB reply, client-side
 # Ed25519 verification of every served raw Change line, named refusals, real
 # create/append with stale_head/sig_invalid/message_invalid negatives and
-# single-batch atomicity, full-suffix head recovery after a simulated crash,
+# single-batch atomicity, upstream rev-4 blob_put/blob_get/put_manifest/
+# get_manifest success plus refusal envelopes, full-suffix head recovery after a simulated crash,
 # torn-log refusal, and the 4 MiB store-file bound. This share configures no
 # auth; run 29 drives the authenticated/author-gated half. The received raw
 # JSONL is byte-compared with the host-seeded log.
@@ -3274,6 +3318,10 @@ vgate_assert 28 output-contains 'FLINTD-PROBE: ok fragmented request bytes='
 vgate_assert 28 output-contains 'FLINTD-PROBE: ok unknown op refused usage detail=unknown op'
 vgate_assert 28 output-contains 'FLINTD-PROBE: ok recovered contiguous suffix and record head='
 vgate_assert 28 output-contains 'FLINTD-PROBE: ok create/append stale_head sig_invalid message_invalid atomic batch'
+vgate_assert 28 output-contains 'FLINTD-PROBE: ok blob_put/blob_get exact bytes idempotent'
+vgate_assert 28 output-contains 'FLINTD-PROBE: ok blob_malformed and blob_missing named'
+vgate_assert 28 output-contains 'FLINTD-PROBE: ok put_manifest/get_manifest raw line cursor stored=1/0'
+vgate_assert 28 output-contains 'FLINTD-PROBE: ok manifest conflict sig_invalid manifest_torn change_missing named'
 vgate_assert 28 output-contains 'FLINTD-PROBE: ok auth not enabled refuses usage'
 vgate_assert 28 output-contains 'FLINTD-PROBE: ok 4 MiB store file bound refused store_too_large'
 vgate_assert 28 output-contains 'FLINTD-PROBE: ok torn history refused stream_torn'
@@ -3332,18 +3380,35 @@ if json.loads(wire_log[1]).get("parent") != json.loads(wire_log[0]).get("id"):
 wire_record = json.load(open(os.path.join(share, "FLINT", "streams", wire_id + ".json")))
 if wire_record.get("name") != "wire" or wire_record.get("head") != json.loads(wire_log[1]).get("id"):
     sys.exit("wire stream record/head is wrong: %r" % wire_record)
+manifest_path = os.path.join(share, "FLINT", "manifests", wire_id + ".jsonl")
+manifest_lines = open(manifest_path, encoding="utf-8").read().splitlines()
+if len(manifest_lines) != 1:
+    sys.exit("upstream manifest log lines=%d, want exactly one accepted line" % len(manifest_lines))
+manifest = json.loads(manifest_lines[0])
+if manifest.get("stream") != wire_id or manifest.get("change") != json.loads(wire_log[1]).get("id"):
+    sys.exit("upstream manifest is not bound to the second wire change")
+row = manifest.get("files", [{}])[0]
+blob = row.get("blob")
+if row.get("path") != "go/sample.go" or not isinstance(blob, str):
+    sys.exit("upstream manifest row is wrong: %r" % row)
+blob_path = os.path.join(share, "FLINT", "blobs", blob[:2], blob[2:])
+if open(blob_path, "rb").read() != b"package main\n\nfunc Add(a, b int) int { return a + b }\n":
+    sys.exit("upstream content blob bytes differ")
 transcript = open(os.path.join(run, "flintd-transcript.txt"), "r", encoding="utf-8").read()
 for needle in ('"op":"read"', '"refuse":"change_missing"', '"refuse":"stream_torn"',
                '"refuse":"store_too_large"', '"op":"append"', '"op":"create"',
                '"refuse":"stale_head"', '"refuse":"sig_invalid"',
                '"refuse":"message_invalid"', '"refuse":"stream_exists"', '"spec_rev":1',
+               '"op":"blob_put"', '"op":"blob_get"', '"op":"put_manifest"',
+               '"op":"get_manifest"', '"refuse":"blob_malformed"',
+               '"refuse":"blob_missing"', '"refuse":"manifest_torn"',
                '"op":"m218_unknown_op"'):
     if needle not in transcript:
         sys.exit("transcript missing %s" % needle)
 if "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60" in transcript:
     sys.exit("the signing seed leaked into the transcript")
 print("run-28 verified: raw JSONL round trip, 300/300 signatures, recovery, "
-      "torn and 4 MiB refusals")
+      "upstream content wire, torn and 4 MiB refusals")
 PY
 
 # ---- 29: M214b (#3919) — FLINTD.ELF authenticates a real write session ----
@@ -3709,4 +3774,68 @@ out3 = os.path.join(run, "mixed-share", "OUT3")
 if os.path.exists(out3) and os.listdir(out3):
     sys.exit("blob_malformed checkout wrote a partial tree: %r" % os.listdir(out3))
 print("run-35 corrupt content refused before checkout writes")
+PY
+
+# ---- 36: M218c upstream rev-4 content wire reaches the real oracle --------
+# The same content-bearing replica created in run 32 pushes to the pinned
+# upstream SPECREV=4 flintd on empty-store lane 4754. The rev-4 blob/manifest lane lands;
+# the private M215 Atom lane still refuses as unknown upstream, so the serial
+# must say the degradation is legacy-atom-only rather than history-only.
+vgate_run 36 -- \
+    --cvc-file '$RUN_DIR/specrev-share' \
+    --virtio-fs '$RUN_DIR/specrev-share' \
+    --net '$RUN_DIR/cap36.bin' --net-arp-respond 10.0.0.2 \
+    --net-tcp-respond 10.0.0.2:4754:relay --net-tcp-respond-relay 127.0.0.1:4754 \
+    --script '$RUN_DIR/script-36.txt' \
+    --script-expect 'flint: push ok stream=main changes=1' \
+    --script-expect-tail 3 --timeout 180
+
+vgate_assert 36 serial-contains 'flint: remote spec_rev=4 content=upstream-manifest degraded=legacy-atom-only unknown-op=blob_read'
+vgate_assert 36 serial-contains 'flint: push ok stream=main changes=1'
+vgate_assert 36 serial-absent '[EXC] parking:'
+vgate_assert 36 python <<'PY'
+import hashlib, importlib.util, json, os, sys
+run = os.environ["RUN_DIR"]
+store = os.path.join(run, "flintd-r4-empty-store")
+streams = os.path.join(store, "streams")
+recs = []
+for name in os.listdir(streams):
+    if name.endswith(".json"):
+        rec = json.load(open(os.path.join(streams, name), encoding="utf-8"))
+        if rec.get("name") == "main":
+            recs.append(rec)
+if len(recs) != 1:
+    sys.exit("upstream store main records=%d, want 1" % len(recs))
+rec = recs[0]
+log_path = os.path.join(streams, rec["id"] + ".jsonl")
+changes = [json.loads(l) for l in open(log_path, encoding="utf-8").read().splitlines()]
+if len(changes) != 1 or rec.get("head") != changes[0].get("id"):
+    sys.exit("upstream history append wrong: record=%r lines=%d" % (rec, len(changes)))
+manifest_path = os.path.join(store, "manifests", rec["id"] + ".jsonl")
+manifest_lines = open(manifest_path, encoding="utf-8").read().splitlines()
+if len(manifest_lines) != 1:
+    sys.exit("upstream manifest lines=%d, want 1" % len(manifest_lines))
+manifest = json.loads(manifest_lines[0])
+if manifest.get("stream") != rec["id"] or manifest.get("change") != changes[0]["id"]:
+    sys.exit("upstream manifest is not bound to the appended main head")
+if manifest.get("author") != changes[0].get("author"):
+    sys.exit("upstream manifest author differs from its Change author")
+spec = importlib.util.spec_from_file_location(
+    "flintd_probe", os.path.join("tools", "flint", "flintd-probe.py"))
+probe = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(probe)
+if not probe.ed_verify(probe.manifest_sig_msg(manifest), bytes.fromhex(manifest["sig"]), bytes.fromhex(manifest["author"])):
+    sys.exit("upstream manifest signature does not verify")
+rows = {row["path"]: row for row in manifest["files"]}
+row = rows.get("calc.go")
+if row is None or row.get("blob") is None:
+    sys.exit("calc.go missing a rev-4 content row: %r" % rows)
+body = open(os.path.join(run, "specrev-share", "SRCTRUTH", "calc.go"), "rb").read()
+blob = hashlib.sha256(body).hexdigest()
+if row.get("blob") != blob or row.get("bytes") != len(body):
+    sys.exit("calc.go manifest row does not match exact bytes: %r" % row)
+blob_path = os.path.join(store, "blobs", blob[:2], blob[2:])
+if not os.path.isfile(blob_path) or open(blob_path, "rb").read() != body:
+    sys.exit("upstream sharded content blob missing or byte-different")
+print("run-36 upstream rev-4 blob/manifest push verified on the pinned oracle")
 PY
