@@ -47,6 +47,7 @@ const (
 	markerBadFile   = "goa11y: bad outline win="
 	markerNoFocus   = "goa11y: no focus"
 	markerQueryFail = "goa11y: query "
+	markerScroll    = "goa11y: scroll top="
 	markerClose     = "goa11y: done"
 	// M186d (#3181): the -say hook's receipts — the staged utterance's
 	// byte length, or the lane's refusal word.
@@ -93,9 +94,10 @@ type app struct {
 	// as `goa11y: announce <text>` — the text-first narration voice.
 	announce bool
 
-	state view
-	win   uint32
-	nodes []appkit.Node
+	state  view
+	win    uint32
+	nodes  []appkit.Node
+	scroll int
 
 	// Dedup: the last reported outcome's identity — focused window plus
 	// the file bytes it was read from — so the 500 ms poll stays silent
@@ -165,6 +167,7 @@ func (a *app) report(st view, win uint32, body []byte, nodes ...appkit.Node) boo
 	a.lastWin = win
 	a.lastBody = append(a.lastBody[:0], body...)
 	a.nodes = append(a.nodes[:0], nodes...)
+	a.clampScroll()
 	a.print()
 	return true
 }
@@ -279,7 +282,78 @@ func (a *app) statusLine() string {
 const (
 	rowH    = 14
 	indentW = 14
+	listY   = 28
 )
+
+func (a *app) visibleRows() int {
+	h := natH
+	if a.ta != nil && a.ta.H > 0 {
+		h = int(a.ta.H)
+	}
+	rows := (h - listY) / rowH
+	if rows < 0 {
+		return 0
+	}
+	return rows
+}
+
+func (a *app) maxScrollTop() int {
+	rows := a.visibleRows()
+	if rows == 0 || len(a.nodes) <= rows {
+		return 0
+	}
+	return len(a.nodes) - rows
+}
+
+func (a *app) clampScroll() {
+	if top := a.maxScrollTop(); a.scroll > top {
+		a.scroll = top
+	}
+	if a.scroll < 0 {
+		a.scroll = 0
+	}
+}
+
+func (a *app) scrollTo(top int) bool {
+	if max := a.maxScrollTop(); top > max {
+		top = max
+	}
+	if top < 0 {
+		top = 0
+	}
+	if top == a.scroll {
+		return false
+	}
+	a.scroll = top
+	console(markerScroll + vi.Itoa64(int64(a.scroll)) +
+		" of=" + vi.Itoa64(int64(len(a.nodes))))
+	return true
+}
+
+func (a *app) scrollBy(delta int) bool {
+	return a.scrollTo(a.scroll + delta)
+}
+
+func (a *app) positionLabel() string {
+	total := len(a.nodes)
+	rows := a.visibleRows()
+	if total == 0 || rows == 0 {
+		return "nodes 0-0/" + vi.Itoa64(int64(total))
+	}
+	top := a.scroll
+	if max := a.maxScrollTop(); top > max {
+		top = max
+	}
+	if top < 0 {
+		top = 0
+	}
+	last := top + rows
+	if last > total {
+		last = total
+	}
+	return "nodes " + vi.Itoa64(int64(top+1)) + "-" +
+		vi.Itoa64(int64(last)) + "/" + vi.Itoa64(int64(total))
+}
 
 // draw paints the header, the status line for the named states, or the
 // outline as an indented list — role in muted ink, the name beside it.
@@ -294,11 +368,20 @@ func (a *app) draw() {
 			a.statusLine(), th.Muted)
 		return
 	}
-	y := 28
-	for _, n := range a.nodes {
+	a.clampScroll()
+	pos := a.positionLabel()
+	posW := len(pos)*8 + 4
+	posX := int(a.ta.W) - 8 - posW
+	if posX < 8 {
+		posX = 8
+	}
+	widgets.DrawText(c, widgets.Rect{X: posX, Y: 6, W: posW, H: rowH}, pos, th.Muted)
+	y := listY
+	for i := a.scroll; i < len(a.nodes); i++ {
 		if y+rowH > int(a.ta.H) {
 			break
 		}
+		n := a.nodes[i]
 		x := 8 + n.Depth*indentW
 		label := n.Role.String() + " " + n.State.String() + " " + n.Name
 		widgets.DrawText(c,
@@ -308,14 +391,37 @@ func (a *app) draw() {
 	}
 }
 
-// handle answers the two events the reader cares about: the poll timer
-// (re-armed every fire — the kernel timer is one-shot) and plain input,
-// which is ignored by contract — the reader is a mirror, not a driver.
+// handle answers the poll timer (re-armed every fire — the kernel timer is
+// one-shot) and the reader's viewport keys; driving the focused window stays
+// out of contract — the reader is a mirror, not a driver.
 func (a *app) handle(ev vi.Event) bool {
 	if ev.Kind == vi.EvTimer {
 		dirty := a.poll()
 		_ = armTimerNs(pollNs)
 		return dirty
+	}
+	switch ev.Kind {
+	case vi.EvKeyDown:
+		k, ok := appkit.NormalizeKey(ev)
+		if !ok {
+			return false
+		}
+		switch k.Named() {
+		case appkit.NamedPageUp:
+			return a.scrollBy(-a.visibleRows())
+		case appkit.NamedPageDown:
+			return a.scrollBy(a.visibleRows())
+		case appkit.NamedHome:
+			return a.scrollTo(0)
+		case appkit.NamedEnd:
+			return a.scrollTo(a.maxScrollTop())
+		}
+	case vi.EvMouseScroll:
+		s := vi.DecodeScroll(ev)
+		if !s.Wheel || s.Axis != vi.ScrollVertical || s.Delta == 0 {
+			return false
+		}
+		return a.scrollBy(s.Delta)
 	}
 	return false
 }

@@ -57,7 +57,7 @@
 #   bash tools/go/build-goview.sh      ->  .build/go/GOVIEW.ELF
 #   bash tools/go/build-goset.sh       ->  .build/go/GOSET.ELF
 
-vgate_name go-a11y "M197b #3382: GOA11Y narration verbs — announce order + speak path over VHI1, first owning gate; M197e #3420: the four-leg a11y journey, K=3"
+vgate_name go-a11y "M197b #3382: GOA11Y narration verbs — announce order + speak path over VHI1, first owning gate; M197e #3420: the four-leg a11y journey; #4079 deep-outline scrolling, K=3"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_repeat 3 BOOTS
@@ -247,15 +247,21 @@ PY
 #                degraded surface (declared rail cells, announces, outlines
 #                over the share, the settings broadcast) — none needs these
 #                windows composited.
-#   chords       on `gotabwm: rail n=4` — all four apps declared, so no
-#                declare can still steal focus — then ctrl-shift-p + type
-#                `dialog` + return: the palette's palTab row is labelled by
-#                the declared title, so the demo takes focus by name
-#                whatever strip slot it opened at. The rest is run 01's
-#                menu drive verbatim, ending on return — announces Tree ->
-#                File -> Open -> Edit -> Expand All -> row 1..3 of 64 on
-#                GODEMO.
-#   send-serial  on `godemo: table activate r=2 c=1` — the drive's own
+#   focus park   on `gotabwm: rail n=4` — all four apps declared, so no
+#                declare can still steal focus — send `dui focus 0` before
+#                the palette chord. The chord's ctrl-shift-p can leak its
+#                `p` to whichever app declared last; in a GOVIEW-last boot
+#                that is the viewer's previous-sibling key and the GIF is
+#                no longer playing when the reduce-motion flip arrives
+#                (observed twice). Parking the terminal makes the leak
+#                harmless and keeps the leg about the settings broadcast.
+#   chords       on `dui focus: focused=0`: ctrl-shift-p + type `dialog`
+#                + return. The palette's palTab row is labelled by the
+#                declared title, so the demo takes focus by name whatever
+#                strip slot it opened at. The rest is run 01's menu drive
+#                verbatim, ending on return — announces Tree -> File ->
+#                Open -> Edit -> Expand All -> row 1..3 of 64 on GODEMO.
+#   script4      on `godemo: table activate r=2 c=1` — the drive's own
 #                synchronous end receipt, printed when the last injected
 #                key is consumed: exec GOSET.ELF. The announce gate was
 #                tried first and lost: GOA11Y's 500 ms poll can utter
@@ -266,7 +272,7 @@ PY
 #                marker postdates every key; the `row 3 of 64` announce is
 #                already in serial by then (the poll fires within 500 ms
 #                of the row-3 selection, GOSET's declare lands ~1 s+ after
-#                the send). GOSET's declare self-raise holds the keyboard
+#                the exec). GOSET's declare self-raise holds the keyboard
 #                when the typed lines arrive (the go-settings run-05
 #                posture without GOSH), and its surface bind degrading on
 #                a full seat-mirror table is harmless — every goset:
@@ -321,6 +327,10 @@ exec GOEDIT.ELF
 exec GOVIEW.ELF -play /host/PLAY.GIF
 EOF
 
+vgate_file script4-02.txt <<'EOF'
+exec GOSET.ELF
+EOF
+
 vgate_setup_python <<'PY'
 import os, shutil, sys
 share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
@@ -349,11 +359,13 @@ vgate_run 02 -- \
     --script2 '$RUN_DIR/script2-02.txt' \
     --script2-after 'gotabwm: hostint armed' \
     --input-chords 'ctrl-shift-p,d,i,a,l,o,g,return,escape,f10,down,right,right,e,tab,down,down,right,return' \
-    --input-chords-after 'gotabwm: rail n=4' \
+    --input-chords-after 'dui focus: focused=0' \
     --script3 '$RUN_DIR/script3-02.txt' \
     --script3-after 'godialog: painted' \
-    --host-serial-send 'exec GOSET.ELF' \
-    --host-cmd-after 'godemo: table activate r=2 c=1:send-serial' \
+    --script4 '$RUN_DIR/script4-02.txt' \
+    --script4-after 'godemo: table activate r=2 c=1' \
+    --host-serial-send 'dui focus 0' \
+    --host-cmd-after 'gotabwm: rail n=4:send-serial' \
     --input-string $'access\na11y.reduce_motion=on\n' \
     --input-string-after 'goset: ready ' \
     --script-expect 'gview: motion reduced' --timeout 420
@@ -373,9 +385,11 @@ vgate_assert 02 serial-contains 'exec: loaded GOEDIT.ELF'
 vgate_assert 02 serial-contains 'exec: loaded GOVIEW.ELF'
 vgate_assert 02 serial-contains 'exec: loaded GODEMO.ELF'
 vgate_assert 02 serial-contains 'exec: loaded GOSET.ELF'
-# GOSET's exec rode the host serial-send seam, fired by the drive's own
-# end announce — #3972's pin: ordering evidence, not exec order.
+# The focus park rode the host serial-send seam; GOSET's exec is script4,
+# fired by the drive's own end receipt — #3972's pin: ordering evidence,
+# not exec order.
 vgate_assert 02 output-contains 'host-ui: cmd=send-serial vm=1 state=performed sent=1'
+vgate_assert 02 serial-contains 'dui focus: focused=0'
 vgate_assert 02 serial-contains 'godialog: painted'
 # --- the key drive landed (leg b's substrate) --------------------------------
 vgate_assert 02 serial-contains 'godemo: menu expand-all'
@@ -590,4 +604,133 @@ for name in ("SESSION.TABS", "SESSION.PANES",
         os.remove(p)
 print("run-02 hygiene: SETTINGS.TXT reseeded (wm=none); dropped %d stale "
       "A11Y.* outline(s)" % len(stale))
+PY
+
+# ===========================================================================
+# Run 03 (#4079): deep-outline viewport scrolling. The rendezvous name embeds
+# the kernel-assigned window id, and the only windows in this boot are user
+# ids 2..9 (the kernel's bounded user-window range), so the fixture stages
+# the same 64-node outline at every A11Y.<id> GOA11Y can possibly read.
+# GOA11Y publishes nothing itself, so the focused reader's file remains the
+# fixture for the whole leg. The key batch ends on Home; the wheel starts
+# only after that last key's `top=0` marker, and the PgDn/PgUp batch starts
+# only after the wheel pair's `top=1` marker.
+
+vgate_file script-03.txt <<'EOF'
+vf rm GOTABWM.DEMO
+vf rm SESSION.TABS
+vf rm SESSION.PANES
+vf rm SNAPSHOT.BUNDLE
+vf rm SNAPSHOT.RESTORE
+exec GOTABWM.ELF
+EOF
+
+vgate_file script2-03.txt <<'EOF'
+dui focus 0
+exec GOA11Y.ELF
+EOF
+
+vgate_file script3-03.txt <<'EOF'
+echo rx-go-a11y-scroll-done
+EOF
+
+vgate_setup_python <<'PY'
+import os, shutil, sys
+rd = os.environ["RUN_DIR"]
+share = os.path.join(rd, "scroll-share")
+os.makedirs(share, exist_ok=True)
+for dst, src, build in (
+    ("GOTABWM.ELF", os.path.join(".build", "go", "GOTABWM.ELF"),
+     "bash tools/go/build-gotabwm.sh"),
+    ("GOA11Y.ELF", os.path.join(".build", "go", "GOA11Y.ELF"),
+     "bash tools/go/build-goa11y.sh"),
+):
+    if not os.path.exists(src):
+        sys.exit(dst + " missing (expected " + src + ") - build it first: " + build)
+    shutil.copy(src, os.path.join(share, dst))
+shutil.copy(os.path.join("image", "apps.txt"), os.path.join(share, "APPS.TXT"))
+with open(os.path.join(share, "SETTINGS.TXT"), "w") as fh:
+    fh.write("#v2\nwm=none\n")
+lines = ["0 window - Deep", "1 tree - listing"]
+lines += ["1 treeitem - node %02d" % i for i in range(2, 64)]
+body = "#a11y v1\n" + "\n".join(lines) + "\n"
+if len(body.encode()) > 4096:
+    sys.exit("deep outline fixture over the 4 KiB grammar bound")
+for win in range(2, 10):
+    with open(os.path.join(share, "A11Y.%d" % win), "w") as fh:
+        fh.write(body)
+print("scroll-share staged: GOTABWM.ELF + GOA11Y.ELF + 64-node fixture for wins 2..9")
+PY
+
+vgate_run 03 -- \
+    --screen '$RUN_DIR/screen-03' \
+    --via-virtio \
+    --cvc-file '$RUN_DIR/scroll-share' \
+    --script '$RUN_DIR/script-03.txt' \
+    --script2 '$RUN_DIR/script2-03.txt' \
+    --script2-after 'gotabwm: mode live' \
+    --input-chords 'ctrl-shift-p,a,1,1,y,return,end,home' \
+    --input-chords-after 'goa11y: declare accepted' \
+    --pointer-virtio '300,200,w+3;300,200,w-2' \
+    --pointer-virtio-after 'goa11y: scroll top=0 of=64' \
+    --input-chords2 'pagedown,pageup' \
+    --input-chords2-after 'goa11y: scroll top=1 of=64' \
+    --script3 '$RUN_DIR/script3-03.txt' \
+    --script3-after 'goa11y: scroll top=1 of=64' \
+    --script3-delay 4 \
+    --script-expect 'rx-go-a11y-scroll-done' --timeout 180
+
+vgate_assert 03 serial-contains 'exec: loaded GOTABWM.ELF'
+vgate_assert 03 serial-contains 'gotabwm: mode live'
+vgate_assert 03 serial-contains 'exec: loaded GOA11Y.ELF'
+vgate_assert 03 serial-contains 'goa11y: declare accepted'
+vgate_assert 03 serial-contains 'goa11y: present'
+vgate_assert 03 serial-contains 'goa11y: focus win='
+vgate_assert 03 serial-contains ' nodes=64'
+vgate_assert 03 serial-contains 'goa11y: scroll top=0 of=64'
+vgate_assert 03 serial-contains 'goa11y: scroll top=3 of=64'
+vgate_assert 03 serial-contains 'goa11y: scroll top=1 of=64'
+vgate_assert 03 serial-contains 'rx-go-a11y-scroll-done'
+vgate_assert 03 serial-absent 'goa11y: no outline win='
+vgate_assert 03 serial-absent 'goa11y: bad outline win='
+vgate_assert 03 serial-absent 'goa11y: query '
+vgate_assert 03 serial-absent '[EXC] parking:'
+vgate_assert 03 serial-absent 'exited status=139'
+
+vgate_assert 03 python <<'PY'
+import os, re, sys
+ser = open(os.environ["VG_SER"], errors="replace").read()
+lines = [ln for ln in ser.splitlines() if ln.startswith("goa11y: scroll ")]
+if any(re.fullmatch(r"goa11y: scroll top=[0-9]+ of=64", ln) is None for ln in lines):
+    sys.exit("scroll marker carried content or a bad total: %r" % lines)
+seq = [int(re.search(r"top=([0-9]+)", ln).group(1)) for ln in lines]
+if len(seq) < 6:
+    sys.exit("too few scroll markers: %r" % seq)
+if seq[0] <= 0 or seq[1] != 0:
+    sys.exit("End/Home prefix %r: want nonzero end then top 0" % seq[:2])
+try:
+    i3 = seq.index(3, 1)
+    i1 = seq.index(1, i3 + 1)
+except ValueError:
+    sys.exit("wheel pair 3 -> 1 missing in %r" % seq)
+if i3 != 2 or i1 != 3:
+    sys.exit("wheel pair interleaved with keys: %r" % seq)
+if len(seq) < i1 + 3:
+    sys.exit("PgDn/PgUp markers missing after wheel: %r" % seq)
+if seq[i1 + 1] <= seq[i1] or seq[i1 + 2] >= seq[i1 + 1]:
+    sys.exit("PgDn/PgUp did not move down then up: %r" % seq)
+print("go-a11y 03 scroll: End/Home then wheel 3->1, then PgDn/PgUp: %r" % seq)
+PY
+
+vgate_assert 03 python <<'PY'
+import os
+share = os.path.join(os.environ["RUN_DIR"], "scroll-share")
+dropped = 0
+for name in ("SESSION.TABS", "SESSION.PANES", "SNAPSHOT.BUNDLE",
+             "SNAPSHOT.RESTORE", "GOTABWM.DEMO", "WINDOWS.SAV"):
+    path = os.path.join(share, name)
+    if os.path.isfile(path):
+        os.remove(path)
+        dropped += 1
+print("run-03 hygiene: dropped %d seat state file(s)" % dropped)
 PY
