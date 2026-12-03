@@ -406,16 +406,115 @@ func TestSayOffStagesNothing(t *testing.T) {
 	}
 }
 
-func TestFocusedWin(t *testing.T) {
+// Focusing the reader must not retarget the mirror at the reader's own
+// missing outline: the last focused non-reader window remains the target
+// while GOA11Y owns the keyboard.
+func TestReaderFocusPreservesTargetOutline(t *testing.T) {
 	var s stubs
 	s.install(t)
-	s.err = errors.New("silent")
-	if _, st, ok := focusedWin(1, appName); ok || st != viewQueryFail {
-		t.Fatalf("silent query = %v %v", st, ok)
+	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, self: 9}
+	body := appkit.EncodeOutline(deepOutline(64))
+	s.files = map[string][]byte{"/host/A11Y.5": body}
+	s.rows = []vi.WmWindowRow{{ID: 5, Focused: true}, {ID: 9}}
+	if !a.poll() || a.state != viewOutline || a.win != 5 {
+		t.Fatalf("target poll state=%d win=%d", a.state, a.win)
 	}
-	s.err = nil
-	s.rows = []vi.WmWindowRow{{ID: 2}, {ID: 7, Focused: true}}
-	if win, _, ok := focusedWin(1, appName); !ok || win != 7 {
-		t.Fatalf("focused row = %d %v", win, ok)
+	if !a.handle(vi.Event{Kind: vi.EvKeyDown, Arg0: 0x4d}) || a.scroll == 0 {
+		t.Fatalf("End before reader focus scroll=%d", a.scroll)
+	}
+	scroll := a.scroll
+	lines := len(s.console)
+
+	s.rows = []vi.WmWindowRow{{ID: 5}, {ID: 9, Focused: true}}
+	if a.poll() {
+		t.Fatal("reader focus re-reported the mirrored target")
+	}
+	if a.state != viewOutline || a.win != 5 || len(a.nodes) != 64 {
+		t.Fatalf("reader-focus target state=%d win=%d nodes=%d",
+			a.state, a.win, len(a.nodes))
+	}
+	if a.scroll != scroll {
+		t.Fatalf("reader focus reset scroll=%d want %d", a.scroll, scroll)
+	}
+	if len(s.console) != lines {
+		t.Fatalf("reader focus emitted replacement state: %v", s.console[lines:])
+	}
+
+	// Reader focus is transparent, not frozen: a changed target outline is
+	// still the live mirror while GOA11Y owns the keyboard.
+	changed := appkit.EncodeOutline(deepOutline(63))
+	s.files["/host/A11Y.5"] = changed
+	if !a.poll() || a.state != viewOutline || a.win != 5 || len(a.nodes) != 63 {
+		t.Fatalf("reader-focus update state=%d win=%d nodes=%d",
+			a.state, a.win, len(a.nodes))
+	}
+}
+
+// The advertised scrolling keys are the plain nav-cluster keys only. A
+// modifier — including Shift, and including Cmd, which appkit.Key does not
+// model — makes the chord somebody else's contract, never a scroll key.
+func TestModifiedNavKeysDoNotScroll(t *testing.T) {
+	var s stubs
+	s.install(t)
+	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, self: 9}
+	s.rows = []vi.WmWindowRow{{ID: 5, Focused: true}}
+	s.files = map[string][]byte{"/host/A11Y.5": appkit.EncodeOutline(deepOutline(64))}
+	a.poll()
+	mods := []uint16{vi.ModCtrl, vi.ModAlt, vi.ModCmd, vi.ModShift,
+		vi.ModCtrl | vi.ModShift, vi.ModCmd | vi.ModAlt}
+	usages := []uint32{0x4b, 0x4e, 0x4a, 0x4d} // PgUp/PgDn/Home/End
+	for _, mod := range mods {
+		for _, usage := range usages {
+			if a.handle(vi.Event{Kind: vi.EvKeyDown, Flags: mod, Arg0: usage}) {
+				t.Fatalf("modified nav key mod=%x usage=%x scrolled", mod, usage)
+			}
+			if a.scroll != 0 {
+				t.Fatalf("modified nav key mod=%x usage=%x moved top to %d",
+					mod, usage, a.scroll)
+			}
+		}
+	}
+	if !a.handle(vi.Event{Kind: vi.EvKeyDown, Arg0: 0x4e}) || a.scroll == 0 {
+		t.Fatal("plain PageDown did not scroll after the modifier rejections")
+	}
+}
+
+func TestSelectTargetModel(t *testing.T) {
+	a := &app{self: 9}
+	if win, st, ok := a.selectTarget([]vi.WmWindowRow{{ID: 5}, {ID: 9}}); ok || st != viewNoFocus {
+		t.Fatalf("no focused row = win%d state%d ok%v", win, st, ok)
+	}
+	if win, _, ok := a.selectTarget([]vi.WmWindowRow{{ID: 5, Focused: true}, {ID: 9}}); !ok || win != 5 {
+		t.Fatalf("non-reader focus = win%d ok%v", win, ok)
+	}
+	if win, _, ok := a.selectTarget([]vi.WmWindowRow{{ID: 5}, {ID: 9, Focused: true}}); !ok || win != 5 {
+		t.Fatalf("reader focus did not preserve target: win%d ok%v", win, ok)
+	}
+	// A target whose row left the strip is not a sticky ghost.
+	if _, st, ok := a.selectTarget([]vi.WmWindowRow{{ID: 9, Focused: true}}); ok || st != viewNoTarget {
+		t.Fatalf("vanished target = state%d ok%v", st, ok)
+	}
+	// The next non-reader focus is an explicit reselection.
+	if win, _, ok := a.selectTarget([]vi.WmWindowRow{{ID: 7, Focused: true}, {ID: 9}}); !ok || win != 7 {
+		t.Fatalf("non-reader reselection = win%d ok%v", win, ok)
+	}
+}
+
+func TestNoTargetStateIsNamed(t *testing.T) {
+	var s stubs
+	s.install(t)
+	a := &app{self: 9}
+	s.rows = []vi.WmWindowRow{{ID: 9, Focused: true}}
+	if !a.poll() || a.state != viewNoTarget {
+		t.Fatalf("self-first poll state=%d", a.state)
+	}
+	if s.console[len(s.console)-1] != "goa11y: no target" {
+		t.Fatalf("console tail = %v", s.console[len(s.console)-1:])
+	}
+	if got := a.statusLine(); got != "focus another window to inspect it" {
+		t.Fatalf("no-target status = %q", got)
+	}
+	if a.poll() {
+		t.Fatal("unchanged no-target state re-reported")
 	}
 }

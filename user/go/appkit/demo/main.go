@@ -184,20 +184,42 @@ func main() {
 	// serialized on every focus or structural change the loop drives —
 	// never per frame — and the write is skipped entirely when the bytes
 	// would be identical to the last publish, so an unhandled key costs
-	// nothing.
+	// nothing. `-deep-a11y` is the gate target's explicit fixture mode: a
+	// separate publisher process stages a bounded 64-node outline at its own
+	// window id, the production shape GOA11Y's scrolling gate must inspect.
+	deepA11y := false
+	for _, arg := range vi.Args()[1:] {
+		if arg == "-deep-a11y" {
+			deepA11y = true
+		}
+	}
 	var lastOutline string
 	publish := func() {
 		nodes := []appkit.Node{{Role: appkit.RoleWindow, Name: "Dialog"}}
-		// While menu mode owns the keyboard the focused node lives in the
-		// bar's subtree; the ring keeps its own truth otherwise.
-		nodes = append(nodes, bar.A11yTree(1, bar.Active)...)
-		ringNodes := ring.Outline(1)
-		if bar.Active {
-			for i := range ringNodes {
-				ringNodes[i].State &^= appkit.StateFocused
+		if deepA11y {
+			nodes = append(nodes, appkit.Node{Depth: 1, Role: appkit.RoleTree,
+				Name: "Deep listing"})
+			for len(nodes) < appkit.A11yMaxNodes {
+				st := appkit.State(0)
+				if len(nodes) == 2 {
+					st = appkit.StateFocused | appkit.StateSelected
+				}
+				nodes = append(nodes, appkit.Node{Depth: 2,
+					Role: appkit.RoleTreeItem, State: st,
+					Name: "node " + num(len(nodes)-1)})
 			}
+		} else {
+			// While menu mode owns the keyboard the focused node lives in the
+			// bar's subtree; the ring keeps its own truth otherwise.
+			nodes = append(nodes, bar.A11yTree(1, bar.Active)...)
+			ringNodes := ring.Outline(1)
+			if bar.Active {
+				for i := range ringNodes {
+					ringNodes[i].State &^= appkit.StateFocused
+				}
+			}
+			nodes = append(nodes, ringNodes...)
 		}
-		nodes = append(nodes, ringNodes...)
 		enc := string(appkit.EncodeOutline(nodes))
 		if enc == lastOutline {
 			return
