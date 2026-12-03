@@ -414,7 +414,7 @@ type syscalls struct {
 	close    func(h uint32)
 
 	// M81e (#1765): the publish primitive — vi.WriteFileSafe's temp +
-	// fsync + delete-then-rename, the one write path the app writers now
+	// fsync + atomic replacement, the one write path the app writers now
 	// stand on. It is a function, not a composition of the rows above,
 	// because the ORDER is the property under test.
 	writeSafe func(path string, b []byte) int64

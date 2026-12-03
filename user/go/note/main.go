@@ -27,10 +27,11 @@
 //     buttons are not part of this card, and auto-save-on-close is the version
 //     that cannot lose an edit by forgetting to save.
 //     What that does NOT buy, because the wording matters: vi.WriteFileSafe
-//     publishes delete-then-rename, so a crash inside that window leaves
-//     notes.txt ABSENT rather than half-written, and the next boot opens an
-//     empty notepad. "Never half-written" is the guarantee here; "cannot lose
-//     data" would be an overstatement.
+//     publishes one atomic replacement rename, so a crash leaves the old or
+//     new notes.txt rather than a half-written one — but transport loss after
+//     submission has an unknown commit outcome and host power-loss durability
+//     is not promised. "Never half-written" is the guarantee here; "cannot
+//     lose data" would be an overstatement.
 //   - Long lines are CLIPPED at the right edge rather than wrapped (see
 //     Buffer.View). Wrapping would make one logical line two rows, and the
 //     caret's row a function of the canvas width.

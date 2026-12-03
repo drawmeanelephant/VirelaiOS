@@ -114,9 +114,10 @@ filesystem, in `kernel/src/vlfs/`:
   outstanding" is exactly one transaction.
 - **Real fsync.** `FileSync` on a `/disk` handle issues one device
   FLUSH and waits — the same barrier `WriteFileSafe`'s
-  temp+fsync+rename publish relies on, now on guest-owned blocks.
-  `rename` still refuses a live target, so the publish is
-  delete-then-rename and the crash state is old-file-or-absent.
+  temp+fsync+atomic-replace publish relies on, now on guest-owned blocks.
+  Replacement is one backend rename: a rejection preserves the old target
+  and staged temp; it is not directory-fsync/power-loss durability or a
+  multi-file transaction.
 - **Mount-time check.** `mountChecked` runs a bounded fsck — inode
   checksums and kinds vs the ibitmap, extent bounds/overlap, bbitmap
   consistency — against the journal's as-replayed overlay *before* any
@@ -190,8 +191,12 @@ Three mechanisms carry state across the machine boundary:
   vars/overlay/data-disk/share in one place; `live-persistence` runs
   snapshot → suspend → resume → stage → apply → rollback on one
   profile.
-- **`vi.WriteFileSafe`** — the temp+fsync+delete-then-rename publish
-  every app uses for crash-safe saves on `/host` *and* `/disk`.
+- **`vi.WriteFileSafe`** — the temp+fsync+atomic-replace publish every
+  app uses for crash-safe saves on `/host` *and* `/disk`. A backend without
+  replacement support refuses the publish instead of falling back to
+  delete-then-rename; transport loss after submission has an unknown commit
+  outcome, so the guarantee is old-or-new bytes at the target, not a
+  power-loss or multi-file transaction proof.
 
 <Aside kind="info">
 
