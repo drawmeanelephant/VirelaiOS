@@ -756,6 +756,52 @@ open(os.path.join(rename_share, "FLINTJ", "31.SH"), "w", encoding="utf-8").write
     "echo M215B-DONE\n"
 )
 
+# Runs 33-35 (M218b #4037): mixed-share — complete signed inventory over
+# parser source and non-source regular files, then deletion/comment-only and
+# corrupt-content legs.
+mixed_share = os.path.join(run, "mixed-share")
+for sub in ("SRC", "FLINTJ"):
+    os.makedirs(os.path.join(mixed_share, sub), exist_ok=True)
+for name in ("FLINT.ELF", "GOSH.ELF"):
+    shutil.copy(os.path.join(".build", "go", name), os.path.join(mixed_share, name))
+open(os.path.join(mixed_share, "SECRETS.TXT"), "w", encoding="utf-8").write(
+    "#v1\nagent-sign\t1000\t" + SEED_HEX + "\tFLINT.ELF\n"
+)
+open(os.path.join(mixed_share, "OWNERS.TXT"), "w", encoding="utf-8").write(
+    "#v1\nFLINT.ELF\t644\t0\t-\n"
+)
+mixed_files = {
+    "calc.go": "package calc\n\n// exported entrypoint\nfunc Add(a, b int) int { return a + b }\n",
+    "util.zig": "pub fn double(x: i32) i32 {\n    return x * 2;\n}\n",
+    "README.md": "# mixed tree\nnot parser source\n",
+    "tool.sh": "#!/bin/sh\necho mixed\n",
+}
+for rel, body in mixed_files.items():
+    open(os.path.join(mixed_share, "SRC", rel), "w", encoding="utf-8").write(body)
+os.chmod(os.path.join(mixed_share, "SRC", "tool.sh"), 0o755)
+open(os.path.join(mixed_share, "SRC", "asset.bin"), "wb").write(bytes([0, 1, 2, 3, 255, 254, 0, 7]))
+open(os.path.join(mixed_share, "FLINTJ", "comment-only.go"), "w", encoding="utf-8").write(
+    "package calc\n\n// comment-only revision\nfunc Add(a, b int) int { return a + b }\n"
+)
+open(os.path.join(mixed_share, "FLINTJ", "33.SH"), "w", encoding="utf-8").write(
+    "FLINT.ELF init --name=m --src=/host/SRC\n"
+    "FLINT.ELF add /host/SRC\n"
+    "FLINT.ELF commit -m mixed-base\n"
+    "FLINT.ELF checkout --stream=main --dir=/host/OUT1\n"
+    "echo MIXED-BASE-DONE\n"
+)
+open(os.path.join(mixed_share, "FLINTJ", "34.SH"), "w", encoding="utf-8").write(
+    "cat /host/FLINTJ/comment-only.go > /host/SRC/calc.go\n"
+    "FLINT.ELF add /host/SRC\n"
+    "FLINT.ELF commit -m content-only\n"
+    "FLINT.ELF checkout --stream=main --dir=/host/OUT2\n"
+    "echo MIXED-CONTENT-DONE\n"
+)
+open(os.path.join(mixed_share, "FLINTJ", "35.SH"), "w", encoding="utf-8").write(
+    "FLINT.ELF checkout --stream=main --dir=/host/OUT3\n"
+    "echo MIXED-CORRUPT-DONE\n"
+)
+
 # ---- M101a (#2313): host flintd for the hermetic --net sync runs ------------
 # flintd is not built in this repo: locate a sibling checkout
 # (FLINT_SERVER_DIR env override, then ../flint-server — the GO_FORK_DIR
@@ -3019,6 +3065,18 @@ vgate_file script-31.txt <<'EOF'
 exec GOSH.ELF -c "source /host/FLINTJ/31.SH"
 EOF
 
+vgate_file script-33.txt <<'EOF'
+exec GOSH.ELF -c "source /host/FLINTJ/33.SH"
+EOF
+
+vgate_file script-34.txt <<'EOF'
+exec GOSH.ELF -c "source /host/FLINTJ/34.SH"
+EOF
+
+vgate_file script-35.txt <<'EOF'
+exec GOSH.ELF -c "source /host/FLINTJ/35.SH"
+EOF
+
 vgate_run 26 -- \
     --cvc-file '$RUN_DIR/hist-share' \
     --virtio-fs '$RUN_DIR/hist-share' \
@@ -3531,4 +3589,124 @@ out = open(os.path.join(run, "run-32.out"), errors="replace").read()
 if "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60" in out:
     sys.exit("FAIL: signing seed hex reached run-32.out")
 print("run-32 rev-3 history-only degradation verified: signed history landed, no content lane")
+PY
+
+# ---- 33: M218b complete mixed-tree inventory commits and checks out bytes --
+vgate_run 33 -- \
+    --cvc-file '$RUN_DIR/mixed-share' \
+    --virtio-fs '$RUN_DIR/mixed-share' \
+    --script '$RUN_DIR/script-33.txt' \
+    --script-expect 'MIXED-BASE-DONE' \
+    --script-expect-tail 3 --timeout 180
+
+vgate_assert 33 serial-contains 'flint: commit ok id='
+vgate_assert 33 serial-contains 'flint: checkout ok stream=main files=5'
+vgate_assert 33 serial-absent '[EXC] parking:'
+vgate_assert 33 python <<'PY'
+import hashlib, json, os, sys
+run = os.environ["RUN_DIR"]
+share = os.path.join(run, "mixed-share")
+want = {
+    "calc.go": open(os.path.join(share, "SRC", "calc.go"), "rb").read(),
+    "util.zig": open(os.path.join(share, "SRC", "util.zig"), "rb").read(),
+    "README.md": open(os.path.join(share, "SRC", "README.md"), "rb").read(),
+    "tool.sh": open(os.path.join(share, "SRC", "tool.sh"), "rb").read(),
+    "asset.bin": bytes([0, 1, 2, 3, 255, 254, 0, 7]),
+}
+for rel, body in want.items():
+    got_path = os.path.join(share, "OUT1", rel)
+    if not os.path.isfile(got_path) or open(got_path, "rb").read() != body:
+        sys.exit("checked-out " + rel + " is not byte-exact")
+streams = os.path.join(share, "FLINT", "streams")
+rec_name = next(n for n in os.listdir(streams) if n.endswith(".json"))
+rec = json.load(open(os.path.join(streams, rec_name), encoding="utf-8"))
+manifest_log = os.path.join(share, "FLINT", "manifests", rec["id"] + ".jsonl")
+lines = open(manifest_log, encoding="utf-8").read().splitlines()
+if len(lines) != 1:
+    sys.exit("base manifest line count=%d want 1" % len(lines))
+manifest = json.loads(lines[0])
+if manifest.get("change") != rec.get("head") or manifest.get("stream") != rec.get("id"):
+    sys.exit("base manifest is not bound to the main head")
+rows = {f["path"]: f for f in manifest["files"]}
+if sorted(rows) != sorted(want):
+    sys.exit("manifest paths %r differ from mixed fixture" % sorted(rows))
+for rel, body in want.items():
+    row = rows[rel]
+    blob = hashlib.sha256(body).hexdigest()
+    want_mode = 755 if rel == "tool.sh" else 644
+    if row.get("blob") != blob or row.get("bytes") != len(body) or row.get("mode") != want_mode or row.get("reason") is not None:
+        sys.exit("manifest row for %s is not exact content inventory: %r" % (rel, row))
+    shard = os.path.join(share, "FLINT", "blobs", blob[:2], blob[2:])
+    if not os.path.isfile(shard) or open(shard, "rb").read() != body:
+        sys.exit("content blob for %s missing or byte-different" % rel)
+os.unlink(os.path.join(share, "SRC", "README.md"))
+print("run-33 complete mixed inventory signed, stored, and checked out byte-exact")
+PY
+
+# ---- 34: M218b deletion plus comment-only edit is an empty-Ops content commit
+vgate_run 34 -- \
+    --cvc-file '$RUN_DIR/mixed-share' \
+    --virtio-fs '$RUN_DIR/mixed-share' \
+    --script '$RUN_DIR/script-34.txt' \
+    --script-expect 'MIXED-CONTENT-DONE' \
+    --script-expect-tail 3 --timeout 180
+
+vgate_assert 34 serial-contains 'flint: add files=2 new=0 modified=0 deleted=0 unchanged=2'
+vgate_assert 34 serial-contains ' ops=0 parent='
+vgate_assert 34 serial-contains 'flint: checkout ok stream=main files=4'
+vgate_assert 34 serial-absent '[EXC] parking:'
+vgate_assert 34 python <<'PY'
+import json, os, sys
+run = os.environ["RUN_DIR"]
+share = os.path.join(run, "mixed-share")
+streams = os.path.join(share, "FLINT", "streams")
+rec_name = next(n for n in os.listdir(streams) if n.endswith(".json"))
+rec = json.load(open(os.path.join(streams, rec_name), encoding="utf-8"))
+changes = [json.loads(l) for l in open(os.path.join(streams, rec["id"] + ".jsonl"), encoding="utf-8").read().splitlines()]
+if len(changes) != 2 or changes[-1].get("id") != rec.get("head") or changes[-1].get("ops") != []:
+    sys.exit("second revision is not the head empty-Ops content change")
+manifests = [json.loads(l) for l in open(os.path.join(share, "FLINT", "manifests", rec["id"] + ".jsonl"), encoding="utf-8").read().splitlines()]
+if len(manifests) != 2 or manifests[-1].get("change") != rec.get("head"):
+    sys.exit("missing second signed inventory")
+rows = {f["path"]: f for f in manifests[-1]["files"]}
+if "README.md" in rows:
+    sys.exit("deleted README.md remained in the signed inventory")
+want = {
+    "calc.go": open(os.path.join(share, "SRC", "calc.go"), "rb").read(),
+    "util.zig": open(os.path.join(share, "SRC", "util.zig"), "rb").read(),
+    "tool.sh": open(os.path.join(share, "SRC", "tool.sh"), "rb").read(),
+    "asset.bin": bytes([0, 1, 2, 3, 255, 254, 0, 7]),
+}
+if sorted(rows) != sorted(want):
+    sys.exit("second inventory paths %r differ from post-delete fixture" % sorted(rows))
+for rel, body in want.items():
+    got_path = os.path.join(share, "OUT2", rel)
+    if not os.path.isfile(got_path) or open(got_path, "rb").read() != body:
+        sys.exit("second checkout is not byte-exact for " + rel)
+if os.path.exists(os.path.join(share, "OUT2", "README.md")):
+    sys.exit("deleted README.md materialized in second checkout")
+blob = rows["asset.bin"].get("blob")
+path = os.path.join(share, "FLINT", "blobs", blob[:2], blob[2:])
+open(path, "wb").write(b"poisoned asset")
+print("run-34 deletion plus comment-only edit committed with ops=0 and checked out byte-exact")
+PY
+
+# ---- 35: M218b corrupt content fails before checkout writes -----------------
+vgate_run 35 -- \
+    --cvc-file '$RUN_DIR/mixed-share' \
+    --virtio-fs '$RUN_DIR/mixed-share' \
+    --script '$RUN_DIR/script-35.txt' \
+    --script-expect 'flint: refuse blob_malformed asset.bin' \
+    --script-expect-tail 3 --timeout 180
+
+vgate_assert 35 serial-contains 'flint: refuse blob_malformed asset.bin'
+vgate_assert 35 serial-absent 'flint: checkout ok'
+vgate_assert 35 serial-absent '[EXC] parking:'
+vgate_assert 35 python <<'PY'
+import os, sys
+run = os.environ["RUN_DIR"]
+out3 = os.path.join(run, "mixed-share", "OUT3")
+if os.path.exists(out3) and os.listdir(out3):
+    sys.exit("blob_malformed checkout wrote a partial tree: %r" % os.listdir(out3))
+print("run-35 corrupt content refused before checkout writes")
 PY
