@@ -52,14 +52,197 @@ subprocess.run(["bash", "tools/go/build-go.sh", str(fix / "probe.go")],
                env={**env, "GO_BUILD_NAME": "NEGPROBE"}, check=True)
 subprocess.run(["bash", "tools/go/build-go.sh", str(fix / "rowwriter.go")],
                env={**env, "GO_BUILD_NAME": "ROWWRITE"}, check=True)
+floodprobe = rd / "floodprobe.go"
+floodprobe.write_text('''// M217c (#4033): deliberate word-denial flood plus slot-97 decoder proof.
+package main
+
+import (
+    "encoding/binary"
+
+    "virelai/vi"
+    "virelai/vsys"
+)
+
+const attempts = 100
+
+func dec(v uint64) string { return vsys.Itoa64(int64(v)) }
+
+func fail(msg string) {
+    vsys.Println("floodprobe: FAIL " + msg)
+    vsys.Exit(1)
+}
+
+func drainPlane(plane vi.AuditPlane) (vi.AuditBatch, []vi.AuditRecord, bool) {
+    var out vi.AuditBatch
+    var records []vi.AuditRecord
+    watermark := uint64(0)
+    for step := 0; step < 8; step++ {
+        b, rc, err := vi.AuditReadBatch(plane, watermark)
+        if rc < 0 {
+            vsys.Println("floodprobe: audit read plane=" + dec(uint64(plane)) + " rc=" + vsys.Itoa64(rc))
+            return out, nil, false
+        }
+        if err != nil {
+            vsys.Println("floodprobe: audit decode plane=" + dec(uint64(plane)))
+            return out, nil, false
+        }
+        records = append(records, b.Records...)
+        out = b
+        watermark = b.Header.Watermark
+        if b.Header.Complete() {
+            return out, records, true
+        }
+        if b.Header.Count == 0 {
+            return out, nil, false
+        }
+    }
+    return out, nil, false
+}
+
+func objectU64(r vi.AuditRecord) uint64 {
+    return binary.LittleEndian.Uint64(r.ObjectKey[0:8])
+}
+
+func selfCreate(records []vi.AuditRecord, pid uint64) (uint64, uint64, bool) {
+    instance := uint64(0)
+    seq := uint64(0)
+    for _, r := range records {
+        if r.Plane != vi.AuditPlaneLifecycle || r.ObjectKind != vi.AuditObjectProcess || r.Verb != vi.AuditVerbCreate {
+            continue
+        }
+        if r.ObjectKeyLen != 8 || objectU64(r) != pid {
+            continue
+        }
+        if r.OwnerKind() != uint8(vi.AuditPrincipalProcess) {
+            continue
+        }
+        instance = r.OwnerID()
+        seq = r.Sequence
+    }
+    return instance, seq, instance != 0
+}
+
+func createPresent(records []vi.AuditRecord, instance, seq uint64) bool {
+    for _, r := range records {
+        if r.Sequence == seq && r.ObjectKind == vi.AuditObjectProcess && r.Verb == vi.AuditVerbCreate && r.OwnerID() == instance {
+            return true
+        }
+    }
+    return false
+}
+
+func main() {
+    pid32, ok := vi.SelfPid()
+    if !ok {
+        fail("self pid unavailable")
+    }
+    pid := uint64(pid32)
+
+    lifeBefore, lifeBeforeRecords, ok := drainPlane(vi.AuditPlaneLifecycle)
+    if !ok {
+        fail("lifecycle read before flood")
+    }
+    instance, createSeq, found := selfCreate(lifeBeforeRecords, pid)
+    if !found {
+        fail("own lifecycle create missing before flood pid=" + dec(pid))
+    }
+    vsys.Println("floodprobe: lifecycle instance=" + dec(instance) + " create_seq=" + dec(createSeq))
+
+    denialBefore, _, ok := drainPlane(vi.AuditPlaneDenial)
+    if !ok {
+        fail("denial read before flood")
+    }
+    vsys.Println("floodprobe: denial before written=" + dec(denialBefore.Header.Written) +
+        " coalesced=" + dec(denialBefore.Header.Coalesced) +
+        " suppressed=" + dec(denialBefore.Header.Suppressed) +
+        " overwritten=" + dec(denialBefore.Header.Overwritten))
+
+    denied := 0
+    for i := 0; i < attempts; i++ {
+        h, rc := vi.FileOpen("PROBE.TXT", vi.ModeRead)
+        if rc == -vi.ErrEACCES {
+            denied++
+        } else if rc >= 0 {
+            vi.FileClose(uint32(h))
+        }
+    }
+    vsys.Println("floodprobe: flood attempts=" + dec(attempts) + " denied=" + dec(uint64(denied)))
+    if denied != attempts {
+        fail("flood was not refused by the file word")
+    }
+
+    denialAfter, denialRecords, ok := drainPlane(vi.AuditPlaneDenial)
+    if !ok {
+        fail("denial read after flood")
+    }
+    lifeAfter, lifeAfterRecords, ok := drainPlane(vi.AuditPlaneLifecycle)
+    if !ok {
+        fail("lifecycle read after flood")
+    }
+
+    dWritten := denialAfter.Header.Written - denialBefore.Header.Written
+    dCoalesced := denialAfter.Header.Coalesced - denialBefore.Header.Coalesced
+    dSuppressed := denialAfter.Header.Suppressed - denialBefore.Header.Suppressed
+    dOverwritten := denialAfter.Header.Overwritten - denialBefore.Header.Overwritten
+    vsys.Println("floodprobe: denial deltas written=" + dec(dWritten) +
+        " coalesced=" + dec(dCoalesced) +
+        " suppressed=" + dec(dSuppressed) +
+        " overwritten=" + dec(dOverwritten))
+
+    matched := 0
+    represented := uint64(0)
+    for _, r := range denialRecords {
+        if r.Plane != vi.AuditPlaneDenial || r.ObjectKind != vi.AuditObjectMachine ||
+            r.Verb != vi.AuditVerbAuthorize || r.Result != vi.AuditResultDenied {
+            continue
+        }
+        if r.ActorKind() != uint8(vi.AuditPrincipalProcess) || r.ActorID() != instance {
+            continue
+        }
+        if r.AuthorityKind() != uint8(vi.AuditAuthorityPermissionWord) || r.AuthorityID() != 0 {
+            continue
+        }
+        matched++
+        represented += r.CoalesceCount
+    }
+
+    lifeOverwriteDelta := lifeAfter.Header.Overwritten - lifeBefore.Header.Overwritten
+    survived := createPresent(lifeAfterRecords, instance, createSeq)
+    vsys.Println("floodprobe: lifecycle survived create=" + map[bool]string{true: "yes", false: "no"}[survived] +
+        " overwritten_delta=" + dec(lifeOverwriteDelta))
+
+    if dWritten != 1 || dCoalesced != 63 || dSuppressed != 36 || dOverwritten != 0 {
+        fail("unexpected denial loss counters")
+    }
+    if matched != 1 || represented != 64 {
+        fail("decoded denial summary missing or miscounted matched=" + dec(uint64(matched)) + " represented=" + dec(represented))
+    }
+    if !survived || lifeOverwriteDelta != 0 {
+        fail("lifecycle evidence did not survive")
+    }
+    vsys.Println("floodprobe: PASS attempts=" + dec(attempts) +
+        " represented=" + dec(represented) +
+        " coalesced=" + dec(dCoalesced) +
+        " suppressed=" + dec(dSuppressed))
+    vsys.Exit(0)
+}
+''')
+subprocess.run(["bash", "tools/go/build-go.sh", str(floodprobe)],
+               env={**env, "GO_BUILD_NAME": "FLOODPROBE"}, check=True)
 probe = tmp / "NEGPROBE.ELF"
 for name in ("NOROW", "NONET", "NOFILE", "GRANTED", "STALE", "BADSHA",
              "BADWORDS", "BADTO", "BADFS", "BADCNT", "FORGED"):
     shutil.copyfile(probe, share / (name + ".ELF"))
 shutil.copyfile(tmp / "ROWWRITE.ELF", share / "WRITER.ELF")
+shutil.copyfile(tmp / "FLOODPROBE.ELF", share / "FLOOD.ELF")
 (share / "PROBE.TXT").write_text("negatives-probe-payload\n")
-# The seeded user table — the fixture file IS the manifest corpus.
+# The seeded user table — the fixture file IS the manifest corpus. FLOOD.ELF
+# is the M217c audit reader: audit plus the Go runtime existence words, with
+# file/net deliberately absent so its own read attempts are the flood.
 grants = (fix / "GRANTS.TXT").read_bytes()
+if not grants.endswith(b"\n"):
+    grants += b"\n"
+grants += b"FLOOD.ELF\t*\tmemory,process,debug,audit\n"
 (share / "GRANTS.TXT").write_bytes(grants)
 (rd / "grants-seeded.txt").write_bytes(grants)
 print("negatives fixtures + GRANTS.TXT staged")
@@ -216,3 +399,23 @@ if "WRITER.ELF" not in grants:
 print("negatives GRANTS.TXT state ok")
 PY
 vgate_assert 02 serial-absent '[EXC] parking:'
+
+# --- run 03: M217c denial flood containment -------------------------------
+# FLOOD.ELF carries audit/memory/process/debug but deliberately not file/net.
+# In one process instance it makes 100 identical refused file opens, drains
+# slot 97 itself, validates that exactly one new structured denial summary
+# represents the first 64 attempts while counters carry 63 coalesces and 36
+# suppressions, and re-reads its own lifecycle create record after the flood.
+vgate_file script-03.txt <<'EOF'
+exec FLOOD.ELF
+EOF
+
+vgate_run 03 -- --script '$RUN_DIR/script-03.txt' \
+    --script-expect 'floodprobe: PASS' --timeout 90
+
+vgate_assert 03 serial-contains 'floodprobe: flood attempts=100 denied=100'
+vgate_assert 03 serial-contains 'floodprobe: denial deltas written=1 coalesced=63 suppressed=36 overwritten=0'
+vgate_assert 03 serial-contains 'floodprobe: lifecycle survived create=yes overwritten_delta=0'
+vgate_assert 03 serial-contains 'floodprobe: PASS attempts=100 represented=64 coalesced=63 suppressed=36'
+vgate_assert 03 serial-absent 'floodprobe: FAIL'
+vgate_assert 03 serial-absent '[EXC] parking:'
