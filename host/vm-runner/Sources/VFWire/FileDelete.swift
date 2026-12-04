@@ -15,11 +15,11 @@ extension VFWire {
     /// deliberately no FileManager.removeItem call here — that API is
     /// recursive for a non-empty directory.
     ///
-    /// This is hardening, not a hostile-mutation proof: static escapes and
-    /// replacements already in place before kernel resolution starts refuse,
-    /// but an ancestor renamed during resolution can move the target
-    /// namespace outside the share. Full containment under concurrent host
-    /// filesystem mutation remains future B3-style work.
+    /// This is hardening, not a hostile-mutation proof: static and
+    /// pre-resolution replacement escapes are refused, but an ancestor
+    /// renamed during resolution can move the leaf outside the share before
+    /// unlinkat completes. Full containment under concurrent host filesystem
+    /// mutation remains future B3-style work.
     public static func delete(root: URL, payload: [UInt8]) -> UInt8 {
         deleteForTesting(root: root, payload: payload, afterRootOpen: nil)
     }

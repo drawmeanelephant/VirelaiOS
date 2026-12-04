@@ -170,10 +170,10 @@ final class FileDeleteTests: XCTestCase {
         XCTAssertTrue(entryExists(root.appendingPathComponent("absolute-alias")))
     }
 
-    func testPreCallParentRenameOutOfRootAfterOpenIsRefusedAndVictimPreserved() throws {
+    func testPreResolutionParentRenameOutOfRootAfterOpenIsRefusedAndVictimPreserved() throws {
         // The hook runs after the root is pinned and before the first unlinkat
-        // attempt. This pins the pre-call replacement case only; an ancestor
-        // renamed during kernel resolution is the documented residual.
+        // attempt. This pins the pre-resolution escaping replacement case only;
+        // an ancestor renamed during kernel resolution is the documented residual.
         let root = try temporaryShare()
         let outside = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
