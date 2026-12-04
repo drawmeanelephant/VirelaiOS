@@ -88,6 +88,7 @@ const std = @import("std");
 const virtio_file = @import("virtio_file.zig");
 const trust = @import("trust.zig");
 const process = @import("process.zig");
+const measure = @import("measure.zig");
 const file_table = @import("file_table.zig");
 
 pub const filename = "SECRETS.TXT";
@@ -242,6 +243,7 @@ pub fn init() void {
     entry_count = 0;
     generation_watermark = 0;
     generation_watermark_written = false;
+    clear_pending_publication();
     undo_count = 0;
     asks = @as([max_pending_asks]Ask, @splat(@as(Ask, .{})));
     next_ask_id = 1;
@@ -419,6 +421,11 @@ fn remove_entry(uid: u32, key: []const u8) bool {
             while (j < entry_count) : (j += 1) entries[j - 1] = entries[j];
             wipeEntry(&entries[entry_count - 1]);
             entry_count -= 1;
+            // Deletion is destructive metadata too: even when no
+            // generation-bearing row remains, the high-watermark must be
+            // published so reboot/re-provisioning can never reuse the
+            // removed row's generation.
+            generation_watermark_written = true;
             return true;
         }
     }
@@ -473,8 +480,12 @@ const generation_control_prefix = "#generation\t";
 
 fn parseGenerationControl(line: []const u8) bool {
     if (!std.mem.startsWith(u8, line, generation_control_prefix)) return false;
-    const generation = std.fmt.parseUnsigned(u64, line[generation_control_prefix.len..], 10) catch return true;
-    if (generation != 0) note_generation(generation, true);
+    // `#generation` is also a valid v1 key. Only a complete decimal u64
+    // suffix is control metadata; any other spelling falls through to the
+    // ordinary row parser instead of capturing the key namespace.
+    const generation = std.fmt.parseUnsigned(u64, line[generation_control_prefix.len..], 10) catch return false;
+    if (generation == 0) return false;
+    note_generation(generation, true);
     return true;
 }
 
@@ -712,20 +723,22 @@ pub fn init_from_share() bool {
 /// guest path that calls this today (no `sys_secret_set`, per D8); it exists
 /// for the host-side provisioning loop and round-trip verification.
 const WriteWholeFn = *const fn ([]const u8, []const u8) u8;
-const ReplaceFn = *const fn ([]const u8, []const u8) u8;
+const ReplaceFn = *const fn ([]const u8, []const u8) virtio_file.RenameResult;
 const DeleteFn = *const fn ([]const u8) u8;
+const ReadWholeFn = *const fn ([]const u8, []u8) ?usize;
 var test_write_whole: ?WriteWholeFn = null;
 var test_replace: ?ReplaceFn = null;
 var test_delete: ?DeleteFn = null;
+var test_read_whole: ?ReadWholeFn = null;
 
 fn publish_write(path: []const u8, data: []const u8) u8 {
     if (@import("builtin").is_test and test_write_whole != null) return test_write_whole.?(path, data);
     return virtio_file.write_whole(path, data);
 }
 
-fn publish_replace(from: []const u8, to: []const u8) u8 {
+fn publish_replace(from: []const u8, to: []const u8) virtio_file.RenameResult {
     if (@import("builtin").is_test and test_replace != null) return test_replace.?(from, to);
-    return virtio_file.replace(from, to);
+    return virtio_file.replace_detailed(from, to);
 }
 
 fn publish_delete(path: []const u8) u8 {
@@ -733,35 +746,158 @@ fn publish_delete(path: []const u8) u8 {
     return virtio_file.delete(path);
 }
 
+fn publish_read(path: []const u8, out: []u8) ?usize {
+    if (@import("builtin").is_test and test_read_whole != null) return test_read_whole.?(path, out);
+    return virtio_file.read_whole(path, out);
+}
+
 fn publish_available() bool {
     if (@import("builtin").is_test and test_write_whole != null and test_replace != null) return true;
     return virtio_file.available();
 }
 
+pub const SaveResult = enum { published, unpublished, uncertain };
+
+/// Identity of the bytes whose atomic replacement has an unknown host
+/// outcome. SHA-256 avoids keeping a second long-lived plaintext image of
+/// the whole store while the ambiguity is outstanding; both halves are wiped
+/// as soon as the operation is resolved. While unresolved, only a digest-
+/// identical retry may use the staging object again: a newer store image must
+/// wait, because overwriting the source or racing a different rename could
+/// let the older in-flight replacement win last.
+var pending_publication_hash: [measure.digest_len]u8 = undefined;
+var pending_publication_len: usize = 0;
+
+fn hash_publication(out: *[measure.digest_len]u8, bytes: []const u8) void {
+    measure.hash(out, bytes);
+}
+
+fn mark_pending_publication(bytes: []const u8) void {
+    hash_publication(&pending_publication_hash, bytes);
+    pending_publication_len = bytes.len;
+}
+
+fn clear_pending_publication() void {
+    if (pending_publication_len != 0) wipeBytes(&pending_publication_hash);
+    pending_publication_len = 0;
+}
+
+fn probe_publication(path: []const u8, len: usize, expected: *const [measure.digest_len]u8) bool {
+    var probe: [file_max]u8 = undefined;
+    defer wipeBytes(probe[0..]);
+    const n = publish_read(path, &probe) orelse return false;
+    if (n != len) return false;
+    var actual: [measure.digest_len]u8 = undefined;
+    defer wipeBytes(&actual);
+    hash_publication(&actual, probe[0..n]);
+    return std.mem.eql(u8, &actual, expected);
+}
+
+/// Resolve an ambiguous replacement failure without assuming the transport's
+/// error means the rename did not happen. Only byte-exact live read-back is
+/// positive proof; the inverse is not knowable while a late host-side rename
+/// may still be in flight. Anything else is uncertainty, which the caller
+/// treats as possibly committed rather than resurrecting the old row.
+fn probe_exact(path: []const u8, attempted: []const u8) bool {
+    var probe: [file_max]u8 = undefined;
+    defer wipeBytes(probe[0..]);
+    const n = publish_read(path, &probe) orelse return false;
+    return n == attempted.len and std.mem.eql(u8, probe[0..n], attempted);
+}
+
+fn reconcile_publication(attempted: []const u8) SaveResult {
+    // Only byte-exact read-back is proof of publication. The inverse is not
+    // provable here: a timed-out mutation may still be in flight at the host,
+    // and a probe that momentarily sees the old live file (or the staging
+    // file) can be overtaken by that late rename. Treat every non-proof as
+    // possibly committed; never roll RAM back on that guess.
+    return if (probe_exact(filename, attempted)) .published else .uncertain;
+}
+
 /// Serialize the store and publish it as one atomic replacement. plaintext
 /// first lands only in the secret-class staging file; the live `SECRETS.TXT`
-/// is never truncated. A staging/write/replace refusal leaves the previously
-/// published bytes intact for host readers and the next boot. The backend's
+/// is never truncated. A staging/write refusal is certainly unpublished. A
+/// replacement is classified by outcome. A pre-send refusal or well-formed
+/// host error is `unpublished`; byte-exact read-back after an ambiguous
+/// transport failure is `published`; every other uncertain outcome is
+/// treated as possibly committed. The backend's
 /// rename is atomic, not a directory-fsync crash-transaction — the honest
 /// bound of the share channel.
-pub fn save_to_share() bool {
+pub fn save_to_share() SaveResult {
     ensure_init();
-    if (!publish_available()) return false;
-    if (!trust.ensure_secret_file()) return false;
-    if (!trust.ensure_secret_staging_file()) return false;
+    if (!publish_available()) return .unpublished;
+    if (!trust.ensure_secret_file()) return .unpublished;
+    if (!trust.ensure_secret_staging_file()) return .unpublished;
     var buf: [file_max]u8 = undefined;
     const len = serialize(&buf);
     defer wipeBytes(buf[0..len]);
-    if (len == 0) return false;
-    if (publish_write(staging_filename, buf[0..len]) != virtio_file.st_ok) {
-        _ = publish_delete(staging_filename);
-        return false;
+    if (len == 0) return .unpublished;
+    // Resolve or constrain an earlier ambiguous replacement before starting
+    // a new one. A byte-identical retry is safe: every duplicate rename uses
+    // the same immutable source bytes and at most one can win the source.
+    // A different store image is not safe to publish yet — rewriting that
+    // source, or racing a different destination image, could make the older
+    // in-flight rename win last.
+    var retrying_pending = false;
+    if (pending_publication_len != 0) {
+        if (probe_publication(filename, pending_publication_len, &pending_publication_hash)) {
+            clear_pending_publication();
+        } else {
+            var attempted_hash: [measure.digest_len]u8 = undefined;
+            defer wipeBytes(&attempted_hash);
+            hash_publication(&attempted_hash, buf[0..len]);
+            if (len == pending_publication_len and std.mem.eql(u8, &attempted_hash, &pending_publication_hash)) {
+                retrying_pending = true;
+            } else {
+                // This newer image was never submitted at all. That is a
+                // pre-send refusal, so the caller may roll back only the
+                // mutation it just applied; the older pending image is
+                // unaffected either way.
+                return .unpublished;
+            }
+        }
     }
-    if (publish_replace(staging_filename, filename) != virtio_file.st_ok) {
-        _ = publish_delete(staging_filename);
-        return false;
+
+    // A retry after uncertainty must not truncate the source object beneath
+    // a rename that may still be in flight. When the staged bytes are already
+    // byte-exact, reuse that immutable object: duplicate renames of the same
+    // bytes are idempotent, while rewriting them would not be. If the object
+    // cannot even be verified during such a retry, leave it untouched.
+    if (!probe_exact(staging_filename, buf[0..len])) {
+        if (retrying_pending) return .uncertain;
+        if (publish_write(staging_filename, buf[0..len]) != virtio_file.st_ok) {
+            _ = publish_delete(staging_filename);
+            return .unpublished;
+        }
     }
-    return true;
+    const replaced = publish_replace(staging_filename, filename);
+    if (replaced.status == virtio_file.st_ok) {
+        if (retrying_pending) clear_pending_publication();
+        return .published;
+    }
+    // Even a well-formed error can be the loser of a duplicate idempotent
+    // rename after an earlier uncertain attempt. Positive read-back is
+    // outcome evidence regardless of the shape of the losing reply.
+    if (probe_exact(filename, buf[0..len])) {
+        if (retrying_pending) clear_pending_publication();
+        return .published;
+    }
+    if (replaced.outcome != .uncertain) {
+        if (retrying_pending) return .uncertain;
+        // A pre-send refusal or a well-formed host error reply is a complete
+        // negative outcome, so the staging residue can be removed honestly.
+        _ = publish_delete(staging_filename);
+        return .unpublished;
+    }
+    // Do not delete the staging file here: the original rename may still be
+    // in flight at the host, and deleting its source cannot decide that race.
+    const reconciled = reconcile_publication(buf[0..len]);
+    if (reconciled == .published) {
+        if (retrying_pending) clear_pending_publication();
+    } else if (!retrying_pending) {
+        mark_pending_publication(buf[0..len]);
+    }
+    return reconciled;
 }
 
 // ---------------------------------------------------------------------------
@@ -826,6 +962,10 @@ pub const Ask = struct {
     /// consent sentence survive a different access-control fact.
     target_apps: [max_apps_len]u8 = @as([max_apps_len]u8, @splat(@as(u8, 0))),
     target_apps_len: u8 = 0,
+    /// Set after the RAM mutation is applied while publication remains
+    /// uncertain. A retry publishes that same state instead of applying the
+    /// mutation again (a second rotation must not mint a second generation).
+    mutation_applied: bool = false,
 };
 
 var asks: [max_pending_asks]Ask = @as([max_pending_asks]Ask, @splat(@as(Ask, .{})));
@@ -836,8 +976,8 @@ var next_ask_id: u32 = 1;
 /// the landed-write path without a fake device.
 var test_persist: ?bool = null;
 
-fn persist() bool {
-    if (@import("builtin").is_test and test_persist != null) return test_persist.?;
+fn persist() SaveResult {
+    if (@import("builtin").is_test and test_persist != null) return if (test_persist.?) .published else .unpublished;
     return save_to_share();
 }
 
@@ -1060,8 +1200,9 @@ fn effective_binding(staged: []const u8, current: ?*const Entry) []const u8 {
 pub const CommitResult = enum { ok, enoent, enospc, eacces, einval, eio, eagain };
 
 /// op 2 — `commit(id)`: the consent gesture. Applies the pending ask into
-/// the store and persists it; a persist failure rolls the mutation back in
-/// its original order and leaves the ask standing for an honest retry.
+/// the store and persists it. A proven-unpublished failure rolls the mutation
+/// back in its original order; ambiguous publication keeps it as possibly
+/// committed. Either failure leaves the ask standing for an honest retry.
 /// Refuses a row whose effective apps list names the WRITER's image. An overwrite keeps a
 /// bound allowlist when the staged line omits `apps` (#3407). A landed
 /// verdict scrubs the staged plaintext (#3406).
@@ -1074,7 +1215,8 @@ pub fn commit(id: u32, caller_image: []const u8) CommitResult {
     const key = e.key[0..e.key_len];
     const existing = find_entry(e.uid, key);
 
-    if (a.kind != .write) {
+    const was_applied = a.mutation_applied;
+    if (!was_applied and a.kind != .write) {
         const target = existing orelse {
             retire_refused(a);
             return .enoent;
@@ -1090,43 +1232,60 @@ pub fn commit(id: u32, caller_image: []const u8) CommitResult {
     }
     if (names_caller(effective_binding(e.apps[0..e.apps_len], existing), caller_image)) return .eacces;
 
-    snapshot_store();
-    switch (a.kind) {
-        .write => switch (set_internal(e.uid, key, e.val[0..e.val_len], e.apps[0..e.apps_len])) {
-            .ok => {},
-            .table_full => {
-                clear_rollback();
-                return .enospc;
+    if (!was_applied) {
+        snapshot_store();
+        switch (a.kind) {
+            .write => switch (set_internal(e.uid, key, e.val[0..e.val_len], e.apps[0..e.apps_len])) {
+                .ok => {},
+                .table_full => {
+                    clear_rollback();
+                    return .enospc;
+                },
+                .generation_exhausted => {
+                    clear_rollback();
+                    return .enospc;
+                },
+                else => {
+                    clear_rollback();
+                    return .einval;
+                },
             },
-            .generation_exhausted => {
-                clear_rollback();
-                return .enospc;
+            .rotate => {
+                const target = find_entry(e.uid, key) orelse unreachable;
+                if (e.val_len == 0 or !rotate_entry(target, e.val[0..e.val_len], e.apps[0..e.apps_len])) {
+                    clear_rollback();
+                    return if (e.val_len == 0) .einval else .enospc;
+                }
             },
-            else => {
-                clear_rollback();
-                return .einval;
+            .revoke => {
+                if (!remove_entry(e.uid, key)) {
+                    clear_rollback();
+                    retire_refused(a);
+                    return .enoent;
+                }
             },
-        },
-        .rotate => {
-            const target = find_entry(e.uid, key) orelse unreachable;
-            if (e.val_len == 0 or !rotate_entry(target, e.val[0..e.val_len], e.apps[0..e.apps_len])) {
-                clear_rollback();
-                return if (e.val_len == 0) .einval else .enospc;
-            }
-        },
-        .revoke => {
-            if (!remove_entry(e.uid, key)) {
-                clear_rollback();
-                retire_refused(a);
-                return .enoent;
-            }
-        },
+        }
+        a.mutation_applied = true;
     }
     a.state = .committed;
-    if (!persist()) {
-        rollback_store();
-        a.state = .pending;
-        return .eio;
+    switch (persist()) {
+        .published => {},
+        .unpublished => {
+            if (!was_applied) {
+                rollback_store();
+                a.mutation_applied = false;
+            }
+            a.state = .pending;
+            return .eio;
+        },
+        .uncertain => {
+            // Possibly committed means never resurrecting the pre-mutation
+            // row. The ask remains pending so the seat can publish the same
+            // already-applied state again; it is not a second mutation.
+            clear_rollback();
+            a.state = .pending;
+            return .eio;
+        },
     }
     clear_rollback();
     // The verdict stands; the staged plaintext is residue — scrub it
@@ -1169,8 +1328,9 @@ pub fn status(id: u32, pid: usize) ?u64 {
 
 /// op 5 — `set(line)`: the seat's direct provisioning gesture (the
 /// operator's own entry needs no machine asker). Same line grammar and
-/// the same names-the-writer refusal as `commit`; a persist failure
-/// reports EIO after rolling the unpublished mutation back. The same overwrite rule
+/// the same names-the-writer refusal as `commit`; a persist failure reports
+/// EIO, rolling back only a proven-unpublished mutation and keeping an
+/// ambiguous one as possibly committed. The same overwrite rule
 /// holds (#3407): an omitted `apps` field preserves a bound allowlist.
 pub fn set_direct(caller_image: []const u8, line: []const u8) CommitResult {
     ensure_init();
@@ -1189,9 +1349,16 @@ pub fn set_direct(caller_image: []const u8, line: []const u8) CommitResult {
             return .einval;
         },
     }
-    if (!persist()) {
-        rollback_store();
-        return .eio;
+    switch (persist()) {
+        .published => {},
+        .unpublished => {
+            rollback_store();
+            return .eio;
+        },
+        .uncertain => {
+            clear_rollback();
+            return .eio;
+        },
     }
     clear_rollback();
     return .ok;
@@ -1720,57 +1887,114 @@ test "secret: a binding rewrite invalidates a standing conditional ask" {
     try std.testing.expectEqual(@as(u64, ask_refused), status(r.id, pid).?);
 }
 
-test "secret: atomic publication failure keeps the previously published file" {
-    const Mock = struct {
-        var stage: [file_max]u8 = undefined;
-        var stage_len: usize = 0;
-        var live: [file_max]u8 = undefined;
-        var live_len: usize = 0;
-        var fail_replace: bool = false;
-        fn reset() void {
+const PublicationMock = struct {
+    var stage: [file_max]u8 = undefined;
+    var stage_len: usize = 0;
+    var stage_exists: bool = false;
+    var live: [file_max]u8 = undefined;
+    var live_len: usize = 0;
+    var live_exists: bool = false;
+    var fail_replace: bool = false;
+    var transport_fail_replace: bool = false;
+    var apply_then_fail_replace: bool = false;
+    var fail_read: bool = false;
+    var write_count: usize = 0;
+    var replace_count: usize = 0;
+
+    fn reset() void {
+        stage_len = 0;
+        stage_exists = false;
+        live_len = 0;
+        live_exists = false;
+        fail_replace = false;
+        transport_fail_replace = false;
+        apply_then_fail_replace = false;
+        fail_read = false;
+        write_count = 0;
+        replace_count = 0;
+    }
+
+    fn write(_: []const u8, data: []const u8) u8 {
+        write_count += 1;
+        @memcpy(stage[0..data.len], data);
+        stage_len = data.len;
+        stage_exists = true;
+        return virtio_file.st_ok;
+    }
+
+    fn replace(_: []const u8, _: []const u8) virtio_file.RenameResult {
+        replace_count += 1;
+        if (fail_replace) return .{ .status = virtio_file.st_host_error, .outcome = .host_reply };
+        if (transport_fail_replace) return .{ .status = virtio_file.st_host_error, .outcome = .uncertain };
+        @memcpy(live[0..stage_len], stage[0..stage_len]);
+        live_len = stage_len;
+        live_exists = true;
+        stage_exists = false;
+        stage_len = 0;
+        if (apply_then_fail_replace) return .{ .status = virtio_file.st_host_error, .outcome = .uncertain };
+        return .{ .status = virtio_file.st_ok, .outcome = .host_reply };
+    }
+
+    fn delete(path: []const u8) u8 {
+        if (std.mem.eql(u8, path, staging_filename)) {
+            stage_exists = false;
             stage_len = 0;
+        } else if (std.mem.eql(u8, path, filename)) {
+            live_exists = false;
             live_len = 0;
-            fail_replace = false;
         }
-        fn write(_: []const u8, data: []const u8) u8 {
-            @memcpy(stage[0..data.len], data);
-            stage_len = data.len;
-            return virtio_file.st_ok;
+        return virtio_file.st_ok;
+    }
+
+    fn read(path: []const u8, out: []u8) ?usize {
+        if (fail_read) return null;
+        if (std.mem.eql(u8, path, filename)) {
+            if (!live_exists or live_len > out.len) return null;
+            @memcpy(out[0..live_len], live[0..live_len]);
+            return live_len;
         }
-        fn replace(_: []const u8, _: []const u8) u8 {
-            if (fail_replace) return virtio_file.st_host_error;
-            @memcpy(live[0..stage_len], stage[0..stage_len]);
-            live_len = stage_len;
-            return virtio_file.st_ok;
+        if (std.mem.eql(u8, path, staging_filename)) {
+            if (!stage_exists or stage_len > out.len) return null;
+            @memcpy(out[0..stage_len], stage[0..stage_len]);
+            return stage_len;
         }
-        fn delete(_: []const u8) u8 {
-            return virtio_file.st_ok;
-        }
-    };
+        return null;
+    }
+};
+
+fn install_publication_mock() void {
+    PublicationMock.reset();
+    test_write_whole = PublicationMock.write;
+    test_replace = PublicationMock.replace;
+    test_delete = PublicationMock.delete;
+    test_read_whole = PublicationMock.read;
+}
+
+fn clear_publication_mock() void {
+    test_write_whole = null;
+    test_replace = null;
+    test_delete = null;
+    test_read_whole = null;
+}
+
+test "secret: atomic publication failure keeps the previously published file" {
     init();
     trust.init();
-    Mock.reset();
-    test_write_whole = Mock.write;
-    test_replace = Mock.replace;
-    test_delete = Mock.delete;
-    defer {
-        test_write_whole = null;
-        test_replace = null;
-        test_delete = null;
-    }
+    install_publication_mock();
+    defer clear_publication_mock();
     try std.testing.expectEqual(SetResult.ok, set_internal(process.uid_user, "first", "one", ""));
-    try std.testing.expect(save_to_share());
-    const before_len = Mock.live_len;
+    try std.testing.expectEqual(SaveResult.published, save_to_share());
+    const before_len = PublicationMock.live_len;
     try std.testing.expect(before_len != 0);
     try std.testing.expectEqual(SetResult.ok, set_internal(process.uid_user, "second", "two", ""));
-    Mock.fail_replace = true;
-    try std.testing.expect(!save_to_share());
-    try std.testing.expectEqual(before_len, Mock.live_len);
-    try std.testing.expect(std.mem.indexOf(u8, Mock.live[0..Mock.live_len], "second") == null);
-    try std.testing.expect(std.mem.indexOf(u8, Mock.live[0..Mock.live_len], "first") != null);
+    PublicationMock.fail_replace = true;
+    try std.testing.expectEqual(SaveResult.unpublished, save_to_share());
+    try std.testing.expectEqual(before_len, PublicationMock.live_len);
+    try std.testing.expect(std.mem.indexOf(u8, PublicationMock.live[0..PublicationMock.live_len], "second") == null);
+    try std.testing.expect(std.mem.indexOf(u8, PublicationMock.live[0..PublicationMock.live_len], "first") != null);
     // Reloading the still-published file sees the pre-failure store, not a
     // torn write or the rolled-back in-memory mutation.
-    try std.testing.expectEqual(LoadResult.ok, parse(Mock.live[0..Mock.live_len]));
+    try std.testing.expectEqual(LoadResult.ok, parse(PublicationMock.live[0..PublicationMock.live_len]));
     try std.testing.expectEqual(@as(usize, 1), count());
     try std.testing.expectEqualStrings("first", entries[0].key[0..entries[0].key_len]);
 }
@@ -1864,4 +2088,136 @@ test "secret: v1 acceptance is canonicalizing, not byte-preserving, outside cano
     const n = serialize(&buf);
     try std.testing.expectEqualStrings("#v1\nname\t1000\tvalue\n", buf[0..n]);
     try std.testing.expect(n != noncanonical.len);
+}
+
+test "secret: #generation is still a valid canonical v1 key" {
+    init();
+    try std.testing.expectEqual(LoadResult.ok, parse("#v1\n#generation\t1000\tvalue\n"));
+    try std.testing.expectEqual(@as(usize, 1), count());
+    var recs: [max_secret_entries]SecretRecord = undefined;
+    try std.testing.expectEqual(@as(usize, 1), records_for(.{ .uid = process.uid_user }, &recs));
+    try std.testing.expectEqualStrings("#generation", recs[0].key[0..recs[0].key_len]);
+    try std.testing.expectEqualStrings("value", recs[0].val[0..recs[0].val_len]);
+}
+
+test "secret: revoking a legacy row publishes the generation watermark" {
+    init();
+    test_persist = true;
+    defer test_persist = null;
+    const pid = process.create_as("ROTATER.ELF", .{}, .{}, .{}, .{ .uid = process.uid_user }).?;
+    try std.testing.expectEqual(LoadResult.ok, parse("#v1\nlegacy\t1000\tvalue\n"));
+    const r = revoke_ask(pid, process.uid_user, "ROTATER.ELF", 1, "legacy\t1000");
+    try std.testing.expect(r == .id);
+    try std.testing.expectEqual(CommitResult.ok, commit(r.id, "/host/GOTABWM.ELF"));
+    try std.testing.expectEqual(@as(usize, 0), count());
+
+    var buf: [file_max]u8 = undefined;
+    const n = serialize(&buf);
+    try std.testing.expect(std.mem.indexOf(u8, buf[0..n], "#generation\t1\n") != null);
+    // Simulated reboot: only the durable bytes survive. Re-provisioning the
+    // same key must continue after the watermark, not reopen generation 1.
+    try std.testing.expectEqual(LoadResult.ok, parse(buf[0..n]));
+    try std.testing.expectEqual(SetResult.ok, set_internal(process.uid_user, "legacy", "new", ""));
+    const row = find_entry(process.uid_user, "legacy").?;
+    try std.testing.expectEqual(@as(u64, 2), row.generation);
+}
+
+test "secret: ambiguous replacement that landed reconciles as published" {
+    init();
+    trust.init();
+    install_publication_mock();
+    defer clear_publication_mock();
+    PublicationMock.apply_then_fail_replace = true;
+
+    try std.testing.expectEqual(CommitResult.ok, set_direct("/host/GOTABWM.ELF", "rotated\t1000\tnew-value"));
+    const row = find_entry(process.uid_user, "rotated").?;
+    try std.testing.expectEqualStrings("new-value", row.val[0..row.val_len]);
+    try std.testing.expect(PublicationMock.live_exists);
+    try std.testing.expect(std.mem.indexOf(u8, PublicationMock.live[0..PublicationMock.live_len], "rotated\t1000\tnew-value") != null);
+}
+
+test "secret: unverifiable replacement keeps the possibly committed mutation" {
+    init();
+    trust.init();
+    install_publication_mock();
+    defer clear_publication_mock();
+    PublicationMock.transport_fail_replace = true;
+    PublicationMock.fail_read = true;
+
+    try std.testing.expectEqual(CommitResult.eio, set_direct("/host/GOTABWM.ELF", "maybe\t1000\tnew-value"));
+    // Security-conservative uncertainty handling: the row is not resurrected
+    // or rolled back on a guess, because the rename may already have landed.
+    const row = find_entry(process.uid_user, "maybe").?;
+    try std.testing.expectEqualStrings("new-value", row.val[0..row.val_len]);
+}
+
+test "secret: retrying an uncertain rotate publishes without reapplying it" {
+    init();
+    trust.init();
+    install_publication_mock();
+    defer clear_publication_mock();
+    const pid = process.create_as("ROTATER.ELF", .{}, .{}, .{}, .{ .uid = process.uid_user }).?;
+    const seat = "/host/GOTABWM.ELF";
+    try std.testing.expectEqual(SetResult.ok, set_internal(process.uid_user, "mail-a", "old", ""));
+    const r = rotate_ask(pid, process.uid_user, "ROTATER.ELF", 1, "mail-a\t1000\tnew");
+    try std.testing.expect(r == .id);
+
+    PublicationMock.transport_fail_replace = true;
+    PublicationMock.fail_read = true;
+    try std.testing.expectEqual(CommitResult.eio, commit(r.id, seat));
+    var row = find_entry(process.uid_user, "mail-a").?;
+    try std.testing.expectEqual(@as(u64, 2), row.generation);
+    try std.testing.expectEqualStrings("new", row.val[0..row.val_len]);
+
+    PublicationMock.transport_fail_replace = false;
+    PublicationMock.fail_read = false;
+    try std.testing.expectEqual(CommitResult.ok, commit(r.id, seat));
+    row = find_entry(process.uid_user, "mail-a").?;
+    // The retry republished the already-applied rotation. It did not rotate
+    // a second time merely because the first transport outcome was unknown.
+    try std.testing.expectEqual(@as(u64, 2), row.generation);
+    // The retry reused the intact identical staging object instead of
+    // truncating it beneath the first, possibly still in-flight rename.
+    try std.testing.expectEqual(@as(usize, 1), PublicationMock.write_count);
+    try std.testing.expectEqual(@as(u64, ask_committed), status(r.id, pid).?);
+}
+
+test "secret: a divergent store image waits behind an unresolved replacement" {
+    init();
+    trust.init();
+    install_publication_mock();
+    defer clear_publication_mock();
+    const seat = "/host/GOTABWM.ELF";
+
+    PublicationMock.transport_fail_replace = true;
+    PublicationMock.fail_read = true;
+    try std.testing.expectEqual(CommitResult.eio, set_direct(seat, "first\t1000\toriginal"));
+    try std.testing.expectEqual(@as(usize, 1), PublicationMock.write_count);
+    try std.testing.expectEqual(@as(usize, 1), PublicationMock.replace_count);
+    try std.testing.expect(pending_publication_len != 0);
+
+    PublicationMock.transport_fail_replace = false;
+    PublicationMock.fail_read = false;
+    // The new mutation is rolled back because its different store image was
+    // never submitted; it must not overwrite or race the staging object
+    // while the first replacement is unresolved.
+    try std.testing.expectEqual(CommitResult.eio, set_direct(seat, "second\t1000\tlater"));
+    try std.testing.expect(find_entry(process.uid_user, "second") == null);
+    try std.testing.expect(find_entry(process.uid_user, "first") != null);
+    try std.testing.expectEqual(@as(usize, 1), PublicationMock.write_count);
+    try std.testing.expectEqual(@as(usize, 1), PublicationMock.replace_count);
+
+    // Simulate the late first rename landing. Once read-back proves that
+    // outcome, the newer image may publish normally.
+    @memcpy(PublicationMock.live[0..PublicationMock.stage_len], PublicationMock.stage[0..PublicationMock.stage_len]);
+    PublicationMock.live_len = PublicationMock.stage_len;
+    PublicationMock.live_exists = true;
+    PublicationMock.stage_exists = false;
+    PublicationMock.stage_len = 0;
+    try std.testing.expectEqual(CommitResult.ok, set_direct(seat, "second\t1000\tlater"));
+    try std.testing.expectEqual(@as(usize, 2), PublicationMock.write_count);
+    try std.testing.expectEqual(@as(usize, 2), PublicationMock.replace_count);
+    try std.testing.expectEqual(@as(usize, 0), pending_publication_len);
+    try std.testing.expect(std.mem.indexOf(u8, PublicationMock.live[0..PublicationMock.live_len], "first\t1000\toriginal") != null);
+    try std.testing.expect(std.mem.indexOf(u8, PublicationMock.live[0..PublicationMock.live_len], "second\t1000\tlater") != null);
 }

@@ -139,6 +139,10 @@ func SecretList(dst []SecretRecord) (int, int64) {
 		dst = dst[:SecretEntriesMax]
 	}
 	buf := make([]byte, SecretPageEntriesMax*SecretEntryBytesV2)
+	// The paging scratch is a second plaintext copy of every row the kernel
+	// answered. The caller-owned destination is the only copy that may
+	// outlive decoding, on success and on every malformed-framing exit.
+	defer clear(buf)
 	total := 0
 	for page := 0; total < len(dst) && page < 256; page++ {
 		control := uintptr(len(buf)) |

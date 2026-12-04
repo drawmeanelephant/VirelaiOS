@@ -369,6 +369,13 @@ var vf_scatter: [1][]const u8 = undefined;
 /// buffer and the point of HF1: the host must write all 32 KiB into it.
 var vf_reply_buf: [reply_cap]u8 align(16) = undefined;
 
+fn wipeBytes(buf: []u8) void {
+    for (buf) |*b| {
+        const p: *volatile u8 = b;
+        p.* = 0;
+    }
+}
+
 /// Test-only share override: host tests that exercise the share-reading
 /// consumers (exec, settings, shell) serve STAT/READ from an in-memory map
 /// instead of the hardware. `set_test_share(null)` restores hardware mode.
@@ -1175,6 +1182,10 @@ pub fn read_chunk(raw_path: []const u8, offset: u64, out: []u8) ReadChunkResult 
 
     const saved_daif = vf_lock.lock();
     defer vf_lock.unlock(saved_daif);
+    // The shared reply staging is a second plaintext copy for secret-class
+    // readers. Keep it only until the caller-owned copy is complete (or the
+    // fault path leaves the operation).
+    defer wipeBytes(&vf_reply_buf);
 
     const req_len = encode_request(op_read, 0, payload[0..plen], &vf_req_buf) orelse return .{ .status = st_host_error, .bytes = 0 };
     const n = exchange_raw(vf_req_buf[0..req_len], &vf_reply_buf) orelse return .{ .status = st_host_error, .bytes = 0 };
@@ -1293,6 +1304,11 @@ pub fn write(handle: u16, data: []const u8, out_written: *u64) u8 {
     // #899: the "request length mismatch" refusals).
     const saved_daif = vf_lock.lock();
     defer vf_lock.unlock(saved_daif);
+    // A timed-out WRITE chain is neutralized before this call fails, so the
+    // module-global plaintext request copy is always safe to erase when the
+    // synchronous exchange ends. Whole-buffer wiping also removes the tail
+    // of an earlier longer write.
+    defer wipeBytes(&vf_write_buf);
     // Assemble the full request in one buffer without any self-overlap:
     // header fields at the head, body ([handle][data]) after them.
     const body_len = handle_len + data.len;
@@ -1330,6 +1346,21 @@ pub fn rename(raw_from: []const u8, raw_to: []const u8) u8 {
     return rename_mode(raw_from, raw_to, .preserve_existing);
 }
 
+pub const RenameOutcome = enum {
+    /// Refused before the mutation request reached the host.
+    not_sent,
+    /// A well-formed host reply arrived; its status is the mutation outcome.
+    host_reply,
+    /// Transport timeout/malformed completion: the atomic rename may already
+    /// have landed even though the exchange reports failure.
+    uncertain,
+};
+
+pub const RenameResult = struct {
+    status: u8,
+    outcome: RenameOutcome,
+};
+
 /// Publish a staged path with one atomic backend rename, replacing an existing
 /// destination. A backend rejection leaves both names/content unchanged.
 /// This is not directory-fsync durability or a multi-file transaction.
@@ -1337,24 +1368,41 @@ pub fn replace(raw_from: []const u8, raw_to: []const u8) u8 {
     return rename_mode(raw_from, raw_to, .replace);
 }
 
+pub fn replace_detailed(raw_from: []const u8, raw_to: []const u8) RenameResult {
+    return rename_mode_detailed(raw_from, raw_to, .replace);
+}
+
 fn rename_mode(raw_from: []const u8, raw_to: []const u8, mode: RenameMode) u8 {
+    return rename_mode_detailed(raw_from, raw_to, mode).status;
+}
+
+fn rename_mode_detailed(raw_from: []const u8, raw_to: []const u8, mode: RenameMode) RenameResult {
     const from = clean_path(raw_from);
     const to = clean_path(raw_to);
-    if (!available()) return st_host_error;
-    if (from.len == 0 or to.len == 0 or from.len > path_max or to.len > path_max) return st_host_error;
-    if (std.mem.indexOfScalar(u8, from, 0) != null or std.mem.indexOfScalar(u8, to, 0) != null) return st_host_error;
+    if (!available()) return .{ .status = st_host_error, .outcome = .not_sent };
+    if (from.len == 0 or to.len == 0 or from.len > path_max or to.len > path_max) return .{ .status = st_host_error, .outcome = .not_sent };
+    if (std.mem.indexOfScalar(u8, from, 0) != null or std.mem.indexOfScalar(u8, to, 0) != null) return .{ .status = st_host_error, .outcome = .not_sent };
     if (builtin.is_test) {
-        if (test_rename) |callback| return callback(from, to, mode);
+        if (test_rename) |callback| return .{ .status = callback(from, to, mode), .outcome = .host_reply };
     }
-    if (prefer_fuse()) return virtio_fs.rename(from, to, mode);
+    if (prefer_fuse()) {
+        const result = virtio_fs.rename_detailed(from, to, mode);
+        return .{ .status = result.status, .outcome = switch (result.outcome) {
+            .not_sent => .not_sent,
+            .host_reply => .host_reply,
+            .uncertain => .uncertain,
+        } };
+    }
     var payload: [path_max * 2 + 1]u8 = undefined;
     @memcpy(payload[0..from.len], from);
     payload[from.len] = 0;
     @memcpy(payload[from.len + 1 ..][0..to.len], to);
     const plen = from.len + 1 + to.len;
     const opcode = if (mode == .replace) op_replace else op_rename;
-    const n = exchange(opcode, 0, payload[0..plen], &vf_reply_buf) orelse return st_host_error;
-    return decode_reply(vf_reply_buf[0..n]).status;
+    const n = exchange(opcode, 0, payload[0..plen], &vf_reply_buf) orelse return .{ .status = st_host_error, .outcome = .uncertain };
+    const reply = decode_reply(vf_reply_buf[0..n]);
+    if (reply.clamped) return .{ .status = st_host_error, .outcome = .uncertain };
+    return .{ .status = reply.status, .outcome = .host_reply };
 }
 
 /// MKDIR a directory on the host share (one level; parents must exist).
@@ -2488,4 +2536,63 @@ test "virtio_file: #3846 — legacy_list decodes the truncating LIST reply" {
     try testing.expectEqual(@as(usize, 1), res.count);
     try testing.expectEqualStrings("DIR.TXT", res.entries[0].name[0..res.entries[0].name_len]);
     try testing.expectEqual(@as(u64, 99), res.entries[0].size);
+}
+
+test "virtio_file: write plaintext is wiped from the shared request staging" {
+    const head = arm_test_transport();
+    defer disarm_test_transport();
+    const r = &virtio_custom.cv_rings[virtio_custom.file_qidx];
+    r.used.ring[0] = .{ .id = head, .len = reply_hdr_len + written_len };
+    r.used.idx = 1;
+    vf_reply_buf[0] = st_ok;
+    write_le_u16(&vf_reply_buf, 1, written_len);
+    write_le_u64(&vf_reply_buf, reply_hdr_len, 6);
+
+    var written: u64 = 0;
+    try testing.expectEqual(st_ok, write(3, "secret", &written));
+    try testing.expectEqual(@as(u64, 6), written);
+    for (vf_write_buf) |b| try testing.expectEqual(@as(u8, 0), b);
+}
+
+test "virtio_file: read plaintext is wiped from the shared reply staging" {
+    const head = arm_test_transport();
+    defer disarm_test_transport();
+    const r = &virtio_custom.cv_rings[virtio_custom.file_qidx];
+    const secret = "read-plaintext";
+    r.used.ring[0] = .{ .id = head, .len = reply_hdr_len + secret.len };
+    r.used.idx = 1;
+    vf_reply_buf[0] = st_ok;
+    write_le_u16(&vf_reply_buf, 1, @intCast(secret.len));
+    @memcpy(vf_reply_buf[reply_hdr_len..][0..secret.len], secret);
+
+    var out: [secret.len]u8 = undefined;
+    const result = read_chunk("SECRETS.TXT", 0, &out);
+    try testing.expectEqual(st_ok, result.status);
+    try testing.expectEqual(secret.len, result.bytes);
+    try testing.expectEqualStrings(secret, &out);
+    for (vf_reply_buf) |b| try testing.expectEqual(@as(u8, 0), b);
+}
+
+test "virtio_file: replacement outcome distinguishes a host refusal from transport uncertainty" {
+    const head = arm_test_transport();
+    const r = &virtio_custom.cv_rings[virtio_custom.file_qidx];
+    r.used.ring[0] = .{ .id = head, .len = reply_hdr_len };
+    r.used.idx = 1;
+    vf_reply_buf[0] = st_host_error;
+    write_le_u16(&vf_reply_buf, 1, 0);
+    var result = replace_detailed("SECRETS.TXT~", "SECRETS.TXT");
+    try testing.expectEqual(st_host_error, result.status);
+    try testing.expectEqual(RenameOutcome.host_reply, result.outcome);
+    disarm_test_transport();
+
+    _ = arm_test_transport();
+    defer disarm_test_transport();
+    const saved_budget = exchange_budget;
+    defer exchange_budget = saved_budget;
+    exchange_budget = 32;
+    vf_park_count = 0;
+    result = replace_detailed("SECRETS.TXT~", "SECRETS.TXT");
+    try testing.expectEqual(st_host_error, result.status);
+    try testing.expectEqual(RenameOutcome.uncertain, result.outcome);
+    try testing.expectEqual(@as(u32, 1), vf_park_count);
 }

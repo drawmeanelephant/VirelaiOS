@@ -366,3 +366,44 @@ func TestSecretListLegacyUidTwoIsNotMisreadAsV2(t *testing.T) {
 		t.Fatalf("legacy uid2 = %d/%d %+v", n, r, dst[0])
 	}
 }
+
+// The paging scratch is transport plaintext, not caller-owned output. It is
+// zeroed on a successful decode and on the malformed-framing error paths.
+func TestSecretListWipesPagingScratch(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		malformed bool
+	}{
+		{"success", false},
+		{"malformed", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var scratch []byte
+			installHook(t, func(num uintptr, a0, a1, a2, a3 uintptr) int64 {
+				scratch = unsafe.Slice((*byte)(unsafe.Pointer(a0)), SecretPageEntriesMax*SecretEntryBytesV2)
+				emitSecretV2Row(scratch, 0, UidUser, "wipe-me", "plain-text", 7)
+				if tc.malformed {
+					putU32(scratch[4:], 127)
+				}
+				return int64(SecretEntryBytesV2)
+			})
+			var dst [1]SecretRecord
+			n, r := SecretList(dst[:])
+			if tc.malformed {
+				if n != 0 || r != -ErrEIO {
+					t.Fatalf("malformed SecretList = %d/%d want 0/-EIO", n, r)
+				}
+			} else if n != 1 || r != 0 || dst[0].ValString() != "plain-text" {
+				t.Fatalf("SecretList = %d/%d %+v", n, r, dst[0])
+			}
+			if scratch == nil {
+				t.Fatal("hook did not observe the paging scratch")
+			}
+			for i, b := range scratch {
+				if b != 0 {
+					t.Fatalf("scratch byte %d = %#x after return", i, b)
+				}
+			}
+		})
+	}
+}
