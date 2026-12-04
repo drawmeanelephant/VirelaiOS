@@ -330,11 +330,21 @@ func multipartBoundary(body string) string {
 // a bounded base64 file with an exact Content-Type and a sanitized
 // filename. No attachment means the historical single-part plaintext form.
 func buildMessageWithAttachments(from string, to []string, subject, body string, atts []sendAttachment) []byte {
+	return buildMessageWithHeaders(from, to, subject, body, atts, nil)
+}
+
+// buildMessageWithHeaders is the composition core; extraHeaders are whole
+// header lines the action verbs validated before composition (threading
+// headers today — caller-controlled text never becomes a raw header line).
+func buildMessageWithHeaders(from string, to []string, subject, body string, atts []sendAttachment, extraHeaders []string) []byte {
 	if len(atts) == 0 {
 		var b strings.Builder
 		b.WriteString("From: " + from + "\r\n")
 		b.WriteString("To: " + strings.Join(to, ", ") + "\r\n")
 		b.WriteString("Subject: " + subject + "\r\n")
+		for _, h := range extraHeaders {
+			b.WriteString(h + "\r\n")
+		}
 		b.WriteString("Content-Type: text/plain; charset=utf-8\r\n")
 		b.WriteString("\r\n")
 		norm := normalizeCRLF(body)
@@ -351,6 +361,9 @@ func buildMessageWithAttachments(from string, to []string, subject, body string,
 	b.WriteString("From: " + from + "\r\n")
 	b.WriteString("To: " + strings.Join(to, ", ") + "\r\n")
 	b.WriteString("Subject: " + subject + "\r\n")
+	for _, h := range extraHeaders {
+		b.WriteString(h + "\r\n")
+	}
 	b.WriteString("MIME-Version: 1.0\r\n")
 	b.WriteString("Content-Type: multipart/mixed; boundary=\"" + boundary + "\"\r\n")
 	b.WriteString("\r\n")

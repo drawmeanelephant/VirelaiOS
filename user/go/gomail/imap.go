@@ -39,12 +39,20 @@ const (
 // itoa is the decimal formatter the tag counter and FETCH sets use.
 func itoa(v int64) string { return vsys.Itoa64(v) }
 
-// Header is one FETCH ENVELOPE row the headers verb prints.
+// Header is one FETCH ENVELOPE row the headers verb prints. The display
+// From stays the human spelling; the action verbs read the address and
+// threading fields the same envelope carries.
 type Header struct {
-	Seq     int
-	From    string
-	Subject string
-	Date    string
+	Seq       int
+	From      string
+	FromAddr  string
+	Subject   string
+	Date      string
+	To        []string
+	Cc        []string
+	ReplyTo   []string
+	InReplyTo string
+	MessageID string
 }
 
 // imapClient is one IMAP session over an injected WireConn — the tests
@@ -164,16 +172,10 @@ func (c *imapClient) readRecord() ([]byte, error) {
 	}
 }
 
-// command writes one tagged command and collects untagged records until
-// the tagged status. Returns the untagged token streams and the status
-// ("OK"/"NO"/"BAD" + trailing text for the refusal name).
-func (c *imapClient) command(cmd string) (unt [][]form, status string, err error) {
-	c.tag++
-	tag := "a" + itoa(int64(c.tag))
-	if _, err := c.conn.Write([]byte(tag + " " + cmd + "\r\n")); err != nil {
-		return nil, "", err
-	}
-	c.conn.SetReadDeadline(c.now() + cmdWaitNs)
+// collect reads untagged records until tag's status. The caller arms the
+// one absolute deadline for the whole command before calling, so an APPEND
+// continuation and its tagged completion share the same bound.
+func (c *imapClient) collect(tag string) (unt [][]form, status string, err error) {
 	untBytes := 0
 	for i := 0; i < maxUntagged; i++ {
 		rec, err := c.readRecord()
@@ -208,6 +210,19 @@ func (c *imapClient) command(cmd string) (unt [][]form, status string, err error
 		unt = append(unt, toks)
 	}
 	return nil, "", protoErr("imap untagged flood", "")
+}
+
+// command writes one tagged command and collects untagged records until
+// the tagged status. Returns the untagged token streams and the status
+// ("OK"/"NO"/"BAD" + trailing text for the refusal name).
+func (c *imapClient) command(cmd string) (unt [][]form, status string, err error) {
+	c.tag++
+	tag := "a" + itoa(int64(c.tag))
+	if _, err := c.conn.Write([]byte(tag + " " + cmd + "\r\n")); err != nil {
+		return nil, "", err
+	}
+	c.conn.SetReadDeadline(c.now() + cmdWaitNs)
+	return c.collect(tag)
 }
 
 // commandOK runs a command that must end tagged-OK; the failure string
@@ -376,6 +391,24 @@ func fetchPairs(toks []form) (seq int, pairs map[string]form, ok bool) {
 	return int(n), pairs, true
 }
 
+// addrEmail renders one address list entry as the mbox@host spelling an
+// envelope recipient or reply target needs.
+func addrEmail(f form) string {
+	l, ok := formList(f)
+	if !ok || len(l) < 4 {
+		return ""
+	}
+	mbox := formStrOr(l[2], "")
+	host := formStrOr(l[3], "")
+	if mbox == "" {
+		return ""
+	}
+	if host == "" {
+		return mbox
+	}
+	return mbox + "@" + host
+}
+
 // addrText renders one (name adl mbox host) address list entry.
 func addrText(f form) string {
 	l, ok := formList(f)
@@ -385,12 +418,25 @@ func addrText(f form) string {
 	if name := formStrOr(l[0], ""); name != "" {
 		return name
 	}
-	mbox := formStrOr(l[2], "")
-	host := formStrOr(l[3], "")
-	if mbox == "" {
-		return "?"
+	if addr := addrEmail(f); addr != "" {
+		return addr
 	}
-	return mbox + "@" + host
+	return "?"
+}
+
+// addrList decodes an ENVELOPE address-list field into email spellings.
+func addrList(f form) []string {
+	l, ok := formList(f)
+	if !ok {
+		return nil
+	}
+	var out []string
+	for _, a := range l {
+		if addr := addrEmail(a); addr != "" {
+			out = append(out, addr)
+		}
+	}
+	return out
 }
 
 // envelopes fetches ENVELOPE rows for seq lo..hi (bounded by the caller).
@@ -413,6 +459,22 @@ func (c *imapClient) envelopes(lo, hi int) ([]Header, error) {
 		h := Header{Seq: seq, Date: formStrOr(env[0], ""), Subject: formStrOr(env[1], "")}
 		if froms, ok := formList(env[2]); ok && len(froms) > 0 {
 			h.From = addrText(froms[0])
+			h.FromAddr = addrEmail(froms[0])
+		}
+		if len(env) > 4 {
+			h.ReplyTo = addrList(env[4])
+		}
+		if len(env) > 5 {
+			h.To = addrList(env[5])
+		}
+		if len(env) > 6 {
+			h.Cc = addrList(env[6])
+		}
+		if len(env) > 8 {
+			h.InReplyTo = formStrOr(env[8], "")
+		}
+		if len(env) > 9 {
+			h.MessageID = formStrOr(env[9], "")
 		}
 		out = append(out, h)
 	}
