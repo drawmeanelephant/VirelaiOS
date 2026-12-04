@@ -1240,13 +1240,15 @@ self-protected by construction, so EL0 cannot author the row it would need
 to forge). The wire shape, error codes, and strace redaction are unchanged;
 a caller with no visible entry still sees 0.
 
-**M223a amendment (2026-12-21, #4098 — store v2 paged slot-70 read).**
+**#4098 amendment (2026-12-21, #4098 — store v2 paged slot-70 read).**
 Slot 70 keeps its two-argument shape and frozen 108-byte legacy record.
 Following ADR 0047's negotiation pattern, bits 63..56 of `len` request a
 row version and bits 55..48 carry a zero-based page number; the low 48
-bits remain the byte capacity. Untagged requests (version 0/1) keep the
-legacy contract exactly: every visible entry must fit or the call is
-`EINVAL`, and rows are the frozen
+bits remain the byte capacity. Untagged requests (version 0/1) keep the frozen legacy view: at most the
+first eight visible rows, exactly the old one-page contract. The kernel
+therefore still serves an old client's `8 * 108 = 864`-byte allocation when
+the wider store holds more rows; rows beyond the first eight are available
+only through v2 pages. Rows are the frozen
 `{u32 uid, u32 key_len, u32 val_len, [32] key, [64] val}` shape.
 
 Version 2 requests fixed eight-row pages. A v2 buffer must cover
@@ -1271,7 +1273,10 @@ kernel ignores the high bits, treats the request as a large legacy buffer,
 and returns ordinary 108-byte rows; the Go reader detects that fallback
 and decodes it compatibly. `vi.SecretList` keeps its source-level API and
 performs the multi-call page walk internally, so existing callers compile
-unchanged while gaining the 24-entry store census. Values remain redacted
+unchanged while gaining the 24-entry store census. The reader validates
+reported framing before decoding: an oversized report, partial row,
+inconsistent row version/stride, or legacy fallback after page zero is
+malformed host data and answers `EIO`. Values remain redacted
 from strace under the never-logged contract.
 
 ### Amendment (2026-09-11, #1138 — slot 71 `sys_tty_net_auth`, the delegated net-auth seam)
@@ -2826,17 +2831,17 @@ channel). Every existing number stays frozen; `implemented_count` is now
 | op | name | gate | contract |
 |----|------|------|----------|
 | 0 | `ask` | any process | stage a `key<TAB>uid<TAB>value[<TAB>apps]` line (≤ 174 B) into the 4-slot pending table; the line's uid must equal the caller's. Returns the ask id ≥ 1; `EINVAL`/`ENOSPC`/`EFAULT` |
-| 1 | `list` | seat or CAP_PROC_ADMIN | marshal the `arg`-th pending ask as `id\tpid\tuid\timage\tkey\tmode[\tapps]` — names and policy only, never the value; `mode` is `new` or `replace` (#3407: an existing `(uid,key)` names the overwrite); `ENOENT` past the last row |
+| 1 | `list` | seat or CAP_PROC_ADMIN | marshal the `arg`-th pending ask as `id\tpid\tuid\timage\tkey\tmode[\tapps]` — names and policy only, never the value; `mode` is `new`, `replace` (#3407: an existing `(uid,key)` names the overwrite), or `revoke`; `ENOENT` past the last row |
 | 2 | `commit` | seat or CAP_PROC_ADMIN | apply pending ask `arg` and persist; `ENOENT`/`EACCES` (row names the writer)/`ENOSPC`/`EIO` (persist failed — ask stays pending); an overwrite preserves a bound `apps` allowlist when the staged line omits the field (#3407) |
 | 3 | `drop` | seat or CAP_PROC_ADMIN | decline ask `arg`; 0 or `ENOENT` |
-| 4 | `status` | any process | the caller's own ask verdict — 1 pending, 2 committed, 3 dropped; `ENOENT` when not the caller's |
+| 4 | `status` | any process | the caller's own ask verdict — 1 pending, 2 committed, 3 dropped, 4 refused; `ENOENT` when not the caller's |
 | 5 | `set` | seat or CAP_PROC_ADMIN | the seat's direct write — same line grammar, writer-name refusal and persist as `commit` |
 
 The Go half is `vi.SecretAsk`/`SecretAskList`/`SecretAskCommit`/
 `SecretAskDrop`/`SecretAskStatus`/`SecretSet` (`user/go/vi/trust.go`),
 with `shlib.StoreAsk`/`StoreAskStatus` as the app-facing helper.
 
-**M223a amendment (2026-12-21, #4098 — conditional rotate/revoke asks).**
+**#4098 amendment (2026-12-21, #4098 — conditional rotate/revoke asks).**
 Slot 96's existing op space gains ops 6 and 7; no new syscall slot is
 allocated. Op 6 `rotate` is unprivileged staging like op 0: `arg` is the
 expected u64 generation and `ptr/len` carries the ordinary v1 replacement
@@ -2847,11 +2852,13 @@ and return an ask id, `EINVAL`, `ENOENT` for an unknown row at staging, or
 applies the mutation and performs the generation comparison again at
 commit time (staging already refuses an already-stale generation): `EAGAIN`
 means the holder is stale, `ENOENT` means the row or ask is
-gone, `EIO` leaves the ask pending after a persistence failure. Generation
+gone, `EIO` leaves the ask pending after a persistence failure; a missing,
+stale, binding-changed, or no-longer-visible conditional target retires the
+ask with verdict 4 (`refused`). Generation
 and storage class are never accepted as write input; they are kernel-owned
-metadata. The LIST marshal remains names/policy only and uses the existing
-`replace` mode for these existing-row mutations, preserving the current
-consent surface ABI.
+metadata. The LIST marshal remains names/policy only. Rotation uses the existing
+`replace` mode; revocation uses the explicit `revoke` mode, which the seat
+renders as revocation rather than as a store/replace write.
 
 ## Amendment (2026-10-19, M128d #2608 — slot 93 relays `result` on ok)
 

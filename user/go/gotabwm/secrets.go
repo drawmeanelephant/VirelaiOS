@@ -78,6 +78,7 @@ type secretAsk struct {
 	key      string
 	apps     string
 	replaces bool
+	revokes  bool
 	sink     uint32
 	seen     bool
 	armed    bool
@@ -96,9 +97,10 @@ var secretAskModal secretAsk
 // `id\tpid\tuid\timage\tkey\tmode[\tapps]` — or fails. The pid/uid fields
 // are kernel-recorded facts the modal does not render; the image is what
 // the asker exec'd, the key is the name the entry would take. mode is the
-// kernel's add-vs-replace signal (#3407): "replace" means the ask's
-// (uid,key) already holds an entry, so consent is asked with the decisive
-// fact instead of a silent overwrite posing as an ordinary add.
+// kernel's operation signal: "replace" means the ask's (uid,key) already
+// holds an entry (#3407), while "revoke" means consent deletes it. The
+// modal renders the decisive fact instead of letting a delete pose as a
+// store/replace write.
 func parseSecretAskLine(line string) (a secretAsk, ok bool) {
 	f := strings.Split(line, "\t")
 	if len(f) != 6 && len(f) != 7 {
@@ -116,6 +118,8 @@ func parseSecretAskLine(line string) (a secretAsk, ok bool) {
 	case "new":
 	case "replace":
 		a.replaces = true
+	case "revoke":
+		a.revokes = true
 	default:
 		return secretAsk{}, false
 	}
@@ -168,6 +172,9 @@ func openSecretAsk(a secretAsk) {
 	m := MarkerSecretAsk + a.image + " key=" + a.key
 	if a.replaces {
 		m += " replace"
+	}
+	if a.revokes {
+		m += " revoke"
 	}
 	if a.apps != "" {
 		m += " apps=" + a.apps
@@ -448,6 +455,9 @@ func secretAskLabel() string {
 	verb := " wants to store "
 	if secretAskModal.replaces {
 		verb = " wants to REPLACE "
+	}
+	if secretAskModal.revokes {
+		verb = " wants to REVOKE "
 	}
 	label := secretAskModal.image + verb + secretAskModal.key
 	if secretAskModal.apps != "" {

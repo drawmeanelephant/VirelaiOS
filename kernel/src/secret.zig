@@ -91,6 +91,9 @@ const process = @import("process.zig");
 const file_table = @import("file_table.zig");
 
 pub const filename = "SECRETS.TXT";
+/// Crash-safe publication staging: same directory, secret-class before the
+/// first plaintext byte, atomically renamed over `filename` only after fsync.
+pub const staging_filename = "SECRETS.TXT~";
 
 /// ADR 0024 D8: the secret store bounds. A 64-char value holds a 32-byte
 /// key or Ed25519 seed in hex exactly.
@@ -108,9 +111,10 @@ pub const max_generation_len: usize = 20;
 pub const max_class_len: usize = 6;
 
 /// The share payload bound: entries × (32-key + uid + 64-value + 64-apps +
-/// u64 generation + class + separators) plus the `#v1\n` header.
+/// u64 generation + class + separators) plus the `#v1\n` header
+/// and the optional generation-watermark control line.
 pub const file_max: usize = max_secret_entries *
-    (max_key_len + 1 + 10 + 1 + max_val_len + 1 + max_apps_len + 1 + max_generation_len + 1 + max_class_len + 1) + 8;
+    (max_key_len + 1 + 10 + 1 + max_val_len + 1 + max_apps_len + 1 + max_generation_len + 1 + max_class_len + 1) + 8 + 40;
 
 pub const StorageClass = enum(u32) { boot = 0, sealed = 1 };
 
@@ -181,9 +185,64 @@ var entries: [max_secret_entries]Entry = @as([max_secret_entries]Entry, @splat(@
 var entry_count: usize = 0;
 var initialized: bool = false;
 
+/// One store-wide, non-reusable generation watermark. Row generations are
+/// minted from this counter rather than reset per key; deletion therefore
+/// cannot make a later row collide with an older conditional ask. The
+/// watermark is published in the v2 grammar as a comment-shaped control
+/// line which v1 readers skip as malformed input.
+var generation_watermark: u64 = 0;
+var generation_watermark_written: bool = false;
+
+/// Rollback scratch for one mutation publication. Slot 96 is serialized by
+/// the kernel service lock; the scratch is wiped before every release.
+var undo_entries: [max_secret_entries]Entry = undefined;
+var undo_count: usize = 0;
+
+pub fn wipeBytes(buf: []u8) void {
+    for (buf) |*b| {
+        const p: *volatile u8 = b;
+        p.* = 0;
+    }
+}
+
+fn wipeEntry(e: *Entry) void {
+    wipeBytes(std.mem.asBytes(e));
+}
+
+fn snapshot_store() void {
+    @memcpy(std.mem.asBytes(&undo_entries), std.mem.asBytes(&entries));
+    undo_count = entry_count;
+}
+
+fn rollback_store() void {
+    @memcpy(std.mem.asBytes(&entries), std.mem.asBytes(&undo_entries));
+    entry_count = undo_count;
+    wipeBytes(std.mem.asBytes(&undo_entries));
+}
+
+fn clear_rollback() void {
+    wipeBytes(std.mem.asBytes(&undo_entries));
+    undo_count = 0;
+}
+
+fn note_generation(generation: u64, written: bool) void {
+    if (generation > generation_watermark) generation_watermark = generation;
+    if (written) generation_watermark_written = true;
+}
+
+fn fresh_generation() ?u64 {
+    if (generation_watermark == std.math.maxInt(u64)) return null;
+    generation_watermark += 1;
+    generation_watermark_written = true;
+    return generation_watermark;
+}
+
 pub fn init() void {
     entries = @as([max_secret_entries]Entry, @splat(@as(Entry, .{})));
     entry_count = 0;
+    generation_watermark = 0;
+    generation_watermark_written = false;
+    undo_count = 0;
     asks = @as([max_pending_asks]Ask, @splat(@as(Ask, .{})));
     next_ask_id = 1;
     initialized = true;
@@ -265,9 +324,11 @@ fn find_entry(uid: u32, key: []const u8) ?*Entry {
     return null;
 }
 
-fn bump_generation(e: *Entry) void {
-    if (e.generation < std.math.maxInt(u64)) e.generation += 1;
-    e.generation_written = true;
+fn install_value(e: *Entry, val: []const u8) void {
+    // A shortened overwrite must not leave the old secret's tail behind.
+    wipeBytes(&e.val);
+    @memcpy(e.val[0..val.len], val);
+    e.val_len = @intCast(val.len);
 }
 
 fn install_apps(e: *Entry, apps: []const u8, preserve_when_empty: bool) void {
@@ -275,7 +336,8 @@ fn install_apps(e: *Entry, apps: []const u8, preserve_when_empty: bool) void {
     // overwrite can never silently revert an app-bound entry to uid-scope.
     // In the write grammar an empty fourth field is indistinguishable from
     // omission, so only a non-empty list rewrites the binding. The host file
-    // loader passes preserve_when_empty=false because it owns the whole row.
+    // loader also preserves it: duplicate legacy rows merge by the
+    // pre-v2 rule rather than widening a bound credential to uid-scope.
     if (apps.len == 0 and preserve_when_empty) return;
     e.apps_len = @intCast(apps.len);
     if (apps.len != 0) @memcpy(e.apps[0..apps.len], apps);
@@ -292,11 +354,11 @@ fn set_loaded(uid: u32, key: []const u8, val: []const u8, apps: []const u8, gene
         entry_count += 1;
         break :blk ne;
     };
-    @memcpy(e.val[0..val.len], val);
-    e.val_len = @intCast(val.len);
-    install_apps(e, apps, false);
+    install_value(e, val);
+    install_apps(e, apps, true);
     e.generation = generation;
     e.generation_written = generation_written;
+    note_generation(generation, generation_written);
     e.class = .boot;
     return .ok;
 }
@@ -314,22 +376,38 @@ fn set_internal(uid: u32, key: []const u8, val: []const u8, apps: []const u8) Se
         is_new = true;
         break :blk ne;
     };
-    const changed = e.val_len != val.len or !std.mem.eql(u8, e.val[0..e.val_len], val);
-    @memcpy(e.val[0..val.len], val);
-    e.val_len = @intCast(val.len);
+    const value_changed = is_new or e.val_len != val.len or !std.mem.eql(u8, e.val[0..e.val_len], val);
+    const binding_changed = !is_new and apps.len != 0 and
+        (e.apps_len != apps.len or !std.mem.eql(u8, e.apps[0..e.apps_len], apps));
+    const next_generation = if (value_changed or binding_changed)
+        (fresh_generation() orelse {
+            if (is_new) {
+                wipeEntry(e);
+                entry_count -= 1;
+            }
+            return .generation_exhausted;
+        })
+    else
+        e.generation;
+    install_value(e, val);
     install_apps(e, apps, true);
-    if (!is_new and changed) bump_generation(e);
+    if (value_changed or binding_changed) {
+        e.generation = next_generation;
+        e.generation_written = true;
+    }
     return .ok;
 }
 
 /// The conditional rotation write: the value is replaced and the generation
 /// advances even when the bytes happen to be identical — rotation is the act,
 /// not a diff. The caller has already compared the expected generation.
-fn rotate_entry(e: *Entry, val: []const u8, apps: []const u8) void {
-    @memcpy(e.val[0..val.len], val);
-    e.val_len = @intCast(val.len);
+fn rotate_entry(e: *Entry, val: []const u8, apps: []const u8) bool {
+    const next = fresh_generation() orelse return false;
+    install_value(e, val);
     install_apps(e, apps, true);
-    bump_generation(e);
+    e.generation = next;
+    e.generation_written = true;
+    return true;
 }
 
 fn remove_entry(uid: u32, key: []const u8) bool {
@@ -339,7 +417,7 @@ fn remove_entry(uid: u32, key: []const u8) bool {
         if (e.uid == uid and std.mem.eql(u8, e.key[0..e.key_len], key)) {
             var j = i + 1;
             while (j < entry_count) : (j += 1) entries[j - 1] = entries[j];
-            entries[entry_count - 1] = .{};
+            wipeEntry(&entries[entry_count - 1]);
             entry_count -= 1;
             return true;
         }
@@ -347,7 +425,7 @@ fn remove_entry(uid: u32, key: []const u8) bool {
     return false;
 }
 
-pub const SetResult = enum { ok, invalid_key, invalid_value, table_full };
+pub const SetResult = enum { ok, invalid_key, invalid_value, table_full, generation_exhausted };
 
 /// Parse a `#v1\n` + one entry per line. Malformed lines are skipped
 /// (host-provisioning errors are not guest reachable). A VALID line that
@@ -368,6 +446,7 @@ pub fn parse(text: []const u8) LoadResult {
             if (std.mem.eql(u8, line, "#v1")) continue;
             return .ok; // unknown schema: refuse the whole file (already empty)
         }
+        if (parseGenerationControl(line)) continue;
         if (parseLine(line) == .table_full) overflow = true;
     }
     return if (overflow) .full else .ok;
@@ -389,6 +468,15 @@ const Fields = struct {
     class: StorageClass = .boot,
     has_class: bool = false,
 };
+
+const generation_control_prefix = "#generation\t";
+
+fn parseGenerationControl(line: []const u8) bool {
+    if (!std.mem.startsWith(u8, line, generation_control_prefix)) return false;
+    const generation = std.fmt.parseUnsigned(u64, line[generation_control_prefix.len..], 10) catch return true;
+    if (generation != 0) note_generation(generation, true);
+    return true;
+}
 
 fn parseFields(line: []const u8) ?Fields {
     var fields: [6][]const u8 = .{ "", "", "", "", "", "" };
@@ -450,6 +538,10 @@ fn parseFields(line: []const u8) ?Fields {
 
 /// Slot-96 writes cannot mint metadata: generation is kernel-owned and the
 /// sealed class is reserved. They carry exactly the v1 line shape.
+pub fn validWriteLine(line: []const u8) bool {
+    return std.mem.indexOfAny(u8, line, "\r\n") == null;
+}
+
 fn parseWriteFields(line: []const u8) ?Fields {
     const f = parseFields(line) orelse return null;
     if (f.generation_written or f.has_class) return null;
@@ -475,6 +567,13 @@ pub fn serialize(out: []u8) usize {
     if (header.len > out.len) return 0;
     @memcpy(out[0..header.len], header);
     var pos: usize = header.len;
+    if (generation_watermark_written) {
+        var wbuf: [generation_control_prefix.len + max_generation_len + 1]u8 = undefined;
+        const control = std.fmt.bufPrint(&wbuf, generation_control_prefix ++ "{d}\n", .{generation_watermark}) catch unreachable;
+        if (pos + control.len > out.len) return 0;
+        @memcpy(out[pos .. pos + control.len], control);
+        pos += control.len;
+    }
     for (entries[0..entry_count]) |*e| {
         const trailer = e.generation_written or e.generation != 1 or e.class != .boot;
         const line_len = e.key_len + 1 + digitsOf(e.uid) + 1 + e.val_len + 1 +
@@ -541,7 +640,7 @@ pub fn records_for(r: Reader, out: *[max_secret_entries]SecretRecord) usize {
     var n: usize = 0;
     for (entries[0..entry_count]) |*e| {
         if (!visible(e, r)) continue;
-        if (n >= max_secret_entries) break;
+        if (n >= page_records) break;
         out[n].uid = e.uid;
         out[n].key_len = e.key_len;
         out[n].val_len = e.val_len;
@@ -604,6 +703,7 @@ pub fn init_from_share() bool {
     // uid_system row `system_owned_key` looks for.
     _ = trust.ensure_meta_file();
     const n = virtio_file.read_whole(filename, &scratch) orelse return false;
+    defer wipeBytes(scratch[0..]);
     _ = parse(scratch[0..n]);
     return true;
 }
@@ -611,13 +711,57 @@ pub fn init_from_share() bool {
 /// Serialize the store back to `SECRETS.TXT` on the share. There is no
 /// guest path that calls this today (no `sys_secret_set`, per D8); it exists
 /// for the host-side provisioning loop and round-trip verification.
+const WriteWholeFn = *const fn ([]const u8, []const u8) u8;
+const ReplaceFn = *const fn ([]const u8, []const u8) u8;
+const DeleteFn = *const fn ([]const u8) u8;
+var test_write_whole: ?WriteWholeFn = null;
+var test_replace: ?ReplaceFn = null;
+var test_delete: ?DeleteFn = null;
+
+fn publish_write(path: []const u8, data: []const u8) u8 {
+    if (@import("builtin").is_test and test_write_whole != null) return test_write_whole.?(path, data);
+    return virtio_file.write_whole(path, data);
+}
+
+fn publish_replace(from: []const u8, to: []const u8) u8 {
+    if (@import("builtin").is_test and test_replace != null) return test_replace.?(from, to);
+    return virtio_file.replace(from, to);
+}
+
+fn publish_delete(path: []const u8) u8 {
+    if (@import("builtin").is_test and test_delete != null) return test_delete.?(path);
+    return virtio_file.delete(path);
+}
+
+fn publish_available() bool {
+    if (@import("builtin").is_test and test_write_whole != null and test_replace != null) return true;
+    return virtio_file.available();
+}
+
+/// Serialize the store and publish it as one atomic replacement. plaintext
+/// first lands only in the secret-class staging file; the live `SECRETS.TXT`
+/// is never truncated. A staging/write/replace refusal leaves the previously
+/// published bytes intact for host readers and the next boot. The backend's
+/// rename is atomic, not a directory-fsync crash-transaction — the honest
+/// bound of the share channel.
 pub fn save_to_share() bool {
     ensure_init();
-    if (!virtio_file.available()) return false;
+    if (!publish_available()) return false;
     if (!trust.ensure_secret_file()) return false;
+    if (!trust.ensure_secret_staging_file()) return false;
     var buf: [file_max]u8 = undefined;
     const len = serialize(&buf);
-    return virtio_file.write_whole(filename, buf[0..len]) == virtio_file.st_ok;
+    defer wipeBytes(buf[0..len]);
+    if (len == 0) return false;
+    if (publish_write(staging_filename, buf[0..len]) != virtio_file.st_ok) {
+        _ = publish_delete(staging_filename);
+        return false;
+    }
+    if (publish_replace(staging_filename, filename) != virtio_file.st_ok) {
+        _ = publish_delete(staging_filename);
+        return false;
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -645,6 +789,7 @@ pub const op_revoke: u64 = 7;
 pub const ask_pending: u64 = 1;
 pub const ask_committed: u64 = 2;
 pub const ask_dropped: u64 = 3;
+pub const ask_refused: u64 = 4;
 
 /// The pending-ask table bound: a staged ask waits for a human gesture,
 /// so the queue is small by design — an app flooding it gets ENOSPC, and
@@ -660,7 +805,7 @@ pub const ask_meta_max: usize = 10 + 10 + 10 + process.name_max + max_key_len + 
 /// terminal states stay recorded until the asker's `status` read learns
 /// the verdict, which CONSUMES the row (a vanished ask reports ENOENT,
 /// not a lie — #3406). A dead asker's row frees regardless of state.
-pub const AskState = enum(u8) { pending = 1, committed = 2, dropped = 3 };
+pub const AskState = enum(u8) { pending = 1, committed = 2, dropped = 3, refused = 4 };
 pub const AskKind = enum(u8) { write = 0, rotate = 1, revoke = 2 };
 
 /// A staged ask: the parsed entry fields plus the asker's recorded
@@ -676,6 +821,11 @@ pub const Ask = struct {
     entry: Entry = .{},
     kind: AskKind = .write,
     expected_generation: u64 = 0,
+    /// The target row's effective binding when a conditional ask was staged.
+    /// A later binding rewrite invalidates the ask rather than letting one
+    /// consent sentence survive a different access-control fact.
+    target_apps: [max_apps_len]u8 = @as([max_apps_len]u8, @splat(@as(u8, 0))),
+    target_apps_len: u8 = 0,
 };
 
 var asks: [max_pending_asks]Ask = @as([max_pending_asks]Ask, @splat(@as(Ask, .{})));
@@ -700,7 +850,10 @@ fn reap_dead_asks() void {
     for (&asks) |*a| {
         if (a.id == 0) continue;
         const live = if (process.info(a.pid)) |pi| pi.state != .exited else false;
-        if (!live) a.* = .{};
+        if (!live) {
+            wipeEntry(&a.entry);
+            a.* = .{};
+        }
     }
 }
 
@@ -722,7 +875,7 @@ fn names_caller(apps: []const u8, caller_image: []const u8) bool {
 
 pub const AskResult = union(enum) { id: u32, err: enum { invalid, table_full, enoent, eagain } };
 
-fn stage_ask(pid: usize, image: []const u8, f: Fields, kind: AskKind, expected_generation: u64) AskResult {
+fn stage_ask(pid: usize, image: []const u8, f: Fields, kind: AskKind, expected_generation: u64, target_apps: []const u8) AskResult {
     for (&asks) |*a| {
         if (a.id != 0) continue;
         a.* = .{
@@ -743,6 +896,8 @@ fn stage_ask(pid: usize, image: []const u8, f: Fields, kind: AskKind, expected_g
         a.entry.val_len = @intCast(f.val.len);
         @memcpy(a.entry.apps[0..f.apps.len], f.apps);
         a.entry.apps_len = @intCast(f.apps.len);
+        @memcpy(a.target_apps[0..target_apps.len], target_apps);
+        a.target_apps_len = @intCast(target_apps.len);
         return .{ .id = a.id };
     }
     return .{ .err = .table_full };
@@ -764,7 +919,7 @@ pub fn ask(pid: usize, uid: u32, image: []const u8, line: []const u8) AskResult 
     reap_dead_asks();
     const f = parseWriteFields(line) orelse return .{ .err = .invalid };
     if (!validate_write_fields(f, uid)) return .{ .err = .invalid };
-    return stage_ask(pid, image, f, .write, 0);
+    return stage_ask(pid, image, f, .write, 0, "");
 }
 
 /// op 6 — `rotate(expected_generation, line)`: stage a compare-and-rotate
@@ -776,8 +931,9 @@ pub fn rotate_ask(pid: usize, uid: u32, image: []const u8, expected_generation: 
     const f = parseWriteFields(line) orelse return .{ .err = .invalid };
     if (!validate_write_fields(f, uid)) return .{ .err = .invalid };
     const current = find_entry(f.uid, f.key) orelse return .{ .err = .enoent };
+    if (!visible(current, .{ .uid = uid, .image = image })) return .{ .err = .enoent };
     if (current.generation != expected_generation) return .{ .err = .eagain };
-    return stage_ask(pid, image, f, .rotate, expected_generation);
+    return stage_ask(pid, image, f, .rotate, expected_generation, current.apps[0..current.apps_len]);
 }
 
 const NameFields = struct { uid: u32, key: []const u8 };
@@ -804,9 +960,10 @@ pub fn revoke_ask(pid: usize, uid: u32, image: []const u8, expected_generation: 
     const f = parseNameFields(line) orelse return .{ .err = .invalid };
     if (f.uid != uid) return .{ .err = .invalid };
     const current = find_entry(f.uid, f.key) orelse return .{ .err = .enoent };
+    if (!visible(current, .{ .uid = uid, .image = image })) return .{ .err = .enoent };
     if (current.generation != expected_generation) return .{ .err = .eagain };
     const ef: Fields = .{ .uid = f.uid, .key = f.key, .val = "", .apps = "" };
-    return stage_ask(pid, image, ef, .revoke, expected_generation);
+    return stage_ask(pid, image, ef, .revoke, expected_generation, current.apps[0..current.apps_len]);
 }
 
 fn find_ask(id: u32) ?*Ask {
@@ -827,9 +984,9 @@ fn exists(uid: u32, key: []const u8) bool {
 
 /// op 1 — `list(index)`: marshal the `index`-th PENDING ask as
 /// `id\tpid\tuid\timage\tkey\tmode[\tapps]` — names and policy only, never
-/// the value. `mode` is `new` or `replace` (#3407): `replace` when the
-/// ask's (uid,key) already holds an entry, so the seat's consent is asked
-/// with the add-vs-overwrite fact. Returns the byte count, or null past
+/// the value. `mode` is `new` or `replace` for a write (#3407) and
+/// `revoke` for a conditional deletion, so the seat's consent names the
+/// operation honestly. Returns the byte count, or null past
 /// the last pending row (the caller iterates until ENOENT, the grant-admin
 /// op-0 shape).
 pub fn ask_line(index: usize, out: []u8) ?usize {
@@ -839,12 +996,21 @@ pub fn ask_line(index: usize, out: []u8) ?usize {
     for (&asks) |*a| {
         if (a.id == 0 or a.state != .pending) continue;
         if (seen == index) {
-            const mode: []const u8 = if (exists(a.entry.uid, a.entry.key[0..a.entry.key_len])) "replace" else "new";
+            const mode: []const u8 = switch (a.kind) {
+                .revoke => "revoke",
+                else => if (exists(a.entry.uid, a.entry.key[0..a.entry.key_len])) "replace" else "new",
+            };
             var nbuf: [30]u8 = undefined;
             const nums = std.fmt.bufPrint(&nbuf, "{d}\t{d}\t{d}\t", .{ a.id, a.pid, a.entry.uid }) catch return null;
             var pos: usize = 0;
+            const shown_apps: []const u8 = if (a.entry.apps_len != 0)
+                a.entry.apps[0..a.entry.apps_len]
+            else if (a.kind != .write)
+                a.target_apps[0..a.target_apps_len]
+            else
+                "";
             const need = nums.len + a.image_len + 1 + a.entry.key_len + 1 + mode.len +
-                (if (a.entry.apps_len != 0) a.entry.apps_len + 1 else 0);
+                (if (shown_apps.len != 0) shown_apps.len + 1 else 0);
             if (need > out.len) return null;
             @memcpy(out[pos .. pos + nums.len], nums);
             pos += nums.len;
@@ -858,11 +1024,11 @@ pub fn ask_line(index: usize, out: []u8) ?usize {
             pos += 1;
             @memcpy(out[pos .. pos + mode.len], mode);
             pos += mode.len;
-            if (a.entry.apps_len != 0) {
+            if (shown_apps.len != 0) {
                 out[pos] = '\t';
                 pos += 1;
-                @memcpy(out[pos .. pos + a.entry.apps_len], a.entry.apps[0..a.entry.apps_len]);
-                pos += a.entry.apps_len;
+                @memcpy(out[pos .. pos + shown_apps.len], shown_apps);
+                pos += shown_apps.len;
             }
             return pos;
         }
@@ -871,12 +1037,32 @@ pub fn ask_line(index: usize, out: []u8) ?usize {
     return null;
 }
 
+fn same_binding(a: *const Ask, e: *const Entry) bool {
+    return a.target_apps_len == e.apps_len and std.mem.eql(u8, a.target_apps[0..a.target_apps_len], e.apps[0..e.apps_len]);
+}
+
+fn asker_still_visible(a: *const Ask, e: *const Entry) bool {
+    const pi = process.info(a.pid) orelse return false;
+    return visible(e, .{ .uid = pi.uid, .image = pi.name });
+}
+
+fn retire_refused(a: *Ask) void {
+    a.state = .refused;
+    wipeEntry(&a.entry);
+}
+
+fn effective_binding(staged: []const u8, current: ?*const Entry) []const u8 {
+    if (staged.len != 0) return staged;
+    if (current) |e| return e.apps[0..e.apps_len];
+    return "";
+}
+
 pub const CommitResult = enum { ok, enoent, enospc, eacces, einval, eio, eagain };
 
 /// op 2 — `commit(id)`: the consent gesture. Applies the pending ask into
-/// the store and persists it; a persist failure leaves the ask standing
-/// (the seat may retry — the in-memory set is idempotent by key). Refuses
-/// a row whose apps list names the WRITER's image. An overwrite keeps a
+/// the store and persists it; a persist failure rolls the mutation back in
+/// its original order and leaves the ask standing for an honest retry.
+/// Refuses a row whose effective apps list names the WRITER's image. An overwrite keeps a
 /// bound allowlist when the staged line omits `apps` (#3407). A landed
 /// verdict scrubs the staged plaintext (#3406).
 pub fn commit(id: u32, caller_image: []const u8) CommitResult {
@@ -885,45 +1071,69 @@ pub fn commit(id: u32, caller_image: []const u8) CommitResult {
     const a = find_ask(id) orelse return .enoent;
     if (a.state != .pending) return .enoent;
     const e = &a.entry;
-    if (names_caller(e.apps[0..e.apps_len], caller_image)) return .eacces;
-    var previous: ?Entry = null;
+    const key = e.key[0..e.key_len];
+    const existing = find_entry(e.uid, key);
+
+    if (a.kind != .write) {
+        const target = existing orelse {
+            retire_refused(a);
+            return .enoent;
+        };
+        if (!same_binding(a, target) or !asker_still_visible(a, target)) {
+            retire_refused(a);
+            return .eagain;
+        }
+        if (target.generation != a.expected_generation) {
+            retire_refused(a);
+            return .eagain;
+        }
+    }
+    if (names_caller(effective_binding(e.apps[0..e.apps_len], existing), caller_image)) return .eacces;
+
+    snapshot_store();
     switch (a.kind) {
-        .write => switch (set_internal(e.uid, e.key[0..e.key_len], e.val[0..e.val_len], e.apps[0..e.apps_len])) {
+        .write => switch (set_internal(e.uid, key, e.val[0..e.val_len], e.apps[0..e.apps_len])) {
             .ok => {},
-            .table_full => return .enospc,
-            else => return .einval,
+            .table_full => {
+                clear_rollback();
+                return .enospc;
+            },
+            .generation_exhausted => {
+                clear_rollback();
+                return .enospc;
+            },
+            else => {
+                clear_rollback();
+                return .einval;
+            },
         },
         .rotate => {
-            const target = find_entry(e.uid, e.key[0..e.key_len]) orelse return .enoent;
-            if (target.generation != a.expected_generation) return .eagain;
-            if (e.val_len == 0) return .einval;
-            previous = target.*;
-            rotate_entry(target, e.val[0..e.val_len], e.apps[0..e.apps_len]);
+            const target = find_entry(e.uid, key) orelse unreachable;
+            if (e.val_len == 0 or !rotate_entry(target, e.val[0..e.val_len], e.apps[0..e.apps_len])) {
+                clear_rollback();
+                return if (e.val_len == 0) .einval else .enospc;
+            }
         },
         .revoke => {
-            const target = find_entry(e.uid, e.key[0..e.key_len]) orelse return .enoent;
-            if (target.generation != a.expected_generation) return .eagain;
-            previous = target.*;
-            if (!remove_entry(e.uid, e.key[0..e.key_len])) return .enoent;
+            if (!remove_entry(e.uid, key)) {
+                clear_rollback();
+                retire_refused(a);
+                return .enoent;
+            }
         },
     }
     a.state = .committed;
     if (!persist()) {
-        // A conditional mutation is not idempotent at the same expected
-        // generation, so a torn persist must restore the pre-commit row for
-        // the retry to mean the same consent (unlike an unconditional write).
-        if (previous) |*old| {
-            _ = set_loaded(old.uid, old.key[0..old.key_len], old.val[0..old.val_len], old.apps[0..old.apps_len], old.generation, old.generation_written);
-        }
+        rollback_store();
         a.state = .pending;
         return .eio;
     }
+    clear_rollback();
     // The verdict stands; the staged plaintext is residue — scrub it
     // (#3406). The retry path above keeps the entry for the retry.
-    a.entry = .{};
+    wipeEntry(&a.entry);
     return .ok;
 }
-
 /// op 3 — `drop(id)`: the decline gesture. The staged line never lands;
 /// the ask stays recorded so the asker's `status` reads `dropped`, and
 /// the staged plaintext is scrubbed with the verdict (#3406).
@@ -933,7 +1143,7 @@ pub fn drop(id: u32) CommitResult {
     const a = find_ask(id) orelse return .enoent;
     if (a.state != .pending) return .enoent;
     a.state = .dropped;
-    a.entry = .{};
+    wipeEntry(&a.entry);
     return .ok;
 }
 
@@ -950,27 +1160,42 @@ pub fn status(id: u32, pid: usize) ?u64 {
     const a = find_ask(id) orelse return null;
     if (a.pid != pid) return null;
     const verdict = @backingInt(a.state);
-    if (a.state != .pending) a.* = .{};
+    if (a.state != .pending) {
+        wipeEntry(&a.entry);
+        a.* = .{};
+    }
     return verdict;
 }
 
 /// op 5 — `set(line)`: the seat's direct provisioning gesture (the
 /// operator's own entry needs no machine asker). Same line grammar and
 /// the same names-the-writer refusal as `commit`; a persist failure
-/// reports EIO with the in-memory set applied. The same overwrite rule
+/// reports EIO after rolling the unpublished mutation back. The same overwrite rule
 /// holds (#3407): an omitted `apps` field preserves a bound allowlist.
 pub fn set_direct(caller_image: []const u8, line: []const u8) CommitResult {
     ensure_init();
     const f = parseWriteFields(line) orelse return .einval;
-    if (names_caller(f.apps, caller_image)) return .eacces;
+    const existing = find_entry(f.uid, f.key);
+    if (names_caller(effective_binding(f.apps, existing), caller_image)) return .eacces;
+    snapshot_store();
     switch (set_internal(f.uid, f.key, f.val, f.apps)) {
         .ok => {},
-        .table_full => return .enospc,
-        .invalid_key, .invalid_value => return .einval,
+        .table_full, .generation_exhausted => {
+            clear_rollback();
+            return .enospc;
+        },
+        .invalid_key, .invalid_value => {
+            clear_rollback();
+            return .einval;
+        },
     }
-    return if (persist()) .ok else .eio;
+    if (!persist()) {
+        rollback_store();
+        return .eio;
+    }
+    clear_rollback();
+    return .ok;
 }
-
 // ---------------------------------------------------------------------------
 // Host tests (pure; no syscalls, no filesystem)
 // ---------------------------------------------------------------------------
@@ -1004,7 +1229,7 @@ test "secret: set/parse bounds — 32/64 field caps and measured store cap" {
     try std.testing.expectEqual(@as(usize, max_secret_entries), count());
     // The pre-existing entries were NOT evicted.
     var recs: [max_secret_entries]SecretRecord = undefined;
-    try std.testing.expectEqual(@as(usize, max_secret_entries), records_for(.{ .uid = process.uid_user }, &recs));
+    try std.testing.expectEqual(@as(usize, page_records), records_for(.{ .uid = process.uid_user }, &recs));
 }
 
 test "secret: round-trip parse/serialize preserves values per uid" {
@@ -1144,8 +1369,8 @@ test "secret: the measured cap counts the table, not one principal" {
     }
     try std.testing.expectEqual(@as(usize, max_secret_entries), count());
     var recs: [max_secret_entries]SecretRecord = undefined;
-    try std.testing.expectEqual(@as(usize, max_secret_entries / 2), records_for(.{ .uid = process.uid_user }, &recs));
-    try std.testing.expectEqual(@as(usize, max_secret_entries / 2), records_for(.{ .uid = process.uid_system }, &recs));
+    try std.testing.expectEqual(@as(usize, page_records), records_for(.{ .uid = process.uid_user }, &recs));
+    try std.testing.expectEqual(@as(usize, page_records), records_for(.{ .uid = process.uid_system }, &recs));
 }
 
 test "secret: slot-96 ask/list/commit/drop/status — the consent lifecycle (#3351)" {
@@ -1282,7 +1507,7 @@ test "secret: overwrite preserves the apps binding; LIST marks replace (#3407)" 
     try std.testing.expect(std.mem.indexOf(u8, out[0..s2n], "net-hmac\t1000\trotated\tGOSSHD.ELF\t3\n") != null);
     try std.testing.expectEqual(CommitResult.ok, set_direct(seat, "net-hmac\t1000\trotated\tTOOL.ELF"));
     const s3n = serialize(&out);
-    try std.testing.expect(std.mem.indexOf(u8, out[0..s3n], "net-hmac\t1000\trotated\tTOOL.ELF\t3\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out[0..s3n], "net-hmac\t1000\trotated\tTOOL.ELF\t4\n") != null);
 
     // An unbound entry stays unbound — omitting apps on its overwrite is
     // a plain uid-scope value swap, and LIST still calls it replace.
@@ -1296,7 +1521,7 @@ test "secret: overwrite preserves the apps binding; LIST marks replace (#3407)" 
     try std.testing.expectEqualStrings(wl3, buf[0..n3]);
     try std.testing.expectEqual(CommitResult.ok, commit(3, seat));
     const s4n = serialize(&out);
-    try std.testing.expect(std.mem.indexOf(u8, out[0..s4n], "other\t1000\tv2\t\t2\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out[0..s4n], "other\t1000\tv2\t\t6\n") != null);
 }
 
 test "secret: slot-96 terminal rows retire — the verdict read frees the slot (#3406)" {
@@ -1352,9 +1577,9 @@ test "secret: slot-96 persist failure keeps the ask standing (EIO) (#3351)" {
     const pid = process.create_as("ASKER.ELF", .{}, .{}, .{}, .{ .uid = process.uid_user }).?;
     _ = ask(pid, process.uid_user, "ASKER.ELF", "k\t1000\tv");
     try std.testing.expectEqual(CommitResult.eio, commit(1, "GOTABWM.ELF"));
-    // The in-memory set landed; the ask stays pending for a retry, and
-    // status still reads pending — a torn write is never reported landed.
-    try std.testing.expectEqual(@as(usize, 1), count());
+    // The in-memory mutation rolled back with the unpublished write; the ask
+    // stays pending for a retry, and status still reads pending.
+    try std.testing.expectEqual(@as(usize, 0), count());
     try std.testing.expectEqual(@as(u64, ask_pending), status(1, pid).?);
     try std.testing.expectEqual(CommitResult.eio, set_direct("GOTABWM.ELF", "j\t1000\tw"));
 }
@@ -1438,13 +1663,205 @@ test "secret: rotation generation refuses stale rotate/revoke holders by name (#
     try std.testing.expectEqual(CommitResult.ok, commit(torn.id, seat));
     _ = records_page_for(.{ .uid = process.uid_user }, 0, &page);
     try std.testing.expectEqualStrings("torn", page[0].val[0..page[0].val_len]);
-    try std.testing.expectEqual(@as(u64, 3), page[0].generation);
+    try std.testing.expectEqual(@as(u64, 4), page[0].generation);
 
     // The current generation revokes; after that the name is ENOENT to a
     // rotate ask rather than silently serviced.
-    const revoke = revoke_ask(pid, process.uid_user, "ROTATER.ELF", 3, "mail-a\t1000");
+    const revoke = revoke_ask(pid, process.uid_user, "ROTATER.ELF", 4, "mail-a\t1000");
     try std.testing.expect(revoke == .id);
     try std.testing.expectEqual(CommitResult.ok, commit(revoke.id, seat));
     try std.testing.expectEqual(@as(usize, 0), count());
-    try std.testing.expectEqual(AskResult{ .err = .enoent }, rotate_ask(pid, process.uid_user, "ROTATER.ELF", 3, "mail-a\t1000\tnewer"));
+    try std.testing.expectEqual(AskResult{ .err = .enoent }, rotate_ask(pid, process.uid_user, "ROTATER.ELF", 4, "mail-a\t1000\tnewer"));
+}
+
+test "secret: legacy duplicate rows preserve the earlier app binding" {
+    init();
+    const src = "#v1\nbound\t1000\tfirst\tGOSSHD.ELF\nbound\t1000\tsecond\n";
+    try std.testing.expectEqual(LoadResult.ok, parse(src));
+    try std.testing.expectEqual(@as(usize, 1), count());
+    try std.testing.expectEqualStrings("GOSSHD.ELF", entries[0].apps[0..entries[0].apps_len]);
+    try std.testing.expectEqualStrings("second", entries[0].val[0..entries[0].val_len]);
+}
+
+test "secret: generations are not reused across revoke and re-provisioning" {
+    init();
+    test_persist = true;
+    defer test_persist = null;
+    const pid = process.create_as("ROTATER.ELF", .{}, .{}, .{}, .{ .uid = process.uid_user }).?;
+    const seat = "/host/GOTABWM.ELF";
+    try std.testing.expectEqual(SetResult.ok, set_internal(process.uid_user, "mail-a", "old", ""));
+    const standing = rotate_ask(pid, process.uid_user, "ROTATER.ELF", 1, "mail-a\t1000\treplay");
+    try std.testing.expect(standing == .id);
+    const rev = revoke_ask(pid, process.uid_user, "ROTATER.ELF", 1, "mail-a\t1000");
+    try std.testing.expect(rev == .id);
+    try std.testing.expectEqual(CommitResult.ok, commit(rev.id, seat));
+    try std.testing.expectEqual(CommitResult.ok, set_direct(seat, "mail-a\t1000\tnew"));
+    const row = find_entry(process.uid_user, "mail-a").?;
+    try std.testing.expect(row.generation > 1);
+    // The standing compare was staged before deletion. Committing it now
+    // must not match the re-provisioned incarnation merely because it is the
+    // same (uid,key); the ask retires refused and the replacement survives.
+    try std.testing.expectEqual(CommitResult.eagain, commit(standing.id, seat));
+    try std.testing.expectEqual(@as(u64, ask_refused), status(standing.id, pid).?);
+    try std.testing.expectEqualStrings("new", row.val[0..row.val_len]);
+}
+
+test "secret: a binding rewrite invalidates a standing conditional ask" {
+    init();
+    test_persist = true;
+    defer test_persist = null;
+    const pid = process.create_as("ROTATER.ELF", .{}, .{}, .{}, .{ .uid = process.uid_user }).?;
+    const seat = "/host/GOTABWM.ELF";
+    try std.testing.expectEqual(SetResult.ok, set_internal(process.uid_user, "mail-a", "old", ""));
+    const r = rotate_ask(pid, process.uid_user, "ROTATER.ELF", 1, "mail-a\t1000\tnew");
+    try std.testing.expect(r == .id);
+    try std.testing.expectEqual(CommitResult.ok, set_direct(seat, "mail-a\t1000\told\tTOOL.ELF"));
+    try std.testing.expectEqual(CommitResult.eagain, commit(r.id, seat));
+    try std.testing.expectEqual(@as(u64, ask_refused), status(r.id, pid).?);
+}
+
+test "secret: atomic publication failure keeps the previously published file" {
+    const Mock = struct {
+        var stage: [file_max]u8 = undefined;
+        var stage_len: usize = 0;
+        var live: [file_max]u8 = undefined;
+        var live_len: usize = 0;
+        var fail_replace: bool = false;
+        fn reset() void {
+            stage_len = 0;
+            live_len = 0;
+            fail_replace = false;
+        }
+        fn write(_: []const u8, data: []const u8) u8 {
+            @memcpy(stage[0..data.len], data);
+            stage_len = data.len;
+            return virtio_file.st_ok;
+        }
+        fn replace(_: []const u8, _: []const u8) u8 {
+            if (fail_replace) return virtio_file.st_host_error;
+            @memcpy(live[0..stage_len], stage[0..stage_len]);
+            live_len = stage_len;
+            return virtio_file.st_ok;
+        }
+        fn delete(_: []const u8) u8 {
+            return virtio_file.st_ok;
+        }
+    };
+    init();
+    trust.init();
+    Mock.reset();
+    test_write_whole = Mock.write;
+    test_replace = Mock.replace;
+    test_delete = Mock.delete;
+    defer {
+        test_write_whole = null;
+        test_replace = null;
+        test_delete = null;
+    }
+    try std.testing.expectEqual(SetResult.ok, set_internal(process.uid_user, "first", "one", ""));
+    try std.testing.expect(save_to_share());
+    const before_len = Mock.live_len;
+    try std.testing.expect(before_len != 0);
+    try std.testing.expectEqual(SetResult.ok, set_internal(process.uid_user, "second", "two", ""));
+    Mock.fail_replace = true;
+    try std.testing.expect(!save_to_share());
+    try std.testing.expectEqual(before_len, Mock.live_len);
+    try std.testing.expect(std.mem.indexOf(u8, Mock.live[0..Mock.live_len], "second") == null);
+    try std.testing.expect(std.mem.indexOf(u8, Mock.live[0..Mock.live_len], "first") != null);
+    // Reloading the still-published file sees the pre-failure store, not a
+    // torn write or the rolled-back in-memory mutation.
+    try std.testing.expectEqual(LoadResult.ok, parse(Mock.live[0..Mock.live_len]));
+    try std.testing.expectEqual(@as(usize, 1), count());
+    try std.testing.expectEqualStrings("first", entries[0].key[0..entries[0].key_len]);
+}
+
+test "secret: the frozen legacy view stays at eight rows" {
+    init();
+    var i: usize = 0;
+    while (i < 10) : (i += 1) {
+        var nb: [16]u8 = undefined;
+        const name = std.fmt.bufPrint(&nb, "k{d}", .{i}) catch unreachable;
+        try std.testing.expectEqual(SetResult.ok, set_internal(process.uid_user, name, "v", ""));
+    }
+    var recs: [max_secret_entries]SecretRecord = undefined;
+    try std.testing.expectEqual(@as(usize, page_records), records_for(.{ .uid = process.uid_user }, &recs));
+    try std.testing.expectEqualStrings("k7", recs[7].key[0..recs[7].key_len]);
+}
+
+test "secret: write lines reject row delimiters" {
+    try std.testing.expect(!validWriteLine("k\t1000\tone\nmalicious\t1000\ttwo"));
+    try std.testing.expect(!validWriteLine("k\t1000\tone\rmalicious"));
+    try std.testing.expect(validWriteLine("k\t1000\tone"));
+}
+
+test "secret: the generation watermark survives the v2 file round-trip" {
+    init();
+    try std.testing.expectEqual(LoadResult.ok, parse("#v1\nmail-a\t1000\told\t\t7\n"));
+    var buf: [file_max]u8 = undefined;
+    const n = serialize(&buf);
+    try std.testing.expect(std.mem.indexOf(u8, buf[0..n], "#generation\t7\n") != null);
+    try std.testing.expectEqual(LoadResult.ok, parse(buf[0..n]));
+    try std.testing.expectEqual(SetResult.ok, set_internal(process.uid_user, "mail-a", "new", ""));
+    const row = find_entry(process.uid_user, "mail-a").?;
+    try std.testing.expectEqual(@as(u64, 8), row.generation);
+}
+
+test "secret: a failed revoke restores the original page order" {
+    init();
+    test_persist = false;
+    defer test_persist = null;
+    const pid = process.create_as("ROTATER.ELF", .{}, .{}, .{}, .{ .uid = process.uid_user }).?;
+    try std.testing.expectEqual(LoadResult.ok, parse("#v1\na\t1000\t1\nb\t1000\t2\nc\t1000\t3\n"));
+    const r = revoke_ask(pid, process.uid_user, "ROTATER.ELF", 1, "b\t1000");
+    try std.testing.expect(r == .id);
+    try std.testing.expectEqual(CommitResult.eio, commit(r.id, "/host/GOTABWM.ELF"));
+    var buf: [file_max]u8 = undefined;
+    const n = serialize(&buf);
+    try std.testing.expect(std.mem.indexOf(u8, buf[0..n], "a\t1000\t1\nb\t1000\t2\nc\t1000\t3\n") != null);
+    for (std.mem.asBytes(&undo_entries)) |b| try std.testing.expectEqual(@as(u8, 0), b);
+}
+
+test "secret: shortening overwrite clears the old value tail" {
+    init();
+    try std.testing.expectEqual(SetResult.ok, set_internal(process.uid_user, "k", "abcdefghijklmnopqrstuvwxyz", ""));
+    try std.testing.expectEqual(SetResult.ok, set_internal(process.uid_user, "k", "short", ""));
+    const e = find_entry(process.uid_user, "k").?;
+    try std.testing.expectEqualStrings("short", e.val[0..e.val_len]);
+    for (e.val[e.val_len..]) |b| try std.testing.expectEqual(@as(u8, 0), b);
+}
+
+test "secret: app-bound rows hide generation verdicts and revalidate eligibility" {
+    trust.init();
+    init();
+    test_persist = true;
+    defer test_persist = null;
+    try std.testing.expectEqual(trust.LoadResult.ok, trust.load("#v1\nGOSSHD.ELF\t644\t0\t-\nEVIL.ELF\t644\t1000\t-\n"));
+    try std.testing.expectEqual(SetResult.ok, set_internal(process.uid_user, "ssh-host", "old", "GOSSHD.ELF"));
+    const evil = process.create_as("EVIL.ELF", .{}, .{}, .{}, .{ .uid = process.uid_user }).?;
+    try std.testing.expectEqual(AskResult{ .err = .enoent }, rotate_ask(evil, process.uid_user, "EVIL.ELF", 1, "ssh-host\t1000\tnew"));
+    try std.testing.expectEqual(AskResult{ .err = .enoent }, revoke_ask(evil, process.uid_user, "EVIL.ELF", 1, "ssh-host\t1000"));
+
+    const good = process.create_as("GOSSHD.ELF", .{}, .{}, .{}, .{ .uid = process.uid_user }).?;
+    const r = rotate_ask(good, process.uid_user, "GOSSHD.ELF", 1, "ssh-host\t1000\tnew");
+    try std.testing.expect(r == .id);
+    var meta: [ask_meta_max]u8 = undefined;
+    const meta_n = ask_line(0, &meta).?;
+    try std.testing.expect(std.mem.indexOf(u8, meta[0..meta_n], "\treplace\tGOSSHD.ELF") != null);
+    // Ownership is part of the binding: removing it while consent stands
+    // makes the staged ask impossible, so commit retires it as refused.
+    trust.init();
+    try std.testing.expectEqual(trust.LoadResult.ok, trust.load("#v1\n"));
+    try std.testing.expectEqual(CommitResult.eagain, commit(r.id, "/host/GOTABWM.ELF"));
+    try std.testing.expectEqual(@as(u64, ask_refused), status(r.id, good).?);
+    try std.testing.expectEqualStrings("old", entries[0].val[0..entries[0].val_len]);
+}
+
+test "secret: v1 acceptance is canonicalizing, not byte-preserving, outside canonical LF" {
+    init();
+    const noncanonical = "#v1\r\nname\t01000\tvalue\r\n";
+    try std.testing.expectEqual(LoadResult.ok, parse(noncanonical));
+    var buf: [file_max]u8 = undefined;
+    const n = serialize(&buf);
+    try std.testing.expectEqualStrings("#v1\nname\t1000\tvalue\n", buf[0..n]);
+    try std.testing.expect(n != noncanonical.len);
 }

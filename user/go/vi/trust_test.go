@@ -223,9 +223,41 @@ func TestSecretListBoundsTheCount(t *testing.T) {
 	})
 	defer SetSyscallHookForTest(prev)
 	var one [1]SecretRecord
-	n, _ := SecretList(one[:])
-	if n != 1 {
-		t.Fatalf("SecretList filled %d records into a 1-record buffer", n)
+	n, r := SecretList(one[:])
+	if n != 0 || r != -ErrEIO {
+		t.Fatalf("oversized report = %d/%d want 0/-EIO", n, r)
+	}
+}
+
+// Malformed v2 framing is refused before decode: short remainders,
+// inconsistent row headers, legacy fallback after page zero, and reports
+// beyond the supplied page are all host/data errors rather than partial rows.
+func TestSecretListRejectsMalformedFraming(t *testing.T) {
+	cases := []struct {
+		name   string
+		bytes  int
+		mutate func([]byte)
+		page   uintptr
+	}{
+		{"v2 remainder", SecretEntryBytesV2 + 1, func(b []byte) { emitSecretV2Row(b, 0, UidUser, "k", "v", 1) }, 0},
+		{"bad stride", SecretEntryBytesV2, func(b []byte) { emitSecretV2Row(b, 0, UidUser, "k", "v", 1); putU32(b[4:], 127) }, 0},
+		{"legacy remainder", SecretEntryBytes + 1, nil, 0},
+		{"oversize", SecretPageEntriesMax*SecretEntryBytesV2 + 1, nil, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			installHook(t, func(num uintptr, a0, a1, a2, a3 uintptr) int64 {
+				if tc.mutate != nil {
+					buf := unsafe.Slice((*byte)(unsafe.Pointer(a0)), SecretPageEntriesMax*SecretEntryBytesV2)
+					tc.mutate(buf)
+				}
+				return int64(tc.bytes)
+			})
+			var dst [2]SecretRecord
+			if n, r := SecretList(dst[:]); r != -ErrEIO || n != 0 {
+				t.Fatalf("SecretList = %d/%d want 0/-EIO", n, r)
+			}
+		})
 	}
 }
 
@@ -313,5 +345,24 @@ func TestSecretSetDispatchesSlot96(t *testing.T) {
 		if calls[i] != w {
 			t.Fatalf("call %d args=%v want %v", i, calls[i], w)
 		}
+	}
+}
+
+// A legacy uid that numerically equals the v2 row version is still legacy:
+// rowVersion=2 alone is not a v2 header without the 128-byte stride.
+func TestSecretListLegacyUidTwoIsNotMisreadAsV2(t *testing.T) {
+	installHook(t, func(num uintptr, a0, a1, a2, a3 uintptr) int64 {
+		buf := unsafe.Slice((*byte)(unsafe.Pointer(a0)), SecretPageEntriesMax*SecretEntryBytesV2)
+		putU32(buf[0:], 2)
+		putU32(buf[4:], 1)
+		putU32(buf[8:], 1)
+		copy(buf[12:], "k")
+		copy(buf[12+SecretKeyMax:], "v")
+		return int64(SecretEntryBytes)
+	})
+	var dst [1]SecretRecord
+	n, r := SecretList(dst[:])
+	if r != 0 || n != 1 || dst[0].UID != 2 || dst[0].KeyString() != "k" || dst[0].ValString() != "v" {
+		t.Fatalf("legacy uid2 = %d/%d %+v", n, r, dst[0])
 	}
 }

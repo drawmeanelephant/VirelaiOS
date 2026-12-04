@@ -455,7 +455,7 @@ it is, not like a background dialog:
   armed marker, a Grant press answers post-arm, and presses off the
   buttons reach neither rail nor app.
 
-**M223a amendment (2026-12-21, #4098 — store v2: measured capacity,
+**#4098 amendment (2026-12-21, #4098 — store v2: measured capacity,
 additive metadata, rotation generation, paged read).** The 8-entry bound
 was below the observed desk census: `tools/session.sh` provisions six rows
 (`vsock-ctl`, `os-update`, two `agent-hmac` rows, `assist-hmac`, and
@@ -464,32 +464,41 @@ was below the observed desk census: `tools/session.sh` provisions six rows
 12 rows in one plausible session. The store bound is therefore
 `max_secret_entries = 24` (the observed 12-row census with 2× headroom),
 not an unbounded table and not a round-number guess. The measured kernel
-`.bss` price of the v2 store and paged scratch is **5,192 bytes**
-(13,878,600 before, 13,883,792 after, both measured by
+`.bss` price of the v2 store and paged scratch is **9,352 bytes**
+(13,878,600 before, 13,887,952 after, both measured by
 `tools/verify-bss-budget.sh` on the same host); the 15 MiB ceiling still
-passes with 1,844,848 bytes remaining.
+passes with 1,840,688 bytes remaining.
 
 The file schema remains `#v1`; there is no header bump because host
 readers correctly refuse any other first line. The frozen v1 row is
 `key<TAB>uid<TAB>value[<TAB>apps]`. Store v2 may append only trailing
 optional fields, in order: `<TAB>generation[<TAB>class]`. `generation` is
-a decimal u64 beginning at 1; `class` is `boot` or the reserved spelling
+a decimal u64 beginning at 1 and minted from the store-wide watermark; `class` is `boot` or the reserved spelling
 `sealed`. Because the fields are positional, a v2 trailer on an unbound
 row carries an empty fourth field as the explicit no-binding placeholder
 (for example `name<TAB>1000<TAB>value<TAB><TAB>2`). A reader written for
 the v1 shape can continue to consume the leading key/uid/value/apps fields
-and ignore the trailer; every in-tree host reader already does exactly
-that and required no edit. Rows using only v1 features parse and serialize
-**byte-identically** — metadata is never normalized into them. Malformed
+when it ignores trailing fields, and v1 parsers that skip malformed lines
+skip the control line; the in-tree host readers have those shapes. The
+supported byte-identical compatibility guarantee is narrower: canonical LF,
+well-formed input using only v1 fields round-trips byte-identically. CRLF
+input, non-canonical uid spelling, missing final newlines and malformed rows
+are accepted or skipped according to the parser but are not promised
+byte-preserving. Malformed
 trailers are skipped like malformed v1 lines. `boot` is today's plaintext
-share row. `sealed` is grammar reservation only in M223a: it has no
+share row. `sealed` is grammar reservation only in the store-v2 card: it has no
 plaintext home, is unavailable by name, and is not accepted through slot
-96; M223b owns making it loadable from the sealed `/disk` keychain.
+96; the sealed-home follow-on owns making it loadable from the sealed `/disk` keychain.
 
 A row's generation is kernel-owned metadata, never a slot-96 input. It is
 exposed in the v2 slot-70 record so a holder can compare-and-rotate. A
-landed write that changes the value bumps the generation; rewriting the
-same bytes does not. Slot 96 gains two unprivileged staging ops in the
+landed write that changes the value or its effective binding mints a fresh
+generation from one store-wide, non-reusable watermark; rewriting identical
+bytes and binding does not. The watermark is carried in the optional
+comment-shaped control line `#generation<TAB>u64`, which v1 parsers skip as
+malformed input. A generation is never reset by deletion or re-provisioning;
+watermark exhaustion refuses further mutations with `ENOSPC` rather than
+recycling an identity. Slot 96 gains two unprivileged staging ops in the
 existing op space: op 6 `rotate` carries the expected generation in `arg`
 plus the ordinary replacement line, and op 7 `revoke` carries the expected
 generation plus exactly `key<TAB>uid`. Both are only asks — the existing
@@ -497,15 +506,35 @@ seat `commit`/`drop` gesture remains the consent. Staging refuses an
 already-stale generation immediately, and `commit` compares again when the
 gesture lands because the row may rotate while consent stands. `EAGAIN` is
 the stale-generation refusal, `ENOENT` the unknown-row refusal; neither is
-silently serviced. The LIST marshal keeps the existing `replace` mode so
-the current consent surface need not change. Revocation removes the row;
-re-provisioning is a new operator or consent-gated provisioning act.
+silently serviced. The LIST marshal gives revocation the explicit `revoke` mode so the seat
+consents to deletion by name; rotation remains `replace`. Revocation removes
+the row; re-provisioning is a new operator or consent-gated provisioning act.
+A commit that finds the conditional row missing, stale, binding-changed, or
+no longer visible to its asker retires the ask as refused rather than asking
+for an impossible grant repeatedly.
+
+
+Persistence is publication through the secret-class `SECRETS.TXT~` staging
+file: write, fsync, then one atomic backend replacement of `SECRETS.TXT`.
+The live file is never truncated in place. A write or replacement refusal
+leaves the previously published bytes intact and rolls the in-memory mutation
+back in its original order; the backend replacement is atomic but is not a
+directory-fsync multi-file crash transaction. Duplicate legacy rows keep the
+pre-v2 merge rule: when a later row omits `apps`, the earlier binding is
+preserved rather than widening the credential to uid scope.
+
+Slot-96 write input is exactly one physical row: CR and LF are rejected at
+the syscall boundary for the legacy ask/set ops and both conditional ops, so
+no consented field can inject another store row or mint metadata after
+reload. Transient kernel plaintext copies are wiped on success and fault
+paths; overwriting a shorter value clears the old value's tail.
 
 The refusal vocabulary is explicit: `EINVAL` malformed input, reserved
 class input, a non-process caller, or a short fixed page; `ENOENT` unknown
 row/ask (and no more rows in list iteration); `EAGAIN` stale generation;
 `ENOSPC` the 24-entry store or 4-ask queue; `EACCES` consent authority or
-the writer-named binding rule; `EIO` persistence failure; `EFAULT` bad
+the writer-named binding rule; `EIO` persistence failure (the mutation is rolled back in memory and the
+previously published file is preserved); `EFAULT` bad
 caller memory. Slot 70 and slot 96 remain outside strace, and generation
 or class metadata does not change the never-logged contract: names and
 metadata may be handled, values may not.

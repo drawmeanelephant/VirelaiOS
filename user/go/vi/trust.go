@@ -127,7 +127,10 @@ func decodeV2SecretRecord(dst *SecretRecord, row []byte) {
 // M223a pages the negotiated v2 stream across as many fixed eight-record
 // kernel calls as the store needs; the multi-call plumbing is internal, so
 // existing callers keep this source-level shape. A pre-M223a kernel answers
-// the tagged request as one legacy page and is decoded compatibly.
+// the tagged request as one legacy page and is decoded compatibly. Oversized
+// reports, partial rows, inconsistent row headers, and legacy fallback after
+// page zero are malformed host data and answer EIO rather than a partial
+// decode.
 func SecretList(dst []SecretRecord) (int, int64) {
 	if len(dst) == 0 {
 		return 0, 0
@@ -148,25 +151,45 @@ func SecretList(dst []SecretRecord) (int, int64) {
 		if r == 0 {
 			break
 		}
-		if int(r) >= SecretEntryBytesV2 && le32(buf[0:]) >= SecretRowVersion2 &&
-			le32(buf[4:]) == SecretEntryBytesV2 {
-			n := int(r) / SecretEntryBytesV2
-			for i := 0; i < n && total < len(dst); i++ {
-				decodeV2SecretRecord(&dst[total], buf[i*SecretEntryBytesV2:])
-				total++
+		if r > int64(len(buf)) {
+			return total, -ErrEIO
+		}
+		got := int(r)
+		version, stride := le32(buf[0:]), le32(buf[4:])
+		if version == SecretRowVersion2 && stride == SecretEntryBytesV2 {
+			if version != SecretRowVersion2 || stride != SecretEntryBytesV2 || got%SecretEntryBytesV2 != 0 {
+				return total, -ErrEIO
+			}
+			n := got / SecretEntryBytesV2
+			for i := 0; i < n; i++ {
+				row := buf[i*SecretEntryBytesV2:]
+				if le32(row[0:]) != SecretRowVersion2 || le32(row[4:]) != SecretEntryBytesV2 ||
+					le32(row[12:]) > SecretKeyMax || le32(row[16:]) > SecretValMax {
+					return total, -ErrEIO
+				}
+				if total < len(dst) {
+					decodeV2SecretRecord(&dst[total], row)
+					total++
+				}
 			}
 			if n < SecretPageEntriesMax {
 				break
 			}
 			continue
 		}
-		// A pre-v2 kernel ignores the high negotiation bits and writes the
-		// frozen 108-byte rows. Its store cap is one page, so no second call
-		// is useful; decode exactly what arrived.
-		n := int(r) / SecretEntryBytes
-		for i := 0; i < n && total < len(dst); i++ {
-			decodeLegacySecretRecord(&dst[total], buf[i*SecretEntryBytes:])
-			total++
+		if page != 0 || got%SecretEntryBytes != 0 {
+			return total, -ErrEIO
+		}
+		n := got / SecretEntryBytes
+		for i := 0; i < n; i++ {
+			row := buf[i*SecretEntryBytes:]
+			if le32(row[4:]) > SecretKeyMax || le32(row[8:]) > SecretValMax {
+				return total, -ErrEIO
+			}
+			if total < len(dst) {
+				decodeLegacySecretRecord(&dst[total], row)
+				total++
+			}
 		}
 		break
 	}
@@ -197,6 +220,7 @@ const (
 	SecretAskPending   int64 = 1
 	SecretAskCommitted int64 = 2
 	SecretAskDropped   int64 = 3
+	SecretAskRefused   int64 = 4
 )
 
 // SecretAskLineMax is the widest line an ask/set op accepts
@@ -233,8 +257,8 @@ func SecretRevokeAsk(expectedGeneration uint64, line string) int64 {
 
 // SecretAskList marshals the index-th pending ask's metadata into buf —
 // `id\tpid\tuid\timage\tkey\tmode[\tapps]`, names and policy only. mode is
-// the add-vs-replace signal (#3407): "new" or "replace" (the ask's
-// (uid,key) already holds an entry). Returns the byte count; ENOENT past
+// the operation signal: "new" or "replace" for a write (#3407), or
+// "revoke" for conditional deletion. Returns the byte count; ENOENT past
 // the last pending row; EACCES for a caller that is neither the seat nor
 // CAP_PROC_ADMIN.
 func SecretAskList(index uint32, buf []byte) (int, int64) {
@@ -264,7 +288,7 @@ func SecretAskDrop(id uint32) int64 {
 }
 
 // SecretAskStatus reads the CALLER's own ask verdict: SecretAskPending /
-// SecretAskCommitted / SecretAskDropped. A terminal verdict is consumed
+// SecretAskCommitted / SecretAskDropped / SecretAskRefused. A terminal verdict is consumed
 // on read — the kernel retires the row with the answer (#3406), so a
 // second read reports ENOENT like any vanished ask; ENOENT also when
 // the id is not the caller's.
