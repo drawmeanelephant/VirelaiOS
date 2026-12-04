@@ -218,7 +218,7 @@ shipped manifest's `httpd` row is the first such service (`enabled:
 false`; opt-in boots admit it). A second added ELF, or a managed service
 beside a serial login shell, still refuses `task-budget` before spawn.
 
-### Amendment (2026-12-04, M225a #4109): measured costs replace the fixed bound
+### Amendment (2026-12-04, card #4109): measured costs replace the fixed bound
 
 The fixed 18-task total is retired. Admission now prices three resources
 for every enabled row before any spawn: scheduler tasks, resident memory
@@ -260,7 +260,7 @@ to the service's measured baseline because M219 made that dynamic-page
 ceiling kernel-enforced; `cpu.ticks` is a throughput limit, not a
 concurrency cost, and is not part of admission.
 
-M225a's live-supervise measurement boots started each shipped network
+Card #4109's live-supervise measurement boots started each shipped network
 service alone after a quiet seat-only baseline. The measured costs pinned
 in init are:
 
