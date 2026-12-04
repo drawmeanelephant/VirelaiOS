@@ -157,7 +157,11 @@ func importInto(list []Alarm, b []byte, now int64, local clockfmt.Zone) importOu
 		seen[importIdentity(al.Event, local)] = true
 	}
 	for _, ev := range res.Events {
-		ev.Summary = cleanSummary(ev.Summary)
+		if !rowSummarySupported(ev.Summary) {
+			out.refused++
+			out.lines = append(out.lines, "import refused summary")
+			continue
+		}
 		ensureCursor(&ev, now, local)
 		id := importIdentity(ev, local)
 		switch {

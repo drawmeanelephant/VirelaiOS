@@ -19,6 +19,7 @@ package ical
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	"virelai/clockfmt"
 )
@@ -136,18 +137,22 @@ func (obj *calendarObject) parseCalendarProperty(name string, params []parameter
 	case "METHOD":
 		obj.why = "method"
 	case "VERSION":
-		if obj.versionSeen || hasValueParameter(params) || value != "2.0" {
+		if obj.versionSeen || hasValueParameter(params) || hasEncodingParameter(params) || value != "2.0" {
 			obj.why = "version"
 		}
 		obj.versionSeen = true
 	case "CALSCALE":
-		if obj.calscaleSeen || hasValueParameter(params) || !asciiEqualFold(value, "GREGORIAN") {
+		if obj.calscaleSeen || hasValueParameter(params) || hasEncodingParameter(params) || !asciiEqualFold(value, "GREGORIAN") {
 			obj.why = "calscale"
 		}
 		obj.calscaleSeen = true
 	case "PRODID":
-		// Product identity is metadata; duplicate or malformed values do
-		// not change how the bounded event properties are interpreted.
+		// Product identity is metadata and duplicates do not change how the
+		// bounded event properties are interpreted, but the TEXT value still
+		// must be lexical before it may be skipped.
+		if !validPropertyValueLexically(name, params, value) {
+			obj.why = "lexical"
+		}
 	}
 }
 
@@ -535,7 +540,7 @@ func parseProp(ev *Event, name string, params []parameter, value string, seen ma
 		}
 		ev.End, ev.HasEnd = st, true
 	case "SUMMARY":
-		if duplicate() || hasValueParameter(params) {
+		if duplicate() || hasValueParameter(params) || hasEncodingParameter(params) {
 			return "property"
 		}
 		if !validText(value, false) {
@@ -543,7 +548,7 @@ func parseProp(ev *Event, name string, params []parameter, value string, seen ma
 		}
 		ev.Summary = unescape(value)
 	case "RRULE":
-		if ev.Rule.Freq != FreqNone || hasValueParameter(params) {
+		if ev.Rule.Freq != FreqNone || hasValueParameter(params) || hasEncodingParameter(params) {
 			return "rrule"
 		}
 		ru, ok := parseRule(value)
@@ -558,7 +563,7 @@ func parseProp(ev *Event, name string, params []parameter, value string, seen ma
 		}
 		ev.ExDates = append(ev.ExDates, xs...)
 	case "STATUS":
-		if hasValueParameter(params) {
+		if hasValueParameter(params) || hasEncodingParameter(params) {
 			return "status"
 		}
 		switch asciiUpper(value) {
@@ -568,7 +573,7 @@ func parseProp(ev *Event, name string, params []parameter, value string, seen ma
 			return "status"
 		}
 	case "X-VIRELAI-OFF":
-		if duplicate() || hasValueParameter(params) {
+		if duplicate() || hasValueParameter(params) || hasEncodingParameter(params) {
 			return "x-virelai"
 		}
 		switch asciiUpper(value) {
@@ -580,7 +585,7 @@ func parseProp(ev *Event, name string, params []parameter, value string, seen ma
 			return "x-virelai"
 		}
 	case "X-VIRELAI-NEXT":
-		if duplicate() || hasValueParameter(params) {
+		if duplicate() || hasValueParameter(params) || hasEncodingParameter(params) {
 			return "x-virelai"
 		}
 		n, ok := parseUint(value)
@@ -589,7 +594,7 @@ func parseProp(ev *Event, name string, params []parameter, value string, seen ma
 		}
 		ev.NextAt, ev.HasNext = int64(n), true
 	case "X-VIRELAI-HHMM":
-		if duplicate() || hasValueParameter(params) {
+		if duplicate() || hasValueParameter(params) || hasEncodingParameter(params) {
 			return "x-virelai"
 		}
 		n, ok := parseUint(value)
@@ -631,6 +636,28 @@ func validateEvent(ev *Event) string {
 	if ev.HasEnd {
 		if !validStamp(ev.End) || ev.End.Date != ev.Start.Date {
 			return "dtend"
+		}
+		if ev.End.Date {
+			if ev.End.Wall <= ev.Start.Wall {
+				return "dtend"
+			}
+		} else {
+			startFloating := !ev.Start.UTC && ev.Start.TZID == ""
+			endFloating := !ev.End.UTC && ev.End.TZID == ""
+			if startFloating != endFloating {
+				return "dtend"
+			}
+			if startFloating {
+				if ev.End.Wall <= ev.Start.Wall {
+					return "dtend"
+				}
+			} else {
+				startAt, _ := ResolveStamp(ev.Start, clockfmt.UTC)
+				endAt, _ := ResolveStamp(ev.End, clockfmt.UTC)
+				if endAt <= startAt {
+					return "dtend"
+				}
+			}
 		}
 	}
 	if len(ev.ExDates) > MaxExDates {
@@ -929,6 +956,9 @@ func stamp(params []parameter, value string) (Stamp, string) {
 		return Stamp{}, "value"
 	}
 	for _, p := range params {
+		if p.name == "ENCODING" {
+			return Stamp{}, "value"
+		}
 		if p.name != "TZID" {
 			continue
 		}
@@ -1223,16 +1253,21 @@ func ruleString(r Rule) (string, bool) {
 	return b.String(), true
 }
 
-// escapeText renders a SUMMARY value's RFC 5545 TEXT escapes. Control
-// bytes cannot round-trip and fail the emit.
+// escapeText renders a SUMMARY value's RFC 5545 TEXT escapes. A decoded
+// newline is intentional TEXT data and re-escapes as \n; HTAB is WSP and
+// remains raw. Other control bytes cannot round-trip and fail the emit.
 func escapeText(s string) (string, bool) {
-	if !validContentBytes(s) {
+	if !utf8.ValidString(s) {
 		return "", false
 	}
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		switch {
+		case c == '\n':
+			b.WriteString("\\n")
+		case c == '\t':
+			b.WriteByte(c)
 		case c < 0x20 || c == 0x7f:
 			return "", false
 		case c == '\\':
@@ -1274,7 +1309,7 @@ func unescape(s string) string {
 			i++
 			switch s[i] {
 			case 'n', 'N':
-				b.WriteByte(' ')
+				b.WriteByte('\n')
 			default:
 				b.WriteByte(s[i])
 			}

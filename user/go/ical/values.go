@@ -1,6 +1,9 @@
 package ical
 
-import "strings"
+import (
+	"strconv"
+	"strings"
+)
 
 // values.go — the RFC 5545 value-type lexical inventory. This file is
 // deliberately exhaustive about numeric and delimiter-bearing value shapes:
@@ -51,27 +54,91 @@ var propertyValueTypes = map[string]propertyValueSpec{
 // recognized property. It is not the component grammar: parameter
 // admissibility, cardinality, and occurrence semantics remain in ical.go and
 // classification.go. Structured GEO and REQUEST-STATUS values keep their
-// fixed shapes even when a foreign VALUE parameter is present.
+// fixed shapes; because neither property grammar admits valuetypeparam, a
+// VALUE parameter is malformed there just as it is on the other scalar types.
 func validPropertyValueLexically(name string, params []parameter, value string) bool {
 	spec, known := propertyValueTypes[name]
 	if !known {
 		return true
 	}
-	if name == "GEO" {
-		parts := strings.Split(value, ";")
-		return len(parts) == 2 && validFloat(parts[0]) && validFloat(parts[1])
-	}
-	if name == "REQUEST-STATUS" {
-		return validRequestStatus(value)
-	}
 	typ := spec.typ
 	if vt, present, duplicate := valueParameter(params); present {
-		if duplicate || vt == "" || !tokenASCII(vt) {
+		if duplicate || vt == "" || !tokenASCII(vt) || !valueTypeAdmitted(name, vt) {
 			return false
 		}
 		typ = vt
 	}
+	if name == "GEO" {
+		parts := strings.Split(value, ";")
+		if len(parts) != 2 || !validFloat(parts[0]) || !validFloat(parts[1]) {
+			return false
+		}
+		lat, _ := strconv.ParseFloat(parts[0], 64)
+		lon, _ := strconv.ParseFloat(parts[1], 64)
+		return lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180
+	}
+	if name == "REQUEST-STATUS" {
+		return validRequestStatus(value)
+	}
+	if hasEncodingParameter(params) {
+		if name != "ATTACH" || typ != "BINARY" || !validInlineBinaryParameters(params) {
+			return false
+		}
+	} else if typ == "BINARY" {
+		return false
+	}
 	return validTypedValues(typ, value, spec.list, name)
+}
+
+// valueTypeAdmitted is the complete standard-property VALUE admission set.
+// RFC 5545 property grammars admit valuetypeparam only on the date/time
+// recurrence stamps, RDATE, TRIGGER, and ATTACH's inline-binary branch. The
+// generic iana-prop/x-prop productions do admit it, but those properties are
+// outside the named standard census and are refused before interpretation.
+func valueTypeAdmitted(name, typ string) bool {
+	switch name {
+	case "DTSTART", "DTEND", "EXDATE", "RECURRENCE-ID", "DUE":
+		return typ == "DATE-TIME" || typ == "DATE"
+	case "RDATE":
+		return typ == "DATE-TIME" || typ == "DATE" || typ == "PERIOD"
+	case "TRIGGER":
+		return typ == "DURATION" || typ == "DATE-TIME"
+	case "ATTACH":
+		return typ == "BINARY"
+	}
+	return false
+}
+
+func hasEncodingParameter(params []parameter) bool {
+	for _, p := range params {
+		if p.name == "ENCODING" {
+			return true
+		}
+	}
+	return false
+}
+
+// validInlineBinaryParameters enforces ATTACH's contiguous binary parameter
+// sequence: ENCODING=BASE64 immediately followed by VALUE=BINARY, after any
+// FMTTYPE/other parameters and before the colon.
+func validInlineBinaryParameters(params []parameter) bool {
+	if len(params) < 2 {
+		return false
+	}
+	enc := params[len(params)-2]
+	val := params[len(params)-1]
+	if enc.name != "ENCODING" || val.name != "VALUE" {
+		return false
+	}
+	if len(enc.values) != 1 || enc.values[0].quoted || !asciiEqualFold(enc.values[0].text, "BASE64") {
+		return false
+	}
+	for _, p := range params[:len(params)-2] {
+		if p.name == "ENCODING" || p.name == "VALUE" {
+			return false
+		}
+	}
+	return true
 }
 
 func validTypedValues(typ, value string, list bool, name string) bool {
@@ -94,6 +161,16 @@ func validTypedValues(typ, value string, list bool, name string) bool {
 func validTypedValue(typ, value, name string) bool {
 	switch typ {
 	case "TEXT":
+		switch name {
+		case "CLASS":
+			return tokenASCII(value)
+		case "TRANSP":
+			return asciiEqualFold(value, "OPAQUE") || asciiEqualFold(value, "TRANSPARENT")
+		case "ACTION":
+			return asciiEqualFold(value, "AUDIO") || asciiEqualFold(value, "DISPLAY") || asciiEqualFold(value, "EMAIL")
+		case "METHOD":
+			return tokenASCII(value)
+		}
 		return validText(value, name == "CATEGORIES" || name == "RESOURCES")
 	case "URI", "CAL-ADDRESS":
 		return validURI(value)
@@ -118,7 +195,10 @@ func validTypedValue(typ, value, name string) bool {
 	case "DURATION":
 		return validDuration(value)
 	case "PERIOD":
-		return validPeriod(value)
+		if !validPeriod(value) {
+			return false
+		}
+		return name != "FREEBUSY" || validUTCPeriod(value)
 	case "RECUR":
 		return validRecur(value)
 	case "UTC-OFFSET":
@@ -144,7 +224,9 @@ func validTypedValue(typ, value, name string) bool {
 	}
 }
 
-func splitEscapedList(s string) []string {
+func splitEscapedList(s string) []string { return splitEscaped(s, ',') }
+
+func splitEscaped(s string, sep byte) []string {
 	var out []string
 	start := 0
 	for i := 0; i < len(s); i++ {
@@ -152,7 +234,7 @@ func splitEscapedList(s string) []string {
 			i++
 			continue
 		}
-		if s[i] == ',' {
+		if s[i] == sep {
 			out = append(out, s[start:i])
 			start = i + 1
 		}
@@ -319,13 +401,42 @@ func validPeriod(v string) bool {
 	if !ok || start == "" || end == "" {
 		return false
 	}
-	if _, why := dateTimeStamp(start); why != "" {
+	st, why := dateTimeStamp(start)
+	if why != "" {
+		return false
+	}
+	if en, why := dateTimeStamp(end); why == "" {
+		// A period has no zone parameter of its own.  UTC and floating
+		// endpoints are only ordered inside one coherent value domain;
+		// mixing them is not a comparable bounded shape.
+		return st.UTC == en.UTC && en.Wall > st.Wall
+	}
+	return validDuration(end) && positiveDuration(end)
+}
+
+func validUTCPeriod(v string) bool {
+	start, end, ok := strings.Cut(v, "/")
+	if !ok || !strings.HasSuffix(start, "Z") {
 		return false
 	}
 	if _, why := dateTimeStamp(end); why == "" {
-		return true
+		return strings.HasSuffix(end, "Z")
 	}
-	return end[0] != '-' && validDuration(end)
+	return validDuration(end)
+}
+
+// positiveDuration implements PERIOD's positive-duration requirement.
+// Zero is a valid DURATION spelling but not a positive period length.
+func positiveDuration(v string) bool {
+	if strings.HasPrefix(v, "-") {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		if v[i] >= '1' && v[i] <= '9' {
+			return true
+		}
+	}
+	return false
 }
 
 func validUTCOffset(v string) bool {
@@ -416,7 +527,7 @@ func validRecur(value string) bool {
 			return false
 		}
 	}
-	return freq
+	return freq && !(seen["COUNT"] && seen["UNTIL"])
 }
 
 func validUnsignedNumList(v string, width int, min, max uint64) bool {
@@ -470,7 +581,7 @@ func validWeekdayNumList(v string) bool {
 }
 
 func validRequestStatus(v string) bool {
-	parts := strings.Split(v, ";")
+	parts := splitEscaped(v, ';')
 	if len(parts) < 2 || len(parts) > 3 {
 		return false
 	}
@@ -492,7 +603,7 @@ func validRequestStatus(v string) bool {
 }
 
 func validBase64(s string) bool {
-	if s == "" || len(s)%4 != 0 {
+	if len(s)%4 != 0 {
 		return false
 	}
 	pad := 0

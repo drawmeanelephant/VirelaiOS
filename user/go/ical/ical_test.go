@@ -430,8 +430,8 @@ func TestValueDomainsOnConsumedProperties(t *testing.T) {
 		"DESCRIPTION;VALUE=URI:https://example.com/description",
 	} {
 		r, ok := Parse([]byte(cal(evt("DTSTART:20270618T100000Z\r\n" + meta + "\r\n"))))
-		if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 {
-			t.Errorf("occurrence-neutral skipped %s: events=%d refusals=%+v", meta, len(r.Events), r.Refusals)
+		if !ok || len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != "lexical" {
+			t.Errorf("ungrammatical VALUE/ENCODING shape %s: events=%d refusals=%+v, want lexical", meta, len(r.Events), r.Refusals)
 		}
 	}
 }
@@ -839,6 +839,38 @@ func TestNumericLexicalRefusalsReachDecoder(t *testing.T) {
 	r, ok = Parse([]byte(freebusy))
 	if !ok || len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != "lexical" {
 		t.Errorf("malformed FREEBUSY PERIOD/DURATION: r=%+v ok=%v, want lexical", r, ok)
+	}
+}
+
+func TestRFC5545ProductionInventoryIsCompleteAndAccounted(t *testing.T) {
+	inv := rfc5545Inventory()
+	if len(inv) != 252 {
+		t.Fatalf("production inventory size=%d, want the mechanically extracted 252", len(inv))
+	}
+	seen := map[string]bool{}
+	counts := map[productionDecision]int{}
+	for _, ent := range inv {
+		if ent.name == "" || ent.section == "" || ent.basis == "" {
+			t.Errorf("incomplete inventory entry: %+v", ent)
+		}
+		if seen[ent.name] {
+			t.Errorf("duplicate production %s", ent.name)
+		}
+		seen[ent.name] = true
+		counts[ent.decision]++
+	}
+	for _, decision := range []productionDecision{productionEnforced, productionRefused, productionRelaxed} {
+		if counts[decision] == 0 {
+			t.Errorf("decision %d has no productions; classification is not honest", decision)
+		}
+	}
+	if len(rfc5545CoherenceInventory) != 7 {
+		t.Fatalf("coherence inventory size=%d, want closed set of 7", len(rfc5545CoherenceInventory))
+	}
+	for _, ent := range rfc5545CoherenceInventory {
+		if ent.name == "" || ent.basis == "" {
+			t.Errorf("incomplete coherence entry: %+v", ent)
+		}
 	}
 }
 
@@ -1268,8 +1300,154 @@ func TestSummaryEscapes(t *testing.T) {
 	if !ok || len(r.Events) != 1 {
 		t.Fatalf("r=%+v ok=%v", r, ok)
 	}
-	if got, want := r.Events[0].Summary, "Dentist, 3rd floor; bring card notes"; got != want {
+	if got, want := r.Events[0].Summary, "Dentist, 3rd floor; bring card\nnotes"; got != want {
 		t.Fatalf("summary=%q want %q", got, want)
+	}
+}
+
+func TestTextNewlineEscapeRoundTripsExactly(t *testing.T) {
+	input := cal(evt("DTSTART:20270615T143000Z\r\nSUMMARY:first\\nsecond\r\n"))
+	r, ok := Parse([]byte(input))
+	if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 {
+		t.Fatalf("parse r=%+v ok=%v", r, ok)
+	}
+	if got, want := r.Events[0].Summary, "first\nsecond"; got != want {
+		t.Fatalf("decoded summary=%q want %q", got, want)
+	}
+	b, ok := Emit(r.Events)
+	if !ok {
+		t.Fatal("Emit refused a newline-bearing RFC TEXT summary")
+	}
+	if !strings.Contains(string(b), "SUMMARY:first\\nsecond\r\n") {
+		t.Fatalf("re-emitted bytes %q do not preserve the escaped newline", b)
+	}
+	r2, ok := Parse(b)
+	if !ok || len(r2.Events) != 1 || r2.Events[0].Summary != "first\nsecond" {
+		t.Fatalf("re-parse r=%+v ok=%v", r2, ok)
+	}
+}
+
+func TestDTENDCoherenceWithDTSTART(t *testing.T) {
+	base := func(lines string) string { return cal(evt(lines)) }
+	refused := []struct {
+		name  string
+		lines string
+	}{
+		{"dtend-before", "DTSTART:20270618T110000Z\r\nDTEND:20270618T100000Z\r\n"},
+		{"dtend-equal", "DTSTART:20270618T100000Z\r\nDTEND:20270618T100000Z\r\n"},
+		{"dtend-floating-start-utc-end", "DTSTART:20270618T100000\r\nDTEND:20270618T110000Z\r\n"},
+		{"dtend-utc-start-floating-end", "DTSTART:20270618T100000Z\r\nDTEND:20270618T110000\r\n"},
+		{"dtend-zoned-before-instant", "DTSTART:20270618T120000Z\r\nDTEND;TZID=America/New_York:20270618T070000\r\n"},
+		{"dtend-date-equal", "DTSTART;VALUE=DATE:20270618\r\nDTEND;VALUE=DATE:20270618\r\n"},
+	}
+	for _, c := range refused {
+		r, ok := Parse([]byte(base(c.lines)))
+		if !ok || len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != "dtend" {
+			t.Errorf("%s: r=%+v ok=%v, want one dtend refusal", c.name, r, ok)
+		}
+	}
+	accepted := []struct {
+		name  string
+		lines string
+	}{
+		{"utc-order", "DTSTART:20270618T100000Z\r\nDTEND:20270618T110000Z\r\n"},
+		{"floating-order", "DTSTART:20270618T100000\r\nDTEND:20270618T110000\r\n"},
+		{"zoned-order-across-spellings", "DTSTART:20270618T120000Z\r\nDTEND;TZID=America/New_York:20270618T080001\r\n"},
+		{"date-order", "DTSTART;VALUE=DATE:20270618\r\nDTEND;VALUE=DATE:20270619\r\n"},
+	}
+	for _, c := range accepted {
+		r, ok := Parse([]byte(base(c.lines)))
+		if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 {
+			t.Errorf("%s: r=%+v ok=%v, want accepted", c.name, r, ok)
+		}
+	}
+}
+
+func TestRoundSevenValueLexiconRepair(t *testing.T) {
+	// PRODID is calendar-level TEXT: malformed escapes and raw structured
+	// delimiters are lexical damage even though the value itself is skipped.
+	for name, prodid := range map[string]string{
+		"prodid-bad-escape":    `PRODID:bad\qescape`,
+		"prodid-raw-semicolon": "PRODID:raw;semicolon",
+	} {
+		doc := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n" + prodid + "\r\n" +
+			evt("DTSTART:20270618T100000Z\r\n") + "END:VCALENDAR\r\n"
+		r, ok := Parse([]byte(doc))
+		if !ok || len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != "lexical" {
+			t.Errorf("%s: r=%+v ok=%v, want one lexical refusal", name, r, ok)
+		}
+	}
+
+	// Structure semicolons split REQUEST-STATUS; escaped semicolons remain
+	// TEXT data inside one field.
+	r, ok := Parse([]byte(cal(evt("DTSTART:20270618T100000Z\r\nREQUEST-STATUS:2.0;Success\\; retried\r\n"))))
+	if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 {
+		t.Fatalf("escaped REQUEST-STATUS semicolon: r=%+v ok=%v", r, ok)
+	}
+
+	// RFC 5545 binary = *(4b-char) [b-end], so empty is grammatical; the
+	// required BASE64 encoding parameter is not optional.
+	r, ok = Parse([]byte(cal(evt("DTSTART:20270618T100000Z\r\nATTACH;ENCODING=BASE64;VALUE=BINARY:\r\n"))))
+	if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 {
+		t.Fatalf("empty valid BINARY: r=%+v ok=%v", r, ok)
+	}
+	for _, line := range []string{
+		"ATTACH;VALUE=BINARY:AAEC",
+		"ATTACH;ENCODING=BASE64:AAEC",
+		"ATTACH;VALUE=BINARY;ENCODING=BASE64:AAEC",
+	} {
+		r, ok = Parse([]byte(cal(evt("DTSTART:20270618T100000Z\r\n" + line + "\r\n"))))
+		if !ok || len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != "lexical" {
+			t.Errorf("%s: r=%+v ok=%v, want lexical", line, r, ok)
+		}
+	}
+}
+
+func TestPropertySpecificValueConstraints(t *testing.T) {
+	withFreebusy := func(value string) string {
+		return "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n" + evt("DTSTART:20270618T100000Z\r\n") +
+			"BEGIN:VFREEBUSY\r\nFREEBUSY:" + value + "\r\nEND:VFREEBUSY\r\nEND:VCALENDAR\r\n"
+	}
+	for name, value := range map[string]string{
+		"freebusy-floating":    "20270618T100000/20270618T110000",
+		"freebusy-mixed":       "20270618T100000Z/20270618T110000",
+		"freebusy-reversed":    "20270618T110000Z/20270618T100000Z",
+		"freebusy-equal":       "20270618T100000Z/20270618T100000Z",
+		"freebusy-zero-length": "20270618T100000Z/PT0S",
+		"freebusy-negative":    "20270618T100000Z/-PT1S",
+	} {
+		r, ok := Parse([]byte(withFreebusy(value)))
+		if !ok || len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != "lexical" {
+			t.Errorf("%s: r=%+v ok=%v, want lexical", name, r, ok)
+		}
+	}
+	r, ok := Parse([]byte(withFreebusy("20270618T100000Z/20270618T110000Z,20270618T120000Z/PT30M")))
+	if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 {
+		t.Fatalf("valid UTC FREEBUSY periods: r=%+v ok=%v", r, ok)
+	}
+
+	for _, geo := range []string{"GEO:99.0;-122.0", "GEO:-91.0;-122.0", "GEO:37.0;-181.0", "GEO:37.0;180.1"} {
+		r, ok := Parse([]byte(cal(evt("DTSTART:20270618T100000Z\r\n" + geo + "\r\n"))))
+		if !ok || len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != "lexical" {
+			t.Errorf("%s: r=%+v ok=%v, want lexical", geo, r, ok)
+		}
+	}
+	for _, geo := range []string{"GEO:90.0;180.0", "GEO:-90.0;-180.0", "GEO:+37.386013;-122.082932"} {
+		r, ok := Parse([]byte(cal(evt("DTSTART:20270618T100000Z\r\n" + geo + "\r\n"))))
+		if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 {
+			t.Errorf("%s: r=%+v ok=%v, want accepted", geo, r, ok)
+		}
+	}
+}
+
+func TestRecurCrossPartLexicalConstraints(t *testing.T) {
+	for _, rule := range []string{
+		"FREQ=DAILY;COUNT=2;UNTIL=20270620T000000Z",
+		"FREQ=DAILY;UNTIL=20270620T000000Z;COUNT=2",
+	} {
+		if validRecur(rule) {
+			t.Errorf("validRecur(%q)=true, want COUNT/UNTIL mutual exclusion", rule)
+		}
 	}
 }
 
@@ -1349,11 +1527,11 @@ func TestEmitRefusals(t *testing.T) {
 		t.Fatal("Emit accepted a document past MaxEvents")
 	}
 	for name, ev := range map[string]Event{
-		"negative-wall": {Start: Stamp{Wall: -1, UTC: true}, HasStart: true},
-		"far-year":      {Start: Stamp{Wall: 253402300800, UTC: true}, HasStart: true},
-		"newline":       {Summary: "a\nb", Start: Stamp{Wall: 1}, HasStart: true},
-		"tab":           {Summary: "a\tb", Start: Stamp{Wall: 1}, HasStart: true},
-		"bad-end":       {Start: Stamp{Wall: 1}, HasStart: true, End: Stamp{Wall: -1}, HasEnd: true},
+		"negative-wall":   {Start: Stamp{Wall: -1, UTC: true}, HasStart: true},
+		"far-year":        {Start: Stamp{Wall: 253402300800, UTC: true}, HasStart: true},
+		"carriage-return": {Summary: "a\rb", Start: Stamp{Wall: 1}, HasStart: true},
+		"control":         {Summary: "a\x01b", Start: Stamp{Wall: 1}, HasStart: true},
+		"bad-end":         {Start: Stamp{Wall: 1}, HasStart: true, End: Stamp{Wall: -1}, HasEnd: true},
 		"unsynced-rule": {Start: Stamp{Wall: 1813069800, UTC: true}, HasStart: true,
 			Rule: Rule{Freq: FreqWeekly, WeekdayMask: 1 << 1}},
 	} {

@@ -409,6 +409,22 @@ func eventForTyped(at int64, daily bool, local clockfmt.Zone) ical.Event {
 // record stays a short line and the face row fits its plate.
 const MaxSummary = 48
 
+// rowSummarySupported is the persisted row boundary: one bounded printable
+// line. RFC TEXT can carry intentional newlines and HTAB, but GOCLOCK rows
+// cannot display or edit them honestly, so they are a named import refusal
+// rather than silently cleaned user data.
+func rowSummarySupported(s string) bool {
+	if len(s) > MaxSummary {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
 // cleanSummary prepares a string for the field: control bytes drop (the
 // record is one line and a face row is one line), then the tail
 // truncates at the bound — the cut is the bound's answer, not a guess
@@ -486,7 +502,7 @@ func encodeAlarms(list []Alarm) []byte {
 	}
 	evs := make([]ical.Event, len(list))
 	for i, al := range list {
-		if len(al.Event.Summary) > MaxSummary {
+		if !rowSummarySupported(al.Event.Summary) {
 			return nil
 		}
 		evs[i] = al.Event
@@ -575,6 +591,9 @@ func decodeAlarms(b []byte, local clockfmt.Zone) ([]Alarm, bool) {
 		}
 		list := make([]Alarm, len(r.Events))
 		for i, ev := range r.Events {
+			if !rowSummarySupported(ev.Summary) {
+				return nil, false
+			}
 			list[i] = alarmFromEvent(ev)
 		}
 		return list, true
@@ -597,7 +616,6 @@ func decodeAlarms(b []byte, local clockfmt.Zone) ([]Alarm, bool) {
 // alarmFromEvent wraps the calendar event as a row. The editable HHMM
 // field speaks the event's own civil clock; all-day rows use -1.
 func alarmFromEvent(ev ical.Event) Alarm {
-	ev.Summary = cleanSummary(ev.Summary)
 	if ev.Start.Date {
 		return Alarm{Event: ev, HHMM: -1}
 	}

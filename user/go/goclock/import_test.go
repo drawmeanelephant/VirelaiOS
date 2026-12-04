@@ -193,6 +193,20 @@ func TestImportIdentityCanonicalizesFloatingExDateInLocalZone(t *testing.T) {
 	}
 }
 
+func TestImportUnsupportedRowSummaryIsNamedRefusal(t *testing.T) {
+	for name, line := range map[string]string{
+		"newline": "SUMMARY:first\\nsecond",
+		"tab":     "SUMMARY:first\tsecond",
+		"long":    "SUMMARY:" + strings.Repeat("x", MaxSummary+1),
+	} {
+		doc := []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\nBEGIN:VEVENT\r\nDTSTART:20270618T100000Z\r\n" + line + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+		out := importInto(nil, doc, 1813310000, clockfmt.UTC)
+		if !out.ok || out.added != 0 || out.refused != 1 || len(out.lines) != 1 || out.lines[0] != "import refused summary" {
+			t.Errorf("%s: out=%+v, want one named summary refusal", name, out)
+		}
+	}
+}
+
 func TestImportIntoHonoursTheCap(t *testing.T) {
 	list := make([]Alarm, MaxAlarms)
 	out := importInto(list, []byte(testICS), 1_700_000_000, clockfmt.UTC)
