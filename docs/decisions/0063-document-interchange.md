@@ -2,19 +2,19 @@
 
 - Date: 2026-12-03
 - Status: Accepted
-- Card: #4103 (M224 index #4102) — card 1 of 5
+- Card: #4103 (index #4102) — card 1 of 5
 - Related: ADR 0037 (paste never silently loses), ADR 0050 (seat state lives behind a versioned total decoder), ADR 0056 (browse-before-read path discipline), ADR 0058 (signed store payloads), `user/go/gosheet/state.go`, `user/go/files/tar.go`, `user/go/vi/vi.go`
 
 > The interchange bet: a workbook is one small, versioned, checksummed byte string that GOSHEET can decode completely before it touches the sheet; a ZIP is a browseable transfer container, never executable authority and never permission to write outside the directory the user chose. Both formats fail closed with one refusal vocabulary. Convenience never wins against ambiguity: no ZIP64, no multi-disk archives, no symlinks, no encrypted entries, no silent overwrite.
 
 ## Mission
 
-Pin the two interchange contracts the rest of M224 implements:
+Pin the two interchange contracts the rest of the interchange arc implements:
 
 1. the native GOSHEET workbook format — extension, MIME family, magic bytes, versioning, integrity, and total-decode rules; and
 2. the bounded ZIP subset — accepted methods, numeric bounds, hostile-name refusals, extraction-target rules, create semantics, and refusal names.
 
-This ADR is the contract card. It does not implement workbook load/save or ZIP browse/extract/create; cards M224b and M224c do. ADR 0040 and the PDF interchange path belong to M224d and are not amended here.
+This ADR is the contract card. It does not implement workbook load/save or ZIP browse/extract/create; cards b (#4104) and c (#4105) do. ADR 0040 and the PDF interchange path belong to card d (#4106) and are not amended here.
 
 ## Grounding (observed in tree e5a9187b)
 
@@ -131,7 +131,7 @@ Accepted compression methods:
 | 0 | stored | yes | yes |
 | 8 | raw RFC 1951 deflate | yes | no in v1 |
 
-Any other method is `unsupported_method`. Deflate member data is raw RFC 1951. The existing zlib-framed encoder must not be embedded as a ZIP member; M224c either writes stored entries or reuses/extends the raw block encoder. CRC-32 is the ZIP IEEE CRC and is checked for both stored and deflated members after decompression or copying.
+Any other method is `unsupported_method`. Deflate member data is raw RFC 1951. The existing zlib-framed encoder must not be embedded as a ZIP member; card c (#4105) either writes stored entries or reuses/extends the raw block encoder. CRC-32 is the ZIP IEEE CRC and is checked for both stored and deflated members after decompression or copying.
 
 Directories are entries whose canonical name ends in exactly one `/`. They carry no payload. All other accepted entries are regular files. Empty directories may round-trip; parent directories may also be implicit.
 
@@ -243,7 +243,7 @@ just verify-portable
 just verify-coordination
 ```
 
-M224b implements workbook open/save against D1-D3: golden bytes, corrupt-file refusals, version refusal, round-trip, CSV coexistence, crash-safe publish, and conflict handling. M224c implements ZIP browse/extract/create against D2-D7, including a hostile corpus covering every refusal row it can construct and positive round-trips through real guest writes. M224d owns PDF/ADR 0040. M224e owns the end-to-end journey.
+Card b (#4104) implements workbook open/save against D1-D3: golden bytes, corrupt-file refusals, version refusal, round-trip, CSV coexistence, crash-safe publish, and conflict handling. Card c (#4105) implements ZIP browse/extract/create against D2-D7, including a hostile corpus covering every refusal row it can construct and positive round-trips through real guest writes. Card d (#4106) owns PDF/ADR 0040. Card e (#4107) owns the end-to-end journey.
 
 ## Consequences
 
