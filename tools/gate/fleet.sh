@@ -194,11 +194,15 @@ fleet_run() {
         return 2
     fi
 
-    local failed=() n=0 rc start
-    FLEET_REPORT_DIR="$ROOT/artifacts/fleet-timings"
+    local failed=() blocked=() runner_errors=() n=0 rc start passed=0
+    local report_root="$ROOT/artifacts/fleet-timings"
+    local run_id="$(date -u '+%Y%m%dT%H%M%SZ')-$(python3 -c 'import uuid; print(uuid.uuid4().hex[:8])')"
+    FLEET_REPORT_DIR="$report_root/$run_id"
     export FLEET_REPORT_DIR
     python3 "$FLEET_DIR/fleet-report.py" init "$FLEET_REPORT_DIR" "${sel[@]}"
+    python3 "$FLEET_DIR/fleet-report.py" publish-latest "$report_root" "$run_id"
     echo "=== fleet run: $total member(s): ${sel[*]}"
+    echo "fleet report: $FLEET_REPORT_DIR (latest: $report_root/latest)"
     fleet_ensure_guest_elfs "${sel[@]}"
     for id in "${sel[@]}"; do
         n=$((n + 1))
@@ -209,24 +213,36 @@ fleet_run() {
         fleet_run_one "$id" "$n"
         rc=$?
         set -e
-        if [ "$rc" -eq 0 ]; then
-            if [ -n "${VGATE_ONLY:-}" ]; then
-                echo "--- [$n/$total] PARTIAL $id (VGATE_ONLY=$VGATE_ONLY)"
-            else
-                echo "--- [$n/$total] PASS $id ($((SECONDS - start))s)"
-            fi
-        else
-            echo "--- [$n/$total] FAIL $id rc=$rc ($((SECONDS - start))s)"
-            failed+=("$id")
-        fi
+        case "$rc" in
+            0)
+                if [ -n "${VGATE_ONLY:-}" ]; then
+                    echo "--- [$n/$total] PARTIAL $id (VGATE_ONLY=$VGATE_ONLY)"
+                else
+                    echo "--- [$n/$total] PASS $id ($((SECONDS - start))s)"
+                    passed=$((passed + 1))
+                fi ;;
+            1)
+                echo "--- [$n/$total] FAIL $id rc=$rc ($((SECONDS - start))s)"
+                failed+=("$id") ;;
+            3)
+                echo "--- [$n/$total] BLOCKED-PREREQ $id rc=$rc ($((SECONDS - start))s)"
+                blocked+=("$id") ;;
+            *)
+                echo "--- [$n/$total] RUNNER-ERROR $id rc=$rc ($((SECONDS - start))s)"
+                runner_errors+=("$id") ;;
+        esac
     done
     python3 "$FLEET_DIR/fleet-report.py" finish "$FLEET_REPORT_DIR"
     echo
-    if [ "${#failed[@]}" -gt 0 ]; then
+    local problems=$(( ${#failed[@]} + ${#blocked[@]} + ${#runner_errors[@]} )) suffix=""
+    if [ "${#failed[@]}" -gt 0 ]; then suffix="${suffix:+$suffix; }failed: ${failed[*]}"; fi
+    if [ "${#blocked[@]}" -gt 0 ]; then suffix="${suffix:+$suffix; }blocked-prereq: ${blocked[*]}"; fi
+    if [ "${#runner_errors[@]}" -gt 0 ]; then suffix="${suffix:+$suffix; }runner-error: ${runner_errors[*]}"; fi
+    if [ "$problems" -gt 0 ]; then
         if [ -n "${VGATE_ONLY:-}" ]; then
-            echo "FLEET RESULT: PARTIAL (VGATE_ONLY=$VGATE_ONLY) — not gate evidence — failed:${failed[*]/#/ }"
+            echo "FLEET RESULT: PARTIAL (VGATE_ONLY=$VGATE_ONLY) — not gate evidence — $suffix"
         else
-            echo "FLEET RESULT: $((total - ${#failed[@]}))/$total PASS — failed:${failed[*]/#/ }"
+            echo "FLEET RESULT: $passed/$total PASS — $suffix"
         fi
         return 1
     fi

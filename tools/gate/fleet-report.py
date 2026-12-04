@@ -2,6 +2,7 @@
 """Machine-readable class-B fleet timing and result reports."""
 
 import argparse
+import copy
 from datetime import datetime, timezone
 import json
 import math
@@ -13,13 +14,29 @@ import sys
 import time
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+LEGACY_SCHEMA_VERSION = 1
 ROOT = Path(__file__).resolve().parents[2]
 REPORT_NAME = "report.json"
 SUMMARY_NAME = "summary.md"
 MEMBER_KINDS = {"spec", "script"}
-MEMBER_RESULTS = {"running", "pass", "fail", "partial"}
+MEMBER_VERDICTS = {"pass", "fail", "blocked-prereq", "runner-error", "partial"}
+VERDICT_COUNT_KEYS = ("pass", "fail", "blocked-prereq", "runner-error", "partial")
 REPORT_RESULTS = {"running", "pass", "fail", "partial-pass", "partial-fail"}
+FAIL_RC = 1
+RUNNER_ERROR_RC = 2
+BLOCKED_PREREQ_RC = 3
+
+
+def verdict_for_rc(rc, vgate_only=None):
+    """Map a taxonomy-aware member exit status to its terminal verdict."""
+    if rc == 0:
+        return "partial" if vgate_only is not None else "pass"
+    if rc == FAIL_RC:
+        return "fail"
+    if rc == BLOCKED_PREREQ_RC:
+        return "blocked-prereq"
+    return "runner-error"
 
 
 def utc_now():
@@ -62,18 +79,19 @@ def run_environment():
     }
 
 
-def refresh_counts(report):
-    members = report["members"]
-    report["counts"] = {
-        "selected": len(report["selected"]),
+def count_members(selected, members):
+    counts = {
+        "selected": len(selected),
         "started": len(members),
-        "passed": sum(1 for member in members if member["rc"] == 0),
-        "failed": sum(
-            1 for member in members
-            if member["rc"] is not None and member["rc"] != 0
-        ),
-        "unfinished": sum(1 for member in members if member["rc"] is None),
     }
+    for verdict in VERDICT_COUNT_KEYS:
+        counts[verdict] = sum(1 for member in members if member["verdict"] == verdict)
+    counts["unfinished"] = sum(1 for member in members if member["verdict"] is None)
+    return counts
+
+
+def refresh_counts(report):
+    report["counts"] = count_members(report["selected"], report["members"])
 
 
 def validate_host(host, where):
@@ -102,7 +120,7 @@ def validate_timestamp(value, where, optional=False):
         raise ValueError(f"{where} must carry a timezone")
 
 
-def validate_report(report):
+def validate_current_report(report):
     if not isinstance(report, dict):
         raise ValueError("report must be an object")
     report_keys = (
@@ -139,7 +157,8 @@ def validate_report(report):
     counts = report.get("counts")
     if not isinstance(counts, dict):
         raise ValueError("counts must be an object")
-    for key in ("selected", "started", "passed", "failed", "unfinished"):
+    count_keys = ("selected", "started", *VERDICT_COUNT_KEYS, "unfinished")
+    for key in count_keys:
         value = counts.get(key)
         if not isinstance(value, int) or isinstance(value, bool) or value < 0:
             raise ValueError(f"counts.{key} must be a non-negative integer")
@@ -151,7 +170,7 @@ def validate_report(report):
         if not isinstance(member, dict):
             raise ValueError(f"{where} must be an object")
         member_keys = (
-            "sequence", "id", "kind", "result", "rc", "started_at",
+            "sequence", "id", "kind", "verdict", "rc", "started_at",
             "ended_at", "wall_seconds", "boots", "vgate_only", "revision",
             "dirty", "host",
         )
@@ -164,8 +183,9 @@ def validate_report(report):
             raise ValueError(f"{where}.id must be a non-empty string")
         if member.get("kind") not in MEMBER_KINDS:
             raise ValueError(f"{where}.kind must be spec or script")
-        if member.get("result") not in MEMBER_RESULTS:
-            raise ValueError(f"{where}.result is not known")
+        verdict = member.get("verdict")
+        if verdict is not None and verdict not in MEMBER_VERDICTS:
+            raise ValueError(f"{where}.verdict is not known")
         code = member.get("rc")
         if code is not None and (not isinstance(code, int) or isinstance(code, bool) or not 0 <= code <= 255):
             raise ValueError(f"{where}.rc must be null or an integer in 0..255")
@@ -187,26 +207,84 @@ def validate_report(report):
             raise ValueError(f"{where}.dirty must be a boolean")
         validate_host(member.get("host"), where)
         if member["rc"] is None:
-            if member["result"] != "running" or member["ended_at"] is not None or member["wall_seconds"] is not None:
+            if member["verdict"] is not None or member["ended_at"] is not None or member["wall_seconds"] is not None:
                 raise ValueError(f"{where} is unfinished but carries finished fields")
-        elif member["result"] == "running" or member["ended_at"] is None or member["wall_seconds"] is None:
+        elif member["verdict"] is None or member["ended_at"] is None or member["wall_seconds"] is None:
             raise ValueError(f"{where} is finished but missing finished fields")
-        elif member["rc"] == 0:
-            expected = "partial" if member["vgate_only"] is not None else "pass"
-            if member["result"] != expected:
-                raise ValueError(f"{where} has rc 0 but result is not {expected}")
-        elif member["rc"] not in (None, 0) and member["result"] != "fail":
-            raise ValueError(f"{where} has a nonzero rc but is not fail")
-    expected = {
-        "selected": len(report["selected"]),
-        "started": len(members),
-        "passed": sum(1 for member in members if member["rc"] == 0),
-        "failed": sum(1 for member in members if member["rc"] is not None and member["rc"] != 0),
-        "unfinished": sum(1 for member in members if member["rc"] is None),
-    }
+        else:
+            if report.get("migrated_from_schema_version") == LEGACY_SCHEMA_VERSION and member["rc"] != 0:
+                expected = "fail"
+            else:
+                expected = verdict_for_rc(member["rc"], member["vgate_only"])
+            if member["verdict"] != expected:
+                raise ValueError(f"{where} has rc {member['rc']} but verdict is not {expected}")
+    expected = count_members(report["selected"], members)
     if counts != expected:
         raise ValueError("counts do not match the member rows")
 
+
+def migrate_legacy_report(report):
+    """Normalize a schema-v1 report in memory; v1 used rc-derived pass/fail."""
+    report_keys = (
+        "schema_version", "started_at", "ended_at", "complete", "result",
+        "selected", "revision", "dirty", "host", "boots", "vgate_only",
+        "counts", "members",
+    )
+    missing = [key for key in report_keys if key not in report]
+    if missing:
+        raise ValueError(f"report missing required keys: {', '.join(missing)}")
+    if not isinstance(report.get("members"), list):
+        raise ValueError("members must be a list")
+    migrated = copy.deepcopy(report)
+    for index, member in enumerate(migrated["members"], 1):
+        where = f"members[{index}]"
+        if not isinstance(member, dict):
+            raise ValueError(f"{where} must be an object")
+        if "result" not in member:
+            raise ValueError(f"{where} missing required keys: result")
+        legacy_result = member.pop("result")
+        if legacy_result not in {"running", "pass", "fail", "partial"}:
+            raise ValueError(f"{where}.result is not known")
+        rc = member.get("rc")
+        if rc is None and legacy_result != "running":
+            raise ValueError(f"{where} is unfinished but result is not running")
+        if rc == 0:
+            expected = "partial" if member.get("vgate_only") is not None else "pass"
+            if legacy_result != expected:
+                raise ValueError(f"{where} has rc 0 but result is not {expected}")
+        if rc not in (None, 0) and legacy_result != "fail":
+            raise ValueError(f"{where} has a nonzero rc but is not fail")
+        if rc is None:
+            member["verdict"] = None
+        elif rc == 0:
+            member["verdict"] = "partial" if member.get("vgate_only") is not None else "pass"
+        else:
+            member["verdict"] = "fail"
+    migrated["schema_version"] = SCHEMA_VERSION
+    migrated["migrated_from_schema_version"] = LEGACY_SCHEMA_VERSION
+    refresh_counts(migrated)
+    return migrated
+
+
+def coerce_report(report):
+    if not isinstance(report, dict):
+        raise ValueError("report must be an object")
+    version = report.get("schema_version")
+    if version == SCHEMA_VERSION:
+        return report
+    if version == LEGACY_SCHEMA_VERSION:
+        return migrate_legacy_report(report)
+    raise ValueError(f"schema_version must be {SCHEMA_VERSION} (or {LEGACY_SCHEMA_VERSION} for a legacy report)")
+
+
+def normalize_report(report):
+    report = coerce_report(report)
+    validate_current_report(report)
+    return report
+
+
+def validate_report(report):
+    normalize_report(report)
 
 def seconds_text(value):
     return "—" if value is None else f"{value:.3f}"
@@ -220,14 +298,21 @@ def env_text(value, empty):
     return empty if value is None else f"`{value}`"
 
 
+def verdict_text(value):
+    return "running" if value is None else value
+
+
 def markdown_summary(report):
-    validate_report(report)
+    report = normalize_report(report)
     members = sorted(
         report["members"],
         key=lambda member: member["wall_seconds"] if member["wall_seconds"] is not None else -1,
         reverse=True,
     )
-    failed = [member for member in members if member["rc"] not in (None, 0)]
+    nonpass = [
+        member for member in members
+        if member["verdict"] in {"fail", "blocked-prereq", "runner-error"}
+    ]
     counts = report["counts"]
     host = report["host"]
     lines = [
@@ -249,45 +334,48 @@ def markdown_summary(report):
         ]
     lines += [
         f"Result: `{report['result']}`; selected {counts['selected']}, "
-        f"passed {counts['passed']}, failed {counts['failed']}, unfinished {counts['unfinished']}.",
+        f"pass {counts['pass']}, fail {counts['fail']}, "
+        f"blocked-prereq {counts['blocked-prereq']}, "
+        f"runner-error {counts['runner-error']}, partial {counts['partial']}, "
+        f"unfinished {counts['unfinished']}.",
         "",
-        "| Member (slowest first) | Seq | Kind | Wall seconds | rc | Result | BOOTS | VGATE_ONLY | Started | Ended |",
+        "| Member (slowest first) | Seq | Kind | Wall seconds | rc | Verdict | BOOTS | VGATE_ONLY | Started | Ended |",
         "| --- | ---: | --- | ---: | ---: | --- | --- | --- | --- | --- |",
     ]
     for member in members:
         lines.append(
             f"| {member['id']} | {member['sequence']} | {member['kind']} | "
             f"{seconds_text(member['wall_seconds'])} | {code_text(member['rc'])} | "
-            f"{member['result']} | {member['boots'] or 'default'} | "
+            f"{verdict_text(member['verdict'])} | {member['boots'] or 'default'} | "
             f"{member['vgate_only'] or '—'} | {member['started_at']} | "
             f"{member['ended_at'] or '—'} |"
         )
     lines += [
         "",
-        "### Failed members",
+        "### Non-pass members",
         "",
-        "| Member | Seq | Kind | Wall seconds | rc | Started | Ended |",
-        "| --- | ---: | --- | ---: | ---: | --- | --- |",
+        "| Member | Seq | Kind | Wall seconds | rc | Verdict | Started | Ended |",
+        "| --- | ---: | --- | ---: | ---: | --- | --- | --- |",
     ]
-    for member in failed:
+    for member in nonpass:
         lines.append(
             f"| {member['id']} | {member['sequence']} | {member['kind']} | "
             f"{seconds_text(member['wall_seconds'])} | {code_text(member['rc'])} | "
-            f"{member['started_at']} | {member['ended_at'] or '—'} |"
+            f"{member['verdict']} | {member['started_at']} | {member['ended_at'] or '—'} |"
         )
-    if not failed:
-        lines.append("| — | — | — | — | — | — | — |")
+    if not nonpass:
+        lines.append("| — | — | — | — | — | — | — | — |")
     lines.append("")
     return "\n".join(lines)
-
 
 def report_path(directory):
     return Path(directory) / REPORT_NAME
 
 
 def save(report, directory):
+    report = coerce_report(report)
     refresh_counts(report)
-    validate_report(report)
+    validate_current_report(report)
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     report_temporary = directory / "report.json.tmp"
@@ -303,8 +391,20 @@ def load(directory):
         report = json.loads(report_path(directory).read_text())
     except FileNotFoundError as error:
         raise ValueError(f"report not found: {error.filename}") from None
-    validate_report(report)
-    return report
+    return normalize_report(report)
+
+
+def publish_latest(directory, run_id):
+    if not run_id or run_id in {".", ".."} or "/" in run_id:
+        raise ValueError("run id must be a single relative path component")
+    directory = Path(directory)
+    temporary = directory / f".latest.{os.getpid()}"
+    try:
+        temporary.unlink(missing_ok=True)
+        os.symlink(run_id, temporary)
+        os.replace(temporary, directory / "latest")
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def initialize(directory, selected):
@@ -344,7 +444,7 @@ def run_member(directory, sequence, member_id, kind, command):
         "sequence": sequence,
         "id": member_id,
         "kind": kind,
-        "result": "running",
+        "verdict": None,
         "rc": None,
         "started_at": utc_now(),
         "ended_at": None,
@@ -372,10 +472,7 @@ def run_member(directory, sequence, member_id, kind, command):
     wall = time.monotonic() - start
     rc = shell_status(returncode)
     member["rc"] = rc
-    if rc == 0:
-        member["result"] = "partial" if member["vgate_only"] is not None else "pass"
-    else:
-        member["result"] = "fail"
+    member["verdict"] = verdict_for_rc(rc, member["vgate_only"])
     member["ended_at"] = utc_now()
     member["wall_seconds"] = wall
     save(report, directory)
@@ -387,7 +484,13 @@ def finish(directory):
     report["ended_at"] = utc_now()
     report["complete"] = True
     refresh_counts(report)
-    passing = report["counts"]["failed"] == 0 and report["counts"]["unfinished"] == 0
+    counts = report["counts"]
+    passing = (
+        counts["fail"] == 0
+        and counts["blocked-prereq"] == 0
+        and counts["runner-error"] == 0
+        and counts["unfinished"] == 0
+    )
     result = "pass" if passing else "fail"
     if report["vgate_only"] is not None:
         result = f"partial-{result}"
@@ -407,6 +510,9 @@ def main():
     run.add_argument("member_id")
     run.add_argument("kind", choices=sorted(MEMBER_KINDS))
     run.add_argument("command", nargs=argparse.REMAINDER)
+    latest = actions.add_parser("publish-latest", help="atomically point latest at a run id")
+    latest.add_argument("directory")
+    latest.add_argument("run_id")
     for name in ("finish", "summary", "validate"):
         action = actions.add_parser(name)
         action.add_argument("directory")
@@ -426,6 +532,9 @@ def main():
         return run_member(args.directory, args.sequence, args.member_id, args.kind, command)
     if args.action == "finish":
         finish(args.directory)
+        return 0
+    if args.action == "publish-latest":
+        publish_latest(args.directory, args.run_id)
         return 0
     report = load(args.directory)
     if args.action == "summary":
