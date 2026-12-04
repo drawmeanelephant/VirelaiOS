@@ -36,8 +36,11 @@ package ical
 // accept-preserve means the bounded model carries the occurrence-shaping or
 // store-visible value (or, for VERSION/CALSCALE, preserves it as the fixed
 // constraint under which the model is interpreted). accept-skip means the
-// value is deliberately not round-tripped. A property whose accepted grammar
-// is conditional says so in reason; unsupported values use refusal.
+// value is deliberately not round-tripped and never interpreted, so even a
+// foreign VALUE parameter on it cannot change the occurrence set. STATUS is
+// the one conditional skip: its value must remain the status grammar so
+// CANCELLED can refuse. A property whose accepted grammar is conditional
+// says so in reason; unsupported values use refusal.
 
 type propertyDisposition uint8
 

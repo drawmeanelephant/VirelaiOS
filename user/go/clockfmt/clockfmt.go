@@ -292,32 +292,57 @@ func Wall(c Civil) int64 {
 		int64(c.Hour)*3600 + int64(c.Minute)*60 + int64(c.Second)
 }
 
-// Epoch resolves civil seconds wall in zone z to a Unix instant. A fixed
-// zone is exact. For a named zone every representable offset is tested and
-// a repeated wall time resolves to its earliest instant; a wall time the
-// spring transition skips resolves to the transition instant itself, the
-// first honest instant at or after the requested civil time.
-func Epoch(wall int64, z Zone) int64 {
+// WallResolution classifies how one civil wall reading resolves in a zone.
+// Unique times have one instant; ambiguous repeated times have more than one
+// and use the earliest consistently; nonexistent spring-gap times have none.
+type WallResolution uint8
+
+const (
+	WallUnique WallResolution = iota
+	WallAmbiguous
+	WallNonexistent
+)
+
+// ResolveEpoch resolves civil seconds wall in zone z and reports whether
+// that wall reading exists. The returned epoch remains the total fallback
+// Epoch has always used: earliest instant for an ambiguous wall, transition
+// instant for a nonexistent wall. Calendar recurrence code uses the
+// resolution to avoid aliasing a nonexistent wall onto that real instant.
+func ResolveEpoch(wall int64, z Zone) (int64, WallResolution) {
 	if !isNamed(z) {
-		return wall - int64(z)
+		return wall - int64(z), WallUnique
 	}
 	iz := named(z)
 	offs := [2]int64{int64(iz.stdOff), int64(iz.dstOff)}
+	noffs := 1
+	if offs[1] != offs[0] {
+		noffs = 2
+	}
 	best := int64(0)
-	found := false
-	for _, off := range offs {
+	found := 0
+	for _, off := range offs[:noffs] {
 		e := wall - off
-		if Offset(e, z) == off && (!found || e < best) {
-			best, found = e, true
+		if Offset(e, z) == off && (found == 0 || e < best) {
+			best = e
+		}
+		if Offset(e, z) == off {
+			found++
 		}
 	}
-	if found {
-		return best
+	if found == 1 {
+		return best, WallUnique
 	}
-	// No offset maps back to this wall: it is inside a forward-jump gap.
-	// Find the transition whose wall interval contains it. Adjacent years
-	// cover a wall near New Year whose transition belongs to the neighbouring
-	// standard-time year.
+	if found > 1 {
+		return best, WallAmbiguous
+	}
+	return gapEpoch(wall, z, iz), WallNonexistent
+}
+
+// gapEpoch is Epoch's fallback for a wall reading no offset maps back to:
+// the transition instant whose skipped wall interval contains it.
+func gapEpoch(wall int64, z Zone, iz *ianaZone) int64 {
+	// Adjacent years cover a wall near New Year whose transition belongs to
+	// the neighbouring standard-time year.
 	y, _, _ := civilFromDays(floorDiv(wall+int64(iz.stdOff), 86400))
 	for yy := y - 1; yy <= y+1; yy++ {
 		for _, tr := range []struct {
@@ -343,6 +368,16 @@ func Epoch(wall int64, z Zone) int64 {
 	for i := 0; i < 4; i++ {
 		e = wall - Offset(e, z)
 	}
+	return e
+}
+
+// Epoch resolves civil seconds wall in zone z to a Unix instant. A fixed
+// zone is exact. For a named zone a repeated wall time resolves to its
+// earliest instant; a wall time the spring transition skips resolves to the
+// transition instant itself. That is a scheduling fallback, not proof that
+// the civil time exists; callers comparing calendar values use ResolveEpoch.
+func Epoch(wall int64, z Zone) int64 {
+	e, _ := ResolveEpoch(wall, z)
 	return e
 }
 

@@ -273,6 +273,245 @@ func TestExDateCanonicalTemporalIdentity(t *testing.T) {
 	}
 }
 
+func TestUnsupportedValueParametersRefuse(t *testing.T) {
+	base := "DTSTART:20270618T100000Z\r\n"
+	cases := []struct {
+		name string
+		body string
+		why  string
+	}{
+		{"dtstart-period", "DTSTART;VALUE=PERIOD:20270618T100000Z\r\n", "dtstart"},
+		{"dtstart-uri-date-shape", "DTSTART;VALUE=URI:20270618\r\n", "dtstart"},
+		{"dtstart-date-value-with-time", "DTSTART;VALUE=DATE:20270618T100000Z\r\n", "dtstart"},
+		{"dtstart-datetime-value-with-date", "DTSTART;VALUE=DATE-TIME:20270618\r\n", "dtstart"},
+		{"dtend-period", base + "DTEND;VALUE=PERIOD:20270618T110000Z\r\n", "dtend"},
+		{"exdate-uri", base + "EXDATE;VALUE=URI:20270619T100000Z\r\n", "exdate"},
+		{"rrule-value", base + "RRULE;VALUE=URI:FREQ=DAILY\r\n", "rrule"},
+		{"summary-value", base + "SUMMARY;VALUE=URI:https://example.com/summary\r\n", "property"},
+		{"extension-value", base + "X-VIRELAI-NEXT;VALUE=INTEGER:1\r\n", "x-virelai"},
+	}
+	for _, c := range cases {
+		r, ok := Parse([]byte(cal(evt(c.body))))
+		if !ok || len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != c.why {
+			t.Errorf("%s: events=%d refusals=%+v, want %s", c.name, len(r.Events), r.Refusals, c.why)
+		}
+	}
+}
+
+func TestValueDomainsOnConsumedProperties(t *testing.T) {
+	good := cal(evt(
+		"DTSTART;VALUE=DATE-TIME:20270618T100000Z\r\n" +
+			"DTEND;VALUE=DATE-TIME:20270618T110000Z\r\n" +
+			"SUMMARY;VALUE=TEXT:typed text\r\n" +
+			"STATUS;VALUE=TEXT:CONFIRMED\r\n" +
+			"RRULE;VALUE=RECUR:FREQ=DAILY;COUNT=2\r\n" +
+			"EXDATE;VALUE=DATE-TIME:20270619T100000Z\r\n"))
+	r, ok := Parse([]byte(good))
+	if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 {
+		t.Fatalf("explicit DATE-TIME stamps: r=%+v ok=%v", r, ok)
+	}
+
+	cases := []struct {
+		name string
+		doc  string
+		why  string
+	}{
+		{"duplicate-value", cal(evt("DTSTART;VALUE=DATE-TIME;VALUE=DATE-TIME:20270618T100000Z\r\n")), "dtstart"},
+		{"status-value", cal(evt("DTSTART:20270618T100000Z\r\nSTATUS;VALUE=URI:CONFIRMED\r\n")), "status"},
+		{"version-value", "BEGIN:VCALENDAR\r\nVERSION;VALUE=URI:2.0\r\n" + evt("DTSTART:20270618T100000Z\r\n") + "END:VCALENDAR\r\n", "version"},
+		{"calscale-value", "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nCALSCALE;VALUE=URI:GREGORIAN\r\n" + evt("DTSTART:20270618T100000Z\r\n") + "END:VCALENDAR\r\n", "calscale"},
+	}
+	for _, c := range cases {
+		r, ok := Parse([]byte(c.doc))
+		if !ok || len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != c.why {
+			t.Errorf("%s: events=%d refusals=%+v ok=%v, want %s", c.name, len(r.Events), r.Refusals, ok, c.why)
+		}
+	}
+
+	for _, meta := range []string{
+		"ATTACH;VALUE=BINARY:AAEC",
+		"DESCRIPTION;VALUE=URI:https://example.com/description",
+	} {
+		r, ok := Parse([]byte(cal(evt("DTSTART:20270618T100000Z\r\n" + meta + "\r\n"))))
+		if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 {
+			t.Errorf("occurrence-neutral skipped %s: events=%d refusals=%+v", meta, len(r.Events), r.Refusals)
+		}
+	}
+}
+
+func TestMalformedStructureRefuses(t *testing.T) {
+	version := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"
+	start := "DTSTART:20270618T100000Z\r\n"
+	cases := []struct {
+		name string
+		doc  string
+	}{
+		{"missing-end-vcalendar", version + evt(start)},
+		{"unclosed-vevent", version + "BEGIN:VEVENT\r\n" + start + "END:VCALENDAR\r\n"},
+		{"eof-inside-vevent", version + "BEGIN:VEVENT\r\n" + start},
+		{"mismatched-nested-end", version + "BEGIN:VEVENT\r\n" + start + "BEGIN:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"},
+		{"nested-vevent", version + "BEGIN:VEVENT\r\n" + start + "BEGIN:VEVENT\r\n" + start + "END:VEVENT\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"},
+		{"direct-valarm", version + "BEGIN:VALARM\r\nEND:VALARM\r\n" + evt(start) + "END:VCALENDAR\r\n"},
+		{"vtimezone-inside-vevent", version + "BEGIN:VEVENT\r\n" + start + "BEGIN:VTIMEZONE\r\nEND:VTIMEZONE\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"},
+		{"unopened-end-in-calendar", version + "END:VEVENT\r\n" + evt(start) + "END:VCALENDAR\r\n"},
+		{"unwrapped-vevent", "BEGIN:VEVENT\r\n" + start + "END:VEVENT\r\n"},
+		{"unopened-end-before-calendar", "END:VEVENT\r\n" + cal(evt(start))},
+		{"unopened-end-after-calendar", cal(evt(start)) + "END:VCALENDAR\r\n"},
+		{"trailing-property", cal(evt(start)) + "X-WR-CALNAME:Home\r\n"},
+		{"blank-line-in-calendar", version + "\r\n" + evt(start) + "END:VCALENDAR\r\n"},
+	}
+	for _, c := range cases {
+		r, ok := Parse([]byte(c.doc))
+		if !ok || r.Total == 0 || len(r.Events) != 0 || len(r.Refusals) != r.Total {
+			t.Errorf("%s: r=%+v ok=%v, want structural refusals and no accepted events", c.name, r, ok)
+			continue
+		}
+		for i, rf := range r.Refusals {
+			if rf.Why != "structure" {
+				t.Errorf("%s refusal %d = %q, want structure", c.name, i, rf.Why)
+			}
+		}
+	}
+}
+
+func TestDSTGapExDateNeverMatches(t *testing.T) {
+	doc := cal(evt(
+		"DTSTART;TZID=America/New_York:20270307T030000\r\n" +
+			"RRULE:FREQ=DAILY;COUNT=10\r\n" +
+			"EXDATE;TZID=America/New_York:20270314T023000\r\n"))
+	r, ok := Parse([]byte(doc))
+	if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 {
+		t.Fatalf("r=%+v ok=%v", r, ok)
+	}
+	occ, trunc := Expand(r.Events[0], 0, wallOf(2027, 4, 1, 0, 0), clockfmt.UTC, 16)
+	if trunc || len(occ) != 10 {
+		t.Fatalf("occ=%+v len=%d trunc=%v, want all ten occurrences", occ, len(occ), trunc)
+	}
+	want := wallOf(2027, 3, 14, 3, 0)
+	found := false
+	for _, o := range occ {
+		if o.Wall == want {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("nonexistent EXDATE removed valid 2027-03-14 03:00 occurrence: %+v", occ)
+	}
+}
+
+func TestNonexistentExDateDoesNotAliasTransitionInstant(t *testing.T) {
+	doc := cal(evt(
+		"DTSTART;TZID=America/New_York:20270307T030000\r\n" +
+			"RRULE:FREQ=DAILY;COUNT=10\r\n" +
+			"EXDATE;TZID=America/New_York:20270314T023000\r\n" +
+			"EXDATE:20270314T070000Z\r\n"))
+	r, ok := Parse([]byte(doc))
+	if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 {
+		t.Fatalf("r=%+v ok=%v", r, ok)
+	}
+	if len(r.Events[0].ExDates) != 2 {
+		t.Fatalf("EXDATE canonicalization aliased the gap wall onto the transition instant: %+v", r.Events[0].ExDates)
+	}
+}
+
+func TestNonexistentFloatingExDateUsesTheParseZone(t *testing.T) {
+	doc := cal(evt(
+		"DTSTART:20270307T023000\r\n" +
+			"RRULE:FREQ=DAILY;COUNT=4\r\n" +
+			"EXDATE;TZID=America/New_York:20270314T023000\r\n" +
+			"EXDATE:20270314T023000\r\n"))
+	ny, okZone := clockfmt.Parse("America/New_York")
+	if !okZone {
+		t.Fatal("America/New_York missing from curated zones")
+	}
+	r, ok := ParseInZone([]byte(doc), ny)
+	if !ok || len(r.Events) != 1 || len(r.Events[0].ExDates) != 1 {
+		t.Fatalf("New York nonexistent floating alias: r=%+v ok=%v", r, ok)
+	}
+	r, ok = ParseInZone([]byte(doc), clockfmt.UTC)
+	if !ok || len(r.Events) != 1 || len(r.Events[0].ExDates) != 2 {
+		t.Fatalf("UTC distinct nonexistent floating exception: r=%+v ok=%v", r, ok)
+	}
+}
+
+func TestDSTGapOccurrencesNeverOccur(t *testing.T) {
+	ev := Event{Start: Stamp{Wall: wallOf(2027, 3, 12, 2, 30), TZID: "America/New_York"}, HasStart: true,
+		Rule: Rule{Freq: FreqDaily}}
+	occ, trunc := Expand(ev, 0, wallOf(2027, 3, 18, 0, 0), clockfmt.UTC, 16)
+	if trunc {
+		t.Fatalf("expansion truncated: %+v", occ)
+	}
+	gapWall := wallOf(2027, 3, 14, 2, 30)
+	for _, o := range occ {
+		if o.Wall == gapWall {
+			t.Fatalf("nonexistent recurrence wall produced an occurrence: %+v", occ)
+		}
+	}
+	for _, want := range []int64{wallOf(2027, 3, 13, 2, 30), wallOf(2027, 3, 15, 2, 30)} {
+		found := false
+		for _, o := range occ {
+			if o.Wall == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("existing neighbor wall %d missing from %+v", want, occ)
+		}
+	}
+}
+
+func TestDSTGapCountCountsOnlyExistingOccurrences(t *testing.T) {
+	ev := Event{Start: Stamp{Wall: wallOf(2027, 3, 13, 2, 30), TZID: "America/New_York"}, HasStart: true,
+		Rule: Rule{Freq: FreqDaily, Count: 3}}
+	occ, trunc := Expand(ev, 0, wallOf(2027, 3, 20, 0, 0), clockfmt.UTC, 8)
+	if trunc || len(occ) != 3 {
+		t.Fatalf("occ=%+v trunc=%v", occ, trunc)
+	}
+	for i, want := range []int64{wallOf(2027, 3, 13, 2, 30), wallOf(2027, 3, 15, 2, 30), wallOf(2027, 3, 16, 2, 30)} {
+		if occ[i].Wall != want {
+			t.Fatalf("occurrence %d wall=%d, want %d in %+v", i, occ[i].Wall, want, occ)
+		}
+	}
+}
+
+func TestDSTAmbiguousWallUsesFirstInstantConsistently(t *testing.T) {
+	ev := Event{Start: Stamp{Wall: wallOf(2027, 11, 6, 1, 30), TZID: "America/New_York"}, HasStart: true,
+		Rule: Rule{Freq: FreqDaily}}
+	occ, trunc := Expand(ev, wallOf(2027, 11, 6, 0, 0), wallOf(2027, 11, 9, 0, 0), clockfmt.UTC, 8)
+	if trunc || len(occ) != 3 {
+		t.Fatalf("occ=%+v trunc=%v", occ, trunc)
+	}
+	ambiguous := wallOf(2027, 11, 7, 1, 30)
+	firstInstant := wallOf(2027, 11, 7, 5, 30)
+	found := false
+	for _, o := range occ {
+		if o.Wall == ambiguous {
+			found = true
+			if o.At != firstInstant {
+				t.Fatalf("ambiguous occurrence at=%d, want earliest instant %d", o.At, firstInstant)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("ambiguous wall occurrence missing: %+v", occ)
+	}
+	ev.ExDates = []Stamp{{Wall: ambiguous, TZID: "America/New_York"}}
+	occ, trunc = Expand(ev, wallOf(2027, 11, 6, 0, 0), wallOf(2027, 11, 9, 0, 0), clockfmt.UTC, 8)
+	if trunc || len(occ) != 2 {
+		t.Fatalf("ambiguous EXDATE occ=%+v trunc=%v", occ, trunc)
+	}
+	for _, o := range occ {
+		if o.Wall == ambiguous {
+			t.Fatalf("ambiguous EXDATE did not remove the matching first occurrence: %+v", occ)
+		}
+	}
+	ev.ExDates = []Stamp{{Wall: wallOf(2027, 11, 7, 6, 30), UTC: true}}
+	occ, trunc = Expand(ev, wallOf(2027, 11, 6, 0, 0), wallOf(2027, 11, 9, 0, 0), clockfmt.UTC, 8)
+	if trunc || len(occ) != 3 {
+		t.Fatalf("second-instant EXDATE occ=%+v trunc=%v", occ, trunc)
+	}
+}
+
 func TestSingularEventPropertiesRefuseDuplicates(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -454,6 +693,31 @@ func TestMixedFileHonoursPrefix(t *testing.T) {
 	}
 	if r.Events[0].Summary != "one" || r.Events[1].Summary != "two" || r.Events[1].Rule.Freq != FreqDaily {
 		t.Fatalf("events=%+v", r.Events)
+	}
+}
+
+func TestSequentialWellFormedObjectsRemainIndependent(t *testing.T) {
+	one := cal(evt("DTSTART:20270615T143000Z\r\nSUMMARY:one\r\n"))
+	two := cal(evt("DTSTART:20270616T143000Z\r\nSUMMARY:two\r\n"))
+	r, ok := Parse([]byte(one + two))
+	if !ok || r.Total != 2 || len(r.Events) != 2 || len(r.Refusals) != 0 ||
+		r.Events[0].Summary != "one" || r.Events[1].Summary != "two" {
+		t.Fatalf("r=%+v ok=%v", r, ok)
+	}
+}
+
+func TestIndependentComponentsSkipWhole(t *testing.T) {
+	doc := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n" +
+		"BEGIN:VTIMEZONE\r\nTZID:America/New_York\r\n" +
+		"BEGIN:STANDARD\r\nDTSTART:19701101T020000\r\nTZOFFSETFROM:-0400\r\nTZOFFSETTO:-0500\r\nEND:STANDARD\r\n" +
+		"END:VTIMEZONE\r\n" +
+		"BEGIN:VTODO\r\nUID:todo@example.com\r\nBEGIN:VALARM\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\nEND:VTODO\r\n" +
+		"BEGIN:X-EXPORTER-COMP\r\nX-NEUTRAL:value\r\nEND:X-EXPORTER-COMP\r\n" +
+		evt("DTSTART:20270615T143000Z\r\nSUMMARY:component test\r\n") +
+		"END:VCALENDAR\r\n"
+	r, ok := Parse([]byte(doc))
+	if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 || r.Events[0].Summary != "component test" {
+		t.Fatalf("r=%+v ok=%v", r, ok)
 	}
 }
 

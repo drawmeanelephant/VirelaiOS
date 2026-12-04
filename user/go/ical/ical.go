@@ -3,8 +3,12 @@
 // timed floating/UTC/TZID stamps, all-day dates, DAILY/WEEKLY/MONTHLY
 // recurrence with the bounded BYDAY/BYMONTHDAY/COUNT/UNTIL subset, and
 // EXDATE. Shapes outside the subset are complete-event refusals with a
-// named why; exporter noise such as UID, DTSTAMP, ATTENDEE, VALARM and
-// VTIMEZONE is skipped by shape, never half-parsed.
+// named why; malformed component structure is the structural refusal rather
+// than a dropped or normalized block. Structure is strict at the boundary it
+// corrupts: a malformed object refuses that object's events, and component
+// structure outside any object refuses the stream. Exporter noise such as
+// UID, DTSTAMP, ATTENDEE, VALARM and VTIMEZONE is skipped by shape, never
+// half-parsed.
 //
 // Stamps carry Wall: the civil reading expressed as if UTC. Wall only
 // becomes an epoch through a zone — UTC for a Z stamp, the named zone for
@@ -105,6 +109,7 @@ type calendarObject struct {
 	events       []Event
 	refusals     []Refusal
 	why          string
+	structure    bool
 	versionSeen  bool
 	calscaleSeen bool
 }
@@ -115,7 +120,7 @@ type calendarObject struct {
 // store. PRODID is occurrence-neutral exporter identity. Every other direct
 // property — including unknown calendar-level extensions — is ambiguous at
 // object scope and refuses the object's events as calendar-property.
-func (obj *calendarObject) parseCalendarProperty(name, value string) {
+func (obj *calendarObject) parseCalendarProperty(name, params, value string) {
 	if obj.why != "" {
 		return
 	}
@@ -128,12 +133,12 @@ func (obj *calendarObject) parseCalendarProperty(name, value string) {
 	case "METHOD":
 		obj.why = "method"
 	case "VERSION":
-		if obj.versionSeen || strings.TrimSpace(value) != "2.0" {
+		if obj.versionSeen || !valueDomain(params, "TEXT") || strings.TrimSpace(value) != "2.0" {
 			obj.why = "version"
 		}
 		obj.versionSeen = true
 	case "CALSCALE":
-		if obj.calscaleSeen || !strings.EqualFold(strings.TrimSpace(value), "GREGORIAN") {
+		if obj.calscaleSeen || !valueDomain(params, "TEXT") || !strings.EqualFold(strings.TrimSpace(value), "GREGORIAN") {
 			obj.why = "calscale"
 		}
 		obj.calscaleSeen = true
@@ -148,6 +153,9 @@ func (obj *calendarObject) parseCalendarProperty(name, value string) {
 // problem itself: without it the bytes may be a different calendar version,
 // so the bounded decoder refuses rather than guessing RFC 5545.
 func (obj *calendarObject) refusalWhy() string {
+	if obj.structure {
+		return "structure"
+	}
 	if obj.why != "" {
 		return obj.why
 	}
@@ -165,15 +173,18 @@ func (r *Result) flush(obj *calendarObject) {
 	if !obj.open {
 		return
 	}
+	room := MaxEvents - len(r.Events) - len(r.Refusals)
 	if why := obj.refusalWhy(); why != "" {
-		n := len(obj.events) + len(obj.refusals)
+		n := obj.total
+		if n > room {
+			n = room
+		}
 		obj.events = nil
 		obj.refusals = make([]Refusal, n)
 		for i := range obj.refusals {
 			obj.refusals[i].Why = why
 		}
 	}
-	room := MaxEvents - len(r.Events) - len(r.Refusals)
 	for _, ev := range obj.events {
 		if room == 0 {
 			break
@@ -196,6 +207,30 @@ func processedCount(r *Result, obj *calendarObject) int {
 	return len(r.Events) + len(r.Refusals) + len(obj.events) + len(obj.refusals)
 }
 
+// misplacedComponent is the component-placement half of structure: VEVENT
+// and the independent non-event components are direct VCALENDAR children,
+// VALARM belongs inside VEVENT/VTODO, STANDARD/DAYLIGHT inside VTIMEZONE,
+// and leaf components do not nest. Unknown X components are top-level
+// extensions; inside another component their neutrality cannot be proven.
+func misplacedComponent(component string, stack []string) bool {
+	if len(stack) == 0 {
+		switch component {
+		case "VEVENT", "VTODO", "VJOURNAL", "VFREEBUSY", "VTIMEZONE":
+			return false
+		}
+		return !strings.HasPrefix(component, "X-")
+	}
+	top := stack[len(stack)-1]
+	switch top {
+	case "VEVENT", "VTODO":
+		return component != "VALARM"
+	case "VTIMEZONE":
+		return component != "STANDARD" && component != "DAYLIGHT"
+	default:
+		return true
+	}
+}
+
 // Parse decodes b as a VCALENDAR with UTC as the reference zone for
 // floating-time identity. ok=false means the bytes are not a vcalendar at
 // all (no VEVENT inside); individual unsupported events are refusals,
@@ -211,81 +246,190 @@ func Parse(b []byte) (Result, bool) {
 func ParseInZone(b []byte, local clockfmt.Zone) (Result, bool) {
 	var r Result
 	var obj calendarObject
-	inCal, inEvt, depth := false, false, 0
+	inCal := false
+	var stack []string
+	var orphanStack []string
+	streamStructure := false
 	var cur *Event
 	var curSeen map[string]bool
+
+	resetObject := func() {
+		obj = calendarObject{}
+		stack = nil
+		cur = nil
+		curSeen = nil
+	}
+	appendStreamRefusal := func() {
+		if len(r.Events)+len(r.Refusals) < MaxEvents {
+			r.Refusals = append(r.Refusals, Refusal{Why: "structure"})
+		}
+	}
+	closeEvent := func() {
+		if cur == nil {
+			return
+		}
+		if !cur.HasStart {
+			obj.refusals = append(obj.refusals, Refusal{Why: "dtstart"})
+		} else if why := validateEvent(cur); why != "" {
+			obj.refusals = append(obj.refusals, Refusal{Why: why})
+		} else {
+			cur.ExDates = canonicalizeExDates(cur.ExDates, local)
+			obj.events = append(obj.events, *cur)
+		}
+		cur = nil
+		curSeen = nil
+	}
+
 	for _, ln := range lines(b) {
 		name, params, value := prop(ln)
 		switch name {
 		case "BEGIN":
 			component := strings.ToUpper(value)
-			if component == "VCALENDAR" {
+			if component == "" {
 				if inCal {
-					r.flush(&obj)
+					obj.structure = true
+				} else {
+					streamStructure = true
 				}
-				inCal, inEvt, depth = true, false, 0
-				cur = nil
-				obj = calendarObject{open: true}
 				continue
 			}
 			if !inCal {
+				if len(orphanStack) == 0 && component == "VCALENDAR" {
+					inCal = true
+					obj = calendarObject{open: true}
+					stack = nil
+					cur = nil
+					curSeen = nil
+					continue
+				}
+				streamStructure = true
+				if component == "VEVENT" {
+					r.Total++
+					appendStreamRefusal()
+				}
+				orphanStack = append(orphanStack, component)
 				continue
 			}
-			depth++
-			if component == "VEVENT" && depth == 1 && !inEvt {
+			if component == "VCALENDAR" {
+				obj.structure = true
+				stack = append(stack, component)
+				continue
+			}
+			if misplacedComponent(component, stack) {
+				obj.structure = true
+			}
+			if component == "VEVENT" && len(stack) == 0 {
 				obj.total++
 				if processedCount(&r, &obj) < MaxEvents {
 					cur = &Event{}
 					curSeen = make(map[string]bool)
-					inEvt = true
 				}
 			}
+			stack = append(stack, component)
 		case "END":
 			component := strings.ToUpper(value)
-			if component == "VCALENDAR" {
+			if component == "" {
 				if inCal {
-					r.flush(&obj)
-					inCal, inEvt, depth = false, false, 0
-					cur = nil
-				}
-				continue
-			}
-			if !inCal || depth == 0 {
-				continue
-			}
-			if component == "VEVENT" && depth == 1 && inEvt && cur != nil {
-				if !cur.HasStart {
-					obj.refusals = append(obj.refusals, Refusal{Why: "dtstart"})
-				} else if why := validateEvent(cur); why != "" {
-					obj.refusals = append(obj.refusals, Refusal{Why: why})
+					obj.structure = true
 				} else {
-					cur.ExDates = canonicalizeExDates(cur.ExDates, local)
-					obj.events = append(obj.events, *cur)
+					streamStructure = true
 				}
-				cur = nil
-				inEvt = false
+				continue
 			}
-			depth--
+			if !inCal {
+				streamStructure = true
+				if len(orphanStack) == 0 {
+					continue
+				}
+				top := orphanStack[len(orphanStack)-1]
+				if component == top {
+					orphanStack = orphanStack[:len(orphanStack)-1]
+					continue
+				}
+				matched := -1
+				for i := len(orphanStack) - 1; i >= 0; i-- {
+					if orphanStack[i] == component {
+						matched = i
+						break
+					}
+				}
+				if matched >= 0 {
+					orphanStack = orphanStack[:matched]
+				}
+				continue
+			}
+			if component == "VCALENDAR" {
+				if len(stack) != 0 {
+					obj.structure = true
+				}
+				r.flush(&obj)
+				inCal = false
+				resetObject()
+				continue
+			}
+			if len(stack) == 0 {
+				obj.structure = true
+				continue
+			}
+			top := stack[len(stack)-1]
+			if component != top {
+				obj.structure = true
+				matched := -1
+				for i := len(stack) - 1; i >= 0; i-- {
+					if stack[i] == component {
+						matched = i
+						break
+					}
+				}
+				if matched >= 0 {
+					stack = stack[:matched]
+					if component == "VEVENT" && len(stack) == 0 {
+						cur = nil
+						curSeen = nil
+					}
+				}
+				continue
+			}
+			stack = stack[:len(stack)-1]
+			if component == "VEVENT" && len(stack) == 0 {
+				closeEvent()
+			}
 		default:
 			if !inCal {
+				streamStructure = true
 				continue
 			}
-			if depth == 0 {
-				obj.parseCalendarProperty(name, value)
+			if name == "" {
+				obj.structure = true
 				continue
 			}
-			if !inEvt || cur == nil || depth != 1 {
+			if len(stack) == 0 {
+				obj.parseCalendarProperty(name, params, value)
 				continue
 			}
-			if why := parseProp(cur, name, params, value, curSeen); why != "" {
-				obj.refusals = append(obj.refusals, Refusal{Why: why})
-				cur = nil
-				inEvt = false
+			if len(stack) == 1 && stack[0] == "VEVENT" && cur != nil {
+				if why := parseProp(cur, name, params, value, curSeen); why != "" {
+					obj.refusals = append(obj.refusals, Refusal{Why: why})
+					cur = nil
+					curSeen = nil
+				}
 			}
 		}
 	}
 	if inCal {
+		obj.structure = true
 		r.flush(&obj)
+	}
+	if len(orphanStack) != 0 {
+		streamStructure = true
+	}
+	if streamStructure {
+		n := len(r.Events) + len(r.Refusals)
+		r.Events = nil
+		r.Refusals = make([]Refusal, n)
+		for i := range r.Refusals {
+			r.Refusals[i].Why = "structure"
+		}
 	}
 	return r, r.Total > 0
 }
@@ -311,7 +455,7 @@ func parseProp(ev *Event, name, params, value string, seen map[string]bool) stri
 		}
 		st, why := stamp(params, value)
 		if why != "" {
-			return why
+			return stampRefusal(why, "dtstart")
 		}
 		ev.Start, ev.HasStart = st, true
 	case "DTEND":
@@ -320,16 +464,16 @@ func parseProp(ev *Event, name, params, value string, seen map[string]bool) stri
 		}
 		st, why := stamp(params, value)
 		if why != "" {
-			return why
+			return stampRefusal(why, "dtend")
 		}
 		ev.End, ev.HasEnd = st, true
 	case "SUMMARY":
-		if duplicate() {
+		if duplicate() || !valueDomain(params, "TEXT") {
 			return "property"
 		}
 		ev.Summary = unescape(value)
 	case "RRULE":
-		if ev.Rule.Freq != FreqNone {
+		if ev.Rule.Freq != FreqNone || !valueDomain(params, "RECUR") {
 			return "rrule"
 		}
 		ru, ok := parseRule(value)
@@ -344,6 +488,9 @@ func parseProp(ev *Event, name, params, value string, seen map[string]bool) stri
 		}
 		ev.ExDates = append(ev.ExDates, xs...)
 	case "STATUS":
+		if !valueDomain(params, "TEXT") {
+			return "status"
+		}
 		switch strings.ToUpper(value) {
 		case "TENTATIVE", "CONFIRMED":
 			// Non-cancelling status is descriptive: the occurrence set is unchanged.
@@ -351,7 +498,7 @@ func parseProp(ev *Event, name, params, value string, seen map[string]bool) stri
 			return "status"
 		}
 	case "X-VIRELAI-OFF":
-		if duplicate() {
+		if duplicate() || hasValueParameter(params) {
 			return "x-virelai"
 		}
 		switch strings.ToUpper(strings.TrimSpace(value)) {
@@ -363,7 +510,7 @@ func parseProp(ev *Event, name, params, value string, seen map[string]bool) stri
 			return "x-virelai"
 		}
 	case "X-VIRELAI-NEXT":
-		if duplicate() {
+		if duplicate() || hasValueParameter(params) {
 			return "x-virelai"
 		}
 		n, ok := parseUint(value)
@@ -372,7 +519,7 @@ func parseProp(ev *Event, name, params, value string, seen map[string]bool) stri
 		}
 		ev.NextAt, ev.HasNext = int64(n), true
 	case "X-VIRELAI-HHMM":
-		if duplicate() {
+		if duplicate() || hasValueParameter(params) {
 			return "x-virelai"
 		}
 		n, ok := parseUint(value)
@@ -655,42 +802,98 @@ func parseExDates(params, value string) ([]Stamp, bool) {
 	return out, len(out) > 0
 }
 
-// stamp parses a DTSTART/DTEND/EXDATE parameter+value pair. Unsupported or
-// unknown TZIDs name dtstart-tzid; date values are the all-day shape.
+// valueParameter extracts the one VALUE parameter a bounded property may
+// carry. Duplicate VALUE parameters are ambiguous even when their values agree.
+func valueParameter(params string) (valueType string, present, duplicate bool) {
+	for _, p := range strings.Split(params, ";") {
+		k, v, _ := strings.Cut(p, "=")
+		if strings.ToUpper(k) != "VALUE" {
+			continue
+		}
+		if present {
+			duplicate = true
+			continue
+		}
+		present = true
+		valueType = strings.ToUpper(v)
+	}
+	return valueType, present, duplicate
+}
+
+func hasValueParameter(params string) bool {
+	_, present, _ := valueParameter(params)
+	return present
+}
+
+// valueDomain reports whether params carries no VALUE parameter or one of
+// the grammatical types for the property. Duplicates are not a domain at
+// all: two type selectors cannot be interpreted honestly.
+func valueDomain(params string, allowed ...string) bool {
+	valueType, present, duplicate := valueParameter(params)
+	if duplicate {
+		return false
+	}
+	if !present {
+		return true
+	}
+	for _, x := range allowed {
+		if valueType == x {
+			return true
+		}
+	}
+	return false
+}
+
+// stampRefusal maps stamp-internal failure classes onto the property whose
+// value refused. DTSTART keeps its historical TZID-specific name; the other
+// properties already have property-level refusal names.
+func stampRefusal(why, property string) string {
+	if why == "tzid" && property == "dtstart" {
+		return "dtstart-tzid"
+	}
+	return property
+}
+
+// stamp parses a DTSTART/DTEND/EXDATE parameter+value pair. The VALUE
+// parameter selects the value domain before the digits are read: only the
+// grammatical DATE-TIME and DATE spellings are accepted, and an explicit type
+// must match the shape of the value. Unsupported or unknown TZIDs name tzid;
+// malformed digits name malformed.
 func stamp(params, value string) (Stamp, string) {
 	tzid := ""
-	valueType := ""
+	valueType, valueSeen, valueDuplicate := valueParameter(params)
+	if valueDuplicate {
+		return Stamp{}, "value"
+	}
+	if valueSeen && valueType != "DATE-TIME" && valueType != "DATE" {
+		return Stamp{}, "value"
+	}
 	for _, p := range strings.Split(params, ";") {
 		k, v, _ := strings.Cut(p, "=")
 		switch strings.ToUpper(k) {
 		case "":
 		case "TZID":
 			if tzid != "" || v == "" || !validTZID(v) {
-				return Stamp{}, "dtstart-tzid"
+				return Stamp{}, "tzid"
 			}
 			tzid = v
-		case "VALUE":
-			if valueType != "" {
-				return Stamp{}, "dtstart"
-			}
-			valueType = strings.ToUpper(v)
 		}
 	}
 	v := strings.TrimSpace(value)
 	if len(v) == 8 && digits(v) {
 		if valueType == "DATE-TIME" || tzid != "" {
-			return Stamp{}, "dtstart"
+			return Stamp{}, "value"
 		}
 		y, ok1 := ndigits(v[0:4], 4)
 		mo, ok2 := ndigits(v[4:6], 2)
 		d, ok3 := ndigits(v[6:8], 2)
 		if !ok1 || !ok2 || !ok3 || mo < 1 || mo > 12 || d < 1 || d > daysInMonth(y, mo) {
-			return Stamp{}, "dtstart"
+			return Stamp{}, "malformed"
 		}
 		return Stamp{Wall: daysFromCivil(y, mo, d) * 86400, Date: true}, ""
 	}
 	if valueType == "DATE" {
-		return Stamp{}, "all-day-shape"
+		return Stamp{}, "value"
 	}
 	utc := false
 	if strings.HasSuffix(v, "Z") || strings.HasSuffix(v, "z") {
@@ -698,7 +901,7 @@ func stamp(params, value string) (Stamp, string) {
 		v = v[:len(v)-1]
 	}
 	if len(v) != 15 || v[8] != 'T' {
-		return Stamp{}, "dtstart"
+		return Stamp{}, "malformed"
 	}
 	y, ok1 := ndigits(v[0:4], 4)
 	mo, ok2 := ndigits(v[4:6], 2)
@@ -709,7 +912,7 @@ func stamp(params, value string) (Stamp, string) {
 	if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 ||
 		mo < 1 || mo > 12 || d < 1 || d > daysInMonth(y, mo) ||
 		h > 23 || mi > 59 || s > 60 || (utc && tzid != "") {
-		return Stamp{}, "dtstart"
+		return Stamp{}, "malformed"
 	}
 	return Stamp{
 		Wall: daysFromCivil(y, mo, d)*86400 + int64(h)*3600 + int64(mi)*60 + int64(s),
@@ -952,7 +1155,10 @@ func escapeText(s string) (string, bool) {
 func lines(b []byte) []string {
 	raw := strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n")
 	out := make([]string, 0, len(raw))
-	for _, ln := range raw {
+	for i, ln := range raw {
+		if i == len(raw)-1 && ln == "" {
+			continue
+		}
 		ln = strings.TrimSuffix(ln, "\r")
 		if len(ln) > 0 && (ln[0] == ' ' || ln[0] == '\t') && len(out) > 0 {
 			out[len(out)-1] += ln[1:]

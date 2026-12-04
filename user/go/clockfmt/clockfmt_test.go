@@ -258,6 +258,38 @@ func TestOffsetAtInstant(t *testing.T) {
 	}
 }
 
+func TestResolveEpochClassifiesWallTimes(t *testing.T) {
+	berlin := mustParse(t, "Europe/Berlin")
+	uniqueWall := Wall(Civil{Year: 2026, Month: 3, Day: 29, Hour: 1, Minute: 30})
+	if epoch, resolution := ResolveEpoch(uniqueWall, berlin); resolution != WallUnique || epoch != Epoch(uniqueWall, berlin) {
+		t.Fatalf("unique resolution epoch=%d resolution=%d", epoch, resolution)
+	}
+	gapWall := Wall(Civil{Year: 2026, Month: 3, Day: 29, Hour: 2, Minute: 30})
+	if epoch, resolution := ResolveEpoch(gapWall, berlin); resolution != WallNonexistent || epoch != 1774746000 {
+		t.Fatalf("gap resolution epoch=%d resolution=%d, want nonexistent transition fallback", epoch, resolution)
+	}
+	repeatedWall := Wall(Civil{Year: 2026, Month: 10, Day: 25, Hour: 2, Minute: 30})
+	if epoch, resolution := ResolveEpoch(repeatedWall, berlin); resolution != WallAmbiguous || epoch != 1792888200 {
+		t.Fatalf("repeated resolution epoch=%d resolution=%d, want ambiguous earliest fallback", epoch, resolution)
+	}
+	if epoch, resolution := ResolveEpoch(uniqueWall, 5*3600+30*60); resolution != WallUnique || epoch != uniqueWall-(5*3600+30*60) {
+		t.Fatalf("fixed resolution epoch=%d resolution=%d", epoch, resolution)
+	}
+	moscow := mustParse(t, "Europe/Moscow")
+	if _, resolution := ResolveEpoch(uniqueWall, moscow); resolution != WallUnique {
+		t.Fatalf("no-DST named zone resolution=%d, want unique", resolution)
+	}
+	sydney := mustParse(t, "Australia/Sydney")
+	sydneyGap := Wall(Civil{Year: 2026, Month: 10, Day: 4, Hour: 2, Minute: 30})
+	if _, resolution := ResolveEpoch(sydneyGap, sydney); resolution != WallNonexistent {
+		t.Fatalf("southern spring gap resolution=%d, want nonexistent", resolution)
+	}
+	sydneyRepeated := Wall(Civil{Year: 2026, Month: 4, Day: 5, Hour: 2, Minute: 30})
+	if _, resolution := ResolveEpoch(sydneyRepeated, sydney); resolution != WallAmbiguous {
+		t.Fatalf("southern autumn repeated resolution=%d, want ambiguous", resolution)
+	}
+}
+
 // TestFixedOffsetsAreUnchanged is the regression guard the card asks for
 // explicitly: the sentinel range can never collide with a real offset, and
 // a hand-edited UTC±HH:MM still resolves, labels and formats exactly as it
