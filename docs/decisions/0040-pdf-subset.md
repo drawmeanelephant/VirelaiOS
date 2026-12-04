@@ -950,9 +950,13 @@ already admits.
   GOEDIT's fixed 8-pixel cell grid.
 - A non-ASCII rune is rasterized from the first bundled TrueType face
   whose cmap covers it, at an 8 px em. The 8-bit coverage mask is
-  thresholded at majority coverage (`alpha >= 128`) and converted to
-  solid integer rectangles. There is no alpha or antialiasing in the
-  PDF; the threshold is the whole representation rule.
+  thresholded at majority coverage (`alpha >= 128`), or at half the
+  mask's own peak when no pixel reaches majority, and converted to
+  solid integer rectangles. Small marks (U+3002, U+061B, combining
+  marks) peak below majority at 8 px and keep their strongest pixels;
+  a mask with no coverage at all is a blank glyph (a space) and draws
+  nothing. There is no alpha or antialiasing in the PDF; the threshold
+  is the whole representation rule.
 - Each Unicode Type 3 CharProc starts `8 0 minx miny maxx maxy d1` and
   otherwise uses only `re` and one final `f`. Glyph-space units are
   device pixels at the 8 px em; the font carries
@@ -964,15 +968,23 @@ already admits.
   or any other shaping engine; Hebrew and Arabic round-trip the runes
   in the order GOEDIT stores and displays their cells.
 - Unicode Type 3 fonts are subset per document. At most 15 such fonts
-  are emitted per document, each encoding up to 256 contiguous codes
-  from zero, so the document bound is 3,840 distinct non-ASCII glyphs.
-  Together with the legacy ASCII font this stays within the reader's
-  16-font-per-page bound. Crossing the distinct-glyph bound is the
-  writer refusal `glyph_budget`; it is never a silent substitution.
-- Only a rune no bundled face covers (or malformed input/control
-  input) may draw as the counted `?` substitution. GOEDIT names the
-  aggregate in its export/print marker as `subs=N`; the writer API also
-  returns the count per page.
+  are emitted per document, each encoding at most 16 contiguous codes
+  from zero, so the document bound is 240 distinct non-ASCII glyphs.
+  A font is not filled to the 256 codes Type 3 allows: the reader
+  validates every CharProc of every font a page names on every page
+  call, and its per-code lookups scan the whole `Differences` and
+  `CharProcs`, so one 160-glyph font already exhausts the work ledger
+  (A5.3). Together with the legacy ASCII font this stays within the
+  reader's 16-font-per-page bound. Crossing the distinct-glyph bound is
+  the writer refusal `glyph_budget`; it is never a silent substitution.
+- Only a rune no bundled face covers, a C0 control or DEL, or a
+  malformed UTF-8 byte may draw as the counted `?` substitution — one
+  cell and one count per malformed byte, decoded with its width, so a
+  literal U+FFFD (a well-formed scalar the faces cover) is drawn, not
+  substituted. GOEDIT hands controls and malformed bytes to the writer
+  verbatim and names the aggregate in its export/print marker as
+  `subs=N`; the writer API also returns the count per page, on both the
+  byte-oriented and the Unicode path.
 
 ### A5.2 — Unicode carrier and extraction rule
 
@@ -997,17 +1009,52 @@ GOREADER's extraction rule is exact and local:
    already validated. It does not relax admission, execute font
    programs, or infer missing text.
 
-### A5.3 — Budgets and verification
+### A5.3 — Budgets, reader admission and verification
 
-The §5 output, decoded-stream, object, font, glyph-proc and normalized-
-command budgets are unchanged. The writer accounts Unicode CharProcs
-and shown-glyph expansion before returning bytes; an over-budget page
-or document is the same named refusal family as A3. No new third-party
-font is introduced: the bundled OFL Inter, Fira Code, Noto Serif,
-Noto Sans Hebrew, Noto Naskh Arabic and Noto Sans JP subset faces are
-the coverage inputs.
+The §5 reader budgets are unchanged; the writer admits against them.
+`Render` validates the whole document on every page call and then
+renders the selected page, and its contour count and work ledger are
+cumulative across both. A document with glyph pages (font8x8 or
+Unicode) is returned only when every page would render; otherwise it is
+the A3 refusal `page_too_large` (one page cannot render even alone) or
+`output_over_budget` (the whole-document validation leaves the worst
+selected page no room), before any byte is published:
 
-Verification is the host round trip (`pdfwrite` goldens plus GOREADER
-extraction/selection tests covering Latin-1, Greek, Hebrew, Arabic and
-the bundled Japanese subset), the live GOEDIT→GOREADER copy leg in the
-`go-reader` gate, and the unchanged `live-pdf-raster` acceptance gate.
+- **Contours, exact.** Each CharProc rectangle is one `re`: one
+  contour, five normalized commands, four expanded edges. The writer
+  counts every CharProc of every font each page names plus every shown
+  glyph, once for validation and once more for the selected page,
+  against 1,024 contours. That also holds commands (≤5,120 of 8,192),
+  edges (≤4,096 of 8,192) and paints (one per painted glyph) inside
+  theirs. This replaces A3.1's command count: a page under 8,192
+  commands but over 1,024 contours was emitted and then refused by the
+  reader with `SceneLimit`, on the byte-oriented path as well.
+- **Work, a conservative bound.** Each CharProc execution copies and
+  zeroes the reader's isolated content state three times; each shown
+  glyph re-reads its font and scans its `Differences` and `CharProcs`;
+  validation scans them once per (glyph, code) pair; each painted row
+  on the selected page samples a full device row twice. The writer sums
+  these with per-operation upper bounds against 256,000,000 units. The
+  bound holds only inside the reader's 64 KiB source window, so a glyph
+  document larger than 65,536 bytes is `output_over_budget` rather than
+  priced. Raster-only documents keep A3's expansion rule unchanged.
+- The writer does not model the 5,000 ms guest deadline; the work
+  ledger is the deterministic bound it can check host-side.
+
+`TestReaderAdmissionContract` renders a corpus (ASCII, scaled ASCII,
+bundled-face Unicode, blank, one-pixel, solid, checkerboard, multi-font
+and multi-page documents) through `user/go/pdf` for every page and fails
+when an admitted document is refused, a contour count differs from the
+reader's, or the work bound falls below the reader's ledger.
+`TestReaderAdmissionReviewBoundaries` pins the two reviewed edges: the
+first kana prefix refused is the reader's own `SceneLimit`, and 160
+distinct one-pixel glyphs render. No new third-party font is
+introduced: the bundled OFL Inter, Fira Code, Noto Serif, Noto Sans
+Hebrew, Noto Naskh Arabic and Noto Sans JP subset faces are the
+coverage inputs.
+
+Verification is the host round trip (`pdfwrite` goldens and the
+admission contract plus GOREADER extraction/selection tests covering
+Latin-1, Greek, Hebrew, Arabic and the bundled Japanese subset), the
+live GOEDIT→GOREADER copy leg in the `go-reader` gate, and the
+unchanged `live-pdf-raster` acceptance gate.

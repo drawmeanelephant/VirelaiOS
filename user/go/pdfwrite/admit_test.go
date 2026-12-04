@@ -1,0 +1,366 @@
+package pdfwrite
+
+import (
+	"errors"
+	"math/rand"
+	"strings"
+	"testing"
+
+	"virelai/pdf"
+)
+
+func readerRender(src []byte, page int) (pdf.Page, pdf.Stats, pdf.Failure) {
+	l := &pdf.Ledger{Max: pdf.MaxWork}
+	return pdf.Render(&memorySource{data: src}, page, make([]byte, pdf.ArenaBytes), l)
+}
+
+func solidGlyph(w, h int) UnicodeGlyph {
+	a := make([]byte, w*h)
+	for i := range a {
+		a[i] = 255
+	}
+	return UnicodeGlyph{Width: w, Height: h, BearingY: h, Alpha: a}
+}
+
+// checkerGlyph is the most rectangles a w x h mask can need: every other
+// pixel set, so no two set pixels share a rectangle.
+func checkerGlyph(w, h int) UnicodeGlyph {
+	a := make([]byte, w*h)
+	for y := 0; y < h; y++ {
+		for x := (y & 1); x < w; x += 2 {
+			a[y*w+x] = 255
+		}
+	}
+	return UnicodeGlyph{Width: w, Height: h, BearingY: h, Alpha: a}
+}
+
+func constSource(g UnicodeGlyph) UnicodeSource {
+	return func(rune, int) (UnicodeGlyph, bool) { return g, true }
+}
+
+// runes returns n distinct CJK-block code points starting at base, cut into
+// rows of at most cols cells.
+func runeRows(base rune, n, cols int) []string {
+	var rows []string
+	var b strings.Builder
+	for i := 0; i < n; i++ {
+		b.WriteRune(base + rune(i))
+		if (i+1)%cols == 0 {
+			rows = append(rows, b.String())
+			b.Reset()
+		}
+	}
+	if b.Len() > 0 {
+		rows = append(rows, b.String())
+	}
+	return rows
+}
+
+type corpusDoc struct {
+	name  string
+	build func(*Document) error
+}
+
+func uniPage(lines []string, src UnicodeSource) func(*Document) error {
+	return func(d *Document) error {
+		_, err := d.AddUnicodeTextPage(lines, UnicodeTextOptions{Left: 48, Top: 48, LineAdvance: 12}, src)
+		return err
+	}
+}
+
+func textPage(lines []string, scale int) func(*Document) error {
+	return func(d *Document) error {
+		_, err := d.AddTextPage(lines, TextOptions{Scale: scale, Left: 48, Top: 48, LineAdvance: 12 * scale})
+		return err
+	}
+}
+
+func pagesOf(builds ...func(*Document) error) func(*Document) error {
+	return func(d *Document) error {
+		for _, b := range builds {
+			if err := b(d); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+}
+
+func admissionCorpus(t *testing.T) []corpusDoc {
+	faces := testUnicodeSource(t)
+	rng := rand.New(rand.NewSource(4106))
+	ascii := func(n int) string {
+		b := make([]byte, n)
+		for i := range b {
+			b[i] = byte(0x20 + rng.Intn(95))
+		}
+		return string(b)
+	}
+	repeat := func(s string, n int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = s
+		}
+		return out
+	}
+	var kana strings.Builder
+	for r := rune(0x3041); r <= 0x3080; r++ {
+		kana.WriteRune(r)
+	}
+	pool := []rune("éüßçñΓαβΩשבלוםحيرسمあいう日本語。؛")
+	mixed := func(n int) string {
+		var b strings.Builder
+		for i := 0; i < n; i++ {
+			if rng.Intn(3) == 0 {
+				b.WriteByte(byte(0x21 + rng.Intn(94)))
+			} else {
+				b.WriteRune(pool[rng.Intn(len(pool))])
+			}
+		}
+		return b.String()
+	}
+	docs := []corpusDoc{
+		{"ascii hello", textPage([]string{"Hi, OS!", "", "AB\tCD"}, 1)},
+		{"ascii random 40", textPage([]string{ascii(40)}, 1)},
+		{"ascii random 2x30 scale 2", textPage([]string{ascii(30), ascii(30)}, 2)},
+		{"ascii random 12 scale 3", textPage([]string{ascii(12)}, 3)},
+		{"ascii # 50", textPage([]string{strings.Repeat("#", 50)}, 1)},
+		{"ascii # 100", textPage([]string{strings.Repeat("#", 90), strings.Repeat("#", 10)}, 1)},
+		{"ascii spaces 1x90", textPage([]string{strings.Repeat(" ", 90)}, 1)},
+		{"ascii spaces 16x90", textPage(repeat(strings.Repeat(" ", 90), 16), 1)},
+		{"ascii spaces 81x90", textPage(repeat(strings.Repeat(" ", 90), 81), 1)},
+		{"ascii printable", textPage([]string{"!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ"}, 1)},
+		{"ascii 4 pages", pagesOf(textPage([]string{"page one"}, 1), textPage([]string{"page two"}, 1),
+			textPage(nil, 1), textPage([]string{"", "four"}, 1))},
+		{"ascii footer pages", pagesOf(textPage(append(repeat("", 81), "                                          1 / 3"), 1),
+			textPage(append(repeat("", 81), "                                          2 / 3"), 1),
+			textPage(append(repeat("", 81), "                                          3 / 3"), 1))},
+		{"unicode fixture line", uniPage([]string{unicodeTestLine}, faces)},
+		{"unicode kana 8", uniPage([]string{kana.String()[:3*8]}, faces)},
+		{"unicode kana 24", uniPage([]string{kana.String()[:3*24]}, faces)},
+		{"unicode kana 64", uniPage([]string{kana.String()}, faces)},
+		{"unicode mixed 30", uniPage([]string{mixed(30)}, faces)},
+		{"unicode mixed 2 pages", pagesOf(uniPage([]string{mixed(20)}, faces), uniPage([]string{mixed(20)}, faces))},
+		{"unicode marks", uniPage([]string{"。 ؛ 、 ، ˙"}, faces)},
+		{"one-pixel 16", uniPage(runeRows(0x4e00, 16, 90), constSource(solidGlyph(1, 1)))},
+		{"one-pixel 160", uniPage(runeRows(0x4e00, 160, 90), constSource(solidGlyph(1, 1)))},
+		{"one-pixel 240", uniPage(runeRows(0x4e00, 240, 90), constSource(solidGlyph(1, 1)))},
+		{"blank 90", uniPage([]string{strings.Repeat("\u3000", 90)}, constSource(UnicodeGlyph{}))},
+		{"blank 900", uniPage(repeat(strings.Repeat("\u3000", 90), 10), constSource(UnicodeGlyph{}))},
+		{"blank 2700", uniPage(repeat(strings.Repeat("\u3000", 90), 30), constSource(UnicodeGlyph{}))},
+		{"blank distinct 240", uniPage(runeRows(0x4e00, 240, 90), constSource(UnicodeGlyph{}))},
+		{"block 8 x20", uniPage([]string{strings.Repeat("\u4e00", 20)}, constSource(solidGlyph(8, 8)))},
+		{"block 32 x4", uniPage([]string{strings.Repeat("\u4e00", 4)}, constSource(solidGlyph(32, 32)))},
+		{"block 64 x2", uniPage([]string{strings.Repeat("\u4e00", 2)}, constSource(solidGlyph(64, 64)))},
+		{"checker 16x8 x2", uniPage([]string{strings.Repeat("\u4e00", 2)}, constSource(checkerGlyph(16, 8)))},
+		{"checker 16x16 x3", uniPage([]string{strings.Repeat("\u4e00", 3)}, constSource(checkerGlyph(16, 16)))},
+		{"checker 64x1 x8", uniPage([]string{strings.Repeat("\u4e00", 8)}, constSource(checkerGlyph(64, 1)))},
+		{"checker 64x2 x4", uniPage([]string{strings.Repeat("\u4e00", 4)}, constSource(checkerGlyph(64, 2)))},
+		{"checker 64x4 x2", uniPage([]string{strings.Repeat("\u4e00", 2)}, constSource(checkerGlyph(64, 4)))},
+		{"checker 32x1 distinct 10", uniPage(runeRows(0x4e00, 10, 90), constSource(checkerGlyph(32, 1)))},
+		{"font switch every cell", uniPage(repeat(strings.Repeat("a\u4e00", 45), 4), constSource(solidGlyph(1, 1)))},
+		{"font switch 15 fonts", uniPage(append(runeRows(0x4e00, 240, 90), func() string {
+			var b strings.Builder
+			for i := 0; i < 90; i++ {
+				b.WriteRune(rune(0x4e00 + 16*(i%15)))
+			}
+			return b.String()
+		}()), constSource(UnicodeGlyph{}))},
+		{"ascii span ' ~'", textPage([]string{strings.Repeat(" ~", 45)}, 1)},
+		{"ascii 40 distinct x3 pages", pagesOf(textPage([]string{ascii(40)}, 1), textPage([]string{ascii(8)}, 1), textPage([]string{"."}, 1))},
+		{"ascii scale 8", textPage([]string{"Wq"}, 8)},
+		{"ascii 64 pages", func(d *Document) error {
+			for p := 0; p < 64; p++ {
+				if err := textPage([]string{"."}, 1)(d); err != nil {
+					return err
+				}
+			}
+			return nil
+		}},
+		{"unicode 64 pages", func(d *Document) error {
+			for p := 0; p < 64; p++ {
+				if err := uniPage([]string{"\u3000"}, constSource(UnicodeGlyph{}))(d); err != nil {
+					return err
+				}
+			}
+			return nil
+		}},
+		{"empty lines 84", uniPage(repeat("", 84), faces)},
+		{"spread fonts 6 pages", func(d *Document) error {
+			src := constSource(solidGlyph(1, 2))
+			for p := 0; p < 6; p++ {
+				var b strings.Builder
+				for f := 0; f < 6; f++ {
+					b.WriteRune(rune(0x4e00 + 16*f + p))
+				}
+				if err := uniPage([]string{b.String(), "abc"}, src)(d); err != nil {
+					return err
+				}
+			}
+			return nil
+		}},
+		{"raster beyond the source window then text", func(d *Document) error {
+			rgb := make([]byte, 160*160*3)
+			rng.Read(rgb)
+			if err := d.AddRasterPage(rgb, 160, 160); err != nil {
+				return err
+			}
+			return uniPage([]string{mixed(40), mixed(40)}, faces)(d)
+		}},
+		{"text then raster beyond the source window then text", func(d *Document) error {
+			if err := uniPage([]string{mixed(30)}, faces)(d); err != nil {
+				return err
+			}
+			rgb := make([]byte, 160*160*3)
+			rng.Read(rgb)
+			if err := d.AddRasterPage(rgb, 160, 160); err != nil {
+				return err
+			}
+			return uniPage([]string{mixed(30)}, faces)(d)
+		}},
+		{"mixed text and raster", func(d *Document) error {
+			if err := uniPage([]string{unicodeTestLine}, faces)(d); err != nil {
+				return err
+			}
+			rgb := make([]byte, 64*64*3)
+			rng.Read(rgb)
+			return d.AddRasterPage(rgb, 64, 64)
+		}},
+	}
+	return docs
+}
+
+// TestReaderAdmissionContract is the writer/reader contract for admit.go:
+// every admitted document renders on every page, the contour count is the
+// reader's exactly, the work bound never falls below the reader's ledger,
+// a refused document that would still render was near the ceiling, and a
+// glyph document past the reader's source window is refused unpriced.
+func TestReaderAdmissionContract(t *testing.T) {
+	minRatio := 1e9
+	for _, doc := range admissionCorpus(t) {
+		d := New(Meta{Title: doc.name, Now: fixedNow})
+		if err := doc.build(d); err != nil {
+			t.Logf("%s: add refused %v", doc.name, err)
+			continue
+		}
+		out, fonts, pages, err := d.assemble()
+		if err != nil {
+			t.Logf("%s: assemble refused %v", doc.name, err)
+			continue
+		}
+		admitted := admit(fonts, pages, len(out))
+		if len(out) > readerWindow {
+			if !errors.Is(admitted, ErrOutputBudget) {
+				t.Fatalf("%s: %d bytes past the reader's window, admit %v", doc.name, len(out), admitted)
+			}
+			t.Logf("%s: %d bytes past the reader's window refused", doc.name, len(out))
+			continue
+		}
+		allRender, maxWorkSeen := true, uint64(0)
+		for s := range pages {
+			_, st, f := readerRender(out, s)
+			contours, work := readerCost(fonts, pages, len(out), s)
+			if f.Code != pdf.OK {
+				allRender = false
+				if admitted == nil {
+					t.Fatalf("%s page %d: admitted but the reader refused %s (estimate contours=%d work=%d)", doc.name, s, f.Error(), contours, work)
+				}
+				t.Logf("%s page %d: refused %v, reader %s", doc.name, s, admitted, f.Error())
+				continue
+			}
+			if uint32(contours) != st.Contours {
+				t.Fatalf("%s page %d: contours %d, reader %d", doc.name, s, contours, st.Contours)
+			}
+			if uint64(work) < st.Work {
+				t.Fatalf("%s page %d: work bound %d below the reader's %d", doc.name, s, work, st.Work)
+			}
+			ratio := float64(work) / float64(st.Work)
+			minRatio = min(minRatio, ratio)
+			maxWorkSeen = max(maxWorkSeen, st.Work)
+			t.Logf("%s page %d: admitted=%v bytes=%d contours=%d work=%d bound=%d ratio=%.3f", doc.name, s, admitted == nil, len(out), st.Contours, st.Work, work, ratio)
+		}
+		if admitted != nil && allRender && maxWorkSeen < maxWork/2 {
+			t.Fatalf("%s: refused %v although the reader used only %d work and every page rendered", doc.name, admitted, maxWorkSeen)
+		}
+	}
+	t.Logf("tightest work bound ratio %.3f", minRatio)
+}
+
+// The independent review's two boundaries: 64 consecutive kana exhaust the
+// reader's 1,024 contours, and 160 distinct one-pixel glyphs exhausted its
+// work ledger inside one 256-code font. Both must end as renderable output
+// or a named refusal before any byte is published.
+func TestReaderAdmissionReviewBoundaries(t *testing.T) {
+	faces := testUnicodeSource(t)
+	var kana []rune
+	for r := rune(0x3041); r <= 0x3080; r++ {
+		kana = append(kana, r)
+	}
+	// The contour bound is exact, so the admitted/refused edge is the
+	// reader's own edge: the last admitted prefix renders and the first
+	// refused one is SceneLimit in the reader too.
+	last := 0
+	for n := 1; n <= len(kana); n++ {
+		d := New(Meta{Now: fixedNow})
+		if _, err := d.AddUnicodeTextPage([]string{string(kana[:n])}, UnicodeTextOptions{Left: 48, Top: 48, LineAdvance: 12}, faces); err != nil {
+			t.Fatal(err)
+		}
+		out, err := d.Bytes()
+		if err == nil {
+			if _, _, f := readerRender(out, 0); f.Code != pdf.OK {
+				t.Fatalf("kana prefix %d published but the reader refused %s", n, f.Error())
+			}
+			last = n
+			continue
+		}
+		if !errors.Is(err, ErrPageTooLarge) {
+			t.Fatalf("kana prefix %d: refusal %v, want page_too_large", n, err)
+		}
+		unchecked, _, _, aerr := d.assemble()
+		if aerr != nil {
+			t.Fatal(aerr)
+		}
+		if _, _, f := readerRender(unchecked, 0); f.Code != pdf.SceneLimit {
+			t.Fatalf("kana prefix %d refused, but the reader answers %q, not SceneLimit", n, f.Error())
+		}
+		break
+	}
+	if last == 0 || last == len(kana) {
+		t.Fatalf("kana boundary at %d of %d", last, len(kana))
+	}
+	t.Logf("kana: %d admitted and rendered; %d refused page_too_large (reader SceneLimit)", last, last+1)
+
+	d := New(Meta{Now: fixedNow})
+	subs, err := d.AddUnicodeTextPage(runeRows(0x4e00, 160, 90), UnicodeTextOptions{Left: 48, Top: 48, LineAdvance: 12}, constSource(solidGlyph(1, 1)))
+	if err != nil || subs != 0 {
+		t.Fatalf("160 one-pixel glyphs: subs=%d err=%v", subs, err)
+	}
+	out, err := d.Bytes()
+	if err != nil {
+		t.Fatalf("160 one-pixel glyphs refused: %v", err)
+	}
+	if _, st, f := readerRender(out, 0); f.Code != pdf.OK {
+		t.Fatalf("160 one-pixel glyphs: reader %s", f.Error())
+	} else {
+		t.Logf("160 one-pixel glyphs: work %d of %d", st.Work, pdf.MaxWork)
+	}
+
+	// A page of blank cells is work-bound, not contour-bound: each shown
+	// glyph is a whole isolated CharProc execution in the reader. The
+	// writer refuses it by name; the unchecked bytes exhaust the ledger.
+	d = New(Meta{Now: fixedNow})
+	lines := make([]string, 81)
+	for i := range lines {
+		lines[i] = strings.Repeat("\u3000", 90)
+	}
+	if _, err := d.AddUnicodeTextPage(lines, UnicodeTextOptions{Left: 48, Top: 48, LineAdvance: 12}, constSource(UnicodeGlyph{})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Bytes(); !errors.Is(err, ErrPageTooLarge) {
+		t.Fatalf("blank page: %v, want page_too_large", err)
+	}
+	unchecked, _, _, _ := d.assemble()
+	if _, _, f := readerRender(unchecked, 0); f.Code != pdf.WorkLimit {
+		t.Fatalf("blank page unchecked bytes: reader %q, want WorkLimit", f.Error())
+	}
+}

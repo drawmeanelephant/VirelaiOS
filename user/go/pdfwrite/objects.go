@@ -115,34 +115,62 @@ func charProc(glyph [8]byte) []byte {
 	return b
 }
 
+// f1Rows is the device-row extent of a font8x8 glyph's rectangles.
+func f1Rows(rects [][4]int) int {
+	lo, hi := 8, 0
+	for _, r := range rects {
+		lo, hi = min(lo, r[1]), max(hi, r[1]+r[3])
+	}
+	return max(hi-lo, 0)
+}
+
 // Bytes assembles the whole document. The font is emitted once and only
 // when at least one page selects it. Refusals happen before anything is
-// returned: an over-budget document is never published as a prefix.
+// returned: an over-budget document is never published as a prefix, and a
+// document with glyph pages is admitted against the reader's per-call
+// contour and work budgets (admit.go) before it is returned.
 func (d *Document) Bytes() ([]byte, error) {
-	if len(d.meta.Title) > maxMetaText || len(d.meta.Producer) > maxMetaText {
-		return nil, ErrOutputBudget
+	out, fonts, pages, err := d.assemble()
+	if err == nil {
+		err = admit(fonts, pages, len(out))
 	}
-	// The Type 3 font is subset to the glyph codes actually shown, and the
-	// reader's 8,192 normalized-command bound is accounted up front: every
-	// font page's whole-document validation expands all CharProcs plus the
-	// shown glyphs, and the rendered page expands them once more.
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// assemble serializes the document and describes its glyph fonts and pages
+// for admit.
+func (d *Document) assemble() ([]byte, []fontCost, []pageCost, error) {
+	if len(d.meta.Title) > maxMetaText || len(d.meta.Producer) > maxMetaText {
+		return nil, nil, nil, ErrOutputBudget
+	}
+	// The Type 3 font is subset to the glyph codes actually shown.
 	var used [128]bool
 	var procs [][]byte
 	var codes []int
-	var procsLen, procsCmds int64
+	var procsLen int64
+	var fonts []fontCost
+	var f1Glyph [128]int
 	textPages := 0
 	first, last := 0x20, 0x20
 	for _, p := range d.pages {
 		if !p.font {
 			continue
 		}
+		if textPages == 0 {
+			fonts = append(fonts, fontCost{}) // F1, fonts[0]
+		}
 		textPages++
 		for c := 0x20; c <= 0x7e; c++ {
 			if p.counts[c] > 0 && !used[c] {
 				used[c] = true
 				proc := charProc(font.Font8x8[c-0x20])
+				rects := glyphRects(font.Font8x8[c-0x20])
 				procsLen += int64(len(proc))
-				procsCmds += int64(5 * len(glyphRects(font.Font8x8[c-0x20])))
+				f1Glyph[c] = len(codes)
+				fonts[0].glyphs = append(fonts[0].glyphs, glyphCost{len(rects), f1Rows(rects), len(proc)})
 				procs = append(procs, proc)
 				codes = append(codes, c)
 				if c < first {
@@ -155,50 +183,41 @@ func (d *Document) Bytes() ([]byte, error) {
 		}
 	}
 	var ugByFont [unicodeFontsMax][]int
-	var ufontLen, ufontCmds [unicodeFontsMax]int64
+	var ufontLen [unicodeFontsMax]int64
+	var ufontCost [unicodeFontsMax]int
 	for i, g := range d.uglyphs {
+		if len(ugByFont[g.font]) == 0 {
+			ufontCost[g.font] = len(fonts)
+			fonts = append(fonts, fontCost{})
+		}
 		ugByFont[g.font] = append(ugByFont[g.font], i)
 		ufontLen[g.font] += int64(len(g.proc))
-		ufontCmds[g.font] += int64(5 * g.rects)
+		fonts[ufontCost[g.font]].glyphs = append(fonts[ufontCost[g.font]].glyphs, glyphCost{g.rects, g.box[3] - g.box[1], len(g.proc)})
 	}
-
-	var total, worst int64
-	for _, p := range d.pages {
-		if !p.font {
-			unicodeOnly := false
-			for _, on := range p.ufonts {
-				unicodeOnly = unicodeOnly || on
-			}
-			if !unicodeOnly {
-				continue
+	costs := make([]pageCost, len(d.pages))
+	for i, p := range d.pages {
+		pc := &costs[i]
+		pc.scale, pc.content = max(p.scale, 1), len(p.content)
+		if p.raster != nil {
+			pc.samples = len(p.raster.samples)
+		}
+		if p.font {
+			pc.fonts = append(pc.fonts, 0)
+			for c := 0x20; c <= 0x7e; c++ {
+				if p.counts[c] > 0 {
+					pc.shown = append(pc.shown, shownGlyph{0, f1Glyph[c], p.counts[c]})
+				}
 			}
 		}
-		var shown int64
-		for c := 0x20; c <= 0x7e; c++ {
-			if p.counts[c] > 0 {
-				shown += int64(p.counts[c]) * int64(5*len(glyphRects(font.Font8x8[c-0x20])))
-			}
-		}
-		var uproc int64
 		for f, on := range p.ufonts {
 			if on {
-				uproc += ufontCmds[f]
+				pc.fonts = append(pc.fonts, ufontCost[f])
 			}
 		}
-		for i, count := range p.ucounts {
-			uproc += int64(count) * int64(5*d.uglyphs[i].rects)
+		for j, n := range p.ucounts {
+			g := d.uglyphs[j]
+			pc.shown = append(pc.shown, shownGlyph{ufontCost[g.font], g.code, n})
 		}
-		cost := procsCmds + uproc + shown
-		if cost > maxCommands {
-			return nil, ErrPageTooLarge
-		}
-		total += cost
-		if cost > worst {
-			worst = cost
-		}
-	}
-	if total+worst > maxCommands {
-		return nil, ErrOutputBudget
 	}
 
 	// Object numbering: catalog, pages node, page dictionaries, optional
@@ -248,7 +267,7 @@ func (d *Document) Bytes() ([]byte, error) {
 		unicodeDecoded += ufontLen[f] * int64(pagesWithFont+1)
 	}
 	if procsLen*int64(textPages+1)+unicodeDecoded > maxDecoded-d.decoded {
-		return nil, ErrOutputBudget
+		return nil, nil, nil, ErrOutputBudget
 	}
 
 	bodies := make([][]byte, n+1)
@@ -316,6 +335,7 @@ func (d *Document) Bytes() ([]byte, error) {
 	if textPages > 0 {
 		f := []byte("<< /Type /Font /Subtype /Type3 /FontBBox [0 0 8 8] " +
 			"/FontMatrix [1 0 0 1 0 0] /CharProcs <<")
+		lookup := len(f)
 		for i, c := range codes {
 			f = append(f, " /g"...)
 			f = strconv.AppendInt(f, int64(c), 10)
@@ -340,6 +360,7 @@ func (d *Document) Bytes() ([]byte, error) {
 				f = append(f, ' ')
 			}
 		}
+		fonts[0].lookup = len(f) - lookup
 		f = append(f, "] >> /FirstChar "...)
 		f = strconv.AppendInt(f, int64(first), 10)
 		f = append(f, " /LastChar "...)
@@ -349,6 +370,7 @@ func (d *Document) Bytes() ([]byte, error) {
 			f = append(f, " 8"...)
 		}
 		bodies[fontObj] = append(f, "] >>"...)
+		fonts[0].body, fonts[0].span = len(bodies[fontObj]), last-first+1
 		for i, p := range procs {
 			body := append([]byte("<< /Length "), strconv.Itoa(len(p))...)
 			body = append(body, " >>\nstream\n"...)
@@ -396,6 +418,8 @@ func (d *Document) Bytes() ([]byte, error) {
 			uf = strconv.AppendInt(uf, int64(v), 10)
 		}
 		uf = append(uf, "] /FontMatrix [0.125 0 0 0.125 0 0] /CharProcs <<"...)
+		fc := &fonts[ufontCost[f]]
+		lookup := len(uf)
 		for j, i := range indices {
 			uf = append(uf, '/')
 			uf = append(uf, unicodeName(d.uglyphs[i].r)...)
@@ -408,6 +432,7 @@ func (d *Document) Bytes() ([]byte, error) {
 			uf = append(uf, " /"...)
 			uf = append(uf, unicodeName(d.uglyphs[i].r)...)
 		}
+		fc.lookup = len(uf) - lookup
 		uf = append(uf, "] >> /FirstChar 0 /LastChar "...)
 		uf = strconv.AppendInt(uf, int64(len(indices)-1), 10)
 		uf = append(uf, " /Widths ["...)
@@ -415,6 +440,7 @@ func (d *Document) Bytes() ([]byte, error) {
 			uf = append(uf, " 8"...)
 		}
 		bodies[fo] = append(uf, "] >>"...)
+		fc.body, fc.span = len(bodies[fo]), len(indices)
 		for j, i := range indices {
 			proc := d.uglyphs[i].proc
 			body := append([]byte("<< /Length "), strconv.Itoa(len(proc))...)
@@ -447,7 +473,7 @@ func (d *Document) Bytes() ([]byte, error) {
 	offsets := make([]int, n+1)
 	for i := 1; i <= n; i++ {
 		if bodies[i] == nil {
-			return nil, errors.New("pdfwrite: internal numbering gap")
+			return nil, nil, nil, errors.New("pdfwrite: internal numbering gap")
 		}
 		offsets[i] = len(out)
 		out = strconv.AppendInt(out, int64(i), 10)
@@ -477,7 +503,7 @@ func (d *Document) Bytes() ([]byte, error) {
 	out = strconv.AppendInt(out, int64(xref), 10)
 	out = append(out, "\n%%EOF\n"...)
 	if len(out) > maxOutput {
-		return nil, ErrOutputBudget
+		return nil, nil, nil, ErrOutputBudget
 	}
-	return out, nil
+	return out, fonts, costs, nil
 }

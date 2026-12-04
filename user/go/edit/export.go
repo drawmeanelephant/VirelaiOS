@@ -16,14 +16,16 @@ package main
 //
 // The wrap rule is a hard wrap at the column bound — no word boundary
 // logic, this is fixed-pitch text. Tabs advance to the next multiple-of-8
-// column; every non-ASCII rune occupies one '?' cell (pdfwrite's own
-// substitution domain is per byte, so the rune walk keeps one glyph per
-// rune rather than one per UTF-8 byte).
+// column; every other rune, and every malformed UTF-8 byte, occupies one
+// cell and reaches pdfwrite verbatim. The writer owns substitution: a
+// control, a malformed byte or a rune no bundled face covers draws as one
+// '?' and is counted, so the marker's subs= is every replacement made.
 //
 // A document over 64 pages is refused before a byte is emitted — the
 // banner plus `edit: export refused pages=<n>`. Anything the writer
-// itself refuses (its per-page command budget, the output cap) lands the
-// same shape with the refusal's name; a failed publish carries rc=.
+// itself refuses (the reader's contour and work budgets it admits
+// against, the output cap) lands the same shape with the refusal's name;
+// a failed publish carries rc=.
 
 import (
 	"strings"
@@ -49,33 +51,19 @@ const (
 )
 
 // exportWrap folds one buffer line into exportCols-wide rows: a hard wrap
-// at the column bound, tab stops every 8 columns, one fixed cell per
-// rune. An empty line still emits one (empty) row — a trailing newline is
-// a visible blank line in the editor and a blank row here.
+// at the column bound, tab stops every 8 columns, one fixed cell per rune
+// or malformed byte, carried as its original bytes. An empty line still
+// emits one (empty) row — a trailing newline is a visible blank line in
+// the editor and a blank row here.
 func exportWrap(line []byte, rows []string) []string {
 	var cur []byte
 	col := 0
 	for len(line) > 0 {
 		r, size := utf8.DecodeRune(line)
+		cell, n := line[:size], 1
 		line = line[size:]
-		var cells [exportTabW]byte
-		var n int
-		switch {
-		case r == '\t':
-			n = exportTabW - col%exportTabW
-			for i := 0; i < n; i++ {
-				cells[i] = ' '
-			}
-		case r < 0x20 || (r == utf8.RuneError && size == 1):
-			cells[0], n = '?', 1
-		case r > 0x7e:
-			// Keep the rune itself in the exported row; it occupies one
-			// fixed cell just like the editor's display grid. The append
-			// below encodes the whole rune rather than the expansion
-			// cells used by ASCII and control input.
-			n = 1
-		default:
-			cells[0], n = byte(r), 1
+		if r == '\t' {
+			cell, n = []byte{' '}, exportTabW-col%exportTabW
 		}
 		for i := 0; i < n; i++ {
 			if col == exportCols {
@@ -83,13 +71,7 @@ func exportWrap(line []byte, rows []string) []string {
 				cur = cur[:0]
 				col = 0
 			}
-			if r > 0x7e {
-				var enc [4]byte
-				m := utf8.EncodeRune(enc[:], r)
-				cur = append(cur, enc[:m]...)
-			} else {
-				cur = append(cur, cells[i])
-			}
+			cur = append(cur, cell...)
 			col++
 		}
 	}
@@ -302,19 +284,21 @@ func (e *editor) exportBuild(title string) ([]byte, int, int, string) {
 			lines = append(lines, "")
 		}
 		lines = append(lines, exportFooter(p+1, pages))
+		var n int
+		var err error
 		if unicode {
-			n, err := d.AddUnicodeTextPage(lines, pdfwrite.UnicodeTextOptions{
+			n, err = d.AddUnicodeTextPage(lines, pdfwrite.UnicodeTextOptions{
 				Left: exportLeft, Top: exportTop, LineAdvance: exportLead,
 			}, source)
-			subs += n
-			if err != nil {
-				return nil, 0, 0, err.Error()[len("pdfwrite: "):]
-			}
-		} else if _, err := d.AddTextPage(lines, pdfwrite.TextOptions{
-			Scale: 1, Left: exportLeft, Top: exportTop, LineAdvance: exportLead,
-		}); err != nil {
+		} else {
+			n, err = d.AddTextPage(lines, pdfwrite.TextOptions{
+				Scale: 1, Left: exportLeft, Top: exportTop, LineAdvance: exportLead,
+			})
+		}
+		if err != nil {
 			return nil, 0, 0, err.Error()[len("pdfwrite: "):]
 		}
+		subs += n
 	}
 	out, err := d.Bytes()
 	if err != nil {
