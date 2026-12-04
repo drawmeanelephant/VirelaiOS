@@ -1615,6 +1615,22 @@ pub const SpawnResourceOverrides = struct {
     inherit_cpu_ticks: ?u64 = null,
 };
 
+/// The ARMv8 4 KiB-granule leaf table covers 512 user pages (2 MiB).
+/// A memory-ceilinged process may use the packed leaf envelope plus a named
+/// four-table placement margin for post-spawn table growth. The margin is
+/// the bounded fragmentation contract documented in ADR 0042: one boundary
+/// leaf for the contiguous heap, one for an independent low mmap stream,
+/// and the intermediate+leaf pair of the fixed high descriptor band. More
+/// aggressive sparse placement is refused instead of escaping admission.
+pub const demand_table_leaf_pages: u64 = 512;
+pub const demand_table_placement_margin: u64 = 4;
+
+pub fn table_budget_for_memory_pages(pages: u64) u64 {
+    if (pages == 0) return 0;
+    const packed_tables = (pages - 1) / demand_table_leaf_pages + 1;
+    return @min(mmu.tables_capacity(), packed_tables + demand_table_placement_margin);
+}
+
 /// Arm a fresh child's memory/CPU ceilings BEFORE its task is published.
 /// The base is the recorded spawning parent's current pair (a kernel-context
 /// spawn has no parent and starts unlimited), then the slot-28 explicit
@@ -1643,6 +1659,7 @@ pub fn arm_spawn_limits(id: usize, parent: ?usize, overrides: SpawnResourceOverr
     p.mem_limit = mem_limit;
     p.cpu_limit = cpu_limit;
     p.mem_refused = false;
+    mmu.arm_table_budget(p.addr_space.root_phys, table_budget_for_memory_pages(mem_limit));
 }
 
 /// Set a per-process resource limit. type 0 = memory pages, type 1 = CPU ticks.
@@ -1654,6 +1671,7 @@ pub fn setrlimit(id: usize, rtype: u64, value: u64) bool {
         0 => {
             p.mem_limit = value;
             p.mem_refused = false; // a fresh limit re-arms the 140 verdict
+            mmu.arm_table_budget(p.addr_space.root_phys, table_budget_for_memory_pages(value));
         },
         1 => p.cpu_limit = value,
         else => return false,
@@ -1698,6 +1716,18 @@ pub fn inc_cpu_ticks(id: usize) bool {
     p.cpu_usage += 1;
     if (p.cpu_limit != 0 and p.cpu_usage > p.cpu_limit) return true;
     return false;
+}
+
+/// Mark that a memory-ceiling charge was refused outside the dynamic-page
+/// recording path (currently the bounded page-table placement allowance).
+/// The fault path reads the same latch as a mem_pages refusal, so the kill
+/// is status 140 rather than a generic demand-populate failure.
+pub fn mark_mem_limit_refused(id: usize) void {
+    const taken = svclock.acquire_missing(svclock.dom_bit(.kernel));
+    defer svclock.release_set(taken);
+    if (id >= max_processes or processes[id].state == .free) return;
+    processes[id].mem_refused = true;
+    processes[id].runtime_usage.record_failures += 1;
 }
 
 /// Check if a process exceeds its memory limit. Returns true if exceeded.
@@ -2624,4 +2654,12 @@ test "process: uid_agent constant + agent_principal shape (M173b #3041)" {
     const p = create_as("AGENTD.ELF", .{}, .{}, .{}, agent_principal).?;
     try std.testing.expectEqual(uid_agent, principal(p).?.uid);
     try std.testing.expectEqual(uid_agent, info(p).?.uid);
+}
+
+test "process: memory ceiling derives the ADR 0042 table placement budget" {
+    try std.testing.expectEqual(@as(u64, 0), table_budget_for_memory_pages(0));
+    try std.testing.expectEqual(@as(u64, 5), table_budget_for_memory_pages(384));
+    try std.testing.expectEqual(@as(u64, 6), table_budget_for_memory_pages(768));
+    try std.testing.expectEqual(@as(u64, 12), table_budget_for_memory_pages(4096));
+    try std.testing.expectEqual(@as(u64, mmu.tables_capacity()), table_budget_for_memory_pages(262144));
 }

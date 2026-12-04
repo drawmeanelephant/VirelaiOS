@@ -274,12 +274,43 @@ A schema-v2 `mem.pages` ceiling is a maximum on charged dynamic pages. It
 conservatively adds that whole dynamic envelope to the measured baseline,
 plus two kinds of growth the ceiling itself does not report: the kernel's
 overflow ownership-record pages after the inline 4,096-entry dynamic-page
-record (one page per 509 overflow entries), and fresh page tables for the
-contiguous Go heap mmap shape: one L3 leaf table per 512 dynamic pages,
-plus the one additional L2 table needed if the 256-MiB-starting bump arena
-grows beyond the first 1 GiB span. Thus the table dimension is charged for
-the admitted mapping envelope instead of letting a memory-conforming
-service consume desktop9's table reserve.
+record (one page per 509 overflow entries), and the post-spawn page-table
+placement allowance the kernel arms with the ceiling. Admission does **not**
+assume contiguous demand placement: a hinted or demand-faulted page may land
+in any legal 2 MiB slot, where one sparse page can otherwise force one fresh
+L3 table. Instead, the kernel makes the placement bound real.
+
+When a nonzero memory ceiling is armed (at spawn before the first user-mode
+instruction, or later through the memory rlimit), the process root receives a
+dynamic table budget of
+
+```
+ceil(mem.pages / 512) + 4   table pages, saturated at the 512-page carve-out
+```
+
+Every persistent intermediate or leaf table allocated after arming for a user
+leaf in that root — demand-zero populate, `MAP_POPULATE`, shared-anonymous
+surface placement, or COW copy — consumes one unit of that budget, regardless
+of level. Tables already built into the root at exec are not in this budget;
+they are the separately measured root cost. A table allocation over budget
+refuses the mapping, and a demand/COW fault records the same memory-ceiling
+refusal latch as a dynamic-page refusal, so the service still reaps as status
+140 rather than silently consuming desktop9's reserve. Unmapping does not
+re-open budget units because empty intermediate tables remain linked in the
+root until the whole root is torn down.
+
+The packed term is the contiguous envelope: one L3 leaf table covers 512
+user pages (2 MiB). The fixed **four-table placement margin** is the bounded
+fragmentation contract, not a worst-case sparse charge: one boundary leaf for
+the contiguous heap stream, one boundary leaf for an independent low mmap
+stream, and the intermediate+leaf pair used by the fixed high descriptor
+band. Placement more fragmented than that is outside a memory-conforming
+service's declared envelope and is refused at runtime. INIT charges exactly
+this kernel-enforced budget in the `table-pages` dimension. Contiguous growth
+is therefore not charged the one-table-per-data-page sparse worst case, while
+the review probe's 384-page/2-MiB-stride shape can materialize at most the
+five charged table pages for `mem.pages=384` rather than 384 uncharged leaf
+tables.
 `cpu.ticks` is a throughput limit, not a concurrency cost, and is not part
 of admission.
 

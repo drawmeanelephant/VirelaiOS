@@ -20,8 +20,8 @@ import (
 // owns another 192 KiB kernel stack, so the solver adds that physical cost
 // rather than mistaking sys_procs mem_bytes for the whole runtime. A
 // schema-v2 mem.pages ceiling adds worst-case dynamic pages, their
-// extensible ownership-record overhead, and the fresh leaf page tables a
-// contiguous Go heap needs at that ceiling.
+// extensible ownership-record overhead, and the kernel-enforced post-spawn
+// page-table placement allowance armed with that ceiling.
 type admissionCost struct {
 	tasks       uint64
 	memoryPages uint64
@@ -47,11 +47,9 @@ const (
 	// live-supervise checks that the observed exclusions stay inside it.
 	admissionKernelMemoryReservePages = 8192
 
-	kernelThreadStackPages       = 48     // 192 KiB / 4 KiB (scheduler.task_stack_size)
-	pagesPerLeafTable            = 512    // one 4 KiB L3 table covers 2 MiB
-	pagesPerL2Table              = 262144 // one L2 table covers 1 GiB of user VA
-	mmapArenaBasePages           = 65536  // the mmap bump arena starts at 256 MiB
-	mmapArenaFirstL2Pages        = 196608 // 768 MiB before contiguous growth crosses into a second L2 table
+	kernelThreadStackPages       = 48  // 192 KiB / 4 KiB (scheduler.task_stack_size)
+	pagesPerLeafTable            = 512 // one 4 KiB L3 table covers 2 MiB
+	demandTablePlacementMargin   = 4   // ADR 0042's bounded sparse-placement margin
 	dynamicPageInlineCapacity    = 4096
 	dynamicPagesPerOverflowBlock = 509
 
@@ -166,19 +164,20 @@ func declaredMemoryPages(pages uint64) uint64 {
 	return pages + ceilDiv(pages-dynamicPageInlineCapacity, dynamicPagesPerOverflowBlock)
 }
 
-// declaredTablePages prices fresh tables for the contiguous mmap growth
-// shape of the Go runtime. The measured root cost already covers the static
-// image and the shared L1/L2 tables under the first 1 GiB of the anonymous
-// mmap bump arena; one additional L3 leaf table covers each 512-page slice.
-// The arena starts 256 MiB into that first L2 span, so growth past 768 MiB
-// also needs one new L2 table (the schema ceiling is 1 GiB, making one the
-// maximum).
+// declaredTablePages prices the runtime-enforced post-spawn table placement
+// allowance armed by a schema-v2 memory ceiling: the packed contiguous leaf
+// envelope plus the named four-table placement margin, capped at the 512-page
+// carve-out. The kernel charges every persistent intermediate/leaf table
+// allocated after user code starts against the same budget. Sparse demand
+// placement is therefore bounded by construction instead of being assumed
+// away, while a contiguous stream still needs only its packed leaf tables.
 func declaredTablePages(pages uint64) uint64 {
-	tables := ceilDiv(pages, pagesPerLeafTable)
-	if pages != 0 {
-		firstL2 := uint64(mmapArenaBasePages / pagesPerL2Table)
-		lastL2 := (mmapArenaBasePages + pages - 1) / pagesPerL2Table
-		tables += lastL2 - firstL2
+	if pages == 0 {
+		return 0
+	}
+	tables := ceilDiv(pages, pagesPerLeafTable) + demandTablePlacementMargin
+	if tables > admissionTableCapacity {
+		return admissionTableCapacity
 	}
 	return tables
 }

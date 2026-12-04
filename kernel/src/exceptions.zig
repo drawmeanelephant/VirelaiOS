@@ -944,6 +944,7 @@ pub fn try_handle_page_fault(esr: u64, far: u64) bool {
                     }
                     const page_va = far & ~@as(u64, 0xfff);
                     if (!mmu.map_user_page(root, page_va, new_pa, true, false)) {
+                        if (mmu.table_budget_refusal(root)) process.mark_mem_limit_refused(pid);
                         if (owned_old) {
                             _ = process.replace_dynamic_page(pid, new_pa, old_pa);
                         } else {
@@ -1050,6 +1051,7 @@ pub fn populate_user_page(pid: usize, root: u64, va: u64, for_write: bool) bool 
         return false;
     }
     if (!mmu.map_user_page(root, page, pa, writable, executable)) {
+        if (mmu.table_budget_refusal(root)) process.mark_mem_limit_refused(pid);
         _ = process.forget_dynamic_page(pid, pa);
         _ = alloc.free_pages(pa, 1);
         return false;
