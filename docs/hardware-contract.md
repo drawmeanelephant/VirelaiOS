@@ -163,8 +163,8 @@ Mutation ops (HF3, issue #737 — **additive** 0x04..0x0b, so old hosts
 answer them with status `4` and old guests never send them: no version
 churn). OPEN/CLOSE/WRITE/TRUNCATE/FSYNC ride an 8-slot host handle table
 (parity with the kernel's `file_table.zig` ABI — the write cursors live on
-the HOST); RENAME/MKDIR/DELETE stay stateless path ops. All paths are
-resolved inside the share root by the same defense as reads.
+the HOST); RENAME/MKDIR/DELETE stay stateless path ops. Static path validation
+is shared with reads: absolute paths, `..`, and symlink escapes are refused.
 
 | Op | Payload | Reply data |
 |----|---------|-----------|
@@ -177,6 +177,13 @@ resolved inside the share root by the same defense as reads.
 | MKDIR `0x0a` | path (one level; parents must exist) | — |
 | DELETE `0x0b` | path (file or EMPTY directory — never recursive) | — |
 | CLONE `0x0c` | `[from][0x00][to]` (both paths resolved inside the share root) | — (APFS COW clone; `to` must NOT exist → status `5`) |
+
+Legacy host-file path resolution is not atomic against concurrent host
+filesystem mutation or an in-flight ancestor rename. Most ops preflight with
+`VFWire.resolveSubpath`; DELETE pins the share root and calls
+`unlinkat(..., AT_RESOLVE_BENEATH)`, which refuses absolute intermediate
+symlink restarts even when the target text is inside the share. Full
+hostile-mutation containment remains future B3-style work.
 
 Status: `0` ok, `1` not found, `2` is a directory, `3` truncated (reply
 exceeded the guest's buffer), `4` host error (unknown op / bad request),
@@ -213,9 +220,8 @@ bytes). The used ring must report the FULL writtenByteCount (32768); the
 guest regenerates and compares all 32,768 bytes. The XOR-symmetric pattern's
 RFC-1071 checksum folds to `0x0000` — genuine, and all three implementations
 (guest Zig, Swift, python) agree; the full byte compare is the real proof.
-Paths are ≤ 255 bytes, root-relative, `/`-separated; the host rejects
-absolute paths, `..`, and symlink escapes (`VFWire.resolveSubpath`).
-**[observed]** claims 4515
+Paths are ≤ 255 bytes, root-relative, `/`-separated; the static path validation
+above applies. **[observed]** claims 4515
 
 Wire format — one message per receive buffer, written by the HOST into a
 buffer the GUEST pre-armed (the only host→guest data path the SDK exposes,

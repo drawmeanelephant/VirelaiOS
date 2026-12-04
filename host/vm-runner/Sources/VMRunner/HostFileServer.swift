@@ -487,23 +487,14 @@ extension CustomVirtioSpikeDeviceDelegate {
 
     /// DELETE [path]: file or EMPTY directory (never recursive).
     private func serveDelete(_ payload: [UInt8], element: VZVirtioQueueElement) {
-        guard let root = shareRootURL(), let path = String(bytes: payload, encoding: .utf8),
-              let url = VFWire.resolveSubpath(root: root, path: path) else {
+        guard let root = shareRootURL() else {
             writeFileReply(element: element, status: VFWire.stHostError, data: [])
             return
         }
-        let fm = FileManager.default
-        var isDir: ObjCBool = false
-        guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else {
-            writeFileReply(element: element, status: VFWire.stNotFound, data: [])
-            return
-        }
-        do {
-            try fm.removeItem(at: url)
-            writeFileReply(element: element, status: VFWire.stOk, data: [])
+        let status = VFWire.delete(root: root, payload: payload)
+        writeFileReply(element: element, status: status, data: [])
+        if status == VFWire.stOk, let path = String(bytes: payload, encoding: .utf8) {
             print("VF-FILE: DELETE \(path)")
-        } catch {
-            writeFileReply(element: element, status: VFWire.stHostError, data: [])
         }
     }
 
