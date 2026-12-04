@@ -709,6 +709,7 @@ pub fn init_from_share() bool {
     init();
     if (!virtio_file.available()) return false;
     if (!trust.ensure_secret_file()) return false; // class must hold first
+    if (!trust.ensure_secret_staging_file()) return false;
     // M97g (#2083): the app-binding trust check needs the metadata file
     // self-protected too — an EL0-writable OWNERS.TXT could mint the
     // uid_system row `system_owned_key` looks for.
@@ -730,6 +731,7 @@ var test_write_whole: ?WriteWholeFn = null;
 var test_replace: ?ReplaceFn = null;
 var test_delete: ?DeleteFn = null;
 var test_read_whole: ?ReadWholeFn = null;
+var test_replace_quiescent: ?*const fn (virtio_file.ReplaceLease) bool = null;
 
 fn publish_write(path: []const u8, data: []const u8) u8 {
     if (@import("builtin").is_test and test_write_whole != null) return test_write_whole.?(path, data);
@@ -756,30 +758,39 @@ fn publish_available() bool {
     return virtio_file.available();
 }
 
+fn publish_replace_quiescent(lease: virtio_file.ReplaceLease) bool {
+    if (@import("builtin").is_test and test_replace_quiescent != null) return test_replace_quiescent.?(lease);
+    return virtio_file.replace_lease_quiescent(lease);
+}
+
 pub const SaveResult = enum { published, unpublished, uncertain };
 
 /// Identity of the bytes whose atomic replacement has an unknown host
 /// outcome. SHA-256 avoids keeping a second long-lived plaintext image of
 /// the whole store while the ambiguity is outstanding; both halves are wiped
 /// as soon as the operation is resolved. While unresolved, only a digest-
-/// identical retry may use the staging object again: a newer store image must
-/// wait, because overwriting the source or racing a different rename could
-/// let the older in-flight replacement win last.
+/// identical retry may publish again only after the replacement lease is
+/// quiescent: a newer store image must wait, because overwriting the source
+/// or racing a different rename could let the older in-flight replacement
+/// win last.
 var pending_publication_hash: [measure.digest_len]u8 = undefined;
 var pending_publication_len: usize = 0;
+var pending_publication_lease: virtio_file.ReplaceLease = .{};
 
 fn hash_publication(out: *[measure.digest_len]u8, bytes: []const u8) void {
     measure.hash(out, bytes);
 }
 
-fn mark_pending_publication(bytes: []const u8) void {
+fn mark_pending_publication(bytes: []const u8, lease: virtio_file.ReplaceLease) void {
     hash_publication(&pending_publication_hash, bytes);
     pending_publication_len = bytes.len;
+    pending_publication_lease = lease;
 }
 
 fn clear_pending_publication() void {
     if (pending_publication_len != 0) wipeBytes(&pending_publication_hash);
     pending_publication_len = 0;
+    pending_publication_lease = .{};
 }
 
 fn probe_publication(path: []const u8, len: usize, expected: *const [measure.digest_len]u8) bool {
@@ -833,38 +844,32 @@ pub fn save_to_share() SaveResult {
     defer wipeBytes(buf[0..len]);
     if (len == 0) return .unpublished;
     // Resolve or constrain an earlier ambiguous replacement before starting
-    // a new one. A byte-identical retry is safe: every duplicate rename uses
-    // the same immutable source bytes and at most one can win the source.
-    // A different store image is not safe to publish yet — rewriting that
-    // source, or racing a different destination image, could make the older
-    // in-flight rename win last.
+    // a new one. Neither transport offers cancellation or fencing, so even a
+    // byte-identical retry waits for the first replacement lease to quiesce;
+    // positive read-back alone cannot prove that an in-flight rename is done.
     var retrying_pending = false;
     if (pending_publication_len != 0) {
+        var attempted_hash: [measure.digest_len]u8 = undefined;
+        defer wipeBytes(&attempted_hash);
+        hash_publication(&attempted_hash, buf[0..len]);
+        const same_image = len == pending_publication_len and std.mem.eql(u8, &attempted_hash, &pending_publication_hash);
+        if (!publish_replace_quiescent(pending_publication_lease)) {
+            return if (same_image) .uncertain else .unpublished;
+        }
         if (probe_publication(filename, pending_publication_len, &pending_publication_hash)) {
             clear_pending_publication();
+            if (same_image) return .published;
         } else {
-            var attempted_hash: [measure.digest_len]u8 = undefined;
-            defer wipeBytes(&attempted_hash);
-            hash_publication(&attempted_hash, buf[0..len]);
-            if (len == pending_publication_len and std.mem.eql(u8, &attempted_hash, &pending_publication_hash)) {
-                retrying_pending = true;
-            } else {
-                // This newer image was never submitted at all. That is a
-                // pre-send refusal, so the caller may roll back only the
-                // mutation it just applied; the older pending image is
-                // unaffected either way.
-                return .unpublished;
-            }
+            if (!same_image) return .unpublished;
+            retrying_pending = true;
         }
     }
 
-    // A retry after uncertainty must not truncate the source object beneath
-    // a rename that may still be in flight. When the staged bytes are already
-    // byte-exact, reuse that immutable object: duplicate renames of the same
-    // bytes are idempotent, while rewriting them would not be. If the object
-    // cannot even be verified during such a retry, leave it untouched.
+    // A post-quiescence retry after uncertainty must not truncate the source
+    // object unnecessarily. When the staged bytes are already byte-exact,
+    // reuse that immutable object. If it cannot even be verified during such
+    // a retry, leave it untouched.
     if (!probe_exact(staging_filename, buf[0..len])) {
-        if (retrying_pending) return .uncertain;
         if (publish_write(staging_filename, buf[0..len]) != virtio_file.st_ok) {
             _ = publish_delete(staging_filename);
             return .unpublished;
@@ -875,10 +880,10 @@ pub fn save_to_share() SaveResult {
         if (retrying_pending) clear_pending_publication();
         return .published;
     }
-    // Even a well-formed error can be the loser of a duplicate idempotent
-    // rename after an earlier uncertain attempt. Positive read-back is
-    // outcome evidence regardless of the shape of the losing reply.
-    if (probe_exact(filename, buf[0..len])) {
+    // Positive read-back is outcome evidence only once the replacement lease
+    // is quiescent; before that it does not bound the in-flight operation's
+    // remaining lifetime.
+    if (probe_exact(filename, buf[0..len]) and publish_replace_quiescent(replaced.lease)) {
         if (retrying_pending) clear_pending_publication();
         return .published;
     }
@@ -892,12 +897,12 @@ pub fn save_to_share() SaveResult {
     // Do not delete the staging file here: the original rename may still be
     // in flight at the host, and deleting its source cannot decide that race.
     const reconciled = reconcile_publication(buf[0..len]);
-    if (reconciled == .published) {
+    if (reconciled == .published and publish_replace_quiescent(replaced.lease)) {
         if (retrying_pending) clear_pending_publication();
-    } else if (!retrying_pending) {
-        mark_pending_publication(buf[0..len]);
+        return .published;
     }
-    return reconciled;
+    mark_pending_publication(buf[0..len], replaced.lease);
+    return .uncertain;
 }
 
 // ---------------------------------------------------------------------------
@@ -1900,6 +1905,8 @@ const PublicationMock = struct {
     var fail_read: bool = false;
     var write_count: usize = 0;
     var replace_count: usize = 0;
+    var lease_token: u64 = 0;
+    var lease_open: bool = false;
 
     fn reset() void {
         stage_len = 0;
@@ -1912,6 +1919,8 @@ const PublicationMock = struct {
         fail_read = false;
         write_count = 0;
         replace_count = 0;
+        lease_token = 0;
+        lease_open = false;
     }
 
     fn write(_: []const u8, data: []const u8) u8 {
@@ -1922,17 +1931,29 @@ const PublicationMock = struct {
         return virtio_file.st_ok;
     }
 
+    fn uncertain_result() virtio_file.RenameResult {
+        return .{
+            .status = virtio_file.st_host_error,
+            .outcome = .uncertain,
+            .lease = if (lease_token != 0) .{ .backend = .legacy, .token = lease_token } else .{},
+        };
+    }
+
     fn replace(_: []const u8, _: []const u8) virtio_file.RenameResult {
         replace_count += 1;
         if (fail_replace) return .{ .status = virtio_file.st_host_error, .outcome = .host_reply };
-        if (transport_fail_replace) return .{ .status = virtio_file.st_host_error, .outcome = .uncertain };
+        if (transport_fail_replace) return uncertain_result();
         @memcpy(live[0..stage_len], stage[0..stage_len]);
         live_len = stage_len;
         live_exists = true;
         stage_exists = false;
         stage_len = 0;
-        if (apply_then_fail_replace) return .{ .status = virtio_file.st_host_error, .outcome = .uncertain };
+        if (apply_then_fail_replace) return uncertain_result();
         return .{ .status = virtio_file.st_ok, .outcome = .host_reply };
+    }
+
+    fn quiescent(lease: virtio_file.ReplaceLease) bool {
+        return lease.token == 0 or lease.token != lease_token or !lease_open;
     }
 
     fn delete(path: []const u8) u8 {
@@ -1968,6 +1989,7 @@ fn install_publication_mock() void {
     test_replace = PublicationMock.replace;
     test_delete = PublicationMock.delete;
     test_read_whole = PublicationMock.read;
+    test_replace_quiescent = PublicationMock.quiescent;
 }
 
 fn clear_publication_mock() void {
@@ -1975,6 +1997,58 @@ fn clear_publication_mock() void {
     test_replace = null;
     test_delete = null;
     test_read_whole = null;
+    test_replace_quiescent = null;
+}
+
+test "secret: boot construction makes staging residue secret-class" {
+    init();
+    trust.init();
+    const files = [_]virtio_file.TestFile{};
+    virtio_file.set_test_share(&files);
+    defer virtio_file.set_test_share(null);
+    try std.testing.expect(!init_from_share());
+    try std.testing.expectEqual(trust.Verdict.eacces, trust.check(.{ .uid = process.uid_user, .caps = 0 }, .host, staging_filename, .read));
+    try std.testing.expectEqual(trust.Verdict.eacces, trust.check(.{ .uid = process.uid_user, .caps = 0 }, .host, staging_filename, .write));
+}
+
+test "secret: positive read-back cannot clear an unquiesced replacement lease" {
+    init();
+    trust.init();
+    install_publication_mock();
+    defer clear_publication_mock();
+    const seat = "/host/GOTABWM.ELF";
+
+    PublicationMock.transport_fail_replace = true;
+    PublicationMock.fail_read = true;
+    PublicationMock.lease_token = 77;
+    PublicationMock.lease_open = true;
+    try std.testing.expectEqual(CommitResult.eio, set_direct(seat, "first\t1000\toriginal"));
+    try std.testing.expectEqual(@as(usize, 1), PublicationMock.write_count);
+    try std.testing.expectEqual(@as(usize, 1), PublicationMock.replace_count);
+    try std.testing.expect(pending_publication_len != 0);
+
+    // The first rename's bytes are now visible, but its completion has not
+    // been reaped. Positive proof is not quiescence: neither a duplicate
+    // rename nor a divergent staging rewrite may be submitted yet.
+    @memcpy(PublicationMock.live[0..PublicationMock.stage_len], PublicationMock.stage[0..PublicationMock.stage_len]);
+    PublicationMock.live_len = PublicationMock.stage_len;
+    PublicationMock.live_exists = true;
+    PublicationMock.fail_read = false;
+    try std.testing.expectEqual(SaveResult.uncertain, save_to_share());
+    try std.testing.expectEqual(@as(usize, 1), PublicationMock.replace_count);
+    try std.testing.expect(pending_publication_len != 0);
+
+    try std.testing.expectEqual(CommitResult.eio, set_direct(seat, "second\t1000\tlater"));
+    try std.testing.expect(find_entry(process.uid_user, "second") == null);
+    try std.testing.expectEqual(@as(usize, 1), PublicationMock.write_count);
+    try std.testing.expectEqual(@as(usize, 1), PublicationMock.replace_count);
+
+    PublicationMock.transport_fail_replace = false;
+    PublicationMock.lease_open = false;
+    try std.testing.expectEqual(CommitResult.ok, set_direct(seat, "second\t1000\tlater"));
+    try std.testing.expectEqual(@as(usize, 2), PublicationMock.write_count);
+    try std.testing.expectEqual(@as(usize, 2), PublicationMock.replace_count);
+    try std.testing.expectEqual(@as(usize, 0), pending_publication_len);
 }
 
 test "secret: atomic publication failure keeps the previously published file" {

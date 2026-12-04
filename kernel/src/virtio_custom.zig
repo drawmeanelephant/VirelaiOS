@@ -1139,6 +1139,13 @@ pub fn park_chain(head: u16) void {
     }
 }
 
+pub fn is_parked(head: u16) bool {
+    for (parked_heads[0..parked_count]) |h| {
+        if (h == head) return true;
+    }
+    return false;
+}
+
 /// Consumed used entries on the file queue that named no live element and
 /// no parked head — a device fabrication or a double-consumed id. Bounded
 /// counter only (issue #2495): observed non-zero would mean the host

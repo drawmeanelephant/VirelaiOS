@@ -352,10 +352,9 @@ pub fn build_read_payload(path: []const u8, offset: u64, out: []u8) ?usize {
 /// shrink it — the timeout/park path is exercised without a ~2 s spin.
 pub var exchange_budget: usize = 320_000_000;
 
-/// BSS staging — the flat kernel does not relocate, so every buffer the
-/// device touches must hold a runtime-correct address (claim 0015: no
-/// comptime-folded pointers into .rodata). The request fits a 512-byte
-/// path + u64 offset + the 4-byte header; the reply is the full 32 KiB.
+/// CPU-side assembly/decode staging. These buffers never become virtio
+/// descriptor targets: a timed-out host operation can never repopulate or
+/// consume them after the synchronous exchange has returned.
 var vf_req_buf: [request_hdr_len + path_max + read_offset_len]u8 align(16) = undefined;
 /// WRITE staging: the full request [op][flags][len][handle u16][data] —
 /// the one large guest→host payload (up to write_chunk_max data bytes per
@@ -365,14 +364,78 @@ var vf_write_buf: [request_hdr_len + handle_len + write_chunk_max]u8 align(16) =
 /// anonymous-array-literal form const-folds into .rodata with baked
 /// image-relative pointers, so the read-buffer slice array lives in BSS.
 var vf_scatter: [1][]const u8 = undefined;
-/// The reply buffer (device-write target); the single largest per-queue
-/// buffer and the point of HF1: the host must write all 32 KiB into it.
+/// CPU-side reply decode staging; the DMA target is the exchange lane.
 var vf_reply_buf: [reply_cap]u8 align(16) = undefined;
+
+/// One request/reply pair per posted legacy-channel exchange. A lane that
+/// times out is retired while its chain may still be device-readable or
+/// device-writable; only the used-ring completion makes the storage safe to
+/// wipe and reuse. Two lanes preserve the existing read-only retry while
+/// the first attempt remains quarantined.
+const legacy_lane_count = 2;
+const legacy_request_cap = request_hdr_len + handle_len + write_chunk_max;
+const LegacyLaneState = enum { free, armed, parked };
+const LegacyLane = struct {
+    request: [legacy_request_cap]u8 align(16) = undefined,
+    reply: [reply_cap]u8 align(16) = undefined,
+    state: LegacyLaneState = .free,
+    head: u16 = 0,
+    lease: u64 = 0,
+    request_len: usize = 0,
+    reply_len: usize = 0,
+    op: u8 = 0,
+};
+var legacy_lanes: [legacy_lane_count]LegacyLane = @splat(.{});
+var next_legacy_lease: u64 = 1;
 
 fn wipeBytes(buf: []u8) void {
     for (buf) |*b| {
         const p: *volatile u8 = b;
         p.* = 0;
+    }
+}
+
+fn wipe_legacy_lane(lane: *LegacyLane) void {
+    if (lane.request_len != 0) wipeBytes(lane.request[0..lane.request_len]);
+    if (lane.reply_len != 0) wipeBytes(lane.reply[0..lane.reply_len]);
+    lane.request_len = 0;
+    lane.reply_len = 0;
+    lane.op = 0;
+    lane.lease = 0;
+    lane.head = 0;
+}
+
+fn reap_legacy_lanes() void {
+    virtio_custom.reap_parked();
+    for (&legacy_lanes) |*lane| {
+        if (lane.state != .parked) continue;
+        if (virtio_custom.is_parked(lane.head)) continue;
+        wipe_legacy_lane(lane);
+        lane.state = .free;
+    }
+}
+
+fn acquire_legacy_lane() ?usize {
+    reap_legacy_lanes();
+    for (&legacy_lanes, 0..) |*lane, i| {
+        if (lane.state == .free) return i;
+    }
+    return null;
+}
+
+fn finish_legacy_lane(lane: *LegacyLane) void {
+    wipe_legacy_lane(lane);
+    lane.state = .free;
+}
+
+fn reset_legacy_lane_state() void {
+    for (&legacy_lanes) |*lane| {
+        lane.state = .free;
+        lane.head = 0;
+        lane.lease = 0;
+        lane.request_len = 0;
+        lane.reply_len = 0;
+        lane.op = 0;
     }
 }
 
@@ -483,9 +546,14 @@ var vf_lock = spinlock.IrqSaveSpinlock{};
 /// — encode/assemble AND the exchange — because the request buffers are
 /// module-global (see `vf_lock`).
 fn exchange_raw(req: []const u8, reply_buf: []u8) ?u32 {
+    return exchange_raw_lease(req, reply_buf, null);
+}
+
+fn exchange_raw_lease(req: []const u8, reply_buf: []u8, timeout_lease: ?*u64) ?u32 {
     if (!available()) return null;
+    if (timeout_lease) |lease| lease.* = 0;
     scheduler.audit.arm(.vf);
-    const n = exchange_raw_inner(req, reply_buf);
+    const n = exchange_raw_inner(req, reply_buf, timeout_lease);
     scheduler.audit.check(.vf);
     return n;
 }
@@ -499,14 +567,12 @@ fn clamped_len(n: u32, reply_buf: []u8) u32 {
     return @intCast(@min(@as(usize, n), reply_buf.len));
 }
 
-/// A parked element stays armed on the device (issue #2495): its
-/// descriptors keep pointing at the shared request/reply buffers, so the
-/// host's late serve would read whatever the NEXT exchange staged —
-/// re-executing it, a duplicated mutation op against live share state —
-/// and drop its reply into the live reply buffer. A parked chain's
-/// descriptors are repointed at these sinks instead: the request is a
-/// STAT of a name the share never holds (read-only, no host state, no
-/// host-log line), and the reply lands where nothing live reads it.
+/// A parked element stays armed on the device (issue #2495). If the host
+/// had not dequeued it before neutralization, repointing the descriptors
+/// makes its late execution a benign STAT with a sink reply. If the host
+/// had already dequeued it, the original lane storage remains live DMA
+/// memory until the used-ring completion is reaped; it is never reused or
+/// copied back into CPU-side decode staging before that quiescence point.
 var vf_park_req: [request_hdr_len + 16]u8 align(16) = undefined;
 var vf_park_req_len: usize = 0;
 var vf_park_reply: [64]u8 align(16) = undefined;
@@ -545,50 +611,70 @@ fn log_park(op: u8, head: u16) void {
     klog.line(s);
 }
 
-fn exchange_raw_inner(req: []const u8, reply_buf: []u8) ?u32 {
-    // #2495: one resubmit is allowed for read-only ops (resubmit_safe). A
-    // timed-out element is neutralized before the retry leaves, so the
-    // stale serve the park used to allow — the host executing the NEXT
-    // request a second time, or its reply landing in the live buffer —
-    // cannot happen; a single congestion stall no longer fails the op.
+fn complete_legacy_lane(lane: *LegacyLane, reply_buf: []u8, used_len: u32) u32 {
+    const len = clamped_len(used_len, lane.reply[0..lane.reply_len]);
+    const copy_len: usize = @intCast(len);
+    @memcpy(reply_buf[0..copy_len], lane.reply[0..copy_len]);
+    virtio_custom.reap_parked();
+    virtio_custom.free_chain_q(virtio_custom.file_qidx, lane.head);
+    finish_legacy_lane(lane);
+    reap_legacy_lanes();
+    return len;
+}
+
+fn exchange_raw_inner(req: []const u8, reply_buf: []u8, timeout_lease: ?*u64) ?u32 {
     var submits: usize = 0;
     while (true) {
         submits += 1;
-        vf_scatter[0] = req;
-        const handle = virtio_custom.submit_ex(virtio_custom.file_qidx, &vf_scatter, reply_buf, false) orelse return null;
-        if (virtio_custom.wait(virtio_custom.file_qidx, handle, exchange_budget, reply_buf)) |n| {
-            virtio_custom.reap_parked();
-            virtio_custom.free_chain_q(virtio_custom.file_qidx, handle);
-            return clamped_len(n, reply_buf);
+        const lane_index = acquire_legacy_lane() orelse return null;
+        const lane = &legacy_lanes[lane_index];
+        if (req.len == 0 or req.len > lane.request.len or reply_buf.len > lane.reply.len) return null;
+        @memcpy(lane.request[0..req.len], req);
+        lane.request_len = req.len;
+        lane.reply_len = reply_buf.len;
+        lane.op = req[0];
+        lane.lease = next_legacy_lease;
+        next_legacy_lease +%= 1;
+        if (next_legacy_lease == 0) next_legacy_lease = 1;
+        if (builtin.is_test) @memcpy(lane.reply[0..reply_buf.len], reply_buf[0..reply_buf.len]);
+        vf_scatter[0] = lane.request[0..req.len];
+        const reply_posted = lane.reply[0..reply_buf.len];
+        const handle = virtio_custom.submit_ex(virtio_custom.file_qidx, &vf_scatter, reply_posted, false) orelse {
+            finish_legacy_lane(lane);
+            return null;
+        };
+        lane.head = handle;
+        lane.state = .armed;
+        if (virtio_custom.wait(virtio_custom.file_qidx, handle, exchange_budget, reply_posted)) |n| {
+            return complete_legacy_lane(lane, reply_buf, n);
         }
         // Claim #899 discipline: a timed-out exchange means the host is
         // SLOW, not dead — the element is still posted. Re-kick so a
         // callback that ran too early (or a dropped notification) rescans
         // and serves it, then wait one more budget.
         virtio_custom.kick_q(virtio_custom.file_qidx);
-        if (virtio_custom.wait(virtio_custom.file_qidx, handle, exchange_budget, reply_buf)) |n2| {
-            virtio_custom.reap_parked();
-            virtio_custom.free_chain_q(virtio_custom.file_qidx, handle);
-            return clamped_len(n2, reply_buf);
+        if (virtio_custom.wait(virtio_custom.file_qidx, handle, exchange_budget, reply_posted)) |n2| {
+            return complete_legacy_lane(lane, reply_buf, n2);
         }
-        // Still unanswered: park the chain instead of freeing it —
-        // recycling now would let the next submit reuse the same head
-        // while the element is still queued on the host side. And now
-        // NEUTRALIZE its descriptors first (park_sinks): the armed element
-        // can still be dequeued later, and without the repoint its serve
-        // reads the shared request buffer after the next exchange stages
-        // it (a stale-serve: the host double-executes whatever request —
-        // including mutations — is there) and writes into the live reply
-        // buffer. The parked chain stays out of the free list until its
-        // consumed used entry reaps it — the ring never leaks AND never
-        // misattributes.
+        // Still unanswered: park the chain instead of freeing it. The lane
+        // itself remains retired even if neutralization wins the not-yet-
+        // dequeued race, because an already-dequeued host operation may
+        // still read or write the original lane storage. Only reaping its
+        // used entry proves that lifetime over.
         park_sinks();
         virtio_custom.neutralize_chain(virtio_custom.file_qidx, handle, vf_park_req[0..vf_park_req_len], &vf_park_reply);
         virtio_custom.park_chain(handle);
+        lane.state = .parked;
         virtio_custom.reap_parked();
+        reap_legacy_lanes();
         vf_park_count += 1;
         log_park(req[0], handle);
-        if (!resubmit_safe(req[0]) or submits >= 2) return null;
+        if (!resubmit_safe(req[0]) or submits >= 2) {
+            if (timeout_lease) |lease| {
+                lease.* = if (lane.state == .parked) lane.lease else 0;
+            }
+            return null;
+        }
         vf_resubmit_count += 1;
     }
 }
@@ -596,6 +682,10 @@ fn exchange_raw_inner(req: []const u8, reply_buf: []u8) ?u32 {
 /// One bounded exchange on queue 5: encode the request into the shared
 /// small request buffer, then exchange_raw.
 fn exchange(op: u8, flags: u8, payload: []const u8, reply_buf: []u8) ?u32 {
+    return exchange_lease(op, flags, payload, reply_buf, null);
+}
+
+fn exchange_lease(op: u8, flags: u8, payload: []const u8, reply_buf: []u8, timeout_lease: ?*u64) ?u32 {
     // The lock covers the ENCODE too: vf_req_buf is module-global, and two
     // cores assembling different ops into it simultaneously produce a
     // request whose len field and content belong to different ops — the
@@ -603,7 +693,7 @@ fn exchange(op: u8, flags: u8, payload: []const u8, reply_buf: []u8) ?u32 {
     const saved_daif = vf_lock.lock();
     defer vf_lock.unlock(saved_daif);
     const req_len = encode_request(op, flags, payload, &vf_req_buf) orelse return null;
-    return exchange_raw(vf_req_buf[0..req_len], reply_buf);
+    return exchange_raw_lease(vf_req_buf[0..req_len], reply_buf, timeout_lease);
 }
 
 // ---------------------------------------------------------------------------
@@ -1356,10 +1446,35 @@ pub const RenameOutcome = enum {
     uncertain,
 };
 
+pub const ReplaceBackend = enum { none, legacy, fuse };
+
+pub const ReplaceLease = struct {
+    backend: ReplaceBackend = .none,
+    token: u64 = 0,
+};
+
 pub const RenameResult = struct {
     status: u8,
     outcome: RenameOutcome,
+    lease: ReplaceLease = .{},
 };
+
+pub fn replace_lease_quiescent(lease: ReplaceLease) bool {
+    if (lease.token == 0) return true;
+    return switch (lease.backend) {
+        .none => true,
+        .fuse => virtio_fs.rename_lease_quiescent(lease.token),
+        .legacy => blk: {
+            const saved = vf_lock.lock();
+            defer vf_lock.unlock(saved);
+            reap_legacy_lanes();
+            for (&legacy_lanes) |*lane| {
+                if (lane.state == .parked and lane.lease == lease.token) break :blk false;
+            }
+            break :blk true;
+        },
+    };
+}
 
 /// Publish a staged path with one atomic backend rename, replacing an existing
 /// destination. A backend rejection leaves both names/content unchanged.
@@ -1391,7 +1506,7 @@ fn rename_mode_detailed(raw_from: []const u8, raw_to: []const u8, mode: RenameMo
             .not_sent => .not_sent,
             .host_reply => .host_reply,
             .uncertain => .uncertain,
-        } };
+        }, .lease = if (result.lease != 0) .{ .backend = .fuse, .token = result.lease } else .{} };
     }
     var payload: [path_max * 2 + 1]u8 = undefined;
     @memcpy(payload[0..from.len], from);
@@ -1399,7 +1514,12 @@ fn rename_mode_detailed(raw_from: []const u8, raw_to: []const u8, mode: RenameMo
     @memcpy(payload[from.len + 1 ..][0..to.len], to);
     const plen = from.len + 1 + to.len;
     const opcode = if (mode == .replace) op_replace else op_rename;
-    const n = exchange(opcode, 0, payload[0..plen], &vf_reply_buf) orelse return .{ .status = st_host_error, .outcome = .uncertain };
+    var timeout_lease: u64 = 0;
+    const n = exchange_lease(opcode, 0, payload[0..plen], &vf_reply_buf, &timeout_lease) orelse return .{
+        .status = st_host_error,
+        .outcome = .uncertain,
+        .lease = if (timeout_lease != 0) .{ .backend = .legacy, .token = timeout_lease } else .{},
+    };
     const reply = decode_reply(vf_reply_buf[0..n]);
     if (reply.clamped) return .{ .status = st_host_error, .outcome = .uncertain };
     return .{ .status = reply.status, .outcome = .host_reply };
@@ -2116,6 +2236,7 @@ fn arm_test_transport() u16 {
     virtio_custom.cv_notify_mult = 0;
     virtio_custom.used_len = 0;
     virtio_custom.parked_count = 0;
+    reset_legacy_lane_state();
     virtio_fs.fs_ready = false;
     virtio_fs.fs_initialized = false;
     return r.free[r.free_count - 1];
@@ -2257,12 +2378,15 @@ test "virtio_file: #2495 — a stalled read op is neutralized, parked, resubmitt
         try testing.expectEqual(@as(u32, @intCast(vf_park_reply.len)), td.len);
     }
 
-    // The parked heads' late replies arriving during the NEXT exchange's
-    // wait are consumed at the match point and reaped — both chains freed
-    // before the live element's entry matches.
-    const live = r.free[r.free_count - 1];
+    // The parked heads' late replies are consumed and their lanes wiped
+    // before either storage or descriptors can be reused.
     r.used.ring[0] = .{ .id = virtio_custom.parked_heads[0], .len = 3 };
     r.used.ring[1] = .{ .id = virtio_custom.parked_heads[1], .len = 3 };
+    r.used.idx = 2;
+    virtio_custom.reap_parked();
+    reap_legacy_lanes();
+    try testing.expectEqual(@as(u16, 0), virtio_custom.parked_count);
+    const live = r.free[r.free_count - 1];
     r.used.ring[2] = .{ .id = live, .len = reply_hdr_len + 9 };
     r.used.idx = 3;
     vf_reply_buf[0] = st_ok;
@@ -2573,6 +2697,40 @@ test "virtio_file: read plaintext is wiped from the shared reply staging" {
     for (vf_reply_buf) |b| try testing.expectEqual(@as(u8, 0), b);
 }
 
+test "virtio_file: a late dequeued read completion is quarantined and wiped on reap" {
+    _ = arm_test_transport();
+    defer disarm_test_transport();
+    const r = &virtio_custom.cv_rings[virtio_custom.file_qidx];
+    const saved_budget = exchange_budget;
+    defer exchange_budget = saved_budget;
+    exchange_budget = 32;
+    @memset(&vf_reply_buf, 0);
+
+    var payload: [path_max + read_offset_len]u8 = undefined;
+    const plen = build_read_payload("SECRETS.TXT", 0, &payload).?;
+    const req_len = encode_request(op_read, 0, payload[0..plen], &vf_req_buf).?;
+    try testing.expect(exchange_raw(vf_req_buf[0..req_len], &vf_reply_buf) == null);
+    try testing.expectEqual(@as(u16, 2), virtio_custom.parked_count);
+    try testing.expect(legacy_lanes[0].state == .parked);
+    try testing.expect(legacy_lanes[1].state == .parked);
+    for (vf_reply_buf) |b| try testing.expectEqual(@as(u8, 0), b);
+
+    // Model the host having dequeued the first READ before neutralization:
+    // its late completion can still write the original lane reply storage,
+    // but never the CPU-side shared decode buffer. Reaping that completion
+    // retires the plaintext before the lane can be reused.
+    const secret = "late-read-plaintext";
+    @memcpy(legacy_lanes[0].reply[0..secret.len], secret);
+    r.used.ring[0] = .{ .id = virtio_custom.parked_heads[0], .len = reply_hdr_len + secret.len };
+    r.used.ring[1] = .{ .id = virtio_custom.parked_heads[1], .len = reply_hdr_len };
+    r.used.idx = 2;
+    reap_legacy_lanes();
+    try testing.expect(legacy_lanes[0].state == .free);
+    try testing.expect(legacy_lanes[1].state == .free);
+    for (legacy_lanes[0].reply[0..64]) |b| try testing.expectEqual(@as(u8, 0), b);
+    for (vf_reply_buf) |b| try testing.expectEqual(@as(u8, 0), b);
+}
+
 test "virtio_file: replacement outcome distinguishes a host refusal from transport uncertainty" {
     const head = arm_test_transport();
     const r = &virtio_custom.cv_rings[virtio_custom.file_qidx];
@@ -2595,4 +2753,10 @@ test "virtio_file: replacement outcome distinguishes a host refusal from transpo
     try testing.expectEqual(st_host_error, result.status);
     try testing.expectEqual(RenameOutcome.uncertain, result.outcome);
     try testing.expectEqual(@as(u32, 1), vf_park_count);
+    try testing.expect(result.lease.token != 0);
+    try testing.expect(!replace_lease_quiescent(result.lease));
+    r.used.ring[0] = .{ .id = virtio_custom.parked_heads[0], .len = reply_hdr_len };
+    r.used.idx = 1;
+    try testing.expect(replace_lease_quiescent(result.lease));
+    try testing.expect(legacy_lanes[0].state == .free);
 }

@@ -464,10 +464,10 @@ was below the observed desk census: `tools/session.sh` provisions six rows
 12 rows in one plausible session. The store bound is therefore
 `max_secret_entries = 24` (the observed 12-row census with 2× headroom),
 not an unbounded table and not a round-number guess. The measured kernel
-`.bss` price of the v2 store, paged scratch, and its transport lifetime
-ledger is **10,888 bytes** (13,878,600 before, 13,889,488 after, both
-measured by `tools/verify-bss-budget.sh` on the same host); the 15 MiB
-ceiling still passes with 1,839,152 bytes remaining.
+`.bss` price of the v2 store, paged scratch, dedicated legacy DMA lanes,
+and its transport lifetime ledger is **142,088 bytes** (13,878,600 before,
+14,020,688 after, both measured by `tools/verify-bss-budget.sh` on the same
+host); the 15 MiB ceiling still passes with 1,707,952 bytes remaining.
 
 The file schema remains `#v1`; there is no header bump because host
 readers correctly refuse any other first line. The frozen v1 row is
@@ -516,33 +516,31 @@ for an impossible grant repeatedly.
 
 Persistence is publication through the secret-class `SECRETS.TXT~` staging
 file: write, fsync, then one atomic backend replacement of `SECRETS.TXT`.
-The live file is never truncated in place. A staging/write refusal, a
-pre-send replacement refusal, or a well-formed host error reply is a
-complete negative outcome: it leaves the previously published bytes intact
+The staging path is registered secret-class at boot as well as at publication
+time, so crash or uncertainty residue never reboots into the default readable
+host-file policy. The live file is never truncated in place. A staging/write
+refusal, a pre-send replacement refusal, or a well-formed host error reply is
+a complete negative outcome: it leaves the previously published bytes intact
 and rolls the in-memory mutation back in its original order. A transport
 failure after the replacement was submitted has an unknown commit outcome
-(ADR 0007): the mutation may already be executing or committed at the host,
-and a competing probe cannot prove the negative while that execution may
-still be in flight. The store therefore treats uncertainty as possibly
-committed. Byte-exact read-back reconciles it to `published`; otherwise RAM
-keeps the mutation, the consent ask stays pending, and retrying the same ask
-publishes that already-applied state instead of applying rotation or
-revocation a second time. While the outcome is unresolved the kernel keeps
-only the length and SHA-256 identity of the attempted image, not a second
-long-lived plaintext copy. A digest-identical retry first compares the
-staging object and reuses it when it is byte-exact rather than truncating it
-beneath a rename that may still be in flight; duplicate renames of those
-immutable bytes are idempotent, and positive live read-back wins even when
-the losing duplicate replies with a well-formed error. A divergent newer
-store image is refused before submission — a proven-negative outcome for
-that newer mutation — instead of overwriting the staging source or racing a
-different replacement that the older in-flight rename could overwrite last;
-once the ambiguous image is proven published, the newer mutation can be
-retried and published normally, and the digest ledger is wiped. The
-backend replacement is atomic but is not a directory-fsync multi-file crash
-transaction. Duplicate legacy rows keep the
-pre-v2 merge rule: when a later row omits `apps`, the earlier binding is
-preserved rather than widening the credential to uid scope.
+(ADR 0007): the mutation may already be executing or committed at the host.
+Neither virtio transport offers cancellation, fencing, or duplicate
+suppression for a client retry, so positive byte-exact read-back is outcome
+evidence but is not quiescence evidence. The store therefore keeps the
+length, SHA-256 identity, and backend completion lease of the uncertain
+image. While that lease is unquiesced it submits no second rename and does
+not rewrite the staging object: a digest-identical retry waits, and a
+divergent image is refused before submission (a proven-negative outcome for
+that newer mutation). Only the backend's used-ring/lane completion is the
+quiescence point. After it is reaped, positive live read-back clears the
+ledger; otherwise a digest-identical retry may publish the same image as the
+first post-quiescence attempt. RAM keeps an uncertain mutation rather than
+resurrecting the old row, the consent ask stays pending, and retrying it
+publishes the already-applied state instead of rotating or revoking a second
+time. The backend replacement is atomic but is not a directory-fsync
+multi-file crash transaction. Duplicate legacy rows keep the pre-v2 merge
+rule: when a later row omits `apps`, the earlier binding is preserved rather
+than widening the credential to uid scope.
 
 Slot-96 write input is exactly one physical row: CR and LF are rejected at
 the syscall boundary for the legacy ask/set ops and both conditional ops, so
@@ -551,21 +549,26 @@ reload. Transient kernel plaintext copies are wiped on success and fault
 paths; overwriting a shorter value clears the old value's tail.
 
 Transport copies are part of that plaintext lifetime. The legacy file
-channel erases its whole shared WRITE request buffer after every synchronous
-write exchange and erases the shared reply buffer after a chunked read has
-been copied into caller-owned memory. The VirtioFS backend erases the exact
-plaintext span in its write-stack input, erases an encoded FUSE_WRITE lane
-request as soon as the device completes it, and erases FUSE_READ lane replies
-after the synchronous consumer or streaming pipeline copies them; a failed
-streaming read abandons its sibling lanes through the same completion
-contract. A timed-out lane is not wiped while the device may still write it;
-when its late completion is reaped, the lane is wiped before reuse, and
-device reset wipes the whole lane storage. The older borrowed-buffer `read`/`read_result`
-compatibility slices cannot be erased while still honoring their borrow
-after return; they are not used by the secret store or another plaintext
-consumer, and secret I/O must use caller-owned `read_chunk`/`read_at_into`
-plus the write paths above. The Go caller erases its paged LIST scratch after
-decode, including malformed-framing exits.
+channel's module-global request and reply arrays are CPU-only assembly/decode
+staging, never virtio descriptor targets. Each posted legacy exchange copies
+the request into one of two dedicated DMA lanes and copies a completed reply
+back out; a timed-out lane is retired while an already-dequeued host operation
+may still read or write it, the read-only retry uses the other lane, and the
+lane is wiped only when its used-ring completion is reaped. Wiping the shared
+CPU reply after copy-out is therefore safe: no late host completion can
+repopulate it. The VirtioFS backend erases the exact plaintext span in its
+write-stack input, erases an encoded FUSE_WRITE lane request as soon as the
+device completes it, and erases FUSE_READ lane replies after the synchronous
+consumer or streaming pipeline copies them; a failed streaming read abandons
+its sibling lanes through the same completion contract. A timed-out lane is
+not wiped while the device may still write it; when its late completion is
+reaped, the lane is wiped before reuse, and device reset wipes the whole lane
+storage. The older borrowed-buffer `read`/`read_result` compatibility slices
+cannot be erased while still honoring their borrow after return; they are not
+used by the secret store or another plaintext consumer, and secret I/O must
+use caller-owned `read_chunk`/`read_at_into` plus the write paths above. The
+Go caller erases its paged LIST scratch after decode, including
+malformed-framing exits.
 
 The refusal vocabulary is explicit: `EINVAL` malformed input, reserved
 class input, a non-process caller, or a short fixed page; `ENOENT` unknown

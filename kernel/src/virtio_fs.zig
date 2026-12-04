@@ -768,7 +768,7 @@ fn orphan_lane(index: usize) void {
     }
 }
 
-fn wait_lane(index: usize) ?[]const u8 {
+fn wait_lane(index: usize, timed_out_unique: ?*u64) ?[]const u8 {
     var spins: usize = 0;
     while (spins < poll_budget) : (spins += 1) {
         reap_used_lanes();
@@ -778,6 +778,7 @@ fn wait_lane(index: usize) ?[]const u8 {
     // device is dead. The lane remains quarantined until the real completion;
     // other lanes keep serving later requests and fs_ready survives.
     orphan_lane(index);
+    if (timed_out_unique) |unique| unique.* = lanes[index].unique;
     return null;
 }
 
@@ -785,6 +786,11 @@ fn wait_lane(index: usize) ?[]const u8 {
 /// readers pipeline requests while keeping this simple ownership contract for
 /// metadata and mutation operations.
 fn transact(opcode: u32, nodeid: u64, payload: []const u8) ?[]const u8 {
+    return transact_lease(opcode, nodeid, payload, null);
+}
+
+fn transact_lease(opcode: u32, nodeid: u64, payload: []const u8, timed_out_unique: ?*u64) ?[]const u8 {
+    if (timed_out_unique) |unique| unique.* = 0;
     if (builtin.is_test) {
         if (test_exchange) |exchange| {
             fs_error = 0;
@@ -795,7 +801,19 @@ fn transact(opcode: u32, nodeid: u64, payload: []const u8) ?[]const u8 {
     fs_error = 0;
     const index = wait_free_lane() orelse return null;
     if (!post_lane(index, opcode, nodeid, payload)) return null;
-    return wait_lane(index);
+    return wait_lane(index, timed_out_unique);
+}
+
+pub fn rename_lease_quiescent(token: u64) bool {
+    if (token == 0) return true;
+    if (!fs_ready or !fs_initialized) return true;
+    const saved = fs_lock.lock();
+    defer fs_lock.unlock(saved);
+    reap_used_lanes();
+    for (&lanes) |*lane| {
+        if (lane.orphaned and lane.unique == token) return false;
+    }
+    return true;
 }
 
 /// READ variant whose plaintext lifetime ends inside the transport. The
@@ -818,7 +836,7 @@ fn transact_read_into(nodeid: u64, payload: []const u8, out: []u8, allow_truncat
     fs_error = 0;
     const index = wait_free_lane() orelse return null;
     if (!post_lane(index, fuse_read, nodeid, payload)) return null;
-    const body = wait_lane(index) orelse return null;
+    const body = wait_lane(index, null) orelse return null;
     defer wipe_finished_read_lane(index);
     if (body.len > out.len and !allow_truncation) return read_oversized;
     const take = @min(body.len, out.len);
@@ -2815,6 +2833,7 @@ pub const RenameOutcome = enum {
 pub const RenameResult = struct {
     status: u8,
     outcome: RenameOutcome,
+    lease: u64 = 0,
 };
 
 pub fn rename_detailed(raw_from: []const u8, raw_to: []const u8, mode: RenameMode) RenameResult {
@@ -2827,9 +2846,10 @@ pub fn rename_detailed(raw_from: []const u8, raw_to: []const u8, mode: RenameMod
     var input: [16 + max_path * 2 + 2]u8 = @as([(16 + max_path * 2 + 2)]u8, @splat(@as(u8, 0)));
     const len = encode_rename(to.parent, from.name, to.name, mode, &input) orelse return .{ .status = st_host_error, .outcome = .not_sent };
     const opcode = if (mode == .replace) fuse_rename else fuse_rename2;
-    _ = transact(opcode, from.parent, input[0..len]) orelse {
+    var lease: u64 = 0;
+    _ = transact_lease(opcode, from.parent, input[0..len], &lease) orelse {
         if (fs_error != 0) return .{ .status = status_from_error(), .outcome = .host_reply };
-        return .{ .status = st_host_error, .outcome = .uncertain };
+        return .{ .status = st_host_error, .outcome = .uncertain, .lease = lease };
     };
     cache_clear();
     return .{ .status = st_ok, .outcome = .host_reply };
