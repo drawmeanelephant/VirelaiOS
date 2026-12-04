@@ -244,6 +244,7 @@ pub fn init() void {
     generation_watermark = 0;
     generation_watermark_written = false;
     clear_pending_publication();
+    clear_pending_write();
     undo_count = 0;
     asks = @as([max_pending_asks]Ask, @splat(@as(Ask, .{})));
     next_ask_id = 1;
@@ -723,29 +724,23 @@ pub fn init_from_share() bool {
 /// Serialize the store back to `SECRETS.TXT` on the share. There is no
 /// guest path that calls this today (no `sys_secret_set`, per D8); it exists
 /// for the host-side provisioning loop and round-trip verification.
-const WriteWholeFn = *const fn ([]const u8, []const u8) u8;
+const WriteWholeFn = *const fn ([]const u8, []const u8) virtio_file.WriteWholeResult;
 const ReplaceFn = *const fn ([]const u8, []const u8) virtio_file.RenameResult;
-const DeleteFn = *const fn ([]const u8) u8;
 const ReadWholeFn = *const fn ([]const u8, []u8) ?usize;
 var test_write_whole: ?WriteWholeFn = null;
 var test_replace: ?ReplaceFn = null;
-var test_delete: ?DeleteFn = null;
 var test_read_whole: ?ReadWholeFn = null;
 var test_replace_quiescent: ?*const fn (virtio_file.ReplaceLease) bool = null;
+var test_write_quiescent: ?*const fn (virtio_file.WriteFence) bool = null;
 
-fn publish_write(path: []const u8, data: []const u8) u8 {
+fn publish_write(path: []const u8, data: []const u8) virtio_file.WriteWholeResult {
     if (@import("builtin").is_test and test_write_whole != null) return test_write_whole.?(path, data);
-    return virtio_file.write_whole(path, data);
+    return virtio_file.write_whole_detailed(path, data);
 }
 
 fn publish_replace(from: []const u8, to: []const u8) virtio_file.RenameResult {
     if (@import("builtin").is_test and test_replace != null) return test_replace.?(from, to);
     return virtio_file.replace_detailed(from, to);
-}
-
-fn publish_delete(path: []const u8) u8 {
-    if (@import("builtin").is_test and test_delete != null) return test_delete.?(path);
-    return virtio_file.delete(path);
 }
 
 fn publish_read(path: []const u8, out: []u8) ?usize {
@@ -763,6 +758,11 @@ fn publish_replace_quiescent(lease: virtio_file.ReplaceLease) bool {
     return virtio_file.replace_lease_quiescent(lease);
 }
 
+fn publish_write_quiescent(fence: virtio_file.WriteFence) bool {
+    if (@import("builtin").is_test and test_write_quiescent != null) return test_write_quiescent.?(fence);
+    return virtio_file.write_fence_quiescent(fence);
+}
+
 pub const SaveResult = enum { published, unpublished, uncertain };
 
 /// Identity of the bytes whose atomic replacement has an unknown host
@@ -776,6 +776,15 @@ pub const SaveResult = enum { published, unpublished, uncertain };
 var pending_publication_hash: [measure.digest_len]u8 = undefined;
 var pending_publication_len: usize = 0;
 var pending_publication_lease: virtio_file.ReplaceLease = .{};
+
+/// Identity and completion fence of a composite staging write whose outcome
+/// could not be decided without leaving a host-owned mutation in flight. The
+/// fixed staging object cannot be rewritten or renamed until this fence is
+/// quiescent, even when the write's synchronous status was a failure.
+var pending_write_hash: [measure.digest_len]u8 = undefined;
+var pending_write_len: usize = 0;
+var pending_write_fence: virtio_file.WriteFence = .{};
+var pending_write_complete: bool = false;
 
 fn hash_publication(out: *[measure.digest_len]u8, bytes: []const u8) void {
     measure.hash(out, bytes);
@@ -791,6 +800,20 @@ fn clear_pending_publication() void {
     if (pending_publication_len != 0) wipeBytes(&pending_publication_hash);
     pending_publication_len = 0;
     pending_publication_lease = .{};
+}
+
+fn mark_pending_write(bytes: []const u8, fence: virtio_file.WriteFence, complete: bool) void {
+    hash_publication(&pending_write_hash, bytes);
+    pending_write_len = bytes.len;
+    pending_write_fence = fence;
+    pending_write_complete = complete;
+}
+
+fn clear_pending_write() void {
+    if (pending_write_len != 0) wipeBytes(&pending_write_hash);
+    pending_write_len = 0;
+    pending_write_fence = .{};
+    pending_write_complete = false;
 }
 
 fn probe_publication(path: []const u8, len: usize, expected: *const [measure.digest_len]u8) bool {
@@ -827,13 +850,15 @@ fn reconcile_publication(attempted: []const u8) SaveResult {
 
 /// Serialize the store and publish it as one atomic replacement. plaintext
 /// first lands only in the secret-class staging file; the live `SECRETS.TXT`
-/// is never truncated. A staging/write refusal is certainly unpublished. A
-/// replacement is classified by outcome. A pre-send refusal or well-formed
-/// host error is `unpublished`; byte-exact read-back after an ambiguous
-/// transport failure is `published`; every other uncertain outcome is
-/// treated as possibly committed. The backend's
-/// rename is atomic, not a directory-fsync crash-transaction — the honest
-/// bound of the share channel.
+/// is never truncated. The staging write is a composite transaction, so a
+/// write failure is negative only after every open/truncate/write/fsync/close
+/// mutation in its fence is quiescent. While any leg may still complete late,
+/// the fixed staging object is neither rewritten nor renamed and the result is
+/// uncertainty. A replacement is likewise classified by outcome; even a
+/// successful rename is not commitment until the live bytes authenticate
+/// byte-exactly against the image that was intended. The backend's rename is
+/// atomic, not a directory-fsync crash-transaction — the honest bound of the
+/// share channel.
 pub fn save_to_share() SaveResult {
     ensure_init();
     if (!publish_available()) return .unpublished;
@@ -843,15 +868,30 @@ pub fn save_to_share() SaveResult {
     const len = serialize(&buf);
     defer wipeBytes(buf[0..len]);
     if (len == 0) return .unpublished;
+    var attempted_hash: [measure.digest_len]u8 = undefined;
+    defer wipeBytes(&attempted_hash);
+    hash_publication(&attempted_hash, buf[0..len]);
+
+    // A composite staging write is negative only when no content-affecting
+    // leg can still complete late. Until then the fixed staging object is
+    // shared with that host-owned transaction: a same-image retry remains
+    // uncertain, and a divergent image is refused before submission.
+    var reusable_staging = false;
+    if (pending_write_len != 0) {
+        const same_image = len == pending_write_len and std.mem.eql(u8, &attempted_hash, &pending_write_hash);
+        if (!publish_write_quiescent(pending_write_fence)) {
+            return if (same_image) .uncertain else .unpublished;
+        }
+        reusable_staging = same_image and pending_write_complete;
+        clear_pending_write();
+    }
+
     // Resolve or constrain an earlier ambiguous replacement before starting
     // a new one. Neither transport offers cancellation or fencing, so even a
     // byte-identical retry waits for the first replacement lease to quiesce;
     // positive read-back alone cannot prove that an in-flight rename is done.
     var retrying_pending = false;
     if (pending_publication_len != 0) {
-        var attempted_hash: [measure.digest_len]u8 = undefined;
-        defer wipeBytes(&attempted_hash);
-        hash_publication(&attempted_hash, buf[0..len]);
         const same_image = len == pending_publication_len and std.mem.eql(u8, &attempted_hash, &pending_publication_hash);
         if (!publish_replace_quiescent(pending_publication_lease)) {
             return if (same_image) .uncertain else .unpublished;
@@ -864,21 +904,36 @@ pub fn save_to_share() SaveResult {
             retrying_pending = true;
         }
     }
+    if (retrying_pending) reusable_staging = true;
 
-    // A post-quiescence retry after uncertainty must not truncate the source
-    // object unnecessarily. When the staged bytes are already byte-exact,
-    // reuse that immutable object. If it cannot even be verified during such
-    // a retry, leave it untouched.
-    if (!probe_exact(staging_filename, buf[0..len])) {
-        if (publish_write(staging_filename, buf[0..len]) != virtio_file.st_ok) {
-            _ = publish_delete(staging_filename);
+    // Only a retry whose original write completed the fsynced composite may
+    // reuse byte-exact staging residue. Fresh publication and failed-write
+    // residue are always rewritten so rename never bypasses the fsync leg.
+    if (!reusable_staging or !probe_exact(staging_filename, buf[0..len])) {
+        const written = publish_write(staging_filename, buf[0..len]);
+        if (!publish_write_quiescent(written.fence)) {
+            mark_pending_write(buf[0..len], written.fence, written.status == virtio_file.st_ok);
+            return .uncertain;
+        }
+        if (written.status != virtio_file.st_ok) {
+            // The fence is quiescent, so no leg of this composite write can
+            // overtake a later image. Leave the secret-class residue in place:
+            // deleting it would start another unfenced mutation on the same
+            // fixed name, while the next quiesced write can safely overwrite it.
             return .unpublished;
         }
     }
     const replaced = publish_replace(staging_filename, filename);
     if (replaced.status == virtio_file.st_ok) {
-        if (retrying_pending) clear_pending_publication();
-        return .published;
+        // Rename success proves only that some staging bytes were renamed.
+        // Commitment requires the intended bytes to be the live bytes; a
+        // mismatch or an unverifiable read enters reconciliation instead.
+        if (probe_exact(filename, buf[0..len]) and publish_replace_quiescent(replaced.lease)) {
+            if (retrying_pending) clear_pending_publication();
+            return .published;
+        }
+        mark_pending_publication(buf[0..len], replaced.lease);
+        return .uncertain;
     }
     // Positive read-back is outcome evidence only once the replacement lease
     // is quiescent; before that it does not bound the in-flight operation's
@@ -890,8 +945,9 @@ pub fn save_to_share() SaveResult {
     if (replaced.outcome != .uncertain) {
         if (retrying_pending) return .uncertain;
         // A pre-send refusal or a well-formed host error reply is a complete
-        // negative outcome, so the staging residue can be removed honestly.
-        _ = publish_delete(staging_filename);
+        // negative outcome. As with a failed write, the fixed staging residue
+        // is left secret-class rather than deleted beneath a completion that
+        // this channel cannot fence.
         return .unpublished;
     }
     // Do not delete the staging file here: the original rename may still be
@@ -1902,11 +1958,17 @@ const PublicationMock = struct {
     var fail_replace: bool = false;
     var transport_fail_replace: bool = false;
     var apply_then_fail_replace: bool = false;
+    var rename_corrupts_live: bool = false;
     var fail_read: bool = false;
+    var fail_write_after_accept: bool = false;
     var write_count: usize = 0;
     var replace_count: usize = 0;
     var lease_token: u64 = 0;
     var lease_open: bool = false;
+    var write_fence_open: bool = false;
+    var stale_write: [file_max]u8 = undefined;
+    var stale_write_len: usize = 0;
+    var stale_write_pending: bool = false;
 
     fn reset() void {
         stage_len = 0;
@@ -1916,19 +1978,36 @@ const PublicationMock = struct {
         fail_replace = false;
         transport_fail_replace = false;
         apply_then_fail_replace = false;
+        rename_corrupts_live = false;
         fail_read = false;
+        fail_write_after_accept = false;
         write_count = 0;
         replace_count = 0;
         lease_token = 0;
         lease_open = false;
+        write_fence_open = false;
+        stale_write_len = 0;
+        stale_write_pending = false;
     }
 
-    fn write(_: []const u8, data: []const u8) u8 {
+    fn write(_: []const u8, data: []const u8) virtio_file.WriteWholeResult {
         write_count += 1;
         @memcpy(stage[0..data.len], data);
         stage_len = data.len;
         stage_exists = true;
-        return virtio_file.st_ok;
+        var write_status = virtio_file.st_ok;
+        if (fail_write_after_accept) {
+            fail_write_after_accept = false;
+            @memcpy(stale_write[0..data.len], data);
+            stale_write_len = data.len;
+            stale_write_pending = true;
+            write_fence_open = true;
+            write_status = virtio_file.st_host_error;
+        }
+        return .{
+            .status = write_status,
+            .fence = if (write_fence_open) .{ .backend = .legacy, .first = 41, .last = 42 } else .{},
+        };
     }
 
     fn uncertain_result() virtio_file.RenameResult {
@@ -1943,9 +2022,16 @@ const PublicationMock = struct {
         replace_count += 1;
         if (fail_replace) return .{ .status = virtio_file.st_host_error, .outcome = .host_reply };
         if (transport_fail_replace) return uncertain_result();
+        if (stale_write_pending) {
+            @memcpy(stage[0..stale_write_len], stale_write[0..stale_write_len]);
+            stage_len = stale_write_len;
+            stage_exists = true;
+            stale_write_pending = false;
+        }
         @memcpy(live[0..stage_len], stage[0..stage_len]);
         live_len = stage_len;
         live_exists = true;
+        if (rename_corrupts_live and live_len != 0) live[0] = '!';
         stage_exists = false;
         stage_len = 0;
         if (apply_then_fail_replace) return uncertain_result();
@@ -1956,15 +2042,8 @@ const PublicationMock = struct {
         return lease.token == 0 or lease.token != lease_token or !lease_open;
     }
 
-    fn delete(path: []const u8) u8 {
-        if (std.mem.eql(u8, path, staging_filename)) {
-            stage_exists = false;
-            stage_len = 0;
-        } else if (std.mem.eql(u8, path, filename)) {
-            live_exists = false;
-            live_len = 0;
-        }
-        return virtio_file.st_ok;
+    fn write_quiescent(fence: virtio_file.WriteFence) bool {
+        return fence.first == 0 or !write_fence_open;
     }
 
     fn read(path: []const u8, out: []u8) ?usize {
@@ -1987,17 +2066,17 @@ fn install_publication_mock() void {
     PublicationMock.reset();
     test_write_whole = PublicationMock.write;
     test_replace = PublicationMock.replace;
-    test_delete = PublicationMock.delete;
     test_read_whole = PublicationMock.read;
     test_replace_quiescent = PublicationMock.quiescent;
+    test_write_quiescent = PublicationMock.write_quiescent;
 }
 
 fn clear_publication_mock() void {
     test_write_whole = null;
     test_replace = null;
-    test_delete = null;
     test_read_whole = null;
     test_replace_quiescent = null;
+    test_write_quiescent = null;
 }
 
 test "secret: boot construction makes staging residue secret-class" {
@@ -2048,6 +2127,105 @@ test "secret: positive read-back cannot clear an unquiesced replacement lease" {
     try std.testing.expectEqual(CommitResult.ok, set_direct(seat, "second\t1000\tlater"));
     try std.testing.expectEqual(@as(usize, 2), PublicationMock.write_count);
     try std.testing.expectEqual(@as(usize, 2), PublicationMock.replace_count);
+    try std.testing.expectEqual(@as(usize, 0), pending_publication_len);
+}
+
+test "secret: a late staging write cannot overtake a published image" {
+    init();
+    trust.init();
+    install_publication_mock();
+    defer clear_publication_mock();
+    const seat = "/host/GOTABWM.ELF";
+
+    PublicationMock.fail_write_after_accept = true;
+    try std.testing.expectEqual(CommitResult.eio, set_direct(seat, "first\t1000\toriginal"));
+    try std.testing.expectEqual(@as(usize, 1), PublicationMock.write_count);
+    try std.testing.expectEqual(@as(usize, 0), PublicationMock.replace_count);
+
+    // The first composite write is still unquiesced when the divergent image
+    // arrives. Neither a second write nor a rename may be submitted yet.
+    try std.testing.expectEqual(CommitResult.eio, set_direct(seat, "second\t1000\tlater"));
+    try std.testing.expectEqual(@as(usize, 1), PublicationMock.write_count);
+    try std.testing.expectEqual(@as(usize, 0), PublicationMock.replace_count);
+    try std.testing.expect(!PublicationMock.live_exists);
+
+    // Completion of the first write is the fence's quiescence point. After it
+    // is reaped, a later full image may overwrite the staging object safely.
+    @memcpy(PublicationMock.stage[0..PublicationMock.stale_write_len], PublicationMock.stale_write[0..PublicationMock.stale_write_len]);
+    PublicationMock.stage_len = PublicationMock.stale_write_len;
+    PublicationMock.stage_exists = true;
+    PublicationMock.stale_write_pending = false;
+    PublicationMock.write_fence_open = false;
+    try std.testing.expectEqual(CommitResult.ok, set_direct(seat, "second\t1000\tlater"));
+    try std.testing.expectEqual(@as(usize, 2), PublicationMock.write_count);
+    try std.testing.expectEqual(@as(usize, 1), PublicationMock.replace_count);
+    try std.testing.expect(std.mem.indexOf(u8, PublicationMock.live[0..PublicationMock.live_len], "second\t1000\tlater") != null);
+    try std.testing.expectEqual(@as(usize, 0), pending_write_len);
+}
+
+test "secret: a successful staging write still waits for close quiescence" {
+    init();
+    trust.init();
+    install_publication_mock();
+    defer clear_publication_mock();
+    const seat = "/host/GOTABWM.ELF";
+
+    // write_whole historically ignores CLOSE's status. The fence is what
+    // prevents that ignored close from racing the rename of the fixed object.
+    PublicationMock.write_fence_open = true;
+    try std.testing.expectEqual(CommitResult.eio, set_direct(seat, "closewait\t1000\tfenced"));
+    try std.testing.expectEqual(@as(usize, 1), PublicationMock.write_count);
+    try std.testing.expectEqual(@as(usize, 0), PublicationMock.replace_count);
+    try std.testing.expect(pending_write_len != 0);
+
+    PublicationMock.write_fence_open = false;
+    try std.testing.expectEqual(SaveResult.published, save_to_share());
+    try std.testing.expectEqual(@as(usize, 1), PublicationMock.write_count);
+    try std.testing.expectEqual(@as(usize, 1), PublicationMock.replace_count);
+    try std.testing.expectEqual(@as(usize, 0), pending_write_len);
+}
+
+test "secret: failed-write residue is rewritten before any rename" {
+    init();
+    trust.init();
+    install_publication_mock();
+    defer clear_publication_mock();
+    const seat = "/host/GOTABWM.ELF";
+
+    PublicationMock.fail_write_after_accept = true;
+    try std.testing.expectEqual(CommitResult.eio, set_direct(seat, "rewrite\t1000\tfsynced"));
+    try std.testing.expectEqual(@as(usize, 1), PublicationMock.write_count);
+    try std.testing.expectEqual(@as(usize, 0), PublicationMock.replace_count);
+
+    // Even though the late write left byte-exact residue, its composite did
+    // not complete successfully. The retry must run write+fsync again rather
+    // than renaming residue whose durability leg never succeeded.
+    PublicationMock.write_fence_open = false;
+    PublicationMock.stale_write_pending = false;
+    try std.testing.expectEqual(SaveResult.published, save_to_share());
+    try std.testing.expectEqual(@as(usize, 2), PublicationMock.write_count);
+    try std.testing.expectEqual(@as(usize, 1), PublicationMock.replace_count);
+}
+
+test "secret: rename success requires byte-authenticated live image" {
+    init();
+    trust.init();
+    install_publication_mock();
+    defer clear_publication_mock();
+    const seat = "/host/GOTABWM.ELF";
+
+    PublicationMock.rename_corrupts_live = true;
+    try std.testing.expectEqual(CommitResult.eio, set_direct(seat, "authenticated\t1000\tintended"));
+    try std.testing.expectEqual(@as(usize, 1), PublicationMock.write_count);
+    try std.testing.expectEqual(@as(usize, 1), PublicationMock.replace_count);
+    try std.testing.expect(pending_publication_len != 0);
+    try std.testing.expect(find_entry(process.uid_user, "authenticated") != null);
+
+    PublicationMock.rename_corrupts_live = false;
+    try std.testing.expectEqual(SaveResult.published, save_to_share());
+    try std.testing.expectEqual(@as(usize, 2), PublicationMock.write_count);
+    try std.testing.expectEqual(@as(usize, 2), PublicationMock.replace_count);
+    try std.testing.expect(std.mem.indexOf(u8, PublicationMock.live[0..PublicationMock.live_len], "authenticated\t1000\tintended") != null);
     try std.testing.expectEqual(@as(usize, 0), pending_publication_len);
 }
 

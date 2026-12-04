@@ -260,6 +260,47 @@ const fuse_readdir: u32 = 28;
 const fuse_releasedir: u32 = 29;
 const fuse_create: u32 = 35;
 
+/// FUSE opcodes that can mutate host namespace, handle, durability, or file
+/// contents. Read-only lookups/getattrs in the same unique range do not gate
+/// a write fence; every composite-write leg is in this set.
+fn mutation_opcode(opcode: u32) bool {
+    return switch (opcode) {
+        fuse_setattr, fuse_mknod, fuse_mkdir, fuse_unlink, fuse_rmdir, fuse_rename, fuse_rename2, fuse_open, fuse_write, fuse_release, fuse_fsync, fuse_create => true,
+        else => false,
+    };
+}
+
+fn token_in_range(token: u64, first: u64, last: u64) bool {
+    if (first <= last) return token >= first and token < last;
+    return token >= first or token < last;
+}
+
+/// The next FUSE unique to be assigned. Write transaction fencing brackets
+/// the half-open unique range [first,last) rather than trusting any one leg
+/// of a composite write to be atomic.
+pub fn mutation_epoch() u64 {
+    const saved = fs_lock.lock();
+    defer fs_lock.unlock(saved);
+    return next_unique;
+}
+
+/// True when no timed-out mutating exchange inside [first,last) still has a
+/// completion lifetime owned by the device. A completed orphaned lane is
+/// reaped before this reports quiescence; an unrelated read lane never gates
+/// the fence.
+pub fn mutation_range_quiescent(first: u64, last: u64) bool {
+    if (first == last) return true;
+    if (!fs_ready or !fs_initialized) return true;
+    const saved = fs_lock.lock();
+    defer fs_lock.unlock(saved);
+    reap_used_lanes();
+    for (&lanes) |*lane| {
+        if (!lane.orphaned or !mutation_opcode(lane.opcode)) continue;
+        if (token_in_range(lane.unique, first, last)) return false;
+    }
+    return true;
+}
+
 const file_type_mask: u32 = 0o170000;
 const file_type_dir: u32 = 0o040000;
 const file_type_regular: u32 = 0o100000;
@@ -3025,6 +3066,34 @@ comptime {
 
 test "fuse statfs keeps the wire opcode" {
     try std.testing.expectEqual(@as(u32, 17), fuse_statfs);
+}
+
+test "virtio_fs: composite write fence tracks timed-out mutation lanes only" {
+    const ready = fs_ready;
+    const initialized = fs_initialized;
+    defer {
+        fs_ready = ready;
+        fs_initialized = initialized;
+        reset_lanes();
+    }
+    reset_lanes();
+    fs_ready = true;
+    fs_initialized = true;
+
+    lanes[0].state = .armed;
+    lanes[0].orphaned = true;
+    lanes[0].opcode = fuse_write;
+    lanes[0].unique = 10;
+    try std.testing.expect(!mutation_range_quiescent(10, 11));
+    try std.testing.expect(mutation_range_quiescent(11, 12));
+    try std.testing.expect(mutation_range_quiescent(9, 10));
+
+    lanes[0].opcode = fuse_read;
+    try std.testing.expect(mutation_range_quiescent(10, 11));
+    lanes[0].opcode = fuse_release;
+    try std.testing.expect(!mutation_range_quiescent(10, 11));
+    lanes[0].orphaned = false;
+    try std.testing.expect(mutation_range_quiescent(10, 11));
 }
 
 test "virtio_fs: lane wiping erases write requests and read reply high-watermarks" {

@@ -1459,6 +1459,68 @@ pub const RenameResult = struct {
     lease: ReplaceLease = .{},
 };
 
+/// Completion fence for one composite write transaction. The half-open
+/// backend token range covers every exchange the sequence submitted, including
+/// open/create, truncate, every write chunk, fsync, and close. It is a fence,
+/// not proof of any individual host status: no mutating leg inside the range
+/// may still complete late once `write_fence_quiescent` reports true.
+pub const WriteFence = struct {
+    backend: ReplaceBackend = .none,
+    first: u64 = 0,
+    last: u64 = 0,
+};
+
+pub const WriteWholeResult = struct {
+    status: u8,
+    fence: WriteFence = .{},
+};
+
+fn write_backend() ReplaceBackend {
+    if (prefer_fuse()) return .fuse;
+    if (cvc_file_armed()) return .legacy;
+    return .none;
+}
+
+fn legacy_mutation_epoch() u64 {
+    const saved = vf_lock.lock();
+    defer vf_lock.unlock(saved);
+    return next_legacy_lease;
+}
+
+fn mutation_epoch(backend: ReplaceBackend) u64 {
+    return switch (backend) {
+        .none => 0,
+        .legacy => legacy_mutation_epoch(),
+        .fuse => virtio_fs.mutation_epoch(),
+    };
+}
+
+fn token_in_range(token: u64, first: u64, last: u64) bool {
+    if (first <= last) return token >= first and token < last;
+    return token >= first or token < last;
+}
+
+fn legacy_mutation_range_quiescent(first: u64, last: u64) bool {
+    if (first == last) return true;
+    const saved = vf_lock.lock();
+    defer vf_lock.unlock(saved);
+    reap_legacy_lanes();
+    for (&legacy_lanes) |*lane| {
+        if (lane.state != .parked or resubmit_safe(lane.op)) continue;
+        if (token_in_range(lane.lease, first, last)) return false;
+    }
+    return true;
+}
+
+pub fn write_fence_quiescent(fence: WriteFence) bool {
+    if (fence.first == fence.last or fence.backend == .none) return true;
+    return switch (fence.backend) {
+        .none => true,
+        .legacy => legacy_mutation_range_quiescent(fence.first, fence.last),
+        .fuse => virtio_fs.mutation_range_quiescent(fence.first, fence.last),
+    };
+}
+
 pub fn replace_lease_quiescent(lease: ReplaceLease) bool {
     if (lease.token == 0) return true;
     return switch (lease.backend) {
@@ -1580,7 +1642,7 @@ fn exchange_path(op: u8, raw_path: []const u8) u8 {
 /// cursor owns the write position, so a concurrent read of the file
 /// between OPEN and CLOSE may see a partial write — honest, and the
 /// consumers (settings/history/env/migration) are single-writer.
-pub fn write_whole(path: []const u8, data: []const u8) u8 {
+fn write_whole_inner(path: []const u8, data: []const u8) u8 {
     if (!available()) return st_host_error;
     var h: u16 = 0;
     const ost = open(path, open_flag_create, &h);
@@ -1607,6 +1669,25 @@ pub fn write_whole(path: []const u8, data: []const u8) u8 {
     // push the bytes to the device before the close flushes and frees.
     if (fsync(h) != st_ok) return st_host_error;
     return st_ok;
+}
+
+pub fn write_whole(path: []const u8, data: []const u8) u8 {
+    return write_whole_inner(path, data);
+}
+
+/// `write_whole` plus the transport completion fence for every mutation the
+/// composite sequence may have submitted. A caller that must reuse or rename
+/// the target after a failure has to gate that reuse on the fence: the status
+/// alone cannot prove that a timed-out leg is not still owned by the host.
+pub fn write_whole_detailed(path: []const u8, data: []const u8) WriteWholeResult {
+    const backend = write_backend();
+    const first = mutation_epoch(backend);
+    const status = write_whole_inner(path, data);
+    const last = mutation_epoch(backend);
+    return .{
+        .status = status,
+        .fence = .{ .backend = backend, .first = first, .last = last },
+    };
 }
 
 /// Pattern staging for `write_pattern` — BSS (the 16 KiB boot stack cannot
@@ -2318,6 +2399,34 @@ test "virtio_file: M97d-F2 (#2088) — a host write count beyond the chunk refus
     try testing.expectEqual(st_ok, write_whole("F.TXT", "0123456789"));
 }
 
+test "virtio_file: composite write fence includes a late close completion" {
+    const head = arm_test_transport();
+    defer disarm_test_transport();
+    const r = &virtio_custom.cv_rings[virtio_custom.file_qidx];
+    const saved_budget = exchange_budget;
+    defer exchange_budget = saved_budget;
+    exchange_budget = 32;
+
+    // OPEN, TRUNCATE, WRITE, and FSYNC complete honestly. CLOSE has no
+    // completion staged, so it times out, parks a mutating lane, and is
+    // nevertheless ignored by write_whole_inner's historical status policy.
+    const frame_len: u32 = reply_hdr_len + written_len;
+    var i: usize = 0;
+    while (i < 4) : (i += 1) r.used.ring[i] = .{ .id = head, .len = frame_len };
+    r.used.idx = 4;
+    vf_reply_buf[0] = st_ok;
+    write_le_u16(&vf_reply_buf, 1, written_len);
+    write_le_u64(&vf_reply_buf, reply_hdr_len, 10);
+
+    const written = write_whole_detailed("F.TXT", "0123456789");
+    try testing.expectEqual(st_ok, written.status);
+    try testing.expect(!write_fence_quiescent(written.fence));
+
+    r.used.ring[4] = .{ .id = virtio_custom.parked_heads[0], .len = frame_len };
+    r.used.idx = 5;
+    try testing.expect(write_fence_quiescent(written.fence));
+}
+
 test "virtio_file: M97d-F3 (#2088) — an over-reported pattern write refuses instead of wrapping" {
     // Same hostile count through write_pattern: written = u64 max vs a
     // 10-byte request. Pre-fix `remaining -= written` underflowed (Debug:
@@ -2419,6 +2528,31 @@ test "virtio_file: #2495 — a timed-out mutation parks once and never resubmits
     try testing.expectEqual(@as(u32, 1), vf_park_count);
     try testing.expectEqual(@as(u32, 0), vf_resubmit_count);
     try testing.expectEqual(@as(u16, 1), virtio_custom.parked_count);
+}
+
+test "virtio_file: composite write fence covers a timed-out mutation until reap" {
+    _ = arm_test_transport();
+    defer disarm_test_transport();
+    const r = &virtio_custom.cv_rings[virtio_custom.file_qidx];
+    const saved_budget = exchange_budget;
+    defer exchange_budget = saved_budget;
+    exchange_budget = 32;
+    virtio_custom.parked_count = 0;
+
+    const first = legacy_mutation_epoch();
+    var payload: [handle_len + 4]u8 = undefined;
+    write_le_u16(&payload, 0, 3);
+    @memset(payload[handle_len..], 0x41);
+    const n = encode_request(op_write, 0, &payload, &vf_write_buf).?;
+    try testing.expect(exchange_raw(vf_write_buf[0..n], &vf_reply_buf) == null);
+    const last = legacy_mutation_epoch();
+    const fence = WriteFence{ .backend = .legacy, .first = first, .last = last };
+    try testing.expect(last != first);
+    try testing.expect(!write_fence_quiescent(fence));
+
+    r.used.ring[0] = .{ .id = virtio_custom.parked_heads[0], .len = reply_hdr_len };
+    r.used.idx = 1;
+    try testing.expect(write_fence_quiescent(fence));
 }
 
 test "M134a: STAT reply decode accepts the old and new lengths" {

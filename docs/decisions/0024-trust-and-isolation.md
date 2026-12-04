@@ -518,23 +518,43 @@ Persistence is publication through the secret-class `SECRETS.TXT~` staging
 file: write, fsync, then one atomic backend replacement of `SECRETS.TXT`.
 The staging path is registered secret-class at boot as well as at publication
 time, so crash or uncertainty residue never reboots into the default readable
-host-file policy. The live file is never truncated in place. A staging/write
-refusal, a pre-send replacement refusal, or a well-formed host error reply is
-a complete negative outcome: it leaves the previously published bytes intact
-and rolls the in-memory mutation back in its original order. A transport
-failure after the replacement was submitted has an unknown commit outcome
-(ADR 0007): the mutation may already be executing or committed at the host.
-Neither virtio transport offers cancellation, fencing, or duplicate
-suppression for a client retry, so positive byte-exact read-back is outcome
-evidence but is not quiescence evidence. The store therefore keeps the
-length, SHA-256 identity, and backend completion lease of the uncertain
-image. While that lease is unquiesced it submits no second rename and does
-not rewrite the staging object: a digest-identical retry waits, and a
-divergent image is refused before submission (a proven-negative outcome for
-that newer mutation). Only the backend's used-ring/lane completion is the
-quiescence point. After it is reaped, positive live read-back clears the
-ledger; otherwise a digest-identical retry may publish the same image as the
-first post-quiescence attempt. RAM keeps an uncertain mutation rather than
+host-file policy. The live file is never truncated in place.
+
+The staging write is itself a composite transaction, not one fenced mutation:
+OPEN/create, TRUNCATE, every WRITE, FSYNC, and CLOSE can each complete after
+its synchronous transport wait fails. Publication therefore brackets the
+whole sequence in a backend mutation-completion fence (the legacy lane lease
+range or the FUSE unique range). A staging/write refusal is a complete
+negative outcome only after every mutating leg in that range is quiescent;
+while any leg may still complete late, the fixed staging object is neither
+rewritten nor renamed, a digest-identical retry remains uncertain, and a
+divergent image is refused before submission. Once the fence is reaped a
+failed write is `unpublished`; the secret-class residue is left for the next
+quiesced write rather than deleted by another unfenced mutation. The same
+quiescence rule applies before a successful write's close may be treated as
+part of a renameable image.
+
+A pre-send replacement refusal or a well-formed replacement host error is a
+complete negative outcome: it leaves the previously published bytes intact
+and rolls the in-memory mutation back in its original order. Even a
+successful replacement is not commitment by itself, because success proves
+only that some staging bytes were renamed. Commitment requires byte-exact
+live read-back of the intended image after the write fence is quiescent;
+mismatch or read-back uncertainty enters the same possibly-committed
+reconciliation path as transport uncertainty. A transport failure after the
+replacement was submitted likewise has an unknown commit outcome (ADR 0007):
+the mutation may already be executing or committed at the host. Neither
+virtio transport offers cancellation, fencing, or duplicate suppression for
+a client retry, so positive byte-exact read-back is outcome evidence but is
+not quiescence evidence. The store therefore keeps the length, SHA-256
+identity, and backend completion lease of the uncertain image. While that
+lease is unquiesced it submits no second rename and does not rewrite the
+staging object: a digest-identical retry waits, and a divergent image is
+refused before submission (a proven-negative outcome for that newer
+mutation). Only the backend's used-ring/lane completion is the quiescence
+point. After it is reaped, positive live read-back clears the ledger;
+otherwise a digest-identical retry may publish the same image as the first
+post-quiescence attempt. RAM keeps an uncertain mutation rather than
 resurrecting the old row, the consent ask stays pending, and retrying it
 publishes the already-applied state instead of rotating or revoking a second
 time. The backend replacement is atomic but is not a directory-fsync
