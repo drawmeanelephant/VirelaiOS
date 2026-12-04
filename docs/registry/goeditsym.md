@@ -12,4 +12,4 @@ order: 230
 
 | name | kind | binary | version | owning spec / contract | state |
 |------|------|--------|---------|------------------------|-------|
-| Symbol-donor fixture | fixture | GOEDITSYM.ELF | ver 1.0.0 | tools/gate/specs/live-observe.spec | fixture |
+| Symbol-donor fixture | fixture | GOEDITSYM.ELF | ver 1.1.0 | tools/gate/specs/live-observe.spec | fixture |

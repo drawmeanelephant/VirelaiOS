@@ -62,7 +62,7 @@ at all, and `--stale` sorts those rows first.
 |-----|--------|--------------|------|-------|
 | 64-bit Calc | GOCALC.ELF | #3248 | 2026-10-23 | appver 1 envelope — mode + bounded tape + copy-tape verb |
 | Text Editor | NOTE.ELF |  #3247 | 2026-10-23 | appver-1 envelope + status bar |
-| Code Editor | GOEDIT.ELF |  #2991 | 2026-10-22 | per-function heat gutter from `--prof=` .folded |
+| Code Editor | GOEDIT.ELF | #4106 | 2026-12-04 | Unicode PDF export through bundled-face Type 3 glyph names |
 | Files | GOFILES.ELF |  #3255 | 2026-10-23 | .vcf contact-card face — QuickLook pane + GOMAIL hand-off |
 | Terminal | GOTERM.ELF |  #3251 | 2026-10-23 | notify-on-finish toast for >5s unfocused commands |
 | Web | WEB.ELF |  #3142 | 2026-10-22 | a11y keys honoured — WEB text_scale |
