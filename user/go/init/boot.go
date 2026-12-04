@@ -49,7 +49,7 @@ const (
 
 	kernelThreadStackPages       = 48  // 192 KiB / 4 KiB (scheduler.task_stack_size)
 	pagesPerLeafTable            = 512 // one 4 KiB L3 table covers 2 MiB
-	demandTablePlacementMargin   = 4   // ADR 0042's bounded sparse-placement margin
+	demandTablePlacementMargin   = 16  // ADR 0042's bounded sparse-placement margin
 	dynamicPageInlineCapacity    = 4096
 	dynamicPagesPerOverflowBlock = 509
 
@@ -166,7 +166,7 @@ func declaredMemoryPages(pages uint64) uint64 {
 
 // declaredTablePages prices the runtime-enforced post-spawn table placement
 // allowance armed by a schema-v2 memory ceiling: the packed contiguous leaf
-// envelope plus the named four-table placement margin, capped at the 512-page
+// envelope plus the named sixteen-table placement margin, capped at the 512-page
 // carve-out. The kernel charges every persistent intermediate/leaf table
 // allocated after user code starts against the same budget. Sparse demand
 // placement is therefore bounded by construction instead of being assumed

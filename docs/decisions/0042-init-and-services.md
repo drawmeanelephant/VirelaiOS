@@ -285,7 +285,7 @@ instruction, or later through the memory rlimit), the process root receives a
 dynamic table budget of
 
 ```
-ceil(mem.pages / 512) + 4   table pages, saturated at the 512-page carve-out
+ceil(mem.pages / 512) + 16   table pages, saturated at the 512-page carve-out
 ```
 
 Every persistent intermediate or leaf table allocated after arming for a user
@@ -300,16 +300,15 @@ re-open budget units because empty intermediate tables remain linked in the
 root until the whole root is torn down.
 
 The packed term is the contiguous envelope: one L3 leaf table covers 512
-user pages (2 MiB). The fixed **four-table placement margin** is the bounded
-fragmentation contract, not a worst-case sparse charge: one boundary leaf for
-the contiguous heap stream, one boundary leaf for an independent low mmap
-stream, and the intermediate+leaf pair used by the fixed high descriptor
-band. Placement more fragmented than that is outside a memory-conforming
-service's declared envelope and is refused at runtime. INIT charges exactly
+user pages (2 MiB). The fixed **sixteen-table placement margin** is the bounded
+fragmentation contract, not a worst-case sparse charge: as many extra leaf or intermediate
+table allocations as the kernel's existing sixteen mmap-region slots. Placement
+more fragmented than that is outside a memory-conforming service's declared
+envelope and is refused at runtime. INIT charges exactly
 this kernel-enforced budget in the `table-pages` dimension. Contiguous growth
 is therefore not charged the one-table-per-data-page sparse worst case, while
 the review probe's 384-page/2-MiB-stride shape can materialize at most the
-five charged table pages for `mem.pages=384` rather than 384 uncharged leaf
+seventeen charged table pages for `mem.pages=384` rather than 384 uncharged leaf
 tables.
 `cpu.ticks` is a throughput limit, not a concurrency cost, and is not part
 of admission.

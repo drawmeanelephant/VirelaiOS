@@ -1219,7 +1219,7 @@ test "mmu: #2430 — a block-split clone returns its scratch table to the carve-
     try std.testing.expect(map_block(fixture_stack_va & ~@as(u64, block_size - 1), .device));
     const baseline = tables_used();
     var i: usize = 0;
-    while (i < 8) : (i += 1) {
+    while (i < 24) : (i += 1) {
         const root = build_user_root(userspace.text_va, 0x1000, 64, fixture_stack_va, 0x2000, 8192).?;
         try std.testing.expect(free_table_tree(root) > 0);
     }
@@ -1708,33 +1708,56 @@ test "mmu: map_user_page and unmap_user_page dynamic lifecycle" {
 test "mmu: memory-ceiling table budget bounds sparse demand placement" {
     reset();
     const root = build_user_root(userspace.text_va, 0x1000, 64, userspace.stack_va, 0x2000, 8192).?;
-    const budget: u64 = 5; // the ADR 0042 price for mem.pages=384: 1 packed leaf + 4 placement margin
+    const budget: u64 = 17; // the ADR 0042 price for mem.pages=384: 1 packed leaf + 16 placement margin
     arm_table_budget(root, budget);
 
     // The review probe's shape: one touched page per 2 MiB slot from the
-    // 256 MiB mmap base. Exactly the charged five fresh leaf tables may
-    // materialize; the sixth sparse slot refuses instead of escaping admission.
+    // 256 MiB mmap base. Exactly the charged seventeen fresh leaf tables may
+    // materialize; the eighteenth sparse slot refuses instead of escaping admission.
     const base: u64 = 0x1000_0000;
     var mapped: usize = 0;
     var i: u64 = 0;
-    while (i < 8) : (i += 1) {
+    while (i < 24) : (i += 1) {
         if (map_user_page(root, base + i * block_size, 0x5000_0000 + i * page_size, true, false)) mapped += 1;
     }
-    try std.testing.expectEqual(@as(usize, 5), mapped);
-    try std.testing.expectEqual(@as(usize, 5), table_budget_usage(root).?);
+    try std.testing.expectEqual(@as(usize, 17), mapped);
+    try std.testing.expectEqual(@as(usize, 17), table_budget_usage(root).?);
     try std.testing.expect(table_budget_refusal(root));
 
     // Budget exhaustion does not retroactively forbid dense reuse of a leaf
     // table the process already owns: another page in the first 2 MiB slot
     // needs no new table and still maps.
     try std.testing.expect(map_user_page(root, base + page_size, 0x5000_f000, true, false));
-    try std.testing.expectEqual(@as(usize, 5), table_budget_usage(root).?);
+    try std.testing.expectEqual(@as(usize, 17), table_budget_usage(root).?);
+}
+
+test "mmu: memory-ceiling table budget charges high intermediate tables" {
+    reset();
+    const root = build_user_root(userspace.text_va, 0x1000, 64, userspace.stack_va, 0x2000, 8192).?;
+    arm_table_budget(root, 3);
+
+    // The fixed high descriptor band needs a fresh L2 intermediate plus its
+    // L3 leaf under the root's existing low L1 table. Both levels consume the
+    // same budget; charging only leaves would miss exactly the sparse high
+    // placement amplification named in review.
+    const high_scratch: u64 = 0x0000_0002_8000_0000; // 10 GiB
+    try std.testing.expect(map_user_page(root, high_scratch, 0x5000_0000, true, false));
+    try std.testing.expectEqual(@as(usize, 2), table_budget_usage(root).?);
+    try std.testing.expect(!table_budget_refusal(root));
+
+    // Crossing into another L0 slot needs L1+L2+L3. With one unit left, the
+    // mapping refuses after the persistent L1 allocation; that partial table
+    // is real memory consumption and remains charged.
+    const other_l0: u64 = 0x0000_0080_0000_0000; // 512 GiB
+    try std.testing.expect(!map_user_page(root, other_l0, 0x5000_1000, true, false));
+    try std.testing.expectEqual(@as(usize, 3), table_budget_usage(root).?);
+    try std.testing.expect(table_budget_refusal(root));
 }
 
 test "mmu: contiguous demand placement uses only its packed leaf tables" {
     reset();
     const root = build_user_root(userspace.text_va, 0x1000, 64, userspace.stack_va, 0x2000, 8192).?;
-    arm_table_budget(root, 5);
+    arm_table_budget(root, 17);
 
     const base: u64 = 0x1000_0000;
     var i: u64 = 0;

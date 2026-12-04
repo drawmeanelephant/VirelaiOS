@@ -1616,14 +1616,13 @@ pub const SpawnResourceOverrides = struct {
 };
 
 /// The ARMv8 4 KiB-granule leaf table covers 512 user pages (2 MiB).
-/// A memory-ceilinged process may use the packed leaf envelope plus a named
-/// four-table placement margin for post-spawn table growth. The margin is
-/// the bounded fragmentation contract documented in ADR 0042: one boundary
-/// leaf for the contiguous heap, one for an independent low mmap stream,
-/// and the intermediate+leaf pair of the fixed high descriptor band. More
-/// aggressive sparse placement is refused instead of escaping admission.
+/// A memory-ceilinged process may use the packed leaf envelope plus the
+/// bounded placement margin documented in ADR 0042. The margin is the
+/// process's existing mmap-region slot count: admission tolerates one extra
+/// leaf or intermediate table per independent region seam, and refuses more
+/// aggressive sparse placement instead of letting it escape admission.
 pub const demand_table_leaf_pages: u64 = 512;
-pub const demand_table_placement_margin: u64 = 4;
+pub const demand_table_placement_margin: u64 = max_mmap_regions;
 
 pub fn table_budget_for_memory_pages(pages: u64) u64 {
     if (pages == 0) return 0;
@@ -2658,8 +2657,8 @@ test "process: uid_agent constant + agent_principal shape (M173b #3041)" {
 
 test "process: memory ceiling derives the ADR 0042 table placement budget" {
     try std.testing.expectEqual(@as(u64, 0), table_budget_for_memory_pages(0));
-    try std.testing.expectEqual(@as(u64, 5), table_budget_for_memory_pages(384));
-    try std.testing.expectEqual(@as(u64, 6), table_budget_for_memory_pages(768));
-    try std.testing.expectEqual(@as(u64, 12), table_budget_for_memory_pages(4096));
+    try std.testing.expectEqual(@as(u64, 17), table_budget_for_memory_pages(384));
+    try std.testing.expectEqual(@as(u64, 18), table_budget_for_memory_pages(768));
+    try std.testing.expectEqual(@as(u64, 24), table_budget_for_memory_pages(4096));
     try std.testing.expectEqual(@as(u64, mmu.tables_capacity()), table_budget_for_memory_pages(262144));
 }

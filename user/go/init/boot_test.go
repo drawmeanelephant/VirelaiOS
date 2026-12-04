@@ -666,20 +666,20 @@ func TestDeclaredMemoryPagesIncludesOwnershipOverflow(t *testing.T) {
 func TestDeclaredTablePagesBoundsSparseDemandPlacement(t *testing.T) {
 	// The review probe touched 384 pages at a 2 MiB stride and materialized
 	// 384 fresh leaf tables while admission charged one. The repaired price is
-	// the kernel-enforced placement budget: one packed leaf plus the four-table
+	// the kernel-enforced placement budget: one packed leaf plus the sixteen-table
 	// fragmentation margin. Sparse placement beyond that budget now refuses at
-	// runtime, so five is the whole chargeable envelope — not a contiguous-shape
+	// runtime, so seventeen is the whole chargeable envelope — not a contiguous-shape
 	// assumption and not the 384-table sparse worst case.
-	if got := declaredTablePages(384); got != 5 {
-		t.Fatalf("sparse-bounded mem.pages=384 tables = %d, want 5", got)
+	if got := declaredTablePages(384); got != 17 {
+		t.Fatalf("sparse-bounded mem.pages=384 tables = %d, want 17", got)
 	}
 	for _, tc := range []struct {
 		pages uint64
 		want  uint64
 	}{
-		{1, 5},
-		{768, 6},
-		{4096, 12},
+		{1, 17},
+		{768, 18},
+		{4096, 24},
 		{262144, admissionTableCapacity},
 	} {
 		if got := declaredTablePages(tc.pages); got != tc.want {
@@ -690,7 +690,7 @@ func TestDeclaredTablePagesBoundsSparseDemandPlacement(t *testing.T) {
 
 func TestDeclaredTablePagesDoesNotChargeSparseWorstCaseToContiguousGrowth(t *testing.T) {
 	// Contiguous demand placement needs only one fresh leaf per 512 pages.
-	// Admission carries only the fixed four-page placement margin above that
+	// Admission carries only the fixed sixteen-page placement margin above that
 	// envelope; it must not charge the one-table-per-data-page sparse worst
 	// case to a contiguous Go heap.
 	for _, pages := range []uint64{384, 512, 768, 4096} {
@@ -713,13 +713,13 @@ func TestAdmissionPageTableGrowthBoundary(t *testing.T) {
 		return svcmanifest.Manifest{Version: 2, Services: []svcmanifest.Service{
 			service("seat", "GOTABWM.ELF"), hog}}
 	}
-	if _, _, _, err := admit(manifestWithPages(26624), "GOTABWM.ELF", false, true); err != nil {
-		t.Fatalf("52-packed-leaf declaration refused: %v", err)
+	if _, _, _, err := admit(manifestWithPages(20480), "GOTABWM.ELF", false, true); err != nil {
+		t.Fatalf("40-packed-leaf declaration refused: %v", err)
 	}
-	_, _, _, err := admit(manifestWithPages(26625), "GOTABWM.ELF", false, true)
+	_, _, _, err := admit(manifestWithPages(20481), "GOTABWM.ELF", false, true)
 	want := "task-budget table-pages used=136 needed=89 available=88"
 	if err == nil || err.Error() != want {
-		t.Fatalf("53-packed-leaf refusal = %v, want %q", err, want)
+		t.Fatalf("41-packed-leaf refusal = %v, want %q", err, want)
 	}
 }
 
