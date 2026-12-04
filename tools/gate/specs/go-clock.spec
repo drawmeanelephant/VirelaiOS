@@ -1258,7 +1258,8 @@ PY
 # before a window exists — the markers ARE the face. MEET.ICS is staged
 # at setup across the bound: UTC, daily, all-day and weekly events land;
 # two further events deliberately overlap in time and both land because
-# their event content differs; RECURRENCE-ID, EXRULE and STATUS:CANCELLED
+# their event content differs; non-cancelling STATUS and ATTACH ride in as
+# descriptive metadata, while RECURRENCE-ID, EXRULE and STATUS:CANCELLED
 # name refusals rather than being silently dropped. A second exec opens
 # the app windowed: the `alarm restored` markers prove the merged rows
 # survived reopen — the file is the always-current half, so a fresh
@@ -1277,12 +1278,14 @@ ics = "\r\n".join([
     "DTSTAMP:20261022T120000Z",
     "DTSTART:20270615T143000Z",
     "DTEND:20270615T153000Z",
+    "STATUS:CONFIRMED",
     "SUMMARY:Quarterly sync",
     "END:VEVENT",
     "BEGIN:VEVENT",
     "UID:standup@virelai",
     "DTSTAMP:20261022T120000Z",
     "DTSTART:20270616T090000Z",
+    "ATTACH:https://example.com/standup-notes.pdf",
     "SUMMARY:Daily standup",
     "RRULE:FREQ=DAILY",
     "END:VEVENT",
@@ -1708,9 +1711,10 @@ vgate_assert 15 serial-absent 'exited status=139'
 
 
 # --- run 16 (M227c #4120): TZID weekly recurrence --------------------------
-# Import a TZID-anchored weekly event with an EXDATE, observe civil
-# occurrences across the US spring-forward boundary, edit it in the UI,
-# export, clear, re-import, and byte-compare a second export.
+# Import a TZID-anchored weekly event with EXDATEs, observe civil
+# occurrences across the US spring-forward boundary, prove the reordered
+# exception set reimports as a duplicate, edit it in the UI, export, clear,
+# re-import, and byte-compare a second export.
 vgate_setup_python <<'PY'
 import os
 share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
@@ -1722,7 +1726,7 @@ ics = "\r\n".join([
     "DTSTART;TZID=America/New_York:20300304T090000",
     "SUMMARY:TZ weekly",
     "RRULE:FREQ=WEEKLY;BYDAY=MO",
-    "EXDATE;TZID=America/New_York:20300311T090000",
+    "EXDATE;TZID=America/New_York:20300311T090000,20300408T090000",
     "END:VEVENT",
     "BEGIN:VEVENT",
     "UID:m227c-allday@virelai",
@@ -1734,9 +1738,17 @@ ics = "\r\n".join([
     ""])
 with open(os.path.join(share, "WEEKLY.ICS"), "w", newline="") as f:
     f.write(ics)
+reordered = ics.replace(
+    "EXDATE;TZID=America/New_York:20300311T090000,20300408T090000",
+    "EXDATE;TZID=America/New_York:20300408T090000,20300311T090000")
+if reordered == ics:
+    raise SystemExit("EXDATE reorder fixture did not change")
+with open(os.path.join(share, "WEEKREORDER.ICS"), "w", newline="") as f:
+    f.write(reordered)
 with open(os.path.join(share, "WEEKBOOT.SH"), "w") as f:
     f.write("exec GOCLOCK.ELF import /host/WEEKLY.ICS\n"
             "exec GOCLOCK.ELF next 3\n"
+            "exec GOCLOCK.ELF import /host/WEEKREORDER.ICS\n"
             "exec GOCLOCK.ELF edit 0 0830\n"
             "exec GOCLOCK.ELF edit 1 0900\n"
             "echo week-edit-done\n")
@@ -1778,6 +1790,8 @@ vgate_assert 16 serial-contains 'goclock: import 09:00 weekly TZ weekly'
 vgate_assert 16 serial-contains '2030-03-04 09:00:00 EST UTC-05:00 weekly TZ weekly'
 vgate_assert 16 serial-contains '2030-03-18 09:00:00 EDT UTC-04:00 weekly TZ weekly'
 vgate_assert 16 serial-absent '2030-03-11 09:00:00'
+vgate_assert 16 serial-exact 'goclock: import refused dup' 2
+vgate_assert 16 serial-exact 'goclock: import done added=0 refused=2' 1
 vgate_assert 16 serial-contains 'goclock: alarm edited 08:30 weekly'
 vgate_assert 16 serial-contains 'goclock: alarm edited 09:00 once'
 vgate_assert 16 serial-contains 'goclock: export done n=2 bound=32'
@@ -1789,7 +1803,15 @@ vgate_assert 16 share-contains 'WEEKOUT.ICS' 'RRULE:FREQ=WEEKLY;BYDAY=MO'
 vgate_assert 16 share-contains 'WEEKOUT.ICS' 'EXDATE;TZID=America/New_York:20300311T090000'
 vgate_assert 16 share-contains 'WEEKOUT.ICS' 'DTSTART:20300318T090000'
 vgate_assert 16 share-contains 'WEEKOUT.ICS' 'DTEND:20300319T090000'
-vgate_assert 16 serial-absent 'goclock: import refused'
+vgate_assert 16 python <<'PY'
+import os, sys
+lines = open(os.environ["VG_SER"], errors="replace").read().splitlines()
+bad = [ln for ln in lines if "goclock: import refused " in ln
+       and ln != "goclock: import refused dup"]
+if bad:
+    sys.exit("unexpected import refusals: %r" % bad)
+print("run 16 import refusals are exactly the two canonical-EXDATE dups")
+PY
 vgate_assert 16 serial-absent 'goclock: alarm file bad'
 vgate_assert 16 serial-absent '[EXC] parking:'
 vgate_assert 16 serial-absent 'exited status=139'

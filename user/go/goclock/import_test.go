@@ -113,6 +113,38 @@ func TestImportSimultaneousDistinctEvents(t *testing.T) {
 	}
 }
 
+func TestImportIdentityCanonicalizesExDateOrder(t *testing.T) {
+	doc := func(exdates string) string {
+		return "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\n" +
+			"DTSTART:20270301T090000Z\r\nSUMMARY:Weekly sync\r\n" +
+			"RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=6\r\n" +
+			"EXDATE:" + exdates + "\r\n" +
+			"END:VEVENT\r\nEND:VCALENDAR\r\n"
+	}
+	firstDoc := doc("20270308T090000Z,20270315T090000Z")
+	reversedDoc := doc("20270315T090000Z,20270308T090000Z")
+	first := importInto(nil, []byte(firstDoc), 1_700_000_000, clockfmt.UTC)
+	if !first.ok || first.added != 1 || len(first.list) != 1 {
+		t.Fatalf("first=%+v", first)
+	}
+	reversed, ok := ical.Parse([]byte(reversedDoc))
+	if !ok || len(reversed.Events) != 1 {
+		t.Fatalf("reversed parse=%+v ok=%v", reversed, ok)
+	}
+	before, truncBefore := ical.Expand(first.list[0].Event, 0, 1816000000, clockfmt.UTC, 8)
+	after, truncAfter := ical.Expand(reversed.Events[0], 0, 1816000000, clockfmt.UTC, 8)
+	if truncBefore || truncAfter || !reflect.DeepEqual(before, after) {
+		t.Fatalf("reordered EXDATE expansions differ: %+v vs %+v", before, after)
+	}
+	again := importInto(first.list, []byte(reversedDoc), 1_700_000_000, clockfmt.UTC)
+	if !again.ok || again.added != 0 || again.refused != 1 || len(again.list) != 1 {
+		t.Fatalf("reordered reimport=%+v", again)
+	}
+	if !strings.Contains(strings.Join(again.lines, "\n"), "import refused dup") {
+		t.Fatalf("reordered reimport lines=%v", again.lines)
+	}
+}
+
 func TestImportIntoHonoursTheCap(t *testing.T) {
 	list := make([]Alarm, MaxAlarms)
 	out := importInto(list, []byte(testICS), 1_700_000_000, clockfmt.UTC)

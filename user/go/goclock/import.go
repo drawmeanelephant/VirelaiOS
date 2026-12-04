@@ -5,6 +5,7 @@
 package main
 
 import (
+	"sort"
 	"strings"
 
 	"virelai/clockfmt"
@@ -123,14 +124,30 @@ type importOut struct {
 }
 
 // importIdentity is the duplicate key: the immutable calendar content in
-// the same deterministic spelling the exporter writes, with arm state and
-// the mutable next-fire/edit cursors stripped. Distinct events may overlap
-// in time; idempotent re-import still recognizes the same event after its
+// the exporter's deterministic spelling, with EXDATEs first canonicalized
+// as the order-insensitive set RFC 5545 defines and with arm state and the
+// mutable next-fire/edit cursors stripped. Distinct events may overlap in
+// time; idempotent re-import still recognizes the same event after its
 // cursor advanced.
 func importIdentity(ev ical.Event) string {
 	ev.Off = false
 	ev.NextAt, ev.HasNext = 0, false
 	ev.EditHHMM, ev.HasEditHHMM = 0, false
+	xs := append([]ical.Stamp(nil), ev.ExDates...)
+	sort.Slice(xs, func(i, j int) bool {
+		a, b := xs[i], xs[j]
+		if a.Wall != b.Wall {
+			return a.Wall < b.Wall
+		}
+		if a.Date != b.Date {
+			return a.Date
+		}
+		if a.UTC != b.UTC {
+			return a.UTC
+		}
+		return a.TZID < b.TZID
+	})
+	ev.ExDates = xs
 	b, ok := ical.Emit([]ical.Event{ev})
 	if !ok {
 		return ""

@@ -166,9 +166,11 @@ func Parse(b []byte) (Result, bool) {
 
 // parseProp folds one VEVENT property into ev; a non-empty result is the
 // refusal name. Properties that cannot change the occurrence set or the
-// event's existence (exporter versioning, participants, and descriptive
-// metadata) are skipped whole; unsupported scheduling properties and
-// anything unrecognized refuse rather than being dropped silently.
+// event's existence (exporter versioning, participants, attachments, and
+// other descriptive metadata) are accepted and skipped whole. That loss is
+// deliberate: round-trip fidelity covers the bounded event model the store
+// owns, not foreign annotation payloads. Unsupported scheduling properties
+// and anything unrecognized refuse rather than being dropped silently.
 func parseProp(ev *Event, name, params, value string) string {
 	switch name {
 	case "DTSTART":
@@ -215,11 +217,16 @@ func parseProp(ev *Event, name, params, value string) string {
 	case "DURATION":
 		return "duration"
 	case "STATUS":
-		return "status"
+		switch strings.ToUpper(value) {
+		case "TENTATIVE", "CONFIRMED":
+			// Non-cancelling status is descriptive: the occurrence set is unchanged.
+		default:
+			return "status"
+		}
 	case "UID", "DTSTAMP", "CREATED", "LAST-MODIFIED", "SEQUENCE",
-		"ATTENDEE", "ORGANIZER", "CONTACT", "CATEGORIES", "CLASS",
+		"ATTACH", "ATTENDEE", "ORGANIZER", "CONTACT", "CATEGORIES", "CLASS",
 		"COMMENT", "DESCRIPTION", "GEO", "LOCATION", "PRIORITY",
-		"RESOURCES", "TRANSP", "URL":
+		"RELATED-TO", "REQUEST-STATUS", "RESOURCES", "TRANSP", "URL":
 		// Non-scheduling metadata is outside the store's model but does
 		// not change which occurrences exist; skipping it is total.
 	case "X-VIRELAI-OFF":

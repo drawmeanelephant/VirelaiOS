@@ -123,6 +123,41 @@ func TestRefusalsAreNamed(t *testing.T) {
 	}
 }
 
+func TestNonCancellingStatusAccepted(t *testing.T) {
+	for _, meta := range []string{"STATUS:CONFIRMED", "status:tentative"} {
+		r, ok := Parse([]byte(cal(evt(
+			"DTSTART:20270618T100000Z\r\nSUMMARY:Metadata\r\n" + meta + "\r\n"))))
+		if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 {
+			t.Fatalf("%s: events=%d refusals=%+v", meta, len(r.Events), r.Refusals)
+		}
+	}
+}
+
+func TestNonOccurrenceMetadataAccepted(t *testing.T) {
+	for _, meta := range []string{
+		"ATTACH:https://example.com/agenda.pdf",
+		"ATTACH;ENCODING=BASE64;VALUE=BINARY:AAEC",
+		"RELATED-TO:parent@example.com",
+		"REQUEST-STATUS:2.0;Success",
+	} {
+		r, ok := Parse([]byte(cal(evt(
+			"DTSTART:20270618T100000Z\r\nSUMMARY:Metadata\r\n" + meta + "\r\n"))))
+		if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 {
+			t.Fatalf("%s: events=%d refusals=%+v", meta, len(r.Events), r.Refusals)
+		}
+	}
+}
+
+func TestUnsupportedStatusRefuses(t *testing.T) {
+	for _, value := range []string{"CANCELLED", "cancelled", "NEEDS-ACTION", "X-GONE", ""} {
+		r, ok := Parse([]byte(cal(evt(
+			"DTSTART:20270618T100000Z\r\nSTATUS:" + value + "\r\n"))))
+		if !ok || len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != "status" {
+			t.Fatalf("STATUS %q: events=%d refusals=%+v", value, len(r.Events), r.Refusals)
+		}
+	}
+}
+
 func TestMixedFileHonoursPrefix(t *testing.T) {
 	r, ok := Parse([]byte(cal(
 		evt("DTSTART:20270615T143000Z\r\nSUMMARY:one\r\n") +
