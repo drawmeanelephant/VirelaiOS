@@ -1,5 +1,7 @@
 package pdfwrite
 
+import "virelai/vector"
+
 // Reader admission (ADR 0040 A5.3). pdf.Render validates the whole
 // document on every page call — every CharProc of every font each page
 // names, every shown glyph of every page — and then renders the selected
@@ -15,14 +17,20 @@ package pdfwrite
 // 8,192), edges (4,096 of 8,192) and paints (one per painted glyph, never
 // more than its contours) to theirs.
 //
-// Work is a conservative linear bound over the reader's own operation
-// counts: each CharProc execution copies and zeroes the reader's isolated
-// content state three times, each shown glyph re-reads its font and scans
-// its Differences and CharProcs, font validation scans them once per
-// (glyph, code) pair, and each painted row on the selected page samples a
-// full device row twice. The constants are upper bounds for the reader at
-// this revision; TestReaderAdmissionContract renders a corpus through
-// user/go/pdf and fails if any estimate falls below the reader's ledger.
+// Work is a conservative bound over the reader's own operation counts:
+// each CharProc execution copies and zeroes the reader's isolated content
+// state three times, each shown glyph re-reads its font and scans its
+// Differences and CharProcs, and font validation scans them once per
+// (glyph, code) pair. Vector work is accounted with the rasterizer's own
+// arithmetic for these rectangle-only paints: validation, both expansion
+// passes, both sampling passes, row zeroing/normalization, edge tests,
+// crossings, heapsort, winding, spans, coverage and blending. The writer's
+// cell geometry keeps every coordinate integral, so the scaled ASCII cost is
+// exact; clipping of extreme-bearing Unicode masks can only lower the cost,
+// making that side conservative. The constants are upper bounds for the
+// non-vector reader work at this revision; TestReaderAdmissionContract
+// renders a corpus through user/go/pdf and fails if any estimate falls
+// below the reader's ledger.
 //
 // The bound holds only while the whole document sits in the reader's
 // 64 KiB source window. Past it, every shown glyph's jump from content to
@@ -43,17 +51,22 @@ const (
 	workShow        = 3_000
 	workRect        = 400
 	workProcByte    = 12
-	workRow         = 2 * 9 * PageWidth // zero 8 bytes plus normalize one coverage cell per pixel, preflight and replay
-	workRowRect     = 96
 
 	workRasterValidate = 64 // per sample, both validation decodes
 	workRasterRender   = 32 // per sample, the selected page's decode
 	workRasterPixel    = 12 // per device pixel the selected image covers
 )
 
-// glyphCost is one CharProc: its rectangles, the device rows its paint
-// spans at one unit per pixel, and its stream bytes.
-type glyphCost struct{ rects, rows, proc int }
+// rectCost is one emitted rectangle in glyph space. Uniform translation does
+// not change raster work; x/y order and w/h do.
+type rectCost struct{ x, y, w, h int }
+
+// glyphCost is one CharProc: its rectangle count, stream bytes, and
+// rectangle geometry for vector accounting.
+type glyphCost struct {
+	rects, proc int
+	shape       []rectCost
+}
 
 // fontCost is one emitted Type 3 font: its glyphs in CharProcs order, the
 // FirstChar..LastChar span, the font dictionary's bytes and the bytes of
@@ -78,6 +91,147 @@ type pageCost struct {
 	scale, content, samples int
 }
 
+// rectCosts preserves rectangle geometry in the same order the CharProc
+// emits it; vector heapsort work depends on that order.
+func rectCosts(rects [][4]int) []rectCost {
+	out := make([]rectCost, len(rects))
+	for i, r := range rects {
+		out[i] = rectCost{r[0], r[1], r[2], r[3]}
+	}
+	return out
+}
+
+// vectorOutlineCost is one empty-clip Rasterize over one nonempty
+// rectangle-only CharProc: scene validation plus the dry and replay
+// expansion passes. Sampling is skipped for an empty clip.
+func vectorOutlineCost(rects int) int64 {
+	if rects == 0 {
+		return 0
+	}
+	r := int64(rects)
+	// Validation: one paint, 5R commands and 4R transformed points.
+	// Each expansion: 4R transformed points, 4R emitted rectangle edges and
+	// one paint-plan write. Rasterize performs expansion twice.
+	return 1 + 9*r + 2*(1+8*r)
+}
+
+// vectorValidationCost is the exact cost of executing one nonempty
+// rectangle-only CharProc in whole-document validation. The PDF engine first
+// admits every batch through Rasterize with empty clips and then replays it
+// through Rasterize with the batch's real (also empty) clips.
+func vectorValidationCost(rects int) int64 {
+	return 2 * vectorOutlineCost(rects)
+}
+
+type crossingCost struct{ x, dir int }
+
+// sortCrossingsCost applies vector's in-place heapsort to the same crossing
+// sequence and returns its exact comparison/move charge. The input is
+// mutated just as the rasterizer's crossing slice is.
+func sortCrossingsCost(a []crossingCost) int64 {
+	var cost int64
+	sift := func(root, end int) {
+		for root*2+1 < end {
+			child := root*2 + 1
+			if child+1 < end {
+				cost++
+				if a[child].x < a[child+1].x {
+					child++
+				}
+			}
+			cost++
+			if a[root].x >= a[child].x {
+				break
+			}
+			cost += 3
+			a[root], a[child] = a[child], a[root]
+			root = child
+		}
+	}
+	for i := len(a)/2 - 1; i >= 0; i-- {
+		sift(i, len(a))
+	}
+	for end := len(a) - 1; end > 0; end-- {
+		cost += 3
+		a[0], a[end] = a[end], a[0]
+		sift(0, end)
+	}
+	return cost
+}
+
+// fillSpans walks sorted crossings with the rasterizer's nonzero winding
+// rule. It returns the number of addSpan calls and their unclipped integral
+// pixel coverage. Clipping can only reduce coverage, so the unclipped value
+// is a safe upper bound for extreme-bearing Unicode glyphs.
+func fillSpans(a []crossingCost) (spans, cover int64) {
+	wind := int64(0)
+	for k := 0; k < len(a); {
+		x := a[k].x
+		for k < len(a) && a[k].x == x {
+			wind += int64(a[k].dir)
+			k++
+		}
+		if wind != 0 && k < len(a) {
+			spans++
+			if width := int64(a[k].x - x); width > 0 {
+				cover += width
+			}
+		}
+	}
+	return spans, cover
+}
+
+// vectorSampleCost is one sampling pass over one scaled rectangle paint with
+// a nonempty full-page clip. Writer geometry is integral, so every device
+// row inside a rectangle activates all four subpixel rows. Horizontal or
+// vertical clipping of Unicode bearing overflow is not credited; that keeps
+// the result conservative while ASCII cells, which always lie on the page,
+// are exact.
+func vectorSampleCost(shape []rectCost, scale int) int64 {
+	if len(shape) == 0 {
+		return 0
+	}
+	scaled := make([]rectCost, len(shape))
+	miny, maxy := 1<<30, -1<<30
+	for i, r := range shape {
+		scaled[i] = rectCost{r.x * scale, r.y * scale, r.w * scale, r.h * scale}
+		miny = min(miny, scaled[i].y)
+		maxy = max(maxy, scaled[i].y+scaled[i].h)
+	}
+	edges := int64(4 * len(shape))
+	cost := edges // the low/high scan touches every edge once
+	for y := miny; y < maxy; y++ {
+		cost += int64(PageWidth * 8) // zero the coverage row
+		crossings := make([]crossingCost, 0, 2*len(scaled))
+		for _, r := range scaled {
+			if r.y <= y && y < r.y+r.h {
+				// re emits the right vertical edge before the left one.
+				crossings = append(crossings,
+					crossingCost{x: r.x + r.w, dir: -1},
+					crossingCost{x: r.x, dir: 1})
+			}
+		}
+		n := int64(len(crossings))
+		sortCost := sortCrossingsCost(crossings)
+		spans, cover := fillSpans(crossings)
+		subrow := edges + n + sortCost + n + spans + cover
+		cost += 4 * subrow
+		cost += int64(PageWidth) // normalize the accumulated row
+		cost += cover            // integral rectangles blend every covered pixel
+	}
+	return cost
+}
+
+// vectorSelectedCost is the empty-clip admission call plus the real-clip
+// call (validation and both sampling passes) for one shown glyph on the
+// selected page.
+func vectorSelectedCost(shape []rectCost, scale int) int64 {
+	if len(shape) == 0 {
+		return 0
+	}
+	return vectorValidationCost(len(shape)) + 2*vectorSampleCost(shape, scale)
+}
+
 func (f *fontCost) exec(g glyphCost) int64 {
 	return workExec + workRect*int64(g.rects) + workProcByte*int64(g.proc)
 }
@@ -87,19 +241,22 @@ func (f *fontCost) show(g glyphCost) int64 {
 }
 
 // validate is one page's validateFont pass over f.
-func (f *fontCost) validate() (contours, work int64) {
+func (f *fontCost) validate() (contours, work, vectorWork int64) {
 	n := int64(len(f.glyphs))
 	work = workFont + workFontByte*int64(f.body) + workLookupByte*int64(f.lookup)*n*int64(f.span+1)
 	for _, g := range f.glyphs {
 		contours += int64(g.rects)
-		work += f.exec(g)
+		v := vectorValidationCost(g.rects)
+		vectorWork += v
+		work += f.exec(g) + v
 	}
-	return contours, work
+	return contours, work, vectorWork
 }
 
 // cost is the page's share of the whole-document validation pass (vc, vw)
-// and the extra cost of rendering it as the selected page (sc, sw).
-func (p *pageCost) cost(fonts []fontCost) (vc, vw, sc, sw int64) {
+// and the extra cost of rendering it as the selected page (sc, sw). vv and
+// sv are the vector-budget shares inside vw and sw.
+func (p *pageCost) cost(fonts []fontCost) (vc, vw, sc, sw, vv, sv int64) {
 	pass := workPage + workContentByte*int64(p.content)
 	vw, sw = pass, pass+workBackground
 	if p.samples > 0 {
@@ -107,24 +264,26 @@ func (p *pageCost) cost(fonts []fontCost) (vc, vw, sc, sw int64) {
 		sw += workRasterRender*int64(p.samples) + workRasterPixel*PageWidth*PageHeight
 	}
 	for _, f := range p.fonts {
-		c, w := fonts[f].validate()
+		c, w, v := fonts[f].validate()
 		vc += c
 		vw += w
+		vv += v
 	}
 	for _, s := range p.shown {
 		f := &fonts[s.font]
 		g := f.glyphs[s.glyph]
 		n := int64(s.n)
 		w := f.show(g)
+		validateVector := vectorValidationCost(g.rects)
+		selectedVector := vectorSelectedCost(g.shape, p.scale)
 		vc += n * int64(g.rects)
 		sc += n * int64(g.rects)
-		vw += n * w
-		if g.rects > 0 {
-			w += int64(g.rows*p.scale) * (workRow + workRowRect*int64(g.rects))
-		}
-		sw += n * w
+		vw += n * (w + validateVector)
+		sw += n * (w + selectedVector)
+		vv += n * validateVector
+		sv += n * selectedVector
 	}
-	return vc, vw, sc, sw
+	return vc, vw, sc, sw, vv, sv
 }
 
 // pageExpansion is one page's validation and selected-render expanded
@@ -166,18 +325,20 @@ func expansionCost(fonts []fontCost, pages []pageCost) (validation, worstSelecte
 }
 
 // readerCost is the bound for rendering page sel of a size-byte document.
-func readerCost(fonts []fontCost, pages []pageCost, size, sel int) (contours, work int64) {
+func readerCost(fonts []fontCost, pages []pageCost, size, sel int) (contours, work, vectorWork int64) {
 	work = workDocument + workDocByte*int64(size)
 	for i := range pages {
-		vc, vw, sc, sw := pages[i].cost(fonts)
+		vc, vw, sc, sw, vv, sv := pages[i].cost(fonts)
 		contours += vc
 		work += vw
+		vectorWork += vv
 		if i == sel {
 			contours += sc
 			work += sw
+			vectorWork += sv
 		}
 	}
-	return contours, work
+	return contours, work, vectorWork
 }
 
 // admit refuses a document unless every page renders within the reader's
@@ -201,18 +362,20 @@ func admit(fonts []fontCost, pages []pageCost, size int) error {
 		return ErrOutputBudget
 	}
 	base := workDocument + workDocByte*int64(size)
-	var contours, work, worstC, worstW int64
+	var contours, work, worstC, worstW, vectorWork, worstV int64
 	for i := range pages {
-		vc, vw, sc, sw := pages[i].cost(fonts)
-		if vc+sc > maxContours || base+vw+sw > maxWork {
+		vc, vw, sc, sw, vv, sv := pages[i].cost(fonts)
+		if vc+sc > maxContours || base+vw+sw > maxWork || vv+sv > int64(vector.MaxWork) {
 			return ErrPageTooLarge
 		}
 		contours += vc
 		work += vw
 		worstC = max(worstC, sc)
 		worstW = max(worstW, sw)
+		vectorWork += vv
+		worstV = max(worstV, sv)
 	}
-	if contours+worstC > maxContours || base+work+worstW > maxWork {
+	if contours+worstC > maxContours || base+work+worstW > maxWork || vectorWork+worstV > int64(vector.MaxWork) {
 		return ErrOutputBudget
 	}
 	return nil

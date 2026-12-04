@@ -59,9 +59,19 @@ type unicodeGlyph struct {
 	proc     []byte
 	box      [4]int
 	rects    int
+	shape    []rectCost
 	nonempty bool
 }
 
+// validUnicodeGlyph bounds every coordinate a nonempty mask can emit. One
+// Unicode glyph-space unit is one device pixel. A shown cell's pen x can
+// reach PageWidth-unicodeCell, and its vertical shift can reach PageHeight;
+// the reader admits coordinates only in [-32768,32768]. The x rule is
+// therefore -32768 <= BearingX and BearingX+Width+(PageWidth-unicodeCell)
+// <= 32768. Device y is shift-gy, so the negative extreme is
+// BearingY-Height >= PageHeight-32768; positive gy is already bounded by the
+// reader's validation of the raw glyph coordinate at 32768. Blank masks
+// emit no coordinates and do not constrain their bearings.
 func validUnicodeGlyph(g UnicodeGlyph) bool {
 	if g.Width < 0 || g.Height < 0 || g.Width > 64 || g.Height > 64 {
 		return false
@@ -69,7 +79,19 @@ func validUnicodeGlyph(g UnicodeGlyph) bool {
 	if g.Width == 0 || g.Height == 0 {
 		return len(g.Alpha) == 0
 	}
-	return len(g.Alpha) >= g.Width*g.Height
+	if len(g.Alpha) < g.Width*g.Height {
+		return false
+	}
+	if maskThreshold(g.Alpha[:g.Width*g.Height]) == 0 {
+		return true
+	}
+	bx, by := int64(g.BearingX), int64(g.BearingY)
+	w, h := int64(g.Width), int64(g.Height)
+	const coordinate = int64(32768)
+	return bx >= -coordinate &&
+		bx <= coordinate-int64(PageWidth-unicodeCell)-w &&
+		by >= h+int64(PageHeight)-coordinate &&
+		by <= coordinate
 }
 
 // unicodeName is the extraction-carrying glyph name: uniXXXX inside the BMP,
@@ -159,15 +181,14 @@ func maskRects(g UnicodeGlyph) [][4]int {
 // and the rectangle coordinates are integer device-pixel units with the pen
 // baseline as y=0. Mask row zero is the top row, so its PDF y coordinate is
 // BearingY-row-1.
-func unicodeProc(g UnicodeGlyph) ([]byte, [4]int, int, bool) {
+func unicodeProc(g UnicodeGlyph) ([]byte, [4]int, []rectCost, bool) {
 	rects := maskRects(g)
 	if len(rects) == 0 {
-		return []byte("8 0 0 0 0 0 d1"), [4]int{}, 0, false
+		return []byte("8 0 0 0 0 0 d1"), [4]int{}, nil, false
 	}
 	minx, miny := 1<<30, 1<<30
 	maxx, maxy := -1<<30, -1<<30
-	type outRect struct{ x, y, w, h int }
-	out := make([]outRect, 0, len(rects))
+	out := make([]rectCost, 0, len(rects))
 	for _, r := range rects {
 		x0 := g.BearingX + r[0]
 		x1 := g.BearingX + r[0] + r[2]
@@ -185,7 +206,7 @@ func unicodeProc(g UnicodeGlyph) ([]byte, [4]int, int, bool) {
 		if y1 > maxy {
 			maxy = y1
 		}
-		out = append(out, outRect{x0, y0, r[2], r[3]})
+		out = append(out, rectCost{x0, y0, r[2], r[3]})
 	}
 	b := []byte("8 0 ")
 	b = strconv.AppendInt(b, int64(minx), 10)
@@ -204,7 +225,7 @@ func unicodeProc(g UnicodeGlyph) ([]byte, [4]int, int, bool) {
 		b = append(b, " re"...)
 	}
 	b = append(b, " f"...)
-	return b, [4]int{minx, miny, maxx, maxy}, len(out), true
+	return b, [4]int{minx, miny, maxx, maxy}, out, true
 }
 
 // substituted reports whether a decoded cell draws as the counted '?': a C0
@@ -282,12 +303,12 @@ func (d *Document) AddUnicodeTextPage(lines []string, opts UnicodeTextOptions, s
 	}
 	for _, r := range newOrder {
 		g := newMasks[r]
-		proc, box, rects, nonempty := unicodeProc(g)
+		proc, box, shape, nonempty := unicodeProc(g)
 		i := len(d.uglyphs)
 		d.uindex[r] = i
 		d.uglyphs = append(d.uglyphs, unicodeGlyph{
 			r: r, font: i / unicodeFontGlyphs, code: i % unicodeFontGlyphs,
-			proc: proc, box: box, rects: rects, nonempty: nonempty,
+			proc: proc, box: box, rects: len(shape), shape: shape, nonempty: nonempty,
 		})
 	}
 

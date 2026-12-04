@@ -962,7 +962,14 @@ already admits.
   device pixels at the 8 px em; the font carries
   `/FontMatrix [0.125 0 0 0.125 0 0]` and is selected at 6 pt, making
   one glyph unit one 96-dpi pixel. Widths are fixed at 8, the same cell
-  advance as the ASCII bitmap font.
+  advance as the ASCII bitmap font. Nonempty masks carry bounded
+  bearings: with the worst admitted pen position, every emitted point
+  must remain inside the reader's ±32,768 coordinate bound. Thus
+  BearingX is at least -32,768 and at most
+  `32768-(PageWidth-8)-Width`; BearingY is at most 32,768 and at least
+  `Height+PageHeight-32768`. A mask outside those bounds is treated as
+  uncovered and becomes the counted substitution before it is stored;
+  a blank mask emits no coordinates and needs no bearing bound.
 - Text order is the buffer's logical rune order in fixed cells. A5 does
   not add bidi reordering, Arabic joining, ligatures, mark positioning,
   or any other shaping engine; Hebrew and Arabic round-trip the runes
@@ -1029,15 +1036,24 @@ selected page no room), before any byte is published:
   theirs. This replaces A3.1's command count: a page under 8,192
   commands but over 1,024 contours was emitted and then refused by the
   reader with `SceneLimit`, on the byte-oriented path as well.
-- **Work, a conservative bound.** Each CharProc execution copies and
-  zeroes the reader's isolated content state three times; each shown
-  glyph re-reads its font and scans its `Differences` and `CharProcs`;
-  validation scans them once per (glyph, code) pair; each painted row
-  on the selected page samples a full device row twice. The writer sums
-  these with per-operation upper bounds against 256,000,000 units. The
-  bound holds only inside the reader's 64 KiB source window, so a glyph
-  document larger than 65,536 bytes is `output_over_budget` rather than
-  priced.
+- **Work, conservative non-vector accounting plus rectangle-exact
+  vector accounting.** Each CharProc execution copies and zeroes the
+  reader's isolated content state three times; each shown glyph
+  re-reads its font and scans its `Differences` and `CharProcs`;
+  validation scans them once per (glyph, code) pair. The writer sums
+  those with per-operation upper bounds. Separately, the PDF engine
+  admits every vector batch through an empty-clip `Rasterize` and then
+  replays it with real clips; the writer accounts for both calls with
+  the rasterizer's operation arithmetic for the writer's rectangle-only
+  paints: scene validation, dry and replay expansion, row zeroing and
+  normalization, edge tests, crossings, heapsort, winding, spans,
+  coverage and blending. Scaled ASCII geometry is integral and on-page,
+  so its vector cost is exact; extreme-bearing Unicode geometry may be
+  clipped, and uncredited clipping makes that cost conservative. The
+  cumulative vector total is checked against the vector budget
+  64,000,000 as well as the total ledger 256,000,000. The bound holds
+  only inside the reader's 64 KiB source window, so a glyph document
+  larger than 65,536 bytes is `output_over_budget` rather than priced.
 - **Expanded bytes, exact.** Whole-document validation decodes each
   page content stream once, each image twice (once as a page resource
   and once when the content executes it), every CharProc of every font
@@ -1054,8 +1070,8 @@ selected page no room), before any byte is published:
 bundled-face Unicode, blank, one-pixel, solid, checkerboard, multi-font
 and multi-page documents) through `user/go/pdf` for every page and fails
 when an admitted document is refused, a contour or expanded-stream count
-differs from the reader's, or the work bound falls below the reader's
-ledger.
+differs from the reader's, or the total or vector work bound falls below
+the reader's corresponding ledger.
 `TestReaderAdmissionReviewBoundaries` pins the two reviewed edges: the
 first kana prefix refused is the reader's own `SceneLimit`, and 160
 distinct one-pixel glyphs render. No new third-party font is

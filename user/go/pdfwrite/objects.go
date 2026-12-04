@@ -115,15 +115,6 @@ func charProc(glyph [8]byte) []byte {
 	return b
 }
 
-// f1Rows is the device-row extent of a font8x8 glyph's rectangles.
-func f1Rows(rects [][4]int) int {
-	lo, hi := 8, 0
-	for _, r := range rects {
-		lo, hi = min(lo, r[1]), max(hi, r[1]+r[3])
-	}
-	return max(hi-lo, 0)
-}
-
 // Bytes assembles the whole document. The font is emitted once and only
 // when at least one page selects it. Refusals happen before anything is
 // returned: an over-budget document is never published as a prefix, and a
@@ -169,7 +160,7 @@ func (d *Document) assemble() ([]byte, []fontCost, []pageCost, error) {
 				proc := charProc(font.Font8x8[c-0x20])
 				rects := glyphRects(font.Font8x8[c-0x20])
 				f1Glyph[c] = len(codes)
-				fonts[0].glyphs = append(fonts[0].glyphs, glyphCost{len(rects), f1Rows(rects), len(proc)})
+				fonts[0].glyphs = append(fonts[0].glyphs, glyphCost{rects: len(rects), proc: len(proc), shape: rectCosts(rects)})
 				procs = append(procs, proc)
 				codes = append(codes, c)
 				if c < first {
@@ -189,7 +180,7 @@ func (d *Document) assemble() ([]byte, []fontCost, []pageCost, error) {
 			fonts = append(fonts, fontCost{})
 		}
 		ugByFont[g.font] = append(ugByFont[g.font], i)
-		fonts[ufontCost[g.font]].glyphs = append(fonts[ufontCost[g.font]].glyphs, glyphCost{g.rects, g.box[3] - g.box[1], len(g.proc)})
+		fonts[ufontCost[g.font]].glyphs = append(fonts[ufontCost[g.font]].glyphs, glyphCost{rects: g.rects, proc: len(g.proc), shape: g.shape})
 	}
 	costs := make([]pageCost, len(d.pages))
 	for i, p := range d.pages {

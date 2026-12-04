@@ -261,7 +261,7 @@ func TestReaderAdmissionContract(t *testing.T) {
 		validationExpanded, _, _ := expansionCost(fonts, pages)
 		for s := range pages {
 			_, st, f := readerRender(out, s)
-			contours, work := readerCost(fonts, pages, len(out), s)
+			contours, work, vectorWork := readerCost(fonts, pages, len(out), s)
 			_, selectedExpanded := pageExpansion(fonts, pages[s])
 			if f.Code != pdf.OK {
 				allRender = false
@@ -279,6 +279,9 @@ func TestReaderAdmissionContract(t *testing.T) {
 			}
 			if uint64(work) < st.Work {
 				t.Fatalf("%s page %d: work bound %d below the reader's %d", doc.name, s, work, st.Work)
+			}
+			if uint64(vectorWork) < st.VectorWork {
+				t.Fatalf("%s page %d: vector bound %d below the reader's %d", doc.name, s, vectorWork, st.VectorWork)
 			}
 			ratio := float64(work) / float64(st.Work)
 			minRatio = min(minRatio, ratio)
@@ -368,5 +371,100 @@ func TestReaderAdmissionReviewBoundaries(t *testing.T) {
 	unchecked, _, _, _ := d.assemble()
 	if _, _, f := readerRender(unchecked, 0); f.Code != pdf.WorkLimit {
 		t.Fatalf("blank page unchecked bytes: reader %q, want WorkLimit", f.Error())
+	}
+}
+
+// Scaled legacy ASCII paint rows carry edge, crossing, sorting, coverage and
+// blend work in the vector rasterizer, not just a fixed per-row price. These
+// are the independently reviewed scale/overlap inputs whose unchecked bytes
+// exhaust the reader's vector ledger; the writer must never publish them.
+func TestScaledOverlappingASCIIAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		scale, rows int
+	}{
+		{64, 8},
+		{80, 6},
+		{100, 6},
+	} {
+		lines := make([]string, tc.rows)
+		for i := range lines {
+			lines[i] = "#"
+		}
+		d := New(Meta{Now: fixedNow})
+		if _, err := d.AddTextPage(lines, TextOptions{Scale: tc.scale, Left: 0, Top: 0, LineAdvance: 1}); err != nil {
+			t.Fatalf("scale %d rows %d: AddTextPage: %v", tc.scale, tc.rows, err)
+		}
+		out, err := d.Bytes()
+		if err == nil {
+			if _, _, f := readerRender(out, 0); f.Code != pdf.OK {
+				t.Fatalf("scale %d rows %d: writer published bytes the reader refuses with %s", tc.scale, tc.rows, f.Error())
+			}
+			continue
+		}
+		if !errors.Is(err, ErrPageTooLarge) {
+			t.Fatalf("scale %d rows %d: refusal %v, want page_too_large", tc.scale, tc.rows, err)
+		}
+		unchecked, _, _, aerr := d.assemble()
+		if aerr != nil {
+			t.Fatalf("scale %d rows %d: assemble: %v", tc.scale, tc.rows, aerr)
+		}
+		if _, _, f := readerRender(unchecked, 0); f.Code != pdf.WorkLimit {
+			t.Fatalf("scale %d rows %d: unchecked reader %q, want WorkLimit", tc.scale, tc.rows, f.Error())
+		}
+	}
+}
+
+// Unicode bearings are serialized into Type 3 coordinates. The writer's
+// validity boundary is the reader's ±32768 coordinate bound after the worst
+// fixed-cell placement admitted by AddUnicodeTextPage. Inside the boundary
+// renders; one unit outside is substituted before any glyph is stored.
+func TestUnicodeBearingCoordinateBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		width, height      int
+		bearingX, bearingY int
+		left, top, advance int
+		covered            bool
+	}{
+		{"x positive inside", 1, 1, 31959, 1, 808, 0, 8, true},
+		{"x positive outside", 1, 1, 31960, 1, 808, 0, 8, false},
+		{"x width positive inside", 2, 1, 31958, 1, 808, 0, 8, true},
+		{"x width positive outside", 2, 1, 31959, 1, 808, 0, 8, false},
+		{"x negative inside", 1, 1, -32768, 1, 0, 0, 8, true},
+		{"x negative outside", 1, 1, -32769, 1, 0, 0, 8, false},
+		{"y positive inside", 1, 1, 0, 32768, 0, 0, 8, true},
+		{"y positive outside", 1, 1, 0, 32769, 0, 0, 8, false},
+		{"y height negative inside", 1, 2, 0, -31710, 0, 1048, 8, true},
+		{"y height negative outside", 1, 2, 0, -31711, 0, 1048, 8, false},
+		{"y negative inside", 1, 1, 0, -31711, 0, 1048, 8, true},
+		{"y negative outside", 1, 1, 0, -31712, 0, 1048, 8, false},
+		{"review positive", 1, 1, 32767, 1, 48, 48, 12, false},
+		{"review negative", 1, 1, -40000, 1, 48, 48, 12, false},
+	} {
+		alpha := make([]byte, tc.width*tc.height)
+		for i := range alpha {
+			alpha[i] = 255
+		}
+		g := UnicodeGlyph{Width: tc.width, Height: tc.height, BearingX: tc.bearingX, BearingY: tc.bearingY, Alpha: alpha}
+		source := func(rune, int) (UnicodeGlyph, bool) { return g, true }
+		d := New(Meta{Now: fixedNow})
+		subs, err := d.AddUnicodeTextPage([]string{"一"}, UnicodeTextOptions{Left: tc.left, Top: tc.top, LineAdvance: tc.advance}, source)
+		if err != nil {
+			t.Fatalf("%s: AddUnicodeTextPage: %v", tc.name, err)
+		}
+		wantSubs := 0
+		if !tc.covered {
+			wantSubs = 1
+		}
+		if subs != wantSubs {
+			t.Fatalf("%s: subs=%d want %d", tc.name, subs, wantSubs)
+		}
+		out, err := d.Bytes()
+		if err != nil {
+			t.Fatalf("%s: Bytes: %v", tc.name, err)
+		}
+		if _, _, f := readerRender(out, 0); f.Code != pdf.OK {
+			t.Fatalf("%s: writer published bytes the reader refuses with %s", tc.name, f.Error())
+		}
 	}
 }
