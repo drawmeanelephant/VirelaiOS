@@ -136,6 +136,11 @@ class TestFleetReport(unittest.TestCase):
         fleet_report.refresh_counts(bad)
         with self.assertRaisesRegex(ValueError, "verdict"):
             fleet_report.validate_report(bad)
+        bad = copy.deepcopy(fixture)
+        bad["members"][2]["verdict"] = "fail"
+        fleet_report.refresh_counts(bad)
+        with self.assertRaisesRegex(ValueError, "verdict"):
+            fleet_report.validate_report(bad)
 
     def test_schema_round_trip(self):
         fixture = report([
@@ -185,6 +190,43 @@ class TestFleetReport(unittest.TestCase):
         self.cli("validate", self.report_dir)
         self.assertIn("| legacy-fail | 1 | spec |", self.cli("summary", self.report_dir).stdout)
         self.assertEqual(json.loads((self.report_dir / "report.json").read_text())["schema_version"], 1)
+
+    def test_legacy_nonzero_exit_codes_remain_fail(self):
+        rows = []
+        for index, rc in enumerate((1, 2, 3), 1):
+            row = member(index, f"legacy-rc-{rc}", float(index), rc)
+            row["result"] = "fail"
+            del row["verdict"]
+            rows.append(row)
+        legacy = {
+            "schema_version": 1,
+            "started_at": "2026-01-01T00:00:00+00:00",
+            "ended_at": "2026-01-01T00:00:02+00:00",
+            "complete": True,
+            "result": "fail",
+            "selected": [row["id"] for row in rows],
+            "revision": "abc123",
+            "dirty": False,
+            "host": host(),
+            "boots": None,
+            "vgate_only": None,
+            "counts": {
+                "selected": 3,
+                "started": 3,
+                "passed": 0,
+                "failed": 3,
+                "unfinished": 0,
+            },
+            "members": rows,
+        }
+        self.report_dir.mkdir(parents=True)
+        (self.report_dir / "report.json").write_text(json.dumps(legacy) + "\n")
+
+        loaded = fleet_report.load(self.report_dir)
+        self.assertEqual([row["verdict"] for row in loaded["members"]], ["fail", "fail", "fail"])
+        self.assertEqual(loaded["counts"]["fail"], 3)
+        self.assertEqual(loaded["counts"]["blocked-prereq"], 0)
+        self.assertEqual(loaded["counts"]["runner-error"], 0)
 
     def test_markdown_summary_is_slowest_first_with_nonpass_table(self):
         rows = [

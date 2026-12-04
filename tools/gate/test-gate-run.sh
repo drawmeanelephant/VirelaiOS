@@ -972,6 +972,38 @@ rm -f artifacts/vg-client-single-* artifacts/vg-client-fan-pass-* \
 echo
 echo "── blocked-prereq and runner-error verdicts (stub runner, no VM) ──"
 
+STALE_EARLY_SPEC="$TMP/stale-early-blocked.spec"
+cat > "$STALE_EARLY_SPEC" <<'SPEC'
+vgate_name stale-early-blocked "stale report early refusal check"
+vgate_setup_python <<'PY'
+import os
+path = os.path.join(".build", "go", "GOSH.ELF")
+print(path)
+PY
+vgate_run 01 -- --timeout 1
+vgate_assert 01 serial-contains 'never-emitted'
+SPEC
+
+mkdir -p "$TMP/empty-elfs"
+printf 'revision: OLDREV\n\nPASS: 1/1\n' > artifacts/stale-early-blocked-report.txt
+: > "$TMP/stub.log"
+ENSURE_GUEST_ELF_OUTDIR="$TMP/empty-elfs" \
+VGATE_NO_BUILD=1 VZ_RUNNER_BIN="$STUB_RUNNER" STUB_VZ_LOG="$TMP/stub.log" \
+    VIRELAI_RUN_DIR_BASE="$TMP" \
+    "$MODERN_BASH" tools/gate/vgate.sh "$STALE_EARLY_SPEC" > "$TMP/vgate-stale-early.out" 2>&1
+stale_early_rc=$?
+[ "$stale_early_rc" = 3 ] && ok "an early missing-guest prerequisite exits 3 (rc=$stale_early_rc)" \
+    || { bad "early missing-guest prerequisite should exit 3, got rc=$stale_early_rc"; sed -n '1,18p' "$TMP/vgate-stale-early.out" | sed 's/^/      /'; }
+grep -q '^VIRELAIOS vgate stale-early-blocked' artifacts/stale-early-blocked-report.txt \
+    && grep -q 'BLOCKED-PREREQ' artifacts/stale-early-blocked-report.txt \
+    && ! grep -q 'OLDREV' artifacts/stale-early-blocked-report.txt \
+    && ! grep -qE '^PASS:|^FAIL:' artifacts/stale-early-blocked-report.txt \
+    && ok "an early blocked refusal replaces a stale PASS report" \
+    || bad "early blocked report shape wrong: $(cat artifacts/stale-early-blocked-report.txt 2>/dev/null | tr '\n' '|')"
+[ ! -s "$TMP/stub.log" ] && ok "an early missing-guest prerequisite never boots the runner" \
+    || bad "early missing-guest prerequisite booted the runner (stub.log: $(cat "$TMP/stub.log"))"
+rm -f artifacts/stale-early-blocked-*
+
 BLOCKED_SPEC="$TMP/blocked-mini.spec"
 cat > "$BLOCKED_SPEC" <<'SPEC'
 vgate_name blocked-mini "stub-runner blocked prerequisite check"

@@ -1193,7 +1193,8 @@ not work with 0.17.0 (maker/configurer split) — known issue, do not file.
 > id/kind/start/end/wall seconds/rc/verdict) plus `summary.md` (slowest-first and
 > non-pass-member tables). `artifacts/fleet-timings/latest` is a stable symlink
 > to the newest run; earlier run directories remain as evidence. Interrupted
-> members stay unfinished, never passes. Schema-version-1 reports remain readable.
+> members stay unfinished, never passes. Schema-version-1 reports remain readable;
+> their nonzero exits remain `fail` because v1 had no blocked/runner-error taxonomy.
 >
 > **Dev-shell PATH note (the one canonical paragraph):** fleet members and
 > CI need the modern Homebrew toolchain — `/opt/homebrew/bin` FIRST and

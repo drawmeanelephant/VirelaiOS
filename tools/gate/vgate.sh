@@ -342,6 +342,17 @@ SUFFIX="${VIRELAI_GATE_SUFFIX:-}"
 art() { printf 'artifacts/%s%s' "$1" "$SUFFIX"; }
 GATE_LOG="$(art "$VGATE_NAME-gate.txt")"
 REPORT="$(art "$VGATE_NAME-report.txt")"
+REVISION="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
+BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
+DIRTY="$(git status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
+{
+    echo "VIRELAIOS vgate $VGATE_NAME -- $VGATE_DESC"
+    echo "spec: $SPEC"
+    echo "revision: $REVISION branch=$BRANCH dirty-files=$DIRTY"
+    for n in "${VGATE_NOTES[@]}"; do echo "note: $n"; done
+    echo "date: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    echo
+} > "$REPORT"
 exec > >(tee "$GATE_LOG") 2>&1
 # The false-PASS guard, stage 2 (issue #1338): the same completion check as
 # above, plus the evidence teardown that needs a run dir to exist. THIS trap
@@ -360,9 +371,6 @@ vgate_exit_runner_error() {
     exit 2
 }
 
-REVISION="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
-BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
-DIRTY="$(git status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
 echo "=== vgate $VGATE_NAME: $VGATE_DESC ==="
 echo "spec: $SPEC"
 echo "revision: $REVISION branch=$BRANCH dirty-files=$DIRTY"
@@ -427,16 +435,6 @@ case "$VGATE_SHARE" in
     seed-virtiofs) gate_seed_virtiofs_share ;;
 esac
 echo "run dir: $RUN_DIR"
-
-: > "$REPORT"
-{
-    echo "VIRELAIOS vgate $VGATE_NAME -- $VGATE_DESC"
-    echo "spec: $SPEC"
-    echo "revision: $REVISION branch=$BRANCH dirty-files=$DIRTY"
-    for n in "${VGATE_NOTES[@]}"; do echo "note: $n"; done
-    echo "date: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-    echo
-} >> "$REPORT"
 
 # --- setup: files + setup-python hooks, in declaration order -----------------
 for i in "${!VGATE_FILE_NAMES[@]}"; do

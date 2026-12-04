@@ -212,7 +212,10 @@ def validate_current_report(report):
         elif member["verdict"] is None or member["ended_at"] is None or member["wall_seconds"] is None:
             raise ValueError(f"{where} is finished but missing finished fields")
         else:
-            expected = verdict_for_rc(member["rc"], member["vgate_only"])
+            if report.get("migrated_from_schema_version") == LEGACY_SCHEMA_VERSION and member["rc"] != 0:
+                expected = "fail"
+            else:
+                expected = verdict_for_rc(member["rc"], member["vgate_only"])
             if member["verdict"] != expected:
                 raise ValueError(f"{where} has rc {member['rc']} but verdict is not {expected}")
     expected = count_members(report["selected"], members)
@@ -251,8 +254,14 @@ def migrate_legacy_report(report):
                 raise ValueError(f"{where} has rc 0 but result is not {expected}")
         if rc not in (None, 0) and legacy_result != "fail":
             raise ValueError(f"{where} has a nonzero rc but is not fail")
-        member["verdict"] = None if rc is None else verdict_for_rc(rc, member.get("vgate_only"))
+        if rc is None:
+            member["verdict"] = None
+        elif rc == 0:
+            member["verdict"] = "partial" if member.get("vgate_only") is not None else "pass"
+        else:
+            member["verdict"] = "fail"
     migrated["schema_version"] = SCHEMA_VERSION
+    migrated["migrated_from_schema_version"] = LEGACY_SCHEMA_VERSION
     refresh_counts(migrated)
     return migrated
 
