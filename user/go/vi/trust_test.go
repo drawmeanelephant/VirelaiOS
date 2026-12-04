@@ -23,9 +23,12 @@ func TestTrustGeometry(t *testing.T) {
 	if SecretEntryBytes != 108 {
 		t.Fatalf("SecretEntryBytes = %d want 108", SecretEntryBytes)
 	}
-	if SecretKeyMax != 32 || SecretValMax != 64 || SecretEntriesMax != 8 {
-		t.Fatalf("secret bounds = %d/%d/%d want 32/64/8",
+	if SecretKeyMax != 32 || SecretValMax != 64 || SecretEntriesMax != 24 {
+		t.Fatalf("secret bounds = %d/%d/%d want 32/64/24",
 			SecretKeyMax, SecretValMax, SecretEntriesMax)
+	}
+	if SecretEntryBytesV2 != 128 || SecretPageEntriesMax != 8 {
+		t.Fatalf("v2 geometry = %d/%d want 128/8", SecretEntryBytesV2, SecretPageEntriesMax)
 	}
 	if UidSystem != 0 || UidUser != 1000 || UidAgent != 2000 {
 		t.Fatalf("uids = %d/%d/%d want 0/1000/2000", UidSystem, UidUser, UidAgent)
@@ -112,10 +115,12 @@ func TestSecretListParsesRecords(t *testing.T) {
 		if num != SlotSecretGet {
 			t.Fatalf("called slot %d want %d", num, SlotSecretGet)
 		}
-		if int(a1) != SecretEntriesMax*SecretEntryBytes {
-			t.Fatalf("buffer = %d want %d", a1, SecretEntriesMax*SecretEntryBytes)
+		wantControl := uintptr(SecretPageEntriesMax*SecretEntryBytesV2) |
+			uintptr(SecretRowVersion2)<<56
+		if a1 != wantControl {
+			t.Fatalf("control = %#x want %#x", a1, wantControl)
 		}
-		buf := unsafe.Slice((*byte)(unsafe.Pointer(a0)), int(a1))
+		buf := unsafe.Slice((*byte)(unsafe.Pointer(a0)), SecretPageEntriesMax*SecretEntryBytesV2)
 		putU32(buf[0:], UidUser)
 		putU32(buf[4:], 6) // "netkey"
 		putU32(buf[8:], 9) // "shh-value"
@@ -144,6 +149,69 @@ func TestSecretListParsesRecords(t *testing.T) {
 	}
 	if dst[0].UID != UidUser {
 		t.Fatalf("record 0 uid = %d want %d", dst[0].UID, UidUser)
+	}
+	if dst[0].Generation != 1 || dst[0].Class != SecretClassBoot {
+		t.Fatalf("legacy metadata = %d/%d want 1/boot", dst[0].Generation, dst[0].Class)
+	}
+}
+
+func emitSecretV2Row(buf []byte, i int, uid uint32, key, val string, generation uint64) {
+	off := i * SecretEntryBytesV2
+	putU32(buf[off:], SecretRowVersion2)
+	putU32(buf[off+4:], SecretEntryBytesV2)
+	putU32(buf[off+8:], uid)
+	putU32(buf[off+12:], uint32(len(key)))
+	putU32(buf[off+16:], uint32(len(val)))
+	putU32(buf[off+20:], SecretClassBoot)
+	putU64(buf[off+24:], generation)
+	copy(buf[off+32:], key)
+	copy(buf[off+32+SecretKeyMax:], val)
+}
+
+// The v2 reader walks fixed eight-row kernel pages until a short page, while
+// preserving the caller-facing single-call source shape.
+func TestSecretListPagesV2Rows(t *testing.T) {
+	calls := 0
+	installHook(t, func(num uintptr, a0, a1, a2, a3 uintptr) int64 {
+		if num != SlotSecretGet {
+			t.Fatalf("called slot %d want %d", num, SlotSecretGet)
+		}
+		calls++
+		page := (a1 >> 48) & 0xff
+		if a1>>56 != uintptr(SecretRowVersion2) {
+			t.Fatalf("version tag = %#x want 2", a1>>56)
+		}
+		if a1&((1<<48)-1) != SecretPageEntriesMax*SecretEntryBytesV2 {
+			t.Fatalf("byte capacity = %#x", a1&((1<<48)-1))
+		}
+		buf := unsafe.Slice((*byte)(unsafe.Pointer(a0)), SecretPageEntriesMax*SecretEntryBytesV2)
+		switch page {
+		case 0:
+			for i := 0; i < SecretPageEntriesMax; i++ {
+				emitSecretV2Row(buf, i, UidUser, "key"+string(rune('a'+i)), "v", uint64(i+1))
+			}
+			return int64(SecretPageEntriesMax * SecretEntryBytesV2)
+		case 1:
+			emitSecretV2Row(buf, 0, UidUser, "keyi", "rotated", 9)
+			emitSecretV2Row(buf, 1, UidUser, "keyj", "v", 10)
+			return int64(2 * SecretEntryBytesV2)
+		default:
+			return 0
+		}
+	})
+	var dst [SecretEntriesMax]SecretRecord
+	n, r := SecretList(dst[:])
+	if r < 0 || n != 10 {
+		t.Fatalf("SecretList = %d/%d want 10 records", n, r)
+	}
+	if calls != 2 {
+		t.Fatalf("slot calls = %d want 2", calls)
+	}
+	if dst[8].KeyString() != "keyi" || dst[8].Generation != 9 {
+		t.Fatalf("page boundary record = %q gen %d", dst[8].KeyString(), dst[8].Generation)
+	}
+	if dst[9].KeyString() != "keyj" || dst[9].Generation != 10 {
+		t.Fatalf("last record = %q gen %d", dst[9].KeyString(), dst[9].Generation)
 	}
 }
 
@@ -226,6 +294,8 @@ func TestSecretSetDispatchesSlot96(t *testing.T) {
 	_ = SecretAskDrop(3)
 	_ = SecretAskStatus(3)
 	_ = SecretSet("k\t0\tv")
+	_ = SecretRotateAsk(7, "k\t1000\tnew")
+	_ = SecretRevokeAsk(7, "k\t1000")
 	want := [][4]uintptr{
 		{SecretOpAsk, 0, calls[0][2], uintptr(len("k\t1000\tv"))},
 		{SecretOpList, 0, calls[1][2], SecretAskMetaMax},
@@ -233,6 +303,11 @@ func TestSecretSetDispatchesSlot96(t *testing.T) {
 		{SecretOpDrop, 3, 0, 0},
 		{SecretOpStatus, 3, 0, 0},
 		{SecretOpSet, 0, calls[5][2], uintptr(len("k\t0\tv"))},
+		{SecretOpRotate, 7, calls[6][2], uintptr(len("k\t1000\tnew"))},
+		{SecretOpRevoke, 7, calls[7][2], uintptr(len("k\t1000"))},
+	}
+	if len(calls) != len(want) {
+		t.Fatalf("calls = %d want %d", len(calls), len(want))
 	}
 	for i, w := range want {
 		if calls[i] != w {

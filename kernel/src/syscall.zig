@@ -2557,9 +2557,22 @@ fn handle_file_mode(args: Args, _: *exceptions.VectorFrame) u64 {
 /// provisioning half — staging asks, never direct writes (ADR 0024
 /// D8 amendment). The handler and its results are excluded from strace in
 /// `dispatch`/`maybe_trace` (never-logged contract).
+/// M223a (#4098): slot-70 version negotiation follows ADR 0047's high-bit
+/// pattern. Bits 63..56 request the row version (0/1 = the frozen legacy
+/// stream, >=2 = v2); bits 55..48 carry the zero-based v2 page; the low 48
+/// bits remain the byte capacity. Real legacy lengths are far below 2^48,
+/// so an untagged caller can never select the new shape by accident. An old
+/// kernel simply sees a very large length and answers the legacy first page,
+/// which the self-describing v2 reader detects and decodes as v1.
+const secret_ver_shift: u6 = 56;
+const secret_page_shift: u6 = 48;
+const secret_len_mask: u64 = (@as(u64, 1) << secret_page_shift) - 1;
+
 fn handle_secret_get(args: Args, _: *exceptions.VectorFrame) u64 {
     const address = args[0];
-    const buf_len = args[1];
+    const ver_req = args[1] >> secret_ver_shift;
+    const page: usize = @intCast((args[1] >> secret_page_shift) & 0xff);
+    const buf_len = args[1] & secret_len_mask;
     const pid = process.find_by_task(scheduler.current_id()) orelse return error_result(.einval);
     const info = process.info(pid) orelse return error_result(.einval);
     // M97g (#2083): app-bound entries are served only when the caller's
@@ -2567,6 +2580,20 @@ fn handle_secret_get(args: Args, _: *exceptions.VectorFrame) u64 {
     // operator-provisioned (`uid_system`-owned) file — a bare uid match is
     // vacuous across EL0 apps and a bare name is forgeable.
     const reader = secret.Reader{ .uid = info.uid, .image = info.name };
+    if (ver_req >= secret.record_version_v2) {
+        // One v2 page is fixed-size by contract. Requiring the full page
+        // keeps page arithmetic unambiguous; the Go reader owns the small
+        // scratch and copies into whatever destination shape its caller
+        // supplied.
+        if (buf_len < secret.page_records * secret.record_bytes_v2) return error_result(.einval);
+        var recs: [secret.page_records]secret.SecretRecordV2 = undefined;
+        const n = secret.records_page_for(reader, page, &recs);
+        if (n == 0) return 0;
+        const take = n * secret.record_bytes_v2;
+        @memcpy(secret_scratch[0..take], std.mem.asBytes(&recs)[0..take]);
+        if (uaccess.copy_out(address, secret_scratch[0..take], take) != .ok) return error_result(.efault);
+        return @intCast(take);
+    }
     const needed = secret.count_for(reader) * secret.record_bytes;
     if (buf_len < needed) return error_result(.einval);
     if (needed == 0) return 0;
@@ -2589,6 +2616,7 @@ fn secret_set_result(r: secret.CommitResult) u64 {
         .eacces => error_result(.eacces),
         .einval => error_result(.einval),
         .eio => error_result(.eio),
+        .eagain => error_result(.eagain),
     };
 }
 
@@ -2615,7 +2643,7 @@ fn secret_set_result(r: secret.CommitResult) u64 {
 ///   the store and persist `SECRETS.TXT`. 0 on success; `ENOENT` for an
 ///   unknown or already-answered id (a dead asker's row is reaped);
 ///   `EACCES` when the row's apps allowlist names the WRITER's image
-///   (the D11 analog); `ENOSPC` at the 8-entry store cap; `EIO` when
+///   (the D11 analog); `ENOSPC` at the measured store cap; `EIO` when
 ///   the persist failed — the ask stays pending so the seat may retry.
 ///
 ///   op 3 `drop` — the decline gesture: retire ask `arg` without a
@@ -2631,21 +2659,38 @@ fn secret_set_result(r: secret.CommitResult) u64 {
 ///   machine asker) — the same line grammar, writer-name refusal and
 ///   persist as `commit`.
 ///
+///   op 6 `rotate` — UNPRIVILEGED staging like `ask`: `arg` is the
+///   expected generation and the line is the replacement v1 write shape.
+///   The comparison happens when `commit` lands; a stale holder is
+///   `EAGAIN`, an unknown row `ENOENT`.
+///
+///   op 7 `revoke` — UNPRIVILEGED staging like `ask`: `arg` is the
+///   expected generation and the line is exactly `key<TAB>uid`; commit
+///   removes the row only while the generation still matches.
+///
 /// Like slot 70 the whole call is excluded from strace — an arg can
 /// carry a secret value (never-logged contract).
 fn handle_secret_set(args: Args, _: *exceptions.VectorFrame) u64 {
     const pid = process.find_by_task(scheduler.current_id()) orelse return error_result(.einval);
     switch (args[0]) {
-        secret.op_ask => {
+        secret.op_ask, secret.op_rotate, secret.op_revoke => {
             const info = process.info(pid) orelse return error_result(.einval);
             const len: usize = @intCast(args[3]);
             if (len == 0 or len > secret.ask_line_max) return error_result(.einval);
             if (uaccess.copy_in(secret_set_scratch[0..len], args[2], len) != .ok) return error_result(.efault);
-            return switch (secret.ask(pid, info.uid, info.name, secret_set_scratch[0..len])) {
+            const line = secret_set_scratch[0..len];
+            const staged = switch (args[0]) {
+                secret.op_ask => secret.ask(pid, info.uid, info.name, line),
+                secret.op_rotate => secret.rotate_ask(pid, info.uid, info.name, args[1], line),
+                else => secret.revoke_ask(pid, info.uid, info.name, args[1], line),
+            };
+            return switch (staged) {
                 .id => |id| id,
                 .err => |e| switch (e) {
                     .invalid => error_result(.einval),
                     .table_full => error_result(.enospc),
+                    .enoent => error_result(.enoent),
+                    .eagain => error_result(.eagain),
                 },
             };
         },

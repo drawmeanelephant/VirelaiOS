@@ -1240,6 +1240,40 @@ self-protected by construction, so EL0 cannot author the row it would need
 to forge). The wire shape, error codes, and strace redaction are unchanged;
 a caller with no visible entry still sees 0.
 
+**M223a amendment (2026-12-21, #4098 — store v2 paged slot-70 read).**
+Slot 70 keeps its two-argument shape and frozen 108-byte legacy record.
+Following ADR 0047's negotiation pattern, bits 63..56 of `len` request a
+row version and bits 55..48 carry a zero-based page number; the low 48
+bits remain the byte capacity. Untagged requests (version 0/1) keep the
+legacy contract exactly: every visible entry must fit or the call is
+`EINVAL`, and rows are the frozen
+`{u32 uid, u32 key_len, u32 val_len, [32] key, [64] val}` shape.
+
+Version 2 requests fixed eight-row pages. A v2 buffer must cover
+`8 * 128 = 1024` bytes so page boundaries are unambiguous; the return is
+the byte count written, a short page marks the end, and a page past the
+end returns 0. Each 128-byte little-endian record is:
+
+```
++0   u32 row_version = 2
++4   u32 row_bytes   = 128
++8   u32 uid
++12  u32 key_len
++16  u32 val_len
++20  u32 storage_class (0 boot; 1 sealed, reserved)
++24  u64 generation
++32  [32]u8 key
++64  [64]u8 value
+```
+
+The leading version/stride pair makes the stream self-describing. An old
+kernel ignores the high bits, treats the request as a large legacy buffer,
+and returns ordinary 108-byte rows; the Go reader detects that fallback
+and decodes it compatibly. `vi.SecretList` keeps its source-level API and
+performs the multi-call page walk internally, so existing callers compile
+unchanged while gaining the 24-entry store census. Values remain redacted
+from strace under the never-logged contract.
+
 ### Amendment (2026-09-11, #1138 — slot 71 `sys_tty_net_auth`, the delegated net-auth seam)
 
 M50 TS4 (ADR 0024 D6/D10) adds the trust milestone's fourth slot: **71** =
@@ -2801,6 +2835,23 @@ channel). Every existing number stays frozen; `implemented_count` is now
 The Go half is `vi.SecretAsk`/`SecretAskList`/`SecretAskCommit`/
 `SecretAskDrop`/`SecretAskStatus`/`SecretSet` (`user/go/vi/trust.go`),
 with `shlib.StoreAsk`/`StoreAskStatus` as the app-facing helper.
+
+**M223a amendment (2026-12-21, #4098 — conditional rotate/revoke asks).**
+Slot 96's existing op space gains ops 6 and 7; no new syscall slot is
+allocated. Op 6 `rotate` is unprivileged staging like op 0: `arg` is the
+expected u64 generation and `ptr/len` carries the ordinary v1 replacement
+line. Op 7 `revoke` is likewise staging: `arg` is the expected generation
+and `ptr/len` carries exactly `key<TAB>uid`. Both are per-principal scoped
+and return an ask id, `EINVAL`, `ENOENT` for an unknown row at staging, or
+`ENOSPC` for a full pending queue. The existing seat-or-admin `commit`
+applies the mutation and performs the generation comparison again at
+commit time (staging already refuses an already-stale generation): `EAGAIN`
+means the holder is stale, `ENOENT` means the row or ask is
+gone, `EIO` leaves the ask pending after a persistence failure. Generation
+and storage class are never accepted as write input; they are kernel-owned
+metadata. The LIST marshal remains names/policy only and uses the existing
+`replace` mode for these existing-row mutations, preserving the current
+consent surface ABI.
 
 ## Amendment (2026-10-19, M128d #2608 — slot 93 relays `result` on ok)
 

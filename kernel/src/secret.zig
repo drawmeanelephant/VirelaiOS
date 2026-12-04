@@ -4,20 +4,22 @@
 //! `SETTINGS.TXT`: the SAME bounded key/value engine semantics
 //! (`max_key_len` = 32, `max_val_len` = 64, `#v1` header — 64 chars hold a
 //! 32-byte key or Ed25519 seed in hex exactly), with `max_secret_entries` =
-//! 8 and a DISTINCT file. Unlike settings, the FILE itself is secret-class:
+//! 24 after M223a's measured census and a DISTINCT file. Unlike settings, the FILE itself is secret-class:
 //! it is denied through the file ABI and the monitor `vf` seam for every
 //! actor (D8), and the ONLY in-guest reader is `sys_secret_get` (slot 70),
 //! which returns the calling principal's entries into caller memory.
 //!
 //! ## Line format
 //!
-//! One entry per line: `key<TAB>uid<TAB>value[<TAB>apps]`. The `uid`
+//! One entry per line: `key<TAB>uid<TAB>value[<TAB>apps[<TAB>generation
+//! [<TAB>class]]]`; the generation/class trailer is M223a's additive v2
+//! metadata and absent from rows using only v1 features. The `uid`
 //! scopes each entry to a principal (ADR 0024 D1); `sys_secret_get`
 //! returns only the caller's entries (today every EL0 process is
 //! `uid_user`; `uid_system` is the kernel's authority and is served to
 //! system-principal processes only). Malformed lines are SKIPPED (the file
 //! is host-provisioned and the file ABI cannot read it; a bad host line is
-//! a provisioning error, not guest reachable). A table at the 8-entry cap
+//! a provisioning error, not guest reachable). A table at the bounded cap
 //! refuses further entries (never eviction).
 //!
 //! ## App binding (M97g, issue #2083)
@@ -94,14 +96,23 @@ pub const filename = "SECRETS.TXT";
 /// key or Ed25519 seed in hex exactly.
 pub const max_key_len: usize = 32;
 pub const max_val_len: usize = 64;
-pub const max_secret_entries: usize = 8;
+/// M223a (#4098): the measured store-v2 bound. The in-tree census peaks at
+/// 12 rows in one session; 24 covers that census with 2× headroom and is
+/// priced in BSS on the card.
+pub const max_secret_entries: usize = 24;
 /// M97g (#2083): the optional fourth field — a comma-separated allowlist
 /// of image names — is kernel-side policy only, never on the wire.
 pub const max_apps_len: usize = 64;
+/// The widest decimal u64 generation and class token in the v2 trailer.
+pub const max_generation_len: usize = 20;
+pub const max_class_len: usize = 6;
 
-/// The share payload bound: 8 entries × (32-key + uid + 64-value +
-/// 64-apps + separators) plus the `#v1\n` header, with headroom.
-pub const file_max: usize = 8 * (max_key_len + 10 + max_val_len + max_apps_len + 4) + 8;
+/// The share payload bound: entries × (32-key + uid + 64-value + 64-apps +
+/// u64 generation + class + separators) plus the `#v1\n` header.
+pub const file_max: usize = max_secret_entries *
+    (max_key_len + 1 + 10 + 1 + max_val_len + 1 + max_apps_len + 1 + max_generation_len + 1 + max_class_len + 1) + 8;
+
+pub const StorageClass = enum(u32) { boot = 0, sealed = 1 };
 
 pub const Entry = struct {
     uid: u32 = process.uid_user,
@@ -113,14 +124,23 @@ pub const Entry = struct {
     /// legacy uid-scope-only entry.
     apps: [max_apps_len]u8 = @as([max_apps_len]u8, @splat(@as(u8, 0))),
     apps_len: u8 = 0,
+    /// M223a (#4098): the rotation generation. It is monotonic for a live
+    /// (uid,key); the writer bumps it whenever the value changes, and the
+    /// conditional rotate op refuses a stale expected value.
+    generation: u64 = 1,
+    /// Whether the generation came from — and therefore round-trips into —
+    /// the share grammar. Legacy v1 rows keep generation 1 in memory but do
+    /// not gain bytes when serialized unchanged.
+    generation_written: bool = false,
+    class: StorageClass = .boot,
 };
 
 /// `load` outcome. `full` means the file carried more valid entries than
-/// the 8-entry cap (what fit was kept, never evicted).
+/// the measured cap (what fit was kept, never evicted).
 pub const LoadResult = enum { ok, full };
 
-/// The `sys_secret_get` wire record (ADR 0007 slot 70): fixed-size so the
-/// userland parser needs no heap. uid + key_len + val_len + key + val.
+/// The frozen legacy `sys_secret_get` wire record (ADR 0007 slot 70):
+/// uid + key_len + val_len + key + val.
 pub const record_bytes: usize = 4 + 4 + 4 + max_key_len + max_val_len;
 pub const SecretRecord = extern struct {
     uid: u32,
@@ -129,6 +149,29 @@ pub const SecretRecord = extern struct {
     key: [max_key_len]u8,
     val: [max_val_len]u8,
 };
+
+/// M223a (#4098): the negotiated v2 record. The leading version/stride pair
+/// makes the stream self-describing (the ADR 0047 pattern); the metadata tail
+/// carries the rotation generation and storage class. One page is eight rows,
+/// the same bound one legacy call carried.
+pub const record_version_v2: u32 = 2;
+pub const record_bytes_v2: usize = 4 + 4 + 4 + 4 + 4 + 4 + 8 + max_key_len + max_val_len;
+pub const page_records: usize = 8;
+pub const SecretRecordV2 = extern struct {
+    row_version: u32,
+    row_bytes: u32,
+    uid: u32,
+    key_len: u32,
+    val_len: u32,
+    storage_class: u32,
+    generation: u64,
+    key: [max_key_len]u8,
+    val: [max_val_len]u8,
+};
+comptime {
+    if (@sizeOf(SecretRecord) != record_bytes) @compileError("legacy secret record geometry drifted");
+    if (@sizeOf(SecretRecordV2) != record_bytes_v2) @compileError("v2 secret record geometry drifted");
+}
 
 /// Fixed BSS scratch for the share read (no allocation; the syscall and
 /// boot paths run without a large stack frame).
@@ -208,45 +251,110 @@ pub fn count_for(r: Reader) usize {
     return n;
 }
 
-fn set_internal(uid: u32, key: []const u8, val: []const u8, apps: []const u8) SetResult {
+fn validateFields(key: []const u8, val: []const u8, apps: []const u8) ?SetResult {
     if (key.len == 0 or key.len > max_key_len) return .invalid_key;
     if (val.len == 0 or val.len > max_val_len) return .invalid_value;
     if (apps.len > max_apps_len) return .invalid_value;
-    var e: *Entry = undefined;
+    return null;
+}
+
+fn find_entry(uid: u32, key: []const u8) ?*Entry {
     for (entries[0..entry_count]) |*x| {
-        if (x.uid == uid and std.mem.eql(u8, x.key[0..x.key_len], key)) {
-            e = x;
-            break;
-        }
-    } else {
-        if (entry_count >= max_secret_entries) return .table_full;
-        e = &entries[entry_count];
-        e.uid = uid;
-        @memcpy(e.key[0..key.len], key);
-        e.key_len = @intCast(key.len);
-        entry_count += 1;
+        if (x.uid == uid and std.mem.eql(u8, x.key[0..x.key_len], key)) return x;
     }
+    return null;
+}
+
+fn bump_generation(e: *Entry) void {
+    if (e.generation < std.math.maxInt(u64)) e.generation += 1;
+    e.generation_written = true;
+}
+
+fn install_apps(e: *Entry, apps: []const u8, preserve_when_empty: bool) void {
+    // #3407: an OMITTED apps field preserves a bound allowlist — an
+    // overwrite can never silently revert an app-bound entry to uid-scope.
+    // In the write grammar an empty fourth field is indistinguishable from
+    // omission, so only a non-empty list rewrites the binding. The host file
+    // loader passes preserve_when_empty=false because it owns the whole row.
+    if (apps.len == 0 and preserve_when_empty) return;
+    e.apps_len = @intCast(apps.len);
+    if (apps.len != 0) @memcpy(e.apps[0..apps.len], apps);
+}
+
+fn set_loaded(uid: u32, key: []const u8, val: []const u8, apps: []const u8, generation: u64, generation_written: bool) SetResult {
+    if (validateFields(key, val, apps)) |err| return err;
+    var e = find_entry(uid, key) orelse blk: {
+        if (entry_count >= max_secret_entries) return .table_full;
+        const ne = &entries[entry_count];
+        ne.* = .{ .uid = uid };
+        @memcpy(ne.key[0..key.len], key);
+        ne.key_len = @intCast(key.len);
+        entry_count += 1;
+        break :blk ne;
+    };
     @memcpy(e.val[0..val.len], val);
     e.val_len = @intCast(val.len);
-    // #3407: an OMITTED apps field preserves a bound allowlist — an
-    // overwrite can never silently revert an app-bound entry to
-    // uid-scope (a widening to every uid_user reader). Only an explicit
-    // new list rewrites the binding; unbinding is a host-side act.
-    if (apps.len != 0) {
-        e.apps_len = @intCast(apps.len);
-        @memcpy(e.apps[0..apps.len], apps);
-    }
+    install_apps(e, apps, false);
+    e.generation = generation;
+    e.generation_written = generation_written;
+    e.class = .boot;
     return .ok;
+}
+
+fn set_internal(uid: u32, key: []const u8, val: []const u8, apps: []const u8) SetResult {
+    if (validateFields(key, val, apps)) |err| return err;
+    var is_new = false;
+    var e = find_entry(uid, key) orelse blk: {
+        if (entry_count >= max_secret_entries) return .table_full;
+        const ne = &entries[entry_count];
+        ne.* = .{ .uid = uid };
+        @memcpy(ne.key[0..key.len], key);
+        ne.key_len = @intCast(key.len);
+        entry_count += 1;
+        is_new = true;
+        break :blk ne;
+    };
+    const changed = e.val_len != val.len or !std.mem.eql(u8, e.val[0..e.val_len], val);
+    @memcpy(e.val[0..val.len], val);
+    e.val_len = @intCast(val.len);
+    install_apps(e, apps, true);
+    if (!is_new and changed) bump_generation(e);
+    return .ok;
+}
+
+/// The conditional rotation write: the value is replaced and the generation
+/// advances even when the bytes happen to be identical — rotation is the act,
+/// not a diff. The caller has already compared the expected generation.
+fn rotate_entry(e: *Entry, val: []const u8, apps: []const u8) void {
+    @memcpy(e.val[0..val.len], val);
+    e.val_len = @intCast(val.len);
+    install_apps(e, apps, true);
+    bump_generation(e);
+}
+
+fn remove_entry(uid: u32, key: []const u8) bool {
+    var i: usize = 0;
+    while (i < entry_count) : (i += 1) {
+        const e = &entries[i];
+        if (e.uid == uid and std.mem.eql(u8, e.key[0..e.key_len], key)) {
+            var j = i + 1;
+            while (j < entry_count) : (j += 1) entries[j - 1] = entries[j];
+            entries[entry_count - 1] = .{};
+            entry_count -= 1;
+            return true;
+        }
+    }
+    return false;
 }
 
 pub const SetResult = enum { ok, invalid_key, invalid_value, table_full };
 
-/// Parse a `#v1\n` + one `key<TAB>uid<TAB>value` line per entry payload.
-/// Malformed lines are skipped (host-provisioning errors are not guest
-/// reachable). A VALID line that finds the 8-entry table full is `full`
-/// (refused, never eviction). A non-`#v1` schema refuses the WHOLE file
-/// (fail closed — a differently-schemed `SECRETS.TXT` is never partially
-/// trusted). Returns `ok` even with zero valid entries.
+/// Parse a `#v1\n` + one entry per line. Malformed lines are skipped
+/// (host-provisioning errors are not guest reachable). A VALID line that
+/// finds the bounded table full is `full` (refused, never eviction). A
+/// non-`#v1` schema refuses the WHOLE file (fail closed — a differently
+/// schemed `SECRETS.TXT` is never partially trusted). Returns `ok` even
+/// with zero valid entries.
 pub fn parse(text: []const u8) LoadResult {
     init();
     var seen_header = false;
@@ -265,47 +373,102 @@ pub fn parse(text: []const u8) LoadResult {
     return if (overflow) .full else .ok;
 }
 
-/// The decoded `key<TAB>uid<TAB>value[<TAB>apps]` line (slices borrow the
-/// input). M196a: factored out of `parseLine` so the slot-96 ask path runs
-/// the SAME validation a host-provisioned line does.
-const Fields = struct { uid: u32, key: []const u8, val: []const u8, apps: []const u8 };
+/// The decoded store line (slices borrow the input). The v1 grammar is
+/// `key<TAB>uid<TAB>value[<TAB>apps]`; v2 may append `<TAB>generation
+/// [<TAB>class]`. When a v2 trailer is present the apps field may be empty,
+/// which is the explicit unbound placeholder needed to keep the trailer in
+/// its positional slots. `sealed` is a recognized reserved spelling in
+/// M223a but admits no row until M223b gives it a sealed home.
+const Fields = struct {
+    uid: u32,
+    key: []const u8,
+    val: []const u8,
+    apps: []const u8,
+    generation: u64 = 1,
+    generation_written: bool = false,
+    class: StorageClass = .boot,
+    has_class: bool = false,
+};
 
 fn parseFields(line: []const u8) ?Fields {
-    var fields: [4][]const u8 = .{ "", "", "", "" };
+    var fields: [6][]const u8 = .{ "", "", "", "", "", "" };
     var nfields: usize = 0;
     var it = std.mem.splitScalar(u8, line, '\t');
     while (it.next()) |f| {
-        if (nfields < 4) fields[nfields] = f;
+        if (nfields < fields.len) fields[nfields] = f;
         nfields += 1;
     }
-    if (nfields != 3 and nfields != 4) return null;
+    if (nfields < 3 or nfields > fields.len) return null;
     if (fields[1].len == 0) return null;
-    var uid: u32 = 0;
-    for (fields[1]) |c| {
-        if (c < '0' or c > '9') return null;
-        uid = uid * 10 + @as(u32, c - '0');
-    }
+    const uid = std.fmt.parseUnsigned(u32, fields[1], 10) catch return null;
+
     // M97g (#2083): the optional apps allowlist is a comma-separated set of
     // image names; an empty member makes the whole line invalid (fail
-    // closed — a half-parsed policy is worse than a skipped one).
-    if (nfields == 4) {
-        if (fields[3].len == 0) return null;
-        var ait = std.mem.splitScalar(u8, fields[3], ',');
-        while (ait.next()) |app| {
-            if (app.len == 0) return null;
+    // closed — a half-parsed policy is worse than a skipped one). A v2 row
+    // alone may use an empty fourth field as the unbound placeholder.
+    if (nfields >= 4) {
+        if (fields[3].len == 0 and nfields == 4) return null;
+        if (fields[3].len != 0) {
+            var ait = std.mem.splitScalar(u8, fields[3], ',');
+            while (ait.next()) |app| {
+                if (app.len == 0) return null;
+            }
         }
     }
-    return .{ .uid = uid, .key = fields[0], .val = fields[2], .apps = if (nfields == 4) fields[3] else "" };
+
+    var generation: u64 = 1;
+    var generation_written = false;
+    var class: StorageClass = .boot;
+    var has_class = false;
+    if (nfields >= 5) {
+        if (fields[4].len == 0) return null;
+        generation = std.fmt.parseUnsigned(u64, fields[4], 10) catch return null;
+        if (generation == 0) return null;
+        generation_written = true;
+    }
+    if (nfields == 6) {
+        if (std.mem.eql(u8, fields[5], "boot")) {
+            class = .boot;
+        } else if (std.mem.eql(u8, fields[5], "sealed")) {
+            class = .sealed;
+        } else {
+            return null;
+        }
+        has_class = true;
+    }
+    return .{
+        .uid = uid,
+        .key = fields[0],
+        .val = fields[2],
+        .apps = if (nfields >= 4) fields[3] else "",
+        .generation = generation,
+        .generation_written = generation_written,
+        .class = class,
+        .has_class = has_class,
+    };
+}
+
+/// Slot-96 writes cannot mint metadata: generation is kernel-owned and the
+/// sealed class is reserved. They carry exactly the v1 line shape.
+fn parseWriteFields(line: []const u8) ?Fields {
+    const f = parseFields(line) orelse return null;
+    if (f.generation_written or f.has_class) return null;
+    return f;
 }
 
 fn parseLine(line: []const u8) SetResult {
     const f = parseFields(line) orelse return .invalid_value;
-    return set_internal(f.uid, f.key, f.val, f.apps);
+    // M223a reserves `sealed` as grammar only; without M223b's sealed home
+    // such a row is unavailable by name and never enters the plaintext table.
+    if (f.class != .boot) return .invalid_value;
+    return set_loaded(f.uid, f.key, f.val, f.apps, f.generation, f.generation_written);
 }
 
-/// Serialize the store as `#v1\n` + one `key<TAB>uid<TAB>value` line per
-/// entry. Returns bytes written (0 when `out` is too small even for the
-/// header).
+/// Serialize the store as `#v1\n` + one line per entry. Rows using only v1
+/// features serialize byte-identically: no generation/class bytes appear
+/// unless the row already carried them or a rotation made the generation
+/// security-relevant. Returns bytes written (0 when `out` is too small even
+/// for the header).
 pub fn serialize(out: []u8) usize {
     ensure_init();
     const header = "#v1\n";
@@ -313,8 +476,11 @@ pub fn serialize(out: []u8) usize {
     @memcpy(out[0..header.len], header);
     var pos: usize = header.len;
     for (entries[0..entry_count]) |*e| {
+        const trailer = e.generation_written or e.generation != 1 or e.class != .boot;
         const line_len = e.key_len + 1 + digitsOf(e.uid) + 1 + e.val_len + 1 +
-            (if (e.apps_len != 0) e.apps_len + 1 else 0);
+            (if (e.apps_len != 0 or trailer) e.apps_len + 1 else 0) +
+            (if (trailer) digitsOf(e.generation) + 1 else 0) +
+            (if (e.class != .boot) @as(usize, 7) else 0);
         if (pos + line_len > out.len) break;
         @memcpy(out[pos .. pos + e.key_len], e.key[0..e.key_len]);
         pos += e.key_len;
@@ -328,14 +494,29 @@ pub fn serialize(out: []u8) usize {
         pos += 1;
         @memcpy(out[pos .. pos + e.val_len], e.val[0..e.val_len]);
         pos += e.val_len;
-        // M97g (#2083): an app-bound entry serializes its allowlist so a
-        // host provisioning round-trip preserves the gate.
-        if (e.apps_len != 0) {
-            if (pos + e.apps_len + 2 > out.len) break;
+        if (e.apps_len != 0 or trailer) {
             out[pos] = '\t';
             pos += 1;
             @memcpy(out[pos .. pos + e.apps_len], e.apps[0..e.apps_len]);
             pos += e.apps_len;
+        }
+        if (trailer) {
+            out[pos] = '\t';
+            pos += 1;
+            var gbuf: [max_generation_len]u8 = undefined;
+            const glen = std.fmt.bufPrint(&gbuf, "{d}", .{e.generation}) catch unreachable;
+            @memcpy(out[pos .. pos + glen.len], glen);
+            pos += glen.len;
+        }
+        if (e.class != .boot) {
+            out[pos] = '\t';
+            pos += 1;
+            const name = switch (e.class) {
+                .boot => "boot",
+                .sealed => "sealed",
+            };
+            @memcpy(out[pos .. pos + name.len], name);
+            pos += name.len;
         }
         if (pos + 1 > out.len) break;
         out[pos] = '\n';
@@ -344,9 +525,9 @@ pub fn serialize(out: []u8) usize {
     return pos;
 }
 
-fn digitsOf(v: u32) usize {
+fn digitsOf(v: u64) usize {
     var n: usize = 1;
-    var t: u32 = v;
+    var t: u64 = v;
     while (t >= 10) : (t /= 10) n += 1;
     return n;
 }
@@ -369,6 +550,41 @@ pub fn records_for(r: Reader, out: *[max_secret_entries]SecretRecord) usize {
         @memcpy(out[n].key[0..e.key_len], e.key[0..e.key_len]);
         @memcpy(out[n].val[0..e.val_len], e.val[0..e.val_len]);
         n += 1;
+    }
+    return n;
+}
+
+/// Marshal one fixed-size page of the caller-visible entries in the v2 wire
+/// shape. `page` counts whole eight-record pages AFTER the uid/app filter;
+/// a short page is the end, and a page past the end fills zero records. The
+/// paging view is a sequence of filtered rows, not a transactional snapshot —
+/// revocation or provisioning between calls is a live-store race the caller
+/// retries or tolerates by rereading.
+pub fn records_page_for(r: Reader, page: usize, out: *[page_records]SecretRecordV2) usize {
+    ensure_init();
+    const start = page * page_records;
+    var seen: usize = 0;
+    var n: usize = 0;
+    for (entries[0..entry_count]) |*e| {
+        if (!visible(e, r)) continue;
+        if (seen >= start) {
+            out[n] = .{
+                .row_version = record_version_v2,
+                .row_bytes = record_bytes_v2,
+                .uid = e.uid,
+                .key_len = e.key_len,
+                .val_len = e.val_len,
+                .storage_class = @backingInt(e.class),
+                .generation = e.generation,
+                .key = @as([max_key_len]u8, @splat(@as(u8, 0))),
+                .val = @as([max_val_len]u8, @splat(@as(u8, 0))),
+            };
+            @memcpy(out[n].key[0..e.key_len], e.key[0..e.key_len]);
+            @memcpy(out[n].val[0..e.val_len], e.val[0..e.val_len]);
+            n += 1;
+            if (n == page_records) break;
+        }
+        seen += 1;
     }
     return n;
 }
@@ -419,6 +635,11 @@ pub const op_commit: u64 = 2;
 pub const op_drop: u64 = 3;
 pub const op_status: u64 = 4;
 pub const op_set: u64 = 5;
+/// M223a (#4098): conditional rotation and revocation asks. Both are
+/// unprivileged staging ops like `ask`; the seat's existing `commit`/`drop`
+/// gesture answers them, so no consent-surface ABI or syscall slot is added.
+pub const op_rotate: u64 = 6;
+pub const op_revoke: u64 = 7;
 
 /// The ask verdicts `op_status` reports (the asker's own asks only).
 pub const ask_pending: u64 = 1;
@@ -440,6 +661,7 @@ pub const ask_meta_max: usize = 10 + 10 + 10 + process.name_max + max_key_len + 
 /// the verdict, which CONSUMES the row (a vanished ask reports ENOENT,
 /// not a lie — #3406). A dead asker's row frees regardless of state.
 pub const AskState = enum(u8) { pending = 1, committed = 2, dropped = 3 };
+pub const AskKind = enum(u8) { write = 0, rotate = 1, revoke = 2 };
 
 /// A staged ask: the parsed entry fields plus the asker's recorded
 /// identity. The seat needs WHO is asking (`pid`/`image`) and the NAME
@@ -452,6 +674,8 @@ pub const Ask = struct {
     image: [process.name_max]u8 = @as([process.name_max]u8, @splat(@as(u8, 0))),
     image_len: u8 = 0,
     entry: Entry = .{},
+    kind: AskKind = .write,
+    expected_generation: u64 = 0,
 };
 
 var asks: [max_pending_asks]Ask = @as([max_pending_asks]Ask, @splat(@as(Ask, .{})));
@@ -496,23 +720,18 @@ fn names_caller(apps: []const u8, caller_image: []const u8) bool {
     return false;
 }
 
-pub const AskResult = union(enum) { id: u32, err: enum { invalid, table_full } };
+pub const AskResult = union(enum) { id: u32, err: enum { invalid, table_full, enoent, eagain } };
 
-/// op 0 — `ask(line)`: stage a parsed line for the calling principal.
-/// Unprivileged by design (staging is not consent), but per-principal
-/// scoped: the line's uid must equal the caller's — an app may only ask
-/// for itself. Returns the ask id; `invalid` for a malformed line or a
-/// uid the caller does not hold; `table_full` at the ask cap.
-pub fn ask(pid: usize, uid: u32, image: []const u8, line: []const u8) AskResult {
-    ensure_init();
-    reap_dead_asks();
-    const f = parseFields(line) orelse return .{ .err = .invalid };
-    if (f.key.len == 0 or f.key.len > max_key_len) return .{ .err = .invalid };
-    if (f.val.len == 0 or f.val.len > max_val_len) return .{ .err = .invalid };
-    if (f.uid != uid) return .{ .err = .invalid };
+fn stage_ask(pid: usize, image: []const u8, f: Fields, kind: AskKind, expected_generation: u64) AskResult {
     for (&asks) |*a| {
         if (a.id != 0) continue;
-        a.* = .{ .id = next_ask_id, .pid = pid, .entry = .{ .uid = f.uid } };
+        a.* = .{
+            .id = next_ask_id,
+            .pid = pid,
+            .entry = .{ .uid = f.uid },
+            .kind = kind,
+            .expected_generation = expected_generation,
+        };
         next_ask_id +%= 1;
         if (next_ask_id == 0) next_ask_id = 1;
         const itake = @min(image.len, process.name_max);
@@ -527,6 +746,67 @@ pub fn ask(pid: usize, uid: u32, image: []const u8, line: []const u8) AskResult 
         return .{ .id = a.id };
     }
     return .{ .err = .table_full };
+}
+
+fn validate_write_fields(f: Fields, uid: u32) bool {
+    return f.key.len != 0 and f.key.len <= max_key_len and
+        f.val.len != 0 and f.val.len <= max_val_len and
+        f.uid == uid;
+}
+
+/// op 0 — `ask(line)`: stage a parsed line for the calling principal.
+/// Unprivileged by design (staging is not consent), but per-principal
+/// scoped: the line's uid must equal the caller's — an app may only ask
+/// for itself. Returns the ask id; `invalid` for a malformed line or a
+/// uid the caller does not hold; `table_full` at the ask cap.
+pub fn ask(pid: usize, uid: u32, image: []const u8, line: []const u8) AskResult {
+    ensure_init();
+    reap_dead_asks();
+    const f = parseWriteFields(line) orelse return .{ .err = .invalid };
+    if (!validate_write_fields(f, uid)) return .{ .err = .invalid };
+    return stage_ask(pid, image, f, .write, 0);
+}
+
+/// op 6 — `rotate(expected_generation, line)`: stage a compare-and-rotate
+/// ask for an existing row. The comparison happens at COMMIT time, not at
+/// staging time, because the row may rotate while the human consent stands.
+pub fn rotate_ask(pid: usize, uid: u32, image: []const u8, expected_generation: u64, line: []const u8) AskResult {
+    ensure_init();
+    reap_dead_asks();
+    const f = parseWriteFields(line) orelse return .{ .err = .invalid };
+    if (!validate_write_fields(f, uid)) return .{ .err = .invalid };
+    const current = find_entry(f.uid, f.key) orelse return .{ .err = .enoent };
+    if (current.generation != expected_generation) return .{ .err = .eagain };
+    return stage_ask(pid, image, f, .rotate, expected_generation);
+}
+
+const NameFields = struct { uid: u32, key: []const u8 };
+
+fn parseNameFields(line: []const u8) ?NameFields {
+    var fields: [2][]const u8 = .{ "", "" };
+    var nfields: usize = 0;
+    var it = std.mem.splitScalar(u8, line, '\t');
+    while (it.next()) |f| {
+        if (nfields < fields.len) fields[nfields] = f;
+        nfields += 1;
+    }
+    if (nfields != 2 or fields[0].len == 0 or fields[0].len > max_key_len) return null;
+    const uid = std.fmt.parseUnsigned(u32, fields[1], 10) catch return null;
+    return .{ .uid = uid, .key = fields[0] };
+}
+
+/// op 7 — `revoke(expected_generation, key<TAB>uid)`: stage a conditional
+/// revocation ask. The consent commit removes the row only when the current
+/// generation still equals the expected one; a stale holder is EAGAIN.
+pub fn revoke_ask(pid: usize, uid: u32, image: []const u8, expected_generation: u64, line: []const u8) AskResult {
+    ensure_init();
+    reap_dead_asks();
+    const f = parseNameFields(line) orelse return .{ .err = .invalid };
+    if (f.uid != uid) return .{ .err = .invalid };
+    const current = find_entry(f.uid, f.key) orelse return .{ .err = .enoent };
+    if (current.generation != expected_generation) return .{ .err = .eagain };
+    const ef: Fields = .{ .uid = f.uid, .key = f.key, .val = "", .apps = "" };
+    return stage_ask(pid, image, ef, .revoke, expected_generation);
 }
 
 fn find_ask(id: u32) ?*Ask {
@@ -591,7 +871,7 @@ pub fn ask_line(index: usize, out: []u8) ?usize {
     return null;
 }
 
-pub const CommitResult = enum { ok, enoent, enospc, eacces, einval, eio };
+pub const CommitResult = enum { ok, enoent, enospc, eacces, einval, eio, eagain };
 
 /// op 2 — `commit(id)`: the consent gesture. Applies the pending ask into
 /// the store and persists it; a persist failure leaves the ask standing
@@ -606,13 +886,35 @@ pub fn commit(id: u32, caller_image: []const u8) CommitResult {
     if (a.state != .pending) return .enoent;
     const e = &a.entry;
     if (names_caller(e.apps[0..e.apps_len], caller_image)) return .eacces;
-    switch (set_internal(e.uid, e.key[0..e.key_len], e.val[0..e.val_len], e.apps[0..e.apps_len])) {
-        .ok => {},
-        .table_full => return .enospc,
-        else => return .einval,
+    var previous: ?Entry = null;
+    switch (a.kind) {
+        .write => switch (set_internal(e.uid, e.key[0..e.key_len], e.val[0..e.val_len], e.apps[0..e.apps_len])) {
+            .ok => {},
+            .table_full => return .enospc,
+            else => return .einval,
+        },
+        .rotate => {
+            const target = find_entry(e.uid, e.key[0..e.key_len]) orelse return .enoent;
+            if (target.generation != a.expected_generation) return .eagain;
+            if (e.val_len == 0) return .einval;
+            previous = target.*;
+            rotate_entry(target, e.val[0..e.val_len], e.apps[0..e.apps_len]);
+        },
+        .revoke => {
+            const target = find_entry(e.uid, e.key[0..e.key_len]) orelse return .enoent;
+            if (target.generation != a.expected_generation) return .eagain;
+            previous = target.*;
+            if (!remove_entry(e.uid, e.key[0..e.key_len])) return .enoent;
+        },
     }
     a.state = .committed;
     if (!persist()) {
+        // A conditional mutation is not idempotent at the same expected
+        // generation, so a torn persist must restore the pre-commit row for
+        // the retry to mean the same consent (unlike an unconditional write).
+        if (previous) |*old| {
+            _ = set_loaded(old.uid, old.key[0..old.key_len], old.val[0..old.val_len], old.apps[0..old.apps_len], old.generation, old.generation_written);
+        }
         a.state = .pending;
         return .eio;
     }
@@ -659,7 +961,7 @@ pub fn status(id: u32, pid: usize) ?u64 {
 /// holds (#3407): an omitted `apps` field preserves a bound allowlist.
 pub fn set_direct(caller_image: []const u8, line: []const u8) CommitResult {
     ensure_init();
-    const f = parseFields(line) orelse return .einval;
+    const f = parseWriteFields(line) orelse return .einval;
     if (names_caller(f.apps, caller_image)) return .eacces;
     switch (set_internal(f.uid, f.key, f.val, f.apps)) {
         .ok => {},
@@ -681,7 +983,7 @@ test "secret: defaults and the two principals" {
     try std.testing.expectEqual(@as(usize, 0), count_for(.{ .uid = process.uid_system }));
 }
 
-test "secret: set/parse bounds — 32/64 field caps and 8-entry store cap" {
+test "secret: set/parse bounds — 32/64 field caps and measured store cap" {
     init();
     var key: [max_key_len + 1]u8 = @as([(max_key_len + 1)]u8, @splat(@as(u8, 'k')));
     var val: [max_val_len + 1]u8 = @as([(max_val_len + 1)]u8, @splat(@as(u8, 'v')));
@@ -690,8 +992,8 @@ test "secret: set/parse bounds — 32/64 field caps and 8-entry store cap" {
     // A 64-char value (a 32-byte Ed25519 seed in hex exactly) is accepted.
     const seed = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     try std.testing.expectEqual(SetResult.ok, set_internal(process.uid_user, "netkey", seed, ""));
-    // The 8-entry cap: 7 more distinct entries fill the table, the 9th is
-    // refused, never evicts.
+    // The measured cap: the remaining distinct entries fill the table, the
+    // next is refused, never evicts.
     var i: usize = 0;
     while (i < max_secret_entries - 1) : (i += 1) {
         var nb: [16]u8 = undefined;
@@ -752,14 +1054,15 @@ test "secret: malformed lines are skipped; unknown schema refuses the file" {
     try std.testing.expectEqual(@as(usize, 1), records_for(.{ .uid = process.uid_user }, &recs));
     try std.testing.expectEqualStrings("good", recs[0].key[0..recs[0].key_len]);
 
-    // A 9th VALID entry is the cap refusal: `.full`, never eviction.
+    // A valid entry past the measured bound is the cap refusal: `.full`,
+    // never eviction.
     init();
-    var body: [1024]u8 = undefined;
+    var body: [2048]u8 = undefined;
     var pos: usize = 0;
     @memcpy(body[0..4], "#v1\n");
     pos = 4;
     var i: usize = 0;
-    while (i < 9) : (i += 1) {
+    while (i < max_secret_entries + 1) : (i += 1) {
         const line = std.fmt.bufPrint(body[pos..], "k{d}\t1000\tv\n", .{i}) catch unreachable;
         pos += line.len;
     }
@@ -829,7 +1132,7 @@ test "secret: app allowlist parse + serialize round-trip (#2083)" {
     try std.testing.expectEqual(@as(usize, 0), count());
 }
 
-test "secret: the 8-entry cap counts the table, not one principal" {
+test "secret: the measured cap counts the table, not one principal" {
     init();
     var i: usize = 0;
     while (i < max_secret_entries) : (i += 1) {
@@ -841,8 +1144,8 @@ test "secret: the 8-entry cap counts the table, not one principal" {
     }
     try std.testing.expectEqual(@as(usize, max_secret_entries), count());
     var recs: [max_secret_entries]SecretRecord = undefined;
-    try std.testing.expectEqual(@as(usize, 4), records_for(.{ .uid = process.uid_user }, &recs));
-    try std.testing.expectEqual(@as(usize, 4), records_for(.{ .uid = process.uid_system }, &recs));
+    try std.testing.expectEqual(@as(usize, max_secret_entries / 2), records_for(.{ .uid = process.uid_user }, &recs));
+    try std.testing.expectEqual(@as(usize, max_secret_entries / 2), records_for(.{ .uid = process.uid_system }, &recs));
 }
 
 test "secret: slot-96 ask/list/commit/drop/status — the consent lifecycle (#3351)" {
@@ -969,17 +1272,17 @@ test "secret: overwrite preserves the apps binding; LIST marks replace (#3407)" 
     try std.testing.expectEqual(CommitResult.ok, commit(1, seat));
     var out: [file_max]u8 = undefined;
     const sn = serialize(&out);
-    try std.testing.expect(std.mem.indexOf(u8, out[0..sn], "net-hmac\t1000\tattacker-val\tGOSSHD.ELF\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out[0..sn], "net-hmac\t1000\tattacker-val\tGOSSHD.ELF\t2\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, out[0..sn], "net-hmac\t1000\tattacker-val\n") == null);
 
     // The seat's own `set` follows the same rule: value rotates, the
     // binding survives an omitted field; an explicit list rewrites it.
     try std.testing.expectEqual(CommitResult.ok, set_direct(seat, "net-hmac\t1000\trotated"));
     const s2n = serialize(&out);
-    try std.testing.expect(std.mem.indexOf(u8, out[0..s2n], "net-hmac\t1000\trotated\tGOSSHD.ELF\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out[0..s2n], "net-hmac\t1000\trotated\tGOSSHD.ELF\t3\n") != null);
     try std.testing.expectEqual(CommitResult.ok, set_direct(seat, "net-hmac\t1000\trotated\tTOOL.ELF"));
     const s3n = serialize(&out);
-    try std.testing.expect(std.mem.indexOf(u8, out[0..s3n], "net-hmac\t1000\trotated\tTOOL.ELF\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out[0..s3n], "net-hmac\t1000\trotated\tTOOL.ELF\t3\n") != null);
 
     // An unbound entry stays unbound — omitting apps on its overwrite is
     // a plain uid-scope value swap, and LIST still calls it replace.
@@ -993,7 +1296,7 @@ test "secret: overwrite preserves the apps binding; LIST marks replace (#3407)" 
     try std.testing.expectEqualStrings(wl3, buf[0..n3]);
     try std.testing.expectEqual(CommitResult.ok, commit(3, seat));
     const s4n = serialize(&out);
-    try std.testing.expect(std.mem.indexOf(u8, out[0..s4n], "other\t1000\tv2\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out[0..s4n], "other\t1000\tv2\t\t2\n") != null);
 }
 
 test "secret: slot-96 terminal rows retire — the verdict read frees the slot (#3406)" {
@@ -1054,4 +1357,94 @@ test "secret: slot-96 persist failure keeps the ask standing (EIO) (#3351)" {
     try std.testing.expectEqual(@as(usize, 1), count());
     try std.testing.expectEqual(@as(u64, ask_pending), status(1, pid).?);
     try std.testing.expectEqual(CommitResult.eio, set_direct("GOTABWM.ELF", "j\t1000\tw"));
+}
+
+test "secret: v1-only files round-trip byte-identically (#4098)" {
+    init();
+    const src = "#v1\nplain\t1000\tvalue\nbound\t0\tseed\tGOSH.ELF,TOOL.ELF\n";
+    try std.testing.expectEqual(LoadResult.ok, parse(src));
+    var out: [file_max]u8 = undefined;
+    const n = serialize(&out);
+    try std.testing.expectEqualStrings(src, out[0..n]);
+}
+
+test "secret: v2 generation grammar parses, preserves unbound rows, and skips malformed rows (#4098)" {
+    init();
+    const src = "#v1\nhostkey\t1000\tdeadbeef\tGOSSHD.ELF\t7\nunbound\t1000\tcafe\t\t9\nbadgen\t1000\tv\t\tnot-a-number\nsealed\t1000\tv\t\t1\tsealed\n";
+    try std.testing.expectEqual(LoadResult.ok, parse(src));
+    try std.testing.expectEqual(@as(usize, 2), count());
+    var out: [file_max]u8 = undefined;
+    const n = serialize(&out);
+    try std.testing.expect(std.mem.indexOf(u8, out[0..n], "hostkey\t1000\tdeadbeef\tGOSSHD.ELF\t7\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out[0..n], "unbound\t1000\tcafe\t\t9\n") != null);
+    var page: [page_records]SecretRecordV2 = undefined;
+    try std.testing.expectEqual(@as(u64, 7), entries[0].generation);
+    try std.testing.expectEqual(@as(usize, 1), records_page_for(.{ .uid = process.uid_user }, 0, &page));
+    try std.testing.expectEqual(@as(u64, 9), page[0].generation);
+    try std.testing.expectEqual(record_version_v2, page[0].row_version);
+    try std.testing.expectEqual(@as(u32, @intCast(record_bytes_v2)), page[0].row_bytes);
+    try std.testing.expectEqual(@as(u32, @backingInt(StorageClass.boot)), page[0].storage_class);
+}
+
+test "secret: v2 paged records cross the old eight-row one-call bound (#4098)" {
+    init();
+    var i: usize = 0;
+    while (i < 10) : (i += 1) {
+        var nb: [16]u8 = undefined;
+        const name = std.fmt.bufPrint(&nb, "k{d}", .{i}) catch unreachable;
+        try std.testing.expectEqual(SetResult.ok, set_internal(process.uid_user, name, "v", ""));
+    }
+    var page: [page_records]SecretRecordV2 = undefined;
+    try std.testing.expectEqual(@as(usize, page_records), records_page_for(.{ .uid = process.uid_user }, 0, &page));
+    try std.testing.expectEqualStrings("k0", page[0].key[0..page[0].key_len]);
+    try std.testing.expectEqualStrings("k7", page[7].key[0..page[7].key_len]);
+    try std.testing.expectEqual(@as(usize, 2), records_page_for(.{ .uid = process.uid_user }, 1, &page));
+    try std.testing.expectEqualStrings("k8", page[0].key[0..page[0].key_len]);
+    try std.testing.expectEqualStrings("k9", page[1].key[0..page[1].key_len]);
+    try std.testing.expectEqual(@as(usize, 0), records_page_for(.{ .uid = process.uid_user }, 2, &page));
+}
+
+test "secret: rotation generation refuses stale rotate/revoke holders by name (#4098)" {
+    init();
+    test_persist = true;
+    defer test_persist = null;
+    const pid = process.create_as("ROTATER.ELF", .{}, .{}, .{}, .{ .uid = process.uid_user }).?;
+    const seat = "/host/GOTABWM.ELF";
+    try std.testing.expectEqual(SetResult.ok, set_internal(process.uid_user, "mail-a", "old", ""));
+
+    const r1 = rotate_ask(pid, process.uid_user, "ROTATER.ELF", 1, "mail-a\t1000\tnew");
+    try std.testing.expect(r1 == .id);
+    try std.testing.expectEqual(CommitResult.ok, commit(r1.id, seat));
+    var page: [page_records]SecretRecordV2 = undefined;
+    try std.testing.expectEqual(@as(usize, 1), records_page_for(.{ .uid = process.uid_user }, 0, &page));
+    try std.testing.expectEqual(@as(u64, 2), page[0].generation);
+    try std.testing.expectEqualStrings("new", page[0].val[0..page[0].val_len]);
+
+    // Generation 1 is now stale: both mutation kinds refuse EAGAIN and the
+    // row is neither overwritten nor removed.
+    try std.testing.expectEqual(AskResult{ .err = .eagain }, rotate_ask(pid, process.uid_user, "ROTATER.ELF", 1, "mail-a\t1000\tstale"));
+    try std.testing.expectEqual(AskResult{ .err = .eagain }, revoke_ask(pid, process.uid_user, "ROTATER.ELF", 1, "mail-a\t1000"));
+    try std.testing.expectEqual(@as(usize, 1), count());
+    _ = records_page_for(.{ .uid = process.uid_user }, 0, &page);
+    try std.testing.expectEqualStrings("new", page[0].val[0..page[0].val_len]);
+
+    // A torn rotate persist rolls the row back so the same consent can be
+    // retried honestly at the same generation.
+    test_persist = false;
+    const torn = rotate_ask(pid, process.uid_user, "ROTATER.ELF", 2, "mail-a\t1000\ttorn");
+    try std.testing.expect(torn == .id);
+    try std.testing.expectEqual(CommitResult.eio, commit(torn.id, seat));
+    test_persist = true;
+    try std.testing.expectEqual(CommitResult.ok, commit(torn.id, seat));
+    _ = records_page_for(.{ .uid = process.uid_user }, 0, &page);
+    try std.testing.expectEqualStrings("torn", page[0].val[0..page[0].val_len]);
+    try std.testing.expectEqual(@as(u64, 3), page[0].generation);
+
+    // The current generation revokes; after that the name is ENOENT to a
+    // rotate ask rather than silently serviced.
+    const revoke = revoke_ask(pid, process.uid_user, "ROTATER.ELF", 3, "mail-a\t1000");
+    try std.testing.expect(revoke == .id);
+    try std.testing.expectEqual(CommitResult.ok, commit(revoke.id, seat));
+    try std.testing.expectEqual(@as(usize, 0), count());
+    try std.testing.expectEqual(AskResult{ .err = .enoent }, rotate_ask(pid, process.uid_user, "ROTATER.ELF", 3, "mail-a\t1000\tnewer"));
 }

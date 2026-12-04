@@ -455,6 +455,61 @@ it is, not like a background dialog:
   armed marker, a Grant press answers post-arm, and presses off the
   buttons reach neither rail nor app.
 
+**M223a amendment (2026-12-21, #4098 — store v2: measured capacity,
+additive metadata, rotation generation, paged read).** The 8-entry bound
+was below the observed desk census: `tools/session.sh` provisions six rows
+(`vsock-ctl`, `os-update`, two `agent-hmac` rows, `assist-hmac`, and
+`host-int`), and the in-tree consumers add `net-hmac`, `flint-remote`,
+`agent-sign`, `httpd-admin`, one `mail-<user>`, and one `irc-<acct>` row —
+12 rows in one plausible session. The store bound is therefore
+`max_secret_entries = 24` (the observed 12-row census with 2× headroom),
+not an unbounded table and not a round-number guess. The measured kernel
+`.bss` price of the v2 store and paged scratch is **5,192 bytes**
+(13,878,600 before, 13,883,792 after, both measured by
+`tools/verify-bss-budget.sh` on the same host); the 15 MiB ceiling still
+passes with 1,844,848 bytes remaining.
+
+The file schema remains `#v1`; there is no header bump because host
+readers correctly refuse any other first line. The frozen v1 row is
+`key<TAB>uid<TAB>value[<TAB>apps]`. Store v2 may append only trailing
+optional fields, in order: `<TAB>generation[<TAB>class]`. `generation` is
+a decimal u64 beginning at 1; `class` is `boot` or the reserved spelling
+`sealed`. Because the fields are positional, a v2 trailer on an unbound
+row carries an empty fourth field as the explicit no-binding placeholder
+(for example `name<TAB>1000<TAB>value<TAB><TAB>2`). A reader written for
+the v1 shape can continue to consume the leading key/uid/value/apps fields
+and ignore the trailer; every in-tree host reader already does exactly
+that and required no edit. Rows using only v1 features parse and serialize
+**byte-identically** — metadata is never normalized into them. Malformed
+trailers are skipped like malformed v1 lines. `boot` is today's plaintext
+share row. `sealed` is grammar reservation only in M223a: it has no
+plaintext home, is unavailable by name, and is not accepted through slot
+96; M223b owns making it loadable from the sealed `/disk` keychain.
+
+A row's generation is kernel-owned metadata, never a slot-96 input. It is
+exposed in the v2 slot-70 record so a holder can compare-and-rotate. A
+landed write that changes the value bumps the generation; rewriting the
+same bytes does not. Slot 96 gains two unprivileged staging ops in the
+existing op space: op 6 `rotate` carries the expected generation in `arg`
+plus the ordinary replacement line, and op 7 `revoke` carries the expected
+generation plus exactly `key<TAB>uid`. Both are only asks — the existing
+seat `commit`/`drop` gesture remains the consent. Staging refuses an
+already-stale generation immediately, and `commit` compares again when the
+gesture lands because the row may rotate while consent stands. `EAGAIN` is
+the stale-generation refusal, `ENOENT` the unknown-row refusal; neither is
+silently serviced. The LIST marshal keeps the existing `replace` mode so
+the current consent surface need not change. Revocation removes the row;
+re-provisioning is a new operator or consent-gated provisioning act.
+
+The refusal vocabulary is explicit: `EINVAL` malformed input, reserved
+class input, a non-process caller, or a short fixed page; `ENOENT` unknown
+row/ask (and no more rows in list iteration); `EAGAIN` stale generation;
+`ENOSPC` the 24-entry store or 4-ask queue; `EACCES` consent authority or
+the writer-named binding rule; `EIO` persistence failure; `EFAULT` bad
+caller memory. Slot 70 and slot 96 remain outside strace, and generation
+or class metadata does not change the never-logged contract: names and
+metadata may be handled, values may not.
+
 **M113a note (2026-10-16, #2417 — ADR 0054):** `GRANTS.TXT` joins the
 secret class as the second member. Its contents are policy, not a secret —
 the class is taken for *integrity*: secret-class-by-construction is the
