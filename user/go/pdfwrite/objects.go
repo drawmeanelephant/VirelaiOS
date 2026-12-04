@@ -177,7 +177,7 @@ func (d *Document) assemble() ([]byte, []fontCost, []pageCost, error) {
 	for i, g := range d.uglyphs {
 		if len(ugByFont[g.font]) == 0 {
 			ufontCost[g.font] = len(fonts)
-			fonts = append(fonts, fontCost{})
+			fonts = append(fonts, fontCost{unicode: true})
 		}
 		ugByFont[g.font] = append(ugByFont[g.font], i)
 		fonts[ufontCost[g.font]].glyphs = append(fonts[ufontCost[g.font]].glyphs, glyphCost{rects: g.rects, proc: len(g.proc), shape: g.shape})
@@ -191,6 +191,8 @@ func (d *Document) assemble() ([]byte, []fontCost, []pageCost, error) {
 		}
 		if p.font {
 			pc.fonts = append(pc.fonts, 0)
+			pc.segments[0] = p.f1Segments
+			pc.selects[0] = p.f1Selects
 			for c := 0x20; c <= 0x7e; c++ {
 				if p.counts[c] > 0 {
 					pc.shown = append(pc.shown, shownGlyph{0, f1Glyph[c], p.counts[c]})
@@ -200,6 +202,8 @@ func (d *Document) assemble() ([]byte, []fontCost, []pageCost, error) {
 		for f, on := range p.ufonts {
 			if on {
 				pc.fonts = append(pc.fonts, ufontCost[f])
+				pc.segments[ufontCost[f]] = p.usegments[f]
+				pc.selects[ufontCost[f]] = p.uselects[f]
 			}
 		}
 		for j, n := range p.ucounts {

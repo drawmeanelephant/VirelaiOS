@@ -71,6 +71,9 @@ type page struct {
 	counts  [128]uint32 // shown-glyph frequencies after '?' substitution
 	ufonts  [unicodeFontsMax]bool
 	ucounts map[int]uint32 // shown Unicode glyph frequencies, d.uglyphs index
+
+	f1Segments, f1Selects uint32
+	usegments, uselects   [unicodeFontsMax]uint32
 }
 
 type Document struct {
@@ -111,6 +114,7 @@ func (d *Document) AddTextPage(lines []string, opts TextOptions) (int, error) {
 	}
 	subs := 0
 	var p page
+	p.f1Selects = 1
 	var content []byte
 	content = append(content, "BT /F1 "...)
 	content = quarter(content, 3*int64(scale))
@@ -131,6 +135,7 @@ func (d *Document) AddTextPage(lines []string, opts TextOptions) (int, error) {
 		if line == "" {
 			continue
 		}
+		p.f1Segments++
 		content = append(content, " <"...)
 		for j := 0; j < len(line); j++ {
 			b := line[j]
@@ -147,6 +152,7 @@ func (d *Document) AddTextPage(lines []string, opts TextOptions) (int, error) {
 	content = append(content, " ET"...)
 	if len(lines) == 0 {
 		content = nil
+		p.f1Selects = 0
 	}
 	p.content = content
 	p.font = len(lines) > 0

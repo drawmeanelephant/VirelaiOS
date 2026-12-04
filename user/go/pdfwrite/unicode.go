@@ -343,6 +343,13 @@ func (d *Document) AddUnicodeTextPage(lines []string, opts UnicodeTextOptions, s
 			return
 		}
 		closeSeg()
+		if k.unicode {
+			p.usegments[k.font]++
+			p.uselects[k.font]++
+		} else {
+			p.f1Segments++
+			p.f1Selects++
+		}
 		content = append(content, ' ')
 		if k.unicode {
 			content = append(content, "/U"...)

@@ -19,9 +19,12 @@ import "virelai/vector"
 //
 // Work is a conservative bound over the reader's own operation counts:
 // each CharProc execution copies and zeroes the reader's isolated content
-// state three times, each shown glyph re-reads its font and scans its
+// state three times, each emitted Tj segment re-reads its selected font and
+// each Tf re-walks the page font resources, each shown glyph scans its
 // Differences and CharProcs, and font validation scans them once per
-// (glyph, code) pair. Vector work is accounted with the rasterizer's own
+// (glyph, code) pair. Segment and selection counts therefore come from the
+// writer's emitted content, not from glyph frequencies. Vector work is
+// accounted with the rasterizer's own
 // arithmetic for these rectangle-only paints: validation, both expansion
 // passes, both sampling passes, row zeroing/normalization, edge tests,
 // crossings, heapsort, winding, spans, coverage and blending. The writer's
@@ -42,15 +45,22 @@ const (
 	workDocument    = 120_000
 	workDocByte     = 64
 	workPage        = 100_000
-	workContentByte = 128
+	workContentByte = 32
 	workBackground  = PageWidth * PageHeight * 4
-	workFont        = 40_000
-	workFontByte    = 3
 	workLookupByte  = 4
-	workExec        = 52_000
-	workShow        = 3_000
-	workRect        = 400
-	workProcByte    = 12
+	workExec        = 49_800
+	workShow        = 500
+
+	workShowFontByte         = 68
+	workShowASCII            = 12_280
+	workShowASCIIGlyph       = 1_205
+	workShowASCIISpan        = 174
+	workShowUnicode          = 12_700
+	workShowUnicodeGlyph     = 1_220
+	workFontSelect           = 600
+	workFontSelectExtraEntry = 200
+	workRect                 = 400
+	workProcByte             = 12
 
 	workRasterValidate = 64 // per sample, both validation decodes
 	workRasterRender   = 32 // per sample, the selected page's decode
@@ -75,6 +85,7 @@ type fontCost struct {
 	glyphs       []glyphCost
 	span         int
 	body, lookup int
+	unicode      bool
 }
 
 type shownGlyph struct {
@@ -88,6 +99,7 @@ type shownGlyph struct {
 type pageCost struct {
 	fonts                   []int
 	shown                   []shownGlyph
+	segments, selects       [16]uint32
 	scale, content, samples int
 }
 
@@ -236,14 +248,23 @@ func (f *fontCost) exec(g glyphCost) int64 {
 	return workExec + workRect*int64(g.rects) + workProcByte*int64(g.proc)
 }
 
+func (f *fontCost) parse() int64 {
+	n := int64(len(f.glyphs))
+	structural := workShowUnicode + workShowUnicodeGlyph*n
+	if !f.unicode {
+		structural = workShowASCII + workShowASCIIGlyph*n + workShowASCIISpan*int64(f.span)
+	}
+	return max(workShowFontByte*int64(f.body), structural)
+}
+
 func (f *fontCost) show(g glyphCost) int64 {
-	return f.exec(g) + workShow + workFontByte*int64(f.body) + workLookupByte*int64(f.lookup)
+	return f.exec(g) + workShow + workLookupByte*int64(f.lookup)
 }
 
 // validate is one page's validateFont pass over f.
 func (f *fontCost) validate() (contours, work, vectorWork int64) {
 	n := int64(len(f.glyphs))
-	work = workFont + workFontByte*int64(f.body) + workLookupByte*int64(f.lookup)*n*int64(f.span+1)
+	work = f.parse() + workLookupByte*int64(f.lookup)*n*int64(f.span+1)
 	for _, g := range f.glyphs {
 		contours += int64(g.rects)
 		v := vectorValidationCost(g.rects)
@@ -268,6 +289,26 @@ func (p *pageCost) cost(fonts []fontCost) (vc, vw, sc, sw, vv, sv int64) {
 		vc += c
 		vw += w
 		vv += v
+	}
+	for fi, count := range p.segments {
+		if count == 0 {
+			continue
+		}
+		w := int64(count) * fonts[fi].parse()
+		vw += w
+		sw += w
+	}
+	selectWork := int64(workFontSelect)
+	if len(p.fonts) > 1 {
+		selectWork += workFontSelectExtraEntry * int64(len(p.fonts)-1)
+	}
+	for _, count := range p.selects {
+		if count == 0 {
+			continue
+		}
+		w := int64(count) * selectWork
+		vw += w
+		sw += w
 	}
 	for _, s := range p.shown {
 		f := &fonts[s.font]

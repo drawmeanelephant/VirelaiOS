@@ -495,3 +495,82 @@ func TestUnicodeBearingCoordinateBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestAlternatingUnicodeASCIIAdmissionBoundary(t *testing.T) {
+	line := strings.Repeat(" \u3000", 45)
+	build := func(rows int) *Document {
+		lines := make([]string, rows)
+		for i := range lines {
+			lines[i] = line
+		}
+		d := New(Meta{Now: fixedNow})
+		subs, err := d.AddUnicodeTextPage(lines, UnicodeTextOptions{Left: 0, Top: 0, LineAdvance: 8}, constSource(UnicodeGlyph{}))
+		if err != nil || subs != 0 {
+			t.Fatalf("alternating rows %d: subs=%d err=%v", rows, subs, err)
+		}
+		return d
+	}
+
+	for _, rows := range []int{20, 21} {
+		d := build(rows)
+		out, err := d.Bytes()
+		if err != nil {
+			t.Fatalf("alternating rows %d: Bytes: %v", rows, err)
+		}
+		_, st, f := readerRender(out, 0)
+		if f.Code != pdf.OK {
+			t.Fatalf("alternating rows %d: reader %s", rows, f.Error())
+		}
+		fonts, pages := mustAssembleCost(t, d)
+		_, bound, vectorBound := readerCost(fonts, pages, len(out), 0)
+		if uint64(bound) < st.Work {
+			t.Fatalf("alternating rows %d: work bound %d below reader %d", rows, bound, st.Work)
+		}
+		if uint64(vectorBound) < st.VectorWork {
+			t.Fatalf("alternating rows %d: vector bound %d below reader %d", rows, vectorBound, st.VectorWork)
+		}
+	}
+
+	d := build(22)
+	out, err := d.Bytes()
+	if err == nil {
+		t.Fatalf("alternating rows 22: writer published %d bytes the reader refuses", len(out))
+	}
+	if !errors.Is(err, ErrPageTooLarge) {
+		t.Fatalf("alternating rows 22: refusal %v, want page_too_large", err)
+	}
+	unchecked, _, _, aerr := d.assemble()
+	if aerr != nil {
+		t.Fatalf("alternating rows 22: assemble: %v", aerr)
+	}
+	if _, _, f := readerRender(unchecked, 0); f.Code != pdf.WorkLimit {
+		t.Fatalf("alternating rows 22: unchecked reader %q, want WorkLimit", f.Error())
+	}
+
+	grouped := strings.Repeat(" ", 45) + strings.Repeat("\u3000", 45)
+	lines := make([]string, 22)
+	for i := range lines {
+		lines[i] = grouped
+	}
+	d = New(Meta{Now: fixedNow})
+	subs, err := d.AddUnicodeTextPage(lines, UnicodeTextOptions{Left: 0, Top: 0, LineAdvance: 8}, constSource(UnicodeGlyph{}))
+	if err != nil || subs != 0 {
+		t.Fatalf("grouped rows 22: subs=%d err=%v", subs, err)
+	}
+	out, err = d.Bytes()
+	if err != nil {
+		t.Fatalf("grouped rows 22: Bytes: %v", err)
+	}
+	if _, _, f := readerRender(out, 0); f.Code != pdf.OK {
+		t.Fatalf("grouped rows 22: reader %s", f.Error())
+	}
+}
+
+func mustAssembleCost(t *testing.T, d *Document) ([]fontCost, []pageCost) {
+	t.Helper()
+	_, fonts, pages, err := d.assemble()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fonts, pages
+}
