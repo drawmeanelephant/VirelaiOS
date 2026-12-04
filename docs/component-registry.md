@@ -78,7 +78,7 @@ All of them additionally answer to the schema-v2 manifest grammar
 |------|------|--------|---------|------------------------|-------|
 | 64-bit Calc | app | GOCALC.ELF | appver 1, ver 1.1.0 | tools/gate/specs/go-calc.spec | shipped |
 | Text Editor | app | NOTE.ELF | appver 1, ver 1.1.0 | tools/gate/specs/go-note.spec | shipped |
-| Code Editor | app | GOEDIT.ELF | appver 1, ver 1.0.0 | tools/gate/specs/go-edit.spec | shipped |
+| Code Editor | app | GOEDIT.ELF | appver 1, ver 1.1.0 | tools/gate/specs/go-edit.spec | shipped |
 | Files | app | GOFILES.ELF | appver 1, ver 1.0.0 | tools/gate/specs/go-fileman.spec | shipped |
 | Terminal | app | GOTERM.ELF | appver 2, ver 1.0.0 | tools/gate/specs/go-term.spec | shipped |
 | Web | app | WEB.ELF | appver 1, ver 1.0.0 | tools/gate/specs/live-web.spec | shipped |
@@ -178,7 +178,7 @@ sharing one builder and one naming map.
 | Panic fixture | fixture | CRASHFIX.ELF | ver 1.0.0 | tools/gate/specs/live-crash-viewer.spec | fixture |
 | Log fixture | fixture | LOGFIX.ELF | ver 1.0.0 | tools/gate/specs/go-selftest.spec | fixture |
 | Charm/Bubble Tea seam proof | fixture | CHARMHELLO.ELF | ver 1.0.0 | tools/gate/specs/go-charmhello.spec | fixture |
-| Symbol-donor fixture | fixture | GOEDITSYM.ELF | ver 1.0.0 | tools/gate/specs/live-observe.spec | fixture |
+| Symbol-donor fixture | fixture | GOEDITSYM.ELF | ver 1.1.0 | tools/gate/specs/live-observe.spec | fixture |
 | Profile workload fixture | fixture | PROFFIX.ELF | ver 1.0.0 | tools/gate/specs/live-observe.spec | fixture |
 | Instrumented compiler fixture | fixture | GOCMDPROFILE.ELF | ver 1.0.0 | tools/go/build-prof.sh, tools/gate/specs/live-observe.spec | fixture |
 | Trace workload fixture | fixture | TRACEFIX.ELF | ver 1.0.0 | tools/gate/specs/live-strace.spec | fixture |

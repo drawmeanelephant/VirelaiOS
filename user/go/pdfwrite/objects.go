@@ -154,10 +154,24 @@ func (d *Document) Bytes() ([]byte, error) {
 			}
 		}
 	}
+	var ugByFont [unicodeFontsMax][]int
+	var ufontLen, ufontCmds [unicodeFontsMax]int64
+	for i, g := range d.uglyphs {
+		ugByFont[g.font] = append(ugByFont[g.font], i)
+		ufontLen[g.font] += int64(len(g.proc))
+		ufontCmds[g.font] += int64(5 * g.rects)
+	}
+
 	var total, worst int64
 	for _, p := range d.pages {
 		if !p.font {
-			continue
+			unicodeOnly := false
+			for _, on := range p.ufonts {
+				unicodeOnly = unicodeOnly || on
+			}
+			if !unicodeOnly {
+				continue
+			}
 		}
 		var shown int64
 		for c := 0x20; c <= 0x7e; c++ {
@@ -165,7 +179,16 @@ func (d *Document) Bytes() ([]byte, error) {
 				shown += int64(p.counts[c]) * int64(5*len(glyphRects(font.Font8x8[c-0x20])))
 			}
 		}
-		cost := procsCmds + shown
+		var uproc int64
+		for f, on := range p.ufonts {
+			if on {
+				uproc += ufontCmds[f]
+			}
+		}
+		for i, count := range p.ucounts {
+			uproc += int64(count) * int64(5*d.uglyphs[i].rects)
+		}
+		cost := procsCmds + uproc + shown
 		if cost > maxCommands {
 			return nil, ErrPageTooLarge
 		}
@@ -186,6 +209,14 @@ func (d *Document) Bytes() ([]byte, error) {
 		fontObj = n + 1
 		n += 1 + len(procs)
 	}
+	var ufontObj [unicodeFontsMax]int
+	for f := 0; f < unicodeFontsMax; f++ {
+		if len(ugByFont[f]) == 0 {
+			continue
+		}
+		ufontObj[f] = n + 1
+		n += 1 + len(ugByFont[f])
+	}
 	contentObj := make([]int, len(d.pages))
 	imageObj := make([]int, len(d.pages))
 	for i, p := range d.pages {
@@ -203,7 +234,20 @@ func (d *Document) Bytes() ([]byte, error) {
 
 	// CharProcs are decoded once per font page during the reader's
 	// whole-document validation and once more on a rendered text page.
-	if procsLen*int64(textPages+1) > maxDecoded-d.decoded {
+	var unicodeDecoded int64
+	for f := 0; f < unicodeFontsMax; f++ {
+		if len(ugByFont[f]) == 0 {
+			continue
+		}
+		pagesWithFont := 0
+		for _, p := range d.pages {
+			if p.ufonts[f] {
+				pagesWithFont++
+			}
+		}
+		unicodeDecoded += ufontLen[f] * int64(pagesWithFont+1)
+	}
+	if procsLen*int64(textPages+1)+unicodeDecoded > maxDecoded-d.decoded {
 		return nil, ErrOutputBudget
 	}
 
@@ -225,10 +269,28 @@ func (d *Document) Bytes() ([]byte, error) {
 			body = strconv.AppendInt(body, int64(contentObj[i]), 10)
 			body = append(body, " 0 R "...)
 		}
-		if p.font {
-			body = append(body, "/Resources << /Font << /F1 "...)
-			body = strconv.AppendInt(body, int64(fontObj), 10)
-			body = append(body, " 0 R >> >>"...)
+		unicodeResources := false
+		for _, on := range p.ufonts {
+			unicodeResources = unicodeResources || on
+		}
+		if p.font || unicodeResources {
+			body = append(body, "/Resources << /Font <<"...)
+			if p.font {
+				body = append(body, " /F1 "...)
+				body = strconv.AppendInt(body, int64(fontObj), 10)
+				body = append(body, " 0 R"...)
+			}
+			for f, on := range p.ufonts {
+				if !on {
+					continue
+				}
+				body = append(body, " /U"...)
+				body = strconv.AppendInt(body, int64(f), 10)
+				body = append(body, ' ')
+				body = strconv.AppendInt(body, int64(ufontObj[f]), 10)
+				body = append(body, " 0 R"...)
+			}
+			body = append(body, " >> >>"...)
 		} else if p.raster != nil {
 			body = append(body, "/Resources << /XObject << /Im "...)
 			body = strconv.AppendInt(body, int64(imageObj[i]), 10)
@@ -292,6 +354,73 @@ func (d *Document) Bytes() ([]byte, error) {
 			body = append(body, " >>\nstream\n"...)
 			body = append(body, p...)
 			bodies[fontObj+1+i] = append(body, "\nendstream"...)
+		}
+	}
+	for f := 0; f < unicodeFontsMax; f++ {
+		indices := ugByFont[f]
+		if len(indices) == 0 {
+			continue
+		}
+		minx, miny := 0, 0
+		maxx, maxy := 0, 0
+		haveBox := false
+		for _, i := range indices {
+			g := d.uglyphs[i]
+			if !g.nonempty {
+				continue
+			}
+			if !haveBox {
+				minx, miny, maxx, maxy = g.box[0], g.box[1], g.box[2], g.box[3]
+				haveBox = true
+				continue
+			}
+			if g.box[0] < minx {
+				minx = g.box[0]
+			}
+			if g.box[1] < miny {
+				miny = g.box[1]
+			}
+			if g.box[2] > maxx {
+				maxx = g.box[2]
+			}
+			if g.box[3] > maxy {
+				maxy = g.box[3]
+			}
+		}
+		fo := ufontObj[f]
+		uf := []byte("<< /Type /Font /Subtype /Type3 /FontBBox [")
+		for i, v := range []int{minx, miny, maxx, maxy} {
+			if i > 0 {
+				uf = append(uf, ' ')
+			}
+			uf = strconv.AppendInt(uf, int64(v), 10)
+		}
+		uf = append(uf, "] /FontMatrix [0.125 0 0 0.125 0 0] /CharProcs <<"...)
+		for j, i := range indices {
+			uf = append(uf, '/')
+			uf = append(uf, unicodeName(d.uglyphs[i].r)...)
+			uf = append(uf, ' ')
+			uf = strconv.AppendInt(uf, int64(fo+1+j), 10)
+			uf = append(uf, " 0 R"...)
+		}
+		uf = append(uf, " >> /Encoding << /Type /Encoding /Differences [0"...)
+		for _, i := range indices {
+			uf = append(uf, " /"...)
+			uf = append(uf, unicodeName(d.uglyphs[i].r)...)
+		}
+		uf = append(uf, "] >> /FirstChar 0 /LastChar "...)
+		uf = strconv.AppendInt(uf, int64(len(indices)-1), 10)
+		uf = append(uf, " /Widths ["...)
+		for range indices {
+			uf = append(uf, " 8"...)
+		}
+		bodies[fo] = append(uf, "] >>"...)
+		for j, i := range indices {
+			proc := d.uglyphs[i].proc
+			body := append([]byte("<< /Length "), strconv.Itoa(len(proc))...)
+			body = append(body, " >>\nstream\n"...)
+			body = append(body, proc...)
+			bodies[fo+1+j] = append(body, "\nendstream"...)
 		}
 	}
 	now := time.Now()

@@ -129,14 +129,8 @@ func TestAdmissionRefusesBeforeAnyExec(t *testing.T) {
 		edit  func(*svcmanifest.Manifest)
 		login bool
 	}{
-		{"extra-Go", func(m *svcmanifest.Manifest) { m.Services[1].Argv[0] = "DAEMON.ELF" }, false},
-		{"two-extra-Go", func(m *svcmanifest.Manifest) {
-			m.Services[1].Argv[0] = "DAEMON.ELF"
-			m.Services[2].Argv[0] = "OTHER.ELF"
-		}, false},
 		{"unknown-native", func(m *svcmanifest.Manifest) { m.Services[1].Argv[0] = "DAEMON.BIN" }, false},
 		{"duplicate-shell", func(m *svcmanifest.Manifest) { m.Services[1].Argv[0] = "GOSH.ELF" }, false},
-		{"serial-login", func(*svcmanifest.Manifest) {}, true},
 		{"missing-seat", func(m *svcmanifest.Manifest) { m.Services[0].Enabled = false }, false},
 		{"cycle", func(m *svcmanifest.Manifest) { m.Services[2].Requires = []string{"seat"} }, false},
 		{"disabled-required", func(m *svcmanifest.Manifest) { m.Services[2].Enabled = false }, false},
@@ -154,10 +148,12 @@ func TestAdmissionRefusesBeforeAnyExec(t *testing.T) {
 	}
 }
 
-// M201c (#3435): the seat plus one managed Go service is exactly the
-// admission bound (14 + 4 = 18); a disabled service costs nothing, and a
-// login shell beside the managed service still refuses (22 > 18).
-func TestAdmissionSeatPlusOneManagedGoService(t *testing.T) {
+// M225a (#4109): ordinary Go services no longer collide with the old
+// fixed eighteen-task cap. The reserved desktop budget admits the seat,
+// a measured managed service, and a serial login shell together;
+// the budget refusal is therefore tested with a real over-budget resource
+// request below rather than with a fourth small Go runtime.
+func TestAdmissionSerialLoginAndManagedGoService(t *testing.T) {
 	daemon := svcmanifest.Service{Name: "httpd", Argv: []string{"GOHTTPD.ELF"},
 		Restart: svcmanifest.Policy{Restart: "on-failure", BackoffBaseS: 2,
 			BackoffCapS: 16, MaxRestarts: 32, Window: 300},
@@ -178,9 +174,8 @@ func TestAdmissionSeatPlusOneManagedGoService(t *testing.T) {
 		t.Fatal("disabled managed service must not consume the budget", err)
 	}
 	m.Services[1].Enabled = true
-	if _, err := NewBoot(m, "GOTABWM.ELF", true, f.hooks()); err == nil ||
-		err.Error() != "task-budget" {
-		t.Fatal("seat + login shell + managed service must refuse", err)
+	if _, err := NewBoot(m, "GOTABWM.ELF", true, f.hooks()); err != nil {
+		t.Fatal("seat + login shell + measured managed service must admit", err)
 	}
 }
 
@@ -360,9 +355,8 @@ func TestRetryWaitsForPrerequisiteWithoutStoppingDependent(t *testing.T) {
 
 // TestShippedManifestKeepsFlintdOptIn pins the shipped default posture:
 // the FLINTD row exists with an ordinary argv and on-failure policy, is
-// disabled, and the default seat boot admits it without starting it. An
-// explicit opt-in enables it inside the existing schema/task limits; a
-// second added ELF still refuses task-budget.
+// disabled, and the default seat boot admits it without starting it. M225a's
+// measured cost table admits both shipped network services together.
 func TestShippedManifestKeepsFlintdOptIn(t *testing.T) {
 	body, err := os.ReadFile("SERVICES.JSON")
 	if err != nil {
@@ -411,7 +405,7 @@ func TestShippedManifestKeepsFlintdOptIn(t *testing.T) {
 	if !reflect.DeepEqual(plan.Order, []string{"seat"}) {
 		t.Fatalf("default boot plan = %v, want seat only", plan.Order)
 	}
-	// Explicit opt-in: one added ELF beside the seat fits the existing bound.
+	// Explicit opt-in: one added ELF beside the seat fits the measured budget.
 	opted := manifest()
 	opted.Version = 1
 	opted.Services = nil
@@ -424,7 +418,23 @@ func TestShippedManifestKeepsFlintdOptIn(t *testing.T) {
 	if _, _, _, err := admit(opted, "GOTABWM.ELF", false, true); err != nil {
 		t.Fatalf("opt-in admit: %v", err)
 	}
-	// Two added ELFs must still refuse rather than silently exceed the bound.
+	// The two shipped network services fit the measured budget together.
+	// Pin the numbers behind that outcome, not just the absence of a refusal:
+	// tasks 10 fixed + 4 seat + 4 httpd + 4 flintd = 22 of the 28 post-desktop9
+	// task budget; memory and page-table use also remain inside their lanes.
+	httpCost, _ := measuredServiceCost("GOHTTPD.ELF")
+	flintCost, _ := measuredServiceCost("FLINTD.ELF")
+	seatCost := defaultGoCost()
+	used := admissionCost{tasks: 10 + seatCost.tasks + httpCost.tasks + flintCost.tasks,
+		memoryPages: 2*defaultGoMemoryPages + seatCost.memoryPages + httpCost.memoryPages + flintCost.memoryPages,
+		tablePages:  kernelTablePages + 2*defaultGoRootPages + seatCost.tablePages + httpCost.tablePages + flintCost.tablePages}
+	if used != (admissionCost{tasks: 22, memoryPages: 6136, tablePages: 199}) {
+		t.Fatalf("both-services measured use = %+v", used)
+	}
+	limit := admissionLimit()
+	if limit.tasks != 28 || limit.memoryPages != 117593 || limit.tablePages != 224 {
+		t.Fatalf("post-desktop9 limits = %+v", limit)
+	}
 	if httpd == nil {
 		t.Fatal("shipped manifest lost the httpd row")
 	}
@@ -437,9 +447,45 @@ func TestShippedManifestKeepsFlintdOptIn(t *testing.T) {
 		}
 		both.Services = append(both.Services, s)
 	}
-	if _, _, _, err := admit(both, "GOTABWM.ELF", false, true); err == nil ||
-		err.Error() != "task-budget" {
-		t.Fatalf("two added ELFs: want task-budget, got %v", err)
+	if _, _, _, err := admit(both, "GOTABWM.ELF", false, true); err != nil {
+		t.Fatalf("both shipped network services must admit with measured costs: %v", err)
+	}
+}
+
+func TestMeasuredServiceCosts(t *testing.T) {
+	for _, tc := range []struct {
+		binary string
+		want   admissionCost
+	}{
+		{"GOHTTPD.ELF", admissionCost{tasks: 4, memoryPages: 755, tablePages: 31}},
+		{"FLINTD.ELF", admissionCost{tasks: 4, memoryPages: 995, tablePages: 32}},
+	} {
+		got, ok := measuredServiceCost(tc.binary)
+		if !ok || got != tc.want {
+			t.Fatalf("%s cost = %+v, %v; want %+v", tc.binary, got, ok, tc.want)
+		}
+	}
+}
+
+func TestAdmissionUnpricedNativeRefusesWithNumbers(t *testing.T) {
+	m := manifest()
+	m.Services[1].Argv[0] = "DAEMON.BIN"
+	_, _, _, err := admit(m, "GOTABWM.ELF", false, true)
+	want := "task-budget tasks used=14 needed=64 available=14"
+	if err == nil || err.Error() != want {
+		t.Fatalf("unpriced native refusal = %v, want %q", err, want)
+	}
+}
+
+func TestAdmissionOverBudgetRefusesWithNumbers(t *testing.T) {
+	hog := service("hog", "HEAPFIX.ELF")
+	hog.Mem = &svcmanifest.MemoryResource{Pages: 130000}
+	m := svcmanifest.Manifest{Version: 2, Services: []svcmanifest.Service{
+		service("seat", "GOTABWM.ELF"), hog}}
+	_, _, _, err := admit(m, "GOTABWM.ELF", false, true)
+	want := "task-budget memory-pages used=4386 needed=131462 available=113207"
+	if err == nil || err.Error() != want {
+		t.Fatalf("over-budget refusal = %v, want %q", err, want)
 	}
 }
 

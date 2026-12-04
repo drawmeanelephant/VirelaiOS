@@ -12,7 +12,11 @@
 // card's "positions when available" degrade path).
 package main
 
-import "virelai/flate"
+import (
+	"unicode/utf8"
+
+	"virelai/flate"
+)
 
 // Extraction bounds, mirroring the engine's own ceilings (pdf.go).
 const (
@@ -37,7 +41,15 @@ const (
 // band on the rendered page (96 dpi page pixels, y down from the top).
 type glyphPos struct {
 	off            int
+	n              int // UTF-8 byte length of this glyph in the page text
 	x0, y0, x1, y1 float64
+}
+
+func glyphLen(g glyphPos) int {
+	if g.n > 0 {
+		return g.n
+	}
+	return 1
 }
 
 // extractState is the honest answer a copy verb can give for a page:
@@ -846,6 +858,78 @@ func glyphByte(name []byte) byte {
 	return 0
 }
 
+func hexByteValue(c byte) int {
+	switch {
+	case c >= '0' && c <= '9':
+		return int(c - '0')
+	case c >= 'a' && c <= 'f':
+		return int(c-'a') + 10
+	case c >= 'A' && c <= 'F':
+		return int(c-'A') + 10
+	}
+	return -1
+}
+
+// glyphRune maps a Type3 glyph name to the Unicode scalar it denotes and
+// its UTF-8 byte length. uniXXXX (BMP) and uXXXXXX (supplementary) are the
+// ADR 0040 Unicode carrier; gNN is the pdfwrite legacy bitmap font's name
+// for byte NN. Other names fall back to the single-byte Adobe table above.
+func glyphRune(name []byte) (rune, int) {
+	if len(name) == 7 && name[0] == 'u' && name[1] == 'n' && name[2] == 'i' {
+		v := 0
+		for i := 3; i < 7; i++ {
+			h := hexByteValue(name[i])
+			if h < 0 {
+				v = -1
+				break
+			}
+			v = v*16 + h
+		}
+		if v >= 0 {
+			r := rune(v)
+			if utf8.ValidRune(r) {
+				return r, utf8.RuneLen(r)
+			}
+		}
+		return 0, 0
+	}
+	if len(name) == 7 && name[0] == 'u' {
+		v := 0
+		for i := 1; i < 7; i++ {
+			h := hexByteValue(name[i])
+			if h < 0 {
+				v = -1
+				break
+			}
+			v = v*16 + h
+		}
+		if v >= 0 {
+			r := rune(v)
+			if utf8.ValidRune(r) && r > 0xffff {
+				return r, utf8.RuneLen(r)
+			}
+		}
+		return 0, 0
+	}
+	if len(name) >= 2 && len(name) <= 4 && name[0] == 'g' {
+		v := 0
+		for i := 1; i < len(name); i++ {
+			if name[i] < '0' || name[i] > '9' {
+				v = -1
+				break
+			}
+			v = v*10 + int(name[i]-'0')
+		}
+		if v >= 0x20 && v <= 0x7e {
+			return rune(v), 1
+		}
+	}
+	if b := glyphByte(name); b != 0 {
+		return rune(b), 1
+	}
+	return 0, 0
+}
+
 // fonts resolves the page's /Resources → /Font table into name→xfont.
 func (x *xobjects) fonts(res xval) map[string]*xfont {
 	fd := x.resolve(xget(res, "Font"))
@@ -1029,9 +1113,12 @@ func (t *textWalker) show(s []byte) {
 	}
 	t.separate()
 	for _, c := range s {
-		ch := glyphByte(t.font.names[c])
+		ch, chlen := glyphRune(t.font.names[c])
 		if ch != 0 {
 			t.mappedGlyphs++
+		}
+		if chlen == 0 {
+			chlen = 1
 		}
 		w := t.font.widths[c]
 		delta := (w*t.font.matrix*t.size + t.tc) * t.tz
@@ -1047,14 +1134,20 @@ func (t *textWalker) show(s []byte) {
 		if h < 1 {
 			h = 1
 		}
-		gp := glyphPos{off: len(t.out.text),
+		gp := glyphPos{off: len(t.out.text), n: chlen,
 			x0: minF(x0, x1), x1: maxF(x0, x1),
 			y0: y0 - h, y1: y0 + h*0.25}
 		if gp.x1 <= gp.x0 {
 			gp.x1 = gp.x0 + h*0.5
 		}
-		if len(t.out.text) < xMaxTextBytes {
-			t.out.text = append(t.out.text, ch)
+		if len(t.out.text)+chlen <= xMaxTextBytes {
+			if chlen == 1 {
+				t.out.text = append(t.out.text, byte(ch))
+			} else {
+				var enc [4]byte
+				n := utf8.EncodeRune(enc[:], ch)
+				t.out.text = append(t.out.text, enc[:n]...)
+			}
 		}
 		if len(t.out.glyphs) < xMaxGlyphs {
 			t.out.glyphs = append(t.out.glyphs, gp)

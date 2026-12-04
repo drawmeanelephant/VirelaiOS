@@ -66,12 +66,16 @@ type page struct {
 	raster  *raster
 	font    bool
 	counts  [128]uint32 // shown-glyph frequencies after '?' substitution
+	ufonts  [unicodeFontsMax]bool
+	ucounts map[int]uint32 // shown Unicode glyph frequencies, d.uglyphs index
 }
 
 type Document struct {
 	meta    Meta
 	pages   []page
 	decoded int64
+	uindex  map[rune]int
+	uglyphs []unicodeGlyph
 }
 
 func New(meta Meta) *Document {

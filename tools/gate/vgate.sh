@@ -36,6 +36,9 @@ source tools/lib/gate-run.sh
 # costs nothing -- no build, no boot, no report claiming otherwise.
 gate_assert_modern_bash || exit $?
 
+VGATE_RC_BLOCKED_PREREQ=3
+export VGATE_RC_BLOCKED_PREREQ
+
 [ $# -eq 1 ] || { echo "vgate: usage: bash tools/gate/vgate.sh <spec>" >&2; exit 2; }
 SPEC="$1"
 [ -f "$SPEC" ] || { echo "vgate: spec not found: $SPEC" >&2; exit 2; }
@@ -61,7 +64,7 @@ VGATE_RUN_FROM_CKPT=() VGATE_RUN_STRICT=() VGATE_RUN_CORRUPT=()
 # is forced non-zero here. The stage-2 trap below adds the evidence teardown
 # (gate_end) once there is a run dir to tear down.
 VGATE_COMPLETED=0
-trap 'if [ "${VGATE_COMPLETED:-0}" != 1 ]; then echo "vgate: harness exited before its result block -- FAIL (see issue #1338)" >&2; exit 2; fi' EXIT
+trap 'if [ "${VGATE_COMPLETED:-0}" != 1 ]; then echo "vgate: harness exited before its result block -- RUNNER-ERROR (see issue #1338)" >&2; exit 2; fi' EXIT
 
 # --- DSL (the only commands a spec may use) ----------------------------------
 vgate_name() { VGATE_NAME="$1"; VGATE_DESC="${2:-$VGATE_DESC}"; }
@@ -339,15 +342,35 @@ SUFFIX="${VIRELAI_GATE_SUFFIX:-}"
 art() { printf 'artifacts/%s%s' "$1" "$SUFFIX"; }
 GATE_LOG="$(art "$VGATE_NAME-gate.txt")"
 REPORT="$(art "$VGATE_NAME-report.txt")"
+REVISION="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
+BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
+DIRTY="$(git status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
+{
+    echo "VIRELAIOS vgate $VGATE_NAME -- $VGATE_DESC"
+    echo "spec: $SPEC"
+    echo "revision: $REVISION branch=$BRANCH dirty-files=$DIRTY"
+    for n in "${VGATE_NOTES[@]}"; do echo "note: $n"; done
+    echo "date: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    echo
+} > "$REPORT"
 exec > >(tee "$GATE_LOG") 2>&1
 # The false-PASS guard, stage 2 (issue #1338): the same completion check as
 # above, plus the evidence teardown that needs a run dir to exist. THIS trap
 # replaces the stage-1 one, so from here on a premature exit also cleans up.
-trap 'gate_end 2>/dev/null || true; sleep 0.5; if [ "${VGATE_COMPLETED:-0}" != 1 ]; then echo "vgate: harness exited before its result block -- FAIL (see issue #1338)" >&2; exit 2; fi' EXIT
+trap 'gate_end 2>/dev/null || true; sleep 0.5; if [ "${VGATE_COMPLETED:-0}" != 1 ]; then echo "vgate: harness exited before its result block -- RUNNER-ERROR (see issue #1338)" >&2; exit 2; fi' EXIT
 
-REVISION="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
-BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
-DIRTY="$(git status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
+vgate_exit_blocked() {
+    echo "vgate $VGATE_NAME: BLOCKED-PREREQ — $1" | tee -a "$REPORT"
+    VGATE_COMPLETED=1
+    exit "$VGATE_RC_BLOCKED_PREREQ"
+}
+
+vgate_exit_runner_error() {
+    echo "vgate $VGATE_NAME: RUNNER-ERROR — $1" | tee -a "$REPORT"
+    VGATE_COMPLETED=1
+    exit 2
+}
+
 echo "=== vgate $VGATE_NAME: $VGATE_DESC ==="
 echo "spec: $SPEC"
 echo "revision: $REVISION branch=$BRANCH dirty-files=$DIRTY"
@@ -361,9 +384,7 @@ echo "revision: $REVISION branch=$BRANCH dirty-files=$DIRTY"
 while IFS= read -r _guest_elf_app; do
     [ -n "$_guest_elf_app" ] || continue
     if ! bash "$ROOT/tools/go/ensure-guest-elf.sh" check "$_guest_elf_app"; then
-        echo "vgate: refusing to boot a stale or missing ${_guest_elf_app}.ELF (issue #1503)" >&2
-        VGATE_COMPLETED=1
-        exit 1
+        vgate_exit_blocked "stale or missing ${_guest_elf_app}.ELF — run: bash tools/go/ensure-guest-elf.sh ensure ${_guest_elf_app} (issue #1503)"
     fi
 done < <(bash "$ROOT/tools/go/ensure-guest-elf.sh" needed-by "$SPEC")
 
@@ -393,7 +414,7 @@ else
         gate_build_runner $VGATE_RUNNER_FLAGS || provision_rc=$?
     fi
     gate_build_unlock
-    [ "$provision_rc" -eq 0 ] || exit "$provision_rc"
+    [ "$provision_rc" -eq 0 ] || vgate_exit_runner_error "build/provisioning exited $provision_rc"
 fi
 
 # --- preflight: name the two failures that otherwise surface at VM boot -----
@@ -402,7 +423,9 @@ fi
 # reaches the VM without anyone having checked it. Also states the host's
 # hypervisor capability, so "this machine cannot boot a guest" is said out
 # loud instead of being blamed on the gate under test.
-gate_preflight_vz
+if ! gate_preflight_vz; then
+    vgate_exit_runner_error "VZ preflight failed"
+fi
 
 gate_begin "$VGATE_NAME"
 case "$VGATE_SHARE" in
@@ -423,18 +446,16 @@ done
 # a second run of the same spec would reap a live server (#3909).
 for i in "${!VGATE_SETUP_PY[@]}"; do
     printf '%s' "${VGATE_SETUP_PY[$i]}" > "$RUN_DIR/setup-$i.py"
+    set +e
     RUN_DIR="$RUN_DIR" VIRELAI_GATE_PID=$$ python3 "$RUN_DIR/setup-$i.py"
+    setup_rc=$?
+    set -e
+    case "$setup_rc" in
+        0) ;;
+        "$VGATE_RC_BLOCKED_PREREQ") vgate_exit_blocked "setup-python hook $i declared a missing prerequisite (reason above)" ;;
+        *) vgate_exit_runner_error "setup-python hook $i exited $setup_rc" ;;
+    esac
 done
-
-: > "$REPORT"
-{
-    echo "VIRELAIOS vgate $VGATE_NAME -- $VGATE_DESC"
-    echo "spec: $SPEC"
-    echo "revision: $REVISION branch=$BRANCH dirty-files=$DIRTY"
-    for n in "${VGATE_NOTES[@]}"; do echo "note: $n"; done
-    echo "date: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-    echo
-} >> "$REPORT"
 
 # --- assert engine ------------------------------------------------------------
 VG_SER="" VG_TAG="" VG_OUT="" VG_KEEP_FILES=()

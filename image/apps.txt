@@ -16,8 +16,9 @@
 #          decision ∩ (declared ∪ {memory,process,debug}); `caps_denied`
 #          names the refusal. No caps= → unenforced. (ADR 0054, #3186)
 #   opens= what the app can be handed: an M81b mime type (text image audio
-#          archive binary document), a URL scheme (http https; M81c #1763),
-#          or an M124a (#2580) type/subtype spelling (text/plain, image/png).
+#          archive binary document script workbook), a URL scheme (http or
+#          https; M81c #1763), or an M124a (#2580) type/subtype spelling
+#          (text/plain, image/png).
 #          A bare family word takes any subtype on the drag hit-test; a
 #          subtype spelling takes only itself.
 #   selection=  M124e (#2584): `primary` opts into the seat's primary
@@ -56,7 +57,7 @@ GOINFER.ELF | LLM Infer | l | dock=false | v=2 | caps=file,window | icon=ICONINF
 GOREC.ELF | Recorder | r | dock=false | v=2 | caps=file,window,audio | icon=ICONREC
 GOSNAP.ELF | Snapshots | b | dock=false | v=2 | caps=file,window | icon=ICONSNAP
 GOASSIST.ELF | Assistant | y | dock=false | v=2 | caps=file,window | icon=ICONASST
-GOSHEET.ELF | Sheet | x | dock=false | v=2 | caps=file,window | opens=text | icon=ICONSHT
+GOSHEET.ELF | Sheet | x | dock=false | v=2 | caps=file,window | opens=workbook,text | icon=ICONSHT
 GOREADER.ELF | Reader | d | dock=false | v=2 | caps=file,window | opens=document | selection=primary | icon=ICONREAD
 GOCLOCK.ELF | Clock | k | dock=false | v=2 | caps=file,window,timer | opens=text/calendar | icon=ICONCLK
 GOMINE.ELF | Mines | j | dock=false | v=2 | caps=file,window,audio | icon=ICONMINE
