@@ -1714,11 +1714,11 @@ vgate_assert 15 serial-absent 'exited status=139'
 # Import a TZID-anchored weekly event with EXDATEs (one UTC alias of the
 # second zoned exception), observe civil occurrences across the US
 # spring-forward boundary, prove the reordered exception set reimports as a
-# duplicate, refuse METHOD/CALSCALE/VERSION wrapper semantics by name, keep
-# nonexistent spring-gap wall times off the occurrence list and unable to
-# alias real EXDATE instants, refuse unsupported VALUE domains and malformed
-# structure by name, edit in the UI, export, clear, re-import, and
-# byte-compare a second export.
+# duplicate, refuse METHOD/CALSCALE/VERSION wrapper semantics by name, prove
+# nonexistent spring-gap wall times use RFC 5545's pre-transition offset
+# without aliasing real EXDATE instants, refuse unsupported VALUE domains,
+# bare DATE/second-60 stamps, and malformed structure by name, edit in the
+# UI, export, clear, re-import, and byte-compare a second export.
 vgate_setup_python <<'PY'
 import os
 share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
@@ -1817,11 +1817,23 @@ badics = "\r\n".join([
     "DTSTART:20300318T100000Z",
     "SUMMARY;VALUE=URI:https://example.invalid/summary",
     "END:VEVENT",
+    "BEGIN:VEVENT",
+    "DTSTART:20300318",
+    "END:VEVENT",
+    "BEGIN:VEVENT",
+    "DTSTART:20300318T105960Z",
+    "END:VEVENT",
     "END:VCALENDAR",
     "BEGIN:VCALENDAR",
     "VERSION:2.0",
     "BEGIN:VEVENT",
     "DTSTART:20300318T100000Z",
+    "END:VCALENDAR",
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "BEGIN;X-P=1:VEVENT",
+    "DTSTART:20300318T100000Z",
+    "END;X-P=1:VEVENT",
     "END:VCALENDAR",
     ""])
 with open(os.path.join(share, "WEEKBAD.ICS"), "w", newline="") as f:
@@ -1884,14 +1896,17 @@ vgate_assert 16 serial-contains 'goclock: import done added=0 refused=3'
 vgate_assert 16 serial-contains '2030-03-10 03:00:00 EDT UTC-04:00 daily gap survivor'
 vgate_assert 16 serial-absent '2030-03-10 03:00:00 EDT UTC-04:00 daily gap candidate'
 vgate_assert 16 serial-absent '2030-03-10 02:30:00 EDT UTC-04:00 daily gap candidate'
+vgate_assert 16 serial-contains '2030-03-10 03:30:00 EDT UTC-04:00 daily gap candidate'
 vgate_assert 16 serial-contains '2030-03-11 02:30:00 EDT UTC-04:00 daily gap candidate'
 vgate_assert 16 serial-contains 'goclock: import refused dtstart'
+vgate_assert 16 serial-exact 'goclock: import refused dtstart' 3
 vgate_assert 16 serial-contains 'goclock: import refused dtend'
 vgate_assert 16 serial-contains 'goclock: import refused exdate'
 vgate_assert 16 serial-contains 'goclock: import refused rrule'
 vgate_assert 16 serial-contains 'goclock: import refused property'
 vgate_assert 16 serial-contains 'goclock: import refused structure'
-vgate_assert 16 serial-contains 'goclock: import done added=0 refused=6'
+vgate_assert 16 serial-exact 'goclock: import refused structure' 2
+vgate_assert 16 serial-contains 'goclock: import done added=0 refused=9'
 vgate_assert 16 serial-contains 'goclock: alarm edited 08:30 weekly'
 vgate_assert 16 serial-contains 'goclock: alarm edited 09:00 once'
 vgate_assert 16 serial-exact 'goclock: export done n=4 bound=32' 2
@@ -1915,7 +1930,7 @@ allowed = {"goclock: import refused dup", "goclock: import refused method",
 bad = [ln for ln in lines if "goclock: import refused " in ln and ln not in allowed]
 if bad:
     sys.exit("unexpected import refusals: %r" % bad)
-print("run 16 import refusals are the canonical-EXDATE dups plus wrapper, VALUE-domain, and structural refusals")
+print("run 16 import refusals are the canonical-EXDATE dups plus wrapper, lexical/VALUE-domain, and structural refusals")
 PY
 vgate_assert 16 serial-absent 'goclock: alarm file bad'
 vgate_assert 16 serial-absent '[EXC] parking:'

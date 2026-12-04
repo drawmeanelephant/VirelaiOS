@@ -36,45 +36,50 @@ func StampEpoch(st Stamp, local clockfmt.Zone) int64 {
 	return clockfmt.Epoch(st.Wall, ZoneForStamp(st, local))
 }
 
-// ResolveStamp resolves one stamp and reports whether its wall reading
-// exists in that stamp's zone.
+// ResolveStamp resolves one stamp as an RFC 5545 calendar value and reports
+// whether its wall reading exists in that stamp's zone. Ambiguous repeated
+// wall times use their first instant. A nonexistent wall time is interpreted
+// with the UTC offset in force before the gap (§3.3.5 and verified erratum
+// 4271), so it denotes the shifted instant — it is neither erased nor pinned
+// to the transition instant the alarm scheduling fallback uses.
 func ResolveStamp(st Stamp, local clockfmt.Zone) (int64, clockfmt.WallResolution) {
-	return clockfmt.ResolveEpoch(st.Wall, ZoneForStamp(st, local))
+	z := ZoneForStamp(st, local)
+	return resolveCalendarEpoch(st.Wall, z)
+}
+
+// resolveCalendarEpoch adapts clockfmt's wall classification to RFC 5545's
+// explicit DATE-TIME meaning. clockfmt.ResolveEpoch deliberately returns the
+// transition instant as a total scheduling fallback for a nonexistent wall;
+// at-1 is therefore inside the pre-transition state, whose offset is the one
+// RFC 5545 requires for interpreting the wall value.
+func resolveCalendarEpoch(wall int64, z clockfmt.Zone) (int64, clockfmt.WallResolution) {
+	at, resolution := clockfmt.ResolveEpoch(wall, z)
+	if resolution == clockfmt.WallNonexistent {
+		before := clockfmt.Offset(at-1, z)
+		at = wall - before
+	}
+	return at, resolution
 }
 
 // exDateKey is the temporal identity of one exception in the decoder's
-// value domain. Existing timed exceptions compare by the instant expansion
-// will use; all-day exceptions compare by civil date. A nonexistent zoned
-// wall time is not an instant at all, so it compares only in its zone+wall
-// domain and can never alias the transition instant clockfmt falls back to.
+// value domain. Timed exceptions compare by the RFC 5545 instant expansion
+// will use; all-day exceptions compare by civil date.
 type exDateKey struct {
-	date    bool
-	missing bool
-	zone    clockfmt.Zone
-	at      int64
+	date bool
+	at   int64
 }
 
 func keyForExDate(st Stamp, local clockfmt.Zone) exDateKey {
 	if st.Date {
 		return exDateKey{date: true, at: st.Wall}
 	}
-	z := ZoneForStamp(st, local)
-	at, resolution := clockfmt.ResolveEpoch(st.Wall, z)
-	if resolution == clockfmt.WallNonexistent {
-		return exDateKey{missing: true, zone: z, at: st.Wall}
-	}
+	at, _ := ResolveStamp(st, local)
 	return exDateKey{at: at}
 }
 
 func exDateKeyLess(a, b exDateKey) bool {
 	if a.date != b.date {
 		return a.date
-	}
-	if a.missing != b.missing {
-		return !a.missing
-	}
-	if a.missing && a.zone != b.zone {
-		return a.zone < b.zone
 	}
 	return a.at < b.at
 }
@@ -145,29 +150,22 @@ func canonicalizeExDates(xs []Stamp, local clockfmt.Zone) []Stamp {
 }
 
 // CanonicalExDates renders the exception set in one canonical temporal
-// domain for equality: every existing timed value becomes its UTC instant
-// after the same zone resolution expansion uses, while a nonexistent zoned
-// wall remains a zone+wall value because it has no instant. The set is
-// sorted and deduped. All-day values remain civil dates. The stored/exported
-// event keeps its original spellings; this canonical form is for identity
-// comparisons.
+// domain for equality: every timed value becomes its UTC instant after the
+// same RFC 5545 zone resolution expansion uses, including the pre-gap
+// interpretation of a nonexistent wall. The set is sorted and deduped.
+// All-day values remain civil dates. The stored/exported event keeps its
+// original spellings; this canonical form is for identity comparisons.
 func CanonicalExDates(xs []Stamp, local clockfmt.Zone) []Stamp {
 	if len(xs) == 0 {
 		return nil
 	}
 	out := make([]Stamp, len(xs))
 	for i, x := range xs {
-		switch {
-		case x.Date:
+		if x.Date {
 			out[i] = x
-		default:
-			z := ZoneForStamp(x, local)
-			at, resolution := clockfmt.ResolveEpoch(x.Wall, z)
-			if resolution == clockfmt.WallNonexistent {
-				out[i] = Stamp{Wall: x.Wall, TZID: clockfmt.Label(z)}
-			} else {
-				out[i] = Stamp{Wall: at, UTC: true}
-			}
+		} else {
+			at, _ := ResolveStamp(x, local)
+			out[i] = Stamp{Wall: at, UTC: true}
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -197,10 +195,12 @@ func CanonicalExDates(xs []Stamp, local clockfmt.Zone) []Stamp {
 // Expand resolves ev's occurrences whose instants intersect [from,to).
 // Expansion is generated in civil time, so a weekly 09:00 TZID event stays
 // at 09:00 across DST; the zone conversion happens only after the civil
-// recurrence instance is known. A spring-gap civil reading does not exist:
-// it is not an occurrence, does not consume COUNT, and an EXDATE naming it
-// never matches. A repeated autumn reading is one occurrence at its earliest
-// instant, and EXDATE matching uses that same instant. At most limit
+// recurrence instance is known. A spring-gap civil reading is interpreted
+// with the pre-gap UTC offset exactly as RFC 5545 §3.3.5 defines an explicit
+// DATE-TIME; verified erratum 4271 makes the same rule apply to recurrence
+// instances, so it both occurs and consumes COUNT. A repeated autumn reading
+// is one occurrence at its earliest instant, and EXDATE matching uses that
+// same instant. At most limit
 // (bounded by MaxWindowOccurrences) occurrences are returned; truncated
 // reports whether another in-window occurrence existed beyond that bound.
 func Expand(ev Event, from, to int64, local clockfmt.Zone, limit int) (out []Occurrence, truncated bool) {
@@ -219,10 +219,8 @@ func Expand(ev Event, from, to int64, local clockfmt.Zone, limit int) (out []Occ
 			exWall[x.Wall] = true
 			continue
 		}
-		at, resolution := ResolveStamp(x, local)
-		if resolution != clockfmt.WallNonexistent {
-			exAt[at] = true
-		}
+		at, _ := ResolveStamp(x, local)
+		exAt[at] = true
 	}
 	startFloating := !ev.Start.UTC && ev.Start.TZID == ""
 	afterUntil := func(wall, at int64) bool {
@@ -242,15 +240,11 @@ func Expand(ev Event, from, to int64, local clockfmt.Zone, limit int) (out []Occ
 			return
 		}
 		at := clockfmt.Epoch(wall, z)
-		resolution := clockfmt.WallUnique
 		if !ev.Start.Date {
-			at, resolution = clockfmt.ResolveEpoch(wall, z)
+			at, _ = resolveCalendarEpoch(wall, z)
 		}
 		if afterUntil(wall, at) {
 			done = true
-			return
-		}
-		if resolution == clockfmt.WallNonexistent {
 			return
 		}
 		generated++

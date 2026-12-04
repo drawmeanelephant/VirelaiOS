@@ -42,15 +42,13 @@ func TestParseTimedZEvent(t *testing.T) {
 }
 
 func TestParseAllDay(t *testing.T) {
-	for _, prop := range []string{"DTSTART;VALUE=DATE:20270617", "DTSTART:20270617"} {
-		r, ok := Parse([]byte(cal(evt(prop + "\r\nSUMMARY:Conference\r\n"))))
-		if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 {
-			t.Fatalf("%s r=%+v ok=%v", prop, r, ok)
-		}
-		ev := r.Events[0]
-		if !ev.Start.Date || ev.Start.Wall != int64(1813190400) {
-			t.Fatalf("%s event=%+v", prop, ev)
-		}
+	r, ok := Parse([]byte(cal(evt("DTSTART;VALUE=DATE:20270617\r\nSUMMARY:Conference\r\n"))))
+	if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 {
+		t.Fatalf("r=%+v ok=%v", r, ok)
+	}
+	ev := r.Events[0]
+	if !ev.Start.Date || ev.Start.Wall != int64(1813190400) {
+		t.Fatalf("event=%+v", ev)
 	}
 }
 
@@ -284,6 +282,9 @@ func TestUnsupportedValueParametersRefuse(t *testing.T) {
 		{"dtstart-uri-date-shape", "DTSTART;VALUE=URI:20270618\r\n", "dtstart"},
 		{"dtstart-date-value-with-time", "DTSTART;VALUE=DATE:20270618T100000Z\r\n", "dtstart"},
 		{"dtstart-datetime-value-with-date", "DTSTART;VALUE=DATE-TIME:20270618\r\n", "dtstart"},
+		{"dtstart-bare-date", "DTSTART:20270618\r\n", "dtstart"},
+		{"dtend-bare-date", "DTSTART;VALUE=DATE:20270618\r\nDTEND:20270619\r\n", "dtend"},
+		{"exdate-bare-date", "DTSTART;VALUE=DATE:20270618\r\nEXDATE:20270619\r\n", "exdate"},
 		{"dtend-period", base + "DTEND;VALUE=PERIOD:20270618T110000Z\r\n", "dtend"},
 		{"exdate-uri", base + "EXDATE;VALUE=URI:20270619T100000Z\r\n", "exdate"},
 		{"rrule-value", base + "RRULE;VALUE=URI:FREQ=DAILY\r\n", "rrule"},
@@ -298,13 +299,102 @@ func TestUnsupportedValueParametersRefuse(t *testing.T) {
 	}
 }
 
+func TestLeapSecondStampRefusesRatherThanAliasing(t *testing.T) {
+	for _, value := range []string{"20270618T105960Z", "19970630T235960Z"} {
+		r, ok := Parse([]byte(cal(evt("DTSTART:" + value + "\r\n"))))
+		if !ok || len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != "dtstart" {
+			t.Errorf("%s: events=%d refusals=%+v ok=%v, want leap-second refusal", value, len(r.Events), r.Refusals, ok)
+		}
+	}
+}
+
+func TestDateTimeLexicalGrammarIsExplicit(t *testing.T) {
+	accepted := []string{
+		"DTSTART:20270618T100000Z",
+		"DTSTART:20270618T100000",
+		"DTSTART;TZID=America/New_York:20270618T100000",
+		"DTSTART;VALUE=DATE:20270618",
+		"DTSTART:20280229T000000Z",
+	}
+	for _, line := range accepted {
+		r, ok := Parse([]byte(cal(evt(line + "\r\n"))))
+		if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 {
+			t.Errorf("accepted shape %q: events=%d refusals=%+v ok=%v", line, len(r.Events), r.Refusals, ok)
+		}
+	}
+
+	refused := []struct {
+		decision string
+		line     string
+	}{
+		{"bare-date-is-not-default-datetime", "DTSTART:20270618"},
+		{"date-digit-count-short", "DTSTART:2027068T100000Z"},
+		{"date-digit-count-long", "DTSTART:202706180T100000Z"},
+		{"time-digit-count-short", "DTSTART:20270618T10000Z"},
+		{"time-digit-count-long", "DTSTART:20270618T1000000Z"},
+		{"missing-time-designator", "DTSTART:20270618100000Z"},
+		{"lowercase-time-designator", "DTSTART:20270618t100000Z"},
+		{"lowercase-utc-designator", "DTSTART:20270618T100000z"},
+		{"value-whitespace-is-significant", "DTSTART: 20270618T100000Z "},
+		{"iso-zone-offset-is-not-datetime", "DTSTART:20270618T100000+0100"},
+		{"month-zero", "DTSTART:20270018T100000Z"},
+		{"month-thirteen", "DTSTART:20271318T100000Z"},
+		{"day-zero", "DTSTART:20270600T100000Z"},
+		{"day-thirty-two", "DTSTART:20270632T100000Z"},
+		{"february-thirty", "DTSTART:20270230T100000Z"},
+		{"february-twenty-nine-nonleap", "DTSTART:20270229T100000Z"},
+		{"april-thirty-one", "DTSTART:20270431T100000Z"},
+		{"hour-twenty-four", "DTSTART:20270618T240000Z"},
+		{"hour-twenty-five", "DTSTART:20270618T250000Z"},
+		{"minute-sixty", "DTSTART:20270618T106000Z"},
+		{"minute-sixty-one", "DTSTART:20270618T106100Z"},
+		{"second-sixty-one", "DTSTART:20270618T100061Z"},
+		{"utc-z-with-tzid", "DTSTART;TZID=America/New_York:20270618T100000Z"},
+	}
+	for _, c := range refused {
+		r, ok := Parse([]byte(cal(evt(c.line + "\r\n"))))
+		if !ok || len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != "dtstart" {
+			t.Errorf("%s %q: events=%d refusals=%+v ok=%v, want dtstart refusal", c.decision, c.line, len(r.Events), r.Refusals, ok)
+		}
+	}
+}
+
+func TestUntilLexicalDomainIsExplicit(t *testing.T) {
+	allDay := "DTSTART;VALUE=DATE:20270618\r\n"
+	r, ok := Parse([]byte(cal(evt(allDay + "RRULE:FREQ=DAILY;UNTIL=20270620\r\n"))))
+	if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 {
+		t.Fatalf("valid DATE UNTIL in an all-day rule: r=%+v ok=%v", r, ok)
+	}
+
+	refused := []struct {
+		decision string
+		body     string
+	}{
+		{"until-month-thirteen", allDay + "RRULE:FREQ=DAILY;UNTIL=20271320\r\n"},
+		{"until-february-thirty", allDay + "RRULE:FREQ=DAILY;UNTIL=20270230\r\n"},
+		{"until-whitespace", allDay + "RRULE:FREQ=DAILY;UNTIL= 20270620\r\n"},
+		{"until-lowercase-z", "DTSTART:20270618T100000Z\r\nRRULE:FREQ=DAILY;UNTIL=20270620T100000z\r\n"},
+		{"until-leap-second", "DTSTART:20270618T100000Z\r\nRRULE:FREQ=DAILY;UNTIL=20270620T100060Z\r\n"},
+		{"until-date-under-timed-start", "DTSTART:20270618T100000Z\r\nRRULE:FREQ=DAILY;UNTIL=20270620\r\n"},
+		{"until-datetime-under-date-start", allDay + "RRULE:FREQ=DAILY;UNTIL=20270620T000000Z\r\n"},
+		{"until-floating-under-utc-start", "DTSTART:20270618T100000Z\r\nRRULE:FREQ=DAILY;UNTIL=20270620T100000\r\n"},
+		{"rrule-outer-whitespace", "DTSTART:20270618T100000Z\r\nRRULE: FREQ=DAILY \r\n"},
+	}
+	for _, c := range refused {
+		r, ok := Parse([]byte(cal(evt(c.body))))
+		if !ok || len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != "rrule" {
+			t.Errorf("%s: events=%d refusals=%+v ok=%v, want rrule refusal", c.decision, len(r.Events), r.Refusals, ok)
+		}
+	}
+}
+
 func TestValueDomainsOnConsumedProperties(t *testing.T) {
 	good := cal(evt(
 		"DTSTART;VALUE=DATE-TIME:20270618T100000Z\r\n" +
 			"DTEND;VALUE=DATE-TIME:20270618T110000Z\r\n" +
-			"SUMMARY;VALUE=TEXT:typed text\r\n" +
-			"STATUS;VALUE=TEXT:CONFIRMED\r\n" +
-			"RRULE;VALUE=RECUR:FREQ=DAILY;COUNT=2\r\n" +
+			"SUMMARY:typed text\r\n" +
+			"STATUS:CONFIRMED\r\n" +
+			"RRULE:FREQ=DAILY;COUNT=2\r\n" +
 			"EXDATE;VALUE=DATE-TIME:20270619T100000Z\r\n"))
 	r, ok := Parse([]byte(good))
 	if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 {
@@ -317,9 +407,16 @@ func TestValueDomainsOnConsumedProperties(t *testing.T) {
 		why  string
 	}{
 		{"duplicate-value", cal(evt("DTSTART;VALUE=DATE-TIME;VALUE=DATE-TIME:20270618T100000Z\r\n")), "dtstart"},
+		{"rrule-explicit-recur", cal(evt("DTSTART:20270618T100000Z\r\nRRULE;VALUE=RECUR:FREQ=DAILY\r\n")), "rrule"},
+		{"summary-explicit-text", cal(evt("DTSTART:20270618T100000Z\r\nSUMMARY;VALUE=TEXT:typed text\r\n")), "property"},
 		{"status-value", cal(evt("DTSTART:20270618T100000Z\r\nSTATUS;VALUE=URI:CONFIRMED\r\n")), "status"},
+		{"status-explicit-text", cal(evt("DTSTART:20270618T100000Z\r\nSTATUS;VALUE=TEXT:CONFIRMED\r\n")), "status"},
 		{"version-value", "BEGIN:VCALENDAR\r\nVERSION;VALUE=URI:2.0\r\n" + evt("DTSTART:20270618T100000Z\r\n") + "END:VCALENDAR\r\n", "version"},
+		{"version-explicit-text", "BEGIN:VCALENDAR\r\nVERSION;VALUE=TEXT:2.0\r\n" + evt("DTSTART:20270618T100000Z\r\n") + "END:VCALENDAR\r\n", "version"},
+		{"version-whitespace", "BEGIN:VCALENDAR\r\nVERSION: 2.0 \r\n" + evt("DTSTART:20270618T100000Z\r\n") + "END:VCALENDAR\r\n", "version"},
 		{"calscale-value", "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nCALSCALE;VALUE=URI:GREGORIAN\r\n" + evt("DTSTART:20270618T100000Z\r\n") + "END:VCALENDAR\r\n", "calscale"},
+		{"calscale-explicit-text", "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nCALSCALE;VALUE=TEXT:GREGORIAN\r\n" + evt("DTSTART:20270618T100000Z\r\n") + "END:VCALENDAR\r\n", "calscale"},
+		{"calscale-whitespace", "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nCALSCALE: GREGORIAN \r\n" + evt("DTSTART:20270618T100000Z\r\n") + "END:VCALENDAR\r\n", "calscale"},
 	}
 	for _, c := range cases {
 		r, ok := Parse([]byte(c.doc))
@@ -348,6 +445,12 @@ func TestMalformedStructureRefuses(t *testing.T) {
 	}{
 		{"missing-end-vcalendar", version + evt(start)},
 		{"unclosed-vevent", version + "BEGIN:VEVENT\r\n" + start + "END:VCALENDAR\r\n"},
+		{"parameterized-vevent-begin", version + "BEGIN;X-P=1:VEVENT\r\n" + start + "END:VEVENT\r\nEND:VCALENDAR\r\n"},
+		{"parameterized-vevent-end", version + "BEGIN:VEVENT\r\n" + start + "END;X-P=1:VEVENT\r\nEND:VCALENDAR\r\n"},
+		{"parameterized-vcalendar-begin", "BEGIN;X-P=1:VCALENDAR\r\nVERSION:2.0\r\n" + evt(start) + "END:VCALENDAR\r\n"},
+		{"parameterized-vcalendar-end", version + evt(start) + "END;X-P=1:VCALENDAR\r\n"},
+		{"suffixed-vevent-begin", version + "BEGIN:VEVENT;X=1\r\n" + start + "END:VEVENT\r\nEND:VCALENDAR\r\n"},
+		{"suffixed-vevent-end", version + "BEGIN:VEVENT\r\n" + start + "END:VEVENT;X=1\r\nEND:VCALENDAR\r\n"},
 		{"eof-inside-vevent", version + "BEGIN:VEVENT\r\n" + start},
 		{"mismatched-nested-end", version + "BEGIN:VEVENT\r\n" + start + "BEGIN:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"},
 		{"nested-vevent", version + "BEGIN:VEVENT\r\n" + start + "BEGIN:VEVENT\r\n" + start + "END:VEVENT\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"},
@@ -374,7 +477,7 @@ func TestMalformedStructureRefuses(t *testing.T) {
 	}
 }
 
-func TestDSTGapExDateNeverMatches(t *testing.T) {
+func TestDSTGapExDateDoesNotMatchValidPostTransitionWall(t *testing.T) {
 	doc := cal(evt(
 		"DTSTART;TZID=America/New_York:20270307T030000\r\n" +
 			"RRULE:FREQ=DAILY;COUNT=10\r\n" +
@@ -434,7 +537,7 @@ func TestNonexistentFloatingExDateUsesTheParseZone(t *testing.T) {
 	}
 }
 
-func TestDSTGapOccurrencesNeverOccur(t *testing.T) {
+func TestDSTGapOccurrenceUsesPreGapOffset(t *testing.T) {
 	ev := Event{Start: Stamp{Wall: wallOf(2027, 3, 12, 2, 30), TZID: "America/New_York"}, HasStart: true,
 		Rule: Rule{Freq: FreqDaily}}
 	occ, trunc := Expand(ev, 0, wallOf(2027, 3, 18, 0, 0), clockfmt.UTC, 16)
@@ -442,10 +545,17 @@ func TestDSTGapOccurrencesNeverOccur(t *testing.T) {
 		t.Fatalf("expansion truncated: %+v", occ)
 	}
 	gapWall := wallOf(2027, 3, 14, 2, 30)
+	found := false
 	for _, o := range occ {
 		if o.Wall == gapWall {
-			t.Fatalf("nonexistent recurrence wall produced an occurrence: %+v", occ)
+			found = true
+			if want := wallOf(2027, 3, 14, 7, 30); o.At != want {
+				t.Fatalf("gap occurrence at=%d, want RFC pre-gap instant %d in %+v", o.At, want, occ)
+			}
 		}
+	}
+	if !found {
+		t.Fatalf("RFC pre-gap recurrence wall missing from %+v", occ)
 	}
 	for _, want := range []int64{wallOf(2027, 3, 13, 2, 30), wallOf(2027, 3, 15, 2, 30)} {
 		found := false
@@ -460,14 +570,66 @@ func TestDSTGapOccurrencesNeverOccur(t *testing.T) {
 	}
 }
 
-func TestDSTGapCountCountsOnlyExistingOccurrences(t *testing.T) {
+func TestDSTGapCountCountsTheGapInterpretation(t *testing.T) {
 	ev := Event{Start: Stamp{Wall: wallOf(2027, 3, 13, 2, 30), TZID: "America/New_York"}, HasStart: true,
 		Rule: Rule{Freq: FreqDaily, Count: 3}}
 	occ, trunc := Expand(ev, 0, wallOf(2027, 3, 20, 0, 0), clockfmt.UTC, 8)
 	if trunc || len(occ) != 3 {
 		t.Fatalf("occ=%+v trunc=%v", occ, trunc)
 	}
-	for i, want := range []int64{wallOf(2027, 3, 13, 2, 30), wallOf(2027, 3, 15, 2, 30), wallOf(2027, 3, 16, 2, 30)} {
+	for i, want := range []int64{wallOf(2027, 3, 13, 2, 30), wallOf(2027, 3, 14, 2, 30), wallOf(2027, 3, 15, 2, 30)} {
+		if occ[i].Wall != want {
+			t.Fatalf("occurrence %d wall=%d, want %d in %+v", i, occ[i].Wall, want, occ)
+		}
+	}
+	if want := wallOf(2027, 3, 14, 7, 30); occ[1].At != want {
+		t.Fatalf("gap occurrence at=%d, want %d", occ[1].At, want)
+	}
+}
+
+func TestDSTGapPreGapOffsetAcrossZones(t *testing.T) {
+	cases := []struct {
+		zone       string
+		wall, want int64
+	}{
+		{"America/New_York", wallOf(2027, 3, 14, 2, 30), 1805009400},
+		{"Europe/Berlin", wallOf(2027, 3, 28, 2, 30), 1806197400},
+		{"Australia/Sydney", wallOf(2027, 10, 3, 2, 30), 1822494600},
+		{"Australia/Lord_Howe", wallOf(2027, 10, 3, 2, 15), 1822491900},
+		{"Pacific/Auckland", wallOf(2027, 9, 26, 2, 30), 1821882600},
+		{"Africa/Cairo", wallOf(2027, 4, 30, 0, 30), 1809037800},
+		{"America/Havana", wallOf(2027, 3, 14, 0, 30), 1805002200},
+	}
+	for _, c := range cases {
+		z, ok := clockfmt.Parse(c.zone)
+		if !ok {
+			t.Fatalf("%s missing from curated zones", c.zone)
+		}
+		at, resolution := ResolveStamp(Stamp{Wall: c.wall, TZID: c.zone}, clockfmt.UTC)
+		if resolution != clockfmt.WallNonexistent || at != c.want {
+			t.Errorf("%s resolution=(at=%d,%v), want nonexistent pre-gap instant %d in zone %d", c.zone, at, resolution, c.want, z)
+		}
+	}
+}
+
+func TestDSTGapExDateCanonicalizesUTCPreGapAlias(t *testing.T) {
+	doc := cal(evt(
+		"DTSTART;TZID=America/New_York:20270313T023000\r\n" +
+			"RRULE:FREQ=DAILY;COUNT=3\r\n" +
+			"EXDATE;TZID=America/New_York:20270314T023000\r\n" +
+			"EXDATE:20270314T073000Z\r\n"))
+	r, ok := Parse([]byte(doc))
+	if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 {
+		t.Fatalf("r=%+v ok=%v", r, ok)
+	}
+	if len(r.Events[0].ExDates) != 1 {
+		t.Fatalf("pre-gap EXDATE aliases canonicalized to %d entries, want one instant", len(r.Events[0].ExDates))
+	}
+	occ, trunc := Expand(r.Events[0], 0, wallOf(2027, 3, 20, 0, 0), clockfmt.UTC, 8)
+	if trunc || len(occ) != 2 {
+		t.Fatalf("occ=%+v trunc=%v", occ, trunc)
+	}
+	for i, want := range []int64{wallOf(2027, 3, 13, 2, 30), wallOf(2027, 3, 15, 2, 30)} {
 		if occ[i].Wall != want {
 			t.Fatalf("occurrence %d wall=%d, want %d in %+v", i, occ[i].Wall, want, occ)
 		}

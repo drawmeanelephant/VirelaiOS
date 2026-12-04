@@ -133,12 +133,12 @@ func (obj *calendarObject) parseCalendarProperty(name, params, value string) {
 	case "METHOD":
 		obj.why = "method"
 	case "VERSION":
-		if obj.versionSeen || !valueDomain(params, "TEXT") || strings.TrimSpace(value) != "2.0" {
+		if obj.versionSeen || hasValueParameter(params) || value != "2.0" {
 			obj.why = "version"
 		}
 		obj.versionSeen = true
 	case "CALSCALE":
-		if obj.calscaleSeen || !valueDomain(params, "TEXT") || !strings.EqualFold(strings.TrimSpace(value), "GREGORIAN") {
+		if obj.calscaleSeen || hasValueParameter(params) || !strings.EqualFold(value, "GREGORIAN") {
 			obj.why = "calscale"
 		}
 		obj.calscaleSeen = true
@@ -284,7 +284,17 @@ func ParseInZone(b []byte, local clockfmt.Zone) (Result, bool) {
 		name, params, value := prop(ln)
 		switch name {
 		case "BEGIN":
-			component := strings.ToUpper(value)
+			component, exact := delimiterComponent(params, value)
+			if !exact {
+				if inCal {
+					obj.structure = true
+				} else {
+					streamStructure = true
+				}
+				if component == "" {
+					continue
+				}
+			}
 			if component == "" {
 				if inCal {
 					obj.structure = true
@@ -327,7 +337,17 @@ func ParseInZone(b []byte, local clockfmt.Zone) (Result, bool) {
 			}
 			stack = append(stack, component)
 		case "END":
-			component := strings.ToUpper(value)
+			component, exact := delimiterComponent(params, value)
+			if !exact {
+				if inCal {
+					obj.structure = true
+				} else {
+					streamStructure = true
+				}
+				if component == "" {
+					continue
+				}
+			}
 			if component == "" {
 				if inCal {
 					obj.structure = true
@@ -468,12 +488,12 @@ func parseProp(ev *Event, name, params, value string, seen map[string]bool) stri
 		}
 		ev.End, ev.HasEnd = st, true
 	case "SUMMARY":
-		if duplicate() || !valueDomain(params, "TEXT") {
+		if duplicate() || hasValueParameter(params) {
 			return "property"
 		}
 		ev.Summary = unescape(value)
 	case "RRULE":
-		if ev.Rule.Freq != FreqNone || !valueDomain(params, "RECUR") {
+		if ev.Rule.Freq != FreqNone || hasValueParameter(params) {
 			return "rrule"
 		}
 		ru, ok := parseRule(value)
@@ -488,7 +508,7 @@ func parseProp(ev *Event, name, params, value string, seen map[string]bool) stri
 		}
 		ev.ExDates = append(ev.ExDates, xs...)
 	case "STATUS":
-		if !valueDomain(params, "TEXT") {
+		if hasValueParameter(params) {
 			return "status"
 		}
 		switch strings.ToUpper(value) {
@@ -653,7 +673,7 @@ func validRule(r Rule) bool {
 func parseRule(value string) (Rule, bool) {
 	var r Rule
 	seen := map[string]bool{}
-	for _, part := range strings.Split(strings.TrimSpace(value), ";") {
+	for _, part := range strings.Split(value, ";") {
 		k, v, ok := strings.Cut(part, "=")
 		if !ok || k == "" || v == "" || seen[strings.ToUpper(k)] {
 			return Rule{}, false
@@ -684,7 +704,7 @@ func parseRule(value string) (Rule, bool) {
 			}
 			r.Count = int(n)
 		case "UNTIL":
-			st, why := stamp("", v)
+			st, why := recurStamp(v)
 			if why != "" {
 				return Rule{}, false
 			}
@@ -825,25 +845,6 @@ func hasValueParameter(params string) bool {
 	return present
 }
 
-// valueDomain reports whether params carries no VALUE parameter or one of
-// the grammatical types for the property. Duplicates are not a domain at
-// all: two type selectors cannot be interpreted honestly.
-func valueDomain(params string, allowed ...string) bool {
-	valueType, present, duplicate := valueParameter(params)
-	if duplicate {
-		return false
-	}
-	if !present {
-		return true
-	}
-	for _, x := range allowed {
-		if valueType == x {
-			return true
-		}
-	}
-	return false
-}
-
 // stampRefusal maps stamp-internal failure classes onto the property whose
 // value refused. DTSTART keeps its historical TZID-specific name; the other
 // properties already have property-level refusal names.
@@ -855,10 +856,12 @@ func stampRefusal(why, property string) string {
 }
 
 // stamp parses a DTSTART/DTEND/EXDATE parameter+value pair. The VALUE
-// parameter selects the value domain before the digits are read: only the
-// grammatical DATE-TIME and DATE spellings are accepted, and an explicit type
-// must match the shape of the value. Unsupported or unknown TZIDs name tzid;
-// malformed digits name malformed.
+// parameter selects the value domain before the digits are read. DATE-TIME is
+// the RFC 5545 default for these properties, so a bare eight-digit DATE is
+// malformed rather than an implicit DATE; only VALUE=DATE selects the DATE
+// grammar. Leap-second value 60 is outside the bounded model and refuses —
+// it is never aliased onto the following minute. Unsupported or unknown
+// TZIDs name tzid; malformed digits name malformed.
 func stamp(params, value string) (Stamp, string) {
 	tzid := ""
 	valueType, valueSeen, valueDuplicate := valueParameter(params)
@@ -879,24 +882,56 @@ func stamp(params, value string) (Stamp, string) {
 			tzid = v
 		}
 	}
-	v := strings.TrimSpace(value)
-	if len(v) == 8 && digits(v) {
-		if valueType == "DATE-TIME" || tzid != "" {
+	if valueType == "DATE" {
+		if tzid != "" {
 			return Stamp{}, "value"
 		}
-		y, ok1 := ndigits(v[0:4], 4)
-		mo, ok2 := ndigits(v[4:6], 2)
-		d, ok3 := ndigits(v[6:8], 2)
-		if !ok1 || !ok2 || !ok3 || mo < 1 || mo > 12 || d < 1 || d > daysInMonth(y, mo) {
-			return Stamp{}, "malformed"
-		}
-		return Stamp{Wall: daysFromCivil(y, mo, d) * 86400, Date: true}, ""
+		return dateStamp(value)
 	}
-	if valueType == "DATE" {
-		return Stamp{}, "value"
+	st, why := dateTimeStamp(value)
+	if why != "" {
+		return Stamp{}, why
 	}
+	if st.UTC && tzid != "" {
+		return Stamp{}, "malformed"
+	}
+	st.TZID = tzid
+	return st, ""
+}
+
+// recurStamp parses the DATE-or-DATE-TIME value of RRULE's UNTIL part.
+// Unlike the stamp properties, UNTIL has no default-property-value selector:
+// its lexical grammar genuinely admits a bare DATE, and validateEvent later
+// requires the resulting value type to match DTSTART.
+func recurStamp(value string) (Stamp, string) {
+	if len(value) == 8 && digits(value) {
+		return dateStamp(value)
+	}
+	return dateTimeStamp(value)
+}
+
+// dateStamp is the strict DATE production: exactly yyyymmdd, with the
+// proleptic-Gregorian month/day range enforced (including leap years).
+func dateStamp(v string) (Stamp, string) {
+	if len(v) != 8 {
+		return Stamp{}, "malformed"
+	}
+	y, ok1 := ndigits(v[0:4], 4)
+	mo, ok2 := ndigits(v[4:6], 2)
+	d, ok3 := ndigits(v[6:8], 2)
+	if !ok1 || !ok2 || !ok3 || mo < 1 || mo > 12 || d < 1 || d > daysInMonth(y, mo) {
+		return Stamp{}, "malformed"
+	}
+	return Stamp{Wall: daysFromCivil(y, mo, d) * 86400, Date: true}, ""
+}
+
+// dateTimeStamp is the strict DATE-TIME production: exactly yyyymmddThhmmss
+// with an optional capital-Z UTC designator. Whitespace is value data, not
+// padding; lowercase t/z, ISO zone offsets, wrong digit counts, out-of-range
+// fields, impossible ordinal dates, and leap-second 60 all refuse.
+func dateTimeStamp(v string) (Stamp, string) {
 	utc := false
-	if strings.HasSuffix(v, "Z") || strings.HasSuffix(v, "z") {
+	if strings.HasSuffix(v, "Z") {
 		utc = true
 		v = v[:len(v)-1]
 	}
@@ -911,12 +946,12 @@ func stamp(params, value string) (Stamp, string) {
 	s, ok6 := ndigits(v[13:15], 2)
 	if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 ||
 		mo < 1 || mo > 12 || d < 1 || d > daysInMonth(y, mo) ||
-		h > 23 || mi > 59 || s > 60 || (utc && tzid != "") {
+		h > 23 || mi > 59 || s > 59 {
 		return Stamp{}, "malformed"
 	}
 	return Stamp{
 		Wall: daysFromCivil(y, mo, d)*86400 + int64(h)*3600 + int64(mi)*60 + int64(s),
-		UTC:  utc, TZID: tzid,
+		UTC:  utc,
 	}, ""
 }
 
@@ -1167,6 +1202,35 @@ func lines(b []byte) []string {
 		out = append(out, ln)
 	}
 	return out
+}
+
+// delimiterComponent reads the component token of a BEGIN/END line and
+// reports whether the line is exactly the structural production. Component
+// delimiters are not ordinary parameterized properties: any parameter half
+// or suffix in the value is malformed structure. When a semicolon suffix is
+// present, the prefix is still recovered as the intended component solely so
+// the malformed block can be counted and refused by name rather than dropped.
+func delimiterComponent(params, value string) (component string, exact bool) {
+	raw := strings.ToUpper(value)
+	component = raw
+	if i := strings.IndexByte(component, ';'); i >= 0 {
+		component = component[:i]
+	}
+	return component, params == "" && componentToken(raw)
+}
+
+func componentToken(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // prop splits NAME;P=V;P2=V2:value. Parameter values are case-preserved
