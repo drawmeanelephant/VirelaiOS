@@ -450,12 +450,18 @@ func (b *Boot) Tick() error {
 			service.ready = view.Starts
 			b.hooks.Serial("init: ready name=" + name)
 		}
-		// A failed first exec is unstartable; a previously live on-failure
-		// child may recover before seating without stopping its dependents.
-		if !b.seated && !b.stopping && (view.State == supervise.Failed ||
-			view.State == supervise.Backoff && (view.Starts == 0 ||
-				service.config.Restart.Restart != supervise.OnFailure) ||
-			view.State == supervise.Exited && !b.satisfied(name)) {
+		// A failed first exec of a boot-class service is unstartable; a
+		// previously live on-failure boot child may recover before seating
+		// without stopping its dependents. Enabled on-demand services are
+		// not seat prerequisites merely because they start in the boot plan:
+		// their supervisor owns the retry/failure lifecycle and an early
+		// uncooperative exit must not tear down the seat before the monitor's
+		// seating acknowledgement arrives.
+		if !b.seated && !b.stopping && service.config.Class == "boot" &&
+			(view.State == supervise.Failed ||
+				view.State == supervise.Backoff && (view.Starts == 0 ||
+					service.config.Restart.Restart != supervise.OnFailure) ||
+				view.State == supervise.Exited && !b.satisfied(name)) {
 			return errors.New("unstartable")
 		}
 	}

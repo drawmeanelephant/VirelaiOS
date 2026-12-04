@@ -305,6 +305,37 @@ func TestPreSeatOnFailureRetryRetainsDependentAndHoldsSeat(t *testing.T) {
 	}
 }
 
+func TestPreSeatOnDemandAlwaysBackoffDoesNotAbortBoot(t *testing.T) {
+	m := svcmanifest.Manifest{Version: 2, Services: []svcmanifest.Service{
+		service("seat", "GOTABWM.ELF"),
+		{Name: "hog", Argv: []string{"SVFIXMEM.ELF", "memhog"}, Requires: []string{"seat"},
+			Restart: svcmanifest.Policy{Restart: "always", BackoffBaseS: 1,
+				BackoffCapS: 1, MaxRestarts: 2, Window: 30},
+			Class: "on-demand", Enabled: true, Mem: &svcmanifest.MemoryResource{Pages: 768}},
+	}}
+	f := &fakeBoot{}
+	b, err := NewBoot(m, "GOTABWM.ELF", false, f.hooks())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tick(t, b, f) // seat starts
+	tick(t, b, f) // seat is observed ready; the enabled on-demand hog starts
+	if len(f.rows) != 2 || !f.rows[1].Running {
+		t.Fatal("on-demand hog did not start behind the seat", f.rows, f.launches)
+	}
+	f.rows[1].Running, f.rows[1].Exited, f.rows[1].Status = false, true, 140
+	if err := b.Tick(); err != nil {
+		t.Fatal("pre-seat on-demand backoff aborted boot", err)
+	}
+	view, _ := b.services["hog"].child.Snapshot("hog")
+	if view.State != supervise.Backoff || view.Starts != 1 || view.Restart != 1 {
+		t.Fatal("on-demand retry state", view)
+	}
+	if !f.rows[0].Running {
+		t.Fatal("seat was stopped by on-demand backoff", f.rows)
+	}
+}
+
 func TestInitialRestartingSpawnFailureRemainsUnstartable(t *testing.T) {
 	for _, policy := range []string{"on-failure", "always"} {
 		t.Run(policy, func(t *testing.T) {
