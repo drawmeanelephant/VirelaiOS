@@ -35,8 +35,10 @@ func TestMagicBeatsTheExtension(t *testing.T) {
 		{"SEED.TXT", []byte("BM\x46\x00\x00\x00\x00\x00\x00\x00"), Image},
 		{"DATA.BIN", []byte("\x7fELF\x02\x01\x01"), Binary},
 		{"SEED.TXT", []byte("PK\x03\x04rest"), Archive},
+		{"SEED.TXT", []byte("PK\x05\x06rest"), Archive},
 		{"SEED.TXT", []byte("\x1f\x8b\x08rest"), Archive},
 		{"SEED.TXT", []byte("%PDF-1.4\n"), Document},
+		{"SEED.TXT", []byte("VLSHEET\x00\x01rest"), Workbook},
 		// The two-part rules: RIFF is the container, the form type at +8 says
 		// which. A subtype without the container in front is not a signature.
 		{"SOUND.TXT", []byte("RIFF\x00\x00\x00\x00WAVEfmt "), Audio},
@@ -88,6 +90,8 @@ func TestExtensionIsTheFallback(t *testing.T) {
 		{"GUEST.BIN", Binary},
 		{"ICON.SVG", Image},
 		{"PAPER.PDF", Document},
+		{"BUDGET.SHEET", Workbook},
+		{"budget.sheet", Workbook},
 		{"HELLO.JS", Script},
 		{"hello.js", Script},
 		// Case is the caller's accident, not the file's identity.
@@ -222,6 +226,10 @@ func TestHandlersAreTheRegisteredOnes(t *testing.T) {
 		if h, ok := Default(Document); !ok || h.Bin != "GOREADER.ELF" {
 			t.Errorf("Default(Document) = %+v, %v; want GOREADER.ELF", h, ok)
 		}
+		// M224a (#4103): the native workbook dispatches to GOSHEET.
+		if h, ok := Default(Workbook); !ok || h.Bin != "GOSHEET.ELF" {
+			t.Errorf("Default(Workbook) = %+v, %v; want GOSHEET.ELF", h, ok)
+		}
 		// The refusal half: a type nothing opens is a fact the caller needs.
 		for _, id := range []ID{Archive, Binary, Unknown} {
 			if h, ok := Default(id); ok {
@@ -268,7 +276,7 @@ func TestIDNamesAreTheMarkerVocabulary(t *testing.T) {
 	want := map[ID]string{
 		Unknown: "unknown", Text: "text", Image: "image",
 		Audio: "audio", Archive: "archive", Binary: "binary",
-		Document: "document", Script: "script",
+		Document: "document", Script: "script", Workbook: "workbook",
 	}
 	for id, s := range want {
 		if got := id.String(); got != s {
@@ -294,7 +302,10 @@ func TestSpelling(t *testing.T) {
 		{"G.GIF", "GIF89a\x00\x00", "image/gif"},
 		{"J.JPG", "\xff\xd8\xff\xe0rest", "image/jpeg"},
 		{"W.WAV", "RIFF\x00\x00\x00\x00WAVE", "audio"},
-		{"Z.ZIP", "PK\x03\x04rest", "archive"},
+		{"Z.ZIP", "PK\x03\x04rest", "archive/zip"},
+		{"EMPTY.ZIP", "PK\x05\x06rest", "archive/zip"},
+		{"G.GZ", "\x1f\x8b\x08rest", "archive/gzip"},
+		{"B.SHEET", "VLSHEET\x00\x01rest", "workbook"},
 		{"APP.ELF", "\x7fELFrest", "binary"},
 		{"R.PDF", "%PDF-1.4", "document"},
 		{"H.JS", "print(1)\n", "application/javascript"},

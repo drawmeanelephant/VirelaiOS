@@ -49,6 +49,10 @@ const (
 	// default "run it" dispatch) without pretending the source is prose.
 	// Magic still wins: an ELF named *.JS is a binary, not a script.
 	Script
+	// M224a (#4103): the native GOSHEET workbook is its own family so a
+	// sheet file dispatches to the sheet editor without pretending the
+	// serialized envelope is prose. Magic wins here too: VLSHEET\x00 at 0.
+	Workbook
 )
 
 // String is the type's table name — the word markers and receipts carry.
@@ -68,6 +72,8 @@ func (id ID) String() string {
 		return "document"
 	case Script:
 		return "script"
+	case Workbook:
+		return "workbook"
 	default:
 		return "unknown"
 	}
@@ -123,8 +129,14 @@ var magic = []magicRule{
 	// starts with, so the rule needs no second half.
 	{id: Document, magic: "%PDF-"},
 
+	// Workbooks. The trailing NUL is part of the signature; the container
+	// version byte that follows is deliberately not, so a newer workbook
+	// still routes to GOSHEET and is refused there by version.
+	{id: Workbook, magic: "VLSHEET\x00"},
+
 	// Archives.
-	{id: Archive, magic: "PK\x03\x04"}, // zip
+	{id: Archive, magic: "PK\x03\x04"}, // zip local-file header
+	{id: Archive, magic: "PK\x05\x06"}, // empty zip end-of-central-directory
 	{id: Archive, magic: "\x1f\x8b"},   // gzip
 
 	// Guest/native binaries: the files that are certainly not text.
@@ -145,6 +157,9 @@ var exts = map[string]ID{
 	"bmp": Image, "webp": Image, "svg": Image,
 	// document
 	"pdf": Document,
+	// workbook — .sheet is extension-named when the head is too short for
+	// the magic stage; a complete file's magic still beats the name.
+	"sheet": Workbook,
 	// script — .js is extension-named (JS source carries no magic), and
 	// it is a family of its own so Enter runs the file rather than
 	// treating the engine and the editor as competing text handlers.
@@ -269,8 +284,9 @@ func trimPartialRune(head []byte) int {
 
 // Spelling names a file for the opens= vocabulary: the sniffed family
 // refined to a subtype for the formats the manifest's opens= rows route
-// by name (PNG/QOI/GIF/JPEG images; the extension-named text/calendar
-// and text/vcard cards), a bare family word elsewhere, and
+// by name (PNG/QOI/GIF/JPEG images; ZIP/gzip archives; the
+// extension-named text/calendar and text/vcard cards), a bare family
+// word elsewhere, and
 // "application/octet-stream" for bytes the table cannot name. It is the
 // vocabulary GOFILES' context menu and drag offers spell (files/drag.go's
 // fileMime, kept in step by hand — plus Document, which that copy predates
@@ -302,11 +318,19 @@ func Spelling(name string, head []byte) string {
 	case Audio:
 		return "audio"
 	case Archive:
+		switch {
+		case at(head, 0, "PK\x03\x04"), at(head, 0, "PK\x05\x06"):
+			return "archive/zip"
+		case at(head, 0, "\x1f\x8b"):
+			return "archive/gzip"
+		}
 		return "archive"
 	case Binary:
 		return "binary"
 	case Document:
 		return "document"
+	case Workbook:
+		return "workbook"
 	case Script:
 		if extOf(name) == "js" {
 			return "application/javascript"
@@ -680,6 +704,10 @@ func init() {
 	Register(Audio, "GOSOUND.ELF", "Sound Player")
 	Register(Document, "GOREADER.ELF", "Reader")
 	Register(Text, "GOSHEET.ELF", "Sheet")
+	// M224a (#4103): GOSHEET owns the native workbook family. Its Text
+	// registration above stays second to GOEDIT — CSV/text import is not
+	// the same dispatch decision as opening a .sheet workbook.
+	Register(Workbook, "GOSHEET.ELF", "Sheet")
 	Register(Image, "GOPAINT.ELF", "Paint")
 	// M200b (#3384): Enter on a .js RUNS it — QJS.BIN is the Script
 	// default through the same registry dispatch every other type takes.
