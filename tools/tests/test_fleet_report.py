@@ -168,24 +168,31 @@ class TestFleetReport(unittest.TestCase):
             member(2, "failing", 0.2, 1),
             member(3, "blocked", 0.3, 3),
             member(4, "runner-error", 0.4, 2),
-            member(5, "partial", 0.5, 0, vgate_only="leg-a"),
         ]
-        fixture = report(rows, vgate_only="leg-a")
+        fixture = report(rows)
         fleet_report.validate_report(fixture)
         self.assertEqual(
             [row["verdict"] for row in fixture["members"]],
-            ["pass", "fail", "blocked-prereq", "runner-error", "partial"],
+            ["pass", "fail", "blocked-prereq", "runner-error"],
         )
         self.assertEqual(fixture["counts"], {
-            "selected": 5,
-            "started": 5,
+            "selected": 4,
+            "started": 4,
             "pass": 1,
             "fail": 1,
             "blocked-prereq": 1,
             "runner-error": 1,
-            "partial": 1,
+            "partial": 0,
             "unfinished": 0,
         })
+        filtered = report(
+            [member(1, "partial", 0.5, 0, vgate_only="leg-a")],
+            vgate_only="leg-a",
+        )
+        fleet_report.validate_report(filtered)
+        self.assertEqual(filtered["members"][0]["verdict"], "partial")
+        self.assertEqual(filtered["result"], "partial-pass")
+        self.assertEqual(filtered["counts"]["partial"], 1)
 
         bad = copy.deepcopy(fixture)
         bad["members"][0]["wall_seconds"] = -0.1
@@ -577,6 +584,92 @@ class TestFleetReport(unittest.TestCase):
         fixture["members"][0]["id"] = "beta"
         with self.assertRaisesRegex(ValueError, "selected|order|sequence"):
             fleet_report.validate_report(fixture)
+
+    def test_validate_rejects_filter_provenance_laundered_as_unfiltered_pass(self):
+        filtered = report(
+            [member(1, "alpha", 0.3, 0, vgate_only="leg-a")],
+            vgate_only="leg-a",
+        )
+        fleet_report.validate_report(filtered)
+
+        laundered = copy.deepcopy(filtered)
+        laundered["vgate_only"] = None
+        laundered["result"] = "pass"
+        self.report_dir.mkdir(parents=True)
+        (self.report_dir / "report.json").write_text(json.dumps(laundered) + "\n")
+        result = self.cli("validate", self.report_dir, expected=70)
+        self.assertIn("vgate_only", result.stderr)
+
+        unfiltered_member = copy.deepcopy(filtered)
+        unfiltered_member["members"][0]["vgate_only"] = None
+        unfiltered_member["members"][0]["verdict"] = "pass"
+        fleet_report.refresh_counts(unfiltered_member)
+        with self.assertRaisesRegex(ValueError, "vgate_only"):
+            fleet_report.validate_report(unfiltered_member)
+
+        mismatched = copy.deepcopy(filtered)
+        mismatched["members"][0]["vgate_only"] = "leg-b"
+        with self.assertRaisesRegex(ValueError, "vgate_only"):
+            fleet_report.validate_report(mismatched)
+
+        legacy_row = member(1, "alpha", 0.3, 0, vgate_only="leg-a")
+        legacy_row["result"] = "partial"
+        del legacy_row["verdict"]
+        legacy = {
+            "schema_version": 1,
+            "started_at": "2026-01-01T00:00:00+00:00",
+            "ended_at": "2026-01-01T00:00:02+00:00",
+            "complete": True,
+            "result": "pass",
+            "selected": ["alpha"],
+            "revision": "abc123",
+            "dirty": False,
+            "host": host(),
+            "boots": None,
+            "vgate_only": None,
+            "counts": {
+                "selected": 1,
+                "started": 1,
+                "passed": 1,
+                "failed": 0,
+                "unfinished": 0,
+            },
+            "members": [legacy_row],
+        }
+        with self.assertRaisesRegex(ValueError, "vgate_only"):
+            fleet_report.validate_report(legacy)
+
+    def test_validate_rejects_empty_selections(self):
+        empty = report([])
+        self.report_dir.mkdir(parents=True)
+        (self.report_dir / "report.json").write_text(json.dumps(empty) + "\n")
+        result = self.cli("validate", self.report_dir, expected=70)
+        self.assertIn("selected", result.stderr)
+
+        legacy = {
+            "schema_version": 1,
+            "started_at": "2026-01-01T00:00:00+00:00",
+            "ended_at": "2026-01-01T00:00:02+00:00",
+            "complete": True,
+            "result": "pass",
+            "selected": [],
+            "revision": "abc123",
+            "dirty": False,
+            "host": host(),
+            "boots": None,
+            "vgate_only": None,
+            "counts": {
+                "selected": 0,
+                "started": 0,
+                "passed": 0,
+                "failed": 0,
+                "unfinished": 0,
+            },
+            "members": [],
+        }
+        (self.report_dir / "report.json").write_text(json.dumps(legacy) + "\n")
+        result = self.cli("validate", self.report_dir, expected=70)
+        self.assertIn("selected", result.stderr)
 
     def test_reporter_order_errors_use_the_reserved_runner_error_status(self):
         self.cli("init", self.report_dir, "alpha")

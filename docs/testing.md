@@ -1199,9 +1199,13 @@ not work with 0.17.0 (maker/configurer split) — known issue, do not file.
 > terminal successful row; product failures aggregate as `fail`, missing or
 > runner-corrupted evidence as `runner-error`, and a selection with blocked
 > prerequisites but no product failure as `blocked-prereq` (with the usual
-> `partial-` prefix under `VGATE_ONLY`). Legacy scripts keep their v1
-> nonzero-is-`fail` contract; vgate alone reserves status 3 for declared
-> blocked prerequisites. Schema-version-1 reports remain readable after strict
+> `partial-` prefix under `VGATE_ONLY`). `VGATE_ONLY` provenance is part of
+> the evidence: every member row must exactly match the report's value, so an
+> unfiltered `pass` contains no filtered member rows and a legitimate filtered
+> pass is `partial-pass`, never `pass`; empty selections are invalid. Legacy
+> scripts keep their v1 nonzero-is-`fail` contract; vgate alone reserves
+> status 3 for declared blocked prerequisites. Schema-version-1 reports remain
+> readable after strict
 > validation; their nonzero exits remain `fail` because v1 had no
 > blocked/runner-error taxonomy.
 >

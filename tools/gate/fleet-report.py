@@ -167,6 +167,8 @@ def validate_report_envelope(report, results):
     validate_host(report.get("host"), "report")
     if not isinstance(report.get("selected"), list):
         raise ValueError("selected must be a list")
+    if not report["selected"]:
+        raise ValueError("selected must not be empty")
     if any(not isinstance(member, str) or not member for member in report["selected"]):
         raise ValueError("selected entries must be non-empty strings")
 
@@ -234,6 +236,13 @@ def validate_member_order(report, legacy=False):
         unfinished = member["result"] == "running" if legacy else member["verdict"] is None
         if unfinished and index != len(members) - 1:
             raise ValueError(f"{where} is unfinished but later member rows exist")
+
+
+def validate_vgate_only_provenance(report):
+    expected = report["vgate_only"]
+    for index, member in enumerate(report["members"], 1):
+        if member["vgate_only"] != expected:
+            raise ValueError(f"members[{index}].vgate_only must exactly match report vgate_only")
 
 
 def validate_runner_error(value):
@@ -337,6 +346,7 @@ def validate_current_report(report, legacy_provenance=False):
             if member["verdict"] != expected:
                 raise ValueError(f"{where} has rc {member['rc']} but verdict is not {expected}")
     validate_member_order(report)
+    validate_vgate_only_provenance(report)
     expected_counts = count_members(report["selected"], members)
     if counts != expected_counts:
         raise ValueError("counts do not match the member rows")
@@ -375,6 +385,7 @@ def validate_legacy_report(report):
         elif member["rc"] is not None and member["result"] != "fail":
             raise ValueError(f"{where} has a nonzero rc but is not fail")
     validate_member_order(report, legacy=True)
+    validate_vgate_only_provenance(report)
     expected_counts = {
         "selected": len(report["selected"]),
         "started": len(members),
