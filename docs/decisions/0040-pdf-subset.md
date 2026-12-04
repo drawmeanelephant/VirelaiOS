@@ -930,3 +930,84 @@ time, which lands inside the timed Render call and is re-measured on
 the DCT fixture page. GOREADER installs `webrender.DecodeImage`, the
 owned baseline decoder; its progressive, CMYK, arithmetic and size-cap
 refusals surface to the reader as `UnsupportedFilter`.
+
+## Amendment (A5 / #4106, 2026-12-04) — Unicode text carried by Type 3 glyph names
+
+A5 lifts A3.2's non-ASCII-text exclusion for one bounded writer path.
+It does **not** admit embedded TrueType, CID, Type0, OpenType layout,
+ToUnicode maps, shaping, or a new graphics operator. The executable
+font model stays §3.3's uncolored Type 3 outline font; Unicode is
+metadata carried by glyph names the existing `Differences` encoding
+already admits.
+
+### A5.1 — The writer's Unicode form
+
+- The path is opt-in (`pdfwrite.AddUnicodeTextPage`). Documents written
+  through the original byte-oriented API are unchanged byte for byte,
+  and existing callers keep that API unless they opt in.
+- Printable ASCII (0x20–0x7E) continues to use the existing font8x8
+  Type 3 font and `/gNN` glyph names, so mixed ASCII/Unicode lines keep
+  GOEDIT's fixed 8-pixel cell grid.
+- A non-ASCII rune is rasterized from the first bundled TrueType face
+  whose cmap covers it, at an 8 px em. The 8-bit coverage mask is
+  thresholded at majority coverage (`alpha >= 128`) and converted to
+  solid integer rectangles. There is no alpha or antialiasing in the
+  PDF; the threshold is the whole representation rule.
+- Each Unicode Type 3 CharProc starts `8 0 minx miny maxx maxy d1` and
+  otherwise uses only `re` and one final `f`. Glyph-space units are
+  device pixels at the 8 px em; the font carries
+  `/FontMatrix [0.125 0 0 0.125 0 0]` and is selected at 6 pt, making
+  one glyph unit one 96-dpi pixel. Widths are fixed at 8, the same cell
+  advance as the ASCII bitmap font.
+- Text order is the buffer's logical rune order in fixed cells. A5 does
+  not add bidi reordering, Arabic joining, ligatures, mark positioning,
+  or any other shaping engine; Hebrew and Arabic round-trip the runes
+  in the order GOEDIT stores and displays their cells.
+- Unicode Type 3 fonts are subset per document. At most 15 such fonts
+  are emitted per document, each encoding up to 256 contiguous codes
+  from zero, so the document bound is 3,840 distinct non-ASCII glyphs.
+  Together with the legacy ASCII font this stays within the reader's
+  16-font-per-page bound. Crossing the distinct-glyph bound is the
+  writer refusal `glyph_budget`; it is never a silent substitution.
+- Only a rune no bundled face covers (or malformed input/control
+  input) may draw as the counted `?` substitution. GOEDIT names the
+  aggregate in its export/print marker as `subs=N`; the writer API also
+  returns the count per page.
+
+### A5.2 — Unicode carrier and extraction rule
+
+A BMP scalar U+XXXX is named `/uniXXXX` in `Differences`; a
+supplementary scalar is named `/uXXXXXX` with six lowercase-insensitive
+hex digits. No `/ToUnicode` entry is emitted or admitted by this
+amendment. The glyph outline may be font-specific, but the name is the
+extraction identity.
+
+GOREADER's extraction rule is exact and local:
+
+1. `/uniXXXX` decodes to that BMP scalar; `/uXXXXXX` decodes to that
+   supplementary scalar. Malformed names, surrogates, and values outside
+   the Unicode range extract as the existing unmapped byte.
+2. `/gNN` decodes to byte NN for the legacy pdfwrite bitmap font when NN
+   is printable ASCII. The pre-existing single-character and Adobe-name
+   mappings are unchanged.
+3. Decoded scalars are appended as UTF-8. Glyph position records carry
+   the scalar's UTF-8 byte length, so caret offsets, hit ranges and copy
+   remain byte-exact rather than splitting a multi-byte scalar.
+4. Extraction remains a read-only consumer of documents the engine has
+   already validated. It does not relax admission, execute font
+   programs, or infer missing text.
+
+### A5.3 — Budgets and verification
+
+The §5 output, decoded-stream, object, font, glyph-proc and normalized-
+command budgets are unchanged. The writer accounts Unicode CharProcs
+and shown-glyph expansion before returning bytes; an over-budget page
+or document is the same named refusal family as A3. No new third-party
+font is introduced: the bundled OFL Inter, Fira Code, Noto Serif,
+Noto Sans Hebrew, Noto Naskh Arabic and Noto Sans JP subset faces are
+the coverage inputs.
+
+Verification is the host round trip (`pdfwrite` goldens plus GOREADER
+extraction/selection tests covering Latin-1, Greek, Hebrew, Arabic and
+the bundled Japanese subset), the live GOEDIT→GOREADER copy leg in the
+`go-reader` gate, and the unchanged `live-pdf-raster` acceptance gate.

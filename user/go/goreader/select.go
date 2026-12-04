@@ -38,8 +38,8 @@ func textSpans(glyphs []glyphPos) []textSpan {
 				if r.Y1 > prev.rect.Y1 {
 					prev.rect.Y1 = r.Y1
 				}
-				if g.off+1 > prev.end {
-					prev.end = g.off + 1
+				if g.off+glyphLen(g) > prev.end {
+					prev.end = g.off + glyphLen(g)
 				}
 				if g.off < prev.start {
 					prev.start = g.off
@@ -47,7 +47,7 @@ func textSpans(glyphs []glyphPos) []textSpan {
 				continue
 			}
 		}
-		out = append(out, textSpan{start: g.off, end: g.off + 1, rect: r})
+		out = append(out, textSpan{start: g.off, end: g.off + glyphLen(g), rect: r})
 	}
 	return out
 }
@@ -109,7 +109,7 @@ func caretOffsetAt(pt pageText, x, y int) (int, bool) {
 	if float64(x) < (bestG.x0+bestG.x1)/2 {
 		return bestG.off, true
 	}
-	return bestG.off + 1, true
+	return bestG.off + glyphLen(bestG), true
 }
 
 // orderedRange normalizes a drag's anchor/caret byte offsets.

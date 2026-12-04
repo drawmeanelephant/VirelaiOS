@@ -6,6 +6,8 @@ package main
 // golden), the over-64 refusal, and the session untouched by the export.
 
 import (
+	"bytes"
+	"os"
 	"strings"
 	"testing"
 
@@ -117,9 +119,9 @@ func TestExportWrapRules(t *testing.T) {
 	if len(rows) != 2 || len(rows[0]) != exportCols || len(rows[1]) != exportTabW-2 {
 		t.Fatalf("edge tab wrap: %d rows widths %d %d", len(rows), len(rows[0]), len(rows[1]))
 	}
-	// A multi-byte rune is one '?' cell, not one per UTF-8 byte.
+	// A multi-byte rune is one fixed cell, not one per UTF-8 byte.
 	rows = exportWrap([]byte("aéb\t\x01"), nil)
-	if len(rows) != 1 || rows[0] != "a?b     ?" {
+	if len(rows) != 1 || rows[0] != "aéb     ?" {
 		t.Fatalf("substitution wrap: %q", rows)
 	}
 }
@@ -184,6 +186,67 @@ func TestExportPDFParsesAndRenders(t *testing.T) {
 		if p1.Pix[i] != want[i] {
 			t.Fatalf("p2 pixel (%d,%d): got %08x want %08x", i%pdfwrite_PageW, i/pdfwrite_PageW, p1.Pix[i], want[i])
 		}
+	}
+}
+
+// useRepoFonts points the export font seam at the repository's bundled
+// faces, using the frozen 8.3 share names as keys.
+func useRepoFonts(t *testing.T) {
+	t.Helper()
+	old := exportLoadFont
+	exportLoadFont = func(name string) ([]byte, bool) {
+		paths := map[string]string{
+			"FIRACODE.TTF": "../../../image/fonts/FiraCode-Regular.ttf",
+			"INTER.TTF":    "../../../image/fonts/Inter-Regular.ttf",
+			"NOTOSERF.TTF": "../../../image/fonts/NotoSerif-Regular.ttf",
+			"NOTOHEB.TTF":  "../../../image/fonts/NotoSansHebrew-Regular.ttf",
+			"NOTOARAB.TTF": "../../../image/fonts/NotoNaskhArabic-Regular.ttf",
+			"NOTOCJK.TTF":  "../../../image/fonts/NotoSansJP-Regular.ttf",
+		}
+		data, err := os.ReadFile(paths[name])
+		return data, err == nil
+	}
+	t.Cleanup(func() { exportLoadFont = old })
+}
+
+func TestExportUnicodePDFRendersAndNamesRunes(t *testing.T) {
+	useRepoFonts(t)
+	e := usEditor("Aé Γα שב حير あ日\n")
+	out, pages, subs, why := e.exportBuild("UNICODE")
+	if why != "" {
+		t.Fatalf("exportBuild refused: %s", why)
+	}
+	if pages != 1 || subs != 0 {
+		t.Fatalf("pages=%d subs=%d, want 1/0", pages, subs)
+	}
+	for _, needle := range [][]byte{[]byte("/uni00E9"), []byte("/uni0393"), []byte("/uni05E9"), []byte("/uni062D"), []byte("/uni3042")} {
+		if !bytes.Contains(out, needle) {
+			t.Fatalf("export lacks %s", needle)
+		}
+	}
+	p, _ := exportRender(t, out, 0)
+	black := 0
+	for _, px := range p.Pix {
+		if px == 0xff000000 {
+			black++
+		}
+	}
+	if black < 80 {
+		t.Fatalf("only %d black pixels in unicode export", black)
+	}
+}
+
+func TestExportUnicodeSubstitutionCount(t *testing.T) {
+	old := exportLoadFont
+	exportLoadFont = func(string) ([]byte, bool) { return nil, false }
+	t.Cleanup(func() { exportLoadFont = old })
+	e := usEditor("Aé\n")
+	_, _, subs, why := e.exportBuild("SUBS")
+	if why != "" {
+		t.Fatalf("exportBuild refused: %s", why)
+	}
+	if subs != 1 {
+		t.Fatalf("subs=%d want 1", subs)
 	}
 }
 
