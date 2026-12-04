@@ -1711,10 +1711,11 @@ vgate_assert 15 serial-absent 'exited status=139'
 
 
 # --- run 16 (M227c #4120): TZID weekly recurrence --------------------------
-# Import a TZID-anchored weekly event with EXDATEs, observe civil
-# occurrences across the US spring-forward boundary, prove the reordered
-# exception set reimports as a duplicate, edit it in the UI, export, clear,
-# re-import, and byte-compare a second export.
+# Import a TZID-anchored weekly event with EXDATEs (one UTC alias of the
+# second zoned exception), observe civil occurrences across the US
+# spring-forward boundary, prove the reordered exception set reimports as a
+# duplicate, refuse METHOD/CALSCALE/VERSION wrapper semantics by name, edit
+# in the UI, export, clear, re-import, and byte-compare a second export.
 vgate_setup_python <<'PY'
 import os
 share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
@@ -1727,6 +1728,7 @@ ics = "\r\n".join([
     "SUMMARY:TZ weekly",
     "RRULE:FREQ=WEEKLY;BYDAY=MO",
     "EXDATE;TZID=America/New_York:20300311T090000,20300408T090000",
+    "EXDATE:20300408T130000Z",
     "END:VEVENT",
     "BEGIN:VEVENT",
     "UID:m227c-allday@virelai",
@@ -1745,10 +1747,38 @@ if reordered == ics:
     raise SystemExit("EXDATE reorder fixture did not change")
 with open(os.path.join(share, "WEEKREORDER.ICS"), "w", newline="") as f:
     f.write(reordered)
+wrapped = "\r\n".join([
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "METHOD:CANCEL",
+    "BEGIN:VEVENT",
+    "DTSTART:20300304T140000Z",
+    "SUMMARY:Wrapped cancel",
+    "END:VEVENT",
+    "END:VCALENDAR",
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "CALSCALE:CHINESE",
+    "BEGIN:VEVENT",
+    "DTSTART:20300304T140000Z",
+    "SUMMARY:Wrong scale",
+    "END:VEVENT",
+    "END:VCALENDAR",
+    "BEGIN:VCALENDAR",
+    "VERSION:1.0",
+    "BEGIN:VEVENT",
+    "DTSTART:20300304T140000Z",
+    "SUMMARY:Wrong version",
+    "END:VEVENT",
+    "END:VCALENDAR",
+    ""])
+with open(os.path.join(share, "WEEKWRAP.ICS"), "w", newline="") as f:
+    f.write(wrapped)
 with open(os.path.join(share, "WEEKBOOT.SH"), "w") as f:
     f.write("exec GOCLOCK.ELF import /host/WEEKLY.ICS\n"
             "exec GOCLOCK.ELF next 3\n"
             "exec GOCLOCK.ELF import /host/WEEKREORDER.ICS\n"
+            "exec GOCLOCK.ELF import /host/WEEKWRAP.ICS\n"
             "exec GOCLOCK.ELF edit 0 0830\n"
             "exec GOCLOCK.ELF edit 1 0900\n"
             "echo week-edit-done\n")
@@ -1792,6 +1822,10 @@ vgate_assert 16 serial-contains '2030-03-18 09:00:00 EDT UTC-04:00 weekly TZ wee
 vgate_assert 16 serial-absent '2030-03-11 09:00:00'
 vgate_assert 16 serial-exact 'goclock: import refused dup' 2
 vgate_assert 16 serial-exact 'goclock: import done added=0 refused=2' 1
+vgate_assert 16 serial-contains 'goclock: import refused method'
+vgate_assert 16 serial-contains 'goclock: import refused calscale'
+vgate_assert 16 serial-contains 'goclock: import refused version'
+vgate_assert 16 serial-contains 'goclock: import done added=0 refused=3'
 vgate_assert 16 serial-contains 'goclock: alarm edited 08:30 weekly'
 vgate_assert 16 serial-contains 'goclock: alarm edited 09:00 once'
 vgate_assert 16 serial-contains 'goclock: export done n=2 bound=32'
@@ -1806,11 +1840,12 @@ vgate_assert 16 share-contains 'WEEKOUT.ICS' 'DTEND:20300319T090000'
 vgate_assert 16 python <<'PY'
 import os, sys
 lines = open(os.environ["VG_SER"], errors="replace").read().splitlines()
-bad = [ln for ln in lines if "goclock: import refused " in ln
-       and ln != "goclock: import refused dup"]
+allowed = {"goclock: import refused dup", "goclock: import refused method",
+           "goclock: import refused calscale", "goclock: import refused version"}
+bad = [ln for ln in lines if "goclock: import refused " in ln and ln not in allowed]
 if bad:
     sys.exit("unexpected import refusals: %r" % bad)
-print("run 16 import refusals are exactly the two canonical-EXDATE dups")
+print("run 16 import refusals are the two canonical-EXDATE dups plus wrapper refusals")
 PY
 vgate_assert 16 serial-absent 'goclock: alarm file bad'
 vgate_assert 16 serial-absent '[EXC] parking:'

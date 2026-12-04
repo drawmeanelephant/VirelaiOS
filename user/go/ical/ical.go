@@ -96,82 +96,214 @@ type Result struct {
 	Total    int
 }
 
-// Parse decodes b as a VCALENDAR. ok=false means the bytes are not a
-// vcalendar at all (no VEVENT inside); individual unsupported events are
-// refusals, never partial events.
+// calendarObject is one VCALENDAR object while it is being decoded. Its
+// events are buffered because calendar properties are unordered: a METHOD
+// after the last VEVENT still changes what every event in the object means.
+type calendarObject struct {
+	open         bool
+	total        int
+	events       []Event
+	refusals     []Refusal
+	why          string
+	versionSeen  bool
+	calscaleSeen bool
+}
+
+// parseCalendarProperty classifies one direct child of VCALENDAR. VERSION
+// must be exactly 2.0 and CALSCALE, when present, exactly GREGORIAN; METHOD
+// is always a refusal because iTIP scheduling semantics are outside this
+// store. PRODID is occurrence-neutral exporter identity. Every other direct
+// property — including unknown calendar-level extensions — is ambiguous at
+// object scope and refuses the object's events as calendar-property.
+func (obj *calendarObject) parseCalendarProperty(name, value string) {
+	if obj.why != "" {
+		return
+	}
+	spec, known := rfc5545Properties[name]
+	if !known || !spec.calendar {
+		obj.why = "calendar-property"
+		return
+	}
+	switch name {
+	case "METHOD":
+		obj.why = "method"
+	case "VERSION":
+		if obj.versionSeen || strings.TrimSpace(value) != "2.0" {
+			obj.why = "version"
+		}
+		obj.versionSeen = true
+	case "CALSCALE":
+		if obj.calscaleSeen || !strings.EqualFold(strings.TrimSpace(value), "GREGORIAN") {
+			obj.why = "calscale"
+		}
+		obj.calscaleSeen = true
+	case "PRODID":
+		// Product identity is metadata; duplicate or malformed values do
+		// not change how the bounded event properties are interpreted.
+	}
+}
+
+// refusalWhy is the object-level refusal, if any. VERSION is the one
+// required calendar property whose absence changes the interpretation
+// problem itself: without it the bytes may be a different calendar version,
+// so the bounded decoder refuses rather than guessing RFC 5545.
+func (obj *calendarObject) refusalWhy() string {
+	if obj.why != "" {
+		return obj.why
+	}
+	if !obj.versionSeen {
+		return "version"
+	}
+	return ""
+}
+
+// flush appends the buffered object to r. An object-level refusal means no
+// event in that object can be imported as snapshot semantics, so every
+// processed event becomes the same named refusal; events past MaxEvents
+// remain truncation, exactly as event-level refusals do.
+func (r *Result) flush(obj *calendarObject) {
+	if !obj.open {
+		return
+	}
+	if why := obj.refusalWhy(); why != "" {
+		n := len(obj.events) + len(obj.refusals)
+		obj.events = nil
+		obj.refusals = make([]Refusal, n)
+		for i := range obj.refusals {
+			obj.refusals[i].Why = why
+		}
+	}
+	room := MaxEvents - len(r.Events) - len(r.Refusals)
+	for _, ev := range obj.events {
+		if room == 0 {
+			break
+		}
+		r.Events = append(r.Events, ev)
+		room--
+	}
+	for _, rf := range obj.refusals {
+		if room == 0 {
+			break
+		}
+		r.Refusals = append(r.Refusals, rf)
+		room--
+	}
+	r.Total += obj.total
+	*obj = calendarObject{}
+}
+
+func processedCount(r *Result, obj *calendarObject) int {
+	return len(r.Events) + len(r.Refusals) + len(obj.events) + len(obj.refusals)
+}
+
+// Parse decodes b as a VCALENDAR with UTC as the reference zone for
+// floating-time identity. ok=false means the bytes are not a vcalendar at
+// all (no VEVENT inside); individual unsupported events are refusals,
+// never partial events.
 func Parse(b []byte) (Result, bool) {
+	return ParseInZone(b, clockfmt.UTC)
+}
+
+// ParseInZone is Parse with the caller's local zone as the floating-time
+// reference. Floating DATE-TIME values have no instant of their own; this
+// decoder resolves them exactly where expansion does, so EXDATE identity,
+// import identity and occurrence exclusion share one temporal domain.
+func ParseInZone(b []byte, local clockfmt.Zone) (Result, bool) {
 	var r Result
+	var obj calendarObject
 	inCal, inEvt, depth := false, false, 0
 	var cur *Event
+	var curSeen map[string]bool
 	for _, ln := range lines(b) {
 		name, params, value := prop(ln)
 		switch name {
 		case "BEGIN":
-			switch strings.ToUpper(value) {
-			case "VCALENDAR":
-				inCal = true
-			case "VEVENT":
-				if !inCal {
-					continue
+			component := strings.ToUpper(value)
+			if component == "VCALENDAR" {
+				if inCal {
+					r.flush(&obj)
 				}
-				r.Total++
-				if len(r.Events)+len(r.Refusals) >= MaxEvents {
-					cur = nil
-					continue
-				}
-				cur = &Event{}
-				inEvt = true
-				depth = 1
-			default:
-				if inEvt {
-					depth++
+				inCal, inEvt, depth = true, false, 0
+				cur = nil
+				obj = calendarObject{open: true}
+				continue
+			}
+			if !inCal {
+				continue
+			}
+			depth++
+			if component == "VEVENT" && depth == 1 && !inEvt {
+				obj.total++
+				if processedCount(&r, &obj) < MaxEvents {
+					cur = &Event{}
+					curSeen = make(map[string]bool)
+					inEvt = true
 				}
 			}
 		case "END":
-			switch strings.ToUpper(value) {
-			case "VEVENT":
-				if inEvt && cur != nil {
-					if !cur.HasStart {
-						r.Refusals = append(r.Refusals, Refusal{Why: "dtstart"})
-					} else if why := validateEvent(cur); why != "" {
-						r.Refusals = append(r.Refusals, Refusal{Why: why})
-					} else {
-						r.Events = append(r.Events, *cur)
-					}
+			component := strings.ToUpper(value)
+			if component == "VCALENDAR" {
+				if inCal {
+					r.flush(&obj)
+					inCal, inEvt, depth = false, false, 0
+					cur = nil
+				}
+				continue
+			}
+			if !inCal || depth == 0 {
+				continue
+			}
+			if component == "VEVENT" && depth == 1 && inEvt && cur != nil {
+				if !cur.HasStart {
+					obj.refusals = append(obj.refusals, Refusal{Why: "dtstart"})
+				} else if why := validateEvent(cur); why != "" {
+					obj.refusals = append(obj.refusals, Refusal{Why: why})
+				} else {
+					cur.ExDates = canonicalizeExDates(cur.ExDates, local)
+					obj.events = append(obj.events, *cur)
 				}
 				cur = nil
 				inEvt = false
-				depth = 0
-			case "VCALENDAR":
-				inCal = false
-			default:
-				if inEvt && depth > 1 {
-					depth--
-				}
 			}
+			depth--
 		default:
+			if !inCal {
+				continue
+			}
+			if depth == 0 {
+				obj.parseCalendarProperty(name, value)
+				continue
+			}
 			if !inEvt || cur == nil || depth != 1 {
 				continue
 			}
-			if why := parseProp(cur, name, params, value); why != "" {
-				r.Refusals = append(r.Refusals, Refusal{Why: why})
+			if why := parseProp(cur, name, params, value, curSeen); why != "" {
+				obj.refusals = append(obj.refusals, Refusal{Why: why})
 				cur = nil
 				inEvt = false
-				depth = 0
 			}
 		}
+	}
+	if inCal {
+		r.flush(&obj)
 	}
 	return r, r.Total > 0
 }
 
 // parseProp folds one VEVENT property into ev; a non-empty result is the
-// refusal name. Properties that cannot change the occurrence set or the
-// event's existence (exporter versioning, participants, attachments, and
-// other descriptive metadata) are accepted and skipped whole. That loss is
-// deliberate: round-trip fidelity covers the bounded event model the store
-// owns, not foreign annotation payloads. Unsupported scheduling properties
-// and anything unrecognized refuse rather than being dropped silently.
-func parseProp(ev *Event, name, params, value string) string {
+// refusal name. The census in classification.go is authoritative: preserved
+// properties are parsed here, occurrence-neutral metadata returns success
+// without entering the model, semantic shapes outside the bounded subset
+// name their refusal, and anything the census does not know refuses rather
+// than being dropped silently.
+func parseProp(ev *Event, name, params, value string, seen map[string]bool) string {
+	duplicate := func() bool {
+		if seen[name] {
+			return true
+		}
+		seen[name] = true
+		return false
+	}
 	switch name {
 	case "DTSTART":
 		if ev.HasStart {
@@ -192,6 +324,9 @@ func parseProp(ev *Event, name, params, value string) string {
 		}
 		ev.End, ev.HasEnd = st, true
 	case "SUMMARY":
+		if duplicate() {
+			return "property"
+		}
 		ev.Summary = unescape(value)
 	case "RRULE":
 		if ev.Rule.Freq != FreqNone {
@@ -208,14 +343,6 @@ func parseProp(ev *Event, name, params, value string) string {
 			return "exdate"
 		}
 		ev.ExDates = append(ev.ExDates, xs...)
-	case "RDATE":
-		return "rdate"
-	case "RECURRENCE-ID":
-		return "recurrence-id"
-	case "EXRULE":
-		return "exrule"
-	case "DURATION":
-		return "duration"
 	case "STATUS":
 		switch strings.ToUpper(value) {
 		case "TENTATIVE", "CONFIRMED":
@@ -223,13 +350,10 @@ func parseProp(ev *Event, name, params, value string) string {
 		default:
 			return "status"
 		}
-	case "UID", "DTSTAMP", "CREATED", "LAST-MODIFIED", "SEQUENCE",
-		"ATTACH", "ATTENDEE", "ORGANIZER", "CONTACT", "CATEGORIES", "CLASS",
-		"COMMENT", "DESCRIPTION", "GEO", "LOCATION", "PRIORITY",
-		"RELATED-TO", "REQUEST-STATUS", "RESOURCES", "TRANSP", "URL":
-		// Non-scheduling metadata is outside the store's model but does
-		// not change which occurrences exist; skipping it is total.
 	case "X-VIRELAI-OFF":
+		if duplicate() {
+			return "x-virelai"
+		}
 		switch strings.ToUpper(strings.TrimSpace(value)) {
 		case "TRUE":
 			ev.Off = true
@@ -239,12 +363,18 @@ func parseProp(ev *Event, name, params, value string) string {
 			return "x-virelai"
 		}
 	case "X-VIRELAI-NEXT":
+		if duplicate() {
+			return "x-virelai"
+		}
 		n, ok := parseUint(value)
 		if !ok {
 			return "x-virelai"
 		}
 		ev.NextAt, ev.HasNext = int64(n), true
 	case "X-VIRELAI-HHMM":
+		if duplicate() {
+			return "x-virelai"
+		}
 		n, ok := parseUint(value)
 		if !ok || n > 2359 {
 			return "x-virelai"
@@ -253,6 +383,18 @@ func parseProp(ev *Event, name, params, value string) string {
 	default:
 		if strings.HasPrefix(name, "X-VIRELAI-") {
 			return "x-virelai"
+		}
+		spec, ok := classifyProperty(name)
+		if !ok || !spec.event {
+			return "property"
+		}
+		switch spec.disposition {
+		case propertyAcceptSkip:
+			return ""
+		case propertyRefuse:
+			if spec.refusal != "" {
+				return spec.refusal
+			}
 		}
 		return "property"
 	}
@@ -274,12 +416,10 @@ func validateEvent(ev *Event) string {
 	if len(ev.ExDates) > MaxExDates {
 		return "exdate"
 	}
-	seen := make(map[int64]bool, len(ev.ExDates))
 	for _, x := range ev.ExDates {
-		if !validStamp(x) || x.Date != ev.Start.Date || seen[x.Wall] {
+		if !validStamp(x) || x.Date != ev.Start.Date {
 			return "exdate"
 		}
-		seen[x.Wall] = true
 	}
 	if ev.Rule.Freq != FreqNone {
 		if !validRule(ev.Rule) || !ruleSynchronized(ev) {

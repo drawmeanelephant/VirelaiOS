@@ -5,7 +5,6 @@
 package main
 
 import (
-	"sort"
 	"strings"
 
 	"virelai/clockfmt"
@@ -125,29 +124,15 @@ type importOut struct {
 
 // importIdentity is the duplicate key: the immutable calendar content in
 // the exporter's deterministic spelling, with EXDATEs first canonicalized
-// as the order-insensitive set RFC 5545 defines and with arm state and the
+// into the UTC instant set expansion uses and with arm state and the
 // mutable next-fire/edit cursors stripped. Distinct events may overlap in
 // time; idempotent re-import still recognizes the same event after its
-// cursor advanced.
-func importIdentity(ev ical.Event) string {
+// cursor advanced or an exception instant changed spelling.
+func importIdentity(ev ical.Event, local clockfmt.Zone) string {
 	ev.Off = false
 	ev.NextAt, ev.HasNext = 0, false
 	ev.EditHHMM, ev.HasEditHHMM = 0, false
-	xs := append([]ical.Stamp(nil), ev.ExDates...)
-	sort.Slice(xs, func(i, j int) bool {
-		a, b := xs[i], xs[j]
-		if a.Wall != b.Wall {
-			return a.Wall < b.Wall
-		}
-		if a.Date != b.Date {
-			return a.Date
-		}
-		if a.UTC != b.UTC {
-			return a.UTC
-		}
-		return a.TZID < b.TZID
-	})
-	ev.ExDates = xs
+	ev.ExDates = ical.CanonicalExDates(ev.ExDates, local)
 	b, ok := ical.Emit([]ical.Event{ev})
 	if !ok {
 		return ""
@@ -162,19 +147,19 @@ func importIdentity(ev ical.Event) string {
 // tail counts as one truncated line. ok=false is the file-level
 // refusal — nothing in the bytes was a VEVENT.
 func importInto(list []Alarm, b []byte, now int64, local clockfmt.Zone) importOut {
-	res, ok := ical.Parse(b)
+	res, ok := ical.ParseInZone(b, local)
 	out := importOut{list: list, ok: ok}
 	if !ok {
 		return out
 	}
 	seen := make(map[string]bool, len(list))
 	for _, al := range list {
-		seen[importIdentity(al.Event)] = true
+		seen[importIdentity(al.Event, local)] = true
 	}
 	for _, ev := range res.Events {
 		ev.Summary = cleanSummary(ev.Summary)
 		ensureCursor(&ev, now, local)
-		id := importIdentity(ev)
+		id := importIdentity(ev, local)
 		switch {
 		case seen[id]:
 			out.refused++

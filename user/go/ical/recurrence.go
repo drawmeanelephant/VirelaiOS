@@ -1,6 +1,10 @@
 package ical
 
-import "virelai/clockfmt"
+import (
+	"sort"
+
+	"virelai/clockfmt"
+)
 
 // Occurrence is one recurrence instance after zone resolution. At is the
 // Unix instant used for scheduling; Wall is the civil recurrence reading
@@ -27,6 +31,129 @@ func ZoneForStamp(st Stamp, local clockfmt.Zone) clockfmt.Zone {
 // StampEpoch resolves one stamp to an instant in its own zone.
 func StampEpoch(st Stamp, local clockfmt.Zone) int64 {
 	return clockfmt.Epoch(st.Wall, ZoneForStamp(st, local))
+}
+
+// exDateKey is the temporal identity of one exception in the decoder's
+// value domain. Timed exceptions compare by the instant expansion will use;
+// all-day exceptions compare by civil date. Floating timed values therefore
+// need the same local-zone reference expansion receives.
+type exDateKey struct {
+	date bool
+	at   int64
+}
+
+func keyForExDate(st Stamp, local clockfmt.Zone) exDateKey {
+	if st.Date {
+		return exDateKey{date: true, at: st.Wall}
+	}
+	return exDateKey{at: StampEpoch(st, local)}
+}
+
+func exDateKeyLess(a, b exDateKey) bool {
+	if a.date != b.date {
+		return a.date
+	}
+	return a.at < b.at
+}
+
+// exDateRepRank chooses a stable spelling inside one duplicate instant
+// group. UTC is the canonical anchor; otherwise the lexically smaller TZID
+// wins, then the wall reading. The choice is representation only — every
+// spelling in the group has already been proven to be the same instant.
+func exDateRepRank(st Stamp) int {
+	if st.UTC {
+		return 0
+	}
+	if st.TZID != "" {
+		return 1
+	}
+	return 2
+}
+
+func exDateRepLess(a, b Stamp) bool {
+	ra, rb := exDateRepRank(a), exDateRepRank(b)
+	if ra != rb {
+		return ra < rb
+	}
+	if a.TZID != b.TZID {
+		return a.TZID < b.TZID
+	}
+	return a.Wall < b.Wall
+}
+
+// canonicalizeExDates sorts the exception set by temporal identity and
+// removes duplicate instants. Distinct civil readings in distinct zones
+// survive because their instants differ; aliases of one instant collapse to
+// one deterministic representative. This is normalization of the set RFC
+// 5545 defines, not a rewrite of distinct input values.
+func canonicalizeExDates(xs []Stamp, local clockfmt.Zone) []Stamp {
+	if len(xs) < 2 {
+		return xs
+	}
+	type entry struct {
+		key exDateKey
+		st  Stamp
+	}
+	entries := make([]entry, len(xs))
+	for i, x := range xs {
+		entries[i] = entry{key: keyForExDate(x, local), st: x}
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		a, b := entries[i], entries[j]
+		if exDateKeyLess(a.key, b.key) {
+			return true
+		}
+		if exDateKeyLess(b.key, a.key) {
+			return false
+		}
+		return exDateRepLess(a.st, b.st)
+	})
+	out := make([]Stamp, 0, len(entries))
+	var last exDateKey
+	haveLast := false
+	for _, ent := range entries {
+		if haveLast && ent.key == last {
+			continue
+		}
+		out = append(out, ent.st)
+		last, haveLast = ent.key, true
+	}
+	return out
+}
+
+// CanonicalExDates renders the exception set in one canonical temporal
+// domain for equality: every timed value becomes its UTC instant after the
+// same zone resolution expansion uses, and the set is sorted and deduped.
+// All-day values remain civil dates. The stored/exported event keeps its
+// original spellings; this canonical form is for identity comparisons.
+func CanonicalExDates(xs []Stamp, local clockfmt.Zone) []Stamp {
+	if len(xs) == 0 {
+		return nil
+	}
+	out := make([]Stamp, len(xs))
+	for i, x := range xs {
+		if x.Date {
+			out[i] = x
+		} else {
+			out[i] = Stamp{Wall: StampEpoch(x, local), UTC: true}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.Date != b.Date {
+			return a.Date
+		}
+		return a.Wall < b.Wall
+	})
+	n := 0
+	for _, x := range out {
+		if n != 0 && out[n-1].Date == x.Date && out[n-1].Wall == x.Wall {
+			continue
+		}
+		out[n] = x
+		n++
+	}
+	return out[:n]
 }
 
 // Expand resolves ev's occurrences whose instants intersect [from,to).

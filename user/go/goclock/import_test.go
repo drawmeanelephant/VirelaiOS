@@ -51,7 +51,7 @@ func TestImportIntoLandsNewShapes(t *testing.T) {
 }
 
 func TestImportTZIDWeeklyKeepsZoneAndRule(t *testing.T) {
-	ics := "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\n" +
+	ics := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n" +
 		"DTSTART;TZID=America/New_York:20270301T090000\r\n" +
 		"SUMMARY:Weekly sync\r\nRRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=6\r\n" +
 		"END:VEVENT\r\nEND:VCALENDAR\r\n"
@@ -92,7 +92,7 @@ func TestImportIntoMergesWithExisting(t *testing.T) {
 // daily row's next occurrence and the independent one-shot both land at
 // 2027-06-02 09:00Z, and both must import.
 func TestImportSimultaneousDistinctEvents(t *testing.T) {
-	ics := "BEGIN:VCALENDAR\r\n" +
+	ics := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n" +
 		"BEGIN:VEVENT\r\nDTSTART:20270601T090000Z\r\nSUMMARY:Daily\r\nRRULE:FREQ=DAILY\r\nEND:VEVENT\r\n" +
 		"BEGIN:VEVENT\r\nDTSTART:20270602T090000Z\r\nSUMMARY:One off\r\nEND:VEVENT\r\n" +
 		"END:VCALENDAR\r\n"
@@ -115,7 +115,7 @@ func TestImportSimultaneousDistinctEvents(t *testing.T) {
 
 func TestImportIdentityCanonicalizesExDateOrder(t *testing.T) {
 	doc := func(exdates string) string {
-		return "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\n" +
+		return "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n" +
 			"DTSTART:20270301T090000Z\r\nSUMMARY:Weekly sync\r\n" +
 			"RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=6\r\n" +
 			"EXDATE:" + exdates + "\r\n" +
@@ -145,6 +145,54 @@ func TestImportIdentityCanonicalizesExDateOrder(t *testing.T) {
 	}
 }
 
+func TestImportIdentityCanonicalizesExDateInstants(t *testing.T) {
+	doc := func(exdate string) string {
+		return "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n" +
+			"DTSTART;TZID=America/New_York:20270301T090000\r\nSUMMARY:Weekly sync\r\n" +
+			"RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=6\r\n" +
+			exdate + "\r\n" +
+			"END:VEVENT\r\nEND:VCALENDAR\r\n"
+	}
+	utcAlias := doc("EXDATE:20270308T140000Z")
+	nyAlias := doc("EXDATE;TZID=America/New_York:20270308T090000")
+	berlinDistinct := doc("EXDATE;TZID=Europe/Berlin:20270308T090000")
+
+	first := importInto(nil, []byte(utcAlias), 1_700_000_000, clockfmt.UTC)
+	if !first.ok || first.added != 1 || len(first.list) != 1 {
+		t.Fatalf("first=%+v", first)
+	}
+	again := importInto(first.list, []byte(nyAlias), 1_700_000_000, clockfmt.UTC)
+	if !again.ok || again.added != 0 || again.refused != 1 ||
+		!strings.Contains(strings.Join(again.lines, "\n"), "import refused dup") {
+		t.Fatalf("UTC/New York alias reimport=%+v", again)
+	}
+	distinct := importInto(first.list, []byte(berlinDistinct), 1_700_000_000, clockfmt.UTC)
+	if !distinct.ok || distinct.added != 1 || distinct.refused != 0 || len(distinct.list) != 2 {
+		t.Fatalf("same-wall distinct-zone import=%+v", distinct)
+	}
+}
+
+func TestImportIdentityCanonicalizesFloatingExDateInLocalZone(t *testing.T) {
+	doc := func(exdate string) string {
+		return "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n" +
+			"DTSTART:20270301T140000\r\nSUMMARY:Floating weekly\r\n" +
+			"RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=6\r\n" +
+			exdate + "\r\n" +
+			"END:VEVENT\r\nEND:VCALENDAR\r\n"
+	}
+	utcAlias := doc("EXDATE:20270308T140000Z")
+	floatingAlias := doc("EXDATE:20270308T140000")
+	first := importInto(nil, []byte(utcAlias), 1_700_000_000, clockfmt.UTC)
+	if !first.ok || first.added != 1 || len(first.list) != 1 {
+		t.Fatalf("first=%+v", first)
+	}
+	again := importInto(first.list, []byte(floatingAlias), 1_700_000_000, clockfmt.UTC)
+	if !again.ok || again.added != 0 || again.refused != 1 ||
+		!strings.Contains(strings.Join(again.lines, "\n"), "import refused dup") {
+		t.Fatalf("floating/UTC alias reimport in UTC=%+v", again)
+	}
+}
+
 func TestImportIntoHonoursTheCap(t *testing.T) {
 	list := make([]Alarm, MaxAlarms)
 	out := importInto(list, []byte(testICS), 1_700_000_000, clockfmt.UTC)
@@ -158,7 +206,7 @@ func TestImportIntoHonoursTheCap(t *testing.T) {
 
 func TestImportIntoTruncationCounts(t *testing.T) {
 	var b strings.Builder
-	b.WriteString("BEGIN:VCALENDAR\r\n")
+	b.WriteString("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n")
 	for i := 0; i < ical.MaxEvents+2; i++ {
 		b.WriteString("BEGIN:VEVENT\r\nDTSTART:20270615T143000Z\r\nSUMMARY:e\r\nEND:VEVENT\r\n")
 	}
@@ -228,7 +276,7 @@ func TestExportBytesRefusals(t *testing.T) {
 }
 
 func TestExportReimportTZIDWeeklyEqual(t *testing.T) {
-	ics := "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\n" +
+	ics := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n" +
 		"DTSTART;TZID=America/New_York:20270301T090000\r\n" +
 		"SUMMARY:Weekly sync\r\nRRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=6\r\n" +
 		"EXDATE;TZID=America/New_York:20270308T090000\r\n" +

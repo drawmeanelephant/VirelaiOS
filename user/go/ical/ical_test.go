@@ -158,6 +158,292 @@ func TestUnsupportedStatusRefuses(t *testing.T) {
 	}
 }
 
+func TestCalendarLevelSemanticsClassified(t *testing.T) {
+	event := evt("DTSTART:20270618T100000Z\r\nSUMMARY:Wrapped\r\n")
+	cases := []struct {
+		name   string
+		props  string
+		why    string
+		accept bool
+	}{
+		{"method-request", "VERSION:2.0\r\nPRODID:-//t//EN\r\nMETHOD:REQUEST\r\n", "method", false},
+		{"method-cancel", "VERSION:2.0\r\nPRODID:-//t//EN\r\nMETHOD:CANCEL\r\n", "method", false},
+		{"calscale-chinese", "VERSION:2.0\r\nPRODID:-//t//EN\r\nCALSCALE:CHINESE\r\n", "calscale", false},
+		{"version-1", "VERSION:1.0\r\nPRODID:-//t//EN\r\n", "version", false},
+		{"version-garbage", "VERSION:garbage\r\nPRODID:-//t//EN\r\n", "version", false},
+		{"version-missing", "PRODID:-//t//EN\r\n", "version", false},
+		{"calendar-extension", "VERSION:2.0\r\nPRODID:-//t//EN\r\nX-WR-CALNAME:Home\r\n", "calendar-property", false},
+		{"gregorian", "VERSION:2.0\r\nPRODID:-//t//EN\r\nCALSCALE:GREGORIAN\r\n", "", true},
+	}
+	for _, c := range cases {
+		doc := "BEGIN:VCALENDAR\r\n" + c.props + event + "END:VCALENDAR\r\n"
+		r, ok := Parse([]byte(doc))
+		if !ok || r.Total != 1 {
+			t.Fatalf("%s: r=%+v ok=%v", c.name, r, ok)
+		}
+		if c.accept {
+			if len(r.Events) != 1 || len(r.Refusals) != 0 {
+				t.Fatalf("%s: events=%d refusals=%+v, want accepted", c.name, len(r.Events), r.Refusals)
+			}
+			continue
+		}
+		if len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != c.why {
+			t.Fatalf("%s: events=%d refusals=%+v, want refusal %s", c.name, len(r.Events), r.Refusals, c.why)
+		}
+	}
+
+	// Calendar properties have no ordering privilege: a METHOD after the
+	// event still changes the meaning of the whole object.
+	doc := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//EN\r\n" +
+		event + "METHOD:REQUEST\r\nEND:VCALENDAR\r\n"
+	r, ok := Parse([]byte(doc))
+	if !ok || len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != "method" {
+		t.Fatalf("trailing METHOD: r=%+v ok=%v", r, ok)
+	}
+
+	// Sequential objects carry independent wrapper classifications.
+	multi := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:CANCEL\r\n" + event + "END:VCALENDAR\r\n" +
+		"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nCALSCALE:CHINESE\r\n" + event + "END:VCALENDAR\r\n" +
+		"BEGIN:VCALENDAR\r\nVERSION:1.0\r\n" + event + "END:VCALENDAR\r\n"
+	r, ok = Parse([]byte(multi))
+	if !ok || r.Total != 3 || len(r.Events) != 0 || len(r.Refusals) != 3 {
+		t.Fatalf("sequential wrappers: r=%+v ok=%v", r, ok)
+	}
+	for i, why := range []string{"method", "calscale", "version"} {
+		if r.Refusals[i].Why != why {
+			t.Fatalf("sequential wrapper refusal %d = %+v, want %s", i, r.Refusals, why)
+		}
+	}
+}
+
+func TestExDateCanonicalTemporalIdentity(t *testing.T) {
+	doc := func(exdates ...string) string {
+		body := "DTSTART;TZID=America/New_York:20270301T090000\r\n" +
+			"RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=4\r\n"
+		for _, x := range exdates {
+			body += x + "\r\n"
+		}
+		return cal(evt(body))
+	}
+
+	// The same civil reading in two different zones names two different
+	// instants; neither is a duplicate of the other.
+	r, ok := Parse([]byte(doc(
+		"EXDATE;TZID=America/New_York:20270308T090000",
+		"EXDATE;TZID=Europe/Berlin:20270308T090000")))
+	if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 {
+		t.Fatalf("same-wall distinct zones: r=%+v ok=%v", r, ok)
+	}
+	if len(r.Events[0].ExDates) != 2 {
+		t.Fatalf("same-wall distinct zones canonicalized to %d entries, want 2", len(r.Events[0].ExDates))
+	}
+
+	// 2027-03-08 09:00 in New York is 14:00Z before the US spring
+	// transition. Those two spellings are one exception instant, not two.
+	r, ok = Parse([]byte(doc(
+		"EXDATE:20270308T140000Z",
+		"EXDATE;TZID=America/New_York:20270308T090000")))
+	if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 {
+		t.Fatalf("instant aliases: r=%+v ok=%v", r, ok)
+	}
+	if len(r.Events[0].ExDates) != 1 {
+		t.Fatalf("instant aliases canonicalized to %d entries, want 1", len(r.Events[0].ExDates))
+	}
+	occ, trunc := Expand(r.Events[0], 0, wallOf(2027, 4, 1, 0, 0), clockfmt.UTC, 8)
+	if trunc || len(occ) != 3 {
+		t.Fatalf("alias expansion occ=%+v trunc=%v", occ, trunc)
+	}
+	for _, o := range occ {
+		if o.Wall == wallOf(2027, 3, 8, 9, 0) {
+			t.Fatalf("aliased exception did not exclude its occurrence: %+v", occ)
+		}
+	}
+
+	// Parse's floating reference zone is UTC. There, a floating stamp and
+	// the same UTC spelling are the same exception instant as well.
+	floating := cal(evt(
+		"DTSTART:20270301T140000Z\r\nRRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=4\r\n" +
+			"EXDATE:20270308T140000Z\r\nEXDATE:20270308T140000\r\n"))
+	r, ok = Parse([]byte(floating))
+	if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 {
+		t.Fatalf("floating/UTC aliases: r=%+v ok=%v", r, ok)
+	}
+	if len(r.Events[0].ExDates) != 1 {
+		t.Fatalf("floating/UTC aliases canonicalized to %d entries, want 1", len(r.Events[0].ExDates))
+	}
+}
+
+func TestSingularEventPropertiesRefuseDuplicates(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		line string
+		why  string
+	}{
+		{"dtstart", "DTSTART:20270618T100000Z\r\nDTSTART:20270618T110000Z\r\n", "dtstart"},
+		{"dtend", "DTSTART:20270618T100000Z\r\nDTEND:20270618T110000Z\r\nDTEND:20270618T120000Z\r\n", "dtend"},
+		{"summary", "DTSTART:20270618T100000Z\r\nSUMMARY:first\r\nSUMMARY:second\r\n", "property"},
+		{"rrule", "DTSTART:20270618T100000Z\r\nRRULE:FREQ=DAILY;COUNT=2\r\nRRULE:FREQ=DAILY;COUNT=3\r\n", "rrule"},
+		{"x-virelai-off", "DTSTART:20270618T100000Z\r\nX-VIRELAI-OFF:TRUE\r\nX-VIRELAI-OFF:FALSE\r\n", "x-virelai"},
+		{"x-virelai-next", "DTSTART:20270618T100000Z\r\nX-VIRELAI-NEXT:1\r\nX-VIRELAI-NEXT:2\r\n", "x-virelai"},
+		{"x-virelai-hhmm", "DTSTART:20270618T100000Z\r\nX-VIRELAI-HHMM:0900\r\nX-VIRELAI-HHMM:1000\r\n", "x-virelai"},
+	} {
+		r, ok := Parse([]byte(cal(evt(c.line))))
+		if !ok || len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != c.why {
+			t.Errorf("%s duplicate: events=%d refusals=%+v, want %s", c.name, len(r.Events), r.Refusals, c.why)
+		}
+	}
+}
+
+func TestExDateFloatingIdentityUsesTheParseZone(t *testing.T) {
+	doc := cal(evt(
+		"DTSTART:20270301T090000\r\nRRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=4\r\n" +
+			"EXDATE:20270308T140000Z\r\nEXDATE:20270308T090000\r\n"))
+	ny, okZone := clockfmt.Parse("America/New_York")
+	if !okZone {
+		t.Fatal("America/New_York missing from curated zones")
+	}
+	r, ok := ParseInZone([]byte(doc), ny)
+	if !ok || len(r.Events) != 1 || len(r.Events[0].ExDates) != 1 {
+		t.Fatalf("New York floating/UTC aliases: r=%+v ok=%v", r, ok)
+	}
+	r, ok = ParseInZone([]byte(doc), clockfmt.UTC)
+	if !ok || len(r.Events) != 1 || len(r.Events[0].ExDates) != 2 {
+		t.Fatalf("UTC distinct floating/UTC exceptions: r=%+v ok=%v", r, ok)
+	}
+}
+
+func TestRFC5545PropertyUniverseIsExplicitlyClassified(t *testing.T) {
+	wantNames := []string{
+		"ACTION", "ATTACH", "ATTENDEE", "CALSCALE", "CATEGORIES", "CLASS",
+		"COMMENT", "COMPLETED", "CONTACT", "CREATED", "DESCRIPTION", "DTEND",
+		"DTSTAMP", "DTSTART", "DUE", "DURATION", "EXDATE", "FREEBUSY", "GEO",
+		"LAST-MODIFIED", "LOCATION", "METHOD", "ORGANIZER", "PERCENT-COMPLETE",
+		"PRIORITY", "PRODID", "RDATE", "RECURRENCE-ID", "RELATED-TO", "REPEAT",
+		"REQUEST-STATUS", "RESOURCES", "RRULE", "SEQUENCE", "STATUS", "SUMMARY",
+		"TRANSP", "TRIGGER", "TZID", "TZNAME", "TZOFFSETFROM", "TZOFFSETTO",
+		"TZURL", "UID", "URL", "VERSION",
+	}
+	if len(wantNames) != 46 {
+		t.Fatalf("test census drifted: %d names, want RFC 5545's 46", len(wantNames))
+	}
+	if len(rfc5545Properties) != len(wantNames) {
+		t.Fatalf("implementation census has %d entries, want %d", len(rfc5545Properties), len(wantNames))
+	}
+	calendar, event, outside := 0, 0, 0
+	for _, name := range wantNames {
+		spec, ok := rfc5545Properties[name]
+		if !ok {
+			t.Errorf("%s missing from implementation census", name)
+			continue
+		}
+		if spec.disposition == propertyUnclassified || spec.reason == "" {
+			t.Errorf("%s is not explicitly classified with a reason: %+v", name, spec)
+		}
+		if spec.disposition == propertyRefuse && spec.refusal == "" {
+			t.Errorf("%s refuses without a named refusal", name)
+		}
+		switch {
+		case spec.calendar:
+			calendar++
+		case spec.event:
+			event++
+		default:
+			outside++
+		}
+	}
+	if calendar != 4 || event != 30 || outside != 12 {
+		t.Fatalf("census scopes calendar/event/outside = %d/%d/%d, want 4/30/12", calendar, event, outside)
+	}
+	if len(extensionPropertyClassifications) != 4 {
+		t.Fatalf("extension census has %d entries, want EXRULE + three X-VIRELAI properties", len(extensionPropertyClassifications))
+	}
+	for _, name := range []string{"EXRULE", "X-VIRELAI-OFF", "X-VIRELAI-NEXT", "X-VIRELAI-HHMM"} {
+		spec, ok := extensionPropertyClassifications[name]
+		if !ok || !spec.event || spec.disposition == propertyUnclassified || spec.reason == "" {
+			t.Fatalf("extension %s classification = %+v, ok=%v", name, spec, ok)
+		}
+	}
+}
+
+func TestRFC5545VEVENTPropertyUniverseBehavior(t *testing.T) {
+	base := "DTSTART:20270618T100000Z\r\n"
+	accepted := []string{
+		"ATTACH:https://example.com/agenda.pdf",
+		"ATTENDEE:mailto:attendee@example.com",
+		"CATEGORIES:BUSINESS",
+		"CLASS:PUBLIC",
+		"COMMENT:occurrence-neutral note",
+		"CONTACT:mailto:contact@example.com",
+		"CREATED:20270601T000000Z",
+		"DESCRIPTION:longer foreign metadata",
+		"DTSTAMP:20270601T000000Z",
+		"GEO:37.386013;-122.082932",
+		"LAST-MODIFIED:20270601T000000Z",
+		"LOCATION:room 4",
+		"ORGANIZER:mailto:organizer@example.com",
+		"PRIORITY:5",
+		"RELATED-TO:parent@example.com",
+		"REQUEST-STATUS:2.0;Success",
+		"RESOURCES:projector",
+		"SEQUENCE:2",
+		"STATUS:CONFIRMED",
+		"TRANSP:OPAQUE",
+		"UID:uid-1@example.com",
+		"URL:https://example.com/event",
+	}
+	for _, line := range accepted {
+		r, ok := Parse([]byte(cal(evt(base + line + "\r\n"))))
+		if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 {
+			t.Errorf("%s: events=%d refusals=%+v, want accept-skip", line, len(r.Events), r.Refusals)
+		}
+	}
+
+	preserved := []struct {
+		line string
+		ok   func(Event) bool
+	}{
+		{"DTEND:20270618T110000Z", func(ev Event) bool { return ev.HasEnd }},
+		{"SUMMARY:visible row", func(ev Event) bool { return ev.Summary == "visible row" }},
+		{"RRULE:FREQ=DAILY;COUNT=2", func(ev Event) bool { return ev.Rule.Freq == FreqDaily && ev.Rule.Count == 2 }},
+		{"EXDATE:20270619T100000Z", func(ev Event) bool { return len(ev.ExDates) == 1 }},
+	}
+	for _, c := range preserved {
+		r, ok := Parse([]byte(cal(evt(base + c.line + "\r\n"))))
+		if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 || !c.ok(r.Events[0]) {
+			t.Errorf("%s: r=%+v ok=%v, want accept-preserve", c.line, r, ok)
+		}
+	}
+
+	refused := []struct {
+		line string
+		why  string
+	}{
+		{"DURATION:PT1H", "duration"},
+		{"RDATE:20270619T100000Z", "rdate"},
+		{"RECURRENCE-ID:20270618T100000Z", "recurrence-id"},
+		{"STATUS:CANCELLED", "status"},
+		{"EXRULE:FREQ=WEEKLY", "exrule"},
+		{"PERCENT-COMPLETE:50", "property"},
+		{"COMPLETED:20270618T110000Z", "property"},
+		{"DUE:20270618T110000Z", "property"},
+		{"FREEBUSY:20270618T100000Z/20270618T110000Z", "property"},
+		{"TZID:America/New_York", "property"},
+		{"TZNAME:EST", "property"},
+		{"TZOFFSETFROM:-0500", "property"},
+		{"TZOFFSETTO:-0400", "property"},
+		{"TZURL:https://example.com/tz", "property"},
+		{"ACTION:DISPLAY", "property"},
+		{"REPEAT:2", "property"},
+		{"TRIGGER:-PT15M", "property"},
+	}
+	for _, c := range refused {
+		r, ok := Parse([]byte(cal(evt(base + c.line + "\r\n"))))
+		if !ok || len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != c.why {
+			t.Errorf("%s: events=%d refusals=%+v, want %s", c.line, len(r.Events), r.Refusals, c.why)
+		}
+	}
+}
+
 func TestMixedFileHonoursPrefix(t *testing.T) {
 	r, ok := Parse([]byte(cal(
 		evt("DTSTART:20270615T143000Z\r\nSUMMARY:one\r\n") +
@@ -198,7 +484,7 @@ func TestSummaryEscapes(t *testing.T) {
 
 func TestTruncationCounted(t *testing.T) {
 	var b strings.Builder
-	b.WriteString("BEGIN:VCALENDAR\r\n")
+	b.WriteString("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n")
 	for i := 0; i < MaxEvents+3; i++ {
 		b.WriteString(evt("DTSTART:20270615T143000Z\r\nSUMMARY:e\r\n"))
 	}

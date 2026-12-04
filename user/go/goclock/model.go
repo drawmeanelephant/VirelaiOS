@@ -569,7 +569,7 @@ func sumFromToken(tok string) (string, bool) {
 func decodeAlarms(b []byte, local clockfmt.Zone) ([]Alarm, bool) {
 	s := string(b)
 	if strings.HasPrefix(s, "BEGIN:VCALENDAR") {
-		r, ok := ical.Parse(b)
+		r, ok := ical.ParseInZone(b, local)
 		if !ok || len(r.Refusals) != 0 || r.Total != len(r.Events) || len(r.Events) > MaxAlarms {
 			return nil, false
 		}
