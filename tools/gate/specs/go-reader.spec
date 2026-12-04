@@ -1254,3 +1254,107 @@ for clean in ("GOREADER.POS", "WINDOWS.SAV", "SESSION.TABS"):
         os.unlink(p)
 print("go-reader 06: wheel scrolled to page 2/3 (stored page=1); rail wheel swallowed")
 PY
+
+# --- run 07 (M224d #4106): GOEDIT Unicode export -> GOREADER copy --------
+# One bare boot on a run-scoped share. GOEDIT exports a one-line UTF-8
+# seed; GOREADER opens the PDF, a pointer drag selects the whole line, and
+# `c` publishes exactly those runes to the kernel clipboard. The bundled
+# faces are staged under their frozen 8.3 share names because the generic
+# gate seed carries only the older UI font subset.
+
+vgate_file script-07.txt <<'EOF'
+exec GOEDIT.ELF /host/UNISEED.TXT
+EOF
+
+vgate_file script2-07.txt <<'EOF'
+exec -u0 GOREADER.ELF /host/UNICODE.PDF
+EOF
+
+vgate_file script3-07.txt <<'EOF'
+clip
+echo rx-unicode-copy-ok
+EOF
+
+vgate_setup_python <<'PY'
+import os, shutil, sys
+
+rd = os.environ["RUN_DIR"]
+ushare = os.path.join(rd, "unicode-share")
+os.makedirs(ushare, exist_ok=True)
+# The kernel clipboard's capability rows live in APPS.TXT; a run-scoped
+# share replaces the seeded one wholesale, so carry the manifest.
+shutil.copy(os.path.join("image", "apps.txt"), os.path.join(ushare, "APPS.TXT"))
+for name, build in (("GOEDIT.ELF", "bash tools/go/build-goedit.sh"),
+                    ("GOREADER.ELF", "bash tools/go/build-goreader.sh")):
+    src = os.path.join(".build", "go", name)
+    if not os.path.exists(src):
+        sys.exit(name + " missing (expected " + src + ") - build it first: " + build)
+    shutil.copy(src, os.path.join(ushare, name))
+for share_name, repo_name in (
+    ("FIRACODE.TTF", "FiraCode-Regular.ttf"),
+    ("INTER.TTF", "Inter-Regular.ttf"),
+    ("NOTOSERF.TTF", "NotoSerif-Regular.ttf"),
+    ("NOTOHEB.TTF", "NotoSansHebrew-Regular.ttf"),
+    ("NOTOARAB.TTF", "NotoNaskhArabic-Regular.ttf"),
+    ("NOTOCJK.TTF", "NotoSansJP-Regular.ttf"),
+):
+    shutil.copy(os.path.join("image", "fonts", repo_name),
+                os.path.join(ushare, share_name))
+line = "U é Γ ש ح あ"
+assert len(line.encode("utf-8")) == 17
+with open(os.path.join(ushare, "UNISEED.TXT"), "wb") as fh:
+    fh.write((line + "\n").encode("utf-8"))
+print("unicode-share staged: GOEDIT.ELF + GOREADER.ELF + bundled faces + UNISEED.TXT")
+PY
+
+vgate_run 07 -- \
+    --screen '$RUN_DIR/screen-07' \
+    --via-virtio \
+    --cvc-file '$RUN_DIR/unicode-share' \
+    --script '$RUN_DIR/script-07.txt' \
+    --input-chords 'ctrl-shift-s,backspace,backspace,backspace,backspace,backspace,backspace,backspace,backspace,backspace,backspace,backspace,U,N,I,C,O,D,E,.,P,D,F,return' \
+    --input-chords-after 'goedit: present' \
+    --script2 '$RUN_DIR/script2-07.txt' \
+    --script2-after 'edit: export pdf /host/UNICODE.PDF' \
+    --pointer-virtio '80,95,d;120,95;185,95,u' \
+    --pointer-virtio-after 'goreader: ready' \
+    --input-string 'cq' \
+    --input-string-after 'goreader: select n=17' \
+    --script3 '$RUN_DIR/script3-07.txt' \
+    --script3-after 'goreader: copy text/plain n=17' \
+    --script-expect 'rx-unicode-copy-ok' --timeout 240
+
+vgate_assert 07 serial-contains 'exec: loaded GOEDIT.ELF'
+vgate_assert 07 serial-contains 'goedit: read /host/UNISEED.TXT n=18'
+vgate_assert 07 serial-contains 'edit: export pdf /host/UNICODE.PDF pages=1 bytes='
+vgate_assert 07 serial-contains ' subs=0'
+vgate_assert 07 serial-absent 'edit: export refused'
+vgate_assert 07 serial-contains 'exec: loaded GOREADER.ELF'
+vgate_assert 07 serial-contains 'goreader: loaded UNICODE.PDF pages=1 816x1056 bytes='
+vgate_assert 07 serial-contains 'goreader: ready'
+vgate_assert 07 serial-contains 'goreader: select n=17'
+vgate_assert 07 serial-contains 'goreader: copy text/plain n=17'
+vgate_assert 07 serial-contains 'clip: U é Γ ש ح あ'
+vgate_assert 07 serial-contains 'rx-unicode-copy-ok'
+vgate_assert 07 serial-absent 'goreader: refuse'
+vgate_assert 07 serial-absent '[EXC] parking:'
+vgate_assert 07 serial-absent 'exited status=139'
+
+vgate_assert 07 python <<'PY'
+import os, sys
+
+rd = os.environ["RUN_DIR"]
+ushare = os.path.join(rd, "unicode-share")
+path = os.path.join(ushare, "UNICODE.PDF")
+if not os.path.exists(path):
+    sys.exit("UNICODE.PDF never landed on the run share")
+data = open(path, "rb").read()
+for name in (b"/uni00E9", b"/uni0393", b"/uni05E9", b"/uni062D", b"/uni3042"):
+    if name not in data:
+        sys.exit("exported PDF lacks Type3 Unicode glyph name " + repr(name))
+for clean in ("GOREADER.POS", "WINDOWS.SAV", "SESSION.TABS"):
+    p = os.path.join(ushare, clean)
+    if os.path.exists(p):
+        os.unlink(p)
+print("go-reader 07: Unicode export carries uniXXXX names; clipboard round trip matched")
+PY
