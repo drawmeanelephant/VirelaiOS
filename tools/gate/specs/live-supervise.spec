@@ -19,14 +19,15 @@ vgate_setup_python <<'PY'
 import os, shutil, subprocess
 from pathlib import Path
 subprocess.run(["bash", "tools/go/build-svfixture.sh"], check=True)
-for script in ("build-init.sh", "build-gotabwm.sh", "build-goset.sh"):
+for script in ("build-init.sh", "build-gotabwm.sh", "build-goset.sh",
+               "build-gohttpd.sh", "build-flintd.sh", "build-gotop.sh"):
     subprocess.run(["bash", "tools/go/" + script], check=True)
 share = Path(os.environ["RUN_DIR"]) / "share"
 share.joinpath("SETTINGS.TXT").write_text("#v2\nwm=none\n")
 for name in ("SVFIX.ELF", "SVFIXCH.ELF", "SVFIXNV.ELF", "SVFIXMEM.ELF", "SVFIXCPU.ELF"):
     shutil.copyfile(".build/go/SVFIX.ELF", share / name)
 print("staged fresh pinned-fork supervisor, child names, and uncooperative resource fixtures")
-for name in ("INIT", "GOTABWM", "GOSET"):
+for name in ("INIT", "GOTABWM", "GOSET", "GOHTTPD", "FLINTD", "GOTOP"):
     shutil.copyfile(".build/go/" + name + ".ELF", share / (name + ".ELF"))
 subprocess.run(["python3", "tests/fixtures/init/boot/native.py", str(share)], check=True)
 PY
@@ -530,4 +531,151 @@ for stem, service in (("SVFIXMEM", "memuncoop"), ("SVFIXCPU", "cpuuncoop")):
         crash_path.unlink()
 print("resource leg: memory 140 then live CPU handoff, 3 starts each, 2 restarts each, bounded tails")
 
+PY
+# M225a (#4109): measure each shipped network service alone. The boot starts
+# seat-only, captures the quiet resources baseline, then reloads exactly one
+# service into the live manifest. The post-listen resources read happens
+# BEFORE GOTOP.ELF is exec'd, so the task/table delta belongs to the service;
+# GOTOP's rows are the sys_procs v2 resident-memory evidence.
+vgate_assert resource3 python <<'PY'
+import json, os
+from pathlib import Path
+share = Path(os.environ["VG_SHARE"])
+(share / "SETTINGS.TXT").write_text("#v2\nwm=gotabwm\ninit=on\n")
+(share / "SESSION.TABS").write_bytes(bytes([2, 0, 0, 1, 0, 0]))
+(share / "INIT").mkdir(exist_ok=True)
+(share / "FLINT/streams").mkdir(parents=True, exist_ok=True)
+restart = {"restart": "on-failure", "backoff_base_s": 2, "backoff_cap_s": 16,
+    "max_restarts": 32, "window": 300}
+seat = {"name": "seat", "argv": ["GOTABWM.ELF"], "restart": {"restart": "never"}, "class": "boot"}
+def service_rows(binary):
+    if binary == "GOHTTPD.ELF":
+        return {"name": "httpd", "argv": [binary], "restart": restart,
+            "requires": ["seat"], "class": "on-demand", "enabled": True,
+            "caps": ["file", "net"]}
+    return {"name": "flintd", "argv": [binary, "--advertise=flint"], "restart": restart,
+        "requires": ["seat"], "class": "on-demand", "enabled": True,
+        "caps": ["file", "net", "net-mdns"]}
+(share / "INIT/SERVICES.JSON").write_text(json.dumps({"version": 1, "services": [seat]}))
+(share / "INIT/HTTPD.JSON").write_text(json.dumps({"version": 1, "services": [seat, service_rows("GOHTTPD.ELF")]}))
+(share / "INIT/FLINTD.JSON").write_text(json.dumps({"version": 1, "services": [seat, service_rows("FLINTD.ELF")]}))
+print("measurement manifests staged: seat-only baseline, single-service reloads")
+PY
+
+vgate_file measure-net.txt <<'EOF'
+net ip 10.0.0.1
+EOF
+vgate_file measure-http-enable.txt <<'EOF'
+resources
+vf rm INIT/SERVICES.JSON
+vf mv INIT/HTTPD.JSON INIT/SERVICES.JSON
+EOF
+vgate_file measure-http-observe.txt <<'EOF'
+tasks
+resources
+exec GOTOP.ELF
+EOF
+vgate_file measure-flint-enable.txt <<'EOF'
+resources
+vf rm INIT/SERVICES.JSON
+vf mv INIT/FLINTD.JSON INIT/SERVICES.JSON
+EOF
+vgate_file measure-flint-observe.txt <<'EOF'
+tasks
+resources
+exec GOTOP.ELF
+EOF
+
+vgate_run measure-http -- --screen '$RUN_DIR/screen-measure-http' --net '$RUN_DIR/cap-measure-http.bin' --net-arp-respond 10.0.0.2 \
+    --script '$RUN_DIR/measure-net.txt' \
+    --script2 '$RUN_DIR/measure-http-enable.txt' --script2-after 'init: seated' \
+    --script3 '$RUN_DIR/measure-http-observe.txt' --script3-after 'httpd: listening on port 8080' \
+    --script-expect 'top: ready' --script-expect-tail 5 --timeout 90
+vgate_assert measure-http serial-contains 'init: manifest ok n=1'
+vgate_assert measure-http serial-contains 'init: seated'
+vgate_assert measure-http serial-contains 'init: reload applied'
+vgate_assert measure-http serial-contains 'svc: start name=httpd '
+vgate_assert measure-http serial-contains 'httpd: listening on port 8080'
+vgate_assert measure-http serial-contains 'top: ready'
+vgate_assert measure-http serial-absent 'init: reload refuse task-budget'
+vgate_assert measure-http serial-absent 'svc: backoff name=httpd'
+vgate_assert measure-http serial-absent 'fatal error:'
+vgate_assert measure-http python <<'PY'
+import json, os, re
+from pathlib import Path
+serial = Path(os.environ["VG_SER"]).read_text(errors="replace")
+tasks = [int(x) for x in re.findall(r"resources: tasks=(\d+)/64 zombies=\d+", serial)]
+tables = [int(x) for x in re.findall(r"resources: tables=(\d+)/512", serial)]
+assert len(tasks) >= 2 and len(tables) >= 2, ("resources samples", tasks, tables)
+base_tasks, live_tasks = tasks[0], tasks[1]
+base_tables, live_tables = tables[0], tables[1]
+row = re.search(r"top: row pid=\d+ name=GOHTTPD\.ELF state=running cpu=\d+ cpux10=\d+ mem=(\d+)", serial)
+assert row, "GOHTTPD.ELF sys_procs v2 row absent"
+mem_bytes = int(row.group(1))
+mem_pages = (mem_bytes + 4095) // 4096
+thread_rows = len(re.findall(r"(?m)^  GOHTTPD\.ELF\s+saves=", serial))
+task_cost = 1 + thread_rows
+pool_delta = live_tasks - base_tasks
+table_cost = live_tables - base_tables
+assert 3 <= task_cost <= 8, ("httpd service tasks", task_cost, thread_rows)
+assert task_cost == pool_delta, ("httpd task accounting", task_cost, pool_delta)
+assert mem_pages > 0, "httpd resident pages"
+assert 10 <= table_cost <= 40, ("httpd table delta", table_cost, tables)
+suffix = os.environ.get("VIRELAI_GATE_SUFFIX", "")
+report = ("service=GOHTTPD.ELF tasks=%d thread_rows=%d resident_pages=%d mem_bytes=%d table_pages=%d "
+    "task_pool_delta=%d base_tasks=%d live_tasks=%d base_tables=%d live_tables=%d\n" %
+    (task_cost, thread_rows, mem_pages, mem_bytes, table_cost, pool_delta, base_tasks, live_tasks, base_tables, live_tables))
+Path("artifacts", "live-supervise-measure-httpd" + suffix + ".txt").write_text(report)
+print(report, end="")
+# Reset the share for the FLINTD-only boot before any later assertion can fail.
+share = Path(os.environ["VG_SHARE"])
+m = json.loads((share / "INIT/SERVICES.JSON").read_text())
+m["services"] = [row for row in m["services"] if row["name"] == "seat"]
+(share / "INIT/SERVICES.JSON").write_text(json.dumps(m))
+(share / "SESSION.TABS").write_bytes(bytes([2, 0, 0, 1, 0, 0]))
+for rel in ("CRASH/GOHTTPD.TXT", "CRASH/FLINTD.TXT", "WINDOWS.SAV"):
+    (share / rel).unlink(missing_ok=True)
+PY
+
+vgate_run measure-flint -- --screen '$RUN_DIR/screen-measure-flint' --net '$RUN_DIR/cap-measure-flint.bin' --net-arp-respond 10.0.0.2 \
+    --script '$RUN_DIR/measure-net.txt' \
+    --script2 '$RUN_DIR/measure-flint-enable.txt' --script2-after 'init: seated' \
+    --script3 '$RUN_DIR/measure-flint-observe.txt' --script3-after 'flintd: listening port=4748' \
+    --script-expect 'top: ready' --script-expect-tail 5 --timeout 90
+vgate_assert measure-flint serial-contains 'init: manifest ok n=1'
+vgate_assert measure-flint serial-contains 'init: seated'
+vgate_assert measure-flint serial-contains 'init: reload applied'
+vgate_assert measure-flint serial-contains 'svc: start name=flintd '
+vgate_assert measure-flint serial-contains 'flintd: listening port=4748'
+vgate_assert measure-flint serial-contains 'top: ready'
+vgate_assert measure-flint serial-absent 'init: reload refuse task-budget'
+vgate_assert measure-flint serial-absent 'svc: backoff name=flintd'
+vgate_assert measure-flint serial-absent 'fatal error:'
+vgate_assert measure-flint python <<'PY'
+import os, re
+from pathlib import Path
+serial = Path(os.environ["VG_SER"]).read_text(errors="replace")
+tasks = [int(x) for x in re.findall(r"resources: tasks=(\d+)/64 zombies=\d+", serial)]
+tables = [int(x) for x in re.findall(r"resources: tables=(\d+)/512", serial)]
+assert len(tasks) >= 2 and len(tables) >= 2, ("resources samples", tasks, tables)
+base_tasks, live_tasks = tasks[0], tasks[1]
+base_tables, live_tables = tables[0], tables[1]
+row = re.search(r"top: row pid=\d+ name=FLINTD\.ELF state=running cpu=\d+ cpux10=\d+ mem=(\d+)", serial)
+assert row, "FLINTD.ELF sys_procs v2 row absent"
+mem_bytes = int(row.group(1))
+mem_pages = (mem_bytes + 4095) // 4096
+thread_rows = len(re.findall(r"(?m)^  FLINTD\.ELF\s+saves=", serial))
+task_cost = 1 + thread_rows
+pool_delta = live_tasks - base_tasks
+table_cost = live_tables - base_tables
+assert 3 <= task_cost <= 10, ("flintd service tasks", task_cost, thread_rows)
+assert task_cost == pool_delta, ("flintd task accounting", task_cost, pool_delta)
+assert mem_pages > 0, "flintd resident pages"
+assert 10 <= table_cost <= 48, ("flintd table delta", table_cost, tables)
+suffix = os.environ.get("VIRELAI_GATE_SUFFIX", "")
+report = ("service=FLINTD.ELF tasks=%d thread_rows=%d resident_pages=%d mem_bytes=%d table_pages=%d "
+    "task_pool_delta=%d base_tasks=%d live_tasks=%d base_tables=%d live_tables=%d\n" %
+    (task_cost, thread_rows, mem_pages, mem_bytes, table_cost, pool_delta, base_tasks, live_tasks, base_tables, live_tables))
+Path("artifacts", "live-supervise-measure-flintd" + suffix + ".txt").write_text(report)
+print(report, end="")
 PY
