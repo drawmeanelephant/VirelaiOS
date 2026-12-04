@@ -211,6 +211,13 @@ pub const ObjectKey = struct {
         return out;
     }
 
+    /// Canonical socket key: the full little-endian generation-tagged handle.
+    /// The handle's generation bits also travel in the record's generation
+    /// field; this key is the handle value exactly as minted.
+    pub fn socket(handle: u64) ObjectKey {
+        return fromU64(handle);
+    }
+
     /// Canonical file key: filesystem id u64 LE followed by inode u64 LE.
     pub fn file(filesystem: u64, inode: u64) ObjectKey {
         var out = ObjectKey.empty();

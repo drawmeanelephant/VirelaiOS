@@ -2,7 +2,9 @@
 
 - Date: 2026-11-25; amended 2026-11-26 after independent review of #3978;
   amended 2026-11-30 by card #4005 to freeze the envelope taxonomy;
-  amended 2026-12-02 by card #4034 with measured self-cost evidence
+  amended 2026-12-02 by card #4034 with measured self-cost evidence;
+  amended 2026-12-03 by card #4093 with the #4092 per-object identity lanes,
+  revised 2026-12-04 after independent review of #4125
 - Status: **Proposed** — the audit behavior as a whole is not accepted yet.
   Card **#3979** covers only the first mechanical scaffold slice; card
   **#4034** adds measured evidence for D7's self-cost slice without accepting
@@ -230,6 +232,186 @@ atomically with the mutation, replacing rename is not wired for that
 backend. If a later object type genuinely involves multiple audited
 objects, it emits one fixed-size record per object; readers use the global
 sequence and shared actor/authority to correlate them.
+
+#### D3b. Per-object identity lanes (card #4093 amendment)
+
+This section pins the identities the #4092 writer cards may use. It does not
+wire any decision site itself. "Wired" below means the backend/type has enough
+identity evidence for cards #4094 or #4095 to wire it; "refused" means the audit lane
+must omit that backend until a future amendment supplies the missing identity.
+The plane column names where an allowed outcome lands. Denied outcomes follow
+the routing rule below, never this column.
+
+| Type or backend | Plane | Canonical object key | Generation | Verbs and status |
+|---|---|---|---|---|
+| VirtioFS/FUSE file | durable | 16 bytes: filesystem id u64 LE, then inode u64 LE | the generation in the `fuse_entry_out` of the CREATE reply, or of the MKNOD fallback reply, for the node that request created | `create` only, and only where the decision site consumes that reply and its generation is nonzero; `destroy`, non-replacing `rename`, and replacing `rename` are refused as explained below |
+| VLFS file | durable | — | — | refused: inode numbers are u32 table indices freed for reuse and VLFS has no per-inode generation; the write transaction sequence is not object identity |
+| custom-virtio host-channel file | durable | — | — | refused: STAT v3 carries timestamps and allocated bytes but no object id or generation, and the metadata adapter honestly reports inode 0 as absent identity |
+| kernel settings key | durable | exact key bytes, 1–32 bytes, zero-padded in the fixed key field | the boot-local u64 kernel-settings commit counter value assigned to the accepted commit | `commit` |
+| socket | lifecycle | full 8-byte handle exactly as `socket_core` minted it, little-endian | the handle's bits above `socket_core.slot_bits`; the core never mints generation 0 | `bind` and `listen` on a listener slot, `connect` and `accept` on a connection slot, `close` on either; the DNS transaction seat and unmintable slots are refused |
+| grant-row write | authority | machine singleton: empty object key | 0 because this is the machine grant-policy singleton, not a reusable object instance | `grant`, `revoke` |
+| measured-exec image | authority | content object key: the 32-byte SHA-256 digest of the measured raw image | 0 because the digest is content-addressed identity | `measure` and `execute`, only with a present measurement |
+
+Outcome routing (D4/D5):
+
+| Lane | allowed | failed | denied |
+|---|---|---|---|
+| file create, settings commit | durable | no record | no record: creation and open-time denials name the containing namespace under the creation-denial rule |
+| socket | lifecycle | no record: no socket-core failure names a minted socket | `close` of a live handle goes to the denial plane with the same verb and handle; refused `bind`, `listen`, `connect`, and `accept` mint nothing and are not socket records |
+| grant-row write | authority | authority: an authorized write the table refused | denial plane, same `grant`/`revoke` verb, machine singleton |
+| measured-exec image | authority | no record: a load failure after the decision is not an authority decision | `execute` goes to the denial plane with the same verb and digest; `measure` is never denied |
+
+A denied outcome never enters the authority, lifecycle, or durable planes. That
+is D4/D5's containment rule, and the journal core enforces it for every writer,
+not only the typed helpers: a denied input addressed to any other plane is
+refused as an invalid envelope before it takes a sequence. The typed helpers
+route a denial to the denial plane with the lane's own verb and the object the
+decision proved. D3a lets the denial plane carry any object kind and verb, so no
+identity is dropped or invented: a refused grant write names the machine
+singleton, a refused execute names its image digest, and a refused close names
+the live handle. D5's coalescing identity includes the object, so an identical
+denial flood collapses into one summary up to the series budget and is then
+suppressed. Denials against distinct objects are distinct series, and they can
+overwrite only other denials. Card #4095's "authority-plane grant/revoke records
+… (allowed and refused)" is read through this rule: a refused row write is a
+denial-plane record, not an authority-plane one.
+
+File details:
+
+- The filesystem id in a file key is the mount/backend discriminator already
+  carried by `fs_metadata.Identity`; it is not a stable cross-boot or cross-host
+  identity. FUSE generation is therefore required only to be reuse-resistant
+  within the boot/journal epoch named by the generation rule above.
+- Create is the only file verb a current backend can bind to object identity.
+  The CREATE request is exclusive (`O_CREAT|O_EXCL`), and its reply carries the
+  created node's id and generation as the result of that same request. The MKNOD
+  fallback is the server's exclusive primitive and returns the same entry. That
+  reply, as `virtio_fs.zig` `pin_create` decodes it, is the only acceptable
+  identity source for a create record; a generation from any LOOKUP is not. A
+  zero generation is absent identity evidence: the create is then unrecorded,
+  not recorded with a default. Whether Apple's Virtualization.framework server
+  returns a nonzero generation has not been observed. Card #4094 observes it,
+  and if the generation is zero, VirtioFS has no file lane at all.
+- Delete and non-replacing rename are refused on VirtioFS. `pin_remove`
+  classifies the entry with an advisory LOOKUP that it immediately FORGETs
+  (`probe_locked`), then sends UNLINK or RMDIR by parent and name. `pin_rename`
+  sends RENAME or RENAME2 by parent and name pairs. No request carries an
+  expected child identity, and no reply returns the affected child's identity.
+  The guest `fs_lock` serializes only guest requests: the share is a read-write
+  `VZSingleDirectoryShare` over a host directory
+  (`host/vm-runner/Sources/VMRunner/main.swift`) that host processes can change
+  directly. Between the probe and the mutation, the name can come to denote a
+  different inode, and `RENAME_NOREPLACE` protects only the destination name,
+  not the source's identity. A LOOKUP generation therefore names what the name
+  meant at probe time, not the object the server unlinked or renamed. The
+  earlier wording of this amendment, which allowed these verbs inside "the same
+  serialized backend mutation critical section", is withdrawn: the guest
+  critical section does not exclude host-side writers. Wiring either verb needs
+  a host-side guarantee that binds the affected object to the mutation: an
+  identity-conditioned unlink or rename, a reply that returns the affected node
+  id and generation, or a pinned host contract that nothing outside the guest
+  mutates the share. None exists today.
+- Replacing rename is refused for the same reason, and FUSE rename also has no
+  identity-conditioned or victim-identity-returning primitive, so it cannot
+  prove the surviving object or the object it replaces. If a future backend can
+  prove both atomically, it emits one `rename` record for the surviving object
+  and one `destroy` record for the replaced object, correlated by sequence
+  adjacency and shared actor/authority. VLFS and the custom-virtio host channel
+  are refused for all file-object verbs until they gain per-object generation;
+  transaction numbers, paths, timestamps, and synthesized inode 0 are not
+  substitutes.
+- Consequences for the dependent cards: the typed seam offers file `create`
+  only, and the coverage predicate does not cover durable `(file, destroy)` or
+  `(file, rename)`. Card #4094's live-fs audit leg asserts a create record with
+  its generation, and asserts that rename and delete on `/host` write no durable
+  record; that card does not re-decide this row. Every app save is a replacing
+  rename, so no current backend audits saves, and card #4096's acceptance names
+  that gap.
+
+Settings details:
+
+- The settings commit counter is one kernel-owned boot-local u64 counter,
+  starting at zero and incremented once before every accepted kernel settings
+  commit, so the first commit's generation is 1. The counter never wraps; in
+  the unreachable exhaustion case the commit is refused instead. It need not be
+  per-key and need not persist across boots because reuse resistance is scoped
+  by the boot/journal epoch.
+- EL0 settings changes are writes to `SETTINGS.TXT` and are audited, if at all,
+  as file-object mutations. They are not `settings_key` commits: no kernel
+  settings object with the commit counter made the mutation.
+- `/host/APPLOG`, `/host/CRASH`, `/host/AGENT/AUDIT`, and the ASSIST/AUDIT
+  diagnostic lanes remain excluded from file-mutation audit under D1; card #4094's
+  filters do not make them settings objects either.
+
+Socket details:
+
+- The object key is the whole handle exactly as minted, while the generation
+  field repeats the handle's generation bits. The repetition is deliberate:
+  readers can compare generations without knowing the current slot-bit layout.
+  The writer derives both from `socket_core` (`slot_bits`, `slot_mask`, and the
+  slot map) rather than restating them. A handle with generation 0 is malformed
+  input because the core never mints one.
+- The verb must name a slot the core mints for it. `bind` and `listen` name a
+  listener slot (`0..listener_limit`). `connect` names an active-open
+  connection. `accept` names the child connection that a successful
+  `Core.accept` returned, never the listener. `close` names the listener or
+  connection being destroyed, including an owner-death close. Connection slots
+  are `conn_slot_base..conn_slot_base + conn_limit`; every other slot is either
+  unmintable by the core or socket_native's DNS transaction seat. The DNS seat
+  is not a socket object in this lane, because card #4095 excludes DNS query
+  audit.
+- Only a successful transition is a lifecycle record. A socket-core failure on
+  these transitions either mints nothing (argument, capacity, clock,
+  would-block, or unsupported errors) or rejects a handle that names no live
+  socket, so `failed` has no record. A refused accept mints no
+  child for the caller, and refused bind, listen, and connect precede any socket
+  object, so under the creation-denial rule they are not socket records; if a
+  decision site records them, they name the network namespace. The one denial
+  that names a minted socket is a refused `close`: `Core.close` checks that the
+  handle names a live listener or connection before the owner check refuses, so
+  that record carries the handle on the denial plane.
+
+Grant-row and measured-exec details:
+
+- The frozen taxonomy has no grant-row object kind, and the grant model has no
+  compact reuse-safe row id or revision. A row name, line number, or SHA binding
+  is policy content/provenance, not object identity. The audited object for a
+  slot-89 row write is therefore the machine-scoped grant-policy singleton; the
+  compact authority field still names the permission/seat/invariant basis for
+  the decision. This choice does not claim stable row provenance, which remains
+  the future extension named in D3. For this amendment the verb is deliberately coarse:
+  `grant` is a row write whose resulting word set is nonzero, `revoke` is a row
+  write whose resulting word set is empty. The fixed record does not encode the
+  row's name, digest, scope, or word diff; those remain policy content rather
+  than identity or charge.
+- The writer input carries measurement presence explicitly. An absent or failed
+  measurement is a missing digest, not a digest value, and the writer refuses it
+  before anything is written, for `measure` and for allowed or denied `execute`.
+  The writer also refuses the exec path's all-zero missing-measurement sentinel
+  (`exec.zig` `pending_digest`), so the sentinel can never be serialized as
+  content identity. An unmeasured execute decision therefore has no record in
+  this lane. `measure` records only a successful measurement and is never
+  denied. `execute` records the allowed decision on the authority plane or the
+  denied one on the denial plane. The image is a
+  `content` object rather than the process because the digest exists before a
+  child process exists — and also on a denial path where no child ever exists.
+  Actor and owner principal tokens carry which process/system principal
+  requested or owns the execution decision; they are not part of the image
+  object's identity.
+
+Window, clipboard/drag, and machine lifecycle lanes stay unwired in this arc. The
+machine singleton may still be the object of authority or denial decisions, but
+that is not a machine-lifecycle lane.
+
+The coverage predicate is exact for this amendment, including the result:
+durable `(file, create)` and `(settings_key, commit)` when allowed; lifecycle
+socket `(bind, listen, connect, accept, close)` when allowed, in addition to
+process create/exit; authority `(machine, grant)` and `(machine, revoke)` when
+allowed or failed, and `(content, measure)` and `(content, execute)` when
+allowed; plus the outcome-shaped denial plane, where every denied outcome is an
+event. No denied outcome is covered on any other plane. It does not cover file
+`destroy` or `rename`, arbitrary authority `authorize` records, window/input
+routing, clipboard, or machine lifecycle triples.
 
 #### D3a. Frozen envelope taxonomy (card #4005 amendment)
 

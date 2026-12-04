@@ -19,9 +19,21 @@ pub fn applies(record: *const audit_envelope.Record) bool {
     return record.plane == .denial and record.result == .denied;
 }
 
-/// The conservative event-coverage predicate for hot-path non-event filtering.
-/// The current audited lanes are process lifecycle create/exit, authority
-/// authorize/grant/revoke transitions, and denied denial-plane outcomes. An
+/// ADR 0062 D4/D5 containment: a denied outcome is admitted only into the
+/// denial plane, so denial noise can never overwrite authority/grant,
+/// lifecycle, durable, or routing evidence. The journal core enforces this
+/// for every writer, not only the typed lane helpers.
+pub fn planeAdmits(plane: audit_envelope.Plane, result: audit_envelope.Result) bool {
+    return result != .denied or plane == .denial;
+}
+
+/// The event-coverage predicate for hot-path non-event filtering. Covered
+/// tuples are exactly the lanes named by ADR 0062 D3b: allowed or failed
+/// machine grant/revoke and allowed content measure/execute authority
+/// decisions, process lifecycle create/exit, allowed socket
+/// bind/listen/connect/accept/close, allowed file create, and allowed
+/// settings-key commit. The denial plane remains outcome-shaped rather than
+/// triple-shaped: a denied outcome is an event there and nowhere else. An
 /// allowed input/window route is the representative non-event: filtering it
 /// must never write a journal record.
 pub fn coversEvent(
@@ -30,11 +42,25 @@ pub fn coversEvent(
     verb: audit_envelope.Verb,
     result: audit_envelope.Result,
 ) bool {
+    if (!planeAdmits(plane, result)) return false;
     return switch (plane) {
-        .authority => verb == .authorize or verb == .grant or verb == .revoke,
+        .authority => switch (object_kind) {
+            .machine => verb == .grant or verb == .revoke,
+            .content => result == .allowed and (verb == .measure or verb == .execute),
+            else => false,
+        },
         .denial => result == .denied,
-        .lifecycle => object_kind == .process and (verb == .create or verb == .exit),
-        .durable, .input_window => false,
+        .lifecycle => switch (object_kind) {
+            .process => verb == .create or verb == .exit,
+            .socket => result == .allowed and (verb == .bind or verb == .listen or verb == .connect or verb == .accept or verb == .close),
+            else => false,
+        },
+        .durable => result == .allowed and switch (object_kind) {
+            .file => verb == .create,
+            .settings_key => verb == .commit,
+            else => false,
+        },
+        .input_window => false,
     };
 }
 
