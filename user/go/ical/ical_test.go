@@ -477,6 +477,119 @@ func TestMalformedStructureRefuses(t *testing.T) {
 	}
 }
 
+func TestEmptyMalformedParametersRefuse(t *testing.T) {
+	start := "DTSTART:20270618T100000Z\r\n"
+	structural := []struct {
+		name string
+		doc  string
+	}{
+		{"empty-param-begin-vevent", "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN;:VEVENT\r\n" + start + "END:VEVENT\r\nEND:VCALENDAR\r\n"},
+		{"empty-param-end-vevent", "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n" + start + "END;:VEVENT\r\nEND:VCALENDAR\r\n"},
+		{"empty-param-begin-vcalendar", "BEGIN;:VCALENDAR\r\nVERSION:2.0\r\n" + evt(start) + "END:VCALENDAR\r\n"},
+		{"empty-param-end-vcalendar", "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n" + evt(start) + "END;:VCALENDAR\r\n"},
+		{"double-semi-begin-vevent", "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN;;X-P=1:VEVENT\r\n" + start + "END:VEVENT\r\nEND:VCALENDAR\r\n"},
+	}
+	for _, c := range structural {
+		r, ok := Parse([]byte(c.doc))
+		if !ok || r.Total != 1 || len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != "structure" {
+			t.Errorf("%s: r=%+v ok=%v, want one structure refusal", c.name, r, ok)
+		}
+	}
+
+	r, ok := Parse([]byte(cal(evt("DTSTART;:20270618T100000Z\r\n"))))
+	if !ok || r.Total != 1 || len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != "lexical" {
+		t.Errorf("empty-param-dtstart: r=%+v ok=%v, want one lexical refusal", r, ok)
+	}
+}
+
+func TestStrictCRLFLineLexer(t *testing.T) {
+	valid := cal(evt("DTSTART:20270618T100000Z\r\nSUMMARY:line\r\n"))
+	r, ok := Parse([]byte(valid))
+	if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 {
+		t.Fatalf("CRLF control: r=%+v ok=%v", r, ok)
+	}
+
+	cases := []struct {
+		name string
+		doc  string
+	}{
+		{"lf-only", strings.ReplaceAll(valid, "\r\n", "\n")},
+		{"mixed-crlf-lf", strings.Replace(valid, "SUMMARY:line\r\n", "SUMMARY:line\n", 1)},
+		{"lf-folded-dtstart", "BEGIN:VCALENDAR\nVERSION:2.0\nBEGIN:VEVENT\nDTSTART:20270618T1000\n 00Z\nEND:VEVENT\nEND:VCALENDAR\n"},
+		{"extra-cr-before-crlf-on-dtstart", strings.Replace(valid, "DTSTART:20270618T100000Z\r\n", "DTSTART:20270618T100000Z\r\r\n", 1)},
+		{"extra-cr-before-crlf-on-begin", strings.Replace(valid, "BEGIN:VEVENT\r\n", "BEGIN:VEVENT\r\r\n", 1)},
+		{"final-line-cr-no-lf", strings.TrimSuffix(valid, "\r\n") + "\r"},
+		{"final-line-no-break", strings.TrimSuffix(valid, "\r\n")},
+	}
+	for _, c := range cases {
+		r, ok := Parse([]byte(c.doc))
+		if !ok || r.Total != 1 || len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != "lexical" {
+			t.Errorf("%s: r=%+v ok=%v, want one lexical refusal", c.name, r, ok)
+		}
+	}
+}
+
+func TestRRULEOrdinalDigitArityIsExact(t *testing.T) {
+	refused := []struct {
+		name  string
+		start string
+		rule  string
+	}{
+		{"byday-pos001-overlong", "20270104T100000Z", "BYDAY=001MO"},
+		{"byday-pos0001-overlong", "20270104T100000Z", "BYDAY=0001MO"},
+		{"byday-plus001-overlong", "20270104T100000Z", "BYDAY=+001MO"},
+		{"byday-neg001-overlong", "20270125T100000Z", "BYDAY=-001MO"},
+		{"bymd-pos001-overlong", "20270101T100000Z", "BYMONTHDAY=001"},
+		{"bymd-pos0001-overlong", "20270101T100000Z", "BYMONTHDAY=0001"},
+		{"bymd-plus001-overlong", "20270101T100000Z", "BYMONTHDAY=+001"},
+		{"bymd-neg001-overlong", "20270131T100000Z", "BYMONTHDAY=-001"},
+	}
+	for _, c := range refused {
+		doc := cal(evt("DTSTART:" + c.start + "\r\nRRULE:FREQ=MONTHLY;" + c.rule + "\r\n"))
+		r, ok := Parse([]byte(doc))
+		if !ok || len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != "rrule" {
+			t.Errorf("%s: events=%d refusals=%+v ok=%v, want rrule refusal", c.name, len(r.Events), r.Refusals, ok)
+		}
+	}
+
+	accepted := []struct {
+		start string
+		rule  string
+	}{
+		{"20270104T100000Z", "BYDAY=1MO"},
+		{"20270104T100000Z", "BYDAY=01MO"},
+		{"20270125T100000Z", "BYDAY=-1MO"},
+		{"20270101T100000Z", "BYMONTHDAY=1"},
+		{"20270101T100000Z", "BYMONTHDAY=01"},
+		{"20270131T100000Z", "BYMONTHDAY=-1"},
+	}
+	for _, c := range accepted {
+		doc := cal(evt("DTSTART:" + c.start + "\r\nRRULE:FREQ=MONTHLY;" + c.rule + "\r\n"))
+		r, ok := Parse([]byte(doc))
+		if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 {
+			t.Errorf("grammatical ordinal %s: r=%+v ok=%v, want accepted", c.rule, r, ok)
+		}
+	}
+}
+
+func TestPropertyNameCaseFoldingIsASCIIOnly(t *testing.T) {
+	r, ok := Parse([]byte(cal(evt("dtstart:20270618T100000Z\r\nsummary:lower ascii\r\n"))))
+	if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 || r.Events[0].Summary != "lower ascii" {
+		t.Fatalf("ASCII lowercase property names: r=%+v ok=%v", r, ok)
+	}
+
+	for _, line := range []string{
+		"dtſtart:20270618T100000Z",
+		"DTſTART:20270618T100000Z",
+		"DTSTART;TZID=America/New_York;X-ſ=1:20270618T100000",
+	} {
+		r, ok := Parse([]byte(cal(evt(line + "\r\n"))))
+		if !ok || len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != "lexical" {
+			t.Errorf("%q: r=%+v ok=%v, want one lexical refusal", line, r, ok)
+		}
+	}
+}
+
 func TestDSTGapExDateDoesNotMatchValidPostTransitionWall(t *testing.T) {
 	doc := cal(evt(
 		"DTSTART;TZID=America/New_York:20270307T030000\r\n" +

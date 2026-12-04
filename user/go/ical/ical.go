@@ -110,6 +110,7 @@ type calendarObject struct {
 	refusals     []Refusal
 	why          string
 	structure    bool
+	lexical      bool
 	versionSeen  bool
 	calscaleSeen bool
 }
@@ -120,7 +121,7 @@ type calendarObject struct {
 // store. PRODID is occurrence-neutral exporter identity. Every other direct
 // property — including unknown calendar-level extensions — is ambiguous at
 // object scope and refuses the object's events as calendar-property.
-func (obj *calendarObject) parseCalendarProperty(name, params, value string) {
+func (obj *calendarObject) parseCalendarProperty(name string, params []parameter, value string) {
 	if obj.why != "" {
 		return
 	}
@@ -138,7 +139,7 @@ func (obj *calendarObject) parseCalendarProperty(name, params, value string) {
 		}
 		obj.versionSeen = true
 	case "CALSCALE":
-		if obj.calscaleSeen || hasValueParameter(params) || !strings.EqualFold(value, "GREGORIAN") {
+		if obj.calscaleSeen || hasValueParameter(params) || !asciiEqualFold(value, "GREGORIAN") {
 			obj.why = "calscale"
 		}
 		obj.calscaleSeen = true
@@ -155,6 +156,9 @@ func (obj *calendarObject) parseCalendarProperty(name, params, value string) {
 func (obj *calendarObject) refusalWhy() string {
 	if obj.structure {
 		return "structure"
+	}
+	if obj.lexical {
+		return "lexical"
 	}
 	if obj.why != "" {
 		return obj.why
@@ -250,6 +254,7 @@ func ParseInZone(b []byte, local clockfmt.Zone) (Result, bool) {
 	var stack []string
 	var orphanStack []string
 	streamStructure := false
+	streamLexical := false
 	var cur *Event
 	var curSeen map[string]bool
 
@@ -280,11 +285,35 @@ func ParseInZone(b []byte, local clockfmt.Zone) (Result, bool) {
 		curSeen = nil
 	}
 
-	for _, ln := range lines(b) {
-		name, params, value := prop(ln)
+	refuseCurrent := func(why string) {
+		if cur == nil {
+			return
+		}
+		obj.refusals = append(obj.refusals, Refusal{Why: why})
+		cur = nil
+		curSeen = nil
+	}
+	markLexical := func() {
+		if !inCal {
+			streamLexical = true
+			return
+		}
+		if len(stack) > 0 && stack[0] == "VEVENT" && cur != nil {
+			refuseCurrent("lexical")
+			return
+		}
+		obj.lexical = true
+	}
+
+	for _, input := range lines(b) {
+		cl := prop(input.text)
+		if input.bad || !cl.valid {
+			markLexical()
+		}
+		name, params, value := cl.name, cl.params, cl.value
 		switch name {
 		case "BEGIN":
-			component, exact := delimiterComponent(params, value)
+			component, exact := delimiterComponent(cl.paramsPresent, value)
 			if !exact {
 				if inCal {
 					obj.structure = true
@@ -337,7 +366,7 @@ func ParseInZone(b []byte, local clockfmt.Zone) (Result, bool) {
 			}
 			stack = append(stack, component)
 		case "END":
-			component, exact := delimiterComponent(params, value)
+			component, exact := delimiterComponent(cl.paramsPresent, value)
 			if !exact {
 				if inCal {
 					obj.structure = true
@@ -443,12 +472,16 @@ func ParseInZone(b []byte, local clockfmt.Zone) (Result, bool) {
 	if len(orphanStack) != 0 {
 		streamStructure = true
 	}
-	if streamStructure {
+	if streamStructure || streamLexical {
+		why := "lexical"
+		if streamStructure {
+			why = "structure"
+		}
 		n := len(r.Events) + len(r.Refusals)
 		r.Events = nil
 		r.Refusals = make([]Refusal, n)
 		for i := range r.Refusals {
-			r.Refusals[i].Why = "structure"
+			r.Refusals[i].Why = why
 		}
 	}
 	return r, r.Total > 0
@@ -460,7 +493,7 @@ func ParseInZone(b []byte, local clockfmt.Zone) (Result, bool) {
 // without entering the model, semantic shapes outside the bounded subset
 // name their refusal, and anything the census does not know refuses rather
 // than being dropped silently.
-func parseProp(ev *Event, name, params, value string, seen map[string]bool) string {
+func parseProp(ev *Event, name string, params []parameter, value string, seen map[string]bool) string {
 	duplicate := func() bool {
 		if seen[name] {
 			return true
@@ -511,7 +544,7 @@ func parseProp(ev *Event, name, params, value string, seen map[string]bool) stri
 		if hasValueParameter(params) {
 			return "status"
 		}
-		switch strings.ToUpper(value) {
+		switch asciiUpper(value) {
 		case "TENTATIVE", "CONFIRMED":
 			// Non-cancelling status is descriptive: the occurrence set is unchanged.
 		default:
@@ -521,7 +554,7 @@ func parseProp(ev *Event, name, params, value string, seen map[string]bool) stri
 		if duplicate() || hasValueParameter(params) {
 			return "x-virelai"
 		}
-		switch strings.ToUpper(strings.TrimSpace(value)) {
+		switch asciiUpper(strings.TrimSpace(value)) {
 		case "TRUE":
 			ev.Off = true
 		case "FALSE":
@@ -675,14 +708,14 @@ func parseRule(value string) (Rule, bool) {
 	seen := map[string]bool{}
 	for _, part := range strings.Split(value, ";") {
 		k, v, ok := strings.Cut(part, "=")
-		if !ok || k == "" || v == "" || seen[strings.ToUpper(k)] {
+		if !ok || k == "" || v == "" || seen[asciiUpper(k)] {
 			return Rule{}, false
 		}
-		k = strings.ToUpper(k)
+		k = asciiUpper(k)
 		seen[k] = true
 		switch k {
 		case "FREQ":
-			switch strings.ToUpper(v) {
+			switch asciiUpper(v) {
 			case "DAILY":
 				r.Freq = FreqDaily
 			case "WEEKLY":
@@ -739,7 +772,7 @@ func parseByDay(v string, r *Rule) bool {
 		daypart := tok[len(tok)-2:]
 		w := -1
 		for i, n := range weekdayNames {
-			if strings.EqualFold(daypart, n) {
+			if asciiEqualFold(daypart, n) {
 				w = i
 			}
 		}
@@ -757,7 +790,7 @@ func parseByDay(v string, r *Rule) bool {
 				prefix = prefix[1:]
 			}
 			n, ok := parseUint(prefix)
-			if !ok || n == 0 || n > 5 {
+			if !ok || len(prefix) > 2 || n == 0 || n > 5 {
 				return false
 			}
 			ord = sign * int(n)
@@ -796,7 +829,7 @@ func parseMonthDays(v string, r *Rule) bool {
 			tok = tok[1:]
 		}
 		n, ok := parseUint(tok)
-		if !ok || n == 0 || n > 31 {
+		if !ok || len(tok) > 2 || n == 0 || n > 31 {
 			return false
 		}
 		d := sign * int(n)
@@ -810,7 +843,7 @@ func parseMonthDays(v string, r *Rule) bool {
 }
 
 // parseExDates decodes one EXDATE property's comma-separated stamp list.
-func parseExDates(params, value string) ([]Stamp, bool) {
+func parseExDates(params []parameter, value string) ([]Stamp, bool) {
 	var out []Stamp
 	for _, v := range strings.Split(value, ",") {
 		st, why := stamp(params, v)
@@ -824,10 +857,9 @@ func parseExDates(params, value string) ([]Stamp, bool) {
 
 // valueParameter extracts the one VALUE parameter a bounded property may
 // carry. Duplicate VALUE parameters are ambiguous even when their values agree.
-func valueParameter(params string) (valueType string, present, duplicate bool) {
-	for _, p := range strings.Split(params, ";") {
-		k, v, _ := strings.Cut(p, "=")
-		if strings.ToUpper(k) != "VALUE" {
+func valueParameter(params []parameter) (valueType string, present, duplicate bool) {
+	for _, p := range params {
+		if p.name != "VALUE" {
 			continue
 		}
 		if present {
@@ -835,12 +867,14 @@ func valueParameter(params string) (valueType string, present, duplicate bool) {
 			continue
 		}
 		present = true
-		valueType = strings.ToUpper(v)
+		if len(p.values) == 1 && !p.values[0].quoted {
+			valueType = asciiUpper(p.values[0].text)
+		}
 	}
 	return valueType, present, duplicate
 }
 
-func hasValueParameter(params string) bool {
+func hasValueParameter(params []parameter) bool {
 	_, present, _ := valueParameter(params)
 	return present
 }
@@ -862,7 +896,7 @@ func stampRefusal(why, property string) string {
 // grammar. Leap-second value 60 is outside the bounded model and refuses —
 // it is never aliased onto the following minute. Unsupported or unknown
 // TZIDs name tzid; malformed digits name malformed.
-func stamp(params, value string) (Stamp, string) {
+func stamp(params []parameter, value string) (Stamp, string) {
 	tzid := ""
 	valueType, valueSeen, valueDuplicate := valueParameter(params)
 	if valueDuplicate {
@@ -871,16 +905,18 @@ func stamp(params, value string) (Stamp, string) {
 	if valueSeen && valueType != "DATE-TIME" && valueType != "DATE" {
 		return Stamp{}, "value"
 	}
-	for _, p := range strings.Split(params, ";") {
-		k, v, _ := strings.Cut(p, "=")
-		switch strings.ToUpper(k) {
-		case "":
-		case "TZID":
-			if tzid != "" || v == "" || !validTZID(v) {
-				return Stamp{}, "tzid"
-			}
-			tzid = v
+	for _, p := range params {
+		if p.name != "TZID" {
+			continue
 		}
+		if len(p.values) != 1 || p.values[0].quoted {
+			return Stamp{}, "tzid"
+		}
+		v := p.values[0].text
+		if tzid != "" || v == "" || !validTZID(v) {
+			return Stamp{}, "tzid"
+		}
+		tzid = v
 	}
 	if valueType == "DATE" {
 		if tzid != "" {
@@ -1186,61 +1222,19 @@ func escapeText(s string) (string, bool) {
 	return b.String(), true
 }
 
-// lines unfolds CRLF/LF content lines, resolving SP/TAB continuations.
-func lines(b []byte) []string {
-	raw := strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n")
-	out := make([]string, 0, len(raw))
-	for i, ln := range raw {
-		if i == len(raw)-1 && ln == "" {
-			continue
-		}
-		ln = strings.TrimSuffix(ln, "\r")
-		if len(ln) > 0 && (ln[0] == ' ' || ln[0] == '\t') && len(out) > 0 {
-			out[len(out)-1] += ln[1:]
-			continue
-		}
-		out = append(out, ln)
-	}
-	return out
-}
-
 // delimiterComponent reads the component token of a BEGIN/END line and
 // reports whether the line is exactly the structural production. Component
 // delimiters are not ordinary parameterized properties: any parameter half
 // or suffix in the value is malformed structure. When a semicolon suffix is
 // present, the prefix is still recovered as the intended component solely so
 // the malformed block can be counted and refused by name rather than dropped.
-func delimiterComponent(params, value string) (component string, exact bool) {
-	raw := strings.ToUpper(value)
+func delimiterComponent(paramsPresent bool, value string) (component string, exact bool) {
+	raw := asciiUpper(value)
 	component = raw
 	if i := strings.IndexByte(component, ';'); i >= 0 {
 		component = component[:i]
 	}
-	return component, params == "" && componentToken(raw)
-}
-
-func componentToken(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' {
-			continue
-		}
-		return false
-	}
-	return true
-}
-
-// prop splits NAME;P=V;P2=V2:value. Parameter values are case-preserved
-// because TZID is case-sensitive.
-func prop(ln string) (name, params, value string) {
-	head, value, _ := strings.Cut(ln, ":")
-	if i := strings.IndexByte(head, ';'); i >= 0 {
-		return strings.ToUpper(head[:i]), head[i+1:], value
-	}
-	return strings.ToUpper(head), "", value
+	return component, !paramsPresent && componentToken(raw)
 }
 
 // unescape resolves the RFC 5545 text escapes the model carries.
