@@ -2,7 +2,8 @@
 
 - Date: 2026-11-25; amended 2026-11-26 after independent review of #3978;
   amended 2026-11-30 by card #4005 to freeze the envelope taxonomy;
-  amended 2026-12-02 by card #4034 with measured self-cost evidence
+  amended 2026-12-02 by card #4034 with measured self-cost evidence;
+  amended 2026-12-03 by card #4093 with the M222 per-object identity lanes
 - Status: **Proposed** — the audit behavior as a whole is not accepted yet.
   Card **#3979** covers only the first mechanical scaffold slice; card
   **#4034** adds measured evidence for D7's self-cost slice without accepting
@@ -230,6 +231,104 @@ atomically with the mutation, replacing rename is not wired for that
 backend. If a later object type genuinely involves multiple audited
 objects, it emits one fixed-size record per object; readers use the global
 sequence and shared actor/authority to correlate them.
+
+#### D3b. M222 per-object identity lanes (card #4093 amendment)
+
+This section pins the identities the M222 writer cards may use. It does not
+wire any decision site itself. "Wired" below means the backend/type has enough
+identity evidence for M222b or M222c to wire it; "refused" means the audit lane
+must omit that backend until a future amendment supplies the missing identity.
+
+| Type or backend | Plane | Canonical object key | Generation | Verbs and status |
+|---|---|---|---|---|
+| VirtioFS/FUSE file | durable | 16 bytes: filesystem id u64 LE, then inode u64 LE | the FUSE lookup generation for that node | wired for `create`, `destroy`, and non-replacing `rename` once M222b carries the parsed generation through metadata; replacing `rename` is refused as explained below |
+| VLFS file | durable | — | — | refused: inode numbers are u32 table indices freed for reuse and VLFS has no per-inode generation; the write transaction sequence is not object identity |
+| custom-virtio host-channel file | durable | — | — | refused: STAT v3 carries timestamps and allocated bytes but no object id or generation, and the metadata adapter honestly reports inode 0 as absent identity |
+| kernel settings key | durable | exact key bytes, 1–32 bytes, zero-padded in the fixed key field | the boot-local u64 kernel-settings commit counter value assigned to the accepted commit | `commit` |
+| socket | lifecycle | full 8-byte generation-tagged handle, little-endian | the handle's generation bits above its four low slot bits | `bind`, `listen`, `connect`, `accept`, `close` |
+| grant-row write | authority | machine singleton: empty object key | 0 because this is the machine grant-policy singleton, not a reusable object instance | `grant`, `revoke` |
+| measured-exec image | authority | content object key: the 32-byte SHA-256 digest of the measured raw image | 0 because the digest is content-addressed identity | `measure`, `execute` |
+
+File details:
+
+- The filesystem id in a file key is the mount/backend discriminator already
+  carried by `fs_metadata.Identity`; it is not a stable cross-boot or cross-host
+  identity. FUSE generation is therefore required only to be reuse-resistant
+  within the boot/journal epoch named by the generation rule above.
+- A create reply carries the new object's node identity and generation in one
+  protocol result. Delete and non-replacing rename may be wired only when the
+  mutation path proves the named object's `(filesystem, inode, generation)` in
+  the same serialized backend mutation critical section as the mutation. A zero
+  generation is treated as absent identity evidence, not as a reusable default.
+- FUSE rename has no identity-conditioned or victim-identity-returning primitive.
+  A replacing rename therefore cannot atomically prove both the surviving object
+  and the object it replaces, so replacing rename is not wired on VirtioFS in
+  M222. If a future backend can prove both atomically, it emits one `rename`
+  record for the surviving object and one `destroy` record for the replaced
+  object, correlated by sequence adjacency and shared actor/authority. VLFS and
+  the custom-virtio host channel are refused for all file-object verbs until
+  they gain per-object generation; transaction numbers, paths, timestamps, and
+  synthesized inode 0 are not substitutes.
+
+Settings details:
+
+- The settings commit counter is one kernel-owned boot-local u64 counter,
+  starting at zero and incremented once before every accepted kernel settings
+  commit, so the first commit's generation is 1. The counter never wraps; in
+  the unreachable exhaustion case the commit is refused instead. It need not be
+  per-key and need not persist across boots because reuse resistance is scoped
+  by the boot/journal epoch.
+- EL0 settings changes are writes to `SETTINGS.TXT` and are audited, if at all,
+  as file-object mutations. They are not `settings_key` commits: no kernel
+  settings object with the commit counter made the mutation.
+- `/host/APPLOG`, `/host/CRASH`, `/host/AGENT/AUDIT`, and the ASSIST/AUDIT
+  diagnostic lanes remain excluded from file-mutation audit under D1; M222b's
+  filters do not make them settings objects either.
+
+Socket details:
+
+- The object key is the whole handle exactly as minted, while the generation
+  field repeats the handle's generation bits. The repetition is deliberate:
+  readers can compare generations without knowing the current slot-bit layout,
+  and a zero/ungenerated handle is malformed input to the writer helper.
+- `bind`/`listen` name the listener handle, `connect` names the active-open
+  connection handle, `accept` names the accepted child connection handle rather
+  than the listener, and `close` names the object being destroyed, including an
+  owner-death close. Permission denials before a socket object exists remain
+  network-namespace denial records under the creation-denial rule.
+
+Grant-row and measured-exec details:
+
+- The frozen taxonomy has no grant-row object kind, and the grant model has no
+  compact reuse-safe row id or revision. A row name, line number, or SHA binding
+  is policy content/provenance, not object identity. The audited object for a
+  slot-89 row write is therefore the machine-scoped grant-policy singleton; the
+  compact authority field still names the permission/seat/invariant basis for
+  the decision. This choice does not claim stable row provenance, which remains
+  the future extension named in D3. For M222 the verb is deliberately coarse:
+  `grant` is a row write whose resulting word set is nonzero, `revoke` is a row
+  write whose resulting word set is empty. The fixed record does not encode the
+  row's name, digest, scope, or word diff; those remain policy content rather
+  than identity or charge.
+- A measured-exec record is written only when a real digest exists. An absent or
+  failed measurement is not encoded as an all-zero digest. The image is a
+  `content` object rather than the process because the digest exists before a
+  child process exists — and also on a denial path where no child ever exists.
+  Actor and owner principal tokens carry which process/system principal
+  requested or owns the execution decision; they are not part of the image
+  object's identity.
+
+Window, clipboard/drag, and machine lifecycle lanes stay unwired in M222. The
+machine singleton may still be the object of authority or denial decisions, but
+that is not a machine-lifecycle lane.
+
+The coverage predicate is exact for this amendment: durable `(file, create)`,
+`(file, destroy)`, `(file, rename)`, `(settings_key, commit)`; lifecycle socket
+`(bind, listen, connect, accept, close)` in addition to process create/exit;
+authority `(machine, grant)`, `(machine, revoke)`, `(content, measure)`, and
+`(content, execute)`; plus the existing outcome-shaped denial plane. It does not
+cover arbitrary authority `authorize` records, window/input routing, clipboard,
+or machine lifecycle triples.
 
 #### D3a. Frozen envelope taxonomy (card #4005 amendment)
 

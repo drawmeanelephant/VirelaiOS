@@ -20,10 +20,13 @@ pub fn applies(record: *const audit_envelope.Record) bool {
 }
 
 /// The conservative event-coverage predicate for hot-path non-event filtering.
-/// The current audited lanes are process lifecycle create/exit, authority
-/// authorize/grant/revoke transitions, and denied denial-plane outcomes. An
-/// allowed input/window route is the representative non-event: filtering it
-/// must never write a journal record.
+/// Covered triples are the lanes named by ADR 0062's M222 identity amendment:
+/// machine grant/revoke and content measure/execute authority decisions,
+/// process lifecycle create/exit, socket bind/listen/connect/accept/close,
+/// file create/destroy/rename, and settings-key commit. The denial plane
+/// remains outcome-shaped rather than triple-shaped: a denied outcome is an
+/// event there. An allowed input/window route is the representative
+/// non-event: filtering it must never write a journal record.
 pub fn coversEvent(
     plane: audit_envelope.Plane,
     object_kind: audit_envelope.ObjectKind,
@@ -31,10 +34,20 @@ pub fn coversEvent(
     result: audit_envelope.Result,
 ) bool {
     return switch (plane) {
-        .authority => verb == .authorize or verb == .grant or verb == .revoke,
+        .authority => switch (object_kind) {
+            .machine => verb == .grant or verb == .revoke,
+            .content => verb == .measure or verb == .execute,
+            else => false,
+        },
         .denial => result == .denied,
-        .lifecycle => object_kind == .process and (verb == .create or verb == .exit),
-        .durable, .input_window => false,
+        .lifecycle => (object_kind == .process and (verb == .create or verb == .exit)) or
+            (object_kind == .socket and (verb == .bind or verb == .listen or verb == .connect or verb == .accept or verb == .close)),
+        .durable => switch (object_kind) {
+            .file => verb == .create or verb == .destroy or verb == .rename,
+            .settings_key => verb == .commit,
+            else => false,
+        },
+        .input_window => false,
     };
 }
 
