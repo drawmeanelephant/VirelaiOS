@@ -165,8 +165,10 @@ func Parse(b []byte) (Result, bool) {
 }
 
 // parseProp folds one VEVENT property into ev; a non-empty result is the
-// refusal name. Unknown properties outside the model are exporter noise and
-// remain skipped by shape.
+// refusal name. Properties that cannot change the occurrence set or the
+// event's existence (exporter versioning, participants, and descriptive
+// metadata) are skipped whole; unsupported scheduling properties and
+// anything unrecognized refuse rather than being dropped silently.
 func parseProp(ev *Event, name, params, value string) string {
 	switch name {
 	case "DTSTART":
@@ -206,6 +208,20 @@ func parseProp(ev *Event, name, params, value string) string {
 		ev.ExDates = append(ev.ExDates, xs...)
 	case "RDATE":
 		return "rdate"
+	case "RECURRENCE-ID":
+		return "recurrence-id"
+	case "EXRULE":
+		return "exrule"
+	case "DURATION":
+		return "duration"
+	case "STATUS":
+		return "status"
+	case "UID", "DTSTAMP", "CREATED", "LAST-MODIFIED", "SEQUENCE",
+		"ATTENDEE", "ORGANIZER", "CONTACT", "CATEGORIES", "CLASS",
+		"COMMENT", "DESCRIPTION", "GEO", "LOCATION", "PRIORITY",
+		"RESOURCES", "TRANSP", "URL":
+		// Non-scheduling metadata is outside the store's model but does
+		// not change which occurrences exist; skipping it is total.
 	case "X-VIRELAI-OFF":
 		switch strings.ToUpper(strings.TrimSpace(value)) {
 		case "TRUE":
@@ -227,6 +243,11 @@ func parseProp(ev *Event, name, params, value string) string {
 			return "x-virelai"
 		}
 		ev.EditHHMM, ev.HasEditHHMM = int(n), true
+	default:
+		if strings.HasPrefix(name, "X-VIRELAI-") {
+			return "x-virelai"
+		}
+		return "property"
 	}
 	return ""
 }

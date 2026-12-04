@@ -1254,11 +1254,12 @@ PY
 
 # --- run 11 (M187d #3185): the .ics import verb + reopen ---------------------
 # The headless half of opens=text/calendar: `exec GOCLOCK.ELF import
-# <path>` merges a VCALENDAR into the persisted gocal3 store and exits
+# <path>` merges a VCALENDAR into the persisted calendar store and exits
 # before a window exists — the markers ARE the face. MEET.ICS is staged
-# at setup with four VEVENTs across the bound: two land (a UTC-stamped
-# once and a FREQ=DAILY), and two name their refusals (VALUE=DATE
-# all-day, FREQ=WEEKLY — recurring-beyond-daily). A second exec opens
+# at setup across the bound: UTC, daily, all-day and weekly events land;
+# two further events deliberately overlap in time and both land because
+# their event content differs; RECURRENCE-ID, EXRULE and STATUS:CANCELLED
+# name refusals rather than being silently dropped. A second exec opens
 # the app windowed: the `alarm restored` markers prove the merged rows
 # survived reopen — the file is the always-current half, so a fresh
 # process reads exactly what the verb wrote. The boot script cleans
@@ -1296,6 +1297,32 @@ ics = "\r\n".join([
     "SUMMARY:Weekly sync",
     "RRULE:FREQ=WEEKLY",
     "END:VEVENT",
+    "BEGIN:VEVENT",
+    "UID:overlap-daily@virelai",
+    "DTSTART:20270616T090000Z",
+    "SUMMARY:Overlap daily",
+    "RRULE:FREQ=DAILY",
+    "END:VEVENT",
+    "BEGIN:VEVENT",
+    "UID:overlap-once@virelai",
+    "DTSTART:20270616T090000Z",
+    "SUMMARY:Overlap once",
+    "END:VEVENT",
+    "BEGIN:VEVENT",
+    "UID:override@virelai",
+    "DTSTART:20270618T100000Z",
+    "RECURRENCE-ID:20270618T100000Z",
+    "END:VEVENT",
+    "BEGIN:VEVENT",
+    "UID:exrule@virelai",
+    "DTSTART:20270618T100000Z",
+    "EXRULE:FREQ=WEEKLY",
+    "END:VEVENT",
+    "BEGIN:VEVENT",
+    "UID:cancelled@virelai",
+    "DTSTART:20270618T100000Z",
+    "STATUS:CANCELLED",
+    "END:VEVENT",
     "END:VCALENDAR",
     ""])
 p = os.path.join(share, "MEET.ICS")
@@ -1329,23 +1356,28 @@ vgate_run 11 -- \
     --script-expect 'goclock: alarm restored 09:00 daily' --timeout 300
 
 vgate_assert 11 serial-contains 'exec: loaded GOCLOCK.ELF'
-# The verb's verdicts, in file order: two rows landed, two named
-# refusals — all-day (VALUE=DATE) and recurring-beyond-daily (WEEKLY).
+# The verb's verdicts, in file order: the honoured rows land (including
+# both overlapping distinct events) and the semantic shapes name refusals.
 vgate_assert 11 serial-contains 'goclock: import 14:30 once Quarterly sync'
 vgate_assert 11 serial-contains 'goclock: import 09:00 daily Daily standup'
 vgate_assert 11 serial-contains 'goclock: import --:-- all-day All-day thing'
 vgate_assert 11 serial-contains 'goclock: import 10:00 weekly Weekly sync'
+vgate_assert 11 serial-contains 'goclock: import 09:00 daily Overlap daily'
+vgate_assert 11 serial-contains 'goclock: import 09:00 once Overlap once'
+vgate_assert 11 serial-contains 'goclock: import refused recurrence-id'
+vgate_assert 11 serial-contains 'goclock: import refused exrule'
+vgate_assert 11 serial-contains 'goclock: import refused status'
 vgate_assert 11 serial-contains 'goclock: alarm saved'
-vgate_assert 11 serial-contains 'goclock: import done added=4 refused=0'
+vgate_assert 11 serial-contains 'goclock: import done added=6 refused=3'
 # The reopened app restored both imported rows from the share file —
 # the "survives reopen" half of the card's leg.
 vgate_assert 11 serial-contains 'goclock: alarm restored 14:30 once'
-vgate_assert 11 serial-contains 'goclock: alarm restored 09:00 daily'
+vgate_assert 11 serial-exact 'goclock: alarm restored 09:00 daily' 2
 vgate_assert 11 serial-contains 'goclock: alarm restored --:-- all-day'
 vgate_assert 11 serial-contains 'goclock: alarm restored 10:00 weekly'
-# Byte-level on the share: the gocal3 list IS the two imported events —
-# the Z stamps resolved to their UTC epochs, the civil fields are UTC,
-# and the SUMMARYs rode the rows into the record's escaped tokens.
+vgate_assert 11 serial-contains 'goclock: alarm restored 09:00 once'
+# Byte-level on the share: the VCALENDAR store carries the imported
+# events, their recurrence rules, and their SUMMARYs.
 vgate_assert 11 share-contains 'GOCLOCK.ALARM' 'BEGIN:VCALENDAR'
 vgate_assert 11 share-contains 'GOCLOCK.ALARM' 'SUMMARY:Quarterly sync'
 vgate_assert 11 share-contains 'GOCLOCK.ALARM' 'SUMMARY:All-day thing'
@@ -1369,7 +1401,7 @@ vgate_assert 11 serial-absent 'exited status=139'
 # /host/EDITOUT.ICS through WriteFileSafe (`export done n=1 bound=8`
 # names the MaxAlarms ≤ ical.MaxEvents bound). The emitted file is
 # checked byte-level: the VEVENT carries DTSTART for the re-anchored
-# 07:00 UTC instant, the SUMMARY, and RRULE:FREQ=DAILY — nothing else.
+# 07:00 floating local time, the SUMMARY, and RRULE:FREQ=DAILY — nothing else.
 vgate_file script-12.txt <<'EOF'
 vf rm SESSION.TABS
 vf rm GOCLOCK.ALARM
@@ -1423,7 +1455,7 @@ vgate_assert 12 serial-absent '[EXC] parking:'
 vgate_assert 12 serial-absent 'exited status=139'
 
 # Byte-level on the export: the whole document is exactly the reader's
-# accepted field set — DTSTART for the re-anchored 07:00 UTC instant,
+# accepted field set — DTSTART for the re-anchored 07:00 floating local time,
 # the carried SUMMARY, RRULE:FREQ=DAILY — and no property the parser
 # would skip or refuse.
 vgate_assert 12 python <<'PY'
@@ -1432,7 +1464,7 @@ p = os.path.join(os.environ["VG_SHARE"], "EDITOUT.ICS")
 b = open(p, "rb").read()
 want = (rb"BEGIN:VCALENDAR\r\nVERSION:2\.0\r\n"
         rb"PRODID:-//VirelaiOS//ical//EN\r\n"
-        rb"BEGIN:VEVENT\r\nDTSTART:\d{8}T070000Z\r\n"
+        rb"BEGIN:VEVENT\r\nDTSTART:\d{8}T070000\r\n"
         rb"SUMMARY:Reveille\r\nRRULE:FREQ=DAILY\r\n"
         rb"X-VIRELAI-NEXT:\d+\r\nX-VIRELAI-HHMM:700\r\n"
         rb"END:VEVENT\r\nEND:VCALENDAR\r\n")
@@ -1566,7 +1598,7 @@ vgate_assert 14 serial-absent '[EXC] parking:'
 vgate_assert 14 serial-absent 'exited status=139'
 
 # Byte-level on the emitted file — the same reader's-field-set proof
-# run 12 carries: DTSTART for the re-anchored 07:00 UTC instant, the
+# run 12 carries: DTSTART for the re-anchored 07:00 floating local time, the
 # carried SUMMARY, RRULE:FREQ=DAILY, nothing else.
 vgate_assert 14 python <<'PY'
 import os, re, sys
@@ -1574,7 +1606,7 @@ p = os.path.join(os.environ["VG_SHARE"], "EDITOUT.ICS")
 b = open(p, "rb").read()
 want = (rb"BEGIN:VCALENDAR\r\nVERSION:2\.0\r\n"
         rb"PRODID:-//VirelaiOS//ical//EN\r\n"
-        rb"BEGIN:VEVENT\r\nDTSTART:\d{8}T070000Z\r\n"
+        rb"BEGIN:VEVENT\r\nDTSTART:\d{8}T070000\r\n"
         rb"SUMMARY:Reveille\r\nRRULE:FREQ=DAILY\r\n"
         rb"X-VIRELAI-NEXT:\d+\r\nX-VIRELAI-HHMM:700\r\n"
         rb"END:VEVENT\r\nEND:VCALENDAR\r\n")
@@ -1692,6 +1724,12 @@ ics = "\r\n".join([
     "RRULE:FREQ=WEEKLY;BYDAY=MO",
     "EXDATE;TZID=America/New_York:20300311T090000",
     "END:VEVENT",
+    "BEGIN:VEVENT",
+    "UID:m227c-allday@virelai",
+    "DTSTART;VALUE=DATE:20300318",
+    "DTEND;VALUE=DATE:20300319",
+    "SUMMARY:All-day edit",
+    "END:VEVENT",
     "END:VCALENDAR",
     ""])
 with open(os.path.join(share, "WEEKLY.ICS"), "w", newline="") as f:
@@ -1700,6 +1738,7 @@ with open(os.path.join(share, "WEEKBOOT.SH"), "w") as f:
     f.write("exec GOCLOCK.ELF import /host/WEEKLY.ICS\n"
             "exec GOCLOCK.ELF next 3\n"
             "exec GOCLOCK.ELF edit 0 0830\n"
+            "exec GOCLOCK.ELF edit 1 0900\n"
             "echo week-edit-done\n")
 with open(os.path.join(share, "WEEKCHAIN.SH"), "w") as f:
     f.write("exec GOCLOCK.ELF export /host/WEEKOUT.ICS\n"
@@ -1740,12 +1779,16 @@ vgate_assert 16 serial-contains '2030-03-04 09:00:00 EST UTC-05:00 weekly TZ wee
 vgate_assert 16 serial-contains '2030-03-18 09:00:00 EDT UTC-04:00 weekly TZ weekly'
 vgate_assert 16 serial-absent '2030-03-11 09:00:00'
 vgate_assert 16 serial-contains 'goclock: alarm edited 08:30 weekly'
-vgate_assert 16 serial-contains 'goclock: export done n=1 bound=32'
+vgate_assert 16 serial-contains 'goclock: alarm edited 09:00 once'
+vgate_assert 16 serial-contains 'goclock: export done n=2 bound=32'
 vgate_assert 16 serial-contains 'goclock: import 08:30 weekly TZ weekly'
-vgate_assert 16 serial-exact 'goclock: import done added=1 refused=0' 2
+vgate_assert 16 serial-contains 'goclock: import 09:00 once All-day edit'
+vgate_assert 16 serial-exact 'goclock: import done added=2 refused=0' 2
 vgate_assert 16 share-contains 'WEEKOUT.ICS' 'DTSTART;TZID=America/New_York:20300304T083000'
 vgate_assert 16 share-contains 'WEEKOUT.ICS' 'RRULE:FREQ=WEEKLY;BYDAY=MO'
 vgate_assert 16 share-contains 'WEEKOUT.ICS' 'EXDATE;TZID=America/New_York:20300311T090000'
+vgate_assert 16 share-contains 'WEEKOUT.ICS' 'DTSTART:20300318T090000'
+vgate_assert 16 share-contains 'WEEKOUT.ICS' 'DTEND:20300319T090000'
 vgate_assert 16 serial-absent 'goclock: import refused'
 vgate_assert 16 serial-absent 'goclock: alarm file bad'
 vgate_assert 16 serial-absent '[EXC] parking:'

@@ -70,16 +70,46 @@ func TestImportTZIDWeeklyKeepsZoneAndRule(t *testing.T) {
 }
 
 func TestImportIntoMergesWithExisting(t *testing.T) {
-	list := []Alarm{legacyAlarm(1813069800, 1430, false, true, "")}
-	out := importInto(list, []byte(testICS), 1_700_000_000, clockfmt.UTC)
+	existing := alarmFromEvent(ical.Event{
+		Summary: "Quarterly sync",
+		Start:   ical.Stamp{Wall: 1813069800, UTC: true}, HasStart: true,
+		End: ical.Stamp{Wall: 1813073400, UTC: true}, HasEnd: true,
+	})
+	out := importInto([]Alarm{existing}, []byte(testICS), 1_700_000_000, clockfmt.UTC)
 	if !out.ok || out.added != 2 || out.refused != 1 {
 		t.Fatalf("out=%+v", out)
 	}
-	if len(out.list) != 3 || out.list[0].Event.NextAt != list[0].Event.NextAt {
+	if len(out.list) != 3 || !reflect.DeepEqual(out.list[0], existing) {
 		t.Fatalf("list=%+v", out.list)
 	}
 	if !strings.Contains(strings.Join(out.lines, "\n"), "import refused dup") {
 		t.Fatalf("lines=%v", out.lines)
+	}
+}
+
+// Distinct events may occupy the same instant. The duplicate key is the
+// immutable event content, not the mutable next-fire cursor: here the
+// daily row's next occurrence and the independent one-shot both land at
+// 2027-06-02 09:00Z, and both must import.
+func TestImportSimultaneousDistinctEvents(t *testing.T) {
+	ics := "BEGIN:VCALENDAR\r\n" +
+		"BEGIN:VEVENT\r\nDTSTART:20270601T090000Z\r\nSUMMARY:Daily\r\nRRULE:FREQ=DAILY\r\nEND:VEVENT\r\n" +
+		"BEGIN:VEVENT\r\nDTSTART:20270602T090000Z\r\nSUMMARY:One off\r\nEND:VEVENT\r\n" +
+		"END:VCALENDAR\r\n"
+	out := importInto(nil, []byte(ics), 1811851200, clockfmt.UTC)
+	if !out.ok || out.added != 2 || out.refused != 0 || len(out.list) != 2 {
+		t.Fatalf("out=%+v", out)
+	}
+	if out.list[0].Event.NextAt != 1811926800 || out.list[1].Event.NextAt != 1811926800 {
+		t.Fatalf("probe cursors = %d/%d, want both 1811926800",
+			out.list[0].Event.NextAt, out.list[1].Event.NextAt)
+	}
+	// Cursor advancement is scheduling state, not a new event identity:
+	// re-importing the same document still names both rows duplicates.
+	out.list[0].Event.NextAt += 86400
+	again := importInto(out.list, []byte(ics), 1811851200, clockfmt.UTC)
+	if !again.ok || again.added != 0 || again.refused != 2 {
+		t.Fatalf("reimport=%+v", again)
 	}
 }
 
@@ -118,8 +148,8 @@ func TestImportArgShapes(t *testing.T) {
 
 func TestExportBytesRoundTrips(t *testing.T) {
 	list := []Alarm{
-		legacyAlarm(1813069800, 1430, false, true, "Quarterly sync"),
-		legacyAlarm(1813136400, 900, true, false, "Wake up"),
+		utcAlarm(1813069800, 1430, false, true, "Quarterly sync"),
+		utcAlarm(1813136400, 900, true, false, "Wake up"),
 	}
 	b, ok := exportBytes(list)
 	if !ok {
@@ -153,12 +183,12 @@ func TestExportBytesRefusals(t *testing.T) {
 	}
 	full := make([]Alarm, ical.MaxEvents+1)
 	for i := range full {
-		full[i] = legacyAlarm(int64(i+1), 1, false, true, "")
+		full[i] = utcAlarm(int64(i+1), 1, false, true, "")
 	}
 	if b, ok := exportBytes(full); ok {
 		t.Fatalf("over-bound list emitted %d bytes", len(b))
 	}
-	bad := legacyAlarm(1, 1, false, true, "")
+	bad := utcAlarm(1, 1, false, true, "")
 	bad.Event.Start.Wall = -1
 	if _, ok := exportBytes([]Alarm{bad}); ok {
 		t.Fatal("a bad row must fail the whole export")

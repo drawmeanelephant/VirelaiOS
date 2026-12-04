@@ -69,8 +69,9 @@ func runImport(path string) {
 		vi.ConsoleLine(markerImport + "refused read rc=" + vi.Itoa64(rc))
 		vi.Exit(2)
 	}
-	list := loadAlarmFile()
-	out := importInto(list, b, vi.Now(), settings.Load().Timezone())
+	local := settings.Load().Timezone()
+	list := loadAlarmFile(local)
+	out := importInto(list, b, vi.Now(), local)
 	if !out.ok {
 		vi.ConsoleLine(markerImport + "refused not-vcalendar")
 		vi.Exit(2)
@@ -96,11 +97,12 @@ func runImport(path string) {
 // loadAlarmFile reads the persisted half of the store — the file the
 // verbs merge into (import) or serialize out of (export). A missing
 // file is an empty list; a foreign one is named bad and still an empty
-// list — the decode refused it, not the verb.
-func loadAlarmFile() []Alarm {
+// list — the decode refused it, not the verb. local is the decode
+// boundary for legacy rows' typed local HHMM fields.
+func loadAlarmFile(local clockfmt.Zone) []Alarm {
 	var list []Alarm
 	if raw, r := alarmFileRead(alarmPath, alarmFileCap); r >= 0 {
-		if l, ok := decodeAlarms(raw); ok {
+		if l, ok := decodeAlarms(raw, local); ok {
 			list = l
 		} else {
 			vi.ConsoleLine(markerAFileBad)
@@ -120,6 +122,22 @@ type importOut struct {
 	ok      bool
 }
 
+// importIdentity is the duplicate key: the immutable calendar content in
+// the same deterministic spelling the exporter writes, with arm state and
+// the mutable next-fire/edit cursors stripped. Distinct events may overlap
+// in time; idempotent re-import still recognizes the same event after its
+// cursor advanced.
+func importIdentity(ev ical.Event) string {
+	ev.Off = false
+	ev.NextAt, ev.HasNext = 0, false
+	ev.EditHHMM, ev.HasEditHHMM = 0, false
+	b, ok := ical.Emit([]ical.Event{ev})
+	if !ok {
+		return ""
+	}
+	return string(b)
+}
+
 // importInto merges b's honoured VEVENTs into list. The verdicts are
 // marker bodies, in event order: a landed row prints its civil time,
 // mode and summary; a refused event names the parser's why (all-day,
@@ -132,21 +150,16 @@ func importInto(list []Alarm, b []byte, now int64, local clockfmt.Zone) importOu
 	if !ok {
 		return out
 	}
-	seen := make(map[int64]bool, len(list))
+	seen := make(map[string]bool, len(list))
 	for _, al := range list {
-		if al.Event.HasNext {
-			seen[al.Event.NextAt] = true
-		}
+		seen[importIdentity(al.Event)] = true
 	}
 	for _, ev := range res.Events {
 		ev.Summary = cleanSummary(ev.Summary)
 		ensureCursor(&ev, now, local)
-		at := ical.StampEpoch(ev.Start, local)
-		if ev.HasNext {
-			at = ev.NextAt
-		}
+		id := importIdentity(ev)
 		switch {
-		case seen[at]:
+		case seen[id]:
 			out.refused++
 			out.lines = append(out.lines, "import refused dup")
 		case len(out.list) >= MaxAlarms:
@@ -155,7 +168,7 @@ func importInto(list []Alarm, b []byte, now int64, local clockfmt.Zone) importOu
 		default:
 			row := alarmFromEvent(ev)
 			out.list = append(out.list, row)
-			seen[at] = true
+			seen[id] = true
 			out.added++
 			summary := ev.Summary
 			if summary == "" {
@@ -222,7 +235,9 @@ func (a *app) dropICS(offer tabapp.DragOffer) {
 	vi.ConsoleLine(importDoneLine(out.added, out.refused))
 }
 
-// runEdit edits one stored event's civil clock fields headlessly.
+// runEdit edits one stored event's civil clock fields headlessly. Like
+// the UI commit, the candidate row and the whole document must encode
+// before the store is rewritten or the edit marker prints.
 func runEdit(rowArg string) {
 	args := vi.Args()
 	if len(args) < 4 {
@@ -232,21 +247,26 @@ func runEdit(rowArg string) {
 	idx, iok := atoiField(rowArg)
 	hh, hok := atoiField(args[3])
 	h, m, ok := parseHHMM(int(hh))
-	list := loadAlarmFile()
+	local := settings.Load().Timezone()
+	list := loadAlarmFile(local)
 	if !iok || !hok || !ok || idx < 0 || idx >= int64(len(list)) {
 		vi.ConsoleLine(markerARefuse)
 		vi.Exit(2)
 	}
-	ev := &list[idx].Event
-	ev.EditHHMM, ev.HasEditHHMM = int(hh), true
-	setEventClock(&ev.Start, h, m)
-	setFreshCursor(ev, vi.Now(), settings.Load().Timezone())
-	list[idx].HHMM = int(hh)
+	row, valid := editedAlarm(list[idx], int(hh), vi.Now(), local)
+	if valid {
+		list[idx] = row
+		valid = encodeAlarms(list) != nil
+	}
+	if !valid {
+		vi.ConsoleLine(markerARefuse)
+		vi.Exit(2)
+	}
 	if b := encodeAlarms(list); b == nil || alarmFileWrite(alarmPath, b) != 0 {
 		vi.ConsoleLine(markerASaveBad + "edit")
 		vi.Exit(2)
 	}
-	vi.ConsoleLine(markerAEdit + two(int64(h)) + ":" + two(int64(m)) + " " + alarmMode(*ev))
+	vi.ConsoleLine(markerAEdit + two(int64(h)) + ":" + two(int64(m)) + " " + alarmMode(row.Event))
 	vi.ConsoleLine(markerASaved)
 	vi.Exit(0)
 }
@@ -265,9 +285,9 @@ func runNext(arg string) {
 		}
 		n = v
 	}
-	list := loadAlarmFile()
-	now := vi.Now()
 	local := settings.Load().Timezone()
+	list := loadAlarmFile(local)
+	now := vi.Now()
 	printed := 0
 	for i, al := range list {
 		occ, _ := ical.Expand(al.Event, now, now+cursorHorizon, local, int(n))
@@ -323,7 +343,7 @@ func runExport(path string) {
 		vi.ConsoleLine(markerExport + "refused path")
 		vi.Exit(2)
 	}
-	list := loadAlarmFile()
+	list := loadAlarmFile(settings.Load().Timezone())
 	b, ok := exportBytes(list)
 	if !ok {
 		if len(list) == 0 {

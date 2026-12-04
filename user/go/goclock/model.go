@@ -340,6 +340,54 @@ func setEventClock(st *ical.Stamp, h, m int) {
 	st.Date = false
 }
 
+// setEventCalendarClock applies the civil-clock edit to the whole event
+// shape. A timed event only changes DTSTART. An all-day event becomes a
+// timed floating event, so its date-shaped companions cross with it: DTEND
+// keeps its date distance, and EXDATE/UNTIL continue to name the same
+// recurrence days at the new reminder time. Leaving them as DATE values
+// would make the event unencodable after the row had already changed.
+func setEventCalendarClock(ev *ical.Event, h, m int) {
+	wasAllDay := ev.Start.Date
+	setEventClock(&ev.Start, h, m)
+	if !wasAllDay {
+		return
+	}
+	if ev.HasEnd && ev.End.Date {
+		setEventClock(&ev.End, h, m)
+	}
+	if ev.Rule.HasUntil && ev.Rule.Until.Date {
+		setEventClock(&ev.Rule.Until, h, m)
+	}
+	for i := range ev.ExDates {
+		if ev.ExDates[i].Date {
+			setEventClock(&ev.ExDates[i], h, m)
+		}
+	}
+}
+
+// editedAlarm is the staged form of an HHMM commit: the input row is left
+// untouched, its ExDates slice is copied before any conversion, the cursor
+// is recomputed in the event's anchor semantics, and the candidate must be
+// emittable before the caller may install or report it.
+func editedAlarm(al Alarm, hhmm int, now int64, local clockfmt.Zone) (Alarm, bool) {
+	h, m, ok := parseHHMM(hhmm)
+	if !ok || now < 0 {
+		return Alarm{}, false
+	}
+	out := al
+	if al.Event.ExDates != nil {
+		out.Event.ExDates = append([]ical.Stamp(nil), al.Event.ExDates...)
+	}
+	out.HHMM = hhmm
+	out.Event.EditHHMM, out.Event.HasEditHHMM = hhmm, true
+	setEventCalendarClock(&out.Event, h, m)
+	setFreshCursor(&out.Event, now, local)
+	if _, ok := ical.Emit([]ical.Event{out.Event}); !ok {
+		return Alarm{}, false
+	}
+	return out, true
+}
+
 // eventForTyped builds the floating local calendar event behind a newly
 // typed HHMM row; at is the first instant alarmAt chose in the local zone.
 func eventForTyped(at int64, daily bool, local clockfmt.Zone) ical.Event {
@@ -514,9 +562,11 @@ func sumFromToken(tok string) (string, bool) {
 // decodeAlarms reads every framing the app ever wrote: the gocal3 list
 // (with summaries), the gocal2 list it supersedes, and the gocal1
 // single-record (which decodes as the one daily enabled alarm it always
-// was). Anything else refuses whole — torn writes and foreign blobs are
-// "no state", never a guess.
-func decodeAlarms(b []byte) ([]Alarm, bool) {
+// was). The legacy framings are boundary-converted through local because
+// their HHMM field always meant the user's typed local civil time. Anything
+// else refuses whole — torn writes and foreign blobs are "no state", never
+// a guess.
+func decodeAlarms(b []byte, local clockfmt.Zone) ([]Alarm, bool) {
 	s := string(b)
 	if strings.HasPrefix(s, "BEGIN:VCALENDAR") {
 		r, ok := ical.Parse(b)
@@ -533,13 +583,13 @@ func decodeAlarms(b []byte) ([]Alarm, bool) {
 		s = s[:len(s)-1]
 	}
 	if len(s) > len(alarmList3Magic) && s[:len(alarmList3Magic)] == alarmList3Magic {
-		return decodeGocal3(s[len(alarmList3Magic):])
+		return decodeGocal3(s[len(alarmList3Magic):], local)
 	}
 	if len(s) > len(alarmListMagic) && s[:len(alarmListMagic)] == alarmListMagic {
-		return decodeGocal2(s[len(alarmListMagic):])
+		return decodeGocal2(s[len(alarmListMagic):], local)
 	}
 	if at, hhmm, ok := decodeAlarm([]byte(s)); ok {
-		return []Alarm{legacyAlarm(at, hhmm, true, true, "")}, true
+		return []Alarm{legacyAlarm(at, hhmm, true, true, "", local)}, true
 	}
 	return nil, false
 }
@@ -559,12 +609,20 @@ func alarmFromEvent(ev ical.Event) Alarm {
 }
 
 // legacyAlarm converts a gocal1/2/3 instant row into the v2 model without
-// changing its meaning: the stored epoch becomes a UTC DTSTART, daily
-// becomes FREQ=DAILY, and the arm/cursor extensions preserve the flags.
-func legacyAlarm(at int64, hhmm int, daily, enabled bool, summary string) Alarm {
+// changing its meaning. The old record's HHMM was always a local civil
+// field, so the converted DTSTART is floating local time on the civil date
+// of the stored instant — never a UTC stamp, which would reinterpret the
+// typed wall time in the wrong zone. The stored epoch remains the next-fire
+// cursor, daily becomes FREQ=DAILY, and the arm extensions preserve the
+// flags.
+func legacyAlarm(at int64, hhmm int, daily, enabled bool, summary string, local clockfmt.Zone) Alarm {
+	c := clockfmt.At(at, local)
+	if h, m, ok := parseHHMM(hhmm); ok {
+		c.Hour, c.Minute, c.Second = h, m, 0
+	}
 	ev := ical.Event{
 		Summary: summary,
-		Start:   ical.Stamp{Wall: at, UTC: true}, HasStart: true,
+		Start:   ical.Stamp{Wall: clockfmt.Wall(c)}, HasStart: true,
 		Off: !enabled, NextAt: at, HasNext: true,
 		EditHHMM: hhmm, HasEditHHMM: true,
 	}
@@ -589,7 +647,7 @@ func splitTokens(rest string) []string {
 
 // alarmFromFields decodes one row's `<at> <hhmm> <flags>` triple: a
 // non-negative epoch, a valid HHMM field and the two-letter flag pair.
-func alarmFromFields(atS, hmS, f string) (Alarm, bool) {
+func alarmFromFields(atS, hmS, f string, local clockfmt.Zone) (Alarm, bool) {
 	at, ok1 := atoiField(atS)
 	hhmm, ok2 := atoiField(hmS)
 	if !ok1 || !ok2 || len(f) != 2 {
@@ -614,14 +672,14 @@ func alarmFromFields(atS, hmS, f string) (Alarm, bool) {
 	default:
 		return Alarm{}, false
 	}
-	return legacyAlarm(at, int(hhmm), daily, enabled, ""), true
+	return legacyAlarm(at, int(hhmm), daily, enabled, "", local), true
 }
 
 // decodeGocal3 parses `<n>` plus n row quadruples `<at> <hhmm> <flags>
 // <sum>` — the gocal2 row plus its escaped summary token. A count that
 // does not match the token count — or n past MaxAlarms — is a foreign
 // record and refuses.
-func decodeGocal3(rest string) ([]Alarm, bool) {
+func decodeGocal3(rest string, local clockfmt.Zone) ([]Alarm, bool) {
 	toks := splitTokens(rest)
 	n, ok := atoiField(toks[0])
 	if !ok || n > int64(MaxAlarms) || len(toks) != 1+4*int(n) {
@@ -629,7 +687,7 @@ func decodeGocal3(rest string) ([]Alarm, bool) {
 	}
 	list := make([]Alarm, 0, n)
 	for i := 0; i < int(n); i++ {
-		al, ok := alarmFromFields(toks[1+4*i], toks[2+4*i], toks[3+4*i])
+		al, ok := alarmFromFields(toks[1+4*i], toks[2+4*i], toks[3+4*i], local)
 		if !ok {
 			return nil, false
 		}
@@ -647,7 +705,7 @@ func decodeGocal3(rest string) ([]Alarm, bool) {
 // each a non-negative epoch, a valid HHMM field and the two-letter
 // flag pair. A count that does not match the token count — or n past
 // MaxAlarms — is a foreign record and refuses.
-func decodeGocal2(rest string) ([]Alarm, bool) {
+func decodeGocal2(rest string, local clockfmt.Zone) ([]Alarm, bool) {
 	toks := splitTokens(rest)
 	n, ok := atoiField(toks[0])
 	if !ok || n > int64(MaxAlarms) || len(toks) != 1+3*int(n) {
@@ -655,7 +713,7 @@ func decodeGocal2(rest string) ([]Alarm, bool) {
 	}
 	list := make([]Alarm, 0, n)
 	for i := 0; i < int(n); i++ {
-		al, ok := alarmFromFields(toks[1+3*i], toks[2+3*i], toks[3+3*i])
+		al, ok := alarmFromFields(toks[1+3*i], toks[2+3*i], toks[3+3*i], local)
 		if !ok {
 			return nil, false
 		}

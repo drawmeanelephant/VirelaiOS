@@ -95,26 +95,35 @@ func (a *app) editAlarm() bool {
 
 // commitAlarmEdit writes the re-typed HHMM back onto the picked row and
 // re-anchors its instant — the in-place half of the card's "events you
-// can edit". A field that is not a valid HHMM refuses, named like the
-// add path's refusal.
+// can edit". The candidate row and the whole document must encode before
+// the list changes or the success marker prints: an unencodable calendar
+// shape is a refusal, never a durable-looking edit. A field that is not a
+// valid HHMM refuses, named like the add path's refusal.
 func (a *app) commitAlarmEdit() bool {
 	e := a.entryFor(tabAlarm)
 	h, m, ok := parseHHMM(e.Value())
-	if a.alarmSel < 0 || a.alarmSel >= len(a.alarms) ||
-		e.Empty() || !ok || a.now() < 0 {
+	valid := a.alarmSel >= 0 && a.alarmSel < len(a.alarms) &&
+		!e.Empty() && ok && a.now() >= 0
+	var row Alarm
+	var candidate []Alarm
+	if valid {
+		row, valid = editedAlarm(a.alarms[a.alarmSel], e.Value(), a.now(), a.local)
+	}
+	if valid {
+		candidate = append([]Alarm(nil), a.alarms...)
+		candidate[a.alarmSel] = row
+		valid = encodeAlarms(candidate) != nil
+	}
+	if !valid {
 		a.alarmEdit = false
 		e.Clear()
 		vi.ConsoleLine(markerARefuse)
 		return false
 	}
-	al := &a.alarms[a.alarmSel]
-	al.HHMM = e.Value()
-	al.Event.EditHHMM, al.Event.HasEditHHMM = e.Value(), true
-	setEventClock(&al.Event.Start, h, m)
-	setFreshCursor(&al.Event, a.now(), a.local)
+	a.alarms = candidate
 	a.alarmEdit = false
 	e.Clear()
-	vi.ConsoleLine(markerAEdit + two(int64(h)) + ":" + two(int64(m)) + " " + alarmMode(al.Event))
+	vi.ConsoleLine(markerAEdit + two(int64(h)) + ":" + two(int64(m)) + " " + alarmMode(row.Event))
 	a.syncAlarms()
 	a.persistAlarms()
 	a.armTimer()
@@ -342,6 +351,8 @@ func (a *app) persistAlarms() {
 		} else {
 			vi.ConsoleLine(markerASaved)
 		}
+	} else {
+		vi.ConsoleLine(markerASaveBad + "encode")
 	}
 	if a.ta != nil && a.ta.SaveStateNow() {
 		vi.ConsoleLine(markerStPosted)
@@ -359,7 +370,7 @@ func (a *app) applyPersistedAlarm() {
 	var list []Alarm
 	found := false
 	if ver, blob, ok := vi.RequestStateRestore(uint32(a.ta.Win), appName); ok {
-		if bl, bok := decodeAlarms(blob); bok && (ver == 1 || ver == 2) {
+		if bl, bok := decodeAlarms(blob, a.local); bok && (ver == 1 || ver == 2) {
 			vi.ConsoleLine(markerStRest)
 			list, found = bl, true
 		} else {
@@ -369,7 +380,7 @@ func (a *app) applyPersistedAlarm() {
 	// The file is fresher-or-equal to any snapshot capture: it is rewritten
 	// on every mutation, so when both decode the file's list stands.
 	if raw, r := alarmFileRead(alarmPath, alarmFileCap); r >= 0 {
-		if fl, fok := decodeAlarms(raw); fok {
+		if fl, fok := decodeAlarms(raw, a.local); fok {
 			list, found = fl, true
 		} else {
 			vi.ConsoleLine(markerAFileBad)
