@@ -384,6 +384,7 @@ func TestScaledOverlappingASCIIAdmission(t *testing.T) {
 	}{
 		{64, 8},
 		{80, 6},
+		{100, 5},
 		{100, 6},
 	} {
 		lines := make([]string, tc.rows)
@@ -410,6 +411,32 @@ func TestScaledOverlappingASCIIAdmission(t *testing.T) {
 		}
 		if _, _, f := readerRender(unchecked, 0); f.Code != pdf.WorkLimit {
 			t.Fatalf("scale %d rows %d: unchecked reader %q, want WorkLimit", tc.scale, tc.rows, f.Error())
+		}
+	}
+
+	// The row immediately below each first failing boundary is admitted and
+	// renders, so the vector price is not merely a conservative blanket refusal.
+	for _, tc := range []struct {
+		scale, rows int
+	}{
+		{64, 7},
+		{80, 5},
+		{100, 4},
+	} {
+		lines := make([]string, tc.rows)
+		for i := range lines {
+			lines[i] = "#"
+		}
+		d := New(Meta{Now: fixedNow})
+		if _, err := d.AddTextPage(lines, TextOptions{Scale: tc.scale, Left: 0, Top: 0, LineAdvance: 1}); err != nil {
+			t.Fatalf("admitted scale %d rows %d: AddTextPage: %v", tc.scale, tc.rows, err)
+		}
+		out, err := d.Bytes()
+		if err != nil {
+			t.Fatalf("admitted scale %d rows %d: Bytes: %v", tc.scale, tc.rows, err)
+		}
+		if _, _, f := readerRender(out, 0); f.Code != pdf.OK {
+			t.Fatalf("admitted scale %d rows %d: reader %s", tc.scale, tc.rows, f.Error())
 		}
 	}
 }
