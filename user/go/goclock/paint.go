@@ -140,8 +140,8 @@ func (a *app) nextAlarmRemaining() (int64, bool) {
 	best := int64(0)
 	found := false
 	for _, al := range a.alarms {
-		if al.Enabled && (!found || al.At < best) {
-			best, found = al.At, true
+		if !al.Event.Off && al.Event.HasNext && (!found || al.Event.NextAt < best) {
+			best, found = al.Event.NextAt, true
 		}
 	}
 	return best - a.now(), found
@@ -171,26 +171,49 @@ func (a *app) paintAlarm(cv widgets.Canvas) {
 	a.buttons[1] = widgets.Button{R: btnR1, Label: "Once"}
 	a.buttons[0].Draw(cv)
 	a.buttons[1].Draw(cv)
-	for i, al := range a.alarms {
+	const visibleAlarmRows = 11
+	maxTop := len(a.alarms) - visibleAlarmRows
+	if maxTop < 0 {
+		maxTop = 0
+	}
+	if a.alarmTop > maxTop {
+		a.alarmTop = maxTop
+	}
+	if a.alarmSel < a.alarmTop {
+		a.alarmTop = a.alarmSel
+	}
+	if a.alarmSel >= a.alarmTop+visibleAlarmRows {
+		a.alarmTop = a.alarmSel - visibleAlarmRows + 1
+	}
+	if a.alarmTop < 0 {
+		a.alarmTop = 0
+	}
+	for row := 0; row < visibleAlarmRows && a.alarmTop+row < len(a.alarms); row++ {
+		i := a.alarmTop + row
+		al := a.alarms[i]
 		h, m, _ := parseHHMM(al.HHMM)
 		state := "on"
 		fg := th.Ink
-		if !al.Enabled {
+		if al.Event.Off {
 			state = "off"
 			fg = th.InkMuted
 		}
-		label := two(int64(h)) + ":" + two(int64(m)) + "  " + alarmMode(al.Daily) + "  " + state
-		if al.Summary != "" {
-			label += "  " + al.Summary
+		clock := two(int64(h)) + ":" + two(int64(m))
+		if al.Event.Start.Date {
+			clock = "day"
+		}
+		label := clock + "  " + alarmMode(al.Event) + "  " + state
+		if al.Event.Summary != "" {
+			label += "  " + al.Event.Summary
 		}
 		bg := th.Surface
 		if i == a.alarmSel {
 			bg = th.Selection
-			if al.Enabled {
+			if !al.Event.Off {
 				fg = th.Text
 			}
 		}
-		drawText(cv, alarmRowR(i), label, fg, bg)
+		drawText(cv, alarmRowR(row), label, fg, bg)
 	}
 }
 

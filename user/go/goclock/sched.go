@@ -16,8 +16,8 @@ package main
 
 // MaxDeadlines is the multiplexer's bound: nine entries ride the one
 // kernel timer — the face cadence, one countdown, and up to MaxAlarms
-// (7) alarm rows (M152b, #2916).
-const MaxDeadlines = 9
+// (32) event rows (M227c, #4120).
+const MaxDeadlines = 34
 
 // Deadline is one scheduled firing.
 //

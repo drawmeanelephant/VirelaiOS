@@ -1,62 +1,95 @@
-// Package ical is M187d (#3185) + M193b (#3254): the smallest honest
-// VCALENDAR reader AND the matching writer — the half of an .ics file
-// that can become a GOCLOCK row, and the emit that writes exactly the
-// fields the reader round-trips.
+// Package ical is the bounded VCALENDAR model used by GOCLOCK. v2
+// (M227c #4120) reads and writes the calendar shapes the store honours:
+// timed floating/UTC/TZID stamps, all-day dates, DAILY/WEEKLY/MONTHLY
+// recurrence with the bounded BYDAY/BYMONTHDAY/COUNT/UNTIL subset, and
+// EXDATE. Shapes outside the subset are complete-event refusals with a
+// named why; exporter noise such as UID, DTSTAMP, ATTENDEE, VALARM and
+// VTIMEZONE is skipped by shape, never half-parsed.
 //
-// The bound is the card's: BEGIN:VCALENDAR wrapping BEGIN:VEVENT blocks,
-// and inside each VEVENT only DTSTART, DTEND, SUMMARY and a TRIVIAL RRULE
-// (exactly FREQ=DAILY — the alarm list's repeater). Everything else an
-// exporter writes — VTIMEZONE, VALARM, ATTENDEE, folded descriptions —
-// is skipped by shape, never half-parsed. What the bound cannot honour
-// is a named refusal, not a guess:
-//
-//	dtstart-tzid   DTSTART;TZID=… — zone rules live in VTIMEZONE blocks
-//	               this package does not read; guessing at one is lying.
-//	all-day        DTSTART;VALUE=DATE (or a bare YYYYMMDD) — an alarm
-//	               has an instant, a date has none.
-//	rrule          RRULE beyond FREQ=DAILY (weekly, monthly, BYDAY,
-//	               COUNT, INTERVAL>1) — the store re-arms at 86400 s or
-//	               not at all.
-//	dtstart        a malformed or missing start stamp.
-//
-// Stamps carry Wall: the naive civil reading expressed as if UTC — for a
-// `…Z` value it IS the epoch; for a floating value the importer resolves
-// it against the user's zone (GOCLOCK's localEpoch). The package never
-// picks a zone itself, so host tests pin the parse with no clock.
+// Stamps carry Wall: the civil reading expressed as if UTC. Wall only
+// becomes an epoch through a zone — UTC for a Z stamp, the named zone for
+// TZID, or the caller's local zone for floating and all-day values.
 package ical
 
-import "strings"
+import (
+	"strings"
 
-// MaxEvents bounds one import: a longer file is first-N — the tail is
-// counted and named, never parsed halfway.
-const MaxEvents = 8
+	"virelai/clockfmt"
+)
 
-// Stamp is one parsed date-time. Wall is the civil fields read as UTC
-// seconds (daysFromCivil · 86400 + h·3600 + m·60 + s). UTC reports the
-// trailing Z: when set, Wall is the epoch; when clear the stamp is
-// floating and the caller's zone resolves it.
+// The store bounds. MaxEvents is the whole-calendar bound; the recurrence
+// bounds keep one event's rule and exception list finite, and
+// MaxWindowOccurrences caps expansion independently of the view width.
+const (
+	MaxEvents            = 32
+	MaxExDates           = 16
+	MaxRuleValues        = 8
+	MaxRuleCount         = 512
+	MaxWindowOccurrences = 64
+)
+
+// Stamp is one parsed date or date-time. Wall is the civil fields read as
+// UTC seconds. UTC reports the trailing Z; TZID is a curated clockfmt zone
+// name; Date is an all-day date at civil midnight. Floating is the zero
+// triple (UTC false, no TZID, Date false).
 type Stamp struct {
 	Wall int64
 	UTC  bool
+	TZID string
+	Date bool
 }
 
-// Event is one honoured VEVENT.
+// Frequency is the recurrence frequency the bounded subset accepts.
+type Frequency int
+
+const (
+	FreqNone Frequency = iota
+	FreqDaily
+	FreqWeekly
+	FreqMonthly
+)
+
+// Rule is the bounded RRULE model. WeekdayMask bits are POSIX weekdays
+// (Sunday bit 0); WeekdayOrd holds a monthly ordinal per weekday (zero
+// means every occurrence of that weekday). MonthDayMask carries positive
+// days in bits 0..30 and negative days in bits 31..61. Count and Until are
+// mutually exclusive.
+type Rule struct {
+	Freq         Frequency
+	WeekdayMask  uint8
+	WeekdayOrd   [7]int8
+	MonthDayMask uint64
+	Count        int
+	Until        Stamp
+	HasUntil     bool
+}
+
+// Event is one honoured VEVENT. Off and NextAt/HasNext are Virelai's
+// extension properties (X-VIRELAI-OFF and X-VIRELAI-NEXT): they are not
+// calendar recurrence semantics, but they are the alarm store's arm state
+// and next-fire cursor and therefore round-trip with the event.
 type Event struct {
-	Summary string
-	Start   Stamp
-	End     Stamp
-	HasEnd  bool
-	Daily   bool // RRULE:FREQ=DAILY — the only recurrence the store speaks
+	Summary     string
+	Start       Stamp
+	HasStart    bool
+	End         Stamp
+	HasEnd      bool
+	Rule        Rule
+	ExDates     []Stamp
+	Off         bool
+	NextAt      int64
+	HasNext     bool
+	EditHHMM    int
+	HasEditHHMM bool
 }
 
-// Refusal names one VEVENT the bound could not honour.
+// Refusal names one VEVENT the bounded decoder could not honour.
 type Refusal struct {
-	Why string // "all-day", "dtstart-tzid", "rrule", "dtstart"
+	Why string
 }
 
-// Result is the whole parse: the honoured prefix, the named skips, and
-// the tail count. Total is every VEVENT seen; Events is the honoured
-// prefix of at most MaxEvents; Refusals is the skipped middle.
+// Result is the whole parse: Total is every VEVENT seen, Events the
+// honoured prefix of at most MaxEvents, and Refusals the named skips.
 type Result struct {
 	Events   []Event
 	Refusals []Refusal
@@ -64,13 +97,12 @@ type Result struct {
 }
 
 // Parse decodes b as a VCALENDAR. ok=false means the bytes are not a
-// vcalendar at all (no BEGIN:VCALENDAR, or no VEVENT inside) — the
-// caller's refusal is on the file, not an event.
+// vcalendar at all (no VEVENT inside); individual unsupported events are
+// refusals, never partial events.
 func Parse(b []byte) (Result, bool) {
 	var r Result
 	inCal, inEvt, depth := false, false, 0
 	var cur *Event
-	var refused bool
 	for _, ln := range lines(b) {
 		name, params, value := prop(ln)
 		switch name {
@@ -88,12 +120,9 @@ func Parse(b []byte) (Result, bool) {
 					continue
 				}
 				cur = &Event{}
-				refused = false
 				inEvt = true
 				depth = 1
 			default:
-				// A nested component (VALARM, VTIMEZONE): tracked only so
-				// its END does not close the VEVENT.
 				if inEvt {
 					depth++
 				}
@@ -102,11 +131,10 @@ func Parse(b []byte) (Result, bool) {
 			switch strings.ToUpper(value) {
 			case "VEVENT":
 				if inEvt && cur != nil {
-					if refused {
-						cur = nil
-					} else if !cur.Start.UTC && cur.Start.Wall == 0 {
-						// no DTSTART survived the stamps
+					if !cur.HasStart {
 						r.Refusals = append(r.Refusals, Refusal{Why: "dtstart"})
+					} else if why := validateEvent(cur); why != "" {
+						r.Refusals = append(r.Refusals, Refusal{Why: why})
 					} else {
 						r.Events = append(r.Events, *cur)
 					}
@@ -125,9 +153,8 @@ func Parse(b []byte) (Result, bool) {
 			if !inEvt || cur == nil || depth != 1 {
 				continue
 			}
-			if !parseProp(cur, name, params, value) {
-				refused = true
-				r.Refusals = append(r.Refusals, refusalOf(name, params, value))
+			if why := parseProp(cur, name, params, value); why != "" {
+				r.Refusals = append(r.Refusals, Refusal{Why: why})
 				cur = nil
 				inEvt = false
 				depth = 0
@@ -137,55 +164,465 @@ func Parse(b []byte) (Result, bool) {
 	return r, r.Total > 0
 }
 
-// Emit encodes events as one VCALENDAR document — M193b (#3254), the
-// write half of the reader's bound. Each VEVENT carries exactly the
-// fields Parse honours: DTSTART always, DTEND when HasEnd, SUMMARY when
-// non-empty, RRULE:FREQ=DAILY for a daily row. The file the writer
-// produces re-parses through this same reader — the round-trip is the
-// contract, so an event the bound cannot express fails the WHOLE emit
-// (ok=false), never a partial or silently-dropped document:
-//
-//	events   more than MaxEvents — the reader's honoured prefix would
-//	         quietly lose the tail.
-//	stamp    a negative Wall or one whose year escapes the four-digit
-//	         field the stamp format fixes (0000..9999).
-//	summary  a control byte (CR, LF, TAB, DEL) — the text escape the
-//	         reader resolves cannot carry it: \n unescapes to a space,
-//	         not the byte.
+// parseProp folds one VEVENT property into ev; a non-empty result is the
+// refusal name. Unknown properties outside the model are exporter noise and
+// remain skipped by shape.
+func parseProp(ev *Event, name, params, value string) string {
+	switch name {
+	case "DTSTART":
+		if ev.HasStart {
+			return "dtstart"
+		}
+		st, why := stamp(params, value)
+		if why != "" {
+			return why
+		}
+		ev.Start, ev.HasStart = st, true
+	case "DTEND":
+		if ev.HasEnd {
+			return "dtend"
+		}
+		st, why := stamp(params, value)
+		if why != "" {
+			return why
+		}
+		ev.End, ev.HasEnd = st, true
+	case "SUMMARY":
+		ev.Summary = unescape(value)
+	case "RRULE":
+		if ev.Rule.Freq != FreqNone {
+			return "rrule"
+		}
+		ru, ok := parseRule(value)
+		if !ok {
+			return "rrule"
+		}
+		ev.Rule = ru
+	case "EXDATE":
+		xs, ok := parseExDates(params, value)
+		if !ok || len(ev.ExDates)+len(xs) > MaxExDates {
+			return "exdate"
+		}
+		ev.ExDates = append(ev.ExDates, xs...)
+	case "RDATE":
+		return "rdate"
+	case "X-VIRELAI-OFF":
+		switch strings.ToUpper(strings.TrimSpace(value)) {
+		case "TRUE":
+			ev.Off = true
+		case "FALSE":
+			ev.Off = false
+		default:
+			return "x-virelai"
+		}
+	case "X-VIRELAI-NEXT":
+		n, ok := parseUint(value)
+		if !ok {
+			return "x-virelai"
+		}
+		ev.NextAt, ev.HasNext = int64(n), true
+	case "X-VIRELAI-HHMM":
+		n, ok := parseUint(value)
+		if !ok || n > 2359 {
+			return "x-virelai"
+		}
+		ev.EditHHMM, ev.HasEditHHMM = int(n), true
+	}
+	return ""
+}
+
+// validateEvent is the cross-property half of the total decoder: the rule
+// must belong to the bounded subset and be synchronized with DTSTART, the
+// temporal value types must agree, and every exception must fit the bound.
+func validateEvent(ev *Event) string {
+	if !validStamp(ev.Start) {
+		return "dtstart"
+	}
+	if ev.HasEnd {
+		if !validStamp(ev.End) || ev.End.Date != ev.Start.Date {
+			return "dtend"
+		}
+	}
+	if len(ev.ExDates) > MaxExDates {
+		return "exdate"
+	}
+	seen := make(map[int64]bool, len(ev.ExDates))
+	for _, x := range ev.ExDates {
+		if !validStamp(x) || x.Date != ev.Start.Date || seen[x.Wall] {
+			return "exdate"
+		}
+		seen[x.Wall] = true
+	}
+	if ev.Rule.Freq != FreqNone {
+		if !validRule(ev.Rule) || !ruleSynchronized(ev) {
+			return "rrule"
+		}
+		if ev.Rule.HasUntil {
+			u := ev.Rule.Until
+			if !validStamp(u) || u.Date != ev.Start.Date {
+				return "rrule"
+			}
+			if !ev.Start.Date {
+				startFloating := !ev.Start.UTC && ev.Start.TZID == ""
+				if startFloating {
+					if u.UTC || u.TZID != "" {
+						return "rrule"
+					}
+				} else if !u.UTC {
+					return "rrule"
+				}
+			}
+		}
+	}
+	if ev.NextAt < 0 || ev.EditHHMM < 0 || ev.EditHHMM/100 > 23 || ev.EditHHMM%100 > 59 {
+		return "x-virelai"
+	}
+	return ""
+}
+
+// validStamp rejects internal combinations the textual grammar cannot
+// represent honestly.
+func validStamp(st Stamp) bool {
+	if st.Wall < 0 || (st.UTC && st.TZID != "") || (st.Date && (st.UTC || st.TZID != "")) {
+		return false
+	}
+	if st.Date && st.Wall%86400 != 0 {
+		return false
+	}
+	if st.TZID != "" && !validTZID(st.TZID) {
+		return false
+	}
+	y, _, _ := civilFromDays(st.Wall / 86400)
+	return y >= 0 && y <= 9999
+}
+
+// validRule checks the subset invariants independent of DTSTART.
+func validRule(r Rule) bool {
+	if r.Freq < FreqDaily || r.Freq > FreqMonthly {
+		return false
+	}
+	if r.Count < 0 || r.Count > MaxRuleCount || (r.Count > 0 && r.HasUntil) {
+		return false
+	}
+	bits := 0
+	for w := 0; w < 7; w++ {
+		if r.WeekdayMask&(1<<w) != 0 {
+			bits++
+		}
+	}
+	if bits > MaxRuleValues || monthDayCount(r.MonthDayMask) > MaxRuleValues {
+		return false
+	}
+	switch r.Freq {
+	case FreqDaily:
+		return r.WeekdayMask == 0 && r.MonthDayMask == 0
+	case FreqWeekly:
+		if r.MonthDayMask != 0 {
+			return false
+		}
+		for w := 0; w < 7; w++ {
+			if r.WeekdayOrd[w] != 0 {
+				return false
+			}
+		}
+		return true
+	case FreqMonthly:
+		return r.WeekdayMask == 0 || r.MonthDayMask == 0
+	}
+	return false
+}
+
+// parseRule decodes the bounded RECUR grammar. INTERVAL=1 is accepted and
+// normalized away; INTERVAL above 1 and every unlisted part is outside the
+// subset.
+func parseRule(value string) (Rule, bool) {
+	var r Rule
+	seen := map[string]bool{}
+	for _, part := range strings.Split(strings.TrimSpace(value), ";") {
+		k, v, ok := strings.Cut(part, "=")
+		if !ok || k == "" || v == "" || seen[strings.ToUpper(k)] {
+			return Rule{}, false
+		}
+		k = strings.ToUpper(k)
+		seen[k] = true
+		switch k {
+		case "FREQ":
+			switch strings.ToUpper(v) {
+			case "DAILY":
+				r.Freq = FreqDaily
+			case "WEEKLY":
+				r.Freq = FreqWeekly
+			case "MONTHLY":
+				r.Freq = FreqMonthly
+			default:
+				return Rule{}, false
+			}
+		case "INTERVAL":
+			n, ok := parseUint(v)
+			if !ok || n != 1 {
+				return Rule{}, false
+			}
+		case "COUNT":
+			n, ok := parseUint(v)
+			if !ok || n == 0 || n > MaxRuleCount {
+				return Rule{}, false
+			}
+			r.Count = int(n)
+		case "UNTIL":
+			st, why := stamp("", v)
+			if why != "" {
+				return Rule{}, false
+			}
+			r.Until, r.HasUntil = st, true
+		case "BYDAY":
+			if !parseByDay(v, &r) {
+				return Rule{}, false
+			}
+		case "BYMONTHDAY":
+			if !parseMonthDays(v, &r) {
+				return Rule{}, false
+			}
+		default:
+			return Rule{}, false
+		}
+	}
+	if r.Freq == FreqNone {
+		return Rule{}, false
+	}
+	return r, true
+}
+
+var weekdayNames = [7]string{"SU", "MO", "TU", "WE", "TH", "FR", "SA"}
+
+// parseByDay accepts SU..SA with an optional monthly ordinal prefix. A
+// weekday may occur once; duplicates are outside the bounded grammar.
+func parseByDay(v string, r *Rule) bool {
+	for _, tok := range strings.Split(v, ",") {
+		if len(tok) < 2 {
+			return false
+		}
+		daypart := tok[len(tok)-2:]
+		w := -1
+		for i, n := range weekdayNames {
+			if strings.EqualFold(daypart, n) {
+				w = i
+			}
+		}
+		if w < 0 || r.WeekdayMask&(1<<w) != 0 {
+			return false
+		}
+		ord := 0
+		prefix := tok[:len(tok)-2]
+		if prefix != "" {
+			sign := 1
+			if prefix[0] == '+' {
+				prefix = prefix[1:]
+			} else if prefix[0] == '-' {
+				sign = -1
+				prefix = prefix[1:]
+			}
+			n, ok := parseUint(prefix)
+			if !ok || n == 0 || n > 5 {
+				return false
+			}
+			ord = sign * int(n)
+		}
+		r.WeekdayMask |= 1 << w
+		r.WeekdayOrd[w] = int8(ord)
+	}
+	return true
+}
+
+// monthDayBit is the compact mask encoding: positive day d at bit d-1,
+// negative day -d at bit 30+d (so -1 is bit 31 and -31 bit 61).
+func monthDayBit(d int) uint64 {
+	if d > 0 {
+		return uint64(1) << (d - 1)
+	}
+	return uint64(1) << (30 + -d)
+}
+
+func monthDayCount(mask uint64) int {
+	n := 0
+	for mask != 0 {
+		n += int(mask & 1)
+		mask >>= 1
+	}
+	return n
+}
+
+func parseMonthDays(v string, r *Rule) bool {
+	for _, tok := range strings.Split(v, ",") {
+		sign := 1
+		if strings.HasPrefix(tok, "+") {
+			tok = tok[1:]
+		} else if strings.HasPrefix(tok, "-") {
+			sign = -1
+			tok = tok[1:]
+		}
+		n, ok := parseUint(tok)
+		if !ok || n == 0 || n > 31 {
+			return false
+		}
+		d := sign * int(n)
+		bit := monthDayBit(d)
+		if r.MonthDayMask&bit != 0 {
+			return false
+		}
+		r.MonthDayMask |= bit
+	}
+	return true
+}
+
+// parseExDates decodes one EXDATE property's comma-separated stamp list.
+func parseExDates(params, value string) ([]Stamp, bool) {
+	var out []Stamp
+	for _, v := range strings.Split(value, ",") {
+		st, why := stamp(params, v)
+		if why != "" {
+			return nil, false
+		}
+		out = append(out, st)
+	}
+	return out, len(out) > 0
+}
+
+// stamp parses a DTSTART/DTEND/EXDATE parameter+value pair. Unsupported or
+// unknown TZIDs name dtstart-tzid; date values are the all-day shape.
+func stamp(params, value string) (Stamp, string) {
+	tzid := ""
+	valueType := ""
+	for _, p := range strings.Split(params, ";") {
+		k, v, _ := strings.Cut(p, "=")
+		switch strings.ToUpper(k) {
+		case "":
+		case "TZID":
+			if tzid != "" || v == "" || !validTZID(v) {
+				return Stamp{}, "dtstart-tzid"
+			}
+			tzid = v
+		case "VALUE":
+			if valueType != "" {
+				return Stamp{}, "dtstart"
+			}
+			valueType = strings.ToUpper(v)
+		}
+	}
+	v := strings.TrimSpace(value)
+	if len(v) == 8 && digits(v) {
+		if valueType == "DATE-TIME" || tzid != "" {
+			return Stamp{}, "dtstart"
+		}
+		y, ok1 := ndigits(v[0:4], 4)
+		mo, ok2 := ndigits(v[4:6], 2)
+		d, ok3 := ndigits(v[6:8], 2)
+		if !ok1 || !ok2 || !ok3 || mo < 1 || mo > 12 || d < 1 || d > daysInMonth(y, mo) {
+			return Stamp{}, "dtstart"
+		}
+		return Stamp{Wall: daysFromCivil(y, mo, d) * 86400, Date: true}, ""
+	}
+	if valueType == "DATE" {
+		return Stamp{}, "all-day-shape"
+	}
+	utc := false
+	if strings.HasSuffix(v, "Z") || strings.HasSuffix(v, "z") {
+		utc = true
+		v = v[:len(v)-1]
+	}
+	if len(v) != 15 || v[8] != 'T' {
+		return Stamp{}, "dtstart"
+	}
+	y, ok1 := ndigits(v[0:4], 4)
+	mo, ok2 := ndigits(v[4:6], 2)
+	d, ok3 := ndigits(v[6:8], 2)
+	h, ok4 := ndigits(v[9:11], 2)
+	mi, ok5 := ndigits(v[11:13], 2)
+	s, ok6 := ndigits(v[13:15], 2)
+	if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 ||
+		mo < 1 || mo > 12 || d < 1 || d > daysInMonth(y, mo) ||
+		h > 23 || mi > 59 || s > 60 || (utc && tzid != "") {
+		return Stamp{}, "dtstart"
+	}
+	return Stamp{
+		Wall: daysFromCivil(y, mo, d)*86400 + int64(h)*3600 + int64(mi)*60 + int64(s),
+		UTC:  utc, TZID: tzid,
+	}, ""
+}
+
+// validTZID bounds TZID to UTC and clockfmt's curated IANA names. A fixed
+// UTC±HH:MM spelling is a clockfmt zone but not a TZID this subset accepts.
+func validTZID(name string) bool {
+	if name == "UTC" {
+		return true
+	}
+	if !strings.Contains(name, "/") {
+		return false
+	}
+	z, ok := clockfmt.Parse(name)
+	return ok && clockfmt.Label(z) == name
+}
+
+// Emit encodes events as one VCALENDAR document. The emit is total over the
+// model it accepts: an invalid or over-bound event fails the whole document,
+// never a partial file.
 func Emit(evs []Event) ([]byte, bool) {
-	if len(evs) > MaxEvents {
+	if len(evs) == 0 || len(evs) > MaxEvents {
 		return nil, false
 	}
 	var b strings.Builder
 	b.WriteString("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//VirelaiOS//ical//EN\r\n")
 	for _, ev := range evs {
-		start, ok := stampString(ev.Start)
-		if !ok {
+		if !ev.HasStart || validateEvent(&ev) != "" {
 			return nil, false
 		}
 		sum, ok := escapeText(ev.Summary)
 		if !ok {
 			return nil, false
 		}
-		b.WriteString("BEGIN:VEVENT\r\nDTSTART:")
-		b.WriteString(start)
-		b.WriteString("\r\n")
-		if ev.HasEnd {
-			end, ok := stampString(ev.End)
-			if !ok {
-				return nil, false
-			}
-			b.WriteString("DTEND:")
-			b.WriteString(end)
-			b.WriteString("\r\n")
+		b.WriteString("BEGIN:VEVENT\r\n")
+		if !writeStamp(&b, "DTSTART", ev.Start) {
+			return nil, false
+		}
+		if ev.HasEnd && !writeStamp(&b, "DTEND", ev.End) {
+			return nil, false
 		}
 		if ev.Summary != "" {
 			b.WriteString("SUMMARY:")
 			b.WriteString(sum)
 			b.WriteString("\r\n")
 		}
-		if ev.Daily {
-			b.WriteString("RRULE:FREQ=DAILY\r\n")
+		if ev.Rule.Freq != FreqNone {
+			rs, ok := ruleString(ev.Rule)
+			if !ok {
+				return nil, false
+			}
+			b.WriteString("RRULE:")
+			b.WriteString(rs)
+			b.WriteString("\r\n")
+		}
+		for _, x := range ev.ExDates {
+			if !writeStamp(&b, "EXDATE", x) {
+				return nil, false
+			}
+		}
+		if ev.Off {
+			b.WriteString("X-VIRELAI-OFF:TRUE\r\n")
+		}
+		if ev.HasNext {
+			if ev.NextAt < 0 {
+				return nil, false
+			}
+			b.WriteString("X-VIRELAI-NEXT:")
+			writeUint(&b, uint64(ev.NextAt))
+			b.WriteString("\r\n")
+		}
+		if ev.HasEditHHMM {
+			if ev.EditHHMM < 0 || ev.EditHHMM > 2359 {
+				return nil, false
+			}
+			b.WriteString("X-VIRELAI-HHMM:")
+			writeUint(&b, uint64(ev.EditHHMM))
+			b.WriteString("\r\n")
 		}
 		b.WriteString("END:VEVENT\r\n")
 	}
@@ -193,10 +630,29 @@ func Emit(evs []Event) ([]byte, bool) {
 	return []byte(b.String()), true
 }
 
-// stampString renders a Stamp as the fixed DTSTART/DTEND value —
-// YYYYMMDDTHHMMSS plus Z for a UTC stamp. The civil inverse bounds the
-// year at four digits: a Wall whose year escapes 0..9999 cannot be
-// stamped honestly, so the emit refuses it.
+// writeStamp writes one property with the parameters its stamp shape needs.
+func writeStamp(b *strings.Builder, name string, st Stamp) bool {
+	if !validStamp(st) {
+		return false
+	}
+	b.WriteString(name)
+	if st.Date {
+		b.WriteString(";VALUE=DATE")
+	} else if st.TZID != "" {
+		b.WriteString(";TZID=")
+		b.WriteString(st.TZID)
+	}
+	b.WriteByte(':')
+	s, ok := stampString(st)
+	if !ok {
+		return false
+	}
+	b.WriteString(s)
+	b.WriteString("\r\n")
+	return true
+}
+
+// stampString renders only the value half of a Stamp.
 func stampString(st Stamp) (string, bool) {
 	if st.Wall < 0 {
 		return "", false
@@ -206,11 +662,11 @@ func stampString(st Stamp) (string, bool) {
 		return "", false
 	}
 	secs := st.Wall % 86400
-	var b [16]byte
+	var buf [16]byte
 	i := 0
 	put := func(v, w int) {
 		for k := w - 1; k >= 0; k-- {
-			b[i+k] = byte('0' + v%10)
+			buf[i+k] = byte('0' + v%10)
 			v /= 10
 		}
 		i += w
@@ -218,31 +674,93 @@ func stampString(st Stamp) (string, bool) {
 	put(y, 4)
 	put(mo, 2)
 	put(d, 2)
-	b[i] = 'T'
+	if st.Date {
+		return string(buf[:i]), true
+	}
+	buf[i] = 'T'
 	i++
 	put(int(secs/3600), 2)
 	put(int(secs/60%60), 2)
 	put(int(secs%60), 2)
 	if st.UTC {
-		b[i] = 'Z'
+		buf[i] = 'Z'
 		i++
 	}
-	return string(b[:i]), true
+	return string(buf[:i]), true
 }
 
-// escapeText renders a SUMMARY value's RFC 5545 TEXT escapes — the set
-// the reader's unescape resolves: \ → \\, , → \,, ; → \;. A control
-// byte cannot round-trip (the reader turns \n into a space, not a
-// newline), so it fails the emit rather than lying in the file.
-func escapeText(s string) (string, bool) {
-	if !strings.ContainsAny(s, "\\,;") {
-		for i := 0; i < len(s); i++ {
-			if s[i] < 0x20 || s[i] == 0x7f {
-				return "", false
+// ruleString is the deterministic emit spelling of the bounded rule model.
+func ruleString(r Rule) (string, bool) {
+	if !validRule(r) {
+		return "", false
+	}
+	var b strings.Builder
+	switch r.Freq {
+	case FreqDaily:
+		b.WriteString("FREQ=DAILY")
+	case FreqWeekly:
+		b.WriteString("FREQ=WEEKLY")
+	case FreqMonthly:
+		b.WriteString("FREQ=MONTHLY")
+	default:
+		return "", false
+	}
+	if r.WeekdayMask != 0 {
+		b.WriteString(";BYDAY=")
+		first := true
+		for w := 0; w < 7; w++ {
+			if r.WeekdayMask&(1<<w) == 0 {
+				continue
+			}
+			if !first {
+				b.WriteByte(',')
+			}
+			first = false
+			if r.WeekdayOrd[w] != 0 {
+				writeInt(&b, int(r.WeekdayOrd[w]))
+			}
+			b.WriteString(weekdayNames[w])
+		}
+	}
+	if r.MonthDayMask != 0 {
+		b.WriteString(";BYMONTHDAY=")
+		first := true
+		for d := 1; d <= 31; d++ {
+			if r.MonthDayMask&monthDayBit(d) != 0 {
+				if !first {
+					b.WriteByte(',')
+				}
+				first = false
+				writeInt(&b, d)
 			}
 		}
-		return s, true
+		for d := -1; d >= -31; d-- {
+			if r.MonthDayMask&monthDayBit(d) != 0 {
+				if !first {
+					b.WriteByte(',')
+				}
+				first = false
+				writeInt(&b, d)
+			}
+		}
 	}
+	if r.Count > 0 {
+		b.WriteString(";COUNT=")
+		writeInt(&b, r.Count)
+	} else if r.HasUntil {
+		u, ok := stampString(r.Until)
+		if !ok {
+			return "", false
+		}
+		b.WriteString(";UNTIL=")
+		b.WriteString(u)
+	}
+	return b.String(), true
+}
+
+// escapeText renders a SUMMARY value's RFC 5545 TEXT escapes. Control
+// bytes cannot round-trip and fail the emit.
+func escapeText(s string) (string, bool) {
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
 		c := s[i]
@@ -262,94 +780,7 @@ func escapeText(s string) (string, bool) {
 	return b.String(), true
 }
 
-// parseProp folds one VEVENT property into ev; false when the property
-// names a refusal (the event is un-importable by shape).
-func parseProp(ev *Event, name, params, value string) bool {
-	switch name {
-	case "DTSTART":
-		st, why := stamp(params, value)
-		if why != "" {
-			return false
-		}
-		ev.Start = st
-	case "DTEND":
-		st, why := stamp(params, value)
-		if why != "" {
-			return false
-		}
-		ev.End, ev.HasEnd = st, true
-	case "SUMMARY":
-		ev.Summary = unescape(value)
-	case "RRULE":
-		if !strings.EqualFold(strings.TrimSpace(value), "FREQ=DAILY") {
-			return false
-		}
-		ev.Daily = true
-	}
-	return true
-}
-
-// refusalOf names the why for a rejected property — the reason is the
-// property's own shape, so the marker can say WHAT was refused.
-func refusalOf(name, params, value string) Refusal {
-	why := "dtstart"
-	switch name {
-	case "DTSTART", "DTEND":
-		_, why = stamp(params, value)
-	case "RRULE":
-		why = "rrule"
-	}
-	return Refusal{Why: why}
-}
-
-// stamp parses a DTSTART/DTEND parameter+value pair. The refused shapes
-// name themselves: a TZID parameter is "dtstart-tzid", a VALUE=DATE or
-// bare date is "all-day", anything unparsable is "dtstart".
-func stamp(params, value string) (Stamp, string) {
-	for _, p := range strings.Split(params, ";") {
-		k, v, _ := strings.Cut(p, "=")
-		switch strings.ToUpper(k) {
-		case "":
-		case "TZID":
-			return Stamp{}, "dtstart-tzid"
-		case "VALUE":
-			if strings.ToUpper(v) == "DATE" {
-				return Stamp{}, "all-day"
-			}
-		}
-	}
-	v := strings.TrimSpace(value)
-	var st Stamp
-	if strings.HasSuffix(v, "Z") || strings.HasSuffix(v, "z") {
-		st.UTC = true
-		v = v[:len(v)-1]
-	}
-	// YYYYMMDDTHHMMSS — the T separator is required; a bare YYYYMMDD is
-	// the all-day shape even without the VALUE=DATE spelling.
-	if len(v) != 15 || v[8] != 'T' {
-		if len(v) == 8 && digits(v) {
-			return Stamp{}, "all-day"
-		}
-		return Stamp{}, "dtstart"
-	}
-	y, ok1 := ndigits(v[0:4], 4)
-	mo, ok2 := ndigits(v[4:6], 2)
-	d, ok3 := ndigits(v[6:8], 2)
-	h, ok4 := ndigits(v[9:11], 2)
-	mi, ok5 := ndigits(v[11:13], 2)
-	s, ok6 := ndigits(v[13:15], 2)
-	if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 ||
-		mo < 1 || mo > 12 || d < 1 || d > daysInMonth(y, mo) ||
-		h > 23 || mi > 59 || s > 60 {
-		return Stamp{}, "dtstart"
-	}
-	st.Wall = daysFromCivil(y, mo, d)*86400 + int64(h)*3600 + int64(mi)*60 + int64(s)
-	return st, ""
-}
-
-// lines unfolds the content line stream: CRLF or LF breaks, and a line
-// opening with SP or TAB is a fold of the previous one (RFC 5545 §3.1 —
-// the marker's event can never be severed by an exporter's 75-col wrap).
+// lines unfolds CRLF/LF content lines, resolving SP/TAB continuations.
 func lines(b []byte) []string {
 	raw := strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n")
 	out := make([]string, 0, len(raw))
@@ -364,9 +795,8 @@ func lines(b []byte) []string {
 	return out
 }
 
-// prop splits `NAME;P=V;P2=V2:value` — params arrive as the raw
-// `P=V;P2=V2` middle ("" when absent); a property with no colon is not a
-// property and parses as name-only noise the switch ignores.
+// prop splits NAME;P=V;P2=V2:value. Parameter values are case-preserved
+// because TZID is case-sensitive.
 func prop(ln string) (name, params, value string) {
 	head, value, _ := strings.Cut(ln, ":")
 	if i := strings.IndexByte(head, ';'); i >= 0 {
@@ -375,10 +805,7 @@ func prop(ln string) (name, params, value string) {
 	return strings.ToUpper(head), "", value
 }
 
-// unescape resolves the RFC 5545 text escapes the card fields carry:
-// \, \; \n \N (a literal newline reads as one space — the marker line
-// and the face row are single-line surfaces). An unknown escape keeps
-// the escaped byte, the honest read.
+// unescape resolves the RFC 5545 text escapes the model carries.
 func unescape(s string) string {
 	if !strings.ContainsRune(s, '\\') {
 		return s
@@ -420,6 +847,46 @@ func ndigits(s string, n int) (int, bool) {
 	return v, true
 }
 
+// parseUint is the strict non-negative decimal parse used by the bounded
+// grammar; overflow refuses rather than wrapping.
+func parseUint(s string) (uint64, bool) {
+	if !digits(s) {
+		return 0, false
+	}
+	var v uint64
+	for i := 0; i < len(s); i++ {
+		d := uint64(s[i] - '0')
+		if v > (^uint64(0)-d)/10 {
+			return 0, false
+		}
+		v = v*10 + d
+	}
+	return v, true
+}
+
+func writeUint(b *strings.Builder, v uint64) {
+	if v == 0 {
+		b.WriteByte('0')
+		return
+	}
+	var tmp [20]byte
+	i := len(tmp)
+	for v > 0 {
+		i--
+		tmp[i] = byte('0' + v%10)
+		v /= 10
+	}
+	b.Write(tmp[i:])
+}
+
+func writeInt(b *strings.Builder, v int) {
+	if v < 0 {
+		b.WriteByte('-')
+		v = -v
+	}
+	writeUint(b, uint64(v))
+}
+
 func daysInMonth(y, m int) int {
 	switch m {
 	case 4, 6, 9, 11:
@@ -433,9 +900,8 @@ func daysInMonth(y, m int) int {
 	return 31
 }
 
-// daysFromCivil is Hinnant's era-shifted algorithm, run forward: the
-// proleptic-Gregorian y/m/d as days since 1970-01-01 — clockfmt's own
-// math, kept local so the package stays clockfmt-free.
+// daysFromCivil is Hinnant's era-shifted algorithm: proleptic-Gregorian
+// y/m/d as days since 1970-01-01.
 func daysFromCivil(y, m, d int) int64 {
 	if m <= 2 {
 		y--
@@ -451,9 +917,7 @@ func daysFromCivil(y, m, d int) int64 {
 	return era*146097 + doe - 719468
 }
 
-// civilFromDays is Hinnant's inverse of daysFromCivil: days since
-// 1970-01-01 back to the proleptic-Gregorian y/m/d — the emit half's
-// stamp math, kept local with the forward solve.
+// civilFromDays is daysFromCivil's inverse.
 func civilFromDays(z int64) (y, m, d int) {
 	z += 719468
 	era := floorDiv(z, 146097)

@@ -284,6 +284,68 @@ func daysFromCivil(y, m, d int) int64 {
 	return era*146097 + doe - 719468
 }
 
+// Wall renders c as civil seconds: the date and clock fields read as if
+// they were UTC. It is the recurrence codecs' zone-independent civil
+// representation — never an epoch until a zone resolves it.
+func Wall(c Civil) int64 {
+	return daysFromCivil(c.Year, c.Month, c.Day)*86400 +
+		int64(c.Hour)*3600 + int64(c.Minute)*60 + int64(c.Second)
+}
+
+// Epoch resolves civil seconds wall in zone z to a Unix instant. A fixed
+// zone is exact. For a named zone every representable offset is tested and
+// a repeated wall time resolves to its earliest instant; a wall time the
+// spring transition skips resolves to the transition instant itself, the
+// first honest instant at or after the requested civil time.
+func Epoch(wall int64, z Zone) int64 {
+	if !isNamed(z) {
+		return wall - int64(z)
+	}
+	iz := named(z)
+	offs := [2]int64{int64(iz.stdOff), int64(iz.dstOff)}
+	best := int64(0)
+	found := false
+	for _, off := range offs {
+		e := wall - off
+		if Offset(e, z) == off && (!found || e < best) {
+			best, found = e, true
+		}
+	}
+	if found {
+		return best
+	}
+	// No offset maps back to this wall: it is inside a forward-jump gap.
+	// Find the transition whose wall interval contains it. Adjacent years
+	// cover a wall near New Year whose transition belongs to the neighbouring
+	// standard-time year.
+	y, _, _ := civilFromDays(floorDiv(wall+int64(iz.stdOff), 86400))
+	for yy := y - 1; yy <= y+1; yy++ {
+		for _, tr := range []struct {
+			r      tzRule
+			before int32
+		}{{iz.start, iz.stdOff}, {iz.end, iz.dstOff}} {
+			at := transitionUTC(yy, tr.r, tr.before)
+			wb := at + int64(tr.before)
+			wa := at + int64(Offset(at, z))
+			lo, hi := wb, wa
+			if hi < lo {
+				lo, hi = hi, lo
+			}
+			if wall >= lo && wall < hi {
+				return at
+			}
+		}
+	}
+	// The transition search is exhaustive for the POSIX rules this table
+	// carries. The iterative fallback is unreachable for them, but keeps the
+	// total function honest if a future table row breaks that invariant.
+	e := wall - int64(iz.stdOff)
+	for i := 0; i < 4; i++ {
+		e = wall - Offset(e, z)
+	}
+	return e
+}
+
 // At breaks the Unix epoch down in zone z: epoch + the zone's offset AT
 // THAT INSTANT, read as a UTC calendar. For a fixed zone the offset is the
 // zone value itself; for a named zone the POSIX rule decides which side of

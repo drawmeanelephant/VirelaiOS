@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"virelai/clockfmt"
+	"virelai/ical"
 )
 
 // --- world -----------------------------------------------------------------
@@ -250,11 +251,8 @@ func alarmAt(now int64, z clockfmt.Zone, h, m int) int64 {
 // the transition skips or repeats pins to the transition's edge — an alarm
 // set inside the spring gap fires at the jump, which is the honest answer.
 func localEpoch(wall, guess int64, z clockfmt.Zone) int64 {
-	e := wall - clockfmt.Offset(guess, z)
-	for i := 0; i < 3; i++ {
-		e = wall - clockfmt.Offset(e, z)
-	}
-	return e
+	_ = guess // the zone-aware solver in clockfmt needs no seed.
+	return clockfmt.Epoch(wall, z)
 }
 
 // parseHHMM validates a four-digit HHMM field and splits it.
@@ -271,32 +269,92 @@ func parseHHMM(v int) (h, m int, ok bool) {
 
 // --- alarms ------------------------------------------------------------------
 //
-// M152b (#2916): the tab is a list, not a single daily slot — up to
-// MaxAlarms entries, each once or daily, each armed or switched off. The
-// cap leaves the multiplexer's remaining slot for the countdown timer
-// (face + timer + seven alarms = MaxDeadlines).
-const MaxAlarms = 7
+// M227c (#4120): the tab is a bounded calendar-event list. The cap is
+// the codec's whole-document bound; the multiplexer carries face + timer
+// + one outstanding occurrence per row.
+const MaxAlarms = 32
 
 // dailyRepeat is the re-arm floor for a daily alarm: 86400 keeps a fire
-// from ever ringing twice inside one day.
+// from ever ringing twice inside one day. The scheduler still uses it as
+// a floor; the event cursor is authoritative for weekly/monthly/DST shape.
 const dailyRepeat = 86400
 
-// Alarm is one row of the Alarm tab.
-//
-//	At       wall-clock epoch of the next occurrence (the armed instant).
-//	HHMM     the civil field the user typed — the face and the markers
-//	         speak it.
-//	Daily    re-arms every 86400 s; false is one-shot.
-//	Enabled  false keeps the row but drops the deadline (the toggle).
-//	Summary  the row's free text (M193b) — an import's SUMMARY, carried
-//	         through the record to the export's SUMMARY. Single-line,
-//	         bounded at MaxSummary.
+// Alarm is one row of the Alarm tab: Event is the calendar model (summary,
+// stamp shape, recurrence and the persisted arm/cursor extensions), while
+// HHMM is the editable civil clock field the row UI speaks. HHMM is -1 on
+// an all-day row. There are deliberately no mirrored Summary/Enabled/At
+// fields: Event is authoritative and impossible states cannot diverge.
 type Alarm struct {
-	At      int64
-	HHMM    int
-	Daily   bool
-	Enabled bool
-	Summary string
+	Event ical.Event
+	HHMM  int
+}
+
+// cursorHorizon is the forward search bound for the next occurrence. The
+// recurrence itself remains unbounded; this is only the scheduler cursor's
+// probe window, sized past the worst EXDATE run at the slowest frequency.
+const cursorHorizon = int64(4*366) * 86400
+
+// setFreshCursor arms ev's first upcoming occurrence. A one-shot keeps a
+// past start as its cursor so restore can late-fire it once; a recurring
+// event freshly armed now starts at its next future occurrence.
+func setFreshCursor(ev *ical.Event, now int64, local clockfmt.Zone) {
+	start := ical.StampEpoch(ev.Start, local)
+	from := start
+	if ev.Rule.Freq != ical.FreqNone && start < now {
+		from = now
+	}
+	occ, _ := ical.Expand(*ev, from, from+cursorHorizon, local, 1)
+	if len(occ) == 0 {
+		ev.NextAt, ev.HasNext = 0, false
+		return
+	}
+	ev.NextAt, ev.HasNext = occ[0].At, true
+}
+
+// setCursorAfterFire advances a recurring event strictly past the fire
+// instant; an exhausted recurrence simply has no next cursor.
+func setCursorAfterFire(ev *ical.Event, now int64, local clockfmt.Zone) {
+	occ, _ := ical.Expand(*ev, now+1, now+1+cursorHorizon, local, 1)
+	if len(occ) == 0 {
+		ev.NextAt, ev.HasNext = 0, false
+		return
+	}
+	ev.NextAt, ev.HasNext = occ[0].At, true
+}
+
+// ensureCursor fills the cursor of an event imported from foreign ICS (or
+// otherwise carried without Virelai's extension) as a fresh arm.
+func ensureCursor(ev *ical.Event, now int64, local clockfmt.Zone) {
+	if !ev.HasNext {
+		setFreshCursor(ev, now, local)
+	}
+}
+
+// setEventClock changes only the civil clock fields of a stamp, preserving
+// its date and anchor kind (floating, UTC, or TZID).
+func setEventClock(st *ical.Stamp, h, m int) {
+	day := st.Wall - st.Wall%86400
+	st.Wall = day + int64(h)*3600 + int64(m)*60
+	// Editing an all-day row gives that date a reminder time; the row
+	// honestly becomes a timed event rather than hiding a clock in a date.
+	st.Date = false
+}
+
+// eventForTyped builds the floating local calendar event behind a newly
+// typed HHMM row; at is the first instant alarmAt chose in the local zone.
+func eventForTyped(at int64, daily bool, local clockfmt.Zone) ical.Event {
+	c := clockfmt.At(at, local)
+	c.Second = 0
+	ev := ical.Event{
+		Start:    ical.Stamp{Wall: clockfmt.Wall(c)},
+		HasStart: true,
+		NextAt:   at, HasNext: true,
+		EditHHMM: c.Hour*100 + c.Minute, HasEditHHMM: true,
+	}
+	if daily {
+		ev.Rule.Freq = ical.FreqDaily
+	}
+	return ev
 }
 
 // MaxSummary bounds the free-text field a row carries — the persisted
@@ -370,33 +428,26 @@ func hhmmString(h, m int) string {
 	return two(int64(h)) + two(int64(m))
 }
 
-// encodeAlarms renders the gocal3 list. A list past MaxAlarms is refused
-// — the bound is the contract, never truncated silently — and so is a
-// row the record cannot carry (a bad field, an over-long or control-
-// byte summary).
+// encodeAlarms renders the v2 calendar store: one VCALENDAR carrying the
+// rows' events plus their X-VIRELAI arm/cursor extensions. A list past
+// MaxAlarms is refused — the bound is the contract, never truncated
+// silently — and so is a row the codec cannot represent honestly.
 func encodeAlarms(list []Alarm) []byte {
-	if len(list) > MaxAlarms {
+	if len(list) == 0 || len(list) > MaxAlarms {
 		return nil
 	}
-	s := alarmList3Magic + itoa(int64(len(list)))
-	for _, al := range list {
-		h, m, ok := parseHHMM(al.HHMM)
-		tok, tokOK := sumToken(al.Summary)
-		if !ok || al.At < 0 || !tokOK {
+	evs := make([]ical.Event, len(list))
+	for i, al := range list {
+		if len(al.Event.Summary) > MaxSummary {
 			return nil
 		}
-		f := "o"
-		if al.Daily {
-			f = "d"
-		}
-		if al.Enabled {
-			f += "+"
-		} else {
-			f += "-"
-		}
-		s += " " + itoa(al.At) + " " + hhmmString(h, m) + " " + f + " " + tok
+		evs[i] = al.Event
 	}
-	return []byte(s)
+	b, ok := ical.Emit(evs)
+	if !ok {
+		return nil
+	}
+	return b
 }
 
 // sumToken renders the record's summary token: `\_` for empty, else the
@@ -467,6 +518,17 @@ func sumFromToken(tok string) (string, bool) {
 // "no state", never a guess.
 func decodeAlarms(b []byte) ([]Alarm, bool) {
 	s := string(b)
+	if strings.HasPrefix(s, "BEGIN:VCALENDAR") {
+		r, ok := ical.Parse(b)
+		if !ok || len(r.Refusals) != 0 || r.Total != len(r.Events) || len(r.Events) > MaxAlarms {
+			return nil, false
+		}
+		list := make([]Alarm, len(r.Events))
+		for i, ev := range r.Events {
+			list[i] = alarmFromEvent(ev)
+		}
+		return list, true
+	}
 	if len(b) > 0 && b[len(b)-1] == '\n' {
 		s = s[:len(s)-1]
 	}
@@ -477,9 +539,39 @@ func decodeAlarms(b []byte) ([]Alarm, bool) {
 		return decodeGocal2(s[len(alarmListMagic):])
 	}
 	if at, hhmm, ok := decodeAlarm([]byte(s)); ok {
-		return []Alarm{{At: at, HHMM: hhmm, Daily: true, Enabled: true}}, true
+		return []Alarm{legacyAlarm(at, hhmm, true, true, "")}, true
 	}
 	return nil, false
+}
+
+// alarmFromEvent wraps the calendar event as a row. The editable HHMM
+// field speaks the event's own civil clock; all-day rows use -1.
+func alarmFromEvent(ev ical.Event) Alarm {
+	ev.Summary = cleanSummary(ev.Summary)
+	if ev.Start.Date {
+		return Alarm{Event: ev, HHMM: -1}
+	}
+	if ev.HasEditHHMM {
+		return Alarm{Event: ev, HHMM: ev.EditHHMM}
+	}
+	secs := ev.Start.Wall % 86400
+	return Alarm{Event: ev, HHMM: int(secs/3600)*100 + int(secs/60%60)}
+}
+
+// legacyAlarm converts a gocal1/2/3 instant row into the v2 model without
+// changing its meaning: the stored epoch becomes a UTC DTSTART, daily
+// becomes FREQ=DAILY, and the arm/cursor extensions preserve the flags.
+func legacyAlarm(at int64, hhmm int, daily, enabled bool, summary string) Alarm {
+	ev := ical.Event{
+		Summary: summary,
+		Start:   ical.Stamp{Wall: at, UTC: true}, HasStart: true,
+		Off: !enabled, NextAt: at, HasNext: true,
+		EditHHMM: hhmm, HasEditHHMM: true,
+	}
+	if daily {
+		ev.Rule.Freq = ical.FreqDaily
+	}
+	return Alarm{Event: ev, HHMM: hhmm}
 }
 
 // splitTokens breaks the record body at its single-space separators.
@@ -506,23 +598,23 @@ func alarmFromFields(atS, hmS, f string) (Alarm, bool) {
 	if _, _, ok3 := parseHHMM(int(hhmm)); !ok3 {
 		return Alarm{}, false
 	}
-	var al Alarm
+	daily := false
 	switch f[0] {
 	case 'd':
-		al.Daily = true
+		daily = true
 	case 'o':
 	default:
 		return Alarm{}, false
 	}
+	enabled := false
 	switch f[1] {
 	case '+':
-		al.Enabled = true
+		enabled = true
 	case '-':
 	default:
 		return Alarm{}, false
 	}
-	al.At, al.HHMM = at, int(hhmm)
-	return al, true
+	return legacyAlarm(at, int(hhmm), daily, enabled, ""), true
 }
 
 // decodeGocal3 parses `<n>` plus n row quadruples `<at> <hhmm> <flags>
@@ -545,7 +637,7 @@ func decodeGocal3(rest string) ([]Alarm, bool) {
 		if !ok || len(sum) > MaxSummary {
 			return nil, false
 		}
-		al.Summary = sum
+		al.Event.Summary = sum
 		list = append(list, al)
 	}
 	return list, true

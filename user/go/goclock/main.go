@@ -85,6 +85,7 @@ const (
 	markerImport   = "goclock: import "
 	markerImpDrop  = "goclock: drop ics len="
 	markerExport   = "goclock: export "
+	markerNext     = "goclock: next "
 	markerStRest   = "goclock: state restored"
 	markerStRefuse = "goclock: state refused"
 	markerStPosted = "goclock: state posted"
@@ -188,6 +189,7 @@ type app struct {
 	// staging a new one.
 	alarms    []Alarm
 	alarmSel  int
+	alarmTop  int
 	timerEdit bool
 	alarmEdit bool
 
@@ -226,6 +228,10 @@ func main() {
 			runImport(path)
 		case "export":
 			runExport(path)
+		case "next":
+			runNext(path)
+		case "edit":
+			runEdit(path)
 		}
 	}
 	a := &app{now: vi.Now, nano: vsys.Nanotime}
@@ -243,7 +249,7 @@ func main() {
 		// queued while it waits can only be Dispatched after it returns —
 		// so the request runs once inside the loop after the first event
 		// drain instead (applyPersistedAlarm).
-		StateVersion: 1,
+		StateVersion: 2,
 		SaveState:    a.saveBlob,
 		// M187d (#3185): the drop half of opens=text/calendar — the
 		// seat's opens= admission already filtered the mime; a
@@ -376,6 +382,7 @@ func (a *app) onTimer() {
 		}
 	}
 	if firedOff {
+		a.syncAlarms()
 		a.persistAlarms()
 	}
 	a.armTimer()
@@ -583,9 +590,9 @@ func (a *app) click(x, y int) bool {
 			return a.cancelTab()
 		}
 	case tabAlarm:
-		for i := range a.alarms {
-			if alarmRowR(i).Contains(x, y) {
-				a.alarmSel = i
+		for row := 0; row < 11 && a.alarmTop+row < len(a.alarms); row++ {
+			if alarmRowR(row).Contains(x, y) {
+				a.alarmSel = a.alarmTop + row
 				a.alarmEdit = false
 				return true
 			}

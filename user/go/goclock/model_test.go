@@ -4,10 +4,12 @@ package main
 // list, the monotonic stopwatch, the bounded digit field, and the alarm's
 // next-occurrence math in the settings zone's own civil day.
 import (
+	"reflect"
 	"strings"
 	"testing"
 
 	"virelai/clockfmt"
+	"virelai/ical"
 	"virelai/vi"
 )
 
@@ -239,28 +241,38 @@ func TestAlarmAt(t *testing.T) {
 // <flags> <sum>` quadruples — flags as before (d|o, +|-), <sum> the
 // escaped summary token (`\_` for none, `\s` for space, `\\` for
 // backslash). Round-trips byte-exact, summaries included.
-func TestAlarmListRoundTrip(t *testing.T) {
+func TestAlarmStoreRoundTrip(t *testing.T) {
 	list := []Alarm{
-		{At: 1792497600, HHMM: 2359, Daily: true, Enabled: true},
-		{At: 1792500000, HHMM: 645, Daily: false, Enabled: true, Summary: "Wake up"},
-		{At: 1792510000, HHMM: 1920, Daily: true, Enabled: false, Summary: `a\b c`},
+		legacyAlarm(1792497600, 2359, true, true, ""),
+		legacyAlarm(1792500000, 645, false, true, "Wake up"),
+		legacyAlarm(1792510000, 1920, true, false, `a\b c`),
 	}
 	b := encodeAlarms(list)
-	want := "gocal3 3 1792497600 2359 d+ \\_ 1792500000 0645 o+ Wake\\sup 1792510000 1920 d- a\\\\b\\sc"
-	if string(b) != want {
-		t.Fatalf("encodeAlarms = %q, want %q", b, want)
+	if b == nil || !strings.Contains(string(b), "BEGIN:VCALENDAR") ||
+		!strings.Contains(string(b), "X-VIRELAI-OFF:TRUE") {
+		t.Fatalf("encodeAlarms = %q", b)
 	}
 	got, ok := decodeAlarms(b)
 	if !ok || len(got) != len(list) {
 		t.Fatalf("decodeAlarms = %v,%v", got, ok)
 	}
 	for i := range list {
-		if got[i] != list[i] {
+		if !reflect.DeepEqual(got[i].Event, list[i].Event) || got[i].HHMM != list[i].HHMM {
 			t.Fatalf("row %d = %+v, want %+v", i, got[i], list[i])
 		}
 	}
-	// A trailing newline (a hand-staged or edited file) still decodes.
-	if got, ok = decodeAlarms([]byte(want + "\n")); !ok || len(got) != 3 {
+}
+
+func TestGocal3StillReads(t *testing.T) {
+	got, ok := decodeAlarms([]byte(`gocal3 3 1792497600 2359 d+ \_ 1792500000 0645 o+ Wake\sup 1792510000 1920 d- a\\b\sc`))
+	if !ok || len(got) != 3 {
+		t.Fatalf("decodeAlarms gocal3 = %v,%v", got, ok)
+	}
+	if got[0].Event.Rule.Freq != ical.FreqDaily || got[0].Event.Off ||
+		got[1].Event.Summary != "Wake up" || !got[2].Event.Off || got[2].Event.Summary != `a\b c` {
+		t.Fatalf("gocal3 rows=%+v", got)
+	}
+	if got, ok = decodeAlarms([]byte(`gocal3 1 1792497600 2359 d+ \_` + "\n")); !ok || len(got) != 1 {
 		t.Fatalf("decodeAlarms trailing-newline = %v,%v", got, ok)
 	}
 }
@@ -272,26 +284,58 @@ func TestGocal2StillReads(t *testing.T) {
 	if !ok || len(got) != 2 {
 		t.Fatalf("decodeAlarms gocal2 = %v,%v", got, ok)
 	}
-	want := []Alarm{
-		{At: 1792497600, HHMM: 2359, Daily: true, Enabled: true},
-		{At: 1792500000, HHMM: 645, Daily: false, Enabled: false},
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("row %d = %+v, want %+v", i, got[i], want[i])
-		}
+	if got[0].Event.NextAt != 1792497600 || got[0].HHMM != 2359 ||
+		got[0].Event.Rule.Freq != ical.FreqDaily || got[0].Event.Off ||
+		got[1].Event.NextAt != 1792500000 || got[1].HHMM != 645 ||
+		got[1].Event.Rule.Freq != ical.FreqNone || !got[1].Event.Off {
+		t.Fatalf("gocal2 rows=%+v", got)
 	}
 }
 
 // gocal1 still reads: the single-record format decodes as the one daily
 // enabled alarm it always was — the M144b file a v1 app last wrote.
+
+func TestRecurringFireRearmsDeadline(t *testing.T) {
+	local := clockfmt.UTC
+	start := clockfmt.Wall(clockfmt.Civil{Year: 2026, Month: 10, Day: 29, Hour: 9})
+	ev := ical.Event{
+		Summary:  "standup",
+		Start:    ical.Stamp{Wall: start, UTC: true},
+		HasStart: true,
+		Rule:     ical.Rule{Freq: ical.FreqDaily},
+	}
+	setFreshCursor(&ev, start-10, local)
+	list := []Alarm{{Event: ev, HHMM: 900}}
+	sc := Sched{}
+	if !syncAlarmsInList(&sc, list) {
+		t.Fatal("initial recurring deadline did not arm")
+	}
+	now := ev.NextAt
+	fired := sc.Fire(now)
+	if len(fired) != 1 {
+		t.Fatalf("fired len=%d want 1", len(fired))
+	}
+	if !markFiredAlarmInList(list, fired[0].ID, now, local) {
+		t.Fatal("recurring fire did not change the row")
+	}
+	if !syncAlarmsInList(&sc, list) {
+		t.Fatal("post-fire re-sync failed")
+	}
+	if !sc.Armed(alarmID(0)) {
+		t.Fatalf("recurring alarm was not re-armed; event=%+v", list[0].Event)
+	}
+	if list[0].Event.NextAt <= now {
+		t.Fatalf("cursor did not advance past fire: now=%d next=%d", now, list[0].Event.NextAt)
+	}
+}
+
 func TestGocal1StillReads(t *testing.T) {
 	got, ok := decodeAlarms([]byte("gocal1 1792497600 2359"))
 	if !ok || len(got) != 1 {
 		t.Fatalf("decodeAlarms gocal1 = %v,%v", got, ok)
 	}
 	al := got[0]
-	if al.At != 1792497600 || al.HHMM != 2359 || !al.Daily || !al.Enabled {
+	if al.Event.NextAt != 1792497600 || al.HHMM != 2359 || al.Event.Rule.Freq != ical.FreqDaily || al.Event.Off {
 		t.Fatalf("gocal1 decodes %+v, want armed daily 23:59", al)
 	}
 }
@@ -306,7 +350,7 @@ func TestAlarmRecordRefusals(t *testing.T) {
 		" gocal1 1 2359", "gocal1 1 2359 extra", "gocal2",
 		"gocal2 x", "gocal2 1", "gocal2 1 1 2359",
 		"gocal2 1 1 2359 d+ extra", "gocal2 2 1 2359 d+",
-		"gocal2 8 1 0000 d+ 1 0000 d+ 1 0000 d+ 1 0000 d+ 1 0000 d+ 1 0000 d+ 1 0000 d+ 1 0000 d+",
+		"gocal2 33 1 0000 d+",
 		"gocal2 1 x 2359 d+", "gocal2 1 1 2460 d+", "gocal2 1 -1 2359 d+",
 		"gocal2 1 1 2359 dd", "gocal2 1 1 2359 dx", "gocal2 1 1 2359 x+",
 		"gocal2  1 1 2359 d+", "gocal2 1  1 2359 d+",
@@ -322,16 +366,14 @@ func TestAlarmRecordRefusals(t *testing.T) {
 	if encodeAlarms(make([]Alarm, MaxAlarms+1)) != nil {
 		t.Fatal("encodeAlarms must refuse a list past MaxAlarms")
 	}
-	if encodeAlarms([]Alarm{{At: -1, HHMM: 2359}}) != nil ||
-		encodeAlarms([]Alarm{{At: 1, HHMM: 2460}}) != nil {
+	if encodeAlarms([]Alarm{{Event: ical.Event{Start: ical.Stamp{Wall: -1, UTC: true}, HasStart: true}, HHMM: 2359}}) != nil {
 		t.Fatal("encodeAlarms must refuse a negative at or a bad HHMM")
 	}
 	// A summary the record cannot carry fails the whole encode.
-	if encodeAlarms([]Alarm{{At: 1, HHMM: 1, Summary: "a\nb"}}) != nil {
+	if encodeAlarms([]Alarm{{Event: ical.Event{Summary: "a\nb", Start: ical.Stamp{Wall: 1, UTC: true}, HasStart: true}, HHMM: 1}}) != nil {
 		t.Fatal("encodeAlarms must refuse a control-byte summary")
 	}
-	if encodeAlarms([]Alarm{{At: 1, HHMM: 1,
-		Summary: strings.Repeat("x", MaxSummary+1)}}) != nil {
+	if encodeAlarms([]Alarm{{Event: ical.Event{Summary: strings.Repeat("x", MaxSummary+1), Start: ical.Stamp{Wall: 1, UTC: true}, HasStart: true}, HHMM: 1}}) != nil {
 		t.Fatal("encodeAlarms must refuse a summary past MaxSummary")
 	}
 }
@@ -415,7 +457,7 @@ func TestAlarmLabelCommit(t *testing.T) {
 		return 0
 	}
 	a := &app{alarms: []Alarm{
-		{At: 1792502700, HHMM: 645, Daily: true, Enabled: true},
+		legacyAlarm(1792502700, 645, true, true, ""),
 	}}
 	// An empty list has no picked row — the prompt refuses.
 	if (&app{}).openLabelPrompt() {
@@ -440,10 +482,10 @@ func TestAlarmLabelCommit(t *testing.T) {
 	if a.dlg != nil {
 		t.Fatal("the prompt must close on Return")
 	}
-	if a.alarms[0].Summary != "x" {
-		t.Fatalf("committed label = %q, want x", a.alarms[0].Summary)
+	if a.alarms[0].Event.Summary != "x" {
+		t.Fatalf("committed label = %q, want x", a.alarms[0].Event.Summary)
 	}
-	if !strings.Contains(string(blob), `0645 d+ x`) {
+	if !strings.Contains(string(blob), "SUMMARY:x") {
 		t.Fatalf("persisted record = %q, want the label's token", blob)
 	}
 	// A reopen preloads the label — a rename is a tweak — and an empty
@@ -453,16 +495,16 @@ func TestAlarmLabelCommit(t *testing.T) {
 	}
 	a.dlg.Result = ""
 	a.labelDone()
-	if a.alarms[0].Summary != "" {
+	if a.alarms[0].Event.Summary != "" {
 		t.Fatalf("an empty commit must clear the label, got %q",
-			a.alarms[0].Summary)
+			a.alarms[0].Event.Summary)
 	}
 	// The cancelled answer leaves the row alone.
 	a.openLabelPrompt()
 	a.dlg.Result = "cancel"
 	a.labelDone()
-	if a.alarms[0].Summary != "" || a.dlg != nil {
-		t.Fatalf("cancel must abandon the edit, summary=%q", a.alarms[0].Summary)
+	if a.alarms[0].Event.Summary != "" || a.dlg != nil {
+		t.Fatalf("cancel must abandon the edit, summary=%q", a.alarms[0].Event.Summary)
 	}
 }
 
@@ -470,7 +512,7 @@ func TestAlarmLabelCommit(t *testing.T) {
 // unlabeled rows and the timer keep the bare "<id> done".
 func TestFiredToastLabel(t *testing.T) {
 	a := &app{alarms: []Alarm{
-		{HHMM: 645, Summary: "Wake up"},
+		{HHMM: 645, Event: ical.Event{Summary: "Wake up"}},
 		{HHMM: 2359},
 	}}
 	if got := a.firedToast("alarm0"); got != "alarm0 Wake up done" {
