@@ -8,19 +8,174 @@ import (
 	"virelai/supervise"
 	"virelai/svcgraph"
 	"virelai/svcmanifest"
+	"virelai/vi"
 )
+
+// Admission is arithmetic over the capacity table, not the old fixed
+// eighteen-task cap. A default GOMAXPROCS=2 Go runtime costs four tasks
+// (primary, sysmon, and two P workers); GOMAXPROCS=1 costs three. The
+// measured-network-service table below is amended only from live-supervise
+// evidence. Memory is charged in 4 KiB pages; a schema-v2 mem.pages ceiling
+// adds worst-case dynamic pages to the measured static/runtime baseline
+// because the kernel-enforced ceiling meters charged dynamic pages.
+type admissionCost struct {
+	tasks       uint64
+	memoryPages uint64
+	tablePages  uint64
+}
+
+type admissionBudget struct {
+	tasks       uint64
+	memoryPages uint64
+	tablePages  uint64
+}
+
+const (
+	admissionTaskCapacity         = 64
+	admissionFallbackMemoryPages  = 0x1febf // measured usable pages on the compiled 512 MiB boot
+	admissionTableCapacity        = 512
+	admissionProcessSnapshotWidth = 64
+
+	defaultGOMAXPROCS    = 2
+	defaultGoMemoryPages = 1462 // ceil(5,984,260 / 4096), the measured idled GOCALC row
+	defaultGoRootPages   = 32   // largest measured Go service root/table cost
+	nativeRootPages      = 21   // ceil of the measured ~20.8 small-native pages/root
+	kernelTablePages     = 40   // rounded-up fixed table occupancy before user roots (38 observed)
+
+	desktopRuntimeReserve = 9
+)
+
+func goTaskCost(gomaxprocs uint64) uint64 { return gomaxprocs + 2 }
+
+func defaultGoCost() admissionCost {
+	return admissionCost{tasks: goTaskCost(defaultGOMAXPROCS),
+		memoryPages: defaultGoMemoryPages, tablePages: defaultGoRootPages}
+}
+
+func failClosedServiceCost() admissionCost {
+	cost := defaultGoCost()
+	cost.tasks = admissionTaskCapacity
+	return cost
+}
+
+func desktopReserve() admissionCost {
+	cost := defaultGoCost()
+	return admissionCost{tasks: cost.tasks * desktopRuntimeReserve,
+		memoryPages: cost.memoryPages * desktopRuntimeReserve,
+		tablePages:  cost.tablePages * desktopRuntimeReserve}
+}
+
+func subtractReserve(capacity, reserve uint64) uint64 {
+	if reserve >= capacity {
+		return 0
+	}
+	return capacity - reserve
+}
+
+// machineMemoryPages reads the allocator denominator already exported by
+// sys_procs v2. Host unit tests and a v1-only kernel both lack that field;
+// they use the compiled 512 MiB capacity-table fallback rather than zero.
+func machineMemoryPages() uint64 {
+	var rows [admissionProcessSnapshotWidth]vi.ProcRow
+	n, rc := vi.ProcsV2(rows[:])
+	if rc >= 0 {
+		for i := 0; i < n; i++ {
+			if rows[i].TotalPages != 0 {
+				return rows[i].TotalPages
+			}
+		}
+	}
+	return admissionFallbackMemoryPages
+}
+
+func admissionLimit() admissionBudget {
+	reserve := desktopReserve()
+	return admissionBudget{tasks: subtractReserve(admissionTaskCapacity, reserve.tasks),
+		memoryPages: subtractReserve(machineMemoryPages(), reserve.memoryPages),
+		tablePages:  subtractReserve(admissionTableCapacity, reserve.tablePages)}
+}
+
+// measuredServiceCost is the M225a pinned measurement table. The values are
+// upper envelopes of the live-supervise measurement legs recorded on #4109,
+// not guesses at the runtime shape; unknown services keep the conservative
+// default-GOMAXPROCS cost.
+func measuredServiceCost(binary string) (admissionCost, bool) {
+	switch binary {
+	case "GOHTTPD.ELF":
+		return admissionCost{tasks: 4, memoryPages: 755, tablePages: 31}, true
+	case "FLINTD.ELF":
+		return admissionCost{tasks: 4, memoryPages: 995, tablePages: 32}, true
+	}
+	return admissionCost{}, false
+}
+
+func addCost(a, b admissionCost) admissionCost {
+	return admissionCost{tasks: a.tasks + b.tasks,
+		memoryPages: a.memoryPages + b.memoryPages,
+		tablePages:  a.tablePages + b.tablePages}
+}
+
+func costOver(cost, used, limit uint64) bool {
+	return cost > limit || used > limit-cost
+}
+
+func costAvailable(used, limit uint64) uint64 {
+	if used >= limit {
+		return 0
+	}
+	return limit - used
+}
+
+func budgetRefusal(dimension string, used, needed, available uint64) error {
+	return errors.New("task-budget " + dimension +
+		" used=" + strconv.FormatUint(used, 10) +
+		" needed=" + strconv.FormatUint(needed, 10) +
+		" available=" + strconv.FormatUint(available, 10))
+}
+
+func checkAdmissionCost(cost admissionCost, used admissionCost, limit admissionBudget) error {
+	if costOver(cost.tasks, used.tasks, limit.tasks) {
+		return budgetRefusal("tasks", used.tasks, cost.tasks, costAvailable(used.tasks, limit.tasks))
+	}
+	if costOver(cost.memoryPages, used.memoryPages, limit.memoryPages) {
+		return budgetRefusal("memory-pages", used.memoryPages, cost.memoryPages, costAvailable(used.memoryPages, limit.memoryPages))
+	}
+	if costOver(cost.tablePages, used.tablePages, limit.tablePages) {
+		return budgetRefusal("table-pages", used.tablePages, cost.tablePages, costAvailable(used.tablePages, limit.tablePages))
+	}
+	return nil
+}
 
 // A seat always reserves its first-boot shell. A .BIN suffix is not proof
 // of a single-task program: only these two syscall-only fixtures qualify.
-func taskCost(binary string) (int, error) {
-	switch binary {
-	case "INITPRE.BIN", "INITDEP.BIN":
-		return 1, nil
+func serviceCost(service svcmanifest.Service) admissionCost {
+	binary := service.Argv[0]
+	var cost admissionCost
+	if measured, ok := measuredServiceCost(binary); ok {
+		cost = measured
+	} else {
+		switch binary {
+		case "INITPRE.BIN", "INITDEP.BIN":
+			cost = admissionCost{tasks: 1, memoryPages: defaultGoMemoryPages, tablePages: nativeRootPages}
+		case "GOSH.ELF":
+			// The login shell is seat-owned. A second manifest copy is not a
+			// measurable service cost; price it as impossible so the refusal
+			// remains a numeric task-budget rather than a partial activation.
+			cost = failClosedServiceCost()
+		default:
+			if strings.HasSuffix(binary, ".ELF") {
+				cost = defaultGoCost()
+			} else {
+				// An unpriced native image is fail-closed: charge the whole
+				// scheduler pool so the numeric task check refuses it.
+				cost = failClosedServiceCost()
+			}
+		}
 	}
-	if strings.HasSuffix(binary, ".ELF") {
-		return 4, nil
+	if service.Mem != nil {
+		cost.memoryPages += service.Mem.Pages
 	}
-	return 0, errors.New("task-budget")
+	return cost
 }
 
 type bootService struct {
@@ -60,38 +215,36 @@ func admit(m svcmanifest.Manifest, seatBinary string, loginShell, needSeat bool)
 		return svcgraph.Plan{}, nil, "", err
 	}
 	seat := ""
-	tasks := 3 + 3 + 4 // kernel, init, seat-owned GOSH
+	used := admissionCost{tasks: 3 + 3 + 4, // kernel, init, seat-owned GOSH
+		memoryPages: 2 * defaultGoMemoryPages, tablePages: kernelTablePages + 2*defaultGoRootPages}
+	limit := admissionLimit()
 	if loginShell {
-		tasks += 4
+		login := defaultGoCost()
+		if err := checkAdmissionCost(login, used, limit); err != nil {
+			return svcgraph.Plan{}, nil, "", err
+		}
+		used = addCost(used, login)
 	}
 	for _, service := range m.Services {
 		if !service.Enabled {
 			continue
 		}
-		cost := 4 // conservative even for the retained native fallback seat
+		cost := defaultGoCost() // conservative even for the retained native fallback seat
 		if service.Argv[0] == seatBinary {
 			if seat != "" || service.Class != "boot" {
 				return svcgraph.Plan{}, nil, "", errors.New("seat")
 			}
 			seat = service.Name
 		} else {
-			cost, err = taskCost(service.Argv[0])
-			if err != nil {
-				return svcgraph.Plan{}, nil, "", err
-			}
+			cost = serviceCost(service)
 		}
-		tasks += cost
+		if err := checkAdmissionCost(cost, used, limit); err != nil {
+			return svcgraph.Plan{}, nil, "", err
+		}
+		used = addCost(used, cost)
 	}
 	if needSeat && seat == "" {
 		return svcgraph.Plan{}, nil, "", errors.New("seat")
-	}
-	// M201c (#3435): M129b grew the kernel task pool 16 -> 64, so the
-	// desktop reservation admits one managed Go service beside the seat —
-	// the seated base (kernel 3, init 3, seat-owned GOSH 4, seat 4 = 14)
-	// plus one default-GOMAXPROCS ELF is exactly 18; a second added ELF
-	// still refuses before spawn. Dynamic desktop clients keep the rest.
-	if tasks > 18 {
-		return svcgraph.Plan{}, nil, "", errors.New("task-budget")
 	}
 	return plan, diagnostics, seat, nil
 }

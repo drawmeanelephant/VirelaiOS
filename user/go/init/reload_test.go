@@ -246,7 +246,11 @@ func TestReloadValidationReadGapAndKillRetry(t *testing.T) {
 	for _, edit := range []func(*svcmanifest.Manifest){
 		func(m *svcmanifest.Manifest) { m.Services[0].Requires = []string{"absent"} },
 		func(m *svcmanifest.Manifest) { m.Services[0].Requires = []string{"seat"} },
-		func(m *svcmanifest.Manifest) { m.Services[1].Enabled = true; m.Services[1].Argv[0] = "OTHER.ELF" },
+		func(m *svcmanifest.Manifest) {
+			m.Version = 2
+			m.Services[1].Enabled = true
+			m.Services[1].Mem = &svcmanifest.MemoryResource{Pages: 130000}
+		},
 	} {
 		bad := cloneManifest(m)
 		edit(&bad)
@@ -257,6 +261,24 @@ func TestReloadValidationReadGapAndKillRetry(t *testing.T) {
 		if b.services["seat"] != original || len(f.kills) != 1 {
 			t.Fatal("invalid replacement had effects")
 		}
+	}
+}
+
+func TestReloadAdmissionRefusalHasNumbers(t *testing.T) {
+	m, f := reloadManifest(), &fakeBoot{}
+	b := liveBoot(t, m, f.hooks(), f)
+	unchanged := b.services["a-dep"]
+	replacement := cloneManifest(m)
+	replacement.Version = 2
+	replacement.Services[1].Enabled = true
+	replacement.Services[1].Mem = &svcmanifest.MemoryResource{Pages: 130000}
+	err := b.Reload(replacement)
+	want := "task-budget memory-pages used=4386 needed=131462 available=113207"
+	if err == nil || err.Error() != want {
+		t.Fatalf("reload refusal = %v, want %q", err, want)
+	}
+	if b.services["a-dep"] != unchanged || len(f.kills) != 0 {
+		t.Fatal("over-budget replacement had effects")
 	}
 }
 
