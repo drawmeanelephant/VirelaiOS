@@ -3,8 +3,8 @@ package ical
 import "strings"
 
 // inventory.go — the mechanically extracted RFC 5545 section-3 production
-// census.  The extraction oracle is the RFC text scanned for indented
-// lowercase ABNF production starts inside §3; page furniture plays no part,
+// census.  The extraction oracle is the RFC text scanned for indented ABNF
+// production starts inside §3; page furniture plays no part,
 // and the one prose equation hit is excluded because its RHS ends in a full
 // stop.  That pass yields 252 unique productions (see the ordered tokens
 // below).  The table is deliberately not a recalled sample: every extracted
