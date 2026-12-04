@@ -82,8 +82,9 @@ var table_free_count: usize = 0;
 /// Schema-v2 memory ceilings also bound post-spawn page-table growth. The
 /// arrays are indexed by the root table's carve-out slot; a zero limit is
 /// the unlimited/no-ceiling encoding, matching mem_pages=0. Usage counts
-/// persistent tables allocated after the budget was armed, never the root
-/// build itself (admission prices that baseline separately).
+/// persistent post-spawn tables whether or not a ceiling is currently armed
+/// (the same retroactive accounting shape as dynamic mem_usage), never the
+/// root build itself (admission prices that baseline separately).
 var table_budget_limit: [table_page_count]u16 = @as([table_page_count]u16, @splat(0));
 var table_budget_used: [table_page_count]u16 = @as([table_page_count]u16, @splat(0));
 var table_budget_refused: [table_page_count]bool = @as([table_page_count]bool, @splat(false));
@@ -207,8 +208,9 @@ fn budget_index(root_phys: u64) ?usize {
 /// Arm or re-arm the post-spawn table budget for one user root. The limit is
 /// saturated at the carve-out capacity; zero means unlimited. Usage is not
 /// reset here: tables already linked into the root remain live placement,
-/// and a fresh root's usage is zero because free_table clears a recycled
-/// slot. Re-arming clears only the refusal latch so a lowered/raised memory
+/// including placement materialized while the root was unlimited, and a
+/// fresh root's usage is zero because free_table clears a recycled slot.
+/// Re-arming clears only the refusal latch so a lowered/raised memory
 /// ceiling gets one fresh verdict.
 pub fn arm_table_budget(root_phys: u64, limit: u64) void {
     const index = budget_index(root_phys) orelse return;
@@ -227,8 +229,7 @@ pub fn table_budget_refusal(root_phys: u64) bool {
 }
 
 fn charge_table_budget(index: usize) bool {
-    if (table_budget_limit[index] == 0) return true;
-    if (table_budget_used[index] >= table_budget_limit[index]) {
+    if (table_budget_limit[index] != 0 and table_budget_used[index] >= table_budget_limit[index]) {
         table_budget_refused[index] = true;
         return false;
     }

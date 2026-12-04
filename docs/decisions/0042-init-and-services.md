@@ -288,16 +288,21 @@ dynamic table budget of
 ceil(mem.pages / 512) + 16   table pages, saturated at the 512-page carve-out
 ```
 
-Every persistent intermediate or leaf table allocated after arming for a user
+Every persistent intermediate or leaf table allocated after exec for a user
 leaf in that root — demand-zero populate, `MAP_POPULATE`, shared-anonymous
-surface placement, or COW copy — consumes one unit of that budget, regardless
-of level. Tables already built into the root at exec are not in this budget;
-they are the separately measured root cost. A table allocation over budget
-refuses the mapping, and a demand/COW fault records the same memory-ceiling
-refusal latch as a dynamic-page refusal, so the service still reaps as status
-140 rather than silently consuming desktop9's reserve. Unmapping does not
-re-open budget units because empty intermediate tables remain linked in the
-root until the whole root is torn down.
+surface placement, or COW copy — counts once against that budget, regardless
+of level. The count is retroactive in the same shape as dynamic `mem_usage`:
+placement materialized while the process is unlimited remains counted when a
+ceiling is later armed, and raising, lowering, removing, or restoring the
+ceiling never resets it. Tables already built into the root at exec are not
+in this budget; they are the separately measured root cost. A table
+allocation over budget refuses the mapping; when pre-existing placement
+already exceeds a later-armed budget, that existing memory is not revoked but
+no further table growth is admitted. A demand/COW fault records the same
+memory-ceiling refusal latch as a dynamic-page refusal, so the service still
+reaps as status 140 rather than silently consuming desktop9's reserve.
+Unmapping does not re-open budget units because empty intermediate tables
+remain linked in the root until the whole root is torn down.
 
 The packed term is the contiguous envelope: one L3 leaf table covers 512
 user pages (2 MiB). The fixed **sixteen-table placement margin** is the bounded
@@ -308,8 +313,10 @@ envelope and is refused at runtime. INIT charges exactly
 this kernel-enforced budget in the `table-pages` dimension. Contiguous growth
 is therefore not charged the one-table-per-data-page sparse worst case, while
 the review probe's 384-page/2-MiB-stride shape can materialize at most the
-seventeen charged table pages for `mem.pages=384` rather than 384 uncharged leaf
-tables.
+seventeen charged table pages for a spawn-armed `mem.pages=384` ceiling rather
+than 384 uncharged leaf tables. When the ceiling is armed later, the pre-arm
+count is included before any further growth decision rather than restarting
+the envelope.
 `cpu.ticks` is a throughput limit, not a concurrency cost, and is not part
 of admission.
 

@@ -2655,6 +2655,135 @@ test "process: uid_agent constant + agent_principal shape (M173b #3041)" {
     try std.testing.expectEqual(uid_agent, info(p).?.uid);
 }
 
+test "process: later memory ceiling charges pre-rlimit sparse table placement" {
+    mmu.reset();
+    init();
+    const root = mmu.build_user_root(0x400000, 0x1000, 64, 0x1a400000, 0x2000, 8192).?;
+    const id = create("LRLIMIT.ELF", .{}, .{ .root_phys = root }, .{}).?;
+    try std.testing.expect(bind(id, 2));
+    defer {
+        _ = on_task_exit(2, 0);
+        _ = release_pages_on_reap(2);
+        _ = reap(id);
+    }
+
+    const base: u64 = 0x1000_0000;
+    const stride: u64 = 2 * 1024 * 1024;
+    const tables_at_spawn = mmu.tables_used();
+    var i: u64 = 0;
+    while (i < 20) : (i += 1) {
+        try std.testing.expect(mmu.map_user_page(root, base + i * stride, 0x5000_0000 + i * 4096, true, false));
+    }
+    try std.testing.expectEqual(@as(usize, 20), mmu.tables_used() - tables_at_spawn);
+
+    try std.testing.expect(setrlimit(id, 0, 384));
+    try std.testing.expectEqual(@as(u64, 17), table_budget_for_memory_pages(384));
+    try std.testing.expectEqual(@as(usize, 20), mmu.table_budget_usage(root).?);
+
+    var post_rlimit_tables: usize = 0;
+    while (i < 37) : (i += 1) {
+        if (mmu.map_user_page(root, base + i * stride, 0x5000_0000 + i * 4096, true, false)) post_rlimit_tables += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 0), post_rlimit_tables);
+    try std.testing.expectEqual(@as(usize, 20), mmu.tables_used() - tables_at_spawn);
+    try std.testing.expectEqual(@as(usize, 20), mmu.table_budget_usage(root).?);
+    try std.testing.expect(mmu.table_budget_refusal(root));
+}
+
+test "process: later memory ceiling leaves only the unspent table budget delta" {
+    mmu.reset();
+    init();
+    const root = mmu.build_user_root(0x400000, 0x1000, 64, 0x1a400000, 0x2000, 8192).?;
+    const id = create("RLDELTA.ELF", .{}, .{ .root_phys = root }, .{}).?;
+    try std.testing.expect(bind(id, 2));
+    defer {
+        _ = on_task_exit(2, 0);
+        _ = release_pages_on_reap(2);
+        _ = reap(id);
+    }
+
+    const base: u64 = 0x1000_0000;
+    const stride: u64 = 2 * 1024 * 1024;
+    const tables_at_spawn = mmu.tables_used();
+    var i: u64 = 0;
+    while (i < 10) : (i += 1) {
+        try std.testing.expect(mmu.map_user_page(root, base + i * stride, 0x5000_0000 + i * 4096, true, false));
+    }
+
+    try std.testing.expect(setrlimit(id, 0, 384));
+    try std.testing.expectEqual(@as(usize, 10), mmu.table_budget_usage(root).?);
+
+    var post_rlimit_tables: usize = 0;
+    while (i < 20) : (i += 1) {
+        if (mmu.map_user_page(root, base + i * stride, 0x5000_0000 + i * 4096, true, false)) post_rlimit_tables += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 7), post_rlimit_tables);
+    try std.testing.expectEqual(@as(usize, 17), mmu.tables_used() - tables_at_spawn);
+    try std.testing.expectEqual(@as(usize, 17), mmu.table_budget_usage(root).?);
+    try std.testing.expect(mmu.table_budget_refusal(root));
+}
+
+test "process: table placement accounting survives ceiling raise and removal" {
+    mmu.reset();
+    init();
+    const root = mmu.build_user_root(0x400000, 0x1000, 64, 0x1a400000, 0x2000, 8192).?;
+    const id = create("RLTRANS.ELF", .{}, .{ .root_phys = root }, .{}).?;
+    try std.testing.expect(bind(id, 2));
+    defer {
+        _ = on_task_exit(2, 0);
+        _ = release_pages_on_reap(2);
+        _ = reap(id);
+    }
+
+    const base: u64 = 0x1000_0000;
+    const stride: u64 = 2 * 1024 * 1024;
+    var next: u64 = 0;
+    try std.testing.expect(setrlimit(id, 0, 384)); // budget 17
+    while (next < 16) : (next += 1) {
+        try std.testing.expect(mmu.map_user_page(root, base + next * stride, 0x6000_0000 + next * 4096, true, false));
+    }
+    try std.testing.expectEqual(@as(usize, 16), mmu.table_budget_usage(root).?);
+
+    // Raising the memory ceiling supplies only the delta over placement the
+    // root already owns: budget 18 admits two fresh sparse tables, not 18 more.
+    try std.testing.expect(setrlimit(id, 0, 768));
+    var raised_successes: usize = 0;
+    var attempt: u64 = 0;
+    while (attempt < 3) : (attempt += 1) {
+        if (mmu.map_user_page(root, base + next * stride, 0x6000_0000 + next * 4096, true, false)) raised_successes += 1;
+        next += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 2), raised_successes);
+    try std.testing.expectEqual(@as(usize, 18), mmu.table_budget_usage(root).?);
+    try std.testing.expect(mmu.table_budget_refusal(root));
+
+    // Unlimited is an enforcement state, not an accounting hole: tables
+    // materialized there stay charged when a ceiling returns.
+    try std.testing.expect(setrlimit(id, 0, 0));
+    var unlimited_successes: usize = 0;
+    while (unlimited_successes < 3) : (unlimited_successes += 1) {
+        try std.testing.expect(mmu.map_user_page(root, base + next * stride, 0x6000_0000 + next * 4096, true, false));
+        next += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 21), mmu.table_budget_usage(root).?);
+    try std.testing.expect(setrlimit(id, 0, 768));
+    try std.testing.expect(!mmu.map_user_page(root, base + next * stride, 0x6000_0000 + next * 4096, true, false));
+    next += 1;
+    try std.testing.expectEqual(@as(usize, 21), mmu.table_budget_usage(root).?);
+
+    // A larger raise to budget 24 admits exactly the three-table delta.
+    try std.testing.expect(setrlimit(id, 0, 4096));
+    var delta_successes: usize = 0;
+    attempt = 0;
+    while (attempt < 4) : (attempt += 1) {
+        if (mmu.map_user_page(root, base + next * stride, 0x6000_0000 + next * 4096, true, false)) delta_successes += 1;
+        next += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 3), delta_successes);
+    try std.testing.expectEqual(@as(usize, 24), mmu.table_budget_usage(root).?);
+    try std.testing.expect(mmu.table_budget_refusal(root));
+}
+
 test "process: memory ceiling derives the ADR 0042 table placement budget" {
     try std.testing.expectEqual(@as(u64, 0), table_budget_for_memory_pages(0));
     try std.testing.expectEqual(@as(u64, 17), table_budget_for_memory_pages(384));
