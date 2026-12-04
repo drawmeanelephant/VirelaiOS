@@ -684,9 +684,12 @@ PY
 # `gocal1 1 2359`, due at epoch 1 — so the exec is a reboot landing after
 # the armed instant: the file re-arms the alarm and the overdue deadline
 # fires once at start, marked late. Run 05's residue may add a second
-# session-restored goclock beside the exec'd one — every restoring instance
-# fires its catch-up exactly once, so the assert pairs each `alarm
-# restored` with exactly one `fired alarm late` and no plain fire. Tail
+# session-restored goclock beside the exec'd one. They share one store,
+# not one alarm per window: the first late fire advances the row's
+# persisted next-fire cursor and republishes it, so a viewer that opens
+# after that save restores the row but is not due. The leg holds cleanup
+# long enough for the exec'd instance to restore; the assert requires
+# exactly one late fire across every instance and no plain fire. Tail
 # cleanup (monitor context — run 06 attaches no gosh) leaves the share
 # empty of clock state so the next iteration boots clean.
 vgate_file script-06.txt <<'EOF'
@@ -713,6 +716,7 @@ vgate_run 06 -- \
     --script2-after 'write: ok' \
     --script3 '$RUN_DIR/script3-06.txt' \
     --script3-after 'goclock: fired alarm' \
+    --script3-delay 4 \
     --script-expect 'rx-goclock-late-ok' --timeout 300
 
 vgate_assert 06 serial-contains 'write: ok (persisted '
@@ -726,15 +730,17 @@ import os, re, sys
 ser = open(os.environ["VG_SER"], errors="replace").read()
 if re.search(r"^goclock: fired alarm\d+$", ser, re.M):
     sys.exit("a plain fire printed — the reboot catch-up must be marked late")
-restored = re.findall(r"^goclock: alarm restored 23:59", ser, re.M)
-late = re.findall(r"^goclock: fired alarm\d+ late$", ser, re.M)
+restored = list(re.finditer(r"^goclock: alarm restored 23:59", ser, re.M))
+late = list(re.finditer(r"^goclock: fired alarm\d+ late$", ser, re.M))
 if len(restored) < 1:
     sys.exit("no instance re-armed from the staged record")
-if len(late) != len(restored):
-    sys.exit("restored=%d late-fires=%d — every catch-up must fire "
-             "exactly once" % (len(restored), len(late)))
-print("reboot leg: %d instance(s) re-armed 23:59 from the staged record, "
-      "each fired once marked late" % len(late))
+if len(late) != 1:
+    sys.exit("late-fires=%d — the shared store cursor must be consumed "
+             "exactly once" % len(late))
+if not any(r.start() < late[0].start() for r in restored):
+    sys.exit("the lone late fire has no preceding restore")
+print("reboot leg: %d instance(s) re-armed 23:59 from the staged record; "
+      "the shared cursor produced exactly one late fire" % len(restored))
 PY
 vgate_assert 06 serial-contains 'rx-goclock-late-ok'
 vgate_assert 06 serial-absent 'goclock: alarm file bad'

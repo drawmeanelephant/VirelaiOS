@@ -327,6 +327,24 @@ func TestRecurringFireRearmsDeadline(t *testing.T) {
 	if list[0].Event.NextAt <= now {
 		t.Fatalf("cursor did not advance past fire: now=%d next=%d", now, list[0].Event.NextAt)
 	}
+	blob := encodeAlarms(list)
+	if blob == nil {
+		t.Fatal("fired recurring row did not encode")
+	}
+	reopened, ok := decodeAlarms(blob)
+	if !ok || len(reopened) != 1 {
+		t.Fatalf("reopened store = %v,%v", reopened, ok)
+	}
+	if reopened[0].Event.NextAt != list[0].Event.NextAt {
+		t.Fatalf("reopened cursor = %d, want %d", reopened[0].Event.NextAt, list[0].Event.NextAt)
+	}
+	reopenSched := Sched{}
+	if !syncAlarmsInList(&reopenSched, reopened) {
+		t.Fatal("reopened recurring deadline did not arm")
+	}
+	if fired := reopenSched.Fire(now); len(fired) != 0 {
+		t.Fatalf("reopened store refired %v at the consumed instant", fired)
+	}
 }
 
 func TestGocal1StillReads(t *testing.T) {
