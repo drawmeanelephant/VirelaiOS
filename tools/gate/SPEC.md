@@ -77,8 +77,8 @@ Result statuses and fleet verdicts:
 | 0 | `pass` | every selected leg and assert passed |
 | 0 under `VGATE_ONLY` | `partial` | the selected subset passed, but a filtered run is not gate evidence |
 | 1 | `fail` | product evidence failed: an assert, client expectation, or disallowed runner status |
-| 2 | `runner-error` | the harness itself failed: spec-load refusal, provisioning, preflight, setup machinery, or an early harness exit |
-| 3 | `blocked-prereq` | the spec declared that a host prerequisite is unavailable, so no product verdict exists |
+| 2 | `runner-error` | the harness itself failed: spec-load refusal, guest-ELF/build provisioning, preflight, setup machinery, or an early harness exit |
+| 3 | `blocked-prereq` | the spec declared through `vgate_setup_python` that a host prerequisite is unavailable, so no product verdict exists |
 
 `vgate_setup_python` is the spec-visible blocked-prereq declaration point.
 When the missing object is a prerequisite rather than product evidence, the
@@ -88,6 +88,9 @@ Any other nonzero setup-hook status is `runner-error`. This contract applies
 only to setup hooks: a nonzero `python` assert still means the product evidence
 failed. A blocked gate is never PASS and never FAIL, boots no leg, and `fleet`
 reports it as `blocked-prereq` rather than counting it as a product failure.
+The reserved statuses are vgate's contract alone. The legacy fleet scripts keep
+schema-v1 nonzero-is-`fail` semantics; `fleet-report` status 70 is reserved for
+reporter errors, which are fleet runner errors rather than member failures.
 
 Assert KINDs (serial = the run's `vm-serial.log` copy; output = runner stdout):
 

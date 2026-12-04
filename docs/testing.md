@@ -1189,12 +1189,25 @@ not work with 0.17.0 (maker/configurer split) — known issue, do not file.
 >
 > Every selected or whole-fleet run writes a run-scoped gitignored
 > `artifacts/fleet-timings/<run-id>/report.json` (schema version 2: selection,
-> revision/dirty state, host, BOOTS/VGATE_ONLY, per-verdict counts, and per-member
-> id/kind/start/end/wall seconds/rc/verdict) plus `summary.md` (slowest-first and
-> non-pass-member tables). `artifacts/fleet-timings/latest` is a stable symlink
-> to the newest run; earlier run directories remain as evidence. Interrupted
-> members stay unfinished, never passes. Schema-version-1 reports remain readable;
-> their nonzero exits remain `fail` because v1 had no blocked/runner-error taxonomy.
+> revision/dirty state, host, BOOTS/VGATE_ONLY, per-verdict counts, per-member
+> id/kind/start/end/wall seconds/rc/verdict, and any fleet-level runner-error
+> step) plus `summary.md` (slowest-first and non-pass-member tables).
+> `artifacts/fleet-timings/latest` is a stable symlink to the newest run;
+> earlier run directories remain as evidence because run directories are claimed
+> exclusively rather than reused. Interrupted members stay unfinished, never
+> passes. A complete report is `pass` only when every selected member has a
+> terminal successful row; product failures aggregate as `fail`, missing or
+> runner-corrupted evidence as `runner-error`, and a selection with blocked
+> prerequisites but no product failure as `blocked-prereq` (with the usual
+> `partial-` prefix under `VGATE_ONLY`). `VGATE_ONLY` provenance is part of
+> the evidence: every member row must exactly match the report's value, so an
+> unfiltered `pass` contains no filtered member rows and a legitimate filtered
+> pass is `partial-pass`, never `pass`; empty selections are invalid. Legacy
+> scripts keep their v1 nonzero-is-`fail` contract; vgate alone reserves
+> status 3 for declared blocked prerequisites. Schema-version-1 reports remain
+> readable after strict
+> validation; their nonzero exits remain `fail` because v1 had no
+> blocked/runner-error taxonomy.
 >
 > **Dev-shell PATH note (the one canonical paragraph):** fleet members and
 > CI need the modern Homebrew toolchain — `/opt/homebrew/bin` FIRST and

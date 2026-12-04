@@ -992,14 +992,14 @@ VGATE_NO_BUILD=1 VZ_RUNNER_BIN="$STUB_RUNNER" STUB_VZ_LOG="$TMP/stub.log" \
     VIRELAI_RUN_DIR_BASE="$TMP" \
     "$MODERN_BASH" tools/gate/vgate.sh "$STALE_EARLY_SPEC" > "$TMP/vgate-stale-early.out" 2>&1
 stale_early_rc=$?
-[ "$stale_early_rc" = 3 ] && ok "an early missing-guest prerequisite exits 3 (rc=$stale_early_rc)" \
-    || { bad "early missing-guest prerequisite should exit 3, got rc=$stale_early_rc"; sed -n '1,18p' "$TMP/vgate-stale-early.out" | sed 's/^/      /'; }
+[ "$stale_early_rc" = 2 ] && ok "an early missing-guest provisioning error exits 2 (rc=$stale_early_rc)" \
+    || { bad "early missing-guest provisioning error should exit 2, got rc=$stale_early_rc"; sed -n '1,18p' "$TMP/vgate-stale-early.out" | sed 's/^/      /'; }
 grep -q '^VIRELAIOS vgate stale-early-blocked' artifacts/stale-early-blocked-report.txt \
-    && grep -q 'BLOCKED-PREREQ' artifacts/stale-early-blocked-report.txt \
+    && grep -q 'RUNNER-ERROR' artifacts/stale-early-blocked-report.txt \
     && ! grep -q 'OLDREV' artifacts/stale-early-blocked-report.txt \
     && ! grep -qE '^PASS:|^FAIL:' artifacts/stale-early-blocked-report.txt \
-    && ok "an early blocked refusal replaces a stale PASS report" \
-    || bad "early blocked report shape wrong: $(cat artifacts/stale-early-blocked-report.txt 2>/dev/null | tr '\n' '|')"
+    && ok "an early provisioning refusal replaces a stale PASS report" \
+    || bad "early provisioning report shape wrong: $(cat artifacts/stale-early-blocked-report.txt 2>/dev/null | tr '\n' '|')"
 [ ! -s "$TMP/stub.log" ] && ok "an early missing-guest prerequisite never boots the runner" \
     || bad "early missing-guest prerequisite booted the runner (stub.log: $(cat "$TMP/stub.log"))"
 rm -f artifacts/stale-early-blocked-*
@@ -1127,7 +1127,10 @@ grep -q 'PARTIAL PASS (1/1 selected runs, 2 skipped by VGATE_ONLY)' "$TMP/vgate-
     && ok "VGATE_ONLY=b: stdout names the PARTIAL PASS shape" \
     || bad "stdout should name 'PARTIAL PASS (1/1 selected runs, 2 skipped by VGATE_ONLY)'"
 
-# An unknown tag refuses before any boot machinery, exit 2.
+# An unknown tag refuses before any boot machinery, exit 2 — and a stale
+# report from an earlier run cannot survive that refusal as apparent PASS
+# evidence.
+printf 'revision: OLDREV\n\nPASS: 1/1\n' > "$only_report"
 : > "$TMP/stub.log"
 VGATE_NO_BUILD=1 VGATE_ONLY=zzz VZ_RUNNER_BIN="$STUB_RUNNER" STUB_VZ_LOG="$TMP/stub.log" \
     VIRELAI_RUN_DIR_BASE="$TMP" \
@@ -1139,6 +1142,12 @@ case "$(cat "$TMP/vgate-only-zzz.out")" in
     *"VGATE_ONLY names no such run: zzz"*) ok "VGATE_ONLY=zzz: the refusal names the tag" ;;
     *) bad "the refusal should name the unknown tag: $(cat "$TMP/vgate-only-zzz.out")" ;;
 esac
+grep -q '^VIRELAIOS vgate only-mini' "$only_report" \
+    && grep -q 'RUNNER-ERROR' "$only_report" \
+    && ! grep -q 'OLDREV' "$only_report" \
+    && ! grep -qE '^PASS:|^FAIL:' "$only_report" \
+    && ok "VGATE_ONLY=zzz: the refusal replaces a stale PASS report" \
+    || bad "invalid VGATE_ONLY report shape wrong: $(cat "$only_report" 2>/dev/null | tr '\n' '|')"
 [ ! -s "$TMP/stub.log" ] && ok "VGATE_ONLY=zzz: no leg booted" \
     || bad "an unknown tag must not boot anything (stub.log: $(cat "$TMP/stub.log"))"
 
@@ -1236,8 +1245,15 @@ vgate_name refuse-allowlist "x"
 vgate_checkpoint ck -- --timeout 240
 vgate_run w --from-checkpoint ck -- --script /tmp/x --cpus 4 --timeout 60
 SPEC
+printf 'revision: OLDREV\n\nPASS: 1/1\n' > artifacts/refuse-allowlist-report.txt
 refuse "the warm-leg allow-list refuses a device flag (--cpus)" \
     "$TMP/refuse-allowlist.spec" "outside the warm-leg allow-list"
+grep -q '^VIRELAIOS vgate refuse-allowlist' artifacts/refuse-allowlist-report.txt \
+    && grep -q 'RUNNER-ERROR' artifacts/refuse-allowlist-report.txt \
+    && ! grep -q 'OLDREV' artifacts/refuse-allowlist-report.txt \
+    && ! grep -qE '^PASS:|^FAIL:' artifacts/refuse-allowlist-report.txt \
+    && ok "a named spec-load refusal replaces a stale PASS report" \
+    || bad "spec-load refusal report shape wrong: $(cat artifacts/refuse-allowlist-report.txt 2>/dev/null | tr '\n' '|')"
 
 cat > "$TMP/refuse-cvc.spec" <<'SPEC'
 vgate_name refuse-cvc "x"
@@ -1253,8 +1269,15 @@ vgate_share arm
 vgate_checkpoint ck -- --timeout 240
 vgate_run w --from-checkpoint ck -- --script /tmp/x --timeout 60
 SPEC
+printf 'revision: OLDREV\n\nPASS: 1/1\n' > artifacts/refuse-share-report.txt
 refuse "vgate_share arm + --from-checkpoint refuses (the armed --cvc-file is unsaveable)" \
     "$TMP/refuse-share.spec" "unsaveable (ADR 0059 D1)"
+grep -q '^VIRELAIOS vgate refuse-share' artifacts/refuse-share-report.txt \
+    && grep -q 'RUNNER-ERROR' artifacts/refuse-share-report.txt \
+    && ! grep -q 'OLDREV' artifacts/refuse-share-report.txt \
+    && ! grep -qE '^PASS:|^FAIL:' artifacts/refuse-share-report.txt \
+    && ok "a post-load warm refusal replaces a stale PASS report" \
+    || bad "post-load refusal report shape wrong: $(cat artifacts/refuse-share-report.txt 2>/dev/null | tr '\n' '|')"
 
 cat > "$TMP/refuse-unknown.spec" <<'SPEC'
 vgate_name refuse-unknown "x"
