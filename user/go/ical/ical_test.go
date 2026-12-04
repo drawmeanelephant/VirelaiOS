@@ -502,6 +502,22 @@ func TestEmptyMalformedParametersRefuse(t *testing.T) {
 	}
 }
 
+func TestPropertyValueTypeInventoryCoversPropertyCensus(t *testing.T) {
+	for name := range rfc5545Properties {
+		if _, ok := propertyValueTypes[name]; !ok {
+			t.Errorf("property census name %s lacks a value-type lexical entry", name)
+		}
+	}
+	if len(rfc5545Properties) != 46 {
+		t.Fatalf("RFC 5545 property census size = %d, want 46", len(rfc5545Properties))
+	}
+	for _, ext := range []string{"X-VIRELAI-OFF", "X-VIRELAI-NEXT", "X-VIRELAI-HHMM"} {
+		if _, ok := propertyValueTypes[ext]; !ok {
+			t.Errorf("extension %s lacks a value-type lexical entry", ext)
+		}
+	}
+}
+
 func TestStrictCRLFLineLexer(t *testing.T) {
 	valid := cal(evt("DTSTART:20270618T100000Z\r\nSUMMARY:line\r\n"))
 	r, ok := Parse([]byte(valid))
@@ -587,6 +603,242 @@ func TestPropertyNameCaseFoldingIsASCIIOnly(t *testing.T) {
 		if !ok || len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != "lexical" {
 			t.Errorf("%q: r=%+v ok=%v, want one lexical refusal", line, r, ok)
 		}
+	}
+}
+
+func TestContentLineByteAndFoldingLexicon(t *testing.T) {
+	validFold := cal(evt("DTSTART:20270618T100000Z\r\nSUMMARY:one\r\n\ttwo three\r\n"))
+	r, ok := Parse([]byte(validFold))
+	if !ok || len(r.Events) != 1 || r.Events[0].Summary != "onetwo three" {
+		t.Fatalf("HTAB fold: r=%+v ok=%v", r, ok)
+	}
+
+	utf8Fold := []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nDTSTART:20270618T100000Z\r\nSUMMARY:caf")
+	utf8Fold = append(utf8Fold, 0xc3)
+	utf8Fold = append(utf8Fold, []byte("\r\n ")...)
+	utf8Fold = append(utf8Fold, 0xa9)
+	utf8Fold = append(utf8Fold, []byte("\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")...)
+	r, ok = Parse(utf8Fold)
+	if !ok || len(r.Events) != 1 || r.Events[0].Summary != "café" {
+		t.Fatalf("UTF-8 split across a fold: r=%+v ok=%v", r, ok)
+	}
+
+	bad := []struct {
+		name string
+		doc  []byte
+	}{
+		{"orphan-fold", []byte(" folded\r\n" + cal(evt("DTSTART:20270618T100000Z\r\n")))},
+		{"invalid-utf8", append([]byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nDTSTART:20270618T100000Z\r\nSUMMARY:bad"), 0xff, 0xfe, '\r', '\n', 'E', 'N', 'D', ':', 'V', 'E', 'V', 'E', 'N', 'T', '\r', '\n', 'E', 'N', 'D', ':', 'V', 'C', 'A', 'L', 'E', 'N', 'D', 'A', 'R', '\r', '\n')},
+		{"control-in-value", []byte(cal(evt("DTSTART:20270618T100000Z\r\nSUMMARY:bad\x01value\r\n")))},
+		{"del-in-value", []byte(cal(evt("DTSTART:20270618T100000Z\r\nSUMMARY:bad\x7fvalue\r\n")))},
+		{"blank-line", []byte("BEGIN:VCALENDAR\r\n\r\nVERSION:2.0\r\n" + evt("DTSTART:20270618T100000Z\r\n") + "END:VCALENDAR\r\n")},
+	}
+	for _, c := range bad {
+		r, ok := Parse(c.doc)
+		if !ok || len(r.Events) != 0 || len(r.Refusals) == 0 {
+			t.Errorf("%s: r=%+v ok=%v, want lexical refusals", c.name, r, ok)
+			continue
+		}
+		for _, rf := range r.Refusals {
+			if rf.Why != "lexical" && rf.Why != "structure" {
+				t.Errorf("%s: refusal=%s, want lexical/structure", c.name, rf.Why)
+			}
+		}
+	}
+}
+
+func TestParameterLexicon(t *testing.T) {
+	accepted := []string{
+		"SUMMARY;X-P=\"a:b;c,d\":quoted delimiters",
+		"SUMMARY;X-P=hé:nonascii parameter text",
+		"SUMMARY;X-P=:empty paramtext is the RFC's *SAFE-CHAR production",
+		"DTSTART;TZID=America/New_York;X-OTHER=1:20270618T100000",
+	}
+	for _, line := range accepted {
+		body := line + "\r\n"
+		if strings.HasPrefix(line, "DTSTART") {
+			body = line + "\r\n"
+		} else {
+			body = "DTSTART:20270618T100000Z\r\n" + line + "\r\n"
+		}
+		r, ok := Parse([]byte(cal(evt(body))))
+		if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 {
+			t.Errorf("accepted parameter %q: r=%+v ok=%v", line, r, ok)
+		}
+	}
+
+	refused := []string{
+		"SUMMARY;X-P=\"unterminated:value",
+		"SUMMARY;X-P=unquoted\"quote:value",
+		"SUMMARY;X-ſ=1:value",
+		"SUMMARY;=1:value",
+		"SUMMARY;X-P:value",
+	}
+	for _, line := range refused {
+		r, ok := Parse([]byte(cal(evt("DTSTART:20270618T100000Z\r\n" + line + "\r\n"))))
+		if !ok || len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != "lexical" {
+			t.Errorf("malformed parameter %q: r=%+v ok=%v, want lexical", line, r, ok)
+		}
+	}
+}
+
+func TestTextValueLexicon(t *testing.T) {
+	r, ok := Parse([]byte(cal(evt("DTSTART:20270618T100000Z\r\nSUMMARY:Unicode café and \\\\slash\\, comma\\; semi\\nnewline\r\n"))))
+	if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 {
+		t.Fatalf("valid TEXT escapes/non-ASCII: r=%+v ok=%v", r, ok)
+	}
+	for _, value := range []string{
+		`trailing\`, `bad\qescape`, "raw,comma", "raw;semicolon",
+	} {
+		r, ok := Parse([]byte(cal(evt("DTSTART:20270618T100000Z\r\nSUMMARY:" + value + "\r\n"))))
+		if !ok || len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != "lexical" {
+			t.Errorf("TEXT %q: r=%+v ok=%v, want lexical", value, r, ok)
+		}
+	}
+}
+
+func TestCaseInsensitivityIsASCIIOnlyAcrossTokens(t *testing.T) {
+	doc := "begin:vcalendar\r\nversion:2.0\r\nbegin:vevent\r\n" +
+		"dtstart;value=date-time:20270618T100000Z\r\n" +
+		"summary:ascii lower\r\nstatus:confirmed\r\n" +
+		"rrule:freq=daily;count=0002\r\nend:vevent\r\nend:vcalendar\r\n"
+	r, ok := Parse([]byte(doc))
+	if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 {
+		t.Fatalf("ASCII lowercase tokens: r=%+v ok=%v", r, ok)
+	}
+
+	for _, rule := range []string{
+		"RRULE:ſreq=daily",
+		"RRULE:FREQ=dſily",
+		"RRULE:FREQ=DAILY;BYDAY=1ſO",
+	} {
+		r, ok := Parse([]byte(cal(evt("DTSTART:20270618T100000Z\r\n" + rule + "\r\n"))))
+		if !ok || len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != "rrule" {
+			t.Errorf("%s: r=%+v ok=%v, want rrule", rule, r, ok)
+		}
+	}
+}
+
+func TestListAndValueTypeTokenLexicon(t *testing.T) {
+	// An escaped comma is data in the one TEXT item; only an unescaped comma
+	// starts the next item. CATEGORIES is accept-skip metadata, but its list
+	// shape is still validated before it may be ignored.
+	r, ok := Parse([]byte(cal(evt("DTSTART:20270618T100000Z\r\nCATEGORIES:one\\,two,three\r\n"))))
+	if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 {
+		t.Fatalf("escaped comma in TEXT list: r=%+v ok=%v", r, ok)
+	}
+	r, ok = Parse([]byte(cal(evt("DTSTART:20270618T100000Z\r\nSEQUENCE;VALUE=ſ:1\r\n"))))
+	if !ok || len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != "lexical" {
+		t.Fatalf("non-ASCII VALUE type token: r=%+v ok=%v, want lexical", r, ok)
+	}
+
+	// A malformed line inside an already-refused VEVENT must not widen into
+	// an object-level refusal that erases an independent valid event.
+	doc := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n" +
+		"BEGIN:VEVENT\r\nDTSTART:20270618T100000Z\r\nRRULE:BAD\r\nSUMMARY:x\nEND:VEVENT\r\n" +
+		"BEGIN:VEVENT\r\nDTSTART:20270619T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	r, ok = Parse([]byte(doc))
+	if !ok || len(r.Events) != 1 || len(r.Refusals) != 1 || r.Refusals[0].Why != "rrule" {
+		t.Fatalf("event-scoped lexical damage: r=%+v ok=%v", r, ok)
+	}
+}
+
+func TestNumericValueLexiconIsExhaustive(t *testing.T) {
+	validRecurValues := []string{
+		"FREQ=DAILY;COUNT=0002;INTERVAL=0001",
+		"FREQ=SECONDLY;BYSECOND=0,00,60;BYMINUTE=0,59;BYHOUR=0,23",
+		"FREQ=MONTHLY;BYDAY=1MO,01TU,-2FR;BYMONTHDAY=1,01,-31",
+		"FREQ=YEARLY;BYYEARDAY=1,001,-366;BYWEEKNO=1,01,-53;BYMONTH=1,01,12;BYSETPOS=1,001,-366;WKST=SU",
+	}
+	for _, v := range validRecurValues {
+		if !validRecur(v) {
+			t.Errorf("validRecur(%q)=false, want true", v)
+		}
+	}
+	invalidRecurValues := []string{
+		"FREQ=DAILY;COUNT=", "FREQ=DAILY;INTERVAL=+1",
+		"FREQ=SECONDLY;BYSECOND=001", "FREQ=SECONDLY;BYSECOND=61",
+		"FREQ=MINUTELY;BYMINUTE=001", "FREQ=HOURLY;BYHOUR=001",
+		"FREQ=MONTHLY;BYDAY=001MO", "FREQ=MONTHLY;BYMONTHDAY=001",
+		"FREQ=YEARLY;BYYEARDAY=0001", "FREQ=YEARLY;BYWEEKNO=001",
+		"FREQ=YEARLY;BYMONTH=001", "FREQ=YEARLY;BYSETPOS=0001",
+		"FREQ=YEARLY;WKST=1MO", "FREQ=DAILY;FREQ=DAILY",
+	}
+	for _, v := range invalidRecurValues {
+		if validRecur(v) {
+			t.Errorf("validRecur(%q)=true, want false", v)
+		}
+	}
+
+	for _, v := range []string{"+0100", "-0500", "+0000", "+013000", "-235959"} {
+		if !validUTCOffset(v) {
+			t.Errorf("validUTCOffset(%q)=false, want true", v)
+		}
+	}
+	for _, v := range []string{"0100", "+010", "+01000", "+2400", "+0060", "+000060", "-0000", "-000000"} {
+		if validUTCOffset(v) {
+			t.Errorf("validUTCOffset(%q)=true, want false", v)
+		}
+	}
+
+	for _, v := range []string{"P1W", "+P1D", "-PT15M", "P15DT5H0M20S", "PT5H30M", "PT1S", "P0001D"} {
+		if !validDuration(v) {
+			t.Errorf("validDuration(%q)=false, want true", v)
+		}
+	}
+	for _, v := range []string{"P", "PT", "P1Y", "P1M", "PT1H3S", "PT1H3M4X", "P1WT1H", "P1DD"} {
+		if validDuration(v) {
+			t.Errorf("validDuration(%q)=true, want false", v)
+		}
+	}
+	for _, v := range []string{"19970101T180000Z/19970102T070000Z", "19970101T180000Z/PT5H30M"} {
+		if !validPeriod(v) {
+			t.Errorf("validPeriod(%q)=false, want true", v)
+		}
+	}
+	for _, v := range []string{"19970101T180000Z", "/PT5H", "19970101T180000Z/", "19970101T180000Z/P", "19970101T180000Z/-PT5H"} {
+		if validPeriod(v) {
+			t.Errorf("validPeriod(%q)=true, want false", v)
+		}
+	}
+}
+
+func TestNumericLexicalRefusalsReachDecoder(t *testing.T) {
+	acceptedMetadata := []string{
+		"SEQUENCE:0", "SEQUENCE:+0002", "PRIORITY:09", "GEO:37.386013;-122.082932",
+		"REQUEST-STATUS:2.0;Success", "DTSTAMP:20261022T120000Z",
+	}
+	for _, meta := range acceptedMetadata {
+		r, ok := Parse([]byte(cal(evt("DTSTART:20270618T100000Z\r\n" + meta + "\r\n"))))
+		if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 {
+			t.Errorf("valid numeric metadata %q: r=%+v ok=%v", meta, r, ok)
+		}
+	}
+
+	refusedMetadata := []string{
+		"SEQUENCE:x", "SEQUENCE:2147483648", "SEQUENCE:-1", "PRIORITY:10", "PRIORITY:010",
+		"GEO:37.386013", "GEO:37,386013;-122.082932", "REQUEST-STATUS:2;Success",
+		"REQUEST-STATUS:2.0.1.4;Success", "DTSTAMP:20261022T120000", "DTSTAMP:20261022T126000Z",
+	}
+	for _, meta := range refusedMetadata {
+		r, ok := Parse([]byte(cal(evt("DTSTART:20270618T100000Z\r\n" + meta + "\r\n"))))
+		if !ok || len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != "lexical" {
+			t.Errorf("malformed numeric metadata %q: r=%+v ok=%v, want lexical", meta, r, ok)
+		}
+	}
+
+	nested := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n" + evt("DTSTART:20270618T100000Z\r\n") +
+		"BEGIN:VTIMEZONE\r\nTZID:America/New_York\r\nBEGIN:STANDARD\r\nDTSTART:19701101T020000\r\nTZOFFSETFROM:+010\r\nTZOFFSETTO:-0500\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nEND:VCALENDAR\r\n"
+	r, ok := Parse([]byte(nested))
+	if !ok || len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != "lexical" {
+		t.Errorf("malformed VTIMEZONE UTC-OFFSET: r=%+v ok=%v, want lexical", r, ok)
+	}
+
+	freebusy := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n" + evt("DTSTART:20270618T100000Z\r\n") +
+		"BEGIN:VFREEBUSY\r\nFREEBUSY:20270618T100000Z/P\r\nEND:VFREEBUSY\r\nEND:VCALENDAR\r\n"
+	r, ok = Parse([]byte(freebusy))
+	if !ok || len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != "lexical" {
+		t.Errorf("malformed FREEBUSY PERIOD/DURATION: r=%+v ok=%v, want lexical", r, ok)
 	}
 }
 

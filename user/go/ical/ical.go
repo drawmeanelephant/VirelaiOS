@@ -3,8 +3,10 @@
 // timed floating/UTC/TZID stamps, all-day dates, DAILY/WEEKLY/MONTHLY
 // recurrence with the bounded BYDAY/BYMONTHDAY/COUNT/UNTIL subset, and
 // EXDATE. Shapes outside the subset are complete-event refusals with a
-// named why; malformed component structure is the structural refusal rather
-// than a dropped or normalized block. Structure is strict at the boundary it
+// named why. The input dialect is strict RFC 5545 CRLF content lines;
+// malformed bytes/line endings/tokens are the lexical refusal, and malformed
+// component structure is the structural refusal rather than a dropped or
+// normalized block. Structure is strict at the boundary it
 // corrupts: a malformed object refuses that object's events, and component
 // structure outside any object refuses the stream. Exporter noise such as
 // UID, DTSTAMP, ATTENDEE, VALARM and VTIMEZONE is skipped by shape, never
@@ -298,8 +300,10 @@ func ParseInZone(b []byte, local clockfmt.Zone) (Result, bool) {
 			streamLexical = true
 			return
 		}
-		if len(stack) > 0 && stack[0] == "VEVENT" && cur != nil {
-			refuseCurrent("lexical")
+		if len(stack) > 0 && stack[0] == "VEVENT" {
+			if cur != nil {
+				refuseCurrent("lexical")
+			}
 			return
 		}
 		obj.lexical = true
@@ -462,6 +466,16 @@ func ParseInZone(b []byte, local clockfmt.Zone) (Result, bool) {
 					cur = nil
 					curSeen = nil
 				}
+				continue
+			}
+			if !validPropertyValueLexically(name, params, value) {
+				if len(stack) > 0 && stack[0] == "VEVENT" {
+					if cur != nil {
+						refuseCurrent("lexical")
+					}
+				} else {
+					obj.lexical = true
+				}
 			}
 		}
 	}
@@ -524,6 +538,9 @@ func parseProp(ev *Event, name string, params []parameter, value string, seen ma
 		if duplicate() || hasValueParameter(params) {
 			return "property"
 		}
+		if !validText(value, false) {
+			return "lexical"
+		}
 		ev.Summary = unescape(value)
 	case "RRULE":
 		if ev.Rule.Freq != FreqNone || hasValueParameter(params) {
@@ -554,7 +571,7 @@ func parseProp(ev *Event, name string, params []parameter, value string, seen ma
 		if duplicate() || hasValueParameter(params) {
 			return "x-virelai"
 		}
-		switch asciiUpper(strings.TrimSpace(value)) {
+		switch asciiUpper(value) {
 		case "TRUE":
 			ev.Off = true
 		case "FALSE":
@@ -587,6 +604,9 @@ func parseProp(ev *Event, name string, params []parameter, value string, seen ma
 		spec, ok := classifyProperty(name)
 		if !ok || !spec.event {
 			return "property"
+		}
+		if !validPropertyValueLexically(name, params, value) {
+			return "lexical"
 		}
 		switch spec.disposition {
 		case propertyAcceptSkip:
@@ -704,6 +724,9 @@ func validRule(r Rule) bool {
 // normalized away; INTERVAL above 1 and every unlisted part is outside the
 // subset.
 func parseRule(value string) (Rule, bool) {
+	if !validRecur(value) {
+		return Rule{}, false
+	}
 	var r Rule
 	seen := map[string]bool{}
 	for _, part := range strings.Split(value, ";") {
@@ -1203,6 +1226,9 @@ func ruleString(r Rule) (string, bool) {
 // escapeText renders a SUMMARY value's RFC 5545 TEXT escapes. Control
 // bytes cannot round-trip and fail the emit.
 func escapeText(s string) (string, bool) {
+	if !validContentBytes(s) {
+		return "", false
+	}
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
 		c := s[i]
