@@ -3,7 +3,7 @@
 - Date: 2026-11-25; amended 2026-11-26 after independent review of #3978;
   amended 2026-11-30 by card #4005 to freeze the envelope taxonomy;
   amended 2026-12-02 by card #4034 with measured self-cost evidence;
-  amended 2026-12-03 by card #4093 with the M222 per-object identity lanes
+  amended 2026-12-03 by card #4093 with the #4092 per-object identity lanes
 - Status: **Proposed** — the audit behavior as a whole is not accepted yet.
   Card **#3979** covers only the first mechanical scaffold slice; card
   **#4034** adds measured evidence for D7's self-cost slice without accepting
@@ -232,16 +232,16 @@ backend. If a later object type genuinely involves multiple audited
 objects, it emits one fixed-size record per object; readers use the global
 sequence and shared actor/authority to correlate them.
 
-#### D3b. M222 per-object identity lanes (card #4093 amendment)
+#### D3b. Per-object identity lanes (card #4093 amendment)
 
-This section pins the identities the M222 writer cards may use. It does not
+This section pins the identities the #4092 writer cards may use. It does not
 wire any decision site itself. "Wired" below means the backend/type has enough
-identity evidence for M222b or M222c to wire it; "refused" means the audit lane
+identity evidence for cards #4094 or #4095 to wire it; "refused" means the audit lane
 must omit that backend until a future amendment supplies the missing identity.
 
 | Type or backend | Plane | Canonical object key | Generation | Verbs and status |
 |---|---|---|---|---|
-| VirtioFS/FUSE file | durable | 16 bytes: filesystem id u64 LE, then inode u64 LE | the FUSE lookup generation for that node | wired for `create`, `destroy`, and non-replacing `rename` once M222b carries the parsed generation through metadata; replacing `rename` is refused as explained below |
+| VirtioFS/FUSE file | durable | 16 bytes: filesystem id u64 LE, then inode u64 LE | the FUSE lookup generation for that node | wired for `create`, `destroy`, and non-replacing `rename` once card #4094 carries the parsed generation through metadata; replacing `rename` is refused as explained below |
 | VLFS file | durable | — | — | refused: inode numbers are u32 table indices freed for reuse and VLFS has no per-inode generation; the write transaction sequence is not object identity |
 | custom-virtio host-channel file | durable | — | — | refused: STAT v3 carries timestamps and allocated bytes but no object id or generation, and the metadata adapter honestly reports inode 0 as absent identity |
 | kernel settings key | durable | exact key bytes, 1–32 bytes, zero-padded in the fixed key field | the boot-local u64 kernel-settings commit counter value assigned to the accepted commit | `commit` |
@@ -263,7 +263,7 @@ File details:
 - FUSE rename has no identity-conditioned or victim-identity-returning primitive.
   A replacing rename therefore cannot atomically prove both the surviving object
   and the object it replaces, so replacing rename is not wired on VirtioFS in
-  M222. If a future backend can prove both atomically, it emits one `rename`
+  this arc. If a future backend can prove both atomically, it emits one `rename`
   record for the surviving object and one `destroy` record for the replaced
   object, correlated by sequence adjacency and shared actor/authority. VLFS and
   the custom-virtio host channel are refused for all file-object verbs until
@@ -282,7 +282,7 @@ Settings details:
   as file-object mutations. They are not `settings_key` commits: no kernel
   settings object with the commit counter made the mutation.
 - `/host/APPLOG`, `/host/CRASH`, `/host/AGENT/AUDIT`, and the ASSIST/AUDIT
-  diagnostic lanes remain excluded from file-mutation audit under D1; M222b's
+  diagnostic lanes remain excluded from file-mutation audit under D1; card #4094's
   filters do not make them settings objects either.
 
 Socket details:
@@ -305,7 +305,7 @@ Grant-row and measured-exec details:
   slot-89 row write is therefore the machine-scoped grant-policy singleton; the
   compact authority field still names the permission/seat/invariant basis for
   the decision. This choice does not claim stable row provenance, which remains
-  the future extension named in D3. For M222 the verb is deliberately coarse:
+  the future extension named in D3. For this amendment the verb is deliberately coarse:
   `grant` is a row write whose resulting word set is nonzero, `revoke` is a row
   write whose resulting word set is empty. The fixed record does not encode the
   row's name, digest, scope, or word diff; those remain policy content rather
@@ -318,7 +318,7 @@ Grant-row and measured-exec details:
   requested or owns the execution decision; they are not part of the image
   object's identity.
 
-Window, clipboard/drag, and machine lifecycle lanes stay unwired in M222. The
+Window, clipboard/drag, and machine lifecycle lanes stay unwired in this arc. The
 machine singleton may still be the object of authority or denial decisions, but
 that is not a machine-lifecycle lane.
 
