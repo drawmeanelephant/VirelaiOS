@@ -376,16 +376,6 @@ func (d *Document) AddUnicodeTextPage(lines []string, opts UnicodeTextOptions, s
 	if len(lines) == 0 {
 		content = nil
 	}
-	if 2*int64(len(content)) > maxDecoded-d.decoded {
-		// A refused page leaves no glyph behind: an orphan font would
-		// make the next Bytes unreadable (UnsupportedStructure).
-		for _, r := range newOrder {
-			delete(d.uindex, r)
-		}
-		d.uglyphs = d.uglyphs[:len(d.uglyphs)-len(newOrder)]
-		return 0, ErrOutputBudget
-	}
-	d.decoded += 2 * int64(len(content))
 	p.content = content
 	d.pages = append(d.pages, p)
 	return subs, nil

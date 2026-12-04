@@ -1037,15 +1037,25 @@ selected page no room), before any byte is published:
   these with per-operation upper bounds against 256,000,000 units. The
   bound holds only inside the reader's 64 KiB source window, so a glyph
   document larger than 65,536 bytes is `output_over_budget` rather than
-  priced. Raster-only documents keep A3's expansion rule unchanged.
+  priced.
+- **Expanded bytes, exact.** Whole-document validation decodes each
+  page content stream once, each image twice (once as a page resource
+  and once when the content executes it), every CharProc of every font
+  a page names once, and every shown glyph once per showing. Rendering
+  the selected page decodes that page's content, image and shown glyphs
+  once more. The writer sums those counts exactly, including repeated
+  glyph executions, against 16,777,216 expanded bytes. This replaces
+  A3's doubled-stream approximation, which undercounted the reader's
+  two image validation passes and repeated CharProc executions.
 - The writer does not model the 5,000 ms guest deadline; the work
   ledger is the deterministic bound it can check host-side.
 
 `TestReaderAdmissionContract` renders a corpus (ASCII, scaled ASCII,
 bundled-face Unicode, blank, one-pixel, solid, checkerboard, multi-font
 and multi-page documents) through `user/go/pdf` for every page and fails
-when an admitted document is refused, a contour count differs from the
-reader's, or the work bound falls below the reader's ledger.
+when an admitted document is refused, a contour or expanded-stream count
+differs from the reader's, or the work bound falls below the reader's
+ledger.
 `TestReaderAdmissionReviewBoundaries` pins the two reviewed edges: the
 first kana prefix refused is the reader's own `SceneLimit`, and 160
 distinct one-pixel glyphs render. No new third-party font is

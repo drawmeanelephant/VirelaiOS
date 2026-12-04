@@ -231,10 +231,11 @@ func admissionCorpus(t *testing.T) []corpusDoc {
 }
 
 // TestReaderAdmissionContract is the writer/reader contract for admit.go:
-// every admitted document renders on every page, the contour count is the
-// reader's exactly, the work bound never falls below the reader's ledger,
-// a refused document that would still render was near the ceiling, and a
-// glyph document past the reader's source window is refused unpriced.
+// every admitted document renders on every page, the contour and
+// expanded-stream counts are the reader's exactly, the work bound never
+// falls below the reader's ledger, a refused document that would still
+// render was near the ceiling, and a glyph document past the reader's
+// source window is refused unpriced.
 func TestReaderAdmissionContract(t *testing.T) {
 	minRatio := 1e9
 	for _, doc := range admissionCorpus(t) {
@@ -257,9 +258,11 @@ func TestReaderAdmissionContract(t *testing.T) {
 			continue
 		}
 		allRender, maxWorkSeen := true, uint64(0)
+		validationExpanded, _, _ := expansionCost(fonts, pages)
 		for s := range pages {
 			_, st, f := readerRender(out, s)
 			contours, work := readerCost(fonts, pages, len(out), s)
+			_, selectedExpanded := pageExpansion(fonts, pages[s])
 			if f.Code != pdf.OK {
 				allRender = false
 				if admitted == nil {
@@ -270,6 +273,9 @@ func TestReaderAdmissionContract(t *testing.T) {
 			}
 			if uint32(contours) != st.Contours {
 				t.Fatalf("%s page %d: contours %d, reader %d", doc.name, s, contours, st.Contours)
+			}
+			if uint64(validationExpanded+selectedExpanded) != uint64(st.Expanded) {
+				t.Fatalf("%s page %d: expanded %d, reader %d", doc.name, s, validationExpanded+selectedExpanded, st.Expanded)
 			}
 			if uint64(work) < st.Work {
 				t.Fatalf("%s page %d: work bound %d below the reader's %d", doc.name, s, work, st.Work)

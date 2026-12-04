@@ -127,8 +127,9 @@ func f1Rows(rects [][4]int) int {
 // Bytes assembles the whole document. The font is emitted once and only
 // when at least one page selects it. Refusals happen before anything is
 // returned: an over-budget document is never published as a prefix, and a
-// document with glyph pages is admitted against the reader's per-call
-// contour and work budgets (admit.go) before it is returned.
+// document is admitted against the reader's per-call expanded-stream
+// budget and, for glyph pages, contour and work budgets (admit.go)
+// before it is returned.
 func (d *Document) Bytes() ([]byte, error) {
 	out, fonts, pages, err := d.assemble()
 	if err == nil {
@@ -150,7 +151,6 @@ func (d *Document) assemble() ([]byte, []fontCost, []pageCost, error) {
 	var used [128]bool
 	var procs [][]byte
 	var codes []int
-	var procsLen int64
 	var fonts []fontCost
 	var f1Glyph [128]int
 	textPages := 0
@@ -168,7 +168,6 @@ func (d *Document) assemble() ([]byte, []fontCost, []pageCost, error) {
 				used[c] = true
 				proc := charProc(font.Font8x8[c-0x20])
 				rects := glyphRects(font.Font8x8[c-0x20])
-				procsLen += int64(len(proc))
 				f1Glyph[c] = len(codes)
 				fonts[0].glyphs = append(fonts[0].glyphs, glyphCost{len(rects), f1Rows(rects), len(proc)})
 				procs = append(procs, proc)
@@ -183,7 +182,6 @@ func (d *Document) assemble() ([]byte, []fontCost, []pageCost, error) {
 		}
 	}
 	var ugByFont [unicodeFontsMax][]int
-	var ufontLen [unicodeFontsMax]int64
 	var ufontCost [unicodeFontsMax]int
 	for i, g := range d.uglyphs {
 		if len(ugByFont[g.font]) == 0 {
@@ -191,7 +189,6 @@ func (d *Document) assemble() ([]byte, []fontCost, []pageCost, error) {
 			fonts = append(fonts, fontCost{})
 		}
 		ugByFont[g.font] = append(ugByFont[g.font], i)
-		ufontLen[g.font] += int64(len(g.proc))
 		fonts[ufontCost[g.font]].glyphs = append(fonts[ufontCost[g.font]].glyphs, glyphCost{g.rects, g.box[3] - g.box[1], len(g.proc)})
 	}
 	costs := make([]pageCost, len(d.pages))
@@ -250,25 +247,6 @@ func (d *Document) assemble() ([]byte, []fontCost, []pageCost, error) {
 	}
 	infoObj := n + 1
 	n = infoObj
-
-	// CharProcs are decoded once per font page during the reader's
-	// whole-document validation and once more on a rendered text page.
-	var unicodeDecoded int64
-	for f := 0; f < unicodeFontsMax; f++ {
-		if len(ugByFont[f]) == 0 {
-			continue
-		}
-		pagesWithFont := 0
-		for _, p := range d.pages {
-			if p.ufonts[f] {
-				pagesWithFont++
-			}
-		}
-		unicodeDecoded += ufontLen[f] * int64(pagesWithFont+1)
-	}
-	if procsLen*int64(textPages+1)+unicodeDecoded > maxDecoded-d.decoded {
-		return nil, nil, nil, ErrOutputBudget
-	}
 
 	bodies := make([][]byte, n+1)
 	bodies[1] = []byte("<< /Type /Catalog /Pages 2 0 R >>")

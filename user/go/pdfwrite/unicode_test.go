@@ -252,30 +252,6 @@ func TestUnicodeSubMajorityCoverage(t *testing.T) {
 	}
 }
 
-// A page refused for its content budget registers no glyph, so the next
-// Bytes never carries an orphan font the reader would reject.
-func TestUnicodeRefusedPageLeavesNoGlyph(t *testing.T) {
-	d := New(Meta{Now: fixedNow})
-	src := constSource(solidGlyph(2, 2))
-	if _, err := d.AddUnicodeTextPage([]string{"\u4e00"}, UnicodeTextOptions{}, src); err != nil {
-		t.Fatal(err)
-	}
-	decoded := d.decoded
-	d.decoded = maxDecoded - 8
-	if _, err := d.AddUnicodeTextPage([]string{"\u4e01\u4e02"}, UnicodeTextOptions{}, src); !errors.Is(err, ErrOutputBudget) {
-		t.Fatalf("content budget: %v", err)
-	}
-	d.decoded = decoded
-	if _, ok := d.uindex['\u4e01']; ok || len(d.uglyphs) != 1 {
-		t.Fatalf("refused page left %d glyphs", len(d.uglyphs))
-	}
-	out, err := d.Bytes()
-	if err != nil {
-		t.Fatal(err)
-	}
-	render(t, out, 0)
-}
-
 func TestUnicodeGlyphBudget(t *testing.T) {
 	d := New(Meta{Now: fixedNow})
 	mask := UnicodeGlyph{Width: 1, Height: 1, BearingY: 1, Alpha: []byte{255}}

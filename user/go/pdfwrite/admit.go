@@ -127,6 +127,44 @@ func (p *pageCost) cost(fonts []fontCost) (vc, vw, sc, sw int64) {
 	return vc, vw, sc, sw
 }
 
+// pageExpansion is one page's validation and selected-render expanded
+// stream bytes. Whole-document validation decodes every page content
+// stream once, every image twice (once as a page resource and once when
+// its page content executes the image), every CharProc of every font a
+// page names once, and every shown glyph once per showing. Rendering the
+// selected page decodes its content, image and shown glyphs once more.
+// Raw streams count the same as Flate streams under ADR 0040 §5.
+func pageExpansion(fonts []fontCost, p pageCost) (validation, selected int64) {
+	validation, selected = int64(p.content), int64(p.content)
+	if p.samples > 0 {
+		validation += 2 * int64(p.samples)
+		selected += int64(p.samples)
+	}
+	for _, fi := range p.fonts {
+		for _, g := range fonts[fi].glyphs {
+			validation += int64(g.proc)
+		}
+	}
+	for _, shown := range p.shown {
+		proc := int64(fonts[shown.font].glyphs[shown.glyph].proc)
+		n := int64(shown.n)
+		validation += n * proc
+		selected += n * proc
+	}
+	return validation, selected
+}
+
+// expansionCost aggregates pageExpansion over the whole document.
+func expansionCost(fonts []fontCost, pages []pageCost) (validation, worstSelected, worstSingle int64) {
+	for _, p := range pages {
+		v, s := pageExpansion(fonts, p)
+		validation += v
+		worstSelected = max(worstSelected, s)
+		worstSingle = max(worstSingle, v+s)
+	}
+	return validation, worstSelected, worstSingle
+}
+
 // readerCost is the bound for rendering page sel of a size-byte document.
 func readerCost(fonts []fontCost, pages []pageCost, size, sel int) (contours, work int64) {
 	work = workDocument + workDocByte*int64(size)
@@ -142,12 +180,20 @@ func readerCost(fonts []fontCost, pages []pageCost, size, sel int) (contours, wo
 	return contours, work
 }
 
-// admit refuses a document with glyph pages unless every page renders:
-// page_too_large when one page cannot render even alone, output_over_budget
-// when the whole-document validation leaves no selected page room or the
-// document outgrows the reader's source window. Documents without glyphs
-// keep A3's expansion rule alone.
+// admit refuses a document unless every page renders within the reader's
+// per-call expanded-stream budget; glyph pages must also fit their contour
+// and work budgets. page_too_large names one page that cannot render even
+// alone; output_over_budget names whole-document validation that leaves no
+// selected page room, or a glyph document outside the reader's source
+// window.
 func admit(fonts []fontCost, pages []pageCost, size int) error {
+	validation, worstSelected, worstSingle := expansionCost(fonts, pages)
+	if worstSingle > maxDecoded {
+		return ErrPageTooLarge
+	}
+	if validation+worstSelected > maxDecoded {
+		return ErrOutputBudget
+	}
 	if len(fonts) == 0 {
 		return nil
 	}

@@ -76,7 +76,6 @@ type page struct {
 type Document struct {
 	meta    Meta
 	pages   []page
-	decoded int64
 	uindex  map[rune]int
 	uglyphs []unicodeGlyph
 }
@@ -149,12 +148,6 @@ func (d *Document) AddTextPage(lines []string, opts TextOptions) (int, error) {
 	if len(lines) == 0 {
 		content = nil
 	}
-	// Every stream is decoded once during the reader's whole-document
-	// validation and again while rendering its page; charge twice.
-	if 2*int64(len(content)) > maxDecoded-d.decoded {
-		return 0, ErrOutputBudget
-	}
-	d.decoded += 2 * int64(len(content))
 	p.content = content
 	p.font = len(lines) > 0
 	p.scale = scale
@@ -188,10 +181,6 @@ func (d *Document) addRaster(r raster) error {
 	if int64(len(r.samples)) != int64(r.w)*int64(r.h)*channels {
 		return ErrBadRaster
 	}
-	if 2*int64(len(r.samples))+64 > maxDecoded-d.decoded {
-		return ErrOutputBudget
-	}
-	d.decoded += 2*int64(len(r.samples)) + 64
 	d.pages = append(d.pages, page{
 		content: []byte("q 612 0 0 792 0 0 cm /Im Do Q"),
 		raster:  &r,
