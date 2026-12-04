@@ -15,9 +15,13 @@ import (
 // eighteen-task cap. A default GOMAXPROCS=2 Go runtime costs four tasks
 // (primary, sysmon, and two P workers); GOMAXPROCS=1 costs three. The
 // measured-network-service table below is amended only from live-supervise
-// evidence. Memory is charged in 4 KiB pages; a schema-v2 mem.pages ceiling
-// adds worst-case dynamic pages to the measured static/runtime baseline
-// because the kernel-enforced ceiling meters charged dynamic pages.
+// evidence. Memory is charged in 4 KiB pages. The resident measurements
+// include the primary task's kernel stack; every additional admitted task
+// owns another 192 KiB kernel stack, so the solver adds that physical cost
+// rather than mistaking sys_procs mem_bytes for the whole runtime. A
+// schema-v2 mem.pages ceiling adds worst-case dynamic pages, their
+// extensible ownership-record overhead, and the fresh leaf page tables a
+// contiguous Go heap needs at that ceiling.
 type admissionCost struct {
 	tasks       uint64
 	memoryPages uint64
@@ -32,9 +36,24 @@ type admissionBudget struct {
 
 const (
 	admissionTaskCapacity         = 64
-	admissionFallbackMemoryPages  = 0x1febf // measured usable pages on the compiled 512 MiB boot
 	admissionTableCapacity        = 512
 	admissionProcessSnapshotWidth = 64
+
+	// The pooled-page denominator includes the live kernel image, boot stack,
+	// handoff, captured memory map, and fixed kernel commitments. sys_procs v2
+	// does not export the excluded subset, so admission charges this named
+	// conservative reserve instead of spending it. The 32 MiB bound covers the
+	// architectural 32 MiB loader ceiling and the small boot fixed commitments;
+	// live-supervise checks that the observed exclusions stay inside it.
+	admissionKernelMemoryReservePages = 8192
+
+	kernelThreadStackPages       = 48     // 192 KiB / 4 KiB (scheduler.task_stack_size)
+	pagesPerLeafTable            = 512    // one 4 KiB L3 table covers 2 MiB
+	pagesPerL2Table              = 262144 // one L2 table covers 1 GiB of user VA
+	mmapArenaBasePages           = 65536  // the mmap bump arena starts at 256 MiB
+	mmapArenaFirstL2Pages        = 196608 // 768 MiB before contiguous growth crosses into a second L2 table
+	dynamicPageInlineCapacity    = 4096
+	dynamicPagesPerOverflowBlock = 509
 
 	defaultGOMAXPROCS    = 2
 	defaultGoMemoryPages = 1462 // ceil(5,984,260 / 4096), the measured idled GOCALC row
@@ -47,9 +66,19 @@ const (
 
 func goTaskCost(gomaxprocs uint64) uint64 { return gomaxprocs + 2 }
 
+func goRuntimeCost(gomaxprocs, memoryPages, tablePages uint64) admissionCost {
+	tasks := goTaskCost(gomaxprocs)
+	return admissionCost{tasks: tasks,
+		memoryPages: memoryPages + (tasks-1)*kernelThreadStackPages,
+		tablePages:  tablePages}
+}
+
+func startupGoCost() admissionCost {
+	return goRuntimeCost(1, defaultGoMemoryPages, defaultGoRootPages)
+}
+
 func defaultGoCost() admissionCost {
-	return admissionCost{tasks: goTaskCost(defaultGOMAXPROCS),
-		memoryPages: defaultGoMemoryPages, tablePages: defaultGoRootPages}
+	return goRuntimeCost(defaultGOMAXPROCS, defaultGoMemoryPages, defaultGoRootPages)
 }
 
 func failClosedServiceCost() admissionCost {
@@ -72,9 +101,11 @@ func subtractReserve(capacity, reserve uint64) uint64 {
 	return capacity - reserve
 }
 
-// machineMemoryPages reads the allocator denominator already exported by
-// sys_procs v2. Host unit tests and a v1-only kernel both lack that field;
-// they use the compiled 512 MiB capacity-table fallback rather than zero.
+// machineMemoryPages reads the pooled-page denominator exported by sys_procs
+// v2. A v1-only kernel cannot tell INIT even the machine size, let alone the
+// allocator exclusions; zero is the only honest capacity there, so every
+// memory admission refuses numerically instead of borrowing a 512 MiB
+// fallback that may exceed a small guest's whole RAM.
 func machineMemoryPages() uint64 {
 	var rows [admissionProcessSnapshotWidth]vi.ProcRow
 	n, rc := vi.ProcsV2(rows[:])
@@ -85,13 +116,14 @@ func machineMemoryPages() uint64 {
 			}
 		}
 	}
-	return admissionFallbackMemoryPages
+	return 0
 }
 
 func admissionLimit() admissionBudget {
 	reserve := desktopReserve()
+	allocatable := subtractReserve(machineMemoryPages(), admissionKernelMemoryReservePages)
 	return admissionBudget{tasks: subtractReserve(admissionTaskCapacity, reserve.tasks),
-		memoryPages: subtractReserve(machineMemoryPages(), reserve.memoryPages),
+		memoryPages: subtractReserve(allocatable, reserve.memoryPages),
 		tablePages:  subtractReserve(admissionTableCapacity, reserve.tablePages)}
 }
 
@@ -100,13 +132,63 @@ func admissionLimit() admissionBudget {
 // not guesses at the runtime shape; unknown services keep the conservative
 // default-GOMAXPROCS cost.
 func measuredServiceCost(binary string) (admissionCost, bool) {
-	switch binary {
+	switch binaryKey(binary) {
 	case "GOHTTPD.ELF":
-		return admissionCost{tasks: 4, memoryPages: 755, tablePages: 31}, true
+		return admissionCost{tasks: 4, memoryPages: 755 + 3*kernelThreadStackPages, tablePages: 31}, true
 	case "FLINTD.ELF":
-		return admissionCost{tasks: 4, memoryPages: 995, tablePages: 32}, true
+		return admissionCost{tasks: 4, memoryPages: 995 + 3*kernelThreadStackPages, tablePages: 32}, true
 	}
 	return admissionCost{}, false
+}
+
+// binaryKey canonicalizes the ASCII filename identity used by the host-share
+// loader. VFAT image lookup does not distinguish letter case, so admission
+// policy must not either: gosh.ELF is the same seat-owned shell as GOSH.ELF.
+func binaryKey(binary string) string { return strings.ToUpper(binary) }
+
+func sameBinary(a, b string) bool { return binaryKey(a) == binaryKey(b) }
+
+func ceilDiv(n, divisor uint64) uint64 {
+	if n == 0 {
+		return 0
+	}
+	return (n-1)/divisor + 1
+}
+
+// declaredMemoryPages prices the physical pages hidden behind a dynamic-page
+// ceiling: the user pages themselves plus the kernel's overflow ownership
+// blocks after the inline 4096-entry record. The overflow blocks are not in
+// the process ceiling, but they are real allocator memory.
+func declaredMemoryPages(pages uint64) uint64 {
+	if pages <= dynamicPageInlineCapacity {
+		return pages
+	}
+	return pages + ceilDiv(pages-dynamicPageInlineCapacity, dynamicPagesPerOverflowBlock)
+}
+
+// declaredTablePages prices fresh tables for the contiguous mmap growth
+// shape of the Go runtime. The measured root cost already covers the static
+// image and the shared L1/L2 tables under the first 1 GiB of the anonymous
+// mmap bump arena; one additional L3 leaf table covers each 512-page slice.
+// The arena starts 256 MiB into that first L2 span, so growth past 768 MiB
+// also needs one new L2 table (the schema ceiling is 1 GiB, making one the
+// maximum).
+func declaredTablePages(pages uint64) uint64 {
+	tables := ceilDiv(pages, pagesPerLeafTable)
+	if pages != 0 {
+		firstL2 := uint64(mmapArenaBasePages / pagesPerL2Table)
+		lastL2 := (mmapArenaBasePages + pages - 1) / pagesPerL2Table
+		tables += lastL2 - firstL2
+	}
+	return tables
+}
+
+func withDeclaredMemory(cost admissionCost, mem *svcmanifest.MemoryResource) admissionCost {
+	if mem != nil {
+		cost.memoryPages += declaredMemoryPages(mem.Pages)
+		cost.tablePages += declaredTablePages(mem.Pages)
+	}
+	return cost
 }
 
 func addCost(a, b admissionCost) admissionCost {
@@ -149,7 +231,7 @@ func checkAdmissionCost(cost admissionCost, used admissionCost, limit admissionB
 // A seat always reserves its first-boot shell. A .BIN suffix is not proof
 // of a single-task program: only these two syscall-only fixtures qualify.
 func serviceCost(service svcmanifest.Service) admissionCost {
-	binary := service.Argv[0]
+	binary := binaryKey(service.Argv[0])
 	var cost admissionCost
 	if measured, ok := measuredServiceCost(binary); ok {
 		cost = measured
@@ -172,10 +254,7 @@ func serviceCost(service svcmanifest.Service) admissionCost {
 			}
 		}
 	}
-	if service.Mem != nil {
-		cost.memoryPages += service.Mem.Pages
-	}
-	return cost
+	return withDeclaredMemory(cost, service.Mem)
 }
 
 type bootService struct {
@@ -215,8 +294,11 @@ func admit(m svcmanifest.Manifest, seatBinary string, loginShell, needSeat bool)
 		return svcgraph.Plan{}, nil, "", err
 	}
 	seat := ""
-	used := admissionCost{tasks: 3 + 3 + 4, // kernel, init, seat-owned GOSH
-		memoryPages: 2 * defaultGoMemoryPages, tablePages: kernelTablePages + 2*defaultGoRootPages}
+	initCost := startupGoCost()
+	shellReserve := defaultGoCost()
+	used := admissionCost{tasks: 3 + initCost.tasks + shellReserve.tasks, // kernel, init, seat-owned GOSH
+		memoryPages: initCost.memoryPages + shellReserve.memoryPages,
+		tablePages:  kernelTablePages + initCost.tablePages + shellReserve.tablePages}
 	limit := admissionLimit()
 	if loginShell {
 		login := defaultGoCost()
@@ -229,12 +311,13 @@ func admit(m svcmanifest.Manifest, seatBinary string, loginShell, needSeat bool)
 		if !service.Enabled {
 			continue
 		}
-		cost := defaultGoCost() // conservative even for the retained native fallback seat
-		if service.Argv[0] == seatBinary {
+		var cost admissionCost
+		if sameBinary(service.Argv[0], seatBinary) {
 			if seat != "" || service.Class != "boot" {
 				return svcgraph.Plan{}, nil, "", errors.New("seat")
 			}
 			seat = service.Name
+			cost = withDeclaredMemory(defaultGoCost(), service.Mem)
 		} else {
 			cost = serviceCost(service)
 		}

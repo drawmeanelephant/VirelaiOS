@@ -227,60 +227,92 @@ the same solver; there is no separate reload arithmetic.
 
 The machine bounds are the measured capacity table, not policy constants
 invented for the manifest size: 64 scheduler tasks, 512 page-table pages,
-and the allocator page denominator from `sys_procs` v2 (`total_pages`,
-falling back to the compiled-512-MiB measurement `0x1febf` only where the
-v2 row is unavailable, as in host unit tests). A default compiled
-`GOMAXPROCS=2` Go runtime costs `GOMAXPROCS + 2 = 4` tasks; startup
-`GOMAXPROCS=1` costs 3. The desktop reserve is named **desktop9**: nine
-dynamic default-Go desktop runtimes. It is derived from the capacity
-table's roughly-15-runtime bound — about three runtime equivalents are
-already committed to init, the seat and its shell, three are the managed
-service lane, and nine remain the interactive desktop. One reserved runtime
-is therefore 4 tasks, 1,462 resident pages (the measured idled GOCALC row,
-ceil(5,984,260/4096)), and 32 page-table pages (the larger of the two
-measured Go service root/table costs; the smaller ~20.8-pages/root capacity
-measurement applies only to the known single-task native fixtures). The
-reserve does not scale down on `--memory-mib`: when the machine cannot hold
-it, that dimension's post-reserve budget is zero and admission refuses
-rather than pretending the interactive desktop still has its reserve.
+and the pooled allocator page denominator from `sys_procs` v2
+(`total_pages`). That denominator includes the pages excluded for the live
+kernel image, boot stack, handoff, and captured memory map. INIT therefore
+charges a named **kernel memory reserve of 8,192 pages (32 MiB)** before
+any service arithmetic rather than spending excluded memory. The reserve
+matches the architectural 32 MiB loader sanity ceiling, with margin for
+the boot stack, handoff, captured memory map, and small fixed commitments;
+live-supervise reads the real `pages` excluded count and fails if it grows
+past the reserve. A v1-only `sys_procs` kernel exports no machine
+denominator at all. There is no fallback memory size: memory capacity is
+zero for admission on that path, so the refusal is numeric and safe on a
+small guest rather than borrowing the compiled 512 MiB shape.
+
+A default compiled `GOMAXPROCS=2` Go runtime costs `GOMAXPROCS + 2 = 4`
+tasks; startup `GOMAXPROCS=1` costs 3. Memory arithmetic is physical, not
+just the `sys_procs` row: the row includes the primary task's 48-page
+(192 KiB) kernel stack, while every additional admitted task owns another
+48-page kernel stack. The solver adds `(tasks - 1) × 48` pages to the
+measured resident footprint. A default runtime is therefore 4 tasks,
+1,606 memory pages (1,462 measured resident pages plus three extra kernel
+stacks), and 32 page-table pages. The desktop reserve is named
+**desktop9**: nine such dynamic default-Go desktop runtimes. It is derived
+from the capacity table's roughly-15-runtime bound — about three runtime
+equivalents are already committed to init, the seat and its shell, three
+are the managed service lane, and nine remain the interactive desktop. The
+reserve does not scale down on `--memory-mib`: when the machine cannot
+hold it, that dimension's post-reserve budget is zero and admission
+refuses rather than pretending the interactive desktop still has its
+reserve.
 
 Fixed commitments are the kernel's 3 tasks and 40 fixed page-table pages
 (the rounded-up 38-table occupancy observed before user roots), init at
-3 tasks, and the seat-owned shell reserve at one default runtime. Init
-and the shell reserve also charge one default runtime's memory and root
-pages; the kernel does not charge user memory or a user root beyond that fixed overhead.
-A serial
-login shell charges one additional default runtime. The seat is always
-charged as one default runtime even when the fallback native seat is in
-use. Unmeasured `.ELF` services use the same conservative default. The
-two known single-task native fixtures keep their measured one-task shape
-but otherwise use the conservative memory default and the small-native
-root cost. A schema-v2 `mem.pages` ceiling adds worst-case dynamic pages
-to the service's measured baseline because M219 made that dynamic-page
-ceiling kernel-enforced; `cpu.ticks` is a throughput limit, not a
-concurrency cost, and is not part of admission.
+3 tasks, and the seat-owned shell reserve at one default runtime. Init is
+priced at one conservative default-runtime memory/root measurement plus
+its two extra task kernel stacks; the shell reserve is one full default
+runtime. A serial login shell charges one additional default runtime. The
+seat is always charged as one default runtime even when the fallback
+native seat is in use, and a schema-v2 `mem.pages` declaration on the seat
+is charged exactly like a service declaration. Unmeasured `.ELF` services
+use the same conservative default. The two known single-task native
+fixtures keep their measured one-task shape but otherwise use the
+conservative memory default and the small-native root cost.
+
+A schema-v2 `mem.pages` ceiling is a maximum on charged dynamic pages. It
+conservatively adds that whole dynamic envelope to the measured baseline,
+plus two kinds of growth the ceiling itself does not report: the kernel's
+overflow ownership-record pages after the inline 4,096-entry dynamic-page
+record (one page per 509 overflow entries), and fresh page tables for the
+contiguous Go heap mmap shape: one L3 leaf table per 512 dynamic pages,
+plus the one additional L2 table needed if the 256-MiB-starting bump arena
+grows beyond the first 1 GiB span. Thus the table dimension is charged for
+the admitted mapping envelope instead of letting a memory-conforming
+service consume desktop9's table reserve.
+`cpu.ticks` is a throughput limit, not a concurrency cost, and is not part
+of admission.
 
 Card #4109's live-supervise measurement boots started each shipped network
-service alone after a quiet seat-only baseline. The measured costs pinned
-in init are:
+service alone after a quiet seat-only baseline. The measured inputs and
+solver costs pinned in init are:
 
-| Service image | Tasks | Resident pages (`sys_procs` v2 `mem_bytes`) | Page-table pages |
-|---|---:|---:|---:|
-| `GOHTTPD.ELF` | 4 | 755 | 31 |
-| `FLINTD.ELF --advertise=flint` | 4 | 995 | 32 |
+| Service image | Tasks | `sys_procs` resident pages | Solver memory pages | Page-table pages |
+|---|---:|---:|---:|---:|
+| `GOHTTPD.ELF` | 4 | 755 | 899 | 31 |
+| `FLINTD.ELF --advertise=flint` | 4 | 995 | 1,139 | 32 |
 
 The task figure is the process's primary task plus its service-named
 thread rows in the kernel `tasks` output after the listener is ready,
 corroborated by the quiet pool delta; the table figure is the
 baseline-to-listening `resources` delta; the resident-page figure is the
-service row in GOTOP's `sys_procs` v2 snapshot. FLINTD's table delta was
-observed at 31 and 32 pages across boots; the solver pins the upper
-envelope, 32.
-Unknown native `.BIN` images remain fail-closed: they are charged the
-whole scheduler pool as an upper bound, so the numeric task check refuses
-them before spawn rather than inventing a small measured cost. `GOSH.ELF`
-is not an admittable secondary service either: the shell is seat-owned,
-so a duplicate row receives the same fail-closed numeric refusal.
+service row in GOTOP's `sys_procs` v2 snapshot. Solver memory is the
+resident figure plus the three extra 48-page thread kernel stacks.
+FLINTD's table delta was observed at 31 and 32 pages across boots; the
+solver pins the upper envelope, 32. Live-supervise re-checks these figures
+against the pinned upper bounds (with a small lower tolerance for runtime
+variation), checks the allocator exclusion reserve, and exercises a
+numeric over-budget reload refusal before a kill or replacement spawn.
+
+Image policy uses the loader's canonical ASCII filename identity: the
+host-share filesystem resolves names case-insensitively, so `gosh.ELF`
+is the same seat-owned shell as `GOSH.ELF` and the measured network-service
+rows match case variants too. Unknown native `.BIN` images remain
+fail-closed: they are charged the whole scheduler pool as an upper bound,
+so the numeric task check refuses them before spawn rather than inventing
+a small measured cost. `GOSH.ELF` is not an admittable secondary service
+either: the shell is seat-owned, so a duplicate row receives the same
+fail-closed numeric refusal.
 
 A budget refusal keeps the stable `task-budget` prefix and names the first
 exhausted dimension with three numbers:
@@ -291,12 +323,11 @@ task-budget <dimension> used=<committed> needed=<candidate> available=<remaining
 
 `used` is the committed cost before the candidate row, `needed` is that
 candidate row's incremental cost, and `available` is the remaining budget
-after the desktop9 reserve. Dimensions are checked in the order
-`tasks`, `memory-pages`, `table-pages`, and rows are committed in manifest
-order. For example, on the compiled 512 MiB machine an enabled service
-declaring `mem.pages=130000` after the seat (131,462 pages with the
-unmeasured-ELF baseline) refuses as
-`task-budget memory-pages used=4386 needed=131462 available=113207`.
+after the kernel and desktop9 reserves. Dimensions are checked in the
+order `tasks`, `memory-pages`, `table-pages`, and rows are committed in
+manifest order. For example, on the compiled 512 MiB machine an enabled
+unmeasured-ELF service declaring `mem.pages=130000` after the seat refuses
+as `task-budget memory-pages used=4770 needed=131854 available=103335`.
 The numeric refusal is produced before any exec or kill, so an over-budget
 boot or reload has no partial activation.
 

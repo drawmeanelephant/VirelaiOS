@@ -1,15 +1,61 @@
 package main
 
 import (
+	"encoding/binary"
 	"errors"
 	"os"
 	"reflect"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"virelai/supervise"
 	"virelai/svcmanifest"
+	"virelai/vi"
 )
+
+const testMachineMemoryPages = 0x1febf
+
+func admissionMemoryHook(totalPages uint64) func(uintptr, uintptr, uintptr, uintptr, uintptr) int64 {
+	return func(num uintptr, a0, a1, a2, a3 uintptr) int64 {
+		if num != vi.SlotProcs {
+			return -vi.ErrENOSYS
+		}
+		row := unsafe.Slice((*byte)(unsafe.Pointer(a0)), vi.ProcRowBytesV2)
+		for i := range row {
+			row[i] = 0
+		}
+		row[0] = byte(vi.ProcRowVersion2)
+		binary.LittleEndian.PutUint32(row[4:], uint32(vi.ProcRowBytesV2))
+		binary.LittleEndian.PutUint64(row[8:], 1)
+		binary.LittleEndian.PutUint64(row[16:], vi.ProcRunning)
+		copy(row[32:48], "INIT.ELF")
+		binary.LittleEndian.PutUint32(row[72:], 1)
+		binary.LittleEndian.PutUint32(row[76:], uint32(totalPages))
+		return 1
+	}
+}
+
+func installAdmissionMemory(t *testing.T, totalPages uint64) {
+	t.Helper()
+	previous := vi.SetSyscallHookForTest(admissionMemoryHook(totalPages))
+	t.Cleanup(func() { vi.SetSyscallHookForTest(previous) })
+}
+
+func installAdmissionMemoryUnavailable(t *testing.T) {
+	t.Helper()
+	previous := vi.SetSyscallHookForTest(func(uintptr, uintptr, uintptr, uintptr, uintptr) int64 {
+		return -vi.ErrENOSYS
+	})
+	t.Cleanup(func() { vi.SetSyscallHookForTest(previous) })
+}
+
+func TestMain(m *testing.M) {
+	previous := vi.SetSyscallHookForTest(admissionMemoryHook(testMachineMemoryPages))
+	code := m.Run()
+	vi.SetSyscallHookForTest(previous)
+	os.Exit(code)
+}
 
 type fakeBoot struct {
 	now       int64
@@ -426,13 +472,13 @@ func TestShippedManifestKeepsFlintdOptIn(t *testing.T) {
 	flintCost, _ := measuredServiceCost("FLINTD.ELF")
 	seatCost := defaultGoCost()
 	used := admissionCost{tasks: 10 + seatCost.tasks + httpCost.tasks + flintCost.tasks,
-		memoryPages: 2*defaultGoMemoryPages + seatCost.memoryPages + httpCost.memoryPages + flintCost.memoryPages,
-		tablePages:  kernelTablePages + 2*defaultGoRootPages + seatCost.tablePages + httpCost.tablePages + flintCost.tablePages}
-	if used != (admissionCost{tasks: 22, memoryPages: 6136, tablePages: 199}) {
+		memoryPages: startupGoCost().memoryPages + defaultGoCost().memoryPages + seatCost.memoryPages + httpCost.memoryPages + flintCost.memoryPages,
+		tablePages:  kernelTablePages + startupGoCost().tablePages + defaultGoCost().tablePages + seatCost.tablePages + httpCost.tablePages + flintCost.tablePages}
+	if used != (admissionCost{tasks: 22, memoryPages: 6808, tablePages: 199}) {
 		t.Fatalf("both-services measured use = %+v", used)
 	}
 	limit := admissionLimit()
-	if limit.tasks != 28 || limit.memoryPages != 117593 || limit.tablePages != 224 {
+	if limit.tasks != 28 || limit.memoryPages != 108105 || limit.tablePages != 224 {
 		t.Fatalf("post-desktop9 limits = %+v", limit)
 	}
 	if httpd == nil {
@@ -457,8 +503,8 @@ func TestMeasuredServiceCosts(t *testing.T) {
 		binary string
 		want   admissionCost
 	}{
-		{"GOHTTPD.ELF", admissionCost{tasks: 4, memoryPages: 755, tablePages: 31}},
-		{"FLINTD.ELF", admissionCost{tasks: 4, memoryPages: 995, tablePages: 32}},
+		{"GOHTTPD.ELF", admissionCost{tasks: 4, memoryPages: 899, tablePages: 31}},
+		{"FLINTD.ELF", admissionCost{tasks: 4, memoryPages: 1139, tablePages: 32}},
 	} {
 		got, ok := measuredServiceCost(tc.binary)
 		if !ok || got != tc.want {
@@ -483,9 +529,136 @@ func TestAdmissionOverBudgetRefusesWithNumbers(t *testing.T) {
 	m := svcmanifest.Manifest{Version: 2, Services: []svcmanifest.Service{
 		service("seat", "GOTABWM.ELF"), hog}}
 	_, _, _, err := admit(m, "GOTABWM.ELF", false, true)
-	want := "task-budget memory-pages used=4386 needed=131462 available=113207"
+	want := "task-budget memory-pages used=4770 needed=131854 available=103335"
 	if err == nil || err.Error() != want {
 		t.Fatalf("over-budget refusal = %v, want %q", err, want)
+	}
+}
+
+func TestAdmissionSeatMemoryCeilingRefusesBeforeExec(t *testing.T) {
+	seat := service("seat", "GOTABWM.ELF")
+	seat.Mem = &svcmanifest.MemoryResource{Pages: 130000}
+	m := svcmanifest.Manifest{Version: 2, Services: []svcmanifest.Service{seat}}
+	f := &fakeBoot{}
+	_, err := NewBoot(m, "GOTABWM.ELF", false, f.hooks())
+	want := "task-budget memory-pages used=3164 needed=131854 available=104941"
+	if err == nil || err.Error() != want {
+		t.Fatalf("seat ceiling refusal = %v, want %q", err, want)
+	}
+	if len(f.launches) != 0 {
+		t.Fatal("over-budget seat partially activated", f.launches)
+	}
+}
+
+func TestAdmissionShellAliasAndMeasuredImageCase(t *testing.T) {
+	m := manifest()
+	m.Services[1].Argv[0] = "gosh.ELF"
+	f := &fakeBoot{}
+	_, err := NewBoot(m, "GOTABWM.ELF", false, f.hooks())
+	want := "task-budget tasks used=14 needed=64 available=14"
+	if err == nil || err.Error() != want {
+		t.Fatalf("gosh.ELF refusal = %v, want %q", err, want)
+	}
+	if len(f.launches) != 0 {
+		t.Fatal("case-aliased shell partially activated", f.launches)
+	}
+	cost, ok := measuredServiceCost("gohttpd.ELF")
+	if !ok || cost != (admissionCost{tasks: 4, memoryPages: 899, tablePages: 31}) {
+		t.Fatalf("case-aliased measured cost = %+v, %v", cost, ok)
+	}
+}
+
+func TestAdmissionUnavailableMachineMemoryRefuses(t *testing.T) {
+	installAdmissionMemoryUnavailable(t)
+	f := &fakeBoot{}
+	_, err := NewBoot(manifest(), "GOTABWM.ELF", false, f.hooks())
+	want := "task-budget memory-pages used=3164 needed=1606 available=0"
+	if err == nil || err.Error() != want {
+		t.Fatalf("unknown-memory refusal = %v, want %q", err, want)
+	}
+	if len(f.launches) != 0 {
+		t.Fatal("unknown-capacity boot partially activated", f.launches)
+	}
+}
+
+func TestAdmissionSmallGuestMemoryBoundary(t *testing.T) {
+	daemon := service("httpd", "GOHTTPD.ELF")
+	daemon.Class = "on-demand"
+	daemon.Mem = &svcmanifest.MemoryResource{Pages: 11000}
+	m := svcmanifest.Manifest{Version: 2, Services: []svcmanifest.Service{
+		service("seat", "GOTABWM.ELF"), daemon}}
+
+	// The review reproduction: the 128 MiB pooled denominator is 32,447.
+	installAdmissionMemory(t, 32447)
+	_, _, _, err := admit(m, "GOTABWM.ELF", false, true)
+	want := "task-budget memory-pages used=4770 needed=11913 available=5031"
+	if err == nil || err.Error() != want {
+		t.Fatalf("128 MiB refusal = %v, want %q", err, want)
+	}
+}
+
+func TestAdmissionExactMemoryBoundary(t *testing.T) {
+	daemon := service("httpd", "GOHTTPD.ELF")
+	daemon.Class = "on-demand"
+	daemon.Mem = &svcmanifest.MemoryResource{Pages: 11000}
+	m := svcmanifest.Manifest{Version: 2, Services: []svcmanifest.Service{
+		service("seat", "GOTABWM.ELF"), daemon}}
+
+	installAdmissionMemory(t, 39329)
+	if _, _, _, err := admit(m, "GOTABWM.ELF", false, true); err != nil {
+		t.Fatalf("exact-fit boundary refused: %v", err)
+	}
+
+	installAdmissionMemory(t, 39328)
+	_, _, _, err := admit(m, "GOTABWM.ELF", false, true)
+	want := "task-budget memory-pages used=4770 needed=11913 available=11912"
+	if err == nil || err.Error() != want {
+		t.Fatalf("one-page-under refusal = %v, want %q", err, want)
+	}
+}
+
+func TestDeclaredMemoryPagesIncludesOwnershipOverflow(t *testing.T) {
+	for _, tc := range []struct {
+		pages uint64
+		want  uint64
+	}{
+		{4096, 4096},
+		{4097, 4098},
+		{130000, 130248},
+	} {
+		if got := declaredMemoryPages(tc.pages); got != tc.want {
+			t.Fatalf("declaredMemoryPages(%d) = %d, want %d", tc.pages, got, tc.want)
+		}
+	}
+}
+
+func TestDeclaredTablePagesIncludesL2Boundary(t *testing.T) {
+	if got := declaredTablePages(mmapArenaFirstL2Pages); got != 384 {
+		t.Fatalf("first-L2 ceiling tables = %d, want 384", got)
+	}
+	if got := declaredTablePages(mmapArenaFirstL2Pages + 1); got != 386 {
+		t.Fatalf("second-L2 boundary tables = %d, want 386", got)
+	}
+	if got := declaredTablePages(262144); got != 513 {
+		t.Fatalf("schema-ceiling tables = %d, want 513", got)
+	}
+}
+
+func TestAdmissionPageTableGrowthBoundary(t *testing.T) {
+	manifestWithPages := func(pages uint64) svcmanifest.Manifest {
+		hog := service("hog", "HEAPFIX.ELF")
+		hog.Class = "on-demand"
+		hog.Mem = &svcmanifest.MemoryResource{Pages: pages}
+		return svcmanifest.Manifest{Version: 2, Services: []svcmanifest.Service{
+			service("seat", "GOTABWM.ELF"), hog}}
+	}
+	if _, _, _, err := admit(manifestWithPages(28672), "GOTABWM.ELF", false, true); err != nil {
+		t.Fatalf("56-leaf declaration refused: %v", err)
+	}
+	_, _, _, err := admit(manifestWithPages(28673), "GOTABWM.ELF", false, true)
+	want := "task-budget table-pages used=136 needed=89 available=88"
+	if err == nil || err.Error() != want {
+		t.Fatalf("57-leaf refusal = %v, want %q", err, want)
 	}
 }
 
