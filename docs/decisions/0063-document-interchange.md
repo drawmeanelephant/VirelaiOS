@@ -3,7 +3,7 @@
 - Date: 2026-12-03
 - Status: Accepted
 - Card: #4103 (index #4102) — card 1 of 5
-- Related: ADR 0037 (paste never silently loses), ADR 0050 (seat state lives behind a versioned total decoder), ADR 0056 (browse-before-read path discipline), ADR 0058 (signed store payloads), `user/go/gosheet/state.go`, `user/go/files/tar.go`, `user/go/vi/vi.go`
+- Related: ADR 0033 (the per-app `app_state` protocol), ADR 0040 (the bounded PDF subset owned by card d), ADR 0050 (VLFS path and crash-state constraints), ADR 0058 (signed store payloads), `user/go/gosheet/state.go`, `user/go/files/tar.go`, `user/go/vi/vi.go`
 
 > The interchange bet: a workbook is one small, versioned, checksummed byte string that GOSHEET can decode completely before it touches the sheet; a ZIP is a browseable transfer container, never executable authority and never permission to write outside the directory the user chose. Both formats fail closed with one refusal vocabulary. Convenience never wins against ambiguity: no ZIP64, no multi-disk archives, no symlinks, no encrypted entries, no silent overwrite.
 
@@ -19,7 +19,7 @@ This ADR is the contract card. It does not implement workbook load/save or ZIP b
 ## Grounding (observed in tree e5a9187b)
 
 - **[observed]** `user/go/mime/mime.go` is the central routing table. `Sniff` tries magic, then extension, then the printable-text fallback. `HeadBytes` is 16, so any magic rule must be decided by the first 16 bytes. ID `String()` names are the marker vocabulary pinned by host tests and class-B gates. `Spelling` supplies subtype spellings where dispatch needs them (`text/csv` is not one today; calendar and contact types are).
-- **[observed]** `user/go/mime/mime.go` registers per-type default handlers. GOSHEET is already the default for `Text`; no registered handler exists for `Archive`.
+- **[observed]** `user/go/mime/mime.go` registers per-type default handlers in order. GOEDIT is already the default for `Text`, with GOSHEET a later candidate; no registered handler exists for `Archive`.
 - **[observed]** `image/apps.txt` uses schema v2. Its header documents the `opens=` family vocabulary; `GOSHEET.ELF` currently opens `text`, while `GOFILES.ELF` opens `text/vcard,archive`.
 - **[observed]** `user/go/gotabwm` parses the mime table's `String()` arms and validates manifest `opens=` rows against those names or type/subtype spellings under those names.
 - **[observed]** `user/go/gosheet/state.go` serializes one sheet as a little-endian envelope: version byte, cursor and scroll state, cell count, then per-cell column, row, byte length, and raw text. Formula text is serialized as typed; computed values are not serialized. Version 2 appends per-column format records. The decoder is total: wrong version, truncation, trailing bytes, duplicates, and out-of-bounds coordinates all refuse.
@@ -27,7 +27,7 @@ This ADR is the contract card. It does not implement workbook load/save or ZIP b
 - **[observed]** GOSHEET CSV export writes display values, not formula text; CSV import is a separate explicit command. CSV is therefore an interchange projection, not the native workbook representation.
 - **[observed]** `user/go/files/tar.go` is the in-tree bounded-archive precedent: read-only virtual browse, 512 entries, 64 MiB stream cap, small compressed/inflated gzip windows for `.tgz`, named refusals, and hostile member names surfaced as refused rows rather than trusted paths.
 - **[observed]** `user/go/flate/deflate.go` emits zlib-framed RFC 1950 streams. ZIP deflate entries carry raw RFC 1951 deflate streams. `hash/crc32` from the Go standard library already builds in the guest.
-- **[observed]** GOFILES paste semantics never silently overwrite user data; its batch planner answers static name conflicts before the first write. `vi.WriteFileSafe` is the crash-safe publish path used for document writes. The kernel file table carries a 64-byte whole-path cap, and its frozen directory-entry row carries at most 31 bytes of a component.
+- **[observed]** GOFILES paste semantics never silently overwrite user data; its batch planner answers static name conflicts before the first write. `vi.WriteFileSafe` is the crash-safe replacing publish path used for document writes, so it is not an extraction primitive. Non-overwriting publication uses process-unique staging plus `vi.FileRename` (or `vi.WriteFileNoOverwriteAny` when choosing among candidate names); `user/go/files/carry.go` avoids `WriteFileSafe` for exactly this reason. The shared kernel directory ceiling is a 512-byte whole path, a 255-byte component, and depth at most 8; individual mounted backends may impose narrower limits.
 - **[inferred]** The GOSHEET state envelope is the right workbook body: it already models exactly the state a sheet owns and already has a total decoder. It is not sufficient as a file format by itself because it has no file magic, no container version independent of the payload version, and no corruption check.
 
 ## D1. Native workbook container
@@ -62,7 +62,7 @@ A workbook load is total and ordered:
 3. The container version must be 1. A later version is `unsupported_version`; zero or structurally impossible version data is `malformed`.
 4. The file must contain the complete header and at least one body byte; otherwise `truncated`.
 5. The stored CRC-32/IEEE must equal the CRC of every byte after offset 12; otherwise `crc_mismatch`.
-6. The body must then pass the existing envelope decoder completely. Envelope versions 1 and 2 are accepted. A newer body version is `unsupported_version`; trailing bytes, duplicate cells, bad coordinates, short records, and other envelope violations are the shared structural refusals in D3.
+6. The body must then pass the existing envelope decoder completely. Envelope versions 1 and 2 are accepted. A newer body version is `unsupported_version`; trailing bytes, duplicate cells, bad coordinates, short records, and other envelope violations are the shared structural refusals in D2.
 
 There is no compression, encryption, multi-sheet bundle, macro, external reference, or embedded object in v1. Those are not silent extensions: a future format that adds them must use a new container version and a new ADR.
 
@@ -178,7 +178,7 @@ Browsing a ZIP is read-only, following the tar precedent. The archive appears as
 
 QuickLook or inline preview may stream a regular text/image member only after the entry has passed structure, name, bound, and CRC validation. Preview never writes a temporary copy outside the normal document-write path.
 
-Extraction uses a user-selected destination directory on a writable mounted volume. The target directory must already exist. The archive's virtual root is not itself a filesystem path and is never a destination. The destination must not be inside the archive's virtual browse tree or on a read-only volume. Every resulting destination path must also satisfy the guest filesystem admission rules in force — currently the kernel's 64-byte whole-path cap and the 31-byte component ceiling of the frozen directory-entry row — after joining the member name beneath the chosen directory. Those cases are `target_invalid`.
+Extraction uses a user-selected destination directory on a writable mounted volume. The target directory must already exist. The archive's virtual root is not itself a filesystem path and is never a destination. The destination must not be inside the archive's virtual browse tree or on a read-only volume. Every resulting destination path must also satisfy the guest filesystem admission rules in force — currently the shared kernel ceiling of a 512-byte whole path, a 255-byte component, and depth at most 8, plus any narrower limit enforced by the selected mounted backend — after joining the member name beneath the chosen directory. Those cases are `target_invalid`.
 
 Before the first byte is written, extraction performs a complete validation pass:
 
@@ -187,9 +187,9 @@ Before the first byte is written, extraction performs a complete validation pass
 3. decompress or copy every member payload in memory-bounded form and verify every CRC;
 4. compute every destination path, verify the destination-directory rules, and check whether any target already exists.
 
-Only after that pass succeeds may writes begin. This ordering means a CRC or zip-bomb failure writes nothing. Parent directories are created as needed, preserving empty directories. Each regular file is published through the crash-safe write path so one member is not left half-written.
+Only after that pass succeeds may writes begin. This ordering means a CRC or zip-bomb failure writes nothing. Parent directories are created as needed, preserving empty directories. Each regular file is staged and fsynced, then published through the non-replacing `vi.FileRename` primitive — directly, or through single-candidate `vi.WriteFileNoOverwriteAny` — never through `WriteFileSafe`/`FileReplace`. One member is therefore not left half-written, and a target created by another actor after validation is refused rather than replaced.
 
-Extraction never silently overwrites. It follows the existing GOFILES batch-paste planner rule: a statically visible name conflict refuses the batch before the first write. Any existing member target is therefore `target_exists`, the extraction writes nothing, and no incumbent byte is replaced. Collision is never permission to delete or replace. A filesystem failure after validation is `target_io`; there is no promise of multi-file rollback, but the status must say the operation stopped rather than claiming success.
+Extraction never silently overwrites. It follows the existing GOFILES batch-paste planner rule: a statically visible name conflict refuses the batch before the first write. Any target already existing at validation is therefore `target_exists`, the extraction writes nothing, and no incumbent byte is replaced. If a target appears after validation, the non-replacing publish answers `target_exists` and the operation stops instead of replacing it; earlier completed members may exist because there is no multi-file rollback. Collision is never permission to delete or replace. A filesystem failure after validation is `target_io`; the status must say the operation stopped rather than claiming success.
 
 ## D7. ZIP creation semantics
 
@@ -243,12 +243,12 @@ just verify-portable
 just verify-coordination
 ```
 
-Card b (#4104) implements workbook open/save against D1-D3: golden bytes, corrupt-file refusals, version refusal, round-trip, CSV coexistence, crash-safe publish, and conflict handling. Card c (#4105) implements ZIP browse/extract/create against D2-D7, including a hostile corpus covering every refusal row it can construct and positive round-trips through real guest writes. Card d (#4106) owns PDF/ADR 0040. Card e (#4107) owns the end-to-end journey.
+Card b (#4104) implements workbook open/save against D1-D2: golden bytes, corrupt-file refusals, version refusal, round-trip, CSV coexistence, crash-safe publish, and conflict handling. Card c (#4105) implements ZIP browse/extract/create against D2-D7, including a hostile corpus covering every refusal row it can construct and positive round-trips through real guest writes. Card d (#4106) owns PDF/ADR 0040. Card e (#4107) owns the end-to-end journey.
 
 ## Consequences
 
 - Adding `workbook` is additive: existing sniff answers, gate strings, and archive routing remain stable.
-- The workbook body does not fork from session state. If the sheet model changes, the envelope versioning rules in ADR 0050 continue to govern the body; the container version changes only when the framing itself changes.
+- The workbook body does not fork from session state. If the sheet model changes, the app-owned state versioning rules in ADR 0033's M125a amendment continue to govern the body; the container version changes only when the framing itself changes.
 - The checksummed container makes random corruption a named refusal instead of silent data entry. CRC-32 is corruption detection, not authentication; interchange remains data, not a trusted signature boundary.
 - Stored-only writing makes v1 archives larger, but it removes any writer dependency on a compressor and keeps create deterministic. Readers still accept deflate because that is the common interchange case.
 - Refusing common ZIP features means some real-world archives will not open. That is intentional: unsupported features fail by name instead of being half-interpreted. A future card can widen the subset only by amending this ADR and its hostile corpus.
