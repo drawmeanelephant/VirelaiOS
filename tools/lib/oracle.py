@@ -65,6 +65,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import unicodedata
 import tempfile
 import uuid
 
@@ -1146,7 +1147,7 @@ def _artifact_lexical_alias(pin, build_root):
         if part in entries:
             cursor = cursor / part
             continue
-        if part.casefold() in {entry.casefold() for entry in entries}:
+        if unicodedata.normalize("NFC", part).casefold() in {unicodedata.normalize("NFC", entry).casefold() for entry in entries}:
             return "case-insensitive parent component %r aliases pinned input" % part
         return None
     entries = _directory_entries(cursor)
@@ -1155,7 +1156,7 @@ def _artifact_lexical_alias(pin, build_root):
     leaf = parts[-1]
     if leaf in entries:
         return None
-    if leaf.casefold() in {entry.casefold() for entry in entries}:
+    if unicodedata.normalize("NFC", leaf).casefold() in {unicodedata.normalize("NFC", entry).casefold() for entry in entries}:
         return "case-insensitive artifact name %r aliases pinned input" % leaf
     return None
 
@@ -1216,12 +1217,27 @@ def _remove_exported_artifact(pin, root, build_root, command):
         ))
 
 
-def _validate_built_artifact(pin, root, build_root, command):
+def _validate_built_artifact(pin, root, build_root, command, input_identities):
     artifact = build_root / pin.artifact
     if (artifact.exists() or artifact.is_symlink()) and not _resolved_within(artifact, build_root):
         raise _artifact_escape_blocked(
             pin, root, artifact,
             "built path resolves to %s" % _resolved_display(artifact),
+            command,
+        )
+    cursor = build_root
+    for part in pin.artifact.split("/")[:-1]:
+        cursor = cursor / part
+        if cursor.is_symlink():
+            raise _artifact_overlap_blocked(
+                pin, root, artifact,
+                "build created symlinked parent component %s" % cursor,
+                command,
+            )
+    if artifact.is_symlink():
+        raise _artifact_overlap_blocked(
+            pin, root, artifact,
+            "build produced a symlink rather than a disjoint regular artifact",
             command,
         )
     if not artifact.is_file():
@@ -1230,6 +1246,20 @@ def _validate_built_artifact(pin, root, build_root, command):
             "artifact missing after build: %s" % artifact,
             ["cd %s && %s" % (_quote(root), command)],
         ))
+    try:
+        identity = (artifact.stat().st_dev, artifact.stat().st_ino)
+    except OSError as exc:
+        raise OracleBlocked(_format_blocked(
+            pin, root,
+            "could not inspect built artifact %s: %s" % (artifact, exc),
+            ["cd %s && %s" % (_quote(root), command)],
+        ))
+    if identity in input_identities:
+        raise _artifact_overlap_blocked(
+            pin, root, artifact,
+            "built artifact shares an inode with pinned input",
+            command,
+        )
 
 
 class _ObjectReader:
@@ -1602,6 +1632,20 @@ def _build_exported_oracle(pin, root, revision, build_root, scratch, env):
     command = " ".join(pin.build)
     _validate_artifact_parent(pin, root, build_root, command)
     _remove_exported_artifact(pin, root, build_root, command)
+    input_identities = set()
+    for directory, directories, filenames in os.walk(build_root):
+        if PRIVATE_STATE_NAME in Path(directory).parts:
+            directories[:] = []
+            continue
+        for filename in filenames:
+            candidate = Path(directory) / filename
+            if candidate.is_symlink():
+                continue
+            try:
+                stat = candidate.stat()
+            except OSError:
+                continue
+            input_identities.add((stat.st_dev, stat.st_ino))
     try:
         built = subprocess.run(pin.build, cwd=build_root, env=env)
     except OSError as exc:
@@ -1620,7 +1664,7 @@ def _build_exported_oracle(pin, root, revision, build_root, scratch, env):
     if callable(validate_after_build):
         validate_after_build()
 
-    _validate_built_artifact(pin, root, build_root, command)
+    _validate_built_artifact(pin, root, build_root, command, input_identities)
     return ResolvedOracle(pin, build_root, revision, root, scratch)
 
 

@@ -435,6 +435,39 @@ class TestFleetOracle(unittest.TestCase):
         self.assertIn("artifact overlaps pinned source content", str(caught.exception))
         self.assertIn("case-insensitive", str(caught.exception))
 
+    def test_unicode_normalization_alias_is_rejected_as_source_overlap(self):
+        self.make_checkout()
+        (self.checkout / "bin").mkdir()
+        (self.checkout / "bin/\u00e9-tool").write_text("pinned-input\n", encoding="utf-8")
+        self.git(self.checkout, "add", "-f", "bin/\u00e9-tool")
+        self.git(self.checkout, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "unicode input")
+        pinned = self.git(self.checkout, "rev-parse", "HEAD").stdout.strip()
+        self.write_table(pinned, build="true", artifact="bin/e\u0301-tool")
+        with self.assertRaises(oracle.OracleBlocked) as caught:
+            self.resolve()
+        self.assertIn("artifact overlaps pinned source content", str(caught.exception))
+
+    def test_post_build_artifact_alias_forms_are_rejected(self):
+        forms = (
+            ("final symlink", "from pathlib import Path; Path('bin').mkdir(); Path('bin/tool').symlink_to('../src/tool')"),
+            ("parent symlink", "from pathlib import Path; Path('bin').symlink_to('src', target_is_directory=True)"),
+            ("hardlink", "import os; os.mkdir('bin'); os.link('src/tool','bin/tool')"),
+        )
+        for label, body in forms:
+            with self.subTest(label=label):
+                shutil.rmtree(self.checkout, ignore_errors=True)
+                self.make_checkout()
+                (self.checkout / "src").mkdir()
+                (self.checkout / "src/tool").write_text("pinned-input\n", encoding="utf-8")
+                self.git(self.checkout, "add", "src/tool")
+                self.git(self.checkout, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "input")
+                pinned = self.git(self.checkout, "rev-parse", "HEAD").stdout.strip()
+                command = "python3 -c " + shlex.quote(body)
+                self.write_table(pinned, build=command)
+                with self.assertRaises(oracle.OracleBlocked) as caught:
+                    self.resolve()
+                self.assertIn("artifact overlaps pinned source content", str(caught.exception))
+
     def test_run_scoped_build_roots_are_unique_across_resolutions(self):
         pinned = self.make_checkout()
         self.write_table(pinned)
