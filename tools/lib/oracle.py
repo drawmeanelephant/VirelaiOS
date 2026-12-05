@@ -1130,6 +1130,16 @@ def _directory_entries(directory):
         return None
 
 
+def _canonical_caseless_key(value):
+    """Unicode canonical caseless key for filename equality probes.
+
+    Case folding can introduce a differently ordered or composed canonical
+    sequence, so normalize after folding as well as before it.
+    """
+    decomposed = unicodedata.normalize("NFD", value)
+    return unicodedata.normalize("NFD", decomposed.casefold())
+
+
 def _artifact_lexical_alias(pin, build_root):
     """Return a case-alias description when the artifact spelling aliases input.
 
@@ -1147,7 +1157,7 @@ def _artifact_lexical_alias(pin, build_root):
         if part in entries:
             cursor = cursor / part
             continue
-        if unicodedata.normalize("NFC", part).casefold() in {unicodedata.normalize("NFC", entry).casefold() for entry in entries}:
+        if _canonical_caseless_key(part) in {_canonical_caseless_key(entry) for entry in entries}:
             return "case-insensitive parent component %r aliases pinned input" % part
         return None
     entries = _directory_entries(cursor)
@@ -1156,7 +1166,7 @@ def _artifact_lexical_alias(pin, build_root):
     leaf = parts[-1]
     if leaf in entries:
         return None
-    if unicodedata.normalize("NFC", leaf).casefold() in {unicodedata.normalize("NFC", entry).casefold() for entry in entries}:
+    if _canonical_caseless_key(leaf) in {_canonical_caseless_key(entry) for entry in entries}:
         return "case-insensitive artifact name %r aliases pinned input" % leaf
     return None
 
@@ -1257,7 +1267,7 @@ def _validate_built_artifact(pin, root, build_root, command, input_identities):
     if identity in input_identities:
         raise _artifact_overlap_blocked(
             pin, root, artifact,
-            "built artifact shares an inode with pinned input",
+            "built artifact shares an inode with a pre-build input",
             command,
         )
 
@@ -1634,9 +1644,6 @@ def _build_exported_oracle(pin, root, revision, build_root, scratch, env):
     _remove_exported_artifact(pin, root, build_root, command)
     input_identities = set()
     for directory, directories, filenames in os.walk(build_root):
-        if PRIVATE_STATE_NAME in Path(directory).parts:
-            directories[:] = []
-            continue
         for filename in filenames:
             candidate = Path(directory) / filename
             if candidate.is_symlink():

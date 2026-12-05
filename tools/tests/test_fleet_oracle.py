@@ -436,16 +436,23 @@ class TestFleetOracle(unittest.TestCase):
         self.assertIn("case-insensitive", str(caught.exception))
 
     def test_unicode_normalization_alias_is_rejected_as_source_overlap(self):
-        self.make_checkout()
-        (self.checkout / "bin").mkdir()
-        (self.checkout / "bin/\u00e9-tool").write_text("pinned-input\n", encoding="utf-8")
-        self.git(self.checkout, "add", "-f", "bin/\u00e9-tool")
-        self.git(self.checkout, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "unicode input")
-        pinned = self.git(self.checkout, "rev-parse", "HEAD").stdout.strip()
-        self.write_table(pinned, build="true", artifact="bin/e\u0301-tool")
-        with self.assertRaises(oracle.OracleBlocked) as caught:
-            self.resolve()
-        self.assertIn("artifact overlaps pinned source content", str(caught.exception))
+        pairs = (
+            ("composed", "\u00e9-tool", "e\u0301-tool"),
+            ("canonical-caseless", "\u0390-tool", "\u03aa\u0301-tool"),
+        )
+        for label, input_name, artifact_name in pairs:
+            with self.subTest(label=label):
+                shutil.rmtree(self.checkout, ignore_errors=True)
+                self.make_checkout()
+                (self.checkout / "bin").mkdir()
+                (self.checkout / "bin" / input_name).write_text("pinned-input\n", encoding="utf-8")
+                self.git(self.checkout, "add", "-f", "bin/" + input_name)
+                self.git(self.checkout, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "unicode input")
+                pinned = self.git(self.checkout, "rev-parse", "HEAD").stdout.strip()
+                self.write_table(pinned, build="true", artifact="bin/" + artifact_name)
+                with self.assertRaises(oracle.OracleBlocked) as caught:
+                    self.resolve()
+                self.assertIn("artifact overlaps pinned source content", str(caught.exception))
 
     def test_post_build_artifact_alias_forms_are_rejected(self):
         forms = (
@@ -467,6 +474,32 @@ class TestFleetOracle(unittest.TestCase):
                 with self.assertRaises(oracle.OracleBlocked) as caught:
                     self.resolve()
                 self.assertIn("artifact overlaps pinned source content", str(caught.exception))
+
+    def test_nested_private_name_and_private_ancestor_do_not_disable_inode_inventory(self):
+        forms = (
+            ("nested-private-name", False),
+            ("private-run-ancestor", True),
+        )
+        for label, private_ancestor in forms:
+            with self.subTest(label=label):
+                shutil.rmtree(self.checkout, ignore_errors=True)
+                self.make_checkout()
+                input_path = self.checkout / "src" / oracle.PRIVATE_STATE_NAME / "input"
+                input_path.parent.mkdir(parents=True)
+                input_path.write_text("pinned-input\n", encoding="utf-8")
+                self.git(self.checkout, "add", "src")
+                self.git(self.checkout, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "nested input")
+                pinned = self.git(self.checkout, "rev-parse", "HEAD").stdout.strip()
+                body = "import os; os.mkdir('bin'); os.link('src/%s/input','bin/tool')" % oracle.PRIVATE_STATE_NAME
+                self.write_table(pinned, build="python3 -c " + shlex.quote(body))
+                environ = {}
+                if private_ancestor:
+                    run_dir = self.tmp / oracle.PRIVATE_STATE_NAME / "run"
+                    run_dir.mkdir(parents=True)
+                    environ["RUN_DIR"] = str(run_dir)
+                with self.assertRaises(oracle.OracleBlocked) as caught:
+                    self.resolve(environ)
+                self.assertIn("shares an inode with a pre-build input", str(caught.exception))
 
     def test_run_scoped_build_roots_are_unique_across_resolutions(self):
         pinned = self.make_checkout()
