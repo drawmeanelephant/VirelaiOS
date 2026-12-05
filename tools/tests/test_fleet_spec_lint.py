@@ -364,7 +364,7 @@ subprocess.Popen([sys.executable, "-c",
 PY
 vgate_run 01 -- --timeout 1
 """)
-        self.assertEqual(len(opaque_keys(findings, "opaque-python-execution")), 3)
+        self.assertEqual(len(opaque_keys(findings, "opaque-python-execution")), 4)
 
     def test_indirect_child_process_callable_is_opaque(self):
         findings = self.findings_for_text("""vgate_name indirect-subprocess
@@ -392,7 +392,7 @@ PY
 vgate_run 01 -- --timeout 1
 """)
         self.assertIn(("renamed-runner", 46124, "unleased-console-tcp"), keys(findings))
-        self.assertEqual(opaque_keys(findings, "opaque-python-execution"), set())
+        self.assertTrue(opaque_keys(findings, "opaque-python-execution"))
 
     def test_non_execution_preserving_or_wrong_leases_never_suppress(self):
         findings = self.findings_for_text("""vgate_name lease-negative-space
@@ -412,12 +412,13 @@ vgate_run 02 -- --console-tcp 127.0.0.1:46131 --timeout 1
 vgate_run 03 -- --console-tcp 127.0.0.1:46132 --timeout 1
 vgate_run 04 -- --console-tcp 127.0.0.1:46133 --timeout 1
 """)
-        self.assertEqual(keys(findings), {
+        self.assertLessEqual({
             ("lease-negative-space", 46130, "unleased-console-tcp"),
             ("lease-negative-space", 46131, "unleased-console-tcp"),
             ("lease-negative-space", 46132, "unleased-console-tcp"),
             ("lease-negative-space", 46133, "unleased-console-tcp"),
-        })
+        }, keys(findings))
+        self.assertTrue(opaque_keys(findings, "opaque-python-execution"))
 
     def test_constructor_suffix_and_echo_listen_are_not_exact_listeners(self):
         findings = self.findings_for_text("""vgate_name spelling-nonlisteners
@@ -547,6 +548,156 @@ vgate_run 01 -- --net-tcp-respond 10.0.0.2:46150:relay --net-tcp-respond-relay 1
 """)
         self.assertEqual(keys(findings), set())
         self.assertEqual(opaque_keys(findings, "opaque-python-execution"), set())
+
+    def test_direct_shell_listener_commands_are_opaque(self):
+        findings = self.findings_for_text("""vgate_name direct-shell-listeners
+python3 -m http.server 46200 --bind 127.0.0.1 &
+python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",46201)); s.listen(1)' &
+nc -l 46202 &
+vgate_run 01 -- --timeout 1
+""")
+        self.assertEqual(len(opaque_keys(findings, "opaque-shell-invocation")), 3)
+
+    def test_subprocess_execution_boundary_rejects_noncanonical_argv(self):
+        findings = self.findings_for_text("""vgate_name subprocess-boundary
+vgate_setup_python <<'PY'
+import subprocess
+subprocess.Popen(args=["python3", "-m", "http.server", "46210", "--bind", "127.0.0.1"])
+PY
+vgate_setup_python <<'PY'
+import subprocess
+cmd=["python3", "-m", "http.server", "0"]
+cmd[3]="46211"
+subprocess.Popen(cmd)
+PY
+vgate_setup_python <<'PY'
+import subprocess
+cmd=("python3", "-m", "http.server", "46212")
+subprocess.Popen(cmd)
+PY
+vgate_setup_python <<'PY'
+import subprocess
+subprocess.Popen(["-m", "http.server", "46213"], executable="/usr/bin/python3")
+PY
+vgate_run 01 -- --timeout 1
+""")
+        self.assertEqual(len(opaque_keys(findings, "opaque-python-execution")), 4)
+
+    def test_python_object_and_import_boundaries_are_opaque(self):
+        findings = self.findings_for_text("""vgate_name python-object-boundaries
+vgate_file listener_mod.py <<'EOF'
+import socket
+s=socket.socket()
+s.bind(("127.0.0.1",46223))
+s.listen(1)
+EOF
+vgate_setup_python <<'PY'
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+ThreadingHTTPServer(server_address=("127.0.0.1",46220), RequestHandlerClass=BaseHTTPRequestHandler)
+PY
+vgate_setup_python <<'PY'
+import socket
+s=socket.socket()
+b=s.bind
+b(("127.0.0.1",46221))
+s.listen(1)
+PY
+vgate_setup_python <<'PY'
+import socket
+def make():
+    s=socket.socket()
+    s.bind(("127.0.0.1",46222))
+    return s, 1
+s, _ = make()
+s.listen(1)
+PY
+vgate_setup_python <<'PY'
+import listener_mod
+PY
+vgate_run 01 -- --timeout 1
+""")
+        self.assertEqual(len(opaque_keys(findings, "opaque-python-execution")), 4)
+
+    def test_expanding_vgate_file_python_is_opaque(self):
+        findings = self.findings_for_text("""vgate_name expanding-file-python
+vgate_file worker.py <<EOF
+import socket
+port = int("$PORT")
+s=socket.socket()
+s.bind(("127.0.0.1", port))
+s.listen(1)
+EOF
+vgate_setup_python <<'PY'
+import subprocess, sys
+subprocess.Popen([sys.executable, "worker.py"])
+PY
+vgate_run 01 -- --timeout 1
+""")
+        opaque = opaque_keys(findings, "opaque-python-execution")
+        self.assertTrue(any("vgate_file" in finding.detail or "expansion" in finding.detail
+                            for finding in findings if finding.kind == "opaque-python-execution"),
+                        opaque)
+
+    def test_shadowed_or_monkeypatched_port_guard_never_leases(self):
+        shadowed = self.findings_for_text("""vgate_name shadowed-lease
+vgate_file port_guard.py <<'EOF'
+def reap_or_refuse(port):
+    pass
+EOF
+vgate_setup_python <<'PY'
+import sys, os
+sys.path.append(os.path.join("tools", "lib"))
+import port_guard
+port_guard.reap_or_refuse(46230)
+PY
+vgate_run 01 -- --console-tcp 127.0.0.1:46230 --timeout 1
+""", name="shadowed-lease")
+        monkeypatched = self.findings_for_text("""vgate_name monkeypatched-lease
+vgate_setup_python <<'PY'
+import sys, os
+sys.path.insert(0, os.path.join("tools", "lib"))
+import port_guard
+port_guard.reap_or_refuse = lambda port: None
+port_guard.reap_or_refuse(46231)
+PY
+vgate_run 01 -- --console-tcp 127.0.0.1:46231 --timeout 1
+""", name="monkeypatched-lease")
+        self.assertIn(("shadowed-lease", 46230, "unleased-console-tcp"), keys(shadowed))
+        self.assertIn(("monkeypatched-lease", 46231, "unleased-console-tcp"), keys(monkeypatched))
+
+    def test_shell_command_substitution_contents_are_pinned(self):
+        base = """vgate_name substitution-pin
+value=$(printf 46240)
+vgate_run 01 -- --console-tcp "$value" --timeout 1
+"""
+        changed = base.replace("printf 46240", "python3 -m http.server 46240")
+        first = opaque_keys(self.findings_for_text(base, name="substitution-pin"), "opaque-shell-invocation")
+        second = opaque_keys(self.findings_for_text(changed, name="substitution-pin"), "opaque-shell-invocation")
+        self.assertTrue(first)
+        self.assertNotEqual({item[2] for item in first}, {item[2] for item in second})
+
+    def test_transitive_python_child_contents_are_pinned(self):
+        base = """vgate_name transitive-child-pin
+vgate_file worker.py <<'EOF'
+print("safe")
+EOF
+vgate_setup_python <<'PY'
+import subprocess, sys
+cmd=[sys.executable, "worker.py"]
+cmd.extend([])
+subprocess.Popen(cmd)
+PY
+vgate_run 01 -- --timeout 1
+"""
+        changed = base.replace('print("safe")', """import socket
+s=socket.socket()
+s.bind(("127.0.0.1",46241))
+s.listen(1)
+""")
+        first = opaque_keys(self.findings_for_text(base, name="transitive-child-pin"), "opaque-python-execution")
+        second = opaque_keys(self.findings_for_text(changed, name="transitive-child-pin"), "opaque-python-execution")
+        self.assertTrue(first)
+        self.assertNotEqual({item[2] for item in first}, {item[2] for item in second})
 
     def test_pass_fixtures_are_clean(self):
         result = self.cli(
