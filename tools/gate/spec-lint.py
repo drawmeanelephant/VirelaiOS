@@ -490,6 +490,10 @@ def shell_tokenize(text, line_no, spec):
     i = 0
     while i < len(text):
         c = text[i]
+        if c == "\n" and not array_depth:
+            operator("\n")
+            i += 1
+            continue
         if c.isspace():
             if array_depth:
                 buf.append(c)
@@ -622,7 +626,7 @@ def shell_commands(logical, spec):
     shell control operator, no command on that line is positive-simple.
     """
     commands = []
-    separator_names = {";", "&", "&&", "|", "||", "(", ")"}
+    separator_names = {";", "&", "&&", "|", "||", "(", ")", "\n"}
     redirection_names = {"<", ">", "<<", ">>", "<<<", "<&", ">&", ">|", "<>"}
     control_openers = {"if", "while", "until", "for", "select", "case"}
     control_closers = {"fi", "done", "esac"}
@@ -1299,6 +1303,144 @@ def shell_command_fingerprint(command, closure=""):
     return fingerprint_text("shell", closure + "\x1e" + shell_shape_text(command))
 
 
+def replace_simple_shell_variable(text, name, value):
+    braced = re.sub(r"\$\{" + re.escape(name) + r"\}", lambda _: value, text)
+    return re.sub(r"\$" + re.escape(name) + r"(?![A-Za-z0-9_])", lambda _: value, braced)
+
+
+def static_shell_scalar(text):
+    if re.search(r"[$`*?\[\]{}]", text):
+        return False
+    return not text.startswith("~")
+
+
+def expand_shell_static_text(text, values, limit=32):
+    variants = [text]
+    for name in shell_variable_names(text):
+        replacements = values.get(name)
+        if not replacements:
+            return []
+        expanded = []
+        for variant in variants:
+            for replacement in replacements:
+                expanded.append(replace_simple_shell_variable(variant, name, replacement))
+                if len(expanded) >= limit:
+                    break
+            if len(expanded) >= limit:
+                break
+        variants = expanded[:limit]
+    result = []
+    for variant in variants:
+        if static_shell_scalar(variant) and variant not in result:
+            result.append(variant)
+    return result
+
+
+def shell_assignment_values(commands):
+    env = {}
+    all_values = {}
+    assignment_re = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(\+)?=(.*)$")
+    assignment_builtins = {"export", "local", "declare", "typeset"}
+
+    def remember(name, values):
+        stored = all_values.setdefault(name, [])
+        for value in values:
+            if value not in stored:
+                stored.append(value)
+
+    def candidate_tokens(command):
+        words = list(command.words)
+        if not words or words[0].operator:
+            return []
+        if words[0].text in assignment_builtins and not words[0].dynamic:
+            return words[1:]
+        index = 0
+        while index < len(words) and assignment_re.match(words[index].text):
+            index += 1
+        return words[:index]
+
+    for command in commands:
+        for token in candidate_tokens(command):
+            if token.operator or token.expansions:
+                continue
+            match = assignment_re.match(token.text)
+            if not match:
+                continue
+            name, append, rhs = match.groups()
+            if rhs.startswith("("):
+                env.pop(name, None)
+                continue
+            expanded = expand_shell_static_text(rhs, env)
+            if not expanded:
+                env.pop(name, None)
+                continue
+            if append:
+                bases = env.get(name) or [""]
+                values = []
+                for base in bases:
+                    for item in expanded:
+                        values.append(base + item)
+            else:
+                values = expanded
+            env[name] = values
+            remember(name, values)
+    return all_values
+
+
+def shell_logical_lines(source):
+    logical = []
+    pending = ""
+    pending_line = None
+    for lineno, line in enumerate(source.splitlines(), 1):
+        candidate = (pending + "\n" + line) if pending else line
+        if pending_line is None:
+            pending_line = lineno
+        if shell_open_quote(candidate) or candidate.rstrip().endswith("\\"):
+            pending = candidate
+        else:
+            logical.append((pending_line, candidate))
+            pending = ""
+            pending_line = None
+    if pending:
+        logical.append((pending_line or len(source.splitlines()), pending))
+    return logical
+
+
+_SHELL_REFERENCE_CACHE = {}
+
+
+def shell_reference_texts(source, spec, depth=0):
+    if depth >= 4:
+        return []
+    cache_key = (
+        depth,
+        hashlib.sha256(source.encode("utf-8", "replace")).hexdigest(),
+        len(source),
+    )
+    cached = _SHELL_REFERENCE_CACHE.get(cache_key)
+    if cached is not None:
+        return list(cached)
+    try:
+        commands = shell_commands(shell_logical_lines(source), spec)
+    except ScanError:
+        return []
+    values = shell_assignment_values(commands)
+    refs = []
+    for command in commands:
+        for word in command.words:
+            for item in [word.text] + expand_shell_static_text(word.text, values):
+                if item not in refs:
+                    refs.append(item)
+            for body in word.expansions:
+                for item in shell_reference_texts(body, spec, depth + 1):
+                    if item not in refs:
+                        refs.append(item)
+    if len(_SHELL_REFERENCE_CACHE) > 512:
+        _SHELL_REFERENCE_CACHE.clear()
+    _SHELL_REFERENCE_CACHE[cache_key] = tuple(refs)
+    return refs
+
+
 def shell_scoped_closure(command, commands, spec, payload_files):
     assignments = {}
     for candidate in commands:
@@ -1308,6 +1450,7 @@ def shell_scoped_closure(command, commands, spec, payload_files):
         match = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)(?:\+)?=", first.text)
         if match and not first.operator:
             assignments.setdefault(match.group(1), []).append(candidate)
+    static_values = shell_assignment_values(commands)
 
     entries = []
     seen = set()
@@ -1354,10 +1497,14 @@ def shell_scoped_closure(command, commands, spec, payload_files):
         except OSError:
             entries.append(["repo-reference-unreadable", relative])
             return
-        for nested_match in re.finditer(r"[A-Za-z0-9_./+-]+", source):
-            nested = resolve_repo_file(nested_match.group(0))
-            if nested is not None and nested != resolved:
-                add_repo_reference(nested, depth + 1)
+        reference_texts = [source]
+        if "$" in source and re.search(r"(?m)^\s*[A-Za-z_][A-Za-z0-9_]*(?:\+)?=", source):
+            reference_texts.extend(shell_reference_texts(source, spec))
+        for reference_text in reference_texts:
+            for nested_match in re.finditer(r"[A-Za-z0-9_./+-]+", reference_text):
+                nested = resolve_repo_file(nested_match.group(0))
+                if nested is not None and nested != resolved:
+                    add_repo_reference(nested, depth + 1)
 
     for shell_command in commands:
         entries.append(["shell-context", shape(shell_command)])
@@ -1415,6 +1562,9 @@ def shell_scoped_closure(command, commands, spec, payload_files):
         seen.add(key)
         for word in item.words:
             note_file(word.text)
+            for expanded in expand_shell_static_text(word.text, static_values):
+                if expanded != word.text:
+                    note_file(expanded)
             for variable in word.variables:
                 entries.append(["shell-input", variable, "assignment-or-environment"])
                 for assignment in assignments.get(variable, []):
@@ -1633,6 +1783,10 @@ def canonical_dotted_name(expr, env):
     parts = name.split(".")
     aliases = env.get("__import_aliases__", {}) if isinstance(env, dict) else {}
     base = aliases.get(parts[0])
+    shadowed = env.get("__shadowed_module_roots__", set()) if isinstance(env, dict) else set()
+    base_root = (base or parts[0]).split(".", 1)[0].casefold()
+    if parts[0].casefold() in shadowed or base_root in shadowed:
+        return "__shadowed_payload_module__." + name
     if not base:
         return name
     return ".".join([base, *parts[1:]])
@@ -1974,6 +2128,10 @@ def join_host_path(parts):
             current = HostPathRef(current.base, posixpath.normpath(posixpath.join(current.path, normalized_part)))
         else:
             current = HostPathRef("abs", posixpath.normpath(posixpath.join(current.path, normalized_part)))
+    if current is not None and current.base in {"root", "repo"}:
+        reclassified = classify_host_path_text(current.path)
+        if reclassified is not None:
+            current = reclassified
     return current
 
 
@@ -1999,6 +2157,28 @@ def host_path_expr(expr, env, depth=0):
             return join_host_path([left, right])
     if isinstance(expr, ast.Call):
         name = canonical_dotted_name(expr.func, env)
+        if isinstance(expr.func, ast.Attribute) and not expr.keywords:
+            if expr.func.attr == "join" and len(expr.args) == 1:
+                separator = eval_const(expr.func.value, env)
+                pieces = eval_const(expr.args[0], env)
+                if (isinstance(separator, str) and isinstance(pieces, (tuple, list))
+                        and all(isinstance(item, str) for item in pieces)):
+                    return classify_host_path_text(separator.join(pieces))
+            if expr.func.attr == "joinpath" and expr.args:
+                base = host_path_expr(expr.func.value, env, depth + 1)
+                if base is None:
+                    return None
+                parts = [base]
+                for arg in expr.args:
+                    value = eval_const(arg, env)
+                    if isinstance(value, str):
+                        parts.append(value)
+                        continue
+                    part = host_path_expr(arg, env, depth + 1)
+                    if part is None:
+                        return None
+                    parts.append(part)
+                return join_host_path(parts)
         if name in {"os.path.join", "posixpath.join", "ntpath.join"} and expr.args:
             parts = []
             for arg in expr.args:
@@ -2014,7 +2194,21 @@ def host_path_expr(expr, env, depth=0):
                     return None
                 parts.append(part)
             return join_host_path(parts)
-        if name in {"pathlib.Path", "pathlib.PurePath", "Path", "str"} and len(expr.args) == 1:
+        if name in {"pathlib.Path", "pathlib.PurePath", "Path"} and expr.args and not expr.keywords:
+            if len(expr.args) == 1:
+                return host_path_expr(expr.args[0], env, depth + 1)
+            parts = []
+            for arg in expr.args:
+                value = eval_const(arg, env)
+                if isinstance(value, str):
+                    parts.append(value)
+                    continue
+                part = host_path_expr(arg, env, depth + 1)
+                if part is None:
+                    return None
+                parts.append(part)
+            return join_host_path(parts)
+        if name == "str" and len(expr.args) == 1 and not expr.keywords:
             return host_path_expr(expr.args[0], env, depth + 1)
     return None
 
@@ -2320,6 +2514,19 @@ def local_python_import(module, level=0):
     if not root:
         return False
     return root not in getattr(sys, "stdlib_module_names", frozenset())
+
+
+def payload_python_module_collision(module, payload_files):
+    root = (module or "").split(".", 1)[0].casefold()
+    if not root:
+        return None
+    for normalized in payload_files:
+        parts = normalized.split("/")
+        if len(parts) == 1 and parts[0].endswith(".py") and parts[0][:-3].casefold() == root:
+            return normalized
+        if len(parts) == 2 and parts[0].casefold() == root and parts[1] == "__init__.py":
+            return normalized
+    return None
 
 
 
@@ -2726,6 +2933,7 @@ class PythonScanner:
             for alias in node.names:
                 key = alias.asname or alias.name.split(".", 1)[0]
                 aliases[key] = alias.name
+                shadowed = self._note_payload_import_shadow(alias.name, env, node, line_base)
                 if alias.name == "port_guard":
                     valid = (bool(env.get("__port_guard_path_ok__"))
                              and "run:port_guard.py" not in self.server_files
@@ -2734,6 +2942,8 @@ class PythonScanner:
                     if not valid:
                         self._mark_opaque(node, line_base,
                                           "in-process port_guard import is not a direct pinned trusted import")
+                elif shadowed:
+                    pass
                 elif local_python_import(alias.name):
                     self._mark_opaque(node, line_base,
                                       "plain local Python imports execute outside the positive module model")
@@ -2742,10 +2952,13 @@ class PythonScanner:
             aliases = env.setdefault("__import_aliases__", {})
             self._register_imports(node, env)
             module = node.module or ""
+            shadowed = self._note_payload_import_shadow(module, env, node, line_base)
             if module == "port_guard":
                 env["__port_guard_import_valid__"] = False
                 self._mark_opaque(node, line_base,
                                   "from-imported port_guard is not a direct pinned trusted import")
+            elif shadowed:
+                pass
             elif local_python_import(module, node.level):
                 self._mark_opaque(node, line_base,
                                   "plain local Python imports execute outside the positive module model")
@@ -2804,6 +3017,19 @@ class PythonScanner:
             self.closure_refs.add("spec:" + normalized_name)
             return True
         return False
+
+    def _note_payload_import_shadow(self, module, env, node, line_base):
+        root = (module or "").split(".", 1)[0]
+        if root not in getattr(sys, "stdlib_module_names", frozenset()):
+            return False
+        collision = payload_python_module_collision(module, self.payload_files)
+        if collision is None:
+            return False
+        self._pin_spec_payload(collision)
+        env.setdefault("__shadowed_module_roots__", set()).add(root.casefold())
+        self._mark_opaque(node, line_base,
+                          "spec payload shadows a stdlib module through script-directory import precedence")
+        return True
 
     def _register_module_closure(self, module):
         if module == "port_guard":
@@ -2922,7 +3148,11 @@ class PythonScanner:
                                           "socket bind port or socket type is not statically known")
                     self.socket_binds.append((key, port, node, "bind fixed host listener", self.event_order[0]))
             elif method == "listen":
-                self.socket_listens[key] = self.event_order[0]
+                if isinstance(sock, SocketValue):
+                    self.socket_listens[key] = self.event_order[0]
+                else:
+                    self._mark_opaque(node, line_base,
+                                      "socket listen receiver is not a statically proven socket object")
 
         if func == "exec" and node.args:
             source = eval_const(node.args[0], env)
@@ -3105,17 +3335,24 @@ class PythonScanner:
 
         command_value = eval_shell_string(command_expr, env) if shell else eval_const(command_expr, env)
         parts = []
+        shell_structure_uncertain = False
         if shell:
             if not isinstance(command_value, str):
                 boundary_reasons.append("shell=True command text is not statically known")
             else:
+                shell_line = line_base + getattr(node, "lineno", 0)
                 try:
-                    shell_tokens = shell_tokenize(command_value, line_base + getattr(node, "lineno", 0), self.spec)
+                    shell_tokens = shell_tokenize(command_value, shell_line, self.spec)
+                    shell_surface = shell_commands([(shell_line, command_value)], self.spec)
                 except ScanError:
                     shell_tokens = []
+                    shell_surface = []
                     boundary_reasons.append("shell=True command text is outside the parseable shell model")
                 if any(token.operator for token in shell_tokens):
                     boundary_reasons.append("shell=True operators are outside the canonical single-command model")
+                if len(shell_surface) != 1 or not shell_surface[0].parent_simple:
+                    shell_structure_uncertain = True
+                    boundary_reasons.append("shell=True command separators or additional commands are outside the canonical single-command model")
                 parts = [ArgvPart(token.text, None, token.dynamic or bool(token.variables))
                          for token in shell_tokens if not token.operator]
         else:
@@ -3131,12 +3368,14 @@ class PythonScanner:
         if mutated:
             boundary_reasons.append("mutated child argv is outside the canonical static argv model")
 
+        for reason in dict.fromkeys(boundary_reasons):
+            self._mark_opaque(node, line_base, reason)
+        if shell_structure_uncertain:
+            return
         if not parts:
             self._mark_opaque(node, line_base,
                               "child argv is not a statically known finite sequence")
             return
-        for reason in dict.fromkeys(boundary_reasons):
-            self._mark_opaque(node, line_base, reason)
 
         self._scan_executed_argv(parts, env, node, line_base)
 

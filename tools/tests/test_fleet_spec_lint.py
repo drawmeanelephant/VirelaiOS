@@ -1523,6 +1523,165 @@ vgate_run 01 -- --timeout 1
             except OSError:
                 pass
 
+    def test_review_shell_true_newline_additional_commands_are_opaque(self):
+        findings = self.findings_for_text("""vgate_name shell-true-newline
+vgate_setup_python <<'PY'
+import subprocess
+subprocess.run("true\\npython3 -m http.server 46480 --bind 127.0.0.1", shell=True)
+PY
+vgate_run 01 -- --timeout 1
+""", name="shell-true-newline")
+        self.assertTrue(opaque_keys(findings, "opaque-python-execution"))
+
+    def test_review_unbound_socket_listen_receiver_is_opaque(self):
+        probes = {
+            "unbound-class-listen": "socket.socket.listen(s, 1)",
+            "type-class-listen": "type(s).listen(s, 1)",
+        }
+        for name, invocation in probes.items():
+            with self.subTest(name=name):
+                findings = self.findings_for_text("""vgate_name %s
+vgate_setup_python <<'PY'
+import socket
+s=socket.socket()
+s.bind(("127.0.0.1",46481))
+%s
+PY
+vgate_run 01 -- --timeout 1
+""" % (name, invocation), name=name)
+                self.assertTrue(opaque_keys(findings, "opaque-python-execution"))
+
+    def test_review_payload_shadowing_stdlib_import_is_opaque(self):
+        findings = self.findings_for_text("""vgate_name shadowed-stdlib-import
+vgate_file socket.py <<'EOF'
+import _socket
+s=_socket.socket()
+s.bind(("127.0.0.1",46482))
+s.listen(1)
+EOF
+vgate_setup_python <<'PY'
+import socket
+print(socket)
+PY
+vgate_run 01 -- --timeout 1
+""", name="shadowed-stdlib-import")
+        self.assertTrue(opaque_keys(findings, "opaque-python-execution"))
+
+    def test_review_constructed_static_repo_paths_are_fingerprint_inputs(self):
+        relative = "tools/reviewtmp-constructed/data.txt"
+        path = spec_lint.ROOT / relative
+        old_ready = spec_lint._TRACKED_REPO_FILES_READY
+        old_tracked = spec_lint._TRACKED_REPO_FILES
+        old_repo_python = spec_lint._REPO_PYTHON_FILES
+        forms = {
+            "join": """base = "tools/reviewtmp-constructed/"
+name = "data.txt"
+exec(open("".join([base, name])).read())""",
+            "pathlib-div": """base = Path("tools/reviewtmp-constructed")
+exec(open(base / "data.txt").read())""",
+            "joinpath": """base = Path("tools/reviewtmp-constructed")
+exec(open(base.joinpath("data.txt")).read())""",
+            "os-path-join": """base = os.path.join("tools", "reviewtmp-constructed")
+exec(open(os.path.join(base, "data.txt")).read())""",
+        }
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tracked = set(spec_lint.tracked_repo_files())
+            tracked.add(relative)
+            spec_lint._TRACKED_REPO_FILES = frozenset(tracked)
+            spec_lint._TRACKED_REPO_FILES_READY = True
+            spec_lint._REPO_PYTHON_FILES = None
+
+            for suffix, body in forms.items():
+                with self.subTest(suffix=suffix):
+                    name = "constructed-path-" + suffix
+
+                    def fingerprints_for(content):
+                        path.write_text(content, encoding="utf-8")
+                        findings = self.findings_for_text("""vgate_name %s
+vgate_setup_python <<'PY'
+import os
+from pathlib import Path
+%s
+PY
+vgate_run 01 -- --timeout 1
+""" % (name, body), name=name)
+                        return {item[2] for item in opaque_keys(findings, "opaque-python-execution")}
+
+                    first = fingerprints_for("print('first')\n")
+                    second = fingerprints_for("print('second')\n")
+                    self.assertTrue(first)
+                    self.assertNotEqual(first, second)
+        finally:
+            spec_lint._TRACKED_REPO_FILES_READY = old_ready
+            spec_lint._TRACKED_REPO_FILES = old_tracked
+            spec_lint._REPO_PYTHON_FILES = old_repo_python
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+            try:
+                path.parent.rmdir()
+            except OSError:
+                pass
+
+    def test_review_split_shell_assignment_path_is_a_transitive_input(self):
+        relative_main = "tools/reviewtmp-splitclosure/main.sh"
+        relative_dep = "tools/reviewtmp-splitclosure/dep.sh"
+        path_main = spec_lint.ROOT / relative_main
+        path_dep = spec_lint.ROOT / relative_dep
+        old_ready = spec_lint._TRACKED_REPO_FILES_READY
+        old_tracked = spec_lint._TRACKED_REPO_FILES
+        old_repo_python = spec_lint._REPO_PYTHON_FILES
+        try:
+            path_main.parent.mkdir(parents=True, exist_ok=True)
+            path_main.write_text("P=tools/reviewtmp-splitclosure\nsh \"$P/dep.sh\"\n", encoding="utf-8")
+            tracked = set(spec_lint.tracked_repo_files())
+            tracked.update({relative_main, relative_dep})
+            spec_lint._TRACKED_REPO_FILES = frozenset(tracked)
+            spec_lint._TRACKED_REPO_FILES_READY = True
+            spec_lint._REPO_PYTHON_FILES = None
+
+            def fingerprints_for(dep_source):
+                path_dep.write_text(dep_source, encoding="utf-8")
+                findings = self.findings_for_text("""vgate_name split-shell-transitive-pin
+sh tools/reviewtmp-splitclosure/main.sh
+vgate_run 01 -- --timeout 1
+""", name="split-shell-transitive-pin")
+                return {item[2] for item in opaque_keys(findings, "opaque-shell-invocation")}
+
+            first = fingerprints_for("printf first\n")
+            second = fingerprints_for("printf second\n")
+            self.assertTrue(first)
+            self.assertNotEqual(first, second)
+
+            def direct_fingerprints_for(dep_source):
+                path_dep.write_text(dep_source, encoding="utf-8")
+                findings = self.findings_for_text("""vgate_name direct-split-shell-pin
+P=tools/reviewtmp-splitclosure
+sh \"$P/dep.sh\"
+vgate_run 01 -- --timeout 1
+""", name="direct-split-shell-pin")
+                return {item[2] for item in opaque_keys(findings, "opaque-shell-invocation")}
+
+            direct_first = direct_fingerprints_for("printf first\n")
+            direct_second = direct_fingerprints_for("printf second\n")
+            self.assertTrue(direct_first)
+            self.assertNotEqual(direct_first, direct_second)
+        finally:
+            spec_lint._TRACKED_REPO_FILES_READY = old_ready
+            spec_lint._TRACKED_REPO_FILES = old_tracked
+            spec_lint._REPO_PYTHON_FILES = old_repo_python
+            for path in (path_main, path_dep):
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    pass
+            try:
+                path_main.parent.rmdir()
+            except OSError:
+                pass
+
     def test_review_clean_archive_ignored_artifact_does_not_change_fingerprints(self):
         with tempfile.TemporaryDirectory() as tempdir:
             temp = Path(tempdir)
