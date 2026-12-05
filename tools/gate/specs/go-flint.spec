@@ -928,18 +928,19 @@ print("flintd: serving %s on 127.0.0.1:4749 pid=%d rev=%s spec_rev=%s" % (flintd
 
 # Run 32's compatibility peer is the real upstream server at the rev-3
 # introduction commit, not a patched rev-4 binary. It is built fresh in the
-# run directory from the pinned commit's git archive; this is a history-only
-# fixture, while 492ec039/SPECREV=4 above remains the adoption oracle.
+# run directory from the same validated pinned-object exporter; this is a
+# history-only fixture, while 492ec039/SPECREV=4 above remains the adoption
+# oracle. No mutable git metadata, git-archive attributes, or tar state enter
+# that export.
 PINNED_FLINT_SERVER_REV3 = "4ce827e969224f8f2265b0d3d72fd21efae3a402"
 rev3_root = os.path.join(run, "flint-server-r3")
 os.makedirs(rev3_root, exist_ok=True)
-rev3_archive = subprocess.check_output(
-    ["git", "-C", str(flint_server.source_root), "archive", PINNED_FLINT_SERVER_REV3])
-subprocess.run(["tar", "-x", "-C", rev3_root], input=rev3_archive, check=True)
+oracle.export_revision_or_exit(flint_server, PINNED_FLINT_SERVER_REV3, rev3_root)
 rev3_specrev = open(os.path.join(rev3_root, "SPECREV"), encoding="utf-8").read().strip()
 if rev3_specrev != "3":
     sys.exit("rev-3 compatibility fixture SPECREV=%s, want 3" % rev3_specrev)
-subprocess.check_call(["zig", "build"], cwd=rev3_root)
+subprocess.check_call(
+    ["zig", "build"], cwd=rev3_root, env=oracle.controlled_environment())
 rev3_flintd = os.path.join(rev3_root, "zig-out", "bin", "flintd")
 if not os.path.isfile(rev3_flintd):
     sys.exit("rev-3 flintd missing after zig build (expected " + rev3_flintd + ")")

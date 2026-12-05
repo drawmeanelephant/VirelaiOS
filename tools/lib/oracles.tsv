@@ -12,8 +12,8 @@
 #   url              canonical clone URL printed in the recovery command
 #   revision         exact pinned full git revision
 #   license          license of the sibling input (recorded per AGENTS.md)
-#   build            build command run in the verified checkout
-#   artifact         checkout-relative artifact the gate consumes
+#   build            build command run in the fresh exported pinned tree
+#   artifact         normalized relative artifact path inside that exported tree
 #   consuming_specs  comma-separated specs wired through the resolver
 name	env_var	url	revision	license	build	artifact	consuming_specs
 flint-server	FLINT_SERVER_DIR	https://github.com/drawmeanelephant/flint-server	492ec039c81213f495d33af6eeeda8f39cd09e07	VirelaiOS-Proprietary-Source-Available-1.0	zig build	zig-out/bin/flintd	go-flint,go-gostore,go-paint,live-agent-loop,live-dev-loop,live-doom,live-flint-loop,live-godiff-loop,live-net-hub,live-install-consent,live-trust-journey

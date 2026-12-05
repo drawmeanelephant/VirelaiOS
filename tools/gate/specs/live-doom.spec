@@ -86,7 +86,11 @@ print("doom-engine: %s @ %s -> share (DOOM.ELF + doom1.wad)" % (engine, rev))
 import json, socket, time
 
 run = os.environ["RUN_DIR"]
-subprocess.run(["make", "-C", engine, "release"], check=True)
+subprocess.run(
+    ["make", "-C", engine, "release"],
+    check=True,
+    env=oracle.controlled_environment(),
+)
 rel_dir = os.path.join(engine, "build", "release")
 for name in ("doom-stream.jsonl", "doom-stream.json", "release.go",
              "publisher.pub"):

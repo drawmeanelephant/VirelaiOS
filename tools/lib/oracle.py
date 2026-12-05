@@ -10,15 +10,25 @@ outside the gate.
 
 The checkout is evidence of provenance, never build input. After validating
 that the oracle path is the checkout's real worktree top level, that HEAD is
-the pin, and that no index flag can hide tracked dirt, the resolver exports
-`git archive <pin>` into a fresh per-resolution directory and builds there.
+the pin, and that no index flag can hide tracked dirt, the resolver extracts
+the pinned commit into a fresh per-resolution directory and builds there.
 Gate runs place that directory under their private RUN_DIR; direct callers
 get a TemporaryDirectory whose lifetime is owned by the returned object.
-Ignored or stale build products in the source checkout therefore cannot
-enter the artifact, and concurrent resolutions never share a build tree.
+
+Extraction is a provenance boundary. Git and tar subprocesses never receive
+ambient repository-overriding environment state: all GIT_* variables, TAPE,
+and TAR_* variables are scrubbed, then the small set of safe Git controls is
+set explicitly. The exporter does not use mutable worktree metadata,
+replacement refs, gitattributes, git archive, or tar. It reads objects through
+a temporary bare git directory whose only data input is the verified object
+database, re-hashes every commit/tree/blob payload before use, and writes the
+tree itself. Replaced or corrupt objects therefore cannot silently alter the
+exported bytes, and ignored/stale products in the source checkout cannot enter
+the artifact.
 """
 
 import csv
+import hashlib
 import os
 from pathlib import Path
 import shlex
@@ -46,6 +56,10 @@ class OracleBlocked(Exception):
 
 class OracleTableError(ValueError):
     """tools/lib/oracles.tsv is malformed."""
+
+
+class _OracleExportError(Exception):
+    """The pinned object graph could not be read or extracted faithfully."""
 
 
 class OraclePin:
@@ -91,6 +105,15 @@ def default_repo_root():
     return Path(__file__).resolve().parents[2]
 
 
+def _is_normalized_relative_artifact(value):
+    if not value or value.startswith("/") or value.endswith("/"):
+        return False
+    return all(
+        part not in ("", ".", "..")
+        for part in value.split("/")
+    )
+
+
 def load_pins(path=None):
     """Read the pin table. Comment lines start with '#'; the first
     non-comment line is the header, as in the other tools/gate TSVs."""
@@ -127,8 +150,41 @@ def load_pins(path=None):
         if not pin.build:
             raise OracleTableError(
                 "oracle pin table %s line %d has an empty build command" % (path, number))
+        if not _is_normalized_relative_artifact(pin.artifact):
+            raise OracleTableError(
+                "oracle pin table %s line %d artifact is not a normalized "
+                "relative path confined to the exported tree: %r"
+                % (path, number, pin.artifact))
         pins[pin.name] = pin
     return pins
+
+
+def controlled_environment(environ=None):
+    """Return a subprocess environment with repository/extraction overrides removed.
+
+    The resolver treats every GIT_* variable as repository/object/config state,
+    and TAPE plus every TAR_* variable as extraction state. None of those inputs
+    may cross the provenance boundary. Safe Git behavior that the resolver does
+    need is then set explicitly. Other host state (notably PATH and HOME) remains
+    available to the pinned build tools.
+    """
+    incoming = dict(os.environ)
+    if environ is not None:
+        incoming.update(environ)
+    controlled = {}
+    for key, value in incoming.items():
+        if key.startswith("GIT_") or key == "TAPE" or key.startswith("TAR_"):
+            continue
+        controlled[key] = value
+    controlled.update({
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_SYSTEM": os.devnull,
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_NO_REPLACE_OBJECTS": "1",
+        "GIT_NO_LAZY_FETCH": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+    })
+    return controlled
 
 
 def _quote(value):
@@ -151,12 +207,20 @@ def _format_blocked(pin, root, problem, remedy_lines):
     return "\n".join(lines)
 
 
-def _git(root, *args):
+def _git(root, env, *args):
     return subprocess.run(
-        ["git", "-C", str(root), *args],
+        [
+            "git",
+            "--no-replace-objects",
+            "-c", "core.fsmonitor=false",
+            "-c", "core.untrackedCache=false",
+            "-C", str(root),
+            *args,
+        ],
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        env=env,
     )
 
 
@@ -171,8 +235,8 @@ def _missing_or_not_git(pin, root, detail):
     return OracleBlocked(_format_blocked(pin, root, detail, remedy))
 
 
-def _require_worktree_top(pin, root):
-    top = _git(root, "rev-parse", "--show-toplevel")
+def _require_worktree_top(pin, root, env):
+    top = _git(root, env, "rev-parse", "--show-toplevel")
     if top.returncode != 0 or not top.stdout.strip():
         raise OracleBlocked(_format_blocked(
             pin, root,
@@ -187,8 +251,8 @@ def _require_worktree_top(pin, root):
         )
 
 
-def _reject_index_flags(pin, root):
-    listed = _git(root, "ls-files", "-v")
+def _reject_index_flags(pin, root, env):
+    listed = _git(root, env, "ls-files", "-v")
     if listed.returncode != 0:
         raise OracleBlocked(_format_blocked(
             pin, root,
@@ -220,6 +284,91 @@ def _reject_index_flags(pin, root):
     ))
 
 
+def _reject_replacement_refs(pin, root, env):
+    listed = _git(
+        root, env,
+        "for-each-ref", "--format=%(refname)", "refs/replace/",
+    )
+    if listed.returncode != 0:
+        raise OracleBlocked(_format_blocked(
+            pin, root,
+            "git replacement-ref scan failed: %s" % listed.stderr.strip(),
+            ["git -C %s for-each-ref refs/replace/" % _quote(root)],
+        ))
+    refs = [line.strip() for line in listed.stdout.splitlines() if line.strip()]
+    if not refs:
+        return
+    sample = "\n".join("  " + line for line in refs[:8])
+    if len(refs) > 8:
+        sample += "\n  … %d more" % (len(refs) - 8)
+    raise OracleBlocked(_format_blocked(
+        pin, root,
+        "checkout uses replacement refs (%d ref%s); object substitution "
+        "is forbidden at the oracle boundary\n%s"
+        % (len(refs), "" if len(refs) == 1 else "s", sample),
+        [
+            "# audit why the replacement refs exist, then remove them outside the gate:",
+            "git -C %s for-each-ref refs/replace/" % _quote(root),
+        ],
+    ))
+
+
+def _is_executable_local_config(key):
+    key = key.lower()
+    if key.startswith("filter."):
+        return True
+    if key == "core.fsmonitor" or key == "diff.external":
+        return True
+    if key.startswith("diff.") and (
+        key.endswith(".command") or key.endswith(".textconv")
+    ):
+        return True
+    if key.startswith("merge.") and key.endswith(".driver"):
+        return True
+    return False
+
+
+def _reject_executable_local_config(pin, root, env):
+    probe = _git(
+        root, env,
+        "config", "--local", "--type=bool", "--get", "extensions.worktreeConfig",
+    )
+    use_worktree_config = (
+        probe.returncode == 0 and probe.stdout.strip().lower() == "true"
+    )
+    scope = "--worktree" if use_worktree_config else "--local"
+    listed = _git(
+        root, env,
+        "config", scope, "--list", "--name-only", "--includes",
+    )
+    if listed.returncode != 0:
+        raise OracleBlocked(_format_blocked(
+            pin, root,
+            "git local/worktree-config scan failed: %s" % listed.stderr.strip(),
+            ["git -C %s config --worktree --list --includes" % _quote(root)],
+        ))
+    keys = []
+    for line in listed.stdout.splitlines():
+        key = line.strip()
+        if key and _is_executable_local_config(key):
+            keys.append(key)
+    if not keys:
+        return
+    sample = "\n".join("  " + key for key in keys[:8])
+    if len(keys) > 8:
+        sample += "\n  … %d more" % (len(keys) - 8)
+    raise OracleBlocked(_format_blocked(
+        pin, root,
+        "checkout declares executable local git command configuration "
+        "(%d key%s); refusing to run repository-controlled commands\n%s"
+        % (len(keys), "" if len(keys) == 1 else "s", sample),
+        [
+            "# audit/remove those local config keys outside the gate:",
+            "git -C %s config --worktree --list --includes" % _quote(root),
+        ],
+    ))
+
+
 def _fresh_build_root(pin, environ):
     run_dir = environ.get("RUN_DIR")
     if run_dir:
@@ -233,42 +382,418 @@ def _fresh_build_root(pin, environ):
     return Path(scratch.name).resolve(), scratch
 
 
-def _export_pinned_tree(pin, root, build_root):
-    archive = subprocess.run(
-        ["git", "-C", str(root), "archive", pin.revision],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    if archive.returncode != 0:
-        detail = archive.stderr.decode(encoding="utf-8", errors="replace").strip()
-        raise OracleBlocked(_format_blocked(
-            pin, root,
-            "git archive of the pinned revision failed: %s" % detail,
-            [
-                "git -C %s fetch origin" % _quote(root),
-                "git -C %s rev-parse --verify %s" % (_quote(root), pin.revision),
-            ],
-        ))
-    extracted = subprocess.run(
-        ["tar", "-x", "-C", str(build_root)],
-        input=archive.stdout,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    if extracted.returncode != 0:
-        detail = extracted.stderr.decode(encoding="utf-8", errors="replace").strip()
-        raise OracleBlocked(_format_blocked(
-            pin, root,
-            "export of the pinned revision failed: tar exited %d: %s"
-            % (extracted.returncode, detail),
-            ["git -C %s archive %s" % (_quote(root), pin.revision)],
-        ))
-
-
-def _build_exported_oracle(pin, root, revision, build_root, scratch):
-    command = " ".join(pin.build)
+def _resolved_within(path, root):
     try:
-        built = subprocess.run(pin.build, cwd=build_root)
+        return path.resolve().is_relative_to(root.resolve())
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _resolved_display(path):
+    try:
+        return str(path.resolve())
+    except (OSError, RuntimeError, ValueError) as exc:
+        return "<unresolvable: %s>" % exc
+
+
+def _artifact_escape_blocked(pin, root, artifact, detail, command):
+    return OracleBlocked(_format_blocked(
+        pin, root,
+        "artifact escapes the exported build tree: %s (%s)" % (artifact, detail),
+        ["cd %s && %s" % (_quote(root), command)],
+    ))
+
+
+def _validate_artifact_parent(pin, root, build_root, command):
+    artifact = build_root / pin.artifact
+    if not _resolved_within(artifact.parent, build_root):
+        raise _artifact_escape_blocked(
+            pin, root, artifact,
+            "parent path resolves to %s" % _resolved_display(artifact.parent),
+            command,
+        )
+    if (artifact.exists() or artifact.is_symlink()) and not _resolved_within(artifact, build_root):
+        raise _artifact_escape_blocked(
+            pin, root, artifact,
+            "pre-build path resolves to %s" % _resolved_display(artifact),
+            command,
+        )
+
+
+def _validate_built_artifact(pin, root, build_root, command):
+    artifact = build_root / pin.artifact
+    if (artifact.exists() or artifact.is_symlink()) and not _resolved_within(artifact, build_root):
+        raise _artifact_escape_blocked(
+            pin, root, artifact,
+            "built path resolves to %s" % _resolved_display(artifact),
+            command,
+        )
+    if not artifact.is_file():
+        raise OracleBlocked(_format_blocked(
+            pin, root,
+            "artifact missing after build: %s" % artifact,
+            ["cd %s && %s" % (_quote(root), command)],
+        ))
+
+
+class _ObjectReader:
+    """Synchronous validated object reader over git cat-file --batch."""
+
+    def __init__(self, env):
+        try:
+            self._process = subprocess.Popen(
+                [
+                    "git",
+                    "--no-replace-objects",
+                    "-c", "core.commitGraph=false",
+                    "cat-file", "--batch",
+                ],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=env,
+            )
+        except OSError as exc:
+            raise _OracleExportError("git cat-file could not start: %s" % exc)
+
+    def close(self):
+        process = getattr(self, "_process", None)
+        self._process = None
+        if process is None:
+            return
+        try:
+            if process.stdin is not None:
+                process.stdin.close()
+        except (BrokenPipeError, OSError):
+            pass
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+        for stream in (process.stdout, process.stderr):
+            if stream is not None:
+                stream.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, _exc_type, _exc, _tb):
+        self.close()
+
+    def read(self, object_id):
+        process = self._process
+        if process is None:
+            raise _OracleExportError("object reader is closed")
+        try:
+            process.stdin.write((object_id + "\n").encode("ascii"))
+            process.stdin.flush()
+        except (BrokenPipeError, OSError, ValueError) as exc:
+            raise _OracleExportError(
+                "object access failed while requesting %s: %s" % (object_id, exc))
+
+        header = process.stdout.readline()
+        if not header:
+            detail = ""
+            if process.stderr is not None:
+                detail = process.stderr.read().decode("utf-8", errors="replace").strip()
+            raise _OracleExportError(
+                "object access failed while reading %s: cat-file stopped%s"
+                % (object_id, (": " + detail) if detail else ""))
+        fields = header.rstrip(b"\n").split(b" ")
+        if len(fields) == 2 and fields[1] == b"missing":
+            raise _OracleExportError(
+                "object integrity failure: pinned object %s is missing" % object_id)
+        if len(fields) != 3:
+            raise _OracleExportError(
+                "object access failed for %s: malformed cat-file header %r"
+                % (object_id, header.rstrip(b"\n")))
+        try:
+            object_type = fields[1].decode("ascii")
+            size = int(fields[2])
+        except (UnicodeDecodeError, ValueError):
+            raise _OracleExportError(
+                "object access failed for %s: malformed cat-file header %r"
+                % (object_id, header.rstrip(b"\n")))
+        if size < 0:
+            raise _OracleExportError(
+                "object access failed for %s: negative object size" % object_id)
+        payload = process.stdout.read(size)
+        if len(payload) != size:
+            raise _OracleExportError(
+                "object access failed for %s: short object payload" % object_id)
+        terminator = process.stdout.read(1)
+        if terminator != b"\n":
+            raise _OracleExportError(
+                "object access failed for %s: malformed payload terminator" % object_id)
+
+        object_hash = hashlib.sha1(
+            fields[1] + b" " + str(size).encode("ascii") + b"\0" + payload
+        ).hexdigest()
+        if object_hash != object_id:
+            raise _OracleExportError(
+                "object integrity mismatch for %s: object payload hashes to %s"
+                % (object_id, object_hash))
+        return object_type, payload
+
+
+def _is_hex40(value):
+    return len(value) == 40 and all(c in "0123456789abcdef" for c in value)
+
+
+def _read_expected(reader, object_id, expected_type):
+    object_type, payload = reader.read(object_id)
+    if object_type != expected_type:
+        raise _OracleExportError(
+            "object integrity type mismatch for %s: got %s, want %s"
+            % (object_id, object_type, expected_type))
+    return payload
+
+
+def _parse_commit_tree(commit_id, payload):
+    first = payload.split(b"\n", 1)[0]
+    if not first.startswith(b"tree "):
+        raise _OracleExportError(
+            "object integrity malformed commit %s: missing tree header" % commit_id)
+    tree = first[5:].decode("ascii", errors="replace")
+    if not _is_hex40(tree):
+        raise _OracleExportError(
+            "object integrity malformed commit %s: bad tree id %r" % (commit_id, tree))
+    return tree
+
+
+def _parse_tree_entries(tree_id, payload):
+    entries = []
+    seen = set()
+    position = 0
+    while position < len(payload):
+        space = payload.find(b" ", position)
+        if space <= position:
+            raise _OracleExportError(
+                "object integrity malformed tree %s: bad mode field" % tree_id)
+        mode_bytes = payload[position:space]
+        if not mode_bytes or any(c < ord("0") or c > ord("7") for c in mode_bytes):
+            raise _OracleExportError(
+                "object integrity malformed tree %s: non-octal mode" % tree_id)
+        mode = int(mode_bytes, 8)
+        nul = payload.find(b"\0", space + 1)
+        if nul < 0:
+            raise _OracleExportError(
+                "object integrity malformed tree %s: unterminated name" % tree_id)
+        end = nul + 1 + 20
+        if end > len(payload):
+            raise _OracleExportError(
+                "object integrity malformed tree %s: truncated object id" % tree_id)
+        name = os.fsdecode(payload[space + 1:nul])
+        object_id = payload[nul + 1:end].hex()
+        position = end
+        if not name or name in (".", "..") or "/" in name:
+            raise _OracleExportError(
+                "object integrity malformed tree %s: unsafe path component %r"
+                % (tree_id, name))
+        if name in seen:
+            raise _OracleExportError(
+                "object integrity malformed tree %s: duplicate path component %r"
+                % (tree_id, name))
+        seen.add(name)
+        entries.append((mode, name, object_id))
+    return entries
+
+
+def _mkdir_exported(path):
+    try:
+        path.mkdir()
+    except FileExistsError:
+        raise _OracleExportError("export path collision at %s" % path)
+    except OSError as exc:
+        raise _OracleExportError("cannot create export directory %s: %s" % (path, exc))
+
+
+def _write_exported_file(path, payload, executable):
+    try:
+        with path.open("xb") as handle:
+            handle.write(payload)
+        path.chmod(0o755 if executable else 0o644)
+    except FileExistsError:
+        raise _OracleExportError("export path collision at %s" % path)
+    except OSError as exc:
+        raise _OracleExportError("cannot write exported file %s: %s" % (path, exc))
+
+
+def _write_exported_symlink(path, payload):
+    try:
+        os.symlink(os.fsdecode(payload), path)
+    except FileExistsError:
+        raise _OracleExportError("export path collision at %s" % path)
+    except OSError as exc:
+        raise _OracleExportError("cannot write exported symlink %s: %s" % (path, exc))
+
+
+def _write_tree(reader, tree_id, directory):
+    payload = _read_expected(reader, tree_id, "tree")
+    for mode, name, object_id in _parse_tree_entries(tree_id, payload):
+        target = directory / name
+        if mode == 0o40000:
+            _mkdir_exported(target)
+            _write_tree(reader, object_id, target)
+        elif mode in (0o100644, 0o100755):
+            blob = _read_expected(reader, object_id, "blob")
+            _write_exported_file(target, blob, mode == 0o100755)
+        elif mode == 0o120000:
+            blob = _read_expected(reader, object_id, "blob")
+            _write_exported_symlink(target, blob)
+        elif mode == 0o160000:
+            _mkdir_exported(target)
+        else:
+            raise _OracleExportError(
+                "object integrity malformed tree %s: unsupported mode %o for %s"
+                % (tree_id, mode, target))
+
+
+def _validate_exported_symlinks(pin, source_root, build_root, revision):
+    root = build_root.resolve()
+    for current, directories, files in os.walk(build_root, followlinks=False):
+        for name in tuple(directories) + tuple(files):
+            path = Path(current) / name
+            if not path.is_symlink():
+                continue
+            try:
+                resolved = path.resolve()
+            except (OSError, RuntimeError) as exc:
+                raise OracleBlocked(_format_blocked(
+                    pin, source_root,
+                    "exported pinned tree has an unresolvable symlink %s: %s"
+                    % (path, exc),
+                    ["git -C %s ls-tree -r %s" % (_quote(source_root), revision)],
+                ))
+            if not resolved.is_relative_to(root):
+                raise OracleBlocked(_format_blocked(
+                    pin, source_root,
+                    "exported pinned tree contains a symlink escape: %s resolves to %s"
+                    % (path, resolved),
+                    ["git -C %s ls-tree -r %s" % (_quote(source_root), revision)],
+                ))
+
+
+def _git_object_directory(pin, root, env):
+    common = _git(root, env, "rev-parse", "--git-common-dir")
+    if common.returncode != 0 or not common.stdout.strip():
+        raise OracleBlocked(_format_blocked(
+            pin, root,
+            "git rev-parse --git-common-dir failed: %s" % common.stderr.strip(),
+            ["git -C %s rev-parse --git-common-dir" % _quote(root)],
+        ))
+    text = common.stdout.strip()
+    common_dir = Path(text)
+    if not common_dir.is_absolute():
+        common_dir = root / common_dir
+    common_dir = common_dir.resolve()
+    objects = common_dir / "objects"
+    if not objects.is_dir():
+        raise OracleBlocked(_format_blocked(
+            pin, root,
+            "object database missing at %s" % objects,
+            ["git -C %s fsck --full" % _quote(root)],
+        ))
+    return objects
+
+
+def _object_export_blocked(pin, root, revision, detail):
+    return OracleBlocked(_format_blocked(
+        pin, root,
+        "pinned object export failed: %s" % detail,
+        ["git -C %s fsck --full --no-dangling %s" % (_quote(root), revision)],
+    ))
+
+
+def _export_verified_tree(pin, root, revision, build_root, env):
+    objects = _git_object_directory(pin, root, env)
+    with tempfile.TemporaryDirectory(prefix="virelai-oracle-git-") as metadata:
+        initialized = subprocess.run(
+            ["git", "init", "--bare", "-q", "--object-format=sha1", metadata],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+        )
+        if initialized.returncode != 0:
+            raise OracleBlocked(_format_blocked(
+                pin, root,
+                "isolated object-access setup failed: %s" % initialized.stderr.strip(),
+                ["git --version"],
+            ))
+        object_env = dict(env)
+        object_env["GIT_DIR"] = metadata
+        object_env["GIT_OBJECT_DIRECTORY"] = str(objects)
+        try:
+            with _ObjectReader(object_env) as reader:
+                commit = _read_expected(reader, revision, "commit")
+                tree = _parse_commit_tree(revision, commit)
+                _write_tree(reader, tree, build_root)
+        except _OracleExportError as exc:
+            raise _object_export_blocked(pin, root, revision, exc)
+        except RecursionError:
+            raise _object_export_blocked(
+                pin, root, revision, "tree nesting exceeds the exporter recursion limit")
+        _validate_exported_symlinks(pin, root, build_root, revision)
+
+
+def _export_pinned_tree(pin, root, build_root, env):
+    _export_verified_tree(pin, root, pin.revision, build_root, env)
+
+
+def export_revision(resolved, revision, destination, environ=None):
+    """Export another pinned-object revision from an already verified oracle.
+
+    This is for history fixtures inside the same oracle object database. The
+    destination must be absent or empty; the exported tree is derived from
+    validated objects, not a tar/git-archive transformation.
+    """
+    if not _is_hex40(revision):
+        raise ValueError("revision is not a full lowercase git sha: %r" % revision)
+    env = controlled_environment(os.environ if environ is None else environ)
+    destination = Path(destination).expanduser()
+    if destination.exists():
+        if not destination.is_dir():
+            raise OracleBlocked(_format_blocked(
+                resolved.pin, resolved.source_root,
+                "export destination is not a directory: %s" % destination,
+                ["# move the non-directory destination aside outside the gate"],
+            ))
+        if any(destination.iterdir()):
+            raise OracleBlocked(_format_blocked(
+                resolved.pin, resolved.source_root,
+                "export destination is not empty: %s" % destination,
+                ["# use a fresh run-scoped empty export directory"],
+            ))
+    else:
+        destination.mkdir(parents=True)
+    _export_verified_tree(
+        resolved.pin,
+        resolved.source_root,
+        revision,
+        destination.resolve(),
+        env,
+    )
+
+
+def export_revision_or_exit(resolved, revision, destination, environ=None):
+    """Setup-hook boundary for a same-oracle history export."""
+    try:
+        return export_revision(
+            resolved, revision, destination,
+            environ=os.environ if environ is None else environ,
+        )
+    except OracleBlocked as exc:
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(blocked_rc(environ)) from None
+
+
+def _build_exported_oracle(pin, root, revision, build_root, scratch, env):
+    command = " ".join(pin.build)
+    _validate_artifact_parent(pin, root, build_root, command)
+    try:
+        built = subprocess.run(pin.build, cwd=build_root, env=env)
     except OSError as exc:
         raise OracleBlocked(_format_blocked(
             pin, root,
@@ -282,13 +807,7 @@ def _build_exported_oracle(pin, root, revision, build_root, scratch):
             ["cd %s && %s" % (_quote(root), command)],
         ))
 
-    artifact = build_root / pin.artifact
-    if not artifact.is_file():
-        raise OracleBlocked(_format_blocked(
-            pin, root,
-            "artifact missing after build: %s" % artifact,
-            ["cd %s && %s" % (_quote(root), command)],
-        ))
+    _validate_built_artifact(pin, root, build_root, command)
     return ResolvedOracle(pin, build_root, revision, root, scratch)
 
 
@@ -303,6 +822,7 @@ def resolve(name, repo_root=None, environ=None, pins_path=None):
     """
     repo_root = Path(repo_root).resolve() if repo_root is not None else default_repo_root()
     environ = os.environ if environ is None else environ
+    subprocess_env = controlled_environment(environ)
     pins = load_pins(pins_path)
     try:
         pin = pins[name]
@@ -316,15 +836,15 @@ def resolve(name, repo_root=None, environ=None, pins_path=None):
     if not root.is_dir():
         raise _missing_or_not_git(pin, root, "checkout missing")
 
-    inside = _git(root, "rev-parse", "--is-inside-work-tree")
+    inside = _git(root, subprocess_env, "rev-parse", "--is-inside-work-tree")
     if inside.returncode != 0 or inside.stdout.strip() != "true":
         detail = "not a git checkout"
         if inside.stderr.strip():
             detail += " (%s)" % inside.stderr.strip().splitlines()[0]
         raise _missing_or_not_git(pin, root, detail)
-    _require_worktree_top(pin, root)
+    _require_worktree_top(pin, root, subprocess_env)
 
-    head = _git(root, "rev-parse", "HEAD")
+    head = _git(root, subprocess_env, "rev-parse", "HEAD")
     if head.returncode != 0:
         raise OracleBlocked(_format_blocked(
             pin, root,
@@ -341,9 +861,14 @@ def resolve(name, repo_root=None, environ=None, pins_path=None):
                 "git -C %s checkout %s" % (_quote(root), pin.revision),
             ],
         ))
-    _reject_index_flags(pin, root)
+    _reject_index_flags(pin, root, subprocess_env)
+    _reject_replacement_refs(pin, root, subprocess_env)
+    _reject_executable_local_config(pin, root, subprocess_env)
 
-    status = _git(root, "status", "--porcelain", "--untracked-files=all")
+    status = _git(
+        root, subprocess_env,
+        "status", "--porcelain", "--untracked-files=all",
+    )
     if status.returncode != 0:
         raise OracleBlocked(_format_blocked(
             pin, root,
@@ -368,8 +893,9 @@ def resolve(name, repo_root=None, environ=None, pins_path=None):
 
     build_root, scratch = _fresh_build_root(pin, environ)
     try:
-        _export_pinned_tree(pin, root, build_root)
-        return _build_exported_oracle(pin, root, revision, build_root, scratch)
+        _export_pinned_tree(pin, root, build_root, subprocess_env)
+        return _build_exported_oracle(
+            pin, root, revision, build_root, scratch, subprocess_env)
     except Exception:
         if scratch is not None:
             scratch.cleanup()

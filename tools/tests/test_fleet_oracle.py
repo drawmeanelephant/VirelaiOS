@@ -2,11 +2,14 @@
 
 import importlib.util
 import io
+import os
 from pathlib import Path
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
+import zlib
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -26,6 +29,11 @@ STALE_REUSE_BUILD_COMMAND = (
     "p.parent.mkdir(exist_ok=True); "
     "p.write_text('pinned') if not p.exists() else None\""
 )
+COPY_README_BUILD_COMMAND = (
+    "python3 -c \"from pathlib import Path; "
+    "Path('bin').mkdir(exist_ok=True); "
+    "Path('bin/tool').write_text(Path('README').read_text())\""
+)
 
 
 class TestFleetOracle(unittest.TestCase):
@@ -39,7 +47,7 @@ class TestFleetOracle(unittest.TestCase):
         self.checkout = self.tmp / self.oracle_name
         self.table = self.tmp / "oracles.tsv"
 
-    def write_table(self, revision, build=BUILD_COMMAND):
+    def write_table(self, revision, build=BUILD_COMMAND, artifact="bin/tool"):
         self.table.write_text(
             "# fixture\n"
             "name\tenv_var\turl\trevision\tlicense\tbuild\tartifact\tconsuming_specs\n"
@@ -50,7 +58,7 @@ class TestFleetOracle(unittest.TestCase):
                 revision,
                 "Fixture-License",
                 build,
-                "bin/tool",
+                artifact,
                 "demo-spec",
             ))
             + "\n",
@@ -83,12 +91,38 @@ class TestFleetOracle(unittest.TestCase):
         return self.git(path, "rev-parse", "HEAD").stdout.strip()
 
     def resolve(self, environ=None):
-        return oracle.resolve(
+        resolved = oracle.resolve(
             self.oracle_name,
             repo_root=self.repo_root,
             environ={} if environ is None else environ,
             pins_path=self.table,
         )
+        self.addCleanup(resolved.close)
+        return resolved
+
+    def corrupt_readme_blob(self, content):
+        blob = self.git(self.checkout, "hash-object", "README").stdout.strip()
+        object_path = (
+            self.checkout / ".git/objects" / blob[:2] / blob[2:]
+        )
+        compressed = object_path.read_bytes()
+        object_type = zlib.decompress(compressed).split(b" ", 1)[0]
+        object_path.chmod(0o644)
+        object_path.write_bytes(zlib.compress(
+            object_type
+            + b" "
+            + str(len(content)).encode("ascii")
+            + b"\0"
+            + content
+        ))
+        return blob
+
+    def write_foreign_readme_tar(self, path):
+        payload = b"foreign-tar\n"
+        with tarfile.open(path, "w") as archive:
+            entry = tarfile.TarInfo("README")
+            entry.size = len(payload)
+            archive.addfile(entry, io.BytesIO(payload))
 
     def test_missing_checkout_is_blocked_with_the_exact_prepare_commands(self):
         self.write_table("0" * 40)
@@ -250,6 +284,208 @@ class TestFleetOracle(unittest.TestCase):
         self.assertEqual(resolved.source_root, linked.resolve())
         self.assertEqual(resolved.artifact.read_text(encoding="utf-8"), "built")
 
+    def test_replacement_refs_are_rejected_before_export(self):
+        pinned = self.make_checkout()
+        self.write_table(pinned, build=COPY_README_BUILD_COMMAND)
+        blob = self.git(self.checkout, "hash-object", "README").stdout.strip()
+        foreign_input = self.tmp / "foreign-input"
+        foreign_input.write_text("foreign\n", encoding="utf-8")
+        foreign = self.git(
+            self.checkout, "hash-object", "-w", str(foreign_input)
+        ).stdout.strip()
+        self.git(self.checkout, "replace", blob, foreign)
+        with self.assertRaises(oracle.OracleBlocked) as caught:
+            self.resolve()
+        self.assertIn("replacement refs", str(caught.exception))
+
+    def test_info_attributes_cannot_change_exported_bytes(self):
+        pinned = self.make_checkout()
+        self.write_table(pinned, build=COPY_README_BUILD_COMMAND)
+        attributes = self.checkout / ".git/info/attributes"
+        attributes.write_text("README export-ignore\n", encoding="utf-8")
+        resolved = self.resolve()
+        self.assertEqual(resolved.artifact.read_text(encoding="utf-8"), "fixture\n")
+
+    def test_config_injected_attributes_cannot_change_exported_bytes(self):
+        pinned = self.make_checkout()
+        self.write_table(pinned, build=COPY_README_BUILD_COMMAND)
+        attributes = self.tmp / "injected-attributes"
+        attributes.write_text("README export-ignore\n", encoding="utf-8")
+        injected = {
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "core.attributesFile",
+            "GIT_CONFIG_VALUE_0": str(attributes),
+        }
+        with patch.dict(os.environ, injected):
+            resolved = self.resolve()
+        self.assertEqual(resolved.artifact.read_text(encoding="utf-8"), "fixture\n")
+
+    def test_corrupt_loose_object_is_rejected_before_export(self):
+        pinned = self.make_checkout()
+        self.write_table(pinned, build=COPY_README_BUILD_COMMAND)
+        blob = self.corrupt_readme_blob(b"corrupt\n")
+        with self.assertRaises(oracle.OracleBlocked) as caught:
+            self.resolve()
+        message = str(caught.exception)
+        self.assertIn("object integrity", message)
+        self.assertIn(blob, message)
+
+    def test_tar_environment_cannot_redirect_or_reconfigure_export(self):
+        pinned = self.make_checkout()
+        self.write_table(pinned, build=COPY_README_BUILD_COMMAND)
+        foreign_tar = self.tmp / "foreign.tar"
+        self.write_foreign_readme_tar(foreign_tar)
+        hostile = {
+            "TAPE": str(foreign_tar),
+            "TAR_OPTIONS": "--definitely-invalid",
+            "TAR_READER_OPTIONS": "definitely-invalid",
+            "TAR_WRITER_OPTIONS": "definitely-invalid",
+        }
+        with patch.dict(os.environ, hostile):
+            resolved = self.resolve()
+        self.assertEqual(resolved.artifact.read_text(encoding="utf-8"), "fixture\n")
+
+    def test_git_dir_and_work_tree_cannot_make_a_fake_checkout_pass(self):
+        pinned = self.make_checkout()
+        self.write_table(pinned, build=COPY_README_BUILD_COMMAND)
+        fake = self.tmp / "fake-checkout"
+        fake.mkdir()
+        for name in (".gitignore", "README"):
+            (fake / name).write_text(
+                (self.checkout / name).read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+        injected = {
+            "GIT_DIR": str(self.checkout / ".git"),
+            "GIT_WORK_TREE": str(fake),
+        }
+        with patch.dict(os.environ, injected):
+            with self.assertRaises(oracle.OracleBlocked) as caught:
+                self.resolve({"DEMO_ORACLE_DIR": str(fake)})
+        self.assertIn("not a git checkout", str(caught.exception))
+
+    def test_object_index_and_alternates_environment_is_controlled(self):
+        pinned = self.make_checkout()
+        self.write_table(pinned, build=COPY_README_BUILD_COMMAND)
+        foreign_objects = self.tmp / "foreign-objects"
+        foreign_objects.mkdir()
+        hostile = {
+            "GIT_INDEX_FILE": str(self.tmp / "foreign-index"),
+            "GIT_OBJECT_DIRECTORY": str(foreign_objects),
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(self.tmp / "foreign-alternates"),
+            "GIT_ATTR_SOURCE": pinned,
+            "GIT_CONFIG_PARAMETERS": "'core.attributesFile'='%s'" % (self.tmp / "none"),
+        }
+        with patch.dict(os.environ, hostile):
+            resolved = self.resolve()
+        self.assertEqual(resolved.artifact.read_text(encoding="utf-8"), "fixture\n")
+
+    def test_local_filter_configuration_is_rejected_before_it_can_execute(self):
+        pinned = self.make_checkout()
+        self.write_table(pinned)
+        marker = self.tmp / "filter-executed"
+        self.git(
+            self.checkout, "config", "filter.poison.clean",
+            "touch %s; cat" % marker,
+        )
+        attributes = self.checkout / ".git/info/attributes"
+        attributes.write_text("README filter=poison\n", encoding="utf-8")
+        (self.checkout / "README").write_text("dirty\n", encoding="utf-8")
+        with self.assertRaises(oracle.OracleBlocked) as caught:
+            self.resolve()
+        self.assertIn("command configuration", str(caught.exception))
+        self.assertFalse(marker.exists())
+
+    def test_worktree_filter_configuration_is_rejected_before_it_can_execute(self):
+        pinned = self.make_checkout()
+        self.write_table(pinned)
+        marker = self.tmp / "worktree-filter-executed"
+        self.git(self.checkout, "config", "extensions.worktreeConfig", "true")
+        self.git(
+            self.checkout, "config", "--worktree", "filter.poison.clean",
+            "touch %s; cat" % marker,
+        )
+        attributes = self.checkout / ".git/info/attributes"
+        attributes.write_text("README filter=poison\n", encoding="utf-8")
+        (self.checkout / "README").write_text("dirty\n", encoding="utf-8")
+        with self.assertRaises(oracle.OracleBlocked) as caught:
+            self.resolve()
+        self.assertIn("command configuration", str(caught.exception))
+        self.assertFalse(marker.exists())
+
+    def test_pin_table_rejects_artifact_paths_that_are_not_normalized_relative_paths(self):
+        bad_artifacts = (
+            "/tmp/tool",
+            "../tool",
+            "bin/../tool",
+            "./bin/tool",
+            "bin//tool",
+            "bin/",
+            ".",
+            "",
+        )
+        for artifact in bad_artifacts:
+            with self.subTest(artifact=artifact):
+                self.write_table("0" * 40, artifact=artifact)
+                with self.assertRaises(oracle.OracleTableError):
+                    oracle.load_pins(self.table)
+
+    def test_artifact_symlink_escape_is_rejected_before_consumption(self):
+        pinned = self.make_checkout()
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        (outside / "tool").write_text("foreign\n", encoding="utf-8")
+        build = (
+            "python3 -c \"from pathlib import Path; "
+            "Path('bin').symlink_to('%s', target_is_directory=True)\""
+            % outside
+        )
+        self.write_table(pinned, build=build)
+        with self.assertRaises(oracle.OracleBlocked) as caught:
+            self.resolve()
+        self.assertIn("artifact escapes", str(caught.exception))
+
+    def test_exported_symlink_escape_is_rejected_before_building(self):
+        self.make_checkout()
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        (outside / "tool").write_text("foreign\n", encoding="utf-8")
+        (self.checkout / "bin").symlink_to(outside, target_is_directory=True)
+        self.git(self.checkout, "add", "-f", "bin")
+        self.git(
+            self.checkout,
+            "-c", "user.name=Fixture",
+            "-c", "user.email=fixture@example.invalid",
+            "commit", "-qm", "artifact symlink",
+        )
+        pinned = self.git(self.checkout, "rev-parse", "HEAD").stdout.strip()
+        self.write_table(pinned)
+        with self.assertRaises(oracle.OracleBlocked) as caught:
+            self.resolve()
+        self.assertIn("symlink escape", str(caught.exception))
+
+    def test_export_revision_extracts_validated_objects_without_git_metadata(self):
+        pinned = self.make_checkout()
+        self.write_table(pinned)
+        resolved = self.resolve()
+        exported = self.tmp / "history-export"
+        oracle.export_revision(resolved, pinned, exported)
+        self.assertEqual(
+            (exported / "README").read_text(encoding="utf-8"),
+            "fixture\n",
+        )
+        self.assertFalse((exported / ".git").exists())
+
+    def test_export_revision_rejects_a_corrupt_object_before_extracting_it(self):
+        pinned = self.make_checkout()
+        self.write_table(pinned)
+        resolved = self.resolve()
+        blob = self.corrupt_readme_blob(b"corrupt\n")
+        with self.assertRaises(oracle.OracleBlocked) as caught:
+            oracle.export_revision(resolved, pinned, self.tmp / "history-export")
+        self.assertIn(blob, str(caught.exception))
+        self.assertIn("object integrity", str(caught.exception))
+
     def test_setup_boundary_prints_remedy_and_exits_with_blocked_prereq_rc(self):
         self.write_table("0" * 40)
         stderr = io.StringIO()
@@ -319,6 +555,12 @@ class TestFleetOracle(unittest.TestCase):
                     text,
                     "%s does not resolve %s through tools/lib/oracle.py" % (spec, pin.name),
                 )
+
+    def test_go_flint_rev3_compatibility_export_uses_the_oracle_boundary(self):
+        text = (ROOT / "tools/gate/specs/go-flint.spec").read_text(encoding="utf-8")
+        self.assertIn("oracle.export_revision_or_exit(", text)
+        self.assertNotIn('str(flint_server.source_root), "archive"', text)
+        self.assertNotIn('["tar", "-x", "-C", rev3_root]', text)
 
 
 if __name__ == "__main__":
