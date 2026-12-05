@@ -187,6 +187,17 @@ func TestIMAPRefusals(t *testing.T) {
 	}
 }
 
+func TestIMAPTaggedFreeText(t *testing.T) {
+	c, _ := newScriptedIMAP("a1 OK completed) yes\r\n")
+	_, status, err := c.command("NOOP")
+	if err != nil {
+		t.Fatalf("tagged free text rejected: %v", err)
+	}
+	if !imapStatusOK(status) || !strings.Contains(status, "completed) yes") {
+		t.Fatalf("tagged free text status %q", status)
+	}
+}
+
 func TestIMAPDeadlinePerCommand(t *testing.T) {
 	// Byte-drip service forces many fills inside one exchange; the
 	// deadline is armed ONCE per greeting()/command() — a drip cannot

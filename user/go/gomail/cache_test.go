@@ -4,12 +4,17 @@ package main
 // named bounds + LRU, substring search, and the offline legs — all over
 // a map-backed share, no syscalls.
 
-import "testing"
+import (
+	"errors"
+	"strings"
+	"testing"
+)
 
 // fakeCacheHost is the map-backed share seam.
 type fakeCacheHost struct {
-	dir   string
-	files map[string][]byte
+	dir        string
+	files      map[string][]byte
+	failWrites map[string]bool
 }
 
 func (f *fakeCacheHost) CacheDir() string             { return f.dir }
@@ -19,6 +24,9 @@ func (f *fakeCacheHost) ReadShare(path string, max int) ([]byte, bool) {
 	return b, ok
 }
 func (f *fakeCacheHost) WriteShare(path string, b []byte) error {
+	if f.failWrites[path] {
+		return errors.New("forced publish failure")
+	}
 	f.files[path] = append([]byte(nil), b...)
 	return nil
 }
@@ -33,6 +41,15 @@ func swapCache(t *testing.T) *fakeCacheHost {
 	cacheClock = func() int64 { tick++; return tick }
 	t.Cleanup(func() { cacheH, cacheClock = oldH, oldClock })
 	return f
+}
+
+func captureSay(t *testing.T) func() string {
+	t.Helper()
+	old := sayTap
+	var lines []string
+	sayTap = func(s string) { lines = append(lines, s) }
+	t.Cleanup(func() { sayTap = old })
+	return func() string { return strings.Join(lines, "\n") }
 }
 
 func (f *fakeCacheHost) put(name, body string) {
@@ -231,6 +248,24 @@ func TestOfflineOr(t *testing.T) {
 	refused := protoErr("refuse plaintext", "")
 	if err := offlineOr(refused, leg); err != refused || ran {
 		t.Fatalf("refusal passed err=%v ran=%v", err, ran)
+	}
+}
+
+func TestCacheInvalidatePublishFailureIsHonest(t *testing.T) {
+	f := swapCache(t)
+	f.failWrites = map[string]bool{f.dir + "/HDRS": true}
+	f.put("HDRS", "INBOX\t1\tAlice\tgate hello\tWed\n")
+	lines := captureSay(t)
+	cacheInvalidateBox("INBOX")
+	out := lines()
+	if strings.Contains(out, "cache-drop INBOX") {
+		t.Fatalf("cache-drop claimed after publish failure:\n%s", out)
+	}
+	if !strings.Contains(out, "cache-fail") {
+		t.Fatalf("publish failure did not name itself:\n%s", out)
+	}
+	if rows := cacheHdrsFor("INBOX"); len(rows) != 1 {
+		t.Fatalf("failed invalidation lost rows in memory image %+v", rows)
 	}
 }
 

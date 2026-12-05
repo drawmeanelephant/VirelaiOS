@@ -145,10 +145,12 @@ func literalTail(line []byte) (int, bool) {
 	return n, true
 }
 
-// readRecord reads one logical response line: text to CRLF, with every
-// '{n}\r\n<payload>' literal sequence embedded inline so parseRecord can
-// tokenise it as a string form.
-func (c *imapClient) readRecord() ([]byte, error) {
+// readRecordForTag reads one logical response line: text to CRLF, with
+// every '{n}\r\n<payload>' literal sequence embedded inline so parseRecord
+// can tokenise it as a string form. Continuation requests and the tagged
+// completion are free text instead: even a trailing '{n}' there is text,
+// never a literal marker.
+func (c *imapClient) readRecordForTag(tag string) ([]byte, error) {
 	var rec []byte
 	for {
 		line, err := c.readLine()
@@ -156,6 +158,12 @@ func (c *imapClient) readRecord() ([]byte, error) {
 			return nil, err
 		}
 		rec = append(rec, line...)
+		if len(rec) == len(line) {
+			head := recordHead(line)
+			if head == "+" || (tag != "" && head == tag) {
+				return rec, nil
+			}
+		}
 		n, ok := literalTail(line)
 		if !ok {
 			return rec, nil
@@ -172,13 +180,62 @@ func (c *imapClient) readRecord() ([]byte, error) {
 	}
 }
 
+func (c *imapClient) readRecord() ([]byte, error) { return c.readRecordForTag("") }
+
+// recordHead returns the response's first space-delimited atom without
+// parsing the rest of the line. Continuation text and tagged response text
+// are RFC 3501 free text, not S-expressions.
+func recordHead(rec []byte) string {
+	end := len(rec)
+	for i, c := range rec {
+		if c == ' ' {
+			end = i
+			break
+		}
+	}
+	return string(rec[:end])
+}
+
+// parseTaggedResponse decodes 'tag SP status [SP text]'. The trailing text
+// is deliberately kept as bytes-after-the-status, never tokenised as a form:
+// parentheses and other resp-text characters are legal there.
+func parseTaggedResponse(rec []byte, tag string) (status string, tagged bool, err error) {
+	if recordHead(rec) != tag {
+		return "", false, nil
+	}
+	if len(rec) <= len(tag) || rec[len(tag)] != ' ' {
+		return "", true, protoErr("imap bare tagged reply", "")
+	}
+	rest := string(rec[len(tag)+1:])
+	if rest == "" {
+		return "", true, protoErr("imap bare tagged reply", "")
+	}
+	end := strings.IndexByte(rest, ' ')
+	atom := rest
+	text := ""
+	if end >= 0 {
+		atom = rest[:end]
+		text = rest[end+1:]
+	}
+	if atom == "" {
+		return "", true, protoErr("imap bare tagged reply", "")
+	}
+	if !asciiEqualFold(atom, "OK") && !asciiEqualFold(atom, "NO") && !asciiEqualFold(atom, "BAD") {
+		return "", true, protoErr("imap bad tagged status", "")
+	}
+	if text == "" {
+		return atom, true, nil
+	}
+	return atom + " " + text, true, nil
+}
+
 // collect reads untagged records until tag's status. The caller arms the
 // one absolute deadline for the whole command before calling, so an APPEND
 // continuation and its tagged completion share the same bound.
 func (c *imapClient) collect(tag string) (unt [][]form, status string, err error) {
 	untBytes := 0
 	for i := 0; i < maxUntagged; i++ {
-		rec, err := c.readRecord()
+		rec, err := c.readRecordForTag(tag)
 		if err != nil {
 			return nil, "", err
 		}
@@ -186,26 +243,18 @@ func (c *imapClient) collect(tag string) (unt [][]form, status string, err error
 		if untBytes > untaggedBytesMax {
 			return nil, "", protoErr("imap untagged aggregate", "")
 		}
+		if s, tagged, terr := parseTaggedResponse(rec, tag); tagged {
+			if terr != nil {
+				return nil, "", terr
+			}
+			return unt, s, nil
+		}
 		toks, err := parseRecord(rec)
 		if err != nil {
 			return nil, "", err
 		}
 		if len(toks) == 0 {
 			continue
-		}
-		head, _ := formStr(toks[0])
-		if head == tag {
-			if len(toks) < 2 {
-				return unt, "", protoErr("imap bare tagged reply", "")
-			}
-			s, _ := formStr(toks[1])
-			var rest []string
-			for _, t := range toks[2:] {
-				if s2, ok := formStr(t); ok {
-					rest = append(rest, s2)
-				}
-			}
-			return unt, s + " " + strings.Join(rest, " "), nil
 		}
 		unt = append(unt, toks)
 	}

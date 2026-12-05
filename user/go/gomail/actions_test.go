@@ -427,6 +427,19 @@ func TestAppendContinuationToleratesUntagged(t *testing.T) {
 	}
 }
 
+func TestAppendContinuationAndTaggedFreeText(t *testing.T) {
+	msg := []byte("From: gate@fixture.local\r\n\r\nhello\r\n")
+	script := "* 2 EXISTS\r\n+ ready) {4}\r\na1 OK appended) {3}\r\n"
+	c, fc := newScriptedIMAP(script)
+	if err := c.appendMessage("Drafts", []string{"\\Draft"}, msg); err != nil {
+		t.Fatalf("append with legal continuation/tagged free text: %v", err)
+	}
+	want := "a1 APPEND \"Drafts\" (\\Draft) {" + itoa(int64(len(msg))) + "}\r\n" + string(msg) + "\r\n"
+	if allWrites(fc) != want {
+		t.Fatalf("append write\n%q\nwant\n%q", allWrites(fc), want)
+	}
+}
+
 func TestCapabilityAndUIDFixedStringsCaseInsensitive(t *testing.T) {
 	script := "* OK fixture ready\r\n" +
 		"a1 OK Login completed\r\n" +

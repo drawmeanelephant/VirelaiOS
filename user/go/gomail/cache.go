@@ -110,19 +110,23 @@ func cacheRead(name string) []byte {
 	return b
 }
 
-// cacheWrite publishes one cache file. A failed publish is a named
-// marker, never a verb failure — the cache is memory, not the wire.
-func cacheWrite(name string, b []byte) {
+// cacheWriteOK publishes one cache file and reports whether the publish
+// really landed. A failed publish is a named marker, never a verb failure —
+// the cache is memory, not the wire.
+func cacheWriteOK(name string, b []byte) bool {
 	if err := cacheH.MkdirShare(cacheH.CacheDir()); err != nil {
 		say("gomail: cache-fail " + cachePath(name) + " " + err.Error())
-		return
+		return false
 	}
 	if err := cacheH.WriteShare(cachePath(name), b); err != nil {
 		say("gomail: cache-fail " + cachePath(name) + " " + err.Error())
-		return
+		return false
 	}
 	say("gomail: cache " + cachePath(name))
+	return true
 }
+
+func cacheWrite(name string, b []byte) { cacheWriteOK(name, b) }
 
 // field renders s one-line and bounded: the row grammar's separators
 // fold to spaces so no field can break a record.
@@ -414,10 +418,11 @@ func cacheBoxKey(box string) string {
 // mailbox. Sequence-numbered memory cannot survive a mutation that may
 // renumber or append outside the fetched window, so the action verbs take
 // the conservative answer: forget the box, never reinterpret stale rows as
-// the post-mutation truth. The marker prints even when the cache held no
-// rows — after the call it is literally true that none remain.
+// the post-mutation truth. cache-drop prints only after every needed
+// publish landed; a failed rewrite leaves cache-fail as the honest evidence.
 func cacheInvalidateBox(box string) {
 	box = cacheBoxKey(field(box))
+	published := true
 	if b, ok := cacheH.ReadShare(cachePath("HDRS"), cacheFileMax); ok {
 		rows := parseHdrs(b)
 		kept := make([]cachedHdr, 0, len(rows))
@@ -427,7 +432,7 @@ func cacheInvalidateBox(box string) {
 			}
 		}
 		if len(kept) != len(rows) {
-			cacheWrite("HDRS", formatHdrs(kept))
+			published = cacheWriteOK("HDRS", formatHdrs(kept)) && published
 		}
 	}
 	if b, ok := cacheH.ReadShare(cachePath("BODIES"), cacheFileMax); ok {
@@ -439,10 +444,12 @@ func cacheInvalidateBox(box string) {
 			}
 		}
 		if len(kept) != len(recs) {
-			cacheWrite("BODIES", formatBodies(kept))
+			published = cacheWriteOK("BODIES", formatBodies(kept)) && published
 		}
 	}
-	say("gomail: cache-drop " + box)
+	if published {
+		say("gomail: cache-drop " + box)
+	}
 }
 
 // --- search ---------------------------------------------------------------
