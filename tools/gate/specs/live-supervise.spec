@@ -559,7 +559,10 @@ def service_rows(binary):
 (share / "INIT/SERVICES.JSON").write_text(json.dumps({"version": 1, "services": [seat]}))
 (share / "INIT/HTTPD.JSON").write_text(json.dumps({"version": 1, "services": [seat, service_rows("GOHTTPD.ELF")]}))
 (share / "INIT/FLINTD.JSON").write_text(json.dumps({"version": 1, "services": [seat, service_rows("FLINTD.ELF")]}))
-print("measurement manifests staged: seat-only baseline, single-service reloads")
+overbudget = service_rows("GOHTTPD.ELF")
+overbudget["mem"] = {"pages": 130000}
+(share / "INIT/HTTPD-OVERBUDGET.JSON").write_text(json.dumps({"version": 2, "services": [seat, overbudget]}))
+print("measurement manifests staged: seat-only baseline, single-service reloads, numeric refusal")
 PY
 
 vgate_file measure-net.txt <<'EOF'
@@ -573,6 +576,7 @@ EOF
 vgate_file measure-http-observe.txt <<'EOF'
 tasks
 resources
+pages
 exec GOTOP.ELF
 EOF
 vgate_file measure-flint-enable.txt <<'EOF'
@@ -583,21 +587,29 @@ EOF
 vgate_file measure-flint-observe.txt <<'EOF'
 tasks
 resources
+pages
 exec GOTOP.ELF
+EOF
+vgate_file measure-http-overbudget.txt <<'EOF'
+vf rm INIT/SERVICES.JSON
+vf mv INIT/HTTPD-OVERBUDGET.JSON INIT/SERVICES.JSON
 EOF
 
 vgate_run measure-http -- --screen '$RUN_DIR/screen-measure-http' --net '$RUN_DIR/cap-measure-http.bin' --net-arp-respond 10.0.0.2 \
     --script '$RUN_DIR/measure-net.txt' \
     --script2 '$RUN_DIR/measure-http-enable.txt' --script2-after 'init: seated' \
     --script3 '$RUN_DIR/measure-http-observe.txt' --script3-after 'httpd: listening on port 8080' \
-    --script-expect 'top: ready' --script-expect-tail 5 --timeout 90
+    --script4 '$RUN_DIR/measure-http-overbudget.txt' --script4-after 'top: ready' \
+    --script-expect 'init: reload refuse task-budget memory-pages' --script-expect-tail 5 --timeout 90
 vgate_assert measure-http serial-contains 'init: manifest ok n=1'
 vgate_assert measure-http serial-contains 'init: seated'
 vgate_assert measure-http serial-contains 'init: reload applied'
 vgate_assert measure-http serial-contains 'svc: start name=httpd '
 vgate_assert measure-http serial-contains 'httpd: listening on port 8080'
 vgate_assert measure-http serial-contains 'top: ready'
-vgate_assert measure-http serial-absent 'init: reload refuse task-budget'
+vgate_assert measure-http serial-exact 'init: reload applied' 1
+vgate_assert measure-http serial-contains 'init: reload refuse task-budget memory-pages used=13842 needed=131147 available=94263'
+vgate_assert measure-http serial-absent 'init: stop name=httpd reason=config'
 vgate_assert measure-http serial-absent 'svc: backoff name=httpd'
 vgate_assert measure-http serial-absent 'fatal error:'
 vgate_assert measure-http python <<'PY'
@@ -617,16 +629,25 @@ thread_rows = len(re.findall(r"(?m)^  GOHTTPD\.ELF\s+saves=", serial))
 task_cost = 1 + thread_rows
 pool_delta = live_tasks - base_tasks
 table_cost = live_tables - base_tables
-assert 3 <= task_cost <= 8, ("httpd service tasks", task_cost, thread_rows)
+assert task_cost == 4, ("httpd service tasks", task_cost, thread_rows)
 assert task_cost == pool_delta, ("httpd task accounting", task_cost, pool_delta)
-assert mem_pages > 0, "httpd resident pages"
-assert 10 <= table_cost <= 40, ("httpd table delta", table_cost, tables)
+assert 680 <= mem_pages <= 755, ("httpd resident pages outside pinned tolerance", mem_pages)
+admission_mem_pages = mem_pages + (task_cost - 1) * 48
+assert admission_mem_pages <= 899, ("httpd admission memory cost", admission_mem_pages)
+assert 24 <= table_cost <= 31, ("httpd table delta", table_cost, tables)
+pages_row = re.search(r"pages: armed=1 total=0x([0-9a-f]+) free=0x([0-9a-f]+) excluded=0x([0-9a-f]+)", serial)
+assert pages_row, "allocator pages row absent"
+total_pages, excluded_pages = int(pages_row.group(1), 16), int(pages_row.group(3), 16)
+assert total_pages == 0x1febf, ("512 MiB pooled denominator", hex(total_pages))
+assert 0 < excluded_pages <= 8192, ("kernel exclusion reserve", excluded_pages)
 suffix = os.environ.get("VIRELAI_GATE_SUFFIX", "")
-report = ("service=GOHTTPD.ELF tasks=%d thread_rows=%d resident_pages=%d mem_bytes=%d table_pages=%d "
-    "task_pool_delta=%d base_tasks=%d live_tasks=%d base_tables=%d live_tables=%d\n" %
-    (task_cost, thread_rows, mem_pages, mem_bytes, table_cost, pool_delta, base_tasks, live_tasks, base_tables, live_tables))
+report = ("service=GOHTTPD.ELF tasks=%d thread_rows=%d resident_pages=%d admission_memory_pages=%d mem_bytes=%d table_pages=%d "
+    "task_pool_delta=%d base_tasks=%d live_tasks=%d base_tables=%d live_tables=%d excluded_pages=%d\n" %
+    (task_cost, thread_rows, mem_pages, admission_mem_pages, mem_bytes, table_cost, pool_delta, base_tasks, live_tasks, base_tables, live_tables, excluded_pages))
 Path("artifacts", "live-supervise-measure-httpd" + suffix + ".txt").write_text(report)
 print(report, end="")
+starts = re.findall(r"svc: start name=httpd ", serial)
+assert len(starts) == 1, ("over-budget reload spawned or restarted httpd", len(starts))
 # Reset the share for the FLINTD-only boot before any later assertion can fail.
 share = Path(os.environ["VG_SHARE"])
 m = json.loads((share / "INIT/SERVICES.JSON").read_text())
@@ -668,14 +689,21 @@ thread_rows = len(re.findall(r"(?m)^  FLINTD\.ELF\s+saves=", serial))
 task_cost = 1 + thread_rows
 pool_delta = live_tasks - base_tasks
 table_cost = live_tables - base_tables
-assert 3 <= task_cost <= 10, ("flintd service tasks", task_cost, thread_rows)
+assert task_cost == 4, ("flintd service tasks", task_cost, thread_rows)
 assert task_cost == pool_delta, ("flintd task accounting", task_cost, pool_delta)
-assert mem_pages > 0, "flintd resident pages"
-assert 10 <= table_cost <= 48, ("flintd table delta", table_cost, tables)
+assert 896 <= mem_pages <= 995, ("flintd resident pages outside pinned tolerance", mem_pages)
+admission_mem_pages = mem_pages + (task_cost - 1) * 48
+assert admission_mem_pages <= 1139, ("flintd admission memory cost", admission_mem_pages)
+assert 24 <= table_cost <= 32, ("flintd table delta", table_cost, tables)
+pages_row = re.search(r"pages: armed=1 total=0x([0-9a-f]+) free=0x([0-9a-f]+) excluded=0x([0-9a-f]+)", serial)
+assert pages_row, "allocator pages row absent"
+total_pages, excluded_pages = int(pages_row.group(1), 16), int(pages_row.group(3), 16)
+assert total_pages == 0x1febf, ("512 MiB pooled denominator", hex(total_pages))
+assert 0 < excluded_pages <= 8192, ("kernel exclusion reserve", excluded_pages)
 suffix = os.environ.get("VIRELAI_GATE_SUFFIX", "")
-report = ("service=FLINTD.ELF tasks=%d thread_rows=%d resident_pages=%d mem_bytes=%d table_pages=%d "
-    "task_pool_delta=%d base_tasks=%d live_tasks=%d base_tables=%d live_tables=%d\n" %
-    (task_cost, thread_rows, mem_pages, mem_bytes, table_cost, pool_delta, base_tasks, live_tasks, base_tables, live_tables))
+report = ("service=FLINTD.ELF tasks=%d thread_rows=%d resident_pages=%d admission_memory_pages=%d mem_bytes=%d table_pages=%d "
+    "task_pool_delta=%d base_tasks=%d live_tasks=%d base_tables=%d live_tables=%d excluded_pages=%d\n" %
+    (task_cost, thread_rows, mem_pages, admission_mem_pages, mem_bytes, table_cost, pool_delta, base_tasks, live_tasks, base_tables, live_tables, excluded_pages))
 Path("artifacts", "live-supervise-measure-flintd" + suffix + ".txt").write_text(report)
 print(report, end="")
 PY
