@@ -198,6 +198,17 @@ func TestIMAPTaggedFreeText(t *testing.T) {
 	}
 }
 
+func TestIMAPUntaggedStatusCurlyTailIsFreeText(t *testing.T) {
+	c, _ := newScriptedIMAP("* OK still here {4}\r\na1 OK noop done\r\n")
+	_, status, err := c.command("NOOP")
+	if err != nil {
+		t.Fatalf("untagged status free text desynchronised the command: %v", err)
+	}
+	if !imapStatusOK(status) || !strings.Contains(status, "noop done") {
+		t.Fatalf("status after untagged free text %q", status)
+	}
+}
+
 func TestIMAPDeadlinePerCommand(t *testing.T) {
 	// Byte-drip service forces many fills inside one exchange; the
 	// deadline is armed ONCE per greeting()/command() — a drip cannot

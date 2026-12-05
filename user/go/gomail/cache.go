@@ -55,11 +55,14 @@ type mailCacheHost interface {
 	CacheDir() string
 	// MkdirShare creates the share directory; EEXIST is not an error.
 	MkdirShare(path string) error
-	// ReadShare reads a whole cache file; ok=false means absent.
-	ReadShare(path string, max int) ([]byte, bool)
+	// ReadShare reads a whole cache file. errCacheAbsent means no file exists;
+	// every other error means the file's rows were not proven read.
+	ReadShare(path string, max int) ([]byte, error)
 	// WriteShare publishes a cache file crash-safe (WriteFileSafe).
 	WriteShare(path string, b []byte) error
 }
+
+var errCacheAbsent = errors.New("cache file absent")
 
 type guestCacheHost struct{}
 
@@ -86,12 +89,18 @@ func (guestCacheHost) MkdirShare(path string) error {
 	return errors.New("mkdir " + strconv.FormatInt(rc, 10))
 }
 
-func (guestCacheHost) ReadShare(path string, max int) ([]byte, bool) {
-	b, rc := vi.ReadFileAll(path, max)
-	if rc < 0 {
-		return nil, false
+func (guestCacheHost) ReadShare(path string, max int) ([]byte, error) {
+	b, rc := vi.ReadFileAll(path, max+1)
+	if rc == vi.ErrFileNotFound {
+		return nil, errCacheAbsent
 	}
-	return b, true
+	if rc < 0 {
+		return nil, errors.New("read " + vi.ErrnoName(rc))
+	}
+	if len(b) > max {
+		return nil, errors.New("read over cache bound")
+	}
+	return b, nil
 }
 
 func (guestCacheHost) WriteShare(path string, b []byte) error {
@@ -106,7 +115,10 @@ var cacheH mailCacheHost = guestCacheHost{}
 func cachePath(name string) string { return cacheH.CacheDir() + "/" + name }
 
 func cacheRead(name string) []byte {
-	b, _ := cacheH.ReadShare(cachePath(name), cacheFileMax)
+	b, err := cacheH.ReadShare(cachePath(name), cacheFileMax)
+	if err != nil {
+		return nil
+	}
 	return b
 }
 
@@ -418,12 +430,14 @@ func cacheBoxKey(box string) string {
 // mailbox. Sequence-numbered memory cannot survive a mutation that may
 // renumber or append outside the fetched window, so the action verbs take
 // the conservative answer: forget the box, never reinterpret stale rows as
-// the post-mutation truth. cache-drop prints only after every needed
-// publish landed; a failed rewrite leaves cache-fail as the honest evidence.
+// the post-mutation truth. cache-drop prints only when each pre-existing
+// file was proven read and either rewritten or proven not to hold the box;
+// absent files hold no rows, while read/write failures leave cache-fail as
+// the honest evidence.
 func cacheInvalidateBox(box string) {
 	box = cacheBoxKey(field(box))
-	published := true
-	if b, ok := cacheH.ReadShare(cachePath("HDRS"), cacheFileMax); ok {
+	proven := true
+	if b, err := cacheH.ReadShare(cachePath("HDRS"), cacheFileMax); err == nil {
 		rows := parseHdrs(b)
 		kept := make([]cachedHdr, 0, len(rows))
 		for _, h := range rows {
@@ -432,10 +446,13 @@ func cacheInvalidateBox(box string) {
 			}
 		}
 		if len(kept) != len(rows) {
-			published = cacheWriteOK("HDRS", formatHdrs(kept)) && published
+			proven = cacheWriteOK("HDRS", formatHdrs(kept)) && proven
 		}
+	} else if !errors.Is(err, errCacheAbsent) {
+		say("gomail: cache-fail " + cachePath("HDRS") + " " + err.Error())
+		proven = false
 	}
-	if b, ok := cacheH.ReadShare(cachePath("BODIES"), cacheFileMax); ok {
+	if b, err := cacheH.ReadShare(cachePath("BODIES"), cacheFileMax); err == nil {
 		recs := parseBodies(b)
 		kept := make([]cachedBody, 0, len(recs))
 		for _, r := range recs {
@@ -444,10 +461,13 @@ func cacheInvalidateBox(box string) {
 			}
 		}
 		if len(kept) != len(recs) {
-			published = cacheWriteOK("BODIES", formatBodies(kept)) && published
+			proven = cacheWriteOK("BODIES", formatBodies(kept)) && proven
 		}
+	} else if !errors.Is(err, errCacheAbsent) {
+		say("gomail: cache-fail " + cachePath("BODIES") + " " + err.Error())
+		proven = false
 	}
-	if published {
+	if proven {
 		say("gomail: cache-drop " + box)
 	}
 }

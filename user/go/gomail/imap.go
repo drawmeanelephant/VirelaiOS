@@ -146,26 +146,30 @@ func literalTail(line []byte) (int, bool) {
 }
 
 // readRecordForTag reads one logical response line: text to CRLF, with
-// every '{n}\r\n<payload>' literal sequence embedded inline so parseRecord
-// can tokenise it as a string form. Continuation requests and the tagged
-// completion are free text instead: even a trailing '{n}' there is text,
-// never a literal marker.
+// every grammatical '{n}\r\n<payload>' literal sequence embedded inline so
+// parseRecord can tokenise it as a string form. Continuation requests,
+// tagged completions, and untagged status/free-text responses are free text
+// instead: even a trailing '{n}' there is text, never a literal marker.
 func (c *imapClient) readRecordForTag(tag string) ([]byte, error) {
 	var rec []byte
+	literalOK := false
+	first := true
 	for {
 		line, err := c.readLine()
 		if err != nil {
 			return nil, err
 		}
 		rec = append(rec, line...)
-		if len(rec) == len(line) {
+		if first {
+			first = false
 			head := recordHead(line)
 			if head == "+" || (tag != "" && head == tag) {
 				return rec, nil
 			}
+			literalOK = untaggedLiteralsOK(line)
 		}
 		n, ok := literalTail(line)
-		if !ok {
+		if !ok || !literalOK {
 			return rec, nil
 		}
 		if len(rec)+n+2 > recordMax {
@@ -181,6 +185,75 @@ func (c *imapClient) readRecordForTag(tag string) ([]byte, error) {
 }
 
 func (c *imapClient) readRecord() ([]byte, error) { return c.readRecordForTag("") }
+
+// responseToken returns the space-delimited token starting at or after at,
+// and the index of its delimiter. It is a lexer helper for the fixed response
+// atoms, not the general form parser.
+func responseToken(rec []byte, at int) (string, int) {
+	for at < len(rec) && rec[at] == ' ' {
+		at++
+	}
+	end := at
+	for end < len(rec) && rec[end] != ' ' {
+		end++
+	}
+	return string(rec[at:end]), end
+}
+
+// untaggedLiteralsOK reports whether this untagged response family can
+// grammatically carry an IMAP literal. In RFC 3501 those are LIST/LSUB/STATUS
+// mailbox data and numeric FETCH message data; status text, capability data,
+// flags, search results, EXISTS/RECENT/EXPUNGE, and continuation/tagged text
+// cannot.
+func untaggedLiteralsOK(line []byte) bool {
+	star, at := responseToken(line, 0)
+	if star != "*" {
+		return false
+	}
+	second, end := responseToken(line, at)
+	if asciiEqualFold(second, "LIST") || asciiEqualFold(second, "LSUB") || asciiEqualFold(second, "STATUS") {
+		return true
+	}
+	if n, ok := parseUint(second); !ok || n == 0 {
+		return false
+	}
+	third, _ := responseToken(line, end)
+	return asciiEqualFold(third, "FETCH")
+}
+
+// untaggedStatusText recognises resp-cond-state/resp-cond-bye-style untagged
+// responses. Their tail is resp-text: bytes the form grammar must not
+// reinterpret as lists, quoted strings, or literals.
+func untaggedStatusText(rec []byte) (kind, text string, ok bool) {
+	star, at := responseToken(rec, 0)
+	if star != "*" {
+		return "", "", false
+	}
+	atom, end := responseToken(rec, at)
+	switch {
+	case asciiEqualFold(atom, "OK"), asciiEqualFold(atom, "NO"), asciiEqualFold(atom, "BAD"),
+		asciiEqualFold(atom, "BYE"), asciiEqualFold(atom, "PREAUTH"):
+	default:
+		return "", "", false
+	}
+	if end < len(rec) && rec[end] == ' ' {
+		end++
+	}
+	return upperASCII(atom), string(rec[end:]), true
+}
+
+// parseUntaggedRecord decodes structured untagged data as forms while keeping
+// RFC 3501 free-text responses as text. The trailing free text rides one
+// string token; callers already select the structured rows they consume.
+func parseUntaggedRecord(rec []byte) ([]form, error) {
+	if kind, text, ok := untaggedStatusText(rec); ok {
+		if text == "" {
+			return []form{"*", kind}, nil
+		}
+		return []form{"*", kind, text}, nil
+	}
+	return parseRecord(rec)
+}
 
 // recordHead returns the response's first space-delimited atom without
 // parsing the rest of the line. Continuation text and tagged response text
@@ -249,7 +322,7 @@ func (c *imapClient) collect(tag string) (unt [][]form, status string, err error
 			}
 			return unt, s, nil
 		}
-		toks, err := parseRecord(rec)
+		toks, err := parseUntaggedRecord(rec)
 		if err != nil {
 			return nil, "", err
 		}
@@ -309,7 +382,7 @@ func (c *imapClient) greeting() error {
 	if err != nil {
 		return err
 	}
-	toks, err := parseRecord(rec)
+	toks, err := parseUntaggedRecord(rec)
 	if err != nil {
 		return err
 	}

@@ -15,13 +15,23 @@ type fakeCacheHost struct {
 	dir        string
 	files      map[string][]byte
 	failWrites map[string]bool
+	unreadable map[string]bool
 }
 
 func (f *fakeCacheHost) CacheDir() string             { return f.dir }
 func (f *fakeCacheHost) MkdirShare(path string) error { return nil }
-func (f *fakeCacheHost) ReadShare(path string, max int) ([]byte, bool) {
+func (f *fakeCacheHost) ReadShare(path string, max int) ([]byte, error) {
+	if f.unreadable[path] {
+		return nil, errors.New("forced read failure")
+	}
 	b, ok := f.files[path]
-	return b, ok
+	if !ok {
+		return nil, errCacheAbsent
+	}
+	if len(b) > max {
+		return nil, errors.New("read over cache bound")
+	}
+	return b, nil
 }
 func (f *fakeCacheHost) WriteShare(path string, b []byte) error {
 	if f.failWrites[path] {
@@ -266,6 +276,52 @@ func TestCacheInvalidatePublishFailureIsHonest(t *testing.T) {
 	}
 	if rows := cacheHdrsFor("INBOX"); len(rows) != 1 {
 		t.Fatalf("failed invalidation lost rows in memory image %+v", rows)
+	}
+}
+
+func TestCacheInvalidateUnreadableFileNeverClaimsDrop(t *testing.T) {
+	f := swapCache(t)
+	hdrs := "INBOX\t1\tAlice\tgate hello\tWed\n"
+	f.unreadable = map[string]bool{f.dir + "/HDRS": true}
+	f.put("HDRS", hdrs)
+	f.put("BODIES", "@INBOX\t1\t1\ttext/plain\t4\nbody\n")
+	lines := captureSay(t)
+	cacheInvalidateBox("INBOX")
+	out := lines()
+	if strings.Contains(out, "cache-drop INBOX") {
+		t.Fatalf("cache-drop claimed while HDRS was never read:\n%s", out)
+	}
+	if !strings.Contains(out, "cache-fail "+f.dir+"/HDRS forced read failure") {
+		t.Fatalf("read failure did not name itself:\n%s", out)
+	}
+	if got := f.get("HDRS"); got != hdrs {
+		t.Fatalf("unreadable HDRS changed %q", got)
+	}
+	if strings.Contains(f.get("BODIES"), "@INBOX") {
+		t.Fatalf("readable BODIES rows survived best-effort invalidation %q", f.get("BODIES"))
+	}
+}
+
+func TestCacheInvalidateAbsentFilesStillClaimsDrop(t *testing.T) {
+	swapCache(t)
+	lines := captureSay(t)
+	cacheInvalidateBox("INBOX")
+	if out := lines(); !strings.Contains(out, "cache-drop INBOX") {
+		t.Fatalf("absent cache files treated as unreadable:\n%s", out)
+	}
+}
+
+func TestCacheInvalidateOverlargeFileNeverClaimsDrop(t *testing.T) {
+	f := swapCache(t)
+	f.put("HDRS", strings.Repeat("x", cacheFileMax+1))
+	lines := captureSay(t)
+	cacheInvalidateBox("INBOX")
+	out := lines()
+	if strings.Contains(out, "cache-drop INBOX") {
+		t.Fatalf("cache-drop claimed before an overlarge HDRS was proven read:\n%s", out)
+	}
+	if !strings.Contains(out, "cache-fail "+f.dir+"/HDRS read over cache bound") {
+		t.Fatalf("overlarge read did not name itself:\n%s", out)
 	}
 }
 

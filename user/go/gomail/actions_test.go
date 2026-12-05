@@ -440,6 +440,32 @@ func TestAppendContinuationAndTaggedFreeText(t *testing.T) {
 	}
 }
 
+func TestAppendUntaggedStatusCurlyTailBeforeContinuation(t *testing.T) {
+	msg := []byte("From: gate@fixture.local\r\n\r\nhello\r\n")
+	script := "* OK still here {4}\r\n+ go\r\na1 OK Append completed\r\n"
+	c, fc := newScriptedIMAP(script)
+	if err := c.appendMessage("Drafts", []string{"\\Draft"}, msg); err != nil {
+		t.Fatalf("append after untagged status free text: %v", err)
+	}
+	want := "a1 APPEND \"Drafts\" (\\Draft) {" + itoa(int64(len(msg))) + "}\r\n" + string(msg) + "\r\n"
+	if allWrites(fc) != want {
+		t.Fatalf("append write\n%q\nwant\n%q", allWrites(fc), want)
+	}
+}
+
+func TestAppendContinuationToleratesStructuredLiteral(t *testing.T) {
+	msg := []byte("From: gate@fixture.local\r\n\r\nhello\r\n")
+	script := "* LIST (\\HasNoChildren) \"/\" {5}\r\nINBOX\r\n+ go\r\na1 OK Append completed\r\n"
+	c, fc := newScriptedIMAP(script)
+	if err := c.appendMessage("Drafts", []string{"\\Draft"}, msg); err != nil {
+		t.Fatalf("append after structured untagged literal: %v", err)
+	}
+	want := "a1 APPEND \"Drafts\" (\\Draft) {" + itoa(int64(len(msg))) + "}\r\n" + string(msg) + "\r\n"
+	if allWrites(fc) != want {
+		t.Fatalf("append write\n%q\nwant\n%q", allWrites(fc), want)
+	}
+}
+
 func TestCapabilityAndUIDFixedStringsCaseInsensitive(t *testing.T) {
 	script := "* OK fixture ready\r\n" +
 		"a1 OK Login completed\r\n" +
