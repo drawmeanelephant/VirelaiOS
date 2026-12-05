@@ -455,6 +455,152 @@ it is, not like a background dialog:
   armed marker, a Grant press answers post-arm, and presses off the
   buttons reach neither rail nor app.
 
+**#4098 amendment (2026-12-21, #4098 — store v2: measured capacity,
+additive metadata, rotation generation, paged read).** The 8-entry bound
+was below the observed desk census: `tools/session.sh` provisions six rows
+(`vsock-ctl`, `os-update`, two `agent-hmac` rows, `assist-hmac`, and
+`host-int`), and the in-tree consumers add `net-hmac`, `flint-remote`,
+`agent-sign`, `httpd-admin`, one `mail-<user>`, and one `irc-<acct>` row —
+12 rows in one plausible session. The store bound is therefore
+`max_secret_entries = 24` (the observed 12-row census with 2× headroom),
+not an unbounded table and not a round-number guess. The measured kernel
+`.bss` price of the v2 store, paged scratch, dedicated legacy DMA lanes,
+and its transport lifetime ledger is **142,088 bytes** (13,878,600 before,
+14,020,688 after, both measured by `tools/verify-bss-budget.sh` on the same
+host); the 15 MiB ceiling still passes with 1,707,952 bytes remaining.
+
+The file schema remains `#v1`; there is no header bump because host
+readers correctly refuse any other first line. The frozen v1 row is
+`key<TAB>uid<TAB>value[<TAB>apps]`. Store v2 may append only trailing
+optional fields, in order: `<TAB>generation[<TAB>class]`. `generation` is
+a decimal u64 beginning at 1 and minted from the store-wide watermark; `class` is `boot` or the reserved spelling
+`sealed`. Because the fields are positional, a v2 trailer on an unbound
+row carries an empty fourth field as the explicit no-binding placeholder
+(for example `name<TAB>1000<TAB>value<TAB><TAB>2`). A reader written for
+the v1 shape can continue to consume the leading key/uid/value/apps fields
+when it ignores trailing fields, and v1 parsers that skip malformed lines
+skip the control line; the in-tree host readers have those shapes. The
+supported byte-identical compatibility guarantee is narrower: canonical LF,
+well-formed input using only v1 fields round-trips byte-identically. CRLF
+input, non-canonical uid spelling, missing final newlines and malformed rows
+are accepted or skipped according to the parser but are not promised
+byte-preserving. Malformed
+trailers are skipped like malformed v1 lines. `boot` is today's plaintext
+share row. `sealed` is grammar reservation only in the store-v2 card: it has no
+plaintext home, is unavailable by name, and is not accepted through slot
+96; the sealed-home follow-on owns making it loadable from the sealed `/disk` keychain.
+
+A row's generation is kernel-owned metadata, never a slot-96 input. It is
+exposed in the v2 slot-70 record so a holder can compare-and-rotate. A
+landed write that changes the value or its effective binding mints a fresh
+generation from one store-wide, non-reusable watermark; rewriting identical
+bytes and binding does not. The watermark is carried in the optional
+comment-shaped control line `#generation<TAB>u64`, which v1 parsers skip as
+malformed input. A generation is never reset by deletion or re-provisioning;
+watermark exhaustion refuses further mutations with `ENOSPC` rather than
+recycling an identity. Slot 96 gains two unprivileged staging ops in the
+existing op space: op 6 `rotate` carries the expected generation in `arg`
+plus the ordinary replacement line, and op 7 `revoke` carries the expected
+generation plus exactly `key<TAB>uid`. Both are only asks — the existing
+seat `commit`/`drop` gesture remains the consent. Staging refuses an
+already-stale generation immediately, and `commit` compares again when the
+gesture lands because the row may rotate while consent stands. `EAGAIN` is
+the stale-generation refusal, `ENOENT` the unknown-row refusal; neither is
+silently serviced. The LIST marshal gives revocation the explicit `revoke` mode so the seat
+consents to deletion by name; rotation remains `replace`. Revocation removes
+the row; re-provisioning is a new operator or consent-gated provisioning act.
+A commit that finds the conditional row missing, stale, binding-changed, or
+no longer visible to its asker retires the ask as refused rather than asking
+for an impossible grant repeatedly.
+
+
+Persistence is publication through the secret-class `SECRETS.TXT~` staging
+file: write, fsync, then one atomic backend replacement of `SECRETS.TXT`.
+The staging path is registered secret-class at boot as well as at publication
+time, so crash or uncertainty residue never reboots into the default readable
+host-file policy. The live file is never truncated in place.
+
+The staging write is itself a composite transaction, not one fenced mutation:
+OPEN/create, TRUNCATE, every WRITE, FSYNC, and CLOSE can each complete after
+its synchronous transport wait fails. Publication therefore brackets the
+whole sequence in a backend mutation-completion fence (the legacy lane lease
+range or the FUSE unique range). A staging/write refusal is a complete
+negative outcome only after every mutating leg in that range is quiescent;
+while any leg may still complete late, the fixed staging object is neither
+rewritten nor renamed, a digest-identical retry remains uncertain, and a
+divergent image is refused before submission. Once the fence is reaped a
+failed write is `unpublished`; the secret-class residue is left for the next
+quiesced write rather than deleted by another unfenced mutation. The same
+quiescence rule applies before a successful write's close may be treated as
+part of a renameable image.
+
+A pre-send replacement refusal or a well-formed replacement host error is a
+complete negative outcome: it leaves the previously published bytes intact
+and rolls the in-memory mutation back in its original order. Even a
+successful replacement is not commitment by itself, because success proves
+only that some staging bytes were renamed. Commitment requires byte-exact
+live read-back of the intended image after the write fence is quiescent;
+mismatch or read-back uncertainty enters the same possibly-committed
+reconciliation path as transport uncertainty. A transport failure after the
+replacement was submitted likewise has an unknown commit outcome (ADR 0007):
+the mutation may already be executing or committed at the host. Neither
+virtio transport offers cancellation, fencing, or duplicate suppression for
+a client retry, so positive byte-exact read-back is outcome evidence but is
+not quiescence evidence. The store therefore keeps the length, SHA-256
+identity, and backend completion lease of the uncertain image. While that
+lease is unquiesced it submits no second rename and does not rewrite the
+staging object: a digest-identical retry waits, and a divergent image is
+refused before submission (a proven-negative outcome for that newer
+mutation). Only the backend's used-ring/lane completion is the quiescence
+point. After it is reaped, positive live read-back clears the ledger;
+otherwise a digest-identical retry may publish the same image as the first
+post-quiescence attempt. RAM keeps an uncertain mutation rather than
+resurrecting the old row, the consent ask stays pending, and retrying it
+publishes the already-applied state instead of rotating or revoking a second
+time. The backend replacement is atomic but is not a directory-fsync
+multi-file crash transaction. Duplicate legacy rows keep the pre-v2 merge
+rule: when a later row omits `apps`, the earlier binding is preserved rather
+than widening the credential to uid scope.
+
+Slot-96 write input is exactly one physical row: CR and LF are rejected at
+the syscall boundary for the legacy ask/set ops and both conditional ops, so
+no consented field can inject another store row or mint metadata after
+reload. Transient kernel plaintext copies are wiped on success and fault
+paths; overwriting a shorter value clears the old value's tail.
+
+Transport copies are part of that plaintext lifetime. The legacy file
+channel's module-global request and reply arrays are CPU-only assembly/decode
+staging, never virtio descriptor targets. Each posted legacy exchange copies
+the request into one of two dedicated DMA lanes and copies a completed reply
+back out; a timed-out lane is retired while an already-dequeued host operation
+may still read or write it, the read-only retry uses the other lane, and the
+lane is wiped only when its used-ring completion is reaped. Wiping the shared
+CPU reply after copy-out is therefore safe: no late host completion can
+repopulate it. The VirtioFS backend erases the exact plaintext span in its
+write-stack input, erases an encoded FUSE_WRITE lane request as soon as the
+device completes it, and erases FUSE_READ lane replies after the synchronous
+consumer or streaming pipeline copies them; a failed streaming read abandons
+its sibling lanes through the same completion contract. A timed-out lane is
+not wiped while the device may still write it; when its late completion is
+reaped, the lane is wiped before reuse, and device reset wipes the whole lane
+storage. The older borrowed-buffer `read`/`read_result` compatibility slices
+cannot be erased while still honoring their borrow after return; they are not
+used by the secret store or another plaintext consumer, and secret I/O must
+use caller-owned `read_chunk`/`read_at_into` plus the write paths above. The
+Go caller erases its paged LIST scratch after decode, including
+malformed-framing exits.
+
+The refusal vocabulary is explicit: `EINVAL` malformed input, reserved
+class input, a non-process caller, or a short fixed page; `ENOENT` unknown
+row/ask (and no more rows in list iteration); `EAGAIN` stale generation;
+`ENOSPC` the 24-entry store or 4-ask queue; `EACCES` consent authority or
+the writer-named binding rule; `EIO` persistence failure (a proven-negative
+publication rolls the mutation back in memory; an ambiguous publication keeps
+it as possibly committed and leaves a consent retry pending); `EFAULT` bad
+caller memory. Slot 70 and slot 96 remain outside strace, and generation
+or class metadata does not change the never-logged contract: names and
+metadata may be handled, values may not.
+
 **M113a note (2026-10-16, #2417 — ADR 0054):** `GRANTS.TXT` joins the
 secret class as the second member. Its contents are policy, not a secret —
 the class is taken for *integrity*: secret-class-by-construction is the

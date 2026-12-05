@@ -93,6 +93,10 @@ func TestSecretAskParseAndRefusalMarker(t *testing.T) {
 	if !ok || !a.replaces || a.apps != "" {
 		t.Fatalf("replace line: ok=%v ask=%+v", ok, a)
 	}
+	a, ok = parseSecretAskLine("3\t41\t1000\tA.ELF\tk\trevoke")
+	if !ok || !a.revokes || a.replaces {
+		t.Fatalf("revoke line: ok=%v ask=%+v", ok, a)
+	}
 	for _, bad := range []string{"", "1\t2\t3", "x\t41\t1000\tA\tk", "1\t41\tx\tA\tk", "1\t41\t1000\t\tk",
 		"1\t41\t1000\tA.ELF\tk\tbogus", "1\t41\t1000\tA.ELF\tk"} {
 		if _, ok := parseSecretAskLine(bad); ok {
@@ -450,5 +454,30 @@ func TestSecretAskA11yNodes(t *testing.T) {
 	out = seatA11yOutline()
 	if out[4].State != appkit.StateSelected || out[5].State != 0 {
 		t.Fatalf("armed outline = %+v %+v", out[4], out[5])
+	}
+}
+
+// Revocation consent is explicit in both the machine marker and the seat's
+// accessibility text: a delete never poses as a store/replace write.
+func TestSecretAskRevokeConsentText(t *testing.T) {
+	resetSeatForTest(t)
+	defer saveA11yState()()
+	var commitID, dropID uint32
+	var log []string
+	oldLog := secretLog
+	secretLog = func(s string) { log = append(log, s) }
+	t.Cleanup(func() { secretLog = oldLog })
+	stubSecretWindow(t)
+	stubOneAsk(t, "7\t41\t1000\tGOMAIL.ELF\tmail\trevoke", &commitID, &dropID)
+	pollSecretAsks()
+	if !secretAskModal.open || !secretAskModal.revokes {
+		t.Fatalf("modal open=%v revokes=%v", secretAskModal.open, secretAskModal.revokes)
+	}
+	if len(log) == 0 || log[len(log)-1] != MarkerSecretAsk+"GOMAIL.ELF key=mail revoke" {
+		t.Fatalf("revoke marker: %v", log)
+	}
+	out := seatA11yOutline()
+	if len(out) < 2 || out[1].Name != "GOMAIL.ELF wants to REVOKE mail" {
+		t.Fatalf("revoke a11y text = %+v", out)
 	}
 }

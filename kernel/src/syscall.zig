@@ -2557,9 +2557,22 @@ fn handle_file_mode(args: Args, _: *exceptions.VectorFrame) u64 {
 /// provisioning half — staging asks, never direct writes (ADR 0024
 /// D8 amendment). The handler and its results are excluded from strace in
 /// `dispatch`/`maybe_trace` (never-logged contract).
+/// M223a (#4098): slot-70 version negotiation follows ADR 0047's high-bit
+/// pattern. Bits 63..56 request the row version (0/1 = the frozen legacy
+/// stream, >=2 = v2); bits 55..48 carry the zero-based v2 page; the low 48
+/// bits remain the byte capacity. Real legacy lengths are far below 2^48,
+/// so an untagged caller can never select the new shape by accident. An old
+/// kernel simply sees a very large length and answers the legacy first page,
+/// which the self-describing v2 reader detects and decodes as v1.
+const secret_ver_shift: u6 = 56;
+const secret_page_shift: u6 = 48;
+const secret_len_mask: u64 = (@as(u64, 1) << secret_page_shift) - 1;
+
 fn handle_secret_get(args: Args, _: *exceptions.VectorFrame) u64 {
     const address = args[0];
-    const buf_len = args[1];
+    const ver_req = args[1] >> secret_ver_shift;
+    const page: usize = @intCast((args[1] >> secret_page_shift) & 0xff);
+    const buf_len = args[1] & secret_len_mask;
     const pid = process.find_by_task(scheduler.current_id()) orelse return error_result(.einval);
     const info = process.info(pid) orelse return error_result(.einval);
     // M97g (#2083): app-bound entries are served only when the caller's
@@ -2567,10 +2580,28 @@ fn handle_secret_get(args: Args, _: *exceptions.VectorFrame) u64 {
     // operator-provisioned (`uid_system`-owned) file — a bare uid match is
     // vacuous across EL0 apps and a bare name is forgeable.
     const reader = secret.Reader{ .uid = info.uid, .image = info.name };
-    const needed = secret.count_for(reader) * secret.record_bytes;
+    if (ver_req >= secret.record_version_v2) {
+        // One v2 page is fixed-size by contract. Requiring the full page
+        // keeps page arithmetic unambiguous; the Go reader owns the small
+        // scratch and copies into whatever destination shape its caller
+        // supplied.
+        if (buf_len < secret.page_records * secret.record_bytes_v2) return error_result(.einval);
+        var recs: [secret.page_records]secret.SecretRecordV2 = undefined;
+        defer secret.wipeBytes(std.mem.asBytes(&recs));
+        defer secret.wipeBytes(secret_scratch[0..]);
+        const n = secret.records_page_for(reader, page, &recs);
+        if (n == 0) return 0;
+        const take = n * secret.record_bytes_v2;
+        @memcpy(secret_scratch[0..take], std.mem.asBytes(&recs)[0..take]);
+        if (uaccess.copy_out(address, secret_scratch[0..take], take) != .ok) return error_result(.efault);
+        return @intCast(take);
+    }
+    const needed = @min(secret.count_for(reader), secret.page_records) * secret.record_bytes;
     if (buf_len < needed) return error_result(.einval);
     if (needed == 0) return 0;
     var recs: [secret.max_secret_entries]secret.SecretRecord = undefined;
+    defer secret.wipeBytes(std.mem.asBytes(&recs));
+    defer secret.wipeBytes(secret_scratch[0..]);
     const n = secret.records_for(reader, &recs);
     const take = n * secret.record_bytes;
     // Marshal the fixed records into BSS scratch, then copy out through
@@ -2589,6 +2620,7 @@ fn secret_set_result(r: secret.CommitResult) u64 {
         .eacces => error_result(.eacces),
         .einval => error_result(.einval),
         .eio => error_result(.eio),
+        .eagain => error_result(.eagain),
     };
 }
 
@@ -2603,11 +2635,12 @@ fn secret_set_result(r: secret.CommitResult) u64 {
 ///   — nothing reaches the store until a seat gesture lands it. Returns
 ///   the ask id (≥1); `EINVAL` for a malformed/oversized line, a
 ///   mismatched uid or a non-process caller; `ENOSPC` at the 4-ask cap;
-///   `EFAULT` for a bad pointer.
+///   `EFAULT` for a bad pointer. CR/LF are rejected: one op is exactly one
+///   physical row.
 ///
 ///   op 1 `list` — seat-or-CAP_PROC_ADMIN (`grant_admin_authorized`
 ///   shape): marshal the `arg`-th pending ask as
-///   `id\tpid\tuid\timage\tkey[\tapps]` into `ptr/len` — names and
+///   `id\tpid\tuid\timage\tkey\tmode[\tapps]` into `ptr/len` — names and
 ///   policy only, never the value. Returns the byte count; `ENOENT`
 ///   past the last pending row (iterate like grant-admin op 0).
 ///
@@ -2615,14 +2648,14 @@ fn secret_set_result(r: secret.CommitResult) u64 {
 ///   the store and persist `SECRETS.TXT`. 0 on success; `ENOENT` for an
 ///   unknown or already-answered id (a dead asker's row is reaped);
 ///   `EACCES` when the row's apps allowlist names the WRITER's image
-///   (the D11 analog); `ENOSPC` at the 8-entry store cap; `EIO` when
+///   (the D11 analog); `ENOSPC` at the measured store cap; `EIO` when
 ///   the persist failed — the ask stays pending so the seat may retry.
 ///
 ///   op 3 `drop` — the decline gesture: retire ask `arg` without a
 ///   store write. 0 / `ENOENT` like `commit`.
 ///
 ///   op 4 `status` — UNPRIVILEGED, own asks only: `secret.ask_pending` /
-///   `ask_committed` / `ask_dropped`. A terminal verdict is CONSUMED on
+///   `ask_committed` / `ask_dropped` / `ask_refused`. A terminal verdict is CONSUMED on
 ///   read — the row retires with the answer, so the 4-ask table is not
 ///   consume-once per boot (#3406). `ENOENT` when the id is not the
 ///   caller's or was already read (an ask's existence is not broadcast).
@@ -2631,21 +2664,40 @@ fn secret_set_result(r: secret.CommitResult) u64 {
 ///   machine asker) — the same line grammar, writer-name refusal and
 ///   persist as `commit`.
 ///
+///   op 6 `rotate` — UNPRIVILEGED staging like `ask`: `arg` is the
+///   expected generation and the line is the replacement v1 write shape.
+///   The comparison happens when `commit` lands; a stale holder is
+///   `EAGAIN`, an unknown row `ENOENT`.
+///
+///   op 7 `revoke` — UNPRIVILEGED staging like `ask`: `arg` is the
+///   expected generation and the line is exactly `key<TAB>uid`; commit
+///   removes the row only while the generation still matches.
+///
 /// Like slot 70 the whole call is excluded from strace — an arg can
 /// carry a secret value (never-logged contract).
 fn handle_secret_set(args: Args, _: *exceptions.VectorFrame) u64 {
     const pid = process.find_by_task(scheduler.current_id()) orelse return error_result(.einval);
     switch (args[0]) {
-        secret.op_ask => {
+        secret.op_ask, secret.op_rotate, secret.op_revoke => {
             const info = process.info(pid) orelse return error_result(.einval);
             const len: usize = @intCast(args[3]);
             if (len == 0 or len > secret.ask_line_max) return error_result(.einval);
+            defer secret.wipeBytes(secret_set_scratch[0..]);
             if (uaccess.copy_in(secret_set_scratch[0..len], args[2], len) != .ok) return error_result(.efault);
-            return switch (secret.ask(pid, info.uid, info.name, secret_set_scratch[0..len])) {
+            const line = secret_set_scratch[0..len];
+            if (!secret.validWriteLine(line)) return error_result(.einval);
+            const staged = switch (args[0]) {
+                secret.op_ask => secret.ask(pid, info.uid, info.name, line),
+                secret.op_rotate => secret.rotate_ask(pid, info.uid, info.name, args[1], line),
+                else => secret.revoke_ask(pid, info.uid, info.name, args[1], line),
+            };
+            return switch (staged) {
                 .id => |id| id,
                 .err => |e| switch (e) {
                     .invalid => error_result(.einval),
                     .table_full => error_result(.enospc),
+                    .enoent => error_result(.enoent),
+                    .eagain => error_result(.eagain),
                 },
             };
         },
@@ -2676,8 +2728,11 @@ fn handle_secret_set(args: Args, _: *exceptions.VectorFrame) u64 {
             const info = process.info(pid) orelse return error_result(.einval);
             const len: usize = @intCast(args[3]);
             if (len == 0 or len > secret.ask_line_max) return error_result(.einval);
+            defer secret.wipeBytes(secret_set_scratch[0..]);
             if (uaccess.copy_in(secret_set_scratch[0..len], args[2], len) != .ok) return error_result(.efault);
-            return secret_set_result(secret.set_direct(info.name, secret_set_scratch[0..len]));
+            const line = secret_set_scratch[0..len];
+            if (!secret.validWriteLine(line)) return error_result(.einval);
+            return secret_set_result(secret.set_direct(info.name, line));
         },
         else => return error_result(.einval),
     }
@@ -6458,4 +6513,70 @@ test "M217b (#4032): audit read refuses unauthorized caller then serves authoriz
     try std.testing.expectEqual(@as(u64, 1), std.mem.readInt(u64, out[32..40], .little));
     const record = try audit_envelope.decode(out[audit_read_header_bytes..][0..audit_journal.record_bytes]);
     try std.testing.expect(record.plane == .lifecycle and record.object_kind == .process and record.verb == .create);
+}
+
+test "secret: the legacy-shaped 864-byte slot-70 request keeps eight rows" {
+    userspace.init();
+    init(io_test_writer);
+    _ = scheduler.init();
+    _ = scheduler.register_worker(0x2000);
+    _ = scheduler.register_user(0x3000, 0);
+    scheduler.start();
+    trust.init();
+    secret.init();
+    defer secret.init();
+    defer trust.init();
+    var frame: exceptions.VectorFrame = @splat(0);
+    try std.testing.expect(scheduler.yield_current());
+    defer set_user_regions(.{ .base = 0, .len = 0 }, .{ .base = 0, .len = 0 });
+
+    try std.testing.expectEqual(secret.LoadResult.ok, secret.parse("#v1\nk0\t1000\tv\nk1\t1000\tv\nk2\t1000\tv\nk3\t1000\tv\nk4\t1000\tv\nk5\t1000\tv\nk6\t1000\tv\nk7\t1000\tv\nk8\t1000\tv\n"));
+    var dst: [secret.page_records * secret.record_bytes]u8 = undefined;
+    @memset(&dst, 0);
+    set_user_regions(.{ .base = 0, .len = 0 }, .{ .base = @intFromPtr(&dst), .len = dst.len });
+    try std.testing.expectEqual(error_result(.einval), handle_secret_get(.{ @intFromPtr(&dst), dst.len - 1, 0, 0, 0, 0 }, &frame));
+    try std.testing.expectEqual(@as(u64, dst.len), handle_secret_get(.{ @intFromPtr(&dst), dst.len, 0, 0, 0, 0 }, &frame));
+    const row7 = dst[7 * secret.record_bytes ..][0..secret.record_bytes];
+    try std.testing.expectEqual(@as(u32, 2), std.mem.readInt(u32, row7[4..8], .little));
+    try std.testing.expectEqualSlices(u8, "k7", row7[12..14]);
+}
+
+test "secret: slot-96 rejects physical row delimiters and wipes input scratch" {
+    userspace.init();
+    init(io_test_writer);
+    _ = scheduler.init();
+    _ = scheduler.register_worker(0x2000);
+    _ = scheduler.register_user(0x3000, 0);
+    scheduler.start();
+    secret.init();
+    defer secret.init();
+    var frame: exceptions.VectorFrame = @splat(0);
+    try std.testing.expect(scheduler.yield_current());
+    defer set_user_regions(.{ .base = 0, .len = 0 }, .{ .base = 0, .len = 0 });
+
+    var bad = "k\t1000\tv\ninjected\t1000\tv".*;
+    var good = "k\t1000\tv".*;
+    set_user_regions(.{ .base = @intFromPtr(&bad), .len = @max(bad.len, good.len) }, .{ .base = 0, .len = 0 });
+    try std.testing.expectEqual(error_result(.einval), handle_secret_set(.{ secret.op_ask, 0, @intFromPtr(&bad), bad.len, 0, 0 }, &frame));
+    const staged = handle_secret_set(.{ secret.op_ask, 0, @intFromPtr(&good), good.len, 0, 0 }, &frame);
+    try std.testing.expect(staged >= 1);
+    for (secret_set_scratch) |b| try std.testing.expectEqual(@as(u8, 0), b);
+}
+
+test "secret: v2 EFAULT clears the shared plaintext scratch" {
+    userspace.init();
+    init(io_test_writer);
+    _ = scheduler.init();
+    _ = scheduler.register_worker(0x2000);
+    _ = scheduler.register_user(0x3000, 0);
+    scheduler.start();
+    secret.init();
+    defer secret.init();
+    var frame: exceptions.VectorFrame = @splat(0);
+    try std.testing.expect(scheduler.yield_current());
+    try std.testing.expectEqual(secret.LoadResult.ok, secret.parse("#v1\nk\t1000\tv\n"));
+    const control = (@as(u64, secret.record_version_v2) << secret_ver_shift) |
+        (secret.page_records * secret.record_bytes_v2);
+    try std.testing.expectEqual(error_result(.efault), handle_secret_get(.{ uaccess.diagnostic_unmapped, control, 0, 0, 0, 0 }, &frame));
+    for (secret_scratch) |b| try std.testing.expectEqual(@as(u8, 0), b);
 }
