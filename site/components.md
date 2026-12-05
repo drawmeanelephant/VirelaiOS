@@ -46,7 +46,7 @@ All of them additionally answer to the schema-v2 manifest grammar
 | [[apps/gosnap|Snapshots]] | app | GOSNAP.ELF | appver 1, ver 1.0.0 | #3308 | 2026-10-24 | tools/gate/specs/go-snap.spec | shipped |
 | [[apps/goassist|Assistant]] | app | GOASSIST.ELF | appver 2, ver 1.0.0 | #3145 | 2026-10-22 | tools/gate/specs/go-assist.spec | shipped |
 | [[apps/gosheet|Sheet]] | app | GOSHEET.ELF | appver 2, ver 1.0.0 | #2915 | 2026-10-21 | tools/gate/specs/go-sheet.spec | shipped |
-| [[apps/goreader|Reader]] | app | GOREADER.ELF | appver 2, ver 1.0.0 | #3244 | 2026-10-23 | tools/gate/specs/go-reader.spec | shipped |
+| [[apps/goreader|Reader]] | app | GOREADER.ELF | appver 2, ver 1.1.0 | #4106 | 2026-12-04 | tools/gate/specs/go-reader.spec | shipped |
 | [[apps/goclock|Clock]] | app | GOCLOCK.ELF | appver 1, ver 1.1.0 | #3254 | 2026-10-23 | tools/gate/specs/go-clock.spec | shipped |
 | [[apps/gomine|Mines]] | app | GOMINE.ELF | appver 2, ver 1.0.0 | #2918 | 2026-10-21 | tools/gate/specs/go-games.spec | shipped |
 | [[apps/gosol|Solitaire]] | app | GOSOL.ELF | appver 2, ver 1.0.0 | #2918 | 2026-10-21 | tools/gate/specs/go-games.spec | shipped |
@@ -243,7 +243,7 @@ to where one exists.
 | pcm | lib | — | ver 1.0.0 | ADR 0046 | shipped |
 | pdf | lib | — | ver 1.0.0 | ADR 0040 | shipped |
 | pdfproof | lib | — | ver 1.0.0 | ADR 0040 | fixture |
-| pdfwrite | lib | — | ver 1.0.0 | ADR 0040 | shipped |
+| pdfwrite | lib | — | ver 1.1.0 | ADR 0040 | shipped |
 | printq | lib | — | ver 1.0.0 | ADR 0051 | shipped |
 | prof | lib | — | ver 1.0.0 | — | shipped |
 | rfb | lib | — | ver 1.0.0 | ADR 0045 | shipped |
