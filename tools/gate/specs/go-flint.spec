@@ -849,10 +849,10 @@ open(os.path.join(mixed_share, "FLINTJ", "35.SH"), "w", encoding="utf-8").write(
 )
 
 # ---- M101a (#2313): host flintd for the hermetic --net sync runs ------------
-# flintd is not built in this repo: locate a sibling checkout
-# (FLINT_SERVER_DIR env override, then ../flint-server — the GO_FORK_DIR
-# recovery pattern), zig-build it, seed a store with the pinned sig-vector
-# stream, and serve it with --auth-key for runs 11-12.
+# flintd is not built in this repo: the resolver verifies the pinned sibling
+# checkout (FLINT_SERVER_DIR env override, then ../flint-server), exports that
+# commit into this run's isolated tree, zig-builds it there, seeds a store
+# with the pinned sig-vector stream, and serves it with --auth-key for runs 11-12.
 sys.path.insert(0, os.path.join(os.getcwd(), "tools", "lib"))
 import oracle
 flint_server = oracle.resolve_or_exit("flint-server")
@@ -934,7 +934,7 @@ PINNED_FLINT_SERVER_REV3 = "4ce827e969224f8f2265b0d3d72fd21efae3a402"
 rev3_root = os.path.join(run, "flint-server-r3")
 os.makedirs(rev3_root, exist_ok=True)
 rev3_archive = subprocess.check_output(
-    ["git", "-C", flint_server_dir, "archive", PINNED_FLINT_SERVER_REV3])
+    ["git", "-C", str(flint_server.source_root), "archive", PINNED_FLINT_SERVER_REV3])
 subprocess.run(["tar", "-x", "-C", rev3_root], input=rev3_archive, check=True)
 rev3_specrev = open(os.path.join(rev3_root, "SPECREV"), encoding="utf-8").read().strip()
 if rev3_specrev != "3":

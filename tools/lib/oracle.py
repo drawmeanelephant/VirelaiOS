@@ -7,6 +7,15 @@ a gate is evidence only when the host operator prepared the exact pinned,
 clean checkout beforehand. Missing, drifted, or dirty input is a blocked
 prerequisite with the recovery command printed for the operator to run
 outside the gate.
+
+The checkout is evidence of provenance, never build input. After validating
+that the oracle path is the checkout's real worktree top level, that HEAD is
+the pin, and that no index flag can hide tracked dirt, the resolver exports
+`git archive <pin>` into a fresh per-resolution directory and builds there.
+Gate runs place that directory under their private RUN_DIR; direct callers
+get a TemporaryDirectory whose lifetime is owned by the returned object.
+Ignored or stale build products in the source checkout therefore cannot
+enter the artifact, and concurrent resolutions never share a build tree.
 """
 
 import csv
@@ -15,6 +24,7 @@ from pathlib import Path
 import shlex
 import subprocess
 import sys
+import tempfile
 
 
 BLOCKED_RC = 3
@@ -55,11 +65,22 @@ class OraclePin:
 
 
 class ResolvedOracle:
-    def __init__(self, pin, root, revision):
+    def __init__(self, pin, root, revision, source_root, scratch=None):
         self.pin = pin
         self.root = root
         self.revision = revision
+        self.source_root = source_root
         self.artifact = root / pin.artifact
+        self._scratch = scratch
+
+    def close(self):
+        scratch = self._scratch
+        self._scratch = None
+        if scratch is not None:
+            scratch.cleanup()
+
+    def __del__(self):
+        self.close()
 
 
 def default_table_path():
@@ -150,12 +171,135 @@ def _missing_or_not_git(pin, root, detail):
     return OracleBlocked(_format_blocked(pin, root, detail, remedy))
 
 
+def _require_worktree_top(pin, root):
+    top = _git(root, "rev-parse", "--show-toplevel")
+    if top.returncode != 0 or not top.stdout.strip():
+        raise OracleBlocked(_format_blocked(
+            pin, root,
+            "git rev-parse --show-toplevel failed: %s" % top.stderr.strip(),
+            ["git -C %s rev-parse --show-toplevel" % _quote(root)],
+        ))
+    actual = Path(top.stdout.strip()).resolve()
+    if actual != root:
+        raise _missing_or_not_git(
+            pin, root,
+            "not the worktree top-level (git top-level is %s)" % actual,
+        )
+
+
+def _reject_index_flags(pin, root):
+    listed = _git(root, "ls-files", "-v")
+    if listed.returncode != 0:
+        raise OracleBlocked(_format_blocked(
+            pin, root,
+            "git ls-files -v failed: %s" % listed.stderr.strip(),
+            ["git -C %s ls-files -v" % _quote(root)],
+        ))
+    flagged = []
+    for line in listed.stdout.splitlines():
+        if len(line) < 3:
+            continue
+        tag = line[0]
+        if tag == "S" or tag.islower():
+            flagged.append(line)
+    if not flagged:
+        return
+    sample = "\n".join("  " + line for line in flagged[:8])
+    if len(flagged) > 8:
+        sample += "\n  … %d more" % (len(flagged) - 8)
+    raise OracleBlocked(_format_blocked(
+        pin, root,
+        "checkout uses assume-unchanged/skip-worktree index flags "
+        "(%d path%s); clean state cannot be verified\n%s"
+        % (len(flagged), "" if len(flagged) == 1 else "s", sample),
+        [
+            "# preserve local work and clear the marked index bits outside the gate, then:",
+            "git -C %s ls-files -v" % _quote(root),
+            "git -C %s status --porcelain --untracked-files=all" % _quote(root),
+        ],
+    ))
+
+
+def _fresh_build_root(pin, environ):
+    run_dir = environ.get("RUN_DIR")
+    if run_dir:
+        base = Path(run_dir).expanduser().resolve() / "oracle-builds"
+        base.mkdir(parents=True, exist_ok=True)
+        return Path(tempfile.mkdtemp(prefix=pin.name + "-", dir=base)), None
+    scratch = tempfile.TemporaryDirectory(
+        prefix="virelai-oracle-%s-" % pin.name,
+        ignore_cleanup_errors=True,
+    )
+    return Path(scratch.name).resolve(), scratch
+
+
+def _export_pinned_tree(pin, root, build_root):
+    archive = subprocess.run(
+        ["git", "-C", str(root), "archive", pin.revision],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    if archive.returncode != 0:
+        detail = archive.stderr.decode(encoding="utf-8", errors="replace").strip()
+        raise OracleBlocked(_format_blocked(
+            pin, root,
+            "git archive of the pinned revision failed: %s" % detail,
+            [
+                "git -C %s fetch origin" % _quote(root),
+                "git -C %s rev-parse --verify %s" % (_quote(root), pin.revision),
+            ],
+        ))
+    extracted = subprocess.run(
+        ["tar", "-x", "-C", str(build_root)],
+        input=archive.stdout,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    if extracted.returncode != 0:
+        detail = extracted.stderr.decode(encoding="utf-8", errors="replace").strip()
+        raise OracleBlocked(_format_blocked(
+            pin, root,
+            "export of the pinned revision failed: tar exited %d: %s"
+            % (extracted.returncode, detail),
+            ["git -C %s archive %s" % (_quote(root), pin.revision)],
+        ))
+
+
+def _build_exported_oracle(pin, root, revision, build_root, scratch):
+    command = " ".join(pin.build)
+    try:
+        built = subprocess.run(pin.build, cwd=build_root)
+    except OSError as exc:
+        raise OracleBlocked(_format_blocked(
+            pin, root,
+            "build could not start: %s: %s" % (command, exc),
+            ["cd %s && %s" % (_quote(root), command)],
+        ))
+    if built.returncode != 0:
+        raise OracleBlocked(_format_blocked(
+            pin, root,
+            "build failed rc=%d: %s" % (built.returncode, command),
+            ["cd %s && %s" % (_quote(root), command)],
+        ))
+
+    artifact = build_root / pin.artifact
+    if not artifact.is_file():
+        raise OracleBlocked(_format_blocked(
+            pin, root,
+            "artifact missing after build: %s" % artifact,
+            ["cd %s && %s" % (_quote(root), command)],
+        ))
+    return ResolvedOracle(pin, build_root, revision, root, scratch)
+
+
 def resolve(name, repo_root=None, environ=None, pins_path=None):
     """Resolve, verify, build, and return the pinned oracle named `name`.
 
     Resolution order is the oracle's env var, then ../<name> relative to the
-    repository root. OracleBlocked carries the operator-visible remedy; it is
-    the caller's choice to turn that into the setup hook's blocked-prereq rc.
+    repository root. The returned `root` is the fresh exported build tree;
+    `source_root` is the operator's verified checkout. OracleBlocked carries
+    the operator-visible remedy; it is the caller's choice to turn that into
+    the setup hook's blocked-prereq rc.
     """
     repo_root = Path(repo_root).resolve() if repo_root is not None else default_repo_root()
     environ = os.environ if environ is None else environ
@@ -178,6 +322,7 @@ def resolve(name, repo_root=None, environ=None, pins_path=None):
         if inside.stderr.strip():
             detail += " (%s)" % inside.stderr.strip().splitlines()[0]
         raise _missing_or_not_git(pin, root, detail)
+    _require_worktree_top(pin, root)
 
     head = _git(root, "rev-parse", "HEAD")
     if head.returncode != 0:
@@ -196,6 +341,7 @@ def resolve(name, repo_root=None, environ=None, pins_path=None):
                 "git -C %s checkout %s" % (_quote(root), pin.revision),
             ],
         ))
+    _reject_index_flags(pin, root)
 
     status = _git(root, "status", "--porcelain", "--untracked-files=all")
     if status.returncode != 0:
@@ -220,30 +366,14 @@ def resolve(name, repo_root=None, environ=None, pins_path=None):
             ],
         ))
 
-    command = " ".join(pin.build)
+    build_root, scratch = _fresh_build_root(pin, environ)
     try:
-        built = subprocess.run(pin.build, cwd=root)
-    except OSError as exc:
-        raise OracleBlocked(_format_blocked(
-            pin, root,
-            "build could not start: %s: %s" % (command, exc),
-            ["cd %s && %s" % (_quote(root), command)],
-        ))
-    if built.returncode != 0:
-        raise OracleBlocked(_format_blocked(
-            pin, root,
-            "build failed rc=%d: %s" % (built.returncode, command),
-            ["cd %s && %s" % (_quote(root), command)],
-        ))
-
-    resolved = ResolvedOracle(pin, root, revision)
-    if not resolved.artifact.is_file():
-        raise OracleBlocked(_format_blocked(
-            pin, root,
-            "artifact missing after build: %s" % resolved.artifact,
-            ["cd %s && %s" % (_quote(root), command)],
-        ))
-    return resolved
+        _export_pinned_tree(pin, root, build_root)
+        return _build_exported_oracle(pin, root, revision, build_root, scratch)
+    except Exception:
+        if scratch is not None:
+            scratch.cleanup()
+        raise
 
 
 def blocked_rc(environ=None):

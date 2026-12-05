@@ -20,9 +20,9 @@
 # TITLEPIC→demo1 (the melt reserve-x18 fixed) → menu → E1M1: move, open
 # the exit door, fire, kill, and menu-quit to a clean task exit.
 #
-# Nothing GPL lands in this repo or image: the setup hook builds DOOM.ELF in
-# the sibling checkout ($DOOM_ENGINE_DIR or ../doom-engine), verifies the
-# shareware doom1.wad sha256, and stages both into the RUN share. The guest
+# Nothing GPL lands in this repo or image: the resolver exports the pinned
+# doom-engine commit into a fresh build tree, builds DOOM.ELF there, verifies
+# the shareware doom1.wad sha256, and stages both into the RUN share. The guest
 # resolves bare paths against /host, so `exec DOOM.ELF -iwad doom1.wad` is
 # the store-path equivalent the card asks for.
 #
@@ -75,7 +75,7 @@ rev = doom_engine.revision
 print("doom-engine: %s @ %s -> share (DOOM.ELF + doom1.wad)" % (engine, rev))
 
 # ---- M130e (#2622): the signed store release ----------------------------
-# `make release` in the sibling mints the signed `doom` stream (the
+# `make release` in that exported tree mints the signed `doom` stream (the
 # manifest pins THIS build's ELF sha — the engine build is not
 # bit-reproducible, so the release is regenerated per run like the acme
 # fixture was) plus the channel drop. doom-store-share is the fresh

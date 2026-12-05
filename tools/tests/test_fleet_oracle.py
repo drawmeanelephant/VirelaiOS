@@ -20,6 +20,12 @@ BUILD_COMMAND = (
     "Path('bin').mkdir(exist_ok=True); "
     "Path('bin/tool').write_text('built')\""
 )
+STALE_REUSE_BUILD_COMMAND = (
+    "python3 -c \"from pathlib import Path; "
+    "p=Path('bin/tool'); "
+    "p.parent.mkdir(exist_ok=True); "
+    "p.write_text('pinned') if not p.exists() else None\""
+)
 
 
 class TestFleetOracle(unittest.TestCase):
@@ -157,19 +163,92 @@ class TestFleetOracle(unittest.TestCase):
         pinned = self.make_checkout()
         self.write_table(pinned)
         resolved = self.resolve()
-        self.assertEqual(resolved.root, self.checkout.resolve())
+        self.assertEqual(resolved.source_root, self.checkout.resolve())
+        self.assertNotEqual(resolved.root, resolved.source_root)
         self.assertEqual(resolved.revision, pinned)
-        self.assertEqual(resolved.artifact, self.checkout.resolve() / "bin/tool")
+        self.assertEqual(resolved.artifact, resolved.root / "bin/tool")
         self.assertEqual(resolved.artifact.read_text(encoding="utf-8"), "built")
+        self.assertFalse((self.checkout / "bin/tool").exists())
         again = self.resolve()
         self.assertEqual(again.revision, pinned)
+        self.assertNotEqual(again.root, resolved.root)
 
     def test_env_var_override_wins_over_the_default_sibling_path(self):
         elsewhere = self.tmp / "elsewhere"
         pinned = self.make_checkout(elsewhere)
         self.write_table(pinned)
         resolved = self.resolve({"DEMO_ORACLE_DIR": str(elsewhere)})
-        self.assertEqual(resolved.root, elsewhere.resolve())
+        self.assertEqual(resolved.source_root, elsewhere.resolve())
+
+    def test_assume_unchanged_tracked_content_is_blocked(self):
+        pinned = self.make_checkout()
+        self.write_table(pinned)
+        (self.checkout / "README").write_text("tampered\n", encoding="utf-8")
+        self.git(self.checkout, "update-index", "--assume-unchanged", "README")
+        with self.assertRaises(oracle.OracleBlocked) as caught:
+            self.resolve()
+        message = str(caught.exception)
+        self.assertIn("index flags", message)
+        self.assertIn("README", message)
+
+    def test_skip_worktree_tracked_content_is_blocked(self):
+        pinned = self.make_checkout()
+        self.write_table(pinned)
+        (self.checkout / "README").write_text("tampered\n", encoding="utf-8")
+        self.git(self.checkout, "update-index", "--skip-worktree", "README")
+        with self.assertRaises(oracle.OracleBlocked) as caught:
+            self.resolve()
+        message = str(caught.exception)
+        self.assertIn("index flags", message)
+        self.assertIn("README", message)
+
+    def test_ignored_nested_directory_inside_a_clean_repo_is_not_an_oracle(self):
+        pinned = self.make_checkout()
+        self.write_table(pinned)
+        nested = self.checkout / "bin" / "fake-oracle"
+        nested.mkdir(parents=True)
+        with self.assertRaises(oracle.OracleBlocked) as caught:
+            self.resolve({"DEMO_ORACLE_DIR": str(nested)})
+        self.assertIn("worktree top-level", str(caught.exception))
+
+    def test_preexisting_ignored_artifact_never_enters_the_resolved_artifact(self):
+        pinned = self.make_checkout()
+        self.write_table(pinned, build=STALE_REUSE_BUILD_COMMAND)
+        (self.checkout / "bin").mkdir()
+        (self.checkout / "bin/tool").write_text("foreign", encoding="utf-8")
+        resolved = self.resolve()
+        self.assertEqual(resolved.artifact.read_text(encoding="utf-8"), "pinned")
+        self.assertEqual((self.checkout / "bin/tool").read_text(encoding="utf-8"), "foreign")
+
+    def test_run_scoped_build_roots_are_unique_across_resolutions(self):
+        pinned = self.make_checkout()
+        self.write_table(pinned)
+        run_dir = self.tmp / "run"
+        run_dir.mkdir()
+        first = self.resolve({"RUN_DIR": str(run_dir)})
+        second = self.resolve({"RUN_DIR": str(run_dir)})
+        self.assertNotEqual(first.root, second.root)
+        self.assertTrue(first.root.is_relative_to(run_dir.resolve()))
+        self.assertTrue(second.root.is_relative_to(run_dir.resolve()))
+
+    def test_symlinked_env_override_resolves_the_real_worktree_top(self):
+        elsewhere = self.tmp / "elsewhere"
+        pinned = self.make_checkout(elsewhere)
+        self.write_table(pinned)
+        link = self.tmp / "oracle-link"
+        link.symlink_to(elsewhere, target_is_directory=True)
+        resolved = self.resolve({"DEMO_ORACLE_DIR": str(link)})
+        self.assertEqual(resolved.source_root, elsewhere.resolve())
+        self.assertEqual(resolved.artifact.read_text(encoding="utf-8"), "built")
+
+    def test_linked_worktree_is_a_valid_oracle_root(self):
+        pinned = self.make_checkout()
+        self.write_table(pinned)
+        linked = self.tmp / "linked-oracle"
+        self.git(self.checkout, "worktree", "add", "--detach", str(linked), pinned)
+        resolved = self.resolve({"DEMO_ORACLE_DIR": str(linked)})
+        self.assertEqual(resolved.source_root, linked.resolve())
+        self.assertEqual(resolved.artifact.read_text(encoding="utf-8"), "built")
 
     def test_setup_boundary_prints_remedy_and_exits_with_blocked_prereq_rc(self):
         self.write_table("0" * 40)

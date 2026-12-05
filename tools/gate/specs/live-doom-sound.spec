@@ -6,9 +6,9 @@
 # decoded ds* lump rode real PCM bytes through the seat's counters. A second
 # soundless run proves the named refusals (no device, no music synth).
 #
-# Nothing GPL lands in this repo or image: the setup hook builds DOOM.ELF in
-# the sibling checkout ($DOOM_ENGINE_DIR or ../doom-engine), verifies the
-# shareware doom1.wad sha256, and stages both into the RUN share.
+# Nothing GPL lands in this repo or image: the resolver exports the pinned
+# doom-engine commit into a fresh build tree, builds DOOM.ELF there, verifies
+# the shareware doom1.wad sha256, and stages both into the RUN share.
 vgate_name live-doom-sound "M130d: DOOM sfx -> sys_audio; music refused by name"
 vgate_share arm
 vgate_runner_flags -Xswiftc -DSPIKE
