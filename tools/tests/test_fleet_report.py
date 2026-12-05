@@ -94,30 +94,105 @@ class TestFleetReport(unittest.TestCase):
     def read_report(self):
         return json.loads((self.report_dir / "report.json").read_text())
 
+    def fleet_fixture(self, spec_exits, legacy_scripts=None, provision_rc=0, fixed_run_clock=False):
+        legacy_scripts = legacy_scripts or {}
+        fake_root = Path(self.directory.name) / "fake-root"
+        spec_dir = fake_root / "tools/gate/specs"
+        spec_dir.mkdir(parents=True)
+        for name in spec_exits:
+            (spec_dir / f"{name}.spec").write_text("# fixture\n")
+        cases = "\n".join(f"  *{name}.spec) exit {rc} ;;" for name, rc in spec_exits.items())
+        (fake_root / "tools/gate/vgate.sh").write_text(
+            "#!/usr/bin/env bash\n"
+            "case \"$1\" in\n"
+            f"{cases}\n"
+            "esac\n"
+            "exit 2\n"
+        )
+        for name, rc in legacy_scripts.items():
+            (fake_root / "tools" / f"{name}.sh").write_text(f"#!/usr/bin/env bash\nexit {rc}\n")
+        legacy = " ".join(legacy_scripts)
+        harness = (
+            "set -euo pipefail\n"
+            "source \"$1/tools/gate/fleet.sh\"\n"
+            "ROOT=\"$2\"\n"
+            "SPEC_DIR=\"$ROOT/tools/gate/specs\"\n"
+            f"LEGACY_SCRIPTS=({legacy})\n"
+            f"fleet_ensure_guest_elfs() {{ return {provision_rc}; }}\n"
+            "fleet_run $FIXTURE_MEMBERS\n"
+        )
+        fake_bin = Path(self.directory.name) / "fake-bin"
+        if fixed_run_clock:
+            fake_bin.mkdir()
+            python = str(sys.executable).replace("'", "'\\''")
+            (fake_bin / "python3").write_text(
+                "#!/usr/bin/env bash\n"
+                "if [ \"${1:-}\" = -c ] && [ \"${2:-}\" = 'import uuid; print(uuid.uuid4().hex[:8])' ]; then\n"
+                "  printf 'fixeduuid\\n'\n"
+                "  exit 0\n"
+                "fi\n"
+                f"exec '{python}' \"$@\"\n"
+            )
+            (fake_bin / "python3").chmod(0o755)
+            (fake_bin / "date").write_text(
+                "#!/usr/bin/env bash\n"
+                "if [ \"${1:-}\" = -u ] && [ \"${2:-}\" = '+%Y%m%dT%H%M%SZ' ]; then\n"
+                "  printf '20260101T000000Z\\n'\n"
+                "  exit 0\n"
+                "fi\n"
+                "exec /bin/date \"$@\"\n"
+            )
+            (fake_bin / "date").chmod(0o755)
+
+        def run(members, extra_env=None):
+            env = os.environ.copy()
+            env.pop("BOOTS", None)
+            env.pop("VGATE_ONLY", None)
+            env["FIXTURE_MEMBERS"] = " ".join(members)
+            if fixed_run_clock:
+                env["PATH"] = str(fake_bin) + os.pathsep + env.get("PATH", "")
+            if extra_env:
+                env.update(extra_env)
+            return subprocess.run(
+                ["bash", "-c", harness, "fixture", str(ROOT), str(fake_root)],
+                env=env,
+                text=True,
+                capture_output=True,
+            )
+
+        return fake_root, run
+
     def test_schema_validation_accepts_each_verdict_fixture_and_rejects_bad_rows(self):
         rows = [
             member(1, "passing", 0.1, 0),
             member(2, "failing", 0.2, 1),
             member(3, "blocked", 0.3, 3),
             member(4, "runner-error", 0.4, 2),
-            member(5, "partial", 0.5, 0, vgate_only="leg-a"),
         ]
-        fixture = report(rows, vgate_only="leg-a")
+        fixture = report(rows)
         fleet_report.validate_report(fixture)
         self.assertEqual(
             [row["verdict"] for row in fixture["members"]],
-            ["pass", "fail", "blocked-prereq", "runner-error", "partial"],
+            ["pass", "fail", "blocked-prereq", "runner-error"],
         )
         self.assertEqual(fixture["counts"], {
-            "selected": 5,
-            "started": 5,
+            "selected": 4,
+            "started": 4,
             "pass": 1,
             "fail": 1,
             "blocked-prereq": 1,
             "runner-error": 1,
-            "partial": 1,
+            "partial": 0,
             "unfinished": 0,
         })
+        filtered = report(
+            [member(1, "partial", 0.5, 0, vgate_only="leg-a")],
+            vgate_only="leg-a",
+        )
+        fleet_report.validate_report(filtered)
+        self.assertEqual(filtered["members"][0]["verdict"], "partial")
+        self.assertEqual(filtered["result"], "partial-pass")
+        self.assertEqual(filtered["counts"]["partial"], 1)
 
         bad = copy.deepcopy(fixture)
         bad["members"][0]["wall_seconds"] = -0.1
@@ -266,16 +341,16 @@ class TestFleetReport(unittest.TestCase):
             "selected": 2,
             "started": 2,
             "pass": 1,
-            "fail": 0,
+            "fail": 1,
             "blocked-prereq": 0,
-            "runner-error": 1,
+            "runner-error": 0,
             "partial": 0,
             "unfinished": 0,
         })
         self.assertEqual([row["id"] for row in data["members"]], ["alpha", "beta"])
         self.assertEqual([row["kind"] for row in data["members"]], ["spec", "script"])
         self.assertEqual([row["rc"] for row in data["members"]], [0, 7])
-        self.assertEqual([row["verdict"] for row in data["members"]], ["pass", "runner-error"])
+        self.assertEqual([row["verdict"] for row in data["members"]], ["pass", "fail"])
         for row in data["members"]:
             self.assertGreater(row["wall_seconds"], 0)
             self.assertTrue(row["started_at"])
@@ -432,6 +507,241 @@ class TestFleetReport(unittest.TestCase):
         row = self.read_report()["members"][0]
         self.assertEqual(row["rc"], 143)
         self.assertEqual(row["verdict"], "runner-error")
+
+    def test_schema_v2_cannot_claim_legacy_provenance(self):
+        fixture = report([member(1, "blocked", 0.3, 3)])
+        fixture["members"][0]["verdict"] = "fail"
+        fleet_report.refresh_counts(fixture)
+        fixture["migrated_from_schema_version"] = 1
+        with self.assertRaisesRegex(ValueError, "schema|provenance|verdict"):
+            fleet_report.validate_report(fixture)
+
+    def test_legacy_schema_one_validation_is_strict_before_migration(self):
+        rows = []
+        for index, rc in enumerate((2, 3), 1):
+            row = member(index, f"legacy-rc-{rc}", float(index), rc)
+            row["result"] = "fail"
+            del row["verdict"]
+            rows.append(row)
+        legacy = {
+            "schema_version": 1,
+            "started_at": "2026-01-01T00:00:00+00:00",
+            "ended_at": "2026-01-01T00:00:02+00:00",
+            "complete": True,
+            "result": "fail",
+            "selected": [row["id"] for row in rows],
+            "revision": "abc123",
+            "dirty": False,
+            "host": host(),
+            "boots": None,
+            "vgate_only": None,
+            "counts": {
+                "selected": 2,
+                "started": 2,
+                "passed": 0,
+                "failed": 2,
+                "unfinished": 0,
+            },
+            "members": rows,
+        }
+        fleet_report.validate_report(copy.deepcopy(legacy))
+
+        bad_version = copy.deepcopy(legacy)
+        bad_version["schema_version"] = True
+        with self.assertRaisesRegex(ValueError, "schema_version"):
+            fleet_report.validate_report(bad_version)
+
+        null_counts = copy.deepcopy(legacy)
+        null_counts["counts"] = None
+        with self.assertRaisesRegex(ValueError, "counts"):
+            fleet_report.validate_report(null_counts)
+
+        wrong_counts = copy.deepcopy(legacy)
+        wrong_counts["counts"]["failed"] = 1
+        with self.assertRaisesRegex(ValueError, "counts"):
+            fleet_report.validate_report(wrong_counts)
+
+    def test_complete_pass_requires_every_selected_terminal_member(self):
+        self.cli("init", self.report_dir, "alpha", "beta")
+        self.cli(
+            "run-member", self.report_dir, 1, "alpha", "spec", "--",
+            sys.executable, "-c", "pass",
+        )
+        self.cli("finish", self.report_dir)
+        data = self.read_report()
+        self.assertTrue(data["complete"])
+        self.assertEqual(data["result"], "runner-error")
+        self.assertEqual(data["counts"]["started"], 1)
+        fleet_report.validate_report(data)
+
+    def test_validate_rejects_tampered_complete_pass_and_misordered_rows(self):
+        fixture = report([member(1, "blocked", 0.3, 3)])
+        fixture["result"] = "pass"
+        with self.assertRaisesRegex(ValueError, "result"):
+            fleet_report.validate_report(fixture)
+
+        fixture = report([member(1, "alpha", 0.3, 0)])
+        fixture["members"][0]["id"] = "beta"
+        with self.assertRaisesRegex(ValueError, "selected|order|sequence"):
+            fleet_report.validate_report(fixture)
+
+    def test_validate_rejects_filter_provenance_laundered_as_unfiltered_pass(self):
+        filtered = report(
+            [member(1, "alpha", 0.3, 0, vgate_only="leg-a")],
+            vgate_only="leg-a",
+        )
+        fleet_report.validate_report(filtered)
+
+        laundered = copy.deepcopy(filtered)
+        laundered["vgate_only"] = None
+        laundered["result"] = "pass"
+        self.report_dir.mkdir(parents=True)
+        (self.report_dir / "report.json").write_text(json.dumps(laundered) + "\n")
+        result = self.cli("validate", self.report_dir, expected=70)
+        self.assertIn("vgate_only", result.stderr)
+
+        unfiltered_member = copy.deepcopy(filtered)
+        unfiltered_member["members"][0]["vgate_only"] = None
+        unfiltered_member["members"][0]["verdict"] = "pass"
+        fleet_report.refresh_counts(unfiltered_member)
+        with self.assertRaisesRegex(ValueError, "vgate_only"):
+            fleet_report.validate_report(unfiltered_member)
+
+        mismatched = copy.deepcopy(filtered)
+        mismatched["members"][0]["vgate_only"] = "leg-b"
+        with self.assertRaisesRegex(ValueError, "vgate_only"):
+            fleet_report.validate_report(mismatched)
+
+        legacy_row = member(1, "alpha", 0.3, 0, vgate_only="leg-a")
+        legacy_row["result"] = "partial"
+        del legacy_row["verdict"]
+        legacy = {
+            "schema_version": 1,
+            "started_at": "2026-01-01T00:00:00+00:00",
+            "ended_at": "2026-01-01T00:00:02+00:00",
+            "complete": True,
+            "result": "pass",
+            "selected": ["alpha"],
+            "revision": "abc123",
+            "dirty": False,
+            "host": host(),
+            "boots": None,
+            "vgate_only": None,
+            "counts": {
+                "selected": 1,
+                "started": 1,
+                "passed": 1,
+                "failed": 0,
+                "unfinished": 0,
+            },
+            "members": [legacy_row],
+        }
+        with self.assertRaisesRegex(ValueError, "vgate_only"):
+            fleet_report.validate_report(legacy)
+
+    def test_validate_rejects_empty_selections(self):
+        empty = report([])
+        self.report_dir.mkdir(parents=True)
+        (self.report_dir / "report.json").write_text(json.dumps(empty) + "\n")
+        result = self.cli("validate", self.report_dir, expected=70)
+        self.assertIn("selected", result.stderr)
+
+        legacy = {
+            "schema_version": 1,
+            "started_at": "2026-01-01T00:00:00+00:00",
+            "ended_at": "2026-01-01T00:00:02+00:00",
+            "complete": True,
+            "result": "pass",
+            "selected": [],
+            "revision": "abc123",
+            "dirty": False,
+            "host": host(),
+            "boots": None,
+            "vgate_only": None,
+            "counts": {
+                "selected": 0,
+                "started": 0,
+                "passed": 0,
+                "failed": 0,
+                "unfinished": 0,
+            },
+            "members": [],
+        }
+        (self.report_dir / "report.json").write_text(json.dumps(legacy) + "\n")
+        result = self.cli("validate", self.report_dir, expected=70)
+        self.assertIn("selected", result.stderr)
+
+    def test_reporter_order_errors_use_the_reserved_runner_error_status(self):
+        self.cli("init", self.report_dir, "alpha")
+        for sequence, member_id in ((2, "alpha"), (1, "beta")):
+            result = self.cli(
+                "run-member", self.report_dir, sequence, member_id, "spec", "--",
+                sys.executable, "-c", "pass", expected=70,
+            )
+            self.assertIn("fleet-report:", result.stderr)
+        self.cli("finish", self.report_dir)
+        data = self.read_report()
+        self.assertEqual(data["members"], [])
+        self.assertEqual(data["result"], "runner-error")
+        fleet_report.validate_report(data)
+
+    def test_legacy_script_nonzero_status_remains_a_product_failure(self):
+        fake_root, run_fleet = self.fleet_fixture(
+            {}, legacy_scripts={"verify-legacy": 3},
+        )
+        result = run_fleet(["verify-legacy"])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("FAIL verify-legacy rc=3", result.stdout)
+        self.assertNotIn("BLOCKED-PREREQ verify-legacy", result.stdout)
+        data = json.loads((fake_root / "artifacts/fleet-timings/latest/report.json").read_text())
+        self.assertEqual(data["members"][0]["verdict"], "fail")
+        self.assertEqual(data["result"], "fail")
+        fleet_report.validate_report(data)
+
+    def test_blocked_only_fleet_has_a_nonproduct_console_and_report_outcome(self):
+        fake_root, run_fleet = self.fleet_fixture({"live-block": 3})
+        result = run_fleet(["live-block"])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("BLOCKED-PREREQ live-block rc=3", result.stdout)
+        self.assertIn("FLEET RESULT: BLOCKED-PREREQ", result.stdout)
+        self.assertNotIn("0/1 PASS", result.stdout)
+        data = json.loads((fake_root / "artifacts/fleet-timings/latest/report.json").read_text())
+        self.assertEqual(data["result"], "blocked-prereq")
+        self.assertEqual(data["counts"]["fail"], 0)
+        self.assertEqual(data["counts"]["blocked-prereq"], 1)
+        fleet_report.validate_report(data)
+
+    def test_run_id_collision_claims_a_new_directory_and_preserves_the_first_run(self):
+        fake_root, run_fleet = self.fleet_fixture(
+            {"live-first": 0, "live-second": 0}, fixed_run_clock=True,
+        )
+        first = run_fleet(["live-first"])
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        report_root = fake_root / "artifacts/fleet-timings"
+        first_run = next(path for path in report_root.iterdir() if path.is_dir() and not path.is_symlink())
+
+        second = run_fleet(["live-second"])
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        run_dirs = [path for path in report_root.iterdir() if path.is_dir() and not path.is_symlink()]
+        self.assertEqual(len(run_dirs), 2)
+        first_data = json.loads((first_run / "report.json").read_text())
+        self.assertEqual(first_data["selected"], ["live-first"])
+        latest_data = json.loads((report_root / "latest/report.json").read_text())
+        self.assertEqual(latest_data["selected"], ["live-second"])
+
+    def test_provisioning_failure_records_a_terminal_fleet_runner_error(self):
+        fake_root, run_fleet = self.fleet_fixture({"live-help": 0}, provision_rc=1)
+        result = run_fleet(["live-help"])
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("RUNNER-ERROR", result.stdout)
+        data = json.loads((fake_root / "artifacts/fleet-timings/latest/report.json").read_text())
+        self.assertTrue(data["complete"])
+        self.assertEqual(data["result"], "runner-error")
+        self.assertEqual(data["selected"], ["live-help"])
+        self.assertEqual(data["members"], [])
+        self.assertEqual(data["runner_error"]["step"], "ensure-guest-elfs")
+        self.assertEqual(data["runner_error"]["rc"], 1)
+        fleet_report.validate_report(data)
 
 
 if __name__ == "__main__":

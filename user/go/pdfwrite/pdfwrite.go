@@ -1,9 +1,10 @@
 // Package pdfwrite writes bounded PDF documents inside the ADR 0040
-// reader subset: Letter pages, classic xref, one uncolored Type 3 font
-// whose CharProcs are font8x8 glyph rectangles, DeviceRGB/DeviceGray
-// 8-bit image XObjects and FlateDecode streams from the owned encoder in
-// deflate.go. Every input that cannot become a conforming document is a
-// named refusal, never a silently different file.
+// reader subset: Letter pages, classic xref, uncolored Type 3 fonts
+// whose CharProcs are glyph rectangles (font8x8, and bundled-face masks
+// through AddUnicodeTextPage), DeviceRGB/DeviceGray 8-bit image XObjects
+// and FlateDecode streams from the owned encoder in deflate.go. Every
+// input that cannot become a conforming document is a named refusal,
+// never a silently different file.
 package pdfwrite
 
 import (
@@ -19,11 +20,12 @@ const (
 	letterPtW = 612
 	letterPtH = 792
 
-	maxPages    = 64         // under the reader's 256
-	maxOutput   = 4_194_304  // the reader's MaxSource
-	maxDecoded  = 16_777_216 // all streams expanded, the reader's per-call cap
-	maxCommands = 8_192      // the reader's normalized commands per page call
-	maxMetaText = 4_000      // decoded bytes per Info string
+	maxPages    = 64          // under the reader's 256
+	maxOutput   = 4_194_304   // the reader's MaxSource
+	maxDecoded  = 16_777_216  // all streams expanded, the reader's per-call cap
+	maxContours = 1_024       // the reader's contours per page call (admit.go)
+	maxWork     = 256_000_000 // the reader's work ledger per page call
+	maxMetaText = 4_000       // decoded bytes per Info string
 	maxImageW   = 1_024
 	maxImageH   = 1_536
 )
@@ -65,15 +67,18 @@ type page struct {
 	content []byte
 	raster  *raster
 	font    bool
+	scale   int         // F1 device pixels per glyph unit
 	counts  [128]uint32 // shown-glyph frequencies after '?' substitution
 	ufonts  [unicodeFontsMax]bool
 	ucounts map[int]uint32 // shown Unicode glyph frequencies, d.uglyphs index
+
+	f1Segments, f1Selects uint32
+	usegments, uselects   [unicodeFontsMax]uint32
 }
 
 type Document struct {
 	meta    Meta
 	pages   []page
-	decoded int64
 	uindex  map[rune]int
 	uglyphs []unicodeGlyph
 }
@@ -109,6 +114,7 @@ func (d *Document) AddTextPage(lines []string, opts TextOptions) (int, error) {
 	}
 	subs := 0
 	var p page
+	p.f1Selects = 1
 	var content []byte
 	content = append(content, "BT /F1 "...)
 	content = quarter(content, 3*int64(scale))
@@ -129,6 +135,7 @@ func (d *Document) AddTextPage(lines []string, opts TextOptions) (int, error) {
 		if line == "" {
 			continue
 		}
+		p.f1Segments++
 		content = append(content, " <"...)
 		for j := 0; j < len(line); j++ {
 			b := line[j]
@@ -145,15 +152,11 @@ func (d *Document) AddTextPage(lines []string, opts TextOptions) (int, error) {
 	content = append(content, " ET"...)
 	if len(lines) == 0 {
 		content = nil
+		p.f1Selects = 0
 	}
-	// Every stream is decoded once during the reader's whole-document
-	// validation and again while rendering its page; charge twice.
-	if 2*int64(len(content)) > maxDecoded-d.decoded {
-		return 0, ErrOutputBudget
-	}
-	d.decoded += 2 * int64(len(content))
 	p.content = content
 	p.font = len(lines) > 0
+	p.scale = scale
 	d.pages = append(d.pages, p)
 	return subs, nil
 }
@@ -184,10 +187,6 @@ func (d *Document) addRaster(r raster) error {
 	if int64(len(r.samples)) != int64(r.w)*int64(r.h)*channels {
 		return ErrBadRaster
 	}
-	if 2*int64(len(r.samples))+64 > maxDecoded-d.decoded {
-		return ErrOutputBudget
-	}
-	d.decoded += 2*int64(len(r.samples)) + 64
 	d.pages = append(d.pages, page{
 		content: []byte("q 612 0 0 792 0 0 cm /Im Do Q"),
 		raster:  &r,

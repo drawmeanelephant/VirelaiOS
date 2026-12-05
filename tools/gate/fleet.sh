@@ -178,6 +178,26 @@ fleet_ensure_guest_elfs() {
     [ "$rc" -eq 0 ] || return "$rc"
 }
 
+fleet_member_verdict() {
+    # The fleet boundary's copy of the member contract. Status 70 is reserved
+    # for fleet-report itself; legacy scripts keep v1's nonzero-is-failure
+    # semantics unless a future explicit script contract says otherwise.
+    local kind="$1" rc="$2"
+    if [ "$rc" -eq 0 ]; then
+        echo pass
+    elif [ "$rc" -eq 70 ]; then
+        echo runner-error
+    elif [ "$kind" = script ]; then
+        echo fail
+    elif [ "$rc" -eq 1 ]; then
+        echo fail
+    elif [ "$rc" -eq 3 ]; then
+        echo blocked-prereq
+    else
+        echo runner-error
+    fi
+}
+
 fleet_run() {
     # Run the given ids/patterns sequentially; continue past failures;
     # summary at the end; nonzero rc iff anything failed.
@@ -194,37 +214,65 @@ fleet_run() {
         return 2
     fi
 
-    local failed=() blocked=() runner_errors=() n=0 rc start passed=0
+    local failed=() blocked=() runner_errors=() n=0 rc start passed=0 kind verdict
     local report_root="$ROOT/artifacts/fleet-timings"
-    local run_id="$(date -u '+%Y%m%dT%H%M%SZ')-$(python3 -c 'import uuid; print(uuid.uuid4().hex[:8])')"
+    mkdir -p "$report_root"
+    local base_run_id="$(date -u '+%Y%m%dT%H%M%SZ')-$(python3 -c 'import uuid; print(uuid.uuid4().hex[:8])')"
+    local run_id="" attempt=1 candidate
+    while [ "$attempt" -le 100 ]; do
+        candidate="$base_run_id"
+        [ "$attempt" -eq 1 ] || candidate="$base_run_id-r$attempt"
+        if mkdir "$report_root/$candidate" 2>/dev/null; then
+            run_id="$candidate"
+            break
+        fi
+        attempt=$((attempt + 1))
+    done
+    if [ -z "$run_id" ]; then
+        echo "fleet: cannot claim a fresh report directory under $report_root — preserving existing run evidence" >&2
+        return 2
+    fi
     FLEET_REPORT_DIR="$report_root/$run_id"
     export FLEET_REPORT_DIR
     python3 "$FLEET_DIR/fleet-report.py" init "$FLEET_REPORT_DIR" "${sel[@]}"
     python3 "$FLEET_DIR/fleet-report.py" publish-latest "$report_root" "$run_id"
     echo "=== fleet run: $total member(s): ${sel[*]}"
     echo "fleet report: $FLEET_REPORT_DIR (latest: $report_root/latest)"
+    set +e
     fleet_ensure_guest_elfs "${sel[@]}"
+    rc=$?
+    set -e
+    if [ "$rc" -ne 0 ]; then
+        echo "fleet: guest-ELF provisioning exited $rc before any member ran" >&2
+        if ! python3 "$FLEET_DIR/fleet-report.py" fail-run "$FLEET_REPORT_DIR" ensure-guest-elfs "$rc"; then
+            echo "fleet: failed to record the provisioning runner error in $FLEET_REPORT_DIR" >&2
+        fi
+        echo "FLEET RESULT: RUNNER-ERROR — provisioning failed before members ran; pass evidence: 0/$total"
+        return 2
+    fi
     for id in "${sel[@]}"; do
         n=$((n + 1))
+        kind="$(fleet_kind "$id")"
         echo
-        echo "--- [$n/$total] $(fleet_kind "$id") $id"
+        echo "--- [$n/$total] $kind $id"
         start=$SECONDS
         set +e
         fleet_run_one "$id" "$n"
         rc=$?
         set -e
-        case "$rc" in
-            0)
+        verdict="$(fleet_member_verdict "$kind" "$rc")"
+        case "$verdict" in
+            pass)
                 if [ -n "${VGATE_ONLY:-}" ]; then
                     echo "--- [$n/$total] PARTIAL $id (VGATE_ONLY=$VGATE_ONLY)"
                 else
                     echo "--- [$n/$total] PASS $id ($((SECONDS - start))s)"
                     passed=$((passed + 1))
                 fi ;;
-            1)
+            fail)
                 echo "--- [$n/$total] FAIL $id rc=$rc ($((SECONDS - start))s)"
                 failed+=("$id") ;;
-            3)
+            blocked-prereq)
                 echo "--- [$n/$total] BLOCKED-PREREQ $id rc=$rc ($((SECONDS - start))s)"
                 blocked+=("$id") ;;
             *)
@@ -232,7 +280,15 @@ fleet_run() {
                 runner_errors+=("$id") ;;
         esac
     done
+    set +e
     python3 "$FLEET_DIR/fleet-report.py" finish "$FLEET_REPORT_DIR"
+    rc=$?
+    set -e
+    if [ "$rc" -ne 0 ]; then
+        echo "fleet: fleet-report finish exited $rc; member evidence is incomplete" >&2
+        echo "FLEET RESULT: RUNNER-ERROR — report finalization failed; pass evidence: $passed/$total"
+        return 2
+    fi
     echo
     local problems=$(( ${#failed[@]} + ${#blocked[@]} + ${#runner_errors[@]} )) suffix=""
     if [ "${#failed[@]}" -gt 0 ]; then suffix="${suffix:+$suffix; }failed: ${failed[*]}"; fi
@@ -241,8 +297,12 @@ fleet_run() {
     if [ "$problems" -gt 0 ]; then
         if [ -n "${VGATE_ONLY:-}" ]; then
             echo "FLEET RESULT: PARTIAL (VGATE_ONLY=$VGATE_ONLY) — not gate evidence — $suffix"
-        else
+        elif [ "${#failed[@]}" -gt 0 ]; then
             echo "FLEET RESULT: $passed/$total PASS — $suffix"
+        elif [ "${#runner_errors[@]}" -gt 0 ]; then
+            echo "FLEET RESULT: RUNNER-ERROR — pass evidence: $passed/$total — $suffix"
+        else
+            echo "FLEET RESULT: BLOCKED-PREREQ — pass evidence: $passed/$total — $suffix"
         fi
         return 1
     fi

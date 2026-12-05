@@ -403,6 +403,48 @@ func cacheGetBody(box string, seq int) (cachedBody, bool) {
 	return cachedBody{}, false
 }
 
+func cacheBoxKey(box string) string {
+	if asciiEqualFold(box, "INBOX") {
+		return "INBOX"
+	}
+	return box
+}
+
+// cacheInvalidateBox drops every remembered envelope and body for one
+// mailbox. Sequence-numbered memory cannot survive a mutation that may
+// renumber or append outside the fetched window, so the action verbs take
+// the conservative answer: forget the box, never reinterpret stale rows as
+// the post-mutation truth. The marker prints even when the cache held no
+// rows — after the call it is literally true that none remain.
+func cacheInvalidateBox(box string) {
+	box = cacheBoxKey(field(box))
+	if b, ok := cacheH.ReadShare(cachePath("HDRS"), cacheFileMax); ok {
+		rows := parseHdrs(b)
+		kept := make([]cachedHdr, 0, len(rows))
+		for _, h := range rows {
+			if cacheBoxKey(h.box) != box {
+				kept = append(kept, h)
+			}
+		}
+		if len(kept) != len(rows) {
+			cacheWrite("HDRS", formatHdrs(kept))
+		}
+	}
+	if b, ok := cacheH.ReadShare(cachePath("BODIES"), cacheFileMax); ok {
+		recs := parseBodies(b)
+		kept := make([]cachedBody, 0, len(recs))
+		for _, r := range recs {
+			if cacheBoxKey(r.box) != box {
+				kept = append(kept, r)
+			}
+		}
+		if len(kept) != len(recs) {
+			cacheWrite("BODIES", formatBodies(kept))
+		}
+	}
+	say("gomail: cache-drop " + box)
+}
+
 // --- search ---------------------------------------------------------------
 
 // fold ASCII-lowercases for the substring compare; bytes ≥ 0x80 compare

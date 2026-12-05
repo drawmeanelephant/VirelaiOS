@@ -114,9 +114,19 @@ func TestUnicodePageRendersCoveragePixels(t *testing.T) {
 			}
 			masks[r] = g
 		}
+		// Majority coverage, or half the glyph's own peak when nothing
+		// reaches majority.
+		peak := 0
+		for _, a := range g.Alpha {
+			peak = max(peak, int(a))
+		}
+		on := 128
+		if peak < 128 {
+			on = (peak + 1) / 2
+		}
 		for yy := 0; yy < g.Height; yy++ {
 			for xx := 0; xx < g.Width; xx++ {
-				if g.Alpha[yy*g.Width+xx] < 128 {
+				if a := int(g.Alpha[yy*g.Width+xx]); a == 0 || a < on {
 					continue
 				}
 				x := opts.Left + col*8 + g.BearingX + xx
@@ -158,6 +168,90 @@ func TestUnicodeSubstitutionCount(t *testing.T) {
 	}
 }
 
+// Direct writer callers get the same accounting GOEDIT does: each
+// malformed UTF-8 byte is one counted '?' cell, a literal U+FFFD is a
+// covered scalar drawn from its face, and the line width counts cells.
+func TestUnicodeMalformedBytesAreCountedCells(t *testing.T) {
+	faces := testUnicodeSource(t)
+	opts := UnicodeTextOptions{Left: 32, Top: 32, LineAdvance: 12}
+	var subs int
+	src := document(t, func(d *Document) {
+		var err error
+		if subs, err = d.AddUnicodeTextPage([]string{"A\xffB\xfe\x80", "\x01\x7f"}, opts, faces); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if subs != 5 {
+		t.Fatalf("substitutions %d want 5", subs)
+	}
+	if bytes.Contains(src, []byte("/uniFFFD")) {
+		t.Fatal("a malformed byte was drawn as the bundled U+FFFD glyph")
+	}
+	samePixels(t, render(t, src, 0), expectedText(t, []string{"A?B??", "??"}, TextOptions{Left: 32, Top: 32, LineAdvance: 12}))
+
+	src = document(t, func(d *Document) {
+		var err error
+		if subs, err = d.AddUnicodeTextPage([]string{"A\uFFFDB"}, opts, faces); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if subs != 0 || !bytes.Contains(src, []byte("/uniFFFD")) {
+		t.Fatalf("literal U+FFFD: subs=%d named=%v", subs, bytes.Contains(src, []byte("/uniFFFD")))
+	}
+
+	if _, err := New(Meta{}).AddUnicodeTextPage([]string{strings.Repeat("\xff", PageWidth/unicodeCell)}, UnicodeTextOptions{}, nil); err != nil {
+		t.Fatalf("a full row of malformed bytes: %v", err)
+	}
+	if _, err := New(Meta{}).AddUnicodeTextPage([]string{strings.Repeat("\xff", PageWidth/unicodeCell+1)}, UnicodeTextOptions{}, nil); !errors.Is(err, ErrPageTooLarge) {
+		t.Fatalf("one malformed byte past the row: %v", err)
+	}
+}
+
+// Marks whose coverage never reaches majority at the 8 px em keep their
+// strongest pixels; a mask with no coverage stays blank; a glyph that
+// reaches majority is thresholded exactly as before.
+func TestUnicodeSubMajorityCoverage(t *testing.T) {
+	faces := testUnicodeSource(t)
+	for _, r := range []rune{0x3002, 0x061B} {
+		g, ok := faces(r, unicodeEmPx)
+		if !ok {
+			t.Fatalf("%U not covered", r)
+		}
+		if len(maskRects(g)) == 0 {
+			t.Fatalf("%U lost its coverage", r)
+		}
+		opts := UnicodeTextOptions{Left: 32, Top: 32, LineAdvance: 12}
+		src := document(t, func(d *Document) {
+			if subs, err := d.AddUnicodeTextPage([]string{string(r)}, opts, faces); err != nil || subs != 0 {
+				t.Fatalf("%U: subs=%d err=%v", r, subs, err)
+			}
+		})
+		p := render(t, src, 0)
+		ink := 0
+		for y := 24; y < 48; y++ {
+			for x := 24; x < 48; x++ {
+				if p.Pix[y*PageWidth+x] == 0xff000000 {
+					ink++
+				}
+			}
+		}
+		if ink == 0 {
+			t.Fatalf("%U rendered no ink", r)
+		}
+	}
+	for _, g := range []UnicodeGlyph{{}, {Width: 3, Height: 1, Alpha: []byte{0, 0, 0}}} {
+		if rects := maskRects(g); rects != nil {
+			t.Fatalf("blank mask %+v drew %v", g, rects)
+		}
+	}
+	if rects := maskRects(UnicodeGlyph{Width: 3, Height: 1, Alpha: []byte{200, 127, 128}}); len(rects) != 2 {
+		t.Fatalf("majority threshold moved: %v", rects)
+	}
+	if rects := maskRects(UnicodeGlyph{Width: 3, Height: 1, Alpha: []byte{100, 49, 50}}); len(rects) != 2 {
+		t.Fatalf("half-peak threshold: %v", rects)
+	}
+}
+
 func TestUnicodeGlyphBudget(t *testing.T) {
 	d := New(Meta{Now: fixedNow})
 	mask := UnicodeGlyph{Width: 1, Height: 1, BearingY: 1, Alpha: []byte{255}}
@@ -166,7 +260,7 @@ func TestUnicodeGlyphBudget(t *testing.T) {
 	for i := 0; i < unicodeGlyphsMax; i++ {
 		r := rune(0x1000 + i)
 		d.uindex[r] = i
-		d.uglyphs = append(d.uglyphs, unicodeGlyph{r: r, font: i / 256, code: i % 256, proc: []byte("8 0 0 0 0 0 d1")})
+		d.uglyphs = append(d.uglyphs, unicodeGlyph{r: r, font: i / unicodeFontGlyphs, code: i % unicodeFontGlyphs, proc: []byte("8 0 0 0 0 0 d1")})
 	}
 	_, err := d.AddUnicodeTextPage([]string{"\U00010000"}, UnicodeTextOptions{}, source)
 	if !errors.Is(err, ErrGlyphBudget) {

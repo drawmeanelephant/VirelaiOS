@@ -64,10 +64,32 @@ VGATE_RUN_FROM_CKPT=() VGATE_RUN_STRICT=() VGATE_RUN_CORRUPT=()
 # is forced non-zero here. The stage-2 trap below adds the evidence teardown
 # (gate_end) once there is a run dir to tear down.
 VGATE_COMPLETED=0
-trap 'if [ "${VGATE_COMPLETED:-0}" != 1 ]; then echo "vgate: harness exited before its result block -- RUNNER-ERROR (see issue #1338)" >&2; exit 2; fi' EXIT
+trap 'if [ "${VGATE_COMPLETED:-0}" != 1 ]; then echo "vgate: harness exited before its result block -- RUNNER-ERROR (see issue #1338)" >&2; [ -z "${REPORT:-}" ] || echo "vgate ${VGATE_NAME:-unknown}: RUNNER-ERROR — harness exited before its result block (see issue #1338)" >> "$REPORT"; exit 2; fi' EXIT
+
+SUFFIX="${VIRELAI_GATE_SUFFIX:-}"
+art() { printf 'artifacts/%s%s' "$1" "$SUFFIX"; }
+GATE_LOG="" REPORT="" REVISION="" BRANCH="" DIRTY=""
+vgate_write_report_header() {
+    {
+        echo "VIRELAIOS vgate $VGATE_NAME -- $VGATE_DESC"
+        echo "spec: $SPEC"
+        echo "revision: $REVISION branch=$BRANCH dirty-files=$DIRTY"
+        for n in "${VGATE_NOTES[@]}"; do echo "note: $n"; done
+        echo "date: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+        echo
+    } > "$REPORT"
+}
 
 # --- DSL (the only commands a spec may use) ----------------------------------
-vgate_name() { VGATE_NAME="$1"; VGATE_DESC="${2:-$VGATE_DESC}"; }
+vgate_name() {
+    VGATE_NAME="$1"; VGATE_DESC="${2:-$VGATE_DESC}"
+    GATE_LOG="$(art "$VGATE_NAME-gate.txt")"
+    REPORT="$(art "$VGATE_NAME-report.txt")"
+    REVISION="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
+    BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
+    DIRTY="$(git status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
+    vgate_write_report_header
+}
 vgate_share() { case "$1" in none|arm|seed|arm-virtiofs|seed-virtiofs) VGATE_SHARE="$1";; *) echo "vgate: bad share mode: $1" >&2; exit 2;; esac; }
 vgate_fmt() { VGATE_FMT="$*"; }
 vgate_runner_flags() { VGATE_RUNNER_FLAGS="$*"; }
@@ -259,7 +281,7 @@ vgate_validate_client_captures() {
             if [ "$pkey" = "$ckey" ]; then
                 local shown="${ckey//@RUN_DIR@/\$RUN_DIR}"
                 echo "vgate: vgate_client $ctag capture collision: declarations c$(printf '%02d' "${VGATE_CLIENT_ORDS[$pi]}") and c$(printf '%02d' "${VGATE_CLIENT_ORDS[$ci]}") both write $shown — use distinct --out paths" >&2
-                exit 2
+                return 2
             fi
         done
     done
@@ -288,7 +310,27 @@ vgate_client_out_arg() {
 source "$SPEC"
 [ -n "$VGATE_NAME" ] || { echo "vgate: spec sets no vgate_name" >&2; exit 2; }
 [ "${#VGATE_RUN_TAGS[@]}" -gt 0 ] || { echo "vgate: spec declares no vgate_run" >&2; exit 2; }
-vgate_validate_client_captures
+
+vgate_write_report_header
+exec > >(tee "$GATE_LOG") 2>&1
+# The false-PASS guard, stage 2 (issue #1338): the same completion check as
+# above, plus the evidence teardown that needs a run dir to exist. THIS trap
+# replaces the stage-1 one, so from here on a premature exit also cleans up.
+trap 'gate_end 2>/dev/null || true; sleep 0.5; if [ "${VGATE_COMPLETED:-0}" != 1 ]; then echo "vgate: harness exited before its result block -- RUNNER-ERROR (see issue #1338)" >&2; echo "vgate $VGATE_NAME: RUNNER-ERROR — harness exited before its result block (see issue #1338)" >> "$REPORT"; exit 2; fi' EXIT
+
+vgate_exit_blocked() {
+    echo "vgate $VGATE_NAME: BLOCKED-PREREQ — $1" | tee -a "$REPORT"
+    VGATE_COMPLETED=1
+    exit "$VGATE_RC_BLOCKED_PREREQ"
+}
+
+vgate_exit_runner_error() {
+    echo "vgate $VGATE_NAME: RUNNER-ERROR — $1" | tee -a "$REPORT"
+    VGATE_COMPLETED=1
+    exit 2
+}
+
+vgate_validate_client_captures || vgate_exit_runner_error "spec-load client validation failed (reason in $GATE_LOG)"
 
 # --- VGATE_ONLY: boot a subset of the declared legs (M216i) -----------------
 # VGATE_ONLY=<tag>[,<tag>…] names BASE vgate_run tags (never the -NN names
@@ -304,10 +346,10 @@ if [ -n "$VGATE_ONLY" ]; then
     VGATE_ONLY="$(printf '%s' "$VGATE_ONLY" | tr -d '[:space:]')"
     mapfile -t VGATE_ONLY_TAGS < <(printf '%s' "$VGATE_ONLY" | tr ',' '\n')
     for _t in "${VGATE_ONLY_TAGS[@]}"; do
-        [ -n "$_t" ] || { echo "vgate: VGATE_ONLY has an empty tag" >&2; exit 2; }
+        [ -n "$_t" ] || vgate_exit_runner_error "VGATE_ONLY has an empty tag"
         _found=0
         for _rt in "${VGATE_RUN_TAGS[@]}"; do [ "$_rt" = "$_t" ] && _found=1; done
-        [ "$_found" = 1 ] || { echo "vgate: VGATE_ONLY names no such run: $_t" >&2; exit 2; }
+        [ "$_found" = 1 ] || vgate_exit_runner_error "VGATE_ONLY names no such run: $_t"
     done
 fi
 vgate_only_selected() {
@@ -325,51 +367,17 @@ for i in "${!VGATE_RUN_FROM_CKPT[@]}"; do
     fck="${VGATE_RUN_FROM_CKPT[$i]}"
     [ -n "$fck" ] || continue
     if [ "$VGATE_SHARE" = arm ] || [ "$VGATE_SHARE" = seed ]; then
-        echo "vgate: ${VGATE_RUN_TAGS[$i]} --from-checkpoint in a 'vgate_share $VGATE_SHARE' spec — the harness-armed --cvc-file is a VZCustomVirtioDevice, unsaveable (ADR 0059 D1)" >&2
-        exit 2
+        vgate_exit_runner_error "${VGATE_RUN_TAGS[$i]} --from-checkpoint in a 'vgate_share $VGATE_SHARE' spec — the harness-armed --cvc-file is a VZCustomVirtioDevice, unsaveable (ADR 0059 D1)"
     fi
     cfound=0
     for ct in "${VGATE_CKPT_TAGS[@]}"; do [ "$ct" = "$fck" ] && cfound=1; done
-    [ "$cfound" = 1 ] || { echo "vgate: ${VGATE_RUN_TAGS[$i]} --from-checkpoint $fck: no 'vgate_checkpoint $fck' declared" >&2; exit 2; }
+    [ "$cfound" = 1 ] || vgate_exit_runner_error "${VGATE_RUN_TAGS[$i]} --from-checkpoint $fck: no 'vgate_checkpoint $fck' declared"
     # D7(c): a warm leg cannot carry a host client — listener/relay/client
     # state lives outside the bundle.
     for ct in "${VGATE_CLIENT_TAGS[@]}"; do
-        [ "$ct" = "${VGATE_RUN_TAGS[$i]}" ] && { echo "vgate: vgate_client $ct on a --from-checkpoint leg — host client state is outside the checkpoint bundle (ADR 0059 D7(c))" >&2; exit 2; }
+        [ "$ct" = "${VGATE_RUN_TAGS[$i]}" ] && vgate_exit_runner_error "vgate_client $ct on a --from-checkpoint leg — host client state is outside the checkpoint bundle (ADR 0059 D7(c))"
     done
 done
-
-SUFFIX="${VIRELAI_GATE_SUFFIX:-}"
-art() { printf 'artifacts/%s%s' "$1" "$SUFFIX"; }
-GATE_LOG="$(art "$VGATE_NAME-gate.txt")"
-REPORT="$(art "$VGATE_NAME-report.txt")"
-REVISION="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
-BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
-DIRTY="$(git status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
-{
-    echo "VIRELAIOS vgate $VGATE_NAME -- $VGATE_DESC"
-    echo "spec: $SPEC"
-    echo "revision: $REVISION branch=$BRANCH dirty-files=$DIRTY"
-    for n in "${VGATE_NOTES[@]}"; do echo "note: $n"; done
-    echo "date: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-    echo
-} > "$REPORT"
-exec > >(tee "$GATE_LOG") 2>&1
-# The false-PASS guard, stage 2 (issue #1338): the same completion check as
-# above, plus the evidence teardown that needs a run dir to exist. THIS trap
-# replaces the stage-1 one, so from here on a premature exit also cleans up.
-trap 'gate_end 2>/dev/null || true; sleep 0.5; if [ "${VGATE_COMPLETED:-0}" != 1 ]; then echo "vgate: harness exited before its result block -- RUNNER-ERROR (see issue #1338)" >&2; exit 2; fi' EXIT
-
-vgate_exit_blocked() {
-    echo "vgate $VGATE_NAME: BLOCKED-PREREQ — $1" | tee -a "$REPORT"
-    VGATE_COMPLETED=1
-    exit "$VGATE_RC_BLOCKED_PREREQ"
-}
-
-vgate_exit_runner_error() {
-    echo "vgate $VGATE_NAME: RUNNER-ERROR — $1" | tee -a "$REPORT"
-    VGATE_COMPLETED=1
-    exit 2
-}
 
 echo "=== vgate $VGATE_NAME: $VGATE_DESC ==="
 echo "spec: $SPEC"
@@ -384,7 +392,7 @@ echo "revision: $REVISION branch=$BRANCH dirty-files=$DIRTY"
 while IFS= read -r _guest_elf_app; do
     [ -n "$_guest_elf_app" ] || continue
     if ! bash "$ROOT/tools/go/ensure-guest-elf.sh" check "$_guest_elf_app"; then
-        vgate_exit_blocked "stale or missing ${_guest_elf_app}.ELF — run: bash tools/go/ensure-guest-elf.sh ensure ${_guest_elf_app} (issue #1503)"
+        vgate_exit_runner_error "stale or missing ${_guest_elf_app}.ELF — run: bash tools/go/ensure-guest-elf.sh ensure ${_guest_elf_app} (issue #1503)"
     fi
 done < <(bash "$ROOT/tools/go/ensure-guest-elf.sh" needed-by "$SPEC")
 
@@ -452,7 +460,7 @@ for i in "${!VGATE_SETUP_PY[@]}"; do
     set -e
     case "$setup_rc" in
         0) ;;
-        "$VGATE_RC_BLOCKED_PREREQ") vgate_exit_blocked "setup-python hook $i declared a missing prerequisite (reason above)" ;;
+        "$VGATE_RC_BLOCKED_PREREQ") vgate_exit_blocked "setup-python hook $i declared a missing prerequisite (reason in $GATE_LOG)" ;;
         *) vgate_exit_runner_error "setup-python hook $i exited $setup_rc" ;;
     esac
 done
