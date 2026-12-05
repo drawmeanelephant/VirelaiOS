@@ -234,6 +234,15 @@ func admissionCorpus(t *testing.T) []corpusDoc {
 		{"raster only high-byte large", func(d *Document) error {
 			return d.AddRasterPage(highByteRaster(512, 384), 512, 384)
 		}},
+		{"raster only compressed blank 16 pages", func(d *Document) error {
+			blank := make([]byte, 128*128*3)
+			for p := 0; p < 16; p++ {
+				if err := d.AddRasterPage(blank, 128, 128); err != nil {
+					return err
+				}
+			}
+			return nil
+		}},
 		{"mixed text and raster", func(d *Document) error {
 			if err := uniPage([]string{unicodeTestLine}, faces)(d); err != nil {
 				return err
@@ -604,22 +613,22 @@ func TestRasterOnlyWorkAdmissionBoundary(t *testing.T) {
 		return bound
 	}
 
-	d := build(942)
+	d := build(978)
 	out, err := d.Bytes()
 	if err != nil {
-		t.Fatalf("raster height 942: Bytes: %v", err)
+		t.Fatalf("raster height 978: Bytes: %v", err)
 	}
 	_, st, f := readerRender(out, 0)
 	if f.Code != pdf.OK {
-		t.Fatalf("raster height 942: writer published bytes the reader refuses with %s", f.Error())
+		t.Fatalf("raster height 978: writer published bytes the reader refuses with %s", f.Error())
 	}
 	bound := cost(t, d, len(out))
 	if uint64(bound) < st.Work {
-		t.Fatalf("raster height 942: work bound %d below reader %d", bound, st.Work)
+		t.Fatalf("raster height 978: work bound %d below reader %d", bound, st.Work)
 	}
-	t.Logf("raster height 942: reader work %d, bound %d", st.Work, bound)
+	t.Logf("raster height 978: reader work %d, bound %d", st.Work, bound)
 
-	for _, h := range []int{943, 1075} {
+	for _, h := range []int{979, 1075} {
 		d = build(h)
 		out, err = d.Bytes()
 		if !errors.Is(err, ErrPageTooLarge) {
@@ -638,11 +647,88 @@ func TestRasterOnlyWorkAdmissionBoundary(t *testing.T) {
 				t.Fatalf("raster height 1075 unchecked bytes: reader %q, want WorkLimit", f.Error())
 			}
 		} else if f.Code != pdf.OK && f.Code != pdf.WorkLimit {
-			t.Fatalf("raster height 943 unchecked bytes: unexpected reader refusal %s", f.Error())
+			t.Fatalf("raster height 979 unchecked bytes: unexpected reader refusal %s", f.Error())
 		} else if f.Code == pdf.OK && st.Work < maxWork/2 {
-			t.Fatalf("raster height 943 was refused although unchecked reader work was only %d", st.Work)
+			t.Fatalf("raster height 979 was refused although unchecked reader work was only %d", st.Work)
 		}
 		t.Logf("raster height %d: writer refused; unchecked reader failure=%q work=%d", h, f.Error(), st.Work)
+	}
+}
+
+// Multi-page raster streams near the reader's 64 KiB source window are
+// scan/reset thrashers: objectValue jumps to endstream, the decoder resets
+// to the stream start, and the next page returns to the small page objects
+// at the front of the file. The reviewed 64x296 shape must be refused
+// before publication, the last admitted 64-page height must still render
+// with the bound above the reader ledger, and the compressed-stream cost
+// must remain visible in the admission bound.
+func TestRasterWindowReloadAdmissionBoundary(t *testing.T) {
+	build := func(h int) *Document {
+		d := New(Meta{Now: fixedNow})
+		for page := 0; page < 64; page++ {
+			if err := d.AddRasterPage(highByteRaster(64, h), 64, h); err != nil {
+				t.Fatalf("64-page raster height %d page %d: AddRasterPage: %v", h, page, err)
+			}
+		}
+		return d
+	}
+	cost := func(t *testing.T, d *Document, size, page int) int64 {
+		fonts, pages := mustAssembleCost(t, d)
+		_, bound, _ := readerCost(fonts, pages, size, page)
+		return bound
+	}
+
+	d := build(255)
+	out, err := d.Bytes()
+	if err != nil {
+		t.Fatalf("64-page raster height 255: Bytes: %v", err)
+	}
+	_, st, f := readerRender(out, 0)
+	if f.Code != pdf.OK {
+		t.Fatalf("64-page raster height 255: writer published bytes the reader refuses with %s", f.Error())
+	}
+	bound := cost(t, d, len(out), 0)
+	if uint64(bound) < st.Work {
+		t.Fatalf("64-page raster height 255: work bound %d below reader %d", bound, st.Work)
+	}
+	fonts, pages := mustAssembleCost(t, d)
+	if len(fonts) != 0 || rasterWindowCost(pages, len(out), 0) == 0 {
+		t.Fatalf("64-page raster height 255: raster window cost was not exercised")
+	}
+	t.Logf("64-page raster height 255: reader work %d, bound %d", st.Work, bound)
+
+	for _, h := range []int{256, 280, 296} {
+		d = build(h)
+		out, err = d.Bytes()
+		if !errors.Is(err, ErrOutputBudget) {
+			t.Fatalf("64-page raster height %d: Bytes error %v, want output_over_budget", h, err)
+		}
+		if out != nil {
+			t.Fatalf("64-page raster height %d: Bytes published %d bytes with its refusal", h, len(out))
+		}
+		unchecked, _, uncheckedPages, aerr := d.assemble()
+		if aerr != nil {
+			t.Fatalf("64-page raster height %d: assemble: %v", h, aerr)
+		}
+		if h == 296 {
+			if len(unchecked) >= pdf.MaxSource {
+				t.Fatalf("64-page raster height 296: unchecked length %d is not below the reader source cap", len(unchecked))
+			}
+			if uncheckedPages[0].compressed != 63572 {
+				t.Fatalf("64-page raster height 296: compressed stream %d, want the reviewed 63572", uncheckedPages[0].compressed)
+			}
+		}
+		_, st, f = readerRender(unchecked, 0)
+		if h == 296 {
+			if f.Code != pdf.WorkLimit {
+				t.Fatalf("64-page raster height 296 unchecked bytes: reader %q, want WorkLimit", f.Error())
+			}
+		} else if f.Code != pdf.OK && f.Code != pdf.WorkLimit {
+			t.Fatalf("64-page raster height %d unchecked bytes: unexpected reader refusal %s", h, f.Error())
+		} else if f.Code == pdf.OK && st.Work < maxWork/2 {
+			t.Fatalf("64-page raster height %d was refused although unchecked reader work was only %d", h, st.Work)
+		}
+		t.Logf("64-page raster height %d: writer refused; unchecked reader failure=%q work=%d", h, f.Error(), st.Work)
 	}
 }
 

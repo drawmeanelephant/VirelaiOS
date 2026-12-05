@@ -36,22 +36,25 @@ import "virelai/vector"
 //
 // Raster image decode work is priced from the compressed stream the writer
 // actually emits. The fixed-Huffman decoder spends at most one Huffman step
-// per compressed bit, so 16 operations per compressed byte conservatively
-// covers input bits and symbol walks; four more cover examining and copying
-// the byte through the reader's forward-moving source window. Each expanded
-// sample costs five more operations in the worst case: decode-byte accounting,
-// the decoder window write, Adler-32, the image row copy, and the examine of
-// a backreference-produced byte. Compressed blank rasters therefore stay
-// cheap, while incompressible rasters carry the decode cost that previously
-// bypassed admission.
+// per compressed bit, so 16 operations per compressed byte cover input bits
+// and symbol walks; one more covers the examine of each compressed byte.
+// Each expanded sample costs five more operations in the worst case:
+// decode-byte accounting, the decoder window write, Adler-32, the image row
+// copy, and the examine of a backreference-produced byte. Compressed blank
+// rasters therefore stay cheap, while incompressible rasters carry the decode
+// cost that previously bypassed admission.
 //
+// Source-window reloads are not proportional to compressed length. The
+// reader scans each stream object to endstream, rescans its dictionary,
+// resets to the stream start, and decodes; multi-page raster documents also
+// jump between those streams and the small page objects near the start of
+// the file. For a fontless document outside the window, admit therefore
+// replays the writer's deterministic object order through a window-cost
+// model and prices every fill at the reader's charged copy+read+IO work.
 // Glyph work is bounded only while the whole document sits in the reader's
 // 64 KiB source window. Past it, every shown glyph's jump from content to
 // font to CharProc and back can refill the window, which this bound does not
-// price, so a larger glyph document is refused instead. Raster streams are
-// sequential, and their window refills are included above; document syntax
-// outside streams does not grow with stream payload bytes, so the document
-// base is capped at the source-window size.
+// price, so a larger glyph document is refused instead.
 const (
 	readerWindow = 65_536 // the reader's source window
 
@@ -75,10 +78,10 @@ const (
 	workRect                 = 400
 	workProcByte             = 12
 
-	workRasterCompressedByte = 20     // input bits, Huffman steps and window I/O per compressed byte
-	workRasterDecodeSample   = 5      // decode/copy/checksum/image-row work per expanded sample
-	workRasterDecodeFixed    = 70_000 // fixed tables plus one readahead window per decode
-	workRasterPixel          = 12     // per device pixel the selected image covers
+	workRasterCompressedByte = 17    // input bits, Huffman steps and compressed-byte examines
+	workRasterDecodeSample   = 5     // decode/copy/checksum/image-row work per expanded sample
+	workRasterDecodeFixed    = 5_000 // fixed tables and decoder open/close work per decode
+	workRasterPixel          = 12    // per device pixel the selected image covers
 )
 
 // rectCost is one emitted rectangle in glyph space. Uniform translation does
@@ -107,14 +110,33 @@ type shownGlyph struct {
 	n           uint32
 }
 
+// objectSpan is the physical layout of one writer-emitted indirect object.
+// streamStart/streamEnd are zero for non-stream objects.
+type objectSpan struct {
+	start, end, dict       int
+	streamStart, streamEnd int
+}
+
+// documentLayout is the deterministic object layout the reader scans. The
+// slice is indexed by object number; element zero is unused.
+type documentLayout struct {
+	size, xref int
+	objects    []objectSpan
+}
+
 // pageCost is one page as the reader meets it: the fonts its resources
 // name, the glyphs its content shows, its F1 scale, its decoded content
-// bytes, and its image samples and compressed image stream bytes.
+// bytes, and its image samples and compressed image stream bytes. The
+// object numbers and layout let admission replay fontless raster source
+// window movement; layout is shared by every page of one document.
 type pageCost struct {
 	fonts                               []int
 	shown                               []shownGlyph
 	segments, selects                   [16]uint32
 	scale, content, samples, compressed int
+	pageObject, contentObject           int
+	imageObject                         int
+	layout                              documentLayout
 }
 
 // rectCosts preserves rectangle geometry in the same order the CharProc
@@ -289,10 +311,10 @@ func (f *fontCost) validate() (contours, work, vectorWork int64) {
 }
 
 // rasterDecodeCost is one complete decode of one writer-emitted image
-// stream. The compressed-byte term is deliberately in units of the stream
-// length rather than the expanded length: a compressible blank image avoids
-// Huffman work proportional to its pixels, while an incompressible image
-// cannot evade it.
+// stream, excluding source-window fills. The compressed-byte term is
+// deliberately in units of the stream length rather than the expanded
+// length: a compressible blank image avoids Huffman work proportional to
+// its pixels, while an incompressible image cannot evade it.
 func rasterDecodeCost(samples, compressed int) int64 {
 	return workRasterDecodeFixed + workRasterCompressedByte*int64(compressed) + workRasterDecodeSample*int64(samples)
 }
@@ -389,6 +411,169 @@ func expansionCost(fonts []fontCost, pages []pageCost) (validation, worstSelecte
 	return validation, worstSelected, worstSingle
 }
 
+// windowSim replays the reader's single 64 KiB source window. cost is
+// work, not ReadBytes: a forward fill's overlap copy plus newly read bytes
+// always totals the window length (or the EOF-shortened length), and each
+// source read also charges one IO operation.
+type windowSim struct {
+	size, winStart, winN int
+	cost                 int64
+}
+
+func (w *windowSim) access(pos int) {
+	if pos < 0 || pos >= w.size {
+		return
+	}
+	if w.winStart <= pos && pos < w.winStart+w.winN {
+		return
+	}
+	start, kept := pos, 0
+	if w.winStart >= 0 && pos >= w.winStart+w.winN {
+		start = max(w.winStart, pos-readerWindow/2)
+		kept = max(0, w.winStart+w.winN-start)
+	}
+	n := min(readerWindow, w.size-start)
+	if n <= kept {
+		return
+	}
+	w.cost += int64(n + 1)
+	w.winStart, w.winN = start, n
+}
+
+// scan is a contiguous forward scan. It advances window-by-window rather
+// than byte-by-byte; bytes inside the current window cannot change the
+// window state.
+func (w *windowSim) scan(start, end int) {
+	for pos := start; pos < end; {
+		w.access(pos)
+		if w.winStart <= pos && pos < w.winStart+w.winN {
+			pos = min(end, w.winStart+w.winN)
+		} else {
+			pos++
+		}
+	}
+}
+
+func (w *windowSim) object(layout documentLayout, n int) {
+	if n <= 0 || n >= len(layout.objects) {
+		return
+	}
+	o := layout.objects[n]
+	if o.streamStart == 0 {
+		w.scan(o.start, o.end)
+		return
+	}
+	w.scan(o.start, o.streamStart)
+	w.scan(o.streamEnd, o.end)
+}
+
+func (w *windowSim) objectDict(layout documentLayout, n int) {
+	w.object(layout, n)
+	if n <= 0 || n >= len(layout.objects) {
+		return
+	}
+	o := layout.objects[n]
+	end := o.end
+	if o.streamStart != 0 {
+		end = o.streamStart
+	}
+	w.scan(o.dict, end)
+}
+
+// streamDecode replays the object scan, dictionary rescans, decoder reset
+// and compressed-byte pass shared by content and image streams. When an
+// image interrupts a content stream, the remaining compressed content is
+// scanned only after the interruption, preserving the reload that a purely
+// sequential model would miss.
+func (w *windowSim) streamDecode(layout documentLayout, n int, interruption func()) {
+	if n <= 0 || n >= len(layout.objects) {
+		return
+	}
+	o := layout.objects[n]
+	w.object(layout, n)
+	w.scan(o.dict, o.streamStart)
+	w.object(layout, n)
+	w.scan(o.dict, o.streamStart)
+	if interruption == nil {
+		w.scan(o.streamStart, o.streamEnd)
+		return
+	}
+	mid := max(o.streamStart, o.streamEnd-8)
+	w.scan(o.streamStart, mid)
+	interruption()
+	w.scan(mid, o.streamEnd)
+}
+
+// rasterWindowCost replays the reader's source-window movement for a
+// fontless writer document. The order mirrors Render: physical object
+// validation, graph traversal, page-tree resource image validation, then
+// whole-document page validation followed by the selected page. Stream
+// objects are scanned to endstream without scanning their payload; only
+// decoder passes scan compressed bytes.
+func rasterWindowCost(pages []pageCost, size, sel int) int64 {
+	if size <= readerWindow || len(pages) == 0 {
+		return 0
+	}
+	layout := pages[0].layout
+	if layout.size != size || len(layout.objects) == 0 {
+		return 0
+	}
+	w := windowSim{size: size, winStart: -1}
+	// Header, final xref/trailer probe, and return to the first object.
+	w.scan(0, 9)
+	w.scan(max(0, size-32), size)
+	w.scan(layout.xref, size)
+	if len(layout.objects) > 1 {
+		w.scan(8, layout.objects[1].start)
+	}
+	// structure() validates every object physically in xref order.
+	for n := 1; n < len(layout.objects); n++ {
+		w.objectDict(layout, n)
+	}
+	// graph(root) follows the writer's reference order: catalog, pages node,
+	// then each page with its content stream before its image.
+	w.objectDict(layout, 1)
+	w.objectDict(layout, 2)
+	for _, p := range pages {
+		w.objectDict(layout, p.pageObject)
+		w.objectDict(layout, p.contentObject)
+		w.objectDict(layout, p.imageObject)
+	}
+	// The semantic catalog/page-tree pass validates every image resource.
+	w.objectDict(layout, 1)
+	w.objectDict(layout, 2)
+	for _, p := range pages {
+		w.objectDict(layout, p.pageObject)
+		if p.imageObject != 0 {
+			w.streamDecode(layout, p.imageObject, nil)
+		}
+	}
+	// Info is the final object in writer output. It is small, but scanning
+	// it preserves the window state before whole-document validation.
+	w.objectDict(layout, len(layout.objects)-1)
+	render := func(p pageCost) {
+		w.objectDict(layout, p.pageObject)
+		if p.contentObject == 0 {
+			return
+		}
+		if p.imageObject == 0 {
+			w.streamDecode(layout, p.contentObject, nil)
+			return
+		}
+		w.streamDecode(layout, p.contentObject, func() {
+			w.objectDict(layout, p.pageObject)
+			w.streamDecode(layout, p.imageObject, nil)
+		})
+	}
+	for _, p := range pages {
+		render(p)
+	}
+	if sel >= 0 && sel < len(pages) {
+		render(pages[sel])
+	}
+	return w.cost
+}
+
 // documentWork bounds syntax/object work outside stream payload decoding.
 // Stream bytes are not scanned as document syntax, so the linear term need
 // only cover documents inside the source window; larger raster documents
@@ -412,6 +597,9 @@ func readerCost(fonts []fontCost, pages []pageCost, size, sel int) (contours, wo
 			vectorWork += sv
 		}
 	}
+	if len(fonts) == 0 {
+		work += rasterWindowCost(pages, size, sel)
+	}
 	return contours, work, vectorWork
 }
 
@@ -432,20 +620,27 @@ func admit(fonts []fontCost, pages []pageCost, size int) error {
 		return ErrOutputBudget
 	}
 	base := documentWork(size)
-	var contours, work, worstC, worstW, vectorWork, worstV int64
+	window := make([]int64, len(pages))
+	if len(fonts) == 0 {
+		for i := range pages {
+			window[i] = rasterWindowCost(pages, size, i)
+		}
+	}
+	var contours, work, worstC, worstW, vectorWork, worstV, worstWindow int64
 	for i := range pages {
 		vc, vw, sc, sw, vv, sv := pages[i].cost(fonts)
-		if vc+sc > maxContours || base+vw+sw > maxWork || vv+sv > int64(vector.MaxWork) {
+		if vc+sc > maxContours || base+vw+sw+window[i] > maxWork || vv+sv > int64(vector.MaxWork) {
 			return ErrPageTooLarge
 		}
 		contours += vc
 		work += vw
 		worstC = max(worstC, sc)
 		worstW = max(worstW, sw)
+		worstWindow = max(worstWindow, window[i])
 		vectorWork += vv
 		worstV = max(worstV, sv)
 	}
-	if contours+worstC > maxContours || base+work+worstW > maxWork || vectorWork+worstV > int64(vector.MaxWork) {
+	if contours+worstC > maxContours || base+work+worstW+worstWindow > maxWork || vectorWork+worstV > int64(vector.MaxWork) {
 		return ErrOutputBudget
 	}
 	return nil

@@ -247,6 +247,7 @@ func (d *Document) assemble() ([]byte, []fontCost, []pageCost, error) {
 	n = infoObj
 
 	bodies := make([][]byte, n+1)
+	streamLen := make(map[int]int)
 	bodies[1] = []byte("<< /Type /Catalog /Pages 2 0 R >>")
 	pages := []byte("<< /Type /Pages /Kids [")
 	for i := range d.pages {
@@ -293,7 +294,9 @@ func (d *Document) assemble() ([]byte, []fontCost, []pageCost, error) {
 		}
 		bodies[3+i] = append(body, " >>"...)
 		if len(p.content) > 0 {
-			bodies[contentObj[i]] = stream("", p.content)
+			compressed := deflateZlib(p.content)
+			streamLen[contentObj[i]] = len(compressed)
+			bodies[contentObj[i]] = streamCompressed("", compressed)
 		}
 		if p.raster != nil {
 			dict := []byte("/Type /XObject /Subtype /Image /Width ")
@@ -307,6 +310,7 @@ func (d *Document) assemble() ([]byte, []fontCost, []pageCost, error) {
 			}
 			compressed := deflateZlib(p.raster.samples)
 			costs[i].compressed = len(compressed)
+			streamLen[imageObj[i]] = len(compressed)
 			bodies[imageObj[i]] = streamCompressed(string(dict), compressed)
 		}
 	}
@@ -350,6 +354,7 @@ func (d *Document) assemble() ([]byte, []fontCost, []pageCost, error) {
 		bodies[fontObj] = append(f, "] >>"...)
 		fonts[0].body, fonts[0].span = len(bodies[fontObj]), last-first+1
 		for i, p := range procs {
+			streamLen[fontObj+1+i] = len(p)
 			body := append([]byte("<< /Length "), strconv.Itoa(len(p))...)
 			body = append(body, " >>\nstream\n"...)
 			body = append(body, p...)
@@ -421,6 +426,7 @@ func (d *Document) assemble() ([]byte, []fontCost, []pageCost, error) {
 		fc.body, fc.span = len(bodies[fo]), len(indices)
 		for j, i := range indices {
 			proc := d.uglyphs[i].proc
+			streamLen[fo+1+j] = len(proc)
 			body := append([]byte("<< /Length "), strconv.Itoa(len(proc))...)
 			body = append(body, " >>\nstream\n"...)
 			body = append(body, proc...)
@@ -460,6 +466,20 @@ func (d *Document) assemble() ([]byte, []fontCost, []pageCost, error) {
 		out = append(out, "\nendobj\n"...)
 	}
 	xref := len(out)
+	layout := documentLayout{xref: xref, objects: make([]objectSpan, n+1)}
+	for i := 1; i <= n; i++ {
+		end := xref
+		if i+1 <= n {
+			end = offsets[i+1]
+		}
+		header := len(strconv.Itoa(i)) + len(" 0 obj\n")
+		span := objectSpan{start: offsets[i], end: end, dict: offsets[i] + header}
+		if compressed, ok := streamLen[i]; ok {
+			span.streamStart = offsets[i] + header + len(bodies[i]) - compressed - len("\nendstream")
+			span.streamEnd = span.streamStart + compressed
+		}
+		layout.objects[i] = span
+	}
 	out = append(out, "xref\n0 "...)
 	out = strconv.AppendInt(out, int64(n+1), 10)
 	out = append(out, "\n0000000000 65535 f \n"...)
@@ -482,6 +502,13 @@ func (d *Document) assemble() ([]byte, []fontCost, []pageCost, error) {
 	out = append(out, "\n%%EOF\n"...)
 	if len(out) > maxOutput {
 		return nil, nil, nil, ErrOutputBudget
+	}
+	layout.size = len(out)
+	for i := range costs {
+		costs[i].pageObject = 3 + i
+		costs[i].contentObject = contentObj[i]
+		costs[i].imageObject = imageObj[i]
+		costs[i].layout = layout
 	}
 	return out, fonts, costs, nil
 }
