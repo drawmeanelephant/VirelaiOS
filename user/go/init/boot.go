@@ -245,7 +245,7 @@ func serviceCost(service svcmanifest.Service) admissionCost {
 			cost = failClosedServiceCost()
 		default:
 			if strings.HasSuffix(binary, ".ELF") {
-				cost = defaultGoCost()
+				cost = imageMeasuredGoCost(service)
 			} else {
 				// An unpriced native image is fail-closed: charge the whole
 				// scheduler pool so the numeric task check refuses it.
@@ -316,7 +316,7 @@ func admit(m svcmanifest.Manifest, seatBinary string, loginShell, needSeat bool)
 				return svcgraph.Plan{}, nil, "", errors.New("seat")
 			}
 			seat = service.Name
-			cost = withDeclaredMemory(defaultGoCost(), service.Mem)
+			cost = withDeclaredMemory(imageMeasuredGoCost(service), service.Mem)
 		} else {
 			cost = serviceCost(service)
 		}

@@ -263,12 +263,13 @@ Fixed commitments are the kernel's 3 tasks and 40 fixed page-table pages
 priced at one conservative default-runtime memory/root measurement plus
 its two extra task kernel stacks; the shell reserve is one full default
 runtime. A serial login shell charges one additional default runtime. The
-seat is always charged as one default runtime even when the fallback
+seat is charged from its actual `.ELF` image even when the fallback
 native seat is in use, and a schema-v2 `mem.pages` declaration on the seat
 is charged exactly like a service declaration. Unmeasured `.ELF` services
-use the same conservative default. The two known single-task native
-fixtures keep their measured one-task shape but otherwise use the
-conservative memory default and the small-native root cost.
+are likewise image-measured rather than charged the flat default. The
+two known single-task native fixtures keep their measured one-task shape
+but otherwise use the conservative memory default and the small-native root
+cost.
 
 A schema-v2 `mem.pages` ceiling is a maximum on charged dynamic pages. It
 conservatively adds that whole dynamic envelope to the measured baseline,
@@ -340,6 +341,32 @@ solver pins the upper envelope, 32. Live-supervise re-checks these figures
 against the pinned upper bounds (with a small lower tolerance for runtime
 variation), checks the allocator exclusion reserve, and exercises a
 numeric over-budget reload refusal before a kill or replacement spawn.
+
+Unmeasured `.ELF` admission reads the same 16 KiB ELF header window the
+streamed loader reads and applies the loader's own static contract: at most
+three ordered PT_LOAD segments, W^X placement, initialized bytes bounded by
+32 MiB, mapped bytes bounded by 64 MiB, and gap-segment placement below 256
+MiB. A contiguous static image is charged for the page-rounded sum of its
+segment `memsz` fields. A gap image's span also includes demand-zero tail
+pages and the last segment's 4 KiB argv/env cover. The root-table charge
+counts every distinct 2 MiB leaf-table slot touched by those spans; low image segments share the intermediate low-address
+walk already present in the measured default Go root. A PT_INTERP image also
+measures its interpreter and includes the fixed 128-page runtime-library
+pool. INIT adds the measured image cost to the default Go runtime cost
+without claiming any image credit inside that baseline, so even a small
+image is priced conservatively and a legal tens-of-MiB image is charged for
+its real span. When a schema-v2 memory ceiling is declared, only the
+exec-resident file and argv runs are charged as image memory and only their
+initial leaf slots as image root cost: the demand-zero tail is a charged
+dynamic page when faulted, and its post-spawn table growth is already inside
+the ceiling's declared dynamic memory/table envelope. Without a ceiling the
+whole mapped span and every leaf slot it can materialize are charged up
+front. An unreadable header, an invalid image, or an unmeasurable
+interpreter uses the loader-envelope fallback of 32,902 image memory pages
+and 128 leaf slots. This is deliberately conservative rather than an exact
+idle-resident prediction: it prices the
+memory and table capacity the legal image can materialize even when no
+memory ceiling is armed.
 
 Image policy uses the loader's canonical ASCII filename identity: the
 host-share filesystem resolves names case-insensitively, so `gosh.ELF`

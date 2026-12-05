@@ -16,11 +16,58 @@ import (
 
 const testMachineMemoryPages = 0x1febf
 
-func admissionMemoryHook(totalPages uint64) func(uintptr, uintptr, uintptr, uintptr, uintptr) int64 {
-	return func(num uintptr, a0, a1, a2, a3 uintptr) int64 {
-		if num != vi.SlotProcs {
-			return -vi.ErrENOSYS
-		}
+type admissionOpenFile struct {
+	body []byte
+	pos  int
+}
+
+type admissionTestKernel struct {
+	totalPages uint64
+	files      map[string][]byte
+	opens      map[uint32]*admissionOpenFile
+	nextHandle uint32
+}
+
+func testELF64RX(vaddr, filesz, memsz uint64) []byte {
+	const phoff = 64
+	const payload = 4096
+	body := make([]byte, int(payload+filesz))
+	copy(body[0:4], []byte{0x7f, 'E', 'L', 'F'})
+	body[4], body[5], body[6] = 2, 1, 1
+	binary.LittleEndian.PutUint16(body[16:], 2)
+	binary.LittleEndian.PutUint16(body[18:], 0xb7)
+	binary.LittleEndian.PutUint32(body[20:], 1)
+	binary.LittleEndian.PutUint64(body[24:], vaddr)
+	binary.LittleEndian.PutUint64(body[32:], phoff)
+	binary.LittleEndian.PutUint16(body[52:], 64)
+	binary.LittleEndian.PutUint16(body[54:], 56)
+	binary.LittleEndian.PutUint16(body[56:], 1)
+	binary.LittleEndian.PutUint32(body[phoff:], 1)
+	binary.LittleEndian.PutUint32(body[phoff+4:], 5)
+	binary.LittleEndian.PutUint64(body[phoff+8:], payload)
+	binary.LittleEndian.PutUint64(body[phoff+16:], vaddr)
+	binary.LittleEndian.PutUint64(body[phoff+32:], filesz)
+	binary.LittleEndian.PutUint64(body[phoff+40:], memsz)
+	return body
+}
+
+func testMinimalELF() []byte { return testELF64RX(0x1000, 4096, 4096) }
+
+func newAdmissionTestKernel(totalPages uint64) *admissionTestKernel {
+	return &admissionTestKernel{totalPages: totalPages,
+		files: make(map[string][]byte), opens: make(map[uint32]*admissionOpenFile)}
+}
+
+func hookString(ptr, length uintptr) string {
+	if length == 0 {
+		return ""
+	}
+	return string(unsafe.Slice((*byte)(unsafe.Pointer(ptr)), int(length)))
+}
+
+func (k *admissionTestKernel) hook(num uintptr, a0, a1, a2, a3 uintptr) int64 {
+	switch num {
+	case vi.SlotProcs:
 		row := unsafe.Slice((*byte)(unsafe.Pointer(a0)), vi.ProcRowBytesV2)
 		for i := range row {
 			row[i] = 0
@@ -31,9 +78,55 @@ func admissionMemoryHook(totalPages uint64) func(uintptr, uintptr, uintptr, uint
 		binary.LittleEndian.PutUint64(row[16:], vi.ProcRunning)
 		copy(row[32:48], "INIT.ELF")
 		binary.LittleEndian.PutUint32(row[72:], 1)
-		binary.LittleEndian.PutUint32(row[76:], uint32(totalPages))
+		binary.LittleEndian.PutUint32(row[76:], uint32(k.totalPages))
 		return 1
+	case vi.SlotFileOpen:
+		path := strings.ToUpper(hookString(a0, a1))
+		body, ok := k.files[path]
+		if !ok && strings.HasSuffix(path, ".ELF") {
+			body, ok = testMinimalELF(), true
+		}
+		if !ok {
+			return -vi.ErrENOENT
+		}
+		k.nextHandle++
+		h := k.nextHandle
+		k.opens[h] = &admissionOpenFile{body: body}
+		return int64(h)
+	case vi.SlotFileRead:
+		open := k.opens[uint32(a0)]
+		if open == nil {
+			return -vi.ErrEBADF
+		}
+		if open.pos >= len(open.body) || a2 == 0 {
+			return 0
+		}
+		n := int(a2)
+		if remain := len(open.body) - open.pos; n > remain {
+			n = remain
+		}
+		copy(unsafe.Slice((*byte)(unsafe.Pointer(a1)), int(a2)), open.body[open.pos:open.pos+n])
+		open.pos += n
+		return int64(n)
+	case vi.SlotFileClose:
+		delete(k.opens, uint32(a0))
+		return 0
 	}
+	return -vi.ErrENOSYS
+}
+
+func admissionMemoryHook(totalPages uint64) func(uintptr, uintptr, uintptr, uintptr, uintptr) int64 {
+	return newAdmissionTestKernel(totalPages).hook
+}
+
+func installAdmissionELFFiles(t *testing.T, files map[string][]byte) {
+	t.Helper()
+	k := newAdmissionTestKernel(testMachineMemoryPages)
+	for name, body := range files {
+		k.files[strings.ToUpper("/host/"+name)] = body
+	}
+	previous := vi.SetSyscallHookForTest(k.hook)
+	t.Cleanup(func() { vi.SetSyscallHookForTest(previous) })
 }
 
 func installAdmissionMemory(t *testing.T, totalPages uint64) {
@@ -44,8 +137,12 @@ func installAdmissionMemory(t *testing.T, totalPages uint64) {
 
 func installAdmissionMemoryUnavailable(t *testing.T) {
 	t.Helper()
-	previous := vi.SetSyscallHookForTest(func(uintptr, uintptr, uintptr, uintptr, uintptr) int64 {
-		return -vi.ErrENOSYS
+	kernel := newAdmissionTestKernel(testMachineMemoryPages)
+	previous := vi.SetSyscallHookForTest(func(num uintptr, a0, a1, a2, a3 uintptr) int64 {
+		if num == vi.SlotProcs {
+			return -vi.ErrENOSYS
+		}
+		return kernel.hook(num, a0, a1, a2, a3)
 	})
 	t.Cleanup(func() { vi.SetSyscallHookForTest(previous) })
 }
@@ -529,6 +626,130 @@ func TestShippedManifestKeepsFlintdOptIn(t *testing.T) {
 	}
 }
 
+func testELF64Sparse3() []byte {
+	const phoff = 64
+	body := make([]byte, 8192)
+	copy(body[0:4], []byte{0x7f, 'E', 'L', 'F'})
+	body[4], body[5], body[6] = 2, 1, 1
+	binary.LittleEndian.PutUint16(body[16:], 2)
+	binary.LittleEndian.PutUint16(body[18:], 0xb7)
+	binary.LittleEndian.PutUint32(body[20:], 1)
+	binary.LittleEndian.PutUint64(body[24:], 0x1000)
+	binary.LittleEndian.PutUint64(body[32:], phoff)
+	binary.LittleEndian.PutUint16(body[52:], 64)
+	binary.LittleEndian.PutUint16(body[54:], 56)
+	binary.LittleEndian.PutUint16(body[56:], 3)
+	segments := []struct {
+		vaddr uint64
+		flags uint32
+	}{
+		{0x1000, 5},
+		{0x4000000, 4},
+		{0xf000000, 6},
+	}
+	for i, seg := range segments {
+		rec := phoff + i*56
+		binary.LittleEndian.PutUint32(body[rec:], 1)
+		binary.LittleEndian.PutUint32(body[rec+4:], seg.flags)
+		binary.LittleEndian.PutUint64(body[rec+8:], uint64(4096+i))
+		binary.LittleEndian.PutUint64(body[rec+16:], seg.vaddr)
+		binary.LittleEndian.PutUint64(body[rec+32:], 1)
+		binary.LittleEndian.PutUint64(body[rec+40:], 4096)
+	}
+	return body
+}
+
+func testELF64Dynamic() []byte {
+	const phoff = 64
+	body := make([]byte, 8192)
+	copy(body[0:4], []byte{0x7f, 'E', 'L', 'F'})
+	body[4], body[5], body[6] = 2, 1, 1
+	binary.LittleEndian.PutUint16(body[16:], 2)
+	binary.LittleEndian.PutUint16(body[18:], 0xb7)
+	binary.LittleEndian.PutUint32(body[20:], 1)
+	binary.LittleEndian.PutUint64(body[24:], 0x400000)
+	binary.LittleEndian.PutUint64(body[32:], phoff)
+	binary.LittleEndian.PutUint16(body[52:], 64)
+	binary.LittleEndian.PutUint16(body[54:], 56)
+	binary.LittleEndian.PutUint16(body[56:], 2)
+	binary.LittleEndian.PutUint32(body[phoff:], 3)
+	binary.LittleEndian.PutUint64(body[phoff+8:], 2048)
+	binary.LittleEndian.PutUint64(body[phoff+32:], 6)
+	copy(body[2048:], "LD.SO\x00")
+	rec := phoff + 56
+	binary.LittleEndian.PutUint32(body[rec:], 1)
+	binary.LittleEndian.PutUint32(body[rec+4:], 5)
+	binary.LittleEndian.PutUint64(body[rec+8:], 4096)
+	binary.LittleEndian.PutUint64(body[rec+16:], 0x400000)
+	binary.LittleEndian.PutUint64(body[rec+32:], 4096)
+	binary.LittleEndian.PutUint64(body[rec+40:], 4096)
+	return body
+}
+
+func TestAdmissionELFImageMeasurementShapes(t *testing.T) {
+	installAdmissionELFFiles(t, map[string][]byte{
+		"MINIMAL.ELF": testMinimalELF(),
+		"SPARSE.ELF":  testELF64Sparse3(),
+		"INVALID.ELF": []byte("not an elf"),
+		"DYNAMIC.ELF": testELF64Dynamic(),
+		"LD.SO":       testELF64RX(0x800000, 4096, 4096),
+	})
+	minimal := measureAdmissionELFImage("MINIMAL.ELF", 1)
+	if minimal.memoryPages != 2 || minimal.tableSlots != 1 {
+		t.Fatalf("minimal image = %+v, want 2 memory pages and 1 table slot", minimal)
+	}
+	sparse := measureAdmissionELFImage("SPARSE.ELF", 1)
+	if sparse.memoryPages != 4 || sparse.tableSlots != 3 {
+		t.Fatalf("sparse image = %+v, want 4 memory pages and 3 table slots", sparse)
+	}
+	dynamic := measureAdmissionELFImage("DYNAMIC.ELF", 1)
+	if dynamic.memoryPages != 130 || dynamic.tableSlots != 3 {
+		t.Fatalf("dynamic image = %+v, want 130 memory pages and 3 table slots", dynamic)
+	}
+	invalid := measureAdmissionELFImage("INVALID.ELF", 1)
+	if invalid.memoryPages < 32000 || invalid.tableSlots != 128 {
+		t.Fatalf("unmeasurable image fallback = %+v", invalid)
+	}
+}
+
+func TestAdmissionMemoryCeilingChargesOnlyEagerImagePages(t *testing.T) {
+	installAdmissionELFFiles(t, map[string][]byte{
+		"BSS.ELF": testELF64RX(0x1000, 4096, 31*1024*1024),
+	})
+	image := measureAdmissionELFImage("BSS.ELF", 1)
+	if image.memoryPages != 7937 || image.eagerPages != 2 ||
+		image.tableSlots != 16 || image.initialTableSlots != 2 {
+		t.Fatalf("bss image geometry = %+v", image)
+	}
+	uncapped := serviceCost(service("bss", "BSS.ELF"))
+	cappedService := service("bss", "BSS.ELF")
+	cappedService.Mem = &svcmanifest.MemoryResource{Pages: 768}
+	capped := serviceCost(cappedService)
+	if uncapped.memoryPages <= capped.memoryPages {
+		t.Fatalf("ceiling did not replace demand-tail pricing: uncapped %+v capped %+v", uncapped, capped)
+	}
+	wantCapped := defaultGoCost()
+	wantCapped.memoryPages += 2 + 768
+	wantCapped.tablePages += 2 + declaredTablePages(768)
+	if capped != wantCapped {
+		t.Fatalf("capped bss cost = %+v, want %+v", capped, wantCapped)
+	}
+}
+
+func TestAdmissionMeasuresLegalLargeELFImage(t *testing.T) {
+	installAdmissionELFFiles(t, map[string][]byte{
+		"LARGE.ELF": testELF64RX(0x1000, 31*1024*1024, 31*1024*1024),
+	})
+	cost := serviceCost(service("large", "LARGE.ELF"))
+	baseline := defaultGoCost()
+	if cost.memoryPages < baseline.memoryPages+7935 {
+		t.Fatalf("large unmeasured ELF memory price = %+v, baseline %+v", cost, baseline)
+	}
+	if cost.tablePages < baseline.tablePages+15 {
+		t.Fatalf("large unmeasured ELF table price = %+v, baseline %+v", cost, baseline)
+	}
+}
+
 func TestMeasuredServiceCosts(t *testing.T) {
 	for _, tc := range []struct {
 		binary string
@@ -560,7 +781,7 @@ func TestAdmissionOverBudgetRefusesWithNumbers(t *testing.T) {
 	m := svcmanifest.Manifest{Version: 2, Services: []svcmanifest.Service{
 		service("seat", "GOTABWM.ELF"), hog}}
 	_, _, _, err := admit(m, "GOTABWM.ELF", false, true)
-	want := "task-budget memory-pages used=4770 needed=131854 available=103335"
+	want := "task-budget memory-pages used=4772 needed=131856 available=103333"
 	if err == nil || err.Error() != want {
 		t.Fatalf("over-budget refusal = %v, want %q", err, want)
 	}
@@ -572,7 +793,7 @@ func TestAdmissionSeatMemoryCeilingRefusesBeforeExec(t *testing.T) {
 	m := svcmanifest.Manifest{Version: 2, Services: []svcmanifest.Service{seat}}
 	f := &fakeBoot{}
 	_, err := NewBoot(m, "GOTABWM.ELF", false, f.hooks())
-	want := "task-budget memory-pages used=3164 needed=131854 available=104941"
+	want := "task-budget memory-pages used=3164 needed=131856 available=104941"
 	if err == nil || err.Error() != want {
 		t.Fatalf("seat ceiling refusal = %v, want %q", err, want)
 	}
@@ -603,7 +824,7 @@ func TestAdmissionUnavailableMachineMemoryRefuses(t *testing.T) {
 	installAdmissionMemoryUnavailable(t)
 	f := &fakeBoot{}
 	_, err := NewBoot(manifest(), "GOTABWM.ELF", false, f.hooks())
-	want := "task-budget memory-pages used=3164 needed=1606 available=0"
+	want := "task-budget memory-pages used=3164 needed=1608 available=0"
 	if err == nil || err.Error() != want {
 		t.Fatalf("unknown-memory refusal = %v, want %q", err, want)
 	}
@@ -622,7 +843,7 @@ func TestAdmissionSmallGuestMemoryBoundary(t *testing.T) {
 	// The review reproduction: the 128 MiB pooled denominator is 32,447.
 	installAdmissionMemory(t, 32447)
 	_, _, _, err := admit(m, "GOTABWM.ELF", false, true)
-	want := "task-budget memory-pages used=4770 needed=11913 available=5031"
+	want := "task-budget memory-pages used=4772 needed=11913 available=5029"
 	if err == nil || err.Error() != want {
 		t.Fatalf("128 MiB refusal = %v, want %q", err, want)
 	}
@@ -635,14 +856,14 @@ func TestAdmissionExactMemoryBoundary(t *testing.T) {
 	m := svcmanifest.Manifest{Version: 2, Services: []svcmanifest.Service{
 		service("seat", "GOTABWM.ELF"), daemon}}
 
-	installAdmissionMemory(t, 39329)
+	installAdmissionMemory(t, 39331)
 	if _, _, _, err := admit(m, "GOTABWM.ELF", false, true); err != nil {
 		t.Fatalf("exact-fit boundary refused: %v", err)
 	}
 
-	installAdmissionMemory(t, 39328)
+	installAdmissionMemory(t, 39330)
 	_, _, _, err := admit(m, "GOTABWM.ELF", false, true)
-	want := "task-budget memory-pages used=4770 needed=11913 available=11912"
+	want := "task-budget memory-pages used=4772 needed=11913 available=11912"
 	if err == nil || err.Error() != want {
 		t.Fatalf("one-page-under refusal = %v, want %q", err, want)
 	}
@@ -713,13 +934,13 @@ func TestAdmissionPageTableGrowthBoundary(t *testing.T) {
 		return svcmanifest.Manifest{Version: 2, Services: []svcmanifest.Service{
 			service("seat", "GOTABWM.ELF"), hog}}
 	}
-	if _, _, _, err := admit(manifestWithPages(20480), "GOTABWM.ELF", false, true); err != nil {
-		t.Fatalf("40-packed-leaf declaration refused: %v", err)
+	if _, _, _, err := admit(manifestWithPages(19456), "GOTABWM.ELF", false, true); err != nil {
+		t.Fatalf("38-packed-leaf declaration refused: %v", err)
 	}
-	_, _, _, err := admit(manifestWithPages(20481), "GOTABWM.ELF", false, true)
-	want := "task-budget table-pages used=136 needed=89 available=88"
+	_, _, _, err := admit(manifestWithPages(19457), "GOTABWM.ELF", false, true)
+	want := "task-budget table-pages used=137 needed=88 available=87"
 	if err == nil || err.Error() != want {
-		t.Fatalf("41-packed-leaf refusal = %v, want %q", err, want)
+		t.Fatalf("39-packed-leaf refusal = %v, want %q", err, want)
 	}
 }
 

@@ -273,7 +273,7 @@ func TestReloadAdmissionRefusalHasNumbers(t *testing.T) {
 	replacement.Services[1].Enabled = true
 	replacement.Services[1].Mem = &svcmanifest.MemoryResource{Pages: 130000}
 	err := b.Reload(replacement)
-	want := "task-budget memory-pages used=4770 needed=131710 available=103335"
+	want := "task-budget memory-pages used=4772 needed=131710 available=103333"
 	if err == nil || err.Error() != want {
 		t.Fatalf("reload refusal = %v, want %q", err, want)
 	}

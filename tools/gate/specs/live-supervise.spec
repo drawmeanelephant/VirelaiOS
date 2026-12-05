@@ -608,7 +608,7 @@ vgate_assert measure-http serial-contains 'svc: start name=httpd '
 vgate_assert measure-http serial-contains 'httpd: listening on port 8080'
 vgate_assert measure-http serial-contains 'top: ready'
 vgate_assert measure-http serial-exact 'init: reload applied' 1
-vgate_assert measure-http serial-contains 'init: reload refuse task-budget memory-pages used=4770 needed=131147 available=103335'
+vgate_assert measure-http serial-contains 'init: reload refuse task-budget memory-pages used=13842 needed=131147 available=94263'
 vgate_assert measure-http serial-absent 'init: stop name=httpd reason=config'
 vgate_assert measure-http serial-absent 'svc: backoff name=httpd'
 vgate_assert measure-http serial-absent 'fatal error:'
