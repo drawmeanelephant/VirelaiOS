@@ -48,6 +48,7 @@ VGATE_NAME="" VGATE_DESC="(no description)" VGATE_SHARE="none"
 VGATE_FMT="boot/src/*.zig kernel/src/*.zig user/src/*.zig build.zig"
 VGATE_RUNNER_FLAGS="" VGATE_REPEAT=1 VGATE_REPEAT_ENV=""
 VGATE_NOTES=() VGATE_FILE_NAMES=() VGATE_FILE_BODIES=()
+VGATE_LEASES=()
 VGATE_SETUP_PY=() VGATE_RUN_TAGS=() VGATE_RUN_FLAGS=() VGATE_ALLOW_RC=() VGATE_ASSERTS=()
 VGATE_CLIENT_TAGS=() VGATE_CLIENT_ARGS=() VGATE_CLIENT_ORDS=()
 # ADR 0059 (M131b #2639): warm-checkpoint legs. VGATE_CKPT_* hold the
@@ -104,6 +105,18 @@ vgate_file() {
     VGATE_FILE_NAMES+=("$1"); VGATE_FILE_BODIES+=("$b");
 }
 vgate_setup_python() { local b; b="$(cat; echo x)"; b="${b%x}"; VGATE_SETUP_PY+=("$b"); }
+vgate_lease() {
+    [ $# -eq 1 ] || { echo "vgate: vgate_lease requires exactly one numeric port" >&2; exit 2; }
+    case "$1" in ''|*[!0-9]*)
+        echo "vgate: vgate_lease port must be numeric: $1" >&2; exit 2 ;;
+    esac
+    [ "$1" -ge 1 ] && [ "$1" -le 65535 ] || { echo "vgate: vgate_lease port outside 1..65535: $1" >&2; exit 2; }
+    local existing
+    for existing in "${VGATE_LEASES[@]}"; do
+        [ "$existing" = "$1" ] && return 0
+    done
+    VGATE_LEASES+=("$1")
+}
 vgate_checkpoint() {
     # vgate_checkpoint TAG [--settle-after MARKER] -- <runner flags...>
     # ADR 0059 D4: declares a dedicated base boot — cold boot, settle on the
@@ -306,6 +319,8 @@ vgate_client_out_arg() {
 }
 
 # --- load the spec (unknown commands fail under set -e) ----------------------
+VGATE_PYTHON3="$(command -v python3 || true)"
+[ -n "$VGATE_PYTHON3" ] || { echo "vgate: python3 is required before spec load" >&2; exit 2; }
 # shellcheck disable=SC1090
 source "$SPEC"
 [ -n "$VGATE_NAME" ] || { echo "vgate: spec sets no vgate_name" >&2; exit 2; }
@@ -436,6 +451,17 @@ if ! gate_preflight_vz; then
 fi
 
 gate_begin "$VGATE_NAME"
+for lease_port in "${VGATE_LEASES[@]}"; do
+    set +e
+    RUN_DIR="$RUN_DIR" VIRELAI_GATE_PID=$$ "$VGATE_PYTHON3" "$ROOT/tools/lib/port_guard.py" "$lease_port" "vgate_lease"
+    lease_rc=$?
+    set -e
+    case "$lease_rc" in
+        0) ;;
+        "$VGATE_RC_BLOCKED_PREREQ") vgate_exit_blocked "declarative lease on 127.0.0.1:$lease_port refused by port_guard" ;;
+        *) vgate_exit_runner_error "declarative lease on 127.0.0.1:$lease_port exited $lease_rc" ;;
+    esac
+done
 case "$VGATE_SHARE" in
     arm) gate_arm_share ;;
     seed) gate_seed_share ;;
@@ -455,7 +481,7 @@ done
 for i in "${!VGATE_SETUP_PY[@]}"; do
     printf '%s' "${VGATE_SETUP_PY[$i]}" > "$RUN_DIR/setup-$i.py"
     set +e
-    RUN_DIR="$RUN_DIR" VIRELAI_GATE_PID=$$ python3 "$RUN_DIR/setup-$i.py"
+    RUN_DIR="$RUN_DIR" VIRELAI_GATE_PID=$$ "$VGATE_PYTHON3" "$RUN_DIR/setup-$i.py"
     setup_rc=$?
     set -e
     case "$setup_rc" in

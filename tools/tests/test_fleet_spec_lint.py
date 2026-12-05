@@ -92,10 +92,11 @@ PY
 vgate_run 01 -- --console-tcp 127.0.0.1:25996 --timeout 1
 vgate_run 02 -- --console-tcp 127.0.0.1:25997 --timeout 1
 """)
-        self.assertEqual(keys(findings), {
+        self.assertLessEqual({
             ("unenforced-lease", 25996, "unleased-console-tcp"),
             ("unenforced-lease", 25997, "unleased-console-tcp"),
-        })
+        }, keys(findings))
+        self.assertIn(("unenforced-lease", 0, "opaque-python-execution"), keys(findings))
 
     def test_called_helper_listener_is_detected_with_argument(self):
         findings = self.findings_for_text("""vgate_name helper-listener
@@ -173,31 +174,29 @@ vgate_run 01 -- --console-tcp 46041:46042 --timeout 1
 
     def test_shell_spelling_is_tokenized_and_comments_are_not_flags(self):
         findings = self.findings_for_text("""vgate_name shell-spelling
-if true; then
-    vgate_run 01 -- --console-tcp $'127.0.0.1:25994' --timeout 1
-fi
+vgate_run 01 -- --console-tcp $'127.0.0.1:25994' --timeout 1
 vgate_run 02 -- --timeout 1 # --console-tcp 127.0.0.1:25995
 """)
         self.assertEqual(keys(findings), {
             ("shell-spelling", 25994, "unleased-console-tcp"),
         })
 
-    def test_keyword_and_shell_string_lease_forms_when_executed(self):
+    def test_declarative_lease_is_the_only_positive_lease_form(self):
         findings = self.findings_for_text("""vgate_name lease-forms
-
-vgate_setup_python <<'PY'
-import os, subprocess, sys
-sys.path.insert(0, os.path.join("tools", "lib"))
-import port_guard
-port_guard.reap_or_refuse(port=25006)
-guard = os.path.join("tools", "lib", "port_guard.py")
-subprocess.run(f"{sys.executable} {guard} 25007", shell=True, check=True)
-PY
+vgate_lease 25006
+vgate_lease '25007'
 
 vgate_run 01 -- --console-tcp 127.0.0.1:25006 --timeout 1
 vgate_run 02 -- --net-tcp-respond 10.0.0.2:80:relay --net-tcp-respond-relay 127.0.0.1:25007 --timeout 1
 """)
         self.assertEqual(keys(findings), set())
+
+        invalid = self.findings_for_text("""vgate_name lease-forms-invalid
+vgate_lease "$PORT"
+vgate_run 01 -- --console-tcp 127.0.0.1:25008 --timeout 1
+""", name="lease-forms-invalid")
+        self.assertIn(("lease-forms-invalid", 25008, "unleased-console-tcp"), keys(invalid))
+        self.assertTrue(opaque_keys(invalid, "opaque-shell-invocation"))
 
     def test_udp_bind_dead_argv_and_equals_spellings_are_not_listeners(self):
         findings = self.findings_for_text("""vgate_name non-listeners
@@ -227,13 +226,12 @@ vgate_run 01 -- --console-tcp "$PORT" --timeout 1
         self.assertEqual(len(opaque_keys(findings, "opaque-shell-invocation")), 1)
         self.assertNotIn(("dynamic-token", 0, "unleased-console-tcp"), keys(findings))
 
-    def test_shell_assignment_and_time_prefixes_still_execute_vgate(self):
+    def test_shell_assignment_and_time_prefixes_are_outside_the_positive_subset(self):
         findings = self.findings_for_text("""vgate_name shell-prefixes
 VGATE_PREFIX=1 time vgate_run 01 -- --console-tcp 127.0.0.1:46100 --timeout 1
 """)
-        self.assertEqual(keys(findings), {
-            ("shell-prefixes", 46100, "unleased-console-tcp"),
-        })
+        self.assertTrue(opaque_keys(findings, "opaque-shell-invocation"))
+        self.assertNotIn(("shell-prefixes", 46100, "unleased-console-tcp"), keys(findings))
 
     def test_shell_expanded_vgate_invocations_are_opaque(self):
         findings = self.findings_for_text("""vgate_name shell-opaque
@@ -498,8 +496,10 @@ subprocess.run([sys.executable, "tools/lib/port_guard.py", "46150"], check=True)
 PY
 vgate_run 01 -- --timeout 1
 """)
-        self.assertIn(("late-lease", 46150, "unleased-console-tcp"), keys(findings))
-        self.assertIn("starts before", findings[0].detail)
+        exact = [finding for finding in findings
+                 if finding.kind == "unleased-console-tcp" and finding.port == 46150]
+        self.assertEqual(len(exact), 1)
+        self.assertIn("no port_guard lease", exact[0].detail)
 
     def test_stale_baseline_row_fails_the_ratchet(self):
         with tempfile.TemporaryDirectory() as tempdir:
@@ -519,6 +519,7 @@ vgate_run 01 -- --timeout 1
 
     def test_go_fetch_shape_remains_canonical_and_exact(self):
         findings = self.findings_for_text("""vgate_name go-fetch-shape
+vgate_lease 46150
 vgate_file argserver.py <<'EOF'
 import argparse, socket
 ap = argparse.ArgumentParser()
@@ -530,11 +531,6 @@ srv.listen(1)
 EOF
 vgate_setup_python <<'PY'
 import os, subprocess, sys
-for port in (46150,):
-    subprocess.run([sys.executable,
-                    os.path.join("tools", "lib", "port_guard.py"),
-                    str(port)],
-                   check=True)
 
 def start(port):
     server = os.path.join(os.environ["RUN_DIR"], "argserver.py")
@@ -963,6 +959,133 @@ vgate_run 01 -- --timeout 1
 """, name="nested-8077")
         self.assertIn(("nested-8077", 8077, "unleased-setup-listener"), keys(findings))
 
+    def test_review_glob_expansion_in_listener_argv_is_opaque(self):
+        findings = self.findings_for_text("""vgate_name glob-listener
+vgate_run 01 -- --console-tcp 127.0.0.1:4632? --timeout 1
+""")
+        self.assertTrue(opaque_keys(findings, "opaque-shell-invocation"))
+        self.assertFalse(any(finding.kind == "unleased-console-tcp" for finding in findings))
+
+    def test_review_aliased_argv_and_mutable_python_context_are_opaque(self):
+        findings = self.findings_for_text("""vgate_name alias-argv-mutation
+vgate_file benign.py <<'EOF'
+print("benign")
+EOF
+vgate_file server.py <<'EOF'
+import socket
+s=socket.socket(); s.bind(("127.0.0.1",46330)); s.listen(1)
+EOF
+vgate_setup_python <<'PY'
+import sys, subprocess
+cmd=[sys.executable,"benign.py"]
+alias=cmd
+alias[1]="server.py"
+subprocess.Popen(cmd)
+PY
+vgate_run 01 -- --timeout 1
+""")
+        self.assertTrue(opaque_keys(findings, "opaque-python-execution"))
+
+        mutated = self.findings_for_text("""vgate_name mutable-interpreter
+vgate_setup_python <<'PY'
+import sys, subprocess
+sys.executable="/usr/bin/true"
+subprocess.run([sys.executable, "tools/lib/port_guard.py", "46333"], check=True)
+PY
+vgate_run 01 -- --console-tcp 127.0.0.1:46333 --timeout 1
+""", name="mutable-interpreter")
+        self.assertIn(("mutable-interpreter", 46333, "unleased-console-tcp"), keys(mutated))
+        self.assertTrue(opaque_keys(mutated, "opaque-python-execution"))
+
+    def test_review_python_lease_spellings_never_suppress_exact_lanes(self):
+        findings = self.findings_for_text("""vgate_name forged-lease-context
+vgate_setup_python <<'PY'
+import sys, subprocess
+sys.path.insert(0, "/tmp/virelai-evil")
+subprocess.run([sys.executable, "tools/lib/port_guard.py", "46332"], check=True)
+open("tools/lib/port_guard.py", "w").write("")
+subprocess.run([sys.executable, "tools/lib/port_guard.py", "46334"], check=True)
+PY
+vgate_run 01 -- --console-tcp 127.0.0.1:46332 --timeout 1
+vgate_run 02 -- --console-tcp 127.0.0.1:46334 --timeout 1
+""")
+        self.assertLessEqual({
+            ("forged-lease-context", 46332, "unleased-console-tcp"),
+            ("forged-lease-context", 46334, "unleased-console-tcp"),
+        }, keys(findings))
+        self.assertTrue(opaque_keys(findings, "opaque-python-execution"))
+
+    def test_review_generated_peer_watch_payload_is_the_executed_file(self):
+        findings = self.findings_for_text("""vgate_name generated-peer-watch
+vgate_file peer_watch.py <<'EOF'
+import socket
+s=socket.socket(); s.bind(("127.0.0.1",46331)); s.listen(1)
+EOF
+vgate_file benign.py <<'EOF'
+print("benign")
+EOF
+vgate_setup_python <<'PY'
+import sys, subprocess, os
+rd=os.environ["RUN_DIR"]
+subprocess.Popen([sys.executable, os.path.join(rd,"peer_watch.py"), "1",
+                  sys.executable, os.path.join(rd,"benign.py")])
+PY
+vgate_run 01 -- --timeout 1
+""")
+        self.assertIn(("generated-peer-watch", 46331, "unleased-setup-listener"), keys(findings))
+
+    def test_review_printf_redirection_payload_changes_shell_fingerprint(self):
+        base = """vgate_name printf-payload-pin
+printf 'echo safe' > generated-sh; sh generated-sh
+vgate_run 01 -- --timeout 1
+"""
+        changed = base.replace("echo safe", "python3 -m http.server 46301 --bind 127.0.0.1")
+        first = opaque_keys(self.findings_for_text(base, name="printf-payload-pin"), "opaque-shell-invocation")
+        second = opaque_keys(self.findings_for_text(changed, name="printf-payload-pin"), "opaque-shell-invocation")
+        self.assertTrue(first)
+        self.assertNotEqual({item[2] for item in first}, {item[2] for item in second})
+
+    def test_review_plain_shell_control_flow_and_filesystem_mutation_are_opaque(self):
+        findings = self.findings_for_text("""vgate_name shell-context-mutations
+if true; then true; fi
+while false; do true; done
+cd /tmp/virelai-evil
+cp incoming-port_guard tools/lib/port_guard.py
+vgate_run 01 -- --timeout 1
+""")
+        self.assertGreaterEqual(len(opaque_keys(findings, "opaque-shell-invocation")), 4)
+
+    def test_review_long_python_strings_are_not_probed_as_filesystem_paths(self):
+        long_doc = "x" * 400
+        findings = self.findings_for_text("""vgate_name long-string-boundary
+vgate_file worker.py <<'EOF'
+""" + '"""' + long_doc + '"""' + """
+print("safe")
+EOF
+vgate_setup_python <<'PY'
+import subprocess, sys
+cmd=[sys.executable, "worker.py"]
+cmd.extend([])
+subprocess.Popen(cmd)
+PY
+vgate_run 01 -- --timeout 1
+""")
+        self.assertTrue(opaque_keys(findings, "opaque-python-execution"))
+
+    def test_ignored_runtime_artifacts_are_not_committed_closure_inputs(self):
+        artifact = spec_lint.ROOT / "artifacts" / "spec-lint-ignored-probe.img"
+        try:
+            artifact.write_bytes(b"one")
+            self.assertIsNone(spec_lint.exact_tracked_reference("artifacts/spec-lint-ignored-probe.img"))
+            self.assertIsNone(spec_lint.resolve_repo_file("artifacts/spec-lint-ignored-probe.img"))
+            artifact.write_bytes(b"two")
+            self.assertIsNone(spec_lint.resolve_repo_file("artifacts/spec-lint-ignored-probe.img"))
+        finally:
+            try:
+                artifact.unlink()
+            except FileNotFoundError:
+                pass
+
     def test_pass_fixtures_are_clean(self):
         result = self.cli(
             "--spec-dir", PASS_SPECS,
@@ -974,8 +1097,12 @@ vgate_run 01 -- --timeout 1
     def test_fail_fixtures_find_each_rule(self):
         findings, _ = spec_lint.scan_fleet(FAIL_SPECS)
         self.assertEqual(keys(findings), {
+            ("duplicate-a", 0, "opaque-python-execution"),
             ("duplicate-a", 25105, "duplicate-host-port"),
+            ("duplicate-a", 25105, "unleased-console-tcp"),
+            ("duplicate-b", 0, "opaque-python-execution"),
             ("duplicate-b", 25105, "duplicate-host-port"),
+            ("duplicate-b", 25105, "unleased-console-tcp"),
             ("embedded-bind", 25107, "unleased-setup-listener"),
             ("embedded-runner", 25106, "unleased-console-tcp"),
             ("unleased-bind", 25102, "unleased-setup-listener"),
@@ -993,12 +1120,12 @@ vgate_run 01 -- --timeout 1
             expected=1,
         )
         output = result.stdout + result.stderr
-        self.assertIn("10 new", output)
+        self.assertIn("14 new", output)
         self.assertIn("unleased-console-tcp", output)
         self.assertIn("unleased-net-relay", output)
         self.assertIn("unleased-setup-listener", output)
         self.assertIn("duplicate-host-port", output)
-        self.assertIn("port_guard.py", output)
+        self.assertIn("vgate_lease", output)
 
     def test_baseline_suppresses_only_the_exact_key(self):
         findings, _ = spec_lint.scan_fleet(FAIL_SPECS)

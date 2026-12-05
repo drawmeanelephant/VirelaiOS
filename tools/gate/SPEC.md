@@ -22,6 +22,9 @@ vgate_setup_python <<'PY'          # python3 hook, $RUN_DIR env (repeatable,
 ...                                #   in order; nonzero exit is runner-error,
 ...                                #   except the blocked-prereq status below)
 PY
+vgate_lease PORT                   # lease fixed host loopback listener PORT
+                                   #   through tools/lib/port_guard.py before
+                                   #   any payload file or setup hook runs
 vgate_run TAG -- FLAGS...          # one boot; FLAGS pass through verbatim
                                    # to VMRunner after the harness-owned
                                    # --serial/--overlay-base/--vars and the
@@ -210,8 +213,10 @@ Rules:
   `vgate-warm-smoke.spec`; #4008 amended `vgate_client` fan-in semantics,
   piloted in `live-console-tcp.spec`; #4113 added the verdict statuses and
   the setup-hook blocked-prereq declaration, piloted in
-  `tools/gate/test-gate-run.sh`. The serial kinds were deliberately
-  left alone, and no VZ CI enforcement was restored.
+  `tools/gate/test-gate-run.sh`; #4116 (M226d) added `vgate_lease` as the
+  declarative fixed-port lane lease, piloted in spec-lint fixtures. The
+  serial kinds were deliberately left alone, and no VZ CI enforcement was
+  restored.
 - Since M40 GF5 (issue #940) the spec dir is the class-B fleet's single
   source of truth: dropping a `*.spec` here registers it in `just gate`,
   `just gates`, `just verify-vz`, the `vz-gates.yml` CI shards, and the

@@ -1,58 +1,54 @@
-#!/usr/bin/env python3
 """spec-lint.py -- class-A host-listener lease ratchet for vgate specs.
 
 The class-B fleet runs on one host in parallel worktrees, so a fixed host
 TCP port is a lane. This lint scans the declarative spec fleet without
 booting anything and reports two hazards:
 
-  * a fixed host listener whose port is not leased through
-    tools/lib/port_guard.py in a vgate_setup_python hook;
+  * a fixed host listener whose port is not leased through the declarative
+    `vgate_lease` harness mechanism;
   * the same fixed host listener port in two different specs, leased or not.
 
-The scanner is deliberately semantic about the fleet's networking flags:
-`--net-tcp-respond 10.0.0.2:80` is a guest-network endpoint and is not a
-host listener; `--net-tcp-respond-relay 127.0.0.1:PORT` names the fixed
-host upstream and is one. A `vgate_client --addr` is a client, not a
-listener. `--console-tcp` is the runner's host listener. Fixed ports bound
-by host Python fixtures (directly, through HTTPServer/TCPServer, or through
-a spawned fixture whose port is a sys.argv/--port argument) are setup
-listeners. Port 0 and non-constant ports are not fixed lanes.
+Trust boundary (M226d repair): the committed spec text is input, not proof of
+execution. Shell expansion, globbing, control flow, redirection, cwd, the
+filesystem, Python imports, module objects, `sys.executable`, object identity,
+and child argv are all mutable unless the scanner recognizes a small literal
+form exactly. Ignored build products are runtime inputs, never silent
+fingerprint inputs. Only committed repository files and literal `vgate_file`
+payloads are content-pinned.
 
-Soundness model (M226d re-review): bash and Python are not generally
-analyzable, so this lint does not pretend that every legal spelling can be
-understood. It recognizes a deliberately small execution subset precisely:
-literal `vgate_run`/`vgate_checkpoint` argv after shell tokenization, and
-straight-line/constant-control-flow Python in which listener construction,
-child argv, and lease enforcement are statically bound. In that subset inert
-data and provably uncalled code are not evidence, while reachable fixed TCP
-listeners are exact findings.
+The positive shell subset is deliberately small: a direct literal
+`vgate_run`/`vgate_checkpoint` command and a direct literal `vgate_lease
+PORT` declaration. Every other shell command, including ordinary shell
+control flow and seemingly safe builtins, is opaque because sourcing a spec
+executes shell in one shared mutable context. Shell opaque fingerprints pin
+the spec's whole shell command surface plus its literal payload files: shell
+state and redirection-generated files are shared, so narrower closures are
+not sound.
 
-Any listener-capable execution outside that subset is **opaque**, never
-silently safe: examples include shell expansion in listener-carrying argv,
-dynamic heredoc Python, indirect or mutated child argv, dynamic code
-execution, unknown socket/constructor flow, indirect threading/constructors,
-and listener ports drawn from the environment. An opaque finding is a stable
-`opaque-*` row at port 0 whose fingerprint pins both the opaque source unit
-and the transitive execution closure it tolerates (spawned Python files,
-their local imports, and literal repo-file payload references). It means
-"the lint cannot prove the fixed-port surface here", not "there is no
-listener". Malformed input that prevents even that classification remains a
-loud ScanError.
+Python exact rows are extraction rows, not safety proof. The scanner still
+extracts fixed ports from immutable literal argv, direct socket bind/listen
+flow, and pinned Python file children where those forms are visible. Python
+lease-shaped execution never suppresses a lane: `vgate_lease` is the only
+lease proof. Attribute/subscript/in-place mutation, reflection, dynamic code
+or imports, cwd/environment mutation, and mutable-sequence operations make
+the containing Python unit opaque. Any other listener-capable execution
+outside the positive execution model is opaque as well. Opaque rows mean
+"the lint cannot prove the fixed-port surface here", never "there is no
+listener".
 
-A lease suppresses an exact lane only when the scanner proves that the real
-`tools/lib/port_guard.py` CLI or in-process API is executed with failure
-enforcement preserved (`check_call`/`check_output`, `run(..., check=true)`,
-or `reap_or_refuse` raising out of the hook), and when that lease is
-ordered before the listener starts. Lease-shaped data, unchecked spawns,
-wrong paths/modules, dead branches, late leases, and shell spellings such as
-`|| true` never suppress a lane.
+Opaque Python fingerprints pin the normalized execution unit plus the
+statically identified closure it tolerates: literal spec payloads, spawned
+or imported Python files, transitive local imports, and exact committed-repo
+references. Path dependency inference is membership in the committed-file
+set, not filesystem probing of arbitrary string constants. Missing or
+unpinned execution closure is an opacity/scan error rather than clean.
 
 The ratchet uses baseline schema v2: `(spec, port, kind, fingerprint)`, with
 `-` as the fingerprint for exact fixed-port rows. Exact rows remain the
 migration worklist. Opaque rows content-pin today's unavoidable opaque units
-so that editing one cannot invisibly expand the accepted surface. Every
-baseline row must match a current finding; stale rows fail rather than
-pre-authorizing a future violation.
+so editing one cannot invisibly expand the accepted surface. Every baseline
+row must match a current finding; stale rows fail rather than pre-authorizing
+a future violation.
 
 Usage:
   python3 tools/gate/spec-lint.py
@@ -67,6 +63,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 from dataclasses import dataclass
 
@@ -539,6 +536,8 @@ def shell_tokenize(text, line_no, spec):
             continue
         if c == "$":
             dynamic = True
+        if c in "*?[]{}" or (c == "~" and not buf):
+            dynamic = True
         buf.append(c)
         i += 1
     if array_depth:
@@ -606,6 +605,8 @@ def shell_commands(logical, spec):
 
             if expect_command and text in condition_starters:
                 emit()
+                commands.append(ShellCommand(
+                    (ShellToken("__shell_control__" + text, False, False),), line_no))
                 if text in {"if", "elif"}:
                     if text == "if":
                         control_stack.append("if")
@@ -899,23 +900,52 @@ REPO_PRUNE_DIRS = {
 }
 
 
-def repo_python_files():
-    """Return repo-relative Python paths once, for dependency pinning."""
-    global _REPO_PYTHON_FILES
-    if _REPO_PYTHON_FILES is not None:
-        return _REPO_PYTHON_FILES
+_TRACKED_REPO_FILES = None
+_TRACKED_REPO_FILES_READY = False
+
+
+def tracked_repo_files():
+    global _TRACKED_REPO_FILES, _TRACKED_REPO_FILES_READY
+    if _TRACKED_REPO_FILES_READY:
+        return _TRACKED_REPO_FILES
+    _TRACKED_REPO_FILES_READY = True
+    if (ROOT / ".git").exists():
+        try:
+            result = subprocess.run(
+                ["git", "-C", str(ROOT), "ls-files", "-z"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                timeout=20, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise ScanError("cannot classify the committed repository closure: %s" % error)
+        if result.returncode != 0:
+            detail = result.stderr.decode("utf-8", "replace").strip()
+            raise ScanError("cannot classify the committed repository closure: %s" % detail)
+        _TRACKED_REPO_FILES = frozenset(
+            item for item in result.stdout.decode("utf-8", "surrogateescape").split("\0") if item
+        )
+        return _TRACKED_REPO_FILES
+
     found = []
     for base, dirs, files in os.walk(ROOT):
-        dirs[:] = [item for item in dirs if item not in REPO_PRUNE_DIRS and not item.startswith(".")]
         for name in files:
-            if not name.endswith(".py"):
-                continue
             path = Path(base) / name
             try:
                 found.append(path.relative_to(ROOT).as_posix())
             except ValueError:
                 continue
-    _REPO_PYTHON_FILES = tuple(sorted(found))
+    _TRACKED_REPO_FILES = frozenset(found)
+    return _TRACKED_REPO_FILES
+
+
+def repo_python_files():
+    """Return repo-relative Python paths once, for dependency pinning."""
+    global _REPO_PYTHON_FILES
+    if _REPO_PYTHON_FILES is not None:
+        return _REPO_PYTHON_FILES
+    _REPO_PYTHON_FILES = tuple(sorted(
+        relative for relative in tracked_repo_files() if relative.endswith(".py")
+    ))
     return _REPO_PYTHON_FILES
 
 
@@ -934,17 +964,38 @@ def hash_file(path):
 def resolve_repo_file(path_text):
     if not isinstance(path_text, str) or not path_text or "\x00" in path_text:
         return None
+    if len(path_text) > 1024 or any(len(part) > 255 for part in Path(path_text).parts):
+        return None
     candidate = Path(path_text)
     if not candidate.is_absolute():
         candidate = ROOT / candidate
     try:
         resolved = candidate.resolve()
-        resolved.relative_to(ROOT.resolve())
+        relative = resolved.relative_to(ROOT.resolve()).as_posix()
     except (OSError, ValueError):
         return None
-    if not resolved.is_file():
+    if relative not in tracked_repo_files():
+        return None
+    try:
+        if not resolved.is_file():
+            return None
+    except OSError:
         return None
     return resolved
+
+
+def exact_tracked_reference(value):
+    if not isinstance(value, str) or not value or "\x00" in value or len(value) > 1024:
+        return None
+    normalized = value.replace("\\", "/")
+    root_prefix = str(ROOT).replace("\\", "/").rstrip("/") + "/"
+    if normalized.startswith(root_prefix):
+        normalized = normalized[len(root_prefix):]
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    if normalized in tracked_repo_files():
+        return normalized
+    return None
 
 
 def repo_python_module_paths(module):
@@ -1009,12 +1060,9 @@ def python_closure_digest(refs, payload_files):
         basename = os.path.basename(value)
         if basename in payload_files:
             add_ref("spec:" + basename)
-        resolved = resolve_repo_file(value)
-        if resolved is not None:
-            try:
-                add_ref("repo:" + resolved.relative_to(ROOT.resolve()).as_posix())
-            except ValueError:
-                pass
+        relative = exact_tracked_reference(value)
+        if relative is not None:
+            add_ref("repo:" + relative)
 
     while pending:
         ref = pending.pop(0)
@@ -1079,42 +1127,15 @@ VGATE_LISTENER_COMMANDS = {"vgate_run", "vgate_checkpoint"}
 VGATE_DECLARATION_COMMANDS = {
     "vgate_name", "vgate_share", "vgate_fmt", "vgate_runner_flags",
     "vgate_repeat", "vgate_note", "vgate_file", "vgate_setup_python",
-    "vgate_client", "vgate_allow_rc", "vgate_assert",
+    "vgate_client", "vgate_allow_rc", "vgate_assert", "vgate_lease",
 }
 SHELL_CONTROL_WORDS = {
     "if", "then", "elif", "else", "fi", "for", "in", "do", "done",
     "while", "until", "case", "esac", "select", "{", "}", "!",
 }
-# These builtins/core utilities have no execute-a-child or listener-capable
-# mode in the shell grammar used by specs. Everything else at a command
-# boundary is opaque unless it is a canonical vgate listener declaration.
-SHELL_SAFE_EXECUTABLES = {
-    ":", "[", "test", "echo", "printf", "true", "false", "pwd", "cd",
-    "export", "readonly", "local", "declare", "typeset", "unset", "set",
-    "shift", "return", "break", "continue", "getopts", "read", "mapfile",
-    "readarray", "shopt", "umask", "ulimit", "hash", "type", "jobs",
-    "wait", "cat", "rm", "mkdir", "cp", "seq", "tail", "head", "dirname",
-    "basename", "sleep",
-}
-SHELL_DANGEROUS_BUILTINS = {
-    "eval", "source", ".", "exec", "trap", "command", "builtin", "enable",
-    "fc", "bind", "coproc",
-}
-
-
 def canonical_vgate_index(words):
-    """Return the vgate command index after transparent shell prefixes."""
-    index = 0
-    while index < len(words) and ASSIGNMENT_RE.match(words[index].text):
-        if words[index].dynamic:
-            return None
-        index += 1
-    if index < len(words) and words[index].text == "time" and not words[index].dynamic:
-        index += 1
-        if index < len(words) and words[index].text == "-p" and not words[index].dynamic:
-            index += 1
-    if index < len(words) and words[index].text in VGATE_LISTENER_COMMANDS and not words[index].dynamic:
-        return index
+    if words and words[0].text in VGATE_LISTENER_COMMANDS and not words[0].dynamic:
+        return 0
     return None
 
 
@@ -1145,6 +1166,14 @@ def shell_scoped_closure(command, commands, spec, payload_files):
     def shape(item):
         return "\x1f".join(("op" if word.operator else "dyn" if word.dynamic else "lit") + ":" + word.text
                            for word in item.words)
+
+    for shell_command in commands:
+        entries.append(["shell-context", shell_command.line, shape(shell_command)])
+    for payload_name, payload in sorted(payload_files.items()):
+        entries.append([
+            "spec-payload-context", payload_name,
+            hashlib.sha256(payload.body.encode("utf-8", "replace")).hexdigest()[:20],
+        ])
 
     def note_file(text):
         if not text:
@@ -1266,12 +1295,7 @@ def scan_dsl(spec, commands, payload_files=None):
             return
         if executable.text in VGATE_DECLARATION_COMMANDS:
             return
-        if executable.text in SHELL_DANGEROUS_BUILTINS:
-            opaque(command, "shell indirection can hide listener execution")
-            return
-        if executable.text in SHELL_SAFE_EXECUTABLES:
-            return
-        opaque(command, "unsupported shell command execution can start a listener")
+        opaque(command, "shell execution outside the declarative vgate subset is opaque")
 
     for command in commands:
         scan_command(command)
@@ -1285,6 +1309,35 @@ def scan_dsl(spec, commands, payload_files=None):
                 fingerprint_text("shell-occurrence", opacity.fingerprint + "#" + str(occurrence)),
             )
     return usages, opacities
+
+
+def scan_declarative_leases(spec, commands, payload_files):
+    leases = {}
+    opacities = []
+    for command in commands:
+        words = command.words
+        if not words:
+            continue
+        executable_index = shell_executable_index(words)
+        if (executable_index is None or executable_index >= len(words)
+                or words[executable_index].text != "vgate_lease"):
+            continue
+        canonical = (
+            executable_index == 0
+            and len(words) == 2
+            and not any(word.operator or word.dynamic for word in words)
+        )
+        port = fixed_port(words[1].text) if canonical else None
+        if port is not None:
+            leases[port] = 0
+            continue
+        opacities.append(Opacity(
+            spec, OPAQUE_SHELL_KIND, command.line,
+            "vgate_lease is outside the literal declarative lease form",
+            shell_command_fingerprint(command, shell_scoped_closure(command, commands, spec, payload_files)),
+        ))
+    return leases, opacities
+
 
 def dotted_name(expr):
     parts = []
@@ -1672,6 +1725,19 @@ def argv_text(part):
     return None
 
 
+def argv_repo_relative_text(part):
+    text = argv_text(part)
+    if not isinstance(text, str) or not text:
+        return None
+    normalized = text.replace("\\", "/")
+    root_prefix = str(ROOT).replace("\\", "/").rstrip("/") + "/"
+    if normalized.startswith(root_prefix):
+        normalized = normalized[len(root_prefix):]
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    return normalized
+
+
 def argv_basename(part, env):
     text = argv_text(part)
     if isinstance(text, str) and text:
@@ -1818,7 +1884,7 @@ def local_python_import(module, level=0):
     if level:
         return True
     root = (module or "").split(".", 1)[0]
-    if not root or root == "port_guard":
+    if not root:
         return False
     return root not in getattr(sys, "stdlib_module_names", frozenset())
 
@@ -1869,238 +1935,51 @@ def names_in_static_slice(nodes):
     return names, calls
 
 
-class PythonOpacityAnalyzer:
-    """Classify unsupported listener-capable Python execution.
+def python_execution_context_reasons(tree):
+    reasons = set()
+    mutating_methods = {"append", "extend", "insert", "pop", "remove", "clear", "sort", "reverse"}
+    reflective_calls = {
+        "setattr", "delattr", "exec", "eval", "compile", "__import__",
+        "vars", "globals", "locals",
+    }
+    module_names = {"sys", "os", "subprocess", "socket", "port_guard"}
 
-    This pass is deliberately conservative at operation boundaries rather
-    than trying to be a Python interpreter. It tracks which user functions
-    are referenced from module execution, then names the unsupported ways a
-    listener or child argv can cross an indirect boundary. A negative here
-    is meaningful only for the canonical subset; a positive is opacity.
-    """
+    def add(node, reason):
+        reasons.add((getattr(node, "lineno", 1), reason))
 
-    def __init__(self, spec, line_base):
-        self.spec = spec
-        self.line_base = line_base
-        self.reasons = []
+    def targets_for(node):
+        if isinstance(node, ast.Assign):
+            return list(node.targets)
+        if isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+            return [node.target]
+        if isinstance(node, ast.Delete):
+            return list(node.targets)
+        return []
 
-    def analyze(self, source):
-        try:
-            tree = ast.parse(source)
-        except SyntaxError:
-            return []
-        functions = {}
-        classes = {}
-        aliases = {}
-        for node in ast.walk(tree):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name not in functions:
-                functions[node.name] = node
-            elif isinstance(node, ast.ClassDef) and node.name not in classes:
-                classes[node.name] = node
-            elif isinstance(node, ast.Import):
-                for alias in node.names:
-                    aliases[alias.asname or alias.name.split(".", 1)[0]] = alias.name
-            elif isinstance(node, ast.ImportFrom):
-                module = node.module or ""
-                for alias in node.names:
-                    if alias.name != "*":
-                        aliases[alias.asname or alias.name] = module + "." + alias.name if module else alias.name
-
-        def canonical_name(name):
-            parts = name.split(".")
-            base = aliases.get(parts[0])
-            if base:
-                return ".".join([base, *parts[1:]])
-            return name
-
-        reachable = set()
-        indirect = set()
-        work = list(tree.body)
-        scanned_bodies = set()
-
-        def scan_reachable_body(body):
-            key = tuple(id(item) for item in body)
-            if key in scanned_bodies:
-                return
-            scanned_bodies.add(key)
-            names, _calls = names_in_static_slice(shallow_nodes(list(body)))
-            for name in sorted(names):
-                if name in functions and name not in reachable:
-                    reachable.add(name)
-                    scan_reachable_body(functions[name].body)
-                if name in classes:
-                    indirect.add(name)
-
-        scan_reachable_body(tree.body)
-        # A function or class named anywhere in reachable execution is
-        # conservatively reachable: it can be passed as a callable even when
-        # the eventual call site is indirect.
-        for name, node in functions.items():
-            if name in reachable:
-                continue
-            root_names, _ = names_in_static_slice(shallow_nodes(list(tree.body)))
-            if name in root_names:
-                reachable.add(name)
-                scan_reachable_body(node.body)
-
-        units = list(tree.body)
-        for name in sorted(reachable):
-            units.extend(functions[name].body)
-        for name in sorted(indirect):
-            units.extend(classes[name].body)
-
-        mutated = set()
-        assignments = {}
-        subprocess_calls = []
-        subprocess_callable_aliases = set()
-        for node in units:
-            for item in ast.walk(node):
-                if not isinstance(item, ast.Assign):
-                    continue
-                value_name = canonical_name(dotted_name(item.value))
-                value_leaf = value_name.rsplit(".", 1)[-1].lower()
-                if value_leaf in SUBPROCESS_LEAVES and value_name.startswith("subprocess."):
-                    for target in item.targets:
-                        if isinstance(target, ast.Name):
-                            subprocess_callable_aliases.add(target.id)
-
-        capable_functions = {
-            name for name, node in functions.items()
-            if name in reachable and ast_involves_listener_capability(node)
-        }
-        capable_classes = {
-            name for name, node in classes.items()
-            if name in indirect and ast_involves_listener_capability(node)
-        }
-
-        for name in sorted(capable_functions):
-            node = functions[name]
-            args = node.args
-            if args.defaults or args.kw_defaults or args.vararg or args.kwarg:
-                self._reason(node, "listener-capable helper uses unsupported parameter binding")
-            for item in ast.walk(node):
-                if (isinstance(item, ast.Return) and item.value is not None
-                        and not (isinstance(item.value, ast.Constant) and item.value.value is None)):
-                    if any(isinstance(child, ast.Attribute) and child.attr == "bind"
-                           for child in ast.walk(node)):
-                        self._reason(item, "listener-capable helper returns control flow or socket state")
-
-        for node in units:
-            for item in ast.walk(node):
-                if isinstance(item, ast.Assign):
-                    value_names = {child.id for child in ast.walk(item.value) if isinstance(child, ast.Name)}
-                    if isinstance(item.value, ast.Attribute) and item.value.attr in LISTENER_METHOD_ATTRIBUTES:
-                        self._reason(item, "listener method aliases are outside the canonical socket-flow model")
-                    for target in item.targets:
-                        if isinstance(target, ast.Name):
-                            assignments[target.id] = value_names
-                        if isinstance(target, ast.Subscript):
-                            base = target.value
-                            while isinstance(base, ast.Subscript):
-                                base = base.value
-                            if isinstance(base, ast.Name):
-                                mutated.add(base.id)
-                        for child in ast.walk(target):
-                            if isinstance(child, ast.Attribute):
-                                root = child.value
-                                while isinstance(root, ast.Attribute):
-                                    root = root.value
-                                if isinstance(root, ast.Name) and root.id == "port_guard":
-                                    self._reason(item, "monkeypatched port_guard is outside the canonical lease model")
-                elif isinstance(item, ast.AugAssign) and isinstance(item.target, ast.Name):
-                    mutated.add(item.target.id)
-                elif isinstance(item, (ast.Import, ast.ImportFrom)):
-                    if isinstance(item, ast.Import):
-                        if any(local_python_import(alias.name) for alias in item.names):
-                            self._reason(item, "plain local Python imports execute unanalyzed module code")
-                    else:
-                        if local_python_import(item.module or "", item.level):
-                            self._reason(item, "plain local Python imports execute unanalyzed module code")
-                elif isinstance(item, ast.Call):
-                    leaf = dotted_name(item.func).rsplit(".", 1)[-1].lower()
-                    if (isinstance(item.func, ast.Attribute)
-                            and item.func.attr in MUTATING_LIST_METHODS
-                            and isinstance(item.func.value, ast.Name)):
-                        mutated.add(item.func.value.id)
-                    raw_name = dotted_name(item.func)
-                    if leaf in SUBPROCESS_LEAVES or raw_name in subprocess_callable_aliases:
-                        subprocess_calls.append(item)
-                    if raw_name in subprocess_callable_aliases:
-                        self._reason(item, "indirect child-process callable is outside the canonical subprocess model")
-
-                    full_name = canonical_name(raw_name)
-                    if full_name in {"os.system", "system", "os.popen", "popen"}:
-                        self._reason(item, "os shell execution is outside the canonical subprocess model")
-                    leaf_lower = full_name.rsplit(".", 1)[-1].lower()
-                    if (full_name in {"exec", "eval", "compile", "__import__", "importlib.import_module",
-                                      "runpy.run_path", "runpy.run_module"}
-                            or full_name.endswith(".exec")):
-                        self._reason(item, "dynamic Python code execution is opaque")
-                    if (full_name in {"multiprocessing.Process", "multiprocessing.process.Process"}
-                            or (full_name.startswith(("os.", "posix."))
-                                and leaf_lower.startswith(("fork", "spawn", "exec")))):
-                        self._reason(item, "non-subprocess process execution crosses an opaque listener boundary")
-                    if full_name in {"asyncio.start_server", "asyncio.loop.create_server", "socketserver.UDPServer"}:
-                        self._reason(item, "listener constructor is outside the canonical exact server model")
-                    if (full_name in SERVER_CONSTRUCTOR_NAMES
-                            and (not item.args or item.keywords or any(isinstance(arg, ast.Starred) for arg in item.args))):
-                        self._reason(item, "server constructor binding is outside the canonical positional-address model")
-                    if full_name in {"ctypes.CDLL", "ctypes.cdll.LoadLibrary", "ctypes.CDLL.LoadLibrary"}:
-                        self._reason(item, "native-code loading is outside Python listener analysis")
-                    if full_name == "getattr" and len(item.args) >= 2:
-                        attr = item.args[1].value if isinstance(item.args[1], ast.Constant) else None
-                        if attr in SUBPROCESS_LEAVES or attr in {"system", "popen", "Thread", "HTTPServer", "TCPServer"}:
-                            self._reason(item, "reflective listener or child-process lookup is opaque")
-                    if full_name in {"threading.Thread", "Thread"}:
-                        self._reason(item, "thread-target execution crosses an indirect listener boundary")
-                    if item.args and any(isinstance(arg, ast.Starred) for arg in item.args):
-                        target_name = full_name.rsplit(".", 1)[-1]
-                        if target_name in capable_functions or capable_functions:
-                            self._reason(item, "starred call arguments make listener helper binding opaque")
-                    if any(keyword.arg is None for keyword in item.keywords):
-                        self._reason(item, "** keyword expansion makes listener helper binding opaque")
-                    callee = full_name.rsplit(".", 1)[-1]
-                    if callee in capable_classes:
-                        self._reason(item, "listener-capable constructor hides socket flow in object state")
-
-                    if leaf in SUBPROCESS_LEAVES and item.args:
-                        command_texts = [
-                            child.value for child in ast.walk(item.args[0])
-                            if isinstance(child, ast.Constant) and isinstance(child.value, str)
-                        ]
-                        if any(text in {"-c", "-m"} or "http.server" in text for text in command_texts):
-                            self._reason(item, "python -c/-m child execution is opaque")
-
-        def assignment_dependencies(name, seen=None):
-            if seen is None:
-                seen = set()
-            if name in seen:
-                return set()
-            seen.add(name)
-            deps = set(assignments.get(name, set()))
-            for dep in list(deps):
-                deps.update(assignment_dependencies(dep, seen))
-            return deps
-
-        for call in subprocess_calls:
-            if not call.args:
-                continue
-            argv_names = {item.id for item in ast.walk(call.args[0]) if isinstance(item, ast.Name)}
-            expanded = set(argv_names)
-            for name in list(argv_names):
-                expanded.update(assignment_dependencies(name))
-            if expanded & mutated:
-                self._reason(call, "mutated child argv is outside the canonical static argv model")
-
-        if not self.reasons:
-            return []
-        fingerprint = python_fingerprint(source)
-        line = min(line for line, _reason in self.reasons)
-        detail = "; ".join(sorted({reason for _line, reason in self.reasons}))
-        return [Opacity(self.spec, OPAQUE_PYTHON_KIND, line, detail, fingerprint)]
-
-    def _reason(self, node, reason):
-        self.reasons.append((self.line_base + getattr(node, "lineno", 0), reason))
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.Delete)):
+            for target in targets_for(node):
+                for item in ast.walk(target):
+                    if isinstance(item, ast.Attribute):
+                        add(node, "attribute mutation makes the Python execution context opaque")
+                    elif isinstance(item, ast.Subscript):
+                        add(node, "subscript mutation makes Python object contents opaque")
+                    elif isinstance(item, ast.Name) and item.id in module_names:
+                        add(node, "rebinding an execution module makes the Python context opaque")
+            if isinstance(node, ast.AugAssign):
+                add(node, "in-place mutation makes Python object contents opaque")
+        elif isinstance(node, ast.Call):
+            full_name = dotted_name(node.func)
+            leaf = full_name.rsplit(".", 1)[-1]
+            if leaf in reflective_calls:
+                add(node, "reflective Python execution or mutation is opaque")
+            if full_name.startswith(("importlib.", "ctypes.", "runpy.")):
+                add(node, "dynamic module or native-code execution is opaque")
+            if full_name in {"os.chdir", "chdir", "os.putenv", "putenv", "os.unsetenv", "unsetenv"}:
+                add(node, "process cwd/environment mutation makes the Python execution context opaque")
+            if isinstance(node.func, ast.Attribute) and node.func.attr in mutating_methods:
+                add(node, "mutable sequence operations make Python argv contents opaque")
+    return sorted(reasons)
 
 
 class PythonScanner:
@@ -2136,6 +2015,12 @@ class PythonScanner:
                             % (self.spec, line_base, error))
         self.unit_source = source
         self.unit_fingerprint = python_fingerprint(source)
+        for context_line, reason in python_execution_context_reasons(tree):
+            line = line_base + context_line
+            if not any(item.line == line and item.detail == reason and item.fingerprint == self.unit_fingerprint
+                       for item in self.opacities):
+                self.opacities.append(Opacity(self.spec, OPAQUE_PYTHON_KIND, line, reason, self.unit_fingerprint))
+                self.uncertain_events.append(self.event_order[0])
         env = {"__name__": "__main__", "__import_aliases__": {}}
         if argv_values is not None:
             argv = tuple(argv_values)
@@ -2507,8 +2392,6 @@ class PythonScanner:
             return True
         if subprocess_name(func) or func in SERVER_CONSTRUCTOR_NAMES:
             return True
-        if func == "port_guard.reap_or_refuse":
-            return True
         if isinstance(node.func, ast.Attribute):
             method = node.func.attr
             if method in PYTHON_SAFE_METHODS or method in PYTHON_SOCKET_METHODS:
@@ -2529,30 +2412,12 @@ class PythonScanner:
             self._call_function(function, node, env, line_base)
             return
 
-        if func == "sys.path.insert" and len(node.args) >= 2:
-            index = eval_const(node.args[0], env)
-            inserted = eval_const(node.args[1], env)
-            if (index == 0 and isinstance(inserted, str)
-                    and inserted.replace("./", "", 1).strip("/") == "tools/lib"):
-                env["__port_guard_path_ok__"] = True
-
         self._register_generated_write(node, env)
 
         if (isinstance(node.func, ast.Attribute)
                 and node.func.attr in {"append", "extend", "insert"}
                 and isinstance(node.func.value, ast.Name)):
             env.setdefault("__mutated_names__", set()).add(node.func.value.id)
-
-        if (self.collect_leases and func == "port_guard.reap_or_refuse"
-                and env.get("__port_guard_import_valid__")):
-            port = None
-            if node.args:
-                port = fixed_port(eval_const(node.args[0], env))
-            for keyword in node.keywords:
-                if keyword.arg == "port":
-                    port = fixed_port(eval_const(keyword.value, env))
-            if port is not None:
-                self._add_lease(port)
 
         leaf = subprocess_name(func)
         if leaf and (func.startswith("subprocess.") or "." not in func):
@@ -2807,32 +2672,8 @@ class PythonScanner:
         for reason in dict.fromkeys(boundary_reasons):
             self._mark_opaque(node, line_base, reason)
 
-        canonical_boundary = not boundary_reasons
-        enforced = enforced_subprocess(canonical_dotted_name(node.func, env), node, env)
-        if self.collect_leases and enforced and canonical_boundary:
-            self._scan_port_guard_lease(parts, env)
         self._scan_executed_argv(parts, env, node, line_base)
 
-
-    def _scan_port_guard_lease(self, parts, env):
-        if env.get("__path_redirection_uncertain__") or len(parts) not in {3, 4}:
-            return
-        first_python = parts[0].value is SYS_EXECUTABLE or argv_text(parts[0]) == sys.executable
-        if not first_python:
-            return
-        guard_path = "tools/lib/port_guard.py"
-        guard_abs = str(ROOT / guard_path).replace("\\", "/")
-        guard_text = argv_text(parts[1])
-        if not isinstance(guard_text, str):
-            return
-        normalized = guard_text.replace("\\", "/")
-        if normalized.startswith("./"):
-            normalized = normalized[2:]
-        if normalized not in {guard_path, guard_abs}:
-            return
-        port = fixed_port(parts[2].value)
-        if port is not None:
-            self._add_lease(port)
 
     def _target_port(self, target, source, flag, node, line_base):
         text = argv_text(target)
@@ -2908,7 +2749,7 @@ class PythonScanner:
 
         peer_watch = (
             len(parts) > 3 and is_python_argv(parts[0])
-            and argv_basename(parts[1], env) == "peer_watch.py"
+            and argv_repo_relative_text(parts[1]) == "user/go/browser/peer_watch.py"
         )
         if peer_watch:
             resolved_watch = resolve_repo_file("user/go/browser/peer_watch.py")
@@ -2949,12 +2790,14 @@ class PythonScanner:
             if normalized.startswith("./"):
                 normalized = normalized[2:]
             normalized_values.append(normalized)
-        guard_path = "tools/lib/port_guard.py"
-        guard_abs = str(ROOT / guard_path).replace("\\", "/")
-        port_guard_cli = (
-            bool(parts) and is_python_argv(parts[0])
-            and any(value in {guard_path, guard_abs} for value in normalized_values[1:])
-        )
+        if (bool(parts) and is_python_argv(parts[0])
+                and any(argv_repo_relative_text(part) == "tools/lib/port_guard.py" for part in parts[1:])):
+            resolved_guard = resolve_repo_file("tools/lib/port_guard.py")
+            if resolved_guard is not None:
+                self._pin_repo_file(resolved_guard)
+            self._mark_opaque(node, line_base,
+                              "Python port_guard execution is not a declarative vgate_lease")
+            return
 
         python_script_indexes = []
         python_invocation = bool(parts) and is_python_argv(parts[0])
@@ -3005,15 +2848,10 @@ class PythonScanner:
             self._mark_opaque(node, line_base,
                               "child argv contains values outside the constant model")
 
-        if port_guard_cli:
-            # port_guard is the lease primitive this lint trusts and validates
-            # directly; scanning its implementation as an ordinary child would
-            # recursively condemn the lease mechanism itself.
-            executable_entries = []
         python_child = bool(executable_entries)
         flintd = isinstance(executable_base, str) and executable_base.startswith("flintd")
         recognized_executable = bool(
-            known_nonlistener or runner or port_guard_cli or python_child or flintd
+            known_nonlistener or runner or python_child or flintd
         )
         if not recognized_executable:
             self._mark_opaque(node, line_base,
@@ -3127,6 +2965,9 @@ def scan_spec(path):
         server_files[os.path.basename(heredoc.name)] = ServerFile(heredoc.body, signature)
 
     usages, opacities = scan_dsl(spec, commands, payload_files=payload_files)
+    declarative_leases, lease_opacities = scan_declarative_leases(spec, commands, payload_files)
+    leases.update(declarative_leases)
+    opacities.extend(lease_opacities)
 
     for heredoc in heredocs:
         if heredoc.prefix_opaque:
@@ -3156,7 +2997,7 @@ def scan_spec(path):
         scanner = PythonScanner(
             spec,
             server_files=server_files,
-            collect_leases=heredoc.kind == "setup", event_order=event_order,
+            collect_leases=False, event_order=event_order,
             closure_blobs=closure_blobs, payload_files=payload_files,
         )
         scanner.scan(heredoc.body, heredoc.opener_line)
@@ -3363,7 +3204,7 @@ def main(argv=None):
     if not new and not stale:
         print("spec-lint: OK — no fixed host-listener or opacity finding outside the baseline")
         return 0
-    print("spec-lint: FAIL — lease the lane through tools/lib/port_guard.py, "
+    print("spec-lint: FAIL — lease the lane declaratively with vgate_lease, "
           "choose a fresh port, rewrite opaque execution canonically, or extend "
           "spec-lint-baseline.tsv with a stated reason; remove stale rows")
     return 1
