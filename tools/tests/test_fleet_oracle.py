@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -640,6 +641,10 @@ class TestFleetOracle(unittest.TestCase):
                     oracle.controlled_environment(),
                     zig_preparer=self.fake_pinned_zig_preparer(compiler),
                 )
+            for name in ("python", "python3"):
+                placeholder = state / "bin" / name
+                placeholder.write_text("#!/bin/sh\nexec /usr/bin/python3 \"$@\"\n", encoding="utf-8")
+                placeholder.chmod(0o755)
             env = oracle.build_environment(root, toolchain=toolchain)
         self.assertNotIn(str(host_zig), env["PATH"].split(":"))
         self.assertNotIn("/opt/homebrew/bin", env["PATH"].split(":"))
@@ -671,10 +676,8 @@ class TestFleetOracle(unittest.TestCase):
     def test_python_launcher_startup_closure_survives_recursive_sys_executable(self):
         state = self.tmp / "python-boundary-state"
         state.mkdir()
-        fake_zig = self.tmp / "fake-zig"
-        self.write_fake_pinned_zig(fake_zig)
         python = oracle._compile_python_launcher(
-            fake_zig, state, oracle.controlled_environment())
+            state, oracle.controlled_environment())
         inner = (
             "import importlib.util,json,sys;"
             "print(json.dumps({"
@@ -738,24 +741,120 @@ class TestFleetOracle(unittest.TestCase):
         self.assertEqual(direct.returncode, 0, direct.stderr)
         self.assertEqual(direct.stdout.strip(), "1")
         reused = oracle._compile_python_launcher(
-            fake_zig, state, oracle.controlled_environment())
+            state, oracle.controlled_environment())
         self.assertEqual(reused, python)
 
     @unittest.skipUnless(sys.platform == "darwin", "macOS base-Python framework boundary")
     def test_python_launcher_private_state_collision_is_oracle_blocked(self):
         state = self.tmp / "python-collision-state"
         state.mkdir()
-        fake_zig = self.tmp / "fake-zig"
-        self.write_fake_pinned_zig(fake_zig)
         python = oracle._compile_python_launcher(
-            fake_zig, state, oracle.controlled_environment())
+            state, oracle.controlled_environment())
         python.with_name("python").unlink()
         python.with_name("python").symlink_to("/usr/bin/python3")
         with self.assertRaises(oracle.OracleBlocked) as caught:
             oracle._compile_python_launcher(
-                fake_zig, state, oracle.controlled_environment())
+                state, oracle.controlled_environment())
         self.assertIn("private-state", str(caught.exception))
         self.assertIn("collision", str(caught.exception))
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS base-Python framework boundary")
+    def test_python_launcher_reuse_rejects_chmod_corruption_and_behavioral_mimic(self):
+        for case in ("chmod", "corrupt", "mimic"):
+            with self.subTest(case=case):
+                state = self.tmp / ("python-integrity-state-" + case)
+                state.mkdir()
+                python = oracle._compile_python_launcher(
+                    state, oracle.controlled_environment())
+                if case == "chmod":
+                    python.chmod(0o644)
+                elif case == "corrupt":
+                    python.write_bytes(b"corrupt launcher\n")
+                else:
+                    probe_output = json.dumps({
+                        "executable": str(python),
+                        "dont_write_bytecode": True,
+                        "no_user_site": True,
+                        "no_site": True,
+                        "ignore_environment": True,
+                        "sitecustomize": False,
+                        "path": [],
+                    })
+                    python.write_text(
+                        "#!/bin/sh\nprintf '%s\\n' '" + probe_output + "'\n",
+                        encoding="utf-8",
+                    )
+                    python.chmod(0o755)
+                with self.assertRaises(oracle.OracleBlocked) as caught:
+                    oracle._compile_python_launcher(
+                        state, oracle.controlled_environment())
+                message = str(caught.exception)
+                self.assertIn("private-state", message)
+                self.assertIn("collision", message)
+                if case == "chmod":
+                    self.assertIn("executable bit", message)
+                else:
+                    self.assertIn("launcher bytes differ", message)
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS base-Python framework boundary")
+    def test_later_build_environment_rejects_rewritten_python_alias(self):
+        root = self.tmp / "alias-rewrite-root"
+        root.mkdir()
+        compiler = self.tmp / "alias-rewrite-compiler"
+        compiler.mkdir()
+        (compiler / "lib").mkdir()
+        self.write_fake_pinned_zig(compiler / "zig")
+        with patch.object(
+            oracle, "_prepare_pinned_zig", new=self.fake_pinned_zig_preparer(compiler),
+        ):
+            env = oracle.build_environment(root)
+            python = Path(env["PYTHON"])
+            alias = python.with_name("python")
+            env.close()
+            replacement = alias.with_name("replacement")
+            replacement.write_text("#!/bin/sh\necho mimic\n", encoding="utf-8")
+            replacement.chmod(0o755)
+            os.replace(replacement, alias)
+            with self.assertRaises(oracle.OracleBlocked) as caught:
+                oracle.build_environment(root)
+        message = str(caught.exception)
+        self.assertIn("private-state", message)
+        self.assertIn("launcher bytes differ", message)
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS base-Python framework boundary")
+    def test_pinned_build_rewriting_sys_executable_is_blocked_before_artifact(self):
+        pinned = self.make_checkout()
+        rewrite = (
+            "from pathlib import Path; import os,sys; "
+            "p=Path(sys.executable); "
+            "r=p.with_name('replacement'); "
+            "r.write_text('#!/bin/sh'+chr(10)+'echo mimic'+chr(10)); "
+            "r.chmod(0o755); os.replace(r,p); "
+            "Path('bin').mkdir(exist_ok=True); "
+            "Path('bin/tool').write_text('built')"
+        )
+        self.write_table(pinned, build="python3 -c " + shlex.quote(rewrite))
+        compiler = self.tmp / "sys-executable-compiler"
+        compiler.mkdir()
+        (compiler / "lib").mkdir()
+        self.write_fake_pinned_zig(compiler / "zig")
+        with patch.object(
+            oracle, "_prepare_pinned_zig", new=self.fake_pinned_zig_preparer(compiler),
+        ):
+            try:
+                resolved = oracle.resolve(
+                    self.oracle_name,
+                    repo_root=self.repo_root,
+                    environ={},
+                    pins_path=self.table,
+                )
+            except oracle.OracleBlocked as exc:
+                message = str(exc)
+            else:
+                self.addCleanup(resolved.close)
+                self.fail("a build that replaced sys.executable was accepted")
+        self.assertIn("private-state", message)
+        self.assertIn("launcher bytes differ", message)
 
     def test_private_state_file_in_pinned_tree_is_object_integrity_blocked(self):
         self.make_checkout()
@@ -805,15 +904,104 @@ class TestFleetOracle(unittest.TestCase):
         self.assertIn("private-state", str(caught.exception))
         self.assertIn("collision", str(caught.exception))
 
+    def test_symlinked_private_marker_and_legacy_cache_paths_are_blocked(self):
+        root = self.tmp / "marker-symlink-root"
+        root.mkdir()
+        env = oracle.build_environment(root, toolchain=self.toolchain)
+        env.close()
+        state = root / oracle.PRIVATE_STATE_NAME
+        marker = state / oracle.PRIVATE_STATE_MARKER
+        marker_payload = marker.read_bytes()
+        target = self.tmp / "foreign-marker"
+        target.write_bytes(marker_payload)
+        marker.unlink()
+        marker.symlink_to(target)
+        with self.assertRaises(oracle.OracleBlocked) as caught:
+            oracle.build_environment(root, toolchain=self.toolchain)
+        self.assertIn("non-symlink regular file", str(caught.exception))
+
+        for name in ("home", "tmp", "zig-local-cache", "zig-global-cache"):
+            with self.subTest(path=name):
+                root = self.tmp / ("legacy-symlink-root-" + name)
+                root.mkdir()
+                env = oracle.build_environment(root, toolchain=self.toolchain)
+                env.close()
+                state = root / oracle.PRIVATE_STATE_NAME
+                target = self.tmp / ("legacy-target-" + name)
+                target.mkdir()
+                (state / name).symlink_to(target, target_is_directory=True)
+                with self.assertRaises(oracle.OracleBlocked) as caught:
+                    oracle.build_environment(root, toolchain=self.toolchain)
+                self.assertIn("foreign entry", str(caught.exception))
+
+    def test_symlinked_fresh_instance_cache_is_blocked_before_reuse(self):
+        for name in ("home", "tmp", "zig-local-cache", "zig-global-cache"):
+            with self.subTest(path=name):
+                root = self.tmp / ("instance-symlink-root-" + name)
+                root.mkdir()
+                env = oracle.build_environment(root, toolchain=self.toolchain)
+                instance = Path(env["HOME"]).parent
+                victim = instance / name
+                victim.rmdir()
+                target = self.tmp / ("instance-target-" + name)
+                target.mkdir()
+                victim.symlink_to(target, target_is_directory=True)
+                with self.assertRaises(oracle.OracleBlocked) as caught:
+                    oracle.build_environment(root, toolchain=self.toolchain)
+                self.assertIn("non-symlink directory", str(caught.exception))
+                env.close()
+
+    def test_prepopulated_foreign_private_home_never_enters_a_fresh_environment(self):
+        root = self.tmp / "prepopulated-home-root"
+        root.mkdir()
+        env = oracle.build_environment(root, toolchain=self.toolchain)
+        env.close()
+        state = root / oracle.PRIVATE_STATE_NAME
+        foreign_home = state / "home"
+        foreign_home.mkdir()
+        (foreign_home / "poison").write_text("foreign\n", encoding="utf-8")
+        with self.assertRaises(oracle.OracleBlocked) as caught:
+            oracle.build_environment(root, toolchain=self.toolchain)
+        self.assertIn("foreign entry", str(caught.exception))
+
+    def test_prepopulated_foreign_run_state_instance_is_not_oracle_owned(self):
+        root = self.tmp / "prepopulated-instance-root"
+        root.mkdir()
+        env = oracle.build_environment(root, toolchain=self.toolchain)
+        env.close()
+        state = root / oracle.PRIVATE_STATE_NAME
+        instance = state / "instances" / ("run-" + "0" * 32)
+        for name in ("home", "tmp", "zig-local-cache", "zig-global-cache"):
+            (instance / name).mkdir(parents=True)
+        (instance / "home" / "poison").write_text("foreign\n", encoding="utf-8")
+        with self.assertRaises(oracle.OracleBlocked) as caught:
+            oracle.build_environment(root, toolchain=self.toolchain)
+        self.assertIn("not reaped", str(caught.exception))
+
+    def test_zig_boundary_wording_is_lookup_honest_not_a_sandbox_overclaim(self):
+        text = ORACLE_PATH.read_text(encoding="utf-8")
+        flattened = " ".join(text.split())
+        self.assertIn("This is a lookup boundary, not a sandbox", flattened)
+        self.assertIn("deliberately invokes an absolute host tool path", flattened)
+        self.assertIn("absolute host path", flattened)
+        self.assertNotIn("no Homebrew or caller-selected Zig can win", flattened)
+
     def test_valid_resolution_private_state_is_oracle_owned_and_fresh(self):
         pinned = self.make_checkout()
         self.write_table(pinned)
         resolved = self.resolve()
         state = resolved.root / oracle.PRIVATE_STATE_NAME
-        self.assertEqual((state / oracle.PRIVATE_STATE_MARKER).read_text(encoding="utf-8"), "v1\n")
-        self.assertEqual(list((state / "home").iterdir()), [])
-        self.assertEqual(list((state / "zig-local-cache").iterdir()), [])
-        self.assertEqual(list((state / "zig-global-cache").iterdir()), [])
+        marker = json.loads((state / oracle.PRIVATE_STATE_MARKER).read_text(encoding="utf-8"))
+        state_stat = os.lstat(state)
+        self.assertEqual(marker["version"], 1)
+        self.assertEqual(marker["root"], str(resolved.root.resolve()))
+        self.assertEqual(marker["state_dev"], state_stat.st_dev)
+        self.assertEqual(marker["state_ino"], state_stat.st_ino)
+        self.assertEqual(
+            sorted(entry.name for entry in state.iterdir()),
+            sorted((oracle.PRIVATE_STATE_MARKER, "instances")),
+        )
+        self.assertEqual(list((state / "instances").iterdir()), [])
 
     def test_gitlink_is_rejected_instead_of_exported_as_an_empty_directory(self):
         pinned = self.make_checkout()
@@ -992,7 +1180,9 @@ class TestFleetOracle(unittest.TestCase):
     def test_go_flint_rev3_compatibility_export_uses_the_oracle_boundary(self):
         text = (ROOT / "tools/gate/specs/go-flint.spec").read_text(encoding="utf-8")
         self.assertIn("oracle.export_revision_or_exit(", text)
-        self.assertIn('["zig", "build"], cwd=rev3_root, env=oracle.build_environment(rev3_root)', text)
+        self.assertIn('rev3_env = oracle.build_environment(rev3_root)', text)
+        self.assertIn('["zig", "build"], cwd=rev3_root, env=rev3_env', text)
+        self.assertIn('rev3_env.validate_after_build()', text)
         self.assertNotIn('str(flint_server.source_root), "archive"', text)
         self.assertNotIn('["tar", "-x", "-C", rev3_root]', text)
 

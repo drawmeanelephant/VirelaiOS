@@ -939,8 +939,10 @@ oracle.export_revision_or_exit(flint_server, PINNED_FLINT_SERVER_REV3, rev3_root
 rev3_specrev = open(os.path.join(rev3_root, "SPECREV"), encoding="utf-8").read().strip()
 if rev3_specrev != "3":
     sys.exit("rev-3 compatibility fixture SPECREV=%s, want 3" % rev3_specrev)
-subprocess.check_call(
-    ["zig", "build"], cwd=rev3_root, env=oracle.build_environment(rev3_root))
+rev3_env = oracle.build_environment(rev3_root)
+subprocess.check_call(["zig", "build"], cwd=rev3_root, env=rev3_env)
+rev3_env.validate_after_build()
+rev3_env.close()
 rev3_flintd = os.path.join(rev3_root, "zig-out", "bin", "flintd")
 if not os.path.isfile(rev3_flintd):
     sys.exit("rev-3 flintd missing after zig build (expected " + rev3_flintd + ")")

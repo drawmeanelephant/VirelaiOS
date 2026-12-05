@@ -21,21 +21,28 @@ tool search path is a private per-export bin directory followed only by fixed
 base-OS tool directories, Git behavior is set explicitly, and
 command/configuration channels such as compiler variables, Make
 includes/flags, Python import state, dynamic-loader injection, and ambient
-caches do not cross the boundary. The private bin's `zig` dispatches only to
-the repository's integrity-pinned compiler archive/materialized standard
-library from tools/zig/lock.json; no Homebrew or caller-selected Zig can win.
-Its `python` and `python3` are a small launcher linked against the fixed
-base-OS Python framework whose configuration disables environment lookup,
-site import, user-site, and bytecode caches before Py_RunMain. Because
-sys.executable is that launcher, recursive Python invocation re-enters the
-same startup closure; a shell wrapper could not provide that recursive
-identity. Python's stdlib and the fixed base-OS shell/make tools remain
+caches do not cross the boundary. Through PATH and the ZIG variable, the
+private bin's `zig` dispatches only to the repository's integrity-pinned
+compiler archive/materialized standard library from tools/zig/lock.json.
+This is a lookup boundary, not a sandbox: pinned source that deliberately
+invokes an absolute host tool path can still do so, and the artifact evidence
+does not claim otherwise. Its `python` and `python3` are a small launcher
+compiled by fixed base-OS clang and linked against the fixed base-OS Python
+framework whose configuration disables environment lookup, site import,
+user-site, and bytecode caches before Py_RunMain. Because sys.executable is
+that launcher, recursive Python invocation re-enters the same startup
+closure; a shell wrapper could not provide that recursive identity. The
+launcher pair must be non-symlink, owner-executable, unhardlinked regular
+files whose bytes exactly match a fresh fixed-compiler reference compile, and
+the oracle validates that boundary again after a build before accepting its
+artifact. Python's stdlib and the fixed base-OS clang/shell/make tools remain
 platform inputs rather than bit-pinned oracle objects, while site-packages
-and sitecustomize are outside the boundary. Builds receive fresh per-export
-HOME, TMPDIR, and Zig cache directories under the reserved
+and sitecustomize are outside the boundary. Builds receive fresh empty
+per-invocation HOME, TMPDIR, and Zig cache directories under the reserved
 `.oracle-build-env` private-state root; a pinned tree exporting that name is
 object-integrity blocked rather than allowed to collide with or pre-populate
-private state. Missing or corrupt pinned toolchain input is a blocked
+private state. Run-state cache contents are build output, never input to a
+later invocation. Missing or corrupt pinned toolchain input is a blocked
 prerequisite with an operator remedy; the gate never fetches it. The exporter
 does not use mutable worktree metadata, replacement refs, gitattributes, git
 archive, or tar. It reads
@@ -52,11 +59,14 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import uuid
 
 
 BLOCKED_RC = 3
@@ -195,8 +205,10 @@ def controlled_environment():
     Make configuration, and even the tool search path are all control inputs
     that could make pinned source bytes produce foreign artifact bytes. Only
     fixed base-OS tool directories are in PATH here; user-writable Homebrew
-    and caller-selected toolchains are outside the boundary. Git behavior the
-    resolver needs is explicit; caller environment is otherwise irrelevant.
+    and caller-selected toolchains cannot win through PATH or tool variables.
+    This is not a sandbox against pinned source deliberately invoking an
+    absolute host path. Git behavior the resolver needs is explicit; caller
+    environment is otherwise irrelevant.
     """
     return {
         "PATH": CONTROLLED_TOOL_PATH,
@@ -374,14 +386,19 @@ def _validate_python_launcher(python, env, cwd):
         "PYTHONHOME": "/opt/homebrew",
         "PYTHONNOUSERSITE": "0",
     })
-    result = subprocess.run(
-        [str(python), "-c", _launcher_probe_source()],
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        env=hostile,
-        cwd=str(cwd),
-    )
+    try:
+        result = subprocess.run(
+            [str(python), "-c", _launcher_probe_source()],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=hostile,
+            cwd=str(cwd),
+        )
+    except OSError as exc:
+        raise OracleBlocked(
+            "python boundary blocked-prereq: launcher validation could not execute %s: %s"
+            % (python, exc))
     if result.returncode != 0:
         raise OracleBlocked(
             "python boundary blocked-prereq: launcher validation failed: %s"
@@ -391,6 +408,9 @@ def _validate_python_launcher(python, env, cwd):
     except json.JSONDecodeError as exc:
         raise OracleBlocked(
             "python boundary blocked-prereq: launcher validation output malformed: %s" % exc)
+    if not isinstance(data, dict):
+        raise OracleBlocked(
+            "python boundary blocked-prereq: launcher validation output is not an object")
     executable = Path(data.get("executable", ""))
     try:
         same_executable = executable.resolve() == Path(python).resolve()
@@ -412,152 +432,422 @@ def _validate_python_launcher(python, env, cwd):
             % result.stdout.strip())
 
 
-def _compile_python_launcher(zig, state, env):
-    """Build and validate the recursive-safe Python launcher with pinned Zig."""
-    framework = _fixed_python_framework(env)
-    work = state / "python-launcher"
-    bin_dir = state / "bin"
-    work.mkdir(parents=True, exist_ok=True)
-    bin_dir.mkdir(parents=True, exist_ok=True)
-    python = bin_dir / "python3"
-    python_alias = bin_dir / "python"
-    source = work / "pylaunch.c"
-    stamp = work / "launcher-inputs.json"
-    wanted_stamp = {
-        "source_sha256": hashlib.sha256(_PYTHON_LAUNCHER_SOURCE.encode()).hexdigest(),
-        "runtime": str(framework["runtime"]),
-        "headers": str(framework["headers"]),
-        "version": framework["version"],
-    }
-    if python.exists() and stamp.is_file():
-        try:
-            fresh = json.loads(stamp.read_text(encoding="utf-8")) == wanted_stamp
-        except (OSError, json.JSONDecodeError):
-            fresh = False
-        if fresh and python_alias.exists():
-            for candidate in (python, python_alias):
-                if candidate.is_symlink() or not candidate.is_file():
-                    raise _private_state_collision(
-                        candidate, "launcher path is not an oracle-owned regular file")
-            _validate_python_launcher(python, env, state)
-            _validate_python_launcher(python_alias, env, state)
-            return python
-
-    for candidate in (python, python_alias, source, stamp):
-        if candidate.exists() or candidate.is_symlink():
-            raise _private_state_collision(
-                candidate, "unexpected launcher path in oracle private state")
-    source.write_text(_PYTHON_LAUNCHER_SOURCE, encoding="utf-8")
-    link_dir = work / "lib"
-    link_dir.mkdir(exist_ok=True)
-    lib_link = link_dir / "libPython3.dylib"
-    if lib_link.exists() or lib_link.is_symlink():
-        raise _private_state_collision(
-            lib_link, "unexpected launcher library path in oracle private state")
-    lib_link.symlink_to(framework["runtime"])
-    command = [
-        str(zig), "cc", str(source),
-        "-I" + str(framework["headers"]),
-        "-L" + str(link_dir),
-        "-lPython3",
-        "-Wl,-rpath," + str(framework["framework_root"]),
-        "-o", str(python),
-    ]
-    result = subprocess.run(
-        command,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        env=env,
-    )
-    if result.returncode != 0:
-        raise OracleBlocked(
-            "python boundary blocked-prereq: pinned-zig launcher compile failed rc=%d:\n%s%s"
-            % (result.returncode, result.stdout, result.stderr))
-    shutil.copyfile(python, python_alias)
-    python_alias.chmod(0o755)
-    stamp.write_text(json.dumps(wanted_stamp, sort_keys=True) + "\n", encoding="utf-8")
-    _validate_python_launcher(python, env, state)
-    _validate_python_launcher(python_alias, env, state)
-    return python
-
-
 def _private_state_collision(path, detail):
     return OracleBlocked(
         "oracle private-state blocked-prereq at %s: object-integrity/private-state "
         "collision: %s; use a fresh exported pinned tree" % (path, detail))
 
 
-def _prepare_tool_boundary(state, env, zig_preparer=None):
+def _lexists(path):
+    return os.path.lexists(os.fspath(path))
+
+
+def _lstat_private(path):
+    try:
+        return os.lstat(path)
+    except FileNotFoundError:
+        raise _private_state_collision(path, "expected oracle-owned path is missing")
+    except OSError as exc:
+        raise _private_state_collision(path, "cannot inspect oracle-owned path: %s" % exc)
+
+
+def _require_private_directory(path):
+    info = _lstat_private(path)
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        raise _private_state_collision(path, "path is not an oracle-owned non-symlink directory")
+    return info
+
+
+def _require_private_regular_file(path, executable=False):
+    info = _lstat_private(path)
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        raise _private_state_collision(path, "path is not an oracle-owned non-symlink regular file")
+    if info.st_nlink != 1:
+        raise _private_state_collision(path, "path is hardlinked outside oracle private state")
+    if executable and not (info.st_mode & stat.S_IXUSR):
+        raise _private_state_collision(path, "oracle-owned executable lost its owner executable bit")
+    return info
+
+
+def _write_private_regular_file(path, payload, mode):
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    except FileExistsError:
+        raise _private_state_collision(path, "path appeared during atomic oracle-state installation")
+    except OSError as exc:
+        raise _private_state_collision(path, "cannot install oracle-owned file: %s" % exc)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
+        os.chmod(path, mode, follow_symlinks=False)
+    except OSError as exc:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        raise _private_state_collision(path, "cannot finish oracle-owned file installation: %s" % exc)
+
+
+def _private_marker_payload(root, state_info):
+    return (json.dumps({
+        "version": 1,
+        "root": str(root),
+        "state_dev": state_info.st_dev,
+        "state_ino": state_info.st_ino,
+    }, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+
+
+PRIVATE_INSTANCE_NAMES = ("home", "tmp", "zig-local-cache", "zig-global-cache")
+PRIVATE_BIN_NAMES = ("python", "python3", "zig")
+PRIVATE_INSTANCE_RE = re.compile(r"run-[0-9a-f]{32}\Z")
+
+
+def _validate_private_instances(instances, active_instance=None):
+    _require_private_directory(instances)
+    try:
+        names = sorted(entry.name for entry in instances.iterdir())
+    except OSError as exc:
+        raise _private_state_collision(instances, "cannot enumerate oracle run-state instances: %s" % exc)
+    for name in names:
+        instance = instances / name
+        if PRIVATE_INSTANCE_RE.fullmatch(name) is None:
+            raise _private_state_collision(instance, "foreign entry in oracle run-state inventory")
+        _require_private_directory(instance)
+        try:
+            child_names = sorted(entry.name for entry in instance.iterdir())
+        except OSError as exc:
+            raise _private_state_collision(instance, "cannot enumerate oracle run-state instance: %s" % exc)
+        if child_names != sorted(PRIVATE_INSTANCE_NAMES):
+            raise _private_state_collision(instance, "run-state instance topology is not the oracle-owned four-directory shape")
+        for child_name in child_names:
+            _require_private_directory(instance / child_name)
+        if active_instance is not None and name != active_instance.name:
+            raise _private_state_collision(instance, "stale or foreign run-state instance in oracle inventory")
+        if active_instance is None:
+            raise _private_state_collision(instance, "run-state instance was not reaped after its single use")
+
+
+def _validate_private_bin(bin_dir, complete):
+    _require_private_directory(bin_dir)
+    try:
+        names = sorted(entry.name for entry in bin_dir.iterdir())
+    except OSError as exc:
+        raise _private_state_collision(bin_dir, "cannot enumerate oracle private bin: %s" % exc)
+    allowed = sorted(PRIVATE_BIN_NAMES)
+    if any(name not in allowed for name in names):
+        raise _private_state_collision(bin_dir, "foreign executable in oracle private bin")
+    if complete and names != allowed:
+        raise _private_state_collision(bin_dir, "incomplete oracle private bin topology")
+    for name in names:
+        _require_private_regular_file(bin_dir / name, executable=True)
+
+
+def _validate_private_state_tree(root, state, active_instance=None):
+    state_info = _require_private_directory(state)
+    try:
+        names = sorted(entry.name for entry in state.iterdir())
+    except OSError as exc:
+        raise _private_state_collision(state, "cannot enumerate oracle private state: %s" % exc)
+    allowed = {PRIVATE_STATE_MARKER, "bin", "instances"}
+    foreign = [name for name in names if name not in allowed]
+    if foreign:
+        raise _private_state_collision(
+            state / foreign[0], "foreign entry in oracle private-state topology")
+    marker = state / PRIVATE_STATE_MARKER
+    if PRIVATE_STATE_MARKER not in names:
+        raise _private_state_collision(marker, "private-state ownership marker is missing")
+    _require_private_regular_file(marker)
+    try:
+        marker_payload = marker.read_bytes()
+    except OSError as exc:
+        raise _private_state_collision(marker, "cannot read private-state ownership marker: %s" % exc)
+    if marker_payload != _private_marker_payload(root, state_info):
+        raise _private_state_collision(
+            marker, "private-state ownership marker does not match this root, device, and inode")
+    if "instances" not in names:
+        raise _private_state_collision(state / "instances", "oracle run-state inventory is missing")
+    _validate_private_instances(state / "instances", active_instance=active_instance)
+    if "bin" in names:
+        _validate_private_bin(state / "bin", complete=True)
+
+
+def _create_private_state(root, state):
+    try:
+        state.mkdir()
+    except FileExistsError:
+        raise _private_state_collision(state, "private state appeared during creation")
+    except OSError as exc:
+        raise _private_state_collision(state, str(exc))
+    state_info = _require_private_directory(state)
+    _write_private_regular_file(
+        state / PRIVATE_STATE_MARKER,
+        _private_marker_payload(root, state_info),
+        0o644,
+    )
+    try:
+        (state / "instances").mkdir()
+    except OSError as exc:
+        raise _private_state_collision(state / "instances", "cannot create oracle run-state inventory: %s" % exc)
+
+
+def _fresh_private_instance(state):
+    instances = state / "instances"
+    _validate_private_instances(instances, active_instance=None)
+    for _ in range(16):
+        instance = instances / ("run-" + uuid.uuid4().hex)
+        try:
+            instance.mkdir()
+        except FileExistsError:
+            continue
+        except OSError as exc:
+            raise _private_state_collision(instance, "cannot create fresh oracle run-state instance: %s" % exc)
+        try:
+            for name in PRIVATE_INSTANCE_NAMES:
+                (instance / name).mkdir()
+        except OSError as exc:
+            raise _private_state_collision(instance, "cannot create fresh oracle run-state topology: %s" % exc)
+        return instance
+    raise _private_state_collision(instances, "could not allocate a fresh oracle run-state instance")
+
+
+def _compile_python_launcher_reference(state, env):
+    framework = _fixed_python_framework(env)
+    work = state / "launcher-work"
+    if _lexists(work):
+        raise _private_state_collision(
+            work, "stale or foreign launcher compile work directory in oracle private state")
+    try:
+        work.mkdir()
+    except OSError as exc:
+        raise _private_state_collision(work, "cannot create launcher compile work directory: %s" % exc)
+    try:
+        for name in ("home", "tmp", "zig-local-cache", "zig-global-cache", "lib"):
+            try:
+                (work / name).mkdir()
+            except OSError as exc:
+                raise _private_state_collision(work / name, "cannot create launcher compile topology: %s" % exc)
+        source = work / "pylaunch.c"
+        _write_private_regular_file(
+            source, _PYTHON_LAUNCHER_SOURCE.encode("utf-8"), 0o644)
+        lib_link = work / "lib" / "libPython3.dylib"
+        try:
+            lib_link.symlink_to(framework["runtime"])
+        except OSError as exc:
+            raise _private_state_collision(lib_link, "cannot create launcher compile library link: %s" % exc)
+        output = work / "python3"
+        compile_env = dict(env)
+        compile_env.update({
+            "HOME": str(work / "home"),
+            "TMPDIR": str(work / "tmp"),
+            "ZIG_LOCAL_CACHE_DIR": str(work / "zig-local-cache"),
+            "ZIG_GLOBAL_CACHE_DIR": str(work / "zig-global-cache"),
+        })
+        command = [
+            "/usr/bin/clang", str(source),
+            "-I" + str(framework["headers"]),
+            str(framework["runtime"]),
+            "-Wl,-rpath," + str(framework["framework_root"]),
+            "-o", str(output),
+        ]
+        try:
+            result = subprocess.run(
+                command,
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=compile_env,
+            )
+        except OSError as exc:
+            raise OracleBlocked(
+                "python boundary blocked-prereq: base-clang launcher compile could not start: %s" % exc)
+        if result.returncode != 0:
+            raise OracleBlocked(
+                "python boundary blocked-prereq: base-clang launcher compile failed rc=%d:\n%s%s"
+                % (result.returncode, result.stdout, result.stderr))
+        try:
+            info = os.lstat(output)
+            if not stat.S_ISREG(info.st_mode) or not (info.st_mode & stat.S_IXUSR):
+                raise OracleBlocked(
+                    "python boundary blocked-prereq: base-clang launcher compile did not produce an executable regular file")
+            payload = output.read_bytes()
+        except OSError as exc:
+            raise OracleBlocked(
+                "python boundary blocked-prereq: cannot read compiled launcher reference: %s" % exc)
+        if not payload:
+            raise OracleBlocked(
+                "python boundary blocked-prereq: base-clang launcher compile produced empty output")
+        _validate_python_launcher(output, compile_env, work)
+    except Exception:
+        shutil.rmtree(work, ignore_errors=True)
+        raise
+    try:
+        shutil.rmtree(work)
+    except OSError as exc:
+        raise _private_state_collision(work, "cannot reap launcher compile work directory: %s" % exc)
+    return payload
+
+def _validate_python_launcher_file(path, expected_payload, env, state):
+    _require_private_regular_file(path, executable=True)
+    try:
+        actual_payload = path.read_bytes()
+    except OSError as exc:
+        raise _private_state_collision(path, "cannot read oracle-owned launcher: %s" % exc)
+    if actual_payload != expected_payload:
+        raise _private_state_collision(
+            path, "launcher bytes differ from the fixed-compiler reference compile")
+    _validate_python_launcher(path, env, state)
+
+
+def _validate_or_install_python_launcher(state, env, install_missing):
+    expected_payload = _compile_python_launcher_reference(state, env)
+    bin_dir = state / "bin"
+    python = bin_dir / "python3"
+    python_alias = bin_dir / "python"
+    present = [_lexists(python), _lexists(python_alias)]
+    if any(present) and not all(present):
+        raise _private_state_collision(bin_dir, "partial python launcher pair in oracle private state")
+    if all(present):
+        for candidate in (python, python_alias):
+            _validate_python_launcher_file(candidate, expected_payload, env, state)
+        return python
+    if not install_missing:
+        raise _private_state_collision(bin_dir, "oracle-owned python launcher pair is missing")
+    for candidate in (python, python_alias):
+        _write_private_regular_file(candidate, expected_payload, 0o755)
+    for candidate in (python, python_alias):
+        _validate_python_launcher_file(candidate, expected_payload, env, state)
+    return python
+
+
+def _compile_python_launcher(state, env):
+    """Install/fail-closed-validate the recursive-safe Python launcher."""
+    bin_dir = state / "bin"
+    if not _lexists(bin_dir):
+        try:
+            bin_dir.mkdir()
+        except OSError as exc:
+            raise _private_state_collision(bin_dir, "cannot create oracle private bin: %s" % exc)
+    return _validate_or_install_python_launcher(state, env, install_missing=True)
+
+
+def _zig_wrapper_payload(pinned_zig):
+    return ("#!/bin/sh\nexec %s \"$@\"\n" % shlex.quote(str(pinned_zig))).encode("utf-8")
+
+
+def _validate_zig_wrapper(zig_link, expected_payload):
+    _require_private_regular_file(zig_link, executable=True)
+    try:
+        actual_payload = zig_link.read_bytes()
+    except OSError as exc:
+        raise _private_state_collision(zig_link, "cannot read oracle-owned zig wrapper: %s" % exc)
+    if actual_payload != expected_payload:
+        raise _private_state_collision(zig_link, "foreign or drifted zig executable in private bin")
+
+
+def _prepare_tool_boundary(state, env, zig_preparer=None, active_instance=None):
     pinned = _prepare_pinned_zig() if zig_preparer is None else zig_preparer()
     bin_dir = state / "bin"
-    bin_dir.mkdir(parents=True, exist_ok=True)
-    zig_link = bin_dir / "zig"
-    zig_wrapper = "#!/bin/sh\nexec %s \"$@\"\n" % shlex.quote(str(pinned["zig"]))
-    if zig_link.exists() or zig_link.is_symlink():
-        try:
-            same_zig = zig_link.read_text(encoding="utf-8") == zig_wrapper
-        except (OSError, UnicodeDecodeError):
-            same_zig = False
-        if zig_link.is_symlink() or not same_zig:
-            raise _private_state_collision(zig_link, "foreign zig executable in private bin")
+    if _lexists(bin_dir):
+        _validate_private_bin(bin_dir, complete=True)
     else:
-        zig_link.write_text(zig_wrapper, encoding="utf-8")
-        zig_link.chmod(0o755)
-    python = _compile_python_launcher(pinned["zig"], state, env)
+        try:
+            bin_dir.mkdir()
+        except OSError as exc:
+            raise _private_state_collision(bin_dir, "cannot create oracle private bin: %s" % exc)
+    zig_link = bin_dir / "zig"
+    zig_payload = _zig_wrapper_payload(pinned["zig"])
+    if _lexists(zig_link):
+        _validate_zig_wrapper(zig_link, zig_payload)
+    else:
+        _write_private_regular_file(zig_link, zig_payload, 0o755)
+        _validate_zig_wrapper(zig_link, zig_payload)
+    python = _compile_python_launcher(state, env)
+
+    def validate_after_build():
+        repinned = _prepare_pinned_zig() if zig_preparer is None else zig_preparer()
+        if (
+            Path(repinned["zig"]).resolve() != Path(pinned["zig"]).resolve()
+            or repinned["provenance"] != pinned["provenance"]
+        ):
+            raise _private_state_collision(
+                zig_link, "pinned zig toolchain identity changed during the build")
+        _validate_private_state_tree(state.parent, state, active_instance=active_instance)
+        _validate_zig_wrapper(zig_link, zig_payload)
+        _validate_or_install_python_launcher(
+            state, env, install_missing=False)
+
     return {
         "bin": bin_dir,
         "zig": zig_link,
         "python": python,
         "zig_provenance": pinned["provenance"],
+        "validate_after_build": validate_after_build,
     }
 
 
+class OracleBuildEnvironment(dict):
+    def __init__(self, values, validate_after_build=None, instance=None):
+        super().__init__(values)
+        self._validate_after_build = validate_after_build
+        self._instance = instance
+
+    def close(self):
+        instance = self._instance
+        self._instance = None
+        if instance is None:
+            return
+        try:
+            if (
+                instance.parent.name == "instances"
+                and instance.parent.parent.name == PRIVATE_STATE_NAME
+                and PRIVATE_INSTANCE_RE.fullmatch(instance.name) is not None
+                and instance.is_dir()
+                and not instance.is_symlink()
+            ):
+                shutil.rmtree(instance)
+        except OSError:
+            pass
+
+    def __del__(self):
+        self.close()
+
+    def validate_after_build(self):
+        if self._validate_after_build is not None:
+            self._validate_after_build()
+
+
 def build_environment(build_root, toolchain=None):
-    """Return a fresh per-export build environment.
+    """Return a build environment with fresh oracle-owned per-run state.
 
     The build sees no ambient command/configuration channels: no caller
     CC/PYTHON/ZIG overrides, no Make include/flags channels, no compiler
     include/library injections, no Python import state, and no ambient PATH.
     PATH starts with the private boundary bin and then admits only fixed
-    base-OS tool directories. HOME, TMPDIR, and Zig's caches are private to
-    the exported tree. `.oracle-build-env` is reserved private state: the
-    exporter rejects that name in pinned input, and this function rejects any
-    foreign pre-existing state rather than reusing it.
+    base-OS tool directories. HOME, TMPDIR, and Zig's caches are fresh empty
+    directories in a unique per-invocation instance under the reserved
+    `.oracle-build-env` private-state root. The exporter rejects that name in
+    pinned input. Existing state must have the exact oracle-owned topology:
+    no symlinks, no foreign top-level entries, a root/device/inode-bound
+    ownership marker, an exact private-bin set, and no unreaped run-state
+    instance. An instance is single-use input isolation: its cache contents
+    are build output, never input to a later invocation, and the environment
+    object reaps it when released.
 
     `toolchain` is an explicit test seam; production callers omit it, causing
     the pinned-Zig/base-Python boundary to be prepared and validated here.
     """
     root = Path(build_root).resolve()
     state = root / PRIVATE_STATE_NAME
-    marker = state / PRIVATE_STATE_MARKER
-    if state.exists() or state.is_symlink():
-        if not state.is_dir() or not marker.is_file():
-            raise _private_state_collision(
-                state, "pre-existing path is not oracle-owned private state")
-        try:
-            valid_marker = marker.read_text(encoding="utf-8") == "v1\n"
-        except OSError:
-            valid_marker = False
-        if not valid_marker:
-            raise _private_state_collision(state, "invalid private-state ownership marker")
+    if _lexists(state):
+        _validate_private_state_tree(root, state)
     else:
-        try:
-            state.mkdir()
-            marker.write_text("v1\n", encoding="utf-8")
-        except FileExistsError:
-            raise _private_state_collision(state, "private state appeared during creation")
-        except OSError as exc:
-            raise _private_state_collision(state, str(exc))
+        _create_private_state(root, state)
 
-    home = state / "home"
-    tmp = state / "tmp"
-    zig_local = state / "zig-local-cache"
-    zig_global = state / "zig-global-cache"
-    for directory in (home, tmp, zig_local, zig_global):
-        if (directory.exists() or directory.is_symlink()) and not directory.is_dir():
-            raise _private_state_collision(directory, "private cache path is not a directory")
-        directory.mkdir(parents=True, exist_ok=True)
+    instance = _fresh_private_instance(state)
+    home = instance / "home"
+    tmp = instance / "tmp"
+    zig_local = instance / "zig-local-cache"
+    zig_global = instance / "zig-global-cache"
     env = controlled_environment()
     env.update({
         "HOME": str(home),
@@ -570,7 +860,9 @@ def build_environment(build_root, toolchain=None):
         "ZIG_GLOBAL_CACHE_DIR": str(zig_global),
     })
     if toolchain is None:
-        toolchain = _prepare_tool_boundary(state, env)
+        toolchain = _prepare_tool_boundary(
+            state, dict(env), active_instance=instance)
+    validate_after_build = toolchain.get("validate_after_build")
     bin_dir = Path(toolchain["bin"])
     env.update({
         "PATH": str(bin_dir) + ":" + CONTROLLED_TOOL_PATH,
@@ -578,8 +870,8 @@ def build_environment(build_root, toolchain=None):
         "PYTHON": str(toolchain["python"]),
         "PYTHON3": str(toolchain["python"]),
     })
-    return env
-
+    return OracleBuildEnvironment(
+        env, validate_after_build, instance=instance)
 
 def _quote(value):
     return shlex.quote(str(value))
@@ -1233,6 +1525,9 @@ def _build_exported_oracle(pin, root, revision, build_root, scratch, env):
             "build failed rc=%d: %s" % (built.returncode, command),
             ["cd %s && %s" % (_quote(root), command)],
         ))
+    validate_after_build = getattr(env, "validate_after_build", None)
+    if callable(validate_after_build):
+        validate_after_build()
 
     _validate_built_artifact(pin, root, build_root, command)
     return ResolvedOracle(pin, build_root, revision, root, scratch)
