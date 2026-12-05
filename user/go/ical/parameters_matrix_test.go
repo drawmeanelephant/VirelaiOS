@@ -148,9 +148,11 @@ func matrixHasParameter(entry parameterMatrixEntry, name string) bool {
 }
 
 // matrixLine renders one otherwise-valid property line carrying paramText.
-// ATTACH's inline-binary branch and TRIGGER's absolute/relative split are
-// production-level parameter combinations, so the fixture adjusts the pair and
-// value together instead of pretending each parameter is independent there.
+// ATTACH's inline-binary branch, TRIGGER's absolute/relative split, and
+// TZID's exclusion of UTC/DATE values are production-level parameter
+// combinations, so the fixture adjusts positive probes instead of pretending
+// each parameter is independent there. Negative TZID coherence probes are in
+// TestSkippedTZIDValueCoherence.
 func matrixLine(entry parameterMatrixEntry, paramText string) string {
 	value := entry.value
 	if strings.Contains(paramText, "TZID=") && (matrixHasParameter(entry, "TZID")) {
@@ -468,6 +470,53 @@ func TestSkippedComponentMatrixScopeRule(t *testing.T) {
 		{"vtodo summary repeat other-param", "VTODO", "SUMMARY;X-OTHER=1;X-OTHER=2:task\r\n", true},
 		{"standard rrule disallowed cn", "STANDARD", "RRULE;CN=Foo:FREQ=YEARLY\r\n", false},
 		{"standard rdate repeat other-param", "STANDARD", "RDATE;X-OTHER=1;X-OTHER=2:20270618T100000Z\r\n", true},
+	}
+	for _, tc := range cases {
+		var component string
+		if tc.component == "STANDARD" {
+			component = "BEGIN:VTIMEZONE\r\nBEGIN:STANDARD\r\n" + tc.line + "END:STANDARD\r\nEND:VTIMEZONE\r\n"
+		} else {
+			component = "BEGIN:" + tc.component + "\r\n" + tc.line + "END:" + tc.component + "\r\n"
+		}
+		doc := cal(evt("DTSTART:20270618T100000Z\r\n") + component)
+		r, ok := Parse([]byte(doc))
+		if !ok || r.Total != 1 {
+			t.Fatalf("%s: r=%+v ok=%v, want one counted event", tc.name, r, ok)
+		}
+		if tc.accept {
+			if len(r.Events) != 1 || len(r.Refusals) != 0 {
+				t.Errorf("%s: events=%d refusals=%+v, want accepted", tc.name, len(r.Events), r.Refusals)
+			}
+		} else if len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != "lexical" {
+			t.Errorf("%s: events=%d refusals=%+v, want one lexical refusal", tc.name, len(r.Events), r.Refusals)
+		}
+	}
+}
+
+func TestSkippedTZIDValueCoherence(t *testing.T) {
+	cases := []struct {
+		name      string
+		component string
+		line      string
+		accept    bool
+	}{
+		{"vtodo rdate utc", "VTODO", "RDATE;TZID=America/New_York:20270619T100000Z\r\n", false},
+		{"vtodo rdate date", "VTODO", "RDATE;VALUE=DATE;TZID=America/New_York:20270619\r\n", false},
+		{"vtodo recurrence utc", "VTODO", "RECURRENCE-ID;TZID=America/New_York:20270618T100000Z\r\n", false},
+		{"vtodo recurrence date", "VTODO", "RECURRENCE-ID;VALUE=DATE;TZID=America/New_York:20270618\r\n", false},
+		{"vtodo due utc", "VTODO", "DUE;TZID=America/New_York:20270618T100000Z\r\n", false},
+		{"vtodo due date", "VTODO", "DUE;VALUE=DATE;TZID=America/New_York:20270618\r\n", false},
+		{"vtodo dtstart utc", "VTODO", "DTSTART;TZID=America/New_York:20270618T100000Z\r\n", false},
+		{"vtodo exdate utc", "VTODO", "EXDATE;TZID=America/New_York:20270619T100000Z\r\n", false},
+		{"vfreebusy dtend date", "VFREEBUSY", "DTEND;VALUE=DATE;TZID=America/New_York:20270619\r\n", false},
+		{"standard exdate date", "STANDARD", "EXDATE;VALUE=DATE;TZID=America/New_York:20270619\r\n", false},
+		{"vtodo rdate explicit datetime utc", "VTODO", "RDATE;VALUE=DATE-TIME;TZID=America/New_York:20270619T100000Z\r\n", false},
+		{"vtodo rdate mixed list utc", "VTODO", "RDATE;TZID=America/New_York:20270619T100000,20270620T100000Z\r\n", false},
+		{"vtodo rdate floating", "VTODO", "RDATE;TZID=America/New_York:20270619T100000\r\n", true},
+		{"vtodo rdate floating list", "VTODO", "RDATE;TZID=America/New_York:20270619T100000,20270620T100000\r\n", true},
+		{"vtodo rdate floating period", "VTODO", "RDATE;VALUE=PERIOD;TZID=America/New_York:20270619T100000/20270619T110000\r\n", true},
+		{"vtodo recurrence floating", "VTODO", "RECURRENCE-ID;TZID=America/New_York:20270618T100000\r\n", true},
+		{"vtodo due floating", "VTODO", "DUE;TZID=America/New_York:20270618T100000\r\n", true},
 	}
 	for _, tc := range cases {
 		var component string

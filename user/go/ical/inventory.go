@@ -49,10 +49,12 @@ func classifyRFC5545Production(name, section string) productionConstraint {
 		decision, basis = productionRelaxed, "top-level X components are structurally bounded; known content properties use the centralized property-parameter registry and unknown x/iana content lines use the generic extension icalparameter grammar, while the production's content cardinality and extension semantics remain outside the bounded interpretation model"
 	case "method", "metparam", "metvalue":
 		decision, basis = productionRefused, "METHOD is iTIP scheduling semantics, outside the snapshot store"
-	case "iana-comp", "iana-prop":
-		decision, basis = productionRefused, "unknown component/property semantics cannot be proven neutral"
+	case "iana-comp":
+		decision, basis = productionRefused, "unknown component semantics cannot be proven neutral"
+	case "iana-prop":
+		decision, basis = productionRelaxed, "the generic extension production is lexically enforced; in interpreted VEVENT scope unknown IANA properties are refused, while inside components skipped whole they remain uninterpreted content whose generic icalparameter repetition and per-occurrence standard-parameter shapes are enforced; extension values remain opaque even when a declared VALUE type is present"
 	case "x-prop":
-		decision, basis = productionRelaxed, "the generic extension production is lexically enforced; in interpreted VEVENT scope the store's X-VIRELAI subset is accept-preserve and every other X name is refused, while unknown extension lines inside components skipped whole remain uninterpreted content whose generic icalparameter repetition and per-occurrence standard-parameter shapes are enforced"
+		decision, basis = productionRelaxed, "the generic extension production is lexically enforced; in interpreted VEVENT scope the store's X-VIRELAI subset is accept-preserve and every other X name is refused, while unknown extension lines inside components skipped whole remain uninterpreted content whose generic icalparameter repetition and per-occurrence standard-parameter shapes are enforced; extension values remain opaque even when a declared VALUE type is present"
 	case "duration", "durparam", "rdate", "rdtparam", "rdtval", "recurid", "ridparam", "ridval":
 		decision, basis = productionRefused, "occurrence-shaping forms outside the bounded recurrence subset receive named VEVENT refusals"
 	case "dtstart", "dtstparam", "dtstval", "dtend", "dtendparam", "dtendval", "exdate", "exdtparam", "exdtval", "rrule", "rrulparam", "summary", "summparam":

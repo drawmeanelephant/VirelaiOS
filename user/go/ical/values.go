@@ -90,7 +90,37 @@ func validPropertyValueLexically(name string, params []parameter, value string) 
 	if name == "REQUEST-STATUS" {
 		return validRequestStatus(value)
 	}
-	return validTypedValues(typ, value, spec.list, name)
+	if !validTypedValues(typ, value, spec.list, name) {
+		return false
+	}
+	tzidAdmitted := false
+	if grammar, ok := propertyParameterGrammars[name]; ok {
+		_, tzidAdmitted = grammar.standard["TZID"]
+	}
+	if tzidAdmitted && hasNamedParameter(params, "TZID") && (typ == "DATE" || typedValuesUseUTC(typ, value, spec.list)) {
+		return false
+	}
+	return true
+}
+
+// typedValuesUseUTC reports whether any DATE-TIME/TIME value carries the UTC
+// designator. RFC 5545 forbids TZID on DATE values and on DATE-TIME/TIME
+// properties whose values are already specified in UTC; the check is
+// value-shape coherence rather than timezone interpretation.
+func typedValuesUseUTC(typ, value string, list bool) bool {
+	values := []string{value}
+	if list {
+		values = strings.Split(value, ",")
+	}
+	for _, item := range values {
+		switch typ {
+		case "DATE-TIME", "TIME":
+			if strings.HasSuffix(item, "Z") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // valueTypeAdmitted is the complete standard-property VALUE admission set.
