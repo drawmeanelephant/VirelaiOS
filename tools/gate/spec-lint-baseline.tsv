@@ -1,0 +1,32 @@
+# spec-lint baseline for M226d. Keys are (spec, port, kind), never line
+# numbers, so unrelated spec edits do not churn this table. Rows are the
+# observed pre-ratchet migration worklist; a row is tolerated, not endorsed.
+# New host listeners must lease through tools/lib/port_guard.py or extend
+# this table with a stated reason in the landing card.
+spec	port	kind	reason
+go-net-clis	24633	unleased-net-relay	pre-M226d fixed host listener; migrate this lane to port_guard
+go-rss	18099	unleased-net-relay	pre-M226d fixed host listener; migrate this lane to port_guard
+live-console-tcp	24680	unleased-console-tcp	pre-M226d fixed host listener; migrate this lane to port_guard
+live-console-tcp	24682	unleased-console-tcp	pre-M226d fixed host listener; migrate this lane to port_guard
+live-net-bridged	8077	unleased-setup-listener	pre-M226d fixed host listener; migrate this lane to port_guard
+live-net-hub	24720	unleased-console-tcp	pre-M226d fixed host listener; migrate this lane to port_guard
+live-polish-sweep	24711	unleased-console-tcp	pre-M226d fixed host listener; migrate this lane to port_guard
+live-polish-sweep	24712	unleased-console-tcp	pre-M226d fixed host listener; migrate this lane to port_guard
+live-polish-sweep	24713	unleased-console-tcp	pre-M226d fixed host listener; migrate this lane to port_guard
+live-polish-sweep	24714	unleased-console-tcp	pre-M226d fixed host listener; migrate this lane to port_guard
+live-quickjs	24786	unleased-console-tcp	pre-M226d fixed host listener; migrate this lane to port_guard
+live-quickjs	24787	unleased-console-tcp	pre-M226d fixed host listener; migrate this lane to port_guard
+live-quickjs	24788	unleased-console-tcp	pre-M226d fixed host listener; migrate this lane to port_guard
+live-quickjs	24789	unleased-console-tcp	pre-M226d fixed host listener; migrate this lane to port_guard
+live-quickjs	24790	unleased-console-tcp	pre-M226d fixed host listener; migrate this lane to port_guard
+live-quickjs	24791	unleased-console-tcp	pre-M226d fixed host listener; migrate this lane to port_guard
+live-remote-console	24681	unleased-console-tcp	pre-M226d fixed host listener; migrate this lane to port_guard
+live-supervise	24792	unleased-console-tcp	pre-M226d fixed host listener; migrate this lane to port_guard
+live-web	24533	unleased-net-relay	pre-M226d fixed host listener; migrate this lane to port_guard
+live-web	24560	unleased-net-relay	pre-M226d fixed host listener; migrate this lane to port_guard
+live-web	24561	unleased-net-relay	pre-M226d fixed host listener; migrate this lane to port_guard
+live-web	24562	unleased-net-relay	pre-M226d fixed host listener; migrate this lane to port_guard
+live-web	24570	unleased-net-relay	pre-M226d fixed host listener; migrate this lane to port_guard
+live-web	24571	unleased-net-relay	pre-M226d fixed host listener; migrate this lane to port_guard
+live-web	24601	unleased-net-relay	pre-M226d fixed host listener; migrate this lane to port_guard
+live-web	45871	unleased-net-relay	pre-M226d fixed host listener; migrate this lane to port_guard
