@@ -1209,6 +1209,27 @@ not work with 0.17.0 (maker/configurer split) — known issue, do not file.
 > validation; their nonzero exits remain `fail` because v1 had no
 > blocked/runner-error taxonomy.
 >
+> Compare two retained runs with `python3 tools/gate/fleet-compare.py BASELINE
+> CANDIDATE`; each input may be a run id under `artifacts/fleet-timings`
+> (`latest` included), a run directory, or a `report.json` path. The default
+> table is the evidence-comment form; `--json` prints the machine-readable
+> comparison instead, and `--json-out PATH` writes that JSON while still
+> printing the table. Per member the comparator reports `still-pass`,
+> `new-failure`, `fixed`, `blocked`, `not-run` and `still-fail`: `pass` and
+> `partial` are successful terminal rows, while `fail` is the only product
+> failure. The exact verdicts stay in the table, so a `partial` row is not
+> laundered into a full pass. A candidate `blocked-prereq` is never a
+> regression, and the exit status is 1 only when a member moves from a
+> successful baseline row to a `fail` candidate row. A member with no
+> comparable product row in either report (missing, unfinished, blocked in the
+> baseline, or a runner error) is `not-run` unless the candidate itself is
+> blocked; either way it is not a new failure. Do not use a comparison
+> containing runner errors as pass evidence. Revision, host and VGATE_ONLY
+> mismatches, dirty-state mismatches, and any dirty input are flags, not
+> failures. Cite both run ids, the flags and the counts in evidence comments,
+> for example: `python3 tools/gate/fleet-compare.py 20261203T120000Z-deadbeef
+> 20261204T120000Z-cafef00d --json-out artifacts/fleet-compare.json`.
+>
 > **Dev-shell PATH note (the one canonical paragraph):** fleet members and
 > CI need the modern Homebrew toolchain — `/opt/homebrew/bin` FIRST and
 > `/opt/homebrew/opt/gnu-sed/libexec/gnubin` for GNU sed, byte-for-byte
