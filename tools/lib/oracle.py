@@ -15,16 +15,19 @@ the pinned commit into a fresh per-resolution directory and builds there.
 Gate runs place that directory under their private RUN_DIR; direct callers
 get a TemporaryDirectory whose lifetime is owned by the returned object.
 
-Extraction is a provenance boundary. Git and tar subprocesses never receive
-ambient repository-overriding environment state: all GIT_* variables, TAPE,
-and TAR_* variables are scrubbed, then the small set of safe Git controls is
-set explicitly. The exporter does not use mutable worktree metadata,
-replacement refs, gitattributes, git archive, or tar. It reads objects through
-a temporary bare git directory whose only data input is the verified object
-database, re-hashes every commit/tree/blob payload before use, and writes the
-tree itself. Replaced or corrupt objects therefore cannot silently alter the
-exported bytes, and ignored/stale products in the source checkout cannot enter
-the artifact.
+Extraction and build are a provenance boundary. Subprocesses receive a fixed
+allowlisted environment rather than a scrubbed copy of ambient state: the
+tool search path is the host toolchain contract, Git behavior is set
+explicitly, and command/configuration channels such as compiler variables,
+Make includes/flags, Python import state, dynamic-loader injection, and
+ambient caches do not cross the boundary. Builds receive fresh per-export
+HOME/TMPDIR/Zig cache directories. The exporter does not use mutable worktree
+metadata, replacement refs, gitattributes, git archive, or tar. It reads
+objects through a temporary bare git directory whose only data input is the
+verified object database, re-hashes every commit/tree/blob payload before
+use, and writes the tree itself. Replaced or corrupt objects therefore cannot
+silently alter the exported bytes, and ignored/stale products in the source
+checkout cannot enter the artifact.
 """
 
 import csv
@@ -159,32 +162,61 @@ def load_pins(path=None):
     return pins
 
 
-def controlled_environment(environ=None):
-    """Return a subprocess environment with repository/extraction overrides removed.
+CONTROLLED_TOOL_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
-    The resolver treats every GIT_* variable as repository/object/config state,
-    and TAPE plus every TAR_* variable as extraction state. None of those inputs
-    may cross the provenance boundary. Safe Git behavior that the resolver does
-    need is then set explicitly. Other host state (notably PATH and HOME) remains
-    available to the pinned build tools.
+
+def controlled_environment():
+    """Return the fixed environment allowed across the oracle boundary.
+
+    This is deliberately an allowlist, not a scrubbed copy of the caller's
+    environment. Git configuration/object overrides, extraction variables,
+    build-tool command variables, compiler flags, Python import/config state,
+    Make configuration, and even the tool search path are all control inputs
+    that could make pinned source bytes produce foreign artifact bytes. The
+    only tool search path trusted here is the host toolchain contract's fixed
+    system/Homebrew path list. Git behavior the resolver needs is explicit;
+    caller environment is otherwise irrelevant at this boundary.
     """
-    incoming = dict(os.environ)
-    if environ is not None:
-        incoming.update(environ)
-    controlled = {}
-    for key, value in incoming.items():
-        if key.startswith("GIT_") or key == "TAPE" or key.startswith("TAR_"):
-            continue
-        controlled[key] = value
-    controlled.update({
+    return {
+        "PATH": CONTROLLED_TOOL_PATH,
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_SYSTEM": os.devnull,
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_NO_REPLACE_OBJECTS": "1",
         "GIT_NO_LAZY_FETCH": "1",
         "GIT_TERMINAL_PROMPT": "0",
+    }
+
+
+def build_environment(build_root):
+    """Return a fresh per-export build environment.
+
+    The build sees no ambient command/configuration channels: no CC/PYTHON/ZIG
+    overrides, no Make include/flags channels, no compiler include/library
+    injections, no Python user-site import shadowing, and no ambient PATH.
+    HOME, TMPDIR, and Zig's caches are private to the exported tree so cache
+    or user state cannot become an unaccounted build input.
+    """
+    root = Path(build_root).resolve()
+    state = root / ".oracle-build-env"
+    home = state / "home"
+    tmp = state / "tmp"
+    zig_local = state / "zig-local-cache"
+    zig_global = state / "zig-global-cache"
+    for directory in (home, tmp, zig_local, zig_global):
+        directory.mkdir(parents=True, exist_ok=True)
+    env = controlled_environment()
+    env.update({
+        "HOME": str(home),
+        "TMPDIR": str(tmp),
+        "LC_ALL": "C",
+        "TERM": "dumb",
+        "PYTHONNOUSERSITE": "1",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "ZIG_LOCAL_CACHE_DIR": str(zig_local),
+        "ZIG_GLOBAL_CACHE_DIR": str(zig_global),
     })
-    return controlled
+    return env
 
 
 def _quote(value):
@@ -328,6 +360,30 @@ def _is_executable_local_config(key):
     return False
 
 
+def _git_config_path(root, env, name):
+    probe = _git(root, env, "rev-parse", "--git-path", name)
+    if probe.returncode != 0 or not probe.stdout.strip():
+        return None
+    path = Path(probe.stdout.strip())
+    if not path.is_absolute():
+        path = root / path
+    return path.resolve()
+
+
+def _config_scope_keys(pin, root, env, scope):
+    listed = _git(
+        root, env,
+        "config", scope, "--list", "--name-only", "--includes",
+    )
+    if listed.returncode != 0:
+        raise OracleBlocked(_format_blocked(
+            pin, root,
+            "git %s-config scan failed: %s" % (scope[2:], listed.stderr.strip()),
+            ["git -C %s config %s --list --includes" % (_quote(root), scope)],
+        ))
+    return [line.strip() for line in listed.stdout.splitlines() if line.strip()]
+
+
 def _reject_executable_local_config(pin, root, env):
     probe = _git(
         root, env,
@@ -336,21 +392,16 @@ def _reject_executable_local_config(pin, root, env):
     use_worktree_config = (
         probe.returncode == 0 and probe.stdout.strip().lower() == "true"
     )
-    scope = "--worktree" if use_worktree_config else "--local"
-    listed = _git(
-        root, env,
-        "config", scope, "--list", "--name-only", "--includes",
-    )
-    if listed.returncode != 0:
-        raise OracleBlocked(_format_blocked(
-            pin, root,
-            "git local/worktree-config scan failed: %s" % listed.stderr.strip(),
-            ["git -C %s config --worktree --list --includes" % _quote(root)],
-        ))
+    lines = _config_scope_keys(pin, root, env, "--local")
+    if use_worktree_config:
+        worktree_config = _git_config_path(root, env, "config.worktree")
+        if worktree_config is not None and worktree_config.exists():
+            lines.extend(_config_scope_keys(pin, root, env, "--worktree"))
     keys = []
-    for line in listed.stdout.splitlines():
-        key = line.strip()
-        if key and _is_executable_local_config(key):
+    seen = set()
+    for key in lines:
+        if key and key not in seen and _is_executable_local_config(key):
+            seen.add(key)
             keys.append(key)
     if not keys:
         return
@@ -363,7 +414,8 @@ def _reject_executable_local_config(pin, root, env):
         "(%d key%s); refusing to run repository-controlled commands\n%s"
         % (len(keys), "" if len(keys) == 1 else "s", sample),
         [
-            "# audit/remove those local config keys outside the gate:",
+            "# audit/remove those local/worktree config keys outside the gate:",
+            "git -C %s config --local --list --includes" % _quote(root),
             "git -C %s config --worktree --list --includes" % _quote(root),
         ],
     ))
@@ -625,6 +677,9 @@ def _write_exported_symlink(path, payload):
         os.symlink(os.fsdecode(payload), path)
     except FileExistsError:
         raise _OracleExportError("export path collision at %s" % path)
+    except ValueError as exc:
+        raise _OracleExportError(
+            "object integrity malformed symlink payload at %s: %s" % (path, exc))
     except OSError as exc:
         raise _OracleExportError("cannot write exported symlink %s: %s" % (path, exc))
 
@@ -643,7 +698,9 @@ def _write_tree(reader, tree_id, directory):
             blob = _read_expected(reader, object_id, "blob")
             _write_exported_symlink(target, blob)
         elif mode == 0o160000:
-            _mkdir_exported(target)
+            raise _OracleExportError(
+                "object integrity unsupported tree %s: gitlink/submodule entry %s "
+                "is not canonical exportable content" % (tree_id, target))
         else:
             raise _OracleExportError(
                 "object integrity malformed tree %s: unsupported mode %o for %s"
@@ -751,7 +808,7 @@ def export_revision(resolved, revision, destination, environ=None):
     """
     if not _is_hex40(revision):
         raise ValueError("revision is not a full lowercase git sha: %r" % revision)
-    env = controlled_environment(os.environ if environ is None else environ)
+    env = controlled_environment()
     destination = Path(destination).expanduser()
     if destination.exists():
         if not destination.is_dir():
@@ -822,7 +879,7 @@ def resolve(name, repo_root=None, environ=None, pins_path=None):
     """
     repo_root = Path(repo_root).resolve() if repo_root is not None else default_repo_root()
     environ = os.environ if environ is None else environ
-    subprocess_env = controlled_environment(environ)
+    subprocess_env = controlled_environment()
     pins = load_pins(pins_path)
     try:
         pin = pins[name]
@@ -861,9 +918,9 @@ def resolve(name, repo_root=None, environ=None, pins_path=None):
                 "git -C %s checkout %s" % (_quote(root), pin.revision),
             ],
         ))
+    _reject_executable_local_config(pin, root, subprocess_env)
     _reject_index_flags(pin, root, subprocess_env)
     _reject_replacement_refs(pin, root, subprocess_env)
-    _reject_executable_local_config(pin, root, subprocess_env)
 
     status = _git(
         root, subprocess_env,
@@ -895,7 +952,7 @@ def resolve(name, repo_root=None, environ=None, pins_path=None):
     try:
         _export_pinned_tree(pin, root, build_root, subprocess_env)
         return _build_exported_oracle(
-            pin, root, revision, build_root, scratch, subprocess_env)
+            pin, root, revision, build_root, scratch, build_environment(build_root))
     except Exception:
         if scratch is not None:
             scratch.cleanup()

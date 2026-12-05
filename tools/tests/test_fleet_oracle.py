@@ -117,6 +117,28 @@ class TestFleetOracle(unittest.TestCase):
         ))
         return blob
 
+    def synthetic_commit(self, entries):
+        tree_input = "".join(
+            "%s %s %s" % (mode, kind, object_id) + chr(9) + name + chr(10)
+            for mode, kind, object_id, name in entries
+        )
+        tree = subprocess.run(
+            ["git", "-C", str(self.checkout), "mktree"],
+            input=tree_input,
+            text=True,
+            capture_output=True,
+        )
+        if tree.returncode != 0:
+            self.fail("git mktree failed: " + tree.stderr)
+        commit = subprocess.run(
+            ["git", "-C", str(self.checkout), "commit-tree", tree.stdout.strip(), "-m", "synthetic"],
+            text=True,
+            capture_output=True,
+        )
+        if commit.returncode != 0:
+            self.fail("git commit-tree failed: " + commit.stderr)
+        return commit.stdout.strip()
+
     def write_foreign_readme_tar(self, path):
         payload = b"foreign-tar\n"
         with tarfile.open(path, "w") as archive:
@@ -412,6 +434,161 @@ class TestFleetOracle(unittest.TestCase):
             self.resolve()
         self.assertIn("command configuration", str(caught.exception))
         self.assertFalse(marker.exists())
+
+    def test_worktree_mode_still_scans_local_filter_configuration(self):
+        pinned = self.make_checkout()
+        self.write_table(pinned)
+        marker = self.tmp / "local-filter-under-worktree-config-executed"
+        self.git(self.checkout, "config", "extensions.worktreeConfig", "true")
+        self.git(
+            self.checkout, "config", "filter.poison.clean",
+            "touch %s; cat" % marker,
+        )
+        attributes = self.checkout / ".git/info/attributes"
+        attributes.write_text("README filter=poison" + chr(10), encoding="utf-8")
+        (self.checkout / "README").write_text("dirty" + chr(10), encoding="utf-8")
+        with self.assertRaises(oracle.OracleBlocked) as caught:
+            self.resolve()
+        self.assertIn("command configuration", str(caught.exception))
+        self.assertFalse(marker.exists())
+
+    def test_worktree_config_extension_without_worktree_file_is_valid(self):
+        pinned = self.make_checkout()
+        self.write_table(pinned)
+        self.git(self.checkout, "config", "extensions.worktreeConfig", "true")
+        self.assertFalse((self.checkout / ".git/config.worktree").exists())
+        resolved = self.resolve()
+        self.assertEqual(resolved.artifact.read_text(encoding="utf-8"), "built")
+
+    def test_ambient_path_and_build_tool_variables_cannot_redirect_build(self):
+        pinned = self.make_checkout()
+        self.write_table(pinned)
+        shim = self.tmp / "shim-bin"
+        shim.mkdir()
+        marker = self.tmp / "shim-python-executed"
+        python_shim = shim / "python3"
+        python_shim.write_text(
+            "#!/bin/sh" + chr(10)
+            + "echo executed > " + str(marker) + chr(10)
+            + "exit 1" + chr(10),
+            encoding="utf-8",
+        )
+        python_shim.chmod(0o755)
+        hostile = {
+            "PATH": str(shim),
+            "ZIG": str(shim / "zig"),
+            "PYTHON": str(shim / "python"),
+            "CC": str(shim / "cc"),
+            "MAKEFILES": str(self.tmp / "evil.mk"),
+            "MAKEFLAGS": "--no-builtin-rules",
+            "PYTHONPATH": str(self.tmp / "python-injection"),
+        }
+        resolved = self.resolve(hostile)
+        self.assertEqual(resolved.artifact.read_text(encoding="utf-8"), "built")
+        self.assertFalse(marker.exists())
+
+    def test_makefile_include_and_tool_variables_cannot_redirect_make_build(self):
+        pinned = self.make_checkout()
+        makefile = (
+            "PYTHON ?= python3" + chr(10)
+            + "all:" + chr(10)
+            + chr(9) + "$(PYTHON) --version" + chr(10)
+            + chr(9) + "mkdir -p bin" + chr(10)
+            + chr(9) + "printf pinned > bin/tool" + chr(10)
+        )
+        (self.checkout / "Makefile").write_text(makefile, encoding="utf-8")
+        self.git(self.checkout, "add", "Makefile")
+        self.git(
+            self.checkout,
+            "-c", "user.name=Fixture",
+            "-c", "user.email=fixture@example.invalid",
+            "commit", "-qm", "make build",
+        )
+        pinned = self.git(self.checkout, "rev-parse", "HEAD").stdout.strip()
+        self.write_table(pinned, build="make")
+        shim = self.tmp / "make-python-shim"
+        marker = self.tmp / "make-python-shim-executed"
+        shim.write_text(
+            "#!/bin/sh" + chr(10)
+            + "echo executed > " + str(marker) + chr(10)
+            + "mkdir -p bin" + chr(10)
+            + "echo foreign > bin/tool" + chr(10),
+            encoding="utf-8",
+        )
+        shim.chmod(0o755)
+        evil_makefile = self.tmp / "evil.mk"
+        evil_makefile.write_text("PYTHON := " + str(shim) + chr(10), encoding="utf-8")
+        hostile = {
+            "MAKEFILES": str(evil_makefile),
+            "PYTHON": str(self.tmp / "ambient-python-shim"),
+            "MAKEFLAGS": "--no-builtin-rules",
+        }
+        resolved = self.resolve(hostile)
+        self.assertEqual(resolved.artifact.read_text(encoding="utf-8"), "pinned")
+        self.assertFalse(marker.exists())
+
+    def test_build_environment_is_allowlisted_and_per_export(self):
+        root = self.tmp / "build-env-root"
+        root.mkdir()
+        hostile = {
+            "PATH": str(self.tmp / "bad-path"),
+            "ZIG": str(self.tmp / "bad-zig"),
+            "PYTHON": str(self.tmp / "bad-python"),
+            "CC": str(self.tmp / "bad-cc"),
+            "MAKEFILES": str(self.tmp / "bad.mk"),
+            "MAKEFLAGS": "--no-builtin-rules",
+            "CFLAGS": "-inject",
+            "PYTHONPATH": str(self.tmp / "bad-pythonpath"),
+            "HOME": str(self.tmp / "bad-home"),
+            "TMPDIR": str(self.tmp / "bad-tmp"),
+            "XDG_CACHE_HOME": str(self.tmp / "bad-cache"),
+        }
+        with patch.dict(os.environ, hostile):
+            git_env = oracle.controlled_environment()
+            build_env = oracle.build_environment(root)
+        self.assertEqual(git_env["PATH"], oracle.CONTROLLED_TOOL_PATH)
+        for key in hostile:
+            if key != "PATH":
+                self.assertNotIn(key, git_env)
+            if key not in ("HOME", "TMPDIR", "PATH"):
+                self.assertNotIn(key, build_env)
+        self.assertEqual(git_env["PATH"], oracle.CONTROLLED_TOOL_PATH)
+        self.assertEqual(build_env["PATH"], oracle.CONTROLLED_TOOL_PATH)
+        self.assertTrue(build_env["HOME"].startswith(str(root.resolve())))
+        self.assertTrue(build_env["TMPDIR"].startswith(str(root.resolve())))
+        self.assertTrue(build_env["ZIG_LOCAL_CACHE_DIR"].startswith(str(root.resolve())))
+        self.assertEqual(build_env["PYTHONNOUSERSITE"], "1")
+
+    def test_gitlink_is_rejected_instead_of_exported_as_an_empty_directory(self):
+        pinned = self.make_checkout()
+        self.write_table(pinned)
+        resolved = self.resolve()
+        synthetic = self.synthetic_commit((
+            ("160000", "commit", pinned, "sub"),
+        ))
+        with self.assertRaises(oracle.OracleBlocked) as caught:
+            oracle.export_revision(resolved, synthetic, self.tmp / "gitlink-export")
+        self.assertIn("gitlink", str(caught.exception))
+        self.assertIn("object integrity", str(caught.exception))
+
+    def test_nul_symlink_payload_is_an_object_integrity_blocked_prereq(self):
+        pinned = self.make_checkout()
+        self.write_table(pinned)
+        resolved = self.resolve()
+        blob = subprocess.run(
+            ["git", "-C", str(self.checkout), "hash-object", "-w", "--stdin"],
+            input=b"abc" + bytes([0]) + b"def",
+            capture_output=True,
+        )
+        if blob.returncode != 0:
+            self.fail("git hash-object failed: " + blob.stderr.decode())
+        synthetic = self.synthetic_commit((
+            ("120000", "blob", blob.stdout.decode().strip(), "link"),
+        ))
+        with self.assertRaises(oracle.OracleBlocked) as caught:
+            oracle.export_revision(resolved, synthetic, self.tmp / "nul-symlink-export")
+        self.assertIn("object integrity", str(caught.exception))
+        self.assertIn("embedded null", str(caught.exception))
 
     def test_pin_table_rejects_artifact_paths_that_are_not_normalized_relative_paths(self):
         bad_artifacts = (
