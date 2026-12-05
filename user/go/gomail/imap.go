@@ -94,6 +94,9 @@ func (c *imapClient) readLine() ([]byte, error) {
 	for {
 		for i := 0; i+1 < len(c.buf); i++ {
 			if c.buf[i] == '\r' && c.buf[i+1] == '\n' {
+				if i > recordMax {
+					return nil, protoErr("imap overlong record", "")
+				}
 				line := c.buf[:i]
 				c.buf = c.buf[i+2:]
 				return line, nil
@@ -124,52 +127,482 @@ func (c *imapClient) readN(n int) ([]byte, error) {
 // literalTail reports whether line ends with '{digits}' — the marker
 // saying a literal payload continues this record — and returns n.
 func literalTail(line []byte) (int, bool) {
+	n, _, ok := literalTailSpan(line)
+	return n, ok
+}
+
+func literalTailSpan(line []byte) (n, start int, ok bool) {
 	i := len(line) - 1
 	if i < 0 || line[i] != '}' {
-		return 0, false
+		return 0, 0, false
 	}
 	j := i - 1
 	for j >= 0 && line[j] >= '0' && line[j] <= '9' {
 		j--
 	}
 	if j < 0 || line[j] != '{' || j == i-1 {
-		return 0, false
+		return 0, 0, false
 	}
-	n := 0
 	for k := j + 1; k < i; k++ {
 		n = n*10 + int(line[k]-'0')
 		if n > literalMax {
-			return 0, false
+			return literalMax + 1, j, true
 		}
 	}
-	return n, true
+	return n, j, true
 }
 
-// readRecord reads one logical response line: text to CRLF, with every
-// '{n}\r\n<payload>' literal sequence embedded inline so parseRecord can
-// tokenise it as a string form.
-func (c *imapClient) readRecord() ([]byte, error) {
+func appendRecordBytes(rec, part []byte) ([]byte, error) {
+	if len(rec)+len(part) > recordMax {
+		return nil, protoErr("imap overlong record", "")
+	}
+	return append(rec, part...), nil
+}
+
+// readRecordForTag reads one logical response line: text to CRLF, with
+// every grammatical '{n}\r\n<payload>' literal sequence embedded inline so
+// parseRecord can tokenise it as a string form. The response grammar decides
+// whether a trailing '{n}' is literal syntax; in free text it stays bytes.
+func (c *imapClient) readRecordForTag(tag string) ([]byte, error) {
 	var rec []byte
+	var scan *recordLiteralScanner
+	first := true
 	for {
 		line, err := c.readLine()
 		if err != nil {
 			return nil, err
 		}
-		rec = append(rec, line...)
-		n, ok := literalTail(line)
-		if !ok {
+		n, mark, hasTail := literalTailSpan(line)
+		segment := line
+		if hasTail {
+			segment = line[:mark]
+		}
+		if first {
+			scan = newRecordLiteralScanner(line, tag)
+			first = false
+		}
+		scan.feedText(segment)
+		rec, err = appendRecordBytes(rec, line)
+		if err != nil {
+			return nil, err
+		}
+		if !hasTail || !scan.literalOK() {
 			return rec, nil
 		}
-		if len(rec)+n+2 > recordMax {
-			return nil, protoErr("imap oversized record", "")
+		if n > literalMax {
+			return nil, protoErr("imap oversized literal", "")
 		}
-		rec = append(rec, '\r', '\n')
+		if len(rec)+n+2 > recordMax {
+			return nil, protoErr("imap overlong record", "")
+		}
+		rec, err = appendRecordBytes(rec, []byte{'\r', '\n'})
+		if err != nil {
+			return nil, err
+		}
 		lit, err := c.readN(n)
 		if err != nil {
 			return nil, err
 		}
-		rec = append(rec, lit...)
+		rec, err = appendRecordBytes(rec, lit)
+		if err != nil {
+			return nil, err
+		}
+		scan.feedLiteral()
 	}
+}
+
+func (c *imapClient) readRecord() ([]byte, error) { return c.readRecordForTag("") }
+
+// responseToken returns the space-delimited token starting at or after at,
+// and the index of its delimiter. It is a lexer helper for the fixed response
+// atoms, not the general form parser.
+func responseToken(rec []byte, at int) (string, int) {
+	for at < len(rec) && rec[at] == ' ' {
+		at++
+	}
+	end := at
+	for end < len(rec) && rec[end] != ' ' {
+		end++
+	}
+	return string(rec[at:end]), end
+}
+
+// untaggedLiteralsOK reports whether this untagged response family carries
+// form data in RFC 3501: LIST/LSUB/STATUS mailbox data and numeric FETCH
+// message data. Status response text is scanned under resp-text-code instead.
+func untaggedLiteralsOK(line []byte) bool {
+	star, at := responseToken(line, 0)
+	if star != "*" {
+		return false
+	}
+	second, end := responseToken(line, at)
+	if asciiEqualFold(second, "LIST") || asciiEqualFold(second, "LSUB") || asciiEqualFold(second, "STATUS") {
+		return true
+	}
+	if n, ok := parseUint(second); !ok || n == 0 {
+		return false
+	}
+	third, _ := responseToken(line, end)
+	return asciiEqualFold(third, "FETCH")
+}
+
+type recordLiteralKind int
+
+const (
+	recordLiteralNone recordLiteralKind = iota
+	recordLiteralForm
+	recordLiteralStatus
+)
+
+type statusScanState int
+
+const (
+	statusRespStart statusScanState = iota
+	statusFreeText
+	statusCodeAtom
+	statusCodeOther
+	statusBadAfterName
+	statusBadList
+	statusBadAfterList
+)
+
+type badCharsetMode int
+
+const (
+	badExpectValue badCharsetMode = iota
+	badInAtom
+	badInQuoted
+	badAfterValue
+)
+
+type recordLiteralScanner struct {
+	kind recordLiteralKind
+	drop int
+
+	formTokenStart bool
+	formQuoted     bool
+	formEscaped    bool
+
+	statusState statusScanState
+	statusCode  []byte
+	badMode     badCharsetMode
+	badEscaped  bool
+}
+
+func newRecordLiteralScanner(line []byte, tag string) *recordLiteralScanner {
+	if start, ok := statusRespTextStart(line, tag); ok {
+		return &recordLiteralScanner{kind: recordLiteralStatus, drop: start, statusState: statusRespStart}
+	}
+	if untaggedLiteralsOK(line) {
+		return &recordLiteralScanner{kind: recordLiteralForm}
+	}
+	return &recordLiteralScanner{kind: recordLiteralNone}
+}
+
+func statusRespTextStart(line []byte, tag string) (int, bool) {
+	head, at := responseToken(line, 0)
+	if head == "+" {
+		if at < len(line) && line[at] == ' ' {
+			return at + 1, true
+		}
+		return 0, false
+	}
+	untagged := head == "*"
+	tagged := tag != "" && head == tag
+	if !untagged && !tagged {
+		return 0, false
+	}
+	atom, end := responseToken(line, at)
+	valid := asciiEqualFold(atom, "OK") || asciiEqualFold(atom, "NO") || asciiEqualFold(atom, "BAD")
+	if untagged {
+		valid = valid || asciiEqualFold(atom, "BYE") || asciiEqualFold(atom, "PREAUTH")
+	}
+	if !valid || end >= len(line) || line[end] != ' ' {
+		return 0, false
+	}
+	return end + 1, true
+}
+
+func (s *recordLiteralScanner) feedText(p []byte) {
+	if s.drop > 0 {
+		if len(p) <= s.drop {
+			s.drop -= len(p)
+			return
+		}
+		p = p[s.drop:]
+		s.drop = 0
+	}
+	for _, c := range p {
+		switch s.kind {
+		case recordLiteralForm:
+			s.feedFormByte(c)
+		case recordLiteralStatus:
+			s.feedStatusByte(c)
+		}
+	}
+}
+
+func (s *recordLiteralScanner) literalOK() bool {
+	switch s.kind {
+	case recordLiteralForm:
+		return s.formTokenStart && !s.formQuoted
+	case recordLiteralStatus:
+		return s.statusState == statusBadList && s.badMode == badExpectValue
+	default:
+		return false
+	}
+}
+
+func (s *recordLiteralScanner) feedLiteral() {
+	switch s.kind {
+	case recordLiteralForm:
+		s.formTokenStart = false
+	case recordLiteralStatus:
+		if s.statusState == statusBadList && s.badMode == badExpectValue {
+			s.badMode = badAfterValue
+		}
+	}
+}
+
+func (s *recordLiteralScanner) feedFormByte(c byte) {
+	if s.formQuoted {
+		if s.formEscaped {
+			s.formEscaped = false
+			return
+		}
+		if c == '\\' {
+			s.formEscaped = true
+			return
+		}
+		if c == '"' {
+			s.formQuoted = false
+			s.formTokenStart = false
+		}
+		return
+	}
+	switch c {
+	case ' ', '(':
+		s.formTokenStart = true
+	case ')':
+		s.formTokenStart = false
+	case '"':
+		s.formQuoted = true
+		s.formEscaped = false
+	default:
+		s.formTokenStart = false
+	}
+}
+
+func atomChar(c byte) bool {
+	if c <= ' ' || c >= 0x7f {
+		return false
+	}
+	switch c {
+	case '(', ')', '{', '%', '*', '"', '\\', ']':
+		return false
+	}
+	return true
+}
+
+func astringChar(c byte) bool {
+	if c <= ' ' || c >= 0x7f {
+		return false
+	}
+	switch c {
+	case '(', ')', '{', '%', '*', '"', '\\':
+		return false
+	}
+	return true
+}
+
+func quotedChar(c byte) bool {
+	return c != 0 && c < 0x80 && c != '\r' && c != '\n' && c != '"' && c != '\\'
+}
+
+func (s *recordLiteralScanner) feedStatusByte(c byte) {
+	switch s.statusState {
+	case statusRespStart:
+		if c == '[' {
+			s.statusState = statusCodeAtom
+			s.statusCode = s.statusCode[:0]
+		} else {
+			s.statusState = statusFreeText
+		}
+	case statusCodeAtom:
+		switch {
+		case c == ']':
+			s.statusState = statusFreeText
+		case c == ' ':
+			if string(s.statusCode) == "BADCHARSET" {
+				s.statusState = statusBadAfterName
+			} else {
+				s.statusState = statusCodeOther
+			}
+		case atomChar(c):
+			if c >= 'a' && c <= 'z' {
+				c -= 32
+			}
+			s.statusCode = append(s.statusCode, c)
+		default:
+			s.statusState = statusCodeOther
+		}
+	case statusBadAfterName:
+		switch c {
+		case '(':
+			s.statusState = statusBadList
+			s.badMode = badExpectValue
+			s.badEscaped = false
+		case ']':
+			s.statusState = statusFreeText
+		default:
+			s.statusState = statusCodeOther
+		}
+	case statusBadList:
+		s.feedBadCharsetByte(c)
+	case statusBadAfterList:
+		if c == ']' {
+			s.statusState = statusFreeText
+		} else {
+			s.statusState = statusCodeOther
+		}
+	case statusCodeOther:
+		if c == ']' {
+			s.statusState = statusFreeText
+		}
+	}
+}
+
+func (s *recordLiteralScanner) feedBadCharsetByte(c byte) {
+	switch s.badMode {
+	case badExpectValue:
+		switch {
+		case astringChar(c):
+			s.badMode = badInAtom
+		case c == '"':
+			s.badMode = badInQuoted
+			s.badEscaped = false
+		default:
+			s.statusState = statusCodeOther
+		}
+	case badInAtom:
+		switch {
+		case astringChar(c):
+		case c == ' ':
+			s.badMode = badExpectValue
+		case c == ')':
+			s.statusState = statusBadAfterList
+		default:
+			s.statusState = statusCodeOther
+		}
+	case badInQuoted:
+		if s.badEscaped {
+			if c != '"' && c != '\\' {
+				s.statusState = statusCodeOther
+			}
+			s.badEscaped = false
+			return
+		}
+		switch c {
+		case '\\':
+			s.badEscaped = true
+		case '"':
+			s.badMode = badAfterValue
+		default:
+			if !quotedChar(c) {
+				s.statusState = statusCodeOther
+			}
+		}
+	case badAfterValue:
+		switch c {
+		case ' ':
+			s.badMode = badExpectValue
+		case ')':
+			s.statusState = statusBadAfterList
+		default:
+			s.statusState = statusCodeOther
+		}
+	}
+}
+
+// untaggedStatusText recognises resp-cond-state/resp-cond-bye-style untagged
+// responses. Their tail is resp-text: bytes the form grammar must not
+// reinterpret as lists, quoted strings, or literals.
+func untaggedStatusText(rec []byte) (kind, text string, ok bool) {
+	star, at := responseToken(rec, 0)
+	if star != "*" {
+		return "", "", false
+	}
+	atom, end := responseToken(rec, at)
+	switch {
+	case asciiEqualFold(atom, "OK"), asciiEqualFold(atom, "NO"), asciiEqualFold(atom, "BAD"),
+		asciiEqualFold(atom, "BYE"), asciiEqualFold(atom, "PREAUTH"):
+	default:
+		return "", "", false
+	}
+	if end < len(rec) && rec[end] == ' ' {
+		end++
+	}
+	return upperASCII(atom), string(rec[end:]), true
+}
+
+// parseUntaggedRecord decodes structured untagged data as forms while keeping
+// RFC 3501 free-text responses as text. The trailing free text rides one
+// string token; callers already select the structured rows they consume.
+func parseUntaggedRecord(rec []byte) ([]form, error) {
+	if kind, text, ok := untaggedStatusText(rec); ok {
+		if text == "" {
+			return []form{"*", kind}, nil
+		}
+		return []form{"*", kind, text}, nil
+	}
+	return parseRecord(rec)
+}
+
+// recordHead returns the response's first space-delimited atom without
+// parsing the rest of the line. Continuation text and tagged response text
+// are RFC 3501 free text, not S-expressions.
+func recordHead(rec []byte) string {
+	end := len(rec)
+	for i, c := range rec {
+		if c == ' ' {
+			end = i
+			break
+		}
+	}
+	return string(rec[:end])
+}
+
+// parseTaggedResponse decodes 'tag SP status [SP text]'. The trailing text
+// is deliberately kept as bytes-after-the-status, never tokenised as a form:
+// parentheses and other resp-text characters are legal there.
+func parseTaggedResponse(rec []byte, tag string) (status string, tagged bool, err error) {
+	if recordHead(rec) != tag {
+		return "", false, nil
+	}
+	if len(rec) <= len(tag) || rec[len(tag)] != ' ' {
+		return "", true, protoErr("imap bare tagged reply", "")
+	}
+	rest := string(rec[len(tag)+1:])
+	if rest == "" {
+		return "", true, protoErr("imap bare tagged reply", "")
+	}
+	end := strings.IndexByte(rest, ' ')
+	atom := rest
+	text := ""
+	if end >= 0 {
+		atom = rest[:end]
+		text = rest[end+1:]
+	}
+	if atom == "" {
+		return "", true, protoErr("imap bare tagged reply", "")
+	}
+	if !asciiEqualFold(atom, "OK") && !asciiEqualFold(atom, "NO") && !asciiEqualFold(atom, "BAD") {
+		return "", true, protoErr("imap bad tagged status", "")
+	}
+	if text == "" {
+		return atom, true, nil
+	}
+	return atom + " " + text, true, nil
 }
 
 // collect reads untagged records until tag's status. The caller arms the
@@ -178,7 +611,7 @@ func (c *imapClient) readRecord() ([]byte, error) {
 func (c *imapClient) collect(tag string) (unt [][]form, status string, err error) {
 	untBytes := 0
 	for i := 0; i < maxUntagged; i++ {
-		rec, err := c.readRecord()
+		rec, err := c.readRecordForTag(tag)
 		if err != nil {
 			return nil, "", err
 		}
@@ -186,26 +619,18 @@ func (c *imapClient) collect(tag string) (unt [][]form, status string, err error
 		if untBytes > untaggedBytesMax {
 			return nil, "", protoErr("imap untagged aggregate", "")
 		}
-		toks, err := parseRecord(rec)
+		if s, tagged, terr := parseTaggedResponse(rec, tag); tagged {
+			if terr != nil {
+				return nil, "", terr
+			}
+			return unt, s, nil
+		}
+		toks, err := parseUntaggedRecord(rec)
 		if err != nil {
 			return nil, "", err
 		}
 		if len(toks) == 0 {
 			continue
-		}
-		head, _ := formStr(toks[0])
-		if head == tag {
-			if len(toks) < 2 {
-				return unt, "", protoErr("imap bare tagged reply", "")
-			}
-			s, _ := formStr(toks[1])
-			var rest []string
-			for _, t := range toks[2:] {
-				if s2, ok := formStr(t); ok {
-					rest = append(rest, s2)
-				}
-			}
-			return unt, s + " " + strings.Join(rest, " "), nil
 		}
 		unt = append(unt, toks)
 	}
@@ -260,7 +685,7 @@ func (c *imapClient) greeting() error {
 	if err != nil {
 		return err
 	}
-	toks, err := parseRecord(rec)
+	toks, err := parseUntaggedRecord(rec)
 	if err != nil {
 		return err
 	}

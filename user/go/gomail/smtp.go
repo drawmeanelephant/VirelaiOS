@@ -271,21 +271,128 @@ func smtpAlnum(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
+func smtpSnumOK(part string) bool {
+	if len(part) == 0 || len(part) > 3 {
+		return false
+	}
+	n := 0
+	for i := 0; i < len(part); i++ {
+		if part[i] < '0' || part[i] > '9' {
+			return false
+		}
+		n = n*10 + int(part[i]-'0')
+	}
+	return n <= 255
+}
+
+func smtpIPv4LiteralOK(s string) bool {
+	parts := strings.Split(s, ".")
+	if len(parts) != 4 {
+		return false
+	}
+	for _, part := range parts {
+		if !smtpSnumOK(part) {
+			return false
+		}
+	}
+	return true
+}
+
+func smtpIPv6HexOK(part string) bool {
+	if len(part) == 0 || len(part) > 4 {
+		return false
+	}
+	for i := 0; i < len(part); i++ {
+		c := part[i]
+		if c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// smtpIPv6Side parses one side of an IPv6 literal around "::". The return
+// count is hex groups only; a trailing dotted quad reports v4 separately.
+func smtpIPv6Side(s string) (hexes int, v4 bool, ok bool) {
+	if s == "" {
+		return 0, false, true
+	}
+	parts := strings.Split(s, ":")
+	for i, part := range parts {
+		if part == "" {
+			return 0, false, false
+		}
+		if strings.Contains(part, ".") {
+			if i != len(parts)-1 || !smtpIPv4LiteralOK(part) {
+				return 0, false, false
+			}
+			return hexes, true, true
+		}
+		if !smtpIPv6HexOK(part) {
+			return 0, false, false
+		}
+		hexes++
+	}
+	return hexes, false, true
+}
+
+// smtpIPv6AddrOK is RFC 5321's IPv6-addr grammar (including its rule
+// that compressed forms elide at least two zero groups).
+func smtpIPv6AddrOK(s string) bool {
+	if s == "" {
+		return false
+	}
+	if i := strings.Index(s, "::"); i >= 0 {
+		if strings.Contains(s[i+2:], "::") {
+			return false
+		}
+		headHex, headV4, ok := smtpIPv6Side(s[:i])
+		if !ok || headV4 {
+			return false
+		}
+		tailHex, tailV4, ok := smtpIPv6Side(s[i+2:])
+		if !ok {
+			return false
+		}
+		groups := headHex + tailHex
+		if tailV4 {
+			groups += 2
+		}
+		return groups <= 6
+	}
+	hexes, v4, ok := smtpIPv6Side(s)
+	if !ok {
+		return false
+	}
+	if v4 {
+		return hexes == 6
+	}
+	return hexes == 8
+}
+
+func smtpAddressLiteralOK(domain string) bool {
+	if len(domain) < 3 || domain[0] != '[' || domain[len(domain)-1] != ']' {
+		return false
+	}
+	inner := domain[1 : len(domain)-1]
+	if smtpIPv4LiteralOK(inner) {
+		return true
+	}
+	// IPv6 is the only registered address-literal tag; unregistered
+	// standardized-tag spellings are not valid SMTP mailboxes.
+	if len(inner) >= len("IPv6:") && asciiEqualFold(inner[:len("IPv6:")], "IPv6:") {
+		return smtpIPv6AddrOK(inner[len("IPv6:"):])
+	}
+	return false
+}
+
 func smtpDomainOK(domain string) bool {
 	if len(domain) == 0 || len(domain) > 255 {
 		return false
 	}
 	if domain[0] == '[' {
-		if len(domain) < 3 || domain[len(domain)-1] != ']' {
-			return false
-		}
-		for i := 1; i < len(domain)-1; i++ {
-			c := domain[i]
-			if c < '!' || c > '~' || c == '[' || c == ']' || c == '\\' {
-				return false
-			}
-		}
-		return true
+		return smtpAddressLiteralOK(domain)
 	}
 	for _, label := range strings.Split(domain, ".") {
 		if len(label) == 0 || len(label) > 63 || !smtpAlnum(label[0]) || !smtpAlnum(label[len(label)-1]) {
@@ -300,40 +407,65 @@ func smtpDomainOK(domain string) bool {
 	return true
 }
 
-func smtpAddressOK(s string) bool {
-	local, domain, hasAt, ok := splitSMTPMailbox(s)
-	if !ok || len(local) > 64 {
+func smtpLocalPartOK(local string) bool {
+	if local == "" || len(local) > 64 {
 		return false
 	}
-	localOK := smtpDotStringOK(local)
 	if strings.HasPrefix(local, "\"") {
-		localOK = smtpQuotedStringOK(local)
+		return smtpQuotedStringOK(local)
 	}
-	if !localOK {
+	return smtpDotStringOK(local)
+}
+
+// smtpMailboxOK is the SMTP Mailbox production: local-part '@' domain
+// (or address literal). This is also the strict addr-spec shape GOMAIL
+// may place in RFC 5322 From/To headers.
+func smtpMailboxOK(s string) bool {
+	local, domain, hasAt, ok := splitSMTPMailbox(s)
+	return ok && hasAt && smtpLocalPartOK(local) && smtpDomainOK(domain)
+}
+
+func smtpAddressOK(s string) bool { return smtpMailboxOK(s) }
+
+// smtpForwardPathOK adds RFC 5321's RCPT-only unqualified Postmaster
+// exception to the Mailbox production.
+func smtpForwardPathOK(s string) bool {
+	local, _, hasAt, ok := splitSMTPMailbox(s)
+	if !ok {
 		return false
 	}
 	if !hasAt {
 		return asciiEqualFold(local, "postmaster")
 	}
-	return smtpDomainOK(domain)
+	return smtpMailboxOK(s)
 }
 
-func validateSMTPAddress(kind, addr string) error {
-	if !smtpAddressOK(addr) {
+// smtpReversePathOK is the MAIL reverse-path: a Mailbox or the null
+// reverse-path, represented here as the empty string. The RCPT-only
+// Postmaster exception deliberately does not apply.
+func smtpReversePathOK(s string) bool {
+	if s == "" {
+		return true
+	}
+	return smtpMailboxOK(s)
+}
+
+func validateSMTPAddress(kind, addr string, valid func(string) bool) error {
+	if !valid(addr) {
 		return protoErr("refuse "+kind+" address", "")
 	}
 	return nil
 }
 
 func validateEnvelope(from string, to []string) error {
-	if err := validateSMTPAddress("sender", from); err != nil {
+	if err := validateSMTPAddress("sender", from, smtpReversePathOK); err != nil {
 		return err
 	}
 	if len(to) == 0 {
 		return protoErr("refuse recipient address", "")
 	}
 	for _, rcpt := range to {
-		if err := validateSMTPAddress("recipient", rcpt); err != nil {
+		if err := validateSMTPAddress("recipient", rcpt, smtpForwardPathOK); err != nil {
 			return err
 		}
 	}
@@ -349,8 +481,21 @@ func extraHeaderSafe(line string) bool {
 }
 
 func validateComposition(from string, to []string, subject string, atts []sendAttachment, extraHeaders []string) error {
-	if err := validateEnvelope(from, to); err != nil {
+	// Composition has two boundaries at once: the SMTP envelope paths and
+	// the RFC 5322 header fields. From is mandatory in the header, so the
+	// null reverse-path and forward-only Postmaster can never reach it;
+	// recipients are still validated as forward paths here and filtered to
+	// addr-spec form when the To header renders below.
+	if err := validateSMTPAddress("sender", from, smtpAddressOK); err != nil {
 		return err
+	}
+	if len(to) == 0 {
+		return protoErr("refuse recipient address", "")
+	}
+	for _, rcpt := range to {
+		if err := validateSMTPAddress("recipient", rcpt, smtpForwardPathOK); err != nil {
+			return err
+		}
 	}
 	if !headerValueSafe(subject) {
 		return protoErr("refuse subject header", "")
@@ -366,6 +511,20 @@ func validateComposition(from string, to []string, subject string, atts []sendAt
 		}
 	}
 	return nil
+}
+
+// headerAddressList keeps only the recipients representable as RFC 5322
+// addr-spec text. The one forward-path-only spelling RFC 5321 carries —
+// unqualified Postmaster — stays in the SMTP envelope and is not copied
+// into an invalid To field; RFC 5322 makes To optional.
+func headerAddressList(addrs []string) []string {
+	out := make([]string, 0, len(addrs))
+	for _, addr := range addrs {
+		if smtpAddressOK(addr) {
+			out = append(out, addr)
+		}
+	}
+	return out
 }
 
 // buildMessage renders the submit payload: minimal headers + a
@@ -558,10 +717,13 @@ func buildMessageWithHeaders(from string, to []string, subject, body string, att
 	if err := validateComposition(from, to, subject, atts, extraHeaders); err != nil {
 		return nil, err
 	}
+	headerTo := headerAddressList(to)
 	if len(atts) == 0 {
 		var b strings.Builder
 		b.WriteString("From: " + from + "\r\n")
-		b.WriteString("To: " + strings.Join(to, ", ") + "\r\n")
+		if len(headerTo) > 0 {
+			b.WriteString("To: " + strings.Join(headerTo, ", ") + "\r\n")
+		}
 		b.WriteString("Subject: " + subject + "\r\n")
 		for _, h := range extraHeaders {
 			b.WriteString(h + "\r\n")
@@ -580,7 +742,9 @@ func buildMessageWithHeaders(from string, to []string, subject, body string, att
 	boundary := multipartBoundary(norm)
 	var b strings.Builder
 	b.WriteString("From: " + from + "\r\n")
-	b.WriteString("To: " + strings.Join(to, ", ") + "\r\n")
+	if len(headerTo) > 0 {
+		b.WriteString("To: " + strings.Join(headerTo, ", ") + "\r\n")
+	}
 	b.WriteString("Subject: " + subject + "\r\n")
 	for _, h := range extraHeaders {
 		b.WriteString(h + "\r\n")
