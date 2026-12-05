@@ -1224,10 +1224,14 @@ not work with 0.17.0 (maker/configurer split) — known issue, do not file.
 > comparable product row in either report (missing, unfinished, blocked in the
 > baseline, or a runner error) is `not-run` unless the candidate itself is
 > blocked; either way it is not a new failure. Do not use a comparison
-> containing runner errors as pass evidence. Revision, host and VGATE_ONLY
-> mismatches, dirty-state mismatches, and any dirty input are flags, not
-> failures. Cite both run ids, the flags and the counts in evidence comments,
-> for example: `python3 tools/gate/fleet-compare.py 20261203T120000Z-deadbeef
+> containing runner errors as pass evidence. Schema-version-1 inputs carry
+> `"input_schema_version": 1` in JSON metadata and `input schema v1` in the run
+> header, so their weaker nonzero taxonomy stays visible. `--json-out` refuses
+> to overwrite either input report. Revision, host, BOOTS, and VGATE_ONLY
+> mismatches, dirty-state mismatches, any VGATE_ONLY-filtered input, and any
+> dirty input are flags, not failures. Cite both run ids, the flags, and the
+> counts in evidence comments.
+> For example: `python3 tools/gate/fleet-compare.py 20261203T120000Z-deadbeef
 > 20261204T120000Z-cafef00d --json-out artifacts/fleet-compare.json`.
 >
 > **Dev-shell PATH note (the one canonical paragraph):** fleet members and

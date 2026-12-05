@@ -102,6 +102,18 @@ class TestFleetCompare(unittest.TestCase):
         self.assertEqual(data["baseline"]["run_id"], "baseline")
         self.assertEqual(data["candidate"]["run_id"], "candidate")
 
+    def test_json_out_is_written_when_a_new_failure_exits_nonzero(self):
+        output = self.tmp / "regression-comparison.json"
+        result = self.cli(
+            "--json-out", output,
+            self.fixture("regression", "baseline"), self.fixture("regression", "candidate"),
+            expected=1,
+        )
+        self.assertIn("Result: NEW FAILURE: beta", result.stdout)
+        data = json.loads(output.read_text())
+        self.assertTrue(data["regression"])
+        self.assertEqual(data["new_failures"], ["beta"])
+
     def test_regression_fixture_exits_nonzero_only_for_the_new_failure(self):
         data = self.compare_json("regression", expected=1)
         self.assertTrue(data["regression"])
@@ -159,6 +171,57 @@ class TestFleetCompare(unittest.TestCase):
         self.assertTrue(dirty["either_dirty"])
         self.assertEqual(dirty["member_mismatches"], ["alpha"])
 
+    def test_member_host_mismatch_is_flagged_even_when_report_hosts_match(self):
+        baseline = self.copy_report(self.fixture("pass", "baseline"), "base-member-host")
+        candidate = self.copy_report(self.fixture("pass", "candidate"), "candidate-member-host")
+
+        def mutate(report):
+            report["members"][0]["host"] = dict(report["members"][0]["host"], hostname="member-host")
+
+        self.rewrite_report(candidate, mutate)
+        result = self.cli("--json", baseline, candidate)
+        data = json.loads(result.stdout)
+        self.assertIn("host-mismatch", data["flags"])
+        host = data["provenance"]["host"]
+        self.assertFalse(host["match"])
+        self.assertTrue(host["report_match"])
+        self.assertEqual(host["report_fields"], [])
+        self.assertEqual(host["member_mismatches"], ["alpha"])
+
+    def test_extra_host_provenance_keys_participate_in_the_mismatch(self):
+        baseline = self.copy_report(self.fixture("pass", "baseline"), "base-extra-host-key")
+        candidate = self.copy_report(self.fixture("pass", "candidate"), "candidate-extra-host-key")
+
+        def mutate(report):
+            report["host"]["hypervisor"] = "test-vz"
+
+        self.rewrite_report(candidate, mutate)
+        result = self.cli("--json", baseline, candidate)
+        data = json.loads(result.stdout)
+        self.assertIn("host-mismatch", data["flags"])
+        host = data["provenance"]["host"]
+        self.assertFalse(host["match"])
+        self.assertFalse(host["report_match"])
+        self.assertEqual(host["report_fields"], ["hypervisor"])
+
+    def test_member_dirty_mismatch_is_flagged_even_when_report_dirty_states_match(self):
+        baseline = self.copy_report(self.fixture("pass", "baseline"), "base-member-dirty")
+        candidate = self.copy_report(self.fixture("pass", "candidate"), "candidate-member-dirty")
+
+        def mutate(report):
+            report["members"][0]["dirty"] = True
+
+        self.rewrite_report(candidate, mutate)
+        result = self.cli("--json", baseline, candidate)
+        data = json.loads(result.stdout)
+        self.assertIn("dirty-mismatch", data["flags"])
+        self.assertIn("dirty-input", data["flags"])
+        dirty = data["provenance"]["dirty"]
+        self.assertFalse(dirty["match"])
+        self.assertTrue(dirty["report_match"])
+        self.assertTrue(dirty["either_dirty"])
+        self.assertEqual(dirty["member_mismatches"], ["alpha"])
+
     def test_two_dirty_inputs_are_flagged_without_a_dirty_state_mismatch(self):
         baseline = self.copy_report(self.fixture("pass", "baseline"), "base-dirty")
         candidate = self.copy_report(self.fixture("pass", "candidate"), "candidate-dirty")
@@ -210,6 +273,75 @@ class TestFleetCompare(unittest.TestCase):
         data = json.loads(result.stdout)
         self.assertEqual(data["counts"]["still-pass"], 2)
 
+    def test_other_file_paths_are_not_silent_report_directory_aliases(self):
+        baseline = self.copy_report(self.fixture("pass", "baseline"), "base-with-summary")
+        summary = baseline / "summary.md"
+        summary.write_text("not the machine-readable report\n")
+
+        result = self.cli(summary, self.fixture("pass", "candidate"), expected=2)
+        self.assertIn("report.json", result.stderr)
+        self.assertIn("summary.md", result.stderr)
+
+    def test_json_output_is_byte_for_byte_deterministic(self):
+        args = (
+            "--json",
+            self.fixture("pass", "baseline"),
+            self.fixture("pass", "candidate"),
+        )
+        first = self.cli(*args)
+        second = self.cli(*args)
+        self.assertEqual(first.stdout, second.stdout)
+        self.assertEqual(first.stderr, second.stderr)
+
+    def test_json_out_cannot_overwrite_an_input_report(self):
+        baseline = self.copy_report(self.fixture("pass", "baseline"), "base-output-target")
+        candidate = self.copy_report(self.fixture("pass", "candidate"), "candidate-output-target")
+
+        for side, directory in (("baseline", baseline), ("candidate", candidate)):
+            with self.subTest(side=side):
+                report_path = directory / "report.json"
+                before = report_path.read_bytes()
+
+                result = self.cli("--json-out", report_path, baseline, candidate, expected=2)
+                self.assertIn("would overwrite", result.stderr)
+                self.assertIn(side, result.stderr)
+                self.assertEqual(report_path.read_bytes(), before)
+
+    def test_boots_mismatch_is_flagged_without_affecting_the_exit_status(self):
+        baseline = self.copy_report(self.fixture("pass", "baseline"), "base-boots")
+        candidate = self.copy_report(self.fixture("pass", "candidate"), "candidate-boots")
+
+        def mutate(report):
+            report["boots"] = "3"
+            for row in report["members"]:
+                row["boots"] = "3"
+
+        self.rewrite_report(candidate, mutate)
+        result = self.cli("--json", baseline, candidate)
+        data = json.loads(result.stdout)
+        self.assertFalse(data["regression"])
+        self.assertIn("boots-mismatch", data["flags"])
+        boots = data["provenance"]["boots"]
+        self.assertFalse(boots["match"])
+        self.assertFalse(boots["report_match"])
+        self.assertEqual(boots["member_mismatches"], ["alpha", "beta"])
+
+    def test_member_boots_mismatch_is_flagged_even_when_report_boots_match(self):
+        baseline = self.copy_report(self.fixture("pass", "baseline"), "base-member-boots")
+        candidate = self.copy_report(self.fixture("pass", "candidate"), "candidate-member-boots")
+
+        def mutate(report):
+            report["members"][0]["boots"] = "3"
+
+        self.rewrite_report(candidate, mutate)
+        result = self.cli("--json", baseline, candidate)
+        data = json.loads(result.stdout)
+        self.assertIn("boots-mismatch", data["flags"])
+        boots = data["provenance"]["boots"]
+        self.assertFalse(boots["match"])
+        self.assertTrue(boots["report_match"])
+        self.assertEqual(boots["member_mismatches"], ["alpha"])
+
     def test_vgate_only_mismatch_is_flagged_and_exact_partial_verdicts_remain_visible(self):
         baseline = self.copy_report(self.fixture("pass", "baseline"), "base-unfiltered")
         candidate = self.copy_report(self.fixture("pass", "candidate"), "candidate-filtered")
@@ -228,6 +360,7 @@ class TestFleetCompare(unittest.TestCase):
         data = json.loads(result.stdout)
         self.assertFalse(data["regression"])
         self.assertIn("vgate-only-mismatch", data["flags"])
+        self.assertIn("filtered-input", data["flags"])
         self.assertEqual(data["counts"]["still-pass"], 2)
         self.assertEqual(
             [member["candidate_verdict"] for member in data["members"]],
@@ -237,6 +370,30 @@ class TestFleetCompare(unittest.TestCase):
         self.assertFalse(vgate_only["match"])
         self.assertFalse(vgate_only["report_match"])
         self.assertEqual(vgate_only["member_mismatches"], ["alpha", "beta"])
+        self.assertTrue(vgate_only["either_filtered"])
+
+    def test_matching_filtered_inputs_are_flagged_without_a_mismatch(self):
+        baseline = self.copy_report(self.fixture("pass", "baseline"), "base-filtered")
+        candidate = self.copy_report(self.fixture("pass", "candidate"), "candidate-filtered-match")
+
+        def mutate(report):
+            report["vgate_only"] = "leg-a"
+            report["result"] = "partial-pass"
+            report["counts"]["pass"] = 0
+            report["counts"]["partial"] = 2
+            for row in report["members"]:
+                row["vgate_only"] = "leg-a"
+                row["verdict"] = "partial"
+
+        self.rewrite_report(baseline, mutate)
+        self.rewrite_report(candidate, mutate)
+        result = self.cli("--json", baseline, candidate)
+        data = json.loads(result.stdout)
+        self.assertNotIn("vgate-only-mismatch", data["flags"])
+        self.assertIn("filtered-input", data["flags"])
+        vgate_only = data["provenance"]["vgate_only"]
+        self.assertTrue(vgate_only["match"])
+        self.assertTrue(vgate_only["either_filtered"])
 
     def test_invalid_or_missing_reports_are_tool_errors(self):
         result = self.cli("missing-a", "missing-b", "--report-root", self.tmp, expected=2)
@@ -248,6 +405,17 @@ class TestFleetCompare(unittest.TestCase):
         (invalid / "report.json").write_text("{}\n")
         result = self.cli(invalid, self.fixture("pass", "candidate"), expected=2)
         self.assertIn("fleet-compare:", result.stderr)
+
+    def test_duplicate_selected_member_ids_are_tool_errors(self):
+        baseline = self.copy_report(self.fixture("pass", "baseline"), "base-duplicate-selected")
+
+        def mutate(report):
+            report["selected"][1] = "alpha"
+            report["members"][1]["id"] = "alpha"
+
+        self.rewrite_report(baseline, mutate)
+        result = self.cli(baseline, self.fixture("pass", "candidate"), expected=2)
+        self.assertIn("selected member ids must be unique", result.stderr)
 
     def test_runner_error_is_not_a_product_failure_or_a_new_failure(self):
         baseline = self.copy_report(self.fixture("regression", "baseline"), "base-runner-error")
@@ -323,6 +491,11 @@ class TestFleetCompare(unittest.TestCase):
         data = json.loads(result.stdout)
         self.assertEqual(data["counts"]["still-pass"], 2)
         self.assertFalse(data["regression"])
+        self.assertEqual(data["baseline"]["input_schema_version"], 1)
+        self.assertEqual(data["candidate"]["input_schema_version"], 2)
+
+        table = self.cli(baseline, self.fixture("pass", "candidate"))
+        self.assertIn("input schema v1", table.stdout)
 
     def test_incomplete_candidate_row_is_not_run_not_a_new_failure(self):
         baseline = self.copy_report(self.fixture("pass", "baseline"), "base-complete")

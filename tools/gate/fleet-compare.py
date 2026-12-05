@@ -38,6 +38,7 @@ CLASSIFICATIONS = (
 HOST_FIELDS = ("system", "release", "machine", "hostname")
 VALUE_PROVENANCE_FIELDS = (
     ("revision", "revision-mismatch"),
+    ("boots", "boots-mismatch"),
     ("vgate_only", "vgate-only-mismatch"),
 )
 
@@ -82,9 +83,11 @@ def classify_member(baseline, candidate):
 
 
 def host_mismatched_fields(baseline, candidate):
+    extra_fields = sorted((set(baseline) | set(candidate)) - set(HOST_FIELDS))
+    missing = object()
     return [
-        field for field in HOST_FIELDS
-        if baseline.get(field) != candidate.get(field)
+        field for field in (*HOST_FIELDS, *extra_fields)
+        if baseline.get(field, missing) != candidate.get(field, missing)
     ]
 
 
@@ -108,6 +111,10 @@ def resolve_report_directory(value, report_root):
     path = Path(value)
     if path.exists():
         if path.is_file():
+            if path.name != fleet_report.REPORT_NAME:
+                raise ValueError(
+                    f"report input file must be named {fleet_report.REPORT_NAME}: {value}"
+                )
             path = path.parent
         if not path.is_dir():
             raise ValueError(f"report input is not a directory or report.json path: {value}")
@@ -120,8 +127,6 @@ def resolve_report_directory(value, report_root):
     run_path = Path(report_root) / value
     if not run_path.exists():
         raise ValueError(f"run id not found under {Path(report_root)}: {value}")
-    if run_path.is_file():
-        run_path = run_path.parent
     if not run_path.is_dir():
         raise ValueError(f"run id is not a report directory: {value}")
     if not (run_path / fleet_report.REPORT_NAME).is_file():
@@ -156,12 +161,17 @@ def member_order(baseline, candidate):
     return order
 
 
+def input_schema_version(report):
+    return report.get("migrated_from_schema_version", report["schema_version"])
+
+
 def run_metadata(value, directory, report):
     resolved = directory.resolve()
     return {
         "input": value,
         "run_id": resolved.name,
         "path": str(resolved),
+        "input_schema_version": input_schema_version(report),
         "revision": report["revision"],
         "dirty": report["dirty"],
         "host": report["host"],
@@ -199,6 +209,9 @@ def compare_provenance(baseline, candidate, comparisons):
             "report_match": report_match,
             "member_mismatches": member_mismatches,
         }
+    provenance["vgate_only"]["either_filtered"] = (
+        baseline["vgate_only"] is not None or candidate["vgate_only"] is not None
+    )
 
     host_report_fields = host_mismatched_fields(baseline["host"], candidate["host"])
     dirty_report_match = baseline["dirty"] == candidate["dirty"]
@@ -258,8 +271,12 @@ def compare_reports(baseline, candidate):
         flags.append("host-mismatch")
     if not provenance["dirty"]["match"]:
         flags.append("dirty-mismatch")
+    if not provenance["boots"]["match"]:
+        flags.append("boots-mismatch")
     if not provenance["vgate_only"]["match"]:
         flags.append("vgate-only-mismatch")
+    if provenance["vgate_only"]["either_filtered"]:
+        flags.append("filtered-input")
     if provenance["dirty"]["either_dirty"]:
         flags.append("dirty-input")
 
@@ -297,8 +314,12 @@ def run_text(metadata):
     dirty = "dirty" if metadata["dirty"] else "clean"
     boots = metadata["boots"] or "default"
     vgate_only = metadata["vgate_only"] or "unfiltered"
+    input_schema = metadata["input_schema_version"]
+    schema = ""
+    if input_schema != fleet_report.SCHEMA_VERSION:
+        schema = f", input schema v{input_schema}"
     return (
-        f"{metadata['run_id']} — result {metadata['result']}, "
+        f"{metadata['run_id']} — result {metadata['result']}{schema}, "
         f"revision {metadata['revision']} ({dirty}), host {host_text(metadata['host'])}, "
         f"BOOTS {boots}, VGATE_ONLY {vgate_only}"
     )
@@ -352,6 +373,15 @@ def build_parser():
     return parser
 
 
+def overwritten_input_report(comparison, output):
+    destination = Path(output).resolve()
+    for side in ("baseline", "candidate"):
+        report_path = Path(comparison[side]["path"]) / fleet_report.REPORT_NAME
+        if destination == report_path.resolve():
+            return side
+    return None
+
+
 def write_json(path, text):
     destination = Path(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -369,11 +399,19 @@ def main(argv=None):
         print(f"fleet-compare: {error}", file=sys.stderr)
         return COMPARER_ERROR_RC
 
-    machine = json.dumps(comparison, indent=2) + "\n"
+    machine = json.dumps(comparison, indent=2, allow_nan=False) + "\n"
     if args.json:
         print(machine, end="")
     else:
         if args.json_out:
+            overwritten = overwritten_input_report(comparison, args.json_out)
+            if overwritten is not None:
+                print(
+                    f"fleet-compare: --json-out {args.json_out} would overwrite "
+                    f"the {overwritten} input report",
+                    file=sys.stderr,
+                )
+                return COMPARER_ERROR_RC
             try:
                 write_json(args.json_out, machine)
             except OSError as error:
