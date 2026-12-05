@@ -39,6 +39,8 @@ verify-portable-core:
     python3 tools/test-timing.py run timing-reporter -- python3 -m unittest discover -s tools/tests -p test_test_timing.py
     python3 tools/test-timing.py run registry -- python3 -m unittest discover -s tools/tests -p test_component_registry.py
     python3 tools/test-timing.py run app-refresh -- python3 -m unittest discover -s tools/tests -p test_app_refresh.py
+    python3 tools/test-timing.py run fleet-report -- python3 -m unittest discover -s tools/tests -p 'test_fleet_*.py'
+    python3 tools/test-timing.py run port-guard -- python3 tools/lib/test-port_guard.py
     python3 tools/test-timing.py run zig-unit -- bash tools/verify-unit-tests.sh
     python3 tools/test-timing.py run console-transcript -- zig build test-console
     zig build

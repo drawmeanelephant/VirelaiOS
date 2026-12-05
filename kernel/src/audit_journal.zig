@@ -11,6 +11,7 @@ const alloc = @import("alloc.zig");
 const audit_envelope = @import("audit_envelope.zig");
 const audit_policy = @import("audit_policy.zig");
 const audit_ring = @import("audit_ring.zig");
+const socket_core = @import("socket_core.zig");
 const spinlock = @import("spinlock.zig");
 const timer = @import("timer.zig");
 
@@ -66,6 +67,221 @@ pub fn capabilityBitAuthority(index: u56) u64 {
 
 pub fn seatRoleAuthority(role: u56) u64 {
     return audit_envelope.authorityToken(.seat_role, role);
+}
+
+/// The principal and authority facts every typed lane writer needs. These
+/// are already packed audit tokens; construction of those tokens stays with
+/// the helpers above so decision sites never format identity bytes.
+pub const Attribution = struct {
+    actor: u64,
+    owner: u64,
+    authority: u64,
+};
+
+/// The cost unit and delta charged to the owner. The envelope refuses
+/// `.none` with a nonzero delta; other kinds may honestly measure zero.
+pub const Charge = struct {
+    kind: audit_envelope.ChargeKind,
+    delta: i64,
+};
+
+/// Reuse-resistant binary identity of a file object for the durable lane.
+pub const FileIdentity = struct {
+    filesystem: u64,
+    inode: u64,
+    generation: u64,
+};
+
+pub const SocketTransitionVerb = enum { bind, listen, connect, accept, close };
+pub const GrantRowVerb = enum { grant, revoke };
+pub const ExecImageVerb = enum { measure, execute };
+
+fn socketTransitionEnvelopeVerb(verb: SocketTransitionVerb) audit_envelope.Verb {
+    return switch (verb) {
+        .bind => .bind,
+        .listen => .listen,
+        .connect => .connect,
+        .accept => .accept,
+        .close => .close,
+    };
+}
+
+fn grantRowEnvelopeVerb(verb: GrantRowVerb) audit_envelope.Verb {
+    return switch (verb) {
+        .grant => .grant,
+        .revoke => .revoke,
+    };
+}
+
+fn execImageEnvelopeVerb(verb: ExecImageVerb) audit_envelope.Verb {
+    return switch (verb) {
+        .measure => .measure,
+        .execute => .execute,
+    };
+}
+
+/// The one typed-writer seam. A denied outcome never enters the lane's own
+/// plane (ADR 0062 D4/D5): it is written to the denial plane with the lane's
+/// object and verb, where the D5 coalescing and suppression policy bounds an
+/// identical flood. Every other outcome goes to the lane's plane. Either way
+/// the coverage predicate must admit the resulting tuple before any write.
+fn writeTyped(
+    attribution: Attribution,
+    object_generation: u64,
+    lane: audit_envelope.Plane,
+    object_kind: audit_envelope.ObjectKind,
+    verb: audit_envelope.Verb,
+    result: audit_envelope.Result,
+    charge: Charge,
+    object_key: audit_envelope.ObjectKey,
+) WriteError!u64 {
+    const plane: audit_envelope.Plane = if (result == .denied) .denial else lane;
+    if (!audit_policy.coversEvent(plane, object_kind, verb, result)) return error.InvalidEnvelope;
+    return writeOverwrite(.{
+        .actor = attribution.actor,
+        .owner = attribution.owner,
+        .authority = attribution.authority,
+        .object_generation = object_generation,
+        .charge_delta = charge.delta,
+        .plane = plane,
+        .object_kind = object_kind,
+        .verb = verb,
+        .result = result,
+        .charge_kind = charge.kind,
+        .object_key = object_key,
+    });
+}
+
+/// Write one successful file-object create. `identity` must come from the
+/// backend's reply to the creating request itself (the VirtioFS CREATE reply,
+/// or its MKNOD fallback reply), never from an advisory LOOKUP: that reply is
+/// the only protocol result binding the new node and its generation to the
+/// mutation. Delete and rename have no lane because no current backend binds
+/// the affected object's identity to those mutations (ADR 0062 D3b). Zero
+/// filesystem, inode, or generation is refused as absent identity evidence.
+pub fn writeFileCreate(attribution: Attribution, identity: FileIdentity, charge: Charge) WriteError!u64 {
+    if (identity.filesystem == 0 or identity.inode == 0 or identity.generation == 0) return error.InvalidEnvelope;
+    return writeTyped(
+        attribution,
+        identity.generation,
+        .durable,
+        .file,
+        .create,
+        .allowed,
+        charge,
+        audit_envelope.ObjectKey.file(identity.filesystem, identity.inode),
+    );
+}
+
+/// Write one accepted kernel settings commit. The key is the exact bounded
+/// settings-key byte string and generation is the kernel settings commit
+/// counter value assigned to that commit; generation zero is refused as an
+/// uncommitted value. EL0 writes to SETTINGS.TXT are not this lane; they are
+/// file mutations.
+pub fn writeSettingsCommit(attribution: Attribution, key: []const u8, generation: u64, charge: Charge) WriteError!u64 {
+    if (key.len == 0 or generation == 0) return error.InvalidEnvelope;
+    const object_key = audit_envelope.ObjectKey.fromBytes(key) catch return error.InvalidEnvelope;
+    return writeTyped(attribution, generation, .durable, .settings_key, .commit, .allowed, charge, object_key);
+}
+
+/// Whether `verb` can name a handle in `slot`, from the socket core's slot
+/// map: listeners occupy `0..listener_limit`, connections (active-open or
+/// accepted children) `conn_slot_base..conn_slot_base + conn_limit`. Every
+/// other slot is either unmintable by the core or socket_native's DNS
+/// transaction seat, which this lane does not audit.
+fn socketSlotNamesVerb(verb: SocketTransitionVerb, slot: u64) bool {
+    const listener = slot < socket_core.listener_limit;
+    const connection = slot >= socket_core.conn_slot_base and slot < socket_core.conn_slot_base + socket_core.conn_limit;
+    return switch (verb) {
+        .bind, .listen => listener,
+        .connect, .accept => connection,
+        .close => listener or connection,
+    };
+}
+
+/// Write one socket ownership transition. The object key is the whole handle
+/// as the socket core minted it (`generation << slot_bits | slot`) and the
+/// generation field is its high bits; generation zero is never minted. The
+/// verb must name a slot the core mints for it: `bind`/`listen` a listener,
+/// `connect` an active-open connection, `accept` the child connection that a
+/// successful `Core.accept` returned (never the listener), and `close` either.
+/// Only a successful transition is a lifecycle record. A refused `close` of a
+/// live handle is the one denial that names a minted socket, so it goes to the
+/// denial plane; refused bind/listen/connect/accept mint nothing, so they are
+/// not socket records (a decision site that records them names the network
+/// namespace). No socket-core failure names a minted object, so `.failed` is
+/// refused.
+pub fn writeSocketTransition(attribution: Attribution, handle: u64, verb: SocketTransitionVerb, result: audit_envelope.Result, charge: Charge) WriteError!u64 {
+    const generation = handle >> socket_core.slot_bits;
+    if (generation == 0 or !socketSlotNamesVerb(verb, handle & socket_core.slot_mask)) return error.InvalidEnvelope;
+    const admitted = switch (result) {
+        .allowed => true,
+        .denied => verb == .close,
+        .failed => false,
+    };
+    if (!admitted) return error.InvalidEnvelope;
+    return writeTyped(
+        attribution,
+        generation,
+        .lifecycle,
+        .socket,
+        socketTransitionEnvelopeVerb(verb),
+        result,
+        charge,
+        audit_envelope.ObjectKey.socket(handle),
+    );
+}
+
+/// Write one slot-89 grant-row mutation decision. The audited object is the
+/// machine-scoped grant-policy singleton, not a row name or table slot: the
+/// frozen taxonomy has no grant-row object kind and the table has no
+/// reuse-safe row id/revision. Row content remains policy data, not identity.
+/// Allowed and failed outcomes are authority-plane evidence, since only an
+/// authorized principal reaches the row write; a failed one is an authorized
+/// write the table refused. A denied write goes to the denial plane through
+/// the shared seam, keeping its verb and the machine object.
+pub fn writeGrantRowDecision(attribution: Attribution, verb: GrantRowVerb, result: audit_envelope.Result, charge: Charge) WriteError!u64 {
+    return writeTyped(
+        attribution,
+        0,
+        .authority,
+        .machine,
+        grantRowEnvelopeVerb(verb),
+        result,
+        charge,
+        audit_envelope.ObjectKey.empty(),
+    );
+}
+
+/// Write one measured-exec image decision. The object is the content-addressed
+/// raw-image digest, so its generation is canonically zero; actor/owner tokens
+/// carry the process or system principal responsible for the execution
+/// decision. `measured_digest` carries measurement presence explicitly: null
+/// is an absent or failed measurement and is refused before anything is
+/// written, for every verb and result. The all-zero digest is the exec path's
+/// missing-measurement sentinel and is refused too, so it can never become
+/// content identity. `measure` records only a successful measurement;
+/// `execute` records the allowed decision, or the denied one on the denial
+/// plane through the shared seam. A load failure after the decision is not an
+/// authority decision and is refused.
+pub fn writeMeasuredExecImage(attribution: Attribution, measured_digest: ?*const [audit_envelope.key_bytes]u8, verb: ExecImageVerb, result: audit_envelope.Result, charge: Charge) WriteError!u64 {
+    const digest = measured_digest orelse return error.InvalidEnvelope;
+    if (std.mem.allEqual(u8, digest, 0)) return error.InvalidEnvelope;
+    const admitted = switch (verb) {
+        .measure => result == .allowed,
+        .execute => result != .failed,
+    };
+    if (!admitted) return error.InvalidEnvelope;
+    return writeTyped(
+        attribution,
+        0,
+        .authority,
+        .content,
+        execImageEnvelopeVerb(verb),
+        result,
+        charge,
+        audit_envelope.ObjectKey.digest(digest),
+    );
 }
 
 /// One uncoalesced journal input. Sequence, timestamp, flags, and the count
@@ -218,13 +434,23 @@ fn accountCost(comptime Writer: type, start_ticks: u64) void {
     cost.ticks_max = @max(cost.ticks_max, delta);
 }
 
+/// D4/D5 containment is a property of the one write path, not of each caller:
+/// a denied outcome addressed to any plane but the denial plane is refused
+/// like any other invalid envelope.
+fn encodeAdmitted(record: audit_envelope.Record, out: *[record_bytes]u8) audit_envelope.EnvelopeError!void {
+    if (!audit_policy.planeAdmits(record.plane, record.result)) return error.InvalidEnvelope;
+    return audit_envelope.encode(record, out);
+}
+
 /// Accept one uncoalesced event into exactly its named plane. Full planes use
 /// the ring's bounded overwrite primitive; the overwrite counters and global
-/// sequence gaps expose that loss. A denied denial-plane input first tries the
-/// D5 containment policy: an identical retained summary is rewritten in place
-/// with the aggregate count/charge, a summary at its input budget suppresses
-/// the input explicitly, and only a distinct or non-coalescible input consumes
-/// a new global sequence. Other planes always write new records.
+/// sequence gaps expose that loss. A denied input addressed to any plane but
+/// the denial plane is refused before it takes a sequence. A denied
+/// denial-plane input first tries the D5 containment policy: an identical
+/// retained summary is rewritten in place with the aggregate count/charge, a
+/// summary at its input budget suppresses the input explicitly, and only a
+/// distinct or non-coalescible input consumes a new global sequence. Other
+/// planes always write new records.
 fn writeOverwriteCore(comptime Writer: type, input: EventInput) WriteError!u64 {
     const cost_start_ticks = timer.cntvct();
     const lock = Writer.lock();
@@ -259,7 +485,7 @@ fn writeOverwriteCore(comptime Writer: type, input: EventInput) WriteError!u64 {
         .object_key = input.object_key,
     };
     var bytes: [record_bytes]u8 = undefined;
-    audit_envelope.encode(record, &bytes) catch {
+    encodeAdmitted(record, &bytes) catch {
         writer.encode_refused +|= 1;
         accountCost(Writer, cost_start_ticks);
         return error.InvalidEnvelope;
@@ -395,13 +621,15 @@ pub const SelfCostError = error{
     DrainIncomplete,
 };
 
-const bench_write_samples: usize = 16_384;
-const bench_guard_iterations: usize = 100_000;
-const bench_guard_repeats: usize = 5;
-const bench_work_iterations: usize = 10_000_000;
-const bench_work_repeats: usize = 5;
+// Host tests smoke the same control flow at reduced iteration counts; the
+// monitor benchmark keeps the pinned production sample sizes.
+const bench_write_samples: usize = if (builtin.is_test) 256 else 16_384;
+const bench_guard_iterations: usize = if (builtin.is_test) 1_000 else 100_000;
+const bench_guard_repeats: usize = if (builtin.is_test) 1 else 5;
+const bench_work_iterations: usize = if (builtin.is_test) 20_000 else 10_000_000;
+const bench_work_repeats: usize = if (builtin.is_test) 1 else 5;
 const bench_target_events_per_second: u64 = 1000;
-const bench_drain_repeats: usize = 16;
+const bench_drain_repeats: usize = if (builtin.is_test) 2 else 16;
 
 const GuardInput = struct {
     plane: audit_envelope.Plane,
@@ -442,6 +670,12 @@ fn guardOpaqueIndex(raw: u32) u32 {
 
 fn acquireBenchFixture() SelfCostError!void {
     if (bench_fixture_ready) return;
+    if (comptime builtin.is_test) {
+        bench_fixture = std.heap.page_allocator.create(BenchFixture) catch return error.FixtureUnavailable;
+        bench_fixture_base = 0;
+        bench_fixture_ready = true;
+        return;
+    }
     const base = alloc.alloc_pages(bench_fixture_pages) orelse return error.FixtureUnavailable;
     bench_fixture = @ptrFromInt(base);
     bench_fixture_base = base;
@@ -451,7 +685,11 @@ fn acquireBenchFixture() SelfCostError!void {
 fn releaseBenchFixture() void {
     if (!bench_fixture_ready) return;
     bench_fixture_ready = false;
-    _ = alloc.free_pages(bench_fixture_base, bench_fixture_pages);
+    if (comptime builtin.is_test) {
+        std.heap.page_allocator.destroy(bench_fixture);
+    } else {
+        _ = alloc.free_pages(bench_fixture_base, bench_fixture_pages);
+    }
     bench_fixture_base = 0;
 }
 
@@ -814,14 +1052,441 @@ fn denialInput() EventInput {
     };
 }
 
-test "audit_policy: coverage guard accepts audited lanes and rejects the input hot path" {
-    try std.testing.expect(audit_policy.coversEvent(.lifecycle, .process, .create, .allowed));
-    try std.testing.expect(audit_policy.coversEvent(.lifecycle, .process, .exit, .allowed));
-    try std.testing.expect(audit_policy.coversEvent(.authority, .process, .grant, .allowed));
-    try std.testing.expect(audit_policy.coversEvent(.denial, .file, .open, .denied));
-    try std.testing.expect(!audit_policy.coversEvent(.input_window, .window, .route, .allowed));
-    try std.testing.expect(!audit_policy.coversEvent(.lifecycle, .window, .route, .allowed));
-    try std.testing.expect(!audit_policy.coversEvent(.denial, .file, .open, .allowed));
+fn typedTestAttribution() Attribution {
+    return .{
+        .actor = processPrincipal(0x123),
+        .owner = uidPrincipal(7),
+        .authority = permissionWordAuthority(3),
+    };
+}
+
+fn expectExactPlaneRecord(plane: audit_envelope.Plane, index: usize, expected: audit_envelope.Record) !void {
+    var entries: [8]Entry = undefined;
+    const read_result = readPlaneSince(plane, 0, &entries);
+    try std.testing.expect(read_result.complete);
+    try std.testing.expect(index < read_result.count);
+
+    const actual = try audit_envelope.decode(&entries[index].payload);
+    var want = expected;
+    want.sequence = actual.sequence;
+    want.timestamp_ns = actual.timestamp_ns;
+
+    var want_bytes: [record_bytes]u8 = undefined;
+    var actual_bytes: [record_bytes]u8 = undefined;
+    try audit_envelope.encode(want, &want_bytes);
+    try audit_envelope.encode(actual, &actual_bytes);
+    try std.testing.expectEqualSlices(u8, want_bytes[0..], actual_bytes[0..]);
+    try std.testing.expectEqualSlices(u8, want_bytes[0..], entries[index].payload[0..]);
+}
+
+fn typedRecordBase() audit_envelope.Record {
+    const attribution = typedTestAttribution();
+    return .{
+        .sequence = 0,
+        .timestamp_ns = 0,
+        .actor = attribution.actor,
+        .owner = attribution.owner,
+        .authority = attribution.authority,
+        .object_generation = 0,
+        .charge_delta = 0,
+        .coalesce_count = 1,
+        .plane = .denial,
+        .object_kind = .machine,
+        .verb = .open,
+        .result = .allowed,
+        .charge_kind = .none,
+        .flags = 0,
+        .object_key = audit_envelope.ObjectKey.empty(),
+    };
+}
+
+fn expectPlaneEmpty(plane: audit_envelope.Plane) !void {
+    var entries: [1]Entry = undefined;
+    try std.testing.expectEqual(@as(usize, 0), readPlaneSince(plane, 0, &entries).count);
+}
+
+fn expectNoJournalWrite() !void {
+    const account = accounting();
+    try std.testing.expectEqual(@as(u64, 0), account.writer.calls);
+    try std.testing.expectEqual(@as(u64, 0), account.newest_sequence);
+    for (0..plane_count) |index| try expectPlaneEmpty(@fromBackingInt(@intCast(index)));
+}
+
+test "audit_journal: typed file create helper emits exact durable encoding and generation round trip" {
+    init();
+    installTestClock();
+    defer removeTestClock();
+
+    const identity: FileIdentity = .{
+        .filesystem = 0x0102_0304_0506_0708,
+        .inode = 0x1112_1314_1516_1718,
+        .generation = 0x2122_2324_2526_2728,
+    };
+    const sequence = try writeFileCreate(typedTestAttribution(), identity, .{ .kind = .objects, .delta = 1 });
+    try std.testing.expectEqual(@as(u64, 1), sequence);
+
+    var expected = typedRecordBase();
+    expected.plane = .durable;
+    expected.object_kind = .file;
+    expected.verb = .create;
+    expected.object_generation = identity.generation;
+    expected.charge_kind = .objects;
+    expected.charge_delta = 1;
+    expected.object_key = audit_envelope.ObjectKey.file(identity.filesystem, identity.inode);
+    try expectExactPlaneRecord(.durable, 0, expected);
+}
+
+test "audit_journal: typed settings commit helper emits exact key bytes and generation round trip" {
+    init();
+    installTestClock();
+    defer removeTestClock();
+
+    const key = "display.scale";
+    const generation = 0x3132_3334_3536_3738;
+    const sequence = try writeSettingsCommit(typedTestAttribution(), key, generation, .{ .kind = .bytes, .delta = key.len });
+    try std.testing.expectEqual(@as(u64, 1), sequence);
+
+    var expected = typedRecordBase();
+    expected.plane = .durable;
+    expected.object_kind = .settings_key;
+    expected.verb = .commit;
+    expected.object_generation = generation;
+    expected.charge_kind = .bytes;
+    expected.charge_delta = key.len;
+    expected.object_key = try audit_envelope.ObjectKey.fromBytes(key);
+    try expectExactPlaneRecord(.durable, 0, expected);
+}
+
+fn mintTestSocketHandles(core: *socket_core.Core) !struct { listener: u64, connection: u64 } {
+    core.* = .{};
+    core.next_generation = 0x0012_3456_789a_bcde;
+    const listener = try core.listen(7, socket_core.ep4(.{ 10, 0, 0, 1 }, 8090), 0);
+    const connection = try core.open(7, socket_core.ep4(.{ 10, 0, 0, 1 }, 8091), socket_core.ep4(.{ 10, 0, 0, 2 }, 9000), .{ 2, 0, 0, 0, 0, 2 }, 0, 700);
+    return .{ .listener = listener.value, .connection = connection.value };
+}
+
+test "audit_journal: typed socket helper keys real core handles by their full little-endian value" {
+    init();
+    installTestClock();
+    defer removeTestClock();
+
+    var core: socket_core.Core = undefined;
+    const handles = try mintTestSocketHandles(&core);
+    try std.testing.expectEqual(@as(u64, 0x0123_4567_89ab_cde0), handles.listener);
+    try std.testing.expectEqual(@as(u64, 0x0123_4567_89ab_cdf4), handles.connection);
+
+    try std.testing.expectEqual(@as(u64, 1), try writeSocketTransition(typedTestAttribution(), handles.listener, .listen, .allowed, .{ .kind = .objects, .delta = 1 }));
+    try std.testing.expectEqual(@as(u64, 2), try writeSocketTransition(typedTestAttribution(), handles.connection, .accept, .allowed, .{ .kind = .objects, .delta = 1 }));
+
+    const listener_key = [_]u8{ 0xe0, 0xcd, 0xab, 0x89, 0x67, 0x45, 0x23, 0x01 };
+    const connection_key = [_]u8{ 0xf4, 0xcd, 0xab, 0x89, 0x67, 0x45, 0x23, 0x01 };
+
+    var expected = typedRecordBase();
+    expected.plane = .lifecycle;
+    expected.object_kind = .socket;
+    expected.verb = .listen;
+    expected.object_generation = 0x0012_3456_789a_bcde;
+    expected.charge_kind = .objects;
+    expected.charge_delta = 1;
+    expected.object_key = try audit_envelope.ObjectKey.fromBytes(&listener_key);
+    try expectExactPlaneRecord(.lifecycle, 0, expected);
+
+    expected.verb = .accept;
+    expected.object_generation = 0x0012_3456_789a_bcdf;
+    expected.object_key = try audit_envelope.ObjectKey.fromBytes(&connection_key);
+    try expectExactPlaneRecord(.lifecycle, 1, expected);
+
+    var entries: [2]Entry = undefined;
+    _ = readPlaneSince(.lifecycle, 0, &entries);
+    try std.testing.expectEqualSlices(u8, &listener_key, entries[0].payload[audit_envelope.object_key_offset..][0..8]);
+    try std.testing.expectEqualSlices(u8, &connection_key, entries[1].payload[audit_envelope.object_key_offset..][0..8]);
+}
+
+test "audit_journal: typed socket helper refuses verb and slot pairs the core cannot mint" {
+    init();
+    installTestClock();
+    defer removeTestClock();
+
+    var core: socket_core.Core = undefined;
+    const handles = try mintTestSocketHandles(&core);
+    const attribution = typedTestAttribution();
+    const charge: Charge = .{ .kind = .objects, .delta = 1 };
+
+    try std.testing.expectError(error.InvalidEnvelope, writeSocketTransition(attribution, handles.listener, .accept, .allowed, charge));
+    try std.testing.expectError(error.InvalidEnvelope, writeSocketTransition(attribution, handles.listener, .connect, .allowed, charge));
+    try std.testing.expectError(error.InvalidEnvelope, writeSocketTransition(attribution, handles.connection, .bind, .allowed, charge));
+    try std.testing.expectError(error.InvalidEnvelope, writeSocketTransition(attribution, handles.connection, .listen, .allowed, charge));
+
+    try std.testing.expect(socket_core.dns_slot >= socket_core.conn_slot_base + socket_core.conn_limit and socket_core.dns_slot <= socket_core.slot_mask);
+    const generation_bits = handles.connection & ~socket_core.slot_mask;
+    var slot: u64 = socket_core.conn_slot_base + socket_core.conn_limit;
+    while (slot <= socket_core.slot_mask) : (slot += 1) {
+        for ([_]SocketTransitionVerb{ .bind, .listen, .connect, .accept, .close }) |verb| {
+            try std.testing.expectError(error.InvalidEnvelope, writeSocketTransition(attribution, generation_bits | slot, verb, .allowed, charge));
+        }
+    }
+    try std.testing.expectError(error.InvalidEnvelope, writeSocketTransition(attribution, socket_core.conn_slot_base, .close, .allowed, charge));
+
+    try std.testing.expectError(error.InvalidEnvelope, writeSocketTransition(attribution, handles.connection, .accept, .failed, charge));
+    try std.testing.expectError(error.InvalidEnvelope, writeSocketTransition(attribution, handles.connection, .close, .failed, charge));
+    try std.testing.expectError(error.InvalidEnvelope, writeSocketTransition(attribution, handles.connection, .accept, .denied, charge));
+    try std.testing.expectError(error.InvalidEnvelope, writeSocketTransition(attribution, handles.listener, .listen, .denied, charge));
+    try std.testing.expectError(error.InvalidEnvelope, writeSocketTransition(attribution, handles.connection, .connect, .denied, charge));
+
+    try expectNoJournalWrite();
+}
+
+test "audit_journal: typed grant and measured-exec helpers emit exact authority encodings" {
+    init();
+    installTestClock();
+    defer removeTestClock();
+
+    try std.testing.expectEqual(@as(u64, 1), try writeGrantRowDecision(typedTestAttribution(), .grant, .allowed, .{ .kind = .events, .delta = 1 }));
+    try std.testing.expectEqual(@as(u64, 2), try writeGrantRowDecision(typedTestAttribution(), .revoke, .failed, .{ .kind = .events, .delta = 1 }));
+
+    var digest: [audit_envelope.key_bytes]u8 = undefined;
+    for (&digest, 0..) |*byte, index| byte.* = @intCast(index);
+    try std.testing.expectEqual(@as(u64, 3), try writeMeasuredExecImage(typedTestAttribution(), &digest, .measure, .allowed, .{ .kind = .cpu_nanoseconds, .delta = 99 }));
+    try std.testing.expectEqual(@as(u64, 4), try writeMeasuredExecImage(typedTestAttribution(), &digest, .execute, .allowed, .{ .kind = .cpu_nanoseconds, .delta = 1234 }));
+
+    var grant_expected = typedRecordBase();
+    grant_expected.plane = .authority;
+    grant_expected.object_kind = .machine;
+    grant_expected.verb = .grant;
+    grant_expected.charge_kind = .events;
+    grant_expected.charge_delta = 1;
+    try expectExactPlaneRecord(.authority, 0, grant_expected);
+    grant_expected.verb = .revoke;
+    grant_expected.result = .failed;
+    try expectExactPlaneRecord(.authority, 1, grant_expected);
+
+    var exec_expected = typedRecordBase();
+    exec_expected.plane = .authority;
+    exec_expected.object_kind = .content;
+    exec_expected.verb = .measure;
+    exec_expected.charge_kind = .cpu_nanoseconds;
+    exec_expected.charge_delta = 99;
+    exec_expected.object_key = audit_envelope.ObjectKey.digest(&digest);
+    try expectExactPlaneRecord(.authority, 2, exec_expected);
+    exec_expected.verb = .execute;
+    exec_expected.charge_delta = 1234;
+    try expectExactPlaneRecord(.authority, 3, exec_expected);
+    try expectPlaneEmpty(.denial);
+}
+
+test "audit_journal: typed denials route to the denial plane keeping their verb and proven object" {
+    init();
+    installTestClock();
+    defer removeTestClock();
+
+    var core: socket_core.Core = undefined;
+    const handles = try mintTestSocketHandles(&core);
+    var digest: [audit_envelope.key_bytes]u8 = undefined;
+    for (&digest, 0..) |*byte, index| byte.* = @intCast(0x80 + index);
+
+    try std.testing.expectEqual(@as(u64, 1), try writeGrantRowDecision(typedTestAttribution(), .revoke, .denied, .{ .kind = .events, .delta = 1 }));
+    try std.testing.expectEqual(@as(u64, 2), try writeMeasuredExecImage(typedTestAttribution(), &digest, .execute, .denied, .{ .kind = .events, .delta = 1 }));
+    try std.testing.expectEqual(@as(u64, 3), try writeSocketTransition(typedTestAttribution(), handles.connection, .close, .denied, .{ .kind = .events, .delta = 1 }));
+
+    var expected = typedRecordBase();
+    expected.plane = .denial;
+    expected.result = .denied;
+    expected.charge_kind = .events;
+    expected.charge_delta = 1;
+    expected.object_kind = .machine;
+    expected.verb = .revoke;
+    try expectExactPlaneRecord(.denial, 0, expected);
+
+    expected.object_kind = .content;
+    expected.verb = .execute;
+    expected.object_key = audit_envelope.ObjectKey.digest(&digest);
+    try expectExactPlaneRecord(.denial, 1, expected);
+
+    expected.object_kind = .socket;
+    expected.verb = .close;
+    expected.object_generation = 0x0012_3456_789a_bcdf;
+    expected.object_key = try audit_envelope.ObjectKey.fromBytes(&[_]u8{ 0xf4, 0xcd, 0xab, 0x89, 0x67, 0x45, 0x23, 0x01 });
+    try expectExactPlaneRecord(.denial, 2, expected);
+
+    try expectPlaneEmpty(.authority);
+    try expectPlaneEmpty(.lifecycle);
+}
+
+test "audit_journal: an allowed grant survives an identical typed denial flood" {
+    init();
+    installTestClock();
+    defer removeTestClock();
+
+    const attribution = typedTestAttribution();
+    const charge: Charge = .{ .kind = .events, .delta = 1 };
+    const allowed_sequence = try writeGrantRowDecision(attribution, .grant, .allowed, charge);
+    try std.testing.expectEqual(@as(u64, 1), allowed_sequence);
+
+    var suppressed: u64 = 0;
+    for (0..records_per_plane) |_| {
+        if (writeGrantRowDecision(attribution, .grant, .denied, charge)) |sequence| {
+            try std.testing.expectEqual(@as(u64, 2), sequence);
+        } else |err| {
+            try std.testing.expectEqual(error.Suppressed, err);
+            suppressed += 1;
+        }
+    }
+
+    var allowed = typedRecordBase();
+    allowed.plane = .authority;
+    allowed.object_kind = .machine;
+    allowed.verb = .grant;
+    allowed.charge_kind = .events;
+    allowed.charge_delta = 1;
+    try expectExactPlaneRecord(.authority, 0, allowed);
+
+    var summary = allowed;
+    summary.plane = .denial;
+    summary.result = .denied;
+    summary.coalesce_count = audit_policy.denial_series_input_budget;
+    summary.charge_delta = @intCast(audit_policy.denial_series_input_budget);
+    try expectExactPlaneRecord(.denial, 0, summary);
+
+    const authority_index: usize = @intCast(@backingInt(audit_envelope.Plane.authority));
+    const denial_index: usize = @intCast(@backingInt(audit_envelope.Plane.denial));
+    const account = accounting();
+    try std.testing.expectEqual(@as(u64, 2), account.newest_sequence);
+    try std.testing.expectEqual(@as(u64, records_per_plane) - audit_policy.denial_series_input_budget, suppressed);
+    try std.testing.expectEqual(@as(u64, 1), account.planes[authority_index].written);
+    try std.testing.expectEqual(@as(u64, 0), account.planes[authority_index].overwritten);
+    try std.testing.expectEqual(@as(usize, 1), account.planes[authority_index].retained);
+    try std.testing.expectEqual(@as(u64, 1), account.planes[denial_index].written);
+    try std.testing.expectEqual(audit_policy.denial_series_input_budget - 1, account.planes[denial_index].coalesced);
+    try std.testing.expectEqual(suppressed, account.planes[denial_index].suppressed);
+    try std.testing.expectEqual(@as(u64, 0), account.planes[denial_index].overwritten);
+}
+
+test "audit_journal: absent exec measurement writes no record for any decision" {
+    init();
+    installTestClock();
+    defer removeTestClock();
+
+    const attribution = typedTestAttribution();
+    const charge: Charge = .{ .kind = .events, .delta = 1 };
+    const sentinel: [audit_envelope.key_bytes]u8 = @splat(0);
+    for ([_]ExecImageVerb{ .measure, .execute }) |verb| {
+        for ([_]audit_envelope.Result{ .allowed, .denied, .failed }) |result| {
+            try std.testing.expectError(error.InvalidEnvelope, writeMeasuredExecImage(attribution, null, verb, result, charge));
+            try std.testing.expectError(error.InvalidEnvelope, writeMeasuredExecImage(attribution, &sentinel, verb, result, charge));
+        }
+    }
+    try expectNoJournalWrite();
+}
+
+test "audit_journal: the writer core refuses a denied outcome outside the denial plane" {
+    init();
+    installTestClock();
+    defer removeTestClock();
+
+    for ([_]audit_envelope.Plane{ .authority, .lifecycle, .durable, .input_window }) |plane| {
+        var input = denialInput();
+        input.plane = plane;
+        try std.testing.expectError(error.InvalidEnvelope, writeOverwrite(input));
+        try expectPlaneEmpty(plane);
+    }
+    const account = accounting();
+    try std.testing.expectEqual(@as(u64, 0), account.newest_sequence);
+    try std.testing.expectEqual(@as(u64, 4), account.writer.encode_refused);
+    try std.testing.expectEqual(@as(u64, 0), account.writer.accepted);
+    try std.testing.expectEqual(@as(u64, 1), try writeOverwrite(denialInput()));
+}
+
+test "audit_journal: self-cost harness smoke-runs against an isolated fixture" {
+    installTestClock();
+    defer removeTestClock();
+
+    const report = try measureSelfCost();
+    try std.testing.expect(report.write_mean_ns > 0);
+    try std.testing.expect(report.write_p95_ns > 0);
+    try std.testing.expect(report.write_max_ns >= report.write_p95_ns);
+}
+
+test "audit_journal: typed lane helpers reject malformed object identity before writing" {
+    init();
+    installTestClock();
+    defer removeTestClock();
+
+    const attribution = typedTestAttribution();
+    try std.testing.expectError(error.InvalidEnvelope, writeFileCreate(attribution, .{ .filesystem = 0, .inode = 1, .generation = 1 }, .{ .kind = .objects, .delta = 1 }));
+    try std.testing.expectError(error.InvalidEnvelope, writeFileCreate(attribution, .{ .filesystem = 1, .inode = 0, .generation = 1 }, .{ .kind = .objects, .delta = 1 }));
+    try std.testing.expectError(error.InvalidEnvelope, writeFileCreate(attribution, .{ .filesystem = 1, .inode = 1, .generation = 0 }, .{ .kind = .objects, .delta = 1 }));
+    try std.testing.expectError(error.InvalidEnvelope, writeSocketTransition(attribution, 3, .bind, .allowed, .{ .kind = .objects, .delta = 1 }));
+    try std.testing.expectError(error.InvalidEnvelope, writeSettingsCommit(attribution, "", 1, .{ .kind = .bytes, .delta = 0 }));
+    try std.testing.expectError(error.InvalidEnvelope, writeSettingsCommit(attribution, "display.scale", 0, .{ .kind = .bytes, .delta = 0 }));
+    try std.testing.expectError(error.InvalidEnvelope, writeSettingsCommit(attribution, "abcdefghijklmnopqrstuvwxyzabcdefg", 1, .{ .kind = .bytes, .delta = 0 }));
+    var digest: [audit_envelope.key_bytes]u8 = @splat(1);
+    try std.testing.expectError(error.InvalidEnvelope, writeMeasuredExecImage(attribution, &digest, .measure, .failed, .{ .kind = .events, .delta = 1 }));
+    try std.testing.expectError(error.InvalidEnvelope, writeMeasuredExecImage(attribution, &digest, .measure, .denied, .{ .kind = .events, .delta = 1 }));
+    try std.testing.expectError(error.InvalidEnvelope, writeMeasuredExecImage(attribution, &digest, .execute, .failed, .{ .kind = .events, .delta = 1 }));
+    try expectNoJournalWrite();
+}
+
+test "audit_policy: coverage truth table accepts exactly the named lane triples and rejects the input hot path" {
+    const Case = struct {
+        plane: audit_envelope.Plane,
+        object_kind: audit_envelope.ObjectKind,
+        verb: audit_envelope.Verb,
+        result: audit_envelope.Result,
+        covered: bool,
+    };
+    const cases = [_]Case{
+        .{ .plane = .durable, .object_kind = .file, .verb = .create, .result = .allowed, .covered = true },
+        .{ .plane = .durable, .object_kind = .settings_key, .verb = .commit, .result = .allowed, .covered = true },
+        .{ .plane = .lifecycle, .object_kind = .process, .verb = .create, .result = .allowed, .covered = true },
+        .{ .plane = .lifecycle, .object_kind = .process, .verb = .exit, .result = .allowed, .covered = true },
+        .{ .plane = .lifecycle, .object_kind = .socket, .verb = .bind, .result = .allowed, .covered = true },
+        .{ .plane = .lifecycle, .object_kind = .socket, .verb = .listen, .result = .allowed, .covered = true },
+        .{ .plane = .lifecycle, .object_kind = .socket, .verb = .connect, .result = .allowed, .covered = true },
+        .{ .plane = .lifecycle, .object_kind = .socket, .verb = .accept, .result = .allowed, .covered = true },
+        .{ .plane = .lifecycle, .object_kind = .socket, .verb = .close, .result = .allowed, .covered = true },
+        .{ .plane = .authority, .object_kind = .machine, .verb = .grant, .result = .allowed, .covered = true },
+        .{ .plane = .authority, .object_kind = .machine, .verb = .revoke, .result = .allowed, .covered = true },
+        .{ .plane = .authority, .object_kind = .machine, .verb = .grant, .result = .failed, .covered = true },
+        .{ .plane = .authority, .object_kind = .content, .verb = .measure, .result = .allowed, .covered = true },
+        .{ .plane = .authority, .object_kind = .content, .verb = .execute, .result = .allowed, .covered = true },
+        .{ .plane = .denial, .object_kind = .network_namespace, .verb = .connect, .result = .denied, .covered = true },
+        .{ .plane = .denial, .object_kind = .file, .verb = .open, .result = .denied, .covered = true },
+        .{ .plane = .denial, .object_kind = .machine, .verb = .revoke, .result = .denied, .covered = true },
+        .{ .plane = .denial, .object_kind = .content, .verb = .execute, .result = .denied, .covered = true },
+        .{ .plane = .denial, .object_kind = .socket, .verb = .close, .result = .denied, .covered = true },
+        .{ .plane = .authority, .object_kind = .machine, .verb = .revoke, .result = .denied, .covered = false },
+        .{ .plane = .authority, .object_kind = .content, .verb = .execute, .result = .denied, .covered = false },
+        .{ .plane = .lifecycle, .object_kind = .socket, .verb = .close, .result = .denied, .covered = false },
+        .{ .plane = .lifecycle, .object_kind = .process, .verb = .create, .result = .denied, .covered = false },
+        .{ .plane = .lifecycle, .object_kind = .process, .verb = .exit, .result = .denied, .covered = false },
+        .{ .plane = .lifecycle, .object_kind = .process, .verb = .create, .result = .failed, .covered = false },
+        .{ .plane = .lifecycle, .object_kind = .process, .verb = .exit, .result = .failed, .covered = false },
+        .{ .plane = .durable, .object_kind = .file, .verb = .create, .result = .denied, .covered = false },
+        .{ .plane = .durable, .object_kind = .file, .verb = .destroy, .result = .allowed, .covered = false },
+        .{ .plane = .durable, .object_kind = .file, .verb = .rename, .result = .allowed, .covered = false },
+        .{ .plane = .durable, .object_kind = .file, .verb = .create, .result = .failed, .covered = false },
+        .{ .plane = .lifecycle, .object_kind = .socket, .verb = .accept, .result = .failed, .covered = false },
+        .{ .plane = .authority, .object_kind = .content, .verb = .measure, .result = .failed, .covered = false },
+        .{ .plane = .authority, .object_kind = .content, .verb = .execute, .result = .failed, .covered = false },
+        .{ .plane = .durable, .object_kind = .file, .verb = .commit, .result = .allowed, .covered = false },
+        .{ .plane = .durable, .object_kind = .file, .verb = .open, .result = .allowed, .covered = false },
+        .{ .plane = .durable, .object_kind = .settings_key, .verb = .create, .result = .allowed, .covered = false },
+        .{ .plane = .durable, .object_kind = .socket, .verb = .bind, .result = .allowed, .covered = false },
+        .{ .plane = .lifecycle, .object_kind = .file, .verb = .create, .result = .allowed, .covered = false },
+        .{ .plane = .lifecycle, .object_kind = .socket, .verb = .route, .result = .allowed, .covered = false },
+        .{ .plane = .lifecycle, .object_kind = .window, .verb = .create, .result = .allowed, .covered = false },
+        .{ .plane = .authority, .object_kind = .machine, .verb = .execute, .result = .allowed, .covered = false },
+        .{ .plane = .authority, .object_kind = .machine, .verb = .authorize, .result = .allowed, .covered = false },
+        .{ .plane = .authority, .object_kind = .content, .verb = .grant, .result = .allowed, .covered = false },
+        .{ .plane = .authority, .object_kind = .process, .verb = .grant, .result = .allowed, .covered = false },
+        .{ .plane = .authority, .object_kind = .process, .verb = .authorize, .result = .allowed, .covered = false },
+        .{ .plane = .lifecycle, .object_kind = .machine, .verb = .start, .result = .allowed, .covered = false },
+        .{ .plane = .denial, .object_kind = .file, .verb = .open, .result = .allowed, .covered = false },
+        .{ .plane = .input_window, .object_kind = .window, .verb = .route, .result = .allowed, .covered = false },
+    };
+    for (cases) |case| {
+        try std.testing.expectEqual(case.covered, audit_policy.coversEvent(case.plane, case.object_kind, case.verb, case.result));
+    }
 }
 
 test "audit_journal: global sequence and monotonic timestamps order records across planes" {

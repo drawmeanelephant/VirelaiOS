@@ -12,4 +12,4 @@ order: 30
 
 | name | kind | binary | version | owning spec / contract | state |
 |------|------|--------|---------|------------------------|-------|
-| Code Editor | app | GOEDIT.ELF | appver 1, ver 1.0.0 | tools/gate/specs/go-edit.spec | shipped |
+| Code Editor | app | GOEDIT.ELF | appver 1, ver 1.1.0 | tools/gate/specs/go-edit.spec | shipped |

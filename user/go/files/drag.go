@@ -64,9 +64,10 @@ func (m *model) dragOffer() (mt string, blob []byte, ok bool) {
 }
 
 // fileMime names a file for the opens= vocabulary: the sniffed family
-// refined to a subtype for the formats the in-tree decoders actually read
-// (PNG for GOVIEW, text for GOEDIT). The drag offer (M124a-2) declares it
-// to the seat's admission, and the M124d context menu matches manifest
+// refined to a subtype where routing needs one (PNG for GOVIEW, text for
+// GOEDIT, zip/gzip for the M224 archive contract). The drag offer
+// (M124a-2) declares it to the seat's admission, and the M124d context
+// menu matches manifest
 // opens= rows against the same spelling. A bare family word is still a
 // legal mime on this wire — opensAccepts family-matches it — and
 // "application/octet-stream" is the honest name for unknown bytes.
@@ -100,9 +101,19 @@ func fileMime(name string, head []byte) string {
 	case mime.Audio:
 		return "audio"
 	case mime.Archive:
+		// M224a (#4103): the interchange contract needs zip and gzip
+		// distinguished while both remain under the archive family.
+		switch {
+		case len(head) >= 4 && (string(head[:4]) == "PK\x03\x04" || string(head[:4]) == "PK\x05\x06"):
+			return "archive/zip"
+		case len(head) >= 2 && head[0] == 0x1f && head[1] == 0x8b:
+			return "archive/gzip"
+		}
 		return "archive"
 	case mime.Binary:
 		return "binary"
+	case mime.Workbook:
+		return "workbook"
 	case mime.Script:
 		// M200b (#3384): .js is the only extension the table maps to
 		// Script — kept in step with mime.Spelling's own arm.

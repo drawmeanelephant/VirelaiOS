@@ -26,7 +26,10 @@ func TestDragMimeNamesTheSniffedKind(t *testing.T) {
 		{"PIC.JPG", []byte{0xff, 0xd8, 0xff, 0xe0}, "image/jpeg"},
 		{"PIC.BMP", nil, "image"}, // extension says image; no head to refine
 		{"CLIP.WAV", []byte("RIFF\x00\x00\x00\x00WAVE"), "audio"},
-		{"PACK.ZIP", []byte("PK\x03\x04rest"), "archive"},
+		{"PACK.ZIP", []byte("PK\x03\x04rest"), "archive/zip"},
+		{"EMPTY.ZIP", []byte("PK\x05\x06rest"), "archive/zip"},
+		{"PACK.GZ", []byte("\x1f\x8b\x08rest"), "archive/gzip"},
+		{"BUDGET.SHEET", []byte("VLSHEET\x00\x01rest"), "workbook"},
 		{"APP.ELF", []byte{0x7f, 'E', 'L', 'F'}, "binary"},
 		{"MYSTERY", []byte{0x00, 0x01, 0x02}, "application/octet-stream"},
 	}

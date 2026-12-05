@@ -19,7 +19,8 @@ vgate_file NAME <<'EOF'            # write NAME into $RUN_DIR (repeatable,
 ...                                #   in order; contents are literal)
 EOF
 vgate_setup_python <<'PY'          # python3 hook, $RUN_DIR env (repeatable,
-...                                #   in order; nonzero exit fails the gate)
+...                                #   in order; nonzero exit is runner-error,
+...                                #   except the blocked-prereq status below)
 PY
 vgate_run TAG -- FLAGS...          # one boot; FLAGS pass through verbatim
                                    # to VMRunner after the harness-owned
@@ -68,6 +69,28 @@ vgate_allow_rc TAG RC...           # allowed VMRunner exit codes for TAG (defaul
 vgate_assert TAG KIND [args]       # all asserts of a TAG must hold, plus
                                    # runner rc in allowed set; failing assert = failed run
 ```
+
+Result statuses and fleet verdicts:
+
+| `vgate.sh` status | member verdict | meaning |
+|---:|---|---|
+| 0 | `pass` | every selected leg and assert passed |
+| 0 under `VGATE_ONLY` | `partial` | the selected subset passed, but a filtered run is not gate evidence |
+| 1 | `fail` | product evidence failed: an assert, client expectation, or disallowed runner status |
+| 2 | `runner-error` | the harness itself failed: spec-load refusal, guest-ELF/build provisioning, preflight, setup machinery, or an early harness exit |
+| 3 | `blocked-prereq` | the spec declared through `vgate_setup_python` that a host prerequisite is unavailable, so no product verdict exists |
+
+`vgate_setup_python` is the spec-visible blocked-prereq declaration point.
+When the missing object is a prerequisite rather than product evidence, the
+hook must print the precise missing dependency or platform capability and its
+remedy, then exit with `int(os.environ["VGATE_RC_BLOCKED_PREREQ"])` (status 3).
+Any other nonzero setup-hook status is `runner-error`. This contract applies
+only to setup hooks: a nonzero `python` assert still means the product evidence
+failed. A blocked gate is never PASS and never FAIL, boots no leg, and `fleet`
+reports it as `blocked-prereq` rather than counting it as a product failure.
+The reserved statuses are vgate's contract alone. The legacy fleet scripts keep
+schema-v1 nonzero-is-`fail` semantics; `fleet-report` status 70 is reserved for
+reporter errors, which are fleet runner errors rather than member failures.
 
 Assert KINDs (serial = the run's `vm-serial.log` copy; output = runner stdout):
 
@@ -185,7 +208,9 @@ Rules:
   and `share-contains` kinds, piloted in `go-selftest.spec`; #2639 (M131b)
   added `vgate_checkpoint` + `vgate_run --from-checkpoint`, piloted in
   `vgate-warm-smoke.spec`; #4008 amended `vgate_client` fan-in semantics,
-  piloted in `live-console-tcp.spec`. The serial kinds were deliberately
+  piloted in `live-console-tcp.spec`; #4113 added the verdict statuses and
+  the setup-hook blocked-prereq declaration, piloted in
+  `tools/gate/test-gate-run.sh`. The serial kinds were deliberately
   left alone, and no VZ CI enforcement was restored.
 - Since M40 GF5 (issue #940) the spec dir is the class-B fleet's single
   source of truth: dropping a `*.spec` here registers it in `just gate`,

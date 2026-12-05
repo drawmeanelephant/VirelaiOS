@@ -218,6 +218,88 @@ shipped manifest's `httpd` row is the first such service (`enabled:
 false`; opt-in boots admit it). A second added ELF, or a managed service
 beside a serial login shell, still refuses `task-budget` before spawn.
 
+### Amendment (2026-12-04, card #4109): measured costs replace the fixed bound
+
+The fixed 18-task total is retired. Admission now prices three resources
+for every enabled row before any spawn: scheduler tasks, resident memory
+pages, and the page-table pages owned by one user root. Boot and reload use
+the same solver; there is no separate reload arithmetic.
+
+The machine bounds are the measured capacity table, not policy constants
+invented for the manifest size: 64 scheduler tasks, 512 page-table pages,
+and the allocator page denominator from `sys_procs` v2 (`total_pages`,
+falling back to the compiled-512-MiB measurement `0x1febf` only where the
+v2 row is unavailable, as in host unit tests). A default compiled
+`GOMAXPROCS=2` Go runtime costs `GOMAXPROCS + 2 = 4` tasks; startup
+`GOMAXPROCS=1` costs 3. The desktop reserve is named **desktop9**: nine
+dynamic default-Go desktop runtimes. It is derived from the capacity
+table's roughly-15-runtime bound — about three runtime equivalents are
+already committed to init, the seat and its shell, three are the managed
+service lane, and nine remain the interactive desktop. One reserved runtime
+is therefore 4 tasks, 1,462 resident pages (the measured idled GOCALC row,
+ceil(5,984,260/4096)), and 32 page-table pages (the larger of the two
+measured Go service root/table costs; the smaller ~20.8-pages/root capacity
+measurement applies only to the known single-task native fixtures). The
+reserve does not scale down on `--memory-mib`: when the machine cannot hold
+it, that dimension's post-reserve budget is zero and admission refuses
+rather than pretending the interactive desktop still has its reserve.
+
+Fixed commitments are the kernel's 3 tasks and 40 fixed page-table pages
+(the rounded-up 38-table occupancy observed before user roots), init at
+3 tasks, and the seat-owned shell reserve at one default runtime. Init
+and the shell reserve also charge one default runtime's memory and root
+pages; the kernel does not charge user memory or a user root beyond that fixed overhead.
+A serial
+login shell charges one additional default runtime. The seat is always
+charged as one default runtime even when the fallback native seat is in
+use. Unmeasured `.ELF` services use the same conservative default. The
+two known single-task native fixtures keep their measured one-task shape
+but otherwise use the conservative memory default and the small-native
+root cost. A schema-v2 `mem.pages` ceiling adds worst-case dynamic pages
+to the service's measured baseline because M219 made that dynamic-page
+ceiling kernel-enforced; `cpu.ticks` is a throughput limit, not a
+concurrency cost, and is not part of admission.
+
+Card #4109's live-supervise measurement boots started each shipped network
+service alone after a quiet seat-only baseline. The measured costs pinned
+in init are:
+
+| Service image | Tasks | Resident pages (`sys_procs` v2 `mem_bytes`) | Page-table pages |
+|---|---:|---:|---:|
+| `GOHTTPD.ELF` | 4 | 755 | 31 |
+| `FLINTD.ELF --advertise=flint` | 4 | 995 | 32 |
+
+The task figure is the process's primary task plus its service-named
+thread rows in the kernel `tasks` output after the listener is ready,
+corroborated by the quiet pool delta; the table figure is the
+baseline-to-listening `resources` delta; the resident-page figure is the
+service row in GOTOP's `sys_procs` v2 snapshot. FLINTD's table delta was
+observed at 31 and 32 pages across boots; the solver pins the upper
+envelope, 32.
+Unknown native `.BIN` images remain fail-closed: they are charged the
+whole scheduler pool as an upper bound, so the numeric task check refuses
+them before spawn rather than inventing a small measured cost. `GOSH.ELF`
+is not an admittable secondary service either: the shell is seat-owned,
+so a duplicate row receives the same fail-closed numeric refusal.
+
+A budget refusal keeps the stable `task-budget` prefix and names the first
+exhausted dimension with three numbers:
+
+```
+task-budget <dimension> used=<committed> needed=<candidate> available=<remaining>
+```
+
+`used` is the committed cost before the candidate row, `needed` is that
+candidate row's incremental cost, and `available` is the remaining budget
+after the desktop9 reserve. Dimensions are checked in the order
+`tasks`, `memory-pages`, `table-pages`, and rows are committed in manifest
+order. For example, on the compiled 512 MiB machine an enabled service
+declaring `mem.pages=130000` after the seat (131,462 pages with the
+unmeasured-ELF baseline) refuses as
+`task-budget memory-pages used=4386 needed=131462 available=113207`.
+The numeric refusal is produced before any exec or kill, so an over-budget
+boot or reload has no partial activation.
+
 ## 6. Enable key, fallback and reload
 
 M92e alone adds the boolean `init` settings key, compiled default on at

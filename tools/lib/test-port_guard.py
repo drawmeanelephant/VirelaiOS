@@ -123,6 +123,20 @@ def wait_line(proc, needle, timeout=20):
     return False
 
 
+def wait_lease_server_pid(port, timeout=5):
+    path = os.path.join(os.environ["VIRELAI_LANE_DIR"], "lane-%d.json" % port)
+    dead = time.monotonic() + timeout
+    while time.monotonic() < dead:
+        try:
+            pid = json.load(open(path)).get("server_pid")
+        except (OSError, ValueError):
+            pid = None
+        if pid:
+            return pid
+        time.sleep(0.05)
+    return None
+
+
 def main():
     if not os.environ.get("VIRELAI_LANE_DIR"):
         os.environ["VIRELAI_LANE_DIR"] = tempfile.mkdtemp(prefix="port-guard-test-")
@@ -141,6 +155,7 @@ def main():
     check("the server is ppid 1, indistinguishable from a leftover", ppid == "1",
           "ppid=%s" % ppid)
 
+    check("the keeper records the server pid", wait_lease_server_pid(port) == pids_a[0])
     lease = json.load(open(os.path.join(lane_dir, "lane-%d.json" % port)))
     check("lease names the owning run", lease.get("run_id") == "run-a")
     check("lease names the gate as guardian", lease.get("guardian_pid") == gate_a.pid,

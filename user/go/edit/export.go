@@ -16,14 +16,16 @@ package main
 //
 // The wrap rule is a hard wrap at the column bound — no word boundary
 // logic, this is fixed-pitch text. Tabs advance to the next multiple-of-8
-// column; every non-ASCII rune occupies one '?' cell (pdfwrite's own
-// substitution domain is per byte, so the rune walk keeps one glyph per
-// rune rather than one per UTF-8 byte).
+// column; every other rune, and every malformed UTF-8 byte, occupies one
+// cell and reaches pdfwrite verbatim. The writer owns substitution: a
+// control, a malformed byte or a rune no bundled face covers draws as one
+// '?' and is counted, so the marker's subs= is every replacement made.
 //
 // A document over 64 pages is refused before a byte is emitted — the
 // banner plus `edit: export refused pages=<n>`. Anything the writer
-// itself refuses (its per-page command budget, the output cap) lands the
-// same shape with the refusal's name; a failed publish carries rc=.
+// itself refuses (the reader's contour and work budgets it admits
+// against, the output cap) lands the same shape with the refusal's name;
+// a failed publish carries rc=.
 
 import (
 	"strings"
@@ -31,6 +33,7 @@ import (
 
 	"virelai/pdfwrite"
 	"virelai/printq"
+	"virelai/ttf"
 	"virelai/vi"
 )
 
@@ -48,27 +51,19 @@ const (
 )
 
 // exportWrap folds one buffer line into exportCols-wide rows: a hard wrap
-// at the column bound, tab stops every 8 columns, one '?' cell per
-// non-ASCII rune. An empty line still emits one (empty) row — a trailing
-// newline is a visible blank line in the editor and a blank row here.
+// at the column bound, tab stops every 8 columns, one fixed cell per rune
+// or malformed byte, carried as its original bytes. An empty line still
+// emits one (empty) row — a trailing newline is a visible blank line in
+// the editor and a blank row here.
 func exportWrap(line []byte, rows []string) []string {
 	var cur []byte
 	col := 0
 	for len(line) > 0 {
 		r, size := utf8.DecodeRune(line)
+		cell, n := line[:size], 1
 		line = line[size:]
-		var cells [exportTabW]byte
-		var n int
-		switch {
-		case r == '\t':
-			n = exportTabW - col%exportTabW
-			for i := 0; i < n; i++ {
-				cells[i] = ' '
-			}
-		case r < 0x20 || r > 0x7e:
-			cells[0], n = '?', 1
-		default:
-			cells[0], n = byte(r), 1
+		if r == '\t' {
+			cell, n = []byte{' '}, exportTabW-col%exportTabW
 		}
 		for i := 0; i < n; i++ {
 			if col == exportCols {
@@ -76,7 +71,7 @@ func exportWrap(line []byte, rows []string) []string {
 				cur = cur[:0]
 				col = 0
 			}
-			cur = append(cur, cells[i])
+			cur = append(cur, cell...)
 			col++
 		}
 	}
@@ -111,13 +106,100 @@ func exportFooter(page, pages int) string {
 	return strings.Repeat(" ", pad) + s
 }
 
+// exportFontNames is the fixed bundled-face cascade used only by the
+// Unicode export path. The order matches the editor's fixed-pitch role
+// first, then coverage fonts; files are parsed lazily so an ASCII export
+// neither allocates nor depends on the share font set.
+var exportFontNames = []string{
+	"FIRACODE.TTF",
+	"INTER.TTF",
+	"NOTOSERF.TTF",
+	"NOTOHEB.TTF",
+	"NOTOARAB.TTF",
+	"NOTOCJK.TTF",
+}
+
+// exportReadFont reads one bundled face from the host share. vi.ReadFileAll
+// is capped at 256 KiB while the faces are bounded here at 448 KiB; reads
+// remain chunked and the cap is a refusal bound, not a trust decision.
+func exportReadFont(name string) ([]byte, bool) {
+	const maxFontBytes = 448 * 1024
+	h, r := vi.FileOpen("/host/"+name, vi.ModeRead)
+	if r < 0 {
+		return nil, false
+	}
+	defer vi.FileClose(uint32(h))
+	out := make([]byte, 0, 64*1024)
+	buf := make([]byte, 4096)
+	for len(out) < maxFontBytes {
+		n, rr := vi.FileRead(uint32(h), buf)
+		if rr < 0 || n == 0 {
+			break
+		}
+		take := n
+		if len(out)+take > maxFontBytes {
+			take = maxFontBytes - len(out)
+		}
+		out = append(out, buf[:take]...)
+		if take < n {
+			return nil, false
+		}
+	}
+	if len(out) == 0 {
+		return nil, false
+	}
+	return out, true
+}
+
+// exportLoadFont is the host-test seam around exportReadFont.
+var exportLoadFont = exportReadFont
+
+// exportUnicodeSource lazily parses the bundled faces and resolves the
+// first face covering a rune. A missing or malformed face is skipped;
+// a rune with no covering face is simply not a source glyph, which makes
+// the writer emit its counted '?' cell.
+func exportUnicodeSource() pdfwrite.UnicodeSource {
+	faces := make([]*ttf.Face, len(exportFontNames))
+	tried := make([]bool, len(exportFontNames))
+	return func(r rune, px int) (pdfwrite.UnicodeGlyph, bool) {
+		for i, name := range exportFontNames {
+			if !tried[i] {
+				tried[i] = true
+				if data, ok := exportLoadFont(name); ok {
+					if face, err := ttf.Parse(data); err == nil {
+						faces[i] = face
+					}
+				}
+			}
+			face := faces[i]
+			if face == nil {
+				continue
+			}
+			gid := face.GlyphIndex(r)
+			if gid == 0 {
+				continue
+			}
+			mask, _, err := face.Glyph(gid, px)
+			if err != nil || mask == nil {
+				return pdfwrite.UnicodeGlyph{}, false
+			}
+			return pdfwrite.UnicodeGlyph{
+				Width: mask.Width, Height: mask.Height,
+				BearingX: mask.BearingX, BearingY: mask.BearingY,
+				Alpha: mask.Alpha,
+			}, true
+		}
+		return pdfwrite.UnicodeGlyph{}, false
+	}
+}
+
 // argvHeadroom wraps this image's writable memsz%4096 back into (0, 1792]
-// after importing virelai/pdfwrite (its deflate tables, error vars and the
-// `time` dependency push the remainder to ~3640). Same wall as NOTE's
+// after importing virelai/pdfwrite and virelai/ttf (their deflate,
+// raster and coverage tables push the remainder over the wall). Same wall as NOTE's
 // user/go/note argvHeadroom and the header budget in main.go: a remainder
 // above 1792 makes sbrk's first mmap collide and mallocinit die with
 // "cannot allocate memory".
-var argvHeadroom [1400]byte
+var argvHeadroom [5000]byte
 
 func init() { argvHeadroom[0] = 0 }
 
@@ -155,7 +237,7 @@ func (e *editor) exportRefuse(why string) bool {
 // export was taken from. The page count is computed up front so the
 // over-64 refusal names pages=<n> before any object exists.
 func (e *editor) exportPDF(path string) bool {
-	out, pages, why := e.exportBuild(baseOf(path))
+	out, pages, subs, why := e.exportBuild(baseOf(path))
 	if why != "" {
 		return e.exportRefuse(why)
 	}
@@ -163,7 +245,7 @@ func (e *editor) exportPDF(path string) bool {
 		return e.exportRefuse("rc=" + vi.Itoa64(rc))
 	}
 	vi.ConsoleLine(markerExport + path + " pages=" + vi.Itoa64(int64(pages)) +
-		" bytes=" + vi.Itoa64(int64(len(out))))
+		" bytes=" + vi.Itoa64(int64(len(out))) + " subs=" + vi.Itoa64(int64(subs)))
 	return true
 }
 
@@ -171,12 +253,25 @@ func (e *editor) exportPDF(path string) bool {
 // the buffer, lay out the fixed-pitch pages, return the finished PDF
 // bytes + page count — or ("", 0, <refusal word>) with nothing emitted.
 // title is the document's own name for the PDF Info entry.
-func (e *editor) exportBuild(title string) ([]byte, int, string) {
+func (e *editor) exportBuild(title string) ([]byte, int, int, string) {
 	rows := exportWrapAll(e.buf)
 	pages := (len(rows) + exportPageRows - 1) / exportPageRows
 	if pages > exportMaxPg {
-		return nil, 0, "pages=" + vi.Itoa64(int64(pages))
+		return nil, 0, 0, "pages=" + vi.Itoa64(int64(pages))
 	}
+	unicode := false
+	for _, row := range rows {
+		for i := 0; i < len(row); i++ {
+			if row[i] >= 0x80 {
+				unicode = true
+			}
+		}
+	}
+	var source pdfwrite.UnicodeSource
+	if unicode {
+		source = exportUnicodeSource()
+	}
+	subs := 0
 	d := pdfwrite.New(pdfwrite.Meta{Title: title, Producer: "GOEDIT.ELF"})
 	for p := 0; p < pages; p++ {
 		body := rows[p*exportPageRows:]
@@ -189,17 +284,27 @@ func (e *editor) exportBuild(title string) ([]byte, int, string) {
 			lines = append(lines, "")
 		}
 		lines = append(lines, exportFooter(p+1, pages))
-		if _, err := d.AddTextPage(lines, pdfwrite.TextOptions{
-			Scale: 1, Left: exportLeft, Top: exportTop, LineAdvance: exportLead,
-		}); err != nil {
-			return nil, 0, err.Error()[len("pdfwrite: "):]
+		var n int
+		var err error
+		if unicode {
+			n, err = d.AddUnicodeTextPage(lines, pdfwrite.UnicodeTextOptions{
+				Left: exportLeft, Top: exportTop, LineAdvance: exportLead,
+			}, source)
+		} else {
+			n, err = d.AddTextPage(lines, pdfwrite.TextOptions{
+				Scale: 1, Left: exportLeft, Top: exportTop, LineAdvance: exportLead,
+			})
 		}
+		if err != nil {
+			return nil, 0, 0, err.Error()[len("pdfwrite: "):]
+		}
+		subs += n
 	}
 	out, err := d.Bytes()
 	if err != nil {
-		return nil, 0, err.Error()[len("pdfwrite: "):]
+		return nil, 0, 0, err.Error()[len("pdfwrite: "):]
 	}
-	return out, pages, ""
+	return out, pages, subs, ""
 }
 
 // printDoc is the M202c print verb: the export renderer's same document
@@ -213,7 +318,7 @@ func (e *editor) printDoc() bool {
 	if title == "" {
 		title = "UNTITLED"
 	}
-	out, pages, why := e.exportBuild(title)
+	out, pages, subs, why := e.exportBuild(title)
 	if why != "" {
 		return e.printRefuse(why)
 	}
@@ -227,7 +332,7 @@ func (e *editor) printDoc() bool {
 		return e.printRefuse(refusal)
 	}
 	vi.ConsoleLine(markerPrint + name + " pages=" + vi.Itoa64(int64(pages)) +
-		" bytes=" + vi.Itoa64(int64(len(out))))
+		" bytes=" + vi.Itoa64(int64(len(out))) + " subs=" + vi.Itoa64(int64(subs)))
 	return true
 }
 
