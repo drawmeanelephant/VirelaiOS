@@ -1212,7 +1212,8 @@ not work with 0.17.0 (maker/configurer split) — known issue, do not file.
 > Compare two retained runs with `python3 tools/gate/fleet-compare.py BASELINE
 > CANDIDATE`; each input may be a run id under `artifacts/fleet-timings`
 > (`latest` included), a run directory, or a `report.json` path. Empty input
-> strings are comparer input errors, never aliases for the current directory.
+> strings are comparer input errors, never aliases for the current directory;
+> an empty `--report-root` is rejected for the same reason.
 > The default table is the evidence-comment form; `--json` prints the
 > machine-readable comparison instead, and `--json-out PATH` writes that JSON
 > while still printing the table. Per member the comparator reports `still-pass`,
@@ -1230,10 +1231,13 @@ not work with 0.17.0 (maker/configurer split) — known issue, do not file.
 > header, so their weaker nonzero taxonomy stays visible. `--json-out` refuses
 > to overwrite either input report, including through a hard link, symlink, or
 > case-insensitive path spelling that names the same file. JSON output preserves
-> member IDs exactly. In the human Markdown output, member-ID backslashes and
-> table pipes are backslash-escaped, and control characters are shown as `\n`,
-> `\r`, `\t`, `\xHH`, `\uXXXX`, or `\UXXXXXXXX` escapes so they cannot split
-> rows or inject control bytes. Revision, host, BOOTS, and VGATE_ONLY mismatches,
+> member IDs exactly. In the human Markdown output, simple alphanumeric
+> member/run evidence tokens remain plain; every other schema-valid evidence
+> string is shown as an exact JSON string literal inside inline code, with table
+> pipes and backticks represented as JSON unicode escapes. Control characters,
+> links, HTML/entity syntax, leading/trailing spaces, and terminal escape bytes
+> therefore cannot alter rows or fabricate header lines. Revision, host, BOOTS,
+> and VGATE_ONLY mismatches,
 > dirty-state mismatches, any VGATE_ONLY-filtered input, and any dirty input are
 > flags, not failures. Cite both run ids, the flags, and the counts in evidence
 > comments.

@@ -98,7 +98,7 @@ class TestFleetCompare(unittest.TestCase):
         baseline = self.copy_report(self.fixture("regression", "baseline"), "base-markdown-member")
         candidate = self.copy_report(self.fixture("regression", "candidate"), "candidate-markdown-member")
         member_id = "beta|pipe\ncontrol\t\x1b\\slash"
-        escaped = "beta\\|pipe\\ncontrol\\t\\x1b\\\\slash"
+        escaped = '`"beta\\u007cpipe\\ncontrol\\t\\u001b\\\\slash"`'
 
         def mutate(report):
             index = report["selected"].index("beta")
@@ -114,6 +114,64 @@ class TestFleetCompare(unittest.TestCase):
         self.assertIn(f"Result: NEW FAILURE: {escaped}", result.stdout)
         self.assertEqual(result.stdout.count(escaped), 2)
         self.assertNotIn("\x1b", result.stdout)
+
+    def test_markdown_member_ids_use_renderer_inert_exact_json_literals(self):
+        cases = (
+            ("[x](https://example.com)", '`"[x](https://example.com)"`'),
+            ("alpha&NewLine;beta", '`"alpha&NewLine;beta"`'),
+            ("alpha<br>beta", '`"alpha<br>beta"`'),
+            ("  beta  ", '`"  beta  "`'),
+            ("pipe|backtick`", '`"pipe\\u007cbacktick\\u0060"`'),
+        )
+        for index, (member_id, escaped) in enumerate(cases):
+            with self.subTest(member_id=member_id):
+                baseline = self.copy_report(
+                    self.fixture("regression", "baseline"), f"base-renderer-{index}"
+                )
+                candidate = self.copy_report(
+                    self.fixture("regression", "candidate"), f"candidate-renderer-{index}"
+                )
+
+                def mutate(report):
+                    selected = report["selected"].index("beta")
+                    report["selected"][selected] = member_id
+                    row = next(member for member in report["members"] if member["id"] == "beta")
+                    row["id"] = member_id
+
+                self.rewrite_report(baseline, mutate)
+                self.rewrite_report(candidate, mutate)
+                result = self.cli(baseline, candidate, expected=1)
+                row = f"| {escaped} | pass | fail | new-failure |"
+                self.assertIn(row, result.stdout)
+                self.assertIn(f"Result: NEW FAILURE: {escaped}", result.stdout)
+                self.assertEqual(json.loads(escaped[1:-1]), member_id)
+
+    def test_markdown_run_header_evidence_strings_are_exact_and_inert(self):
+        baseline = self.copy_report(self.fixture("pass", "baseline"), "base\nrun-header")
+        candidate = self.copy_report(self.fixture("pass", "candidate"), "candidate-run-header")
+
+        def mutate(report):
+            report["revision"] = "rev\nINJECTED-REVISION"
+            report["vgate_only"] = "leg\nINJECTED-VGATE"
+            report["result"] = "partial-pass"
+            report["host"]["hostname"] = "fixture-host\x1b[31m"
+            report["counts"]["pass"] = 0
+            report["counts"]["partial"] = len(report["members"])
+            for member in report["members"]:
+                member["verdict"] = "partial"
+                member["revision"] = report["revision"]
+                member["vgate_only"] = report["vgate_only"]
+                member["host"]["hostname"] = report["host"]["hostname"]
+
+        self.rewrite_report(baseline, mutate)
+        result = self.cli(baseline, candidate)
+        self.assertIn('Baseline: `"base\\nrun-header"`', result.stdout)
+        self.assertIn('revision `"rev\\nINJECTED-REVISION"`', result.stdout)
+        self.assertIn('VGATE_ONLY `"leg\\nINJECTED-VGATE"`', result.stdout)
+        self.assertIn('`"fixture-host\\u001b[31m"`', result.stdout)
+        self.assertNotIn("\x1b", result.stdout)
+        self.assertNotIn("\nINJECTED-REVISION", result.stdout)
+        self.assertNotIn("\nINJECTED-VGATE", result.stdout)
 
     def test_json_output_is_machine_readable(self):
         result = self.cli(
@@ -466,6 +524,14 @@ class TestFleetCompare(unittest.TestCase):
             with self.subTest(position=position):
                 result = self.cli(*args, expected=2, cwd=cwd)
                 self.assertIn("report input must not be empty", result.stderr)
+
+    def test_empty_report_root_is_a_tool_error(self):
+        result = self.cli(
+            "--report-root", "",
+            self.fixture("pass", "baseline"), self.fixture("pass", "candidate"),
+            expected=2,
+        )
+        self.assertIn("--report-root must not be empty", result.stderr)
 
     def test_duplicate_selected_member_ids_are_tool_errors(self):
         baseline = self.copy_report(self.fixture("pass", "baseline"), "base-duplicate-selected")

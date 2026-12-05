@@ -12,6 +12,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import sys
 
 
@@ -294,6 +295,8 @@ def compare_reports(baseline, candidate):
 
 
 def compare_inputs(baseline_value, candidate_value, report_root=DEFAULT_REPORT_ROOT):
+    if str(report_root) == "":
+        raise ValueError("--report-root must not be empty")
     baseline_directory, baseline = load_input(baseline_value, report_root)
     candidate_directory, candidate = load_input(candidate_value, report_root)
     comparison = compare_reports(baseline, candidate)
@@ -309,8 +312,24 @@ def verdict_text(value):
     return "not-run" if value is None else value
 
 
+SAFE_EVIDENCE_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
+
+
+def markdown_evidence(value):
+    """Renderer-inert exact text for an untrusted evidence string."""
+    if SAFE_EVIDENCE_TOKEN.fullmatch(value):
+        return value
+    encoded = json.dumps(value, ensure_ascii=True, allow_nan=False)
+    encoded = encoded.replace("|", "\\u007c").replace("`", "\\u0060")
+    return "`" + encoded + "`"
+
+
 def host_text(host):
-    return f"{host['system']} {host['release']} {host['machine']} ({host['hostname']})"
+    system = markdown_evidence(host["system"])
+    release = markdown_evidence(host["release"])
+    machine = markdown_evidence(host["machine"])
+    hostname = markdown_evidence(host["hostname"])
+    return f"{system} {release} {machine} ({hostname})"
 
 
 def run_text(metadata):
@@ -322,39 +341,10 @@ def run_text(metadata):
     if input_schema != fleet_report.SCHEMA_VERSION:
         schema = f", input schema v{input_schema}"
     return (
-        f"{metadata['run_id']} — result {metadata['result']}{schema}, "
-        f"revision {metadata['revision']} ({dirty}), host {host_text(metadata['host'])}, "
-        f"BOOTS {boots}, VGATE_ONLY {vgate_only}"
+        f"{markdown_evidence(metadata['run_id'])} — result {markdown_evidence(metadata['result'])}{schema}, "
+        f"revision {markdown_evidence(metadata['revision'])} ({dirty}), host {host_text(metadata['host'])}, "
+        f"BOOTS {markdown_evidence(boots)}, VGATE_ONLY {markdown_evidence(vgate_only)}"
     )
-
-
-CONTROL_ESCAPES = {
-    "\n": "\\n",
-    "\r": "\\r",
-    "\t": "\\t",
-}
-
-
-def markdown_member_id(value):
-    escaped = []
-    for character in value:
-        if character == "\\":
-            escaped.append("\\\\")
-        elif character == "|":
-            escaped.append("\\|")
-        elif character in CONTROL_ESCAPES:
-            escaped.append(CONTROL_ESCAPES[character])
-        elif not character.isprintable():
-            codepoint = ord(character)
-            if codepoint <= 0xFF:
-                escaped.append(f"\\x{codepoint:02x}")
-            elif codepoint <= 0xFFFF:
-                escaped.append(f"\\u{codepoint:04x}")
-            else:
-                escaped.append(f"\\U{codepoint:08x}")
-        else:
-            escaped.append(character)
-    return "".join(escaped)
 
 
 def markdown_table(comparison):
@@ -370,7 +360,7 @@ def markdown_table(comparison):
         "| --- | --- | --- | --- |",
     ]
     for row in comparison["members"]:
-        member_id = markdown_member_id(row["id"])
+        member_id = markdown_evidence(row["id"])
         lines.append(
             f"| {member_id} | {verdict_text(row['baseline_verdict'])} | "
             f"{verdict_text(row['candidate_verdict'])} | {row['classification']} |"
@@ -384,7 +374,7 @@ def markdown_table(comparison):
     if comparison["regression"]:
         lines.append(
             "Result: NEW FAILURE: "
-            + ", ".join(markdown_member_id(member_id) for member_id in comparison["new_failures"])
+            + ", ".join(markdown_evidence(member_id) for member_id in comparison["new_failures"])
         )
     else:
         lines.append("Result: no new failures")
