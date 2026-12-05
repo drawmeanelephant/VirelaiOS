@@ -1,2 +1,2 @@
-spec	port	kind	reason
-unleased-console	25100	unleased-console-tcp	fixture suppression row
+spec	port	kind	reason	fingerprint
+unleased-console	25100	unleased-console-tcp	fixture suppression row	-

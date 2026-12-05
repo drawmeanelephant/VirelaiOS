@@ -366,6 +366,18 @@ vgate_run 01 -- --timeout 1
 """)
         self.assertEqual(len(opaque_keys(findings, "opaque-python-execution")), 3)
 
+    def test_indirect_child_process_callable_is_opaque(self):
+        findings = self.findings_for_text("""vgate_name indirect-subprocess
+vgate_setup_python <<'PY'
+import subprocess, sys
+runner = subprocess.Popen
+runner([sys.executable, "-m", "http.server", "46152"])
+PY
+vgate_run 01 -- --timeout 1
+""")
+        opaque = opaque_keys(findings, "opaque-python-execution")
+        self.assertEqual(len(opaque), 1)
+
     def test_peer_watch_runner_console_is_exact_even_when_copy_is_renamed(self):
         findings = self.findings_for_text("""vgate_name renamed-runner
 vgate_setup_python <<'PY'
@@ -465,6 +477,18 @@ vgate_run 01 -- --timeout 1
         self.assertNotEqual(fp1, fp3)
         self.assertTrue(all(len(item) >= 16 for item in fp1 + fp3))
 
+    def test_lease_after_listener_does_not_suppress(self):
+        findings = self.findings_for_text("""vgate_name late-lease
+vgate_setup_python <<'PY'
+import subprocess, sys
+subprocess.Popen(["VMRunner", "--console-tcp", "127.0.0.1:46150"])
+subprocess.run([sys.executable, "tools/lib/port_guard.py", "46150"], check=True)
+PY
+vgate_run 01 -- --timeout 1
+""")
+        self.assertIn(("late-lease", 46150, "unleased-console-tcp"), keys(findings))
+        self.assertIn("starts before", findings[0].detail)
+
     def test_stale_baseline_row_fails_the_ratchet(self):
         with tempfile.TemporaryDirectory() as tempdir:
             stale = Path(tempdir) / "baseline.tsv"
@@ -555,7 +579,7 @@ vgate_run 01 -- --net-tcp-respond 10.0.0.2:46150:relay --net-tcp-respond-relay 1
         findings, _ = spec_lint.scan_fleet(FAIL_SPECS)
         baseline = spec_lint.read_baseline(CONSOLE_BASELINE)
         self.assertEqual(set(baseline), {
-            ("unleased-console", 25100, "unleased-console-tcp"),
+            ("unleased-console", 25100, "unleased-console-tcp", "-"),
         })
         new = [finding for finding in findings if finding.key not in baseline]
         self.assertNotIn(("unleased-console", 25100, "unleased-console-tcp"), keys(new))
@@ -565,7 +589,10 @@ vgate_run 01 -- --net-tcp-respond 10.0.0.2:46150:relay --net-tcp-respond-relay 1
     def test_baseline_without_a_stated_reason_is_rejected(self):
         with tempfile.TemporaryDirectory() as tempdir:
             bad = Path(tempdir) / "baseline.tsv"
-            bad.write_text("unleased-console\t25100\tunleased-console-tcp\n")
+            bad.write_text(
+                "spec\tport\tkind\treason\tfingerprint\n"
+                "unleased-console\t25100\tunleased-console-tcp\t\t-\n"
+            )
             result = self.cli(
                 "--spec-dir", PASS_SPECS,
                 "--baseline", bad,
@@ -581,6 +608,7 @@ vgate_run 01 -- --net-tcp-respond 10.0.0.2:46150:relay --net-tcp-respond-relay 1
             (finding.spec, finding.port, finding.kind, finding.line, finding.detail)
             for finding in new
         ])
+        self.assertEqual(set(baseline), {finding.key for finding in findings})
 
 
 if __name__ == "__main__":

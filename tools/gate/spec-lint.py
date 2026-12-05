@@ -59,6 +59,7 @@ Usage:
 
 import argparse
 import ast
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -81,10 +82,17 @@ SOURCE_PRECEDENCE = {
 }
 UNLEASED_KIND_PREFIX = "unleased-"
 DUPLICATE_KIND = "duplicate-host-port"
-BASELINE_KINDS = {
+OPAQUE_PYTHON_KIND = "opaque-python-execution"
+OPAQUE_SHELL_KIND = "opaque-shell-invocation"
+OPAQUE_KINDS = {OPAQUE_PYTHON_KIND, OPAQUE_SHELL_KIND}
+EXACT_BASELINE_KINDS = {
     *(UNLEASED_KIND_PREFIX + source for source in SOURCE_PRECEDENCE),
     DUPLICATE_KIND,
 }
+BASELINE_KINDS = EXACT_BASELINE_KINDS | OPAQUE_KINDS
+NO_FINGERPRINT = "-"
+OPAQUE_PORT = 0
+SETUP_PHASE_END = 10**9
 
 LISTENER_CUE_RE = re.compile(r"\.bind\s*\(|HTTPServer|TCPServer|create_server")
 PORT_RE = re.compile(r"^[0-9]{1,5}$")
@@ -109,6 +117,7 @@ class Heredoc:
     name: str
     body: str
     opener_line: int
+    expands: bool = False
 
 
 @dataclass(frozen=True)
@@ -131,6 +140,7 @@ class Usage:
     source: str
     line: int
     evidence: str
+    order: int = SETUP_PHASE_END
 
 
 @dataclass(frozen=True)
@@ -140,10 +150,20 @@ class Finding:
     kind: str
     line: int
     detail: str
+    fingerprint: str = NO_FINGERPRINT
 
     @property
     def key(self):
-        return (self.spec, self.port, self.kind)
+        return (self.spec, self.port, self.kind, self.fingerprint)
+
+
+@dataclass(frozen=True)
+class Opacity:
+    spec: str
+    kind: str
+    line: int
+    detail: str
+    fingerprint: str
 
 
 @dataclass(frozen=True)
@@ -168,6 +188,11 @@ class OpenFileValue:
     path_expr: ast.AST
 
 
+@dataclass(frozen=True)
+class ParsedArgsValue:
+    values: dict
+
+
 @dataclass
 class FunctionValue:
     node: ast.AST
@@ -185,6 +210,7 @@ class ArgvPart:
 class SpecScan:
     usages: list
     leases: set
+    opacities: list = None
 
 
 def fixed_port(value):
@@ -200,6 +226,13 @@ def fixed_port(value):
     return port if 1 <= port <= 65535 else None
 
 
+def uint16_field(text):
+    if not isinstance(text, str) or not PORT_RE.match(text):
+        return None
+    value = int(text)
+    return value if 0 <= value <= 65535 else None
+
+
 def host_token_port(token, source):
     """Parse the numeric port from a console or relay host token."""
     if not isinstance(token, str):
@@ -212,10 +245,12 @@ def host_token_port(token, source):
     if len(parts) == 1:
         return fixed_port(parts[0])
     if len(parts) == 2:
-        # VMRunner parses a numeric first field as port:secret; only a
-        # non-numeric first field makes the second field host:port.
-        if fixed_port(parts[0]) is not None:
-            return fixed_port(parts[0])
+        # VMRunner parses a numeric first field as port:secret even when the
+        # port is 0 (an ephemeral, non-fixed lane); only a non-numeric first
+        # field makes the second field host:port.
+        first = uint16_field(parts[0])
+        if first is not None:
+            return fixed_port(first)
         return fixed_port(parts[1])
     return fixed_port(parts[1])
 
@@ -458,9 +493,10 @@ def heredoc_operator(line):
         elif c == "<" and line[i + 1] == "<":
             match = re.match(r"<<(-?)\s*(?:'([^']+)'|\"([^\"]+)\"|([^\s;|&]+))(\s*(?:#.*)?)$", line[i:])
             if not match:
-                return (i, None, False, True)
+                return (i, None, False, True, False)
             delimiter = match.group(2) or match.group(3) or match.group(4)
-            return (i, delimiter, bool(match.group(1)), False)
+            bare = match.group(4) is not None
+            return (i, delimiter, bool(match.group(1)), False, bare)
         i += 1
     return None
 
@@ -521,7 +557,7 @@ def parse_spec(path):
         lineno = i + 1
         op = heredoc_operator(line)
         if op is not None and not pending:
-            op_pos, delimiter, strip_tabs, malformed = op
+            op_pos, delimiter, strip_tabs, malformed, bare_delimiter = op
             if malformed or delimiter is None or "$" in delimiter or "`" in delimiter:
                 raise ScanError("%s:%d: unsupported heredoc redirection" % (spec, lineno))
             body = []
@@ -555,7 +591,9 @@ def parse_spec(path):
             elif words and words[0].text == "vgate_assert" and len(words) > 2:
                 kind = "assert"
                 name = "assert-%s-%s" % (words[1].text, words[2].text)
-            heredocs.append(Heredoc(kind, name, "\n".join(body) + "\n", lineno))
+            body_text = "\n".join(body) + "\n"
+            expands = bare_delimiter and ("$" in body_text or "`" in body_text)
+            heredocs.append(Heredoc(kind, name, body_text, lineno, expands))
             continue
         candidate = (pending + "\n" + line) if pending else line
         if pending_line is None:
@@ -572,29 +610,101 @@ def parse_spec(path):
     return shell_commands(logical, spec), heredocs
 
 
+def fingerprint_text(kind, text):
+    return hashlib.sha256((kind + "\0" + text).encode("utf-8", "replace")).hexdigest()[:20]
+
+
+
+
+def python_fingerprint(source):
+    try:
+        tree = ast.parse(source)
+        canonical = ast.dump(tree, annotate_fields=True, include_attributes=False)
+    except SyntaxError:
+        canonical = source
+    return fingerprint_text("python", canonical)
+
+
+def shell_command_fingerprint(command):
+    parts = []
+    for word in command.words:
+        flavor = "op" if word.operator else "dyn" if word.dynamic else "lit"
+        parts.append(flavor + ":" + word.text)
+    return fingerprint_text("shell", "\x1f".join(parts))
+
+
+ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\+)?=")
+VGATE_LISTENER_COMMANDS = {"vgate_run", "vgate_checkpoint"}
+
+
+def canonical_vgate_index(words):
+    """Return the vgate command index after transparent shell prefixes."""
+    index = 0
+    while index < len(words) and ASSIGNMENT_RE.match(words[index].text):
+        if words[index].dynamic:
+            return None
+        index += 1
+    if index < len(words) and words[index].text == "time" and not words[index].dynamic:
+        index += 1
+        if index < len(words) and words[index].text == "-p" and not words[index].dynamic:
+            index += 1
+    if index < len(words) and words[index].text in VGATE_LISTENER_COMMANDS and not words[index].dynamic:
+        return index
+    return None
+
+
 def scan_dsl(spec, commands):
     usages = []
+    opacities = []
+
+    def opaque(command, reason):
+        if any(item.line == command.line and item.detail == reason for item in opacities):
+            return
+        opacities.append(Opacity(
+            spec, OPAQUE_SHELL_KIND, command.line, reason,
+            shell_command_fingerprint(command),
+        ))
+
     for command in commands:
         words = command.words
-        if not words or words[0].text not in {"vgate_run", "vgate_checkpoint"}:
+        if not words:
             continue
+        vgate_index = canonical_vgate_index(words)
+        if vgate_index is None:
+            if any(word.text in VGATE_LISTENER_COMMANDS for word in words):
+                opaque(command, "vgate listener command is hidden behind unsupported shell syntax")
+            elif words[0].dynamic:
+                opaque(command, "dynamic shell command word can hide a vgate listener invocation")
+            continue
+
+        words = words[vgate_index:]
+        if any(word.dynamic for word in words):
+            opaque(command, "shell expansion in vgate argv can inject or alter listener flags")
+
         for index, word in enumerate(words):
-            if word.text not in {"--console-tcp", "--net-tcp-respond-relay"}:
+            if word.text not in {"--console-tcp", "--net-tcp-respond-relay"} or word.dynamic:
                 continue
             if index + 1 >= len(words):
                 continue
             target = words[index + 1]
+            if target.dynamic:
+                continue
             flag = word.text
             source = SOURCE_CONSOLE if flag == "--console-tcp" else SOURCE_RELAY
-            if target.dynamic:
-                raise ScanError(
-                    "%s:%d: %s port comes from shell expansion; use a literal fixed port or port 0"
-                    % (spec, command.line, flag))
             port = host_token_port(target.text, source)
             if port is not None:
                 usages.append(Usage(spec, port, source, command.line,
                                     "%s %s" % (flag, target.text)))
-    return usages
+    seen_shell_fingerprints = {}
+    for index, opacity in enumerate(opacities):
+        occurrence = seen_shell_fingerprints.get(opacity.fingerprint, 0) + 1
+        seen_shell_fingerprints[opacity.fingerprint] = occurrence
+        if occurrence > 1:
+            opacities[index] = Opacity(
+                opacity.spec, opacity.kind, opacity.line, opacity.detail,
+                fingerprint_text("shell-occurrence", opacity.fingerprint + "#" + str(occurrence)),
+            )
+    return usages, opacities
 
 
 def dotted_name(expr):
@@ -606,6 +716,19 @@ def dotted_name(expr):
         parts.append(expr.id)
         return ".".join(reversed(parts))
     return ""
+
+
+def canonical_dotted_name(expr, env):
+    """Resolve import aliases to module-qualified names."""
+    name = dotted_name(expr)
+    if not name:
+        return ""
+    parts = name.split(".")
+    aliases = env.get("__import_aliases__", {}) if isinstance(env, dict) else {}
+    base = aliases.get(parts[0])
+    if not base:
+        return name
+    return ".".join([base, *parts[1:]])
 
 
 def socket_constructor_value(node, env):
@@ -648,6 +771,9 @@ def eval_const(expr, env, depth=0):
             return 2
         if name in {"socket.SOCK_STREAM", "SOCK_STREAM"}:
             return 1
+        base = eval_const(expr.value, env, depth + 1)
+        if isinstance(base, ParsedArgsValue):
+            return base.values.get(expr.attr, UNKNOWN)
         return UNKNOWN
     if isinstance(expr, ast.Subscript):
         if dotted_name(expr.value) == "sys.argv":
@@ -743,9 +869,13 @@ def eval_const(expr, env, depth=0):
             return UNKNOWN
         return UNKNOWN
     if isinstance(expr, ast.Call):
-        name = dotted_name(expr.func)
+        name = canonical_dotted_name(expr.func, env)
         if name in {"socket.socket", "socket"}:
             return socket_constructor_value(expr, env)
+        if isinstance(expr.func, ast.Attribute) and expr.func.attr == "parse_args":
+            parsed = env.get("__spec_lint_parsed_args__", UNKNOWN)
+            if parsed is not UNKNOWN:
+                return parsed
         if name in {"os.path.join", "posixpath.join", "ntpath.join"} and expr.args:
             parts = [eval_const(item, env, depth + 1) for item in expr.args]
             if all(isinstance(item, str) for item in parts):
@@ -871,7 +1001,7 @@ def path_basename(expr, env, depth=0):
     if isinstance(expr, ast.Name) and expr.id in env:
         return path_basename(env[expr.id], env, depth + 1)
     if isinstance(expr, ast.Call):
-        name = dotted_name(expr.func)
+        name = canonical_dotted_name(expr.func, env)
         if name in {"os.path.join", "posixpath.join", "ntpath.join"} and expr.args:
             return path_basename(expr.args[-1], env, depth + 1)
         if name in {"pathlib.Path", "pathlib.PurePath", "Path", "str"} and expr.args:
@@ -1044,19 +1174,284 @@ def invalidate_bindings(env, nodes):
         env[name] = UNKNOWN
 
 
+LISTENER_ATTRS = {
+    "bind", "listen", "create_server", "serve_forever", "system", "popen",
+    "Popen", "run", "call", "check_call", "check_output", "exec", "eval",
+}
+SUBPROCESS_LEAVES = {"popen", "run", "call", "check_call", "check_output"}
+MUTATING_LIST_METHODS = {"append", "extend", "insert"}
+
+
+def ast_involves_listener_capability(node):
+    for item in ast.walk(node):
+        if isinstance(item, ast.Attribute) and item.attr in LISTENER_ATTRS:
+            return True
+        if isinstance(item, ast.Name) and item.id in {
+            "socket", "subprocess", "threading", "ctypes", "importlib",
+            "HTTPServer", "ThreadingHTTPServer", "TCPServer",
+        }:
+            return True
+        if isinstance(item, ast.Constant) and isinstance(item.value, str):
+            text = item.value
+            if any(cue in text for cue in (
+                "--console-tcp", "--net-tcp-respond-relay", "--listen",
+                "http.server", "socket", "VMRunner",
+            )):
+                return True
+    return False
+
+
+def shallow_ast_walk(node):
+    """Yield an AST slice without entering function or class bodies."""
+    yield node
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return
+    for child in ast.iter_child_nodes(node):
+        yield from shallow_ast_walk(child)
+
+
+def shallow_nodes(nodes):
+    for node in nodes:
+        yield from shallow_ast_walk(node)
+
+
+def names_in_static_slice(nodes):
+    names = set()
+    calls = []
+    for node in nodes:
+        for item in shallow_ast_walk(node):
+            if isinstance(item, ast.Name):
+                names.add(item.id)
+            elif isinstance(item, ast.Call):
+                calls.append(item)
+    return names, calls
+
+
+class PythonOpacityAnalyzer:
+    """Classify unsupported listener-capable Python execution.
+
+    This pass is deliberately conservative at operation boundaries rather
+    than trying to be a Python interpreter. It tracks which user functions
+    are referenced from module execution, then names the unsupported ways a
+    listener or child argv can cross an indirect boundary. A negative here
+    is meaningful only for the canonical subset; a positive is opacity.
+    """
+
+    def __init__(self, spec, line_base):
+        self.spec = spec
+        self.line_base = line_base
+        self.reasons = []
+
+    def analyze(self, source):
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            return []
+        functions = {}
+        classes = {}
+        aliases = {}
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name not in functions:
+                functions[node.name] = node
+            elif isinstance(node, ast.ClassDef) and node.name not in classes:
+                classes[node.name] = node
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    aliases[alias.asname or alias.name.split(".", 1)[0]] = alias.name
+            elif isinstance(node, ast.ImportFrom):
+                module = node.module or ""
+                for alias in node.names:
+                    if alias.name != "*":
+                        aliases[alias.asname or alias.name] = module + "." + alias.name if module else alias.name
+
+        def canonical_name(name):
+            parts = name.split(".")
+            base = aliases.get(parts[0])
+            if base:
+                return ".".join([base, *parts[1:]])
+            return name
+
+        reachable = set()
+        indirect = set()
+        work = list(tree.body)
+        scanned_bodies = set()
+
+        def scan_reachable_body(body):
+            key = tuple(id(item) for item in body)
+            if key in scanned_bodies:
+                return
+            scanned_bodies.add(key)
+            names, _calls = names_in_static_slice(shallow_nodes(list(body)))
+            for name in sorted(names):
+                if name in functions and name not in reachable:
+                    reachable.add(name)
+                    scan_reachable_body(functions[name].body)
+                if name in classes:
+                    indirect.add(name)
+
+        scan_reachable_body(tree.body)
+        # A function or class named anywhere in reachable execution is
+        # conservatively reachable: it can be passed as a callable even when
+        # the eventual call site is indirect.
+        for name, node in functions.items():
+            if name in reachable:
+                continue
+            root_names, _ = names_in_static_slice(shallow_nodes(list(tree.body)))
+            if name in root_names:
+                reachable.add(name)
+                scan_reachable_body(node.body)
+
+        units = list(tree.body)
+        for name in sorted(reachable):
+            units.extend(functions[name].body)
+        for name in sorted(indirect):
+            units.extend(classes[name].body)
+
+        mutated = set()
+        assignments = {}
+        subprocess_calls = []
+        subprocess_callable_aliases = set()
+        for node in units:
+            for item in ast.walk(node):
+                if not isinstance(item, ast.Assign):
+                    continue
+                value_name = canonical_name(dotted_name(item.value))
+                value_leaf = value_name.rsplit(".", 1)[-1].lower()
+                if value_leaf in SUBPROCESS_LEAVES and value_name.startswith("subprocess."):
+                    for target in item.targets:
+                        if isinstance(target, ast.Name):
+                            subprocess_callable_aliases.add(target.id)
+
+        capable_functions = {
+            name for name, node in functions.items()
+            if name in reachable and ast_involves_listener_capability(node)
+        }
+        capable_classes = {
+            name for name, node in classes.items()
+            if name in indirect and ast_involves_listener_capability(node)
+        }
+
+        for name in sorted(capable_functions):
+            node = functions[name]
+            args = node.args
+            if args.defaults or args.kw_defaults or args.vararg or args.kwarg:
+                self._reason(node, "listener-capable helper uses unsupported parameter binding")
+            for item in ast.walk(node):
+                if (isinstance(item, ast.Return) and item.value is not None
+                        and isinstance(item.value, (ast.Name, ast.Attribute, ast.Call))):
+                    if any(isinstance(child, ast.Attribute) and child.attr == "bind"
+                           for child in ast.walk(node)):
+                        self._reason(item, "listener-capable helper returns control flow or socket state")
+
+        for node in units:
+            for item in ast.walk(node):
+                if isinstance(item, ast.Assign):
+                    value_names = {child.id for child in ast.walk(item.value) if isinstance(child, ast.Name)}
+                    for target in item.targets:
+                        if isinstance(target, ast.Name):
+                            assignments[target.id] = value_names
+                elif isinstance(item, ast.AugAssign) and isinstance(item.target, ast.Name):
+                    mutated.add(item.target.id)
+                elif isinstance(item, ast.Call):
+                    leaf = dotted_name(item.func).rsplit(".", 1)[-1].lower()
+                    if (isinstance(item.func, ast.Attribute)
+                            and item.func.attr in MUTATING_LIST_METHODS
+                            and isinstance(item.func.value, ast.Name)):
+                        mutated.add(item.func.value.id)
+                    raw_name = dotted_name(item.func)
+                    if leaf in SUBPROCESS_LEAVES or raw_name in subprocess_callable_aliases:
+                        subprocess_calls.append(item)
+                    if raw_name in subprocess_callable_aliases:
+                        self._reason(item, "indirect child-process callable is outside the canonical subprocess model")
+
+                    full_name = canonical_name(raw_name)
+                    if full_name in {"os.system", "system", "os.popen", "popen"}:
+                        self._reason(item, "os shell execution is outside the canonical subprocess model")
+                    leaf_lower = full_name.rsplit(".", 1)[-1].lower()
+                    if (full_name in {"exec", "eval", "compile", "__import__", "importlib.import_module"}
+                            or full_name.endswith(".exec")):
+                        self._reason(item, "dynamic Python code execution is opaque")
+                    if (full_name in {"multiprocessing.Process", "multiprocessing.process.Process"}
+                            or (full_name.startswith(("os.", "posix."))
+                                and leaf_lower.startswith(("fork", "spawn", "exec")))):
+                        self._reason(item, "non-subprocess process execution crosses an opaque listener boundary")
+                    if full_name in {"asyncio.start_server", "asyncio.loop.create_server", "socketserver.UDPServer"}:
+                        self._reason(item, "listener constructor is outside the canonical exact server model")
+                    if full_name in {"ctypes.CDLL", "ctypes.cdll.LoadLibrary", "ctypes.CDLL.LoadLibrary"}:
+                        self._reason(item, "native-code loading is outside Python listener analysis")
+                    if full_name == "getattr" and len(item.args) >= 2:
+                        attr = item.args[1].value if isinstance(item.args[1], ast.Constant) else None
+                        if attr in SUBPROCESS_LEAVES or attr in {"system", "popen", "Thread", "HTTPServer", "TCPServer"}:
+                            self._reason(item, "reflective listener or child-process lookup is opaque")
+                    if full_name in {"threading.Thread", "Thread"}:
+                        self._reason(item, "thread-target execution crosses an indirect listener boundary")
+                    if item.args and any(isinstance(arg, ast.Starred) for arg in item.args):
+                        target_name = full_name.rsplit(".", 1)[-1]
+                        if target_name in capable_functions or capable_functions:
+                            self._reason(item, "starred call arguments make listener helper binding opaque")
+                    if any(keyword.arg is None for keyword in item.keywords):
+                        self._reason(item, "** keyword expansion makes listener helper binding opaque")
+                    callee = full_name.rsplit(".", 1)[-1]
+                    if callee in capable_classes:
+                        self._reason(item, "listener-capable constructor hides socket flow in object state")
+
+                    if leaf in SUBPROCESS_LEAVES and item.args:
+                        command_texts = [
+                            child.value for child in ast.walk(item.args[0])
+                            if isinstance(child, ast.Constant) and isinstance(child.value, str)
+                        ]
+                        if any(text in {"-c", "-m"} or "http.server" in text for text in command_texts):
+                            self._reason(item, "python -c/-m child execution is opaque")
+
+        def assignment_dependencies(name, seen=None):
+            if seen is None:
+                seen = set()
+            if name in seen:
+                return set()
+            seen.add(name)
+            deps = set(assignments.get(name, set()))
+            for dep in list(deps):
+                deps.update(assignment_dependencies(dep, seen))
+            return deps
+
+        for call in subprocess_calls:
+            if not call.args:
+                continue
+            argv_names = {item.id for item in ast.walk(call.args[0]) if isinstance(item, ast.Name)}
+            expanded = set(argv_names)
+            for name in list(argv_names):
+                expanded.update(assignment_dependencies(name))
+            if expanded & mutated:
+                self._reason(call, "mutated child argv is outside the canonical static argv model")
+
+        if not self.reasons:
+            return []
+        fingerprint = python_fingerprint(source)
+        line = min(line for line, _reason in self.reasons)
+        detail = "; ".join(sorted({reason for _line, reason in self.reasons}))
+        return [Opacity(self.spec, OPAQUE_PYTHON_KIND, line, detail, fingerprint)]
+
+    def _reason(self, node, reason):
+        self.reasons.append((self.line_base + getattr(node, "lineno", 0), reason))
+
+
 class PythonScanner:
     """Small execution-oriented static scanner for host Python in one spec."""
 
-    def __init__(self, spec, server_files=None, collect_leases=False, depth=0):
+    def __init__(self, spec, server_files=None, collect_leases=False, depth=0, event_order=None):
         self.spec = spec
         self.server_files = server_files if server_files is not None else {}
         self.collect_leases = collect_leases
         self.depth = depth
+        self.event_order = event_order if event_order is not None else [0]
         self.usages = []
-        self.leases = set()
+        self.leases = {}
         self.socket_binds = []
-        self.socket_listens = set()
+        self.socket_listens = {}
         self._reported_socket_binds = set()
+        self.opacities = []
+        self.lease_taint = 0
+        self.unit_source = ""
 
     def scan(self, source, line_base, argv_values=None):
         try:
@@ -1064,21 +1459,56 @@ class PythonScanner:
         except SyntaxError as error:
             raise ScanError("%s:%d: unsupported Python in vgate hook: %s"
                             % (self.spec, line_base, error))
-        env = {"__name__": "__main__"}
+        self.unit_source = source
+        self.opacities.extend(PythonOpacityAnalyzer(self.spec, line_base).analyze(source))
+        env = {"__name__": "__main__", "__import_aliases__": {}}
         if argv_values is not None:
-            env["__spec_lint_sys_argv__"] = tuple(argv_values)
+            argv = tuple(argv_values)
+            env["__spec_lint_sys_argv__"] = argv
+            parsed = {}
+            for index, value in enumerate(argv):
+                if value == "--port" and index + 1 < len(argv):
+                    port = fixed_port(argv[index + 1])
+                    if port is not None:
+                        parsed["port"] = port
+                elif isinstance(value, str) and value.startswith("--port="):
+                    port = fixed_port(value.split("=", 1)[1])
+                    if port is not None:
+                        parsed["port"] = port
+            env["__spec_lint_parsed_args__"] = ParsedArgsValue(parsed)
         self._exec_body(tree.body, env, line_base)
         self._finish_socket_listeners(line_base)
 
+    def _mark_opaque(self, node, line_base, reason):
+        fingerprint = python_fingerprint(self.unit_source)
+        line = line_base + getattr(node, "lineno", 0)
+        if any(item.line == line and item.detail == reason and item.fingerprint == fingerprint
+               for item in self.opacities):
+            return
+        self.opacities.append(Opacity(self.spec, OPAQUE_PYTHON_KIND, line, reason, fingerprint))
+
+    def _add_lease(self, port):
+        if self.collect_leases and self.lease_taint == 0:
+            order = self.event_order[0]
+            if port not in self.leases or order < self.leases[port]:
+                self.leases[port] = order
+
+    def _merge_leases(self, leases):
+        for port, order in leases.items():
+            if port not in self.leases or order < self.leases[port]:
+                self.leases[port] = order
+
     def _finish_socket_listeners(self, line_base):
-        for key, port, node, evidence in self.socket_binds:
-            if key not in self.socket_listens:
+        for key, port, node, evidence, bind_order in self.socket_binds:
+            listen_order = self.socket_listens.get(key)
+            if listen_order is None:
                 continue
             marker = (key, port, getattr(node, "lineno", 0))
             if marker in self._reported_socket_binds:
                 continue
             self._reported_socket_binds.add(marker)
-            self._record_usage(port, SOURCE_SETUP, node, line_base, evidence)
+            self._record_usage(port, SOURCE_SETUP, node, line_base, evidence,
+                               max(bind_order, listen_order))
 
     def _exec_body(self, body, env, line_base):
         for node in body:
@@ -1126,14 +1556,22 @@ class PythonScanner:
             else:
                 loop_env = dict(env)
                 bind_target(node.target, UNKNOWN, loop_env)
-                self._exec_body(node.body, loop_env, line_base)
+                self.lease_taint += 1
+                try:
+                    self._exec_body(node.body, loop_env, line_base)
+                finally:
+                    self.lease_taint -= 1
             self._exec_body(node.orelse, dict(env), line_base)
             invalidate_bindings(env, node.body)
             return True
         if isinstance(node, ast.While):
             test = eval_const(node.test, env)
             if test is not False:
-                self._exec_body(node.body, dict(env), line_base)
+                self.lease_taint += 1
+                try:
+                    self._exec_body(node.body, dict(env), line_base)
+                finally:
+                    self.lease_taint -= 1
             self._exec_body(node.orelse, dict(env), line_base)
             invalidate_bindings(env, node.body)
             return True
@@ -1146,8 +1584,12 @@ class PythonScanner:
                 return self._exec_body(node.orelse, env, line_base)
             body_env = dict(env)
             else_env = dict(env)
-            self._exec_body(node.body, body_env, line_base)
-            self._exec_body(node.orelse, else_env, line_base)
+            self.lease_taint += 1
+            try:
+                self._exec_body(node.body, body_env, line_base)
+                self._exec_body(node.orelse, else_env, line_base)
+            finally:
+                self.lease_taint -= 1
             invalidate_bindings(env, node.body)
             invalidate_bindings(env, node.orelse)
             return True
@@ -1162,11 +1604,15 @@ class PythonScanner:
             self._exec_body(node.body, dict(env), line_base)
             return True
         if isinstance(node, ast.Try):
-            self._exec_body(node.body, dict(env), line_base)
-            for handler in node.handlers:
-                self._exec_body(handler.body, dict(env), line_base)
-            self._exec_body(node.orelse, dict(env), line_base)
-            self._exec_body(node.finalbody, dict(env), line_base)
+            self.lease_taint += 1
+            try:
+                self._exec_body(node.body, dict(env), line_base)
+                for handler in node.handlers:
+                    self._exec_body(handler.body, dict(env), line_base)
+                self._exec_body(node.orelse, dict(env), line_base)
+                self._exec_body(node.finalbody, dict(env), line_base)
+            finally:
+                self.lease_taint -= 1
             return True
         if isinstance(node, ast.With):
             for item in node.items:
@@ -1178,9 +1624,33 @@ class PythonScanner:
                             and item.context_expr.args):
                         value = OpenFileValue(item.context_expr.args[0])
                     bind_target(item.optional_vars, value, env)
-            self._exec_body(node.body, env, line_base)
+            self.lease_taint += 1
+            try:
+                self._exec_body(node.body, env, line_base)
+            finally:
+                self.lease_taint -= 1
             return True
-        if isinstance(node, (ast.Import, ast.ImportFrom, ast.Pass, ast.Break, ast.Continue, ast.Global, ast.Nonlocal)):
+        if isinstance(node, ast.Import):
+            aliases = env.setdefault("__import_aliases__", {})
+            for alias in node.names:
+                key = alias.asname or alias.name.split(".", 1)[0]
+                aliases[key] = alias.name
+                if alias.name == "port_guard":
+                    env["__port_guard_import_valid__"] = bool(env.get("__port_guard_path_ok__"))
+            return True
+        if isinstance(node, ast.ImportFrom):
+            aliases = env.setdefault("__import_aliases__", {})
+            module = node.module or ""
+            for alias in node.names:
+                if alias.name == "*":
+                    env["__star_import__"] = True
+                    continue
+                key = alias.asname or alias.name
+                aliases[key] = module + "." + alias.name if module else alias.name
+                if module == "port_guard":
+                    env["__port_guard_import_valid__"] = bool(env.get("__port_guard_path_ok__"))
+            return True
+        if isinstance(node, (ast.Pass, ast.Break, ast.Continue, ast.Global, ast.Nonlocal)):
             return True
         if isinstance(node, (ast.Return, ast.Raise)):
             if isinstance(node, ast.Return) and node.value is not None:
@@ -1207,22 +1677,38 @@ class PythonScanner:
         for child in ast.iter_child_nodes(expr):
             self._exec_expr(child, env, line_base)
 
-    def _record_usage(self, port, source, node, line_base, evidence):
+    def _record_usage(self, port, source, node, line_base, evidence, order=None):
         if port is None:
             return
+        if order is None:
+            order = self.event_order[0]
         self.usages.append(Usage(self.spec, port, source,
-                                 line_base + getattr(node, "lineno", 0), evidence))
+                                 line_base + getattr(node, "lineno", 0), evidence, order))
 
     def _execute_call(self, node, env, line_base):
-        func = dotted_name(node.func)
+        self.event_order[0] += 1
+        func = canonical_dotted_name(node.func, env)
         function = eval_const(node.func, env)
         if isinstance(function, FunctionValue):
             self._call_function(function, node, env, line_base)
             return
 
+        if func in {"sys.path.insert", "sys.path.append"}:
+            path_arg = node.args[1] if func.endswith("insert") and len(node.args) > 1 else (node.args[0] if node.args else None)
+            if path_arg is not None:
+                inserted = eval_const(path_arg, env)
+                if isinstance(inserted, str) and inserted.replace("./", "", 1).strip("/") == "tools/lib":
+                    env["__port_guard_path_ok__"] = True
+
         self._register_generated_write(node, env)
 
-        if self.collect_leases and func.endswith("reap_or_refuse"):
+        if (isinstance(node.func, ast.Attribute)
+                and node.func.attr in {"append", "extend", "insert"}
+                and isinstance(node.func.value, ast.Name)):
+            env.setdefault("__mutated_names__", set()).add(node.func.value.id)
+
+        if (self.collect_leases and func == "port_guard.reap_or_refuse"
+                and env.get("__port_guard_import_valid__")):
             port = None
             if node.args:
                 port = fixed_port(eval_const(node.args[0], env))
@@ -1230,18 +1716,23 @@ class PythonScanner:
                 if keyword.arg == "port":
                     port = fixed_port(eval_const(keyword.value, env))
             if port is not None:
-                self.leases.add(port)
+                self._add_lease(port)
 
         leaf = subprocess_name(func)
         if leaf and (func.startswith("subprocess.") or "." not in func):
             self._handle_subprocess(node, env, line_base)
 
-        listener_call = (
-            func.endswith("HTTPServer") or func.endswith("TCPServer")
-            or func in {"socket.create_server", "create_server"}
-        )
+        listener_call = func in {
+            "http.server.HTTPServer", "http.server.ThreadingHTTPServer",
+            "socketserver.TCPServer", "socketserver.ThreadingTCPServer",
+            "socket.create_server", "create_server",
+        }
         if listener_call and node.args:
-            port = self._address_tuple_port(node.args[0], env)
+            raw_port = self._address_tuple_port_raw(node.args[0], env)
+            port = fixed_port(raw_port)
+            if raw_port is UNKNOWN:
+                self._mark_opaque(node, line_base,
+                                  "server constructor listener port is not statically known")
             self._record_usage(port, SOURCE_SETUP, node, line_base,
                                "%s fixed host listener" % func)
 
@@ -1254,11 +1745,15 @@ class PythonScanner:
                 key = ("name", dotted_name(node.func.value) or ast.dump(node.func.value))
             if method == "bind" and node.args:
                 kind = sock.kind if isinstance(sock, SocketValue) else "unknown"
-                port = self._address_tuple_port(node.args[0], env)
+                raw_port = self._address_tuple_port_raw(node.args[0], env)
+                port = fixed_port(raw_port)
                 if kind != "udp":
-                    self.socket_binds.append((key, port, node, "bind fixed host listener"))
+                    if raw_port is UNKNOWN or kind == "unknown":
+                        self._mark_opaque(node, line_base,
+                                          "socket bind port or socket type is not statically known")
+                    self.socket_binds.append((key, port, node, "bind fixed host listener", self.event_order[0]))
             elif method == "listen":
-                self.socket_listens.add(key)
+                self.socket_listens[key] = self.event_order[0]
 
         if func == "exec" and node.args:
             source = eval_const(node.args[0], env)
@@ -1274,10 +1769,11 @@ class PythonScanner:
             return
         child = PythonScanner(self.spec, self.server_files,
                               collect_leases=self.collect_leases,
-                              depth=self.depth + 1)
+                              depth=self.depth + 1, event_order=self.event_order)
         child.scan(source, line_base, env.get("__spec_lint_sys_argv__"))
         self.usages.extend(child.usages)
-        self.leases.update(child.leases)
+        self._merge_leases(child.leases)
+        self.opacities.extend(child.opacities)
 
     def _call_function(self, function, node, env, line_base):
         if self.depth >= 6:
@@ -1296,24 +1792,30 @@ class PythonScanner:
         child_depth = self.depth + 1
         scanner = PythonScanner(self.spec, self.server_files,
                                 collect_leases=self.collect_leases,
-                                depth=child_depth)
+                                depth=child_depth, event_order=self.event_order)
         scanner.socket_binds = self.socket_binds
         scanner.socket_listens = self.socket_listens
         scanner._reported_socket_binds = self._reported_socket_binds
+        scanner.lease_taint = self.lease_taint
+        scanner.unit_source = self.unit_source
         if isinstance(definition, ast.Lambda):
             scanner._exec_expr(definition.body, call_env, line_base)
         else:
             scanner._exec_body(definition.body, call_env, line_base)
         self.usages.extend(scanner.usages)
-        self.leases.update(scanner.leases)
+        self._merge_leases(scanner.leases)
+        self.opacities.extend(scanner.opacities)
 
-    def _address_tuple_port(self, expr, env):
+    def _address_tuple_port_raw(self, expr, env):
         if isinstance(expr, (ast.Tuple, ast.List)) and len(expr.elts) >= 2:
-            return fixed_port(eval_const(expr.elts[1], env))
+            return eval_const(expr.elts[1], env)
         value = eval_const(expr, env)
         if isinstance(value, (tuple, list)) and len(value) >= 2:
-            return fixed_port(value[1])
-        return None
+            return value[1]
+        return UNKNOWN
+
+    def _address_tuple_port(self, expr, env):
+        return fixed_port(self._address_tuple_port_raw(expr, env))
 
     def _register_generated_write(self, node, env):
         if not isinstance(node.func, ast.Attribute) or not node.args:
@@ -1357,35 +1859,48 @@ class PythonScanner:
                                 % (self.spec, line_base + getattr(node, "lineno", 0), error))
             parts = [ArgvPart(word, None, "$" in word or "`" in word) for word in words]
         else:
+            if (isinstance(command_expr, ast.Name)
+                    and command_expr.id in env.get("__mutated_names__", set())):
+                self._mark_opaque(node, line_base,
+                                  "mutated child argv is outside the canonical static argv model")
+                return
             parts = argv_parts(command_expr, env)
         if not parts:
             return
-        enforced = enforced_subprocess(dotted_name(node.func), node, env)
+        enforced = enforced_subprocess(canonical_dotted_name(node.func, env), node, env)
         if self.collect_leases and enforced:
             self._scan_port_guard_lease(parts, env)
         self._scan_executed_argv(parts, env, node, line_base)
 
     def _scan_port_guard_lease(self, parts, env):
+        values = [argv_text(part) for part in parts]
+        if any(value in {"||", "|", ";", "&", "&&"} for value in values if isinstance(value, str)):
+            return
+        guard_path = "tools/lib/port_guard.py"
+        guard_abs = str(ROOT / guard_path)
         for index, part in enumerate(parts):
-            basename = argv_basename(part, env)
-            mentions_guard = basename == "port_guard.py"
-            if not mentions_guard and part.expr is not None:
-                mentions_guard = expr_mentions_text(part.expr, "port_guard.py", env)
+            text = argv_text(part)
+            if not isinstance(text, str):
+                continue
+            normalized = text.replace("\\", "/")
+            if normalized.startswith("./"):
+                normalized = normalized[2:]
+            mentions_guard = normalized in {guard_path, guard_abs}
             if not mentions_guard or index == 0 or not is_python_argv(parts[0]):
                 continue
             if index + 1 >= len(parts):
                 continue
             port = fixed_port(parts[index + 1].value)
             if port is not None:
-                self.leases.add(port)
+                self._add_lease(port)
             return
 
     def _target_port(self, target, source, flag, node, line_base):
         text = argv_text(target)
         if text is None or target.dynamic:
-            raise ScanError(
-                "%s:%d: %s port is not statically known in executed argv"
-                % (self.spec, line_base + getattr(node, "lineno", 0), flag))
+            self._mark_opaque(node, line_base,
+                              "%s port is not statically known in executed argv" % flag)
+            return None
         return host_token_port(text, source)
 
 
@@ -1407,6 +1922,8 @@ class PythonScanner:
         if signature is not None:
             self.server_files[resolved.name] = ServerFile(source, signature)
 
+    KNOWN_NONLISTENER_BASENAMES = {"echo", "printf", "cat", "true", "false"}
+
     def _scan_executed_argv(self, parts, env, node, line_base):
         values = [argv_text(part) for part in parts]
         server_entries = []
@@ -1422,9 +1939,22 @@ class PythonScanner:
             if basename in self.server_files:
                 server_entries.append((index, basename, self.server_files[basename]))
 
-        runner = any((argv_basename(part, env) or "").startswith("VMRunner") for part in parts)
+        peer_watch = (
+            len(parts) > 3 and is_python_argv(parts[0])
+            and argv_basename(parts[1], env) == "peer_watch.py"
+        )
+        executable_index = 3 if peer_watch else 0
+        executable_base = argv_basename(parts[executable_index], env) if executable_index < len(parts) else None
+        known_nonlistener = executable_base in self.KNOWN_NONLISTENER_BASENAMES
+        runner = peer_watch or any(
+            (argv_basename(part, env) or "").startswith("VMRunner") for part in parts
+        )
+        runner_flag_seen = False
         for index, value in enumerate(values):
-            if not runner or value not in {"--console-tcp", "--net-tcp-respond-relay"}:
+            if value not in {"--console-tcp", "--net-tcp-respond-relay"}:
+                continue
+            runner_flag_seen = True
+            if not runner or known_nonlistener:
                 continue
             if index + 1 >= len(values):
                 continue
@@ -1432,16 +1962,32 @@ class PythonScanner:
             port = self._target_port(parts[index + 1], source, value, node, line_base)
             self._record_usage(port, source, node, line_base,
                                "%s %s" % (value, values[index + 1]))
+        if runner_flag_seen and not runner and not known_nonlistener:
+            self._mark_opaque(node, line_base,
+                              "runner-specific listener flags appear in an unsupported executable invocation")
 
         serverish = any(entry[2].signature.port_flag for entry in server_entries)
+        listen_serverish = serverish or (isinstance(executable_base, str) and executable_base.startswith("flintd"))
         for index, value in enumerate(values):
             if value == "--listen":
                 if index + 1 >= len(values):
+                    continue
+                if known_nonlistener:
+                    continue
+                if not listen_serverish:
+                    self._mark_opaque(node, line_base,
+                                      "--listen appears in argv whose executable is not a canonical server")
                     continue
                 port = self._target_port(parts[index + 1], SOURCE_SETUP, value, node, line_base)
                 self._record_usage(port, SOURCE_SETUP, node, line_base,
                                    "--listen %s" % values[index + 1])
             elif isinstance(value, str) and value.startswith("--listen="):
+                if known_nonlistener:
+                    continue
+                if not listen_serverish:
+                    self._mark_opaque(node, line_base,
+                                      "--listen appears in argv whose executable is not a canonical server")
+                    continue
                 port = host_token_port(value.split("=", 1)[1], SOURCE_SETUP)
                 self._record_usage(port, SOURCE_SETUP, node, line_base, value)
             elif serverish and value == "--port":
@@ -1449,9 +1995,9 @@ class PythonScanner:
                     continue
                 port_text = values[index + 1]
                 if port_text is None or parts[index + 1].dynamic:
-                    raise ScanError(
-                        "%s:%d: --port value is not statically known in executed server argv"
-                        % (self.spec, line_base + getattr(node, "lineno", 0)))
+                    self._mark_opaque(node, line_base,
+                                      "--port value is not statically known in executed server argv")
+                    continue
                 self._record_usage(fixed_port(port_text), SOURCE_SETUP, node, line_base,
                                    "--port %s" % port_text)
             elif serverish and isinstance(value, str) and value.startswith("--port="):
@@ -1466,9 +2012,9 @@ class PythonScanner:
                 target = parts[arg_index]
                 text = argv_text(target)
                 if text is None or target.dynamic:
-                    raise ScanError(
-                        "%s:%d: %s sys.argv[%d] listener port is not statically known"
-                        % (self.spec, line_base + getattr(node, "lineno", 0), basename, position))
+                    self._mark_opaque(node, line_base,
+                                      "%s sys.argv[%d] listener port is not statically known" % (basename, position))
+                    continue
                 self._record_usage(fixed_port(text), SOURCE_SETUP, node, line_base,
                                    "%s sys.argv[%d] listener port" % (basename, position))
             self._scan_server_file(server, parts[script_index:], node, line_base)
@@ -1479,18 +2025,20 @@ class PythonScanner:
         argv_values = [part.value for part in parts]
         child = PythonScanner(self.spec, self.server_files,
                               collect_leases=self.collect_leases,
-                              depth=self.depth + 1)
+                              depth=self.depth + 1, event_order=self.event_order)
         child.scan(server.source, line_base, argv_values)
         self.usages.extend(child.usages)
-        self.leases.update(child.leases)
+        self._merge_leases(child.leases)
+        self.opacities.extend(child.opacities)
 
 
 def scan_spec(path):
     path = Path(path)
     spec = path.name[:-5] if path.name.endswith(".spec") else path.stem
     commands, heredocs = parse_spec(path)
-    usages = scan_dsl(spec, commands)
-    leases = set()
+    usages, opacities = scan_dsl(spec, commands)
+    leases = {}
+    event_order = [0]
 
     server_files = {}
     for heredoc in heredocs:
@@ -1503,21 +2051,49 @@ def scan_spec(path):
     for heredoc in heredocs:
         if heredoc.kind not in {"setup", "assert"}:
             continue
+        if heredoc.expands:
+            opacities.append(Opacity(
+                spec, OPAQUE_PYTHON_KIND, heredoc.opener_line,
+                "unquoted heredoc expansion makes Python execution text dynamic",
+                fingerprint_text("python-unit", heredoc.name + "\0" + python_fingerprint(heredoc.body)),
+            ))
+            continue
         scanner = PythonScanner(
             spec,
             server_files=server_files,
-            collect_leases=heredoc.kind == "setup",
+            collect_leases=heredoc.kind == "setup", event_order=event_order,
         )
         scanner.scan(heredoc.body, heredoc.opener_line)
         usages.extend(scanner.usages)
-        leases.update(scanner.leases)
+        for port, order in scanner.leases.items():
+            if port not in leases or order < leases[port]:
+                leases[port] = order
+        for opacity in scanner.opacities:
+            opacities.append(Opacity(
+                opacity.spec, opacity.kind, opacity.line, opacity.detail,
+                fingerprint_text("python-unit", heredoc.name + "\0" + opacity.fingerprint),
+            ))
+
+    merged_opacities = {}
+    for opacity in opacities:
+        key = (opacity.kind, opacity.fingerprint)
+        if key not in merged_opacities:
+            merged_opacities[key] = opacity
+            continue
+        current = merged_opacities[key]
+        details = sorted(set(current.detail.split("; ") + opacity.detail.split("; ")))
+        merged_opacities[key] = Opacity(
+            opacity.spec, opacity.kind, min(current.line, opacity.line),
+            "; ".join(details), opacity.fingerprint,
+        )
+    opacities = list(merged_opacities.values())
 
     primary = {}
     for usage in usages:
         key = (usage.port, usage.source)
         if key not in primary or usage.line < primary[key].line:
             primary[key] = usage
-    return SpecScan(list(primary.values()), leases)
+    return SpecScan(list(primary.values()), leases, opacities)
 
 
 def primary_usages(scan):
@@ -1540,14 +2116,18 @@ def scan_fleet(spec_dir):
         scan = scans[spec]
         primary = primary_usages(scan)
         for port in sorted(primary):
-            if port in scan.leases:
-                continue
             usage = primary[port]
+            lease_order = scan.leases.get(port)
+            if lease_order is not None and lease_order < usage.order:
+                continue
             kind = UNLEASED_KIND_PREFIX + usage.source
+            if lease_order is None:
+                detail = "fixed host listener (%s) has no port_guard lease: %s"
+            else:
+                detail = "fixed host listener (%s) starts before its port_guard lease: %s"
             findings.append(Finding(
                 spec, port, kind, usage.line,
-                "fixed host listener (%s) has no port_guard lease: %s"
-                % (usage.source, usage.evidence),
+                detail % (usage.source, usage.evidence),
             ))
 
     ports = {}
@@ -1565,7 +2145,14 @@ def scan_fleet(spec_dir):
                 spec, port, DUPLICATE_KIND, usage.line,
                 "fixed host listener port also used by %s" % ", ".join(others),
             ))
-    return sorted(findings, key=lambda item: item.key), scans
+    for spec in sorted(scans):
+        for opacity in scans[spec].opacities or []:
+            findings.append(Finding(
+                spec, OPAQUE_PORT, opacity.kind, opacity.line,
+                opacity.detail, opacity.fingerprint,
+            ))
+    unique = {finding.key: finding for finding in findings}
+    return sorted(unique.values(), key=lambda item: item.key), scans
 
 
 def read_baseline(path):
@@ -1582,32 +2169,48 @@ def read_baseline(path):
         fields = line.split("\t")
         if not saw_header:
             saw_header = True
-            if fields[:3] == ["spec", "port", "kind"]:
+            if fields == ["spec", "port", "kind", "reason", "fingerprint"]:
                 continue
-        if len(fields) < 3:
-            raise ValueError("%s:%d: baseline row has fewer than spec/port/kind fields" % (path, lineno))
-        spec, port_text, kind = fields[:3]
-        port = fixed_port(port_text)
-        if not spec or port is None or kind not in BASELINE_KINDS:
+            raise ValueError(
+                "%s:%d: baseline must use schema v2 header spec/port/kind/reason/fingerprint"
+                % (path, lineno))
+        if len(fields) != 5:
+            raise ValueError("%s:%d: baseline row must have exactly five schema-v2 fields" % (path, lineno))
+        spec, port_text, kind, reason, fingerprint = fields
+        if kind in OPAQUE_KINDS:
+            if port_text != "0":
+                raise ValueError("%s:%d: opaque baseline row must use port 0" % (path, lineno))
+            port = 0
+            if not re.fullmatch(r"[0-9a-f]{16,64}", fingerprint):
+                raise ValueError("%s:%d: opaque baseline row has no content fingerprint" % (path, lineno))
+        elif kind in EXACT_BASELINE_KINDS:
+            port = fixed_port(port_text)
+            if fingerprint != NO_FINGERPRINT:
+                raise ValueError("%s:%d: exact baseline row fingerprint must be '-'" % (path, lineno))
+        else:
+            port = None
+        if not spec or port is None:
             raise ValueError("%s:%d: malformed baseline key %r/%r/%r" % (path, lineno, spec, port_text, kind))
-        if len(fields) < 4 or not fields[3].strip():
+        if not reason.strip():
             raise ValueError("%s:%d: baseline row has no stated reason" % (path, lineno))
-        key = (spec, port, kind)
+        key = (spec, port, kind, fingerprint)
         if key in rows:
             raise ValueError("%s:%d: duplicate baseline key %s/%d/%s" % (path, lineno, spec, port, kind))
-        rows[key] = fields[3] if len(fields) > 3 else ""
+        rows[key] = reason
     return rows
 
 
 def baseline_rows(findings):
     rows = []
     for finding in sorted(findings, key=lambda item: item.key):
-        rows.append("%s\t%d\t%s\t%s" % (
-            finding.spec, finding.port, finding.kind,
-            "pre-M226d fixed host listener; migrate this lane to port_guard",
+        if finding.kind in OPAQUE_KINDS:
+            reason = "pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes"
+        else:
+            reason = "pre-M226d fixed host listener; migrate this lane to port_guard"
+        rows.append("%s\t%d\t%s\t%s\t%s" % (
+            finding.spec, finding.port, finding.kind, reason, finding.fingerprint,
         ))
     return rows
-
 
 def build_arg_parser():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -1636,7 +2239,7 @@ def main(argv=None):
         return 2
 
     if args.print_baseline:
-        print("spec\tport\tkind\treason")
+        print("spec\tport\tkind\treason\tfingerprint")
         for row in baseline_rows(findings):
             print(row)
         return 0
@@ -1648,19 +2251,25 @@ def main(argv=None):
         return 2
 
     baseline_keys = set(baseline)
+    finding_keys = {finding.key for finding in findings}
     new = [finding for finding in findings if finding.key not in baseline_keys]
+    stale = sorted(baseline_keys - finding_keys)
     spec_count = len(list(spec_dir.glob('*.spec')))
-    print("spec-lint: %d spec(s); %d finding(s), %d baseline entries, %d new"
-          % (spec_count, len(findings), len(baseline), len(new)))
+    print("spec-lint: %d spec(s); %d finding(s), %d baseline entries, %d new, %d stale"
+          % (spec_count, len(findings), len(baseline), len(new), len(stale)))
     for finding in new:
-        print("spec-lint: NEW %s %s port=%d line=%d — %s"
+        print("spec-lint: NEW %s %s port=%d line=%d fingerprint=%s — %s"
               % (finding.spec, finding.kind, finding.port,
-                 finding.line, finding.detail))
-    if not new:
-        print("spec-lint: OK — no fixed host-listener finding outside the baseline")
+                 finding.line, finding.fingerprint, finding.detail))
+    for spec, port, kind, fingerprint in stale:
+        print("spec-lint: STALE %s %s port=%d fingerprint=%s — baseline row no longer matches a finding"
+              % (spec, kind, port, fingerprint))
+    if not new and not stale:
+        print("spec-lint: OK — no fixed host-listener or opacity finding outside the baseline")
         return 0
     print("spec-lint: FAIL — lease the lane through tools/lib/port_guard.py, "
-          "choose a fresh port, or extend spec-lint-baseline.tsv with a stated reason")
+          "choose a fresh port, rewrite opaque execution canonically, or extend "
+          "spec-lint-baseline.tsv with a stated reason; remove stale rows")
     return 1
 
 
