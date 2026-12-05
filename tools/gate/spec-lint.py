@@ -40,8 +40,9 @@ loud ScanError.
 A lease suppresses an exact lane only when the scanner proves that the real
 `tools/lib/port_guard.py` CLI or in-process API is executed with failure
 enforcement preserved (`check_call`/`check_output`, `run(..., check=true)`,
-or `reap_or_refuse` raising out of the hook). Lease-shaped data, unchecked
-spawns, wrong paths/modules, dead branches, and shell spellings such as
+or `reap_or_refuse` raising out of the hook), and when that lease is
+ordered before the listener starts. Lease-shaped data, unchecked spawns,
+wrong paths/modules, dead branches, late leases, and shell spellings such as
 `|| true` never suppress a lane.
 
 The ratchet uses baseline schema v2: `(spec, port, kind, fingerprint)`, with
