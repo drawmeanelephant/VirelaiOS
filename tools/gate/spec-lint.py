@@ -18,6 +18,17 @@ by host Python fixtures (directly, through HTTPServer/TCPServer, or through
 a spawned fixture whose port is a sys.argv/--port argument) are setup
 listeners. Port 0 and non-constant ports are not fixed lanes.
 
+The shell scan tokenizes the spec as shell rather than matching text:
+quoting (including ANSI-C quoting), indentation, line continuations and
+trailing comments follow bash spelling. A host-listener flag whose port is
+produced by shell expansion is rejected because the lint cannot prove
+whether it is fixed. The Python scan follows reachable execution: inert
+argv/listener-shaped data and uncalled functions are not evidence, while
+called helpers, generated Python servers and spawned fixture files are
+analyzed with the arguments they actually receive. A port_guard lease
+counts only when its refusal is enforced (check_call/check_output, run with
+check=True, or the in-process API, which exits the hook).
+
 The ratchet compares findings with spec-lint-baseline.tsv, keyed only on
 (spec, port, kind) so unrelated line edits do not churn it. A finding in
 the baseline is tolerated; anything outside it fails. Existing entries are
@@ -34,6 +45,7 @@ import ast
 import os
 from pathlib import Path
 import re
+import shlex
 import sys
 from dataclasses import dataclass
 
@@ -57,17 +69,21 @@ BASELINE_KINDS = {
     DUPLICATE_KIND,
 }
 
-FILE_HDOC_RE = re.compile(r"^vgate_file\s+(\S+)\s+<<'([^']+)'\s*$")
-SETUP_HDOC_RE = re.compile(r"^vgate_setup_python\s+<<'([^']+)'\s*$")
-ASSERT_HDOC_RE = re.compile(r"^vgate_assert\s+(\S+)\s+(python|snapshot)\b.*<<'([^']+)'\s*$")
-HOST_FLAG_RE = re.compile(
-    r"(?<!\S)(--console-tcp|--net-tcp-respond-relay)(?:\s+|=)"
-    r"(?:'([^']*)'|\"([^\"]*)\"|(\S+))"
-)
 LISTENER_CUE_RE = re.compile(r"\.bind\s*\(|HTTPServer|TCPServer|create_server")
-ARGV_SYS_RE = re.compile(r"sys\.argv")
 PORT_RE = re.compile(r"^[0-9]{1,5}$")
 UNKNOWN = object()
+
+
+class SysExecutable:
+    def __str__(self):
+        return sys.executable
+
+
+SYS_EXECUTABLE = SysExecutable()
+
+
+class ScanError(Exception):
+    pass
 
 
 @dataclass(frozen=True)
@@ -76,6 +92,19 @@ class Heredoc:
     name: str
     body: str
     opener_line: int
+
+
+@dataclass(frozen=True)
+class ShellToken:
+    text: str
+    dynamic: bool = False
+    operator: bool = False
+
+
+@dataclass(frozen=True)
+class ShellCommand:
+    words: tuple
+    line: int
 
 
 @dataclass(frozen=True)
@@ -106,60 +135,39 @@ class ServerSignature:
     port_flag: bool
 
 
+@dataclass(frozen=True)
+class ServerFile:
+    source: str
+    signature: ServerSignature
+
+
+@dataclass(frozen=True)
+class SocketValue:
+    kind: str
+
+
+@dataclass(frozen=True)
+class OpenFileValue:
+    path_expr: ast.AST
+
+
+@dataclass
+class FunctionValue:
+    node: ast.AST
+    env: dict
+
+
+@dataclass(frozen=True)
+class ArgvPart:
+    value: object
+    expr: ast.AST = None
+    dynamic: bool = False
+
+
 @dataclass
 class SpecScan:
     usages: list
     leases: set
-
-
-def parse_spec(path):
-    """Split one spec into logical DSL lines and heredoc bodies."""
-    raw = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
-    logical = []
-    heredocs = []
-    pending = ""
-    pending_line = None
-    i = 0
-    while i < len(raw):
-        line = raw[i]
-        lineno = i + 1
-        file_match = FILE_HDOC_RE.match(line)
-        setup_match = SETUP_HDOC_RE.match(line)
-        assert_match = ASSERT_HDOC_RE.match(line)
-        if file_match or setup_match or assert_match:
-            if file_match:
-                kind = "file"
-                name = file_match.group(1)
-                term = file_match.group(2)
-            elif setup_match:
-                kind = "setup"
-                name = "setup-%d" % len([h for h in heredocs if h.kind == "setup"])
-                term = setup_match.group(1)
-            else:
-                kind = "assert"
-                name = "assert-%s-%s" % (assert_match.group(1), assert_match.group(2))
-                term = assert_match.group(3)
-            body = []
-            i += 1
-            while i < len(raw) and raw[i].strip() != term:
-                body.append(raw[i])
-                i += 1
-            heredocs.append(Heredoc(kind, name, "\n".join(body) + "\n", lineno))
-            i += 1
-            continue
-        if line.rstrip().endswith("\\"):
-            if pending_line is None:
-                pending_line = lineno
-            pending += line.rstrip()[:-1] + " "
-        else:
-            logical.append((pending_line if pending_line is not None else lineno,
-                            pending + line))
-            pending = ""
-            pending_line = None
-        i += 1
-    if pending:
-        logical.append((pending_line or len(raw), pending))
-    return logical, heredocs
 
 
 def fixed_port(value):
@@ -187,34 +195,423 @@ def host_token_port(token, source):
     if len(parts) == 1:
         return fixed_port(parts[0])
     if len(parts) == 2:
-        # [host:]port[:secret] makes host:port and port:secret both legal.
-        # If the first half is numeric and the second is not, this is the
-        # bare-port-plus-secret spelling; otherwise it is host:port.
-        if fixed_port(parts[0]) is not None and fixed_port(parts[1]) is None:
+        # VMRunner parses a numeric first field as port:secret; only a
+        # non-numeric first field makes the second field host:port.
+        if fixed_port(parts[0]) is not None:
             return fixed_port(parts[0])
         return fixed_port(parts[1])
     return fixed_port(parts[1])
 
 
-def scan_dsl(spec, logical):
-    usages = []
-    for line_no, line in logical:
-        if not (line.startswith("vgate_run ") or line.startswith("vgate_checkpoint ")):
+def ansi_c_unescape(text):
+    out = []
+    i = 0
+    escapes = {
+        "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b",
+        "f": "\f", "n": "\n", "r": "\r", "t": "\t",
+        "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?",
+    }
+    while i < len(text):
+        if text[i] != "\\":
+            out.append(text[i])
+            i += 1
             continue
-        for match in HOST_FLAG_RE.finditer(line):
-            flag = match.group(1)
-            token = next(group for group in match.groups()[1:] if group is not None)
+        i += 1
+        if i >= len(text):
+            out.append("\\")
+            break
+        c = text[i]
+        i += 1
+        if c in escapes:
+            out.append(escapes[c])
+        elif c == "x":
+            digits = ""
+            while i < len(text) and len(digits) < 2 and text[i] in "0123456789abcdefABCDEF":
+                digits += text[i]
+                i += 1
+            out.append(chr(int(digits, 16)) if digits else "x")
+        elif c in ("u", "U"):
+            width = 4 if c == "u" else 8
+            digits = text[i:i + width]
+            if len(digits) == width and all(ch in "0123456789abcdefABCDEF" for ch in digits):
+                out.append(chr(int(digits, 16)))
+                i += width
+            else:
+                out.append(c)
+        elif c in "01234567":
+            digits = c
+            while i < len(text) and len(digits) < 3 and text[i] in "01234567":
+                digits += text[i]
+                i += 1
+            out.append(chr(int(digits, 8)))
+        elif c == "c" and i < len(text):
+            out.append(chr(ord(text[i].upper()) & 0x1f))
+            i += 1
+        else:
+            out.append(c)
+    return "".join(out)
+
+
+def consume_command_substitution(text, start):
+    depth = 0
+    i = start + 1
+    quote = None
+    while i < len(text):
+        c = text[i]
+        if quote == "'":
+            if c == "'":
+                quote = None
+        elif quote == '"':
+            if c == "\\":
+                i += 1
+            elif c == '"':
+                quote = None
+        else:
+            if c == "'":
+                quote = c
+            elif c == '"':
+                quote = c
+            elif c == "\\":
+                i += 1
+            elif c == "(":
+                depth += 1
+            elif c == ")":
+                depth -= 1
+                if depth == 0:
+                    return i + 1
+        i += 1
+    return len(text)
+
+
+def shell_tokenize(text, line_no, spec):
+    tokens = []
+    buf = []
+    dynamic = False
+    word_open = False
+
+    def flush():
+        nonlocal buf, dynamic, word_open
+        if word_open or buf:
+            tokens.append(ShellToken("".join(buf), dynamic, False))
+        buf = []
+        dynamic = False
+        word_open = False
+
+    def operator(op):
+        flush()
+        tokens.append(ShellToken(op, False, True))
+
+    i = 0
+    while i < len(text):
+        c = text[i]
+        if c.isspace():
+            flush()
+            i += 1
+            continue
+        if c == "#" and not word_open and not buf:
+            break
+        if c in ";&|()":
+            if c in "&|" and i + 1 < len(text) and text[i + 1] == c:
+                operator(c + c)
+                i += 2
+            else:
+                operator(c)
+                i += 1
+            continue
+        word_open = True
+        if c == "\\":
+            if i + 1 < len(text) and text[i + 1] == "\n":
+                i += 2
+            elif i + 1 < len(text):
+                buf.append(text[i + 1])
+                i += 2
+            else:
+                i += 1
+            continue
+        if c == "'":
+            end = text.find("'", i + 1)
+            if end < 0:
+                raise ScanError("%s:%d: unterminated single quote" % (spec, line_no))
+            buf.append(text[i + 1:end])
+            i = end + 1
+            continue
+        if c == '"':
+            i += 1
+            closed = False
+            while i < len(text):
+                c = text[i]
+                if c == '"':
+                    closed = True
+                    i += 1
+                    break
+                if c == "\\" and i + 1 < len(text) and text[i + 1] in '$`"\\\n':
+                    buf.append(text[i + 1])
+                    i += 2
+                    continue
+                if c in "$`":
+                    dynamic = True
+                buf.append(c)
+                i += 1
+            if not closed:
+                raise ScanError("%s:%d: unterminated double quote" % (spec, line_no))
+            continue
+        if c == "$" and i + 1 < len(text) and text[i + 1] == "'":
+            end = i + 2
+            escaped = False
+            content = []
+            closed = False
+            while end < len(text):
+                ch = text[end]
+                if escaped:
+                    content.append("\\" + ch)
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == "'":
+                    closed = True
+                    break
+                else:
+                    content.append(ch)
+                end += 1
+            if not closed:
+                raise ScanError("%s:%d: unterminated ANSI-C quote" % (spec, line_no))
+            buf.append(ansi_c_unescape("".join(content)))
+            i = end + 1
+            continue
+        if c == "$" and i + 1 < len(text) and text[i + 1] == "(":
+            end = consume_command_substitution(text, i + 1)
+            dynamic = True
+            buf.append("$()")
+            i = end
+            continue
+        if c in "$`":
+            dynamic = True
+        buf.append(c)
+        i += 1
+    flush()
+    return tokens
+
+
+def shell_commands(logical, spec):
+    commands = []
+    separators = {";", "&", "&&", "|", "||", "(", ")"}
+    control_breaks = {"then", "do", "else", "elif"}
+    for line_no, line in logical:
+        tokens = shell_tokenize(line, line_no, spec)
+        current = []
+        for token in tokens:
+            if token.operator and token.text in separators:
+                if current:
+                    commands.append(ShellCommand(tuple(current), line_no))
+                    current = []
+                continue
+            if not token.operator and token.text in control_breaks:
+                if current:
+                    commands.append(ShellCommand(tuple(current), line_no))
+                    current = []
+                continue
+            current.append(token)
+        if current:
+            commands.append(ShellCommand(tuple(current), line_no))
+    for command in commands:
+        if command.words and command.words[0].text in {"eval", "source", "."}:
+            raise ScanError(
+                "%s:%d: %s can hide vgate commands from the static shell scan"
+                % (spec, command.line, command.words[0].text))
+    return commands
+
+
+def heredoc_operator(line):
+    quote = None
+    escaped = False
+    i = 0
+    while i < len(line) - 1:
+        c = line[i]
+        if escaped:
+            escaped = False
+        elif c == "\\" and quote != "'":
+            escaped = True
+        elif quote is not None:
+            if c == quote:
+                quote = None
+        elif c in "'\"":
+            quote = c
+        elif c == "#" and (i == 0 or line[i - 1].isspace() or line[i - 1] in ";&|()"):
+            break
+        elif c == "<" and line[i + 1] == "<":
+            match = re.match(r"<<(-?)\s*(?:'([^']+)'|\"([^\"]+)\"|([^\s;|&]+))(\s*(?:#.*)?)$", line[i:])
+            if not match:
+                return (i, None, False, True)
+            delimiter = match.group(2) or match.group(3) or match.group(4)
+            return (i, delimiter, bool(match.group(1)), False)
+        i += 1
+    return None
+
+
+def shell_open_quote(text):
+    quote = None
+    escaped = False
+    i = 0
+    while i < len(text):
+        c = text[i]
+        if quote == "single":
+            if c == "'":
+                quote = None
+        elif quote == "ansi":
+            if escaped:
+                escaped = False
+            elif c == "\\":
+                escaped = True
+            elif c == "'":
+                quote = None
+        elif quote == "double":
+            if escaped:
+                escaped = False
+            elif c == "\\":
+                escaped = True
+            elif c == '"':
+                quote = None
+        else:
+            if c == "#" and (i == 0 or text[i - 1] == "\n" or text[i - 1].isspace()):
+                end = text.find("\n", i)
+                if end < 0:
+                    break
+                i = end
+            elif c == "$" and i + 1 < len(text) and text[i + 1] == "'":
+                quote = "ansi"
+                i += 1
+            elif c == "'":
+                quote = "single"
+            elif c == '"':
+                quote = "double"
+            elif c == "\\" and i + 1 < len(text) and text[i + 1] == "\n":
+                i += 1
+        i += 1
+    return quote
+
+
+def parse_spec(path):
+    """Split one spec into shell commands and heredoc bodies."""
+    spec = Path(path).name
+    raw = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
+    logical = []
+    heredocs = []
+    pending = ""
+    pending_line = None
+    i = 0
+    while i < len(raw):
+        line = raw[i]
+        lineno = i + 1
+        op = heredoc_operator(line)
+        if op is not None and not pending:
+            op_pos, delimiter, strip_tabs, malformed = op
+            if malformed or delimiter is None or "$" in delimiter or "`" in delimiter:
+                raise ScanError("%s:%d: unsupported heredoc redirection" % (spec, lineno))
+            body = []
+            i += 1
+            closed = False
+            while i < len(raw):
+                candidate = raw[i]
+                if strip_tabs:
+                    candidate = candidate.lstrip("\t")
+                if candidate == delimiter:
+                    closed = True
+                    break
+                body.append(raw[i])
+                i += 1
+            if not closed:
+                raise ScanError("%s:%d: unterminated heredoc %s" % (spec, lineno, delimiter))
+            i += 1
+            prefix = line[:op_pos]
+            try:
+                words = [token for token in shell_tokenize(prefix, lineno, spec) if not token.operator]
+            except ScanError:
+                raise
+            kind = "other"
+            name = "other-%d" % len(heredocs)
+            if words and words[0].text == "vgate_file":
+                kind = "file"
+                name = words[1].text if len(words) > 1 else name
+            elif words and words[0].text == "vgate_setup_python":
+                kind = "setup"
+                name = "setup-%d" % len([h for h in heredocs if h.kind == "setup"])
+            elif words and words[0].text == "vgate_assert" and len(words) > 2:
+                kind = "assert"
+                name = "assert-%s-%s" % (words[1].text, words[2].text)
+            heredocs.append(Heredoc(kind, name, "\n".join(body) + "\n", lineno))
+            continue
+        candidate = (pending + "\n" + line) if pending else line
+        if pending_line is None:
+            pending_line = lineno
+        if shell_open_quote(candidate) or candidate.rstrip().endswith("\\"):
+            pending = candidate
+        else:
+            logical.append((pending_line, candidate))
+            pending = ""
+            pending_line = None
+        i += 1
+    if pending:
+        logical.append((pending_line or len(raw), pending))
+    return shell_commands(logical, spec), heredocs
+
+
+def scan_dsl(spec, commands):
+    usages = []
+    for command in commands:
+        words = command.words
+        if not words or words[0].text not in {"vgate_run", "vgate_checkpoint"}:
+            continue
+        for index, word in enumerate(words):
+            if word.text not in {"--console-tcp", "--net-tcp-respond-relay"}:
+                continue
+            if index + 1 >= len(words):
+                continue
+            target = words[index + 1]
+            flag = word.text
             source = SOURCE_CONSOLE if flag == "--console-tcp" else SOURCE_RELAY
-            port = host_token_port(token, source)
+            if target.dynamic:
+                raise ScanError(
+                    "%s:%d: %s port comes from shell expansion; use a literal fixed port or port 0"
+                    % (spec, command.line, flag))
+            port = host_token_port(target.text, source)
             if port is not None:
-                usages.append(Usage(spec, port, source, line_no,
-                                    "%s %s" % (flag, token)))
+                usages.append(Usage(spec, port, source, command.line,
+                                    "%s %s" % (flag, target.text)))
     return usages
+
+
+def dotted_name(expr):
+    parts = []
+    while isinstance(expr, ast.Attribute):
+        parts.append(expr.attr)
+        expr = expr.value
+    if isinstance(expr, ast.Name):
+        parts.append(expr.id)
+        return ".".join(reversed(parts))
+    return ""
+
+
+def socket_constructor_value(node, env):
+    kind = "tcp"
+    type_expr = None
+    if len(node.args) >= 2:
+        type_expr = node.args[1]
+    for keyword in node.keywords:
+        if keyword.arg == "type":
+            type_expr = keyword.value
+    if type_expr is not None:
+        name = dotted_name(type_expr)
+        value = eval_const(type_expr, env)
+        if name.endswith("SOCK_DGRAM") or value == 2:
+            kind = "udp"
+        elif not (name.endswith("SOCK_STREAM") or value == 1):
+            kind = "unknown"
+    return SocketValue(kind)
 
 
 def eval_const(expr, env, depth=0):
     """Evaluate the small constant subset used by fleet setup hooks."""
-    if depth > 12:
+    if depth > 16:
         return UNKNOWN
     if not isinstance(expr, ast.AST):
         return expr
@@ -224,16 +621,47 @@ def eval_const(expr, env, depth=0):
         if expr.id in env:
             return eval_const(env[expr.id], env, depth + 1)
         return UNKNOWN
+    if isinstance(expr, ast.Attribute):
+        name = dotted_name(expr)
+        if name == "sys.executable":
+            return SYS_EXECUTABLE
+        if name == "sys.argv":
+            return env.get("__spec_lint_sys_argv__", UNKNOWN)
+        if name in {"socket.SOCK_DGRAM", "SOCK_DGRAM"}:
+            return 2
+        if name in {"socket.SOCK_STREAM", "SOCK_STREAM"}:
+            return 1
+        return UNKNOWN
+    if isinstance(expr, ast.Subscript):
+        if dotted_name(expr.value) == "sys.argv":
+            argv = env.get("__spec_lint_sys_argv__", UNKNOWN)
+            index = eval_const(expr.slice, env, depth + 1)
+            if isinstance(argv, (tuple, list)) and isinstance(index, int) and 0 <= index < len(argv):
+                return argv[index]
+        container = eval_const(expr.value, env, depth + 1)
+        index = eval_const(expr.slice, env, depth + 1)
+        if isinstance(container, (tuple, list)) and isinstance(index, int) and 0 <= index < len(container):
+            return container[index]
+        if isinstance(container, dict) and index is not UNKNOWN:
+            return container.get(index, UNKNOWN)
+        return UNKNOWN
     if isinstance(expr, (ast.Tuple, ast.List)):
-        values = [eval_const(item, env, depth + 1) for item in expr.elts]
-        if any(value is UNKNOWN for value in values):
+        return tuple(eval_const(item, env, depth + 1) for item in expr.elts)
+    if isinstance(expr, ast.Dict):
+        keys = [eval_const(item, env, depth + 1) for item in expr.keys]
+        values = [eval_const(item, env, depth + 1) for item in expr.values]
+        if any(item is UNKNOWN for item in keys + values):
             return UNKNOWN
-        return tuple(values)
-    if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, (ast.USub, ast.UAdd)):
+        return dict(zip(keys, values))
+    if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, (ast.USub, ast.UAdd, ast.Not)):
         value = eval_const(expr.operand, env, depth + 1)
+        if isinstance(expr.op, ast.Not) and value is not UNKNOWN:
+            return not value
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             return -value if isinstance(expr.op, ast.USub) else value
         return UNKNOWN
+    if isinstance(expr, ast.Lambda):
+        return FunctionValue(expr, dict(env))
     if isinstance(expr, ast.JoinedStr):
         parts = []
         for item in expr.values:
@@ -255,38 +683,83 @@ def eval_const(expr, env, depth=0):
     if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
         left = eval_const(expr.left, env, depth + 1)
         right = eval_const(expr.right, env, depth + 1)
-        if left is not UNKNOWN and right is not UNKNOWN and type(left) is type(right):
+        if left is not UNKNOWN and right is not UNKNOWN:
+            if type(left) is type(right) or (isinstance(left, (tuple, list)) and isinstance(right, (tuple, list))):
+                try:
+                    return left + right
+                except (TypeError, ValueError):
+                    return UNKNOWN
+        return UNKNOWN
+    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Mod):
+        left = eval_const(expr.left, env, depth + 1)
+        right = eval_const(expr.right, env, depth + 1)
+        if isinstance(left, str) and right is not UNKNOWN:
             try:
-                return left + right
+                return left % right
             except (TypeError, ValueError):
                 return UNKNOWN
         return UNKNOWN
-    if (isinstance(expr, ast.Call) and dotted_name(expr.func) == "range"
-            and not expr.keywords and 1 <= len(expr.args) <= 3):
-        values = [eval_const(item, env, depth + 1) for item in expr.args]
-        if all(isinstance(value, int) and not isinstance(value, bool) for value in values):
-            result = list(range(*values))
-            if len(result) <= 512:
-                return tuple(result)
-        return UNKNOWN
-    if isinstance(expr, ast.Call) and len(expr.args) == 1 and not expr.keywords:
-        name = dotted_name(expr.func)
-        value = eval_const(expr.args[0], env, depth + 1)
-        if value is UNKNOWN:
+    if isinstance(expr, ast.IfExp):
+        test = eval_const(expr.test, env, depth + 1)
+        if test is UNKNOWN:
             return UNKNOWN
-        if name == "str":
-            return str(value)
-        if name == "int":
-            try:
-                return int(value)
-            except (TypeError, ValueError):
+        return eval_const(expr.body if test else expr.orelse, env, depth + 1)
+    if isinstance(expr, ast.Compare) and len(expr.ops) == 1 and len(expr.comparators) == 1:
+        left = eval_const(expr.left, env, depth + 1)
+        right = eval_const(expr.comparators[0], env, depth + 1)
+        if left is UNKNOWN or right is UNKNOWN:
+            return UNKNOWN
+        try:
+            if isinstance(expr.ops[0], ast.Eq):
+                return left == right
+            if isinstance(expr.ops[0], ast.NotEq):
+                return left != right
+            if isinstance(expr.ops[0], ast.Lt):
+                return left < right
+            if isinstance(expr.ops[0], ast.LtE):
+                return left <= right
+            if isinstance(expr.ops[0], ast.Gt):
+                return left > right
+            if isinstance(expr.ops[0], ast.GtE):
+                return left >= right
+        except TypeError:
+            return UNKNOWN
+        return UNKNOWN
+    if isinstance(expr, ast.Call):
+        name = dotted_name(expr.func)
+        if name in {"socket.socket", "socket"}:
+            return socket_constructor_value(expr, env)
+        if name in {"os.path.join", "posixpath.join", "ntpath.join"} and expr.args:
+            parts = [eval_const(item, env, depth + 1) for item in expr.args]
+            if all(isinstance(item, str) for item in parts):
+                return os.path.join(*parts)
+            return UNKNOWN
+        if (name == "range" and not expr.keywords and 1 <= len(expr.args) <= 3):
+            values = [eval_const(item, env, depth + 1) for item in expr.args]
+            if all(isinstance(value, int) and not isinstance(value, bool) for value in values):
+                result = list(range(*values))
+                if len(result) <= 512:
+                    return tuple(result)
+            return UNKNOWN
+        if len(expr.args) == 1 and not expr.keywords:
+            value = eval_const(expr.args[0], env, depth + 1)
+            if value is UNKNOWN:
                 return UNKNOWN
+            if name == "str":
+                return str(value)
+            if name == "int":
+                try:
+                    return int(value)
+                except (TypeError, ValueError):
+                    return UNKNOWN
     return UNKNOWN
 
 
 def bind_target(target, value, env):
     if isinstance(target, ast.Name):
         env[target.id] = value
+    elif isinstance(target, ast.Starred):
+        bind_target(target.value, value, env)
     elif isinstance(target, (ast.Tuple, ast.List)):
         if isinstance(value, (tuple, list)) and len(value) == len(target.elts):
             for item_target, item_value in zip(target.elts, value):
@@ -301,17 +774,6 @@ def assignment_pairs(target, value):
           and len(target.elts) == len(value.elts)):
         for item_target, item_value in zip(target.elts, value.elts):
             yield from assignment_pairs(item_target, item_value)
-
-
-def dotted_name(expr):
-    parts = []
-    while isinstance(expr, ast.Attribute):
-        parts.append(expr.attr)
-        expr = expr.value
-    if isinstance(expr, ast.Name):
-        parts.append(expr.id)
-        return ".".join(reversed(parts))
-    return ""
 
 
 def expr_mentions_text(expr, text, env, depth=0, seen=None):
@@ -350,13 +812,7 @@ def sysargv_index(expr):
 
 
 def infer_server_signature(source):
-    """Infer how a Python fixture receives its listener port.
-
-    The fleet's fixtures are intentionally simple: either a variable whose
-    name contains `port` is assigned sys.argv[N], or argparse declares
-    `--port`. Anything cleverer is outside this lint's grammar and will be
-    caught only when the runner relay or a direct bind names the fixed port.
-    """
+    """Infer how a Python fixture receives its listener port."""
     if not LISTENER_CUE_RE.search(source):
         return None
     try:
@@ -374,96 +830,365 @@ def infer_server_signature(source):
                 if index is not None and "port" in name_target.id.lower():
                     positions.add(index)
     port_flag = bool(re.search(r"add_argument\(\s*['\"]--port['\"]", source))
-    if positions or port_flag:
-        return ServerSignature(tuple(sorted(positions)), port_flag)
+    return ServerSignature(tuple(sorted(positions)), port_flag)
+
+
+def resolve_ast(expr, env, depth=0):
+    if depth > 12:
+        return expr
+    if isinstance(expr, ast.Name) and expr.id in env and isinstance(env[expr.id], ast.AST):
+        return resolve_ast(env[expr.id], env, depth + 1)
+    return expr
+
+
+def path_basename(expr, env, depth=0):
+    if depth > 12 or expr is None:
+        return None
+    expr = resolve_ast(expr, env)
+    if not isinstance(expr, ast.AST):
+        if isinstance(expr, str):
+            return os.path.basename(expr)
+        return None
+    if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+        return os.path.basename(expr.value)
+    if isinstance(expr, ast.Name) and expr.id in env:
+        return path_basename(env[expr.id], env, depth + 1)
+    if isinstance(expr, ast.Call):
+        name = dotted_name(expr.func)
+        if name in {"os.path.join", "posixpath.join", "ntpath.join"} and expr.args:
+            return path_basename(expr.args[-1], env, depth + 1)
+        if name in {"pathlib.Path", "pathlib.PurePath", "Path", "str"} and expr.args:
+            return path_basename(expr.args[0], env, depth + 1)
+    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Div):
+        return path_basename(expr.right, env, depth + 1)
+    value = eval_const(expr, env)
+    if isinstance(value, str):
+        return os.path.basename(value)
     return None
 
 
-class PythonScanner:
-    """Small static scanner for the host Python embedded in one spec."""
+def eval_shell_string(expr, env, depth=0):
+    if depth > 10:
+        return None
+    expr = resolve_ast(expr, env)
+    value = eval_const(expr, env)
+    if isinstance(value, str):
+        return value
+    if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+        return expr.value
+    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
+        left = eval_shell_string(expr.left, env, depth + 1)
+        right = eval_shell_string(expr.right, env, depth + 1)
+        if left is not None and right is not None:
+            return left + right
+        return None
+    if isinstance(expr, ast.JoinedStr):
+        pieces = []
+        for item in expr.values:
+            if isinstance(item, ast.Constant) and isinstance(item.value, str):
+                pieces.append(item.value)
+                continue
+            if not isinstance(item, ast.FormattedValue) or item.format_spec is not None:
+                return None
+            item_value = eval_const(item.value, env)
+            if item_value is SYS_EXECUTABLE:
+                pieces.append(sys.executable)
+            elif item_value is not UNKNOWN:
+                pieces.append(str(item_value))
+            else:
+                basename = path_basename(item.value, env)
+                if basename is None:
+                    return None
+                pieces.append(basename)
+        return "".join(pieces)
+    return None
 
-    def __init__(self, spec, server_files=None, collect_leases=False, scan_spawns=False):
+
+def argv_parts(expr, env, depth=0):
+    if depth > 12:
+        return []
+    resolved = resolve_ast(expr, env)
+    if isinstance(resolved, (ast.List, ast.Tuple)):
+        return [ArgvPart(eval_const(item, env), item, eval_const(item, env) is UNKNOWN)
+                for item in resolved.elts]
+    if isinstance(resolved, ast.BinOp) and isinstance(resolved.op, ast.Add):
+        left = argv_parts(resolved.left, env, depth + 1)
+        right = argv_parts(resolved.right, env, depth + 1)
+        if left or right:
+            return left + right
+    if isinstance(resolved, ast.Name) and resolved.id in env:
+        value = env[resolved.id]
+        if isinstance(value, ast.AST) and value is not resolved:
+            return argv_parts(value, env, depth + 1)
+        if isinstance(value, (tuple, list)):
+            return [ArgvPart(item, None, item is UNKNOWN) for item in value]
+    value = eval_const(expr, env)
+    if isinstance(value, (tuple, list)):
+        return [ArgvPart(item, None, item is UNKNOWN) for item in value]
+    return []
+
+
+def argv_text(part):
+    value = part.value
+    if value is SYS_EXECUTABLE:
+        return "python"
+    if isinstance(value, str):
+        return value
+    if isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
+    return None
+
+
+def argv_basename(part, env):
+    text = argv_text(part)
+    if isinstance(text, str) and text:
+        return os.path.basename(text)
+    if part.expr is not None:
+        return path_basename(part.expr, env)
+    return None
+
+
+def is_python_argv(part):
+    text = argv_text(part)
+    if part.value is SYS_EXECUTABLE:
+        return True
+    if part.expr is not None and dotted_name(resolve_ast(part.expr, {})) == "sys.executable":
+        return True
+    return isinstance(text, str) and os.path.basename(text).startswith("python")
+
+
+def subprocess_name(func):
+    leaf = func.rsplit(".", 1)[-1].lower()
+    if leaf in {"popen", "run", "call", "check_call", "check_output"}:
+        return leaf
+    return ""
+
+
+def enforced_subprocess(func, node, env):
+    leaf = subprocess_name(func)
+    if leaf in {"check_call", "check_output"}:
+        return True
+    if leaf != "run":
+        return False
+    for keyword in node.keywords:
+        if keyword.arg == "check":
+            value = eval_const(keyword.value, env)
+            return value is not UNKNOWN and bool(value)
+    return False
+
+
+def keyword_truth(node, env, name):
+    for keyword in node.keywords:
+        if keyword.arg == name:
+            return eval_const(keyword.value, env) is True
+    return False
+
+
+def bound_names(nodes):
+    names = set()
+
+    def target(target_node):
+        if isinstance(target_node, ast.Name):
+            names.add(target_node.id)
+        elif isinstance(target_node, ast.Starred):
+            target(target_node.value)
+        elif isinstance(target_node, (ast.Tuple, ast.List)):
+            for item in target_node.elts:
+                target(item)
+
+    def visit(node):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+            return
+        if isinstance(node, ast.Assign):
+            for item in node.targets:
+                target(item)
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+            target(node.target)
+        elif isinstance(node, (ast.For, ast.AsyncFor)):
+            target(node.target)
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            for item in node.items:
+                if item.optional_vars is not None:
+                    target(item.optional_vars)
+        elif isinstance(node, ast.NamedExpr):
+            target(node.target)
+        for child in ast.iter_child_nodes(node):
+            if child is not node:
+                visit(child)
+
+    for node in nodes:
+        visit(node)
+    return names
+
+
+def invalidate_bindings(env, nodes):
+    for name in bound_names(nodes):
+        env[name] = UNKNOWN
+
+
+class PythonScanner:
+    """Small execution-oriented static scanner for host Python in one spec."""
+
+    def __init__(self, spec, server_files=None, collect_leases=False, depth=0):
         self.spec = spec
-        self.server_files = server_files or {}
+        self.server_files = server_files if server_files is not None else {}
         self.collect_leases = collect_leases
-        self.scan_spawns = scan_spawns
+        self.depth = depth
         self.usages = []
         self.leases = set()
+        self.socket_binds = []
+        self.socket_listens = set()
+        self._reported_socket_binds = set()
 
-    def scan(self, source, line_base, depth=0):
+    def scan(self, source, line_base, argv_values=None):
         try:
             tree = ast.parse(source)
-        except SyntaxError:
-            return
-        self._scan_tree(tree, line_base, depth)
+        except SyntaxError as error:
+            raise ScanError("%s:%d: unsupported Python in vgate hook: %s"
+                            % (self.spec, line_base, error))
+        env = {"__name__": "__main__"}
+        if argv_values is not None:
+            env["__spec_lint_sys_argv__"] = tuple(argv_values)
+        self._exec_body(tree.body, env, line_base)
+        self._finish_socket_listeners(line_base)
 
-    def _scan_tree(self, tree, line_base, depth):
-        env = {}
-        self._visit_body(tree.body, env, line_base, depth)
-        if depth >= 3:
-            return
-        # Many setup hooks write their server as a raw string and spawn that
-        # generated file. Scan only string constants that both look like a
-        # listener and parse as Python; guest scripts and prose never parse.
-        for node in ast.walk(tree):
-            if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
+    def _finish_socket_listeners(self, line_base):
+        for key, port, node, evidence in self.socket_binds:
+            if key not in self.socket_listens:
                 continue
-            embedded = node.value
-            if not LISTENER_CUE_RE.search(embedded):
+            marker = (key, port, getattr(node, "lineno", 0))
+            if marker in self._reported_socket_binds:
                 continue
-            try:
-                embedded_tree = ast.parse(embedded)
-            except SyntaxError:
-                continue
-            self._scan_tree(embedded_tree, line_base + node.lineno, depth + 1)
+            self._reported_socket_binds.add(marker)
+            self._record_usage(port, SOURCE_SETUP, node, line_base, evidence)
 
-    def _visit_body(self, body, env, line_base, depth):
+    def _exec_body(self, body, env, line_base):
         for node in body:
-            self._visit(node, env, line_base, depth)
+            if not self._exec_stmt(node, env, line_base):
+                return False
+        return True
 
-    def _visit(self, node, env, line_base, depth):
+    def _exec_stmt(self, node, env, line_base):
+        if isinstance(node, ast.Expr):
+            self._exec_expr(node.value, env, line_base)
+            if isinstance(node.value, ast.Call) and dotted_name(node.value.func) in {"sys.exit", "os._exit", "exit", "quit"}:
+                return False
+            return True
         if isinstance(node, ast.Assign):
-            self._visit(node.value, env, line_base, depth)
-            value = eval_const(node.value, env)
-            if value is UNKNOWN:
+            self._exec_expr(node.value, env, line_base)
+            destructuring = any(isinstance(target, (ast.Tuple, ast.List)) for target in node.targets)
+            if isinstance(node.value, (ast.List, ast.Tuple, ast.BinOp)) and not destructuring:
                 value = node.value
+            else:
+                value = eval_const(node.value, env)
+                if value is UNKNOWN:
+                    value = node.value
             for target in node.targets:
                 bind_target(target, value, env)
-            return
-        if isinstance(node, ast.AnnAssign) and node.value is not None:
-            self._visit(node.value, env, line_base, depth)
-            value = eval_const(node.value, env)
-            bind_target(node.target, value if value is not UNKNOWN else node.value, env)
-            return
+            return True
+        if isinstance(node, ast.AnnAssign):
+            if node.value is not None:
+                self._exec_expr(node.value, env, line_base)
+                value = eval_const(node.value, env)
+                bind_target(node.target, value if value is not UNKNOWN else node.value, env)
+            return True
+        if isinstance(node, ast.AugAssign):
+            self._exec_expr(node.value, env, line_base)
+            return True
         if isinstance(node, ast.For):
+            self._exec_expr(node.iter, env, line_base)
             values = eval_const(node.iter, env)
-            if (isinstance(values, (tuple, list)) and values
-                    and len(values) <= 200):
+            if isinstance(values, (tuple, list)) and len(values) <= 200:
+                if not values:
+                    return True
                 for value in values:
                     loop_env = dict(env)
                     bind_target(node.target, value, loop_env)
-                    self._visit_body(node.body, loop_env, line_base, depth)
+                    self._exec_body(node.body, loop_env, line_base)
             else:
                 loop_env = dict(env)
-                self._visit_body(node.body, loop_env, line_base, depth)
-            self._visit_body(node.orelse, dict(env), line_base, depth)
-            return
+                bind_target(node.target, UNKNOWN, loop_env)
+                self._exec_body(node.body, loop_env, line_base)
+            self._exec_body(node.orelse, dict(env), line_base)
+            invalidate_bindings(env, node.body)
+            return True
+        if isinstance(node, ast.While):
+            test = eval_const(node.test, env)
+            if test is not False:
+                self._exec_body(node.body, dict(env), line_base)
+            self._exec_body(node.orelse, dict(env), line_base)
+            invalidate_bindings(env, node.body)
+            return True
         if isinstance(node, ast.If):
-            self._visit(node.test, env, line_base, depth)
-            self._visit_body(node.body, dict(env), line_base, depth)
-            self._visit_body(node.orelse, dict(env), line_base, depth)
-            return
+            self._exec_expr(node.test, env, line_base)
+            test = eval_const(node.test, env)
+            if test is True:
+                return self._exec_body(node.body, env, line_base)
+            if test is False:
+                return self._exec_body(node.orelse, env, line_base)
+            body_env = dict(env)
+            else_env = dict(env)
+            self._exec_body(node.body, body_env, line_base)
+            self._exec_body(node.orelse, else_env, line_base)
+            invalidate_bindings(env, node.body)
+            invalidate_bindings(env, node.orelse)
+            return True
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            # Host fixtures commonly bind inside main(). Function arguments
-            # stay unknown, but module constants remain visible.
-            self._visit_body(node.body, dict(env), line_base, depth)
+            env[node.name] = FunctionValue(node, dict(env))
+            return True
+        if isinstance(node, ast.ClassDef):
+            for expression in list(node.bases) + list(node.decorator_list):
+                self._exec_expr(expression, env, line_base)
+            for keyword in node.keywords:
+                self._exec_expr(keyword.value, env, line_base)
+            self._exec_body(node.body, dict(env), line_base)
+            return True
+        if isinstance(node, ast.Try):
+            self._exec_body(node.body, dict(env), line_base)
+            for handler in node.handlers:
+                self._exec_body(handler.body, dict(env), line_base)
+            self._exec_body(node.orelse, dict(env), line_base)
+            self._exec_body(node.finalbody, dict(env), line_base)
+            return True
+        if isinstance(node, ast.With):
+            for item in node.items:
+                self._exec_expr(item.context_expr, env, line_base)
+                if item.optional_vars is not None:
+                    value = eval_const(item.context_expr, env)
+                    if (value is UNKNOWN and isinstance(item.context_expr, ast.Call)
+                            and dotted_name(item.context_expr.func) in {"open", "io.open"}
+                            and item.context_expr.args):
+                        value = OpenFileValue(item.context_expr.args[0])
+                    bind_target(item.optional_vars, value, env)
+            self._exec_body(node.body, env, line_base)
+            return True
+        if isinstance(node, (ast.Import, ast.ImportFrom, ast.Pass, ast.Break, ast.Continue, ast.Global, ast.Nonlocal)):
+            return True
+        if isinstance(node, (ast.Return, ast.Raise)):
+            if isinstance(node, ast.Return) and node.value is not None:
+                self._exec_expr(node.value, env, line_base)
+            if isinstance(node, ast.Raise) and node.exc is not None:
+                self._exec_expr(node.exc, env, line_base)
+            return False
+        self._exec_expr(node, env, line_base)
+        return True
+
+    def _exec_expr(self, expr, env, line_base):
+        if not isinstance(expr, ast.AST):
             return
-        if isinstance(node, ast.Call):
-            self._inspect_call(node, env, line_base)
-        elif isinstance(node, (ast.List, ast.Tuple)):
-            self._inspect_list(node, env, line_base)
-        for child in ast.iter_child_nodes(node):
-            self._visit(child, env, line_base, depth)
+        if isinstance(expr, ast.Lambda):
+            return
+        if isinstance(expr, ast.Call):
+            for child in expr.args:
+                self._exec_expr(child, env, line_base)
+            for keyword in expr.keywords:
+                self._exec_expr(keyword.value, env, line_base)
+            self._exec_expr(expr.func, env, line_base)
+            self._execute_call(expr, env, line_base)
+            return
+        for child in ast.iter_child_nodes(expr):
+            self._exec_expr(child, env, line_base)
 
     def _record_usage(self, port, source, node, line_base, evidence):
         if port is None:
@@ -471,21 +1196,99 @@ class PythonScanner:
         self.usages.append(Usage(self.spec, port, source,
                                  line_base + getattr(node, "lineno", 0), evidence))
 
-    def _inspect_call(self, node, env, line_base):
+    def _execute_call(self, node, env, line_base):
         func = dotted_name(node.func)
+        function = eval_const(node.func, env)
+        if isinstance(function, FunctionValue):
+            self._call_function(function, node, env, line_base)
+            return
+
+        self._register_generated_write(node, env)
+
+        if self.collect_leases and func.endswith("reap_or_refuse"):
+            port = None
+            if node.args:
+                port = fixed_port(eval_const(node.args[0], env))
+            for keyword in node.keywords:
+                if keyword.arg == "port":
+                    port = fixed_port(eval_const(keyword.value, env))
+            if port is not None:
+                self.leases.add(port)
+
+        leaf = subprocess_name(func)
+        if leaf and (func.startswith("subprocess.") or "." not in func):
+            self._handle_subprocess(node, env, line_base)
+
         listener_call = (
-            func.endswith(".bind") or func == "bind"
-            or func.endswith(".create_server") or func == "create_server"
-            or func.endswith("HTTPServer") or func.endswith("TCPServer")
+            func.endswith("HTTPServer") or func.endswith("TCPServer")
+            or func in {"socket.create_server", "create_server"}
         )
         if listener_call and node.args:
             port = self._address_tuple_port(node.args[0], env)
             self._record_usage(port, SOURCE_SETUP, node, line_base,
                                "%s fixed host listener" % func)
-        if self.collect_leases and func.endswith("reap_or_refuse") and node.args:
-            port = fixed_port(eval_const(node.args[0], env))
-            if port is not None:
-                self.leases.add(port)
+
+        if isinstance(node.func, ast.Attribute):
+            method = node.func.attr
+            sock = eval_const(node.func.value, env)
+            if isinstance(sock, SocketValue):
+                key = ("socket", id(sock))
+            else:
+                key = ("name", dotted_name(node.func.value) or ast.dump(node.func.value))
+            if method == "bind" and node.args:
+                kind = sock.kind if isinstance(sock, SocketValue) else "unknown"
+                port = self._address_tuple_port(node.args[0], env)
+                if kind != "udp":
+                    self.socket_binds.append((key, port, node, "bind fixed host listener"))
+            elif method == "listen":
+                self.socket_listens.add(key)
+
+        if func == "exec" and node.args:
+            source = eval_const(node.args[0], env)
+            if isinstance(source, str) and LISTENER_CUE_RE.search(source):
+                self._exec_embedded_source(source, env, line_base)
+
+    def _exec_embedded_source(self, source, env, line_base):
+        if self.depth >= 3:
+            return
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            return
+        child = PythonScanner(self.spec, self.server_files,
+                              collect_leases=self.collect_leases,
+                              depth=self.depth + 1)
+        child.scan(source, line_base, env.get("__spec_lint_sys_argv__"))
+        self.usages.extend(child.usages)
+        self.leases.update(child.leases)
+
+    def _call_function(self, function, node, env, line_base):
+        if self.depth >= 6:
+            return
+        definition = function.node
+        params = list(definition.args.posonlyargs) + list(definition.args.args)
+        call_env = dict(function.env)
+        call_env.update({name: value for name, value in env.items()
+                         if name not in params})
+        for index, parameter in enumerate(params):
+            if index < len(node.args):
+                call_env[parameter.arg] = eval_const(node.args[index], env)
+        for keyword in node.keywords:
+            if keyword.arg:
+                call_env[keyword.arg] = eval_const(keyword.value, env)
+        child_depth = self.depth + 1
+        scanner = PythonScanner(self.spec, self.server_files,
+                                collect_leases=self.collect_leases,
+                                depth=child_depth)
+        scanner.socket_binds = self.socket_binds
+        scanner.socket_listens = self.socket_listens
+        scanner._reported_socket_binds = self._reported_socket_binds
+        if isinstance(definition, ast.Lambda):
+            scanner._exec_expr(definition.body, call_env, line_base)
+        else:
+            scanner._exec_body(definition.body, call_env, line_base)
+        self.usages.extend(scanner.usages)
+        self.leases.update(scanner.leases)
 
     def _address_tuple_port(self, expr, env):
         if isinstance(expr, (ast.Tuple, ast.List)) and len(expr.elts) >= 2:
@@ -495,84 +1298,181 @@ class PythonScanner:
             return fixed_port(value[1])
         return None
 
-    def _inspect_list(self, node, env, line_base):
-        values = [eval_const(element, env) for element in node.elts]
+    def _register_generated_write(self, node, env):
+        if not isinstance(node.func, ast.Attribute) or not node.args:
+            return
+        path_expr = None
+        content_expr = node.args[0]
+        if node.func.attr in {"write", "writelines"}:
+            target = node.func.value
+            if isinstance(target, ast.Call) and dotted_name(target.func) in {"open", "io.open"} and target.args:
+                path_expr = target.args[0]
+            else:
+                value = eval_const(target, env)
+                if isinstance(value, OpenFileValue):
+                    path_expr = value.path_expr
+        elif node.func.attr == "write_text":
+            path_expr = node.func.value
+        if path_expr is None:
+            return
+        basename = path_basename(path_expr, env)
+        if not basename or not basename.endswith(".py"):
+            return
+        content = eval_const(content_expr, env)
+        if not isinstance(content, str) or not LISTENER_CUE_RE.search(content):
+            return
+        signature = infer_server_signature(content)
+        if signature is not None:
+            self.server_files[basename] = ServerFile(content, signature)
 
-        if self.collect_leases:
-            for index, element in enumerate(node.elts):
-                if not expr_mentions_text(element, "port_guard.py", env):
-                    continue
-                for following in node.elts[index + 1:]:
-                    port = fixed_port(eval_const(following, env))
-                    if port is not None:
-                        self.leases.add(port)
+    def _handle_subprocess(self, node, env, line_base):
+        if not node.args:
+            return
+        command_expr = node.args[0]
+        shell = keyword_truth(node, env, "shell")
+        command_value = eval_shell_string(command_expr, env) if shell else eval_const(command_expr, env)
+        parts = []
+        if shell and isinstance(command_value, str):
+            try:
+                words = shlex.split(command_value, posix=True)
+            except ValueError as error:
+                raise ScanError("%s:%d: unsupported shell-string command: %s"
+                                % (self.spec, line_base + getattr(node, "lineno", 0), error))
+            parts = [ArgvPart(word, None, "$" in word or "`" in word) for word in words]
+        else:
+            parts = argv_parts(command_expr, env)
+        if not parts:
+            return
+        enforced = enforced_subprocess(dotted_name(node.func), node, env)
+        if self.collect_leases and enforced:
+            self._scan_port_guard_lease(parts, env)
+        self._scan_executed_argv(parts, env, node, line_base)
+
+    def _scan_port_guard_lease(self, parts, env):
+        for index, part in enumerate(parts):
+            basename = argv_basename(part, env)
+            mentions_guard = basename == "port_guard.py"
+            if not mentions_guard and part.expr is not None:
+                mentions_guard = expr_mentions_text(part.expr, "port_guard.py", env)
+            if not mentions_guard or index == 0 or not is_python_argv(parts[0]):
+                continue
+            if index + 1 >= len(parts):
+                continue
+            port = fixed_port(parts[index + 1].value)
+            if port is not None:
+                self.leases.add(port)
+            return
+
+    def _target_port(self, target, source, flag, node, line_base):
+        text = argv_text(target)
+        if text is None or target.dynamic:
+            raise ScanError(
+                "%s:%d: %s port is not statically known in executed argv"
+                % (self.spec, line_base + getattr(node, "lineno", 0), flag))
+        return host_token_port(text, source)
+
+
+    def _register_external_server(self, path_text):
+        if not isinstance(path_text, str) or not path_text.endswith(".py"):
+            return
+        candidate = Path(path_text)
+        if not candidate.is_absolute():
+            candidate = ROOT / candidate
+        try:
+            resolved = candidate.resolve()
+            resolved.relative_to(ROOT.resolve())
+            if not resolved.is_file():
+                return
+            source = resolved.read_text(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            return
+        signature = infer_server_signature(source)
+        if signature is not None:
+            self.server_files[resolved.name] = ServerFile(source, signature)
+
+    def _scan_executed_argv(self, parts, env, node, line_base):
+        values = [argv_text(part) for part in parts]
+        server_entries = []
+        for index, part in enumerate(parts):
+            basename = argv_basename(part, env)
+            if basename is None and part.expr is not None:
+                for candidate in self.server_files:
+                    if expr_mentions_text(part.expr, candidate, env):
+                        basename = candidate
                         break
+            if basename not in self.server_files:
+                self._register_external_server(argv_text(part))
+            if basename in self.server_files:
+                server_entries.append((index, basename, self.server_files[basename]))
 
-        for index, element in enumerate(node.elts):
-            value = values[index]
-            following = values[index + 1] if index + 1 < len(values) else UNKNOWN
-            if value == "--console-tcp":
-                port = host_token_port(following, SOURCE_CONSOLE)
-                self._record_usage(port, SOURCE_CONSOLE, node, line_base,
-                                   "--console-tcp %s" % following)
-            elif isinstance(value, str) and value.startswith("--console-tcp="):
-                token = value.split("=", 1)[1]
-                port = host_token_port(token, SOURCE_CONSOLE)
-                self._record_usage(port, SOURCE_CONSOLE, node, line_base, value)
-            elif value == "--net-tcp-respond-relay":
-                port = host_token_port(following, SOURCE_RELAY)
-                self._record_usage(port, SOURCE_RELAY, node, line_base,
-                                   "--net-tcp-respond-relay %s" % following)
-            elif isinstance(value, str) and value.startswith("--net-tcp-respond-relay="):
-                token = value.split("=", 1)[1]
-                port = host_token_port(token, SOURCE_RELAY)
-                self._record_usage(port, SOURCE_RELAY, node, line_base, value)
-            elif value == "--listen":
-                port = host_token_port(following, SOURCE_SETUP)
+        runner = any((argv_basename(part, env) or "").startswith("VMRunner") for part in parts)
+        for index, value in enumerate(values):
+            if not runner or value not in {"--console-tcp", "--net-tcp-respond-relay"}:
+                continue
+            if index + 1 >= len(values):
+                continue
+            source = SOURCE_CONSOLE if value == "--console-tcp" else SOURCE_RELAY
+            port = self._target_port(parts[index + 1], source, value, node, line_base)
+            self._record_usage(port, source, node, line_base,
+                               "%s %s" % (value, values[index + 1]))
+
+        serverish = any(entry[2].signature.port_flag for entry in server_entries)
+        for index, value in enumerate(values):
+            if value == "--listen":
+                if index + 1 >= len(values):
+                    continue
+                port = self._target_port(parts[index + 1], SOURCE_SETUP, value, node, line_base)
                 self._record_usage(port, SOURCE_SETUP, node, line_base,
-                                   "--listen %s" % following)
+                                   "--listen %s" % values[index + 1])
             elif isinstance(value, str) and value.startswith("--listen="):
                 port = host_token_port(value.split("=", 1)[1], SOURCE_SETUP)
                 self._record_usage(port, SOURCE_SETUP, node, line_base, value)
-            elif value == "--port" and self._argv_looks_like_server(node, env):
-                port = fixed_port(following)
-                self._record_usage(port, SOURCE_SETUP, node, line_base,
-                                   "--port %s" % following)
-            elif (isinstance(value, str) and value.startswith("--port=")
-                  and self._argv_looks_like_server(node, env)):
-                port = fixed_port(value.split("=", 1)[1])
-                self._record_usage(port, SOURCE_SETUP, node, line_base, value)
-
-        if not self.scan_spawns:
-            return
-        for basename, signature in self.server_files.items():
-            script_index = None
-            for index, element in enumerate(node.elts):
-                if expr_mentions_text(element, basename, env):
-                    script_index = index
-                    break
-            if script_index is None:
-                continue
-            for position in signature.positions:
-                arg_index = script_index + position
-                if arg_index >= len(values):
+            elif serverish and value == "--port":
+                if index + 1 >= len(values):
                     continue
-                port = fixed_port(values[arg_index])
-                self._record_usage(port, SOURCE_SETUP, node, line_base,
-                                   "%s sys.argv[%d] listener port" % (basename, position))
+                port_text = values[index + 1]
+                if port_text is None or parts[index + 1].dynamic:
+                    raise ScanError(
+                        "%s:%d: --port value is not statically known in executed server argv"
+                        % (self.spec, line_base + getattr(node, "lineno", 0)))
+                self._record_usage(fixed_port(port_text), SOURCE_SETUP, node, line_base,
+                                   "--port %s" % port_text)
+            elif serverish and isinstance(value, str) and value.startswith("--port="):
+                self._record_usage(fixed_port(value.split("=", 1)[1]), SOURCE_SETUP,
+                                   node, line_base, value)
 
-    def _argv_looks_like_server(self, node, env):
-        values = [eval_const(element, env) for element in node.elts]
-        if "--host" in values:
-            return True
-        return any(expr_mentions_text(element, ".py", env) for element in node.elts)
+        for script_index, basename, server in server_entries:
+            for position in server.signature.positions:
+                arg_index = script_index + position
+                if arg_index >= len(parts):
+                    continue
+                target = parts[arg_index]
+                text = argv_text(target)
+                if text is None or target.dynamic:
+                    raise ScanError(
+                        "%s:%d: %s sys.argv[%d] listener port is not statically known"
+                        % (self.spec, line_base + getattr(node, "lineno", 0), basename, position))
+                self._record_usage(fixed_port(text), SOURCE_SETUP, node, line_base,
+                                   "%s sys.argv[%d] listener port" % (basename, position))
+            self._scan_server_file(server, parts[script_index:], node, line_base)
+
+    def _scan_server_file(self, server, parts, node, line_base):
+        if self.depth >= 3:
+            return
+        argv_values = [part.value for part in parts]
+        child = PythonScanner(self.spec, self.server_files,
+                              collect_leases=self.collect_leases,
+                              depth=self.depth + 1)
+        child.scan(server.source, line_base, argv_values)
+        self.usages.extend(child.usages)
+        self.leases.update(child.leases)
 
 
 def scan_spec(path):
     path = Path(path)
     spec = path.name[:-5] if path.name.endswith(".spec") else path.stem
-    logical, heredocs = parse_spec(path)
-    usages = scan_dsl(spec, logical)
+    commands, heredocs = parse_spec(path)
+    usages = scan_dsl(spec, commands)
     leases = set()
 
     server_files = {}
@@ -581,15 +1481,15 @@ def scan_spec(path):
             continue
         signature = infer_server_signature(heredoc.body)
         if signature is not None:
-            server_files[os.path.basename(heredoc.name)] = signature
+            server_files[os.path.basename(heredoc.name)] = ServerFile(heredoc.body, signature)
 
     for heredoc in heredocs:
-        is_setup = heredoc.kind == "setup"
+        if heredoc.kind not in {"setup", "assert"}:
+            continue
         scanner = PythonScanner(
             spec,
-            server_files=server_files if is_setup else {},
-            collect_leases=is_setup,
-            scan_spawns=is_setup,
+            server_files=server_files,
+            collect_leases=heredoc.kind == "setup",
         )
         scanner.scan(heredoc.body, heredoc.opener_line)
         usages.extend(scanner.usages)
@@ -711,6 +1611,9 @@ def main(argv=None):
         return 2
     try:
         findings, _ = scan_fleet(spec_dir)
+    except ScanError as error:
+        sys.stderr.write("spec-lint: scan refused: %s\n" % error)
+        return 2
     except OSError as error:
         sys.stderr.write("spec-lint: scan failed: %s\n" % error)
         return 2

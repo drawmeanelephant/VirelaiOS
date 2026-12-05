@@ -3,6 +3,7 @@
 import importlib.util
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -40,6 +41,183 @@ class TestFleetSpecLint(unittest.TestCase):
         )
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         return result
+
+    def findings_for_text(self, text, name=None):
+        if name is None:
+            match = re.search(r"^vgate_name\s+(\S+)", text, re.MULTILINE)
+            name = match.group(1) if match else "probe"
+        with tempfile.TemporaryDirectory() as tempdir:
+            root = Path(tempdir)
+            (root / (name + ".spec")).write_text(text, encoding="utf-8")
+            findings, _ = spec_lint.scan_fleet(root)
+            return findings
+
+    def test_inert_and_unreachable_port_guard_data_does_not_lease(self):
+        findings = self.findings_for_text("""vgate_name inert-lease
+
+vgate_setup_python <<'PY'
+import subprocess, sys
+not_executed = ["port_guard.py", "25993"]
+unused = lambda: subprocess.run(
+    [sys.executable, "tools/lib/port_guard.py", "25993"], check=True)
+
+def never_called():
+    subprocess.run([sys.executable, "tools/lib/port_guard.py", "25993"],
+                   check=True)
+PY
+
+vgate_run 01 -- --console-tcp 127.0.0.1:25993 --timeout 1
+""")
+        self.assertEqual(keys(findings), {
+            ("inert-lease", 25993, "unleased-console-tcp"),
+        })
+
+    def test_unenforced_port_guard_exit_does_not_lease(self):
+        findings = self.findings_for_text("""vgate_name unenforced-lease
+
+vgate_setup_python <<'PY'
+import subprocess, sys
+subprocess.run([sys.executable, "tools/lib/port_guard.py", "25996"])
+subprocess.run("python3 tools/lib/port_guard.py 25997", shell=True)
+PY
+
+vgate_run 01 -- --console-tcp 127.0.0.1:25996 --timeout 1
+vgate_run 02 -- --console-tcp 127.0.0.1:25997 --timeout 1
+""")
+        self.assertEqual(keys(findings), {
+            ("unenforced-lease", 25996, "unleased-console-tcp"),
+            ("unenforced-lease", 25997, "unleased-console-tcp"),
+        })
+
+    def test_called_helper_listener_is_detected_with_argument(self):
+        findings = self.findings_for_text("""vgate_name helper-listener
+
+vgate_setup_python <<'PY'
+import socket
+
+def serve(port):
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", port))
+    srv.listen(1)
+
+serve(46022)
+PY
+
+vgate_run 01 -- --timeout 1
+""")
+        self.assertEqual(keys(findings), {
+            ("helper-listener", 46022, "unleased-setup-listener"),
+        })
+
+    def test_setup_generated_python_server_is_detected_when_spawned(self):
+        findings = self.findings_for_text("""vgate_name generated-server
+
+vgate_setup_python <<'PY'
+import os, subprocess, sys
+server_py = os.path.join(os.environ["RUN_DIR"], "generated_server.py")
+open(server_py, "w").write(r'''
+import socket, sys
+port = int(sys.argv[1])
+srv = socket.socket()
+srv.bind(("127.0.0.1", port))
+srv.listen(1)
+''')
+subprocess.Popen([sys.executable, server_py, "46023"])
+PY
+
+vgate_run 01 -- --timeout 1
+""")
+        self.assertEqual(keys(findings), {
+            ("generated-server", 46023, "unleased-setup-listener"),
+        })
+
+
+    def test_socket_identity_crosses_helper_parameter_names(self):
+        findings = self.findings_for_text("""vgate_name cross-helper
+
+vgate_setup_python <<'PY'
+import socket
+
+def bindit(sock, port):
+    sock.bind(("127.0.0.1", port))
+
+def listenit(s):
+    s.listen(1)
+
+sock = socket.socket()
+bindit(sock, 46083)
+listenit(sock)
+PY
+
+vgate_run 01 -- --timeout 1
+""")
+        self.assertEqual(keys(findings), {
+            ("cross-helper", 46083, "unleased-setup-listener"),
+        })
+
+    def test_numeric_console_port_secret_uses_runner_port_field(self):
+        findings = self.findings_for_text("""vgate_name numeric-secret
+vgate_run 01 -- --console-tcp 46041:46042 --timeout 1
+""")
+        self.assertEqual(keys(findings), {
+            ("numeric-secret", 46041, "unleased-console-tcp"),
+        })
+
+    def test_shell_spelling_is_tokenized_and_comments_are_not_flags(self):
+        findings = self.findings_for_text("""vgate_name shell-spelling
+if true; then
+    vgate_run 01 -- --console-tcp $'127.0.0.1:25994' --timeout 1
+fi
+vgate_run 02 -- --timeout 1 # --console-tcp 127.0.0.1:25995
+""")
+        self.assertEqual(keys(findings), {
+            ("shell-spelling", 25994, "unleased-console-tcp"),
+        })
+
+    def test_keyword_and_shell_string_lease_forms_when_executed(self):
+        findings = self.findings_for_text("""vgate_name lease-forms
+
+vgate_setup_python <<'PY'
+import os, subprocess, sys
+sys.path.insert(0, os.path.join("tools", "lib"))
+import port_guard
+port_guard.reap_or_refuse(port=25006)
+guard = os.path.join("tools", "lib", "port_guard.py")
+subprocess.run(f"{sys.executable} {guard} 25007", shell=True, check=True)
+PY
+
+vgate_run 01 -- --console-tcp 127.0.0.1:25006 --timeout 1
+vgate_run 02 -- --net-tcp-respond 10.0.0.2:80:relay --net-tcp-respond-relay 127.0.0.1:25007 --timeout 1
+""")
+        self.assertEqual(keys(findings), set())
+
+    def test_udp_bind_dead_argv_and_equals_spellings_are_not_listeners(self):
+        findings = self.findings_for_text("""vgate_name non-listeners
+
+vgate_setup_python <<'PY'
+import socket, subprocess
+udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+udp.bind(("127.0.0.1", 25110))
+udp_type = socket.SOCK_DGRAM
+indirect_udp = socket.socket(socket.AF_INET, udp_type)
+indirect_udp.bind(("127.0.0.1", 25114))
+indirect_udp.listen(1)
+bound_not_listening = socket.socket()
+bound_not_listening.bind(("127.0.0.1", 25111))
+argv = ["VMRunner", "--console-tcp=127.0.0.1:25112", "--timeout", "0"]
+subprocess.Popen(["echo", "--console-tcp", "127.0.0.1:25115"])
+PY
+
+vgate_run 01 -- --console-tcp=127.0.0.1:25113 --timeout 1
+""")
+        self.assertEqual(keys(findings), set())
+
+    def test_dynamic_shell_listener_token_is_loudly_rejected(self):
+        with self.assertRaises(spec_lint.ScanError) as raised:
+            self.findings_for_text("""vgate_name dynamic-token
+vgate_run 01 -- --console-tcp "$PORT" --timeout 1
+""")
+        self.assertIn("--console-tcp", str(raised.exception))
 
     def test_pass_fixtures_are_clean(self):
         result = self.cli(
