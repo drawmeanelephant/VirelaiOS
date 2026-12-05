@@ -24,7 +24,7 @@ go-git	0	opaque-python-execution	pre-M226d opaque listener-capable execution; re
 go-gitui	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	939ce6370e9c7492ff98
 go-irc	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	592df4e34ca09f60feff
 go-irc	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	ed9f4ce2b887cdbeaea1
-go-mail	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	309927a8c317aefea71f
+go-mail	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	cf446de38cacfebc46c1
 go-net-clis	24633	unleased-net-relay	pre-M226d fixed host listener; migrate this lane to port_guard	-
 go-rss	18099	unleased-net-relay	pre-M226d fixed host listener; migrate this lane to port_guard	-
 go-selftest	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	293d4762ce6030d80325
