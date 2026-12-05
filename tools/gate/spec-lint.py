@@ -199,7 +199,7 @@ def host_token_port(token, source):
 def scan_dsl(spec, logical):
     usages = []
     for line_no, line in logical:
-        if not line.startswith("vgate_run "):
+        if not (line.startswith("vgate_run ") or line.startswith("vgate_checkpoint ")):
             continue
         for match in HOST_FLAG_RE.finditer(line):
             flag = match.group(1)

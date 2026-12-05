@@ -57,6 +57,7 @@ class TestFleetSpecLint(unittest.TestCase):
             ("embedded-bind", 25107, "unleased-setup-listener"),
             ("embedded-runner", 25106, "unleased-console-tcp"),
             ("unleased-bind", 25102, "unleased-setup-listener"),
+            ("unleased-checkpoint", 25108, "unleased-net-relay"),
             ("unleased-console", 25100, "unleased-console-tcp"),
             ("unleased-http", 25103, "unleased-setup-listener"),
             ("unleased-relay", 25101, "unleased-net-relay"),
@@ -70,7 +71,7 @@ class TestFleetSpecLint(unittest.TestCase):
             expected=1,
         )
         output = result.stdout + result.stderr
-        self.assertIn("9 new", output)
+        self.assertIn("10 new", output)
         self.assertIn("unleased-console-tcp", output)
         self.assertIn("unleased-net-relay", output)
         self.assertIn("unleased-setup-listener", output)
