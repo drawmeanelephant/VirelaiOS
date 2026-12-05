@@ -225,18 +225,10 @@ materializes the pinned SDK into `.build/zig-guest` (offline-by-default —
 only `sdk.py fetch` touches the network — checksum-verified, and it refuses
 concurrent substitution). Gates put the materialized directory first on PATH
 (e.g. `tools/verify-ttf-fonts.sh`); a shadowing `zig` elsewhere on PATH —
-e.g. Homebrew — must not win. Pinned host-oracle builds are stricter: their
-private boundary bin contains the validated 0.17.0 Zig entry point and a
-Python launcher whose `sys.executable` recursively re-enters a no-environment,
-no-site startup closure, followed only by fixed base-OS tool directories. The
-Python interpreter and standard library remain fixed Xcode/Command Line Tools
-platform inputs, not bit-pinned inputs; the fixed base-OS shell, make, and
-system tool directories are platform inputs rather than hashed oracle objects.
-Homebrew Python, site-packages, and sitecustomize are outside the boundary.
-An unpinned Homebrew 0.17 broke `verify-portable` during the M91 recheck and
-broke `live-web`'s kernel build during M93g. Known upstream caveat: ZLS does
-not work with 0.17.0 (the maker/configurer split) — not a VirelaiOS bug, do
-not file it.
+e.g. Homebrew — must not win. An unpinned Homebrew 0.17 broke
+`verify-portable` during the M91 recheck and broke `live-web`'s kernel build
+during M93g. Known upstream caveat: ZLS does not work with 0.17.0 (the
+maker/configurer split) — not a VirelaiOS bug, do not file it.
 
 ## Verification
 

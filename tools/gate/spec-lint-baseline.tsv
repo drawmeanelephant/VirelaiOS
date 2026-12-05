@@ -38,6 +38,7 @@ go-wm-hid	0	opaque-python-execution	pre-M226d opaque listener-capable execution;
 go-wm-hid	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	97ad38190d4fae7aefea
 go-wm-seat	0	opaque-shell-invocation	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	5ec541139b64c622b543
 go-wm-seat	0	opaque-shell-invocation	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	ac3b567627ef20fb40f5
+live-agent-loop	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	633ff52e3a2b06135416
 live-agent-loop	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	72844313753150b6cbf2
 live-bench	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	0cccf08110d137afdd82
 live-bench	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	c4032517e2b5590622c7
@@ -53,9 +54,13 @@ live-crash-viewer	0	opaque-python-execution	pre-M226d opaque listener-capable ex
 live-crash-viewer	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	bf9c6d0397d28daa9390
 live-crash-viewer	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	c82b1573f01bf1101547
 live-crash-viewer	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	e42434cedcd8e70bb9aa
+live-dev-loop	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	bf87245cbd4cca5fbf9a
 live-editing	0	opaque-shell-invocation	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	38d97f10bbb5304d54fd
-live-install-consent	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	355a4957669c0047cf97
+live-flint-loop	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	16c3ccfcd04bce635989
+live-godiff-loop	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	e2c36b6282e99f81351b
+live-install-consent	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	2d2a95a771a3b573ecdd
 live-net-bridged	8077	unleased-setup-listener	pre-M226d fixed host listener; migrate this lane to port_guard	-
+live-net-hub	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	c3941aa421ae141e6a9d
 live-net-hub	4853	unleased-net-relay	pre-M226d fixed host listener; migrate this lane to port_guard	-
 live-net-hub	24720	unleased-console-tcp	pre-M226d fixed host listener; migrate this lane to port_guard	-
 live-net-tcp-syscall	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	efeda972d626a8fb7253
@@ -80,7 +85,7 @@ live-session-ux	0	opaque-python-execution	pre-M226d opaque listener-capable exec
 live-session-ux	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	98a02adbb644b8c0d395
 live-session-ux	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	dfb1f1425e9bac6c767a
 live-supervise	24792	unleased-console-tcp	pre-M226d fixed host listener; migrate this lane to port_guard	-
-live-trust-journey	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	7ed41c600b0e4164423b
+live-trust-journey	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	35a914691c8421514315
 live-web	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	5cca7e62782c587ecb13
 live-web	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	ae1ea19fa22f9391230a
 live-web	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	b4a7a0de1d9ca9cacc9c
