@@ -318,21 +318,10 @@ feed_proc = subprocess.Popen(
     stdout=feed_log, stderr=subprocess.STDOUT, start_new_session=True)
 
 # 8. Host flintd on an empty store + the host client for verify --all.
-def find_sibling(env_name, dirname, need):
-    d = os.environ.get(env_name) or os.path.join(repo, "..", dirname)
-    d = os.path.abspath(d)
-    if not os.path.isfile(os.path.join(d, "build.zig")):
-        sys.exit("%s checkout missing at %s - clone it once (outside the "
-                 "repo): git clone https://github.com/drawmeanelephant/%s %s"
-                 % (dirname, d, dirname, d))
-    if not os.path.isfile(os.path.join(d, need)):
-        subprocess.check_call(["zig", "build"], cwd=d)
-    return os.path.join(d, need)
-
-flintd = find_sibling("FLINT_SERVER_DIR", "flint-server",
-                      os.path.join("zig-out", "bin", "flintd"))
-flint_host = find_sibling("FLINT_CLIENT_DIR", "flint-client",
-                          os.path.join("zig-out", "bin", "flint"))
+sys.path.insert(0, os.path.join(os.getcwd(), "tools", "lib"))
+import oracle
+flintd = str(oracle.resolve_or_exit("flint-server").artifact)
+flint_host = str(oracle.resolve_or_exit("flint-client").artifact)
 open(os.path.join(run, "flint-client-path.txt"), "w").write(flint_host + "\n")
 flintd_store = os.path.join(run, "loopd-store")
 subprocess.check_call([flintd, "init", "--store=" + flintd_store])

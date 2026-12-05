@@ -853,34 +853,16 @@ open(os.path.join(mixed_share, "FLINTJ", "35.SH"), "w", encoding="utf-8").write(
 # (FLINT_SERVER_DIR env override, then ../flint-server — the GO_FORK_DIR
 # recovery pattern), zig-build it, seed a store with the pinned sig-vector
 # stream, and serve it with --auth-key for runs 11-12.
-repo = os.getcwd()
-flint_server_dir = os.environ.get("FLINT_SERVER_DIR") or os.path.join(repo, "..", "flint-server")
-flint_server_dir = os.path.abspath(flint_server_dir)
-if not os.path.isfile(os.path.join(flint_server_dir, "build.zig")):
-    sys.exit(
-        "flint-server checkout missing at %s - clone it once (outside the repo): "
-        "git clone https://github.com/drawmeanelephant/flint-server %s"
-        % (flint_server_dir, flint_server_dir)
-    )
-flintd_rev = subprocess.run(
-    ["git", "-C", flint_server_dir, "rev-parse", "HEAD"],
-    capture_output=True, text=True,
-).stdout.strip()
-# M218a pins the upstream rev-4 oracle exactly; do not silently chase a
-# moving flint-server main. spec-r4 is the upstream revision name, but no
-# such git tag had been published when pinned.
-PINNED_FLINT_SERVER_REV = "492ec039c81213f495d33af6eeeda8f39cd09e07"
-if flintd_rev != PINNED_FLINT_SERVER_REV:
-    sys.exit("flint-server oracle drift: HEAD=%s, pinned=%s" %
-             (flintd_rev, PINNED_FLINT_SERVER_REV))
+sys.path.insert(0, os.path.join(os.getcwd(), "tools", "lib"))
+import oracle
+flint_server = oracle.resolve_or_exit("flint-server")
+flint_server_dir = str(flint_server.root)
+flintd_rev = flint_server.revision
 specrev_path = os.path.join(flint_server_dir, "SPECREV")
 specrev = open(specrev_path, encoding="utf-8").read().strip()
 if specrev != "4":
     sys.exit("flint-server SPECREV=%s, pinned oracle wants 4" % specrev)
-subprocess.check_call(["zig", "build"], cwd=flint_server_dir)
-flintd = os.path.join(flint_server_dir, "zig-out", "bin", "flintd")
-if not os.path.isfile(flintd):
-    sys.exit("flintd missing after zig build (expected " + flintd + ")")
+flintd = str(flint_server.artifact)
 
 # Seed the served store with the pinned sync-seed stream (testdata/sync/
 # seed-stream.jsonl — one signed empty-ops Change on `main`). streams/<id>.json

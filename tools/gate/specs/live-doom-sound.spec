@@ -20,15 +20,11 @@ import hashlib, os, shutil, subprocess, sys
 share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
 os.makedirs(share, exist_ok=True)
 
-engine = os.environ.get("DOOM_ENGINE_DIR") or os.path.abspath("../doom-engine")
-if not os.path.isfile(os.path.join(engine, "Makefile")):
-    sys.exit("doom-engine sibling missing at %s -- clone drawmeanelephant/"
-             "doom-engine there or set DOOM_ENGINE_DIR" % engine)
-
-subprocess.run(["make", "-C", engine, "doom.elf", "check-elf"], check=True)
-elf = os.path.join(engine, "build", "DOOM.ELF")
-if not os.path.isfile(elf):
-    sys.exit("build/DOOM.ELF missing after make")
+sys.path.insert(0, os.path.join(os.getcwd(), "tools", "lib"))
+import oracle
+doom_engine = oracle.resolve_or_exit("doom-engine")
+engine = str(doom_engine.root)
+elf = str(doom_engine.artifact)
 
 WAD_SHA256 = "1d7d43be501e67d927e415e0b8f3e29c3bf33075e859721816f652a526cac771"
 wad = os.path.join(engine, "assets", "doom1.wad")
@@ -43,8 +39,7 @@ open(os.path.join(share, "SETTINGS.TXT"), "w", encoding="utf-8").write(
     "#v2\nwm=none\n")
 open(os.path.join(share, "GRANTS.TXT"), "w", encoding="utf-8").write(
     "#v1\nDOOM.ELF\t*\tfile,window,audio,timer,memory,process,debug\n")
-rev = subprocess.run(["git", "-C", engine, "rev-parse", "HEAD"],
-                     capture_output=True, text=True).stdout.strip()
+rev = doom_engine.revision
 print("doom-engine: %s @ %s -> share (DOOM.ELF + doom1.wad)" % (engine, rev))
 PYEOF
 
