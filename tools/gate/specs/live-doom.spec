@@ -20,9 +20,9 @@
 # TITLEPIC→demo1 (the melt reserve-x18 fixed) → menu → E1M1: move, open
 # the exit door, fire, kill, and menu-quit to a clean task exit.
 #
-# Nothing GPL lands in this repo or image: the setup hook builds DOOM.ELF in
-# the sibling checkout ($DOOM_ENGINE_DIR or ../doom-engine), verifies the
-# shareware doom1.wad sha256, and stages both into the RUN share. The guest
+# Nothing GPL lands in this repo or image: the resolver exports the pinned
+# doom-engine commit into a fresh build tree, builds DOOM.ELF there, verifies
+# the shareware doom1.wad sha256, and stages both into the RUN share. The guest
 # resolves bare paths against /host, so `exec DOOM.ELF -iwad doom1.wad` is
 # the store-path equivalent the card asks for.
 #
@@ -43,16 +43,11 @@ import hashlib, os, shutil, subprocess, sys
 share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
 os.makedirs(share, exist_ok=True)
 
-engine = os.environ.get("DOOM_ENGINE_DIR") or os.path.abspath("../doom-engine")
-if not os.path.isfile(os.path.join(engine, "Makefile")):
-    sys.exit("doom-engine sibling missing at %s -- clone drawmeanelephant/"
-             "doom-engine there or set DOOM_ENGINE_DIR" % engine)
-
-# Build the guest ELF in the sibling (idempotent) + contract-check it.
-subprocess.run(["make", "-C", engine, "doom.elf", "check-elf"], check=True)
-elf = os.path.join(engine, "build", "DOOM.ELF")
-if not os.path.isfile(elf):
-    sys.exit("build/DOOM.ELF missing after make")
+sys.path.insert(0, os.path.join(os.getcwd(), "tools", "lib"))
+import oracle
+doom_engine = oracle.resolve_or_exit("doom-engine")
+engine = str(doom_engine.root)
+elf = str(doom_engine.artifact)
 
 # The shareware IWAD is a sibling-repo asset, never committed here. Pin it.
 WAD_SHA256 = "1d7d43be501e67d927e415e0b8f3e29c3bf33075e859721816f652a526cac771"
@@ -76,12 +71,11 @@ open(os.path.join(share, "SETTINGS.TXT"), "w", encoding="utf-8").write(
 # an audit:file_denied receipt (~4k lines of spam).
 open(os.path.join(share, "GRANTS.TXT"), "w", encoding="utf-8").write(
     "#v1\nDOOM.ELF\t*\tfile,window,audio,timer,memory,process,debug\n")
-rev = subprocess.run(["git", "-C", engine, "rev-parse", "HEAD"],
-                     capture_output=True, text=True).stdout.strip()
+rev = doom_engine.revision
 print("doom-engine: %s @ %s -> share (DOOM.ELF + doom1.wad)" % (engine, rev))
 
 # ---- M130e (#2622): the signed store release ----------------------------
-# `make release` in the sibling mints the signed `doom` stream (the
+# `make release` in that exported tree mints the signed `doom` stream (the
 # manifest pins THIS build's ELF sha — the engine build is not
 # bit-reproducible, so the release is regenerated per run like the acme
 # fixture was) plus the channel drop. doom-store-share is the fresh
@@ -92,7 +86,11 @@ print("doom-engine: %s @ %s -> share (DOOM.ELF + doom1.wad)" % (engine, rev))
 import json, socket, time
 
 run = os.environ["RUN_DIR"]
-subprocess.run(["make", "-C", engine, "release"], check=True)
+subprocess.run(
+    ["make", "-C", engine, "release"],
+    check=True,
+    env=oracle.build_environment(engine),
+)
 rel_dir = os.path.join(engine, "build", "release")
 for name in ("doom-stream.jsonl", "doom-stream.json", "release.go",
              "publisher.pub"):
@@ -121,19 +119,9 @@ for name, cmd in (
 
 # flintd serves the doom stream — the flint-server sibling pattern from
 # go-flint (FLINT_SERVER_DIR else ../flint-server, zig build per run).
-repo = os.getcwd()
-flint_server_dir = os.path.abspath(
-    os.environ.get("FLINT_SERVER_DIR") or os.path.join(repo, "..", "flint-server"))
-if not os.path.isfile(os.path.join(flint_server_dir, "build.zig")):
-    sys.exit("flint-server checkout missing at %s - clone drawmeanelephant/"
-             "flint-server there or set FLINT_SERVER_DIR" % flint_server_dir)
-flintd_rev = subprocess.run(
-    ["git", "-C", flint_server_dir, "rev-parse", "HEAD"],
-    capture_output=True, text=True).stdout.strip()
-subprocess.check_call(["zig", "build"], cwd=flint_server_dir)
-flintd = os.path.join(flint_server_dir, "zig-out", "bin", "flintd")
-if not os.path.isfile(flintd):
-    sys.exit("flintd missing after zig build (expected " + flintd + ")")
+flint_server = oracle.resolve_or_exit("flint-server")
+flintd_rev = flint_server.revision
+flintd = os.path.join(str(flint_server.root), "zig-out", "bin", "flintd")
 
 flintd_store = os.path.join(run, "flintd-store")
 os.makedirs(os.path.join(flintd_store, "streams"), exist_ok=True)
