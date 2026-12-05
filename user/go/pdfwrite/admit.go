@@ -121,6 +121,7 @@ type objectSpan struct {
 // slice is indexed by object number; element zero is unused.
 type documentLayout struct {
 	size, xref int
+	data       []byte
 	objects    []objectSpan
 }
 
@@ -136,6 +137,7 @@ type pageCost struct {
 	scale, content, samples, compressed int
 	pageObject, contentObject           int
 	imageObject                         int
+	compressedInterrupt                 int
 	layout                              documentLayout
 }
 
@@ -454,124 +456,27 @@ func (w *windowSim) scan(start, end int) {
 	}
 }
 
-func (w *windowSim) object(layout documentLayout, n int) {
-	if n <= 0 || n >= len(layout.objects) {
-		return
-	}
-	o := layout.objects[n]
-	if o.streamStart == 0 {
-		w.scan(o.start, o.end)
-		return
-	}
-	w.scan(o.start, o.streamStart)
-	w.scan(o.streamEnd, o.end)
-}
-
-func (w *windowSim) objectDict(layout documentLayout, n int) {
-	w.object(layout, n)
-	if n <= 0 || n >= len(layout.objects) {
-		return
-	}
-	o := layout.objects[n]
-	end := o.end
-	if o.streamStart != 0 {
-		end = o.streamStart
-	}
-	w.scan(o.dict, end)
-}
-
-// streamDecode replays the object scan, dictionary rescans, decoder reset
-// and compressed-byte pass shared by content and image streams. When an
-// image interrupts a content stream, the remaining compressed content is
-// scanned only after the interruption, preserving the reload that a purely
-// sequential model would miss.
-func (w *windowSim) streamDecode(layout documentLayout, n int, interruption func()) {
-	if n <= 0 || n >= len(layout.objects) {
-		return
-	}
-	o := layout.objects[n]
-	w.object(layout, n)
-	w.scan(o.dict, o.streamStart)
-	w.object(layout, n)
-	w.scan(o.dict, o.streamStart)
-	if interruption == nil {
-		w.scan(o.streamStart, o.streamEnd)
-		return
-	}
-	mid := max(o.streamStart, o.streamEnd-8)
-	w.scan(o.streamStart, mid)
-	interruption()
-	w.scan(mid, o.streamEnd)
-}
-
 // rasterWindowCost replays the reader's source-window movement for a
-// fontless writer document. The order mirrors Render: physical object
-// validation, graph traversal, page-tree resource image validation, then
-// whole-document page validation followed by the selected page. Stream
-// objects are scanned to endstream without scanning their payload; only
-// decoder passes scan compressed bytes.
+// fontless writer document. The trace follows Render's object and dictionary
+// access order: physical validation, graph traversal, the catalog/page-tree
+// resource pass, Info, whole-document page validation and the selected page.
+// Compressed payloads are the only ranges scanned wholesale; stream object
+// syntax and dictionary rescans use the byte-accurate trace parser in
+// window_trace.go.
 func rasterWindowCost(pages []pageCost, size, sel int) int64 {
 	if size <= readerWindow || len(pages) == 0 {
 		return 0
 	}
 	layout := pages[0].layout
-	if layout.size != size || len(layout.objects) == 0 {
-		return 0
+	if layout.size != size || len(layout.data) != size || len(layout.objects) == 0 {
+		return maxWork
 	}
-	w := windowSim{size: size, winStart: -1}
-	// Header, final xref/trailer probe, and return to the first object.
-	w.scan(0, 9)
-	w.scan(max(0, size-32), size)
-	w.scan(layout.xref, size)
-	if len(layout.objects) > 1 {
-		w.scan(8, layout.objects[1].start)
+	trace := windowTrace{
+		w:      windowSim{size: size, winStart: -1},
+		layout: layout,
 	}
-	// structure() validates every object physically in xref order.
-	for n := 1; n < len(layout.objects); n++ {
-		w.objectDict(layout, n)
-	}
-	// graph(root) follows the writer's reference order: catalog, pages node,
-	// then each page with its content stream before its image.
-	w.objectDict(layout, 1)
-	w.objectDict(layout, 2)
-	for _, p := range pages {
-		w.objectDict(layout, p.pageObject)
-		w.objectDict(layout, p.contentObject)
-		w.objectDict(layout, p.imageObject)
-	}
-	// The semantic catalog/page-tree pass validates every image resource.
-	w.objectDict(layout, 1)
-	w.objectDict(layout, 2)
-	for _, p := range pages {
-		w.objectDict(layout, p.pageObject)
-		if p.imageObject != 0 {
-			w.streamDecode(layout, p.imageObject, nil)
-		}
-	}
-	// Info is the final object in writer output. It is small, but scanning
-	// it preserves the window state before whole-document validation.
-	w.objectDict(layout, len(layout.objects)-1)
-	render := func(p pageCost) {
-		w.objectDict(layout, p.pageObject)
-		if p.contentObject == 0 {
-			return
-		}
-		if p.imageObject == 0 {
-			w.streamDecode(layout, p.contentObject, nil)
-			return
-		}
-		w.streamDecode(layout, p.contentObject, func() {
-			w.objectDict(layout, p.pageObject)
-			w.streamDecode(layout, p.imageObject, nil)
-		})
-	}
-	for _, p := range pages {
-		render(p)
-	}
-	if sel >= 0 && sel < len(pages) {
-		render(pages[sel])
-	}
-	return w.cost
+	trace.run(pages, sel)
+	return trace.w.cost
 }
 
 // documentWork bounds syntax/object work outside stream payload decoding.

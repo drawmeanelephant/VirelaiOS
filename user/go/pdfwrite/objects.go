@@ -295,6 +295,13 @@ func (d *Document) assemble() ([]byte, []fontCost, []pageCost, error) {
 		bodies[3+i] = append(body, " >>"...)
 		if len(p.content) > 0 {
 			compressed := deflateZlib(p.content)
+			if p.raster != nil {
+				interruption := fixedCompressedPosAfterOutput(compressed, rasterDoOutputCount(p.content))
+				if interruption < 0 || interruption > len(compressed) {
+					return nil, nil, nil, errors.New("pdfwrite: internal stream trace")
+				}
+				costs[i].compressedInterrupt = interruption
+			}
 			streamLen[contentObj[i]] = len(compressed)
 			bodies[contentObj[i]] = streamCompressed("", compressed)
 		}
@@ -504,6 +511,7 @@ func (d *Document) assemble() ([]byte, []fontCost, []pageCost, error) {
 		return nil, nil, nil, ErrOutputBudget
 	}
 	layout.size = len(out)
+	layout.data = out
 	for i := range costs {
 		costs[i].pageObject = 3 + i
 		costs[i].contentObject = contentObj[i]

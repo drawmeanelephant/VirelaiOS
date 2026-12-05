@@ -613,22 +613,22 @@ func TestRasterOnlyWorkAdmissionBoundary(t *testing.T) {
 		return bound
 	}
 
-	d := build(978)
+	d := build(976)
 	out, err := d.Bytes()
 	if err != nil {
-		t.Fatalf("raster height 978: Bytes: %v", err)
+		t.Fatalf("raster height 976: Bytes: %v", err)
 	}
 	_, st, f := readerRender(out, 0)
 	if f.Code != pdf.OK {
-		t.Fatalf("raster height 978: writer published bytes the reader refuses with %s", f.Error())
+		t.Fatalf("raster height 976: writer published bytes the reader refuses with %s", f.Error())
 	}
 	bound := cost(t, d, len(out))
 	if uint64(bound) < st.Work {
-		t.Fatalf("raster height 978: work bound %d below reader %d", bound, st.Work)
+		t.Fatalf("raster height 976: work bound %d below reader %d", bound, st.Work)
 	}
-	t.Logf("raster height 978: reader work %d, bound %d", st.Work, bound)
+	t.Logf("raster height 976: reader work %d, bound %d", st.Work, bound)
 
-	for _, h := range []int{979, 1075} {
+	for _, h := range []int{977, 1075} {
 		d = build(h)
 		out, err = d.Bytes()
 		if !errors.Is(err, ErrPageTooLarge) {
@@ -647,9 +647,9 @@ func TestRasterOnlyWorkAdmissionBoundary(t *testing.T) {
 				t.Fatalf("raster height 1075 unchecked bytes: reader %q, want WorkLimit", f.Error())
 			}
 		} else if f.Code != pdf.OK && f.Code != pdf.WorkLimit {
-			t.Fatalf("raster height 979 unchecked bytes: unexpected reader refusal %s", f.Error())
+			t.Fatalf("raster height 977 unchecked bytes: unexpected reader refusal %s", f.Error())
 		} else if f.Code == pdf.OK && st.Work < maxWork/2 {
-			t.Fatalf("raster height 979 was refused although unchecked reader work was only %d", st.Work)
+			t.Fatalf("raster height 977 was refused although unchecked reader work was only %d", st.Work)
 		}
 		t.Logf("raster height %d: writer refused; unchecked reader failure=%q work=%d", h, f.Error(), st.Work)
 	}
@@ -678,26 +678,26 @@ func TestRasterWindowReloadAdmissionBoundary(t *testing.T) {
 		return bound
 	}
 
-	d := build(255)
+	d := build(261)
 	out, err := d.Bytes()
 	if err != nil {
-		t.Fatalf("64-page raster height 255: Bytes: %v", err)
+		t.Fatalf("64-page raster height 261: Bytes: %v", err)
 	}
 	_, st, f := readerRender(out, 0)
 	if f.Code != pdf.OK {
-		t.Fatalf("64-page raster height 255: writer published bytes the reader refuses with %s", f.Error())
+		t.Fatalf("64-page raster height 261: writer published bytes the reader refuses with %s", f.Error())
 	}
 	bound := cost(t, d, len(out), 0)
 	if uint64(bound) < st.Work {
-		t.Fatalf("64-page raster height 255: work bound %d below reader %d", bound, st.Work)
+		t.Fatalf("64-page raster height 261: work bound %d below reader %d", bound, st.Work)
 	}
 	fonts, pages := mustAssembleCost(t, d)
 	if len(fonts) != 0 || rasterWindowCost(pages, len(out), 0) == 0 {
-		t.Fatalf("64-page raster height 255: raster window cost was not exercised")
+		t.Fatalf("64-page raster height 261: raster window cost was not exercised")
 	}
-	t.Logf("64-page raster height 255: reader work %d, bound %d", st.Work, bound)
+	t.Logf("64-page raster height 261: reader work %d, bound %d", st.Work, bound)
 
-	for _, h := range []int{256, 280, 296} {
+	for _, h := range []int{262, 280, 296} {
 		d = build(h)
 		out, err = d.Bytes()
 		if !errors.Is(err, ErrOutputBudget) {
@@ -729,6 +729,112 @@ func TestRasterWindowReloadAdmissionBoundary(t *testing.T) {
 			t.Fatalf("64-page raster height %d was refused although unchecked reader work was only %d", h, st.Work)
 		}
 		t.Logf("64-page raster height %d: writer refused; unchecked reader failure=%q work=%d", h, f.Error(), st.Work)
+	}
+}
+
+// readIOWork is the lower bound the independent review measured: source
+// bytes read plus one IO operation per source read. Overlap copies inside a
+// retained window are additional reader work and deliberately are not in
+// this lower bound.
+func readIOWork(src []byte, page int) (int64, pdf.Stats, pdf.Failure) {
+	l := &pdf.Ledger{Max: pdf.MaxWork}
+	_, st, f := pdf.Render(&memorySource{data: src}, page, make([]byte, pdf.ArenaBytes), l)
+	return int64(st.Reads + l.Counts[pdf.IO]), st, f
+}
+
+// The blocking review's two-page counterexample: two nearly incompressible
+// 64x296 RGB streams straddle the 64 KiB source window. The replay must
+// price the real object order exactly for this zero-overlap shape: physical
+// validation, graph order, the Pages Count re-read, trailer/Info order,
+// retained page-resource scans, decoder suspension after the Do delimiter,
+// and the selected page. At the reviewed layout the compressed input
+// position at that suspension is byte 25 of the content stream.
+func TestRasterWindowTwoPageCounterexample(t *testing.T) {
+	d := New(Meta{Now: fixedNow})
+	for page := 0; page < 2; page++ {
+		if err := d.AddRasterPage(highByteRaster(64, 296), 64, 296); err != nil {
+			t.Fatalf("two-page counterexample page %d: %v", page, err)
+		}
+	}
+	out, err := d.Bytes()
+	if err != nil {
+		t.Fatalf("two-page counterexample: Bytes: %v", err)
+	}
+	fonts, pages := mustAssembleCost(t, d)
+	if len(fonts) != 0 {
+		t.Fatal("two-page counterexample unexpectedly has fonts")
+	}
+	if len(out) != 128412 || pages[0].compressed != 63572 {
+		t.Fatalf("two-page counterexample layout len=%d compressed=%d, want 128412/63572", len(out), pages[0].compressed)
+	}
+	if pages[0].compressedInterrupt != 25 {
+		t.Fatalf("two-page counterexample decoder interruption at compressed byte %d, want 25", pages[0].compressedInterrupt)
+	}
+	model := rasterWindowCost(pages, len(out), 1)
+	actual, st, failure := readIOWork(out, 1)
+	if failure.Code != pdf.OK {
+		t.Fatalf("two-page counterexample: reader %s", failure.Error())
+	}
+	if model != actual {
+		t.Fatalf("two-page counterexample: window model %d, reader read+IO %d (reads=%d io=%d)", model, actual, st.Reads, actual-int64(st.Reads))
+	}
+	if model != 1590551 {
+		t.Fatalf("two-page counterexample: window model %d, want reviewed exact 1590551", model)
+	}
+}
+
+// Object-layout perturbations exercise the same stateful replay where forward
+// fills retain overlap: page count, stream width/height, metadata length and
+// empty pages all move object boundaries relative to the window. The model is
+// allowed to be above read+IO by exactly the real overlap-copy work, but it
+// must never fall below that lower bound.
+func TestRasterWindowCostObjectLayouts(t *testing.T) {
+	buildRaster := func(pages, w, h, title int, emptyEvery int) *Document {
+		d := New(Meta{Title: strings.Repeat("t", title), Now: fixedNow})
+		for page := 0; page < pages; page++ {
+			if emptyEvery != 0 && page%emptyEvery == emptyEvery-1 {
+				if _, err := d.AddTextPage(nil, TextOptions{}); err != nil {
+					t.Fatalf("layout %d pages empty %d: %v", pages, page, err)
+				}
+				continue
+			}
+			if err := d.AddRasterPage(highByteRaster(w, h), w, h); err != nil {
+				t.Fatalf("layout %d pages raster %d: %v", pages, page, err)
+			}
+		}
+		return d
+	}
+	cases := []struct {
+		name                      string
+		pages, w, h, title, empty int
+		selections                []int
+	}{
+		{"two 64x304 overlap", 2, 64, 304, 0, 0, []int{0, 1}},
+		{"three 64x296", 3, 64, 296, 0, 0, []int{0, 1, 2}},
+		{"four 64x296", 4, 64, 296, 0, 0, []int{0, 3}},
+		{"two 128x148", 2, 128, 148, 0, 0, []int{1}},
+		{"two metadata 1000", 2, 64, 296, 1000, 0, []int{1}},
+		{"five with empty third", 5, 64, 296, 0, 3, []int{2, 4}},
+	}
+	for _, tc := range cases {
+		d := buildRaster(tc.pages, tc.w, tc.h, tc.title, tc.empty)
+		out, err := d.Bytes()
+		if err != nil {
+			t.Fatalf("%s: Bytes: %v", tc.name, err)
+		}
+		_, pages := mustAssembleCost(t, d)
+		for _, sel := range tc.selections {
+			model := rasterWindowCost(pages, len(out), sel)
+			actual, st, failure := readIOWork(out, sel)
+			if failure.Code != pdf.OK {
+				t.Fatalf("%s page %d: reader %s", tc.name, sel, failure.Error())
+			}
+			if model < actual {
+				t.Fatalf("%s page %d: window model %d below reader read+IO lower bound %d", tc.name, sel, model, actual)
+			}
+			t.Logf("%s page %d: model=%d read+IO=%d overlap slack=%d", tc.name, sel, model, actual, model-actual)
+			_ = st
+		}
 	}
 }
 

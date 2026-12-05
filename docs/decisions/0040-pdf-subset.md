@@ -1054,13 +1054,16 @@ before any byte is published:
   64,000,000 as well as the total ledger 256,000,000. The glyph bound
   holds only inside the reader's 64 KiB source window, so a glyph
   document larger than 65,536 bytes is `output_over_budget` rather than
-  priced. Raster image streams are sequential: the writer prices each
-  fixed-Huffman decode from the emitted compressed stream length and
-  expanded sample count, including forward source-window refills, the two
-  validation decode passes, the selected decode, row sampling and
-  device-pixel writes. Raster-only documents therefore receive the same
-  never-publish-WorkLimit admission rather than bypassing work accounting
-  when no font is present.
+  priced. Raster image streams are sequential once their decoders start,
+  but stream-object validation also jumps to `endstream`, rescans
+  dictionaries, returns to small page objects, and retains overlap on
+  forward window fills. The writer therefore replays its deterministic
+  object layout in the reader's access order and prices each fill as the
+  reader's copy+read+IO work, including the two validation decode passes,
+  the selected decode, compressed-input suspension at an image `Do`, row
+  sampling and device-pixel writes. Raster-only documents therefore
+  receive the same never-publish-WorkLimit admission rather than
+  bypassing work accounting when no font is present.
 - **Expanded bytes, exact.** Whole-document validation decodes each
   page content stream once, each image twice (once as a page resource
   and once when the content executes it), every CharProc of every font
