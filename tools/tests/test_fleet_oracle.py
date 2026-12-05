@@ -178,7 +178,12 @@ class TestFleetOracle(unittest.TestCase):
         if tree.returncode != 0:
             self.fail("git mktree failed: " + tree.stderr)
         commit = subprocess.run(
-            ["git", "-C", str(self.checkout), "commit-tree", tree.stdout.strip(), "-m", "synthetic"],
+            [
+                "git", "-C", str(self.checkout),
+                "-c", "user.name=Fixture",
+                "-c", "user.email=fixture@example.invalid",
+                "commit-tree", tree.stdout.strip(), "-m", "synthetic",
+            ],
             text=True,
             capture_output=True,
         )
