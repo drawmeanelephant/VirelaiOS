@@ -31,8 +31,11 @@ func TestSMTPRecordedSession(t *testing.T) {
 	if err := s.hello("gate", "gate-pass"); err != nil {
 		t.Fatalf("hello: %v", err)
 	}
-	msg := buildMessage("gate@fixture.local", []string{"alice@fixture.local"},
+	msg, err := buildMessage("gate@fixture.local", []string{"alice@fixture.local"},
 		"gate-one", "see report\r\n.dot line\r\nend")
+	if err != nil {
+		t.Fatalf("build message: %v", err)
+	}
 	if err := s.submit("gate@fixture.local", []string{"alice@fixture.local"}, msg); err != nil {
 		t.Fatalf("submit: %v", err)
 	}
@@ -78,8 +81,12 @@ func TestBuildMultipartMessage(t *testing.T) {
 		path: "/host/final report.pdf", name: sanitizeAttachName("/host/final report.pdf"),
 		mime: attachmentMIME("/host/final report.pdf", pdf), data: pdf,
 	}}
-	msg := string(buildMessageWithAttachments("gate@fixture.local",
-		[]string{"alice@fixture.local"}, "with file", "see attached\nsecond", atts))
+	msgb, err := buildMessageWithAttachments("gate@fixture.local",
+		[]string{"alice@fixture.local"}, "with file", "see attached\nsecond", atts)
+	if err != nil {
+		t.Fatalf("build multipart: %v", err)
+	}
+	msg := string(msgb)
 	for _, want := range []string{
 		"MIME-Version: 1.0\r\n",
 		"Content-Type: multipart/mixed; boundary=\"gomail-mime-boundary\"\r\n",
@@ -96,14 +103,24 @@ func TestBuildMultipartMessage(t *testing.T) {
 		}
 	}
 	// The single-part shape is byte-for-byte the pre-multipart contract.
-	plain := buildMessage("f", []string{"t"}, "s", "body")
-	multiNil := buildMessageWithAttachments("f", []string{"t"}, "s", "body", nil)
+	plain, err := buildMessage("f@fixture.local", []string{"t@fixture.local"}, "s", "body")
+	if err != nil {
+		t.Fatalf("build plain: %v", err)
+	}
+	multiNil, err := buildMessageWithAttachments("f@fixture.local", []string{"t@fixture.local"}, "s", "body", nil)
+	if err != nil {
+		t.Fatalf("build nil multipart: %v", err)
+	}
 	if string(plain) != string(multiNil) || strings.Contains(string(plain), "multipart") {
 		t.Fatalf("singlepart drift:\n%q\n---\n%q", plain, multiNil)
 	}
 	// A body carrying the first boundary spelling forces a different one.
-	collision := string(buildMessageWithAttachments("f", []string{"t"}, "s",
-		"mentions gomail-mime-boundary", atts))
+	collisionb, err := buildMessageWithAttachments("f@fixture.local", []string{"t@fixture.local"}, "s",
+		"mentions gomail-mime-boundary", atts)
+	if err != nil {
+		t.Fatalf("build collision: %v", err)
+	}
+	collision := string(collisionb)
 	if strings.Contains(collision, "boundary=\"gomail-mime-boundary\"") ||
 		!strings.Contains(collision, "boundary=\"gomail-mime-boundary-2\"") {
 		t.Fatalf("boundary collision unresolved\n%s", collision)
@@ -291,5 +308,82 @@ func TestDotStuff(t *testing.T) {
 	out := string(dotStuff([]byte(in)))
 	if out != "a\r\n..b\r\n...c\r\n" {
 		t.Fatalf("dotStuff %q", out)
+	}
+}
+
+func TestSMTPRejectsHostileEnvelopeAddresses(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		from string
+		to   string
+	}{
+		{"recipient-crlf", "gate@fixture.local", "alice@fixture.local>\r\nRCPT TO:<attacker@fixture.local"},
+		{"sender-crlf", "gate@fixture.local>\r\nRCPT TO:<attacker@fixture.local", "alice@fixture.local"},
+		{"recipient-space", "gate@fixture.local", "alice @fixture.local"},
+		{"recipient-two-at", "gate@fixture.local", "alice@fixture.local@example"},
+		{"recipient-ctl", "gate@fixture.local", "alice\x01@fixture.local"},
+	} {
+		fc := &fakeConn{}
+		s := newSMTP(fc)
+		s.now = func() int64 { return 0 }
+		err := s.submit(tc.from, []string{tc.to}, []byte("Subject: x\r\n\r\nbody\r\n"))
+		if err == nil || !strings.Contains(err.Error(), "address") {
+			t.Fatalf("%s err=%v, want named address refusal", tc.name, err)
+		}
+		if w := allWrites(fc); w != "" {
+			t.Fatalf("%s wrote bytes before validation: %q", tc.name, w)
+		}
+	}
+}
+
+func TestBuildMessageRejectsHeaderInjection(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		subject string
+		extra   []string
+	}{
+		{"subject-crlf", "gate hello\r\nX-Injected: yes", nil},
+		{"subject-ctl", "gate hello\x1f", nil},
+		{"extra-crlf", "gate hello", []string{"References: <m1@fixture>\r\nX-Injected: yes"}},
+		{"extra-bad-shape", "gate hello", []string{"not-a-header"}},
+	} {
+		var msg []byte
+		var err error
+		if tc.extra == nil {
+			msg, err = buildMessage("gate@fixture.local", []string{"bob@fixture.local"}, tc.subject, "body")
+		} else {
+			msg, err = buildMessageWithHeaders("gate@fixture.local", []string{"bob@fixture.local"}, tc.subject, "body", nil, tc.extra)
+		}
+		if err == nil || !strings.Contains(err.Error(), "header") {
+			t.Fatalf("%s err=%v, want named header refusal", tc.name, err)
+		}
+		if msg != nil {
+			t.Fatalf("%s composed bytes despite refusal: %q", tc.name, msg)
+		}
+	}
+}
+
+func TestSMTPAddressSyntax(t *testing.T) {
+	for _, addr := range []string{
+		"alice@fixture.local",
+		"first.last+tag@example.com",
+		"Postmaster",
+		"postmaster",
+		"\"a b\"@example.com",
+		"a@[127.0.0.1]",
+	} {
+		if !smtpAddressOK(addr) {
+			t.Fatalf("valid address %q refused", addr)
+		}
+	}
+	for _, addr := range []string{
+		"", "bob", "@example.com", "alice@", "alice@@example.com", ".alice@example.com",
+		"alice..smith@example.com", "alice smith@example.com", "alice@exa mple.com",
+		"alice@-example.com", "alice@example.com-", "alice@example..com", "alice@exa_mple.com",
+		"alice\x7f@example.com", "alice@example.com>",
+	} {
+		if smtpAddressOK(addr) {
+			t.Fatalf("invalid address %q accepted", addr)
+		}
 	}
 }

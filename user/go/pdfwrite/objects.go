@@ -47,8 +47,7 @@ func literal(b, s []byte) []byte {
 	return append(b, ')')
 }
 
-func stream(dict string, raw []byte) []byte {
-	compressed := deflateZlib(raw)
+func streamCompressed(dict string, compressed []byte) []byte {
 	b := make([]byte, 0, len(dict)+len(compressed)+64)
 	b = append(b, "<< /Length "...)
 	b = strconv.AppendInt(b, int64(len(compressed)), 10)
@@ -57,6 +56,10 @@ func stream(dict string, raw []byte) []byte {
 	b = append(b, " >>\nstream\n"...)
 	b = append(b, compressed...)
 	return append(b, "\nendstream"...)
+}
+
+func stream(dict string, raw []byte) []byte {
+	return streamCompressed(dict, deflateZlib(raw))
 }
 
 // glyphRects decomposes a font8x8 glyph into the greedy largest set-bit
@@ -117,32 +120,50 @@ func charProc(glyph [8]byte) []byte {
 
 // Bytes assembles the whole document. The font is emitted once and only
 // when at least one page selects it. Refusals happen before anything is
-// returned: an over-budget document is never published as a prefix.
+// returned: an over-budget document is never published as a prefix, and a
+// document is admitted against the reader's per-call expanded-stream
+// budget and, for glyph pages, contour and work budgets (admit.go)
+// before it is returned.
 func (d *Document) Bytes() ([]byte, error) {
-	if len(d.meta.Title) > maxMetaText || len(d.meta.Producer) > maxMetaText {
-		return nil, ErrOutputBudget
+	out, fonts, pages, err := d.assemble()
+	if err == nil {
+		err = admit(fonts, pages, len(out))
 	}
-	// The Type 3 font is subset to the glyph codes actually shown, and the
-	// reader's 8,192 normalized-command bound is accounted up front: every
-	// font page's whole-document validation expands all CharProcs plus the
-	// shown glyphs, and the rendered page expands them once more.
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// assemble serializes the document and describes its glyph fonts and pages
+// for admit.
+func (d *Document) assemble() ([]byte, []fontCost, []pageCost, error) {
+	if len(d.meta.Title) > maxMetaText || len(d.meta.Producer) > maxMetaText {
+		return nil, nil, nil, ErrOutputBudget
+	}
+	// The Type 3 font is subset to the glyph codes actually shown.
 	var used [128]bool
 	var procs [][]byte
 	var codes []int
-	var procsLen, procsCmds int64
+	var fonts []fontCost
+	var f1Glyph [128]int
 	textPages := 0
 	first, last := 0x20, 0x20
 	for _, p := range d.pages {
 		if !p.font {
 			continue
 		}
+		if textPages == 0 {
+			fonts = append(fonts, fontCost{}) // F1, fonts[0]
+		}
 		textPages++
 		for c := 0x20; c <= 0x7e; c++ {
 			if p.counts[c] > 0 && !used[c] {
 				used[c] = true
 				proc := charProc(font.Font8x8[c-0x20])
-				procsLen += int64(len(proc))
-				procsCmds += int64(5 * len(glyphRects(font.Font8x8[c-0x20])))
+				rects := glyphRects(font.Font8x8[c-0x20])
+				f1Glyph[c] = len(codes)
+				fonts[0].glyphs = append(fonts[0].glyphs, glyphCost{rects: len(rects), proc: len(proc), shape: rectCosts(rects)})
 				procs = append(procs, proc)
 				codes = append(codes, c)
 				if c < first {
@@ -155,50 +176,43 @@ func (d *Document) Bytes() ([]byte, error) {
 		}
 	}
 	var ugByFont [unicodeFontsMax][]int
-	var ufontLen, ufontCmds [unicodeFontsMax]int64
+	var ufontCost [unicodeFontsMax]int
 	for i, g := range d.uglyphs {
+		if len(ugByFont[g.font]) == 0 {
+			ufontCost[g.font] = len(fonts)
+			fonts = append(fonts, fontCost{unicode: true})
+		}
 		ugByFont[g.font] = append(ugByFont[g.font], i)
-		ufontLen[g.font] += int64(len(g.proc))
-		ufontCmds[g.font] += int64(5 * g.rects)
+		fonts[ufontCost[g.font]].glyphs = append(fonts[ufontCost[g.font]].glyphs, glyphCost{rects: g.rects, proc: len(g.proc), shape: g.shape})
 	}
-
-	var total, worst int64
-	for _, p := range d.pages {
-		if !p.font {
-			unicodeOnly := false
-			for _, on := range p.ufonts {
-				unicodeOnly = unicodeOnly || on
-			}
-			if !unicodeOnly {
-				continue
+	costs := make([]pageCost, len(d.pages))
+	for i, p := range d.pages {
+		pc := &costs[i]
+		pc.scale, pc.content = max(p.scale, 1), len(p.content)
+		if p.raster != nil {
+			pc.samples = len(p.raster.samples)
+		}
+		if p.font {
+			pc.fonts = append(pc.fonts, 0)
+			pc.segments[0] = p.f1Segments
+			pc.selects[0] = p.f1Selects
+			for c := 0x20; c <= 0x7e; c++ {
+				if p.counts[c] > 0 {
+					pc.shown = append(pc.shown, shownGlyph{0, f1Glyph[c], p.counts[c]})
+				}
 			}
 		}
-		var shown int64
-		for c := 0x20; c <= 0x7e; c++ {
-			if p.counts[c] > 0 {
-				shown += int64(p.counts[c]) * int64(5*len(glyphRects(font.Font8x8[c-0x20])))
-			}
-		}
-		var uproc int64
 		for f, on := range p.ufonts {
 			if on {
-				uproc += ufontCmds[f]
+				pc.fonts = append(pc.fonts, ufontCost[f])
+				pc.segments[ufontCost[f]] = p.usegments[f]
+				pc.selects[ufontCost[f]] = p.uselects[f]
 			}
 		}
-		for i, count := range p.ucounts {
-			uproc += int64(count) * int64(5*d.uglyphs[i].rects)
+		for j, n := range p.ucounts {
+			g := d.uglyphs[j]
+			pc.shown = append(pc.shown, shownGlyph{ufontCost[g.font], g.code, n})
 		}
-		cost := procsCmds + uproc + shown
-		if cost > maxCommands {
-			return nil, ErrPageTooLarge
-		}
-		total += cost
-		if cost > worst {
-			worst = cost
-		}
-	}
-	if total+worst > maxCommands {
-		return nil, ErrOutputBudget
 	}
 
 	// Object numbering: catalog, pages node, page dictionaries, optional
@@ -232,26 +246,8 @@ func (d *Document) Bytes() ([]byte, error) {
 	infoObj := n + 1
 	n = infoObj
 
-	// CharProcs are decoded once per font page during the reader's
-	// whole-document validation and once more on a rendered text page.
-	var unicodeDecoded int64
-	for f := 0; f < unicodeFontsMax; f++ {
-		if len(ugByFont[f]) == 0 {
-			continue
-		}
-		pagesWithFont := 0
-		for _, p := range d.pages {
-			if p.ufonts[f] {
-				pagesWithFont++
-			}
-		}
-		unicodeDecoded += ufontLen[f] * int64(pagesWithFont+1)
-	}
-	if procsLen*int64(textPages+1)+unicodeDecoded > maxDecoded-d.decoded {
-		return nil, ErrOutputBudget
-	}
-
 	bodies := make([][]byte, n+1)
+	streamLen := make(map[int]int)
 	bodies[1] = []byte("<< /Type /Catalog /Pages 2 0 R >>")
 	pages := []byte("<< /Type /Pages /Kids [")
 	for i := range d.pages {
@@ -298,7 +294,16 @@ func (d *Document) Bytes() ([]byte, error) {
 		}
 		bodies[3+i] = append(body, " >>"...)
 		if len(p.content) > 0 {
-			bodies[contentObj[i]] = stream("", p.content)
+			compressed := deflateZlib(p.content)
+			if p.raster != nil {
+				interruption := fixedCompressedPosAfterOutput(compressed, rasterDoOutputCount(p.content))
+				if interruption < 0 || interruption > len(compressed) {
+					return nil, nil, nil, errors.New("pdfwrite: internal stream trace")
+				}
+				costs[i].compressedInterrupt = interruption
+			}
+			streamLen[contentObj[i]] = len(compressed)
+			bodies[contentObj[i]] = streamCompressed("", compressed)
 		}
 		if p.raster != nil {
 			dict := []byte("/Type /XObject /Subtype /Image /Width ")
@@ -310,12 +315,16 @@ func (d *Document) Bytes() ([]byte, error) {
 			} else {
 				dict = append(dict, " /BitsPerComponent 8 /ColorSpace /DeviceRGB"...)
 			}
-			bodies[imageObj[i]] = stream(string(dict), p.raster.samples)
+			compressed := deflateZlib(p.raster.samples)
+			costs[i].compressed = len(compressed)
+			streamLen[imageObj[i]] = len(compressed)
+			bodies[imageObj[i]] = streamCompressed(string(dict), compressed)
 		}
 	}
 	if textPages > 0 {
 		f := []byte("<< /Type /Font /Subtype /Type3 /FontBBox [0 0 8 8] " +
 			"/FontMatrix [1 0 0 1 0 0] /CharProcs <<")
+		lookup := len(f)
 		for i, c := range codes {
 			f = append(f, " /g"...)
 			f = strconv.AppendInt(f, int64(c), 10)
@@ -340,6 +349,7 @@ func (d *Document) Bytes() ([]byte, error) {
 				f = append(f, ' ')
 			}
 		}
+		fonts[0].lookup = len(f) - lookup
 		f = append(f, "] >> /FirstChar "...)
 		f = strconv.AppendInt(f, int64(first), 10)
 		f = append(f, " /LastChar "...)
@@ -349,7 +359,9 @@ func (d *Document) Bytes() ([]byte, error) {
 			f = append(f, " 8"...)
 		}
 		bodies[fontObj] = append(f, "] >>"...)
+		fonts[0].body, fonts[0].span = len(bodies[fontObj]), last-first+1
 		for i, p := range procs {
+			streamLen[fontObj+1+i] = len(p)
 			body := append([]byte("<< /Length "), strconv.Itoa(len(p))...)
 			body = append(body, " >>\nstream\n"...)
 			body = append(body, p...)
@@ -396,6 +408,8 @@ func (d *Document) Bytes() ([]byte, error) {
 			uf = strconv.AppendInt(uf, int64(v), 10)
 		}
 		uf = append(uf, "] /FontMatrix [0.125 0 0 0.125 0 0] /CharProcs <<"...)
+		fc := &fonts[ufontCost[f]]
+		lookup := len(uf)
 		for j, i := range indices {
 			uf = append(uf, '/')
 			uf = append(uf, unicodeName(d.uglyphs[i].r)...)
@@ -408,6 +422,7 @@ func (d *Document) Bytes() ([]byte, error) {
 			uf = append(uf, " /"...)
 			uf = append(uf, unicodeName(d.uglyphs[i].r)...)
 		}
+		fc.lookup = len(uf) - lookup
 		uf = append(uf, "] >> /FirstChar 0 /LastChar "...)
 		uf = strconv.AppendInt(uf, int64(len(indices)-1), 10)
 		uf = append(uf, " /Widths ["...)
@@ -415,8 +430,10 @@ func (d *Document) Bytes() ([]byte, error) {
 			uf = append(uf, " 8"...)
 		}
 		bodies[fo] = append(uf, "] >>"...)
+		fc.body, fc.span = len(bodies[fo]), len(indices)
 		for j, i := range indices {
 			proc := d.uglyphs[i].proc
+			streamLen[fo+1+j] = len(proc)
 			body := append([]byte("<< /Length "), strconv.Itoa(len(proc))...)
 			body = append(body, " >>\nstream\n"...)
 			body = append(body, proc...)
@@ -447,7 +464,7 @@ func (d *Document) Bytes() ([]byte, error) {
 	offsets := make([]int, n+1)
 	for i := 1; i <= n; i++ {
 		if bodies[i] == nil {
-			return nil, errors.New("pdfwrite: internal numbering gap")
+			return nil, nil, nil, errors.New("pdfwrite: internal numbering gap")
 		}
 		offsets[i] = len(out)
 		out = strconv.AppendInt(out, int64(i), 10)
@@ -456,6 +473,20 @@ func (d *Document) Bytes() ([]byte, error) {
 		out = append(out, "\nendobj\n"...)
 	}
 	xref := len(out)
+	layout := documentLayout{xref: xref, objects: make([]objectSpan, n+1)}
+	for i := 1; i <= n; i++ {
+		end := xref
+		if i+1 <= n {
+			end = offsets[i+1]
+		}
+		header := len(strconv.Itoa(i)) + len(" 0 obj\n")
+		span := objectSpan{start: offsets[i], end: end, dict: offsets[i] + header}
+		if compressed, ok := streamLen[i]; ok {
+			span.streamStart = offsets[i] + header + len(bodies[i]) - compressed - len("\nendstream")
+			span.streamEnd = span.streamStart + compressed
+		}
+		layout.objects[i] = span
+	}
 	out = append(out, "xref\n0 "...)
 	out = strconv.AppendInt(out, int64(n+1), 10)
 	out = append(out, "\n0000000000 65535 f \n"...)
@@ -477,7 +508,15 @@ func (d *Document) Bytes() ([]byte, error) {
 	out = strconv.AppendInt(out, int64(xref), 10)
 	out = append(out, "\n%%EOF\n"...)
 	if len(out) > maxOutput {
-		return nil, ErrOutputBudget
+		return nil, nil, nil, ErrOutputBudget
 	}
-	return out, nil
+	layout.size = len(out)
+	layout.data = out
+	for i := range costs {
+		costs[i].pageObject = 3 + i
+		costs[i].contentObject = contentObj[i]
+		costs[i].imageObject = imageObj[i]
+		costs[i].layout = layout
+	}
+	return out, fonts, costs, nil
 }

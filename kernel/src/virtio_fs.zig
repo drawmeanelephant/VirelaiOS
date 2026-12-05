@@ -188,6 +188,14 @@ var read_result_len: usize = 0;
 /// descriptors, so a 16-entry queue carries at most eight live exchanges.
 const lane_count = descriptor_count / 2;
 const LaneState = enum { free, armed, complete };
+
+fn wipeBytes(buf: []u8) void {
+    for (buf) |*b| {
+        const p: *volatile u8 = b;
+        p.* = 0;
+    }
+}
+
 const Lane = struct {
     request: [max_message]u8 align(64) = undefined,
     reply: [max_message]u8 align(64) = undefined,
@@ -196,11 +204,36 @@ const Lane = struct {
     used_len: u32 = 0,
     unique: u64 = 0,
     opcode: u32 = 0,
+    /// Length of the encoded WRITE request, which is the only request shape
+    /// carrying file plaintext. Zero for metadata/read requests.
+    request_plaintext_len: usize = 0,
+    /// High-watermark of device-written READ reply bytes not yet wiped. A
+    /// watermark rather than the current length also erases the tail of an
+    /// earlier longer read when a later reply is short or malformed.
+    reply_plaintext_len: usize = 0,
 };
 var lanes: [lane_count]Lane = @splat(.{});
 pub var fs_timeout_count: u32 = 0;
 pub var fs_orphan_recovered_count: u32 = 0;
 pub var fs_stale_used_count: u32 = 0;
+
+fn wipe_lane_request(lane: *Lane) void {
+    if (lane.request_plaintext_len != 0) {
+        wipeBytes(lane.request[0..lane.request_plaintext_len]);
+        lane.request_plaintext_len = 0;
+    }
+}
+
+fn wipe_lane_reply(lane: *Lane) void {
+    if (lane.reply_plaintext_len != 0) {
+        wipeBytes(lane.reply[0..lane.reply_plaintext_len]);
+        lane.reply_plaintext_len = 0;
+    }
+}
+
+fn wipe_finished_read_lane(index: usize) void {
+    if (index < lanes.len) wipe_lane_reply(&lanes[index]);
+}
 
 const flag_next: u16 = 1;
 const flag_write: u16 = 2;
@@ -226,6 +259,47 @@ const fuse_opendir: u32 = 27;
 const fuse_readdir: u32 = 28;
 const fuse_releasedir: u32 = 29;
 const fuse_create: u32 = 35;
+
+/// FUSE opcodes that can mutate host namespace, handle, durability, or file
+/// contents. Read-only lookups/getattrs in the same unique range do not gate
+/// a write fence; every composite-write leg is in this set.
+fn mutation_opcode(opcode: u32) bool {
+    return switch (opcode) {
+        fuse_setattr, fuse_mknod, fuse_mkdir, fuse_unlink, fuse_rmdir, fuse_rename, fuse_rename2, fuse_open, fuse_write, fuse_release, fuse_fsync, fuse_create => true,
+        else => false,
+    };
+}
+
+fn token_in_range(token: u64, first: u64, last: u64) bool {
+    if (first <= last) return token >= first and token < last;
+    return token >= first or token < last;
+}
+
+/// The next FUSE unique to be assigned. Write transaction fencing brackets
+/// the half-open unique range [first,last) rather than trusting any one leg
+/// of a composite write to be atomic.
+pub fn mutation_epoch() u64 {
+    const saved = fs_lock.lock();
+    defer fs_lock.unlock(saved);
+    return next_unique;
+}
+
+/// True when no timed-out mutating exchange inside [first,last) still has a
+/// completion lifetime owned by the device. A completed orphaned lane is
+/// reaped before this reports quiescence; an unrelated read lane never gates
+/// the fence.
+pub fn mutation_range_quiescent(first: u64, last: u64) bool {
+    if (first == last) return true;
+    if (!fs_ready or !fs_initialized) return true;
+    const saved = fs_lock.lock();
+    defer fs_lock.unlock(saved);
+    reap_used_lanes();
+    for (&lanes) |*lane| {
+        if (!lane.orphaned or !mutation_opcode(lane.opcode)) continue;
+        if (token_in_range(lane.unique, first, last)) return false;
+    }
+    return true;
+}
 
 const file_type_mask: u32 = 0o170000;
 const file_type_dir: u32 = 0o040000;
@@ -569,11 +643,18 @@ pub fn write_chunk_limit() usize {
 /// can never be recycled while an armed descriptor may still write it.
 fn reset_lanes() void {
     for (&lanes) |*lane| {
+        // Device reset has ended every descriptor lifetime. Clear the whole
+        // exchange storage, not merely the tracked prefix: an interrupted
+        // prior mount may have left plaintext outside the live watermark.
         lane.state = .free;
         lane.orphaned = false;
         lane.used_len = 0;
         lane.unique = 0;
         lane.opcode = 0;
+        lane.request_plaintext_len = 0;
+        lane.reply_plaintext_len = 0;
+        wipeBytes(&lane.request);
+        wipeBytes(&lane.reply);
     }
 }
 
@@ -601,7 +682,18 @@ fn reap_used_lanes() void {
             continue;
         }
         lane.used_len = used.len;
+        if (lane.opcode == fuse_read) {
+            const written = @min(@as(usize, used.len), lane.reply.len);
+            lane.reply_plaintext_len = @max(lane.reply_plaintext_len, written);
+        }
+        // Completion proves the device is done reading the request. Erase a
+        // WRITE's plaintext immediately, even if the consumer has not yet
+        // decoded the reply.
+        wipe_lane_request(lane);
         if (lane.orphaned) {
+            // The late completion cannot be consumed, but it is no longer
+            // armed, so its plaintext can finally be erased before reuse.
+            wipe_lane_reply(lane);
             lane.state = .free;
             lane.orphaned = false;
             fs_orphan_recovered_count +%= 1;
@@ -632,10 +724,16 @@ fn wait_free_lane() ?usize {
 fn post_lane(index: usize, opcode: u32, nodeid: u64, payload: []const u8) bool {
     if (index >= live_lane_count() or lanes[index].state != .free) return false;
     const lane = &lanes[index];
+    // A free lane must not become a long-lived plaintext cache. This is
+    // normally redundant because consumers wipe at completion, but it is the
+    // last structural backstop before the storage is reused.
+    wipe_lane_request(lane);
+    wipe_lane_reply(lane);
     lane.unique = next_unique;
     next_unique +%= 1;
     lane.opcode = opcode;
     const request_len = encode_fuse_request(opcode, lane.unique, nodeid, payload, &lane.request) orelse return false;
+    lane.request_plaintext_len = if (opcode == fuse_write) request_len else 0;
     const head = lane_head(index);
     request_queue.desc[head] = .{
         .addr = mmu.to_phys(@intFromPtr(&lane.request)),
@@ -667,6 +765,7 @@ fn finish_lane(index: usize) ?[]const u8 {
     if (lane.state != .complete) return null;
     const len = lane.used_len;
     if (len > lane.reply.len) {
+        wipe_lane_reply(lane);
         lane.state = .free;
         return null;
     }
@@ -675,17 +774,25 @@ fn finish_lane(index: usize) ?[]const u8 {
         return "";
     }
     if (len < fuse_out_header_len) {
+        wipe_lane_reply(lane);
         lane.state = .free;
         return null;
     }
     mmu.invalidate_dcache_range(@intFromPtr(&lane.reply), len);
     const decoded = decode_fuse_reply(lane.reply[0..len], lane.unique) orelse {
+        wipe_lane_reply(lane);
         lane.state = .free;
         return null;
     };
     fs_error = decoded.errno;
     lane.state = .free;
-    if (fs_error != 0) return null;
+    if (fs_error != 0) {
+        wipe_lane_reply(lane);
+        return null;
+    }
+    // A successful READ body is deliberately left intact for its synchronous
+    // consumer. That consumer copies it and calls the lane wipe before any
+    // blocking cleanup transaction can reuse or abandon the storage.
     return decoded.body;
 }
 
@@ -694,11 +801,15 @@ fn orphan_lane(index: usize) void {
         lanes[index].orphaned = true;
         fs_timeout_count +%= 1;
     } else if (lanes[index].state == .complete) {
+        // A completed reply will never be consumed on this abandonment path.
+        // It is already safe from further device writes, so erase it now
+        // rather than leaving a free lane as a plaintext cache.
+        wipe_lane_reply(&lanes[index]);
         lanes[index].state = .free;
     }
 }
 
-fn wait_lane(index: usize) ?[]const u8 {
+fn wait_lane(index: usize, timed_out_unique: ?*u64) ?[]const u8 {
     var spins: usize = 0;
     while (spins < poll_budget) : (spins += 1) {
         reap_used_lanes();
@@ -708,6 +819,7 @@ fn wait_lane(index: usize) ?[]const u8 {
     // device is dead. The lane remains quarantined until the real completion;
     // other lanes keep serving later requests and fs_ready survives.
     orphan_lane(index);
+    if (timed_out_unique) |unique| unique.* = lanes[index].unique;
     return null;
 }
 
@@ -715,6 +827,11 @@ fn wait_lane(index: usize) ?[]const u8 {
 /// readers pipeline requests while keeping this simple ownership contract for
 /// metadata and mutation operations.
 fn transact(opcode: u32, nodeid: u64, payload: []const u8) ?[]const u8 {
+    return transact_lease(opcode, nodeid, payload, null);
+}
+
+fn transact_lease(opcode: u32, nodeid: u64, payload: []const u8, timed_out_unique: ?*u64) ?[]const u8 {
+    if (timed_out_unique) |unique| unique.* = 0;
     if (builtin.is_test) {
         if (test_exchange) |exchange| {
             fs_error = 0;
@@ -725,7 +842,47 @@ fn transact(opcode: u32, nodeid: u64, payload: []const u8) ?[]const u8 {
     fs_error = 0;
     const index = wait_free_lane() orelse return null;
     if (!post_lane(index, opcode, nodeid, payload)) return null;
-    return wait_lane(index);
+    return wait_lane(index, timed_out_unique);
+}
+
+pub fn rename_lease_quiescent(token: u64) bool {
+    if (token == 0) return true;
+    if (!fs_ready or !fs_initialized) return true;
+    const saved = fs_lock.lock();
+    defer fs_lock.unlock(saved);
+    reap_used_lanes();
+    for (&lanes) |*lane| {
+        if (lane.orphaned and lane.unique == token) return false;
+    }
+    return true;
+}
+
+/// READ variant whose plaintext lifetime ends inside the transport. The
+/// generic `transact` returns a slice borrowed from lane storage; copying
+/// here lets the lane be zeroed before control returns to filesystem logic.
+const read_oversized: usize = std.math.maxInt(usize);
+
+fn transact_read_into(nodeid: u64, payload: []const u8, out: []u8, allow_truncation: bool) ?usize {
+    if (builtin.is_test) {
+        if (test_exchange) |exchange| {
+            fs_error = 0;
+            const body = exchange(fuse_read, nodeid, payload) orelse return null;
+            if (body.len > out.len and !allow_truncation) return read_oversized;
+            const take = @min(body.len, out.len);
+            @memcpy(out[0..take], body[0..take]);
+            return take;
+        }
+    }
+    if (!fs_ready or payload.len > max_payload) return null;
+    fs_error = 0;
+    const index = wait_free_lane() orelse return null;
+    if (!post_lane(index, fuse_read, nodeid, payload)) return null;
+    const body = wait_lane(index, null) orelse return null;
+    defer wipe_finished_read_lane(index);
+    if (body.len > out.len and !allow_truncation) return read_oversized;
+    const take = @min(body.len, out.len);
+    @memcpy(out[0..take], body[0..take]);
+    return take;
 }
 
 pub const StatfsResult = struct {
@@ -769,6 +926,19 @@ const StreamJob = struct {
     remaining: usize = 0,
 };
 
+/// Abandon every live bulk-read job. A completed lane is already safe from
+/// further device writes and is wiped/freed immediately; an armed lane is
+/// quarantined so its late completion is wiped when reaped. Without this,
+/// a malformed lane after partial progress could strand another complete
+/// READ reply in lane storage forever.
+fn abandon_stream_jobs(jobs: *[lane_count]StreamJob) void {
+    for (jobs, 0..) |*job, lane_index| {
+        if (!job.active) continue;
+        orphan_lane(lane_index);
+        job.active = false;
+    }
+}
+
 fn encode_read_input(fh: u64, offset: u64, len: usize, input: *[40]u8) void {
     @memset(input, 0);
     write64(input, 0, fh);
@@ -799,6 +969,10 @@ pub fn stream_read_at_into(raw_path: []const u8, offset: u64, out: []u8) ?usize 
     }
 
     var jobs: [lane_count]StreamJob = @splat(.{});
+    // Runs before the RELEASE defer: a failed stream must not strand armed
+    // or complete plaintext lanes merely because one sibling lane failed
+    // after another had already made progress.
+    defer abandon_stream_jobs(&jobs);
     var next: usize = 0;
     var received: usize = 0;
     var active: usize = 0;
@@ -836,15 +1010,18 @@ pub fn stream_read_at_into(raw_path: []const u8, offset: u64, out: []u8) ?usize 
             while (lane_index < live_lane_count()) : (lane_index += 1) {
                 if (!jobs[lane_index].active or lanes[lane_index].state != .complete) continue;
                 const body = finish_lane(lane_index) orelse {
+                    wipe_finished_read_lane(lane_index);
                     failed = true;
                     break;
                 };
                 var job = &jobs[lane_index];
                 if (body.len == 0 or body.len > job.remaining or body.len > out.len - job.dest) {
+                    wipe_finished_read_lane(lane_index);
                     failed = true;
                     break;
                 }
                 @memcpy(out[job.dest..][0..body.len], body);
+                wipe_finished_read_lane(lane_index);
                 job.dest += body.len;
                 job.offset += body.len;
                 job.remaining -= body.len;
@@ -861,13 +1038,7 @@ pub fn stream_read_at_into(raw_path: []const u8, offset: u64, out: []u8) ?usize 
             }
             if (!progressed) spins += 1;
         }
-        if (!progressed) {
-            var lane_index: usize = 0;
-            while (lane_index < live_lane_count()) : (lane_index += 1) {
-                if (jobs[lane_index].active) orphan_lane(lane_index);
-            }
-            failed = true;
-        }
+        if (!progressed) failed = true;
     }
     if (failed or received != out.len) return null;
     return received;
@@ -1235,10 +1406,9 @@ pub fn contained_read(id: u16, offset: u64, out: []u8) metadata.Error!usize {
     write64(&input, 0, handle.fuse_handle);
     write64(&input, 8, offset);
     write32(&input, 16, @intCast(take));
-    const reply = transact(fuse_read, handle.nodeid, &input) orelse return metadata_failure();
-    if (reply.len > take) return error.InvalidMetadata;
-    @memcpy(out[0..reply.len], reply);
-    return reply.len;
+    const n = transact_read_into(handle.nodeid, &input, out[0..take], false) orelse return metadata_failure();
+    if (n == read_oversized) return error.InvalidMetadata;
+    return n;
 }
 
 fn pin_read(_: *anyopaque, id: u64, out: []u8) metadata.Error!usize {
@@ -2378,6 +2548,9 @@ pub fn write(id: u16, data: []const u8, written: *u64) u8 {
     const handle = find_handle(id) orelse return st_handle;
     if (handle.contained and handle.access != .write) return st_access;
     var input: [40 + max_io]u8 = @as([(40 + max_io)]u8, @splat(@as(u8, 0)));
+    // The payload is copied into this large stack frame before the lane
+    // copy exists. Erase exactly the plaintext span on every return path.
+    defer wipeBytes(input[40..][0..data.len]);
     write64(&input, 0, handle.fuse_handle);
     write64(&input, 8, handle.cursor);
     write32(&input, 16, @intCast(data.len));
@@ -2419,15 +2592,13 @@ pub fn read_chunk(raw_path: []const u8, offset: u64, out: []u8) ReadChunkResult 
     write64(&input, 0, fh);
     write64(&input, 8, offset);
     write32(&input, 16, @intCast(@min(@min(out.len, fs_max_write), max_io)));
-    const reply = transact(fuse_read, node.nodeid, &input) orelse {
+    const take = transact_read_into(node.nodeid, &input, out, true) orelse {
         const status = status_from_error();
         var release: [24]u8 = @as([24]u8, @splat(@as(u8, 0)));
         write64(&release, 0, fh);
         _ = transact(fuse_release, node.nodeid, &release);
         return .{ .status = status };
     };
-    const take = @min(reply.len, out.len);
-    @memcpy(out[0..take], reply[0..take]);
     var release: [24]u8 = @as([24]u8, @splat(@as(u8, 0)));
     write64(&release, 0, fh);
     _ = transact(fuse_release, node.nodeid, &release);
@@ -2689,19 +2860,44 @@ pub fn delete(raw_path: []const u8) u8 {
 /// One server-side rename: replacement uses FUSE_RENAME; preserve-existing
 /// requires FUSE_RENAME2/NOREPLACE. Never emulate it with a racy lookup followed
 /// by FUSE_RENAME. An older/unsupported server refuses without a fallback.
-pub fn rename(raw_from: []const u8, raw_to: []const u8, mode: RenameMode) u8 {
-    if (!available()) return st_host_error;
+pub const RenameOutcome = enum {
+    /// Local validation, lookup, or capability refusal happened before the
+    /// mutation request was posted.
+    not_sent,
+    /// A well-formed FUSE reply arrived; its errno is the mutation outcome.
+    host_reply,
+    /// Timeout, malformed reply, or missing completion: the mutation may
+    /// already have been applied by the server.
+    uncertain,
+};
+
+pub const RenameResult = struct {
+    status: u8,
+    outcome: RenameOutcome,
+    lease: u64 = 0,
+};
+
+pub fn rename_detailed(raw_from: []const u8, raw_to: []const u8, mode: RenameMode) RenameResult {
+    if (!available()) return .{ .status = st_host_error, .outcome = .not_sent };
     const saved = fs_lock.lock();
     defer fs_lock.unlock(saved);
-    if (mode == .preserve_existing and fs_minor < 23) return st_unsupported;
-    const from = resolve_parent(raw_from) orelse return status_from_error();
-    const to = resolve_parent(raw_to) orelse return status_from_error();
+    if (mode == .preserve_existing and fs_minor < 23) return .{ .status = st_unsupported, .outcome = .not_sent };
+    const from = resolve_parent(raw_from) orelse return .{ .status = status_from_error(), .outcome = .not_sent };
+    const to = resolve_parent(raw_to) orelse return .{ .status = status_from_error(), .outcome = .not_sent };
     var input: [16 + max_path * 2 + 2]u8 = @as([(16 + max_path * 2 + 2)]u8, @splat(@as(u8, 0)));
-    const len = encode_rename(to.parent, from.name, to.name, mode, &input) orelse return st_host_error;
+    const len = encode_rename(to.parent, from.name, to.name, mode, &input) orelse return .{ .status = st_host_error, .outcome = .not_sent };
     const opcode = if (mode == .replace) fuse_rename else fuse_rename2;
-    _ = transact(opcode, from.parent, input[0..len]) orelse return status_from_error();
+    var lease: u64 = 0;
+    _ = transact_lease(opcode, from.parent, input[0..len], &lease) orelse {
+        if (fs_error != 0) return .{ .status = status_from_error(), .outcome = .host_reply };
+        return .{ .status = st_host_error, .outcome = .uncertain, .lease = lease };
+    };
     cache_clear();
-    return st_ok;
+    return .{ .status = st_ok, .outcome = .host_reply };
+}
+
+pub fn rename(raw_from: []const u8, raw_to: []const u8, mode: RenameMode) u8 {
+    return rename_detailed(raw_from, raw_to, mode).status;
 }
 
 fn encode_rename(parent: u64, from: []const u8, to: []const u8, mode: RenameMode, out: []u8) ?usize {
@@ -2870,4 +3066,111 @@ comptime {
 
 test "fuse statfs keeps the wire opcode" {
     try std.testing.expectEqual(@as(u32, 17), fuse_statfs);
+}
+
+test "virtio_fs: composite write fence tracks timed-out mutation lanes only" {
+    const ready = fs_ready;
+    const initialized = fs_initialized;
+    defer {
+        fs_ready = ready;
+        fs_initialized = initialized;
+        reset_lanes();
+    }
+    reset_lanes();
+    fs_ready = true;
+    fs_initialized = true;
+
+    lanes[0].state = .armed;
+    lanes[0].orphaned = true;
+    lanes[0].opcode = fuse_write;
+    lanes[0].unique = 10;
+    try std.testing.expect(!mutation_range_quiescent(10, 11));
+    try std.testing.expect(mutation_range_quiescent(11, 12));
+    try std.testing.expect(mutation_range_quiescent(9, 10));
+
+    lanes[0].opcode = fuse_read;
+    try std.testing.expect(mutation_range_quiescent(10, 11));
+    lanes[0].opcode = fuse_release;
+    try std.testing.expect(!mutation_range_quiescent(10, 11));
+    lanes[0].orphaned = false;
+    try std.testing.expect(mutation_range_quiescent(10, 11));
+}
+
+test "virtio_fs: lane wiping erases write requests and read reply high-watermarks" {
+    var lane: Lane = .{};
+    const request_secret = "write-plaintext";
+    const reply_secret = "read-plaintext";
+    @memcpy(lane.request[0..request_secret.len], request_secret);
+    lane.request_plaintext_len = request_secret.len;
+    wipe_lane_request(&lane);
+    try std.testing.expectEqual(@as(usize, 0), lane.request_plaintext_len);
+    for (lane.request[0..request_secret.len]) |b| try std.testing.expectEqual(@as(u8, 0), b);
+
+    @memcpy(lane.reply[0..reply_secret.len], reply_secret);
+    lane.reply_plaintext_len = reply_secret.len;
+    wipe_lane_reply(&lane);
+    try std.testing.expectEqual(@as(usize, 0), lane.reply_plaintext_len);
+    for (lane.reply[0..reply_secret.len]) |b| try std.testing.expectEqual(@as(u8, 0), b);
+}
+
+test "virtio_fs: completion reaping wipes write plaintext and orphan read plaintext" {
+    defer {
+        reset_lanes();
+        request_queue.size = 0;
+        request_queue.used.idx = 0;
+        request_queue.last_used = 0;
+    }
+    request_queue.size = descriptor_count;
+
+    const write_secret = "queued-write-secret";
+    lanes[0].state = .armed;
+    lanes[0].opcode = fuse_write;
+    lanes[0].request_plaintext_len = write_secret.len;
+    @memcpy(lanes[0].request[0..write_secret.len], write_secret);
+    request_queue.used.ring[0] = .{ .id = 0, .len = fuse_out_header_len };
+    request_queue.used.idx = 1;
+    reap_used_lanes();
+    try std.testing.expectEqual(LaneState.complete, lanes[0].state);
+    try std.testing.expectEqual(@as(usize, 0), lanes[0].request_plaintext_len);
+    for (lanes[0].request[0..write_secret.len]) |b| try std.testing.expectEqual(@as(u8, 0), b);
+
+    reset_lanes();
+    request_queue.size = descriptor_count;
+    request_queue.used.idx = 0;
+    request_queue.last_used = 0;
+    const read_secret = "queued-read-secret";
+    lanes[0].state = .armed;
+    lanes[0].orphaned = true;
+    lanes[0].opcode = fuse_read;
+    @memcpy(lanes[0].reply[0..read_secret.len], read_secret);
+    request_queue.used.ring[0] = .{ .id = 0, .len = @intCast(read_secret.len) };
+    request_queue.used.idx = 1;
+    reap_used_lanes();
+    try std.testing.expectEqual(LaneState.free, lanes[0].state);
+    try std.testing.expectEqual(@as(usize, 0), lanes[0].reply_plaintext_len);
+    for (lanes[0].reply[0..read_secret.len]) |b| try std.testing.expectEqual(@as(u8, 0), b);
+}
+
+test "virtio_fs: abandoning stream jobs wipes completed reads and quarantines armed lanes" {
+    defer reset_lanes();
+    var jobs: [lane_count]StreamJob = @splat(.{});
+    const completed_secret = "completed-stream-read";
+    lanes[1].state = .complete;
+    lanes[1].opcode = fuse_read;
+    lanes[1].reply_plaintext_len = completed_secret.len;
+    @memcpy(lanes[1].reply[0..completed_secret.len], completed_secret);
+    jobs[1].active = true;
+    lanes[2].state = .armed;
+    lanes[2].opcode = fuse_read;
+    jobs[2].active = true;
+
+    abandon_stream_jobs(&jobs);
+
+    try std.testing.expectEqual(LaneState.free, lanes[1].state);
+    try std.testing.expectEqual(@as(usize, 0), lanes[1].reply_plaintext_len);
+    for (lanes[1].reply[0..completed_secret.len]) |b| try std.testing.expectEqual(@as(u8, 0), b);
+    try std.testing.expectEqual(LaneState.armed, lanes[2].state);
+    try std.testing.expect(lanes[2].orphaned);
+    try std.testing.expect(!jobs[1].active);
+    try std.testing.expect(!jobs[2].active);
 }

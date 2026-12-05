@@ -30,7 +30,7 @@ pub fn planeAdmits(plane: audit_envelope.Plane, result: audit_envelope.Result) b
 /// The event-coverage predicate for hot-path non-event filtering. Covered
 /// tuples are exactly the lanes named by ADR 0062 D3b: allowed or failed
 /// machine grant/revoke and allowed content measure/execute authority
-/// decisions, process lifecycle create/exit, allowed socket
+/// decisions, allowed process lifecycle create/exit, allowed socket
 /// bind/listen/connect/accept/close, allowed file create, and allowed
 /// settings-key commit. The denial plane remains outcome-shaped rather than
 /// triple-shaped: a denied outcome is an event there and nowhere else. An
@@ -51,7 +51,7 @@ pub fn coversEvent(
         },
         .denial => result == .denied,
         .lifecycle => switch (object_kind) {
-            .process => verb == .create or verb == .exit,
+            .process => result == .allowed and (verb == .create or verb == .exit),
             .socket => result == .allowed and (verb == .bind or verb == .listen or verb == .connect or verb == .accept or verb == .close),
             else => false,
         },

@@ -12,4 +12,4 @@ order: 230
 
 | name | kind | binary | version | owning spec / contract | state |
 |------|------|--------|---------|------------------------|-------|
-| Reader | app | GOREADER.ELF | appver 2, ver 1.0.0 | tools/gate/specs/go-reader.spec | shipped |
+| Reader | app | GOREADER.ELF | appver 2, ver 1.1.0 | tools/gate/specs/go-reader.spec | shipped |

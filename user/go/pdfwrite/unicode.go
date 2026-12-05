@@ -11,11 +11,18 @@ import (
 // Type 3 glyph-space unit is one device pixel through FontMatrix 1/8 and a
 // 6 pt text size. Keeping the grid fixed is what lets GOEDIT's export retain
 // its columns without becoming a layout engine.
+//
+// A Unicode font holds at most unicodeFontGlyphs glyphs, not the 256 codes
+// a Type 3 font can encode: the reader validates every CharProc of every
+// font a page names on every page call, and its per-glyph lookups scan the
+// font's whole Differences and CharProcs, so validation grows with the cube
+// of a font's glyph count (A5.3).
 const (
-	unicodeEmPx      = 8
-	unicodeCell      = 8
-	unicodeFontsMax  = 15 // plus the legacy F1 font: the reader's 16/page bound
-	unicodeGlyphsMax = unicodeFontsMax * 256
+	unicodeEmPx       = 8
+	unicodeCell       = 8
+	unicodeFontsMax   = 15 // plus the legacy F1 font: the reader's 16/page bound
+	unicodeFontGlyphs = 16
+	unicodeGlyphsMax  = unicodeFontsMax * unicodeFontGlyphs
 )
 
 var ErrGlyphBudget = errors.New("pdfwrite: glyph_budget")
@@ -52,9 +59,19 @@ type unicodeGlyph struct {
 	proc     []byte
 	box      [4]int
 	rects    int
+	shape    []rectCost
 	nonempty bool
 }
 
+// validUnicodeGlyph bounds every coordinate a nonempty mask can emit. One
+// Unicode glyph-space unit is one device pixel. A shown cell's pen x can
+// reach PageWidth-unicodeCell, and its vertical shift can reach PageHeight;
+// the reader admits coordinates only in [-32768,32768]. The x rule is
+// therefore -32768 <= BearingX and BearingX+Width+(PageWidth-unicodeCell)
+// <= 32768. Device y is shift-gy, so the negative extreme is
+// BearingY-Height >= PageHeight-32768; positive gy is already bounded by the
+// reader's validation of the raw glyph coordinate at 32768. Blank masks
+// emit no coordinates and do not constrain their bearings.
 func validUnicodeGlyph(g UnicodeGlyph) bool {
 	if g.Width < 0 || g.Height < 0 || g.Width > 64 || g.Height > 64 {
 		return false
@@ -62,7 +79,19 @@ func validUnicodeGlyph(g UnicodeGlyph) bool {
 	if g.Width == 0 || g.Height == 0 {
 		return len(g.Alpha) == 0
 	}
-	return len(g.Alpha) >= g.Width*g.Height
+	if len(g.Alpha) < g.Width*g.Height {
+		return false
+	}
+	if maskThreshold(g.Alpha[:g.Width*g.Height]) == 0 {
+		return true
+	}
+	bx, by := int64(g.BearingX), int64(g.BearingY)
+	w, h := int64(g.Width), int64(g.Height)
+	const coordinate = int64(32768)
+	return bx >= -coordinate &&
+		bx <= coordinate-int64(PageWidth-unicodeCell)-w &&
+		by >= h+int64(PageHeight)-coordinate &&
+		by <= coordinate
 }
 
 // unicodeName is the extraction-carrying glyph name: uniXXXX inside the BMP,
@@ -76,25 +105,38 @@ func unicodeName(r rune) []byte {
 	return []byte{'u', digits[r>>20&15], digits[r>>16&15], digits[r>>12&15], digits[r>>8&15], digits[r>>4&15], digits[r&15]}
 }
 
-// maskRects converts an 8-bit coverage mask to filled pixel rectangles at the
-// majority-coverage threshold. Rectangles are greedy maximal rectangles, the
-// same space-saving shape the bitmap font's converter uses; output order is
+// maskThreshold is the coverage a pixel needs to be drawn: majority coverage
+// (128), or half the glyph's own peak when no pixel reaches majority. Small
+// marks (U+3002, U+061B, combining marks) rasterize below majority at an
+// 8 px em and would otherwise vanish; a mask with no coverage at all is a
+// blank glyph and returns 0.
+func maskThreshold(alpha []byte) byte {
+	var peak byte
+	for _, a := range alpha {
+		peak = max(peak, a)
+	}
+	if peak >= 128 || peak == 0 {
+		return min(peak, 128)
+	}
+	return (peak + 1) / 2
+}
+
+// maskRects converts an 8-bit coverage mask to filled pixel rectangles at
+// maskThreshold. Rectangles are greedy maximal rectangles, the same
+// space-saving shape the bitmap font's converter uses; output order is
 // deterministic because the scan order is deterministic.
 func maskRects(g UnicodeGlyph) [][4]int {
 	w, h := g.Width, g.Height
 	if w == 0 || h == 0 || len(g.Alpha) < w*h {
 		return nil
 	}
-	bits := make([]bool, w*h)
-	any := false
-	for i, a := range g.Alpha[:w*h] {
-		if a >= 128 {
-			bits[i] = true
-			any = true
-		}
-	}
-	if !any {
+	t := maskThreshold(g.Alpha[:w*h])
+	if t == 0 {
 		return nil
+	}
+	bits := make([]bool, w*h)
+	for i, a := range g.Alpha[:w*h] {
+		bits[i] = a >= t
 	}
 	var rects [][4]int
 	for {
@@ -139,15 +181,14 @@ func maskRects(g UnicodeGlyph) [][4]int {
 // and the rectangle coordinates are integer device-pixel units with the pen
 // baseline as y=0. Mask row zero is the top row, so its PDF y coordinate is
 // BearingY-row-1.
-func unicodeProc(g UnicodeGlyph) ([]byte, [4]int, int, bool) {
+func unicodeProc(g UnicodeGlyph) ([]byte, [4]int, []rectCost, bool) {
 	rects := maskRects(g)
 	if len(rects) == 0 {
-		return []byte("8 0 0 0 0 0 d1"), [4]int{}, 0, false
+		return []byte("8 0 0 0 0 0 d1"), [4]int{}, nil, false
 	}
 	minx, miny := 1<<30, 1<<30
 	maxx, maxy := -1<<30, -1<<30
-	type outRect struct{ x, y, w, h int }
-	out := make([]outRect, 0, len(rects))
+	out := make([]rectCost, 0, len(rects))
 	for _, r := range rects {
 		x0 := g.BearingX + r[0]
 		x1 := g.BearingX + r[0] + r[2]
@@ -165,7 +206,7 @@ func unicodeProc(g UnicodeGlyph) ([]byte, [4]int, int, bool) {
 		if y1 > maxy {
 			maxy = y1
 		}
-		out = append(out, outRect{x0, y0, r[2], r[3]})
+		out = append(out, rectCost{x0, y0, r[2], r[3]})
 	}
 	b := []byte("8 0 ")
 	b = strconv.AppendInt(b, int64(minx), 10)
@@ -184,16 +225,23 @@ func unicodeProc(g UnicodeGlyph) ([]byte, [4]int, int, bool) {
 		b = append(b, " re"...)
 	}
 	b = append(b, " f"...)
-	return b, [4]int{minx, miny, maxx, maxy}, len(out), true
+	return b, [4]int{minx, miny, maxx, maxy}, out, true
+}
+
+// substituted reports whether a decoded cell draws as the counted '?': a C0
+// control, DEL, or a malformed UTF-8 byte (RuneError of width 1). A literal
+// U+FFFD (width 3) is an ordinary scalar a source may cover.
+func substituted(r rune, size int) bool {
+	return r < 0x20 || r == 0x7f || r == utf8.RuneError && size == 1
 }
 
 // AddUnicodeTextPage appends a page of fixed-cell text whose non-ASCII runes
 // are drawn from caller-supplied TrueType raster glyphs. Printable ASCII stays
-// in the legacy font8x8 Type 3 font, so mixed lines keep GOEDIT's grid and a
-// rune no source covers becomes one counted '?' cell. Distinct covered runes
-// are subset per document into up to unicodeFontsMax 256-code Type 3 fonts;
-// crossing that hard document bound is ErrGlyphBudget, never a silent font
-// substitution.
+// in the legacy font8x8 Type 3 font, so mixed lines keep GOEDIT's grid; a
+// rune no source covers, a control and each malformed UTF-8 byte become one
+// counted '?' cell. Distinct covered runes are subset per document into up
+// to unicodeFontsMax Type 3 fonts of unicodeFontGlyphs glyphs; crossing that
+// hard document bound is ErrGlyphBudget, never a silent font substitution.
 func (d *Document) AddUnicodeTextPage(lines []string, opts UnicodeTextOptions, source UnicodeSource) (int, error) {
 	if len(d.pages) >= maxPages {
 		return 0, ErrTooManyPages
@@ -222,12 +270,10 @@ func (d *Document) AddUnicodeTextPage(lines []string, opts UnicodeTextOptions, s
 	var newOrder []rune
 	uncovered := make(map[rune]bool)
 	for _, line := range lines {
-		for _, r := range line {
-			if r >= 0x20 && r <= 0x7e {
-				continue
-			}
-			if r < 0x20 || r == 0x7f {
-				uncovered[r] = true
+		for i := 0; i < len(line); {
+			r, size := utf8.DecodeRuneInString(line[i:])
+			i += size
+			if r >= 0x20 && r <= 0x7e || substituted(r, size) {
 				continue
 			}
 			if _, ok := d.uindex[r]; ok {
@@ -257,18 +303,17 @@ func (d *Document) AddUnicodeTextPage(lines []string, opts UnicodeTextOptions, s
 	}
 	for _, r := range newOrder {
 		g := newMasks[r]
-		proc, box, rects, nonempty := unicodeProc(g)
+		proc, box, shape, nonempty := unicodeProc(g)
 		i := len(d.uglyphs)
 		d.uindex[r] = i
 		d.uglyphs = append(d.uglyphs, unicodeGlyph{
-			r: r, font: i / 256, code: i % 256,
-			proc: proc, box: box, rects: rects, nonempty: nonempty,
+			r: r, font: i / unicodeFontGlyphs, code: i % unicodeFontGlyphs,
+			proc: proc, box: box, rects: len(shape), shape: shape, nonempty: nonempty,
 		})
 	}
 
 	subs := 0
-	var p page
-	p.ucounts = make(map[int]uint32)
+	p := page{scale: 1, ucounts: make(map[int]uint32)}
 	var content []byte
 	content = append(content, "BT "...)
 	content = quarter(content, 3*int64(advance))
@@ -298,6 +343,13 @@ func (d *Document) AddUnicodeTextPage(lines []string, opts UnicodeTextOptions, s
 			return
 		}
 		closeSeg()
+		if k.unicode {
+			p.usegments[k.font]++
+			p.uselects[k.font]++
+		} else {
+			p.f1Segments++
+			p.f1Selects++
+		}
 		content = append(content, ' ')
 		if k.unicode {
 			content = append(content, "/U"...)
@@ -321,7 +373,9 @@ func (d *Document) AddUnicodeTextPage(lines []string, opts UnicodeTextOptions, s
 			closeSeg()
 			content = append(content, " T*"...)
 		}
-		for _, r := range line {
+		for j := 0; j < len(line); {
+			r, size := utf8.DecodeRuneInString(line[j:])
+			j += size
 			if r >= 0x20 && r <= 0x7e {
 				startSeg(segKind{})
 				putHex(byte(r))
@@ -330,7 +384,7 @@ func (d *Document) AddUnicodeTextPage(lines []string, opts UnicodeTextOptions, s
 				continue
 			}
 			idx, ok := d.uindex[r]
-			if !ok || r < 0x20 || r == 0x7f {
+			if !ok || substituted(r, size) {
 				startSeg(segKind{})
 				putHex('?')
 				p.counts['?']++
@@ -350,10 +404,6 @@ func (d *Document) AddUnicodeTextPage(lines []string, opts UnicodeTextOptions, s
 	if len(lines) == 0 {
 		content = nil
 	}
-	if 2*int64(len(content)) > maxDecoded-d.decoded {
-		return 0, ErrOutputBudget
-	}
-	d.decoded += 2 * int64(len(content))
 	p.content = content
 	d.pages = append(d.pages, p)
 	return subs, nil

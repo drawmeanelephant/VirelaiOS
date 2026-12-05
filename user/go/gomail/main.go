@@ -118,6 +118,10 @@ type options struct {
 	body     string
 	bodyFile string
 	attach   []string
+	file     string
+	all      bool
+	confirm  bool
+	expunge  bool
 }
 
 func usage() {
@@ -126,6 +130,12 @@ func usage() {
 	vi.ConsoleLine("                  fetch <mbox> [seq ...] | boxes | use <box> |")
 	vi.ConsoleLine("                  headers [mbox] | read [mbox] <seq> | search <q> |")
 	vi.ConsoleLine("                  send --to A --subject S --body T [--attach P] |")
+	vi.ConsoleLine("                  reply[-all] [mbox] <seq> --body T |")
+	vi.ConsoleLine("                  forward [mbox] <seq> --to A [--body T] |")
+	vi.ConsoleLine("                  flag [mbox] <seq> +seen|-seen|+answered|-answered|")
+	vi.ConsoleLine("                  move [mbox] <seq> <dest> | copy [mbox] <seq> <dest> |")
+	vi.ConsoleLine("                  delete [mbox] <seq> [--expunge --confirm] |")
+	vi.ConsoleLine("                  append <box> [--file P|--to A --subject S --body T] |")
 	vi.ConsoleLine("                  open <name>")
 }
 
@@ -163,8 +173,7 @@ func parseUint(s string) (int64, bool) {
 // refusedVerbs names the out-of-scope surface — every one is a named
 // refusal, never silence.
 var refusedVerbs = map[string]bool{
-	"idle": true, "notify": true, "copy": true,
-	"move": true, "delete": true, "append": true, "store": true,
+	"idle": true, "notify": true, "store": true,
 	"subscribe": true, "oauth": true, "render": true, "html": true,
 }
 
@@ -290,6 +299,18 @@ func parseArgs(args []string) (options, bool) {
 				return o, false
 			}
 			o.attach = append(o.attach, v)
+		case "--file":
+			v, ok := next()
+			if !ok || v == "" {
+				return o, false
+			}
+			o.file = v
+		case "--all":
+			o.all = true
+		case "--confirm":
+			o.confirm = true
+		case "--expunge":
+			o.expunge = true
 		default:
 			if len(a) > 0 && a[0] == '-' {
 				return o, false
@@ -483,6 +504,54 @@ func main() {
 			vi.Exit(exitUsage)
 		}
 		err = runRead(cfg, resolveBox(mboxArg), int(n))
+	case "reply", "reply-all":
+		mboxArg, seq, rest, ok := parseMsgSeqArgs(o.args)
+		if !ok || len(rest) != 0 {
+			usage()
+			vi.Exit(exitUsage)
+		}
+		err = runReply(cfg, resolveBox(mboxArg), seq, o.verb == "reply-all" || o.all, o)
+	case "forward":
+		mboxArg, seq, rest, ok := parseMsgSeqArgs(o.args)
+		if !ok || len(rest) != 0 {
+			usage()
+			vi.Exit(exitUsage)
+		}
+		err = runForward(cfg, resolveBox(mboxArg), seq, o)
+	case "flag":
+		mboxArg, seq, rest, ok := parseMsgSeqArgs(o.args)
+		if !ok || len(rest) != 1 {
+			usage()
+			vi.Exit(exitUsage)
+		}
+		err = runFlag(cfg, resolveBox(mboxArg), seq, rest[0])
+	case "copy":
+		mboxArg, seq, rest, ok := parseMsgSeqArgs(o.args)
+		if !ok || len(rest) != 1 {
+			usage()
+			vi.Exit(exitUsage)
+		}
+		err = runCopy(cfg, resolveBox(mboxArg), seq, rest[0])
+	case "move":
+		mboxArg, seq, rest, ok := parseMsgSeqArgs(o.args)
+		if !ok || len(rest) != 1 {
+			usage()
+			vi.Exit(exitUsage)
+		}
+		err = runMove(cfg, resolveBox(mboxArg), seq, rest[0])
+	case "delete":
+		mboxArg, seq, rest, ok := parseMsgSeqArgs(o.args)
+		if !ok || len(rest) != 0 {
+			usage()
+			vi.Exit(exitUsage)
+		}
+		err = runDelete(cfg, resolveBox(mboxArg), seq, o.expunge, o.confirm)
+	case "append":
+		if len(o.args) != 1 {
+			usage()
+			vi.Exit(exitUsage)
+		}
+		err = runAppend(cfg, o.args[0], o)
 	case "search":
 		if len(o.args) < 1 {
 			usage()
@@ -583,6 +652,35 @@ func printHdrs(hdrs []Header) {
 	}
 }
 
+// fetchReadable reads the part pickBody chooses, decoding a canonical
+// transfer encoding inside the same bounds readOne renders under. A nil
+// body part is not an error here: the caller names whether it needed one
+// (readOne's refusal) or simply has nothing it may quote.
+func fetchReadable(c *imapClient, seq int) (*partInfo, *partInfo, []byte, error) {
+	root, err := c.structure(seq)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	body := pickBody(root)
+	if body == nil {
+		return root, nil, nil, nil
+	}
+	data, err := c.section(seq, body.section())
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if body.encoding == "base64" || body.encoding == "quoted-printable" {
+		decoded, why := decodeTransfer(body.encoding, data, bodyByteMax)
+		if why != "" {
+			return nil, nil, nil, protoErr("refuse ", itoa(int64(seq))+" body "+why)
+		}
+		data = decoded
+	} else if len(data) > bodyByteMax {
+		data = data[:bodyByteMax]
+	}
+	return root, body, data, nil
+}
+
 // readOne renders one message: BODYSTRUCTURE, the readable part (or the
 // named refusal), and the attachment half — M208b saves each part under
 // MAIL/ instead of refusing it, so `open` and the window can act on the
@@ -590,27 +688,13 @@ func printHdrs(hdrs []Header) {
 // bytes so the caller can remember them; a refusal or error returns
 // "", nil, err.
 func readOne(c *imapClient, mbox string, seq int) (string, []byte, error) {
-	root, err := c.structure(seq)
+	root, body, data, err := fetchReadable(c, seq)
 	if err != nil {
 		return "", nil, err
 	}
-	body := pickBody(root)
 	if body == nil {
 		saveAttachments(c, mbox, seq, root)
 		return "", nil, protoErr("refuse ", itoa(int64(seq))+" no readable text")
-	}
-	data, err := c.section(seq, body.section())
-	if err != nil {
-		return "", nil, err
-	}
-	if body.encoding == "base64" || body.encoding == "quoted-printable" {
-		decoded, why := decodeTransfer(body.encoding, data, bodyByteMax)
-		if why != "" {
-			return "", nil, protoErr("refuse ", itoa(int64(seq))+" body "+why)
-		}
-		data = decoded
-	} else if len(data) > bodyByteMax {
-		data = data[:bodyByteMax]
 	}
 	printBodyRows(seq, body.mimeType(), body.sub == "html", data)
 	saveAttachments(c, mbox, seq, root)
@@ -729,6 +813,42 @@ func runSearch(q string) error {
 	return nil
 }
 
+// sendMessage submits one already-composed RFC822 message over SMTP.
+// The marker order is the send path's own: the recipients print ahead of
+// the wire attempt, 'sent bytes=' only after the server accepts DATA.
+func sendMessage(cfg Config, from string, to []string, msg []byte) error {
+	if err := validateEnvelope(from, to); err != nil {
+		return err
+	}
+	if err := cfg.resolvePass(); err != nil {
+		return err
+	}
+	scheme := "plain"
+	if cfg.TLS {
+		scheme = "tls"
+	}
+	conn, err := dialOne(cfg, cfg.smtpPort())
+	if err != nil {
+		return err
+	}
+	say("gomail: dial " + cfg.Host + " " + vsys.Itoa64(int64(cfg.smtpPort())) + " " + scheme)
+	s := newSMTP(conn)
+	if err := s.hello(cfg.User, cfg.Pass); err != nil {
+		_ = conn.Close()
+		return err
+	}
+	say("gomail: smtp ready")
+	say("gomail: mail " + from)
+	for _, t := range to {
+		say("gomail: rcpt " + t)
+	}
+	if err := s.submit(from, to, msg); err != nil {
+		return err
+	}
+	say("gomail: sent bytes=" + vsys.Itoa64(int64(len(msg))))
+	return nil
+}
+
 // runSend submits one plaintext message over SMTP.
 func runSend(cfg Config, o options) error {
 	if len(o.to) == 0 {
@@ -750,32 +870,9 @@ func runSend(cfg Config, o options) error {
 	if from == "" {
 		return protoErr("send needs from (file or --from)", "")
 	}
-	if err := cfg.resolvePass(); err != nil {
-		return err
-	}
-	scheme := "plain"
-	if cfg.TLS {
-		scheme = "tls"
-	}
-	conn, err := dialOne(cfg, cfg.smtpPort())
+	msg, err := buildMessageWithAttachments(from, o.to, o.subject, body, atts)
 	if err != nil {
 		return err
 	}
-	say("gomail: dial " + cfg.Host + " " + vsys.Itoa64(int64(cfg.smtpPort())) + " " + scheme)
-	s := newSMTP(conn)
-	if err := s.hello(cfg.User, cfg.Pass); err != nil {
-		_ = conn.Close()
-		return err
-	}
-	say("gomail: smtp ready")
-	msg := buildMessageWithAttachments(from, o.to, o.subject, body, atts)
-	say("gomail: mail " + from)
-	for _, t := range o.to {
-		say("gomail: rcpt " + t)
-	}
-	if err := s.submit(from, o.to, msg); err != nil {
-		return err
-	}
-	say("gomail: sent bytes=" + vsys.Itoa64(int64(len(msg))))
-	return nil
+	return sendMessage(cfg, from, o.to, msg)
 }

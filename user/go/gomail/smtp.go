@@ -150,10 +150,228 @@ func normalizeCRLF(body string) string {
 	return strings.ReplaceAll(body, "\n", "\r\n")
 }
 
+func headerValueSafe(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func headerNameSafe(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+			strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0 {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func smtpAtext(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+		strings.IndexByte("!#$%&'*+-/=?^_`{|}~", c) >= 0
+}
+
+func smtpDotStringOK(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, part := range strings.Split(s, ".") {
+		if part == "" {
+			return false
+		}
+		for i := 0; i < len(part); i++ {
+			if !smtpAtext(part[i]) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func smtpQuotedStringOK(s string) bool {
+	if len(s) < 2 || s[0] != '"' || s[len(s)-1] != '"' {
+		return false
+	}
+	for i := 1; i < len(s)-1; i++ {
+		c := s[i]
+		if c == '\\' {
+			i++
+			if i >= len(s)-1 {
+				return false
+			}
+			c = s[i]
+			if c < 0x20 || c > 0x7e {
+				return false
+			}
+			continue
+		}
+		if c == '"' || c < 0x20 || c > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+func splitSMTPMailbox(s string) (local, domain string, hasAt, ok bool) {
+	if len(s) == 0 || len(s) > 254 {
+		return "", "", false, false
+	}
+	inQuote := false
+	escaped := false
+	at := -1
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c > 0x7e {
+			return "", "", false, false
+		}
+		if escaped {
+			escaped = false
+			continue
+		}
+		if inQuote {
+			if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inQuote = false
+			}
+			continue
+		}
+		if c == '"' {
+			inQuote = true
+			continue
+		}
+		if c == '@' {
+			if at >= 0 {
+				return "", "", false, false
+			}
+			at = i
+		}
+	}
+	if inQuote || escaped {
+		return "", "", false, false
+	}
+	if at < 0 {
+		return s, "", false, true
+	}
+	if at == 0 || at == len(s)-1 {
+		return "", "", false, false
+	}
+	return s[:at], s[at+1:], true, true
+}
+
+func smtpAlnum(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+}
+
+func smtpDomainOK(domain string) bool {
+	if len(domain) == 0 || len(domain) > 255 {
+		return false
+	}
+	if domain[0] == '[' {
+		if len(domain) < 3 || domain[len(domain)-1] != ']' {
+			return false
+		}
+		for i := 1; i < len(domain)-1; i++ {
+			c := domain[i]
+			if c < '!' || c > '~' || c == '[' || c == ']' || c == '\\' {
+				return false
+			}
+		}
+		return true
+	}
+	for _, label := range strings.Split(domain, ".") {
+		if len(label) == 0 || len(label) > 63 || !smtpAlnum(label[0]) || !smtpAlnum(label[len(label)-1]) {
+			return false
+		}
+		for i := 1; i+1 < len(label); i++ {
+			if !smtpAlnum(label[i]) && label[i] != '-' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func smtpAddressOK(s string) bool {
+	local, domain, hasAt, ok := splitSMTPMailbox(s)
+	if !ok || len(local) > 64 {
+		return false
+	}
+	localOK := smtpDotStringOK(local)
+	if strings.HasPrefix(local, "\"") {
+		localOK = smtpQuotedStringOK(local)
+	}
+	if !localOK {
+		return false
+	}
+	if !hasAt {
+		return asciiEqualFold(local, "postmaster")
+	}
+	return smtpDomainOK(domain)
+}
+
+func validateSMTPAddress(kind, addr string) error {
+	if !smtpAddressOK(addr) {
+		return protoErr("refuse "+kind+" address", "")
+	}
+	return nil
+}
+
+func validateEnvelope(from string, to []string) error {
+	if err := validateSMTPAddress("sender", from); err != nil {
+		return err
+	}
+	if len(to) == 0 {
+		return protoErr("refuse recipient address", "")
+	}
+	for _, rcpt := range to {
+		if err := validateSMTPAddress("recipient", rcpt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func extraHeaderSafe(line string) bool {
+	if !headerValueSafe(line) {
+		return false
+	}
+	i := strings.IndexByte(line, ':')
+	return i > 0 && headerNameSafe(line[:i])
+}
+
+func validateComposition(from string, to []string, subject string, atts []sendAttachment, extraHeaders []string) error {
+	if err := validateEnvelope(from, to); err != nil {
+		return err
+	}
+	if !headerValueSafe(subject) {
+		return protoErr("refuse subject header", "")
+	}
+	for _, h := range extraHeaders {
+		if !extraHeaderSafe(h) {
+			return protoErr("refuse extra header", "")
+		}
+	}
+	for _, a := range atts {
+		if !headerValueSafe(a.name) || !headerValueSafe(a.mime) {
+			return protoErr("refuse attachment header", "")
+		}
+	}
+	return nil
+}
+
 // buildMessage renders the submit payload: minimal headers + a
 // normalised-CRLF plaintext body. With no attachments this byte shape is
 // exactly the pre-multipart one.
-func buildMessage(from string, to []string, subject, body string) []byte {
+func buildMessage(from string, to []string, subject, body string) ([]byte, error) {
 	return buildMessageWithAttachments(from, to, subject, body, nil)
 }
 
@@ -329,12 +547,25 @@ func multipartBoundary(body string) string {
 // non-empty: part 1 is the same normalised text body, each following part
 // a bounded base64 file with an exact Content-Type and a sanitized
 // filename. No attachment means the historical single-part plaintext form.
-func buildMessageWithAttachments(from string, to []string, subject, body string, atts []sendAttachment) []byte {
+func buildMessageWithAttachments(from string, to []string, subject, body string, atts []sendAttachment) ([]byte, error) {
+	return buildMessageWithHeaders(from, to, subject, body, atts, nil)
+}
+
+// buildMessageWithHeaders is the composition core; extraHeaders are whole
+// header lines the action verbs validated before composition (threading
+// headers today — caller-controlled text never becomes a raw header line).
+func buildMessageWithHeaders(from string, to []string, subject, body string, atts []sendAttachment, extraHeaders []string) ([]byte, error) {
+	if err := validateComposition(from, to, subject, atts, extraHeaders); err != nil {
+		return nil, err
+	}
 	if len(atts) == 0 {
 		var b strings.Builder
 		b.WriteString("From: " + from + "\r\n")
 		b.WriteString("To: " + strings.Join(to, ", ") + "\r\n")
 		b.WriteString("Subject: " + subject + "\r\n")
+		for _, h := range extraHeaders {
+			b.WriteString(h + "\r\n")
+		}
 		b.WriteString("Content-Type: text/plain; charset=utf-8\r\n")
 		b.WriteString("\r\n")
 		norm := normalizeCRLF(body)
@@ -342,7 +573,7 @@ func buildMessageWithAttachments(from string, to []string, subject, body string,
 		if len(body) > 0 && !strings.HasSuffix(norm, "\r\n") {
 			b.WriteString("\r\n")
 		}
-		return []byte(b.String())
+		return []byte(b.String()), nil
 	}
 
 	norm := normalizeCRLF(body)
@@ -351,6 +582,9 @@ func buildMessageWithAttachments(from string, to []string, subject, body string,
 	b.WriteString("From: " + from + "\r\n")
 	b.WriteString("To: " + strings.Join(to, ", ") + "\r\n")
 	b.WriteString("Subject: " + subject + "\r\n")
+	for _, h := range extraHeaders {
+		b.WriteString(h + "\r\n")
+	}
 	b.WriteString("MIME-Version: 1.0\r\n")
 	b.WriteString("Content-Type: multipart/mixed; boundary=\"" + boundary + "\"\r\n")
 	b.WriteString("\r\n")
@@ -370,7 +604,7 @@ func buildMessageWithAttachments(from string, to []string, subject, body string,
 		b.WriteString(b64Lines(a.data))
 	}
 	b.WriteString("--" + boundary + "--\r\n")
-	return []byte(b.String())
+	return []byte(b.String()), nil
 }
 
 // dotStuff inserts the transparency dot on every line starting with '.'.
@@ -410,6 +644,9 @@ func (s *smtpClient) hello(user, pass string) error {
 
 // submit runs the envelope+data half after hello.
 func (s *smtpClient) submit(from string, to []string, msg []byte) error {
+	if err := validateEnvelope(from, to); err != nil {
+		return err
+	}
 	if err := s.expect("mail", "MAIL FROM:<"+from+">", 250); err != nil {
 		return err
 	}
