@@ -83,6 +83,23 @@ Result statuses and fleet verdicts:
 | 2 | `runner-error` | the harness itself failed: spec-load refusal, guest-ELF/build provisioning, preflight, setup machinery, or an early harness exit |
 | 3 | `blocked-prereq` | the spec declared through `vgate_setup_python` that a host prerequisite is unavailable, so no product verdict exists |
 
+Host-language execution is deliberately outside spec-lint's positive lease
+boundary. `vgate_setup_python` and Python `vgate_assert` bodies are executable
+host Python, not declarative evidence: the lint always records
+`opaque-python-execution` for them, even when it also extracts additive exact
+listener rows from a tiny module-level literal shape. The exact extractor is
+only migration evidence; it never proves the Python safe, never follows child
+processes/imports/helpers, and never trusts callbacks such as `key=`, `type=`,
+`object_hook=`, or `re.sub` replacement functions. Positive clean evidence is
+therefore limited to direct literal vgate shell DSL/listener/lease forms.
+Bare shell assignments that mutate harness state are outside that DSL, scan as
+`opaque-shell-invocation`, and direct lexical `VGATE_*` assignments are refused
+by `vgate.sh` before the spec is sourced. Opaque fingerprints pin the unit's
+normalized text plus a conservative static input closure: constant-folded
+payload/repo paths (including `.format` and cwd-relative spellings), nested
+Python inputs, and import candidates resolved with per-script-directory
+precedence so stdlib shadowing edits cannot go stale silently.
+
 `vgate_setup_python` is the spec-visible blocked-prereq declaration point.
 When the missing object is a prerequisite rather than product evidence, the
 hook must print the precise missing dependency or platform capability and its

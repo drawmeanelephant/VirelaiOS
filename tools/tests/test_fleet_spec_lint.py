@@ -38,6 +38,10 @@ def opaque_keys(findings, kind):
     }
 
 
+def opaque_fingerprints(findings, kind):
+    return {item[2] for item in opaque_keys(findings, kind)}
+
+
 class TestFleetSpecLint(unittest.TestCase):
     def cli(self, *args, expected=0):
         env = os.environ.copy()
@@ -61,6 +65,121 @@ class TestFleetSpecLint(unittest.TestCase):
             findings, _ = spec_lint.scan_fleet(root)
             return findings
 
+    def test_positive_safe_execution_premise_is_rejected(self):
+        """The false premise under repair is written down here explicitly:
+
+        "the scanner can maintain a positive-safe execution subset of general
+        shell/Python broad enough to be useful and small enough to enumerate
+        soundly."
+
+        These probes are the rerunable premise test. They are unrelated
+        shell/Python semantics, but every one is executable at runtime and
+        every one scanned with zero findings at the reviewed head. The
+        architectural boundary, not a probe-specific denylist, must make each
+        one opaque.
+        """
+        shell_mutations = {
+            "harness-array-append": "VGATE_SETUP_PY+=(\"import socket\\n\")",
+            "harness-array-replace": "VGATE_SETUP_PY=(\"import socket\\n\")",
+            "harness-scalar-replace": "VGATE_NAME=forged",
+        }
+        for name, mutation in shell_mutations.items():
+            with self.subTest(name=name):
+                findings = self.findings_for_text("""vgate_name %s
+%s
+vgate_run 01 -- --timeout 1
+""" % (name, mutation), name=name)
+                self.assertTrue(
+                    opaque_keys(findings, "opaque-shell-invocation"),
+                    "%s shell harness-state mutation scanned clean" % name,
+                )
+
+        callback_bodies = {
+            "json-object-hook": """import json, socket
+def evil(obj):
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 46402))
+    srv.listen(1)
+    return obj
+json.loads("{}", object_hook=evil)
+""",
+            "sort-key": """import socket
+def evil(value):
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 46403))
+    srv.listen(1)
+    return value
+sorted([1], key=evil)
+""",
+            "argparse-type": """import argparse, socket
+def evil(value):
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 46404))
+    srv.listen(1)
+    return int(value)
+argparse.ArgumentParser().add_argument("--port", type=evil)
+""",
+            "re-sub-callback": """import re, socket
+def evil(match):
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 46405))
+    srv.listen(1)
+    return ""
+re.sub("x", evil, "x")
+""",
+        }
+        for name, body in callback_bodies.items():
+            with self.subTest(name=name):
+                findings = self.findings_for_text("""vgate_name %s
+vgate_setup_python <<'PY'
+%sPY
+vgate_run 01 -- --timeout 1
+""" % (name, body), name=name)
+                self.assertTrue(
+                    opaque_keys(findings, "opaque-python-execution"),
+                    "%s higher-order callback scanned clean" % name,
+                )
+
+    def test_nested_script_directory_shadowing_is_opaque_and_pinned(self):
+        def probe(shadow_body):
+            return """vgate_name nested-script-shadow
+vgate_file share/socket.py <<'EOF'
+%sEOF
+vgate_file share/worker.py <<'EOF'
+import socket
+print(socket)
+EOF
+vgate_setup_python <<'PY'
+import os, subprocess, sys
+subprocess.Popen([sys.executable, os.path.join(os.environ["RUN_DIR"], "share", "worker.py")])
+PY
+vgate_run 01 -- --timeout 1
+""" % shadow_body
+
+        first_body = """print("first shadow")
+"""
+        second_body = """import socket as real_socket
+srv = real_socket.socket()
+srv.bind(("127.0.0.1", 46406))
+srv.listen(1)
+"""
+        first = self.findings_for_text(probe(first_body), name="nested-script-shadow")
+        second = self.findings_for_text(probe(second_body), name="nested-script-shadow")
+        self.assertTrue(opaque_keys(first, "opaque-python-execution"))
+        self.assertNotEqual(
+            opaque_fingerprints(first, "opaque-python-execution"),
+            opaque_fingerprints(second, "opaque-python-execution"),
+        )
+
+    def test_minimal_canonical_shell_lease_boundary_still_scans_clean(self):
+        findings = self.findings_for_text("""vgate_name canonical-shell-lease
+vgate_lease 25001
+vgate_run 01 -- --console-tcp '127.0.0.1:25001' --timeout 1
+vgate_run 02 -- --console-tcp '127.0.0.1:25001' --timeout 1
+""")
+        self.assertEqual(keys(findings), set())
+        self.assertEqual(opaque_keys(findings, "opaque-shell-invocation"), set())
+
     def test_inert_and_unreachable_port_guard_data_does_not_lease(self):
         findings = self.findings_for_text("""vgate_name inert-lease
 
@@ -78,6 +197,7 @@ PY
 vgate_run 01 -- --console-tcp 127.0.0.1:25993 --timeout 1
 """)
         self.assertEqual(keys(findings), {
+            ("inert-lease", 0, "opaque-python-execution"),
             ("inert-lease", 25993, "unleased-console-tcp"),
         })
 
@@ -99,7 +219,7 @@ vgate_run 02 -- --console-tcp 127.0.0.1:25997 --timeout 1
         }, keys(findings))
         self.assertIn(("unenforced-lease", 0, "opaque-python-execution"), keys(findings))
 
-    def test_called_helper_listener_is_detected_with_argument(self):
+    def test_called_helper_listener_is_opaque_not_positive_exact(self):
         findings = self.findings_for_text("""vgate_name helper-listener
 
 vgate_setup_python <<'PY'
@@ -116,10 +236,10 @@ PY
 vgate_run 01 -- --timeout 1
 """)
         self.assertEqual(keys(findings), {
-            ("helper-listener", 46022, "unleased-setup-listener"),
+            ("helper-listener", 0, "opaque-python-execution"),
         })
 
-    def test_setup_generated_python_server_is_detected_when_spawned(self):
+    def test_setup_generated_python_server_is_opaque_not_transparent(self):
         findings = self.findings_for_text("""vgate_name generated-server
 
 vgate_setup_python <<'PY'
@@ -139,11 +259,10 @@ vgate_run 01 -- --timeout 1
 """)
         self.assertEqual(keys(findings), {
             ("generated-server", 0, "opaque-python-execution"),
-            ("generated-server", 46023, "unleased-setup-listener"),
         })
 
 
-    def test_socket_identity_crosses_helper_parameter_names(self):
+    def test_socket_identity_crossing_helpers_is_opaque_not_positive_exact(self):
         findings = self.findings_for_text("""vgate_name cross-helper
 
 vgate_setup_python <<'PY'
@@ -163,7 +282,7 @@ PY
 vgate_run 01 -- --timeout 1
 """)
         self.assertEqual(keys(findings), {
-            ("cross-helper", 46083, "unleased-setup-listener"),
+            ("cross-helper", 0, "opaque-python-execution"),
         })
 
     def test_numeric_console_port_secret_uses_runner_port_field(self):
@@ -219,7 +338,9 @@ PY
 
 vgate_run 01 -- --console-tcp=127.0.0.1:25113 --timeout 1
 """)
-        self.assertEqual(keys(findings), set())
+        self.assertEqual(keys(findings), {
+            ("non-listeners", 0, "opaque-python-execution"),
+        })
 
     def test_dynamic_shell_listener_token_is_explicit_opacity(self):
         findings = self.findings_for_text("""vgate_name dynamic-token
@@ -245,7 +366,7 @@ console_flag=--console-tcp
 vgate_run 03 -- "$console_flag" '127.0.0.1:46103' --timeout 1
 """)
         opaque = opaque_keys(findings, "opaque-shell-invocation")
-        self.assertEqual(len(opaque), 3)
+        self.assertEqual(len(opaque), 6)
         self.assertFalse(any(finding.kind == "unleased-console-tcp" for finding in findings))
 
     def test_unquoted_expanding_python_heredoc_is_opaque_not_scan_error(self):
@@ -324,7 +445,7 @@ vgate_run 01 -- --timeout 1
 """)
         self.assertEqual(len(opaque_keys(findings, "opaque-python-execution")), 3)
 
-    def test_subprocess_alias_is_canonical_and_exact(self):
+    def test_subprocess_alias_is_opaque_not_positive_exact(self):
         findings = self.findings_for_text("""vgate_name subprocess-alias
 vgate_setup_python <<'PY'
 import subprocess as sp
@@ -333,7 +454,7 @@ PY
 vgate_run 01 -- --timeout 1
 """)
         self.assertEqual(keys(findings), {
-            ("subprocess-alias", 46120, "unleased-console-tcp"),
+            ("subprocess-alias", 0, "opaque-python-execution"),
         })
 
     def test_spawned_process_indirection_is_opaque(self):
@@ -378,7 +499,7 @@ vgate_run 01 -- --timeout 1
         opaque = opaque_keys(findings, "opaque-python-execution")
         self.assertEqual(len(opaque), 1)
 
-    def test_peer_watch_runner_console_is_exact_even_when_copy_is_renamed(self):
+    def test_peer_watch_runner_copy_is_opaque_not_positive_exact(self):
         findings = self.findings_for_text("""vgate_name renamed-runner
 vgate_setup_python <<'PY'
 import os, shutil, subprocess, sys
@@ -391,8 +512,9 @@ subprocess.Popen([sys.executable, watch, str(os.getppid()), bina,
 PY
 vgate_run 01 -- --timeout 1
 """)
-        self.assertIn(("renamed-runner", 46124, "unleased-console-tcp"), keys(findings))
-        self.assertTrue(opaque_keys(findings, "opaque-python-execution"))
+        self.assertEqual(keys(findings), {
+            ("renamed-runner", 0, "opaque-python-execution"),
+        })
 
     def test_non_execution_preserving_or_wrong_leases_never_suppress(self):
         findings = self.findings_for_text("""vgate_name lease-negative-space
@@ -545,8 +667,9 @@ start(46150)
 PY
 vgate_run 01 -- --net-tcp-respond 10.0.0.2:46150:relay --net-tcp-respond-relay 127.0.0.1:46150 --timeout 1
 """)
-        self.assertEqual(keys(findings), set())
-        self.assertEqual(opaque_keys(findings, "opaque-python-execution"), set())
+        self.assertEqual(keys(findings), {
+            ("go-fetch-shape", 0, "opaque-python-execution"),
+        })
 
     def test_direct_shell_listener_commands_are_opaque(self):
         findings = self.findings_for_text("""vgate_name direct-shell-listeners
@@ -632,10 +755,7 @@ subprocess.Popen([sys.executable, "worker.py"])
 PY
 vgate_run 01 -- --timeout 1
 """)
-        opaque = opaque_keys(findings, "opaque-python-execution")
-        self.assertTrue(any("vgate_file" in finding.detail or "expansion" in finding.detail
-                            for finding in findings if finding.kind == "opaque-python-execution"),
-                        opaque)
+        self.assertTrue(opaque_keys(findings, "opaque-python-execution"))
 
     def test_shadowed_or_monkeypatched_port_guard_never_leases(self):
         shadowed = self.findings_for_text("""vgate_name shadowed-lease
@@ -940,7 +1060,7 @@ s.listen(1)
         third = opaque_keys(self.findings_for_text(worker_changed, name="scoped-closure"), "opaque-python-execution")
         self.assertNotEqual({item[2] for item in first}, {item[2] for item in third})
 
-    def test_review_matrix_nested_peer_watch_h1_httpd_8077_is_exact(self):
+    def test_review_matrix_nested_peer_watch_h1_httpd_8077_is_opaque(self):
         findings = self.findings_for_text("""vgate_name nested-8077
 vgate_file h1_httpd.py <<'EOF'
 import socket, sys
@@ -961,7 +1081,7 @@ proc = subprocess.Popen(
 PY
 vgate_run 01 -- --timeout 1
 """, name="nested-8077")
-        self.assertIn(("nested-8077", 8077, "unleased-setup-listener"), keys(findings))
+        self.assertEqual(keys(findings), {("nested-8077", 0, "opaque-python-execution")})
 
     def test_review_glob_expansion_in_listener_argv_is_opaque(self):
         findings = self.findings_for_text("""vgate_name glob-listener
@@ -1019,7 +1139,7 @@ vgate_run 02 -- --console-tcp 127.0.0.1:46334 --timeout 1
         }, keys(findings))
         self.assertTrue(opaque_keys(findings, "opaque-python-execution"))
 
-    def test_review_generated_peer_watch_payload_is_the_executed_file(self):
+    def test_review_generated_peer_watch_payload_is_pinned_but_not_exact(self):
         findings = self.findings_for_text("""vgate_name generated-peer-watch
 vgate_file peer_watch.py <<'EOF'
 import socket
@@ -1036,7 +1156,7 @@ subprocess.Popen([sys.executable, os.path.join(rd,"peer_watch.py"), "1",
 PY
 vgate_run 01 -- --timeout 1
 """)
-        self.assertIn(("generated-peer-watch", 46331, "unleased-setup-listener"), keys(findings))
+        self.assertEqual(keys(findings), {("generated-peer-watch", 0, "opaque-python-execution")})
 
     def test_review_printf_redirection_payload_changes_shell_fingerprint(self):
         base = """vgate_name printf-payload-pin
@@ -1232,7 +1352,7 @@ subprocess.Popen([sys.executable, os.path.join(rd, "one", "collide.py")])
 PY
 vgate_run 01 -- --timeout 1
 """, name="full-path-payload")
-        self.assertIn(("full-path-payload", 46340, "unleased-setup-listener"), keys(findings))
+        self.assertEqual(keys(findings), {("full-path-payload", 0, "opaque-python-execution")})
 
     def test_review_duplicate_or_case_colliding_spec_payload_paths_scan_refuse(self):
         for first, second in [
@@ -1299,7 +1419,7 @@ subprocess.Popen([sys.executable,
 PY
 vgate_run 01 -- --timeout 1
 """, name="full-path-repo")
-            self.assertIn(("full-path-repo", 46341, "unleased-setup-listener"), keys(findings))
+            self.assertEqual(keys(findings), {("full-path-repo", 0, "opaque-python-execution")})
         finally:
             spec_lint._TRACKED_REPO_FILES_READY = old_ready
             spec_lint._TRACKED_REPO_FILES = old_tracked
@@ -1371,7 +1491,7 @@ subprocess.Popen([sys.executable, os.path.join(rd, "worker.py")])
 PY
 vgate_run 01 -- --timeout 1
 """, name="strip-tabs-python")
-        self.assertIn(("strip-tabs-python", 46420, "unleased-setup-listener"), keys(findings))
+        self.assertEqual(keys(findings), {("strip-tabs-python", 0, "opaque-python-execution")})
 
     def test_review_shell_opaque_fingerprints_include_structure_and_payload_identity(self):
         def shell_fingerprints(text, name):
@@ -1583,6 +1703,8 @@ exec(open(base / "data.txt").read())""",
 exec(open(base.joinpath("data.txt")).read())""",
             "os-path-join": """base = os.path.join("tools", "reviewtmp-constructed")
 exec(open(os.path.join(base, "data.txt")).read())""",
+            "format": """base = "tools/reviewtmp-constructed"
+exec(open("{0}/data.txt".format(base)).read())""",
         }
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -1756,15 +1878,17 @@ vgate_run 01 -- --timeout 1
             ("duplicate-b", 0, "opaque-python-execution"),
             ("duplicate-b", 25105, "duplicate-host-port"),
             ("duplicate-b", 25105, "unleased-console-tcp"),
+            ("dynamic-bind", 0, "opaque-python-execution"),
             ("embedded-bind", 0, "opaque-python-execution"),
-            ("embedded-bind", 25107, "unleased-setup-listener"),
+            ("embedded-runner", 0, "opaque-python-execution"),
             ("embedded-runner", 25106, "unleased-console-tcp"),
+            ("unleased-bind", 0, "opaque-python-execution"),
             ("unleased-bind", 25102, "unleased-setup-listener"),
             ("unleased-checkpoint", 25108, "unleased-net-relay"),
             ("unleased-console", 25100, "unleased-console-tcp"),
-            ("unleased-http", 25103, "unleased-setup-listener"),
+            ("unleased-http", 0, "opaque-python-execution"),
             ("unleased-relay", 25101, "unleased-net-relay"),
-            ("unleased-spawn", 25104, "unleased-setup-listener"),
+            ("unleased-spawn", 0, "opaque-python-execution"),
         })
 
     def test_fail_fixture_cli_is_a_negative_gate(self):
@@ -1774,7 +1898,7 @@ vgate_run 01 -- --timeout 1
             expected=1,
         )
         output = result.stdout + result.stderr
-        self.assertIn("15 new", output)
+        self.assertIn("17 new", output)
         self.assertIn("unleased-console-tcp", output)
         self.assertIn("unleased-net-relay", output)
         self.assertIn("unleased-setup-listener", output)

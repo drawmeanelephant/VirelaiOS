@@ -8,40 +8,45 @@ booting anything and reports two hazards:
     `vgate_lease` harness mechanism;
   * the same fixed host listener port in two different specs, leased or not.
 
-Trust boundary (M226d repair): the committed spec text is input, not proof of
-execution. Shell expansion, globbing, control flow, redirection, cwd, the
-filesystem, Python imports, module objects, `sys.executable`, object identity,
-and child argv are all mutable unless the scanner recognizes a small literal
-form exactly. Ignored build products are runtime inputs, never silent
-fingerprint inputs. Only committed repository files and literal `vgate_file`
-payloads are content-pinned.
+Trust boundary (M226d root repair): the committed spec text is input, not
+proof of execution. Two repair waves tested the premise that the scanner
+could maintain a positive-safe execution subset of general shell/Python
+"broad enough to be useful and small enough to enumerate soundly". The
+premise is false for this harness: sourcing a spec executes shell in one
+mutable harness context, and host Python runs with inherited environment,
+shared RUN_DIR payload state, module-import precedence, callbacks, and the
+host filesystem. Silent zero findings recurred across unrelated semantics.
+This scanner therefore does not interpret general host Python as a safety
+boundary at all.
 
-The positive shell subset is deliberately small: a direct literal
+The positive shell subset is deliberately minimal because it is the only
+surface needed for exact listener/lease evidence: a direct literal
 `vgate_run`/`vgate_checkpoint` command and a direct literal `vgate_lease
-PORT` declaration. Every other shell command, including ordinary shell
-control flow and seemingly safe builtins, is opaque because sourcing a spec
-executes shell in one shared mutable context. Shell opaque fingerprints pin
-the spec's whole shell command surface plus its literal payload files: shell
-state and redirection-generated files are shared, so narrower closures are
-not sound.
+PORT` declaration, plus inert DSL declarations understood by the harness.
+Every other shell surface — including bare scalar/array assignment or append,
+harness-state mutation, control flow, external commands, expansion, command
+substitution, redirection, and shell payload generation — is an opaque shell
+invocation. Opaque shell fingerprints pin the spec's shell surface and the
+literal/committed input closure visible to that surface.
 
-Python exact rows are extraction rows, not safety proof. The scanner still
-extracts fixed ports from immutable literal argv, direct socket bind/listen
-flow, and pinned Python file children where those forms are visible. Python
-lease-shaped execution never suppresses a lane: `vgate_lease` is the only
-lease proof. Attribute/subscript/in-place mutation, reflection, dynamic code
-or imports, cwd/environment mutation, and mutable-sequence operations make
-the containing Python unit opaque. Any other listener-capable execution
-outside the positive execution model is opaque as well. Opaque rows mean
-"the lint cannot prove the fixed-port surface here", never "there is no
-listener".
+Every `vgate_setup_python` or Python `vgate_assert` body is unconditionally
+`opaque-python-execution`. There is no positive-safe Python subset in this
+boundary: imports can be shadowed by script-directory entries, higher-order
+stdlib calls invert control into user code, and arbitrary filesystem/module
+access cannot be enumerated from committed text. Python exact rows are only
+additive migration evidence extracted from a tiny module-level literal shape
+(direct socket bind+listen, direct server constructor, or direct literal
+VMRunner argv). They never suppress, weaken, or replace the opaque row, and
+no child Python execution is treated as transparent.
 
-Opaque Python fingerprints pin the normalized execution unit plus the
-statically identified closure it tolerates: literal spec payloads, spawned
-or imported Python files, transitive local imports, and exact committed-repo
-references. Path dependency inference is membership in the committed-file
-set, not filesystem probing of arbitrary string constants. Missing or
-unpinned execution closure is an opacity/scan error rather than clean.
+Opaque Python fingerprints pin the normalized unit and a conservative static
+input closure: exact payload/repo path strings, constant-folded path text
+(including join/pathlib/format forms), Python files reachable through those
+references, and transitive imports resolved with per-script-directory
+precedence before fallback module candidates. Import shadow inputs therefore
+change the fingerprint even though the execution remains opaque. The closure
+is deliberately dependency-oriented, not a claim that arbitrary Python was
+executed soundly.
 
 The ratchet uses baseline schema v2: `(spec, port, kind, fingerprint)`, with
 `-` as the fingerprint for exact fixed-port rows. Exact rows remain the
@@ -1129,16 +1134,37 @@ def repo_python_module_paths(module):
 
 
 def python_closure_digest(refs, payload_files):
-    entries = []
-    sources = {}
-    pending = list(refs)
-    seen = set(refs)
+    """Hash a conservative static input closure for opaque Python units.
 
-    def add_ref(ref):
-        if ref in seen:
+    `refs` are `spec:<payload>` or `repo:<tracked-file>` inputs. Python inputs
+    are scanned recursively. Import resolution is deliberately precedence
+    aware: candidates in the executed script's own directory are pinned before
+    root/module fallback candidates, including when they shadow a stdlib root.
+    This is closure discovery only; it never makes execution non-opaque.
+    """
+    entries = []
+    entry_seen = set()
+    sources = {}
+    pending = [(ref, 0) for ref in sorted(refs)]
+    queued = set(refs)
+    depth_notes = set()
+
+    def note_entry(entry):
+        key = json.dumps(entry, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+        if key not in entry_seen:
+            entry_seen.add(key)
+            entries.append(entry)
+
+    def add_ref(ref, depth):
+        if depth > 8:
+            key = ("depth", ref)
+            if key not in depth_notes:
+                depth_notes.add(key)
+                note_entry(["python-import-depth-boundary", ref])
             return
-        seen.add(ref)
-        pending.append(ref)
+        if ref not in queued:
+            queued.add(ref)
+            pending.append((ref, depth))
 
     def source_for(ref):
         if ref.startswith("spec:"):
@@ -1155,65 +1181,105 @@ def python_closure_digest(refs, payload_files):
         return None
 
     def note_text(value):
-        if not isinstance(value, str) or not value:
+        before = len(pending)
+        del before  # pending length is intentionally irrelevant; note only refs
+        note_python_input_text(queued, value, payload_files)
+        # note_python_input_text mutates the set it is given. Anything it added
+        # must receive a traversal depth.
+        for ref in list(queued):
+            if all(ref != item[0] for item in pending) and ref not in sources:
+                pending.append((ref, 1))
+
+    def ref_path_parts(ref):
+        if ref.startswith("spec:"):
+            return "spec", ref[5:]
+        if ref.startswith("repo:"):
+            return "repo", ref[5:]
+        return "", ""
+
+    def module_prefixes(module):
+        parts = [part for part in (module or "").split(".") if part]
+        return [".".join(parts[:index]) for index in range(1, len(parts) + 1)]
+
+    def module_file_names(module):
+        dotted = module.replace(".", "/")
+        return (dotted + ".py", dotted + "/__init__.py")
+
+    def add_module(module, current_ref, depth, from_names=()):
+        if not module:
             return
-        normalized = normalized_spec_payload_name(value)
-        if normalized is not None and normalized in payload_files:
-            add_ref("spec:" + normalized)
-        relative = exact_tracked_reference(value)
-        if relative is not None:
-            add_ref("repo:" + relative)
+        modules = module_prefixes(module)
+        for name in from_names:
+            if name != "*":
+                modules.extend(module_prefixes(module + "." + name))
+        namespace, current_path = ref_path_parts(current_ref)
+        script_dir = posixpath.dirname(current_path)
+        bases = []
+        if script_dir:
+            bases.append(script_dir)
+        bases.append("")
+        for item in sorted(set(modules)):
+            for filename in module_file_names(item):
+                for base in bases:
+                    candidate = posixpath.join(base, filename) if base else filename
+                    normalized = normalized_spec_payload_name(candidate)
+                    if normalized is not None and normalized in payload_files:
+                        add_ref("spec:" + normalized, depth + 1)
+                    if candidate in tracked_repo_files():
+                        add_ref("repo:" + candidate, depth + 1)
+            root = item.split(".", 1)[0]
+            if root not in getattr(sys, "stdlib_module_names", frozenset()):
+                for relative in repo_python_module_paths(item):
+                    add_ref("repo:" + relative, depth + 1)
+                dotted = item.replace(".", "/")
+                for candidate in (dotted + ".py", dotted + "/__init__.py"):
+                    if candidate in payload_files:
+                        add_ref("spec:" + candidate, depth + 1)
 
     while pending:
-        ref = pending.pop(0)
+        ref, depth = pending.pop(0)
         if ref in sources:
             continue
         source = source_for(ref)
         if source is None:
-            entries.append([ref, "missing"])
+            note_entry([ref, "missing"])
+            sources[ref] = ""
             continue
         sources[ref] = source
         if ref.endswith(".py"):
             digest = python_fingerprint(source)
         else:
             digest = hashlib.sha256(source.encode("utf-8", "replace")).hexdigest()[:20]
-        entries.append([ref, digest])
+        note_entry([ref, digest])
         if not ref.endswith(".py"):
             continue
         try:
             tree = ast.parse(source)
         except SyntaxError:
+            note_entry([ref, "unparseable-python"])
             continue
+        # Pin constant-folded repo/payload inputs in the nested unit as well.
+        nested_refs = python_static_input_refs(source, payload_files)
+        for nested in sorted(nested_refs):
+            add_ref(nested, depth + 1)
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
-                    dotted = alias.name.replace(".", "/")
-                    for candidate in (dotted + ".py", dotted + "/__init__.py"):
-                        if candidate in payload_files:
-                            add_ref("spec:" + candidate)
-                    for relative in repo_python_module_paths(alias.name):
-                        add_ref("repo:" + relative)
+                    add_module(alias.name, ref, depth)
             elif isinstance(node, ast.ImportFrom):
-                module = node.module or ""
-                dotted = module.replace(".", "/")
-                for candidate in (dotted + ".py", dotted + "/__init__.py"):
-                    if candidate in payload_files:
-                        add_ref("spec:" + candidate)
-                for relative in repo_python_module_paths(module):
-                    add_ref("repo:" + relative)
-            elif isinstance(node, ast.Constant):
-                note_text(node.value)
+                add_module(node.module or "", ref, depth,
+                           [alias.name for alias in node.names])
+
     env_names = set()
     for source in sources.values():
         env_names.update(re.findall(r"os\.environ\[[\"']([^\"']+)[\"']\]", source))
         env_names.update(re.findall(r"os\.environ\.get\([\"']([^\"']+)[\"']", source))
-    entries.extend(["env:" + name, "input"] for name in sorted(env_names))
-    digest = fingerprint_text(
-        "python-scoped-closure",
+    for name in sorted(env_names):
+        note_entry(["env:" + name, "input"])
+    return fingerprint_text(
+        "python-scoped-closure-v2",
         json.dumps(sorted(entries), sort_keys=True, separators=(",", ":"), ensure_ascii=True),
     )
-    return digest
-
 
 def normalize_posix_path_text(text):
     if not isinstance(text, str) or not text:
@@ -1651,6 +1717,7 @@ def scan_dsl(spec, commands, payload_files=None):
             return
         executable_index = shell_executable_index(words)
         if executable_index is None:
+            opaque(command, "bare shell assignment or state mutation is outside the declarative vgate subset")
             return
         executable = words[executable_index]
         if executable.text in SHELL_CONTROL_WORDS and not executable.dynamic:
@@ -1938,6 +2005,35 @@ def eval_const(expr, env, depth=0):
         return UNKNOWN
     if isinstance(expr, ast.Call):
         name = canonical_dotted_name(expr.func, env)
+        if isinstance(expr.func, ast.Attribute) and expr.func.attr == "format":
+            template = eval_const(expr.func.value, env, depth + 1)
+            args = [eval_const(item, env, depth + 1) for item in expr.args]
+            kwargs = {}
+            keywords_ok = True
+            for keyword in expr.keywords:
+                if keyword.arg is None:
+                    keywords_ok = False
+                    break
+                value = eval_const(keyword.value, env, depth + 1)
+                if value is UNKNOWN:
+                    keywords_ok = False
+                    break
+                kwargs[keyword.arg] = value
+            if (isinstance(template, str) and keywords_ok
+                    and all(item is not UNKNOWN for item in args)):
+                try:
+                    return template.format(*args, **kwargs)
+                except (IndexError, KeyError, ValueError, TypeError):
+                    return UNKNOWN
+            return UNKNOWN
+        if (isinstance(expr.func, ast.Attribute) and expr.func.attr == "join"
+                and len(expr.args) == 1 and not expr.keywords):
+            separator = eval_const(expr.func.value, env, depth + 1)
+            pieces = eval_const(expr.args[0], env, depth + 1)
+            if (isinstance(separator, str) and isinstance(pieces, (tuple, list))
+                    and all(isinstance(item, str) for item in pieces)):
+                return separator.join(pieces)
+            return UNKNOWN
         if name in {"socket.socket", "socket"}:
             return socket_constructor_value(expr, env)
         if isinstance(expr.func, ast.Attribute) and expr.func.attr == "parse_args":
@@ -1952,7 +2048,10 @@ def eval_const(expr, env, depth=0):
         if (name == "range" and not expr.keywords and 1 <= len(expr.args) <= 3):
             values = [eval_const(item, env, depth + 1) for item in expr.args]
             if all(isinstance(value, int) and not isinstance(value, bool) for value in values):
-                result = list(range(*values))
+                try:
+                    result = list(range(*values))
+                except (OverflowError, ValueError):
+                    return UNKNOWN
                 if len(result) <= 512:
                     return tuple(result)
             return UNKNOWN
@@ -1979,73 +2078,6 @@ def bind_target(target, value, env):
         if isinstance(value, (tuple, list)) and len(value) == len(target.elts):
             for item_target, item_value in zip(target.elts, value):
                 bind_target(item_target, item_value, env)
-
-
-def assignment_pairs(target, value):
-    if isinstance(target, ast.Name):
-        yield target, value
-    elif (isinstance(target, (ast.Tuple, ast.List))
-          and isinstance(value, (ast.Tuple, ast.List))
-          and len(target.elts) == len(value.elts)):
-        for item_target, item_value in zip(target.elts, value.elts):
-            yield from assignment_pairs(item_target, item_value)
-
-
-def expr_mentions_text(expr, text, env, depth=0, seen=None):
-    """True when a constant string containing text is reachable in expr."""
-    if depth > 14:
-        return False
-    if seen is None:
-        seen = set()
-    marker = id(expr)
-    if marker in seen:
-        return False
-    seen.add(marker)
-    if not isinstance(expr, ast.AST):
-        return isinstance(expr, str) and text in expr
-    if isinstance(expr, ast.Constant):
-        return isinstance(expr.value, str) and text in expr.value
-    if isinstance(expr, ast.Name) and expr.id in env:
-        return expr_mentions_text(env[expr.id], text, env, depth + 1, seen)
-    return any(expr_mentions_text(child, text, env, depth + 1, seen)
-               for child in ast.iter_child_nodes(expr)
-               if isinstance(child, ast.AST))
-
-
-def sysargv_index(expr):
-    if (isinstance(expr, ast.Call) and dotted_name(expr.func) == "int"
-            and len(expr.args) == 1):
-        return sysargv_index(expr.args[0])
-    if not isinstance(expr, ast.Subscript):
-        return None
-    if dotted_name(expr.value) != "sys.argv":
-        return None
-    slice_expr = expr.slice
-    if isinstance(slice_expr, ast.Constant) and isinstance(slice_expr.value, int):
-        return slice_expr.value
-    return None
-
-
-def infer_server_signature(source):
-    """Infer how a Python fixture receives its listener port."""
-    if not LISTENER_CUE_RE.search(source):
-        return None
-    try:
-        tree = ast.parse(source)
-    except SyntaxError:
-        return None
-    positions = set()
-    for node in ast.walk(tree):
-        if not isinstance(node, (ast.Assign, ast.AnnAssign)):
-            continue
-        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-        for target in targets:
-            for name_target, value in assignment_pairs(target, node.value):
-                index = sysargv_index(value)
-                if index is not None and "port" in name_target.id.lower():
-                    positions.add(index)
-    port_flag = bool(re.search(r"add_argument\(\s*['\"]--port['\"]", source))
-    return ServerSignature(tuple(sorted(positions)), port_flag)
 
 
 def resolve_ast(expr, env, depth=0):
@@ -2141,6 +2173,8 @@ def host_path_expr(expr, env, depth=0):
         return None
     expr = resolve_ast(expr, env)
     value = eval_const(expr, env)
+    if isinstance(value, HostPathRef):
+        return value
     if isinstance(value, str):
         return classify_host_path_text(value)
     if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
@@ -2231,1424 +2265,273 @@ def normalized_spec_payload_name(name):
     return normalized
 
 
-def register_server_file(server_files, key, source):
-    if not key:
-        return "missing"
-    folded = key.casefold()
-    for existing in server_files:
-        if existing != key and existing.casefold() == folded:
-            return "case-collision"
-    signature = infer_server_signature(source) or ServerSignature((), False)
-    if key in server_files and server_files[key].source != source:
-        return "overwrite-collision"
-    server_files[key] = ServerFile(source, signature)
-    return "ok"
-
-
-def eval_shell_string(expr, env, depth=0):
-    if depth > 10:
+def tracked_reference_text(value):
+    relative = exact_tracked_reference(value)
+    if relative is not None:
+        return relative
+    resolved = resolve_repo_file(value)
+    if resolved is None:
         return None
-    expr = resolve_ast(expr, env)
-    value = eval_const(expr, env)
-    if isinstance(value, str):
-        return value
-    if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
-        return expr.value
-    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
-        left = eval_shell_string(expr.left, env, depth + 1)
-        right = eval_shell_string(expr.right, env, depth + 1)
-        if left is not None and right is not None:
-            return left + right
-        return None
-    if isinstance(expr, ast.JoinedStr):
-        pieces = []
-        for item in expr.values:
-            if isinstance(item, ast.Constant) and isinstance(item.value, str):
-                pieces.append(item.value)
-                continue
-            if not isinstance(item, ast.FormattedValue) or item.format_spec is not None:
-                return None
-            item_value = eval_const(item.value, env)
-            if item_value is SYS_EXECUTABLE:
-                pieces.append(sys.executable)
-            elif item_value is not UNKNOWN:
-                pieces.append(str(item_value))
-            else:
-                basename = path_basename(item.value, env)
-                if basename is None:
-                    return None
-                pieces.append(basename)
-        return "".join(pieces)
-    return None
+    return repo_relative_for_resolved(resolved)
 
 
-def argv_parts(expr, env, depth=0):
-    if depth > 12:
-        return []
-    resolved = resolve_ast(expr, env)
-    if isinstance(resolved, (ast.List, ast.Tuple)):
-        return [ArgvPart(eval_const(item, env), item, eval_const(item, env) is UNKNOWN)
-                for item in resolved.elts]
-    if isinstance(resolved, ast.BinOp) and isinstance(resolved.op, ast.Add):
-        left = argv_parts(resolved.left, env, depth + 1)
-        right = argv_parts(resolved.right, env, depth + 1)
-        if left or right:
-            return left + right
-    if isinstance(resolved, ast.Name) and resolved.id in env:
-        value = env[resolved.id]
-        if isinstance(value, ast.AST) and value is not resolved:
-            return argv_parts(value, env, depth + 1)
-        if isinstance(value, (tuple, list)):
-            return [ArgvPart(item, None, item is UNKNOWN) for item in value]
-    value = eval_const(expr, env)
-    if isinstance(value, (tuple, list)):
-        return [ArgvPart(item, None, item is UNKNOWN) for item in value]
-    return []
+def note_python_input_text(refs, value, payload_files):
+    if not isinstance(value, str) or not value or "\x00" in value or len(value) > 4096:
+        return
+    candidates = [value]
+    candidates.extend(match.group(0) for match in re.finditer(r"[A-Za-z0-9_./+-]+", value))
+    for candidate in candidates:
+        normalized = normalized_spec_payload_name(candidate)
+        if normalized is not None and normalized in payload_files:
+            refs.add("spec:" + normalized)
+        relative = tracked_reference_text(candidate)
+        if relative is not None:
+            refs.add("repo:" + relative)
 
 
-def argv_text(part):
-    value = part.value
-    if value is SYS_EXECUTABLE:
-        return "python"
-    if isinstance(value, str):
-        return value
-    if isinstance(value, int) and not isinstance(value, bool):
-        return str(value)
-    return None
+def note_python_host_path(refs, path_ref, payload_files):
+    if path_ref is None:
+        return
+    if path_ref.base == "run":
+        normalized = normalized_spec_payload_name(path_ref.path)
+        if normalized is not None and normalized in payload_files:
+            refs.add("spec:" + normalized)
+    elif path_ref.base == "repo":
+        refs.add("repo:" + path_ref.path)
+    elif path_ref.base == "root":
+        relative = tracked_reference_text(path_ref.path)
+        if relative is not None:
+            refs.add("repo:" + relative)
 
 
-def argv_repo_relative_text(part):
-    text = argv_text(part)
-    if not isinstance(text, str) or not text:
-        return None
-    normalized = text.replace("\\", "/")
-    root_prefix = str(ROOT).replace("\\", "/").rstrip("/") + "/"
-    if normalized.startswith(root_prefix):
-        normalized = normalized[len(root_prefix):]
-    while normalized.startswith("./"):
-        normalized = normalized[2:]
-    return normalized
+def python_static_input_refs(source, payload_files):
+    """Best-effort static input references for one opaque Python unit.
 
+    This is dependency discovery, not execution. It deliberately uses only
+    constant folding and path membership; no callable, callback, import, or
+    object protocol is treated as safe.
+    """
+    refs = set()
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return refs
+    env = {"__name__": "__main__", "__import_aliases__": {}}
+    aliases = env["__import_aliases__"]
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                aliases[alias.asname or alias.name.split(".", 1)[0]] = alias.name
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            for alias in node.names:
+                if alias.name != "*":
+                    aliases[alias.asname or alias.name] = module + "." + alias.name if module else alias.name
 
-def argv_basename(part, env):
-    text = argv_text(part)
-    if isinstance(text, str) and text:
-        return os.path.basename(text)
-    if part.expr is not None:
-        return path_basename(part.expr, env)
-    return None
-
-
-def is_python_argv(part):
-    text = argv_text(part)
-    if part.value is SYS_EXECUTABLE:
-        return True
-    if part.expr is not None and dotted_name(resolve_ast(part.expr, {})) == "sys.executable":
-        return True
-    return isinstance(text, str) and os.path.basename(text).startswith("python")
-
-
-def subprocess_name(func):
-    leaf = func.rsplit(".", 1)[-1].lower()
-    if leaf in {"popen", "run", "call", "check_call", "check_output"}:
-        return leaf
-    return ""
-
-
-def enforced_subprocess(func, node, env):
-    leaf = subprocess_name(func)
-    if leaf in {"check_call", "check_output"}:
-        return True
-    if leaf != "run":
-        return False
-    for keyword in node.keywords:
-        if keyword.arg == "check":
-            value = eval_const(keyword.value, env)
-            return value is not UNKNOWN and bool(value)
-    return False
-
-
-def keyword_truth(node, env, name):
-    for keyword in node.keywords:
-        if keyword.arg == name:
-            return eval_const(keyword.value, env) is True
-    return False
-
-
-def bound_names(nodes):
-    names = set()
-
-    def target(target_node):
-        if isinstance(target_node, ast.Name):
-            names.add(target_node.id)
-        elif isinstance(target_node, ast.Starred):
-            target(target_node.value)
-        elif isinstance(target_node, (ast.Tuple, ast.List)):
-            for item in target_node.elts:
-                target(item)
-
-    def visit(node):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            names.add(node.name)
-            return
+    # Simple assignments are dependency hints only. Overwriting them with a
+    # later value is acceptable because opacity never depends on this model;
+    # direct constants below still seed the closure independently.
+    for node in ast.walk(tree):
+        value_expr = None
+        targets = []
         if isinstance(node, ast.Assign):
-            for item in node.targets:
-                target(item)
-        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
-            target(node.target)
-        elif isinstance(node, (ast.For, ast.AsyncFor)):
-            target(node.target)
-        elif isinstance(node, (ast.With, ast.AsyncWith)):
-            for item in node.items:
-                if item.optional_vars is not None:
-                    target(item.optional_vars)
-        elif isinstance(node, ast.NamedExpr):
-            target(node.target)
-        for child in ast.iter_child_nodes(node):
-            if child is not node:
-                visit(child)
+            value_expr = node.value
+            targets = list(node.targets)
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            value_expr = node.value
+            targets = [node.target]
+        if value_expr is None:
+            continue
+        value = eval_const(value_expr, env)
+        if value is UNKNOWN:
+            path_value = host_path_expr(value_expr, env)
+            if path_value is not None:
+                for target in targets:
+                    bind_target(target, path_value, env)
+            continue
+        for target in targets:
+            bind_target(target, value, env)
 
-    for node in nodes:
-        visit(node)
-    return names
+    def note_value(value, depth=0):
+        if depth > 6:
+            return
+        if isinstance(value, str):
+            note_python_input_text(refs, value, payload_files)
+        elif isinstance(value, (tuple, list)):
+            for item in value:
+                note_value(item, depth + 1)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            note_python_input_text(refs, node.value, payload_files)
+        if not isinstance(node, ast.expr):
+            continue
+        value = eval_const(node, env)
+        if value is not UNKNOWN:
+            note_value(value)
+        note_python_host_path(refs, host_path_expr(node, env), payload_files)
+    return refs
 
 
-def invalidate_bindings(env, nodes):
-    for name in bound_names(nodes):
-        env[name] = UNKNOWN
+def python_opaque_fingerprint(heredoc, payload_files):
+    refs = python_static_input_refs(heredoc.body, payload_files)
+    closure = python_closure_digest(refs, payload_files)
+    try:
+        unit = python_fingerprint(heredoc.body)
+        parse_state = "ast"
+    except (SyntaxError, TypeError):
+        unit = hashlib.sha256(heredoc.body.encode("utf-8", "replace")).hexdigest()[:20]
+        parse_state = "raw"
+    return fingerprint_text(
+        "python-opaque-unit-v2",
+        json.dumps({
+            "hook": heredoc.name,
+            "kind": heredoc.kind,
+            "unit": unit,
+            "parse-state": parse_state,
+            "expands": heredoc.expands,
+            "closure": closure,
+        }, sort_keys=True, separators=(",", ":"), ensure_ascii=True),
+    )
 
 
-LISTENER_ATTRS = {
-    "bind", "listen", "create_server", "serve_forever", "system", "popen",
-    "Popen", "run", "call", "check_call", "check_output", "exec", "eval",
-}
-SUBPROCESS_LEAVES = {"popen", "run", "call", "check_call", "check_output"}
-MUTATING_LIST_METHODS = {"append", "extend", "insert"}
+def python_import_aliases(tree):
+    aliases = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                aliases[alias.asname or alias.name.split(".", 1)[0]] = alias.name
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            for alias in node.names:
+                if alias.name != "*":
+                    aliases[alias.asname or alias.name] = module + "." + alias.name if module else alias.name
+    return aliases
+
+
 SERVER_CONSTRUCTOR_NAMES = {
     "http.server.HTTPServer", "http.server.ThreadingHTTPServer",
     "socketserver.TCPServer", "socketserver.ThreadingTCPServer",
     "HTTPServer", "ThreadingHTTPServer", "TCPServer", "ThreadingTCPServer",
     "socket.create_server", "create_server",
 }
-LISTENER_METHOD_ATTRIBUTES = {"bind", "listen", "serve_forever", "create_server"}
-
-PYTHON_SAFE_EXACT_CALLS = {
-    "abs", "all", "any", "ascii", "bin", "bool", "bytes", "bytearray", "chr",
-    "dict", "divmod", "enumerate", "float", "format", "frozenset", "hash", "hex",
-    "int", "isinstance", "issubclass", "len", "list", "max", "min", "next", "oct",
-    "open", "io.open", "ord", "pow", "print", "range", "repr", "reversed", "round",
-    "set", "slice", "sorted", "str", "sum", "tuple", "type", "zip",
-    "sys.exit", "os._exit", "exit", "quit", "sys.path.insert",
-    "os.getcwd", "os.getpid", "os.getppid", "os.listdir", "os.makedirs", "os.remove",
-    "os.replace", "os.stat", "os.environ.get",
-    "socket.socket", "socket", "socket.create_connection", "create_connection",
-    "argparse.ArgumentParser", "pathlib.Path", "pathlib.PurePath", "Path",
-    "time.sleep", "time.time", "time.monotonic",
-}
-PYTHON_SAFE_CALL_PREFIXES = (
-    "os.path.", "posixpath.", "ntpath.", "re.", "json.", "struct.", "zlib.",
-    "hashlib.", "hmac.", "base64.", "binascii.", "math.", "statistics.", "glob.",
-    "ipaddress.", "html.", "filecmp.",
-)
-PYTHON_UNSAFE_ENVIRONMENT_CALLS = {
-    "os.environ.clear", "os.environ.pop", "os.environ.setdefault", "os.environ.update",
-    "os.putenv", "os.unsetenv", "environ.clear", "environ.pop", "environ.setdefault", "environ.update",
-}
-PYTHON_SAFE_METHODS = {
-    "add", "add_argument", "append", "bit_length", "capitalize", "center", "clear",
-    "close", "copy", "count", "decode", "difference", "digest", "encode", "endswith",
-    "extend", "find", "findall", "finditer", "flush", "format", "from_bytes", "fromhex",
-    "get", "group", "groups", "hex", "hexdigest", "index", "insert", "isdigit", "isfile",
-    "isdir", "islower", "isnumeric", "isspace", "issubset", "issuperset", "isupper", "items",
-    "join", "keys", "lower", "lstrip", "match", "pack", "pack_into", "parse_args", "pop",
-    "read", "readline", "readlines", "remove", "replace", "rfind", "rindex", "rsplit",
-    "rstrip", "search", "seek", "setdefault", "split", "splitlines", "startswith", "strip",
-    "tell", "title", "to_bytes", "union", "unpack", "unpack_from", "update", "upper", "values",
-    "write", "writelines", "zfill",
-}
-PYTHON_SOCKET_METHODS = {
-    "accept", "bind", "close", "listen", "recv", "send", "sendall", "serve_forever",
-    "settimeout", "setsockopt",
-}
-PYTHON_FILESYSTEM_MUTATION_CALLS = {
-    "os.replace", "os.rename", "os.renames", "os.remove", "os.unlink", "os.rmdir",
-    "os.removedirs", "os.mkdir", "os.makedirs", "os.truncate", "os.chmod", "os.utime",
-    "os.symlink", "os.link", "os.makedirs", "replace", "rename", "remove", "unlink",
-}
-PYTHON_FILESYSTEM_MUTATION_PREFIXES = ("shutil.",)
-PYTHON_FILESYSTEM_MUTATION_METHODS = {
-    "write", "writelines", "write_text", "write_bytes", "mkdir", "touch", "unlink",
-    "rename", "replace", "rmdir", "chmod", "symlink_to", "link_to", "hardlink_to",
-}
 
 
-def python_filesystem_mutation_reason(node, env):
-    func = canonical_dotted_name(node.func, env)
-    if func in PYTHON_FILESYSTEM_MUTATION_CALLS or func.startswith(PYTHON_FILESYSTEM_MUTATION_PREFIXES):
-        return "Python filesystem mutation is execution-closure mutation"
-    if func in {"open", "io.open"}:
-        mode_expr = node.args[1] if len(node.args) > 1 else None
-        for keyword in node.keywords:
-            if keyword.arg == "mode":
-                mode_expr = keyword.value
-        mode = eval_const(mode_expr, env) if mode_expr is not None else "r"
-        if mode is UNKNOWN:
-            return "Python file open mode is not statically known"
-        if isinstance(mode, str) and any(flag in mode for flag in "wax+"):
-            return "Python filesystem mutation is execution-closure mutation"
-    if func == "print":
-        for keyword in node.keywords:
-            if keyword.arg == "file":
-                target_name = dotted_name(resolve_ast(keyword.value, env))
-                if target_name not in {"sys.stdout", "sys.stderr"}:
-                    return "print-to-file is Python execution-closure mutation"
-    if isinstance(node.func, ast.Attribute) and node.func.attr in PYTHON_FILESYSTEM_MUTATION_METHODS:
-        return "Python content write or filesystem mutation is execution-closure mutation"
-    return None
+def scan_python_exact(spec, source, line_base):
+    """Extract additive exact evidence from a tiny module-level literal shape.
 
-
-def local_python_import(module, level=0):
-    if level:
-        return True
-    root = (module or "").split(".", 1)[0]
-    if not root:
-        return False
-    return root not in getattr(sys, "stdlib_module_names", frozenset())
-
-
-def payload_python_module_collision(module, payload_files):
-    root = (module or "").split(".", 1)[0].casefold()
-    if not root:
-        return None
-    for normalized in payload_files:
-        parts = normalized.split("/")
-        if len(parts) == 1 and parts[0].endswith(".py") and parts[0][:-3].casefold() == root:
-            return normalized
-        if len(parts) == 2 and parts[0].casefold() == root and parts[1] == "__init__.py":
-            return normalized
-    return None
-
-
-
-def ast_involves_listener_capability(node):
-    for item in ast.walk(node):
-        if isinstance(item, ast.Attribute) and item.attr in LISTENER_ATTRS:
-            return True
-        if isinstance(item, ast.Name) and item.id in {
-            "socket", "subprocess", "threading", "ctypes", "importlib",
-            "HTTPServer", "ThreadingHTTPServer", "TCPServer",
-        }:
-            return True
-        if isinstance(item, ast.Constant) and isinstance(item.value, str):
-            text = item.value
-            if any(cue in text for cue in (
-                "--console-tcp", "--net-tcp-respond-relay", "--listen",
-                "http.server", "socket", "VMRunner",
-            )):
-                return True
-    return False
-
-
-def shallow_ast_walk(node):
-    """Yield an AST slice without entering function or class bodies."""
-    yield node
-    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-        return
-    for child in ast.iter_child_nodes(node):
-        yield from shallow_ast_walk(child)
-
-
-def shallow_nodes(nodes):
-    for node in nodes:
-        yield from shallow_ast_walk(node)
-
-
-def names_in_static_slice(nodes):
-    names = set()
-    calls = []
-    for node in nodes:
-        for item in shallow_ast_walk(node):
-            if isinstance(item, ast.Name):
-                names.add(item.id)
-            elif isinstance(item, ast.Call):
-                calls.append(item)
-    return names, calls
-
-
-def python_execution_context_reasons(tree):
-    reasons = set()
-    mutating_methods = {"append", "extend", "insert", "pop", "remove", "clear", "sort", "reverse"}
-    reflective_calls = {
-        "setattr", "delattr", "exec", "eval", "compile", "__import__",
-        "vars", "globals", "locals",
-    }
-    module_names = {"sys", "os", "subprocess", "socket", "port_guard"}
-
-    def add(node, reason):
-        reasons.add((getattr(node, "lineno", 1), reason))
-
-    def targets_for(node):
-        if isinstance(node, ast.Assign):
-            return list(node.targets)
-        if isinstance(node, (ast.AnnAssign, ast.AugAssign)):
-            return [node.target]
-        if isinstance(node, ast.Delete):
-            return list(node.targets)
+    The caller always emits opacity for the same unit. This function is a
+    migration-aid pattern matcher, not a proof that the Python is safe.
+    It intentionally does not follow child processes, helpers, imports,
+    callbacks, classes, or control flow.
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
         return []
+    allowed = (ast.Import, ast.ImportFrom, ast.Assign, ast.AnnAssign, ast.Expr, ast.Pass)
+    if any(not isinstance(stmt, allowed) for stmt in tree.body):
+        return []
+    env = {"__name__": "__main__", "__import_aliases__": python_import_aliases(tree)}
+    usages = []
+    sockets = {}
+    socket_binds = {}
+    socket_listens = set()
 
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.Delete)):
-            for target in targets_for(node):
-                for item in ast.walk(target):
-                    if isinstance(item, ast.Attribute):
-                        add(node, "attribute mutation makes the Python execution context opaque")
-                    elif isinstance(item, ast.Subscript):
-                        add(node, "subscript mutation makes Python object contents opaque")
-                    elif isinstance(item, ast.Name) and item.id in module_names:
-                        add(node, "rebinding an execution module makes the Python context opaque")
-            if isinstance(node, ast.AugAssign):
-                add(node, "in-place mutation makes Python object contents opaque")
-        elif isinstance(node, ast.Call):
-            full_name = dotted_name(node.func)
-            leaf = full_name.rsplit(".", 1)[-1]
-            if leaf in reflective_calls:
-                add(node, "reflective Python execution or mutation is opaque")
-            if full_name.startswith(("importlib.", "ctypes.", "runpy.")):
-                add(node, "dynamic module or native-code execution is opaque")
-            if full_name in {"os.chdir", "chdir", "os.putenv", "putenv", "os.unsetenv", "unsetenv"}:
-                add(node, "process cwd/environment mutation makes the Python execution context opaque")
-            if isinstance(node.func, ast.Attribute) and node.func.attr in mutating_methods:
-                add(node, "mutable sequence operations make Python argv contents opaque")
-    return sorted(reasons)
+    def call_name(call):
+        return canonical_dotted_name(call.func, env) or dotted_name(call.func)
 
-
-class PythonScanner:
-    """Small execution-oriented static scanner for host Python in one spec."""
-
-    def __init__(self, spec, server_files=None, collect_leases=False, depth=0, event_order=None,
-                 closure_blobs=None, payload_files=None, analysis_budget=None):
-        self.spec = spec
-        self.server_files = server_files if server_files is not None else {}
-        self.closure_blobs = closure_blobs if closure_blobs is not None else {}
-        self.payload_files = payload_files if payload_files is not None else {}
-        self.closure_refs = set()
-        self.analysis_budget = analysis_budget if analysis_budget is not None else [5000]
-        self._budget_reported = False
-        self.collect_leases = collect_leases
-        self.depth = depth
-        self.event_order = event_order if event_order is not None else [0]
-        self.usages = []
-        self.leases = {}
-        self.socket_binds = []
-        self.socket_listens = {}
-        self._reported_socket_binds = set()
-        self.opacities = []
-        self.lease_taint = 0
-        self.uncertain_events = []
-        self.unit_source = ""
-
-    def scan(self, source, line_base, argv_values=None):
-        try:
-            tree = ast.parse(source)
-        except SyntaxError as error:
-            raise ScanError("%s:%d: unsupported Python in vgate hook: %s"
-                            % (self.spec, line_base, error))
-        self.unit_source = source
-        self.unit_fingerprint = python_fingerprint(source)
-        for context_line, reason in python_execution_context_reasons(tree):
-            line = line_base + context_line
-            if not any(item.line == line and item.detail == reason and item.fingerprint == self.unit_fingerprint
-                       for item in self.opacities):
-                self.opacities.append(Opacity(self.spec, OPAQUE_PYTHON_KIND, line, reason, self.unit_fingerprint))
-                self.uncertain_events.append(self.event_order[0])
-        env = {"__name__": "__main__", "__import_aliases__": {}}
-        if argv_values is not None:
-            argv = tuple(argv_values)
-            env["__spec_lint_sys_argv__"] = argv
-            parsed = {}
-            for index, value in enumerate(argv):
-                if value == "--port" and index + 1 < len(argv):
-                    port = fixed_port(argv[index + 1])
-                    if port is not None:
-                        parsed["port"] = port
-                elif isinstance(value, str) and value.startswith("--port="):
-                    port = fixed_port(value.split("=", 1)[1])
-                    if port is not None:
-                        parsed["port"] = port
-            env["__spec_lint_parsed_args__"] = ParsedArgsValue(parsed)
-        # Pin statically visible read inputs as well as executed files. A
-        # committed data file that is read into eval/exec or argv construction
-        # is just as much execution closure as the Python file at the end of
-        # that dataflow; leaving it out would let content drift keep a row.
-        for item in ast.walk(tree):
-            if isinstance(item, ast.Constant) and isinstance(item.value, str):
-                normalized = normalized_spec_payload_name(item.value)
-                if normalized is not None and normalized in self.payload_files:
-                    self._pin_spec_payload(normalized)
-                relative = exact_tracked_reference(item.value)
-                if relative is not None:
-                    resolved = resolve_repo_file(relative)
-                    if resolved is not None:
-                        self._pin_repo_file(resolved)
-
-        self._exec_body(tree.body, env, line_base)
-        self._finish_socket_listeners(line_base)
-        closure = python_closure_digest(self.closure_refs, self.payload_files)
-        finalized = []
-        for opacity in self.opacities:
-            if opacity.closure:
-                finalized.append(opacity)
-                continue
-            finalized.append(Opacity(
-                opacity.spec, opacity.kind, opacity.line, opacity.detail,
-                fingerprint_text("python-scoped-unit", opacity.fingerprint + "\0" + closure),
-                closure,
-            ))
-        self.opacities = finalized
-
-    def _mark_opaque(self, node, line_base, reason):
-        fingerprint = getattr(self, "unit_fingerprint", None) or python_fingerprint(self.unit_source)
-        line = line_base + getattr(node, "lineno", 0)
-        self.uncertain_events.append(self.event_order[0])
-        if any(item.line == line and item.detail == reason and item.fingerprint == fingerprint
-               for item in self.opacities):
-            return
-        self.opacities.append(Opacity(self.spec, OPAQUE_PYTHON_KIND, line, reason, fingerprint))
-
-    def _add_lease(self, port):
-        order = self.event_order[0]
-        uncertain = any(event < order for event in self.uncertain_events)
-        if self.collect_leases and self.lease_taint == 0 and not uncertain:
-            if port not in self.leases or order < self.leases[port]:
-                self.leases[port] = order
-
-    def _merge_leases(self, leases):
-        for port, order in leases.items():
-            if port not in self.leases or order < self.leases[port]:
-                self.leases[port] = order
-
-    def _merge_uncertain_events(self, events):
-        self.uncertain_events.extend(events)
-
-    def _finish_socket_listeners(self, line_base):
-        for key, port, node, evidence, bind_order in self.socket_binds:
-            listen_order = self.socket_listens.get(key)
-            if listen_order is None:
-                continue
-            marker = (key, port, getattr(node, "lineno", 0))
-            if marker in self._reported_socket_binds:
-                continue
-            self._reported_socket_binds.add(marker)
-            self._record_usage(port, SOURCE_SETUP, node, line_base, evidence,
-                               max(bind_order, listen_order))
-
-    def _exec_body(self, body, env, line_base):
-        for node in body:
-            if not self._exec_stmt(node, env, line_base):
-                return False
-        return True
-
-    def _note_assignment_target(self, target, env):
-        if isinstance(target, (ast.Tuple, ast.List)):
-            for item in target.elts:
-                self._note_assignment_target(item, env)
-            return
-        base = target
-        while isinstance(base, ast.Subscript):
-            base = base.value
-        if isinstance(target, ast.Subscript) and isinstance(base, ast.Name):
-            env.setdefault("__mutated_names__", set()).add(base.id)
-        if isinstance(target, ast.Name) and target.id == "port_guard":
-            env["__port_guard_import_valid__"] = False
-        if isinstance(target, ast.Attribute):
-            canonical = canonical_dotted_name(target, env)
-            if canonical == "port_guard" or canonical.startswith("port_guard."):
-                env["__port_guard_import_valid__"] = False
-
-    def _environment_assignment(self, target, env):
-        if isinstance(target, ast.Attribute):
-            resolved = resolve_ast(target, env)
-            if canonical_dotted_name(resolved, env) == "os.environ":
-                return True, UNKNOWN
-            return False, None
-        if not isinstance(target, ast.Subscript):
-            return False, None
-        resolved = resolve_ast(target.value, env)
-        if canonical_dotted_name(resolved, env) != "os.environ":
-            return False, None
-        return True, eval_const(target.slice, env)
-
-    def _note_environment_assignments(self, node, targets, env, line_base):
-        for target in targets:
-            is_environment, key = self._environment_assignment(target, env)
-            if not is_environment:
-                continue
-            self._mark_opaque(node, line_base,
-                              "environment mutation is outside the positive execution model")
-            if key == "PATH" or key is UNKNOWN:
-                env["__path_redirection_uncertain__"] = True
-
-    def _exec_stmt(self, node, env, line_base):
-        if self.analysis_budget[0] <= 0:
-            if not self._budget_reported:
-                self._budget_reported = True
-                self._mark_opaque(node, line_base,
-                                  "Python execution exceeds the bounded positive analysis model")
-            return False
-        self.analysis_budget[0] -= 1
-        if isinstance(node, ast.Expr):
-            self._exec_expr(node.value, env, line_base)
-            if isinstance(node.value, ast.Call) and dotted_name(node.value.func) in {"sys.exit", "os._exit", "exit", "quit"}:
-                return False
-            return True
-        if isinstance(node, ast.Assign):
-            self._exec_expr(node.value, env, line_base)
-            destructuring = any(isinstance(target, (ast.Tuple, ast.List)) for target in node.targets)
-            if isinstance(node.value, (ast.List, ast.Tuple, ast.BinOp)) and not destructuring:
-                value = node.value
-            else:
-                value = eval_const(node.value, env)
-                if value is UNKNOWN:
-                    value = node.value
-            self._note_environment_assignments(node, node.targets, env, line_base)
-            for target in node.targets:
-                self._note_assignment_target(target, env)
-                bind_target(target, value, env)
-            return True
-        if isinstance(node, ast.AnnAssign):
-            if node.value is not None:
-                self._exec_expr(node.value, env, line_base)
-                value = eval_const(node.value, env)
-                self._note_environment_assignments(node, [node.target], env, line_base)
-                self._note_assignment_target(node.target, env)
-                bind_target(node.target, value if value is not UNKNOWN else node.value, env)
-            return True
-        if isinstance(node, ast.AugAssign):
-            self._exec_expr(node.value, env, line_base)
-            self._note_environment_assignments(node, [node.target], env, line_base)
-            self._note_assignment_target(node.target, env)
-            if isinstance(node.target, ast.Name):
-                env.setdefault("__mutated_names__", set()).add(node.target.id)
-            return True
-        if isinstance(node, ast.For):
-            self._exec_expr(node.iter, env, line_base)
-            values = eval_const(node.iter, env)
-            if isinstance(values, (tuple, list)) and len(values) <= 16:
-                if not values:
-                    return True
-                for value in values:
-                    loop_env = dict(env)
-                    bind_target(node.target, value, loop_env)
-                    self._exec_body(node.body, loop_env, line_base)
-            else:
-                loop_env = dict(env)
-                bind_target(node.target, UNKNOWN, loop_env)
-                self.lease_taint += 1
-                try:
-                    self._exec_body(node.body, loop_env, line_base)
-                finally:
-                    self.lease_taint -= 1
-            self._exec_body(node.orelse, dict(env), line_base)
-            invalidate_bindings(env, node.body)
-            return True
-        if isinstance(node, ast.While):
-            test = eval_const(node.test, env)
-            if test is not False:
-                self.lease_taint += 1
-                try:
-                    self._exec_body(node.body, dict(env), line_base)
-                finally:
-                    self.lease_taint -= 1
-            self._exec_body(node.orelse, dict(env), line_base)
-            invalidate_bindings(env, node.body)
-            return True
-        if isinstance(node, ast.If):
-            self._exec_expr(node.test, env, line_base)
-            test = eval_const(node.test, env)
-            if test is True:
-                return self._exec_body(node.body, env, line_base)
-            if test is False:
-                return self._exec_body(node.orelse, env, line_base)
-            body_env = dict(env)
-            else_env = dict(env)
-            self.lease_taint += 1
-            try:
-                self._exec_body(node.body, body_env, line_base)
-                self._exec_body(node.orelse, else_env, line_base)
-            finally:
-                self.lease_taint -= 1
-            invalidate_bindings(env, node.body)
-            invalidate_bindings(env, node.orelse)
-            return True
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            for expression in node.decorator_list:
-                self._exec_expr(expression, env, line_base)
-            if node.decorator_list or isinstance(node, ast.AsyncFunctionDef):
-                self._mark_opaque(node, line_base,
-                                  "decorated or asynchronous callables cross an indirect Python execution boundary")
-            for expression in list(node.args.defaults) + [item for item in node.args.kw_defaults if item is not None]:
-                self._exec_expr(expression, env, line_base)
-            env[node.name] = FunctionValue(node, dict(env))
-            return True
-        if isinstance(node, ast.ClassDef):
-            for expression in list(node.bases) + list(node.decorator_list):
-                self._exec_expr(expression, env, line_base)
-            if node.decorator_list or node.keywords:
-                self._mark_opaque(node, line_base,
-                                  "class construction through decorators or metaclass keywords is opaque")
-            for keyword in node.keywords:
-                self._exec_expr(keyword.value, env, line_base)
-            self._exec_body(node.body, dict(env), line_base)
-            return True
-        if isinstance(node, ast.Try):
-            self.lease_taint += 1
-            try:
-                self._exec_body(node.body, dict(env), line_base)
-                for handler in node.handlers:
-                    self._exec_body(handler.body, dict(env), line_base)
-                self._exec_body(node.orelse, dict(env), line_base)
-                self._exec_body(node.finalbody, dict(env), line_base)
-            finally:
-                self.lease_taint -= 1
-            return True
-        if isinstance(node, ast.With):
-            for item in node.items:
-                self._exec_expr(item.context_expr, env, line_base)
-                if item.optional_vars is not None:
-                    value = eval_const(item.context_expr, env)
-                    if (value is UNKNOWN and isinstance(item.context_expr, ast.Call)
-                            and dotted_name(item.context_expr.func) in {"open", "io.open"}
-                            and item.context_expr.args):
-                        value = OpenFileValue(item.context_expr.args[0])
-                    bind_target(item.optional_vars, value, env)
-            self.lease_taint += 1
-            try:
-                self._exec_body(node.body, env, line_base)
-            finally:
-                self.lease_taint -= 1
-            return True
-        if isinstance(node, ast.Import):
-            aliases = env.setdefault("__import_aliases__", {})
-            self._register_imports(node, env)
-            for alias in node.names:
-                key = alias.asname or alias.name.split(".", 1)[0]
-                aliases[key] = alias.name
-                shadowed = self._note_payload_import_shadow(alias.name, env, node, line_base)
-                if alias.name == "port_guard":
-                    valid = (bool(env.get("__port_guard_path_ok__"))
-                             and "run:port_guard.py" not in self.server_files
-                             and alias.asname is None)
-                    env["__port_guard_import_valid__"] = valid
-                    if not valid:
-                        self._mark_opaque(node, line_base,
-                                          "in-process port_guard import is not a direct pinned trusted import")
-                elif shadowed:
-                    pass
-                elif local_python_import(alias.name):
-                    self._mark_opaque(node, line_base,
-                                      "plain local Python imports execute outside the positive module model")
-            return True
-        if isinstance(node, ast.ImportFrom):
-            aliases = env.setdefault("__import_aliases__", {})
-            self._register_imports(node, env)
-            module = node.module or ""
-            shadowed = self._note_payload_import_shadow(module, env, node, line_base)
-            if module == "port_guard":
-                env["__port_guard_import_valid__"] = False
-                self._mark_opaque(node, line_base,
-                                  "from-imported port_guard is not a direct pinned trusted import")
-            elif shadowed:
-                pass
-            elif local_python_import(module, node.level):
-                self._mark_opaque(node, line_base,
-                                  "plain local Python imports execute outside the positive module model")
-            for alias in node.names:
-                if alias.name == "*":
-                    env["__star_import__"] = True
-                    self._mark_opaque(node, line_base,
-                                      "star imports make the Python execution namespace opaque")
-                    continue
-                key = alias.asname or alias.name
-                aliases[key] = module + "." + alias.name if module else alias.name
-            return True
-        if isinstance(node, (ast.Pass, ast.Break, ast.Continue, ast.Global, ast.Nonlocal)):
-            return True
-        if isinstance(node, (ast.Return, ast.Raise)):
-            if isinstance(node, ast.Return) and node.value is not None:
-                self._exec_expr(node.value, env, line_base)
-            if isinstance(node, ast.Raise) and node.exc is not None:
-                self._exec_expr(node.exc, env, line_base)
-            return False
-        self._exec_expr(node, env, line_base)
-        return True
-
-    def _exec_expr(self, expr, env, line_base):
-        if not isinstance(expr, ast.AST):
-            return
-        if isinstance(expr, ast.Lambda):
-            return
-        if isinstance(expr, ast.Call):
-            for child in expr.args:
-                self._exec_expr(child, env, line_base)
-            for keyword in expr.keywords:
-                self._exec_expr(keyword.value, env, line_base)
-            self._exec_expr(expr.func, env, line_base)
-            self._execute_call(expr, env, line_base)
-            return
-        for child in ast.iter_child_nodes(expr):
-            self._exec_expr(child, env, line_base)
-
-    def _pin_repo_file(self, resolved):
-        try:
-            relative = resolved.relative_to(ROOT.resolve()).as_posix()
-        except ValueError:
-            return None
-        if relative not in self.closure_blobs:
-            try:
-                self.closure_blobs[relative] = hash_file(resolved)
-            except OSError:
-                return None
-        self.closure_refs.add("repo:" + relative)
-        return relative
-
-    def _pin_spec_payload(self, normalized_name):
-        normalized_name = normalized_spec_payload_name(normalized_name)
-        if normalized_name is not None and normalized_name in self.payload_files:
-            self.closure_refs.add("spec:" + normalized_name)
-            return True
-        return False
-
-    def _note_payload_import_shadow(self, module, env, node, line_base):
-        root = (module or "").split(".", 1)[0]
-        if root not in getattr(sys, "stdlib_module_names", frozenset()):
-            return False
-        collision = payload_python_module_collision(module, self.payload_files)
-        if collision is None:
-            return False
-        self._pin_spec_payload(collision)
-        env.setdefault("__shadowed_module_roots__", set()).add(root.casefold())
-        self._mark_opaque(node, line_base,
-                          "spec payload shadows a stdlib module through script-directory import precedence")
-        return True
-
-    def _register_module_closure(self, module):
-        if module == "port_guard":
-            resolved = resolve_repo_file("tools/lib/port_guard.py")
-            if resolved is not None:
-                self._pin_repo_file(resolved)
-            return
-        dotted = (module or "").replace(".", "/")
-        for candidate in (dotted + ".py", dotted + "/__init__.py"):
-            self._pin_spec_payload(candidate)
-        for relative in repo_python_module_paths(module):
-            resolved = resolve_repo_file(relative)
-            if resolved is not None:
-                self._pin_repo_file(resolved)
-
-    def _register_imports(self, node, env):
-        if isinstance(node, ast.Import):
-            modules = [alias.name for alias in node.names]
-        else:
-            modules = [node.module or ""]
-        for module in modules:
-            self._register_module_closure(module)
-
-    def _record_usage(self, port, source, node, line_base, evidence, order=None):
-        if port is None:
-            return
-        if order is None:
-            order = self.event_order[0]
-        self.usages.append(Usage(self.spec, port, source,
-                                 line_base + getattr(node, "lineno", 0), evidence, order))
-
-    def _positive_python_call(self, node, func, env):
-        if func in PYTHON_UNSAFE_ENVIRONMENT_CALLS:
-            return False
-        if func in PYTHON_SAFE_EXACT_CALLS or func.startswith(PYTHON_SAFE_CALL_PREFIXES):
-            return True
-        if subprocess_name(func) or func in SERVER_CONSTRUCTOR_NAMES:
-            return True
-        if isinstance(node.func, ast.Attribute):
-            method = node.func.attr
-            if method in PYTHON_SAFE_METHODS or method in PYTHON_SOCKET_METHODS:
-                return True
-        return False
-
-    def _execute_call(self, node, env, line_base):
-        self.event_order[0] += 1
-        func = canonical_dotted_name(node.func, env)
-        function = eval_const(node.func, env)
-        if func in {"shutil.copy", "shutil.copyfile", "copy", "copyfile"} and len(node.args) == 2 and not node.keywords:
-            source_path = eval_const(node.args[0], env)
-            destination = node.args[1]
-            if (isinstance(source_path, str) and os.path.basename(source_path).startswith("VMRunner")
-                    and isinstance(destination, ast.Name)):
-                env.setdefault("__runner_copy_names__", set()).add(destination.id)
-        if isinstance(function, FunctionValue):
-            self._call_function(function, node, env, line_base)
-            return
-
-        func_name = canonical_dotted_name(node.func, env)
-        if func_name in {"open", "io.open"} and node.args:
-            input_ref = host_path_expr(node.args[0], env)
-            if input_ref is not None:
-                self._register_external_server(input_ref)
-        elif isinstance(node.func, ast.Attribute) and node.func.attr in {"read_text", "read_bytes", "open"}:
-            input_ref = host_path_expr(node.func.value, env)
-            if input_ref is not None:
-                self._register_external_server(input_ref)
-
-        self._register_generated_write(node, env)
-        mutation_reason = python_filesystem_mutation_reason(node, env)
-        if mutation_reason is not None:
-            self._mark_opaque(node, line_base, mutation_reason)
-
-        if (isinstance(node.func, ast.Attribute)
-                and node.func.attr in {"append", "extend", "insert"}
-                and isinstance(node.func.value, ast.Name)):
-            env.setdefault("__mutated_names__", set()).add(node.func.value.id)
-
-        leaf = subprocess_name(func)
-        if leaf and (func.startswith("subprocess.") or "." not in func):
-            self._handle_subprocess(node, env, line_base)
-
-        listener_call = func in {
-            "http.server.HTTPServer", "http.server.ThreadingHTTPServer",
-            "socketserver.TCPServer", "socketserver.ThreadingTCPServer",
-            "socket.create_server", "create_server",
-        }
-        if listener_call:
-            if (not node.args or node.keywords
-                    or any(isinstance(arg, ast.Starred) for arg in node.args)):
-                self._mark_opaque(node, line_base,
-                                  "server constructor binding is outside the canonical positional-address model")
-            else:
-                raw_port = self._address_tuple_port_raw(node.args[0], env)
-                port = fixed_port(raw_port)
-                if raw_port is UNKNOWN:
-                    self._mark_opaque(node, line_base,
-                                      "server constructor listener port is not statically known")
-                self._record_usage(port, SOURCE_SETUP, node, line_base,
-                                   "%s fixed host listener" % func)
-
-        if isinstance(node.func, ast.Attribute):
-            method = node.func.attr
-            sock = eval_const(node.func.value, env)
-            if isinstance(sock, SocketValue):
-                key = ("socket", id(sock))
-            else:
-                key = ("name", dotted_name(node.func.value) or ast.dump(node.func.value))
-            if method == "bind" and node.args:
-                kind = sock.kind if isinstance(sock, SocketValue) else "unknown"
-                raw_port = self._address_tuple_port_raw(node.args[0], env)
-                port = fixed_port(raw_port)
-                if kind != "udp":
-                    if raw_port is UNKNOWN or kind == "unknown":
-                        self._mark_opaque(node, line_base,
-                                          "socket bind port or socket type is not statically known")
-                    self.socket_binds.append((key, port, node, "bind fixed host listener", self.event_order[0]))
-            elif method == "listen":
-                if isinstance(sock, SocketValue):
-                    self.socket_listens[key] = self.event_order[0]
-                else:
-                    self._mark_opaque(node, line_base,
-                                      "socket listen receiver is not a statically proven socket object")
-
-        if func == "exec" and node.args:
-            source = eval_const(node.args[0], env)
-            if isinstance(source, str) and LISTENER_CUE_RE.search(source):
-                self._exec_embedded_source(source, env, line_base, node)
-
-        if not self._positive_python_call(node, func, env):
-            self._mark_opaque(node, line_base,
-                              "unrecognized Python callable is outside the positive execution model")
-
-    def _exec_embedded_source(self, source, env, line_base, node):
-        if self.depth >= 3:
-            self._mark_opaque(node, line_base,
-                              "nested dynamic Python execution exceeds the analysis boundary")
-            return
-        try:
-            tree = ast.parse(source)
-        except SyntaxError:
-            return
-        child = PythonScanner(self.spec, self.server_files,
-                              collect_leases=self.collect_leases,
-                              depth=self.depth + 1, event_order=self.event_order,
-                              closure_blobs=self.closure_blobs, payload_files=self.payload_files,
-                              analysis_budget=self.analysis_budget)
-        child.scan(source, line_base, env.get("__spec_lint_sys_argv__"))
-        self.usages.extend(child.usages)
-        self._merge_leases(child.leases)
-        self._merge_uncertain_events(child.uncertain_events)
-        self.closure_refs.update(child.closure_refs)
-        self.opacities.extend(child.opacities)
-
-    def _call_function(self, function, node, env, line_base):
-        if self.depth >= 6:
-            self._mark_opaque(node, line_base,
-                              "helper call depth exceeds the canonical Python analysis boundary")
-            return
-        definition = function.node
-        params = list(definition.args.posonlyargs) + list(definition.args.args)
-        unsupported_binding = bool(
-            definition.args.vararg or definition.args.kwarg or definition.args.kwonlyargs
-            or definition.args.defaults or any(item is not None for item in definition.args.kw_defaults)
-            or any(isinstance(arg, ast.Starred) for arg in node.args)
-            or any(keyword.arg is None for keyword in node.keywords)
-        )
-        parameter_names = {parameter.arg for parameter in params}
-        supplied_names = set()
-        for keyword in node.keywords:
-            if keyword.arg in supplied_names or (keyword.arg and keyword.arg not in parameter_names):
-                unsupported_binding = True
-            if keyword.arg:
-                supplied_names.add(keyword.arg)
-        if len(node.args) > len(params) or len(node.args) + len(supplied_names) < len(params):
-            unsupported_binding = True
-        if unsupported_binding:
-            self._mark_opaque(node, line_base,
-                              "helper call binding is outside the positive Python execution model")
-        if not hasattr(self, "_listener_capability_cache"):
-            self._listener_capability_cache = {}
-        capability_key = id(definition)
-        if capability_key not in self._listener_capability_cache:
-            self._listener_capability_cache[capability_key] = ast_involves_listener_capability(definition)
-        if (self._listener_capability_cache[capability_key]
-                and any(isinstance(item, ast.Return) and item.value is not None
-                        for item in ast.walk(definition))):
-            self._mark_opaque(node, line_base,
-                              "listener-capable factory or object-returning helper is opaque")
-        call_env = dict(function.env)
-        call_env.update({name: value for name, value in env.items()
-                         if name not in params})
-        for index, parameter in enumerate(params):
-            if index < len(node.args):
-                call_env[parameter.arg] = eval_const(node.args[index], env)
-        for keyword in node.keywords:
-            if keyword.arg:
-                call_env[keyword.arg] = eval_const(keyword.value, env)
-        child_depth = self.depth + 1
-        scanner = PythonScanner(self.spec, self.server_files,
-                                collect_leases=self.collect_leases,
-                                depth=child_depth, event_order=self.event_order,
-                                closure_blobs=self.closure_blobs, payload_files=self.payload_files,
-                              analysis_budget=self.analysis_budget)
-        scanner.socket_binds = self.socket_binds
-        scanner.socket_listens = self.socket_listens
-        scanner._reported_socket_binds = self._reported_socket_binds
-        scanner.lease_taint = self.lease_taint
-        scanner.unit_source = self.unit_source
-        if isinstance(definition, ast.Lambda):
-            scanner._exec_expr(definition.body, call_env, line_base)
-        else:
-            scanner._exec_body(definition.body, call_env, line_base)
-        self.usages.extend(scanner.usages)
-        self._merge_leases(scanner.leases)
-        self._merge_uncertain_events(scanner.uncertain_events)
-        self.closure_refs.update(scanner.closure_refs)
-        self.opacities.extend(scanner.opacities)
-
-    def _address_tuple_port_raw(self, expr, env):
+    def port_from_address(expr):
         if isinstance(expr, (ast.Tuple, ast.List)) and len(expr.elts) >= 2:
-            return eval_const(expr.elts[1], env)
+            return fixed_port(eval_const(expr.elts[1], env))
         value = eval_const(expr, env)
         if isinstance(value, (tuple, list)) and len(value) >= 2:
-            return value[1]
-        return UNKNOWN
+            return fixed_port(value[1])
+        return None
 
-    def _address_tuple_port(self, expr, env):
-        return fixed_port(self._address_tuple_port_raw(expr, env))
-
-    def _register_generated_write(self, node, env):
-        if not isinstance(node.func, ast.Attribute) or not node.args:
-            return None
-        path_expr = None
-        content_expr = node.args[0]
-        if node.func.attr in {"write", "writelines"}:
-            target = node.func.value
-            if isinstance(target, ast.Call) and dotted_name(target.func) in {"open", "io.open"} and target.args:
-                path_expr = target.args[0]
-            else:
-                value = eval_const(target, env)
-                if isinstance(value, OpenFileValue):
-                    path_expr = value.path_expr
-        elif node.func.attr in {"write_text", "write_bytes"}:
-            path_expr = node.func.value
-        if path_expr is None:
-            return None
-        path_ref = host_path_expr(path_expr, env)
-        if path_ref is None or not path_ref.path.endswith(".py"):
-            return None
-        content = eval_const(content_expr, env)
-        if not isinstance(content, str):
-            return None
-        status = register_server_file(self.server_files, path_ref.key, content)
-        if path_ref.key in {"repo:tools/lib/port_guard.py", "run:port_guard.py"}:
-            env["__port_guard_import_valid__"] = False
-        return status if status == "ok" else None
-
-
-    def _handle_subprocess(self, node, env, line_base):
-        boundary_reasons = []
-        positional = list(node.args)
-        keywords = {}
-        if any(isinstance(arg, ast.Starred) for arg in positional):
-            boundary_reasons.append("starred subprocess arguments are outside the canonical argv model")
-        for keyword in node.keywords:
-            if keyword.arg is None:
-                boundary_reasons.append("** subprocess keywords are outside the canonical argv model")
-            elif keyword.arg in keywords:
-                boundary_reasons.append("duplicated subprocess keywords are outside the canonical argv model")
-            else:
-                keywords[keyword.arg] = keyword.value
-
-        command_expr = None
-        if len(positional) > 1:
-            boundary_reasons.append("extra positional subprocess parameters are outside the canonical argv model")
-        if positional and "args" in keywords:
-            boundary_reasons.append("subprocess argv is bound both positionally and by keyword")
-        elif positional:
-            command_expr = positional[0]
-        elif "args" in keywords:
-            command_expr = keywords["args"]
-
-        if command_expr is None:
-            if "executable" in keywords or positional or "args" in keywords:
-                self._mark_opaque(node, line_base,
-                                  "subprocess argv binding is outside the canonical model")
-            return
-
-        self._register_python_references(command_expr, env)
-        if "executable" in keywords:
-            boundary_reasons.append("executable override is outside the canonical subprocess argv model")
-        if "cwd" in keywords or "env" in keywords:
-            boundary_reasons.append("cwd/env overrides make the subprocess execution closure opaque")
-
-        shell = False
-        if "shell" in keywords:
-            shell_value = eval_const(keywords["shell"], env)
-            if shell_value is UNKNOWN:
-                boundary_reasons.append("subprocess shell mode is not statically known")
-            else:
-                shell = bool(shell_value)
-
-        command_value = eval_shell_string(command_expr, env) if shell else eval_const(command_expr, env)
-        parts = []
-        shell_structure_uncertain = False
-        if shell:
-            if not isinstance(command_value, str):
-                boundary_reasons.append("shell=True command text is not statically known")
-            else:
-                shell_line = line_base + getattr(node, "lineno", 0)
-                try:
-                    shell_tokens = shell_tokenize(command_value, shell_line, self.spec)
-                    shell_surface = shell_commands([(shell_line, command_value)], self.spec)
-                except ScanError:
-                    shell_tokens = []
-                    shell_surface = []
-                    boundary_reasons.append("shell=True command text is outside the parseable shell model")
-                if any(token.operator for token in shell_tokens):
-                    boundary_reasons.append("shell=True operators are outside the canonical single-command model")
-                if len(shell_surface) != 1 or not shell_surface[0].parent_simple:
-                    shell_structure_uncertain = True
-                    boundary_reasons.append("shell=True command separators or additional commands are outside the canonical single-command model")
-                parts = [ArgvPart(token.text, None, token.dynamic or bool(token.variables))
-                         for token in shell_tokens if not token.operator]
-        else:
-            parts = argv_parts(command_expr, env)
-
-        mutated = False
-        if isinstance(command_expr, ast.Name) and command_expr.id in env.get("__mutated_names__", set()):
-            mutated = True
-        if not mutated:
-            resolved = resolve_ast(command_expr, env)
-            argv_names = {item.id for item in ast.walk(resolved) if isinstance(item, ast.Name)} if isinstance(resolved, ast.AST) else set()
-            mutated = bool(argv_names & env.get("__mutated_names__", set()))
-        if mutated:
-            boundary_reasons.append("mutated child argv is outside the canonical static argv model")
-
-        for reason in dict.fromkeys(boundary_reasons):
-            self._mark_opaque(node, line_base, reason)
-        if shell_structure_uncertain:
-            return
-        if not parts:
-            self._mark_opaque(node, line_base,
-                              "child argv is not a statically known finite sequence")
-            return
-
-        self._scan_executed_argv(parts, env, node, line_base)
-
-
-    def _target_port(self, target, source, flag, node, line_base):
-        text = argv_text(target)
-        if text is None or target.dynamic:
-            self._mark_opaque(node, line_base,
-                              "%s port is not statically known in executed argv" % flag)
-            return None
-        return host_token_port(text, source)
-
-
-    def _register_external_server(self, path_input):
-        """Pin a repo/spec file by normalized full path and expose Python source."""
-        path_ref = path_input if isinstance(path_input, HostPathRef) else classify_host_path_text(path_input)
-        if path_ref is None or not path_ref.path:
-            return False
-        if path_ref.base == "run":
-            normalized = normalized_spec_payload_name(path_ref.path)
-            if normalized is None or normalized not in self.payload_files:
-                return False
-            payload = self.payload_files[normalized]
-            if payload.expands:
-                return False
-            self._pin_spec_payload(normalized)
-            if not normalized.endswith(".py"):
-                return True
-            return register_server_file(self.server_files, path_ref.key, payload.body) == "ok"
-        if path_ref.base != "repo":
-            return path_ref.key in self.server_files
-        resolved = resolve_repo_file(path_ref.path)
-        if resolved is None:
-            return False
-        self._pin_repo_file(resolved)
-        if not resolved.name.endswith(".py"):
-            return True
-        try:
-            source = resolved.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            return False
-        return register_server_file(self.server_files, path_ref.key, source) == "ok"
-
-
-    def _register_python_references(self, expr, env):
-        """Best-effort dependency pinning even when argv construction is opaque."""
-        roots = [expr]
-        resolved_expr = resolve_ast(expr, env)
-        if resolved_expr is not expr:
-            roots.append(resolved_expr)
-
-        def note(value):
-            if isinstance(value, str) and (value.endswith(".py") or value.endswith(".pyw")):
-                self._register_external_server(value)
-            elif isinstance(value, (tuple, list)):
-                for item in value:
-                    note(item)
-
-        for root in roots:
-            if isinstance(root, ast.AST):
-                for item in ast.walk(root):
-                    if isinstance(item, ast.Constant):
-                        note(item.value)
-        note(eval_const(expr, env))
-
-
-    KNOWN_NONLISTENER_BASENAMES = {"echo", "printf", "cat", "true", "false"}
-
-    def _scan_executed_argv(self, parts, env, node, line_base):
-        values = [argv_text(part) for part in parts]
-        path_refs = [argv_host_path(part, env) for part in parts]
-        path_keys = [ref.key if ref is not None else None for ref in path_refs]
-        for ref in path_refs:
-            if ref is not None:
-                self._register_external_server(ref)
-
-        peer_watch = (
-            len(parts) > 3 and is_python_argv(parts[0])
-            and argv_repo_relative_text(parts[1]) == "user/go/browser/peer_watch.py"
-        )
-        if peer_watch:
-            resolved_watch = resolve_repo_file("user/go/browser/peer_watch.py")
-            trusted_watch = False
-            if resolved_watch is not None:
-                self._pin_repo_file(resolved_watch)
-                try:
-                    trusted_watch = hash_file(resolved_watch) == PEER_WATCH_SHA256
-                except OSError:
-                    trusted_watch = False
-            if not trusted_watch:
-                self._mark_opaque(node, line_base,
-                                  "peer_watch wrapper is not the pinned transparent argv-forwarding implementation")
+    def note_call(call):
+        name = call_name(call)
+        if isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name):
+            receiver = call.func.value.id
+            if receiver in sockets and call.func.attr == "bind" and call.args:
+                port = port_from_address(call.args[0])
+                if port is not None and sockets[receiver] != "udp":
+                    socket_binds.setdefault(receiver, []).append((port, call))
+            elif receiver in sockets and call.func.attr == "listen":
+                socket_listens.add(receiver)
+        if name in SERVER_CONSTRUCTOR_NAMES and call.args and not call.keywords:
+            port = port_from_address(call.args[0])
+            if port is not None:
+                usages.append(Usage(spec, port, SOURCE_SETUP, line_base + call.lineno,
+                                    name + " fixed host listener"))
+        lexical_name = dotted_name(call.func)
+        subprocess_names = {"subprocess.Popen", "subprocess.run", "subprocess.call",
+                            "subprocess.check_call", "subprocess.check_output"}
+        if lexical_name in subprocess_names and call.args:
+            if any(keyword.arg == "shell" and eval_const(keyword.value, env) is not False
+                   for keyword in call.keywords):
                 return
-            if len(parts) <= 3:
-                self._mark_opaque(node, line_base,
-                                  "peer_watch child argv is outside the pinned argv-forwarding model")
+            argv = eval_const(call.args[0], env)
+            if not isinstance(argv, (tuple, list)):
                 return
-            self._scan_executed_argv(parts[3:], env, node, line_base)
-            return
-
-        executable_index = 0
-        executable_base = argv_basename(parts[executable_index], env) if executable_index < len(parts) else None
-        known_nonlistener = executable_base in self.KNOWN_NONLISTENER_BASENAMES
-        runner_copy = bool(
-            parts and isinstance(parts[0].expr, ast.Name)
-            and parts[0].expr.id in env.get("__runner_copy_names__", set())
-        )
-        runner = peer_watch or runner_copy or any(
-            (argv_basename(part, env) or "").startswith("VMRunner") for part in parts
-        )
-
-        if (bool(parts) and is_python_argv(parts[0])
-                and any(argv_repo_relative_text(part) == "tools/lib/port_guard.py" for part in parts[1:])):
-            resolved_guard = resolve_repo_file("tools/lib/port_guard.py")
-            if resolved_guard is not None:
-                self._pin_repo_file(resolved_guard)
-            self._mark_opaque(node, line_base,
-                              "Python port_guard execution is not a declarative vgate_lease")
-            return
-
-        python_script_indexes = []
-        script_keys = {}
-        python_invocation = bool(parts) and is_python_argv(parts[0])
-        python_boundary_bad = False
-        if python_invocation:
-            script_index = None
-            harmless_options = {"-B", "-E", "-I", "-O", "-OO", "-s", "-S", "-u", "-q"}
-            for index in range(1, len(parts)):
-                text = values[index]
-                key = path_keys[index]
-                if text in {"-c", "-m"}:
-                    python_boundary_bad = True
-                    break
-                if key is not None and key.endswith(".py"):
-                    script_index = index
-                    break
-                if isinstance(text, str) and text.endswith(".py"):
-                    script_index = index
-                    break
-                if isinstance(text, str) and text in harmless_options:
+            values = []
+            for item in argv:
+                if item is SYS_EXECUTABLE:
+                    values.append("python")
+                elif isinstance(item, (str, int)) and not isinstance(item, bool):
+                    values.append(str(item))
+                else:
+                    return
+            if not values or not os.path.basename(values[0]).startswith("VMRunner"):
+                return
+            for index, value in enumerate(values[:-1]):
+                if value not in {"--console-tcp", "--net-tcp-respond-relay"}:
                     continue
-                break
-            if python_boundary_bad:
-                self._mark_opaque(node, line_base,
-                                  "python -c/-m child execution is outside the canonical file-closure model")
-            elif script_index is None:
-                self._mark_opaque(node, line_base,
-                                  "python child has no statically analyzable script file")
-            else:
-                python_script_indexes.append(script_index)
-        elif isinstance(executable_base, str) and executable_base.endswith(".py"):
-            python_script_indexes.append(executable_index)
+                source_kind = SOURCE_CONSOLE if value == "--console-tcp" else SOURCE_RELAY
+                port = host_token_port(values[index + 1], source_kind)
+                if port is not None:
+                    usages.append(Usage(spec, port, source_kind, line_base + call.lineno,
+                                        "%s %s" % (value, values[index + 1])))
 
-        executable_entries = []
-        for script_index in python_script_indexes:
-            key = path_keys[script_index]
-            script_ref = path_refs[script_index]
-            if key is None and isinstance(values[script_index], str):
-                script_ref = classify_host_path_text(values[script_index])
-                key = script_ref.key if script_ref is not None else None
-            if script_ref is not None:
-                self._register_external_server(script_ref)
-            if key in self.server_files:
-                script_keys[script_index] = key
-                executable_entries.append((script_index, key, self.server_files[key]))
-            else:
-                self._mark_opaque(node, line_base,
-                                  "python child file cannot be resolved inside the pinned repo/spec closure")
+    for stmt in tree.body:
+        value_expr = None
+        targets = []
+        if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+            value_expr = stmt.value
+            targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+            if isinstance(value_expr, ast.Call):
+                note_call(value_expr)
+                name = call_name(value_expr)
+                if name in {"socket.socket", "socket"}:
+                    kind = "tcp"
+                    type_expr = value_expr.args[1] if len(value_expr.args) >= 2 else None
+                    for keyword in value_expr.keywords:
+                        if keyword.arg == "type":
+                            type_expr = keyword.value
+                    if type_expr is not None:
+                        type_name = dotted_name(type_expr)
+                        type_value = eval_const(type_expr, env)
+                        if type_name.endswith("SOCK_DGRAM") or type_value == 2:
+                            kind = "udp"
+                        elif not (type_name.endswith("SOCK_STREAM") or type_value in (1, UNKNOWN)):
+                            kind = "unknown"
+                    for target in targets:
+                        if isinstance(target, ast.Name):
+                            sockets[target.id] = kind
+            value = eval_const(value_expr, env)
+            if value is not UNKNOWN:
+                for target in targets:
+                    bind_target(target, value, env)
+        elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+            note_call(stmt.value)
 
-        script_index_set = set(python_script_indexes)
-        if any(
-            (argv_text(part) is None or part.dynamic)
-            and not (index in script_index_set and index in script_keys)
-            for index, part in enumerate(parts)
-        ):
-            self._mark_opaque(node, line_base,
-                              "child argv contains values outside the constant model")
-
-        python_child = bool(executable_entries)
-        flintd = isinstance(executable_base, str) and executable_base.startswith("flintd")
-        recognized_executable = bool(
-            known_nonlistener or runner or python_child or flintd
-        )
-        if not recognized_executable:
-            self._mark_opaque(node, line_base,
-                              "child executable is outside the canonical listener analysis model")
-
-        runner_flag_seen = False
-        for index, value in enumerate(values):
-            if value not in {"--console-tcp", "--net-tcp-respond-relay"}:
-                continue
-            runner_flag_seen = True
-            if not runner or known_nonlistener:
-                continue
-            if index + 1 >= len(values):
-                continue
-            source = SOURCE_CONSOLE if value == "--console-tcp" else SOURCE_RELAY
-            port = self._target_port(parts[index + 1], source, value, node, line_base)
-            self._record_usage(port, source, node, line_base,
-                               "%s %s" % (value, values[index + 1]))
-        if runner_flag_seen and not runner and not known_nonlistener:
-            self._mark_opaque(node, line_base,
-                              "runner-specific listener flags appear in an unsupported executable invocation")
-
-        serverish = any(entry[2].signature.port_flag for entry in executable_entries)
-        listen_serverish = serverish or flintd
-        for index, value in enumerate(values):
-            if value == "--listen":
-                if index + 1 >= len(values) or known_nonlistener:
-                    continue
-                if not listen_serverish:
-                    self._mark_opaque(node, line_base,
-                                      "--listen appears in argv whose executable is not a canonical server")
-                    continue
-                port = self._target_port(parts[index + 1], SOURCE_SETUP, value, node, line_base)
-                self._record_usage(port, SOURCE_SETUP, node, line_base,
-                                   "--listen %s" % values[index + 1])
-            elif isinstance(value, str) and value.startswith("--listen="):
-                if known_nonlistener:
-                    continue
-                if not listen_serverish:
-                    self._mark_opaque(node, line_base,
-                                      "--listen appears in argv whose executable is not a canonical server")
-                    continue
-                port = host_token_port(value.split("=", 1)[1], SOURCE_SETUP)
-                self._record_usage(port, SOURCE_SETUP, node, line_base, value)
-            elif serverish and value == "--port":
-                if index + 1 >= len(values):
-                    continue
-                port_text = values[index + 1]
-                if port_text is None or parts[index + 1].dynamic:
-                    self._mark_opaque(node, line_base,
-                                      "--port value is not statically known in executed server argv")
-                    continue
-                self._record_usage(fixed_port(port_text), SOURCE_SETUP, node, line_base,
-                                   "--port %s" % port_text)
-            elif serverish and isinstance(value, str) and value.startswith("--port="):
-                self._record_usage(fixed_port(value.split("=", 1)[1]), SOURCE_SETUP,
-                                   node, line_base, value)
-
-        for script_index, key, server in executable_entries:
-            for position in server.signature.positions:
-                arg_index = script_index + position
-                if arg_index >= len(parts):
-                    continue
-                target = parts[arg_index]
-                text = argv_text(target)
-                if text is None or target.dynamic:
-                    self._mark_opaque(node, line_base,
-                                      "%s sys.argv[%d] listener port is not statically known" % (key, position))
-                    continue
-                self._record_usage(fixed_port(text), SOURCE_SETUP, node, line_base,
-                                   "%s sys.argv[%d] listener port" % (key, position))
-            self._scan_server_file(server, parts[script_index:], node, line_base)
-
-
-    def _scan_server_file(self, server, parts, node, line_base):
-        if self.depth >= 3:
-            self._mark_opaque(node, line_base,
-                              "transitive Python child depth exceeds the canonical analysis boundary")
-            return
-        argv_values = [part.value for part in parts]
-        child = PythonScanner(self.spec, self.server_files,
-                              collect_leases=self.collect_leases,
-                              depth=self.depth + 1, event_order=self.event_order,
-                              closure_blobs=self.closure_blobs, payload_files=self.payload_files,
-                              analysis_budget=self.analysis_budget)
-        child.scan(server.source, line_base, argv_values)
-        self.usages.extend(child.usages)
-        self._merge_leases(child.leases)
-        self._merge_uncertain_events(child.uncertain_events)
-        self.closure_refs.update(child.closure_refs)
-        self.opacities.extend(child.opacities)
+    for receiver, binds in socket_binds.items():
+        if receiver not in socket_listens:
+            continue
+        for port, node in binds:
+            usages.append(Usage(spec, port, SOURCE_SETUP, line_base + node.lineno,
+                                "bind fixed host listener"))
+    return usages
 
 
 def scan_spec(path):
@@ -3658,8 +2541,6 @@ def scan_spec(path):
     leases = {}
     event_order = [0]
 
-    server_files = {}
-    closure_blobs = {}
     payload_files = {}
     shell_payload_files = {}
     payload_casefold = {}
@@ -3676,9 +2557,6 @@ def scan_spec(path):
             raise ScanError("%s:%d: colliding vgate_file payload path %r" % (spec, heredoc.opener_line, heredoc.name))
         payload_casefold[folded] = normalized_name
         payload_files[normalized_name] = heredoc
-        if not normalized_name.endswith(".py") or heredoc.expands:
-            continue
-        register_server_file(server_files, "run:" + normalized_name, heredoc.body)
 
     shell_payload_surface_uncertain = False
     shell_payload_opacities = []
@@ -3768,39 +2646,17 @@ def scan_spec(path):
             ))
 
     for heredoc in heredocs:
-        if heredoc.kind == "file" and heredoc.name.endswith(".py") and heredoc.expands:
-            opacities.append(Opacity(
-                spec, OPAQUE_PYTHON_KIND, heredoc.opener_line,
-                "unquoted vgate_file expansion makes Python execution text dynamic",
-                fingerprint_text("python-file", heredoc.name + "\0" + python_fingerprint(heredoc.body)),
-            ))
-
-    for heredoc in heredocs:
         if heredoc.kind not in {"setup", "assert"}:
             continue
-        if heredoc.expands:
-            opacities.append(Opacity(
-                spec, OPAQUE_PYTHON_KIND, heredoc.opener_line,
-                "unquoted heredoc expansion makes Python execution text dynamic",
-                fingerprint_text("python-unit", heredoc.name + "\0" + python_fingerprint(heredoc.body)),
-            ))
-            continue
-        scanner = PythonScanner(
-            spec,
-            server_files=server_files,
-            collect_leases=False, event_order=event_order,
-            closure_blobs=closure_blobs, payload_files=payload_files,
-        )
-        scanner.scan(heredoc.body, heredoc.opener_line)
-        usages.extend(scanner.usages)
-        for port, order in scanner.leases.items():
-            if port not in leases or order < leases[port]:
-                leases[port] = order
-        for opacity in scanner.opacities:
-            opacities.append(Opacity(
-                opacity.spec, opacity.kind, opacity.line, opacity.detail,
-                fingerprint_text("python-unit", heredoc.name + "\0" + opacity.fingerprint),
-            ))
+        # Exact rows are additive migration evidence only. The opaque row is
+        # unconditional because no committed-text Python subset is a sound
+        # execution boundary in this harness.
+        usages.extend(scan_python_exact(spec, heredoc.body, heredoc.opener_line))
+        opacities.append(Opacity(
+            spec, OPAQUE_PYTHON_KIND, heredoc.opener_line,
+            "host Python execution is unconditionally outside the declarative lease boundary",
+            python_opaque_fingerprint(heredoc, payload_files),
+        ))
 
     merged_opacities = {}
     for opacity in opacities:

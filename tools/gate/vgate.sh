@@ -321,6 +321,13 @@ vgate_client_out_arg() {
 # --- load the spec (unknown commands fail under set -e) ----------------------
 VGATE_PYTHON3="$(command -v python3 || true)"
 [ -n "$VGATE_PYTHON3" ] || { echo "vgate: python3 is required before spec load" >&2; exit 2; }
+# Harness state is filled only through vgate_* DSL calls. This lexical audit is
+# deliberately simple defense in depth: spec-lint is the sound static boundary,
+# while the runner additionally refuses direct assignments it can see verbatim.
+if grep -nE '^[[:space:]]*((declare|typeset|local)[[:space:]]+)?VGATE_[A-Z0-9_]*(\[[^]]*\])?\+?=' "$SPEC" >&2; then
+    echo "vgate: direct harness-state mutation is outside the declarative vgate DSL" >&2
+    exit 2
+fi
 # shellcheck disable=SC1090
 source "$SPEC"
 [ -n "$VGATE_NAME" ] || { echo "vgate: spec sets no vgate_name" >&2; exit 2; }
