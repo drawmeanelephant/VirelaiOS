@@ -1126,6 +1126,34 @@ def _validate_artifact_parent(pin, root, build_root, command):
         )
 
 
+def _remove_exported_artifact(pin, root, build_root, command):
+    """Remove pinned input occupying the artifact output channel.
+
+    A tracked file at the artifact path would otherwise let a no-op build
+    pass artifact-existence validation without proving that the pinned source
+    still builds. Directory collisions are rejected: removing one would also
+    remove source content beneath it rather than merely clearing the output
+    channel.
+    """
+    artifact = build_root / pin.artifact
+    if not artifact.exists() and not artifact.is_symlink():
+        return
+    if artifact.is_dir() and not artifact.is_symlink():
+        raise OracleBlocked(_format_blocked(
+            pin, root,
+            "artifact path is a directory in the exported pinned tree: %s" % artifact,
+            ["cd %s && %s" % (_quote(root), command)],
+        ))
+    try:
+        artifact.unlink()
+    except OSError as exc:
+        raise OracleBlocked(_format_blocked(
+            pin, root,
+            "could not clear exported artifact input %s: %s" % (artifact, exc),
+            ["cd %s && %s" % (_quote(root), command)],
+        ))
+
+
 def _validate_built_artifact(pin, root, build_root, command):
     artifact = build_root / pin.artifact
     if (artifact.exists() or artifact.is_symlink()) and not _resolved_within(artifact, build_root):
@@ -1511,6 +1539,7 @@ def export_revision_or_exit(resolved, revision, destination, environ=None):
 def _build_exported_oracle(pin, root, revision, build_root, scratch, env):
     command = " ".join(pin.build)
     _validate_artifact_parent(pin, root, build_root, command)
+    _remove_exported_artifact(pin, root, build_root, command)
     try:
         built = subprocess.run(pin.build, cwd=build_root, env=env)
     except OSError as exc:

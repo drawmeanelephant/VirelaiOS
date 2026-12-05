@@ -329,6 +329,61 @@ class TestFleetOracle(unittest.TestCase):
         self.assertEqual(resolved.artifact.read_text(encoding="utf-8"), "pinned")
         self.assertEqual((self.checkout / "bin/tool").read_text(encoding="utf-8"), "foreign")
 
+    def test_tracked_artifact_input_is_cleared_before_a_noop_build(self):
+        self.make_checkout()
+        (self.checkout / "bin").mkdir()
+        (self.checkout / "bin/tool").write_text("tracked-not-built\n", encoding="utf-8")
+        self.git(self.checkout, "add", "-f", "bin/tool")
+        self.git(
+            self.checkout,
+            "-c", "user.name=Fixture",
+            "-c", "user.email=fixture@example.invalid",
+            "commit", "-qm", "tracked artifact",
+        )
+        pinned = self.git(self.checkout, "rev-parse", "HEAD").stdout.strip()
+        self.write_table(pinned, build="true")
+        with self.assertRaises(oracle.OracleBlocked) as caught:
+            self.resolve()
+        self.assertIn("artifact missing after build", str(caught.exception))
+
+    def test_tracked_artifact_input_does_not_make_make_up_to_date(self):
+        self.make_checkout()
+        (self.checkout / "bin").mkdir()
+        (self.checkout / "bin/tool").write_text("tracked-not-built\n", encoding="utf-8")
+        (self.checkout / "source.txt").write_text("rebuilt\n", encoding="utf-8")
+        (self.checkout / "Makefile").write_text(
+            "build/tool: source.txt\n\tmkdir -p build\n\tcp source.txt build/tool\n",
+            encoding="utf-8",
+        )
+        self.git(self.checkout, "add", "-f", "bin/tool", "source.txt", "Makefile")
+        self.git(
+            self.checkout,
+            "-c", "user.name=Fixture",
+            "-c", "user.email=fixture@example.invalid",
+            "commit", "-qm", "tracked rebuildable artifact",
+        )
+        pinned = self.git(self.checkout, "rev-parse", "HEAD").stdout.strip()
+        self.write_table(pinned, build="make build/tool", artifact="build/tool")
+        resolved = self.resolve()
+        self.assertEqual(resolved.artifact.read_text(encoding="utf-8"), "rebuilt\n")
+
+    def test_tracked_artifact_directory_collision_is_blocked_before_build(self):
+        self.make_checkout()
+        (self.checkout / "bin/tool").mkdir(parents=True)
+        (self.checkout / "bin/tool/input").write_text("source\n", encoding="utf-8")
+        self.git(self.checkout, "add", "-f", "bin/tool/input")
+        self.git(
+            self.checkout,
+            "-c", "user.name=Fixture",
+            "-c", "user.email=fixture@example.invalid",
+            "commit", "-qm", "artifact directory",
+        )
+        pinned = self.git(self.checkout, "rev-parse", "HEAD").stdout.strip()
+        self.write_table(pinned, build="true")
+        with self.assertRaises(oracle.OracleBlocked) as caught:
+            self.resolve()
+        self.assertIn("artifact path is a directory", str(caught.exception))
+
     def test_run_scoped_build_roots_are_unique_across_resolutions(self):
         pinned = self.make_checkout()
         self.write_table(pinned)
@@ -1176,6 +1231,13 @@ class TestFleetOracle(unittest.TestCase):
                     text,
                     "%s does not resolve %s through tools/lib/oracle.py" % (spec, pin.name),
                 )
+
+    def test_live_doom_seed_assertion_uses_run_scoped_oracle_copy(self):
+        text = (ROOT / "tools/gate/specs/live-doom.spec").read_text(encoding="utf-8")
+        self.assertIn('seed_probe = os.path.join(run, "doom-publisher.seed")', text)
+        self.assertIn('seed = open(os.path.join(run, "doom-publisher.seed")', text)
+        self.assertNotIn('os.environ.get("DOOM_ENGINE_DIR")', text)
+        self.assertNotIn('os.path.abspath("../doom-engine")', text)
 
     def test_go_flint_rev3_compatibility_export_uses_the_oracle_boundary(self):
         text = (ROOT / "tools/gate/specs/go-flint.spec").read_text(encoding="utf-8")

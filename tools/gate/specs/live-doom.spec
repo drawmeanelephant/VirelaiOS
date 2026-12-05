@@ -106,6 +106,10 @@ doom_pub = open(os.path.join(rel_dir, "publisher.pub"),
                 "r", encoding="utf-8").read().strip()
 doom_seed = open(os.path.join(engine, "release", "publisher.seed"),
                  "r", encoding="utf-8").read().strip()
+seed_probe = os.path.join(run, "doom-publisher.seed")
+seed_fd = os.open(seed_probe, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(seed_fd, "w", encoding="utf-8") as seed_out:
+    seed_out.write(doom_seed + "\n")
 stream_rec = json.loads(open(os.path.join(rel_dir, "doom-stream.json"),
                            "r", encoding="utf-8").read())
 doom_sid = stream_rec["id"]
@@ -516,8 +520,7 @@ run = os.environ["RUN_DIR"]
 share = os.path.join(run, "doom-store-share")
 ser = open(os.environ["VG_SER"], "rb").read().decode("latin1", errors="replace")
 
-engine = os.environ.get("DOOM_ENGINE_DIR") or os.path.abspath("../doom-engine")
-seed = open(os.path.join(engine, "release", "publisher.seed"),
+seed = open(os.path.join(run, "doom-publisher.seed"),
             "r", encoding="utf-8").read().strip()
 if seed in ser:
     sys.exit("FAIL: the doom publisher seed reached the serial log")
