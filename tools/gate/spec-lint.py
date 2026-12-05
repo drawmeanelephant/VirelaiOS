@@ -18,21 +18,38 @@ by host Python fixtures (directly, through HTTPServer/TCPServer, or through
 a spawned fixture whose port is a sys.argv/--port argument) are setup
 listeners. Port 0 and non-constant ports are not fixed lanes.
 
-The shell scan tokenizes the spec as shell rather than matching text:
-quoting (including ANSI-C quoting), indentation, line continuations and
-trailing comments follow bash spelling. A host-listener flag whose port is
-produced by shell expansion is rejected because the lint cannot prove
-whether it is fixed. The Python scan follows reachable execution: inert
-argv/listener-shaped data and uncalled functions are not evidence, while
-called helpers, generated Python servers and spawned fixture files are
-analyzed with the arguments they actually receive. A port_guard lease
-counts only when its refusal is enforced (check_call/check_output, run with
-check=True, or the in-process API, which exits the hook).
+Soundness model (M226d re-review): bash and Python are not generally
+analyzable, so this lint does not pretend that every legal spelling can be
+understood. It recognizes a deliberately small execution subset precisely:
+literal `vgate_run`/`vgate_checkpoint` argv after shell tokenization, and
+straight-line/constant-control-flow Python in which listener construction,
+child argv, and lease enforcement are statically bound. In that subset inert
+data and provably uncalled code are not evidence, while reachable fixed TCP
+listeners are exact findings.
 
-The ratchet compares findings with spec-lint-baseline.tsv, keyed only on
-(spec, port, kind) so unrelated line edits do not churn it. A finding in
-the baseline is tolerated; anything outside it fails. Existing entries are
-the migration worklist, not an endorsement.
+Any listener-capable execution outside that subset is **opaque**, never
+silently safe: examples include shell expansion in listener-carrying argv,
+dynamic heredoc Python, indirect or mutated child argv, dynamic code
+execution, unknown socket/constructor flow, indirect threading/constructors,
+and listener ports drawn from the environment. An opaque finding is a stable
+`opaque-*` row at port 0 whose fingerprint pins the opaque source unit. It
+means "the lint cannot prove the fixed-port surface here", not "there is no
+listener". Malformed input that prevents even that classification remains a
+loud ScanError.
+
+A lease suppresses an exact lane only when the scanner proves that the real
+`tools/lib/port_guard.py` CLI or in-process API is executed with failure
+enforcement preserved (`check_call`/`check_output`, `run(..., check=true)`,
+or `reap_or_refuse` raising out of the hook). Lease-shaped data, unchecked
+spawns, wrong paths/modules, dead branches, and shell spellings such as
+`|| true` never suppress a lane.
+
+The ratchet uses baseline schema v2: `(spec, port, kind, fingerprint)`, with
+`-` as the fingerprint for exact fixed-port rows. Exact rows remain the
+migration worklist. Opaque rows content-pin today's unavoidable opaque units
+so that editing one cannot invisibly expand the accepted surface. Every
+baseline row must match a current finding; stale rows fail rather than
+pre-authorizing a future violation.
 
 Usage:
   python3 tools/gate/spec-lint.py
