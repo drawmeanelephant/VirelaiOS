@@ -104,6 +104,129 @@ func oneMediaType(p parameter) bool {
 	return oneValue(p) && !p.values[0].quoted && validMediaType(p.values[0].text)
 }
 
+func asciiAlpha(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c < 'A' || c > 'Z' && c < 'a' || c > 'z' {
+			return false
+		}
+	}
+	return s != ""
+}
+
+func asciiDigit(c byte) bool {
+	return c >= '0' && c <= '9'
+}
+
+func asciiAlphanumeric(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || asciiDigit(c) {
+			continue
+		}
+		return false
+	}
+	return s != ""
+}
+
+var grandfatheredLanguageTags = map[string]bool{
+	"art-lojban": true, "cel-gaulish": true, "no-bok": true, "no-nyn": true,
+	"zh-guoyu": true, "zh-hakka": true, "zh-min": true, "zh-min-nan": true, "zh-xiang": true,
+	"en-gb-oed": true, "i-ami": true, "i-bnn": true, "i-default": true,
+	"i-enochian": true, "i-hak": true, "i-klingon": true, "i-lux": true,
+	"i-mingo": true, "i-navajo": true, "i-pwn": true, "i-tao": true,
+	"i-tay": true, "i-tsu": true, "sgn-be-fr": true, "sgn-be-nl": true, "sgn-ch-de": true,
+}
+
+func languageSubtags(tag string) ([]string, bool) {
+	if tag == "" {
+		return nil, false
+	}
+	parts := strings.Split(tag, "-")
+	for _, part := range parts {
+		if !asciiAlphanumeric(part) {
+			return nil, false
+		}
+	}
+	return parts, true
+}
+
+func privateUseLanguageTag(parts []string) bool {
+	if len(parts) < 2 || !asciiEqualFold(parts[0], "x") {
+		return false
+	}
+	for _, part := range parts[1:] {
+		if len(part) < 1 || len(part) > 8 {
+			return false
+		}
+	}
+	return true
+}
+
+// validLanguageTag implements the RFC 5646 well-formedness grammar referenced
+// by languageparam. It validates syntax only; registry knowledge is outside
+// the parameter grammar, except that the closed grandfathered productions are
+// part of RFC 5646 itself.
+func validLanguageTag(tag string) bool {
+	parts, ok := languageSubtags(tag)
+	if !ok {
+		return false
+	}
+	if grandfatheredLanguageTags[strings.ToLower(tag)] || privateUseLanguageTag(parts) {
+		return true
+	}
+	first := parts[0]
+	i := 1
+	switch {
+	case len(first) >= 2 && len(first) <= 3 && asciiAlpha(first):
+		for extlang := 0; i < len(parts) && extlang < 3 && len(parts[i]) == 3 && asciiAlpha(parts[i]); extlang++ {
+			i++
+		}
+	case len(first) == 4 && asciiAlpha(first):
+	case len(first) >= 5 && len(first) <= 8 && asciiAlpha(first):
+	default:
+		return false
+	}
+	if i < len(parts) && len(parts[i]) == 4 && asciiAlpha(parts[i]) {
+		i++
+	}
+	if i < len(parts) && (len(parts[i]) == 2 && asciiAlpha(parts[i]) || len(parts[i]) == 3 && asciiDigit(parts[i][0]) && asciiDigit(parts[i][1]) && asciiDigit(parts[i][2])) {
+		i++
+	}
+	for i < len(parts) {
+		part := parts[i]
+		if len(part) >= 5 && len(part) <= 8 || len(part) == 4 && asciiDigit(part[0]) {
+			i++
+			continue
+		}
+		break
+	}
+	for i < len(parts) && len(parts[i]) == 1 && !asciiEqualFold(parts[i], "x") {
+		i++
+		if i == len(parts) || len(parts[i]) < 2 || len(parts[i]) > 8 {
+			return false
+		}
+		for i < len(parts) && len(parts[i]) >= 2 && len(parts[i]) <= 8 {
+			i++
+		}
+	}
+	if i < len(parts) && asciiEqualFold(parts[i], "x") {
+		i++
+		if i == len(parts) {
+			return false
+		}
+		for ; i < len(parts); i++ {
+			if len(parts[i]) < 1 || len(parts[i]) > 8 {
+				return false
+			}
+		}
+	}
+	return i == len(parts)
+}
+
+func oneLanguageTag(p parameter) bool {
+	return oneValue(p) && !p.values[0].quoted && validLanguageTag(p.values[0].text)
+}
+
 // standardParameterRules is the complete RFC 5545 §3.2 parameter-name census.
 // maxOccurrences is per property in the property grammar; these validators are
 // the shape of one occurrence. Token-valued extension unions (CUTYPE, FBTYPE,
@@ -119,7 +242,7 @@ var standardParameterRules = map[string]parameterRule{
 	"ENCODING":       {1, oneFixedToken("8BIT", "BASE64")},
 	"FMTTYPE":        {1, oneMediaType},
 	"FBTYPE":         {1, oneUnquotedToken},
-	"LANGUAGE":       {1, oneUnquotedToken},
+	"LANGUAGE":       {1, oneLanguageTag},
 	"MEMBER":         {1, quotedURIList},
 	"PARTSTAT":       {1, oneUnquotedToken},
 	"RANGE":          {1, oneFixedToken("THISANDFUTURE")},

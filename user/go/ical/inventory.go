@@ -41,8 +41,12 @@ func classifyRFC5545Production(name, section string) productionConstraint {
 	switch name {
 	case "contentline", "name", "iana-token", "x-name", "vendorid", "param", "param-name", "param-value", "paramtext", "value", "quoted-string", "CONTROL", "NON-US-ASCII", "QSAFE-CHAR", "SAFE-CHAR", "VALUE-CHAR", "ESCAPED-CHAR", "TSAFE-CHAR":
 		decision, basis = productionEnforced, "strict CRLF/folding/content-line and generic parameter lexicon"
-	case "icalstream", "icalobject", "icalbody", "calprops", "component", "x-comp", "eventc":
+	case "icalstream", "icalobject", "icalbody", "component", "eventc":
 		decision, basis = productionEnforced, "VCALENDAR/VEVENT nesting, wrapper closure, and bounded event structure"
+	case "calprops":
+		decision, basis = productionRelaxed, "VERSION cardinality/value and CALSCALE cardinality/value are enforced because they change interpretation, METHOD is refused as scheduling semantics, and PRODID is lexically validated while its presence/cardinality remain occurrence-neutral metadata outside the bounded enforcement model"
+	case "x-comp":
+		decision, basis = productionRelaxed, "top-level X components are structurally bounded and their content lines are lexically/parameter validated, but the production's content cardinality and extension semantics are outside the bounded interpretation model"
 	case "method", "metparam", "metvalue":
 		decision, basis = productionRefused, "METHOD is iTIP scheduling semantics, outside the snapshot store"
 	case "iana-comp", "iana-prop":

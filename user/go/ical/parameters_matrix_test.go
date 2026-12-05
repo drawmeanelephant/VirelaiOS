@@ -18,6 +18,7 @@ const (
 	matrixCalendar matrixScope = 1 << iota
 	matrixEvent
 	matrixAlarm
+	matrixSkipped
 	matrixRegistryOnly
 )
 
@@ -71,18 +72,18 @@ var parameterMatrix = []parameterMatrixEntry{
 	{"URL", "https://example.com/event", matrixEvent, matrixParams()},
 
 	// Standard properties grammatical outside VEVENT. ACTION, TRIGGER,
-	// DURATION, and REPEAT are behaviorally probed through VALARM; the rest
-	// remain in the registry so skipped foreign components cannot normalize
-	// malformed standard parameters either.
-	{"PERCENT-COMPLETE", "0", matrixRegistryOnly, matrixParams()},
-	{"COMPLETED", "20270618T100000Z", matrixRegistryOnly, matrixParams()},
-	{"DUE", "20270618T100000Z", matrixRegistryOnly, matrixParams("VALUE", "TZID")},
-	{"FREEBUSY", "20270618T100000Z/20270618T110000Z", matrixRegistryOnly, matrixParams("FBTYPE")},
-	{"TZID", "America/New_York", matrixRegistryOnly, matrixParams()},
-	{"TZNAME", "EST", matrixRegistryOnly, matrixParams("LANGUAGE")},
-	{"TZOFFSETFROM", "-0400", matrixRegistryOnly, matrixParams()},
-	{"TZOFFSETTO", "-0500", matrixRegistryOnly, matrixParams()},
-	{"TZURL", "https://example.com/tz", matrixRegistryOnly, matrixParams()},
+	// DURATION, and REPEAT are behaviorally probed through VALARM; the VTODO,
+	// VFREEBUSY, and VTIMEZONE surfaces are probed through skipped components so
+	// malformed standard parameters cannot normalize there either.
+	{"PERCENT-COMPLETE", "0", matrixSkipped, matrixParams()},
+	{"COMPLETED", "20270618T100000Z", matrixSkipped, matrixParams()},
+	{"DUE", "20270618T100000Z", matrixSkipped, matrixParams("VALUE", "TZID")},
+	{"FREEBUSY", "20270618T100000Z/20270618T110000Z", matrixSkipped, matrixParams("FBTYPE")},
+	{"TZID", "America/New_York", matrixSkipped, matrixParams()},
+	{"TZNAME", "EST", matrixSkipped, matrixParams("LANGUAGE")},
+	{"TZOFFSETFROM", "-0400", matrixSkipped, matrixParams()},
+	{"TZOFFSETTO", "-0500", matrixSkipped, matrixParams()},
+	{"TZURL", "https://example.com/tz", matrixSkipped, matrixParams()},
 	{"ACTION", "EMAIL", matrixAlarm, matrixParams()},
 	{"REPEAT", "1", matrixAlarm, matrixParams()},
 	{"TRIGGER", "-PT15M", matrixAlarm, matrixParams("VALUE", "RELATED")},
@@ -207,6 +208,23 @@ func matrixAlarmDocument(entry parameterMatrixEntry, line string) string {
 	return cal(evt("DTSTART:20270618T100000Z\r\nBEGIN:VALARM\r\n" + alarm.String() + "END:VALARM\r\n"))
 }
 
+func matrixSkippedDocument(entry parameterMatrixEntry, line string) string {
+	var component string
+	switch entry.name {
+	case "PERCENT-COMPLETE", "COMPLETED", "DUE":
+		component = "BEGIN:VTODO\r\n" + line + "END:VTODO\r\n"
+	case "FREEBUSY":
+		component = "BEGIN:VFREEBUSY\r\n" + line + "END:VFREEBUSY\r\n"
+	case "TZID", "TZURL":
+		component = "BEGIN:VTIMEZONE\r\n" + line + "END:VTIMEZONE\r\n"
+	case "TZNAME", "TZOFFSETFROM", "TZOFFSETTO":
+		component = "BEGIN:VTIMEZONE\r\nBEGIN:STANDARD\r\n" + line + "END:STANDARD\r\nEND:VTIMEZONE\r\n"
+	default:
+		panic("no skipped-component matrix scope for " + entry.name)
+	}
+	return cal(evt("DTSTART:20270618T100000Z\r\n") + component)
+}
+
 func matrixCalendarDocument(entry parameterMatrixEntry, line string) string {
 	version := "VERSION:2.0\r\n"
 	prodid := "PRODID:-//t//EN\r\n"
@@ -257,11 +275,14 @@ func matrixCheck(t *testing.T, entry parameterMatrixEntry, scope matrixScope, li
 		// accept-skip metadata those spellings have always been value-lexicon
 		// refusals; keep that established name while newer admission failures
 		// such as CN/LANGUAGE use the generic property refusal.
-		if !accept && matrixValueLexiconRefusal(entry) && (strings.HasPrefix(context, "ENCODING") || strings.HasPrefix(context, "VALUE")) {
+		if !accept && matrixValueLexiconRefusal(entry) && (strings.HasPrefix(context, "ENCODING") || strings.HasPrefix(context, "VALUE") || strings.HasPrefix(context, "malformed language") || context == "quoted language tag") {
 			wantWhy = "lexical"
 		}
 	case matrixAlarm:
 		r, ok = Parse([]byte(matrixAlarmDocument(entry, line)))
+		wantWhy = "lexical"
+	case matrixSkipped:
+		r, ok = Parse([]byte(matrixSkippedDocument(entry, line)))
 		wantWhy = "lexical"
 	default:
 		t.Fatalf("no behavioral matrix scope for %s", entry.name)
@@ -288,6 +309,8 @@ func matrixScopeName(scope matrixScope) string {
 		return "event"
 	case matrixAlarm:
 		return "alarm"
+	case matrixSkipped:
+		return "skipped"
 	}
 	return "registry"
 }
@@ -358,7 +381,7 @@ func TestParameterGrammarRegistryMatchesMatrixOracle(t *testing.T) {
 
 func TestPropertyParameterMatrix(t *testing.T) {
 	for _, entry := range parameterMatrix {
-		for _, scope := range []matrixScope{matrixCalendar, matrixEvent, matrixAlarm} {
+		for _, scope := range []matrixScope{matrixCalendar, matrixEvent, matrixAlarm, matrixSkipped} {
 			if entry.scopes&scope == 0 {
 				continue
 			}
@@ -376,6 +399,45 @@ func TestPropertyParameterMatrix(t *testing.T) {
 				}
 				matrixCheck(t, entry, scope, matrixOtherParamLine(entry), true, "repeat x/iana other-param")
 			})
+		}
+	}
+}
+
+func TestLanguageParameterRequiresRFC5646Wellformedness(t *testing.T) {
+	summary := parameterMatrixEntry{name: "SUMMARY", value: "a summary"}
+	valid := []string{
+		"en", "en-US", "zh-Hant-CN", "x-private", "en-x-private",
+		"es-419", "sl-rozaj-biske", "de-CH-1901", "i-klingon", "en-GB-oed",
+		"zh-min-nan", "en-a-myext-b-other", "zh-cmn-Hans-CN", "en-abc",
+		"de-CH-x-phonebk", "en-a-aaa",
+	}
+	for _, tag := range valid {
+		matrixCheck(t, summary, matrixEvent, "SUMMARY;LANGUAGE="+tag+":a summary\r\n", true, "valid language "+tag)
+	}
+	invalid := []string{
+		"-", "en---US", "123", "x-", "en-", "-en", "en--US",
+		"en-abcdefghi", "en-x", "en-a", "en-a-", "en--x-private",
+		"x", "i-notregistered", "en-1", "en-abc-def-ghi-jkl",
+	}
+	for _, tag := range invalid {
+		matrixCheck(t, summary, matrixEvent, "SUMMARY;LANGUAGE="+tag+":a summary\r\n", false, "malformed language "+tag)
+	}
+}
+
+func TestMalformedLanguageRefusesAcrossAdmittingMatrixSurfaces(t *testing.T) {
+	for _, entry := range parameterMatrix {
+		if !matrixHasParameter(entry, "LANGUAGE") {
+			continue
+		}
+		for _, scope := range []matrixScope{matrixCalendar, matrixEvent, matrixAlarm, matrixSkipped} {
+			if entry.scopes&scope == 0 {
+				continue
+			}
+			for _, tag := range []string{"-", "en---US", "123", "x-"} {
+				line := matrixLine(entry, "LANGUAGE="+tag)
+				matrixCheck(t, entry, scope, line, false, "malformed language "+tag)
+			}
+			matrixCheck(t, entry, scope, matrixLine(entry, `LANGUAGE="en-US"`), false, "quoted language tag")
 		}
 	}
 }

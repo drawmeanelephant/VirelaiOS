@@ -1006,6 +1006,20 @@ func TestNumericLexicalRefusalsReachDecoder(t *testing.T) {
 	}
 }
 
+func TestCalendarStructureRelaxationsAreExplicitlyBehavioral(t *testing.T) {
+	cases := map[string]string{
+		"missing-prodid":    "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n" + evt("DTSTART:20270618T100000Z\r\n") + "END:VCALENDAR\r\n",
+		"duplicate-prodid":  "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//one//EN\r\nPRODID:-//two//EN\r\n" + evt("DTSTART:20270618T100000Z\r\n") + "END:VCALENDAR\r\n",
+		"empty-x-component": cal("BEGIN:X-EMPTY\r\nEND:X-EMPTY\r\n" + evt("DTSTART:20270618T100000Z\r\n")),
+	}
+	for name, doc := range cases {
+		r, ok := Parse([]byte(doc))
+		if !ok || r.Total != 1 || len(r.Events) != 1 || len(r.Refusals) != 0 {
+			t.Errorf("%s: r=%+v ok=%v, want one accepted event under the documented structural relaxation", name, r, ok)
+		}
+	}
+}
+
 func TestRFC5545ProductionInventoryIsCompleteAndAccounted(t *testing.T) {
 	inv := rfc5545Inventory()
 	if len(inv) != 252 {
@@ -1026,6 +1040,16 @@ func TestRFC5545ProductionInventoryIsCompleteAndAccounted(t *testing.T) {
 	for _, decision := range []productionDecision{productionEnforced, productionRefused, productionRelaxed} {
 		if counts[decision] == 0 {
 			t.Errorf("decision %d has no productions; classification is not honest", decision)
+		}
+	}
+	for _, name := range []string{"calprops", "x-comp"} {
+		if !seen[name] {
+			t.Fatalf("inventory missing structural production %s", name)
+		}
+	}
+	for _, ent := range inv {
+		if (ent.name == "calprops" || ent.name == "x-comp") && ent.decision != productionRelaxed {
+			t.Errorf("%s decision=%d, want deliberate bounded-model relaxation rather than a false enforcement claim", ent.name, ent.decision)
 		}
 	}
 	if len(rfc5545CoherenceInventory) != 7 {
