@@ -939,13 +939,30 @@ func stampRefusal(why, property string) string {
 	return property
 }
 
+// definedStandardParameter names every parameter RFC 5545 itself defines.
+// Parameter names are uppercased ASCII by the lexer. Names outside this set
+// are iana-param/x-param other-param; names inside it are reserved even on a
+// property whose grammar does not admit them.
+func definedStandardParameter(name string) bool {
+	switch name {
+	case "ALTREP", "CN", "CUTYPE", "DELEGATED-FROM", "DELEGATED-TO", "DIR",
+		"ENCODING", "FMTTYPE", "FBTYPE", "LANGUAGE", "MEMBER", "PARTSTAT",
+		"RANGE", "RELATED", "RELTYPE", "ROLE", "RSVP", "SENT-BY", "TZID", "VALUE":
+		return true
+	}
+	return false
+}
+
 // stamp parses a DTSTART/DTEND/EXDATE parameter+value pair. The VALUE
 // parameter selects the value domain before the digits are read. DATE-TIME is
 // the RFC 5545 default for these properties, so a bare eight-digit DATE is
 // malformed rather than an implicit DATE; only VALUE=DATE selects the DATE
 // grammar. Leap-second value 60 is outside the bounded model and refuses —
-// it is never aliased onto the following minute. Unsupported or unknown
-// TZIDs name tzid; malformed digits name malformed.
+// it is never aliased onto the following minute. Parameter admission is exact:
+// VALUE, TZID and x/iana other-param may appear, while a defined standard
+// parameter the stamp grammar does not admit refuses rather than being dropped
+// as noise. Unsupported or unknown TZIDs name tzid; malformed digits name
+// malformed.
 func stamp(params []parameter, value string) (Stamp, string) {
 	tzid := ""
 	valueType, valueSeen, valueDuplicate := valueParameter(params)
@@ -956,20 +973,27 @@ func stamp(params []parameter, value string) (Stamp, string) {
 		return Stamp{}, "value"
 	}
 	for _, p := range params {
-		if p.name == "ENCODING" {
-			return Stamp{}, "value"
-		}
-		if p.name != "TZID" {
+		switch p.name {
+		case "VALUE":
+			// Already decoded above; its admission and multiplicity are exact.
 			continue
+		case "TZID":
+			if len(p.values) != 1 || p.values[0].quoted {
+				return Stamp{}, "tzid"
+			}
+			v := p.values[0].text
+			if tzid != "" || v == "" || !validTZID(v) {
+				return Stamp{}, "tzid"
+			}
+			tzid = v
+		default:
+			if p.name == "ENCODING" {
+				return Stamp{}, "value"
+			}
+			if definedStandardParameter(p.name) {
+				return Stamp{}, "param"
+			}
 		}
-		if len(p.values) != 1 || p.values[0].quoted {
-			return Stamp{}, "tzid"
-		}
-		v := p.values[0].text
-		if tzid != "" || v == "" || !validTZID(v) {
-			return Stamp{}, "tzid"
-		}
-		tzid = v
 	}
 	if valueType == "DATE" {
 		if tzid != "" {

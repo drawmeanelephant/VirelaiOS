@@ -741,17 +741,22 @@ func decodeGocal2(rest string, local clockfmt.Zone) ([]Alarm, bool) {
 }
 
 // atoiField is the strict unsigned-decimal parse the records want:
-// non-empty, all digits, no sign.
+// non-empty, all digits, no sign, and no silent int64 overflow.
 func atoiField(s string) (int64, bool) {
 	if len(s) == 0 {
 		return 0, false
 	}
+	const maxInt64 = int64(1<<63 - 1)
 	var v int64
 	for i := 0; i < len(s); i++ {
 		if s[i] < '0' || s[i] > '9' {
 			return 0, false
 		}
-		v = v*10 + int64(s[i]-'0')
+		d := int64(s[i] - '0')
+		if v > (maxInt64-d)/10 {
+			return 0, false
+		}
+		v = v*10 + d
 	}
 	return v, true
 }
@@ -779,13 +784,10 @@ func decodeAlarm(b []byte) (at int64, hhmm int, ok bool) {
 		return 0, 0, false
 	}
 	atStr, hmStr := rest[:sp], rest[sp+1:]
-	for i := 0; i < len(atStr); i++ {
-		if atStr[i] < '0' || atStr[i] > '9' {
-			return 0, 0, false
-		}
-	}
-	for i := 0; i < len(atStr); i++ {
-		at = at*10 + int64(atStr[i]-'0')
+	var validAt bool
+	at, validAt = atoiField(atStr)
+	if !validAt {
+		return 0, 0, false
 	}
 	v := 0
 	for i := 0; i < 4; i++ {

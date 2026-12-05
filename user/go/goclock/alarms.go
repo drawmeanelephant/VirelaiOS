@@ -314,7 +314,7 @@ const (
 
 	// alarmFileCap bounds the read of the persisted record: the measured
 	// 32-row maximum with recurrence, TZID parameters and bounded exception
-	// lists is 43596 bytes.
+	// lists is 44076 bytes.
 	alarmFileCap = 49152
 )
 

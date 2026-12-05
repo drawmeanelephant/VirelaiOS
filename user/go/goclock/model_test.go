@@ -412,6 +412,50 @@ func TestAlarmRecordRefusals(t *testing.T) {
 	}
 }
 
+func TestLegacyIntegerFieldsRejectInt64Overflow(t *testing.T) {
+	record := func(n string) string {
+		return "gocal2 1 " + n + " 0000 o+"
+	}
+	for _, c := range []struct {
+		text string
+		want int64
+	}{
+		{"0", 0},
+		{"1", 1},
+		{"9223372036854775806", 9223372036854775806},
+		{"9223372036854775807", 9223372036854775807},
+		{"0009223372036854775807", 9223372036854775807},
+	} {
+		got, ok := decodeAlarms([]byte(record(c.text)), clockfmt.UTC)
+		if !ok || len(got) != 1 || got[0].Event.NextAt != c.want {
+			t.Errorf("%s decoded=%+v ok=%v, want NextAt %d", c.text, got, ok, c.want)
+		}
+	}
+	for _, text := range []string{
+		"9223372036854775808",
+		"92233720368547758070",
+		"18446744073709551615",
+		"18446744073709551616",
+		"999999999999999999999999999999",
+	} {
+		if got, ok := decodeAlarms([]byte(record(text)), clockfmt.UTC); ok {
+			t.Errorf("gocal2 at=%s decoded=%+v ok=true, want int64-overflow refusal", text, got)
+		}
+		if got, ok := decodeAlarms([]byte("gocal3 1 "+text+" 0000 o+ \\_"), clockfmt.UTC); ok {
+			t.Errorf("gocal3 at=%s decoded=%+v ok=true, want int64-overflow refusal", text, got)
+		}
+		if got, ok := decodeAlarms([]byte("gocal1 "+text+" 0000"), clockfmt.UTC); ok {
+			t.Errorf("gocal1 at=%s decoded=%+v ok=true, want int64-overflow refusal", text, got)
+		}
+	}
+	if v, ok := atoiField("9223372036854775807"); !ok || v != 9223372036854775807 {
+		t.Errorf("atoiField max = %d,%v", v, ok)
+	}
+	if v, ok := atoiField("9223372036854775808"); ok {
+		t.Errorf("atoiField overflow = %d,true", v)
+	}
+}
+
 // Editing an all-day row converts every date-shaped companion with
 // DTSTART. The reviewed failure mode left DTEND/EXDATE/UNTIL as DATE
 // values, so the UI printed a successful edit whose document then could

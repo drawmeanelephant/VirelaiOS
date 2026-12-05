@@ -167,7 +167,9 @@ func validTypedValue(typ, value, name string) bool {
 		case "TRANSP":
 			return asciiEqualFold(value, "OPAQUE") || asciiEqualFold(value, "TRANSPARENT")
 		case "ACTION":
-			return asciiEqualFold(value, "AUDIO") || asciiEqualFold(value, "DISPLAY") || asciiEqualFold(value, "EMAIL")
+			// actionvalue is AUDIO/DISPLAY/EMAIL or any iana-token/x-name;
+			// the union of those extensions is exactly the token alphabet.
+			return tokenASCII(value)
 		case "METHOD":
 			return tokenASCII(value)
 		}

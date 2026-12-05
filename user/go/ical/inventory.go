@@ -52,7 +52,7 @@ func classifyRFC5545Production(name, section string) productionConstraint {
 	case "duration", "durparam", "rdate", "rdtparam", "rdtval", "recurid", "ridparam", "ridval":
 		decision, basis = productionRefused, "occurrence-shaping forms outside the bounded recurrence subset receive named VEVENT refusals"
 	case "dtstart", "dtstparam", "dtstval", "dtend", "dtendparam", "dtendval", "exdate", "exdtparam", "exdtval", "rrule", "rrulparam", "summary", "summparam":
-		decision, basis = productionEnforced, "accept-preserve VEVENT property: value grammar, VALUE/TZID domain, cardinality, and cross-property coherence"
+		decision, basis = productionEnforced, "accept-preserve VEVENT property: value grammar, exact VALUE/TZID/other-param admission, cardinality, and cross-property coherence"
 	case "calscale", "calparam", "calvalue", "version", "verparam", "vervalue", "minver", "maxver", "prodid", "pidparam", "pidvalue":
 		decision, basis = productionEnforced, "calendar-object version/scale are exact and PRODID TEXT is lexically validated before being skipped"
 	case "encodingparam", "valuetypeparam", "valuetype", "tzidparam", "tzidprefix":

@@ -271,6 +271,85 @@ func TestExDateCanonicalTemporalIdentity(t *testing.T) {
 	}
 }
 
+func TestValarmExtensionActionsAccepted(t *testing.T) {
+	alarm := func(action string) string {
+		return "BEGIN:VALARM\r\nACTION:" + action + "\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n"
+	}
+	for _, action := range []string{"AUDIO", "DISPLAY", "EMAIL", "X-CUSTOM", "IANA-THING", "emailx", "x-custom"} {
+		doc := cal(evt("DTSTART:20270618T100000Z\r\n" + alarm(action)))
+		r, ok := Parse([]byte(doc))
+		if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 {
+			t.Errorf("ACTION %q: r=%+v ok=%v, want the containing event accepted", action, r, ok)
+		}
+	}
+	for _, action := range []string{"", "X-CUSTOM X", "X-CUSTOM,X", "X-CUSTOM;X", "X-CUSTOM\"", "X-ſ"} {
+		doc := cal(evt("DTSTART:20270618T100000Z\r\n" + alarm(action)))
+		r, ok := Parse([]byte(doc))
+		if !ok || len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != "lexical" {
+			t.Errorf("ACTION %q: r=%+v ok=%v, want one lexical refusal", action, r, ok)
+		}
+	}
+}
+
+func TestStampParametersAdmitOnlyValueTZIDAndOtherParam(t *testing.T) {
+	body := func(prop, params string) string {
+		zoned := strings.Contains(params, "TZID=")
+		start := "DTSTART:20270618T100000Z\r\n"
+		z := "Z"
+		if zoned {
+			start = "DTSTART;TZID=America/New_York:20270618T100000\r\n"
+			z = ""
+		}
+		switch prop {
+		case "DTSTART":
+			return "DTSTART" + params + ":20270618T100000" + z + "\r\n"
+		case "DTEND":
+			return start + "DTEND" + params + ":20270618T110000" + z + "\r\n"
+		default:
+			return start + "EXDATE" + params + ":20270619T100000" + z + "\r\n"
+		}
+	}
+	for _, prop := range []string{"DTSTART", "DTEND", "EXDATE"} {
+		want := strings.ToLower(prop)
+		for _, params := range []string{
+			";X-OTHER=1",
+			";IANA-THING=opaque",
+			";VALUE=DATE-TIME;TZID=America/New_York;X-OTHER=1;IANA-THING=opaque",
+		} {
+			r, ok := Parse([]byte(cal(evt(body(prop, params)))))
+			if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 {
+				t.Errorf("%s%s: r=%+v ok=%v, want admitted/x/iana parameters accepted", prop, params, r, ok)
+			}
+		}
+		for _, param := range []string{
+			`ALTREP="cid:part1.0001@example.org"`,
+			"CN=Foo",
+			"CUTYPE=INDIVIDUAL",
+			`DELEGATED-FROM="mailto:a@example.com"`,
+			`DELEGATED-TO="mailto:a@example.com"`,
+			`DIR="mailto:a@example.com"`,
+			"ENCODING=BASE64",
+			"FMTTYPE=text/plain",
+			"FBTYPE=BUSY",
+			"LANGUAGE=en",
+			`MEMBER="mailto:a@example.com"`,
+			"PARTSTAT=ACCEPTED",
+			"RANGE=THISANDFUTURE",
+			"RELATED=END",
+			"RELTYPE=PARENT",
+			"ROLE=CHAIR",
+			"RSVP=TRUE",
+			`SENT-BY="mailto:a@example.com"`,
+			"cn=lowercase-folds",
+		} {
+			r, ok := Parse([]byte(cal(evt(body(prop, ";"+param)))))
+			if !ok || len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != want {
+				t.Errorf("%s;%s: r=%+v ok=%v, want one %s refusal", prop, param, r, ok, want)
+			}
+		}
+	}
+}
+
 func TestUnsupportedValueParametersRefuse(t *testing.T) {
 	base := "DTSTART:20270618T100000Z\r\n"
 	cases := []struct {
@@ -1605,18 +1684,22 @@ func wallOf(y, mo, d, h, mi int) int64 {
 
 // TestMeasuredCapacity pins the persistence-cost measurement recorded on
 // #4120. The fixture maximizes the accepted shape at once: the longest
-// curated TZID, a 48-byte summary that escapes to 96, DTEND, the longest
-// bounded BYMONTHDAY spelling, UNTIL (longer than COUNT), sixteen TZID
-// EXDATEs, and all three store extension properties. Observed v2 cost:
-// 1436 bytes for a one-event document, 1360 incremental bytes per event,
-// and 43596 bytes for the 32-event store bound.
+// curated TZID, a 48-byte summary that escapes to 96, DTEND, UNTIL (longer
+// than COUNT), sixteen TZID EXDATEs, and all three store extension properties.
+// The canonical recurrence-modifier ceiling is BYMONTHDAY: 12 bytes of
+// `;BYMONTHDAY=` overhead plus a 31-byte payload beats monthly BYDAY's
+// 7+34. The payload maximum is eight negative two-digit monthdays. DTSTART
+// is January 21 so it synchronizes with -11 in a 31-day month.
+// X-VIRELAI-NEXT uses the largest int64 cursor the extension
+// accepts. Observed v2 cost: 1451 bytes for a one-event document, 1375
+// incremental bytes per event, and 44076 bytes for the 32-event store bound.
 func TestMeasuredCapacity(t *testing.T) {
 	mask := uint64(0)
-	for _, d := range []int{-1, -2, -3, -4, -5, -6, -7, -8} {
+	for _, d := range []int{-10, -11, -12, -13, -14, -15, -16, -17} {
 		mask |= monthDayBit(d)
 	}
 	tz := "America/Argentina/Buenos_Aires"
-	st := Stamp{Wall: wallOf(2027, 1, 31, 9, 0), TZID: tz}
+	st := Stamp{Wall: wallOf(2027, 1, 21, 9, 0), TZID: tz}
 	xs := make([]Stamp, MaxExDates)
 	for i := range xs {
 		xs[i] = Stamp{Wall: wallOf(2027, 2, i+1, 9, 0), TZID: tz}
@@ -1628,12 +1711,16 @@ func TestMeasuredCapacity(t *testing.T) {
 		Rule: Rule{Freq: FreqMonthly, MonthDayMask: mask,
 			Until: Stamp{Wall: wallOf(9999, 12, 31, 23, 59), UTC: true}, HasUntil: true},
 		ExDates: xs, Off: true,
-		NextAt: 253402300799, HasNext: true,
+		NextAt: 9223372036854775807, HasNext: true,
 		EditHHMM: 2359, HasEditHHMM: true,
 	}
 	one, ok := Emit([]Event{ev})
 	if !ok {
 		t.Fatal("capacity fixture must be inside the accepted subset")
+	}
+	parsed, parseOK := Parse(one)
+	if !parseOK || len(parsed.Events) != 1 || len(parsed.Refusals) != 0 {
+		t.Fatalf("capacity fixture does not re-enter the accepted subset: %+v ok=%v", parsed, parseOK)
 	}
 	evs := make([]Event, MaxEvents)
 	for i := range evs {
@@ -1643,10 +1730,10 @@ func TestMeasuredCapacity(t *testing.T) {
 	if !ok {
 		t.Fatal("capacity fixture at MaxEvents must emit")
 	}
-	if len(one) != 1436 || len(full) != 43596 {
-		t.Fatalf("measured capacity one=%d full=%d, want 1436/43596", len(one), len(full))
+	if len(one) != 1451 || len(full) != 44076 {
+		t.Fatalf("measured capacity one=%d full=%d, want 1451/44076", len(one), len(full))
 	}
-	if per := (len(full) - len(one)) / (MaxEvents - 1); per != 1360 {
-		t.Fatalf("incremental bytes/event=%d, want 1360", per)
+	if per := (len(full) - len(one)) / (MaxEvents - 1); per != 1375 {
+		t.Fatalf("incremental bytes/event=%d, want 1375", per)
 	}
 }
