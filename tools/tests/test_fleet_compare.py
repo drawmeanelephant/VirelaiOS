@@ -87,7 +87,7 @@ class TestFleetCompare(unittest.TestCase):
             self.fixture("pass", "baseline"), self.fixture("pass", "candidate"),
         )
         self.assertIn("| Member | Baseline | Candidate | Classification |", result.stdout)
-        self.assertIn("| alpha | pass | pass | still-pass |", result.stdout)
+        self.assertIn('| `"alpha"` | pass | pass | still-pass |', result.stdout)
         self.assertIn("Counts: still-pass 2", result.stdout)
         self.assertNotIn('"schema_version"', result.stdout)
         data = json.loads(output.read_text())
@@ -173,6 +173,77 @@ class TestFleetCompare(unittest.TestCase):
         self.assertNotIn("\nINJECTED-REVISION", result.stdout)
         self.assertNotIn("\nINJECTED-VGATE", result.stdout)
 
+    def test_markdown_simple_tokens_and_revision_strings_are_inline_json(self):
+        baseline = self.copy_report(self.fixture("regression", "baseline"), "base-simple-renderer")
+        candidate = self.copy_report(self.fixture("regression", "candidate"), "candidate-simple-renderer")
+        member_id = "www.example.com"
+        revision = "5d72d1661b80685bd5c94e2707df06be9ae159f3"
+
+        def mutate(report):
+            report["revision"] = revision
+            selected = report["selected"].index("beta")
+            report["selected"][selected] = member_id
+            row = next(member for member in report["members"] if member["id"] == "beta")
+            row["id"] = member_id
+            row["revision"] = revision
+
+        self.rewrite_report(baseline, mutate)
+        self.rewrite_report(candidate, mutate)
+        result = self.cli(baseline, candidate, expected=1)
+        self.assertIn('revision `"5d72d1661b80685bd5c94e2707df06be9ae159f3"`', result.stdout)
+        self.assertIn('| `"www.example.com"` | pass | fail | new-failure |', result.stdout)
+        self.assertIn('Result: NEW FAILURE: `"www.example.com"`', result.stdout)
+        self.assertNotIn('| www.example.com |', result.stdout)
+        self.assertNotIn('revision 5d72d1661b80685bd5c94e2707df06be9ae159f3 ', result.stdout)
+
+    def test_optional_environment_strings_distinguish_null_empty_and_literal(self):
+        baseline = self.copy_report(self.fixture("pass", "baseline"), "base-empty-env")
+        candidate = self.copy_report(self.fixture("pass", "candidate"), "candidate-empty-env")
+
+        def mutate(report):
+            report["boots"] = ""
+            report["vgate_only"] = ""
+            report["result"] = "partial-pass"
+            report["counts"]["pass"] = 0
+            report["counts"]["partial"] = len(report["members"])
+            for member in report["members"]:
+                member["verdict"] = "partial"
+                member["boots"] = ""
+                member["vgate_only"] = ""
+
+        self.rewrite_report(baseline, mutate)
+        self.rewrite_report(candidate, mutate)
+        result = self.cli(baseline, candidate)
+        self.assertIn('BOOTS `""`, VGATE_ONLY `""`', result.stdout)
+        self.assertNotIn("BOOTS default", result.stdout)
+        self.assertNotIn("VGATE_ONLY unfiltered", result.stdout)
+        data = json.loads(self.cli("--json", baseline, candidate).stdout)
+        self.assertEqual(data["baseline"]["boots"], "")
+        self.assertEqual(data["baseline"]["vgate_only"], "")
+        self.assertTrue(data["provenance"]["vgate_only"]["either_filtered"])
+
+        def literal_unfiltered(report):
+            report["boots"] = None
+            report["vgate_only"] = "unfiltered"
+            for member in report["members"]:
+                member["boots"] = None
+                member["vgate_only"] = "unfiltered"
+
+        self.rewrite_report(candidate, literal_unfiltered)
+        result = self.cli(baseline, candidate)
+        self.assertIn('Baseline: `"base-empty-env"`', result.stdout)
+        self.assertIn('BOOTS `""`, VGATE_ONLY `""`', result.stdout)
+        self.assertIn('BOOTS `null`, VGATE_ONLY `"unfiltered"`', result.stdout)
+        self.assertIn('Flags: boots-mismatch, vgate-only-mismatch, filtered-input', result.stdout)
+
+    def test_empty_json_out_is_a_tool_error_and_still_mutually_exclusive(self):
+        baseline = self.fixture("pass", "baseline")
+        candidate = self.fixture("pass", "candidate")
+        result = self.cli("--json-out", "", baseline, candidate, expected=2)
+        self.assertIn("--json-out must not be empty", result.stderr)
+        result = self.cli("--json", "--json-out", "", baseline, candidate, expected=2)
+        self.assertIn("--json and --json-out are mutually exclusive", result.stderr)
+
     def test_json_output_is_machine_readable(self):
         result = self.cli(
             "--json", self.fixture("pass", "baseline"), self.fixture("pass", "candidate"),
@@ -189,7 +260,7 @@ class TestFleetCompare(unittest.TestCase):
             self.fixture("regression", "baseline"), self.fixture("regression", "candidate"),
             expected=1,
         )
-        self.assertIn("Result: NEW FAILURE: beta", result.stdout)
+        self.assertIn('Result: NEW FAILURE: `"beta"`', result.stdout)
         data = json.loads(output.read_text())
         self.assertTrue(data["regression"])
         self.assertEqual(data["new_failures"], ["beta"])

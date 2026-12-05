@@ -12,7 +12,6 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import re
 import sys
 
 
@@ -312,16 +311,17 @@ def verdict_text(value):
     return "not-run" if value is None else value
 
 
-SAFE_EVIDENCE_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
-
-
 def markdown_evidence(value):
-    """Renderer-inert exact text for an untrusted evidence string."""
-    if SAFE_EVIDENCE_TOKEN.fullmatch(value):
-        return value
+    """Renderer-inert exact JSON text for an untrusted evidence string."""
     encoded = json.dumps(value, ensure_ascii=True, allow_nan=False)
     encoded = encoded.replace("|", "\\u007c").replace("`", "\\u0060")
     return "`" + encoded + "`"
+
+
+def markdown_optional_evidence(value):
+    if value is None:
+        return "`null`"
+    return markdown_evidence(value)
 
 
 def host_text(host):
@@ -334,8 +334,8 @@ def host_text(host):
 
 def run_text(metadata):
     dirty = "dirty" if metadata["dirty"] else "clean"
-    boots = metadata["boots"] or "default"
-    vgate_only = metadata["vgate_only"] or "unfiltered"
+    boots = markdown_optional_evidence(metadata["boots"])
+    vgate_only = markdown_optional_evidence(metadata["vgate_only"])
     input_schema = metadata["input_schema_version"]
     schema = ""
     if input_schema != fleet_report.SCHEMA_VERSION:
@@ -343,7 +343,7 @@ def run_text(metadata):
     return (
         f"{markdown_evidence(metadata['run_id'])} — result {markdown_evidence(metadata['result'])}{schema}, "
         f"revision {markdown_evidence(metadata['revision'])} ({dirty}), host {host_text(metadata['host'])}, "
-        f"BOOTS {markdown_evidence(boots)}, VGATE_ONLY {markdown_evidence(vgate_only)}"
+        f"BOOTS {boots}, VGATE_ONLY {vgate_only}"
     )
 
 
@@ -424,8 +424,10 @@ def write_json(path, text):
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.json and args.json_out:
+    if args.json and args.json_out is not None:
         parser.error("--json and --json-out are mutually exclusive")
+    if args.json_out == "":
+        parser.error("--json-out must not be empty")
     try:
         comparison = compare_inputs(args.baseline, args.candidate, args.report_root)
     except ValueError as error:
@@ -436,7 +438,7 @@ def main(argv=None):
     if args.json:
         print(machine, end="")
     else:
-        if args.json_out:
+        if args.json_out is not None:
             overwritten = overwritten_input_report(comparison, args.json_out)
             if overwritten is not None:
                 print(

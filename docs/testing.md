@@ -1216,7 +1216,9 @@ not work with 0.17.0 (maker/configurer split) — known issue, do not file.
 > an empty `--report-root` is rejected for the same reason.
 > The default table is the evidence-comment form; `--json` prints the
 > machine-readable comparison instead, and `--json-out PATH` writes that JSON
-> while still printing the table. Per member the comparator reports `still-pass`,
+> while still printing the table. Empty `--json-out` is a comparer input error
+> and does not bypass its mutual exclusion with `--json`. Per member the
+> comparator reports `still-pass`,
 > `new-failure`, `fixed`, `blocked`, `not-run` and `still-fail`: `pass` and
 > `partial` are successful terminal rows, while `fail` is the only product
 > failure. The exact verdicts stay in the table, so a `partial` row is not
@@ -1231,10 +1233,11 @@ not work with 0.17.0 (maker/configurer split) — known issue, do not file.
 > header, so their weaker nonzero taxonomy stays visible. `--json-out` refuses
 > to overwrite either input report, including through a hard link, symlink, or
 > case-insensitive path spelling that names the same file. JSON output preserves
-> member IDs exactly. In the human Markdown output, simple alphanumeric
-> member/run evidence tokens remain plain; every other schema-valid evidence
+> member IDs exactly. In the human Markdown output, every schema-valid evidence
 > string is shown as an exact JSON string literal inside inline code, with table
-> pipes and backticks represented as JSON unicode escapes. Control characters,
+> pipes and backticks represented as JSON unicode escapes; null optional
+> BOOTS/VGATE_ONLY values are shown as typed `null`, never conflated with an
+> empty or literal string. Control characters, autolinks, commit-SHA shortening,
 > links, HTML/entity syntax, leading/trailing spaces, and terminal escape bytes
 > therefore cannot alter rows or fabricate header lines. Revision, host, BOOTS,
 > and VGATE_ONLY mismatches,
