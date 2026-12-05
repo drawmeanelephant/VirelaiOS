@@ -209,6 +209,199 @@ func TestIMAPUntaggedStatusCurlyTailIsFreeText(t *testing.T) {
 	}
 }
 
+func TestIMAPUntaggedBadCharsetLiteral(t *testing.T) {
+	script := "* NO [BADCHARSET ({5}\r\nUTF-8 \"US-ASCII\")] charset rejected\r\n" +
+		"a1 OK noop done\r\n"
+	c, _ := newScriptedIMAP(script)
+	unt, status, err := c.command("NOOP")
+	if err != nil {
+		t.Fatalf("untagged BADCHARSET literal desynchronised the command: %v", err)
+	}
+	if !imapStatusOK(status) || !strings.Contains(status, "noop done") {
+		t.Fatalf("status after untagged BADCHARSET %q", status)
+	}
+	if len(unt) != 1 || len(unt[0]) < 3 {
+		t.Fatalf("untagged rows %v", unt)
+	}
+	text, ok := formStr(unt[0][2])
+	if !ok || !strings.Contains(text, "UTF-8") || !strings.Contains(text, "charset rejected") {
+		t.Fatalf("untagged BADCHARSET text %q ok=%v", text, ok)
+	}
+}
+
+func TestIMAPTaggedBadCharsetLiteralsDoNotPoisonNextCommand(t *testing.T) {
+	script := "a1 NO [BadCharset ({5}\r\nUTF-8 {0}\r\n)] append refused\r\n" +
+		"a2 OK noop done\r\n"
+	c, _ := newScriptedIMAP(script)
+	_, status, err := c.command("NOOP")
+	if err != nil {
+		t.Fatalf("tagged BADCHARSET literal failed: %v", err)
+	}
+	if !strings.Contains(status, "UTF-8") || !strings.Contains(status, "append refused") {
+		t.Fatalf("tagged BADCHARSET status %q", status)
+	}
+	_, status, err = c.command("NOOP")
+	if err != nil {
+		t.Fatalf("next command after tagged BADCHARSET failed: %v", err)
+	}
+	if !imapStatusOK(status) || !strings.Contains(status, "noop done") {
+		t.Fatalf("next command status %q", status)
+	}
+}
+
+func TestIMAPBadCharsetLiteralPayloadIsOpaque(t *testing.T) {
+	payload := "]) (x\r\n"
+	script := "* NO [BADCHARSET (\"US-ASCII\" {" + itoa(int64(len(payload))) + "}\r\n" + payload + ")] charset rejected\r\n" +
+		"a1 OK noop done\r\n"
+	fc := &fakeConn{reads: []byte(script), chunk: 1}
+	c := newIMAP(fc)
+	c.now = func() int64 { return 0 }
+	_, status, err := c.command("NOOP")
+	if err != nil {
+		t.Fatalf("opaque BADCHARSET payload desynchronised the command: %v", err)
+	}
+	if !imapStatusOK(status) || !strings.Contains(status, "noop done") {
+		t.Fatalf("status after opaque BADCHARSET payload %q", status)
+	}
+}
+
+func TestIMAPBadCharsetAstringListForms(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		list string
+	}{
+		{"atom-then-literal", "(UTF-8 {5}\r\nUTF-8)"},
+		{"zero-then-atom", "({0}\r\n UTF-8)"},
+		{"quoted", "(\"US-ASCII\" {5}\r\nUTF-8)"},
+		{"resp-special-in-atom", "(X]Y {5}\r\nUTF-8)"},
+	} {
+		script := "* NO [BADCHARSET " + tc.list + "] charset rejected\r\na1 OK noop done\r\n"
+		c, _ := newScriptedIMAP(script)
+		_, status, err := c.command("NOOP")
+		if err != nil {
+			t.Fatalf("%s BADCHARSET list: %v", tc.name, err)
+		}
+		if !imapStatusOK(status) || !strings.Contains(status, "noop done") {
+			t.Fatalf("%s status %q", tc.name, status)
+		}
+	}
+}
+
+func TestIMAPStatusCurlyTailOutsideBadCharsetListIsFreeText(t *testing.T) {
+	for _, line := range []string{
+		"* OK [BADCHARSET] still here {4}",
+		"* OK [BADCHARSET (UTF-8)] still here {4}",
+		"* OK note [BADCHARSET ({4}",
+		"* OK still here {999999}",
+	} {
+		c, _ := newScriptedIMAP(line + "\r\na1 OK noop done\r\n")
+		_, status, err := c.command("NOOP")
+		if err != nil {
+			t.Fatalf("%q desynchronised the command: %v", line, err)
+		}
+		if !imapStatusOK(status) || !strings.Contains(status, "noop done") {
+			t.Fatalf("%q status %q", line, status)
+		}
+	}
+}
+
+func TestIMAPStructuredLiteralFamilies(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		rec  string
+	}{
+		{"list", "* LIST (\\HasNoChildren) \"/\" {5}\r\nINBOX\r\n"},
+		{"lsub", "* LSUB (\\HasNoChildren) \"/\" {5}\r\nINBOX\r\n"},
+		{"status", "* STATUS {5}\r\nINBOX (MESSAGES 3)\r\n"},
+		{"fetch", "* 1 FETCH (BODY[TEXT] {2}\r\nab)\r\n"},
+		{"fetch-zero", "* 1 FETCH (BODY[TEXT] {0}\r\n)\r\n"},
+	} {
+		c, _ := newScriptedIMAP(tc.rec + "a1 OK noop done\r\n")
+		unt, status, err := c.command("NOOP")
+		if err != nil {
+			t.Fatalf("%s structured literal: %v", tc.name, err)
+		}
+		if !imapStatusOK(status) || len(unt) != 1 {
+			t.Fatalf("%s status=%q unt=%v", tc.name, status, unt)
+		}
+	}
+}
+
+func paddedFreeTextRecord(prefix string, total int) string {
+	return prefix + strings.Repeat("x", total-len(prefix))
+}
+
+func TestIMAPFreeTextRecordMaxBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		prefix string
+	}{
+		{"untagged", "* OK "},
+		{"tagged", "a1 OK "},
+	} {
+		line := paddedFreeTextRecord(tc.prefix, recordMax)
+		script := line + "\r\n"
+		if tc.name == "untagged" {
+			script += "a1 OK noop done\r\n"
+		}
+		c, _ := newScriptedIMAP(script)
+		_, _, err := c.command("NOOP")
+		if err != nil {
+			t.Fatalf("%s recordMax free text refused: %v", tc.name, err)
+		}
+	}
+}
+
+func TestIMAPStructuredOverRecordMaxRefusesAtRecordBoundary(t *testing.T) {
+	lit := strings.Repeat("y", 200000)
+	prefix := "* 1 FETCH (BODY[TEXT] {200000}"
+	fixed := len(prefix) + 2 + len(lit) + 1 // marker CRLF, payload, closing paren
+	line := prefix + "\r\n" + lit + ")" + strings.Repeat("x", recordMax+5-fixed)
+	c, _ := newScriptedIMAP(line + "\r\na1 OK noop done\r\n")
+	_, _, err := c.command("NOOP")
+	if err == nil || !strings.Contains(err.Error(), "overlong record") {
+		t.Fatalf("structured over-recordMax err=%v, want overlong record refusal", err)
+	}
+}
+
+func TestIMAPOverLiteralMaxInGrammaticalPositionRefuses(t *testing.T) {
+	over := itoa(int64(literalMax + 1))
+	for _, script := range []string{
+		"* 1 FETCH (BODY[TEXT] {" + over + "}\r\n",
+		"* NO [BADCHARSET ({" + over + "}\r\n",
+	} {
+		c, _ := newScriptedIMAP(script)
+		_, _, err := c.command("NOOP")
+		if err == nil || !strings.Contains(err.Error(), "oversized literal") {
+			t.Fatalf("over-literalMax err=%v, want oversized literal refusal", err)
+		}
+	}
+}
+
+func TestIMAPFreeTextOverRecordMaxRefuses(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		prefix string
+	}{
+		{"untagged", "* OK "},
+		{"tagged", "a1 OK "},
+		{"continuation", "+ "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			line := paddedFreeTextRecord(tc.prefix, recordMax+5)
+			script := line + "\r\n"
+			if tc.name == "untagged" {
+				script += "a1 OK noop done\r\n"
+			}
+			c, _ := newScriptedIMAP(script)
+			_, _, err := c.command("NOOP")
+			if err == nil || !strings.Contains(err.Error(), "overlong record") {
+				t.Fatalf("over-recordMax err=%v, want overlong record refusal", err)
+			}
+		})
+	}
+}
+
 func TestIMAPDeadlinePerCommand(t *testing.T) {
 	// Byte-drip service forces many fills inside one exchange; the
 	// deadline is armed ONCE per greeting()/command() — a drip cannot
