@@ -61,6 +61,7 @@ Usage:
 import argparse
 import ast
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -98,6 +99,10 @@ SETUP_PHASE_END = 10**9
 LISTENER_CUE_RE = re.compile(r"\.bind\s*\(|HTTPServer|TCPServer|create_server")
 PORT_RE = re.compile(r"^[0-9]{1,5}$")
 UNKNOWN = object()
+PYTHON_AST_VERSION_DEFAULTS = {
+    ("Import", "is_lazy"): 0,
+    ("ImportFrom", "is_lazy"): 0,
+}
 
 
 class SysExecutable:
@@ -615,12 +620,53 @@ def fingerprint_text(kind, text):
     return hashlib.sha256((kind + "\0" + text).encode("utf-8", "replace")).hexdigest()[:20]
 
 
+def canonical_python_value(value):
+    if isinstance(value, ast.AST):
+        node_name = type(value).__name__
+        fields = []
+        for field in sorted(value._fields):
+            if not hasattr(value, field):
+                continue
+            item = getattr(value, field)
+            if item is None or (isinstance(item, (list, tuple)) and not item):
+                continue
+            neutral = PYTHON_AST_VERSION_DEFAULTS.get((node_name, field), UNKNOWN)
+            if neutral is not UNKNOWN and item == neutral:
+                continue
+            fields.append([field, canonical_python_value(item)])
+        return {"node": node_name, "fields": fields}
+    if isinstance(value, list):
+        return {"list": [canonical_python_value(item) for item in value]}
+    if isinstance(value, tuple):
+        return {"tuple": [canonical_python_value(item) for item in value]}
+    if value is None:
+        return {"none": None}
+    if value is Ellipsis:
+        return {"ellipsis": True}
+    if isinstance(value, bool):
+        return {"bool": value}
+    if isinstance(value, int):
+        return {"int": str(value)}
+    if isinstance(value, float):
+        return {"float": repr(value)}
+    if isinstance(value, complex):
+        return {"complex": [repr(value.real), repr(value.imag)]}
+    if isinstance(value, str):
+        return {"str": value}
+    if isinstance(value, bytes):
+        return {"bytes": value.hex()}
+    raise TypeError("unsupported Python AST value %s" % type(value).__name__)
 
 
 def python_fingerprint(source):
     try:
         tree = ast.parse(source)
-        canonical = ast.dump(tree, annotate_fields=True, include_attributes=False)
+        canonical = json.dumps(
+            canonical_python_value(tree),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=True,
+        )
     except SyntaxError:
         canonical = source
     return fingerprint_text("python", canonical)

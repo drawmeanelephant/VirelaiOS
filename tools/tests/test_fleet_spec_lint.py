@@ -477,6 +477,16 @@ vgate_run 01 -- --timeout 1
         self.assertNotEqual(fp1, fp3)
         self.assertTrue(all(len(item) >= 16 for item in fp1 + fp3))
 
+    def test_python_fingerprint_golden_is_interpreter_independent(self):
+        source = """import socket
+from rfbsshcheck import scan_key_leaks
+s = socket.socket()
+s.bind(('127.0.0.1', 46022))
+s.listen(1)
+scan_key_leaks('x')
+"""
+        self.assertEqual(spec_lint.python_fingerprint(source), "c97185fb149f450cbad7")
+
     def test_lease_after_listener_does_not_suppress(self):
         findings = self.findings_for_text("""vgate_name late-lease
 vgate_setup_python <<'PY'
