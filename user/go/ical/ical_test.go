@@ -1006,6 +1006,35 @@ func TestNumericLexicalRefusalsReachDecoder(t *testing.T) {
 	}
 }
 
+func TestSkippedExtensionPropertyParameterGrammar(t *testing.T) {
+	cases := []struct {
+		line   string
+		accept bool
+	}{
+		{"X-PROP;CN=Foo,Bar:value\r\n", false},
+		{"X-PROP;ALTREP=cid:part@example:value\r\n", false},
+		{"X-PROP;LANGUAGE=en---US:value\r\n", false},
+		{"X-PROP;CN=Foo;CN=Bar:value\r\n", true},
+		{"IANA-PROP;LANGUAGE=x-:value\r\n", false},
+		{"X-PROP;CN=Foo;LANGUAGE=en-US;X-OTHER=1;X-OTHER=2:value\r\n", true},
+		{"IANA-PROP;ALTREP=\"cid:part@example\";IANA-OTHER=a,b:value\r\n", true},
+	}
+	for _, tc := range cases {
+		doc := cal("BEGIN:X-EMPTY\r\n" + tc.line + "END:X-EMPTY\r\n" + evt("DTSTART:20270618T100000Z\r\n"))
+		r, ok := Parse([]byte(doc))
+		if !ok || r.Total != 1 {
+			t.Fatalf("%q: r=%+v ok=%v, want one counted event", tc.line, r, ok)
+		}
+		if tc.accept {
+			if len(r.Events) != 1 || len(r.Refusals) != 0 {
+				t.Errorf("%q: events=%d refusals=%+v, want accepted", tc.line, len(r.Events), r.Refusals)
+			}
+		} else if len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != "lexical" {
+			t.Errorf("%q: events=%d refusals=%+v, want one lexical refusal", tc.line, len(r.Events), r.Refusals)
+		}
+	}
+}
+
 func TestCalendarStructureRelaxationsAreExplicitlyBehavioral(t *testing.T) {
 	cases := map[string]string{
 		"missing-prodid":    "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n" + evt("DTSTART:20270618T100000Z\r\n") + "END:VCALENDAR\r\n",

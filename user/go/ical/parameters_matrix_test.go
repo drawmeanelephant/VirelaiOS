@@ -8,9 +8,20 @@ import (
 // parameters_matrix_test.go is the rerunnable property/parameter grammar
 // oracle. The admitted sets below are written from the RFC 5545 property
 // productions, not scraped from the implementation: every defined standard
-// parameter is crossed with every property the bounded decoder can accept at
-// VCALENDAR, VEVENT, or VALARM scope. X/iana other-params are separate probes
-// because those productions may repeat.
+// parameter is crossed with every property at one behavioral surface where
+// the bounded decoder can accept that property. X/iana other-params are
+// separate probes because those productions may repeat.
+//
+// Parameter admission is a property-production function, not a component-
+// specific function: RFC 5545 attaches the parameter grammar to the property
+// and the decoder applies the same centralized registry inside skipped
+// components. The matrix therefore uses one accepting surface per property
+// rather than redundantly multiplying properties across every skipped
+// component in which they are grammatical. Properties semantically refused in
+// VEVENT but grammatical in skipped components use matrixSkipped. The only
+// registry-only row may be one with no accepting bounded surface at all
+// (currently METHOD, always an iTIP object refusal); that invariant is pinned
+// by TestMatrixBehavioralScopeRuleIsComplete.
 
 type matrixScope uint8
 
@@ -58,8 +69,8 @@ var parameterMatrix = []parameterMatrixEntry{
 	{"LOCATION", "a location", matrixEvent, matrixParams("ALTREP", "LANGUAGE")},
 	{"ORGANIZER", "mailto:owner@example.com", matrixEvent, matrixParams("CN", "DIR", "SENT-BY", "LANGUAGE")},
 	{"PRIORITY", "0", matrixEvent, matrixParams()},
-	{"RDATE", "20270619T100000Z", matrixRegistryOnly, matrixParams("VALUE", "TZID")},
-	{"RECURRENCE-ID", "20270618T100000Z", matrixRegistryOnly, matrixParams("VALUE", "TZID", "RANGE")},
+	{"RDATE", "20270619T100000Z", matrixSkipped, matrixParams("VALUE", "TZID")},
+	{"RECURRENCE-ID", "20270618T100000Z", matrixSkipped, matrixParams("VALUE", "TZID", "RANGE")},
 	{"RELATED-TO", "parent@example.com", matrixEvent, matrixParams("RELTYPE")},
 	{"REQUEST-STATUS", "2.0;Success", matrixEvent, matrixParams("LANGUAGE")},
 	{"RESOURCES", "One,Two", matrixEvent, matrixParams("ALTREP", "LANGUAGE")},
@@ -93,7 +104,7 @@ var parameterMatrix = []parameterMatrixEntry{
 	// extensions whose bounded contract admits only repeat x/iana other-param:
 	// unlike opaque x-prop bytes, their VALUE/ENCODING spellings would change
 	// interpreted store state and are deliberately outside the extension grammar.
-	{"EXRULE", "FREQ=DAILY", matrixRegistryOnly, matrixParams()},
+	{"EXRULE", "FREQ=DAILY", matrixSkipped, matrixParams()},
 	{"X-VIRELAI-OFF", "TRUE", matrixEvent, matrixParams()},
 	{"X-VIRELAI-NEXT", "1", matrixEvent, matrixParams()},
 	{"X-VIRELAI-HHMM", "930", matrixEvent, matrixParams()},
@@ -211,7 +222,7 @@ func matrixAlarmDocument(entry parameterMatrixEntry, line string) string {
 func matrixSkippedDocument(entry parameterMatrixEntry, line string) string {
 	var component string
 	switch entry.name {
-	case "PERCENT-COMPLETE", "COMPLETED", "DUE":
+	case "PERCENT-COMPLETE", "COMPLETED", "DUE", "RDATE", "RECURRENCE-ID", "EXRULE":
 		component = "BEGIN:VTODO\r\n" + line + "END:VTODO\r\n"
 	case "FREEBUSY":
 		component = "BEGIN:VFREEBUSY\r\n" + line + "END:VFREEBUSY\r\n"
@@ -421,6 +432,117 @@ func TestLanguageParameterRequiresRFC5646Wellformedness(t *testing.T) {
 	}
 	for _, tag := range invalid {
 		matrixCheck(t, summary, matrixEvent, "SUMMARY;LANGUAGE="+tag+":a summary\r\n", false, "malformed language "+tag)
+	}
+}
+
+func TestMatrixBehavioralScopeRuleIsComplete(t *testing.T) {
+	behavioral := matrixCalendar | matrixEvent | matrixAlarm | matrixSkipped
+	for _, entry := range parameterMatrix {
+		if entry.name == "METHOD" {
+			if entry.scopes != matrixRegistryOnly {
+				t.Errorf("METHOD scopes=%d, want registry-only because every METHOD is an object-level iTIP refusal with no accepting bounded surface", entry.scopes)
+			}
+			continue
+		}
+		if entry.scopes&behavioral == 0 {
+			t.Errorf("%s has no behavioral matrix surface; registry-only rows are limited to properties with no accepting bounded surface", entry.name)
+		}
+	}
+}
+
+func TestSkippedComponentMatrixScopeRule(t *testing.T) {
+	// Parameter admission is a property-production function in both RFC 5545
+	// and this decoder: the same grammar applies wherever the property is
+	// grammatical. The exhaustive matrix therefore instantiates each property
+	// once at one accepting surface instead of redundantly multiplying it by
+	// every skipped component. These overlap probes pin that the skipped
+	// parser really uses the same property grammar rather than a component-
+	// specific subset.
+	cases := []struct {
+		name      string
+		component string
+		line      string
+		accept    bool
+	}{
+		{"vtodo summary malformed language", "VTODO", "SUMMARY;LANGUAGE=x-:task\r\n", false},
+		{"vtodo summary repeat other-param", "VTODO", "SUMMARY;X-OTHER=1;X-OTHER=2:task\r\n", true},
+		{"standard rrule disallowed cn", "STANDARD", "RRULE;CN=Foo:FREQ=YEARLY\r\n", false},
+		{"standard rdate repeat other-param", "STANDARD", "RDATE;X-OTHER=1;X-OTHER=2:20270618T100000Z\r\n", true},
+	}
+	for _, tc := range cases {
+		var component string
+		if tc.component == "STANDARD" {
+			component = "BEGIN:VTIMEZONE\r\nBEGIN:STANDARD\r\n" + tc.line + "END:STANDARD\r\nEND:VTIMEZONE\r\n"
+		} else {
+			component = "BEGIN:" + tc.component + "\r\n" + tc.line + "END:" + tc.component + "\r\n"
+		}
+		doc := cal(evt("DTSTART:20270618T100000Z\r\n") + component)
+		r, ok := Parse([]byte(doc))
+		if !ok || r.Total != 1 {
+			t.Fatalf("%s: r=%+v ok=%v, want one counted event", tc.name, r, ok)
+		}
+		if tc.accept {
+			if len(r.Events) != 1 || len(r.Refusals) != 0 {
+				t.Errorf("%s: events=%d refusals=%+v, want accepted", tc.name, len(r.Events), r.Refusals)
+			}
+		} else if len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != "lexical" {
+			t.Errorf("%s: events=%d refusals=%+v, want one lexical refusal", tc.name, len(r.Events), r.Refusals)
+		}
+	}
+}
+
+func TestSkippedExtensionPropertyParameterCensus(t *testing.T) {
+	entry := parameterMatrixEntry{name: "X-PROP", value: "value"}
+	for _, probe := range standardParameterProbes {
+		line := matrixLine(entry, probe.name+"="+probe.value)
+		doc := cal("BEGIN:X-EMPTY\r\n" + line + "END:X-EMPTY\r\n" + evt("DTSTART:20270618T100000Z\r\n"))
+		r, ok := Parse([]byte(doc))
+		if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 {
+			t.Errorf("extension parameter %s: events=%d refusals=%+v ok=%v, want one accepted event", probe.name, len(r.Events), r.Refusals, ok)
+		}
+
+		repeated := matrixLine(entry, probe.name+"="+probe.value+";"+probe.name+"="+probe.value)
+		doc = cal("BEGIN:X-EMPTY\r\n" + repeated + "END:X-EMPTY\r\n" + evt("DTSTART:20270618T100000Z\r\n"))
+		r, ok = Parse([]byte(doc))
+		if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 {
+			t.Errorf("repeated extension parameter %s: events=%d refusals=%+v ok=%v, want accepted under the generic *( parameter ) production", probe.name, len(r.Events), r.Refusals, ok)
+		}
+	}
+}
+
+func TestSkippedExtensionPropertyMalformedStandardParameters(t *testing.T) {
+	cases := []string{
+		"ALTREP=cid:part@example",
+		"ALTREP=\"cid:a\",\"cid:b\"",
+		"CN=Foo,Bar",
+		"CUTYPE=\"INDIVIDUAL\"",
+		"DELEGATED-FROM=mailto:a@example.com",
+		"DELEGATED-TO=mailto:a@example.com",
+		"DIR=ldap://example.com/dc=example",
+		"ENCODING=7BIT",
+		"FMTTYPE=text",
+		"FBTYPE=\"BUSY\"",
+		"LANGUAGE=en---US",
+		"LANGUAGE=\"en-US\"",
+		"MEMBER=mailto:group@example.com",
+		"PARTSTAT=\"ACCEPTED\"",
+		"RANGE=THISANDPAST",
+		"RELATED=MIDDLE",
+		"RELTYPE=\"PARENT\"",
+		"ROLE=\"CHAIR\"",
+		"RSVP=MAYBE",
+		"SENT-BY=mailto:assistant@example.com",
+		"TZID=\"America/New_York\"",
+		"VALUE=\"DATE-TIME\"",
+	}
+	entry := parameterMatrixEntry{name: "X-PROP", value: "value"}
+	for _, paramText := range cases {
+		line := matrixLine(entry, paramText)
+		doc := cal("BEGIN:X-EMPTY\r\n" + line + "END:X-EMPTY\r\n" + evt("DTSTART:20270618T100000Z\r\n"))
+		r, ok := Parse([]byte(doc))
+		if !ok || len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != "lexical" {
+			t.Errorf("malformed extension parameter %s: events=%d refusals=%+v ok=%v, want one lexical refusal", paramText, len(r.Events), r.Refusals, ok)
+		}
 	}
 }
 

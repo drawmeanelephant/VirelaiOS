@@ -481,8 +481,12 @@ func ParseInZone(b []byte, local clockfmt.Zone) (Result, bool) {
 				continue
 			}
 			badShape := !validPropertyValueLexically(name, params, value)
-			if !badShape && propertyParameterGrammarKnown(name) {
-				badShape = !admitPropertyParameters(name, params)
+			if !badShape {
+				if propertyParameterGrammarKnown(name) {
+					badShape = !admitPropertyParameters(name, params)
+				} else {
+					badShape = !admitGenericExtensionParameters(params)
+				}
 			}
 			if badShape {
 				if len(stack) > 0 && stack[0] == "VEVENT" {

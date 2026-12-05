@@ -46,13 +46,13 @@ func classifyRFC5545Production(name, section string) productionConstraint {
 	case "calprops":
 		decision, basis = productionRelaxed, "VERSION cardinality/value and CALSCALE cardinality/value are enforced because they change interpretation, METHOD is refused as scheduling semantics, and PRODID is lexically validated while its presence/cardinality remain occurrence-neutral metadata outside the bounded enforcement model"
 	case "x-comp":
-		decision, basis = productionRelaxed, "top-level X components are structurally bounded and their content lines are lexically/parameter validated, but the production's content cardinality and extension semantics are outside the bounded interpretation model"
+		decision, basis = productionRelaxed, "top-level X components are structurally bounded; known content properties use the centralized property-parameter registry and unknown x/iana content lines use the generic extension icalparameter grammar, while the production's content cardinality and extension semantics remain outside the bounded interpretation model"
 	case "method", "metparam", "metvalue":
 		decision, basis = productionRefused, "METHOD is iTIP scheduling semantics, outside the snapshot store"
 	case "iana-comp", "iana-prop":
 		decision, basis = productionRefused, "unknown component/property semantics cannot be proven neutral"
 	case "x-prop":
-		decision, basis = productionRelaxed, "the generic extension production is lexically enforced; the store's X-VIRELAI subset is accept-preserve and every other X name is refused"
+		decision, basis = productionRelaxed, "the generic extension production is lexically enforced; in interpreted VEVENT scope the store's X-VIRELAI subset is accept-preserve and every other X name is refused, while unknown extension lines inside components skipped whole remain uninterpreted content whose generic icalparameter repetition and per-occurrence standard-parameter shapes are enforced"
 	case "duration", "durparam", "rdate", "rdtparam", "rdtval", "recurid", "ridparam", "ridval":
 		decision, basis = productionRefused, "occurrence-shaping forms outside the bounded recurrence subset receive named VEVENT refusals"
 	case "dtstart", "dtstparam", "dtstval", "dtend", "dtendparam", "dtendval", "exdate", "exdtparam", "exdtval", "rrule", "rrulparam", "summary", "summparam":

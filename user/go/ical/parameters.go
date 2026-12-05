@@ -361,6 +361,21 @@ func malformedStandardParameters(params []parameter) bool {
 	return false
 }
 
+// admitGenericExtensionParameters validates the parameter tail of an unknown
+// x-prop/iana-prop. Unlike a named standard property, the generic extension
+// productions admit every icalparameter alternative under the exact
+// *(";" icalparameter) production, so repetition itself is grammatical.
+// Each defined standard parameter occurrence still has to satisfy its own
+// value production.
+func admitGenericExtensionParameters(params []parameter) bool {
+	for _, p := range params {
+		if rule, standard := standardParameterRules[p.name]; standard && rule.validate != nil && !rule.validate(p) {
+			return false
+		}
+	}
+	return true
+}
+
 // admitPropertyParameters is the single admission/cardinality enforcement
 // point for all callers. A defined standard parameter absent from the
 // property's production refuses even when its value is well-formed. Unknown
