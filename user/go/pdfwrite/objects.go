@@ -47,8 +47,7 @@ func literal(b, s []byte) []byte {
 	return append(b, ')')
 }
 
-func stream(dict string, raw []byte) []byte {
-	compressed := deflateZlib(raw)
+func streamCompressed(dict string, compressed []byte) []byte {
 	b := make([]byte, 0, len(dict)+len(compressed)+64)
 	b = append(b, "<< /Length "...)
 	b = strconv.AppendInt(b, int64(len(compressed)), 10)
@@ -57,6 +56,10 @@ func stream(dict string, raw []byte) []byte {
 	b = append(b, " >>\nstream\n"...)
 	b = append(b, compressed...)
 	return append(b, "\nendstream"...)
+}
+
+func stream(dict string, raw []byte) []byte {
+	return streamCompressed(dict, deflateZlib(raw))
 }
 
 // glyphRects decomposes a font8x8 glyph into the greedy largest set-bit
@@ -302,7 +305,9 @@ func (d *Document) assemble() ([]byte, []fontCost, []pageCost, error) {
 			} else {
 				dict = append(dict, " /BitsPerComponent 8 /ColorSpace /DeviceRGB"...)
 			}
-			bodies[imageObj[i]] = stream(string(dict), p.raster.samples)
+			compressed := deflateZlib(p.raster.samples)
+			costs[i].compressed = len(compressed)
+			bodies[imageObj[i]] = streamCompressed(string(dict), compressed)
 		}
 	}
 	if textPages > 0 {

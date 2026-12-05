@@ -1021,11 +1021,11 @@ GOREADER's extraction rule is exact and local:
 The §5 reader budgets are unchanged; the writer admits against them.
 `Render` validates the whole document on every page call and then
 renders the selected page, and its contour count and work ledger are
-cumulative across both. A document with glyph pages (font8x8 or
-Unicode) is returned only when every page would render; otherwise it is
-the A3 refusal `page_too_large` (one page cannot render even alone) or
-`output_over_budget` (the whole-document validation leaves the worst
-selected page no room), before any byte is published:
+cumulative across both. A document is returned only when every page
+would render; otherwise it is the A3 refusal `page_too_large` (one
+page cannot render even alone) or `output_over_budget` (the
+whole-document validation leaves the worst selected page no room),
+before any byte is published:
 
 - **Contours, exact.** Each CharProc rectangle is one `re`: one
   contour, five normalized commands, four expanded edges. The writer
@@ -1051,9 +1051,16 @@ selected page no room), before any byte is published:
   so its vector cost is exact; extreme-bearing Unicode geometry may be
   clipped, and uncredited clipping makes that cost conservative. The
   cumulative vector total is checked against the vector budget
-  64,000,000 as well as the total ledger 256,000,000. The bound holds
-  only inside the reader's 64 KiB source window, so a glyph document
-  larger than 65,536 bytes is `output_over_budget` rather than priced.
+  64,000,000 as well as the total ledger 256,000,000. The glyph bound
+  holds only inside the reader's 64 KiB source window, so a glyph
+  document larger than 65,536 bytes is `output_over_budget` rather than
+  priced. Raster image streams are sequential: the writer prices each
+  fixed-Huffman decode from the emitted compressed stream length and
+  expanded sample count, including forward source-window refills, the two
+  validation decode passes, the selected decode, row sampling and
+  device-pixel writes. Raster-only documents therefore receive the same
+  never-publish-WorkLimit admission rather than bypassing work accounting
+  when no font is present.
 - **Expanded bytes, exact.** Whole-document validation decodes each
   page content stream once, each image twice (once as a page resource
   and once when the content executes it), every CharProc of every font
@@ -1067,11 +1074,11 @@ selected page no room), before any byte is published:
   ledger is the deterministic bound it can check host-side.
 
 `TestReaderAdmissionContract` renders a corpus (ASCII, scaled ASCII,
-bundled-face Unicode, blank, one-pixel, solid, checkerboard, multi-font
-and multi-page documents) through `user/go/pdf` for every page and fails
-when an admitted document is refused, a contour or expanded-stream count
-differs from the reader's, or the total or vector work bound falls below
-the reader's corresponding ledger.
+bundled-face Unicode, blank, one-pixel, solid, checkerboard, multi-font,
+raster-only and multi-page documents) through `user/go/pdf` for
+every page and fails when an admitted document is refused, a contour or
+expanded-stream count differs from the reader's, or the total or vector
+work bound falls below the reader's corresponding ledger.
 `TestReaderAdmissionReviewBoundaries` pins the two reviewed edges: the
 first kana prefix refused is the reader's own `SceneLimit`, and 160
 distinct one-pixel glyphs render. No new third-party font is

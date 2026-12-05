@@ -38,6 +38,19 @@ func constSource(g UnicodeGlyph) UnicodeSource {
 	return func(rune, int) (UnicodeGlyph, bool) { return g, true }
 }
 
+// highByteRaster is deterministic nearly incompressible input for the
+// fixed-Huffman stream: every sample uses a nine-bit literal when it is not
+// part of a rare incidental match, so raster decode work tracks the large
+// compressed stream instead of vanishing with the expanded output.
+func highByteRaster(w, h int) []byte {
+	rng := rand.New(rand.NewSource(4106))
+	rgb := make([]byte, w*h*3)
+	for i := range rgb {
+		rgb[i] = byte(144 + rng.Intn(112))
+	}
+	return rgb
+}
+
 // runes returns n distinct CJK-block code points starting at base, cut into
 // rows of at most cols cells.
 func runeRows(base rune, n, cols int) []string {
@@ -218,6 +231,9 @@ func admissionCorpus(t *testing.T) []corpusDoc {
 			}
 			return uniPage([]string{mixed(30)}, faces)(d)
 		}},
+		{"raster only high-byte large", func(d *Document) error {
+			return d.AddRasterPage(highByteRaster(512, 384), 512, 384)
+		}},
 		{"mixed text and raster", func(d *Document) error {
 			if err := uniPage([]string{unicodeTestLine}, faces)(d); err != nil {
 				return err
@@ -250,11 +266,11 @@ func TestReaderAdmissionContract(t *testing.T) {
 			continue
 		}
 		admitted := admit(fonts, pages, len(out))
-		if len(out) > readerWindow {
+		if len(out) > readerWindow && len(fonts) != 0 {
 			if !errors.Is(admitted, ErrOutputBudget) {
-				t.Fatalf("%s: %d bytes past the reader's window, admit %v", doc.name, len(out), admitted)
+				t.Fatalf("%s: %d glyph bytes past the reader's window, admit %v", doc.name, len(out), admitted)
 			}
-			t.Logf("%s: %d bytes past the reader's window refused", doc.name, len(out))
+			t.Logf("%s: %d glyph bytes past the reader's window refused", doc.name, len(out))
 			continue
 		}
 		allRender, maxWorkSeen := true, uint64(0)
@@ -563,6 +579,70 @@ func TestAlternatingUnicodeASCIIAdmissionBoundary(t *testing.T) {
 	}
 	if _, _, f := readerRender(out, 0); f.Code != pdf.OK {
 		t.Fatalf("grouped rows 22: reader %s", f.Error())
+	}
+}
+
+// Raster-only documents have no font admission path to catch their work:
+// the reader still decodes every image twice in whole-document validation
+// and once more for the selected page, and a nearly incompressible stream
+// crosses the work ceiling inside legal image dimensions. The last admitted
+// deterministic height renders below the reader budget, the next height is
+// refused before publication, and the independently reviewed 1,075-row case
+// is both writer-refused and a non-vacuous reader WorkLimit when its
+// unchecked bytes are fed directly to the reader.
+func TestRasterOnlyWorkAdmissionBoundary(t *testing.T) {
+	build := func(h int) *Document {
+		d := New(Meta{Now: fixedNow})
+		if err := d.AddRasterPage(highByteRaster(1024, h), 1024, h); err != nil {
+			t.Fatalf("raster height %d: AddRasterPage: %v", h, err)
+		}
+		return d
+	}
+	cost := func(t *testing.T, d *Document, size int) int64 {
+		fonts, pages := mustAssembleCost(t, d)
+		_, bound, _ := readerCost(fonts, pages, size, 0)
+		return bound
+	}
+
+	d := build(942)
+	out, err := d.Bytes()
+	if err != nil {
+		t.Fatalf("raster height 942: Bytes: %v", err)
+	}
+	_, st, f := readerRender(out, 0)
+	if f.Code != pdf.OK {
+		t.Fatalf("raster height 942: writer published bytes the reader refuses with %s", f.Error())
+	}
+	bound := cost(t, d, len(out))
+	if uint64(bound) < st.Work {
+		t.Fatalf("raster height 942: work bound %d below reader %d", bound, st.Work)
+	}
+	t.Logf("raster height 942: reader work %d, bound %d", st.Work, bound)
+
+	for _, h := range []int{943, 1075} {
+		d = build(h)
+		out, err = d.Bytes()
+		if !errors.Is(err, ErrPageTooLarge) {
+			t.Fatalf("raster height %d: Bytes error %v, want page_too_large", h, err)
+		}
+		if out != nil {
+			t.Fatalf("raster height %d: Bytes published %d bytes with its refusal", h, len(out))
+		}
+		unchecked, _, _, aerr := d.assemble()
+		if aerr != nil {
+			t.Fatalf("raster height %d: assemble: %v", h, aerr)
+		}
+		_, st, f = readerRender(unchecked, 0)
+		if h == 1075 {
+			if f.Code != pdf.WorkLimit {
+				t.Fatalf("raster height 1075 unchecked bytes: reader %q, want WorkLimit", f.Error())
+			}
+		} else if f.Code != pdf.OK && f.Code != pdf.WorkLimit {
+			t.Fatalf("raster height 943 unchecked bytes: unexpected reader refusal %s", f.Error())
+		} else if f.Code == pdf.OK && st.Work < maxWork/2 {
+			t.Fatalf("raster height 943 was refused although unchecked reader work was only %d", st.Work)
+		}
+		t.Logf("raster height %d: writer refused; unchecked reader failure=%q work=%d", h, f.Error(), st.Work)
 	}
 }
 

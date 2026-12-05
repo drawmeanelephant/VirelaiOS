@@ -6,10 +6,9 @@ import "virelai/vector"
 // document on every page call — every CharProc of every font each page
 // names, every shown glyph of every page — and then renders the selected
 // page; its contour count and work ledger are cumulative across both. A
-// document whose glyph pages would exhaust either for any selected page is
-// refused here with the same named refusals as the other budgets, so the
-// writer never publishes a file the reader answers with SceneLimit or
-// WorkLimit.
+// document that would exhaust either for any selected page is refused here
+// with the same named refusals as the other budgets, so the writer never
+// publishes a file the reader answers with SceneLimit or WorkLimit.
 //
 // Contours are exact: every CharProc rectangle is one `re`, so one
 // contour, five normalized commands and four expanded edges. Holding
@@ -35,10 +34,24 @@ import "virelai/vector"
 // renders a corpus through user/go/pdf and fails if any estimate falls
 // below the reader's ledger.
 //
-// The bound holds only while the whole document sits in the reader's
+// Raster image decode work is priced from the compressed stream the writer
+// actually emits. The fixed-Huffman decoder spends at most one Huffman step
+// per compressed bit, so 16 operations per compressed byte conservatively
+// covers input bits and symbol walks; four more cover examining and copying
+// the byte through the reader's forward-moving source window. Each expanded
+// sample costs five more operations in the worst case: decode-byte accounting,
+// the decoder window write, Adler-32, the image row copy, and the examine of
+// a backreference-produced byte. Compressed blank rasters therefore stay
+// cheap, while incompressible rasters carry the decode cost that previously
+// bypassed admission.
+//
+// Glyph work is bounded only while the whole document sits in the reader's
 // 64 KiB source window. Past it, every shown glyph's jump from content to
-// font to CharProc and back can refill the window, which this bound does
-// not price, so a larger glyph document is refused instead.
+// font to CharProc and back can refill the window, which this bound does not
+// price, so a larger glyph document is refused instead. Raster streams are
+// sequential, and their window refills are included above; document syntax
+// outside streams does not grow with stream payload bytes, so the document
+// base is capped at the source-window size.
 const (
 	readerWindow = 65_536 // the reader's source window
 
@@ -62,9 +75,10 @@ const (
 	workRect                 = 400
 	workProcByte             = 12
 
-	workRasterValidate = 64 // per sample, both validation decodes
-	workRasterRender   = 32 // per sample, the selected page's decode
-	workRasterPixel    = 12 // per device pixel the selected image covers
+	workRasterCompressedByte = 20     // input bits, Huffman steps and window I/O per compressed byte
+	workRasterDecodeSample   = 5      // decode/copy/checksum/image-row work per expanded sample
+	workRasterDecodeFixed    = 70_000 // fixed tables plus one readahead window per decode
+	workRasterPixel          = 12     // per device pixel the selected image covers
 )
 
 // rectCost is one emitted rectangle in glyph space. Uniform translation does
@@ -95,12 +109,12 @@ type shownGlyph struct {
 
 // pageCost is one page as the reader meets it: the fonts its resources
 // name, the glyphs its content shows, its F1 scale, its decoded content
-// bytes and its image samples.
+// bytes, and its image samples and compressed image stream bytes.
 type pageCost struct {
-	fonts                   []int
-	shown                   []shownGlyph
-	segments, selects       [16]uint32
-	scale, content, samples int
+	fonts                               []int
+	shown                               []shownGlyph
+	segments, selects                   [16]uint32
+	scale, content, samples, compressed int
 }
 
 // rectCosts preserves rectangle geometry in the same order the CharProc
@@ -274,6 +288,15 @@ func (f *fontCost) validate() (contours, work, vectorWork int64) {
 	return contours, work, vectorWork
 }
 
+// rasterDecodeCost is one complete decode of one writer-emitted image
+// stream. The compressed-byte term is deliberately in units of the stream
+// length rather than the expanded length: a compressible blank image avoids
+// Huffman work proportional to its pixels, while an incompressible image
+// cannot evade it.
+func rasterDecodeCost(samples, compressed int) int64 {
+	return workRasterDecodeFixed + workRasterCompressedByte*int64(compressed) + workRasterDecodeSample*int64(samples)
+}
+
 // cost is the page's share of the whole-document validation pass (vc, vw)
 // and the extra cost of rendering it as the selected page (sc, sw). vv and
 // sv are the vector-budget shares inside vw and sw.
@@ -281,8 +304,9 @@ func (p *pageCost) cost(fonts []fontCost) (vc, vw, sc, sw, vv, sv int64) {
 	pass := workPage + workContentByte*int64(p.content)
 	vw, sw = pass, pass+workBackground
 	if p.samples > 0 {
-		vw += workRasterValidate * int64(p.samples)
-		sw += workRasterRender*int64(p.samples) + workRasterPixel*PageWidth*PageHeight
+		decode := rasterDecodeCost(p.samples, p.compressed)
+		vw += 2 * decode
+		sw += decode + workRasterPixel*PageWidth*PageHeight
 	}
 	for _, f := range p.fonts {
 		c, w, v := fonts[f].validate()
@@ -365,9 +389,18 @@ func expansionCost(fonts []fontCost, pages []pageCost) (validation, worstSelecte
 	return validation, worstSelected, worstSingle
 }
 
+// documentWork bounds syntax/object work outside stream payload decoding.
+// Stream bytes are not scanned as document syntax, so the linear term need
+// only cover documents inside the source window; larger raster documents
+// have the same bounded object syntax plus separately priced sequential
+// stream reads.
+func documentWork(size int) int64 {
+	return workDocument + workDocByte*int64(min(size, readerWindow))
+}
+
 // readerCost is the bound for rendering page sel of a size-byte document.
 func readerCost(fonts []fontCost, pages []pageCost, size, sel int) (contours, work, vectorWork int64) {
-	work = workDocument + workDocByte*int64(size)
+	work = documentWork(size)
 	for i := range pages {
 		vc, vw, sc, sw, vv, sv := pages[i].cost(fonts)
 		contours += vc
@@ -383,11 +416,10 @@ func readerCost(fonts []fontCost, pages []pageCost, size, sel int) (contours, wo
 }
 
 // admit refuses a document unless every page renders within the reader's
-// per-call expanded-stream budget; glyph pages must also fit their contour
-// and work budgets. page_too_large names one page that cannot render even
-// alone; output_over_budget names whole-document validation that leaves no
-// selected page room, or a glyph document outside the reader's source
-// window.
+// per-call expanded-stream, contour and work budgets. page_too_large names
+// one page that cannot render even alone; output_over_budget names
+// whole-document validation that leaves no selected page room, or a glyph
+// document outside the reader's source window.
 func admit(fonts []fontCost, pages []pageCost, size int) error {
 	validation, worstSelected, worstSingle := expansionCost(fonts, pages)
 	if worstSingle > maxDecoded {
@@ -396,13 +428,10 @@ func admit(fonts []fontCost, pages []pageCost, size int) error {
 	if validation+worstSelected > maxDecoded {
 		return ErrOutputBudget
 	}
-	if len(fonts) == 0 {
-		return nil
-	}
-	if size > readerWindow {
+	if len(fonts) != 0 && size > readerWindow {
 		return ErrOutputBudget
 	}
-	base := workDocument + workDocByte*int64(size)
+	base := documentWork(size)
 	var contours, work, worstC, worstW, vectorWork, worstV int64
 	for i := range pages {
 		vc, vw, sc, sw, vv, sv := pages[i].cost(fonts)
