@@ -26,11 +26,12 @@ class TestFleetCompare(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.tmp = Path(self.directory.name)
 
-    def cli(self, *args, expected=0):
+    def cli(self, *args, expected=0, cwd=None):
         result = subprocess.run(
             [sys.executable, str(SCRIPT), *map(str, args)],
             text=True,
             capture_output=True,
+            cwd=cwd,
         )
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         return result
@@ -92,6 +93,27 @@ class TestFleetCompare(unittest.TestCase):
         data = json.loads(output.read_text())
         self.assertEqual(data["counts"]["still-pass"], 2)
         self.assertFalse(data["regression"])
+
+    def test_markdown_output_escapes_table_and_control_characters_in_member_ids(self):
+        baseline = self.copy_report(self.fixture("regression", "baseline"), "base-markdown-member")
+        candidate = self.copy_report(self.fixture("regression", "candidate"), "candidate-markdown-member")
+        member_id = "beta|pipe\ncontrol\t\x1b\\slash"
+        escaped = "beta\\|pipe\\ncontrol\\t\\x1b\\\\slash"
+
+        def mutate(report):
+            index = report["selected"].index("beta")
+            report["selected"][index] = member_id
+            row = next(member for member in report["members"] if member["id"] == "beta")
+            row["id"] = member_id
+
+        self.rewrite_report(baseline, mutate)
+        self.rewrite_report(candidate, mutate)
+        result = self.cli(baseline, candidate, expected=1)
+        row = f"| {escaped} | pass | fail | new-failure |"
+        self.assertIn(row, result.stdout)
+        self.assertIn(f"Result: NEW FAILURE: {escaped}", result.stdout)
+        self.assertEqual(result.stdout.count(escaped), 2)
+        self.assertNotIn("\x1b", result.stdout)
 
     def test_json_output_is_machine_readable(self):
         result = self.cli(
@@ -307,6 +329,34 @@ class TestFleetCompare(unittest.TestCase):
                 self.assertIn(side, result.stderr)
                 self.assertEqual(report_path.read_bytes(), before)
 
+    def test_json_out_cannot_overwrite_an_input_report_through_file_aliases(self):
+        for side in ("baseline", "candidate"):
+            for alias_kind in ("hard-link", "case-insensitive"):
+                with self.subTest(side=side, alias_kind=alias_kind):
+                    baseline = self.copy_report(
+                        self.fixture("pass", "baseline"), f"base-{side}-{alias_kind}-alias-target"
+                    )
+                    candidate = self.copy_report(
+                        self.fixture("pass", "candidate"), f"candidate-{side}-{alias_kind}-alias-target"
+                    )
+                    directory = baseline if side == "baseline" else candidate
+                    report_path = directory / "report.json"
+                    if alias_kind == "hard-link":
+                        output = self.tmp / f"{side}-report-hard-link.json"
+                        if output.exists():
+                            output.unlink()
+                        os.link(report_path, output)
+                    else:
+                        output = directory / "REPORT.JSON"
+                        if not output.exists():
+                            continue
+                    before = report_path.read_bytes()
+
+                    result = self.cli("--json-out", output, baseline, candidate, expected=2)
+                    self.assertIn("would overwrite", result.stderr)
+                    self.assertIn(side, result.stderr)
+                    self.assertEqual(report_path.read_bytes(), before)
+
     def test_boots_mismatch_is_flagged_without_affecting_the_exit_status(self):
         baseline = self.copy_report(self.fixture("pass", "baseline"), "base-boots")
         candidate = self.copy_report(self.fixture("pass", "candidate"), "candidate-boots")
@@ -405,6 +455,17 @@ class TestFleetCompare(unittest.TestCase):
         (invalid / "report.json").write_text("{}\n")
         result = self.cli(invalid, self.fixture("pass", "candidate"), expected=2)
         self.assertIn("fleet-compare:", result.stderr)
+
+    def test_empty_positional_inputs_are_tool_errors(self):
+        baseline = self.fixture("pass", "baseline")
+        candidate = self.fixture("pass", "candidate")
+        for position, args, cwd in (
+            ("baseline", ("", candidate), baseline),
+            ("candidate", (baseline, ""), candidate),
+        ):
+            with self.subTest(position=position):
+                result = self.cli(*args, expected=2, cwd=cwd)
+                self.assertIn("report input must not be empty", result.stderr)
 
     def test_duplicate_selected_member_ids_are_tool_errors(self):
         baseline = self.copy_report(self.fixture("pass", "baseline"), "base-duplicate-selected")

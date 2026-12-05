@@ -1211,10 +1211,11 @@ not work with 0.17.0 (maker/configurer split) — known issue, do not file.
 >
 > Compare two retained runs with `python3 tools/gate/fleet-compare.py BASELINE
 > CANDIDATE`; each input may be a run id under `artifacts/fleet-timings`
-> (`latest` included), a run directory, or a `report.json` path. The default
-> table is the evidence-comment form; `--json` prints the machine-readable
-> comparison instead, and `--json-out PATH` writes that JSON while still
-> printing the table. Per member the comparator reports `still-pass`,
+> (`latest` included), a run directory, or a `report.json` path. Empty input
+> strings are comparer input errors, never aliases for the current directory.
+> The default table is the evidence-comment form; `--json` prints the
+> machine-readable comparison instead, and `--json-out PATH` writes that JSON
+> while still printing the table. Per member the comparator reports `still-pass`,
 > `new-failure`, `fixed`, `blocked`, `not-run` and `still-fail`: `pass` and
 > `partial` are successful terminal rows, while `fail` is the only product
 > failure. The exact verdicts stay in the table, so a `partial` row is not
@@ -1227,10 +1228,15 @@ not work with 0.17.0 (maker/configurer split) — known issue, do not file.
 > containing runner errors as pass evidence. Schema-version-1 inputs carry
 > `"input_schema_version": 1` in JSON metadata and `input schema v1` in the run
 > header, so their weaker nonzero taxonomy stays visible. `--json-out` refuses
-> to overwrite either input report. Revision, host, BOOTS, and VGATE_ONLY
-> mismatches, dirty-state mismatches, any VGATE_ONLY-filtered input, and any
-> dirty input are flags, not failures. Cite both run ids, the flags, and the
-> counts in evidence comments.
+> to overwrite either input report, including through a hard link, symlink, or
+> case-insensitive path spelling that names the same file. JSON output preserves
+> member IDs exactly. In the human Markdown output, member-ID backslashes and
+> table pipes are backslash-escaped, and control characters are shown as `\n`,
+> `\r`, `\t`, `\xHH`, `\uXXXX`, or `\UXXXXXXXX` escapes so they cannot split
+> rows or inject control bytes. Revision, host, BOOTS, and VGATE_ONLY mismatches,
+> dirty-state mismatches, any VGATE_ONLY-filtered input, and any dirty input are
+> flags, not failures. Cite both run ids, the flags, and the counts in evidence
+> comments.
 > For example: `python3 tools/gate/fleet-compare.py 20261203T120000Z-deadbeef
 > 20261204T120000Z-cafef00d --json-out artifacts/fleet-compare.json`.
 >

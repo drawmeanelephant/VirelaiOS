@@ -10,6 +10,7 @@ a Markdown table; --json prints the machine-readable comparison instead, and
 import argparse
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -108,6 +109,8 @@ def member_provenance_flags(baseline, candidate):
 
 
 def resolve_report_directory(value, report_root):
+    if value == "":
+        raise ValueError("report input must not be empty")
     path = Path(value)
     if path.exists():
         if path.is_file():
@@ -325,6 +328,35 @@ def run_text(metadata):
     )
 
 
+CONTROL_ESCAPES = {
+    "\n": "\\n",
+    "\r": "\\r",
+    "\t": "\\t",
+}
+
+
+def markdown_member_id(value):
+    escaped = []
+    for character in value:
+        if character == "\\":
+            escaped.append("\\\\")
+        elif character == "|":
+            escaped.append("\\|")
+        elif character in CONTROL_ESCAPES:
+            escaped.append(CONTROL_ESCAPES[character])
+        elif not character.isprintable():
+            codepoint = ord(character)
+            if codepoint <= 0xFF:
+                escaped.append(f"\\x{codepoint:02x}")
+            elif codepoint <= 0xFFFF:
+                escaped.append(f"\\u{codepoint:04x}")
+            else:
+                escaped.append(f"\\U{codepoint:08x}")
+        else:
+            escaped.append(character)
+    return "".join(escaped)
+
+
 def markdown_table(comparison):
     counts = comparison["counts"]
     lines = [
@@ -338,8 +370,9 @@ def markdown_table(comparison):
         "| --- | --- | --- | --- |",
     ]
     for row in comparison["members"]:
+        member_id = markdown_member_id(row["id"])
         lines.append(
-            f"| {row['id']} | {verdict_text(row['baseline_verdict'])} | "
+            f"| {member_id} | {verdict_text(row['baseline_verdict'])} | "
             f"{verdict_text(row['candidate_verdict'])} | {row['classification']} |"
         )
     lines += [
@@ -349,7 +382,10 @@ def markdown_table(comparison):
         ),
     ]
     if comparison["regression"]:
-        lines.append("Result: NEW FAILURE: " + ", ".join(comparison["new_failures"]))
+        lines.append(
+            "Result: NEW FAILURE: "
+            + ", ".join(markdown_member_id(member_id) for member_id in comparison["new_failures"])
+        )
     else:
         lines.append("Result: no new failures")
     lines.append("")
@@ -373,11 +409,18 @@ def build_parser():
     return parser
 
 
+def same_file(left, right):
+    try:
+        return os.path.samefile(left, right)
+    except OSError:
+        return Path(left).resolve() == Path(right).resolve()
+
+
 def overwritten_input_report(comparison, output):
-    destination = Path(output).resolve()
+    destination = Path(output)
     for side in ("baseline", "candidate"):
         report_path = Path(comparison[side]["path"]) / fleet_report.REPORT_NAME
-        if destination == report_path.resolve():
+        if same_file(destination, report_path):
             return side
     return None
 
