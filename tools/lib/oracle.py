@@ -187,6 +187,10 @@ def load_pins(path=None):
                 "oracle pin table %s line %d artifact is not a normalized "
                 "relative path confined to the exported tree: %r"
                 % (path, number, pin.artifact))
+        if pin.artifact.split("/", 1)[0].casefold() == PRIVATE_STATE_NAME.casefold():
+            raise OracleTableError(
+                "oracle pin table %s line %d artifact overlaps reserved oracle "
+                "private state: %r" % (path, number, pin.artifact))
         pins[pin.name] = pin
     return pins
 
@@ -1110,8 +1114,66 @@ def _artifact_escape_blocked(pin, root, artifact, detail, command):
     ))
 
 
+def _artifact_overlap_blocked(pin, root, artifact, detail, command):
+    return OracleBlocked(_format_blocked(
+        pin, root,
+        "artifact overlaps pinned source content: %s (%s)" % (artifact, detail),
+        ["cd %s && %s" % (_quote(root), command)],
+    ))
+
+
+def _directory_entries(directory):
+    try:
+        return set(os.listdir(directory))
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+def _artifact_lexical_alias(pin, build_root):
+    """Return a case-alias description when the artifact spelling aliases input.
+
+    Case-insensitive filesystems can make a differently cased pinned entry
+    visible at the declared artifact path even though that exact lexical path
+    was never exported. Removing or overwriting through that alias would mutate
+    pinned input rather than clear a disjoint output channel.
+    """
+    parts = pin.artifact.split("/")
+    cursor = build_root
+    for part in parts[:-1]:
+        entries = _directory_entries(cursor)
+        if entries is None:
+            return None
+        if part in entries:
+            cursor = cursor / part
+            continue
+        if part.casefold() in {entry.casefold() for entry in entries}:
+            return "case-insensitive parent component %r aliases pinned input" % part
+        return None
+    entries = _directory_entries(cursor)
+    if entries is None:
+        return None
+    leaf = parts[-1]
+    if leaf in entries:
+        return None
+    if leaf.casefold() in {entry.casefold() for entry in entries}:
+        return "case-insensitive artifact name %r aliases pinned input" % leaf
+    return None
+
+
 def _validate_artifact_parent(pin, root, build_root, command):
     artifact = build_root / pin.artifact
+    cursor = build_root
+    for part in pin.artifact.split("/")[:-1]:
+        cursor = cursor / part
+        if cursor.is_symlink():
+            raise _artifact_overlap_blocked(
+                pin, root, artifact,
+                "parent component %s is a symlink, so the output channel is not disjoint from pinned input" % cursor,
+                command,
+            )
+    alias = _artifact_lexical_alias(pin, build_root)
+    if alias is not None:
+        raise _artifact_overlap_blocked(pin, root, artifact, alias, command)
     if not _resolved_within(artifact.parent, build_root):
         raise _artifact_escape_blocked(
             pin, root, artifact,

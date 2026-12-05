@@ -348,14 +348,14 @@ class TestFleetOracle(unittest.TestCase):
 
     def test_tracked_artifact_input_does_not_make_make_up_to_date(self):
         self.make_checkout()
-        (self.checkout / "bin").mkdir()
-        (self.checkout / "bin/tool").write_text("tracked-not-built\n", encoding="utf-8")
+        (self.checkout / "build").mkdir()
+        (self.checkout / "build/tool").write_text("tracked-not-built\n", encoding="utf-8")
         (self.checkout / "source.txt").write_text("rebuilt\n", encoding="utf-8")
         (self.checkout / "Makefile").write_text(
             "build/tool: source.txt\n\tmkdir -p build\n\tcp source.txt build/tool\n",
             encoding="utf-8",
         )
-        self.git(self.checkout, "add", "-f", "bin/tool", "source.txt", "Makefile")
+        self.git(self.checkout, "add", "build/tool", "source.txt", "Makefile")
         self.git(
             self.checkout,
             "-c", "user.name=Fixture",
@@ -383,6 +383,57 @@ class TestFleetOracle(unittest.TestCase):
         with self.assertRaises(oracle.OracleBlocked) as caught:
             self.resolve()
         self.assertIn("artifact path is a directory", str(caught.exception))
+
+    def test_artifact_inside_private_state_is_rejected_case_insensitively(self):
+        for artifact in (
+            ".oracle-build-env/bin/zig",
+            ".OrAcLe-BuIlD-EnV/bin/zig",
+        ):
+            with self.subTest(artifact=artifact):
+                self.write_table("0" * 40, artifact=artifact)
+                with self.assertRaises(oracle.OracleTableError) as caught:
+                    oracle.load_pins(self.table)
+                self.assertIn("overlaps reserved oracle private state", str(caught.exception))
+
+    def test_symlinked_artifact_parent_is_rejected_without_deleting_pinned_input(self):
+        self.make_checkout()
+        (self.checkout / "src").mkdir()
+        (self.checkout / "src/tool").write_text("pinned-input\n", encoding="utf-8")
+        (self.checkout / "out").symlink_to("src", target_is_directory=True)
+        self.git(self.checkout, "add", "src/tool", "out")
+        self.git(
+            self.checkout,
+            "-c", "user.name=Fixture",
+            "-c", "user.email=fixture@example.invalid",
+            "commit", "-qm", "symlinked artifact parent",
+        )
+        pinned = self.git(self.checkout, "rev-parse", "HEAD").stdout.strip()
+        self.write_table(pinned, build="true", artifact="out/tool")
+        with self.assertRaises(oracle.OracleBlocked) as caught:
+            self.resolve()
+        self.assertIn("artifact overlaps pinned source content", str(caught.exception))
+        self.assertIn("symlink", str(caught.exception))
+        export_root = self.tmp / "export-inspect"
+        oracle.export_revision(type("R", (), {"pin": oracle.load_pins(self.table)[self.oracle_name], "source_root": self.checkout})(), pinned, export_root)
+        self.assertEqual((export_root / "src/tool").read_text(encoding="utf-8"), "pinned-input\n")
+
+    def test_case_variant_artifact_input_is_rejected_as_source_overlap(self):
+        self.make_checkout()
+        (self.checkout / "BIN").mkdir()
+        (self.checkout / "BIN/TOOL").write_text("pinned-input\n", encoding="utf-8")
+        self.git(self.checkout, "add", "-f", "BIN/TOOL")
+        self.git(
+            self.checkout,
+            "-c", "user.name=Fixture",
+            "-c", "user.email=fixture@example.invalid",
+            "commit", "-qm", "case artifact input",
+        )
+        pinned = self.git(self.checkout, "rev-parse", "HEAD").stdout.strip()
+        self.write_table(pinned, build="true", artifact="bin/tool")
+        with self.assertRaises(oracle.OracleBlocked) as caught:
+            self.resolve()
+        self.assertIn("artifact overlaps pinned source content", str(caught.exception))
+        self.assertIn("case-insensitive", str(caught.exception))
 
     def test_run_scoped_build_roots_are_unique_across_resolutions(self):
         pinned = self.make_checkout()
