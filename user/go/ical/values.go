@@ -68,6 +68,16 @@ func validPropertyValueLexically(name string, params []parameter, value string) 
 		}
 		typ = vt
 	}
+	if hasEncodingParameter(params) {
+		if name != "ATTACH" || typ != "BINARY" || !validInlineBinaryParameters(params) {
+			return false
+		}
+	} else if typ == "BINARY" {
+		return false
+	}
+	if name == "TRIGGER" && typ == "DATE-TIME" && hasNamedParameter(params, "RELATED") {
+		return false
+	}
 	if name == "GEO" {
 		parts := strings.Split(value, ";")
 		if len(parts) != 2 || !validFloat(parts[0]) || !validFloat(parts[1]) {
@@ -79,13 +89,6 @@ func validPropertyValueLexically(name string, params []parameter, value string) 
 	}
 	if name == "REQUEST-STATUS" {
 		return validRequestStatus(value)
-	}
-	if hasEncodingParameter(params) {
-		if name != "ATTACH" || typ != "BINARY" || !validInlineBinaryParameters(params) {
-			return false
-		}
-	} else if typ == "BINARY" {
-		return false
 	}
 	return validTypedValues(typ, value, spec.list, name)
 }
@@ -105,6 +108,15 @@ func valueTypeAdmitted(name, typ string) bool {
 		return typ == "DURATION" || typ == "DATE-TIME"
 	case "ATTACH":
 		return typ == "BINARY"
+	}
+	return false
+}
+
+func hasNamedParameter(params []parameter, name string) bool {
+	for _, p := range params {
+		if p.name == name {
+			return true
+		}
 	}
 	return false
 }

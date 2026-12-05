@@ -52,9 +52,9 @@ func classifyRFC5545Production(name, section string) productionConstraint {
 	case "duration", "durparam", "rdate", "rdtparam", "rdtval", "recurid", "ridparam", "ridval":
 		decision, basis = productionRefused, "occurrence-shaping forms outside the bounded recurrence subset receive named VEVENT refusals"
 	case "dtstart", "dtstparam", "dtstval", "dtend", "dtendparam", "dtendval", "exdate", "exdtparam", "exdtval", "rrule", "rrulparam", "summary", "summparam":
-		decision, basis = productionEnforced, "accept-preserve VEVENT property: value grammar, exact VALUE/TZID/other-param admission, cardinality, and cross-property coherence"
+		decision, basis = productionEnforced, "accept-preserve VEVENT property: value grammar, registry-enforced exact parameter admission/cardinality, and cross-property coherence"
 	case "calscale", "calparam", "calvalue", "version", "verparam", "vervalue", "minver", "maxver", "prodid", "pidparam", "pidvalue":
-		decision, basis = productionEnforced, "calendar-object version/scale are exact and PRODID TEXT is lexically validated before being skipped"
+		decision, basis = productionEnforced, "calendar-object version/scale are exact, parameter admission is registry-enforced, and PRODID TEXT is lexically validated before being skipped"
 	case "encodingparam", "valuetypeparam", "valuetype", "tzidparam", "tzidprefix":
 		decision, basis = productionEnforced, "interpretation-changing VALUE/ENCODING/TZID parameters are validated and admitted only by property grammar"
 	case "binary", "b-end", "b-char", "boolean", "date", "date-value", "date-fullyear", "date-month", "date-mday", "date-time", "dur-value", "dur-date", "dur-time", "dur-week", "dur-hour", "dur-minute", "dur-second", "dur-day", "float", "integer", "period", "period-explicit", "period-start", "recur", "recur-rule-part", "freq", "enddate", "byseclist", "seconds", "byminlist", "minutes", "byhrlist", "hour", "bywdaylist", "weekdaynum", "plus", "minus", "ordwk", "weekday", "bymodaylist", "monthdaynum", "ordmoday", "byyrdaylist", "yeardaynum", "ordyrday", "bywknolist", "weeknum", "bymolist", "monthnum", "bysplist", "setposday", "text", "time", "time-hour", "time-minute", "time-second", "time-utc", "utc-offset", "time-numzone":
@@ -66,11 +66,11 @@ func classifyRFC5545Production(name, section string) productionConstraint {
 		case section == "3.6.1" || section == "3.6":
 			basis = "VEVENT structure is enforced; nested VALARM semantics are skipped whole"
 		case len(section) >= 3 && section[:3] == "3.2":
-			basis = "property-parameter enumerated semantics/admissibility not affecting the bounded interpretation are deliberately relaxed; generic SAFE-CHAR/QSAFE-CHAR shape is enforced"
+			basis = "property-parameter admission and singleton cardinality are enforced through the centralized registry; enumerated semantics not affecting the bounded interpretation remain deliberately relaxed, while generic SAFE-CHAR/QSAFE-CHAR shape is enforced"
 		case len(section) >= 3 && section[:3] == "3.6":
 			basis = "non-VEVENT component is skipped whole after structure and scalar lexical validation"
 		case len(section) >= 3 && section[:3] == "3.8":
-			basis = "occurrence-neutral or non-VEVENT property is not interpreted; its named scalar value shape is validated and remaining parameter/cardinality specialization is deliberately relaxed"
+			basis = "occurrence-neutral or non-VEVENT property is not interpreted; its named scalar value shape is validated, parameter admission/cardinality is enforced through the centralized registry, and remaining component-specific semantic specialization is deliberately relaxed"
 		default:
 			basis = "outside the bounded interpretation domain"
 		}

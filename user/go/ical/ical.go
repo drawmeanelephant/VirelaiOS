@@ -133,16 +133,23 @@ func (obj *calendarObject) parseCalendarProperty(name string, params []parameter
 		obj.why = "calendar-property"
 		return
 	}
+	if !admitPropertyParameters(name, params) {
+		obj.why = spec.refusal
+		if obj.why == "" {
+			obj.why = strings.ToLower(name)
+		}
+		return
+	}
 	switch name {
 	case "METHOD":
 		obj.why = "method"
 	case "VERSION":
-		if obj.versionSeen || hasValueParameter(params) || hasEncodingParameter(params) || value != "2.0" {
+		if obj.versionSeen || value != "2.0" {
 			obj.why = "version"
 		}
 		obj.versionSeen = true
 	case "CALSCALE":
-		if obj.calscaleSeen || hasValueParameter(params) || hasEncodingParameter(params) || !asciiEqualFold(value, "GREGORIAN") {
+		if obj.calscaleSeen || !asciiEqualFold(value, "GREGORIAN") {
 			obj.why = "calscale"
 		}
 		obj.calscaleSeen = true
@@ -473,7 +480,11 @@ func ParseInZone(b []byte, local clockfmt.Zone) (Result, bool) {
 				}
 				continue
 			}
-			if !validPropertyValueLexically(name, params, value) {
+			badShape := !validPropertyValueLexically(name, params, value)
+			if !badShape && propertyParameterGrammarKnown(name) {
+				badShape = !admitPropertyParameters(name, params)
+			}
+			if badShape {
 				if len(stack) > 0 && stack[0] == "VEVENT" {
 					if cur != nil {
 						refuseCurrent("lexical")
@@ -513,6 +524,12 @@ func ParseInZone(b []byte, local clockfmt.Zone) (Result, bool) {
 // name their refusal, and anything the census does not know refuses rather
 // than being dropped silently.
 func parseProp(ev *Event, name string, params []parameter, value string, seen map[string]bool) string {
+	switch name {
+	case "DTSTART", "DTEND", "SUMMARY", "RRULE", "EXDATE", "STATUS", "X-VIRELAI-OFF", "X-VIRELAI-NEXT", "X-VIRELAI-HHMM":
+		if !admitPropertyParameters(name, params) {
+			return eventParameterRefusal(name)
+		}
+	}
 	duplicate := func() bool {
 		if seen[name] {
 			return true
@@ -540,7 +557,7 @@ func parseProp(ev *Event, name string, params []parameter, value string, seen ma
 		}
 		ev.End, ev.HasEnd = st, true
 	case "SUMMARY":
-		if duplicate() || !admitSummaryParameters(params) {
+		if duplicate() {
 			return "property"
 		}
 		if !validText(value, false) {
@@ -548,7 +565,7 @@ func parseProp(ev *Event, name string, params []parameter, value string, seen ma
 		}
 		ev.Summary = unescape(value)
 	case "RRULE":
-		if ev.Rule.Freq != FreqNone || !admitOnlyOtherParameters(params) {
+		if ev.Rule.Freq != FreqNone {
 			return "rrule"
 		}
 		ru, ok := parseRule(value)
@@ -563,9 +580,6 @@ func parseProp(ev *Event, name string, params []parameter, value string, seen ma
 		}
 		ev.ExDates = append(ev.ExDates, xs...)
 	case "STATUS":
-		if !admitOnlyOtherParameters(params) {
-			return "status"
-		}
 		switch asciiUpper(value) {
 		case "TENTATIVE", "CONFIRMED":
 			// Non-cancelling status is descriptive: the occurrence set is unchanged.
@@ -573,7 +587,7 @@ func parseProp(ev *Event, name string, params []parameter, value string, seen ma
 			return "status"
 		}
 	case "X-VIRELAI-OFF":
-		if duplicate() || hasValueParameter(params) || hasEncodingParameter(params) {
+		if duplicate() {
 			return "x-virelai"
 		}
 		switch asciiUpper(value) {
@@ -585,7 +599,7 @@ func parseProp(ev *Event, name string, params []parameter, value string, seen ma
 			return "x-virelai"
 		}
 	case "X-VIRELAI-NEXT":
-		if duplicate() || hasValueParameter(params) || hasEncodingParameter(params) {
+		if duplicate() {
 			return "x-virelai"
 		}
 		n, ok := parseUint(value)
@@ -594,7 +608,7 @@ func parseProp(ev *Event, name string, params []parameter, value string, seen ma
 		}
 		ev.NextAt, ev.HasNext = int64(n), true
 	case "X-VIRELAI-HHMM":
-		if duplicate() || hasValueParameter(params) || hasEncodingParameter(params) {
+		if duplicate() {
 			return "x-virelai"
 		}
 		n, ok := parseUint(value)
@@ -613,6 +627,12 @@ func parseProp(ev *Event, name string, params []parameter, value string, seen ma
 		if !validPropertyValueLexically(name, params, value) {
 			return "lexical"
 		}
+		if malformedStandardParameters(params) {
+			return "lexical"
+		}
+		if !admitPropertyParameters(name, params) {
+			return eventParameterRefusal(name)
+		}
 		switch spec.disposition {
 		case propertyAcceptSkip:
 			return ""
@@ -624,6 +644,19 @@ func parseProp(ev *Event, name string, params []parameter, value string, seen ma
 		return "property"
 	}
 	return ""
+}
+
+// eventParameterRefusal preserves the property-level refusal names callers
+// already use for interpreted properties; inadmissible parameters on neutral
+// metadata use the generic property refusal.
+func eventParameterRefusal(name string) string {
+	if strings.HasPrefix(name, "X-VIRELAI-") {
+		return "x-virelai"
+	}
+	if spec, ok := classifyProperty(name); ok && spec.refusal != "" {
+		return spec.refusal
+	}
+	return "property"
 }
 
 // validateEvent is the cross-property half of the total decoder: the rule
@@ -939,53 +972,6 @@ func stampRefusal(why, property string) string {
 	return property
 }
 
-// definedStandardParameter names every parameter RFC 5545 itself defines.
-// Parameter names are uppercased ASCII by the lexer. Names outside this set
-// are iana-param/x-param other-param; names inside it are reserved even on a
-// property whose grammar does not admit them.
-func definedStandardParameter(name string) bool {
-	switch name {
-	case "ALTREP", "CN", "CUTYPE", "DELEGATED-FROM", "DELEGATED-TO", "DIR",
-		"ENCODING", "FMTTYPE", "FBTYPE", "LANGUAGE", "MEMBER", "PARTSTAT",
-		"RANGE", "RELATED", "RELTYPE", "ROLE", "RSVP", "SENT-BY", "TZID", "VALUE":
-		return true
-	}
-	return false
-}
-
-func admitOnlyOtherParameters(params []parameter) bool {
-	for _, p := range params {
-		if definedStandardParameter(p.name) {
-			return false
-		}
-	}
-	return true
-}
-
-func admitSummaryParameters(params []parameter) bool {
-	altrepSeen := false
-	languageSeen := false
-	for _, p := range params {
-		switch p.name {
-		case "ALTREP":
-			if altrepSeen || len(p.values) != 1 || !p.values[0].quoted || !validURI(p.values[0].text) {
-				return false
-			}
-			altrepSeen = true
-		case "LANGUAGE":
-			if languageSeen || len(p.values) != 1 || p.values[0].quoted || !tokenASCII(p.values[0].text) {
-				return false
-			}
-			languageSeen = true
-		default:
-			if definedStandardParameter(p.name) {
-				return false
-			}
-		}
-	}
-	return true
-}
-
 // stamp parses a DTSTART/DTEND/EXDATE parameter+value pair. The VALUE
 // parameter selects the value domain before the digits are read. DATE-TIME is
 // the RFC 5545 default for these properties, so a bare eight-digit DATE is
@@ -1020,12 +1006,8 @@ func stamp(params []parameter, value string) (Stamp, string) {
 			}
 			tzid = v
 		default:
-			if p.name == "ENCODING" {
-				return Stamp{}, "value"
-			}
-			if definedStandardParameter(p.name) {
-				return Stamp{}, "param"
-			}
+			// x/iana other-param is inert in stamp interpretation; admission and
+			// cardinality of every standard parameter are the registry's job.
 		}
 	}
 	if valueType == "DATE" {
