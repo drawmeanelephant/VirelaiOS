@@ -473,7 +473,7 @@ sys.path.insert(0, os.path.join(os.getcwd(), "tools", "lib"))
 import oracle
 flint_server = oracle.resolve_or_exit("flint-server")
 flintd_rev = flint_server.revision
-flintd = str(flint_server.artifact)
+flintd = os.path.join(str(flint_server.root), "zig-out", "bin", "flintd")
 
 AUTH_KEY_HEX = "ab" * 32
 auth_key_file = os.path.join(run, "flint-auth.key")

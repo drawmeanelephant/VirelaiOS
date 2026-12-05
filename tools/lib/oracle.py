@@ -66,6 +66,10 @@ def default_table_path():
     return Path(__file__).resolve().with_name("oracles.tsv")
 
 
+def default_repo_root():
+    return Path(__file__).resolve().parents[2]
+
+
 def load_pins(path=None):
     """Read the pin table. Comment lines start with '#'; the first
     non-comment line is the header, as in the other tools/gate TSVs."""
@@ -153,7 +157,7 @@ def resolve(name, repo_root=None, environ=None, pins_path=None):
     repository root. OracleBlocked carries the operator-visible remedy; it is
     the caller's choice to turn that into the setup hook's blocked-prereq rc.
     """
-    repo_root = Path(repo_root or os.getcwd()).resolve()
+    repo_root = Path(repo_root).resolve() if repo_root is not None else default_repo_root()
     environ = os.environ if environ is None else environ
     pins = load_pins(pins_path)
     try:
@@ -193,12 +197,12 @@ def resolve(name, repo_root=None, environ=None, pins_path=None):
             ],
         ))
 
-    status = _git(root, "status", "--porcelain")
+    status = _git(root, "status", "--porcelain", "--untracked-files=all")
     if status.returncode != 0:
         raise OracleBlocked(_format_blocked(
             pin, root,
             "git status failed: %s" % status.stderr.strip(),
-            ["git -C %s status --porcelain" % _quote(root)],
+            ["git -C %s status --porcelain --untracked-files=all" % _quote(root)],
         ))
     dirty = status.stdout.splitlines()
     if dirty:
@@ -212,7 +216,7 @@ def resolve(name, repo_root=None, environ=None, pins_path=None):
             [
                 "# preserve or discard those changes outside the gate, then:",
                 "git -C %s checkout %s" % (_quote(root), pin.revision),
-                "git -C %s status --porcelain" % _quote(root),
+                "git -C %s status --porcelain --untracked-files=all" % _quote(root),
             ],
         ))
 

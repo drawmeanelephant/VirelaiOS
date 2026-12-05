@@ -254,7 +254,7 @@ sys.path.insert(0, os.path.join(os.getcwd(), "tools", "lib"))
 import oracle
 flint_server = oracle.resolve_or_exit("flint-server")
 flintd_rev = flint_server.revision
-flintd = str(flint_server.artifact)
+flintd = os.path.join(str(flint_server.root), "zig-out", "bin", "flintd")
 
 # The shared --auth-key secret: 64 lowercase hex + newline (guest copy rides
 # the slot-70 lane bound to the named apps, never the share).

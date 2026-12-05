@@ -334,8 +334,10 @@ for stale_dir in ("LOOP/.BUILD", "FLINT"):
 #    pattern verbatim, relay at 127.0.0.1:4748 <-> guest 10.0.0.2:4748.
 sys.path.insert(0, os.path.join(os.getcwd(), "tools", "lib"))
 import oracle
-flintd = str(oracle.resolve_or_exit("flint-server").artifact)
-flint_host = str(oracle.resolve_or_exit("flint-client").artifact)
+flint_server = oracle.resolve_or_exit("flint-server")
+flintd = os.path.join(str(flint_server.root), "zig-out", "bin", "flintd")
+flint_client = oracle.resolve_or_exit("flint-client")
+flint_host = os.path.join(str(flint_client.root), "zig-out", "bin", "flint")
 open(os.path.join(run, "flint-client-path.txt"), "w").write(flint_host + "\n")
 
 flintd_store = os.path.join(run, "devloopd-store")

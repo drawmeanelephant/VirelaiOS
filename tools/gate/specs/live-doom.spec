@@ -117,7 +117,7 @@ for name, cmd in (
 # go-flint (FLINT_SERVER_DIR else ../flint-server, zig build per run).
 flint_server = oracle.resolve_or_exit("flint-server")
 flintd_rev = flint_server.revision
-flintd = str(flint_server.artifact)
+flintd = os.path.join(str(flint_server.root), "zig-out", "bin", "flintd")
 
 flintd_store = os.path.join(run, "flintd-store")
 os.makedirs(os.path.join(flintd_store, "streams"), exist_ok=True)

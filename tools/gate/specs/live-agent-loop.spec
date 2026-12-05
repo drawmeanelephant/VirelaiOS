@@ -241,7 +241,8 @@ if os.path.isdir(adir):
 #    assert can re-init and relaunch between iterations.
 sys.path.insert(0, os.path.join(os.getcwd(), "tools", "lib"))
 import oracle
-flintd = str(oracle.resolve_or_exit("flint-server").artifact)
+flint_server = oracle.resolve_or_exit("flint-server")
+flintd = os.path.join(str(flint_server.root), "zig-out", "bin", "flintd")
 oracle.resolve_or_exit("flint-client")
 open(os.path.join(run, "flintd-path.txt"), "w").write(flintd + "\n")
 open(os.path.join(run, "flint-auth.key"), "w").write(AUTH_KEY_HEX + "\n")

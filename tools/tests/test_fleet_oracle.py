@@ -120,6 +120,18 @@ class TestFleetOracle(unittest.TestCase):
         self.assertIn("git -C %s checkout %s" % (self.checkout.resolve(), pinned), message)
         self.assertFalse((self.checkout / "bin/tool").exists())
 
+        stderr = io.StringIO()
+        with patch("sys.stderr", stderr):
+            with self.assertRaises(SystemExit) as boundary:
+                oracle.resolve_or_exit(
+                    self.oracle_name,
+                    repo_root=self.repo_root,
+                    environ={"VGATE_RC_BLOCKED_PREREQ": "3"},
+                    pins_path=self.table,
+                )
+        self.assertEqual(boundary.exception.code, 3)
+        self.assertIn("revision drift", stderr.getvalue())
+
     def test_dirty_checkout_is_blocked_before_building(self):
         pinned = self.make_checkout()
         self.write_table(pinned)
@@ -129,6 +141,16 @@ class TestFleetOracle(unittest.TestCase):
         message = str(caught.exception)
         self.assertIn("checkout is dirty", message)
         self.assertIn("?? noise", message)
+        self.assertFalse((self.checkout / "bin/tool").exists())
+
+    def test_dirty_checkout_cannot_hide_untracked_files_in_git_config(self):
+        pinned = self.make_checkout()
+        self.write_table(pinned)
+        (self.checkout / "noise").write_text("dirty\n", encoding="utf-8")
+        self.git(self.checkout, "config", "status.showUntrackedFiles", "no")
+        with self.assertRaises(oracle.OracleBlocked) as caught:
+            self.resolve()
+        self.assertIn("?? noise", str(caught.exception))
         self.assertFalse((self.checkout / "bin/tool").exists())
 
     def test_right_revision_clean_checkout_builds_and_stays_rerunnable(self):
@@ -180,10 +202,33 @@ class TestFleetOracle(unittest.TestCase):
             "7778be276c50cde60032fe5356f2453d78068df4",
         )
         self.assertIn("GPL", pins["doom-engine"].license)
-        self.assertIn("go-flint", pins["flint-server"].consuming_specs)
-        self.assertIn("live-flint-loop", pins["flint-client"].consuming_specs)
-        self.assertIn("live-doom", pins["doom-engine"].consuming_specs)
-        self.assertIn("live-doom-sound", pins["doom-engine"].consuming_specs)
+        self.assertEqual(pins["flint-server"].artifact, "zig-out/bin/flintd")
+        self.assertEqual(pins["flint-client"].artifact, "zig-out/bin/flint")
+        self.assertEqual(pins["doom-engine"].artifact, "build/DOOM.ELF")
+        self.assertEqual(oracle.default_repo_root(), ROOT)
+        self.assertEqual(pins["flint-server"].consuming_specs, (
+            "go-flint",
+            "go-gostore",
+            "go-paint",
+            "live-agent-loop",
+            "live-dev-loop",
+            "live-doom",
+            "live-flint-loop",
+            "live-godiff-loop",
+            "live-net-hub",
+            "live-install-consent",
+            "live-trust-journey",
+        ))
+        self.assertEqual(pins["flint-client"].consuming_specs, (
+            "live-agent-loop",
+            "live-dev-loop",
+            "live-flint-loop",
+            "live-godiff-loop",
+        ))
+        self.assertEqual(pins["doom-engine"].consuming_specs, (
+            "live-doom",
+            "live-doom-sound",
+        ))
 
     def test_every_consuming_spec_calls_the_resolver_for_that_oracle(self):
         pins = oracle.load_pins(ROOT / "tools/lib/oracles.tsv")

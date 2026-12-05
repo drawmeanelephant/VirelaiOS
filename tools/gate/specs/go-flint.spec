@@ -862,7 +862,7 @@ specrev_path = os.path.join(flint_server_dir, "SPECREV")
 specrev = open(specrev_path, encoding="utf-8").read().strip()
 if specrev != "4":
     sys.exit("flint-server SPECREV=%s, pinned oracle wants 4" % specrev)
-flintd = str(flint_server.artifact)
+flintd = os.path.join(str(flint_server.root), "zig-out", "bin", "flintd")
 
 # Seed the served store with the pinned sync-seed stream (testdata/sync/
 # seed-stream.jsonl — one signed empty-ops Change on `main`). streams/<id>.json

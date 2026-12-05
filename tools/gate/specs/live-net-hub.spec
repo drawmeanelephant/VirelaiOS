@@ -1337,7 +1337,8 @@ open(os.path.join(rd, "vmb-consent-legs.txt"), "w").write(
 # guests reach through their own runner.
 sys.path.insert(0, os.path.join(os.getcwd(), "tools", "lib"))
 import oracle
-flintd = str(oracle.resolve_or_exit("flint-server").artifact)
+flint_server = oracle.resolve_or_exit("flint-server")
+flintd = os.path.join(str(flint_server.root), "zig-out", "bin", "flintd")
 flintd_store = os.path.join(rd, "hubd-store")
 subprocess.check_call([flintd, "init", "--store=" + flintd_store])
 auth_key_file = os.path.join(rd, "flint-auth.key")
