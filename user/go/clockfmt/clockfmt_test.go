@@ -22,9 +22,9 @@ func TestAtBreaksDownTheEpoch(t *testing.T) {
 		{1789043696, 5*3600 + 30*60, "2026-09-10 18:04:56"},
 		{1789043696, -8 * 3600, "2026-09-10 04:34:56"},
 		{1789043696, 14 * 3600, "2026-09-11 02:34:56"}, // the day rolls over east
-		{1709164800, UTC, "2024-02-29 00:00:00"},        // the leap day itself
-		{1709164800, -8 * 3600, "2024-02-28 16:00:00"},  // ...and one day back west
-		{4102444800, UTC, "2100-01-01 00:00:00"},        // 2100 is NOT a leap year
+		{1709164800, UTC, "2024-02-29 00:00:00"},       // the leap day itself
+		{1709164800, -8 * 3600, "2024-02-28 16:00:00"}, // ...and one day back west
+		{4102444800, UTC, "2100-01-01 00:00:00"},       // 2100 is NOT a leap year
 		{4102444800, -8 * 3600, "2099-12-31 16:00:00"},
 		{-2208988800, UTC, "1900-01-01 00:00:00"}, // 1900 is NOT either
 	}
@@ -258,6 +258,38 @@ func TestOffsetAtInstant(t *testing.T) {
 	}
 }
 
+func TestResolveEpochClassifiesWallTimes(t *testing.T) {
+	berlin := mustParse(t, "Europe/Berlin")
+	uniqueWall := Wall(Civil{Year: 2026, Month: 3, Day: 29, Hour: 1, Minute: 30})
+	if epoch, resolution := ResolveEpoch(uniqueWall, berlin); resolution != WallUnique || epoch != Epoch(uniqueWall, berlin) {
+		t.Fatalf("unique resolution epoch=%d resolution=%d", epoch, resolution)
+	}
+	gapWall := Wall(Civil{Year: 2026, Month: 3, Day: 29, Hour: 2, Minute: 30})
+	if epoch, resolution := ResolveEpoch(gapWall, berlin); resolution != WallNonexistent || epoch != 1774746000 {
+		t.Fatalf("gap resolution epoch=%d resolution=%d, want nonexistent transition fallback", epoch, resolution)
+	}
+	repeatedWall := Wall(Civil{Year: 2026, Month: 10, Day: 25, Hour: 2, Minute: 30})
+	if epoch, resolution := ResolveEpoch(repeatedWall, berlin); resolution != WallAmbiguous || epoch != 1792888200 {
+		t.Fatalf("repeated resolution epoch=%d resolution=%d, want ambiguous earliest fallback", epoch, resolution)
+	}
+	if epoch, resolution := ResolveEpoch(uniqueWall, 5*3600+30*60); resolution != WallUnique || epoch != uniqueWall-(5*3600+30*60) {
+		t.Fatalf("fixed resolution epoch=%d resolution=%d", epoch, resolution)
+	}
+	moscow := mustParse(t, "Europe/Moscow")
+	if _, resolution := ResolveEpoch(uniqueWall, moscow); resolution != WallUnique {
+		t.Fatalf("no-DST named zone resolution=%d, want unique", resolution)
+	}
+	sydney := mustParse(t, "Australia/Sydney")
+	sydneyGap := Wall(Civil{Year: 2026, Month: 10, Day: 4, Hour: 2, Minute: 30})
+	if _, resolution := ResolveEpoch(sydneyGap, sydney); resolution != WallNonexistent {
+		t.Fatalf("southern spring gap resolution=%d, want nonexistent", resolution)
+	}
+	sydneyRepeated := Wall(Civil{Year: 2026, Month: 4, Day: 5, Hour: 2, Minute: 30})
+	if _, resolution := ResolveEpoch(sydneyRepeated, sydney); resolution != WallAmbiguous {
+		t.Fatalf("southern autumn repeated resolution=%d, want ambiguous", resolution)
+	}
+}
+
 // TestFixedOffsetsAreUnchanged is the regression guard the card asks for
 // explicitly: the sentinel range can never collide with a real offset, and
 // a hand-edited UTC±HH:MM still resolves, labels and formats exactly as it
@@ -268,11 +300,29 @@ func TestFixedOffsetsAreUnchanged(t *testing.T) {
 			t.Fatalf("Offsets entry %d encodes in the named range", z)
 		}
 	}
-	if isNamed(14 * 3600) || isNamed(-14 * 3600) {
+	if isNamed(14*3600) || isNamed(-14*3600) {
 		t.Fatal("the widest real offset must stay fixed, not named")
 	}
 	z := mustParse(t, "UTC+05:45")
 	if isNamed(z) || Format(1784116800, z) != "2026-07-15 17:45:00 UTC+05:45" {
 		t.Errorf("hand-edited UTC+05:45 formats %q", Format(1784116800, z))
+	}
+}
+
+// Wall/Epoch are the recurrence codec's civil<->instant bridge. A repeated
+// autumn wall time chooses its earliest instant; a spring gap resolves to
+// the transition instant, never a fabricated local time.
+func TestWallEpochDSTEdges(t *testing.T) {
+	berlin, _ := Parse("Europe/Berlin")
+	wall := Wall(Civil{Year: 2026, Month: 10, Day: 25, Hour: 2, Minute: 30})
+	if got := Epoch(wall, berlin); got != 1792888200 {
+		t.Fatalf("repeated 02:30 epoch = %d, want 1792888200 (00:30 UTC)", got)
+	}
+	if c := At(Epoch(wall, berlin), berlin); Wall(c) != wall {
+		t.Fatalf("wall round trip = %d, want %d", Wall(c), wall)
+	}
+	gap := Wall(Civil{Year: 2026, Month: 3, Day: 29, Hour: 2, Minute: 30})
+	if got := Epoch(gap, berlin); got != 1774746000 {
+		t.Fatalf("gap 02:30 epoch = %d, want 1774746000 (01:00 UTC jump)", got)
 	}
 }

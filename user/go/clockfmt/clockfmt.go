@@ -284,6 +284,103 @@ func daysFromCivil(y, m, d int) int64 {
 	return era*146097 + doe - 719468
 }
 
+// Wall renders c as civil seconds: the date and clock fields read as if
+// they were UTC. It is the recurrence codecs' zone-independent civil
+// representation — never an epoch until a zone resolves it.
+func Wall(c Civil) int64 {
+	return daysFromCivil(c.Year, c.Month, c.Day)*86400 +
+		int64(c.Hour)*3600 + int64(c.Minute)*60 + int64(c.Second)
+}
+
+// WallResolution classifies how one civil wall reading resolves in a zone.
+// Unique times have one instant; ambiguous repeated times have more than one
+// and use the earliest consistently; nonexistent spring-gap times have none.
+type WallResolution uint8
+
+const (
+	WallUnique WallResolution = iota
+	WallAmbiguous
+	WallNonexistent
+)
+
+// ResolveEpoch resolves civil seconds wall in zone z and reports whether
+// that wall reading exists. The returned epoch remains the total fallback
+// Epoch has always used: earliest instant for an ambiguous wall, transition
+// instant for a nonexistent wall. Calendar recurrence code uses the
+// resolution to avoid aliasing a nonexistent wall onto that real instant.
+func ResolveEpoch(wall int64, z Zone) (int64, WallResolution) {
+	if !isNamed(z) {
+		return wall - int64(z), WallUnique
+	}
+	iz := named(z)
+	offs := [2]int64{int64(iz.stdOff), int64(iz.dstOff)}
+	noffs := 1
+	if offs[1] != offs[0] {
+		noffs = 2
+	}
+	best := int64(0)
+	found := 0
+	for _, off := range offs[:noffs] {
+		e := wall - off
+		if Offset(e, z) == off && (found == 0 || e < best) {
+			best = e
+		}
+		if Offset(e, z) == off {
+			found++
+		}
+	}
+	if found == 1 {
+		return best, WallUnique
+	}
+	if found > 1 {
+		return best, WallAmbiguous
+	}
+	return gapEpoch(wall, z, iz), WallNonexistent
+}
+
+// gapEpoch is Epoch's fallback for a wall reading no offset maps back to:
+// the transition instant whose skipped wall interval contains it.
+func gapEpoch(wall int64, z Zone, iz *ianaZone) int64 {
+	// Adjacent years cover a wall near New Year whose transition belongs to
+	// the neighbouring standard-time year.
+	y, _, _ := civilFromDays(floorDiv(wall+int64(iz.stdOff), 86400))
+	for yy := y - 1; yy <= y+1; yy++ {
+		for _, tr := range []struct {
+			r      tzRule
+			before int32
+		}{{iz.start, iz.stdOff}, {iz.end, iz.dstOff}} {
+			at := transitionUTC(yy, tr.r, tr.before)
+			wb := at + int64(tr.before)
+			wa := at + int64(Offset(at, z))
+			lo, hi := wb, wa
+			if hi < lo {
+				lo, hi = hi, lo
+			}
+			if wall >= lo && wall < hi {
+				return at
+			}
+		}
+	}
+	// The transition search is exhaustive for the POSIX rules this table
+	// carries. The iterative fallback is unreachable for them, but keeps the
+	// total function honest if a future table row breaks that invariant.
+	e := wall - int64(iz.stdOff)
+	for i := 0; i < 4; i++ {
+		e = wall - Offset(e, z)
+	}
+	return e
+}
+
+// Epoch resolves civil seconds wall in zone z to a Unix instant. A fixed
+// zone is exact. For a named zone a repeated wall time resolves to its
+// earliest instant; a wall time the spring transition skips resolves to the
+// transition instant itself. That is a scheduling fallback, not proof that
+// the civil time exists; callers comparing calendar values use ResolveEpoch.
+func Epoch(wall int64, z Zone) int64 {
+	e, _ := ResolveEpoch(wall, z)
+	return e
+}
+
 // At breaks the Unix epoch down in zone z: epoch + the zone's offset AT
 // THAT INSTANT, read as a UTC calendar. For a fixed zone the offset is the
 // zone value itself; for a named zone the POSIX rule decides which side of

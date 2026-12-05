@@ -8,6 +8,8 @@ package main
 
 import (
 	"virelai/appkit"
+	"virelai/clockfmt"
+	"virelai/ical"
 	"virelai/vi"
 	"virelai/widgets"
 )
@@ -24,10 +26,18 @@ import (
 // index ("alarm3"); every mutation re-syncs the scheduler from the list
 // so index shifts can never strand a deadline under the wrong id.
 
-// alarmMode renders the record's repeat field for the markers.
-func alarmMode(daily bool) string {
-	if daily {
+// alarmMode renders the event shape for the markers and face rows.
+func alarmMode(ev ical.Event) string {
+	if ev.Start.Date {
+		return "all-day"
+	}
+	switch ev.Rule.Freq {
+	case ical.FreqDaily:
 		return "daily"
+	case ical.FreqWeekly:
+		return "weekly"
+	case ical.FreqMonthly:
+		return "monthly"
 	}
 	return "once"
 }
@@ -48,15 +58,18 @@ func (a *app) addAlarm(daily bool) bool {
 		vi.ConsoleLine(markerAFull)
 		return false
 	}
+	at := alarmAt(now, a.local, h, m)
 	a.alarms = append(a.alarms, Alarm{
-		At:      alarmAt(now, a.local, h, m),
-		HHMM:    e.Value(),
-		Daily:   daily,
-		Enabled: true,
+		Event: eventForTyped(at, daily, a.local),
+		HHMM:  e.Value(),
 	})
 	a.alarmSel = len(a.alarms) - 1
 	e.Clear()
-	vi.ConsoleLine(markerAArm + two(int64(h)) + ":" + two(int64(m)) + " " + alarmMode(daily))
+	mode := "once"
+	if daily {
+		mode = "daily"
+	}
+	vi.ConsoleLine(markerAArm + two(int64(h)) + ":" + two(int64(m)) + " " + mode)
 	a.syncAlarms()
 	a.persistAlarms()
 	a.armTimer()
@@ -82,24 +95,35 @@ func (a *app) editAlarm() bool {
 
 // commitAlarmEdit writes the re-typed HHMM back onto the picked row and
 // re-anchors its instant — the in-place half of the card's "events you
-// can edit". A field that is not a valid HHMM refuses, named like the
-// add path's refusal.
+// can edit". The candidate row and the whole document must encode before
+// the list changes or the success marker prints: an unencodable calendar
+// shape is a refusal, never a durable-looking edit. A field that is not a
+// valid HHMM refuses, named like the add path's refusal.
 func (a *app) commitAlarmEdit() bool {
 	e := a.entryFor(tabAlarm)
 	h, m, ok := parseHHMM(e.Value())
-	if a.alarmSel < 0 || a.alarmSel >= len(a.alarms) ||
-		e.Empty() || !ok || a.now() < 0 {
+	valid := a.alarmSel >= 0 && a.alarmSel < len(a.alarms) &&
+		!e.Empty() && ok && a.now() >= 0
+	var row Alarm
+	var candidate []Alarm
+	if valid {
+		row, valid = editedAlarm(a.alarms[a.alarmSel], e.Value(), a.now(), a.local)
+	}
+	if valid {
+		candidate = append([]Alarm(nil), a.alarms...)
+		candidate[a.alarmSel] = row
+		valid = encodeAlarms(candidate) != nil
+	}
+	if !valid {
 		a.alarmEdit = false
 		e.Clear()
 		vi.ConsoleLine(markerARefuse)
 		return false
 	}
-	al := &a.alarms[a.alarmSel]
-	al.HHMM = e.Value()
-	al.At = alarmAt(a.now(), a.local, h, m)
+	a.alarms = candidate
 	a.alarmEdit = false
 	e.Clear()
-	vi.ConsoleLine(markerAEdit + two(int64(h)) + ":" + two(int64(m)) + " " + alarmMode(al.Daily))
+	vi.ConsoleLine(markerAEdit + two(int64(h)) + ":" + two(int64(m)) + " " + alarmMode(row.Event))
 	a.syncAlarms()
 	a.persistAlarms()
 	a.armTimer()
@@ -131,7 +155,7 @@ func (a *app) openLabelPrompt() bool {
 		X: (natW - d.R.W) / 2, Y: (natH - d.R.H) / 2,
 		W: d.R.W, H: d.R.H,
 	}
-	d.Input = al.Summary
+	d.Input = al.Event.Summary
 	a.dlg = &d
 	return true
 }
@@ -148,9 +172,9 @@ func (a *app) labelDone() bool {
 		return true
 	}
 	al := &a.alarms[a.alarmSel]
-	al.Summary = cleanSummary(res)
+	al.Event.Summary = cleanSummary(res)
 	h, m, _ := parseHHMM(al.HHMM)
-	lab := al.Summary
+	lab := al.Event.Summary
 	if lab == "" {
 		lab = "-"
 	}
@@ -165,8 +189,8 @@ func (a *app) labelDone() bool {
 // label tails off rather than refusing.
 func (a *app) firedToast(id string) string {
 	if i, ok := alarmIndex(id); ok && i < len(a.alarms) &&
-		a.alarms[i].Summary != "" {
-		return id + " " + a.alarms[i].Summary + " done"
+		a.alarms[i].Event.Summary != "" {
+		return id + " " + a.alarms[i].Event.Summary + " done"
 	}
 	return id + " done"
 }
@@ -198,11 +222,11 @@ func (a *app) toggleAlarm() bool {
 	}
 	al := &a.alarms[a.alarmSel]
 	h, m, _ := parseHHMM(al.HHMM)
-	al.Enabled = !al.Enabled
+	al.Event.Off = !al.Event.Off
 	state := "off"
-	if al.Enabled {
+	if !al.Event.Off {
 		state = "on"
-		al.At = alarmAt(a.now(), a.local, h, m)
+		setFreshCursor(&al.Event, a.now(), a.local)
 	}
 	vi.ConsoleLine(markerAToggle + two(int64(h)) + ":" + two(int64(m)) + " " + state)
 	a.syncAlarms()
@@ -214,40 +238,57 @@ func (a *app) toggleAlarm() bool {
 // syncAlarms rebuilds the alarm deadlines from the list: every alarm id
 // is cancelled first, then each enabled row is re-added under its index
 // id (daily rows with the 86400 re-arm floor).
-func (a *app) syncAlarms() {
+// syncAlarmsInList replaces every alarm deadline with the rows' persisted
+// cursors. False means at least one row could not be scheduled.
+func syncAlarmsInList(sc *Sched, list []Alarm) bool {
+	ok := true
 	for i := 0; i < MaxAlarms; i++ {
-		a.sched.Cancel(alarmID(i))
+		sc.Cancel(alarmID(i))
 	}
-	for i, al := range a.alarms {
-		if !al.Enabled {
+	for i, al := range list {
+		if al.Event.Off || !al.Event.HasNext {
 			continue
 		}
-		var rep int64
-		if al.Daily {
-			rep = dailyRepeat
+		if !sc.Add(Deadline{ID: alarmID(i), At: al.Event.NextAt}) {
+			ok = false
 		}
-		if !a.sched.Add(Deadline{ID: alarmID(i), At: al.At, Repeat: rep}) {
-			vi.ConsoleLine(markerDFull)
-		}
+	}
+	return ok
+}
+
+func (a *app) syncAlarms() {
+	if !syncAlarmsInList(&a.sched, a.alarms) {
+		vi.ConsoleLine(markerDFull)
 	}
 }
 
-// markFiredAlarm flips a fired once-alarm's row off — the deadline is
-// already gone (one-shots never re-arm) so only the record and the
-// persisted list change. Returns true when a row was switched off.
-func (a *app) markFiredAlarm(id string) bool {
+// markFiredAlarm applies the event transition for a fired row: a
+// one-shot switches off; a recurring event advances its persisted cursor
+// strictly past this fire. Returns true when the row changed and must be
+// republished.
+func markFiredAlarmInList(list []Alarm, id string, now int64, local clockfmt.Zone) bool {
 	i, ok := alarmIndex(id)
-	if !ok || i >= len(a.alarms) || a.alarms[i].Daily || !a.alarms[i].Enabled {
+	if !ok || i >= len(list) || list[i].Event.Off {
 		return false
 	}
-	a.alarms[i].Enabled = false
+	ev := &list[i].Event
+	if ev.Rule.Freq == ical.FreqNone {
+		ev.Off = true
+		ev.NextAt, ev.HasNext = 0, false
+		return true
+	}
+	setCursorAfterFire(ev, now, local)
 	return true
+}
+
+func (a *app) markFiredAlarm(id string) bool {
+	return markFiredAlarmInList(a.alarms, id, a.now(), a.local)
 }
 
 // --- alarm persistence (M144b #2795, list format M152b #2916) ------------------
 //
 // The alarm list survives the app through two carriers that share one
-// record (`gocal2`, model.go — `gocal1` still reads):
+// v2 VCALENDAR record (model.go — `gocal1`/`gocal2`/`gocal3` still read):
 //
 //   - the share file at alarmPath, rewritten crash-safe on every list
 //     mutation and deleted when the last row goes — it is the
@@ -271,9 +312,10 @@ const (
 	// capture.
 	alarmPath = "/host/GOCLOCK.ALARM"
 
-	// alarmFileCap bounds the read of the persisted record: seven rows
-	// with their gocal3 summary tokens stay well under a KiB.
-	alarmFileCap = 1024
+	// alarmFileCap bounds the read of the persisted record: the measured
+	// 32-row maximum with recurrence, TZID parameters and bounded exception
+	// lists is 44076 bytes.
+	alarmFileCap = 49152
 )
 
 // The persisted-record seams — vi.WriteFileSafe/ReadFileAll/FileDelete cross
@@ -309,6 +351,8 @@ func (a *app) persistAlarms() {
 		} else {
 			vi.ConsoleLine(markerASaved)
 		}
+	} else {
+		vi.ConsoleLine(markerASaveBad + "encode")
 	}
 	if a.ta != nil && a.ta.SaveStateNow() {
 		vi.ConsoleLine(markerStPosted)
@@ -326,7 +370,7 @@ func (a *app) applyPersistedAlarm() {
 	var list []Alarm
 	found := false
 	if ver, blob, ok := vi.RequestStateRestore(uint32(a.ta.Win), appName); ok {
-		if bl, bok := decodeAlarms(blob); bok && ver == 1 {
+		if bl, bok := decodeAlarms(blob, a.local); bok && (ver == 1 || ver == 2) {
 			vi.ConsoleLine(markerStRest)
 			list, found = bl, true
 		} else {
@@ -336,7 +380,7 @@ func (a *app) applyPersistedAlarm() {
 	// The file is fresher-or-equal to any snapshot capture: it is rewritten
 	// on every mutation, so when both decode the file's list stands.
 	if raw, r := alarmFileRead(alarmPath, alarmFileCap); r >= 0 {
-		if fl, fok := decodeAlarms(raw); fok {
+		if fl, fok := decodeAlarms(raw, a.local); fok {
 			list, found = fl, true
 		} else {
 			vi.ConsoleLine(markerAFileBad)
@@ -347,13 +391,19 @@ func (a *app) applyPersistedAlarm() {
 	}
 	a.alarms = list
 	a.alarmSel = len(list) - 1
-	for _, al := range a.alarms {
+	for i, al := range a.alarms {
 		h, m, _ := parseHHMM(al.HHMM)
 		state := ""
-		if !al.Enabled {
+		if !al.Event.Off {
+			ensureCursor(&a.alarms[i].Event, a.now(), a.local)
+		} else {
 			state = " off"
 		}
-		vi.ConsoleLine(markerARestore + two(int64(h)) + ":" + two(int64(m)) + " " + alarmMode(al.Daily) + state)
+		clock := two(int64(h)) + ":" + two(int64(m))
+		if al.Event.Start.Date {
+			clock = "--:--"
+		}
+		vi.ConsoleLine(markerARestore + clock + " " + alarmMode(al.Event) + state)
 	}
 	a.syncAlarms()
 	a.armTimer()
@@ -373,6 +423,7 @@ func (a *app) applyPersistedAlarm() {
 		}
 	}
 	if firedOff {
+		a.syncAlarms()
 		a.persistAlarms()
 	}
 	a.dirty = true
