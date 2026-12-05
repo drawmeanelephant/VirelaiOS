@@ -82,7 +82,7 @@ at all, and `--stale` sorts those rows first.
 | Snapshots | GOSNAP.ELF |  #3308 | 2026-10-24 | appver 1 envelope — selection + field round-trip on the windowed face |
 | Assistant | GOASSIST.ELF |  #3145 | 2026-10-22 | romaji→kana composition in a text field |
 | Sheet | GOSHEET.ELF |  #2915 | 2026-10-21 | v2 — fill series, 32-step undo, column formats, blob v2 |
-| Reader | GOREADER.ELF |  #3244 | 2026-10-23 | shared appkit find overlay — GOREADER migrates |
+| Reader | GOREADER.ELF | #4106 | 2026-12-04 | Unicode extraction and copy from uniXXXX Type 3 glyph names |
 | Clock | GOCLOCK.ELF |  #3254 | 2026-10-23 | editable events — ical write-back |
 | Mines | GOMINE.ELF |  #2918 | 2026-10-21 | GOMINE best times (with GOSOL undo + stats) |
 | Solitaire | GOSOL.ELF |  #2918 | 2026-10-21 | undo-in-blob + stats + chime |
@@ -202,7 +202,7 @@ it does for the app table, and `--stale` prints all three tables.
 | outbox | lib | user/go/outbox | #2602 | 2026-10-18 | OUTBOX export lane — REQ intent → signed TagOutbox → host Downloads |
 | pcm | lib | user/go/pcm | #3178 | 2026-10-22 | extract user/go/pcm — the PCM library GOSOUND+GOREC consume |
 | pdf | lib | user/go/pdf | #2988 | 2026-10-22 | ADR 0040 A4 — baseline DCTDecode via decoder hook |
-| pdfwrite | lib | user/go/pdfwrite | #2976 | 2026-10-21 | shared zlib encoder, PNG encoder, GOPAINT PNG export |
+| pdfwrite | lib | user/go/pdfwrite | #4106 | 2026-12-04 | AddUnicodeTextPage bundled-face Type 3 text; reader contour/work admission |
 | printq | lib | user/go/printq | #3386 | 2026-10-24 | VHI1 print lane — print verbs ship PDFs through the glass |
 | prof | lib | user/go/prof | — | 2026-10-06 | use paired median budget and guard profile control |
 | rfb | lib | user/go/rfb | #1810 | 2026-09-27 | add transport-agnostic RFB wire codec |
