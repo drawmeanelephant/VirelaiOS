@@ -32,7 +32,7 @@ func (c *imapClient) capabilities() (map[string]bool, error) {
 		}
 		star, _ := formStr(toks[0])
 		verb, _ := formStr(toks[1])
-		if star != "*" || verb != "CAPABILITY" {
+		if star != "*" || !asciiEqualFold(verb, "CAPABILITY") {
 			continue
 		}
 		for _, t := range toks[2:] {
@@ -78,11 +78,17 @@ func (c *imapClient) uidStoreFlags(uid int, op, flag string) error {
 }
 
 func (c *imapClient) uidCopy(uid int, dest string) error {
+	if !imapStringSafe(dest) {
+		return protoErr("refuse mailbox", "")
+	}
 	_, err := c.commandOK("copy", "UID COPY "+itoa(int64(uid))+" "+quote(dest))
 	return err
 }
 
 func (c *imapClient) uidMove(uid int, dest string) error {
+	if !imapStringSafe(dest) {
+		return protoErr("refuse mailbox", "")
+	}
 	_, err := c.commandOK("move", "UID MOVE "+itoa(int64(uid))+" "+quote(dest))
 	return err
 }
@@ -97,6 +103,9 @@ func (c *imapClient) uidExpunge(uid int) error {
 // deadline; a server that answers NO/BAD instead of '+' is named through
 // the same refusal shape as every other tagged command.
 func (c *imapClient) appendMessage(box string, flags []string, msg []byte) error {
+	if !imapStringSafe(box) {
+		return protoErr("refuse mailbox", "")
+	}
 	cmd := "APPEND " + quote(box)
 	if len(flags) > 0 {
 		cmd += " (" + strings.Join(flags, " ") + ")"
@@ -109,19 +118,37 @@ func (c *imapClient) appendMessage(box string, flags []string, msg []byte) error
 		return err
 	}
 	c.conn.SetReadDeadline(c.now() + cmdWaitNs)
-	rec, err := c.readRecord()
-	if err != nil {
-		return err
-	}
-	toks, err := parseRecord(rec)
-	if err != nil {
-		return err
-	}
-	if len(toks) == 0 {
-		return protoErr("imap append empty continuation", "")
-	}
-	head, _ := formStr(toks[0])
-	if head != "+" {
+	untBytes := 0
+	for i := 0; i < maxUntagged; i++ {
+		rec, err := c.readRecord()
+		if err != nil {
+			return err
+		}
+		untBytes += len(rec)
+		if untBytes > untaggedBytesMax {
+			return protoErr("imap untagged aggregate", "")
+		}
+		toks, err := parseRecord(rec)
+		if err != nil {
+			return err
+		}
+		if len(toks) == 0 {
+			continue
+		}
+		head, _ := formStr(toks[0])
+		if head == "+" {
+			if _, err := c.conn.Write(append(append([]byte(nil), msg...), '\r', '\n')); err != nil {
+				return err
+			}
+			_, status, err := c.collect(tag)
+			if err != nil {
+				return err
+			}
+			if !imapStatusOK(status) {
+				return protoErr("imap append refused: ", status)
+			}
+			return nil
+		}
 		if head == tag && len(toks) > 1 {
 			status, _ := formStr(toks[1])
 			var rest []string
@@ -132,19 +159,11 @@ func (c *imapClient) appendMessage(box string, flags []string, msg []byte) error
 			}
 			return protoErr("imap append refused: ", status+" "+strings.Join(rest, " "))
 		}
-		return protoErr("imap append bad continuation", "")
+		if head != "*" {
+			return protoErr("imap append bad continuation", "")
+		}
 	}
-	if _, err := c.conn.Write(append(append([]byte(nil), msg...), '\r', '\n')); err != nil {
-		return err
-	}
-	_, status, err := c.collect(tag)
-	if err != nil {
-		return err
-	}
-	if !strings.HasPrefix(status, "OK") {
-		return protoErr("imap append refused: ", status)
-	}
-	return nil
+	return protoErr("imap append continuation flood", "")
 }
 
 // --- argv shape and validation ---------------------------------------------
@@ -175,11 +194,11 @@ func parseMsgSeqArgs(args []string) (mbox string, seq int, rest []string, ok boo
 // mailboxNameOK is the wire boundary for names the action verbs quote into
 // IMAP commands: one bounded line, never CRLF command injection.
 func mailboxNameOK(s string) bool {
-	return s != "" && len(s) <= 128 && !strings.ContainsAny(s, "\r\n")
+	return s != "" && len(s) <= 128 && imapStringSafe(s)
 }
 
-func refuseBadMailbox(name string) error {
-	return protoErr("refuse mailbox ", name)
+func refuseBadMailbox(_ string) error {
+	return protoErr("refuse mailbox", "")
 }
 
 // canonicalFlagOp validates '+seen'/'-flagged'-style input and returns the
@@ -273,10 +292,11 @@ func moveWithCaps(c *imapClient, caps map[string]bool, uid int, dest, verb strin
 func cacheInvalidateBoxes(boxes ...string) {
 	seen := map[string]bool{}
 	for _, box := range boxes {
-		if box == "" || seen[box] {
+		key := cacheBoxKey(box)
+		if box == "" || seen[key] {
 			continue
 		}
-		seen[box] = true
+		seen[key] = true
 		cacheInvalidateBox(box)
 	}
 }
@@ -428,7 +448,10 @@ func runAppend(cfg Config, box string, o options) error {
 		if from == "" {
 			return protoErr("append needs from (file or --from)", "")
 		}
-		msg = buildMessageWithAttachments(from, o.to, o.subject, o.body, atts)
+		msg, err = buildMessageWithAttachments(from, o.to, o.subject, o.body, atts)
+		if err != nil {
+			return err
+		}
 	}
 	if len(msg) > appendBytesMax {
 		return protoErr("refuse append too-large ", box)
@@ -542,7 +565,7 @@ func subjectWithPrefix(prefix, subject string) string {
 }
 
 func headerLineUnsafe(s string) bool {
-	return strings.ContainsAny(s, "\r\n")
+	return !headerValueSafe(s)
 }
 
 // threadingHeaders renders the reply/forward threading pair. A message
@@ -605,7 +628,10 @@ func sendActionMessage(cfg Config, to []string, subject, body string, extra []st
 	if from == "" {
 		return protoErr("send needs from (file or --from)", "")
 	}
-	msg := buildMessageWithHeaders(from, to, subject, body, nil, extra)
+	msg, err := buildMessageWithHeaders(from, to, subject, body, nil, extra)
+	if err != nil {
+		return err
+	}
 	return sendMessage(cfg, from, to, msg)
 }
 

@@ -403,6 +403,13 @@ func cacheGetBody(box string, seq int) (cachedBody, bool) {
 	return cachedBody{}, false
 }
 
+func cacheBoxKey(box string) string {
+	if asciiEqualFold(box, "INBOX") {
+		return "INBOX"
+	}
+	return box
+}
+
 // cacheInvalidateBox drops every remembered envelope and body for one
 // mailbox. Sequence-numbered memory cannot survive a mutation that may
 // renumber or append outside the fetched window, so the action verbs take
@@ -410,12 +417,12 @@ func cacheGetBody(box string, seq int) (cachedBody, bool) {
 // the post-mutation truth. The marker prints even when the cache held no
 // rows — after the call it is literally true that none remain.
 func cacheInvalidateBox(box string) {
-	box = field(box)
+	box = cacheBoxKey(field(box))
 	if b, ok := cacheH.ReadShare(cachePath("HDRS"), cacheFileMax); ok {
 		rows := parseHdrs(b)
 		kept := make([]cachedHdr, 0, len(rows))
 		for _, h := range rows {
-			if h.box != box {
+			if cacheBoxKey(h.box) != box {
 				kept = append(kept, h)
 			}
 		}
@@ -427,7 +434,7 @@ func cacheInvalidateBox(box string) {
 		recs := parseBodies(b)
 		kept := make([]cachedBody, 0, len(recs))
 		for _, r := range recs {
-			if r.box != box {
+			if cacheBoxKey(r.box) != box {
 				kept = append(kept, r)
 			}
 		}

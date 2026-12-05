@@ -52,7 +52,7 @@
 #
 # Runs m1-m3 (M208b #3823) are the compose + attachment legs, K=3: the
 # window's 'c' compose pane types To/Subject/Body through real chords
-# and Ctrl-S submits over SMTP+TLS to the fixture (RCPT TO:<bob>), then
+# and Ctrl-S submits over SMTP+TLS to the fixture (RCPT TO:<Postmaster>), then
 # `fetch Attach` saves the box's three fixture attachments under
 # /host/MAIL/ and `open` routes them through APPS.TXT's opens= contract
 # — invite.ics execs GOCLOCK.ELF (headless import, the merge markers),
@@ -1324,7 +1324,7 @@ PY
 # Each leg boots the seat, opens the window, and types a whole message
 # through the compose pane: 'c' opens it, the To/Subject/Body fields
 # fill in order (Tab walks the ring), Ctrl-S submits through the same
-# runSend path the verb drives — the fixture's RCPT TO:<bob> is the
+# runSend path the verb drives — the fixture's RCPT TO:<Postmaster> is the
 # wire receipt. 'q' then quits the window so the console is free again.
 # script3 runs the four attachment legs in order: fetch Attach saves
 # the three fixture parts under /host/MAIL (base64-decoded), `open`
@@ -1416,7 +1416,7 @@ vgate_run m1 -- \
     --net-tcp-respond 10.0.0.2:465:relay --net-tcp-respond-relay 127.0.0.1:26465 \
     --script '$RUN_DIR/script-m.txt' \
     --script2 '$RUN_DIR/script2-m.txt' --script2-after 'gotabwm: mode live' \
-    --input-chords 'c,b,o,b,tab,g,a,t,e,space,s,y,n,c,tab,g,a,t,e,space,m,a,i,l,ctrl-s,q' \
+    --input-chords 'c,P,o,s,t,m,a,s,t,e,r,tab,g,a,t,e,space,s,y,n,c,tab,g,a,t,e,space,m,a,i,l,ctrl-s,q' \
     --input-chords-after 'gomail: window' \
     --script3 '$RUN_DIR/script3-m.txt' --script3-after 'gomail: closed' \
     --script-expect 'gomail: refuse open payload.bin application/octet-stream' --script-expect-tail 30 --timeout 300
@@ -1429,7 +1429,7 @@ vgate_assert m1 serial-contains 'gomail: window'
 vgate_assert m1 serial-contains 'gomail: compose'
 vgate_assert m1 serial-contains 'gomail: smtp ready'
 vgate_assert m1 serial-contains 'gomail: mail gate@fixture.local'
-vgate_assert m1 serial-contains 'gomail: rcpt bob'
+vgate_assert m1 serial-contains 'gomail: rcpt Postmaster'
 vgate_assert m1 serial-contains 'gomail: sent bytes='
 vgate_assert m1 serial-contains 'gomail: compose sent'
 # The fetch proved the Attach box and saved all three parts.
@@ -1469,7 +1469,7 @@ ineed = ["c9 tls ok", 'c9 rx a3 SELECT "Attach"',
          "c9 rx a4 FETCH 1:3 (ENVELOPE)", "c9 rx a5 FETCH 1 (BODYSTRUCTURE)",
          "c9 rx a6 FETCH 1 (BODY[1])", "c9 rx a7 FETCH 1 (BODY[2])",
          "FETCH 2 (BODY[2])", "FETCH 3 (BODY[2])"]
-sneed = ["c4 tls ok", "c4 rx RCPT TO:<bob>", "c4 rx DATA",
+sneed = ["c4 tls ok", "c4 rx RCPT TO:<Postmaster>", "c4 rx DATA",
          "c4 rx Subject: gate sync", "c4 rx gate mail", "c4 rx QUIT"]
 missing = [n for n in ineed if n not in ilog]
 missing += [n for n in sneed if n not in slog]
@@ -1486,14 +1486,14 @@ vgate_run m2 -- \
     --net-tcp-respond 10.0.0.2:465:relay --net-tcp-respond-relay 127.0.0.1:26465 \
     --script '$RUN_DIR/script-m.txt' \
     --script2 '$RUN_DIR/script2-m.txt' --script2-after 'gotabwm: mode live' \
-    --input-chords 'c,b,o,b,tab,g,a,t,e,space,s,y,n,c,tab,g,a,t,e,space,m,a,i,l,ctrl-s,q' \
+    --input-chords 'c,P,o,s,t,m,a,s,t,e,r,tab,g,a,t,e,space,s,y,n,c,tab,g,a,t,e,space,m,a,i,l,ctrl-s,q' \
     --input-chords-after 'gomail: window' \
     --script3 '$RUN_DIR/script3-m.txt' --script3-after 'gomail: closed' \
     --script-expect 'gomail: refuse open payload.bin application/octet-stream' --script-expect-tail 30 --timeout 300
 
 vgate_assert m2 serial-contains 'gomail: window'
 vgate_assert m2 serial-contains 'gomail: compose'
-vgate_assert m2 serial-contains 'gomail: rcpt bob'
+vgate_assert m2 serial-contains 'gomail: rcpt Postmaster'
 vgate_assert m2 serial-contains 'gomail: sent bytes='
 vgate_assert m2 serial-contains 'gomail: select Attach exists=3'
 vgate_assert m2 serial-contains 'gomail: saved /host/MAIL/invite.ics'
@@ -1513,7 +1513,7 @@ import os, sys
 ilog = open(os.path.join(os.environ["RUN_DIR"], "maild-26993.log")).read()
 slog = open(os.path.join(os.environ["RUN_DIR"], "maild-26465.log")).read()
 ineed = ["c10 tls ok", 'c10 rx a3 SELECT "Attach"', "FETCH 3 (BODY[2])"]
-sneed = ["c5 tls ok", "c5 rx RCPT TO:<bob>"]
+sneed = ["c5 tls ok", "c5 rx RCPT TO:<Postmaster>"]
 missing = [n for n in ineed if n not in ilog]
 missing += [n for n in sneed if n not in slog]
 if missing:
@@ -1528,14 +1528,14 @@ vgate_run m3 -- \
     --net-tcp-respond 10.0.0.2:465:relay --net-tcp-respond-relay 127.0.0.1:26465 \
     --script '$RUN_DIR/script-m.txt' \
     --script2 '$RUN_DIR/script2-m.txt' --script2-after 'gotabwm: mode live' \
-    --input-chords 'c,b,o,b,tab,g,a,t,e,space,s,y,n,c,tab,g,a,t,e,space,m,a,i,l,ctrl-s,q' \
+    --input-chords 'c,P,o,s,t,m,a,s,t,e,r,tab,g,a,t,e,space,s,y,n,c,tab,g,a,t,e,space,m,a,i,l,ctrl-s,q' \
     --input-chords-after 'gomail: window' \
     --script3 '$RUN_DIR/script3-m.txt' --script3-after 'gomail: closed' \
     --script-expect 'gomail: refuse open payload.bin application/octet-stream' --script-expect-tail 30 --timeout 300
 
 vgate_assert m3 serial-contains 'gomail: window'
 vgate_assert m3 serial-contains 'gomail: compose'
-vgate_assert m3 serial-contains 'gomail: rcpt bob'
+vgate_assert m3 serial-contains 'gomail: rcpt Postmaster'
 vgate_assert m3 serial-contains 'gomail: sent bytes='
 vgate_assert m3 serial-contains 'gomail: select Attach exists=3'
 vgate_assert m3 serial-contains 'gomail: saved /host/MAIL/invite.ics'
@@ -1555,7 +1555,7 @@ import os, sys
 ilog = open(os.path.join(os.environ["RUN_DIR"], "maild-26993.log")).read()
 slog = open(os.path.join(os.environ["RUN_DIR"], "maild-26465.log")).read()
 ineed = ["c11 tls ok", 'c11 rx a3 SELECT "Attach"', "FETCH 3 (BODY[2])"]
-sneed = ["c6 tls ok", "c6 rx RCPT TO:<bob>"]
+sneed = ["c6 tls ok", "c6 rx RCPT TO:<Postmaster>"]
 missing = [n for n in ineed if n not in ilog]
 missing += [n for n in sneed if n not in slog]
 if missing:
@@ -1588,7 +1588,7 @@ fg
 fg
 fg
 fg
-exec GOMAIL.ELF --tls forward INBOX 1 --to=bob --body gate-forward &
+exec GOMAIL.ELF --tls forward INBOX 1 --to=Postmaster --body gate-forward &
 fg
 fg
 fg
@@ -1607,15 +1607,15 @@ vgate_run a1 -- \
     --net '$RUN_DIR/cap-a1.bin' --net-arp-respond 10.0.0.2 \
     --net-tcp-respond 10.0.0.2:993:relay --net-tcp-respond-relay 127.0.0.1:26993 \
     --net-tcp-respond 10.0.0.2:465:relay --net-tcp-respond-relay 127.0.0.1:26465 \
-    --script '$RUN_DIR/script-a1.txt' --script-expect 'gomail: forward 1 to=bob' --timeout 300
+    --script '$RUN_DIR/script-a1.txt' --script-expect 'gomail: forward 1 to=Postmaster' --timeout 300
 
 vgate_assert a1 serial-contains 'gomail: select INBOX exists=3'
 vgate_assert a1 serial-contains 'gomail: reply-all 1 to=alice@fixture.local,carol@fixture.local'
 vgate_assert a1 serial-contains 'gomail: rcpt alice@fixture.local'
 vgate_assert a1 serial-contains 'gomail: rcpt carol@fixture.local'
 vgate_assert a1 serial-contains 'gomail: sent bytes='
-vgate_assert a1 serial-contains 'gomail: forward 1 to=bob'
-vgate_assert a1 serial-contains 'gomail: rcpt bob'
+vgate_assert a1 serial-contains 'gomail: forward 1 to=Postmaster'
+vgate_assert a1 serial-contains 'gomail: rcpt Postmaster'
 vgate_assert a1 serial-absent 'gomail: error'
 vgate_assert a1 serial-absent 'gomail: refuse'
 vgate_assert a1 serial-absent '[EXC] parking:'
@@ -1632,7 +1632,7 @@ sneed = ["c7 tls ok", "c7 rx RCPT TO:<alice@fixture.local>", "c7 rx RCPT TO:<car
          "c7 rx Subject: Re: gate hello", "c7 rx In-Reply-To: <m1@fixture.local>",
          "c7 rx References: <m1@fixture.local>", "c7 rx gate-reply",
          "c7 rx > line one of the gate body",
-         "c8 tls ok", "c8 rx RCPT TO:<bob>", "c8 rx Subject: Fwd: gate hello",
+         "c8 tls ok", "c8 rx RCPT TO:<Postmaster>", "c8 rx Subject: Fwd: gate hello",
          "c8 rx In-Reply-To: <m1@fixture.local>", "c8 rx --- forwarded message ---",
          "c8 rx > line one of the gate body"]
 missing = [n for n in ineed if n not in ilog]

@@ -130,7 +130,7 @@ func (p *parser) parseAtom() (form, error) {
 		return nil, errBadForm
 	}
 	s := string(p.b[start:p.i])
-	if s == "NIL" {
+	if upperASCII(s) == "NIL" {
 		return nil, nil
 	}
 	return s, nil
@@ -208,3 +208,15 @@ func lowerASCII(s string) string {
 	}
 	return string(b)
 }
+
+func upperASCII(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 'a' && c <= 'z' {
+			b[i] = c - 32
+		}
+	}
+	return string(b)
+}
+
+func asciiEqualFold(a, b string) bool { return lowerASCII(a) == lowerASCII(b) }

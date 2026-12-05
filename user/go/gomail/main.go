@@ -817,6 +817,9 @@ func runSearch(q string) error {
 // The marker order is the send path's own: the recipients print ahead of
 // the wire attempt, 'sent bytes=' only after the server accepts DATA.
 func sendMessage(cfg Config, from string, to []string, msg []byte) error {
+	if err := validateEnvelope(from, to); err != nil {
+		return err
+	}
 	if err := cfg.resolvePass(); err != nil {
 		return err
 	}
@@ -867,6 +870,9 @@ func runSend(cfg Config, o options) error {
 	if from == "" {
 		return protoErr("send needs from (file or --from)", "")
 	}
-	msg := buildMessageWithAttachments(from, o.to, o.subject, body, atts)
+	msg, err := buildMessageWithAttachments(from, o.to, o.subject, body, atts)
+	if err != nil {
+		return err
+	}
 	return sendMessage(cfg, from, o.to, msg)
 }

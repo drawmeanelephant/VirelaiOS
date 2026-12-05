@@ -246,3 +246,67 @@ func TestLiteralTail(t *testing.T) {
 		t.Fatal("literalTail accepted empty digits")
 	}
 }
+
+func TestEnvelopeRejectsHostileAddress(t *testing.T) {
+	evil := "alice@fixture.local>\r\nRCPT TO:<attacker@fixture.local"
+	env := "\"Wed\" \"gate hello\" ((\"Alice\" NIL {" + itoa(int64(len(evil))) + "}\r\n" + evil +
+		" \"fixture.local\")) NIL NIL NIL NIL NIL NIL \"<m1@fixture>\""
+	script := "* 1 FETCH (ENVELOPE (" + env + "))\r\na1 OK Fetch completed\r\n"
+	c, _ := newScriptedIMAP(script)
+	if _, err := c.envelopes(1, 1); err == nil || !strings.Contains(err.Error(), "envelope address") {
+		t.Fatalf("hostile envelope err=%v, want named address refusal", err)
+	}
+}
+
+func TestIMAPFixedAtomsCaseInsensitive(t *testing.T) {
+	script := "* ok fixture ready\r\n" +
+		"a1 ok Login completed\r\n" +
+		"* list (\\HasNoChildren) \"/\" \"InBoX\"\r\n" +
+		"a2 ok List completed\r\n" +
+		"* 3 exists\r\n" +
+		"a3 ok Select completed\r\n" +
+		"* 1 fetch (envelope (\"Wed\" \"lower atoms\" nil nil nil nil nil nil nil nil))\r\n" +
+		"a4 ok Fetch completed\r\n"
+	c, _ := newScriptedIMAP(script)
+	if err := c.greeting(); err != nil {
+		t.Fatalf("lower-case greeting: %v", err)
+	}
+	if err := c.login("gate", "gate-pass"); err != nil {
+		t.Fatalf("lower-case tagged login status: %v", err)
+	}
+	boxes, err := c.list()
+	if err != nil || len(boxes) != 1 || boxes[0] != "InBoX" {
+		t.Fatalf("lower-case LIST boxes=%v err=%v", boxes, err)
+	}
+	exists, err := c.selectBox("InBoX")
+	if err != nil || exists != 3 {
+		t.Fatalf("lower-case EXISTS exists=%d err=%v", exists, err)
+	}
+	hdrs, err := c.envelopes(1, 1)
+	if err != nil || len(hdrs) != 1 || hdrs[0].Subject != "lower atoms" {
+		t.Fatalf("lower-case FETCH/ENVELOPE hdrs=%+v err=%v", hdrs, err)
+	}
+}
+
+func TestIMAPRejectsUnsafeCommandStrings(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		run  func(*imapClient) error
+	}{
+		{"login-user", func(c *imapClient) error { return c.login("gate\r\na9 NOOP", "x") }},
+		{"login-pass", func(c *imapClient) error { return c.login("gate", "x\na9 NOOP") }},
+		{"select", func(c *imapClient) error { _, err := c.selectBox("INBOX\r\na9 NOOP"); return err }},
+		{"copy-dest", func(c *imapClient) error { return c.uidCopy(1, "Sent\r\na9 NOOP") }},
+		{"move-dest", func(c *imapClient) error { return c.uidMove(1, "Trash\x01") }},
+		{"append-box", func(c *imapClient) error { return c.appendMessage("Drafts\r\na9 NOOP", nil, []byte("x")) }},
+	} {
+		c, fc := newScriptedIMAP("")
+		err := tc.run(c)
+		if err == nil || !strings.Contains(err.Error(), "refuse") {
+			t.Fatalf("%s err=%v, want named refusal", tc.name, err)
+		}
+		if w := allWrites(fc); w != "" {
+			t.Fatalf("%s wrote bytes before validation: %q", tc.name, w)
+		}
+	}
+}

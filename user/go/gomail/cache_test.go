@@ -233,3 +233,30 @@ func TestOfflineOr(t *testing.T) {
 		t.Fatalf("refusal passed err=%v ran=%v", err, ran)
 	}
 }
+
+func TestCacheInvalidateINBOXCaseInsensitiveOnly(t *testing.T) {
+	f := swapCache(t)
+	f.put("HDRS", "INBOX\t1\tAlice\tgate hello\tWed\nLists\t7\tdana@fixture.local\tweekly\tWed\n")
+	f.put("BODIES", "@INBOX\t1\t1\ttext/plain\t4\nbody\n@Lists\t7\t1\ttext/plain\t4\nlist\n")
+	cacheInvalidateBox("inbox")
+	if rows := cacheHdrsFor("INBOX"); len(rows) != 0 {
+		t.Fatalf("INBOX headers survived lower-case invalidation %+v", rows)
+	}
+	if _, ok := cacheGetBody("INBOX", 1); ok {
+		t.Fatal("INBOX body survived lower-case invalidation")
+	}
+	if rows := cacheHdrsFor("Lists"); len(rows) != 1 {
+		t.Fatalf("unrelated Lists headers dropped %+v", rows)
+	}
+	if _, ok := cacheGetBody("Lists", 7); !ok {
+		t.Fatal("unrelated Lists body dropped")
+	}
+
+	cacheInvalidateBox("lists")
+	if rows := cacheHdrsFor("Lists"); len(rows) != 1 {
+		t.Fatalf("case-variant non-INBOX name dropped Lists %+v", rows)
+	}
+	if _, ok := cacheGetBody("Lists", 7); !ok {
+		t.Fatal("case-variant non-INBOX name dropped Lists body")
+	}
+}

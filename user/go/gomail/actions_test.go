@@ -247,8 +247,12 @@ func TestLoadComposableAndReplyAllComposition(t *testing.T) {
 		t.Fatalf("threadingHeaders: %v", err)
 	}
 	body := composeReplyBody("thanks", h, mime, data)
-	msg := string(buildMessageWithHeaders("gate@fixture.local", to,
-		subjectWithPrefix("Re:", h.Subject), body, nil, extra))
+	msgb, err := buildMessageWithHeaders("gate@fixture.local", to,
+		subjectWithPrefix("Re:", h.Subject), body, nil, extra)
+	if err != nil {
+		t.Fatalf("build reply: %v", err)
+	}
+	msg := string(msgb)
 	for _, want := range []string{
 		"Subject: Re: gate hello\r\n",
 		"In-Reply-To: <m1@fixture>\r\n",
@@ -279,8 +283,11 @@ func TestReplyAllSMTPWire(t *testing.T) {
 	if err != nil {
 		t.Fatalf("threadingHeaders: %v", err)
 	}
-	msg := buildMessageWithHeaders("gate@fixture.local", to, subjectWithPrefix("Re:", h.Subject),
+	msg, err := buildMessageWithHeaders("gate@fixture.local", to, subjectWithPrefix("Re:", h.Subject),
 		composeReplyBody("thanks", h, "text/plain", []byte("original body")), nil, extra)
+	if err != nil {
+		t.Fatalf("build reply smtp: %v", err)
+	}
 	script := "220 ready\r\n250 ehlo\r\n235 auth\r\n250 sender\r\n" +
 		"250 rcpt one\r\n250 rcpt two\r\n354 data\r\n250 queued\r\n221 bye\r\n"
 	fc := &fakeConn{reads: []byte(script)}
@@ -313,8 +320,12 @@ func TestForwardComposition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("threadingHeaders: %v", err)
 	}
-	msg := string(buildMessageWithHeaders("gate@fixture.local", []string{"bob"},
-		subjectWithPrefix("Fwd:", h.Subject), composeForwardBody("fyi", h, "text/plain", []byte("original body")), nil, extra))
+	msgb, err := buildMessageWithHeaders("gate@fixture.local", []string{"bob@fixture.local"},
+		subjectWithPrefix("Fwd:", h.Subject), composeForwardBody("fyi", h, "text/plain", []byte("original body")), nil, extra)
+	if err != nil {
+		t.Fatalf("build forward: %v", err)
+	}
+	msg := string(msgb)
 	for _, want := range []string{
 		"Subject: Fwd: gate hello\r\n", "In-Reply-To: <m1@fixture>\r\n",
 		"References: <m1@fixture>\r\n", "fyi\r\n\r\n--- forwarded message ---\r\n",
@@ -332,11 +343,11 @@ func TestForwardComposition(t *testing.T) {
 	if err := smtp.hello("gate", "gate-pass"); err != nil {
 		t.Fatalf("forward smtp hello: %v", err)
 	}
-	if err := smtp.submit("gate@fixture.local", []string{"bob"}, []byte(msg)); err != nil {
+	if err := smtp.submit("gate@fixture.local", []string{"bob@fixture.local"}, []byte(msg)); err != nil {
 		t.Fatalf("forward smtp submit: %v", err)
 	}
 	w := allWrites(fc)
-	if !strings.Contains(w, "RCPT TO:<bob>\r\n") ||
+	if !strings.Contains(w, "RCPT TO:<bob@fixture.local>\r\n") ||
 		!strings.Contains(w, "Subject: Fwd: gate hello\r\n") ||
 		!strings.Contains(w, "In-Reply-To: <m1@fixture>\r\n") {
 		t.Fatalf("forward smtp wire %q", w)
@@ -400,5 +411,70 @@ func TestParseActionArgs(t *testing.T) {
 	mbox, seq, rest, ok = parseMsgSeqArgs([]string{"2", "Sent"})
 	if !ok || mbox != "" || seq != 2 || len(rest) != 1 {
 		t.Fatalf("parseMsgSeqArgs remembered %q %d %v %v", mbox, seq, rest, ok)
+	}
+}
+
+func TestAppendContinuationToleratesUntagged(t *testing.T) {
+	msg := []byte("From: gate@fixture.local\r\n\r\nhello\r\n")
+	script := "* 2 EXISTS\r\n* 1 RECENT\r\n+ Ready for literal data\r\na1 OK Append completed\r\n"
+	c, fc := newScriptedIMAP(script)
+	if err := c.appendMessage("Drafts", []string{"\\Draft"}, msg); err != nil {
+		t.Fatalf("append with legal untagged data: %v", err)
+	}
+	want := "a1 APPEND \"Drafts\" (\\Draft) {" + itoa(int64(len(msg))) + "}\r\n" + string(msg) + "\r\n"
+	if allWrites(fc) != want {
+		t.Fatalf("append write\n%q\nwant\n%q", allWrites(fc), want)
+	}
+}
+
+func TestCapabilityAndUIDFixedStringsCaseInsensitive(t *testing.T) {
+	script := "* OK fixture ready\r\n" +
+		"a1 OK Login completed\r\n" +
+		"* 3 EXISTS\r\n" +
+		"a2 OK [READ-WRITE] Select completed\r\n" +
+		"* capability imap4rev1 uidplus move\r\n" +
+		"a3 OK Capability completed\r\n" +
+		"* 1 FETCH (uid 101)\r\n" +
+		"a4 OK Fetch completed\r\n"
+	c, _ := newScriptedIMAP(script)
+	if err := c.greeting(); err != nil {
+		t.Fatalf("greeting: %v", err)
+	}
+	if err := c.login("gate", "gate-pass"); err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	if _, err := c.selectBox("INBOX"); err != nil {
+		t.Fatalf("select: %v", err)
+	}
+	caps, err := c.capabilities()
+	if err != nil {
+		t.Fatalf("lower-case capability row: %v", err)
+	}
+	if !caps["move"] || !caps["uidplus"] {
+		t.Fatalf("caps %+v", caps)
+	}
+	uid, err := c.uidForSeq(1)
+	if err != nil || uid != 101 {
+		t.Fatalf("lower-case uid item uid=%d err=%v", uid, err)
+	}
+}
+
+func TestServerDerivedSubjectCannotSplitOutgoingHeaders(t *testing.T) {
+	h := Header{
+		FromAddr: "alice@fixture.local", Subject: "gate hello\r\nX-Injected: yes",
+		MessageID: "<m1@fixture.local>",
+	}
+	extra, err := threadingHeaders(h, "reply")
+	if err != nil {
+		t.Fatalf("threadingHeaders: %v", err)
+	}
+	_, err = buildMessageWithHeaders("gate@fixture.local", []string{"alice@fixture.local"},
+		subjectWithPrefix("Re:", h.Subject), "body", nil, extra)
+	if err == nil || !strings.Contains(err.Error(), "subject header") {
+		t.Fatalf("hostile subject err=%v, want named header refusal", err)
+	}
+
+	if _, err := threadingHeaders(Header{MessageID: "<m1@fixture>\x7f"}, "reply"); err == nil {
+		t.Fatal("control byte in Message-ID accepted")
 	}
 }

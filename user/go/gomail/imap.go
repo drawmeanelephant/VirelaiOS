@@ -225,6 +225,13 @@ func (c *imapClient) command(cmd string) (unt [][]form, status string, err error
 	return c.collect(tag)
 }
 
+func imapStatusOK(status string) bool {
+	if i := strings.IndexByte(status, ' '); i >= 0 {
+		status = status[:i]
+	}
+	return asciiEqualFold(status, "OK")
+}
+
 // commandOK runs a command that must end tagged-OK; the failure string
 // carries the server's own refusal text.
 func (c *imapClient) commandOK(verb, cmd string) ([]form, error) {
@@ -232,7 +239,7 @@ func (c *imapClient) commandOK(verb, cmd string) ([]form, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !strings.HasPrefix(status, "OK") {
+	if !imapStatusOK(status) {
 		return nil, protoErr("imap "+verb+" refused: ", status)
 	}
 	// Flatten: callers want the row records, one []form each.
@@ -265,12 +272,21 @@ func (c *imapClient) greeting() error {
 	if star != "*" {
 		return protoErr("imap bad greeting", "")
 	}
-	switch kind {
-	case "OK", "PREAUTH":
+	switch {
+	case asciiEqualFold(kind, "OK"), asciiEqualFold(kind, "PREAUTH"):
 		return nil
 	default:
 		return protoErr("imap greeting refused", "")
 	}
+}
+
+func imapStringSafe(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 // quote renders an IMAP quoted string (escape \ and ").
@@ -291,6 +307,9 @@ func (c *imapClient) login(user, pass string) error {
 	if user == "" {
 		return protoErr("imap login refused: no user", "")
 	}
+	if !imapStringSafe(user) || !imapStringSafe(pass) {
+		return protoErr("refuse login string", "")
+	}
 	_, err := c.commandOK("login", "LOGIN "+quote(user)+" "+quote(pass))
 	return err
 }
@@ -309,7 +328,7 @@ func (c *imapClient) list() ([]string, error) {
 		}
 		star, _ := formStr(toks[0])
 		verb, _ := formStr(toks[1])
-		if star != "*" || verb != "LIST" {
+		if star != "*" || !asciiEqualFold(verb, "LIST") {
 			continue
 		}
 		// The name is the last token — quoted, literal, or atom.
@@ -324,6 +343,9 @@ func (c *imapClient) list() ([]string, error) {
 
 // selectBox SELECTs mbox and returns the EXISTS count.
 func (c *imapClient) selectBox(mbox string) (int, error) {
+	if !imapStringSafe(mbox) {
+		return 0, protoErr("refuse mailbox", "")
+	}
 	unt, err := c.commandOK("select", "SELECT "+quote(mbox))
 	if err != nil {
 		return 0, err
@@ -337,7 +359,7 @@ func (c *imapClient) selectBox(mbox string) (int, error) {
 		star, _ := formStr(toks[0])
 		num, _ := formStr(toks[1])
 		kind, _ := formStr(toks[2])
-		if star == "*" && kind == "EXISTS" {
+		if star == "*" && asciiEqualFold(kind, "EXISTS") {
 			if n, ok := parseUint(num); ok {
 				exists = int(n)
 			}
@@ -364,7 +386,7 @@ func (c *imapClient) fetchItems(set, items string) ([]form, error) {
 		}
 		star, _ := formStr(toks[0])
 		verb, _ := formStr(toks[2])
-		if star != "*" || verb != "FETCH" {
+		if star != "*" || !asciiEqualFold(verb, "FETCH") {
 			continue
 		}
 		out = append(out, toks)
@@ -386,7 +408,7 @@ func fetchPairs(toks []form) (seq int, pairs map[string]form, ok bool) {
 		if !ok {
 			continue
 		}
-		pairs[k] = l[i+1]
+		pairs[upperASCII(k)] = l[i+1]
 	}
 	return int(n), pairs, true
 }
@@ -439,6 +461,20 @@ func addrList(f form) []string {
 	return out
 }
 
+func headerAddressesOK(h Header) bool {
+	if h.FromAddr != "" && !smtpAddressOK(h.FromAddr) {
+		return false
+	}
+	for _, addrs := range [][]string{h.ReplyTo, h.To, h.Cc} {
+		for _, addr := range addrs {
+			if !smtpAddressOK(addr) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // envelopes fetches ENVELOPE rows for seq lo..hi (bounded by the caller).
 func (c *imapClient) envelopes(lo, hi int) ([]Header, error) {
 	rows, err := c.fetchItems(itoa(int64(lo))+":"+itoa(int64(hi)), "ENVELOPE")
@@ -475,6 +511,9 @@ func (c *imapClient) envelopes(lo, hi int) ([]Header, error) {
 		}
 		if len(env) > 9 {
 			h.MessageID = formStrOr(env[9], "")
+		}
+		if !headerAddressesOK(h) {
+			return nil, protoErr("refuse envelope address", "")
 		}
 		out = append(out, h)
 	}
