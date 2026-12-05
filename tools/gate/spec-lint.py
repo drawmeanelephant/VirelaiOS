@@ -62,6 +62,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import posixpath
 import re
 import subprocess
 import sys
@@ -96,7 +97,8 @@ SETUP_PHASE_END = 10**9
 PEER_WATCH_SHA256 = "548c1f8dedd2136e6c840a7f7f91a3b72b6507b34f88ea15d2ea3cf4ab6d9343"
 
 LISTENER_CUE_RE = re.compile(r"\.bind\s*\(|HTTPServer|TCPServer|create_server")
-PORT_RE = re.compile(r"^[0-9]{1,5}$")
+PORT_RE = re.compile(r"^[0-9]+$")
+SIGNED_UINT16_RE = re.compile(r"^([+-]?)([0-9]+)$")
 UNKNOWN = object()
 PYTHON_AST_VERSION_DEFAULTS = {
     ("Import", "is_lazy"): 0,
@@ -126,6 +128,9 @@ class Heredoc:
     prefix: str = ""
     payload_path: str = None
     prefix_opaque: str = None
+    delimiter: str = ""
+    delimiter_bare: bool = False
+    strip_tabs: bool = False
 
 
 @dataclass(frozen=True)
@@ -138,9 +143,26 @@ class ShellToken:
 
 
 @dataclass(frozen=True)
+class ShellRedirection:
+    operator: str
+    target: str
+    dynamic: bool
+    line: int
+
+
+@dataclass(frozen=True)
 class ShellCommand:
     words: tuple
     line: int
+    separators: tuple = ()
+    redirections: tuple = ()
+    background: bool = False
+    subshell: bool = False
+    pipeline: bool = False
+    conditional: bool = False
+    control: bool = False
+    assignment_prefix: bool = False
+    parent_simple: bool = False
 
 
 @dataclass(frozen=True)
@@ -217,11 +239,47 @@ class ArgvPart:
     dynamic: bool = False
 
 
+@dataclass(frozen=True)
+class HostPathRef:
+    """Lexically normalized host path in the scanner's execution model.
+
+    `root` is the harness cwd (the repository root), `run` is the symbolic
+    per-gate RUN_DIR, and `repo` is a committed repository file resolved
+    through the real filesystem (including symlink resolution). `abs` paths
+    outside the repo are identities only; they are never trusted content.
+    """
+    base: str
+    path: str
+
+    @property
+    def key(self):
+        return self.base + ":" + self.path
+
+
 @dataclass
 class SpecScan:
     usages: list
     leases: set
     opacities: list = None
+
+
+def swift_uint16_value(text):
+    """Value accepted by Swift's UInt16(String) decimal initializer.
+
+    Observed VMRunner behavior accepts ASCII digits with one optional leading
+    plus (and accepts negative zero), rejects whitespace and non-ASCII digits,
+    and range-checks the mathematical value after arbitrary leading zeroes.
+    """
+    if not isinstance(text, str):
+        return None
+    match = SIGNED_UINT16_RE.match(text)
+    if not match:
+        return None
+    sign, digits = match.groups()
+    value = int(digits)
+    if sign == "-":
+        value = -value
+    return value if 0 <= value <= 65535 else None
 
 
 def fixed_port(value):
@@ -230,25 +288,32 @@ def fixed_port(value):
         return None
     if isinstance(value, int):
         port = value
-    elif isinstance(value, str) and PORT_RE.match(value):
-        port = int(value)
+    elif isinstance(value, str):
+        port = swift_uint16_value(value)
+        if port is None:
+            return None
     else:
         return None
     return port if 1 <= port <= 65535 else None
 
 
-def uint16_field(text):
-    if not isinstance(text, str) or not PORT_RE.match(text):
+def lease_port(value):
+    """The digits-only grammar enforced by vgate_lease in vgate.sh."""
+    if not isinstance(value, str) or not PORT_RE.match(value):
         return None
-    value = int(text)
-    return value if 0 <= value <= 65535 else None
+    port = int(value)
+    return port if 1 <= port <= 65535 else None
+
+
+def uint16_field(text):
+    return swift_uint16_value(text)
 
 
 def host_token_port(token, source):
     """Parse the numeric port from a console or relay host token."""
     if not isinstance(token, str):
         return None
-    parts = token.strip().split(":")
+    parts = token.split(":")
     if source == SOURCE_RELAY:
         if len(parts) < 2:
             return None
@@ -546,86 +611,120 @@ def shell_tokenize(text, line_no, spec):
     return tokens
 
 def shell_commands(logical, spec):
+    """Split shell into simple-command surface plus conservative structure.
+
+    The positive DSL subset is a direct parent-shell simple command. Shell has
+    the opposite default: separators, subshells, pipelines, conditionals,
+    redirection, wrappers, and control flow all change whether a function call
+    mutates the harness arrays or merely executes in a child/conditional
+    context. This parser therefore keeps structural facts on every command and
+    deliberately over-approximates within a logical line: if a line contains a
+    shell control operator, no command on that line is positive-simple.
+    """
     commands = []
-    separators = {";", "&", "&&", "|", "||", "(", ")"}
-    redirections = {"<", ">", "<<", ">>", "<<<", "<&", ">&", ">|", "<>"}
-    condition_starters = {"if", "elif", "while", "until"}
-    compound_openers = {"for", "select", "case"}
-    delimiters = {"then", "do", "else", "fi", "done", "esac"}
-    control_stack = []
+    separator_names = {";", "&", "&&", "|", "||", "(", ")"}
+    redirection_names = {"<", ">", "<<", ">>", "<<<", "<&", ">&", ">|", "<>"}
+    control_openers = {"if", "while", "until", "for", "select", "case"}
+    control_closers = {"fi", "done", "esac"}
+    control_words = control_openers | control_closers | {
+        "then", "do", "else", "elif", "in", "{", "}", "!",
+    }
+    control_depth = 0
+    group_depth = 0
+    mismatched_close = False
     last_line = 1
 
     def malformed(line_no, reason):
         token = ShellToken("__malformed_shell_control__" + reason, False, False)
-        commands.append(ShellCommand((token,), line_no))
+        commands.append(ShellCommand((token,), line_no, control=True))
 
     for line_no, line in logical:
         last_line = line_no
         tokens = shell_tokenize(line, line_no, spec)
+        segments = []
         current = []
-        expect_command = True
+        separators = []
+        line_marks = []
 
         def emit():
             nonlocal current
             if current:
-                commands.append(ShellCommand(tuple(current), line_no))
+                segments.append(current)
                 current = []
 
         for token in tokens:
-            if token.operator:
-                if token.text in separators:
-                    emit()
-                    expect_command = True
-                elif token.text in redirections:
-                    current.append(token)
-                else:
-                    current.append(token)
-                continue
-
-            text = token.text
-            if text in delimiters:
+            if token.operator and token.text in separator_names:
+                separators.append(token.text)
                 emit()
-                if text == "fi":
-                    if control_stack and control_stack[-1] == "if":
-                        control_stack.pop()
-                    else:
-                        malformed(line_no, "-fi")
-                elif text == "done":
-                    if control_stack and control_stack[-1] == "done":
-                        control_stack.pop()
-                    else:
-                        malformed(line_no, "-done")
-                elif text == "esac":
-                    if control_stack and control_stack[-1] == "case":
-                        control_stack.pop()
-                    else:
-                        malformed(line_no, "-esac")
-                expect_command = True
                 continue
-
-            if expect_command and text in condition_starters:
-                emit()
-                commands.append(ShellCommand(
-                    (ShellToken("__shell_control__" + text, False, False),), line_no))
-                if text in {"if", "elif"}:
-                    if text == "if":
-                        control_stack.append("if")
-                else:
-                    control_stack.append("done")
-                expect_command = False
-                continue
-
-            if expect_command and text in compound_openers:
-                emit()
-                control_stack.append("case" if text == "case" else "done")
-                current.append(ShellToken("__unsupported_shell_control__" + text, False, False))
-                expect_command = False
-                continue
-
             current.append(token)
-            expect_command = False
+            if not token.operator and token.text in control_words:
+                line_marks.append(token.text)
         emit()
-    if control_stack:
+
+        line_has_parens = "(" in separators or ")" in separators
+        line_background = "&" in separators
+        line_pipeline = "|" in separators
+        line_conditional_operator = "&&" in separators or "||" in separators
+        line_control = bool(line_marks)
+        line_conditional = (
+            control_depth > 0 or line_control or line_conditional_operator
+        )
+        line_subshell = group_depth > 0 or line_has_parens
+
+        for segment in segments:
+            redirections = []
+            for index, token in enumerate(segment):
+                if not token.operator or token.text not in redirection_names:
+                    continue
+                target = ""
+                target_dynamic = True
+                if index + 1 < len(segment) and not segment[index + 1].operator:
+                    target = segment[index + 1].text
+                    target_dynamic = segment[index + 1].dynamic
+                redirections.append(ShellRedirection(
+                    token.text, target, target_dynamic, line_no,
+                ))
+
+            words = tuple(segment)
+            executable_index = shell_executable_index(words)
+            assignment_prefix = executable_index not in (None, 0)
+            control = bool(words and words[0].text in control_words)
+            structured = bool(
+                separators or redirections or line_background or line_subshell
+                or line_pipeline or line_conditional or control or assignment_prefix
+            )
+            commands.append(ShellCommand(
+                words,
+                line_no,
+                separators=tuple(separators),
+                redirections=tuple(redirections),
+                background=line_background,
+                subshell=line_subshell,
+                pipeline=line_pipeline,
+                conditional=line_conditional,
+                control=control,
+                assignment_prefix=assignment_prefix,
+                parent_simple=bool(words) and not structured,
+            ))
+
+        for mark in line_marks:
+            if mark in control_openers:
+                control_depth += 1
+            elif mark in control_closers:
+                if control_depth <= 0:
+                    mismatched_close = True
+                else:
+                    control_depth -= 1
+        for separator in separators:
+            if separator == "(":
+                group_depth += 1
+            elif separator == ")" and group_depth > 0:
+                group_depth -= 1
+
+    if mismatched_close:
+        malformed(last_line, "-unmatched-close")
+    if control_depth or group_depth:
         malformed(last_line, "-unterminated")
     return commands
 
@@ -783,7 +882,7 @@ def parse_spec(path):
                 if candidate == delimiter:
                     closed = True
                     break
-                body.append(raw[i])
+                body.append(candidate)
                 i += 1
             if not closed:
                 raise ScanError("%s:%d: unterminated heredoc %s" % (spec, lineno, delimiter))
@@ -812,7 +911,7 @@ def parse_spec(path):
             elif shape == "shell-payload":
                 kind = "shell-payload"
                 if payload_path:
-                    name = os.path.basename(payload_path)
+                    name = normalize_posix_path_text(payload_path)
                 else:
                     name = "shell-payload-%d" % len(heredocs)
             body_text = "\n".join(body) + "\n"
@@ -820,6 +919,8 @@ def parse_spec(path):
             heredocs.append(Heredoc(
                 kind, name, body_text, lineno, expands,
                 prefix=prefix, payload_path=payload_path, prefix_opaque=prefix_opaque,
+                delimiter=delimiter, delimiter_bare=bare_delimiter,
+                strip_tabs=strip_tabs,
             ))
             continue
         candidate = (pending + "\n" + line) if pending else line
@@ -928,7 +1029,8 @@ def tracked_repo_files():
 
     found = []
     for base, dirs, files in os.walk(ROOT):
-        for name in files:
+        dirs[:] = sorted(name for name in dirs if name not in REPO_PRUNE_DIRS)
+        for name in sorted(files):
             path = Path(base) / name
             try:
                 found.append(path.relative_to(ROOT).as_posix())
@@ -950,7 +1052,11 @@ def repo_python_files():
 
 
 def hash_file(path):
-    key = str(path)
+    try:
+        stat = os.stat(path)
+        key = (str(path), stat.st_ino, stat.st_size, stat.st_mtime_ns)
+    except OSError:
+        key = (str(path), None, None, None)
     if key in _FILE_HASHES:
         return _FILE_HASHES[key]
     digest = hashlib.sha256()
@@ -1018,17 +1124,7 @@ def repo_python_module_paths(module):
     return sorted(set(matches))
 
 
-_PYTHON_CLOSURE_DIGESTS = {}
-
-
 def python_closure_digest(refs, payload_files):
-    payload_key = tuple(sorted(
-        (name, hashlib.sha256(item.body.encode("utf-8", "replace")).hexdigest()[:20])
-        for name, item in payload_files.items()
-    ))
-    cache_key = (tuple(sorted(refs)), payload_key)
-    if cache_key in _PYTHON_CLOSURE_DIGESTS:
-        return _PYTHON_CLOSURE_DIGESTS[cache_key]
     entries = []
     sources = {}
     pending = list(refs)
@@ -1057,9 +1153,9 @@ def python_closure_digest(refs, payload_files):
     def note_text(value):
         if not isinstance(value, str) or not value:
             return
-        basename = os.path.basename(value)
-        if basename in payload_files:
-            add_ref("spec:" + basename)
+        normalized = normalized_spec_payload_name(value)
+        if normalized is not None and normalized in payload_files:
+            add_ref("spec:" + normalized)
         relative = exact_tracked_reference(value)
         if relative is not None:
             add_ref("repo:" + relative)
@@ -1087,16 +1183,18 @@ def python_closure_digest(refs, payload_files):
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
-                    root_name = alias.name.split(".", 1)[0] + ".py"
-                    if root_name in payload_files:
-                        add_ref("spec:" + root_name)
+                    dotted = alias.name.replace(".", "/")
+                    for candidate in (dotted + ".py", dotted + "/__init__.py"):
+                        if candidate in payload_files:
+                            add_ref("spec:" + candidate)
                     for relative in repo_python_module_paths(alias.name):
                         add_ref("repo:" + relative)
             elif isinstance(node, ast.ImportFrom):
                 module = node.module or ""
-                root_name = module.split(".", 1)[0] + ".py"
-                if root_name in payload_files:
-                    add_ref("spec:" + root_name)
+                dotted = module.replace(".", "/")
+                for candidate in (dotted + ".py", dotted + "/__init__.py"):
+                    if candidate in payload_files:
+                        add_ref("spec:" + candidate)
                 for relative in repo_python_module_paths(module):
                     add_ref("repo:" + relative)
             elif isinstance(node, ast.Constant):
@@ -1110,16 +1208,233 @@ def python_closure_digest(refs, payload_files):
         "python-scoped-closure",
         json.dumps(sorted(entries), sort_keys=True, separators=(",", ":"), ensure_ascii=True),
     )
-    _PYTHON_CLOSURE_DIGESTS[cache_key] = digest
     return digest
 
 
+def normalize_posix_path_text(text):
+    if not isinstance(text, str) or not text:
+        return ""
+    normalized = posixpath.normpath(text)
+    return "" if normalized == "." else normalized
+
+
+def normalized_shell_target(path_text):
+    normalized = normalize_posix_path_text(path_text)
+    if not normalized:
+        return ""
+    if normalized.startswith("/"):
+        return "abs:" + normalized
+    return "root:" + normalized
+
+
+def normalized_vgate_payload_name(name):
+    return normalize_posix_path_text(name)
+
+
+def payload_closure_identity(payload):
+    if payload.kind == "file":
+        return "run:" + normalized_vgate_payload_name(payload.name)
+    if payload.kind == "shell-payload":
+        return normalized_shell_target(payload.payload_path or payload.name)
+    return payload.kind + ":" + normalize_posix_path_text(payload.name)
+
+
+def shell_redirection_entries(tokens, line_no):
+    redirection_names = {"<", ">", "<<", ">>", "<<<", "<&", ">&", ">|", "<>"}
+    entries = []
+    for index, token in enumerate(tokens):
+        if not token.operator or token.text not in redirection_names:
+            continue
+        target = ""
+        dynamic = True
+        if index + 1 < len(tokens) and not tokens[index + 1].operator:
+            target = tokens[index + 1].text
+            dynamic = tokens[index + 1].dynamic
+        entries.append([
+            token.text,
+            target,
+            normalized_shell_target(target),
+            dynamic,
+            line_no,
+        ])
+    return entries
+
+
+def shell_command_shape(command):
+    return {
+        "words": [
+            {
+                "flavor": "op" if word.operator else "dyn" if word.dynamic else "lit",
+                "text": word.text,
+                "variables": list(word.variables),
+                "expansions": list(word.expansions),
+            }
+            for word in command.words
+        ],
+        "separators": list(command.separators),
+        "redirections": [
+            [item.operator, item.target, normalized_shell_target(item.target), item.dynamic]
+            for item in command.redirections
+        ],
+        "background": command.background,
+        "subshell": command.subshell,
+        "pipeline": command.pipeline,
+        "conditional": command.conditional,
+        "control": command.control,
+        "assignment_prefix": command.assignment_prefix,
+        "parent_simple": command.parent_simple,
+    }
+
+
+def shell_shape_text(command):
+    return json.dumps(
+        shell_command_shape(command),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+    )
+
+
 def shell_command_fingerprint(command, closure=""):
-    parts = []
-    for word in command.words:
-        flavor = "op" if word.operator else "dyn" if word.dynamic else "lit"
-        parts.append(flavor + ":" + word.text)
-    return fingerprint_text("shell", closure + "\x1e" + "\x1f".join(parts))
+    return fingerprint_text("shell", closure + "\x1e" + shell_shape_text(command))
+
+
+def shell_scoped_closure(command, commands, spec, payload_files):
+    assignments = {}
+    for candidate in commands:
+        if not candidate.words:
+            continue
+        first = candidate.words[0]
+        match = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)(?:\+)?=", first.text)
+        if match and not first.operator:
+            assignments.setdefault(match.group(1), []).append(candidate)
+
+    entries = []
+    seen = set()
+    python_payload_closure = {}
+    for payload in payload_files.values():
+        if payload.kind == "file":
+            normalized_name = normalized_spec_payload_name(payload.name)
+            if normalized_name is not None:
+                python_payload_closure[normalized_name] = payload
+    repo_python_digests = {}
+    repo_text_seen = set()
+
+    def shape(item):
+        return shell_shape_text(item)
+
+    def add_repo_reference(resolved, depth=0):
+        try:
+            relative = resolved.relative_to(ROOT.resolve()).as_posix()
+        except (OSError, ValueError):
+            return
+        if relative.endswith(".py"):
+            if relative not in repo_python_digests:
+                repo_python_digests[relative] = python_closure_digest(
+                    {"repo:" + relative}, python_payload_closure,
+                )
+            entries.append(["repo-file", relative, repo_python_digests[relative]])
+        else:
+            try:
+                digest = hash_file(resolved)
+            except OSError:
+                return
+            entries.append(["repo-file", relative, digest])
+        if relative in repo_text_seen:
+            return
+        repo_text_seen.add(relative)
+        if depth >= 6:
+            entries.append(["repo-reference-depth-boundary", relative])
+            return
+        try:
+            if resolved.stat().st_size > 1024 * 1024:
+                entries.append(["repo-reference-size-boundary", relative])
+                return
+            source = resolved.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            entries.append(["repo-reference-unreadable", relative])
+            return
+        for nested_match in re.finditer(r"[A-Za-z0-9_./+-]+", source):
+            nested = resolve_repo_file(nested_match.group(0))
+            if nested is not None and nested != resolved:
+                add_repo_reference(nested, depth + 1)
+
+    for shell_command in commands:
+        entries.append(["shell-context", shape(shell_command)])
+    for payload_name, payload in sorted(payload_files.items()):
+        try:
+            prefix_tokens = shell_tokenize(payload.prefix, payload.opener_line, spec)
+            prefix_redirections = shell_redirection_entries(prefix_tokens, payload.opener_line)
+        except ScanError:
+            prefix_redirections = [["unparseable-prefix", payload.prefix]]
+        entries.append([
+            "spec-payload-context",
+            normalize_posix_path_text(payload_name),
+            payload_closure_identity(payload),
+            {
+                "kind": payload.kind,
+                "name": payload.name,
+                "body-sha256": hashlib.sha256(payload.body.encode("utf-8", "replace")).hexdigest(),
+                "expands": payload.expands,
+                "delimiter": payload.delimiter,
+                "delimiter-bare": payload.delimiter_bare,
+                "strip-tabs": payload.strip_tabs,
+                "prefix": payload.prefix,
+                "payload-path": payload.payload_path,
+                "normalized-payload-path": normalized_shell_target(payload.payload_path or ""),
+                "prefix-redirections": prefix_redirections,
+                "prefix-opaque": payload.prefix_opaque,
+            },
+        ])
+
+    def note_file(text):
+        if not text:
+            return
+        normalized = normalize_posix_path_text(text)
+        if normalized in payload_files:
+            body = payload_files[normalized].body
+            entries.append([
+                "spec-payload",
+                normalized,
+                payload_closure_identity(payload_files[normalized]),
+                hashlib.sha256(body.encode("utf-8", "replace")).hexdigest(),
+            ])
+        for match in re.finditer(r"[A-Za-z0-9_./+-]+", text):
+            resolved = resolve_repo_file(match.group(0))
+            if resolved is None:
+                continue
+            add_repo_reference(resolved)
+
+    def collect(item, depth=0):
+        if depth > 8:
+            entries.append(["depth-boundary", shape(item)])
+            return
+        key = shape(item)
+        if key in seen:
+            return
+        seen.add(key)
+        for word in item.words:
+            note_file(word.text)
+            for variable in word.variables:
+                entries.append(["shell-input", variable, "assignment-or-environment"])
+                for assignment in assignments.get(variable, []):
+                    collect(assignment, depth + 1)
+            for body in word.expansions:
+                entries.append(["command-substitution", body, hashlib.sha256(body.encode("utf-8", "replace")).hexdigest()])
+                note_file(body)
+                try:
+                    nested = shell_commands([(item.line, body)], spec)
+                except ScanError:
+                    entries.append(["unparseable-substitution", body])
+                    continue
+                for nested_command in nested:
+                    collect(nested_command, depth + 1)
+
+    collect(command)
+    return fingerprint_text(
+        "shell-scoped-closure",
+        json.dumps(entries, sort_keys=True, separators=(",", ":"), ensure_ascii=True),
+    )
 
 
 ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\+)?=")
@@ -1148,80 +1463,6 @@ def shell_executable_index(words):
         if index < len(words) and words[index].text == "-p" and not words[index].dynamic:
             index += 1
     return index if index < len(words) else None
-
-
-def shell_scoped_closure(command, commands, spec, payload_files):
-    assignments = {}
-    for candidate in commands:
-        if not candidate.words:
-            continue
-        first = candidate.words[0]
-        match = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)(?:\+)?=", first.text)
-        if match and not first.operator:
-            assignments.setdefault(match.group(1), []).append(candidate)
-
-    entries = []
-    seen = set()
-
-    def shape(item):
-        return "\x1f".join(("op" if word.operator else "dyn" if word.dynamic else "lit") + ":" + word.text
-                           for word in item.words)
-
-    for shell_command in commands:
-        entries.append(["shell-context", shell_command.line, shape(shell_command)])
-    for payload_name, payload in sorted(payload_files.items()):
-        entries.append([
-            "spec-payload-context", payload_name,
-            hashlib.sha256(payload.body.encode("utf-8", "replace")).hexdigest()[:20],
-        ])
-
-    def note_file(text):
-        if not text:
-            return
-        basename = os.path.basename(text)
-        if basename in payload_files:
-            body = payload_files[basename].body
-            entries.append(["spec-payload", basename, hashlib.sha256(body.encode("utf-8", "replace")).hexdigest()[:20]])
-        for match in re.finditer(r"[A-Za-z0-9_./+-]+", text):
-            resolved = resolve_repo_file(match.group(0))
-            if resolved is None:
-                continue
-            try:
-                relative = resolved.relative_to(ROOT.resolve()).as_posix()
-                entries.append(["repo-file", relative, hash_file(resolved)])
-            except (OSError, ValueError):
-                continue
-
-    def collect(item, depth=0):
-        if depth > 8:
-            entries.append(["depth-boundary", shape(item)])
-            return
-        key = shape(item)
-        if key in seen:
-            return
-        seen.add(key)
-        for word in item.words:
-            note_file(word.text)
-            for variable in word.variables:
-                entries.append(["shell-input", variable, "assignment-or-environment"])
-                for assignment in assignments.get(variable, []):
-                    collect(assignment, depth + 1)
-            for body in word.expansions:
-                entries.append(["command-substitution", body, hashlib.sha256(body.encode("utf-8", "replace")).hexdigest()[:20]])
-                note_file(body)
-                try:
-                    nested = shell_commands([(item.line, body)], spec)
-                except ScanError:
-                    entries.append(["unparseable-substitution", body])
-                    continue
-                for nested_command in nested:
-                    collect(nested_command, depth + 1)
-
-    collect(command)
-    return fingerprint_text(
-        "shell-scoped-closure",
-        json.dumps(entries, sort_keys=True, separators=(",", ":"), ensure_ascii=True),
-    )
 
 
 def scan_dsl(spec, commands, payload_files=None):
@@ -1266,14 +1507,21 @@ def scan_dsl(spec, commands, payload_files=None):
             opaque(command, "unrecognized shell control-flow syntax can hide listener execution")
             return
 
-        vgate_index = canonical_vgate_index(words)
-        if vgate_index is not None:
-            vgate_words = words[vgate_index:]
-            if any(word.dynamic for word in words[:vgate_index]):
+        if executable.text in VGATE_LISTENER_COMMANDS and not executable.dynamic:
+            vgate_words = words[executable_index:]
+            if not command.parent_simple:
+                opaque(command, "shell structure around a vgate listener declaration is outside the direct parent-simple model")
+            if any(word.dynamic for word in words[:executable_index]):
                 opaque(command, "dynamic shell prefix can alter a vgate listener invocation")
             if any(word.dynamic for word in vgate_words):
                 opaque(command, "shell expansion in vgate argv can inject or alter listener flags")
 
+            # Exact rows come only from the direct parent-simple canonical
+            # command. Structurally wrapped vgate-looking lines are opaque;
+            # treating their argv as proof would reintroduce the same confused
+            # boundary this model exists to remove.
+            if not command.parent_simple or executable_index != 0:
+                return
             for index, word in enumerate(vgate_words):
                 if word.text not in {"--console-tcp", "--net-tcp-respond-relay"} or word.dynamic:
                     continue
@@ -1294,6 +1542,8 @@ def scan_dsl(spec, commands, payload_files=None):
             opaque(command, "dynamic shell command word can hide a listener invocation")
             return
         if executable.text in VGATE_DECLARATION_COMMANDS:
+            if not command.parent_simple:
+                opaque(command, "shell structure around a vgate declaration is outside the direct parent-simple model")
             return
         opaque(command, "shell execution outside the declarative vgate subset is opaque")
 
@@ -1311,9 +1561,33 @@ def scan_dsl(spec, commands, payload_files=None):
     return usages, opacities
 
 
-def scan_declarative_leases(spec, commands, payload_files):
+def scan_declarative_leases(spec, commands, payload_files, surface_uncertain=False):
     leases = {}
     opacities = []
+    positive_commands = VGATE_DECLARATION_COMMANDS | VGATE_LISTENER_COMMANDS
+
+    def canonical_dsl_command(command):
+        words = command.words
+        if not words or not command.parent_simple:
+            return False
+        executable_index = shell_executable_index(words)
+        return (
+            executable_index == 0
+            and words[0].text in positive_commands
+            and not words[0].dynamic
+            and not any(word.operator for word in words)
+        )
+
+    # A lease is not merely a line shape. It is proof that sourcing the spec
+    # mutated VGATE_LEASES in the one parent shell and that nothing in the
+    # same source-time shell surface could have redirected that call, replaced
+    # the harness function, or rewritten the lease helper before vgate.sh uses
+    # it. Any non-DSL shell execution therefore invalidates the lease class
+    # for the whole spec, independent of where the opaque line appears.
+    shell_surface_uncertain = surface_uncertain or any(
+        not canonical_dsl_command(command) for command in commands
+    )
+
     for command in commands:
         words = command.words
         if not words:
@@ -1323,12 +1597,13 @@ def scan_declarative_leases(spec, commands, payload_files):
                 or words[executable_index].text != "vgate_lease"):
             continue
         canonical = (
-            executable_index == 0
+            command.parent_simple
+            and executable_index == 0
             and len(words) == 2
             and not any(word.operator or word.dynamic for word in words)
         )
-        port = fixed_port(words[1].text) if canonical else None
-        if port is not None:
+        port = lease_port(words[1].text) if canonical else None
+        if port is not None and not shell_surface_uncertain:
             leases[port] = 0
             continue
         opacities.append(Opacity(
@@ -1653,6 +1928,129 @@ def path_basename(expr, env, depth=0):
     return None
 
 
+def repo_relative_for_resolved(resolved):
+    try:
+        return resolved.relative_to(ROOT.resolve()).as_posix()
+    except (ValueError, OSError):
+        return None
+
+
+def classify_host_path_text(path_text):
+    if not isinstance(path_text, str) or not path_text or "\x00" in path_text:
+        return None
+    normalized = posixpath.normpath(path_text)
+    if normalized == ".":
+        normalized = ""
+    resolved = resolve_repo_file(path_text)
+    if resolved is not None:
+        relative = repo_relative_for_resolved(resolved)
+        if relative is not None:
+            return HostPathRef("repo", relative)
+    if posixpath.isabs(normalized):
+        return HostPathRef("abs", normalized)
+    return HostPathRef("root", normalized)
+
+
+def join_host_path(parts):
+    """Join string/HostPathRef parts with POSIX lexical normalization."""
+    current = None
+    for part in parts:
+        if isinstance(part, HostPathRef):
+            current = part
+            continue
+        if not isinstance(part, str) or part == "":
+            return None
+        normalized_part = posixpath.normpath(part)
+        if posixpath.isabs(part):
+            current = classify_host_path_text(part)
+            continue
+        if current is None:
+            current = classify_host_path_text(normalized_part)
+        elif current.base == "repo":
+            # Joining underneath a repo path stays lexical; reclassify the
+            # combination so ../, symlinks, and untracked files are honest.
+            current = classify_host_path_text(posixpath.join(current.path, normalized_part))
+        elif current.base in {"run", "root"}:
+            current = HostPathRef(current.base, posixpath.normpath(posixpath.join(current.path, normalized_part)))
+        else:
+            current = HostPathRef("abs", posixpath.normpath(posixpath.join(current.path, normalized_part)))
+    return current
+
+
+def host_path_expr(expr, env, depth=0):
+    """Resolve a Python expression to a lexical host path when exactly known."""
+    if depth > 12 or expr is None:
+        return None
+    expr = resolve_ast(expr, env)
+    value = eval_const(expr, env)
+    if isinstance(value, str):
+        return classify_host_path_text(value)
+    if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+        return classify_host_path_text(expr.value)
+    if isinstance(expr, ast.Subscript):
+        target = canonical_dotted_name(expr.value, env)
+        key = eval_const(expr.slice, env)
+        if target in {"os.environ", "environ"} and key == "RUN_DIR":
+            return HostPathRef("run", "")
+    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Div):
+        left = host_path_expr(expr.left, env, depth + 1)
+        right = eval_const(expr.right, env)
+        if left is not None and isinstance(right, str):
+            return join_host_path([left, right])
+    if isinstance(expr, ast.Call):
+        name = canonical_dotted_name(expr.func, env)
+        if name in {"os.path.join", "posixpath.join", "ntpath.join"} and expr.args:
+            parts = []
+            for arg in expr.args:
+                # Prefer the raw string for a literal/non-absolute component:
+                # classifying it first as a HostPathRef would make every later
+                # component look like a fresh root path instead of a join part.
+                value = eval_const(arg, env)
+                if isinstance(value, str):
+                    parts.append(value)
+                    continue
+                part = host_path_expr(arg, env, depth + 1)
+                if part is None:
+                    return None
+                parts.append(part)
+            return join_host_path(parts)
+        if name in {"pathlib.Path", "pathlib.PurePath", "Path", "str"} and len(expr.args) == 1:
+            return host_path_expr(expr.args[0], env, depth + 1)
+    return None
+
+
+def argv_host_path(part, env):
+    if part.expr is not None:
+        resolved = host_path_expr(part.expr, env)
+        if resolved is not None:
+            return resolved
+    value = part.value
+    if isinstance(value, str):
+        return classify_host_path_text(value)
+    return None
+
+
+def normalized_spec_payload_name(name):
+    normalized = normalize_posix_path_text(name)
+    if not normalized or normalized.startswith("/") or normalized == ".." or normalized.startswith("../"):
+        return None
+    return normalized
+
+
+def register_server_file(server_files, key, source):
+    if not key:
+        return "missing"
+    folded = key.casefold()
+    for existing in server_files:
+        if existing != key and existing.casefold() == folded:
+            return "case-collision"
+    signature = infer_server_signature(source) or ServerSignature((), False)
+    if key in server_files and server_files[key].source != source:
+        return "overwrite-collision"
+    server_files[key] = ServerFile(source, signature)
+    return "ok"
+
+
 def eval_shell_string(expr, env, depth=0):
     if depth > 10:
         return None
@@ -1856,7 +2254,7 @@ PYTHON_SAFE_EXACT_CALLS = {
 PYTHON_SAFE_CALL_PREFIXES = (
     "os.path.", "posixpath.", "ntpath.", "re.", "json.", "struct.", "zlib.",
     "hashlib.", "hmac.", "base64.", "binascii.", "math.", "statistics.", "glob.",
-    "ipaddress.", "html.", "filecmp.", "gzip.", "tarfile.",
+    "ipaddress.", "html.", "filecmp.",
 )
 PYTHON_UNSAFE_ENVIRONMENT_CALLS = {
     "os.environ.clear", "os.environ.pop", "os.environ.setdefault", "os.environ.update",
@@ -1878,6 +2276,41 @@ PYTHON_SOCKET_METHODS = {
     "accept", "bind", "close", "listen", "recv", "send", "sendall", "serve_forever",
     "settimeout", "setsockopt",
 }
+PYTHON_FILESYSTEM_MUTATION_CALLS = {
+    "os.replace", "os.rename", "os.renames", "os.remove", "os.unlink", "os.rmdir",
+    "os.removedirs", "os.mkdir", "os.makedirs", "os.truncate", "os.chmod", "os.utime",
+    "os.symlink", "os.link", "os.makedirs", "replace", "rename", "remove", "unlink",
+}
+PYTHON_FILESYSTEM_MUTATION_PREFIXES = ("shutil.",)
+PYTHON_FILESYSTEM_MUTATION_METHODS = {
+    "write", "writelines", "write_text", "write_bytes", "mkdir", "touch", "unlink",
+    "rename", "replace", "rmdir", "chmod", "symlink_to", "link_to", "hardlink_to",
+}
+
+
+def python_filesystem_mutation_reason(node, env):
+    func = canonical_dotted_name(node.func, env)
+    if func in PYTHON_FILESYSTEM_MUTATION_CALLS or func.startswith(PYTHON_FILESYSTEM_MUTATION_PREFIXES):
+        return "Python filesystem mutation is execution-closure mutation"
+    if func in {"open", "io.open"}:
+        mode_expr = node.args[1] if len(node.args) > 1 else None
+        for keyword in node.keywords:
+            if keyword.arg == "mode":
+                mode_expr = keyword.value
+        mode = eval_const(mode_expr, env) if mode_expr is not None else "r"
+        if mode is UNKNOWN:
+            return "Python file open mode is not statically known"
+        if isinstance(mode, str) and any(flag in mode for flag in "wax+"):
+            return "Python filesystem mutation is execution-closure mutation"
+    if func == "print":
+        for keyword in node.keywords:
+            if keyword.arg == "file":
+                target_name = dotted_name(resolve_ast(keyword.value, env))
+                if target_name not in {"sys.stdout", "sys.stderr"}:
+                    return "print-to-file is Python execution-closure mutation"
+    if isinstance(node.func, ast.Attribute) and node.func.attr in PYTHON_FILESYSTEM_MUTATION_METHODS:
+        return "Python content write or filesystem mutation is execution-closure mutation"
+    return None
 
 
 def local_python_import(module, level=0):
@@ -2036,6 +2469,21 @@ class PythonScanner:
                     if port is not None:
                         parsed["port"] = port
             env["__spec_lint_parsed_args__"] = ParsedArgsValue(parsed)
+        # Pin statically visible read inputs as well as executed files. A
+        # committed data file that is read into eval/exec or argv construction
+        # is just as much execution closure as the Python file at the end of
+        # that dataflow; leaving it out would let content drift keep a row.
+        for item in ast.walk(tree):
+            if isinstance(item, ast.Constant) and isinstance(item.value, str):
+                normalized = normalized_spec_payload_name(item.value)
+                if normalized is not None and normalized in self.payload_files:
+                    self._pin_spec_payload(normalized)
+                relative = exact_tracked_reference(item.value)
+                if relative is not None:
+                    resolved = resolve_repo_file(relative)
+                    if resolved is not None:
+                        self._pin_repo_file(resolved)
+
         self._exec_body(tree.body, env, line_base)
         self._finish_socket_listeners(line_base)
         closure = python_closure_digest(self.closure_refs, self.payload_files)
@@ -2280,7 +2728,7 @@ class PythonScanner:
                 aliases[key] = alias.name
                 if alias.name == "port_guard":
                     valid = (bool(env.get("__port_guard_path_ok__"))
-                             and "port_guard.py" not in self.server_files
+                             and "run:port_guard.py" not in self.server_files
                              and alias.asname is None)
                     env["__port_guard_import_valid__"] = valid
                     if not valid:
@@ -2350,9 +2798,10 @@ class PythonScanner:
         self.closure_refs.add("repo:" + relative)
         return relative
 
-    def _pin_spec_payload(self, basename):
-        if basename in self.payload_files:
-            self.closure_refs.add("spec:" + basename)
+    def _pin_spec_payload(self, normalized_name):
+        normalized_name = normalized_spec_payload_name(normalized_name)
+        if normalized_name is not None and normalized_name in self.payload_files:
+            self.closure_refs.add("spec:" + normalized_name)
             return True
         return False
 
@@ -2362,8 +2811,9 @@ class PythonScanner:
             if resolved is not None:
                 self._pin_repo_file(resolved)
             return
-        root_name = (module or "").split(".", 1)[0] + ".py"
-        self._pin_spec_payload(root_name)
+        dotted = (module or "").replace(".", "/")
+        for candidate in (dotted + ".py", dotted + "/__init__.py"):
+            self._pin_spec_payload(candidate)
         for relative in repo_python_module_paths(module):
             resolved = resolve_repo_file(relative)
             if resolved is not None:
@@ -2412,7 +2862,20 @@ class PythonScanner:
             self._call_function(function, node, env, line_base)
             return
 
+        func_name = canonical_dotted_name(node.func, env)
+        if func_name in {"open", "io.open"} and node.args:
+            input_ref = host_path_expr(node.args[0], env)
+            if input_ref is not None:
+                self._register_external_server(input_ref)
+        elif isinstance(node.func, ast.Attribute) and node.func.attr in {"read_text", "read_bytes", "open"}:
+            input_ref = host_path_expr(node.func.value, env)
+            if input_ref is not None:
+                self._register_external_server(input_ref)
+
         self._register_generated_write(node, env)
+        mutation_reason = python_filesystem_mutation_reason(node, env)
+        if mutation_reason is not None:
+            self._mark_opaque(node, line_base, mutation_reason)
 
         if (isinstance(node.func, ast.Attribute)
                 and node.func.attr in {"append", "extend", "insert"}
@@ -2488,6 +2951,7 @@ class PythonScanner:
         self.usages.extend(child.usages)
         self._merge_leases(child.leases)
         self._merge_uncertain_events(child.uncertain_events)
+        self.closure_refs.update(child.closure_refs)
         self.opacities.extend(child.opacities)
 
     def _call_function(self, function, node, env, line_base):
@@ -2552,6 +3016,7 @@ class PythonScanner:
         self.usages.extend(scanner.usages)
         self._merge_leases(scanner.leases)
         self._merge_uncertain_events(scanner.uncertain_events)
+        self.closure_refs.update(scanner.closure_refs)
         self.opacities.extend(scanner.opacities)
 
     def _address_tuple_port_raw(self, expr, env):
@@ -2567,7 +3032,7 @@ class PythonScanner:
 
     def _register_generated_write(self, node, env):
         if not isinstance(node.func, ast.Attribute) or not node.args:
-            return
+            return None
         path_expr = None
         content_expr = node.args[0]
         if node.func.attr in {"write", "writelines"}:
@@ -2578,20 +3043,21 @@ class PythonScanner:
                 value = eval_const(target, env)
                 if isinstance(value, OpenFileValue):
                     path_expr = value.path_expr
-        elif node.func.attr == "write_text":
+        elif node.func.attr in {"write_text", "write_bytes"}:
             path_expr = node.func.value
         if path_expr is None:
-            return
-        basename = path_basename(path_expr, env)
-        if not basename or not basename.endswith(".py"):
-            return
+            return None
+        path_ref = host_path_expr(path_expr, env)
+        if path_ref is None or not path_ref.path.endswith(".py"):
+            return None
         content = eval_const(content_expr, env)
         if not isinstance(content, str):
-            return
-        signature = infer_server_signature(content) or ServerSignature((), False)
-        self.server_files[basename] = ServerFile(content, signature)
-        if basename == "port_guard.py":
+            return None
+        status = register_server_file(self.server_files, path_ref.key, content)
+        if path_ref.key in {"repo:tools/lib/port_guard.py", "run:port_guard.py"}:
             env["__port_guard_import_valid__"] = False
+        return status if status == "ok" else None
+
 
     def _handle_subprocess(self, node, env, line_base):
         boundary_reasons = []
@@ -2684,14 +3150,27 @@ class PythonScanner:
         return host_token_port(text, source)
 
 
-    def _register_external_server(self, path_text):
-        """Pin a repo or spec file and, when it is Python, make it available for scanning."""
-        if not isinstance(path_text, str) or not path_text:
+    def _register_external_server(self, path_input):
+        """Pin a repo/spec file by normalized full path and expose Python source."""
+        path_ref = path_input if isinstance(path_input, HostPathRef) else classify_host_path_text(path_input)
+        if path_ref is None or not path_ref.path:
             return False
-        spec_pinned = self._pin_spec_payload(os.path.basename(path_text))
-        resolved = resolve_repo_file(path_text)
+        if path_ref.base == "run":
+            normalized = normalized_spec_payload_name(path_ref.path)
+            if normalized is None or normalized not in self.payload_files:
+                return False
+            payload = self.payload_files[normalized]
+            if payload.expands:
+                return False
+            self._pin_spec_payload(normalized)
+            if not normalized.endswith(".py"):
+                return True
+            return register_server_file(self.server_files, path_ref.key, payload.body) == "ok"
+        if path_ref.base != "repo":
+            return path_ref.key in self.server_files
+        resolved = resolve_repo_file(path_ref.path)
         if resolved is None:
-            return spec_pinned
+            return False
         self._pin_repo_file(resolved)
         if not resolved.name.endswith(".py"):
             return True
@@ -2699,9 +3178,8 @@ class PythonScanner:
             source = resolved.read_text(encoding="utf-8", errors="replace")
         except OSError:
             return False
-        signature = infer_server_signature(source) or ServerSignature((), False)
-        self.server_files[resolved.name] = ServerFile(source, signature)
-        return True
+        return register_server_file(self.server_files, path_ref.key, source) == "ok"
+
 
     def _register_python_references(self, expr, env):
         """Best-effort dependency pinning even when argv construction is opaque."""
@@ -2729,23 +3207,11 @@ class PythonScanner:
 
     def _scan_executed_argv(self, parts, env, node, line_base):
         values = [argv_text(part) for part in parts]
-        all_python_entries = []
-        for index, part in enumerate(parts):
-            text = argv_text(part)
-            if isinstance(text, str):
-                self._register_external_server(text)
-            basename = argv_basename(part, env)
-            if basename is None and part.expr is not None:
-                for candidate in self.server_files:
-                    if expr_mentions_text(part.expr, candidate, env):
-                        basename = candidate
-                        break
-            if basename is not None:
-                self._pin_spec_payload(basename)
-            if basename not in self.server_files:
-                self._register_external_server(text)
-            if basename in self.server_files:
-                all_python_entries.append((index, basename, self.server_files[basename]))
+        path_refs = [argv_host_path(part, env) for part in parts]
+        path_keys = [ref.key if ref is not None else None for ref in path_refs]
+        for ref in path_refs:
+            if ref is not None:
+                self._register_external_server(ref)
 
         peer_watch = (
             len(parts) > 3 and is_python_argv(parts[0])
@@ -2770,6 +3236,7 @@ class PythonScanner:
                 return
             self._scan_executed_argv(parts[3:], env, node, line_base)
             return
+
         executable_index = 0
         executable_base = argv_basename(parts[executable_index], env) if executable_index < len(parts) else None
         known_nonlistener = executable_base in self.KNOWN_NONLISTENER_BASENAMES
@@ -2781,15 +3248,6 @@ class PythonScanner:
             (argv_basename(part, env) or "").startswith("VMRunner") for part in parts
         )
 
-        normalized_values = []
-        for value in values:
-            if not isinstance(value, str):
-                normalized_values.append("")
-                continue
-            normalized = value.replace("\\", "/")
-            if normalized.startswith("./"):
-                normalized = normalized[2:]
-            normalized_values.append(normalized)
         if (bool(parts) and is_python_argv(parts[0])
                 and any(argv_repo_relative_text(part) == "tools/lib/port_guard.py" for part in parts[1:])):
             resolved_guard = resolve_repo_file("tools/lib/port_guard.py")
@@ -2800,6 +3258,7 @@ class PythonScanner:
             return
 
         python_script_indexes = []
+        script_keys = {}
         python_invocation = bool(parts) and is_python_argv(parts[0])
         python_boundary_bad = False
         if python_invocation:
@@ -2807,11 +3266,14 @@ class PythonScanner:
             harmless_options = {"-B", "-E", "-I", "-O", "-OO", "-s", "-S", "-u", "-q"}
             for index in range(1, len(parts)):
                 text = values[index]
-                basename = argv_basename(parts[index], env)
+                key = path_keys[index]
                 if text in {"-c", "-m"}:
                     python_boundary_bad = True
                     break
-                if isinstance(basename, str) and basename.endswith(".py"):
+                if key is not None and key.endswith(".py"):
+                    script_index = index
+                    break
+                if isinstance(text, str) and text.endswith(".py"):
                     script_index = index
                     break
                 if isinstance(text, str) and text in harmless_options:
@@ -2830,11 +3292,16 @@ class PythonScanner:
 
         executable_entries = []
         for script_index in python_script_indexes:
-            basename = argv_basename(parts[script_index], env)
-            if basename not in self.server_files:
-                self._register_external_server(argv_text(parts[script_index]))
-            if basename in self.server_files:
-                executable_entries.append((script_index, basename, self.server_files[basename]))
+            key = path_keys[script_index]
+            script_ref = path_refs[script_index]
+            if key is None and isinstance(values[script_index], str):
+                script_ref = classify_host_path_text(values[script_index])
+                key = script_ref.key if script_ref is not None else None
+            if script_ref is not None:
+                self._register_external_server(script_ref)
+            if key in self.server_files:
+                script_keys[script_index] = key
+                executable_entries.append((script_index, key, self.server_files[key]))
             else:
                 self._mark_opaque(node, line_base,
                                   "python child file cannot be resolved inside the pinned repo/spec closure")
@@ -2842,7 +3309,7 @@ class PythonScanner:
         script_index_set = set(python_script_indexes)
         if any(
             (argv_text(part) is None or part.dynamic)
-            and not (index in script_index_set and argv_basename(part, env) in self.server_files)
+            and not (index in script_index_set and index in script_keys)
             for index, part in enumerate(parts)
         ):
             self._mark_opaque(node, line_base,
@@ -2878,9 +3345,7 @@ class PythonScanner:
         listen_serverish = serverish or flintd
         for index, value in enumerate(values):
             if value == "--listen":
-                if index + 1 >= len(values):
-                    continue
-                if known_nonlistener:
+                if index + 1 >= len(values) or known_nonlistener:
                     continue
                 if not listen_serverish:
                     self._mark_opaque(node, line_base,
@@ -2912,7 +3377,7 @@ class PythonScanner:
                 self._record_usage(fixed_port(value.split("=", 1)[1]), SOURCE_SETUP,
                                    node, line_base, value)
 
-        for script_index, basename, server in executable_entries:
+        for script_index, key, server in executable_entries:
             for position in server.signature.positions:
                 arg_index = script_index + position
                 if arg_index >= len(parts):
@@ -2921,10 +3386,10 @@ class PythonScanner:
                 text = argv_text(target)
                 if text is None or target.dynamic:
                     self._mark_opaque(node, line_base,
-                                      "%s sys.argv[%d] listener port is not statically known" % (basename, position))
+                                      "%s sys.argv[%d] listener port is not statically known" % (key, position))
                     continue
                 self._record_usage(fixed_port(text), SOURCE_SETUP, node, line_base,
-                                   "%s sys.argv[%d] listener port" % (basename, position))
+                                   "%s sys.argv[%d] listener port" % (key, position))
             self._scan_server_file(server, parts[script_index:], node, line_base)
 
 
@@ -2943,6 +3408,7 @@ class PythonScanner:
         self.usages.extend(child.usages)
         self._merge_leases(child.leases)
         self._merge_uncertain_events(child.uncertain_events)
+        self.closure_refs.update(child.closure_refs)
         self.opacities.extend(child.opacities)
 
 
@@ -2956,24 +3422,110 @@ def scan_spec(path):
     server_files = {}
     closure_blobs = {}
     payload_files = {}
+    shell_payload_files = {}
+    payload_casefold = {}
     for heredoc in heredocs:
         if heredoc.kind in {"file", "shell-payload"}:
-            payload_files[os.path.basename(heredoc.name)] = heredoc
-        if heredoc.kind != "file" or not heredoc.name.endswith(".py"):
+            shell_payload_files[payload_closure_identity(heredoc)] = heredoc
+        if heredoc.kind != "file":
             continue
-        signature = infer_server_signature(heredoc.body) or ServerSignature((), False)
-        server_files[os.path.basename(heredoc.name)] = ServerFile(heredoc.body, signature)
+        normalized_name = normalized_spec_payload_name(heredoc.name)
+        if normalized_name is None:
+            raise ScanError("%s:%d: unsafe vgate_file payload path %r" % (spec, heredoc.opener_line, heredoc.name))
+        folded = ("run:" + normalized_name).casefold()
+        if normalized_name in payload_files or folded in payload_casefold:
+            raise ScanError("%s:%d: colliding vgate_file payload path %r" % (spec, heredoc.opener_line, heredoc.name))
+        payload_casefold[folded] = normalized_name
+        payload_files[normalized_name] = heredoc
+        if not normalized_name.endswith(".py") or heredoc.expands:
+            continue
+        register_server_file(server_files, "run:" + normalized_name, heredoc.body)
 
-    usages, opacities = scan_dsl(spec, commands, payload_files=payload_files)
-    declarative_leases, lease_opacities = scan_declarative_leases(spec, commands, payload_files)
+    shell_payload_surface_uncertain = False
+    shell_payload_opacities = []
+    seen_shell_targets = {}
+    tracked_casefold = {item.casefold() for item in tracked_repo_files()}
+    for heredoc in heredocs:
+        if heredoc.prefix_opaque:
+            shell_payload_surface_uncertain = True
+        if heredoc.kind != "shell-payload":
+            continue
+        target = heredoc.payload_path or ""
+        normalized = normalize_posix_path_text(target)
+        reason = None
+        if not normalized:
+            reason = "cat heredoc redirection has no normalized target"
+        elif normalized.startswith("/") or normalized == ".." or normalized.startswith("../"):
+            reason = "cat heredoc redirection escapes the isolated payload closure"
+        elif resolve_repo_file(normalized) is not None or normalized.casefold() in tracked_casefold:
+            reason = "cat heredoc redirection can overwrite a committed closure file"
+        else:
+            folded = normalized.casefold()
+            if folded in seen_shell_targets:
+                reason = "colliding cat heredoc targets make payload identity opaque"
+            seen_shell_targets.setdefault(folded, normalized)
+        if reason is not None:
+            shell_payload_surface_uncertain = True
+            try:
+                prefix_redirections = shell_redirection_entries(
+                    shell_tokenize(heredoc.prefix, heredoc.opener_line, spec),
+                    heredoc.opener_line,
+                )
+            except ScanError:
+                prefix_redirections = [["unparseable-prefix", heredoc.prefix]]
+            shell_payload_opacities.append(Opacity(
+                spec, OPAQUE_SHELL_KIND, heredoc.opener_line, reason,
+                fingerprint_text(
+                    "shell-heredoc-redirection",
+                    json.dumps({
+                        "target": target,
+                        "normalized-target": normalized_shell_target(target),
+                        "body-sha256": hashlib.sha256(heredoc.body.encode("utf-8", "replace")).hexdigest(),
+                        "delimiter": heredoc.delimiter,
+                        "delimiter-bare": heredoc.delimiter_bare,
+                        "strip-tabs": heredoc.strip_tabs,
+                        "prefix": heredoc.prefix,
+                        "prefix-redirections": prefix_redirections,
+                    }, sort_keys=True, separators=(",", ":")),
+                ),
+            ))
+
+    usages, opacities = scan_dsl(spec, commands, payload_files=shell_payload_files)
+    declarative_leases, lease_opacities = scan_declarative_leases(
+        spec, commands, shell_payload_files,
+        surface_uncertain=shell_payload_surface_uncertain,
+    )
     leases.update(declarative_leases)
     opacities.extend(lease_opacities)
+    opacities.extend(shell_payload_opacities)
 
     for heredoc in heredocs:
         if heredoc.prefix_opaque:
+            try:
+                prefix_redirections = shell_redirection_entries(
+                    shell_tokenize(heredoc.prefix, heredoc.opener_line, spec),
+                    heredoc.opener_line,
+                )
+            except ScanError:
+                prefix_redirections = [["unparseable-prefix", heredoc.prefix]]
             opacities.append(Opacity(
                 spec, OPAQUE_SHELL_KIND, heredoc.opener_line, heredoc.prefix_opaque,
-                fingerprint_text("shell-heredoc", heredoc.prefix + "\0" + heredoc.body),
+                fingerprint_text(
+                    "shell-heredoc",
+                    json.dumps({
+                        "prefix": heredoc.prefix,
+                        "prefix-redirections": prefix_redirections,
+                        "body-sha256": hashlib.sha256(heredoc.body.encode("utf-8", "replace")).hexdigest(),
+                        "kind": heredoc.kind,
+                        "name": heredoc.name,
+                        "payload-path": heredoc.payload_path,
+                        "normalized-payload-path": normalized_shell_target(heredoc.payload_path or ""),
+                        "delimiter": heredoc.delimiter,
+                        "delimiter-bare": heredoc.delimiter_bare,
+                        "strip-tabs": heredoc.strip_tabs,
+                        "expands": heredoc.expands,
+                    }, sort_keys=True, separators=(",", ":")),
+                ),
             ))
 
     for heredoc in heredocs:

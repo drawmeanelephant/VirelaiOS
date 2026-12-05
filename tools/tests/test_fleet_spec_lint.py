@@ -4,6 +4,7 @@ import importlib.util
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -137,6 +138,7 @@ PY
 vgate_run 01 -- --timeout 1
 """)
         self.assertEqual(keys(findings), {
+            ("generated-server", 0, "opaque-python-execution"),
             ("generated-server", 46023, "unleased-setup-listener"),
         })
 
@@ -362,7 +364,7 @@ subprocess.Popen([sys.executable, "-c",
 PY
 vgate_run 01 -- --timeout 1
 """)
-        self.assertEqual(len(opaque_keys(findings, "opaque-python-execution")), 4)
+        self.assertEqual(len(opaque_keys(findings, "opaque-python-execution")), 3)
 
     def test_indirect_child_process_callable_is_opaque(self):
         findings = self.findings_for_text("""vgate_name indirect-subprocess
@@ -679,8 +681,9 @@ vgate_file worker.py <<'EOF'
 print("safe")
 EOF
 vgate_setup_python <<'PY'
-import subprocess, sys
-cmd=[sys.executable, "worker.py"]
+import os, subprocess, sys
+rd=os.environ["RUN_DIR"]
+cmd=[sys.executable, os.path.join(rd, "worker.py")]
 cmd.extend([])
 subprocess.Popen(cmd)
 PY
@@ -894,8 +897,8 @@ vgate_file payload <<'EOF'
 printf safe
 EOF
 vgate_setup_python <<'PY'
-import subprocess
-subprocess.Popen(["sh", "payload"])
+import os, subprocess
+subprocess.Popen(["sh", os.path.join(os.environ["RUN_DIR"], "payload")])
 PY
 vgate_run 01 -- --timeout 1
 """
@@ -915,8 +918,9 @@ vgate_file worker.py <<'EOF'
 print("safe")
 EOF
 vgate_setup_python <<'PY'
-import subprocess, sys
-cmd=[sys.executable, "worker.py"]
+import os, subprocess, sys
+rd=os.environ["RUN_DIR"]
+cmd=[sys.executable, os.path.join(rd, "worker.py")]
 cmd.extend([])
 subprocess.Popen(cmd)
 PY
@@ -1063,14 +1067,504 @@ vgate_file worker.py <<'EOF'
 print("safe")
 EOF
 vgate_setup_python <<'PY'
-import subprocess, sys
-cmd=[sys.executable, "worker.py"]
+import os, subprocess, sys
+rd=os.environ["RUN_DIR"]
+cmd=[sys.executable, os.path.join(rd, "worker.py")]
 cmd.extend([])
 subprocess.Popen(cmd)
 PY
 vgate_run 01 -- --timeout 1
 """)
         self.assertTrue(opaque_keys(findings, "opaque-python-execution"))
+
+    def test_review_shell_structure_never_forge_parent_lease(self):
+        shapes = {
+            "background": ("vgate_lease 46411 &", 46411),
+            "subshell": ("(vgate_lease 46410)", 46410),
+            "pipeline": ("vgate_lease 46412 | cat", 46412),
+            "conditional": ("true && vgate_lease 46413", 46413),
+            "assignment": ("X=1 vgate_lease 46414", 46414),
+            "redirection": ("vgate_lease 46415 >/dev/null", 46415),
+        }
+        for name, (lease_line, port) in shapes.items():
+            with self.subTest(shape=name):
+                findings = self.findings_for_text("""vgate_name shell-structure-%s
+%s
+vgate_run 01 -- --console-tcp 127.0.0.1:%d --timeout 1
+""" % (name, lease_line, port), name="shell-structure-" + name)
+                self.assertIn(
+                    ("shell-structure-" + name, port, "unleased-console-tcp"),
+                    keys(findings),
+                )
+                self.assertTrue(opaque_keys(findings, "opaque-shell-invocation"))
+
+        redirected = self.findings_for_text("""vgate_name redirected-canonical-vgate
+vgate_run 01 -- --console-tcp 127.0.0.1:46416 --timeout 1 > tools/lib/port_guard.py
+""", name="redirected-canonical-vgate")
+        self.assertTrue(opaque_keys(redirected, "opaque-shell-invocation"))
+
+        heredoc_redirected = self.findings_for_text("""vgate_name heredoc-redirected-lease
+cat > tools/lib/port_guard.py <<'EOF'
+ overwritten
+EOF
+vgate_lease 46417
+vgate_run 01 -- --console-tcp 127.0.0.1:46417 --timeout 1
+""", name="heredoc-redirected-lease")
+        self.assertIn(("heredoc-redirected-lease", 46417, "unleased-console-tcp"), keys(heredoc_redirected))
+        self.assertTrue(opaque_keys(heredoc_redirected, "opaque-shell-invocation"))
+
+    def test_review_shell_payload_symlink_to_committed_file_is_opaque(self):
+        link = spec_lint.ROOT / "reviewtmp-portguard-link"
+        try:
+            try:
+                link.unlink()
+            except FileNotFoundError:
+                pass
+            link.symlink_to(spec_lint.ROOT / "tools/lib/port_guard.py")
+            findings = self.findings_for_text("""vgate_name shell-target-symlink
+cat > reviewtmp-portguard-link <<'EOF'
+overwritten
+EOF
+vgate_lease 46418
+vgate_run 01 -- --console-tcp 127.0.0.1:46418 --timeout 1
+""", name="shell-target-symlink")
+            self.assertIn(("shell-target-symlink", 46418, "unleased-console-tcp"), keys(findings))
+            self.assertTrue(opaque_keys(findings, "opaque-shell-invocation"))
+        finally:
+            try:
+                link.unlink()
+            except FileNotFoundError:
+                pass
+
+    def test_review_colliding_shell_payload_targets_are_opaque(self):
+        findings = self.findings_for_text("""vgate_name shell-target-collision
+cat > payload <<'EOF'
+printf first
+EOF
+cat > payload <<'EOF'
+printf second
+EOF
+vgate_run 01 -- --timeout 1
+""", name="shell-target-collision")
+        self.assertTrue(opaque_keys(findings, "opaque-shell-invocation"))
+
+    def test_review_signed_ports_match_vmrunner_lexical_grammar(self):
+        findings = self.findings_for_text("""vgate_name signed-runner-ports
+vgate_run 01 -- --console-tcp +46470 --timeout 1
+vgate_run 02 -- --console-tcp 127.0.0.1:+46471 --timeout 1
+vgate_run 03 -- --console-tcp +46472:secret --timeout 1
+vgate_run 04 -- --console-tcp 127.0.0.1:+46473:secret --timeout 1
+vgate_run 05 -- --net-tcp-respond 10.0.0.2:80:relay --net-tcp-respond-relay 127.0.0.1:+46474 --timeout 1
+""")
+        self.assertLessEqual({
+            ("signed-runner-ports", 46470, "unleased-console-tcp"),
+            ("signed-runner-ports", 46471, "unleased-console-tcp"),
+            ("signed-runner-ports", 46472, "unleased-console-tcp"),
+            ("signed-runner-ports", 46473, "unleased-console-tcp"),
+            ("signed-runner-ports", 46474, "unleased-net-relay"),
+        }, keys(findings))
+
+    def test_review_signed_ports_reject_forms_vmrunner_rejects(self):
+        findings = self.findings_for_text("""vgate_name rejected-runner-ports
+vgate_run 01 -- --console-tcp -80 --timeout 1
+vgate_run 02 -- --console-tcp " +46475" --timeout 1
+vgate_run 03 -- --console-tcp +65536 --timeout 1
+vgate_run 04 -- --console-tcp 0x50 --timeout 1
+vgate_run 05 -- --console-tcp ++80 --timeout 1
+""")
+        self.assertEqual(set(), keys(findings))
+
+    def test_review_python_filesystem_mutation_is_execution_closure_mutation(self):
+        probes = {
+            "replace-before-exec": """import os, subprocess, sys
+os.replace("evil.py", "worker.py")
+subprocess.Popen([sys.executable, "worker.py"])
+""",
+            "print-to-file": """print("payload", file=open("worker.py", "w"))
+""",
+            "unknown-write": """import os
+open("worker.py", "w").write(os.environ.get("PAYLOAD"))
+""",
+            "rename-before-exec": """import os, subprocess, sys
+os.rename("evil.py", "worker.py")
+subprocess.Popen([sys.executable, "worker.py"])
+""",
+            "remove-closure-file": """import os
+os.remove("worker.py")
+""",
+            "tarfile-write": """import tarfile
+tarfile.open("payload.tar", "w").close()
+""",
+            "gzip-write": """import gzip
+gzip.open("worker.gz", "wb").write(b"payload")
+""",
+        }
+        for name, body in probes.items():
+            with self.subTest(name=name):
+                findings = self.findings_for_text("""vgate_name %s
+vgate_file worker.py <<'EOF'
+print("benign")
+EOF
+vgate_setup_python <<'PY'
+%sPY
+vgate_run 01 -- --timeout 1
+""" % (name, body), name=name)
+                self.assertTrue(
+                    opaque_keys(findings, "opaque-python-execution"),
+                    "%s scanned clean" % name,
+                )
+
+    def test_review_spec_payload_identity_uses_full_path_not_basename(self):
+        findings = self.findings_for_text("""vgate_name full-path-payload
+vgate_file one/collide.py <<'EOF'
+import socket
+s=socket.socket()
+s.bind(("127.0.0.1",46340))
+s.listen(1)
+EOF
+vgate_file two/collide.py <<'EOF'
+print("benign")
+EOF
+vgate_setup_python <<'PY'
+import os, subprocess, sys
+rd = os.environ["RUN_DIR"]
+subprocess.Popen([sys.executable, os.path.join(rd, "one", "collide.py")])
+PY
+vgate_run 01 -- --timeout 1
+""", name="full-path-payload")
+        self.assertIn(("full-path-payload", 46340, "unleased-setup-listener"), keys(findings))
+
+    def test_review_duplicate_or_case_colliding_spec_payload_paths_scan_refuse(self):
+        for first, second in [
+            ("one/collide.py", "one/collide.py"),
+            ("One/collide.py", "one/collide.py"),
+        ]:
+            with self.subTest(first=first, second=second):
+                with self.assertRaises(spec_lint.ScanError):
+                    self.findings_for_text("""vgate_name payload-collision
+vgate_file %s <<'EOF'
+print("first")
+EOF
+vgate_file %s <<'EOF'
+print("second")
+EOF
+vgate_run 01 -- --timeout 1
+""" % (first, second), name="payload-collision")
+
+    def test_review_relative_python_argv_uses_root_cwd_not_run_dir_basename(self):
+        findings = self.findings_for_text("""vgate_name cwd-root-payload
+vgate_file worker.py <<'EOF'
+import socket
+s=socket.socket()
+s.bind(("127.0.0.1",46419))
+s.listen(1)
+EOF
+vgate_setup_python <<'PY'
+import subprocess, sys
+subprocess.Popen([sys.executable, "worker.py"])
+PY
+vgate_run 01 -- --timeout 1
+""", name="cwd-root-payload")
+        self.assertNotIn(("cwd-root-payload", 46419, "unleased-setup-listener"), keys(findings))
+        self.assertTrue(opaque_keys(findings, "opaque-python-execution"))
+
+    def test_review_repo_file_identity_uses_normalized_full_path_not_basename(self):
+        relative_a = "tools/reviewtmp-a/collide.py"
+        relative_b = "tools/reviewtmp-b/collide.py"
+        path_a = spec_lint.ROOT / relative_a
+        path_b = spec_lint.ROOT / relative_b
+        old_ready = spec_lint._TRACKED_REPO_FILES_READY
+        old_tracked = spec_lint._TRACKED_REPO_FILES
+        old_repo_python = spec_lint._REPO_PYTHON_FILES
+        try:
+            path_a.parent.mkdir(parents=True, exist_ok=True)
+            path_b.parent.mkdir(parents=True, exist_ok=True)
+            path_a.write_text("""import socket
+s=socket.socket()
+s.bind(("127.0.0.1",46341))
+s.listen(1)
+""", encoding="utf-8")
+            path_b.write_text("print(\"benign\")\n", encoding="utf-8")
+            tracked = set(spec_lint.tracked_repo_files())
+            tracked.update({relative_a, relative_b})
+            spec_lint._TRACKED_REPO_FILES = frozenset(tracked)
+            spec_lint._TRACKED_REPO_FILES_READY = True
+            spec_lint._REPO_PYTHON_FILES = None
+            findings = self.findings_for_text("""vgate_name full-path-repo
+vgate_setup_python <<'PY'
+import subprocess, sys
+subprocess.Popen([sys.executable,
+                  "tools/reviewtmp-a/collide.py",
+                  "tools/reviewtmp-b/collide.py"])
+PY
+vgate_run 01 -- --timeout 1
+""", name="full-path-repo")
+            self.assertIn(("full-path-repo", 46341, "unleased-setup-listener"), keys(findings))
+        finally:
+            spec_lint._TRACKED_REPO_FILES_READY = old_ready
+            spec_lint._TRACKED_REPO_FILES = old_tracked
+            spec_lint._REPO_PYTHON_FILES = old_repo_python
+            for path in (path_a, path_b):
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    pass
+            for directory in (path_a.parent, path_b.parent):
+                try:
+                    directory.rmdir()
+                except OSError:
+                    pass
+
+    def test_review_python_read_input_contents_are_pinned_in_opaque_fingerprint(self):
+        relative = "tools/reviewtmp-input/data.txt"
+        path = spec_lint.ROOT / relative
+        old_ready = spec_lint._TRACKED_REPO_FILES_READY
+        old_tracked = spec_lint._TRACKED_REPO_FILES
+        old_repo_python = spec_lint._REPO_PYTHON_FILES
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tracked = set(spec_lint.tracked_repo_files())
+            tracked.add(relative)
+            spec_lint._TRACKED_REPO_FILES = frozenset(tracked)
+            spec_lint._TRACKED_REPO_FILES_READY = True
+            spec_lint._REPO_PYTHON_FILES = None
+
+            def fingerprints_for(content):
+                path.write_text(content, encoding="utf-8")
+                findings = self.findings_for_text("""vgate_name python-read-input-pin
+vgate_setup_python <<'PY'
+exec(open("tools/reviewtmp-input/data.txt").read())
+PY
+vgate_run 01 -- --timeout 1
+""", name="python-read-input-pin")
+                return {item[2] for item in opaque_keys(findings, "opaque-python-execution")}
+
+            first = fingerprints_for("print('first')\n")
+            second = fingerprints_for("print('second')\n")
+            self.assertTrue(first)
+            self.assertNotEqual(first, second)
+        finally:
+            spec_lint._TRACKED_REPO_FILES_READY = old_ready
+            spec_lint._TRACKED_REPO_FILES = old_tracked
+            spec_lint._REPO_PYTHON_FILES = old_repo_python
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+            try:
+                path.parent.rmdir()
+            except OSError:
+                pass
+
+    def test_review_strip_tabs_heredoc_body_matches_shell_runtime_text(self):
+        findings = self.findings_for_text("""vgate_name strip-tabs-python
+vgate_file worker.py <<-	'EOF'
+	import socket
+	s=socket.socket()
+	s.bind(("127.0.0.1",46420))
+	s.listen(1)
+	EOF
+vgate_setup_python <<'PY'
+import os, subprocess, sys
+rd = os.environ["RUN_DIR"]
+subprocess.Popen([sys.executable, os.path.join(rd, "worker.py")])
+PY
+vgate_run 01 -- --timeout 1
+""", name="strip-tabs-python")
+        self.assertIn(("strip-tabs-python", 46420, "unleased-setup-listener"), keys(findings))
+
+    def test_review_shell_opaque_fingerprints_include_structure_and_payload_identity(self):
+        def shell_fingerprints(text, name):
+            findings = self.findings_for_text(text, name=name)
+            fingerprints = {item[2] for item in opaque_keys(findings, "opaque-shell-invocation")}
+            self.assertTrue(fingerprints)
+            return fingerprints
+
+        unquoted = """vgate_name heredoc-expansion-fp
+cat > payload <<EOF
+$PAYLOAD
+EOF
+sh payload
+vgate_run 01 -- --timeout 1
+"""
+        quoted = unquoted.replace("<<EOF", "<<'EOF'")
+        self.assertNotEqual(
+            shell_fingerprints(unquoted, "heredoc-expansion-fp"),
+            shell_fingerprints(quoted, "heredoc-expansion-fp"),
+        )
+
+        overwrite = """vgate_name redirection-mode-fp
+cat > payload <<'EOF'
+printf safe
+EOF
+sh payload
+vgate_run 01 -- --timeout 1
+"""
+        append = overwrite.replace("cat > payload", "cat >> payload")
+        self.assertNotEqual(
+            shell_fingerprints(overwrite, "redirection-mode-fp"),
+            shell_fingerprints(append, "redirection-mode-fp"),
+        )
+
+        first_path = overwrite.replace("payload", "one/payload").replace("vgate_name redirection-mode-fp", "vgate_name redirection-path-fp")
+        second_path = overwrite.replace("payload", "two/payload").replace("vgate_name redirection-mode-fp", "vgate_name redirection-path-fp")
+        self.assertNotEqual(
+            shell_fingerprints(first_path, "redirection-path-fp"),
+            shell_fingerprints(second_path, "redirection-path-fp"),
+        )
+
+    def test_review_python_child_read_inputs_reach_parent_opaque_fingerprint(self):
+        template = """vgate_name python-child-input-pin
+vgate_file data.txt <<'EOF'
+%s
+EOF
+vgate_file worker.py <<'EOF'
+import os
+exec(open(os.path.join(os.environ["RUN_DIR"], "data.txt")).read())
+EOF
+vgate_setup_python <<'PY'
+import os, subprocess, sys
+rd = os.environ["RUN_DIR"]
+os.replace("evil.py", os.path.join(rd, "worker.py"))
+subprocess.Popen([sys.executable, os.path.join(rd, "worker.py")])
+PY
+vgate_run 01 -- --timeout 1
+"""
+        first_body = template % "print('first')"
+        second_body = template % "print('second')"
+        first = {item[2] for item in opaque_keys(self.findings_for_text(first_body, name="python-child-input-pin"), "opaque-python-execution")}
+        second = {item[2] for item in opaque_keys(self.findings_for_text(second_body, name="python-child-input-pin"), "opaque-python-execution")}
+        self.assertTrue(first)
+        self.assertNotEqual(first, second)
+
+    def test_review_shell_python_file_fingerprint_includes_transitive_repo_imports(self):
+        relative_main = "tools/reviewtmp-shellpin/main.py"
+        relative_dep = "tools/reviewtmp-shellpin/dep.py"
+        path_main = spec_lint.ROOT / relative_main
+        path_dep = spec_lint.ROOT / relative_dep
+        old_ready = spec_lint._TRACKED_REPO_FILES_READY
+        old_tracked = spec_lint._TRACKED_REPO_FILES
+        old_repo_python = spec_lint._REPO_PYTHON_FILES
+        try:
+            path_main.parent.mkdir(parents=True, exist_ok=True)
+            path_main.write_text("import dep\nprint(dep.VALUE)\n", encoding="utf-8")
+            tracked = set(spec_lint.tracked_repo_files())
+            tracked.update({relative_main, relative_dep})
+            spec_lint._TRACKED_REPO_FILES = frozenset(tracked)
+            spec_lint._TRACKED_REPO_FILES_READY = True
+            spec_lint._REPO_PYTHON_FILES = None
+
+            def fingerprints_for(dep_source):
+                path_dep.write_text(dep_source, encoding="utf-8")
+                findings = self.findings_for_text("""vgate_name shell-python-transitive-pin
+python3 tools/reviewtmp-shellpin/main.py
+vgate_run 01 -- --timeout 1
+""", name="shell-python-transitive-pin")
+                return {item[2] for item in opaque_keys(findings, "opaque-shell-invocation")}
+
+            first = fingerprints_for("VALUE = 1\n")
+            second = fingerprints_for("VALUE = 2\n")
+            self.assertTrue(first)
+            self.assertNotEqual(first, second)
+        finally:
+            spec_lint._TRACKED_REPO_FILES_READY = old_ready
+            spec_lint._TRACKED_REPO_FILES = old_tracked
+            spec_lint._REPO_PYTHON_FILES = old_repo_python
+            for path in (path_main, path_dep):
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    pass
+            try:
+                path_main.parent.rmdir()
+            except OSError:
+                pass
+
+    def test_review_shell_script_fingerprint_includes_transitive_shell_inputs(self):
+        relative_main = "tools/reviewtmp-shellclosure/main.sh"
+        relative_dep = "tools/reviewtmp-shellclosure/dep.sh"
+        path_main = spec_lint.ROOT / relative_main
+        path_dep = spec_lint.ROOT / relative_dep
+        old_ready = spec_lint._TRACKED_REPO_FILES_READY
+        old_tracked = spec_lint._TRACKED_REPO_FILES
+        old_repo_python = spec_lint._REPO_PYTHON_FILES
+        try:
+            path_main.parent.mkdir(parents=True, exist_ok=True)
+            path_main.write_text("sh tools/reviewtmp-shellclosure/dep.sh\n", encoding="utf-8")
+            tracked = set(spec_lint.tracked_repo_files())
+            tracked.update({relative_main, relative_dep})
+            spec_lint._TRACKED_REPO_FILES = frozenset(tracked)
+            spec_lint._TRACKED_REPO_FILES_READY = True
+            spec_lint._REPO_PYTHON_FILES = None
+
+            def fingerprints_for(dep_source):
+                path_dep.write_text(dep_source, encoding="utf-8")
+                findings = self.findings_for_text("""vgate_name shell-script-transitive-pin
+sh tools/reviewtmp-shellclosure/main.sh
+vgate_run 01 -- --timeout 1
+""", name="shell-script-transitive-pin")
+                return {item[2] for item in opaque_keys(findings, "opaque-shell-invocation")}
+
+            first = fingerprints_for("printf first\n")
+            second = fingerprints_for("printf second\n")
+            self.assertTrue(first)
+            self.assertNotEqual(first, second)
+        finally:
+            spec_lint._TRACKED_REPO_FILES_READY = old_ready
+            spec_lint._TRACKED_REPO_FILES = old_tracked
+            spec_lint._REPO_PYTHON_FILES = old_repo_python
+            for path in (path_main, path_dep):
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    pass
+            try:
+                path_main.parent.rmdir()
+            except OSError:
+                pass
+
+    def test_review_clean_archive_ignored_artifact_does_not_change_fingerprints(self):
+        with tempfile.TemporaryDirectory() as tempdir:
+            temp = Path(tempdir)
+            checkout = temp / "checkout"
+            checkout.mkdir()
+            tracked = subprocess.run(
+                ["git", "ls-files", "-z"],
+                cwd=ROOT,
+                stdout=subprocess.PIPE,
+                check=True,
+            ).stdout.decode("utf-8", "surrogateescape").split("\0")
+            for relative in [item for item in tracked if item]:
+                source = ROOT / relative
+                destination = checkout / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    os.link(source, destination)
+                except OSError:
+                    shutil.copy2(source, destination)
+            probe_dir = temp / "probe-specs"
+            probe_dir.mkdir()
+            (probe_dir / "artifact-closure.spec").write_text("""vgate_name artifact-closure
+cat artifacts/disk.img
+vgate_run 01 -- --timeout 1
+""", encoding="utf-8")
+            script = checkout / "tools/gate/spec-lint.py"
+
+            def print_baseline():
+                result = subprocess.run(
+                    [sys.executable, str(script), "--spec-dir", str(probe_dir), "--print-baseline"],
+                    text=True,
+                    capture_output=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                return result.stdout
+
+            before = print_baseline()
+            artifact = checkout / "artifacts" / "disk.img"
+            artifact.parent.mkdir(exist_ok=True)
+            artifact.write_bytes(b"runtime artifact must not enter the committed closure")
+            after = print_baseline()
+            self.assertEqual(before, after)
 
     def test_ignored_runtime_artifacts_are_not_committed_closure_inputs(self):
         artifact = spec_lint.ROOT / "artifacts" / "spec-lint-ignored-probe.img"
@@ -1103,6 +1597,7 @@ vgate_run 01 -- --timeout 1
             ("duplicate-b", 0, "opaque-python-execution"),
             ("duplicate-b", 25105, "duplicate-host-port"),
             ("duplicate-b", 25105, "unleased-console-tcp"),
+            ("embedded-bind", 0, "opaque-python-execution"),
             ("embedded-bind", 25107, "unleased-setup-listener"),
             ("embedded-runner", 25106, "unleased-console-tcp"),
             ("unleased-bind", 25102, "unleased-setup-listener"),
@@ -1120,7 +1615,7 @@ vgate_run 01 -- --timeout 1
             expected=1,
         )
         output = result.stdout + result.stderr
-        self.assertIn("14 new", output)
+        self.assertIn("15 new", output)
         self.assertIn("unleased-console-tcp", output)
         self.assertIn("unleased-net-relay", output)
         self.assertIn("unleased-setup-listener", output)
