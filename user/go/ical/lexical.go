@@ -234,7 +234,7 @@ func splitQuoted(s string, sep byte) ([]string, bool) {
 func validParamText(s string) bool {
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if c < 0x80 && (c == '"' || c == ';' || c == ':' || c == ',' || c < 0x20 || c == 0x7f) {
+		if c < 0x80 && (c == '"' || c == ';' || c == ':' || c == ',' || c < 0x20 && c != '\t' || c == 0x7f) {
 			return false
 		}
 	}

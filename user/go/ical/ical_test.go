@@ -350,6 +350,91 @@ func TestStampParametersAdmitOnlyValueTZIDAndOtherParam(t *testing.T) {
 	}
 }
 
+func TestPreservedPropertyParameterGrammars(t *testing.T) {
+	base := "DTSTART:20270618T100000Z\r\n"
+	allStandard := []string{
+		`ALTREP="cid:part1.0001@example.org"`,
+		"CN=Foo",
+		"CUTYPE=INDIVIDUAL",
+		`DELEGATED-FROM="mailto:a@example.com"`,
+		`DELEGATED-TO="mailto:a@example.com"`,
+		`DIR="mailto:a@example.com"`,
+		"ENCODING=BASE64",
+		"FMTTYPE=text/plain",
+		"FBTYPE=BUSY",
+		"LANGUAGE=en",
+		`MEMBER="mailto:a@example.com"`,
+		"PARTSTAT=ACCEPTED",
+		"RANGE=THISANDFUTURE",
+		"RELATED=END",
+		"RELTYPE=PARENT",
+		"ROLE=CHAIR",
+		"RSVP=TRUE",
+		`SENT-BY="mailto:a@example.com"`,
+		"TZID=America/New_York",
+		"VALUE=TEXT",
+	}
+
+	accepted := []string{
+		`SUMMARY;ALTREP="cid:part1.0001@example.org";LANGUAGE=en-US;X-OTHER=1;IANA-THING=opaque:Quarterly sync`,
+		"SUMMARY;X-OTHER=1;X-OTHER=2;IANA-THING=a,b:Quarterly sync",
+		"RRULE;X-OTHER=1;IANA-THING=opaque:FREQ=DAILY",
+		"STATUS;X-OTHER=1;IANA-THING=opaque:CONFIRMED",
+	}
+	for _, line := range accepted {
+		r, ok := Parse([]byte(cal(evt(base + line + "\r\n"))))
+		if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 {
+			t.Errorf("accepted parameter grammar %q: events=%d refusals=%+v ok=%v", line, len(r.Events), r.Refusals, ok)
+		}
+	}
+
+	summaryRefused := []string{
+		"SUMMARY;CN=Foo:Quarterly sync",
+		"SUMMARY;TZID=America/New_York:Quarterly sync",
+		"SUMMARY;FMTTYPE=text/plain:Quarterly sync",
+		"SUMMARY;LANGUAGE=en;LANGUAGE=fr:Quarterly sync",
+		`SUMMARY;ALTREP="cid:one@example.org";ALTREP="cid:two@example.org":Quarterly sync`,
+		"SUMMARY;ALTREP=cid:Quarterly sync",
+		`SUMMARY;ALTREP="not a uri":Quarterly sync`,
+		`SUMMARY;ALTREP="cid:one@example.org","cid:two@example.org":Quarterly sync`,
+	}
+	for _, line := range summaryRefused {
+		r, ok := Parse([]byte(cal(evt(base + line + "\r\n"))))
+		if !ok || len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != "property" {
+			t.Errorf("summary parameter grammar %q: events=%d refusals=%+v ok=%v, want one property refusal", line, len(r.Events), r.Refusals, ok)
+		}
+	}
+
+	for _, param := range allStandard {
+		for _, c := range []struct {
+			line string
+			why  string
+		}{
+			{"RRULE;" + param + ":FREQ=DAILY", "rrule"},
+			{"STATUS;" + param + ":CONFIRMED", "status"},
+		} {
+			r, ok := Parse([]byte(cal(evt(base + c.line + "\r\n"))))
+			if !ok || len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != c.why {
+				t.Errorf("parameter grammar %q: events=%d refusals=%+v ok=%v, want one %s refusal", c.line, len(r.Events), r.Refusals, ok, c.why)
+			}
+		}
+	}
+}
+
+func TestParameterTextAllowsHTAB(t *testing.T) {
+	r, ok := Parse([]byte(cal(evt("DTSTART;X-OTHER=a\tb:20270618T100000Z\r\n"))))
+	if !ok || len(r.Events) != 1 || len(r.Refusals) != 0 {
+		t.Fatalf("HTAB in unquoted parameter text: events=%d refusals=%+v ok=%v", len(r.Events), r.Refusals, ok)
+	}
+
+	for _, c := range []string{"\x00", "\x01", "\x1f", "\x7f"} {
+		r, ok := Parse([]byte(cal(evt("DTSTART;X-OTHER=a" + c + "b:20270618T100000Z\r\n"))))
+		if !ok || len(r.Events) != 0 || len(r.Refusals) != 1 || r.Refusals[0].Why != "lexical" {
+			t.Errorf("control byte %q in parameter text: events=%d refusals=%+v ok=%v, want one lexical refusal", c, len(r.Events), r.Refusals, ok)
+		}
+	}
+}
+
 func TestUnsupportedValueParametersRefuse(t *testing.T) {
 	base := "DTSTART:20270618T100000Z\r\n"
 	cases := []struct {

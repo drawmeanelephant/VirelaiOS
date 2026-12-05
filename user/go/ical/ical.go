@@ -540,7 +540,7 @@ func parseProp(ev *Event, name string, params []parameter, value string, seen ma
 		}
 		ev.End, ev.HasEnd = st, true
 	case "SUMMARY":
-		if duplicate() || hasValueParameter(params) || hasEncodingParameter(params) {
+		if duplicate() || !admitSummaryParameters(params) {
 			return "property"
 		}
 		if !validText(value, false) {
@@ -548,7 +548,7 @@ func parseProp(ev *Event, name string, params []parameter, value string, seen ma
 		}
 		ev.Summary = unescape(value)
 	case "RRULE":
-		if ev.Rule.Freq != FreqNone || hasValueParameter(params) || hasEncodingParameter(params) {
+		if ev.Rule.Freq != FreqNone || !admitOnlyOtherParameters(params) {
 			return "rrule"
 		}
 		ru, ok := parseRule(value)
@@ -563,7 +563,7 @@ func parseProp(ev *Event, name string, params []parameter, value string, seen ma
 		}
 		ev.ExDates = append(ev.ExDates, xs...)
 	case "STATUS":
-		if hasValueParameter(params) || hasEncodingParameter(params) {
+		if !admitOnlyOtherParameters(params) {
 			return "status"
 		}
 		switch asciiUpper(value) {
@@ -951,6 +951,39 @@ func definedStandardParameter(name string) bool {
 		return true
 	}
 	return false
+}
+
+func admitOnlyOtherParameters(params []parameter) bool {
+	for _, p := range params {
+		if definedStandardParameter(p.name) {
+			return false
+		}
+	}
+	return true
+}
+
+func admitSummaryParameters(params []parameter) bool {
+	altrepSeen := false
+	languageSeen := false
+	for _, p := range params {
+		switch p.name {
+		case "ALTREP":
+			if altrepSeen || len(p.values) != 1 || !p.values[0].quoted || !validURI(p.values[0].text) {
+				return false
+			}
+			altrepSeen = true
+		case "LANGUAGE":
+			if languageSeen || len(p.values) != 1 || p.values[0].quoted || !tokenASCII(p.values[0].text) {
+				return false
+			}
+			languageSeen = true
+		default:
+			if definedStandardParameter(p.name) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // stamp parses a DTSTART/DTEND/EXDATE parameter+value pair. The VALUE
