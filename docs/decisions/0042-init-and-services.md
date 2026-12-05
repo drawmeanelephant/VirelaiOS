@@ -389,9 +389,11 @@ task-budget <dimension> used=<committed> needed=<candidate> available=<remaining
 candidate row's incremental cost, and `available` is the remaining budget
 after the kernel and desktop9 reserves. Dimensions are checked in the
 order `tasks`, `memory-pages`, `table-pages`, and rows are committed in
-manifest order. For example, on the compiled 512 MiB machine an enabled
-unmeasured-ELF service declaring `mem.pages=130000` after the seat refuses
-as `task-budget memory-pages used=4770 needed=131854 available=103335`.
+manifest order. For example, the live measurement fixture's over-budget
+`GOHTTPD.ELF` row declares `mem.pages=130000` and refuses as
+`task-budget memory-pages used=13842 needed=131147 available=94263`.
+Because unmeasured ELF cost is image-dependent, numeric examples must name
+their measured fixture rather than using one flat image-independent row.
 The numeric refusal is produced before any exec or kill, so an over-budget
 boot or reload has no partial activation.
 
