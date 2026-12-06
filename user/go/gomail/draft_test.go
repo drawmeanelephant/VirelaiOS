@@ -80,3 +80,42 @@ func TestDraftOversizeNamedRefusal(t *testing.T) {
 		t.Fatalf("oversize %v", err)
 	}
 }
+
+func TestDraftLargeOrdinalRoundTripAndPersistentOrdering(t *testing.T) {
+	large := int64(1099511627777) // past the old parseUint 1<<40 ceiling
+	in := draftRecord{at: large, to: "a@fixture.local", subject: "Re: uptime"}
+	out, ok := decodeDraft(encodeDraft(in))
+	if !ok || out.at != large {
+		t.Fatalf("large ordinal roundtrip ok=%v at=%d", ok, out.at)
+	}
+
+	swapCache(t)
+	slot1, ord1, err := allocDraft()
+	if err != nil {
+		t.Fatalf("alloc first %v", err)
+	}
+	if err := saveDraft(composeModel{draftSlot: slot1, draftSeq: ord1}); err != nil {
+		t.Fatalf("save first %v", err)
+	}
+	slot2, ord2, err := allocDraft()
+	if err != nil {
+		t.Fatalf("alloc second %v", err)
+	}
+	if slot1 == slot2 || ord2 <= ord1 {
+		t.Fatalf("slots/ordinals %d/%d %d/%d", slot1, ord1, slot2, ord2)
+	}
+	// The ordering source is the durable counter file, not a boot clock:
+	// deleting every in-memory fact (a reboot) leaves DRAFTSEQ in MAIL/.
+	if got := len(strings.TrimSpace(string(mustReadDraftSeq(t)))); got == 0 {
+		t.Fatal("draft sequence was not durable")
+	}
+}
+
+func mustReadDraftSeq(t *testing.T) []byte {
+	t.Helper()
+	b, err := cacheH.ReadShare(draftSequencePath(), 64)
+	if err != nil {
+		t.Fatalf("read draft sequence: %v", err)
+	}
+	return b
+}

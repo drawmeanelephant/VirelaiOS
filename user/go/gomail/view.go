@@ -82,8 +82,8 @@ type mailView struct {
 	// the guest, stubs in tests so the view model runs without a socket.
 	fetchFn   func(cfg Config, box string, seqs []int) error
 	sendFn    func(cfg Config, o options) error
-	moveFn    func(cfg Config, mbox string, seq int, dest string) error
-	deleteFn  func(cfg Config, mbox string, seq int, expunge, confirm bool) error
+	moveFn    func(cfg Config, h cachedHdr, dest string) error
+	deleteFn  func(cfg Config, h cachedHdr, expunge, confirm bool) error
 	prefillFn func(cfg Config, mbox string, seq int, verb string) (actionPrefill, error)
 }
 
@@ -327,6 +327,7 @@ type mailUI struct {
 	dlgAct int
 	dlgBox string
 	dlgSeq int
+	dlgHdr cachedHdr
 }
 
 func (u *mailUI) layout() (head, rail, hdrs, body, status widgets.Rect) {
@@ -403,13 +404,13 @@ func (v *mailView) composeStart() {
 		say("gomail: compose")
 		return
 	}
-	slot, err := allocDraftSlot()
+	slot, seq, err := allocDraft()
 	if err != nil {
 		say(err.Error())
 		v.status = err.Error()
 		return
 	}
-	v.composeOpen(composeModel{draftSlot: slot})
+	v.composeOpen(composeModel{draftSlot: slot, draftSeq: seq})
 }
 
 // composeNew starts a blank draft in a new slot while preserving the current
@@ -418,13 +419,13 @@ func (v *mailView) composeNew() {
 	if v.comp.live {
 		v.saveCompose()
 	}
-	slot, err := allocDraftSlot()
+	slot, seq, err := allocDraft()
 	if err != nil {
 		say(err.Error())
 		v.status = err.Error()
 		return
 	}
-	v.composeOpen(composeModel{draftSlot: slot})
+	v.composeOpen(composeModel{draftSlot: slot, draftSeq: seq})
 }
 
 // composePrefill opens a new draft seeded by the M227a action composition.
@@ -435,7 +436,7 @@ func (v *mailView) composePrefill(verb string, p actionPrefill, seq int) {
 		say(v.status)
 		return
 	}
-	slot, err := allocDraftSlot()
+	slot, ord, err := allocDraft()
 	if err != nil {
 		say(err.Error())
 		v.status = err.Error()
@@ -443,6 +444,7 @@ func (v *mailView) composePrefill(verb string, p actionPrefill, seq int) {
 	}
 	c := composeModel{
 		draftSlot:    slot,
+		draftSeq:     ord,
 		to:           []byte(to),
 		subject:      []byte(p.subject),
 		quote:        []byte(p.quote),
@@ -536,24 +538,20 @@ func (v *mailView) runMutation(fn func() error) {
 	}
 }
 
-func (v *mailView) moveSelected(dest string) {
-	h, ok := v.curHdr()
-	if !ok {
+func (v *mailView) moveMessage(h cachedHdr, dest string) {
+	if h.box == "" {
 		v.status = "gomail: no message"
 		return
 	}
-	box, seq := v.curBox(), h.seq
-	v.runMutation(func() error { return v.moveFn(v.cfg, box, seq, dest) })
+	v.runMutation(func() error { return v.moveFn(v.cfg, h, dest) })
 }
 
-func (v *mailView) deleteSelected() {
-	h, ok := v.curHdr()
-	if !ok {
+func (v *mailView) deleteMessage(h cachedHdr) {
+	if h.box == "" {
 		v.status = "gomail: no message"
 		return
 	}
-	box, seq := v.curBox(), h.seq
-	v.runMutation(func() error { return v.deleteFn(v.cfg, box, seq, false, true) })
+	v.runMutation(func() error { return v.deleteFn(v.cfg, h, false, true) })
 }
 
 // restoreLatestDraft is the relaunch half: a valid local draft opens before
@@ -602,6 +600,7 @@ func (u *mailUI) askDelete() {
 	d := appkit.NewConfirm("Delete message",
 		"Move "+u.v.curBox()+" message "+itoa(int64(h.seq))+" to Trash?")
 	u.modal(d, dlgDelete, h.seq)
+	u.dlgHdr = h
 	say("gomail: confirm delete " + itoa(int64(h.seq)))
 }
 
@@ -613,6 +612,7 @@ func (u *mailUI) askMove() {
 	}
 	d := appkit.NewPrompt("Move message", "Destination mailbox for "+u.v.curBox()+" message "+itoa(int64(h.seq))+":")
 	u.modal(d, dlgMove, h.seq)
+	u.dlgHdr = h
 	say("gomail: move prompt " + itoa(int64(h.seq)))
 }
 
@@ -622,6 +622,7 @@ func (u *mailUI) askDiscardDraft() {
 	}
 	d := appkit.NewConfirm("Discard draft", "Delete "+draftSlotName(u.v.comp.draftSlot)+"? The saved draft is removed.")
 	u.modal(d, dlgDiscardDraft, u.v.comp.draftSlot)
+	u.dlgHdr = cachedHdr{}
 	say("gomail: confirm draft " + draftSlotName(u.v.comp.draftSlot))
 }
 
@@ -630,7 +631,14 @@ func (u *mailUI) askDiscardDraft() {
 func (u *mailUI) applyDialog() {
 	d := u.dlg
 	act, seq := u.dlgAct, u.dlgSeq
-	u.dlg, u.dlgAct = nil, dlgNone
+	box, msg := u.dlgBox, u.dlgHdr
+	u.dlg, u.dlgAct, u.dlgHdr = nil, dlgNone, cachedHdr{}
+	if act == dlgDelete || act == dlgMove {
+		msg.box = box
+		msg.seq = seq
+	} else if msg.box == "" {
+		msg.box = box
+	}
 	if d.Result == "cancel" || d.Result == "Cancel" || d.Result == "No" {
 		switch act {
 		case dlgDelete:
@@ -645,11 +653,11 @@ func (u *mailUI) applyDialog() {
 	switch act {
 	case dlgDelete:
 		if d.Result == "Yes" {
-			u.v.deleteSelected()
+			u.v.deleteMessage(msg)
 		}
 	case dlgMove:
 		if d.Result != "" {
-			u.v.moveSelected(d.Result)
+			u.v.moveMessage(msg, d.Result)
 		}
 	case dlgDiscardDraft:
 		if d.Result == "Yes" {
@@ -681,6 +689,11 @@ func (u *mailUI) pickDone() {
 	if res == "cancel" {
 		say("gomail: pick cancel")
 		u.v.status = "gomail: pick cancel"
+		return
+	}
+	if strings.Contains(res, ",") {
+		u.v.status = "gomail: refuse attach comma"
+		say(u.v.status)
 		return
 	}
 	if !u.v.comp.addAttachmentPath(res) {
@@ -975,8 +988,8 @@ func runView(cfg Config) {
 	u.v.cfg = cfg
 	u.v.fetchFn = fetchRun
 	u.v.sendFn = runSend
-	u.v.moveFn = runMove
-	u.v.deleteFn = runDelete
+	u.v.moveFn = runMoveIdentity
+	u.v.deleteFn = runDeleteIdentity
 	u.v.prefillFn = prefillAction
 	u.bar.Menus = []appkit.Menu{
 		{Title: "&Message", Items: []appkit.MenuItem{

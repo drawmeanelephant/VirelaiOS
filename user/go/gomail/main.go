@@ -733,7 +733,7 @@ func runFetch(cfg Config, mbox string, seqs []int, full bool) error {
 	}
 	printHdrs(hdrs)
 	cacheSaveUse(mbox)
-	cacheSaveHdrs(mbox, hdrs)
+	cacheSaveHdrs(mbox, hdrs, c.uidValidity)
 	for _, seq := range seqs {
 		if seq > exists {
 			return protoErr("refuse ", itoa(int64(seq))+" past exists")
@@ -759,7 +759,7 @@ func runHeaders(cfg Config, mbox string) error {
 	}
 	printHdrs(hdrs)
 	cacheSaveUse(mbox)
-	cacheSaveHdrs(mbox, hdrs)
+	cacheSaveHdrs(mbox, hdrs, c.uidValidity)
 	return nil
 }
 

@@ -325,16 +325,21 @@ func TestComposeModelEditAndFields(t *testing.T) {
 	if string(c.body) != "x\n" {
 		t.Fatalf("bs body %q", c.body)
 	}
-	// Recipients and attachment paths split on commas, trimmed.
+	// Recipients split on commas outside quoted local parts; attachment paths split only on commas and keep significant whitespace.
 	c.to = []byte("a@x, b@y ,, ")
 	got := c.recipients()
 	if len(got) != 2 || got[0] != "a@x" || got[1] != "b@y" {
 		t.Fatalf("rcpts %v", got)
 	}
-	c.attach = []byte("/host/one.pdf, /host/two.txt ,, ")
+	c.attach = []byte("/host/one.pdf,/host/two.txt,, ")
 	paths := c.attachmentPaths()
-	if len(paths) != 2 || paths[0] != "/host/one.pdf" || paths[1] != "/host/two.txt" {
+	if len(paths) != 3 || paths[0] != "/host/one.pdf" || paths[1] != "/host/two.txt" || paths[2] != " " {
 		t.Fatalf("paths %v", paths)
+	}
+	c.to = []byte(`"a,b"@example.com, carol@example.com`)
+	got = c.recipients()
+	if len(got) != 2 || got[0] != `"a,b"@example.com` || got[1] != "carol@example.com" {
+		t.Fatalf("quoted rcpts %v", got)
 	}
 	// Esc cancels out of the pane.
 	if act := c.composeKey(0x29, 0, false); act != compCancel || c.live {
@@ -415,5 +420,19 @@ func TestViewOpenAttachRing(t *testing.T) {
 	v.openAttach()
 	if v.status != "gomail: no message" {
 		t.Fatalf("status %q", v.status)
+	}
+}
+
+func TestAttachmentCommaAndWhitespaceRepresentation(t *testing.T) {
+	var c composeModel
+	if c.addAttachmentPath("/host/a,b.pdf") {
+		t.Fatal("comma path accepted into comma-separated representation")
+	}
+	if !c.addAttachmentPath(" /host/leading.pdf") || !c.addAttachmentPath("/host/trailing.pdf ") {
+		t.Fatal("significant-whitespace path refused")
+	}
+	paths := c.attachmentPaths()
+	if len(paths) != 2 || paths[0] != " /host/leading.pdf" || paths[1] != "/host/trailing.pdf " {
+		t.Fatalf("whitespace paths corrupted %q", paths)
 	}
 }

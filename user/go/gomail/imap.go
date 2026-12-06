@@ -44,6 +44,7 @@ func itoa(v int64) string { return vsys.Itoa64(v) }
 // threading fields the same envelope carries.
 type Header struct {
 	Seq       int
+	UID       int
 	From      string
 	FromAddr  string
 	Subject   string
@@ -58,10 +59,11 @@ type Header struct {
 // imapClient is one IMAP session over an injected WireConn — the tests
 // drive it with recorded transcripts, the guest with dialOne.
 type imapClient struct {
-	conn WireConn
-	tag  int
-	buf  []byte
-	now  func() int64
+	conn        WireConn
+	tag         int
+	buf         []byte
+	now         func() int64
+	uidValidity int
 }
 
 func newIMAP(conn WireConn) *imapClient {
@@ -771,6 +773,7 @@ func (c *imapClient) selectBox(mbox string) (int, error) {
 	if !imapStringSafe(mbox) {
 		return 0, protoErr("refuse mailbox", "")
 	}
+	c.uidValidity = 0
 	unt, err := c.commandOK("select", "SELECT "+quote(mbox))
 	if err != nil {
 		return 0, err
@@ -787,6 +790,17 @@ func (c *imapClient) selectBox(mbox string) (int, error) {
 		if star == "*" && asciiEqualFold(kind, "EXISTS") {
 			if n, ok := parseUint(num); ok {
 				exists = int(n)
+			}
+		}
+		if star == "*" && asciiEqualFold(num, "OK") && len(toks) >= 3 {
+			text, _ := formStr(toks[2])
+			if strings.HasPrefix(text, "[UIDVALIDITY ") {
+				end := strings.IndexByte(text, ']')
+				if end > len("[UIDVALIDITY ") {
+					if n, ok := parseUint(text[len("[UIDVALIDITY "):end]); ok && n > 0 {
+						c.uidValidity = int(n)
+					}
+				}
 			}
 		}
 	}
@@ -900,9 +914,47 @@ func headerAddressesOK(h Header) bool {
 	return true
 }
 
-// envelopes fetches ENVELOPE rows for seq lo..hi (bounded by the caller).
+func envelopeFromPairs(seq int, pairs map[string]form) (Header, error) {
+	env, ok := formList(pairs["ENVELOPE"])
+	if !ok || len(env) < 3 {
+		return Header{}, protoErr("imap envelope malformed", "")
+	}
+	uids, ok := formStr(pairs["UID"])
+	uid, yes := parseUint(uids)
+	if !ok || !yes || uid <= 0 {
+		return Header{}, protoErr("imap envelope uid missing", "")
+	}
+	h := Header{Seq: seq, UID: int(uid), Date: formStrOr(env[0], ""), Subject: formStrOr(env[1], "")}
+	if froms, ok := formList(env[2]); ok && len(froms) > 0 {
+		h.From = addrText(froms[0])
+		h.FromAddr = addrEmail(froms[0])
+	}
+	if len(env) > 4 {
+		h.ReplyTo = addrList(env[4])
+	}
+	if len(env) > 5 {
+		h.To = addrList(env[5])
+	}
+	if len(env) > 6 {
+		h.Cc = addrList(env[6])
+	}
+	if len(env) > 8 {
+		h.InReplyTo = formStrOr(env[8], "")
+	}
+	if len(env) > 9 {
+		h.MessageID = formStrOr(env[9], "")
+	}
+	if !headerAddressesOK(h) {
+		return Header{}, protoErr("refuse envelope address", "")
+	}
+	return h, nil
+}
+
+// envelopes fetches UID+ENVELOPE rows for seq lo..hi (bounded by the caller).
+// The UID rides the same wire proof because window mutations must target the
+// displayed message's identity, not the mutable sequence number alone.
 func (c *imapClient) envelopes(lo, hi int) ([]Header, error) {
-	rows, err := c.fetchItems(itoa(int64(lo))+":"+itoa(int64(hi)), "ENVELOPE")
+	rows, err := c.fetchItems(itoa(int64(lo))+":"+itoa(int64(hi)), "UID ENVELOPE")
 	if err != nil {
 		return nil, err
 	}
@@ -913,36 +965,36 @@ func (c *imapClient) envelopes(lo, hi int) ([]Header, error) {
 		if !ok {
 			continue
 		}
-		env, ok := formList(pairs["ENVELOPE"])
-		if !ok || len(env) < 3 {
-			continue
-		}
-		h := Header{Seq: seq, Date: formStrOr(env[0], ""), Subject: formStrOr(env[1], "")}
-		if froms, ok := formList(env[2]); ok && len(froms) > 0 {
-			h.From = addrText(froms[0])
-			h.FromAddr = addrEmail(froms[0])
-		}
-		if len(env) > 4 {
-			h.ReplyTo = addrList(env[4])
-		}
-		if len(env) > 5 {
-			h.To = addrList(env[5])
-		}
-		if len(env) > 6 {
-			h.Cc = addrList(env[6])
-		}
-		if len(env) > 8 {
-			h.InReplyTo = formStrOr(env[8], "")
-		}
-		if len(env) > 9 {
-			h.MessageID = formStrOr(env[9], "")
-		}
-		if !headerAddressesOK(h) {
-			return nil, protoErr("refuse envelope address", "")
+		h, err := envelopeFromPairs(seq, pairs)
+		if err != nil {
+			return nil, err
 		}
 		out = append(out, h)
 	}
 	return out, nil
+}
+
+// envelopeForUID revalidates one message identity in the selected mailbox.
+func (c *imapClient) envelopeForUID(uid int) (Header, error) {
+	unt, err := c.commandOK("fetch", "UID FETCH "+itoa(int64(uid))+" (UID ENVELOPE)")
+	if err != nil {
+		return Header{}, err
+	}
+	for _, r := range unt {
+		toks, _ := r.([]form)
+		seq, pairs, ok := fetchPairs(toks)
+		if !ok {
+			continue
+		}
+		h, err := envelopeFromPairs(seq, pairs)
+		if err != nil {
+			return Header{}, err
+		}
+		if h.UID == uid {
+			return h, nil
+		}
+	}
+	return Header{}, protoErr("imap no uid ", itoa(int64(uid)))
 }
 
 // structure FETCHes one message's BODYSTRUCTURE into a partInfo tree.

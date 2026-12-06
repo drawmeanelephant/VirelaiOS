@@ -10,6 +10,7 @@ package main
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 )
 
@@ -17,12 +18,13 @@ const (
 	draftCountMax = 4
 	draftBytesMax = 80 * 1024
 	draftExtraMax = 1024
-	draftMagic    = "GOMAIL-DRAFT v1\n"
+	draftMagic    = "GOMAIL-DRAFT v2\n"
 )
 
-// draftRecord is the durable half of composeModel. quote is the read-only
-// reply/forward text the pane renders after the editable body; extra carries
-// the validated threading header lines.
+// draftRecord is the durable half of composeModel. at is the persistent
+// creation ordinal (not a clock): DRAFTSEQ mints it across reboots. quote is
+// the read-only reply/forward text the pane renders after the editable body;
+// extra carries the validated threading header lines.
 type draftRecord struct {
 	at      int64
 	to      string
@@ -63,6 +65,19 @@ func encodeDraft(d draftRecord) []byte {
 	return []byte(b.String())
 }
 
+func draftDecimal(s string) (int64, bool) {
+	if s == "" {
+		return 0, false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	return n, err == nil
+}
+
 func draftUints(line string, want int) ([]int64, bool) {
 	parts := strings.Split(line, " ")
 	if len(parts) != want {
@@ -70,7 +85,7 @@ func draftUints(line string, want int) ([]int64, bool) {
 	}
 	out := make([]int64, want)
 	for i, p := range parts {
-		n, ok := parseUint(p)
+		n, ok := draftDecimal(p)
 		if !ok {
 			return nil, false
 		}
@@ -152,7 +167,7 @@ func decodeDraft(b []byte) (draftRecord, bool) {
 
 func draftFromCompose(c composeModel) draftRecord {
 	return draftRecord{
-		at: cacheClock(), to: string(c.to), subject: string(c.subject),
+		at: c.draftSeq, to: string(c.to), subject: string(c.subject),
 		body: string(c.body), quote: string(c.quote), attach: string(c.attach),
 		extra: append([]string(nil), c.extraHeaders...),
 	}
@@ -160,7 +175,7 @@ func draftFromCompose(c composeModel) draftRecord {
 
 func composeFromDraft(d draftRecord, slot int) composeModel {
 	return composeModel{
-		live: true, draftSlot: slot,
+		live: true, draftSlot: slot, draftSeq: d.at,
 		to: []byte(d.to), subject: []byte(d.subject), body: []byte(d.body),
 		quote: []byte(d.quote), attach: []byte(d.attach),
 		extraHeaders: append([]string(nil), d.extra...),
@@ -230,6 +245,51 @@ func allocDraftSlot() (int, error) {
 		}
 	}
 	return 0, draftRefuse("full")
+}
+
+func draftSequencePath() string { return cachePath("DRAFTSEQ") }
+
+// nextDraftSeq mints the persistent creation ordinal. The counter is part of
+// the durable MAIL/ store, so ordering does not depend on a boot-monotonic
+// clock; a corrupt counter refuses rather than silently restarting ordering.
+func nextDraftSeq() (int64, error) {
+	var cur int64
+	b, err := cacheH.ReadShare(draftSequencePath(), 64)
+	if err == nil {
+		s := strings.TrimSuffix(string(b), "\n")
+		n, ok := draftDecimal(s)
+		if !ok || n < 0 || string(b) != s+"\n" {
+			return 0, draftRefuse("sequence")
+		}
+		cur = n
+	} else if !errors.Is(err, errCacheAbsent) {
+		return 0, draftRefuse("sequence")
+	}
+	if cur == int64(^uint64(0)>>1) {
+		return 0, draftRefuse("sequence")
+	}
+	next := cur + 1
+	if err := cacheH.MkdirShare(cacheH.CacheDir()); err != nil {
+		return 0, draftRefuse("sequence")
+	}
+	if err := cacheH.WriteShare(draftSequencePath(), []byte(itoa(next)+"\n")); err != nil {
+		return 0, draftRefuse("sequence")
+	}
+	return next, nil
+}
+
+// allocDraft reserves a free slot and mints the ordinal the slot's records
+// will carry for their lifetime.
+func allocDraft() (int, int64, error) {
+	slot, err := allocDraftSlot()
+	if err != nil {
+		return 0, 0, err
+	}
+	seq, err := nextDraftSeq()
+	if err != nil {
+		return 0, 0, err
+	}
+	return slot, seq, nil
 }
 
 func saveDraft(c composeModel) error {

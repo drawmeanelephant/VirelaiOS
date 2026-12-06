@@ -67,12 +67,12 @@ func imapScript() string {
 	b.WriteString("* FLAGS (\\Seen \\Answered)\r\n")
 	b.WriteString("* OK [UIDVALIDITY 7] UIDs valid\r\n")
 	b.WriteString("a3 OK [READ-WRITE] Select completed\r\n")
-	// a4 FETCH 1:3 (ENVELOPE)
-	b.WriteString("* 1 FETCH (ENVELOPE (\"Wed, 21 Oct 2026 10:00:00 +0000\" \"gate hello\" " +
+	// a4 FETCH 1:3 (UID ENVELOPE)
+	b.WriteString("* 1 FETCH (UID 1 ENVELOPE (\"Wed, 21 Oct 2026 10:00:00 +0000\" \"gate hello\" " +
 		"((\"Alice\" NIL \"alice\" \"fixture.local\")) NIL NIL NIL NIL NIL NIL \"<m1@fixture>\"))\r\n")
-	b.WriteString("* 2 FETCH (ENVELOPE (\"Wed, 21 Oct 2026 10:05:00 +0000\" \"html issue\" " +
+	b.WriteString("* 2 FETCH (UID 2 ENVELOPE (\"Wed, 21 Oct 2026 10:05:00 +0000\" \"html issue\" " +
 		"((NIL NIL \"bob\" \"fixture.local\")) NIL NIL NIL NIL NIL NIL \"<m2@fixture>\"))\r\n")
-	b.WriteString("* 3 FETCH (ENVELOPE (\"Wed, 21 Oct 2026 10:10:00 +0000\" \"report attached\" " +
+	b.WriteString("* 3 FETCH (UID 3 ENVELOPE (\"Wed, 21 Oct 2026 10:10:00 +0000\" \"report attached\" " +
 		"((\"Carol\" NIL \"carol\" \"fixture.local\")) NIL NIL NIL NIL NIL NIL \"<m3@fixture>\"))\r\n")
 	b.WriteString("a4 OK Fetch completed\r\n")
 	// a5 FETCH 1 (BODYSTRUCTURE)
@@ -146,7 +146,7 @@ func TestIMAPRecordedSession(t *testing.T) {
 		"a1 LOGIN \"gate\" \"gate-pass\"\r\n",
 		"a2 LIST \"\" \"*\"\r\n",
 		"a3 SELECT \"INBOX\"\r\n",
-		"a4 FETCH 1:3 (ENVELOPE)\r\n",
+		"a4 FETCH 1:3 (UID ENVELOPE)\r\n",
 		"a5 FETCH 1 (BODYSTRUCTURE)\r\n",
 		"a6 FETCH 1 (BODY[TEXT])\r\n",
 	} {
@@ -466,7 +466,7 @@ func TestEnvelopeRejectsHostileAddress(t *testing.T) {
 	evil := "alice@fixture.local>\r\nRCPT TO:<attacker@fixture.local"
 	env := "\"Wed\" \"gate hello\" ((\"Alice\" NIL {" + itoa(int64(len(evil))) + "}\r\n" + evil +
 		" \"fixture.local\")) NIL NIL NIL NIL NIL NIL \"<m1@fixture>\""
-	script := "* 1 FETCH (ENVELOPE (" + env + "))\r\na1 OK Fetch completed\r\n"
+	script := "* 1 FETCH (UID 1 ENVELOPE (" + env + "))\r\na1 OK Fetch completed\r\n"
 	c, _ := newScriptedIMAP(script)
 	if _, err := c.envelopes(1, 1); err == nil || !strings.Contains(err.Error(), "envelope address") {
 		t.Fatalf("hostile envelope err=%v, want named address refusal", err)
@@ -480,7 +480,7 @@ func TestIMAPFixedAtomsCaseInsensitive(t *testing.T) {
 		"a2 ok List completed\r\n" +
 		"* 3 exists\r\n" +
 		"a3 ok Select completed\r\n" +
-		"* 1 fetch (envelope (\"Wed\" \"lower atoms\" nil nil nil nil nil nil nil nil))\r\n" +
+		"* 1 fetch (uid 1 envelope (\"Wed\" \"lower atoms\" nil nil nil nil nil nil nil nil))\r\n" +
 		"a4 ok Fetch completed\r\n"
 	c, _ := newScriptedIMAP(script)
 	if err := c.greeting(); err != nil {

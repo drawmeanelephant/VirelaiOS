@@ -259,6 +259,56 @@ func prepareMutation(cfg Config, mbox string, seq int) (*imapClient, map[string]
 	return c, caps, uid, nil
 }
 
+func refuseStaleMessage() error { return mailError{"gomail: refuse stale message"} }
+
+func validateMutationIdentity(c *imapClient, h cachedHdr) error {
+	if c.uidValidity == 0 || c.uidValidity != h.uidv {
+		return refuseStaleMessage()
+	}
+	if _, err := c.envelopeForUID(h.uid); err != nil {
+		return refuseStaleMessage()
+	}
+	return nil
+}
+
+// prepareMutationIdentity revalidates the cached message identity the window
+// displayed. UIDVALIDITY must still match and the UID must still resolve in
+// the selected mailbox; anything else means the cached row is memory of a
+// different mailbox generation or a message that is no longer there.
+func prepareMutationIdentity(cfg Config, h cachedHdr) (*imapClient, map[string]bool, int, error) {
+	if !mailboxNameOK(h.box) {
+		return nil, nil, 0, refuseBadMailbox(h.box)
+	}
+	if h.uid <= 0 || h.uidv <= 0 {
+		return nil, nil, 0, mailError{"gomail: refuse message identity"}
+	}
+	c, err := dialIMAP(cfg)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			c.logout()
+		}
+	}()
+	exists, err := c.selectBox(h.box)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	say("gomail: select " + h.box + " exists=" + itoa(int64(exists)))
+	caps, err := c.capabilities()
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	if err := validateMutationIdentity(c, h); err != nil {
+		return nil, nil, 0, err
+	}
+	say("gomail: uid " + itoa(int64(h.seq)) + " " + itoa(int64(h.uid)))
+	ok = true
+	return c, caps, h.uid, nil
+}
+
 // moveWithCaps performs the move the server can honestly support. MOVE is
 // the single-command form; without it UIDPLUS is the only safe fallback
 // because UID EXPUNGE cannot expunge unrelated \Deleted mail. attempted is
@@ -329,14 +379,7 @@ func runCopy(cfg Config, mbox string, seq int, dest string) error {
 	return nil
 }
 
-func runMove(cfg Config, mbox string, seq int, dest string) error {
-	if !mailboxNameOK(dest) {
-		return refuseBadMailbox(dest)
-	}
-	c, caps, uid, err := prepareMutation(cfg, mbox, seq)
-	if err != nil {
-		return err
-	}
+func finishMove(c *imapClient, caps map[string]bool, mbox string, seq, uid int, dest string) error {
 	defer c.logout()
 	attempted, err := moveWithCaps(c, caps, uid, dest, "move")
 	if attempted {
@@ -349,18 +392,35 @@ func runMove(cfg Config, mbox string, seq int, dest string) error {
 	return nil
 }
 
-// runDelete is move-to-Trash by default. --expunge selects the permanent
-// form, which both requires UIDPLUS (so UID EXPUNGE cannot destroy unrelated
-// deleted mail) and the explicit --confirm consent bit checked before any
-// socket opens.
-func runDelete(cfg Config, mbox string, seq int, expunge, confirm bool) error {
-	if expunge && !confirm {
-		return mailError{"gomail: refuse delete consent"}
+func runMove(cfg Config, mbox string, seq int, dest string) error {
+	if !mailboxNameOK(dest) {
+		return refuseBadMailbox(dest)
 	}
 	c, caps, uid, err := prepareMutation(cfg, mbox, seq)
 	if err != nil {
 		return err
 	}
+	return finishMove(c, caps, mbox, seq, uid, dest)
+}
+
+// runMoveIdentity is the window move path: it mutates the revalidated UID the
+// user saw, never whichever message happens to occupy the row's old sequence.
+func runMoveIdentity(cfg Config, h cachedHdr, dest string) error {
+	if !mailboxNameOK(dest) {
+		return refuseBadMailbox(dest)
+	}
+	c, caps, uid, err := prepareMutationIdentity(cfg, h)
+	if err != nil {
+		return err
+	}
+	return finishMove(c, caps, h.box, h.seq, uid, dest)
+}
+
+// runDelete is move-to-Trash by default. --expunge selects the permanent
+// form, which both requires UIDPLUS (so UID EXPUNGE cannot destroy unrelated
+// deleted mail) and the explicit --confirm consent bit checked before any
+// socket opens.
+func finishDelete(c *imapClient, caps map[string]bool, mbox string, seq, uid int, expunge bool) error {
 	defer c.logout()
 	if !expunge {
 		attempted, err := moveWithCaps(c, caps, uid, "Trash", "delete")
@@ -390,6 +450,31 @@ func runDelete(cfg Config, mbox string, seq int, expunge, confirm bool) error {
 	cacheInvalidateBox(mbox)
 	say("gomail: delete " + itoa(int64(seq)) + " expunge")
 	return nil
+}
+
+func runDelete(cfg Config, mbox string, seq int, expunge, confirm bool) error {
+	if expunge && !confirm {
+		return mailError{"gomail: refuse delete consent"}
+	}
+	c, caps, uid, err := prepareMutation(cfg, mbox, seq)
+	if err != nil {
+		return err
+	}
+	return finishDelete(c, caps, mbox, seq, uid, expunge)
+}
+
+// runDeleteIdentity is the window delete path behind the same identity proof
+// as runMoveIdentity. The in-window confirm supplies the consent bit before
+// any socket opens.
+func runDeleteIdentity(cfg Config, h cachedHdr, expunge, confirm bool) error {
+	if expunge && !confirm {
+		return mailError{"gomail: refuse delete consent"}
+	}
+	c, caps, uid, err := prepareMutationIdentity(cfg, h)
+	if err != nil {
+		return err
+	}
+	return finishDelete(c, caps, h.box, h.seq, uid, expunge)
 }
 
 // appendFlags gives the two named use cases honest default flags: drafts

@@ -500,14 +500,14 @@ def imap_serve(conn, idx):
         elif verb == "FETCH":
             spec, _, items = rest.partition(" ")
             items = items.strip()
-            for seq in seqset(spec):
-                m = msgs.get(seq)
-                if m is None:
-                    continue
+            for seq, m in targets(msgs, spec, uidmode):
                 if "UID" in items and "ENVELOPE" not in items and "BODY" not in items:
                     send(conn, "* %d FETCH (UID %d)" % (seq, m.get("uid", seq)))
                 elif "ENVELOPE" in items:
-                    send(conn, "* %d FETCH (ENVELOPE (%s))" % (seq, m["env"]))
+                    prefix = ""
+                    if "UID" in items:
+                        prefix = "UID %d " % m.get("uid", seq)
+                    send(conn, "* %d FETCH (%sENVELOPE (%s))" % (seq, prefix, m["env"]))
                 elif "BODYSTRUCTURE" in items:
                     send(conn, "* %d FETCH (BODYSTRUCTURE %s)" % (seq, m["bs"]))
                 elif "BODY[" in items:
@@ -774,7 +774,7 @@ vgate_assert 01 python <<'PY'
 import os, sys
 log = open(os.path.join(os.environ["RUN_DIR"], "maild-26993.log")).read()
 need = ["c0 tls ok", "c0 rx a1 LOGIN", "c0 rx a2 LIST", "c0 rx a3 SELECT",
-        "c0 rx a4 FETCH 1:3 (ENVELOPE)",
+        "c0 rx a4 FETCH 1:3 (UID ENVELOPE)",
         "c0 rx a5 FETCH 1 (BODYSTRUCTURE)", "c0 rx a6 FETCH 1 (BODY[TEXT])",
         "FETCH 2 (BODYSTRUCTURE)", "FETCH 2 (BODY[TEXT])",
         "FETCH 3 (BODYSTRUCTURE)", "FETCH 3 (BODY[1])", "FETCH 3 (BODY[2])",
@@ -870,7 +870,7 @@ vgate_assert 04 python <<'PY'
 import os, sys
 log = open(os.path.join(os.environ["RUN_DIR"], "maild-26143.log")).read()
 need = ["c0 open", "c0 rx a1 LOGIN", "c0 rx a2 LIST", "c0 rx a3 SELECT",
-        "c0 rx a4 FETCH 1:3 (ENVELOPE)", "c0 rx a5 FETCH 1 (BODYSTRUCTURE)",
+        "c0 rx a4 FETCH 1:3 (UID ENVELOPE)", "c0 rx a5 FETCH 1 (BODYSTRUCTURE)",
         "LOGOUT"]
 missing = [n for n in need if n not in log]
 if missing:
@@ -1466,7 +1466,7 @@ import os, sys
 ilog = open(os.path.join(os.environ["RUN_DIR"], "maild-26993.log")).read()
 slog = open(os.path.join(os.environ["RUN_DIR"], "maild-26465.log")).read()
 ineed = ["c9 tls ok", 'c9 rx a3 SELECT "Attach"',
-         "c9 rx a4 FETCH 1:3 (ENVELOPE)", "c9 rx a5 FETCH 1 (BODYSTRUCTURE)",
+         "c9 rx a4 FETCH 1:3 (UID ENVELOPE)", "c9 rx a5 FETCH 1 (BODYSTRUCTURE)",
          "c9 rx a6 FETCH 1 (BODY[1])", "c9 rx a7 FETCH 1 (BODY[2])",
          "FETCH 2 (BODY[2])", "FETCH 3 (BODY[2])"]
 sneed = ["c4 tls ok", "c4 rx RCPT TO:<Postmaster>", "c4 rx DATA",
@@ -1624,10 +1624,10 @@ import os, sys
 ilog = open(os.path.join(os.environ["RUN_DIR"], "maild-26993.log")).read()
 slog = open(os.path.join(os.environ["RUN_DIR"], "maild-26465.log")).read()
 ineed = ["c12 tls ok", 'c12 rx a2 SELECT "INBOX"',
-         "c12 rx a3 FETCH 1:1 (ENVELOPE)", "c12 rx a4 FETCH 1 (BODYSTRUCTURE)",
+         "c12 rx a3 FETCH 1:1 (UID ENVELOPE)", "c12 rx a4 FETCH 1 (BODYSTRUCTURE)",
          "c12 rx a5 FETCH 1 (BODY[TEXT])",
          "c13 tls ok", 'c13 rx a2 SELECT "INBOX"',
-         "c13 rx a3 FETCH 1:1 (ENVELOPE)"]
+         "c13 rx a3 FETCH 1:1 (UID ENVELOPE)"]
 sneed = ["c7 tls ok", "c7 rx RCPT TO:<alice@fixture.local>", "c7 rx RCPT TO:<carol@fixture.local>",
          "c7 rx Subject: Re: gate hello", "c7 rx In-Reply-To: <m1@fixture.local>",
          "c7 rx References: <m1@fixture.local>", "c7 rx gate-reply",
@@ -1825,7 +1825,7 @@ vgate_assert b1 serial-contains 'gomail: cache-drop Trash'
 vgate_assert b1 serial-absent 'gomail: error'
 vgate_assert b1 serial-absent 'gomail: refuse'
 vgate_assert b1 serial-absent '[EXC] parking:'
-vgate_assert b1 share-contains MAIL/DRAFT-1 'GOMAIL-DRAFT v1'
+vgate_assert b1 share-contains MAIL/DRAFT-1 'GOMAIL-DRAFT v2'
 vgate_assert b1 share-contains MAIL/DRAFT-1 'Re: gate hello'
 vgate_assert b1 share-contains MAIL/DRAFT-1 '/host/COMPOSE.PDF'
 vgate_assert b1 python <<'PY'
@@ -1834,8 +1834,8 @@ log = open(os.path.join(os.environ["RUN_DIR"], "maild-26993.log")).read()
 need = [
     "c21 tls ok", 'c21 rx a3 SELECT "Sent"',
     "c22 tls ok", 'c22 rx a3 SELECT "Sent"', "c22 rx a5 FETCH 1 (BODYSTRUCTURE)",
-    "c23 tls ok", 'c23 rx a2 SELECT "Sent"', "c23 rx a3 FETCH 1:1 (ENVELOPE)",
-    "c24 tls ok", 'c24 rx a2 SELECT "Sent"', "c24 rx a4 FETCH 1 (UID)",
+    "c23 tls ok", 'c23 rx a2 SELECT "Sent"', "c23 rx a3 FETCH 1:1 (UID ENVELOPE)",
+    "c24 tls ok", 'c24 rx a2 SELECT "Sent"', "c24 rx a4 UID FETCH 1 (UID ENVELOPE)",
     'c24 rx a5 UID MOVE 1 "Trash"',
 ]
 missing = [n for n in need if n not in log]
@@ -1865,15 +1865,15 @@ vgate_assert b2 serial-contains 'gomail: delete 1 trash'
 vgate_assert b2 serial-absent 'gomail: error'
 vgate_assert b2 serial-absent 'gomail: refuse'
 vgate_assert b2 serial-absent '[EXC] parking:'
-vgate_assert b2 share-contains MAIL/DRAFT-1 'GOMAIL-DRAFT v1'
+vgate_assert b2 share-contains MAIL/DRAFT-1 'GOMAIL-DRAFT v2'
 vgate_assert b2 python <<'PY'
 import os, sys
 log = open(os.path.join(os.environ["RUN_DIR"], "maild-26993.log")).read()
 need = [
     "c26 tls ok", 'c26 rx a3 SELECT "Sent"',
     "c27 tls ok", 'c27 rx a3 SELECT "Sent"', "c27 rx a5 FETCH 1 (BODYSTRUCTURE)",
-    "c28 tls ok", 'c28 rx a2 SELECT "Sent"', "c28 rx a3 FETCH 1:1 (ENVELOPE)",
-    "c29 tls ok", 'c29 rx a2 SELECT "Sent"', "c29 rx a4 FETCH 1 (UID)",
+    "c28 tls ok", 'c28 rx a2 SELECT "Sent"', "c28 rx a3 FETCH 1:1 (UID ENVELOPE)",
+    "c29 tls ok", 'c29 rx a2 SELECT "Sent"', "c29 rx a4 UID FETCH 2 (UID ENVELOPE)",
     'c29 rx a5 UID MOVE 2 "Trash"',
 ]
 missing = [n for n in need if n not in log]
@@ -1903,15 +1903,15 @@ vgate_assert b3 serial-contains 'gomail: delete 1 trash'
 vgate_assert b3 serial-absent 'gomail: error'
 vgate_assert b3 serial-absent 'gomail: refuse'
 vgate_assert b3 serial-absent '[EXC] parking:'
-vgate_assert b3 share-contains MAIL/DRAFT-1 'GOMAIL-DRAFT v1'
+vgate_assert b3 share-contains MAIL/DRAFT-1 'GOMAIL-DRAFT v2'
 vgate_assert b3 python <<'PY'
 import os, sys
 log = open(os.path.join(os.environ["RUN_DIR"], "maild-26993.log")).read()
 need = [
     "c31 tls ok", 'c31 rx a3 SELECT "Sent"',
     "c32 tls ok", 'c32 rx a3 SELECT "Sent"', "c32 rx a5 FETCH 1 (BODYSTRUCTURE)",
-    "c33 tls ok", 'c33 rx a2 SELECT "Sent"', "c33 rx a3 FETCH 1:1 (ENVELOPE)",
-    "c34 tls ok", 'c34 rx a2 SELECT "Sent"', "c34 rx a4 FETCH 1 (UID)",
+    "c33 tls ok", 'c33 rx a2 SELECT "Sent"', "c33 rx a3 FETCH 1:1 (UID ENVELOPE)",
+    "c34 tls ok", 'c34 rx a2 SELECT "Sent"', "c34 rx a4 UID FETCH 3 (UID ENVELOPE)",
     'c34 rx a5 UID MOVE 3 "Trash"',
 ]
 missing = [n for n in need if n not in log]

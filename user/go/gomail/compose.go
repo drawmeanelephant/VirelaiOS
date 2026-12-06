@@ -19,7 +19,7 @@ import "strings"
 
 const (
 	compFieldMax  = 120      // To / Subject byte bound
-	compAttachMax = 240      // comma-separated attachment paths byte bound
+	compAttachMax = 240      // comma-separated attachment paths byte bound (commas in one path refuse)
 	compBodyMax   = 4 * 1024 // editable Body byte bound
 	compLinesMax  = 56       // rows composeLines materializes for the paint loop
 )
@@ -45,6 +45,7 @@ type composeModel struct {
 	field        int
 	extraHeaders []string
 	draftSlot    int
+	draftSeq     int64
 }
 
 // compAct is what a key did — the view repaints on any of them and owns the
@@ -84,23 +85,53 @@ func (c *composeModel) fieldBound() int {
 	return compFieldMax
 }
 
-// recipients decodes the To field into runSend's --to list: commas separate,
-// whitespace trims, empties drop — a bare "alice" is one rcpt, "alice, carol"
-// two.
+// recipients decodes the To field into runSend's --to list. Commas separate
+// recipients except inside a quoted local part, so the RFC-valid
+// "a,b"@example.com survives as one address.
 func (c *composeModel) recipients() []string {
-	return commaList(string(c.to))
+	return recipientList(string(c.to))
 }
 
-// attachmentPaths decodes the Attach field into --attach paths: commas
-// separate, whitespace trims, empties drop.
-func (c *composeModel) attachmentPaths() []string {
-	return commaList(string(c.attach))
-}
-
-func commaList(s string) []string {
+func recipientList(s string) []string {
 	var out []string
-	for _, t := range strings.Split(s, ",") {
-		if t = strings.TrimSpace(t); t != "" {
+	start := 0
+	quoted, escaped := false, false
+	cut := func(end int) {
+		if t := strings.TrimSpace(s[start:end]); t != "" {
+			out = append(out, t)
+		}
+	}
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if quoted && ch == '\\' {
+			escaped = true
+			continue
+		}
+		if ch == '"' {
+			quoted = !quoted
+			continue
+		}
+		if ch == ',' && !quoted {
+			cut(i)
+			start = i + 1
+		}
+	}
+	cut(len(s))
+	return out
+}
+
+// attachmentPaths decodes the Attach field into --attach paths. Commas are
+// the only separator and whitespace is significant, so leading/trailing-space
+// filenames round-trip; a path containing a comma cannot be represented and
+// the picker refuses it by name instead of corrupting it.
+func (c *composeModel) attachmentPaths() []string {
+	var out []string
+	for _, t := range strings.Split(string(c.attach), ",") {
+		if t != "" {
 			out = append(out, t)
 		}
 	}
@@ -125,8 +156,7 @@ func (c *composeModel) bodyForSend() string {
 // means full or already present; the caller names the refusal and the field
 // stays unchanged.
 func (c *composeModel) addAttachmentPath(path string) bool {
-	path = strings.TrimSpace(path)
-	if path == "" {
+	if path == "" || strings.Contains(path, ",") {
 		return false
 	}
 	for _, p := range c.attachmentPaths() {
@@ -136,7 +166,7 @@ func (c *composeModel) addAttachmentPath(path string) bool {
 	}
 	add := path
 	if len(c.attach) != 0 {
-		add = ", " + path
+		add = "," + path
 	}
 	if len(c.attach)+len(add) > compAttachMax {
 		return false

@@ -208,7 +208,7 @@ func composeScript() string {
 		"a1 OK Login completed\r\n" +
 		"* 3 EXISTS\r\n" +
 		"a2 OK [READ-WRITE] Select completed\r\n" +
-		"* 1 FETCH (ENVELOPE (" + env + "))\r\n" +
+		"* 1 FETCH (UID 101 ENVELOPE (" + env + "))\r\n" +
 		"a3 OK Fetch completed\r\n" +
 		"* 1 FETCH (BODYSTRUCTURE (\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" " + itoa(int64(len(body))) + " 2))\r\n" +
 		"a4 OK Fetch completed\r\n" +
@@ -265,7 +265,7 @@ func TestLoadComposableAndReplyAllComposition(t *testing.T) {
 		}
 	}
 	w := allWrites(fc)
-	if !strings.Contains(w, "a3 FETCH 1:1 (ENVELOPE)\r\n") ||
+	if !strings.Contains(w, "a3 FETCH 1:1 (UID ENVELOPE)\r\n") ||
 		!strings.Contains(w, "a4 FETCH 1 (BODYSTRUCTURE)\r\n") ||
 		!strings.Contains(w, "a5 FETCH 1 (BODY[TEXT])\r\n") {
 		t.Fatalf("compose imap wire %q", w)
@@ -528,5 +528,54 @@ func TestServerDerivedSubjectCannotSplitOutgoingHeaders(t *testing.T) {
 
 	if _, err := threadingHeaders(Header{MessageID: "<m1@fixture>\x7f"}, "reply"); err == nil {
 		t.Fatal("control byte in Message-ID accepted")
+	}
+}
+
+func TestMutationIdentityAcceptsProvenUID(t *testing.T) {
+	env := "\"Wed\" \"gate hello\" ((\"Alice\" NIL \"alice\" \"fixture.local\")) NIL NIL NIL NIL NIL NIL \"<m1@fixture>\""
+	script := "* 3 EXISTS\r\n* OK [UIDVALIDITY 7] UIDs valid\r\na1 OK Select completed\r\n" +
+		"* 1 FETCH (UID 101 ENVELOPE (" + env + "))\r\na2 OK Fetch completed\r\n"
+	c, _ := newScriptedIMAP(script)
+	if _, err := c.selectBox("INBOX"); err != nil {
+		t.Fatalf("select: %v", err)
+	}
+	if c.uidValidity != 7 {
+		t.Fatalf("uidvalidity=%d", c.uidValidity)
+	}
+	if err := validateMutationIdentity(c, cachedHdr{box: "INBOX", seq: 1, uid: 101, uidv: 7}); err != nil {
+		t.Fatalf("proven identity refused: %v", err)
+	}
+}
+
+func TestMutationIdentityRefusesStaleCachedRow(t *testing.T) {
+	// The cached row names UID 101 in UIDVALIDITY generation 7. A mailbox
+	// whose generation moved to 8 is not revalidated and no mutation command
+	// may follow the stale row.
+	script := "* 8 EXISTS\r\n* OK [UIDVALIDITY 8] UIDs valid\r\na1 OK Select completed\r\n"
+	c, fc := newScriptedIMAP(script)
+	if _, err := c.selectBox("INBOX"); err != nil {
+		t.Fatalf("select: %v", err)
+	}
+	err := validateMutationIdentity(c, cachedHdr{box: "INBOX", seq: 1, uid: 101, uidv: 7})
+	if err == nil || err.Error() != "gomail: refuse stale message" {
+		t.Fatalf("uidvalidity mismatch err=%v", err)
+	}
+	if strings.Contains(allWrites(fc), "UID STORE") || strings.Contains(allWrites(fc), "UID MOVE") {
+		t.Fatalf("mutation followed stale row: %q", allWrites(fc))
+	}
+
+	// Same generation, but the UID no longer resolves: equally unproven.
+	script = "* 8 EXISTS\r\n* OK [UIDVALIDITY 7] UIDs valid\r\na1 OK Select completed\r\n" +
+		"a2 OK Fetch completed\r\n"
+	c, fc = newScriptedIMAP(script)
+	if _, err := c.selectBox("INBOX"); err != nil {
+		t.Fatalf("select: %v", err)
+	}
+	err = validateMutationIdentity(c, cachedHdr{box: "INBOX", seq: 1, uid: 101, uidv: 7})
+	if err == nil || err.Error() != "gomail: refuse stale message" {
+		t.Fatalf("missing uid err=%v", err)
+	}
+	if !strings.Contains(allWrites(fc), "UID FETCH 101 (UID ENVELOPE)\r\n") {
+		t.Fatalf("identity revalidation wire %q", allWrites(fc))
 	}
 }

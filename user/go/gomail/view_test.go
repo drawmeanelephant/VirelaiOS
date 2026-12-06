@@ -15,7 +15,7 @@ import (
 // listed boxes plus an envelope row and a body under the second one.
 func seedViewCache(f *fakeCacheHost) {
 	f.put("BOXES", "INBOX\nLists\n")
-	f.put("HDRS", "Lists\t7\tdana@fixture.local\tweekly digest\tWed\n")
+	f.put("HDRS", "Lists\t7\tdana@fixture.local\tweekly digest\tWed\t7\t7\n")
 	f.put("BODIES", "@Lists\t7\t1\ttext/plain\t18\nweekly digest body\n")
 }
 
@@ -150,7 +150,7 @@ func TestViewFetchRunsPathAndNamesStatus(t *testing.T) {
 		// The wire path's own markers ride say() — the tap catches them.
 		say("gomail: select " + box + " exists=3")
 		say("gomail: hdr 4 erin@fixture.local: fresh mail")
-		cacheSaveHdrs(box, []Header{hdrRow(4, "erin@fixture.local", "fresh mail")})
+		cacheSaveHdrs(box, []Header{hdrRow(4, "erin@fixture.local", "fresh mail")}, 7)
 		return nil
 	}
 	v.load()
@@ -269,7 +269,7 @@ func TestViewReplyPrefillDraftRestartAndSend(t *testing.T) {
 	if len(sent.extraHeaders) != 2 {
 		t.Fatalf("sent headers %v", sent.extraHeaders)
 	}
-	if len(f.files) != 3 { // BOXES/HDRS/BODIES remain; DRAFT-1 is gone.
+	if len(f.get("DRAFT-1")) != 0 {
 		t.Fatalf("draft not dropped files=%v", f.files)
 	}
 }
@@ -280,11 +280,11 @@ func TestViewDeleteRequiresConfirmYes(t *testing.T) {
 	v := newTestView(Config{Host: "10.0.0.2"})
 	calls := 0
 	confirmed := false
-	v.deleteFn = func(cfg Config, mbox string, seq int, expunge, confirm bool) error {
+	v.deleteFn = func(cfg Config, h cachedHdr, expunge, confirm bool) error {
 		calls++
 		confirmed = confirm
-		if mbox != "Lists" || seq != 7 || expunge {
-			t.Fatalf("delete target %q %d expunge=%v", mbox, seq, expunge)
+		if h.box != "Lists" || h.seq != 7 || h.uid != 7 || h.uidv != 7 || expunge {
+			t.Fatalf("delete target %+v expunge=%v", h, expunge)
 		}
 		return nil
 	}
@@ -335,10 +335,10 @@ func TestViewActionKeysAndMovePrompt(t *testing.T) {
 	seedViewCache(f)
 	v := newTestView(Config{Host: "10.0.0.2"})
 	moved := ""
-	v.moveFn = func(cfg Config, mbox string, seq int, dest string) error {
+	v.moveFn = func(cfg Config, h cachedHdr, dest string) error {
 		moved = dest
-		if mbox != "Lists" || seq != 7 {
-			t.Fatalf("move target %q %d", mbox, seq)
+		if h.box != "Lists" || h.seq != 7 || h.uid != 7 || h.uidv != 7 {
+			t.Fatalf("move target %+v", h)
 		}
 		return nil
 	}
