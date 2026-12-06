@@ -1217,6 +1217,25 @@ pub fn line_name(line: []const u8) []const u8 {
     return line[0..tab];
 }
 
+/// ADR 0062's deliberately coarse slot-89 write verb: a valid row whose
+/// resulting word set is nonzero is `grant`; an empty resulting set is
+/// `revoke`. Null means the line is not a valid row write at all, so there
+/// is no honest verb to audit.
+pub const LineWriteVerb = enum { grant, revoke };
+
+pub fn line_write_verb(line: []const u8) ?LineWriteVerb {
+    var fields: [4][]const u8 = .{ "", "", "", "" };
+    var nfields: usize = 0;
+    var it = std.mem.splitScalar(u8, line, '\t');
+    while (it.next()) |f| {
+        if (nfields < 4) fields[nfields] = f;
+        nfields += 1;
+    }
+    if (nfields != 3 and nfields != 4) return null;
+    const words = parseWords(fields[2]) orelse return null;
+    return if (words == 0) .revoke else .grant;
+}
+
 /// Serialize the user table and write `GRANTS.TXT` through the kernel
 /// file channel (the EL0-invisible write path). Best effort answer; the
 /// caller decides the rollback.

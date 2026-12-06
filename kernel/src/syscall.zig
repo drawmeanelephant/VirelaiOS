@@ -2795,6 +2795,34 @@ fn grant_admin_authorized(pid: usize) bool {
     return false;
 }
 
+fn audit_process_attribution(pid: usize, authority: u64) ?audit_journal.Attribution {
+    const pr = process.principal(pid) orelse return null;
+    const inst = process.instance(pid) orelse 0;
+    const actor = if (inst != 0) audit_journal.processPrincipal(inst) else audit_journal.uidPrincipal(pr.uid);
+    return .{ .actor = actor, .owner = actor, .authority = authority };
+}
+
+/// Write the slot-89 row-write decision when the line is well-formed enough
+/// to carry the amendment's coarse verb. CAP_PROC_ADMIN is the compact
+/// authority when that capability admitted or was missing; seat admission is
+/// seat role 0, the single registered-WM consent role this gate has today.
+fn write_grant_row_decision(pid: usize, line: []const u8, result: audit_envelope.Result) void {
+    const line_verb = grant.line_write_verb(line) orelse return;
+    const verb: audit_journal.GrantRowVerb = switch (line_verb) {
+        .grant => .grant,
+        .revoke => .revoke,
+    };
+    const caller = process.principal(pid);
+    const authority = if (caller != null and caller.?.has(process.cap_proc_admin))
+        audit_journal.capabilityBitAuthority(@intCast(@ctz(process.cap_proc_admin)))
+    else if (caller != null and wm_server.registered_pid() == pid)
+        audit_journal.seatRoleAuthority(0)
+    else
+        audit_journal.capabilityBitAuthority(@intCast(@ctz(process.cap_proc_admin)));
+    const attribution = audit_process_attribution(pid, authority) orelse return;
+    _ = audit_journal.writeGrantRowDecision(attribution, verb, result, .{ .kind = .events, .delta = 1 }) catch 0;
+}
+
 /// D11: never the app the row names — a write whose row name resolves to
 /// the CALLER's recorded image is refused, so no app widens its own
 /// grant even when it holds the seat. The registry's name window bounds
@@ -2942,7 +2970,20 @@ fn handle_audit_read(args: Args, _: *exceptions.VectorFrame) u64 {
 /// or `CAP_PROC_ADMIN`, and never the app the row names.
 fn handle_grant_admin(args: Args, _: *exceptions.VectorFrame) u64 {
     const pid = process.find_by_task(scheduler.current_id()) orelse return error_result(.einval);
-    if (!grant_admin_authorized(pid)) return error_result(.eacces);
+    // The authorization answer stays ahead of every user-visible argument
+    // error. For a write, copy the bounded line first only to classify the
+    // denial's coarse grant/revoke verb; copy failure still answers EACCES.
+    var attempted_write: ?[]const u8 = null;
+    if (args[0] == 1) {
+        const len: usize = @intCast(args[3]);
+        if (len != 0 and len <= grant.line_max and
+            uaccess.copy_in(grant_admin_scratch[0..len], args[2], len) == .ok)
+            attempted_write = grant_admin_scratch[0..len];
+    }
+    if (!grant_admin_authorized(pid)) {
+        if (attempted_write) |line| write_grant_row_decision(pid, line, .denied);
+        return error_result(.eacces);
+    }
     switch (args[0]) {
         0 => {
             if (args[1] > std.math.maxInt(u32)) return error_result(.einval);
@@ -2956,8 +2997,13 @@ fn handle_grant_admin(args: Args, _: *exceptions.VectorFrame) u64 {
             if (len == 0 or len > grant.line_max) return error_result(.einval);
             if (uaccess.copy_in(grant_admin_scratch[0..len], args[2], len) != .ok) return error_result(.efault);
             const line = grant_admin_scratch[0..len];
-            if (grant_row_names_caller(pid, grant.line_name(line))) return error_result(.eacces);
-            return switch (grant.admin_set_line(line)) {
+            if (grant_row_names_caller(pid, grant.line_name(line))) {
+                write_grant_row_decision(pid, line, .denied);
+                return error_result(.eacces);
+            }
+            const result = grant.admin_set_line(line);
+            write_grant_row_decision(pid, line, if (result == .ok) .allowed else .failed);
+            return switch (result) {
                 .ok => 0,
                 .einval => error_result(.einval),
                 .enospc => error_result(.enospc),
@@ -3260,10 +3306,10 @@ fn handle_socket(args: Args, _: *exceptions.VectorFrame) u64 {
             if (tcp.state != .idle and tcp.state != .closed and
                 (tcp.listen_port == args[2] or (!tcp.is_server and args[2] == tcp.default_src_port)))
                 return error_result(.enospc);
-            const h = native_socket.sockets.listen(pid, native_socket.core.ep4(ip, @intCast(args[2])), native_socket.now()) catch |err| return socket_error(err);
+            const h = native_socket.listen(pid, native_socket.core.ep4(ip, @intCast(args[2])), native_socket.now()) catch |err| return socket_error(err);
             return h.value;
         },
-        1 => return (native_socket.sockets.accept(pid, handle) catch |err| return socket_error(err)).value,
+        1 => return (native_socket.accept(pid, handle) catch |err| return socket_error(err)).value,
         2, 3, 9 => {
             const take: usize = @intCast(@min(args[3], if (op == 9) native_socket.dns_max else socket_scratch.len));
             if (op == 3) {
@@ -3371,7 +3417,7 @@ fn handle_socket(args: Args, _: *exceptions.VectorFrame) u64 {
                 }
                 if (c.state == .terminal) {
                     const outcome = c.outcome;
-                    native_socket.sockets.releaseAt(native_socket.core.conn_slot_base + cslot);
+                    native_socket.releaseSlot(native_socket.core.conn_slot_base + cslot);
                     switch (outcome) {
                         .timeout => {
                             tcp.timed_out += 1;
@@ -3385,7 +3431,7 @@ fn handle_socket(args: Args, _: *exceptions.VectorFrame) u64 {
                 }
                 if (deadline) |d| {
                     if (d.expired(timer.cntpct())) {
-                        native_socket.sockets.releaseAt(native_socket.core.conn_slot_base + cslot);
+                        native_socket.releaseSlot(native_socket.core.conn_slot_base + cslot);
                         tcp.timed_out += 1;
                         return timeout_result;
                     }
@@ -3395,7 +3441,7 @@ fn handle_socket(args: Args, _: *exceptions.VectorFrame) u64 {
                 // expiry into success — the slot-30 ordering, mirrored.
                 if (deadline) |d| {
                     if (d.expired(timer.cntpct())) {
-                        native_socket.sockets.releaseAt(native_socket.core.conn_slot_base + cslot);
+                        native_socket.releaseSlot(native_socket.core.conn_slot_base + cslot);
                         tcp.timed_out += 1;
                         return timeout_result;
                     }
@@ -3406,7 +3452,7 @@ fn handle_socket(args: Args, _: *exceptions.VectorFrame) u64 {
                 if (timer.freq == 0 or comptime builtin.is_test) {
                     test_iterations += 1;
                     if (test_iterations > 1000) {
-                        native_socket.sockets.releaseAt(native_socket.core.conn_slot_base + cslot);
+                        native_socket.releaseSlot(native_socket.core.conn_slot_base + cslot);
                         tcp.timed_out += 1;
                         return timeout_result;
                     }
@@ -4635,7 +4681,7 @@ fn handle_tcp_close(args: Args, frame: *exceptions.VectorFrame) u64 {
     const owner = legacy_owner();
     const c = native_socket.legacyConn(owner) orelse {
         if (native_socket.legacyListenerSlot(owner)) |slot| {
-            native_socket.sockets.releaseAt(slot);
+            native_socket.releaseSlot(slot);
             return 0;
         }
         // No table socket of the caller's: the singleton's rows — idle

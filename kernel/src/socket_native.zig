@@ -13,6 +13,8 @@ const udp = @import("udp.zig");
 const csprng = @import("csprng.zig");
 const ipv6 = @import("ipv6.zig"); // M117c (#2475): the v6 TCP claim + legacyOpen6
 const grant = @import("grant.zig"); // M117e (#2477): the net-scope check at the open ops
+const process = @import("process.zig");
+const audit_journal = @import("audit_journal.zig");
 const klog = @import("klog.zig"); // M135c (#2765): the listen-saturated serial marker
 pub var sockets: core.Core = .{};
 /// M97e-F5 (#2104): the DNS transaction's client port is a FRESH
@@ -119,15 +121,122 @@ pub fn poll() void {
         if (d.len == 0 and !d.failed and now() >= d.deadline) d.timed_out = true;
     }
 }
+fn socketAttribution(owner: u64) ?audit_journal.Attribution {
+    if (owner == unowned) return null;
+    const pid: usize = @intCast(owner);
+    const pr = process.principal(pid) orelse return null;
+    const inst = process.instance(pid) orelse 0;
+    const actor = if (inst != 0) audit_journal.processPrincipal(inst) else audit_journal.uidPrincipal(pr.uid);
+    return .{
+        .actor = actor,
+        .owner = actor,
+        .authority = audit_journal.permissionWordAuthority(@intCast(@ctz(grant.word_net))),
+    };
+}
+
+fn auditSocket(owner: u64, handle: core.Handle, verb: audit_journal.SocketTransitionVerb, charge_delta: i64) void {
+    const attribution = socketAttribution(owner) orelse return;
+    _ = audit_journal.writeSocketTransition(attribution, handle.value, verb, .allowed, .{ .kind = .objects, .delta = charge_delta }) catch 0;
+}
+
+const close_audit_max = core.listener_limit + core.conn_limit;
+const CloseAudit = struct {
+    len: usize = 0,
+    handles: [close_audit_max]core.Handle = undefined,
+    owners: [close_audit_max]u64 = undefined,
+};
+
+fn appendCloseAudit(out: *CloseAudit, owner: u64, handle: core.Handle) void {
+    if (out.len >= close_audit_max) return;
+    out.handles[out.len] = handle;
+    out.owners[out.len] = owner;
+    out.len += 1;
+}
+
+fn snapshotSlotClose(slot: u64) CloseAudit {
+    var out: CloseAudit = .{};
+    if (slot < core.listener_limit) {
+        if (sockets.listenerAt(slot)) |listener| {
+            appendCloseAudit(&out, listener.owner, listener.handle);
+            for (&sockets.children) |*entry| if (entry.*) |*child| {
+                if (child.parent == slot) appendCloseAudit(&out, child.owner, child.handle);
+            };
+        }
+        return out;
+    }
+    if (slot >= core.conn_slot_base and slot < core.conn_slot_base + core.conn_limit) {
+        if (sockets.children[slot - core.conn_slot_base]) |*child| {
+            appendCloseAudit(&out, child.owner, child.handle);
+        }
+    }
+    return out;
+}
+
+fn snapshotHandleClose(handle: core.Handle) CloseAudit {
+    return snapshotSlotClose(handle.value & core.slot_mask);
+}
+
+fn writeCloseAudit(snapshot: CloseAudit) void {
+    for (snapshot.handles[0..snapshot.len], snapshot.owners[0..snapshot.len]) |handle, owner| {
+        auditSocket(owner, handle, .close, -1);
+    }
+}
+
+/// Reclaim one table slot and write the close evidence for the object it
+/// held. A listener slot's children are part of the same destruction:
+/// the core reclaims them with the listener, so they are recorded too.
+pub fn releaseSlot(slot: u64) void {
+    const snapshot = snapshotSlotClose(slot);
+    sockets.releaseAt(slot);
+    writeCloseAudit(snapshot);
+}
+
+/// Passive open through the audited native seam. The atomic table operation
+/// is both the address bind and the listen transition: bind carries the
+/// object charge, listen records the zero-delta state transition that follows.
+pub fn listen(owner: u64, local: core.Endpoint, now_ns: u64) core.Error!core.Handle {
+    const handle = try sockets.listen(owner, local, now_ns);
+    auditSocket(owner, handle, .bind, 1);
+    auditSocket(owner, handle, .listen, 0);
+    return handle;
+}
+
+fn openConnection(owner: u64, local: core.Endpoint, remote: core.Endpoint, remote_mac: [6]u8, now_ns: u64, isn: u32) core.Error!core.Handle {
+    const handle = try sockets.open(owner, local, remote, remote_mac, now_ns, isn);
+    auditSocket(owner, handle, .connect, 1);
+    return handle;
+}
+
+/// Explicit accept through the audited native seam. The accepted child is
+/// the object keyed by the record, never the listener it came from.
+pub fn accept(owner: u64, handle: core.Handle) core.Error!core.Handle {
+    const child = try sockets.accept(owner, handle);
+    auditSocket(owner, child, .accept, 1);
+    return child;
+}
+
 pub fn closeOwner(owner: u64) void {
+    var snapshot: CloseAudit = .{};
+    for (0..core.listener_limit) |slot| if (sockets.listenerAt(slot)) |listener| {
+        if (listener.owner == owner) appendCloseAudit(&snapshot, owner, listener.handle);
+    };
+    for (&sockets.children) |*entry| if (entry.*) |*child| {
+        if (child.owner == owner) appendCloseAudit(&snapshot, owner, child.handle);
+    };
     sockets.closeOwner(owner);
+    writeCloseAudit(snapshot);
     if (dns) |d| if (d.owner == owner) {
         _ = udp.close_port(d.port);
         dns = null;
     };
 }
 pub fn close(owner: u64, handle: core.Handle) core.Error!void {
-    if ((handle.value & core.slot_mask) != core.dns_slot) return sockets.close(owner, handle);
+    if ((handle.value & core.slot_mask) != core.dns_slot) {
+        const snapshot = snapshotHandleClose(handle);
+        try sockets.close(owner, handle);
+        writeCloseAudit(snapshot);
+        return;
+    }
     const d = try dnsFor(owner, handle);
     _ = udp.close_port(d.port);
     dns = null;
@@ -331,7 +440,7 @@ pub fn connSlot(c: *core.Connection) u64 {
 }
 /// Free a connection slot the shim owns (post-outcome or explicit close).
 pub fn releaseConn(c: *core.Connection) void {
-    sockets.releaseAt(connSlot(c));
+    releaseSlot(connSlot(c));
 }
 
 /// Passive open for legacy slot 30: re-bind replaces the caller's own
@@ -340,9 +449,9 @@ pub fn releaseConn(c: *core.Connection) void {
 /// listener, or the kernel-internal singleton — is ENOSPC.
 pub fn legacyListen(owner: u64, local_ip: [4]u8, port: u16) core.Error!void {
     registerTableRx(); // an extra-slot listener's SYNs arrive before any poll
-    if (legacyListenerSlot(owner)) |slot| sockets.releaseAt(slot);
+    if (legacyListenerSlot(owner)) |slot| releaseSlot(slot);
     if (tcpPortClaimed(port)) return error.Capacity;
-    const handle = try sockets.listen(owner, core.ep4(local_ip, port), now());
+    const handle = try listen(owner, core.ep4(local_ip, port), now());
     try sockets.markLegacy(owner, handle);
 }
 
@@ -361,7 +470,7 @@ pub fn legacyOpen(owner: u64, local_ip: [4]u8, remote_ip: [4]u8, remote_port: u1
         return error.AccessDenied;
     registerTableRx(); // the outbound conn's SYN-ACK can arrive before any poll
     const port = allocLocalPort() orelse return error.Capacity;
-    return sockets.open(owner, core.ep4(local_ip, port), core.ep4(remote_ip, remote_port), remote_mac, now(), isn);
+    return openConnection(owner, core.ep4(local_ip, port), core.ep4(remote_ip, remote_port), remote_mac, now(), isn);
 }
 
 /// M117c (#2475, ADR 0057 D8/D10): the v6 half of `legacyOpen` — the
@@ -380,7 +489,7 @@ pub fn legacyOpen6(owner: u64, local6: ipv6.Addr, remote6: ipv6.Addr, remote_por
         return error.AccessDenied;
     registerTableRx(); // the outbound conn's SYN-ACK can arrive before any poll
     const port = allocLocalPort() orelse return error.Capacity;
-    return sockets.open(owner, core.ep6(local6, port), core.ep6(remote6, remote_port), remote_mac, now(), isn);
+    return openConnection(owner, core.ep6(local6, port), core.ep6(remote6, remote_port), remote_mac, now(), isn);
 }
 fn allocLocalPort() ?u16 {
     if (!tcpPortClaimed(core.wire.default_src_port)) return core.wire.default_src_port;

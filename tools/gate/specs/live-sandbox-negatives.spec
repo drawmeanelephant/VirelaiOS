@@ -229,12 +229,200 @@ func main() {
 ''')
 subprocess.run(["bash", "tools/go/build-go.sh", str(floodprobe)],
                env={**env, "GO_BUILD_NAME": "FLOODPROBE"}, check=True)
+auditprobe = rd / "auditprobe.go"
+auditprobe.write_text('''// M222c (#4095): decode the syscall-boundary audit evidence.
+package main
+
+import (
+    "encoding/binary"
+
+    "virelai/vi"
+    "virelai/vsys"
+)
+
+func dec(v uint64) string { return vsys.Itoa64(int64(v)) }
+
+func fail(msg string) {
+    vsys.Println("auditprobe: FAIL " + msg)
+    vsys.Exit(1)
+}
+
+func drainPlane(plane vi.AuditPlane) ([]vi.AuditRecord, bool) {
+    var records []vi.AuditRecord
+    watermark := uint64(0)
+    for step := 0; step < 8; step++ {
+        b, rc, err := vi.AuditReadBatch(plane, watermark)
+        if rc < 0 || err != nil {
+            return nil, false
+        }
+        records = append(records, b.Records...)
+        watermark = b.Header.Watermark
+        if b.Header.Complete() {
+            return records, true
+        }
+        if b.Header.Count == 0 {
+            return nil, false
+        }
+    }
+    return nil, false
+}
+
+func objectU64(r vi.AuditRecord) uint64 {
+    return binary.LittleEndian.Uint64(r.ObjectKey[0:8])
+}
+
+type keyRow struct {
+    key   uint64
+    actor uint64
+    verbs uint32
+}
+
+func main() {
+    life, ok := drainPlane(vi.AuditPlaneLifecycle)
+    if !ok {
+        fail("lifecycle read")
+    }
+    denial, ok := drainPlane(vi.AuditPlaneDenial)
+    if !ok {
+        fail("denial read")
+    }
+    authority, ok := drainPlane(vi.AuditPlaneAuthority)
+    if !ok {
+        fail("authority read")
+    }
+
+    rows := make([]keyRow, 0, 16)
+    for _, r := range life {
+        if r.Plane != vi.AuditPlaneLifecycle || r.ObjectKind != vi.AuditObjectSocket ||
+            r.Result != vi.AuditResultAllowed || r.ObjectKeyLen != 8 {
+            continue
+        }
+        if r.ActorKind() != uint8(vi.AuditPrincipalProcess) {
+            continue
+        }
+        key := objectU64(r)
+        idx := -1
+        for i := range rows {
+            if rows[i].key == key {
+                idx = i
+                break
+            }
+        }
+        if idx < 0 {
+            rows = append(rows, keyRow{key: key, actor: r.ActorID()})
+            idx = len(rows) - 1
+        }
+        if rows[idx].actor != r.ActorID() {
+            fail("socket key changed actor")
+        }
+        rows[idx].verbs |= 1 << uint(r.Verb)
+    }
+
+    listenerActor := uint64(0)
+    listenerOK := false
+    connectOK := false
+    acceptOK := false
+    for _, row := range rows {
+        has := func(v vi.AuditVerb) bool { return row.verbs&(1<<uint(v)) != 0 }
+        if has(vi.AuditVerbBind) && has(vi.AuditVerbListen) && has(vi.AuditVerbClose) {
+            listenerOK = true
+            listenerActor = row.actor
+        }
+    }
+    if listenerActor == 0 {
+        fail("listener transition set missing")
+    }
+    for _, row := range rows {
+        if row.actor != listenerActor {
+            continue
+        }
+        has := func(v vi.AuditVerb) bool { return row.verbs&(1<<uint(v)) != 0 }
+        if has(vi.AuditVerbConnect) && has(vi.AuditVerbClose) {
+            connectOK = true
+        }
+        if has(vi.AuditVerbAccept) && has(vi.AuditVerbClose) {
+            acceptOK = true
+        }
+    }
+    instanceOK := false
+    for _, r := range life {
+        if r.ObjectKind == vi.AuditObjectProcess && r.Verb == vi.AuditVerbCreate &&
+            r.OwnerKind() == uint8(vi.AuditPrincipalProcess) && r.OwnerID() == listenerActor {
+            instanceOK = true
+        }
+    }
+    if !listenerOK || !connectOK || !acceptOK || !instanceOK {
+        fail("socket evidence incomplete listener=" + map[bool]string{true: "yes", false: "no"}[listenerOK] +
+            " connect=" + map[bool]string{true: "yes", false: "no"}[connectOK] +
+            " accept=" + map[bool]string{true: "yes", false: "no"}[acceptOK] +
+            " instance=" + map[bool]string{true: "yes", false: "no"}[instanceOK])
+    }
+
+    grantDenied := uint64(0)
+    deniedExec := uint64(0)
+    for _, r := range denial {
+        if r.Plane == vi.AuditPlaneDenial && r.ObjectKind == vi.AuditObjectMachine &&
+            r.Verb == vi.AuditVerbGrant && r.Result == vi.AuditResultDenied {
+            grantDenied += r.CoalesceCount
+        }
+        if r.Plane == vi.AuditPlaneDenial && r.ObjectKind == vi.AuditObjectContent &&
+            r.Verb == vi.AuditVerbExecute && r.Result == vi.AuditResultDenied && r.ObjectKeyLen == 32 {
+            deniedExec += r.CoalesceCount
+        }
+    }
+    if grantDenied < 2 {
+        fail("refused grant writes missing represented=" + dec(grantDenied))
+    }
+    if deniedExec == 0 {
+        fail("denied measured execute missing")
+    }
+
+    measured := make([][32]byte, 16)
+    measuredN := 0
+    executeOK := false
+    for _, r := range authority {
+        if r.Plane != vi.AuditPlaneAuthority || r.ObjectKind != vi.AuditObjectContent ||
+            r.Result != vi.AuditResultAllowed || r.ObjectKeyLen != 32 {
+            continue
+        }
+        key := r.ObjectKey
+        if r.Verb == vi.AuditVerbMeasure {
+            seen := false
+            for _, old := range measured[:measuredN] {
+                if old == key {
+                    seen = true
+                }
+            }
+            if !seen && measuredN < len(measured) {
+                measured[measuredN] = key
+                measuredN++
+            }
+        }
+        if r.Verb == vi.AuditVerbExecute {
+            for _, old := range measured[:measuredN] {
+                if old == key {
+                    executeOK = true
+                }
+            }
+        }
+    }
+    if !executeOK {
+        fail("measured execute pair missing")
+    }
+    vsys.Println("auditprobe: PASS actor=" + dec(listenerActor) + " grant_denied=" + dec(grantDenied) +
+        " denied_exec=" + dec(deniedExec))
+    vsys.Exit(0)
+}
+''')
+subprocess.run(["bash", "tools/go/build-go.sh", str(auditprobe)],
+               env={**env, "GO_BUILD_NAME": "AUDITCHECK"}, check=True)
 probe = tmp / "NEGPROBE.ELF"
 for name in ("NOROW", "NONET", "NOFILE", "GRANTED", "STALE", "BADSHA",
              "BADWORDS", "BADTO", "BADFS", "BADCNT", "FORGED"):
     shutil.copyfile(probe, share / (name + ".ELF"))
 shutil.copyfile(tmp / "ROWWRITE.ELF", share / "WRITER.ELF")
 shutil.copyfile(tmp / "FLOODPROBE.ELF", share / "FLOOD.ELF")
+shutil.copyfile(tmp / "AUDITCHECK.ELF", share / "AUDITCHECK.ELF")
 (share / "PROBE.TXT").write_text("negatives-probe-payload\n")
 # The seeded user table — the fixture file IS the manifest corpus. FLOOD.ELF
 # is the M217c audit reader: audit plus the Go runtime existence words, with
@@ -243,6 +431,7 @@ grants = (fix / "GRANTS.TXT").read_bytes()
 if not grants.endswith(b"\n"):
     grants += b"\n"
 grants += b"FLOOD.ELF\t*\tmemory,process,debug,audit\n"
+grants += b"AUDITCHECK.ELF\t*\tmemory,process,debug,audit\n"
 (share / "GRANTS.TXT").write_bytes(grants)
 (rd / "grants-seeded.txt").write_bytes(grants)
 print("negatives fixtures + GRANTS.TXT staged")
@@ -277,12 +466,18 @@ vgate_file script-01c.txt <<'EOF'
 exec WRITER.ELF batch
 EOF
 
+vgate_file script-01d.txt <<'EOF'
+exec AUDITCHECK.ELF
+EOF
+
 vgate_run 01 -- --net '$RUN_DIR/cap.bin' \
     --net-arp-respond 10.0.0.2 --net-tcp-respond 10.0.0.2:8080 \
+    --net-tcp-connect 10.0.0.1:18080 --net-tcp-connect-after 'negprobe: listen ready' \
     --script '$RUN_DIR/script-01.txt' \
     --script2 '$RUN_DIR/script-01b.txt' --script2-after 'negprobe: done name=NONET.ELF' \
     --script3 '$RUN_DIR/script-01c.txt' --script3-after 'negprobe: done name=GRANTED.ELF' \
-    --script-expect 'rowwrite: done name=WRITER.ELF op=batch' --timeout 90
+    --script4 '$RUN_DIR/script-01d.txt' --script4-after 'rowwrite: done name=WRITER.ELF op=batch' \
+    --script-expect 'auditprobe: PASS' --timeout 90
 
 # --- ambient floor: an unlisted binary stays confined --------------------
 vgate_assert 01 serial-contains 'verdict=measured name=NOROW.ELF'
@@ -310,6 +505,13 @@ vgate_assert 01 serial-absent 'denied name=NOFILE.ELF word=net'
 vgate_assert 01 serial-contains 'verdict=measured name=GRANTED.ELF'
 vgate_assert 01 serial-contains 'negprobe: file ok name=GRANTED.ELF'
 vgate_assert 01 serial-contains 'negprobe: net ok name=GRANTED.ELF'
+vgate_assert 01 serial-contains 'negprobe: connect close handle='
+vgate_assert 01 serial-contains 'negprobe: listen ready handle='
+vgate_assert 01 serial-contains 'negprobe: accept ok handle='
+vgate_assert 01 serial-contains 'negprobe: accept close handle='
+vgate_assert 01 serial-contains 'negprobe: listen close handle='
+vgate_assert 01 serial-contains 'auditprobe: PASS actor='
+vgate_assert 01 serial-absent 'auditprobe: FAIL'
 vgate_assert 01 serial-contains 'negprobe: done name=GRANTED.ELF'
 vgate_assert 01 serial-absent 'denied name=GRANTED.ELF'
 # "Allowed" reached the wire — the responder saw the SYNs.
