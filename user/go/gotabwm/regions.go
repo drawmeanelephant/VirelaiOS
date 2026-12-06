@@ -92,8 +92,8 @@ func regionShapeAt(px, py uint32) (uint64, bool) {
 // focused tab wins an overlap — abutting pane edges land where the user
 // is looking.
 func regionWindowAt(px, py uint32) (id, lx, ly uint32, ok bool) {
-	if py < uint32(RailHeight) || int(py)+22 > int(vi.ScanoutHeight) ||
-		px >= uint32(vi.ScanoutWidth) {
+	if px >= uint32(vi.ScanoutWidth) || py >= uint32(vi.ScanoutHeight) ||
+		(startupTerminal.window == 0 && (py < uint32(RailHeight) || int(py)+22 > int(vi.ScanoutHeight))) {
 		return 0, 0, 0, false
 	}
 	fid, hasFocus := tabs.Focused()

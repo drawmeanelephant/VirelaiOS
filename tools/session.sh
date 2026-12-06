@@ -479,7 +479,8 @@ stage_go_app() {
 # a default boot looks for GOTABWM.ELF ON THE SHARE. Build it with the
 # GOOS=virelai fork toolchain and stage it; if that is unavailable the
 # session still opens, with an honest warning and the Zig TABWM fallback (the
-# rc below says which). The default first-boot workspace also needs GOSH.ELF.
+# rc below says which). GOTERM.ELF owns the terminal-first view. GOSH.ELF
+# remains the starter for an explicitly selected desktop-first boot.
 GO_SEAT_STAGED=0
 if [ "${VIRELAI_SESSION_NO_GOTABWM:-0}" != "1" ]; then
     while IFS= read -r app; do
@@ -490,10 +491,13 @@ if [ "${VIRELAI_SESSION_NO_GOTABWM:-0}" != "1" ]; then
     if [ -s "$SHARE/GOTABWM.ELF" ] && [ -s "$SHARE/GOSH.ELF" ]; then
         GO_SEAT_STAGED=1
     else
-        echo "session: WARNING — the Go seat or its GOSH.ELF first-boot shell is unavailable."
+        echo "session: WARNING — the Go seat or its GOSH.ELF desktop shell is unavailable."
         echo "session:           build commands: 'bash tools/go/build-gotabwm.sh' and 'bash tools/go/build-gosh.sh'."
         echo "session:           if the fork toolchain is missing, provision it with 'bash tools/go/apply.sh && just go-toolchain'."
         echo "session:           the Zig TABWM seat is the fallback when this share has no .virelairc."
+    fi
+    if [ "$GO_SEAT_STAGED" = "1" ] && [ ! -s "$SHARE/GOTERM.ELF" ]; then
+        echo "session: WARNING — GOTERM.ELF is unavailable. The Go seat will open the desktop."
     fi
 fi
 
@@ -581,8 +585,9 @@ if [ ! -f "$RC_FILE" ]; then
         # seat here would override it (the rc runs before the idle autostart).
         printf '%s\n' \
             '# VirelaiOS session startup — edit freely. Each line runs at boot.' \
-            '# No WM line here on purpose: the boot default seats the GO desktop' \
+            '# No WM line here on purpose: the boot default starts the Go seat' \
             '# (GOTABWM.ELF, `settings set wm gotabwm`).' \
+            '#   desktop first:             settings set startup_view desktop' \
             '#   older tabbed Zig desktop:  settings set wm tabwm' \
             '#   classic floating windows:  settings set wm none  +  wnd start' \
             '#   back to the Go seat:       settings set wm gotabwm' > "$RC_FILE"
@@ -873,9 +878,9 @@ cat <<EOF
 
 >>>>>>>>>> VirelaiOS session <<<<<<<<<<
 
-A 1280x720 VM window is opening. The default Go seat (GOTABWM.ELF) starts a
-first-boot GOSH shell workspace when there is no saved session. The Zig TABWM
-seat remains available with \`settings set wm tabwm\`.
+A 1280x720 VM window is opening. A fresh default Go seat opens Terminal.
+Choose Desktop to reach Apps, or set startup_view=desktop in Settings for
+desktop-first boots. The Zig TABWM seat is selectable with \`settings set wm tabwm\`.
 
   * the seat's markers and the guest shell output are in
       artifacts/session-serial.log

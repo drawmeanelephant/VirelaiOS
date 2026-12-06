@@ -93,7 +93,7 @@ M31 is one row per milestone in
 
 ## Quick start
 
-To open a usable windowed desktop from a clean clone, run this from the
+To open VirelaiOS in a VM window from a clean clone, run this from the
 repository root on Apple silicon with macOS 27 or newer:
 
 ```bash
@@ -110,6 +110,16 @@ and launches a per-run, ad-hoc-signed `VirelaiOS.app` with bundle identity
 The app requests activation and makes its VM view the first responder when
 the window becomes key. Click its **VirelaiOS** window if macOS keeps another
 app active. Native AppKit dispatch handles keyboard and mouse events.
+
+On a fresh default launch, type at the Terminal prompt. Click **Desktop** to
+show the tab rail and **Apps**, or press Ctrl+Space to open Apps from Terminal.
+Select the Terminal tab to return to your shell. By default, `exit` starts a
+new shell in the same tab. If Terminal closes, reopen it from **Apps**.
+
+The Go seat restores a saved desktop session on the next launch. To start
+in the desktop even on an empty share, open **Apps → Settings**, type
+`startup_view=desktop`, press Enter to save, and relaunch. Use
+`startup_view=auto` to restore the fresh-share Terminal default.
 
 The title/status shows **Starting VM**, then **VirelaiOS** once VZ starts.
 A runner preflight/startup/runtime error stays visible until dismissed;

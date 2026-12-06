@@ -1416,9 +1416,8 @@ vgate_assert 18 serial-contains 'rx-m83c-tz-persisted'
 vgate_assert 18 serial-absent '[EXC] parking:'
 vgate_assert 18 serial-absent 'exited status=139'
 
-# M91: a fresh first workspace on the compiled default, in live mode.
-# Only gate-owned settings/session/demo/history state from boots 01-18 is
-# removed. No script drives startup focus, no explicit seat exec, no wm key.
+# M91: a fresh desktop-first workspace on the compiled default seat.
+# No script drives startup focus, no explicit seat exec, and no wm key.
 vgate_assert 18 python <<'PY'
 import os, pathlib, shutil
 share = pathlib.Path(os.environ["VG_SHARE"])
@@ -1429,10 +1428,10 @@ for name in ("SETTINGS.TXT", "SESSION.TABS", "GOTABWM.DEMO", "NOTIFY.HIST",
 shutil.copyfile(fixture / "terminal.sh", share / "M91-WORKFLOW.SH")
 (share / "EDIT").mkdir(exist_ok=True)
 shutil.copyfile(fixture / "editor.txt", share / "EDIT/SEED.TXT")
-assert not (share / "SETTINGS.TXT").exists()
+(share / "SETTINGS.TXT").write_text("#v2\nstartup_view=desktop\n")
 assert not (share / "SESSION.TABS").exists()
 assert not (share / "GOTABWM.DEMO").exists()
-print("M91: absent settings/session/demo; only fixture inputs staged, no receipt")
+print("M91: desktop-first setting, no session or demo")
 PY
 
 # VMRunner enables its injected-input watchers in script mode. This
@@ -1676,3 +1675,127 @@ vgate_assert 22 serial-contains 'goterm: open id='
 vgate_assert 22 serial-contains 'goterm: declare accepted'
 vgate_assert 22 serial-absent '[EXC] parking:'
 vgate_assert 22 serial-absent 'exited status=139'
+
+# #4142: separate shares let the clean boot and recovery legs run without
+# carrying over the desktop and demo fixtures from boots 01-22.
+vgate_setup_python <<'PY'
+import os, pathlib, shutil
+run = pathlib.Path(os.environ["RUN_DIR"])
+seed = run / "share"
+for name in ("terminal-first", "terminal-close", "terminal-setting", "terminal-missing"):
+    dst = run / name
+    dst.mkdir()
+    for asset in ("APPS.TXT", "GOTABWM.ELF",
+                  "GOTERM.ELF", "GOSH.ELF", "GOWELCOME.ELF", "GOCALC.ELF", "GOSET.ELF"):
+        shutil.copyfile(seed / asset, dst / asset)
+(run / "terminal-close" / "SETTINGS.TXT").write_text("#v2\nterm_restart=exit\n")
+(run / "terminal-missing" / "GOTERM.ELF").unlink()
+PY
+
+vgate_file terminal-observe.txt <<'EOF_OBSERVE'
+echo rx-terminal-first-observing
+EOF_OBSERVE
+
+# Type and restart in the boot terminal, click Desktop and then Apps,
+# open Calculator, and use the first rail slot to focus the same shell.
+vgate_run 23 -- \
+    --screen '$RUN_DIR/screen-23' --cvc-file '$RUN_DIR/terminal-first' \
+    --script '$RUN_DIR/terminal-observe.txt' --script-after 'goterm: prompt' \
+    --input-chords 'e,c,h,o,space,q,z,x,q,return,e,x,i,t,return' \
+    --input-chords-after 'goterm: prompt' \
+    --snapshot-after 'goterm: done status=0' --snapshot-out '$RUN_DIR/terminal-first' \
+    --pointer-virtio '272,702,d;272,702,u;272,702,d;272,702,u;120,151,d;120,151,u' \
+    --pointer-virtio-after 'goterm: restart' \
+    --input-chords2 'ctrl-1,ctrl-u,ctrl-u,e,c,h,o,space,b,a,c,k,return' \
+    --input-chords2-after 'gocalc: present' \
+    --script-expect 'goterm: line echo back' --script-expect-tail 4 --timeout 135
+
+vgate_assert 23 serial-contains 'wm: autostart gotabwm (settings wm=gotabwm)'
+vgate_assert 23 serial-exact 'gotabwm: startup terminal presented' 1
+vgate_assert 23 serial-contains 'goterm: line echo qzxq'
+vgate_assert 23 serial-contains 'goterm: restart'
+vgate_assert 23 serial-contains 'gotabwm: startup desktop'
+vgate_assert 23 serial-exact 'gotabwm: launcher exec GOCALC.ELF' 1
+vgate_assert 23 serial-contains 'goterm: line echo back'
+vgate_assert 23 serial-absent 'gotabwm: startup terminal lost'
+vgate_assert 23 serial-absent 'gotabwm: welcome tour'
+
+vgate_assert 23 python <<'PY'
+import os, pathlib, re
+serial = pathlib.Path(os.environ["VG_SER"]).read_text(errors="replace")
+terminals = re.findall(r"goterm: open id=(\d+)", serial)
+assert len(terminals) == 1, "expected one boot Terminal"
+pos = 0
+for marker in ("goterm: prompt", "goterm: line echo qzxq", "goterm: done status=0",
+               "goterm: line exit", "goterm: prompt", "goterm: restart",
+               "gotabwm: startup desktop", "gotabwm: session write n=1",
+               "gotabwm: launcher exec GOCALC.ELF", "goterm: line echo back",
+               "goterm: done status=0"):
+    pos = serial.index(marker, pos) + len(marker)
+before_desktop = serial.split("gotabwm: startup desktop", 1)[0]
+assert "gotabwm: session write " not in before_desktop, "transient tab was persisted"
+assert "gotabwm: rail n=" not in before_desktop, "desktop rail showed in startup view"
+assert f"gotabwm: host focus id={terminals[0]}" in before_desktop, "startup terminal lacked focus"
+PY
+
+vgate_assert 23 snapshot 'terminal-first-0.raw' <<'PY'
+import runpy, sys
+runpy.run_path("tests/fixtures/desktop/m91/terminal_first.py")["check"](sys.argv[1])
+PY
+
+vgate_run 24 -- \
+    --screen '$RUN_DIR/screen-24' --cvc-file '$RUN_DIR/terminal-first' \
+    --script '$RUN_DIR/terminal-observe.txt' --script-after 'goterm: prompt' \
+    --script-expect 'rx-terminal-first-observing' --script-expect-tail 4 --timeout 120
+vgate_assert 24 serial-contains 'gotabwm: session load n=2 mode=restore'
+vgate_assert 24 serial-contains 'gotabwm: session exec GOTERM.ELF'
+vgate_assert 24 serial-contains 'gotabwm: session exec GOCALC.ELF'
+vgate_assert 24 serial-absent 'gotabwm: startup terminal presented'
+
+vgate_run 25 -- \
+    --screen '$RUN_DIR/screen-25' --cvc-file '$RUN_DIR/terminal-close' \
+    --script '$RUN_DIR/terminal-observe.txt' --script-after 'goterm: prompt' \
+    --input-chords 'e,x,i,t,return' --input-chords-after 'goterm: prompt' \
+    --input-chords2 'ctrl-space,g,o,t,e,r,m,return' \
+    --input-chords2-after 'gotabwm: startup terminal lost released' \
+    --script-expect 'gotabwm: launcher exec GOTERM.ELF' --script-expect-tail 6 --timeout 120
+vgate_assert 25 serial-exact 'gotabwm: startup terminal presented' 1
+vgate_assert 25 serial-contains 'goterm: line exit'
+vgate_assert 25 serial-contains 'gotabwm: startup terminal lost released'
+vgate_assert 25 serial-exact 'goterm: prompt' 2
+vgate_assert 25 serial-absent 'goterm: restart'
+
+vgate_run 26 -- \
+    --screen '$RUN_DIR/screen-26' --cvc-file '$RUN_DIR/terminal-setting' \
+    --script '$RUN_DIR/terminal-observe.txt' --script-after 'goterm: prompt' \
+    --input-chords 'ctrl-space,g,o,s,e,t,return' --input-chords-after 'goterm: prompt' \
+    --input-string $'startup_view=desktop\n' --input-string-after 'goset: ready' \
+    --script-expect 'goset: saved ' --timeout 120
+vgate_assert 26 serial-contains 'gotabwm: startup desktop'
+vgate_assert 26 serial-contains 'gotabwm: launcher exec GOSET.ELF'
+vgate_assert 26 serial-contains 'goset: saved '
+vgate_assert 26 python <<'PY'
+import os, pathlib
+share = pathlib.Path(os.environ["RUN_DIR"], "terminal-setting")
+assert "startup_view=desktop" in (share / "SETTINGS.TXT").read_text().splitlines()
+assert (share / "SESSION.TABS").exists()
+(share / "SESSION.TABS").unlink()
+(share / "SESSION.PANES").unlink(missing_ok=True)
+PY
+
+vgate_run 27 -- \
+    --screen '$RUN_DIR/screen-27' --cvc-file '$RUN_DIR/terminal-setting' \
+    --script '$RUN_DIR/terminal-observe.txt' --script-after 'gosh: prompt' \
+    --script-expect 'rx-terminal-first-observing' --script-expect-tail 4 --timeout 120
+vgate_assert 27 serial-contains 'gotabwm: first-boot workspace'
+vgate_assert 27 serial-contains 'gosh: prompt'
+vgate_assert 27 serial-absent 'gotabwm: startup terminal presented'
+
+vgate_run 28 -- \
+    --screen '$RUN_DIR/screen-28' --cvc-file '$RUN_DIR/terminal-missing' \
+    --script '$RUN_DIR/terminal-observe.txt' --script-after 'gosh: prompt' \
+    --input-chords 'ctrl-space' --input-chords-after 'gosh: prompt' \
+    --script-expect 'gotabwm: launcher presented' --timeout 120
+vgate_assert 28 serial-exact 'gotabwm: startup terminal lost launch' 1
+vgate_assert 28 serial-contains 'gotabwm: launcher presented'
+vgate_assert 28 serial-absent 'gotabwm: startup terminal presented'

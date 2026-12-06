@@ -96,6 +96,11 @@ func chromeTick(scan []byte, ticks uint64) {
 	// the seat's per-tick chrome drive is the one unclaimed place a
 	// buffer poll can run on every frame, heartbeat or damage.
 	cliphistPoll()
+	if startupTerminal.window != 0 {
+		_ = paintGodMenuButton(scan, vi.ScanoutWidth, vi.ScanoutHeight)
+		_ = paintPowerButton(scan, vi.ScanoutWidth, vi.ScanoutHeight)
+		return
+	}
 	face := clockNow(ticks)
 	text := formatClock(face.h, face.m, face.s)
 	_ = paintChrome(scan, vi.ScanoutWidth, vi.ScanoutHeight, text)
@@ -165,7 +170,11 @@ func paintGodMenuButton(scan []byte, width, height int) int {
 	if launch.err != "" && !launch.open {
 		ink = tok.Danger
 	}
-	seatText(c, plate.Inset(1), tx, y+chromePad, seatTextPx, "Apps", ink)
+	label := "Apps"
+	if startupTerminal.window != 0 {
+		label = "Desktop"
+	}
+	seatText(c, plate.Inset(1), tx, y+chromePad, seatTextPx, label, ink)
 	return n
 }
 

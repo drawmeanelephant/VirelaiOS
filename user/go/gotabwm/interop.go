@@ -499,6 +499,9 @@ func applyRPC(req vi.WmRpc) bool {
 		if vi.WmctlSetWindowRect(id, 0, 0, uint32(vi.ScanoutWidth), uint32(vi.ScanoutHeight)) == 0 {
 			vi.ConsoleLine(MarkerHostView + vi.Itoa64(int64(id)))
 		}
+		if tabs.index(id) >= 0 {
+			startupTerminalDeclared(req.ReplyTo, id)
+		}
 		vi.ConsoleLine(MarkerRpcDeclare + vi.Itoa64(int64(id)))
 		// M79g (#1718): an app that joined the strip is part of the
 		// session. This is the arm a launcher exec reaches (Ctrl+Space ->
@@ -787,6 +790,9 @@ func closeTabByID(id uint32) bool {
 	collectStateAsks()
 	if closeWin(id) != 0 {
 		return false
+	}
+	if id == startupTerminal.window {
+		startupTerminalLost("closed")
 	}
 	vi.ConsoleLine(MarkerHostClose + vi.Itoa64(int64(id)))
 	vi.ConsoleLine(MarkerTabClose + vi.Itoa64(int64(id)))

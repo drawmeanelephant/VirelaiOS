@@ -1041,7 +1041,7 @@ func TestA11yKeysAcceptedUnseededCyclableAndStrict(t *testing.T) {
 	}
 }
 
-// M183a (#3171): the union is 24 rows — no longer the cap. A file carrying
+// M183a (#3171): the union no longer sets the cap. A file carrying
 // the union PLUS overflow rows up to MaxKeys loads intact (and stays far
 // under MaxBody, the card's condition for leaving the byte bound alone);
 // the row past the cap is still the one that drops. And a table under the
@@ -1063,16 +1063,18 @@ func TestFullUnionPlusOverflowFitsTheCapAndTheBody(t *testing.T) {
 	}
 	// term_restart is kernel-accepted but unknown to this codec — it is a
 	// real row a file can carry, so the union includes it.
-	rows = append(rows, Setting{Key: "term_restart", Val: "stay"})
-	if len(rows) != 24 {
-		t.Fatalf("the known union is %d rows, want the pinned wave-5 census of 24", len(rows))
+	rows = append(rows, Setting{Key: "term_restart", Val: "stay"},
+		Setting{Key: StartupViewKey, Val: StartupDesktop})
+	const unionRows = 25
+	if len(rows) != unionRows {
+		t.Fatalf("the known union is %d rows, want %d", len(rows), unionRows)
 	}
 	body := Render(rows)
 	if len(body) > MaxBody {
 		t.Fatalf("the full union renders %d bytes, over MaxBody %d", len(body), MaxBody)
 	}
 	decoded, ok := Parse(body)
-	if !ok || len(decoded) != 24 {
+	if !ok || len(decoded) != unionRows {
 		t.Fatalf("the union dropped a row: rows=%d ok=%v", len(decoded), ok)
 	}
 	// Bank two: union + overflow rows up to MaxKeys all survive the parse.

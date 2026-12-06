@@ -21,7 +21,7 @@ func TestRestoreSessionBranchesAndFirstBootWorkspace(t *testing.T) {
 
 	t.Run("missing", func(t *testing.T) {
 		var strip TabStrip
-		_, state := restoreSessionBytes(&strip, nil, -1)
+		_, state := restoreSessionBytes(&strip, nil, vi.ErrFileNotFound)
 		if state != sessionMissing || strip.Count() != 0 {
 			t.Fatalf("missing state=%d count=%d", state, strip.Count())
 		}

@@ -26,6 +26,8 @@ for name in ("GOTABWM.ELF", "GOSH.ELF"):
 if os.path.exists(os.path.join(share, "SETTINGS.TXT")):
     sys.exit("SETTINGS.TXT present in the seed share; this boot must run on "
              "the compiled default seat")
+with open(os.path.join(share, "SETTINGS.TXT"), "w") as f:
+    f.write("#v2\nstartup_view=desktop\n")
 with open(os.path.join(share, "M91-PRESENTATION.TRACE"), "w") as f:
     f.write("v1\n")
 PY

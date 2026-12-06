@@ -298,6 +298,20 @@ var DataRootKeys = []Key{
 // DataRootKey is the data-root key's name, for the movable set's readers.
 const DataRootKey = "data_root"
 
+const StartupViewKey = "startup_view"
+
+const (
+	StartupAuto    = "auto"
+	StartupDesktop = "desktop"
+)
+
+func (f File) StartupView() string {
+	if val, _ := Get(f.Rows, StartupViewKey); val == StartupDesktop {
+		return StartupDesktop
+	}
+	return StartupAuto
+}
+
 // IsDataRootKey reports whether key is the M100f data-root row.
 func IsDataRootKey(key string) bool {
 	return key == DataRootKey
@@ -477,7 +491,7 @@ func IsPaletteKey(key string) bool {
 // Anything else is named and dropped, never written.
 func Editable(key string) bool {
 	_, known := Known(key)
-	return known || IsPaletteKey(key) || IsFontKey(key) || IsKeyboardLayoutKey(key) ||
+	return known || key == StartupViewKey || IsPaletteKey(key) || IsFontKey(key) || IsKeyboardLayoutKey(key) ||
 		IsIdleMinutesKey(key) || IsNotifyDNDKey(key) || IsNotifySoundKey(key) ||
 		IsVolumeKey(key) || IsTimezoneKey(key) || IsDataRootKey(key) || IsA11yKey(key)
 }
@@ -530,6 +544,9 @@ func Known(key string) (Key, bool) {
 // Default returns the value in force for key when the file carries no such
 // key: the kernel's compiled default, or "".found=false for an unknown key.
 func Default(key string) (string, bool) {
+	if key == StartupViewKey {
+		return StartupAuto, true
+	}
 	if k, ok := Known(key); ok {
 		return k.Default, true
 	}
@@ -564,6 +581,9 @@ func Default(key string) (string, bool) {
 // text; font_size (M80i), keyboard_layout (M83d2) and notify_dnd (M82d2)
 // carry declared lists.
 func Vocab(key string) ([]string, bool) {
+	if key == StartupViewKey {
+		return []string{StartupAuto, StartupDesktop}, true
+	}
 	k, ok := Known(key)
 	if !ok {
 		k, ok = FontKey(key)

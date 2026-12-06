@@ -1505,6 +1505,10 @@ for name in ("GOTABWM.DEMO", "SESSION.TABS"):
 if "GOTABWM.DEMO" not in removed:
     sys.exit("GOTABWM.DEMO was already gone: the demo trigger's staging changed, "
              "re-check what boots 05/06 run on")
+settings = os.path.join(share, "SETTINGS.TXT")
+body = open(settings).read() if os.path.exists(settings) else "#v2\n"
+with open(settings, "w") as f:
+    f.write(body.rstrip("\n") + "\nstartup_view=desktop\n")
 print("between-run cleanup: removed " + ", ".join(removed) +
       " (boots 05/06 run the LIVE seat on a first-boot strip)")
 PY

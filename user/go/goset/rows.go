@@ -132,6 +132,11 @@ func (a *panel) applyInput() bool {
 		vi.ConsoleLine(markerDiscard + line)
 		return true
 	}
+	if key == settings.StartupViewKey && val != settings.StartupAuto && val != settings.StartupDesktop {
+		a.status = "startup_view: choose auto or desktop"
+		vi.ConsoleLine(markerDiscard + line)
+		return true
+	}
 	// ...and a palette colour must be six hex digits: a malformed value is
 	// named and dropped HERE, before it can reach the file (the kernel
 	// refuses the same value again at apply — neither side paints it).

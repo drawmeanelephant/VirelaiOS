@@ -158,6 +158,9 @@ func noteSessionMutation() bool {
 // M137c (#2773): every space's rows encode, group-named — the active field
 // names the live space's focused record.
 func writeSession() bool {
+	if startupTerminal.window != 0 {
+		return false
+	}
 	recs, active, ok := sessionRecordsV2()
 	if !ok {
 		return false
@@ -191,8 +194,11 @@ func writeSession() bool {
 // only missing can request the first-boot workspace. M137c: the decode
 // distributes records by group across spaces; *strip lands the live space.
 func restoreSessionBytes(strip *TabStrip, b []byte, readResult int64) (uint16, sessionLoadState) {
-	if readResult < 0 || b == nil {
+	if readResult == vi.ErrFileNotFound {
 		return 0, sessionMissing
+	}
+	if readResult < 0 || b == nil {
+		return 0, sessionCorrupt
 	}
 	seq, ok := applySpacesV2(b)
 	if !ok {

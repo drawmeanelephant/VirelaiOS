@@ -556,6 +556,7 @@ func runSeatAction(action string, c chords.Chord) {
 	}
 	switch action {
 	case "launcher":
+		showStartupDesktop()
 		openLauncher()
 	case "start-surface":
 		// M71e (#1564): Enter on an empty strip is the start surface's
@@ -577,6 +578,7 @@ func runSeatAction(action string, c chords.Chord) {
 	case "pin":
 		_ = applyHidPin()
 	case "palette":
+		showStartupDesktop()
 		// M121a (#2564): the summon chord's dispatch half. The modal half
 		// (an already-open palette eats every key, including this chord as
 		// a toggle) is handleLauncherKey's.
@@ -606,9 +608,11 @@ func runSeatAction(action string, c chords.Chord) {
 	case "pane-focus-down":
 		_ = applyPaneFocus(0, 1)
 	case "space-prev":
+		showStartupDesktop()
 		// M137c (#2773, ADR 0007 R5): ctrl+alt+PgUp clamps at space "1".
 		_ = applySpaceSwitch(-1)
 	case "space-next":
+		showStartupDesktop()
 		// PageDown at the last space opens the next slot — the keyboard's
 		// only space-create path.
 		_ = applySpaceSwitch(1)
@@ -661,10 +665,12 @@ func runSeatAction(action string, c chords.Chord) {
 	case "sash-down":
 		_ = applySashNudge(SplitHoriz, 1)
 	case "space-move-prev":
+		showStartupDesktop()
 		// M216d (#3943): the palette move row's chord — the focused tab
 		// to the neighbouring space.
 		_ = applySpaceMoveStep(-1)
 	case "space-move-next":
+		showStartupDesktop()
 		_ = applySpaceMoveStep(1)
 	}
 }
@@ -1086,6 +1092,12 @@ func pickCursorShape(px, py uint32) uint64 {
 	if seatChromeModal() {
 		return vi.CursorPtr
 	}
+	if startupTerminal.window != 0 {
+		if shape, ok := regionShapeAt(px, py); ok {
+			return shape
+		}
+		return vi.CursorPtr
+	}
 	if ni, _, ok := tabs.sashHitAt(px, py,
 		uint32(vi.ScanoutWidth), uint32(vi.ScanoutHeight)); ok {
 		return sashCursorShape(ni)
@@ -1176,6 +1188,11 @@ func handleWmPointer(e vi.Event) {
 // drag-reorder, hover), and split sashes / pane drops. Returns true when
 // the sample was consumed as seat chrome and must not forward to content.
 func handleRailSashPanePointer(p ptrSample) bool {
+	if startupTerminal.window != 0 &&
+		!godMenuHit(p.px, p.py, vi.ScanoutWidth, vi.ScanoutHeight) &&
+		!powerBtnHit(p.px, p.py, vi.ScanoutWidth, vi.ScanoutHeight) {
+		return false
+	}
 	if p.rightDown {
 		if i, ok := railCellAt(p.px, p.py, vi.ScanoutWidth, tabs.Count(), RailHeight); ok {
 			openRailMenu(i)
@@ -1200,7 +1217,9 @@ func handleRailSashPanePointer(p ptrSample) bool {
 		if godMenuHit(p.px, p.py, vi.ScanoutWidth, vi.ScanoutHeight) {
 			menuGesture = true
 			railDragFrom, contentDown, sashDragging = -1, false, false
-			openLauncher()
+			if !showStartupDesktop() {
+				openLauncher()
+			}
 			return true
 		}
 		if notifyCenterClockHit(p.px, p.py, vi.ScanoutWidth, vi.ScanoutHeight) {
@@ -1306,7 +1325,7 @@ func handleWmWheel(px, py uint32, scroll uint16, mods uint8) {
 		godMenuHit(px, py, vi.ScanoutWidth, vi.ScanoutHeight) {
 		return
 	}
-	if py < uint32(RailHeight) || tabs.Count() == 0 {
+	if (startupTerminal.window == 0 && py < uint32(RailHeight)) || tabs.Count() == 0 {
 		return
 	}
 	if _, _, onSash := tabs.sashHitAt(px, py,
