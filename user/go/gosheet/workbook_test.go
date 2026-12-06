@@ -170,6 +170,35 @@ func TestWorkbookRoundTripWhitespaceBytesExact(t *testing.T) {
 	}
 }
 
+// Exact envelope bytes stay exact inside the model's copy/restore paths:
+// fill copies a padded literal verbatim, and undo restores the same bytes
+// rather than re-canonicalizing them away.
+func TestWorkbookExactBytesSurviveFillAndUndo(t *testing.T) {
+	a := newTestApp(newSheet())
+	r := refAt(0, 0)
+	padded := " padded "
+	a.sheet.setQuietExact(r, padded)
+
+	selectSpan(a, r, refAt(0, 2))
+	a.fill(fillDown)
+	if got := a.sheet.raw(refAt(0, 1)); got != padded {
+		t.Fatalf("fill A2 = %q, want %q", got, padded)
+	}
+	if got := a.sheet.raw(refAt(0, 2)); got != padded {
+		t.Fatalf("fill A3 = %q, want %q", got, padded)
+	}
+
+	before := a.sheet.raw(r)
+	a.sheet.set(r, "x")
+	a.commitUndo([]cellDiff{{r: r, raw: before}}, nil)
+	if !a.undo() {
+		t.Fatal("undo refused the exact-cell edit")
+	}
+	if got := a.sheet.raw(r); got != padded {
+		t.Fatalf("undo restored %q, want %q", got, padded)
+	}
+}
+
 // Deterministic random-grid property: literals, cross-cell formulas, parse,
 // #REF and #DIV/0 errors, sparse placement, and every format survive.
 func TestWorkbookRoundTripRandomGrids(t *testing.T) {

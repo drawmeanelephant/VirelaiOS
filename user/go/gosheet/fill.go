@@ -103,7 +103,7 @@ func fillLine(s *Sheet, down bool, fixed, n0, n1 int, kind fillKind) ([]cellRef,
 			clipped := 0
 			for n := n0 + 2; n <= n1; n++ {
 				raw := strconv.FormatFloat(v0+step*float64(n-n0), 'g', -1, 64)
-				if !s.setQuiet(at(n), raw) {
+				if !s.setQuietExact(at(n), raw) {
 					clipped++
 					continue
 				}
@@ -118,7 +118,7 @@ func fillLine(s *Sheet, down bool, fixed, n0, n1 int, kind fillKind) ([]cellRef,
 	clipped := 0
 	for n := n0 + 1; n <= n1; n++ {
 		dc, dr := delta(n)
-		if !s.setQuiet(at(n), shiftRaw(base, dc, dr)) {
+		if !s.setQuietExact(at(n), shiftRaw(base, dc, dr)) {
 			clipped++
 			continue
 		}

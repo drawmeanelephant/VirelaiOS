@@ -103,12 +103,12 @@ func (a *app) undo() bool {
 	}
 	for _, d := range step.cells {
 		if d.raw == "" {
-			a.sheet.setQuiet(d.r, "")
+			a.sheet.setQuietExact(d.r, "")
 		}
 	}
 	for _, d := range step.cells {
 		if d.raw != "" {
-			a.sheet.setQuiet(d.r, d.raw)
+			a.sheet.setQuietExact(d.r, d.raw)
 		}
 	}
 	for _, d := range step.fmts {
