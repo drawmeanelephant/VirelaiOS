@@ -405,7 +405,6 @@ vgate_setup_python <<'PY'
 import hashlib, json, os, shutil, socket, subprocess, sys, time
 
 run = os.environ["RUN_DIR"]
-repo = os.getcwd()
 
 for name, cmd in (
     ("GOSH.ELF", "bash tools/go/build-gosh.sh"),
@@ -470,18 +469,11 @@ gp_stream_rec = {"id": gp_sid, "name": "gopaint", "head": gp_change["id"],
                  "created": gp_change["ts"], "forked_from": None}
 
 # flintd on this gate's own lane (4859) — the go-gostore sibling pattern.
-flint_server_dir = os.path.abspath(
-    os.environ.get("FLINT_SERVER_DIR") or os.path.join(repo, "..", "flint-server"))
-if not os.path.isfile(os.path.join(flint_server_dir, "build.zig")):
-    sys.exit("flint-server checkout missing at %s - clone drawmeanelephant/"
-             "flint-server there or set FLINT_SERVER_DIR" % flint_server_dir)
-flintd_rev = subprocess.run(
-    ["git", "-C", flint_server_dir, "rev-parse", "HEAD"],
-    capture_output=True, text=True).stdout.strip()
-subprocess.check_call(["zig", "build"], cwd=flint_server_dir)
-flintd = os.path.join(flint_server_dir, "zig-out", "bin", "flintd")
-if not os.path.isfile(flintd):
-    sys.exit("flintd missing after zig build (expected " + flintd + ")")
+sys.path.insert(0, os.path.join(os.getcwd(), "tools", "lib"))
+import oracle
+flint_server = oracle.resolve_or_exit("flint-server")
+flintd_rev = flint_server.revision
+flintd = os.path.join(str(flint_server.root), "zig-out", "bin", "flintd")
 
 AUTH_KEY_HEX = "ab" * 32
 auth_key_file = os.path.join(run, "flint-auth.key")

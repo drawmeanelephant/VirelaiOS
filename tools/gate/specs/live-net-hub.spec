@@ -1335,19 +1335,10 @@ open(os.path.join(rd, "vmb-consent-legs.txt"), "w").write(
 # are the trust plane; no guest FLINT server exists (the M206 index's
 # explicit non-goal), so the canonical remote is the host daemon both
 # guests reach through their own runner.
-def find_sibling(env_name, dirname, need):
-    d = os.environ.get(env_name) or os.path.join(repo, "..", dirname)
-    d = os.path.abspath(d)
-    if not os.path.isfile(os.path.join(d, "build.zig")):
-        sys.exit("%s checkout missing at %s - clone it once (outside the "
-                 "repo): git clone https://github.com/drawmeanelephant/%s %s"
-                 % (dirname, d, dirname, d))
-    if not os.path.isfile(os.path.join(d, need)):
-        subprocess.check_call(["zig", "build"], cwd=d)
-    return os.path.join(d, need)
-
-flintd = find_sibling("FLINT_SERVER_DIR", "flint-server",
-                      os.path.join("zig-out", "bin", "flintd"))
+sys.path.insert(0, os.path.join(os.getcwd(), "tools", "lib"))
+import oracle
+flint_server = oracle.resolve_or_exit("flint-server")
+flintd = os.path.join(str(flint_server.root), "zig-out", "bin", "flintd")
 flintd_store = os.path.join(rd, "hubd-store")
 subprocess.check_call([flintd, "init", "--store=" + flintd_store])
 auth_key_file = os.path.join(rd, "flint-auth.key")

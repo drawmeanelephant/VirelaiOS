@@ -178,22 +178,11 @@ probe = os.path.join(probe_dir, "PROBE.ELF")
 probe_bytes = open(probe, "rb").read()
 
 # ---- host flintd (the go-gostore pattern, its own port lane) ---------------
-repo = os.getcwd()
-flint_server_dir = os.environ.get("FLINT_SERVER_DIR") or os.path.join(repo, "..", "flint-server")
-flint_server_dir = os.path.abspath(flint_server_dir)
-if not os.path.isfile(os.path.join(flint_server_dir, "build.zig")):
-    sys.exit(
-        "flint-server checkout missing at %s - clone it once (outside the repo): "
-        "git clone https://github.com/drawmeanelephant/flint-server %s"
-        % (flint_server_dir, flint_server_dir)
-    )
-flintd_rev = subprocess.run(
-    ["git", "-C", flint_server_dir, "rev-parse", "HEAD"],
-    capture_output=True, text=True).stdout.strip()
-subprocess.check_call(["zig", "build"], cwd=flint_server_dir)
-flintd = os.path.join(flint_server_dir, "zig-out", "bin", "flintd")
-if not os.path.isfile(flintd):
-    sys.exit("flintd missing after zig build (expected " + flintd + ")")
+sys.path.insert(0, os.path.join(os.getcwd(), "tools", "lib"))
+import oracle
+flint_server = oracle.resolve_or_exit("flint-server")
+flintd_rev = flint_server.revision
+flintd = os.path.join(str(flint_server.root), "zig-out", "bin", "flintd")
 
 AUTH_KEY_HEX = "ab" * 32
 auth_key_file = os.path.join(run, "flint-auth.key")

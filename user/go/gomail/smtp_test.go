@@ -363,12 +363,81 @@ func TestBuildMessageRejectsHeaderInjection(t *testing.T) {
 	}
 }
 
+func TestSMTPForwardReversePathDistinctions(t *testing.T) {
+	// The RCPT-only Postmaster exception is legal in the forward path,
+	// but it is not a reverse-path mailbox.
+	if err := validateEnvelope("gate@fixture.local", []string{"Postmaster"}); err != nil {
+		t.Fatalf("RCPT-only unqualified Postmaster refused as recipient: %v", err)
+	}
+	if err := validateEnvelope("Postmaster", []string{"alice@fixture.local"}); err == nil ||
+		!strings.Contains(err.Error(), "sender address") {
+		t.Fatalf("unqualified Postmaster accepted as reverse path: %v", err)
+	}
+	if err := validateEnvelope("", []string{"alice@fixture.local"}); err != nil {
+		t.Fatalf("null reverse path refused: %v", err)
+	}
+	if err := validateEnvelope("gate@fixture.local", []string{""}); err == nil {
+		t.Fatal("empty forward path accepted")
+	}
+	if err := validateEnvelope("gate@fixture.local", []string{"bob"}); err == nil {
+		t.Fatal("unqualified non-Postmaster forward path accepted")
+	}
+}
+
+func TestSMTPAddressLiteralGrammar(t *testing.T) {
+	for _, addr := range []string{
+		"a@[127.0.0.1]",
+		"a@[IPv6:::1]",
+		"a@[IPv6:2001:db8:0:0:0:0:2:1]",
+		"a@[IPv6:1:2:3:4:5:6:1.2.3.4]",
+		"a@[IPv6:::ffff:1.2.3.4]",
+	} {
+		if err := validateEnvelope(addr, []string{"b@fixture.local"}); err != nil {
+			t.Fatalf("valid address-literal sender %q refused: %v", addr, err)
+		}
+	}
+	for _, addr := range []string{
+		"a@[bogus]",
+		"a@[127.0.0]",
+		"a@[127.0.0.256]",
+		"a@[IPv4:127.0.0.1]",
+		"a@[IPv6:]",
+		"a@[IPv6:1:2:3:4:5:6:7::8]",
+		"a@[IPv6::ffff:999.1.1.1]",
+	} {
+		if err := validateEnvelope(addr, []string{"b@fixture.local"}); err == nil {
+			t.Fatalf("invalid address-literal sender %q accepted", addr)
+		}
+	}
+}
+
+func TestBuildMessageDoesNotEmitForwardOnlyPostmaster(t *testing.T) {
+	msgb, err := buildMessage("gate@fixture.local", []string{"Postmaster"}, "gate sync", "body")
+	if err != nil {
+		t.Fatalf("forward-only Postmaster composition refused: %v", err)
+	}
+	msg := string(msgb)
+	if strings.Contains(msg, "To: Postmaster\r\n") {
+		t.Fatalf("forward-only Postmaster propagated into RFC5322 To header:\n%q", msg)
+	}
+	if strings.Contains(msg, "\r\nTo:") || strings.HasPrefix(msg, "To:") {
+		t.Fatalf("empty RFC5322 To header emitted for forward-only recipient:\n%q", msg)
+	}
+
+	mixedb, err := buildMessage("gate@fixture.local", []string{"alice@fixture.local", "Postmaster"}, "gate sync", "body")
+	if err != nil {
+		t.Fatalf("mixed recipient composition refused: %v", err)
+	}
+	mixed := string(mixedb)
+	if !strings.Contains(mixed, "To: alice@fixture.local\r\n") || strings.Contains(mixed, "Postmaster") {
+		t.Fatalf("mixed recipients rendered wrong RFC5322 To header:\n%q", mixed)
+	}
+}
+
 func TestSMTPAddressSyntax(t *testing.T) {
 	for _, addr := range []string{
 		"alice@fixture.local",
 		"first.last+tag@example.com",
-		"Postmaster",
-		"postmaster",
 		"\"a b\"@example.com",
 		"a@[127.0.0.1]",
 	} {

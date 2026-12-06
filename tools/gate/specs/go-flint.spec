@@ -849,38 +849,20 @@ open(os.path.join(mixed_share, "FLINTJ", "35.SH"), "w", encoding="utf-8").write(
 )
 
 # ---- M101a (#2313): host flintd for the hermetic --net sync runs ------------
-# flintd is not built in this repo: locate a sibling checkout
-# (FLINT_SERVER_DIR env override, then ../flint-server — the GO_FORK_DIR
-# recovery pattern), zig-build it, seed a store with the pinned sig-vector
-# stream, and serve it with --auth-key for runs 11-12.
-repo = os.getcwd()
-flint_server_dir = os.environ.get("FLINT_SERVER_DIR") or os.path.join(repo, "..", "flint-server")
-flint_server_dir = os.path.abspath(flint_server_dir)
-if not os.path.isfile(os.path.join(flint_server_dir, "build.zig")):
-    sys.exit(
-        "flint-server checkout missing at %s - clone it once (outside the repo): "
-        "git clone https://github.com/drawmeanelephant/flint-server %s"
-        % (flint_server_dir, flint_server_dir)
-    )
-flintd_rev = subprocess.run(
-    ["git", "-C", flint_server_dir, "rev-parse", "HEAD"],
-    capture_output=True, text=True,
-).stdout.strip()
-# M218a pins the upstream rev-4 oracle exactly; do not silently chase a
-# moving flint-server main. spec-r4 is the upstream revision name, but no
-# such git tag had been published when pinned.
-PINNED_FLINT_SERVER_REV = "492ec039c81213f495d33af6eeeda8f39cd09e07"
-if flintd_rev != PINNED_FLINT_SERVER_REV:
-    sys.exit("flint-server oracle drift: HEAD=%s, pinned=%s" %
-             (flintd_rev, PINNED_FLINT_SERVER_REV))
+# flintd is not built in this repo: the resolver verifies the pinned sibling
+# checkout (FLINT_SERVER_DIR env override, then ../flint-server), exports that
+# commit into this run's isolated tree, zig-builds it there, seeds a store
+# with the pinned sig-vector stream, and serves it with --auth-key for runs 11-12.
+sys.path.insert(0, os.path.join(os.getcwd(), "tools", "lib"))
+import oracle
+flint_server = oracle.resolve_or_exit("flint-server")
+flint_server_dir = str(flint_server.root)
+flintd_rev = flint_server.revision
 specrev_path = os.path.join(flint_server_dir, "SPECREV")
 specrev = open(specrev_path, encoding="utf-8").read().strip()
 if specrev != "4":
     sys.exit("flint-server SPECREV=%s, pinned oracle wants 4" % specrev)
-subprocess.check_call(["zig", "build"], cwd=flint_server_dir)
-flintd = os.path.join(flint_server_dir, "zig-out", "bin", "flintd")
-if not os.path.isfile(flintd):
-    sys.exit("flintd missing after zig build (expected " + flintd + ")")
+flintd = os.path.join(str(flint_server.root), "zig-out", "bin", "flintd")
 
 # Seed the served store with the pinned sync-seed stream (testdata/sync/
 # seed-stream.jsonl — one signed empty-ops Change on `main`). streams/<id>.json
@@ -946,18 +928,21 @@ print("flintd: serving %s on 127.0.0.1:4749 pid=%d rev=%s spec_rev=%s" % (flintd
 
 # Run 32's compatibility peer is the real upstream server at the rev-3
 # introduction commit, not a patched rev-4 binary. It is built fresh in the
-# run directory from the pinned commit's git archive; this is a history-only
-# fixture, while 492ec039/SPECREV=4 above remains the adoption oracle.
+# run directory from the same validated pinned-object exporter; this is a
+# history-only fixture, while 492ec039/SPECREV=4 above remains the adoption
+# oracle. No mutable git metadata, git-archive attributes, or tar state enter
+# that export.
 PINNED_FLINT_SERVER_REV3 = "4ce827e969224f8f2265b0d3d72fd21efae3a402"
 rev3_root = os.path.join(run, "flint-server-r3")
 os.makedirs(rev3_root, exist_ok=True)
-rev3_archive = subprocess.check_output(
-    ["git", "-C", flint_server_dir, "archive", PINNED_FLINT_SERVER_REV3])
-subprocess.run(["tar", "-x", "-C", rev3_root], input=rev3_archive, check=True)
+oracle.export_revision_or_exit(flint_server, PINNED_FLINT_SERVER_REV3, rev3_root)
 rev3_specrev = open(os.path.join(rev3_root, "SPECREV"), encoding="utf-8").read().strip()
 if rev3_specrev != "3":
     sys.exit("rev-3 compatibility fixture SPECREV=%s, want 3" % rev3_specrev)
-subprocess.check_call(["zig", "build"], cwd=rev3_root)
+rev3_env = oracle.build_environment(rev3_root)
+subprocess.check_call(["zig", "build"], cwd=rev3_root, env=rev3_env)
+rev3_env.validate_after_build()
+rev3_env.close()
 rev3_flintd = os.path.join(rev3_root, "zig-out", "bin", "flintd")
 if not os.path.isfile(rev3_flintd):
     sys.exit("rev-3 flintd missing after zig build (expected " + rev3_flintd + ")")
