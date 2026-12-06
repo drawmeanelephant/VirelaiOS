@@ -115,6 +115,61 @@ func TestWorkbookRoundTripFixture(t *testing.T) {
 	}
 }
 
+// A CRC-valid workbook's cell bytes are authoritative even when they are
+// not what interactive entry would canonicalize: padded literal text,
+// whitespace-only text, and formula source carrying trailing space load as
+// cells and re-encode byte-for-byte.
+func TestWorkbookRoundTripWhitespaceBytesExact(t *testing.T) {
+	padded := " padded "
+	spacey := "   "
+	formula := "=1 + 2 "
+	body := []byte{stateFmtVer, 0, 0}
+	body = putU16(body, 0)
+	body = putU16(body, 0)
+	body = putU16(body, 3)
+	body = append(body, 0, 0)
+	body = putU16(body, uint16(len(padded)))
+	body = append(body, padded...)
+	body = append(body, 1, 0)
+	body = putU16(body, uint16(len(spacey)))
+	body = append(body, spacey...)
+	body = append(body, 2, 0)
+	body = putU16(body, uint16(len(formula)))
+	body = append(body, formula...)
+	body = append(body, 0) // zero non-general format rows
+	container := workbookContainer(body)
+
+	st, refusal := decodeWorkbook(container)
+	if refusal != "" {
+		t.Fatalf("whitespace workbook refused: %s", refusal)
+	}
+	sheet := sheetFromState(st)
+	if got := sheet.raw(refAt(0, 0)); got != padded {
+		t.Fatalf("padded raw = %q, want %q", got, padded)
+	}
+	if got := sheet.raw(refAt(1, 0)); got != spacey {
+		t.Fatalf("whitespace-only raw = %q, want %q", got, spacey)
+	}
+	if got := sheet.raw(refAt(2, 0)); got != formula {
+		t.Fatalf("formula raw = %q, want %q", got, formula)
+	}
+	if got := display(sheet.cells[refAt(2, 0)].val); got != "3" {
+		t.Fatalf("formula value = %q, want 3", got)
+	}
+	if sheet.filled() != 3 {
+		t.Fatalf("filled = %d, want padded, whitespace-only, and formula cells", sheet.filled())
+	}
+
+	a := newTestApp(sheet)
+	enc, refusal := encodeWorkbook(a)
+	if refusal != "" {
+		t.Fatalf("re-encode refused: %s", refusal)
+	}
+	if !bytes.Equal(enc, container) {
+		t.Fatalf("whitespace workbook did not round-trip byte-for-byte\ngot  %x\nwant %x", enc, container)
+	}
+}
+
 // Deterministic random-grid property: literals, cross-cell formulas, parse,
 // #REF and #DIV/0 errors, sparse placement, and every format survive.
 func TestWorkbookRoundTripRandomGrids(t *testing.T) {

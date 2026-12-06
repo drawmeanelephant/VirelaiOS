@@ -182,7 +182,7 @@ func (a *app) noteState(b []byte) {
 func sheetFromState(st *sheetState) *Sheet {
 	ns := newSheet()
 	for r, raw := range st.raws {
-		ns.setQuiet(r, raw)
+		ns.setQuietExact(r, raw)
 	}
 	ns.cfmt = st.fmts
 	ns.recalc()
