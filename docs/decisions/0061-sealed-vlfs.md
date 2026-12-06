@@ -109,7 +109,7 @@ KDF cost alone (D10's honest limit).
 
 ## D8. Sealed-class secret rows live only on the sealed volume
 
-M223b amends the original deferral for one class of rows. The
+Card #4099 amends the original deferral for one class of rows. The
 plaintext `/host` share remains the provisioning boundary for
 **boot-class** rows: credentials needed before the unseal prompt,
 or by machinery that must run on a share-only boot, stay in
@@ -127,12 +127,21 @@ because the keychain is unavailable precisely when they are needed.
 
 ### Keychain file and load order
 
-Sealed-class rows live in exactly one file, `/disk/KEYCHAIN.TXT`,
+Sealed-class rows live in exactly one object, `/disk/KEYCHAIN.TXT`,
 with journaled replacement staged through `/disk/KEYCHAIN.TXT~`.
-Both names are inside the encrypted block span of a v2 volume. The
-file uses the M223a `#v1` positional grammar, including generation
-and the `sealed` class trailer. A boot-class row in that file is
-malformed input and is refused.
+Both names are inside the encrypted block span of a v2 volume, but
+transparent volume encryption is not the access boundary. The object
+is a fixed-shape ChaCha20-Poly1305 blob — magic, a fresh nonce, a
+tag, and the encrypted fixed-size package containing the card #4098
+`#v1` positional row grammar — under a key derived from the unseal
+passphrase with PBKDF2-HMAC-SHA256. That key is held only in kernel
+RAM for the life of the unsealed boot. An ordinary guest file reader
+therefore sees only ciphertext; deleting or replacing the object can
+deny availability, but cannot disclose rows or mint an authentic
+attacker-chosen keychain. An unauthentic blob is simply absent as a
+keychain. This cryptographic object shape is the kernel-mediated
+boundary: VLFS ownership in this wave does not model a kernel-only
+file, and rename is not owner-mediated.
 
 The boot order is pinned:
 
@@ -145,7 +154,10 @@ The boot order is pinned:
 No `/disk`, a v1 `/disk`, a locked sealed `/disk`, a timeout, and a
 bad passphrase all have the same secret-store meaning: the keychain
 is never consulted and its rows are unavailable by name. There is no
-plaintext fallback, shadow copy, or emergency copy on the share.
+plaintext fallback, shadow copy, or emergency copy on the share. If a
+plaintext boot row and an authentic sealed row name the same `(uid,key)`,
+the conflict fails closed: the name is unavailable rather than letting
+the plaintext twin win by load order.
 
 ### Provisioning and refusal vocabulary
 
@@ -170,9 +182,9 @@ The refusal vocabulary is deliberately narrow:
 - a sealed commit/set with no unsealed v2 `/disk` is `EIO`, the
   store's existing persistence-failure refusal;
 - a write that would change an existing row's class is `EINVAL`;
-- a `sealed` row in plaintext `SECRETS.TXT` or a `boot` row in
-  `/disk/KEYCHAIN.TXT` is refused as malformed provisioning input
-  and never enters the store.
+- a `sealed` row in plaintext `SECRETS.TXT` or a `boot` row inside
+  the decrypted keychain package is refused as malformed provisioning
+  input and never enters the store.
 
 The serial transcript and slot-70 metadata may carry names and class
 numbers, but never values. Host keychain escrow for the passphrase

@@ -89,6 +89,9 @@ const virtio_file = @import("virtio_file.zig");
 const trust = @import("trust.zig");
 const process = @import("process.zig");
 const measure = @import("measure.zig");
+const aead = @import("aead.zig");
+const kdf = @import("kdf.zig");
+const csprng = @import("csprng.zig");
 const file_table = @import("file_table.zig");
 const vlfs_disk = @import("vlfs/disk.zig");
 const vlfs_format = @import("vlfs/vlfs.zig");
@@ -102,6 +105,17 @@ pub const staging_filename = "SECRETS.TXT~";
 /// volume; neither spelling ever exists on the plaintext share.
 pub const sealed_filename = "KEYCHAIN.TXT";
 pub const sealed_staging_filename = "KEYCHAIN.TXT~";
+
+/// The keychain object is not plaintext rows in a guest-readable file. It
+/// is a fixed-shape AEAD blob: magic, fresh nonce, tag, then the encrypted
+/// fixed-size plaintext package. The passphrase-derived key exists only in
+/// kernel RAM after unseal, so file bytes alone neither disclose rows nor
+/// mint a replacement the next unseal will trust.
+const keychain_magic = "VKEY001\x00";
+const keychain_aad = "virelai-keychain-v1";
+const keychain_kdf_iters: u32 = 4096;
+const keychain_plain_len: usize = file_max - 4;
+pub const keychain_blob_len: usize = 8 + aead.nonce_len + aead.tag_len + file_max;
 
 /// ADR 0024 D8: the secret store bounds. A 64-char value holds a 32-byte
 /// key or Ed25519 seed in hex exactly.
@@ -144,6 +158,10 @@ pub const Entry = struct {
     /// the share grammar. Legacy v1 rows keep generation 1 in memory but do
     /// not gain bytes when serialized unchanged.
     generation_written: bool = false,
+    /// A cross-home duplicate found while loading. The conflict is not a
+    /// migration or a precedence question: the name fails closed for every
+    /// reader until the operator resolves the provisioning conflict.
+    conflicted: bool = false,
     class: StorageClass = .boot,
 };
 
@@ -188,6 +206,7 @@ comptime {
 /// Fixed BSS scratch for the share read (no allocation; the syscall and
 /// boot paths run without a large stack frame).
 var scratch: [file_max]u8 = undefined;
+var keychain_scratch: [keychain_blob_len]u8 = undefined;
 
 var entries: [max_secret_entries]Entry = @as([max_secret_entries]Entry, @splat(@as(Entry, .{})));
 var entry_count: usize = 0;
@@ -296,6 +315,7 @@ pub const Reader = struct {
 /// allowlist AND names an operator-provisioned file. The ownership half is
 /// what makes the name honest: EL0 cannot manufacture a `uid_system` row.
 fn visible(e: *const Entry, r: Reader) bool {
+    if (e.conflicted) return false;
     if (e.uid != r.uid) return false;
     if (e.apps_len == 0) return true;
     const parsed = file_table.parse_path(r.image) orelse return false;
@@ -612,7 +632,12 @@ fn parseLineHome(line: []const u8, home: ParseHome) SetResult {
     }
     if (find_entry(f.uid, f.key)) |existing| {
         // A cross-class duplicate is a provisioning conflict, not a migration.
-        if (existing.class != f.class) return .invalid_value;
+        // Mark the live row conflicted so the plaintext twin can never win by
+        // virtue of loading first; the name fails closed for every reader.
+        if (existing.class != f.class) {
+            existing.conflicted = true;
+            return .invalid_value;
+        }
     }
     return set_loaded(f.uid, f.key, f.val, f.apps, f.generation, f.generation_written, f.class);
 }
@@ -781,9 +806,96 @@ pub fn init_from_share() bool {
 
 // --- M223b (#4099): the sealed `/disk` keychain home -------------------------
 //
-// The public mount state is the boundary: a v1 /disk, a locked sealed disk,
-// and no disk are all the same answer here — no sealed home. Only a live v2
-// volume whose unseal succeeded reaches these bytes.
+// The public mount state is the first boundary: a v1 /disk, a locked sealed
+// disk, and no disk are all the same answer here — no sealed home. The second
+// boundary is cryptographic: KEYCHAIN.TXT is an AEAD object under a key
+/// derived from the unseal passphrase and held only in kernel RAM. A guest
+/// file reader can copy ciphertext bytes, but cannot read rows through them
+/// or replace them with a valid attacker-chosen keychain.
+var pass_capture: [127]u8 = undefined;
+var pass_capture_len: usize = 0;
+var pass_capture_ready: bool = false;
+var pass_skip_lf: bool = false;
+var keychain_key: [aead.key_len]u8 = @splat(0);
+var keychain_key_ready: bool = false;
+
+/// The unseal prompt's input callback is the only caller. Capture each line
+/// exactly as seal.zig will see it; the successful boot path derives and then
+/// wipes this buffer. Wrong attempts simply overwrite the prior line.
+pub fn noteUnsealPassphraseByte(b: u8) void {
+    if (b == '\r' or b == '\n') {
+        if (pass_capture_len == 0 and b == '\n' and pass_skip_lf) {
+            pass_skip_lf = false;
+            return;
+        }
+        pass_skip_lf = b == '\r';
+        pass_capture_ready = true;
+        return;
+    }
+    pass_skip_lf = false;
+    if (b == 0x08 or b == 0x7f) {
+        if (pass_capture_len > 0) pass_capture_len -= 1;
+        return;
+    }
+    if (pass_capture_ready) {
+        // A line after CR/LF is a new attempt, not a suffix of the last one.
+        wipeBytes(pass_capture[0..pass_capture_len]);
+        pass_capture_len = 0;
+    }
+    pass_capture_ready = false;
+    if (pass_capture_len < pass_capture.len) {
+        pass_capture[pass_capture_len] = b;
+        pass_capture_len += 1;
+    }
+}
+
+fn wipePassCapture() void {
+    wipeBytes(pass_capture[0..pass_capture_len]);
+    pass_capture_len = 0;
+    pass_capture_ready = false;
+    pass_skip_lf = false;
+}
+
+fn armKeychainKey() bool {
+    if (keychain_key_ready) return true;
+    if (!pass_capture_ready) return false;
+    kdf.pbkdf2_hmac_sha256(pass_capture[0..pass_capture_len], keychain_aad, keychain_kdf_iters, &keychain_key);
+    keychain_key_ready = true;
+    wipePassCapture();
+    return true;
+}
+
+fn packKeychain(plain_rows: []const u8, out: *[keychain_blob_len]u8) bool {
+    if (!keychain_key_ready or plain_rows.len > keychain_plain_len) return false;
+    var plain: [file_max]u8 = @splat(0);
+    defer wipeBytes(plain[0..]);
+    std.mem.writeInt(u32, plain[0..4], @intCast(plain_rows.len), .little);
+    @memcpy(plain[4 .. 4 + plain_rows.len], plain_rows);
+    var nonce: [aead.nonce_len]u8 = undefined;
+    csprng.random_bytes(&nonce);
+    var tag: [aead.tag_len]u8 = undefined;
+    var cipher: [file_max]u8 = undefined;
+    aead.seal(&cipher, &tag, &plain, keychain_aad, &nonce, &keychain_key);
+    @memcpy(out[0..8], keychain_magic);
+    @memcpy(out[8..20], &nonce);
+    @memcpy(out[20..36], &tag);
+    @memcpy(out[36..], &cipher);
+    return true;
+}
+
+fn openKeychain(blob: []const u8, out: *[file_max]u8) ?usize {
+    if (!keychain_key_ready or blob.len != keychain_blob_len) return null;
+    if (!std.mem.eql(u8, blob[0..8], keychain_magic)) return null;
+    const nonce: *const [aead.nonce_len]u8 = blob[8..20];
+    const tag: *const [aead.tag_len]u8 = blob[20..36];
+    if (!aead.open(out, blob[36..], tag, keychain_aad, nonce, &keychain_key)) return null;
+    const len = std.mem.readInt(u32, out[0..4], .little);
+    if (len > keychain_plain_len) return null;
+    for (out[4 + len ..]) |b| if (b != 0) return null;
+    std.mem.copyForwards(u8, out[0..len], out[4 .. 4 + len]);
+    wipeBytes(out[len .. 4 + len]);
+    return len;
+}
 
 const SealedReadFn = *const fn ([]const u8, []u8) ?usize;
 const SealedWriteFn = *const fn ([]const u8, []const u8) bool;
@@ -836,14 +948,17 @@ fn sealed_rename(from: []const u8, to: []const u8) bool {
 pub fn init_from_sealed_disk() bool {
     ensure_init();
     if (!sealed_available()) return false;
-    const n = sealed_read(sealed_filename, &scratch) orelse return false;
+    if (!armKeychainKey()) return false;
+    const n = sealed_read(sealed_filename, &keychain_scratch) orelse return false;
+    defer wipeBytes(keychain_scratch[0..]);
+    const len = openKeychain(keychain_scratch[0..n], &scratch) orelse return false;
     defer wipeBytes(scratch[0..]);
-    _ = parseHome(scratch[0..n], .sealed, false);
+    _ = parseHome(scratch[0..len], .sealed, false);
     return true;
 }
 
 fn sealed_file_exact(bytes: []const u8) bool {
-    var probe: [file_max]u8 = undefined;
+    var probe: [keychain_blob_len]u8 = undefined;
     defer wipeBytes(probe[0..]);
     const n = sealed_read(sealed_filename, &probe) orelse return false;
     return n == bytes.len and std.mem.eql(u8, probe[0..n], bytes);
@@ -854,14 +969,17 @@ fn sealed_file_exact(bytes: []const u8) bool {
 /// the plaintext share is not touched in either success or failure.
 pub fn save_to_sealed() SaveResult {
     ensure_init();
-    if (!sealed_available()) return .unpublished;
+    if (!sealed_available() or !keychain_key_ready) return .unpublished;
     var buf: [file_max]u8 = undefined;
     const len = serializeSealed(&buf);
     defer wipeBytes(buf[0..len]);
-    if (len == 0) return .unpublished;
-    if (!sealed_write(sealed_staging_filename, buf[0..len])) return .unpublished;
+    if (len == 0 or len > keychain_plain_len) return .unpublished;
+    var blob: [keychain_blob_len]u8 = undefined;
+    defer wipeBytes(blob[0..]);
+    if (!packKeychain(buf[0..len], &blob)) return .unpublished;
+    if (!sealed_write(sealed_staging_filename, blob[0..])) return .unpublished;
     if (!sealed_rename(sealed_staging_filename, sealed_filename)) return .unpublished;
-    return if (sealed_file_exact(buf[0..len])) .published else .uncertain;
+    return if (sealed_file_exact(blob[0..])) .published else .uncertain;
 }
 
 /// Serialize the store back to `SECRETS.TXT` on the share. There is no
@@ -2665,4 +2783,39 @@ test "secret: keychain and plaintext homes reject cross-class rows" {
     const row = find_entry(process.uid_user, "sealed-row").?;
     try std.testing.expectEqual(StorageClass.sealed, row.class);
     try std.testing.expect(find_entry(process.uid_user, "boot-in-keychain") == null);
+}
+
+test "secret: keychain blob hides rows and rejects tampering" {
+    init();
+    keychain_key = @splat(0x5a);
+    keychain_key_ready = true;
+    defer {
+        wipeBytes(&keychain_key);
+        keychain_key_ready = false;
+    }
+    const rows = "#v1\nhide-me\t1000\ttamper-evident-value\t\t1\tsealed\n";
+    var blob: [keychain_blob_len]u8 = undefined;
+    try std.testing.expect(packKeychain(rows, &blob));
+    try std.testing.expect(std.mem.indexOf(u8, &blob, "hide-me") == null);
+    try std.testing.expect(std.mem.indexOf(u8, &blob, "tamper-evident-value") == null);
+
+    var plain: [file_max]u8 = undefined;
+    const n = openKeychain(&blob, &plain).?;
+    try std.testing.expectEqualStrings(rows, plain[0..n]);
+
+    blob[keychain_blob_len - 1] ^= 1;
+    try std.testing.expect(openKeychain(&blob, &plain) == null);
+}
+
+test "secret: cross-home duplicate fails closed instead of preferring plaintext" {
+    init();
+    try std.testing.expectEqual(LoadResult.ok, parse("#v1\ntwin\t1000\tplaintext\n"));
+    const reader: Reader = .{ .uid = process.uid_user };
+    try std.testing.expectEqual(@as(usize, 1), count_for(reader));
+
+    try std.testing.expectEqual(LoadResult.ok, parseHome("#v1\ntwin\t1000\tsealed\t\t1\tsealed\n", .sealed, false));
+    const row = find_entry(process.uid_user, "twin").?;
+    try std.testing.expect(row.conflicted);
+    try std.testing.expectEqual(StorageClass.boot, row.class);
+    try std.testing.expectEqual(@as(usize, 0), count_for(reader));
 }

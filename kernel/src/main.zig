@@ -1652,7 +1652,12 @@ fn sealPromptRead(_: ?*anyopaque) ?u8 {
     // Publish staged partials — the unseal prompt itself has no newline —
     // before polling for the byte it waits on.
     serial_flush_partials(true);
-    return virtio_console.virtio_read_byte();
+    const b = virtio_console.virtio_read_byte();
+    // M223b (#4099): the keychain's separate AEAD key derives from the
+    // successful passphrase. The byte is captured without echo or transcript;
+    // secret.zig wipes the line immediately after derivation.
+    if (b) |ch| secret.noteUnsealPassphraseByte(ch);
+    return b;
 }
 
 fn sealPromptArmed(_: ?*anyopaque) bool {
