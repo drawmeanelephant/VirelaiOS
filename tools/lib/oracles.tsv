@@ -1,0 +1,21 @@
+# oracles.tsv -- M226b (#4114): pinned host-oracle checkouts consumed by
+# class-B gate setup hooks. One row per sibling oracle; tools/lib/oracle.py
+# is the only resolver. The gate never clones or fetches these repositories:
+# a missing, drifted, or dirty checkout is blocked-prereq and the resolver
+# prints the operator recovery command.
+#
+# Tab-separated, '#' comment lines, first non-comment line is the header.
+#
+# Columns:
+#   name             sibling directory name and resolver key
+#   env_var          path override; empty/unset means ../<name>
+#   url              canonical clone URL printed in the recovery command
+#   revision         exact pinned full git revision
+#   license          license of the sibling input (recorded per AGENTS.md)
+#   build            build command run in the fresh exported pinned tree
+#   artifact         normalized relative artifact path inside that exported tree
+#   consuming_specs  comma-separated specs wired through the resolver
+name	env_var	url	revision	license	build	artifact	consuming_specs
+flint-server	FLINT_SERVER_DIR	https://github.com/drawmeanelephant/flint-server	492ec039c81213f495d33af6eeeda8f39cd09e07	VirelaiOS-Proprietary-Source-Available-1.0	zig build	zig-out/bin/flintd	go-flint,go-gostore,go-paint,live-agent-loop,live-dev-loop,live-doom,live-flint-loop,live-godiff-loop,live-net-hub,live-install-consent,live-trust-journey
+flint-client	FLINT_CLIENT_DIR	https://github.com/drawmeanelephant/flint-client	be21d96eddb67fe1b69acb173f2ea0b67c7f7d73	VirelaiOS-Proprietary-Source-Available-1.0	zig build	zig-out/bin/flint	live-agent-loop,live-dev-loop,live-flint-loop,live-godiff-loop
+doom-engine	DOOM_ENGINE_DIR	https://github.com/drawmeanelephant/doom-engine	7778be276c50cde60032fe5356f2453d78068df4	GPL-2.0	make doom.elf check-elf	build/DOOM.ELF	live-doom,live-doom-sound

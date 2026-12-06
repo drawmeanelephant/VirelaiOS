@@ -143,7 +143,6 @@ vgate_setup_python <<'PY'
 import os, shutil, socket, subprocess, sys, time
 
 run = os.environ["RUN_DIR"]
-repo = os.getcwd()
 share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
 os.makedirs(share, exist_ok=True)
 sys.path.insert(0, os.path.join("tools", "agentctl"))
@@ -240,21 +239,11 @@ if os.path.isdir(adir):
 #    the live-dev-loop pattern verbatim: relay 10.0.0.2:4750 <->
 #    127.0.0.1:4750. The pid + paths land in RUN_DIR so run 04's reset
 #    assert can re-init and relaunch between iterations.
-def find_sibling(env_name, dirname, need):
-    d = os.environ.get(env_name) or os.path.join(repo, "..", dirname)
-    d = os.path.abspath(d)
-    if not os.path.isfile(os.path.join(d, "build.zig")):
-        sys.exit("%s checkout missing at %s - clone it once (outside the "
-                 "repo): git clone https://github.com/drawmeanelephant/%s %s"
-                 % (dirname, d, dirname, d))
-    if not os.path.isfile(os.path.join(d, need)):
-        subprocess.check_call(["zig", "build"], cwd=d)
-    return os.path.join(d, need)
-
-flintd = find_sibling("FLINT_SERVER_DIR", "flint-server",
-                      os.path.join("zig-out", "bin", "flintd"))
-find_sibling("FLINT_CLIENT_DIR", "flint-client",
-             os.path.join("zig-out", "bin", "flint"))
+sys.path.insert(0, os.path.join(os.getcwd(), "tools", "lib"))
+import oracle
+flint_server = oracle.resolve_or_exit("flint-server")
+flintd = os.path.join(str(flint_server.root), "zig-out", "bin", "flintd")
+oracle.resolve_or_exit("flint-client")
 open(os.path.join(run, "flintd-path.txt"), "w").write(flintd + "\n")
 open(os.path.join(run, "flint-auth.key"), "w").write(AUTH_KEY_HEX + "\n")
 open(os.path.join(run, "flintd-store.txt"), "w").write(
