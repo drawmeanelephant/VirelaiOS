@@ -8,26 +8,17 @@ import (
 const startupTerminalBin = "GOTERM.ELF"
 
 var startupTerminal struct {
-	pid       uint8
-	window    uint32
-	presented bool
-}
-
-func terminalFirst(state sessionLoadState, wm string, file settings.File, testSeat bool) bool {
-	return state == sessionMissing && wm == "gotabwm" && !testSeat && file.StartupView() == settings.StartupAuto
+	pid         uint8
+	window      uint32
+	startedTick uint64
+	presented   bool
 }
 
 func startWorkspace(state sessionLoadState, wm string, file settings.File) bool {
 	if !firstBootWorkspace(state, wm) || anotherGuestProgram() {
 		return false
 	}
-	desktopFixture := demoMode || restoreWitnessMode
-	if state == sessionEmpty && !desktopFixture && file.StartupView() == settings.StartupAuto {
-		// A failed re-exec still has a saved session. Leave the desktop
-		// usable without overwriting the file with automatic starter tabs.
-		return false
-	}
-	if terminalFirst(state, wm, file, desktopFixture) && startTerminal() {
+	if !demoMode && !restoreWitnessMode && file.StartupView() == settings.StartupAuto && startTerminal() {
 		return false
 	}
 
@@ -54,6 +45,7 @@ func startTerminal() bool {
 		return false
 	}
 	startupTerminal.pid = uint8(pid)
+	startupTerminal.startedTick = seatTick
 	return true
 }
 
@@ -90,12 +82,13 @@ func startupTerminalLost(reason string) {
 func clearStartupTerminal() {
 	startupTerminal.pid = 0
 	startupTerminal.window = 0
+	startupTerminal.startedTick = 0
 	startupTerminal.presented = false
 }
 
 func startupTerminalTick(ticks uint64) {
 	if startupTerminal.pid != 0 && startupTerminal.window == 0 &&
-		(ticks >= launchPendingTicks || !procsAlive(startupTerminal.pid)) {
+		(ticks-startupTerminal.startedTick >= launchPendingTicks || !procsAlive(startupTerminal.pid)) {
 		startupTerminalLost("no window")
 	}
 }

@@ -7,41 +7,6 @@ import (
 	"virelai/vi"
 )
 
-func TestTerminalFirstRequiresAFreshLiveGoSeat(t *testing.T) {
-	desktop := settings.File{Rows: []settings.Setting{
-		{Key: settings.StartupViewKey, Val: settings.StartupDesktop},
-	}}
-	for _, tt := range []struct {
-		name  string
-		state sessionLoadState
-		wm    string
-		pref  settings.File
-		demo  bool
-		want  bool
-	}{
-		{"fresh", sessionMissing, "gotabwm", settings.File{}, false, true},
-		{"explicit desktop", sessionMissing, "gotabwm", desktop, false, false},
-		{"saved session", sessionRestored, "gotabwm", settings.File{}, false, false},
-		{"bad session", sessionCorrupt, "gotabwm", settings.File{}, false, false},
-		{"failed restore", sessionEmpty, "gotabwm", settings.File{}, false, false},
-		{"shim", sessionMissing, "none", settings.File{}, false, false},
-		{"Zig seat", sessionMissing, "tabwm", settings.File{}, false, false},
-		{"demo", sessionMissing, "gotabwm", settings.File{}, true, false},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := terminalFirst(tt.state, tt.wm, tt.pref, tt.demo); got != tt.want {
-				t.Fatalf("terminal-first = %v, want %v", got, tt.want)
-			}
-		})
-	}
-
-	var strip TabStrip
-	_, state := restoreSessionBytes(&strip, nil, -vi.ErrEACCES)
-	if state != sessionCorrupt {
-		t.Fatalf("unreadable session classified as %v", state)
-	}
-}
-
 func TestStartupTerminalWritesSessionOnlyWhenEnteringDesktop(t *testing.T) {
 	resetSeatForTest(t)
 	var log sessionWriteLog
@@ -60,5 +25,68 @@ func TestStartupTerminalWritesSessionOnlyWhenEnteringDesktop(t *testing.T) {
 	}
 	if showStartupDesktop() || len(log.writes) != 1 {
 		t.Fatal("a repeated Desktop action rewrote the session")
+	}
+}
+
+func TestFailedRestorePreservesSessionUnderEitherStartupPreference(t *testing.T) {
+	for _, view := range []string{settings.StartupAuto, settings.StartupDesktop} {
+		t.Run(view, func(t *testing.T) {
+			resetSeatForTest(t)
+			raw := seedSessionFile(t, 0, Tab{Title: "Missing", Bin: "MISSING.ELF"})
+			execed, _ := reexecEnv(t, raw, map[string]bool{"MISSING.ELF": true})
+			var log sessionWriteLog
+			log.install(t)
+			file := settings.File{Rows: []settings.Setting{{Key: settings.StartupViewKey, Val: view}}}
+			startWorkspace(loadSession(), "gotabwm", file)
+			if len(*execed) != 0 || len(log.writes) != 0 {
+				t.Fatalf("failed restore launched a starter or rewrote the session: execs=%v, writes=%d", *execed, len(log.writes))
+			}
+		})
+	}
+}
+
+func TestStartupTerminalCrashReportsReceiptAndLeavesRecoveryToUser(t *testing.T) {
+	resetSeatForTest(t)
+	lines := crashMarkerLog(t)
+	fakeExitStatus(t, 139, true)
+	readWindowName = func(uint8) (string, bool) { return "", false }
+	var snapshots []string
+	fakeCtl(t, &snapshots, 0, "")
+	var launches []string
+	execApp = func(bin string, _ ...string) (int64, error) {
+		launches = append(launches, bin)
+		return 22, nil
+	}
+	if !startTerminal() || !tabs.OpenTab(4, "Term") {
+		t.Fatal("open startup Terminal")
+	}
+	startupTerminalDeclared(22, 4)
+	rpcBindings[4] = rpcBinding{pid: 22, token: 1}
+	launcherWindowEvent(vi.Event{Kind: vi.EvWmWindow, Flags: 4 | 1<<13})
+	crashRestartTick()
+
+	if !hasLine(*lines, MarkerCrash+"id=4 pid=22 status=139") {
+		t.Fatalf("missing crash receipt: %v", *lines)
+	}
+	if tabs.Count() != 0 || startupTerminal.window != 0 || len(snapshots) != 0 || len(launches) != 1 {
+		t.Fatalf("crash recovery changed the saved workspace or relaunched the app: snapshots=%v, launches=%v", snapshots, launches)
+	}
+}
+
+func TestStartupTerminalGetsFullDeclareBudgetFromLaunch(t *testing.T) {
+	resetSeatForTest(t)
+	execApp = func(string, ...string) (int64, error) { return 22, nil }
+	procsAlive = func(uint8) bool { return true }
+	seatTick = 100
+	if !startTerminal() {
+		t.Fatal("launch startup Terminal")
+	}
+	startupTerminalTick(100 + launchPendingTicks - 1)
+	if startupTerminal.pid != 22 {
+		t.Fatal("terminal launch expired before its declaration budget elapsed")
+	}
+	startupTerminalTick(100 + launchPendingTicks)
+	if startupTerminal.pid != 0 {
+		t.Fatal("terminal launch stayed pending after its declaration budget elapsed")
 	}
 }
