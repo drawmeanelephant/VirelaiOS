@@ -75,7 +75,9 @@
 #                    or launching (the class-B gate drives its own boots)
 #   --rotate-secret NAME rotate one session-minted credential in place
 #                    (vsock-ctl, os-update, agent-hmac, assist-hmac,
-#                    host-int), then continue with the selected mode
+#                    host-int), then continue with the selected mode;
+#                    SECRETS.TXT maintenance is STOPPED-MACHINE ONLY and
+#                    refuses while a VM using the profile/share is live
 #   --dry-run        report what a run would do — the toolchain doctor plus
 #                    each Go app's fresh/stale/missing/nobuilder plan row —
 #                    then exit before any build, staging, or boot
@@ -677,6 +679,113 @@ if [ -f "$OWNERS_FILE" ] && [ "$(head -n1 "$OWNERS_FILE")" != "#v1" ]; then
     echo "session: WARNING — $OWNERS_FILE is not a #v1 owners file; app-bound credentials may not be served"
 fi
 
+# SECRETS.TXT is stopped-machine maintenance state. Provisioning appends,
+# migration cloning, rotation rewrite, and the os-update public-key pin all
+# serialize on one share-keyed flock: VIRELAI_SESSION_SHARE is relocatable, so
+# the share — not any one profile — is the lock identity. The lock file is
+# host-side metadata only and carries no secret bytes.
+SECRETS_LOCK_FILE="$SHARE/.secrets.lock"
+SECRETS_LOCK_PID=""
+VM_PID_FILE="$SHARE/.session-vm.pid"
+RUNNER_PID=""
+VM_PID_OWNER=""
+# flock(2) is the correctness primitive: the lock belongs to the share, is
+# released when either side of this tiny owner/watchdog pair dies, and never
+# requires breaking stale lock residue. Python holds the descriptor while the
+# shell performs the maintenance critical section; it exits when its owner
+# shell disappears so SIGKILL cannot wedge later stopped-machine runs.
+secrets_lock() {
+    [ -z "$SECRETS_LOCK_PID" ] || return 0
+    local ready
+    ready="$(mktemp "$PROFILE/.secrets-lock-ready.XXXXXX")"
+    python3 - "$SECRETS_LOCK_FILE" "$ready" "$$" <<'LOCKPY' &
+import fcntl
+import os
+import sys
+import time
+
+path, ready, owner = sys.argv[1:4]
+fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX)
+with open(ready, "w", encoding="utf-8") as f:
+    f.write("ready\n")
+owner = int(owner)
+parent = os.getppid()
+while os.getppid() == parent:
+    try:
+        os.kill(owner, 0)
+    except OSError:
+        break
+    time.sleep(0.1)
+os.close(fd)
+LOCKPY
+    SECRETS_LOCK_PID=$!
+    while [ ! -s "$ready" ]; do
+        if ! kill -0 "$SECRETS_LOCK_PID" 2>/dev/null; then
+            rm -f "$ready"
+            SECRETS_LOCK_PID=""
+            echo "session: ERROR — could not acquire the SECRETS.TXT writer lock" >&2
+            return 1
+        fi
+        sleep 0.05
+    done
+    rm -f "$ready"
+}
+secrets_unlock() {
+    [ -n "$SECRETS_LOCK_PID" ] || return 0
+    kill "$SECRETS_LOCK_PID" 2>/dev/null || true
+    wait "$SECRETS_LOCK_PID" 2>/dev/null || true
+    SECRETS_LOCK_PID=""
+}
+cleanup_session_markers() {
+    secrets_unlock
+    if [ -n "$VM_PID_OWNER" ] && [ -f "$VM_PID_FILE" ] && \
+        [ "$(cat "$VM_PID_FILE" 2>/dev/null)" = "$VM_PID_OWNER" ]; then
+        rm -f "$VM_PID_FILE"
+    fi
+}
+trap cleanup_session_markers EXIT
+
+# A live kernel can publish SECRETS.TXT through SECRETS.TXT~ and cannot take
+# this host lock. The maintenance contract is therefore stopped-machine-only;
+# the launcher records its owning session pid in the share before releasing
+# the writer lock, so --provision-only (which never reaches runner startup)
+# still refuses before mutating the file.
+scan_live_vm_pid() {
+    ps axww -o pid=,args= 2>/dev/null | while read -r pid args; do
+        [ -n "$args" ] || continue
+        case "$args" in
+            */VirelaiOS\ *|*/VMRunner\ *)
+                case "$args" in
+                    *"$PROFILE"*|*"$SHARE"*) printf '%s\n' "$pid"; break ;;
+                esac
+                ;;
+        esac
+    done
+}
+
+refuse_live_vm_for_secrets() {
+    local scanned
+    scanned="$(scan_live_vm_pid)"
+    if [ -n "$scanned" ]; then
+        echo "session: ERROR — SECRETS.TXT provisioning/rotation is stopped-machine maintenance; VM pid $scanned is live. Stop the VM first." >&2
+        exit 2
+    fi
+    [ -f "$VM_PID_FILE" ] || return 0
+    local pid args
+    pid="$(cat "$VM_PID_FILE" 2>/dev/null)"
+    if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+        args="$(ps -p "$pid" -o args= 2>/dev/null)"
+        case "$args" in
+            *VirelaiOS*|*session.sh*)
+                echo "session: ERROR — SECRETS.TXT provisioning/rotation is stopped-machine maintenance; VM pid $pid is live. Stop the VM first." >&2
+                exit 2
+                ;;
+        esac
+    fi
+    rm -f "$VM_PID_FILE"
+}
+
 # ensure_secret <name> <uid> [binding] — mint a fresh random row when the
 # name is absent; keep an existing row verbatim (warn when its uid is not
 # the one the channel requires).
@@ -730,6 +839,12 @@ ensure_owner() {
     fi
 }
 
+secrets_lock
+# Recheck inside the critical section: a contender may have queued on the
+# flock while another session finished maintenance and published its live-VM
+# marker. The stopped-machine refusal is part of the serialized critical
+# section, not a stale pre-lock observation.
+refuse_live_vm_for_secrets
 ensure_secret vsock-ctl 0
 ensure_secret os-update 1000 GOUPD.ELF
 # The uid_agent clone runs FIRST: on a pre-M173d share the kept uid_user
@@ -760,19 +875,15 @@ fi
 # kernel's secret-class rule protects before the first byte — and publication
 # is the same-directory atomic replace that name exists for.
 rotate_session_secret() {
-    python3 - "$SECRETS_FILE" "$ROTATE_SECRET" "$PROFILE" <<'ROTATE_PY'
-import fcntl
+    python3 - "$SECRETS_FILE" "$ROTATE_SECRET" <<'ROTATE_PY'
 import os
 import secrets
 import stat
 import sys
 
-path, name, profile = sys.argv[1:4]
-lock_path = os.path.join(profile, ".secrets-rotate.lock")
-lockfd = os.open(lock_path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
-# Hold the profile-local lock across read/rewrite/replace. Process exit is
-# the error-path release; the success path closes explicitly after publish.
-fcntl.flock(lockfd, fcntl.LOCK_EX)
+path, name = sys.argv[1:3]
+# The caller holds the share-keyed writer lock across provisioning, this
+# read/rewrite/replace sequence, and the os-update pin publication.
 try:
     data = open(path, "r", encoding="utf-8", newline="").read()
 except OSError as e:
@@ -822,44 +933,41 @@ if rotated == 0:
 
 rendered = ["#v1", "#generation\t%d" % watermark, *out]
 staging = os.path.join(os.path.dirname(path), "SECRETS.TXT~")
+# A crashed prior run may leave SECRETS.TXT~; that residue is already in
+# the kernel's protected staging class, and because every well-behaved
+# writer holds the lock above it is safe to retire here before restaging.
 try:
-    # A crashed prior run may leave SECRETS.TXT~; that residue is already in
-    # the kernel's protected staging class, and because every well-behaved
-    # writer holds the lock above it is safe to retire here before restaging.
+    os.unlink(staging)
+except FileNotFoundError:
+    pass
+fd = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+try:
+    with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+        f.write("\n".join(rendered) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+    try:
+        os.chmod(staging, stat.S_IMODE(os.stat(path).st_mode))
+    except OSError:
+        pass
+    os.replace(staging, path)
+    # Best-effort directory durability: the file payload is already fsynced;
+    # this asks the host filesystem to persist the rename itself where the
+    # filesystem supports directory fsync.
+    try:
+        dirfd = os.open(os.path.dirname(path) or ".", os.O_RDONLY)
+        try:
+            os.fsync(dirfd)
+        finally:
+            os.close(dirfd)
+    except OSError:
+        pass
+except BaseException:
     try:
         os.unlink(staging)
-    except FileNotFoundError:
+    except OSError:
         pass
-    fd = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
-            f.write("\n".join(rendered) + "\n")
-            f.flush()
-            os.fsync(f.fileno())
-        try:
-            os.chmod(staging, stat.S_IMODE(os.stat(path).st_mode))
-        except OSError:
-            pass
-        os.replace(staging, path)
-        # Best-effort directory durability: the file payload is already fsynced;
-        # this asks the host filesystem to persist the rename itself where the
-        # filesystem supports directory fsync.
-        try:
-            dirfd = os.open(os.path.dirname(path) or ".", os.O_RDONLY)
-            try:
-                os.fsync(dirfd)
-            finally:
-                os.close(dirfd)
-        except OSError:
-            pass
-    except BaseException:
-        try:
-            os.unlink(staging)
-        except OSError:
-            pass
-        raise
-finally:
-    os.close(lockfd)
+    raise
 print("session: rotated the %s credential in %s (%d row%s; generation advanced)" %
       (name, path, rotated, "" if rotated == 1 else "s"))
 ROTATE_PY
@@ -915,6 +1023,11 @@ elif cfg["updatePubkey"] != pub:
           "of them by hand)", file=sys.stderr)
 PY
 fi
+if [ "$PROVISION_ONLY" != "1" ]; then
+    printf '%s\n' "$$" > "$VM_PID_FILE"
+    VM_PID_OWNER="$$"
+fi
+secrets_unlock
 
 # --- 4. boot ----------------------------------------------------------------
 if [ "$PROVISION_ONLY" = "1" ]; then
@@ -1082,6 +1195,8 @@ env -u __CFBundleIdentifier "$SESSION_APP/Contents/MacOS/VirelaiOS" \
     "${LANE_FLAGS[@]}" \
     --timeout 0 &
 RUNNER_PID=$!
+printf '%s\n' "$RUNNER_PID" > "$VM_PID_FILE"
+VM_PID_OWNER="$RUNNER_PID"
 echo "session: owned VM pid=$RUNNER_PID app=$SESSION_APP"
 if wait "$RUNNER_PID"; then
     exit 0

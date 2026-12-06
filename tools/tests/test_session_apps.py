@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -494,6 +495,95 @@ class SessionAppsTest(unittest.TestCase):
         self.assertEqual(recovered.returncode, 0, recovered.stdout + recovered.stderr)
         self.assertFalse((self.share / "SECRETS.TXT~").exists())
         self.assertEqual(list(self.share.glob(".SECRETS.*")), [])
+
+    def test_concurrent_provision_cannot_reappend_a_retired_key(self):
+        # The pre-M173d migration is the exact race shape: invocation A reads
+        # the legacy key to clone it, invocation B rotates every row, and A's
+        # delayed append must never land after B's rewrite. Pause A inside
+        # ensure_secret_uid while it holds the share lock.
+        self.share.mkdir()
+        old_key = "cc" * 32
+        (self.share / "SECRETS.TXT").write_text(
+            "#v1\nagent-hmac\t1000\t" + old_key + "\tAGENTD.ELF,GOTOP.ELF\n")
+        pause = self.root / "awk-pause"
+        started = self.root / "awk-pause.started"
+        pause.write_text("wait\n")
+        (self.root / "fake-bin/awk").write_text(
+            "#!/bin/sh\n"
+            "case \"$*\" in\n"
+            "  *SECRETS.TXT*)\n"
+            "    if [ -n \"${VIRELAI_TEST_PAUSE_AWK:-}\" ] && [ -f \"$VIRELAI_TEST_PAUSE_AWK\" ]; then\n"
+            "      printf started > \"$VIRELAI_TEST_PAUSE_AWK.started\"\n"
+            "      while [ -f \"$VIRELAI_TEST_PAUSE_AWK\" ]; do sleep 0.05; done\n"
+            "    fi ;;\n"
+            "esac\n"
+            "exec /usr/bin/awk \"$@\"\n")
+        (self.root / "fake-bin/awk").chmod(0o755)
+        env = dict(self.env)
+        env["VIRELAI_SESSION_SKIP_BUILD"] = "1"
+        env["VIRELAI_TEST_PAUSE_AWK"] = str(pause)
+        cmd = ["bash", str(self.root / "tools/session.sh"), "--provision-only"]
+        first = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True)
+        try:
+            deadline = time.time() + 15
+            while not started.exists() and time.time() < deadline:
+                self.assertIsNone(first.poll(), "first provisioning exited before the awk pause")
+                time.sleep(0.05)
+            self.assertTrue(started.exists(), "first provisioning did not reach ensure_secret_uid")
+
+            second_env = dict(env)
+            second_env.pop("VIRELAI_TEST_PAUSE_AWK", None)
+            second = subprocess.Popen(cmd + ["--rotate-secret", "agent-hmac"], env=second_env,
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                deadline = time.time() + 15
+                while not list(self.profile.glob(".secrets-lock-ready.*")) and time.time() < deadline:
+                    self.assertIsNone(second.poll(), "rotation exited before reaching the writer lock")
+                    time.sleep(0.05)
+                self.assertTrue(list(self.profile.glob(".secrets-lock-ready.*")),
+                                "rotation did not reach the share writer lock")
+                self.assertIsNone(second.poll(), "rotation did not wait for the provisioning writer lock")
+                self.assertNotIn("#generation", (self.share / "SECRETS.TXT").read_text())
+            finally:
+                pause.unlink()
+            out1, err1 = first.communicate(timeout=30)
+            out2, err2 = second.communicate(timeout=30)
+        finally:
+            if first.poll() is None:
+                first.kill()
+            if "second" in locals() and second.poll() is None:
+                second.kill()
+        self.assertEqual(first.returncode, 0, out1 + err1)
+        self.assertEqual(second.returncode, 0, out2 + err2)
+        rows = self.secret_rows()["agent-hmac"]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0][2], rows[1][2])
+        self.assertNotEqual(rows[0][2], old_key)
+        self.assertNotIn(old_key, (self.share / "SECRETS.TXT").read_text())
+        generations = sorted(int(r[4]) for r in rows)
+        self.assertLess(generations[0], generations[1])
+
+    def test_rotate_refuses_while_the_session_vm_is_live(self):
+        self.run_session(["--provision-only"])
+        before = (self.share / "SECRETS.TXT").read_text()
+        fakevm = self.root / "fake-vm/VirelaiOS"
+        fakevm.parent.mkdir()
+        fakevm.write_text("#!/bin/sh\nsleep 30\n")
+        fakevm.chmod(0o755)
+        vm = subprocess.Popen([str(fakevm), "--profile", str(self.profile)])
+        try:
+            result = self.run_session_result(["--provision-only", "--rotate-secret", "agent-hmac"])
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("stopped-machine maintenance", result.stderr)
+            self.assertEqual((self.share / "SECRETS.TXT").read_text(), before)
+        finally:
+            vm.kill()
+            vm.wait()
+        # Once that process is gone the stopped-machine contract allows the
+        # same rotation; there is no persistent marker or lock wedge.
+        recovered = self.run_session_result(["--provision-only", "--rotate-secret", "agent-hmac"])
+        self.assertEqual(recovered.returncode, 0, recovered.stdout + recovered.stderr)
 
     def test_rotate_os_update_moves_the_public_key_pin(self):
         self.run_session(["--provision-only"])
