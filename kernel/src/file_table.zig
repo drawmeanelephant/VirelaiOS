@@ -1183,7 +1183,7 @@ fn fileCreateAttribution(pid: u64, path: []const u8) ?audit_journal.Attribution 
     const inst = process.instance(@intCast(pid)) orelse return null;
     return .{
         .actor = audit_journal.processPrincipal(inst),
-        .owner = audit_journal.uidPrincipal(trust.defaultOwner(.host, path)),
+        .owner = audit_journal.uidPrincipal(trust.effectiveOwner(.host, path)),
         .authority = audit_journal.permissionWordAuthority(@intCast(@ctz(grant.word_file))),
     };
 }
@@ -3570,6 +3570,20 @@ test "file_table: mutating ops validate pids, paths, and volumes (claim 5801)" {
     // Truncate on an unopened handle is EBADF.
     init();
     try std.testing.expectEqual(@as(i64, -2), truncate(1, 0, 4));
+}
+
+test "file_table: file create attribution uses the effective OWNERS owner" {
+    process.init();
+    defer process.init();
+    trust.init();
+    defer trust.init();
+    const pid = process.create("AUDITPROBE.ELF", .{}, .{}, .{}) orelse return error.TestUnexpectedResult;
+    const inst = process.instance(pid) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(trust.LoadResult.ok, trust.load("#v1\nNEWFILE.TXT\t666\t2000\t-\n"));
+    const attribution = fileCreateAttribution(@intCast(pid), "NEWFILE.TXT") orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(audit_journal.processPrincipal(inst), attribution.actor);
+    try std.testing.expectEqual(audit_journal.uidPrincipal(2000), attribution.owner);
+    try std.testing.expectEqual(audit_journal.permissionWordAuthority(@intCast(@ctz(grant.word_file))), attribution.authority);
 }
 
 test "file_table: replacement authorizes both ends before backend mutation" {
