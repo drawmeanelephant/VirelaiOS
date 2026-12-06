@@ -2802,18 +2802,22 @@ fn audit_process_attribution(pid: usize, authority: u64) ?audit_journal.Attribut
     return .{ .actor = actor, .owner = actor, .authority = authority };
 }
 
+const grant_self_widening_invariant: u56 = 4;
+
 /// Write the slot-89 row-write decision when the line is well-formed enough
 /// to carry the amendment's coarse verb. CAP_PROC_ADMIN is the compact
 /// authority when that capability admitted or was missing; seat admission is
 /// seat role 0, the single registered-WM consent role this gate has today.
-fn write_grant_row_decision(pid: usize, line: []const u8, result: audit_envelope.Result) void {
+fn write_grant_row_decision(pid: usize, line: []const u8, result: audit_envelope.Result, authority_override: ?u64) void {
     const line_verb = grant.line_write_verb(line) orelse return;
     const verb: audit_journal.GrantRowVerb = switch (line_verb) {
         .grant => .grant,
         .revoke => .revoke,
     };
     const caller = process.principal(pid);
-    const authority = if (caller != null and caller.?.has(process.cap_proc_admin))
+    const authority = if (authority_override) |held|
+        held
+    else if (caller != null and caller.?.has(process.cap_proc_admin))
         audit_journal.capabilityBitAuthority(@intCast(@ctz(process.cap_proc_admin)))
     else if (caller != null and wm_server.registered_pid() == pid)
         audit_journal.seatRoleAuthority(0)
@@ -2970,18 +2974,19 @@ fn handle_audit_read(args: Args, _: *exceptions.VectorFrame) u64 {
 /// or `CAP_PROC_ADMIN`, and never the app the row names.
 fn handle_grant_admin(args: Args, _: *exceptions.VectorFrame) u64 {
     const pid = process.find_by_task(scheduler.current_id()) orelse return error_result(.einval);
-    // The authorization answer stays ahead of every user-visible argument
-    // error. For a write, copy the bounded line first only to classify the
-    // denial's coarse grant/revoke verb; copy failure still answers EACCES.
-    var attempted_write: ?[]const u8 = null;
-    if (args[0] == 1) {
-        const len: usize = @intCast(args[3]);
-        if (len != 0 and len <= grant.line_max and
-            uaccess.copy_in(grant_admin_scratch[0..len], args[2], len) == .ok)
-            attempted_write = grant_admin_scratch[0..len];
-    }
-    if (!grant_admin_authorized(pid)) {
-        if (attempted_write) |line| write_grant_row_decision(pid, line, .denied);
+    // The authorization answer is decided before any user argument is
+    // touched. Once that decision is a write refusal, the bounded line may
+    // be copied solely to classify the denial's coarse grant/revoke verb.
+    const authorized = grant_admin_authorized(pid);
+    if (!authorized) {
+        if (args[0] == 1) {
+            const len: usize = @intCast(args[3]);
+            if (len != 0 and len <= grant.line_max and
+                uaccess.copy_in(grant_admin_scratch[0..len], args[2], len) == .ok)
+            {
+                write_grant_row_decision(pid, grant_admin_scratch[0..len], .denied, null);
+            }
+        }
         return error_result(.eacces);
     }
     switch (args[0]) {
@@ -2998,11 +3003,11 @@ fn handle_grant_admin(args: Args, _: *exceptions.VectorFrame) u64 {
             if (uaccess.copy_in(grant_admin_scratch[0..len], args[2], len) != .ok) return error_result(.efault);
             const line = grant_admin_scratch[0..len];
             if (grant_row_names_caller(pid, grant.line_name(line))) {
-                write_grant_row_decision(pid, line, .denied);
+                write_grant_row_decision(pid, line, .denied, audit_envelope.authorityToken(.kernel_invariant, grant_self_widening_invariant));
                 return error_result(.eacces);
             }
             const result = grant.admin_set_line(line);
-            write_grant_row_decision(pid, line, if (result == .ok) .allowed else .failed);
+            write_grant_row_decision(pid, line, if (result == .ok) .allowed else .failed, null);
             return switch (result) {
                 .ok => 0,
                 .einval => error_result(.einval),

@@ -370,11 +370,18 @@ func socketGenerationOK(r vi.AuditRecord) bool {
     return r.ObjectKeyLen == 8 && r.ObjectGeneration != 0 && r.ObjectGeneration == key>>4
 }
 
-func rowDecisionShapeOK(r vi.AuditRecord) bool {
+func rowDecisionBaseOK(r vi.AuditRecord) bool {
     return r.ObjectKind == vi.AuditObjectMachine && r.ObjectKeyLen == 0 && r.ObjectGeneration == 0 &&
         r.Actor == r.Owner && r.ActorKind() == uint8(vi.AuditPrincipalProcess) &&
-        r.AuthorityKind() == uint8(vi.AuditAuthorityCapabilityBit) && r.AuthorityID() == 1 &&
         r.ChargeKind == vi.AuditChargeEvents && r.ChargeDelta == int64(r.CoalesceCount)
+}
+
+func rowDecisionCapOK(r vi.AuditRecord) bool {
+    return rowDecisionBaseOK(r) && r.AuthorityKind() == uint8(vi.AuditAuthorityCapabilityBit) && r.AuthorityID() == 1
+}
+
+func rowDecisionSelfPolicyOK(r vi.AuditRecord) bool {
+    return rowDecisionBaseOK(r) && r.AuthorityKind() == uint8(vi.AuditAuthorityKernelInvariant) && r.AuthorityID() == 4
 }
 
 func checkGrantRows(authority, denial []vi.AuditRecord, requireAllowed bool) (uint64, uint64) {
@@ -383,7 +390,7 @@ func checkGrantRows(authority, denial []vi.AuditRecord, requireAllowed bool) (ui
     for _, r := range denial {
         if r.Plane == vi.AuditPlaneDenial && r.ObjectKind == vi.AuditObjectMachine &&
             (r.Verb == vi.AuditVerbGrant || r.Verb == vi.AuditVerbRevoke) && r.Result == vi.AuditResultDenied {
-            if !rowDecisionShapeOK(r) { fail("denied grant-row shape") }
+            if !rowDecisionCapOK(r) && !rowDecisionSelfPolicyOK(r) { fail("denied grant-row shape") }
             if r.Verb == vi.AuditVerbGrant { grantDenied += r.CoalesceCount }
         }
         if r.Plane == vi.AuditPlaneDenial && r.ObjectKind == vi.AuditObjectContent &&
@@ -396,7 +403,7 @@ func checkGrantRows(authority, denial []vi.AuditRecord, requireAllowed bool) (ui
     rowFailed := false
     for _, r := range authority {
         if r.ObjectKind != vi.AuditObjectMachine { continue }
-        if (r.Verb == vi.AuditVerbGrant || r.Verb == vi.AuditVerbRevoke) && !rowDecisionShapeOK(r) {
+        if (r.Verb == vi.AuditVerbGrant || r.Verb == vi.AuditVerbRevoke) && !rowDecisionCapOK(r) {
             fail("grant-row authority shape")
         }
         if r.Verb == vi.AuditVerbGrant && r.Result == vi.AuditResultAllowed { grantAllowed = true }
@@ -421,7 +428,13 @@ func main() {
     args := vi.Args()
     if len(args) > 1 && args[1] == "grantrows" {
         grantDenied, _ := checkGrantRows(authority, denial, true)
-        if grantDenied == 0 { fail("grantrows denied self-write missing") }
+        selfPolicyDenied := false
+        for _, r := range denial {
+            if (r.Verb == vi.AuditVerbGrant || r.Verb == vi.AuditVerbRevoke) && r.Result == vi.AuditResultDenied && rowDecisionSelfPolicyOK(r) {
+                selfPolicyDenied = true
+            }
+        }
+        if grantDenied == 0 || !selfPolicyDenied { fail("grantrows self-write authority missing") }
         vsys.Println("auditprobe: PASS grantrows grant_denied=" + dec(grantDenied))
         vsys.Exit(0)
     }
@@ -435,8 +448,13 @@ func main() {
             if r.Verb != vi.AuditVerbClose || r.AuthorityKind() != uint8(vi.AuditAuthorityKernelInvariant) ||
                 r.ChargeKind != vi.AuditChargeObjects || r.ChargeDelta != -1 { fail("kernel socket close shape") }
         } else if r.ActorKind() == uint8(vi.AuditPrincipalProcess) {
-            if r.Owner != r.Actor || r.AuthorityKind() != uint8(vi.AuditAuthorityPermissionWord) || r.AuthorityID() != 7 {
-                fail("process socket attribution")
+            if r.Owner != r.Actor { fail("process socket attribution") }
+            if r.Verb == vi.AuditVerbAccept || r.Verb == vi.AuditVerbClose {
+                if r.AuthorityKind() != uint8(vi.AuditAuthorityKernelInvariant) || r.AuthorityID() != 2 {
+                    fail("accept/close authority is not ownership")
+                }
+            } else if r.AuthorityKind() != uint8(vi.AuditAuthorityPermissionWord) || r.AuthorityID() != 7 {
+                fail("open-side socket authority is not net")
             }
         } else { continue }
         key := objectU64(r)

@@ -146,9 +146,13 @@ fn netAuthority() u64 {
     return audit_journal.permissionWordAuthority(@intCast(@ctz(grant.word_net)));
 }
 
-fn socketAttribution(owner: u64) ?audit_journal.Attribution {
+fn socketAttribution(owner: u64, verb: audit_journal.SocketTransitionVerb) ?audit_journal.Attribution {
     const actor = processToken(owner) orelse return null;
-    return .{ .actor = actor, .owner = actor, .authority = netAuthority() };
+    const authority = switch (verb) {
+        .accept, .close => kernelInvariantAuthority(invariant_object_ownership),
+        else => netAuthority(),
+    };
+    return .{ .actor = actor, .owner = actor, .authority = authority };
 }
 
 fn writeSocket(attribution: audit_journal.Attribution, handle: core.Handle, verb: audit_journal.SocketTransitionVerb, result: audit_envelope.Result, charge: audit_journal.Charge) void {
@@ -156,7 +160,7 @@ fn writeSocket(attribution: audit_journal.Attribution, handle: core.Handle, verb
 }
 
 fn auditSocket(owner: u64, handle: core.Handle, verb: audit_journal.SocketTransitionVerb, charge_delta: i64) void {
-    const attribution = socketAttribution(owner) orelse return;
+    const attribution = socketAttribution(owner, verb) orelse return;
     writeSocket(attribution, handle, verb, .allowed, .{ .kind = .objects, .delta = charge_delta });
 }
 
