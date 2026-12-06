@@ -844,8 +844,19 @@ func (c *imapClient) fetchItems(set, items string) ([]form, error) {
 	return out, nil
 }
 
-// fetchPairs extracts the (KEY value KEY value) items of a FETCH row.
+// fetchPairs extracts the (KEY value KEY value) items of a FETCH row. It is
+// total over every legal untagged input: short rows, non-FETCH updates like
+// EXISTS/RECENT/EXPUNGE, and noise are !ok — never a panic — because RFC 3501
+// lets a server interleave them into any command's responses.
 func fetchPairs(toks []form) (seq int, pairs map[string]form, ok bool) {
+	if len(toks) < 4 {
+		return 0, nil, false
+	}
+	star, _ := formStr(toks[0])
+	verb, _ := formStr(toks[2])
+	if star != "*" || !asciiEqualFold(verb, "FETCH") {
+		return 0, nil, false
+	}
 	seqs, _ := formStr(toks[1])
 	n, _ := parseUint(seqs)
 	l, isL := formList(toks[3])
@@ -976,6 +987,9 @@ func (c *imapClient) envelopes(lo, hi int) ([]Header, error) {
 		if !ok {
 			continue
 		}
+		if _, has := pairs["ENVELOPE"]; !has {
+			continue // interleaved flags/uid-only update — not an envelope row
+		}
 		h, err := envelopeFromPairs(seq, pairs)
 		if err != nil {
 			return nil, err
@@ -986,6 +1000,9 @@ func (c *imapClient) envelopes(lo, hi int) ([]Header, error) {
 }
 
 // envelopeForUID revalidates one message identity in the selected mailbox.
+// Only a row that both proves the UID and carries the ENVELOPE item is
+// evidence: interleaved updates for other messages — or flags-only updates
+// for this one — are skipped, never misparsed as malformed envelopes.
 func (c *imapClient) envelopeForUID(uid int) (Header, error) {
 	unt, err := c.commandOK("fetch", "UID FETCH "+itoa(int64(uid))+" (UID ENVELOPE)")
 	if err != nil {
@@ -995,6 +1012,14 @@ func (c *imapClient) envelopeForUID(uid int) (Header, error) {
 		toks, _ := r.([]form)
 		seq, pairs, ok := fetchPairs(toks)
 		if !ok {
+			continue
+		}
+		uids, ok := formStr(pairs["UID"])
+		u, yes := parseUint(uids)
+		if !ok || !yes || int(u) != uid {
+			continue
+		}
+		if _, has := pairs["ENVELOPE"]; !has {
 			continue
 		}
 		h, err := envelopeFromPairs(seq, pairs)
@@ -1020,7 +1045,11 @@ func (c *imapClient) structure(seq int) (*partInfo, error) {
 		if !ok || got != seq {
 			continue
 		}
-		bs, ok := formList(pairs["BODYSTRUCTURE"])
+		raw, has := pairs["BODYSTRUCTURE"]
+		if !has {
+			continue
+		}
+		bs, ok := formList(raw)
 		if !ok {
 			return nil, protoErr("imap bodystructure not a list", "")
 		}
@@ -1047,12 +1076,17 @@ func (c *imapClient) section(seq int, part string) ([]byte, error) {
 			return []byte(s), nil
 		}
 		// Some servers answer BODY[TEXT] for BODY[1] on single parts.
+		carries := false
 		for k, v := range pairs {
 			if strings.HasPrefix(k, "BODY[") {
+				carries = true
 				if s, ok := formStr(v); ok {
 					return []byte(s), nil
 				}
 			}
+		}
+		if !carries {
+			continue // interleaved update without the body item — not evidence
 		}
 		return nil, protoErr("imap empty body for ", itoa(int64(seq)))
 	}
@@ -1098,7 +1132,11 @@ func (c *imapClient) structureUID(uid int) (*partInfo, error) {
 		if !ok {
 			continue
 		}
-		bs, ok := formList(pairs["BODYSTRUCTURE"])
+		raw, has := pairs["BODYSTRUCTURE"]
+		if !has {
+			continue // same-uid flags update interleaved — the real row may follow
+		}
+		bs, ok := formList(raw)
 		if !ok {
 			return nil, protoErr("imap bodystructure not a list", "")
 		}
@@ -1124,12 +1162,17 @@ func (c *imapClient) sectionUID(uid int, part string) ([]byte, error) {
 			return []byte(s), nil
 		}
 		// Some servers answer BODY[TEXT] for BODY[1] on single parts.
+		carries := false
 		for k, v := range pairs {
 			if strings.HasPrefix(k, "BODY[") {
+				carries = true
 				if s, ok := formStr(v); ok {
 					return []byte(s), nil
 				}
 			}
+		}
+		if !carries {
+			continue // same-uid flags update interleaved — the real row may follow
 		}
 		return nil, protoErr("imap empty body for ", itoa(int64(uid)))
 	}

@@ -525,3 +525,98 @@ func TestIMAPRejectsUnsafeCommandStrings(t *testing.T) {
 		}
 	}
 }
+
+// Interleaved untagged noise is legal mid-command in RFC 3501: simultaneous
+// access produces EXISTS/RECENT updates and unsolicited flags rows inside any
+// response. The identity-addressed fetches must skip them — never panic,
+// never misparse them as the requested item.
+func TestUIDFetchesTolerateInterleavedUntagged(t *testing.T) {
+	env := "\"Wed\" \"gate hello\" ((\"Alice\" NIL \"alice\" \"fixture.local\")) NIL NIL NIL NIL NIL NIL \"<m1@fixture>\""
+	bs := "(\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" 11 1)"
+	body := "hello world"
+
+	// The reviewer's crash probe: '* 4 EXISTS' (three tokens) interleaved
+	// before the valid structure row. Before the bounds fix this panicked
+	// indexing toks[3]; now the row parses normally.
+	script := "* 4 EXISTS\r\n" +
+		"* 1 RECENT\r\n" +
+		"* 2 FETCH (UID 101 BODYSTRUCTURE " + bs + ")\r\n" +
+		"a1 OK Fetch completed\r\n"
+	c, _ := newScriptedIMAP(script)
+	root, err := c.structureUID(101)
+	if err != nil || root == nil {
+		t.Fatalf("structureUID after interleaved EXISTS: root=%v err=%v", root, err)
+	}
+
+	// Flags noise in every legal spelling around the envelope probe: an
+	// unsolicited flags row with no UID, one for a DIFFERENT uid, and a
+	// same-uid flags update — none of them is the envelope row, and none
+	// may shadow the real one that follows.
+	script = "* 2 FETCH (FLAGS (\\Seen))\r\n" +
+		"* 2 FETCH (UID 999 FLAGS (\\Seen))\r\n" +
+		"* 2 FETCH (UID 101 FLAGS (\\Seen))\r\n" +
+		"* 4 EXISTS\r\n" +
+		"* 2 FETCH (UID 101 ENVELOPE (" + env + "))\r\n" +
+		"a1 OK Fetch completed\r\n"
+	c, _ = newScriptedIMAP(script)
+	h, err := c.envelopeForUID(101)
+	if err != nil {
+		t.Fatalf("envelopeForUID through flags noise: %v", err)
+	}
+	if h.FromAddr != "alice@fixture.local" || h.UID != 101 {
+		t.Fatalf("envelope %+v", h)
+	}
+
+	// structureUID: a same-uid flags update arrives first. Before the fix
+	// the first UID row won and the probe died with 'not a list'; now the
+	// itemless row is skipped and the real structure row is reached.
+	script = "* 2 FETCH (UID 101 FLAGS (\\Seen))\r\n" +
+		"* 2 FETCH (UID 101 BODYSTRUCTURE " + bs + ")\r\n" +
+		"a1 OK Fetch completed\r\n"
+	c, _ = newScriptedIMAP(script)
+	root, err = c.structureUID(101)
+	if err != nil || root == nil {
+		t.Fatalf("structureUID past same-uid flags row: root=%v err=%v", root, err)
+	}
+
+	// sectionUID: same shape — the flags row must not end the scan, and the
+	// body row after it delivers its literal.
+	script = "* 2 FETCH (UID 101 FLAGS (\\Seen))\r\n" +
+		"* 4 EXISTS\r\n" +
+		"* 2 FETCH (UID 101 BODY[TEXT] {11}\r\n" + body + ")\r\n" +
+		"a1 OK Fetch completed\r\n"
+	c, _ = newScriptedIMAP(script)
+	data, err := c.sectionUID(101, "TEXT")
+	if err != nil || string(data) != body {
+		t.Fatalf("sectionUID past noise: data=%q err=%v", data, err)
+	}
+
+	// The seq-addressed readers share the noise-tolerance: a flags update
+	// inside the structure/body responses is skipped, not fatal.
+	script = "* 1 FETCH (FLAGS (\\Seen))\r\n" +
+		"* 1 FETCH (BODYSTRUCTURE " + bs + ")\r\n" +
+		"a1 OK Fetch completed\r\n"
+	c, _ = newScriptedIMAP(script)
+	if root, err = c.structure(1); err != nil || root == nil {
+		t.Fatalf("seq structure past flags row: root=%v err=%v", root, err)
+	}
+	script = "* 1 FETCH (FLAGS (\\Seen))\r\n" +
+		"* 1 FETCH (BODY[TEXT] {11}\r\n" + body + ")\r\n" +
+		"a1 OK Fetch completed\r\n"
+	c, _ = newScriptedIMAP(script)
+	if data, err = c.section(1, "TEXT"); err != nil || string(data) != body {
+		t.Fatalf("seq section past flags row: data=%q err=%v", data, err)
+	}
+
+	// envelopes: a flags-only row inside the range is not a malformed
+	// envelope — the real rows around it still decode.
+	script = "* 1 FETCH (UID 1 ENVELOPE (" + env + "))\r\n" +
+		"* 2 FETCH (FLAGS (\\Seen))\r\n" +
+		"* 2 FETCH (UID 2 ENVELOPE (" + env + "))\r\n" +
+		"a1 OK Fetch completed\r\n"
+	c, _ = newScriptedIMAP(script)
+	hdrs, err := c.envelopes(1, 2)
+	if err != nil || len(hdrs) != 2 {
+		t.Fatalf("envelopes past interleaved flags: hdrs=%v err=%v", hdrs, err)
+	}
+}
