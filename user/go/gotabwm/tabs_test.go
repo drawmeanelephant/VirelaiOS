@@ -113,7 +113,7 @@ func TestBinTokenSanitizesTitle(t *testing.T) {
 		t.Fatalf("stored bin = %q", s.At(0).Bin)
 	}
 	body := layoutFileBody(&s, 1280, 720)
-	want := "tab=3 bin=evil_focus_1 x=0 y=0 w=1280 h=720 focus=1 split=none\n"
+	want := "tab=3 bin=evil_focus_1 x=0 y=22 w=1280 h=670 focus=1 split=none\n"
 	if string(body) != want {
 		t.Fatalf("LAYOUT body = %q want %q", body, want)
 	}
@@ -123,8 +123,8 @@ func TestBinTokenSanitizesTitle(t *testing.T) {
 // never reaches the gate line raw.
 func TestLayoutLineSanitizesBin(t *testing.T) {
 	resetSeatForTest(t)
-	line := layoutLine(5, "evil focus=1", Rect{640, 0, 640, 720}, true, SplitVert)
-	want := "tab=5 bin=evil_focus_1 x=640 y=0 w=640 h=720 focus=1 split=v"
+	line := layoutLine(5, "evil focus=1", Rect{640, 22, 640, 670}, true, SplitVert)
+	want := "tab=5 bin=evil_focus_1 x=640 y=22 w=640 h=670 focus=1 split=v"
 	if line != want {
 		t.Fatalf("layoutLine = %q want %q", line, want)
 	}
@@ -737,21 +737,21 @@ func TestSplitRectsIntegerAndMin(t *testing.T) {
 	if !ok {
 		t.Fatal("SplitV 1280x720")
 	}
-	if a != (Rect{0, 0, 640, 720}) || b != (Rect{640, 0, 640, 720}) {
+	if a != (Rect{0, 22, 640, 670}) || b != (Rect{640, 22, 640, 670}) {
 		t.Fatalf("SplitV rects %+v %+v", a, b)
 	}
-	if a.W+b.W != 1280 || a.H != 720 || b.H != 720 {
-		t.Fatal("SplitV does not cover the scanout")
+	if a.W+b.W != 1280 || a.H != 670 || b.H != 670 {
+		t.Fatal("SplitV does not cover the content viewport")
 	}
 	a, b, ok = SplitRects(SplitHoriz, 1280, 720)
 	if !ok {
 		t.Fatal("SplitH 1280x720")
 	}
-	if a != (Rect{0, 0, 1280, 360}) || b != (Rect{0, 360, 1280, 360}) {
+	if a != (Rect{0, 22, 1280, 335}) || b != (Rect{0, 357, 1280, 335}) {
 		t.Fatalf("SplitH rects %+v %+v", a, b)
 	}
-	if a.H+b.H != 720 {
-		t.Fatal("SplitH does not cover the scanout")
+	if a.H+b.H != 670 {
+		t.Fatal("SplitH does not cover the content viewport")
 	}
 	// Remainder goes to the far pane.
 	a, b, ok = SplitRects(SplitVert, 1281, 720)
@@ -765,7 +765,7 @@ func TestSplitRectsIntegerAndMin(t *testing.T) {
 		t.Fatal("SplitH 200-tall should miss PaneMinH")
 	}
 	fullA, fullB, ok := SplitRects(SplitNone, 1280, 720)
-	if !ok || fullA != FullRect(1280, 720) || fullB != fullA {
+	if !ok || fullA != ContentRect(1280, 720) || fullB != fullA {
 		t.Fatalf("SplitNone %+v %+v ok=%v", fullA, fullB, ok)
 	}
 }
@@ -793,15 +793,15 @@ func TestLayoutFileBodyTwoPane(t *testing.T) {
 	if len(lines) != 2 {
 		t.Fatalf("lines = %d want 2: %q", len(lines), body)
 	}
-	want0 := "tab=3 bin=GOCALC.ELF x=0 y=0 w=640 h=720 focus=1 split=v"
-	want1 := "tab=4 bin=NOTE.ELF x=640 y=0 w=640 h=720 focus=0 split=v"
+	want0 := "tab=3 bin=GOCALC.ELF x=0 y=22 w=640 h=670 focus=1 split=v"
+	want1 := "tab=4 bin=NOTE.ELF x=640 y=22 w=640 h=670 focus=0 split=v"
 	if lines[0] != want0 || lines[1] != want1 {
 		t.Fatalf("got\n %q\n %q\nwant\n %q\n %q", lines[0], lines[1], want0, want1)
 	}
 	if s.Unsplit() {
 		body = layoutFileBody(&s, 1280, 720)
 		lines = strings.Split(strings.TrimSuffix(string(body), "\n"), "\n")
-		if len(lines) != 2 || lines[0] != "tab=3 bin=GOCALC.ELF x=0 y=0 w=1280 h=720 focus=1 split=none" {
+		if len(lines) != 2 || lines[0] != "tab=3 bin=GOCALC.ELF x=0 y=22 w=1280 h=670 focus=1 split=none" {
 			t.Fatalf("unsplit dump = %q", body)
 		}
 	}
@@ -809,13 +809,13 @@ func TestLayoutFileBodyTwoPane(t *testing.T) {
 
 func TestLayoutLineAndDumpMatch(t *testing.T) {
 	resetSeatForTest(t)
-	line := layoutLine(5, "Calc", Rect{640, 0, 640, 720}, true, SplitVert)
-	want := "tab=5 bin=Calc x=640 y=0 w=640 h=720 focus=1 split=v"
+	line := layoutLine(5, "Calc", Rect{640, 22, 640, 670}, true, SplitVert)
+	want := "tab=5 bin=Calc x=640 y=22 w=640 h=670 focus=1 split=v"
 	if line != want {
 		t.Fatalf("layoutLine = %q want %q", line, want)
 	}
-	pane := paneLine(5, Rect{640, 0, 640, 720})
-	if pane != "id=5 x=640 y=0 w=640 h=720" {
+	pane := paneLine(5, Rect{640, 22, 640, 670})
+	if pane != "id=5 x=640 y=22 w=640 h=670" {
 		t.Fatalf("paneLine = %q", pane)
 	}
 	if line := layoutLine(1, "", FullRect(1280, 720), false, SplitNone); line !=
@@ -973,7 +973,7 @@ func TestSplitRectsSashGutter(t *testing.T) {
 	if !ok {
 		t.Fatal("SplitV sash=800")
 	}
-	if a != (Rect{0, 0, 797, 720}) || b != (Rect{803, 0, 477, 720}) {
+	if a != (Rect{0, 22, 797, 670}) || b != (Rect{803, 22, 477, 670}) {
 		t.Fatalf("SplitV sash=800: %+v %+v", a, b)
 	}
 	if a.W+SashWidth+b.W != 1280 {
@@ -983,10 +983,10 @@ func TestSplitRectsSashGutter(t *testing.T) {
 	if !ok {
 		t.Fatal("SplitH sash=500")
 	}
-	if a != (Rect{0, 0, 1280, 497}) || b != (Rect{0, 503, 1280, 217}) {
+	if a != (Rect{0, 22, 1280, 475}) || b != (Rect{0, 503, 1280, 189}) {
 		t.Fatalf("SplitH sash=500: %+v %+v ok=%v", a, b, ok)
 	}
-	if a.H+SashWidth+b.H != 720 {
+	if a.H+SashWidth+b.H != 670 {
 		t.Fatal("gutter must account every pixel")
 	}
 }
@@ -1005,11 +1005,11 @@ func TestSplitRectsSashClamp(t *testing.T) {
 		t.Fatalf("clamp high SplitV: %+v %+v ok=%v", a, b, ok)
 	}
 	a, b, ok = SplitRectsSash(SplitHoriz, 1280, 720, 5)
-	if !ok || a.H != 120 || b.Y != 126 {
+	if !ok || a.H != 120 || b.Y != 148 {
 		t.Fatalf("clamp low SplitH: %+v %+v ok=%v", a, b, ok)
 	}
 	a, b, ok = SplitRectsSash(SplitHoriz, 1280, 720, 999)
-	if !ok || b.H != 120 || a.H != 597-3 {
+	if !ok || b.H != 120 || a.H != 544 {
 		t.Fatalf("clamp high SplitH: %+v %+v ok=%v", a, b, ok)
 	}
 	if _, _, ok = SplitRectsSash(SplitVert, 200, 720, 100); ok {
@@ -1089,10 +1089,10 @@ func TestSashZoneAt(t *testing.T) {
 	if sashZoneAt(640, 10, v, 640, 1280, 720) {
 		t.Fatal("the rail owns y < RailHeight, even over the divider")
 	}
-	if !sashZoneAt(640, 698, v, 640, 1280, 720) {
+	if !sashZoneAt(640, 691, v, 640, 1280, 720) {
 		t.Fatal("last chrome-clear row must hit")
 	}
-	if sashZoneAt(640, 699, v, 640, 1280, 720) {
+	if sashZoneAt(640, 692, v, 640, 1280, 720) {
 		t.Fatal("bottom chrome must miss")
 	}
 	if sashZoneAt(2000, 100, v, 640, 1280, 720) {
@@ -1130,8 +1130,8 @@ func TestLayoutFileBodySash(t *testing.T) {
 	if len(lines) != 2 {
 		t.Fatalf("lines = %d want 2: %q", len(lines), body)
 	}
-	want0 := "tab=3 bin=GOCALC.ELF x=0 y=0 w=797 h=720 focus=1 split=v"
-	want1 := "tab=4 bin=NOTE.ELF x=803 y=0 w=477 h=720 focus=0 split=v"
+	want0 := "tab=3 bin=GOCALC.ELF x=0 y=22 w=797 h=670 focus=1 split=v"
+	want1 := "tab=4 bin=NOTE.ELF x=803 y=22 w=477 h=670 focus=0 split=v"
 	if lines[0] != want0 || lines[1] != want1 {
 		t.Fatalf("got\n %q\n %q\nwant\n %q\n %q", lines[0], lines[1], want0, want1)
 	}

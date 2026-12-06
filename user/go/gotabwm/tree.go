@@ -370,7 +370,7 @@ func (s *TabStrip) treeRects(r Rect, out *[MaxPanes]paneRect) int {
 // scanout, in tree order. nil when no tree stands.
 func (s *TabStrip) PaneRectsAll(scanW, scanH uint32) []paneRect {
 	var out [MaxPanes]paneRect
-	n := s.treeRects(FullRect(scanW, scanH), &out)
+	n := s.treeRects(ContentRect(scanW, scanH), &out)
 	if n == 0 {
 		return nil
 	}
@@ -387,7 +387,7 @@ func (s *TabStrip) sashHitAt(px, py uint32, scanW, scanH uint32) (int, int, bool
 	if s.treeN == 0 {
 		return 0, 0, false
 	}
-	if py < uint32(RailHeight) || int(py)+22 > int(scanH) || int(px) >= int(scanW) {
+	if py < uint32(RailHeight) || int(py)+bottomChromeInset >= int(scanH) || int(px) >= int(scanW) {
 		return 0, 0, false
 	}
 	half := SashWidth / 2
@@ -422,13 +422,13 @@ func (s *TabStrip) sashHitAt(px, py uint32, scanW, scanH uint32) (int, int, bool
 // full-viewport fallback every unplaced tab keeps.
 func (s *TabStrip) rectOf(tabID uint32, scanW, scanH uint32) (Rect, bool) {
 	var out [MaxPanes]paneRect
-	n := s.treeRects(FullRect(scanW, scanH), &out)
+	n := s.treeRects(ContentRect(scanW, scanH), &out)
 	for i := 0; i < n; i++ {
 		if out[i].id == tabID {
 			return out[i].rect, true
 		}
 	}
-	return FullRect(scanW, scanH), false
+	return ContentRect(scanW, scanH), false
 }
 
 // paneParentKind is the split kind immediately over a tab's leaf —
@@ -467,7 +467,7 @@ func (s *TabStrip) SplitPane(kind SplitKind, scanW, scanH uint32) bool {
 		if !ok {
 			return false
 		}
-		if _, _, ok := splitRectIn(kind, FullRect(scanW, scanH), 0); !ok {
+		if _, _, ok := splitRectIn(kind, ContentRect(scanW, scanH), 0); !ok {
 			return false
 		}
 		s.zoomTab = 0 // M151a
@@ -589,7 +589,7 @@ func (s *TabStrip) UnsplitPane() bool {
 // nodeRect computes node i's rect by walking down from the root —
 // needed before a mutation so bounds checks see the real geometry.
 func (s *TabStrip) nodeRect(i int, scanW, scanH uint32) Rect {
-	r := FullRect(scanW, scanH)
+	r := ContentRect(scanW, scanH)
 	if i == 0 || s.treeN == 0 {
 		return r
 	}
@@ -642,14 +642,14 @@ func (s *TabStrip) FocusedPaneKind() SplitKind {
 
 // leafHitAt is the M151a drop hit-test: the leaf NODE INDEX whose client
 // rect holds (px,py), or false off every pane. The chrome guards are
-// sashHitAt's — the rail owns y < RailHeight and the bottom 22 px are
+// sashHitAt's — the rail owns y < RailHeight and the bottom control band is
 // never pane territory; the sash gutter lands in no rect, so a divider
 // release is not a drop.
 func (s *TabStrip) leafHitAt(px, py uint32, scanW, scanH uint32) (int, bool) {
 	if s.treeN == 0 {
 		return 0, false
 	}
-	if py < uint32(RailHeight) || int(py)+22 > int(scanH) || int(px) >= int(scanW) {
+	if py < uint32(RailHeight) || int(py)+bottomChromeInset >= int(scanH) || int(px) >= int(scanW) {
 		return 0, false
 	}
 	hit := -1
@@ -670,7 +670,7 @@ func (s *TabStrip) leafHitAt(px, py uint32, scanW, scanH uint32) (int, bool) {
 		}
 		return walk(int(n.a), ra) || walk(int(n.b), rb)
 	}
-	walk(0, FullRect(scanW, scanH))
+	walk(0, ContentRect(scanW, scanH))
 	if hit < 0 {
 		return 0, false
 	}
@@ -728,7 +728,7 @@ func (s *TabStrip) paneFocusMove(dx, dy int, scanW, scanH uint32) (uint32, bool)
 		return 0, false
 	}
 	var out [MaxPanes]paneRect
-	n := s.treeRects(FullRect(scanW, scanH), &out)
+	n := s.treeRects(ContentRect(scanW, scanH), &out)
 	if n < 2 {
 		return 0, false
 	}

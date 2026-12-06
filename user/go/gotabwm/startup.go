@@ -66,6 +66,14 @@ func showStartupDesktop() bool {
 	if startupTerminal.pid == 0 {
 		return false
 	}
+	viewport := ContentRect(uint32(vi.ScanoutWidth), uint32(vi.ScanoutHeight))
+	if startupTerminal.window != 0 && !applyRect(startupTerminal.window, viewport) {
+		return false
+	}
+	vi.ConsoleLine("gotabwm: startup terminal rect x=" + vi.Itoa64(int64(viewport.X)) +
+		" y=" + vi.Itoa64(int64(viewport.Y)) +
+		" w=" + vi.Itoa64(int64(viewport.W)) +
+		" h=" + vi.Itoa64(int64(viewport.H)))
 	clearStartupTerminal()
 	vi.ConsoleLine("gotabwm: startup desktop")
 	noteSessionMutation()

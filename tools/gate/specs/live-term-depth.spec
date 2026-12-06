@@ -235,15 +235,15 @@ PY
 # Run 02 geometry: under the seat, the declare is ACCEPTED and the
 # seat's host-view proposal (SetWindowRect full viewport) lands the
 # window at 0,0 1280x720 — NOT run 01's refused-declare 64,48 640x400.
-# Client top_y = 0+16 = 16, col = px/8: row1 col0 (LINE-00) = (4,36),
-# row20 col79 (LINE-19) = (632,348). Observed mismatch before the
+# Client top_y = 0+16 = 16, col = px/8: row1 col0 (LINE-00) = (4,58),
+# row20 col79 (LINE-19) = (632,370). Observed mismatch before the
 # retarget: begin landed line4/col8 -> `tty: copy 219 bytes`, head
 # `clip: pppp`.
 vgate_run 02 -- --display --input --via-virtio --screen '$RUN_DIR/screen' \
     --script '$RUN_DIR/script.txt' \
     --input-string 'source BIG.SH'$'\n' \
     --input-string-after 'goterm: attached' \
-    --pointer-virtio "4,36;4,36,d;632,348;632,348,u" \
+    --pointer-virtio "4,58;4,58,d;632,370;632,370,u" \
     --pointer-virtio-after 'goterm: line source BIG.SH' \
     --input-chords "ctrl-shift-c,ctrl-shift-v,return,e,c,h,o,space,a,f,t,e,r,return" \
     --input-chords-after 'dui: term sel end' \

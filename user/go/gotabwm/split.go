@@ -40,7 +40,7 @@ func applyTreeRects() bool {
 // pane, plus the honest fallback for tabs the tree does not hold.
 func dumpPanes() {
 	scanW, scanH := uint32(vi.ScanoutWidth), uint32(vi.ScanoutHeight)
-	full := FullRect(scanW, scanH)
+	full := ContentRect(scanW, scanH)
 	for i := 0; i < tabs.Count(); i++ {
 		t := tabs.At(i)
 		r, placed := tabs.rectOf(t.ID, scanW, scanH)
@@ -77,7 +77,7 @@ func applySplit(kind SplitKind) bool {
 func applyUnsplit() bool {
 	restorePaneZoom() // M151a
 	_ = tabs.Unsplit()
-	full := FullRect(uint32(vi.ScanoutWidth), uint32(vi.ScanoutHeight))
+	full := ContentRect(uint32(vi.ScanoutWidth), uint32(vi.ScanoutHeight))
 	n := tabs.Count()
 	for i := 0; i < n; i++ {
 		t := tabs.At(i)
@@ -135,7 +135,7 @@ func applyPaneUnsplit() bool {
 	if !tabs.UnsplitPane() {
 		return false
 	}
-	full := FullRect(scanW, scanH)
+	full := ContentRect(scanW, scanH)
 	if !applyTreeRects() {
 		return false
 	}
@@ -352,7 +352,7 @@ func splitRefusalCtx(kind SplitKind, scanW, scanH uint32) string {
 		if _, ok := tabs.nextUnplaced(focusIdx); !ok {
 			return noticeSplitNoTab
 		}
-		if _, _, ok := splitRectIn(kind, FullRect(scanW, scanH), 0); !ok {
+		if _, _, ok := splitRectIn(kind, ContentRect(scanW, scanH), 0); !ok {
 			return noticeSplitSmall
 		}
 		return ""

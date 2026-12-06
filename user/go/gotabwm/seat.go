@@ -868,8 +868,7 @@ func compositePaint(scan []byte, ticks uint64, presents *int) (presented bool) {
 	// #2236 defect #13: migrated (surface-backed) client windows are the
 	// seat's compositing job — the kernel skipped their blit at tick time.
 	// Compose them UNDER the seat's chrome like the kernel layer expects:
-	// a full-viewport tab rect covers the rail band, and a record that
-	// painted on top of it would hide the strip entirely. Runs on both
+	// a migrated record must never paint over the strip. Runs on both
 	// branches — a non-tab Attach surface is live with an empty strip.
 	composeSurfaces(scan)
 	railPx := 0

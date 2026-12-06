@@ -102,6 +102,66 @@ func TestDogfoodHostedLatch(t *testing.T) {
 	}
 }
 
+func TestDeclareGeometryReservesDesktopChrome(t *testing.T) {
+	resetSeatForTest(t)
+	calls, restore := rectRecorder()
+	defer restore()
+	chrome := configureHostedChrome
+	configureHostedChrome = func(uint32) bool { return true }
+	defer func() { configureHostedChrome = chrome }()
+	req := vi.WmRpc{Kind: vi.WmRpcKindDeclareFullscreen, ID: 7, Seq: 1}
+	req.SetTitle("Calc")
+	if !applyRPC(req) {
+		t.Fatal("declare refused")
+	}
+	want := []rectCall{
+		{7, 0, 0, 1280, 670},
+		{7, 0, 22, 1280, 670},
+	}
+	if len(*calls) != len(want) {
+		t.Fatalf("desktop declare rect calls = %+v", *calls)
+	}
+	for i := range want {
+		if (*calls)[i] != want[i] {
+			t.Fatalf("desktop declare rect calls = %+v want %+v", *calls, want)
+		}
+	}
+}
+
+func TestStartupTerminalDeclareIsFullFrameUntilDesktop(t *testing.T) {
+	resetSeatForTest(t)
+	calls, restore := rectRecorder()
+	defer restore()
+	chrome := configureHostedChrome
+	configureHostedChrome = func(uint32) bool { return true }
+	defer func() { configureHostedChrome = chrome }()
+	startupTerminal.pid = 22
+	req := vi.WmRpc{Kind: vi.WmRpcKindDeclareFullscreen, ID: 7, Seq: 1, ReplyTo: 22}
+	req.SetTitle("Term")
+	if !applyRPC(req) {
+		t.Fatal("startup declare refused")
+	}
+	if len(*calls) != 1 || (*calls)[0] != (rectCall{7, 0, 0, 1280, 720}) {
+		t.Fatalf("startup declare rect = %+v, want the hidden-chrome full frame", *calls)
+	}
+	*calls = (*calls)[:0]
+	if !showStartupDesktop() {
+		t.Fatal("desktop transition refused")
+	}
+	want := []rectCall{
+		{7, 0, 0, 1280, 670},
+		{7, 0, 22, 1280, 670},
+	}
+	if len(*calls) != len(want) {
+		t.Fatalf("desktop reseat calls = %+v", *calls)
+	}
+	for i := range want {
+		if (*calls)[i] != want[i] {
+			t.Fatalf("desktop reseat calls = %+v want %+v", *calls, want)
+		}
+	}
+}
+
 func TestHostedChromePrecedesTabPublication(t *testing.T) {
 	resetSeatForTest(t)
 	savedChrome, savedTabs := configureHostedChrome, tabs
