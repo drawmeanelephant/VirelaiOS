@@ -120,7 +120,7 @@ func (c *imapClient) appendMessage(box string, flags []string, msg []byte) error
 	c.conn.SetReadDeadline(c.now() + cmdWaitNs)
 	untBytes := 0
 	for i := 0; i < maxUntagged; i++ {
-		rec, err := c.readRecord()
+		rec, err := c.readRecordForTag(tag)
 		if err != nil {
 			return err
 		}
@@ -128,14 +128,13 @@ func (c *imapClient) appendMessage(box string, flags []string, msg []byte) error
 		if untBytes > untaggedBytesMax {
 			return protoErr("imap untagged aggregate", "")
 		}
-		toks, err := parseRecord(rec)
-		if err != nil {
-			return err
-		}
-		if len(toks) == 0 {
+		head := recordHead(rec)
+		if head == "*" {
+			// RFC 3501 permits untagged data while the continuation is
+			// pending. APPEND has no use for it here; the count and byte
+			// caps above remain its bounds.
 			continue
 		}
-		head, _ := formStr(toks[0])
 		if head == "+" {
 			if _, err := c.conn.Write(append(append([]byte(nil), msg...), '\r', '\n')); err != nil {
 				return err
@@ -149,19 +148,14 @@ func (c *imapClient) appendMessage(box string, flags []string, msg []byte) error
 			}
 			return nil
 		}
-		if head == tag && len(toks) > 1 {
-			status, _ := formStr(toks[1])
-			var rest []string
-			for _, t := range toks[2:] {
-				if s, ok := formStr(t); ok {
-					rest = append(rest, s)
-				}
+		if head == tag {
+			status, _, err := parseTaggedResponse(rec, tag)
+			if err != nil {
+				return err
 			}
-			return protoErr("imap append refused: ", status+" "+strings.Join(rest, " "))
+			return protoErr("imap append refused: ", status)
 		}
-		if head != "*" {
-			return protoErr("imap append bad continuation", "")
-		}
+		return protoErr("imap append bad continuation", "")
 	}
 	return protoErr("imap append continuation flood", "")
 }
