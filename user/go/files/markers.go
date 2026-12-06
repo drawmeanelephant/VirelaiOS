@@ -292,4 +292,12 @@ const (
 	markerTarNo    = "gofiles: tar refused "
 	markerTarRO    = "gofiles: tar read-only "
 	markerTarClose = "gofiles: tar close "
+	// M224c (#4105): ZIP carries the same virtual-directory shape with its
+	// own marker prefix, so a gate can tell the container families apart.
+	markerZipOpen    = "gofiles: zip open "
+	markerZipNo      = "gofiles: zip refused "
+	markerZipRO      = "gofiles: zip read-only "
+	markerZipClose   = "gofiles: zip close "
+	markerZipExtract = "gofiles: zip extract "
+	markerZipCreate  = "gofiles: zip create "
 )

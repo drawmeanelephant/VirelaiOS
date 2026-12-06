@@ -349,6 +349,8 @@ func (m *model) handleKey(ev keys.Event) {
 			m.startOpenWith()
 		case 'e':
 			m.exportSel()
+		case 'z':
+			m.zipVerb()
 		case 't':
 			// M167a (#2989): the thumbnail grid toggle.
 			m.toggleGrid()

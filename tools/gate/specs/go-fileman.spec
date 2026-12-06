@@ -3344,3 +3344,105 @@ for y in range(88, 600):
 print("directory-carry receiver paint: ink pixels=%d" % ink)
 assert ink >= 150, "the receiver pane painted no archive rows"
 PY
+
+# --- M224c (#4105) runs 25/26: bounded ZIP browse/extract/create -----------
+# Run 25 first reads one hostile container's named refusal (a byte after the
+# exact EOCD), then browses the good archive, QuickLooks its text member, and
+# extracts with `z`. Run 26 marks two real files and creates MARKS.ZIP; the
+# host Python assert parses the emitted archive byte-for-byte as a ZIP and
+# checks determinism-critical stored method, order, CRCs, and payload bytes.
+vgate_file script-25.txt <<'EOFZ'
+exec GOFILES.ELF /host/FMZB
+EOFZ
+
+vgate_file script2-25.txt <<'EOFZ'
+dui close 2
+echo rx-go-fileman-zip-ok
+EOFZ
+
+vgate_file script-26.txt <<'EOFZ'
+exec GOFILES.ELF /host/FMZC
+EOFZ
+
+vgate_file script2-26.txt <<'EOFZ'
+dui close 2
+echo rx-go-fileman-zip-create-ok
+EOFZ
+
+vgate_file ziproot.expected <<'EOFZ'
+zip-root-body
+EOFZ
+
+vgate_setup_python <<'PY'
+import os, zipfile
+share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
+fmzb = os.path.join(share, "FMZB")
+os.makedirs(fmzb, exist_ok=True)
+good = os.path.join(fmzb, "IN.ZIP")
+with zipfile.ZipFile(good, "w", compression=zipfile.ZIP_STORED) as z:
+    z.writestr("ROOT.TXT", b"zip-root-body\n")
+with open(good, "rb") as f:
+    badbytes = f.read() + b"X"
+with open(os.path.join(fmzb, "BAD.ZIP"), "wb") as f:
+    f.write(badbytes)
+fmzc = os.path.join(share, "FMZC")
+os.makedirs(fmzc, exist_ok=True)
+with open(os.path.join(fmzc, "A.TXT"), "w") as f:
+    f.write("zip-create-a\n")
+with open(os.path.join(fmzc, "B.TXT"), "w") as f:
+    f.write("zip-create-b\n")
+PY
+
+vgate_run 25 -- \
+    --screen '$RUN_DIR/fileman-zip-screen' \
+    --input --via-virtio \
+    --virtio-fs '$RUN_DIR/share' \
+    --script '$RUN_DIR/script-25.txt' \
+    --input-chords 'return,j,return,space,space,z,backspace' \
+    --input-chords-after 'gofiles: ready' \
+    --script2 '$RUN_DIR/script2-25.txt' \
+    --script2-after 'gofiles: zip close IN.ZIP' \
+    --script-expect 'rx-go-fileman-zip-ok' --timeout 240
+
+vgate_assert 25 serial-contains 'gofiles: zip refused BAD.ZIP trailing_data'
+vgate_assert 25 serial-contains 'gofiles: zip open IN.ZIP entries=1'
+vgate_assert 25 serial-contains 'gofiles: entry ROOT.TXT file'
+vgate_assert 25 serial-contains 'gofiles: quicklook ROOT.TXT kind=text lines=1'
+vgate_assert 25 serial-contains 'gofiles: zip extract IN.ZIP files=1 dir=FMZB'
+vgate_assert 25 serial-contains 'gofiles: zip close IN.ZIP'
+vgate_assert 25 serial-contains 'rx-go-fileman-zip-ok'
+vgate_assert 25 share-equals FMZB/ROOT.TXT ziproot.expected
+vgate_assert 25 serial-absent 'gofiles: zip read-only extract'
+vgate_assert 25 serial-absent '[EXC] parking:'
+vgate_assert 25 serial-absent 'exited status=139'
+
+vgate_run 26 -- \
+    --screen '$RUN_DIR/fileman-zip-create-screen' \
+    --input --via-virtio \
+    --virtio-fs '$RUN_DIR/share' \
+    --script '$RUN_DIR/script-26.txt' \
+    --input-chords 'm,j,m,z' \
+    --input-chords-after 'gofiles: ready' \
+    --script2 '$RUN_DIR/script2-26.txt' \
+    --script2-after 'gofiles: zip create MARKS.ZIP entries=2' \
+    --script-expect 'rx-go-fileman-zip-create-ok' --timeout 240
+
+vgate_assert 26 serial-contains 'gofiles: zip create MARKS.ZIP entries=2 bytes='
+vgate_assert 26 serial-contains 'rx-go-fileman-zip-create-ok'
+vgate_assert 26 python <<'PY'
+import os, zipfile
+path = os.path.join(os.environ["VG_SHARE"], "FMZC", "MARKS.ZIP")
+with zipfile.ZipFile(path, "r") as z:
+    names = z.namelist()
+    assert names == ["A.TXT", "B.TXT"], "entry order %r" % names
+    assert z.read("A.TXT") == b"zip-create-a\n"
+    assert z.read("B.TXT") == b"zip-create-b\n"
+    for info in z.infolist():
+        assert info.compress_type == zipfile.ZIP_STORED, "non-stored method"
+        assert info.create_version == 20 and info.extract_version == 10
+        assert info.date_time == (1980, 1, 1, 0, 0, 0), info.date_time
+print("created zip: stored deterministic entries %r" % names)
+PY
+vgate_assert 26 serial-absent 'gofiles: zip create refused'
+vgate_assert 26 serial-absent '[EXC] parking:'
+vgate_assert 26 serial-absent 'exited status=139'

@@ -37,6 +37,7 @@ import (
 	"virelai/flate"
 	"virelai/mime"
 	"virelai/vi"
+	vzip "virelai/zip"
 )
 
 const (
@@ -61,12 +62,13 @@ const (
 // slash, no trailing slash), data offset and size, header mtime, and the
 // class the listing shows it as. link is the '2' target.
 type tarEnt struct {
-	name string
-	link string
-	size uint64
-	mt   int64
-	off  int64
-	cls  uint8
+	name   string
+	link   string
+	size   uint64
+	mt     int64
+	off    int64
+	cls    uint8
+	refuse string
 }
 
 // tarArc is the open archive: where it lives, where the browser was when
@@ -79,6 +81,8 @@ type tarArc struct {
 	img   []byte
 	ents  []tarEnt
 	bytes int64
+	kind  string // "tar" or "zip"
+	z     *vzip.Archive
 }
 
 // tarSrc is a sequential read end over an archive's tar image: a file
@@ -168,6 +172,68 @@ func isTarName(name string) bool {
 	l := strings.ToLower(name)
 	return strings.HasSuffix(l, ".tar") || strings.HasSuffix(l, ".tgz") ||
 		strings.HasSuffix(l, ".tar.gz")
+}
+
+// isZipName names the M224c container spelling, case-folded like tar.
+func isZipName(name string) bool { return strings.HasSuffix(strings.ToLower(name), ".zip") }
+
+func zipKindRefusal(cls uint8, refuse string) uint8 {
+	switch refuse {
+	case vzip.RefuseSymlink:
+		return tarClsLink
+	case vzip.RefuseDevice, vzip.RefuseUnsupportedMethod, vzip.RefuseUnsupportedVersion,
+		vzip.RefuseUnsupportedFeature, vzip.RefuseEncrypted:
+		return tarClsOther
+	default:
+		return cls
+	}
+}
+
+// zipLoad reads the bounded container whole, validates its central directory
+// and translates rows into the archive-browser model. Payloads stay inside the
+// held image; reads decode through Data so CRC and exact consumption are never
+// bypassed.
+func zipLoad(path, name string) (*tarArc, string) {
+	src, rc := tarOpenSrc(path)
+	if rc < 0 {
+		return nil, vzip.RefuseTargetIO
+	}
+	defer src.close()
+	var img []byte
+	buf := make([]byte, 32*1024)
+	for {
+		if len(img) > vzip.MaxArchiveBytes {
+			return nil, vzip.RefuseArchiveTooLarge
+		}
+		n, r := src.read(buf)
+		if r < 0 {
+			return nil, vzip.RefuseTargetIO
+		}
+		if n == 0 {
+			break
+		}
+		img = append(img, buf[:n]...)
+	}
+	if len(img) > vzip.MaxArchiveBytes {
+		return nil, vzip.RefuseArchiveTooLarge
+	}
+	za, refuse := vzip.Parse(img)
+	if refuse != "" {
+		return nil, refuse
+	}
+	arc := &tarArc{name: name, path: path, img: img, bytes: int64(len(img)), kind: "zip", z: za}
+	for i, ze := range za.Entries {
+		nm := strings.TrimSuffix(ze.Name, "/")
+		cls := tarClsFile
+		if ze.Dir {
+			cls = tarClsDir
+		}
+		if ze.Refuse != "" {
+			cls = zipKindRefusal(tarClsRefused, ze.Refuse)
+		}
+		arc.ents = append(arc.ents, tarEnt{name: nm, size: uint64(ze.USize), off: int64(i), cls: cls, refuse: ze.Refuse})
+	}
+	return arc, ""
 }
 
 func isTgz(name string) bool {
@@ -474,7 +540,7 @@ func tarParse(src tarSrc) (ents []tarEnt, streamed int64, refuse string) {
 // tarLoad opens path and scans it under the card's bounds. refuse is the
 // marker's reason word; "" means the archive browsed.
 func tarLoad(path, name string, hint uint64) (*tarArc, string) {
-	a := &tarArc{name: name, path: path}
+	a := &tarArc{name: name, path: path, kind: "tar"}
 	if isTgz(name) {
 		if hint > tgzMaxComp {
 			return nil, "compressed"
@@ -535,6 +601,16 @@ func tarLoad(path, name string, hint uint64) (*tarArc, string) {
 // its bytes — at most its own size. The .tgz image answers from memory;
 // a .tar re-opens the file and skips forward.
 func (a *tarArc) readEnt(e tarEnt, max int) ([]byte, int64) {
+	if a.z != nil {
+		body, refuse := a.z.Data(int(e.off))
+		if refuse != "" {
+			return nil, -vi.ErrEINVAL
+		}
+		if len(body) > max {
+			body = body[:max]
+		}
+		return body, int64(len(body))
+	}
 	want := int64(max)
 	if uint64(want) > e.size {
 		want = int64(e.size)
@@ -574,6 +650,11 @@ func (a *tarArc) readEnt(e tarEnt, max int) ([]byte, int64) {
 // tarReadOnly is the read-only refusal for op inside an archive: the
 // marker names the verb, the status line says why.
 func (m *model) tarReadOnly(op string) {
+	if m.tar != nil && m.tar.kind == "zip" {
+		m.emit(markerZipRO + op)
+		m.status = "zip: read-only (" + op + ")"
+		return
+	}
 	m.emit(markerTarRO + op)
 	m.status = "tar: read-only (" + op + ")"
 }
@@ -588,10 +669,21 @@ func (m *model) enterTar(e vi.DirEntry) {
 		m.status = "tar: path too long"
 		return
 	}
-	arc, refuse := tarLoad(path, name, uint64(e.Size))
+	var arc *tarArc
+	var refuse string
+	if isZipName(name) {
+		arc, refuse = zipLoad(path, name)
+	} else {
+		arc, refuse = tarLoad(path, name, uint64(e.Size))
+	}
 	if refuse != "" {
-		m.emit(markerTarNo + name + " " + refuse)
-		m.status = "tar: refused " + refuse
+		if isZipName(name) {
+			m.emit(markerZipNo + name + " " + refuse)
+			m.status = "zip: refused " + refuse
+		} else {
+			m.emit(markerTarNo + name + " " + refuse)
+			m.status = "tar: refused " + refuse
+		}
 		return
 	}
 	arc.dir = m.path
@@ -607,8 +699,13 @@ func (m *model) enterTar(e vi.DirEntry) {
 		m.view = m.viewUnder
 		m.gridFName = ""
 	}
-	m.emit(markerTarOpen + name + " entries=" + vi.Itoa64(int64(len(arc.ents))) +
-		" bytes=" + vi.Itoa64(arc.bytes))
+	if arc.kind == "zip" {
+		m.emit(markerZipOpen + name + " entries=" + vi.Itoa64(int64(len(arc.ents))) +
+			" bytes=" + vi.Itoa64(arc.bytes))
+	} else {
+		m.emit(markerTarOpen + name + " entries=" + vi.Itoa64(int64(len(arc.ents))) +
+			" bytes=" + vi.Itoa64(arc.bytes))
+	}
 	m.refresh()
 }
 
