@@ -172,7 +172,7 @@ var (
 	// hold, so the uid is read through slot 68 rather than assumed.
 	storeAsk = func(name, value, apps string) int64 {
 		uid, _, ok := vi.Principal()
-		if !ok {
+		if !ok || !storeRowBytesSafe(name) || !storeRowBytesSafe(value) {
 			return -vi.ErrEINVAL
 		}
 		line := name + "\t" + vi.Itoa64(int64(uid)) + "\t" + value

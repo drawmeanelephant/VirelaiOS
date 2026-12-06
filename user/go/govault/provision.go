@@ -64,6 +64,23 @@ func provisionApps(name string) string {
 	return ""
 }
 
+// storeRowBytesSafe is the slot-96 row-grammar boundary: key and value are
+// concatenated into a tab-separated line, so a field carrying a tab or a
+// line break has no faithful representation. Refusing here is what keeps a
+// value suffix from becoming the row's apps field.
+func storeRowBytesSafe(s string) bool {
+	return !strings.ContainsAny(s, "\t\r\n")
+}
+
+// storeLogKey keeps a malformed name out of serial/status when the name is
+// the byte string carrying row syntax. Ordinary names pass through verbatim.
+func storeLogKey(name string) string {
+	if storeRowBytesSafe(name) {
+		return name
+	}
+	return "<unrepresentable-name>"
+}
+
 // provision is the list face's 'p': stage the selected entry into the
 // kernel's pending-ask table under its own name. The store bounds are
 // checked up front so the status line names the real problem (a 48-char
@@ -77,8 +94,13 @@ func (a *app) provision() {
 	name := string(e.Name)
 	if len(e.Name) == 0 || len(e.Name) > vi.SecretKeyMax ||
 		len(e.Secret) == 0 || len(e.Secret) > vi.SecretValMax {
-		vi.ConsoleLine(markerProvRef + name + " bounds")
+		vi.ConsoleLine(markerProvRef + storeLogKey(name) + " bounds")
 		a.status = "provision: name ≤32, secret 1–64"
+		return
+	}
+	if !storeRowBytesSafe(name) || !storeRowBytesSafe(string(e.Secret)) {
+		vi.ConsoleLine(markerProvRef + storeLogKey(name) + " syntax")
+		a.status = "provision: tab/newline cannot be represented in a store row"
 		return
 	}
 	if len(a.asks) >= askMaxPending {

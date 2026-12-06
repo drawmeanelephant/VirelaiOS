@@ -81,6 +81,34 @@ func TestProvisionStagesAsk(t *testing.T) {
 	}
 }
 
+// Row-syntax bytes refuse before the provisioning seam. The exact attack
+// shape is a value suffix after a tab: concatenated into the slot-96 row it
+// would become the fourth/apps field, both disclosing it in the seat's
+// metadata and rewriting the binding the row was meant to keep.
+func TestProvisionRefusesRowSyntaxBytes(t *testing.T) {
+	calls := 0
+	stubAskSeams(t, func(name, val, apps string) int64 {
+		calls++
+		return 1
+	}, nil)
+
+	a := vaultApp(vaultlib.Entry{Name: []byte("mail-gate"), Secret: []byte("prefix\tGOSSHD.ELF")})
+	a.provision()
+	if calls != 0 || len(a.asks) != 0 {
+		t.Fatalf("tabbed value reached the provision seam: calls=%d asks=%v", calls, a.asks)
+	}
+	want := "provision: tab/newline cannot be represented in a store row"
+	if a.status != want || strings.Contains(a.status, "GOSSHD.ELF") {
+		t.Fatalf("status=%q, want the row-syntax refusal without value bytes", a.status)
+	}
+
+	a = vaultApp(vaultlib.Entry{Name: []byte("mail-\tgate"), Secret: []byte("safe")})
+	a.provision()
+	if calls != 0 || len(a.asks) != 0 || a.status != want {
+		t.Fatalf("tabbed name: calls=%d asks=%v status=%q", calls, a.asks, a.status)
+	}
+}
+
 // The store bounds refuse before the ask: over-long names and secrets and
 // an empty secret never reach the seam — and a full queue is a named
 // refusal, not an ENOSPC surprise.

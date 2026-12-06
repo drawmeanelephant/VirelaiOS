@@ -23,7 +23,7 @@ func (a *app) toast(text string) {
 // row to its own image.
 func storeLine(name, value string, revoke bool) (string, int64) {
 	uid, _, ok := storePrincipal()
-	if !ok {
+	if !ok || !storeRowBytesSafe(name) || (!revoke && !storeRowBytesSafe(value)) {
 		return "", -vi.ErrEINVAL
 	}
 	line := name + "\t" + vi.Itoa64(int64(uid))
@@ -103,8 +103,14 @@ func (a *app) rotate() {
 	name := string(e.Name)
 	if len(e.Name) == 0 || len(e.Name) > vi.SecretKeyMax ||
 		len(e.Secret) == 0 || len(e.Secret) > vi.SecretValMax {
-		vi.ConsoleLine(markerRotateRef + name + " bounds")
+		vi.ConsoleLine(markerRotateRef + storeLogKey(name) + " bounds")
 		a.status = "rotate: name ≤32, secret 1–64"
+		a.toast(a.status)
+		return
+	}
+	if !storeRowBytesSafe(name) || !storeRowBytesSafe(string(e.Secret)) {
+		vi.ConsoleLine(markerRotateRef + storeLogKey(name) + " syntax")
+		a.status = "rotate: tab/newline cannot be represented in a store row"
 		a.toast(a.status)
 		return
 	}
@@ -146,8 +152,14 @@ func (a *app) revoke() {
 	e := &a.m.entries[a.m.sel]
 	name := string(e.Name)
 	if len(e.Name) == 0 || len(e.Name) > vi.SecretKeyMax {
-		vi.ConsoleLine(markerRevokeRef + name + " bounds")
+		vi.ConsoleLine(markerRevokeRef + storeLogKey(name) + " bounds")
 		a.status = "revoke: name ≤32"
+		a.toast(a.status)
+		return
+	}
+	if !storeRowBytesSafe(name) {
+		vi.ConsoleLine(markerRevokeRef + storeLogKey(name) + " syntax")
+		a.status = "revoke: tab/newline cannot be represented in a store row"
 		a.toast(a.status)
 		return
 	}

@@ -88,6 +88,58 @@ func TestRotateStagesConditionalAskWithoutSelfBinding(t *testing.T) {
 	}
 }
 
+// Rotation refuses row-syntax bytes before the generation read or the ask.
+// The tabbed value is the confidentiality/binding attack: if concatenated,
+// its suffix would become the fourth/apps field. The central storeLine
+// guard is pinned too, so a future caller cannot bypass the gesture-level
+// refusal.
+func TestRotateRefusesRowSyntaxBytes(t *testing.T) {
+	_, toasts := stubRotationSeams(t, []vi.SecretRecord{secretRecord("bank", "old", 9)})
+	calls := 0
+	storeRotateAsk = func(gen uint64, line string) int64 {
+		calls++
+		return 1
+	}
+
+	if line, rc := storeLine("bank", "prefix\tGOSSHD.ELF", false); rc != -vi.ErrEINVAL || line != "" {
+		t.Fatalf("storeLine accepted the tabbed value as %q rc=%d", line, rc)
+	}
+
+	a := vaultApp(vaultlib.Entry{Name: []byte("bank"), Secret: []byte("prefix\tGOSSHD.ELF")})
+	a.rotate()
+	if calls != 0 || len(a.asks) != 0 {
+		t.Fatalf("tabbed value reached the rotate seam: calls=%d asks=%v", calls, a.asks)
+	}
+	want := "rotate: tab/newline cannot be represented in a store row"
+	if a.status != want || strings.Contains(a.status, "GOSSHD.ELF") || strings.Contains(*toasts, "GOSSHD.ELF") {
+		t.Fatalf("status=%q toasts=%q, want the syntax refusal without value bytes", a.status, *toasts)
+	}
+
+	a = vaultApp(vaultlib.Entry{Name: []byte("bank\tbad"), Secret: []byte("fresh")})
+	a.rotate()
+	if calls != 0 || len(a.asks) != 0 || a.status != want {
+		t.Fatalf("tabbed key: calls=%d asks=%v status=%q", calls, a.asks, a.status)
+	}
+}
+
+// Revocation carries no value, but the key is still row syntax: a tabbed
+// name must refuse before the conditional ask is staged.
+func TestRevokeRefusesRowSyntaxBytes(t *testing.T) {
+	stubRotationSeams(t, []vi.SecretRecord{secretRecord("bank", "old", 9)})
+	calls := 0
+	storeRevokeAsk = func(gen uint64, line string) int64 {
+		calls++
+		return 1
+	}
+
+	a := vaultApp(vaultlib.Entry{Name: []byte("bank\tbad"), Secret: []byte("fresh")})
+	a.revoke()
+	want := "revoke: tab/newline cannot be represented in a store row"
+	if calls != 0 || len(a.asks) != 0 || a.status != want {
+		t.Fatalf("tabbed key: calls=%d asks=%v status=%q", calls, a.asks, a.status)
+	}
+}
+
 // Revocation is the same consent-gated compare, with exactly `key<TAB>uid`
 // on the wire — no value and no binding input.
 func TestRevokeStagesConditionalAsk(t *testing.T) {
