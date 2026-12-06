@@ -412,6 +412,13 @@ pub fn ensure_secret_file() bool {
     return ensureSecretClass(secret_filename);
 }
 
+/// M223a (#4098): the atomic publication staging file is secret-class before
+/// the first plaintext byte reaches it. Like the live store, the class is
+/// deny-by-construction even when a failed publish leaves the file behind.
+pub fn ensure_secret_staging_file() bool {
+    return ensureSecretClass(secret_filename ++ "~");
+}
+
 /// M113c (#2419, ADR 0054 D7): `GRANTS.TXT` is secret-class BY
 /// CONSTRUCTION exactly like `SECRETS.TXT` — same `0600`/`uid_system`/
 /// `secret = true` shape, minted at load and at boot even when the file
@@ -1014,4 +1021,13 @@ test "trust: ensure_agent_roots respects the 64-entry bound (M173b #3041)" {
         try std.testing.expectEqual(SetResult.ok, set_mode(actor_user, .host, name, 0o600));
     }
     try std.testing.expect(!ensure_agent_roots());
+}
+
+test "trust: secret publication staging is secret-class by construction (#4098)" {
+    init();
+    try std.testing.expect(ensure_secret_staging_file());
+    try std.testing.expectEqual(Verdict.eacces, check(actor_user, .host, "SECRETS.TXT~", .read));
+    try std.testing.expectEqual(Verdict.eacces, check(actor_user, .host, "SECRETS.TXT~", .write));
+    try std.testing.expectEqual(Verdict.eacces, check(actor_user, .host, "SECRETS.TXT~", .delete));
+    try std.testing.expectEqual(Verdict.eacces, check(actor_user, .host, "secrets.txt~", .write));
 }

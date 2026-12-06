@@ -313,17 +313,37 @@ func TestNamedRefusals(t *testing.T) {
 		t.Fatalf("over-budget Bytes: %v", err)
 	}
 
-	// Blank rasters stay under the 4 MiB output bound but cross the
-	// doubled expansion bound on the fourth page.
+	// Blank rasters stay under the 4 MiB output bound. Two fit the
+	// reader's expansion budget (two validation decode passes per page
+	// plus the selected page); the third does not.
 	d = New(Meta{})
 	blank := make([]byte, PageWidth*PageHeight*3)
-	for i := 0; i < 3; i++ {
+	for i := 0; i < 2; i++ {
 		if err := d.AddRasterPage(blank, PageWidth, PageHeight); err != nil {
 			t.Fatalf("expansion raster %d: %v", i, err)
 		}
 	}
-	if err := d.AddRasterPage(blank, PageWidth, PageHeight); !errors.Is(err, ErrOutputBudget) {
-		t.Fatalf("expansion raster 4: %v", err)
+	out, err := d.Bytes()
+	if err != nil {
+		t.Fatalf("two expansion rasters: %v", err)
+	}
+	for page := 0; page < 2; page++ {
+		if _, _, f := pdf.Render(&memorySource{data: out}, page, make([]byte, pdf.ArenaBytes), &pdf.Ledger{Max: pdf.MaxWork}); f.Code != pdf.OK {
+			t.Fatalf("two expansion rasters page %d: %s", page, f.Error())
+		}
+	}
+	if err := d.AddRasterPage(blank, PageWidth, PageHeight); err != nil {
+		t.Fatalf("expansion raster 3 add: %v", err)
+	}
+	if _, err := d.Bytes(); !errors.Is(err, ErrOutputBudget) {
+		t.Fatalf("expansion raster 3 Bytes: %v", err)
+	}
+	out, _, _, err = d.assemble()
+	if err != nil {
+		t.Fatalf("expansion raster 3 assemble: %v", err)
+	}
+	if _, _, f := pdf.Render(&memorySource{data: out}, 0, make([]byte, pdf.ArenaBytes), &pdf.Ledger{Max: pdf.MaxWork}); f.Code != pdf.ExpansionLimit {
+		t.Fatalf("expansion raster 3 reader: %s", f.Error())
 	}
 
 	// A page whose glyph expansion alone exceeds the normalized-command

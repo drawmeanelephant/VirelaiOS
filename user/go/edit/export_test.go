@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"virelai/pdf"
+	"virelai/printq"
 	"virelai/vi"
 	"virelai/webrender/font"
 )
@@ -119,10 +120,16 @@ func TestExportWrapRules(t *testing.T) {
 	if len(rows) != 2 || len(rows[0]) != exportCols || len(rows[1]) != exportTabW-2 {
 		t.Fatalf("edge tab wrap: %d rows widths %d %d", len(rows), len(rows[0]), len(rows[1]))
 	}
-	// A multi-byte rune is one fixed cell, not one per UTF-8 byte.
-	rows = exportWrap([]byte("aéb\t\x01"), nil)
-	if len(rows) != 1 || rows[0] != "aéb     ?" {
+	// A multi-byte rune is one fixed cell, not one per UTF-8 byte; a
+	// control and a malformed byte are one cell each and reach the
+	// writer verbatim, which substitutes and counts them.
+	rows = exportWrap([]byte("aéb\t\x01\xff"), nil)
+	if len(rows) != 1 || rows[0] != "aéb     \x01\xff" {
 		t.Fatalf("substitution wrap: %q", rows)
+	}
+	rows = exportWrap([]byte(strings.Repeat("é", exportCols)+"\xff"), nil)
+	if len(rows) != 2 || rows[1] != "\xff" {
+		t.Fatalf("malformed byte wrap: %q", rows)
 	}
 }
 
@@ -247,6 +254,146 @@ func TestExportUnicodeSubstitutionCount(t *testing.T) {
 	}
 	if subs != 1 {
 		t.Fatalf("subs=%d want 1", subs)
+	}
+}
+
+// bodyInk counts black pixels in the first body cell's neighborhood, the
+// rows and columns a glyph drawn at row 0, column 0 can reach.
+func bodyInk(p pdf.Page) int {
+	ink := 0
+	for y := exportTop - 4; y < exportTop+exportLead+4; y++ {
+		for x := exportLeft - 4; x < exportLeft+16; x++ {
+			if p.Pix[y*pdfwrite_PageW+x] == 0xff000000 {
+				ink++
+			}
+		}
+	}
+	return ink
+}
+
+// Small marks rasterize below majority coverage at the 8 px em. They are
+// covered, so they are not substitutions, and they must keep visible ink
+// in the body — asserted on the rendered page, apart from the name the
+// extraction path reads.
+func TestExportSubMajorityMarksKeepInk(t *testing.T) {
+	useRepoFonts(t)
+	for _, mark := range []struct {
+		text, name string
+	}{{"。", "/uni3002"}, {"؛", "/uni061B"}} {
+		e := usEditor(mark.text + "\n")
+		out, _, subs, why := e.exportBuild("MARK")
+		if why != "" || subs != 0 {
+			t.Fatalf("%s: why=%q subs=%d", mark.text, why, subs)
+		}
+		p, _ := exportRender(t, out, 0)
+		if ink := bodyInk(p); ink == 0 {
+			t.Fatalf("%s rendered no body ink", mark.text)
+		}
+		if !bytes.Contains(out, []byte(mark.name)) {
+			t.Fatalf("%s: export lacks %s", mark.text, mark.name)
+		}
+	}
+}
+
+// Every replacement is counted on both writer paths: controls on the ASCII
+// path, malformed bytes on the Unicode path, and a literal U+FFFD is a
+// covered rune, not a substitution.
+func TestExportSubstitutionsCounted(t *testing.T) {
+	useRepoFonts(t)
+	for _, c := range []struct {
+		buf    string
+		subs   int
+		golden string // ASCII rendering of row 0, when the row is all font8x8
+	}{
+		{"A\x01B\n", 1, "A?B"},
+		{"A\x7fB\n", 1, "A?B"},
+		{"A\xffB\n", 1, "A?B"},
+		{"A\xff\xfeB\x01\n", 3, "A??B?"},
+		{"A\uFFFDB\n", 0, ""},
+		{"é\xff\n", 1, ""},
+	} {
+		e := usEditor(c.buf)
+		out, _, subs, why := e.exportBuild("SUBS")
+		if why != "" || subs != c.subs {
+			t.Fatalf("%q: why=%q subs=%d want %d", c.buf, why, subs, c.subs)
+		}
+		p, _ := exportRender(t, out, 0)
+		if c.golden != "" {
+			lines := make([]string, exportFooterRow+1)
+			lines[0] = c.golden
+			lines[exportFooterRow] = exportFooter(1, 1)
+			want := exportPixels(lines)
+			for i := range want {
+				if p.Pix[i] != want[i] {
+					t.Fatalf("%q pixel (%d,%d): got %08x want %08x", c.buf, i%pdfwrite_PageW, i/pdfwrite_PageW, p.Pix[i], want[i])
+				}
+			}
+		}
+		if strings.Contains(c.buf, "\uFFFD") && !bytes.Contains(out, []byte("/uniFFFD")) {
+			t.Fatalf("%q: literal U+FFFD not drawn from the bundled face", c.buf)
+		}
+	}
+}
+
+// The print verb stages exportBuild's document, so its subs= is the same
+// count and the staged page draws the same '?' cell.
+func TestPrintStagesTheCountedDocument(t *testing.T) {
+	useRepoFonts(t)
+	var staged [][]byte
+	old := printq.Guest
+	printq.Guest = printq.IO{
+		WriteSafe: func(path string, b []byte) int64 { staged = append(staged, append([]byte(nil), b...)); return 0 },
+		IsDir:     func(string) bool { return true },
+	}
+	t.Cleanup(func() { printq.Guest = old })
+	e := usEditor("A\xffB\n")
+	if !e.printDoc() {
+		t.Fatalf("print refused: %q", e.banner.Text)
+	}
+	if _, _, subs, _ := e.exportBuild("UNTITLED"); len(staged) != 2 || subs != 1 {
+		t.Fatalf("staged %d writes, subs=%d", len(staged), subs)
+	}
+	p, _ := exportRender(t, staged[0], 0)
+	lines := make([]string, exportFooterRow+1)
+	lines[0] = "A?B"
+	lines[exportFooterRow] = exportFooter(1, 1)
+	want := exportPixels(lines)
+	for i := range want {
+		if p.Pix[i] != want[i] {
+			t.Fatalf("staged pixel (%d,%d): got %08x want %08x", i%pdfwrite_PageW, i/pdfwrite_PageW, p.Pix[i], want[i])
+		}
+	}
+}
+
+// The independent review's boundary: 64 consecutive kana exported with
+// subs=0 into a PDF the reader refused with SceneLimit. The export is now
+// the writer's named refusal, nothing is published, and a prefix the
+// writer admits renders.
+func TestExportRefusesUnrenderableKana(t *testing.T) {
+	useRepoFonts(t)
+	var kana strings.Builder
+	for r := rune(0x3041); r <= 0x3080; r++ {
+		kana.WriteRune(r)
+	}
+	_, _, n := captureWrite(t)
+	e := usEditor(kana.String() + "\n")
+	if e.exportPDF("/host/EDIT/KANA.PDF") {
+		t.Fatal("unrenderable kana export published")
+	}
+	if *n != 0 || !strings.Contains(e.banner.Text, "page_too_large") {
+		t.Fatalf("writes=%d banner=%q", *n, e.banner.Text)
+	}
+	e = usEditor(string([]rune(kana.String())[:16]) + "\n")
+	out, _, subs, why := e.exportBuild("KANA")
+	if why != "" || subs != 0 {
+		t.Fatalf("16 kana: why=%q subs=%d", why, subs)
+	}
+	exportRender(t, out, 0)
+	// The ASCII path shares the admission: 100 '#' cells exceed the
+	// reader's contours and are refused by name rather than published.
+	e = usEditor(strings.Repeat("#", 100) + "\n")
+	if _, _, _, why := e.exportBuild("HASH"); why != "page_too_large" {
+		t.Fatalf("100 #: why=%q", why)
 	}
 }
 

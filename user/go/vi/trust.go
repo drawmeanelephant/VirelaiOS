@@ -1,9 +1,8 @@
 // The M50 (ADR 0024) trust surface for Go userland: the read-only principal
 // report (slot 68), owner-only chmod (slot 69) and the secret store's
-// caller-visible entries (slot 70). The Zig shell read these through
-// user/src/lib/ui/abi.zig; a Go app needs the same three seams, and nothing
-// here is a setter — identity is the kernel's to assign, and the secret store
-// has no write path at all (ADR 0024 D8).
+// caller-visible entries (slot 70), plus the slot-96 consent-gated secret
+// provisioning seam. Identity remains the kernel's to assign; secret writes
+// move only through the bounded ask/set operations documented in ADR 0024 D8.
 package vi
 
 import "unsafe"
@@ -17,11 +16,22 @@ const (
 	// SecretKeyMax / SecretValMax bound one store entry's name and value.
 	SecretKeyMax = 32
 	SecretValMax = 64
-	// SecretEntryBytes is the fixed sys_secret_get record: uid, key_len,
-	// val_len, then the two bounds as fixed arrays.
+	// SecretEntryBytes is the frozen legacy sys_secret_get record: uid,
+	// key_len, val_len, then the two bounds as fixed arrays.
 	SecretEntryBytes = 4 + 4 + 4 + SecretKeyMax + SecretValMax
-	// SecretEntriesMax bounds one sys_secret_get call's record count.
-	SecretEntriesMax = 8
+	// SecretEntryBytesV2 is the negotiated M223a record: a self-describing
+	// version/stride pair, the legacy identity fields, storage class, the
+	// u64 rotation generation, then the fixed key/value arrays.
+	SecretEntryBytesV2 = 4 + 4 + 4 + 4 + 4 + 4 + 8 + SecretKeyMax + SecretValMax
+	// SecretPageEntriesMax is one kernel page. SecretEntriesMax is the store's
+	// total M223a bound; SecretList pages internally across slot 70.
+	SecretPageEntriesMax = 8
+	SecretEntriesMax     = 24
+	// SecretClassBoot is the plaintext share-row storage class. Sealed is
+	// reserved for M223b and is not servable in M223a.
+	SecretClassBoot uint32 = 0
+	// SecretRowVersion2 is the self-describing v2 row version.
+	SecretRowVersion2 uint32 = 2
 )
 
 // The principal ids (ADR 0024 D1). Duplicated from the kernel because the
@@ -63,14 +73,18 @@ func FileMode(path string, mode uint16) int64 {
 	return svc3(SlotFileMode, strPtr(path), uintptr(len(path)), uintptr(mode))
 }
 
-// SecretRecord is one sys_secret_get record: the entry's owner, the two
-// lengths, and both fields as fixed arrays (the kernel's wire shape).
+// SecretRecord is one sys_secret_get record decoded for callers: the entry's
+// owner, the two lengths, both fixed fields, and the v2 metadata when the
+// kernel supplies it. Legacy kernels leave Generation as 1 and Class as
+// SecretClassBoot, the same semantics an unadorned #v1 row carries.
 type SecretRecord struct {
-	UID    uint32
-	KeyLen uint32
-	ValLen uint32
-	Key    [SecretKeyMax]byte
-	Val    [SecretValMax]byte
+	UID        uint32
+	KeyLen     uint32
+	ValLen     uint32
+	Key        [SecretKeyMax]byte
+	Val        [SecretValMax]byte
+	Generation uint64
+	Class      uint32
 }
 
 // KeyString is the entry's name, trimmed to its recorded length. Names are
@@ -81,10 +95,42 @@ func (r *SecretRecord) KeyString() string { return cstrN(r.Key[:], int(r.KeyLen)
 // to consume it (the net front-end's credential); nothing may print it.
 func (r *SecretRecord) ValString() string { return cstrN(r.Val[:], int(r.ValLen)) }
 
+const (
+	secretVersionShift = 56
+	secretPageShift    = 48
+)
+
+func decodeLegacySecretRecord(dst *SecretRecord, row []byte) {
+	*dst = SecretRecord{}
+	dst.UID = le32(row[0:])
+	dst.KeyLen = le32(row[4:])
+	dst.ValLen = le32(row[8:])
+	copy(dst.Key[:], row[12:12+SecretKeyMax])
+	copy(dst.Val[:], row[12+SecretKeyMax:12+SecretKeyMax+SecretValMax])
+	dst.Generation = 1
+	dst.Class = SecretClassBoot
+}
+
+func decodeV2SecretRecord(dst *SecretRecord, row []byte) {
+	*dst = SecretRecord{}
+	dst.UID = le32(row[8:])
+	dst.KeyLen = le32(row[12:])
+	dst.ValLen = le32(row[16:])
+	dst.Class = le32(row[20:])
+	dst.Generation = getU64(row[24:])
+	copy(dst.Key[:], row[32:32+SecretKeyMax])
+	copy(dst.Val[:], row[32+SecretKeyMax:32+SecretKeyMax+SecretValMax])
+}
+
 // SecretList reads the CALLING principal's entries (slot 70) into dst,
-// returning the entry count. It is the only in-guest reader of the store:
-// `cat < SECRETS.TXT` is denied at the file ABI by construction (ADR 0024
-// D8), so a caller that needs the value needs this seam.
+// returning the entry count. It is the only in-guest reader of the store.
+// M223a pages the negotiated v2 stream across as many fixed eight-record
+// kernel calls as the store needs; the multi-call plumbing is internal, so
+// existing callers keep this source-level shape. A pre-M223a kernel answers
+// the tagged request as one legacy page and is decoded compatibly. Oversized
+// reports, partial rows, inconsistent row headers, and legacy fallback after
+// page zero are malformed host data and answer EIO rather than a partial
+// decode.
 func SecretList(dst []SecretRecord) (int, int64) {
 	if len(dst) == 0 {
 		return 0, 0
@@ -92,26 +138,66 @@ func SecretList(dst []SecretRecord) (int, int64) {
 	if len(dst) > SecretEntriesMax {
 		dst = dst[:SecretEntriesMax]
 	}
-	buf := make([]byte, len(dst)*SecretEntryBytes)
-	r := svc2(SlotSecretGet, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
-	if r < 0 {
-		return 0, r
+	buf := make([]byte, SecretPageEntriesMax*SecretEntryBytesV2)
+	// The paging scratch is a second plaintext copy of every row the kernel
+	// answered. The caller-owned destination is the only copy that may
+	// outlive decoding, on success and on every malformed-framing exit.
+	defer clear(buf)
+	total := 0
+	for page := 0; total < len(dst) && page < 256; page++ {
+		control := uintptr(len(buf)) |
+			uintptr(SecretRowVersion2)<<secretVersionShift |
+			uintptr(page)<<secretPageShift
+		r := svc2(SlotSecretGet, uintptr(unsafe.Pointer(&buf[0])), control)
+		if r < 0 {
+			return total, r
+		}
+		if r == 0 {
+			break
+		}
+		if r > int64(len(buf)) {
+			return total, -ErrEIO
+		}
+		got := int(r)
+		version, stride := le32(buf[0:]), le32(buf[4:])
+		if version == SecretRowVersion2 && stride == SecretEntryBytesV2 {
+			if version != SecretRowVersion2 || stride != SecretEntryBytesV2 || got%SecretEntryBytesV2 != 0 {
+				return total, -ErrEIO
+			}
+			n := got / SecretEntryBytesV2
+			for i := 0; i < n; i++ {
+				row := buf[i*SecretEntryBytesV2:]
+				if le32(row[0:]) != SecretRowVersion2 || le32(row[4:]) != SecretEntryBytesV2 ||
+					le32(row[12:]) > SecretKeyMax || le32(row[16:]) > SecretValMax {
+					return total, -ErrEIO
+				}
+				if total < len(dst) {
+					decodeV2SecretRecord(&dst[total], row)
+					total++
+				}
+			}
+			if n < SecretPageEntriesMax {
+				break
+			}
+			continue
+		}
+		if page != 0 || got%SecretEntryBytes != 0 {
+			return total, -ErrEIO
+		}
+		n := got / SecretEntryBytes
+		for i := 0; i < n; i++ {
+			row := buf[i*SecretEntryBytes:]
+			if le32(row[4:]) > SecretKeyMax || le32(row[8:]) > SecretValMax {
+				return total, -ErrEIO
+			}
+			if total < len(dst) {
+				decodeLegacySecretRecord(&dst[total], row)
+				total++
+			}
+		}
+		break
 	}
-	n := int(r) / SecretEntryBytes
-	if n > len(dst) {
-		n = len(dst)
-	}
-	for i := 0; i < n; i++ {
-		off := i * SecretEntryBytes
-		rec := SecretRecord{}
-		rec.UID = le32(buf[off:])
-		rec.KeyLen = le32(buf[off+4:])
-		rec.ValLen = le32(buf[off+8:])
-		copy(rec.Key[:], buf[off+12:off+12+SecretKeyMax])
-		copy(rec.Val[:], buf[off+12+SecretKeyMax:off+12+SecretKeyMax+SecretValMax])
-		dst[i] = rec
-	}
-	return n, r
+	return total, 0
 }
 
 // M196a (issue #3351, ADR 0024 D8 amendment): the slot-96 provisioning
@@ -129,6 +215,8 @@ const (
 	SecretOpDrop   uintptr = 3
 	SecretOpStatus uintptr = 4
 	SecretOpSet    uintptr = 5
+	SecretOpRotate uintptr = 6
+	SecretOpRevoke uintptr = 7
 )
 
 // The ask verdicts SecretAskStatus reports (the kernel's AskState).
@@ -136,6 +224,7 @@ const (
 	SecretAskPending   int64 = 1
 	SecretAskCommitted int64 = 2
 	SecretAskDropped   int64 = 3
+	SecretAskRefused   int64 = 4
 )
 
 // SecretAskLineMax is the widest line an ask/set op accepts
@@ -154,10 +243,26 @@ func SecretAsk(line string) int64 {
 	return svc4(SlotSecretSet, SecretOpAsk, 0, strPtr(line), uintptr(len(line)))
 }
 
+// SecretRotateAsk stages a compare-and-rotate ask for an existing row. The
+// expected generation rides arg1; the kernel compares it when the seat's
+// commit lands, so a row rotated while consent stands is EAGAIN rather than
+// silently overwritten. The line carries the v1 `key	uid	value[	apps]`
+// write shape — generation and class are kernel-owned metadata, never input.
+func SecretRotateAsk(expectedGeneration uint64, line string) int64 {
+	return svc4(SlotSecretSet, SecretOpRotate, uintptr(expectedGeneration), strPtr(line), uintptr(len(line)))
+}
+
+// SecretRevokeAsk stages a conditional revocation ask. line is exactly
+// `key	uid`; commit removes the row only while its generation still equals
+// expectedGeneration. ENOENT names an unknown row, EAGAIN a stale holder.
+func SecretRevokeAsk(expectedGeneration uint64, line string) int64 {
+	return svc4(SlotSecretSet, SecretOpRevoke, uintptr(expectedGeneration), strPtr(line), uintptr(len(line)))
+}
+
 // SecretAskList marshals the index-th pending ask's metadata into buf —
 // `id\tpid\tuid\timage\tkey\tmode[\tapps]`, names and policy only. mode is
-// the add-vs-replace signal (#3407): "new" or "replace" (the ask's
-// (uid,key) already holds an entry). Returns the byte count; ENOENT past
+// the operation signal: "new" or "replace" for a write (#3407), or
+// "revoke" for conditional deletion. Returns the byte count; ENOENT past
 // the last pending row; EACCES for a caller that is neither the seat nor
 // CAP_PROC_ADMIN.
 func SecretAskList(index uint32, buf []byte) (int, int64) {
@@ -187,7 +292,7 @@ func SecretAskDrop(id uint32) int64 {
 }
 
 // SecretAskStatus reads the CALLER's own ask verdict: SecretAskPending /
-// SecretAskCommitted / SecretAskDropped. A terminal verdict is consumed
+// SecretAskCommitted / SecretAskDropped / SecretAskRefused. A terminal verdict is consumed
 // on read — the kernel retires the row with the answer (#3406), so a
 // second read reports ENOENT like any vanished ask; ENOENT also when
 // the id is not the caller's.
