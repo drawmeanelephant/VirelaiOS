@@ -377,8 +377,12 @@ fn emit_exec_receipt(verdict: []const u8) void {
 /// Attribute one synchronous exec decision to its EL0 caller when there is
 /// one, otherwise to the boot-system monitor context. The measured image is
 /// the object; these tokens name who requested and owns the decision.
-fn exec_audit_attribution() audit_journal.Attribution {
-    const authority = audit_journal.kernelInvariantAuthority(.process_lifecycle);
+const invariant_image_measurement: u56 = 5;
+const invariant_grant_measurement_binding: u56 = 6;
+const invariant_system_owned_image: u56 = 7;
+const invariant_exec_policy: u56 = 8;
+
+fn exec_audit_attribution(authority: u64) audit_journal.Attribution {
     if (process.find_by_task(scheduler.current_id())) |pid| {
         if (process.instance(pid)) |inst| {
             const actor = audit_journal.processPrincipal(inst);
@@ -393,9 +397,9 @@ fn exec_audit_attribution() audit_journal.Attribution {
     return .{ .actor = actor, .owner = actor, .authority = authority };
 }
 
-fn write_measured_exec(verb: audit_journal.ExecImageVerb, result: audit_envelope.Result) void {
+fn write_measured_exec(verb: audit_journal.ExecImageVerb, result: audit_envelope.Result, invariant: u56) void {
     if (!pending_measured_ok) return;
-    _ = audit_journal.writeMeasuredExecImage(exec_audit_attribution(), &pending_digest, verb, result, .{ .kind = .events, .delta = 1 }) catch 0;
+    _ = audit_journal.writeMeasuredExecImage(exec_audit_attribution(audit_envelope.authorityToken(.kernel_invariant, invariant)), &pending_digest, verb, result, .{ .kind = .events, .delta = 1 }) catch 0;
 }
 
 /// The loader's success point: stamp the process with the grant outcome
@@ -421,12 +425,12 @@ fn apply_exec_grant(name: []const u8, size: u64, uid: u32) ExecResult {
     pending_words = grant.ambient;
     pending_digest = @as([measure.digest_len]u8, @splat(@as(u8, 0)));
     pending_measured_ok = measure_image(name, size, &pending_digest);
-    write_measured_exec(.measure, .allowed);
+    write_measured_exec(.measure, .allowed, invariant_image_measurement);
     switch (grant.decide(name, if (pending_measured_ok) &pending_digest else null)) {
         .ambient => {},
         .apply => |words| pending_words = words,
         .stale => {
-            write_measured_exec(.execute, .denied);
+            write_measured_exec(.execute, .denied, invariant_grant_measurement_binding);
             emit_exec_receipt("refused:grant_stale");
             return .grant_stale;
         },
@@ -448,7 +452,7 @@ fn apply_exec_grant(name: []const u8, size: u64, uid: u32) ExecResult {
     // the principal-binding name: the rest of the fleet rides staged
     // boots whose shares carry no OWNERS rows at all — OA1 on #3374.)
     if (std.ascii.eqlIgnoreCase(name, agent_image_name) and !trust.system_owned_key(name)) {
-        write_measured_exec(.execute, .denied);
+        write_measured_exec(.execute, .denied, invariant_system_owned_image);
         emit_exec_receipt("refused:name_unprovisioned");
         return .name_unprovisioned;
     }
@@ -459,7 +463,7 @@ fn apply_exec_grant(name: []const u8, size: u64, uid: u32) ExecResult {
     // stands untouched: a caps-less spawn is byte-identical to today.
     pending_granted = pending_words;
     if (grant.caps_ceiling(name)) |ceiling| pending_words &= ceiling;
-    write_measured_exec(.execute, .allowed);
+    write_measured_exec(.execute, .allowed, invariant_exec_policy);
     return .ok;
 }
 

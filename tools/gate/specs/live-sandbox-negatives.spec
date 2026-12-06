@@ -395,6 +395,9 @@ func checkGrantRows(authority, denial []vi.AuditRecord, requireAllowed bool) (ui
         }
         if r.Plane == vi.AuditPlaneDenial && r.ObjectKind == vi.AuditObjectContent &&
             r.Verb == vi.AuditVerbExecute && r.Result == vi.AuditResultDenied && r.ObjectKeyLen == 32 {
+            if r.AuthorityKind() != uint8(vi.AuditAuthorityKernelInvariant) || (r.AuthorityID() != 6 && r.AuthorityID() != 7) {
+                fail("denied execute authority shape")
+            }
             deniedExec += r.CoalesceCount
         }
     }
@@ -538,6 +541,14 @@ func main() {
 
     grantDenied, deniedExec := checkGrantRows(authority, denial, false)
     if grantDenied < 2 { fail("refused grant writes missing represented=" + dec(grantDenied)) }
+    capDenied := false
+    staleBindingDenied := false
+    for _, r := range denial {
+        if (r.Verb == vi.AuditVerbGrant || r.Verb == vi.AuditVerbRevoke) && r.Result == vi.AuditResultDenied && rowDecisionCapOK(r) { capDenied = true }
+        if r.ObjectKind == vi.AuditObjectContent && r.Verb == vi.AuditVerbExecute && r.Result == vi.AuditResultDenied && r.AuthorityID() == 6 { staleBindingDenied = true }
+    }
+    if !capDenied { fail("missing-admin denial authority missing") }
+    if !staleBindingDenied { fail("grant-stale denial authority missing") }
     if deniedExec == 0 { fail("denied measured execute missing") }
 
     measured := make([][32]byte, 16)
@@ -547,12 +558,15 @@ func main() {
         if r.Plane != vi.AuditPlaneAuthority || r.ObjectKind != vi.AuditObjectContent ||
             r.Result != vi.AuditResultAllowed || r.ObjectKeyLen != 32 { continue }
         key := r.ObjectKey
+        if r.AuthorityKind() != uint8(vi.AuditAuthorityKernelInvariant) { fail("content authority kind") }
         if r.Verb == vi.AuditVerbMeasure {
+            if r.AuthorityID() != 5 { fail("measure authority is not measurement invariant") }
             seen := false
             for _, old := range measured[:measuredN] { if old == key { seen = true } }
             if !seen && measuredN < len(measured) { measured[measuredN] = key; measuredN++ }
         }
         if r.Verb == vi.AuditVerbExecute {
+            if r.AuthorityID() != 8 { fail("allowed execute authority is not exec policy") }
             for _, old := range measured[:measuredN] { if old == key { executeOK = true } }
         }
     }
