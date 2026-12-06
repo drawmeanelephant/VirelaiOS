@@ -843,13 +843,14 @@ fi
 # Pin config.updatePubkey to the os-update row's public half so
 # --apply-update verifies GOUPD's signatures without --update-key. The
 # seed is read from whatever row survived (ours or a user's), derived
-# with agentctl's stdlib Ed25519, and only FILLS an absent pin — a
-# mismatch is named, never silently rewritten.
+# with agentctl's stdlib Ed25519. Provisioning only FILLS an absent pin —
+# a mismatch is named, never silently rewritten — while the explicit
+# os-update rotation moves the pin with the credential it just rotated.
 if [ "$secrets_v1" = "1" ]; then
-    python3 - "$PROFILE/config.json" "$SECRETS_FILE" "$ROOT/tools/agentctl" <<'PY' || \
+    python3 - "$PROFILE/config.json" "$SECRETS_FILE" "$ROOT/tools/agentctl" "$ROTATE_SECRET" <<'PY' || \
         echo "session: WARNING — could not pin config.updatePubkey from the os-update row; --apply-update will need --update-key"
 import json, os, sys, tempfile
-cfg_path, secrets_path, agentctl_dir = sys.argv[1:4]
+cfg_path, secrets_path, agentctl_dir, rotated = sys.argv[1:5]
 seed = None
 try:
     with open(secrets_path) as f:
@@ -867,14 +868,18 @@ import agentctl
 pub = agentctl.ed_public_key(bytes.fromhex(seed)).hex()
 with open(cfg_path) as f:
     cfg = json.load(f)
-if not cfg.get("updatePubkey"):
+if not cfg.get("updatePubkey") or (rotated == "os-update" and cfg["updatePubkey"] != pub):
+    replacing = bool(cfg.get("updatePubkey"))
     cfg["updatePubkey"] = pub
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(cfg_path))
     with os.fdopen(fd, "w") as f:
         json.dump(cfg, f, indent=2, sort_keys=True)
         f.write("\n")
     os.replace(tmp, cfg_path)
-    print("session: pinned config.updatePubkey to the os-update row's public key")
+    if replacing:
+        print("session: moved config.updatePubkey with the rotated os-update credential")
+    else:
+        print("session: pinned config.updatePubkey to the os-update row's public key")
 elif cfg["updatePubkey"] != pub:
     print("session: WARNING — config.updatePubkey does not match the os-update "
           "row's public key; --apply-update would refuse sig_invalid (fix one "

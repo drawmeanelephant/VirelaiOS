@@ -458,6 +458,20 @@ class SessionAppsTest(unittest.TestCase):
         self.assertGreaterEqual(int(row[4]), 2)
         self.assertNotIn(row[2], result.stdout + result.stderr)
 
+    def test_rotate_os_update_moves_the_public_key_pin(self):
+        self.run_session(["--provision-only"])
+        result = self.run_session_result(["--provision-only", "--rotate-secret", "os-update"])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("moved config.updatePubkey", result.stdout)
+        row = self.secret_rows()["os-update"][0]
+        sys.path.insert(0, str(self.root / "tools/agentctl"))
+        import agentctl
+        pub = agentctl.ed_public_key(bytes.fromhex(row[2])).hex()
+        cfg = json.loads((self.profile / "config.json").read_text())
+        self.assertEqual(cfg["updatePubkey"], pub)
+        self.assertGreaterEqual(int(row[4]), 2)
+        self.assertNotIn(row[2], result.stdout + result.stderr)
+
     def test_rotate_secret_refuses_rows_session_does_not_mint(self):
         result = self.run_session_result(["--provision-only", "--rotate-secret", "mail-mine"])
         self.assertEqual(result.returncode, 2)
