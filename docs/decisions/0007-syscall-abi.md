@@ -3173,3 +3173,61 @@ Errors are `EINVAL` for an unknown plane or an undersized buffer,
 when the caller lacks the measured `audit` grant word. The unauthorized
 reader refusal is itself written to the journal's denial plane before
 `EACCES` returns (the authority model is ADR 0054's M217b amendment).
+
+## Amendment (2026-12-06, M225b #4110 — the service-matrix socket-table bounds)
+
+No syscall slot is added, renumbered, or reshaped, and the socket-handle
+encoding does not change. `slot_bits` stays 4, listener slots stay 0–3,
+`conn_slot_base` stays 4, and the DNS seat stays slot 15. The connection
+range grows within the existing encoding from slots 4–7 to slots 4–11;
+slots 12–14 remain unallocated encoding headroom.
+
+### Service-matrix count
+
+The charged service matrix is deliberately counted at the kernel bounds,
+not at a userland concurrency preference:
+
+| Matrix member | Listener slots | Connection slots charged |
+|---|---:|---:|
+| HTTPD | 1 | 2 (`child_limit`: one session being served plus one established or half-open successor the accept loop has not claimed yet) |
+| FLINTD | 1 | 2 (same serial-accept shape) |
+| SSHD | 1 | 2 concurrent sessions |
+| One outbound client | 0 | 1 active open |
+| **Priced matrix** | **3** | **7** |
+
+A terminal child remains charged until its owner closes it or dies. One
+additional system-wide slot is therefore carried for a close/death
+transition overlapping the next open, making **`conn_limit = 8`**. The
+matrix needs only three listeners, so the existing **`listener_limit =
+4`** already includes one spare listener seat; growing it would move
+`conn_slot_base` and the observable handle values for no service-matrix
+need. `child_limit = 2` and `owner_limit = 4` are unchanged: each service
+owner's worst-case charge is listener + two children = 3 sockets, inside
+the per-owner bound, and the single outbound client needs no listener.
+
+### Price and enforcement
+
+Host type measurements with Zig 0.17.1 at the new bound:
+
+| Object | Measured / priced size |
+|---|---:|
+| `Connection` | 208 B (216 B as the optional table entry) |
+| `Core` | 2,160 B |
+| `Core + wire.frame_max` | 2,160 + 1,514 = 3,674 B of the unchanged 24 KiB `core_limit` |
+| `rx_pool` | 8 × 18,432 = 147,456 B |
+| `tx_pool` | 8 × 18,048 = 144,384 B |
+
+The RX/TX backing stores stay outside `Core`; the compile-time
+`core_limit` check is retained and now has adjacent compile-time slot
+checks proving connections cannot overlap the fixed DNS seat and the DNS
+seat cannot exceed the four-bit slot encoding.
+
+The measured linked-kernel `.bss` evidence from
+`bash tools/verify-bss-budget.sh` on the pre-change branch base was
+**14,022,288 B**; after the resize it is **14,167,952 B**, a measured
+delta of **+145,664 B** against the unchanged **15,728,640 B** ceiling.
+Headroom after the resize is **1,560,688 B**. The type-priced pool growth
+is 145,920 B; the observed linked-section delta is 256 B smaller. The
+linked measurement above is the value of record. The same gate showed
+`.data` moving 3,960,144 → 3,960,976 B (+832 B); `.data` is outside this
+BSS budget.
