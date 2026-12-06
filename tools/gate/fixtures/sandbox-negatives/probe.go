@@ -62,7 +62,7 @@ func main() {
 			vsys.Println("negprobe: listen failed rc=" + lerr.Error())
 		} else {
 			lh := listener.Handle()
-			vsys.Println("negprobe: listen ready handle=" + dec(lh))
+			vsys.Println("negprobe: listen ready handle=" + dec(lh) + " socket listener ready")
 			child, aerr := listener.AcceptConn()
 			if aerr != nil {
 				vsys.Println("negprobe: accept failed rc=" + aerr.Error())

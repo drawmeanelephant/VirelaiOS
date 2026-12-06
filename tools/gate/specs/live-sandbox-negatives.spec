@@ -229,6 +229,105 @@ func main() {
 ''')
 subprocess.run(["bash", "tools/go/build-go.sh", str(floodprobe)],
                env={**env, "GO_BUILD_NAME": "FLOODPROBE"}, check=True)
+sockprobe = rd / "sockprobe.go"
+sockprobe.write_text('''// M222c (#4095): drive cross-process and legacy socket audit legs.
+package main
+
+import (
+    "time"
+
+    "virelai/vi"
+    "virelai/vsys"
+)
+
+func dec(v uint64) string { return vsys.Itoa64(int64(v)) }
+
+func parseU64(s string) uint64 {
+    var v uint64
+    for i := 0; i < len(s); i++ {
+        if s[i] < '0' || s[i] > '9' { return 0 }
+        v = v*10 + uint64(s[i]-'0')
+    }
+    return v
+}
+
+func main() {
+    args := vi.Args()
+    mode := ""
+    if len(args) > 1 { mode = args[1] }
+
+    if mode == "closeattack" {
+        if len(args) < 3 { vsys.Println("sockprobe: closeattack missing handle"); vsys.Exit(2) }
+        h := parseU64(args[2])
+        err := vi.CloseHandle(h)
+        if err != nil {
+            vsys.Println("sockprobe: closeattack rc=" + err.Error())
+        } else {
+            vsys.Println("sockprobe: closeattack rc=OK")
+        }
+        vsys.Exit(0)
+    }
+
+    if mode == "ownerdeath" {
+        l, err := vi.SocketListen(18083)
+        if err != nil { vsys.Println("sockprobe: ownerdeath listen failed"); vsys.Exit(1) }
+        vsys.Println("sockprobe: ownerdeath handle=" + dec(l.Handle()))
+        vsys.Exit(0) // intentionally leaks the listener to kernel teardown
+    }
+
+    victim, err := vi.SocketListen(18082)
+    if err != nil { vsys.Println("sockprobe: victim listen failed"); vsys.Exit(1) }
+    victimHandle := victim.Handle()
+    vsys.Println("sockprobe: victim handle=" + dec(victimHandle))
+    pid, err := vi.Exec("SOCKPROBE.ELF", "closeattack", dec(victimHandle))
+    if err != nil { vsys.Println("sockprobe: spawn closeattack failed"); vsys.Exit(1) }
+    _, _ = vi.Wait(pid)
+    _ = victim.Close()
+    vsys.Println("sockprobe: victim closed handle=" + dec(victimHandle))
+
+    pid, err = vi.Exec("SOCKPROBE.ELF", "ownerdeath")
+    if err != nil { vsys.Println("sockprobe: spawn ownerdeath failed"); vsys.Exit(1) }
+    _, _ = vi.Wait(pid)
+    ownerGone := false
+    for tries := 0; tries < 200; tries++ {
+        present := false
+        for _, row := range vi.SocketTable() {
+            if row.Owner == uint64(pid) && row.LocalPort == 18083 {
+                present = true
+            }
+        }
+        if !present {
+            ownerGone = true
+            break
+        }
+        vsys.SleepNs(10_000_000)
+    }
+    if !ownerGone { vsys.Println("sockprobe: ownerdeath socket survived"); vsys.Exit(1) }
+    vsys.Println("sockprobe: ownerdeath reaped")
+
+    legacy, err := vi.Listen(18084)
+    if err != nil { vsys.Println("sockprobe: legacy listen failed"); vsys.Exit(1) }
+    vsys.Println("sockprobe: legacy listen ready socket listener ready")
+    if err = legacy.Accept(); err != nil { vsys.Println("sockprobe: legacy accept failed " + err.Error()); vsys.Exit(1) }
+    _ = legacy.Close()
+    vsys.Println("sockprobe: legacy accept close")
+
+    if c, err := vi.DialTimeout("10.0.0.2", 8081, 500*time.Millisecond); err != nil {
+        vsys.Println("sockprobe: scoped connect denied")
+    } else {
+        _ = c.Close()
+        vsys.Println("sockprobe: scoped connect unexpectedly ok")
+        vsys.Exit(1)
+    }
+    pid, err = vi.Exec("AUDITCHECK.ELF")
+    if err != nil { vsys.Println("sockprobe: spawn auditcheck failed"); vsys.Exit(1) }
+    _, _ = vi.Wait(pid)
+    vsys.Println("sockprobe: done")
+    vsys.Exit(0)
+}
+''')
+subprocess.run(["bash", "tools/go/build-go.sh", str(sockprobe)],
+               env={**env, "GO_BUILD_NAME": "SOCKPROBE"}, check=True)
 auditprobe = rd / "auditprobe.go"
 auditprobe.write_text('''// M222c (#4095): decode the syscall-boundary audit evidence.
 package main
@@ -241,6 +340,7 @@ import (
 )
 
 func dec(v uint64) string { return vsys.Itoa64(int64(v)) }
+func yn(v bool) string { if v { return "yes" }; return "no" }
 
 func fail(msg string) {
     vsys.Println("auditprobe: FAIL " + msg)
@@ -252,163 +352,193 @@ func drainPlane(plane vi.AuditPlane) ([]vi.AuditRecord, bool) {
     watermark := uint64(0)
     for step := 0; step < 8; step++ {
         b, rc, err := vi.AuditReadBatch(plane, watermark)
-        if rc < 0 || err != nil {
-            return nil, false
-        }
+        if rc < 0 || err != nil { return nil, false }
         records = append(records, b.Records...)
         watermark = b.Header.Watermark
-        if b.Header.Complete() {
-            return records, true
-        }
-        if b.Header.Count == 0 {
-            return nil, false
-        }
+        if b.Header.Complete() { return records, true }
+        if b.Header.Count == 0 { return nil, false }
     }
     return nil, false
 }
 
-func objectU64(r vi.AuditRecord) uint64 {
-    return binary.LittleEndian.Uint64(r.ObjectKey[0:8])
+func objectU64(r vi.AuditRecord) uint64 { return binary.LittleEndian.Uint64(r.ObjectKey[0:8]) }
+
+type keyRow struct { key, actor uint64; verbs uint32 }
+
+func socketGenerationOK(r vi.AuditRecord) bool {
+    key := objectU64(r)
+    return r.ObjectKeyLen == 8 && r.ObjectGeneration != 0 && r.ObjectGeneration == key>>4
 }
 
-type keyRow struct {
-    key   uint64
-    actor uint64
-    verbs uint32
+func rowDecisionShapeOK(r vi.AuditRecord) bool {
+    return r.ObjectKind == vi.AuditObjectMachine && r.ObjectKeyLen == 0 && r.ObjectGeneration == 0 &&
+        r.Actor == r.Owner && r.ActorKind() == uint8(vi.AuditPrincipalProcess) &&
+        r.AuthorityKind() == uint8(vi.AuditAuthorityCapabilityBit) && r.AuthorityID() == 1 &&
+        r.ChargeKind == vi.AuditChargeEvents && r.ChargeDelta == int64(r.CoalesceCount)
 }
 
-func main() {
-    life, ok := drainPlane(vi.AuditPlaneLifecycle)
-    if !ok {
-        fail("lifecycle read")
-    }
-    denial, ok := drainPlane(vi.AuditPlaneDenial)
-    if !ok {
-        fail("denial read")
-    }
-    authority, ok := drainPlane(vi.AuditPlaneAuthority)
-    if !ok {
-        fail("authority read")
-    }
-
-    rows := make([]keyRow, 0, 16)
-    for _, r := range life {
-        if r.Plane != vi.AuditPlaneLifecycle || r.ObjectKind != vi.AuditObjectSocket ||
-            r.Result != vi.AuditResultAllowed || r.ObjectKeyLen != 8 {
-            continue
-        }
-        if r.ActorKind() != uint8(vi.AuditPrincipalProcess) {
-            continue
-        }
-        key := objectU64(r)
-        idx := -1
-        for i := range rows {
-            if rows[i].key == key {
-                idx = i
-                break
-            }
-        }
-        if idx < 0 {
-            rows = append(rows, keyRow{key: key, actor: r.ActorID()})
-            idx = len(rows) - 1
-        }
-        if rows[idx].actor != r.ActorID() {
-            fail("socket key changed actor")
-        }
-        rows[idx].verbs |= 1 << uint(r.Verb)
-    }
-
-    listenerActor := uint64(0)
-    listenerOK := false
-    connectOK := false
-    acceptOK := false
-    for _, row := range rows {
-        has := func(v vi.AuditVerb) bool { return row.verbs&(1<<uint(v)) != 0 }
-        if has(vi.AuditVerbBind) && has(vi.AuditVerbListen) && has(vi.AuditVerbClose) {
-            listenerOK = true
-            listenerActor = row.actor
-        }
-    }
-    if listenerActor == 0 {
-        fail("listener transition set missing")
-    }
-    for _, row := range rows {
-        if row.actor != listenerActor {
-            continue
-        }
-        has := func(v vi.AuditVerb) bool { return row.verbs&(1<<uint(v)) != 0 }
-        if has(vi.AuditVerbConnect) && has(vi.AuditVerbClose) {
-            connectOK = true
-        }
-        if has(vi.AuditVerbAccept) && has(vi.AuditVerbClose) {
-            acceptOK = true
-        }
-    }
-    instanceOK := false
-    for _, r := range life {
-        if r.ObjectKind == vi.AuditObjectProcess && r.Verb == vi.AuditVerbCreate &&
-            r.OwnerKind() == uint8(vi.AuditPrincipalProcess) && r.OwnerID() == listenerActor {
-            instanceOK = true
-        }
-    }
-    if !listenerOK || !connectOK || !acceptOK || !instanceOK {
-        fail("socket evidence incomplete listener=" + map[bool]string{true: "yes", false: "no"}[listenerOK] +
-            " connect=" + map[bool]string{true: "yes", false: "no"}[connectOK] +
-            " accept=" + map[bool]string{true: "yes", false: "no"}[acceptOK] +
-            " instance=" + map[bool]string{true: "yes", false: "no"}[instanceOK])
-    }
-
+func checkGrantRows(authority, denial []vi.AuditRecord, requireAllowed bool) (uint64, uint64) {
     grantDenied := uint64(0)
     deniedExec := uint64(0)
     for _, r := range denial {
         if r.Plane == vi.AuditPlaneDenial && r.ObjectKind == vi.AuditObjectMachine &&
-            r.Verb == vi.AuditVerbGrant && r.Result == vi.AuditResultDenied {
-            grantDenied += r.CoalesceCount
+            (r.Verb == vi.AuditVerbGrant || r.Verb == vi.AuditVerbRevoke) && r.Result == vi.AuditResultDenied {
+            if !rowDecisionShapeOK(r) { fail("denied grant-row shape") }
+            if r.Verb == vi.AuditVerbGrant { grantDenied += r.CoalesceCount }
         }
         if r.Plane == vi.AuditPlaneDenial && r.ObjectKind == vi.AuditObjectContent &&
             r.Verb == vi.AuditVerbExecute && r.Result == vi.AuditResultDenied && r.ObjectKeyLen == 32 {
             deniedExec += r.CoalesceCount
         }
     }
-    if grantDenied < 2 {
-        fail("refused grant writes missing represented=" + dec(grantDenied))
+    grantAllowed := false
+    revokeAllowed := false
+    rowFailed := false
+    for _, r := range authority {
+        if r.ObjectKind != vi.AuditObjectMachine { continue }
+        if (r.Verb == vi.AuditVerbGrant || r.Verb == vi.AuditVerbRevoke) && !rowDecisionShapeOK(r) {
+            fail("grant-row authority shape")
+        }
+        if r.Verb == vi.AuditVerbGrant && r.Result == vi.AuditResultAllowed { grantAllowed = true }
+        if r.Verb == vi.AuditVerbRevoke && r.Result == vi.AuditResultAllowed { revokeAllowed = true }
+        if (r.Verb == vi.AuditVerbGrant || r.Verb == vi.AuditVerbRevoke) && r.Result == vi.AuditResultFailed { rowFailed = true }
     }
-    if deniedExec == 0 {
-        fail("denied measured execute missing")
+    if rowFailed { fail("malformed row misclassified as grant/revoke failure") }
+    if requireAllowed && (!grantAllowed || !revokeAllowed) {
+        fail("grant/revoke authority evidence missing grant=" + yn(grantAllowed) + " revoke=" + yn(revokeAllowed))
     }
+    return grantDenied, deniedExec
+}
+
+func main() {
+    life, ok := drainPlane(vi.AuditPlaneLifecycle)
+    if !ok { fail("lifecycle read") }
+    denial, ok := drainPlane(vi.AuditPlaneDenial)
+    if !ok { fail("denial read") }
+    authority, ok := drainPlane(vi.AuditPlaneAuthority)
+    if !ok { fail("authority read") }
+
+    args := vi.Args()
+    if len(args) > 1 && args[1] == "grantrows" {
+        grantDenied, _ := checkGrantRows(authority, denial, true)
+        if grantDenied == 0 { fail("grantrows denied self-write missing") }
+        vsys.Println("auditprobe: PASS grantrows grant_denied=" + dec(grantDenied))
+        vsys.Exit(0)
+    }
+
+    rows := make([]keyRow, 0, 16)
+    for _, r := range life {
+        if r.Plane != vi.AuditPlaneLifecycle || r.ObjectKind != vi.AuditObjectSocket ||
+            r.Result != vi.AuditResultAllowed || r.ObjectKeyLen != 8 { continue }
+        if !socketGenerationOK(r) { fail("socket key/generation mismatch") }
+        if r.ActorKind() == uint8(vi.AuditPrincipalKernel) {
+            if r.Verb != vi.AuditVerbClose || r.AuthorityKind() != uint8(vi.AuditAuthorityKernelInvariant) ||
+                r.ChargeKind != vi.AuditChargeObjects || r.ChargeDelta != -1 { fail("kernel socket close shape") }
+        } else if r.ActorKind() == uint8(vi.AuditPrincipalProcess) {
+            if r.Owner != r.Actor || r.AuthorityKind() != uint8(vi.AuditAuthorityPermissionWord) || r.AuthorityID() != 7 {
+                fail("process socket attribution")
+            }
+        } else { continue }
+        key := objectU64(r)
+        idx := -1
+        for i := range rows {
+            if rows[i].key == key { idx = i; break }
+        }
+        if idx < 0 {
+            rows = append(rows, keyRow{key: key, actor: r.ActorID()})
+            idx = len(rows) - 1
+        }
+        if rows[idx].actor == r.ActorID() { rows[idx].verbs |= 1 << uint(r.Verb) }
+    }
+
+    listenerActors := make(map[uint64]bool)
+    connectActors := make(map[uint64]bool)
+    acceptActors := make(map[uint64]bool)
+    for _, row := range rows {
+        has := func(v vi.AuditVerb) bool { return row.verbs&(1<<uint(v)) != 0 }
+        if has(vi.AuditVerbBind) && has(vi.AuditVerbListen) && has(vi.AuditVerbClose) { listenerActors[row.actor] = true }
+        if has(vi.AuditVerbConnect) && has(vi.AuditVerbClose) { connectActors[row.actor] = true }
+        if has(vi.AuditVerbAccept) && has(vi.AuditVerbClose) { acceptActors[row.actor] = true }
+    }
+    listenerActor := uint64(0)
+    for actor := range listenerActors {
+        if connectActors[actor] && acceptActors[actor] { listenerActor = actor; break }
+    }
+    listenerOK := listenerActor != 0
+    connectOK := listenerOK
+    acceptOK := listenerOK
+    instanceOK := false
+    for _, r := range life {
+        if r.ObjectKind == vi.AuditObjectProcess && r.Verb == vi.AuditVerbCreate &&
+            r.OwnerKind() == uint8(vi.AuditPrincipalProcess) && r.OwnerID() == listenerActor { instanceOK = true }
+    }
+    if !listenerOK || !connectOK || !acceptOK || !instanceOK {
+        fail("socket evidence incomplete listener=" + yn(listenerOK) + " connect=" + yn(connectOK) +
+            " accept=" + yn(acceptOK) + " instance=" + yn(instanceOK))
+    }
+
+    deniedClose := false
+    deniedCloseKey := uint64(0)
+    scopedConnect := uint64(0)
+    for _, r := range denial {
+        if r.ObjectKind == vi.AuditObjectSocket && r.Verb == vi.AuditVerbClose && r.Result == vi.AuditResultDenied {
+            if !socketGenerationOK(r) || r.ActorKind() != uint8(vi.AuditPrincipalProcess) ||
+                r.OwnerKind() != uint8(vi.AuditPrincipalProcess) || r.Actor == r.Owner ||
+                r.AuthorityKind() != uint8(vi.AuditAuthorityKernelInvariant) || r.AuthorityID() != 2 ||
+                r.ChargeKind != vi.AuditChargeNone || r.ChargeDelta != 0 { fail("denied close shape") }
+            deniedClose = true
+            deniedCloseKey = objectU64(r)
+        }
+        if r.ObjectKind == vi.AuditObjectNetworkNamespace && r.Verb == vi.AuditVerbConnect &&
+            r.Result == vi.AuditResultDenied {
+            if r.ObjectKeyLen != 0 || r.ObjectGeneration != 0 || r.Actor != r.Owner ||
+                r.ActorKind() != uint8(vi.AuditPrincipalProcess) ||
+                r.AuthorityKind() != uint8(vi.AuditAuthorityPermissionWord) || r.AuthorityID() != 7 ||
+                r.ChargeKind != vi.AuditChargeNone || r.ChargeDelta != 0 { fail("scoped connect denial shape") }
+            scopedConnect += r.CoalesceCount
+        }
+    }
+    if !deniedClose || scopedConnect == 0 {
+        fail("denial evidence missing close=" + yn(deniedClose) + " scoped=" + dec(scopedConnect))
+    }
+    deniedCloseAllowed := false
+    kernelOwnerDeath := false
+    acceptCount := 0
+    for _, r := range life {
+        if r.ObjectKind != vi.AuditObjectSocket || r.Result != vi.AuditResultAllowed { continue }
+        if r.Verb == vi.AuditVerbClose && objectU64(r) == deniedCloseKey && r.ActorKind() == uint8(vi.AuditPrincipalProcess) {
+            deniedCloseAllowed = true
+        }
+        if r.Verb == vi.AuditVerbClose && r.ActorKind() == uint8(vi.AuditPrincipalKernel) &&
+            r.OwnerKind() == uint8(vi.AuditPrincipalProcess) && r.AuthorityID() == 1 { kernelOwnerDeath = true }
+        if r.Verb == vi.AuditVerbAccept { acceptCount++ }
+    }
+    if !deniedCloseAllowed || !kernelOwnerDeath || acceptCount < 2 {
+        fail("socket repair evidence missing close=" + yn(deniedCloseAllowed) +
+            " ownerdeath=" + yn(kernelOwnerDeath) + " accepts=" + dec(uint64(acceptCount)))
+    }
+
+    grantDenied, deniedExec := checkGrantRows(authority, denial, false)
+    if grantDenied < 2 { fail("refused grant writes missing represented=" + dec(grantDenied)) }
+    if deniedExec == 0 { fail("denied measured execute missing") }
 
     measured := make([][32]byte, 16)
     measuredN := 0
     executeOK := false
     for _, r := range authority {
         if r.Plane != vi.AuditPlaneAuthority || r.ObjectKind != vi.AuditObjectContent ||
-            r.Result != vi.AuditResultAllowed || r.ObjectKeyLen != 32 {
-            continue
-        }
+            r.Result != vi.AuditResultAllowed || r.ObjectKeyLen != 32 { continue }
         key := r.ObjectKey
         if r.Verb == vi.AuditVerbMeasure {
             seen := false
-            for _, old := range measured[:measuredN] {
-                if old == key {
-                    seen = true
-                }
-            }
-            if !seen && measuredN < len(measured) {
-                measured[measuredN] = key
-                measuredN++
-            }
+            for _, old := range measured[:measuredN] { if old == key { seen = true } }
+            if !seen && measuredN < len(measured) { measured[measuredN] = key; measuredN++ }
         }
         if r.Verb == vi.AuditVerbExecute {
-            for _, old := range measured[:measuredN] {
-                if old == key {
-                    executeOK = true
-                }
-            }
+            for _, old := range measured[:measuredN] { if old == key { executeOK = true } }
         }
     }
-    if !executeOK {
-        fail("measured execute pair missing")
-    }
+    if !executeOK { fail("measured execute pair missing") }
     vsys.Println("auditprobe: PASS actor=" + dec(listenerActor) + " grant_denied=" + dec(grantDenied) +
         " denied_exec=" + dec(deniedExec))
     vsys.Exit(0)
@@ -423,6 +553,7 @@ for name in ("NOROW", "NONET", "NOFILE", "GRANTED", "STALE", "BADSHA",
 shutil.copyfile(tmp / "ROWWRITE.ELF", share / "WRITER.ELF")
 shutil.copyfile(tmp / "FLOODPROBE.ELF", share / "FLOOD.ELF")
 shutil.copyfile(tmp / "AUDITCHECK.ELF", share / "AUDITCHECK.ELF")
+shutil.copyfile(tmp / "SOCKPROBE.ELF", share / "SOCKPROBE.ELF")
 (share / "PROBE.TXT").write_text("negatives-probe-payload\n")
 # The seeded user table — the fixture file IS the manifest corpus. FLOOD.ELF
 # is the M217c audit reader: audit plus the Go runtime existence words, with
@@ -432,6 +563,7 @@ if not grants.endswith(b"\n"):
     grants += b"\n"
 grants += b"FLOOD.ELF\t*\tmemory,process,debug,audit\n"
 grants += b"AUDITCHECK.ELF\t*\tmemory,process,debug,audit\n"
+grants += b"SOCKPROBE.ELF\t*\tfile,memory,process,debug,net,audit\tto=10.0.0.2:8080\n"
 (share / "GRANTS.TXT").write_bytes(grants)
 (rd / "grants-seeded.txt").write_bytes(grants)
 print("negatives fixtures + GRANTS.TXT staged")
@@ -467,12 +599,13 @@ exec WRITER.ELF batch
 EOF
 
 vgate_file script-01d.txt <<'EOF'
-exec AUDITCHECK.ELF
+exec SOCKPROBE.ELF
 EOF
 
 vgate_run 01 -- --net '$RUN_DIR/cap.bin' \
     --net-arp-respond 10.0.0.2 --net-tcp-respond 10.0.0.2:8080 \
-    --net-tcp-connect 10.0.0.1:18080 --net-tcp-connect-after 'negprobe: listen ready' \
+    --net-tcp-connect 10.0.0.1:18080 --net-tcp-connect-after 'socket listener ready' \
+    --net-tcp-connect 10.0.0.1:18084 --net-tcp-connect-after-skip 1 --net-tcp-connect-after 'socket listener ready' \
     --script '$RUN_DIR/script-01.txt' \
     --script2 '$RUN_DIR/script-01b.txt' --script2-after 'negprobe: done name=NONET.ELF' \
     --script3 '$RUN_DIR/script-01c.txt' --script3-after 'negprobe: done name=GRANTED.ELF' \
@@ -510,6 +643,13 @@ vgate_assert 01 serial-contains 'negprobe: listen ready handle='
 vgate_assert 01 serial-contains 'negprobe: accept ok handle='
 vgate_assert 01 serial-contains 'negprobe: accept close handle='
 vgate_assert 01 serial-contains 'negprobe: listen close handle='
+vgate_assert 01 serial-contains 'sockprobe: victim handle='
+vgate_assert 01 serial-contains 'sockprobe: closeattack rc=EACCES'
+vgate_assert 01 serial-contains 'sockprobe: victim closed handle='
+vgate_assert 01 serial-contains 'sockprobe: ownerdeath reaped'
+vgate_assert 01 serial-contains 'sockprobe: legacy accept close'
+vgate_assert 01 serial-contains 'sockprobe: scoped connect denied'
+vgate_assert 01 serial-contains 'sockprobe: done'
 vgate_assert 01 serial-contains 'auditprobe: PASS actor='
 vgate_assert 01 serial-absent 'auditprobe: FAIL'
 vgate_assert 01 serial-contains 'negprobe: done name=GRANTED.ELF'
@@ -575,6 +715,8 @@ vgate_assert 02 serial-contains 'rowwrite: admin write name=WRITER.ELF target=MA
 # The gate's admit half: reads and the well-formed cross-app write land.
 vgate_assert 02 serial-contains 'rowwrite: admin read name=WRITER.ELF rc=OK'
 vgate_assert 02 serial-contains 'rowwrite: admin write name=WRITER.ELF target=FORGED.ELF rc=OK'
+vgate_assert 02 serial-contains 'rowwrite: admin write name=WRITER.ELF target=REVOKED.ELF rc=OK'
+vgate_assert 02 serial-contains 'auditprobe: PASS grantrows grant_denied='
 # ...but a written row cannot arm bytes it does not pin: FORGED.ELF's
 # measured sha mismatches the written row and refuses grant_stale.
 vgate_assert 02 serial-contains 'verdict=refused:grant_stale name=FORGED.ELF'

@@ -69,6 +69,8 @@ const process = @import("process.zig");
 const arp = @import("arp.zig"); // M117e: v4 destination path class
 const ipv6 = @import("ipv6.zig"); // M117e: the v6 Addr + path class
 const klog = @import("klog.zig"); // M117e: the scope-denial receipt channel
+const audit_journal = @import("audit_journal.zig");
+const audit_envelope = @import("audit_envelope.zig");
 
 pub const filename = "GRANTS.TXT";
 
@@ -1147,7 +1149,18 @@ pub const AdminResult = enum { ok, einval, enospc, enxio, eio };
 /// transactional: a persist failure rolls the table back and reports
 /// `eio` — the caller's table never diverges from the share it saw
 /// refused.
-pub fn admin_set_line(line: []const u8) AdminResult {
+const AdminLine = struct {
+    name: []const u8,
+    wildcard: bool,
+    sha256: [measure.digest_len]u8,
+    words: u32,
+    scope: Scope,
+};
+
+/// The strict slot-89 write grammar, shared by the mutation and the audit
+/// verb classifier so a malformed line can never be evidence-shaped as a
+/// row grant/revoke it never became.
+fn parseAdminLine(line: []const u8) ?AdminLine {
     var fields: [4][]const u8 = .{ "", "", "", "" };
     var nfields: usize = 0;
     var it = std.mem.splitScalar(u8, line, '\t');
@@ -1155,39 +1168,44 @@ pub fn admin_set_line(line: []const u8) AdminResult {
         if (nfields < 4) fields[nfields] = f;
         nfields += 1;
     }
-    if ((nfields != 3 and nfields != 4) or !validName(fields[0])) return .einval;
+    if ((nfields != 3 and nfields != 4) or !validName(fields[0])) return null;
     var sha: [measure.digest_len]u8 = @as([measure.digest_len]u8, @splat(@as(u8, 0)));
     var wildcard = false;
     if (std.mem.eql(u8, fields[1], "*")) {
         wildcard = true;
     } else if (!parseHexDigest(fields[1], &sha)) {
-        return .einval;
+        return null;
     }
-    const words = parseWords(fields[2]) orelse return .einval;
-    if (wildcard and (words & ~baseline) != 0) return .einval;
+    const words = parseWords(fields[2]) orelse return null;
+    if (wildcard and (words & ~baseline) != 0) return null;
     var scope: Scope = .{};
-    if (nfields == 4) scope = parseScope(fields[3]) orelse return .einval;
+    if (nfields == 4) scope = parseScope(fields[3]) orelse return null;
+    return .{ .name = fields[0], .wildcard = wildcard, .sha256 = sha, .words = words, .scope = scope };
+}
+
+pub fn admin_set_line(line: []const u8) AdminResult {
+    const parsed = parseAdminLine(line) orelse return .einval;
     if (!virtio_file.available()) return .enxio;
 
     admin_backup_count = user_count;
-    if (findRow(fields[0])) |r| {
+    if (findRow(parsed.name)) |r| {
         admin_backup_row = r.*;
         admin_backup_existed = true;
         r.poisoned = false;
-        r.wildcard = wildcard;
-        r.sha256 = sha;
-        r.words = words;
-        r.scope = scope;
+        r.wildcard = parsed.wildcard;
+        r.sha256 = parsed.sha256;
+        r.words = parsed.words;
+        r.scope = parsed.scope;
     } else {
         admin_backup_existed = false;
         const r = freeSlot() orelse return .enospc;
-        r.* = .{ .used = true, .wildcard = wildcard, .sha256 = sha, .words = words, .scope = scope };
-        @memcpy(r.name[0..fields[0].len], fields[0]);
-        r.name_len = @intCast(fields[0].len);
+        r.* = .{ .used = true, .wildcard = parsed.wildcard, .sha256 = parsed.sha256, .words = parsed.words, .scope = parsed.scope };
+        @memcpy(r.name[0..parsed.name.len], parsed.name);
+        r.name_len = @intCast(parsed.name.len);
         user_count += 1;
     }
     if (!persist()) {
-        if (findRow(fields[0])) |r| {
+        if (findRow(parsed.name)) |r| {
             if (admin_backup_existed) {
                 r.* = admin_backup_row;
             } else {
@@ -1224,16 +1242,8 @@ pub fn line_name(line: []const u8) []const u8 {
 pub const LineWriteVerb = enum { grant, revoke };
 
 pub fn line_write_verb(line: []const u8) ?LineWriteVerb {
-    var fields: [4][]const u8 = .{ "", "", "", "" };
-    var nfields: usize = 0;
-    var it = std.mem.splitScalar(u8, line, '\t');
-    while (it.next()) |f| {
-        if (nfields < 4) fields[nfields] = f;
-        nfields += 1;
-    }
-    if (nfields != 3 and nfields != 4) return null;
-    const words = parseWords(fields[2]) orelse return null;
-    return if (words == 0) .revoke else .grant;
+    const parsed = parseAdminLine(line) orelse return null;
+    return if (parsed.words == 0) .revoke else .grant;
 }
 
 /// Serialize the user table and write `GRANTS.TXT` through the kernel
@@ -1459,6 +1469,32 @@ pub fn fs_access(owner: u64, path: []const u8, want: FsWant) FsVerdict {
     };
     if (verdict != .allow) emit_fs_denial(pid, verdict);
     return verdict;
+}
+
+/// Structured evidence for an enforced scoped connect refusal. The socket
+/// mint never happens, so ADR 0062's creation-denial rule names the fixed
+/// network namespace rather than inventing a socket key. The verb remains
+/// the attempted transition (`connect`); no endpoint or payload metadata is
+/// part of object identity.
+pub fn write_connect_scope_denial(owner: u64) void {
+    if (owner >= process.max_processes) return;
+    const pid: usize = @intCast(owner);
+    const pr = process.principal(pid) orelse return;
+    const inst = process.instance(pid) orelse 0;
+    const actor = if (inst != 0) audit_journal.processPrincipal(inst) else audit_journal.uidPrincipal(pr.uid);
+    _ = audit_journal.writeOverwrite(.{
+        .actor = actor,
+        .owner = actor,
+        .authority = audit_journal.permissionWordAuthority(@intCast(@ctz(word_net))),
+        .object_generation = 0,
+        .charge_delta = 0,
+        .plane = .denial,
+        .object_kind = .network_namespace,
+        .verb = .connect,
+        .result = .denied,
+        .charge_kind = .none,
+        .object_key = audit_envelope.ObjectKey.empty(),
+    }) catch 0;
 }
 
 /// The scope denial's receipt — the `emit_word_denial` shape with the
@@ -2433,4 +2469,15 @@ test "grant: exec and scope paths resolve base rows concurrently without cross-t
     try std.testing.expectEqual(@as(u32, 0), exec_ctx2.fails);
     try std.testing.expectEqual(@as(u32, 0), scope_ctx.fails);
     try std.testing.expectEqual(@as(u32, 0), scope_ctx2.fails);
+}
+
+test "grant: line_write_verb follows the strict admin grammar" {
+    try std.testing.expectEqual(LineWriteVerb.grant, line_write_verb("APP.ELF\t*\tfile").?);
+    try std.testing.expectEqual(LineWriteVerb.grant, line_write_verb("APP.ELF\t*\tfile\tto=10.0.0.2:80").?);
+    try std.testing.expectEqual(LineWriteVerb.revoke, line_write_verb("APP.ELF\t*\t-").?);
+    try std.testing.expect(line_write_verb("APP.ELF\tnotasha\tfile") == null);
+    try std.testing.expect(line_write_verb("APP.ELF\t*\tfile\tto=bad") == null);
+    try std.testing.expect(line_write_verb("APP.ELF\t*\tfile,notaword") == null);
+    try std.testing.expect(line_write_verb("BAD NAME\t*\tfile") == null);
+    try std.testing.expect(line_write_verb("APP.ELF\t*\tfile\t\textra") == null);
 }

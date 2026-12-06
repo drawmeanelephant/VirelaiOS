@@ -15,6 +15,7 @@ const ipv6 = @import("ipv6.zig"); // M117c (#2475): the v6 TCP claim + legacyOpe
 const grant = @import("grant.zig"); // M117e (#2477): the net-scope check at the open ops
 const process = @import("process.zig");
 const audit_journal = @import("audit_journal.zig");
+const audit_envelope = @import("audit_envelope.zig");
 const klog = @import("klog.zig"); // M135c (#2765): the listen-saturated serial marker
 pub var sockets: core.Core = .{};
 /// M97e-F5 (#2104): the DNS transaction's client port is a FRESH
@@ -83,7 +84,9 @@ fn noteSaturated(lsat_before: u64, osat_before: u64, port: u16) void {
 pub fn receiveTcp(frame: []const u8, port: u16) void {
     const lsat = sockets.counters.listen_saturated;
     const osat = sockets.counters.owner_saturated;
+    const wire_children = snapshotWireChildren();
     sockets.receive(frame, now(), @truncate(csprng.random_u64())) catch unreachable;
+    noteWireChildDestruction(wire_children);
     noteSaturated(lsat, osat, port);
 }
 fn claimTcpFrame(frame: []const u8) bool {
@@ -121,22 +124,52 @@ pub fn poll() void {
         if (d.len == 0 and !d.failed and now() >= d.deadline) d.timed_out = true;
     }
 }
-fn socketAttribution(owner: u64) ?audit_journal.Attribution {
-    if (owner == unowned) return null;
+fn kernelInvariantAuthority(id: u56) u64 {
+    return audit_envelope.authorityToken(.kernel_invariant, id);
+}
+
+// Compact kernel-invariant ids local to this lane. audit_journal.zig is
+// owned by another active card, so socket_native names the facts through
+// the already-public envelope constructor instead of editing that file.
+const invariant_object_ownership: u56 = 2;
+const invariant_socket_wire_teardown: u56 = 3;
+
+fn processToken(owner: u64) ?u64 {
+    if (owner == unowned or owner >= process.max_processes) return null;
     const pid: usize = @intCast(owner);
     const pr = process.principal(pid) orelse return null;
     const inst = process.instance(pid) orelse 0;
-    const actor = if (inst != 0) audit_journal.processPrincipal(inst) else audit_journal.uidPrincipal(pr.uid);
-    return .{
-        .actor = actor,
-        .owner = actor,
-        .authority = audit_journal.permissionWordAuthority(@intCast(@ctz(grant.word_net))),
-    };
+    return if (inst != 0) audit_journal.processPrincipal(inst) else audit_journal.uidPrincipal(pr.uid);
+}
+
+fn netAuthority() u64 {
+    return audit_journal.permissionWordAuthority(@intCast(@ctz(grant.word_net)));
+}
+
+fn socketAttribution(owner: u64) ?audit_journal.Attribution {
+    const actor = processToken(owner) orelse return null;
+    return .{ .actor = actor, .owner = actor, .authority = netAuthority() };
+}
+
+fn writeSocket(attribution: audit_journal.Attribution, handle: core.Handle, verb: audit_journal.SocketTransitionVerb, result: audit_envelope.Result, charge: audit_journal.Charge) void {
+    _ = audit_journal.writeSocketTransition(attribution, handle.value, verb, result, charge) catch 0;
 }
 
 fn auditSocket(owner: u64, handle: core.Handle, verb: audit_journal.SocketTransitionVerb, charge_delta: i64) void {
     const attribution = socketAttribution(owner) orelse return;
-    _ = audit_journal.writeSocketTransition(attribution, handle.value, verb, .allowed, .{ .kind = .objects, .delta = charge_delta }) catch 0;
+    writeSocket(attribution, handle, verb, .allowed, .{ .kind = .objects, .delta = charge_delta });
+}
+
+/// Kernel-driven socket destruction: the dead process remains the object's
+/// owner for charging, but the actor is the kernel and the authority is the
+/// lifecycle/teardown invariant that actually caused the close.
+fn auditKernelClose(owner: u64, handle: core.Handle, invariant: u56) void {
+    const object_owner = processToken(owner) orelse return;
+    writeSocket(.{
+        .actor = audit_journal.kernelPrincipal(),
+        .owner = object_owner,
+        .authority = kernelInvariantAuthority(invariant),
+    }, handle, .close, .allowed, .{ .kind = .objects, .delta = -1 });
 }
 
 const close_audit_max = core.listener_limit + core.conn_limit;
@@ -153,10 +186,11 @@ fn appendCloseAudit(out: *CloseAudit, owner: u64, handle: core.Handle) void {
     out.len += 1;
 }
 
-fn snapshotSlotClose(slot: u64) CloseAudit {
+fn snapshotSlotClose(slot: u64, exact_handle: ?u64) CloseAudit {
     var out: CloseAudit = .{};
     if (slot < core.listener_limit) {
         if (sockets.listenerAt(slot)) |listener| {
+            if (exact_handle != null and listener.handle.value != exact_handle.?) return out;
             appendCloseAudit(&out, listener.owner, listener.handle);
             for (&sockets.children) |*entry| if (entry.*) |*child| {
                 if (child.parent == slot) appendCloseAudit(&out, child.owner, child.handle);
@@ -166,14 +200,16 @@ fn snapshotSlotClose(slot: u64) CloseAudit {
     }
     if (slot >= core.conn_slot_base and slot < core.conn_slot_base + core.conn_limit) {
         if (sockets.children[slot - core.conn_slot_base]) |*child| {
-            appendCloseAudit(&out, child.owner, child.handle);
+            if (exact_handle == null or child.handle.value == exact_handle.?) {
+                appendCloseAudit(&out, child.owner, child.handle);
+            }
         }
     }
     return out;
 }
 
 fn snapshotHandleClose(handle: core.Handle) CloseAudit {
-    return snapshotSlotClose(handle.value & core.slot_mask);
+    return snapshotSlotClose(handle.value & core.slot_mask, handle.value);
 }
 
 fn writeCloseAudit(snapshot: CloseAudit) void {
@@ -182,11 +218,32 @@ fn writeCloseAudit(snapshot: CloseAudit) void {
     }
 }
 
+fn writeKernelCloseAudit(snapshot: CloseAudit, invariant: u56) void {
+    for (snapshot.handles[0..snapshot.len], snapshot.owners[0..snapshot.len]) |handle, owner| {
+        auditKernelClose(owner, handle, invariant);
+    }
+}
+
+/// The denied close that ADR 0062 names: the handle proved a live socket,
+/// but the caller was not its owner. Actor and owner are therefore distinct;
+/// authority is the kernel object-ownership invariant, not the already-held
+/// net word, and the object charge is zero because nothing was destroyed.
+fn writeDeniedClose(caller: u64, snapshot: CloseAudit) void {
+    if (snapshot.len == 0) return;
+    const actor = processToken(caller) orelse return;
+    const object_owner = processToken(snapshot.owners[0]) orelse return;
+    writeSocket(.{
+        .actor = actor,
+        .owner = object_owner,
+        .authority = kernelInvariantAuthority(invariant_object_ownership),
+    }, snapshot.handles[0], .close, .denied, .{ .kind = .none, .delta = 0 });
+}
+
 /// Reclaim one table slot and write the close evidence for the object it
 /// held. A listener slot's children are part of the same destruction:
 /// the core reclaims them with the listener, so they are recorded too.
 pub fn releaseSlot(slot: u64) void {
-    const snapshot = snapshotSlotClose(slot);
+    const snapshot = snapshotSlotClose(slot, null);
     sockets.releaseAt(slot);
     writeCloseAudit(snapshot);
 }
@@ -224,7 +281,7 @@ pub fn closeOwner(owner: u64) void {
         if (child.owner == owner) appendCloseAudit(&snapshot, owner, child.handle);
     };
     sockets.closeOwner(owner);
-    writeCloseAudit(snapshot);
+    writeKernelCloseAudit(snapshot, 1);
     if (dns) |d| if (d.owner == owner) {
         _ = udp.close_port(d.port);
         dns = null;
@@ -233,7 +290,10 @@ pub fn closeOwner(owner: u64) void {
 pub fn close(owner: u64, handle: core.Handle) core.Error!void {
     if ((handle.value & core.slot_mask) != core.dns_slot) {
         const snapshot = snapshotHandleClose(handle);
-        try sockets.close(owner, handle);
+        sockets.close(owner, handle) catch |err| {
+            if (err == error.AccessDenied) writeDeniedClose(owner, snapshot);
+            return err;
+        };
         writeCloseAudit(snapshot);
         return;
     }
@@ -241,6 +301,38 @@ pub fn close(owner: u64, handle: core.Handle) core.Error!void {
     _ = udp.close_port(d.port);
     dns = null;
 }
+
+/// Wire-visible never-accepted listener children. The core may destroy one
+/// in-place on an in-sequence RST before a handle can escape; the native RX
+/// funnel snapshots only these object identities around the core transition,
+/// never packet payloads or byte flow.
+const WireChild = struct {
+    present: bool = false,
+    owner: u64 = 0,
+    handle: core.Handle = undefined,
+};
+
+fn snapshotWireChildren() [core.conn_limit]WireChild {
+    var out: [core.conn_limit]WireChild = @splat(WireChild{});
+    for (&sockets.children, 0..) |*entry, i| if (entry.*) |*child| {
+        if (!child.accepted and child.parent != core.no_parent and child.state != .terminal) {
+            out[i] = .{ .present = true, .owner = child.owner, .handle = child.handle };
+        }
+    };
+    return out;
+}
+
+fn noteWireChildDestruction(before: [core.conn_limit]WireChild) void {
+    for (before, 0..) |prior, i| {
+        if (!prior.present) continue;
+        const gone = if (sockets.children[i]) |*child|
+            child.handle.value != prior.handle.value
+        else
+            true;
+        if (gone) auditKernelClose(prior.owner, prior.handle, invariant_socket_wire_teardown);
+    }
+}
+
 /// M97e-F5 (#2104): draw a fresh ephemeral client port and bind it in
 /// the bounded listen table. `null` after a bounded number of draws
 /// (a table full of listeners, or a run of collisions) — an honest
@@ -425,6 +517,7 @@ pub fn legacyConn(owner: u64) ?*core.Connection {
     if (draining) |c| return c;
     if (pending) |c| {
         c.accepted = true;
+        auditSocket(owner, c.handle, .accept, 1);
         return c;
     }
     return null;
@@ -466,8 +559,10 @@ pub fn legacyOpen(owner: u64, local_ip: [4]u8, remote_ip: [4]u8, remote_port: u1
     // `if=` set is refused by name; M116d (#2470) adds the `to=`
     // (literal, port) allowlist on the same check. `audit` receipts and
     // proceeds; `enforce` is an honest EACCES before any slot is spent.
-    if (grant.net_open(owner, .{ .v4 = remote_ip }, remote_port) != .allow and grant.enforceMode())
+    if (grant.net_open(owner, .{ .v4 = remote_ip }, remote_port) != .allow and grant.enforceMode()) {
+        grant.write_connect_scope_denial(owner);
         return error.AccessDenied;
+    }
     registerTableRx(); // the outbound conn's SYN-ACK can arrive before any poll
     const port = allocLocalPort() orelse return error.Capacity;
     return openConnection(owner, core.ep4(local_ip, port), core.ep4(remote_ip, remote_port), remote_mac, now(), isn);
@@ -485,8 +580,10 @@ pub fn legacyOpen6(owner: u64, local6: ipv6.Addr, remote6: ipv6.Addr, remote_por
     // class against `if=`; M116d (#2470) adds the `to=` (literal, port)
     // allowlist — `to=[v6]:port` entries gate v6 connects the same way.
     // Off-policy refuses by name (enforce) or receipts it (audit).
-    if (grant.net_open(owner, .{ .v6 = remote6 }, remote_port) != .allow and grant.enforceMode())
+    if (grant.net_open(owner, .{ .v6 = remote6 }, remote_port) != .allow and grant.enforceMode()) {
+        grant.write_connect_scope_denial(owner);
         return error.AccessDenied;
+    }
     registerTableRx(); // the outbound conn's SYN-ACK can arrive before any poll
     const port = allocLocalPort() orelse return error.Capacity;
     return openConnection(owner, core.ep6(local6, port), core.ep6(remote6, remote_port), remote_mac, now(), isn);
@@ -556,4 +653,115 @@ pub fn legacyReady(owner: u64) core.Error!u64 {
         };
     }
     return mask;
+}
+
+const TestTcpFrame = struct { bytes: [core.wire.frame_max]u8, len: usize };
+
+fn testTcpFrame(src_ip: [4]u8, dst_ip: [4]u8, src_port: u16, dst_port: u16, seq: u32, ack: u32, flags: u8) TestTcpFrame {
+    var out: TestTcpFrame = undefined;
+    var seg: [core.wire.segment_max]u8 = undefined;
+    const seg_len = core.wire.build_segment(&seg, src_ip, dst_ip, src_port, dst_port, seq, ack, flags, &.{});
+    const src_mac = [6]u8{ 0x02, 0, 0, 0, 0, 2 };
+    const dst_mac = [6]u8{ 0x02, 0, 0, 0, 0, 1 };
+    out.len = core.wire.build_frame(&out.bytes, &src_mac, src_ip, dst_mac, dst_ip, seg[0..seg_len]);
+    return out;
+}
+
+fn testProcess(name: []const u8) usize {
+    return process.create(name, .{}, .{}, .{}) orelse unreachable;
+}
+
+fn resetSocketAuditFixture() void {
+    audit_journal.init();
+    process.init();
+    sockets = .{};
+}
+
+fn socketRecord(entries: []const audit_journal.Entry, handle: core.Handle, verb: audit_envelope.Verb, result: audit_envelope.Result) ?audit_envelope.Record {
+    for (entries) |*entry| {
+        const record = audit_envelope.decode(&entry.payload) catch continue;
+        if (record.object_kind == .socket and record.object_key.len == 8 and
+            std.mem.readInt(u64, record.object_key.bytes[0..8], .little) == handle.value and record.verb == verb and record.result == result)
+        {
+            return record;
+        }
+    }
+    return null;
+}
+
+test "M222c (#4095): wire RST destruction is observed at the native RX boundary" {
+    resetSocketAuditFixture();
+    defer resetSocketAuditFixture();
+    const pid = testProcess("WIRET.ELF");
+    const instance = process.instance(pid).?;
+    const guest = [4]u8{ 10, 0, 0, 1 };
+    const host = [4]u8{ 10, 0, 0, 2 };
+    const listener = try listen(pid, core.ep4(guest, 18090), now());
+    _ = listener;
+
+    const syn = testTcpFrame(host, guest, 40_000, 18_090, 100, 0, core.wire.flag_syn);
+    receiveTcp(syn.bytes[0..syn.len], 18_090);
+    var child_handle: ?core.Handle = null;
+    var rcv_nxt: u32 = 0;
+    for (&sockets.children) |*entry| if (entry.*) |*child| {
+        if (!child.accepted and child.parent != core.no_parent) {
+            child_handle = child.handle;
+            rcv_nxt = child.rcv_nxt;
+        }
+    };
+    const handle = child_handle orelse return error.MissingChild;
+    try std.testing.expectEqual(@as(u32, 101), rcv_nxt);
+
+    const rst = testTcpFrame(host, guest, 40_000, 18_090, rcv_nxt, 0, core.wire.flag_rst);
+    receiveTcp(rst.bytes[0..rst.len], 18_090);
+    for (&sockets.children) |*entry| if (entry.*) |*child| {
+        if (child.handle.value == handle.value) return error.ChildSurvived;
+    };
+
+    var entries: [8]audit_journal.Entry = undefined;
+    const batch = audit_journal.readPlaneSince(.lifecycle, 0, &entries);
+    try std.testing.expect(batch.complete);
+    const record = socketRecord(entries[0..batch.count], handle, .close, .allowed) orelse return error.MissingCloseRecord;
+    try std.testing.expectEqual(audit_envelope.Verb.close, record.verb);
+    try std.testing.expectEqual(audit_journal.kernelPrincipal(), record.actor);
+    try std.testing.expectEqual(audit_journal.processPrincipal(instance), record.owner);
+    try std.testing.expectEqual(audit_envelope.AuthorityKind.kernel_invariant, audit_envelope.authorityKind(record.authority).?);
+    try std.testing.expectEqual(@as(u56, invariant_socket_wire_teardown), audit_envelope.authorityId(record.authority));
+    try std.testing.expectEqual(handle.value >> core.slot_bits, record.object_generation);
+    try std.testing.expectEqual(audit_envelope.ChargeKind.objects, record.charge_kind);
+    try std.testing.expectEqual(@as(i64, -1), record.charge_delta);
+}
+
+test "M222c (#4095): denied close names object ownership and owner-death close names kernel teardown" {
+    resetSocketAuditFixture();
+    defer resetSocketAuditFixture();
+    const victim = testProcess("VICTIM.ELF");
+    const attacker = testProcess("ATTACK.ELF");
+    const victim_instance = process.instance(victim).?;
+    const attacker_instance = process.instance(attacker).?;
+    const handle = try listen(victim, core.ep4(.{ 10, 0, 0, 1 }, 18_091), 1_000);
+
+    try std.testing.expectError(error.AccessDenied, close(attacker, handle));
+    var denials: [4]audit_journal.Entry = undefined;
+    const denial_batch = audit_journal.readPlaneSince(.denial, 0, &denials);
+    try std.testing.expect(denial_batch.complete);
+    const denied = socketRecord(denials[0..denial_batch.count], handle, .close, .denied) orelse return error.MissingDeniedClose;
+    try std.testing.expectEqual(audit_envelope.Verb.close, denied.verb);
+    try std.testing.expectEqual(audit_journal.processPrincipal(attacker_instance), denied.actor);
+    try std.testing.expectEqual(audit_journal.processPrincipal(victim_instance), denied.owner);
+    try std.testing.expectEqual(@as(u56, invariant_object_ownership), audit_envelope.authorityId(denied.authority));
+    try std.testing.expectEqual(audit_envelope.ChargeKind.none, denied.charge_kind);
+    try std.testing.expectEqual(@as(i64, 0), denied.charge_delta);
+    try std.testing.expectEqual(handle.value >> core.slot_bits, denied.object_generation);
+
+    closeOwner(victim);
+    var life: [8]audit_journal.Entry = undefined;
+    const life_batch = audit_journal.readPlaneSince(.lifecycle, 0, &life);
+    try std.testing.expect(life_batch.complete);
+    const closed = socketRecord(life[0..life_batch.count], handle, .close, .allowed) orelse return error.MissingOwnerDeathClose;
+    try std.testing.expectEqual(audit_envelope.Verb.close, closed.verb);
+    try std.testing.expectEqual(audit_journal.kernelPrincipal(), closed.actor);
+    try std.testing.expectEqual(audit_journal.processPrincipal(victim_instance), closed.owner);
+    try std.testing.expectEqual(@as(u56, 1), audit_envelope.authorityId(closed.authority));
+    try std.testing.expectEqual(@as(i64, -1), closed.charge_delta);
 }
