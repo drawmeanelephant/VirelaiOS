@@ -109,6 +109,11 @@ func (f *zipFakeFS) stat(root, rel string) (int, int64) {
 	if !ok {
 		return zipKindAbsent, 0
 	}
+	// Production slot-79 refuses a symlink during its no-follow walk and the
+	// public errno collapses that rejection with access denial to EACCES.
+	if k == zipKindSymlink {
+		return zipKindOther, -vi.ErrEACCES
+	}
 	return k, 0
 }
 func (f *zipFakeFS) pinOpen(path string) (uint64, int64) {
@@ -122,6 +127,9 @@ func (f *zipFakeFS) pinOpen(path string) (uint64, int64) {
 }
 func (f *zipFakeFS) pinChild(pin uint64, name string) (uint64, int64) {
 	p := zipJoinFake(f.pins[pin], name)
+	if f.kinds[p] == zipKindSymlink {
+		return 0, -vi.ErrEACCES
+	}
 	if f.kinds[p] != zipKindDir {
 		return 0, -vi.ErrENOENT
 	}
@@ -187,7 +195,21 @@ func (f *zipFakeFS) list(path string) ([]vi.DirItem, int64) {
 		if rest == "" || strings.Contains(rest, "/") {
 			continue
 		}
-		out = append(out, vi.DirItem{Name: rest, IsDir: kind == zipKindDir, Kind: uint32(kind)})
+		// fs_metadata.Snapshot.append rejects one symlink row by failing the
+		// whole snapshot; it does not expose a successful symlink row.
+		if kind == zipKindSymlink {
+			return nil, -vi.ErrEACCES
+		}
+		wireKind := uint32(3)
+		switch kind {
+		case zipKindFile:
+			wireKind = 0
+		case zipKindDir:
+			wireKind = 1
+		case zipKindSymlink:
+			wireKind = 2
+		}
+		out = append(out, vi.DirItem{Name: rest, IsDir: kind == zipKindDir, Kind: wireKind})
 	}
 	return out, 0
 }
@@ -331,7 +353,7 @@ func TestZipCreateInputShapeTypesAndDisk(t *testing.T) {
 		t.Fatalf("/disk rows wrong: %#v", rows)
 	}
 	for _, tc := range []struct{ name, want string }{
-		{"LINK", vzip.RefuseSymlink},
+		{"LINK", vzip.RefuseUnsupportedEntry},
 		{"FIFO", vzip.RefuseDevice},
 	} {
 		rows = nil
@@ -401,5 +423,116 @@ func TestZipExtractPreflightSeesCaseAlias(t *testing.T) {
 	}
 	if len(f.bods) != 0 {
 		t.Fatalf("alias conflict still wrote: %#v", f.bods)
+	}
+}
+
+func TestZipCreateNestedSymlinkUsesProductionSnapshotShape(t *testing.T) {
+	withZipFS(t, map[string]int{
+		"/host/FM":          zipKindDir,
+		"/host/FM/D":        zipKindDir,
+		"/host/FM/D/LINK":   zipKindSymlink,
+		"/host/FM/D/OK.TXT": zipKindFile,
+	})
+	var rows []vzip.Input
+	if r := zipAppendTree("/host/FM", "D", true, &rows, 1); r != vzip.RefuseUnsupportedEntry {
+		t.Fatalf("nested symlink refusal %q", r)
+	}
+	if len(rows) != 0 {
+		t.Fatalf("nested refusal still collected rows: %#v", rows)
+	}
+}
+
+func TestZipPublishExistingOutputPreflightsBeforeStaging(t *testing.T) {
+	f := withZipFS(t, map[string]int{
+		"/host/FM":           zipKindDir,
+		"/host/FM/MARKS.ZIP": zipKindFile,
+	})
+	if r := publishZipOutput("/host/FM", "MARKS.ZIP", []byte("zip")); r != vzip.RefuseTargetExists {
+		t.Fatalf("existing output refusal %q", r)
+	}
+	for p := range f.kinds {
+		if strings.Contains(p, ".zipout-") {
+			t.Fatalf("static output conflict staged %q", p)
+		}
+	}
+}
+
+type zipRaceExistsFS struct{ *zipFakeFS }
+
+func (f zipRaceExistsFS) stat(root, rel string) (int, int64) {
+	if rel == "MARKS.ZIP" {
+		return zipKindAbsent, 0
+	}
+	return f.zipFakeFS.stat(root, rel)
+}
+
+func TestZipPublishLateOutputConflictRemovesStage(t *testing.T) {
+	base := withZipFS(t, map[string]int{
+		"/host/FM":           zipKindDir,
+		"/host/FM/MARKS.ZIP": zipKindFile,
+	})
+	old := zipFS
+	zipFS = zipRaceExistsFS{base}
+	t.Cleanup(func() { zipFS = old })
+	if r := publishZipOutput("/host/FM", "MARKS.ZIP", []byte("zip")); r != vzip.RefuseTargetExists {
+		t.Fatalf("late output refusal %q", r)
+	}
+	for p := range base.kinds {
+		if strings.Contains(p, ".zipout-") {
+			t.Fatalf("rename conflict stranded stage %q", p)
+		}
+	}
+}
+
+type zipFutureSymlinkFS struct{ *zipFakeFS }
+
+func (f zipFutureSymlinkFS) stat(root, rel string) (int, int64) {
+	if rel == "LINK.TXT" {
+		return zipKindSymlink, 0
+	}
+	return f.zipFakeFS.stat(root, rel)
+}
+
+func TestZipExtractPreflightCoversSuccessfulSymlinkKind(t *testing.T) {
+	blob, br := vzip.Build([]vzip.Input{{Name: "LINK.TXT", Data: []byte("x")}, {Name: "A.TXT", Data: []byte("a")}})
+	if br != "" {
+		t.Fatal(br)
+	}
+	za, r := vzip.Parse(blob)
+	if r != "" {
+		t.Fatal(r)
+	}
+	base := withZipFS(t, map[string]int{"/host/FM/SAMPLE": zipKindDir, "/host/FM/SAMPLE/LINK.TXT": zipKindSymlink})
+	old := zipFS
+	zipFS = zipFutureSymlinkFS{base}
+	t.Cleanup(func() { zipFS = old })
+	if _, refuse := extractZipArchive(za, "/host/FM/SAMPLE"); refuse != vzip.RefuseTargetInvalid {
+		t.Fatalf("successful symlink kind preflight refusal %q", refuse)
+	}
+	if len(base.bods) != 0 {
+		t.Fatalf("preflight hole published a file first: %#v", base.bods)
+	}
+}
+
+func TestZipBrowseRowRendersRefusalReason(t *testing.T) {
+	blob, br := vzip.Build([]vzip.Input{{Name: "LINK", Data: []byte("target")}})
+	if br != "" {
+		t.Fatal(br)
+	}
+	// Patch central external attributes to UNIX symlink mode 0120000 << 16.
+	cdoff := int(blob[len(blob)-6]) | int(blob[len(blob)-5])<<8 | int(blob[len(blob)-4])<<16 | int(blob[len(blob)-3])<<24
+	blob[cdoff+38] = 0x00
+	blob[cdoff+39] = 0x00
+	blob[cdoff+40] = 0xed
+	blob[cdoff+41] = 0xa1
+	tarBacker(t, map[string][]byte{"/host/FM/LINKS.ZIP": blob})
+	m := testModel(entry("LINKS.ZIP", false))
+	m.handleKey(keys.Event{Key: keys.KeyEnter})
+	frame := m.render()
+	if !strings.Contains(frame, "LINK (symlink_entry)") {
+		t.Fatalf("zip row does not render its refusal reason:\n%s", frame)
+	}
+	if strings.Contains(frame, "LINK (refused)") || strings.Contains(frame, "LINK ->") {
+		t.Fatalf("zip refusal was flattened into a generic/link row:\n%s", frame)
 	}
 }

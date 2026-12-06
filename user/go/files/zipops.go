@@ -511,7 +511,7 @@ func extractZipArchive(a *vzip.Archive, rootPath string) (int, string) {
 			return 0, why
 		}
 		switch kind {
-		case zipKindOther:
+		case zipKindSymlink, zipKindOther:
 			return 0, vzip.RefuseTargetInvalid
 		case zipKindFile:
 			return 0, vzip.RefuseTargetExists
@@ -685,9 +685,13 @@ func zipReadWhole(path string, max int) ([]byte, int64) {
 var zipReadFile = zipReadWhole
 
 // zipAppendTree walks one marked root using the complete paged listing seam.
-// Directory rows are explicit so empty directories round-trip; Build sorts the
+// Only empty directory rows are explicit, so they round-trip; Build sorts the
 // final names bytewise and revalidates every bound before publication.
 func zipAppendTree(parent, rel string, isDir bool, rows *[]vzip.Input, depth int) string {
+	return zipAppendTreeKind(parent, rel, isDir, rows, depth, zipKindAbsent)
+}
+
+func zipAppendTreeKind(parent, rel string, isDir bool, rows *[]vzip.Input, depth int, hinted int) string {
 	if depth > vzip.MaxDepth {
 		return vzip.RefuseNameTooDeep
 	}
@@ -695,9 +699,16 @@ func zipAppendTree(parent, rel string, isDir bool, rows *[]vzip.Input, depth int
 	if !ok {
 		return vzip.RefuseTargetInvalid
 	}
-	kind, src := zipFS.stat(parent, rel)
-	if src < 0 {
-		return vzip.RefuseTargetIO
+	kind := hinted
+	if kind == zipKindAbsent {
+		var src int64
+		kind, src = zipFS.stat(parent, rel)
+		if src < 0 {
+			if src == -vi.ErrEACCES {
+				return vzip.RefuseUnsupportedEntry
+			}
+			return vzip.RefuseTargetIO
+		}
 	}
 	switch kind {
 	case zipKindSymlink:
@@ -723,6 +734,9 @@ func zipAppendTree(parent, rel string, isDir bool, rows *[]vzip.Input, depth int
 	}
 	list, rc := zipFS.list(p)
 	if rc < 0 {
+		if rc == -vi.ErrEACCES {
+			return vzip.RefuseUnsupportedEntry
+		}
 		return vzip.RefuseTargetIO
 	}
 	sortedItems(list)
@@ -737,7 +751,16 @@ func zipAppendTree(parent, rel string, isDir bool, rows *[]vzip.Input, depth int
 		if len(child) > vzip.MaxNameBytes {
 			return vzip.RefuseNameTooLong
 		}
-		if refuse := zipAppendTree(parent, child, it.IsDir, rows, depth+1); refuse != "" {
+		childKind := zipKindOther
+		switch it.Kind {
+		case 0:
+			childKind = zipKindFile
+		case 1:
+			childKind = zipKindDir
+		case 2:
+			childKind = zipKindSymlink
+		}
+		if refuse := zipAppendTreeKind(parent, child, it.IsDir, rows, depth+1, childKind); refuse != "" {
 			return refuse
 		}
 	}
@@ -769,6 +792,13 @@ func publishZipOutput(dir, name string, blob []byte) string {
 		return zipPinErr(rc)
 	}
 	defer fs.pinClose(root)
+	kind, src := fs.stat(dir, name)
+	if src < 0 {
+		return zipPinErr(src)
+	}
+	if kind != zipKindAbsent {
+		return vzip.RefuseTargetExists
+	}
 	stage := ".zipout-" + carryHex8(carryRandom32())
 	fd, crc := fs.pinCreate(root, stage)
 	if crc < 0 {
@@ -784,6 +814,11 @@ func publishZipOutput(dir, name string, blob []byte) string {
 		return vzip.RefuseTargetIO
 	}
 	if rc := fs.pinRename(root, stage, root, name); rc < 0 {
+		if rc == vi.ErrFileExists {
+			// Preserve-existing rename answers EEXIST before mutation, so this
+			// stage is unambiguously still the exact object this operation made.
+			_ = fs.pinRemove(root, stage, false)
+		}
 		return zipPinErr(rc)
 	}
 	return ""

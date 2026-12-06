@@ -511,15 +511,20 @@ func (m model) listRow(i, w int) string {
 	tarDim := false
 	if m.tar != nil && idx < len(m.tarRows) {
 		if ent, ok := m.tarEntAt(idx); ok {
-			switch e.Reserved[0] {
-			case tarClsLink:
-				label = e.NameString() + " -> " + ent.link
-			case tarClsRefused:
-				label = e.NameString() + " (refused)"
+			if ent.refuse != "" {
+				label = e.NameString() + " (" + ent.refuse + ")"
 				tarDim = true
-			case tarClsOther:
-				label = e.NameString() + " (unsupported)"
-				tarDim = true
+			} else {
+				switch e.Reserved[0] {
+				case tarClsLink:
+					label = e.NameString() + " -> " + ent.link
+				case tarClsRefused:
+					label = e.NameString() + " (refused)"
+					tarDim = true
+				case tarClsOther:
+					label = e.NameString() + " (unsupported)"
+					tarDim = true
+				}
 			}
 		}
 	}
