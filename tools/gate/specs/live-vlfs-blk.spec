@@ -22,6 +22,8 @@
 # owns that; a clean run leaves the image byte-untouched by restore).
 
 vgate_name live-vlfs-blk "M100b (#2307) class-B: virtio-blk RW + --data-disk attach"
+vgate_share seed
+vgate_runner_flags -Xswiftc -DSPIKE
 
 vgate_setup_python <<'PY'
 import os
@@ -178,3 +180,139 @@ vgate_assert 05 serial-contains 'virelai> '
 vgate_assert 05 serial-absent 'vlfs: mounted /disk'
 vgate_assert 05 serial-absent 'vlfs: sealed — unsealed'
 vgate_assert 05 serial-absent '[EXC] parking:'
+
+# --- M223b (#4099, ADR 0061 D8): sealed-class secret rows -------------------
+# 06 provisions one sealed-class row after unseal; 07 reboots the mutated
+# image and proves persistence; 08 boots a bit-copy without unseal and proves
+# absence. The plaintext share and ciphertext image are both inspected.
+vgate_setup_python <<'PY'
+import os, shutil, subprocess, sys
+from pathlib import Path
+run = Path(os.environ["RUN_DIR"])
+share = Path(os.environ.get("VG_SHARE") or run / "share")
+repo = Path.cwd()
+fork = repo.parent / "go-virelai"
+if not (fork / "bin/go").exists():
+    sys.exit("missing GOOS=virelai fork toolchain at %s" % (fork / "bin/go"))
+gopath = run / "gopath-sealprov"
+pkg = gopath / "src" / "sealprov"
+pkg.mkdir(parents=True, exist_ok=True)
+os.symlink(repo / "user/go", gopath / "src" / "virelai")
+(pkg / "main.go").write_text('''package main
+
+import "virelai/vi"
+
+func hasArg(s string) bool {
+	for _, a := range vi.Args() {
+		if a == s { return true }
+	}
+	return false
+}
+
+func main() {
+	if hasArg("provision") {
+		rc := vi.SecretSet("gate-sealed\\t1000\\tSEALED-CLASS-VALUE\\t\\t\\tsealed")
+		vi.ConsoleLine("sealprov: provision rc=" + vi.ErrnoName(rc) + ":" + vi.Itoa64(rc))
+		return
+	}
+	if hasArg("probe") {
+		var rows [vi.SecretEntriesMax]vi.SecretRecord
+		n, rc := vi.SecretList(rows[:])
+		if rc < 0 { vi.ConsoleLine("sealprov: unavailable"); return }
+		for i := 0; i < n; i++ {
+			if rows[i].KeyString() == "gate-sealed" {
+				if rows[i].Class == 1 && rows[i].ValString() == "SEALED-CLASS-VALUE" {
+					vi.ConsoleLine("sealprov: served")
+				} else {
+					vi.ConsoleLine("sealprov: wrong-row")
+				}
+				return
+			}
+		}
+		vi.ConsoleLine("sealprov: unavailable")
+		return
+	}
+	vi.ConsoleLine("sealprov: bad-mode")
+}
+''')
+env = os.environ.copy()
+env.update({
+    "GOROOT": str(fork), "PATH": str(fork / "bin") + os.pathsep + env.get("PATH", ""),
+    "GOTOOLCHAIN": "local", "GO111MODULE": "off", "GOFLAGS": "",
+    "GOPATH": str(gopath), "CGO_ENABLED": "0", "GOOS": "virelai", "GOARCH": "arm64",
+})
+subprocess.check_call([str(fork / "bin/go"), "build", "-o", str(run / "GOSEAL.ELF"), "-ldflags", "-s -w", "sealprov"], env=env)
+shutil.copy(run / "GOSEAL.ELF", share / "GOSEAL.ELF")
+print("built and staged GOSEAL.ELF")
+PY
+
+vgate_setup_python <<'PY'
+import os, subprocess
+from pathlib import Path
+run = Path(os.environ["RUN_DIR"])
+subprocess.check_call([str(run / "mkfs.vlfs"), "--seal",
+                       "--passphrase-file", str(run / "pass.txt"),
+                       "-mib", "16", "-kdf-iters", "4000",
+                       "-volume-id", "0x5eed5eed00000400", "-time", "1760000000",
+                       str(run / "sealed-keychain.img")])
+print("built sealed-keychain.img")
+(run / "script-provision.txt").write_text(
+    "exec -u0 GOSEAL.ELF provision\n"
+    "echo sealed-provision-done\n")
+(run / "script-probe.txt").write_text(
+    "exec GOSEAL.ELF probe\n"
+    "echo sealed-probe-done\n")
+PY
+
+vgate_run 06 -- --data-disk '$RUN_DIR/sealed-keychain.img' \
+    --script '$RUN_DIR/script-pass.txt' --script-after 'vlfs: sealed — passphrase: ' \
+    --script2 '$RUN_DIR/script-provision.txt' --script2-after 'virelai> ' \
+    --script-expect 'sealprov: provision rc=' --timeout 120
+
+vgate_assert 06 serial-contains 'vlfs: sealed — unsealed'
+vgate_assert 06 serial-contains 'sealprov: provision rc=:0'
+vgate_assert 06 serial-absent 'SEALED-CLASS-VALUE'
+vgate_assert 06 serial-absent 'swordfish'
+vgate_assert 06 python <<'PY'
+import os, shutil, sys
+from pathlib import Path
+run = Path(os.environ["RUN_DIR"])
+img = run / "sealed-keychain.img"
+if b"SEALED-CLASS-VALUE" in img.read_bytes() or b"gate-sealed" in img.read_bytes():
+    sys.exit("sealed keychain bytes are plaintext in the image")
+shutil.copyfile(img, run / "sealed-keychain-locked.img")
+print("keychain not plaintext in sealed image; locked copy cloned")
+PY
+
+vgate_run 07 -- --data-disk '$RUN_DIR/sealed-keychain.img' \
+    --script '$RUN_DIR/script-pass.txt' --script-after 'vlfs: sealed — passphrase: ' \
+    --script2 '$RUN_DIR/script-probe.txt' --script2-after 'virelai> ' \
+    --script-expect 'sealprov:' --timeout 120
+
+vgate_assert 07 serial-contains 'vlfs: sealed — unsealed'
+vgate_assert 07 serial-contains 'sealprov: served'
+vgate_assert 07 serial-absent 'SEALED-CLASS-VALUE'
+vgate_assert 07 python <<'PY'
+import os, sys
+share = os.environ["VG_SHARE"]
+for name in ("SECRETS.TXT", "SECRETS.TXT~"):
+    try:
+        data = open(os.path.join(share, name), "rb").read()
+    except FileNotFoundError:
+        continue
+    if b"SEALED-CLASS-VALUE" in data or b"gate-sealed" in data:
+        sys.exit("sealed keychain material reached plaintext share " + name)
+print("plaintext share carries neither sealed key nor value")
+PY
+
+vgate_run 08 -- --data-disk '$RUN_DIR/sealed-keychain-locked.img' \
+    --script '$RUN_DIR/script-wrong.txt' --script-after 'vlfs: sealed — passphrase: ' \
+    --script2 '$RUN_DIR/script-probe.txt' --script2-after 'virelai> ' \
+    --script-expect 'sealprov:' --timeout 120
+
+vgate_assert 08 serial-contains 'vlfs: mount refused sealed'
+vgate_assert 08 serial-absent 'vlfs: sealed — unsealed'
+vgate_assert 08 serial-contains 'sealprov: unavailable'
+vgate_assert 08 serial-absent 'sealprov: served'
+vgate_assert 08 serial-absent 'SEALED-CLASS-VALUE'
+vgate_assert 08 serial-absent 'bad-pass-1'
