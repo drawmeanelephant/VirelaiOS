@@ -79,6 +79,16 @@ var table_count: usize = 0;
 var table_free: [table_page_count]u16 = undefined;
 var table_free_count: usize = 0;
 
+/// Schema-v2 memory ceilings also bound post-spawn page-table growth. The
+/// arrays are indexed by the root table's carve-out slot; a zero limit is
+/// the unlimited/no-ceiling encoding, matching mem_pages=0. Usage counts
+/// persistent post-spawn tables whether or not a ceiling is currently armed
+/// (the same retroactive accounting shape as dynamic mem_usage), never the
+/// root build itself (admission prices that baseline separately).
+var table_budget_limit: [table_page_count]u16 = @as([table_page_count]u16, @splat(0));
+var table_budget_used: [table_page_count]u16 = @as([table_page_count]u16, @splat(0));
+var table_budget_refused: [table_page_count]bool = @as([table_page_count]bool, @splat(false));
+
 /// Physical address of the root translation table (BSS). Exposed for the
 /// claim-0021 firmware-MMU-capture diagnostic (evidence.zig), which prints
 /// the kernel's planned TTBR0 value for the host-side diff.
@@ -169,6 +179,9 @@ pub fn reset() void {
     table_free_count = 0;
     user_root_value = 0;
     roots_ready = false;
+    table_budget_limit = @as([table_page_count]u16, @splat(0));
+    table_budget_used = @as([table_page_count]u16, @splat(0));
+    table_budget_refused = @as([table_page_count]bool, @splat(false));
 }
 
 /// Live table pages in the fixed carve-out (`table_page_count` pages, 2 MiB
@@ -183,6 +196,49 @@ pub fn tables_used() usize {
 /// `table_page_count`).
 pub fn tables_capacity() usize {
     return table_page_count;
+}
+
+fn budget_index(root_phys: u64) ?usize {
+    const base = @intFromPtr(&table_storage);
+    if (root_phys < base or root_phys - base >= table_page_count * 4096) return null;
+    if ((root_phys - base) & 4095 != 0) return null;
+    return (root_phys - base) / 4096;
+}
+
+/// Arm or re-arm the post-spawn table budget for one user root. The limit is
+/// saturated at the carve-out capacity; zero means unlimited. Usage is not
+/// reset here: tables already linked into the root remain live placement,
+/// including placement materialized while the root was unlimited, and a
+/// fresh root's usage is zero because free_table clears a recycled slot.
+/// Re-arming clears only the refusal latch so a lowered/raised memory
+/// ceiling gets one fresh verdict.
+pub fn arm_table_budget(root_phys: u64, limit: u64) void {
+    const index = budget_index(root_phys) orelse return;
+    table_budget_limit[index] = @intCast(@min(limit, table_page_count));
+    table_budget_refused[index] = false;
+}
+
+pub fn table_budget_usage(root_phys: u64) ?usize {
+    const index = budget_index(root_phys) orelse return null;
+    return table_budget_used[index];
+}
+
+pub fn table_budget_refusal(root_phys: u64) bool {
+    const index = budget_index(root_phys) orelse return false;
+    return table_budget_refused[index];
+}
+
+fn charge_table_budget(index: usize) bool {
+    if (table_budget_limit[index] != 0 and table_budget_used[index] >= table_budget_limit[index]) {
+        table_budget_refused[index] = true;
+        return false;
+    }
+    table_budget_used[index] += 1;
+    return true;
+}
+
+fn uncharge_table_budget(index: usize) void {
+    if (table_budget_used[index] != 0) table_budget_used[index] -= 1;
 }
 
 /// True once both roots are built (kernel + user). Host tests never build
@@ -482,6 +538,17 @@ fn new_table() ?*align(4096) [512]u64 {
     return table;
 }
 
+fn new_table_budgeted(budget: ?usize) ?*align(4096) [512]u64 {
+    if (budget) |index| {
+        if (!charge_table_budget(index)) return null;
+    }
+    const table = new_table() orelse {
+        if (budget) |index| uncharge_table_budget(index);
+        return null;
+    };
+    return table;
+}
+
 /// #2116: return `table_phys` to the carve-out free list. Only pages inside
 /// `table_storage` are reclaimable — a malformed or foreign root is ignored
 /// rather than corrupting the free list.
@@ -489,6 +556,9 @@ fn free_table(table_phys: u64) void {
     const base = @intFromPtr(&table_storage);
     if (table_phys < base or table_phys - base >= table_page_count * 4096) return;
     const idx = (table_phys - base) / 4096;
+    table_budget_limit[idx] = 0;
+    table_budget_used[idx] = 0;
+    table_budget_refused[idx] = false;
     if (table_free_count < table_page_count) {
         table_free[table_free_count] = @intCast(idx);
         table_free_count += 1;
@@ -535,8 +605,12 @@ fn table_entry(entry: *const u64) ?*align(4096) [512]u64 {
 }
 
 fn ensure_table(entry: *u64) ?*align(4096) [512]u64 {
+    return ensure_table_budgeted(entry, null);
+}
+
+fn ensure_table_budgeted(entry: *u64, budget: ?usize) ?*align(4096) [512]u64 {
     if (entry.* == 0) {
-        const table = new_table() orelse return null;
+        const table = new_table_budgeted(budget) orelse return null;
         entry.* = @intFromPtr(table) | 3;
         return table;
     }
@@ -585,11 +659,15 @@ fn map_block(va: u64, attr: Attr) bool {
 }
 
 fn split_block(entry: *u64) bool {
+    return split_block_budgeted(entry, null);
+}
+
+fn split_block_budgeted(entry: *u64, budget: ?usize) bool {
     if ((entry.* & 3) != 1) return false;
     const old = entry.*;
     const base = old & ~@as(u64, block_size - 1);
     const attr = old & 0xfff;
-    const pages = new_table() orelse return false;
+    const pages = new_table_budgeted(budget) orelse return false;
     var i: usize = 0;
     while (i < 512) : (i += 1) pages[i] = (base + i * page_size) | attr | 3;
     entry.* = @intFromPtr(pages) | 3;
@@ -973,14 +1051,15 @@ pub fn map_user_page(root_phys: u64, va: u64, pa: u64, writable: bool, executabl
     if (root_phys == 0 or va >= user_va_limit or (va & (page_size - 1)) != 0 or (pa & (page_size - 1)) != 0) return false;
     const root: *align(4096) [512]u64 = @ptrFromInt(root_phys);
     const ix = indices(va);
-    const l1 = ensure_table(&root[ix.l0]) orelse return false;
+    const budget = budget_index(root_phys);
+    const l1 = ensure_table_budgeted(&root[ix.l0], budget) orelse return false;
     clean_dcache_range(@intFromPtr(&root[ix.l0]), 8);
-    const l2 = ensure_table(&l1[ix.l1]) orelse return false;
+    const l2 = ensure_table_budgeted(&l1[ix.l1], budget) orelse return false;
     clean_dcache_range(@intFromPtr(&l1[ix.l1]), 8);
     if (l2[ix.l2] != 0 and (l2[ix.l2] & 3) == 1) {
-        if (!split_block(&l2[ix.l2])) return false;
+        if (!split_block_budgeted(&l2[ix.l2], budget)) return false;
     }
-    const l3 = ensure_table(&l2[ix.l2]) orelse return false;
+    const l3 = ensure_table_budgeted(&l2[ix.l2], budget) orelse return false;
     clean_dcache_range(@intFromPtr(&l2[ix.l2]), 8);
     if (kernel_live_leaf(l3[ix.l3], va)) return false;
     const normal = (pa & ~@as(u64, 0xfff)) | attr_bits(.normal, true);
@@ -997,14 +1076,15 @@ pub fn map_user_cow_page(root_phys: u64, va: u64, pa: u64) bool {
     if (root_phys == 0 or va >= user_va_limit or (va & (page_size - 1)) != 0 or (pa & (page_size - 1)) != 0) return false;
     const root: *align(4096) [512]u64 = @ptrFromInt(root_phys);
     const ix = indices(va);
-    const l1 = ensure_table(&root[ix.l0]) orelse return false;
+    const budget = budget_index(root_phys);
+    const l1 = ensure_table_budgeted(&root[ix.l0], budget) orelse return false;
     clean_dcache_range(@intFromPtr(&root[ix.l0]), 8);
-    const l2 = ensure_table(&l1[ix.l1]) orelse return false;
+    const l2 = ensure_table_budgeted(&l1[ix.l1], budget) orelse return false;
     clean_dcache_range(@intFromPtr(&l1[ix.l1]), 8);
     if (l2[ix.l2] != 0 and (l2[ix.l2] & 3) == 1) {
-        if (!split_block(&l2[ix.l2])) return false;
+        if (!split_block_budgeted(&l2[ix.l2], budget)) return false;
     }
-    const l3 = ensure_table(&l2[ix.l2]) orelse return false;
+    const l3 = ensure_table_budgeted(&l2[ix.l2], budget) orelse return false;
     clean_dcache_range(@intFromPtr(&l2[ix.l2]), 8);
     if (kernel_live_leaf(l3[ix.l3], va)) return false;
     const normal = (pa & ~@as(u64, 0xfff)) | attr_bits(.normal, true);
@@ -1140,7 +1220,7 @@ test "mmu: #2430 — a block-split clone returns its scratch table to the carve-
     try std.testing.expect(map_block(fixture_stack_va & ~@as(u64, block_size - 1), .device));
     const baseline = tables_used();
     var i: usize = 0;
-    while (i < 8) : (i += 1) {
+    while (i < 24) : (i += 1) {
         const root = build_user_root(userspace.text_va, 0x1000, 64, fixture_stack_va, 0x2000, 8192).?;
         try std.testing.expect(free_table_tree(root) > 0);
     }
@@ -1624,6 +1704,69 @@ test "mmu: map_user_page and unmap_user_page dynamic lifecycle" {
     const unmapped_pa = unmap_user_page(root, test_va).?;
     try std.testing.expectEqual(test_pa, unmapped_pa);
     try std.testing.expect(leaf_ptr.* == 0);
+}
+
+test "mmu: memory-ceiling table budget bounds sparse demand placement" {
+    reset();
+    const root = build_user_root(userspace.text_va, 0x1000, 64, userspace.stack_va, 0x2000, 8192).?;
+    const budget: u64 = 17; // the ADR 0042 price for mem.pages=384: 1 packed leaf + 16 placement margin
+    arm_table_budget(root, budget);
+
+    // The review probe's shape: one touched page per 2 MiB slot from the
+    // 256 MiB mmap base. Exactly the charged seventeen fresh leaf tables may
+    // materialize; the eighteenth sparse slot refuses instead of escaping admission.
+    const base: u64 = 0x1000_0000;
+    var mapped: usize = 0;
+    var i: u64 = 0;
+    while (i < 24) : (i += 1) {
+        if (map_user_page(root, base + i * block_size, 0x5000_0000 + i * page_size, true, false)) mapped += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 17), mapped);
+    try std.testing.expectEqual(@as(usize, 17), table_budget_usage(root).?);
+    try std.testing.expect(table_budget_refusal(root));
+
+    // Budget exhaustion does not retroactively forbid dense reuse of a leaf
+    // table the process already owns: another page in the first 2 MiB slot
+    // needs no new table and still maps.
+    try std.testing.expect(map_user_page(root, base + page_size, 0x5000_f000, true, false));
+    try std.testing.expectEqual(@as(usize, 17), table_budget_usage(root).?);
+}
+
+test "mmu: memory-ceiling table budget charges high intermediate tables" {
+    reset();
+    const root = build_user_root(userspace.text_va, 0x1000, 64, userspace.stack_va, 0x2000, 8192).?;
+    arm_table_budget(root, 3);
+
+    // The fixed high descriptor band needs a fresh L2 intermediate plus its
+    // L3 leaf under the root's existing low L1 table. Both levels consume the
+    // same budget; charging only leaves would miss exactly the sparse high
+    // placement amplification named in review.
+    const high_scratch: u64 = 0x0000_0002_8000_0000; // 10 GiB
+    try std.testing.expect(map_user_page(root, high_scratch, 0x5000_0000, true, false));
+    try std.testing.expectEqual(@as(usize, 2), table_budget_usage(root).?);
+    try std.testing.expect(!table_budget_refusal(root));
+
+    // Crossing into another L0 slot needs L1+L2+L3. With one unit left, the
+    // mapping refuses after the persistent L1 allocation; that partial table
+    // is real memory consumption and remains charged.
+    const other_l0: u64 = 0x0000_0080_0000_0000; // 512 GiB
+    try std.testing.expect(!map_user_page(root, other_l0, 0x5000_1000, true, false));
+    try std.testing.expectEqual(@as(usize, 3), table_budget_usage(root).?);
+    try std.testing.expect(table_budget_refusal(root));
+}
+
+test "mmu: contiguous demand placement uses only its packed leaf tables" {
+    reset();
+    const root = build_user_root(userspace.text_va, 0x1000, 64, userspace.stack_va, 0x2000, 8192).?;
+    arm_table_budget(root, 17);
+
+    const base: u64 = 0x1000_0000;
+    var i: u64 = 0;
+    while (i < 384) : (i += 1) {
+        try std.testing.expect(map_user_page(root, base + i * page_size, 0x6000_0000 + i * page_size, true, false));
+    }
+    try std.testing.expectEqual(@as(usize, 1), table_budget_usage(root).?);
+    try std.testing.expect(!table_budget_refusal(root));
 }
 
 test "mmu: map_user_cow_page and set_user_leaf_writable" {

@@ -22,6 +22,9 @@ vgate_setup_python <<'PY'          # python3 hook, $RUN_DIR env (repeatable,
 ...                                #   in order; nonzero exit is runner-error,
 ...                                #   except the blocked-prereq status below)
 PY
+vgate_lease PORT                   # lease fixed host loopback listener PORT
+                                   #   through tools/lib/port_guard.py before
+                                   #   any payload file or setup hook runs
 vgate_run TAG -- FLAGS...          # one boot; FLAGS pass through verbatim
                                    # to VMRunner after the harness-owned
                                    # --serial/--overlay-base/--vars and the
@@ -79,6 +82,23 @@ Result statuses and fleet verdicts:
 | 1 | `fail` | product evidence failed: an assert, client expectation, or disallowed runner status |
 | 2 | `runner-error` | the harness itself failed: spec-load refusal, guest-ELF/build provisioning, preflight, setup machinery, or an early harness exit |
 | 3 | `blocked-prereq` | the spec declared through `vgate_setup_python` that a host prerequisite is unavailable, so no product verdict exists |
+
+Host-language execution is deliberately outside spec-lint's positive lease
+boundary. `vgate_setup_python` and Python `vgate_assert` bodies are executable
+host Python, not declarative evidence: the lint always records
+`opaque-python-execution` for them, even when it also extracts additive exact
+listener rows from a tiny module-level literal shape. The exact extractor is
+only migration evidence; it never proves the Python safe, never follows child
+processes/imports/helpers, and never trusts callbacks such as `key=`, `type=`,
+`object_hook=`, or `re.sub` replacement functions. Positive clean evidence is
+therefore limited to direct literal vgate shell DSL/listener/lease forms.
+Bare shell assignments that mutate harness state are outside that DSL, scan as
+`opaque-shell-invocation`, and direct lexical `VGATE_*` assignments are refused
+by `vgate.sh` before the spec is sourced. Opaque fingerprints pin the unit's
+normalized text plus a conservative static input closure: constant-folded
+payload/repo paths (including `.format` and cwd-relative spellings), nested
+Python inputs, and import candidates resolved with per-script-directory
+precedence so stdlib shadowing edits cannot go stale silently.
 
 `vgate_setup_python` is the spec-visible blocked-prereq declaration point.
 When the missing object is a prerequisite rather than product evidence, the
@@ -210,8 +230,10 @@ Rules:
   `vgate-warm-smoke.spec`; #4008 amended `vgate_client` fan-in semantics,
   piloted in `live-console-tcp.spec`; #4113 added the verdict statuses and
   the setup-hook blocked-prereq declaration, piloted in
-  `tools/gate/test-gate-run.sh`. The serial kinds were deliberately
-  left alone, and no VZ CI enforcement was restored.
+  `tools/gate/test-gate-run.sh`; #4116 (M226d) added `vgate_lease` as the
+  declarative fixed-port lane lease, piloted in spec-lint fixtures. The
+  serial kinds were deliberately left alone, and no VZ CI enforcement was
+  restored.
 - Since M40 GF5 (issue #940) the spec dir is the class-B fleet's single
   source of truth: dropping a `*.spec` here registers it in `just gate`,
   `just gates`, `just verify-vz`, the `vz-gates.yml` CI shards, and the
