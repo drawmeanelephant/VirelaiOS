@@ -1695,7 +1695,7 @@ EOF_OBSERVE
 # terminal's output pump had a quiet window, so the kind-4 trigger never
 # keys on a marker emitted before the repaint caught up.
 vgate_file terminal-first-shot.txt <<'EOF_SHOT'
-timer probe 2000
+timer probe 5000
 EOF_SHOT
 
 # Type and restart in the boot terminal, click Desktop and then Apps,
@@ -1705,7 +1705,7 @@ vgate_run 23 -- \
     --script '$RUN_DIR/terminal-observe.txt' --script-after 'goterm: prompt' \
     --input-chords 's,o,u,r,c,e,space,/,h,o,s,t,/,Q,Z,X,Q,1,.,S,H,return,e,x,i,t,return' \
     --input-chords-after 'goterm: prompt' \
-    --snapshot-after 'goterm: done status=1' --snapshot-after 'timer probe ms=2000 late_us=' --snapshot-out '$RUN_DIR/terminal-first' \
+    --snapshot-after 'goterm: done status=1' --snapshot-after 'timer probe ms=5000 late_us=' --snapshot-out '$RUN_DIR/terminal-first' \
     --script2 '$RUN_DIR/terminal-first-shot.txt' \
     --script2-after 'goterm: done status=127' \
     --pointer-virtio '272,702,d;272,702,u;272,702,d;272,702,u;120,151,d;120,151,u' \

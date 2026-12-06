@@ -120,9 +120,15 @@ def check_desktop(path):
     selection_bgr = (0x60, 0x44, 0x2a)  # theme.Dark.Selection 0x2a4460
     button_bgr = (0x48, 0x37, 0x2d)     # theme.Dark.BtnIdle 0x2d3748
     chrome_bgr = (0x1c, 0x17, 0x11)     # theme.Dark.ChromeBg 0x11171c
+    desktop_bgr = (0x26, 0x20, 0x18)    # theme.Dark.Bg 0x182026
+    surface_bgr = (0x35, 0x2d, 0x22)    # theme.Dark.Surface 0x222d35
     rail_fills = count_pixels(raw, 0, 0, WIDTH, RAIL_H, selection_bgr)
     rail_fills += count_pixels(raw, 0, 0, WIDTH, RAIL_H, button_bgr)
     assert rail_fills > 1000, "desktop rail pixels are missing"
     bottom_plates = count_pixels(raw, 0, BOTTOM_CONTROLS_Y, WIDTH, HEIGHT, chrome_bgr)
     assert bottom_plates > 1000, "bottom control pixels are missing"
+    bottom_bg = count_pixels(raw, 0, BOTTOM_CONTROLS_Y, WIDTH, HEIGHT, desktop_bgr)
+    assert bottom_bg > 10000, "bottom chrome band was not repainted with the desktop background"
+    launcher_stale = count_pixels(raw, 0, BOTTOM_CONTROLS_Y, 264, HEIGHT, surface_bgr)
+    assert launcher_stale < 100, "dismissed launcher pixels remain in the bottom chrome band"
     print("desktop rail leaves terminal row 0 whole; last row clears the bottom controls")
