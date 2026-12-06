@@ -794,10 +794,14 @@ func (c *imapClient) selectBox(mbox string) (int, error) {
 		}
 		if star == "*" && asciiEqualFold(num, "OK") && len(toks) >= 3 {
 			text, _ := formStr(toks[2])
-			if strings.HasPrefix(text, "[UIDVALIDITY ") {
+			// RFC 3501 response-code atoms are protocol tokens: case-insensitive
+			// like every other atom, so a compliant lowercase [uidvalidity n]
+			// carries the same meaning.
+			const uvPrefix = "[UIDVALIDITY "
+			if len(text) > len(uvPrefix) && asciiEqualFold(text[:len(uvPrefix)], uvPrefix) {
 				end := strings.IndexByte(text, ']')
-				if end > len("[UIDVALIDITY ") {
-					if n, ok := parseUint(text[len("[UIDVALIDITY "):end]); ok && n > 0 {
+				if end > len(uvPrefix) {
+					if n, ok := parseUint(text[len(uvPrefix):end]); ok && n > 0 {
 						c.uidValidity = int(n)
 					}
 				}

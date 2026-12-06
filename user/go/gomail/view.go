@@ -84,7 +84,7 @@ type mailView struct {
 	sendFn    func(cfg Config, o options) error
 	moveFn    func(cfg Config, h cachedHdr, dest string) error
 	deleteFn  func(cfg Config, h cachedHdr, expunge, confirm bool) error
-	prefillFn func(cfg Config, mbox string, seq int, verb string) (actionPrefill, error)
+	prefillFn func(cfg Config, h cachedHdr, verb string) (actionPrefill, error)
 }
 
 func (v *mailView) curBox() string {
@@ -469,7 +469,7 @@ func (v *mailView) actionPrefill(verb string) {
 	}
 	last := ""
 	sayTap = func(s string) { last = s }
-	p, err := v.prefillFn(v.cfg, v.curBox(), h.seq, verb)
+	p, err := v.prefillFn(v.cfg, h, verb)
 	sayTap = nil
 	if err != nil {
 		s := err.Error()

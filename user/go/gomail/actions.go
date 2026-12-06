@@ -261,14 +261,25 @@ func prepareMutation(cfg Config, mbox string, seq int) (*imapClient, map[string]
 
 func refuseStaleMessage() error { return mailError{"gomail: refuse stale message"} }
 
-func validateMutationIdentity(c *imapClient, h cachedHdr) error {
+// revalidateIdentity proves the cached row still names a live message:
+// UIDVALIDITY generation matches and the UID still resolves. The returned
+// envelope carries the message's CURRENT sequence number, which the prefill
+// composer needs because renumbering never changes the UID but always
+// changes the seq a body fetch must ask for.
+func revalidateIdentity(c *imapClient, h cachedHdr) (Header, error) {
 	if c.uidValidity == 0 || c.uidValidity != h.uidv {
-		return refuseStaleMessage()
+		return Header{}, refuseStaleMessage()
 	}
-	if _, err := c.envelopeForUID(h.uid); err != nil {
-		return refuseStaleMessage()
+	eh, err := c.envelopeForUID(h.uid)
+	if err != nil {
+		return Header{}, refuseStaleMessage()
 	}
-	return nil
+	return eh, nil
+}
+
+func validateMutationIdentity(c *imapClient, h cachedHdr) error {
+	_, err := revalidateIdentity(c, h)
+	return err
 }
 
 // prepareMutationIdentity revalidates the cached message identity the window
@@ -282,7 +293,7 @@ func prepareMutationIdentity(cfg Config, h cachedHdr) (*imapClient, map[string]b
 	if h.uid <= 0 || h.uidv <= 0 {
 		return nil, nil, 0, mailError{"gomail: refuse message identity"}
 	}
-	c, err := dialIMAP(cfg)
+	c, err := imapDial(cfg)
 	if err != nil {
 		return nil, nil, 0, err
 	}
@@ -790,32 +801,64 @@ type actionPrefill struct {
 }
 
 // prefillAction composes a reply/reply-all/forward seed from the wire-proven
-// message without submitting anything. Every refusal is the same named
-// refusal the CLI action would produce before SMTP.
-func prefillAction(cfg Config, mbox string, seq int, verb string) (actionPrefill, error) {
+// message without submitting anything. The window acts on the DISPLAYED
+// message, so the cached row's UID/UIDVALIDITY identity is revalidated before
+// any composition — renumbering between the fetch and the keypress can never
+// silently retarget the reply onto a replacement message. Every refusal is
+// the same named refusal the CLI action would produce before SMTP.
+func prefillAction(cfg Config, h cachedHdr, verb string) (actionPrefill, error) {
 	var out actionPrefill
-	h, mime, data, err := fetchWireComposition(cfg, mbox, seq)
+	switch verb {
+	case "reply", "reply-all", "forward":
+	default:
+		return out, protoErr("refuse prefill ", verb)
+	}
+	if !mailboxNameOK(h.box) {
+		return out, refuseBadMailbox(h.box)
+	}
+	if h.uid <= 0 || h.uidv <= 0 {
+		return out, mailError{"gomail: refuse message identity"}
+	}
+	c, err := imapDial(cfg)
 	if err != nil {
 		return out, err
 	}
-	extra, err := threadingHeaders(h, "reply")
+	defer c.logout()
+	exists, err := c.selectBox(h.box)
+	if err != nil {
+		return out, err
+	}
+	say("gomail: select " + h.box + " exists=" + itoa(int64(exists)))
+	eh, err := revalidateIdentity(c, h)
+	if err != nil {
+		return out, err
+	}
+	// eh.Seq is the revalidated UID's position NOW: the body fetch asks for
+	// the same message the user was reading, wherever renumbering put it.
+	_, body, data, err := fetchReadable(c, eh.Seq)
+	if err != nil {
+		return out, err
+	}
+	if body == nil {
+		return out, protoErr("refuse ", itoa(int64(eh.Seq))+" no readable text")
+	}
+	mime := body.mimeType()
+	extra, err := threadingHeaders(eh, "reply")
 	if err != nil {
 		return out, err
 	}
 	out.extra = extra
 	switch verb {
 	case "reply", "reply-all":
-		out.to = replyRecipients(h, verb == "reply-all", cfg.fromAddr())
+		out.to = replyRecipients(eh, verb == "reply-all", cfg.fromAddr())
 		if len(out.to) == 0 {
 			return out, protoErr("refuse reply ", "no-recipient")
 		}
-		out.subject = subjectWithPrefix("Re:", h.Subject)
-		out.quote = composeReplyBody("", h, mime, data)
+		out.subject = subjectWithPrefix("Re:", eh.Subject)
+		out.quote = composeReplyBody("", eh, mime, data)
 	case "forward":
-		out.subject = subjectWithPrefix("Fwd:", h.Subject)
-		out.quote = composeForwardBody("", h, mime, data)
-	default:
-		return out, protoErr("refuse prefill ", verb)
+		out.subject = subjectWithPrefix("Fwd:", eh.Subject)
+		out.quote = composeForwardBody("", eh, mime, data)
 	}
 	return out, nil
 }

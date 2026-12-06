@@ -224,9 +224,9 @@ func TestViewReplyPrefillDraftRestartAndSend(t *testing.T) {
 	f := swapCache(t)
 	seedViewCache(f)
 	v := newTestView(Config{Host: "10.0.0.2", User: "me@fixture.local"})
-	v.prefillFn = func(cfg Config, mbox string, seq int, verb string) (actionPrefill, error) {
-		if mbox != "Lists" || seq != 7 || verb != "reply" {
-			t.Fatalf("prefill target %q %d %q", mbox, seq, verb)
+	v.prefillFn = func(cfg Config, h cachedHdr, verb string) (actionPrefill, error) {
+		if h.box != "Lists" || h.seq != 7 || h.uid != 7 || h.uidv != 7 || verb != "reply" {
+			t.Fatalf("prefill target %+v %q", h, verb)
 		}
 		return actionPrefill{
 			to: []string{"dana@fixture.local"}, subject: "Re: weekly digest",
@@ -317,7 +317,7 @@ func TestViewActionKeysAndMovePrompt(t *testing.T) {
 		seedViewCache(f)
 		v := newTestView(Config{Host: "10.0.0.2"})
 		verb := ""
-		v.prefillFn = func(cfg Config, mbox string, seq int, got string) (actionPrefill, error) {
+		v.prefillFn = func(cfg Config, h cachedHdr, got string) (actionPrefill, error) {
 			verb = got
 			return actionPrefill{to: []string{"a@fixture.local"}, subject: "Re: x"}, nil
 		}

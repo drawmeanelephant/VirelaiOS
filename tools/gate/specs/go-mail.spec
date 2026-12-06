@@ -1834,7 +1834,7 @@ log = open(os.path.join(os.environ["RUN_DIR"], "maild-26993.log")).read()
 need = [
     "c21 tls ok", 'c21 rx a3 SELECT "Sent"',
     "c22 tls ok", 'c22 rx a3 SELECT "Sent"', "c22 rx a5 FETCH 1 (BODYSTRUCTURE)",
-    "c23 tls ok", 'c23 rx a2 SELECT "Sent"', "c23 rx a3 FETCH 1:1 (UID ENVELOPE)",
+    "c23 tls ok", 'c23 rx a2 SELECT "Sent"', "c23 rx a3 UID FETCH 1 (UID ENVELOPE)",
     "c24 tls ok", 'c24 rx a2 SELECT "Sent"', "c24 rx a4 UID FETCH 1 (UID ENVELOPE)",
     'c24 rx a5 UID MOVE 1 "Trash"',
 ]
@@ -1872,7 +1872,7 @@ log = open(os.path.join(os.environ["RUN_DIR"], "maild-26993.log")).read()
 need = [
     "c26 tls ok", 'c26 rx a3 SELECT "Sent"',
     "c27 tls ok", 'c27 rx a3 SELECT "Sent"', "c27 rx a5 FETCH 1 (BODYSTRUCTURE)",
-    "c28 tls ok", 'c28 rx a2 SELECT "Sent"', "c28 rx a3 FETCH 1:1 (UID ENVELOPE)",
+    "c28 tls ok", 'c28 rx a2 SELECT "Sent"', "c28 rx a3 UID FETCH 2 (UID ENVELOPE)",
     "c29 tls ok", 'c29 rx a2 SELECT "Sent"', "c29 rx a4 UID FETCH 2 (UID ENVELOPE)",
     'c29 rx a5 UID MOVE 2 "Trash"',
 ]
@@ -1910,7 +1910,7 @@ log = open(os.path.join(os.environ["RUN_DIR"], "maild-26993.log")).read()
 need = [
     "c31 tls ok", 'c31 rx a3 SELECT "Sent"',
     "c32 tls ok", 'c32 rx a3 SELECT "Sent"', "c32 rx a5 FETCH 1 (BODYSTRUCTURE)",
-    "c33 tls ok", 'c33 rx a2 SELECT "Sent"', "c33 rx a3 FETCH 1:1 (UID ENVELOPE)",
+    "c33 tls ok", 'c33 rx a2 SELECT "Sent"', "c33 rx a3 UID FETCH 3 (UID ENVELOPE)",
     "c34 tls ok", 'c34 rx a2 SELECT "Sent"', "c34 rx a4 UID FETCH 3 (UID ENVELOPE)",
     'c34 rx a5 UID MOVE 3 "Trash"',
 ]

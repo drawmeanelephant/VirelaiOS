@@ -581,6 +581,10 @@ func main() {
 	vi.Exit(exitOK)
 }
 
+// imapDial is the one dial seam the host tests swap; production always
+// wires dialIMAP itself.
+var imapDial = dialIMAP
+
 // dialIMAP connects + greets + logs in, emitting the dial markers.
 // The 'gomail: dial' marker reports a REAL socket — it prints only
 // after the dial lands, so the consent refusal never claims a dial.
