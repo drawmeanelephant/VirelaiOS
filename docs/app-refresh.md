@@ -81,7 +81,7 @@ at all, and `--stale` sorts those rows first.
 | Recorder | GOREC.ELF |  #3178 | 2026-10-22 | extract user/go/pcm (with GOSOUND) |
 | Snapshots | GOSNAP.ELF |  #3308 | 2026-10-24 | appver 1 envelope — selection + field round-trip on the windowed face |
 | Assistant | GOASSIST.ELF |  #3145 | 2026-10-22 | romaji→kana composition in a text field |
-| Sheet | GOSHEET.ELF |  #2915 | 2026-10-21 | v2 — fill series, 32-step undo, column formats, blob v2 |
+| Sheet | GOSHEET.ELF | #4104 | 2026-12-06 | native workbook save/load with exact raw formulas; ver 1.1.0 |
 | Reader | GOREADER.ELF | #4106 | 2026-12-04 | Unicode extraction and copy from uniXXXX Type 3 glyph names |
 | Clock | GOCLOCK.ELF |  #3254 | 2026-10-23 | editable events — ical write-back |
 | Mines | GOMINE.ELF |  #2918 | 2026-10-21 | GOMINE best times (with GOSOL undo + stats) |

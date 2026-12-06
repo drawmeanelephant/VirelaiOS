@@ -60,11 +60,11 @@
 # explicit projection chords (ctrl-i import, ctrl-e export); ctrl-s/ctrl-o
 # now mean the ADR 0063 workbook document.
 #   run 10  enter A1=2, B1==a1+a1, C1==b1+a1, ctrl-s saves RT.SHEET; the
-#           host assert verifies magic, version, CRC, and formula source in
-#           the container bytes.
-#   run 11  a fresh boot opens RT.SHEET through ctrl-o; the load receipt
-#           names the exact raw formulas and the pixel probe decodes the
-#           recalculated values B1=4, C1=6.
+#           host share assertions find both raw formula strings in the
+#           published container bytes.
+#   run 11  a fresh boot opens RT.SHEET through ctrl-o; the serial load
+#           receipt names the exact raw formulas and their recalculated
+#           values B1=4, C1=6.
 #   run 12  a fresh boot starts on RT.SHEET, ctrl-o BAD.SHEET is refused as
 #           bad_magic, and editing A1 still recalculates the loaded
 #           cross-cell formulas — the corrupt file did not half-replace the
@@ -972,17 +972,17 @@ vgate_assert 10 serial-contains 'rx-gosheet-10'
 vgate_assert 10 serial-absent '[EXC] parking:'
 vgate_assert 10 serial-absent 'exited status=139'
 
-# The raw formula source is independently visible in the share artifact.
-# Run 11's successful container open is the magic/version/CRC proof: a file
-# with those bytes but a bad frame would be refused before any formula loads.
+# The raw formula source is independently visible in the share artifact;
+# these two assertions are byte searches, not a host-side container decode.
+# Run 11's successful open is the behavioral evidence that the container
+# passed the decoder's magic/version/CRC checks before any formula loaded.
 vgate_assert 10 share-contains 'RT.SHEET' '=a1+a1'
 vgate_assert 10 share-contains 'RT.SHEET' '=b1+a1'
 
 # --- run 11: relaunch, open, same raw formulas + recalculated values -------
 # A fresh boot leaves the sheet clean, so ctrl-o reaches the picker directly.
-# The formula receipt is exact raw source in row-major order; the snapshot is
-# user-visible evidence that load recalculated those formulas rather than
-# displaying serialized values.
+# The serial formula receipt is exact raw source in row-major order paired
+# with the values recalculated after load; this leg has no pixel oracle.
 vgate_file script-11.txt <<'EOF'
 exec GOSHEET.ELF
 EOF
