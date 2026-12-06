@@ -729,8 +729,8 @@ func TestPrefillComposesRevalidatedUIDAtCurrentSeq(t *testing.T) {
 		"((\"Gate\" NIL \"gate\" \"fixture.local\")) NIL NIL NIL " +
 		"\"<m1@fixture>\""
 	tail := "* 2 FETCH (UID 101 ENVELOPE (" + env + "))\r\na2 OK Fetch completed\r\n" +
-		"* 2 FETCH (BODYSTRUCTURE (\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" " + itoa(int64(len(body))) + " 1))\r\na3 OK Fetch completed\r\n" +
-		"* 2 FETCH (BODY[TEXT] {" + itoa(int64(len(body))) + "}\r\n" + body + ")\r\na4 OK Fetch completed\r\n"
+		"* 2 FETCH (UID 101 BODYSTRUCTURE (\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" " + itoa(int64(len(body))) + " 1))\r\na3 OK Fetch completed\r\n" +
+		"* 2 FETCH (UID 101 BODY[TEXT] {" + itoa(int64(len(body))) + "}\r\n" + body + ")\r\na4 OK Fetch completed\r\n"
 	c, fc := newScriptedIMAP(prefillScript("* OK [UIDVALIDITY 7] UIDs valid", tail))
 	swapIMAPDial(t, c)
 	row := cachedHdr{box: "INBOX", seq: 1, uid: 101, uidv: 7}
@@ -747,14 +747,42 @@ func TestPrefillComposesRevalidatedUIDAtCurrentSeq(t *testing.T) {
 	w := allWrites(fc)
 	for _, want := range []string{
 		"a2 UID FETCH 101 (UID ENVELOPE)\r\n",
-		"a3 FETCH 2 (BODYSTRUCTURE)\r\n",
-		"a4 FETCH 2 (BODY[TEXT])\r\n",
+		"a3 UID FETCH 101 (UID BODYSTRUCTURE)\r\n",
+		"a4 UID FETCH 101 (UID BODY[TEXT])\r\n",
 	} {
 		if !strings.Contains(w, want) {
 			t.Fatalf("prefill wire missing %q in %q", want, w)
 		}
 	}
-	if strings.Contains(w, "FETCH 1 ") || strings.Contains(w, "FETCH 1:") {
-		t.Fatalf("prefill touched the stale cached seq: %q", w)
+	// After the SELECT no sequence-addressed command may appear at all:
+	// renumbering cannot retarget a fetch the sequence number never names.
+	rest := strings.SplitN(w, "a2 UID FETCH", 2)
+	if len(rest) == 2 {
+		for _, line := range strings.Split(rest[1], "\r\n") {
+			if strings.HasPrefix(line, "a") && strings.Contains(line, " FETCH ") &&
+				!strings.HasPrefix(line[strings.IndexByte(line, ' ')+1:], "UID FETCH") {
+				t.Fatalf("sequence-addressed fetch after the probe: %q in %q", line, w)
+			}
+		}
+	}
+}
+
+func TestPrefillRefusesStaleWhenUIDDiesAfterProbe(t *testing.T) {
+	// The race shape: the identity probe succeeds, then a concurrent expunge
+	// removes the message before the body structure fetch. The UID-addressed
+	// command comes back empty and the whole composition refuses stale —
+	// it can never quote whichever replacement slid into the renumbered seq.
+	env := "\"Wed\" \"gate hello\" ((\"Alice\" NIL \"alice\" \"fixture.local\")) NIL NIL NIL NIL NIL NIL \"<m1@fixture>\""
+	tail := "* 2 FETCH (UID 101 ENVELOPE (" + env + "))\r\na2 OK Fetch completed\r\n" +
+		"a3 OK Fetch completed\r\n" // empty: UID 101 gone by the structure fetch
+	c, fc := newScriptedIMAP(prefillScript("* OK [UIDVALIDITY 7] UIDs valid", tail))
+	swapIMAPDial(t, c)
+	row := cachedHdr{box: "INBOX", seq: 1, uid: 101, uidv: 7}
+	_, err := prefillAction(Config{}, row, "reply")
+	if err == nil || err.Error() != "gomail: refuse stale message" {
+		t.Fatalf("post-probe death err=%v", err)
+	}
+	if w := allWrites(fc); strings.Contains(w, "BODY[") {
+		t.Fatalf("section fetch continued after the uid died: %q", w)
 	}
 }

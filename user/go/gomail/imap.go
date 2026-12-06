@@ -26,6 +26,13 @@ type mailError struct{ s string }
 
 func (e mailError) Error() string { return e.s }
 
+// errNoUID is the identity-addressed fetch miss: the UID the caller proved
+// moments ago no longer resolves, which the action layer translates into
+// the stale refusal rather than a bare protocol error.
+type errNoUID struct{ uid int }
+
+func (e errNoUID) Error() string { return "gomail: imap no uid " + itoa(int64(e.uid)) }
+
 func protoErr(format string, a string) error {
 	return mailError{"gomail: " + format + a}
 }
@@ -998,7 +1005,7 @@ func (c *imapClient) envelopeForUID(uid int) (Header, error) {
 			return h, nil
 		}
 	}
-	return Header{}, protoErr("imap no uid ", itoa(int64(uid)))
+	return Header{}, errNoUID{uid}
 }
 
 // structure FETCHes one message's BODYSTRUCTURE into a partInfo tree.
@@ -1050,6 +1057,83 @@ func (c *imapClient) section(seq int, part string) ([]byte, error) {
 		return nil, protoErr("imap empty body for ", itoa(int64(seq)))
 	}
 	return nil, protoErr("imap no body for ", itoa(int64(seq)))
+}
+
+// fetchUIDItems issues UID FETCH <uid> (UID <items>) and returns only the
+// untagged rows whose UID item proves they answer for THAT identity — a row
+// without the matching UID is not evidence either way.
+func (c *imapClient) fetchUIDItems(uid int, items string) ([]form, error) {
+	unt, err := c.commandOK("fetch", "UID FETCH "+itoa(int64(uid))+" (UID "+items+")")
+	if err != nil {
+		return nil, err
+	}
+	var out []form
+	for _, r := range unt {
+		toks, _ := r.([]form)
+		_, pairs, ok := fetchPairs(toks)
+		if !ok {
+			continue
+		}
+		uids, ok := formStr(pairs["UID"])
+		u, yes := parseUint(uids)
+		if !ok || !yes || int(u) != uid {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+// structureUID is structure's identity-addressed form: renumbering between
+// the probe and this command cannot retarget it — the fetch either answers
+// for the proven UID or the UID is gone, which errNoUID names.
+func (c *imapClient) structureUID(uid int) (*partInfo, error) {
+	rows, err := c.fetchUIDItems(uid, "BODYSTRUCTURE")
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		toks, _ := r.([]form)
+		_, pairs, ok := fetchPairs(toks)
+		if !ok {
+			continue
+		}
+		bs, ok := formList(pairs["BODYSTRUCTURE"])
+		if !ok {
+			return nil, protoErr("imap bodystructure not a list", "")
+		}
+		return walkPart(bs, ""), nil
+	}
+	return nil, errNoUID{uid}
+}
+
+// sectionUID is section's identity-addressed form under the same proof.
+func (c *imapClient) sectionUID(uid int, part string) ([]byte, error) {
+	key := "BODY[" + part + "]"
+	rows, err := c.fetchUIDItems(uid, key)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		toks, _ := r.([]form)
+		_, pairs, ok := fetchPairs(toks)
+		if !ok {
+			continue
+		}
+		if s, ok := formStr(pairs[key]); ok {
+			return []byte(s), nil
+		}
+		// Some servers answer BODY[TEXT] for BODY[1] on single parts.
+		for k, v := range pairs {
+			if strings.HasPrefix(k, "BODY[") {
+				if s, ok := formStr(v); ok {
+					return []byte(s), nil
+				}
+			}
+		}
+		return nil, protoErr("imap empty body for ", itoa(int64(uid)))
+	}
+	return nil, errNoUID{uid}
 }
 
 // logout sends LOGOUT and drains the BYE; a dead peer is fine.

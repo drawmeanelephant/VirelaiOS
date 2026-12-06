@@ -833,10 +833,15 @@ func prefillAction(cfg Config, h cachedHdr, verb string) (actionPrefill, error) 
 	if err != nil {
 		return out, err
 	}
-	// eh.Seq is the revalidated UID's position NOW: the body fetch asks for
-	// the same message the user was reading, wherever renumbering put it.
-	_, body, data, err := fetchReadable(c, eh.Seq)
+	// The body fetch stays UID-addressed end-to-end: a concurrent expunge
+	// after the probe can only fail the fetch — never quote a replacement
+	// occupant of the renumbered seq, and never mix two occupants' halves.
+	// eh's envelope/threading and the quoted body are the same identity.
+	_, body, data, err := fetchReadableUID(c, h.uid)
 	if err != nil {
+		if _, gone := err.(errNoUID); gone {
+			return out, refuseStaleMessage()
+		}
 		return out, err
 	}
 	if body == nil {

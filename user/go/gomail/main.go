@@ -652,6 +652,35 @@ func fetchHeaders(c *imapClient, mbox string, max int) ([]Header, int, error) {
 	return hdrs, exists, err
 }
 
+// fetchReadableUID is fetchReadable's identity-addressed form for the
+// window's composition path: both wire commands carry the proven UID, so a
+// concurrent expunge can only make the fetch fail — never mix one message's
+// envelope with a replacement's structure or two occupants' halves.
+func fetchReadableUID(c *imapClient, uid int) (*partInfo, *partInfo, []byte, error) {
+	root, err := c.structureUID(uid)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	body := pickBody(root)
+	if body == nil {
+		return root, nil, nil, nil
+	}
+	data, err := c.sectionUID(uid, body.section())
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if body.encoding == "base64" || body.encoding == "quoted-printable" {
+		decoded, why := decodeTransfer(body.encoding, data, bodyByteMax)
+		if why != "" {
+			return nil, nil, nil, protoErr("refuse ", itoa(int64(uid))+" body "+why)
+		}
+		data = decoded
+	} else if len(data) > bodyByteMax {
+		data = data[:bodyByteMax]
+	}
+	return root, body, data, nil
+}
+
 // printHdrs emits the envelope rows.
 func printHdrs(hdrs []Header) {
 	for _, h := range hdrs {

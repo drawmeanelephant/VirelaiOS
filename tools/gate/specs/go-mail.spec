@@ -509,11 +509,17 @@ def imap_serve(conn, idx):
                         prefix = "UID %d " % m.get("uid", seq)
                     send(conn, "* %d FETCH (%sENVELOPE (%s))" % (seq, prefix, m["env"]))
                 elif "BODYSTRUCTURE" in items:
-                    send(conn, "* %d FETCH (BODYSTRUCTURE %s)" % (seq, m["bs"]))
+                    prefix = ""
+                    if "UID" in items:
+                        prefix = "UID %d " % m.get("uid", seq)
+                    send(conn, "* %d FETCH (%sBODYSTRUCTURE %s)" % (seq, prefix, m["bs"]))
                 elif "BODY[" in items:
                     section = items.split("BODY[", 1)[1].split("]", 1)[0]
                     payload = m["parts"].get(section, b"")
-                    sendlit(conn, seq, items.strip("()"), payload)
+                    key = "BODY[" + section + "]"
+                    if "UID" in items:
+                        key = "UID %d " % m.get("uid", seq) + key
+                    sendlit(conn, seq, key, payload)
             send(conn, tag + " OK Fetch completed")
         elif verb == "STORE":
             spec, _, opflags = rest.partition(" ")
@@ -1834,7 +1840,7 @@ log = open(os.path.join(os.environ["RUN_DIR"], "maild-26993.log")).read()
 need = [
     "c21 tls ok", 'c21 rx a3 SELECT "Sent"',
     "c22 tls ok", 'c22 rx a3 SELECT "Sent"', "c22 rx a5 FETCH 1 (BODYSTRUCTURE)",
-    "c23 tls ok", 'c23 rx a2 SELECT "Sent"', "c23 rx a3 UID FETCH 1 (UID ENVELOPE)",
+    "c23 tls ok", 'c23 rx a2 SELECT "Sent"', "c23 rx a3 UID FETCH 1 (UID ENVELOPE)", "c23 rx a4 UID FETCH 1 (UID BODYSTRUCTURE)",
     "c24 tls ok", 'c24 rx a2 SELECT "Sent"', "c24 rx a4 UID FETCH 1 (UID ENVELOPE)",
     'c24 rx a5 UID MOVE 1 "Trash"',
 ]
@@ -1872,7 +1878,7 @@ log = open(os.path.join(os.environ["RUN_DIR"], "maild-26993.log")).read()
 need = [
     "c26 tls ok", 'c26 rx a3 SELECT "Sent"',
     "c27 tls ok", 'c27 rx a3 SELECT "Sent"', "c27 rx a5 FETCH 1 (BODYSTRUCTURE)",
-    "c28 tls ok", 'c28 rx a2 SELECT "Sent"', "c28 rx a3 UID FETCH 2 (UID ENVELOPE)",
+    "c28 tls ok", 'c28 rx a2 SELECT "Sent"', "c28 rx a3 UID FETCH 2 (UID ENVELOPE)", "c28 rx a4 UID FETCH 2 (UID BODYSTRUCTURE)",
     "c29 tls ok", 'c29 rx a2 SELECT "Sent"', "c29 rx a4 UID FETCH 2 (UID ENVELOPE)",
     'c29 rx a5 UID MOVE 2 "Trash"',
 ]
@@ -1910,7 +1916,7 @@ log = open(os.path.join(os.environ["RUN_DIR"], "maild-26993.log")).read()
 need = [
     "c31 tls ok", 'c31 rx a3 SELECT "Sent"',
     "c32 tls ok", 'c32 rx a3 SELECT "Sent"', "c32 rx a5 FETCH 1 (BODYSTRUCTURE)",
-    "c33 tls ok", 'c33 rx a2 SELECT "Sent"', "c33 rx a3 UID FETCH 3 (UID ENVELOPE)",
+    "c33 tls ok", 'c33 rx a2 SELECT "Sent"', "c33 rx a3 UID FETCH 3 (UID ENVELOPE)", "c33 rx a4 UID FETCH 3 (UID BODYSTRUCTURE)",
     "c34 tls ok", 'c34 rx a2 SELECT "Sent"', "c34 rx a4 UID FETCH 3 (UID ENVELOPE)",
     'c34 rx a5 UID MOVE 3 "Trash"',
 ]
