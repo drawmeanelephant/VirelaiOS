@@ -788,9 +788,10 @@ vgate_assert 08 serial-contains 'rx-gosheet-08'
 vgate_assert 08 serial-absent '[EXC] parking:'
 vgate_assert 08 serial-absent 'exited status=139'
 
-# Under the seat the pane is the full scanout (window origin 0,0), so the
-# glyph-zone origins are the canvas coords verbatim: x=11+64c, y=104+20r
-# (the same table plate at {8,76,...} as run 01, minus the 64,48 offset).
+# Under the seat the pane starts below the 22px rail (hostTab geometry),
+# so the glyph-zone origins are the canvas coords plus that rail offset:
+# x=11+64c, y=126+20r — run 01's plate minus the 64,48 window offset, then
+# plus the rail the full-scanout snapshot honestly includes.
 vgate_assert 08 snapshot 'snap-08-*.raw' <<'PY'
 import re, sys
 
@@ -812,7 +813,7 @@ if len(font) != 95:
     sys.exit("font table parse found %d glyphs, want 95" % len(font))
 
 def decode_cell(row, col, limit=8):
-    x0, gy = 11 + 64 * col, 104 + 20 * row
+    x0, gy = 11 + 64 * col, 126 + 20 * row
     bg = px(x0 + 29, gy - 2)
     out = []
     for i in range(limit):
@@ -903,7 +904,7 @@ if len(font) != 95:
     sys.exit("font table parse found %d glyphs, want 95" % len(font))
 
 def decode_cell(row, col, limit=8):
-    x0, gy = 11 + 64 * col, 104 + 20 * row
+    x0, gy = 11 + 64 * col, 126 + 20 * row
     bg = px(x0 + 29, gy - 2)
     out = []
     for i in range(limit):

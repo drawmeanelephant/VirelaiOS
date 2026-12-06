@@ -3,7 +3,7 @@
 // column formats. Layout inside the window's canvas:
 //
 //	+----------------------------------------------------------+
-//	| Edit  Format                  the M137b menu bar         |  y 20..44
+//	| Edit  Format  File            the M137b menu bar         |  y 20..44
 //	| [A1]  [edit line — the focused cell's raw text]          |  y 48..72
 //	| +------------------------------------------------------+ |
 //	| | A  B  C ...        header (col letters)              | |
@@ -31,7 +31,9 @@
 // ctrl-i imports it and ctrl-e exports the used box's display values,
 // never the raw formulas.
 //
-// The M152a surface: Edit ▸ Fill down/right/series fills the selection
+// The M152a surface kept its original Edit/Format positions when M224b
+// added File after them: additive document UI must not move the existing
+// menu muscle memory. Edit ▸ Fill down/right/series fills the selection
 // (numbers continue as a series, anything else copies; formulas shift
 // their relative references); Format ▸ General/Integer/Fixed 2/Percent
 // sets the display format of every column the selection spans — display
