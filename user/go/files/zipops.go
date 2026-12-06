@@ -17,13 +17,17 @@ import (
 )
 
 const (
-	zipKindAbsent = 0
-	zipKindFile   = 1
-	zipKindDir    = 2
-	zipKindOther  = 3
+	zipKindAbsent  = 0
+	zipKindFile    = 1
+	zipKindDir     = 2
+	zipKindSymlink = 3
+	zipKindOther   = 4
 
 	zipSlotFS      = 79
 	zipOpStat      = 0
+	zipOpDirOpen   = 4
+	zipOpDirPage   = 5
+	zipOpDirClose  = 6
 	zipOpPinOpen   = 7
 	zipOpPinChild  = 8
 	zipOpPinClose  = 9
@@ -42,10 +46,11 @@ type zipFsOps interface {
 	pinOpen(path string) (uint64, int64)
 	pinChild(pin uint64, name string) (uint64, int64)
 	pinClose(pin uint64)
-	pinMkdir(pin uint64, name string) int64
+	pinMkdir(pin uint64, name string) (uint64, int64)
 	pinCreate(pin uint64, name string) (int64, int64)
 	pinRemove(pin uint64, name string, dir bool) int64
 	pinRename(fromPin uint64, from string, toPin uint64, to string) int64
+	list(path string) ([]vi.DirItem, int64)
 	writeAll(fd int64, body []byte) int64
 	syncClose(fd int64) int64
 }
@@ -97,6 +102,8 @@ func (zipSlot79FS) stat(root, rel string) (int, int64) {
 		return zipKindFile, 0
 	case 1:
 		return zipKindDir, 0
+	case 2:
+		return zipKindSymlink, 0
 	default:
 		return zipKindOther, 0
 	}
@@ -124,12 +131,19 @@ func (zipSlot79FS) pinChild(pin uint64, name string) (uint64, int64) {
 func (zipSlot79FS) pinClose(pin uint64) {
 	_ = zipRawSvc6(zipSlotFS, zipOpPinClose, uintptr(pin), 0, 0, 0, 0)
 }
-func (zipSlot79FS) pinMkdir(pin uint64, name string) int64 {
-	return zipRawSvc6(zipSlotFS, zipOpMkdir, uintptr(pin), zipPtr(name), uintptr(len(name)), 0, 0)
+func (zipSlot79FS) pinMkdir(pin uint64, name string) (uint64, int64) {
+	rc := zipRawSvc6(zipSlotFS, zipOpMkdir, uintptr(pin), zipPtr(name), uintptr(len(name)), 0, 0)
+	if rc <= 0 {
+		return 0, rc
+	}
+	return uint64(rc), 0
 }
 func (zipSlot79FS) pinCreate(pin uint64, name string) (int64, int64) {
 	rc := zipRawSvc6(zipSlotFS, zipOpCreate, uintptr(pin), zipPtr(name), uintptr(len(name)), 0, 0)
-	return rc, rc
+	if rc < 0 {
+		return -1, rc
+	}
+	return rc, 0
 }
 func (zipSlot79FS) pinRemove(pin uint64, name string, dir bool) int64 {
 	kind := uintptr(0)
@@ -142,6 +156,64 @@ func (zipSlot79FS) pinRename(fromPin uint64, from string, toPin uint64, to strin
 	packed := uintptr(len(from)&0xffff) | uintptr(len(to)&0xffff)<<16
 	return zipRawSvc6(zipSlotFS, zipOpRename, uintptr(fromPin), zipPtr(from), uintptr(toPin), zipPtr(to), packed)
 }
+
+// list drains one slot-79 directory snapshot for either contained volume.
+// The page wire is a 16-byte header followed by sixteen 360-byte rows:
+// 256 name bytes, u16 length, six reserved bytes, then the 96-byte metadata
+// wire whose kind and size offsets are 4 and 24.
+func (zipSlot79FS) list(path string) ([]vi.DirItem, int64) {
+	root, rel, ok := zipSplitVolume(path)
+	if !ok {
+		return nil, -vi.ErrEINVAL
+	}
+	tok := zipRawSvc6(zipSlotFS, zipOpDirOpen, zipPtr(root), uintptr(len(root)), zipPtr(rel), uintptr(len(rel)), 0)
+	if tok <= 0 {
+		return nil, tok
+	}
+	const (
+		pageRows  = 16
+		rowBytes  = 360
+		pageBytes = 16 + pageRows*rowBytes
+	)
+	var page [pageBytes]byte
+	var out []vi.DirItem
+	offset := uint64(0)
+	for {
+		n := zipRawSvc6(zipSlotFS, zipOpDirPage, uintptr(tok), uintptr(offset), pageRows, uintptr(unsafe.Pointer(&page[0])), 0)
+		if n < 0 {
+			_ = zipRawSvc6(zipSlotFS, zipOpDirClose, uintptr(tok), 0, 0, 0, 0)
+			return nil, n
+		}
+		if n == 0 {
+			break
+		}
+		for i := int64(0); i < n; i++ {
+			base := 16 + int(i)*rowBytes
+			nlen := int(binary.LittleEndian.Uint16(page[base+256:]))
+			if nlen <= 0 || nlen > 255 {
+				_ = zipRawSvc6(zipSlotFS, zipOpDirClose, uintptr(tok), 0, 0, 0, 0)
+				return nil, -vi.ErrEINVAL
+			}
+			kind := binary.LittleEndian.Uint32(page[base+264+4:])
+			size := binary.LittleEndian.Uint64(page[base+264+24:])
+			out = append(out, vi.DirItem{
+				Name:  string(page[base : base+nlen]),
+				IsDir: kind == 1,
+				Size:  size,
+				Kind:  kind,
+			})
+		}
+		offset += uint64(n)
+		if binary.LittleEndian.Uint32(page[12:]) != 0 {
+			break
+		}
+	}
+	if rc := zipRawSvc6(zipSlotFS, zipOpDirClose, uintptr(tok), 0, 0, 0, 0); rc < 0 {
+		return nil, rc
+	}
+	return out, 0
+}
+
 func (zipSlot79FS) writeAll(fd int64, body []byte) int64 {
 	n, rc := vi.FileWriteAll(uint32(fd), body)
 	if rc < 0 {
@@ -193,12 +265,22 @@ func zipFoldRel(rel string) string {
 	return strings.Join(parts, "/")
 }
 
-func zipVolumeDepth(path string) int {
+func zipVolumeDepth(path string) (int, bool) {
 	_, rel, ok := zipSplitVolume(path)
-	if !ok || rel == "" {
-		return 0
+	if !ok {
+		return 0, false
 	}
-	return len(strings.Split(rel, "/"))
+	if rel == "" {
+		return 0, true
+	}
+	return len(strings.Split(rel, "/")), true
+}
+
+func zipDepthLimit(rootPath string) int {
+	if rootPath == "/disk" || strings.HasPrefix(rootPath, "/disk/") {
+		return 8 // VLFS's whole-path depth bound
+	}
+	return 16 // one slot-79 root join plus descendant mutation chain
 }
 
 // planZipExtract expands implicit parents and applies the complete tree
@@ -300,13 +382,11 @@ func zipDescend(fs zipFsOps, root uint64, parts []string, create bool) (uint64, 
 	for _, part := range parts {
 		child, rc := fs.pinChild(cur, part)
 		if rc == -vi.ErrENOENT && create {
-			if mrc := fs.pinMkdir(cur, part); mrc < 0 {
-				if cur != root {
-					fs.pinClose(cur)
-				}
-				return 0, zipPinErr(mrc)
-			}
-			child, rc = fs.pinChild(cur, part)
+			// Op 12 creates the directory and returns it pinned. Ownership of
+			// that pin passes directly to this descent; asking op 8 for a
+			// second pin would leak the first until the kernel handle budget
+			// refused a valid archive.
+			child, rc = fs.pinMkdir(cur, part)
 		}
 		if rc < 0 || child == 0 {
 			if cur != root {
@@ -338,6 +418,58 @@ func zipBaseLeaf(rel string) string {
 	return rel[i+1:]
 }
 
+// preflightDestination inspects one logical node and, when the exact name is
+// absent, its existing parent for a backend-equivalent alias. The fold is the
+// documented conservative superset from zipFoldRel: exact stat answers remain
+// authoritative, and an alias carries the existing row's type into the same
+// reuse/conflict rules.
+func preflightDestination(fs zipFsOps, rootPath, rel string) (int, string) {
+	kind, src := fs.stat(rootPath, rel)
+	if src < 0 {
+		return zipKindOther, zipPinErr(src)
+	}
+	if kind != zipKindAbsent {
+		return kind, ""
+	}
+	parentRel := ""
+	if i := strings.LastIndexByte(rel, '/'); i >= 0 {
+		parentRel = rel[:i]
+	}
+	pk, src := fs.stat(rootPath, parentRel)
+	if src < 0 {
+		return zipKindOther, zipPinErr(src)
+	}
+	if pk != zipKindDir {
+		return zipKindAbsent, ""
+	}
+	parentPath := rootPath
+	if parentRel != "" {
+		var ok bool
+		parentPath, ok = zipTargetJoin(rootPath, parentRel)
+		if !ok {
+			return zipKindOther, vzip.RefuseTargetInvalid
+		}
+	}
+	items, rc := fs.list(parentPath)
+	if rc < 0 {
+		return zipKindOther, zipPinErr(rc)
+	}
+	leafFold := zipFoldRel(zipBaseLeaf(rel))
+	for _, it := range items {
+		if zipFoldRel(it.Name) != leafFold {
+			continue
+		}
+		if it.IsDir {
+			return zipKindDir, ""
+		}
+		if it.Kind == 2 || it.Kind == uint32(zipKindSymlink) {
+			return zipKindOther, ""
+		}
+		return zipKindFile, ""
+	}
+	return zipKindAbsent, ""
+}
+
 // extractZipArchive implements D6's ordering: pin the existing destination,
 // validate every archive byte and target before the first write, then create
 // directories and publish files beneath admissible pins only.
@@ -362,20 +494,21 @@ func extractZipArchive(a *vzip.Archive, rootPath string) (int, string) {
 	if refuse != "" {
 		return 0, refuse
 	}
-	rootDepth := zipVolumeDepth(rootPath)
-	if rootDepth == 0 {
+	rootDepth, rootOK := zipVolumeDepth(rootPath)
+	if !rootOK {
 		return 0, vzip.RefuseTargetInvalid
 	}
+	depthLimit := zipDepthLimit(rootPath)
 	// Preflight every logical destination before any mutation. stat is a
 	// no-follow metadata walk; mutation below uses only pins.
 	for _, p := range plan {
 		depth := len(strings.Split(p.name, "/"))
-		if rootDepth+depth > 16 || len(rootPath)+1+len(p.name) > 512 {
+		if rootDepth+depth > depthLimit || len(rootPath)+1+len(p.name) > 512 {
 			return 0, vzip.RefuseTargetInvalid
 		}
-		kind, src := fs.stat(rootPath, p.name)
-		if src < 0 {
-			return 0, zipPinErr(src)
+		kind, why := preflightDestination(fs, rootPath, p.name)
+		if why != "" {
+			return 0, why
 		}
 		switch kind {
 		case zipKindOther:
@@ -474,8 +607,33 @@ func zipBaseName(name string) string {
 	return base
 }
 
-// extractZipInto runs extraction into an existing real directory chosen by
-// the user's navigation context.
+// startZipExtract asks for the destination explicitly. The editable default
+// is the archive's real parent inside the browser, or the current directory
+// when the gesture started on the archive row; Enter commits the displayed
+// path and D6's complete conflict preflight still runs before mutation.
+func (m *model) startZipExtract(dest string) {
+	if m.tar == nil || m.tar.z == nil {
+		m.status = "zip extract: not in a zip"
+		return
+	}
+	m.mode = modeZipDest
+	m.input = dest
+	m.status = "zip extract destination"
+}
+
+func (m *model) commitZipExtract() {
+	dest := m.input
+	m.mode = modeNormal
+	m.input = ""
+	if dest == "" {
+		m.status = "zip extract cancelled"
+		return
+	}
+	m.extractZipInto(dest)
+}
+
+// extractZipInto runs extraction into the existing real directory the
+// destination prompt displayed.
 func (m *model) extractZipInto(dest string) {
 	if m.tar == nil || m.tar.z == nil {
 		m.status = "zip extract: not in a zip"
@@ -492,7 +650,39 @@ func (m *model) extractZipInto(dest string) {
 	m.notifyToast("extracted " + vi.Itoa64(int64(n)) + " files")
 }
 
-var zipReadFile = vi.ReadFileAll
+// zipReadWhole reads up to max bytes without vi.ReadFileAll's 256 KiB
+// document ceiling. ZIP input entries may be as large as 2 MiB; clamping
+// them there would silently archive a valid-CRC prefix.
+func zipReadWhole(path string, max int) ([]byte, int64) {
+	h, rc := vi.FileOpen(path, vi.ModeRead)
+	if rc < 0 {
+		return nil, rc
+	}
+	defer vi.FileClose(uint32(h))
+	capHint := max
+	if capHint > 64*1024 {
+		capHint = 64 * 1024
+	}
+	out := make([]byte, 0, capHint)
+	buf := make([]byte, 32*1024)
+	for len(out) < max {
+		take := len(buf)
+		if rem := max - len(out); rem < take {
+			take = rem
+		}
+		n, rc := vi.FileRead(uint32(h), buf[:take])
+		if rc < 0 {
+			return nil, rc
+		}
+		if n == 0 {
+			break
+		}
+		out = append(out, buf[:n]...)
+	}
+	return out, 0
+}
+
+var zipReadFile = zipReadWhole
 
 // zipAppendTree walks one marked root using the complete paged listing seam.
 // Directory rows are explicit so empty directories round-trip; Build sorts the
@@ -505,7 +695,22 @@ func zipAppendTree(parent, rel string, isDir bool, rows *[]vzip.Input, depth int
 	if !ok {
 		return vzip.RefuseTargetInvalid
 	}
-	if !isDir {
+	kind, src := zipFS.stat(parent, rel)
+	if src < 0 {
+		return vzip.RefuseTargetIO
+	}
+	switch kind {
+	case zipKindSymlink:
+		return vzip.RefuseSymlink
+	case zipKindOther:
+		return vzip.RefuseDevice
+	case zipKindAbsent:
+		return vzip.RefuseTargetIO
+	}
+	if (kind == zipKindDir) != isDir {
+		return vzip.RefuseTargetIO
+	}
+	if kind == zipKindFile {
 		body, rc := zipReadFile(p, vzip.MaxEntryBytes+1)
 		if rc < 0 {
 			return vzip.RefuseTargetIO
@@ -516,16 +721,17 @@ func zipAppendTree(parent, rel string, isDir bool, rows *[]vzip.Input, depth int
 		*rows = append(*rows, vzip.Input{Name: rel, Data: body})
 		return ""
 	}
-	*rows = append(*rows, vzip.Input{Name: rel + "/", Dir: true})
-	canon := canonSharePath(p)
-	if canon == "" {
-		return vzip.RefuseTargetInvalid
-	}
-	list, err := carryListDir(canon)
-	if err != nil {
+	list, rc := zipFS.list(p)
+	if rc < 0 {
 		return vzip.RefuseTargetIO
 	}
 	sortedItems(list)
+	// D7 narrows directory entries to empty directories. A non-empty parent
+	// is represented implicitly by its descendants, so round-tripped output
+	// does not encode redundant directory rows.
+	if len(list) == 0 {
+		*rows = append(*rows, vzip.Input{Name: rel + "/", Dir: true})
+	}
 	for _, it := range list {
 		child := rel + "/" + it.Name
 		if len(child) > vzip.MaxNameBytes {
@@ -599,6 +805,17 @@ func (m *model) createZipFromMarks() {
 		m.status = "zip create: no marks"
 		return
 	}
+	// Establish backend admissibility before reading any input. On the legacy
+	// channel this fails closed here, so a symlink or special file is never
+	// opened merely to have publication refuse later.
+	probe, prc := zipFS.pinOpen(m.path)
+	if prc < 0 || probe == 0 {
+		refuse := zipPinErr(prc)
+		m.emit(markerZipCreate + "refused " + refuse)
+		m.status = "zip create: " + refuse
+		return
+	}
+	zipFS.pinClose(probe)
 	rows := make([]vzip.Input, 0, len(names))
 	for _, name := range names {
 		isDir := false
@@ -638,7 +855,7 @@ func (m *model) createZipFromMarks() {
 // otherwise it creates an archive from the marked set.
 func (m *model) zipVerb() {
 	if m.tar != nil && m.tar.z != nil {
-		m.extractZipInto(m.tar.dir)
+		m.startZipExtract(m.tar.dir)
 		return
 	}
 	if m.tar == nil && !m.atPseudo() {
@@ -646,7 +863,7 @@ func (m *model) zipVerb() {
 			dest := m.path
 			m.enterTar(e)
 			if m.tar != nil && m.tar.z != nil {
-				m.extractZipInto(dest)
+				m.startZipExtract(dest)
 			}
 			return
 		}

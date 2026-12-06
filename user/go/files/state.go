@@ -35,6 +35,7 @@ const (
 const (
 	modeNormal editMode = iota
 	modeRename
+	modeZipDest // editable extraction destination prompt
 	modeConfirmDelete
 	modeOpenWith  // M81b (#1762): the Open-with… candidate list owns the digits
 	modeContext   // M124d (#2583): the right-click menu owns keys until dismissed

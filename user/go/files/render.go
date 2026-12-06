@@ -455,7 +455,7 @@ func (m model) renderLines() []string {
 	// Status (modal prompts take it over) and the key hints.
 	lines = append(lines, m.statusLine())
 	lines = append(lines, colDim+" "+
-		clipVis("f10 menu · j/k move · enter open · / search · space look · i props · o open with · e export · t grid · v volumes · f pins · b pin · tab view · s sort · backspace up · r rename · m mark · M unmark · d trash · u restore · c/x clip · p paste · q quit",
+		clipVis("f10 menu · j/k move · enter open · / search · space look · i props · o open with · e export · z zip · t grid · v volumes · f pins · b pin · tab view · s sort · backspace up · r rename · m mark · M unmark · d trash · u restore · c/x clip · p paste · q quit",
 			m.cols-2)+colReset)
 	return lines
 }
@@ -595,6 +595,8 @@ func (m model) statusLine() string {
 	switch m.mode {
 	case modeRename:
 		return colWarn + " rename to: " + m.input + "_" + colReset
+	case modeZipDest:
+		return colWarn + " extract zip to: " + m.input + "_" + colReset
 	case modeConfirmDelete:
 		return colWarn + " " + m.status + colReset
 	case modeOpenWith:

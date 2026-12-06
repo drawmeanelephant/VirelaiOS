@@ -213,8 +213,9 @@ func (m *model) markedHasDir() bool {
 
 // markedSet is the marked names in LISTING order — the batch's item
 // order, so the progress sequence reads the same way the list did.
-// Directories cannot be marked (toggleMark refuses), but the check is
-// repeated here so a stale set can never smuggle one in.
+// The legacy copy/move/delete batches remain file-only even though ZIP
+// creation may mark directories; filter them here rather than silently
+// changing those batches' contract.
 func (m *model) markedSet() []string {
 	if m.marksDir != m.path {
 		return nil

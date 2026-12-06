@@ -31,14 +31,14 @@ func parseOK(t *testing.T, b []byte) *Archive {
 }
 
 func TestBuildStoredRoundTripAndDeterministic(t *testing.T) {
-	rows := []Input{{Name: "B.TXT", Data: []byte("bee")}, {Name: "DIR/", Dir: true}, {Name: "A.TXT", Data: []byte("aye")}, {Name: "DIR/IN.TXT", Data: []byte("inner")}}
+	rows := []Input{{Name: "B.TXT", Data: []byte("bee")}, {Name: "DIR/", Dir: true}, {Name: "A.TXT", Data: []byte("aye")}, {Name: "DIR/IN.TXT", Data: []byte("inner")}, {Name: "DIR/EMPTY/", Dir: true}}
 	b1 := mustBuild(t, rows)
-	b2 := mustBuild(t, []Input{rows[1], rows[3], rows[0], rows[2]})
+	b2 := mustBuild(t, []Input{rows[4], rows[1], rows[3], rows[0], rows[2]})
 	if !bytes.Equal(b1, b2) {
 		t.Fatal("Build output is not name-order deterministic")
 	}
 	a := parseOK(t, b1)
-	want := []string{"A.TXT", "B.TXT", "DIR/", "DIR/IN.TXT"}
+	want := []string{"A.TXT", "B.TXT", "DIR/EMPTY/", "DIR/IN.TXT"}
 	if len(a.Entries) != len(want) {
 		t.Fatalf("entries=%d", len(a.Entries))
 	}

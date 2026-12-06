@@ -53,15 +53,35 @@ func Build(inputs []Input) ([]byte, string) {
 			}
 		}
 	}
-	sort.Slice(rows, func(i, j int) bool { return rows[i].Name < rows[j].Name })
-	seen := make(map[string]bool)
+	seenInput := make(map[string]bool)
 	for _, in := range rows {
 		key := foldKey(in.Name)
-		if seen[key] {
+		if seenInput[key] {
 			return nil, RefuseDuplicateName
 		}
-		seen[key] = true
+		seenInput[key] = true
 	}
+
+	// D7's writer shape: only empty directories are explicit. A directory row
+	// with any member beneath it is redundant and is omitted; its descendants
+	// still make every parent implicit in final-name order.
+	nonempty := make(map[string]bool)
+	for _, a := range rows {
+		for _, b := range rows {
+			if a.Dir && a.Name != b.Name && strings.HasPrefix(b.Name, a.Name) {
+				nonempty[a.Name] = true
+			}
+		}
+	}
+	kept := rows[:0]
+	for _, in := range rows {
+		if in.Dir && nonempty[in.Name] {
+			continue
+		}
+		kept = append(kept, in)
+	}
+	rows = kept
+	sort.Slice(rows, func(i, j int) bool { return rows[i].Name < rows[j].Name })
 
 	size := uint64(0)
 	for _, in := range rows {

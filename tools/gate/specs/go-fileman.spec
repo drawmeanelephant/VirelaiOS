@@ -3378,9 +3378,12 @@ import os, zipfile
 share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
 fmzb = os.path.join(share, "FMZB")
 os.makedirs(fmzb, exist_ok=True)
+os.makedirs(os.path.join(fmzb, "out"), exist_ok=True)
 good = os.path.join(fmzb, "IN.ZIP")
 with zipfile.ZipFile(good, "w", compression=zipfile.ZIP_STORED) as z:
     z.writestr("ROOT.TXT", b"zip-root-body\n")
+    z.writestr("DEEP/INNER.TXT", b"zip-inner-body\n")
+    z.writestr("DEEP/EMPTY/", b"")
 with open(good, "rb") as f:
     badbytes = f.read() + b"X"
 with open(os.path.join(fmzb, "BAD.ZIP"), "wb") as f:
@@ -3391,6 +3394,10 @@ with open(os.path.join(fmzc, "A.TXT"), "w") as f:
     f.write("zip-create-a\n")
 with open(os.path.join(fmzc, "B.TXT"), "w") as f:
     f.write("zip-create-b\n")
+os.makedirs(os.path.join(fmzc, "TREE", "SUB"), exist_ok=True)
+os.makedirs(os.path.join(fmzc, "TREE", "EMPTY"), exist_ok=True)
+with open(os.path.join(fmzc, "TREE", "SUB", "LEAF.TXT"), "w") as f:
+    f.write("zip-create-leaf\n")
 PY
 
 vgate_run 25 -- \
@@ -3398,20 +3405,30 @@ vgate_run 25 -- \
     --input --via-virtio \
     --virtio-fs '$RUN_DIR/share' \
     --script '$RUN_DIR/script-25.txt' \
-    --input-chords 'return,j,return,space,space,z,backspace' \
+    --input-chords 'j,return,j,return,return,j,space,space,backspace,z,/,o,u,t,return,backspace' \
     --input-chords-after 'gofiles: ready' \
     --script2 '$RUN_DIR/script2-25.txt' \
     --script2-after 'gofiles: zip close IN.ZIP' \
     --script-expect 'rx-go-fileman-zip-ok' --timeout 240
 
 vgate_assert 25 serial-contains 'gofiles: zip refused BAD.ZIP trailing_data'
-vgate_assert 25 serial-contains 'gofiles: zip open IN.ZIP entries=1'
+vgate_assert 25 serial-contains 'gofiles: zip open IN.ZIP entries=3'
 vgate_assert 25 serial-contains 'gofiles: entry ROOT.TXT file'
-vgate_assert 25 serial-contains 'gofiles: quicklook ROOT.TXT kind=text lines=1'
-vgate_assert 25 serial-contains 'gofiles: zip extract IN.ZIP files=1 dir=FMZB'
+vgate_assert 25 serial-contains 'gofiles: quicklook INNER.TXT kind=text lines=1'
+vgate_assert 25 serial-contains 'gofiles: zip extract IN.ZIP files=2 dir=out'
 vgate_assert 25 serial-contains 'gofiles: zip close IN.ZIP'
 vgate_assert 25 serial-contains 'rx-go-fileman-zip-ok'
-vgate_assert 25 share-equals FMZB/ROOT.TXT ziproot.expected
+vgate_assert 25 share-equals FMZB/out/ROOT.TXT ziproot.expected
+vgate_assert 25 python <<'PY'
+import os, sys
+base = os.path.join(os.environ["VG_SHARE"], "FMZB", "out")
+inner = os.path.join(base, "DEEP", "INNER.TXT")
+if open(inner, "rb").read() != b"zip-inner-body\n":
+    sys.exit("nested extraction bytes wrong")
+if not os.path.isdir(os.path.join(base, "DEEP", "EMPTY")):
+    sys.exit("explicit empty directory was not preserved")
+print("zip extraction: nested file bytes and empty directory present")
+PY
 vgate_assert 25 serial-absent 'gofiles: zip read-only extract'
 vgate_assert 25 serial-absent '[EXC] parking:'
 vgate_assert 25 serial-absent 'exited status=139'
@@ -3421,22 +3438,25 @@ vgate_run 26 -- \
     --input --via-virtio \
     --virtio-fs '$RUN_DIR/share' \
     --script '$RUN_DIR/script-26.txt' \
-    --input-chords 'm,j,m,z' \
+    --input-chords 'm,j,m,j,m,z' \
     --input-chords-after 'gofiles: ready' \
     --script2 '$RUN_DIR/script2-26.txt' \
-    --script2-after 'gofiles: zip create MARKS.ZIP entries=2' \
+    --script2-after 'gofiles: zip create MARKS.ZIP entries=4' \
     --script-expect 'rx-go-fileman-zip-create-ok' --timeout 240
 
-vgate_assert 26 serial-contains 'gofiles: zip create MARKS.ZIP entries=2 bytes='
+vgate_assert 26 serial-contains 'gofiles: zip create MARKS.ZIP entries=4 bytes='
 vgate_assert 26 serial-contains 'rx-go-fileman-zip-create-ok'
 vgate_assert 26 python <<'PY'
 import os, zipfile
 path = os.path.join(os.environ["VG_SHARE"], "FMZC", "MARKS.ZIP")
 with zipfile.ZipFile(path, "r") as z:
     names = z.namelist()
-    assert names == ["A.TXT", "B.TXT"], "entry order %r" % names
+    assert names == ["A.TXT", "B.TXT", "TREE/EMPTY/", "TREE/SUB/LEAF.TXT"], "entry order %r" % names
     assert z.read("A.TXT") == b"zip-create-a\n"
     assert z.read("B.TXT") == b"zip-create-b\n"
+    assert z.read("TREE/SUB/LEAF.TXT") == b"zip-create-leaf\n"
+    assert z.getinfo("TREE/EMPTY/").is_dir()
+    assert "TREE/" not in names and "TREE/SUB/" not in names, "non-empty parents must be implicit"
     for info in z.infolist():
         assert info.compress_type == zipfile.ZIP_STORED, "non-stored method"
         assert info.create_version == 20 and info.extract_version == 10
