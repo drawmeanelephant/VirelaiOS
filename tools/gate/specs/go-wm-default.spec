@@ -641,7 +641,7 @@ PY
 #   07  restore     the seat rehydrates the share from the bundle: the token
 #                   probe reports theme=light again and SETTINGS.TXT
 #                   byte-equals settings-snapshot.expected.
-#   08  corrupt     64 probe-pattern bytes are staged over the bundle and the
+#   08  corrupt     invalid bytes are staged over the bundle and the
 #                   request re-armed. The seat refuses the bundle WHOLE:
 #                   one `snapshot bad` line, SETTINGS.TXT untouched, the
 #                   request consumed, the boot otherwise normal.
@@ -692,9 +692,7 @@ EOF
 
 vgate_file script-06.txt <<'EOF'
 settings set theme dark
-vf open SNAPSHOT.RESTORE
-vf write 0 1
-vf close 0
+write SNAPSHOT.RESTORE 1
 echo rx-m81g-snapshot-staged
 EOF
 
@@ -717,8 +715,7 @@ vgate_assert 06 serial-contains 'gotabwm: snapshot saved bytes='
 # The follow-up then moved the live settings AWAY from what was captured, and
 # armed the one-shot restore request.
 vgate_assert 06 serial-contains 'settings: theme=dark (persisted)'
-vgate_assert 06 serial-contains 'vf: open SNAPSHOT.RESTORE h=0'
-vgate_assert 06 serial-contains 'vf: close 0 ok'
+vgate_assert 06 share-equals SNAPSHOT.RESTORE '1'
 vgate_assert 06 serial-contains 'rx-m81g-snapshot-staged'
 vgate_assert 06 serial-absent '[EXC] parking:'
 vgate_assert 06 serial-absent 'exited status=139'
@@ -796,13 +793,8 @@ PY
 # token probe is printed unconditionally right after the settings decode, so it
 # is both always-present and always after the restore.
 vgate_file script-07.txt <<'EOF'
-vf open SNAPSHOT.BUNDLE
-vf truncate 0 0
-vf write 0 64
-vf close 0
-vf open SNAPSHOT.RESTORE
-vf write 0 1
-vf close 0
+write SNAPSHOT.BUNDLE corrupted
+write SNAPSHOT.RESTORE 1
 echo rx-m81g-corrupt-staged
 EOF
 
@@ -836,7 +828,7 @@ def line_of(needle):
             return i
     sys.exit("the serial has no %r line" % needle)
 restore = line_of(b"gotabwm: snapshot restore bytes=")
-rearm = line_of(b"vf open SNAPSHOT.RESTORE")
+rearm = line_of(b"write SNAPSHOT.RESTORE 1")
 if restore >= rearm:
     print("the restore is at serial line %d but the request was re-armed at %d - "
           "the corruption would have landed BEFORE the restore" % (restore, rearm))
@@ -847,9 +839,8 @@ PY
 vgate_assert 07 serial-absent '[EXC] parking:'
 vgate_assert 07 serial-absent 'exited status=139'
 # 07's script then staged the corruption and re-armed the request for boot 08.
-vgate_assert 07 serial-contains 'vf: open SNAPSHOT.BUNDLE h=0'
-vgate_assert 07 serial-contains 'vf: truncate 0 size=0 ok'
-vgate_assert 07 serial-contains 'vf: write 0 n=64 wrote=64 chunks=1'
+vgate_assert 07 share-equals SNAPSHOT.BUNDLE 'corrupted'
+vgate_assert 07 share-equals SNAPSHOT.RESTORE '1'
 vgate_assert 07 serial-contains 'rx-m81g-corrupt-staged'
 
 # Boot 08: the refusal half, the M66b shape. A corrupt bundle is refused
@@ -857,9 +848,7 @@ vgate_assert 07 serial-contains 'rx-m81g-corrupt-staged'
 # on the live settings it already had.
 vgate_file script-08.txt <<'EOF'
 vf rm SNAPSHOT.BUNDLE
-vf open SNAPSHOT.RESTORE
-vf write 0 1
-vf close 0
+write SNAPSHOT.RESTORE 1
 echo rx-m81g-absent-staged
 EOF
 
@@ -890,7 +879,7 @@ def line_of(needle):
             return i
     sys.exit("the serial has no %r line" % needle)
 refusal = line_of(b"gotabwm: snapshot bad")
-rearm = line_of(b"vf open SNAPSHOT.RESTORE")
+rearm = line_of(b"write SNAPSHOT.RESTORE 1")
 if refusal >= rearm:
     print("the refusal is at serial line %d but the request was re-armed at %d"
           % (refusal, rearm))
@@ -901,6 +890,7 @@ PY
 vgate_assert 08 serial-absent 'gotabwm: snapshot restore'
 vgate_assert 08 serial-absent '[EXC] parking:'
 vgate_assert 08 serial-absent 'exited status=139'
+vgate_assert 08 share-equals SNAPSHOT.RESTORE '1'
 vgate_assert 08 serial-contains 'rx-m81g-absent-staged'
 
 # Boot 09: the absent half. Different diagnosis, same outcome — nothing is
