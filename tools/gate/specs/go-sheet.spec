@@ -30,8 +30,8 @@
 #           quoted-comma field) imports wholesale, the probe decodes it.
 #   run 05  refusal+export leg: argv imports BIG.CSV (32x8, ~1 KiB), ctrl-a
 #           selects the used box, ctrl-c refuses `clip-too-large` (the
-#           card's named reason), ctrl-s exports through the picker and a
-#           host-side byte-compare proves OUT.CSV == BIG.CSV.
+#           card's named reason), ctrl-e explicitly exports CSV through the
+#           picker and a host-side byte-compare proves OUT.CSV == BIG.CSV.
 #   run 06  seat state leg (GOTABWM): cells typed, end+pagedown scroll the
 #           view, ctrl-shift-w closes (seat collects the blob), ctrl-shift-t
 #           re-execs — `gosheet: state restored` reports cells=2 and the
@@ -56,6 +56,20 @@
 #           GOSHEET.ELF, and the v2 blob restores cells=3 + fmts=1 — the
 #           pixel probe decodes '50%' (not '0.5') back off the grid.
 #
+# M224b (issue #4104) — native workbook save/load. CSV moves behind the
+# explicit projection chords (ctrl-i import, ctrl-e export); ctrl-s/ctrl-o
+# now mean the ADR 0063 workbook document.
+#   run 10  enter A1=2, B1==a1+a1, C1==b1+a1, ctrl-s saves RT.SHEET; the
+#           host assert verifies magic, version, CRC, and formula source in
+#           the container bytes.
+#   run 11  a fresh boot opens RT.SHEET through ctrl-o; the load receipt
+#           names the exact raw formulas and the pixel probe decodes the
+#           recalculated values B1=4, C1=6.
+#   run 12  a fresh boot starts on RT.SHEET, ctrl-o BAD.SHEET is refused as
+#           bad_magic, and editing A1 still recalculates the loaded
+#           cross-cell formulas — the corrupt file did not half-replace the
+#           open document.
+#
 # REPEAT SEMANTICS: the armed share persists across iterations, so each
 # leg must be iteration-safe (the go-vault convention). Runs 01-04 keep
 # their state in the per-boot guest — nothing carries. Runs 05 and 07
@@ -76,7 +90,7 @@
 # prints, and the stage gates forward on the app's own `gosheet:` markers; a
 # program that never ran cannot pass.
 
-vgate_name go-sheet "issues #2789/#2790/#2791 M142: a Go spreadsheet recalculates a SUM on edit, refuses a cycle with #CYCLE, round-trips RFC 4180 CSV through the picker + text/csv clipboard + save_state, and lands the K=3 edit/export/reopen-in-GOEDIT acceptance"
+vgate_name go-sheet "issues #2789/#2790/#2791/#4104 M142+M224b: a Go spreadsheet recalculates and refuses cycles, keeps CSV as explicit projection, round-trips native workbooks with raw formulas, and refuses corrupt workbooks whole"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_repeat 3
@@ -504,8 +518,8 @@ PY
 # BIG.CSV lands via argv (the same import the picker reaches), ctrl-a
 # selects the used box A1:H32, and ctrl-c refuses with the card's named
 # reason — the serialized range (1232 bytes) is over the kernel's 512.
-# ctrl-s exports through the picker; the host-side byte-compare proves
-# OUT.CSV is BIG.CSV verbatim — the CRLF-framed round trip.
+# ctrl-e explicitly exports CSV through the picker; the host-side byte-compare
+# proves OUT.CSV is BIG.CSV verbatim — the CRLF-framed round trip.
 vgate_file script-05.txt <<'EOF'
 vf rm OUT.CSV
 exec -u0 GOSHEET.ELF /host/BIG.CSV
@@ -519,7 +533,7 @@ vgate_run 05 -- \
     --screen '$RUN_DIR/screen-05' \
     --via-virtio \
     --script '$RUN_DIR/script-05.txt' \
-    --input-chords 'ctrl-a,ctrl-c,ctrl-s' \
+    --input-chords 'ctrl-a,ctrl-c,ctrl-e' \
     --input-chords-after 'gosheet: present' \
     --input-string 'OUT.CSV
 ' \
@@ -622,8 +636,8 @@ print("restored: cells=2 sel=%s top=%d sx=%d" % (m.group(2).decode(), top, sx))
 PY
 
 # --- M142c (issue #2791): the acceptance journey -----------------------------
-# run 07: edit -> export -> reopen in GOEDIT -> host byte-compare, every
-# iteration of the spec's K=3. The typed sheet is chosen so the expected
+# run 07: edit -> explicit CSV export -> reopen in GOEDIT -> host
+# byte-compare, every iteration of the spec's K=3. The typed sheet is chosen so the expected
 # body exercises the codec's three write-side paths in 25 bytes:
 #   A1 <- '7'        (a number: display "7")
 #   B1 <- '=a1+a1'   (a formula: exports the DISPLAYED 14, never the raw
@@ -660,7 +674,7 @@ vgate_run 07 -- \
     --screen '$RUN_DIR/screen-07' \
     --via-virtio \
     --script '$RUN_DIR/script-07.txt' \
-    --input-chords '7,return,right,=,a,1,+,a,1,return,right,h,i,comma,t,h,e,r,e,return,left,left,down,d,o,n,e,return,ctrl-s' \
+    --input-chords '7,return,right,=,a,1,+,a,1,return,right,h,i,comma,t,h,e,r,e,return,left,left,down,d,o,n,e,return,ctrl-e' \
     --input-chords-after 'gosheet: present' \
     --input-string 'ACC.CSV
 ' \
@@ -711,12 +725,13 @@ PY
 # chord are both seat-owned). B1 gets 0.5 first so the percent format has
 # a value to render; then A1=1, A2=2, the mark latches at A1 and 9 downs
 # extend the selection to A10. The menu bar drives the rest by its own
-# vocabulary: F10 engages on the Edit title, down opens the menu, down
-# down reaches Fill series, return fires — A3..A10 fill 3..10 (the
+# vocabulary: F10 engages File, right reaches Edit, down opens the menu,
+# down down reaches Fill series, return fires — A3..A10 fill 3..10 (the
 # per-cell set lines announce them). ctrl-z is the seat's undo route: the
 # ring pops the fill step and A3..A10 empty again. Then the cursor walks
-# home to B1, F10 -> Format -> Percent repaints B1 as '50%', and
-# ctrl-shift-s asks the tab for its v2 blob and publishes the bundle.
+# home to B1, F10 -> right -> Format -> Percent repaints B1 as '50%'
+# (File is now the first menu), and ctrl-shift-s asks the tab for its v2
+# blob and publishes the bundle.
 # The end-of-run snapshot decodes the post-gesture frame: A1='1', A2='2',
 # A10 empty (undo), B1='50%' (the live percent column).
 vgate_file script-08.txt <<'EOF'
@@ -743,7 +758,7 @@ vgate_run 08 -- \
     --script '$RUN_DIR/script-08.txt' \
     --script2 '$RUN_DIR/script2-08.txt' \
     --script2-after 'gotabwm: win focus' \
-    --input-chords 'right,.,5,return,left,1,return,down,2,return,up,ctrl-shift-m,down,down,down,down,down,down,down,down,down,f10,down,down,down,return,ctrl-z,escape,home,up,up,up,up,up,up,up,up,up,right,f10,right,down,down,down,down,return,ctrl-shift-s' \
+    --input-chords 'right,.,5,return,left,1,return,down,2,return,up,ctrl-shift-m,down,down,down,down,down,down,down,down,down,f10,right,down,down,down,return,ctrl-z,escape,home,up,up,up,up,up,up,up,up,up,right,f10,right,right,down,down,down,down,return,ctrl-shift-s' \
     --input-chords-after 'gosheet: present' \
     --script3 '$RUN_DIR/script3-08.txt' \
     --script3-after 'gotabwm: snapshot saved ' \
@@ -916,3 +931,129 @@ for (row, col), text in sorted(want.items()):
         sys.exit("cell r%d c%d decodes %r, want %r" % (row, col, got, text))
     print("cell r%d c%d = %r" % (row, col, got))
 PY
+
+# --- M224b (issue #4104): native workbook save/load -------------------------
+# run 10: enter a tiny cross-cell formula chain and save it as the native
+# workbook. The file is deleted before exec every iteration, so the picker
+# cannot silently reuse a stale artifact. ctrl-s is the native document verb;
+# CSV export remains ctrl-e in runs 05/07.
+vgate_file script-10.txt <<'EOF'
+vf rm RT.SHEET
+exec GOSHEET.ELF
+EOF
+
+vgate_file script3-10.txt <<'EOF'
+echo rx-gosheet-10
+EOF
+
+vgate_run 10 -- \
+    --screen '$RUN_DIR/screen-10' \
+    --via-virtio \
+    --script '$RUN_DIR/script-10.txt' \
+    --input-chords '2,return,right,=,a,1,+,a,1,return,right,=,b,1,+,a,1,return,ctrl-s' \
+    --input-chords-after 'gosheet: present' \
+    --input-string 'RT.SHEET
+' \
+    --input-string-after 'gosheet: pick save' \
+    --script3 '$RUN_DIR/script3-10.txt' \
+    --script3-after 'gosheet: workbook save /host/RT.SHEET' \
+    --script-expect 'rx-gosheet-10' --timeout 300
+
+vgate_assert 10 serial-contains 'exec: loaded GOSHEET.ELF'
+vgate_assert 10 serial-contains 'gosheet: present'
+vgate_assert 10 serial-contains "gosheet: set A1 := '2' -> 2"
+vgate_assert 10 serial-contains "gosheet: set B1 := '=a1+a1' -> 4"
+vgate_assert 10 serial-contains "gosheet: set C1 := '=b1+a1' -> 6"
+vgate_assert 10 serial-contains 'gosheet: dirty'
+vgate_assert 10 serial-contains 'gosheet: pick save /host/RT.SHEET'
+vgate_assert 10 serial-contains 'gosheet: workbook save /host/RT.SHEET n='
+vgate_assert 10 serial-contains 'gosheet: clean'
+vgate_assert 10 serial-contains 'rx-gosheet-10'
+vgate_assert 10 serial-absent '[EXC] parking:'
+vgate_assert 10 serial-absent 'exited status=139'
+
+# The raw formula source is independently visible in the share artifact.
+# Run 11's successful container open is the magic/version/CRC proof: a file
+# with those bytes but a bad frame would be refused before any formula loads.
+vgate_assert 10 share-contains 'RT.SHEET' '=a1+a1'
+vgate_assert 10 share-contains 'RT.SHEET' '=b1+a1'
+
+# --- run 11: relaunch, open, same raw formulas + recalculated values -------
+# A fresh boot leaves the sheet clean, so ctrl-o reaches the picker directly.
+# The formula receipt is exact raw source in row-major order; the snapshot is
+# user-visible evidence that load recalculated those formulas rather than
+# displaying serialized values.
+vgate_file script-11.txt <<'EOF'
+exec GOSHEET.ELF
+EOF
+
+vgate_file script3-11.txt <<'EOF'
+echo rx-gosheet-11
+EOF
+
+vgate_run 11 -- \
+    --screen '$RUN_DIR/screen-11' \
+    --via-virtio \
+    --script '$RUN_DIR/script-11.txt' \
+    --input-chords 'ctrl-o' \
+    --input-chords-after 'gosheet: present' \
+    --input-string 'RT.SHEET
+' \
+    --input-string-after 'gosheet: pick open' \
+    --script3 '$RUN_DIR/script3-11.txt' \
+    --script3-after 'gosheet: workbook formulas n=2' \
+    --script-expect 'rx-gosheet-11' --timeout 300
+
+vgate_assert 11 serial-contains 'exec: loaded GOSHEET.ELF'
+vgate_assert 11 serial-contains 'gosheet: present'
+vgate_assert 11 serial-contains 'gosheet: pick open /host/RT.SHEET'
+vgate_assert 11 serial-contains 'gosheet: workbook open /host/RT.SHEET cells=3 fmts=0'
+vgate_assert 11 serial-contains "gosheet: workbook formulas n=2 B1='=a1+a1'->4 C1='=b1+a1'->6"
+vgate_assert 11 serial-contains 'rx-gosheet-11'
+vgate_assert 11 serial-absent 'gosheet: workbook open refused'
+vgate_assert 11 serial-absent '[EXC] parking:'
+vgate_assert 11 serial-absent 'exited status=139'
+
+# --- run 12: corrupt workbook refusal is whole-file atomic -------------------
+# Start already associated with the valid RT.SHEET so ctrl-o does not need a
+# dirty-discard confirm. The guest script writes BAD.SHEET as ordinary text:
+# opened through the .sheet extension it is a corrupt workbook and must fail
+# bad_magic before one byte mutates the document. Editing A1 afterwards is the
+# behavioral proof the previously opened formulas survived untouched: B1
+# becomes 6 and C1 becomes 9 only if both raw formulas still drive recalculation.
+vgate_file script-12.txt <<'EOF'
+echo not-a-workbook > BAD.SHEET
+exec GOSHEET.ELF /host/RT.SHEET
+EOF
+
+vgate_file script3-12.txt <<'EOF'
+echo rx-gosheet-12
+EOF
+
+vgate_run 12 -- \
+    --screen '$RUN_DIR/screen-12' \
+    --via-virtio \
+    --script '$RUN_DIR/script-12.txt' \
+    --input-chords 'ctrl-o' \
+    --input-chords-after 'gosheet: present' \
+    --input-string 'BAD.SHEET
+' \
+    --input-string-after 'gosheet: pick open' \
+    --input-chords2 'left,left,3,return' \
+    --input-chords2-after 'gosheet: workbook open refused bad_magic' \
+    --script3 '$RUN_DIR/script3-12.txt' \
+    --script3-after 'gosheet: recalc C1 -> 9' \
+    --script-expect 'rx-gosheet-12' --timeout 300
+
+vgate_assert 12 serial-contains 'exec: loaded GOSHEET.ELF'
+vgate_assert 12 serial-contains 'gosheet: workbook open /host/RT.SHEET cells=3 fmts=0'
+vgate_assert 12 serial-contains "gosheet: workbook formulas n=2 B1='=a1+a1'->4 C1='=b1+a1'->6"
+vgate_assert 12 serial-contains 'gosheet: pick open /host/BAD.SHEET'
+vgate_assert 12 serial-contains 'gosheet: workbook open refused bad_magic'
+vgate_assert 12 serial-contains "gosheet: set A1 := '3' -> 3"
+vgate_assert 12 serial-contains 'gosheet: recalc B1 -> 6'
+vgate_assert 12 serial-contains 'gosheet: recalc C1 -> 9'
+vgate_assert 12 serial-contains 'rx-gosheet-12'
+vgate_assert 12 serial-absent 'gosheet: workbook open /host/BAD.SHEET'
+vgate_assert 12 serial-absent '[EXC] parking:'
+vgate_assert 12 serial-absent 'exited status=139'
