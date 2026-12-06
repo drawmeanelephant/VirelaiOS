@@ -185,8 +185,10 @@ assert starts[1].start() < init_starts[1].start() < ready[1].start() < seat[0].s
 assert not matches(r"svc: exit name=a-dep status=-?\d+ t_ns=\d+"), \
     "already-started dependent stopped on prerequisite death"
 assert len(matches(r"svc: start name=a-dep pid=\d+ t_ns=\d+")) == 1
-assert serial.index("initdep: ready") < seat[0].start()
-assert seat[0].start() < serial.index("gotabwm: registered") < serial.index("init: seated")
+registered = serial.index("gotabwm: registered")
+# The child can register on another core before the parent logs exec.
+assert serial.index("initdep: ready") < min(seat[0].start(), registered)
+assert max(seat[0].start(), registered) < serial.index("init: seated")
 assert serial.count("initpre: ready") == 2
 assert serial.count("gotabwm: registered\n") == 1
 assert serial.count("gotabwm: startup terminal presented") == 1
@@ -366,6 +368,13 @@ PY
 # shrink to 448 MiB (inflate 64 MiB = 16384 pages) on the m183b-pre echo,
 # a restore to 512 MiB (full deflate) on m183b-inflated. The guest's
 # `pages` free= readout is the observed drop and recover.
+vgate_setup_python <<'PY'
+import os, pathlib
+share = pathlib.Path(os.environ["RUN_DIR"], "balloon-share")
+share.mkdir()
+(share / "SETTINGS.TXT").write_text("#v2\ninit=off\nwm=none\n")
+PY
+
 vgate_file balloon-observe.txt <<'EOS'
 pages
 echo m183b-pre
@@ -378,10 +387,19 @@ vgate_file balloon-deflated.txt <<'EOS'
 pages
 echo m183b-deflated
 EOS
-vgate_run balloon -- --balloon --balloon-target-after 'm183b-pre:448' --balloon-target-after 'm183b-inflated:512' --script '$RUN_DIR/balloon-observe.txt' --script2 '$RUN_DIR/balloon-inflated.txt' --script2-after 'balloon: inflate' --script3 '$RUN_DIR/balloon-deflated.txt' --script3-after 'balloon: deflate' --script-expect 'm183b-deflated' --timeout 120
+# Measure after the boot probe is reaped. INIT was allocating pages between
+# the three samples even before the seat could start a shell.
+vgate_run balloon -- --cvc-file '$RUN_DIR/balloon-share' \
+    --balloon --balloon-target-after 'm183b-pre:448' --balloon-target-after 'm183b-inflated:512' \
+    --script '$RUN_DIR/balloon-observe.txt' --script-after 'tasks user-el0 reaped' \
+    --script2 '$RUN_DIR/balloon-inflated.txt' --script2-after 'balloon: inflate' \
+    --script3 '$RUN_DIR/balloon-deflated.txt' --script3-after 'balloon: deflate' \
+    --script-expect 'm183b-deflated' --timeout 120
 vgate_assert balloon serial-contains 'balloon: armed did='
 vgate_assert balloon serial-contains 'balloon: inflate pages='
 vgate_assert balloon serial-contains 'balloon: deflate pages='
+vgate_assert balloon serial-absent 'init: autostart'
+vgate_assert balloon serial-absent 'wm: autostart'
 vgate_assert balloon python <<'PY'
 import os, pathlib, re
 serial = pathlib.Path(os.environ["VG_SER"]).read_text(errors="replace")
