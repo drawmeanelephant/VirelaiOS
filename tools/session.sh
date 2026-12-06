@@ -756,16 +756,23 @@ fi
 # logical credential one fresh random value (so the agent-hmac uid pair stays
 # one credential), and consumes one store-wide generation per row. The output
 # file keeps the #v1 header and v2's trailing generation grammar; the secret
-# value is never printed. The rewrite is atomic within the share.
+# value is never printed. Plaintext stages only at SECRETS.TXT~ — the name the
+# kernel's secret-class rule protects before the first byte — and publication
+# is the same-directory atomic replace that name exists for.
 rotate_session_secret() {
-    python3 - "$SECRETS_FILE" "$ROTATE_SECRET" <<'ROTATE_PY'
+    python3 - "$SECRETS_FILE" "$ROTATE_SECRET" "$PROFILE" <<'ROTATE_PY'
+import fcntl
 import os
 import secrets
 import stat
 import sys
-import tempfile
 
-path, name = sys.argv[1:3]
+path, name, profile = sys.argv[1:4]
+lock_path = os.path.join(profile, ".secrets-rotate.lock")
+lockfd = os.open(lock_path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+# Hold the profile-local lock across read/rewrite/replace. Process exit is
+# the error-path release; the success path closes explicitly after publish.
+fcntl.flock(lockfd, fcntl.LOCK_EX)
 try:
     data = open(path, "r", encoding="utf-8", newline="").read()
 except OSError as e:
@@ -813,24 +820,46 @@ for line in body:
 if rotated == 0:
     sys.exit("session: rotate-secret %s refused: no provisioned row by that name in %s" % (name, path))
 
-rendered = ["#v1", "#generation	%d" % watermark, *out]
-fd, tmp = tempfile.mkstemp(prefix=".SECRETS.", dir=os.path.dirname(path))
+rendered = ["#v1", "#generation\t%d" % watermark, *out]
+staging = os.path.join(os.path.dirname(path), "SECRETS.TXT~")
 try:
-    with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
-        f.write("\n".join(rendered) + "\n")
-        f.flush()
-        os.fsync(f.fileno())
+    # A crashed prior run may leave SECRETS.TXT~; that residue is already in
+    # the kernel's protected staging class, and because every well-behaved
+    # writer holds the lock above it is safe to retire here before restaging.
     try:
-        os.chmod(tmp, stat.S_IMODE(os.stat(path).st_mode))
-    except OSError:
+        os.unlink(staging)
+    except FileNotFoundError:
         pass
-    os.replace(tmp, path)
-except BaseException:
+    fd = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
     try:
-        os.unlink(tmp)
-    except OSError:
-        pass
-    raise
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+            f.write("\n".join(rendered) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            os.chmod(staging, stat.S_IMODE(os.stat(path).st_mode))
+        except OSError:
+            pass
+        os.replace(staging, path)
+        # Best-effort directory durability: the file payload is already fsynced;
+        # this asks the host filesystem to persist the rename itself where the
+        # filesystem supports directory fsync.
+        try:
+            dirfd = os.open(os.path.dirname(path) or ".", os.O_RDONLY)
+            try:
+                os.fsync(dirfd)
+            finally:
+                os.close(dirfd)
+        except OSError:
+            pass
+    except BaseException:
+        try:
+            os.unlink(staging)
+        except OSError:
+            pass
+        raise
+finally:
+    os.close(lockfd)
 print("session: rotated the %s credential in %s (%d row%s; generation advanced)" %
       (name, path, rotated, "" if rotated == 1 else "s"))
 ROTATE_PY

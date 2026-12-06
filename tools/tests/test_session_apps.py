@@ -458,6 +458,43 @@ class SessionAppsTest(unittest.TestCase):
         self.assertGreaterEqual(int(row[4]), 2)
         self.assertNotIn(row[2], result.stdout + result.stderr)
 
+    def test_rotate_crash_residue_uses_the_protected_staging_name(self):
+        self.run_session(["--provision-only"])
+        # Kill the embedded rewrite at os.replace, after the plaintext output
+        # has been written and fsynced but before publication. Python cleanup
+        # cannot run through os._exit, so whatever remains is exactly the
+        # power-loss residue shape. It must be SECRETS.TXT~ — the kernel's
+        # protected staging class — never an ordinary dot-tempfile.
+        crashsite = self.root / "python-crash-site"
+        crashsite.mkdir()
+        (crashsite / "sitecustomize.py").write_text(
+            "import os\n"
+            "if os.environ.get('VIRELAI_TEST_CRASH_ON_SECRET_REPLACE') == '1':\n"
+            "    real_replace = os.replace\n"
+            "    def replace(src, dst):\n"
+            "        if str(src).endswith('/SECRETS.TXT~') and str(dst).endswith('/SECRETS.TXT'):\n"
+            "            os._exit(99)\n"
+            "        return real_replace(src, dst)\n"
+            "    os.replace = replace\n")
+        env = dict(self.env)
+        env["PYTHONPATH"] = str(crashsite) + os.pathsep + env.get("PYTHONPATH", "")
+        env["VIRELAI_TEST_CRASH_ON_SECRET_REPLACE"] = "1"
+        result = subprocess.run(
+            ["bash", str(self.root / "tools/session.sh"),
+             "--provision-only", "--rotate-secret", "agent-hmac"],
+            env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 99, result.stdout + result.stderr)
+        self.assertTrue((self.share / "SECRETS.TXT~").exists())
+        self.assertEqual(list(self.share.glob(".SECRETS.*")), [])
+        self.assertTrue((self.share / "SECRETS.TXT").exists())
+
+        # The protected residue is retired under the profile lock on the next
+        # rotation, then publication again leaves no staging file behind.
+        recovered = self.run_session_result(["--provision-only", "--rotate-secret", "agent-hmac"])
+        self.assertEqual(recovered.returncode, 0, recovered.stdout + recovered.stderr)
+        self.assertFalse((self.share / "SECRETS.TXT~").exists())
+        self.assertEqual(list(self.share.glob(".SECRETS.*")), [])
+
     def test_rotate_os_update_moves_the_public_key_pin(self):
         self.run_session(["--provision-only"])
         result = self.run_session_result(["--provision-only", "--rotate-secret", "os-update"])
