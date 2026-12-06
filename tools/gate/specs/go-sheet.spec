@@ -725,13 +725,12 @@ PY
 # chord are both seat-owned). B1 gets 0.5 first so the percent format has
 # a value to render; then A1=1, A2=2, the mark latches at A1 and 9 downs
 # extend the selection to A10. The menu bar drives the rest by its own
-# vocabulary: F10 engages File, right reaches Edit, down opens the menu,
-# down down reaches Fill series, return fires — A3..A10 fill 3..10 (the
+# vocabulary: F10 engages on the Edit title, down opens the menu, down
+# down reaches Fill series, return fires — A3..A10 fill 3..10 (the
 # per-cell set lines announce them). ctrl-z is the seat's undo route: the
 # ring pops the fill step and A3..A10 empty again. Then the cursor walks
-# home to B1, F10 -> right -> Format -> Percent repaints B1 as '50%'
-# (File is now the first menu), and ctrl-shift-s asks the tab for its v2
-# blob and publishes the bundle.
+# home to B1, F10 -> Format -> Percent repaints B1 as '50%', and
+# ctrl-shift-s asks the tab for its v2 blob and publishes the bundle.
 # The end-of-run snapshot decodes the post-gesture frame: A1='1', A2='2',
 # A10 empty (undo), B1='50%' (the live percent column).
 vgate_file script-08.txt <<'EOF'
@@ -758,7 +757,7 @@ vgate_run 08 -- \
     --script '$RUN_DIR/script-08.txt' \
     --script2 '$RUN_DIR/script2-08.txt' \
     --script2-after 'gotabwm: win focus' \
-    --input-chords 'right,.,5,return,left,1,return,down,2,return,up,ctrl-shift-m,down,down,down,down,down,down,down,down,down,f10,right,down,down,down,return,ctrl-z,escape,home,up,up,up,up,up,up,up,up,up,right,f10,right,right,down,down,down,down,return,ctrl-shift-s' \
+    --input-chords 'right,.,5,return,left,1,return,down,2,return,up,ctrl-shift-m,down,down,down,down,down,down,down,down,down,f10,down,down,down,return,ctrl-z,escape,home,up,up,up,up,up,up,up,up,up,right,f10,right,down,down,down,down,return,ctrl-shift-s' \
     --input-chords-after 'gosheet: present' \
     --script3 '$RUN_DIR/script3-08.txt' \
     --script3-after 'gotabwm: snapshot saved ' \

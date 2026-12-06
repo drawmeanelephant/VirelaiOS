@@ -236,13 +236,6 @@ func main() {
 	// paths the chords use, so the undo ring sees menu gestures as one
 	// step each; the bar's rect is laid out per frame in draw().
 	a.bar.Menus = []appkit.Menu{
-		{Title: "&File", Items: []appkit.MenuItem{
-			{Label: "&Open workbook", Action: func() bool { a.startOpen(pickOpenBook); return true }},
-			{Label: "&Save workbook", Action: func() bool { a.startSave(false); return true }},
-			{Label: "Save &as", Action: func() bool { a.startSave(true); return true }},
-			{Label: "&Import CSV", Action: func() bool { a.startOpen(pickImportCSV); return true }},
-			{Label: "&Export CSV", Action: func() bool { a.openPick(appkit.PickSave, pickExportCSV); return true }},
-		}},
 		{Title: "&Edit", Items: []appkit.MenuItem{
 			{Label: "Fill &down", Action: func() bool { a.fill(fillDown); return true }},
 			{Label: "Fill &right", Action: func() bool { a.fill(fillRight); return true }},
@@ -253,6 +246,13 @@ func main() {
 			{Label: "&Integer", Action: func() bool { a.formatCols(fmtInt); return true }},
 			{Label: "&Fixed 2", Action: func() bool { a.formatCols(fmtFixed2); return true }},
 			{Label: "&Percent", Action: func() bool { a.formatCols(fmtPct); return true }},
+		}},
+		{Title: "&File", Items: []appkit.MenuItem{
+			{Label: "&Open workbook", Action: func() bool { a.startOpen(pickOpenBook); return true }},
+			{Label: "&Save workbook", Action: func() bool { a.startSave(false); return true }},
+			{Label: "Save &as", Action: func() bool { a.startSave(true); return true }},
+			{Label: "&Import CSV", Action: func() bool { a.startOpen(pickImportCSV); return true }},
+			{Label: "&Export CSV", Action: func() bool { a.openPick(appkit.PickSave, pickExportCSV); return true }},
 		}},
 	}
 
