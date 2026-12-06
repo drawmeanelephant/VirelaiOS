@@ -3196,7 +3196,7 @@ vgate_run 24 -- \
     --script3-after 'gofiles: ready' \
     --input-chords 'ctrl-1,ctrl-shift-v' \
     --input-chords-after 'gofiles: list /host/FMDROP n=1' \
-    --pointer-virtio '40,62,d;200,200;320,240;480,280;900,360,u' \
+    --pointer-virtio '40,84,d;200,222;320,262;480,302;900,382,u' \
     --pointer-virtio-after 'gotabwm: split v' \
     --input-chords2 'ctrl-2,ctrl-2,ctrl-2,ctrl-2,ctrl-2,ctrl-2,ctrl-2,ctrl-2,ctrl-2,return' \
     --input-chords2-after 'gofiles: tar open SUB-1.TAR entries=5' \
@@ -3207,7 +3207,7 @@ vgate_assert 24 serial-contains 'exec: loaded GOTABWM.ELF'
 vgate_assert 24 serial-contains 'gotabwm: registered'
 vgate_assert 24 serial-contains 'exec: loaded GOFILES.ELF'
 vgate_assert 24 serial-contains 'gotabwm: split v'
-vgate_assert 24 serial-contains 'x=640 y=0 w=640 h=720'
+vgate_assert 24 serial-contains 'x=640 y=22 w=640 h=670'
 # The sender: SUB is a dirs-first row 0, and the held move armed the archive
 # offer with the complete encoded length.
 vgate_assert 24 serial-contains 'gofiles: list /host/FMC n=2'

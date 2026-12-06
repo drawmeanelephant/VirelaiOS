@@ -15,13 +15,13 @@
 #           recycle; the seat's own chrome can hold a pinned one).
 #   run 03: seat relayout resize + WIN_CLOSE. ctrl-shift-v cycles the
 #           live seat's split (needs the staged CHARMHELLO tab), both
-#           panes re-rect through wm_apply_rect -> WIN_RESIZE -> 80x21.
+#           panes re-rect through wm_apply_rect -> WIN_RESIZE -> 80x19.
 #   run 04: text-grid readback — kernel selection -> ctrl-shift-c copy ->
 #           monitor `clip` — proves typed commands reached the shell and
 #           its replies painted the grid; ctrl-c exits via the sig seam.
 #   run 05: font-zoom resize — `font large` is the kernel's own WIN_RESIZE
 #           delivery (M80i): the bound grid re-flows to the 10x21 rung and
-#           the app re-reads TerminalCell — 80x44 -> 80x33.
+#           the app re-reads TerminalCell — 80x40 -> 80x31.
 #   run 06: launcher exec — ctrl-space + typed filter `gostalgia` + Return
 #           over real HID runs the APPS.TXT v2 row's argv; `exit` typed on
 #           the bound tty exits 0; a post-exit Enter on the emptied strip
@@ -87,7 +87,7 @@ vgate_file script-05b.txt <<'EOF'
 font large
 EOF
 
-# `dui` runs 2 s after the 80x33 marker — the post-zoom repaint barrier,
+# `dui` runs 2 s after the 80x31 marker — the post-zoom repaint barrier,
 # same shape as script-02c.
 vgate_file script-05c.txt <<'EOF'
 dui
@@ -262,7 +262,7 @@ PY
 #                        the new tab focused — no `dui focus <n>` (ids
 #                        recycle; the clock can hold the pinned one).
 #   exec GOSTALGIA.ELF  -> the app opens its .user window, the seat hosts
-#                        it (full-viewport grant -> WIN_RESIZE -> 80x44),
+#                        it (content-viewport grant -> WIN_RESIZE -> 80x40),
 #                        gsport/tty binds /dev/tty to the window and the
 #                        Bubble Tea shell starts. `gostalgia:` markers ride
 #                        the kernel console (fd 1), never the tty.
@@ -308,7 +308,7 @@ vgate_assert 02 serial-contains 'gotabwm: tab open id='
 # The two size markers pin the declared rect's cells and the seat's
 # full-viewport grant (the font-zoom rung change lives on run 05).
 vgate_assert 02 serial-contains 'gostalgia: size 80x24'
-vgate_assert 02 serial-contains 'gostalgia: size 80x44'
+vgate_assert 02 serial-contains 'gostalgia: size 80x40'
 # gsport/tty's one-shot marker on the first non-empty tty read — the
 # kernel's key push reached the bound terminal and the app drained it.
 vgate_assert 02 serial-contains 'tty: input n='
@@ -344,7 +344,7 @@ print("attach/adopt/focus agree on window id=%s" % wid)
 PY
 
 # Between-run restore for boots 03-05: guarantee the medium rung — the
-# cell math below (80x21 splits, the readback drag, the 80x33 zoom)
+# cell math below (80x19 splits, the readback drag, the 80x31 zoom)
 # assumes it, and a persisted font_size survives across these boots.
 # Same block deletes SESSION.TABS: the seat restores it on the NEXT boot
 # and the restored tab is a placeholder row — a real strip cell whose
@@ -453,8 +453,8 @@ PY
 
 # The post-zoom frame, from the guest's own composed scanout 2 s after the
 # resize marker: same border and accent at the 10x21 rung (grid now
-# 80x33 -> 800x709 px inside the window). A resize the app never saw would
-# leave it painting the 80x44 layout into the re-flowed 33-row grid —
+# 80x31 -> 800x667 px inside the window). A resize the app never saw would
+# leave it painting the 80x40 layout into the re-flowed 31-row grid —
 # wrapped borders and a drowned prompt, not this.
 vgate_assert 02 snapshot 'gos-02-snap-*.raw' <<'PY'
 import sys
@@ -484,7 +484,7 @@ assert accent >= 15, ("post-zoom frame lost the accent text (%d px)" % accent)
 PY
 
 # --- boot 03: seat relayout resize + WIN_CLOSE ----------------------------
-#   exec GOSTALGIA.ELF            -> hosted, grants 80x44.
+#   exec GOSTALGIA.ELF            -> hosted, grants 80x40.
 #   gostalgia: ready endpoint=    -> script-03b execs CHARMHELLO: the
 #                                  strip's second tab — ctrl-shift-v only
 #                                  splits with >= 2 tabs (hid.go).
@@ -496,8 +496,8 @@ PY
 #                                  clipboard, harmless.
 #   gotabwm: split h              -> both panes re-rect through
 #                                  wm_apply_rect -> WIN_RESIZE to the
-#                                  owners -> `gostalgia: size 80x21`
-#                                  (1280x360 pane, (360-16)/16).
+#                                  owners -> `gostalgia: size 80x19`
+#                                  (1280x335 pane, (335-16)/16).
 #   split h + 3 s                 -> script-03c `dui` (dump + the `dui[`
 #                                  marker the screenshot keys on, after
 #                                  the repaint) then the chords2 close:
@@ -523,10 +523,10 @@ vgate_run 03 -- \
     --script-expect 'procs GOSTALGIA.ELF exited status=0' --timeout 240
 
 vgate_assert 03 serial-contains 'gostalgia: tty attached window='
-vgate_assert 03 serial-contains 'gostalgia: size 80x44'
+vgate_assert 03 serial-contains 'gostalgia: size 80x40'
 vgate_assert 03 serial-contains 'gotabwm: split v'
 vgate_assert 03 serial-contains 'gotabwm: split h'
-vgate_assert 03 serial-contains 'gostalgia: size 80x21'
+vgate_assert 03 serial-contains 'gostalgia: size 80x19'
 vgate_assert 03 serial-contains 'gostalgia: shutdown reason='
 vgate_assert 03 serial-contains 'gostalgia: done'
 vgate_assert 03 serial-contains 'procs GOSTALGIA.ELF exited status=0'
@@ -672,7 +672,7 @@ vgate_run 04 -- \
     --script-after 'gotabwm: present' \
     --input-string $'echo m95c readback echo\n' \
     --input-string-after 'gostalgia: call app/list ok' \
-    --pointer-virtio '24,120,d;1100,168;1100,168,u' \
+    --pointer-virtio '24,142,d;1100,190;1100,190,u' \
     --pointer-virtio-after 'gostalgia: call app/com.gostalgia.echo/echo ok' \
     --input-chords 'ctrl-shift-c,ctrl-c' \
     --input-chords-after 'dui: term sel end' \
@@ -764,12 +764,12 @@ PY
 #                        (observed 2026-10-25: attach ahead of `mode
 #                        live`, no `tab open`, the leg stuck at the
 #                        declared 640x400 — `size 64x18` at the zoom).
-#   size 80x44         -> script-05b `font large`: gated on the grant
+#   size 80x40         -> script-05b `font large`: gated on the grant
 #                        itself, never a delay — the kernel's own
 #                        WIN_RESIZE fan-out (apply_grid_font_size) ->
 #                        NoteResize re-reads the now-10x21 rung ->
-#                        `gostalgia: size 80x33`.
-#   size 80x33 + 2 s   -> script-05c `dui`: registry dump + the `dui[`
+#                        `gostalgia: size 80x31`.
+#   size 80x31 + 2 s   -> script-05c `dui`: registry dump + the `dui[`
 #                        barrier for the large-font screenshot and exit.
 #   dui[               -> --screenshot-after captures the repainted frame;
 #                        --input-chords types `exit` -> status 0.
@@ -782,10 +782,10 @@ vgate_run 05 -- \
     --script '$RUN_DIR/script-05.txt' \
     --script-after 'gotabwm: present' \
     --script2 '$RUN_DIR/script-05b.txt' \
-    --script2-after 'gostalgia: size 80x44' --script2-delay 2 \
+    --script2-after 'gostalgia: size 80x40' --script2-delay 2 \
     --script3 '$RUN_DIR/script-05c.txt' \
-    --script3-after 'gostalgia: size 80x33' --script3-delay 6 \
-    --screenshot-after 'gostalgia: size 80x33' --screenshot-after-delay 5 \
+    --script3-after 'gostalgia: size 80x31' --script3-delay 6 \
+    --screenshot-after 'gostalgia: size 80x31' --screenshot-after-delay 5 \
     --input-chords 'e,x,i,t,return' \
     --input-chords-after 'dui[' \
     --script-expect 'procs GOSTALGIA.ELF exited status=0' --timeout 240
@@ -793,11 +793,11 @@ vgate_run 05 -- \
 vgate_assert 05 serial-contains 'gostalgia: tty attached window='
 vgate_assert 05 serial-contains 'gotabwm: tab open id='
 vgate_assert 05 serial-contains 'gostalgia: size 80x24'
-vgate_assert 05 serial-contains 'gostalgia: size 80x44'
+vgate_assert 05 serial-contains 'gostalgia: size 80x40'
 # The font-zoom leg: NoteResize re-read TerminalCell and reported the
 # 10x21 rung's cells — the resize path the seat's pixel payload cannot
 # express on its own.
-vgate_assert 05 serial-contains 'gostalgia: size 80x33'
+vgate_assert 05 serial-contains 'gostalgia: size 80x31'
 vgate_assert 05 serial-contains 'gostalgia: shutdown reason='
 vgate_assert 05 serial-contains 'gostalgia: done'
 vgate_assert 05 serial-contains 'procs GOSTALGIA.ELF exited status=0'
@@ -1235,7 +1235,7 @@ PY
 
 # Repeat-cycle hygiene, same as tag 05. Run 05's `font large` persists in
 # SETTINGS.TXT across boots (the same hazard the boot-03 restore guards
-# against); boot 08's cell math (8x16 medium rung, `size 80x44`, the
+# against); boot 08's cell math (8x16 medium rung, `size 80x40`, the
 # raw-snap glyph decode) assumes medium, so restore the defaults here.
 vgate_assert 07 python <<'PY'
 import os
@@ -1307,27 +1307,32 @@ PY
 #                                  the byte-exact readback channel
 #     call sys/ping                UNIQUE terminal marker — every other
 #                                  method fires earlier in the session,
-#                                  so `call sys/ping ok` is the only
-#                                  gate that proves ALL content rows are
-#                                  painted. --snapshot-after fires the
-#                                  kind-4 scanout request on it; the
-#                                  guest streams the real 1280x720 BGRX
-#                                  framebuffer back over queue 4 and the
-#                                  snapshot assert glyph-decodes the
-#                                  `data_base64` block straight off the
-#                                  pixels — the byte proof never touches
-#                                  pointer input, so the seat's
-#                                  drop-oldest event queue cannot eat it
-#                                  under the keystroke flood the way the
-#                                  earlier drag-based proof could
-#     exit <return>                `e,x,i,t` waits behind a `space`x12
-#                                  busy-cover after ping's own call+refresh
-#                                  window (an `e` inside it left `xit` on
-#                                  the line — observed: the session hung
-#                                  to the timeout) — then Return submits
-#                                  the quit. `exit` -> tea.Quit -> the
-#                                  seam: shutdown reason=shell exited ->
-#                                  done -> status 0.
+#                                  so its receipt proves the pasted
+#                                  fs/read command completed. The receipt
+#                                  itself is emitted inside the IPC call,
+#                                  before Bubble Tea necessarily paints
+#                                  the result, so it is NOT the scanout
+#                                  trigger: script-08d arms a kernel
+#                                  `timer probe 2000` after it, and the
+#                                  probe's deadline output fires the
+#                                  kind-4 scanout request only after the
+#                                  repainted rows have had a timer-proven
+#                                  settle window. The guest streams the
+#                                  real 1280x720 BGRX framebuffer back
+#                                  over queue 4 and the snapshot assert
+#                                  glyph-decodes the `data_base64` block
+#                                  straight off the pixels — the byte
+#                                  proof never touches pointer input, so
+#                                  the seat's drop-oldest event queue
+#                                  cannot eat it under the keystroke
+#                                  flood the way the earlier drag-based
+#                                  proof could.
+#     cvspike: snap n=1            the guest's stream-completion receipt;
+#                                  only then does --input-chords2 type
+#                                  `exit` <return>, so the close can never
+#                                  race the scanout request. `exit` ->
+#                                  tea.Quit -> the seam: shutdown
+#                                  reason=shell exited -> done -> status 0.
 #   exited status=0 +3s-> script-08c: `procs` + `dui` (post-exit registry,
 #                        focus) + `procs receipt` (clean-exit record) +
 #                        `clip` (the clipboard still holds the seeded
@@ -1385,6 +1390,14 @@ tty
 input
 EOF
 
+# script4 carries no scripted delay knob; it does not need one. The
+# monitor's timer probe itself is the deterministic delay: this command
+# returns immediately, and its completion line prints only when the kernel
+# deadline fires roughly two seconds later.
+vgate_file script-08d.txt <<'EOF'
+timer probe 2000
+EOF
+
 vgate_run 08 -- \
     --screen '$RUN_DIR/gos-08' \
     --input --via-virtio \
@@ -1397,11 +1410,14 @@ vgate_run 08 -- \
     --script2 '$RUN_DIR/script-08b.txt' \
     --script2-after 'gostalgia: call app/list ok' --script2-delay 2 \
     --screenshot-after 'dui[' \
-    --input-chords 'space,space,space,space,space,space,space,space,s,t,o,p,space,c,o,m,.,g,o,s,t,a,l,g,i,a,.,e,c,h,o,return,space,space,space,space,space,space,space,space,space,space,space,space,l,a,u,n,c,h,space,c,o,m,.,g,o,s,t,a,l,g,i,a,.,e,c,h,o,return,space,space,space,space,space,space,space,space,space,space,space,space,e,c,h,o,space,m,9,5,g,-,t,o,k,e,n,return,space,space,space,space,space,space,space,space,space,space,space,space,d,i,r,space,/,return,space,space,space,space,space,space,space,space,space,space,space,space,t,y,p,e,space,/,a,p,p,s,/,m,a,n,i,f,e,s,t,s,/,c,o,m,.,g,o,s,t,a,l,g,i,a,.,e,c,h,o,.,j,s,o,n,return,space,space,space,space,space,space,space,space,space,space,space,space,a,p,p,s,return,space,space,space,space,space,space,space,space,space,space,space,space,s,t,o,p,space,c,o,m,.,g,o,s,t,a,l,g,i,a,.,e,c,h,o,return,space,space,space,space,space,space,space,space,space,space,space,space,a,p,p,s,return,space,space,space,space,space,space,space,space,space,space,space,space,c,l,s,return,space,space,space,space,ctrl-shift-v,return,space,space,space,space,space,space,space,space,space,space,space,space,c,a,l,l,space,s,y,s,/,p,i,n,g,return,space,space,space,space,space,space,space,space,space,space,space,space,e,x,i,t,space,space,space,space,space,space,space,space,return' \
+    --input-chords 'space,space,space,space,space,space,space,space,s,t,o,p,space,c,o,m,.,g,o,s,t,a,l,g,i,a,.,e,c,h,o,return,space,space,space,space,space,space,space,space,space,space,space,space,l,a,u,n,c,h,space,c,o,m,.,g,o,s,t,a,l,g,i,a,.,e,c,h,o,return,space,space,space,space,space,space,space,space,space,space,space,space,e,c,h,o,space,m,9,5,g,-,t,o,k,e,n,return,space,space,space,space,space,space,space,space,space,space,space,space,d,i,r,space,/,return,space,space,space,space,space,space,space,space,space,space,space,space,t,y,p,e,space,/,a,p,p,s,/,m,a,n,i,f,e,s,t,s,/,c,o,m,.,g,o,s,t,a,l,g,i,a,.,e,c,h,o,.,j,s,o,n,return,space,space,space,space,space,space,space,space,space,space,space,space,a,p,p,s,return,space,space,space,space,space,space,space,space,space,space,space,space,s,t,o,p,space,c,o,m,.,g,o,s,t,a,l,g,i,a,.,e,c,h,o,return,space,space,space,space,space,space,space,space,space,space,space,space,a,p,p,s,return,space,space,space,space,space,space,space,space,space,space,space,space,c,l,s,return,space,space,space,space,ctrl-shift-v,return,space,space,space,space,space,space,space,space,space,space,space,space,c,a,l,l,space,s,y,s,/,p,i,n,g,return' \
     --input-chords-after 'gostalgia: call app/list ok' \
+    --input-chords2 'e,x,i,t,return' \
+    --input-chords2-after 'cvspike: snap n=1' \
     --cvc-snap \
-    --snapshot-after 'gostalgia: call sys/ping ok' \
-    --snapshot-after 'gostalgia: shutdown reason=shell exited' \
+    --snapshot-after 'timer probe ms=2000 late_us=' \
+    --script4 '$RUN_DIR/script-08d.txt' \
+    --script4-after 'gostalgia: call sys/ping ok' \
     --snapshot-out '$RUN_DIR/snap-08' \
     --script3 '$RUN_DIR/script-08c.txt' \
     --script3-after 'procs GOSTALGIA.ELF exited status=0' --script3-delay 3 \
@@ -1419,7 +1435,7 @@ vgate_assert 08 serial-absent 'gotabwm: launcher missing'
 vgate_assert 08 serial-contains 'gotabwm: tab open id='
 vgate_assert 08 serial-contains 'gotabwm: session write n='
 vgate_assert 08 serial-contains 'gostalgia: tty attached window='
-vgate_assert 08 serial-contains 'gostalgia: size 80x44'
+vgate_assert 08 serial-contains 'gostalgia: size 80x40'
 vgate_assert 08 serial-contains 'gostalgia: ready endpoint='
 vgate_assert 08 serial-contains 'tty: input n='
 # The journey's call legs, each through loggedCaller's receipt.
@@ -1463,7 +1479,9 @@ order = [
     ("type document",         "gostalgia: call fs/read ok"),
     ("stop echo",             "gostalgia: call app/stop ok"),
     ("raw fs/read (b64)",     "gostalgia: call fs/read ok"),
-    ("sys/ping (paint gate)", "gostalgia: call sys/ping ok"),
+    ("sys/ping completion",   "gostalgia: call sys/ping ok"),
+    ("scanout settle probe",  "timer probe ms=2000 late_us="),
+    ("scanout stream done",   "cvspike: snap n=1"),
     ("shutdown",              "gostalgia: shutdown reason="),
     ("done",                  "gostalgia: done"),
     ("exit status 0",         "procs GOSTALGIA.ELF exited status=0"),
@@ -1549,10 +1567,11 @@ print("window gone, focused=0, procs %d->%d (zombie retained)"
 PY
 
 # Byte-exact document proof off the real framebuffer: the snapshot
-# trigger fired on `call sys/ping ok` — after `cls` re-anchored the
-# transcript, the pasted `call fs/read` reply, and every earlier leg —
-# so the streamed 1280x720 BGRX frame shows the whole reply block.
-# Each of the 42x76 content cells is glyph-decoded against the medium
+# trigger fired on the timer-probe completion after `call sys/ping ok` —
+# after `cls` re-anchored the transcript, the pasted `call fs/read` reply,
+# and every earlier leg — so the streamed 1280x720 BGRX frame shows the
+# whole reply block, and the exit chord cannot race the capture.
+# Each of the 40x76 content cells is glyph-decoded against the medium
 # atlas staged at setup (binary ink mask, argmin Hamming over cp 32..126 —
 # calibrated on a captured session: ~0.1 s, lossless on this palette).
 # Row content only (cols 1..76): the lipgloss `│`/`─` frame cells are
@@ -1600,13 +1619,12 @@ expected = (
     b'}\n')
 want_b64 = base64.b64encode(expected).decode()
 
-# The gostalgia window paints fullscreen under the seat rail: grid row 0
-# sits at y=16 (top half hidden behind the 22 px rail), 8x16 medium
+# The gostalgia window paints inside the desktop content viewport: grid row 0
+# sits at y=38 (22 px rail plus the 16 px title band), 8x16 medium
 # cells, frame borders in cols 0 and 77.
-# Each captured frame is tried newest-first and the first one that
-# glyph-decodes to the full reply block wins: the sys/ping shot can
-# precede the seat composite that carries the reply rows, while the
-# shutdown shot can stream mid-teardown — either may hold the content.
+# The capture is single and deterministic: the timer-probe trigger is
+# timer-backed proof the reply rows had time to paint, and the exit chord
+# is held until the stream completion receipt.
 def decode(path):
     raw = open(path, "rb").read()
     if len(raw) < W * H * 4:
@@ -1616,9 +1634,9 @@ def decode(path):
         o = (y * W + x) * 4
         return (raw[o + 2], raw[o + 1], raw[o])
 
-    Y0 = 16
+    Y0 = 38
     lines = []
-    for r in range(42):
+    for r in range(40):
         line = []
         for c in range(1, 77):
             x0, y0 = c * 8, Y0 + r * 16
@@ -1666,7 +1684,7 @@ for path in frames:
     if err is None:
         print("scanout readback: %d-cell grid decoded, %d-char payload "
               "byte-exact (%d B manifest) in %s"
-              % (76 * 42, len(want_b64), len(expected),
+              % (76 * 40, len(want_b64), len(expected),
                  os.path.basename(path)))
         break
     fails.append("%s: %s" % (os.path.basename(path), err.splitlines()[0]))

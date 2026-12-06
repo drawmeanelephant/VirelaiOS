@@ -57,9 +57,9 @@ func TestSplitPaneThreeLeaves(t *testing.T) {
 		t.Fatalf("panes = %d want 3", len(panes))
 	}
 	// The focused leaf split horizontally inside the left half.
-	if panes[0].rect != (Rect{0, 0, 640, 360}) ||
-		panes[1].rect != (Rect{0, 360, 640, 360}) ||
-		panes[2].rect != (Rect{640, 0, 640, 720}) {
+	if panes[0].rect != (Rect{0, 22, 640, 335}) ||
+		panes[1].rect != (Rect{0, 357, 640, 335}) ||
+		panes[2].rect != (Rect{640, 22, 640, 670}) {
 		t.Fatalf("rects = %+v", panes)
 	}
 	// Leaf order is tree order: focused tab, its new sibling, then the

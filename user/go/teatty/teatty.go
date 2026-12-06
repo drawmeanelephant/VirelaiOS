@@ -11,9 +11,11 @@
 //     hosted window appears in the seat's window list.
 //   - Event ownership: once a Program runs, the v2 overlay's
 //     listenForResize goroutine owns the process's ADR 0009 queue.
-//     teatty drains nothing after hand-off; NoteResize/NotifyClose only
-//     record what that goroutine observed, so term.GetSize and the app's
-//     own teardown answer from the same event stream.
+//     teatty drains nothing after hand-off; NoteResize/NotifyClose record
+//     what that goroutine observed, and NoteResize forwards the pixel
+//     payload to tabapp so the shared surface is re-strided and re-shared
+//     before term.GetSize and the app's own teardown answer from the same
+//     event stream.
 //   - Resize: cells, never pixels — the tabapp.CellGrid formulas
 //     (clamp(w/cellW, 8, 80) / (h-16)/cellH), with the cell re-read per
 //     event because a font zoom moves the rung (M80i).
@@ -298,6 +300,14 @@ func NoteResize(wpx, hpx uint32) (int, int) {
 func noteResize(wpx, hpx, cw, ch uint32) (int, int) {
 	mu.Lock()
 	defer mu.Unlock()
+	if tab != nil {
+		// The Bubble Tea overlay owns the event queue, so no independent
+		// tabapp dispatch loop ever sees this WIN_RESIZE. Forward it here:
+		// review re-strides the shared surface and shareSurface tells the
+		// seat the live geometry. Without that handoff the seat keeps
+		// blitting the declared 640x400 view into the resized window.
+		_ = tab.Dispatch(vi.Event{Kind: vi.EvWinResize, Arg0: wpx, Arg1: hpx})
+	}
 	cols, rows = tabapp.CellGrid(wpx, hpx, cw, ch)
 	return cols, rows
 }

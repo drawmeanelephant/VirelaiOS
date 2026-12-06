@@ -602,9 +602,9 @@ vgate_assert 05 serial-contains 'gotabwm: session live n=2'
 vgate_assert 05 serial-contains 'rx-sol-up'
 vgate_assert 05 serial-contains 'rx-mine-up'
 # The restore rebuilds the pane tree silently (no 'split v' chord marker),
-# so the pane-sized re-share is the evidence: a 640x720 'surf live' can
+# so the pane-sized re-share is the evidence: a 640x670 'surf live' can
 # only come from a split-V pane rect.
-vgate_assert 05 serial-contains '640x720' 
+vgate_assert 05 serial-contains '640x670'
 vgate_assert 05 serial-absent 'gosol: deal seed='
 vgate_assert 05 serial-absent 'gomine: boom'
 vgate_assert 05 serial-absent '[EXC] parking:'

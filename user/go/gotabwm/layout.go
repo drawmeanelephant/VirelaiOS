@@ -30,7 +30,7 @@ func layoutFileBody(s *TabStrip, scanW, scanH uint32) []byte {
 	if n == 0 {
 		return nil
 	}
-	full := FullRect(scanW, scanH)
+	full := ContentRect(scanW, scanH)
 	fid, has := s.Focused()
 	out := make([]byte, 0, n*96)
 	for i := 0; i < n; i++ {

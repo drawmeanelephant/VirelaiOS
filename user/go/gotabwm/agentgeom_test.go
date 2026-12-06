@@ -122,7 +122,7 @@ func TestAgentGeomQueryUnplaced(t *testing.T) {
 	if !ok {
 		t.Fatalf("ack applied=%d title=%q", rep.Applied, rep.TitleString())
 	}
-	full := FullRect(uint32(vi.ScanoutWidth), uint32(vi.ScanoutHeight))
+	full := ContentRect(uint32(vi.ScanoutWidth), uint32(vi.ScanoutHeight))
 	if v.Pane != vi.WmGeomUnplaced || v.Split != uint8(SplitNone) ||
 		uint32(v.X) != full.X || uint32(v.W) != full.W || uint32(v.H) != full.H {
 		t.Fatalf("unplaced view = %+v", v)

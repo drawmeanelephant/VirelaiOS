@@ -112,7 +112,7 @@ func TestLeafHitAt(t *testing.T) {
 	if li, ok = s.leafHitAt(960, 400, scanoutW, scanoutH); !ok || s.tree[li].tab != 5 {
 		t.Fatalf("right hit = %d,%v want leaf of 5", li, ok)
 	}
-	// Chrome guards: the rail band and the bottom 22 px are never panes.
+	// Chrome guards: the rail band and the bottom control band is never pane territory.
 	if _, ok := s.leafHitAt(320, 8, scanoutW, scanoutH); ok {
 		t.Fatal("rail band must refuse")
 	}

@@ -199,6 +199,9 @@ func agentGeomLookup(id uint32) (si int, r Rect, pane int, kind SplitKind, found
 		// M151a: a zoomed leaf's window IS the full viewport while its
 		// tree pane is recorded — the same report dumpPanes gives.
 		if i == spaceCur && s.zoomTab == id {
+			rect = ContentRect(scanW, scanH)
+		}
+		if startupTerminal.pid != 0 && startupTerminal.window == id {
 			rect = FullRect(scanW, scanH)
 		}
 		return i, rect, pane, kind, true

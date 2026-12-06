@@ -865,11 +865,17 @@ func compositePaint(scan []byte, ticks uint64, presents *int) (presented bool) {
 		_ = paintBlank(scan, blankRGB())
 		startSurfaceTick(scan)
 	}
+	// The bottom band is seat-reserved once desktop chrome is visible. It is
+	// outside every hosted rect, so no client repaint erases pixels left there
+	// by a dismissed launcher or overlay; clear just that band before the
+	// client surfaces and floating controls are composed. Startup terminal is
+	// deliberately exempt: chrome is hidden and its full-frame surface owns
+	// those pixels until the desktop transition.
+	paintContentBackdrop(scan)
 	// #2236 defect #13: migrated (surface-backed) client windows are the
 	// seat's compositing job — the kernel skipped their blit at tick time.
 	// Compose them UNDER the seat's chrome like the kernel layer expects:
-	// a full-viewport tab rect covers the rail band, and a record that
-	// painted on top of it would hide the strip entirely. Runs on both
+	// a migrated record must never paint over the strip. Runs on both
 	// branches — a non-tab Attach surface is live with an empty strip.
 	composeSurfaces(scan)
 	railPx := 0
@@ -1202,6 +1208,27 @@ func hidMarker(kind uint16) string {
 	default:
 		return ""
 	}
+}
+
+// paintContentBackdrop clears the chrome-reserved bottom band when hosted
+// content is forbidden from entering it. The full desktop fill remains the
+// empty-strip path's job: once tabs exist, a whole-frame fill would erase
+// kernel-rendered unmigrated windows before composeSurfaces runs. Returns
+// the pixel count written so tests can pin the exact band.
+func paintContentBackdrop(scan []byte) int {
+	if tabs.Count() == 0 || startupTerminal.window != 0 {
+		return 0
+	}
+	w, h := vi.ScanoutWidth, vi.ScanoutHeight
+	if h <= bottomChromeInset || len(scan) < w*h*4 {
+		return 0
+	}
+	c, err := draw.BytesCanvas(scan, w, h)
+	if err != nil {
+		return 0
+	}
+	draw.FillRect(c, widgets.Rect{X: 0, Y: h - bottomChromeInset, W: w, H: bottomChromeInset}, draw.Opaque(blankRGB()))
+	return w * bottomChromeInset
 }
 
 // paintBlank fills every pixel of the mapped scanout with rgb and returns the

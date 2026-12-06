@@ -184,6 +184,16 @@ func TestNoteResizeCellMath(t *testing.T) {
 	}
 }
 
+func TestNoteResizeForwardsGeometryToTabApp(t *testing.T) {
+	oldTab := tab
+	tab = &tabapp.TabApp{W: 640, H: 400}
+	t.Cleanup(func() { tab = oldTab })
+	_, _ = noteResize(1280, 670, 8, 16)
+	if tab.W != 1280 || tab.H != 670 {
+		t.Fatalf("tab geometry after noteResize = %dx%d, want 1280x670", tab.W, tab.H)
+	}
+}
+
 func TestNotifyCloseLatches(t *testing.T) {
 	if Closed() {
 		t.Fatal("Closed must start false")

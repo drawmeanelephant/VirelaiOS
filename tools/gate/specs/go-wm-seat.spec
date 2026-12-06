@@ -542,7 +542,7 @@ vgate_assert 04 serial-contains 'gview: tab-aware (full-viewport)'
 vgate_assert 04 serial-contains 'gview: loaded TEST.QOI 160x120 QOI bytes=340'
 vgate_assert 04 serial-contains 'gotabwm: host focus id='
 vgate_assert 04 serial-contains 'gotabwm: host view id='
-vgate_assert 04 serial-contains 'gview: resize relayout 1280x720'
+vgate_assert 04 serial-contains 'gview: resize relayout 1280x670'
 vgate_assert 04 serial-contains 'gotabwm: host close id='
 vgate_assert 04 serial-contains 'gview: win_close'
 # WIN_CLOSE is the path the seat drives, and Zig VIEW.BIN's rule for it is
@@ -560,7 +560,7 @@ ser = open(os.environ["VG_SER"], errors="replace").read()
 # scanout (1280x720), which is what "full-viewport" means here. Both must
 # appear, in that order, or the app never relayouted.
 req = ser.find("gview: open id")
-grant = ser.find("gview: resize relayout 1280x720")
+grant = ser.find("gview: resize relayout 1280x670")
 assert req >= 0 and grant >= 0, "missing the open or the granted-canvas marker"
 assert req < grant, "the resize marker must follow the open marker"
 assert re.search(r"gview: open id=[0-9]+ 328x264", ser), "open dimension check failed"

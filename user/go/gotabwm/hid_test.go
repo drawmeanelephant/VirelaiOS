@@ -967,17 +967,17 @@ func TestSashNudgeChord(t *testing.T) {
 	if tabs.tree[0].sash != 640 {
 		t.Fatalf("h nudges moved the vertical sash: %d", tabs.tree[0].sash)
 	}
-	// Rotate the root to horizontal: midpoint y=360 -> 328 on sash-up.
+	// Rotate the root to horizontal: midpoint y=357 -> 325 on sash-up.
 	if !tabs.RotatePane(uint32(vi.ScanoutWidth), uint32(vi.ScanoutHeight)) {
 		t.Fatal("RotatePane")
 	}
 	chord(hidUsageUp)
-	if tabs.tree[0].sash != 328 {
-		t.Fatalf("sash-up: sash = %d want 328", tabs.tree[0].sash)
+	if tabs.tree[0].sash != 325 {
+		t.Fatalf("sash-up: sash = %d want 325", tabs.tree[0].sash)
 	}
 	chord(hidUsageDown)
-	if tabs.tree[0].sash != 360 {
-		t.Fatalf("sash-down: sash = %d want 360", tabs.tree[0].sash)
+	if tabs.tree[0].sash != 357 {
+		t.Fatalf("sash-down: sash = %d want 357", tabs.tree[0].sash)
 	}
 }
 
@@ -1212,25 +1212,27 @@ func TestSplitCycleChord(t *testing.T) {
 		t.Fatalf("first chord: split=%s want v", tabs.Split())
 	}
 	// The right pane moves off-origin, so applyRect's two-step
-	// (shrink-at-origin, then move) proposes 3 rects, not 2.
-	if len(*calls) != 3 {
-		t.Fatalf("split v must propose 3 rects, got %d: %+v", len(*calls), *calls)
+	// (shrink-at-origin, then move) proposes 4 rects, not 2.
+	if len(*calls) != 4 {
+		t.Fatalf("split v must propose 4 rects, got %d: %+v", len(*calls), *calls)
 	}
-	if (*calls)[0] != (rectCall{3, 0, 0, 640, 720}) ||
-		(*calls)[1] != (rectCall{4, 0, 0, 640, 720}) ||
-		(*calls)[2] != (rectCall{4, 640, 0, 640, 720}) {
+	if (*calls)[0] != (rectCall{3, 0, 0, 640, 670}) ||
+		(*calls)[1] != (rectCall{3, 0, 22, 640, 670}) ||
+		(*calls)[2] != (rectCall{4, 0, 0, 640, 670}) ||
+		(*calls)[3] != (rectCall{4, 640, 22, 640, 670}) {
 		t.Fatalf("split v rects = %+v", *calls)
 	}
 	chord()
 	if tabs.Split() != SplitHoriz {
 		t.Fatalf("second chord: split=%s want h", tabs.Split())
 	}
-	if len(*calls) != 6 {
-		t.Fatalf("split h must propose 3 more rects, got %d: %+v", len(*calls), *calls)
+	if len(*calls) != 8 {
+		t.Fatalf("split h must propose 4 more rects, got %d: %+v", len(*calls), *calls)
 	}
-	if (*calls)[3] != (rectCall{3, 0, 0, 1280, 360}) ||
-		(*calls)[4] != (rectCall{4, 0, 0, 1280, 360}) ||
-		(*calls)[5] != (rectCall{4, 0, 360, 1280, 360}) {
+	if (*calls)[4] != (rectCall{3, 0, 0, 1280, 335}) ||
+		(*calls)[5] != (rectCall{3, 0, 22, 1280, 335}) ||
+		(*calls)[6] != (rectCall{4, 0, 0, 1280, 335}) ||
+		(*calls)[7] != (rectCall{4, 0, 357, 1280, 335}) {
 		t.Fatalf("split h rects = %+v", *calls)
 	}
 	chord()
@@ -1286,12 +1288,13 @@ func TestSashDragPointerPath(t *testing.T) {
 	}
 	// Left pane at the origin: 1 call. Right pane off-origin: the
 	// two-step shrink-then-move, 2 calls.
-	if len(*calls) != 3 {
-		t.Fatalf("sash commit must propose 3 rects, got %d: %+v", len(*calls), *calls)
+	if len(*calls) != 4 {
+		t.Fatalf("sash commit must propose 4 rects, got %d: %+v", len(*calls), *calls)
 	}
-	if (*calls)[0] != (rectCall{3, 0, 0, 797, 720}) ||
-		(*calls)[1] != (rectCall{4, 0, 0, 477, 720}) ||
-		(*calls)[2] != (rectCall{4, 803, 0, 477, 720}) {
+	if (*calls)[0] != (rectCall{3, 0, 0, 797, 670}) ||
+		(*calls)[1] != (rectCall{3, 0, 22, 797, 670}) ||
+		(*calls)[2] != (rectCall{4, 0, 0, 477, 670}) ||
+		(*calls)[3] != (rectCall{4, 803, 22, 477, 670}) {
 		t.Fatalf("sash rects = %+v", *calls)
 	}
 	if contentDown {
@@ -1347,12 +1350,13 @@ func TestRailReorderReappliesWhileSplit(t *testing.T) {
 	}
 	// Reordered panes follow the tabs (4 left, 3 right); the right pane's
 	// off-origin move is the two-step, so 3 proposals.
-	if len(*calls) != 3 {
-		t.Fatalf("split reorder must re-propose 3 rects, got %d: %+v", len(*calls), *calls)
+	if len(*calls) != 4 {
+		t.Fatalf("split reorder must re-propose 4 rects, got %d: %+v", len(*calls), *calls)
 	}
-	if (*calls)[0] != (rectCall{4, 0, 0, 640, 720}) ||
-		(*calls)[1] != (rectCall{3, 0, 0, 640, 720}) ||
-		(*calls)[2] != (rectCall{3, 640, 0, 640, 720}) {
+	if (*calls)[0] != (rectCall{4, 0, 0, 640, 670}) ||
+		(*calls)[1] != (rectCall{4, 0, 22, 640, 670}) ||
+		(*calls)[2] != (rectCall{3, 0, 0, 640, 670}) ||
+		(*calls)[3] != (rectCall{3, 640, 22, 640, 670}) {
 		t.Fatalf("reordered pane rects = %+v", *calls)
 	}
 	if !tabs.Unsplit() {

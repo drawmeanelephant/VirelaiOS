@@ -529,17 +529,18 @@ print("pin stayed left ids=%s,%s across focus %s -> %s" % (
 PY
 # M62c: integer two-pane split. Dump lines (LAYOUT.txt shape) plus the
 # applied pane (SET_WINDOW accepted; slot 19 WinQuery is owner-only so
-# the seat cannot read a hosted client's rect). Unsplit restores 1280x720.
+# the seat cannot read a hosted client's rect). Unsplit restores the
+# 1280x670 content viewport.
 # Remainder-free on this scanout. Clients print resize relayout = WIN_RESIZE.
 vgate_assert 01 serial-contains 'gotabwm: split v'
 vgate_assert 01 serial-contains 'split=v'
-vgate_assert 01 serial-contains 'x=640 y=0 w=640 h=720'
+vgate_assert 01 serial-contains 'x=640 y=22 w=640 h=670'
 vgate_assert 01 serial-contains 'gotabwm: split h'
 vgate_assert 01 serial-contains 'split=h'
-vgate_assert 01 serial-contains 'y=360 w=1280 h=360'
+vgate_assert 01 serial-contains 'y=357 w=1280 h=335'
 vgate_assert 01 serial-count 'gotabwm: unsplit' 2
 vgate_assert 01 serial-contains 'split=none'
-vgate_assert 01 serial-contains 'x=0 y=0 w=1280 h=720'
+vgate_assert 01 serial-contains 'x=0 y=22 w=1280 h=670'
 vgate_assert 01 serial-contains 'gocalc: present'
 vgate_assert 01 serial-contains 'note: resize relayout'
 # Pair each layout dump with the applied pane line dumpTab prints next.
@@ -630,7 +631,7 @@ if bin0 != b"NOTE.ELF":
 print("SESSION.TABS v2 n=1 notes.txt bin=NOTE.ELF: the strip the boot ended with")
 PY
 # M62f: LAYOUT.txt is closed before the serial line that names it. Last
-# two-tab write is the unsplit full-viewport dump (closes do not rewrite).
+# two-tab write is the unsplit content-viewport dump (closes do not rewrite).
 vgate_assert 01 serial-contains 'gotabwm: layout file=/host/SELFTEST/LAYOUT.txt'
 vgate_assert 01 share-contains SELFTEST/LAYOUT.txt 'split=none'
 vgate_assert 01 python <<'PY'
@@ -663,12 +664,12 @@ bins = {parsed[0][1], parsed[1][1]}
 if bins != {"GOCALC.ELF", "NOTE.ELF"}:
     sys.exit("bins %s want GOCALC.ELF and NOTE.ELF" % (bins,))
 for row in parsed:
-    if row[2:6] != ("0", "0", "1280", "720") or row[7] != "none":
-        sys.exit("last dump must be unsplit full-viewport, got %s" % (row,))
+    if row[2:6] != ("0", "22", "1280", "670") or row[7] != "none":
+        sys.exit("last dump must be unsplit content-viewport, got %s" % (row,))
 foci = {parsed[0][6], parsed[1][6]}
 if foci != {"0", "1"}:
     sys.exit("need one focused tab, focus bits %s" % (foci,))
-print("LAYOUT.txt n=2 unsplit 1280x720 bins=%s focus ok" % ",".join(sorted(bins)))
+print("LAYOUT.txt n=2 unsplit 1280x670 bins=%s focus ok" % ",".join(sorted(bins)))
 PY
 
 vgate_run 02 -- \
@@ -832,12 +833,12 @@ bins = {parsed[0][1], parsed[1][1]}
 if bins != {"GOEDIT.ELF", "GOTERM.ELF"}:
     sys.exit("bins %s want GOEDIT.ELF and GOTERM.ELF" % (bins,))
 for row in parsed:
-    if row[2:6] != ("0", "0", "1280", "720") or row[7] != "none":
-        sys.exit("last dump must be unsplit full-viewport, got %s" % (row,))
+    if row[2:6] != ("0", "22", "1280", "670") or row[7] != "none":
+        sys.exit("last dump must be unsplit content-viewport, got %s" % (row,))
 foci = {parsed[0][6], parsed[1][6]}
 if foci != {"0", "1"}:
     sys.exit("need one focused tab, focus bits %s" % (foci,))
-print("LAYOUT.txt n=2 unsplit 1280x720 bins=GOEDIT.ELF,GOTERM.ELF")
+print("LAYOUT.txt n=2 unsplit 1280x670 bins=GOEDIT.ELF,GOTERM.ELF")
 PY
 vgate_assert 03 serial-count 'gotabwm: tab close id=' 2
 vgate_assert 03 serial-contains 'gotabwm: rail n=1 focus='
@@ -1294,15 +1295,15 @@ vgate_assert 07 serial-contains 'gocalc: declare accepted'
 vgate_assert 07 serial-contains 'note: tab-aware (full-viewport)'
 # The cycle chord split, verbatim through the choreography's own applySplit.
 vgate_assert 07 serial-contains 'gotabwm: split v'
-vgate_assert 07 serial-contains 'x=640 y=0 w=640 h=720'
+vgate_assert 07 serial-contains 'x=640 y=22 w=640 h=670'
 # The drag committed: divider 640 -> 800, the 6 px gutter as geometry.
 vgate_assert 07 serial-contains 'gotabwm: sash v from=640 to=800'
 # #3348 cursor-context: the press lands on the SplitVert divider, so the
 # seat picks the staged rsx mask (wmctl cmd 24) — the receipt prints once
 # per shape, after the kernel accepts.
 vgate_assert 07 serial-contains 'gotabwm: cursor shape rsx'
-vgate_assert 07 serial-contains 'x=0 y=0 w=797 h=720'
-vgate_assert 07 serial-contains 'x=803 y=0 w=477 h=720'
+vgate_assert 07 serial-contains 'x=0 y=22 w=797 h=670'
+vgate_assert 07 serial-contains 'x=803 y=22 w=477 h=670'
 # Both panes moved, so the hosted client observed its WIN_RESIZE after the
 # sash marker (the kernel pushes it once applyRect returns).
 vgate_assert 07 serial-contains 'note: resize relayout'
@@ -1391,7 +1392,7 @@ PY
 # LAYOUT.txt is the sash geometry: the run ends before anything rewrites it.
 vgate_assert 07 serial-contains 'gotabwm: layout file=/host/SELFTEST/LAYOUT.txt'
 vgate_assert 07 share-contains SELFTEST/LAYOUT.txt 'split=v'
-vgate_assert 07 share-contains SELFTEST/LAYOUT.txt 'x=803 y=0 w=477 h=720'
+vgate_assert 07 share-contains SELFTEST/LAYOUT.txt 'x=803 y=22 w=477 h=670'
 vgate_assert 07 python <<'PY'
 import os, re, sys
 p = os.path.join(os.environ["VG_SHARE"], "SELFTEST/LAYOUT.txt")
@@ -1419,7 +1420,7 @@ bins = {parsed[0][1], parsed[1][1]}
 if bins != {"GOCALC.ELF", "NOTE.ELF"}:
     sys.exit("bins %s want GOCALC.ELF and NOTE.ELF" % (bins,))
 geoms = {tuple(row[2:6]) for row in parsed}
-if geoms != {("0", "0", "797", "720"), ("803", "0", "477", "720")}:
+if geoms != {("0", "22", "797", "670"), ("803", "22", "477", "670")}:
     sys.exit("sash geometry %s want 797/803 gutter pair" % (geoms,))
 if not all(row[7] == "v" for row in parsed):
     sys.exit("split field must stay v, got %s" % ([row[7] for row in parsed],))
@@ -2852,9 +2853,9 @@ vgate_assert 20 serial-contains 'gotabwm: rail n=3'
 # Two presses, three panes: the focused pane split V, then nested H.
 vgate_assert 20 serial-contains 'gotabwm: split v'
 vgate_assert 20 serial-contains 'gotabwm: split h'
-vgate_assert 20 serial-contains 'x=0 y=0 w=640 h=360'
-vgate_assert 20 serial-contains 'x=0 y=360 w=640 h=360'
-vgate_assert 20 serial-contains 'x=640 y=0 w=640 h=720'
+vgate_assert 20 serial-contains 'x=0 y=22 w=640 h=335'
+vgate_assert 20 serial-contains 'x=0 y=357 w=640 h=335'
+vgate_assert 20 serial-contains 'x=640 y=22 w=640 h=670'
 # The directional chords moved pane focus by geometry.
 vgate_assert 20 serial-contains 'gotabwm: tab focus id='
 # The tree persisted beside the session, and the bundle carries it.
@@ -2937,8 +2938,8 @@ rows = [l for l in raw.splitlines() if l.startswith("tab=")]
 if len(rows) != 3:
     sys.exit("restored layout rows=%d want 3" % len(rows))
 # The same three rects run 20 computed must land verbatim.
-for frag in ("x=0 y=0 w=640 h=360", "x=0 y=360 w=640 h=360",
-             "x=640 y=0 w=640 h=720"):
+for frag in ("x=0 y=22 w=640 h=335", "x=0 y=357 w=640 h=335",
+             "x=640 y=22 w=640 h=670"):
     if frag not in raw:
         sys.exit("restored layout missing pane " + frag)
 if "split=v" not in raw or "split=h" not in raw:
@@ -3121,7 +3122,7 @@ vgate_assert 23 serial-absent 'exited status=139'
 #                           INSIDE the zoom window (it fires on `zoom on`
 #                           and the ~4 s of restore-palette keystrokes
 #                           hold the posture open), so the kernel registry
-#                           is the scanout probe: zoomed rect 0,0,1280,720
+#                           is the scanout probe: zoomed rect 0,22,1280,670
 #                           and the parked user window visible=0.
 #   palette "Restore panes" the tree re-lands (`zoom off`)
 #   two rail drags onto the right pane — cell1's tab drops (swap), then
@@ -3206,12 +3207,12 @@ if not (0 <= zi < zo < pd < fr):
              % (zi, zo, pd, fr))
 m = re.search(r"gotabwm: zoom on id=(\d+)", ser)
 zid = m.group(1)
-lay = re.search(r"gotabwm: layout tab=%s .*w=1280 h=720.*focus=1" % zid,
+lay = re.search(r"gotabwm: layout tab=%s .*w=1280 h=670.*focus=1" % zid,
                 ser[zi:zo])
 if not lay:
     sys.exit("no zoomed full-viewport layout line for tab %s" % zid)
 # The sibling's own pane rect still dumps (parked, not resized).
-other = re.findall(r"gotabwm: layout tab=(\d+) .*w=640 h=720", ser[zi:zo])
+other = re.findall(r"gotabwm: layout tab=(\d+) .*w=640 h=670", ser[zi:zo])
 if not other or zid in other:
     sys.exit("no parked sibling at its pane rect: %s" % other)
 print("zoom on id=%s: layout %s ; parked %s" % (zid, lay.group(0), other))
@@ -3226,8 +3227,8 @@ zi = next(i for i, l in enumerate(lines) if "gotabwm: zoom on id=" in l)
 zo = next(i for i, l in enumerate(lines) if "gotabwm: zoom off" in l)
 seg = lines[zi:zo]
 rows = [l for l in seg if l.startswith("dui[") and " user " in l]
-if not any("rect=0,0,1280,720" in r and "visible=1" in r for r in rows):
-    sys.exit("no user window at the full scanout inside the zoom: %s" % rows)
+if not any("rect=0,22,1280,670" in r and "visible=1" in r for r in rows):
+    sys.exit("no user window at the content viewport inside the zoom: %s" % rows)
 if not any("visible=0" in r for r in rows):
     sys.exit("no parked (hidden) user window inside the zoom: %s" % rows)
 print("dui probe inside zoom: %s" % rows)
@@ -3381,7 +3382,7 @@ ser = open(os.environ["VG_SER"], errors="replace").read()
 i_pick = ser.find("gotabwm: space pick 1")
 rows = [l for l in ser[i_pick:].splitlines()
         if l.startswith("dui[") and " user " in l
-        and "rect=0,0,1280,720" in l]
+        and "rect=0,22,1280,670" in l]
 hidden = [l for l in rows if "visible=0" in l]
 shown = [l for l in rows if "visible=1" in l]
 if len(hidden) != 1 or len(shown) != 1:

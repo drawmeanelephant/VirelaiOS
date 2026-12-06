@@ -900,3 +900,40 @@ func TestBootPlatePaintsStagedAndDegrades(t *testing.T) {
 		t.Fatal("the plate's letterbox bands must keep the desktop fill")
 	}
 }
+
+func TestContentBackdropClearsOnlyReservedBottomBand(t *testing.T) {
+	resetSeatForTest(t)
+	w, h := vi.ScanoutWidth, vi.ScanoutHeight
+	scan := make([]byte, w*h*4)
+	for i := range scan {
+		scan[i] = 0x55
+	}
+	if got := paintContentBackdrop(scan); got != 0 {
+		t.Fatalf("empty strip wrote %d pixels", got)
+	}
+	if !tabs.OpenTab(3, "Term") {
+		t.Fatal("OpenTab")
+	}
+	want := w * bottomChromeInset
+	if got := paintContentBackdrop(scan); got != want {
+		t.Fatalf("paintContentBackdrop = %d want %d", got, want)
+	}
+	pix := asUint32(scan)
+	bg := uint32(0xff000000) | blankRGB()
+	above := ((h-bottomChromeInset-1)*w + 640)
+	if pix[above] != 0x55555555 {
+		t.Fatalf("content row rewritten: %#08x", pix[above])
+	}
+	for _, y := range []int{h - bottomChromeInset, h - 1} {
+		if got := pix[y*w+640]; got != bg {
+			t.Fatalf("bottom pixel y%d = %#08x want %#08x", y, got, bg)
+		}
+	}
+	for i := range scan {
+		scan[i] = 0x55
+	}
+	startupTerminal.window = 4
+	if got := paintContentBackdrop(scan); got != 0 {
+		t.Fatalf("startup full-frame wrote %d pixels", got)
+	}
+}
