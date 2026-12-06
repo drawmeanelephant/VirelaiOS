@@ -201,6 +201,9 @@ func agentGeomLookup(id uint32) (si int, r Rect, pane int, kind SplitKind, found
 		if i == spaceCur && s.zoomTab == id {
 			rect = ContentRect(scanW, scanH)
 		}
+		if startupTerminal.pid != 0 && startupTerminal.window == id {
+			rect = FullRect(scanW, scanH)
+		}
 		return i, rect, pane, kind, true
 	}
 	return 0, Rect{}, -1, SplitNone, false

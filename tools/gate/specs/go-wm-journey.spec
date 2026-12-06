@@ -1267,8 +1267,8 @@ PY
 #   ctrl-shift-alt-left       sash-left  — 'sash v from=640 to=608'
 #   ctrl-shift-alt-right      sash-right — 'sash v from=608 to=640'
 #   ctrl-shift-v              the cycle's rotate step: root V -> H, sash y=360
-#   ctrl-shift-alt-up         sash-up    — 'sash h from=360 to=328'
-#   ctrl-shift-alt-down       sash-down  — 'sash h from=328 to=360'
+#   ctrl-shift-alt-up         sash-up    — 'sash h from=357 to=325'
+#   ctrl-shift-alt-down       sash-down  — 'sash h from=325 to=357'
 #   ctrl-shift-alt-pagedown   space-move-next — creates dormant space "2"
 #                             and carries the focused tab (NOTE) onto it:
 #                             'space new name=2' + 'space move id= to=2',
@@ -1329,8 +1329,8 @@ vgate_assert 05 serial-contains 'gotabwm: split v'
 vgate_assert 05 serial-contains 'gotabwm: sash v from=640 to=608'
 vgate_assert 05 serial-contains 'gotabwm: sash v from=608 to=640'
 vgate_assert 05 serial-contains 'gotabwm: split h'
-vgate_assert 05 serial-contains 'gotabwm: sash h from=360 to=328'
-vgate_assert 05 serial-contains 'gotabwm: sash h from=328 to=360'
+vgate_assert 05 serial-contains 'gotabwm: sash h from=357 to=325'
+vgate_assert 05 serial-contains 'gotabwm: sash h from=325 to=357'
 # --- the move-to-space chords: create-dormant, visit, carry home --------
 vgate_assert 05 serial-contains 'gotabwm: space new name=2'
 vgate_assert 05 serial-contains 'gotabwm: space move id='
@@ -1350,8 +1350,8 @@ ser = open(os.environ["VG_SER"], errors="replace").read()
 want = ["gotabwm: sash v from=640 to=608",
         "gotabwm: sash v from=608 to=640",
         "gotabwm: split h",
-        "gotabwm: sash h from=360 to=328",
-        "gotabwm: sash h from=328 to=360",
+        "gotabwm: sash h from=357 to=325",
+        "gotabwm: sash h from=325 to=357",
         "gotabwm: space new name=2",
         "gotabwm: space move id=",
         "gotabwm: space switch 1->2",

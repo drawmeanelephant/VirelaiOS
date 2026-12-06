@@ -631,7 +631,7 @@ if bin0 != b"NOTE.ELF":
 print("SESSION.TABS v2 n=1 notes.txt bin=NOTE.ELF: the strip the boot ended with")
 PY
 # M62f: LAYOUT.txt is closed before the serial line that names it. Last
-# two-tab write is the unsplit full-viewport dump (closes do not rewrite).
+# two-tab write is the unsplit content-viewport dump (closes do not rewrite).
 vgate_assert 01 serial-contains 'gotabwm: layout file=/host/SELFTEST/LAYOUT.txt'
 vgate_assert 01 share-contains SELFTEST/LAYOUT.txt 'split=none'
 vgate_assert 01 python <<'PY'
@@ -664,12 +664,12 @@ bins = {parsed[0][1], parsed[1][1]}
 if bins != {"GOCALC.ELF", "NOTE.ELF"}:
     sys.exit("bins %s want GOCALC.ELF and NOTE.ELF" % (bins,))
 for row in parsed:
-    if row[2:6] != ("0", "0", "1280", "720") or row[7] != "none":
-        sys.exit("last dump must be unsplit full-viewport, got %s" % (row,))
+    if row[2:6] != ("0", "22", "1280", "670") or row[7] != "none":
+        sys.exit("last dump must be unsplit content-viewport, got %s" % (row,))
 foci = {parsed[0][6], parsed[1][6]}
 if foci != {"0", "1"}:
     sys.exit("need one focused tab, focus bits %s" % (foci,))
-print("LAYOUT.txt n=2 unsplit 1280x720 bins=%s focus ok" % ",".join(sorted(bins)))
+print("LAYOUT.txt n=2 unsplit 1280x670 bins=%s focus ok" % ",".join(sorted(bins)))
 PY
 
 vgate_run 02 -- \
@@ -833,12 +833,12 @@ bins = {parsed[0][1], parsed[1][1]}
 if bins != {"GOEDIT.ELF", "GOTERM.ELF"}:
     sys.exit("bins %s want GOEDIT.ELF and GOTERM.ELF" % (bins,))
 for row in parsed:
-    if row[2:6] != ("0", "0", "1280", "720") or row[7] != "none":
-        sys.exit("last dump must be unsplit full-viewport, got %s" % (row,))
+    if row[2:6] != ("0", "22", "1280", "670") or row[7] != "none":
+        sys.exit("last dump must be unsplit content-viewport, got %s" % (row,))
 foci = {parsed[0][6], parsed[1][6]}
 if foci != {"0", "1"}:
     sys.exit("need one focused tab, focus bits %s" % (foci,))
-print("LAYOUT.txt n=2 unsplit 1280x720 bins=GOEDIT.ELF,GOTERM.ELF")
+print("LAYOUT.txt n=2 unsplit 1280x670 bins=GOEDIT.ELF,GOTERM.ELF")
 PY
 vgate_assert 03 serial-count 'gotabwm: tab close id=' 2
 vgate_assert 03 serial-contains 'gotabwm: rail n=1 focus='
@@ -3122,7 +3122,7 @@ vgate_assert 23 serial-absent 'exited status=139'
 #                           INSIDE the zoom window (it fires on `zoom on`
 #                           and the ~4 s of restore-palette keystrokes
 #                           hold the posture open), so the kernel registry
-#                           is the scanout probe: zoomed rect 0,0,1280,720
+#                           is the scanout probe: zoomed rect 0,22,1280,670
 #                           and the parked user window visible=0.
 #   palette "Restore panes" the tree re-lands (`zoom off`)
 #   two rail drags onto the right pane — cell1's tab drops (swap), then
@@ -3227,8 +3227,8 @@ zi = next(i for i, l in enumerate(lines) if "gotabwm: zoom on id=" in l)
 zo = next(i for i, l in enumerate(lines) if "gotabwm: zoom off" in l)
 seg = lines[zi:zo]
 rows = [l for l in seg if l.startswith("dui[") and " user " in l]
-if not any("rect=0,0,1280,720" in r and "visible=1" in r for r in rows):
-    sys.exit("no user window at the full scanout inside the zoom: %s" % rows)
+if not any("rect=0,22,1280,670" in r and "visible=1" in r for r in rows):
+    sys.exit("no user window at the content viewport inside the zoom: %s" % rows)
 if not any("visible=0" in r for r in rows):
     sys.exit("no parked (hidden) user window inside the zoom: %s" % rows)
 print("dui probe inside zoom: %s" % rows)
@@ -3382,7 +3382,7 @@ ser = open(os.environ["VG_SER"], errors="replace").read()
 i_pick = ser.find("gotabwm: space pick 1")
 rows = [l for l in ser[i_pick:].splitlines()
         if l.startswith("dui[") and " user " in l
-        and "rect=0,0,1280,720" in l]
+        and "rect=0,22,1280,670" in l]
 hidden = [l for l in rows if "visible=0" in l]
 shown = [l for l in rows if "visible=1" in l]
 if len(hidden) != 1 or len(shown) != 1:

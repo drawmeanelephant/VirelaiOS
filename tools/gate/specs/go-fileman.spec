@@ -963,7 +963,7 @@ vgate_assert 09 serial-absent 'exited status=139'
 # seat, window at 32,32, client origin y=48, SGR cell 8x16). The gesture
 # is one --pointer-virtio sequence of three clicks:
 #
-#   40,110,rc    right-click NOTES.TXT's row (list row 0 = SGR row 3, so
+#   40,88,rc    right-click NOTES.TXT's row (list row 0 = SGR row 3, so
 #               the app reports `mouse b=2` and arms the menu anchored at
 #               the clicked cell)
 #   68,104,c    left-click the plate's "Open With…" row (top item 1 → SGR
@@ -982,7 +982,7 @@ vgate_run 10 -- \
     --screen '$RUN_DIR/fileman-openwith-screen' \
     --via-virtio \
     --script '$RUN_DIR/script-10.txt' \
-    --pointer-virtio '40,110,rc;68,126,c;172,142,c' \
+    --pointer-virtio '40,88,rc;68,104,c;172,120,c' \
     --pointer-virtio-after 'gofiles: ready' \
     --script3 '$RUN_DIR/script3-10.txt' \
     --script3-after 'gofiles: open launched NOTES.TXT handler=GOEDIT.ELF pid=' \
@@ -1292,7 +1292,7 @@ print("staged FMX + MISSING.ELF manifest row")
 PY
 
 # The gesture is pointer + chords: the right-press arms the menu on
-# NOTES.TXT's row (40,110 = list row 0, the run 10 geometry), then the
+# NOTES.TXT's row (40,88 = list row 0, the run 10 geometry), then the
 # keyboard walks it — down to "Open With…", right descends, three downs
 # land on the last row (MISSING.ELF — M132b's GOSHEET reservation sits a
 # row above it), return commits the exec, and escape dismisses the
@@ -1303,7 +1303,7 @@ vgate_run 13 -- \
     --screen '$RUN_DIR/fileman-execrefusal-screen' \
     --input --via-virtio \
     --script '$RUN_DIR/script-13.txt' \
-    --pointer-virtio '40,110,rc' \
+    --pointer-virtio '40,88,rc' \
     --pointer-virtio-after 'gofiles: ready' \
     --input-chords 'down,right,down,down,down,return,escape' \
     --input-chords-after 'gofiles: menu NOTES.TXT mime=text/plain' \
@@ -1700,7 +1700,7 @@ vgate_run 17 -- \
     --input-chords 'j,j,space,space,k,return,j,space,space,d,h' \
     --input-chords-after 'gofiles: ready' \
     --screenshot-after 'gofiles: quicklook WORDS.TXT kind=text' \
-    --pointer-virtio '120,142,w+2' \
+    --pointer-virtio '120,120,w+2' \
     --pointer-virtio-after 'gofiles: cd /host/FMQ' \
     --script2 '$RUN_DIR/script2-17.txt' \
     --script2-after 'gofiles: cd /host/FMQ' \
@@ -1740,7 +1740,7 @@ if cd_pos < 0:
     sys.exit("missing 'gofiles: cd /host/FMQ'")
 tail = ser[cd_pos:]
 if "gofiles: view WORDS.TXT bytes=" not in tail:
-    sys.exit("wheel step 120,142,w+2 after cd /host/FMQ did not scroll list to WORDS.TXT")
+    sys.exit("wheel step 120,120,w+2 after cd /host/FMQ did not scroll list to WORDS.TXT")
 print("go-fileman 17 wheel: scrolled from LOOK.QOI to WORDS.TXT after cd /host/FMQ")
 PY
 
@@ -2473,7 +2473,7 @@ vgate_run 21 -- \
     --screen '$RUN_DIR/fileman-contact-screen' \
     --input --via-virtio \
     --script '$RUN_DIR/script-21.txt' \
-    --pointer-virtio '40,110,rc;68,126,c;172,158,c' \
+    --pointer-virtio '40,88,rc;68,104,c;172,136,c' \
     --pointer-virtio-after 'gofiles: ready' \
     --script2 '$RUN_DIR/script2-21.txt' \
     --script2-after 'gofiles: contact done cards=1' \
@@ -2875,7 +2875,7 @@ vgate_run c1 -- \
     --net '$RUN_DIR/cap-c1.bin' --net-arp-respond 10.0.0.2 \
     --net-tcp-respond 10.0.0.2:465:relay --net-tcp-respond-relay 127.0.0.1:27465 \
     --script '$RUN_DIR/script-c.txt' \
-    --pointer-virtio '40,110,rc;68,126,c;172,158,c' \
+    --pointer-virtio '40,88,rc;68,104,c;172,136,c' \
     --pointer-virtio-after 'gofiles: ready' \
     --script2 '$RUN_DIR/script2-c.txt' \
     --script2-after 'gofiles: contact done cards=1' \
@@ -2891,7 +2891,7 @@ vgate_run c2 -- \
     --net '$RUN_DIR/cap-c2.bin' --net-arp-respond 10.0.0.2 \
     --net-tcp-respond 10.0.0.2:465:relay --net-tcp-respond-relay 127.0.0.1:27465 \
     --script '$RUN_DIR/script-c.txt' \
-    --pointer-virtio '40,110,rc;68,126,c;172,158,c' \
+    --pointer-virtio '40,88,rc;68,104,c;172,136,c' \
     --pointer-virtio-after 'gofiles: ready' \
     --script2 '$RUN_DIR/script2-c.txt' \
     --script2-after 'gofiles: contact done cards=1' \
@@ -2907,7 +2907,7 @@ vgate_run c3 -- \
     --net '$RUN_DIR/cap-c3.bin' --net-arp-respond 10.0.0.2 \
     --net-tcp-respond 10.0.0.2:465:relay --net-tcp-respond-relay 127.0.0.1:27465 \
     --script '$RUN_DIR/script-c.txt' \
-    --pointer-virtio '40,110,rc;68,126,c;172,158,c' \
+    --pointer-virtio '40,88,rc;68,104,c;172,136,c' \
     --pointer-virtio-after 'gofiles: ready' \
     --script2 '$RUN_DIR/script2-c.txt' \
     --script2-after 'gofiles: contact done cards=1' \

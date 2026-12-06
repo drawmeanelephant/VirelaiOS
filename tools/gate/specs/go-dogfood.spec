@@ -853,7 +853,7 @@ scale = w / 1280.0
 # cell_h=16), columns 1..55 — the
 # "gosh> " prompt and its block cursor.
 green = 0
-for y in range(int(17 * scale), int(30 * scale)):
+for y in range(int(39 * scale), int(52 * scale)):
     for x in range(int(1 * scale), int(56 * scale)):
         r, g, b = px(x, y)
         if g > r + 30 and g > b + 30:
@@ -1233,7 +1233,7 @@ vgate_assert 04 serial-contains 'goterm: done status=0'
 vgate_assert 04 serial-contains 'exec: loaded CHARMHELLO.ELF'
 vgate_assert 04 serial-contains 'charmhello: open id='
 vgate_assert 04 serial-contains 'charmhello: ready'
-vgate_assert 04 serial-contains 'charmhello: size 80x44'
+vgate_assert 04 serial-contains 'charmhello: size 80x40'
 vgate_assert 04 serial-contains 'charmhello: size 64x23'
 vgate_assert 04 serial-contains 'dui lower: lowered=4'
 vgate_assert 04 serial-contains 'charmhello: repainted'
@@ -1344,8 +1344,8 @@ if mtty.group(1) != "0" or mtty.group(2) != "0":
 # (d): size relation — baseline = the LAST `charmhello: size` before
 # the `r` resize (tabapp.Init's declare is synchronous with the
 # seat's host-view — NOTE's `host view` prints before its `open`, r7
-# serial — so the startup marker reads the fullscreen 1280x720 grid as
-# 80x44 through M73l's class-A clamp cols=clamp(w/8,8,80); a queued
+# serial — so the startup marker reads the content-viewport 1280x670 grid as
+# 80x40 through M73l's class-A clamp cols=clamp(w/8,8,80); a queued
 # duplicate of the same grid may follow), post = the M73j-pinned grid
 # of the self-resized 512x384 rect (64x23), and i_repaint-after-i_rsize
 # is the repaint that pairs with it (size and repaint print back-to-back
@@ -1358,8 +1358,8 @@ if not before:
 _, c0, r0 = before[-1]
 pr = re.match(r"charmhello: size (\d+)x(\d+)", ser[i_rsize:])
 c1, r1 = int(pr.group(1)), int(pr.group(2))
-if (c0, r0) != (80, 44):
-    sys.exit("baseline grid %dx%d want 80x44 (host-view fullscreen)"
+if (c0, r0) != (80, 40):
+    sys.exit("baseline grid %dx%d want 80x40 (host-view content viewport)"
              % (c0, r0))
 if (c1, r1) != (64, 23):
     sys.exit("resize cells %dx%d want 64x23 (r key: 512x384)"
@@ -1453,7 +1453,7 @@ def green(x0, x1, y0, y1):
     return n
 
 scale = w / 1280.0
-y0, y1 = 16 * scale, 32 * scale          # grid row 0 (16-row title band)
+y0, y1 = 38 * scale, 54 * scale          # grid row 0 (22px rail + 16-row title band)
 def X(dev): return dev * scale
 box    = green(X(0),   X(24), y0, y1)    # \u250c \u2500 \u2510, cells 0..2
 rune   = green(X(24),  X(40), y0, y1)    # \u4f60 across BOTH pair cells 3..4

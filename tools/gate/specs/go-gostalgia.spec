@@ -308,7 +308,7 @@ vgate_assert 02 serial-contains 'gotabwm: tab open id='
 # The two size markers pin the declared rect's cells and the seat's
 # full-viewport grant (the font-zoom rung change lives on run 05).
 vgate_assert 02 serial-contains 'gostalgia: size 80x24'
-vgate_assert 02 serial-contains 'gostalgia: size 80x44'
+vgate_assert 02 serial-contains 'gostalgia: size 80x40'
 # gsport/tty's one-shot marker on the first non-empty tty read — the
 # kernel's key push reached the bound terminal and the app drained it.
 vgate_assert 02 serial-contains 'tty: input n='
@@ -523,7 +523,7 @@ vgate_run 03 -- \
     --script-expect 'procs GOSTALGIA.ELF exited status=0' --timeout 240
 
 vgate_assert 03 serial-contains 'gostalgia: tty attached window='
-vgate_assert 03 serial-contains 'gostalgia: size 80x44'
+vgate_assert 03 serial-contains 'gostalgia: size 80x40'
 vgate_assert 03 serial-contains 'gotabwm: split v'
 vgate_assert 03 serial-contains 'gotabwm: split h'
 vgate_assert 03 serial-contains 'gostalgia: size 80x21'
@@ -782,7 +782,7 @@ vgate_run 05 -- \
     --script '$RUN_DIR/script-05.txt' \
     --script-after 'gotabwm: present' \
     --script2 '$RUN_DIR/script-05b.txt' \
-    --script2-after 'gostalgia: size 80x44' --script2-delay 2 \
+    --script2-after 'gostalgia: size 80x40' --script2-delay 2 \
     --script3 '$RUN_DIR/script-05c.txt' \
     --script3-after 'gostalgia: size 80x33' --script3-delay 6 \
     --screenshot-after 'gostalgia: size 80x33' --screenshot-after-delay 5 \
@@ -793,7 +793,7 @@ vgate_run 05 -- \
 vgate_assert 05 serial-contains 'gostalgia: tty attached window='
 vgate_assert 05 serial-contains 'gotabwm: tab open id='
 vgate_assert 05 serial-contains 'gostalgia: size 80x24'
-vgate_assert 05 serial-contains 'gostalgia: size 80x44'
+vgate_assert 05 serial-contains 'gostalgia: size 80x40'
 # The font-zoom leg: NoteResize re-read TerminalCell and reported the
 # 10x21 rung's cells — the resize path the seat's pixel payload cannot
 # express on its own.
@@ -1419,7 +1419,7 @@ vgate_assert 08 serial-absent 'gotabwm: launcher missing'
 vgate_assert 08 serial-contains 'gotabwm: tab open id='
 vgate_assert 08 serial-contains 'gotabwm: session write n='
 vgate_assert 08 serial-contains 'gostalgia: tty attached window='
-vgate_assert 08 serial-contains 'gostalgia: size 80x44'
+vgate_assert 08 serial-contains 'gostalgia: size 80x40'
 vgate_assert 08 serial-contains 'gostalgia: ready endpoint='
 vgate_assert 08 serial-contains 'tty: input n='
 # The journey's call legs, each through loggedCaller's receipt.
