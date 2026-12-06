@@ -45,7 +45,7 @@ All of them additionally answer to the schema-v2 manifest grammar
 | [[apps/gorec|Recorder]] | app | GOREC.ELF | ver 1.0.0 | #3178 | 2026-10-22 | tools/gate/specs/live-sound-record.spec | shipped |
 | [[apps/gosnap|Snapshots]] | app | GOSNAP.ELF | appver 1, ver 1.0.0 | #3308 | 2026-10-24 | tools/gate/specs/go-snap.spec | shipped |
 | [[apps/goassist|Assistant]] | app | GOASSIST.ELF | appver 2, ver 1.0.0 | #3145 | 2026-10-22 | tools/gate/specs/go-assist.spec | shipped |
-| [[apps/gosheet|Sheet]] | app | GOSHEET.ELF | appver 2, ver 1.0.0 | #2915 | 2026-10-21 | tools/gate/specs/go-sheet.spec | shipped |
+| [[apps/gosheet|Sheet]] | app | GOSHEET.ELF | appver 2, ver 1.1.0 | #2915 | 2026-10-21 | tools/gate/specs/go-sheet.spec | shipped |
 | [[apps/goreader|Reader]] | app | GOREADER.ELF | appver 2, ver 1.1.0 | #4106 | 2026-12-04 | tools/gate/specs/go-reader.spec | shipped |
 | [[apps/goclock|Clock]] | app | GOCLOCK.ELF | appver 2, ver 1.2.0 | #3254 | 2026-10-23 | tools/gate/specs/go-clock.spec | shipped |
 | [[apps/gomine|Mines]] | app | GOMINE.ELF | appver 2, ver 1.0.0 | #2918 | 2026-10-21 | tools/gate/specs/go-games.spec | shipped |
