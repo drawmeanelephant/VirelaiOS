@@ -213,7 +213,7 @@ func (s *TabStrip) decodePanes(b []byte) bool {
 	// clamped at layout time anyway, but a tree that yields zero rects
 	// is corrupt by definition.
 	var probe [MaxPanes]paneRect
-	if s.treeRects(FullRect(uint32(scanoutW), uint32(scanoutH)), &probe) != leaves {
+	if s.treeRects(ContentRect(uint32(scanoutW), uint32(scanoutH)), &probe) != leaves {
 		s.treeN = 0
 		return false
 	}

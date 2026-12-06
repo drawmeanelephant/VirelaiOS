@@ -495,7 +495,7 @@ func TestWatchdogKillSuppressesCrashArm(t *testing.T) {
 // bottom-right; a horizontal split dragged to its sash floor puts the
 // bottom pane's banner strip across the menu's top edge, so the overlap
 // is real pixels, not a mocked layer order.
-func TestWatchdogBannerPaintsUnderPowerMenu(t *testing.T) {
+func TestWatchdogBannerClearsPowerMenu(t *testing.T) {
 	resetSeatForTest(t)
 	defer saveSeatState()()
 	f := &wdFixture{}
@@ -534,8 +534,9 @@ func TestWatchdogBannerPaintsUnderPowerMenu(t *testing.T) {
 		t.Fatal("SplitH")
 	}
 	// The sash floor leaves the bottom pane 120 px tall with its top at
-	// y=600 — the banner strip (600-623) crosses the power menu's top
-	// rows (622-687) for real overlap pixels.
+	// y=572. The content viewport reserves the bottom controls, so even
+	// that lowest legal banner (572-595) stays clear of the power menu
+	// (622-687); there are no overlap pixels for z-order to decide.
 	if !tabs.SetSash(597, uint32(vi.ScanoutWidth), uint32(vi.ScanoutHeight)) {
 		t.Fatal("SetSash")
 	}
@@ -548,8 +549,8 @@ func TestWatchdogBannerPaintsUnderPowerMenu(t *testing.T) {
 			maxY, bottom = r.Y, id
 		}
 	}
-	if bottom == 0 || maxY != 600 {
-		t.Fatalf("bottom pane = id %d y %d, want the sash-floor pane at y=600", bottom, maxY)
+	if bottom == 0 || maxY != 572 {
+		t.Fatalf("bottom pane = id %d y %d, want the sash-floor pane at y=572", bottom, maxY)
 	}
 	wdWedged[bottom] = true
 	powerMenuOpen = true
@@ -564,23 +565,16 @@ func TestWatchdogBannerPaintsUnderPowerMenu(t *testing.T) {
 	}
 	opaque := func(rgb uint32) uint32 { return 0xff000000 | rgb }
 
-	mx, my, mw, mh := powerMenuRect(vi.ScanoutWidth, vi.ScanoutHeight)
+	_, my, _, mh := powerMenuRect(vi.ScanoutWidth, vi.ScanoutHeight)
 	strip, _, _, _ := watchdogLayout(bottom, vi.ScanoutWidth, vi.ScanoutHeight)
 	oy0, oy1 := max(my, strip.Y), min(my+mh, strip.Y+strip.H)
-	if oy1 <= oy0 {
-		t.Fatalf("no banner/menu overlap: menu y %d-%d strip y %d-%d",
+	if oy1 > oy0 {
+		t.Fatalf("banner/menu overlap returned: menu y %d-%d strip y %d-%d",
 			my, my+mh, strip.Y, strip.Y+strip.H)
 	}
 	// Sanity: the banner painted — its plate fill shows outside the menu.
 	if got := px(strip.X+strip.W/2, strip.Y+2); got != opaque(theme.Current.Surface) {
 		t.Fatalf("banner plate pixel = %#x want surface %#x", got, opaque(theme.Current.Surface))
 	}
-	// The menu's top border row inside the overlap is the menu's Rule
-	// ink — a banner painted last would leave its Surface fill there.
-	for x := mx + 8; x < mx+mw-8; x++ {
-		if got := px(x, my); got != opaque(theme.Current.Rule) {
-			t.Fatalf("overlap pixel (%d,%d) = %#x want menu rule %#x — banner painted over the menu",
-				x, my, got, opaque(theme.Current.Rule))
-		}
-	}
+
 }

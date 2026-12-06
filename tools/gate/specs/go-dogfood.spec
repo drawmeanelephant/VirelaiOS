@@ -941,22 +941,22 @@ PY
 #                     window IS fullscreen: the serial pins BOTH
 #                     `open: id=3 rect=64,48 640x400` (the exec) and then
 #                     `gotabwm: host view id=3` — the seat's declare
-#                     handler proposes the full viewport and
-#                     SetWindowRect(0,0,1280,720) returned 0 (interop.go;
+#                     handler proposes the content viewport and
+#                     SetWindowRect(0,22,1280,670) returned 0 (interop.go;
 #                     asserted in the chain below from after launcher
 #                     open, so it is GOTERM's proposal, not NOTE's). That
 #                     is the same shape (e) already probes, and
 #                     live-term-depth run 02 proved the client origin
 #                     empirically (a 64,48-based drag landed row4/col8);
 #                     this run's `dui` dump is the authority: `dui[6]:
-#                     user rect=0,0,1280,720 owner=3` — origin 0,0.
+#                     user rect=0,22,1280,670 owner=3` — origin 0,22.
 #                     title_bar_h=16 (wnd_core.zig), cell 8x16
 #                     (font_metrics): content top = 16, so the five
 #                     staged rows occupy y16..95 and prompt row 5
 #                     y96..111.
-#                     press (4,28)=row0col0 — y28 clears BOTH the title
+#                     press (4,50)=row0col0 — y50 clears BOTH the title
 #                     band (y0..15) and the seat's 22px rail band
-#                     (RailHeight=22, tabs.go) — release (636,84) =
+#                     (RailHeight=22, tabs.go) — release (636,106) =
 #                     row4col79 selects lines 0..4 = 274 B > 256 and
 #                     stops above the prompt row so no PS1 text joins
 #                     the selection. Geometry was NEVER the blocker:
@@ -1130,7 +1130,7 @@ vgate_run 04 -- \
     --script-after 'user-el0 reaped' \
     --input-string $'\nterm\n' \
     --input-string-after 'gotabwm: tab close id=' \
-    --pointer-virtio '100,11,c;4,28,d;636,84;636,84,u' \
+    --pointer-virtio '100,11,c;4,50,d;636,106;636,106,u' \
     --pointer-virtio-after 'charmhello: ready' \
     --input-chords 'ctrl-shift-c,ctrl-shift-v,return,alt-tab' \
     --input-chords-after 'dui: term sel end' \
@@ -2145,7 +2145,7 @@ PY
 #                        the pre-M137a seam assigned panes in window-open
 #                        order. Focusing GOFILES first puts it left
 #                        under BOTH contracts (it is also strip index 0),
-#                        so the (40,62) press hits its list whichever
+#                        so the (40,84) press hits its list whichever
 #                        order the seat implements; ctrl-2 returns focus
 #                        to GOEDIT for the chord lane and the drop pane.
 #                        The repeated ctrl-2 run is load-bearing dwell,
@@ -2179,8 +2179,8 @@ PY
 #                        pasted line's ink is on the scanout.
 #
 # Row/cell geometry: same seat as go-drag — rail 22, hosted window starts
-# y=22, SGR row (y-22)/16+1, cell 8x16. GOFILES list rows 0/1 at y=62/78.
-# The menu anchors at the right-clicked cell (col5,row3 for a (40,78) rc):
+# y=22, cell 8x16. GOFILES list rows 0/1 at y=84/100.
+# The menu anchors at the right-clicked cell (col5,row3 for a (40,100) rc):
 # plate rows 3-4, "Open With…" at row 4 (x in cols 5..17 -> 80,94), the
 # submenu at cols 18..31 row 4 (GOVIEW.ELF is the only opens=image row ->
 # 148,94).
@@ -2210,7 +2210,7 @@ vgate_run 08 -- \
     --script2-after 'gofiles: ready' \
     --input-chords 'ctrl-1,ctrl-shift-v,ctrl-2,ctrl-2,ctrl-2,ctrl-2,ctrl-2,ctrl-2,ctrl-2,ctrl-2,ctrl-2,ctrl-a,ctrl-v,ctrl-shift-s,backspace,backspace,backspace,backspace,backspace,backspace,S,A,V,E,D,.,T,X,T,return,ctrl-2' \
     --input-chords-after 'goedit: present' \
-    --pointer-virtio '640,400;640,400;40,62,d;200,200;320,240;480,280;900,360,u;640,400;640,400;100,11,c;640,400;640,400;640,400;640,400;640,400;640,400;640,400;640,400,mc' \
+    --pointer-virtio '640,422;640,422;40,84,d;200,222;320,262;480,302;900,382,u;640,422;640,422;100,11,c;640,422;640,422;640,422;640,422;640,422;640,422;640,422;640,422,mc' \
     --pointer-virtio-after 'gotabwm: split v' \
     --input-string 'jo1' \
     --input-string-after 'gotabwm: rail-click' \
@@ -2239,7 +2239,7 @@ vgate_assert 08 serial-contains 'goedit: present'
 
 # --- the chords burst: split, M124e publish, M124c read, M124b save-as ------
 vgate_assert 08 serial-contains 'gotabwm: split v'
-vgate_assert 08 serial-contains 'x=640 y=0 w=640 h=720'
+vgate_assert 08 serial-contains 'x=640 y=22 w=640 h=670'
 vgate_assert 08 serial-contains 'goedit: selpub n=17'
 vgate_assert 08 serial-contains 'gotabwm: sel pub id='
 vgate_assert 08 serial-contains 'goedit: paste n=8'

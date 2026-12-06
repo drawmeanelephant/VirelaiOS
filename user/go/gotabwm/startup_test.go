@@ -9,6 +9,8 @@ import (
 
 func TestStartupTerminalWritesSessionOnlyWhenEnteringDesktop(t *testing.T) {
 	resetSeatForTest(t)
+	_, restoreRects := rectRecorder()
+	defer restoreRects()
 	var log sessionWriteLog
 	log.install(t)
 	startupTerminal.pid = 22

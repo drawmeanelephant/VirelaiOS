@@ -34,7 +34,7 @@ func applyPaneZoom() bool {
 		return false
 	}
 	scanW, scanH := uint32(vi.ScanoutWidth), uint32(vi.ScanoutHeight)
-	if !applyRect(fid, FullRect(scanW, scanH)) {
+	if !applyRect(fid, ContentRect(scanW, scanH)) {
 		// A refused resize parks nothing: roll the flag back and
 		// re-assert the leaf's own rect (the move half may have landed).
 		tabs.zoomTab = 0
@@ -110,7 +110,7 @@ func applyPaneDrop(id uint32, li int) bool {
 		return false
 	}
 	if srcLeaf < 0 && displaced != 0 {
-		full := FullRect(uint32(vi.ScanoutWidth), uint32(vi.ScanoutHeight))
+		full := ContentRect(uint32(vi.ScanoutWidth), uint32(vi.ScanoutHeight))
 		if !applyRect(displaced, full) {
 			return false
 		}

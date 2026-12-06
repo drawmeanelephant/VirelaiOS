@@ -529,17 +529,18 @@ print("pin stayed left ids=%s,%s across focus %s -> %s" % (
 PY
 # M62c: integer two-pane split. Dump lines (LAYOUT.txt shape) plus the
 # applied pane (SET_WINDOW accepted; slot 19 WinQuery is owner-only so
-# the seat cannot read a hosted client's rect). Unsplit restores 1280x720.
+# the seat cannot read a hosted client's rect). Unsplit restores the
+# 1280x670 content viewport.
 # Remainder-free on this scanout. Clients print resize relayout = WIN_RESIZE.
 vgate_assert 01 serial-contains 'gotabwm: split v'
 vgate_assert 01 serial-contains 'split=v'
-vgate_assert 01 serial-contains 'x=640 y=0 w=640 h=720'
+vgate_assert 01 serial-contains 'x=640 y=22 w=640 h=670'
 vgate_assert 01 serial-contains 'gotabwm: split h'
 vgate_assert 01 serial-contains 'split=h'
-vgate_assert 01 serial-contains 'y=360 w=1280 h=360'
+vgate_assert 01 serial-contains 'y=357 w=1280 h=335'
 vgate_assert 01 serial-count 'gotabwm: unsplit' 2
 vgate_assert 01 serial-contains 'split=none'
-vgate_assert 01 serial-contains 'x=0 y=0 w=1280 h=720'
+vgate_assert 01 serial-contains 'x=0 y=22 w=1280 h=670'
 vgate_assert 01 serial-contains 'gocalc: present'
 vgate_assert 01 serial-contains 'note: resize relayout'
 # Pair each layout dump with the applied pane line dumpTab prints next.
@@ -1294,15 +1295,15 @@ vgate_assert 07 serial-contains 'gocalc: declare accepted'
 vgate_assert 07 serial-contains 'note: tab-aware (full-viewport)'
 # The cycle chord split, verbatim through the choreography's own applySplit.
 vgate_assert 07 serial-contains 'gotabwm: split v'
-vgate_assert 07 serial-contains 'x=640 y=0 w=640 h=720'
+vgate_assert 07 serial-contains 'x=640 y=22 w=640 h=670'
 # The drag committed: divider 640 -> 800, the 6 px gutter as geometry.
 vgate_assert 07 serial-contains 'gotabwm: sash v from=640 to=800'
 # #3348 cursor-context: the press lands on the SplitVert divider, so the
 # seat picks the staged rsx mask (wmctl cmd 24) — the receipt prints once
 # per shape, after the kernel accepts.
 vgate_assert 07 serial-contains 'gotabwm: cursor shape rsx'
-vgate_assert 07 serial-contains 'x=0 y=0 w=797 h=720'
-vgate_assert 07 serial-contains 'x=803 y=0 w=477 h=720'
+vgate_assert 07 serial-contains 'x=0 y=22 w=797 h=670'
+vgate_assert 07 serial-contains 'x=803 y=22 w=477 h=670'
 # Both panes moved, so the hosted client observed its WIN_RESIZE after the
 # sash marker (the kernel pushes it once applyRect returns).
 vgate_assert 07 serial-contains 'note: resize relayout'
@@ -1391,7 +1392,7 @@ PY
 # LAYOUT.txt is the sash geometry: the run ends before anything rewrites it.
 vgate_assert 07 serial-contains 'gotabwm: layout file=/host/SELFTEST/LAYOUT.txt'
 vgate_assert 07 share-contains SELFTEST/LAYOUT.txt 'split=v'
-vgate_assert 07 share-contains SELFTEST/LAYOUT.txt 'x=803 y=0 w=477 h=720'
+vgate_assert 07 share-contains SELFTEST/LAYOUT.txt 'x=803 y=22 w=477 h=670'
 vgate_assert 07 python <<'PY'
 import os, re, sys
 p = os.path.join(os.environ["VG_SHARE"], "SELFTEST/LAYOUT.txt")
@@ -2852,9 +2853,9 @@ vgate_assert 20 serial-contains 'gotabwm: rail n=3'
 # Two presses, three panes: the focused pane split V, then nested H.
 vgate_assert 20 serial-contains 'gotabwm: split v'
 vgate_assert 20 serial-contains 'gotabwm: split h'
-vgate_assert 20 serial-contains 'x=0 y=0 w=640 h=360'
-vgate_assert 20 serial-contains 'x=0 y=360 w=640 h=360'
-vgate_assert 20 serial-contains 'x=640 y=0 w=640 h=720'
+vgate_assert 20 serial-contains 'x=0 y=22 w=640 h=335'
+vgate_assert 20 serial-contains 'x=0 y=357 w=640 h=335'
+vgate_assert 20 serial-contains 'x=640 y=22 w=640 h=670'
 # The directional chords moved pane focus by geometry.
 vgate_assert 20 serial-contains 'gotabwm: tab focus id='
 # The tree persisted beside the session, and the bundle carries it.
@@ -2937,8 +2938,8 @@ rows = [l for l in raw.splitlines() if l.startswith("tab=")]
 if len(rows) != 3:
     sys.exit("restored layout rows=%d want 3" % len(rows))
 # The same three rects run 20 computed must land verbatim.
-for frag in ("x=0 y=0 w=640 h=360", "x=0 y=360 w=640 h=360",
-             "x=640 y=0 w=640 h=720"):
+for frag in ("x=0 y=22 w=640 h=335", "x=0 y=357 w=640 h=335",
+             "x=640 y=22 w=640 h=670"):
     if frag not in raw:
         sys.exit("restored layout missing pane " + frag)
 if "split=v" not in raw or "split=h" not in raw:
@@ -3206,12 +3207,12 @@ if not (0 <= zi < zo < pd < fr):
              % (zi, zo, pd, fr))
 m = re.search(r"gotabwm: zoom on id=(\d+)", ser)
 zid = m.group(1)
-lay = re.search(r"gotabwm: layout tab=%s .*w=1280 h=720.*focus=1" % zid,
+lay = re.search(r"gotabwm: layout tab=%s .*w=1280 h=670.*focus=1" % zid,
                 ser[zi:zo])
 if not lay:
     sys.exit("no zoomed full-viewport layout line for tab %s" % zid)
 # The sibling's own pane rect still dumps (parked, not resized).
-other = re.findall(r"gotabwm: layout tab=(\d+) .*w=640 h=720", ser[zi:zo])
+other = re.findall(r"gotabwm: layout tab=(\d+) .*w=640 h=670", ser[zi:zo])
 if not other or zid in other:
     sys.exit("no parked sibling at its pane rect: %s" % other)
 print("zoom on id=%s: layout %s ; parked %s" % (zid, lay.group(0), other))

@@ -494,9 +494,17 @@ func applyRPC(req vi.WmRpc) bool {
 				vi.ConsoleLine(MarkerTabFocus + vi.Itoa64(int64(id)))
 			}
 		}
-		// Propose the full viewport. The kernel clamps (WM proposes, kernel
-		// clamps) and pushes WIN_RESIZE to the app, which relayouts.
-		if vi.WmctlSetWindowRect(id, 0, 0, uint32(vi.ScanoutWidth), uint32(vi.ScanoutHeight)) == 0 {
+		// Propose the desktop content viewport. The kernel clamps (WM
+		// proposes, kernel clamps) and pushes WIN_RESIZE to the app, which
+		// relayouts. The startup terminal alone first takes the whole
+		// scanout because the rail and bottom controls are still hidden;
+		// showStartupDesktop reseats it in the content viewport before
+		// that chrome appears.
+		viewport := ContentRect(uint32(vi.ScanoutWidth), uint32(vi.ScanoutHeight))
+		if startupTerminal.pid != 0 && req.ReplyTo == startupTerminal.pid && startupTerminal.window == 0 {
+			viewport = FullRect(uint32(vi.ScanoutWidth), uint32(vi.ScanoutHeight))
+		}
+		if applyRect(id, viewport) {
 			vi.ConsoleLine(MarkerHostView + vi.Itoa64(int64(id)))
 		}
 		if tabs.index(id) >= 0 {
@@ -839,7 +847,7 @@ func closeTabByID(id uint32) bool {
 		// full-viewport (Unsplit already ran in the two-tab choreography;
 		// this covers a close while still split).
 		if tabs.Count() == 1 {
-			_ = applyRect(nid, FullRect(uint32(vi.ScanoutWidth), uint32(vi.ScanoutHeight)))
+			_ = applyRect(nid, ContentRect(uint32(vi.ScanoutWidth), uint32(vi.ScanoutHeight)))
 		}
 		// The focus handoff is the focused close's story (M62b): an
 		// unfocused close-x leaves the keyboard where it was, so it

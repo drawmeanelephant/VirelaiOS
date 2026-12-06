@@ -121,8 +121,8 @@ print("staged GOTABWM/GOFILES/GOEDIT/GOVIEW/NOTE + DRAG/{NOTE.TXT,PIC.PNG}")
 PY
 
 # --- run 01: text/plain onto GOEDIT ----------------------------------------
-# The gesture is one drag: press on NOTE.TXT's row (x=40, y=62 — cell row 2,
-# the first list entry), a held move to (200,200) still inside the left pane
+# The gesture is one drag: press on NOTE.TXT's row (x=40, y=84 — cell row 2,
+# the first list entry), a held move to (200,222) still inside the left pane
 # (the ?1002 report that arms the source), then release mid-right-pane. The
 # seat's kind-24 arm validated the staged envelope; the release hit-tests
 # GOEDIT (opens=text,binary accepts text/plain) and delivers.
@@ -134,7 +134,7 @@ vgate_run 01 -- \
     --script2-after 'gotabwm: win focus' \
     --input-chords 'ctrl-1,ctrl-shift-v' \
     --input-chords-after 'gotabwm: rail n=2' \
-    --pointer-virtio '40,62,d;200,200;320,240;480,280;900,360,u' \
+    --pointer-virtio '40,84,d;200,222;320,262;480,302;900,382,u' \
     --pointer-virtio-after 'gotabwm: split v' \
     --script3 '$RUN_DIR/script3-01.txt' \
     --script3-after 'gofiles: ready' \
@@ -155,7 +155,7 @@ vgate_assert 01 serial-contains 'goedit: present'
 
 # The split: two live panes edge-to-edge before the gesture starts.
 vgate_assert 01 serial-contains 'gotabwm: split v'
-vgate_assert 01 serial-contains 'x=640 y=0 w=640 h=720'
+vgate_assert 01 serial-contains 'x=640 y=22 w=640 h=670'
 
 # The source's half: the app armed off the held move and named its payload.
 vgate_assert 01 serial-contains 'gofiles: drag arm NOTE.TXT text/plain len=8'
@@ -214,7 +214,7 @@ print("drag ordering: seat-arm@%d src-arm@%d seat-drop@%d splice@%d receipt@%d"
 PY
 
 # --- run 02: image/png onto GOVIEW -----------------------------------------
-# Identical shape, one row lower: press PIC.PNG (list row 1, y=78) and
+# Identical shape, one row lower: press PIC.PNG (list row 1, y=100) and
 # release over GOVIEW (opens=image). The viewer's DropTarget decodes the
 # envelope's bytes — `drop image/png 160x120 bytes=` is the whole proof.
 vgate_run 02 -- \
@@ -225,7 +225,7 @@ vgate_run 02 -- \
     --script2-after 'gotabwm: win focus' \
     --input-chords 'ctrl-1,ctrl-shift-v' \
     --input-chords-after 'gotabwm: rail n=2' \
-    --pointer-virtio '40,78,d;200,200;320,240;480,280;900,360,u' \
+    --pointer-virtio '40,100,d;200,222;320,262;480,302;900,382,u' \
     --pointer-virtio-after 'gotabwm: split v' \
     --script3 '$RUN_DIR/script3-02.txt' \
     --script3-after 'gofiles: ready' \
@@ -271,8 +271,8 @@ vgate_assert 02 serial-absent 'exited status=139'
 #       `gofiles: sel-paste`. The shipped manifest itself is the
 #       fixture — one app opted in, one not.
 #
-# Geometry: no split is needed — GOTERM's declare proposes the full
-# viewport, so (640,400) sits inside its pane. The middle click rides the
+# Geometry: no split is needed — GOTERM's declare proposes the content
+# viewport, so (640,422) sits inside its pane. The middle click rides the
 # `mc` pointer-virtio step (buttons bit2, this card's runner grammar).
 
 vgate_file script-03.txt <<'EOF'
@@ -359,7 +359,7 @@ vgate_run 03 -- \
     --input-chords-after 'goedit: present' \
     --script3 '$RUN_DIR/script3-03.txt' \
     --script3-after 'goedit: selpub n=17' \
-    --pointer-virtio '640,400,mc' \
+    --pointer-virtio '640,422,mc' \
     --pointer-virtio-after 'goterm: ready' \
     --script-expect 'goterm: done status=0' --timeout 300
 
@@ -413,7 +413,7 @@ vgate_run 04 -- \
     --input-chords-after 'goedit: present' \
     --script3 '$RUN_DIR/script3-04.txt' \
     --script3-after 'goedit: selpub n=17' \
-    --pointer-virtio '640,400,mc' \
+    --pointer-virtio '640,422,mc' \
     --pointer-virtio-after 'gofiles: ready' \
     --script-expect 'gotabwm: sel refuse' --timeout 300
 
@@ -442,7 +442,7 @@ vgate_run 05 -- \
     --script2-after 'gotabwm: win focus' \
     --input-chords 'ctrl-1,ctrl-shift-v' \
     --input-chords-after 'gotabwm: rail n=2' \
-    --pointer-virtio '40,62,d;200,200;320,240;480,280;900,360,u' \
+    --pointer-virtio '40,84,d;200,222;320,262;480,302;900,382,u' \
     --pointer-virtio-after 'gotabwm: split v' \
     --script3 '$RUN_DIR/script3-05.txt' \
     --script3-after 'gofiles: ready' \

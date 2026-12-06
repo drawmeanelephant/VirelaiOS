@@ -204,10 +204,10 @@ vgate_assert 01 serial-contains 'gotabwm: rail n=4'
 vgate_assert 01 serial-contains 'gotabwm: split v'
 vgate_assert 01 serial-contains 'gotabwm: split h'
 # The three placed pane rects (the focused leaf keeps A): a left column
-# split horizontally into two 640x360 panes and one full-height 640x720.
-vgate_assert 01 serial-contains 'x=0 y=0 w=640 h=360'
-vgate_assert 01 serial-contains 'x=0 y=360 w=640 h=360'
-vgate_assert 01 serial-contains 'x=640 y=0 w=640 h=720'
+# split horizontally into two 640x335 panes and one full-height 640x670.
+vgate_assert 01 serial-contains 'x=0 y=22 w=640 h=335'
+vgate_assert 01 serial-contains 'x=0 y=357 w=640 h=335'
+vgate_assert 01 serial-contains 'x=640 y=22 w=640 h=670'
 vgate_assert 01 serial-contains 'gotabwm: panes write n=2'
 # --- step 2: the appkit demo driven by keys alone -------------------------
 vgate_assert 01 serial-contains 'godialog: painted'
@@ -280,7 +280,7 @@ lay = open(os.path.join(share, "SELFTEST", "LAYOUT.txt"), "rb").read().decode("u
 rows = [l for l in lay.splitlines() if l.startswith("tab=")]
 if len(rows) != 3:
     sys.exit("layout rows=%d want 3 (GODEMO lives on space 2)" % len(rows))
-for frag in ("x=0 y=0 w=640 h=720", "x=640 y=0 w=640 h=720"):
+for frag in ("x=0 y=22 w=640 h=670", "x=640 y=22 w=640 h=670"):
     if frag not in lay:
         sys.exit("layout missing pane " + frag)
 if "split=v" not in lay:

@@ -5,8 +5,7 @@
 // default desktop there was no time and no identity anywhere on the scanout.
 // This file is that chrome: a bounded panel in the bottom-right, painted by
 // the seat itself on every COMPOSITE_TICK and repainted after whatever
-// desktop layer the tick painted, so it sits above a hosted client (a tab's
-// window covers the whole scanout).
+// desktop layer the tick painted, so it stays above every hosted client.
 //
 // D1 (this card): chrome is the SEAT, not a hosted app — nothing is exec'd.
 // D2: no RTC. VZ exposes none and the kernel has no time-of-day source of
@@ -71,6 +70,12 @@ const (
 	ChromeW     = 148
 	chromeInset = 8
 	chromePad   = 6
+
+	// bottomChromeInset is the vertical band the floating bottom controls
+	// occupy: their 20px plates plus the 8px scanout inset below them.
+	// Content geometry reserves the whole band so a client row can never
+	// slide underneath the Apps/PWR/clock controls.
+	bottomChromeInset = chromeInset + ChromeH
 )
 
 // statusText is the seat's one-line identity in the panel (D1: the seat names

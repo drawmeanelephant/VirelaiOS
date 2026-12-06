@@ -1173,9 +1173,24 @@ const (
 // Rect is a window rectangle in scanout pixels.
 type Rect struct{ X, Y, W, H uint32 }
 
-// FullRect is the unsplit viewport (origin + scanout size).
+// FullRect is the whole scanout. It is not the desktop's content viewport:
+// terminal-first uses it only while the seat chrome is hidden, and the
+// screenshot verb uses it to name a full-frame capture.
 func FullRect(scanW, scanH uint32) Rect {
 	return Rect{X: 0, Y: 0, W: scanW, H: scanH}
+}
+
+// ContentRect is the desktop content viewport: every hosted rect outside
+// terminal-first's chrome-hidden boot pose. The top rail owns y <
+// RailHeight and the floating bottom controls own bottomChromeInset px at
+// the scanout's lower edge, so neither can cover any part of a client.
+func ContentRect(scanW, scanH uint32) Rect {
+	top := uint32(RailHeight)
+	bottom := uint32(bottomChromeInset)
+	if scanH <= top+bottom {
+		return Rect{X: 0, Y: top, W: scanW, H: 0}
+	}
+	return Rect{X: 0, Y: top, W: scanW, H: scanH - top - bottom}
 }
 
 // Split reports the root pane kind (SplitNone when no tree stands).
@@ -1224,25 +1239,25 @@ func (s *TabStrip) Unsplit() bool {
 // (SplitV) or bottom (SplitH) pane so odd widths/heights do not drop a
 // pixel. Refused when either pane would fall under PaneMinW×PaneMinH.
 func SplitRects(kind SplitKind, scanW, scanH uint32) (Rect, Rect, bool) {
+	r := ContentRect(scanW, scanH)
 	if kind == SplitNone {
-		full := FullRect(scanW, scanH)
-		return full, full, true
+		return r, r, true
 	}
 	if kind == SplitVert {
-		left := scanW / 2
-		right := scanW - left
-		if left < PaneMinW || right < PaneMinW || scanH < PaneMinH {
+		left := r.W / 2
+		right := r.W - left
+		if left < PaneMinW || right < PaneMinW || r.H < PaneMinH {
 			return Rect{}, Rect{}, false
 		}
-		return Rect{0, 0, left, scanH}, Rect{left, 0, right, scanH}, true
+		return Rect{r.X, r.Y, left, r.H}, Rect{r.X + left, r.Y, right, r.H}, true
 	}
 	if kind == SplitHoriz {
-		top := scanH / 2
-		bot := scanH - top
-		if scanW < PaneMinW || top < PaneMinH || bot < PaneMinH {
+		top := r.H / 2
+		bot := r.H - top
+		if r.W < PaneMinW || top < PaneMinH || bot < PaneMinH {
 			return Rect{}, Rect{}, false
 		}
-		return Rect{0, 0, scanW, top}, Rect{0, top, scanW, bot}, true
+		return Rect{r.X, r.Y, r.W, top}, Rect{r.X, r.Y + top, r.W, bot}, true
 	}
 	return Rect{}, Rect{}, false
 }
@@ -1254,7 +1269,7 @@ func (s *TabStrip) PaneRects(scanW, scanH uint32) (Rect, Rect, bool) {
 	if s.treeN == 0 || s.tree[0].kind == SplitNone {
 		return Rect{}, Rect{}, false
 	}
-	return splitRectIn(s.tree[0].kind, FullRect(scanW, scanH), s.tree[0].sash)
+	return splitRectIn(s.tree[0].kind, ContentRect(scanW, scanH), s.tree[0].sash)
 }
 
 // SashWidth is the M79c (#1706) divider width in scanout px: the gutter the
@@ -1265,80 +1280,16 @@ func (s *TabStrip) PaneRects(scanW, scanH uint32) (Rect, Rect, bool) {
 // exactly as before, so every pre-M79c gate assertion still holds.
 const SashWidth = 6
 
-// clampSash bounds a divider centre so both panes keep their ADR 0033
-// minimum outside the SashWidth gutter. SplitVert centres an x, SplitHoriz
-// a y; anything else (and a degenerate scanout) clamps to 0, which
-// SplitRectsSash reads as unset.
-func clampSash(kind SplitKind, pos int, scanW, scanH uint32) int {
-	half := SashWidth / 2
-	switch kind {
-	case SplitVert:
-		lo := int(PaneMinW) + half
-		hi := int(scanW) - int(PaneMinW) - half
-		if hi < lo {
-			return 0
-		}
-		if pos < lo {
-			return lo
-		}
-		if pos > hi {
-			return hi
-		}
-		return pos
-	case SplitHoriz:
-		lo := int(PaneMinH) + half
-		hi := int(scanH) - int(PaneMinH) - half
-		if hi < lo {
-			return 0
-		}
-		if pos < lo {
-			return lo
-		}
-		if pos > hi {
-			return hi
-		}
-		return pos
-	default:
-		return 0
-	}
-}
-
 // SplitRectsSash is SplitRects with a drag-set divider: sash <= 0 is the
 // unset midpoint tiling (byte-identical to SplitRects, gutterless), a set
 // sash centres a SashWidth gutter on the clamped position. Refused when a
 // pane would fall under PaneMinW×PaneMinH, like SplitRects.
 func SplitRectsSash(kind SplitKind, scanW, scanH uint32, sash int) (Rect, Rect, bool) {
+	r := ContentRect(scanW, scanH)
 	if kind == SplitNone {
-		full := FullRect(scanW, scanH)
-		return full, full, true
+		return r, r, true
 	}
-	if sash <= 0 {
-		return SplitRects(kind, scanW, scanH)
-	}
-	c := clampSash(kind, sash, scanW, scanH)
-	if c <= 0 {
-		return Rect{}, Rect{}, false
-	}
-	half := SashWidth / 2
-	if kind == SplitVert {
-		lw := c - half
-		rx := c + half
-		rw := int(scanW) - rx
-		if lw < int(PaneMinW) || rw < int(PaneMinW) || scanH < PaneMinH {
-			return Rect{}, Rect{}, false
-		}
-		return Rect{0, 0, uint32(lw), scanH}, Rect{uint32(rx), 0, uint32(rw), scanH}, true
-	}
-	if kind == SplitHoriz {
-		th := c - half
-		by := c + half
-		bh := int(scanH) - by
-		if scanW < PaneMinW || th < int(PaneMinH) || bh < int(PaneMinH) {
-			return Rect{}, Rect{}, false
-		}
-		return Rect{0, 0, scanW, uint32(th)}, Rect{0, uint32(by), scanW, uint32(bh)}, true
-	}
-	return Rect{}, Rect{}, false
+	return splitRectIn(kind, r, sash)
 }
 
 // sashCenter is the ROOT node's effective divider centre in scanout px:
@@ -1436,9 +1387,9 @@ func sashZoneAt(px, py uint32, kind SplitKind, center int, scanW, scanH int) boo
 	if center < 0 || scanW <= 0 || scanH <= 0 {
 		return false
 	}
-	// The rail owns y < RailHeight and the bottom 22 px stay chrome-clear
+	// The rail owns y < RailHeight and the bottom control band stays chrome-clear
 	// (the clock panel sits bottom-right); the sash owns neither.
-	if py < uint32(RailHeight) || int(py)+22 > scanH {
+	if py < uint32(RailHeight) || int(py)+bottomChromeInset >= scanH {
 		return false
 	}
 	half := SashWidth / 2
