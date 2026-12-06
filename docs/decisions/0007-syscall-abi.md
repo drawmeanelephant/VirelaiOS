@@ -3174,7 +3174,7 @@ when the caller lacks the measured `audit` grant word. The unauthorized
 reader refusal is itself written to the journal's denial plane before
 `EACCES` returns (the authority model is ADR 0054's M217b amendment).
 
-## Amendment (2026-12-06, M225b #4110 — the service-matrix socket-table bounds)
+## Amendment (2026-12-06, card #4110 — the service-matrix socket-table bounds)
 
 No syscall slot is added, renumbered, or reshaped, and the socket-handle
 encoding does not change. `slot_bits` stays 4, listener slots stay 0–3,
