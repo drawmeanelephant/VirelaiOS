@@ -1688,6 +1688,16 @@ vgate_file terminal-observe.txt <<'EOF_OBSERVE'
 echo rx-terminal-first-observing
 EOF_OBSERVE
 
+# The second raw scanout must include the repainted prompt after the
+# terminal-first relayout, not merely the state at the command receipt.
+# A kernel timer probe armed when the restart shell finishes QZXQ2 is the
+# paint-settle barrier: its deadline output is guest evidence that the
+# terminal's output pump had a quiet window, so the kind-4 trigger never
+# keys on a marker emitted before the repaint caught up.
+vgate_file terminal-first-shot.txt <<'EOF_SHOT'
+timer probe 2000
+EOF_SHOT
+
 # Type and restart in the boot terminal, click Desktop and then Apps,
 # open Calculator, and use the first rail slot to focus the same shell.
 vgate_run 23 -- \
@@ -1695,7 +1705,9 @@ vgate_run 23 -- \
     --script '$RUN_DIR/terminal-observe.txt' --script-after 'goterm: prompt' \
     --input-chords 's,o,u,r,c,e,space,/,h,o,s,t,/,Q,Z,X,Q,1,.,S,H,return,e,x,i,t,return' \
     --input-chords-after 'goterm: prompt' \
-    --snapshot-after 'goterm: done status=1' --snapshot-after 'goterm: done status=127' --snapshot-out '$RUN_DIR/terminal-first' \
+    --snapshot-after 'goterm: done status=1' --snapshot-after 'timer probe ms=2000 late_us=' --snapshot-out '$RUN_DIR/terminal-first' \
+    --script2 '$RUN_DIR/terminal-first-shot.txt' \
+    --script2-after 'goterm: done status=127' \
     --pointer-virtio '272,702,d;272,702,u;272,702,d;272,702,u;120,151,d;120,151,u' \
     --pointer-virtio-after 'goterm: restart' \
     --input-chords2 'ctrl-1,ctrl-u,ctrl-u,s,o,u,r,c,e,space,/,h,o,s,t,/,Q,Z,X,Q,2,.,S,H,return,e,c,h,o,space,b,a,c,k,return' \

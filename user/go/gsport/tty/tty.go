@@ -337,6 +337,14 @@ func Size() (w, h int) {
 func NoteResize(wpx, hpx uint32) (int, int) {
 	mu.Lock()
 	defer mu.Unlock()
+	if tab != nil {
+		// The Bubble Tea overlay owns the event queue, so no independent
+		// tabapp dispatch loop ever sees this WIN_RESIZE. Forward it here:
+		// review re-strides the shared surface and shareSurface tells the
+		// seat the live geometry. Without that handoff the seat keeps
+		// blitting the declared 640x400 view into the resized window.
+		_ = tab.Dispatch(abi.Event{Kind: abi.EvWinResize, Arg0: wpx, Arg1: hpx})
+	}
 	cw, ch := abi.TerminalCell()
 	cols, rows = tabapp.CellGrid(wpx, hpx, cw, ch)
 	if onSize != nil {

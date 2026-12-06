@@ -1420,7 +1420,7 @@ bins = {parsed[0][1], parsed[1][1]}
 if bins != {"GOCALC.ELF", "NOTE.ELF"}:
     sys.exit("bins %s want GOCALC.ELF and NOTE.ELF" % (bins,))
 geoms = {tuple(row[2:6]) for row in parsed}
-if geoms != {("0", "0", "797", "720"), ("803", "0", "477", "720")}:
+if geoms != {("0", "22", "797", "670"), ("803", "22", "477", "670")}:
     sys.exit("sash geometry %s want 797/803 gutter pair" % (geoms,))
 if not all(row[7] == "v" for row in parsed):
     sys.exit("split field must stay v, got %s" % ([row[7] for row in parsed],))

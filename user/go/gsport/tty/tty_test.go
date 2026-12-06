@@ -177,6 +177,16 @@ func TestNoteResizeCellMath(t *testing.T) {
 	}
 }
 
+func TestNoteResizeForwardsGeometryToTabApp(t *testing.T) {
+	oldTab := tab
+	tab = &tabapp.TabApp{W: 640, H: 400}
+	t.Cleanup(func() { tab = oldTab })
+	_, _ = NoteResize(1280, 670)
+	if tab.W != 1280 || tab.H != 670 {
+		t.Fatalf("tab geometry after NoteResize = %dx%d, want 1280x670", tab.W, tab.H)
+	}
+}
+
 func TestCloseIsIdempotent(t *testing.T) {
 	Close()
 	Close()

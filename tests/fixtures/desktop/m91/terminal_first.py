@@ -58,6 +58,10 @@ def first_line(raw, atlas, text, max_y):
                  if line_at(raw, atlas, text, x, y)), None)
 
 
+def count_pixels(raw, x0, y0, x1, y1, color):
+    return sum(pixel(raw, x, y) == color for y in range(y0, y1) for x in range(x0, x1))
+
+
 def row_bytes(raw, x, y, width):
     out = bytearray()
     for dy in range(CELL_H):
@@ -108,4 +112,17 @@ def check_desktop(path):
         "last visible terminal prompt row is missing or clipped"
     assert last_y + CELL_H <= BOTTOM_CONTROLS_Y, \
         "terminal grid reaches the bottom-control band"
+
+    # The glyph checks alone would also pass on a frame with the chrome
+    # erased. Pin the dark-theme seat pixels too: the rail carries its
+    # selection/button fills, and the bottom band carries the control
+    # plates. Raw scanouts are BGRX, so these triples are byte order.
+    selection_bgr = (0x60, 0x44, 0x2a)  # theme.Dark.Selection 0x2a4460
+    button_bgr = (0x48, 0x37, 0x2d)     # theme.Dark.BtnIdle 0x2d3748
+    chrome_bgr = (0x1c, 0x17, 0x11)     # theme.Dark.ChromeBg 0x11171c
+    rail_fills = count_pixels(raw, 0, 0, WIDTH, RAIL_H, selection_bgr)
+    rail_fills += count_pixels(raw, 0, 0, WIDTH, RAIL_H, button_bgr)
+    assert rail_fills > 1000, "desktop rail pixels are missing"
+    bottom_plates = count_pixels(raw, 0, BOTTOM_CONTROLS_Y, WIDTH, HEIGHT, chrome_bgr)
+    assert bottom_plates > 1000, "bottom control pixels are missing"
     print("desktop rail leaves terminal row 0 whole; last row clears the bottom controls")
