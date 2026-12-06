@@ -122,6 +122,9 @@ type options struct {
 	all      bool
 	confirm  bool
 	expunge  bool
+	// extraHeaders is internal composition state (reply/forward threading),
+	// never argv text: the window's prefilled drafts carry it into runSend.
+	extraHeaders []string
 }
 
 func usage() {
@@ -870,7 +873,7 @@ func runSend(cfg Config, o options) error {
 	if from == "" {
 		return protoErr("send needs from (file or --from)", "")
 	}
-	msg, err := buildMessageWithAttachments(from, o.to, o.subject, body, atts)
+	msg, err := buildMessageWithHeaders(from, o.to, o.subject, body, atts, o.extraHeaders)
 	if err != nil {
 		return err
 	}

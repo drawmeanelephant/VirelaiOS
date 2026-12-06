@@ -71,7 +71,7 @@
 # binary is what every run execs under the GOMAIL.ELF name. Fixture
 # transcripts land in $RUN_DIR/maild-<port>.log for the python asserts.
 
-vgate_name go-mail "M227a #4118 + M187c #3184 + M193a #3253 + M193d #3256 + M196b #3379 + M208a #3822 + M208b #3823 + MIME-v2 #3998: GOMAIL.ELF — IMAP4 fetch/list/read + SMTP submit over tls.Dial (pinned fixture chain), plaintext consent refusal + grant, attachment/html truth-in-bounds, + use-able folders, bounded /host/MAIL cache, offline search + cache-miss legs, + the chain's send --to leg in the contact face's own argv shape, K=3, + the keychain credential — mail-<user> out of the slot-70 store, pass= and --pass refused by name, secret_not_found named, + the no-arg window: boxes/headers/message panes over the cache with an explicit Fetch, K=3 under a live seat, + compose pane send + attachment save/open: .ics -> GOCLOCK merge, .vcf -> GOFILES contact face, .bin saved not run, K=3, + canonical bounded base64/quoted-printable body decode and multipart/mixed composition with a bounded base64 attachment, + reply/reply-all/forward threading, flags, copy/move/delete consent, UIDPLUS/MOVE probing, cache invalidation, and APPEND"
+vgate_name go-mail "M227b #4119 + M227a #4118 + M187c #3184 + M193a #3253 + M193d #3256 + M196b #3379 + M208a #3822 + M208b #3823 + MIME-v2 #3998: GOMAIL.ELF — IMAP4 fetch/list/read + SMTP submit over tls.Dial (pinned fixture chain), plaintext consent refusal + grant, attachment/html truth-in-bounds, + use-able folders, bounded /host/MAIL cache, offline search + cache-miss legs, + the chain's send --to leg in the contact face's own argv shape, K=3, + the keychain credential — mail-<user> out of the slot-70 store, pass= and --pass refused by name, secret_not_found named, + the no-arg window: boxes/headers/message panes over the cache with an explicit Fetch, K=3 under a live seat, + compose pane send + attachment save/open: .ics -> GOCLOCK merge, .vcf -> GOFILES contact face, .bin saved not run, K=3, + canonical bounded base64/quoted-printable body decode and multipart/mixed composition with a bounded base64 attachment, + reply/reply-all/forward threading, flags, copy/move/delete consent, UIDPLUS/MOVE probing, cache invalidation, and APPEND, + the acting window: reply prefill, FilePicker attachment, crash-safe local draft relaunch, and delete confirm, K=3"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
@@ -648,7 +648,7 @@ def smtp_serve(conn, idx):
         else:
             send(conn, "502 5.5.2 verb not implemented")
 
-conns = 20  # c0 fetch, c1-c2 use, c3-c8 windows, c9-c11 attach, c12-c19 M227a actions (imap-tls)
+conns = 35  # c0 fetch, c1-c2 use, c3-c8 windows, c9-c11 attach, c12-c19 M227a actions, c20-c34 M227b windows (imap-tls)
 for idx in range(conns):
     try:
         conn, _ = srv.accept()
@@ -1212,7 +1212,7 @@ vgate_run w1 -- \
     --script '$RUN_DIR/script-w.txt' \
     --script2 '$RUN_DIR/script2-w.txt' --script2-after 'gotabwm: mode live' \
     --input-chords 'f,f' \
-    --input-chords-after 'gomail: window' \
+    --input-chords-after 'gomail: window' --input-chords-delay 0.75 \
     --script-expect 'gomail: fetch done' --timeout 300
 
 vgate_assert w1 serial-contains 'exec: loaded GOTABWM.ELF'
@@ -1259,7 +1259,7 @@ vgate_run w2 -- \
     --script '$RUN_DIR/script-w.txt' \
     --script2 '$RUN_DIR/script2-w.txt' --script2-after 'gotabwm: mode live' \
     --input-chords 'f,f' \
-    --input-chords-after 'gomail: window' \
+    --input-chords-after 'gomail: window' --input-chords-delay 0.75 \
     --script-expect 'gomail: fetch done' --timeout 300
 
 vgate_assert w2 serial-contains 'gomail: open id='
@@ -1293,7 +1293,7 @@ vgate_run w3 -- \
     --script '$RUN_DIR/script-w.txt' \
     --script2 '$RUN_DIR/script2-w.txt' --script2-after 'gotabwm: mode live' \
     --input-chords 'f,f' \
-    --input-chords-after 'gomail: window' \
+    --input-chords-after 'gomail: window' --input-chords-delay 0.75 \
     --script-expect 'gomail: fetch done' --timeout 300
 
 vgate_assert w3 serial-contains 'gomail: open id='
@@ -1752,6 +1752,171 @@ need = [
 missing = [n for n in need if n not in log]
 if missing:
     sys.exit("a2 mutation transcript missing: %r\n%s" % (missing, log))
+PY
+
+# --- Runs b1-b3 (M227b #4119): the window acts, K=3 ---------------------
+#
+# Each leg fetches Sent in the window, replies to its first row through the
+# action engine's real IMAP composition path, picks COMPOSE.PDF through the
+# shared FilePicker, closes the compose pane, and quits with the draft still
+# local. script3 then execs GOMAIL.ELF again: the draft restore marker must
+# come from the bounded MAIL/DRAFT-1 file, not session memory. The second
+# chord batch closes the restored draft and proves delete's in-window
+# confirm is real: Enter alone would be the safe default No, so the batch
+# tabs to Yes before Enter. Each repetition deletes the first visible Sent
+# row; because the prior repetition removed one, the three runs act on the
+# first three distinct fixture messages without depending on pane navigation
+# chords.
+vgate_file script-b.txt <<'EOS'
+net ip 10.0.0.1
+net arp 10.0.0.2
+set GOMAXPROCS=1
+vf rm GOTABWM.DEMO
+vf rm SESSION.TABS
+vf rm GOMAIL.TXT
+vf clone GOMAIL-TLS.TXT GOMAIL.TXT
+vf rm MAIL/USE
+vf rm MAIL/HDRS
+vf rm MAIL/BODIES
+vf rm MAIL/DRAFT-1
+vf rm MAIL/DRAFT-2
+vf rm MAIL/DRAFT-3
+vf rm MAIL/DRAFT-4
+exec GOMAIL.ELF --tls use Sent
+wm
+exec GOTABWM.ELF
+EOS
+
+vgate_file script2-b.txt <<'EOS'
+dui focus 0
+exec GOMAIL.ELF
+EOS
+
+vgate_file script3-b.txt <<'EOS'
+exec GOMAIL.ELF
+EOS
+
+vgate_run b1 -- \
+    --screen '$RUN_DIR/screen-b1' \
+    --via-virtio \
+    --net '$RUN_DIR/cap-b1.bin' --net-arp-respond 10.0.0.2 \
+    --net-tcp-respond 10.0.0.2:993:relay --net-tcp-respond-relay 127.0.0.1:26993 \
+    --script '$RUN_DIR/script-b.txt' \
+    --script2 '$RUN_DIR/script2-b.txt' --script2-after 'gotabwm: mode live' \
+    --input-chords 'up,f,f,r,ctrl-o,C,O,M,P,O,S,E,.,P,D,F,return,escape,q' \
+    --input-chords-after 'gomail: window' --input-chords-delay 0.5 \
+    --script3 '$RUN_DIR/script3-b.txt' --script3-after 'gomail: closed draft DRAFT-1' \
+    --input-chords2 'up,escape,escape,escape,d,tab,return' \
+    --input-chords2-after 'gomail: draft ready DRAFT-1' \
+    --script-expect 'gomail: delete 1 trash' --timeout 300
+
+vgate_assert b1 serial-contains 'gomail: window'
+vgate_assert b1 serial-contains 'gomail: select Sent exists='
+vgate_assert b1 serial-contains 'gomail: prefill reply 1 to=alice@fixture.local'
+vgate_assert b1 serial-contains 'gomail: pick attach /host/COMPOSE.PDF'
+vgate_assert b1 serial-contains 'gomail: draft save DRAFT-1'
+vgate_assert b1 serial-contains 'gomail: closed'
+vgate_assert b1 serial-contains 'gomail: draft restore DRAFT-1'
+vgate_assert b1 serial-contains 'gomail: draft ready DRAFT-1'
+vgate_assert b1 serial-contains 'gomail: confirm delete 1'
+vgate_assert b1 serial-contains 'gomail: delete 1 trash'
+vgate_assert b1 serial-contains 'gomail: cache-drop Sent'
+vgate_assert b1 serial-contains 'gomail: cache-drop Trash'
+vgate_assert b1 serial-absent 'gomail: error'
+vgate_assert b1 serial-absent 'gomail: refuse'
+vgate_assert b1 serial-absent '[EXC] parking:'
+vgate_assert b1 share-contains MAIL/DRAFT-1 'GOMAIL-DRAFT v1'
+vgate_assert b1 share-contains MAIL/DRAFT-1 'Re: gate hello'
+vgate_assert b1 share-contains MAIL/DRAFT-1 '/host/COMPOSE.PDF'
+vgate_assert b1 python <<'PY'
+import os, sys
+log = open(os.path.join(os.environ["RUN_DIR"], "maild-26993.log")).read()
+need = [
+    "c21 tls ok", 'c21 rx a3 SELECT "Sent"',
+    "c22 tls ok", 'c22 rx a3 SELECT "Sent"', "c22 rx a5 FETCH 1 (BODYSTRUCTURE)",
+    "c23 tls ok", 'c23 rx a2 SELECT "Sent"', "c23 rx a3 FETCH 1:1 (ENVELOPE)",
+    "c24 tls ok", 'c24 rx a2 SELECT "Sent"', "c24 rx a4 FETCH 1 (UID)",
+    'c24 rx a5 UID MOVE 1 "Trash"',
+]
+missing = [n for n in need if n not in log]
+if missing:
+    sys.exit("b1 window-action transcript missing: %r\n%s" % (missing, log))
+PY
+
+vgate_run b2 -- \
+    --screen '$RUN_DIR/screen-b2' \
+    --via-virtio \
+    --net '$RUN_DIR/cap-b2.bin' --net-arp-respond 10.0.0.2 \
+    --net-tcp-respond 10.0.0.2:993:relay --net-tcp-respond-relay 127.0.0.1:26993 \
+    --script '$RUN_DIR/script-b.txt' \
+    --script2 '$RUN_DIR/script2-b.txt' --script2-after 'gotabwm: mode live' \
+    --input-chords 'up,f,f,r,ctrl-o,C,O,M,P,O,S,E,.,P,D,F,return,escape,q' \
+    --input-chords-after 'gomail: window' --input-chords-delay 0.5 \
+    --script3 '$RUN_DIR/script3-b.txt' --script3-after 'gomail: closed draft DRAFT-1' \
+    --input-chords2 'up,escape,escape,escape,d,tab,return' \
+    --input-chords2-after 'gomail: draft ready DRAFT-1' \
+    --script-expect 'gomail: delete 1 trash' --timeout 300
+
+vgate_assert b2 serial-contains 'gomail: prefill reply 1 to=bob@fixture.local'
+vgate_assert b2 serial-contains 'gomail: pick attach /host/COMPOSE.PDF'
+vgate_assert b2 serial-contains 'gomail: draft restore DRAFT-1'
+vgate_assert b2 serial-contains 'gomail: confirm delete 1'
+vgate_assert b2 serial-contains 'gomail: delete 1 trash'
+vgate_assert b2 serial-absent 'gomail: error'
+vgate_assert b2 serial-absent 'gomail: refuse'
+vgate_assert b2 serial-absent '[EXC] parking:'
+vgate_assert b2 share-contains MAIL/DRAFT-1 'GOMAIL-DRAFT v1'
+vgate_assert b2 python <<'PY'
+import os, sys
+log = open(os.path.join(os.environ["RUN_DIR"], "maild-26993.log")).read()
+need = [
+    "c26 tls ok", 'c26 rx a3 SELECT "Sent"',
+    "c27 tls ok", 'c27 rx a3 SELECT "Sent"', "c27 rx a5 FETCH 1 (BODYSTRUCTURE)",
+    "c28 tls ok", 'c28 rx a2 SELECT "Sent"', "c28 rx a3 FETCH 1:1 (ENVELOPE)",
+    "c29 tls ok", 'c29 rx a2 SELECT "Sent"', "c29 rx a4 FETCH 1 (UID)",
+    'c29 rx a5 UID MOVE 2 "Trash"',
+]
+missing = [n for n in need if n not in log]
+if missing:
+    sys.exit("b2 window-action transcript missing: %r\n%s" % (missing, log))
+PY
+
+vgate_run b3 -- \
+    --screen '$RUN_DIR/screen-b3' \
+    --via-virtio \
+    --net '$RUN_DIR/cap-b3.bin' --net-arp-respond 10.0.0.2 \
+    --net-tcp-respond 10.0.0.2:993:relay --net-tcp-respond-relay 127.0.0.1:26993 \
+    --script '$RUN_DIR/script-b.txt' \
+    --script2 '$RUN_DIR/script2-b.txt' --script2-after 'gotabwm: mode live' \
+    --input-chords 'up,f,f,r,ctrl-o,C,O,M,P,O,S,E,.,P,D,F,return,escape,q' \
+    --input-chords-after 'gomail: window' --input-chords-delay 0.5 \
+    --script3 '$RUN_DIR/script3-b.txt' --script3-after 'gomail: closed draft DRAFT-1' \
+    --input-chords2 'up,escape,escape,escape,d,tab,return' \
+    --input-chords2-after 'gomail: draft ready DRAFT-1' \
+    --script-expect 'gomail: delete 1 trash' --timeout 300
+
+vgate_assert b3 serial-contains 'gomail: prefill reply 1 to=carol@fixture.local'
+vgate_assert b3 serial-contains 'gomail: pick attach /host/COMPOSE.PDF'
+vgate_assert b3 serial-contains 'gomail: draft restore DRAFT-1'
+vgate_assert b3 serial-contains 'gomail: confirm delete 1'
+vgate_assert b3 serial-contains 'gomail: delete 1 trash'
+vgate_assert b3 serial-absent 'gomail: error'
+vgate_assert b3 serial-absent 'gomail: refuse'
+vgate_assert b3 serial-absent '[EXC] parking:'
+vgate_assert b3 share-contains MAIL/DRAFT-1 'GOMAIL-DRAFT v1'
+vgate_assert b3 python <<'PY'
+import os, sys
+log = open(os.path.join(os.environ["RUN_DIR"], "maild-26993.log")).read()
+need = [
+    "c31 tls ok", 'c31 rx a3 SELECT "Sent"',
+    "c32 tls ok", 'c32 rx a3 SELECT "Sent"', "c32 rx a5 FETCH 1 (BODYSTRUCTURE)",
+    "c33 tls ok", 'c33 rx a2 SELECT "Sent"', "c33 rx a3 FETCH 1:1 (ENVELOPE)",
+    "c34 tls ok", 'c34 rx a2 SELECT "Sent"', "c34 rx a4 FETCH 1 (UID)",
+    'c34 rx a5 UID MOVE 3 "Trash"',
+]
+missing = [n for n in need if n not in log]
+if missing:
+    sys.exit("b3 window-action transcript missing: %r\n%s" % (missing, log))
 PY
 
 vgate_file script-a3.txt <<'EOS'

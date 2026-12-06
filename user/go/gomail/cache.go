@@ -60,6 +60,8 @@ type mailCacheHost interface {
 	ReadShare(path string, max int) ([]byte, error)
 	// WriteShare publishes a cache file crash-safe (WriteFileSafe).
 	WriteShare(path string, b []byte) error
+	// DeleteShare removes one cache file; an absent file is not an error.
+	DeleteShare(path string) error
 }
 
 var errCacheAbsent = errors.New("cache file absent")
@@ -106,6 +108,13 @@ func (guestCacheHost) ReadShare(path string, max int) ([]byte, error) {
 func (guestCacheHost) WriteShare(path string, b []byte) error {
 	if rc := vi.WriteFileSafe(path, b); rc < 0 {
 		return errors.New("publish " + strconv.FormatInt(rc, 10))
+	}
+	return nil
+}
+
+func (guestCacheHost) DeleteShare(path string) error {
+	if rc := vi.FileDelete(path); rc < 0 && rc != vi.ErrFileNotFound {
+		return errors.New("delete " + strconv.FormatInt(rc, 10))
 	}
 	return nil
 }

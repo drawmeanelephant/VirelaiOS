@@ -40,6 +40,10 @@ func (f *fakeCacheHost) WriteShare(path string, b []byte) error {
 	f.files[path] = append([]byte(nil), b...)
 	return nil
 }
+func (f *fakeCacheHost) DeleteShare(path string) error {
+	delete(f.files, path)
+	return nil
+}
 
 // swapCache installs the fake share and a deterministic LRU clock.
 func swapCache(t *testing.T) *fakeCacheHost {

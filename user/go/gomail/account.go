@@ -204,6 +204,9 @@ func (c Config) secretName() string { return "mail-" + c.User }
 // buffer is wiped before returning. An unprovisioned row is the named
 // refusal secret_not_found; an empty entry is secret_malformed.
 func (cfg *Config) resolvePass() error {
+	if cfg.Pass != "" {
+		return nil
+	}
 	name := cfg.secretName()
 	var raw [vi.SecretValMax]byte
 	defer sshlib.Wipe(raw[:])
