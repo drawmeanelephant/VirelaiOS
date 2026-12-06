@@ -643,8 +643,8 @@ go-wm-default	0	opaque-python-execution	#4142 VM boot staging, settings and scan
 go-wm-default	0	opaque-python-execution	#4142 VM boot staging, settings and scanout checks use host Python without opening listeners	b7be477bf43b0289bb0b
 go-wm-default	0	opaque-python-execution	#4142 VM boot staging, settings and scanout checks use host Python without opening listeners	db884b49b3b8d88aa6f8
 go-wm-default	0	opaque-python-execution	#4142 VM boot staging, settings and scanout checks use host Python without opening listeners	f5dae7c371775c6b5b59
-go-wm-default	0	opaque-python-execution	#4144 terminal-first pixel and geometry assertions use host Python without opening listeners	7fd46dd4dc6ee5d72697
-go-wm-default	0	opaque-python-execution	#4144 terminal-first pixel and geometry assertions use host Python without opening listeners	e9f67b9d34fb89e8d8f1
+go-wm-default	0	opaque-python-execution	#4144 terminal-first pixel and geometry assertions use host Python without opening listeners	45347e084e336f07fbe4
+go-wm-default	0	opaque-python-execution	#4144 terminal-first pixel and geometry assertions use host Python without opening listeners	acee06ef1c98511d1492
 go-wm-default	0	opaque-python-execution	#4144 terminal-first pixel and geometry assertions use host Python without opening listeners	6dc68a602092477aa3bd
 go-wm-default	0	opaque-python-execution	#4144 terminal-first pixel and geometry assertions use host Python without opening listeners	d3064be83a1a8446e967
 go-wm-default	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	02e5fdd5a76e3239c984
