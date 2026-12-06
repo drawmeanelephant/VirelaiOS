@@ -395,6 +395,74 @@ class SessionAppsTest(unittest.TestCase):
         self.assertEqual(len(self.secret_rows()["agent-hmac"]), 2)
         self.assertNotIn("agent-hmac row", output)
 
+    def run_session_result(self, args=()):
+        return subprocess.run(
+            ["bash", str(self.root / "tools/session.sh"), *args], env=self.env,
+            capture_output=True, text=True, timeout=30)
+
+    def test_rotate_secret_rotates_agent_rows_without_printing_values(self):
+        self.run_session(["--provision-only"])
+        before = self.secret_rows()["agent-hmac"]
+        old_key = before[0][2]
+        result = self.run_session_result(["--provision-only", "--rotate-secret", "agent-hmac"])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        combined = result.stdout + result.stderr
+        self.assertIn("session: rotated the agent-hmac credential", combined)
+        self.assertIn("2 rows; generation advanced", combined)
+
+        after_rows = self.secret_rows()["agent-hmac"]
+        self.assertEqual(len(after_rows), 2)
+        new_key = after_rows[0][2]
+        self.assertNotEqual(new_key, old_key)
+        self.assertEqual(after_rows[0][2], after_rows[1][2])
+        self.assertNotIn(old_key, combined)
+        self.assertNotIn(new_key, combined)
+        # The logical credential rotates as one value but each (name,uid)
+        # row consumes its own store-wide generation; the control line is
+        # the high watermark and the rows remain additive trailing-field
+        # rows under the same #v1 header.
+        generations = sorted(int(r[4]) for r in after_rows)
+        self.assertEqual(len(generations), 2)
+        self.assertLess(generations[0], generations[1])
+        text = (self.share / "SECRETS.TXT").read_text()
+        self.assertTrue(text.startswith("#v1\n#generation\t" + str(generations[-1]) + "\n"))
+        for row in after_rows:
+            self.assertEqual(len(row), 5)
+            self.assertIn(row[3], ("AGENTD.ELF", "GOTOP.ELF"))
+        # Idempotence of the default path: an ordinary provision-only run
+        # keeps the rotated rows verbatim rather than reminting or stripping
+        # their v2 trailers.
+        kept = text
+        self.run_session(["--provision-only"])
+        self.assertEqual((self.share / "SECRETS.TXT").read_text(), kept)
+        # A second explicit rotate is another operator act: fresh value,
+        # strictly advancing generations, still no value in output.
+        result2 = self.run_session_result(["--provision-only", "--rotate-secret", "agent-hmac"])
+        self.assertEqual(result2.returncode, 0, result2.stdout + result2.stderr)
+        combined2 = result2.stdout + result2.stderr
+        rows2 = self.secret_rows()["agent-hmac"]
+        generations2 = sorted(int(r[4]) for r in rows2)
+        self.assertNotEqual(rows2[0][2], new_key)
+        self.assertTrue(all(g2 > g1 for g1, g2 in zip(generations, generations2)))
+        self.assertNotIn(rows2[0][2], combined2)
+        self.assertNotIn(new_key, combined2)
+
+    def test_rotate_secret_unbound_row_keeps_v1_compatible_placeholder(self):
+        self.run_session(["--provision-only"])
+        result = self.run_session_result(["--provision-only", "--rotate-secret", "vsock-ctl"])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        row = self.secret_rows()["vsock-ctl"][0]
+        self.assertEqual(row[0], "vsock-ctl")
+        self.assertEqual(row[1], "0")
+        self.assertEqual(row[3], "")      # positional no-binding placeholder
+        self.assertGreaterEqual(int(row[4]), 2)
+        self.assertNotIn(row[2], result.stdout + result.stderr)
+
+    def test_rotate_secret_refuses_rows_session_does_not_mint(self):
+        result = self.run_session_result(["--provision-only", "--rotate-secret", "mail-mine"])
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("only rotates the credentials this script mints", result.stderr)
+
     def test_corrupt_vlfs_is_warned_not_reformatted(self):
         self.run_session(["--provision-only"])   # mint the bundle + format
         (self.profile / "vlfs.img").write_bytes(b"user volume")

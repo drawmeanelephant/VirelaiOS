@@ -73,6 +73,9 @@
 #                    a ctl suspend); implies --save-capable
 #   --provision-only mint + seed + provision, then exit before packaging
 #                    or launching (the class-B gate drives its own boots)
+#   --rotate-secret NAME rotate one session-minted credential in place
+#                    (vsock-ctl, os-update, agent-hmac, assist-hmac,
+#                    host-int), then continue with the selected mode
 #   --dry-run        report what a run would do — the toolchain doctor plus
 #                    each Go app's fresh/stale/missing/nobuilder plan row —
 #                    then exit before any build, staging, or boot
@@ -112,8 +115,9 @@ SAVE_CAPABLE=0
 RESUME=0
 PROVISION_ONLY=0
 DRY_RUN=0
-for arg in "$@"; do
-    case "$arg" in
+ROTATE_SECRET=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
         --no-host-int)    HOST_INT=0 ;;
         --no-sound)       SOUND=0 ;;
         --no-net-nat)     NET_NAT=0 ;;
@@ -121,9 +125,21 @@ for arg in "$@"; do
         --resume)         RESUME=1; SAVE_CAPABLE=1 ;;
         --provision-only) PROVISION_ONLY=1 ;;
         --dry-run)        DRY_RUN=1 ;;
-        *) echo "session: unknown argument '$arg' (supported: --no-host-int --no-sound --no-net-nat --save-capable --resume --provision-only --dry-run)" >&2; exit 2 ;;
+        --rotate-secret)
+            [ "$#" -ge 2 ] || { echo "session: --rotate-secret needs a credential name" >&2; exit 2; }
+            ROTATE_SECRET="$2"
+            shift
+            ;;
+        *) echo "session: unknown argument '$1' (supported: --no-host-int --no-sound --no-net-nat --save-capable --resume --provision-only --dry-run --rotate-secret NAME)" >&2; exit 2 ;;
     esac
+    shift
 done
+if [ -n "$ROTATE_SECRET" ]; then
+    case "$ROTATE_SECRET" in
+        vsock-ctl|os-update|agent-hmac|assist-hmac|host-int) ;;
+        *) echo "session: --rotate-secret only rotates the credentials this script mints (vsock-ctl, os-update, agent-hmac, assist-hmac, host-int); refused '$ROTATE_SECRET'" >&2; exit 2 ;;
+    esac
+fi
 
 PROFILE="${VIRELAI_SESSION_PROFILE:-$ROOT/artifacts/session.virelaivm}"
 SHARE="${VIRELAI_SESSION_SHARE:-$PROFILE/share}"
@@ -286,7 +302,10 @@ if [ "$DRY_RUN" = "1" ]; then
                 plan_rebuild=$((plan_rebuild + 1)) ;;
         esac
     done
-    qjs_status="$(python3 "$ROOT/tools/js-client/build.py" stale --output "$ROOT/.build/js-client/QJS.BIN" 2>/dev/null | awk '{print $NF}')"
+    qjs_status="nobuilder"
+    if [ -f "$ROOT/tools/js-client/build.py" ]; then
+        qjs_status="$(python3 "$ROOT/tools/js-client/build.py" stale --output "$ROOT/.build/js-client/QJS.BIN" 2>/dev/null | awk '{print $NF}')"
+    fi
     printf 'session:     %-14s %s\n' "QJS.BIN" "${qjs_status:-unknown}"
     printf 'session:   plan: %d fresh, %d would rebuild, %d without a builder\n' "$plan_fresh" "$plan_rebuild" "$plan_nobuilder"
     exit 0
@@ -337,6 +356,10 @@ if [ -z "${VIRELAI_SESSION_SHARE:-}" ] && [ -d "$ROOT/artifacts/session-share" ]
 fi
 
 # --- 1c. format the profile's vlfs.img data disk (M120a #2558) ----------
+# Create the persistent share before the formatter probe as well: a profile-
+# external VIRELAI_SESSION_SHARE is legitimate, and every later provisioning
+# step already treats the directory as existing. mkdir is idempotent.
+mkdir -p "$SHARE"
 # A fresh bundle has no vlfs.img at all (the mint only creates dirs), so
 # the guest's /disk mount refuses not_vlfs and nothing persists. Format it
 # once with the same mkfs.vlfs the VLFS gates drive. The --check probe is
@@ -362,7 +385,6 @@ else
 fi
 
 # --- 2. seed the persistent share (idempotent; never clobbers user files) ---
-mkdir -p "$SHARE"
 
 # Refresh executable assets only. The bundle is not a document/settings
 # backup and must never recursively overwrite the persistent share.
@@ -534,6 +556,10 @@ stage_qjs() {
             return 0
         fi
     else
+        if [ ! -f "$ROOT/tools/js-client/build.py" ]; then
+            echo "session: WARNING — QJS.BIN unavailable: missing builder tools/js-client/build.py"
+            return 0
+        fi
         status="$(python3 "$ROOT/tools/js-client/build.py" stale --output "$product" 2>/dev/null | awk '{print $NF}')"
         if [ "$status" != "fresh" ]; then
             echo "session: building QJS.BIN — ${status:-unknown} (python3 tools/js-client/build.py build)"
@@ -723,6 +749,95 @@ ensure_owner GOASSIST.ELF
 if [ "$HOST_INT" = "1" ]; then
     ensure_secret host-int 1000 GOTABWM.ELF
     ensure_owner GOTABWM.ELF
+fi
+
+# rotate_session_secret — the explicit M223c maintenance gesture. It rewrites
+# only rows whose first field is the requested session credential, gives the
+# logical credential one fresh random value (so the agent-hmac uid pair stays
+# one credential), and consumes one store-wide generation per row. The output
+# file keeps the #v1 header and v2's trailing generation grammar; the secret
+# value is never printed. The rewrite is atomic within the share.
+rotate_session_secret() {
+    python3 - "$SECRETS_FILE" "$ROTATE_SECRET" <<'ROTATE_PY'
+import os
+import secrets
+import stat
+import sys
+import tempfile
+
+path, name = sys.argv[1:3]
+try:
+    data = open(path, "r", encoding="utf-8", newline="").read()
+except OSError as e:
+    sys.exit("session: rotate-secret %s cannot read %s: %s" % (name, path, e.strerror))
+lines = data.splitlines()
+if not lines or lines[0] != "#v1":
+    sys.exit("session: rotate-secret %s refused: %s is not a #v1 secrets file" % (name, path))
+
+def control_value(line):
+    prefix = "#generation	"
+    if not line.startswith(prefix):
+        return None
+    token = line[len(prefix):]
+    return int(token) if token.isdigit() and int(token) > 0 else None
+
+watermark = 1
+body = []
+for line in lines[1:]:
+    ctl = control_value(line)
+    if ctl is not None:
+        watermark = max(watermark, ctl)
+        continue
+    fields = line.split("	")
+    if len(fields) >= 5 and fields[4].isdigit():
+        watermark = max(watermark, int(fields[4]))
+    body.append(line)
+
+fresh = secrets.token_hex(32)
+rotated = 0
+out = []
+for line in body:
+    fields = line.split("	")
+    if len(fields) >= 3 and fields[0] == name:
+        watermark += 1
+        fields[2] = fresh
+        while len(fields) < 4:
+            fields.append("")
+        if len(fields) < 5:
+            fields.append(str(watermark))
+        else:
+            fields[4] = str(watermark)
+        rotated += 1
+        line = "	".join(fields)
+    out.append(line)
+if rotated == 0:
+    sys.exit("session: rotate-secret %s refused: no provisioned row by that name in %s" % (name, path))
+
+rendered = ["#v1", "#generation	%d" % watermark, *out]
+fd, tmp = tempfile.mkstemp(prefix=".SECRETS.", dir=os.path.dirname(path))
+try:
+    with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+        f.write("\n".join(rendered) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+    try:
+        os.chmod(tmp, stat.S_IMODE(os.stat(path).st_mode))
+    except OSError:
+        pass
+    os.replace(tmp, path)
+except BaseException:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    raise
+print("session: rotated the %s credential in %s (%d row%s; generation advanced)" %
+      (name, path, rotated, "" if rotated == 1 else "s"))
+ROTATE_PY
+}
+
+if [ -n "$ROTATE_SECRET" ]; then
+    rotate_session_secret
 fi
 
 # Pin config.updatePubkey to the os-update row's public half so
