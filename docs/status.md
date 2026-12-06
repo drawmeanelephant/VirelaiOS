@@ -116,6 +116,7 @@ Threads and their current state (the tracker is authoritative):
 
 | Thread | State / next step | Cards |
 |--------|-------------------|-------|
+| **Terminal-first VM** | In review: fresh Go-seat launches open GOTERM, with Desktop, session restore, and shell recovery. Gate `go-wm-default`. | #4142 |
 | **Go runtime port — `GOOS=virelai`** | Closed (#1163): phase 0a–0c + phase 2 netpoll + 2.1 EL0 clock landed (#1187/#1196/#1221/#1230/#1231/#1228/#1350/#1359). | #1163 |
 | **M58 — Move the apps you touch** | M58a–f landed: files, GOEDIT (`go-edit`), GOTERM (`go-term`, #1307), fetch, FART. `GOCALC.ELF` (gate `go-calc`, #1378) is the CALC successor. Full-viewport via tabapp in Zig TABWM. | |
 | **M60 leftovers** | Policy recorded; `EDIT.BIN`, `FILE.BIN`, `CALC.BIN`, `NOTEPAD.BIN`, `SH.BIN` (#1450), `FETCHS.BIN` (#1570), `SETTINGS.BIN` (#1565), `TOP.BIN`/`SYSMON.BIN` (#1566, one successor `GOTOP.ELF`), `VIEW.BIN` (#1567), `DOC.BIN` (#1568, successor `WEB.ELF`), and `PING.BIN` (#1573, successor `GOPING.ELF`) are gone. `TABWM.BIN` is **retained by decision** (ADR 0034 / M68c #1451) as the `settings set wm tabwm` fallback — frozen, bug-fix only. | |

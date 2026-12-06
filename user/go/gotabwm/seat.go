@@ -476,26 +476,7 @@ func main() {
 	// M62e: restore `.tabs` v2 from /host/SESSION.TABS if a prior boot
 	// wrote it. Missing is a no-op; corrupt fails closed (empty strip).
 	sessionState := loadSession()
-	firstBootStarted := false
-	if firstBootWorkspace(sessionState, seatWM) && !anotherGuestProgram() {
-		if _, err := vi.Exec("GOSH.ELF"); err == nil {
-			firstBootStarted = true
-			vi.ConsoleLine(MarkerFirstBootWorkspace)
-		} else {
-			vi.ConsoleLine("gotabwm: first-boot workspace failed " + err.Error())
-		}
-		// M122b (#2571): the welcome tour opens beside the starter shell on
-		// a LIVE first boot only — the demo choreography owns the strip and
-		// its auto-close would eat the tour as a second tab, and a restored
-		// session replays the strip the user left without ever landing here.
-		if !demoMode {
-			if _, err := execApp(welcomeBin); err == nil {
-				vi.ConsoleLine(MarkerWelcomeTour)
-			} else {
-				vi.ConsoleLine("gotabwm: welcome tour failed " + err.Error())
-			}
-		}
-	}
+	firstBootStarted := startWorkspace(sessionState, seatWM, seatSettings)
 
 	// M125f (#2591): a parked crash slot (CRASHSNAP.LAST written by the
 	// previous boot's crash save) becomes the recovery toast — Restore
@@ -759,6 +740,7 @@ var pendingHeartbeat bool
 func compositeTick(scan []byte, ticks uint64, presents *int) {
 	compositeClock++
 	seatTick = ticks
+	startupTerminalTick(ticks)
 	// MarkerTick is printed by the drain's onTick accounting (#2730): one
 	// marker per consumed heartbeat, whether or not this pass runs.
 	idleAdvance(ticks)
@@ -891,7 +873,7 @@ func compositePaint(scan []byte, ticks uint64, presents *int) (presented bool) {
 	// branches — a non-tab Attach surface is live with an empty strip.
 	composeSurfaces(scan)
 	railPx := 0
-	if tabs.Count() != 0 {
+	if tabs.Count() != 0 && startupTerminal.window == 0 {
 		railPx = paintRail(scan, vi.ScanoutWidth, vi.ScanoutHeight, RailHeight, &tabs, railHover, railCloseHover)
 		markRail()
 	}
@@ -913,6 +895,7 @@ func compositePaint(scan []byte, ticks uint64, presents *int) (presented bool) {
 	}
 	presented = vi.WmctlRequestPresent() == 0
 	if presented {
+		presentStartupTerminal()
 		*presents++
 		if *presents == 1 {
 			vi.ConsoleLine(MarkerPresent)

@@ -1,7 +1,7 @@
 # live-polish-sweep.spec -- the polish rotation's runnable half
 # (#3668, goal #3337): every leg boots the session posture -- the Go
-# seat autostarting on a share with no SETTINGS.TXT (the compiled
-# wm=gotabwm default), NAT net, sound -- and walks image/apps.txt rows
+# seat autostarting on a share with startup_view=desktop and the compiled
+# wm=gotabwm default, NAT net, sound -- and walks image/apps.txt rows
 # the way a dogfood session does: exec by registry name, the app's
 # cheapest verifiable marker (cited from its owning spec, never
 # re-implemented), then a clean `dui close`. Each leg sweeps the
@@ -122,6 +122,8 @@ for binname in manifest:
 stage(os.path.join(".build", "go", "GOTABWM.ELF"), "GOTABWM.ELF",
       "bash tools/go/build-gotabwm.sh")
 os.makedirs(os.path.join(share, "GS"), exist_ok=True)
+with open(os.path.join(share, "SETTINGS.TXT"), "w") as f:
+    f.write("#v2\nstartup_view=desktop\n")
 # A first boot needs NO session files; the legs rm them again at close.
 for f in ("SESSION.TABS", "SESSION.PANES", "WINDOWS.SAV"):
     p = os.path.join(share, f)

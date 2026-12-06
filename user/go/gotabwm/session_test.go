@@ -21,7 +21,7 @@ func TestRestoreSessionBranchesAndFirstBootWorkspace(t *testing.T) {
 
 	t.Run("missing", func(t *testing.T) {
 		var strip TabStrip
-		_, state := restoreSessionBytes(&strip, nil, -1)
+		_, state := restoreSessionBytes(&strip, nil, vi.ErrFileNotFound)
 		if state != sessionMissing || strip.Count() != 0 {
 			t.Fatalf("missing state=%d count=%d", state, strip.Count())
 		}
@@ -41,6 +41,14 @@ func TestRestoreSessionBranchesAndFirstBootWorkspace(t *testing.T) {
 		}
 		if firstBootWorkspace(state, "gotabwm") {
 			t.Fatal("corrupt session must not fabricate a starter tab")
+		}
+	})
+
+	t.Run("unreadable", func(t *testing.T) {
+		var strip TabStrip
+		_, state := restoreSessionBytes(&strip, nil, -vi.ErrEACCES)
+		if state != sessionCorrupt || firstBootWorkspace(state, "gotabwm") {
+			t.Fatalf("unreadable session classified as fresh: %v", state)
 		}
 	})
 
@@ -693,10 +701,8 @@ func TestSessionReexecExecFailureDropsRow(t *testing.T) {
 	}
 }
 
-// TestSessionReexecAllUnbackedFallsBack: when every row is unbacked the
-// restore leaves no live row, and the starter shell is NOT suppressed —
-// the state reads sessionEmpty and firstBootWorkspace fires.
-func TestSessionReexecAllUnbackedFallsBack(t *testing.T) {
+// A valid file whose rows are all unbacked leaves an empty desktop.
+func TestSessionReexecAllUnbackedKeepsEmptyDesktop(t *testing.T) {
 	resetSeatForTest(t)
 	var log sessionWriteLog
 	log.install(t)
@@ -705,17 +711,14 @@ func TestSessionReexecAllUnbackedFallsBack(t *testing.T) {
 		Tab{Title: "Shell", Bin: ""})
 	execed, _ := reexecEnv(t, raw, nil)
 
-	if state := loadSession(); state != sessionEmpty {
-		t.Fatalf("loadSession = %d want sessionEmpty", state)
+	if state := loadSession(); state != sessionRestored {
+		t.Fatalf("loadSession = %d want sessionRestored", state)
 	}
 	if tabs.Count() != 0 || reexecN != 0 || len(*execed) != 0 {
 		t.Fatalf("count=%d pending=%d execed=%v", tabs.Count(), reexecN, *execed)
 	}
-	if !firstBootWorkspace(sessionEmpty, "gotabwm") {
-		t.Fatal("an all-dropped restore must reach the starter workspace")
-	}
-	if firstBootWorkspace(sessionEmpty, "none") || firstBootWorkspace(sessionRestored, "gotabwm") {
-		t.Fatal("fallback is only the default seat's empty restore")
+	if firstBootWorkspace(sessionRestored, "gotabwm") || len(log.writes) != 0 {
+		t.Fatal("an all-dropped restore must preserve the session and leave the desktop empty")
 	}
 }
 

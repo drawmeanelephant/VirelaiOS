@@ -13,8 +13,8 @@
 // M120b (#2559): a restored strip is LIVE, not corpses. Each backed row is
 // re-exec'd and waits as a placeholder only until its pid's declare
 // re-inhabits it — order, pin, frozen and focus ride the row across the
-// swap. A row nothing can run is dropped by name, and a restore that leaves
-// no live row falls back to the first-boot workspace.
+// swap. A row nothing can run is dropped by name. With no surviving rows,
+// the desktop stays usable and the existing session stays on disk.
 package main
 
 import "virelai/vi"
@@ -30,11 +30,6 @@ const (
 	sessionMissing sessionLoadState = iota
 	sessionRestored
 	sessionCorrupt
-	// sessionEmpty: the file decoded, but nothing it recorded came back
-	// live — every row was unbacked or its re-exec failed. Distinct from a
-	// valid EMPTY file (count=0 stays sessionRestored: a boot that closed
-	// everything asked for an empty desktop, not a starter).
-	sessionEmpty
 )
 
 var (
@@ -158,6 +153,9 @@ func noteSessionMutation() bool {
 // M137c (#2773): every space's rows encode, group-named — the active field
 // names the live space's focused record.
 func writeSession() bool {
+	if startupTerminal.window != 0 {
+		return false
+	}
 	recs, active, ok := sessionRecordsV2()
 	if !ok {
 		return false
@@ -191,8 +189,11 @@ func writeSession() bool {
 // only missing can request the first-boot workspace. M137c: the decode
 // distributes records by group across spaces; *strip lands the live space.
 func restoreSessionBytes(strip *TabStrip, b []byte, readResult int64) (uint16, sessionLoadState) {
-	if readResult < 0 || b == nil {
+	if readResult == vi.ErrFileNotFound {
 		return 0, sessionMissing
+	}
+	if readResult < 0 || b == nil {
+		return 0, sessionCorrupt
 	}
 	seq, ok := applySpacesV2(b)
 	if !ok {
@@ -258,12 +259,8 @@ func loadSession() sessionLoadState {
 	_ = writeLayoutFile()
 	// M120b (#2559): the restore's live half. Rows sit as placeholders only
 	// until their pid declares; the bound is the file's own row cap plus a
-	// task pool that refuses what cannot fit. A boot whose rows all dropped
-	// reports sessionEmpty so the caller can fall back to the starter.
+	// task pool that refuses what cannot fit.
 	vi.ConsoleLine(MarkerSessionReexec + vi.Itoa64(int64(reexecSession())))
-	if tabs.Count() == 0 {
-		return sessionEmpty
-	}
 	return state
 }
 
@@ -540,11 +537,10 @@ func finishReexec() {
 
 // firstBootWorkspace is only for the default Go seat. A deliberately selected
 // shim-only seat (wm=none) may exec GOTABWM for a gate, and the Zig fallback
-// (wm=tabwm) owns its own startup path. M120b: a restore that left no live
-// row (sessionEmpty) falls back here too — the starter is suppressed by a
-// session that came back, never by one that did not.
+// (wm=tabwm) owns its own startup path. A present session takes precedence
+// even when its apps could not be restored.
 func firstBootWorkspace(state sessionLoadState, wm string) bool {
-	return (state == sessionMissing || state == sessionEmpty) && wm == "gotabwm"
+	return state == sessionMissing && wm == "gotabwm"
 }
 
 func hasLiveGuestELF(rows []vi.ProcRow) bool {

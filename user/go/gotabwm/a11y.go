@@ -63,7 +63,11 @@ func seatA11yOutline() []appkit.Node {
 		return append(nodes, appkit.Node{Depth: 1, Role: appkit.RoleCurtain,
 			Name: "Visual curtain"})
 	}
-	nodes = append(nodes, tabs.a11yRailNodes(1, !seatChromeModal())...)
+	if startupTerminal.window != 0 {
+		nodes = append(nodes, appkit.Node{Depth: 1, Role: appkit.RoleButton, Name: "Desktop"})
+	} else {
+		nodes = append(nodes, tabs.a11yRailNodes(1, !seatChromeModal())...)
+	}
 	if launch.open {
 		nodes = append(nodes, launch.a11yNodes(1)...)
 	}

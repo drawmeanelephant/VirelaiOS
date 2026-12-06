@@ -369,6 +369,7 @@ func applySeatReset() {
 	zeroSeatVar(&snapPending)
 	zeroSeatVar(&spaceCur)
 	zeroSeatVar(&startSurfaceLogged)
+	zeroSeatVar(&startupTerminal)
 	zeroSeatVar(&stateAdoptPend)
 	zeroSeatVar(&stateAskPend)
 	zeroSeatVar(&stripClosedOne)

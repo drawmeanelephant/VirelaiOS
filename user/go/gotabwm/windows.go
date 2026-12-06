@@ -373,6 +373,10 @@ func launcherWindowEvent(e vi.Event) {
 		// quit (0) — the crash arm runs while the row is still live so
 		// writeSession records it for the next boot's re-exec.
 		pid, status, crashed := seatCrashStatus(id)
+		startupLost := id == startupTerminal.window
+		if startupLost {
+			startupTerminalLost("released")
+		}
 		// M161b (#2974): a force-quit the watchdog armed is an ordered
 		// kill, not a crash — wdKilled keeps the status-137 exit from
 		// parking a snapshot slot and restarting the app the user just
@@ -384,11 +388,14 @@ func launcherWindowEvent(e vi.Event) {
 			crashLog(MarkerCrash + "id=" + vi.Itoa64(int64(id)) +
 				" pid=" + vi.Itoa64(int64(pid)) +
 				" status=" + vi.Itoa64(int64(status)))
+		}
+		recoverCrash := crashed && !startupLost
+		if recoverCrash {
 			crashSave()
 		}
 		// M137c: the dying window may belong to a dormant space.
 		_ = closeTabAcrossSpaces(id)
-		if crashed {
+		if recoverCrash {
 			// The restart runs on the next composite tick, off this
 			// event's teardown path — the just-saved machine image and
 			// the in-flight reap are both settled by then.
