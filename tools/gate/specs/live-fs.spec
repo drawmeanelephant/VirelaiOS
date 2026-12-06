@@ -474,12 +474,44 @@ func pinClose(dir int64) {
     _ = rawsvc6(79, 9, uintptr(dir), 0, 0, 0, 0)
 }
 
+func hostIdentity(relative string) (uint64, uint64, bool) {
+    root := "/host"
+    var out [16]byte
+    rc := rawsvc6(79, 1,
+        uintptr(unsafe.Pointer(unsafe.StringData(root))), uintptr(len(root)),
+        uintptr(unsafe.Pointer(unsafe.StringData(relative))), uintptr(len(relative)),
+        uintptr(unsafe.Pointer(&out[0])))
+    if rc < 0 {
+        return 0, 0, false
+    }
+    return binary.LittleEndian.Uint64(out[0:8]), binary.LittleEndian.Uint64(out[8:16]), true
+}
+
+func actorFileCounts(records []vi.AuditRecord, instance uint64) ([]vi.AuditRecord, uint64) {
+    var creates []vi.AuditRecord
+    forbidden := uint64(0)
+    for _, r := range records {
+        if r.Plane != vi.AuditPlaneDurable || r.ActorKind() != uint8(vi.AuditPrincipalProcess) || r.ActorID() != instance {
+            continue
+        }
+        if r.ObjectKind == vi.AuditObjectFile && r.Verb == vi.AuditVerbCreate && r.Result == vi.AuditResultAllowed {
+            creates = append(creates, r)
+            continue
+        }
+        if r.ObjectKind == vi.AuditObjectFile && (r.Verb == vi.AuditVerbRename || r.Verb == vi.AuditVerbDestroy) {
+            forbidden++
+        }
+    }
+    return creates, forbidden
+}
+
 func main() {
     instance := selfInstance()
     before, _, ok := drainPlane(vi.AuditPlaneDurable, 0)
     if !ok {
         fail("durable drain before mutations")
     }
+    watermark := before.Header.Watermark
 
     normal := "/host/M222B-AUDIT-A.TMP"
     renamed := "/host/M222B-AUDIT-R.TMP"
@@ -496,53 +528,25 @@ func main() {
         pinClose(hostPin)
         fail("normal pin-create rc=" + vsys.Itoa64(rc))
     }
-    if rc := vi.FileRename(normal, renamed); rc < 0 {
-        fail("rename rc=" + vsys.Itoa64(rc))
-    }
-    if rc := vi.FileDelete(renamed); rc < 0 {
-        fail("delete rc=" + vsys.Itoa64(rc))
-    }
-    appPin := pinOpen("APPLOG")
-    if appPin < 0 {
-        pinClose(hostPin)
-        fail("APPLOG pin rc=" + vsys.Itoa64(appPin))
-    }
-    if rc := pinCreate(appPin, "AUDITPROBE.LOG"); rc < 0 {
-        pinClose(appPin)
-        pinClose(hostPin)
-        fail("excluded pin-create rc=" + vsys.Itoa64(rc))
-    }
-    pinClose(appPin)
+    ordinaryFS, ordinaryInode, ok := hostIdentity("M222B-AUDIT-A.TMP")
     pinClose(hostPin)
-    _ = vi.FileDelete(excluded)
-
-    _, records, ok := drainPlane(vi.AuditPlaneDurable, before.Header.Watermark)
     if !ok {
-        fail("durable drain after mutations")
+        fail("ordinary identity lookup")
     }
 
-    creates := uint64(0)
-    forbidden := uint64(0)
-    var found vi.AuditRecord
-    for _, r := range records {
-        if r.Plane != vi.AuditPlaneDurable || r.ActorKind() != uint8(vi.AuditPrincipalProcess) || r.ActorID() != instance {
-            continue
-        }
-        if r.ObjectKind == vi.AuditObjectFile && r.Verb == vi.AuditVerbCreate && r.Result == vi.AuditResultAllowed {
-            creates++
-            found = r
-            continue
-        }
-        if r.ObjectKind == vi.AuditObjectFile && (r.Verb == vi.AuditVerbRename || r.Verb == vi.AuditVerbDestroy) {
-            forbidden++
-        }
+    createBatch, createRecords, ok := drainPlane(vi.AuditPlaneDurable, watermark)
+    if !ok {
+        fail("durable drain after ordinary create")
     }
-    if creates != 1 {
-        fail("file create records=" + dec(creates))
+    watermark = createBatch.Header.Watermark
+    creates, forbidden := actorFileCounts(createRecords, instance)
+    if len(creates) != 1 {
+        fail("ordinary create records=" + dec(uint64(len(creates))))
     }
     if forbidden != 0 {
-        fail("rename/delete records present=" + dec(forbidden))
+        fail("ordinary-stage rename/delete records=" + dec(forbidden))
     }
+    found := creates[0]
     if found.ObjectKeyLen != 16 {
         fail("file key len=" + dec(uint64(found.ObjectKeyLen)))
     }
@@ -550,6 +554,9 @@ func main() {
     inode := binary.LittleEndian.Uint64(found.ObjectKey[8:16])
     if filesystem == 0 || inode == 0 || found.ObjectGeneration == 0 {
         fail("zero file identity")
+    }
+    if filesystem != ordinaryFS || inode != ordinaryInode {
+        fail("ordinary object mismatch")
     }
     if found.OwnerKind() != uint8(vi.AuditPrincipalUID) || found.OwnerID() != 1000 {
         fail("owner is not uid_user")
@@ -560,13 +567,47 @@ func main() {
     if found.ChargeKind != vi.AuditChargeObjects || found.ChargeDelta != 1 {
         fail("create charge")
     }
-    // Exactly one actor-tagged create above is also the excluded-lane proof:
-    // APPLOG/AUDITPROBE.LOG was created after the ordinary file, so a second
-    // create record for this process would have failed creates != 1.
+
+    if rc := vi.FileRename(normal, renamed); rc < 0 {
+        fail("rename rc=" + vsys.Itoa64(rc))
+    }
+    if rc := vi.FileDelete(renamed); rc < 0 {
+        fail("delete rc=" + vsys.Itoa64(rc))
+    }
+    mutationBatch, mutationRecords, ok := drainPlane(vi.AuditPlaneDurable, watermark)
+    if !ok {
+        fail("durable drain after rename/delete")
+    }
+    watermark = mutationBatch.Header.Watermark
+    creates, forbidden = actorFileCounts(mutationRecords, instance)
+    if len(creates) != 0 || forbidden != 0 {
+        fail("rename/delete durable records creates=" + dec(uint64(len(creates))) + " forbidden=" + dec(forbidden))
+    }
+
+    appPin := pinOpen("APPLOG")
+    if appPin < 0 {
+        fail("APPLOG pin rc=" + vsys.Itoa64(appPin))
+    }
+    if rc := pinCreate(appPin, "AUDITPROBE.LOG"); rc < 0 {
+        pinClose(appPin)
+        fail("excluded pin-create rc=" + vsys.Itoa64(rc))
+    }
+    pinClose(appPin)
+    _ = vi.FileDelete(excluded)
+    _, excludedRecords, ok := drainPlane(vi.AuditPlaneDurable, watermark)
+    if !ok {
+        fail("durable drain after excluded create")
+    }
+    creates, forbidden = actorFileCounts(excludedRecords, instance)
+    if len(creates) != 0 || forbidden != 0 {
+        fail("excluded durable records creates=" + dec(uint64(len(creates))) + " forbidden=" + dec(forbidden))
+    }
+
     vsys.Println("auditprobe: PASS gen=" + dec(found.ObjectGeneration) +
         " fs=" + dec(filesystem) + " inode=" + dec(inode))
     vsys.Exit(0)
 }
+
 ''')
 env = dict(os.environ, TMPDIR=os.path.join(run_dir, "audit-go-build"), GO_BUILD_OUT=os.path.join(run_dir, "audit-go-build"), GO_LDFLAGS_VALUE="-s -w")
 os.makedirs(env["TMPDIR"], exist_ok=True)
