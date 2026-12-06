@@ -1348,10 +1348,19 @@ pub fn read_whole(path: []const u8, out: []u8) ?usize {
 /// file" story one verb). On ok, `out_handle` receives the host handle
 /// (cursor 0, or EOF when append — the host's table owns the cursor).
 pub fn open(raw_path: []const u8, flags: u8, out_handle: *u16) u8 {
+    var created: ?metadata.FileIdentity = null;
+    return openCreateIdentity(raw_path, flags, out_handle, &created);
+}
+
+/// OPEN plus mutation-time identity when the active backend proves it.
+/// The legacy channel never does; its STAT shape has no object generation,
+/// so `created` remains null there by design (ADR 0062 D3b).
+pub fn openCreateIdentity(raw_path: []const u8, flags: u8, out_handle: *u16, created: *?metadata.FileIdentity) u8 {
     const path = clean_path(raw_path);
     out_handle.* = 0;
+    created.* = null;
     if (!available()) return st_host_error;
-    if (prefer_fuse()) return virtio_fs.open(path, flags, out_handle);
+    if (prefer_fuse()) return virtio_fs.openCreateIdentity(path, flags, out_handle, created);
     const n = exchange(op_open, flags, path, &vf_reply_buf) orelse return st_host_error;
     const rep = decode_reply(vf_reply_buf[0..n]);
     if (rep.status != st_ok) return rep.status;
