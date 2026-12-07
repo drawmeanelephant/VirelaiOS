@@ -40,6 +40,10 @@ func (f *fakeCacheHost) WriteShare(path string, b []byte) error {
 	f.files[path] = append([]byte(nil), b...)
 	return nil
 }
+func (f *fakeCacheHost) DeleteShare(path string) error {
+	delete(f.files, path)
+	return nil
+}
 
 // swapCache installs the fake share and a deterministic LRU clock.
 func swapCache(t *testing.T) *fakeCacheHost {
@@ -71,13 +75,13 @@ func (f *fakeCacheHost) get(name string) string {
 }
 
 func hdrRow(seq int, from, subject string) Header {
-	return Header{Seq: seq, From: from, Subject: subject, Date: "d"}
+	return Header{Seq: seq, UID: seq, From: from, Subject: subject, Date: "d"}
 }
 
 func TestHdrsCodecAndCaps(t *testing.T) {
 	f := swapCache(t)
-	cacheSaveHdrs("INBOX", []Header{hdrRow(1, "Alice", "gate hello"), hdrRow(2, "bob@f", "html issue")})
-	cacheSaveHdrs("Sent", []Header{hdrRow(1, "me", "sent one")})
+	cacheSaveHdrs("INBOX", []Header{hdrRow(1, "Alice", "gate hello"), hdrRow(2, "bob@f", "html issue")}, 7)
+	cacheSaveHdrs("Sent", []Header{hdrRow(1, "me", "sent one")}, 7)
 
 	rows := cacheHdrsFor("INBOX")
 	if len(rows) != 2 || rows[0].from != "Alice" || rows[1].subject != "html issue" {
@@ -87,7 +91,7 @@ func TestHdrsCodecAndCaps(t *testing.T) {
 		t.Fatalf("Sent rows %+v", rows)
 	}
 	// A second save of the same box replaces its rows, not appends.
-	cacheSaveHdrs("INBOX", []Header{hdrRow(5, "Carol", "new window")})
+	cacheSaveHdrs("INBOX", []Header{hdrRow(5, "Carol", "new window")}, 7)
 	if rows := cacheHdrsFor("INBOX"); len(rows) != 1 || rows[0].seq != 5 {
 		t.Fatalf("replaced rows %+v", rows)
 	}
@@ -99,7 +103,7 @@ func TestHdrsCodecAndCaps(t *testing.T) {
 	for i := 1; i <= cacheHdrPerBox+10; i++ {
 		many = append(many, hdrRow(i, "x", "s"))
 	}
-	cacheSaveHdrs("Lists", many)
+	cacheSaveHdrs("Lists", many, 7)
 	rows = cacheHdrsFor("Lists")
 	if len(rows) != cacheHdrPerBox || rows[0].seq != 11 {
 		t.Fatalf("per-box cap kept %d rows first=%d", len(rows), rows[0].seq)

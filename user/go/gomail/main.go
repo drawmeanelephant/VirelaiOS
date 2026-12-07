@@ -122,6 +122,9 @@ type options struct {
 	all      bool
 	confirm  bool
 	expunge  bool
+	// extraHeaders is internal composition state (reply/forward threading),
+	// never argv text: the window's prefilled drafts carry it into runSend.
+	extraHeaders []string
 }
 
 func usage() {
@@ -578,6 +581,10 @@ func main() {
 	vi.Exit(exitOK)
 }
 
+// imapDial is the one dial seam the host tests swap; production always
+// wires dialIMAP itself.
+var imapDial = dialIMAP
+
 // dialIMAP connects + greets + logs in, emitting the dial markers.
 // The 'gomail: dial' marker reports a REAL socket — it prints only
 // after the dial lands, so the consent refusal never claims a dial.
@@ -645,6 +652,35 @@ func fetchHeaders(c *imapClient, mbox string, max int) ([]Header, int, error) {
 	return hdrs, exists, err
 }
 
+// fetchReadableUID is fetchReadable's identity-addressed form for the
+// window's composition path: both wire commands carry the proven UID, so a
+// concurrent expunge can only make the fetch fail — never mix one message's
+// envelope with a replacement's structure or two occupants' halves.
+func fetchReadableUID(c *imapClient, uid int) (*partInfo, *partInfo, []byte, error) {
+	root, err := c.structureUID(uid)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	body := pickBody(root)
+	if body == nil {
+		return root, nil, nil, nil
+	}
+	data, err := c.sectionUID(uid, body.section(), root.media != "multipart")
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if body.encoding == "base64" || body.encoding == "quoted-printable" {
+		decoded, why := decodeTransfer(body.encoding, data, bodyByteMax)
+		if why != "" {
+			return nil, nil, nil, protoErr("refuse ", itoa(int64(uid))+" body "+why)
+		}
+		data = decoded
+	} else if len(data) > bodyByteMax {
+		data = data[:bodyByteMax]
+	}
+	return root, body, data, nil
+}
+
 // printHdrs emits the envelope rows.
 func printHdrs(hdrs []Header) {
 	for _, h := range hdrs {
@@ -665,7 +701,7 @@ func fetchReadable(c *imapClient, seq int) (*partInfo, *partInfo, []byte, error)
 	if body == nil {
 		return root, nil, nil, nil
 	}
-	data, err := c.section(seq, body.section())
+	data, err := c.section(seq, body.section(), root.media != "multipart")
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -730,7 +766,7 @@ func runFetch(cfg Config, mbox string, seqs []int, full bool) error {
 	}
 	printHdrs(hdrs)
 	cacheSaveUse(mbox)
-	cacheSaveHdrs(mbox, hdrs)
+	cacheSaveHdrs(mbox, hdrs, c.uidValidity)
 	for _, seq := range seqs {
 		if seq > exists {
 			return protoErr("refuse ", itoa(int64(seq))+" past exists")
@@ -756,7 +792,7 @@ func runHeaders(cfg Config, mbox string) error {
 	}
 	printHdrs(hdrs)
 	cacheSaveUse(mbox)
-	cacheSaveHdrs(mbox, hdrs)
+	cacheSaveHdrs(mbox, hdrs, c.uidValidity)
 	return nil
 }
 
@@ -870,7 +906,7 @@ func runSend(cfg Config, o options) error {
 	if from == "" {
 		return protoErr("send needs from (file or --from)", "")
 	}
-	msg, err := buildMessageWithAttachments(from, o.to, o.subject, body, atts)
+	msg, err := buildMessageWithHeaders(from, o.to, o.subject, body, atts, o.extraHeaders)
 	if err != nil {
 		return err
 	}

@@ -215,9 +215,9 @@ func attachSaveName(rows []attachRow, box string, seq int, orig, mt string) stri
 // encoding writes the wire bytes verbatim), and publish under MAIL/
 // with an index row. A failure prints attach-fail and returns — it is a
 // named miss, never a read failure: the body already proved.
-func saveAttach(c *imapClient, box string, seq int, a *partInfo) {
+func saveAttach(c *imapClient, box string, seq int, a *partInfo, singlePart bool) {
 	name := a.attachName()
-	data, err := c.section(seq, a.section())
+	data, err := c.section(seq, a.section(), singlePart)
 	if err != nil {
 		say("gomail: attach-fail " + name + " fetch")
 		return
@@ -266,13 +266,14 @@ func saveAttach(c *imapClient, box string, seq int, a *partInfo) {
 // per-message bound names itself instead of swallowing the tail.
 func saveAttachments(c *imapClient, box string, seq int, root *partInfo) {
 	atts := attachments(root)
+	single := root.media != "multipart"
 	for i, a := range atts {
 		say("gomail: attach " + itoa(int64(seq)) + " " + a.attachName() + " " + a.mimeType())
 		if i >= attachPerMsgMax {
 			say("gomail: attach-fail " + a.attachName() + " bound")
 			continue
 		}
-		saveAttach(c, box, seq, a)
+		saveAttach(c, box, seq, a, single)
 	}
 }
 

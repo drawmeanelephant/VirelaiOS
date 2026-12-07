@@ -24,6 +24,7 @@ package main
 import (
 	"strings"
 
+	"virelai/appkit"
 	uidraw "virelai/draw"
 	"virelai/tabapp"
 	"virelai/theme"
@@ -77,11 +78,13 @@ type mailView struct {
 	comp     composeModel
 	attachAt int // next attachment of the picked message 'o' opens
 
-	// fetchFn is the wire seam: runFetch on the guest, a stub in tests
-	// so the view model runs without a socket. sendFn is the same seam
-	// for compose's submit — runSend on the guest.
-	fetchFn func(cfg Config, box string, seqs []int) error
-	sendFn  func(cfg Config, o options) error
+	// Wire seams: runFetch/runSend and the M227a mutation/prefill paths on
+	// the guest, stubs in tests so the view model runs without a socket.
+	fetchFn   func(cfg Config, box string, seqs []int) error
+	sendFn    func(cfg Config, o options) error
+	moveFn    func(cfg Config, h cachedHdr, dest string) error
+	deleteFn  func(cfg Config, h cachedHdr, expunge, confirm bool) error
+	prefillFn func(cfg Config, h cachedHdr, verb string) (actionPrefill, error)
 }
 
 func (v *mailView) curBox() string {
@@ -316,11 +319,21 @@ type mailUI struct {
 	v     mailView
 	dirty bool
 	quit  bool
+
+	bar  appkit.MenuBar
+	pick appkit.FilePicker
+	dlg  *appkit.Dialog
+	// dlgAct names which destructive/input flow a closed dialog answers.
+	dlgAct int
+	dlgBox string
+	dlgSeq int
+	dlgHdr cachedHdr
 }
 
 func (u *mailUI) layout() (head, rail, hdrs, body, status widgets.Rect) {
 	w, h := int(u.ta.W), int(u.ta.H)
 	head = widgets.Rect{X: 0, Y: 0, W: w, H: viewHeadH}
+	u.bar.R = head
 	rail = widgets.Rect{X: 0, Y: viewHeadH, W: viewRailW, H: h - viewHeadH - viewStatusH}
 	rest := h - viewHeadH - viewStatusH
 	hh := rest / 2
@@ -358,23 +371,129 @@ func (v *mailView) openAttach() {
 	v.status = "gomail: open " + r.orig
 }
 
-// composeStart opens the compose pane — a fresh draft each time (a
-// cancelled or sent draft never resurrects; drafts are out of scope).
-func (v *mailView) composeStart() {
-	v.comp = composeModel{live: true}
+// saveCompose publishes the pane's draft after a mutation. A publish refusal
+// is named and the in-memory pane stays editable — persistence failure never
+// eats the composition.
+func (v *mailView) saveCompose() {
+	if v.comp.draftSlot == 0 {
+		return
+	}
+	if err := saveDraft(v.comp); err != nil {
+		say(err.Error())
+		v.status = err.Error()
+	}
+}
+
+// composeOpen installs one model and publishes its initial state. The draft
+// marker is evidence that close/restart has something durable to reopen.
+func (v *mailView) composeOpen(c composeModel) {
+	v.comp = c
+	v.comp.live = true
+	v.saveCompose()
 	say("gomail: compose")
 }
 
-// composeSend submits the pane's fields through runSend — the same
-// path the `send` verb drives, so the markers it emits land on serial
-// AND in the status line (the sayTap seam, fetch's pattern). A success
-// closes the pane; a refusal names itself and the draft stays.
+// composeStart opens the most recent saved draft when one exists; otherwise
+// it allocates the first free fixed slot for a blank draft. Capacity and
+// corrupt-slot refusals name themselves instead of opening a draftless pane.
+func (v *mailView) composeStart() {
+	if st, ok := latestDraft(); ok {
+		v.comp = composeFromDraft(st.rec, st.slot)
+		v.saveCompose()
+		say("gomail: draft restore " + draftSlotName(st.slot))
+		say("gomail: compose")
+		return
+	}
+	slot, seq, err := allocDraft()
+	if err != nil {
+		say(err.Error())
+		v.status = err.Error()
+		return
+	}
+	v.composeOpen(composeModel{draftSlot: slot, draftSeq: seq})
+}
+
+// composeNew starts a blank draft in a new slot while preserving the current
+// one. It is the explicit way to hold more than one local draft.
+func (v *mailView) composeNew() {
+	if v.comp.live {
+		v.saveCompose()
+	}
+	slot, seq, err := allocDraft()
+	if err != nil {
+		say(err.Error())
+		v.status = err.Error()
+		return
+	}
+	v.composeOpen(composeModel{draftSlot: slot, draftSeq: seq})
+}
+
+// composePrefill opens a new draft seeded by the M227a action composition.
+func (v *mailView) composePrefill(verb string, p actionPrefill, seq int) {
+	to := strings.Join(p.to, ", ")
+	if len(to) > compFieldMax || len(p.subject) > compFieldMax || len(p.quote) > bodyByteMax {
+		v.status = "gomail: refuse prefill field-full"
+		say(v.status)
+		return
+	}
+	slot, ord, err := allocDraft()
+	if err != nil {
+		say(err.Error())
+		v.status = err.Error()
+		return
+	}
+	c := composeModel{
+		draftSlot:    slot,
+		draftSeq:     ord,
+		to:           []byte(to),
+		subject:      []byte(p.subject),
+		quote:        []byte(p.quote),
+		extraHeaders: append([]string(nil), p.extra...),
+	}
+	v.composeOpen(c)
+	line := "gomail: prefill " + verb + " " + itoa(int64(seq))
+	if len(p.to) != 0 {
+		line += " to=" + strings.Join(p.to, ",")
+	}
+	say(line)
+	v.status = line
+}
+
+// actionPrefill runs the IMAP composition half for reply/reply-all/forward,
+// then opens the editable pane. Nothing submits until Ctrl-S.
+func (v *mailView) actionPrefill(verb string) {
+	h, ok := v.curHdr()
+	if !ok {
+		v.status = "gomail: no message"
+		return
+	}
+	last := ""
+	sayTap = func(s string) { last = s }
+	p, err := v.prefillFn(v.cfg, h, verb)
+	sayTap = nil
+	if err != nil {
+		s := err.Error()
+		if !strings.HasPrefix(s, "gomail:") {
+			s = "gomail: error " + s
+		}
+		say(s)
+		v.status = s
+		return
+	}
+	_ = last
+	v.composePrefill(verb, p, h.seq)
+}
+
+// composeSend submits the pane's fields through runSend — the same path the
+// `send` verb drives. A success deletes only that draft slot and closes the
+// pane; a refusal names itself and the draft stays.
 func (v *mailView) composeSend() {
 	o := options{
-		to:      v.comp.recipients(),
-		subject: string(v.comp.subject),
-		body:    string(v.comp.body),
-		attach:  v.comp.attachmentPaths(),
+		to:           v.comp.recipients(),
+		subject:      string(v.comp.subject),
+		body:         v.comp.bodyForSend(),
+		attach:       v.comp.attachmentPaths(),
+		extraHeaders: append([]string(nil), v.comp.extraHeaders...),
 	}
 	last := ""
 	sayTap = func(s string) { last = s }
@@ -388,28 +507,248 @@ func (v *mailView) composeSend() {
 		v.status = s
 		return
 	}
+	slot := v.comp.draftSlot
 	v.comp = composeModel{}
+	if err := deleteDraft(slot); err != nil {
+		say(err.Error())
+	}
 	v.status = last
 	say("gomail: compose sent")
+}
+
+// runMutation reports one move/delete result and repaints the cache memory
+// left after the engine's conservative invalidation.
+func (v *mailView) runMutation(fn func() error) {
+	last := ""
+	sayTap = func(s string) { last = s }
+	err := fn()
+	sayTap = nil
+	if err != nil {
+		s := err.Error()
+		if !strings.HasPrefix(s, "gomail:") {
+			s = "gomail: error " + s
+		}
+		say(s)
+		v.status = s
+		return
+	}
+	v.load()
+	if last != "" {
+		v.status = last
+	}
+}
+
+func (v *mailView) moveMessage(h cachedHdr, dest string) {
+	if h.box == "" {
+		v.status = "gomail: no message"
+		return
+	}
+	v.runMutation(func() error { return v.moveFn(v.cfg, h, dest) })
+}
+
+func (v *mailView) deleteMessage(h cachedHdr) {
+	if h.box == "" {
+		v.status = "gomail: no message"
+		return
+	}
+	v.runMutation(func() error { return v.deleteFn(v.cfg, h, false, true) })
+}
+
+// restoreLatestDraft is the relaunch half: a valid local draft opens before
+// the first frame, so close/restart returns to the compose pane by evidence
+// of the MAIL/ file rather than session memory.
+func (v *mailView) restoreLatestDraft() bool {
+	reportDraftCorrupt()
+	st, ok := latestDraft()
+	if !ok {
+		return false
+	}
+	v.comp = composeFromDraft(st.rec, st.slot)
+	say("gomail: draft restore " + draftSlotName(st.slot))
+	say("gomail: compose")
+	return true
+}
+
+const (
+	dlgNone = iota
+	dlgDelete
+	dlgMove
+	dlgDiscardDraft
+)
+
+// modal centers one appkit dialog in the window and installs it with the
+// action context applyDialog needs.
+func (u *mailUI) modal(d appkit.Dialog, act, seq int) {
+	x, y := 0, 0
+	if u.ta != nil {
+		x = (int(u.ta.W) - d.R.W) / 2
+		y = (int(u.ta.H) - d.R.H) / 2
+	}
+	d.R = widgets.Rect{X: x, Y: y, W: d.R.W, H: d.R.H}
+	u.dlg = &d
+	u.dlgAct = act
+	u.dlgSeq = seq
+	u.dlgBox = u.v.curBox()
+}
+
+func (u *mailUI) askDelete() {
+	h, ok := u.v.curHdr()
+	if !ok {
+		u.v.status = "gomail: no message"
+		return
+	}
+	d := appkit.NewConfirm("Delete message",
+		"Move "+u.v.curBox()+" message "+itoa(int64(h.seq))+" to Trash?")
+	u.modal(d, dlgDelete, h.seq)
+	u.dlgHdr = h
+	say("gomail: confirm delete " + itoa(int64(h.seq)))
+}
+
+func (u *mailUI) askMove() {
+	h, ok := u.v.curHdr()
+	if !ok {
+		u.v.status = "gomail: no message"
+		return
+	}
+	d := appkit.NewPrompt("Move message", "Destination mailbox for "+u.v.curBox()+" message "+itoa(int64(h.seq))+":")
+	u.modal(d, dlgMove, h.seq)
+	u.dlgHdr = h
+	say("gomail: move prompt " + itoa(int64(h.seq)))
+}
+
+func (u *mailUI) askDiscardDraft() {
+	if !u.v.comp.live || u.v.comp.draftSlot == 0 {
+		return
+	}
+	d := appkit.NewConfirm("Discard draft", "Delete "+draftSlotName(u.v.comp.draftSlot)+"? The saved draft is removed.")
+	u.modal(d, dlgDiscardDraft, u.v.comp.draftSlot)
+	u.dlgHdr = cachedHdr{}
+	say("gomail: confirm draft " + draftSlotName(u.v.comp.draftSlot))
+}
+
+// applyDialog consumes a closed modal. No is NewConfirm's default and cancel
+// always changes nothing; only Yes/OK runs the destructive or input action.
+func (u *mailUI) applyDialog() {
+	d := u.dlg
+	act, seq := u.dlgAct, u.dlgSeq
+	box, msg := u.dlgBox, u.dlgHdr
+	u.dlg, u.dlgAct, u.dlgHdr = nil, dlgNone, cachedHdr{}
+	if act == dlgDelete || act == dlgMove {
+		msg.box = box
+		msg.seq = seq
+	} else if msg.box == "" {
+		msg.box = box
+	}
+	if d.Result == "cancel" || d.Result == "Cancel" || d.Result == "No" {
+		switch act {
+		case dlgDelete:
+			say("gomail: delete cancelled")
+			u.v.status = "gomail: delete cancelled"
+		case dlgDiscardDraft:
+			say("gomail: draft discard cancelled")
+			u.v.status = "gomail: draft discard cancelled"
+		}
+		return
+	}
+	switch act {
+	case dlgDelete:
+		if d.Result == "Yes" {
+			u.v.deleteMessage(msg)
+		}
+	case dlgMove:
+		if d.Result != "" {
+			u.v.moveMessage(msg, d.Result)
+		}
+	case dlgDiscardDraft:
+		if d.Result == "Yes" {
+			slot := seq
+			if err := deleteDraft(slot); err != nil {
+				say(err.Error())
+				u.v.status = err.Error()
+				return
+			}
+			if u.v.comp.draftSlot == slot {
+				u.v.comp = composeModel{}
+			}
+			u.v.status = "gomail: draft drop " + draftSlotName(slot)
+			say("gomail: draft discard " + draftSlotName(slot))
+		}
+	}
+}
+
+// openAttachPicker raises the shared M124b picker in open mode. Its result is
+// appended to the compose attachment field; the file is never read until the
+// send path stages it.
+func (u *mailUI) openAttachPicker() {
+	u.pick = appkit.NewFilePicker(appkit.PickOpen, "/host")
+	say("gomail: pick attach")
+}
+
+func (u *mailUI) pickDone() {
+	res := u.pick.Result
+	if res == "cancel" {
+		say("gomail: pick cancel")
+		u.v.status = "gomail: pick cancel"
+		return
+	}
+	if strings.Contains(res, ",") {
+		u.v.status = "gomail: refuse attach comma"
+		say(u.v.status)
+		return
+	}
+	if !u.v.comp.addAttachmentPath(res) {
+		u.v.status = "gomail: refuse attach field-full"
+		say(u.v.status)
+		return
+	}
+	u.v.saveCompose()
+	say("gomail: pick attach " + res)
+	u.v.status = "gomail: pick attach " + res
 }
 
 // key routes one EvKeyDown. True means the frame changed.
 func (u *mailUI) key(ev vi.Event) bool {
 	v := &u.v
-	// The compose pane owns the keyboard while it lives — Ctrl-S
-	// included, so it intercepts before the ModCtrl early-out.
+	if u.pick.Open {
+		if _, done := u.pick.HandleKey(ev); done {
+			u.pickDone()
+		}
+		return true
+	}
+	if u.dlg != nil && u.dlg.Open {
+		if _, done := u.dlg.HandleKey(ev); done {
+			u.applyDialog()
+		}
+		return true
+	}
+	// The compose pane owns the keyboard while it lives — Ctrl-S included,
+	// so it intercepts before the menu and pane bindings.
 	if v.comp.live {
 		switch v.comp.composeKey(ev.Arg0, ev.Arg1, ev.Flags&vi.ModCtrl != 0) {
 		case compCancel:
-			v.status = "gomail: compose cancelled"
+			v.saveCompose()
+			v.status = "gomail: compose closed " + draftSlotName(v.comp.draftSlot)
 			return true
 		case compSend:
 			v.composeSend()
 			return true
+		case compPick:
+			u.openAttachPicker()
+			return true
+		case compNew:
+			v.composeNew()
+			return true
+		case compDiscard:
+			u.askDiscardDraft()
+			return true
 		case compEdit:
+			v.saveCompose()
 			return true
 		}
 		return false
+	}
+	if k, ok := appkit.NormalizeKey(ev); ok && u.bar.OnKey(k) {
+		return true
 	}
 	if ev.Flags&vi.ModCtrl != 0 {
 		return false
@@ -446,7 +785,7 @@ func (u *mailUI) key(ev vi.Event) bool {
 	case 'q', 'Q':
 		u.quit = true
 		return false
-	case 'f', 'F':
+	case 'f':
 		v.fetch()
 		return true
 	case 'c', 'C':
@@ -454,6 +793,21 @@ func (u *mailUI) key(ev vi.Event) bool {
 		return true
 	case 'o', 'O':
 		v.openAttach()
+		return true
+	case 'r':
+		v.actionPrefill("reply")
+		return true
+	case 'R':
+		v.actionPrefill("reply-all")
+		return true
+	case 'w', 'W':
+		v.actionPrefill("forward")
+		return true
+	case 'm', 'M':
+		u.askMove()
+		return true
+	case 'd', 'D':
+		u.askDelete()
 		return true
 	case 'j', 'J':
 		v.move(1)
@@ -473,6 +827,22 @@ func (u *mailUI) key(ev vi.Event) bool {
 
 func (u *mailUI) click(x, y int) bool {
 	v := &u.v
+	if u.pick.Open {
+		if _, done := u.pick.HandleMouse(x, y, true); done {
+			u.pickDone()
+		}
+		return true
+	}
+	if u.dlg != nil && u.dlg.Open {
+		if _, done := u.dlg.HandleMouse(x, y, true); done {
+			u.applyDialog()
+		}
+		return true
+	}
+	if u.bar.HitTest(x, y) || u.bar.Active {
+		u.bar.OnClick(x, y)
+		return true
+	}
 	_, rail, hdrs, _, _ := u.layout()
 	if rail.Contains(x, y) {
 		l := widgets.List{R: rail, RowH: viewRowH, Items: v.boxes}
@@ -532,7 +902,8 @@ func (u *mailUI) draw() {
 	if b := v.curBox(); b != "" {
 		title += " — " + b
 	}
-	widgets.DrawText(cv, head.Inset(tok.PadXS+2), title, uidraw.Opaque(tok.Text))
+	_ = title
+	u.bar.Draw(cv)
 
 	// The mailboxes rail.
 	bl := widgets.List{
@@ -596,9 +967,17 @@ func (u *mailUI) draw() {
 	cv.FillRect(statusR, uidraw.Opaque(tok.ChromeBg))
 	status := v.status
 	if status == "" {
-		status = "panes · f fetch · c compose · o attach · q quit"
+		status = "f fetch · c compose · r/R reply · w fwd · m move · d delete · q quit"
 	}
 	widgets.DrawText(cv, statusR.Inset(tok.PadXS+2), status, uidraw.Opaque(tok.InkMuted))
+
+	// Modal surfaces paint last, over the composed mail frame.
+	if u.pick.Open {
+		u.pick.Draw(cv)
+	}
+	if u.dlg != nil && u.dlg.Open {
+		u.dlg.Draw(cv)
+	}
 }
 
 // runView is the no-argument entry (M208a): window + cached corpus +
@@ -609,6 +988,35 @@ func runView(cfg Config) {
 	u.v.cfg = cfg
 	u.v.fetchFn = fetchRun
 	u.v.sendFn = runSend
+	u.v.moveFn = runMoveIdentity
+	u.v.deleteFn = runDeleteIdentity
+	u.v.prefillFn = prefillAction
+	u.bar.Menus = []appkit.Menu{
+		{Title: "&Message", Items: []appkit.MenuItem{
+			{Label: "&Reply", Shortcut: "r", Action: func() bool { u.v.actionPrefill("reply"); return true }},
+			{Label: "Reply &All", Shortcut: "R", Action: func() bool { u.v.actionPrefill("reply-all"); return true }},
+			{Label: "&Forward", Shortcut: "W", Action: func() bool { u.v.actionPrefill("forward"); return true }},
+			{Label: "&Move...", Shortcut: "M", Action: func() bool { u.askMove(); return true }},
+			{Label: "&Delete", Shortcut: "D", Action: func() bool { u.askDelete(); return true }},
+		}},
+		{Title: "&Compose", Items: []appkit.MenuItem{
+			{Label: "&New Draft", Shortcut: "C", Action: func() bool { u.v.composeStart(); return true }},
+			{Label: "Fresh Draft", Shortcut: "Ctrl+N", Action: func() bool { u.v.composeNew(); return true }},
+			{Label: "Add Attachment", Shortcut: "Ctrl+O", Action: func() bool {
+				if u.v.comp.live {
+					u.openAttachPicker()
+				}
+				return true
+			}},
+			{Label: "&Send", Shortcut: "Ctrl+S", Action: func() bool {
+				if u.v.comp.live {
+					u.v.composeSend()
+				}
+				return true
+			}},
+			{Label: "Discard Draft", Shortcut: "Ctrl+D", Action: func() bool { u.askDiscardDraft(); return true }},
+		}},
+	}
 	ta := tabapp.Init(tabapp.Config{
 		Name: appName,
 		// The declare title is the executable's own name — the seat's
@@ -632,11 +1040,17 @@ func runView(cfg Config) {
 		vi.ConsoleLine("gomail: declare refused")
 	}
 	u.v.load()
+	draftRestored := u.v.restoreLatestDraft()
 	u.draw()
 	ta.Present()
 	// Printed AFTER the first frame reached the scanout — the gate's
 	// chord anchor proves the panes were painted, not queued.
 	vi.ConsoleLine("gomail: window")
+	if draftRestored {
+		// Distinct post-frame anchor: input chords can target the restored
+		// window itself rather than racing the exec/focus transition.
+		vi.ConsoleLine("gomail: draft ready " + draftSlotName(u.v.comp.draftSlot))
+	}
 
 	for !u.quit {
 		ev, r, ok := vi.PollEventRaw()
@@ -660,6 +1074,9 @@ func runView(cfg Config) {
 			ta.Present()
 			u.dirty = false
 		}
+	}
+	if u.v.comp.draftSlot != 0 {
+		vi.ConsoleLine("gomail: closed draft " + draftSlotName(u.v.comp.draftSlot))
 	}
 	vi.ConsoleLine("gomail: closed")
 	ta.CloseAndExit(0)

@@ -7,13 +7,15 @@ package main
 import (
 	"errors"
 	"testing"
+
+	"virelai/vi"
 )
 
 // seedViewCache loads the fake share the gate's fixture mirrors: two
 // listed boxes plus an envelope row and a body under the second one.
 func seedViewCache(f *fakeCacheHost) {
 	f.put("BOXES", "INBOX\nLists\n")
-	f.put("HDRS", "Lists\t7\tdana@fixture.local\tweekly digest\tWed\n")
+	f.put("HDRS", "Lists\t7\tdana@fixture.local\tweekly digest\tWed\t7\t7\n")
 	f.put("BODIES", "@Lists\t7\t1\ttext/plain\t18\nweekly digest body\n")
 }
 
@@ -148,7 +150,7 @@ func TestViewFetchRunsPathAndNamesStatus(t *testing.T) {
 		// The wire path's own markers ride say() — the tap catches them.
 		say("gomail: select " + box + " exists=3")
 		say("gomail: hdr 4 erin@fixture.local: fresh mail")
-		cacheSaveHdrs(box, []Header{hdrRow(4, "erin@fixture.local", "fresh mail")})
+		cacheSaveHdrs(box, []Header{hdrRow(4, "erin@fixture.local", "fresh mail")}, 7)
 		return nil
 	}
 	v.load()
@@ -215,5 +217,144 @@ func TestViewFetchEdgeCases(t *testing.T) {
 	v.fetch()
 	if v.status != "gomail: cache-miss boxes" {
 		t.Fatalf("boxes status %q", v.status)
+	}
+}
+
+func TestViewReplyPrefillDraftRestartAndSend(t *testing.T) {
+	f := swapCache(t)
+	seedViewCache(f)
+	v := newTestView(Config{Host: "10.0.0.2", User: "me@fixture.local"})
+	v.prefillFn = func(cfg Config, h cachedHdr, verb string) (actionPrefill, error) {
+		if h.box != "Lists" || h.seq != 7 || h.uid != 7 || h.uidv != 7 || verb != "reply" {
+			t.Fatalf("prefill target %+v %q", h, verb)
+		}
+		return actionPrefill{
+			to: []string{"dana@fixture.local"}, subject: "Re: weekly digest",
+			quote: "On Wed wrote:\n> weekly digest body",
+			extra: []string{"In-Reply-To: <m7@fixture.local>", "References: <m7@fixture.local>"},
+		}, nil
+	}
+	v.load()
+	v.pane = paneBoxes
+	v.move(1)
+	v.actionPrefill("reply")
+	if !v.comp.live || string(v.comp.to) != "dana@fixture.local" ||
+		string(v.comp.subject) != "Re: weekly digest" || len(v.comp.quote) == 0 {
+		t.Fatalf("prefill comp %+v", v.comp)
+	}
+	if len(v.comp.extraHeaders) != 2 {
+		t.Fatalf("thread headers %v", v.comp.extraHeaders)
+	}
+	if len(f.get("DRAFT-1")) == 0 {
+		t.Fatal("prefill draft not published")
+	}
+
+	// The relaunch half reads the file, not the old model.
+	v2 := newTestView(Config{})
+	v2.restoreLatestDraft()
+	if !v2.comp.live || v2.comp.draftSlot != 1 || string(v2.comp.subject) != "Re: weekly digest" {
+		t.Fatalf("restored comp %+v", v2.comp)
+	}
+
+	var sent options
+	v2.sendFn = func(cfg Config, o options) error {
+		sent = o
+		return nil
+	}
+	v2.comp.body = []byte("typed")
+	v2.composeSend()
+	if sent.body != "typed\n\nOn Wed wrote:\n> weekly digest body" {
+		t.Fatalf("sent body %q", sent.body)
+	}
+	if len(sent.extraHeaders) != 2 {
+		t.Fatalf("sent headers %v", sent.extraHeaders)
+	}
+	if len(f.get("DRAFT-1")) != 0 {
+		t.Fatalf("draft not dropped files=%v", f.files)
+	}
+}
+
+func TestViewDeleteRequiresConfirmYes(t *testing.T) {
+	f := swapCache(t)
+	seedViewCache(f)
+	v := newTestView(Config{Host: "10.0.0.2"})
+	calls := 0
+	confirmed := false
+	v.deleteFn = func(cfg Config, h cachedHdr, expunge, confirm bool) error {
+		calls++
+		confirmed = confirm
+		if h.box != "Lists" || h.seq != 7 || h.uid != 7 || h.uidv != 7 || expunge {
+			t.Fatalf("delete target %+v expunge=%v", h, expunge)
+		}
+		return nil
+	}
+	v.load()
+	v.pane = paneBoxes
+	v.move(1)
+	u := &mailUI{v: *v}
+
+	u.askDelete()
+	if u.dlg == nil || !u.dlg.Open {
+		t.Fatal("delete did not open confirm")
+	}
+	// Enter alone is the safe default No: no mutation, no second session.
+	u.key(vi.Event{Kind: vi.EvKeyDown, Arg0: keyEnter})
+	if calls != 0 {
+		t.Fatalf("default Enter deleted (%d calls)", calls)
+	}
+
+	u.askDelete()
+	u.key(vi.Event{Kind: vi.EvKeyDown, Arg0: keyTab})
+	u.key(vi.Event{Kind: vi.EvKeyDown, Arg0: keyEnter})
+	if calls != 1 || !confirmed {
+		t.Fatalf("confirmed delete calls=%d confirm=%v", calls, confirmed)
+	}
+}
+
+func TestViewActionKeysAndMovePrompt(t *testing.T) {
+	for ch, want := range map[byte]string{'r': "reply", 'R': "reply-all", 'w': "forward"} {
+		f := swapCache(t)
+		seedViewCache(f)
+		v := newTestView(Config{Host: "10.0.0.2"})
+		verb := ""
+		v.prefillFn = func(cfg Config, h cachedHdr, got string) (actionPrefill, error) {
+			verb = got
+			return actionPrefill{to: []string{"a@fixture.local"}, subject: "Re: x"}, nil
+		}
+		v.load()
+		v.pane = paneBoxes
+		v.move(1)
+		u := &mailUI{v: *v}
+		u.key(vi.Event{Kind: vi.EvKeyDown, Arg1: uint32(ch)})
+		if verb != want || !u.v.comp.live {
+			t.Fatalf("%q verb %q live=%v", ch, verb, u.v.comp.live)
+		}
+	}
+
+	f := swapCache(t)
+	seedViewCache(f)
+	v := newTestView(Config{Host: "10.0.0.2"})
+	moved := ""
+	v.moveFn = func(cfg Config, h cachedHdr, dest string) error {
+		moved = dest
+		if h.box != "Lists" || h.seq != 7 || h.uid != 7 || h.uidv != 7 {
+			t.Fatalf("move target %+v", h)
+		}
+		return nil
+	}
+	v.load()
+	v.pane = paneBoxes
+	v.move(1)
+	u := &mailUI{v: *v}
+	u.key(vi.Event{Kind: vi.EvKeyDown, Arg1: 'm'})
+	if u.dlg == nil || u.dlgAct != dlgMove {
+		t.Fatal("move prompt did not open")
+	}
+	for _, ch := range "Trash" {
+		u.key(vi.Event{Kind: vi.EvKeyDown, Arg1: uint32(ch)})
+	}
+	u.key(vi.Event{Kind: vi.EvKeyDown, Arg0: keyEnter})
+	if moved != "Trash" {
+		t.Fatalf("move dest %q", moved)
 	}
 }

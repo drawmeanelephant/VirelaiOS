@@ -51,23 +51,37 @@ func (c *imapClient) capabilities() (map[string]bool, error) {
 // Mutation verbs use the UID command forms so a renumbering between SELECT
 // and the action cannot retarget the wire operation.
 func (c *imapClient) uidForSeq(seq int) (int, error) {
-	rows, err := c.fetchItems(itoa(int64(seq)), "UID")
+	rows, err := c.commandOK("fetch", "FETCH "+itoa(int64(seq))+" (UID)")
 	if err != nil {
 		return 0, err
 	}
+	uid := 0
+	proven := false
 	for _, r := range rows {
 		toks, _ := r.([]form)
-		got, pairs, ok := fetchPairs(toks)
-		if !ok || got != seq {
+		seqN, seqOK, itemList, shapeOK := fetchRowShape(toks)
+		if !shapeOK || !seqOK || seqN != seq {
 			continue
 		}
-		s, ok := formStr(pairs["UID"])
-		if !ok {
-			break
+		// The resolved UID targets mutation commands: it must be exactly
+		// one consistent canonical atom in the lossless stream. Missing
+		// means an interleaved flags update — the real row may follow —
+		// but malformed or contradictory identity evidence never yields
+		// a partial answer, and two rows disagreeing fail closed.
+		u, state := uidEvidence(decodeItems(itemList))
+		if state == uidMissing {
+			continue
 		}
-		if uid, ok := parseUint(s); ok && uid > 0 {
-			return int(uid), nil
+		if state != uidProven {
+			return 0, protoErr("imap uid evidence malformed for ", itoa(int64(seq)))
 		}
+		if proven && uid != u {
+			return 0, protoErr("imap contradictory uid for ", itoa(int64(seq)))
+		}
+		uid, proven = u, true
+	}
+	if proven {
+		return uid, nil
 	}
 	return 0, protoErr("imap no uid for ", itoa(int64(seq)))
 }
@@ -259,6 +273,67 @@ func prepareMutation(cfg Config, mbox string, seq int) (*imapClient, map[string]
 	return c, caps, uid, nil
 }
 
+func refuseStaleMessage() error { return mailError{"gomail: refuse stale message"} }
+
+// revalidateIdentity proves the cached row still names a live message:
+// UIDVALIDITY generation matches and the UID still resolves. The returned
+// envelope carries the message's CURRENT sequence number, which the prefill
+// composer needs because renumbering never changes the UID but always
+// changes the seq a body fetch must ask for.
+func revalidateIdentity(c *imapClient, h cachedHdr) (Header, error) {
+	if c.uidValidity == 0 || c.uidValidity != h.uidv {
+		return Header{}, refuseStaleMessage()
+	}
+	eh, err := c.envelopeForUID(h.uid)
+	if err != nil {
+		return Header{}, refuseStaleMessage()
+	}
+	return eh, nil
+}
+
+func validateMutationIdentity(c *imapClient, h cachedHdr) error {
+	_, err := revalidateIdentity(c, h)
+	return err
+}
+
+// prepareMutationIdentity revalidates the cached message identity the window
+// displayed. UIDVALIDITY must still match and the UID must still resolve in
+// the selected mailbox; anything else means the cached row is memory of a
+// different mailbox generation or a message that is no longer there.
+func prepareMutationIdentity(cfg Config, h cachedHdr) (*imapClient, map[string]bool, int, error) {
+	if !mailboxNameOK(h.box) {
+		return nil, nil, 0, refuseBadMailbox(h.box)
+	}
+	if h.uid <= 0 || h.uidv <= 0 {
+		return nil, nil, 0, mailError{"gomail: refuse message identity"}
+	}
+	c, err := imapDial(cfg)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			c.logout()
+		}
+	}()
+	exists, err := c.selectBox(h.box)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	say("gomail: select " + h.box + " exists=" + itoa(int64(exists)))
+	caps, err := c.capabilities()
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	if err := validateMutationIdentity(c, h); err != nil {
+		return nil, nil, 0, err
+	}
+	say("gomail: uid " + itoa(int64(h.seq)) + " " + itoa(int64(h.uid)))
+	ok = true
+	return c, caps, h.uid, nil
+}
+
 // moveWithCaps performs the move the server can honestly support. MOVE is
 // the single-command form; without it UIDPLUS is the only safe fallback
 // because UID EXPUNGE cannot expunge unrelated \Deleted mail. attempted is
@@ -329,14 +404,7 @@ func runCopy(cfg Config, mbox string, seq int, dest string) error {
 	return nil
 }
 
-func runMove(cfg Config, mbox string, seq int, dest string) error {
-	if !mailboxNameOK(dest) {
-		return refuseBadMailbox(dest)
-	}
-	c, caps, uid, err := prepareMutation(cfg, mbox, seq)
-	if err != nil {
-		return err
-	}
+func finishMove(c *imapClient, caps map[string]bool, mbox string, seq, uid int, dest string) error {
 	defer c.logout()
 	attempted, err := moveWithCaps(c, caps, uid, dest, "move")
 	if attempted {
@@ -349,18 +417,35 @@ func runMove(cfg Config, mbox string, seq int, dest string) error {
 	return nil
 }
 
-// runDelete is move-to-Trash by default. --expunge selects the permanent
-// form, which both requires UIDPLUS (so UID EXPUNGE cannot destroy unrelated
-// deleted mail) and the explicit --confirm consent bit checked before any
-// socket opens.
-func runDelete(cfg Config, mbox string, seq int, expunge, confirm bool) error {
-	if expunge && !confirm {
-		return mailError{"gomail: refuse delete consent"}
+func runMove(cfg Config, mbox string, seq int, dest string) error {
+	if !mailboxNameOK(dest) {
+		return refuseBadMailbox(dest)
 	}
 	c, caps, uid, err := prepareMutation(cfg, mbox, seq)
 	if err != nil {
 		return err
 	}
+	return finishMove(c, caps, mbox, seq, uid, dest)
+}
+
+// runMoveIdentity is the window move path: it mutates the revalidated UID the
+// user saw, never whichever message happens to occupy the row's old sequence.
+func runMoveIdentity(cfg Config, h cachedHdr, dest string) error {
+	if !mailboxNameOK(dest) {
+		return refuseBadMailbox(dest)
+	}
+	c, caps, uid, err := prepareMutationIdentity(cfg, h)
+	if err != nil {
+		return err
+	}
+	return finishMove(c, caps, h.box, h.seq, uid, dest)
+}
+
+// runDelete is move-to-Trash by default. --expunge selects the permanent
+// form, which both requires UIDPLUS (so UID EXPUNGE cannot destroy unrelated
+// deleted mail) and the explicit --confirm consent bit checked before any
+// socket opens.
+func finishDelete(c *imapClient, caps map[string]bool, mbox string, seq, uid int, expunge bool) error {
 	defer c.logout()
 	if !expunge {
 		attempted, err := moveWithCaps(c, caps, uid, "Trash", "delete")
@@ -392,6 +477,31 @@ func runDelete(cfg Config, mbox string, seq int, expunge, confirm bool) error {
 	return nil
 }
 
+func runDelete(cfg Config, mbox string, seq int, expunge, confirm bool) error {
+	if expunge && !confirm {
+		return mailError{"gomail: refuse delete consent"}
+	}
+	c, caps, uid, err := prepareMutation(cfg, mbox, seq)
+	if err != nil {
+		return err
+	}
+	return finishDelete(c, caps, mbox, seq, uid, expunge)
+}
+
+// runDeleteIdentity is the window delete path behind the same identity proof
+// as runMoveIdentity. The in-window confirm supplies the consent bit before
+// any socket opens.
+func runDeleteIdentity(cfg Config, h cachedHdr, expunge, confirm bool) error {
+	if expunge && !confirm {
+		return mailError{"gomail: refuse delete consent"}
+	}
+	c, caps, uid, err := prepareMutationIdentity(cfg, h)
+	if err != nil {
+		return err
+	}
+	return finishDelete(c, caps, h.box, h.seq, uid, expunge)
+}
+
 // appendFlags gives the two named use cases honest default flags: drafts
 // are drafts, sent copies are already read. Other boxes carry no flags.
 func appendFlags(box string) []string {
@@ -417,6 +527,11 @@ func normalizeRFC822(msg []byte) []byte {
 // it the same composer as send renders the --to/--subject/--body/--attach
 // form, so Drafts and Sent never need a second message grammar.
 func runAppend(cfg Config, box string, o options) error {
+	// Resolve the external credential before the local composer allocates;
+	// dialIMAP reuses the one answer rather than consulting the store twice.
+	if err := cfg.resolvePass(); err != nil {
+		return err
+	}
 	if !mailboxNameOK(box) {
 		return refuseBadMailbox(box)
 	}
@@ -629,16 +744,21 @@ func sendActionMessage(cfg Config, to []string, subject, body string, extra []st
 	return sendMessage(cfg, from, to, msg)
 }
 
-func runReply(cfg Config, mbox string, seq int, all bool, o options) error {
+// fetchWireComposition loads the envelope and readable body once, then closes
+// the IMAP session before any compose/send work. The window's prefill and the
+// CLI verbs share this exact wire path.
+func fetchWireComposition(cfg Config, mbox string, seq int) (Header, string, []byte, error) {
 	c, err := dialIMAP(cfg)
 	if err != nil {
-		return err
+		return Header{}, "", nil, err
 	}
 	h, mime, data, err := loadComposable(c, mbox, seq)
-	// The envelope and decoded body are resident now; close the IMAP
-	// session before submission instead of holding two network sessions
-	// open through the SMTP dial.
 	c.logout()
+	return h, mime, data, err
+}
+
+func runReply(cfg Config, mbox string, seq int, all bool, o options) error {
+	h, mime, data, err := fetchWireComposition(cfg, mbox, seq)
 	if err != nil {
 		return err
 	}
@@ -667,14 +787,7 @@ func runForward(cfg Config, mbox string, seq int, o options) error {
 	if len(o.to) == 0 {
 		return protoErr("forward needs --to", "")
 	}
-	c, err := dialIMAP(cfg)
-	if err != nil {
-		return err
-	}
-	h, mime, data, err := loadComposable(c, mbox, seq)
-	// Same session shape as reply: compose from resident bytes, then
-	// submit after the IMAP socket is closed.
-	c.logout()
+	h, mime, data, err := fetchWireComposition(cfg, mbox, seq)
 	if err != nil {
 		return err
 	}
@@ -689,4 +802,82 @@ func runForward(cfg Config, mbox string, seq int, o options) error {
 	}
 	say("gomail: forward " + itoa(int64(seq)) + " to=" + strings.Join(o.to, ","))
 	return nil
+}
+
+// actionPrefill is the window's editable draft seed. quote is the read-only
+// quoted/forwarded text generated by the M227a composition functions with an
+// empty user body; the pane sends editable-text + blank line + quote.
+type actionPrefill struct {
+	to      []string
+	subject string
+	quote   string
+	extra   []string
+}
+
+// prefillAction composes a reply/reply-all/forward seed from the wire-proven
+// message without submitting anything. The window acts on the DISPLAYED
+// message, so the cached row's UID/UIDVALIDITY identity is revalidated before
+// any composition — renumbering between the fetch and the keypress can never
+// silently retarget the reply onto a replacement message. Every refusal is
+// the same named refusal the CLI action would produce before SMTP.
+func prefillAction(cfg Config, h cachedHdr, verb string) (actionPrefill, error) {
+	var out actionPrefill
+	switch verb {
+	case "reply", "reply-all", "forward":
+	default:
+		return out, protoErr("refuse prefill ", verb)
+	}
+	if !mailboxNameOK(h.box) {
+		return out, refuseBadMailbox(h.box)
+	}
+	if h.uid <= 0 || h.uidv <= 0 {
+		return out, mailError{"gomail: refuse message identity"}
+	}
+	c, err := imapDial(cfg)
+	if err != nil {
+		return out, err
+	}
+	defer c.logout()
+	exists, err := c.selectBox(h.box)
+	if err != nil {
+		return out, err
+	}
+	say("gomail: select " + h.box + " exists=" + itoa(int64(exists)))
+	eh, err := revalidateIdentity(c, h)
+	if err != nil {
+		return out, err
+	}
+	// The body fetch stays UID-addressed end-to-end: a concurrent expunge
+	// after the probe can only fail the fetch — never quote a replacement
+	// occupant of the renumbered seq, and never mix two occupants' halves.
+	// eh's envelope/threading and the quoted body are the same identity.
+	_, body, data, err := fetchReadableUID(c, h.uid)
+	if err != nil {
+		if _, gone := err.(errNoUID); gone {
+			return out, refuseStaleMessage()
+		}
+		return out, err
+	}
+	if body == nil {
+		return out, protoErr("refuse ", itoa(int64(eh.Seq))+" no readable text")
+	}
+	mime := body.mimeType()
+	extra, err := threadingHeaders(eh, "reply")
+	if err != nil {
+		return out, err
+	}
+	out.extra = extra
+	switch verb {
+	case "reply", "reply-all":
+		out.to = replyRecipients(eh, verb == "reply-all", cfg.fromAddr())
+		if len(out.to) == 0 {
+			return out, protoErr("refuse reply ", "no-recipient")
+		}
+		out.subject = subjectWithPrefix("Re:", eh.Subject)
+		out.quote = composeReplyBody("", eh, mime, data)
+	case "forward":
+		out.subject = subjectWithPrefix("Fwd:", eh.Subject)
+		out.quote = composeForwardBody("", eh, mime, data)
+	}
+	return out, nil
 }

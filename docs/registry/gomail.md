@@ -12,4 +12,4 @@ order: 300
 
 | name | kind | binary | version | owning spec / contract | state |
 |------|------|--------|---------|------------------------|-------|
-| Mail | app | GOMAIL.ELF | ver 1.3.0 | tools/gate/specs/go-mail.spec | shipped |
+| Mail | app | GOMAIL.ELF | ver 1.4.0 | tools/gate/specs/go-mail.spec | shipped |

@@ -12,7 +12,7 @@ package main
 //
 //	BOXES   folder names from the last real LIST, one per line
 //	USE     the selected mailbox `use` recorded, one line
-//	HDRS    envelope rows: box \t seq \t from \t subject \t date
+//	HDRS    envelope rows: box \t seq \t from \t subject \t date \t uid \t uidvalidity
 //	BODIES  length-prefixed records: @box \t seq \t at \t mime \t len\n
 //	        <len bytes>\n — 'at' is the last-use vi.Nanos the LRU reads
 //
@@ -60,6 +60,8 @@ type mailCacheHost interface {
 	ReadShare(path string, max int) ([]byte, error)
 	// WriteShare publishes a cache file crash-safe (WriteFileSafe).
 	WriteShare(path string, b []byte) error
+	// DeleteShare removes one cache file; an absent file is not an error.
+	DeleteShare(path string) error
 }
 
 var errCacheAbsent = errors.New("cache file absent")
@@ -106,6 +108,13 @@ func (guestCacheHost) ReadShare(path string, max int) ([]byte, error) {
 func (guestCacheHost) WriteShare(path string, b []byte) error {
 	if rc := vi.WriteFileSafe(path, b); rc < 0 {
 		return errors.New("publish " + strconv.FormatInt(rc, 10))
+	}
+	return nil
+}
+
+func (guestCacheHost) DeleteShare(path string) error {
+	if rc := vi.FileDelete(path); rc < 0 && rc != vi.ErrFileNotFound {
+		return errors.New("delete " + strconv.FormatInt(rc, 10))
 	}
 	return nil
 }
@@ -166,6 +175,8 @@ type cachedHdr struct {
 	from    string
 	subject string
 	date    string
+	uid     int
+	uidv    int
 }
 
 func parseHdrs(b []byte) []cachedHdr {
@@ -175,14 +186,23 @@ func parseHdrs(b []byte) []cachedHdr {
 			continue
 		}
 		f := fields(line)
-		if len(f) != 5 {
+		if len(f) != 5 && len(f) != 7 {
 			continue
 		}
 		n, ok := parseUint(f[1])
 		if !ok || n <= 0 {
 			continue
 		}
-		out = append(out, cachedHdr{box: f[0], seq: int(n), from: f[2], subject: f[3], date: f[4]})
+		h := cachedHdr{box: f[0], seq: int(n), from: f[2], subject: f[3], date: f[4]}
+		if len(f) == 7 {
+			uid, uok := parseUint(f[5])
+			uv, vok := parseUint(f[6])
+			if !uok || !vok || uid <= 0 || uv <= 0 {
+				continue
+			}
+			h.uid, h.uidv = int(uid), int(uv)
+		}
+		out = append(out, h)
 	}
 	return out
 }
@@ -199,6 +219,12 @@ func formatHdrs(rows []cachedHdr) []byte {
 		b.WriteString(h.subject)
 		b.WriteByte('\t')
 		b.WriteString(h.date)
+		if h.uid > 0 || h.uidv > 0 {
+			b.WriteByte('\t')
+			b.WriteString(itoa(int64(h.uid)))
+			b.WriteByte('\t')
+			b.WriteString(itoa(int64(h.uidv)))
+		}
 		b.WriteByte('\n')
 	}
 	return []byte(b.String())
@@ -207,7 +233,7 @@ func formatHdrs(rows []cachedHdr) []byte {
 // cacheSaveHdrs merges a fetched window into HDRS: the box's old rows
 // are replaced by what the wire just proved, other boxes' rows survive;
 // per-box and total caps keep the newest rows.
-func cacheSaveHdrs(box string, hdrs []Header) {
+func cacheSaveHdrs(box string, hdrs []Header, uidv int) {
 	rows := parseHdrs(cacheRead("HDRS"))
 	var kept []cachedHdr
 	for _, h := range rows {
@@ -217,7 +243,7 @@ func cacheSaveHdrs(box string, hdrs []Header) {
 	}
 	for _, h := range hdrs {
 		kept = append(kept, cachedHdr{
-			box: field(box), seq: h.Seq,
+			box: field(box), seq: h.Seq, uid: h.UID, uidv: uidv,
 			from: field(h.From), subject: field(h.Subject), date: field(h.Date),
 		})
 	}

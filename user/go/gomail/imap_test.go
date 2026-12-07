@@ -67,12 +67,12 @@ func imapScript() string {
 	b.WriteString("* FLAGS (\\Seen \\Answered)\r\n")
 	b.WriteString("* OK [UIDVALIDITY 7] UIDs valid\r\n")
 	b.WriteString("a3 OK [READ-WRITE] Select completed\r\n")
-	// a4 FETCH 1:3 (ENVELOPE)
-	b.WriteString("* 1 FETCH (ENVELOPE (\"Wed, 21 Oct 2026 10:00:00 +0000\" \"gate hello\" " +
+	// a4 FETCH 1:3 (UID ENVELOPE)
+	b.WriteString("* 1 FETCH (UID 1 ENVELOPE (\"Wed, 21 Oct 2026 10:00:00 +0000\" \"gate hello\" " +
 		"((\"Alice\" NIL \"alice\" \"fixture.local\")) NIL NIL NIL NIL NIL NIL \"<m1@fixture>\"))\r\n")
-	b.WriteString("* 2 FETCH (ENVELOPE (\"Wed, 21 Oct 2026 10:05:00 +0000\" \"html issue\" " +
+	b.WriteString("* 2 FETCH (UID 2 ENVELOPE (\"Wed, 21 Oct 2026 10:05:00 +0000\" \"html issue\" " +
 		"((NIL NIL \"bob\" \"fixture.local\")) NIL NIL NIL NIL NIL NIL \"<m2@fixture>\"))\r\n")
-	b.WriteString("* 3 FETCH (ENVELOPE (\"Wed, 21 Oct 2026 10:10:00 +0000\" \"report attached\" " +
+	b.WriteString("* 3 FETCH (UID 3 ENVELOPE (\"Wed, 21 Oct 2026 10:10:00 +0000\" \"report attached\" " +
 		"((\"Carol\" NIL \"carol\" \"fixture.local\")) NIL NIL NIL NIL NIL NIL \"<m3@fixture>\"))\r\n")
 	b.WriteString("a4 OK Fetch completed\r\n")
 	// a5 FETCH 1 (BODYSTRUCTURE)
@@ -132,7 +132,7 @@ func TestIMAPRecordedSession(t *testing.T) {
 	if root.media != "text" || root.sub != "plain" {
 		t.Fatalf("structure %+v", root)
 	}
-	body, err := c.section(1, "TEXT")
+	body, err := c.section(1, "TEXT", true)
 	if err != nil {
 		t.Fatalf("section: %v", err)
 	}
@@ -146,7 +146,7 @@ func TestIMAPRecordedSession(t *testing.T) {
 		"a1 LOGIN \"gate\" \"gate-pass\"\r\n",
 		"a2 LIST \"\" \"*\"\r\n",
 		"a3 SELECT \"INBOX\"\r\n",
-		"a4 FETCH 1:3 (ENVELOPE)\r\n",
+		"a4 FETCH 1:3 (UID ENVELOPE)\r\n",
 		"a5 FETCH 1 (BODYSTRUCTURE)\r\n",
 		"a6 FETCH 1 (BODY[TEXT])\r\n",
 	} {
@@ -181,7 +181,7 @@ func TestIMAPRefusals(t *testing.T) {
 	if err := c3.greeting(); err != nil {
 		t.Fatalf("greeting3: %v", err)
 	}
-	body, err := c3.section(9, "TEXT")
+	body, err := c3.section(9, "TEXT", true)
 	if err != nil || string(body) != "ab" {
 		t.Fatalf("section3 %q %v", body, err)
 	}
@@ -466,7 +466,7 @@ func TestEnvelopeRejectsHostileAddress(t *testing.T) {
 	evil := "alice@fixture.local>\r\nRCPT TO:<attacker@fixture.local"
 	env := "\"Wed\" \"gate hello\" ((\"Alice\" NIL {" + itoa(int64(len(evil))) + "}\r\n" + evil +
 		" \"fixture.local\")) NIL NIL NIL NIL NIL NIL \"<m1@fixture>\""
-	script := "* 1 FETCH (ENVELOPE (" + env + "))\r\na1 OK Fetch completed\r\n"
+	script := "* 1 FETCH (UID 1 ENVELOPE (" + env + "))\r\na1 OK Fetch completed\r\n"
 	c, _ := newScriptedIMAP(script)
 	if _, err := c.envelopes(1, 1); err == nil || !strings.Contains(err.Error(), "envelope address") {
 		t.Fatalf("hostile envelope err=%v, want named address refusal", err)
@@ -480,7 +480,7 @@ func TestIMAPFixedAtomsCaseInsensitive(t *testing.T) {
 		"a2 ok List completed\r\n" +
 		"* 3 exists\r\n" +
 		"a3 ok Select completed\r\n" +
-		"* 1 fetch (envelope (\"Wed\" \"lower atoms\" nil nil nil nil nil nil nil nil))\r\n" +
+		"* 1 fetch (uid 1 envelope (\"Wed\" \"lower atoms\" nil nil nil nil nil nil nil nil))\r\n" +
 		"a4 ok Fetch completed\r\n"
 	c, _ := newScriptedIMAP(script)
 	if err := c.greeting(); err != nil {
@@ -523,5 +523,569 @@ func TestIMAPRejectsUnsafeCommandStrings(t *testing.T) {
 		if w := allWrites(fc); w != "" {
 			t.Fatalf("%s wrote bytes before validation: %q", tc.name, w)
 		}
+	}
+}
+
+// Interleaved untagged noise is legal mid-command in RFC 3501: simultaneous
+// access produces EXISTS/RECENT updates and unsolicited flags rows inside any
+// response. The identity-addressed fetches must skip them — never panic,
+// never misparse them as the requested item.
+func TestUIDFetchesTolerateInterleavedUntagged(t *testing.T) {
+	env := "\"Wed\" \"gate hello\" ((\"Alice\" NIL \"alice\" \"fixture.local\")) NIL NIL NIL NIL NIL NIL \"<m1@fixture>\""
+	bs := "(\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" 11 1)"
+	body := "hello world"
+
+	// The reviewer's crash probe: '* 4 EXISTS' (three tokens) interleaved
+	// before the valid structure row. Before the bounds fix this panicked
+	// indexing toks[3]; now the row parses normally.
+	script := "* 4 EXISTS\r\n" +
+		"* 1 RECENT\r\n" +
+		"* 2 FETCH (UID 101 BODYSTRUCTURE " + bs + ")\r\n" +
+		"a1 OK Fetch completed\r\n"
+	c, _ := newScriptedIMAP(script)
+	root, err := c.structureUID(101)
+	if err != nil || root == nil {
+		t.Fatalf("structureUID after interleaved EXISTS: root=%v err=%v", root, err)
+	}
+
+	// Flags noise in every legal spelling around the envelope probe: an
+	// unsolicited flags row with no UID, one for a DIFFERENT uid, and a
+	// same-uid flags update — none of them is the envelope row, and none
+	// may shadow the real one that follows.
+	script = "* 2 FETCH (FLAGS (\\Seen))\r\n" +
+		"* 2 FETCH (UID 999 FLAGS (\\Seen))\r\n" +
+		"* 2 FETCH (UID 101 FLAGS (\\Seen))\r\n" +
+		"* 4 EXISTS\r\n" +
+		"* 2 FETCH (UID 101 ENVELOPE (" + env + "))\r\n" +
+		"a1 OK Fetch completed\r\n"
+	c, _ = newScriptedIMAP(script)
+	h, err := c.envelopeForUID(101)
+	if err != nil {
+		t.Fatalf("envelopeForUID through flags noise: %v", err)
+	}
+	if h.FromAddr != "alice@fixture.local" || h.UID != 101 {
+		t.Fatalf("envelope %+v", h)
+	}
+
+	// structureUID: a same-uid flags update arrives first. Before the fix
+	// the first UID row won and the probe died with 'not a list'; now the
+	// itemless row is skipped and the real structure row is reached.
+	script = "* 2 FETCH (UID 101 FLAGS (\\Seen))\r\n" +
+		"* 2 FETCH (UID 101 BODYSTRUCTURE " + bs + ")\r\n" +
+		"a1 OK Fetch completed\r\n"
+	c, _ = newScriptedIMAP(script)
+	root, err = c.structureUID(101)
+	if err != nil || root == nil {
+		t.Fatalf("structureUID past same-uid flags row: root=%v err=%v", root, err)
+	}
+
+	// sectionUID: same shape — the flags row must not end the scan, and the
+	// body row after it delivers its literal.
+	script = "* 2 FETCH (UID 101 FLAGS (\\Seen))\r\n" +
+		"* 4 EXISTS\r\n" +
+		"* 2 FETCH (UID 101 BODY[TEXT] {11}\r\n" + body + ")\r\n" +
+		"a1 OK Fetch completed\r\n"
+	c, _ = newScriptedIMAP(script)
+	data, err := c.sectionUID(101, "TEXT", true)
+	if err != nil || string(data) != body {
+		t.Fatalf("sectionUID past noise: data=%q err=%v", data, err)
+	}
+
+	// The seq-addressed readers share the noise-tolerance: a flags update
+	// inside the structure/body responses is skipped, not fatal.
+	script = "* 1 FETCH (FLAGS (\\Seen))\r\n" +
+		"* 1 FETCH (BODYSTRUCTURE " + bs + ")\r\n" +
+		"a1 OK Fetch completed\r\n"
+	c, _ = newScriptedIMAP(script)
+	if root, err = c.structure(1); err != nil || root == nil {
+		t.Fatalf("seq structure past flags row: root=%v err=%v", root, err)
+	}
+	script = "* 1 FETCH (FLAGS (\\Seen))\r\n" +
+		"* 1 FETCH (BODY[TEXT] {11}\r\n" + body + ")\r\n" +
+		"a1 OK Fetch completed\r\n"
+	c, _ = newScriptedIMAP(script)
+	if data, err = c.section(1, "TEXT", true); err != nil || string(data) != body {
+		t.Fatalf("seq section past flags row: data=%q err=%v", data, err)
+	}
+
+	// envelopes: a flags-only row inside the range is not a malformed
+	// envelope — the real rows around it still decode.
+	script = "* 1 FETCH (UID 1 ENVELOPE (" + env + "))\r\n" +
+		"* 2 FETCH (FLAGS (\\Seen))\r\n" +
+		"* 2 FETCH (UID 2 ENVELOPE (" + env + "))\r\n" +
+		"a1 OK Fetch completed\r\n"
+	c, _ = newScriptedIMAP(script)
+	hdrs, err := c.envelopes(1, 2)
+	if err != nil || len(hdrs) != 2 {
+		t.Fatalf("envelopes past interleaved flags: hdrs=%v err=%v", hdrs, err)
+	}
+}
+
+// Round-5 probes: same-seq flags noise must not end the uid scan, a wrong
+// section's content must never stand in for the requested one, and trailing
+// garbage after the item list invalidates the whole row.
+func TestFetchRowStrictnessProbes(t *testing.T) {
+	bs := "(\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" 11 1)"
+	body := "hello world"
+
+	// uidForSeq: an unsolicited same-seq flags row before the real UID row
+	// is skipped — before the fix the scan broke and reported no uid.
+	script := "* 1 FETCH (FLAGS (\\Seen))\r\n" +
+		"* 1 FETCH (UID 101)\r\n" +
+		"a1 OK Fetch completed\r\n"
+	c, _ := newScriptedIMAP(script)
+	uid, err := c.uidForSeq(1)
+	if err != nil || uid != 101 {
+		t.Fatalf("uidForSeq past flags noise uid=%d err=%v", uid, err)
+	}
+
+	// The wrong-section probe: BODY[HEADER] content precedes the real
+	// BODY[TEXT] row. Neither reader may quote the header as the body.
+	wrongfirst := "* 2 FETCH (UID 101 BODY[HEADER] {13}\r\nX-Not-Body: 1)\r\n" +
+		"* 2 FETCH (UID 101 BODY[TEXT] {11}\r\n" + body + ")\r\n" +
+		"a1 OK Fetch completed\r\n"
+	c, _ = newScriptedIMAP(wrongfirst)
+	data, err := c.sectionUID(101, "TEXT", true)
+	if err != nil || string(data) != body {
+		t.Fatalf("sectionUID wrong-section-first data=%q err=%v", data, err)
+	}
+	wrongfirstSeq := "* 1 FETCH (BODY[HEADER] {13}\r\nX-Not-Body: 1)\r\n" +
+		"* 1 FETCH (BODY[TEXT] {11}\r\n" + body + ")\r\n" +
+		"a1 OK Fetch completed\r\n"
+	c, _ = newScriptedIMAP(wrongfirstSeq)
+	data, err = c.section(1, "TEXT", true)
+	if err != nil || string(data) != body {
+		t.Fatalf("section wrong-section-first data=%q err=%v", data, err)
+	}
+
+	// Only wrong sections on the wire: fail closed, never quote them.
+	onlywrong := "* 2 FETCH (UID 101 BODY[HEADER] {13}\r\nX-Not-Body: 1)\r\n" +
+		"a1 OK Fetch completed\r\n"
+	c, _ = newScriptedIMAP(onlywrong)
+	if _, err = c.sectionUID(101, "TEXT", true); err == nil {
+		t.Fatal("sectionUID quoted a wrong section as the body")
+	}
+
+	// The documented single-part equivalence still holds: asked BODY[1], a
+	// server answering BODY[TEXT] is the same part — that one spelling is
+	// the whole fallback.
+	alt := "* 1 FETCH (BODY[TEXT] {11}\r\n" + body + ")\r\na1 OK Fetch completed\r\n"
+	c, _ = newScriptedIMAP(alt)
+	data, err = c.section(1, "1", true)
+	if err != nil || string(data) != body {
+		t.Fatalf("single-part TEXT-for-1 data=%q err=%v", data, err)
+	}
+
+	// Trailing garbage after the item list invalidates the row: the junk
+	// row's content must not win over the valid row that follows.
+	garbage := "* 2 FETCH (UID 101 BODYSTRUCTURE (\"TEXT\" \"HTML\" NIL NIL NIL \"7BIT\" 4 1)) EXTRA\r\n" +
+		"* 2 FETCH (UID 101 BODYSTRUCTURE " + bs + ")\r\n" +
+		"a1 OK Fetch completed\r\n"
+	c, _ = newScriptedIMAP(garbage)
+	root, err := c.structureUID(101)
+	if err != nil || root == nil {
+		t.Fatalf("structureUID past garbage row: root=%v err=%v", root, err)
+	}
+	if root.mimeType() != "text/plain" {
+		t.Fatalf("garbage row content won: mime %q", root.mimeType())
+	}
+
+	// Trailing garbage in the identity probe is equally invalid.
+	env := "\"Wed\" \"gate hello\" ((\"Alice\" NIL \"alice\" \"fixture.local\")) NIL NIL NIL NIL NIL NIL \"<m1@fixture>\""
+	script = "* 2 FETCH (UID 101 ENVELOPE (" + env + ") EXTRA)\r\n" +
+		"a1 OK Fetch completed\r\n"
+	c, _ = newScriptedIMAP(script)
+	h, err := c.envelopeForUID(101)
+	if err != nil {
+		t.Fatalf("envelope with trailing form inside items: %v", err)
+	}
+	if h.UID != 101 {
+		t.Fatalf("envelope uid %d", h.UID)
+	}
+	// …but garbage AFTER the closing paren is a malformed row: no identity.
+	script = "* 2 FETCH (UID 101 ENVELOPE (" + env + ")) EXTRA\r\n" +
+		"a1 OK Fetch completed\r\n"
+	c, _ = newScriptedIMAP(script)
+	if _, err = c.envelopeForUID(101); err == nil {
+		t.Fatal("trailing-garbage row accepted as identity proof")
+	}
+}
+
+// Round-6 probes: the TEXT-for-1 equivalence is false inside a multipart,
+// and an exact answer anywhere in the response beats a fallback row that
+// arrived earlier.
+func TestBodySectionMultipartAndOrderingProbes(t *testing.T) {
+	body := "hello world"
+	part1 := "leaf one text"
+
+	// The reviewer's multipart probe at the reader level: asked BODY[1] on
+	// a multipart message, the server answers only BODY[TEXT] — the raw
+	// multipart body. singlePart=false must refuse the equivalence in both
+	// readers; the same wire with singlePart=true accepts it (positive
+	// control for the documented single-part case).
+	wire := "* 1 FETCH (BODY[TEXT] {11}\r\n" + body + ")\r\na1 OK Fetch completed\r\n"
+	c, _ := newScriptedIMAP(wire)
+	if _, err := c.section(1, "1", false); err == nil {
+		t.Fatal("multipart section accepted TEXT as leaf 1")
+	}
+	c, _ = newScriptedIMAP(wire)
+	if data, err := c.section(1, "1", true); err != nil || string(data) != body {
+		t.Fatalf("single-part TEXT-for-1 data=%q err=%v", data, err)
+	}
+	wireUID := "* 2 FETCH (UID 101 BODY[TEXT] {11}\r\n" + body + ")\r\na1 OK Fetch completed\r\n"
+	c, _ = newScriptedIMAP(wireUID)
+	if _, err := c.sectionUID(101, "1", false); err == nil {
+		t.Fatal("multipart sectionUID accepted TEXT as leaf 1")
+	}
+	c, _ = newScriptedIMAP(wireUID)
+	if data, err := c.sectionUID(101, "1", true); err != nil || string(data) != body {
+		t.Fatalf("single-part uid TEXT-for-1 data=%q err=%v", data, err)
+	}
+
+	// Ordering probe: the fallback row arrives FIRST, the exact row second.
+	// Exact is authoritative across the whole response — the early fallback
+	// must not win. Both readers share the scan.
+	order := "* 1 FETCH (BODY[TEXT] {11}\r\n" + body + ")\r\n" +
+		"* 1 FETCH (BODY[1] {13}\r\n" + part1 + ")\r\n" +
+		"a1 OK Fetch completed\r\n"
+	c, _ = newScriptedIMAP(order)
+	if data, err := c.section(1, "1", true); err != nil || string(data) != part1 {
+		t.Fatalf("exact-after-fallback section data=%q err=%v", data, err)
+	}
+	orderUID := "* 2 FETCH (UID 101 BODY[TEXT] {11}\r\n" + body + ")\r\n" +
+		"* 2 FETCH (UID 101 BODY[1] {13}\r\n" + part1 + ")\r\n" +
+		"a1 OK Fetch completed\r\n"
+	c, _ = newScriptedIMAP(orderUID)
+	if data, err := c.sectionUID(101, "1", true); err != nil || string(data) != part1 {
+		t.Fatalf("exact-after-fallback sectionUID data=%q err=%v", data, err)
+	}
+
+	// The end-to-end shape the reviewer reproduced: multipart structure,
+	// leaf 1 read answered only with BODY[TEXT] — fetchReadable must fail,
+	// never return the raw multipart body as the leaf's content.
+	multiBS := "((\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" 13 1)(\"APPLICATION\" \"OCTET-STREAM\" NIL NIL NIL \"7BIT\" 5) \"MIXED\")"
+	script := "* 1 FETCH (BODYSTRUCTURE " + multiBS + ")\r\na1 OK Fetch completed\r\n" +
+		"* 1 FETCH (BODY[TEXT] {11}\r\n" + body + ")\r\na2 OK Fetch completed\r\n"
+	c, _ = newScriptedIMAP(script)
+	_, _, data, err := fetchReadable(c, 1)
+	if err == nil {
+		t.Fatalf("multipart leaf quoted raw multipart body %q", data)
+	}
+	// And the honest wire — the server answers BODY[1] exactly — still reads.
+	script = "* 1 FETCH (BODYSTRUCTURE " + multiBS + ")\r\na1 OK Fetch completed\r\n" +
+		"* 1 FETCH (BODY[1] {13}\r\n" + part1 + ")\r\na2 OK Fetch completed\r\n"
+	c, _ = newScriptedIMAP(script)
+	_, bp, data, err := fetchReadable(c, 1)
+	if err != nil || bp == nil || string(data) != part1 {
+		t.Fatalf("honest multipart leaf data=%q err=%v", data, err)
+	}
+
+	// NIL-exact probe, all four arrangements (seq/uid x row orders): a
+	// BODY[1] row whose value is NIL is still an EXACT row — it suppresses
+	// the fallback wherever the fallback appears, and the reader fails
+	// closed rather than substituting the other spelling's content.
+	fallback := "fallback text" // 13 bytes
+	nilFirst := "* 1 FETCH (BODY[1] NIL)\r\n" +
+		"* 1 FETCH (BODY[TEXT] {13}\r\n" + fallback + ")\r\n" +
+		"a1 OK Fetch completed\r\n"
+	nilSecond := "* 1 FETCH (BODY[TEXT] {13}\r\n" + fallback + ")\r\n" +
+		"* 1 FETCH (BODY[1] NIL)\r\n" +
+		"a1 OK Fetch completed\r\n"
+	for _, wire := range []string{nilFirst, nilSecond} {
+		c, _ := newScriptedIMAP(wire)
+		if data, err := c.section(1, "1", true); err == nil {
+			t.Fatalf("seq nil-exact accepted fallback content %q", data)
+		}
+	}
+	nilFirstUID := "* 2 FETCH (UID 101 BODY[1] NIL)\r\n" +
+		"* 2 FETCH (UID 101 BODY[TEXT] {13}\r\n" + fallback + ")\r\n" +
+		"a1 OK Fetch completed\r\n"
+	nilSecondUID := "* 2 FETCH (UID 101 BODY[TEXT] {13}\r\n" + fallback + ")\r\n" +
+		"* 2 FETCH (UID 101 BODY[1] NIL)\r\n" +
+		"a1 OK Fetch completed\r\n"
+	for _, wire := range []string{nilFirstUID, nilSecondUID} {
+		c, _ := newScriptedIMAP(wire)
+		if data, err := c.sectionUID(101, "1", true); err == nil {
+			t.Fatalf("uid nil-exact accepted fallback content %q", data)
+		}
+	}
+
+}
+
+// TestSectionEvidencePoisonProbes pins the round-8 parse-layer contract:
+// malformed exact-section evidence anywhere in the response poisons the
+// fallback, and bare atoms/numbers are never nstring content.
+func TestSectionEvidencePoisonProbes(t *testing.T) {
+	fallback := "fallback text" // 13 bytes
+	fb := "{13}\r\n" + fallback
+	seqRow := func(items string) string { return "* 1 FETCH (" + items + ")\r\n" }
+	seqRowT := func(items, tail string) string { return "* 1 FETCH (" + items + ") " + tail + "\r\n" }
+	uidRow := func(items string) string { return "* 2 FETCH (UID 101 " + items + ")\r\n" }
+	end := "a1 OK Fetch completed\r\n"
+
+	refuseSeq := func(name, wire string) {
+		c, _ := newScriptedIMAP(wire)
+		if data, err := c.section(1, "1", true); err == nil {
+			t.Fatalf("%s: seq accepted %q", name, data)
+		}
+	}
+	refuseUID := func(name, wire string) {
+		c, _ := newScriptedIMAP(wire)
+		if data, err := c.sectionUID(101, "1", true); err == nil {
+			t.Fatalf("%s: uid accepted %q", name, data)
+		}
+	}
+
+	// (b) partial <0> spelling before/after the fallback, seq and uid.
+	refuseSeq("partial-first", seqRow("BODY[1]<0> NIL")+seqRow("BODY[TEXT] "+fb)+end)
+	refuseSeq("partial-second", seqRow("BODY[TEXT] "+fb)+seqRow("BODY[1]<0> NIL")+end)
+	refuseUID("uid-partial-first", uidRow("BODY[1]<0> NIL")+uidRow("BODY[TEXT] "+fb)+end)
+	refuseUID("uid-partial-second", uidRow("BODY[TEXT] "+fb)+uidRow("BODY[1]<0> NIL")+end)
+
+	// (a) dangling exact key before/after the fallback, seq and uid.
+	refuseSeq("dangling-first", seqRow("BODY[1]")+seqRow("BODY[TEXT] "+fb)+end)
+	refuseSeq("dangling-second", seqRow("BODY[TEXT] "+fb)+seqRow("BODY[1]")+end)
+	refuseUID("uid-dangling-first", uidRow("BODY[1]")+uidRow("BODY[TEXT] "+fb)+end)
+	refuseUID("uid-dangling-second", uidRow("BODY[TEXT] "+fb)+uidRow("BODY[1]")+end)
+
+	// trailing garbage invalidates the exact row — its evidence still poisons.
+	refuseSeq("garbage-exact", seqRowT("BODY[1] {7}\r\ncontent", "EXTRA")+seqRow("BODY[TEXT] "+fb)+end)
+	refuseUID("uid-garbage-exact", "* 2 FETCH (UID 101 BODY[1] {7}\r\ncontent) EXTRA\r\n"+uidRow("BODY[TEXT] "+fb)+end)
+
+	// bare atoms/numbers are not nstring content — exact or fallback.
+	refuseSeq("numeric-exact", seqRow("BODY[1] 123")+end)
+	refuseSeq("numeric-exact-with-fallback", seqRow("BODY[1] 123")+seqRow("BODY[TEXT] "+fb)+end)
+	refuseSeq("bare-atom-exact", seqRow("BODY[1] abc")+end)
+	refuseSeq("numeric-fallback-only", seqRow("BODY[TEXT] 123")+end)
+	refuseSeq("bare-atom-fallback-only", seqRow("BODY[TEXT] abc")+end)
+	refuseUID("uid-numeric-exact", uidRow("BODY[1] 123")+uidRow("BODY[TEXT] "+fb)+end)
+
+	// duplicate-exact policy: any NIL/malformed exact poisons, in either
+	// order; contradictory valid duplicates are poison; agreeing duplicates
+	// are one answer.
+	content := "content" // 7 bytes
+	refuseSeq("content-then-nil", seqRow("BODY[1] {7}\r\n"+content)+seqRow("BODY[1] NIL")+end)
+	refuseSeq("nil-then-content", seqRow("BODY[1] NIL")+seqRow("BODY[1] {7}\r\n"+content)+end)
+	refuseSeq("contradictory", seqRow("BODY[1] {7}\r\n"+content)+seqRow("BODY[1] {7}\r\notherxx")+end)
+
+	// Positive controls: agreeing duplicates read once; literal content
+	// mentioning the key spelling is data, never evidence.
+	c, _ := newScriptedIMAP(seqRow("BODY[1] {7}\r\n" + content) + seqRow("BODY[1] {7}\r\n" + content) + end)
+	if data, err := c.section(1, "1", true); err != nil || string(data) != content {
+		t.Fatalf("agreeing duplicates data=%q err=%v", data, err)
+	}
+	// fallback content that itself contains the text BODY[1] must not
+	// poison itself — literal bytes are not key evidence.
+	tricky := "see BODY[1]" // 11 bytes
+	c, _ = newScriptedIMAP(seqRow("BODY[TEXT] {11}\r\n" + tricky) + end)
+	if data, err := c.section(1, "1", true); err != nil || string(data) != tricky {
+		t.Fatalf("literal-mention fallback data=%q err=%v", data, err)
+	}
+}
+
+// TestSectionLosslessPolicyProbes pins the round-9 restructure: identity
+// proof for answer rows, per-item evidence precedence, lossless duplicate
+// handling, raw-scan parity between readers, and atom-only item names.
+func TestSectionLosslessPolicyProbes(t *testing.T) {
+	content := "content" // 7 bytes
+	end := "a1 OK Fetch completed\r\n"
+	uidRow := func(items string) string { return "* 2 FETCH (UID 101 " + items + ")\r\n" }
+
+	refuseUID := func(name, wire string) {
+		c, _ := newScriptedIMAP(wire)
+		if data, err := c.sectionUID(101, "1", true); err == nil {
+			t.Fatalf("%s: uid accepted %q", name, data)
+		}
+	}
+	refuseSeq := func(name, wire string) {
+		c, _ := newScriptedIMAP(wire)
+		if data, err := c.section(1, "1", true); err == nil {
+			t.Fatalf("%s: seq accepted %q", name, data)
+		}
+	}
+
+	// Finding 1 — rows without UID proof never answer, however plausible.
+	refuseUID("uid-missing", "* 2 FETCH (BODY[1] {7}\r\n"+content+")\r\n"+end)
+	refuseUID("uid-nonnumeric", "* 2 FETCH (UID abc BODY[1] {7}\r\n"+content+")\r\n"+end)
+	refuseUID("uid-nil", "* 2 FETCH (UID NIL BODY[1] {7}\r\n"+content+")\r\n"+end)
+	refuseUID("uid-contradictory", "* 2 FETCH (UID 999 UID 101 BODY[1] {7}\r\n"+content+")\r\n"+end)
+	// a contradictory-identity row must not even answer when content agrees.
+	refuseUID("uid-contradictory-reverse", "* 2 FETCH (UID 101 UID 999 BODY[1] {7}\r\n"+content+")\r\n"+end)
+
+	// Finding 2 — malformed exact evidence inside a valid exact row poisons,
+	// in either item order; dangling in-row key likewise.
+	refuseSeq("partial-then-exact", "* 1 FETCH (BODY[1]<0> NIL BODY[1] {7}\r\n"+content+")\r\n"+end)
+	refuseSeq("exact-then-partial", "* 1 FETCH (BODY[1] {7}\r\n"+content+" BODY[1]<0> NIL)\r\n"+end)
+	refuseUID("uid-partial-then-exact", uidRow("BODY[1]<0> NIL BODY[1] {7}\r\n"+content)+end)
+	refuseSeq("dangling-in-row", "* 1 FETCH (BODY[1] {7}\r\n"+content+" BODY[1])\r\n"+end)
+	refuseUID("uid-dangling-in-row", uidRow("BODY[1] {7}\r\n"+content+" BODY[1]")+end)
+
+	// Finding 3 — lossless duplicates: contradictions fail closed in-row,
+	// odd trailing items poison even when unrelated to the section.
+	refuseSeq("in-row-contradiction", "* 1 FETCH (BODY[1] {7}\r\n"+content+" BODY[1] {7}\r\notherxx)\r\n"+end)
+	refuseSeq("odd-trailing-item", "* 1 FETCH (BODY[1] {7}\r\n"+content+" X)\r\n"+end)
+	refuseUID("uid-odd-trailing", uidRow("BODY[1] {7}\r\n"+content+" X")+end)
+	refuseSeq("fallback-contradiction", "* 1 FETCH (BODY[TEXT] {3}\r\nabc BODY[TEXT] {3}\r\ndef)\r\n"+end)
+
+	// Finding 4 — both readers scan raw rows with the same contract: a
+	// shape-broken exact row poisons the seq reader exactly like the uid one.
+	refuseSeq("seq-shapeless-exact", "* FETCH (BODY[1] NIL)\r\n* 1 FETCH (BODY[TEXT] {13}\r\nfallback text)\r\n"+end)
+	refuseUID("uid-shapeless-exact", "* FETCH (BODY[1] NIL)\r\n"+uidRow("BODY[TEXT] {13}\r\nfallback text")+end)
+
+	// Finding 5 — only atoms are item names: quoted or literal keys are
+	// malformed exact evidence, never authoritative answers.
+	refuseSeq("quoted-key", "* 1 FETCH (\"BODY[1]\" {7}\r\n"+content+")\r\n"+end)
+	refuseSeq("literal-key", "* 1 FETCH ({7}\r\nBODY[1] {7}\r\n"+content+")\r\n"+end)
+	refuseUID("uid-quoted-key", uidRow("\"BODY[1]\" {7}\r\n"+content)+end)
+
+	// Positive controls: proven identity still answers in both readers.
+	c, _ := newScriptedIMAP(uidRow("BODY[1] {7}\r\n" + content) + end)
+	if data, err := c.sectionUID(101, "1", true); err != nil || string(data) != content {
+		t.Fatalf("proven uid exact data=%q err=%v", data, err)
+	}
+	c, _ = newScriptedIMAP("* 1 FETCH (BODY[1] {7}\r\n" + content + ")\r\n" + end)
+	if data, err := c.section(1, "1", true); err != nil || string(data) != content {
+		t.Fatalf("seq exact data=%q err=%v", data, err)
+	}
+	// noise rows validly about other messages still skip without poison.
+	c, _ = newScriptedIMAP("* 9 FETCH (UID 999 BODY[1] {7}\r\nnotmine)\r\n" + uidRow("BODY[1] {7}\r\n" + content) + end)
+	if data, err := c.sectionUID(101, "1", true); err != nil || string(data) != content {
+		t.Fatalf("uid noise-skip data=%q err=%v", data, err)
+	}
+}
+
+func TestIdentityBoundaryProbes(t *testing.T) {
+	content := "content" // 7 bytes
+	end := "a1 OK Fetch completed\r\n"
+	uidRow := func(items string) string { return "* 2 FETCH (UID 101 " + items + ")\r\n" }
+
+	refuseUID := func(name, wire string) {
+		c, _ := newScriptedIMAP(wire)
+		if data, err := c.sectionUID(101, "1", true); err == nil {
+			t.Fatalf("%s: uid accepted %q", name, data)
+		}
+	}
+	refuseSeq := func(name, wire string) {
+		c, _ := newScriptedIMAP(wire)
+		if data, err := c.section(1, "1", true); err == nil {
+			t.Fatalf("%s: seq accepted %q", name, data)
+		}
+	}
+
+	// Finding 2 — unproven rows feed the poison and exact-presence record
+	// even though they never answer: in-row contradictory exact duplicates
+	// in an unproven row poison a response whose proven row is clean.
+	refuseUID("unproven-contradiction-poisons",
+		"* 2 FETCH (BODY[1] {7}\r\naaaaaaa BODY[1] {7}\r\nbbbbbbb)\r\n"+uidRow("BODY[1] {7}\r\n"+content)+end)
+	// unproven exact evidence suppresses the fallback in either row order.
+	refuseUID("unproven-exact-then-fallback",
+		"* 2 FETCH (BODY[1] {7}\r\n"+content+")\r\n"+uidRow("BODY[TEXT] {13}\r\nfallback text")+end)
+	refuseUID("fallback-then-unproven-exact",
+		uidRow("BODY[TEXT] {13}\r\nfallback text")+"* 2 FETCH (BODY[1] {7}\r\n"+content+")\r\n"+end)
+	// the seq reader suppresses identically: an exact row for a malformed
+	// sequence identity is unproven evidence, never noise.
+	refuseSeq("seq-unproven-exact-suppresses",
+		"* 01 FETCH (BODY[1] {7}\r\n"+content+")\r\n* 1 FETCH (BODY[TEXT] {13}\r\nfallback text)\r\n"+end)
+
+	// Finding 3 — strict nz-number identity boundaries in both readers.
+	// UID 0 is not a valid identity: the row is unproven, so its partial
+	// exact evidence poisons instead of vanishing as noise.
+	refuseUID("uid-zero-partial-poisons",
+		"* 2 FETCH (UID 0 BODY[1]<0> NIL)\r\n"+uidRow("BODY[TEXT] {13}\r\nfallback text")+end)
+	refuseUID("uid-too-wide-partial-poisons",
+		"* 2 FETCH (UID 4294967296 BODY[1]<0> NIL)\r\n"+uidRow("BODY[TEXT] {13}\r\nfallback text")+end)
+	// leading-zero UIDs never attribute, so their rows never answer.
+	refuseUID("uid-leading-zero", "* 2 FETCH (UID 0101 BODY[1] {7}\r\n"+content+")\r\n"+end)
+	// the seq boundary parallel: non-canonical or out-of-range sequence
+	// numbers are unproven evidence — never answers, never noise.
+	refuseSeq("seq-leading-zero-answer", "* 01 FETCH (BODY[1] {7}\r\n"+content+")\r\n"+end)
+	refuseSeq("seq-too-wide-suppresses",
+		"* 4294967296 FETCH (BODY[1] {7}\r\n"+content+")\r\n* 1 FETCH (BODY[TEXT] {13}\r\nfallback text)\r\n"+end)
+	refuseSeq("seq-zero-suppresses",
+		"* 0 FETCH (BODY[1] {7}\r\n"+content+")\r\n* 1 FETCH (BODY[TEXT] {13}\r\nfallback text)\r\n"+end)
+
+	// Positive controls: agreeing exact evidence across proven+unproven
+	// rows is one answer; the fallback still answers when no exact
+	// evidence exists anywhere.
+	c, _ := newScriptedIMAP("* 2 FETCH (BODY[1] {7}\r\n" + content + ")\r\n" + uidRow("BODY[1] {7}\r\n"+content) + end)
+	if data, err := c.sectionUID(101, "1", true); err != nil || string(data) != content {
+		t.Fatalf("agreeing exact across rows data=%q err=%v", data, err)
+	}
+	c, _ = newScriptedIMAP(uidRow("BODY[TEXT] {13}\r\nfallback text") + end)
+	if data, err := c.sectionUID(101, "1", true); err != nil || string(data) != "fallback text" {
+		t.Fatalf("clean fallback data=%q err=%v", data, err)
+	}
+	// canonical maximal-width identities still attribute correctly.
+	c, _ = newScriptedIMAP("* 1 FETCH (BODY[1] {7}\r\n" + content + ")\r\n" + end)
+	if data, err := c.section(1, "1", true); err != nil || string(data) != content {
+		t.Fatalf("canonical seq data=%q err=%v", data, err)
+	}
+}
+
+func TestIdentityConsumerLosslessProbes(t *testing.T) {
+	end := "a1 OK Fetch completed\r\n"
+	env := "\"Wed\" \"gate hello\" ((\"Alice\" NIL \"alice\" \"fixture.local\")) NIL NIL NIL NIL NIL NIL \"<m1@fixture>\""
+	bs := "(\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" 11 1)"
+
+	// uidForSeq — contradictory duplicate UIDs fail closed in BOTH orders:
+	// the resolution targets mutation commands and may never pick one.
+	for _, wire := range []string{
+		"* 1 FETCH (UID 999 UID 101)\r\n" + end,
+		"* 1 FETCH (UID 101 UID 999)\r\n" + end,
+	} {
+		c, _ := newScriptedIMAP(wire)
+		if uid, err := c.uidForSeq(1); err == nil {
+			t.Fatalf("uidForSeq contradictory accepted %d from %q", uid, wire)
+		}
+	}
+	// quoted and literal numeric UIDs are not protocol atoms.
+	for name, wire := range map[string]string{
+		"quoted":  "* 1 FETCH (UID \"101\")\r\n" + end,
+		"literal": "* 1 FETCH (UID {3}\r\n101)\r\n" + end,
+		"zero":    "* 1 FETCH (UID 0)\r\n" + end,
+		"leading": "* 1 FETCH (UID 0101)\r\n" + end,
+		"wide":    "* 1 FETCH (UID 4294967296)\r\n" + end,
+	} {
+		c, _ := newScriptedIMAP(wire)
+		if uid, err := c.uidForSeq(1); err == nil {
+			t.Fatalf("uidForSeq %s accepted %d", name, uid)
+		}
+	}
+	// positive control: one canonical atom resolves.
+	c, _ := newScriptedIMAP("* 1 FETCH (UID 101)\r\n" + end)
+	if uid, err := c.uidForSeq(1); err != nil || uid != 101 {
+		t.Fatalf("uidForSeq canonical uid=%d err=%v", uid, err)
+	}
+
+	// envelopeForUID — contradictory identity is no proof in either order.
+	for _, wire := range []string{
+		"* 2 FETCH (UID 999 UID 101 ENVELOPE (" + env + "))\r\n" + end,
+		"* 2 FETCH (UID 101 UID 999 ENVELOPE (" + env + "))\r\n" + end,
+	} {
+		c, _ := newScriptedIMAP(wire)
+		if h, err := c.envelopeForUID(101); err == nil {
+			t.Fatalf("envelopeForUID contradictory accepted %+v", h)
+		}
+	}
+	// positive control: clean proof still answers.
+	c, _ = newScriptedIMAP("* 2 FETCH (UID 101 ENVELOPE (" + env + "))\r\n" + end)
+	if h, err := c.envelopeForUID(101); err != nil || h.UID != 101 {
+		t.Fatalf("envelopeForUID canonical h=%+v err=%v", h, err)
+	}
+
+	// structureUID — contradictory identity is no proof in either order.
+	for _, wire := range []string{
+		"* 2 FETCH (UID 999 UID 101 BODYSTRUCTURE " + bs + ")\r\n" + end,
+		"* 2 FETCH (UID 101 UID 999 BODYSTRUCTURE " + bs + ")\r\n" + end,
+	} {
+		c, _ := newScriptedIMAP(wire)
+		if root, err := c.structureUID(101); err == nil {
+			t.Fatalf("structureUID contradictory accepted %v", root)
+		}
+	}
+	// positive control: clean proof still answers.
+	c, _ = newScriptedIMAP("* 2 FETCH (UID 101 BODYSTRUCTURE " + bs + ")\r\n" + end)
+	if root, err := c.structureUID(101); err != nil || root == nil {
+		t.Fatalf("structureUID canonical root=%v err=%v", root, err)
 	}
 }

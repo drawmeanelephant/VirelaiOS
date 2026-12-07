@@ -208,7 +208,7 @@ func composeScript() string {
 		"a1 OK Login completed\r\n" +
 		"* 3 EXISTS\r\n" +
 		"a2 OK [READ-WRITE] Select completed\r\n" +
-		"* 1 FETCH (ENVELOPE (" + env + "))\r\n" +
+		"* 1 FETCH (UID 101 ENVELOPE (" + env + "))\r\n" +
 		"a3 OK Fetch completed\r\n" +
 		"* 1 FETCH (BODYSTRUCTURE (\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" " + itoa(int64(len(body))) + " 2))\r\n" +
 		"a4 OK Fetch completed\r\n" +
@@ -265,7 +265,7 @@ func TestLoadComposableAndReplyAllComposition(t *testing.T) {
 		}
 	}
 	w := allWrites(fc)
-	if !strings.Contains(w, "a3 FETCH 1:1 (ENVELOPE)\r\n") ||
+	if !strings.Contains(w, "a3 FETCH 1:1 (UID ENVELOPE)\r\n") ||
 		!strings.Contains(w, "a4 FETCH 1 (BODYSTRUCTURE)\r\n") ||
 		!strings.Contains(w, "a5 FETCH 1 (BODY[TEXT])\r\n") {
 		t.Fatalf("compose imap wire %q", w)
@@ -528,5 +528,261 @@ func TestServerDerivedSubjectCannotSplitOutgoingHeaders(t *testing.T) {
 
 	if _, err := threadingHeaders(Header{MessageID: "<m1@fixture>\x7f"}, "reply"); err == nil {
 		t.Fatal("control byte in Message-ID accepted")
+	}
+}
+
+func TestMutationIdentityAcceptsProvenUID(t *testing.T) {
+	env := "\"Wed\" \"gate hello\" ((\"Alice\" NIL \"alice\" \"fixture.local\")) NIL NIL NIL NIL NIL NIL \"<m1@fixture>\""
+	script := "* 3 EXISTS\r\n* OK [UIDVALIDITY 7] UIDs valid\r\na1 OK Select completed\r\n" +
+		"* 1 FETCH (UID 101 ENVELOPE (" + env + "))\r\na2 OK Fetch completed\r\n"
+	c, _ := newScriptedIMAP(script)
+	if _, err := c.selectBox("INBOX"); err != nil {
+		t.Fatalf("select: %v", err)
+	}
+	if c.uidValidity != 7 {
+		t.Fatalf("uidvalidity=%d", c.uidValidity)
+	}
+	if err := validateMutationIdentity(c, cachedHdr{box: "INBOX", seq: 1, uid: 101, uidv: 7}); err != nil {
+		t.Fatalf("proven identity refused: %v", err)
+	}
+}
+
+func TestMutationIdentityRefusesStaleCachedRow(t *testing.T) {
+	// The cached row names UID 101 in UIDVALIDITY generation 7. A mailbox
+	// whose generation moved to 8 is not revalidated and no mutation command
+	// may follow the stale row.
+	script := "* 8 EXISTS\r\n* OK [UIDVALIDITY 8] UIDs valid\r\na1 OK Select completed\r\n"
+	c, fc := newScriptedIMAP(script)
+	if _, err := c.selectBox("INBOX"); err != nil {
+		t.Fatalf("select: %v", err)
+	}
+	err := validateMutationIdentity(c, cachedHdr{box: "INBOX", seq: 1, uid: 101, uidv: 7})
+	if err == nil || err.Error() != "gomail: refuse stale message" {
+		t.Fatalf("uidvalidity mismatch err=%v", err)
+	}
+	if strings.Contains(allWrites(fc), "UID STORE") || strings.Contains(allWrites(fc), "UID MOVE") {
+		t.Fatalf("mutation followed stale row: %q", allWrites(fc))
+	}
+
+	// Same generation, but the UID no longer resolves: equally unproven.
+	script = "* 8 EXISTS\r\n* OK [UIDVALIDITY 7] UIDs valid\r\na1 OK Select completed\r\n" +
+		"a2 OK Fetch completed\r\n"
+	c, fc = newScriptedIMAP(script)
+	if _, err := c.selectBox("INBOX"); err != nil {
+		t.Fatalf("select: %v", err)
+	}
+	err = validateMutationIdentity(c, cachedHdr{box: "INBOX", seq: 1, uid: 101, uidv: 7})
+	if err == nil || err.Error() != "gomail: refuse stale message" {
+		t.Fatalf("missing uid err=%v", err)
+	}
+	if !strings.Contains(allWrites(fc), "UID FETCH 101 (UID ENVELOPE)\r\n") {
+		t.Fatalf("identity revalidation wire %q", allWrites(fc))
+	}
+}
+
+// swapIMAPDial routes the production dial seam at one scripted client for
+// the duration of a test, so runMoveIdentity/runDeleteIdentity/prefillAction
+// run end-to-end without a socket.
+func swapIMAPDial(t *testing.T, c *imapClient) {
+	t.Helper()
+	old := imapDial
+	imapDial = func(Config) (*imapClient, error) { return c, nil }
+	t.Cleanup(func() { imapDial = old })
+}
+
+func TestSelectUIDVALIDITYCaseInsensitive(t *testing.T) {
+	// RFC 3501's atom rule: a compliant lowercase response code carries the
+	// same meaning. Before the fix this parsed as 0, and the cache reader
+	// then dropped every freshly fetched row as identity-less.
+	script := "* 3 EXISTS\r\n* OK [uidvalidity 7] UIDs valid\r\na1 OK Select completed\r\n"
+	c, _ := newScriptedIMAP(script)
+	if _, err := c.selectBox("INBOX"); err != nil {
+		t.Fatalf("select: %v", err)
+	}
+	if c.uidValidity != 7 {
+		t.Fatalf("lowercase uidvalidity parsed as %d", c.uidValidity)
+	}
+	script = "* 3 EXISTS\r\n* OK [UidValidity 42] UIDs valid\r\na1 OK Select completed\r\n"
+	c, _ = newScriptedIMAP(script)
+	if _, err := c.selectBox("INBOX"); err != nil {
+		t.Fatalf("select mixed: %v", err)
+	}
+	if c.uidValidity != 42 {
+		t.Fatalf("mixed-case uidvalidity parsed as %d", c.uidValidity)
+	}
+}
+
+func staleSelectScript(uidvalidityLine, tail string) string {
+	return "* 8 EXISTS\r\n" + uidvalidityLine + "\r\na1 OK Select completed\r\n" +
+		"* CAPABILITY IMAP4rev1 UIDPLUS MOVE\r\na2 OK Capability completed\r\n" + tail
+}
+
+func TestRunMoveDeleteIdentityRefuseStaleEndToEnd(t *testing.T) {
+	swapCache(t)
+	row := cachedHdr{box: "INBOX", seq: 1, uid: 101, uidv: 7}
+
+	// UIDVALIDITY moved on: the cached row is memory of another generation.
+	// Neither verb may emit one mutating command.
+	c, fc := newScriptedIMAP(staleSelectScript("* OK [UIDVALIDITY 8] UIDs valid", ""))
+	swapIMAPDial(t, c)
+	err := runMoveIdentity(Config{}, row, "Trash")
+	if err == nil || err.Error() != "gomail: refuse stale message" {
+		t.Fatalf("move uidvalidity err=%v", err)
+	}
+	if w := allWrites(fc); strings.Contains(w, "UID MOVE") || strings.Contains(w, "UID COPY") ||
+		strings.Contains(w, "UID STORE") || strings.Contains(w, "UID FETCH") {
+		t.Fatalf("move mutation/probe followed stale row: %q", w)
+	}
+
+	c, fc = newScriptedIMAP(staleSelectScript("* OK [UIDVALIDITY 8] UIDs valid", ""))
+	swapIMAPDial(t, c)
+	err = runDeleteIdentity(Config{}, row, false, true)
+	if err == nil || err.Error() != "gomail: refuse stale message" {
+		t.Fatalf("delete uidvalidity err=%v", err)
+	}
+	if w := allWrites(fc); strings.Contains(w, "UID MOVE") || strings.Contains(w, "UID COPY") ||
+		strings.Contains(w, "UID STORE") || strings.Contains(w, "UID FETCH") {
+		t.Fatalf("delete mutation/probe followed stale row: %q", w)
+	}
+
+	// Same generation but the UID no longer resolves: equally unproven, and
+	// the probe is the only non-mutating fetch allowed on the wire.
+	c, fc = newScriptedIMAP(staleSelectScript("* OK [UIDVALIDITY 7] UIDs valid", "a3 OK Fetch completed\r\n"))
+	swapIMAPDial(t, c)
+	err = runDeleteIdentity(Config{}, row, false, true)
+	if err == nil || err.Error() != "gomail: refuse stale message" {
+		t.Fatalf("delete missing-uid err=%v", err)
+	}
+	w := allWrites(fc)
+	if !strings.Contains(w, "UID FETCH 101 (UID ENVELOPE)\r\n") {
+		t.Fatalf("identity probe missing from %q", w)
+	}
+	if strings.Contains(w, "UID MOVE") || strings.Contains(w, "UID COPY") || strings.Contains(w, "UID STORE") {
+		t.Fatalf("delete mutation followed stale row: %q", w)
+	}
+}
+
+func TestRunDeleteIdentityMutatesRevalidatedUID(t *testing.T) {
+	swapCache(t)
+	// Cached row says seq 1/UID 101; the server now keeps UID 101 at seq 2
+	// (a replacement occupies seq 1). The mutation must still address UID
+	// 101 — never whatever the stale seq would have resolved to.
+	env := "\"Wed\" \"gate hello\" ((\"Alice\" NIL \"alice\" \"fixture.local\")) NIL NIL NIL NIL NIL NIL \"<m1@fixture>\""
+	script := staleSelectScript("* OK [UIDVALIDITY 7] UIDs valid",
+		"* 2 FETCH (UID 101 ENVELOPE ("+env+"))\r\na3 OK Fetch completed\r\na4 OK Move completed\r\n")
+	c, fc := newScriptedIMAP(script)
+	swapIMAPDial(t, c)
+	row := cachedHdr{box: "INBOX", seq: 1, uid: 101, uidv: 7}
+	if err := runDeleteIdentity(Config{}, row, false, true); err != nil {
+		t.Fatalf("delete identity: %v", err)
+	}
+	w := allWrites(fc)
+	if !strings.Contains(w, "a4 UID MOVE 101 \"Trash\"\r\n") {
+		t.Fatalf("uid-addressed mutation missing from %q", w)
+	}
+}
+
+func prefillScript(uidvalidityLine, tail string) string {
+	return "* 3 EXISTS\r\n" + uidvalidityLine + "\r\na1 OK [READ-WRITE] Select completed\r\n" + tail
+}
+
+func TestPrefillRefusesStaleIdentity(t *testing.T) {
+	row := cachedHdr{box: "INBOX", seq: 1, uid: 101, uidv: 7}
+
+	// UIDVALIDITY moved on: refuse before even probing, and compose nothing.
+	c, fc := newScriptedIMAP(prefillScript("* OK [UIDVALIDITY 8] UIDs valid", ""))
+	swapIMAPDial(t, c)
+	_, err := prefillAction(Config{}, row, "reply")
+	if err == nil || err.Error() != "gomail: refuse stale message" {
+		t.Fatalf("prefill uidvalidity err=%v", err)
+	}
+	if w := allWrites(fc); strings.Contains(w, "FETCH") {
+		t.Fatalf("prefill fetched against a stale generation: %q", w)
+	}
+
+	// Same generation, UID gone: the probe fires and the refusal follows.
+	c, fc = newScriptedIMAP(prefillScript("* OK [UIDVALIDITY 7] UIDs valid", "a2 OK Fetch completed\r\n"))
+	swapIMAPDial(t, c)
+	_, err = prefillAction(Config{}, row, "reply")
+	if err == nil || err.Error() != "gomail: refuse stale message" {
+		t.Fatalf("prefill missing-uid err=%v", err)
+	}
+	if w := allWrites(fc); strings.Contains(w, "BODYSTRUCTURE") {
+		t.Fatalf("prefill composed a body for a dead uid: %q", w)
+	}
+
+	// A row with no cached identity at all never reaches the wire.
+	_, err = prefillAction(Config{}, cachedHdr{box: "INBOX", seq: 1}, "reply")
+	if err == nil || err.Error() != "gomail: refuse message identity" {
+		t.Fatalf("prefill identity-less err=%v", err)
+	}
+}
+
+func TestPrefillComposesRevalidatedUIDAtCurrentSeq(t *testing.T) {
+	// The reviewer's probe: cached seq 1 is UID 101, but the mailbox was
+	// renumbered — UID 101 now sits at seq 2 and a REPLACEMENT message
+	// occupies seq 1. The reply must quote UID 101's body (fetched at its
+	// current position), never the replacement's.
+	body := "alice original body line"
+	env := "\"Wed, 21 Oct 2026 10:00:00 +0000\" \"gate hello\" " +
+		"((\"Alice\" NIL \"alice\" \"fixture.local\")) NIL NIL " +
+		"((\"Gate\" NIL \"gate\" \"fixture.local\")) NIL NIL NIL " +
+		"\"<m1@fixture>\""
+	tail := "* 2 FETCH (UID 101 ENVELOPE (" + env + "))\r\na2 OK Fetch completed\r\n" +
+		"* 2 FETCH (UID 101 BODYSTRUCTURE (\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" " + itoa(int64(len(body))) + " 1))\r\na3 OK Fetch completed\r\n" +
+		"* 2 FETCH (UID 101 BODY[TEXT] {" + itoa(int64(len(body))) + "}\r\n" + body + ")\r\na4 OK Fetch completed\r\n"
+	c, fc := newScriptedIMAP(prefillScript("* OK [UIDVALIDITY 7] UIDs valid", tail))
+	swapIMAPDial(t, c)
+	row := cachedHdr{box: "INBOX", seq: 1, uid: 101, uidv: 7}
+	out, err := prefillAction(Config{}, row, "reply")
+	if err != nil {
+		t.Fatalf("prefill: %v", err)
+	}
+	if len(out.to) != 1 || out.to[0] != "alice@fixture.local" {
+		t.Fatalf("prefill recipients %v", out.to)
+	}
+	if !strings.Contains(out.quote, "alice original body line") {
+		t.Fatalf("prefill quote %q", out.quote)
+	}
+	w := allWrites(fc)
+	for _, want := range []string{
+		"a2 UID FETCH 101 (UID ENVELOPE)\r\n",
+		"a3 UID FETCH 101 (UID BODYSTRUCTURE)\r\n",
+		"a4 UID FETCH 101 (UID BODY[TEXT])\r\n",
+	} {
+		if !strings.Contains(w, want) {
+			t.Fatalf("prefill wire missing %q in %q", want, w)
+		}
+	}
+	// After the SELECT no sequence-addressed command may appear at all:
+	// renumbering cannot retarget a fetch the sequence number never names.
+	rest := strings.SplitN(w, "a2 UID FETCH", 2)
+	if len(rest) == 2 {
+		for _, line := range strings.Split(rest[1], "\r\n") {
+			if strings.HasPrefix(line, "a") && strings.Contains(line, " FETCH ") &&
+				!strings.HasPrefix(line[strings.IndexByte(line, ' ')+1:], "UID FETCH") {
+				t.Fatalf("sequence-addressed fetch after the probe: %q in %q", line, w)
+			}
+		}
+	}
+}
+
+func TestPrefillRefusesStaleWhenUIDDiesAfterProbe(t *testing.T) {
+	// The race shape: the identity probe succeeds, then a concurrent expunge
+	// removes the message before the body structure fetch. The UID-addressed
+	// command comes back empty and the whole composition refuses stale —
+	// it can never quote whichever replacement slid into the renumbered seq.
+	env := "\"Wed\" \"gate hello\" ((\"Alice\" NIL \"alice\" \"fixture.local\")) NIL NIL NIL NIL NIL NIL \"<m1@fixture>\""
+	tail := "* 2 FETCH (UID 101 ENVELOPE (" + env + "))\r\na2 OK Fetch completed\r\n" +
+		"a3 OK Fetch completed\r\n" // empty: UID 101 gone by the structure fetch
+	c, fc := newScriptedIMAP(prefillScript("* OK [UIDVALIDITY 7] UIDs valid", tail))
+	swapIMAPDial(t, c)
+	row := cachedHdr{box: "INBOX", seq: 1, uid: 101, uidv: 7}
+	_, err := prefillAction(Config{}, row, "reply")
+	if err == nil || err.Error() != "gomail: refuse stale message" {
+		t.Fatalf("post-probe death err=%v", err)
+	}
+	if w := allWrites(fc); strings.Contains(w, "BODY[") {
+		t.Fatalf("section fetch continued after the uid died: %q", w)
 	}
 }
