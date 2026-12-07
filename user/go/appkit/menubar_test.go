@@ -89,6 +89,34 @@ func TestMenuBarAltEntry(t *testing.T) {
 	}
 }
 
+// Distinct title mnemonics are independently routable at the kit layer.
+// This is the shape GOSHEET uses after M224b review: Format owns f, so
+// File marks l rather than colliding behind the kit's first-hit match.
+func TestMenuBarAltEntryDistinctMnemonics(t *testing.T) {
+	menus := []Menu{
+		{Title: "&Edit", Items: []MenuItem{{Label: "&Fill"}}},
+		{Title: "&Format", Items: []MenuItem{{Label: "&Percent"}}},
+		{Title: "Fi&le", Items: []MenuItem{{Label: "&Open"}}},
+	}
+	for _, tc := range []struct {
+		r     rune
+		usage uint32
+		want  int
+	}{
+		{'e', 0x08, 0},
+		{'f', 0x09, 1},
+		{'l', 0x0f, 2},
+	} {
+		mb := &MenuBar{R: widgets.Rect{W: 240, H: 24}, Menus: menus}
+		if !mb.OnKey(Key{Usage: tc.usage, Rune: tc.r, Alt: true}) {
+			t.Fatalf("alt-%c was not handled", tc.r)
+		}
+		if !mb.Open || mb.Bar != tc.want {
+			t.Errorf("alt-%c opened menu %d open=%v, want menu %d", tc.r, mb.Bar, mb.Open, tc.want)
+		}
+	}
+}
+
 // While a menu is open, arrows move the highlight (skipping disabled),
 // Home/End pin the ends, and Enter fires the item's Action — the callback
 // rides the same dirty-bit the app's Loop already checks.
