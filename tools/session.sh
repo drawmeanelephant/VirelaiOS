@@ -73,6 +73,11 @@
 #                    a ctl suspend); implies --save-capable
 #   --provision-only mint + seed + provision, then exit before packaging
 #                    or launching (the class-B gate drives its own boots)
+#   --rotate-secret NAME rotate one session-minted credential in place
+#                    (vsock-ctl, os-update, agent-hmac, assist-hmac,
+#                    host-int), then continue with the selected mode;
+#                    SECRETS.TXT maintenance is STOPPED-MACHINE ONLY and
+#                    refuses while a VM using the profile/share is live
 #   --dry-run        report what a run would do — the toolchain doctor plus
 #                    each Go app's fresh/stale/missing/nobuilder plan row —
 #                    then exit before any build, staging, or boot
@@ -112,8 +117,9 @@ SAVE_CAPABLE=0
 RESUME=0
 PROVISION_ONLY=0
 DRY_RUN=0
-for arg in "$@"; do
-    case "$arg" in
+ROTATE_SECRET=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
         --no-host-int)    HOST_INT=0 ;;
         --no-sound)       SOUND=0 ;;
         --no-net-nat)     NET_NAT=0 ;;
@@ -121,9 +127,21 @@ for arg in "$@"; do
         --resume)         RESUME=1; SAVE_CAPABLE=1 ;;
         --provision-only) PROVISION_ONLY=1 ;;
         --dry-run)        DRY_RUN=1 ;;
-        *) echo "session: unknown argument '$arg' (supported: --no-host-int --no-sound --no-net-nat --save-capable --resume --provision-only --dry-run)" >&2; exit 2 ;;
+        --rotate-secret)
+            [ "$#" -ge 2 ] || { echo "session: --rotate-secret needs a credential name" >&2; exit 2; }
+            ROTATE_SECRET="$2"
+            shift
+            ;;
+        *) echo "session: unknown argument '$1' (supported: --no-host-int --no-sound --no-net-nat --save-capable --resume --provision-only --dry-run --rotate-secret NAME)" >&2; exit 2 ;;
     esac
+    shift
 done
+if [ -n "$ROTATE_SECRET" ]; then
+    case "$ROTATE_SECRET" in
+        vsock-ctl|os-update|agent-hmac|assist-hmac|host-int) ;;
+        *) echo "session: --rotate-secret only rotates the credentials this script mints (vsock-ctl, os-update, agent-hmac, assist-hmac, host-int); refused '$ROTATE_SECRET'" >&2; exit 2 ;;
+    esac
+fi
 
 PROFILE="${VIRELAI_SESSION_PROFILE:-$ROOT/artifacts/session.virelaivm}"
 SHARE="${VIRELAI_SESSION_SHARE:-$PROFILE/share}"
@@ -286,7 +304,10 @@ if [ "$DRY_RUN" = "1" ]; then
                 plan_rebuild=$((plan_rebuild + 1)) ;;
         esac
     done
-    qjs_status="$(python3 "$ROOT/tools/js-client/build.py" stale --output "$ROOT/.build/js-client/QJS.BIN" 2>/dev/null | awk '{print $NF}')"
+    qjs_status="nobuilder"
+    if [ -f "$ROOT/tools/js-client/build.py" ]; then
+        qjs_status="$(python3 "$ROOT/tools/js-client/build.py" stale --output "$ROOT/.build/js-client/QJS.BIN" 2>/dev/null | awk '{print $NF}')"
+    fi
     printf 'session:     %-14s %s\n' "QJS.BIN" "${qjs_status:-unknown}"
     printf 'session:   plan: %d fresh, %d would rebuild, %d without a builder\n' "$plan_fresh" "$plan_rebuild" "$plan_nobuilder"
     exit 0
@@ -337,6 +358,10 @@ if [ -z "${VIRELAI_SESSION_SHARE:-}" ] && [ -d "$ROOT/artifacts/session-share" ]
 fi
 
 # --- 1c. format the profile's vlfs.img data disk (M120a #2558) ----------
+# Create the persistent share before the formatter probe as well: a profile-
+# external VIRELAI_SESSION_SHARE is legitimate, and every later provisioning
+# step already treats the directory as existing. mkdir is idempotent.
+mkdir -p "$SHARE"
 # A fresh bundle has no vlfs.img at all (the mint only creates dirs), so
 # the guest's /disk mount refuses not_vlfs and nothing persists. Format it
 # once with the same mkfs.vlfs the VLFS gates drive. The --check probe is
@@ -362,7 +387,6 @@ else
 fi
 
 # --- 2. seed the persistent share (idempotent; never clobbers user files) ---
-mkdir -p "$SHARE"
 
 # Refresh executable assets only. The bundle is not a document/settings
 # backup and must never recursively overwrite the persistent share.
@@ -534,6 +558,10 @@ stage_qjs() {
             return 0
         fi
     else
+        if [ ! -f "$ROOT/tools/js-client/build.py" ]; then
+            echo "session: WARNING — QJS.BIN unavailable: missing builder tools/js-client/build.py"
+            return 0
+        fi
         status="$(python3 "$ROOT/tools/js-client/build.py" stale --output "$product" 2>/dev/null | awk '{print $NF}')"
         if [ "$status" != "fresh" ]; then
             echo "session: building QJS.BIN — ${status:-unknown} (python3 tools/js-client/build.py build)"
@@ -651,6 +679,113 @@ if [ -f "$OWNERS_FILE" ] && [ "$(head -n1 "$OWNERS_FILE")" != "#v1" ]; then
     echo "session: WARNING — $OWNERS_FILE is not a #v1 owners file; app-bound credentials may not be served"
 fi
 
+# SECRETS.TXT is stopped-machine maintenance state. Provisioning appends,
+# migration cloning, rotation rewrite, and the os-update public-key pin all
+# serialize on one share-keyed flock: VIRELAI_SESSION_SHARE is relocatable, so
+# the share — not any one profile — is the lock identity. The lock file is
+# host-side metadata only and carries no secret bytes.
+SECRETS_LOCK_FILE="$SHARE/.secrets.lock"
+SECRETS_LOCK_PID=""
+VM_PID_FILE="$SHARE/.session-vm.pid"
+RUNNER_PID=""
+VM_PID_OWNER=""
+# flock(2) is the correctness primitive: the lock belongs to the share, is
+# released when either side of this tiny owner/watchdog pair dies, and never
+# requires breaking stale lock residue. Python holds the descriptor while the
+# shell performs the maintenance critical section; it exits when its owner
+# shell disappears so SIGKILL cannot wedge later stopped-machine runs.
+secrets_lock() {
+    [ -z "$SECRETS_LOCK_PID" ] || return 0
+    local ready
+    ready="$(mktemp "$PROFILE/.secrets-lock-ready.XXXXXX")"
+    python3 - "$SECRETS_LOCK_FILE" "$ready" "$$" <<'LOCKPY' &
+import fcntl
+import os
+import sys
+import time
+
+path, ready, owner = sys.argv[1:4]
+fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX)
+with open(ready, "w", encoding="utf-8") as f:
+    f.write("ready\n")
+owner = int(owner)
+parent = os.getppid()
+while os.getppid() == parent:
+    try:
+        os.kill(owner, 0)
+    except OSError:
+        break
+    time.sleep(0.1)
+os.close(fd)
+LOCKPY
+    SECRETS_LOCK_PID=$!
+    while [ ! -s "$ready" ]; do
+        if ! kill -0 "$SECRETS_LOCK_PID" 2>/dev/null; then
+            rm -f "$ready"
+            SECRETS_LOCK_PID=""
+            echo "session: ERROR — could not acquire the SECRETS.TXT writer lock" >&2
+            return 1
+        fi
+        sleep 0.05
+    done
+    rm -f "$ready"
+}
+secrets_unlock() {
+    [ -n "$SECRETS_LOCK_PID" ] || return 0
+    kill "$SECRETS_LOCK_PID" 2>/dev/null || true
+    wait "$SECRETS_LOCK_PID" 2>/dev/null || true
+    SECRETS_LOCK_PID=""
+}
+cleanup_session_markers() {
+    secrets_unlock
+    if [ -n "$VM_PID_OWNER" ] && [ -f "$VM_PID_FILE" ] && \
+        [ "$(cat "$VM_PID_FILE" 2>/dev/null)" = "$VM_PID_OWNER" ]; then
+        rm -f "$VM_PID_FILE"
+    fi
+}
+trap cleanup_session_markers EXIT
+
+# A live kernel can publish SECRETS.TXT through SECRETS.TXT~ and cannot take
+# this host lock. The maintenance contract is therefore stopped-machine-only;
+# the launcher records its owning session pid in the share before releasing
+# the writer lock, so --provision-only (which never reaches runner startup)
+# still refuses before mutating the file.
+scan_live_vm_pid() {
+    ps axww -o pid=,args= 2>/dev/null | while read -r pid args; do
+        [ -n "$args" ] || continue
+        case "$args" in
+            */VirelaiOS\ *|*/VMRunner\ *)
+                case "$args" in
+                    *"$PROFILE"*|*"$SHARE"*) printf '%s\n' "$pid"; break ;;
+                esac
+                ;;
+        esac
+    done
+}
+
+refuse_live_vm_for_secrets() {
+    local scanned
+    scanned="$(scan_live_vm_pid)"
+    if [ -n "$scanned" ]; then
+        echo "session: ERROR — SECRETS.TXT provisioning/rotation is stopped-machine maintenance; VM pid $scanned is live. Stop the VM first." >&2
+        exit 2
+    fi
+    [ -f "$VM_PID_FILE" ] || return 0
+    local pid args
+    pid="$(cat "$VM_PID_FILE" 2>/dev/null)"
+    if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+        args="$(ps -p "$pid" -o args= 2>/dev/null)"
+        case "$args" in
+            *VirelaiOS*|*session.sh*)
+                echo "session: ERROR — SECRETS.TXT provisioning/rotation is stopped-machine maintenance; VM pid $pid is live. Stop the VM first." >&2
+                exit 2
+                ;;
+        esac
+    fi
+    rm -f "$VM_PID_FILE"
+}
+
 # ensure_secret <name> <uid> [binding] — mint a fresh random row when the
 # name is absent; keep an existing row verbatim (warn when its uid is not
 # the one the channel requires).
@@ -704,6 +839,12 @@ ensure_owner() {
     fi
 }
 
+secrets_lock
+# Recheck inside the critical section: a contender may have queued on the
+# flock while another session finished maintenance and published its live-VM
+# marker. The stopped-machine refusal is part of the serialized critical
+# section, not a stale pre-lock observation.
+refuse_live_vm_for_secrets
 ensure_secret vsock-ctl 0
 ensure_secret os-update 1000 GOUPD.ELF
 # The uid_agent clone runs FIRST: on a pre-M173d share the kept uid_user
@@ -725,16 +866,128 @@ if [ "$HOST_INT" = "1" ]; then
     ensure_owner GOTABWM.ELF
 fi
 
+# rotate_session_secret — the explicit M223c maintenance gesture. It rewrites
+# only rows whose first field is the requested session credential, gives the
+# logical credential one fresh random value (so the agent-hmac uid pair stays
+# one credential), and consumes one store-wide generation per row. The output
+# file keeps the #v1 header and v2's trailing generation grammar; the secret
+# value is never printed. Plaintext stages only at SECRETS.TXT~ — the name the
+# kernel's secret-class rule protects before the first byte — and publication
+# is the same-directory atomic replace that name exists for.
+rotate_session_secret() {
+    python3 - "$SECRETS_FILE" "$ROTATE_SECRET" <<'ROTATE_PY'
+import os
+import secrets
+import stat
+import sys
+
+path, name = sys.argv[1:3]
+# The caller holds the share-keyed writer lock across provisioning, this
+# read/rewrite/replace sequence, and the os-update pin publication.
+try:
+    data = open(path, "r", encoding="utf-8", newline="").read()
+except OSError as e:
+    sys.exit("session: rotate-secret %s cannot read %s: %s" % (name, path, e.strerror))
+lines = data.splitlines()
+if not lines or lines[0] != "#v1":
+    sys.exit("session: rotate-secret %s refused: %s is not a #v1 secrets file" % (name, path))
+
+def control_value(line):
+    prefix = "#generation	"
+    if not line.startswith(prefix):
+        return None
+    token = line[len(prefix):]
+    return int(token) if token.isdigit() and int(token) > 0 else None
+
+watermark = 1
+body = []
+for line in lines[1:]:
+    ctl = control_value(line)
+    if ctl is not None:
+        watermark = max(watermark, ctl)
+        continue
+    fields = line.split("	")
+    if len(fields) >= 5 and fields[4].isdigit():
+        watermark = max(watermark, int(fields[4]))
+    body.append(line)
+
+fresh = secrets.token_hex(32)
+rotated = 0
+out = []
+for line in body:
+    fields = line.split("	")
+    if len(fields) >= 3 and fields[0] == name:
+        watermark += 1
+        fields[2] = fresh
+        while len(fields) < 4:
+            fields.append("")
+        if len(fields) < 5:
+            fields.append(str(watermark))
+        else:
+            fields[4] = str(watermark)
+        rotated += 1
+        line = "	".join(fields)
+    out.append(line)
+if rotated == 0:
+    sys.exit("session: rotate-secret %s refused: no provisioned row by that name in %s" % (name, path))
+
+rendered = ["#v1", "#generation\t%d" % watermark, *out]
+staging = os.path.join(os.path.dirname(path), "SECRETS.TXT~")
+# A crashed prior run may leave SECRETS.TXT~; that residue is already in
+# the kernel's protected staging class, and because every well-behaved
+# writer holds the lock above it is safe to retire here before restaging.
+try:
+    os.unlink(staging)
+except FileNotFoundError:
+    pass
+fd = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+try:
+    with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+        f.write("\n".join(rendered) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+    try:
+        os.chmod(staging, stat.S_IMODE(os.stat(path).st_mode))
+    except OSError:
+        pass
+    os.replace(staging, path)
+    # Best-effort directory durability: the file payload is already fsynced;
+    # this asks the host filesystem to persist the rename itself where the
+    # filesystem supports directory fsync.
+    try:
+        dirfd = os.open(os.path.dirname(path) or ".", os.O_RDONLY)
+        try:
+            os.fsync(dirfd)
+        finally:
+            os.close(dirfd)
+    except OSError:
+        pass
+except BaseException:
+    try:
+        os.unlink(staging)
+    except OSError:
+        pass
+    raise
+print("session: rotated the %s credential in %s (%d row%s; generation advanced)" %
+      (name, path, rotated, "" if rotated == 1 else "s"))
+ROTATE_PY
+}
+
+if [ -n "$ROTATE_SECRET" ]; then
+    rotate_session_secret
+fi
+
 # Pin config.updatePubkey to the os-update row's public half so
 # --apply-update verifies GOUPD's signatures without --update-key. The
 # seed is read from whatever row survived (ours or a user's), derived
-# with agentctl's stdlib Ed25519, and only FILLS an absent pin — a
-# mismatch is named, never silently rewritten.
+# with agentctl's stdlib Ed25519. Provisioning only FILLS an absent pin —
+# a mismatch is named, never silently rewritten — while the explicit
+# os-update rotation moves the pin with the credential it just rotated.
 if [ "$secrets_v1" = "1" ]; then
-    python3 - "$PROFILE/config.json" "$SECRETS_FILE" "$ROOT/tools/agentctl" <<'PY' || \
+    python3 - "$PROFILE/config.json" "$SECRETS_FILE" "$ROOT/tools/agentctl" "$ROTATE_SECRET" <<'PY' || \
         echo "session: WARNING — could not pin config.updatePubkey from the os-update row; --apply-update will need --update-key"
 import json, os, sys, tempfile
-cfg_path, secrets_path, agentctl_dir = sys.argv[1:4]
+cfg_path, secrets_path, agentctl_dir, rotated = sys.argv[1:5]
 seed = None
 try:
     with open(secrets_path) as f:
@@ -752,20 +1005,29 @@ import agentctl
 pub = agentctl.ed_public_key(bytes.fromhex(seed)).hex()
 with open(cfg_path) as f:
     cfg = json.load(f)
-if not cfg.get("updatePubkey"):
+if not cfg.get("updatePubkey") or (rotated == "os-update" and cfg["updatePubkey"] != pub):
+    replacing = bool(cfg.get("updatePubkey"))
     cfg["updatePubkey"] = pub
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(cfg_path))
     with os.fdopen(fd, "w") as f:
         json.dump(cfg, f, indent=2, sort_keys=True)
         f.write("\n")
     os.replace(tmp, cfg_path)
-    print("session: pinned config.updatePubkey to the os-update row's public key")
+    if replacing:
+        print("session: moved config.updatePubkey with the rotated os-update credential")
+    else:
+        print("session: pinned config.updatePubkey to the os-update row's public key")
 elif cfg["updatePubkey"] != pub:
     print("session: WARNING — config.updatePubkey does not match the os-update "
           "row's public key; --apply-update would refuse sig_invalid (fix one "
           "of them by hand)", file=sys.stderr)
 PY
 fi
+if [ "$PROVISION_ONLY" != "1" ]; then
+    printf '%s\n' "$$" > "$VM_PID_FILE"
+    VM_PID_OWNER="$$"
+fi
+secrets_unlock
 
 # --- 4. boot ----------------------------------------------------------------
 if [ "$PROVISION_ONLY" = "1" ]; then
@@ -933,6 +1195,8 @@ env -u __CFBundleIdentifier "$SESSION_APP/Contents/MacOS/VirelaiOS" \
     "${LANE_FLAGS[@]}" \
     --timeout 0 &
 RUNNER_PID=$!
+printf '%s\n' "$RUNNER_PID" > "$VM_PID_FILE"
+VM_PID_OWNER="$RUNNER_PID"
 echo "session: owned VM pid=$RUNNER_PID app=$SESSION_APP"
 if wait "$RUNNER_PID"; then
     exit 0

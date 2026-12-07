@@ -107,15 +107,88 @@ KDF cost alone (D10's honest limit).
   verbatim. The default checkpoint rule applies (D10): **sealed
   boots refuse save-state.**
 
-## D8. `/host` secrets stay host-provisioned — not this wave
+## D8. Sealed-class secret rows live only on the sealed volume
 
-The index's secret-migration item is not carded. `SECRETS.TXT` and
-every named secret live on the `/host` share and load
-(`main.zig:818`) before `/disk` mounts; moving them changes who
-provisions them, which is a different decision than encrypting the
-disk. Sealing `/disk` therefore does not move the secrets' trust
-boundary, and this ADR claims no improvement for them. Host
-keychain escrow for the passphrase is likewise out of scope.
+Card #4099 amends the original deferral for one class of rows. The
+plaintext `/host` share remains the provisioning boundary for
+**boot-class** rows: credentials needed before the unseal prompt,
+or by machinery that must run on a share-only boot, stay in
+`SECRETS.TXT` exactly as before. Sealing is not retroactive and no
+existing row migrates by itself.
+
+A row may instead be provisioned as **sealed-class** when it is an
+interactive user or service credential that is not needed before a
+successful unseal. The intended examples are the user-facing remote
+credentials the index names — `mail-*`, `irc-*`, `flint-remote`,
+and `agent-sign` — and later rows of that same shape. The name is
+not what confers the class; the explicit class field does. Host
+integration and other boot-time credentials must remain boot-class
+because the keychain is unavailable precisely when they are needed.
+
+### Keychain file and load order
+
+Sealed-class rows live in exactly one object, `/disk/KEYCHAIN.TXT`,
+with journaled replacement staged through `/disk/KEYCHAIN.TXT~`.
+Both names are inside the encrypted block span of a v2 volume, but
+transparent volume encryption is not the access boundary. The object
+is a fixed-shape ChaCha20-Poly1305 blob — magic, a fresh nonce, a
+tag, and the encrypted fixed-size package containing the card #4098
+`#v1` positional row grammar — under a key derived from the unseal
+passphrase with PBKDF2-HMAC-SHA256. That key is held only in kernel
+RAM for the life of the unsealed boot. An ordinary guest file reader
+therefore sees only ciphertext; deleting or replacing the object can
+deny availability, but cannot disclose rows or mint an authentic
+attacker-chosen keychain. An unauthentic blob is simply absent as a
+keychain. This cryptographic object shape is the kernel-mediated
+boundary: VLFS ownership in this wave does not model a kernel-only
+file, and rename is not owner-mediated.
+
+The boot order is pinned:
+
+1. the plaintext share loads boot rows before `/disk` mounts;
+2. `/disk` mounts and, for a sealed v2 volume, the passphrase
+   unseal succeeds;
+3. only then does the kernel read `/disk/KEYCHAIN.TXT` and add
+   its sealed rows to the already-live store.
+
+No `/disk`, a v1 `/disk`, a locked sealed `/disk`, a timeout, and a
+bad passphrase all have the same secret-store meaning: the keychain
+is never consulted and its rows are unavailable by name. There is no
+plaintext fallback, shadow copy, or emergency copy on the share. If a
+plaintext boot row and an authentic sealed row name the same `(uid,key)`,
+the conflict fails closed: the name is unavailable rather than letting
+the plaintext twin win by load order.
+
+### Provisioning and refusal vocabulary
+
+Slot 96 write input keeps generation kernel-owned. It may name the
+class positionally as
+
+```
+key<TAB>uid<TAB>value<TAB>apps<TAB><TAB>sealed
+```
+
+where the fifth field is EMPTY — a placeholder, not a generation —
+and the sixth is `boot` or `sealed`. Omitting both trailers is the
+existing boot-class write shape. Rotation and revocation inherit the
+target row's class rather than moving it. A row's storage class is
+immutable while the row exists; changing homes is revoke plus fresh
+provisioning, not automatic migration.
+
+The refusal vocabulary is deliberately narrow:
+
+- lookup of a row whose keychain was never loaded is ordinary
+  `ENOENT` — the same absence as any unknown name;
+- a sealed commit/set with no unsealed v2 `/disk` is `EIO`, the
+  store's existing persistence-failure refusal;
+- a write that would change an existing row's class is `EINVAL`;
+- a `sealed` row in plaintext `SECRETS.TXT` or a `boot` row inside
+  the decrypted keychain package is refused as malformed provisioning
+  input and never enters the store.
+
+The serial transcript and slot-70 metadata may carry names and class
+numbers, but never values. Host keychain escrow for the passphrase
+remains out of scope.
 
 ## D9. Keys, cipher, and the nonce rule
 
@@ -371,8 +444,9 @@ deployment changes.
 
 ## Not this wave
 
-- Moving `/host` secrets onto the sealed volume (D8 — their
-  provisioning boundary is a separate decision).
+- Migrating existing boot-class rows onto the sealed volume
+  automatically (D8 permits only explicit, operator-driven
+  re-provisioning).
 - Host keychain escrow or any unattended-unseal machinery.
 - Enforcement of `owner_uid`/`mode` (D13 reserves the bytes only).
 - Code. This ADR is the card.

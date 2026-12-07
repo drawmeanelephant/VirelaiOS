@@ -120,6 +120,14 @@ const (
 	markerProvGrant    = "govault: provision-grant "
 	markerProvDeny     = "govault: provision-deny "
 	markerProvRef      = "govault: provision refused "
+	markerRotate       = "govault: rotate "
+	markerRotateGrant  = "govault: rotate-grant "
+	markerRotateDeny   = "govault: rotate-deny "
+	markerRotateRef    = "govault: rotate refused "
+	markerRevoke       = "govault: revoke "
+	markerRevokeGrant  = "govault: revoke-grant "
+	markerRevokeDeny   = "govault: revoke-deny "
+	markerRevokeRef    = "govault: revoke refused "
 	markerStateSave    = "govault: state saved"
 	markerStateRest    = "govault: state restored"
 	markerClose        = "govault: close"
@@ -152,14 +160,19 @@ var (
 	// principal must not even read the ciphertext. fileMode is the
 	// owner-only slot-69 chmod; the daemon owns the file it publishes.
 	fileMode = vi.FileMode
-	notifyFn = func(ta *tabapp.TabApp, text string) bool { return ta.Notify(text) }
+	notifyFn = func(ta *tabapp.TabApp, text string) bool {
+		if ta == nil {
+			return false
+		}
+		return ta.Notify(text)
+	}
 	// M196d (#3433): the slot-96 provisioning seams — stage the ask and
 	// read its verdict. The line binds the caller's own principal (the
 	// shlib.StoreAsk shape): the kernel refuses a uid the caller does not
 	// hold, so the uid is read through slot 68 rather than assumed.
 	storeAsk = func(name, value, apps string) int64 {
 		uid, _, ok := vi.Principal()
-		if !ok {
+		if !ok || !storeRowBytesSafe(name) || !storeRowBytesSafe(value) {
 			return -vi.ErrEINVAL
 		}
 		line := name + "\t" + vi.Itoa64(int64(uid)) + "\t" + value
@@ -174,6 +187,14 @@ var (
 		}
 		return vi.SecretAskStatus(uint32(id))
 	}
+	// M223c (#4100): conditional rotation/revocation rides the same slot-96
+	// consent lane. The generation comes from slot 70; the line is always the
+	// v1 write shape with NO apps field, so the writer can never use a
+	// rotation to bind the row back to GOVAULT.ELF (the writer-image rule).
+	storePrincipal = vi.Principal
+	storeList      = func(dst []vi.SecretRecord) (int, int64) { return vi.SecretList(dst) }
+	storeRotateAsk = vi.SecretRotateAsk
+	storeRevokeAsk = vi.SecretRevokeAsk
 )
 
 // marker keys, not the HIDs (the kernel decodes arg1 to the codepoint; arg0

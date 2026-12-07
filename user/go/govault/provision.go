@@ -20,6 +20,18 @@ import (
 	"virelai/vi"
 )
 
+// pendingOp is the slot-96 mutation a staged ask represents. The kernel's
+// LIST marshal already names replace/revoke to the seat; this is the asker-
+// side bookkeeping that lets the verdict receipt say which gesture was
+// answered.
+type pendingOp uint8
+
+const (
+	pendingProvision pendingOp = iota
+	pendingRotate
+	pendingRevoke
+)
+
 // pendingAsk is one staged slot-96 ask awaiting the seat's gesture. It is
 // bookkeeping — the kernel's ask id plus the store key it names, both
 // loggable — never session material, so it survives lock() and the poll
@@ -27,6 +39,7 @@ import (
 type pendingAsk struct {
 	id  int64
 	key string
+	op  pendingOp
 }
 
 // askMaxPending mirrors the kernel's max_pending_asks (secret.zig): the
@@ -51,6 +64,23 @@ func provisionApps(name string) string {
 	return ""
 }
 
+// storeRowBytesSafe is the slot-96 row-grammar boundary: key and value are
+// concatenated into a tab-separated line, so a field carrying a tab or a
+// line break has no faithful representation. Refusing here is what keeps a
+// value suffix from becoming the row's apps field.
+func storeRowBytesSafe(s string) bool {
+	return !strings.ContainsAny(s, "\t\r\n")
+}
+
+// storeLogKey keeps a malformed name out of serial/status when the name is
+// the byte string carrying row syntax. Ordinary names pass through verbatim.
+func storeLogKey(name string) string {
+	if storeRowBytesSafe(name) {
+		return name
+	}
+	return "<unrepresentable-name>"
+}
+
 // provision is the list face's 'p': stage the selected entry into the
 // kernel's pending-ask table under its own name. The store bounds are
 // checked up front so the status line names the real problem (a 48-char
@@ -64,8 +94,13 @@ func (a *app) provision() {
 	name := string(e.Name)
 	if len(e.Name) == 0 || len(e.Name) > vi.SecretKeyMax ||
 		len(e.Secret) == 0 || len(e.Secret) > vi.SecretValMax {
-		vi.ConsoleLine(markerProvRef + name + " bounds")
+		vi.ConsoleLine(markerProvRef + storeLogKey(name) + " bounds")
 		a.status = "provision: name ≤32, secret 1–64"
+		return
+	}
+	if !storeRowBytesSafe(name) || !storeRowBytesSafe(string(e.Secret)) {
+		vi.ConsoleLine(markerProvRef + storeLogKey(name) + " syntax")
+		a.status = "provision: tab/newline cannot be represented in a store row"
 		return
 	}
 	if len(a.asks) >= askMaxPending {
@@ -98,25 +133,61 @@ func (a *app) pollAsks() {
 	}
 	kept := a.asks[:0]
 	for _, p := range a.asks {
+		op := "provision"
+		grantMarker, denyMarker := markerProvGrant, markerProvDeny
+		grantAction, denyAction := actProvGrant, actProvDeny
+		refMarker := markerProvRef
+		granted, denied := "provisioned ", "provision denied "
+		if p.op == pendingRotate {
+			op = "rotate"
+			grantMarker, denyMarker = markerRotateGrant, markerRotateDeny
+			grantAction, denyAction = actRotateGrant, actRotateDeny
+			refMarker = markerRotateRef
+			granted, denied = "rotated ", "rotate denied "
+		} else if p.op == pendingRevoke {
+			op = "revoke"
+			grantMarker, denyMarker = markerRevokeGrant, markerRevokeDeny
+			grantAction, denyAction = actRevokeGrant, actRevokeDeny
+			refMarker = markerRevokeRef
+			granted, denied = "revoked ", "revoke denied "
+		}
 		switch st := storeAskStatus(p.id); st {
 		case vi.SecretAskPending:
 			kept = append(kept, p)
 		case vi.SecretAskCommitted:
-			vi.ConsoleLine(markerProvGrant + p.key)
-			a.receipt(actProvGrant, []byte(p.key))
-			a.status = "provisioned " + p.key
+			vi.ConsoleLine(grantMarker + p.key)
+			a.receipt(grantAction, []byte(p.key))
+			a.status = granted + p.key
 		case vi.SecretAskDropped:
-			vi.ConsoleLine(markerProvDeny + p.key)
-			a.receipt(actProvDeny, []byte(p.key))
-			a.status = "provision denied " + p.key
+			vi.ConsoleLine(denyMarker + p.key)
+			a.receipt(denyAction, []byte(p.key))
+			a.status = denied + p.key
+		case vi.SecretAskRefused:
+			vi.ConsoleLine(refMarker + p.key + " commit")
+			a.receipt(refAction(p.op), []byte(p.key))
+			a.status = op + " refused " + p.key
+			a.toast(a.status)
 		default:
 			if st < 0 {
-				vi.ConsoleLine(markerProvRef + p.key + " " + vi.ErrnoName(st))
+				vi.ConsoleLine(refMarker + p.key + " " + vi.ErrnoName(st))
 			} else {
-				vi.ConsoleLine(markerProvRef + p.key + " verdict=" + vi.Itoa64(st))
+				vi.ConsoleLine(refMarker + p.key + " verdict=" + vi.Itoa64(st))
 			}
-			a.status = "provision verdict lost " + p.key
+			a.status = op + " verdict lost " + p.key
 		}
 	}
 	a.asks = kept
+}
+
+// refAction is the audit row for a consent that reached the kernel but was
+// retired refused — the conditional-rotation stale/binding refusals the
+// generation protocol is built to name.
+func refAction(op pendingOp) string {
+	if op == pendingRotate {
+		return actRotateRef
+	}
+	if op == pendingRevoke {
+		return actRevokeRef
+	}
+	return actProvRef
 }

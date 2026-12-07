@@ -279,7 +279,7 @@ func (a *app) drawList(cv widgets.Canvas, w, h int) {
 	// The verb hints take three lines now that mutation has its own verbs;
 	// the row bound above keeps the last entry row clear of the trio.
 	a.text(cv, pad, h-56, "a add · E edit · d delete · r reveal · c copy", tok.Muted)
-	a.text(cv, pad, h-44, "p provision · e export · i import", tok.Muted)
+	a.text(cv, pad, h-44, "p provision · R rotate · X revoke · e export · i import", tok.Muted)
 	a.text(cv, pad, h-32, "v receipts · ctrl-l lock", tok.Muted)
 }
 

@@ -273,6 +273,12 @@ func (a *app) keyList(ev vi.Event) bool {
 	case 'p':
 		a.provision()
 		return true
+	case 'R':
+		a.rotate()
+		return true
+	case 'X':
+		a.revoke()
+		return true
 	case 'v':
 		a.openReceipts()
 		return true

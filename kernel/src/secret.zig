@@ -89,12 +89,33 @@ const virtio_file = @import("virtio_file.zig");
 const trust = @import("trust.zig");
 const process = @import("process.zig");
 const measure = @import("measure.zig");
+const aead = @import("aead.zig");
+const kdf = @import("kdf.zig");
+const csprng = @import("csprng.zig");
 const file_table = @import("file_table.zig");
+const vlfs_disk = @import("vlfs/disk.zig");
+const vlfs_format = @import("vlfs/vlfs.zig");
 
 pub const filename = "SECRETS.TXT";
 /// Crash-safe publication staging: same directory, secret-class before the
 /// first plaintext byte, atomically renamed over `filename` only after fsync.
 pub const staging_filename = "SECRETS.TXT~";
+/// M223b (#4099, ADR 0061 D8): the sealed-class home inside an unsealed
+/// v2 `/disk`. The staging name is renamed over it inside the encrypted
+/// volume; neither spelling ever exists on the plaintext share.
+pub const sealed_filename = "KEYCHAIN.TXT";
+pub const sealed_staging_filename = "KEYCHAIN.TXT~";
+
+/// The keychain object is not plaintext rows in a guest-readable file. It
+/// is a fixed-shape AEAD blob: magic, fresh nonce, tag, then the encrypted
+/// fixed-size plaintext package. The passphrase-derived key exists only in
+/// kernel RAM after unseal, so file bytes alone neither disclose rows nor
+/// mint a replacement the next unseal will trust.
+const keychain_magic = "VKEY001\x00";
+const keychain_aad = "virelai-keychain-v1";
+const keychain_kdf_iters: u32 = 4096;
+const keychain_plain_len: usize = file_max - 4;
+pub const keychain_blob_len: usize = 8 + aead.nonce_len + aead.tag_len + file_max;
 
 /// ADR 0024 D8: the secret store bounds. A 64-char value holds a 32-byte
 /// key or Ed25519 seed in hex exactly.
@@ -137,6 +158,10 @@ pub const Entry = struct {
     /// the share grammar. Legacy v1 rows keep generation 1 in memory but do
     /// not gain bytes when serialized unchanged.
     generation_written: bool = false,
+    /// A cross-home duplicate found while loading. The conflict is not a
+    /// migration or a precedence question: the name fails closed for every
+    /// reader until the operator resolves the provisioning conflict.
+    conflicted: bool = false,
     class: StorageClass = .boot,
 };
 
@@ -181,6 +206,7 @@ comptime {
 /// Fixed BSS scratch for the share read (no allocation; the syscall and
 /// boot paths run without a large stack frame).
 var scratch: [file_max]u8 = undefined;
+var keychain_scratch: [keychain_blob_len]u8 = undefined;
 
 var entries: [max_secret_entries]Entry = @as([max_secret_entries]Entry, @splat(@as(Entry, .{})));
 var entry_count: usize = 0;
@@ -289,6 +315,7 @@ pub const Reader = struct {
 /// allowlist AND names an operator-provisioned file. The ownership half is
 /// what makes the name honest: EL0 cannot manufacture a `uid_system` row.
 fn visible(e: *const Entry, r: Reader) bool {
+    if (e.conflicted) return false;
     if (e.uid != r.uid) return false;
     if (e.apps_len == 0) return true;
     const parsed = file_table.parse_path(r.image) orelse return false;
@@ -346,7 +373,7 @@ fn install_apps(e: *Entry, apps: []const u8, preserve_when_empty: bool) void {
     if (apps.len != 0) @memcpy(e.apps[0..apps.len], apps);
 }
 
-fn set_loaded(uid: u32, key: []const u8, val: []const u8, apps: []const u8, generation: u64, generation_written: bool) SetResult {
+fn set_loaded(uid: u32, key: []const u8, val: []const u8, apps: []const u8, generation: u64, generation_written: bool, class: StorageClass) SetResult {
     if (validateFields(key, val, apps)) |err| return err;
     var e = find_entry(uid, key) orelse blk: {
         if (entry_count >= max_secret_entries) return .table_full;
@@ -362,13 +389,23 @@ fn set_loaded(uid: u32, key: []const u8, val: []const u8, apps: []const u8, gene
     e.generation = generation;
     e.generation_written = generation_written;
     note_generation(generation, generation_written);
-    e.class = .boot;
+    e.class = class;
     return .ok;
 }
 
 fn set_internal(uid: u32, key: []const u8, val: []const u8, apps: []const u8) SetResult {
+    return set_internal_class(uid, key, val, apps, .boot);
+}
+
+fn set_internal_class(uid: u32, key: []const u8, val: []const u8, apps: []const u8, class: StorageClass) SetResult {
     if (validateFields(key, val, apps)) |err| return err;
     var is_new = false;
+    if (find_entry(uid, key)) |existing| {
+        // Storage class is immutable for a live (uid,key): a write may
+        // rewrite the row only inside its existing home. Moving it is a
+        // revoke plus a new provisioning act, never silent migration.
+        if (existing.class != class) return .invalid_value;
+    }
     var e = find_entry(uid, key) orelse blk: {
         if (entry_count >= max_secret_entries) return .table_full;
         const ne = &entries[entry_count];
@@ -394,6 +431,7 @@ fn set_internal(uid: u32, key: []const u8, val: []const u8, apps: []const u8) Se
         e.generation;
     install_value(e, val);
     install_apps(e, apps, true);
+    e.class = class;
     if (value_changed or binding_changed) {
         e.generation = next_generation;
         e.generation_written = true;
@@ -442,7 +480,17 @@ pub const SetResult = enum { ok, invalid_key, invalid_value, table_full, generat
 /// schemed `SECRETS.TXT` is never partially trusted). Returns `ok` even
 /// with zero valid entries.
 pub fn parse(text: []const u8) LoadResult {
-    init();
+    return parseHome(text, .share, true);
+}
+
+const ParseHome = enum { share, sealed };
+
+/// Parse one home's rows. `share` is the plaintext SECRETS.TXT grammar and
+/// refuses sealed-class rows outright; `sealed` is the /disk keychain and
+/// accepts only rows explicitly marked sealed. Parsing the keychain is
+/// additive — it happens after the boot rows are already live.
+fn parseHome(text: []const u8, home: ParseHome, reset: bool) LoadResult {
+    if (reset) init();
     var seen_header = false;
     var overflow = false;
     var it = std.mem.splitScalar(u8, text, '\n');
@@ -455,7 +503,7 @@ pub fn parse(text: []const u8) LoadResult {
             return .ok; // unknown schema: refuse the whole file (already empty)
         }
         if (parseGenerationControl(line)) continue;
-        if (parseLine(line) == .table_full) overflow = true;
+        if (parseLineHome(line, home) == .table_full) overflow = true;
     }
     return if (overflow) .full else .ok;
 }
@@ -491,6 +539,10 @@ fn parseGenerationControl(line: []const u8) bool {
 }
 
 fn parseFields(line: []const u8) ?Fields {
+    return parseFieldsMode(line, false);
+}
+
+fn parseFieldsMode(line: []const u8, write_input: bool) ?Fields {
     var fields: [6][]const u8 = .{ "", "", "", "", "", "" };
     var nfields: usize = 0;
     var it = std.mem.splitScalar(u8, line, '\t');
@@ -521,10 +573,16 @@ fn parseFields(line: []const u8) ?Fields {
     var class: StorageClass = .boot;
     var has_class = false;
     if (nfields >= 5) {
-        if (fields[4].len == 0) return null;
-        generation = std.fmt.parseUnsigned(u64, fields[4], 10) catch return null;
-        if (generation == 0) return null;
-        generation_written = true;
+        if (fields[4].len == 0) {
+            // Slot-96 input may leave the generation slot empty to name a
+            // class in its positional sixth field; the kernel still mints
+            // the generation. On disk the empty spelling is malformed.
+            if (!write_input or nfields != 6) return null;
+        } else {
+            generation = std.fmt.parseUnsigned(u64, fields[4], 10) catch return null;
+            if (generation == 0) return null;
+            generation_written = true;
+        }
     }
     if (nfields == 6) {
         if (std.mem.eql(u8, fields[5], "boot")) {
@@ -548,24 +606,40 @@ fn parseFields(line: []const u8) ?Fields {
     };
 }
 
-/// Slot-96 writes cannot mint metadata: generation is kernel-owned and the
-/// sealed class is reserved. They carry exactly the v1 line shape.
+/// Slot-96 writes cannot mint a generation. They carry the v1 shape, plus
+/// M223b's positional class selector: an EMPTY fifth field followed by
+/// `boot` or `sealed` in the sixth. The empty slot is not generation input —
+/// it is the placeholder that keeps class in the file grammar's position.
 pub fn validWriteLine(line: []const u8) bool {
     return std.mem.indexOfAny(u8, line, "\r\n") == null;
 }
 
 fn parseWriteFields(line: []const u8) ?Fields {
-    const f = parseFields(line) orelse return null;
-    if (f.generation_written or f.has_class) return null;
+    const f = parseFieldsMode(line, true) orelse return null;
+    if (f.generation_written) return null;
     return f;
 }
 
-fn parseLine(line: []const u8) SetResult {
+fn parseLineHome(line: []const u8, home: ParseHome) SetResult {
     const f = parseFields(line) orelse return .invalid_value;
-    // M223a reserves `sealed` as grammar only; without M223b's sealed home
-    // such a row is unavailable by name and never enters the plaintext table.
-    if (f.class != .boot) return .invalid_value;
-    return set_loaded(f.uid, f.key, f.val, f.apps, f.generation, f.generation_written);
+    switch (home) {
+        // No plaintext resurrection: a sealed-class row in SECRETS.TXT is a
+        // refused provisioning line, never a boot-row fallback.
+        .share => if (f.class != .boot) return .invalid_value,
+        // The keychain has one purpose. A boot row hidden inside it is not a
+        // second plaintext-store copy and is refused as malformed input.
+        .sealed => if (f.class != .sealed) return .invalid_value,
+    }
+    if (find_entry(f.uid, f.key)) |existing| {
+        // A cross-class duplicate is a provisioning conflict, not a migration.
+        // Mark the live row conflicted so the plaintext twin can never win by
+        // virtue of loading first; the name fails closed for every reader.
+        if (existing.class != f.class) {
+            existing.conflicted = true;
+            return .invalid_value;
+        }
+    }
+    return set_loaded(f.uid, f.key, f.val, f.apps, f.generation, f.generation_written, f.class);
 }
 
 /// Serialize the store as `#v1\n` + one line per entry. Rows using only v1
@@ -574,6 +648,14 @@ fn parseLine(line: []const u8) SetResult {
 /// security-relevant. Returns bytes written (0 when `out` is too small even
 /// for the header).
 pub fn serialize(out: []u8) usize {
+    return serializeClass(.boot, out);
+}
+
+pub fn serializeSealed(out: []u8) usize {
+    return serializeClass(.sealed, out);
+}
+
+fn serializeClass(class: StorageClass, out: []u8) usize {
     ensure_init();
     const header = "#v1\n";
     if (header.len > out.len) return 0;
@@ -587,6 +669,7 @@ pub fn serialize(out: []u8) usize {
         pos += control.len;
     }
     for (entries[0..entry_count]) |*e| {
+        if (e.class != class) continue;
         const trailer = e.generation_written or e.generation != 1 or e.class != .boot;
         const line_len = e.key_len + 1 + digitsOf(e.uid) + 1 + e.val_len + 1 +
             (if (e.apps_len != 0 or trailer) e.apps_len + 1 else 0) +
@@ -719,6 +802,184 @@ pub fn init_from_share() bool {
     defer wipeBytes(scratch[0..]);
     _ = parse(scratch[0..n]);
     return true;
+}
+
+// --- M223b (#4099): the sealed `/disk` keychain home -------------------------
+//
+// The public mount state is the first boundary: a v1 /disk, a locked sealed
+// disk, and no disk are all the same answer here — no sealed home. The second
+// boundary is cryptographic: KEYCHAIN.TXT is an AEAD object under a key
+/// derived from the unseal passphrase and held only in kernel RAM. A guest
+/// file reader can copy ciphertext bytes, but cannot read rows through them
+/// or replace them with a valid attacker-chosen keychain.
+var pass_capture: [127]u8 = undefined;
+var pass_capture_len: usize = 0;
+var pass_capture_ready: bool = false;
+var pass_skip_lf: bool = false;
+var keychain_key: [aead.key_len]u8 = @splat(0);
+var keychain_key_ready: bool = false;
+
+/// The unseal prompt's input callback is the only caller. Capture each line
+/// exactly as seal.zig will see it; the successful boot path derives and then
+/// wipes this buffer. Wrong attempts simply overwrite the prior line.
+pub fn noteUnsealPassphraseByte(b: u8) void {
+    if (b == '\r' or b == '\n') {
+        if (pass_capture_len == 0 and b == '\n' and pass_skip_lf) {
+            pass_skip_lf = false;
+            return;
+        }
+        pass_skip_lf = b == '\r';
+        pass_capture_ready = true;
+        return;
+    }
+    pass_skip_lf = false;
+    if (b == 0x08 or b == 0x7f) {
+        if (pass_capture_len > 0) pass_capture_len -= 1;
+        return;
+    }
+    if (pass_capture_ready) {
+        // A line after CR/LF is a new attempt, not a suffix of the last one.
+        wipeBytes(pass_capture[0..pass_capture_len]);
+        pass_capture_len = 0;
+    }
+    pass_capture_ready = false;
+    if (pass_capture_len < pass_capture.len) {
+        pass_capture[pass_capture_len] = b;
+        pass_capture_len += 1;
+    }
+}
+
+fn wipePassCapture() void {
+    wipeBytes(pass_capture[0..pass_capture_len]);
+    pass_capture_len = 0;
+    pass_capture_ready = false;
+    pass_skip_lf = false;
+}
+
+fn armKeychainKey() bool {
+    if (keychain_key_ready) return true;
+    if (!pass_capture_ready) return false;
+    kdf.pbkdf2_hmac_sha256(pass_capture[0..pass_capture_len], keychain_aad, keychain_kdf_iters, &keychain_key);
+    keychain_key_ready = true;
+    wipePassCapture();
+    return true;
+}
+
+fn packKeychain(plain_rows: []const u8, out: *[keychain_blob_len]u8) bool {
+    if (!keychain_key_ready or plain_rows.len > keychain_plain_len) return false;
+    var plain: [file_max]u8 = @splat(0);
+    defer wipeBytes(plain[0..]);
+    std.mem.writeInt(u32, plain[0..4], @intCast(plain_rows.len), .little);
+    @memcpy(plain[4 .. 4 + plain_rows.len], plain_rows);
+    var nonce: [aead.nonce_len]u8 = undefined;
+    csprng.random_bytes(&nonce);
+    var tag: [aead.tag_len]u8 = undefined;
+    var cipher: [file_max]u8 = undefined;
+    aead.seal(&cipher, &tag, &plain, keychain_aad, &nonce, &keychain_key);
+    @memcpy(out[0..8], keychain_magic);
+    @memcpy(out[8..20], &nonce);
+    @memcpy(out[20..36], &tag);
+    @memcpy(out[36..], &cipher);
+    return true;
+}
+
+fn openKeychain(blob: []const u8, out: *[file_max]u8) ?usize {
+    if (!keychain_key_ready or blob.len != keychain_blob_len) return null;
+    if (!std.mem.eql(u8, blob[0..8], keychain_magic)) return null;
+    const nonce: *const [aead.nonce_len]u8 = blob[8..20];
+    const tag: *const [aead.tag_len]u8 = blob[20..36];
+    if (!aead.open(out, blob[36..], tag, keychain_aad, nonce, &keychain_key)) return null;
+    const len = std.mem.readInt(u32, out[0..4], .little);
+    if (len > keychain_plain_len) return null;
+    for (out[4 + len ..]) |b| if (b != 0) return null;
+    std.mem.copyForwards(u8, out[0..len], out[4 .. 4 + len]);
+    wipeBytes(out[len .. 4 + len]);
+    return len;
+}
+
+const SealedReadFn = *const fn ([]const u8, []u8) ?usize;
+const SealedWriteFn = *const fn ([]const u8, []const u8) bool;
+const SealedRenameFn = *const fn ([]const u8, []const u8) bool;
+var test_sealed_available: ?bool = null;
+var test_sealed_read: ?SealedReadFn = null;
+var test_sealed_write: ?SealedWriteFn = null;
+var test_sealed_rename: ?SealedRenameFn = null;
+
+fn sealed_available() bool {
+    if (@import("builtin").is_test and test_sealed_available != null) return test_sealed_available.?;
+    return vlfs_disk.sealState() == .unsealed;
+}
+
+fn sealed_read(path: []const u8, out: []u8) ?usize {
+    if (@import("builtin").is_test and test_sealed_read != null) return test_sealed_read.?(path, out);
+    if (!sealed_available()) return null;
+    const found = vlfs_disk.lookup(path) catch return null;
+    if (found.kind == vlfs_format.kind_dir) return null;
+    const st = vlfs_disk.statInode(found.inode) catch return null;
+    if (st.size > out.len) return null;
+    var off: u64 = 0;
+    var total: usize = 0;
+    while (off < st.size) {
+        const n = vlfs_disk.read(found.inode, off, out[total..]) catch return null;
+        if (n == 0) return null;
+        off += n;
+        total += n;
+    }
+    return total;
+}
+
+fn sealed_write(path: []const u8, bytes: []const u8) bool {
+    if (@import("builtin").is_test and test_sealed_write != null) return test_sealed_write.?(path, bytes);
+    if (!sealed_available()) return false;
+    vlfs_disk.writeWhole(path, bytes) catch return false;
+    return true;
+}
+
+fn sealed_rename(from: []const u8, to: []const u8) bool {
+    if (@import("builtin").is_test and test_sealed_rename != null) return test_sealed_rename.?(from, to);
+    if (!sealed_available()) return false;
+    vlfs_disk.rename(from, to, true) catch return false;
+    return true;
+}
+
+/// Load the sealed rows after a successful `/disk` unseal. This is additive
+/// to the already-loaded boot rows and silent when no keychain exists; the
+/// mount state itself decides whether the file is even consulted.
+pub fn init_from_sealed_disk() bool {
+    ensure_init();
+    if (!sealed_available()) return false;
+    if (!armKeychainKey()) return false;
+    const n = sealed_read(sealed_filename, &keychain_scratch) orelse return false;
+    defer wipeBytes(keychain_scratch[0..]);
+    const len = openKeychain(keychain_scratch[0..n], &scratch) orelse return false;
+    defer wipeBytes(scratch[0..]);
+    _ = parseHome(scratch[0..len], .sealed, false);
+    return true;
+}
+
+fn sealed_file_exact(bytes: []const u8) bool {
+    var probe: [keychain_blob_len]u8 = undefined;
+    defer wipeBytes(probe[0..]);
+    const n = sealed_read(sealed_filename, &probe) orelse return false;
+    return n == bytes.len and std.mem.eql(u8, probe[0..n], bytes);
+}
+
+/// Publish the sealed-class slice inside the encrypted volume. Staging is a
+/// sibling name on the same volume and replacement is VLFS's journaled rename;
+/// the plaintext share is not touched in either success or failure.
+pub fn save_to_sealed() SaveResult {
+    ensure_init();
+    if (!sealed_available() or !keychain_key_ready) return .unpublished;
+    var buf: [file_max]u8 = undefined;
+    const len = serializeSealed(&buf);
+    defer wipeBytes(buf[0..len]);
+    if (len == 0 or len > keychain_plain_len) return .unpublished;
+    var blob: [keychain_blob_len]u8 = undefined;
+    defer wipeBytes(blob[0..]);
+    if (!packKeychain(buf[0..len], &blob)) return .unpublished;
+    if (!sealed_write(sealed_staging_filename, blob[0..])) return .unpublished;
+    if (!sealed_rename(sealed_staging_filename, sealed_filename)) return .unpublished;
+    return if (sealed_file_exact(blob[0..])) .published else .uncertain;
 }
 
 /// Serialize the store back to `SECRETS.TXT` on the share. There is no
@@ -994,7 +1255,7 @@ pub const ask_refused: u64 = 4;
 pub const max_pending_asks: usize = 4;
 /// The widest line an `ask`/`set` op accepts: 32-key + 10-uid + 64-value +
 /// 64-apps + 3 tabs, rounded.
-pub const ask_line_max: usize = max_key_len + 10 + max_val_len + max_apps_len + 4;
+pub const ask_line_max: usize = max_key_len + 10 + max_val_len + max_apps_len + max_class_len + 6;
 /// The widest LIST marshal: id + pid + uid + image + key + mode + apps + tabs.
 pub const ask_meta_max: usize = 10 + 10 + 10 + process.name_max + max_key_len + 8 + max_apps_len + 6;
 
@@ -1037,9 +1298,12 @@ var next_ask_id: u32 = 1;
 /// the landed-write path without a fake device.
 var test_persist: ?bool = null;
 
-fn persist() SaveResult {
+fn persist(class: StorageClass) SaveResult {
     if (@import("builtin").is_test and test_persist != null) return if (test_persist.?) .published else .unpublished;
-    return save_to_share();
+    return switch (class) {
+        .boot => save_to_share(),
+        .sealed => save_to_sealed(),
+    };
 }
 
 /// A dead asker's row frees regardless of state: a pending ask can never
@@ -1097,6 +1361,7 @@ fn stage_ask(pid: usize, image: []const u8, f: Fields, kind: AskKind, expected_g
         a.entry.val_len = @intCast(f.val.len);
         @memcpy(a.entry.apps[0..f.apps.len], f.apps);
         a.entry.apps_len = @intCast(f.apps.len);
+        a.entry.class = f.class;
         @memcpy(a.target_apps[0..target_apps.len], target_apps);
         a.target_apps_len = @intCast(target_apps.len);
         return .{ .id = a.id };
@@ -1134,7 +1399,10 @@ pub fn rotate_ask(pid: usize, uid: u32, image: []const u8, expected_generation: 
     const current = find_entry(f.uid, f.key) orelse return .{ .err = .enoent };
     if (!visible(current, .{ .uid = uid, .image = image })) return .{ .err = .enoent };
     if (current.generation != expected_generation) return .{ .err = .eagain };
-    return stage_ask(pid, image, f, .rotate, expected_generation, current.apps[0..current.apps_len]);
+    if (f.has_class and f.class != current.class) return .{ .err = .invalid };
+    var ef = f;
+    ef.class = current.class;
+    return stage_ask(pid, image, ef, .rotate, expected_generation, current.apps[0..current.apps_len]);
 }
 
 const NameFields = struct { uid: u32, key: []const u8 };
@@ -1163,7 +1431,7 @@ pub fn revoke_ask(pid: usize, uid: u32, image: []const u8, expected_generation: 
     const current = find_entry(f.uid, f.key) orelse return .{ .err = .enoent };
     if (!visible(current, .{ .uid = uid, .image = image })) return .{ .err = .enoent };
     if (current.generation != expected_generation) return .{ .err = .eagain };
-    const ef: Fields = .{ .uid = f.uid, .key = f.key, .val = "", .apps = "" };
+    const ef: Fields = .{ .uid = f.uid, .key = f.key, .val = "", .apps = "", .class = current.class, .has_class = true };
     return stage_ask(pid, image, ef, .revoke, expected_generation, current.apps[0..current.apps_len]);
 }
 
@@ -1275,6 +1543,11 @@ pub fn commit(id: u32, caller_image: []const u8) CommitResult {
     const e = &a.entry;
     const key = e.key[0..e.key_len];
     const existing = find_entry(e.uid, key);
+    var persist_class = e.class;
+    if (existing) |target| {
+        if (a.kind == .write and target.class != e.class) return .einval;
+        persist_class = target.class;
+    }
 
     const was_applied = a.mutation_applied;
     if (!was_applied and a.kind != .write) {
@@ -1296,7 +1569,7 @@ pub fn commit(id: u32, caller_image: []const u8) CommitResult {
     if (!was_applied) {
         snapshot_store();
         switch (a.kind) {
-            .write => switch (set_internal(e.uid, key, e.val[0..e.val_len], e.apps[0..e.apps_len])) {
+            .write => switch (set_internal_class(e.uid, key, e.val[0..e.val_len], e.apps[0..e.apps_len], e.class)) {
                 .ok => {},
                 .table_full => {
                     clear_rollback();
@@ -1329,7 +1602,7 @@ pub fn commit(id: u32, caller_image: []const u8) CommitResult {
         a.mutation_applied = true;
     }
     a.state = .committed;
-    switch (persist()) {
+    switch (persist(persist_class)) {
         .published => {},
         .unpublished => {
             if (!was_applied) {
@@ -1397,9 +1670,12 @@ pub fn set_direct(caller_image: []const u8, line: []const u8) CommitResult {
     ensure_init();
     const f = parseWriteFields(line) orelse return .einval;
     const existing = find_entry(f.uid, f.key);
+    if (existing) |target| {
+        if (target.class != f.class) return .einval;
+    }
     if (names_caller(effective_binding(f.apps, existing), caller_image)) return .eacces;
     snapshot_store();
-    switch (set_internal(f.uid, f.key, f.val, f.apps)) {
+    switch (set_internal_class(f.uid, f.key, f.val, f.apps, f.class)) {
         .ok => {},
         .table_full, .generation_exhausted => {
             clear_rollback();
@@ -1410,7 +1686,7 @@ pub fn set_direct(caller_image: []const u8, line: []const u8) CommitResult {
             return .einval;
         },
     }
-    switch (persist()) {
+    switch (persist(f.class)) {
         .published => {},
         .unpublished => {
             rollback_store();
@@ -2472,4 +2748,74 @@ test "secret: a divergent store image waits behind an unresolved replacement" {
     try std.testing.expectEqual(@as(usize, 0), pending_publication_len);
     try std.testing.expect(std.mem.indexOf(u8, PublicationMock.live[0..PublicationMock.live_len], "first\t1000\toriginal") != null);
     try std.testing.expect(std.mem.indexOf(u8, PublicationMock.live[0..PublicationMock.live_len], "second\t1000\tlater") != null);
+}
+
+test "secret: sealed write grammar stays out of the plaintext serialization" {
+    init();
+    test_persist = true;
+    defer test_persist = null;
+    const seat = "/host/GOTABWM.ELF";
+
+    try std.testing.expectEqual(CommitResult.ok, set_direct(seat, "sealed-test\t1000\tsealed-value\t\t\tsealed"));
+    const row = find_entry(process.uid_user, "sealed-test").?;
+    try std.testing.expectEqual(StorageClass.sealed, row.class);
+
+    var bootbuf: [file_max]u8 = undefined;
+    const bn = serialize(&bootbuf);
+    try std.testing.expect(std.mem.indexOf(u8, bootbuf[0..bn], "sealed-test") == null);
+    var sealbuf: [file_max]u8 = undefined;
+    const sn = serializeSealed(&sealbuf);
+    try std.testing.expect(std.mem.indexOf(u8, sealbuf[0..sn], "sealed-test\t1000\tsealed-value") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sealbuf[0..sn], "\tsealed\n") != null);
+
+    // A live row cannot be silently rehomed; an omitted class means boot and
+    // therefore mismatches the sealed row it names.
+    try std.testing.expectEqual(CommitResult.einval, set_direct(seat, "sealed-test\t1000\tother"));
+}
+
+test "secret: keychain and plaintext homes reject cross-class rows" {
+    init();
+    try std.testing.expectEqual(LoadResult.ok, parse("#v1\nboot-row\t1000\tboot-value\nplain-sealed\t1000\tno\t\t1\tsealed\n"));
+    try std.testing.expect(find_entry(process.uid_user, "boot-row") != null);
+    try std.testing.expect(find_entry(process.uid_user, "plain-sealed") == null);
+
+    try std.testing.expectEqual(LoadResult.ok, parseHome("#v1\nsealed-row\t1000\tsealed-value\t\t1\tsealed\nboot-in-keychain\t1000\tno\n", .sealed, false));
+    const row = find_entry(process.uid_user, "sealed-row").?;
+    try std.testing.expectEqual(StorageClass.sealed, row.class);
+    try std.testing.expect(find_entry(process.uid_user, "boot-in-keychain") == null);
+}
+
+test "secret: keychain blob hides rows and rejects tampering" {
+    init();
+    keychain_key = @splat(0x5a);
+    keychain_key_ready = true;
+    defer {
+        wipeBytes(&keychain_key);
+        keychain_key_ready = false;
+    }
+    const rows = "#v1\nhide-me\t1000\ttamper-evident-value\t\t1\tsealed\n";
+    var blob: [keychain_blob_len]u8 = undefined;
+    try std.testing.expect(packKeychain(rows, &blob));
+    try std.testing.expect(std.mem.indexOf(u8, &blob, "hide-me") == null);
+    try std.testing.expect(std.mem.indexOf(u8, &blob, "tamper-evident-value") == null);
+
+    var plain: [file_max]u8 = undefined;
+    const n = openKeychain(&blob, &plain).?;
+    try std.testing.expectEqualStrings(rows, plain[0..n]);
+
+    blob[keychain_blob_len - 1] ^= 1;
+    try std.testing.expect(openKeychain(&blob, &plain) == null);
+}
+
+test "secret: cross-home duplicate fails closed instead of preferring plaintext" {
+    init();
+    try std.testing.expectEqual(LoadResult.ok, parse("#v1\ntwin\t1000\tplaintext\n"));
+    const reader: Reader = .{ .uid = process.uid_user };
+    try std.testing.expectEqual(@as(usize, 1), count_for(reader));
+
+    try std.testing.expectEqual(LoadResult.ok, parseHome("#v1\ntwin\t1000\tsealed\t\t1\tsealed\n", .sealed, false));
+    const row = find_entry(process.uid_user, "twin").?;
+    try std.testing.expect(row.conflicted);
+    try std.testing.expectEqual(StorageClass.boot, row.class);
+    try std.testing.expectEqual(@as(usize, 0), count_for(reader));
 }
