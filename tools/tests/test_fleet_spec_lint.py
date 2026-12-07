@@ -641,6 +641,48 @@ vgate_run 01 -- --timeout 1
         self.assertIn("STALE", result.stdout + result.stderr)
         self.assertIn("missing-spec", result.stdout + result.stderr)
 
+    def test_refresh_baseline_repins_moved_opacity_and_refuses_widening(self):
+        def spec(*bodies):
+            hooks = "".join("vgate_setup_python <<'PY'\n%s\nPY\n" % body for body in bodies)
+            return "vgate_name probe\n%svgate_run 01 -- --timeout 1\n" % hooks
+
+        with tempfile.TemporaryDirectory() as tempdir:
+            root = Path(tempdir)
+            specs = root / "specs"
+            specs.mkdir()
+            probe = specs / "probe.spec"
+            baseline = root / "baseline.tsv"
+            probe.write_text(spec("print('one')"), encoding="utf-8")
+            printed = self.cli("--spec-dir", specs, "--print-baseline").stdout
+            baseline.write_text(re.sub(r"\tpre-M226d[^\t]*\t", "\tkeep this reason\t", printed),
+                                encoding="utf-8")
+            self.cli("--spec-dir", specs, "--baseline", baseline)
+
+            probe.write_text(spec("print('two')"), encoding="utf-8")
+            self.cli("--spec-dir", specs, "--baseline", baseline, expected=1)
+            result = self.cli("--spec-dir", specs, "--baseline", baseline, "--refresh-baseline")
+            self.assertIn("0 kept, 1 re-pinned, 0 added, 0 dropped", result.stdout)
+            self.assertIn("\tkeep this reason\t", baseline.read_text(encoding="utf-8"))
+            self.cli("--spec-dir", specs, "--baseline", baseline)
+
+            probe.write_text(spec("print('two')", "print('three')"), encoding="utf-8")
+            before = baseline.read_text(encoding="utf-8")
+            result = self.cli("--spec-dir", specs, "--baseline", baseline,
+                              "--refresh-baseline", expected=1)
+            self.assertIn("REFUSED probe opaque-python-execution", result.stdout)
+            self.assertEqual(before, baseline.read_text(encoding="utf-8"))
+            self.cli("--spec-dir", specs, "--baseline", baseline, "--refresh-baseline",
+                     "--reason", "bad\treason", expected=2)
+            result = self.cli("--spec-dir", specs, "--baseline", baseline,
+                              "--refresh-baseline", "--reason", "new leg needs host bytes")
+            self.assertIn("1 added", result.stdout)
+            self.cli("--spec-dir", specs, "--baseline", baseline)
+
+            result = self.cli("--spec-dir", FAIL_SPECS, "--baseline", baseline,
+                              "--refresh-baseline", "--reason", "anything", expected=1)
+            self.assertIn("REFUSED unleased-console unleased-console-tcp", result.stdout)
+            self.assertIn("lease it with vgate_lease", result.stdout)
+
     def test_go_fetch_shape_remains_canonical_and_exact(self):
         findings = self.findings_for_text("""vgate_name go-fetch-shape
 vgate_lease 46150

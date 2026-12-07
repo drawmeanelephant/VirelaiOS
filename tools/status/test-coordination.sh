@@ -142,6 +142,16 @@ jq -s '.' \
     > "$TMP/fixture.json"
 run_case "generated site aggregate overlap across branches is exempt" 0
 
+# --- case 5b4: the spec-lint baseline is exempt too -> PASS -----------------
+# Every spec edit moves opaque fingerprints, so every spec card re-pins the
+# baseline with `spec-lint.py --refresh-baseline`; it must not false-conflict.
+
+jq -s '.' \
+    <(claim_json 517 "agent/a/one" "2026-09-02T00:00:00Z" "tools/gate/spec-lint-baseline.tsv, tools/gate/specs/a.spec") \
+    <(claim_json 518 "agent/b/two" "2026-09-02T00:00:00Z" "tools/gate/spec-lint-baseline.tsv, tools/gate/specs/b.spec") \
+    > "$TMP/fixture.json"
+run_case "spec-lint baseline overlap across branches is exempt" 0
+
 # --- case 5c: the exemption does not mask a real overlap -> FAIL ------------
 
 jq -s '.' \
