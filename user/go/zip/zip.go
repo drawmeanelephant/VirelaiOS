@@ -223,80 +223,144 @@ func truncatedPrefix(raw []byte) bool {
 	}
 }
 
-// consistentEOCD validates an EOCD candidate's central-directory shape in
-// the bytes before it. It is classification-only and never opens the archive.
-func consistentEOCD(raw []byte, at int) bool {
-	if at < 0 || at+eocdSize > len(raw) {
+// centralShape validates exactly n central records occupying [start,end).
+func centralShape(raw []byte, start, end uint64, n uint64) bool {
+	if start > end || end > uint64(len(raw)) {
 		return false
 	}
-	e := raw[at:]
-	end := at + eocdSize + int(u16(e[20:]))
-	if end > len(raw) {
+	span := end - start
+	if n > span/cenSize {
 		return false
 	}
-	cdSize, cdOff := u32(e[12:]), u32(e[16:])
-	cdEnd := uint64(cdOff) + uint64(cdSize)
-	if cdEnd != uint64(at) && !zip64SpanAtEnd(raw, cdEnd, at) {
-		return false
-	}
-	n := int(u16(e[8:]))
-	if n == 0xffff || cdSize < uint32(n)*cenSize {
-		return false
-	}
-	pos := int(cdOff)
-	for i := 0; i < n; i++ {
-		if pos+cenSize > at || u32(raw[pos:]) != 0x02014b50 {
+	pos := start
+	for i := uint64(0); i < n; i++ {
+		if end-pos < cenSize || u32(raw[int(pos):]) != 0x02014b50 {
 			return false
 		}
-		h := raw[pos:]
-		pos += cenSize + int(u16(h[28:])) + int(u16(h[30:])) + int(u16(h[32:]))
+		h := raw[int(pos):]
+		rec := uint64(cenSize + int(u16(h[28:])) + int(u16(h[30:])) + int(u16(h[32:])))
+		if end-pos < rec {
+			return false
+		}
+		pos += rec
 	}
-	return pos == int(cdEnd)
+	return pos == end
 }
 
-func zip64RecordAt(raw []byte, off uint64, limit int) bool {
-	if off > uint64(limit) || uint64(limit)-off < 56 {
-		return false
+// zip64Record validates a minimum-or-larger ZIP64 EOCD record whose bytes
+// must fit inside [off,limit). It returns the complete record length.
+func zip64Record(raw []byte, off, limit uint64) (uint64, bool) {
+	if off > limit || limit > uint64(len(raw)) || limit-off < 56 {
+		return 0, false
 	}
 	h := raw[int(off):]
 	if u32(h) != 0x06064b50 {
-		return false
+		return 0, false
 	}
 	size := u64(h[4:])
-	if size < 44 {
-		return false
+	if size < 44 || size > ^uint64(0)-12 {
+		return 0, false
 	}
-	avail := uint64(limit) - off - 56
-	return size-44 <= avail
+	total := size + 12
+	if total > limit-off {
+		return 0, false
+	}
+	return total, true
 }
 
-// zip64Shape recognizes complete minimum-size ZIP64 structures in their
-// structural positions independently of the classical central fields.
-func zip64ShapeAt(raw []byte, limit int) bool {
-	loc := limit - 20
-	if loc >= 0 && u32(raw[loc:]) == 0x07064b50 {
-		if zip64RecordAt(raw, u64(raw[loc+8:]), loc) {
-			return true
+type zip64Info struct {
+	off, cdOff, cdSize, count uint64
+}
+
+// zip64BeforeEOCD recognizes only a coherent extension chain immediately
+// before a classical EOCD candidate: record bytes, coherent record length,
+// and (for the normal layout) a locator pointing back at the record.
+func zip64BeforeEOCD(raw []byte, at int) (zip64Info, bool) {
+	var z zip64Info
+	if at >= 20 && u32(raw[at-20:]) == 0x07064b50 {
+		loc := at - 20
+		off := u64(raw[loc+8:])
+		total, ok := zip64Record(raw, off, uint64(loc))
+		if ok && off+total == uint64(loc) {
+			h := raw[int(off):]
+			z = zip64Info{off: off, cdOff: u64(h[48:]), cdSize: u64(h[40:]), count: u64(h[32:])}
+			return z, true
 		}
 	}
-	if limit < 56 {
-		return false
+	// A complete minimum record directly before the classical EOCD is still
+	// a present ZIP64 structure, even without its locator.
+	if at >= 56 {
+		off := uint64(at - 56)
+		total, ok := zip64Record(raw, off, uint64(at))
+		if ok && total == 56 {
+			h := raw[int(off):]
+			z = zip64Info{off: off, cdOff: u64(h[48:]), cdSize: u64(h[40:]), count: u64(h[32:])}
+			return z, true
+		}
 	}
-	return zip64RecordAt(raw, uint64(limit-56), limit)
+	return z, false
 }
 
-func zip64SpanAtEnd(raw []byte, start uint64, end int) bool {
-	if start > uint64(end) {
-		return false
+// analyzeEOCD proves or disproves an EOCD candidate by the structural
+// relationship between its central directory and any ZIP64 extension chain.
+func analyzeEOCD(raw []byte, at int) (valid bool, zip64 bool) {
+	if at < 0 || at+eocdSize > len(raw) {
+		return false, false
 	}
-	span := uint64(end) - start
-	if span == 56 {
-		return zip64RecordAt(raw, start, end)
+	e := raw[at:]
+	if at+eocdSize+int(u16(e[20:])) > len(raw) {
+		return false, false
 	}
-	if span != 76 || end < 20 || u32(raw[end-20:]) != 0x07064b50 {
-		return false
+	if z, ok := zip64BeforeEOCD(raw, at); ok {
+		if z.cdOff > z.off || z.off-z.cdOff != z.cdSize {
+			return false, false
+		}
+		if !centralShape(raw, z.cdOff, z.off, z.count) {
+			return false, false
+		}
+		return true, true
 	}
-	return zip64RecordAt(raw, start, end-20) && u64(raw[end-12:]) == start
+	cdSize, cdOff := u32(e[12:]), u32(e[16:])
+	cdEnd := uint64(cdOff) + uint64(cdSize)
+	if cdEnd != uint64(at) {
+		return false, false
+	}
+	n := uint64(u16(e[8:]))
+	if n == 0xffff || !centralShape(raw, uint64(cdOff), cdEnd, n) {
+		return false, false
+	}
+	return true, false
+}
+
+// rejectedEOCD scans candidates only to classify rejected input. Acceptance
+// remains fixed at the final EOCD; no candidate here opens an archive.
+func rejectedEOCD(raw []byte) (string, bool) {
+	incomplete := false
+	for i := len(raw) - 4; i >= 0; i-- {
+		if u32(raw[i:]) != 0x06054b50 {
+			continue
+		}
+		if i+eocdSize > len(raw) {
+			incomplete = true
+			continue
+		}
+		valid, z64 := analyzeEOCD(raw, i)
+		if !valid {
+			continue
+		}
+		if z64 {
+			return RefuseZip64, true
+		}
+		end := i + eocdSize + int(u16(raw[i+20:]))
+		if end == len(raw) && u16(raw[i+20:]) != 0 {
+			return RefuseUnsupportedFeature, true
+		}
+		return RefuseTrailingData, true
+	}
+	if incomplete || truncatedPrefix(raw) {
+		return RefuseTruncated, true
+	}
+	return RefuseMalformed, true
 }
 
 func parseCentral(raw []byte) (*Archive, string) {
@@ -308,36 +372,11 @@ func parseCentral(raw []byte) (*Archive, string) {
 	}
 	eocd := raw[len(raw)-eocdSize:]
 	if u32(eocd) != 0x06054b50 {
-		// A scan is only a shape check for the trailing-data/truncated
-		// vocabulary, never archive recovery. A complete earlier EOCD means
-		// trailing data; an incomplete final EOCD prefix means truncation.
-		incomplete := false
-		for i := len(raw) - 4; i >= 0; i-- {
-			if u32(raw[i:]) != 0x06054b50 {
-				continue
-			}
-			if i+eocdSize > len(raw) {
-				incomplete = true
-				continue
-			}
-			if !consistentEOCD(raw, i) {
-				continue
-			}
-			if zip64ShapeAt(raw, i) {
-				return nil, RefuseZip64
-			}
-			end := i + eocdSize + int(u16(raw[i+20:]))
-			if end == len(raw) && u16(raw[i+20:]) != 0 {
-				return nil, RefuseUnsupportedFeature
-			}
-			return nil, RefuseTrailingData
-		}
-		if incomplete || truncatedPrefix(raw) {
-			return nil, RefuseTruncated
-		}
-		return nil, RefuseMalformed
+		r, _ := rejectedEOCD(raw)
+		return nil, r
 	}
-	if zip64ShapeAt(raw, len(raw)-eocdSize) {
+	valid, z64candidate := analyzeEOCD(raw, len(raw)-eocdSize)
+	if valid && z64candidate {
 		return nil, RefuseZip64
 	}
 	cdSize, cdOff := u32(eocd[12:]), u32(eocd[16:])
@@ -357,6 +396,10 @@ func parseCentral(raw []byte) (*Archive, string) {
 	}
 	if int(n1) > MaxEntries {
 		return nil, RefuseTooManyEntries
+	}
+	if !valid {
+		r, _ := rejectedEOCD(raw)
+		return nil, r
 	}
 	end := cdEnd
 	if end > uint64(len(raw)-eocdSize) {

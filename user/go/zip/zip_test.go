@@ -319,6 +319,83 @@ func TestTruncatedPrefixesNameTruncated(t *testing.T) {
 	}
 }
 
+func insertCentralBytes(t *testing.T, good, data []byte, comment bool) []byte {
+	t.Helper()
+	cd := int(binary.LittleEndian.Uint32(good[len(good)-6:]))
+	nlen := int(binary.LittleEndian.Uint16(good[cd+28:]))
+	at := cd + cenSize + nlen
+	if !comment {
+		xlen := int(binary.LittleEndian.Uint16(good[cd+30:]))
+		at += xlen
+		binary.LittleEndian.PutUint16(good[cd+30:], uint16(xlen+len(data)))
+	} else {
+		clen := int(binary.LittleEndian.Uint16(good[cd+32:]))
+		at += clen
+		binary.LittleEndian.PutUint16(good[cd+32:], uint16(clen+len(data)))
+	}
+	out := append([]byte(nil), good[:at]...)
+	out = append(out, data...)
+	out = append(out, good[at:]...)
+	cdsize := binary.LittleEndian.Uint32(out[len(out)-10:])
+	binary.LittleEndian.PutUint32(out[len(out)-10:], cdsize+uint32(len(data)))
+	return out
+}
+
+func extendZip64Record(t *testing.T, blob []byte, size uint64) []byte {
+	t.Helper()
+	cdEnd := int(binary.LittleEndian.Uint32(blob[len(blob)-6:]) + binary.LittleEndian.Uint32(blob[len(blob)-10:]))
+	old := int(binary.LittleEndian.Uint64(blob[cdEnd+4:])) + 12
+	add := int(size) + 12 - old
+	out := append([]byte(nil), blob[:cdEnd+old]...)
+	out = append(out, make([]byte, add)...)
+	out = append(out, blob[cdEnd+old:]...)
+	binary.LittleEndian.PutUint64(out[cdEnd+4:], size)
+	return out
+}
+
+func TestRound6StructuralProbes(t *testing.T) {
+	good := mustBuild(t, []Input{{Name: "A.TXT", Data: []byte("aye")}})
+	z64sigPayload := append([]byte{0x50, 0x4b, 0x06, 0x06}, make([]byte, 52)...)
+	extra := append([]byte{0x99, 0x99, 56, 0}, z64sigPayload...)
+	if _, r := Parse(insertCentralBytes(t, append([]byte(nil), good...), extra, false)); r != "" {
+		t.Fatalf("central extra zip64-shaped payload refusal %q", r)
+	}
+	commentBytes := append([]byte{0x50, 0x4b, 0x07, 0x06}, make([]byte, 16)...)
+	if _, r := Parse(insertCentralBytes(t, append([]byte(nil), good...), commentBytes, true)); r == RefuseZip64 {
+		t.Fatal("central comment misclassified as zip64 locator")
+	}
+
+	empty := append([]byte{0x50, 0x4b, 0x05, 0x06}, make([]byte, 18)...)
+	for n := 1; n <= len(empty); n++ {
+		blob := append(append([]byte(nil), good...), empty[:n]...)
+		if _, r := Parse(blob); r != RefuseTrailingData {
+			t.Fatalf("empty EOCD trailing prefix %d refusal %q", n, r)
+		}
+	}
+	z64 := makeZip64Layout(t)
+	for n := 1; n <= len(empty); n++ {
+		blob := append(append([]byte(nil), z64...), empty[:n]...)
+		if _, r := Parse(blob); r != RefuseZip64 {
+			t.Fatalf("zip64 empty EOCD trailing prefix %d refusal %q", n, r)
+		}
+	}
+
+	for _, size := range []uint64{45, 56} {
+		variant := extendZip64Record(t, append([]byte(nil), z64...), size)
+		for _, suffix := range [][]byte{nil, {0}} {
+			probe := append(append([]byte(nil), variant...), suffix...)
+			if _, r := Parse(probe); r != RefuseZip64 {
+				t.Fatalf("zip64 record size %d suffix %d refusal %q", size, len(suffix), r)
+			}
+		}
+	}
+	corrupt := append([]byte(nil), z64...)
+	binary.LittleEndian.PutUint32(corrupt[len(corrupt)-6:], 0)
+	if _, r := Parse(append(append([]byte(nil), corrupt...), 0)); r != RefuseZip64 {
+		t.Fatalf("corrupt classical zip64 trailing refusal %q", r)
+	}
+}
+
 func TestRound5StructuralProbes(t *testing.T) {
 	good := mustBuild(t, []Input{{Name: "A.TXT", Data: []byte("aye")}})
 	// Hostile locator offset arithmetic must not wrap into a panic.
