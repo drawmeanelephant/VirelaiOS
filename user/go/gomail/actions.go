@@ -51,23 +51,37 @@ func (c *imapClient) capabilities() (map[string]bool, error) {
 // Mutation verbs use the UID command forms so a renumbering between SELECT
 // and the action cannot retarget the wire operation.
 func (c *imapClient) uidForSeq(seq int) (int, error) {
-	rows, err := c.fetchItems(itoa(int64(seq)), "UID")
+	rows, err := c.commandOK("fetch", "FETCH "+itoa(int64(seq))+" (UID)")
 	if err != nil {
 		return 0, err
 	}
+	uid := 0
+	proven := false
 	for _, r := range rows {
 		toks, _ := r.([]form)
-		got, pairs, ok := fetchPairs(toks)
-		if !ok || got != seq {
+		seqN, seqOK, itemList, shapeOK := fetchRowShape(toks)
+		if !shapeOK || !seqOK || seqN != seq {
 			continue
 		}
-		s, ok := formStr(pairs["UID"])
-		if !ok {
-			continue // interleaved flags noise for this seq — the real row may follow
+		// The resolved UID targets mutation commands: it must be exactly
+		// one consistent canonical atom in the lossless stream. Missing
+		// means an interleaved flags update — the real row may follow —
+		// but malformed or contradictory identity evidence never yields
+		// a partial answer, and two rows disagreeing fail closed.
+		u, state := uidEvidence(decodeItems(itemList))
+		if state == uidMissing {
+			continue
 		}
-		if uid, ok := parseUint(s); ok && uid > 0 {
-			return int(uid), nil
+		if state != uidProven {
+			return 0, protoErr("imap uid evidence malformed for ", itoa(int64(seq)))
 		}
+		if proven && uid != u {
+			return 0, protoErr("imap contradictory uid for ", itoa(int64(seq)))
+		}
+		uid, proven = u, true
+	}
+	if proven {
+		return uid, nil
 	}
 	return 0, protoErr("imap no uid for ", itoa(int64(seq)))
 }

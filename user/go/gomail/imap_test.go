@@ -953,3 +953,139 @@ func TestSectionLosslessPolicyProbes(t *testing.T) {
 		t.Fatalf("uid noise-skip data=%q err=%v", data, err)
 	}
 }
+
+func TestIdentityBoundaryProbes(t *testing.T) {
+	content := "content" // 7 bytes
+	end := "a1 OK Fetch completed\r\n"
+	uidRow := func(items string) string { return "* 2 FETCH (UID 101 " + items + ")\r\n" }
+
+	refuseUID := func(name, wire string) {
+		c, _ := newScriptedIMAP(wire)
+		if data, err := c.sectionUID(101, "1", true); err == nil {
+			t.Fatalf("%s: uid accepted %q", name, data)
+		}
+	}
+	refuseSeq := func(name, wire string) {
+		c, _ := newScriptedIMAP(wire)
+		if data, err := c.section(1, "1", true); err == nil {
+			t.Fatalf("%s: seq accepted %q", name, data)
+		}
+	}
+
+	// Finding 2 — unproven rows feed the poison and exact-presence record
+	// even though they never answer: in-row contradictory exact duplicates
+	// in an unproven row poison a response whose proven row is clean.
+	refuseUID("unproven-contradiction-poisons",
+		"* 2 FETCH (BODY[1] {7}\r\naaaaaaa BODY[1] {7}\r\nbbbbbbb)\r\n"+uidRow("BODY[1] {7}\r\n"+content)+end)
+	// unproven exact evidence suppresses the fallback in either row order.
+	refuseUID("unproven-exact-then-fallback",
+		"* 2 FETCH (BODY[1] {7}\r\n"+content+")\r\n"+uidRow("BODY[TEXT] {13}\r\nfallback text")+end)
+	refuseUID("fallback-then-unproven-exact",
+		uidRow("BODY[TEXT] {13}\r\nfallback text")+"* 2 FETCH (BODY[1] {7}\r\n"+content+")\r\n"+end)
+	// the seq reader suppresses identically: an exact row for a malformed
+	// sequence identity is unproven evidence, never noise.
+	refuseSeq("seq-unproven-exact-suppresses",
+		"* 01 FETCH (BODY[1] {7}\r\n"+content+")\r\n* 1 FETCH (BODY[TEXT] {13}\r\nfallback text)\r\n"+end)
+
+	// Finding 3 — strict nz-number identity boundaries in both readers.
+	// UID 0 is not a valid identity: the row is unproven, so its partial
+	// exact evidence poisons instead of vanishing as noise.
+	refuseUID("uid-zero-partial-poisons",
+		"* 2 FETCH (UID 0 BODY[1]<0> NIL)\r\n"+uidRow("BODY[TEXT] {13}\r\nfallback text")+end)
+	refuseUID("uid-too-wide-partial-poisons",
+		"* 2 FETCH (UID 4294967296 BODY[1]<0> NIL)\r\n"+uidRow("BODY[TEXT] {13}\r\nfallback text")+end)
+	// leading-zero UIDs never attribute, so their rows never answer.
+	refuseUID("uid-leading-zero", "* 2 FETCH (UID 0101 BODY[1] {7}\r\n"+content+")\r\n"+end)
+	// the seq boundary parallel: non-canonical or out-of-range sequence
+	// numbers are unproven evidence — never answers, never noise.
+	refuseSeq("seq-leading-zero-answer", "* 01 FETCH (BODY[1] {7}\r\n"+content+")\r\n"+end)
+	refuseSeq("seq-too-wide-suppresses",
+		"* 4294967296 FETCH (BODY[1] {7}\r\n"+content+")\r\n* 1 FETCH (BODY[TEXT] {13}\r\nfallback text)\r\n"+end)
+	refuseSeq("seq-zero-suppresses",
+		"* 0 FETCH (BODY[1] {7}\r\n"+content+")\r\n* 1 FETCH (BODY[TEXT] {13}\r\nfallback text)\r\n"+end)
+
+	// Positive controls: agreeing exact evidence across proven+unproven
+	// rows is one answer; the fallback still answers when no exact
+	// evidence exists anywhere.
+	c, _ := newScriptedIMAP("* 2 FETCH (BODY[1] {7}\r\n" + content + ")\r\n" + uidRow("BODY[1] {7}\r\n"+content) + end)
+	if data, err := c.sectionUID(101, "1", true); err != nil || string(data) != content {
+		t.Fatalf("agreeing exact across rows data=%q err=%v", data, err)
+	}
+	c, _ = newScriptedIMAP(uidRow("BODY[TEXT] {13}\r\nfallback text") + end)
+	if data, err := c.sectionUID(101, "1", true); err != nil || string(data) != "fallback text" {
+		t.Fatalf("clean fallback data=%q err=%v", data, err)
+	}
+	// canonical maximal-width identities still attribute correctly.
+	c, _ = newScriptedIMAP("* 1 FETCH (BODY[1] {7}\r\n" + content + ")\r\n" + end)
+	if data, err := c.section(1, "1", true); err != nil || string(data) != content {
+		t.Fatalf("canonical seq data=%q err=%v", data, err)
+	}
+}
+
+func TestIdentityConsumerLosslessProbes(t *testing.T) {
+	end := "a1 OK Fetch completed\r\n"
+	env := "\"Wed\" \"gate hello\" ((\"Alice\" NIL \"alice\" \"fixture.local\")) NIL NIL NIL NIL NIL NIL \"<m1@fixture>\""
+	bs := "(\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" 11 1)"
+
+	// uidForSeq — contradictory duplicate UIDs fail closed in BOTH orders:
+	// the resolution targets mutation commands and may never pick one.
+	for _, wire := range []string{
+		"* 1 FETCH (UID 999 UID 101)\r\n" + end,
+		"* 1 FETCH (UID 101 UID 999)\r\n" + end,
+	} {
+		c, _ := newScriptedIMAP(wire)
+		if uid, err := c.uidForSeq(1); err == nil {
+			t.Fatalf("uidForSeq contradictory accepted %d from %q", uid, wire)
+		}
+	}
+	// quoted and literal numeric UIDs are not protocol atoms.
+	for name, wire := range map[string]string{
+		"quoted":  "* 1 FETCH (UID \"101\")\r\n" + end,
+		"literal": "* 1 FETCH (UID {3}\r\n101)\r\n" + end,
+		"zero":    "* 1 FETCH (UID 0)\r\n" + end,
+		"leading": "* 1 FETCH (UID 0101)\r\n" + end,
+		"wide":    "* 1 FETCH (UID 4294967296)\r\n" + end,
+	} {
+		c, _ := newScriptedIMAP(wire)
+		if uid, err := c.uidForSeq(1); err == nil {
+			t.Fatalf("uidForSeq %s accepted %d", name, uid)
+		}
+	}
+	// positive control: one canonical atom resolves.
+	c, _ := newScriptedIMAP("* 1 FETCH (UID 101)\r\n" + end)
+	if uid, err := c.uidForSeq(1); err != nil || uid != 101 {
+		t.Fatalf("uidForSeq canonical uid=%d err=%v", uid, err)
+	}
+
+	// envelopeForUID — contradictory identity is no proof in either order.
+	for _, wire := range []string{
+		"* 2 FETCH (UID 999 UID 101 ENVELOPE (" + env + "))\r\n" + end,
+		"* 2 FETCH (UID 101 UID 999 ENVELOPE (" + env + "))\r\n" + end,
+	} {
+		c, _ := newScriptedIMAP(wire)
+		if h, err := c.envelopeForUID(101); err == nil {
+			t.Fatalf("envelopeForUID contradictory accepted %+v", h)
+		}
+	}
+	// positive control: clean proof still answers.
+	c, _ = newScriptedIMAP("* 2 FETCH (UID 101 ENVELOPE (" + env + "))\r\n" + end)
+	if h, err := c.envelopeForUID(101); err != nil || h.UID != 101 {
+		t.Fatalf("envelopeForUID canonical h=%+v err=%v", h, err)
+	}
+
+	// structureUID — contradictory identity is no proof in either order.
+	for _, wire := range []string{
+		"* 2 FETCH (UID 999 UID 101 BODYSTRUCTURE " + bs + ")\r\n" + end,
+		"* 2 FETCH (UID 101 UID 999 BODYSTRUCTURE " + bs + ")\r\n" + end,
+	} {
+		c, _ := newScriptedIMAP(wire)
+		if root, err := c.structureUID(101); err == nil {
+			t.Fatalf("structureUID contradictory accepted %v", root)
+		}
+	}
+	// positive control: clean proof still answers.
+	c, _ = newScriptedIMAP("* 2 FETCH (UID 101 BODYSTRUCTURE " + bs + ")\r\n" + end)
+	if root, err := c.structureUID(101); err != nil || root == nil {
+		t.Fatalf("structureUID canonical root=%v err=%v", root, err)
+	}
+}

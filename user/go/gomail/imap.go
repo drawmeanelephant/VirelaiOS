@@ -821,59 +821,6 @@ func (c *imapClient) selectBox(mbox string) (int, error) {
 	return exists, nil
 }
 
-// fetchItems issues FETCH <set> (<items>) and returns each untagged
-// '* <seq> FETCH (<pairs>)' items list keyed by its data-item names.
-func (c *imapClient) fetchItems(set, items string) ([]form, error) {
-	unt, err := c.commandOK("fetch", "FETCH "+set+" ("+items+")")
-	if err != nil {
-		return nil, err
-	}
-	var out []form
-	for _, u := range unt {
-		toks, _ := u.([]form)
-		if len(toks) < 4 {
-			continue
-		}
-		star, _ := formStr(toks[0])
-		verb, _ := formStr(toks[2])
-		if star != "*" || !asciiEqualFold(verb, "FETCH") {
-			continue
-		}
-		out = append(out, toks)
-	}
-	return out, nil
-}
-
-// fetchPairs extracts the (KEY value KEY value) items of a FETCH row. It is
-// total over every legal untagged input: short rows, non-FETCH updates like
-// EXISTS/RECENT/EXPUNGE, and noise are !ok — never a panic — because RFC 3501
-// lets a server interleave them into any command's responses.
-func fetchPairs(toks []form) (seq int, pairs map[string]form, ok bool) {
-	if len(toks) != 4 {
-		return 0, nil, false // short rows are noise; trailing forms are garbage
-	}
-	star, _ := formStr(toks[0])
-	verb, _ := formStr(toks[2])
-	if star != "*" || !asciiEqualFold(verb, "FETCH") {
-		return 0, nil, false
-	}
-	seqs, _ := formStr(toks[1])
-	n, _ := parseUint(seqs)
-	l, isL := formList(toks[3])
-	if n <= 0 || !isL {
-		return 0, nil, false
-	}
-	pairs = map[string]form{}
-	for i := 0; i+1 < len(l); i += 2 {
-		k, ok := formStr(l[i])
-		if !ok {
-			continue
-		}
-		pairs[upperASCII(k)] = l[i+1]
-	}
-	return int(n), pairs, true
-}
-
 // addrEmail renders one address list entry as the mbox@host spelling an
 // envelope recipient or reply target needs.
 func addrEmail(f form) string {
@@ -936,17 +883,16 @@ func headerAddressesOK(h Header) bool {
 	return true
 }
 
-func envelopeFromPairs(seq int, pairs map[string]form) (Header, error) {
-	env, ok := formList(pairs["ENVELOPE"])
+// envelopeDecode builds the header from one ENVELOPE form value and the
+// UID the row's lossless evidence already proved. The uid rides the same
+// wire proof because window mutations must target the displayed message's
+// identity, not the mutable sequence number alone.
+func envelopeDecode(seq int, envForm form, uid int) (Header, error) {
+	env, ok := formList(envForm)
 	if !ok || len(env) < 3 {
 		return Header{}, protoErr("imap envelope malformed", "")
 	}
-	uids, ok := formStr(pairs["UID"])
-	uid, yes := parseUint(uids)
-	if !ok || !yes || uid <= 0 {
-		return Header{}, protoErr("imap envelope uid missing", "")
-	}
-	h := Header{Seq: seq, UID: int(uid), Date: formStrOr(env[0], ""), Subject: formStrOr(env[1], "")}
+	h := Header{Seq: seq, UID: uid, Date: formStrOr(env[0], ""), Subject: formStrOr(env[1], "")}
 	if froms, ok := formList(env[2]); ok && len(froms) > 0 {
 		h.From = addrText(froms[0])
 		h.FromAddr = addrEmail(froms[0])
@@ -976,21 +922,37 @@ func envelopeFromPairs(seq int, pairs map[string]form) (Header, error) {
 // The UID rides the same wire proof because window mutations must target the
 // displayed message's identity, not the mutable sequence number alone.
 func (c *imapClient) envelopes(lo, hi int) ([]Header, error) {
-	rows, err := c.fetchItems(itoa(int64(lo))+":"+itoa(int64(hi)), "UID ENVELOPE")
+	rows, err := c.commandOK("fetch", "FETCH "+itoa(int64(lo))+":"+itoa(int64(hi))+" (UID ENVELOPE)")
 	if err != nil {
 		return nil, err
 	}
 	var out []Header
 	for _, r := range rows {
 		toks, _ := r.([]form)
-		seq, pairs, ok := fetchPairs(toks)
-		if !ok {
+		seqN, seqOK, itemList, shapeOK := fetchRowShape(toks)
+		if !shapeOK || !seqOK {
 			continue
 		}
-		if _, has := pairs["ENVELOPE"]; !has {
+		items := decodeItems(itemList)
+		var envForm form
+		hasEnv := false
+		for _, it := range items {
+			if it.keyAtom && it.key == "ENVELOPE" && it.hasVal && !hasEnv {
+				envForm, hasEnv = it.value, true
+			}
+		}
+		if !hasEnv {
 			continue // interleaved flags/uid-only update — not an envelope row
 		}
-		h, err := envelopeFromPairs(seq, pairs)
+		// The UID in an envelope row is a mutation-targeting identity
+		// proof: it must be exactly one consistent canonical atom. A
+		// contradictory, missing, or malformed UID is never a partial
+		// answer — the row fails closed rather than guess an identity.
+		u, state := uidEvidence(items)
+		if state != uidProven {
+			return nil, protoErr("imap envelope uid missing", "")
+		}
+		h, err := envelopeDecode(seqN, envForm, u)
 		if err != nil {
 			return nil, err
 		}
@@ -1010,50 +972,47 @@ func (c *imapClient) envelopeForUID(uid int) (Header, error) {
 	}
 	for _, r := range unt {
 		toks, _ := r.([]form)
-		seq, pairs, ok := fetchPairs(toks)
-		if !ok {
+		seqN, seqOK, itemList, shapeOK := fetchRowShape(toks)
+		if !shapeOK || !seqOK {
 			continue
 		}
-		uids, ok := formStr(pairs["UID"])
-		u, yes := parseUint(uids)
-		if !ok || !yes || int(u) != uid {
-			continue
+		items := decodeItems(itemList)
+		u, state := uidEvidence(items)
+		if state != uidProven || u != uid {
+			continue // no valid proof — or validly about another message
 		}
-		if _, has := pairs["ENVELOPE"]; !has {
-			continue
-		}
-		h, err := envelopeFromPairs(seq, pairs)
-		if err != nil {
-			return Header{}, err
-		}
-		if h.UID == uid {
-			return h, nil
+		for _, it := range items {
+			if it.keyAtom && it.key == "ENVELOPE" && it.hasVal {
+				return envelopeDecode(seqN, it.value, u)
+			}
 		}
 	}
 	return Header{}, errNoUID{uid}
 }
 
-// structure FETCHes one message's BODYSTRUCTURE into a partInfo tree.
+// structure FETCHes one message's BODYSTRUCTURE into a partInfo tree. The
+// row scan is lossless like every other fetch consumer: strict canonical
+// sequence attribution, atom keys, no map normalization anywhere.
 func (c *imapClient) structure(seq int) (*partInfo, error) {
-	rows, err := c.fetchItems(itoa(int64(seq)), "BODYSTRUCTURE")
+	rows, err := c.commandOK("fetch", "FETCH "+itoa(int64(seq))+" (BODYSTRUCTURE)")
 	if err != nil {
 		return nil, err
 	}
 	for _, r := range rows {
 		toks, _ := r.([]form)
-		got, pairs, ok := fetchPairs(toks)
-		if !ok || got != seq {
+		seqN, seqOK, itemList, shapeOK := fetchRowShape(toks)
+		if !shapeOK || !seqOK || seqN != seq {
 			continue
 		}
-		raw, has := pairs["BODYSTRUCTURE"]
-		if !has {
-			continue
+		for _, it := range decodeItems(itemList) {
+			if it.keyAtom && it.key == "BODYSTRUCTURE" && it.hasVal {
+				bs, ok := formList(it.value)
+				if !ok {
+					return nil, protoErr("imap bodystructure not a list", "")
+				}
+				return walkPart(bs, ""), nil
+			}
 		}
-		bs, ok := formList(raw)
-		if !ok {
-			return nil, protoErr("imap bodystructure not a list", "")
-		}
-		return walkPart(bs, ""), nil
 	}
 	return nil, protoErr("imap no bodystructure for ", itoa(int64(seq)))
 }
@@ -1115,26 +1074,96 @@ func decodeItems(l []form) []fetchItem {
 	return out
 }
 
+// nzNumber parses an RFC 3501 nz-number at an identity boundary: non-zero,
+// canonically spelled (no leading zeros), and inside the protocol's
+// unsigned 32-bit range. Sequence numbers and UIDs are valid in no other
+// form — a zero, leading-zero, or out-of-range identity is malformed
+// evidence: never a valid attribution and never an answer row.
+func nzNumber(s string) (int, bool) {
+	if len(s) == 0 || len(s) > 10 || s[0] == '0' {
+		return 0, false
+	}
+	n := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		n = n*10 + int(c-'0')
+	}
+	if n > 4294967295 {
+		return 0, false
+	}
+	return n, true
+}
+
 // fetchRowShape validates the exact '* <seq> FETCH (<items>)' shape and
 // returns the raw item list undecoded. Anything else — interleaved noise,
 // short rows, trailing garbage — is !ok, and the caller decides what the
-// row's raw tokens still prove.
-func fetchRowShape(toks []form) (seq int, items []form, ok bool) {
+// row's raw tokens still prove. seqOK reports the stricter identity
+// boundary: the sequence number is a canonical nz-number ATOM. A row whose
+// sequence token is malformed still yields its item list for evidence
+// scanning, but it can never be attributed — not even away as noise.
+func fetchRowShape(toks []form) (seq int, seqOK bool, items []form, ok bool) {
 	if len(toks) != 4 {
-		return 0, nil, false
+		return 0, false, nil, false
 	}
 	star, _ := formStr(toks[0])
 	verb, _ := formStr(toks[2])
 	if star != "*" || !asciiEqualFold(verb, "FETCH") {
-		return 0, nil, false
+		return 0, false, nil, false
 	}
-	seqs, _ := formStr(toks[1])
-	n, _ := parseUint(seqs)
 	l, isL := formList(toks[3])
-	if n <= 0 || !isL {
-		return 0, nil, false
+	if !isL {
+		return 0, false, nil, false
 	}
-	return int(n), l, true
+	a, isAtom := toks[1].(atom)
+	if n, yes := nzNumber(string(a)); isAtom && yes {
+		return n, true, l, true
+	}
+	return 0, false, l, true
+}
+
+// UID identity evidence states for one row's lossless item stream.
+const (
+	uidMissing = iota // no UID item at all
+	uidProven         // exactly one consistent canonical atom UID
+	uidBad            // non-atom, non-canonical, dangling, or contradictory
+)
+
+// uidEvidence scans a row's lossless item stream for UID identity. UIDs are
+// numeric protocol atoms in canonical nz-number form — a quoted string or
+// literal spelling digits is not a UID, and neither are zero, leading-zero,
+// or out-of-range atoms. Agreeing duplicates collapse to one answer; any
+// contradiction or malformedness anywhere in the stream makes the whole
+// row's identity evidence bad — never a partial acceptance.
+func uidEvidence(items []fetchItem) (int, int) {
+	uid := 0
+	seen := false
+	for _, it := range items {
+		if it.key != "UID" {
+			continue
+		}
+		if !it.keyAtom || !it.hasVal {
+			return 0, uidBad
+		}
+		a, ok := it.value.(atom)
+		if !ok {
+			return 0, uidBad
+		}
+		u, yes := nzNumber(string(a))
+		if !yes {
+			return 0, uidBad
+		}
+		if seen && uid != u {
+			return 0, uidBad
+		}
+		uid, seen = u, true
+	}
+	if !seen {
+		return 0, uidMissing
+	}
+	return uid, uidProven
 }
 
 // Row classification for the section policy.
@@ -1155,18 +1184,26 @@ const (
 //     even when the same row also carries a well-formed exact pair;
 //   - a well-formed exact item whose value is a genuine nstring is content;
 //     NIL, atoms, numbers and lists are never content — they poison;
-//   - contradictory duplicates — exact or fallback — are poison; duplicates
-//     that agree are one answer. Contradictory UID identity makes its row
-//     unproven, and unproven rows never answer;
+//   - evidence scanning precedes attribution: exact and fallback evidence
+//     in ANY non-noise row — proven or unproven — joins the contradiction
+//     scan and the exact-presence record. Contradictory duplicates are
+//     poison wherever they appear; duplicates that agree are one answer.
+//     Attribution gates only what may ANSWER: an unproven row never does,
+//     but its exact evidence still suppresses the fallback and its
+//     contradictions still poison;
+//   - a row whose sequence number is not a canonical nz-number atom cannot
+//     even be attributed away as noise — it is unproven evidence;
 //   - poison is sticky: it beats content AND fallback wherever they appear;
 //   - the fallback (the documented single-part TEXT-for-1 equivalence) may
 //     answer only when no exact evidence exists anywhere in the response.
 func pickSectionRows(rows []form, key string, singlePart bool, classify func(seqN int, items []fetchItem) int) ([]byte, bool) {
 	poison := false
-	var content string
-	haveContent := false
-	var alt string
-	haveAlt := false
+	exactSeen := false
+	exactVal := ""
+	exactProven := false
+	altSeen := false
+	altVal := ""
+	altProven := false
 	fallbackKey := "BODY[TEXT]"
 	useFallback := singlePart && key == "BODY[1]"
 
@@ -1175,7 +1212,7 @@ func pickSectionRows(rows []form, key string, singlePart bool, classify func(seq
 		if !isL || len(toks) < 3 {
 			continue
 		}
-		seqN, itemList, shapeOK := fetchRowShape(toks)
+		seqN, seqOK, itemList, shapeOK := fetchRowShape(toks)
 		if !shapeOK {
 			// A structurally broken row cannot be attributed away; whatever
 			// exact-section evidence its raw tokens carry is poison.
@@ -1185,7 +1222,10 @@ func pickSectionRows(rows []form, key string, singlePart bool, classify func(seq
 			continue
 		}
 		items := decodeItems(itemList)
-		cls := classify(seqN, items)
+		cls := rowUnproven
+		if seqOK {
+			cls = classify(seqN, items)
+		}
 		if cls == rowNoise {
 			continue
 		}
@@ -1222,32 +1262,43 @@ func pickSectionRows(rows []form, key string, singlePart bool, classify func(seq
 			poison = true
 			continue
 		}
-		if cls != rowOurs {
-			continue // unproven rows never answer — content or fallback
-		}
+		// Evidence joins the whole-response record BEFORE the attribution
+		// gate: unproven rows never answer, but their exact evidence still
+		// contradicts and still suppresses the fallback.
 		for _, v := range exactVals {
-			if haveContent && content != v {
-				poison = true // contradictory exact duplicates
+			if exactSeen && exactVal != v {
+				poison = true // contradictory exact duplicates, proven or not
 			} else {
-				content, haveContent = v, true
+				exactSeen, exactVal = true, v
+			}
+			if cls == rowOurs {
+				exactProven = true
 			}
 		}
 		for _, v := range altVals {
-			if haveAlt && alt != v {
+			if altSeen && altVal != v {
 				poison = true // contradictory fallback duplicates
 			} else {
-				alt, haveAlt = v, true
+				altSeen, altVal = true, v
+			}
+			if cls == rowOurs {
+				altProven = true
 			}
 		}
 	}
 	if poison {
 		return nil, false
 	}
-	if haveContent {
-		return []byte(content), true
+	if exactProven {
+		return []byte(exactVal), true
 	}
-	if haveAlt {
-		return []byte(alt), true
+	if exactSeen {
+		// Exact evidence exists but none of it is provably ours: it cannot
+		// answer, and the fallback may not substitute for it.
+		return nil, false
+	}
+	if altProven {
+		return []byte(altVal), true
 	}
 	return nil, false
 }
@@ -1277,54 +1328,37 @@ func (c *imapClient) section(seq int, part string, singlePart bool) ([]byte, err
 	return nil, protoErr("imap no body for ", itoa(int64(seq)))
 }
 
-// fetchUIDItems issues UID FETCH <uid> (UID <items>) and returns only the
-// untagged rows whose UID item proves they answer for THAT identity — a row
-// without the matching UID is not evidence either way.
-func (c *imapClient) fetchUIDItems(uid int, items string) ([]form, error) {
-	unt, err := c.commandOK("fetch", "UID FETCH "+itoa(int64(uid))+" (UID "+items+")")
-	if err != nil {
-		return nil, err
-	}
-	var out []form
-	for _, r := range unt {
-		toks, _ := r.([]form)
-		_, pairs, ok := fetchPairs(toks)
-		if !ok {
-			continue
-		}
-		uids, ok := formStr(pairs["UID"])
-		u, yes := parseUint(uids)
-		if !ok || !yes || int(u) != uid {
-			continue
-		}
-		out = append(out, r)
-	}
-	return out, nil
-}
-
 // structureUID is structure's identity-addressed form: renumbering between
 // the probe and this command cannot retarget it — the fetch either answers
-// for the proven UID or the UID is gone, which errNoUID names.
+// for the proven UID or the UID is gone, which errNoUID names. The proof
+// scan is lossless like the section reader's: exactly one consistent
+// canonical atom UID or the row is no evidence either way.
 func (c *imapClient) structureUID(uid int) (*partInfo, error) {
-	rows, err := c.fetchUIDItems(uid, "BODYSTRUCTURE")
+	rows, err := c.commandOK("fetch", "UID FETCH "+itoa(int64(uid))+" (UID BODYSTRUCTURE)")
 	if err != nil {
 		return nil, err
 	}
 	for _, r := range rows {
 		toks, _ := r.([]form)
-		_, pairs, ok := fetchPairs(toks)
-		if !ok {
+		_, seqOK, itemList, shapeOK := fetchRowShape(toks)
+		if !shapeOK || !seqOK {
 			continue
 		}
-		raw, has := pairs["BODYSTRUCTURE"]
-		if !has {
-			continue // same-uid flags update interleaved — the real row may follow
+		items := decodeItems(itemList)
+		u, state := uidEvidence(items)
+		if state != uidProven || u != uid {
+			continue
 		}
-		bs, ok := formList(raw)
-		if !ok {
-			return nil, protoErr("imap bodystructure not a list", "")
+		for _, it := range items {
+			if it.keyAtom && it.key == "BODYSTRUCTURE" && it.hasVal {
+				bs, ok := formList(it.value)
+				if !ok {
+					return nil, protoErr("imap bodystructure not a list", "")
+				}
+				return walkPart(bs, ""), nil
+			}
 		}
-		return walkPart(bs, ""), nil
+		// same-uid flags update interleaved — the real row may follow
 	}
 	return nil, errNoUID{uid}
 }
@@ -1346,24 +1380,8 @@ func (c *imapClient) sectionUID(uid int, part string, singlePart bool) ([]byte, 
 	// unproven — scanned for poison but NEVER an answer row. Only a row
 	// validly carrying a DIFFERENT single UID is legal noise and skipped.
 	classify := func(seqN int, items []fetchItem) int {
-		uidVal := -1
-		uidSeen := false
-		contradictory := false
-		for _, it := range items {
-			if !it.keyAtom || it.key != "UID" || !it.hasVal {
-				continue
-			}
-			uids, ok := it.value.(atom)
-			u, yes := parseUint(string(uids))
-			if !ok || !yes {
-				return rowUnproven // non-numeric or NIL UID
-			}
-			if uidSeen && uidVal != int(u) {
-				contradictory = true
-			}
-			uidVal, uidSeen = int(u), true
-		}
-		if contradictory || !uidSeen {
+		uidVal, state := uidEvidence(items)
+		if state != uidProven {
 			return rowUnproven
 		}
 		if uidVal == uid {
