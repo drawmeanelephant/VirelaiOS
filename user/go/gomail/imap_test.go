@@ -809,4 +809,76 @@ func TestBodySectionMultipartAndOrderingProbes(t *testing.T) {
 			t.Fatalf("uid nil-exact accepted fallback content %q", data)
 		}
 	}
+
+}
+
+// TestSectionEvidencePoisonProbes pins the round-8 parse-layer contract:
+// malformed exact-section evidence anywhere in the response poisons the
+// fallback, and bare atoms/numbers are never nstring content.
+func TestSectionEvidencePoisonProbes(t *testing.T) {
+	fallback := "fallback text" // 13 bytes
+	fb := "{13}\r\n" + fallback
+	seqRow := func(items string) string { return "* 1 FETCH (" + items + ")\r\n" }
+	seqRowT := func(items, tail string) string { return "* 1 FETCH (" + items + ") " + tail + "\r\n" }
+	uidRow := func(items string) string { return "* 2 FETCH (UID 101 " + items + ")\r\n" }
+	end := "a1 OK Fetch completed\r\n"
+
+	refuseSeq := func(name, wire string) {
+		c, _ := newScriptedIMAP(wire)
+		if data, err := c.section(1, "1", true); err == nil {
+			t.Fatalf("%s: seq accepted %q", name, data)
+		}
+	}
+	refuseUID := func(name, wire string) {
+		c, _ := newScriptedIMAP(wire)
+		if data, err := c.sectionUID(101, "1", true); err == nil {
+			t.Fatalf("%s: uid accepted %q", name, data)
+		}
+	}
+
+	// (b) partial <0> spelling before/after the fallback, seq and uid.
+	refuseSeq("partial-first", seqRow("BODY[1]<0> NIL")+seqRow("BODY[TEXT] "+fb)+end)
+	refuseSeq("partial-second", seqRow("BODY[TEXT] "+fb)+seqRow("BODY[1]<0> NIL")+end)
+	refuseUID("uid-partial-first", uidRow("BODY[1]<0> NIL")+uidRow("BODY[TEXT] "+fb)+end)
+	refuseUID("uid-partial-second", uidRow("BODY[TEXT] "+fb)+uidRow("BODY[1]<0> NIL")+end)
+
+	// (a) dangling exact key before/after the fallback, seq and uid.
+	refuseSeq("dangling-first", seqRow("BODY[1]")+seqRow("BODY[TEXT] "+fb)+end)
+	refuseSeq("dangling-second", seqRow("BODY[TEXT] "+fb)+seqRow("BODY[1]")+end)
+	refuseUID("uid-dangling-first", uidRow("BODY[1]")+uidRow("BODY[TEXT] "+fb)+end)
+	refuseUID("uid-dangling-second", uidRow("BODY[TEXT] "+fb)+uidRow("BODY[1]")+end)
+
+	// trailing garbage invalidates the exact row — its evidence still poisons.
+	refuseSeq("garbage-exact", seqRowT("BODY[1] {7}\r\ncontent", "EXTRA")+seqRow("BODY[TEXT] "+fb)+end)
+	refuseUID("uid-garbage-exact", "* 2 FETCH (UID 101 BODY[1] {7}\r\ncontent) EXTRA\r\n"+uidRow("BODY[TEXT] "+fb)+end)
+
+	// bare atoms/numbers are not nstring content — exact or fallback.
+	refuseSeq("numeric-exact", seqRow("BODY[1] 123")+end)
+	refuseSeq("numeric-exact-with-fallback", seqRow("BODY[1] 123")+seqRow("BODY[TEXT] "+fb)+end)
+	refuseSeq("bare-atom-exact", seqRow("BODY[1] abc")+end)
+	refuseSeq("numeric-fallback-only", seqRow("BODY[TEXT] 123")+end)
+	refuseSeq("bare-atom-fallback-only", seqRow("BODY[TEXT] abc")+end)
+	refuseUID("uid-numeric-exact", uidRow("BODY[1] 123")+uidRow("BODY[TEXT] "+fb)+end)
+
+	// duplicate-exact policy: any NIL/malformed exact poisons, in either
+	// order; contradictory valid duplicates are poison; agreeing duplicates
+	// are one answer.
+	content := "content" // 7 bytes
+	refuseSeq("content-then-nil", seqRow("BODY[1] {7}\r\n"+content)+seqRow("BODY[1] NIL")+end)
+	refuseSeq("nil-then-content", seqRow("BODY[1] NIL")+seqRow("BODY[1] {7}\r\n"+content)+end)
+	refuseSeq("contradictory", seqRow("BODY[1] {7}\r\n"+content)+seqRow("BODY[1] {7}\r\notherxx")+end)
+
+	// Positive controls: agreeing duplicates read once; literal content
+	// mentioning the key spelling is data, never evidence.
+	c, _ := newScriptedIMAP(seqRow("BODY[1] {7}\r\n" + content) + seqRow("BODY[1] {7}\r\n" + content) + end)
+	if data, err := c.section(1, "1", true); err != nil || string(data) != content {
+		t.Fatalf("agreeing duplicates data=%q err=%v", data, err)
+	}
+	// fallback content that itself contains the text BODY[1] must not
+	// poison itself — literal bytes are not key evidence.
+	tricky := "see BODY[1]" // 11 bytes
+	c, _ = newScriptedIMAP(seqRow("BODY[TEXT] {11}\r\n" + tricky) + end)
+	if data, err := c.section(1, "1", true); err != nil || string(data) != tricky {
+		t.Fatalf("literal-mention fallback data=%q err=%v", data, err)
+	}
 }

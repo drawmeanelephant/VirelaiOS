@@ -1058,32 +1058,95 @@ func (c *imapClient) structure(seq int) (*partInfo, error) {
 	return nil, protoErr("imap no bodystructure for ", itoa(int64(seq)))
 }
 
-// pickBodyBytes scans one response's candidate rows for the requested
-// section's literal. An exact BODY[part] answer is authoritative WHEREVER it
-// appears — a fallback row earlier in the response can never beat it. The
-// only alternate spelling is the documented single-part equivalence,
-// BODY[TEXT] standing in for BODY[1], and it applies only when the message
-// is genuinely single-part: inside a multipart, TEXT is the raw multipart
-// body and leaf 1 a different section entirely, so the equivalence is false.
-func pickBodyBytes(rows []map[string]form, key string, singlePart bool) ([]byte, bool) {
-	// An exact-key row anywhere in the response is authoritative and ends
-	// the question: a string value is the section's content, and any other
-	// form — NIL, a number, a malformed value — fails closed. The fallback
-	// spelling may only answer when no exact row exists at all.
-	for _, pairs := range rows {
-		if v, has := pairs[key]; has {
-			if s, ok := formStr(v); ok {
-				return []byte(s), true
+// rowMentionsSection reports whether the exact section key appears as an
+// ATOM anywhere in the row's token tree — as a well-formed key, a partial
+// `key<n>` spelling RFC 3501 forbids unless the client asked for a partial
+// fetch (gomail never does), or a dangling key. Only atoms can be evidence:
+// literal or quoted bytes mentioning the spelling are content, never keys.
+func rowMentionsSection(f form, key string) bool {
+	switch v := f.(type) {
+	case atom:
+		s := upperASCII(string(v))
+		return s == key || strings.HasPrefix(s, key+"<")
+	case []form:
+		for _, e := range v {
+			if rowMentionsSection(e, key) {
+				return true
 			}
-			return nil, false
 		}
 	}
-	if singlePart && key == "BODY[1]" {
-		for _, pairs := range rows {
-			if s, ok := formStr(pairs["BODY[TEXT]"]); ok {
-				return []byte(s), true
+	return false
+}
+
+// pickSectionRows scans every untagged row of one section-fetch response
+// and decides the section's content. match tells whether a well-formed row
+// answers for the queried message (sequence number for the seq reader, UID
+// for the identity reader); rows validly about another message are legal
+// interleaved noise and are skipped before any evidence analysis.
+//
+// The exact-presence contract, whole-response:
+//   - a well-formed exact row whose value is a genuine nstring is content;
+//   - exact evidence in any malformed shape — a NIL or non-nstring value, a
+//     partial `key<n>` spelling, a dangling key, a structurally broken or
+//     trailing-garbage row — POISONS the response: fail closed, never
+//     substitute the fallback spelling;
+//   - contradictory duplicate exact rows are poison too (duplicates that
+//     agree are one answer);
+//   - poison is sticky: it beats content AND fallback wherever they appear;
+//   - the fallback (the documented single-part TEXT-for-1 equivalence) may
+//     answer only when no exact evidence exists anywhere in the response.
+func pickSectionRows(rows []form, key string, singlePart bool, match func(seq int, pairs map[string]form) bool) ([]byte, bool) {
+	poison := false
+	var content string
+	haveContent := false
+	var alt string
+	haveAlt := false
+	for _, r := range rows {
+		toks, isL := r.([]form)
+		if !isL {
+			continue
+		}
+		seqN, pairs, shapeOK := fetchPairs(toks)
+		if shapeOK && !match(seqN, pairs) {
+			continue // validly about another message — legal noise
+		}
+		mentioned := rowMentionsSection(toks, key)
+		if !shapeOK {
+			if mentioned {
+				poison = true
+			}
+			continue
+		}
+		v, exactKey := pairs[key]
+		switch {
+		case exactKey:
+			s, isStr := formNstring(v)
+			switch {
+			case !isStr:
+				poison = true // NIL, bare atom, number or list — never content
+			case haveContent && content != s:
+				poison = true // contradictory duplicates are one malformed answer
+			default:
+				content, haveContent = s, true
+			}
+		case mentioned:
+			poison = true // partial spelling or dangling key in a shaped row
+		default:
+			if singlePart && key == "BODY[1]" && !haveAlt {
+				if altS, ok := formNstring(pairs["BODY[TEXT]"]); ok {
+					alt, haveAlt = altS, true
+				}
 			}
 		}
+	}
+	if poison {
+		return nil, false
+	}
+	if haveContent {
+		return []byte(content), true
+	}
+	if haveAlt {
+		return []byte(alt), true
 	}
 	return nil, false
 }
@@ -1098,16 +1161,8 @@ func (c *imapClient) section(seq int, part string, singlePart bool) ([]byte, err
 	if err != nil {
 		return nil, err
 	}
-	var cand []map[string]form
-	for _, r := range rows {
-		toks, _ := r.([]form)
-		got, pairs, ok := fetchPairs(toks)
-		if !ok || got != seq {
-			continue
-		}
-		cand = append(cand, pairs)
-	}
-	if data, ok := pickBodyBytes(cand, key, singlePart); ok {
+	match := func(seqN int, pairs map[string]form) bool { return seqN == seq }
+	if data, ok := pickSectionRows(rows, key, singlePart, match); ok {
 		return data, nil
 	}
 	return nil, protoErr("imap no body for ", itoa(int64(seq)))
@@ -1168,24 +1223,27 @@ func (c *imapClient) structureUID(uid int) (*partInfo, error) {
 // sectionUID is section's identity-addressed form under the same proof.
 func (c *imapClient) sectionUID(uid int, part string, singlePart bool) ([]byte, error) {
 	key := "BODY[" + part + "]"
-	rows, err := c.fetchUIDItems(uid, key)
+	// Raw untagged rows, NOT fetchUIDItems' UID-filtered view: malformed
+	// rows that cannot yield their UID are exact-section evidence too, and
+	// dropping them before analysis would erase the poison they carry.
+	rows, err := c.commandOK("fetch", "UID FETCH "+itoa(int64(uid))+" (UID "+key+")")
 	if err != nil {
 		return nil, err
 	}
-	var cand []map[string]form
-	for _, r := range rows {
-		toks, _ := r.([]form)
-		_, pairs, ok := fetchPairs(toks)
-		if !ok {
-			continue
+	// Same exact-presence contract as the seq path. A row answers for the
+	// proven identity when its UID item matches; a row with no readable
+	// UID cannot be attributed away, so it is analyzed too — conservative,
+	// since the command itself was UID-addressed. Only a row validly
+	// carrying a DIFFERENT UID is legal noise and skipped.
+	match := func(seqN int, pairs map[string]form) bool {
+		uids, ok := formStr(pairs["UID"])
+		u, yes := parseUint(uids)
+		if !ok || !yes {
+			return true // unattributable — analyze rather than skip
 		}
-		cand = append(cand, pairs)
+		return int(u) == uid
 	}
-	// Same rule as the seq path: only this section's own item — or, on a
-	// genuinely single-part message, its documented alternate spelling — is
-	// this message's content, and an exact answer anywhere in the response
-	// beats a fallback row wherever the fallback appeared.
-	if data, ok := pickBodyBytes(cand, key, singlePart); ok {
+	if data, ok := pickSectionRows(rows, key, singlePart, match); ok {
 		return data, nil
 	}
 	return nil, errNoUID{uid}

@@ -12,6 +12,17 @@ import "errors"
 
 type form = interface{}
 
+// atom is a bare IMAP atom token — flags, numbers, item keys, verbs. The
+// parse layer keeps it distinct from genuine nstring content (quoted
+// strings and literals, which stay plain Go strings) because RFC 3501
+// nstring is ONLY a quoted string, a literal, or NIL: a bare atom is never
+// message content. formStr is the lenient accessor — it accepts both,
+// because most consumers read structural positions where atoms are the
+// correct token. formNstring is the strict one — genuine content only —
+// and every path that consumes message bytes uses it, so a bare atom or
+// number can never pass for section content.
+type atom string
+
 var errBadForm = errors.New("gomail: malformed imap form")
 
 const (
@@ -133,7 +144,7 @@ func (p *parser) parseAtom() (form, error) {
 	if upperASCII(s) == "NIL" {
 		return nil, nil
 	}
-	return s, nil
+	return atom(s), nil
 }
 
 // parseRecord decodes a whole logical response line into its top-level
@@ -162,7 +173,24 @@ func parseRecord(b []byte) ([]form, error) {
 
 // --- form accessors: the walk helpers imap.go/mime.go share -----------
 
+// formStr is the lenient accessor for structural positions — verbs, keys,
+// numbers, flags — where atoms are the correct token. It accepts genuine
+// strings and atoms alike; consumers of message CONTENT must use
+// formNstring instead.
 func formStr(f form) (string, bool) {
+	switch v := f.(type) {
+	case string:
+		return v, true
+	case atom:
+		return string(v), true
+	}
+	return "", false
+}
+
+// formNstring is the strict content accessor: only a genuine nstring —
+// a quoted string or a literal — matches. Bare atoms, numbers, lists and
+// NIL are not content and fail closed.
+func formNstring(f form) (string, bool) {
 	s, ok := f.(string)
 	return s, ok
 }
@@ -174,7 +202,7 @@ func formList(f form) ([]form, bool) {
 
 // formStrOr returns f as a string, or def for NIL/non-string.
 func formStrOr(f form, def string) string {
-	if s, ok := f.(string); ok {
+	if s, ok := formStr(f); ok {
 		return s
 	}
 	return def
