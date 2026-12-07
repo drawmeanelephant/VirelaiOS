@@ -44,7 +44,7 @@ with noisy stderr run as direct `zig test` invocations from
 | `zig build inspect` | EFI section/disassembly dump + GPT/volume checks (`tools/inspect.sh`) |
 | `zig build test` | parallel host unit-test suites |
 | `zig build test-console` | the deterministic `virelai>` transcript diff |
-| `zig build context` | `artifacts/context.md`, a deterministic project snapshot |
+| `zig build context` | `artifacts/context.md`, a bounded orientation snapshot |
 
 `zig build image` runs `image/make-image.sh` over `image/mkfat32.py`, a
 pure-Python FAT32 builder — no `mtools`, no root. Since the host file

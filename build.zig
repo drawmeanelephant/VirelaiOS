@@ -2049,7 +2049,7 @@ pub fn build(b: *std.Build) void {
     session.stdio = .inherit;
     session_step.dependOn(&session.step);
 
-    const context_step = b.step("context", "Regenerate artifacts/context.md (deterministic project snapshot; class A gate)");
+    const context_step = b.step("context", "Regenerate artifacts/context.md (bounded orientation snapshot; class A gate)");
     const context = b.addSystemCommand(&.{ "bash", "tools/context/build-context.sh" });
     context.has_side_effects = true;
     context.stdio = .inherit;
