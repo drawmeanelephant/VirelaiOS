@@ -4,6 +4,7 @@ package main
 // ordering, and marker text against a staged lane.
 
 import (
+	"encoding/binary"
 	"strings"
 	"testing"
 
@@ -550,14 +551,17 @@ func TestAgentViewAuditJournalSection(t *testing.T) {
 	files := map[string][]byte{}
 	fakeAgentLane(t, files, nil, true)
 	lifeRecord := vi.AuditRecord{
-		Sequence:   7,
-		Actor:      uint64(vi.AuditPrincipalProcess)<<56 | 44,
-		Owner:      uint64(vi.AuditPrincipalProcess)<<56 | 44,
-		Plane:      vi.AuditPlaneLifecycle,
-		ObjectKind: vi.AuditObjectProcess,
-		Verb:       vi.AuditVerbCreate,
-		Result:     vi.AuditResultAllowed,
+		Sequence:         7,
+		Actor:            uint64(vi.AuditPrincipalProcess)<<56 | 44,
+		Owner:            uint64(vi.AuditPrincipalProcess)<<56 | 44,
+		Plane:            vi.AuditPlaneLifecycle,
+		ObjectKind:       vi.AuditObjectProcess,
+		Verb:             vi.AuditVerbCreate,
+		Result:           vi.AuditResultAllowed,
+		ObjectGeneration: 44,
+		ObjectKeyLen:     8,
 	}
+	binary.LittleEndian.PutUint64(lifeRecord.ObjectKey[0:8], 44)
 	denialRecord := vi.AuditRecord{
 		Sequence:   8,
 		Actor:      uint64(vi.AuditPrincipalProcess)<<56 | 45,
@@ -568,9 +572,45 @@ func TestAgentViewAuditJournalSection(t *testing.T) {
 		Verb:       vi.AuditVerbRequest,
 		Result:     vi.AuditResultDenied,
 	}
+	durableRecord := vi.AuditRecord{
+		Sequence:         9,
+		Actor:            uint64(vi.AuditPrincipalProcess)<<56 | 46,
+		Owner:            uint64(vi.AuditPrincipalProcess)<<56 | 46,
+		Plane:            vi.AuditPlaneDurable,
+		ObjectKind:       vi.AuditObjectFile,
+		Verb:             vi.AuditVerbCreate,
+		Result:           vi.AuditResultAllowed,
+		ObjectGeneration: 5,
+		ObjectKeyLen:     16,
+	}
+	binary.LittleEndian.PutUint64(durableRecord.ObjectKey[0:8], 7)
+	binary.LittleEndian.PutUint64(durableRecord.ObjectKey[8:16], 42)
+	grantRecord := vi.AuditRecord{
+		Sequence:   10,
+		Actor:      uint64(vi.AuditPrincipalProcess)<<56 | 48,
+		Owner:      uint64(vi.AuditPrincipalProcess)<<56 | 48,
+		Plane:      vi.AuditPlaneAuthority,
+		ObjectKind: vi.AuditObjectMachine,
+		Verb:       vi.AuditVerbGrant,
+		Result:     vi.AuditResultAllowed,
+	}
+	socketRecord := vi.AuditRecord{
+		Sequence:         11,
+		Actor:            uint64(vi.AuditPrincipalProcess)<<56 | 47,
+		Owner:            uint64(vi.AuditPrincipalProcess)<<56 | 47,
+		Plane:            vi.AuditPlaneLifecycle,
+		ObjectKind:       vi.AuditObjectSocket,
+		Verb:             vi.AuditVerbClose,
+		Result:           vi.AuditResultAllowed,
+		ObjectGeneration: 18,
+		ObjectKeyLen:     8,
+	}
+	binary.LittleEndian.PutUint64(socketRecord.ObjectKey[0:8], 302)
 	batches := map[vi.AuditPlane][]vi.AuditBatch{
-		vi.AuditPlaneLifecycle: {testTopAuditBatch(vi.AuditPlaneLifecycle, 3, 6, 2, lifeRecord)},
+		vi.AuditPlaneLifecycle: {testTopAuditBatch(vi.AuditPlaneLifecycle, 3, 6, 2, lifeRecord, socketRecord)},
 		vi.AuditPlaneDenial:    {testTopAuditBatch(vi.AuditPlaneDenial, 1, 1, 0, denialRecord)},
+		vi.AuditPlaneDurable:   {testTopAuditBatch(vi.AuditPlaneDurable, 4, 5, 1, durableRecord)},
+		vi.AuditPlaneAuthority: {testTopAuditBatch(vi.AuditPlaneAuthority, 2, 3, 0, grantRecord)},
 	}
 	fakeAgentAuditJournal(t, batches)
 
@@ -579,17 +619,22 @@ func TestAgentViewAuditJournalSection(t *testing.T) {
 	lines := strings.Join(v.Lines(), "\n")
 	for _, want := range []string{
 		"audit journal (slot 97):",
-		"lifecycle wm=6 first=3 n=1 missed=2 written=6 overwritten=2",
+		"lifecycle wm=6 first=3 n=2 missed=2 written=6 overwritten=2",
 		"denial wm=1 first=1 n=1 missed=0 written=1 overwritten=0",
-		"lifecycle seq=7 process create allowed actor=process:44",
-		"denial seq=8 machine request denied actor=process:45 refusal=audit-reader",
+		"durable wm=5 first=4 n=1 missed=1 written=5 overwritten=1",
+		"authority wm=3 first=2 n=1 missed=0 written=3 overwritten=0",
+		"lifecycle seq=7 process create allowed obj=id=44 gen=44 actor=process:44",
+		"denial seq=8 machine request denied obj=machine-singleton gen=0 actor=process:45 refusal=audit-reader",
+		"durable seq=9 file create allowed obj=fs=7 inode=42 gen=5 actor=process:46",
+		"authority seq=10 machine grant allowed obj=grant-policy gen=0 actor=process:48",
+		"lifecycle seq=11 socket close allowed obj=handle=302 gen=18 actor=process:47",
 	} {
 		if !strings.Contains(lines, want) {
 			t.Fatalf("lines missing %q:\n%s", want, lines)
 		}
 	}
 	marker := v.Marker()
-	for _, want := range []string{"lifewm=6", "lifemissed=2", "lifeov=2", "denialwm=1", "denialov=0"} {
+	for _, want := range []string{"lifewm=6", "lifemissed=2", "lifeov=2", "denialwm=1", "denialov=0", "durablewm=5", "durablemissed=1", "durableov=1", "authoritywm=3", "authorityov=0"} {
 		if !strings.Contains(marker, want) {
 			t.Fatalf("marker missing %q: %s", want, marker)
 		}

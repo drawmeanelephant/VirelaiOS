@@ -4,11 +4,22 @@
   amended 2026-11-30 by card #4005 to freeze the envelope taxonomy;
   amended 2026-12-02 by card #4034 with measured self-cost evidence;
   amended 2026-12-03 by card #4093 with the #4092 per-object identity lanes,
-  revised 2026-12-04 after independent review of #4125
-- Status: **Proposed** — the audit behavior as a whole is not accepted yet.
-  Card **#3979** covers only the first mechanical scaffold slice; card
-  **#4034** adds measured evidence for D7's self-cost slice without accepting
-  the rest of the arc.
+  revised 2026-12-04 after independent review of #4125;
+  accepted in part 2026-12-07 by card #4096 for the wired object types
+- Status: **Accepted for the wired object types** — process create/exit;
+  VirtioFS/FUSE file `create` where the mutation reply proves a nonzero
+  generation; kernel `settings_key` `commit`; socket
+  `bind`/`listen`/`connect`/`accept`/`close`; grant-row `grant`/`revoke`
+  writes on the machine singleton; measured-exec image `measure`/`execute`
+  on content identity; and the wired denial-plane machine,
+  network-namespace, socket, and content outcomes. Still proposed or
+  unwired: window, surface, session, snapshot, seat, and service object
+  lanes; input/window routing and focus-seat routing; clipboard/drag
+  payload publication; machine lifecycle; host-integration requests;
+  richer endpoint metadata; DNS query audit; file `destroy`/`rename` and
+  every VLFS or custom-virtio host-channel file mutation; arbitrary
+  authority `authorize` records beyond the wired denial decisions;
+  persistent export and any bug-report bundle.
 - Related: ADR 0024 (trust and isolation), ADR 0043 (observability),
   ADR 0047 (`sys_procs` v2 accounting), ADR 0051 (host integration),
   ADR 0052 (agent identity and the existing agent/assist receipt lanes),
