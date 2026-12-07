@@ -27,6 +27,7 @@ pub const ReadResult = PlaneRing.ReadResult;
 /// compact audit authority ids, not syscall or grant-vocabulary values.
 pub const KernelInvariant = enum(u8) {
     process_lifecycle = 1,
+    settings_commit = 2,
 };
 
 pub fn kernelPrincipal() u64 {

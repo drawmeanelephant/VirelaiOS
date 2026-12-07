@@ -63,10 +63,24 @@ pub const Timestamp = struct {
     }
 };
 
+/// Mutation-reply proof for one file object: the containment identity plus
+/// the backend generation that makes inode reuse visible. This is evidence
+/// metadata, not part of the frozen userland Wire record.
+pub const FileIdentity = struct {
+    filesystem: u64,
+    inode: u64,
+    generation: u64,
+};
+
 /// All fields are required. Host mode/uid/gid are facts from FUSE, NOT the
 /// Virelai principal/mode policy; the caller must still authorize each use.
 pub const Metadata = struct {
     identity: Identity,
+    /// FUSE entry generation when this metadata was adopted from a
+    /// `fuse_entry_out` reply (LOOKUP/MKNOD/MKDIR/CREATE). Zero means the
+    /// reply shape carries no generation (GETATTR) or the server supplied
+    /// none; it is never invented or copied into the frozen Wire record.
+    generation: u64 = 0,
     kind: Kind,
     size: u64,
     atime: Timestamp,
@@ -157,10 +171,12 @@ pub const Lookup = struct {
 pub fn decodeFuseLookup(filesystem: u64, bytes: []const u8) Error!Lookup {
     if (bytes.len < fuse_entry_bytes or read64(bytes, 0) == 0)
         return error.InvalidMetadata;
+    var value = try decodeFuseAttr(filesystem, bytes[40..]);
+    value.generation = read64(bytes, 8);
     return .{
         .node = read64(bytes, 0),
         .generation = read64(bytes, 8),
-        .metadata = try decodeFuseAttr(filesystem, bytes[40..]),
+        .metadata = value,
     };
 }
 
@@ -956,6 +972,7 @@ test "metadata: LOOKUP rejects every cut and a zero node id" {
     const result = try decodeFuseLookup(7, &entry);
     try std.testing.expectEqual(@as(u64, 99), result.node);
     try std.testing.expectEqual(@as(u64, 17), result.generation);
+    try std.testing.expectEqual(@as(u64, 17), result.metadata.generation);
     try std.testing.expectEqual(@as(u64, 123), result.metadata.identity.inode);
     std.mem.writeInt(u64, entry[0..8], 0, .little);
     try std.testing.expectError(error.InvalidMetadata, decodeFuseLookup(7, &entry));
