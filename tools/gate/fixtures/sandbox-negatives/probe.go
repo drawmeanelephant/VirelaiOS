@@ -19,6 +19,8 @@ import (
 	"virelai/vsys"
 )
 
+func dec(v uint64) string { return vsys.Itoa64(int64(v)) }
+
 func errnoName(rc int64) string {
 	switch -rc {
 	case vi.ErrEACCES:
@@ -45,8 +47,34 @@ func main() {
 	if err != nil {
 		vsys.Println("negprobe: net denied name=" + me + " rc=" + err.Error())
 	} else {
+		h := c.Handle()
 		vsys.Println("negprobe: net ok name=" + me)
 		_ = c.Close()
+		vsys.Println("negprobe: connect close handle=" + dec(h))
+	}
+	// The full-words control also owns the socket-transition evidence leg:
+	// passively open a handle listener, let the runner's inbound client SYN
+	// land, accept its child, and close both objects. Other corpus names stop
+	// at the net word denial above and must not offer the host-connect marker.
+	if me == "GRANTED.ELF" {
+		listener, lerr := vi.SocketListen(18080)
+		if lerr != nil {
+			vsys.Println("negprobe: listen failed rc=" + lerr.Error())
+		} else {
+			lh := listener.Handle()
+			vsys.Println("negprobe: listen ready handle=" + dec(lh) + " socket listener ready")
+			child, aerr := listener.AcceptConn()
+			if aerr != nil {
+				vsys.Println("negprobe: accept failed rc=" + aerr.Error())
+			} else {
+				ch := child.Handle()
+				vsys.Println("negprobe: accept ok handle=" + dec(ch))
+				_ = child.Close()
+				vsys.Println("negprobe: accept close handle=" + dec(ch))
+			}
+			_ = listener.Close()
+			vsys.Println("negprobe: listen close handle=" + dec(lh))
+		}
 	}
 	vsys.Println("negprobe: done name=" + me)
 	vsys.Exit(0)
