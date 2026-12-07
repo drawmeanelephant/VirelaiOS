@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -394,6 +395,214 @@ class SessionAppsTest(unittest.TestCase):
         self.run_session(["--provision-only"])
         self.assertEqual(len(self.secret_rows()["agent-hmac"]), 2)
         self.assertNotIn("agent-hmac row", output)
+
+    def run_session_result(self, args=()):
+        return subprocess.run(
+            ["bash", str(self.root / "tools/session.sh"), *args], env=self.env,
+            capture_output=True, text=True, timeout=30)
+
+    def test_rotate_secret_rotates_agent_rows_without_printing_values(self):
+        self.run_session(["--provision-only"])
+        before = self.secret_rows()["agent-hmac"]
+        old_key = before[0][2]
+        result = self.run_session_result(["--provision-only", "--rotate-secret", "agent-hmac"])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        combined = result.stdout + result.stderr
+        self.assertIn("session: rotated the agent-hmac credential", combined)
+        self.assertIn("2 rows; generation advanced", combined)
+
+        after_rows = self.secret_rows()["agent-hmac"]
+        self.assertEqual(len(after_rows), 2)
+        new_key = after_rows[0][2]
+        self.assertNotEqual(new_key, old_key)
+        self.assertEqual(after_rows[0][2], after_rows[1][2])
+        self.assertNotIn(old_key, combined)
+        self.assertNotIn(new_key, combined)
+        # The logical credential rotates as one value but each (name,uid)
+        # row consumes its own store-wide generation; the control line is
+        # the high watermark and the rows remain additive trailing-field
+        # rows under the same #v1 header.
+        generations = sorted(int(r[4]) for r in after_rows)
+        self.assertEqual(len(generations), 2)
+        self.assertLess(generations[0], generations[1])
+        text = (self.share / "SECRETS.TXT").read_text()
+        self.assertTrue(text.startswith("#v1\n#generation\t" + str(generations[-1]) + "\n"))
+        for row in after_rows:
+            self.assertEqual(len(row), 5)
+            self.assertIn(row[3], ("AGENTD.ELF", "GOTOP.ELF"))
+        # Idempotence of the default path: an ordinary provision-only run
+        # keeps the rotated rows verbatim rather than reminting or stripping
+        # their v2 trailers.
+        kept = text
+        self.run_session(["--provision-only"])
+        self.assertEqual((self.share / "SECRETS.TXT").read_text(), kept)
+        # A second explicit rotate is another operator act: fresh value,
+        # strictly advancing generations, still no value in output.
+        result2 = self.run_session_result(["--provision-only", "--rotate-secret", "agent-hmac"])
+        self.assertEqual(result2.returncode, 0, result2.stdout + result2.stderr)
+        combined2 = result2.stdout + result2.stderr
+        rows2 = self.secret_rows()["agent-hmac"]
+        generations2 = sorted(int(r[4]) for r in rows2)
+        self.assertNotEqual(rows2[0][2], new_key)
+        self.assertTrue(all(g2 > g1 for g1, g2 in zip(generations, generations2)))
+        self.assertNotIn(rows2[0][2], combined2)
+        self.assertNotIn(new_key, combined2)
+
+    def test_rotate_secret_unbound_row_keeps_v1_compatible_placeholder(self):
+        self.run_session(["--provision-only"])
+        result = self.run_session_result(["--provision-only", "--rotate-secret", "vsock-ctl"])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        row = self.secret_rows()["vsock-ctl"][0]
+        self.assertEqual(row[0], "vsock-ctl")
+        self.assertEqual(row[1], "0")
+        self.assertEqual(row[3], "")      # positional no-binding placeholder
+        self.assertGreaterEqual(int(row[4]), 2)
+        self.assertNotIn(row[2], result.stdout + result.stderr)
+
+    def test_rotate_crash_residue_uses_the_protected_staging_name(self):
+        self.run_session(["--provision-only"])
+        # Kill the embedded rewrite at os.replace, after the plaintext output
+        # has been written and fsynced but before publication. Python cleanup
+        # cannot run through os._exit, so whatever remains is exactly the
+        # power-loss residue shape. It must be SECRETS.TXT~ — the kernel's
+        # protected staging class — never an ordinary dot-tempfile.
+        crashsite = self.root / "python-crash-site"
+        crashsite.mkdir()
+        (crashsite / "sitecustomize.py").write_text(
+            "import os\n"
+            "if os.environ.get('VIRELAI_TEST_CRASH_ON_SECRET_REPLACE') == '1':\n"
+            "    real_replace = os.replace\n"
+            "    def replace(src, dst):\n"
+            "        if str(src).endswith('/SECRETS.TXT~') and str(dst).endswith('/SECRETS.TXT'):\n"
+            "            os._exit(99)\n"
+            "        return real_replace(src, dst)\n"
+            "    os.replace = replace\n")
+        env = dict(self.env)
+        env["PYTHONPATH"] = str(crashsite) + os.pathsep + env.get("PYTHONPATH", "")
+        env["VIRELAI_TEST_CRASH_ON_SECRET_REPLACE"] = "1"
+        result = subprocess.run(
+            ["bash", str(self.root / "tools/session.sh"),
+             "--provision-only", "--rotate-secret", "agent-hmac"],
+            env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 99, result.stdout + result.stderr)
+        self.assertTrue((self.share / "SECRETS.TXT~").exists())
+        self.assertEqual(list(self.share.glob(".SECRETS.*")), [])
+        self.assertTrue((self.share / "SECRETS.TXT").exists())
+
+        # The protected residue is retired under the profile lock on the next
+        # rotation, then publication again leaves no staging file behind.
+        recovered = self.run_session_result(["--provision-only", "--rotate-secret", "agent-hmac"])
+        self.assertEqual(recovered.returncode, 0, recovered.stdout + recovered.stderr)
+        self.assertFalse((self.share / "SECRETS.TXT~").exists())
+        self.assertEqual(list(self.share.glob(".SECRETS.*")), [])
+
+    def test_concurrent_provision_cannot_reappend_a_retired_key(self):
+        # The pre-M173d migration is the exact race shape: invocation A reads
+        # the legacy key to clone it, invocation B rotates every row, and A's
+        # delayed append must never land after B's rewrite. Pause A inside
+        # ensure_secret_uid while it holds the share lock.
+        self.share.mkdir()
+        old_key = "cc" * 32
+        (self.share / "SECRETS.TXT").write_text(
+            "#v1\nagent-hmac\t1000\t" + old_key + "\tAGENTD.ELF,GOTOP.ELF\n")
+        pause = self.root / "awk-pause"
+        started = self.root / "awk-pause.started"
+        pause.write_text("wait\n")
+        (self.root / "fake-bin/awk").write_text(
+            "#!/bin/sh\n"
+            "case \"$*\" in\n"
+            "  *SECRETS.TXT*)\n"
+            "    if [ -n \"${VIRELAI_TEST_PAUSE_AWK:-}\" ] && [ -f \"$VIRELAI_TEST_PAUSE_AWK\" ]; then\n"
+            "      printf started > \"$VIRELAI_TEST_PAUSE_AWK.started\"\n"
+            "      while [ -f \"$VIRELAI_TEST_PAUSE_AWK\" ]; do sleep 0.05; done\n"
+            "    fi ;;\n"
+            "esac\n"
+            "exec /usr/bin/awk \"$@\"\n")
+        (self.root / "fake-bin/awk").chmod(0o755)
+        env = dict(self.env)
+        env["VIRELAI_SESSION_SKIP_BUILD"] = "1"
+        env["VIRELAI_TEST_PAUSE_AWK"] = str(pause)
+        cmd = ["bash", str(self.root / "tools/session.sh"), "--provision-only"]
+        first = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True)
+        try:
+            deadline = time.time() + 15
+            while not started.exists() and time.time() < deadline:
+                self.assertIsNone(first.poll(), "first provisioning exited before the awk pause")
+                time.sleep(0.05)
+            self.assertTrue(started.exists(), "first provisioning did not reach ensure_secret_uid")
+
+            second_env = dict(env)
+            second_env.pop("VIRELAI_TEST_PAUSE_AWK", None)
+            second = subprocess.Popen(cmd + ["--rotate-secret", "agent-hmac"], env=second_env,
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                deadline = time.time() + 15
+                while not list(self.profile.glob(".secrets-lock-ready.*")) and time.time() < deadline:
+                    self.assertIsNone(second.poll(), "rotation exited before reaching the writer lock")
+                    time.sleep(0.05)
+                self.assertTrue(list(self.profile.glob(".secrets-lock-ready.*")),
+                                "rotation did not reach the share writer lock")
+                self.assertIsNone(second.poll(), "rotation did not wait for the provisioning writer lock")
+                self.assertNotIn("#generation", (self.share / "SECRETS.TXT").read_text())
+            finally:
+                pause.unlink()
+            out1, err1 = first.communicate(timeout=30)
+            out2, err2 = second.communicate(timeout=30)
+        finally:
+            if first.poll() is None:
+                first.kill()
+            if "second" in locals() and second.poll() is None:
+                second.kill()
+        self.assertEqual(first.returncode, 0, out1 + err1)
+        self.assertEqual(second.returncode, 0, out2 + err2)
+        rows = self.secret_rows()["agent-hmac"]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0][2], rows[1][2])
+        self.assertNotEqual(rows[0][2], old_key)
+        self.assertNotIn(old_key, (self.share / "SECRETS.TXT").read_text())
+        generations = sorted(int(r[4]) for r in rows)
+        self.assertLess(generations[0], generations[1])
+
+    def test_rotate_refuses_while_the_session_vm_is_live(self):
+        self.run_session(["--provision-only"])
+        before = (self.share / "SECRETS.TXT").read_text()
+        fakevm = self.root / "fake-vm/VirelaiOS"
+        fakevm.parent.mkdir()
+        fakevm.write_text("#!/bin/sh\nsleep 30\n")
+        fakevm.chmod(0o755)
+        vm = subprocess.Popen([str(fakevm), "--profile", str(self.profile)])
+        try:
+            result = self.run_session_result(["--provision-only", "--rotate-secret", "agent-hmac"])
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("stopped-machine maintenance", result.stderr)
+            self.assertEqual((self.share / "SECRETS.TXT").read_text(), before)
+        finally:
+            vm.kill()
+            vm.wait()
+        # Once that process is gone the stopped-machine contract allows the
+        # same rotation; there is no persistent marker or lock wedge.
+        recovered = self.run_session_result(["--provision-only", "--rotate-secret", "agent-hmac"])
+        self.assertEqual(recovered.returncode, 0, recovered.stdout + recovered.stderr)
+
+    def test_rotate_os_update_moves_the_public_key_pin(self):
+        self.run_session(["--provision-only"])
+        result = self.run_session_result(["--provision-only", "--rotate-secret", "os-update"])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("moved config.updatePubkey", result.stdout)
+        row = self.secret_rows()["os-update"][0]
+        sys.path.insert(0, str(self.root / "tools/agentctl"))
+        import agentctl
+        pub = agentctl.ed_public_key(bytes.fromhex(row[2])).hex()
+        cfg = json.loads((self.profile / "config.json").read_text())
+        self.assertEqual(cfg["updatePubkey"], pub)
+        self.assertGreaterEqual(int(row[4]), 2)
+        self.assertNotIn(row[2], result.stdout + result.stderr)
+
+    def test_rotate_secret_refuses_rows_session_does_not_mint(self):
+        result = self.run_session_result(["--provision-only", "--rotate-secret", "mail-mine"])
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("only rotates the credentials this script mints", result.stderr)
 
     def test_corrupt_vlfs_is_warned_not_reformatted(self):
         self.run_session(["--provision-only"])   # mint the bundle + format

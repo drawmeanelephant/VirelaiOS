@@ -1263,3 +1263,214 @@ for pt in (b"hunter2", b"oldpass", b"rotated9", b"killme", b"first", b"trash"):
         raise SystemExit("PLAINTEXT material in the sealed vault: %r" % pt)
 print("mutation vault: GVLT sealed, no passphrase/field plaintext (%d bytes)" % len(b))
 PY
+
+# --- runs 13-16 (M223c / #4100): conditional rotate/revoke ------------------
+# bank-gate is deliberately UNBOUND (it matches neither mail-* nor irc-*), so
+# GOVAULT can see its slot-70 generation. The split is one consent per boot:
+# run 13 provisions the row, run 14 rotates it, run 15 revokes it, and run 16
+# proves the revoked row plus an app-bound row are both refused before any
+# consent is staged. SECRETS.TXT persists across these boots by design.
+vgate_file script-13.txt <<'EOF3'
+set GOMAXPROCS=1
+vf rm GOTABWM.DEMO
+vf rm SESSION.TABS
+vf rm GOVAULT/VAULT.BIN
+wm
+exec GOTABWM.ELF
+EOF3
+
+vgate_file script2-13.txt <<'EOF3'
+dui focus 0
+exec GOVAULT.ELF
+EOF3
+
+vgate_run 13 -- \
+    --screen '$RUN_DIR/vault-screen-13' \
+    --via-virtio \
+    --script '$RUN_DIR/script-13.txt' \
+    --script2 '$RUN_DIR/script2-13.txt' \
+    --script2-after 'gotabwm: registered' \
+    --input-string $'hunter2\nhunter2\nabank-gate\nvault-one\n\n\np' \
+    --input-string-after 'govault: new vault' \
+    --input-chords 'g' \
+    --input-chords-after 'gotabwm: secret armed name=GOVAULT.ELF key=bank-gate' \
+    --script-expect 'govault: provision-grant bank-gate' --timeout 240
+
+vgate_assert 13 serial-contains 'govault: provision bank-gate'
+vgate_assert 13 serial-contains 'gotabwm: secret-ask name=GOVAULT.ELF key=bank-gate'
+vgate_assert 13 serial-contains 'gotabwm: secret grant name=GOVAULT.ELF key=bank-gate'
+vgate_assert 13 serial-contains 'govault: provision-grant bank-gate'
+vgate_assert 13 serial-absent 'vault-one'
+vgate_assert 13 serial-absent '[EXC] parking:'
+vgate_assert 13 python <<'PY'
+import os, re
+share = os.environ["VG_SHARE"]
+data = open(os.path.join(share, "SECRETS.TXT"), "rb").read().decode("utf-8", "replace")
+row = None
+for ln in data.splitlines():
+    f = ln.split("\t")
+    if len(f) >= 3 and f[0] == "bank-gate" and f[1] == "1000":
+        row = f
+        break
+if row is None or row[2] != "vault-one":
+    raise SystemExit("bank-gate was not persisted with the provisioned value")
+gen = int(row[4]) if len(row) >= 5 and row[4].isdigit() else 1
+run = os.path.dirname(os.environ["VG_SER"])
+open(os.path.join(run, "bank-generation"), "w").write(str(gen))
+print("bank-gate provisioned unbound; generation baseline recorded")
+PY
+
+vgate_file script-14.txt <<'EOF3'
+set GOMAXPROCS=1
+vf rm GOTABWM.DEMO
+vf rm SESSION.TABS
+vf rm GOVAULT/VAULT.BIN
+wm
+exec GOTABWM.ELF
+EOF3
+
+vgate_file script2-14.txt <<'EOF3'
+dui focus 0
+exec GOVAULT.ELF
+EOF3
+
+vgate_run 14 -- \
+    --screen '$RUN_DIR/vault-screen-14' \
+    --via-virtio \
+    --script '$RUN_DIR/script-14.txt' \
+    --script2 '$RUN_DIR/script2-14.txt' \
+    --script2-after 'gotabwm: registered' \
+    --input-string $'hunter2\nhunter2\nabank-gate\nvault-two\n\n\nR' \
+    --input-string-after 'govault: new vault' \
+    --input-chords 'g' \
+    --input-chords-after 'gotabwm: secret armed name=GOVAULT.ELF key=bank-gate' \
+    --script-expect 'govault: rotate-grant bank-gate' --timeout 240
+
+vgate_assert 14 serial-contains 'govault: rotate bank-gate'
+vgate_assert 14 serial-contains 'gotabwm: secret-ask name=GOVAULT.ELF key=bank-gate'
+vgate_assert 14 serial-contains 'gotabwm: secret-ask name=GOVAULT.ELF key=bank-gate replace'
+vgate_assert 14 serial-contains 'gotabwm: secret grant name=GOVAULT.ELF key=bank-gate'
+vgate_assert 14 serial-contains 'govault: rotate-grant bank-gate'
+vgate_assert 14 serial-absent 'vault-one'
+vgate_assert 14 serial-absent 'vault-two'
+vgate_assert 14 serial-absent '[EXC] parking:'
+vgate_assert 14 share-contains GOVAULT/RECEIPTS.TXT 'rotate bank-gate'
+vgate_assert 14 share-contains GOVAULT/RECEIPTS.TXT 'rotate-grant bank-gate'
+vgate_assert 14 python <<'PY'
+import os
+share = os.environ["VG_SHARE"]
+run = os.path.dirname(os.environ["VG_SER"])
+data = open(os.path.join(share, "SECRETS.TXT"), "rb").read().decode("utf-8", "replace")
+row = None
+for ln in data.splitlines():
+    f = ln.split("\t")
+    if len(f) >= 3 and f[0] == "bank-gate" and f[1] == "1000":
+        row = f
+        break
+if row is None or row[2] != "vault-two":
+    raise SystemExit("bank-gate did not persist the rotated value")
+if len(row) < 5 or not row[4].isdigit():
+    raise SystemExit("rotated bank-gate lacks an explicit generation trailer")
+before = int(open(os.path.join(run, "bank-generation")).read())
+after = int(row[4])
+if after <= before:
+    raise SystemExit("rotation generation did not advance: %d -> %d" % (before, after))
+print("rotation persisted fresh value; generation %d -> %d" % (before, after))
+PY
+
+vgate_file script-15.txt <<'EOF3'
+set GOMAXPROCS=1
+vf rm GOTABWM.DEMO
+vf rm SESSION.TABS
+vf rm GOVAULT/VAULT.BIN
+wm
+exec GOTABWM.ELF
+EOF3
+
+vgate_file script2-15.txt <<'EOF3'
+dui focus 0
+exec GOVAULT.ELF
+EOF3
+
+vgate_run 15 -- \
+    --screen '$RUN_DIR/vault-screen-15' \
+    --via-virtio \
+    --script '$RUN_DIR/script-15.txt' \
+    --script2 '$RUN_DIR/script2-15.txt' \
+    --script2-after 'gotabwm: registered' \
+    --input-string $'hunter2\nhunter2\nabank-gate\nvault-two\n\n\nX' \
+    --input-string-after 'govault: new vault' \
+    --input-chords 'g' \
+    --input-chords-after 'gotabwm: secret armed name=GOVAULT.ELF key=bank-gate' \
+    --script-expect 'govault: revoke-grant bank-gate' --timeout 240
+
+vgate_assert 15 serial-contains 'govault: revoke bank-gate'
+vgate_assert 15 serial-contains 'gotabwm: secret-ask name=GOVAULT.ELF key=bank-gate'
+vgate_assert 15 serial-contains 'gotabwm: secret-ask name=GOVAULT.ELF key=bank-gate revoke'
+vgate_assert 15 serial-contains 'gotabwm: secret grant name=GOVAULT.ELF key=bank-gate'
+vgate_assert 15 serial-contains 'govault: revoke-grant bank-gate'
+vgate_assert 15 serial-absent 'vault-two'
+vgate_assert 15 serial-absent '[EXC] parking:'
+vgate_assert 15 share-contains GOVAULT/RECEIPTS.TXT 'revoke bank-gate'
+vgate_assert 15 share-contains GOVAULT/RECEIPTS.TXT 'revoke-grant bank-gate'
+vgate_assert 15 python <<'PY'
+import os
+share = os.environ["VG_SHARE"]
+data = open(os.path.join(share, "SECRETS.TXT"), "rb").read().decode("utf-8", "replace")
+for ln in data.splitlines():
+    f = ln.split("\t")
+    if len(f) >= 2 and f[0] == "bank-gate" and f[1] == "1000":
+        raise SystemExit("revoked bank-gate is still present in SECRETS.TXT")
+if "#generation\t" not in data:
+    raise SystemExit("revocation dropped the store generation watermark")
+print("revocation removed bank-gate while preserving the generation watermark")
+PY
+
+vgate_file script-16.txt <<'EOF3'
+set GOMAXPROCS=1
+vf rm GOTABWM.DEMO
+vf rm SESSION.TABS
+vf rm GOVAULT/VAULT.BIN
+wm
+exec GOTABWM.ELF
+EOF3
+
+vgate_file script2-16.txt <<'EOF3'
+dui focus 0
+exec GOVAULT.ELF
+EOF3
+
+vgate_run 16 -- \
+    --screen '$RUN_DIR/vault-screen-16' \
+    --via-virtio \
+    --script '$RUN_DIR/script-16.txt' \
+    --script2 '$RUN_DIR/script2-16.txt' \
+    --script2-after 'gotabwm: registered' \
+    --input-string $'hunter2\nhunter2\namail-gate\npw-gate-7\n\n\nabank-gate\nvault-two\n\n\nR' \
+    --input-string-after 'govault: new vault' \
+    --input-chords2 'up,R' \
+    --input-chords2-after 'govault: rotate refused bank-gate ENOENT' \
+    --script-expect 'govault: rotate refused mail-gate ENOENT' --timeout 240
+
+vgate_assert 16 serial-contains 'govault: rotate refused bank-gate ENOENT'
+vgate_assert 16 serial-contains 'govault: rotate refused mail-gate ENOENT'
+vgate_assert 16 serial-absent 'gotabwm: secret-ask name=GOVAULT.ELF key=bank-gate'
+vgate_assert 16 serial-absent 'gotabwm: secret-ask name=GOVAULT.ELF key=mail-gate'
+vgate_assert 16 serial-absent 'vault-two'
+vgate_assert 16 serial-absent 'pw-gate-7'
+vgate_assert 16 serial-absent '[EXC] parking:'
+# The first ENOENT is the just-revoked row: it is no longer servable through
+# slot 70. The second is the still-existing mail-gate row: its GOMAIL.ELF
+# binding hides it from GOVAULT, so a vault writer cannot rotate a consumer-
+# bound row or use rotation to rebind it to itself. Host unit tests pin the
+# no-apps wire line that makes the writer-image rule structural.
+vgate_assert 16 python <<'PY'
+import os
+share = os.environ["VG_SHARE"]
+data = open(os.path.join(share, "SECRETS.TXT"), "rb").read().decode("utf-8", "replace")
+if "mail-gate\t1000\tpw-gate-7\tGOMAIL.ELF" not in data:
+    raise SystemExit("the hidden mail-gate row was not preserved unchanged")
+if "bank-gate\t1000" in data:
+    raise SystemExit("the revoked bank-gate row reappeared")
+print("unknown/revoked and consumer-bound rows both refused before consent")
+PY
