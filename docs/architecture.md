@@ -53,7 +53,7 @@ Virtualization.framework only; there is no QEMU path.
 | Boot medium | `image/mkfat32.py` + `image/make-image.sh` | GPT disk with a FAT32 EFI System Partition containing `EFI/BOOT/BOOTAA64.EFI` |
 | macOS host launcher | `host/vm-runner/` (Swift + Virtualization.framework) | Boots the image under UEFI on Apple silicon, captures the guest serial console and framebuffer |
 | Build system | `build.zig`, `build.zig.zon`, `justfile` | Compile, kernel, image, run, inspect, context |
-| Evidence tooling | `tools/inspect.sh`, `tools/context/`, `tools/status/`, `tools/verify-*.sh` | Binary/image inspection, deterministic project snapshot, coordination indexes and gate scripts |
+| Evidence tooling | `tools/inspect.sh`, `tools/context/`, `tools/status/`, `tools/verify-*.sh` | Binary/image inspection, bounded orientation snapshot, coordination indexes and gate scripts |
 
 ## Data flow
 

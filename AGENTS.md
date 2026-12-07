@@ -42,9 +42,10 @@ Ask the owner only when:
 
 ## Where we are
 
-Read **`docs/status.md`** — the canonical status table (milestones, active
-work, next). Do not duplicate status prose here, in `march-*.md`, or in a
-scoping doc. Canonical answer lives in one place.
+Read **`docs/status.md`** — the canonical compact status table. Open reference
+docs, ADRs, and gate specs only at the sections your card touches; they are not
+session-start reading. Do not duplicate status prose here, in `march-*.md`, or
+in a scoping doc. Canonical answer lives in one place.
 
 ## Scope rules
 
@@ -81,10 +82,10 @@ scoping doc. Canonical answer lives in one place.
   separate `*-scoping.md` unless the arc is genuinely multi-week.
 - **`docs/march-m*.md` is retired for new work.** Existing trackers stay as
   history; cards + `docs/status.md` cover new milestones. Do not add one.
-- **`docs/status.md` is a compact table, not a changelog.** Rows are
-  `milestone | state | one line | links`. Per-card detail lives on the GitHub
-  issue. When you complete something, edit its row (or add one small line),
-  not a paragraph.
+- **`docs/status.md` is a compact table, not a changelog.** Rows are pointers:
+  `milestone/range | state | one line | links`. Per-card detail lives on the
+  GitHub issue; the index filer maintains the compact ledger unless a card
+  explicitly assigns status upkeep.
 - Record hardware assumptions in `docs/hardware-contract.md`; keep
   `README.md` and `docs/testing.md` honest about what was observed.
 

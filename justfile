@@ -39,6 +39,7 @@ verify-portable-core:
     python3 tools/test-timing.py run timing-reporter -- python3 -m unittest discover -s tools/tests -p test_test_timing.py
     python3 tools/test-timing.py run registry -- python3 -m unittest discover -s tools/tests -p test_component_registry.py
     python3 tools/test-timing.py run app-refresh -- python3 -m unittest discover -s tools/tests -p test_app_refresh.py
+    python3 tools/test-timing.py run status-compact -- python3 -m unittest discover -s tools/tests -p test_status_compact.py
     python3 tools/test-timing.py run fleet-report -- python3 -m unittest discover -s tools/tests -p 'test_fleet_*.py'
     python3 tools/test-timing.py run port-guard -- python3 tools/lib/test-port_guard.py
     python3 tools/test-timing.py run zig-unit -- bash tools/verify-unit-tests.sh
@@ -228,7 +229,7 @@ session *ARGS:
 inspect:
     zig build inspect
 
-# Regenerate artifacts/context.md (class A — zig build context)
+# Regenerate the bounded artifacts/context.md orientation snapshot (class A — zig build context)
 context:
     zig build context
 
