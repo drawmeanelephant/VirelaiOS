@@ -129,6 +129,19 @@ jq -s '.' \
     > "$TMP/fixture.json"
 run_case "generated registry overlap across branches is exempt" 0
 
+# --- case 5b3: the generated site aggregates are exempt too -> PASS ---------
+# site/components.md carries a machine-rendered registry region and
+# site/apps/index.md is wholly generated (tools/render-component-site.py);
+# the docs freshness check forces every registry-touching branch to
+# re-render them, so concurrent registry cards must not false-conflict
+# (issue #4152).
+
+jq -s '.' \
+    <(claim_json 515 "agent/a/one" "2026-09-02T00:00:00Z" "site/components.md, site/apps/index.md, docs/registry/a.md") \
+    <(claim_json 516 "agent/b/two" "2026-09-02T00:00:00Z" "site/components.md, site/apps/index.md, docs/registry/b.md") \
+    > "$TMP/fixture.json"
+run_case "generated site aggregate overlap across branches is exempt" 0
+
 # --- case 5c: the exemption does not mask a real overlap -> FAIL ------------
 
 jq -s '.' \
