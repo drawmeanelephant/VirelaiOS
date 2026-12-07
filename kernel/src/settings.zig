@@ -121,6 +121,8 @@ const virtio_file = @import("virtio_file.zig");
 // M50 TS2 (issue #1136, ADR 0024 D4): the kernel-actor file policy for the
 // settings consumer.
 const trust = @import("trust.zig");
+const audit_journal = @import("audit_journal.zig");
+const audit_envelope = @import("audit_envelope.zig");
 
 pub const filename = "SETTINGS.TXT";
 
@@ -171,6 +173,28 @@ pub const SetResult = enum {
 var entries: [max_entries]Entry = undefined;
 var entry_count: usize = 0;
 var initialized: bool = false;
+
+/// ADR 0062 D3b: the boot-local kernel-settings commit counter. It is
+/// deliberately not reset by `reset()`: generation reuse inside one boot
+/// would make journal object identity ambiguous. BSS zero is the boot start.
+var commit_generation: u64 = 0;
+
+fn nextCommitGeneration() ?u64 {
+    if (commit_generation == std.math.maxInt(u64)) return null;
+    commit_generation += 1;
+    return commit_generation;
+}
+
+/// The actor and owner are both the kernel principal: no permission word or
+/// seat role mediates kernel-internal settings mutation.
+fn auditSettingsCommit(key: []const u8, generation: u64) void {
+    const kernel = audit_journal.kernelPrincipal();
+    _ = audit_journal.writeSettingsCommit(.{
+        .actor = kernel,
+        .owner = kernel,
+        .authority = audit_journal.kernelInvariantAuthority(.settings_commit),
+    }, key, generation, .{ .kind = .bytes, .delta = @intCast(key.len) }) catch 0;
+}
 
 /// Populate default settings table.
 pub fn init() void {
@@ -479,6 +503,15 @@ pub fn set_font_size(size: u8) void {
     _ = set("font_size", val);
 }
 
+fn validate_set(key: []const u8, val: []const u8) SetResult {
+    if (key.len == 0 or key.len > max_key_len) return .invalid_key;
+    if (val.len > max_val_len) return .invalid_value;
+    for (entries[0..entry_count]) |*e| {
+        if (std.mem.eql(u8, e.key[0..e.key_len], key)) return .ok;
+    }
+    return if (entry_count >= max_entries) .table_full else .ok;
+}
+
 fn set_internal(key: []const u8, val: []const u8) SetResult {
     if (key.len == 0 or key.len > max_key_len) return .invalid_key;
     if (val.len > max_val_len) return .invalid_value;
@@ -508,7 +541,16 @@ const font_metrics = @import("font_metrics.zig"); // M80i (#1725): the grid half
 /// Set a configuration key-value pair in memory.
 pub fn set(key: []const u8, val: []const u8) SetResult {
     ensure_init();
+    // Validate before assigning the generation: ADR 0062 makes the first
+    // accepted commit generation 1, so a refused key must not burn a number.
+    // The exhaustion row is unreachable in a boot-length u64 namespace; the
+    // existing failure enum has no generation-specific variant.
+    const valid = validate_set(key, val);
+    if (valid != .ok) return valid;
+    const generation = nextCommitGeneration() orelse return .table_full;
     const result = set_internal(key, val);
+    if (result != .ok) return result;
+    auditSettingsCommit(key, generation);
     // Step 7 (Issue #207): when theme is set, update the compositor's theme_id.
     // M73m (#1662): a palette key write resolves the SAME chain — the whole
     // palette is resolved in one place and the desktop is marked dirty, so
@@ -1082,6 +1124,44 @@ test "settings: save_to_share without a channel is an honest no-op (M66b #1444)"
     init();
     try std.testing.expect(!save_to_share());
     try std.testing.expect(!last_load_refused); // no channel is not a refusal
+}
+
+test "settings: accepted kernel commit writes durable audit record" {
+    init();
+    commit_generation = 0;
+    audit_journal.init();
+    defer audit_journal.init();
+
+    try std.testing.expectEqual(SetResult.invalid_key, set("", "v"));
+    var empty: [1]audit_journal.Entry = undefined;
+    try std.testing.expectEqual(@as(usize, 0), audit_journal.readPlaneSince(.durable, 0, &empty).count);
+
+    const key = "m222b_audit";
+    try std.testing.expectEqual(SetResult.ok, set(key, "one"));
+    var audit_entries: [2]audit_journal.Entry = undefined;
+    var batch = audit_journal.readPlaneSince(.durable, 0, &audit_entries);
+    try std.testing.expect(batch.complete);
+    try std.testing.expectEqual(@as(usize, 1), batch.count);
+    const first = try audit_envelope.decode(&audit_entries[0].payload);
+    try std.testing.expectEqual(audit_journal.kernelPrincipal(), first.actor);
+    try std.testing.expectEqual(audit_journal.kernelPrincipal(), first.owner);
+    try std.testing.expectEqual(audit_journal.kernelInvariantAuthority(.settings_commit), first.authority);
+    try std.testing.expectEqual(audit_envelope.Plane.durable, first.plane);
+    try std.testing.expectEqual(audit_envelope.ObjectKind.settings_key, first.object_kind);
+    try std.testing.expectEqual(audit_envelope.Verb.commit, first.verb);
+    try std.testing.expectEqual(audit_envelope.Result.allowed, first.result);
+    try std.testing.expectEqual(@as(u64, 1), first.object_generation);
+    try std.testing.expectEqual(@as(usize, key.len), first.object_key.len);
+    try std.testing.expectEqualSlices(u8, key, first.object_key.bytes[0..key.len]);
+    try std.testing.expectEqual(audit_envelope.ChargeKind.bytes, first.charge_kind);
+    try std.testing.expectEqual(@as(i64, @intCast(key.len)), first.charge_delta);
+
+    try std.testing.expectEqual(SetResult.ok, set(key, "two"));
+    batch = audit_journal.readPlaneSince(.durable, 0, &audit_entries);
+    try std.testing.expectEqual(@as(usize, 2), batch.count);
+    const second = try audit_envelope.decode(&audit_entries[1].payload);
+    try std.testing.expectEqual(@as(u64, 2), second.object_generation);
+    try std.testing.expectEqualSlices(u8, key, second.object_key.bytes[0..key.len]);
 }
 
 test "settings: current_version constant" {

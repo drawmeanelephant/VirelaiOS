@@ -291,6 +291,17 @@ pub fn defaultOwner(partition: file_table.Partition, path: []const u8) u32 {
     return process.uid_user;
 }
 
+/// The owner `check` actually uses for this exact path: an explicit
+/// `OWNERS.TXT` row when one exists, otherwise the inherited/default owner.
+/// Audit attribution must use this same resolution — charging only the
+/// inherited default would misname a path an operator row owns.
+pub fn effectiveOwner(partition: file_table.Partition, path: []const u8) u32 {
+    if (path.len <= max_path_len) {
+        if (find(partition, path)) |e| return e.uid;
+    }
+    return defaultOwner(partition, path);
+}
+
 /// M173b (#3041, ADR 0052 amendment / index D16): kernel-minted rows for
 /// the two roots AGENTD must write — the `ensure_meta_file` pattern. An
 /// existing row is forced back to `uid_agent` + `0755` (a hand-seeded
@@ -802,6 +813,14 @@ test "trust: table-full is ENOSPC on chmod, never silent eviction" {
     try std.testing.expectEqual(Verdict.allow, check(actor_user, .host, "f0.txt", .read));
     // Updating an existing entry still works at capacity.
     try std.testing.expectEqual(SetResult.ok, set_mode(actor_user, .host, "f0.txt", 0o400));
+}
+
+test "trust: effective owner uses an exact OWNERS row before the default" {
+    init();
+    defer init();
+    try std.testing.expectEqual(LoadResult.ok, load("#v1\nNEWFILE.TXT\t666\t2000\t-\n"));
+    try std.testing.expectEqual(@as(u32, 2000), effectiveOwner(.host, "NEWFILE.TXT"));
+    try std.testing.expectEqual(process.uid_user, defaultOwner(.host, "NEWFILE.TXT"));
 }
 
 test "trust: chmod is owner-only or CAP_FS_ANY (no chown)" {

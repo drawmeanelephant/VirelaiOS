@@ -2446,7 +2446,8 @@ fn find_handle(id: u16) ?*FileHandle {
     return handle;
 }
 
-fn ensure_created(path: []const u8) u8 {
+fn ensure_created(path: []const u8, created: *?metadata.FileIdentity) u8 {
+    created.* = null;
     if (resolve_path(path) != null) return st_ok;
     const parent = resolve_parent(path) orelse return status_from_error();
     var input: [16 + max_path]u8 = @as([(16 + max_path)]u8, @splat(@as(u8, 0)));
@@ -2456,7 +2457,18 @@ fn ensure_created(path: []const u8) u8 {
     write32(&input, 12, 0);
     @memcpy(input[16..][0..parent.name.len], parent.name);
     input[16 + parent.name.len] = 0;
-    _ = transact(fuse_mknod, parent.parent, input[0 .. 17 + parent.name.len]) orelse return status_from_error();
+    const reply = transact(fuse_mknod, parent.parent, input[0 .. 17 + parent.name.len]) orelse return status_from_error();
+    // MKNOD's fuse_entry_out is the only mutation-time proof this path
+    // ever receives. Keep it as evidence without changing the legacy
+    // resolve-after-create behavior; malformed evidence means no audit
+    // record, never a fabricated one.
+    if (metadata.decodeFuseLookup(mount_identity, reply)) |entry| {
+        created.* = .{
+            .filesystem = entry.metadata.identity.filesystem,
+            .inode = entry.metadata.identity.inode,
+            .generation = entry.generation,
+        };
+    } else |_| {}
     cache_clear();
     return st_ok;
 }
@@ -2484,13 +2496,22 @@ pub fn stat(raw_path: []const u8, out: *StatResult) u8 {
 }
 
 pub fn open(raw_path: []const u8, flags: u8, out_handle: *u16) u8 {
+    var created: ?metadata.FileIdentity = null;
+    return openCreateIdentity(raw_path, flags, out_handle, &created);
+}
+
+/// OPEN with mutation-time identity for a newly created file. `created`
+/// stays null for an existing file, every legacy/refusal path, and any
+/// reply that does not carry parseable identity evidence.
+pub fn openCreateIdentity(raw_path: []const u8, flags: u8, out_handle: *u16, created: *?metadata.FileIdentity) u8 {
     out_handle.* = 0;
+    created.* = null;
     if (!available()) return st_host_error;
     const saved = fs_lock.lock();
     defer fs_lock.unlock(saved);
 
     if ((flags & 1) != 0) {
-        const status = ensure_created(raw_path);
+        const status = ensure_created(raw_path, created);
         if (status != st_ok) return status;
     }
     const node = resolve_path(raw_path) orelse return status_from_error();
