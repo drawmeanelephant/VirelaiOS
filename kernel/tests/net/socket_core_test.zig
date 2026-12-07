@@ -54,7 +54,7 @@ const Capture = struct {
         return true;
     }
     fn drain(self: *Capture, c: *core.Core) void {
-        for (0..8) |_| if (c.flush(self, transmit) != .sent) return;
+        for (0..core.conn_limit + 2) |_| if (c.flush(self, transmit) != .sent) return;
         unreachable;
     }
 };
@@ -71,7 +71,11 @@ fn init(c: *core.Core) !core.Handle {
     return c.listen(7, local, 0);
 }
 
-test "socket core: size includes owned wire scratch and refuses unsupported surfaces" {
+test "socket core: service-matrix bounds include owned wire scratch and refuse unsupported surfaces" {
+    try t.expectEqual(@as(usize, 4), core.listener_limit);
+    try t.expectEqual(@as(usize, 8), core.conn_limit);
+    try t.expectEqual(@as(usize, 4), core.owner_limit);
+    try t.expect(core.conn_slot_base + core.conn_limit <= core.dns_slot);
     try t.expect(@sizeOf(core.Core) + wire.frame_max <= core.core_limit);
     var c: core.Core = .{};
     try t.expectError(error.Unsupported, c.lookup("example.test"));
@@ -727,27 +731,31 @@ test "socket core: checksum-valid fragments and reserved IPv4 flags are refused"
 
 // --- M99f (#2184): the real per-process socket table -------------------------
 
-test "socket core: four listeners on distinct ports, fifth is Capacity, ports never shared" {
+test "socket core: four listeners fill, the fifth refuses, and close reclaims the slot" {
     var c: core.Core = .{};
-    const first = try c.listen(7, local, 0);
-    const second = try c.listen(8, .{ .ip = local.ip, .port = 8091 }, 0);
-    _ = try c.listen(9, .{ .ip = local.ip, .port = 8092 }, 0);
-    _ = try c.listen(10, .{ .ip = local.ip, .port = 8093 }, 0);
+    var handles: [core.listener_limit]core.Handle = undefined;
+    for (0..core.listener_limit) |i| {
+        handles[i] = try c.listen(@intCast(7 + i), .{ .ip = local.ip, .port = @intCast(8090 + i) }, 0);
+    }
+    const first = handles[0];
+    const second = handles[1];
     // The system listener bound, the one-listener-per-owner bound and the
     // shared-port refusal are all honest Capacity, not silent sharing.
-    try t.expectError(error.Capacity, c.listen(11, .{ .ip = local.ip, .port = 8094 }, 0));
-    try t.expectError(error.Capacity, c.listen(8, .{ .ip = local.ip, .port = 8099 }, 0));
-    try t.expectError(error.Capacity, c.listen(11, local, 0));
+    try t.expectError(error.Capacity, c.listen(20, .{ .ip = local.ip, .port = 8099 }, 0));
+    try t.expectError(error.Capacity, c.listen(8, .{ .ip = local.ip, .port = 8098 }, 0));
+    try t.expectError(error.Capacity, c.listen(20, local, 0));
     try t.expect((first.value & core.slot_mask) != (second.value & core.slot_mask));
-    // Closing a mid-table listener frees its slot; the stale token is dead
-    // even after a new listener lands in it (the generation turns).
+    // Closing a mid-table listener frees its slot and port; the stale token
+    // is dead even after a new listener lands in it (the generation turns).
     try c.close(8, second);
-    const newer = try c.listen(11, .{ .ip = local.ip, .port = 8094 }, 0);
+    const newer = try c.listen(20, .{ .ip = local.ip, .port = 8091 }, 0);
     try t.expectError(error.InvalidHandle, c.ready(8, second));
     try t.expect((newer.value & core.slot_mask) == (second.value & core.slot_mask));
     try t.expect(newer.value != second.value);
     try c.close(7, first);
-    try t.expectEqual(@as(usize, 3), c.ownedSockets(9) + c.ownedSockets(10) + c.ownedSockets(11));
+    var live: usize = 0;
+    for ([_]u64{ 9, 10, 11, 12, 20 }) |owner| live += c.ownedSockets(owner);
+    try t.expectEqual(core.listener_limit - 1, live);
 }
 
 test "socket core: children across two listeners demux by tuple and close reclaims only siblings" {
@@ -826,6 +834,7 @@ test "socket core: owner and system bounds are honest Capacity, owner death recl
     var c: core.Core = .{};
     var cap: Capture = .{};
     const server: core.Endpoint = .{ .ip = .{ 10, 0, 0, 2 }, .port = 80 };
+    const second_l: core.Endpoint = .{ .ip = local.ip, .port = 8091 };
     _ = try c.listen(7, local, 0);
     // Owner 7: listener + two children = 3 sockets; a fourth fits.
     _ = try establish(&c, &cap, remote, 0);
@@ -835,19 +844,65 @@ test "socket core: owner and system bounds are honest Capacity, owner death recl
     try t.expectError(error.Capacity, c.open(7, .{ .ip = local.ip, .port = 8001 }, server, peer_mac, 0, 5));
     // No silent port sharing: another owner cannot claim a live local port.
     try t.expectError(error.Capacity, c.open(8, local, server, peer_mac, 0, 5));
-    // The system connection bound: one more open fills the table; a SYN to
-    // the listener then gets the counted RST, never a silent drop.
-    _ = try c.open(8, .{ .ip = local.ip, .port = 8002 }, server, peer_mac, 0, 5);
-    try t.expectError(error.Capacity, c.open(9, .{ .ip = local.ip, .port = 8003 }, server, peer_mac, 0, 5));
-    var frame = Frame.init(.{ .ip = .{ 10, 0, 0, 9 }, .port = 6000 }, 30, 0, wire.flag_syn, "");
+    // A second listener with no children lets the system connection bound
+    // be the refusal cause — neither its child nor owner bound is full.
+    _ = try c.listen(8, second_l, 0);
+    for (0..2) |i| {
+        _ = try c.open(8, .{ .ip = local.ip, .port = @intCast(8002 + i) }, server, peer_mac, 0, 5);
+    }
+    for (0..3) |i| {
+        _ = try c.open(9, .{ .ip = local.ip, .port = @intCast(8004 + i) }, server, peer_mac, 0, 5);
+    }
+    try t.expectEqual(core.conn_limit, c.liveChildren());
+    try t.expectError(error.Capacity, c.open(10, .{ .ip = local.ip, .port = 8007 }, server, peer_mac, 0, 5));
+    cap.drain(&c); // queued outbound SYNs leave the refusal as the only pending TX
+    const third: core.Endpoint = .{ .ip = .{ 10, 0, 0, 9 }, .port = 6000 };
+    var frame = Frame.initTo(second_l, third, 30, 0, wire.flag_syn, "");
     try frame.inject(&c, 0);
     try t.expectEqual(@as(u64, 1), c.counters.capacity_refused);
+    try t.expectEqual(@as(u64, 0), c.counters.listen_saturated);
+    try t.expectEqual(@as(u64, 0), c.counters.owner_saturated);
     cap.drain(&c);
+    try t.expectEqualDeep(third, cap.endpoint);
     try t.expectEqual(@as(u8, wire.flag_rst | wire.flag_ack), cap.bytes[13]);
     // Owner death reclaims all of one owner's sockets and nothing else's.
     c.closeOwner(7);
     try t.expectEqual(@as(usize, 0), c.ownedSockets(7));
+    try t.expectEqual(core.conn_limit - 3, c.liveChildren());
+}
+
+test "socket core: a full connection table reclaims on close and on owner death" {
+    var c: core.Core = .{};
+    const server: core.Endpoint = .{ .ip = .{ 10, 0, 0, 2 }, .port = 80 };
+    var handles: [core.conn_limit]core.Handle = undefined;
+    var owners: [core.conn_limit]u64 = undefined;
+    for (0..core.conn_limit) |i| {
+        const owner: u64 = @intCast(20 + i / core.owner_limit);
+        owners[i] = owner;
+        handles[i] = try c.open(owner, .{ .ip = local.ip, .port = @intCast(8100 + i) }, server, peer_mac, 0, @intCast(1000 + i));
+    }
+    try t.expectEqual(core.conn_limit, c.liveChildren());
+    try t.expectError(error.Capacity, c.open(99, .{ .ip = local.ip, .port = 8200 }, server, peer_mac, 0, 2000));
+
+    // Explicit close frees exactly one slot at the system bound; the next
+    // mint reuses the slot without aliasing the dead generation.
+    try c.close(owners[0], handles[0]);
+    try t.expectEqual(core.conn_limit - 1, c.liveChildren());
+    const reopened = try c.open(99, .{ .ip = local.ip, .port = 8200 }, server, peer_mac, 0, 2000);
+    try t.expectEqual(core.conn_limit, c.liveChildren());
+    try t.expect((reopened.value & core.slot_mask) == (handles[0].value & core.slot_mask));
+    try t.expectError(error.InvalidHandle, c.close(owners[0], handles[0]));
+    try t.expectError(error.Capacity, c.open(98, .{ .ip = local.ip, .port = 8201 }, server, peer_mac, 0, 2001));
+
+    // Owner death reclaims every remaining socket of that owner, no more.
+    c.closeOwner(20);
+    try t.expectEqual(@as(usize, 0), c.ownedSockets(20));
+    try t.expectEqual(core.conn_limit - 3, c.liveChildren());
+    c.closeOwner(21);
+    try t.expectEqual(@as(usize, 0), c.ownedSockets(21));
     try t.expectEqual(@as(usize, 1), c.liveChildren());
+    try c.close(99, reopened);
+    try t.expectEqual(@as(usize, 0), c.liveChildren());
 }
 
 // --- M99h (#2186): options, the bounded reassembly window, adaptive RTO -
