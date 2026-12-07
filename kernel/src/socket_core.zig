@@ -43,11 +43,13 @@ pub const child_limit = 2;
 /// System listener slots: slot 0 stays the named `listener` field the ipv4
 /// fast path reads; slots 1..3 live in `extra_listeners`.
 pub const listener_limit = 4;
-/// System connection slots, priced against `core_limit`: a Connection is
-/// ~1.7 KiB (TX + control + metadata — the 16 KiB RX window lives in the
-/// pool, not here), so 4 fit the 24 KiB core budget with the listeners,
-/// refusal and counters (~8.7 KiB incl. one owned frame) with room.
-pub const conn_limit = 4;
+/// System connection slots. M225b (#4110) prices eight for the service
+/// matrix: two charged child slots each for HTTPD, FLINTD and SSHD, one
+/// outbound client, and one terminal-close margin. A Connection is control
+/// + metadata only — the 16 KiB RX window and queued TX segments live in
+/// the pools, not here — so 8 fit the 24 KiB core budget with the
+/// listeners, refusal and counters with room.
+pub const conn_limit = 8;
 /// Sockets (listeners + connections) one owner may hold at once.
 pub const owner_limit = 4;
 /// Handle encoding: `generation << slot_bits | slot`. Slots 0..listener_limit-1
@@ -62,8 +64,11 @@ pub const no_parent: u8 = 0xff;
 /// The whole table's byte budget. M99f priced 16 KiB for 4 connections
 /// at ~3.1 KiB each; M99h (#2186) grew each to ~4.8 KiB with the
 /// reassembly window — 24 KiB. M179d (#3156, D11) moves the window's
-/// backing store to `rx_pool` outside the core: a Connection is back to
-/// ~1.7 KiB, the table prices ~8.7 KiB, and the bound stays 24 KiB.
+/// backing store to `rx_pool` outside the core, and M213b (#3877) moves
+/// queued TX to `tx_pool`: a Connection is now control + metadata only.
+/// M225b (#4110) keeps the 24 KiB ceiling while raising the table to 8
+/// connections; the comptime check below enforces core + one owned frame
+/// against it.
 pub const core_limit = 24 * 1024;
 pub const deadline_ns: u64 = 30_000_000_000;
 /// The INITIAL retransmission timeout before any RTT sample exists
@@ -123,8 +128,8 @@ pub const TxSeg = struct {
 };
 /// M213b (#3877): the send-side pool — one bounded ring of queued
 /// segments per connection slot, outside `Core` like `rx_pool` (D11):
-/// `send_max_segs` x ~1.5 KiB x `conn_limit` ≈ 72 KiB of BSS, so the
-/// `core_limit` budget is untouched.
+/// `send_max_segs` x 1,504 B x `conn_limit` = 144,384 B (141 KiB) of
+/// BSS at the M225b bound, so the `core_limit` budget is untouched.
 pub const TxPool = struct {
     segs: [send_max_segs]TxSeg = @splat(.{}),
 };
@@ -143,9 +148,10 @@ pub const RxSlot = struct {
     map: [rx_map_words]u64,
 };
 /// The static receive pool (D11): `conn_limit` slots of 16 KiB + 2 KiB
-/// each — 72 KiB of BSS outside `Core`, so the `core_limit` budget is
-/// untouched. A connection binds `rx_pool[table index]` at mint; close
-/// and reset release the binding and the next mint clears it.
+/// each — 144 KiB of BSS at the M225b bound, outside `Core`, so the
+/// `core_limit` budget is untouched. A connection binds `rx_pool[table
+/// index]` at mint; close and reset release the binding and the next
+/// mint clears it.
 var rx_pool: [conn_limit]RxSlot = @splat(.{ .buf = undefined, .map = @splat(0) });
 /// M117c (#2475, ADR 0057 D8): the endpoint pair is family-tagged — a
 /// v4 endpoint carries its address in `ip` (the pre-M117c field, its
@@ -1041,6 +1047,10 @@ pub const Core = struct {
 comptime {
     if (@sizeOf(Core) + wire.frame_max > core_limit)
         @compileError("SocketCoreBudget: core plus one owned frame exceeds core_limit");
+    if (conn_slot_base + conn_limit > dns_slot)
+        @compileError("SocketCoreSlots: listeners plus connections overlap the DNS seat");
+    if (dns_slot > slot_mask)
+        @compileError("SocketCoreSlots: DNS seat exceeds the fixed handle encoding");
 }
 fn deadline(now: u64) u64 {
     return now +| deadline_ns;

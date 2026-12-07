@@ -164,7 +164,8 @@ echo
 echo "-- known large .bss contributors (sourced from kernel/src; informational) --"
 echo "  mmu.table_storage (kernel/src/mmu.zig):     2,097,152 B (2.0 MiB; page-table carve-out, ADR 0006, doubled in M16 C4)"
 echo "  virtio_gpu.gpu_fb (kernel/src/virtio_gpu.zig): 3,686,400 B (3.52 MiB; 1280x720x4 scanout, align 4096)"
-echo "  socket_core.rx_pool (kernel/src/socket_core.zig):     73,728 B (72 KiB; 4 x 16 KiB rx window + 2 KiB bitmap, ADR 0007 D11)"
+echo "  socket_core.rx_pool (kernel/src/socket_core.zig):    147,456 B (144 KiB; 8 x (16 KiB rx window + 2 KiB bitmap), ADR 0007 D11)"
+echo "  socket_core.tx_pool (kernel/src/socket_core.zig):    144,384 B (141 KiB; 8 x 12 x 1,504 B queued TX segments, card #4110)"
 echo "  post-M14 reservations (ADR 0013 D3):           1,737 B (~1.7 KiB; planned, not yet landed)"
 echo "  other (font, console, scheduler, virtio rings, process table, mailbox, evidence, etc.): the remainder"
 
