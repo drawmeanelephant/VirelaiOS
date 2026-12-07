@@ -779,4 +779,34 @@ func TestBodySectionMultipartAndOrderingProbes(t *testing.T) {
 	if err != nil || bp == nil || string(data) != part1 {
 		t.Fatalf("honest multipart leaf data=%q err=%v", data, err)
 	}
+
+	// NIL-exact probe, all four arrangements (seq/uid x row orders): a
+	// BODY[1] row whose value is NIL is still an EXACT row — it suppresses
+	// the fallback wherever the fallback appears, and the reader fails
+	// closed rather than substituting the other spelling's content.
+	fallback := "fallback text" // 13 bytes
+	nilFirst := "* 1 FETCH (BODY[1] NIL)\r\n" +
+		"* 1 FETCH (BODY[TEXT] {13}\r\n" + fallback + ")\r\n" +
+		"a1 OK Fetch completed\r\n"
+	nilSecond := "* 1 FETCH (BODY[TEXT] {13}\r\n" + fallback + ")\r\n" +
+		"* 1 FETCH (BODY[1] NIL)\r\n" +
+		"a1 OK Fetch completed\r\n"
+	for _, wire := range []string{nilFirst, nilSecond} {
+		c, _ := newScriptedIMAP(wire)
+		if data, err := c.section(1, "1", true); err == nil {
+			t.Fatalf("seq nil-exact accepted fallback content %q", data)
+		}
+	}
+	nilFirstUID := "* 2 FETCH (UID 101 BODY[1] NIL)\r\n" +
+		"* 2 FETCH (UID 101 BODY[TEXT] {13}\r\n" + fallback + ")\r\n" +
+		"a1 OK Fetch completed\r\n"
+	nilSecondUID := "* 2 FETCH (UID 101 BODY[TEXT] {13}\r\n" + fallback + ")\r\n" +
+		"* 2 FETCH (UID 101 BODY[1] NIL)\r\n" +
+		"a1 OK Fetch completed\r\n"
+	for _, wire := range []string{nilFirstUID, nilSecondUID} {
+		c, _ := newScriptedIMAP(wire)
+		if data, err := c.sectionUID(101, "1", true); err == nil {
+			t.Fatalf("uid nil-exact accepted fallback content %q", data)
+		}
+	}
 }

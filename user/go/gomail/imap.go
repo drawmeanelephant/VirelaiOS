@@ -1066,19 +1066,26 @@ func (c *imapClient) structure(seq int) (*partInfo, error) {
 // is genuinely single-part: inside a multipart, TEXT is the raw multipart
 // body and leaf 1 a different section entirely, so the equivalence is false.
 func pickBodyBytes(rows []map[string]form, key string, singlePart bool) ([]byte, bool) {
-	var alt []byte
-	altOK := false
+	// An exact-key row anywhere in the response is authoritative and ends
+	// the question: a string value is the section's content, and any other
+	// form — NIL, a number, a malformed value — fails closed. The fallback
+	// spelling may only answer when no exact row exists at all.
 	for _, pairs := range rows {
-		if s, ok := formStr(pairs[key]); ok {
-			return []byte(s), true
+		if v, has := pairs[key]; has {
+			if s, ok := formStr(v); ok {
+				return []byte(s), true
+			}
+			return nil, false
 		}
-		if !altOK && singlePart && key == "BODY[1]" {
+	}
+	if singlePart && key == "BODY[1]" {
+		for _, pairs := range rows {
 			if s, ok := formStr(pairs["BODY[TEXT]"]); ok {
-				alt, altOK = []byte(s), true
+				return []byte(s), true
 			}
 		}
 	}
-	return alt, altOK
+	return nil, false
 }
 
 // section FETCHes BODY[part] of seq and returns the literal bytes.
