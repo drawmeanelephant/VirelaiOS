@@ -3344,3 +3344,265 @@ for y in range(88, 600):
 print("directory-carry receiver paint: ink pixels=%d" % ink)
 assert ink >= 150, "the receiver pane painted no archive rows"
 PY
+
+# --- M224c (#4105) runs 25/26: bounded ZIP browse/extract/create -----------
+# Run 25 first reads one hostile container's named refusal (a byte after the
+# exact EOCD), then browses the good archive, QuickLooks its text member, and
+# extracts with `z`. Run 26 marks two real files and creates MARKS.ZIP; the
+# host Python assert parses the emitted archive byte-for-byte as a ZIP and
+# checks determinism-critical stored method, order, CRCs, and payload bytes.
+vgate_file script-25.txt <<'EOFZ'
+exec GOFILES.ELF /host/FMZB
+EOFZ
+
+vgate_file script2-25.txt <<'EOFZ'
+dui close 2
+echo rx-go-fileman-zip-ok
+EOFZ
+
+vgate_file script-26.txt <<'EOFZ'
+exec GOFILES.ELF /host/FMZC
+EOFZ
+
+vgate_file script2-26.txt <<'EOFZ'
+dui close 2
+echo rx-go-fileman-zip-create-ok
+EOFZ
+
+vgate_file script-27.txt <<'EOFZ'
+exec GOFILES.ELF /host/FMZBIG
+EOFZ
+
+vgate_file script2-27.txt <<'EOFZ'
+dui close 2
+echo rx-go-fileman-zip-big-ok
+EOFZ
+
+vgate_file script-28.txt <<'EOFZ'
+exec GOFILES.ELF /host/FMZLN
+EOFZ
+
+vgate_file script2-28.txt <<'EOFZ'
+dui close 2
+echo rx-go-fileman-zip-special-ok
+EOFZ
+
+vgate_file script-29.txt <<'EOFZ'
+exec GOFILES.ELF /disk
+EOFZ
+
+vgate_file script2-29.txt <<'EOFZ'
+vf cat /disk/MARKS.ZIP
+dui close 2
+echo rx-go-fileman-zip-disk-ok
+EOFZ
+
+vgate_file ziproot.expected <<'EOFZ'
+zip-root-body
+EOFZ
+
+vgate_setup_python <<'PY'
+import os, zipfile
+share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
+fmzb = os.path.join(share, "FMZB")
+os.makedirs(fmzb, exist_ok=True)
+os.makedirs(os.path.join(fmzb, "out"), exist_ok=True)
+good = os.path.join(fmzb, "IN.ZIP")
+with zipfile.ZipFile(good, "w", compression=zipfile.ZIP_STORED) as z:
+    z.writestr("ROOT.TXT", b"zip-root-body\n")
+    z.writestr("DEEP/INNER.TXT", b"zip-inner-body\n")
+    z.writestr("DEEP/EMPTY/", b"")
+with open(good, "rb") as f:
+    badbytes = f.read() + b"X"
+with open(os.path.join(fmzb, "BAD.ZIP"), "wb") as f:
+    f.write(badbytes)
+fmzc = os.path.join(share, "FMZC")
+os.makedirs(fmzc, exist_ok=True)
+with open(os.path.join(fmzc, "A.TXT"), "w") as f:
+    f.write("zip-create-a\n")
+with open(os.path.join(fmzc, "B.TXT"), "w") as f:
+    f.write("zip-create-b\n")
+os.makedirs(os.path.join(fmzc, "TREE", "SUB"), exist_ok=True)
+os.makedirs(os.path.join(fmzc, "TREE", "EMPTY"), exist_ok=True)
+with open(os.path.join(fmzc, "TREE", "SUB", "LEAF.TXT"), "w") as f:
+    f.write("zip-create-leaf\n")
+
+# Run 27: one 300 KiB input, deliberately above the 256 KiB document
+# ceiling that once truncated creation input but below ZIP's 2 MiB member cap.
+fmzbig = os.path.join(share, "FMZBIG")
+os.makedirs(fmzbig, exist_ok=True)
+with open(os.path.join(fmzbig, "BIG.BIN"), "wb") as f:
+    f.write(bytes((i * 37 + 11) % 251 for i in range(300 * 1024)))
+
+# Run 28: real VirtioFS special inputs. The symlink is exactly the case
+# slot-79 can only surface as EACCES; the FIFO proves a metadata kind the
+# backend does expose is still named device_entry.
+fmzln = os.path.join(share, "FMZLN")
+os.makedirs(fmzln, exist_ok=True)
+with open(os.path.join(fmzln, "TARGET.TXT"), "w") as f:
+    f.write("zip-link-target\n")
+os.symlink("TARGET.TXT", os.path.join(fmzln, "LINK.TXT"))
+os.mkfifo(os.path.join(fmzln, "FIFO"))
+
+# Run 29: the populated 16 MiB VLFS golden carries a static recursive DOCS
+# tree, so creation exercises the production /disk listing and pinned
+# publication path rather than a host fake.
+from pathlib import Path
+img = None
+for line in Path("kernel/src/vlfs/testdata/populated-16m.regions").read_text().splitlines():
+    if not line or line.startswith("#") or line == "vlfs-regions 1":
+        continue
+    if line.startswith("bytes "):
+        img = bytearray(int(line[6:]))
+        continue
+    off, hexs = line.split(" ", 1)
+    img[int(off):int(off) + len(hexs) // 2] = bytes.fromhex(hexs)
+assert img is not None and len(img) == 16 * 1024 * 1024
+Path(os.environ["RUN_DIR"], "zip-vlfs.img").write_bytes(bytes(img))
+PY
+
+vgate_run 25 -- \
+    --screen '$RUN_DIR/fileman-zip-screen' \
+    --input --via-virtio \
+    --virtio-fs '$RUN_DIR/share' \
+    --script '$RUN_DIR/script-25.txt' \
+    --input-chords 'j,return,j,return,return,j,space,space,backspace,z,/,o,u,t,return,backspace' \
+    --input-chords-after 'gofiles: ready' \
+    --script2 '$RUN_DIR/script2-25.txt' \
+    --script2-after 'gofiles: zip close IN.ZIP' \
+    --script-expect 'rx-go-fileman-zip-ok' --timeout 240
+
+vgate_assert 25 serial-contains 'gofiles: zip refused BAD.ZIP trailing_data'
+vgate_assert 25 serial-contains 'gofiles: zip open IN.ZIP entries=3'
+vgate_assert 25 serial-contains 'gofiles: entry ROOT.TXT file'
+vgate_assert 25 serial-contains 'gofiles: quicklook INNER.TXT kind=text lines=1'
+vgate_assert 25 serial-contains 'gofiles: zip extract IN.ZIP files=2 dir=out'
+vgate_assert 25 serial-contains 'gofiles: zip close IN.ZIP'
+vgate_assert 25 serial-contains 'rx-go-fileman-zip-ok'
+vgate_assert 25 share-equals FMZB/out/ROOT.TXT ziproot.expected
+vgate_assert 25 python <<'PY'
+import os, sys
+base = os.path.join(os.environ["VG_SHARE"], "FMZB", "out")
+inner = os.path.join(base, "DEEP", "INNER.TXT")
+if open(inner, "rb").read() != b"zip-inner-body\n":
+    sys.exit("nested extraction bytes wrong")
+if not os.path.isdir(os.path.join(base, "DEEP", "EMPTY")):
+    sys.exit("explicit empty directory was not preserved")
+print("zip extraction: nested file bytes and empty directory present")
+PY
+vgate_assert 25 serial-absent 'gofiles: zip read-only extract'
+vgate_assert 25 serial-absent '[EXC] parking:'
+vgate_assert 25 serial-absent 'exited status=139'
+
+vgate_run 26 -- \
+    --screen '$RUN_DIR/fileman-zip-create-screen' \
+    --input --via-virtio \
+    --virtio-fs '$RUN_DIR/share' \
+    --script '$RUN_DIR/script-26.txt' \
+    --input-chords 'm,j,m,j,m,z' \
+    --input-chords-after 'gofiles: ready' \
+    --script2 '$RUN_DIR/script2-26.txt' \
+    --script2-after 'gofiles: zip create MARKS.ZIP entries=4' \
+    --script-expect 'rx-go-fileman-zip-create-ok' --timeout 240
+
+vgate_assert 26 serial-contains 'gofiles: zip create MARKS.ZIP entries=4 bytes='
+vgate_assert 26 serial-contains 'rx-go-fileman-zip-create-ok'
+vgate_assert 26 python <<'PY'
+import os, zipfile
+path = os.path.join(os.environ["VG_SHARE"], "FMZC", "MARKS.ZIP")
+with zipfile.ZipFile(path, "r") as z:
+    names = z.namelist()
+    assert names == ["A.TXT", "B.TXT", "TREE/EMPTY/", "TREE/SUB/LEAF.TXT"], "entry order %r" % names
+    assert z.read("A.TXT") == b"zip-create-a\n"
+    assert z.read("B.TXT") == b"zip-create-b\n"
+    assert z.read("TREE/SUB/LEAF.TXT") == b"zip-create-leaf\n"
+    assert z.getinfo("TREE/EMPTY/").is_dir()
+    assert "TREE/" not in names and "TREE/SUB/" not in names, "non-empty parents must be implicit"
+    for info in z.infolist():
+        assert info.compress_type == zipfile.ZIP_STORED, "non-stored method"
+        assert info.create_version == 20 and info.extract_version == 10
+        assert info.date_time == (1980, 1, 1, 0, 0, 0), info.date_time
+print("created zip: stored deterministic entries %r" % names)
+PY
+vgate_assert 26 serial-absent 'gofiles: zip create refused'
+vgate_assert 26 serial-absent '[EXC] parking:'
+vgate_assert 26 serial-absent 'exited status=139'
+
+# Run 27 closes the large-file oracle in the VM: the input is 300 KiB,
+# beyond the legacy 256 KiB document ceiling, and Python verifies the whole
+# payload round-tripped into MARKS.ZIP rather than a valid-CRC prefix.
+vgate_run 27 -- \
+    --screen '$RUN_DIR/fileman-zip-big-screen' \
+    --input --via-virtio \
+    --virtio-fs '$RUN_DIR/share' \
+    --script '$RUN_DIR/script-27.txt' \
+    --input-chords 'm,z' \
+    --input-chords-after 'gofiles: ready' \
+    --script2 '$RUN_DIR/script2-27.txt' \
+    --script2-after 'gofiles: zip create MARKS.ZIP entries=1' \
+    --script-expect 'rx-go-fileman-zip-big-ok' --timeout 300
+
+vgate_assert 27 serial-contains 'gofiles: zip create MARKS.ZIP entries=1 bytes='
+vgate_assert 27 serial-contains 'rx-go-fileman-zip-big-ok'
+vgate_assert 27 python <<'PY'
+import binascii, os, zipfile
+want = bytes((i * 37 + 11) % 251 for i in range(300 * 1024))
+path = os.path.join(os.environ["VG_SHARE"], "FMZBIG", "MARKS.ZIP")
+with zipfile.ZipFile(path, "r") as z:
+    assert z.namelist() == ["BIG.BIN"], z.namelist()
+    got = z.read("BIG.BIN")
+assert len(got) == len(want), "large member length %d" % len(got)
+assert got == want, "large member bytes differ"
+print("large zip member round-trip: bytes=%d crc=0x%08x" % (len(got), binascii.crc32(got) & 0xffffffff))
+PY
+vgate_assert 27 serial-absent 'gofiles: zip create refused'
+vgate_assert 27 serial-absent '[EXC] parking:'
+vgate_assert 27 serial-absent 'exited status=139'
+
+# Run 28 proves the production refusal shape for real VirtioFS special
+# inputs: FIFO metadata is visible and names device_entry; a symlink is
+# indistinguishable from access denial at the slot-79 errno boundary and
+# therefore honestly names unsupported_entry rather than symlink_entry.
+vgate_run 28 -- \
+    --screen '$RUN_DIR/fileman-zip-special-screen' \
+    --input --via-virtio \
+    --virtio-fs '$RUN_DIR/share' \
+    --script '$RUN_DIR/script-28.txt' \
+    --input-chords 'm,z,m,j,m,z' \
+    --input-chords-after 'gofiles: ready' \
+    --script2 '$RUN_DIR/script2-28.txt' \
+    --script2-after 'gofiles: zip create refused unsupported_entry' \
+    --script-expect 'rx-go-fileman-zip-special-ok' --timeout 240
+
+vgate_assert 28 serial-contains 'gofiles: zip create refused device_entry'
+vgate_assert 28 serial-contains 'gofiles: zip create refused unsupported_entry'
+vgate_assert 28 serial-contains 'rx-go-fileman-zip-special-ok'
+vgate_assert 28 serial-absent 'gofiles: zip create MARKS.ZIP'
+vgate_assert 28 serial-absent '[EXC] parking:'
+vgate_assert 28 serial-absent 'exited status=139'
+
+# Run 29 creates from the populated VLFS golden's recursive DOCS tree.
+# After GOFILES publishes MARKS.ZIP beneath the pinned /disk root, `vf cat`
+# reports the exact stream size and RFC-1071 checksum of the deterministic
+# archive expected from the two emitted file rows (non-empty directories
+# are implicit under D7).
+vgate_run 29 -- \
+    --screen '$RUN_DIR/fileman-zip-disk-screen' \
+    --input --via-virtio \
+    --virtio-fs '$RUN_DIR/share' \
+    --data-disk '$RUN_DIR/zip-vlfs.img' \
+    --script '$RUN_DIR/script-29.txt' \
+    --input-chords 'm,z' \
+    --input-chords-after 'gofiles: ready' \
+    --script2 '$RUN_DIR/script2-29.txt' \
+    --script2-after 'gofiles: zip create MARKS.ZIP entries=2' \
+    --script-expect 'rx-go-fileman-zip-disk-ok' --timeout 240
+
+vgate_assert 29 serial-contains 'vlfs: mounted /disk'
+vgate_assert 29 serial-contains 'gofiles: zip create MARKS.ZIP entries=2 bytes=266'
+vgate_assert 29 serial-contains 'vf: cat ok bytes=266'
+vgate_assert 29 serial-contains 'cksum=0xe6bd'
+vgate_assert 29 serial-contains 'rx-go-fileman-zip-disk-ok'
+vgate_assert 29 serial-absent 'gofiles: zip create refused'
+vgate_assert 29 serial-absent '[EXC] parking:'
+vgate_assert 29 serial-absent 'exited status=139'

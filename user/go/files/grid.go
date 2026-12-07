@@ -437,6 +437,8 @@ func (m *model) gridRune(r rune) {
 		m.startOpenWith()
 	case 'e':
 		m.exportSel()
+	case 'z':
+		m.zipVerb()
 	case '?':
 		m.openHints()
 	}

@@ -132,6 +132,27 @@ func (m *model) handleKey(ev keys.Event) {
 		}
 		return
 	}
+	if m.mode == modeZipDest {
+		switch ev.Key {
+		case keys.KeyEnter:
+			m.commitZipExtract()
+		case keys.KeyEsc:
+			m.mode = modeNormal
+			m.input = ""
+			m.status = "zip extract cancelled"
+		case keys.KeyBackspace:
+			if len(m.input) > 0 {
+				m.input = m.input[:len(m.input)-1]
+			}
+		case keys.KeyRune:
+			if len(m.input) < 512 {
+				m.input += string(ev.Rune)
+			}
+		case keys.KeyCtrlC:
+			m.quit = true
+		}
+		return
+	}
 	if m.mode == modeOpenWith {
 		switch ev.Key {
 		case keys.KeyRune:
@@ -349,6 +370,8 @@ func (m *model) handleKey(ev keys.Event) {
 			m.startOpenWith()
 		case 'e':
 			m.exportSel()
+		case 'z':
+			m.zipVerb()
 		case 't':
 			// M167a (#2989): the thumbnail grid toggle.
 			m.toggleGrid()

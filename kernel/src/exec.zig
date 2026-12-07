@@ -103,6 +103,8 @@ const symbol = @import("symbol.zig");
 // receipts ride on.
 const measure = @import("measure.zig");
 const grant = @import("grant.zig");
+const audit_journal = @import("audit_journal.zig");
+const audit_envelope = @import("audit_envelope.zig");
 const klog = @import("klog.zig");
 
 /// The STAGED load buffer: the DSK1/DSK3/contiguous-ELF paths still read
@@ -372,6 +374,29 @@ fn emit_exec_receipt(verdict: []const u8) void {
     klog.line(line[0..n]);
 }
 
+/// Attribute one synchronous exec decision to its EL0 caller when there is
+/// one, otherwise to the boot-system monitor context. The measured image is
+/// the object; these tokens name who requested and owns the decision.
+fn exec_audit_attribution(authority: u64) audit_journal.Attribution {
+    if (process.find_by_task(scheduler.current_id())) |pid| {
+        if (process.instance(pid)) |inst| {
+            const actor = audit_journal.processPrincipal(inst);
+            return .{ .actor = actor, .owner = actor, .authority = authority };
+        }
+        if (process.principal(pid)) |pr| {
+            const actor = audit_journal.uidPrincipal(pr.uid);
+            return .{ .actor = actor, .owner = actor, .authority = authority };
+        }
+    }
+    const actor = audit_journal.bootSystemPrincipal();
+    return .{ .actor = actor, .owner = actor, .authority = authority };
+}
+
+fn write_measured_exec(verb: audit_journal.ExecImageVerb, result: audit_envelope.Result, invariant: audit_journal.KernelInvariant) void {
+    if (!pending_measured_ok) return;
+    _ = audit_journal.writeMeasuredExecImage(exec_audit_attribution(audit_journal.kernelInvariantAuthority(invariant)), &pending_digest, verb, result, .{ .kind = .events, .delta = 1 }) catch 0;
+}
+
 /// The loader's success point: stamp the process with the grant outcome
 /// (word mask + measured digest — word-denial receipts quote it later)
 /// and publish the `measured` receipt. A digest-less exec (measurement
@@ -395,14 +420,19 @@ fn apply_exec_grant(name: []const u8, size: u64, uid: u32) ExecResult {
     pending_words = grant.ambient;
     pending_digest = @as([measure.digest_len]u8, @splat(@as(u8, 0)));
     pending_measured_ok = measure_image(name, size, &pending_digest);
-    switch (grant.decide(name, if (pending_measured_ok) &pending_digest else null)) {
-        .ambient => {},
-        .apply => |words| pending_words = words,
+    write_measured_exec(.measure, .allowed, .image_measurement);
+    const allowed_invariant: audit_journal.KernelInvariant = switch (grant.decide(name, if (pending_measured_ok) &pending_digest else null)) {
+        .ambient => .exec_ambient_floor,
+        .apply => |words| blk: {
+            pending_words = words;
+            break :blk .grant_row_match;
+        },
         .stale => {
+            write_measured_exec(.execute, .denied, .grant_measurement_binding);
             emit_exec_receipt("refused:grant_stale");
             return .grant_stale;
         },
-    }
+    };
     // R4-F1 (#3390): `AGENTD.ELF` is a principal-binding name —
     // `el0_spawn_principal` binds it to `uid_agent`, the fleet row hands
     // it `file|net` over ambient, and the seat admits kinds 29/30 on the
@@ -420,6 +450,7 @@ fn apply_exec_grant(name: []const u8, size: u64, uid: u32) ExecResult {
     // the principal-binding name: the rest of the fleet rides staged
     // boots whose shares carry no OWNERS rows at all — OA1 on #3374.)
     if (std.ascii.eqlIgnoreCase(name, agent_image_name) and !trust.system_owned_key(name)) {
+        write_measured_exec(.execute, .denied, .system_owned_image);
         emit_exec_receipt("refused:name_unprovisioned");
         return .name_unprovisioned;
     }
@@ -430,6 +461,7 @@ fn apply_exec_grant(name: []const u8, size: u64, uid: u32) ExecResult {
     // stands untouched: a caps-less spawn is byte-identical to today.
     pending_granted = pending_words;
     if (grant.caps_ceiling(name)) |ceiling| pending_words &= ceiling;
+    write_measured_exec(.execute, .allowed, allowed_invariant);
     return .ok;
 }
 

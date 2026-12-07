@@ -18,9 +18,6 @@ public-site/
 evidence/
 .boris-pages-profile.json
 
-# --- Local context engine (tools/ragshit) index ---
-.ragshit/
-
 # --- Disk images, firmware blobs, EFI binaries, debug files ---
 *.img
 *.fd

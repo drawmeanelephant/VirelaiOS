@@ -22,6 +22,7 @@ zig fmt --check boot/src/*.zig kernel/src/*.zig user/src/*.zig build.zig
 python3 tools/test-timing.py run timing-reporter -- python3 -m unittest discover -s tools/tests -p test_test_timing.py
 python3 tools/test-timing.py run registry -- python3 -m unittest discover -s tools/tests -p test_component_registry.py
 python3 tools/test-timing.py run app-refresh -- python3 -m unittest discover -s tools/tests -p test_app_refresh.py
+python3 tools/test-timing.py run status-compact -- python3 -m unittest discover -s tools/tests -p test_status_compact.py
 python3 tools/test-timing.py run zig-unit -- bash tools/verify-unit-tests.sh
 python3 tools/test-timing.py run console-transcript -- zig build test-console
 zig build
@@ -68,6 +69,8 @@ python3 tools/test-timing.py finish
   `docs/app-refresh.md` ledger: row shape, manifest coverage and order,
   ISO-8601 dates, and `Mnnnx`/`#issue` card tokens. Its `--stale` report
   stays advisory — staleness is never a gate.
+- **`test_status_compact.py`** — caps `AGENTS.md`, `docs/status.md`, and the
+  README status section so orientation files cannot grow back into ledgers.
 - **`verify-unit-tests.sh`** — the Zig unit suite (thousands of host tests)
   for the pure logic: allocators, ARP/IPv4/UDP/TCP checksums and state
   machines, the text renderer against a mock canvas, the window compositor,
@@ -86,7 +89,9 @@ python3 tools/test-timing.py finish
   run): the pure layers of the userland modules plus the host-side
   VLFS tooling (`mkfs.vlfs`, the journal checker) that the class-B specs
   consume.
-- **`zig build context`** — the context snapshot stage.
+- **`zig build context`** — the bounded orientation snapshot: operating rules
+  and current status are embedded, while large references and artifacts are
+  indexed rather than concatenated.
 - **`verify-issue-coordination.sh` + `test-coordination.sh`** — the
   [[claims|coordination gate]] and its offline test harness: open `claim`
   issues are fetched via `gh` and two claims from different branches

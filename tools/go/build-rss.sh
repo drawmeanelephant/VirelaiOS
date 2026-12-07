@@ -25,7 +25,8 @@ VERSION="v2.0.9"
 
 # Guest loader bounds (M72a): 32 MiB of INITIALIZED bytes (Sigma filesz),
 # 64 MiB of MAPPED bytes (Sigma memsz). The older 2 MiB exec_program_max does
-# not apply to a gap-layout static Go image; see docs/status.md row 72.
+# not apply to a gap-layout static Go image; see ADR 0035 and the capacity
+# table in docs/hardware-contract.md.
 MAX_INIT=$((32 * 1024 * 1024))
 MAX_MAP=$((64 * 1024 * 1024))
 

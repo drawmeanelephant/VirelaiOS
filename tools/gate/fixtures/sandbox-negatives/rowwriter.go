@@ -112,8 +112,16 @@ func main() {
 		// lands — and it names a sha its target cannot carry.
 		selfWrite(me) // self-name: EACCES
 		adminWrite(me, "FORGED.ELF", forgedSHA, "file,net")
+		adminWrite(me, "REVOKED.ELF", "*", "file,net")
+		adminWrite(me, "REVOKED.ELF", "*", "-")
 		adminWrite(me, "MALROW.ELF", "notasha", "file,net") // EINVAL
 		adminRead(me)
+		pid, err := vi.Exec("AUDITCHECK.ELF", "grantrows")
+		if err != nil {
+			vsys.Println("rowwrite: auditcheck spawn failed")
+			vsys.Exit(1)
+		}
+		_, _ = vi.Wait(pid)
 	default:
 		vsys.Println("rowwrite: unknown op " + op)
 		vsys.Exit(2)

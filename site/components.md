@@ -27,7 +27,7 @@ All of them additionally answer to the schema-v2 manifest grammar
 | [[apps/gocalc|64-bit Calc]] | app | GOCALC.ELF | appver 1, ver 1.1.0 | #3248 | 2026-10-23 | tools/gate/specs/go-calc.spec | shipped |
 | [[apps/note|Text Editor]] | app | NOTE.ELF | appver 1, ver 1.1.0 | #3247 | 2026-10-23 | tools/gate/specs/go-note.spec | shipped |
 | [[apps/goedit|Code Editor]] | app | GOEDIT.ELF | appver 1, ver 1.1.0 | #4106 | 2026-12-04 | tools/gate/specs/go-edit.spec | shipped |
-| [[apps/gofiles|Files]] | app | GOFILES.ELF | appver 1, ver 1.0.0 | #3255 | 2026-10-23 | tools/gate/specs/go-fileman.spec | shipped |
+| [[apps/gofiles|Files]] | app | GOFILES.ELF | appver 1, ver 1.2.0 | #3255 | 2026-10-23 | tools/gate/specs/go-fileman.spec | shipped |
 | [[apps/goterm|Terminal]] | app | GOTERM.ELF | appver 2, ver 1.0.0 | #3251 | 2026-10-23 | tools/gate/specs/go-term.spec | shipped |
 | [[apps/web|Web]] | app | WEB.ELF | appver 1, ver 1.0.0 | #3142 | 2026-10-22 | tools/gate/specs/live-web.spec | shipped |
 | [[apps/pulse|Pulse]] | app | PULSE.ELF | ver 1.0.0 | #2959 | 2026-10-21 | tools/gate/specs/go-top.spec | shipped |
@@ -45,7 +45,7 @@ All of them additionally answer to the schema-v2 manifest grammar
 | [[apps/gorec|Recorder]] | app | GOREC.ELF | ver 1.0.0 | #3178 | 2026-10-22 | tools/gate/specs/live-sound-record.spec | shipped |
 | [[apps/gosnap|Snapshots]] | app | GOSNAP.ELF | appver 1, ver 1.0.0 | #3308 | 2026-10-24 | tools/gate/specs/go-snap.spec | shipped |
 | [[apps/goassist|Assistant]] | app | GOASSIST.ELF | appver 2, ver 1.0.0 | #3145 | 2026-10-22 | tools/gate/specs/go-assist.spec | shipped |
-| [[apps/gosheet|Sheet]] | app | GOSHEET.ELF | appver 2, ver 1.0.0 | #2915 | 2026-10-21 | tools/gate/specs/go-sheet.spec | shipped |
+| [[apps/gosheet|Sheet]] | app | GOSHEET.ELF | appver 2, ver 1.1.0 | #4104 | 2026-12-06 | tools/gate/specs/go-sheet.spec | shipped |
 | [[apps/goreader|Reader]] | app | GOREADER.ELF | appver 2, ver 1.1.0 | #4106 | 2026-12-04 | tools/gate/specs/go-reader.spec | shipped |
 | [[apps/goclock|Clock]] | app | GOCLOCK.ELF | appver 2, ver 1.2.0 | #3254 | 2026-10-23 | tools/gate/specs/go-clock.spec | shipped |
 | [[apps/gomine|Mines]] | app | GOMINE.ELF | appver 2, ver 1.0.0 | #2918 | 2026-10-21 | tools/gate/specs/go-games.spec | shipped |
