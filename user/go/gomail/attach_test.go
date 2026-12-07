@@ -120,7 +120,7 @@ func TestSaveAttachDecodesAndIndexes(t *testing.T) {
 	c, fc := fakeIMAPForPart(1, "2", b64encode([]byte(raw)))
 	a := &partInfo{num: "2", media: "text", sub: "calendar",
 		filename: "invite.ics", encoding: "base64"}
-	saveAttach(c, "Attach", 1, a)
+	saveAttach(c, "Attach", 1, a, false)
 	if got := string(f.files["/host/MAIL/invite.ics"]); got != raw {
 		t.Fatalf("saved bytes %q", got)
 	}
@@ -136,7 +136,7 @@ func TestSaveAttachDecodesAndIndexes(t *testing.T) {
 	c2, _ := fakeIMAPForPart(2, "2", "x")
 	a2 := &partInfo{num: "2", media: "application", sub: "octet-stream",
 		filename: "../evil/../payload.bin", encoding: "7bit"}
-	saveAttach(c2, "Attach", 2, a2)
+	saveAttach(c2, "Attach", 2, a2, false)
 	if got := string(f.files["/host/MAIL/payload.bin"]); got != "x" {
 		t.Fatalf("hostile save %q", got)
 	}

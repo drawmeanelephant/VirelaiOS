@@ -132,7 +132,7 @@ func TestIMAPRecordedSession(t *testing.T) {
 	if root.media != "text" || root.sub != "plain" {
 		t.Fatalf("structure %+v", root)
 	}
-	body, err := c.section(1, "TEXT")
+	body, err := c.section(1, "TEXT", true)
 	if err != nil {
 		t.Fatalf("section: %v", err)
 	}
@@ -181,7 +181,7 @@ func TestIMAPRefusals(t *testing.T) {
 	if err := c3.greeting(); err != nil {
 		t.Fatalf("greeting3: %v", err)
 	}
-	body, err := c3.section(9, "TEXT")
+	body, err := c3.section(9, "TEXT", true)
 	if err != nil || string(body) != "ab" {
 		t.Fatalf("section3 %q %v", body, err)
 	}
@@ -586,7 +586,7 @@ func TestUIDFetchesTolerateInterleavedUntagged(t *testing.T) {
 		"* 2 FETCH (UID 101 BODY[TEXT] {11}\r\n" + body + ")\r\n" +
 		"a1 OK Fetch completed\r\n"
 	c, _ = newScriptedIMAP(script)
-	data, err := c.sectionUID(101, "TEXT")
+	data, err := c.sectionUID(101, "TEXT", true)
 	if err != nil || string(data) != body {
 		t.Fatalf("sectionUID past noise: data=%q err=%v", data, err)
 	}
@@ -604,7 +604,7 @@ func TestUIDFetchesTolerateInterleavedUntagged(t *testing.T) {
 		"* 1 FETCH (BODY[TEXT] {11}\r\n" + body + ")\r\n" +
 		"a1 OK Fetch completed\r\n"
 	c, _ = newScriptedIMAP(script)
-	if data, err = c.section(1, "TEXT"); err != nil || string(data) != body {
+	if data, err = c.section(1, "TEXT", true); err != nil || string(data) != body {
 		t.Fatalf("seq section past flags row: data=%q err=%v", data, err)
 	}
 
@@ -645,7 +645,7 @@ func TestFetchRowStrictnessProbes(t *testing.T) {
 		"* 2 FETCH (UID 101 BODY[TEXT] {11}\r\n" + body + ")\r\n" +
 		"a1 OK Fetch completed\r\n"
 	c, _ = newScriptedIMAP(wrongfirst)
-	data, err := c.sectionUID(101, "TEXT")
+	data, err := c.sectionUID(101, "TEXT", true)
 	if err != nil || string(data) != body {
 		t.Fatalf("sectionUID wrong-section-first data=%q err=%v", data, err)
 	}
@@ -653,7 +653,7 @@ func TestFetchRowStrictnessProbes(t *testing.T) {
 		"* 1 FETCH (BODY[TEXT] {11}\r\n" + body + ")\r\n" +
 		"a1 OK Fetch completed\r\n"
 	c, _ = newScriptedIMAP(wrongfirstSeq)
-	data, err = c.section(1, "TEXT")
+	data, err = c.section(1, "TEXT", true)
 	if err != nil || string(data) != body {
 		t.Fatalf("section wrong-section-first data=%q err=%v", data, err)
 	}
@@ -662,7 +662,7 @@ func TestFetchRowStrictnessProbes(t *testing.T) {
 	onlywrong := "* 2 FETCH (UID 101 BODY[HEADER] {13}\r\nX-Not-Body: 1)\r\n" +
 		"a1 OK Fetch completed\r\n"
 	c, _ = newScriptedIMAP(onlywrong)
-	if _, err = c.sectionUID(101, "TEXT"); err == nil {
+	if _, err = c.sectionUID(101, "TEXT", true); err == nil {
 		t.Fatal("sectionUID quoted a wrong section as the body")
 	}
 
@@ -671,7 +671,7 @@ func TestFetchRowStrictnessProbes(t *testing.T) {
 	// the whole fallback.
 	alt := "* 1 FETCH (BODY[TEXT] {11}\r\n" + body + ")\r\na1 OK Fetch completed\r\n"
 	c, _ = newScriptedIMAP(alt)
-	data, err = c.section(1, "1")
+	data, err = c.section(1, "1", true)
 	if err != nil || string(data) != body {
 		t.Fatalf("single-part TEXT-for-1 data=%q err=%v", data, err)
 	}
@@ -708,5 +708,75 @@ func TestFetchRowStrictnessProbes(t *testing.T) {
 	c, _ = newScriptedIMAP(script)
 	if _, err = c.envelopeForUID(101); err == nil {
 		t.Fatal("trailing-garbage row accepted as identity proof")
+	}
+}
+
+// Round-6 probes: the TEXT-for-1 equivalence is false inside a multipart,
+// and an exact answer anywhere in the response beats a fallback row that
+// arrived earlier.
+func TestBodySectionMultipartAndOrderingProbes(t *testing.T) {
+	body := "hello world"
+	part1 := "leaf one text"
+
+	// The reviewer's multipart probe at the reader level: asked BODY[1] on
+	// a multipart message, the server answers only BODY[TEXT] — the raw
+	// multipart body. singlePart=false must refuse the equivalence in both
+	// readers; the same wire with singlePart=true accepts it (positive
+	// control for the documented single-part case).
+	wire := "* 1 FETCH (BODY[TEXT] {11}\r\n" + body + ")\r\na1 OK Fetch completed\r\n"
+	c, _ := newScriptedIMAP(wire)
+	if _, err := c.section(1, "1", false); err == nil {
+		t.Fatal("multipart section accepted TEXT as leaf 1")
+	}
+	c, _ = newScriptedIMAP(wire)
+	if data, err := c.section(1, "1", true); err != nil || string(data) != body {
+		t.Fatalf("single-part TEXT-for-1 data=%q err=%v", data, err)
+	}
+	wireUID := "* 2 FETCH (UID 101 BODY[TEXT] {11}\r\n" + body + ")\r\na1 OK Fetch completed\r\n"
+	c, _ = newScriptedIMAP(wireUID)
+	if _, err := c.sectionUID(101, "1", false); err == nil {
+		t.Fatal("multipart sectionUID accepted TEXT as leaf 1")
+	}
+	c, _ = newScriptedIMAP(wireUID)
+	if data, err := c.sectionUID(101, "1", true); err != nil || string(data) != body {
+		t.Fatalf("single-part uid TEXT-for-1 data=%q err=%v", data, err)
+	}
+
+	// Ordering probe: the fallback row arrives FIRST, the exact row second.
+	// Exact is authoritative across the whole response — the early fallback
+	// must not win. Both readers share the scan.
+	order := "* 1 FETCH (BODY[TEXT] {11}\r\n" + body + ")\r\n" +
+		"* 1 FETCH (BODY[1] {13}\r\n" + part1 + ")\r\n" +
+		"a1 OK Fetch completed\r\n"
+	c, _ = newScriptedIMAP(order)
+	if data, err := c.section(1, "1", true); err != nil || string(data) != part1 {
+		t.Fatalf("exact-after-fallback section data=%q err=%v", data, err)
+	}
+	orderUID := "* 2 FETCH (UID 101 BODY[TEXT] {11}\r\n" + body + ")\r\n" +
+		"* 2 FETCH (UID 101 BODY[1] {13}\r\n" + part1 + ")\r\n" +
+		"a1 OK Fetch completed\r\n"
+	c, _ = newScriptedIMAP(orderUID)
+	if data, err := c.sectionUID(101, "1", true); err != nil || string(data) != part1 {
+		t.Fatalf("exact-after-fallback sectionUID data=%q err=%v", data, err)
+	}
+
+	// The end-to-end shape the reviewer reproduced: multipart structure,
+	// leaf 1 read answered only with BODY[TEXT] — fetchReadable must fail,
+	// never return the raw multipart body as the leaf's content.
+	multiBS := "((\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" 13 1)(\"APPLICATION\" \"OCTET-STREAM\" NIL NIL NIL \"7BIT\" 5) \"MIXED\")"
+	script := "* 1 FETCH (BODYSTRUCTURE " + multiBS + ")\r\na1 OK Fetch completed\r\n" +
+		"* 1 FETCH (BODY[TEXT] {11}\r\n" + body + ")\r\na2 OK Fetch completed\r\n"
+	c, _ = newScriptedIMAP(script)
+	_, _, data, err := fetchReadable(c, 1)
+	if err == nil {
+		t.Fatalf("multipart leaf quoted raw multipart body %q", data)
+	}
+	// And the honest wire — the server answers BODY[1] exactly — still reads.
+	script = "* 1 FETCH (BODYSTRUCTURE " + multiBS + ")\r\na1 OK Fetch completed\r\n" +
+		"* 1 FETCH (BODY[1] {13}\r\n" + part1 + ")\r\na2 OK Fetch completed\r\n"
+	c, _ = newScriptedIMAP(script)
+	_, bp, data, err := fetchReadable(c, 1)
+	if err != nil || bp == nil || string(data) != part1 {
+		t.Fatalf("honest multipart leaf data=%q err=%v", data, err)
 	}
 }

@@ -1058,41 +1058,50 @@ func (c *imapClient) structure(seq int) (*partInfo, error) {
 	return nil, protoErr("imap no bodystructure for ", itoa(int64(seq)))
 }
 
-// bodySectionBytes picks the literal answering a BODY[part] request out of
-// one row's items. The only alternate spelling accepted is the documented
-// single-part equivalence — BODY[TEXT] standing in for BODY[1] — because
-// every other BODY[ key is a DIFFERENT section's content, never this one's.
-func bodySectionBytes(pairs map[string]form, key string) ([]byte, bool) {
-	if s, ok := formStr(pairs[key]); ok {
-		return []byte(s), true
-	}
-	if key == "BODY[1]" {
-		if s, ok := formStr(pairs["BODY[TEXT]"]); ok {
+// pickBodyBytes scans one response's candidate rows for the requested
+// section's literal. An exact BODY[part] answer is authoritative WHEREVER it
+// appears — a fallback row earlier in the response can never beat it. The
+// only alternate spelling is the documented single-part equivalence,
+// BODY[TEXT] standing in for BODY[1], and it applies only when the message
+// is genuinely single-part: inside a multipart, TEXT is the raw multipart
+// body and leaf 1 a different section entirely, so the equivalence is false.
+func pickBodyBytes(rows []map[string]form, key string, singlePart bool) ([]byte, bool) {
+	var alt []byte
+	altOK := false
+	for _, pairs := range rows {
+		if s, ok := formStr(pairs[key]); ok {
 			return []byte(s), true
 		}
+		if !altOK && singlePart && key == "BODY[1]" {
+			if s, ok := formStr(pairs["BODY[TEXT]"]); ok {
+				alt, altOK = []byte(s), true
+			}
+		}
 	}
-	return nil, false
+	return alt, altOK
 }
 
 // section FETCHes BODY[part] of seq and returns the literal bytes.
-// part "TEXT" is the single-part spelling.
-func (c *imapClient) section(seq int, part string) ([]byte, error) {
+// part "TEXT" is the single-part spelling. singlePart tells the spelling
+// equivalence whether TEXT may stand in for part 1 — callers compute it
+// from the BODYSTRUCTURE they already hold (root.media != "multipart").
+func (c *imapClient) section(seq int, part string, singlePart bool) ([]byte, error) {
 	key := "BODY[" + part + "]"
 	rows, err := c.fetchItems(itoa(int64(seq)), key)
 	if err != nil {
 		return nil, err
 	}
+	var cand []map[string]form
 	for _, r := range rows {
 		toks, _ := r.([]form)
 		got, pairs, ok := fetchPairs(toks)
 		if !ok || got != seq {
 			continue
 		}
-		if data, ok := bodySectionBytes(pairs, key); ok {
-			return data, nil
-		}
-		// A row without THIS section's item — interleaved noise or another
-		// section's content — is not evidence; the real row may follow.
+		cand = append(cand, pairs)
+	}
+	if data, ok := pickBodyBytes(cand, key, singlePart); ok {
+		return data, nil
 	}
 	return nil, protoErr("imap no body for ", itoa(int64(seq)))
 }
@@ -1150,23 +1159,27 @@ func (c *imapClient) structureUID(uid int) (*partInfo, error) {
 }
 
 // sectionUID is section's identity-addressed form under the same proof.
-func (c *imapClient) sectionUID(uid int, part string) ([]byte, error) {
+func (c *imapClient) sectionUID(uid int, part string, singlePart bool) ([]byte, error) {
 	key := "BODY[" + part + "]"
 	rows, err := c.fetchUIDItems(uid, key)
 	if err != nil {
 		return nil, err
 	}
+	var cand []map[string]form
 	for _, r := range rows {
 		toks, _ := r.([]form)
 		_, pairs, ok := fetchPairs(toks)
 		if !ok {
 			continue
 		}
-		if data, ok := bodySectionBytes(pairs, key); ok {
-			return data, nil
-		}
-		// Same rule as the seq path: only this section's own item — or the
-		// documented single-part spelling of it — is this message's content.
+		cand = append(cand, pairs)
+	}
+	// Same rule as the seq path: only this section's own item — or, on a
+	// genuinely single-part message, its documented alternate spelling — is
+	// this message's content, and an exact answer anywhere in the response
+	// beats a fallback row wherever the fallback appeared.
+	if data, ok := pickBodyBytes(cand, key, singlePart); ok {
+		return data, nil
 	}
 	return nil, errNoUID{uid}
 }

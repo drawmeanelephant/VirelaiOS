@@ -665,7 +665,7 @@ func fetchReadableUID(c *imapClient, uid int) (*partInfo, *partInfo, []byte, err
 	if body == nil {
 		return root, nil, nil, nil
 	}
-	data, err := c.sectionUID(uid, body.section())
+	data, err := c.sectionUID(uid, body.section(), root.media != "multipart")
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -701,7 +701,7 @@ func fetchReadable(c *imapClient, seq int) (*partInfo, *partInfo, []byte, error)
 	if body == nil {
 		return root, nil, nil, nil
 	}
-	data, err := c.section(seq, body.section())
+	data, err := c.section(seq, body.section(), root.media != "multipart")
 	if err != nil {
 		return nil, nil, nil, err
 	}
