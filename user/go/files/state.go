@@ -35,6 +35,7 @@ const (
 const (
 	modeNormal editMode = iota
 	modeRename
+	modeZipDest // editable extraction destination prompt
 	modeConfirmDelete
 	modeOpenWith  // M81b (#1762): the Open-with… candidate list owns the digits
 	modeContext   // M124d (#2583): the right-click menu owns keys until dismissed
@@ -682,7 +683,7 @@ func (m *model) openSel() {
 	}
 	// M167c (#2993): a recognised archive browses in place instead of
 	// dispatching to a handler — the mime registry has no tar row.
-	if isTarName(e.NameString()) {
+	if isTarName(e.NameString()) || isZipName(e.NameString()) {
 		m.enterTar(e)
 		return
 	}
@@ -720,7 +721,11 @@ func (m *model) goUp() {
 			// At the archive root `h` leaves: the real directory the
 			// browser entered from replaces the virtual listing.
 			dir := m.tar.dir
-			m.emit(markerTarClose + m.tar.name)
+			if m.tar.kind == "zip" {
+				m.emit(markerZipClose + m.tar.name)
+			} else {
+				m.emit(markerTarClose + m.tar.name)
+			}
 			m.tar = nil
 			m.tarSub = ""
 			m.tarRows = nil

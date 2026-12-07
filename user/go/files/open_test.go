@@ -71,11 +71,11 @@ func TestOpenFileMagicBeatsTheName(t *testing.T) {
 
 func TestOpenFileRefusesATypeNothingOpens(t *testing.T) {
 	// Audio has a handler since M99c (GOSOUND.ELF); archive does not.
-	withHead(t, []byte("PK\x03\x04\x00\x00"))
-	m := testModel(entry("BUNDLE.ZIP", false))
+	withHead(t, []byte("\x1f\x8b\x08\x00"))
+	m := testModel(entry("BUNDLE.GZ", false))
 	m.handleKey(keys.Event{Key: keys.KeyEnter})
 	got := pendingJoined(&m)
-	if !strings.Contains(got, markerOpenNo+"BUNDLE.ZIP type=archive") {
+	if !strings.Contains(got, markerOpenNo+"BUNDLE.GZ type=archive") {
 		t.Fatalf("archive must refuse by name: %q", got)
 	}
 	if strings.Contains(got, markerOpenFile) {

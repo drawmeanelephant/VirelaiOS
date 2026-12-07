@@ -128,11 +128,6 @@ func (m *model) toggleMark() {
 		return
 	}
 	name := e.NameString()
-	if e.Dir() {
-		m.emit(markerMarkNo + name + " (dir)")
-		m.status = "mark: files only"
-		return
-	}
 	if m.marksDir != m.path {
 		m.marks = nil
 		m.marksDir = m.path
@@ -185,10 +180,42 @@ func (m *model) pruneMarks() {
 	}
 }
 
+// markedSetAll is the marked names in listing order, directories included.
+// ZIP creation consumes this set; the older copy/move/delete batches remain
+// file-only and refuse a mixed set rather than silently dropping a directory.
+func (m *model) markedSetAll() []string {
+	if m.marksDir != m.path {
+		return nil
+	}
+	var out []string
+	for i := 0; i < m.n; i++ {
+		name := m.entries[i].NameString()
+		if _, ok := m.marks[name]; ok {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+func (m *model) markedHasDir() bool {
+	if m.marksDir != m.path {
+		return false
+	}
+	for i := 0; i < m.n; i++ {
+		if m.entries[i].Dir() {
+			if _, ok := m.marks[m.entries[i].NameString()]; ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // markedSet is the marked names in LISTING order — the batch's item
 // order, so the progress sequence reads the same way the list did.
-// Directories cannot be marked (toggleMark refuses), but the check is
-// repeated here so a stale set can never smuggle one in.
+// The legacy copy/move/delete batches remain file-only even though ZIP
+// creation may mark directories; filter them here rather than silently
+// changing those batches' contract.
 func (m *model) markedSet() []string {
 	if m.marksDir != m.path {
 		return nil

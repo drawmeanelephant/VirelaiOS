@@ -929,6 +929,7 @@ pub fn metadata_dir_open(pid: u64, root_bytes: []const u8, relative: []const u8)
         &test_metadata_snapshots[slot]
     else
         @ptrFromInt(alloc.alloc_pages(metadata_pages) orelse return -10);
+    snapshot.* = .{};
     metadata_snapshots[slot] = snapshot;
     if (disk_root) |droot| {
         disk_metadata_snapshot(droot, relative, snapshot) catch |err| {
@@ -3995,6 +3996,14 @@ test "file_table: mounted VLFS serves open/read/stat/readdir on /disk" {
     try std.testing.expectEqual(@as(u32, 1), mpage.header.end);
     try std.testing.expectEqual(metadata.Kind.directory, mpage.entries[0].metadata.kind);
     try std.testing.expectEqual(@as(i64, 0), dir_close(0, @intCast(mtok)));
+
+    // Reusing a released snapshot cursor starts empty: the child directory's
+    // one row must not be appended after the parent rows left in the pool.
+    const mtok2 = metadata_dir_open(0, "/disk", "DOCS/DEEP");
+    try std.testing.expect(mtok2 > 0);
+    try std.testing.expectEqual(@as(i64, 1), metadata_dir_page(0, @intCast(mtok2), 0, directory.page_max, &mpage));
+    try std.testing.expectEqualStrings("LEAF.TXT", mpage.entries[0].name[0..mpage.entries[0].name_len]);
+    try std.testing.expectEqual(@as(i64, 0), dir_close(0, @intCast(mtok2)));
 
     // A reattach (fresh mount epoch) invalidates open .disk handles.
     const fd2 = open(0, "/disk/EMPTY.BIN", MODE_READ);

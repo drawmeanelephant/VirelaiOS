@@ -337,7 +337,7 @@ func TestClipPasteRefusals(t *testing.T) {
 		t.Fatalf("empty-clip refusal missing: %q", got)
 	}
 
-	// Yank a directory: refused (files only in v1).
+	// Yank a directory row itself: the file-only clipboard refuses it.
 	m.handleKey(runeKey('c'))
 	if got := pendingJoined(&m); !strings.Contains(got, markerPasteNo) || !strings.Contains(got, "(dir)") {
 		t.Fatalf("dir clip refusal missing: %q", got)

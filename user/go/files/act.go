@@ -220,6 +220,11 @@ func (m *model) startDelete() {
 	if m.atPseudo() {
 		return
 	}
+	if m.markedHasDir() {
+		m.emit(markerDeleteNo + "set (dir)")
+		m.status = "delete: directories not supported"
+		return
+	}
 	if set := m.markedSet(); len(set) > 0 {
 		m.mode = modeConfirmDelete
 		m.delName = ""
@@ -345,6 +350,11 @@ func (m *model) yankClip(cut bool) {
 	verb := "copy"
 	if cut {
 		verb = "cut"
+	}
+	if m.markedHasDir() {
+		m.emit(markerClip + verb + " refused set (dir)")
+		m.status = verb + ": directories not supported"
+		return
 	}
 	if names := m.markedSet(); len(names) > 0 {
 		var set []string

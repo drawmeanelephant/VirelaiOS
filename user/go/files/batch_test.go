@@ -89,14 +89,18 @@ func runBatch(m *model) {
 func TestMarkToggleBoundAndClear(t *testing.T) {
 	m := testModel(entry("SUB", true), entry("A.TXT", false), entry("B.TXT", false))
 
-	// A directory row refuses the mark by name.
+	// M224c: a directory row can mark because ZIP creation consumes trees;
+	// the older file-only batches refuse such a mixed set instead of silently
+	// dropping it. Unmark it here so the rest of this file's file-batch fixture
+	// keeps its original shape.
 	m.handleKey(runeKey('m'))
-	if got := pendingJoined(&m); !strings.Contains(got, markerMarkNo+"SUB (dir)") {
-		t.Fatalf("dir mark refusal missing: %q", got)
+	if got := pendingJoined(&m); !strings.Contains(got, markerMark+"SUB n=1") {
+		t.Fatalf("dir mark receipt missing: %q", got)
 	}
-	if m.markCount() != 0 {
-		t.Fatalf("a dir must not mark, count=%d", m.markCount())
+	if m.markCount() != 1 {
+		t.Fatalf("a dir must mark, count=%d", m.markCount())
 	}
+	m.handleKey(runeKey('m'))
 
 	// Two file marks count up; toggling one off counts back down.
 	m.handleKey(runeKey('j'))
