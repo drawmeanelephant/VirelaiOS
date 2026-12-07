@@ -12,4 +12,4 @@ order: 220
 
 | name | kind | binary | version | owning spec / contract | state |
 |------|------|--------|---------|------------------------|-------|
-| Sheet | app | GOSHEET.ELF | appver 2, ver 1.0.0 | tools/gate/specs/go-sheet.spec | shipped |
+| Sheet | app | GOSHEET.ELF | appver 2, ver 1.1.0 | tools/gate/specs/go-sheet.spec | shipped |

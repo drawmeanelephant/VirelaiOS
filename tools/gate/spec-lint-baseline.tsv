@@ -547,8 +547,8 @@ go-sh	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rew
 go-sheet	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	162221fed61c40a307c9
 go-sheet	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	53b55f722e3543ec6cfc
 go-sheet	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	7e63bec0cf0605c567b2
-go-sheet	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	800f5a54093b35cfe5f5
-go-sheet	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	827b7b5495e74faefc66
+go-sheet	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	6fdfc8e4750f7e3fe83c
+go-sheet	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	7bc565aa3b987135d441
 go-sheet	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	85f8231ec0a89e4f38d5
 go-sheet	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	89fc725186b2535a8eda
 go-sheet	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	cd02551e66e9a14057d2
@@ -1001,7 +1001,7 @@ live-fetch	0	opaque-python-execution	pre-M226d opaque listener-capable execution
 live-fetch	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	d07251cf0e2b73aea46c
 live-filemanager-du	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	9e8bdbe9b8570cef0742
 live-filemanager-du	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	a2097bf3d47357b82811
-live-fleet-journey	0	opaque-python-execution	Existing main-branch Python hook; refresh the fingerprint for the current spec and helper inputs	9c7c8a2949343e3eba6f
+live-fleet-journey	0	opaque-python-execution	Existing main-branch Python hook; refresh the fingerprint for the current spec and helper inputs	d81587881344137c8fab
 live-fleet-journey	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	a2d2dbc52614a3455b30
 live-fleet-journey	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	da5fe557578b76e8124e
 live-flint-loop	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	bd0d53f19086bd74ae48

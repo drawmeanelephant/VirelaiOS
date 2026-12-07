@@ -232,13 +232,22 @@ func (s *Sheet) set(r cellRef, raw string) (changed []cellRef, ok bool) {
 }
 
 // setQuiet is set without the recalc — the batch paths (CSV import, paste,
-// state restore) fill a region first, then re-evaluate the sheet once.
-// The same refusals apply: out-of-bounds or a capped store.
+// fill and undo) fill a region first, then re-evaluate the sheet once.
+// Interactive/batch input keeps the sheet's historical canonicalization:
+// surrounding whitespace is not significant. The same refusals apply:
+// out-of-bounds or a capped store.
 func (s *Sheet) setQuiet(r cellRef, raw string) bool {
+	return s.setQuietExact(r, strings.TrimSpace(raw))
+}
+
+// setQuietExact stores the envelope bytes without canonicalizing them.
+// Workbook/session decode uses this path because ADR 0063 round-trips the
+// raw cell text byte-for-byte; a whitespace-only cell is therefore a real
+// text cell, not an empty one.
+func (s *Sheet) setQuietExact(r cellRef, raw string) bool {
 	if !r.inBounds() {
 		return false
 	}
-	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		delete(s.cells, r)
 		return true
