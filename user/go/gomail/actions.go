@@ -63,7 +63,7 @@ func (c *imapClient) uidForSeq(seq int) (int, error) {
 		}
 		s, ok := formStr(pairs["UID"])
 		if !ok {
-			break
+			continue // interleaved flags noise for this seq — the real row may follow
 		}
 		if uid, ok := parseUint(s); ok && uid > 0 {
 			return int(uid), nil

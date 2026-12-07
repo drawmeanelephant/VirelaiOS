@@ -620,3 +620,93 @@ func TestUIDFetchesTolerateInterleavedUntagged(t *testing.T) {
 		t.Fatalf("envelopes past interleaved flags: hdrs=%v err=%v", hdrs, err)
 	}
 }
+
+// Round-5 probes: same-seq flags noise must not end the uid scan, a wrong
+// section's content must never stand in for the requested one, and trailing
+// garbage after the item list invalidates the whole row.
+func TestFetchRowStrictnessProbes(t *testing.T) {
+	bs := "(\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" 11 1)"
+	body := "hello world"
+
+	// uidForSeq: an unsolicited same-seq flags row before the real UID row
+	// is skipped — before the fix the scan broke and reported no uid.
+	script := "* 1 FETCH (FLAGS (\\Seen))\r\n" +
+		"* 1 FETCH (UID 101)\r\n" +
+		"a1 OK Fetch completed\r\n"
+	c, _ := newScriptedIMAP(script)
+	uid, err := c.uidForSeq(1)
+	if err != nil || uid != 101 {
+		t.Fatalf("uidForSeq past flags noise uid=%d err=%v", uid, err)
+	}
+
+	// The wrong-section probe: BODY[HEADER] content precedes the real
+	// BODY[TEXT] row. Neither reader may quote the header as the body.
+	wrongfirst := "* 2 FETCH (UID 101 BODY[HEADER] {13}\r\nX-Not-Body: 1)\r\n" +
+		"* 2 FETCH (UID 101 BODY[TEXT] {11}\r\n" + body + ")\r\n" +
+		"a1 OK Fetch completed\r\n"
+	c, _ = newScriptedIMAP(wrongfirst)
+	data, err := c.sectionUID(101, "TEXT")
+	if err != nil || string(data) != body {
+		t.Fatalf("sectionUID wrong-section-first data=%q err=%v", data, err)
+	}
+	wrongfirstSeq := "* 1 FETCH (BODY[HEADER] {13}\r\nX-Not-Body: 1)\r\n" +
+		"* 1 FETCH (BODY[TEXT] {11}\r\n" + body + ")\r\n" +
+		"a1 OK Fetch completed\r\n"
+	c, _ = newScriptedIMAP(wrongfirstSeq)
+	data, err = c.section(1, "TEXT")
+	if err != nil || string(data) != body {
+		t.Fatalf("section wrong-section-first data=%q err=%v", data, err)
+	}
+
+	// Only wrong sections on the wire: fail closed, never quote them.
+	onlywrong := "* 2 FETCH (UID 101 BODY[HEADER] {13}\r\nX-Not-Body: 1)\r\n" +
+		"a1 OK Fetch completed\r\n"
+	c, _ = newScriptedIMAP(onlywrong)
+	if _, err = c.sectionUID(101, "TEXT"); err == nil {
+		t.Fatal("sectionUID quoted a wrong section as the body")
+	}
+
+	// The documented single-part equivalence still holds: asked BODY[1], a
+	// server answering BODY[TEXT] is the same part — that one spelling is
+	// the whole fallback.
+	alt := "* 1 FETCH (BODY[TEXT] {11}\r\n" + body + ")\r\na1 OK Fetch completed\r\n"
+	c, _ = newScriptedIMAP(alt)
+	data, err = c.section(1, "1")
+	if err != nil || string(data) != body {
+		t.Fatalf("single-part TEXT-for-1 data=%q err=%v", data, err)
+	}
+
+	// Trailing garbage after the item list invalidates the row: the junk
+	// row's content must not win over the valid row that follows.
+	garbage := "* 2 FETCH (UID 101 BODYSTRUCTURE (\"TEXT\" \"HTML\" NIL NIL NIL \"7BIT\" 4 1)) EXTRA\r\n" +
+		"* 2 FETCH (UID 101 BODYSTRUCTURE " + bs + ")\r\n" +
+		"a1 OK Fetch completed\r\n"
+	c, _ = newScriptedIMAP(garbage)
+	root, err := c.structureUID(101)
+	if err != nil || root == nil {
+		t.Fatalf("structureUID past garbage row: root=%v err=%v", root, err)
+	}
+	if root.mimeType() != "text/plain" {
+		t.Fatalf("garbage row content won: mime %q", root.mimeType())
+	}
+
+	// Trailing garbage in the identity probe is equally invalid.
+	env := "\"Wed\" \"gate hello\" ((\"Alice\" NIL \"alice\" \"fixture.local\")) NIL NIL NIL NIL NIL NIL \"<m1@fixture>\""
+	script = "* 2 FETCH (UID 101 ENVELOPE (" + env + ") EXTRA)\r\n" +
+		"a1 OK Fetch completed\r\n"
+	c, _ = newScriptedIMAP(script)
+	h, err := c.envelopeForUID(101)
+	if err != nil {
+		t.Fatalf("envelope with trailing form inside items: %v", err)
+	}
+	if h.UID != 101 {
+		t.Fatalf("envelope uid %d", h.UID)
+	}
+	// …but garbage AFTER the closing paren is a malformed row: no identity.
+	script = "* 2 FETCH (UID 101 ENVELOPE (" + env + ")) EXTRA\r\n" +
+		"a1 OK Fetch completed\r\n"
+	c, _ = newScriptedIMAP(script)
+	if _, err = c.envelopeForUID(101); err == nil {
+		t.Fatal("trailing-garbage row accepted as identity proof")
+	}
+}

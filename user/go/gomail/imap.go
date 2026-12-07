@@ -849,8 +849,8 @@ func (c *imapClient) fetchItems(set, items string) ([]form, error) {
 // EXISTS/RECENT/EXPUNGE, and noise are !ok — never a panic — because RFC 3501
 // lets a server interleave them into any command's responses.
 func fetchPairs(toks []form) (seq int, pairs map[string]form, ok bool) {
-	if len(toks) < 4 {
-		return 0, nil, false
+	if len(toks) != 4 {
+		return 0, nil, false // short rows are noise; trailing forms are garbage
 	}
 	star, _ := formStr(toks[0])
 	verb, _ := formStr(toks[2])
@@ -1058,6 +1058,22 @@ func (c *imapClient) structure(seq int) (*partInfo, error) {
 	return nil, protoErr("imap no bodystructure for ", itoa(int64(seq)))
 }
 
+// bodySectionBytes picks the literal answering a BODY[part] request out of
+// one row's items. The only alternate spelling accepted is the documented
+// single-part equivalence — BODY[TEXT] standing in for BODY[1] — because
+// every other BODY[ key is a DIFFERENT section's content, never this one's.
+func bodySectionBytes(pairs map[string]form, key string) ([]byte, bool) {
+	if s, ok := formStr(pairs[key]); ok {
+		return []byte(s), true
+	}
+	if key == "BODY[1]" {
+		if s, ok := formStr(pairs["BODY[TEXT]"]); ok {
+			return []byte(s), true
+		}
+	}
+	return nil, false
+}
+
 // section FETCHes BODY[part] of seq and returns the literal bytes.
 // part "TEXT" is the single-part spelling.
 func (c *imapClient) section(seq int, part string) ([]byte, error) {
@@ -1072,23 +1088,11 @@ func (c *imapClient) section(seq int, part string) ([]byte, error) {
 		if !ok || got != seq {
 			continue
 		}
-		if s, ok := formStr(pairs[key]); ok {
-			return []byte(s), nil
+		if data, ok := bodySectionBytes(pairs, key); ok {
+			return data, nil
 		}
-		// Some servers answer BODY[TEXT] for BODY[1] on single parts.
-		carries := false
-		for k, v := range pairs {
-			if strings.HasPrefix(k, "BODY[") {
-				carries = true
-				if s, ok := formStr(v); ok {
-					return []byte(s), nil
-				}
-			}
-		}
-		if !carries {
-			continue // interleaved update without the body item — not evidence
-		}
-		return nil, protoErr("imap empty body for ", itoa(int64(seq)))
+		// A row without THIS section's item — interleaved noise or another
+		// section's content — is not evidence; the real row may follow.
 	}
 	return nil, protoErr("imap no body for ", itoa(int64(seq)))
 }
@@ -1158,23 +1162,11 @@ func (c *imapClient) sectionUID(uid int, part string) ([]byte, error) {
 		if !ok {
 			continue
 		}
-		if s, ok := formStr(pairs[key]); ok {
-			return []byte(s), nil
+		if data, ok := bodySectionBytes(pairs, key); ok {
+			return data, nil
 		}
-		// Some servers answer BODY[TEXT] for BODY[1] on single parts.
-		carries := false
-		for k, v := range pairs {
-			if strings.HasPrefix(k, "BODY[") {
-				carries = true
-				if s, ok := formStr(v); ok {
-					return []byte(s), nil
-				}
-			}
-		}
-		if !carries {
-			continue // same-uid flags update interleaved — the real row may follow
-		}
-		return nil, protoErr("imap empty body for ", itoa(int64(uid)))
+		// Same rule as the seq path: only this section's own item — or the
+		// documented single-part spelling of it — is this message's content.
 	}
 	return nil, errNoUID{uid}
 }
