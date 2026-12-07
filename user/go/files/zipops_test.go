@@ -514,17 +514,26 @@ func TestZipExtractPreflightCoversSuccessfulSymlinkKind(t *testing.T) {
 	}
 }
 
+func patchZipCentralSymlink(t *testing.T, blob []byte) []byte {
+	t.Helper()
+	cdoff := int(binaryLE32(blob[len(blob)-6:]))
+	blob[cdoff+38] = 0x00
+	blob[cdoff+39] = 0x00
+	blob[cdoff+40] = 0xed
+	blob[cdoff+41] = 0xa1
+	return blob
+}
+
+func binaryLE32(b []byte) uint32 {
+	return uint32(b[0]) | uint32(b[1])<<8 | uint32(b[2])<<16 | uint32(b[3])<<24
+}
+
 func TestZipBrowseRowRendersRefusalReason(t *testing.T) {
 	blob, br := vzip.Build([]vzip.Input{{Name: "LINK", Data: []byte("target")}})
 	if br != "" {
 		t.Fatal(br)
 	}
-	// Patch central external attributes to UNIX symlink mode 0120000 << 16.
-	cdoff := int(blob[len(blob)-6]) | int(blob[len(blob)-5])<<8 | int(blob[len(blob)-4])<<16 | int(blob[len(blob)-3])<<24
-	blob[cdoff+38] = 0x00
-	blob[cdoff+39] = 0x00
-	blob[cdoff+40] = 0xed
-	blob[cdoff+41] = 0xa1
+	patchZipCentralSymlink(t, blob)
 	tarBacker(t, map[string][]byte{"/host/FM/LINKS.ZIP": blob})
 	m := testModel(entry("LINKS.ZIP", false))
 	m.handleKey(keys.Event{Key: keys.KeyEnter})
@@ -534,5 +543,25 @@ func TestZipBrowseRowRendersRefusalReason(t *testing.T) {
 	}
 	if strings.Contains(frame, "LINK (refused)") || strings.Contains(frame, "LINK ->") {
 		t.Fatalf("zip refusal was flattened into a generic/link row:\n%s", frame)
+	}
+}
+
+func TestZipBrowseImpliedDirectoryDoesNotInheritMemberRefusal(t *testing.T) {
+	blob, br := vzip.Build([]vzip.Input{{Name: "D/LINK", Data: []byte("target")}})
+	if br != "" {
+		t.Fatal(br)
+	}
+	patchZipCentralSymlink(t, blob)
+	tarBacker(t, map[string][]byte{"/host/FM/NESTED.ZIP": blob})
+	m := testModel(entry("NESTED.ZIP", false))
+	m.handleKey(keys.Event{Key: keys.KeyEnter})
+	frame := m.render()
+	if strings.Contains(frame, "D (symlink_entry)") {
+		t.Fatalf("implied directory inherited member refusal:\n%s", frame)
+	}
+	m.handleKey(keys.Event{Key: keys.KeyEnter})
+	frame = m.render()
+	if !strings.Contains(frame, "LINK (symlink_entry)") {
+		t.Fatalf("exact member row lost refusal reason:\n%s", frame)
 	}
 }

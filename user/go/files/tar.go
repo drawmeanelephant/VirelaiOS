@@ -734,6 +734,14 @@ func (m *model) tarEntAt(i int) (tarEnt, bool) {
 	return m.tar.ents[m.tarRows[i]], true
 }
 
+// tarRowExact reports whether ent is the row's own member rather than the
+// first descendant used to represent an implied directory row. Member names
+// are stored without a directory's trailing slash, so one comparison covers
+// exact files and explicit directories.
+func tarRowExact(sub string, row vi.DirEntry, ent tarEnt) bool {
+	return ent.name == sub+row.NameString()
+}
+
 // refreshTar is the listing half of the virtual directory: member names
 // under m.tarSub become rows — an implied directory when more components
 // follow, its own row otherwise. Refused names list only at the archive

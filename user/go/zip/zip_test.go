@@ -171,6 +171,40 @@ func mutateEncrypted(t *testing.T) []byte {
 	return out
 }
 
+func makeZip64Layout(t *testing.T) []byte {
+	t.Helper()
+	good := mustBuild(t, []Input{{Name: "A.TXT", Data: []byte("aye")}})
+	cdOff := binary.LittleEndian.Uint32(good[len(good)-6:])
+	cdSize := binary.LittleEndian.Uint32(good[len(good)-10:])
+	z64off := uint64(cdOff + cdSize)
+	z64 := make([]byte, 56)
+	binary.LittleEndian.PutUint32(z64, 0x06064b50)
+	binary.LittleEndian.PutUint64(z64[4:], 44)
+	binary.LittleEndian.PutUint16(z64[12:], 45)
+	binary.LittleEndian.PutUint16(z64[14:], 45)
+	binary.LittleEndian.PutUint64(z64[24:], 1)
+	binary.LittleEndian.PutUint64(z64[32:], 1)
+	binary.LittleEndian.PutUint64(z64[40:], uint64(cdSize))
+	binary.LittleEndian.PutUint64(z64[48:], uint64(cdOff))
+	loc := make([]byte, 20)
+	binary.LittleEndian.PutUint32(loc, 0x07064b50)
+	binary.LittleEndian.PutUint64(loc[8:], z64off)
+	binary.LittleEndian.PutUint32(loc[16:], 1)
+	out := append([]byte(nil), good[:len(good)-eocdSize]...)
+	out = append(out, z64...)
+	out = append(out, loc...)
+	out = append(out, good[len(good)-eocdSize:]...)
+	return out
+}
+
+func makeZip64RecordOnly(t *testing.T) []byte {
+	t.Helper()
+	full := makeZip64Layout(t)
+	// Drop the 20-byte locator while retaining the ZIP64 EOCD record before
+	// the classical EOCD.
+	return append(full[:len(full)-eocdSize-20], full[len(full)-eocdSize:]...)
+}
+
 func TestHostileCorpus(t *testing.T) {
 	good := mustBuild(t, []Input{{Name: "A.TXT", Data: []byte("aye")}})
 	cases := []struct {
@@ -183,7 +217,7 @@ func TestHostileCorpus(t *testing.T) {
 		{"absolute path", mustBuildRaw(t, "/TMP/EVIL.TXT", []byte("x")), RefuseAbsolutePath, true},
 		{"symlink", makeSymlink(t), RefuseSymlink, true},
 		{"duplicate names", mustBuildDup(t), RefuseDuplicateName, true},
-		{"truncated central directory", good[:len(good)-8], RefuseMalformed, false},
+		{"truncated central directory", good[:len(good)-8], RefuseTruncated, false},
 		{"crc mismatch", corruptCRC(good), RefuseCRCMismatch, false},
 		{"encrypted", mutateEncrypted(t), RefuseEncrypted, true},
 		{"bomb ratio", craftDeflate(t, bytes.Repeat([]byte("Z"), 128*1024)), RefuseRatio, true},
@@ -191,6 +225,8 @@ func TestHostileCorpus(t *testing.T) {
 		{"trailing data", append(append([]byte(nil), good...), 0), RefuseTrailingData, false},
 		{"multi-disk", mutateDisk(good), RefuseMultiDisk, false},
 		{"zip64 count", mutateEOCDCount(good, 0xffff), RefuseZip64, false},
+		{"zip64 locator layout", makeZip64Layout(t), RefuseZip64, false},
+		{"zip64 eocd record", makeZip64RecordOnly(t), RefuseZip64, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -227,6 +263,29 @@ func TestHostileCorpus(t *testing.T) {
 				t.Fatalf("refusal %q, want %q", r, tc.want)
 			}
 		})
+	}
+}
+
+func TestZip64SignaturesInPayloadAreData(t *testing.T) {
+	payload := []byte{0x50, 0x4b, 0x06, 0x06, 0x50, 0x4b, 0x07, 0x06}
+	blob := mustBuild(t, []Input{{Name: "SIGS.BIN", Data: payload}})
+	if _, r := Parse(blob); r != "" {
+		t.Fatalf("payload signatures refused as %q", r)
+	}
+}
+
+func TestTruncatedPrefixesNameTruncated(t *testing.T) {
+	good := mustBuild(t, []Input{{Name: "A.TXT", Data: []byte("aye")}})
+	for n := 0; n < len(good); n++ {
+		if _, r := Parse(good[:n]); r != RefuseTruncated {
+			t.Fatalf("prefix %d/%d refusal %q, want %q", n, len(good), r, RefuseTruncated)
+		}
+	}
+	if _, r := Parse(good); r != "" {
+		t.Fatalf("complete archive refusal %q", r)
+	}
+	if _, r := Parse([]byte("not a zip container at all")); r != RefuseMalformed {
+		t.Fatalf("malformed non-zip refusal %q", r)
 	}
 }
 

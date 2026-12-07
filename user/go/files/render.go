@@ -511,7 +511,7 @@ func (m model) listRow(i, w int) string {
 	tarDim := false
 	if m.tar != nil && idx < len(m.tarRows) {
 		if ent, ok := m.tarEntAt(idx); ok {
-			if ent.refuse != "" {
+			if ent.refuse != "" && tarRowExact(m.tarSub, e, ent) {
 				label = e.NameString() + " (" + ent.refuse + ")"
 				tarDim = true
 			} else {

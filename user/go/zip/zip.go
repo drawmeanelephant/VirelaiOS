@@ -32,6 +32,7 @@ const (
 // whole archive if any row carries one.
 const (
 	RefuseMalformed          = "malformed"
+	RefuseTruncated          = "truncated"
 	RefuseUnsupportedEntry   = "unsupported_entry"
 	RefuseUnsupportedMethod  = "unsupported_method"
 	RefuseUnsupportedVersion = "unsupported_version"
@@ -165,23 +166,97 @@ func validateName(name string) (depth int, refusal string) {
 
 func modeKind(attrs uint32) uint32 { return (attrs >> 16) & 0xf000 }
 
+// truncatedPrefix recognizes only the strict byte layout this reader already
+// requires: contiguous local records, then contiguous central records. It is
+// a refusal-classification pass when no complete EOCD exists; it never
+// recovers or partially accepts an archive.
+func truncatedPrefix(raw []byte) bool {
+	pos := 0
+	for {
+		if pos == len(raw) {
+			return true
+		}
+		if len(raw)-pos < 4 {
+			return true
+		}
+		switch u32(raw[pos:]) {
+		case 0x04034b50:
+			if len(raw)-pos < locSize {
+				return true
+			}
+			h := raw[pos:]
+			nlen, xlen := uint64(u16(h[26:])), uint64(u16(h[28:]))
+			end := uint64(pos) + locSize + nlen + xlen + uint64(u32(h[18:]))
+			if end > uint64(len(raw)) {
+				return true
+			}
+			if end <= uint64(pos) {
+				return false
+			}
+			pos = int(end)
+		case 0x02014b50:
+			for entries := 0; entries <= MaxEntries; entries++ {
+				if pos == len(raw) {
+					return true
+				}
+				if len(raw)-pos < 4 {
+					return true
+				}
+				if u32(raw[pos:]) != 0x02014b50 {
+					return false
+				}
+				if len(raw)-pos < cenSize {
+					return true
+				}
+				h := raw[pos:]
+				rec := cenSize + int(u16(h[28:])) + int(u16(h[30:])) + int(u16(h[32:]))
+				if len(raw)-pos < rec {
+					return true
+				}
+				pos += rec
+			}
+			return false
+		default:
+			return false
+		}
+	}
+}
+
 func parseCentral(raw []byte) (*Archive, string) {
 	if len(raw) > MaxArchiveBytes {
 		return nil, RefuseArchiveTooLarge
 	}
 	if len(raw) < eocdSize {
-		return nil, RefuseMalformed
+		return nil, RefuseTruncated
 	}
 	eocd := raw[len(raw)-eocdSize:]
 	if u32(eocd) != 0x06054b50 {
-		// A scan is only a shape check for the trailing-data vocabulary, never
-		// archive recovery. The accepted EOCD remains exactly the final record.
-		for i := len(raw) - eocdSize - 1; i >= 0; i-- {
+		// A scan is only a shape check for the trailing-data/truncated
+		// vocabulary, never archive recovery. A complete earlier EOCD means
+		// trailing data; an incomplete final EOCD prefix means truncation.
+		for i := len(raw) - 4; i >= 0; i-- {
 			if u32(raw[i:]) == 0x06054b50 {
+				if i+eocdSize > len(raw) {
+					return nil, RefuseTruncated
+				}
 				return nil, RefuseTrailingData
 			}
 		}
+		if truncatedPrefix(raw) {
+			return nil, RefuseTruncated
+		}
 		return nil, RefuseMalformed
+	}
+	cdSize, cdOff := u32(eocd[12:]), u32(eocd[16:])
+	cdEnd := uint64(cdOff) + uint64(cdSize)
+	limit := uint64(len(raw) - eocdSize)
+	// ZIP64 structures occupy the extension area where the classical central
+	// directory ends. Signature bytes elsewhere remain payload or metadata.
+	if cdEnd+20 == limit && u32(raw[cdEnd:]) == 0x07064b50 {
+		return nil, RefuseZip64
+	}
+	if cdEnd+4 <= limit && u32(raw[cdEnd:]) == 0x06064b50 {
+		return nil, RefuseZip64
 	}
 	if u16(eocd[20:]) != 0 {
 		return nil, RefuseUnsupportedFeature // archive comments are not accepted
@@ -190,7 +265,6 @@ func parseCentral(raw []byte) (*Archive, string) {
 		return nil, RefuseMultiDisk
 	}
 	n1, n2 := u16(eocd[8:]), u16(eocd[10:])
-	cdSize, cdOff := u32(eocd[12:]), u32(eocd[16:])
 	if n1 != n2 {
 		return nil, RefuseMalformed
 	}
@@ -200,7 +274,10 @@ func parseCentral(raw []byte) (*Archive, string) {
 	if int(n1) > MaxEntries {
 		return nil, RefuseTooManyEntries
 	}
-	end := uint64(cdOff) + uint64(cdSize)
+	end := cdEnd
+	if end > uint64(len(raw)-eocdSize) {
+		return nil, RefuseTruncated
+	}
 	if end != uint64(len(raw)-eocdSize) || cdSize < uint32(n1)*cenSize {
 		return nil, RefuseMalformed
 	}
