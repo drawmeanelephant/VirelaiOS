@@ -268,9 +268,24 @@ pub fn listen(owner: u64, local: core.Endpoint, now_ns: u64) core.Error!core.Han
     return handle;
 }
 
-fn openConnection(owner: u64, local: core.Endpoint, remote: core.Endpoint, remote_mac: [6]u8, now_ns: u64, isn: u32) core.Error!core.Handle {
+/// A bypassed scope refusal is the connect-only second non-enforcement
+/// layer bind/listen never have: the destination was outside the row's
+/// scope, so the transition exists only because audit posture did not
+/// enforce the refusal — the held `net` word never admitted THIS
+/// destination. Enforce mode refuses before the mint, so reaching emission
+/// with a bypassed verdict is proof of the audit posture.
+fn auditConnect(owner: u64, handle: core.Handle, scope_bypassed: bool) void {
+    const actor = processToken(owner) orelse return;
+    const authority = if (scope_bypassed)
+        audit_journal.kernelInvariantAuthority(.audit_mode_nonenforcement)
+    else
+        openAuthority(owner);
+    writeSocket(.{ .actor = actor, .owner = actor, .authority = authority }, handle, .connect, .allowed, .{ .kind = .objects, .delta = 1 });
+}
+
+fn openConnection(owner: u64, local: core.Endpoint, remote: core.Endpoint, remote_mac: [6]u8, now_ns: u64, isn: u32, scope_bypassed: bool) core.Error!core.Handle {
     const handle = try sockets.open(owner, local, remote, remote_mac, now_ns, isn);
-    auditSocket(owner, handle, .connect, 1);
+    auditConnect(owner, handle, scope_bypassed);
     return handle;
 }
 
@@ -569,13 +584,14 @@ pub fn legacyOpen(owner: u64, local_ip: [4]u8, remote_ip: [4]u8, remote_port: u1
     // `if=` set is refused by name; M116d (#2470) adds the `to=`
     // (literal, port) allowlist on the same check. `audit` receipts and
     // proceeds; `enforce` is an honest EACCES before any slot is spent.
-    if (grant.net_open(owner, .{ .v4 = remote_ip }, remote_port) != .allow and grant.enforceMode()) {
+    const scope_verdict = grant.net_open(owner, .{ .v4 = remote_ip }, remote_port);
+    if (scope_verdict != .allow and grant.enforceMode()) {
         grant.write_connect_scope_denial(owner);
         return error.AccessDenied;
     }
     registerTableRx(); // the outbound conn's SYN-ACK can arrive before any poll
     const port = allocLocalPort() orelse return error.Capacity;
-    return openConnection(owner, core.ep4(local_ip, port), core.ep4(remote_ip, remote_port), remote_mac, now(), isn);
+    return openConnection(owner, core.ep4(local_ip, port), core.ep4(remote_ip, remote_port), remote_mac, now(), isn, scope_verdict != .allow);
 }
 
 /// M117c (#2475, ADR 0057 D8/D10): the v6 half of `legacyOpen` — the
@@ -590,13 +606,14 @@ pub fn legacyOpen6(owner: u64, local6: ipv6.Addr, remote6: ipv6.Addr, remote_por
     // class against `if=`; M116d (#2470) adds the `to=` (literal, port)
     // allowlist — `to=[v6]:port` entries gate v6 connects the same way.
     // Off-policy refuses by name (enforce) or receipts it (audit).
-    if (grant.net_open(owner, .{ .v6 = remote6 }, remote_port) != .allow and grant.enforceMode()) {
+    const scope_verdict = grant.net_open(owner, .{ .v6 = remote6 }, remote_port);
+    if (scope_verdict != .allow and grant.enforceMode()) {
         grant.write_connect_scope_denial(owner);
         return error.AccessDenied;
     }
     registerTableRx(); // the outbound conn's SYN-ACK can arrive before any poll
     const port = allocLocalPort() orelse return error.Capacity;
-    return openConnection(owner, core.ep6(local6, port), core.ep6(remote6, remote_port), remote_mac, now(), isn);
+    return openConnection(owner, core.ep6(local6, port), core.ep6(remote6, remote_port), remote_mac, now(), isn, scope_verdict != .allow);
 }
 fn allocLocalPort() ?u16 {
     if (!tcpPortClaimed(core.wire.default_src_port)) return core.wire.default_src_port;
@@ -768,6 +785,30 @@ test "M222c (#4095): open-side authority is net only when held, else audit-mode 
         try std.testing.expectEqual(audit_envelope.AuthorityKind.permission_word, audit_envelope.authorityKind(record.authority).?);
         try std.testing.expectEqual(@as(u56, 7), audit_envelope.authorityId(record.authority));
     }
+}
+
+test "M222c (#4095): audit-mode scope-bypassed connect names nonenforcement, in-scope names net" {
+    resetSocketAuditFixture();
+    defer resetSocketAuditFixture();
+    grant.init();
+    defer grant.init();
+    _ = grant.load("#v1\nSCOPEP.ELF\t*\tnet\tto=10.0.0.2:8080\n");
+    const pid = testProcess("SCOPEP.ELF");
+    process.set_grant(pid, grant.word_net, grant.word_net, @as([32]u8, @splat(@as(u8, 0))), false);
+    const zero_mac = [6]u8{ 0, 0, 0, 0, 0, 0 };
+
+    const bypassed = try legacyOpen(pid, .{ 10, 0, 0, 1 }, .{ 10, 0, 0, 2 }, 8081, zero_mac, 1000);
+    const admitted = try legacyOpen(pid, .{ 10, 0, 0, 1 }, .{ 10, 0, 0, 2 }, 8080, zero_mac, 2000);
+
+    var entries: [8]audit_journal.Entry = undefined;
+    const batch = audit_journal.readPlaneSince(.lifecycle, 0, &entries);
+    try std.testing.expect(batch.complete);
+    const bypassed_record = socketRecord(entries[0..batch.count], bypassed, .connect, .allowed) orelse return error.MissingConnectRecord;
+    try std.testing.expectEqual(audit_envelope.AuthorityKind.kernel_invariant, audit_envelope.authorityKind(bypassed_record.authority).?);
+    try std.testing.expectEqual(@as(u56, @backingInt(audit_journal.KernelInvariant.audit_mode_nonenforcement)), audit_envelope.authorityId(bypassed_record.authority));
+    const admitted_record = socketRecord(entries[0..batch.count], admitted, .connect, .allowed) orelse return error.MissingConnectRecord;
+    try std.testing.expectEqual(audit_envelope.AuthorityKind.permission_word, audit_envelope.authorityKind(admitted_record.authority).?);
+    try std.testing.expectEqual(@as(u56, 7), audit_envelope.authorityId(admitted_record.authority));
 }
 
 test "M222c (#4095): denied close names object ownership and owner-death close names kernel teardown" {
