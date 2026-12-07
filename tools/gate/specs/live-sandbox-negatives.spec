@@ -381,7 +381,7 @@ func rowDecisionCapOK(r vi.AuditRecord) bool {
 }
 
 func rowDecisionSelfPolicyOK(r vi.AuditRecord) bool {
-    return rowDecisionBaseOK(r) && r.AuthorityKind() == uint8(vi.AuditAuthorityKernelInvariant) && r.AuthorityID() == 4
+    return rowDecisionBaseOK(r) && r.AuthorityKind() == uint8(vi.AuditAuthorityKernelInvariant) && r.AuthorityID() == 5
 }
 
 func checkGrantRows(authority, denial []vi.AuditRecord, requireAllowed bool) (uint64, uint64) {
@@ -395,7 +395,7 @@ func checkGrantRows(authority, denial []vi.AuditRecord, requireAllowed bool) (ui
         }
         if r.Plane == vi.AuditPlaneDenial && r.ObjectKind == vi.AuditObjectContent &&
             r.Verb == vi.AuditVerbExecute && r.Result == vi.AuditResultDenied && r.ObjectKeyLen == 32 {
-            if r.AuthorityKind() != uint8(vi.AuditAuthorityKernelInvariant) || (r.AuthorityID() != 6 && r.AuthorityID() != 7) {
+            if r.AuthorityKind() != uint8(vi.AuditAuthorityKernelInvariant) || (r.AuthorityID() != 7 && r.AuthorityID() != 8) {
                 fail("denied execute authority shape")
             }
             deniedExec += r.CoalesceCount
@@ -453,7 +453,7 @@ func main() {
         } else if r.ActorKind() == uint8(vi.AuditPrincipalProcess) {
             if r.Owner != r.Actor { fail("process socket attribution") }
             if r.Verb == vi.AuditVerbAccept || r.Verb == vi.AuditVerbClose {
-                if r.AuthorityKind() != uint8(vi.AuditAuthorityKernelInvariant) || r.AuthorityID() != 2 {
+                if r.AuthorityKind() != uint8(vi.AuditAuthorityKernelInvariant) || r.AuthorityID() != 3 {
                     fail("accept/close authority is not ownership")
                 }
             } else if r.AuthorityKind() != uint8(vi.AuditAuthorityPermissionWord) || r.AuthorityID() != 7 {
@@ -505,7 +505,7 @@ func main() {
         if r.ObjectKind == vi.AuditObjectSocket && r.Verb == vi.AuditVerbClose && r.Result == vi.AuditResultDenied {
             if !socketGenerationOK(r) || r.ActorKind() != uint8(vi.AuditPrincipalProcess) ||
                 r.OwnerKind() != uint8(vi.AuditPrincipalProcess) || r.Actor == r.Owner ||
-                r.AuthorityKind() != uint8(vi.AuditAuthorityKernelInvariant) || r.AuthorityID() != 2 ||
+                r.AuthorityKind() != uint8(vi.AuditAuthorityKernelInvariant) || r.AuthorityID() != 3 ||
                 r.ChargeKind != vi.AuditChargeNone || r.ChargeDelta != 0 { fail("denied close shape") }
             deniedClose = true
             deniedCloseKey = objectU64(r)
@@ -514,7 +514,7 @@ func main() {
             r.Result == vi.AuditResultDenied {
             if r.ObjectKeyLen != 0 || r.ObjectGeneration != 0 || r.Actor != r.Owner ||
                 r.ActorKind() != uint8(vi.AuditPrincipalProcess) ||
-                r.AuthorityKind() != uint8(vi.AuditAuthorityPermissionWord) || r.AuthorityID() != 7 ||
+                r.AuthorityKind() != uint8(vi.AuditAuthorityKernelInvariant) || r.AuthorityID() != 11 ||
                 r.ChargeKind != vi.AuditChargeNone || r.ChargeDelta != 0 { fail("scoped connect denial shape") }
             scopedConnect += r.CoalesceCount
         }
@@ -543,34 +543,50 @@ func main() {
     if grantDenied < 2 { fail("refused grant writes missing represented=" + dec(grantDenied)) }
     capDenied := false
     staleBindingDenied := false
+    systemOwnedDenied := false
     for _, r := range denial {
         if (r.Verb == vi.AuditVerbGrant || r.Verb == vi.AuditVerbRevoke) && r.Result == vi.AuditResultDenied && rowDecisionCapOK(r) { capDenied = true }
-        if r.ObjectKind == vi.AuditObjectContent && r.Verb == vi.AuditVerbExecute && r.Result == vi.AuditResultDenied && r.AuthorityID() == 6 { staleBindingDenied = true }
+        if r.ObjectKind == vi.AuditObjectContent && r.Verb == vi.AuditVerbExecute && r.Result == vi.AuditResultDenied {
+            if r.AuthorityID() == 7 { staleBindingDenied = true }
+            if r.AuthorityID() == 8 { systemOwnedDenied = true }
+        }
     }
     if !capDenied { fail("missing-admin denial authority missing") }
     if !staleBindingDenied { fail("grant-stale denial authority missing") }
+    if !systemOwnedDenied { fail("name-unprovisioned denial authority missing") }
     if deniedExec == 0 { fail("denied measured execute missing") }
 
     measured := make([][32]byte, 16)
     measuredN := 0
     executeOK := false
+    ambientExecute := false
+    rowExecute := false
     for _, r := range authority {
         if r.Plane != vi.AuditPlaneAuthority || r.ObjectKind != vi.AuditObjectContent ||
             r.Result != vi.AuditResultAllowed || r.ObjectKeyLen != 32 { continue }
         key := r.ObjectKey
         if r.AuthorityKind() != uint8(vi.AuditAuthorityKernelInvariant) { fail("content authority kind") }
         if r.Verb == vi.AuditVerbMeasure {
-            if r.AuthorityID() != 5 { fail("measure authority is not measurement invariant") }
+            if r.AuthorityID() != 6 { fail("measure authority is not measurement invariant") }
             seen := false
             for _, old := range measured[:measuredN] { if old == key { seen = true } }
             if !seen && measuredN < len(measured) { measured[measuredN] = key; measuredN++ }
         }
         if r.Verb == vi.AuditVerbExecute {
-            if r.AuthorityID() != 8 { fail("allowed execute authority is not exec policy") }
+            if r.AuthorityID() == 9 {
+                ambientExecute = true
+            } else if r.AuthorityID() == 10 {
+                rowExecute = true
+            } else {
+                fail("allowed execute authority is not ambient floor or grant-row match")
+            }
             for _, old := range measured[:measuredN] { if old == key { executeOK = true } }
         }
     }
     if !executeOK { fail("measured execute pair missing") }
+    if !ambientExecute || !rowExecute {
+        fail("allowed execute basis split missing ambient=" + yn(ambientExecute) + " row=" + yn(rowExecute))
+    }
     vsys.Println("auditprobe: PASS actor=" + dec(listenerActor) + " grant_denied=" + dec(grantDenied) +
         " denied_exec=" + dec(deniedExec))
     vsys.Exit(0)
@@ -586,6 +602,7 @@ shutil.copyfile(tmp / "ROWWRITE.ELF", share / "WRITER.ELF")
 shutil.copyfile(tmp / "FLOODPROBE.ELF", share / "FLOOD.ELF")
 shutil.copyfile(tmp / "AUDITCHECK.ELF", share / "AUDITCHECK.ELF")
 shutil.copyfile(tmp / "SOCKPROBE.ELF", share / "SOCKPROBE.ELF")
+shutil.copyfile(probe, share / "AGENTD.ELF")
 (share / "PROBE.TXT").write_text("negatives-probe-payload\n")
 # The seeded user table — the fixture file IS the manifest corpus. FLOOD.ELF
 # is the M217c audit reader: audit plus the Go runtime existence words, with
@@ -617,6 +634,7 @@ exec BADWORDS.ELF
 exec BADTO.ELF
 exec BADFS.ELF
 exec BADCNT.ELF
+exec AGENTD.ELF
 exec NOROW.ELF
 exec NONET.ELF
 EOF
@@ -703,6 +721,10 @@ vgate_assert 01 serial-contains 'verdict=refused:grant_stale name=BADFS.ELF'
 vgate_assert 01 serial-absent 'verdict=measured name=BADFS.ELF'
 vgate_assert 01 serial-contains 'verdict=refused:grant_stale name=BADCNT.ELF'
 vgate_assert 01 serial-absent 'verdict=measured name=BADCNT.ELF'
+vgate_assert 01 serial-contains 'verdict=refused:name_unprovisioned name=AGENTD.ELF'
+vgate_assert 01 serial-contains 'AGENTD.ELF: exec refused (name_unprovisioned'
+vgate_assert 01 serial-absent 'verdict=measured name=AGENTD.ELF'
+vgate_assert 01 serial-absent 'AGENTD.ELF exited'
 
 # --- row-write escapes, unprivileged: the seat-or-cap gate, the self-name
 # check, and the file-ABI GRANTS.TXT write all answer EACCES --------------

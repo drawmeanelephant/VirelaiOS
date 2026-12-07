@@ -2629,8 +2629,9 @@ fn secret_set_result(r: secret.CommitResult) u64 {
 /// store.
 ///
 ///   op 0 `ask` — UNPRIVILEGED: copy a
-///   `key<TAB>uid<TAB>value[<TAB>apps]` line (≤ `secret.ask_line_max`)
-///   into the bounded pending table; the line's uid must equal the
+///   `key<TAB>uid<TAB>value[<TAB>apps]` line (≤ `secret.ask_line_max`;
+///   the v2 ABI maximum pinned by #4099 is 181 bytes once the trailing
+///   generation/class fields are included) into the bounded pending table; the line's uid must equal the
 ///   caller's, so an app may only ask for itself. Staging is not consent
 ///   — nothing reaches the store until a seat gesture lands it. Returns
 ///   the ask id (≥1); `EINVAL` for a malformed/oversized line, a
@@ -2639,9 +2640,10 @@ fn secret_set_result(r: secret.CommitResult) u64 {
 ///   physical row.
 ///
 ///   op 1 `list` — seat-or-CAP_PROC_ADMIN (`grant_admin_authorized`
-///   shape): marshal the `arg`-th pending ask as
-///   `id\tpid\tuid\timage\tkey\tmode[\tapps]` into `ptr/len` — names and
-///   policy only, never the value. Returns the byte count; `ENOENT`
+///   shape): marshal the `arg`-th pending ask as the nine-field v2 row
+///   `id\tpid\tuid\timage\tkey\tmode\tapps\tclass\homes` into `ptr/len`
+///   (maximum 174 bytes) — names and policy only, never the value.
+///   Returns the byte count; `ENOENT`
 ///   past the last pending row (iterate like grant-admin op 0).
 ///
 ///   op 2 `commit` — the consent gesture: apply pending ask `arg` into
@@ -2801,8 +2803,6 @@ fn audit_process_attribution(pid: usize, authority: u64) ?audit_journal.Attribut
     const actor = if (inst != 0) audit_journal.processPrincipal(inst) else audit_journal.uidPrincipal(pr.uid);
     return .{ .actor = actor, .owner = actor, .authority = authority };
 }
-
-const grant_self_widening_invariant: u56 = 4;
 
 /// Write the slot-89 row-write decision when the line is well-formed enough
 /// to carry the amendment's coarse verb. CAP_PROC_ADMIN is the compact
@@ -3003,7 +3003,7 @@ fn handle_grant_admin(args: Args, _: *exceptions.VectorFrame) u64 {
             if (uaccess.copy_in(grant_admin_scratch[0..len], args[2], len) != .ok) return error_result(.efault);
             const line = grant_admin_scratch[0..len];
             if (grant_row_names_caller(pid, grant.line_name(line))) {
-                write_grant_row_decision(pid, line, .denied, audit_envelope.authorityToken(.kernel_invariant, grant_self_widening_invariant));
+                write_grant_row_decision(pid, line, .denied, audit_journal.kernelInvariantAuthority(.grant_self_widening_prohibition));
                 return error_result(.eacces);
             }
             const result = grant.admin_set_line(line);

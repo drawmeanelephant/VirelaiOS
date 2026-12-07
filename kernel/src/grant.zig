@@ -1485,7 +1485,7 @@ pub fn write_connect_scope_denial(owner: u64) void {
     _ = audit_journal.writeOverwrite(.{
         .actor = actor,
         .owner = actor,
-        .authority = audit_journal.permissionWordAuthority(@intCast(@ctz(word_net))),
+        .authority = audit_journal.kernelInvariantAuthority(.grant_scope_constraint),
         .object_generation = 0,
         .charge_delta = 0,
         .plane = .denial,

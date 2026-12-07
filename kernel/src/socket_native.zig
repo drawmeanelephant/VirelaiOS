@@ -124,16 +124,6 @@ pub fn poll() void {
         if (d.len == 0 and !d.failed and now() >= d.deadline) d.timed_out = true;
     }
 }
-fn kernelInvariantAuthority(id: u56) u64 {
-    return audit_envelope.authorityToken(.kernel_invariant, id);
-}
-
-// Compact kernel-invariant ids local to this lane. audit_journal.zig is
-// owned by another active card, so socket_native names the facts through
-// the already-public envelope constructor instead of editing that file.
-const invariant_object_ownership: u56 = 2;
-const invariant_socket_wire_teardown: u56 = 3;
-
 fn processToken(owner: u64) ?u64 {
     if (owner == unowned or owner >= process.max_processes) return null;
     const pid: usize = @intCast(owner);
@@ -149,7 +139,7 @@ fn netAuthority() u64 {
 fn socketAttribution(owner: u64, verb: audit_journal.SocketTransitionVerb) ?audit_journal.Attribution {
     const actor = processToken(owner) orelse return null;
     const authority = switch (verb) {
-        .accept, .close => kernelInvariantAuthority(invariant_object_ownership),
+        .accept, .close => audit_journal.kernelInvariantAuthority(.object_ownership),
         else => netAuthority(),
     };
     return .{ .actor = actor, .owner = actor, .authority = authority };
@@ -167,12 +157,12 @@ fn auditSocket(owner: u64, handle: core.Handle, verb: audit_journal.SocketTransi
 /// Kernel-driven socket destruction: the dead process remains the object's
 /// owner for charging, but the actor is the kernel and the authority is the
 /// lifecycle/teardown invariant that actually caused the close.
-fn auditKernelClose(owner: u64, handle: core.Handle, invariant: u56) void {
+fn auditKernelClose(owner: u64, handle: core.Handle, invariant: audit_journal.KernelInvariant) void {
     const object_owner = processToken(owner) orelse return;
     writeSocket(.{
         .actor = audit_journal.kernelPrincipal(),
         .owner = object_owner,
-        .authority = kernelInvariantAuthority(invariant),
+        .authority = audit_journal.kernelInvariantAuthority(invariant),
     }, handle, .close, .allowed, .{ .kind = .objects, .delta = -1 });
 }
 
@@ -222,7 +212,7 @@ fn writeCloseAudit(snapshot: CloseAudit) void {
     }
 }
 
-fn writeKernelCloseAudit(snapshot: CloseAudit, invariant: u56) void {
+fn writeKernelCloseAudit(snapshot: CloseAudit, invariant: audit_journal.KernelInvariant) void {
     for (snapshot.handles[0..snapshot.len], snapshot.owners[0..snapshot.len]) |handle, owner| {
         auditKernelClose(owner, handle, invariant);
     }
@@ -239,7 +229,7 @@ fn writeDeniedClose(caller: u64, snapshot: CloseAudit) void {
     writeSocket(.{
         .actor = actor,
         .owner = object_owner,
-        .authority = kernelInvariantAuthority(invariant_object_ownership),
+        .authority = audit_journal.kernelInvariantAuthority(.object_ownership),
     }, snapshot.handles[0], .close, .denied, .{ .kind = .none, .delta = 0 });
 }
 
@@ -285,7 +275,7 @@ pub fn closeOwner(owner: u64) void {
         if (child.owner == owner) appendCloseAudit(&snapshot, owner, child.handle);
     };
     sockets.closeOwner(owner);
-    writeKernelCloseAudit(snapshot, 1);
+    writeKernelCloseAudit(snapshot, .process_lifecycle);
     if (dns) |d| if (d.owner == owner) {
         _ = udp.close_port(d.port);
         dns = null;
@@ -333,7 +323,7 @@ fn noteWireChildDestruction(before: [core.conn_limit]WireChild) void {
             child.handle.value != prior.handle.value
         else
             true;
-        if (gone) auditKernelClose(prior.owner, prior.handle, invariant_socket_wire_teardown);
+        if (gone) auditKernelClose(prior.owner, prior.handle, .socket_wire_teardown);
     }
 }
 
@@ -730,7 +720,7 @@ test "M222c (#4095): wire RST destruction is observed at the native RX boundary"
     try std.testing.expectEqual(audit_journal.kernelPrincipal(), record.actor);
     try std.testing.expectEqual(audit_journal.processPrincipal(instance), record.owner);
     try std.testing.expectEqual(audit_envelope.AuthorityKind.kernel_invariant, audit_envelope.authorityKind(record.authority).?);
-    try std.testing.expectEqual(@as(u56, invariant_socket_wire_teardown), audit_envelope.authorityId(record.authority));
+    try std.testing.expectEqual(@as(u56, @backingInt(audit_journal.KernelInvariant.socket_wire_teardown)), audit_envelope.authorityId(record.authority));
     try std.testing.expectEqual(handle.value >> core.slot_bits, record.object_generation);
     try std.testing.expectEqual(audit_envelope.ChargeKind.objects, record.charge_kind);
     try std.testing.expectEqual(@as(i64, -1), record.charge_delta);
@@ -753,7 +743,7 @@ test "M222c (#4095): denied close names object ownership and owner-death close n
     try std.testing.expectEqual(audit_envelope.Verb.close, denied.verb);
     try std.testing.expectEqual(audit_journal.processPrincipal(attacker_instance), denied.actor);
     try std.testing.expectEqual(audit_journal.processPrincipal(victim_instance), denied.owner);
-    try std.testing.expectEqual(@as(u56, invariant_object_ownership), audit_envelope.authorityId(denied.authority));
+    try std.testing.expectEqual(@as(u56, @backingInt(audit_journal.KernelInvariant.object_ownership)), audit_envelope.authorityId(denied.authority));
     try std.testing.expectEqual(audit_envelope.ChargeKind.none, denied.charge_kind);
     try std.testing.expectEqual(@as(i64, 0), denied.charge_delta);
     try std.testing.expectEqual(handle.value >> core.slot_bits, denied.object_generation);

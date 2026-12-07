@@ -28,6 +28,15 @@ pub const ReadResult = PlaneRing.ReadResult;
 pub const KernelInvariant = enum(u8) {
     process_lifecycle = 1,
     settings_commit = 2,
+    object_ownership = 3,
+    socket_wire_teardown = 4,
+    grant_self_widening_prohibition = 5,
+    image_measurement = 6,
+    grant_measurement_binding = 7,
+    system_owned_image = 8,
+    exec_ambient_floor = 9,
+    grant_row_match = 10,
+    grant_scope_constraint = 11,
 };
 
 pub fn kernelPrincipal() u64 {
