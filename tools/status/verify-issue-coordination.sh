@@ -85,6 +85,8 @@ is_generated() {
     case "$1" in
         docs/gate-fleet-inventory.md) return 0 ;;
         docs/component-registry.md) return 0 ;; # compiled from docs/registry/*.md (issue #3676)
+        site/components.md) return 0 ;; # generated registry region re-rendered by tools/render-component-site.py; the freshness check forces every registry-touching branch to rewrite it (issue #4152)
+        site/apps/index.md) return 0 ;; # wholly generated app-page index, same renderer (issue #4152)
         *) return 1 ;;
     esac
 }
