@@ -235,7 +235,8 @@ func consistentEOCD(raw []byte, at int) bool {
 		return false
 	}
 	cdSize, cdOff := u32(e[12:]), u32(e[16:])
-	if uint64(cdOff)+uint64(cdSize) != uint64(at) {
+	cdEnd := uint64(cdOff) + uint64(cdSize)
+	if cdEnd != uint64(at) && !zip64SpanAtEnd(raw, cdEnd, at) {
 		return false
 	}
 	n := int(u16(e[8:]))
@@ -250,24 +251,28 @@ func consistentEOCD(raw []byte, at int) bool {
 		h := raw[pos:]
 		pos += cenSize + int(u16(h[28:])) + int(u16(h[30:])) + int(u16(h[32:]))
 	}
-	return pos == at
+	return pos == int(cdEnd)
 }
 
 func zip64RecordAt(raw []byte, off uint64, limit int) bool {
-	if off+56 > uint64(limit) {
+	if off > uint64(limit) || uint64(limit)-off < 56 {
 		return false
 	}
 	h := raw[int(off):]
-	if u32(h) != 0x06064b50 || u64(h[4:]) < 44 {
+	if u32(h) != 0x06064b50 {
 		return false
 	}
-	return 12+u64(h[4:]) <= uint64(limit)-off
+	size := u64(h[4:])
+	if size < 44 {
+		return false
+	}
+	avail := uint64(limit) - off - 56
+	return size-44 <= avail
 }
 
 // zip64Shape recognizes complete minimum-size ZIP64 structures in their
 // structural positions independently of the classical central fields.
-func zip64Shape(raw []byte) bool {
-	limit := len(raw) - eocdSize
+func zip64ShapeAt(raw []byte, limit int) bool {
 	loc := limit - 20
 	if loc >= 0 && u32(raw[loc:]) == 0x07064b50 {
 		if zip64RecordAt(raw, u64(raw[loc+8:]), loc) {
@@ -278,6 +283,20 @@ func zip64Shape(raw []byte) bool {
 		return false
 	}
 	return zip64RecordAt(raw, uint64(limit-56), limit)
+}
+
+func zip64SpanAtEnd(raw []byte, start uint64, end int) bool {
+	if start > uint64(end) {
+		return false
+	}
+	span := uint64(end) - start
+	if span == 56 {
+		return zip64RecordAt(raw, start, end)
+	}
+	if span != 76 || end < 20 || u32(raw[end-20:]) != 0x07064b50 {
+		return false
+	}
+	return zip64RecordAt(raw, start, end-20) && u64(raw[end-12:]) == start
 }
 
 func parseCentral(raw []byte) (*Archive, string) {
@@ -292,15 +311,20 @@ func parseCentral(raw []byte) (*Archive, string) {
 		// A scan is only a shape check for the trailing-data/truncated
 		// vocabulary, never archive recovery. A complete earlier EOCD means
 		// trailing data; an incomplete final EOCD prefix means truncation.
+		incomplete := false
 		for i := len(raw) - 4; i >= 0; i-- {
 			if u32(raw[i:]) != 0x06054b50 {
 				continue
 			}
 			if i+eocdSize > len(raw) {
-				return nil, RefuseTruncated
+				incomplete = true
+				continue
 			}
 			if !consistentEOCD(raw, i) {
 				continue
+			}
+			if zip64ShapeAt(raw, i) {
+				return nil, RefuseZip64
 			}
 			end := i + eocdSize + int(u16(raw[i+20:]))
 			if end == len(raw) && u16(raw[i+20:]) != 0 {
@@ -308,12 +332,12 @@ func parseCentral(raw []byte) (*Archive, string) {
 			}
 			return nil, RefuseTrailingData
 		}
-		if truncatedPrefix(raw) {
+		if incomplete || truncatedPrefix(raw) {
 			return nil, RefuseTruncated
 		}
 		return nil, RefuseMalformed
 	}
-	if zip64Shape(raw) {
+	if zip64ShapeAt(raw, len(raw)-eocdSize) {
 		return nil, RefuseZip64
 	}
 	cdSize, cdOff := u32(eocd[12:]), u32(eocd[16:])

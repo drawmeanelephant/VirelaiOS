@@ -319,6 +319,47 @@ func TestTruncatedPrefixesNameTruncated(t *testing.T) {
 	}
 }
 
+func TestRound5StructuralProbes(t *testing.T) {
+	good := mustBuild(t, []Input{{Name: "A.TXT", Data: []byte("aye")}})
+	// Hostile locator offset arithmetic must not wrap into a panic.
+	loc := make([]byte, 20)
+	binary.LittleEndian.PutUint32(loc, 0x07064b50)
+	binary.LittleEndian.PutUint64(loc[8:], 0xffffffffffffffd8)
+	probe := append(make([]byte, 21), loc...)
+	probe = append(probe, good[len(good)-eocdSize:]...)
+	_, _ = Parse(probe)
+
+	huge := make([]byte, 56)
+	binary.LittleEndian.PutUint32(huge, 0x06064b50)
+	binary.LittleEndian.PutUint64(huge[4:], 0xffffffffffffffff)
+	hb := append([]byte(nil), good[:len(good)-eocdSize]...)
+	hb = append(append(hb, huge...), good[len(good)-eocdSize:]...)
+	if _, r := Parse(hb); r == RefuseZip64 {
+		t.Fatal("incomplete maximal-size ZIP64 record classified zip64")
+	}
+
+	trail := append(append([]byte(nil), good...), []byte("xxPK\x05\x06")...)
+	if _, r := Parse(trail); r != RefuseTrailingData {
+		t.Fatalf("incomplete trailing EOCD refusal %q", r)
+	}
+	comment := append([]byte(nil), good...)
+	binary.LittleEndian.PutUint16(comment[len(comment)-2:], 30)
+	comment = append(comment, []byte("abcdefghijklmnopqrstuvwxyzPK\x05\x06")...)
+	if _, r := Parse(comment); r != RefuseUnsupportedFeature {
+		t.Fatalf("comment ending in EOCD sig refusal %q", r)
+	}
+	z64 := makeZip64Layout(t)
+	if _, r := Parse(append(append([]byte(nil), z64...), 0)); r != RefuseZip64 {
+		t.Fatalf("zip64 trailing refusal %q", r)
+	}
+	zc := append([]byte(nil), z64...)
+	binary.LittleEndian.PutUint16(zc[len(zc)-2:], 1)
+	zc = append(zc, 'x')
+	if _, r := Parse(zc); r != RefuseZip64 {
+		t.Fatalf("zip64 comment refusal %q", r)
+	}
+}
+
 func TestArchiveCommentIsUnsupportedFeature(t *testing.T) {
 	blob := append([]byte(nil), mustBuild(t, []Input{{Name: "A.TXT", Data: []byte("aye")}})...)
 	binary.LittleEndian.PutUint16(blob[len(blob)-2:], 1)
