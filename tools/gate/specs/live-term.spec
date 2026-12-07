@@ -1,6 +1,7 @@
 # live-term.spec -- M45 card SH6 class-B gate (issue #1082, ADR 0020 A),
 # retargeted by M73d (#1628) onto GOTERM.ELF — the canonical terminal; the
-# Zig TERM.BIN front-end retires into M60's leftovers (docs/status.md row 60).
+# Zig TERM.BIN front-end retires into M60's leftovers (the verbose status
+# ledger is pinned in git history at ddd00578).
 #
 # GOTERM.ELF (EL0, tabapp client) opens a .user window, opens /dev/tty,
 # attaches the window front-end via sys_tty_attach(2, id), and runs the

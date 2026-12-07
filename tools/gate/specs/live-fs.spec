@@ -284,6 +284,10 @@ vf cat /disk/M134D.TXT
 exec M134D.ELF
 EOF
 
+vgate_file script-audit.txt <<'EOF'
+exec AUDITPROBE.ELF
+EOF
+
 vgate_file script-mounted.txt <<'EOF'
 vf ls /disk
 write /disk/M134D.TXT m134d storage acceptance
@@ -361,6 +365,264 @@ res = subprocess.run([
 if res.returncode != 0:
     print(f"zig build-exe failed: {res.stderr}", file=sys.stderr)
     sys.exit(1)
+
+# M222b (#4094): the durable-plane probe. It performs one ordinary VirtioFS
+# create, then rename/delete mutations and one APPLOG-lane create; the only
+# record ADR 0062 permits is the first create. GRANTS.TXT names both ELFs:
+# mode=enforce would otherwise remove the file word from M134D.ELF too.
+os.makedirs(os.path.join(share, "APPLOG"), exist_ok=True)
+probe_src = os.path.join(run_dir, "auditprobe.go")
+with open(probe_src, "w") as f:
+    f.write('''// M222b durable-plane live probe (#4094).
+package main
+
+import (
+    "encoding/binary"
+    "unsafe"
+
+    "virelai/vi"
+    "virelai/vsys"
+)
+
+// The Go SDK has no pinned-directory wrapper yet. The probe needs op 11
+// because that is the exclusive CREATE/MKNOD path whose reply proves the
+// created object; ordinary create-open may legitimately ride the unproved
+// legacy channel when both host channels are armed.
+//
+//go:linkname rawsvc6 virelai/vi.syscall6
+func rawsvc6(num uintptr, a0, a1, a2, a3, a4, a5 uintptr) int64
+
+func dec(v uint64) string { return vsys.Itoa64(int64(v)) }
+
+func fail(msg string) {
+    vsys.Println("auditprobe: FAIL " + msg)
+    vsys.Exit(1)
+}
+
+func drainPlane(plane vi.AuditPlane, watermark uint64) (vi.AuditBatch, []vi.AuditRecord, bool) {
+    var out vi.AuditBatch
+    var records []vi.AuditRecord
+    wm := watermark
+    for step := 0; step < 8; step++ {
+        b, rc, err := vi.AuditReadBatch(plane, wm)
+        if rc < 0 || err != nil {
+            return out, nil, false
+        }
+        records = append(records, b.Records...)
+        out = b
+        wm = b.Header.Watermark
+        if b.Header.Complete() {
+            return out, records, true
+        }
+        if b.Header.Count == 0 {
+            return out, nil, false
+        }
+    }
+    return out, nil, false
+}
+
+func objectU64(r vi.AuditRecord) uint64 {
+    return binary.LittleEndian.Uint64(r.ObjectKey[0:8])
+}
+
+func selfInstance() uint64 {
+    pid32, ok := vi.SelfPid()
+    if !ok {
+        fail("self pid unavailable")
+    }
+    _, records, ok := drainPlane(vi.AuditPlaneLifecycle, 0)
+    if !ok {
+        fail("lifecycle drain")
+    }
+    pid := uint64(pid32)
+    instance := uint64(0)
+    for _, r := range records {
+        if r.Plane == vi.AuditPlaneLifecycle && r.ObjectKind == vi.AuditObjectProcess &&
+            r.Verb == vi.AuditVerbCreate && r.ObjectKeyLen == 8 && objectU64(r) == pid &&
+            r.OwnerKind() == uint8(vi.AuditPrincipalProcess) {
+            instance = r.OwnerID()
+        }
+    }
+    if instance == 0 {
+        fail("own process instance missing")
+    }
+    return instance
+}
+
+func pinOpen(relative string) int64 {
+    root := "/host"
+    var relPtr uintptr
+    if len(relative) != 0 {
+        relPtr = uintptr(unsafe.Pointer(unsafe.StringData(relative)))
+    }
+    return rawsvc6(79, 7,
+        uintptr(unsafe.Pointer(unsafe.StringData(root))), uintptr(len(root)),
+        relPtr, uintptr(len(relative)), 0)
+}
+
+func pinCreate(dir int64, name string) int64 {
+    fd := rawsvc6(79, 11, uintptr(dir),
+        uintptr(unsafe.Pointer(unsafe.StringData(name))), uintptr(len(name)), 0, 0)
+    if fd < 0 {
+        return fd
+    }
+    vi.FileClose(uint32(fd))
+    return 0
+}
+
+func pinClose(dir int64) {
+    _ = rawsvc6(79, 9, uintptr(dir), 0, 0, 0, 0)
+}
+
+func hostIdentity(relative string) (uint64, uint64, bool) {
+    root := "/host"
+    var out [16]byte
+    rc := rawsvc6(79, 1,
+        uintptr(unsafe.Pointer(unsafe.StringData(root))), uintptr(len(root)),
+        uintptr(unsafe.Pointer(unsafe.StringData(relative))), uintptr(len(relative)),
+        uintptr(unsafe.Pointer(&out[0])))
+    if rc < 0 {
+        return 0, 0, false
+    }
+    return binary.LittleEndian.Uint64(out[0:8]), binary.LittleEndian.Uint64(out[8:16]), true
+}
+
+func actorFileCounts(records []vi.AuditRecord, instance uint64) ([]vi.AuditRecord, uint64) {
+    var creates []vi.AuditRecord
+    forbidden := uint64(0)
+    for _, r := range records {
+        if r.Plane != vi.AuditPlaneDurable || r.ActorKind() != uint8(vi.AuditPrincipalProcess) || r.ActorID() != instance {
+            continue
+        }
+        if r.ObjectKind == vi.AuditObjectFile && r.Verb == vi.AuditVerbCreate && r.Result == vi.AuditResultAllowed {
+            creates = append(creates, r)
+            continue
+        }
+        if r.ObjectKind == vi.AuditObjectFile && (r.Verb == vi.AuditVerbRename || r.Verb == vi.AuditVerbDestroy) {
+            forbidden++
+        }
+    }
+    return creates, forbidden
+}
+
+func main() {
+    instance := selfInstance()
+    before, _, ok := drainPlane(vi.AuditPlaneDurable, 0)
+    if !ok {
+        fail("durable drain before mutations")
+    }
+    watermark := before.Header.Watermark
+
+    normal := "/host/M222B-AUDIT-A.TMP"
+    renamed := "/host/M222B-AUDIT-R.TMP"
+    excluded := "/host/APPLOG/AUDITPROBE.LOG"
+    _ = vi.FileDelete(normal)
+    _ = vi.FileDelete(renamed)
+    _ = vi.FileDelete(excluded)
+
+    hostPin := pinOpen("")
+    if hostPin < 0 {
+        fail("host pin rc=" + vsys.Itoa64(hostPin))
+    }
+    if rc := pinCreate(hostPin, "M222B-AUDIT-A.TMP"); rc < 0 {
+        pinClose(hostPin)
+        fail("normal pin-create rc=" + vsys.Itoa64(rc))
+    }
+    ordinaryFS, ordinaryInode, ok := hostIdentity("M222B-AUDIT-A.TMP")
+    pinClose(hostPin)
+    if !ok {
+        fail("ordinary identity lookup")
+    }
+
+    createBatch, createRecords, ok := drainPlane(vi.AuditPlaneDurable, watermark)
+    if !ok {
+        fail("durable drain after ordinary create")
+    }
+    watermark = createBatch.Header.Watermark
+    creates, forbidden := actorFileCounts(createRecords, instance)
+    if len(creates) != 1 {
+        fail("ordinary create records=" + dec(uint64(len(creates))))
+    }
+    if forbidden != 0 {
+        fail("ordinary-stage rename/delete records=" + dec(forbidden))
+    }
+    found := creates[0]
+    if found.ObjectKeyLen != 16 {
+        fail("file key len=" + dec(uint64(found.ObjectKeyLen)))
+    }
+    filesystem := binary.LittleEndian.Uint64(found.ObjectKey[0:8])
+    inode := binary.LittleEndian.Uint64(found.ObjectKey[8:16])
+    if filesystem == 0 || inode == 0 || found.ObjectGeneration == 0 {
+        fail("zero file identity")
+    }
+    if filesystem != ordinaryFS || inode != ordinaryInode {
+        fail("ordinary object mismatch")
+    }
+    if found.OwnerKind() != uint8(vi.AuditPrincipalUID) || found.OwnerID() != 1000 {
+        fail("owner is not uid_user")
+    }
+    if found.AuthorityKind() != uint8(vi.AuditAuthorityPermissionWord) || found.AuthorityID() != 0 {
+        fail("authority is not file word")
+    }
+    if found.ChargeKind != vi.AuditChargeObjects || found.ChargeDelta != 1 {
+        fail("create charge")
+    }
+
+    if rc := vi.FileRename(normal, renamed); rc < 0 {
+        fail("rename rc=" + vsys.Itoa64(rc))
+    }
+    if rc := vi.FileDelete(renamed); rc < 0 {
+        fail("delete rc=" + vsys.Itoa64(rc))
+    }
+    mutationBatch, mutationRecords, ok := drainPlane(vi.AuditPlaneDurable, watermark)
+    if !ok {
+        fail("durable drain after rename/delete")
+    }
+    watermark = mutationBatch.Header.Watermark
+    creates, forbidden = actorFileCounts(mutationRecords, instance)
+    if len(creates) != 0 || forbidden != 0 {
+        fail("rename/delete durable records creates=" + dec(uint64(len(creates))) + " forbidden=" + dec(forbidden))
+    }
+
+    appPin := pinOpen("APPLOG")
+    if appPin < 0 {
+        fail("APPLOG pin rc=" + vsys.Itoa64(appPin))
+    }
+    if rc := pinCreate(appPin, "AUDITPROBE.LOG"); rc < 0 {
+        pinClose(appPin)
+        fail("excluded pin-create rc=" + vsys.Itoa64(rc))
+    }
+    pinClose(appPin)
+    _ = vi.FileDelete(excluded)
+    _, excludedRecords, ok := drainPlane(vi.AuditPlaneDurable, watermark)
+    if !ok {
+        fail("durable drain after excluded create")
+    }
+    creates, forbidden = actorFileCounts(excludedRecords, instance)
+    if len(creates) != 0 || forbidden != 0 {
+        fail("excluded durable records creates=" + dec(uint64(len(creates))) + " forbidden=" + dec(forbidden))
+    }
+
+    vsys.Println("auditprobe: PASS gen=" + dec(found.ObjectGeneration) +
+        " fs=" + dec(filesystem) + " inode=" + dec(inode))
+    vsys.Exit(0)
+}
+
+''')
+env = dict(os.environ, TMPDIR=os.path.join(run_dir, "audit-go-build"), GO_BUILD_OUT=os.path.join(run_dir, "audit-go-build"), GO_LDFLAGS_VALUE="-s -w")
+os.makedirs(env["TMPDIR"], exist_ok=True)
+res = subprocess.run(["bash", "tools/go/build-go.sh", probe_src], env={**env, "GO_BUILD_NAME": "AUDITPROBE"}, capture_output=True, text=True)
+if res.returncode != 0:
+    print(res.stdout)
+    print(res.stderr, file=sys.stderr)
+    sys.exit(1)
+import shutil
+shutil.copyfile(os.path.join(run_dir, "audit-go-build", "AUDITPROBE.ELF"), os.path.join(share, "AUDITPROBE.ELF"))
+with open(os.path.join(share, "GRANTS.TXT"), "w") as f:
+    f.write("#v1 mode=enforce\n")
+    f.write("M134D.ELF\t*\tfile,memory,process,debug\n")
+    f.write("AUDITPROBE.ELF\t*\tfile,memory,process,debug,audit\n")
+print("auditprobe staged")
 PY
 
 # --- leg absent: no --data-disk — mount rows enumerated, /disk not_mounted --
@@ -422,6 +684,14 @@ if int(f.group(1)) < 7:
 print("m134d virtiofs free host=%d within 64 MiB of statvfs %d; facts alloc=%d birth absent"
       % (guest, host, int(f.group(1))))
 PY
+
+# --- leg audit: M222b durable-plane create evidence -------------------------
+# A separate run is the floodprobe shape: the script's graded end is the
+# probe's own PASS marker, never a race with the unrelated M134D process.
+vgate_run audit -- --virtio-fs '$RUN_DIR/share' --script '$RUN_DIR/script-audit.txt' --script-expect 'auditprobe: PASS gen=' --timeout 60
+vgate_assert audit serial-contains 'exec: loaded AUDITPROBE.ELF'
+vgate_assert audit serial-contains 'auditprobe: PASS gen='
+vgate_assert audit serial-absent '[EXC] parking:'
 
 # --- leg mounted: /disk opted in — journaled write, read-back, FLUSH -------
 vgate_run mounted -- --data-disk '$RUN_DIR/vlfs.img' --script '$RUN_DIR/script-mounted.txt' --script-expect 'm134d-done' --timeout 90

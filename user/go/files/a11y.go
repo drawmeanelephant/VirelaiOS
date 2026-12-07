@@ -48,6 +48,9 @@ func (m *model) outline() []appkit.Node {
 	case modeRename:
 		nodes = append(nodes, a11yNode(1, appkit.RoleTextField, "rename",
 			a11yFocus(modal)))
+	case modeZipDest:
+		nodes = append(nodes, a11yNode(1, appkit.RoleTextField, "zip extraction destination",
+			a11yFocus(modal)))
 	case modeConfirmDelete:
 		nodes = append(nodes, a11yNode(1, appkit.RoleButton, "confirm delete",
 			a11yFocus(modal)))

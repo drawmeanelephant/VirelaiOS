@@ -12,4 +12,4 @@ order: 40
 
 | name | kind | binary | version | owning spec / contract | state |
 |------|------|--------|---------|------------------------|-------|
-| Files | app | GOFILES.ELF | appver 1, ver 1.0.0 | tools/gate/specs/go-fileman.spec | shipped |
+| Files | app | GOFILES.ELF | appver 1, ver 1.2.0 | tools/gate/specs/go-fileman.spec | shipped |
