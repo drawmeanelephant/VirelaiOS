@@ -730,6 +730,20 @@ func (c *Conn) Close() error {
 	return nil
 }
 
+// CloseHandle releases a generation-tagged table handle directly (op 4).
+// The kernel still enforces ownership: another process's live socket is
+// EACCES. This is the explicit handle ABI's close primitive; Conn.Close
+// remains the graceful stream path for owned connections.
+func CloseHandle(handle uint64) error {
+	if handle == 0 {
+		return errno(ErrEINVAL)
+	}
+	if rc := sock(SockOpClose, uintptr(handle), 0, 0); rc < 0 {
+		return errno(-rc)
+	}
+	return nil
+}
+
 // finRelease queues FIN on h when graceful (bounded while the TX slot
 // stays busy or the conn has nothing established to close) and frees the
 // handle. Release is unconditional: a FIN that could not queue still

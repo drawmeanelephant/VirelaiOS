@@ -37,10 +37,11 @@ type sheetState struct {
 	fmts [NumCols]colFmt
 }
 
-// encodeState serializes the sheet + view. The seat's 64KiB bound is the
-// ceiling: a sheet that would not fit refuses whole (SaveState answers
-// "no state") rather than truncating a cell mid-raw.
-func (a *app) encodeState() []byte {
+// encodeStateLimit serializes the sheet + view under limit bytes. nil is
+// the whole-payload refusal: a sheet that cannot fit is never truncated
+// into a half-written cell. A raw longer than the envelope's u16 length
+// field is unrepresentable and refuses the same way.
+func (a *app) encodeStateLimit(limit int) []byte {
 	refs := a.sheet.sortedRefs()
 	out := make([]byte, 0, 64+len(refs)*8)
 	out = append(out, stateFmtVer, byte(a.table.Col), byte(a.table.Row))
@@ -49,7 +50,7 @@ func (a *app) encodeState() []byte {
 	out = putU16(out, uint16(len(refs)))
 	for _, r := range refs {
 		raw := a.sheet.raw(r)
-		if len(out)+4+len(raw) > vi.AppStateMax {
+		if len(raw) > 0xffff || len(out)+4+len(raw) > limit {
 			return nil
 		}
 		out = append(out, byte(r.col), byte(r.row))
@@ -63,7 +64,7 @@ func (a *app) encodeState() []byte {
 			n++
 		}
 	}
-	if len(out)+1+2*n > vi.AppStateMax {
+	if len(out)+1+2*n > limit {
 		return nil
 	}
 	out = append(out, byte(n))
@@ -75,62 +76,93 @@ func (a *app) encodeState() []byte {
 	return out
 }
 
-// decodeState refuses stale/short/trailing/duplicate or out-of-bounds
-// state wholesale — a corrupt blob never half-loads a sheet. v1 blobs
-// end after the cell runs; v2 adds the format trailer.
-func decodeState(b []byte) (*sheetState, bool) {
-	if len(b) < 9 || (b[0] != stateVer1 && b[0] != stateFmtVer) {
-		return nil, false
+// encodeState serializes the sheet + view. The seat's 64KiB bound is the
+// ceiling: a sheet that would not fit refuses whole (SaveState answers
+// "no state") rather than truncating a cell mid-raw.
+func (a *app) encodeState() []byte {
+	return a.encodeStateLimit(vi.AppStateMax)
+}
+
+// decodeStateDetail is the total envelope decoder with ADR 0063's refusal
+// vocabulary. ok is the empty string; otherwise the state is refused
+// wholesale — a corrupt blob never half-loads a sheet. v1 blobs end after
+// the cell runs; v2 adds the format trailer.
+func decodeStateDetail(b []byte) (st *sheetState, refusal string) {
+	if len(b) < 9 {
+		return nil, "truncated"
+	}
+	switch {
+	case b[0] == 0:
+		return nil, "malformed"
+	case b[0] != stateVer1 && b[0] != stateFmtVer:
+		return nil, "unsupported_version"
 	}
 	ver := b[0]
-	st := &sheetState{
+	st = &sheetState{
 		raws: map[cellRef]string{},
 		cur:  refAt(int(b[1]), int(b[2])),
 		top:  int(getU16(b[3:])),
 		sx:   int(getU16(b[5:])),
 	}
 	n := int(getU16(b[7:]))
+	if n > MaxCells {
+		return nil, "malformed"
+	}
 	o := 9
 	for i := 0; i < n; i++ {
 		if len(b)-o < 4 {
-			return nil, false
+			return nil, "truncated"
 		}
 		r := refAt(int(b[o]), int(b[o+1]))
 		ln := int(getU16(b[o+2:]))
 		o += 4
-		if !r.inBounds() || ln == 0 || len(b)-o < ln {
-			return nil, false
+		if !r.inBounds() || ln == 0 {
+			return nil, "malformed"
+		}
+		if len(b)-o < ln {
+			return nil, "truncated"
 		}
 		if _, dup := st.raws[r]; dup {
-			return nil, false
+			return nil, "malformed"
 		}
 		st.raws[r] = string(b[o : o+ln])
 		o += ln
 	}
 	if ver == stateFmtVer {
 		if len(b)-o < 1 {
-			return nil, false
+			return nil, "truncated"
 		}
 		nf := int(b[o])
 		o++
 		var seen [NumCols]bool
 		for i := 0; i < nf; i++ {
 			if len(b)-o < 2 {
-				return nil, false
+				return nil, "truncated"
 			}
 			c, f := int(b[o]), colFmt(b[o+1])
 			o += 2
 			if c >= NumCols || f > fmtPct || seen[c] {
-				return nil, false
+				return nil, "malformed"
 			}
 			seen[c] = true
 			st.fmts[c] = f
 		}
 	}
-	if o != len(b) || len(st.raws) > MaxCells || !st.cur.inBounds() {
-		return nil, false
+	if o != len(b) {
+		return nil, "trailing_data"
 	}
-	return st, true
+	if len(st.raws) > MaxCells || !st.cur.inBounds() {
+		return nil, "malformed"
+	}
+	return st, ""
+}
+
+// decodeState refuses stale/short/trailing/duplicate or out-of-bounds
+// state wholesale — a corrupt blob never half-loads a sheet. v1 blobs
+// end after the cell runs; v2 adds the format trailer.
+func decodeState(b []byte) (*sheetState, bool) {
+	st, refusal := decodeStateDetail(b)
+	return st, refusal == ""
 }
 
 // noteState is Config.RestoreState: it decodes into a pending slot inside
@@ -143,6 +175,28 @@ func (a *app) noteState(b []byte) {
 		return
 	}
 	a.pend = st
+}
+
+// sheetFromState builds the sheet half of a decoded envelope and evaluates
+// it once. The decoder has already validated every coordinate and count.
+func sheetFromState(st *sheetState) *Sheet {
+	ns := newSheet()
+	for r, raw := range st.raws {
+		ns.setQuietExact(r, raw)
+	}
+	ns.cfmt = st.fmts
+	ns.recalc()
+	return ns
+}
+
+// applyStateView restores the envelope's cursor and scroll, clamped to the
+// live table geometry.
+func (a *app) applyStateView(st *sheetState) {
+	a.ctl.FocusCell(st.cur.row, st.cur.col)
+	a.table.ScrollTop = st.top
+	a.table.ScrollTop = a.table.ClampTop()
+	a.table.ScrollX = st.sx
+	a.table.ScrollX = a.table.ClampX()
 }
 
 // applyRestored applies a pending blob — raw cells via the quiet fill path,
@@ -158,21 +212,19 @@ func (a *app) applyRestored() {
 	}
 	st := a.pend
 	a.pend = nil
-	for r, raw := range st.raws {
-		a.sheet.setQuiet(r, raw)
-	}
-	a.sheet.cfmt = st.fmts
-	a.sheet.recalc()
-	a.ctl.FocusCell(st.cur.row, st.cur.col)
-	a.table.ScrollTop = st.top
-	a.table.ScrollTop = a.table.ClampTop()
-	a.table.ScrollX = st.sx
-	a.table.ScrollX = a.table.ClampX()
+	a.sheet = sheetFromState(st)
+	a.applyStateView(st)
 	vi.ConsoleLine(markerState + "restored cells=" +
 		vi.Itoa64(int64(a.sheet.filled())) + " sel=" + a.sel().String() +
 		" top=" + vi.Itoa64(int64(a.table.ScrollTop)) +
 		" sx=" + vi.Itoa64(int64(a.table.ScrollX)) +
 		" fmts=" + vi.Itoa64(int64(a.sheet.fmtCount())))
+	// The state envelope carries no workbook path or dirty bit. A nonempty
+	// restored sheet is therefore honestly unsaved-in-memory state; a blank
+	// sheet stays clean.
+	if a.sheet.filled() != 0 || a.sheet.fmtCount() != 0 {
+		a.setDirty(true)
+	}
 	a.syncBar()
 }
 

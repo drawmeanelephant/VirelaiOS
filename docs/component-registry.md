@@ -79,7 +79,7 @@ All of them additionally answer to the schema-v2 manifest grammar
 | 64-bit Calc | app | GOCALC.ELF | appver 1, ver 1.1.0 | tools/gate/specs/go-calc.spec | shipped |
 | Text Editor | app | NOTE.ELF | appver 1, ver 1.1.0 | tools/gate/specs/go-note.spec | shipped |
 | Code Editor | app | GOEDIT.ELF | appver 1, ver 1.1.0 | tools/gate/specs/go-edit.spec | shipped |
-| Files | app | GOFILES.ELF | appver 1, ver 1.0.0 | tools/gate/specs/go-fileman.spec | shipped |
+| Files | app | GOFILES.ELF | appver 1, ver 1.2.0 | tools/gate/specs/go-fileman.spec | shipped |
 | Terminal | app | GOTERM.ELF | appver 2, ver 1.0.0 | tools/gate/specs/go-term.spec | shipped |
 | Web | app | WEB.ELF | appver 1, ver 1.0.0 | tools/gate/specs/live-web.spec | shipped |
 | Pulse | app | PULSE.ELF | ver 1.0.0 | tools/gate/specs/go-top.spec | shipped |
@@ -97,7 +97,7 @@ All of them additionally answer to the schema-v2 manifest grammar
 | Recorder | app | GOREC.ELF | ver 1.0.0 | tools/gate/specs/live-sound-record.spec | shipped |
 | Snapshots | app | GOSNAP.ELF | appver 1, ver 1.0.0 | tools/gate/specs/go-snap.spec | shipped |
 | Assistant | app | GOASSIST.ELF | appver 2, ver 1.0.0 | tools/gate/specs/go-assist.spec | shipped |
-| Sheet | app | GOSHEET.ELF | appver 2, ver 1.0.0 | tools/gate/specs/go-sheet.spec | shipped |
+| Sheet | app | GOSHEET.ELF | appver 2, ver 1.1.0 | tools/gate/specs/go-sheet.spec | shipped |
 | Reader | app | GOREADER.ELF | appver 2, ver 1.1.0 | tools/gate/specs/go-reader.spec | shipped |
 | Clock | app | GOCLOCK.ELF | appver 2, ver 1.2.0 | tools/gate/specs/go-clock.spec | shipped |
 | Mines | app | GOMINE.ELF | appver 2, ver 1.0.0 | tools/gate/specs/go-games.spec | shipped |

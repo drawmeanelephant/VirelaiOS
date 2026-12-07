@@ -85,6 +85,9 @@ func (a *app) commitUndo(before []cellDiff, fbefore []fmtDiff) {
 		}
 	}
 	a.ring.push(undoStep{cells: cells, fmts: fmts})
+	if len(cells) != 0 || len(fmts) != 0 {
+		a.setDirty(true)
+	}
 }
 
 // undo pops the newest step and replays it: empty raws first (a capped
@@ -100,18 +103,19 @@ func (a *app) undo() bool {
 	}
 	for _, d := range step.cells {
 		if d.raw == "" {
-			a.sheet.setQuiet(d.r, "")
+			a.sheet.setQuietExact(d.r, "")
 		}
 	}
 	for _, d := range step.cells {
 		if d.raw != "" {
-			a.sheet.setQuiet(d.r, d.raw)
+			a.sheet.setQuietExact(d.r, d.raw)
 		}
 	}
 	for _, d := range step.fmts {
 		a.sheet.cfmt[d.col] = d.fmt
 	}
 	changed := a.sheet.recalc()
+	a.setDirty(true)
 	vi.ConsoleLine(markerUndo + "cells=" + itoaDec(len(step.cells)) +
 		" fmts=" + itoaDec(len(step.fmts)))
 	// The reverted cells announce like a batch edit (clear/set lines,

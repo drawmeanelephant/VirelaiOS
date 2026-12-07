@@ -3,7 +3,7 @@
 // column formats. Layout inside the window's canvas:
 //
 //	+----------------------------------------------------------+
-//	| Edit  Format                  the M137b menu bar         |  y 20..44
+//	| Edit  Format  File            the M137b menu bar         |  y 20..44
 //	| [A1]  [edit line — the focused cell's raw text]          |  y 48..72
 //	| +------------------------------------------------------+ |
 //	| | A  B  C ...        header (col letters)              | |
@@ -25,11 +25,15 @@
 // cell) as RFC 4180 CSV of the displayed values onto the text/csv
 // clipboard lane — a body over the kernel's 512-byte bound refuses with
 // `clip-too-large`; ctrl-v pastes clipboard text through the same codec,
-// filling cells from the cursor; ctrl-o / ctrl-s raise the shared
-// FilePicker for CSV import/export (export writes the used box's display
-// values, never the raw formulas).
+// filling cells from the cursor. M224b makes the document chords native:
+// ctrl-o opens a workbook (or text/CSV through the same dispatch) and
+// ctrl-s saves the ADR 0063 workbook. CSV is explicit projection only:
+// ctrl-i imports it and ctrl-e exports the used box's display values,
+// never the raw formulas.
 //
-// The M152a surface: Edit ▸ Fill down/right/series fills the selection
+// The M152a surface kept its original Edit/Format positions when M224b
+// added File after them: additive document UI must not move the existing
+// menu muscle memory. Edit ▸ Fill down/right/series fills the selection
 // (numbers continue as a series, anything else copies; formulas shift
 // their relative references); Format ▸ General/Integer/Fixed 2/Percent
 // sets the display format of every column the selection spans — display
@@ -49,6 +53,8 @@
 package main
 
 import (
+	"strings"
+
 	"virelai/appkit"
 	"virelai/draw"
 	"virelai/tabapp"
@@ -83,6 +89,8 @@ const (
 	// HID usage IDs for the ctrl chords (letters' usages are sequential).
 	usageA = 0x04
 	usageC = 0x06
+	usageE = 0x08
+	usageI = 0x0c
 	usageM = 0x10
 	usageO = 0x12
 	usageS = 0x16
@@ -112,6 +120,9 @@ const (
 	markerPick    = "gosheet: pick "
 	markerImport  = "gosheet: import "
 	markerExport  = "gosheet: export "
+	markerBook    = "gosheet: workbook "
+	markerDirty   = "gosheet: dirty"
+	markerClean   = "gosheet: clean"
 	markerState   = "gosheet: state "
 	markerFill    = "gosheet: fill "
 	markerFmt     = "gosheet: fmt "
@@ -127,16 +138,34 @@ var argvHeadroom [0x1000]byte
 // clipBuf is the paste staging buffer at the kernel's clipboard bound.
 var clipBuf [vsys.ClipKernelMax]byte
 
+type pickPurpose uint8
+
+const (
+	pickNone pickPurpose = iota
+	pickOpenBook
+	pickSaveBook
+	pickImportCSV
+	pickExportCSV
+)
+
 type app struct {
-	ta        *tabapp.TabApp
-	sheet     *Sheet
-	field     appkit.TextField
-	table     *widgets.Table
-	ctl       *appkit.TableController
-	bar       appkit.MenuBar
-	pick      appkit.FilePicker
-	editing   bool
-	lastCycle string
+	ta          *tabapp.TabApp
+	sheet       *Sheet
+	field       appkit.TextField
+	table       *widgets.Table
+	ctl         *appkit.TableController
+	bar         appkit.MenuBar
+	pick        appkit.FilePicker
+	pickWhy     pickPurpose
+	dlg         appkit.Dialog
+	dialogAsk   string
+	pendOpen    pickPurpose
+	pendSave    string
+	docPath     string
+	dirty       bool
+	unsavedSent bool
+	editing     bool
+	lastCycle   string
 	// ring is the M152a undo history: 32 steps of pre-gesture diffs.
 	ring undoRing
 	// mark+markOn is the M142b selection: when latched, the marked range is
@@ -155,6 +184,32 @@ func loadGuestTheme() {
 		return
 	}
 	_ = theme.ApplySettings(b)
+}
+
+// sheetMenus is the menu model in one testable place. File uses l rather
+// than f because Format already owns Alt+F and the menu kit's mnemonic match
+// is first-hit; distinct title mnemonics keep every menu directly reachable.
+func sheetMenus(a *app) []appkit.Menu {
+	return []appkit.Menu{
+		{Title: "&Edit", Items: []appkit.MenuItem{
+			{Label: "Fill &down", Action: func() bool { a.fill(fillDown); return true }},
+			{Label: "Fill &right", Action: func() bool { a.fill(fillRight); return true }},
+			{Label: "Fill &series", Action: func() bool { a.fill(fillSeries); return true }},
+		}},
+		{Title: "&Format", Items: []appkit.MenuItem{
+			{Label: "&General", Action: func() bool { a.formatCols(fmtGeneral); return true }},
+			{Label: "&Integer", Action: func() bool { a.formatCols(fmtInt); return true }},
+			{Label: "&Fixed 2", Action: func() bool { a.formatCols(fmtFixed2); return true }},
+			{Label: "&Percent", Action: func() bool { a.formatCols(fmtPct); return true }},
+		}},
+		{Title: "Fi&le", Items: []appkit.MenuItem{
+			{Label: "&Open workbook", Action: func() bool { a.startOpen(pickOpenBook); return true }},
+			{Label: "&Save workbook", Action: func() bool { a.startSave(false); return true }},
+			{Label: "Save &as", Action: func() bool { a.startSave(true); return true }},
+			{Label: "&Import CSV", Action: func() bool { a.startOpen(pickImportCSV); return true }},
+			{Label: "&Export CSV", Action: func() bool { a.openPick(appkit.PickSave, pickExportCSV); return true }},
+		}},
+	}
 }
 
 func main() {
@@ -208,26 +263,14 @@ func main() {
 	// M152a: the menu bar. Every item's Action mutates through the same
 	// paths the chords use, so the undo ring sees menu gestures as one
 	// step each; the bar's rect is laid out per frame in draw().
-	a.bar.Menus = []appkit.Menu{
-		{Title: "&Edit", Items: []appkit.MenuItem{
-			{Label: "Fill &down", Action: func() bool { a.fill(fillDown); return true }},
-			{Label: "Fill &right", Action: func() bool { a.fill(fillRight); return true }},
-			{Label: "Fill &series", Action: func() bool { a.fill(fillSeries); return true }},
-		}},
-		{Title: "&Format", Items: []appkit.MenuItem{
-			{Label: "&General", Action: func() bool { a.formatCols(fmtGeneral); return true }},
-			{Label: "&Integer", Action: func() bool { a.formatCols(fmtInt); return true }},
-			{Label: "&Fixed 2", Action: func() bool { a.formatCols(fmtFixed2); return true }},
-			{Label: "&Percent", Action: func() bool { a.formatCols(fmtPct); return true }},
-		}},
-	}
+	a.bar.Menus = sheetMenus(a)
 
 	a.applyRestored()
 	// A restored blob wins the session's argv — the re-exec runs the bare
 	// bin, so the file lives only in the blob (the gopaint contract).
 	if a.pend == nil && !a.pendBad {
 		if args := vi.Args(); len(args) > 1 {
-			a.importPath(args[1])
+			a.openDocument(args[1])
 		}
 	}
 
@@ -475,9 +518,34 @@ func (a *app) formatCols(f colFmt) {
 	vi.ConsoleLine(line)
 }
 
-// openPick raises the shared FilePicker for CSV open/save.
-func (a *app) openPick(kind appkit.PickerKind) {
-	a.pick = appkit.NewFilePicker(kind, "/host")
+// baseName and dirName are the picker convenience forms over a share path.
+func baseName(path string) string {
+	if i := strings.LastIndexByte(path, '/'); i >= 0 {
+		return path[i+1:]
+	}
+	return path
+}
+
+func dirName(path string) string {
+	if i := strings.LastIndexByte(path, '/'); i > 0 {
+		return path[:i]
+	}
+	return "/host"
+}
+
+// openPick raises the shared FilePicker for one document purpose. Workbook
+// save-as starts beside the current document and pretypes its name; CSV
+// projection picks keep the share-root default.
+func (a *app) openPick(kind appkit.PickerKind, why pickPurpose) {
+	dir := "/host"
+	if why == pickSaveBook && a.docPath != "" {
+		dir = dirName(a.docPath)
+	}
+	a.pick = appkit.NewFilePicker(kind, dir)
+	if kind == appkit.PickSave && why == pickSaveBook {
+		a.pick.Input = baseName(a.docPath)
+	}
+	a.pickWhy = why
 	if kind == appkit.PickOpen {
 		vi.ConsoleLine(markerPick + "open")
 	} else {
@@ -485,20 +553,101 @@ func (a *app) openPick(kind appkit.PickerKind) {
 	}
 }
 
+// startOpen guards every sheet-replacing open behind the dirty document's
+// discard confirm. Yes continues into the picker; No leaves the sheet and
+// its undo ring untouched.
+func (a *app) startOpen(why pickPurpose) {
+	if a.dirty {
+		a.dlg = appkit.NewConfirm("Unsaved workbook", "Open a file and discard the unsaved sheet?")
+		a.dialogAsk = "open"
+		a.pendOpen = why
+		return
+	}
+	a.openPick(appkit.PickOpen, why)
+}
+
+// startSave is ctrl-s / File ▸ Save workbook: an associated workbook saves
+// in place; an untitled one (or Save as) chooses a path through the picker.
+func (a *app) startSave(forcePicker bool) {
+	if !forcePicker && a.docPath != "" {
+		a.saveWorkbook(a.docPath)
+		return
+	}
+	a.openPick(appkit.PickSave, pickSaveBook)
+}
+
+// savePicked answers a save-as path. Replacing a different existing file is
+// an explicit user conflict decision; saving the document's own path is the
+// ordinary publish-in-place case.
+func (a *app) savePicked(path string) {
+	if path != a.docPath && wbExists(path) {
+		a.pendSave = path
+		a.dlg = appkit.NewConfirm("Replace file", "Replace the existing file?")
+		a.dialogAsk = "overwrite"
+		vi.ConsoleLine(markerBook + "save conflict " + path)
+		return
+	}
+	a.saveWorkbook(path)
+}
+
+// openDocument is the dispatch shared by argv and the native open picker:
+// workbook bytes/name decode as ADR 0063; anything else keeps the legacy
+// text/CSV import meaning.
+func (a *app) openDocument(path string) bool {
+	if workbookSniffed(path) {
+		return a.openWorkbookPath(path)
+	}
+	return a.importPath(path)
+}
+
 // pickDone consumes the picker's Result once it closes.
 func (a *app) pickDone() {
-	res, kind := a.pick.Result, a.pick.Kind
+	res, why := a.pick.Result, a.pickWhy
+	a.pickWhy = pickNone
 	if res == "cancel" {
 		vi.ConsoleLine(markerPick + "cancel")
 		return
 	}
-	if kind == appkit.PickSave {
+	if a.pick.Kind == appkit.PickSave {
 		vi.ConsoleLine(markerPick + "save " + res)
-		a.exportPath(res)
+		if why == pickExportCSV {
+			a.exportPath(res)
+		} else {
+			a.savePicked(res)
+		}
 		return
 	}
 	vi.ConsoleLine(markerPick + "open " + res)
-	a.importPath(res)
+	if why == pickImportCSV {
+		a.importPath(res)
+	} else {
+		a.openDocument(res)
+	}
+}
+
+// dialogDone consumes the app-owned confirms. The dirty-open confirm never
+// destroys bytes itself; it only admits the picker. The overwrite confirm
+// is the save-as conflict decision ADR 0063's card split names.
+func (a *app) dialogDone() {
+	ask, result := a.dialogAsk, a.dlg.Result
+	a.dialogAsk = ""
+	if result != "Yes" {
+		if ask == "overwrite" {
+			vi.ConsoleLine(markerBook + "save refused target_exists")
+		}
+		a.pendSave = ""
+		a.pendOpen = pickNone
+		return
+	}
+	switch ask {
+	case "open":
+		a.openPick(appkit.PickOpen, a.pendOpen)
+		a.pendOpen = pickNone
+	case "overwrite":
+		path := a.pendSave
+		a.pendSave = ""
+		a.saveWorkbook(path)
+	}
 }
 
 // importPath replaces the sheet with a parsed CSV body. The whole file is
@@ -578,6 +727,7 @@ func (a *app) exportPath(path string) bool {
 // draw repaints the whole frame; the table only ever paints its visible
 // window, so a full repaint is the cheap honest path.
 func (a *app) draw() {
+	a.syncUnsaved()
 	w, h := int(a.ta.W), int(a.ta.H)
 	c := a.ta.Canvas()
 	th := theme.Current
@@ -597,6 +747,9 @@ func (a *app) draw() {
 	if a.pick.Open {
 		a.pick.Draw(c)
 	}
+	if a.dlg.Open {
+		a.dlg.Draw(c)
+	}
 }
 
 func (a *app) status() string {
@@ -613,7 +766,37 @@ func (a *app) status() string {
 	if a.editing {
 		s += "  [edit]"
 	}
+	if a.dirty {
+		s += "  unsaved"
+	}
 	return s
+}
+
+// setDirty is the document's one dirty-state transition point. The marker
+// and the window unsaved bit both mirror the same bit, never independent
+// approximations of it.
+func (a *app) setDirty(on bool) {
+	if a.dirty == on {
+		return
+	}
+	a.dirty = on
+	if on {
+		vi.ConsoleLine(markerDirty)
+	} else {
+		vi.ConsoleLine(markerClean)
+	}
+	a.syncUnsaved()
+}
+
+// syncUnsaved pushes dirty to the kernel's per-window unsaved bit — the
+// rail dot and close-time Reopen path read that bit. The latch keeps the
+// syscall off quiet redraws.
+func (a *app) syncUnsaved() {
+	if a.ta == nil || a.dirty == a.unsavedSent {
+		return
+	}
+	a.unsavedSent = a.dirty
+	vi.WinSetUnsaved(a.ta.Win, a.dirty)
 }
 
 // syncBar keeps the edit line showing the focused cell's raw text while it
@@ -708,6 +891,21 @@ func (a *app) reportOutside(changed []cellRef, lo, hi cellRef) {
 }
 
 func (a *app) handle(ev vi.Event) bool {
+	if a.dlg.Open {
+		switch ev.Kind {
+		case vi.EvKeyDown:
+			if _, done := a.dlg.HandleKey(ev); done {
+				a.dialogDone()
+			}
+			return true
+		case vi.EvMouseDown:
+			if _, done := a.dlg.HandleMouse(int(ev.Arg0), int(ev.Arg1), true); done {
+				a.dialogDone()
+			}
+			return true
+		}
+		return true
+	}
 	if a.pick.Open {
 		switch ev.Kind {
 		case vi.EvKeyDown:
@@ -783,12 +981,22 @@ func (a *app) key(k appkit.Key) bool {
 			}
 		case usageO:
 			if !k.Shift {
-				a.openPick(appkit.PickOpen)
+				a.startOpen(pickOpenBook)
 				return true
 			}
 		case usageS:
 			if !k.Shift {
-				a.openPick(appkit.PickSave)
+				a.startSave(false)
+				return true
+			}
+		case usageI:
+			if !k.Shift {
+				a.startOpen(pickImportCSV)
+				return true
+			}
+		case usageE:
+			if !k.Shift {
+				a.openPick(appkit.PickSave, pickExportCSV)
 				return true
 			}
 		case usageM:

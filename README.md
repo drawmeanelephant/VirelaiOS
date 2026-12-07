@@ -17,79 +17,28 @@ to GitHub Pages).
 
 ## Status
 
-Every milestone through **M104** has landed (observed 2026-10-15; M96's index
-awaits only its owner acceptance run). The **boot default is the Go seat**:
-`GOTABWM.ELF` autostarts and hosts Go EL0
-clients over the `WM_RPC` tab contract, with Zig `TABWM.BIN` retained by
-decision (ADR 0034) as the `settings set wm tabwm` fallback. The open arcs on
-the ledger, with what is already on main:
+The canonical project ledger is [`docs/status.md`](docs/status.md); active
+cards and claims live on the GitHub issue tracker. As of the 2026-12-07
+compaction, the ledger has advanced through **M221** and the active wave is
+**M222–M227**.
 
-- **M100, a disk of our own** — ADR 0050's journaled guest filesystem (VLFS)
-  on a dedicated virtio-blk image: the RW block driver, the runner's
-  `--data-disk` attach, the `mkfs.vlfs` host formatter, and the kernel's
-  read path at `/disk` are landed; the journaled write path and fsck are
-  ahead.
-- **M101, software arrives signed** — `FLINT.ELF` speaks FLINT-SYNC/1
-  (`clone`/`pull`/`push`/`ls-remote`) against a host `flintd`, and verifies a
-  pinned publisher keyring before materializing; the install seam is ahead.
-- **M105/M106, FLINT host ports** — the `flintd` server shipped in
-  [flint-server](https://github.com/drawmeanelephant/flint-server); the Zig
-  host-client spec is landed.
-- **M107, the guest builds the guest** — `GOBUILD.ELF` walks an import graph
-  and drives the in-guest `cmd/compile`/`cmd/link` through a multi-package
-  build (`live-gobuild`); editor diagnostics navigation is in review.
-- **M108, through the glass** — ADR 0051's consented lanes: the bidirectional
-  host clipboard over HMAC-signed share files is landed and gated
-  (`live-host-clipboard`); file drop-in and notify-out are ahead.
+What is on main now:
 
-[`docs/status.md`](docs/status.md) is the canonical
-accounting and the readable summary is the
-[documentation site](https://drawmeanelephant.github.io/VirelaiOS/).
+- **Terminal-first boot:** a fresh Go-seat session opens Terminal, with the
+  graphical Desktop and Apps still discoverable (#4143).
+- **A Go userspace on a from-scratch kernel:** the seat, shell, editor,
+  files, terminal, browser, mail, services, and tooling surface are Go EL0
+  programs running without libc or POSIX.
+- **A machine that can keep and extend itself:** VLFS storage, signed FLINT
+  source distribution, in-guest build/dev-loop lanes, host clipboard/file
+  integration, authenticated remote framebuffer over SSH, and warm
+  save/restore evidence.
 
-The first thirty-one milestones — the boot
-pipeline, the interactive `virelai>` monitor, userspace (allocator,
-scheduler, EL0 + syscalls), processes (IPC, wait, kill), networking
-(virtio-net → ARP → IPv4/ICMP → UDP → DHCP → TCP), graphics (framebuffer →
-Road Pops terminal → Driving Award window manager), input (USB XHCI + HID),
-usability, app events, the userland filesystem, the desktop platform —
-`CALC.BIN`, `NOTEPAD.BIN`, `TOP.BIN` are all retired Zig (M62h/M66c/M71g),
-now the Go `GOCALC.ELF` / `NOTE.ELF` / `GOTOP.ELF` — alongside `GOFILES.ELF`
-and the `GOTABWM.ELF` seat, network
-apps, shared services (clipboard + app timers), audio, kernel consolidation,
-desktop completeness and the post-M17 arcs, and the M18–M27 experience layer
-(terminal & shell depth, shell programming, text rendering & Unicode, window
-management depth, developer tools, the text editor, CALC, file manager depth,
-network experience, desktop polish).
-
-The 2026-08-27 hardware-depth trio rounded it out:
-
-- **M28 — SMP:** a second CPU core online via PSCI, per-core schedulers,
-  spinlocks, and GICv3 IPIs — `smp: cores=2 online=2` live-gated on real VZ.
-- **M29 — VM depth:** demand paging, copy-on-write, and anonymous
-  `sys_mmap`/`sys_munmap` (ADR 0007 slots 63/64).
-- **M30 — dynamic linking:** a freestanding runtime linker (`LD.SO`) plus
-  `LIBUI.SO`/`LIBFONT.SO` shared libraries, zero libc, W^X multi-aperture
-  isolation, live-gated.
-- **M31 — dynamic linking ecosystem:** the desktop apps migrated to dynamic
-  executables (`CALC.ELF`, `NOTEPAD.ELF`, `FILE.ELF`, `DESKTOP.ELF`) with
-  runtime `dlopen`/`dlsym` plugin loading.
-
-Also landed: an in-guest HTTP/1.1 web server (claim 0750 — Zig `HTTPD.BIN` was
-retired to `GOHTTPD.ELF` in M71l), offline preflight for the M26 network apps
-(N13/N14), and a
-wall-clock bounding fix for `sys_tcp_connect` (#613).
-
-**Right now:** the boot default is the Go seat, and the guest builds itself —
-a single boot autostarts `GOTABWM.ELF` and hosts Go clients as tabs
-(the shell `GOSH.ELF`, the editor `NOTE.ELF`), while `GOBUILD.ELF` drives the
-in-guest `cmd/compile` + `cmd/link` through a multi-package import graph
-(`live-gobuild`, the grown-up of `live-selfhost-go`'s pinned-hello loop).
-Boot with `--data-disk <img>` and the kernel mounts a `mkfs.vlfs`-formatted
-VLFS volume read-only at `/disk`. `FLINT.ELF` clones, pulls, and pushes
-signed source against a host `flintd`, and the seat and the Mac share one
-clipboard over HMAC-signed share files (`--host-clipboard`). Everything since
-M31 is one row per milestone in
-[`docs/status.md`](docs/status.md); this README does not duplicate that table.
+The first milestones proved the boot pipeline, kernel handoff, userspace,
+networking, graphics, input, filesystem, desktop, and shell. Their detailed
+history is condensed in [`docs/archive/era-m0-m51.md`](docs/archive/era-m0-m51.md);
+later closed-arc detail is pinned in git history from `docs/status.md` rather
+than duplicated here.
 
 ## Quick start
 
