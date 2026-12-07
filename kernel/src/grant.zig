@@ -1482,18 +1482,10 @@ pub fn write_connect_scope_denial(owner: u64) void {
     const pr = process.principal(pid) orelse return;
     const inst = process.instance(pid) orelse 0;
     const actor = if (inst != 0) audit_journal.processPrincipal(inst) else audit_journal.uidPrincipal(pr.uid);
-    _ = audit_journal.writeOverwrite(.{
+    _ = audit_journal.writeConnectScopeDenial(.{
         .actor = actor,
         .owner = actor,
         .authority = audit_journal.kernelInvariantAuthority(.grant_scope_constraint),
-        .object_generation = 0,
-        .charge_delta = 0,
-        .plane = .denial,
-        .object_kind = .network_namespace,
-        .verb = .connect,
-        .result = .denied,
-        .charge_kind = .none,
-        .object_key = audit_envelope.ObjectKey.empty(),
     }) catch 0;
 }
 

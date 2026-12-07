@@ -136,11 +136,27 @@ fn netAuthority() u64 {
     return audit_journal.permissionWordAuthority(@intCast(@ctz(grant.word_net)));
 }
 
+/// Open-side authority is the `net` permission word only when the caller
+/// actually holds it in its effective word mask. The dispatch seam's audit
+/// posture receipts a missing-word call and lets it through, so a
+/// successful transition by such a caller is legitimate because of
+/// non-enforcement, not because of a word it never held. Enforce mode never
+/// produces this record for a missing-word caller: the syscall refuses
+/// before the transition happens, so the invariant cannot masquerade as an
+/// enforce-mode grant.
+fn openAuthority(owner: u64) u64 {
+    if (owner != unowned and owner < process.max_processes) {
+        const pid: usize = @intCast(owner);
+        if ((process.word_mask(pid) & grant.word_net) != 0) return netAuthority();
+    }
+    return audit_journal.kernelInvariantAuthority(.audit_mode_nonenforcement);
+}
+
 fn socketAttribution(owner: u64, verb: audit_journal.SocketTransitionVerb) ?audit_journal.Attribution {
     const actor = processToken(owner) orelse return null;
     const authority = switch (verb) {
         .accept, .close => audit_journal.kernelInvariantAuthority(.object_ownership),
-        else => netAuthority(),
+        else => openAuthority(owner),
     };
     return .{ .actor = actor, .owner = actor, .authority = authority };
 }
@@ -724,6 +740,34 @@ test "M222c (#4095): wire RST destruction is observed at the native RX boundary"
     try std.testing.expectEqual(handle.value >> core.slot_bits, record.object_generation);
     try std.testing.expectEqual(audit_envelope.ChargeKind.objects, record.charge_kind);
     try std.testing.expectEqual(@as(i64, -1), record.charge_delta);
+}
+
+test "M222c (#4095): open-side authority is net only when held, else audit-mode nonenforcement" {
+    resetSocketAuditFixture();
+    defer resetSocketAuditFixture();
+    const unprivileged = testProcess("NONETW.ELF");
+    const unpriv_handle = try listen(unprivileged, core.ep4(.{ 10, 0, 0, 1 }, 18_092), 1_000);
+    var entries: [8]audit_journal.Entry = undefined;
+    const batch = audit_journal.readPlaneSince(.lifecycle, 0, &entries);
+    try std.testing.expect(batch.complete);
+    for (&[_]audit_envelope.Verb{ .bind, .listen }) |verb| {
+        const record = socketRecord(entries[0..batch.count], unpriv_handle, verb, .allowed) orelse return error.MissingOpenRecord;
+        try std.testing.expectEqual(audit_envelope.AuthorityKind.kernel_invariant, audit_envelope.authorityKind(record.authority).?);
+        try std.testing.expectEqual(@as(u56, @backingInt(audit_journal.KernelInvariant.audit_mode_nonenforcement)), audit_envelope.authorityId(record.authority));
+    }
+
+    resetSocketAuditFixture();
+    const privileged = testProcess("HASNET.ELF");
+    process.set_grant(privileged, grant.word_net, grant.word_net, @as([32]u8, @splat(@as(u8, 0))), false);
+    const priv_handle = try listen(privileged, core.ep4(.{ 10, 0, 0, 1 }, 18_093), 1_000);
+    var entries2: [8]audit_journal.Entry = undefined;
+    const batch2 = audit_journal.readPlaneSince(.lifecycle, 0, &entries2);
+    try std.testing.expect(batch2.complete);
+    for (&[_]audit_envelope.Verb{ .bind, .listen }) |verb| {
+        const record = socketRecord(entries2[0..batch2.count], priv_handle, verb, .allowed) orelse return error.MissingOpenRecord;
+        try std.testing.expectEqual(audit_envelope.AuthorityKind.permission_word, audit_envelope.authorityKind(record.authority).?);
+        try std.testing.expectEqual(@as(u56, 7), audit_envelope.authorityId(record.authority));
+    }
 }
 
 test "M222c (#4095): denied close names object ownership and owner-death close names kernel teardown" {

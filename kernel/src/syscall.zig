@@ -2629,9 +2629,8 @@ fn secret_set_result(r: secret.CommitResult) u64 {
 /// store.
 ///
 ///   op 0 `ask` — UNPRIVILEGED: copy a
-///   `key<TAB>uid<TAB>value[<TAB>apps]` line (≤ `secret.ask_line_max`;
-///   the v2 ABI maximum pinned by #4099 is 181 bytes once the trailing
-///   generation/class fields are included) into the bounded pending table; the line's uid must equal the
+///   `key<TAB>uid<TAB>value[<TAB>apps]` line (≤ `secret.ask_line_max`)
+///   into the bounded pending table; the line's uid must equal the
 ///   caller's, so an app may only ask for itself. Staging is not consent
 ///   — nothing reaches the store until a seat gesture lands it. Returns
 ///   the ask id (≥1); `EINVAL` for a malformed/oversized line, a
@@ -2640,11 +2639,16 @@ fn secret_set_result(r: secret.CommitResult) u64 {
 ///   physical row.
 ///
 ///   op 1 `list` — seat-or-CAP_PROC_ADMIN (`grant_admin_authorized`
-///   shape): marshal the `arg`-th pending ask as the nine-field v2 row
-///   `id\tpid\tuid\timage\tkey\tmode\tapps\tclass\homes` into `ptr/len`
-///   (maximum 174 bytes) — names and policy only, never the value.
-///   Returns the byte count; `ENOENT`
+///   shape): marshal the `arg`-th pending ask as
+///   `id\tpid\tuid\timage\tkey\tmode[\tapps]` into `ptr/len` — names and
+///   policy only, never the value. Returns the byte count; `ENOENT`
 ///   past the last pending row (iterate like grant-admin op 0).
+///
+///   Planned ABI change (card #4099, NOT implemented at this head): the
+///   v2 line grammar adds trailing generation/class fields (input maximum
+///   181 bytes) and `list` becomes the fixed nine-field row
+///   `id\tpid\tuid\timage\tkey\tmode\tapps\tclass\thomes`. Until that
+///   card lands, the shapes documented above are the whole ABI.
 ///
 ///   op 2 `commit` — the consent gesture: apply pending ask `arg` into
 ///   the store and persist `SECRETS.TXT`. 0 on success; `ENOENT` for an

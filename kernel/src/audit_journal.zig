@@ -37,6 +37,7 @@ pub const KernelInvariant = enum(u8) {
     exec_ambient_floor = 9,
     grant_row_match = 10,
     grant_scope_constraint = 11,
+    audit_mode_nonenforcement = 12,
 };
 
 pub fn kernelPrincipal() u64 {
@@ -239,6 +240,28 @@ pub fn writeSocketTransition(attribution: Attribution, handle: u64, verb: Socket
         result,
         charge,
         audit_envelope.ObjectKey.socket(handle),
+    );
+}
+
+/// Write one enforced scoped-connect refusal. The mint never happens, so
+/// ADR 0062's creation-denial rule names the fixed network namespace rather
+/// than inventing a socket key: empty object key, generation zero, no charge.
+/// The verb is the attempted transition (`connect`); endpoint and payload
+/// metadata are never object identity. The decision is a grant-scope authority
+/// decision, so the authority lane is named even though the shared seam routes
+/// every denied outcome to the denial plane before the coverage predicate
+/// admits it. Only `.denied` is a scoped-connect refusal — an allowed connect
+/// mints a socket and is `writeSocketTransition`'s lifecycle record instead.
+pub fn writeConnectScopeDenial(attribution: Attribution) WriteError!u64 {
+    return writeTyped(
+        attribution,
+        0,
+        .authority,
+        .network_namespace,
+        .connect,
+        .denied,
+        .{ .kind = .none, .delta = 0 },
+        audit_envelope.ObjectKey.empty(),
     );
 }
 
