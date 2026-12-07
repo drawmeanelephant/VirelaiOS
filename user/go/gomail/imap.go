@@ -1078,64 +1078,165 @@ func rowMentionsSection(f form, key string) bool {
 	return false
 }
 
+// fetchItem is one LOSSLESSLY decoded item of a FETCH row's parenthesized
+// list: the pair order and duplicates are preserved exactly as sent, a key
+// that arrived as a quoted string or literal rather than an atom is carried
+// with keyAtom=false (RFC 3501 item names are atoms — anything else is
+// malformed evidence, never a key), and a dangling trailing key is carried
+// with hasVal=false instead of being silently dropped.
+type fetchItem struct {
+	key     string
+	keyAtom bool
+	value   form
+	hasVal  bool
+}
+
+// decodeItems is the lossless item-list decode the policy layer scans.
+// Nothing is overwritten, dropped, or reordered: the map normalization
+// that used to erase duplicates, dangling keys, and key typing lives no
+// longer anywhere on the section path.
+func decodeItems(l []form) []fetchItem {
+	var out []fetchItem
+	for i := 0; i < len(l); i++ {
+		var it fetchItem
+		if a, ok := l[i].(atom); ok {
+			it.key = upperASCII(string(a))
+			it.keyAtom = true
+		} else if sv, ok := formStr(l[i]); ok {
+			it.key = upperASCII(sv)
+		}
+		if i+1 < len(l) {
+			it.value = l[i+1]
+			it.hasVal = true
+			i++
+		}
+		out = append(out, it)
+	}
+	return out
+}
+
+// fetchRowShape validates the exact '* <seq> FETCH (<items>)' shape and
+// returns the raw item list undecoded. Anything else — interleaved noise,
+// short rows, trailing garbage — is !ok, and the caller decides what the
+// row's raw tokens still prove.
+func fetchRowShape(toks []form) (seq int, items []form, ok bool) {
+	if len(toks) != 4 {
+		return 0, nil, false
+	}
+	star, _ := formStr(toks[0])
+	verb, _ := formStr(toks[2])
+	if star != "*" || !asciiEqualFold(verb, "FETCH") {
+		return 0, nil, false
+	}
+	seqs, _ := formStr(toks[1])
+	n, _ := parseUint(seqs)
+	l, isL := formList(toks[3])
+	if n <= 0 || !isL {
+		return 0, nil, false
+	}
+	return int(n), l, true
+}
+
+// Row classification for the section policy.
+const (
+	rowNoise    = iota // validly about another message — skipped entirely
+	rowOurs            // attributed to the queried message — may answer
+	rowUnproven        // cannot be attributed — scanned for poison, NEVER answers
+)
+
 // pickSectionRows scans every untagged row of one section-fetch response
-// and decides the section's content. match tells whether a well-formed row
-// answers for the queried message (sequence number for the seq reader, UID
-// for the identity reader); rows validly about another message are legal
-// interleaved noise and are skipped before any evidence analysis.
+// over the LOSSLESS item decode and decides the section's content. classify
+// attributes each shape-valid row (sequence number for the seq reader, UID
+// for the identity reader); shape-broken rows are always rowUnproven.
 //
-// The exact-presence contract, whole-response:
-//   - a well-formed exact row whose value is a genuine nstring is content;
-//   - exact evidence in any malformed shape — a NIL or non-nstring value, a
-//     partial `key<n>` spelling, a dangling key, a structurally broken or
-//     trailing-garbage row — POISONS the response: fail closed, never
-//     substitute the fallback spelling;
-//   - contradictory duplicate exact rows are poison too (duplicates that
-//     agree are one answer);
+// The whole-response exact-presence contract:
+//   - per-item evidence scanning precedes key acceptance: a partial key<n>
+//     spelling, a non-atom key, or a dangling key anywhere in a row poisons
+//     even when the same row also carries a well-formed exact pair;
+//   - a well-formed exact item whose value is a genuine nstring is content;
+//     NIL, atoms, numbers and lists are never content — they poison;
+//   - contradictory duplicates — exact or fallback — are poison; duplicates
+//     that agree are one answer. Contradictory UID identity makes its row
+//     unproven, and unproven rows never answer;
 //   - poison is sticky: it beats content AND fallback wherever they appear;
 //   - the fallback (the documented single-part TEXT-for-1 equivalence) may
 //     answer only when no exact evidence exists anywhere in the response.
-func pickSectionRows(rows []form, key string, singlePart bool, match func(seq int, pairs map[string]form) bool) ([]byte, bool) {
+func pickSectionRows(rows []form, key string, singlePart bool, classify func(seqN int, items []fetchItem) int) ([]byte, bool) {
 	poison := false
 	var content string
 	haveContent := false
 	var alt string
 	haveAlt := false
+	fallbackKey := "BODY[TEXT]"
+	useFallback := singlePart && key == "BODY[1]"
+
 	for _, r := range rows {
 		toks, isL := r.([]form)
-		if !isL {
+		if !isL || len(toks) < 3 {
 			continue
 		}
-		seqN, pairs, shapeOK := fetchPairs(toks)
-		if shapeOK && !match(seqN, pairs) {
-			continue // validly about another message — legal noise
-		}
-		mentioned := rowMentionsSection(toks, key)
+		seqN, itemList, shapeOK := fetchRowShape(toks)
 		if !shapeOK {
-			if mentioned {
+			// A structurally broken row cannot be attributed away; whatever
+			// exact-section evidence its raw tokens carry is poison.
+			if rowMentionsSection(toks, key) {
 				poison = true
 			}
 			continue
 		}
-		v, exactKey := pairs[key]
-		switch {
-		case exactKey:
-			s, isStr := formNstring(v)
+		items := decodeItems(itemList)
+		cls := classify(seqN, items)
+		if cls == rowNoise {
+			continue
+		}
+		// Per-item scan FIRST — malformed exact evidence in the row poisons
+		// before any well-formed pair in the same row may answer.
+		rowPoison := false
+		var exactVals []string
+		var altVals []string
+		for _, it := range items {
+			partial := strings.HasPrefix(it.key, key+"<")
+			exactSpelling := it.key == key
 			switch {
-			case !isStr:
-				poison = true // NIL, bare atom, number or list — never content
-			case haveContent && content != s:
-				poison = true // contradictory duplicates are one malformed answer
-			default:
-				content, haveContent = s, true
-			}
-		case mentioned:
-			poison = true // partial spelling or dangling key in a shaped row
-		default:
-			if singlePart && key == "BODY[1]" && !haveAlt {
-				if altS, ok := formNstring(pairs["BODY[TEXT]"]); ok {
-					alt, haveAlt = altS, true
+			case !it.hasVal:
+				rowPoison = true // odd trailing item — a dangling key is never noise
+			case partial:
+				rowPoison = true // partial spelling — never requested, always malformed
+			case exactSpelling && !it.keyAtom:
+				rowPoison = true // quoted/literal key — item names are atoms only
+			case exactSpelling && !it.hasVal:
+				rowPoison = true // dangling key
+			case exactSpelling:
+				if sv, ok := formNstring(it.value); ok {
+					exactVals = append(exactVals, sv)
+				} else {
+					rowPoison = true // NIL/atom/number/list exact value
 				}
+			case useFallback && it.keyAtom && it.key == fallbackKey && it.hasVal:
+				if sv, ok := formNstring(it.value); ok {
+					altVals = append(altVals, sv)
+				}
+			}
+		}
+		if rowPoison {
+			poison = true
+			continue
+		}
+		if cls != rowOurs {
+			continue // unproven rows never answer — content or fallback
+		}
+		for _, v := range exactVals {
+			if haveContent && content != v {
+				poison = true // contradictory exact duplicates
+			} else {
+				content, haveContent = v, true
+			}
+		}
+		for _, v := range altVals {
+			if haveAlt && alt != v {
+				poison = true // contradictory fallback duplicates
+			} else {
+				alt, haveAlt = v, true
 			}
 		}
 	}
@@ -1157,12 +1258,20 @@ func pickSectionRows(rows []form, key string, singlePart bool, match func(seq in
 // from the BODYSTRUCTURE they already hold (root.media != "multipart").
 func (c *imapClient) section(seq int, part string, singlePart bool) ([]byte, error) {
 	key := "BODY[" + part + "]"
-	rows, err := c.fetchItems(itoa(int64(seq)), key)
+	// Raw untagged rows — NOT a prefiltered view: both readers implement
+	// the same whole-response contract, and malformed FETCH-shaped exact
+	// evidence a prefilter would drop must still poison.
+	rows, err := c.commandOK("fetch", "FETCH "+itoa(int64(seq))+" ("+key+")")
 	if err != nil {
 		return nil, err
 	}
-	match := func(seqN int, pairs map[string]form) bool { return seqN == seq }
-	if data, ok := pickSectionRows(rows, key, singlePart, match); ok {
+	classify := func(seqN int, items []fetchItem) int {
+		if seqN == seq {
+			return rowOurs
+		}
+		return rowNoise
+	}
+	if data, ok := pickSectionRows(rows, key, singlePart, classify); ok {
 		return data, nil
 	}
 	return nil, protoErr("imap no body for ", itoa(int64(seq)))
@@ -1230,20 +1339,39 @@ func (c *imapClient) sectionUID(uid int, part string, singlePart bool) ([]byte, 
 	if err != nil {
 		return nil, err
 	}
-	// Same exact-presence contract as the seq path. A row answers for the
-	// proven identity when its UID item matches; a row with no readable
-	// UID cannot be attributed away, so it is analyzed too — conservative,
-	// since the command itself was UID-addressed. Only a row validly
-	// carrying a DIFFERENT UID is legal noise and skipped.
-	match := func(seqN int, pairs map[string]form) bool {
-		uids, ok := formStr(pairs["UID"])
-		u, yes := parseUint(uids)
-		if !ok || !yes {
-			return true // unattributable — analyze rather than skip
+	// Same exact-presence contract as the seq path, over the lossless item
+	// stream. A row answers for the proven identity only when it carries
+	// exactly one consistent numeric UID item and it matches: missing,
+	// NIL, non-numeric, or contradictory-duplicate UID items make the row
+	// unproven — scanned for poison but NEVER an answer row. Only a row
+	// validly carrying a DIFFERENT single UID is legal noise and skipped.
+	classify := func(seqN int, items []fetchItem) int {
+		uidVal := -1
+		uidSeen := false
+		contradictory := false
+		for _, it := range items {
+			if !it.keyAtom || it.key != "UID" || !it.hasVal {
+				continue
+			}
+			uids, ok := it.value.(atom)
+			u, yes := parseUint(string(uids))
+			if !ok || !yes {
+				return rowUnproven // non-numeric or NIL UID
+			}
+			if uidSeen && uidVal != int(u) {
+				contradictory = true
+			}
+			uidVal, uidSeen = int(u), true
 		}
-		return int(u) == uid
+		if contradictory || !uidSeen {
+			return rowUnproven
+		}
+		if uidVal == uid {
+			return rowOurs
+		}
+		return rowNoise
 	}
-	if data, ok := pickSectionRows(rows, key, singlePart, match); ok {
+	if data, ok := pickSectionRows(rows, key, singlePart, classify); ok {
 		return data, nil
 	}
 	return nil, errNoUID{uid}

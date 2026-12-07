@@ -882,3 +882,74 @@ func TestSectionEvidencePoisonProbes(t *testing.T) {
 		t.Fatalf("literal-mention fallback data=%q err=%v", data, err)
 	}
 }
+
+// TestSectionLosslessPolicyProbes pins the round-9 restructure: identity
+// proof for answer rows, per-item evidence precedence, lossless duplicate
+// handling, raw-scan parity between readers, and atom-only item names.
+func TestSectionLosslessPolicyProbes(t *testing.T) {
+	content := "content" // 7 bytes
+	end := "a1 OK Fetch completed\r\n"
+	uidRow := func(items string) string { return "* 2 FETCH (UID 101 " + items + ")\r\n" }
+
+	refuseUID := func(name, wire string) {
+		c, _ := newScriptedIMAP(wire)
+		if data, err := c.sectionUID(101, "1", true); err == nil {
+			t.Fatalf("%s: uid accepted %q", name, data)
+		}
+	}
+	refuseSeq := func(name, wire string) {
+		c, _ := newScriptedIMAP(wire)
+		if data, err := c.section(1, "1", true); err == nil {
+			t.Fatalf("%s: seq accepted %q", name, data)
+		}
+	}
+
+	// Finding 1 — rows without UID proof never answer, however plausible.
+	refuseUID("uid-missing", "* 2 FETCH (BODY[1] {7}\r\n"+content+")\r\n"+end)
+	refuseUID("uid-nonnumeric", "* 2 FETCH (UID abc BODY[1] {7}\r\n"+content+")\r\n"+end)
+	refuseUID("uid-nil", "* 2 FETCH (UID NIL BODY[1] {7}\r\n"+content+")\r\n"+end)
+	refuseUID("uid-contradictory", "* 2 FETCH (UID 999 UID 101 BODY[1] {7}\r\n"+content+")\r\n"+end)
+	// a contradictory-identity row must not even answer when content agrees.
+	refuseUID("uid-contradictory-reverse", "* 2 FETCH (UID 101 UID 999 BODY[1] {7}\r\n"+content+")\r\n"+end)
+
+	// Finding 2 — malformed exact evidence inside a valid exact row poisons,
+	// in either item order; dangling in-row key likewise.
+	refuseSeq("partial-then-exact", "* 1 FETCH (BODY[1]<0> NIL BODY[1] {7}\r\n"+content+")\r\n"+end)
+	refuseSeq("exact-then-partial", "* 1 FETCH (BODY[1] {7}\r\n"+content+" BODY[1]<0> NIL)\r\n"+end)
+	refuseUID("uid-partial-then-exact", uidRow("BODY[1]<0> NIL BODY[1] {7}\r\n"+content)+end)
+	refuseSeq("dangling-in-row", "* 1 FETCH (BODY[1] {7}\r\n"+content+" BODY[1])\r\n"+end)
+	refuseUID("uid-dangling-in-row", uidRow("BODY[1] {7}\r\n"+content+" BODY[1]")+end)
+
+	// Finding 3 — lossless duplicates: contradictions fail closed in-row,
+	// odd trailing items poison even when unrelated to the section.
+	refuseSeq("in-row-contradiction", "* 1 FETCH (BODY[1] {7}\r\n"+content+" BODY[1] {7}\r\notherxx)\r\n"+end)
+	refuseSeq("odd-trailing-item", "* 1 FETCH (BODY[1] {7}\r\n"+content+" X)\r\n"+end)
+	refuseUID("uid-odd-trailing", uidRow("BODY[1] {7}\r\n"+content+" X")+end)
+	refuseSeq("fallback-contradiction", "* 1 FETCH (BODY[TEXT] {3}\r\nabc BODY[TEXT] {3}\r\ndef)\r\n"+end)
+
+	// Finding 4 — both readers scan raw rows with the same contract: a
+	// shape-broken exact row poisons the seq reader exactly like the uid one.
+	refuseSeq("seq-shapeless-exact", "* FETCH (BODY[1] NIL)\r\n* 1 FETCH (BODY[TEXT] {13}\r\nfallback text)\r\n"+end)
+	refuseUID("uid-shapeless-exact", "* FETCH (BODY[1] NIL)\r\n"+uidRow("BODY[TEXT] {13}\r\nfallback text")+end)
+
+	// Finding 5 — only atoms are item names: quoted or literal keys are
+	// malformed exact evidence, never authoritative answers.
+	refuseSeq("quoted-key", "* 1 FETCH (\"BODY[1]\" {7}\r\n"+content+")\r\n"+end)
+	refuseSeq("literal-key", "* 1 FETCH ({7}\r\nBODY[1] {7}\r\n"+content+")\r\n"+end)
+	refuseUID("uid-quoted-key", uidRow("\"BODY[1]\" {7}\r\n"+content)+end)
+
+	// Positive controls: proven identity still answers in both readers.
+	c, _ := newScriptedIMAP(uidRow("BODY[1] {7}\r\n" + content) + end)
+	if data, err := c.sectionUID(101, "1", true); err != nil || string(data) != content {
+		t.Fatalf("proven uid exact data=%q err=%v", data, err)
+	}
+	c, _ = newScriptedIMAP("* 1 FETCH (BODY[1] {7}\r\n" + content + ")\r\n" + end)
+	if data, err := c.section(1, "1", true); err != nil || string(data) != content {
+		t.Fatalf("seq exact data=%q err=%v", data, err)
+	}
+	// noise rows validly about other messages still skip without poison.
+	c, _ = newScriptedIMAP("* 9 FETCH (UID 999 BODY[1] {7}\r\nnotmine)\r\n" + uidRow("BODY[1] {7}\r\n" + content) + end)
+	if data, err := c.sectionUID(101, "1", true); err != nil || string(data) != content {
+		t.Fatalf("uid noise-skip data=%q err=%v", data, err)
+	}
+}

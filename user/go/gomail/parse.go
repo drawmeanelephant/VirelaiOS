@@ -176,7 +176,12 @@ func parseRecord(b []byte) ([]form, error) {
 // formStr is the lenient accessor for structural positions — verbs, keys,
 // numbers, flags — where atoms are the correct token. It accepts genuine
 // strings and atoms alike; consumers of message CONTENT must use
-// formNstring instead.
+// formNstring instead. Scope boundary, deliberately: ENVELOPE header fields
+// (subject, addresses, message-ids) also read through this lenient accessor
+// — they are display/search metadata where real-world servers are sloppy,
+// and a lax header can never become message CONTENT. The strict nstring
+// contract is enforced exactly where bytes become a quoted body or an
+// attachment: the section readers.
 func formStr(f form) (string, bool) {
 	switch v := f.(type) {
 	case string:
