@@ -266,6 +266,32 @@ func TestHostileCorpus(t *testing.T) {
 	}
 }
 
+func TestZip64StructureClassification(t *testing.T) {
+	layout := makeZip64Layout(t)
+	binary.LittleEndian.PutUint32(layout[len(layout)-6:], 0) // corrupt classical cd_off
+	if _, r := Parse(layout); r != RefuseZip64 {
+		t.Fatalf("zip64 with corrupt classical offset refusal %q", r)
+	}
+	good := mustBuild(t, []Input{{Name: "A.TXT", Data: []byte("aye")}})
+	for _, n := range []int{4, 8, 20, 55} {
+		frag := append([]byte{0x50, 0x4b, 0x06, 0x06}, make([]byte, n-4)...)
+		blob := append([]byte(nil), good[:len(good)-eocdSize]...)
+		blob = append(blob, frag...)
+		blob = append(blob, good[len(good)-eocdSize:]...)
+		if _, r := Parse(blob); r != RefuseMalformed {
+			t.Fatalf("%d-byte zip64 fragment refusal %q", n, r)
+		}
+	}
+}
+
+func TestDifferingEOCDCountsAreMultiDisk(t *testing.T) {
+	blob := append([]byte(nil), mustBuild(t, []Input{{Name: "A.TXT", Data: []byte("aye")}})...)
+	binary.LittleEndian.PutUint16(blob[len(blob)-14:], 0) // entries on this disk
+	if _, r := Parse(blob); r != RefuseMultiDisk {
+		t.Fatalf("differing EOCD counts refusal %q", r)
+	}
+}
+
 func TestZip64SignaturesInPayloadAreData(t *testing.T) {
 	payload := []byte{0x50, 0x4b, 0x06, 0x06, 0x50, 0x4b, 0x07, 0x06}
 	blob := mustBuild(t, []Input{{Name: "SIGS.BIN", Data: payload}})
@@ -276,16 +302,29 @@ func TestZip64SignaturesInPayloadAreData(t *testing.T) {
 
 func TestTruncatedPrefixesNameTruncated(t *testing.T) {
 	good := mustBuild(t, []Input{{Name: "A.TXT", Data: []byte("aye")}})
-	for n := 0; n < len(good); n++ {
-		if _, r := Parse(good[:n]); r != RefuseTruncated {
-			t.Fatalf("prefix %d/%d refusal %q, want %q", n, len(good), r, RefuseTruncated)
+	eocdPayload := append([]byte{0x50, 0x4b, 0x05, 0x06}, make([]byte, 18)...)
+	shaped := mustBuild(t, []Input{{Name: "PAYLOAD.BIN", Data: eocdPayload}})
+	for _, blob := range [][]byte{good, shaped} {
+		for n := 0; n < len(blob); n++ {
+			if _, r := Parse(blob[:n]); r != RefuseTruncated {
+				t.Fatalf("prefix %d/%d refusal %q, want %q", n, len(blob), r, RefuseTruncated)
+			}
 		}
-	}
-	if _, r := Parse(good); r != "" {
-		t.Fatalf("complete archive refusal %q", r)
+		if _, r := Parse(blob); r != "" {
+			t.Fatalf("complete archive refusal %q", r)
+		}
 	}
 	if _, r := Parse([]byte("not a zip container at all")); r != RefuseMalformed {
 		t.Fatalf("malformed non-zip refusal %q", r)
+	}
+}
+
+func TestArchiveCommentIsUnsupportedFeature(t *testing.T) {
+	blob := append([]byte(nil), mustBuild(t, []Input{{Name: "A.TXT", Data: []byte("aye")}})...)
+	binary.LittleEndian.PutUint16(blob[len(blob)-2:], 1)
+	blob = append(blob, 'x')
+	if _, r := Parse(blob); r != RefuseUnsupportedFeature {
+		t.Fatalf("archive comment refusal %q", r)
 	}
 }
 

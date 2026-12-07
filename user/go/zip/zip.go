@@ -94,6 +94,7 @@ type Archive struct {
 
 func u16(b []byte) uint16 { return binary.LittleEndian.Uint16(b) }
 func u32(b []byte) uint32 { return binary.LittleEndian.Uint32(b) }
+func u64(b []byte) uint64 { return binary.LittleEndian.Uint64(b) }
 
 // structural is a whole-container refusal; per-row policy failures are kept
 // on entries instead so browsing can degrade honestly.
@@ -222,6 +223,63 @@ func truncatedPrefix(raw []byte) bool {
 	}
 }
 
+// consistentEOCD validates an EOCD candidate's central-directory shape in
+// the bytes before it. It is classification-only and never opens the archive.
+func consistentEOCD(raw []byte, at int) bool {
+	if at < 0 || at+eocdSize > len(raw) {
+		return false
+	}
+	e := raw[at:]
+	end := at + eocdSize + int(u16(e[20:]))
+	if end > len(raw) {
+		return false
+	}
+	cdSize, cdOff := u32(e[12:]), u32(e[16:])
+	if uint64(cdOff)+uint64(cdSize) != uint64(at) {
+		return false
+	}
+	n := int(u16(e[8:]))
+	if n == 0xffff || cdSize < uint32(n)*cenSize {
+		return false
+	}
+	pos := int(cdOff)
+	for i := 0; i < n; i++ {
+		if pos+cenSize > at || u32(raw[pos:]) != 0x02014b50 {
+			return false
+		}
+		h := raw[pos:]
+		pos += cenSize + int(u16(h[28:])) + int(u16(h[30:])) + int(u16(h[32:]))
+	}
+	return pos == at
+}
+
+func zip64RecordAt(raw []byte, off uint64, limit int) bool {
+	if off+56 > uint64(limit) {
+		return false
+	}
+	h := raw[int(off):]
+	if u32(h) != 0x06064b50 || u64(h[4:]) < 44 {
+		return false
+	}
+	return 12+u64(h[4:]) <= uint64(limit)-off
+}
+
+// zip64Shape recognizes complete minimum-size ZIP64 structures in their
+// structural positions independently of the classical central fields.
+func zip64Shape(raw []byte) bool {
+	limit := len(raw) - eocdSize
+	loc := limit - 20
+	if loc >= 0 && u32(raw[loc:]) == 0x07064b50 {
+		if zip64RecordAt(raw, u64(raw[loc+8:]), loc) {
+			return true
+		}
+	}
+	if limit < 56 {
+		return false
+	}
+	return zip64RecordAt(raw, uint64(limit-56), limit)
+}
+
 func parseCentral(raw []byte) (*Archive, string) {
 	if len(raw) > MaxArchiveBytes {
 		return nil, RefuseArchiveTooLarge
@@ -235,29 +293,31 @@ func parseCentral(raw []byte) (*Archive, string) {
 		// vocabulary, never archive recovery. A complete earlier EOCD means
 		// trailing data; an incomplete final EOCD prefix means truncation.
 		for i := len(raw) - 4; i >= 0; i-- {
-			if u32(raw[i:]) == 0x06054b50 {
-				if i+eocdSize > len(raw) {
-					return nil, RefuseTruncated
-				}
-				return nil, RefuseTrailingData
+			if u32(raw[i:]) != 0x06054b50 {
+				continue
 			}
+			if i+eocdSize > len(raw) {
+				return nil, RefuseTruncated
+			}
+			if !consistentEOCD(raw, i) {
+				continue
+			}
+			end := i + eocdSize + int(u16(raw[i+20:]))
+			if end == len(raw) && u16(raw[i+20:]) != 0 {
+				return nil, RefuseUnsupportedFeature
+			}
+			return nil, RefuseTrailingData
 		}
 		if truncatedPrefix(raw) {
 			return nil, RefuseTruncated
 		}
 		return nil, RefuseMalformed
 	}
+	if zip64Shape(raw) {
+		return nil, RefuseZip64
+	}
 	cdSize, cdOff := u32(eocd[12:]), u32(eocd[16:])
 	cdEnd := uint64(cdOff) + uint64(cdSize)
-	limit := uint64(len(raw) - eocdSize)
-	// ZIP64 structures occupy the extension area where the classical central
-	// directory ends. Signature bytes elsewhere remain payload or metadata.
-	if cdEnd+20 == limit && u32(raw[cdEnd:]) == 0x07064b50 {
-		return nil, RefuseZip64
-	}
-	if cdEnd+4 <= limit && u32(raw[cdEnd:]) == 0x06064b50 {
-		return nil, RefuseZip64
-	}
 	if u16(eocd[20:]) != 0 {
 		return nil, RefuseUnsupportedFeature // archive comments are not accepted
 	}
@@ -266,7 +326,7 @@ func parseCentral(raw []byte) (*Archive, string) {
 	}
 	n1, n2 := u16(eocd[8:]), u16(eocd[10:])
 	if n1 != n2 {
-		return nil, RefuseMalformed
+		return nil, RefuseMultiDisk
 	}
 	if n1 == 0xffff || cdSize == 0xffffffff || cdOff == 0xffffffff {
 		return nil, RefuseZip64
@@ -279,6 +339,9 @@ func parseCentral(raw []byte) (*Archive, string) {
 		return nil, RefuseTruncated
 	}
 	if end != uint64(len(raw)-eocdSize) || cdSize < uint32(n1)*cenSize {
+		if truncatedPrefix(raw) {
+			return nil, RefuseTruncated
+		}
 		return nil, RefuseMalformed
 	}
 	a := &Archive{raw: raw, cdOff: cdOff}
