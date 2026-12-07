@@ -995,6 +995,11 @@ fn kernel_main(base: u64, size: u64, st: *const SystemTable, handoff_rec: *Hando
             };
             if (vlfs_disk.attachBlk(&seal_ops)) {
                 uart_puts("vlfs: mounted /disk\n");
+                // M223b (#4099, ADR 0061 D8): sealed-class keychain rows are
+                // consulted only here — after a successful unsealed-v2 mount.
+                // The loader itself re-checks the mount's seal state, so a v1
+                // disk is share-only for this purpose even though it mounted.
+                _ = secret.init_from_sealed_disk();
                 // M100e (#2310): D5 replay evidence — a killed boot left
                 // committed transactions in the journal and mount landed
                 // them. 0 replays prints nothing (the common case).
@@ -1647,7 +1652,12 @@ fn sealPromptRead(_: ?*anyopaque) ?u8 {
     // Publish staged partials — the unseal prompt itself has no newline —
     // before polling for the byte it waits on.
     serial_flush_partials(true);
-    return virtio_console.virtio_read_byte();
+    const b = virtio_console.virtio_read_byte();
+    // M223b (#4099): the keychain's separate AEAD key derives from the
+    // successful passphrase. The byte is captured without echo or transcript;
+    // secret.zig wipes the line immediately after derivation.
+    if (b) |ch| secret.noteUnsealPassphraseByte(ch);
+    return b;
 }
 
 fn sealPromptArmed(_: ?*anyopaque) bool {
