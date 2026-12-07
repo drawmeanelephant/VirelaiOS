@@ -62,6 +62,7 @@ const vlfs_disk = @import("vlfs/disk.zig");
 // ENXIO, which userland names `not_mounted`.
 const mount_table = @import("mount_table.zig");
 const klog = @import("klog.zig");
+const audit_journal = @import("audit_journal.zig");
 
 pub const max_handles_per_process: usize = 8;
 pub const max_path_len: usize = directory.path_max;
@@ -1169,6 +1170,39 @@ pub fn handle_metadata(pid: u64, handle: u64, kind: u64, out: *metadata.Wire) i6
     return 0;
 }
 
+fn auditLaneExcluded(path: []const u8) bool {
+    const lanes = [_][]const u8{ "APPLOG", "CRASH", "AGENT/AUDIT", "ASSIST/AUDIT" };
+    for (lanes) |lane| {
+        if (std.ascii.eqlIgnoreCase(path, lane)) return true;
+        if (path.len > lane.len and path[lane.len] == '/' and std.ascii.eqlIgnoreCase(path[0..lane.len], lane)) return true;
+    }
+    return false;
+}
+
+fn fileCreateAttribution(pid: u64, path: []const u8) ?audit_journal.Attribution {
+    if (pid >= process.max_processes) return null;
+    const inst = process.instance(@intCast(pid)) orelse return null;
+    return .{
+        .actor = audit_journal.processPrincipal(inst),
+        .owner = audit_journal.uidPrincipal(trust.effectiveOwner(.host, path)),
+        .authority = audit_journal.permissionWordAuthority(@intCast(@ctz(grant.word_file))),
+    };
+}
+
+/// Best-effort durable evidence for the one file mutation whose backend
+/// reply proves object identity (ADR 0062 D3b). The mutation is never
+/// rolled back or refused because audit evidence is unavailable; zero
+/// generation simply means this backend instance has no provable lane.
+fn auditFileCreate(pid: u64, path: []const u8, identity: metadata.FileIdentity) void {
+    if (auditLaneExcluded(path)) return;
+    const attribution = fileCreateAttribution(pid, path) orelse return;
+    _ = audit_journal.writeFileCreate(attribution, .{
+        .filesystem = identity.filesystem,
+        .inode = identity.inode,
+        .generation = identity.generation,
+    }, .{ .kind = .objects, .delta = 1 }) catch 0;
+}
+
 /// Op 11: exclusive create below a live pin; returns a write-only fd.
 pub fn pin_create(pid: u64, token: u64, name: []const u8) i64 {
     if (pid >= process.max_processes) return -1;
@@ -1195,6 +1229,11 @@ pub fn pin_create(pid: u64, token: u64, name: []const u8) i64 {
     var root = virtio_file.MetadataRoot{ .path = "" };
     var auth = MetadataAuth{ .pid = pid, .root = "" };
     const created = metadata.createFile(virtio_file.metadata_backend(&root), auth.authorizer(), pin_directory(parent), name) catch |err| return metadata_errno(err);
+    auditFileCreate(pid, path, .{
+        .filesystem = created.metadata.identity.filesystem,
+        .inode = created.metadata.identity.inode,
+        .generation = created.metadata.generation,
+    });
     var h = FileHandle{
         .in_use = true,
         .flags = MODE_WRITE,
@@ -1968,7 +2007,12 @@ pub fn open(pid: u64, path_bytes: []const u8, flags: u32) i64 {
         if ((flags & MODE_CREATE) != 0) oflags |= virtio_file.open_flag_create;
         if ((flags & MODE_APPEND) != 0) oflags |= virtio_file.open_flag_append;
         var h: u16 = 0;
-        const ost = virtio_file.open(subpath, oflags, &h);
+        var created_identity: ?metadata.FileIdentity = null;
+        const ost = virtio_file.openCreateIdentity(subpath, oflags, &h, &created_identity);
+        // A successful MKNOD followed by a failed resolve/OPEN still mutated
+        // the namespace; the create evidence belongs to the mutation, not to
+        // the compound open call's eventual status.
+        if (created_identity) |identity| auditFileCreate(pid, subpath, identity);
         if (ost != virtio_file.st_ok) return hf_open_errno(ost); // M66a: not_found/is_dir/handle-full stay distinct
         if ((flags & MODE_APPEND) == 0) {
             // Replace semantics: a fresh write-open truncates. A failed
@@ -3527,6 +3571,20 @@ test "file_table: mutating ops validate pids, paths, and volumes (claim 5801)" {
     // Truncate on an unopened handle is EBADF.
     init();
     try std.testing.expectEqual(@as(i64, -2), truncate(1, 0, 4));
+}
+
+test "file_table: file create attribution uses the effective OWNERS owner" {
+    process.init();
+    defer process.init();
+    trust.init();
+    defer trust.init();
+    const pid = process.create("AUDITPROBE.ELF", .{}, .{}, .{}) orelse return error.TestUnexpectedResult;
+    const inst = process.instance(pid) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(trust.LoadResult.ok, trust.load("#v1\nNEWFILE.TXT\t666\t2000\t-\n"));
+    const attribution = fileCreateAttribution(@intCast(pid), "NEWFILE.TXT") orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(audit_journal.processPrincipal(inst), attribution.actor);
+    try std.testing.expectEqual(audit_journal.uidPrincipal(2000), attribution.owner);
+    try std.testing.expectEqual(audit_journal.permissionWordAuthority(@intCast(@ctz(grant.word_file))), attribution.authority);
 }
 
 test "file_table: replacement authorizes both ends before backend mutation" {
