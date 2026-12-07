@@ -204,7 +204,7 @@ func truncatedPrefix(raw []byte) bool {
 					return true
 				}
 				if u32(raw[pos:]) != 0x02014b50 {
-					return false
+					return zip64TailTruncated(raw, pos)
 				}
 				if len(raw)-pos < cenSize {
 					return true
@@ -221,6 +221,41 @@ func truncatedPrefix(raw []byte) bool {
 			return false
 		}
 	}
+}
+
+// zip64TailTruncated recognizes a partial ZIP64 extension chain after a
+// complete central directory in classification-only prefix validation.
+func zip64TailTruncated(raw []byte, pos int) bool {
+	if len(raw) >= eocdSize && u32(raw[len(raw)-eocdSize:]) == 0x06054b50 {
+		return false
+	}
+	if u32(raw[pos:]) != 0x06064b50 {
+		return false
+	}
+	if len(raw)-pos < 56 {
+		return true
+	}
+	h := raw[pos:]
+	size := u64(h[4:])
+	if size < 44 || size > ^uint64(0)-12 {
+		return false
+	}
+	total := size + 12
+	if uint64(len(raw)-pos) < total {
+		return true
+	}
+	pos += int(total)
+	if pos == len(raw) || len(raw)-pos < 4 {
+		return true
+	}
+	if u32(raw[pos:]) != 0x07064b50 {
+		return false
+	}
+	if len(raw)-pos < 20 {
+		return true
+	}
+	pos += 20
+	return pos == len(raw) || len(raw)-pos < eocdSize
 }
 
 // centralShape validates exactly n central records occupying [start,end).
@@ -301,8 +336,9 @@ func zip64BeforeEOCD(raw []byte, at int) (zip64Info, bool) {
 	return z, false
 }
 
-// analyzeEOCD proves or disproves an EOCD candidate by the structural
-// relationship between its central directory and any ZIP64 extension chain.
+// analyzeEOCD proves or disproves an EOCD candidate by anchoring any ZIP64
+// chain in the outer central-directory parse. ZIP64-shaped bytes consumed as
+// central metadata never become structures.
 func analyzeEOCD(raw []byte, at int) (valid bool, zip64 bool) {
 	if at < 0 || at+eocdSize > len(raw) {
 		return false, false
@@ -311,25 +347,41 @@ func analyzeEOCD(raw []byte, at int) (valid bool, zip64 bool) {
 	if at+eocdSize+int(u16(e[20:])) > len(raw) {
 		return false, false
 	}
-	if z, ok := zip64BeforeEOCD(raw, at); ok {
-		if z.cdOff > z.off || z.off-z.cdOff != z.cdSize {
-			return false, false
+	cdSize, cdOff := u32(e[12:]), u32(e[16:])
+	n := uint64(u16(e[8:]))
+	cdEnd := uint64(cdOff) + uint64(cdSize)
+	outerSpan := n != 0xffff && centralShape(raw, uint64(cdOff), cdEnd, n)
+	z, has64 := zip64BeforeEOCD(raw, at)
+	zSelfValid := false
+	if has64 && z.cdOff <= z.off && z.off-z.cdOff == z.cdSize {
+		zSelfValid = centralShape(raw, z.cdOff, z.off, z.count)
+	}
+	if outerSpan {
+		if cdEnd == uint64(at) {
+			// The outer central directory consumes every byte before this
+			// EOCD. Anything ZIP64-shaped within it was metadata, not structure.
+			return true, false
 		}
-		if !centralShape(raw, z.cdOff, z.off, z.count) {
-			return false, false
+		if has64 && zSelfValid && z.off == cdEnd {
+			return true, true
 		}
+		return false, false
+	}
+	if !has64 || !zSelfValid {
+		return false, false
+	}
+	// Sentinel-valued classical fields defer to the ZIP64 record. Otherwise
+	// tolerate a corrupted classical offset only when the outer count/size and
+	// ZIP64 fields independently prove the same physical central span.
+	if n == 0xffff || cdSize == 0xffffffff || cdOff == 0xffffffff {
 		return true, true
 	}
-	cdSize, cdOff := u32(e[12:]), u32(e[16:])
-	cdEnd := uint64(cdOff) + uint64(cdSize)
-	if cdEnd != uint64(at) {
+	if z.off < uint64(cdSize) {
 		return false, false
 	}
-	n := uint64(u16(e[8:]))
-	if n == 0xffff || !centralShape(raw, uint64(cdOff), cdEnd, n) {
-		return false, false
-	}
-	return true, false
+	start := z.off - uint64(cdSize)
+	proved := start == z.cdOff && uint64(cdSize) == z.cdSize && n == z.count && centralShape(raw, start, z.off, n)
+	return proved, proved
 }
 
 // rejectedEOCD scans candidates only to classify rejected input. Acceptance
