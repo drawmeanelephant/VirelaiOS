@@ -3879,7 +3879,7 @@ vgate_run 34 -- \
     --script '$RUN_DIR/script-34.txt' \
     --pointer-virtio '80,95,d;80,95;80,95;80,95;300,95,u' \
     --pointer-virtio-after 'goreader: ready' \
-    --input-string 'cq' \
+    --input-string 'c' \
     --input-string-after 'goreader: select n=17' \
     --script3 '$RUN_DIR/script3-34.txt' \
     --script3-after 'goreader: copy text/plain n=17' \
