@@ -2071,8 +2071,9 @@ vgate_run j1 -- \
     --input-chords 'up,f,f,r,tab,tab,j,o,u,r,n,e,y,ctrl-o,C,O,M,P,O,S,E,.,P,D,F,return,escape,q' \
     --input-chords-after 'gomail: window' --input-chords-delay 0.5 \
     --script3 '$RUN_DIR/script3-j.txt' --script3-after 'gomail: closed draft DRAFT-1' \
-    --input-chords2 'ctrl-s,m,I,N,B,O,X,return,q' \
+    --input-chords2 'ctrl-s,m' \
     --input-chords2-after 'gomail: draft ready DRAFT-1' \
+    --input-string $'INBOX\n' --input-string-after 'gomail: move prompt 1' \
     --script4 '$RUN_DIR/script4-j.txt' --script4-after 'gomail: move 1 INBOX' \
     --script-expect 'j-comms-done' --timeout 300
 
@@ -2190,8 +2191,9 @@ vgate_run j2 -- \
     --input-chords 'up,f,f,r,tab,tab,j,o,u,r,n,e,y,ctrl-o,C,O,M,P,O,S,E,.,P,D,F,return,escape,q' \
     --input-chords-after 'gomail: window' --input-chords-delay 0.5 \
     --script3 '$RUN_DIR/script3-j.txt' --script3-after 'gomail: closed draft DRAFT-1' \
-    --input-chords2 'ctrl-s,m,I,N,B,O,X,return,q' \
+    --input-chords2 'ctrl-s,m' \
     --input-chords2-after 'gomail: draft ready DRAFT-1' \
+    --input-string $'INBOX\n' --input-string-after 'gomail: move prompt 1' \
     --script4 '$RUN_DIR/script4-j.txt' --script4-after 'gomail: move 1 INBOX' \
     --script-expect 'j-comms-done' --timeout 300
 
@@ -2309,8 +2311,9 @@ vgate_run j3 -- \
     --input-chords 'up,f,f,r,tab,tab,j,o,u,r,n,e,y,ctrl-o,C,O,M,P,O,S,E,.,P,D,F,return,escape,q' \
     --input-chords-after 'gomail: window' --input-chords-delay 0.5 \
     --script3 '$RUN_DIR/script3-j.txt' --script3-after 'gomail: closed draft DRAFT-1' \
-    --input-chords2 'ctrl-s,m,I,N,B,O,X,return,q' \
+    --input-chords2 'ctrl-s,m' \
     --input-chords2-after 'gomail: draft ready DRAFT-1' \
+    --input-string $'INBOX\n' --input-string-after 'gomail: move prompt 1' \
     --script4 '$RUN_DIR/script4-j.txt' --script4-after 'gomail: move 1 INBOX' \
     --script-expect 'j-comms-done' --timeout 300
 
