@@ -135,10 +135,14 @@ public final class NetTcpRelay {
     private var peerMSS: UInt16 = 0
     private var finSent = false
     private var rstSent = false
-    /// Consecutive duplicate acknowledgements (ack not advancing while
-    /// bytes are in flight); three trigger a fast retransmit — M179c's
-    /// replacement for the old count-to-`stallLimit` stall death.
+    /// Consecutive duplicate acknowledgements (ack and window both not
+    /// changing while bytes are in flight); three trigger one fast
+    /// retransmit for that loss epoch — M179c's replacement for the old
+    /// count-to-`stallLimit` stall death.
     private var dupAcks = 0
+    /// The cumulative ack whose loss epoch already spent its fast
+    /// retransmit; further duplicates wait on ACK progress or the RTO.
+    private var fastRtxAck: UInt32?
     /// Retransmission attempts spent on the current unacked flight —
     /// RTO and fast-retransmit bursts share the budget; at `retryLimit`
     /// the stream is dead (named RST).
@@ -202,6 +206,7 @@ public final class NetTcpRelay {
         finSent = false
         rstSent = false
         dupAcks = 0
+        fastRtxAck = nil
         rtxAttempts = 0
         rto = Self.rtoFloor
         rtxDeadline = nil
@@ -574,6 +579,7 @@ public final class NetTcpRelay {
             }
             peerWnd = wnd
             dupAcks = 0
+            fastRtxAck = nil
             // Retention bookkeeping (M179c): free the acked prefix of
             // `tx` — it is the head the reader's high-water check
             // watches — and reset the retransmission state (progress
@@ -587,18 +593,24 @@ public final class NetTcpRelay {
             rto = Self.rtoFloor
             rtxDeadline = peerAck == srvNxt ? nil : now().addingTimeInterval(rto)
         } else if adv == 0 {
+            let sameWindow = wnd == peerWnd
             peerWnd = wnd
             if countStall, Int32(bitPattern: srvNxt &- ack) > 0 {
-                // M179c: a duplicate acknowledgement while bytes are in
-                // flight is fast-retransmit evidence, not a verdict the
-                // stream is dead — three in a row resend from the
-                // oldest unacked byte. The shared attempts budget is
-                // what finally kills the stream (named RST).
-                dupAcks += 1
-                if dupAcks >= 3 {
+                // RFC 5681's duplicate-ACK test includes an unchanged
+                // advertised window: a same-ack window change is a window
+                // update, never loss evidence.
+                if sameWindow {
+                    dupAcks += 1
+                    if dupAcks >= 3 {
+                        dupAcks = 0
+                        if fastRtxAck != ack {
+                            fastRtxAck = ack
+                            retransmitLocked("three duplicate ACKs")
+                            return dead
+                        }
+                    }
+                } else {
                     dupAcks = 0
-                    retransmitLocked("three duplicate ACKs")
-                    return dead
                 }
             } else {
                 dupAcks = 0
@@ -648,10 +660,11 @@ public final class NetTcpRelay {
         retransmitLocked("RTO \(Int(rto * 1000)) ms")
     }
 
-    /// One retransmission burst: resend the flight from the oldest
-    /// unacknowledged byte (window- and MSS-capped, FIN included), or —
-    /// with the attempts budget spent — end the stream with the named
-    /// RST the old `stallLimit` used to emit. Requires `lock`.
+    /// One retransmission: resend at most one already-emitted,
+    /// window- and MSS-capped segment from the oldest unacknowledged
+    /// byte (or the FIN when it is that oldest item), or — with the
+    /// attempts budget spent — end the stream with the named RST the old
+    /// `stallLimit` used to emit. Requires `lock`.
     private func retransmitLocked(_ reason: String) {
         guard Int32(bitPattern: srvNxt &- peerAck) > 0 else {
             rtxDeadline = nil
@@ -666,23 +679,25 @@ public final class NetTcpRelay {
         rtxAttempts += 1
         let mss = peerMSS == 0 ? Self.payloadBound : min(Int(peerMSS), Self.payloadBound)
         let edge = peerAck &+ UInt32(peerWnd)
-        var seq = peerAck
+        let seq = peerAck
         var resent = 0
-        // Data first: the buffered range [peerAck, txBase+tx.count).
-        let dataEnd = txBase &+ UInt32(tx.count)
-        while Int32(bitPattern: seq &- dataEnd) < 0 {
+        // Data comes only from sequence space emitted before `srvNxt`;
+        // the still-queued tail of `tx` is new data, not a retransmit.
+        let sentCount = min(tx.count, Int(srvNxt &- txBase))
+        let dataEnd = txBase &+ UInt32(sentCount)
+        if Int32(bitPattern: seq &- dataEnd) < 0 {
             let avail = Int32(bitPattern: edge &- seq)
-            guard avail > 0 else { break }
-            let off = Int(seq &- txBase)
-            let count = min(mss, min(Int(avail), Int(dataEnd &- seq)))
-            emitLocked(flags: 0x10, payload: Array(tx[off..<off + count]), seq: seq, ack: rcvNxt)
-            seq = seq &+ UInt32(count)
-            resent += count
+            if avail > 0 {
+                let off = Int(seq &- txBase)
+                let count = min(mss, min(Int(avail), Int(dataEnd &- seq)))
+                if count > 0 {
+                    emitLocked(flags: 0x10, payload: Array(tx[off..<off + count]), seq: seq, ack: rcvNxt)
+                    resent += count
+                }
+            }
         }
-        // A FIN occupying the unacked tail is resent as FIN.
-        if finSent, Int32(bitPattern: seq &- srvNxt) < 0 {
+        if finSent, seq == (srvNxt &- 1) {
             emitLocked(flags: 0x11, payload: [], seq: seq, ack: rcvNxt)
-            seq = seq &+ 1
         }
         rto = min(rto * 2, Self.rtoCeiling)
         rtxDeadline = now().addingTimeInterval(rto)
