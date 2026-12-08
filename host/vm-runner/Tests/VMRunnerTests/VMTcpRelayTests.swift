@@ -734,11 +734,13 @@ final class NetTcpRelayTests: XCTestCase {
 
     func testFastRetransmitSendsOneOldestAlreadySentSegment() throws {
         let relay = makeRelay()
-        relay.begin(synFrame: syn(), 58)
+        relay.begin(synFrame: syn(mss: 1460, wnd: 0), 58)
         let up = try upstream(relay)
         defer { close(up); relay.shutdown() }
         let body = (0..<6000).map { UInt8($0 % 239) }
+        _ = relay.guestAckSegment(seg(seq: guestIsn + 1, ack: serverIsn + 1, wnd: 0), 54)
         writeUpstream(up, body)
+        XCTAssertTrue(waitFor { relay.pendingUpstreamBytes == body.count })
         _ = relay.guestAckSegment(seg(seq: guestIsn + 1, ack: serverIsn + 1, wnd: 4096), 54)
         _ = relay.pump()
         XCTAssertTrue(waitFor { self.frameCount == 3 })
