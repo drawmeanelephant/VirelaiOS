@@ -131,7 +131,7 @@ final class NetTcpRelayTests: XCTestCase {
 
     /// A real loopback listener on an ephemeral port; starts the relay
     /// against it and returns the accepted upstream fd.
-    private func upstream(_ relay: NetTcpRelay) throws -> Int32 {
+    private func upstream(_ relay: NetTcpRelay, afterStart: (() -> Void)? = nil) throws -> Int32 {
         let listener = socket(AF_INET, SOCK_STREAM, 0)
         XCTAssertGreaterThanOrEqual(listener, 0)
         var addr = sockaddr_in()
@@ -154,6 +154,7 @@ final class NetTcpRelayTests: XCTestCase {
             }
         }
         relay.start("127.0.0.1", UInt16(bigEndian: actual.sin_port))
+        afterStart?()
         // A listener goes readable once a handshake completes — poll
         // before accept() so a starved dial fails at the bound instead
         // of parking the test inside the syscall (#2507).
@@ -167,11 +168,9 @@ final class NetTcpRelayTests: XCTestCase {
         close(listener)
         // The socket is accepted but the reader thread may not have
         // cleared `connecting` yet — guest payload in that window is
-        // dropped as .dialing (#2377) and this harness never
-        // retransmits, so the request would never reach `up`. The
-        // connect log posts after the flag clears; waiting for it
-        // makes the forwarding path deterministic under a saturated
-        // host.
+        // buffered as .dialing (#2377), but waiting for the connect
+        // log keeps the forwarding path deterministic under a
+        // saturated host.
         XCTAssertTrue(waitFor { self.logged(matching: "connected") })
         return up
     }
@@ -428,12 +427,14 @@ final class NetTcpRelayTests: XCTestCase {
         XCTAssertTrue(relay.isDead)
     }
 
-    // M179c: a duplicate-ACK storm is no longer an instant verdict —
-    // every trio is a fast retransmit, and the stream dies only when the
-    // shared attempts budget (retryLimit bursts) is spent. The named
-    // RST is the same observable reset the old stallLimit emitted.
+    // M179c: unacknowledged bytes are retransmitted under the RTO
+    // backstop, and the stream dies only when the shared attempts budget
+    // is spent. The named RST is the same observable reset the old
+    // stallLimit emitted.
     func testUnacknowledgedInFlightBytesEventuallyReset() throws {
+        let clock = TestClock()
         let relay = makeRelay()
+        relay.now = { clock.now }
         relay.begin(synFrame: syn(), 58)
         let up = try upstream(relay)
         defer { close(up); relay.shutdown() }
@@ -442,14 +443,12 @@ final class NetTcpRelayTests: XCTestCase {
         _ = relay.pump()
         XCTAssertTrue(waitFor { self.frameCount == 1 })
 
-        // retryLimit bursts, each taking three non-advancing ACKs; the
-        // RST lands when the attempts budget is spent, i.e. one trio
-        // past the last allowed resend.
         var killed = false
-        for i in 1...NetTcpRelay.retryLimit * 3 + 3 {
-            killed = relay.guestAckSegment(seg(seq: guestIsn + 1, ack: serverIsn + 1, wnd: 0), 54)
+        for _ in 0...NetTcpRelay.retryLimit {
+            clock.advance(NetTcpRelay.rtoCeiling)
+            relay.tick()
+            killed = relay.isDead
             if killed { break }
-            if i % 3 == 0 { XCTAssertTrue(logged(matching: "three duplicate ACKs")) }
         }
         XCTAssertTrue(killed)
         XCTAssertTrue(logged(matching: "retransmission attempts"))
@@ -461,7 +460,9 @@ final class NetTcpRelayTests: XCTestCase {
     // side reads EOF instead of holding a live connection that only an
     // unrelated SYN purge would ever reap.
     func testDeadRelayClosesTheUpstream() throws {
+        let clock = TestClock()
         let relay = makeRelay()
+        relay.now = { clock.now }
         relay.begin(synFrame: syn(), 58)
         let up = try upstream(relay)
         defer { close(up); relay.shutdown() }
@@ -471,8 +472,10 @@ final class NetTcpRelayTests: XCTestCase {
         XCTAssertTrue(waitFor { self.frameCount == 1 })
 
         var killed = false
-        for _ in 0..<NetTcpRelay.retryLimit * 3 + 3 {
-            killed = relay.guestAckSegment(seg(seq: guestIsn + 1, ack: serverIsn + 1, wnd: 0), 54)
+        for _ in 0...NetTcpRelay.retryLimit {
+            clock.advance(NetTcpRelay.rtoCeiling)
+            relay.tick()
+            killed = relay.isDead
             if killed { break }
         }
         XCTAssertTrue(killed)
@@ -613,7 +616,7 @@ final class NetTcpRelayTests: XCTestCase {
 
     // #2377 — start() must not run the blocking connect() on the
     // capture thread: it returns at once and the dial happens on the
-    // reader. Guest payload mid-dial is dropped — never written to a
+    // reader. Guest payload mid-dial is buffered — never written to a
     // half-dialed socket and never RST.
     func testStartDoesNotDialOnTheCallingThread() throws {
         let relay = makeRelay()
@@ -633,6 +636,28 @@ final class NetTcpRelayTests: XCTestCase {
         // socket.
         XCTAssertTrue(delivery == .dialing || delivery == .dead)
         if delivery == .dialing { XCTAssertEqual(frameCount, 0) }
+    }
+
+    // Payload offered in the async-connect window is retained in order
+    // and flushed when the dial lands — never written to a half-dialed
+    // socket, never dependent on the guest retransmitting the whole
+    // window before its write budget runs out.
+    func testPayloadWhileDialingFlushesInOrderWhenConnectLands() throws {
+        let relay = makeRelay()
+        relay.connectDelay = 0.05
+        relay.begin(synFrame: syn(), 58)
+        var deliveries: [NetTcpRelay.Delivery] = []
+        let up = try upstream(relay, afterStart: {
+            let first = self.seg(seq: self.guestIsn + 1, ack: self.serverIsn + 1, payload: [1, 2, 3])
+            let second = self.seg(seq: self.guestIsn + 4, ack: self.serverIsn + 1, payload: [4, 5, 6])
+            deliveries.append(relay.guestDataSegment(first, first.count))
+            deliveries.append(relay.guestDataSegment(second, second.count))
+        })
+        defer { close(up); relay.shutdown() }
+        XCTAssertEqual(deliveries, [.dialing, .dialing])
+        XCTAssertEqual(readUpstream(up, 6), [1, 2, 3, 4, 5, 6])
+        XCTAssertTrue(waitFor { self.frameCount == 1 })
+        XCTAssertEqual(tcpAck(frame(at: 0)), guestIsn + 7)
     }
 
     // --- M179c (#3152): retention + retransmission + injected loss --------
@@ -698,6 +723,128 @@ final class NetTcpRelayTests: XCTestCase {
         XCTAssertEqual(tcpSeq(frame(at: 2)), serverIsn + 1 + 1460)
         XCTAssertEqual(payload(of: frame(at: 2)), Array(body[1460..<2000]))
         XCTAssertTrue(logged(matching: "three duplicate ACKs"))
+    }
+
+    func testSameAckWindowUpdatesAreNotDuplicateAckEvidence() throws {
+        let relay = makeRelay()
+        relay.begin(synFrame: syn(), 58)
+        let up = try upstream(relay)
+        defer { close(up); relay.shutdown() }
+        let body = (0..<2000).map { UInt8($0 % 233) }
+        writeUpstream(up, body)
+        _ = relay.guestAckSegment(seg(seq: guestIsn + 1, ack: serverIsn + 1, wnd: 4096), 54)
+        _ = relay.pump()
+        XCTAssertTrue(waitFor { self.frameCount == 2 })
+
+        let gapAck = serverIsn + 1 + 1460
+        _ = relay.guestAckSegment(seg(seq: guestIsn + 1, ack: gapAck, wnd: 4096), 54)
+        for wnd in [UInt16(5000), 8192, 12000] {
+            _ = relay.guestAckSegment(seg(seq: guestIsn + 1, ack: gapAck, wnd: wnd), 54)
+            _ = relay.pump()
+        }
+        XCTAssertEqual(frameCount, 2)
+        XCTAssertFalse(logged(matching: "three duplicate ACKs"))
+
+        for _ in 0..<3 {
+            _ = relay.guestAckSegment(seg(seq: guestIsn + 1, ack: gapAck, wnd: 12000), 54)
+        }
+        XCTAssertEqual(frameCount, 3)
+        XCTAssertEqual(tcpSeq(frame(at: 2)), gapAck)
+        XCTAssertEqual(payload(of: frame(at: 2)), Array(body[1460..<2000]))
+    }
+
+    func testFastRetransmitSendsOneOldestAlreadySentSegment() throws {
+        let relay = makeRelay()
+        relay.begin(synFrame: syn(mss: 1460, wnd: 0), 58)
+        let up = try upstream(relay)
+        defer { close(up); relay.shutdown() }
+        let body = (0..<6000).map { UInt8($0 % 239) }
+        _ = relay.guestAckSegment(seg(seq: guestIsn + 1, ack: serverIsn + 1, wnd: 0), 54)
+        writeUpstream(up, body)
+        XCTAssertTrue(waitFor { relay.pendingUpstreamBytes == body.count })
+        _ = relay.guestAckSegment(seg(seq: guestIsn + 1, ack: serverIsn + 1, wnd: 4096), 54)
+        _ = relay.pump()
+        XCTAssertTrue(waitFor { self.frameCount == 3 })
+        let sendNext = relay.currentSeqAck().seq
+
+        let gapAck = serverIsn + 1 + 1460
+        _ = relay.guestAckSegment(seg(seq: guestIsn + 1, ack: gapAck, wnd: 4096), 54)
+        for _ in 0..<3 {
+            _ = relay.guestAckSegment(seg(seq: guestIsn + 1, ack: gapAck, wnd: 4096), 54)
+        }
+        XCTAssertEqual(frameCount, 4)
+        let rtx = frame(at: 3)
+        XCTAssertEqual(tcpSeq(rtx), gapAck)
+        XCTAssertEqual(payload(of: rtx), Array(body[1460..<2920]))
+        XCTAssertLessThanOrEqual(payload(of: rtx).count, NetTcpRelay.payloadBound)
+        XCTAssertLessThanOrEqual(tcpSeq(rtx) + UInt32(payload(of: rtx).count), sendNext)
+    }
+
+    func testDuplicateAcksDoNotRepeatFastRetransmitBeforeAckAdvances() throws {
+        let relay = makeRelay()
+        relay.begin(synFrame: syn(), 58)
+        let up = try upstream(relay)
+        defer { close(up); relay.shutdown() }
+        let body = (0..<4000).map { UInt8($0 % 241) }
+        writeUpstream(up, body)
+        _ = relay.guestAckSegment(seg(seq: guestIsn + 1, ack: serverIsn + 1, wnd: 4096), 54)
+        _ = relay.pump()
+        XCTAssertTrue(waitFor { self.frameCount == 3 })
+
+        let firstGap = serverIsn + 1 + 1460
+        _ = relay.guestAckSegment(seg(seq: guestIsn + 1, ack: firstGap, wnd: 4096), 54)
+        for _ in 0..<3 {
+            _ = relay.guestAckSegment(seg(seq: guestIsn + 1, ack: firstGap, wnd: 4096), 54)
+        }
+        XCTAssertEqual(frameCount, 4)
+        XCTAssertEqual(tcpSeq(frame(at: 3)), firstGap)
+
+        for _ in 0..<6 {
+            _ = relay.guestAckSegment(seg(seq: guestIsn + 1, ack: firstGap, wnd: 4096), 54)
+        }
+        XCTAssertEqual(frameCount, 4)
+
+        let secondGap = serverIsn + 1 + 2920
+        _ = relay.guestAckSegment(seg(seq: guestIsn + 1, ack: secondGap, wnd: 4096), 54)
+        for _ in 0..<3 {
+            _ = relay.guestAckSegment(seg(seq: guestIsn + 1, ack: secondGap, wnd: 4096), 54)
+        }
+        XCTAssertEqual(frameCount, 5)
+        XCTAssertEqual(tcpSeq(frame(at: 4)), secondGap)
+        XCTAssertEqual(payload(of: frame(at: 4)), Array(body[2920..<4000]))
+    }
+
+    func testRetransmittedFinOnlyWhenOldestUnacked() throws {
+        let clock = TestClock()
+        let relay = makeRelay()
+        relay.now = { clock.now }
+        relay.begin(synFrame: syn(), 58)
+        let up = try upstream(relay)
+        let body = [UInt8](repeating: 0x69, count: 100)
+        writeUpstream(up, body)
+        close(up)
+        defer { relay.shutdown() }
+        _ = relay.guestAckSegment(seg(seq: guestIsn + 1, ack: serverIsn + 1, wnd: 1460), 54)
+        _ = relay.pump()
+        XCTAssertTrue(waitFor { self.frameCount == 2 })
+        XCTAssertEqual(payload(of: frame(at: 0)), body)
+        XCTAssertEqual(tcpFlags(frame(at: 1)) & 0x01, 0x01)
+
+        clock.advance(NetTcpRelay.rtoFloor)
+        relay.tick()
+        XCTAssertEqual(frameCount, 3)
+        XCTAssertEqual(payload(of: frame(at: 2)), body)
+        XCTAssertEqual(tcpSeq(frame(at: 2)), serverIsn + 1)
+        XCTAssertEqual(tcpFlags(frame(at: 2)) & 0x01, 0)
+
+        let finSeq = serverIsn + 1 + 100
+        _ = relay.guestAckSegment(seg(seq: guestIsn + 1, ack: finSeq, wnd: 1460), 54)
+        clock.advance(NetTcpRelay.rtoFloor)
+        relay.tick()
+        XCTAssertEqual(frameCount, 4)
+        XCTAssertEqual(tcpSeq(frame(at: 3)), finSeq)
+        XCTAssertEqual(tcpFlags(frame(at: 3)) & 0x01, 0x01)
+        XCTAssertEqual(payload(of: frame(at: 3)), [])
     }
 
     // Reordering after a dropped segment delivers in order: emits

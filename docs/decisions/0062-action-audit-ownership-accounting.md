@@ -4,11 +4,22 @@
   amended 2026-11-30 by card #4005 to freeze the envelope taxonomy;
   amended 2026-12-02 by card #4034 with measured self-cost evidence;
   amended 2026-12-03 by card #4093 with the #4092 per-object identity lanes,
-  revised 2026-12-04 after independent review of #4125
-- Status: **Proposed** — the audit behavior as a whole is not accepted yet.
-  Card **#3979** covers only the first mechanical scaffold slice; card
-  **#4034** adds measured evidence for D7's self-cost slice without accepting
-  the rest of the arc.
+  revised 2026-12-04 after independent review of #4125;
+  accepted in part 2026-12-07 by card #4096 for the wired object types
+- Status: **Accepted for the wired object types** — process create/exit;
+  VirtioFS/FUSE file `create` where the mutation reply proves a nonzero
+  generation; kernel `settings_key` `commit`; socket
+  `bind`/`listen`/`connect`/`accept`/`close`; grant-row `grant`/`revoke`
+  writes on the machine singleton; measured-exec image `measure`/`execute`
+  on content identity; and the wired denial-plane machine,
+  network-namespace, socket, and content outcomes. Still proposed or
+  unwired: window, surface, session, snapshot, seat, and service object
+  lanes; input/window routing and focus-seat routing; clipboard/drag
+  payload publication; machine lifecycle; host-integration requests;
+  richer endpoint metadata; DNS query audit; file `destroy`/`rename` and
+  every VLFS or custom-virtio host-channel file mutation; arbitrary
+  authority `authorize` records beyond the wired denial decisions;
+  persistent export and any bug-report bundle.
 - Related: ADR 0024 (trust and isolation), ADR 0043 (observability),
   ADR 0047 (`sys_procs` v2 accounting), ADR 0051 (host integration),
   ADR 0052 (agent identity and the existing agent/assist receipt lanes),
@@ -639,6 +650,28 @@ the corpus therefore carries a 2000 ppm regression budget and records the
 spread rather than claiming that every wall-clock sample is noise-free. The
 benchmark uses a transient in-memory fixture and never writes the live
 evidence planes.
+
+Card #4096's re-measurement with the M222b/c writers live exposed the fixed
+work comparison's remaining validity hazard: the monitor thread originally
+measured wall time while guest IRQs and scheduler preemption could interpose,
+so single boots produced both clamped zero samples and samples above 11,000
+ppm while the independently measured write cost remained about 120 ns/event
+(about 120 ppm at 1,000 events/s). Masking local IRQs removed that guest-side
+preemption but did not by itself make the comparison valid on a busy host: a
+subsequent full `live-bench` diagnostic still observed sustained medians of
+3634/11328/9343 ppm while write means were 119/119/113 ns. The benchmark
+therefore now treats host and residual interrupt noise as additive positive
+noise in 15 alternating IRQ-masked off/on measurements and compares the
+cleanest minimum-duration slices. That row is a regression tripwire for large
+fixed-work overhead; because the expected signal is only about 120 ppm, host
+frequency variation can still clamp it to zero. The direct write-cost rows are
+the quantitative D7 evidence, while the sustained row bounds larger overhead.
+The first final-shape three-boot diagnostic observed write mean 122/121/122
+ns, write p95 125/125/125 ns, guard mean 1/1/1 ns, sustained overhead 0/0/0
+ppm at 948/1022/1013 events/s, and drain max 20/6/6 µs. Those observations
+are measured evidence against the existing ceilings, not a basis for changing
+the budgets: the high unmasked and IRQ-masked median samples were measurement
+artifacts, not a writer-cost regression.
 
 ## Rejected alternatives
 

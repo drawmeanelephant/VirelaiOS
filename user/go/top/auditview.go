@@ -25,6 +25,9 @@
 package main
 
 import (
+	"encoding/binary"
+	"encoding/hex"
+	"strconv"
 	"strings"
 
 	"virelai/shlib"
@@ -129,25 +132,27 @@ const (
 // kernel ring, each sampled independently — a missing lane marks its
 // own section, never the other's.
 type AgentView struct {
-	key           []byte
-	hasKey        bool
-	rows          []agentRow
-	akey          []byte
-	hasAKey       bool
-	arows         []agentRow
-	krows         []krcpt
-	listed        bool // the agent lane directory answered
-	alisted       bool // the assist lane directory answered
-	nVerif        int
-	nBad          int
-	anVerif       int
-	anBad         int
-	denialsErr    int64  // the op-2 errno, 0 when the ring was served
-	denialDropped uint64 // receipts the ring evicted unread
-	lifeJournal   journalPlane
-	denialJournal journalPlane
-	filter        auditFilter
-	refreshed     bool
+	key              []byte
+	hasKey           bool
+	rows             []agentRow
+	akey             []byte
+	hasAKey          bool
+	arows            []agentRow
+	krows            []krcpt
+	listed           bool // the agent lane directory answered
+	alisted          bool // the assist lane directory answered
+	nVerif           int
+	nBad             int
+	anVerif          int
+	anBad            int
+	denialsErr       int64  // the op-2 errno, 0 when the ring was served
+	denialDropped    uint64 // receipts the ring evicted unread
+	lifeJournal      journalPlane
+	denialJournal    journalPlane
+	durableJournal   journalPlane
+	authorityJournal journalPlane
+	filter           auditFilter
+	refreshed        bool
 }
 
 // Seams: the syscall-adjacent calls as package vars so host tests can
@@ -211,6 +216,8 @@ func (v *AgentView) Refresh() {
 	}
 	v.refreshJournal(&v.lifeJournal, vi.AuditPlaneLifecycle)
 	v.refreshJournal(&v.denialJournal, vi.AuditPlaneDenial)
+	v.refreshJournal(&v.durableJournal, vi.AuditPlaneDurable)
+	v.refreshJournal(&v.authorityJournal, vi.AuditPlaneAuthority)
 	v.listed = v.readLane(agentCanon, agentHostDir, v.key, v.hasKey,
 		"agent", "agent", &v.rows, &v.nVerif, &v.nBad)
 	v.alisted = v.readLane(assistCanon, assistHostDir, v.akey, v.hasAKey,
@@ -438,7 +445,9 @@ func (v *AgentView) Lines() []string {
 	out = append(out, "", "audit journal (slot 97):")
 	out = append(out, "  "+journalLine("lifecycle", &v.lifeJournal))
 	out = append(out, "  "+journalLine("denial", &v.denialJournal))
-	for _, row := range journalRecent(&v.lifeJournal, &v.denialJournal) {
+	out = append(out, "  "+journalLine("durable", &v.durableJournal))
+	out = append(out, "  "+journalLine("authority", &v.authorityJournal))
+	for _, row := range journalRecent(&v.lifeJournal, &v.denialJournal, &v.durableJournal, &v.authorityJournal) {
 		out = append(out, "  "+journalRecordLine(row))
 	}
 	return out
@@ -470,8 +479,7 @@ func journalLine(name string, p *journalPlane) string {
 		" complete=" + complete
 }
 
-// journalRecent merges the retained lifecycle/denial rows in global
-// sequence order. The retained rows are only the view's bounded evidence
+// journalRecent merges the retained plane rows in global sequence order. The retained rows are only the view's bounded evidence
 // window; watermarks and counters above are the completeness authority.
 func journalRecent(planes ...*journalPlane) []vi.AuditRecord {
 	var all []vi.AuditRecord
@@ -487,6 +495,60 @@ func journalRecent(planes ...*journalPlane) []vi.AuditRecord {
 		all = all[len(all)-journalRowsMax:]
 	}
 	return all
+}
+
+func journalObjectLabel(r vi.AuditRecord) string {
+	key := r.ObjectKeyBytes()
+	u64 := func(b []byte) string {
+		return strconv.FormatUint(binary.LittleEndian.Uint64(b), 10)
+	}
+	switch r.ObjectKind {
+	case vi.AuditObjectFile:
+		if len(key) == 16 {
+			return "fs=" + u64(key[0:8]) + " inode=" + u64(key[8:16])
+		}
+	case vi.AuditObjectSocket:
+		if len(key) == 8 {
+			return "handle=" + u64(key)
+		}
+	case vi.AuditObjectMachine:
+		if len(key) == 0 {
+			if r.Verb == vi.AuditVerbGrant || r.Verb == vi.AuditVerbRevoke {
+				return "grant-policy"
+			}
+			return "machine-singleton"
+		}
+	case vi.AuditObjectNetworkNamespace:
+		if len(key) == 0 {
+			return "network-namespace"
+		}
+	case vi.AuditObjectSettingsKey:
+		if len(key) > 0 {
+			printable := true
+			for _, b := range key {
+				if b < 0x21 || b > 0x7e {
+					printable = false
+					break
+				}
+			}
+			if printable {
+				return "key=" + string(key)
+			}
+			return "key=0x" + hex.EncodeToString(key)
+		}
+	case vi.AuditObjectContent:
+		if len(key) == vi.AuditObjectKeyBytes {
+			return "sha256=" + hex.EncodeToString(key)
+		}
+	default:
+		if len(key) == 8 {
+			return "id=" + u64(key)
+		}
+	}
+	if len(key) == 0 {
+		return "none"
+	}
+	return "key=0x" + hex.EncodeToString(key)
 }
 
 func journalRecordLine(r vi.AuditRecord) string {
@@ -507,6 +569,8 @@ func journalRecordLine(r vi.AuditRecord) string {
 	}
 	name := r.Plane.String() + " seq=" + vi.Itoa64(int64(r.Sequence)) +
 		" " + r.ObjectKind.String() + " " + r.Verb.String() + " " + r.Result.String() +
+		" obj=" + journalObjectLabel(r) +
+		" gen=" + strconv.FormatUint(r.ObjectGeneration, 10) +
 		" actor=" + kind + ":" + vi.Itoa64(int64(r.ActorID()))
 	if r.IsAuditReaderDenial() {
 		name += " refusal=audit-reader"
@@ -558,7 +622,9 @@ func (v *AgentView) Marker() string {
 		" bad=" + vi.Itoa64(int64(v.anBad)) +
 		" akey=" + keyText(v.hasAKey) +
 		" auditj " + journalMarker("life", &v.lifeJournal) +
-		" " + journalMarker("denial", &v.denialJournal)
+		" " + journalMarker("denial", &v.denialJournal) +
+		" " + journalMarker("durable", &v.durableJournal) +
+		" " + journalMarker("authority", &v.authorityJournal)
 }
 
 // RowMarker is one visible row's serial line (bounded callers cap the

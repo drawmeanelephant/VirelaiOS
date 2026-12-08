@@ -69,7 +69,7 @@ public final class NetTcpRelay {
         case gap                    // ahead of the in-order bound — dropped
         case closed                 // upstream EOF'd — dropped; buffered bytes + FIN still deliver
         case dead                   // no usable upstream — RST was emitted
-        case dialing                // upstream connect in flight — dropped; the guest retransmits
+        case dialing                // upstream connect in flight — buffered in order when possible; the rest retransmits
         case dropped                // injected loss (VIRELAI_NET_DROP tx) — the frame never arrived
     }
 
@@ -135,10 +135,14 @@ public final class NetTcpRelay {
     private var peerMSS: UInt16 = 0
     private var finSent = false
     private var rstSent = false
-    /// Consecutive duplicate acknowledgements (ack not advancing while
-    /// bytes are in flight); three trigger a fast retransmit — M179c's
-    /// replacement for the old count-to-`stallLimit` stall death.
+    /// Consecutive duplicate acknowledgements (ack and window both not
+    /// changing while bytes are in flight); three trigger one fast
+    /// retransmit for that loss epoch — M179c's replacement for the old
+    /// count-to-`stallLimit` stall death.
     private var dupAcks = 0
+    /// The cumulative ack whose loss epoch already spent its fast
+    /// retransmit; further duplicates wait on ACK progress or the RTO.
+    private var fastRtxAck: UInt32?
     /// Retransmission attempts spent on the current unacked flight —
     /// RTO and fast-retransmit bursts share the budget; at `retryLimit`
     /// the stream is dead (named RST).
@@ -159,6 +163,9 @@ public final class NetTcpRelay {
     /// before `begin`.
     var now: () -> Date = { Date() }
     var rtxTimerAutostart = true
+    /// Test-only dial delay: lets the suite place guest payload squarely
+    /// inside the async-connect window. Always zero in production.
+    var connectDelay: TimeInterval = 0
     /// `VIRELAI_NET_DROP` state per direction — nil = direction clean.
     /// `seen` counts data segments; every n-th is discarded; `dropped`
     /// is the leg-visible tally.
@@ -166,9 +173,15 @@ public final class NetTcpRelay {
     private var dropTx: (n: Int, seen: Int, dropped: Int)?
     private var dead = false
     /// True while the reader thread's blocking connect is in flight —
-    /// guest payload is dropped (the guest retransmits) rather than
-    /// written to a half-dialed socket (#2377).
+    /// in-order guest payload is retained and flushed when the dial
+    /// lands rather than written to a half-dialed socket (#2377).
     private var connecting = false
+    /// Contiguous payload accepted while `connecting`, keyed by
+    /// `rcvNxt` (the dial completes before any of it is written, so
+    /// rcvNxt cannot move meanwhile). Bounded by the fixed 4096-byte
+    /// window every relay reply advertises.
+    private var preconnectRx: [UInt8] = []
+    private static let preconnectCap = 4096
     /// False until `begin` ran (a lazy conn created by a stray segment
     /// answers RST — there is no handshake to continue).
     private var began = false
@@ -202,6 +215,7 @@ public final class NetTcpRelay {
         finSent = false
         rstSent = false
         dupAcks = 0
+        fastRtxAck = nil
         rtxAttempts = 0
         rto = Self.rtoFloor
         rtxDeadline = nil
@@ -260,10 +274,13 @@ public final class NetTcpRelay {
         upstreamClosed = false
         tx = []
         txBase = srvNxt
+        preconnectRx = []
+        let dialDelay = connectDelay
         lock.unlock()
         let reader = Thread { [weak self] in
             // The dial lives here so the capture thread never parks on
             // a blackholed upstream (#2377).
+            if dialDelay > 0 { Thread.sleep(forTimeInterval: dialDelay) }
             var wire = addr
             let rc = withUnsafePointer(to: &wire) { ptr in
                 ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
@@ -292,8 +309,13 @@ public final class NetTcpRelay {
                 self.onLog("NET-TCP-RELAY: upstream connect \(host):\(port) failed (errno \(e)); sent RST — the relay is dead for this connection")
                 return
             }
+            let flushed = self.flushPreconnectLocked()
             self.connecting = false
             self.lock.unlock()
+            if !flushed {
+                close(newFd)
+                return
+            }
             self.onLog("NET-TCP-RELAY: upstream \(host):\(port) connected (real server; bytes proxied, no crypto here)")
             var buf = [UInt8](repeating: 0, count: 4096)
             while true {
@@ -356,6 +378,40 @@ public final class NetTcpRelay {
         }
         reader.name = "net-tcp-relay-upstream"
         reader.start()
+    }
+
+    /// Write the contiguous bytes accepted while the dial was in flight,
+    /// advance the receive bound over them, and send one bare ACK so the
+    /// guest's window opens without waiting for its next retransmission.
+    /// Returns false when the write failed and the relay emitted RST.
+    /// Requires `lock`.
+    private func flushPreconnectLocked() -> Bool {
+        guard !preconnectRx.isEmpty else { return true }
+        guard fd >= 0 else { return false }
+        var written = 0
+        while written < preconnectRx.count {
+            let w = preconnectRx.withUnsafeBufferPointer { p in
+                write(fd, p.baseAddress! + written, preconnectRx.count - written)
+            }
+            if w < 0 {
+                if errno == EINTR { continue }
+                upstreamClosed = true
+                preconnectRx = []
+                emitResetLocked()
+                return false
+            }
+            if w == 0 {
+                upstreamClosed = true
+                preconnectRx = []
+                emitResetLocked()
+                return false
+            }
+            written += w
+        }
+        rcvNxt = rcvNxt &+ UInt32(written)
+        preconnectRx = []
+        emitLocked(flags: 0x10, payload: [], seq: srvNxt, ack: rcvNxt)
+        return true
     }
 
     /// Half-close the upstream fd; the reader observes EOF and closes it.
@@ -427,21 +483,51 @@ public final class NetTcpRelay {
         // ambiguous and never a legitimate retransmit — and negating it
         // would trap the whole runner. It answers .gap either way
         // (#2366); magnitude cannot trap for the rest.
-        if rel > 0 || rel == Int32.min {
+        if rel == Int32.min || (!connecting && rel > 0) {
             onLog("NET-TCP-RELAY: dropped a \(payloadLen)-byte guest segment ahead of the in-order bound (seq 0x\(hex32(seq)), expecting 0x\(hex32(rcvNxt))) — not forwarded upstream; the guest's retransmit fills the gap")
             return .gap
         }
-        let skip = min(Int(rel.magnitude), payloadLen)
+        let skip = rel < 0 ? min(Int(rel.magnitude), payloadLen) : 0
         let fresh = payloadLen - skip
         guard fresh > 0 else {
             onLog("NET-TCP-RELAY: deduplicated a retransmitted guest segment (seq 0x\(hex32(seq)), \(payloadLen) bytes already delivered upstream)")
             return .duplicate
         }
         if connecting {
-            // The dial runs on the reader thread; until it lands these
-            // bytes are dropped — the honest ack holds rcvNxt and the
-            // guest retransmits once the upstream is live (#2377).
-            onLog("NET-TCP-RELAY: dropped \(fresh) guest bytes — still dialing the upstream; the guest's retransmit lands once connected")
+            // The dial runs on the reader thread. Until it lands,
+            // retain the contiguous prefix the guest already offered
+            // (bounded by the fixed 4096-byte window the relay
+            // advertises); it flushes upstream as one ordered stream
+            // when connect() succeeds. Bytes ahead of that prefix are
+            // still dropped — accepting holes here would grow a second
+            // reassembly machinery for a sub-window race (#2377).
+            let freshSeq = seq &+ UInt32(skip)
+            let end = rcvNxt &+ UInt32(preconnectRx.count)
+            let relBuffered = Int32(bitPattern: freshSeq &- end)
+            var off = dataOff + skip
+            var freshLen = fresh
+            if relBuffered < 0 {
+                let covered = min(Int(relBuffered.magnitude), freshLen)
+                off += covered
+                freshLen -= covered
+                if freshLen == 0 {
+                    onLog("NET-TCP-RELAY: deduplicated a retransmitted guest segment while dialing upstream (seq 0x\(hex32(seq)))")
+                    return .dialing
+                }
+            }
+            guard relBuffered <= 0 else {
+                onLog("NET-TCP-RELAY: dropped \(freshLen) guest bytes ahead of the dialing prefix (seq 0x\(hex32(seq)), expecting 0x\(hex32(end))) — the guest's retransmit fills the gap")
+                return .dialing
+            }
+            let room = Self.preconnectCap - preconnectRx.count
+            let take = min(freshLen, room)
+            if take > 0 {
+                preconnectRx.append(contentsOf: buf[off..<off + take])
+                onLog("NET-TCP-RELAY: buffered \(take) guest bytes while dialing upstream")
+            }
+            if take < freshLen {
+                onLog("NET-TCP-RELAY: dropped \(freshLen - take) guest bytes beyond the dialing window; the guest's retransmit lands once connected")
+            }
             return .dialing
         }
         guard fd >= 0, !dead else {
@@ -574,6 +660,7 @@ public final class NetTcpRelay {
             }
             peerWnd = wnd
             dupAcks = 0
+            fastRtxAck = nil
             // Retention bookkeeping (M179c): free the acked prefix of
             // `tx` — it is the head the reader's high-water check
             // watches — and reset the retransmission state (progress
@@ -587,18 +674,24 @@ public final class NetTcpRelay {
             rto = Self.rtoFloor
             rtxDeadline = peerAck == srvNxt ? nil : now().addingTimeInterval(rto)
         } else if adv == 0 {
+            let sameWindow = wnd == peerWnd
             peerWnd = wnd
             if countStall, Int32(bitPattern: srvNxt &- ack) > 0 {
-                // M179c: a duplicate acknowledgement while bytes are in
-                // flight is fast-retransmit evidence, not a verdict the
-                // stream is dead — three in a row resend from the
-                // oldest unacked byte. The shared attempts budget is
-                // what finally kills the stream (named RST).
-                dupAcks += 1
-                if dupAcks >= 3 {
+                // RFC 5681's duplicate-ACK test includes an unchanged
+                // advertised window: a same-ack window change is a window
+                // update, never loss evidence.
+                if sameWindow {
+                    dupAcks += 1
+                    if dupAcks >= 3 {
+                        dupAcks = 0
+                        if fastRtxAck != ack {
+                            fastRtxAck = ack
+                            retransmitLocked("three duplicate ACKs")
+                            return dead
+                        }
+                    }
+                } else {
                     dupAcks = 0
-                    retransmitLocked("three duplicate ACKs")
-                    return dead
                 }
             } else {
                 dupAcks = 0
@@ -648,10 +741,11 @@ public final class NetTcpRelay {
         retransmitLocked("RTO \(Int(rto * 1000)) ms")
     }
 
-    /// One retransmission burst: resend the flight from the oldest
-    /// unacknowledged byte (window- and MSS-capped, FIN included), or —
-    /// with the attempts budget spent — end the stream with the named
-    /// RST the old `stallLimit` used to emit. Requires `lock`.
+    /// One retransmission: resend at most one already-emitted,
+    /// window- and MSS-capped segment from the oldest unacknowledged
+    /// byte (or the FIN when it is that oldest item), or — with the
+    /// attempts budget spent — end the stream with the named RST the old
+    /// `stallLimit` used to emit. Requires `lock`.
     private func retransmitLocked(_ reason: String) {
         guard Int32(bitPattern: srvNxt &- peerAck) > 0 else {
             rtxDeadline = nil
@@ -666,23 +760,25 @@ public final class NetTcpRelay {
         rtxAttempts += 1
         let mss = peerMSS == 0 ? Self.payloadBound : min(Int(peerMSS), Self.payloadBound)
         let edge = peerAck &+ UInt32(peerWnd)
-        var seq = peerAck
+        let seq = peerAck
         var resent = 0
-        // Data first: the buffered range [peerAck, txBase+tx.count).
-        let dataEnd = txBase &+ UInt32(tx.count)
-        while Int32(bitPattern: seq &- dataEnd) < 0 {
+        // Data comes only from sequence space emitted before `srvNxt`;
+        // the still-queued tail of `tx` is new data, not a retransmit.
+        let sentCount = min(tx.count, Int(srvNxt &- txBase))
+        let dataEnd = txBase &+ UInt32(sentCount)
+        if Int32(bitPattern: seq &- dataEnd) < 0 {
             let avail = Int32(bitPattern: edge &- seq)
-            guard avail > 0 else { break }
-            let off = Int(seq &- txBase)
-            let count = min(mss, min(Int(avail), Int(dataEnd &- seq)))
-            emitLocked(flags: 0x10, payload: Array(tx[off..<off + count]), seq: seq, ack: rcvNxt)
-            seq = seq &+ UInt32(count)
-            resent += count
+            if avail > 0 {
+                let off = Int(seq &- txBase)
+                let count = min(mss, min(Int(avail), Int(dataEnd &- seq)))
+                if count > 0 {
+                    emitLocked(flags: 0x10, payload: Array(tx[off..<off + count]), seq: seq, ack: rcvNxt)
+                    resent += count
+                }
+            }
         }
-        // A FIN occupying the unacked tail is resent as FIN.
-        if finSent, Int32(bitPattern: seq &- srvNxt) < 0 {
+        if finSent, seq == (srvNxt &- 1) {
             emitLocked(flags: 0x11, payload: [], seq: seq, ack: rcvNxt)
-            seq = seq &+ 1
         }
         rto = min(rto * 2, Self.rtoCeiling)
         rtxDeadline = now().addingTimeInterval(rto)

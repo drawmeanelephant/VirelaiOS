@@ -667,14 +667,24 @@ ser = open(os.environ["VG_SER"], errors="replace").read()
 marks = [l for l in ser.splitlines() if l.startswith("top: agent n=") and " auditj " in l]
 if not marks:
     sys.exit("FAIL: no agent marker carries the slot-97 audit journal summary")
-m = re.search(r"auditj lifewm=(\d+) lifemissed=(\d+) lifeov=(\d+) lifeco=(\d+) lifesup=(\d+) denialwm=(\d+)", marks[-1])
+pattern = (
+    r"auditj lifewm=(?P<lifewm>\d+) lifemissed=(?P<lifemissed>\d+)"
+    r" lifeov=(?P<lifeov>\d+) lifeco=(?P<lifeco>\d+) lifesup=(?P<lifesup>\d+)"
+    r" denialwm=(?P<denialwm>\d+) denialmissed=(?P<denialmissed>\d+)"
+    r" denialov=(?P<denialov>\d+) denialco=(?P<denialco>\d+) denialsup=(?P<denialsup>\d+)"
+    r" durablewm=(?P<durablewm>\d+) durablemissed=(?P<durablemissed>\d+)"
+    r" durableov=(?P<durableov>\d+) durableco=(?P<durableco>\d+) durablesup=(?P<durablesup>\d+)"
+    r" authoritywm=(?P<authoritywm>\d+) authoritymissed=(?P<authoritymissed>\d+)"
+    r" authorityov=(?P<authorityov>\d+) authorityco=(?P<authorityco>\d+) authoritysup=(?P<authoritysup>\d+)"
+)
+m = re.search(pattern, marks[-1])
 if not m:
-    sys.exit("FAIL: audit journal summary is missing watermark/loss fields: %r" % marks[-1])
-life_wm, missed, overwritten, coalesced, suppressed, denial_wm = map(int, m.groups())
-if life_wm == 0:
+    sys.exit("FAIL: audit journal summary is missing per-plane watermark/loss fields: %r" % marks[-1])
+counts = {name: int(value) for name, value in m.groupdict().items()}
+if counts["lifewm"] == 0:
     sys.exit("FAIL: lifecycle watermark is zero — no journal batch was drained: %r" % marks[-1])
-print("gotop audit journal ok: lifewm=%d missed=%d ov=%d co=%d sup=%d denialwm=%d"
-      % (life_wm, missed, overwritten, coalesced, suppressed, denial_wm))
+print("gotop audit journal ok: lifewm=%(lifewm)d denialwm=%(denialwm)d durablewm=%(durablewm)d authoritywm=%(authoritywm)d "
+      "lifemissed=%(lifemissed)d lifeov=%(lifeov)d lifeco=%(lifeco)d lifesup=%(lifesup)d" % counts)
 PY_M217B
 vgate_assert 05 serial-contains 'top: agent rcpt lane=agent agent=viewer verb=fs.read result=cap_required:file mark=v'
 # #3391 F4: the replayed seq-2 body under the seq-8 name marks forged.

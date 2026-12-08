@@ -660,7 +660,7 @@ const bench_write_samples: usize = if (builtin.is_test) 256 else 16_384;
 const bench_guard_iterations: usize = if (builtin.is_test) 1_000 else 100_000;
 const bench_guard_repeats: usize = if (builtin.is_test) 1 else 5;
 const bench_work_iterations: usize = if (builtin.is_test) 20_000 else 10_000_000;
-const bench_work_repeats: usize = if (builtin.is_test) 1 else 5;
+const bench_work_repeats: usize = if (builtin.is_test) 1 else 15;
 const bench_target_events_per_second: u64 = 1000;
 const bench_drain_repeats: usize = if (builtin.is_test) 2 else 16;
 
@@ -896,18 +896,40 @@ noinline fn fixedWorkWithWrites(iterations: usize, spacing: usize, seed: u64, wr
     return x;
 }
 
+fn benchMaskIrqs() u64 {
+    if (comptime builtin.is_test or builtin.cpu.arch != .aarch64) return 0;
+    var daif: u64 = 0;
+    asm volatile ("mrs %[v], daif"
+        : [v] "=r" (daif),
+    );
+    asm volatile ("msr daifset, #2");
+    return daif;
+}
+
+fn benchRestoreIrqs(daif: u64) void {
+    if (comptime builtin.is_test or builtin.cpu.arch != .aarch64) return;
+    asm volatile ("msr daif, %[v]"
+        :
+        : [v] "r" (daif),
+    );
+}
+
 fn measureFixedWork(iterations: usize, seed: u64) u64 {
+    const daif = benchMaskIrqs();
     const start = timer.cntvct();
     const checksum = fixedWork(iterations, seed);
     const end = timer.cntvct();
+    benchRestoreIrqs(daif);
     @as(*volatile u64, &bench_work_sink).* = checksum;
     return costTicksToNs(end -| start);
 }
 
 fn measureFixedWorkWithWrites(iterations: usize, spacing: usize, seed: u64, writes: *u64) u64 {
+    const daif = benchMaskIrqs();
     const start = timer.cntvct();
     const checksum = fixedWorkWithWrites(iterations, spacing, seed, writes);
     const end = timer.cntvct();
+    benchRestoreIrqs(daif);
     @as(*volatile u64, &bench_work_sink).* = checksum;
     return costTicksToNs(end -| start);
 }
@@ -954,31 +976,29 @@ fn measureGuardCost() u64 {
 }
 
 fn measureSustainedCost() struct { overhead_ppm: u64, events_per_second: u64, off_ns: u64, on_ns: u64 } {
-    var off_durations: [bench_work_repeats]u64 = undefined;
-    var on_durations: [bench_work_repeats]u64 = undefined;
-    var overheads: [bench_work_repeats]u64 = undefined;
-    var writes_total: u64 = 0;
-    var on_total: u64 = 0;
+    var off_min: u64 = std.math.maxInt(u64);
+    var on_min: u64 = std.math.maxInt(u64);
+    var on_min_writes: u64 = 0;
     for (0..bench_work_repeats) |repeat| {
         const seed = 0x776f726b6c6f6164 + repeat;
         const off_ns = measureFixedWork(bench_work_iterations, seed);
         const spacing: usize = @intCast(@max(@as(u128, 1), (@as(u128, bench_work_iterations) * std.time.ns_per_s) / (@as(u128, bench_target_events_per_second) * @max(@as(u128, 1), off_ns))));
         var writes: u64 = 0;
         const on_ns = measureFixedWorkWithWrites(bench_work_iterations, spacing, seed, &writes);
-        off_durations[repeat] = off_ns;
-        on_durations[repeat] = on_ns;
-        writes_total += writes;
-        on_total += on_ns;
-        overheads[repeat] = if (on_ns > off_ns)
-            @intCast((@as(u128, on_ns - off_ns) * 1_000_000) / off_ns)
-        else
-            0;
+        off_min = @min(off_min, off_ns);
+        if (on_ns < on_min) {
+            on_min = on_ns;
+            on_min_writes = writes;
+        }
     }
     return .{
-        .overhead_ppm = medianSorted(&overheads),
-        .events_per_second = @intCast((@as(u128, writes_total) * std.time.ns_per_s) / @max(@as(u128, 1), on_total)),
-        .off_ns = medianSorted(&off_durations),
-        .on_ns = medianSorted(&on_durations),
+        .overhead_ppm = if (on_min > off_min)
+            @intCast((@as(u128, on_min - off_min) * 1_000_000) / off_min)
+        else
+            0,
+        .events_per_second = @intCast((@as(u128, on_min_writes) * std.time.ns_per_s) / @max(@as(u128, 1), on_min)),
+        .off_ns = off_min,
+        .on_ns = on_min,
     };
 }
 
