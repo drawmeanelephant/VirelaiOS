@@ -896,18 +896,40 @@ noinline fn fixedWorkWithWrites(iterations: usize, spacing: usize, seed: u64, wr
     return x;
 }
 
+fn benchMaskIrqs() u64 {
+    if (comptime builtin.is_test or builtin.cpu.arch != .aarch64) return 0;
+    var daif: u64 = 0;
+    asm volatile ("mrs %[v], daif"
+        : [v] "=r" (daif),
+    );
+    asm volatile ("msr daifset, #2");
+    return daif;
+}
+
+fn benchRestoreIrqs(daif: u64) void {
+    if (comptime builtin.is_test or builtin.cpu.arch != .aarch64) return;
+    asm volatile ("msr daif, %[v]"
+        :
+        : [v] "r" (daif),
+    );
+}
+
 fn measureFixedWork(iterations: usize, seed: u64) u64 {
+    const daif = benchMaskIrqs();
     const start = timer.cntvct();
     const checksum = fixedWork(iterations, seed);
     const end = timer.cntvct();
+    benchRestoreIrqs(daif);
     @as(*volatile u64, &bench_work_sink).* = checksum;
     return costTicksToNs(end -| start);
 }
 
 fn measureFixedWorkWithWrites(iterations: usize, spacing: usize, seed: u64, writes: *u64) u64 {
+    const daif = benchMaskIrqs();
     const start = timer.cntvct();
     const checksum = fixedWorkWithWrites(iterations, spacing, seed, writes);
     const end = timer.cntvct();
+    benchRestoreIrqs(daif);
     @as(*volatile u64, &bench_work_sink).* = checksum;
     return costTicksToNs(end -| start);
 }
