@@ -423,11 +423,11 @@ go-irc	26675	unleased-net-relay	pre-M226d fixed host listener; migrate this lane
 go-irc	26676	unleased-net-relay	pre-M226d fixed host listener; migrate this lane to port_guard	-
 go-irc	26677	unleased-net-relay	pre-M226d fixed host listener; migrate this lane to port_guard	-
 go-irc	26678	unleased-net-relay	pre-M226d fixed host listener; migrate this lane to port_guard	-
+go-mail	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	00c800c8c09600d39bce
 go-mail	0	opaque-python-execution	M227b window-actions b-leg transcript assertion — new opaque python unit pinning the UID-addressed wire shape; no declarative lane reads fixture logs	10c65c1b4c3f9da56350
 go-mail	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	110b1d990fac4116df36
 go-mail	0	opaque-python-execution	M227b window-actions b-leg transcript assertion — new opaque python unit pinning the UID-addressed wire shape; no declarative lane reads fixture logs	115cb38e1dc2d998df3a
 go-mail	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	1edf921986b816639f0c
-go-mail	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	4227224abf7051206f91
 go-mail	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	5f94d9d30fc309994c71
 go-mail	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	651113b08a1489bf6211
 go-mail	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	683990d681aa466c7b80

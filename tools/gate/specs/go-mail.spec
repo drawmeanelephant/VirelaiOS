@@ -2318,8 +2318,8 @@ vgate_assert j3 serial-contains 'gomail: use Trash exists=3'
 vgate_assert j3 serial-contains 'gomail: window'
 vgate_assert j3 serial-contains 'gomail: fetch Trash'
 vgate_assert j3 serial-contains 'gomail: select Trash exists=3'
-vgate_assert j3 serial-contains 'gomail: hdr 1 Carol: report attached'
-vgate_assert j3 serial-contains 'gomail: prefill reply 1 to=carol@fixture.local'
+vgate_assert j3 serial-contains 'gomail: hdr 1 Alice: gate hello'
+vgate_assert j3 serial-contains 'gomail: prefill reply 1 to=alice@fixture.local'
 vgate_assert j3 serial-contains 'gomail: pick attach /host/COMPOSE.PDF'
 vgate_assert j3 serial-contains 'gomail: draft save DRAFT-1'
 vgate_assert j3 serial-contains 'gomail: closed draft DRAFT-1'
@@ -2374,15 +2374,15 @@ ineed = [
     "c%s tls ok" % c[1], 'c%s rx a3 SELECT "Trash"' % c[1], "c%s rx a4 FETCH" % c[1],
     "c%s tls ok" % c[2], 'c%s rx a3 SELECT "Trash"' % c[2], "c%s rx a5 FETCH 1 (BODYSTRUCTURE)" % c[2],
     "c%s tls ok" % c[3], 'c%s rx a2 SELECT "Trash"' % c[3], "c%s rx a3 UID FETCH 3 (UID ENVELOPE)" % c[3],
-    "c%s rx a4 UID FETCH 3 (UID BODYSTRUCTURE)" % c[3], "c%s rx a5 UID FETCH 3 (UID BODY[1])" % c[3],
+    "c%s rx a4 UID FETCH 3 (UID BODYSTRUCTURE)" % c[3], "c%s rx a5 UID FETCH 3 (UID BODY[TEXT])" % c[3],
     "c%s tls ok" % c[4], 'c%s rx a2 SELECT "Trash"' % c[4], "c%s rx a4 UID FETCH 3 (UID ENVELOPE)" % c[4],
     'c%s rx a5 UID MOVE 3 "INBOX"' % c[4],
     "c%s tls ok" % c[5], 'c%s rx a3 SELECT "Attach"' % c[5], "c%s rx a5 FETCH 1 (BODYSTRUCTURE)" % c[5],
     "c%s rx a6 FETCH 1 (BODY[1])" % c[5], "c%s rx a7 FETCH 1 (BODY[2])" % c[5],
 ]
 sneed = [
-    "c%d tls ok" % sbase, "c%d rx RCPT TO:<carol@fixture.local>" % sbase, "c%d rx Subject: Re: report attached" % sbase,
-    "c%d rx In-Reply-To: <m3@fixture.local>" % sbase, "c%d rx References: <m3@fixture.local>" % sbase,
+    "c%d tls ok" % sbase, "c%d rx RCPT TO:<alice@fixture.local>" % sbase, "c%d rx Subject: Re: gate hello" % sbase,
+    "c%d rx In-Reply-To: <m1@fixture.local>" % sbase, "c%d rx References: <m1@fixture.local>" % sbase,
     "c%d rx Content-Disposition: attachment; filename=\"COMPOSE.PDF\"" % sbase, "c%d rx QUIT" % sbase,
 ]
 missing = [n for n in ineed if n not in ilog]
