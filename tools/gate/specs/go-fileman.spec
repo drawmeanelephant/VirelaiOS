@@ -3663,6 +3663,9 @@ EOFR
 vgate_file script3-34.txt <<'EOFR'
 clip
 dui close 2
+EOFR
+
+vgate_file script4-34.txt <<'EOFR'
 echo rx-go-fileman-roundtrip-copy-ok
 EOFR
 
@@ -3880,6 +3883,8 @@ vgate_run 34 -- \
     --input-string-after 'goreader: select n=17' \
     --script3 '$RUN_DIR/script3-34.txt' \
     --script3-after 'goreader: copy text/plain n=17' \
+    --script4 '$RUN_DIR/script4-34.txt' \
+    --script4-after 'dui close: closed=2' \
     --script-expect 'rx-go-fileman-roundtrip-copy-ok' --timeout 240
 
 vgate_assert 34 serial-contains 'goreader: loaded UNICODE.PDF pages=1 816x1056 bytes='
