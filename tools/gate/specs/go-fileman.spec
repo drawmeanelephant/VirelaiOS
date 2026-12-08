@@ -135,7 +135,7 @@
 # app's own marker; an app that never ran, never renamed, never settled or
 # never refused cannot pass.
 
-vgate_name go-fileman "M74a + M81a #1761 + M125c #2588 + M124b #2581 + M124d #2583 + M134b #2760 + M149a #2806 + M155a #2929 + M155b #2930 + M155c #2931 + M155d #2932 + M167a #2989 + M167b #2992 + M167c #2993 + M160c #2994 + M192e #3250 + M193c #3255 + M193d #3256 + #3915: GOFILES navigates, previews, renames, trashes, restores, opens files, picks paths, resumes its session, opens with the right-click menu, lists the kernel mount table, spacebar-QuickLooks image, text and a PDF's page one, answers file properties with its ctime, birth, on-disk bytes and volume free facts, batch-moves and batch-deletes a marked set, and content-searches a seeded subtree within bounds, and runs the props + batch-move + search journey three times over, and toggles a thumbnail grid of cell-mosaic tiles with the focused image as a real sixel, and pins folders into FILES.FAV favorites that list with gone pins named missing, and browses a .tar in place as a read-only virtual directory with QuickLook on its members, and carries a dragged directory as a complete bounded tar into a second GOFILES window that saves it without overwrite and browses its nested files and empty directory, and routes a .vcf through the opens=text/vcard manifest row into a painted contact-card face whose email row hands off to GOMAIL's send --to — the chain leg carrying an account so the exec'd argv completes a real SMTP+TLS submit, and runs a staged .js through the Script mime dispatch to QJS.BIN — M200b #3384 — the script's print output landing on the named console sink"
+vgate_name go-fileman "M74a + M81a #1761 + M125c #2588 + M124b #2581 + M124d #2583 + M134b #2760 + M149a #2806 + M155a #2929 + M155b #2930 + M155c #2931 + M155d #2932 + M167a #2989 + M167b #2992 + M167c #2993 + M160c #2994 + M192e #3250 + M193c #3255 + M193d #3256 + #3915: GOFILES navigates, previews, renames, trashes, restores, opens files, picks paths, resumes its session, opens with the right-click menu, lists the kernel mount table, spacebar-QuickLooks image, text and a PDF's page one, answers file properties with its ctime, birth, on-disk bytes and volume free facts, batch-moves and batch-deletes a marked set, and content-searches a seeded subtree within bounds, and runs the props + batch-move + search journey three times over, and toggles a thumbnail grid of cell-mosaic tiles with the focused image as a real sixel, and pins folders into FILES.FAV favorites that list with gone pins named missing, and browses a .tar in place as a read-only virtual directory with QuickLook on its members, and carries a dragged directory as a complete bounded tar into a second GOFILES window that saves it without overwrite and browses its nested files and empty directory, and routes a .vcf through the opens=text/vcard manifest row into a painted contact-card face whose email row hands off to GOMAIL's send --to — the chain leg carrying an account so the exec'd argv completes a real SMTP+TLS submit, and runs a staged .js through the Script mime dispatch to QJS.BIN — M200b #3384 — the script's print output landing on the named console sink, and chains the M224e workbook/PDF round trip: edit-save, Unicode export, zip, extract, reopen, copy, and CSV display projection"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
@@ -3606,3 +3606,295 @@ vgate_assert 29 serial-contains 'rx-go-fileman-zip-disk-ok'
 vgate_assert 29 serial-absent 'gofiles: zip create refused'
 vgate_assert 29 serial-absent '[EXC] parking:'
 vgate_assert 29 serial-absent 'exited status=139'
+
+# --- M224e (#4107) runs 30-34: the round-trip journey ----------------------
+# One share carries the document chain across five boots: GOFILES opens a
+# seeded native workbook into GOSHEET, the sheet is edited and saved in
+# place; GOEDIT exports the Unicode seed into the same bundle; GOFILES zips
+# exactly those two artifacts and extracts the archive into the bundle's
+# empty OUT directory; the extracted workbook reopens with its raw formulas
+# and projects DISPLAY values to CSV; the extracted PDF renders in GOREADER
+# and its text selection copies back to the kernel clipboard byte-for-byte.
+# The chain uses the runs 25/26 bare-desktop shape: one app invocation per
+# boot, markers stage every later input batch, and the share is the handoff.
+
+vgate_file script-30.txt <<'EOFR'
+exec GOFILES.ELF /host/FMRT/BUNDLE
+EOFR
+
+vgate_file script3-30.txt <<'EOFR'
+dui close 3
+dui close 2
+echo rx-go-fileman-roundtrip-sheet-save
+EOFR
+
+vgate_file script-31.txt <<'EOFR'
+exec GOEDIT.ELF /host/FMRT/SEED/UNISEED.TXT
+EOFR
+
+vgate_file script3-31.txt <<'EOFR'
+dui close 2
+echo rx-go-fileman-roundtrip-pdf-export
+EOFR
+
+vgate_file script-32.txt <<'EOFR'
+exec GOFILES.ELF /host/FMRT/BUNDLE
+EOFR
+
+vgate_file script2-32.txt <<'EOFR'
+dui close 2
+echo rx-go-fileman-roundtrip-zip-ok
+EOFR
+
+vgate_file script-33.txt <<'EOFR'
+exec GOFILES.ELF /host/FMRT/BUNDLE/OUT
+EOFR
+
+vgate_file script3-33.txt <<'EOFR'
+dui close 3
+dui close 2
+echo rx-go-fileman-roundtrip-csv-ok
+EOFR
+
+vgate_file script-34.txt <<'EOFR'
+exec -u0 GOREADER.ELF /host/FMRT/BUNDLE/OUT/UNICODE.PDF
+EOFR
+
+vgate_file script3-34.txt <<'EOFR'
+clip
+dui close 2
+EOFR
+
+vgate_file script4-34.txt <<'EOFR'
+echo rx-go-fileman-roundtrip-copy-ok
+EOFR
+
+vgate_setup_python <<'PY'
+import os, shutil, sys, zlib
+
+share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
+for name, build in (("GOSHEET.ELF", "bash tools/go/build-gosheet.sh"),
+                    ("GOREADER.ELF", "bash tools/go/build-goreader.sh")):
+    src = os.path.join(".build", "go", name)
+    if not os.path.exists(src):
+        sys.exit(name + " missing (expected " + src + ") - build it first: " + build)
+    shutil.copy(src, os.path.join(share, name))
+
+# GOEDIT's Unicode export rasterizes through the bundled face cascade. The
+# generic seed carries only part of it, so stage the complete frozen 8.3 set.
+for share_name, repo_name in (
+    ("FIRACODE.TTF", "FiraCode-Regular.ttf"),
+    ("INTER.TTF", "Inter-Regular.ttf"),
+    ("NOTOSERF.TTF", "NotoSerif-Regular.ttf"),
+    ("NOTOHEB.TTF", "NotoSansHebrew-Regular.ttf"),
+    ("NOTOARAB.TTF", "NotoNaskhArabic-Regular.ttf"),
+    ("NOTOCJK.TTF", "NotoSansJP-Regular.ttf"),
+):
+    shutil.copy(os.path.join("image", "fonts", repo_name),
+                os.path.join(share, share_name))
+
+fmrt = os.path.join(share, "FMRT")
+bundle = os.path.join(fmrt, "BUNDLE")
+outdir = os.path.join(bundle, "OUT")
+seed = os.path.join(fmrt, "SEED")
+os.makedirs(outdir, exist_ok=True)
+os.makedirs(seed, exist_ok=True)
+
+# ADR 0063 v1: the body is the gosheet v2 state envelope. A1=2 with the
+# cross-cell formulas B1=A1+A1 and C1=B1+A1; the cursor starts on A1 so the
+# journey's first typed digit is a real edit, not navigation state.
+def u16(n):
+    return n.to_bytes(2, "little")
+body = bytearray([2, 0, 0])
+body += u16(0) + u16(0) + u16(3)
+for col, row, raw in ((0, 0, b"2"), (1, 0, b"=a1+a1"), (2, 0, b"=b1+a1")):
+    body += bytes([col, row]) + u16(len(raw)) + raw
+body += b"\0"
+book = bytearray(b"VLSHEET\0" + bytes([1]))
+book += (zlib.crc32(bytes(body)) & 0xffffffff).to_bytes(4, "little") + body
+with open(os.path.join(bundle, "WORK.SHEET"), "wb") as f:
+    f.write(book)
+
+line = "U é Γ ש ح あ"
+assert len(line.encode("utf-8")) == 17
+with open(os.path.join(seed, "UNISEED.TXT"), "wb") as f:
+    f.write((line + "\n").encode("utf-8"))
+print("round-trip staged: workbook=%dB unicode-seed=18B faces+apps ready" % len(book))
+PY
+
+# Run 30: the bundle listing puts OUT first and WORK.SHEET second. Enter on
+# the workbook rows through the workbook MIME default into GOSHEET; typing 3
+# over the seeded A1 and ctrl-s publishes the edited native document in place.
+vgate_run 30 -- \
+    --screen '$RUN_DIR/fileman-roundtrip-sheet-screen' \
+    --input --via-virtio \
+    --virtio-fs '$RUN_DIR/share' \
+    --script '$RUN_DIR/script-30.txt' \
+    --input-chords 'j,return' \
+    --input-chords-after 'gofiles: list /host/FMRT/BUNDLE n=2' \
+    --input-chords2 '3,return,ctrl-s' \
+    --input-chords2-after 'gosheet: workbook formulas n=2' \
+    --script3 '$RUN_DIR/script3-30.txt' \
+    --script3-after 'gosheet: workbook save /host/FMRT/BUNDLE/WORK.SHEET' \
+    --script-expect 'rx-go-fileman-roundtrip-sheet-save' --timeout 240
+
+vgate_assert 30 serial-contains 'gofiles: open file WORK.SHEET type=workbook handler=GOSHEET.ELF'
+vgate_assert 30 serial-contains 'gofiles: open launched WORK.SHEET handler=GOSHEET.ELF pid='
+vgate_assert 30 serial-contains 'gosheet: workbook open /host/FMRT/BUNDLE/WORK.SHEET cells=3 fmts=0'
+vgate_assert 30 serial-contains "gosheet: workbook formulas n=2 B1='=a1+a1'->4 C1='=b1+a1'->6"
+vgate_assert 30 serial-contains "gosheet: set A1 := '3' -> 3"
+vgate_assert 30 serial-contains 'gosheet: recalc B1 -> 6'
+vgate_assert 30 serial-contains 'gosheet: recalc C1 -> 9'
+vgate_assert 30 serial-contains 'gosheet: workbook save /host/FMRT/BUNDLE/WORK.SHEET n='
+vgate_assert 30 serial-contains 'rx-go-fileman-roundtrip-sheet-save'
+vgate_assert 30 serial-contains 'dui close: closed=3'
+vgate_assert 30 serial-contains 'dui close: closed=2'
+vgate_assert 30 share-contains 'FMRT/BUNDLE/WORK.SHEET' '=a1+a1'
+vgate_assert 30 share-contains 'FMRT/BUNDLE/WORK.SHEET' '=b1+a1'
+vgate_assert 30 serial-absent 'gosheet: workbook save refused'
+vgate_assert 30 serial-absent '[EXC] parking:'
+vgate_assert 30 serial-absent 'exited status=139'
+
+# Run 31: GOEDIT exports the UTF-8 seed as a PDF inside the bundle. The
+# picker pretypes UNISEED.TXT (11 runes); the absolute path keeps the source
+# text outside the two-file bundle the ZIP leg marks.
+vgate_run 31 -- \
+    --screen '$RUN_DIR/fileman-roundtrip-pdf-screen' \
+    --input --via-virtio \
+    --virtio-fs '$RUN_DIR/share' \
+    --script '$RUN_DIR/script-31.txt' \
+    --input-chords 'ctrl-shift-s,backspace,backspace,backspace,backspace,backspace,backspace,backspace,backspace,backspace,backspace,backspace,/,h,o,s,t,/,F,M,R,T,/,B,U,N,D,L,E,/,U,N,I,C,O,D,E,.,P,D,F,return' \
+    --input-chords-after 'goedit: present' \
+    --script3 '$RUN_DIR/script3-31.txt' \
+    --script3-after 'edit: export pdf /host/FMRT/BUNDLE/UNICODE.PDF' \
+    --script-expect 'rx-go-fileman-roundtrip-pdf-export' --timeout 240
+
+vgate_assert 31 serial-contains 'goedit: read /host/FMRT/SEED/UNISEED.TXT n=18'
+vgate_assert 31 serial-contains 'goedit: pick save /host/FMRT/BUNDLE/UNICODE.PDF'
+vgate_assert 31 serial-contains 'edit: export pdf /host/FMRT/BUNDLE/UNICODE.PDF pages=1 bytes='
+vgate_assert 31 serial-contains ' subs=0'
+vgate_assert 31 serial-contains 'rx-go-fileman-roundtrip-pdf-export'
+vgate_assert 31 serial-contains 'dui close: closed=2'
+vgate_assert 31 serial-absent 'edit: export refused'
+vgate_assert 31 serial-absent '[EXC] parking:'
+vgate_assert 31 serial-absent 'exited status=139'
+vgate_assert 31 python <<'PY'
+import os
+path = os.path.join(os.environ["VG_SHARE"], "FMRT", "BUNDLE", "UNICODE.PDF")
+data = open(path, "rb").read()
+if not data.startswith(b"%PDF-1."):
+    raise SystemExit("UNICODE.PDF bad header %r" % data[:16])
+for name in (b"/uni00E9", b"/uni0393", b"/uni05E9", b"/uni062D", b"/uni3042"):
+    if name not in data:
+        raise SystemExit("exported PDF lacks Type3 Unicode glyph name " + repr(name))
+print("round-trip Unicode export: %d bytes, uniXXXX glyph names present" % len(data))
+PY
+
+# Run 32: mark exactly the workbook and PDF (OUT is the unmarked directory
+# row), create MARKS.ZIP, clear the marks, then z on the archive row extracts
+# into the existing empty OUT directory through the zip prompt's /OUT suffix.
+vgate_run 32 -- \
+    --screen '$RUN_DIR/fileman-roundtrip-zip-screen' \
+    --input --via-virtio \
+    --virtio-fs '$RUN_DIR/share' \
+    --script '$RUN_DIR/script-32.txt' \
+    --input-chords 'j,m,j,m,z,M,home,j,z,/,O,U,T,return,backspace' \
+    --input-chords-after 'gofiles: list /host/FMRT/BUNDLE n=3' \
+    --script2 '$RUN_DIR/script2-32.txt' \
+    --script2-after 'gofiles: zip extract MARKS.ZIP files=2 dir=OUT' \
+    --script-expect 'rx-go-fileman-roundtrip-zip-ok' --timeout 240
+
+vgate_assert 32 serial-contains 'gofiles: zip create MARKS.ZIP entries=2 bytes='
+vgate_assert 32 serial-contains 'gofiles: zip open MARKS.ZIP entries=2'
+vgate_assert 32 serial-contains 'gofiles: zip extract MARKS.ZIP files=2 dir=OUT'
+vgate_assert 32 serial-contains 'rx-go-fileman-roundtrip-zip-ok'
+vgate_assert 32 serial-absent 'gofiles: zip create refused'
+vgate_assert 32 serial-absent 'gofiles: zip extract MARKS.ZIP refused'
+vgate_assert 32 serial-absent '[EXC] parking:'
+vgate_assert 32 serial-absent 'exited status=139'
+vgate_assert 32 python <<'PY'
+import os, zipfile
+base = os.path.join(os.environ["VG_SHARE"], "FMRT", "BUNDLE")
+path = os.path.join(base, "MARKS.ZIP")
+with zipfile.ZipFile(path, "r") as z:
+    names = z.namelist()
+    if names != ["UNICODE.PDF", "WORK.SHEET"]:
+        raise SystemExit("round-trip zip entries %r" % names)
+    for name in names:
+        want = open(os.path.join(base, name), "rb").read()
+        if z.read(name) != want:
+            raise SystemExit(name + " archived bytes differ")
+        got = open(os.path.join(base, "OUT", name), "rb").read()
+        if got != want:
+            raise SystemExit(name + " extracted bytes differ")
+print("round-trip zip: entries %r archive and extracted bytes exact" % names)
+PY
+
+# Run 33: GOFILES opens the extracted workbook through the workbook MIME
+# row. The raw formulas recalculate to the edited values, and ctrl-e remains
+# the CSV projection: host bytes carry display values, never formula source.
+vgate_run 33 -- \
+    --screen '$RUN_DIR/fileman-roundtrip-csv-screen' \
+    --input --via-virtio \
+    --virtio-fs '$RUN_DIR/share' \
+    --script '$RUN_DIR/script-33.txt' \
+    --input-chords 'j,return' \
+    --input-chords-after 'gofiles: list /host/FMRT/BUNDLE/OUT n=2' \
+    --input-chords2 'ctrl-e,/,h,o,s,t,/,F,M,R,T,/,V,A,L,U,E,S,.,C,S,V,return' \
+    --input-chords2-after 'gosheet: workbook formulas n=2' \
+    --script3 '$RUN_DIR/script3-33.txt' \
+    --script3-after 'gosheet: export /host/FMRT/VALUES.CSV' \
+    --script-expect 'rx-go-fileman-roundtrip-csv-ok' --timeout 240
+
+vgate_assert 33 serial-contains 'gofiles: open file WORK.SHEET type=workbook handler=GOSHEET.ELF'
+vgate_assert 33 serial-contains 'gofiles: open launched WORK.SHEET handler=GOSHEET.ELF pid='
+vgate_assert 33 serial-contains 'gosheet: workbook open /host/FMRT/BUNDLE/OUT/WORK.SHEET cells=3 fmts=0'
+vgate_assert 33 serial-contains "gosheet: workbook formulas n=2 B1='=a1+a1'->6 C1='=b1+a1'->9"
+vgate_assert 33 serial-contains 'gosheet: export /host/FMRT/VALUES.CSV n=7'
+vgate_assert 33 serial-contains 'rx-go-fileman-roundtrip-csv-ok'
+vgate_assert 33 serial-contains 'dui close: closed=3'
+vgate_assert 33 serial-contains 'dui close: closed=2'
+vgate_assert 33 share-contains 'FMRT/BUNDLE/OUT/WORK.SHEET' '=a1+a1'
+vgate_assert 33 share-contains 'FMRT/BUNDLE/OUT/WORK.SHEET' '=b1+a1'
+vgate_assert 33 serial-absent 'gosheet: workbook open refused'
+vgate_assert 33 serial-absent '[EXC] parking:'
+vgate_assert 33 serial-absent 'exited status=139'
+vgate_assert 33 python <<'PY'
+import os
+path = os.path.join(os.environ["VG_SHARE"], "FMRT", "VALUES.CSV")
+want = b"3,6,9\r\n"
+got = open(path, "rb").read()
+if got != want:
+    raise SystemExit("VALUES.CSV got %r want %r" % (got, want))
+print("round-trip CSV projection: display values %r" % got)
+PY
+
+# Run 34: GOREADER opens the extracted PDF with the clipboard-capable exec
+# (the bare boot has no seat primary lane). The pointer drag selects the one
+# Unicode line; c publishes text/plain and monitor `clip` prints the bytes.
+vgate_run 34 -- \
+    --screen '$RUN_DIR/fileman-roundtrip-copy-screen' \
+    --input --via-virtio \
+    --virtio-fs '$RUN_DIR/share' \
+    --script '$RUN_DIR/script-34.txt' \
+    --pointer-virtio '80,95,d;80,95;80,95;80,95;300,95,u' \
+    --pointer-virtio-after 'goreader: ready' \
+    --input-string 'c' \
+    --input-string-after 'goreader: select n=17' \
+    --script3 '$RUN_DIR/script3-34.txt' \
+    --script3-after 'goreader: copy text/plain n=17' \
+    --script4 '$RUN_DIR/script4-34.txt' \
+    --script4-after 'dui close: closed=2' \
+    --script-expect 'rx-go-fileman-roundtrip-copy-ok' --timeout 240
+
+vgate_assert 34 serial-contains 'goreader: loaded UNICODE.PDF pages=1 816x1056 bytes='
+vgate_assert 34 serial-contains 'goreader: ready'
+vgate_assert 34 serial-contains 'goreader: select n=17'
+vgate_assert 34 serial-contains 'goreader: copy text/plain n=17'
+vgate_assert 34 serial-contains 'clip: U é Γ ש ح あ'
+vgate_assert 34 serial-contains 'rx-go-fileman-roundtrip-copy-ok'
+vgate_assert 34 serial-contains 'dui close: closed=2'
+vgate_assert 34 serial-absent 'goreader: copy refused'
+vgate_assert 34 serial-absent 'goreader: refuse'
+vgate_assert 34 serial-absent '[EXC] parking:'
+vgate_assert 34 serial-absent 'exited status=139'
