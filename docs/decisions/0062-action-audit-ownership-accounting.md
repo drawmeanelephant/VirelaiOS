@@ -656,16 +656,22 @@ work comparison's remaining validity hazard: the monitor thread originally
 measured wall time while guest IRQs and scheduler preemption could interpose,
 so single boots produced both clamped zero samples and samples above 11,000
 ppm while the independently measured write cost remained about 120 ns/event
-(about 120 ppm at 1,000 events/s). The benchmark now masks local IRQs around
-each fixed-work off/on slice, making the comparison the CPU-time measurement
-D7 names; host vCPU preemption remains outside the guest's control and is
-still bounded by the repeated-pair median plus the corpus's K=3 samples. The
-first IRQ-masked K=3 diagnostic observed write mean 124/209/123 ns, write p95
-125/250/125 ns, guard mean 1/1/1 ns, sustained overhead 0/0/193 ppm at
-983/982/987 events/s, and drain max 8/6/6 µs. Those observations are measured
-evidence against the existing ceilings, not a basis for changing the budgets:
-the high unmasked sustained samples were measurement artifacts, not a
-writer-cost regression.
+(about 120 ppm at 1,000 events/s). Masking local IRQs removed that guest-side
+preemption but did not by itself make the comparison valid on a busy host: a
+subsequent full `live-bench` diagnostic still observed sustained medians of
+3634/11328/9343 ppm while write means were 119/119/113 ns. The benchmark
+therefore now treats host and residual interrupt noise as additive positive
+noise in 15 alternating IRQ-masked off/on measurements and compares the
+cleanest minimum-duration slices. That row is a regression tripwire for large
+fixed-work overhead; because the expected signal is only about 120 ppm, host
+frequency variation can still clamp it to zero. The direct write-cost rows are
+the quantitative D7 evidence, while the sustained row bounds larger overhead.
+The first final-shape three-boot diagnostic observed write mean 122/121/122
+ns, write p95 125/125/125 ns, guard mean 1/1/1 ns, sustained overhead 0/0/0
+ppm at 948/1022/1013 events/s, and drain max 20/6/6 µs. Those observations
+are measured evidence against the existing ceilings, not a basis for changing
+the budgets: the high unmasked and IRQ-masked median samples were measurement
+artifacts, not a writer-cost regression.
 
 ## Rejected alternatives
 
