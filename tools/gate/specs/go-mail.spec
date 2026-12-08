@@ -261,12 +261,14 @@ print("go-mail: seeded COMPOSE.PDF outbound attachment")
 
 # M227d: the ordered post-window half of the journey. GOSH's foreground
 # exec waits on each direct child; the opens= handler itself is a grandchild,
-# so the bounded settle lets the small fixture import publish its store before
-# the headless edit.
+# so the chain waits for the import's crash-safe store write before the
+# headless edit. The boot script removed GOCLOCK.ALARM, and runImport writes
+# it only after the event merge, so existence is the ordering edge a fixed
+# sleep cannot guarantee under fleet load.
 with open(os.path.join(share, "JCHAIN.SH"), "w") as f:
     f.write("exec GOMAIL.ELF --tls fetch Attach 1\n"
             "exec GOMAIL.ELF open invite.ics\n"
-            "sleep 5\n"
+            "while true; do test -e /host/GOCLOCK.ALARM && break; sleep 1; done\n"
             "exec GOCLOCK.ELF edit 0 0830\n"
             "exec GOCLOCK.ELF export /host/JOUT.ICS\n"
             "echo gocal3 0 > /host/GOCLOCK.ALARM\n"
