@@ -167,7 +167,8 @@ with open(os.path.join(share, "SETTINGS.TXT"), "w") as f:
 # opens= rows route them (gomail's `open` reads APPS.TXT, never a
 # hardcoded table).
 for elf, build in (("GOFILES.ELF", "build-files.sh"),
-                   ("GOCLOCK.ELF", "build-goclock.sh")):
+                   ("GOCLOCK.ELF", "build-goclock.sh"),
+                   ("GOSH.ELF", "build-gosh.sh")):
     src = os.path.join(".build", "go", elf)
     if not os.path.exists(src):
         sys.exit(elf + " missing (expected " + src + ") - build it "
@@ -258,6 +259,22 @@ with open(os.path.join(share, "COMPOSE.PDF"), "wb") as f:
     f.write(b"%PDF-1.4 compose attachment\n")
 print("go-mail: seeded COMPOSE.PDF outbound attachment")
 
+# M227d: the ordered post-window half of the journey. GOSH's foreground
+# exec waits on each direct child; the opens= handler itself is a grandchild,
+# so the bounded settle lets the small fixture import publish its store before
+# the headless edit.
+with open(os.path.join(share, "JCHAIN.SH"), "w") as f:
+    f.write("exec GOMAIL.ELF --tls fetch Attach 1\n"
+            "exec GOMAIL.ELF open invite.ics\n"
+            "sleep 5\n"
+            "exec GOCLOCK.ELF edit 0 0830\n"
+            "exec GOCLOCK.ELF export /host/JOUT.ICS\n"
+            "echo gocal3 0 > /host/GOCLOCK.ALARM\n"
+            "exec GOCLOCK.ELF import /host/JOUT.ICS\n"
+            "exec GOCLOCK.ELF export /host/JRT.ICS\n"
+            "echo j-comms-done\n")
+print("go-mail: staged JCHAIN.SH (fetch/open/edit/export round trip)")
+
 fixture = os.path.join(run, "maild.py")
 with open(fixture, "w") as f:
     f.write('''
@@ -325,9 +342,11 @@ PDF_B64 = base64.b64encode(b"%PDF-1.4 gate report bytes")
 # attachment — text/calendar -> GOCLOCK's merge, text/vcard -> GOFILES'
 # contact face, application/octet-stream -> saved, never routed. The
 # payloads ride the wire base64 like a real MIME part.
-ICS = (b"BEGIN:VCALENDAR\\r\\nVERSION:2.0\\r\\nPRODID:-//VirelaiOS//M208b//EN\\r\\n"
+ICS = (b"BEGIN:VCALENDAR\\r\\nVERSION:2.0\\r\\nPRODID:-//VirelaiOS//M227d//EN\\r\\n"
        b"BEGIN:VEVENT\\r\\nUID:mail-attach-1@virelai\\r\\nDTSTAMP:20261028T120000Z\\r\\n"
-       b"DTSTART:20270620T150000Z\\r\\nSUMMARY:Mail sync\\r\\nEND:VEVENT\\r\\nEND:VCALENDAR\\r\\n")
+       b"DTSTART;TZID=America/New_York:20300304T090000\\r\\nSUMMARY:Mail sync\\r\\n"
+       b"RRULE:FREQ=WEEKLY;BYDAY=MO\\r\\nEXDATE;TZID=America/New_York:20300311T090000\\r\\n"
+       b"END:VEVENT\\r\\nEND:VCALENDAR\\r\\n")
 VCF = (b"BEGIN:VCARD\\r\\nVERSION:4.0\\r\\nFN:Grace Hopper\\r\\nORG:Cognition\\r\\n"
        b"TEL:+1-555-0100\\r\\nEMAIL:grace@example.com\\r\\nEND:VCARD\\r\\n")
 BIN = b"\\x00\\x01\\x02payload-not-a-program"
@@ -654,7 +673,7 @@ def smtp_serve(conn, idx):
         else:
             send(conn, "502 5.5.2 verb not implemented")
 
-conns = 35  # c0 fetch, c1-c2 use, c3-c8 windows, c9-c11 attach, c12-c19 M227a actions, c20-c34 M227b windows (imap-tls)
+conns = 53  # c0 fetch, c1-c2 use, c3-c8 windows, c9-c11 attach, c12-c19 M227a actions, c20-c34 M227b windows, c35-c52 M227d journeys (imap-tls)
 for idx in range(conns):
     try:
         conn, _ = srv.accept()
@@ -1450,7 +1469,7 @@ vgate_assert m1 serial-contains 'gomail: saved /host/MAIL/payload.bin'
 # The opens= route: .ics -> GOCLOCK's merge markers, .vcf -> GOFILES'
 # contact face, .bin -> named refusal and no exec.
 vgate_assert m1 serial-contains 'gomail: open invite.ics handler=GOCLOCK.ELF'
-vgate_assert m1 serial-contains 'goclock: import 15:00 once Mail sync'
+vgate_assert m1 serial-contains 'goclock: import 09:00 weekly Mail sync'
 vgate_assert m1 serial-contains 'goclock: import done added=1 refused=0'
 vgate_assert m1 serial-contains 'gomail: open card.vcf handler=GOFILES.ELF'
 vgate_assert m1 serial-contains 'gofiles: quicklook card.vcf kind=contact'
@@ -1464,6 +1483,8 @@ vgate_assert m1 serial-absent '[EXC] parking:'
 # The saved payloads really landed, decoded — never the wire's b64.
 vgate_assert m1 share-contains MAIL/invite.ics 'BEGIN:VCALENDAR'
 vgate_assert m1 share-contains MAIL/invite.ics 'SUMMARY:Mail sync'
+vgate_assert m1 share-contains MAIL/invite.ics 'DTSTART;TZID=America/New_York:20300304T090000'
+vgate_assert m1 share-contains MAIL/invite.ics 'RRULE:FREQ=WEEKLY;BYDAY=MO'
 vgate_assert m1 share-contains MAIL/card.vcf 'FN:Grace Hopper'
 vgate_assert m1 share-contains MAIL/payload.bin 'payload-not-a-program'
 vgate_assert m1 share-contains MAIL/ATTACH 'invite.ics'
@@ -1506,6 +1527,7 @@ vgate_assert m2 serial-contains 'gomail: saved /host/MAIL/invite.ics'
 vgate_assert m2 serial-contains 'gomail: saved /host/MAIL/card.vcf'
 vgate_assert m2 serial-contains 'gomail: saved /host/MAIL/payload.bin'
 vgate_assert m2 serial-contains 'gomail: open invite.ics handler=GOCLOCK.ELF'
+vgate_assert m2 serial-contains 'goclock: import 09:00 weekly Mail sync'
 vgate_assert m2 serial-contains 'goclock: import done added=1 refused=0'
 vgate_assert m2 serial-contains 'gomail: open card.vcf handler=GOFILES.ELF'
 vgate_assert m2 serial-contains 'gofiles: contact fn=Grace Hopper'
@@ -1548,6 +1570,7 @@ vgate_assert m3 serial-contains 'gomail: saved /host/MAIL/invite.ics'
 vgate_assert m3 serial-contains 'gomail: saved /host/MAIL/card.vcf'
 vgate_assert m3 serial-contains 'gomail: saved /host/MAIL/payload.bin'
 vgate_assert m3 serial-contains 'gomail: open invite.ics handler=GOCLOCK.ELF'
+vgate_assert m3 serial-contains 'goclock: import 09:00 weekly Mail sync'
 vgate_assert m3 serial-contains 'goclock: import done added=1 refused=0'
 vgate_assert m3 serial-contains 'gomail: open card.vcf handler=GOFILES.ELF'
 vgate_assert m3 serial-contains 'gofiles: contact fn=Grace Hopper'
@@ -1981,4 +2004,415 @@ if missing:
 for bad in ("c1 rx a5 UID", "c2 rx a5 UID"):
     if bad in log:
         sys.exit("a3 mutating command escaped a capability refusal: " + bad + "\n" + log)
+PY
+
+# --- Runs j1-j3 (M227d #4121): the comms journey, K=3 -------------------
+#
+# One boot walks the arc end to end. The window starts on INBOX (the
+# fixture corpus no earlier leg mutates), fetches the first row, replies
+# through the wire-proven prefill, picks COMPOSE.PDF in
+# the shared FilePicker, and closes with the draft local. A fresh GOMAIL
+# relaunch restores that DRAFT-1 file, Ctrl-S submits the reply with its
+# attachment, and the original is moved to Trash only after the move
+# prompt's typed destination is accepted. script4 then runs the emailed
+# weekly-TZID invite through the opens= hand-off: fetch Attach saves
+# invite.ics, GOCLOCK imports it, the first row edits 09:00 -> 08:30, and
+# export -> clear -> re-import -> export must produce byte-equal output
+# whose canonical VCALENDAR still carries TZID/RRULE/EXDATE. Each journey
+# consumes the first INBOX row, so the three repetitions re-enter the same
+# shape on the fixture's next original.
+vgate_file script-j.txt <<'EOS'
+net ip 10.0.0.1
+net arp 10.0.0.2
+set GOMAXPROCS=1
+vf rm GOTABWM.DEMO
+vf rm SESSION.TABS
+vf rm GOMAIL.TXT
+vf clone GOMAIL-TLS.TXT GOMAIL.TXT
+vf rm MAIL/USE
+vf rm MAIL/HDRS
+vf rm MAIL/BODIES
+vf rm MAIL/DRAFT-1
+vf rm MAIL/DRAFT-2
+vf rm MAIL/DRAFT-3
+vf rm MAIL/DRAFT-4
+vf rm MAIL/ATTACH
+vf rm MAIL/invite.ics
+vf rm GOCLOCK.ALARM
+vf rm JOUT.ICS
+vf rm JRT.ICS
+exec GOMAIL.ELF --tls use INBOX
+wm
+exec GOTABWM.ELF
+EOS
+
+vgate_file script2-j.txt <<'EOS'
+dui focus 0
+exec GOMAIL.ELF
+EOS
+
+vgate_file script3-j.txt <<'EOS'
+sleep 2
+exec GOMAIL.ELF
+EOS
+
+vgate_file script4-j.txt <<'EOS'
+exec GOSH.ELF -c "source /host/JCHAIN.SH"
+EOS
+
+vgate_run j1 -- \
+    --screen '$RUN_DIR/screen-j1' \
+    --via-virtio \
+    --net '$RUN_DIR/cap-j1.bin' --net-arp-respond 10.0.0.2 \
+    --net-tcp-respond 10.0.0.2:993:relay --net-tcp-respond-relay 127.0.0.1:26993 \
+    --net-tcp-respond 10.0.0.2:465:relay --net-tcp-respond-relay 127.0.0.1:26465 \
+    --script '$RUN_DIR/script-j.txt' \
+    --script2 '$RUN_DIR/script2-j.txt' --script2-after 'gotabwm: mode live' \
+    --input-chords 'up,f,f,r,tab,tab,j,o,u,r,n,e,y,ctrl-o,C,O,M,P,O,S,E,.,P,D,F,return,escape,q' \
+    --input-chords-after 'gomail: window' --input-chords-delay 0.5 \
+    --script3 '$RUN_DIR/script3-j.txt' --script3-after 'gomail: closed draft DRAFT-1' \
+    --input-chords2 'ctrl-s,m,T,r,a,s,h,return,q' \
+    --input-chords2-after 'gomail: draft ready DRAFT-1' \
+    --script4 '$RUN_DIR/script4-j.txt' --script4-after 'gomail: move 1 Trash' \
+    --script-expect 'j-comms-done' --timeout 300
+
+vgate_assert j1 serial-contains 'gomail: use INBOX exists=3'
+vgate_assert j1 serial-contains 'gomail: window'
+vgate_assert j1 serial-contains 'gomail: fetch INBOX'
+vgate_assert j1 serial-contains 'gomail: select INBOX exists=3'
+vgate_assert j1 serial-contains 'gomail: hdr 1 Alice: gate hello'
+vgate_assert j1 serial-contains 'gomail: prefill reply 1 to=alice@fixture.local'
+vgate_assert j1 serial-contains 'gomail: pick attach /host/COMPOSE.PDF'
+vgate_assert j1 serial-contains 'gomail: draft save DRAFT-1'
+vgate_assert j1 serial-contains 'gomail: closed draft DRAFT-1'
+vgate_assert j1 serial-contains 'gomail: draft restore DRAFT-1'
+vgate_assert j1 serial-contains 'gomail: draft ready DRAFT-1'
+vgate_assert j1 serial-contains 'gomail: sent bytes='
+vgate_assert j1 serial-contains 'gomail: compose sent'
+vgate_assert j1 serial-contains 'gomail: move prompt 1'
+vgate_assert j1 serial-contains 'gomail: move 1 Trash'
+vgate_assert j1 serial-contains 'gomail: cache-drop Trash'
+vgate_assert j1 serial-contains 'gomail: cache-drop INBOX'
+vgate_assert j1 serial-contains 'gomail: select Attach exists=3'
+vgate_assert j1 serial-contains 'gomail: saved /host/MAIL/invite.ics'
+vgate_assert j1 serial-contains 'gomail: open invite.ics handler=GOCLOCK.ELF'
+vgate_assert j1 serial-contains 'goclock: import 09:00 weekly Mail sync'
+vgate_assert j1 serial-contains 'goclock: alarm edited 08:30 weekly'
+vgate_assert j1 serial-exact 'goclock: export done n=1 bound=32' 2
+vgate_assert j1 serial-contains 'goclock: import 08:30 weekly Mail sync'
+vgate_assert j1 serial-contains 'j-comms-done'
+vgate_assert j1 serial-absent 'gomail: error'
+vgate_assert j1 serial-absent 'gomail: refuse'
+vgate_assert j1 serial-absent 'goclock: import refused'
+vgate_assert j1 serial-absent 'goclock: export refused'
+vgate_assert j1 serial-absent '[EXC] parking:'
+vgate_assert j1 share-contains JOUT.ICS 'DTSTART;TZID=America/New_York:20300304T083000'
+vgate_assert j1 share-contains JOUT.ICS 'RRULE:FREQ=WEEKLY;BYDAY=MO'
+vgate_assert j1 share-contains JOUT.ICS 'EXDATE;TZID=America/New_York:20300311T090000'
+vgate_assert j1 python <<'PY'
+import os, re, sys
+run = os.environ["RUN_DIR"]
+ilog = open(os.path.join(run, "maild-26993.log")).read()
+slog = open(os.path.join(run, "maild-26465.log")).read()
+# Full-gate connection numbers are exact, but a VGATE_ONLY iteration boot
+# starts at c0. Derive this journey's six IMAP connections from its final
+# move probe and allow only those two bases; the transcript itself stays
+# ordered and per-connection exact either way.
+probes = re.findall(r'c(\d+) rx a2 SELECT "INBOX"', ilog)
+if not probes:
+    sys.exit("j1 missing the move identity probe in imap transcript\n" + ilog)
+ibase = int(probes[-1]) - 4
+if ibase not in (0, 35):
+    sys.exit("j1 unexpected imap journey base c%d (want c0 filtered or c35 full)" % ibase)
+mm = re.findall(r"c(\d+) rx journey", slog)
+if not mm:
+    sys.exit("j1 missing the typed reply body in smtp transcript\n" + slog)
+sbase = int(mm[-1])
+if sbase not in (0, 9):
+    sys.exit("j1 unexpected smtp journey base c%d (want c0 filtered or c9 full)" % sbase)
+c = [str(ibase + i) for i in range(6)]
+ineed = [
+    "c%s tls ok" % c[0], 'c%s rx a3 SELECT "INBOX"' % c[0],
+    "c%s tls ok" % c[1], 'c%s rx a3 SELECT "INBOX"' % c[1], "c%s rx a4 FETCH" % c[1],
+    "c%s tls ok" % c[2], 'c%s rx a3 SELECT "INBOX"' % c[2], "c%s rx a5 FETCH 1 (BODYSTRUCTURE)" % c[2],
+    "c%s tls ok" % c[3], 'c%s rx a2 SELECT "INBOX"' % c[3], "c%s rx a3 UID FETCH 1 (UID ENVELOPE)" % c[3],
+    "c%s rx a4 UID FETCH 1 (UID BODYSTRUCTURE)" % c[3], "c%s rx a5 UID FETCH 1 (UID BODY[TEXT])" % c[3],
+    "c%s tls ok" % c[4], 'c%s rx a2 SELECT "INBOX"' % c[4], "c%s rx a4 UID FETCH 1 (UID ENVELOPE)" % c[4],
+    'c%s rx a5 UID MOVE 1 "Trash"' % c[4],
+    "c%s tls ok" % c[5], 'c%s rx a3 SELECT "Attach"' % c[5], "c%s rx a5 FETCH 1 (BODYSTRUCTURE)" % c[5],
+    "c%s rx a6 FETCH 1 (BODY[1])" % c[5], "c%s rx a7 FETCH 1 (BODY[2])" % c[5],
+]
+sneed = [
+    "c%d tls ok" % sbase, "c%d rx RCPT TO:<alice@fixture.local>" % sbase, "c%d rx Subject: Re: gate hello" % sbase,
+    "c%d rx In-Reply-To: <m1@fixture.local>" % sbase, "c%d rx References: <m1@fixture.local>" % sbase,
+    "c%d rx Content-Disposition: attachment; filename=\"COMPOSE.PDF\"" % sbase, "c%d rx QUIT" % sbase,
+]
+missing = [n for n in ineed if n not in ilog]
+missing += [n for n in sneed if n not in slog]
+if missing:
+    sys.exit("j1 fixture transcript missing: %r\nimap:\n%s\nsmtp:\n%s" % (missing, ilog, slog))
+lines = open(os.environ["VG_SER"], errors="replace").read().splitlines()
+def pos(needle):
+    for i, line in enumerate(lines):
+        if needle in line:
+            return i
+    return -1
+pi, mi = pos("gomail: move prompt 1"), pos("gomail: move 1 Trash")
+if pi < 0 or mi < 0 or pi >= mi:
+    sys.exit("move was not behind its prompt: prompt=%d move=%d" % (pi, mi))
+sh = os.environ["VG_SHARE"]
+if os.path.exists(os.path.join(sh, "MAIL", "DRAFT-1")):
+    sys.exit("sent draft DRAFT-1 survived as a file")
+a = open(os.path.join(sh, "JOUT.ICS"), "rb").read()
+b = open(os.path.join(sh, "JRT.ICS"), "rb").read()
+if a != b:
+    sys.exit("weekly export/reimport mismatch\nfirst=%r\nsecond=%r" % (a, b))
+want = (rb"BEGIN:VCALENDAR\r\nVERSION:2\.0\r\n"
+        rb"PRODID:-//VirelaiOS//ical//EN\r\n"
+        rb"BEGIN:VEVENT\r\nDTSTART;TZID=America/New_York:20300304T083000\r\n"
+        rb"SUMMARY:Mail sync\r\nRRULE:FREQ=WEEKLY;BYDAY=MO\r\n"
+        rb"EXDATE;TZID=America/New_York:20300311T090000\r\n"
+        rb"X-VIRELAI-NEXT:\d+\r\nX-VIRELAI-HHMM:830\r\n"
+        rb"END:VEVENT\r\nEND:VCALENDAR\r\n")
+if not re.fullmatch(want, a):
+    sys.exit("JOUT.ICS is not the expected edited weekly TZID VCALENDAR: %r" % a)
+print("j1 wire, move consent, draft deletion, and weekly TZID export round trip pinned")
+PY
+
+vgate_run j2 -- \
+    --screen '$RUN_DIR/screen-j2' \
+    --via-virtio \
+    --net '$RUN_DIR/cap-j2.bin' --net-arp-respond 10.0.0.2 \
+    --net-tcp-respond 10.0.0.2:993:relay --net-tcp-respond-relay 127.0.0.1:26993 \
+    --net-tcp-respond 10.0.0.2:465:relay --net-tcp-respond-relay 127.0.0.1:26465 \
+    --script '$RUN_DIR/script-j.txt' \
+    --script2 '$RUN_DIR/script2-j.txt' --script2-after 'gotabwm: mode live' \
+    --input-chords 'up,f,f,r,tab,tab,j,o,u,r,n,e,y,ctrl-o,C,O,M,P,O,S,E,.,P,D,F,return,escape,q' \
+    --input-chords-after 'gomail: window' --input-chords-delay 0.5 \
+    --script3 '$RUN_DIR/script3-j.txt' --script3-after 'gomail: closed draft DRAFT-1' \
+    --input-chords2 'ctrl-s,m,T,r,a,s,h,return,q' \
+    --input-chords2-after 'gomail: draft ready DRAFT-1' \
+    --script4 '$RUN_DIR/script4-j.txt' --script4-after 'gomail: move 1 Trash' \
+    --script-expect 'j-comms-done' --timeout 300
+
+vgate_assert j2 serial-contains 'gomail: use INBOX exists=2'
+vgate_assert j2 serial-contains 'gomail: window'
+vgate_assert j2 serial-contains 'gomail: fetch INBOX'
+vgate_assert j2 serial-contains 'gomail: select INBOX exists=2'
+vgate_assert j2 serial-contains 'gomail: hdr 1 bob@fixture.local: html issue'
+vgate_assert j2 serial-contains 'gomail: prefill reply 1 to=bob@fixture.local'
+vgate_assert j2 serial-contains 'gomail: pick attach /host/COMPOSE.PDF'
+vgate_assert j2 serial-contains 'gomail: draft save DRAFT-1'
+vgate_assert j2 serial-contains 'gomail: closed draft DRAFT-1'
+vgate_assert j2 serial-contains 'gomail: draft restore DRAFT-1'
+vgate_assert j2 serial-contains 'gomail: draft ready DRAFT-1'
+vgate_assert j2 serial-contains 'gomail: sent bytes='
+vgate_assert j2 serial-contains 'gomail: compose sent'
+vgate_assert j2 serial-contains 'gomail: move prompt 1'
+vgate_assert j2 serial-contains 'gomail: move 1 Trash'
+vgate_assert j2 serial-contains 'gomail: cache-drop Trash'
+vgate_assert j2 serial-contains 'gomail: cache-drop INBOX'
+vgate_assert j2 serial-contains 'gomail: select Attach exists=3'
+vgate_assert j2 serial-contains 'gomail: saved /host/MAIL/invite.ics'
+vgate_assert j2 serial-contains 'gomail: open invite.ics handler=GOCLOCK.ELF'
+vgate_assert j2 serial-contains 'goclock: import 09:00 weekly Mail sync'
+vgate_assert j2 serial-contains 'goclock: alarm edited 08:30 weekly'
+vgate_assert j2 serial-exact 'goclock: export done n=1 bound=32' 2
+vgate_assert j2 serial-contains 'goclock: import 08:30 weekly Mail sync'
+vgate_assert j2 serial-contains 'j-comms-done'
+vgate_assert j2 serial-absent 'gomail: error'
+vgate_assert j2 serial-absent 'gomail: refuse'
+vgate_assert j2 serial-absent 'goclock: import refused'
+vgate_assert j2 serial-absent 'goclock: export refused'
+vgate_assert j2 serial-absent '[EXC] parking:'
+vgate_assert j2 share-contains JOUT.ICS 'DTSTART;TZID=America/New_York:20300304T083000'
+vgate_assert j2 share-contains JOUT.ICS 'RRULE:FREQ=WEEKLY;BYDAY=MO'
+vgate_assert j2 share-contains JOUT.ICS 'EXDATE;TZID=America/New_York:20300311T090000'
+vgate_assert j2 python <<'PY'
+import os, re, sys
+run = os.environ["RUN_DIR"]
+ilog = open(os.path.join(run, "maild-26993.log")).read()
+slog = open(os.path.join(run, "maild-26465.log")).read()
+# Full-gate connection numbers are exact, but a VGATE_ONLY iteration boot
+# starts at c0. Derive this journey's six IMAP connections from its final
+# move probe and allow only those two bases; the transcript itself stays
+# ordered and per-connection exact either way.
+probes = re.findall(r'c(\d+) rx a2 SELECT "INBOX"', ilog)
+if not probes:
+    sys.exit("j2 missing the move identity probe in imap transcript\n" + ilog)
+ibase = int(probes[-1]) - 4
+if ibase not in (0, 6, 41):
+    sys.exit("j2 unexpected imap journey base c%d (want c0 filtered or c41 full)" % ibase)
+mm = re.findall(r"c(\d+) rx journey", slog)
+if not mm:
+    sys.exit("j2 missing the typed reply body in smtp transcript\n" + slog)
+sbase = int(mm[-1])
+if sbase not in (0, 1, 10):
+    sys.exit("j2 unexpected smtp journey base c%d (want c0 filtered or c10 full)" % sbase)
+c = [str(ibase + i) for i in range(6)]
+ineed = [
+    "c%s tls ok" % c[0], 'c%s rx a3 SELECT "INBOX"' % c[0],
+    "c%s tls ok" % c[1], 'c%s rx a3 SELECT "INBOX"' % c[1], "c%s rx a4 FETCH" % c[1],
+    "c%s tls ok" % c[2], 'c%s rx a3 SELECT "INBOX"' % c[2], "c%s rx a5 FETCH 1 (BODYSTRUCTURE)" % c[2],
+    "c%s tls ok" % c[3], 'c%s rx a2 SELECT "INBOX"' % c[3], "c%s rx a3 UID FETCH 2 (UID ENVELOPE)" % c[3],
+    "c%s rx a4 UID FETCH 2 (UID BODYSTRUCTURE)" % c[3], "c%s rx a5 UID FETCH 2 (UID BODY[TEXT])" % c[3],
+    "c%s tls ok" % c[4], 'c%s rx a2 SELECT "INBOX"' % c[4], "c%s rx a4 UID FETCH 2 (UID ENVELOPE)" % c[4],
+    'c%s rx a5 UID MOVE 2 "Trash"' % c[4],
+    "c%s tls ok" % c[5], 'c%s rx a3 SELECT "Attach"' % c[5], "c%s rx a5 FETCH 1 (BODYSTRUCTURE)" % c[5],
+    "c%s rx a6 FETCH 1 (BODY[1])" % c[5], "c%s rx a7 FETCH 1 (BODY[2])" % c[5],
+]
+sneed = [
+    "c%d tls ok" % sbase, "c%d rx RCPT TO:<bob@fixture.local>" % sbase, "c%d rx Subject: Re: html issue" % sbase,
+    "c%d rx In-Reply-To: <m2@fixture.local>" % sbase, "c%d rx References: <m2@fixture.local>" % sbase,
+    "c%d rx Content-Disposition: attachment; filename=\"COMPOSE.PDF\"" % sbase, "c%d rx QUIT" % sbase,
+]
+missing = [n for n in ineed if n not in ilog]
+missing += [n for n in sneed if n not in slog]
+if missing:
+    sys.exit("j2 fixture transcript missing: %r\nimap:\n%s\nsmtp:\n%s" % (missing, ilog, slog))
+lines = open(os.environ["VG_SER"], errors="replace").read().splitlines()
+def pos(needle):
+    for i, line in enumerate(lines):
+        if needle in line:
+            return i
+    return -1
+pi, mi = pos("gomail: move prompt 1"), pos("gomail: move 1 Trash")
+if pi < 0 or mi < 0 or pi >= mi:
+    sys.exit("move was not behind its prompt: prompt=%d move=%d" % (pi, mi))
+sh = os.environ["VG_SHARE"]
+if os.path.exists(os.path.join(sh, "MAIL", "DRAFT-1")):
+    sys.exit("sent draft DRAFT-1 survived as a file")
+a = open(os.path.join(sh, "JOUT.ICS"), "rb").read()
+b = open(os.path.join(sh, "JRT.ICS"), "rb").read()
+if a != b:
+    sys.exit("weekly export/reimport mismatch\nfirst=%r\nsecond=%r" % (a, b))
+want = (rb"BEGIN:VCALENDAR\r\nVERSION:2\.0\r\n"
+        rb"PRODID:-//VirelaiOS//ical//EN\r\n"
+        rb"BEGIN:VEVENT\r\nDTSTART;TZID=America/New_York:20300304T083000\r\n"
+        rb"SUMMARY:Mail sync\r\nRRULE:FREQ=WEEKLY;BYDAY=MO\r\n"
+        rb"EXDATE;TZID=America/New_York:20300311T090000\r\n"
+        rb"X-VIRELAI-NEXT:\d+\r\nX-VIRELAI-HHMM:830\r\n"
+        rb"END:VEVENT\r\nEND:VCALENDAR\r\n")
+if not re.fullmatch(want, a):
+    sys.exit("JOUT.ICS is not the expected edited weekly TZID VCALENDAR: %r" % a)
+print("j2 wire, move consent, draft deletion, and weekly TZID export round trip pinned")
+PY
+
+vgate_run j3 -- \
+    --screen '$RUN_DIR/screen-j3' \
+    --via-virtio \
+    --net '$RUN_DIR/cap-j3.bin' --net-arp-respond 10.0.0.2 \
+    --net-tcp-respond 10.0.0.2:993:relay --net-tcp-respond-relay 127.0.0.1:26993 \
+    --net-tcp-respond 10.0.0.2:465:relay --net-tcp-respond-relay 127.0.0.1:26465 \
+    --script '$RUN_DIR/script-j.txt' \
+    --script2 '$RUN_DIR/script2-j.txt' --script2-after 'gotabwm: mode live' \
+    --input-chords 'up,f,f,r,tab,tab,j,o,u,r,n,e,y,ctrl-o,C,O,M,P,O,S,E,.,P,D,F,return,escape,q' \
+    --input-chords-after 'gomail: window' --input-chords-delay 0.5 \
+    --script3 '$RUN_DIR/script3-j.txt' --script3-after 'gomail: closed draft DRAFT-1' \
+    --input-chords2 'ctrl-s,m,T,r,a,s,h,return,q' \
+    --input-chords2-after 'gomail: draft ready DRAFT-1' \
+    --script4 '$RUN_DIR/script4-j.txt' --script4-after 'gomail: move 1 Trash' \
+    --script-expect 'j-comms-done' --timeout 300
+
+vgate_assert j3 serial-contains 'gomail: use INBOX exists=1'
+vgate_assert j3 serial-contains 'gomail: window'
+vgate_assert j3 serial-contains 'gomail: fetch INBOX'
+vgate_assert j3 serial-contains 'gomail: select INBOX exists=1'
+vgate_assert j3 serial-contains 'gomail: hdr 1 Carol: report attached'
+vgate_assert j3 serial-contains 'gomail: prefill reply 1 to=carol@fixture.local'
+vgate_assert j3 serial-contains 'gomail: pick attach /host/COMPOSE.PDF'
+vgate_assert j3 serial-contains 'gomail: draft save DRAFT-1'
+vgate_assert j3 serial-contains 'gomail: closed draft DRAFT-1'
+vgate_assert j3 serial-contains 'gomail: draft restore DRAFT-1'
+vgate_assert j3 serial-contains 'gomail: draft ready DRAFT-1'
+vgate_assert j3 serial-contains 'gomail: sent bytes='
+vgate_assert j3 serial-contains 'gomail: compose sent'
+vgate_assert j3 serial-contains 'gomail: move prompt 1'
+vgate_assert j3 serial-contains 'gomail: move 1 Trash'
+vgate_assert j3 serial-contains 'gomail: cache-drop Trash'
+vgate_assert j3 serial-contains 'gomail: cache-drop INBOX'
+vgate_assert j3 serial-contains 'gomail: select Attach exists=3'
+vgate_assert j3 serial-contains 'gomail: saved /host/MAIL/invite.ics'
+vgate_assert j3 serial-contains 'gomail: open invite.ics handler=GOCLOCK.ELF'
+vgate_assert j3 serial-contains 'goclock: import 09:00 weekly Mail sync'
+vgate_assert j3 serial-contains 'goclock: alarm edited 08:30 weekly'
+vgate_assert j3 serial-exact 'goclock: export done n=1 bound=32' 2
+vgate_assert j3 serial-contains 'goclock: import 08:30 weekly Mail sync'
+vgate_assert j3 serial-contains 'j-comms-done'
+vgate_assert j3 serial-absent 'gomail: error'
+vgate_assert j3 serial-absent 'gomail: refuse'
+vgate_assert j3 serial-absent 'goclock: import refused'
+vgate_assert j3 serial-absent 'goclock: export refused'
+vgate_assert j3 serial-absent '[EXC] parking:'
+vgate_assert j3 share-contains JOUT.ICS 'DTSTART;TZID=America/New_York:20300304T083000'
+vgate_assert j3 share-contains JOUT.ICS 'RRULE:FREQ=WEEKLY;BYDAY=MO'
+vgate_assert j3 share-contains JOUT.ICS 'EXDATE;TZID=America/New_York:20300311T090000'
+vgate_assert j3 python <<'PY'
+import os, re, sys
+run = os.environ["RUN_DIR"]
+ilog = open(os.path.join(run, "maild-26993.log")).read()
+slog = open(os.path.join(run, "maild-26465.log")).read()
+# Full-gate connection numbers are exact, but a VGATE_ONLY iteration boot
+# starts at c0. Derive this journey's six IMAP connections from its final
+# move probe and allow only those two bases; the transcript itself stays
+# ordered and per-connection exact either way.
+probes = re.findall(r'c(\d+) rx a2 SELECT "INBOX"', ilog)
+if not probes:
+    sys.exit("j3 missing the move identity probe in imap transcript\n" + ilog)
+ibase = int(probes[-1]) - 4
+if ibase not in (0, 6, 12, 47):
+    sys.exit("j3 unexpected imap journey base c%d (want c0 filtered or c47 full)" % ibase)
+mm = re.findall(r"c(\d+) rx journey", slog)
+if not mm:
+    sys.exit("j3 missing the typed reply body in smtp transcript\n" + slog)
+sbase = int(mm[-1])
+if sbase not in (0, 1, 2, 11):
+    sys.exit("j3 unexpected smtp journey base c%d (want c0 filtered or c11 full)" % sbase)
+c = [str(ibase + i) for i in range(6)]
+ineed = [
+    "c%s tls ok" % c[0], 'c%s rx a3 SELECT "INBOX"' % c[0],
+    "c%s tls ok" % c[1], 'c%s rx a3 SELECT "INBOX"' % c[1], "c%s rx a4 FETCH" % c[1],
+    "c%s tls ok" % c[2], 'c%s rx a3 SELECT "INBOX"' % c[2], "c%s rx a5 FETCH 1 (BODYSTRUCTURE)" % c[2],
+    "c%s tls ok" % c[3], 'c%s rx a2 SELECT "INBOX"' % c[3], "c%s rx a3 UID FETCH 3 (UID ENVELOPE)" % c[3],
+    "c%s rx a4 UID FETCH 3 (UID BODYSTRUCTURE)" % c[3], "c%s rx a5 UID FETCH 3 (UID BODY[1])" % c[3],
+    "c%s tls ok" % c[4], 'c%s rx a2 SELECT "INBOX"' % c[4], "c%s rx a4 UID FETCH 3 (UID ENVELOPE)" % c[4],
+    'c%s rx a5 UID MOVE 3 "Trash"' % c[4],
+    "c%s tls ok" % c[5], 'c%s rx a3 SELECT "Attach"' % c[5], "c%s rx a5 FETCH 1 (BODYSTRUCTURE)" % c[5],
+    "c%s rx a6 FETCH 1 (BODY[1])" % c[5], "c%s rx a7 FETCH 1 (BODY[2])" % c[5],
+]
+sneed = [
+    "c%d tls ok" % sbase, "c%d rx RCPT TO:<carol@fixture.local>" % sbase, "c%d rx Subject: Re: report attached" % sbase,
+    "c%d rx In-Reply-To: <m3@fixture.local>" % sbase, "c%d rx References: <m3@fixture.local>" % sbase,
+    "c%d rx Content-Disposition: attachment; filename=\"COMPOSE.PDF\"" % sbase, "c%d rx QUIT" % sbase,
+]
+missing = [n for n in ineed if n not in ilog]
+missing += [n for n in sneed if n not in slog]
+if missing:
+    sys.exit("j3 fixture transcript missing: %r\nimap:\n%s\nsmtp:\n%s" % (missing, ilog, slog))
+lines = open(os.environ["VG_SER"], errors="replace").read().splitlines()
+def pos(needle):
+    for i, line in enumerate(lines):
+        if needle in line:
+            return i
+    return -1
+pi, mi = pos("gomail: move prompt 1"), pos("gomail: move 1 Trash")
+if pi < 0 or mi < 0 or pi >= mi:
+    sys.exit("move was not behind its prompt: prompt=%d move=%d" % (pi, mi))
+sh = os.environ["VG_SHARE"]
+if os.path.exists(os.path.join(sh, "MAIL", "DRAFT-1")):
+    sys.exit("sent draft DRAFT-1 survived as a file")
+a = open(os.path.join(sh, "JOUT.ICS"), "rb").read()
+b = open(os.path.join(sh, "JRT.ICS"), "rb").read()
+if a != b:
+    sys.exit("weekly export/reimport mismatch\nfirst=%r\nsecond=%r" % (a, b))
+want = (rb"BEGIN:VCALENDAR\r\nVERSION:2\.0\r\n"
+        rb"PRODID:-//VirelaiOS//ical//EN\r\n"
+        rb"BEGIN:VEVENT\r\nDTSTART;TZID=America/New_York:20300304T083000\r\n"
+        rb"SUMMARY:Mail sync\r\nRRULE:FREQ=WEEKLY;BYDAY=MO\r\n"
+        rb"EXDATE;TZID=America/New_York:20300311T090000\r\n"
+        rb"X-VIRELAI-NEXT:\d+\r\nX-VIRELAI-HHMM:830\r\n"
+        rb"END:VEVENT\r\nEND:VCALENDAR\r\n")
+if not re.fullmatch(want, a):
+    sys.exit("JOUT.ICS is not the expected edited weekly TZID VCALENDAR: %r" % a)
+print("j3 wire, move consent, draft deletion, and weekly TZID export round trip pinned")
 PY
