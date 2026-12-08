@@ -32,6 +32,8 @@
 #      the fixed 1280x720 frame; the unauthed GET on the same boot is 401
 #   13 M209b: same TLS+row shape with NO graphics device — scanout_read's
 #      ENXIO answers 503 by name
+#   14 M225c: httpd+flintd test manifest, overlapping HTTPS/SSH/FLINT/
+#      outbound sessions, ninth-connection refusal, supervised restart
 #
 # The kernel's child_limit=2 bounds simultaneous children and every
 # --net-tcp-connect client fires on its own dispatch queue at the same
@@ -50,6 +52,9 @@ vgate_name live-httpd "GOHTTPD.ELF persistent HTTP/1.1 on 8080 (sequential, keep
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_fmt kernel/src/tcp.zig kernel/src/syscall.zig kernel/src/monitor.zig user/src/lib/ui.zig build.zig
+vgate_lease 24557
+vgate_lease 24558
+vgate_lease 24559
 
 vgate_file script-1.txt <<'EOF'
 net ip 10.0.0.1
@@ -254,6 +259,7 @@ shutil.copy(os.path.join(share, "TLS.CRT"), os.path.join(run, "TLS.CRT"))
 import stat
 os.chmod(os.path.join(run, "tlscli.py"), 0o755)
 os.chmod(os.path.join(run, "admincli.py"), 0o755)
+os.chmod(os.path.join(run, "matrixtls.py"), 0o755)
 PY
 
 # ---- 01: passive open (the kept M71l leg) --------------------------------
@@ -896,3 +902,298 @@ vgate_assert 13 serial-absent 'm209a-gate-token'
 vgate_assert 13 serial-absent 'httpd: tls alert'
 vgate_assert 13 serial-absent 'httpd: tls error'
 vgate_assert 13 serial-absent '[EXC] parking:'
+
+# ---- M225c (#4111): service matrix -----------------------------------------
+# exec-order: intentional -- console `exec` lines launch concurrent services
+# and clients; serial markers and wire receipts order every leg.
+
+vgate_file matrixtls.py <<'EOF'
+#!/usr/bin/env python3
+import os, ssl, sys, time
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
+ctx.minimum_version = ssl.TLSVersion.TLSv1_3; ctx.maximum_version = ssl.TLSVersion.TLSv1_3
+inb = ssl.MemoryBIO(); outb = ssl.MemoryBIO(); so = ctx.wrap_bio(inb, outb, server_side=False)
+def flush():
+    while True:
+        b = outb.read()
+        if not b: return
+        os.write(1, b)
+while True:
+    try:
+        so.do_handshake(); break
+    except ssl.SSLWantReadError:
+        flush(); d = os.read(0, 65536)
+        if not d: sys.exit(2)
+        inb.write(d)
+    except ssl.SSLWantWriteError: flush()
+    flush()
+if so.getpeercert(binary_form=True) != open(sys.argv[1], "rb").read():
+    sys.stderr.write("MATRIXTLS: peer cert mismatch\n"); sys.exit(3)
+so.write(b"GET / HTTP/1.1\r\nConnection: keep-alive\r\n\r\n"); flush()
+buf = b""
+def done(b):
+    h, sep, body = b.partition(b"\r\n\r\n")
+    if not sep: return False
+    for line in h.split(b"\r\n")[1:]:
+        if line.lower().startswith(b"content-length:"):
+            return len(body) >= int(line.split(b":", 1)[1].strip())
+    return True
+while not done(buf):
+    try:
+        d = so.read(4096)
+        if d: buf += d; continue
+        break
+    except ssl.SSLWantReadError: pass
+    d = os.read(0, 65536)
+    if not d: break
+    inb.write(d)
+status = buf.split(b"\r\n", 1)[0].decode(errors="replace") if buf else "NO-RESPONSE"
+if not status.startswith("HTTP/1.1 200") or b"VirelaiOS" not in buf:
+    sys.stderr.write("MATRIXTLS: bad response %r\n" % (buf[:160],)); sys.exit(4)
+sys.stderr.write("MATRIXTLS: response %s cert=pin hold=240\n" % status); sys.stderr.flush()
+time.sleep(240)
+EOF
+
+vgate_file matrix-flintd.py <<'EOF'
+#!/usr/bin/env python3
+import json, socket, sys, threading, time
+raw = open(sys.argv[1], encoding="utf-8").read().strip(); port = int(sys.argv[2]); hold = int(sys.argv[3])
+ch = json.loads(raw); sid = ch["stream"]; head = ch["id"]
+rec = {"id": sid, "name": "main", "head": head, "created": ch["ts"], "forked_from": None}
+def enc(x): return (json.dumps(x, separators=(",", ":")) + "\n").encode()
+def answer(o):
+    seq = o.get("seq", 0); op = o.get("op")
+    if op == "hello": return enc({"seq": seq, "ok": True, "proto": "FLINT-SYNC/1", "server": "flintd", "spec_rev": 4})
+    if op == "list": return enc({"seq": seq, "ok": True, "streams": [rec]})
+    if op == "heads": return enc({"seq": seq, "ok": True, "heads": {sid: head}})
+    if op == "open":
+        if o.get("stream") not in ("main", sid): return enc({"seq": seq, "ok": False, "refuse": "stream_missing"})
+        return enc({"seq": seq, "ok": True, "record": rec})
+    if op == "read":
+        if o.get("stream") != sid: return enc({"seq": seq, "ok": False, "refuse": "stream_missing"})
+        time.sleep(4)
+        return enc({"seq": seq, "ok": True, "record": rec, "head": head, "changes": [raw], "more": False})
+    return enc({"seq": seq, "ok": False, "refuse": "usage"})
+def sess(c):
+    with c:
+        f = c.makefile("rb")
+        while True:
+            got = f.readline(65536)
+            if not got: return
+            try: c.sendall(answer(json.loads(got)))
+            except (ValueError, OSError): return
+def serve(port, hold_mode):
+    ls = socket.socket(); ls.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    ls.bind(("127.0.0.1", port)); ls.listen(16)
+    print("matrix-flintd: listening %d" % port, flush=True)
+    while True:
+        c, _ = ls.accept()
+        if hold_mode: threading.Thread(target=lambda x: time.sleep(240) or x.close(), args=(c,), daemon=True).start()
+        else: threading.Thread(target=sess, args=(c,), daemon=True).start()
+threading.Thread(target=serve, args=(hold, True), daemon=True).start()
+serve(port, False)
+EOF
+
+vgate_file flint-hello.txt <<'EOF'
+{"op":"hello","seq":1,"proto":"FLINT-SYNC/1"}
+EOF
+
+# Incomplete on purpose: the filler listener holds these children open.
+vgate_file http-hold.txt <<'EOF'
+GET / HTTP/1.1
+EOF
+
+vgate_file script-14-boot.txt <<'EOF'
+exec GOSSHD.ELF
+exec GOHTTPD.ELF 8081
+EOF
+vgate_file matrix-start.txt <<'EOF'
+exec GOSH.ELF -c "source /host/MATRIXCTL.SH"
+EOF
+vgate_file matrix-fill.txt <<'EOF'
+exec GOSH.ELF -c "source /host/MATRIXFILL.SH"
+EOF
+vgate_file matrix-sat.txt <<'EOF'
+exec GOSH.ELF -c "source /host/MATRIXSAT.SH"
+EOF
+
+
+vgate_setup_python <<'PY'
+import os, subprocess, sys, time
+run = os.environ["RUN_DIR"]
+cfx = os.path.join("user", "src", "lib", "tls", "vectors", "fx")
+log = open(os.path.join(run, "matrix-https.log"), "wb")
+p = subprocess.Popen([sys.executable, "user/src/lib/tls/vectors/tlsresponder.py",
+    "--host", "127.0.0.1", "--port", "24557", "--cert", os.path.join(cfx, "chain-ec.pem"),
+    "--key", os.path.join(cfx, "leaf-ec.key"), "--body", "matrix-outbound-https-ok\n",
+    "--accept", "16", "--timeout", "1800"], stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+flog = open(os.path.join(run, "matrix-flintd.log"), "wb")
+f = subprocess.Popen([sys.executable, os.path.join(run, "matrix-flintd.py"),
+    "user/go/flint/testdata/sync/seed-stream.jsonl", "24558", "24559"],
+    stdout=flog, stderr=subprocess.STDOUT, start_new_session=True)
+time.sleep(0.3)
+import socket
+for port in (24557, 24558, 24559):
+    try: socket.create_connection(("127.0.0.1", port), 0.5).close()
+    except OSError: sys.exit("matrix host server missing on 127.0.0.1:%d" % port)
+print("live-httpd: matrix host servers up pids=%d,%d" % (p.pid, f.pid))
+PY
+
+# Stage the matrix boot after leg 13. `.virelairc` sets the static IP before
+# the shell's first idle autostarts INIT, so neither service burns an exited
+# pre-IP incarnation and `kill 2` unambiguously hits the live first flintd row.
+vgate_assert 13 python <<'PY'
+import json, os, pathlib, shutil, subprocess
+share = pathlib.Path(os.environ["VG_SHARE"])
+for cmd in (["bash", "tools/go/build-init.sh"], ["bash", "tools/go/build-gotabwm.sh"],
+            ["bash", "tools/go/build-gosh.sh"], ["bash", "tools/go/build-flint.sh"],
+            ["bash", "tools/go/build-flintd.sh"], ["bash", "tools/go/build-sshd.sh"],
+            ["bash", "tools/go/build-web.sh", "fetch", "GOFETCH", "--gate"]):
+    subprocess.run(cmd, check=True)
+for n in ("INIT", "GOTABWM", "GOSH", "GOHTTPD", "FLINT", "FLINTD", "GOSSHD"):
+    shutil.copyfile(".build/go/" + n + ".ELF", share / (n + ".ELF"))
+shutil.copyfile(".build/go/GOFETCH-GATE.ELF", share / "GOFETCH.ELF")
+(share / "INIT").mkdir(exist_ok=True)
+m = json.loads(pathlib.Path("user/go/init/SERVICES.JSON").read_text())
+rows = {x["name"]: x for x in m["services"]}
+assert rows["httpd"].get("enabled") is False and rows["flintd"].get("enabled") is False
+rows["httpd"]["enabled"] = True
+rows["httpd"]["argv"] = ["GOHTTPD.ELF", "--tls", "/host/TLS.CRT", "/host/TLS.SEED", "8443"]
+rows["flintd"]["enabled"] = True
+rows["flintd"]["argv"] = ["FLINTD.ELF", "--advertise=flint", "--store=/host/FLINTD"]
+(share / "INIT/SERVICES.JSON").write_text(json.dumps(m, separators=(",", ":")))
+(share / ".virelairc").write_text("net ip 10.0.0.1\nnet arp 10.0.0.2\n")
+(share / "SSH").mkdir(exist_ok=True)
+(share / "SECRETS.TXT").write_text("#v1\nssh-host-ed25519\t1000\t9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60\tGOSSHD.ELF\n")
+(share / "OWNERS.TXT").write_text("#v1\nGOSSHD.ELF\t644\t0\t-\nGOSH.ELF\t644\t0\t-\n")
+(share / "SSH/AUTHORIZED_KEYS").write_text("#v1\nalice\tssh-ed25519\t3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c\n")
+seed = pathlib.Path("user/go/flint/testdata/sync/seed-stream.jsonl").read_bytes()
+ch = json.loads(seed.decode().strip())
+for rel in ("FLINT", "FLINTD"): shutil.rmtree(share / rel, ignore_errors=True)
+(share / "FLINTD/streams").mkdir(parents=True)
+(share / "FLINTD/streams" / (ch["stream"] + ".jsonl")).write_bytes(seed)
+rec = {"id": ch["stream"], "name": "main", "head": ch["id"], "created": ch["ts"], "forked_from": None}
+(share / "FLINTD/streams" / (ch["stream"] + ".json")).write_text(json.dumps(rec, separators=(",", ":")) + "\n")
+(share / "FLINT").mkdir()
+(share / "FLINT/TRUSTED.TXT").write_text("#v1\nkey=" + ch["author"] + " name=sync-seed\n")
+(share / "MATRIXCTL.SH").write_text("sleep 2\necho matrix-overlap-begin\nexec GOFETCH.ELF https://10.0.0.2:24557/ &\nFLINT.ELF ls-remote 10.0.0.2:24558\nFLINT.ELF clone 10.0.0.2:24558 main\n")
+(share / "MATRIXFILL.SH").write_text("echo matrix-overlap-begin\nsleep 1\nexec GOFETCH.ELF https://10.0.0.2:24559/ &\n")
+(share / "MATRIXSSH.CTL").write_text("wait\n")
+(share / "MATRIXSSH.SH").write_text('while test "$(cat /host/MATRIXSSH.CTL)" = wait; do sleep 1; done\necho matrix-ssh-release\n')
+(share / "MATRIXSAT.SH").write_text("echo matrix-overlap-begin\nsleep 1\nkill 2\nsleep 6\necho matrix-overlap-begin\nsleep 1\necho go > /host/MATRIXSSH.CTL\nsleep 1\necho matrix-done\n")
+print("live-httpd: staged M225c matrix share; default manifest untouched")
+PY
+
+# 14: the first marker starts one held HTTPS session, two SSH sessions, two
+# held FLINTD sessions, the guest clone and the outbound fetch. The second
+# marker adds one idle HTTPS child and one plaintext filler after the clone;
+# the blackhole outbound fetch then allocates the eighth connection. The
+# third marker sends a ninth to the plaintext listener (one existing child,
+# so the table bound rather than the listener bound is what refuses it).
+# The fourth marker is the post-restart FLINTD probe.
+vgate_run 14 -- --screen '$RUN_DIR/screen-matrix' \
+    --net '$RUN_DIR/cap14.bin' --net-arp-respond 10.0.0.2 \
+    --net-tcp-respond 10.0.0.2:24557:relay --net-tcp-respond-relay 127.0.0.1:24557 \
+    --net-tcp-respond 10.0.0.2:24558:relay --net-tcp-respond-relay 127.0.0.1:24558 \
+    --net-tcp-respond 10.0.0.2:24559:relay --net-tcp-respond-relay 127.0.0.1:24559 \
+    --net-tcp-connect '10.0.0.1:8443' \
+    --net-tcp-connect-stream '$RUN_DIR/matrixtls.py' \
+    --net-tcp-connect-stream-arg '$RUN_DIR/TLS.CRT' \
+    --net-tcp-connect '10.0.0.1:2222:ssh' \
+    --net-tcp-connect '10.0.0.1:2222:ssh' \
+    --net-tcp-connect '10.0.0.1:4748:$RUN_DIR/flint-hello.txt' \
+    --net-tcp-connect '10.0.0.1:4748:$RUN_DIR/flint-hello.txt' \
+    --net-tcp-connect '10.0.0.1:8443' \
+    --net-tcp-connect-after-skip 1 \
+    --net-tcp-connect '10.0.0.1:8081:$RUN_DIR/http-hold.txt' \
+    --net-tcp-connect-after-skip 1 \
+    --net-tcp-connect '10.0.0.1:8081:$RUN_DIR/http-hold.txt' \
+    --net-tcp-connect-after-skip 2 \
+    --net-tcp-connect '10.0.0.1:4748:$RUN_DIR/flint-hello.txt' \
+    --net-tcp-connect-after-skip 3 \
+    --net-tcp-connect-after 'matrix-overlap-begin' \
+    --net-tcp-connect-close-after 'matrix-never-close' \
+    --net-tcp-connect-ssh-exec 'source /host/MATRIXSSH.SH' \
+    --script '$RUN_DIR/script-14-boot.txt' --script-after 'init: seated' \
+    --script2 '$RUN_DIR/matrix-start.txt' --script2-after 'httpd: listening on port 8081' \
+    --script3 '$RUN_DIR/matrix-fill.txt' --script3-after 'flint: clone ok stream=main changes=1' \
+    --script4 '$RUN_DIR/matrix-sat.txt' --script4-after 'gofetch: dial 10.0.0.2 24559' \
+    --script-expect 'matrix-done' --script-expect-tail 4 --timeout 90
+
+
+vgate_assert 14 serial-contains 'init: manifest ok n=3'
+vgate_assert 14 serial-contains 'init: start name=flintd order=1'
+vgate_assert 14 serial-contains 'init: start name=httpd order=2'
+vgate_assert 14 serial-contains 'httpd: listening on port 8443'
+vgate_assert 14 serial-contains 'flintd: listening port=4748'
+vgate_assert 14 serial-contains 'sshd: listen 2222'
+vgate_assert 14 serial-contains 'sshd: auth-ok user=alice key=ssh-ed25519'
+vgate_assert 14 serial-count 'sshd: gosh rc=0' 2
+vgate_assert 14 serial-contains 'flintd: accepted'
+vgate_assert 14 serial-contains 'flint: remote spec_rev=4'
+vgate_assert 14 serial-contains 'flint: stream main id=0199de2d-dc00-7000-8000-00000000a010'
+vgate_assert 14 serial-contains 'flint: clone ok stream=main changes=1'
+vgate_assert 14 serial-contains 'gofetch: handshake ok'
+vgate_assert 14 serial-contains 'matrix-outbound-https-ok'
+vgate_assert 14 serial-contains 'gofetch: body complete'
+vgate_assert 14 serial-contains 'net: sock-diag'
+vgate_assert 14 serial-contains 'svc: backoff name=flintd k=1'
+vgate_assert 14 serial-absent 'init: refuse'
+vgate_assert 14 serial-absent 'svc: failed name=httpd'
+vgate_assert 14 serial-absent 'svc: failed name=flintd'
+vgate_assert 14 serial-absent '[EXC] parking:'
+vgate_assert 14 output-contains 'MATRIXTLS: response HTTP/1.1 200'
+vgate_assert 14 output-contains 'SSH-CLI: exit-status=0'
+vgate_assert 14 output-contains 'NET-TCP-CONNECT: the guest refused the connection (RST)'
+vgate_assert 14 share-contains INIT/SERVICES.JSON '"name":"flintd"'
+vgate_assert 14 python <<'PY'
+import os, pathlib, re, sys
+run = pathlib.Path(os.environ["RUN_DIR"])
+ser = pathlib.Path(os.environ["VG_SER"]).read_text(errors="replace")
+out = (run / "run-14.out").read_text(errors="replace")
+def pos(x):
+    try: return ser.index(x)
+    except ValueError: sys.exit("missing marker " + x)
+start = pos("matrix-overlap-begin")
+for x in ("sshd: auth-ok user=alice", "flintd: accepted",
+          "flint: clone ok stream=main changes=1", "gofetch: body complete"):
+    if pos(x) < start: sys.exit(x + " precedes matrix-overlap-begin")
+killat = pos("svc: exit name=flintd status=137")
+relisten = ser.find("flintd: listening port=4748", killat)
+first_rc = ser.find("sshd: gosh rc=0")
+if relisten < 0 or not (pos("sshd: auth-ok user=alice") < killat < relisten < first_rc):
+    sys.exit("ssh session did not span the supervised flintd restart")
+if out.count("SSH-CLI: exit-status=0") != 2:
+    sys.exit("SSH session count %d" % out.count("SSH-CLI: exit-status=0"))
+if out.count("the guest refused the connection (RST)") != 1:
+    sys.exit("refused connection count %d" % out.count("the guest refused the connection (RST)"))
+rows = []
+for line in ser.splitlines():
+    m = re.search(r"net: sock-diag .*capref=(\d+).*lsat=(\d+).*osat=(\d+)", line)
+    if m: rows.append(tuple(map(int, m.groups())))
+if not rows or rows[-1][0] < 1 or rows[-1][1] or rows[-1][2]:
+    sys.exit("ninth-connection counter rows wrong: %r" % rows)
+# FLINTD hello replies: one accepted pre-kill session plus the post-restart probe.
+if out.count('"ok":true') != 2:
+    sys.exit('FLINTD wire reply count %d, want one held session plus restart probe' % out.count('"ok":true'))
+share = pathlib.Path(os.environ["VG_SHARE"])
+sid = "0199de2d-dc00-7000-8000-00000000a010"
+want = pathlib.Path("user/go/flint/testdata/sync/seed-stream.jsonl").read_bytes()
+if (share / "FLINT/streams" / (sid + ".jsonl")).read_bytes() != want:
+    sys.exit("clone bytes differ from pinned seed")
+starts = re.findall(r"svc: start name=flintd pid=(\d+)", ser)
+if len(starts) < 2 or "svc: exit name=flintd status=137" not in ser:
+    sys.exit("flintd supervised kill/restart evidence missing: %r" % starts)
+if ser.count("flintd: listening port=4748") < 2:
+    sys.exit("restarted flintd did not relisten")
+print("matrix: overlap, ninth capref, clone bytes, restart probe")
+PY
+vgate_assert 14 python <<'PY'
+import os, pathlib
+share = pathlib.Path(os.environ["VG_SHARE"])
+# Repeat hygiene: the matrix-only boot input must not leak into legs 01-13.
+for rel in (".virelairc", "MATRIXCTL.SH", "MATRIXFILL.SH", "MATRIXSAT.SH", "MATRIXSSH.SH", "MATRIXSSH.CTL"):
+    (share / rel).unlink(missing_ok=True)
+print("matrix repeat hygiene restored")
+PY
