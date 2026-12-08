@@ -2008,18 +2008,18 @@ PY
 
 # --- Runs j1-j3 (M227d #4121): the comms journey, K=3 -------------------
 #
-# One boot walks the arc end to end. The window starts on INBOX (the
-# fixture corpus no earlier leg mutates), fetches the first row, replies
+# One boot walks the arc end to end. The window starts on Trash (the
+# corpus the action legs deliberately leave there), fetches the first row, replies
 # through the wire-proven prefill, picks COMPOSE.PDF in
 # the shared FilePicker, and closes with the draft local. A fresh GOMAIL
 # relaunch restores that DRAFT-1 file, Ctrl-S submits the reply with its
-# attachment, and the original is moved to Trash only after the move
+# attachment, and the original is moved to INBOX only after the move
 # prompt's typed destination is accepted. script4 then runs the emailed
 # weekly-TZID invite through the opens= hand-off: fetch Attach saves
 # invite.ics, GOCLOCK imports it, the first row edits 09:00 -> 08:30, and
 # export -> clear -> re-import -> export must produce byte-equal output
 # whose canonical VCALENDAR still carries TZID/RRULE/EXDATE. Each journey
-# consumes the first INBOX row, so the three repetitions re-enter the same
+# consumes the first Trash row, so the three repetitions re-enter the same
 # shape on the fixture's next original.
 vgate_file script-j.txt <<'EOS'
 net ip 10.0.0.1
@@ -2041,7 +2041,7 @@ vf rm MAIL/invite.ics
 vf rm GOCLOCK.ALARM
 vf rm JOUT.ICS
 vf rm JRT.ICS
-exec GOMAIL.ELF --tls use INBOX
+exec GOMAIL.ELF --tls use Trash
 wm
 exec GOTABWM.ELF
 EOS
@@ -2071,15 +2071,15 @@ vgate_run j1 -- \
     --input-chords 'up,f,f,r,tab,tab,j,o,u,r,n,e,y,ctrl-o,C,O,M,P,O,S,E,.,P,D,F,return,escape,q' \
     --input-chords-after 'gomail: window' --input-chords-delay 0.5 \
     --script3 '$RUN_DIR/script3-j.txt' --script3-after 'gomail: closed draft DRAFT-1' \
-    --input-chords2 'ctrl-s,m,T,r,a,s,h,return,q' \
+    --input-chords2 'ctrl-s,m,I,N,B,O,X,return,q' \
     --input-chords2-after 'gomail: draft ready DRAFT-1' \
-    --script4 '$RUN_DIR/script4-j.txt' --script4-after 'gomail: move 1 Trash' \
+    --script4 '$RUN_DIR/script4-j.txt' --script4-after 'gomail: move 1 INBOX' \
     --script-expect 'j-comms-done' --timeout 300
 
-vgate_assert j1 serial-contains 'gomail: use INBOX exists=3'
+vgate_assert j1 serial-contains 'gomail: use Trash exists=5'
 vgate_assert j1 serial-contains 'gomail: window'
-vgate_assert j1 serial-contains 'gomail: fetch INBOX'
-vgate_assert j1 serial-contains 'gomail: select INBOX exists=3'
+vgate_assert j1 serial-contains 'gomail: fetch Trash'
+vgate_assert j1 serial-contains 'gomail: select Trash exists=5'
 vgate_assert j1 serial-contains 'gomail: hdr 1 Alice: gate hello'
 vgate_assert j1 serial-contains 'gomail: prefill reply 1 to=alice@fixture.local'
 vgate_assert j1 serial-contains 'gomail: pick attach /host/COMPOSE.PDF'
@@ -2090,7 +2090,7 @@ vgate_assert j1 serial-contains 'gomail: draft ready DRAFT-1'
 vgate_assert j1 serial-contains 'gomail: sent bytes='
 vgate_assert j1 serial-contains 'gomail: compose sent'
 vgate_assert j1 serial-contains 'gomail: move prompt 1'
-vgate_assert j1 serial-contains 'gomail: move 1 Trash'
+vgate_assert j1 serial-contains 'gomail: move 1 INBOX'
 vgate_assert j1 serial-contains 'gomail: cache-drop Trash'
 vgate_assert j1 serial-contains 'gomail: cache-drop INBOX'
 vgate_assert j1 serial-contains 'gomail: select Attach exists=3'
@@ -2118,7 +2118,7 @@ slog = open(os.path.join(run, "maild-26465.log")).read()
 # starts at c0. Derive this journey's six IMAP connections from its final
 # move probe and allow only those two bases; the transcript itself stays
 # ordered and per-connection exact either way.
-probes = re.findall(r'c(\d+) rx a2 SELECT "INBOX"', ilog)
+probes = re.findall(r'c(\d+) rx a2 SELECT "Trash"', ilog)
 if not probes:
     sys.exit("j1 missing the move identity probe in imap transcript\n" + ilog)
 ibase = int(probes[-1]) - 4
@@ -2132,13 +2132,13 @@ if sbase not in (0, 9):
     sys.exit("j1 unexpected smtp journey base c%d (want c0 filtered or c9 full)" % sbase)
 c = [str(ibase + i) for i in range(6)]
 ineed = [
-    "c%s tls ok" % c[0], 'c%s rx a3 SELECT "INBOX"' % c[0],
-    "c%s tls ok" % c[1], 'c%s rx a3 SELECT "INBOX"' % c[1], "c%s rx a4 FETCH" % c[1],
-    "c%s tls ok" % c[2], 'c%s rx a3 SELECT "INBOX"' % c[2], "c%s rx a5 FETCH 1 (BODYSTRUCTURE)" % c[2],
-    "c%s tls ok" % c[3], 'c%s rx a2 SELECT "INBOX"' % c[3], "c%s rx a3 UID FETCH 1 (UID ENVELOPE)" % c[3],
+    "c%s tls ok" % c[0], 'c%s rx a3 SELECT "Trash"' % c[0],
+    "c%s tls ok" % c[1], 'c%s rx a3 SELECT "Trash"' % c[1], "c%s rx a4 FETCH" % c[1],
+    "c%s tls ok" % c[2], 'c%s rx a3 SELECT "Trash"' % c[2], "c%s rx a5 FETCH 1 (BODYSTRUCTURE)" % c[2],
+    "c%s tls ok" % c[3], 'c%s rx a2 SELECT "Trash"' % c[3], "c%s rx a3 UID FETCH 1 (UID ENVELOPE)" % c[3],
     "c%s rx a4 UID FETCH 1 (UID BODYSTRUCTURE)" % c[3], "c%s rx a5 UID FETCH 1 (UID BODY[TEXT])" % c[3],
-    "c%s tls ok" % c[4], 'c%s rx a2 SELECT "INBOX"' % c[4], "c%s rx a4 UID FETCH 1 (UID ENVELOPE)" % c[4],
-    'c%s rx a5 UID MOVE 1 "Trash"' % c[4],
+    "c%s tls ok" % c[4], 'c%s rx a2 SELECT "Trash"' % c[4], "c%s rx a4 UID FETCH 1 (UID ENVELOPE)" % c[4],
+    'c%s rx a5 UID MOVE 1 "INBOX"' % c[4],
     "c%s tls ok" % c[5], 'c%s rx a3 SELECT "Attach"' % c[5], "c%s rx a5 FETCH 1 (BODYSTRUCTURE)" % c[5],
     "c%s rx a6 FETCH 1 (BODY[1])" % c[5], "c%s rx a7 FETCH 1 (BODY[2])" % c[5],
 ]
@@ -2157,7 +2157,7 @@ def pos(needle):
         if needle in line:
             return i
     return -1
-pi, mi = pos("gomail: move prompt 1"), pos("gomail: move 1 Trash")
+pi, mi = pos("gomail: move prompt 1"), pos("gomail: move 1 INBOX")
 if pi < 0 or mi < 0 or pi >= mi:
     sys.exit("move was not behind its prompt: prompt=%d move=%d" % (pi, mi))
 sh = os.environ["VG_SHARE"]
@@ -2190,15 +2190,15 @@ vgate_run j2 -- \
     --input-chords 'up,f,f,r,tab,tab,j,o,u,r,n,e,y,ctrl-o,C,O,M,P,O,S,E,.,P,D,F,return,escape,q' \
     --input-chords-after 'gomail: window' --input-chords-delay 0.5 \
     --script3 '$RUN_DIR/script3-j.txt' --script3-after 'gomail: closed draft DRAFT-1' \
-    --input-chords2 'ctrl-s,m,T,r,a,s,h,return,q' \
+    --input-chords2 'ctrl-s,m,I,N,B,O,X,return,q' \
     --input-chords2-after 'gomail: draft ready DRAFT-1' \
-    --script4 '$RUN_DIR/script4-j.txt' --script4-after 'gomail: move 1 Trash' \
+    --script4 '$RUN_DIR/script4-j.txt' --script4-after 'gomail: move 1 INBOX' \
     --script-expect 'j-comms-done' --timeout 300
 
-vgate_assert j2 serial-contains 'gomail: use INBOX exists=2'
+vgate_assert j2 serial-contains 'gomail: use Trash exists=4'
 vgate_assert j2 serial-contains 'gomail: window'
-vgate_assert j2 serial-contains 'gomail: fetch INBOX'
-vgate_assert j2 serial-contains 'gomail: select INBOX exists=2'
+vgate_assert j2 serial-contains 'gomail: fetch Trash'
+vgate_assert j2 serial-contains 'gomail: select Trash exists=4'
 vgate_assert j2 serial-contains 'gomail: hdr 1 bob@fixture.local: html issue'
 vgate_assert j2 serial-contains 'gomail: prefill reply 1 to=bob@fixture.local'
 vgate_assert j2 serial-contains 'gomail: pick attach /host/COMPOSE.PDF'
@@ -2209,7 +2209,7 @@ vgate_assert j2 serial-contains 'gomail: draft ready DRAFT-1'
 vgate_assert j2 serial-contains 'gomail: sent bytes='
 vgate_assert j2 serial-contains 'gomail: compose sent'
 vgate_assert j2 serial-contains 'gomail: move prompt 1'
-vgate_assert j2 serial-contains 'gomail: move 1 Trash'
+vgate_assert j2 serial-contains 'gomail: move 1 INBOX'
 vgate_assert j2 serial-contains 'gomail: cache-drop Trash'
 vgate_assert j2 serial-contains 'gomail: cache-drop INBOX'
 vgate_assert j2 serial-contains 'gomail: select Attach exists=3'
@@ -2237,7 +2237,7 @@ slog = open(os.path.join(run, "maild-26465.log")).read()
 # starts at c0. Derive this journey's six IMAP connections from its final
 # move probe and allow only those two bases; the transcript itself stays
 # ordered and per-connection exact either way.
-probes = re.findall(r'c(\d+) rx a2 SELECT "INBOX"', ilog)
+probes = re.findall(r'c(\d+) rx a2 SELECT "Trash"', ilog)
 if not probes:
     sys.exit("j2 missing the move identity probe in imap transcript\n" + ilog)
 ibase = int(probes[-1]) - 4
@@ -2251,13 +2251,13 @@ if sbase not in (0, 1, 10):
     sys.exit("j2 unexpected smtp journey base c%d (want c0 filtered or c10 full)" % sbase)
 c = [str(ibase + i) for i in range(6)]
 ineed = [
-    "c%s tls ok" % c[0], 'c%s rx a3 SELECT "INBOX"' % c[0],
-    "c%s tls ok" % c[1], 'c%s rx a3 SELECT "INBOX"' % c[1], "c%s rx a4 FETCH" % c[1],
-    "c%s tls ok" % c[2], 'c%s rx a3 SELECT "INBOX"' % c[2], "c%s rx a5 FETCH 1 (BODYSTRUCTURE)" % c[2],
-    "c%s tls ok" % c[3], 'c%s rx a2 SELECT "INBOX"' % c[3], "c%s rx a3 UID FETCH 2 (UID ENVELOPE)" % c[3],
+    "c%s tls ok" % c[0], 'c%s rx a3 SELECT "Trash"' % c[0],
+    "c%s tls ok" % c[1], 'c%s rx a3 SELECT "Trash"' % c[1], "c%s rx a4 FETCH" % c[1],
+    "c%s tls ok" % c[2], 'c%s rx a3 SELECT "Trash"' % c[2], "c%s rx a5 FETCH 1 (BODYSTRUCTURE)" % c[2],
+    "c%s tls ok" % c[3], 'c%s rx a2 SELECT "Trash"' % c[3], "c%s rx a3 UID FETCH 2 (UID ENVELOPE)" % c[3],
     "c%s rx a4 UID FETCH 2 (UID BODYSTRUCTURE)" % c[3], "c%s rx a5 UID FETCH 2 (UID BODY[TEXT])" % c[3],
-    "c%s tls ok" % c[4], 'c%s rx a2 SELECT "INBOX"' % c[4], "c%s rx a4 UID FETCH 2 (UID ENVELOPE)" % c[4],
-    'c%s rx a5 UID MOVE 2 "Trash"' % c[4],
+    "c%s tls ok" % c[4], 'c%s rx a2 SELECT "Trash"' % c[4], "c%s rx a4 UID FETCH 2 (UID ENVELOPE)" % c[4],
+    'c%s rx a5 UID MOVE 2 "INBOX"' % c[4],
     "c%s tls ok" % c[5], 'c%s rx a3 SELECT "Attach"' % c[5], "c%s rx a5 FETCH 1 (BODYSTRUCTURE)" % c[5],
     "c%s rx a6 FETCH 1 (BODY[1])" % c[5], "c%s rx a7 FETCH 1 (BODY[2])" % c[5],
 ]
@@ -2276,7 +2276,7 @@ def pos(needle):
         if needle in line:
             return i
     return -1
-pi, mi = pos("gomail: move prompt 1"), pos("gomail: move 1 Trash")
+pi, mi = pos("gomail: move prompt 1"), pos("gomail: move 1 INBOX")
 if pi < 0 or mi < 0 or pi >= mi:
     sys.exit("move was not behind its prompt: prompt=%d move=%d" % (pi, mi))
 sh = os.environ["VG_SHARE"]
@@ -2309,15 +2309,15 @@ vgate_run j3 -- \
     --input-chords 'up,f,f,r,tab,tab,j,o,u,r,n,e,y,ctrl-o,C,O,M,P,O,S,E,.,P,D,F,return,escape,q' \
     --input-chords-after 'gomail: window' --input-chords-delay 0.5 \
     --script3 '$RUN_DIR/script3-j.txt' --script3-after 'gomail: closed draft DRAFT-1' \
-    --input-chords2 'ctrl-s,m,T,r,a,s,h,return,q' \
+    --input-chords2 'ctrl-s,m,I,N,B,O,X,return,q' \
     --input-chords2-after 'gomail: draft ready DRAFT-1' \
-    --script4 '$RUN_DIR/script4-j.txt' --script4-after 'gomail: move 1 Trash' \
+    --script4 '$RUN_DIR/script4-j.txt' --script4-after 'gomail: move 1 INBOX' \
     --script-expect 'j-comms-done' --timeout 300
 
-vgate_assert j3 serial-contains 'gomail: use INBOX exists=1'
+vgate_assert j3 serial-contains 'gomail: use Trash exists=3'
 vgate_assert j3 serial-contains 'gomail: window'
-vgate_assert j3 serial-contains 'gomail: fetch INBOX'
-vgate_assert j3 serial-contains 'gomail: select INBOX exists=1'
+vgate_assert j3 serial-contains 'gomail: fetch Trash'
+vgate_assert j3 serial-contains 'gomail: select Trash exists=3'
 vgate_assert j3 serial-contains 'gomail: hdr 1 Carol: report attached'
 vgate_assert j3 serial-contains 'gomail: prefill reply 1 to=carol@fixture.local'
 vgate_assert j3 serial-contains 'gomail: pick attach /host/COMPOSE.PDF'
@@ -2328,7 +2328,7 @@ vgate_assert j3 serial-contains 'gomail: draft ready DRAFT-1'
 vgate_assert j3 serial-contains 'gomail: sent bytes='
 vgate_assert j3 serial-contains 'gomail: compose sent'
 vgate_assert j3 serial-contains 'gomail: move prompt 1'
-vgate_assert j3 serial-contains 'gomail: move 1 Trash'
+vgate_assert j3 serial-contains 'gomail: move 1 INBOX'
 vgate_assert j3 serial-contains 'gomail: cache-drop Trash'
 vgate_assert j3 serial-contains 'gomail: cache-drop INBOX'
 vgate_assert j3 serial-contains 'gomail: select Attach exists=3'
@@ -2356,7 +2356,7 @@ slog = open(os.path.join(run, "maild-26465.log")).read()
 # starts at c0. Derive this journey's six IMAP connections from its final
 # move probe and allow only those two bases; the transcript itself stays
 # ordered and per-connection exact either way.
-probes = re.findall(r'c(\d+) rx a2 SELECT "INBOX"', ilog)
+probes = re.findall(r'c(\d+) rx a2 SELECT "Trash"', ilog)
 if not probes:
     sys.exit("j3 missing the move identity probe in imap transcript\n" + ilog)
 ibase = int(probes[-1]) - 4
@@ -2370,13 +2370,13 @@ if sbase not in (0, 1, 2, 11):
     sys.exit("j3 unexpected smtp journey base c%d (want c0 filtered or c11 full)" % sbase)
 c = [str(ibase + i) for i in range(6)]
 ineed = [
-    "c%s tls ok" % c[0], 'c%s rx a3 SELECT "INBOX"' % c[0],
-    "c%s tls ok" % c[1], 'c%s rx a3 SELECT "INBOX"' % c[1], "c%s rx a4 FETCH" % c[1],
-    "c%s tls ok" % c[2], 'c%s rx a3 SELECT "INBOX"' % c[2], "c%s rx a5 FETCH 1 (BODYSTRUCTURE)" % c[2],
-    "c%s tls ok" % c[3], 'c%s rx a2 SELECT "INBOX"' % c[3], "c%s rx a3 UID FETCH 3 (UID ENVELOPE)" % c[3],
+    "c%s tls ok" % c[0], 'c%s rx a3 SELECT "Trash"' % c[0],
+    "c%s tls ok" % c[1], 'c%s rx a3 SELECT "Trash"' % c[1], "c%s rx a4 FETCH" % c[1],
+    "c%s tls ok" % c[2], 'c%s rx a3 SELECT "Trash"' % c[2], "c%s rx a5 FETCH 1 (BODYSTRUCTURE)" % c[2],
+    "c%s tls ok" % c[3], 'c%s rx a2 SELECT "Trash"' % c[3], "c%s rx a3 UID FETCH 3 (UID ENVELOPE)" % c[3],
     "c%s rx a4 UID FETCH 3 (UID BODYSTRUCTURE)" % c[3], "c%s rx a5 UID FETCH 3 (UID BODY[1])" % c[3],
-    "c%s tls ok" % c[4], 'c%s rx a2 SELECT "INBOX"' % c[4], "c%s rx a4 UID FETCH 3 (UID ENVELOPE)" % c[4],
-    'c%s rx a5 UID MOVE 3 "Trash"' % c[4],
+    "c%s tls ok" % c[4], 'c%s rx a2 SELECT "Trash"' % c[4], "c%s rx a4 UID FETCH 3 (UID ENVELOPE)" % c[4],
+    'c%s rx a5 UID MOVE 3 "INBOX"' % c[4],
     "c%s tls ok" % c[5], 'c%s rx a3 SELECT "Attach"' % c[5], "c%s rx a5 FETCH 1 (BODYSTRUCTURE)" % c[5],
     "c%s rx a6 FETCH 1 (BODY[1])" % c[5], "c%s rx a7 FETCH 1 (BODY[2])" % c[5],
 ]
@@ -2395,7 +2395,7 @@ def pos(needle):
         if needle in line:
             return i
     return -1
-pi, mi = pos("gomail: move prompt 1"), pos("gomail: move 1 Trash")
+pi, mi = pos("gomail: move prompt 1"), pos("gomail: move 1 INBOX")
 if pi < 0 or mi < 0 or pi >= mi:
     sys.exit("move was not behind its prompt: prompt=%d move=%d" % (pi, mi))
 sh = os.environ["VG_SHARE"]
