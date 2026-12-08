@@ -23,7 +23,8 @@ TMP="$(mktemp -d "${TMPDIR:-/tmp}/virelai-test-ensure-guest-elf.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
 FIXTURE="$TMP/tree"
-mkdir -p "$FIXTURE/user/go/sh" "$FIXTURE/user/go/sshd" "$FIXTURE/tools/go"
+mkdir -p "$FIXTURE/user/go/sh" "$FIXTURE/user/go/sshd" "$FIXTURE/tools/go" "$FIXTURE/image"
+printf 'GOSH.ELF | Shell | s\n' > "$FIXTURE/image/apps.txt"
 printf 'package sh\n' > "$FIXTURE/user/go/sh/main.go"
 printf 'package sshd\n' > "$FIXTURE/user/go/sshd/main.go"
 printf '# fake build-gosh\n' > "$FIXTURE/tools/go/build-gosh.sh"
@@ -203,6 +204,55 @@ run needed-by "$ROOT/tools/gate/specs/live-secrets.spec"
 [ "$CASE_RC" = 0 ] && [ "$CASE_OUT" = "GOSH" ] && ok "live-secrets.spec (os.path.join form) needs GOSH" \
     || bad "live-secrets.spec needed-by want GOSH, got rc=$CASE_RC out=$(printf %s "$CASE_OUT" | tr '\n' '|')"
 
+cat > "$TMP/keychain-rows.spec" <<'SPEC'
+vgate_setup_python <<'PY'
+import os, shutil
+share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
+src = os.path.join(".build", "go", "GOSH.ELF")
+shutil.copy(src, os.path.join(share, "GOSH.ELF"))
+rows = [
+    ("hostkey", 1000, "value", "GOSSHD.ELF", None),
+    ("os-update", 1000, "value", "GOUPD.ELF", None),
+]
+open(os.path.join(share, "SECRETS.TXT"), "w").write("#v1\n")
+PY
+SPEC
+run needed-by "$TMP/keychain-rows.spec"
+[ "$CASE_RC" = 0 ] && [ "$CASE_OUT" = "GOSH" ] && ok "quoted keychain app bindings are not build dependencies" \
+    || bad "keychain rows must not become needed-by output, got rc=$CASE_RC out=$(printf %s "$CASE_OUT" | tr '\n' '|')"
+
+cat > "$TMP/base-name-loop.spec" <<'SPEC'
+vgate_setup_python <<'PY'
+import os, shutil
+share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
+for app in ("GOSH", "GOUPD"):
+    src = os.path.join(".build", "go", app + ".ELF")
+    shutil.copy(src, os.path.join(share, app + ".ELF"))
+PY
+SPEC
+run needed-by "$TMP/base-name-loop.spec"
+got="$(printf '%s' "$CASE_OUT" | LC_ALL=C sort | tr '\n' ' ')"
+[ "$CASE_RC" = 0 ] && [ "$got" = "GOSH GOUPD " ] && ok "base-name staging loops resolve their .ELF products" \
+    || bad "base-name loop needed-by want GOSH+GOUPD, got rc=$CASE_RC out=$(printf %s "$CASE_OUT" | tr '\n' '|')"
+
+cat > "$TMP/manifest-loop.spec" <<'SPEC'
+vgate_setup_python <<'PY'
+import os, shutil
+share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
+manifest = []
+for line in open("image/apps.txt"):
+    line = line.strip()
+    if line and not line.startswith("#"):
+        manifest.append(line.split("|", 1)[0].strip())
+for binname in manifest:
+    src = os.path.join(".build", "go", binname)
+    shutil.copy(src, os.path.join(share, binname))
+PY
+SPEC
+run needed-by "$TMP/manifest-loop.spec"
+[ "$CASE_RC" = 0 ] && [ "$CASE_OUT" = "GOSH" ] && ok "image/apps.txt manifest staging keeps GOSH detected" \
+    || bad "manifest loop needed-by want GOSH, got rc=$CASE_RC out=$(printf %s "$CASE_OUT" | tr '\n' '|')"
+
 run needed-by "$ROOT/tools/gate/specs/live-trust-caps.spec"
 [ "$CASE_RC" = 0 ] && [ -z "$CASE_OUT" ] && ok "live-trust-caps.spec needs neither ELF" \
     || bad "live-trust-caps.spec should need nothing, got rc=$CASE_RC out=$(printf %s "$CASE_OUT" | tr '\n' '|')"
@@ -258,7 +308,7 @@ fi
 
 echo
 if [ "$FAIL" = 0 ]; then
-    echo "test-ensure-guest-elf: PASS — $PASS case(s): stale/missing/foreign GOSH.ELF and GOSSHD.ELF fail as named ensure-guest-elf errors, cache hits skip the builder, needed-by matches the GOSH/GOSSHD/GOSSH specs."
+    echo "test-ensure-guest-elf: PASS — $PASS case(s): stale/missing/foreign GOSH.ELF and GOSSHD.ELF fail as named ensure-guest-elf errors, cache hits skip the builder, needed-by separates staging inputs from keychain row data."
     exit 0
 fi
 echo "test-ensure-guest-elf: FAIL — $FAIL of $((PASS + FAIL)) case(s) failed."

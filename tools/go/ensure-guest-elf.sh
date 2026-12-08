@@ -56,7 +56,8 @@ usage() {
 
 python_helper() {
     python3 - "$ROOT" "$OUTDIR" "$@" <<'PY'
-import hashlib, os, sys
+import ast, hashlib, os, re, sys
+from collections import defaultdict
 
 ROOT, OUTDIR = sys.argv[1], sys.argv[2]
 cmd = sys.argv[3]
@@ -272,17 +273,215 @@ def named_error(info):
     )
 
 
-def spec_needs(text, app):
-    elf = elf_name(app)
-    if elf not in text:
-        return False
-    slash = ".build/go/" + elf
-    join_lit = '".build", "go", "' + elf + '"'
-    join_base = 'os.path.join(".build", "go"'
-    return slash in text or join_lit in text or (
-        join_base in text and ('"' + elf + '"') in text
+def setup_python_blocks(text):
+    lines = text.splitlines()
+    blocks = []
+    i = 0
+    while i < len(lines):
+        match = re.match(r"^vgate_setup_python\s+<<'([^']+)'\s*$", lines[i])
+        if not match:
+            i += 1
+            continue
+        tag = match.group(1)
+        i += 1
+        body = []
+        while i < len(lines) and lines[i] != tag:
+            body.append(lines[i])
+            i += 1
+        blocks.append("\n".join(body) + "\n")
+        i += 1
+    return blocks
+
+
+def is_os_path_join(func):
+    return (
+        isinstance(func, ast.Attribute)
+        and func.attr == "join"
+        and isinstance(func.value, ast.Attribute)
+        and func.value.attr == "path"
+        and isinstance(func.value.value, ast.Name)
+        and func.value.value.id == "os"
     )
 
+
+def literal_value(node):
+    try:
+        return ast.literal_eval(node), True
+    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+        return None, False
+
+
+def target_paths(target, name, path=()):
+    if isinstance(target, ast.Name):
+        return [path] if target.id == name else []
+    if isinstance(target, (ast.Tuple, ast.List)):
+        return [
+            found
+            for index, element in enumerate(target.elts)
+            for found in target_paths(element, name, path + (index,))
+        ]
+    return []
+
+
+def element_at(value, path):
+    for index in path:
+        if not isinstance(value, (tuple, list)) or len(value) <= index:
+            return None
+        value = value[index]
+    return value if isinstance(value, str) else None
+
+
+def scan_setup_python(source):
+    tree = ast.parse(source)
+    parents = {}
+    assignments = defaultdict(list)
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parents[child] = node
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    assignments[target.id].append(node.value)
+        elif (isinstance(node, ast.AnnAssign) and node.value is not None
+              and isinstance(node.target, ast.Name)):
+            assignments[node.target.id].append(node.value)
+
+    def expression_strings(node, depth=0):
+        if depth > 5:
+            return set()
+        value, ok = literal_value(node)
+        if ok and isinstance(value, str):
+            return {value}
+        if isinstance(node, ast.Name):
+            out = set()
+            for assigned in assignments.get(node.id, ()):
+                out.update(expression_strings(assigned, depth + 1))
+            return out
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            return {
+                a + b
+                for a in expression_strings(node.left, depth + 1)
+                for b in expression_strings(node.right, depth + 1)
+            }
+        return set()
+
+    def iterable_values(node, depth=0):
+        if depth > 5:
+            return []
+        if isinstance(node, ast.Name):
+            out = []
+            for assigned in assignments.get(node.id, ()):
+                out.extend(iterable_values(assigned, depth + 1))
+            return out
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "items":
+            sources = [node.func.value]
+            if isinstance(node.func.value, ast.Name):
+                sources = assignments.get(node.func.value.id, sources)
+            out = []
+            for source in sources:
+                value, ok = literal_value(source)
+                if ok and isinstance(value, dict):
+                    out.extend(value.items())
+            return out
+        value, ok = literal_value(node)
+        if not ok:
+            return []
+        if isinstance(value, dict):
+            return list(value)
+        if isinstance(value, (tuple, list, set)):
+            return list(value)
+        return []
+
+    def binding_loop(name, node):
+        cursor = node
+        while cursor in parents:
+            cursor = parents[cursor]
+            if isinstance(cursor, (ast.For, ast.comprehension)) and target_paths(cursor.target, name):
+                return cursor
+        return None
+
+    def loop_values(loop, name):
+        values = set()
+        for path in target_paths(loop.target, name):
+            for element in iterable_values(loop.iter):
+                value = element_at(element, path)
+                if value is not None:
+                    values.add(value)
+        return values
+
+    def join_strings(node):
+        value, ok = literal_value(node)
+        if ok and isinstance(value, str):
+            return {value}
+        if isinstance(node, ast.Name):
+            loop = binding_loop(node.id, node)
+            if loop is not None:
+                return loop_values(loop, node.id)
+            return expression_strings(node)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            return {
+                a + b
+                for a in join_strings(node.left)
+                for b in join_strings(node.right)
+            }
+        return set()
+
+    reads_image_apps = any(
+        isinstance(node, ast.Constant) and node.value == "image/apps.txt"
+        for node in ast.walk(tree)
+    )
+    found = set()
+    unresolved_manifest_read = False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            for match in re.finditer(r"\.build/go/([A-Z0-9_]+\.ELF)", node.value):
+                found.add(match.group(1))
+        if not isinstance(node, ast.Call) or not is_os_path_join(node.func) or len(node.args) < 3:
+            continue
+        first, first_ok = literal_value(node.args[0])
+        second, second_ok = literal_value(node.args[1])
+        if not (first_ok and second_ok and first == ".build" and second == "go"):
+            continue
+        values = join_strings(node.args[2])
+        if not values and not isinstance(node.args[2], ast.Constant) and reads_image_apps:
+            unresolved_manifest_read = True
+        for value in values:
+            if re.fullmatch(r"[A-Z0-9_]+\.ELF", value):
+                found.add(value)
+    return found, unresolved_manifest_read
+
+
+def image_apps_elf_names():
+    path = os.path.join(ROOT, "image", "apps.txt")
+    try:
+        lines = open(path, "r", encoding="utf-8", errors="replace").read().splitlines()
+    except OSError:
+        return set()
+    found = set()
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "|" not in line:
+            continue
+        name = line.split("|", 1)[0].strip()
+        if re.fullmatch(r"[A-Z0-9_]+\.ELF", name):
+            found.add(name)
+    return found
+
+
+def spec_needed_apps(text):
+    found = set()
+    image_apps = None
+    for source in setup_python_blocks(text):
+        try:
+            direct, unresolved_manifest_read = scan_setup_python(source)
+        except (SyntaxError, ValueError):
+            continue
+        found.update(direct)
+        if unresolved_manifest_read:
+            if image_apps is None:
+                image_apps = image_apps_elf_names()
+            found.update(image_apps)
+    return {name[:-4] for name in found}
 
 if cmd == "hash":
     app = norm_app(args[0]) if args else ""
@@ -298,8 +497,9 @@ if cmd == "needed-by":
         text = open(path, "r", encoding="utf-8", errors="replace").read()
     except OSError as e:
         die("ensure-guest-elf: cannot read spec %s: %s" % (path, e), 2)
+    needed = spec_needed_apps(text)
     for app in ("GOSH", "GOSSHD", "GOSSH", "GOUPD"):
-        if spec_needs(text, app):
+        if app in needed:
             sys.stdout.write(app + "\n")
     sys.exit(0)
 
