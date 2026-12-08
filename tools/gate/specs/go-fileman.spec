@@ -3623,6 +3623,8 @@ exec GOFILES.ELF /host/FMRT/BUNDLE
 EOFR
 
 vgate_file script3-30.txt <<'EOFR'
+dui close 3
+dui close 2
 echo rx-go-fileman-roundtrip-sheet-save
 EOFR
 
@@ -3631,6 +3633,7 @@ exec GOEDIT.ELF /host/FMRT/SEED/UNISEED.TXT
 EOFR
 
 vgate_file script3-31.txt <<'EOFR'
+dui close 2
 echo rx-go-fileman-roundtrip-pdf-export
 EOFR
 
@@ -3648,6 +3651,8 @@ exec GOFILES.ELF /host/FMRT/BUNDLE/OUT
 EOFR
 
 vgate_file script3-33.txt <<'EOFR'
+dui close 3
+dui close 2
 echo rx-go-fileman-roundtrip-csv-ok
 EOFR
 
@@ -3657,6 +3662,7 @@ EOFR
 
 vgate_file script3-34.txt <<'EOFR'
 clip
+dui close 2
 echo rx-go-fileman-roundtrip-copy-ok
 EOFR
 
@@ -3738,6 +3744,8 @@ vgate_assert 30 serial-contains 'gosheet: recalc B1 -> 6'
 vgate_assert 30 serial-contains 'gosheet: recalc C1 -> 9'
 vgate_assert 30 serial-contains 'gosheet: workbook save /host/FMRT/BUNDLE/WORK.SHEET n='
 vgate_assert 30 serial-contains 'rx-go-fileman-roundtrip-sheet-save'
+vgate_assert 30 serial-contains 'dui close: closed=3'
+vgate_assert 30 serial-contains 'dui close: closed=2'
 vgate_assert 30 share-contains 'FMRT/BUNDLE/WORK.SHEET' '=a1+a1'
 vgate_assert 30 share-contains 'FMRT/BUNDLE/WORK.SHEET' '=b1+a1'
 vgate_assert 30 serial-absent 'gosheet: workbook save refused'
@@ -3763,6 +3771,7 @@ vgate_assert 31 serial-contains 'goedit: pick save /host/FMRT/BUNDLE/UNICODE.PDF
 vgate_assert 31 serial-contains 'edit: export pdf /host/FMRT/BUNDLE/UNICODE.PDF pages=1 bytes='
 vgate_assert 31 serial-contains ' subs=0'
 vgate_assert 31 serial-contains 'rx-go-fileman-roundtrip-pdf-export'
+vgate_assert 31 serial-contains 'dui close: closed=2'
 vgate_assert 31 serial-absent 'edit: export refused'
 vgate_assert 31 serial-absent '[EXC] parking:'
 vgate_assert 31 serial-absent 'exited status=139'
@@ -3840,6 +3849,8 @@ vgate_assert 33 serial-contains 'gosheet: workbook open /host/FMRT/BUNDLE/OUT/WO
 vgate_assert 33 serial-contains "gosheet: workbook formulas n=2 B1='=a1+a1'->6 C1='=b1+a1'->9"
 vgate_assert 33 serial-contains 'gosheet: export /host/FMRT/VALUES.CSV n=7'
 vgate_assert 33 serial-contains 'rx-go-fileman-roundtrip-csv-ok'
+vgate_assert 33 serial-contains 'dui close: closed=3'
+vgate_assert 33 serial-contains 'dui close: closed=2'
 vgate_assert 33 share-contains 'FMRT/BUNDLE/OUT/WORK.SHEET' '=a1+a1'
 vgate_assert 33 share-contains 'FMRT/BUNDLE/OUT/WORK.SHEET' '=b1+a1'
 vgate_assert 33 serial-absent 'gosheet: workbook open refused'
@@ -3877,6 +3888,7 @@ vgate_assert 34 serial-contains 'goreader: select n=17'
 vgate_assert 34 serial-contains 'goreader: copy text/plain n=17'
 vgate_assert 34 serial-contains 'clip: U é Γ ש ح あ'
 vgate_assert 34 serial-contains 'rx-go-fileman-roundtrip-copy-ok'
+vgate_assert 34 serial-contains 'dui close: closed=2'
 vgate_assert 34 serial-absent 'goreader: copy refused'
 vgate_assert 34 serial-absent 'goreader: refuse'
 vgate_assert 34 serial-absent '[EXC] parking:'
