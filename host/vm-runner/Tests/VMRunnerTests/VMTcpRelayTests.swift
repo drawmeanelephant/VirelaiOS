@@ -131,7 +131,7 @@ final class NetTcpRelayTests: XCTestCase {
 
     /// A real loopback listener on an ephemeral port; starts the relay
     /// against it and returns the accepted upstream fd.
-    private func upstream(_ relay: NetTcpRelay) throws -> Int32 {
+    private func upstream(_ relay: NetTcpRelay, afterStart: (() -> Void)? = nil) throws -> Int32 {
         let listener = socket(AF_INET, SOCK_STREAM, 0)
         XCTAssertGreaterThanOrEqual(listener, 0)
         var addr = sockaddr_in()
@@ -154,6 +154,7 @@ final class NetTcpRelayTests: XCTestCase {
             }
         }
         relay.start("127.0.0.1", UInt16(bigEndian: actual.sin_port))
+        afterStart?()
         // A listener goes readable once a handshake completes — poll
         // before accept() so a starved dial fails at the bound instead
         // of parking the test inside the syscall (#2507).
@@ -167,11 +168,9 @@ final class NetTcpRelayTests: XCTestCase {
         close(listener)
         // The socket is accepted but the reader thread may not have
         // cleared `connecting` yet — guest payload in that window is
-        // dropped as .dialing (#2377) and this harness never
-        // retransmits, so the request would never reach `up`. The
-        // connect log posts after the flag clears; waiting for it
-        // makes the forwarding path deterministic under a saturated
-        // host.
+        // buffered as .dialing (#2377), but waiting for the connect
+        // log keeps the forwarding path deterministic under a
+        // saturated host.
         XCTAssertTrue(waitFor { self.logged(matching: "connected") })
         return up
     }
@@ -617,7 +616,7 @@ final class NetTcpRelayTests: XCTestCase {
 
     // #2377 — start() must not run the blocking connect() on the
     // capture thread: it returns at once and the dial happens on the
-    // reader. Guest payload mid-dial is dropped — never written to a
+    // reader. Guest payload mid-dial is buffered — never written to a
     // half-dialed socket and never RST.
     func testStartDoesNotDialOnTheCallingThread() throws {
         let relay = makeRelay()
@@ -637,6 +636,28 @@ final class NetTcpRelayTests: XCTestCase {
         // socket.
         XCTAssertTrue(delivery == .dialing || delivery == .dead)
         if delivery == .dialing { XCTAssertEqual(frameCount, 0) }
+    }
+
+    // Payload offered in the async-connect window is retained in order
+    // and flushed when the dial lands — never written to a half-dialed
+    // socket, never dependent on the guest retransmitting the whole
+    // window before its write budget runs out.
+    func testPayloadWhileDialingFlushesInOrderWhenConnectLands() throws {
+        let relay = makeRelay()
+        relay.connectDelay = 0.05
+        relay.begin(synFrame: syn(), 58)
+        var deliveries: [NetTcpRelay.Delivery] = []
+        let up = try upstream(relay, afterStart: {
+            let first = self.seg(seq: self.guestIsn + 1, ack: self.serverIsn + 1, payload: [1, 2, 3])
+            let second = self.seg(seq: self.guestIsn + 4, ack: self.serverIsn + 1, payload: [4, 5, 6])
+            deliveries.append(relay.guestDataSegment(first, first.count))
+            deliveries.append(relay.guestDataSegment(second, second.count))
+        })
+        defer { close(up); relay.shutdown() }
+        XCTAssertEqual(deliveries, [.dialing, .dialing])
+        XCTAssertEqual(readUpstream(up, 6), [1, 2, 3, 4, 5, 6])
+        XCTAssertTrue(waitFor { self.frameCount == 1 })
+        XCTAssertEqual(tcpAck(frame(at: 0)), guestIsn + 7)
     }
 
     // --- M179c (#3152): retention + retransmission + injected loss --------
