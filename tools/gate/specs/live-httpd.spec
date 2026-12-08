@@ -951,8 +951,8 @@ while not done(buf):
 status = buf.split(b"\r\n", 1)[0].decode(errors="replace") if buf else "NO-RESPONSE"
 if not status.startswith("HTTP/1.1 200") or b"VirelaiOS" not in buf:
     sys.stderr.write("MATRIXTLS: bad response %r\n" % (buf[:160],)); sys.exit(4)
-sys.stderr.write("MATRIXTLS: response %s cert=pin hold=18\n" % status); sys.stderr.flush()
-time.sleep(18)
+sys.stderr.write("MATRIXTLS: response %s cert=pin hold=36\n" % status); sys.stderr.flush()
+time.sleep(36)
 EOF
 
 vgate_file matrix-flintd.py <<'EOF'
@@ -1079,7 +1079,9 @@ rec = {"id": ch["stream"], "name": "main", "head": ch["id"], "created": ch["ts"]
 (share / "FLINT/TRUSTED.TXT").write_text("#v1\nkey=" + ch["author"] + " name=sync-seed\n")
 (share / "MATRIXCTL.SH").write_text("sleep 2\necho matrix-overlap-begin\nexec GOFETCH.ELF https://10.0.0.2:24557/ &\nFLINT.ELF ls-remote 10.0.0.2:24558\nFLINT.ELF clone 10.0.0.2:24558 main\n")
 (share / "MATRIXFILL.SH").write_text("echo matrix-overlap-begin\nsleep 1\nexec GOFETCH.ELF https://10.0.0.2:24559/ &\n")
-(share / "MATRIXSAT.SH").write_text("echo matrix-overlap-begin\nsleep 1\nkill 2\nsleep 6\necho matrix-overlap-begin\nsleep 2\necho matrix-done\n")
+(share / "MATRIXSSH.CTL").write_text("wait\n")
+(share / "MATRIXSSH.SH").write_text('while test "$(cat /host/MATRIXSSH.CTL)" = wait; do sleep 1; done\necho matrix-ssh-release\n')
+(share / "MATRIXSAT.SH").write_text("echo matrix-overlap-begin\nsleep 1\nkill 2\nsleep 6\necho matrix-overlap-begin\nsleep 1\necho go > /host/MATRIXSSH.CTL\nsleep 1\necho matrix-done\n")
 print("live-httpd: staged M225c matrix share; default manifest untouched")
 PY
 
@@ -1112,12 +1114,12 @@ vgate_run 14 -- --screen '$RUN_DIR/screen-matrix' \
     --net-tcp-connect-after-skip 3 \
     --net-tcp-connect-after 'matrix-overlap-begin' \
     --net-tcp-connect-close-after 'matrix-never-close' \
-    --net-tcp-connect-ssh-exec 'sleep 18' \
+    --net-tcp-connect-ssh-exec 'source /host/MATRIXSSH.SH' \
     --script '$RUN_DIR/script-14-boot.txt' --script-after 'init: seated' \
     --script2 '$RUN_DIR/matrix-start.txt' --script2-after 'httpd: listening on port 8081' \
     --script3 '$RUN_DIR/matrix-fill.txt' --script3-after 'flint: clone ok stream=main changes=1' \
     --script4 '$RUN_DIR/matrix-sat.txt' --script4-after 'gofetch: dial 10.0.0.2 24559' \
-    --script-expect 'matrix-done' --timeout 90
+    --script-expect 'matrix-done' --script-expect-tail 4 --timeout 90
 
 
 vgate_assert 14 serial-contains 'init: manifest ok n=3'
@@ -1191,7 +1193,7 @@ vgate_assert 14 python <<'PY'
 import os, pathlib
 share = pathlib.Path(os.environ["VG_SHARE"])
 # Repeat hygiene: the matrix-only boot input must not leak into legs 01-13.
-for rel in (".virelairc", "MATRIXCTL.SH", "MATRIXFILL.SH", "MATRIXSAT.SH"):
+for rel in (".virelairc", "MATRIXCTL.SH", "MATRIXFILL.SH", "MATRIXSAT.SH", "MATRIXSSH.SH", "MATRIXSSH.CTL"):
     (share / rel).unlink(missing_ok=True)
 print("matrix repeat hygiene restored")
 PY
