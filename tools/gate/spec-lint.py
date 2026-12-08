@@ -59,6 +59,7 @@ Usage:
   python3 tools/gate/spec-lint.py
   python3 tools/gate/spec-lint.py --spec-dir DIR --baseline FILE
   python3 tools/gate/spec-lint.py --print-baseline [--spec-dir DIR]
+  python3 tools/gate/spec-lint.py --refresh-baseline [--reason TEXT]
 """
 
 import argparse
@@ -2796,6 +2797,49 @@ def baseline_rows(findings):
         ))
     return rows
 
+
+def refresh_baseline(findings, old, reason=None):
+    """Rewrite `old` so it matches `findings` without widening the ratchet.
+
+    Rows whose key still matches keep their reason. An opaque finding that
+    replaces a stale opaque row of the same (spec, kind) is a fingerprint
+    refresh and inherits that row's reason. Stale rows with no replacement are
+    dropped, which only tightens the ratchet. A genuinely new opaque unit
+    needs `reason`. A new exact fixed-port finding is never admitted: lease
+    the lane or pick a fresh port instead.
+
+    Returns (rows, counts, refused), where refused lists the findings that
+    stopped the refresh. Rows are empty when refused is not empty.
+    """
+    finding_keys = {finding.key for finding in findings}
+    stale = {}
+    for key in sorted(set(old) - finding_keys):
+        stale.setdefault((key[0], key[2]), []).append(old[key])
+    counts = {"kept": 0, "refreshed": 0, "added": 0, "dropped": 0}
+    rows, refused = [], []
+    for finding in sorted(findings, key=lambda item: item.key):
+        if finding.key in old:
+            counts["kept"] += 1
+            row_reason = old[finding.key]
+        elif finding.kind not in OPAQUE_KINDS:
+            refused.append(finding)
+            continue
+        elif stale.get((finding.spec, finding.kind)):
+            counts["refreshed"] += 1
+            row_reason = stale[(finding.spec, finding.kind)].pop(0)
+        elif reason:
+            counts["added"] += 1
+            row_reason = reason
+        else:
+            refused.append(finding)
+            continue
+        rows.append("%s\t%d\t%s\t%s\t%s" % (
+            finding.spec, finding.port, finding.kind, row_reason, finding.fingerprint,
+        ))
+    counts["dropped"] = sum(len(left) for left in stale.values())
+    return ([] if refused else rows), counts, refused
+
+
 def build_arg_parser():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--spec-dir", default=str(DEFAULT_SPEC_DIR),
@@ -2804,6 +2848,12 @@ def build_arg_parser():
                         help="ratchet baseline TSV")
     parser.add_argument("--print-baseline", action="store_true",
                         help="print the current findings as baseline rows and exit")
+    parser.add_argument("--refresh-baseline", action="store_true",
+                        help="rewrite the baseline in place: keep matching rows, re-pin "
+                             "moved opaque fingerprints with their old reason, drop stale "
+                             "rows; refuses new exact listeners and unexplained new opaque units")
+    parser.add_argument("--reason",
+                        help="with --refresh-baseline: the stated reason for new opaque units")
     return parser
 
 
@@ -2834,6 +2884,27 @@ def main(argv=None):
         sys.stderr.write("spec-lint: %s\n" % error)
         return 2
 
+    if args.refresh_baseline:
+        if args.reason is not None and (not args.reason.strip() or re.search(r"[\t\r\n]", args.reason)):
+            sys.stderr.write("spec-lint: --reason must be non-empty text without tabs or newlines\n")
+            return 2
+        rows, counts, refused = refresh_baseline(findings, baseline, args.reason)
+        for finding in refused:
+            hint = ("lease it with vgate_lease or choose a fresh port"
+                    if finding.kind not in OPAQUE_KINDS
+                    else "new opaque unit; rerun with --reason 'why declarative vgate cannot express it'")
+            print("spec-lint: REFUSED %s %s port=%d line=%d — %s"
+                  % (finding.spec, finding.kind, finding.port, finding.line, hint))
+        if refused:
+            print("spec-lint: refresh refused; baseline unchanged")
+            return 1
+        Path(args.baseline).write_text(
+            "spec\tport\tkind\treason\tfingerprint\n" + "".join(row + "\n" for row in rows),
+            encoding="utf-8")
+        print("spec-lint: refreshed %s — %d kept, %d re-pinned, %d added, %d dropped"
+              % (args.baseline, counts["kept"], counts["refreshed"], counts["added"], counts["dropped"]))
+        return 0
+
     baseline_keys = set(baseline)
     finding_keys = {finding.key for finding in findings}
     new = [finding for finding in findings if finding.key not in baseline_keys]
@@ -2852,8 +2923,9 @@ def main(argv=None):
         print("spec-lint: OK — no fixed host-listener or opacity finding outside the baseline")
         return 0
     print("spec-lint: FAIL — lease the lane declaratively with vgate_lease, "
-          "choose a fresh port, rewrite opaque execution canonically, or extend "
-          "spec-lint-baseline.tsv with a stated reason; remove stale rows")
+          "choose a fresh port, or rewrite opaque execution canonically; if only "
+          "opaque fingerprints moved or new opaque units are intended, run "
+          "`python3 tools/gate/spec-lint.py --refresh-baseline [--reason TEXT]`")
     return 1
 
 

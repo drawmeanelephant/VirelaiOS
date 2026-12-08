@@ -33,11 +33,14 @@ that; `gh issue list --state open` is the live view.
 | Arc | Index | Open cards | Claimed now | Next unblocked unclaimed work |
 |-----|-------|------------|-------------|-------------------------------|
 | **M222 — journal object evidence** | #4092 | #4096 | — | #4096: reader completeness, self-cost re-measure, ADR 0062 acceptance |
-| **M223 — keychain v2** | #4097 | #4099, #4100, #4101 | #4099, #4100 | #4101 waits on the claimed b/c cards |
+| **M223 — keychain v2** | #4097 | #4101 | — | #4101: full-census keychain acceptance |
 | **M224 — document round trips** | #4102 | #4107 | — | #4107: round-trip journey acceptance |
 | **M225 — concurrent services** | #4108 | #4111 | — | #4111: SSH plus an outbound client in one boot |
-| **M226 — reproducible gate evidence** | #4112 | #4116 | #4116 | — |
-| **M227 — actionable mail, recurring calendar** | #4117 | #4119, #4121 | #4119 | #4121 waits on #4119 |
+| **M226 — reproducible gate evidence** | #4112 | — | — | all cards landed; index ready to close |
+| **M227 — actionable mail, recurring calendar** | #4117 | #4121 | — | #4121: comms journey acceptance |
+
+Every remaining card is a dependency-free acceptance leg: its prerequisites
+have merged. Each card body has a "Start here" block with current anchors.
 
 ## Milestone ledger
 

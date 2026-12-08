@@ -100,6 +100,26 @@ in a scoping doc. Canonical answer lives in one place.
   gate, and **must not appear in a spec or script PR**. Adding a spec
   registers it; do not re-render and commit the inventory. `--check` enforces
   spec-order and locale invariance, not byte-equality with the snapshot.
+- **Class-B gates are allowed on this machine (owner ruling, 2026-12-07).**
+  `just gate <id>`, `just gates`, and `just verify-vz` boot the in-repo Swift
+  VMRunner on Apple's Virtualization.framework. That runner is the product
+  under test. It is not a "VM/container runtime" under any operator rule that
+  bans colima, lima, Docker, podman, qemu, vfkit, or similar: it installs
+  nothing and starts no daemon. "Forbidden to launch VM runtimes" is never a
+  reason to skip a class-B leg. Those runtimes stay banned.
+- **"Reference host" means this machine:** any Apple-silicon Mac on macOS 27+
+  running from your own worktree. "K=3 consecutive" means three back-to-back
+  `just gate <id>` runs on one head with no edits between them, each fully
+  passing. Paste the three `vgate <id>: PASS (n/n)` lines and the head SHA on
+  the card. One fail resets the count; fix it, then start again.
+- **Spec edits move spec-lint fingerprints.** After you edit any spec, run
+  `python3 tools/gate/spec-lint.py`. If it only reports moved opaque rows, run
+  `python3 tools/gate/spec-lint.py --refresh-baseline`. A new host-Python leg
+  also needs `--reason '<why vgate cannot express it>'`. A refused exact
+  listener means you must lease the port with `vgate_lease` or pick a fresh
+  one. The baseline is exempt from the coordination gate, so list it in your
+  Touches freely, and re-run the refresh on merge conflicts. Never hand-merge
+  it.
 
 ## Host toolchain sanity check (source me first)
 
