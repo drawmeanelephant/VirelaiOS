@@ -951,8 +951,8 @@ while not done(buf):
 status = buf.split(b"\r\n", 1)[0].decode(errors="replace") if buf else "NO-RESPONSE"
 if not status.startswith("HTTP/1.1 200") or b"VirelaiOS" not in buf:
     sys.stderr.write("MATRIXTLS: bad response %r\n" % (buf[:160],)); sys.exit(4)
-sys.stderr.write("MATRIXTLS: response %s cert=pin hold=36\n" % status); sys.stderr.flush()
-time.sleep(36)
+sys.stderr.write("MATRIXTLS: response %s cert=pin hold=240\n" % status); sys.stderr.flush()
+time.sleep(240)
 EOF
 
 vgate_file matrix-flintd.py <<'EOF'
