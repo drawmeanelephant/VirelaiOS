@@ -3874,7 +3874,7 @@ vgate_run 34 -- \
     --input --via-virtio \
     --virtio-fs '$RUN_DIR/share' \
     --script '$RUN_DIR/script-34.txt' \
-    --pointer-virtio '80,95,d;120,95;300,95,u' \
+    --pointer-virtio '80,95,d;80,95;80,95;80,95;300,95,u' \
     --pointer-virtio-after 'goreader: ready' \
     --input-string 'cq' \
     --input-string-after 'goreader: select n=17' \
