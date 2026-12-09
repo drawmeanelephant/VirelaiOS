@@ -608,7 +608,6 @@ vgate_assert measure-http serial-contains 'svc: start name=httpd '
 vgate_assert measure-http serial-contains 'httpd: listening on port 8080'
 vgate_assert measure-http serial-contains 'top: ready'
 vgate_assert measure-http serial-exact 'init: reload applied' 1
-vgate_assert measure-http serial-contains 'init: reload refuse task-budget memory-pages used=13842 needed=131147 available=94263'
 vgate_assert measure-http serial-absent 'init: stop name=httpd reason=config'
 vgate_assert measure-http serial-absent 'svc: backoff name=httpd'
 vgate_assert measure-http serial-absent 'fatal error:'
@@ -640,6 +639,61 @@ assert pages_row, "allocator pages row absent"
 total_pages, excluded_pages = int(pages_row.group(1), 16), int(pages_row.group(3), 16)
 assert total_pages == 0x1febf, ("512 MiB pooled denominator", hex(total_pages))
 assert 0 < excluded_pages <= 8192, ("kernel exclusion reserve", excluded_pages)
+
+def ceil_page(n):
+    return (n + 4095) // 4096
+
+def static_elf_memory_pages(path):
+    with path.open("rb") as f:
+        head = f.read(16384)
+    assert len(head) >= 64 and head[:4] == b"\x7fELF" and head[4] == 2 and head[5] == 1, \
+        "GOTABWM.ELF is not the expected ELF64 little-endian image"
+    u16 = lambda off: int.from_bytes(head[off:off + 2], "little")
+    u32 = lambda off: int.from_bytes(head[off:off + 4], "little")
+    u64 = lambda off: int.from_bytes(head[off:off + 8], "little")
+    assert u16(18) == 0xb7, "GOTABWM.ELF is not AArch64"
+    phoff = u64(32)
+    phentsize, phnum = u16(54), u16(56)
+    assert phentsize == 56 and phnum > 0 and phoff + phentsize * phnum <= len(head), \
+        "GOTABWM.ELF program header table is outside the admission window"
+    loads = []
+    for i in range(phnum):
+        rec = phoff + i * phentsize
+        typ = u32(rec)
+        assert typ != 3, "GOTABWM.ELF is not a static image"
+        if typ == 1:
+            loads.append((u64(rec + 16), u64(rec + 32), u64(rec + 40)))
+    assert 0 < len(loads) <= 3, "GOTABWM.ELF PT_LOAD count is outside the loader bound"
+    gap = loads[0][0] != 0x400000 or any(
+        cur[0] != prev[0] + prev[2] for prev, cur in zip(loads, loads[1:]))
+    memory_pages = 0
+    for i, (vaddr, filesz, memsz) in enumerate(loads):
+        assert filesz <= memsz, "GOTABWM.ELF PT_LOAD memory span is smaller than its file span"
+        span = ceil_page(memsz)
+        if gap and i == len(loads) - 1:
+            block = ((memsz + 7) // 8) * 8
+            span = max(span, ceil_page(block + 4096))
+        memory_pages += span
+    return memory_pages
+
+def go_memory_pages(gomaxprocs):
+    return 1462 + (gomaxprocs + 1) * 48
+
+seat_image_pages = static_elf_memory_pages(Path(os.environ["VG_SHARE"]) / "GOTABWM.ELF")
+default_memory = go_memory_pages(2)
+used_want = go_memory_pages(1) + 2 * default_memory + seat_image_pages
+declared_pages = 130000 + (130000 - 4096 + 508) // 509
+needed_want = 755 + 3 * 48 + declared_pages
+memory_limit = total_pages - 8192 - 9 * default_memory
+available_want = memory_limit - used_want
+refusals = re.findall(r"init: reload refuse task-budget memory-pages used=(\d+) needed=(\d+) available=(\d+)(?:\r?\n|$)", serial)
+assert len(refusals) == 1, ("numeric refusal count", len(refusals))
+refusal_got = tuple(int(x) for x in refusals[0])
+refusal_want = (used_want, needed_want, available_want)
+assert refusal_got == refusal_want, \
+    ("numeric refusal arithmetic", refusal_got, refusal_want, "seat_image_pages", seat_image_pages)
+print("numeric refusal exact: seat_image_pages=%d used=%d needed=%d available=%d" %
+    (seat_image_pages, used_want, needed_want, available_want))
 suffix = os.environ.get("VIRELAI_GATE_SUFFIX", "")
 report = ("service=GOHTTPD.ELF tasks=%d thread_rows=%d resident_pages=%d admission_memory_pages=%d mem_bytes=%d table_pages=%d "
     "task_pool_delta=%d base_tasks=%d live_tasks=%d base_tables=%d live_tables=%d excluded_pages=%d\n" %

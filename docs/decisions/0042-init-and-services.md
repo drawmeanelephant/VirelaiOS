@@ -389,13 +389,18 @@ task-budget <dimension> used=<committed> needed=<candidate> available=<remaining
 candidate row's incremental cost, and `available` is the remaining budget
 after the kernel and desktop9 reserves. Dimensions are checked in the
 order `tasks`, `memory-pages`, `table-pages`, and rows are committed in
-manifest order. For example, the live measurement fixture's over-budget
-`GOHTTPD.ELF` row declares `mem.pages=130000` and refuses as
-`task-budget memory-pages used=13842 needed=131147 available=94263`.
+manifest order. For example, when the live measurement fixture's seat
+image measures 9,074 memory pages, its over-budget `GOHTTPD.ELF` row
+declares `mem.pages=130000` and refuses as
+`task-budget memory-pages used=13844 needed=131147 available=94261`.
 Because unmeasured ELF cost is image-dependent, numeric examples must name
 their measured fixture rather than using one flat image-independent row.
-The numeric refusal is produced before any exec or kill, so an over-budget
-boot or reload has no partial activation.
+The committed figure is derived from the staged seat image, so it moves with
+that image; `used` and `available` move one-for-one while `needed` remains
+the candidate row's cost. The live-supervise gate checks the exact triple
+against the staged image rather than pinning one historical seat measurement
+as a constant. The numeric refusal is produced before any exec or kill, so
+an over-budget boot or reload has no partial activation.
 
 ## 6. Enable key, fallback and reload
 
