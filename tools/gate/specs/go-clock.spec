@@ -14,9 +14,10 @@
 # deadline ids are the row index: alarm0..alarm31).
 #
 # Legs:
-#   run 01  the World tab as PIXELS. The seat hosts the app fullscreen —
-#           its surface is composited at scanout (0,0) under the 22px
-#           rail, so canvas coords ARE scanout coords. The app prints
+#   run 01  the World tab as PIXELS. The seat hosts the app in the desktop
+#           content viewport — its surface origin is scanout (0,22) under
+#           the 22px rail, so scanout y is canvas y+22 (x is unchanged).
+#           The app prints
 #           `goclock: painted epoch=<n>` once per presented frame; the
 #           probe takes the last marker's epoch, computes each row's
 #           string on the HOST (python's own gmtime for epoch+offset, the
@@ -181,9 +182,10 @@ vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 serial-absent 'exited status=139'
 
 # The pixel probe. Geometry (pinned by user/go/goclock/main.go's layout
-# and widgets.drawGlyphRun): row i's plate is (16, 56+i*20, 608, 18); the
-# bitmap run lives in plate.Inset(2) so glyph cell j occupies
-#   x = 18+j*8 .. 26+j*8,  y = 61+i*20 .. 69+i*20   (canvas == scanout px).
+# and widgets.drawGlyphRun): row i's plate is (16, 56+i*20, 608, 18) in
+# canvas coords; the bitmap run lives in plate.Inset(2). The seat places
+# the canvas at scanout (0,22), so glyph cell j occupies
+#   x = 18+j*8 .. 26+j*8,  y = 83+i*20 .. 91+i*20   (scanout px).
 # Each row's string is clockfmt.Format: 'YYYY-MM-DD HH:MM:SS UTC±HH:MM'
 # (29 chars). The host recomputes the string from the app's epoch marker
 # (plus a small lag window — the seat composites on its own ~1s tick, so
@@ -301,7 +303,7 @@ def decode_cell(raw, x0, y0):
     return chr(best)
 
 def decode_row(raw, i, nchars=29):
-    y0 = 61 + i * 20
+    y0 = 83 + i * 20
     return "".join(decode_cell(raw, 18 + j * 8, y0) for j in range(nchars))
 
 # Candidates: the last painted epoch and the few seconds before it (the
@@ -329,12 +331,21 @@ for name, raw in frames:
     # composite the window somewhere other than the declared full-viewport
     # origin (observed 01-01/01-02 K=3: the face lands shifted or the
     # captured frame is a mid-relayout composite). The pixels are still
-    # the app's — scan a coarse origin grid for the row pattern and keep
+    # the app's — scan the origin grid for the row pattern and keep
     # the same glyph-exact bar; a frame with no face still fails.
     if matched < 2:
         found = set()
-        for y0 in range(0, 712, 2):
-            for x0 in range(0, 1040, 4):
+        stride = W * 4
+        for y0 in range(0, 712):
+            for x0 in range(0, 1040):
+                # Cheap shape probe for the leading '2': three set pixels
+                # share one colour, two clear pixels share another. Only
+                # survivors pay decode_cell's 64-pixel read.
+                o = (y0 * W + x0) * 4
+                if not (raw[o + 4] == raw[o + 8] == raw[o + (stride + 16)]
+                        and raw[o] == raw[o + (stride + 8)]
+                        and raw[o + 4] != raw[o]):
+                    continue
                 if decode_cell(raw, x0, y0) != "2":
                     continue
                 if "".join(decode_cell(raw, x0 + j * 8, y0)
@@ -489,8 +500,10 @@ EOF
 # picked alarm row first — with M144b persistence an armed-at-exit alarm
 # would leak a GOCLOCK.ALARM file and an armed state blob into run 04's
 # boot. The first lap is the 'l' key, the second a pointer press inside
-# the Lap plate (btnR2 centre 402,178); input-chords2 waits for lap 2, so
-# the alarm half cannot jump tabs before the click wiring has fired.
+# the Lap plate: btnR2's canvas centre is (402,178), which the content
+# viewport's scanout origin (0,22) places at (402,200). input-chords2
+# waits for lap 2, so the alarm half cannot jump tabs before the click
+# wiring has fired.
 vgate_run 03 -- \
     --screen '$RUN_DIR/screen-03' \
     --via-virtio \
@@ -499,7 +512,7 @@ vgate_run 03 -- \
     --script2-after 'gotabwm: mode live' \
     --input-chords 'right,s,l' \
     --input-chords-after 'goclock: painted epoch=' \
-    --pointer-virtio '402,178,d;402,178,u' \
+    --pointer-virtio '402,200,d;402,200,u' \
     --pointer-virtio-after 'goclock: stopwatch lap 1 ' \
     --input-chords2 'right,right,2,3,5,9,return,x,q' \
     --input-chords2-after 'goclock: stopwatch lap 2 ' \
@@ -1137,7 +1150,8 @@ print("seat clock %s is a Europe/Berlin face inside the host window" % face)
 PY
 
 # The named world row, as pixels: row 0 is the settings row — decode its
-# glyph cells and require the exact clockfmt string python computes for
+# glyph cells at scanout y=83 (canvas y=61 plus the content viewport's
+# 22 px origin) and require the exact clockfmt string python computes for
 # the painted epoch (or a second either side of it, the run-01 lag window).
 vgate_assert 10 snapshot 'snap-10-*.raw' <<'PY'
 import datetime, os, re, sys, time, glob as _glob, zoneinfo
@@ -1239,12 +1253,12 @@ matched, decoded, want = False, None, None
 for name, raw in frames:
     for e in cand:
         w = expected(e)
-        text = "".join(decode_cell(raw, 18 + j * 8, 61)
+        text = "".join(decode_cell(raw, 18 + j * 8, 83)
                        for j in range(len(w)))
         if text == w:
             matched, decoded, want = True, text, w
 if not matched:
-    decoded = "".join(decode_cell(frames[-1][1], 18 + j * 8, 61)
+    decoded = "".join(decode_cell(frames[-1][1], 18 + j * 8, 83)
                       for j in range(34))
     sys.exit("row 0 is not a Europe/Berlin face across %d captures "
              "(epoch %d; decoded %r, want e.g. %r)"
