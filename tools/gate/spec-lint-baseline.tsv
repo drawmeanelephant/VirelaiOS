@@ -68,6 +68,7 @@ go-calc	0	opaque-python-execution	pre-M226d opaque listener-capable execution; r
 go-charmhello	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	7f0549c3152c967ea7a0
 go-charmhello	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	8b15a2c438538aed085a
 go-charmhello	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	b8c478384e1742b1d2b5
+go-clock	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	0af66c9be28888d7560e
 go-clock	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	28c11400cb42b4ad1413
 go-clock	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	2cceb3c80d0755e20d82
 go-clock	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	3e2ebce80f235191ba55
@@ -78,7 +79,6 @@ go-clock	0	opaque-python-execution	pre-M226d opaque listener-capable execution; 
 go-clock	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	717a6e8e4cece05fe171
 go-clock	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	7f07b0cdca868ebb888c
 go-clock	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	9bfc61d35c930b75bc1f
-go-clock	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	a170f6c9ef2f9d94a429
 go-clock	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	a961d4fcb23087e98b00
 go-clock	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	af4b79045860b0631135
 go-clock	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	b13b638783744f0f1edf
