@@ -1150,7 +1150,8 @@ print("seat clock %s is a Europe/Berlin face inside the host window" % face)
 PY
 
 # The named world row, as pixels: row 0 is the settings row — decode its
-# glyph cells and require the exact clockfmt string python computes for
+# glyph cells at scanout y=83 (canvas y=61 plus the content viewport's
+# 22 px origin) and require the exact clockfmt string python computes for
 # the painted epoch (or a second either side of it, the run-01 lag window).
 vgate_assert 10 snapshot 'snap-10-*.raw' <<'PY'
 import datetime, os, re, sys, time, glob as _glob, zoneinfo
@@ -1252,12 +1253,12 @@ matched, decoded, want = False, None, None
 for name, raw in frames:
     for e in cand:
         w = expected(e)
-        text = "".join(decode_cell(raw, 18 + j * 8, 61)
+        text = "".join(decode_cell(raw, 18 + j * 8, 83)
                        for j in range(len(w)))
         if text == w:
             matched, decoded, want = True, text, w
 if not matched:
-    decoded = "".join(decode_cell(frames[-1][1], 18 + j * 8, 61)
+    decoded = "".join(decode_cell(frames[-1][1], 18 + j * 8, 83)
                       for j in range(34))
     sys.exit("row 0 is not a Europe/Berlin face across %d captures "
              "(epoch %d; decoded %r, want e.g. %r)"
