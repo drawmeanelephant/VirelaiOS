@@ -19,7 +19,6 @@ if [ "$TRUST" != "1" ]; then
     vgate_note "SKIP: no Accessibility trust -- the CG pointer route needs it"
     vgate_run 01 -- --timeout 1
     vgate_allow_rc 01 0 1
-    vgate_assert 01 serial-absent '[EXC] parking:'
 else
     vgate_file pointer-cg-script.txt <<'EOF'
 dui
@@ -40,6 +39,5 @@ EOF
     vgate_assert 01 serial-contains 'pointer-cg-ready'
     vgate_assert 01 serial-contains 'dui: pointer focus='
     vgate_assert 01 serial-contains 'ptr-reports='
-    vgate_assert 01 serial-absent '[EXC] parking:'
     vgate_assert 01 snapshot-archive 'pointer-cg-screen-after.png' tools/gate/spec-support/live-pointer-cg.pyar assert-01-snapshot-01
 fi

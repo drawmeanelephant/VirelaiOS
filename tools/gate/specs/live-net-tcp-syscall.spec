@@ -66,7 +66,6 @@ vgate_assert core serial-contains 'socket-core: retry ceiling unexpected SYN-ACK
 vgate_assert core serial-contains 'socket-core: four deadline boundaries ok'
 vgate_assert core serial-contains 'socket-core: five death states unsupported DNS connect ok'
 vgate_assert core serial-absent 'socket-core: FAIL'
-vgate_assert core serial-absent '[EXC] parking:'
 vgate_assert core python-archive tools/gate/spec-support/live-net-tcp-syscall.pyar assert-core-python-01
 
 vgate_file native-reset.txt <<'EOF'
@@ -127,14 +126,12 @@ vgate_assert native-reset output-contains 'NATIVE-PROBE: third client refused at
 vgate_assert native-reset output-contains 'NATIVE-PROBE: exact preview response port=5001'
 vgate_assert native-reset output-contains 'NATIVE-PROBE: exact preview response port=5002'
 vgate_assert native-reset python-archive tools/gate/spec-support/live-net-tcp-syscall.pyar assert-native-reset-python-01
-vgate_assert native-reset serial-absent '[EXC] parking:'
 vgate_assert native-timeout serial-contains 'native-socket: two clients accepted'
 vgate_assert native-timeout serial-contains 'native-socket: peer timeout reported'
 vgate_assert native-timeout serial-contains 'native-socket: disconnect capacity cleanup ok'
 vgate_assert native-timeout serial-contains 'procs ZNET.BIN exited status=0'
 vgate_assert native-timeout output-contains 'NATIVE-PROBE: third client refused at its own IP'
 vgate_assert native-timeout output-contains 'NATIVE-PROBE: second peer silent after ACK'
-vgate_assert native-timeout serial-absent '[EXC] parking:'
 vgate_assert native-timeout python-archive tools/gate/spec-support/live-net-tcp-syscall.pyar assert-native-reset-python-01
 vgate_assert native-dns serial-contains 'native-socket: DNS std.Io lookup cleanup ok'
 vgate_assert native-dns serial-contains 'procs ZNET.BIN exited status=0'

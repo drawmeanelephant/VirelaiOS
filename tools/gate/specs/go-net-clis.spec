@@ -63,7 +63,6 @@ vgate_assert 01 serial-contains '64 bytes from 10.0.0.2: icmp_seq=2'
 vgate_assert 01 serial-contains '64 bytes from 10.0.0.2: icmp_seq=3'
 vgate_assert 01 serial-contains '--- 10.0.0.2 ping statistics ---'
 vgate_assert 01 serial-contains '3 packets transmitted, 3 packets received, 0% packet loss'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 serial-absent 'fatal error: runtime:'
 
 vgate_assert 01 python-archive tools/gate/spec-support/go-net-clis.pyar assert-01-python-01
@@ -87,7 +86,6 @@ vgate_assert 02 serial-contains 'gofetch: handshake ok'
 vgate_assert 02 serial-contains 'go-net-clis-ok'
 vgate_assert 02 serial-contains 'gofetch: body complete'
 vgate_assert 02 serial-absent 'gofetch: error'
-vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 serial-absent 'fatal error: runtime:'
 vgate_assert 02 python-archive tools/gate/spec-support/go-net-clis.pyar assert-02-python-01
 
@@ -107,7 +105,6 @@ vgate_assert 03 serial-contains 'gosh: attached'
 vgate_assert 03 serial-contains 'time sync: synced server=10.0.0.2 stratum=2 delay='
 vgate_assert 03 serial-absent 'clock untouched'
 vgate_assert 03 output-contains 'NET-SNTP: answered 10.0.0.1:7000 served_unix='
-vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 serial-absent 'fatal error: runtime:'
 vgate_assert 03 python-archive tools/gate/spec-support/go-net-clis.pyar assert-03-python-01
 
@@ -123,7 +120,6 @@ vgate_run 04 -- \
 vgate_assert 04 serial-contains 'gosh: attached'
 vgate_assert 04 serial-contains 'time sync: no reply from 10.0.0.2 within 5s; clock untouched'
 vgate_assert 04 serial-absent 'time sync: synced'
-vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 serial-absent 'fatal error: runtime:'
 vgate_assert 04 python-archive tools/gate/spec-support/go-net-clis.pyar assert-04-python-01
 
@@ -142,7 +138,6 @@ vgate_assert 05 serial-contains 'time sync: offline — no IP address (set one: 
 vgate_assert 05 serial-contains 'time sync: clock untouched'
 vgate_assert 05 serial-absent 'time sync: synced'
 vgate_assert 05 serial-absent 'cannot resolve'
-vgate_assert 05 serial-absent '[EXC] parking:'
 vgate_assert 05 serial-absent 'fatal error: runtime:'
 vgate_assert 05 python-archive tools/gate/spec-support/go-net-clis.pyar assert-05-python-01
 
@@ -161,7 +156,6 @@ vgate_assert 06 serial-contains 'DNS query for example.com (A) via 10.0.0.2:53'
 vgate_assert 06 serial-contains 'Answer: example.com -> 93.184.216.34 (ttl=300s answers=1 ignored=0)'
 vgate_assert 06 serial-contains 'dns: status=ok'
 vgate_assert 06 serial-contains 'rc=0'
-vgate_assert 06 serial-absent '[EXC] parking:'
 vgate_assert 06 serial-absent 'fatal error: runtime:'
 vgate_assert 06 python-archive tools/gate/spec-support/go-net-clis.pyar assert-06-python-01
 
@@ -184,7 +178,6 @@ vgate_assert 07 serial-contains 'netstat: discover service gate-ws._workstation.
 vgate_assert 07 serial-contains 'netstat: discover done types=0 services=1'
 vgate_assert 07 serial-contains 'rc=0'
 vgate_assert 07 output-contains 'NET-INJECT: sent'
-vgate_assert 07 serial-absent '[EXC] parking:'
 vgate_assert 07 serial-absent 'fatal error: runtime:'
 vgate_assert 07 python-archive tools/gate/spec-support/go-net-clis.pyar assert-07-python-01
 
@@ -204,7 +197,6 @@ vgate_assert 08 serial-absent 'exec: loaded GONETSTAT.ELF'
 vgate_assert 08 serial-contains 'netstat: discover needs bridged'
 vgate_assert 08 serial-absent 'netstat: discover query'
 vgate_assert 08 serial-contains 'rc=1'
-vgate_assert 08 serial-absent '[EXC] parking:'
 vgate_assert 08 serial-absent 'fatal error: runtime:'
 vgate_assert 08 python-archive tools/gate/spec-support/go-net-clis.pyar assert-08-python-01
 
@@ -220,6 +212,5 @@ vgate_assert 09 serial-absent 'exec: loaded GONETSTAT.ELF'
 vgate_assert 09 serial-contains 'netstat: discover offline'
 vgate_assert 09 serial-absent 'netstat: discover query'
 vgate_assert 09 serial-contains 'rc=1'
-vgate_assert 09 serial-absent '[EXC] parking:'
 vgate_assert 09 serial-absent 'fatal error: runtime:'
 vgate_assert 09 python-archive tools/gate/spec-support/go-net-clis.pyar assert-09-python-01

@@ -163,8 +163,6 @@ vgate_assert 01 serial-absent 'gofiles: attach failed'
 # selection.
 vgate_assert 01 serial-absent 'dui: term sel begin'
 vgate_assert 01 serial-absent 'dui: term sel end'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 
 # scanout: the preview pane's exact accent in the REAL framebuffer
 vgate_assert 01 snapshot-archive 'fileman-screen-after' tools/gate/spec-support/go-fileman.pyar assert-01-snapshot-01
@@ -206,7 +204,6 @@ vgate_assert 02 serial-contains 'rx-go-fileman-open-ok'
 vgate_assert 02 serial-absent 'gofiles: no /dev/tty'
 vgate_assert 02 serial-absent 'gofiles: attach failed'
 vgate_assert 02 serial-absent 'gofiles: list error'
-vgate_assert 02 serial-absent 'exited status=139'
 
 # GOFILES takes the shared default-open path
 vgate_run 03 -- \
@@ -232,8 +229,6 @@ vgate_assert 03 serial-contains 'dui close: closed=2'
 vgate_assert 03 serial-contains 'rx-go-fileman-default-open-ok'
 vgate_assert 03 serial-absent 'gofiles: open refused README.TXT'
 vgate_assert 03 serial-absent 'gofiles: open launch refused'
-vgate_assert 03 serial-absent '[EXC] parking:'
-vgate_assert 03 serial-absent 'exited status=139'
 
 # run 04, trash then restore
 vgate_run 04 -- \
@@ -259,7 +254,6 @@ vgate_assert 04 share-contains RECENT/LOG.TXT '|delete|'
 vgate_assert 04 share-contains RECENT/LOG.TXT '|restore|'
 vgate_assert 04 serial-absent 'gofiles: delete refused NOTE.TXT rc='
 vgate_assert 04 serial-absent 'gofiles: restore refused rc='
-vgate_assert 04 serial-absent 'exited status=139'
 
 # run 05, the change feed
 # GOFILES in /host/FM5 with no chords typed at all: the watch is armed from the app's IDLE loop
@@ -293,8 +287,6 @@ vgate_assert 05 serial-contains 'rx-go-fileman-watch-ok'
 # mutation never fails, and the listing never errors.
 vgate_assert 05 serial-absent 'gofiles: watch path gone'
 vgate_assert 05 serial-absent 'gofiles: list error'
-vgate_assert 05 serial-absent '[EXC] parking:'
-vgate_assert 05 serial-absent 'exited status=139'
 
 # run 06, the leased file is not deletable
 vgate_run 06 -- \
@@ -318,8 +310,6 @@ vgate_assert 06 serial-contains 'rx-go-fileman-lease-ok'
 vgate_assert 06 serial-absent 'gofiles: deleted NOTE.TXT'
 vgate_assert 06 serial-absent 'gofiles: restore refused'
 vgate_assert 06 serial-absent 'gofiles: no /dev/tty'
-vgate_assert 06 serial-absent '[EXC] parking:'
-vgate_assert 06 serial-absent 'exited status=139'
 
 # The load-bearing assert: NOTE.TXT still holds its exact seeded bytes — the delete never
 # reached the trash, so the holder's next save cannot resurrect a file the user deleted.
@@ -376,8 +366,6 @@ vgate_assert 07 serial-contains 'gotabwm: snapshot saved '
 vgate_assert 07 serial-absent 'gotabwm: state drop'
 vgate_assert 07 python-archive tools/gate/spec-support/go-fileman.pyar assert-07-python-01
 vgate_assert 07 serial-contains 'rx-go-fileman-state-save-ok'
-vgate_assert 07 serial-absent '[EXC] parking:'
-vgate_assert 07 serial-absent 'exited status=139'
 
 # run 08, the RESTORE half
 vgate_file script-08.txt <<'EOF'
@@ -425,8 +413,6 @@ vgate_assert 08 serial-absent 'gofiles: state refused'
 vgate_assert 08 serial-absent 'gofiles: state cwd '
 vgate_assert 08 serial-absent 'gotabwm: state drop'
 vgate_assert 08 serial-contains 'rx-go-fileman-state-restore-ok'
-vgate_assert 08 serial-absent '[EXC] parking:'
-vgate_assert 08 serial-absent 'exited status=139'
 
 vgate_run 09 -- \
     --screen '$RUN_DIR/fileman-pick-screen' \
@@ -448,8 +434,6 @@ vgate_assert 09 serial-contains 'gofiles OK'
 vgate_assert 09 serial-contains 'rx-go-fileman-pick-ok'
 vgate_assert 09 serial-absent 'gofiles: pick cancel'
 vgate_assert 09 serial-absent 'gofiles: list error'
-vgate_assert 09 serial-absent '[EXC] parking:'
-vgate_assert 09 serial-absent 'exited status=139'
 
 # run 10, the right-click Open With… submenu
 # GOFILES in /host/FM9 on the kernel desktop (the run 01–06 shape: no seat, window at 32,32,
@@ -488,8 +472,6 @@ vgate_assert 10 serial-contains 'rx-go-fileman-openwith-ok'
 vgate_assert 10 serial-absent 'gofiles: open launch refused'
 vgate_assert 10 serial-absent 'gofiles: menu closed'
 vgate_assert 10 serial-absent 'gofiles: open file NOTES.TXT'
-vgate_assert 10 serial-absent '[EXC] parking:'
-vgate_assert 10 serial-absent 'exited status=139'
 
 # run 11: the empty listing's shared empty state
 vgate_file script-11.txt <<'EOS'
@@ -518,8 +500,6 @@ vgate_assert 11 serial-contains 'gofiles: empty /host/FME'
 vgate_assert 11 serial-contains 'gofiles: ready'
 vgate_assert 11 serial-contains 'rx-go-fileman-empty-ok'
 vgate_assert 11 serial-absent 'gofiles: list error'
-vgate_assert 11 serial-absent '[EXC] parking:'
-vgate_assert 11 serial-absent 'exited status=139'
 
 vgate_assert 11 snapshot-archive 'fileman-empty-screen-after' tools/gate/spec-support/go-fileman.pyar assert-11-snapshot-01
 
@@ -557,8 +537,6 @@ vgate_assert 12 serial-contains 'gofiles: banner act cancel'
 vgate_assert 12 serial-contains 'gofiles: entry third.txt file'
 vgate_assert 12 serial-contains 'rx-go-fileman-banner-ok'
 vgate_assert 12 serial-absent 'gofiles: renamed third.txt'
-vgate_assert 12 serial-absent '[EXC] parking:'
-vgate_assert 12 serial-absent 'exited status=139'
 
 vgate_assert 12 snapshot-archive 'fileman-banner-screen-after' tools/gate/spec-support/go-fileman.pyar assert-12-snapshot-01
 
@@ -599,8 +577,6 @@ vgate_assert 13 serial-contains 'gofiles: banner exec MISSING.ELF refused:'
 vgate_assert 13 serial-contains 'gofiles: banner act dismiss'
 vgate_assert 13 serial-contains 'rx-go-fileman-execrefusal-ok'
 vgate_assert 13 serial-absent 'gofiles: open launched NOTES.TXT handler=MISSING.ELF'
-vgate_assert 13 serial-absent '[EXC] parking:'
-vgate_assert 13 serial-absent 'exited status=139'
 
 # run 14: the '?' chord-hint overlay
 vgate_file script-14.txt <<'EOFX'
@@ -627,8 +603,6 @@ vgate_assert 14 serial-contains 'gofiles: hints row ctrl+shift+c copy the termin
 vgate_assert 14 serial-contains 'gofiles: hints row ctrl+shift+k clear the terminal scrollback'
 vgate_assert 14 serial-contains 'gofiles: hints close'
 vgate_assert 14 serial-contains 'gofiles OK'
-vgate_assert 14 serial-absent '[EXC] parking:'
-vgate_assert 14 serial-absent 'exited status=139'
 
 # run 15: the mount table + pins
 vgate_file script-15.txt <<'EOFM'
@@ -679,8 +653,6 @@ vgate_assert 15 serial-contains 'gofiles: volume refused disk not_mounted'
 vgate_assert 15 serial-contains 'gofiles: volume refused usb1 not_mounted'
 vgate_assert 15 serial-contains 'gofiles: close'
 vgate_assert 15 serial-contains 'gofiles OK'
-vgate_assert 15 serial-absent '[EXC] parking:'
-vgate_assert 15 serial-absent 'exited status=139'
 
 # runs 16/17: the spacebar QuickLook pane
 vgate_file script-16.txt <<'EOFQ'
@@ -735,8 +707,6 @@ vgate_assert 16 serial-contains 'gofiles: grid icons n=1'
 vgate_assert 16 serial-contains 'gofiles: close'
 vgate_assert 16 serial-contains 'gofiles OK'
 vgate_assert 16 serial-contains 'rx-go-fileman-quicklook-ok'
-vgate_assert 16 serial-absent '[EXC] parking:'
-vgate_assert 16 serial-absent 'exited status=139'
 
 vgate_assert 16 snapshot-archive 'fileman-quicklook-screen-after' tools/gate/spec-support/go-fileman.pyar assert-16-snapshot-01
 
@@ -776,8 +746,6 @@ vgate_assert 17 python-archive tools/gate/spec-support/go-fileman.pyar assert-17
 vgate_assert 17 serial-contains 'gofiles: close'
 vgate_assert 17 serial-contains 'gofiles OK'
 vgate_assert 17 serial-contains 'rx-go-fileman-quicklook-text-ok'
-vgate_assert 17 serial-absent '[EXC] parking:'
-vgate_assert 17 serial-absent 'exited status=139'
 
 vgate_assert 17 snapshot-archive 'fileman-quicklook-text-after' tools/gate/spec-support/go-fileman.pyar assert-17-snapshot-01
 
@@ -816,8 +784,6 @@ vgate_assert 18 serial-contains 'files: props /host/FMP/PROPS.TXT mtime=17000000
 vgate_assert 18 python-archive tools/gate/spec-support/go-fileman.pyar assert-18-python-01
 vgate_assert 18 serial-contains 'files: props close'
 vgate_assert 18 serial-contains 'rx-go-fileman-props-ok'
-vgate_assert 18 serial-absent '[EXC] parking:'
-vgate_assert 18 serial-absent 'exited status=139'
 
 # run 19: marks + batch move and batch delete
 vgate_file script-19.txt <<'EOFB'
@@ -883,8 +849,6 @@ vgate_assert 19 serial-contains 'gofiles OK'
 vgate_assert 19 serial-contains 'rx-go-fileman-batch-ok'
 vgate_assert 19 serial-absent 'files: batch stop'
 vgate_assert 19 serial-absent 'files: batch refused'
-vgate_assert 19 serial-absent '[EXC] parking:'
-vgate_assert 19 serial-absent 'exited status=139'
 
 vgate_assert 19 python-archive tools/gate/spec-support/go-fileman.pyar assert-19-python-01
 
@@ -927,8 +891,6 @@ vgate_assert 20 serial-contains 'gofiles OK'
 vgate_assert 20 serial-contains 'rx-go-fileman-search-ok'
 vgate_assert 20 serial-absent 'files: search refused root'
 vgate_assert 20 serial-absent 'files: search hits=0'
-vgate_assert 20 serial-absent '[EXC] parking:'
-vgate_assert 20 serial-absent 'exited status=139'
 
 # runs d1-d3: the manage journey, K=3
 # Teardown is run 03's shape: script2 waits on 'goedit: present', then closes the editor and the
@@ -1002,8 +964,6 @@ vgate_assert d1 serial-absent 'files: batch stop'
 vgate_assert d1 serial-absent 'files: batch refused'
 vgate_assert d1 serial-absent 'files: search refused'
 vgate_assert d1 serial-absent 'gofiles: open refused M2.TXT'
-vgate_assert d1 serial-absent '[EXC] parking:'
-vgate_assert d1 serial-absent 'exited status=139'
 
 vgate_assert d1 python-archive tools/gate/spec-support/go-fileman.pyar assert-d1-python-01
 
@@ -1056,8 +1016,6 @@ vgate_assert d2 serial-absent 'files: batch stop'
 vgate_assert d2 serial-absent 'files: batch refused'
 vgate_assert d2 serial-absent 'files: search refused'
 vgate_assert d2 serial-absent 'gofiles: open refused M2.TXT'
-vgate_assert d2 serial-absent '[EXC] parking:'
-vgate_assert d2 serial-absent 'exited status=139'
 
 vgate_assert d2 python-archive tools/gate/spec-support/go-fileman.pyar assert-d2-python-01
 
@@ -1110,8 +1068,6 @@ vgate_assert d3 serial-absent 'files: batch stop'
 vgate_assert d3 serial-absent 'files: batch refused'
 vgate_assert d3 serial-absent 'files: search refused'
 vgate_assert d3 serial-absent 'gofiles: open refused M2.TXT'
-vgate_assert d3 serial-absent '[EXC] parking:'
-vgate_assert d3 serial-absent 'exited status=139'
 
 vgate_assert d3 python-archive tools/gate/spec-support/go-fileman.pyar assert-d3-python-01
 
@@ -1179,8 +1135,6 @@ vgate_assert 21 serial-contains 'rx-go-fileman-contact-ok'
 vgate_assert 21 serial-absent 'gofiles: open launch refused'
 vgate_assert 21 serial-absent 'gofiles: menu closed'
 vgate_assert 21 serial-absent 'gofiles: contact refused'
-vgate_assert 21 serial-absent '[EXC] parking:'
-vgate_assert 21 serial-absent 'exited status=139'
 # run 22: QuickLook's document arm
 vgate_file script-22.txt <<'EOFQ'
 exec GOFILES.ELF /host/FMPDF
@@ -1217,8 +1171,6 @@ vgate_assert 22 serial-contains 'gofiles: quicklook PAGE.PDF page 2/2 96x64 thum
 vgate_assert 22 serial-contains 'gofiles: close'
 vgate_assert 22 serial-contains 'gofiles OK'
 vgate_assert 22 serial-contains 'rx-go-fileman-quicklook-pdf-ok'
-vgate_assert 22 serial-absent '[EXC] parking:'
-vgate_assert 22 serial-absent 'exited status=139'
 
 vgate_assert 22 snapshot-archive 'fileman-quicklook-pdf-after' tools/gate/spec-support/go-fileman.pyar assert-22-snapshot-01
 # runs c1-c3 — the comms chain leg, K=3
@@ -1320,8 +1272,6 @@ vgate_assert c1 serial-absent 'gomail: account missing host'
 vgate_assert c1 serial-absent 'gomail: refuse'
 vgate_assert c1 serial-absent 'gomail: error'
 vgate_assert c1 serial-absent 'gofiles: contact refused'
-vgate_assert c1 serial-absent '[EXC] parking:'
-vgate_assert c1 serial-absent 'exited status=139'
 vgate_assert c1 python-archive tools/gate/spec-support/go-fileman.pyar assert-c1-python-01
 
 vgate_assert c2 serial-contains 'vf: clone CHAINMAIL.TXT -> GOMAIL.TXT ok'
@@ -1353,8 +1303,6 @@ vgate_assert c2 serial-absent 'gomail: account missing host'
 vgate_assert c2 serial-absent 'gomail: refuse'
 vgate_assert c2 serial-absent 'gomail: error'
 vgate_assert c2 serial-absent 'gofiles: contact refused'
-vgate_assert c2 serial-absent '[EXC] parking:'
-vgate_assert c2 serial-absent 'exited status=139'
 vgate_assert c2 python-archive tools/gate/spec-support/go-fileman.pyar assert-c2-python-01
 
 vgate_assert c3 serial-contains 'vf: clone CHAINMAIL.TXT -> GOMAIL.TXT ok'
@@ -1386,8 +1334,6 @@ vgate_assert c3 serial-absent 'gomail: account missing host'
 vgate_assert c3 serial-absent 'gomail: refuse'
 vgate_assert c3 serial-absent 'gomail: error'
 vgate_assert c3 serial-absent 'gofiles: contact refused'
-vgate_assert c3 serial-absent '[EXC] parking:'
-vgate_assert c3 serial-absent 'exited status=139'
 vgate_assert c3 python-archive tools/gate/spec-support/go-fileman.pyar assert-c3-python-01
 
 # run 23 — a .js opens through the Script dispatch
@@ -1431,8 +1377,6 @@ vgate_assert 23 serial-contains 'dui close: closed=2'
 vgate_assert 23 serial-contains 'rx-go-fileman-js-ok'
 vgate_assert 23 serial-absent 'gofiles: open refused HELLO.JS'
 vgate_assert 23 serial-absent 'gofiles: open launch refused'
-vgate_assert 23 serial-absent '[EXC] parking:'
-vgate_assert 23 serial-absent 'exited status=139'
 
 # OUTSIDE.TXT is the negative control; the receiver's pre-existing SUB.TAR bytes must survive.
 vgate_setup_python_archive tools/gate/spec-support/go-fileman.pyar setup-14
@@ -1498,8 +1442,6 @@ vgate_assert 24 serial-contains 'gofiles: entry INNER.TXT file'
 vgate_assert 24 serial-absent 'gofiles: drag refused SUB'
 vgate_assert 24 serial-absent 'gofiles: drop refused'
 vgate_assert 24 serial-absent 'gofiles: tar refused SUB-1.TAR'
-vgate_assert 24 serial-absent '[EXC] parking:'
-vgate_assert 24 serial-absent 'exited status=139'
 
 vgate_assert 24 python-archive tools/gate/spec-support/go-fileman.pyar assert-24-python-01
 
@@ -1579,8 +1521,6 @@ vgate_assert 25 serial-contains 'rx-go-fileman-zip-ok'
 vgate_assert 25 share-equals FMZB/out/ROOT.TXT ziproot.expected
 vgate_assert 25 python-archive tools/gate/spec-support/go-fileman.pyar assert-25-python-01
 vgate_assert 25 serial-absent 'gofiles: zip read-only extract'
-vgate_assert 25 serial-absent '[EXC] parking:'
-vgate_assert 25 serial-absent 'exited status=139'
 
 vgate_run 26 -- \
     --screen '$RUN_DIR/fileman-zip-create-screen' \
@@ -1597,8 +1537,6 @@ vgate_assert 26 serial-contains 'gofiles: zip create MARKS.ZIP entries=4 bytes='
 vgate_assert 26 serial-contains 'rx-go-fileman-zip-create-ok'
 vgate_assert 26 python-archive tools/gate/spec-support/go-fileman.pyar assert-26-python-01
 vgate_assert 26 serial-absent 'gofiles: zip create refused'
-vgate_assert 26 serial-absent '[EXC] parking:'
-vgate_assert 26 serial-absent 'exited status=139'
 
 vgate_run 27 -- \
     --screen '$RUN_DIR/fileman-zip-big-screen' \
@@ -1615,8 +1553,6 @@ vgate_assert 27 serial-contains 'gofiles: zip create MARKS.ZIP entries=1 bytes='
 vgate_assert 27 serial-contains 'rx-go-fileman-zip-big-ok'
 vgate_assert 27 python-archive tools/gate/spec-support/go-fileman.pyar assert-27-python-01
 vgate_assert 27 serial-absent 'gofiles: zip create refused'
-vgate_assert 27 serial-absent '[EXC] parking:'
-vgate_assert 27 serial-absent 'exited status=139'
 
 vgate_run 28 -- \
     --screen '$RUN_DIR/fileman-zip-special-screen' \
@@ -1633,8 +1569,6 @@ vgate_assert 28 serial-contains 'gofiles: zip create refused device_entry'
 vgate_assert 28 serial-contains 'gofiles: zip create refused unsupported_entry'
 vgate_assert 28 serial-contains 'rx-go-fileman-zip-special-ok'
 vgate_assert 28 serial-absent 'gofiles: zip create MARKS.ZIP'
-vgate_assert 28 serial-absent '[EXC] parking:'
-vgate_assert 28 serial-absent 'exited status=139'
 
 vgate_run 29 -- \
     --screen '$RUN_DIR/fileman-zip-disk-screen' \
@@ -1654,8 +1588,6 @@ vgate_assert 29 serial-contains 'vf: cat ok bytes=266'
 vgate_assert 29 serial-contains 'cksum=0xe6bd'
 vgate_assert 29 serial-contains 'rx-go-fileman-zip-disk-ok'
 vgate_assert 29 serial-absent 'gofiles: zip create refused'
-vgate_assert 29 serial-absent '[EXC] parking:'
-vgate_assert 29 serial-absent 'exited status=139'
 
 # runs 30-34: the round-trip journey
 
@@ -1739,8 +1671,6 @@ vgate_assert 30 serial-contains 'dui close: closed=2'
 vgate_assert 30 share-contains 'FMRT/BUNDLE/WORK.SHEET' '=a1+a1'
 vgate_assert 30 share-contains 'FMRT/BUNDLE/WORK.SHEET' '=b1+a1'
 vgate_assert 30 serial-absent 'gosheet: workbook save refused'
-vgate_assert 30 serial-absent '[EXC] parking:'
-vgate_assert 30 serial-absent 'exited status=139'
 
 vgate_run 31 -- \
     --screen '$RUN_DIR/fileman-roundtrip-pdf-screen' \
@@ -1760,8 +1690,6 @@ vgate_assert 31 serial-contains ' subs=0'
 vgate_assert 31 serial-contains 'rx-go-fileman-roundtrip-pdf-export'
 vgate_assert 31 serial-contains 'dui close: closed=2'
 vgate_assert 31 serial-absent 'edit: export refused'
-vgate_assert 31 serial-absent '[EXC] parking:'
-vgate_assert 31 serial-absent 'exited status=139'
 vgate_assert 31 python-archive tools/gate/spec-support/go-fileman.pyar assert-31-python-01
 
 vgate_run 32 -- \
@@ -1781,8 +1709,6 @@ vgate_assert 32 serial-contains 'gofiles: zip extract MARKS.ZIP files=2 dir=OUT'
 vgate_assert 32 serial-contains 'rx-go-fileman-roundtrip-zip-ok'
 vgate_assert 32 serial-absent 'gofiles: zip create refused'
 vgate_assert 32 serial-absent 'gofiles: zip extract MARKS.ZIP refused'
-vgate_assert 32 serial-absent '[EXC] parking:'
-vgate_assert 32 serial-absent 'exited status=139'
 vgate_assert 32 python-archive tools/gate/spec-support/go-fileman.pyar assert-32-python-01
 
 # The raw formulas recalculate to the edited values, and ctrl-e remains the CSV projection: host
@@ -1811,8 +1737,6 @@ vgate_assert 33 serial-contains 'dui close: closed=2'
 vgate_assert 33 share-contains 'FMRT/BUNDLE/OUT/WORK.SHEET' '=a1+a1'
 vgate_assert 33 share-contains 'FMRT/BUNDLE/OUT/WORK.SHEET' '=b1+a1'
 vgate_assert 33 serial-absent 'gosheet: workbook open refused'
-vgate_assert 33 serial-absent '[EXC] parking:'
-vgate_assert 33 serial-absent 'exited status=139'
 vgate_assert 33 python-archive tools/gate/spec-support/go-fileman.pyar assert-33-python-01
 
 # Run 34: GOREADER opens the extracted PDF with the clipboard-capable exec (the bare boot has no
@@ -1841,5 +1765,3 @@ vgate_assert 34 serial-contains 'rx-go-fileman-roundtrip-copy-ok'
 vgate_assert 34 serial-contains 'dui close: closed=2'
 vgate_assert 34 serial-absent 'goreader: copy refused'
 vgate_assert 34 serial-absent 'goreader: refuse'
-vgate_assert 34 serial-absent '[EXC] parking:'
-vgate_assert 34 serial-absent 'exited status=139'

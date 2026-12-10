@@ -37,7 +37,6 @@ vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-note-elf
 vgate_run B -- --screen '$RUN_DIR/screen' --via-virtio --cvc-snap --script '$RUN_DIR/sB.txt' --script-expect 'wmrpc: no-wm' --timeout 180
 
 vgate_assert B serial-contains 'wmrpc: no-wm'
-vgate_assert B serial-absent '[EXC] parking:'
 
 vgate_run A -- --screen '$RUN_DIR/screen' --via-virtio --cvc-snap --script '$RUN_DIR/script-A.txt' --script2 '$RUN_DIR/s2-A.txt' --script2-after 'note: ready' --script2-delay 6 --script3 '$RUN_DIR/s3-A.txt' --script3-after 'wmrpc: done' --script3-delay 8 --script-expect 'wmipc-a-done' --timeout 240
 
@@ -47,4 +46,3 @@ vgate_assert A serial-contains 'wmrpc: raise-ack applied=yes'
 vgate_assert A serial-contains 'wmrpc: config-ack applied=yes'
 vgate_assert A python-archive tools/gate/spec-support/live-wm-ipc.pyar assert-A-python-01
 vgate_assert A serial-contains 'wnd: present'
-vgate_assert A serial-absent '[EXC] parking:'

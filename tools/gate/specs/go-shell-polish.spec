@@ -77,7 +77,6 @@ vgate_assert 01 python-archive tools/gate/spec-support/go-shell-polish.pyar asse
 vgate_assert 01 serial-contains 'gosh: job 1 done exit=137'
 vgate_assert 01 serial-contains 'gosh: interrupt pid='
 vgate_assert 01 share-equals M98TEE.TXT tee-expected.txt
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 serial-absent 'fatal error: runtime:'
 
 # --- boot 02: the DEFAULT Go seat (title sync + Ctrl-X Ctrl-E) ---
@@ -106,5 +105,4 @@ vgate_assert 02 share-contains GOSH-HISTORY.TXT 'cd ./M98DIR'
 
 vgate_assert 02 python-archive tools/gate/spec-support/go-shell-polish.pyar assert-02-python-02
 
-vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 serial-absent 'fatal error: runtime:'

@@ -45,5 +45,4 @@ vgate_assert 01 serial-count 'exec: loaded PEER.BIN size=' 1
 vgate_assert 01 serial-count 'exec: loaded COUNTER.BIN size=' 1
 vgate_assert 01 serial-exact 'rx-ipc-phase1' 1
 vgate_assert 01 serial-exact 'rx-ipc-ok' 1
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 python-archive tools/gate/spec-support/live-ipc.pyar assert-01-python-01

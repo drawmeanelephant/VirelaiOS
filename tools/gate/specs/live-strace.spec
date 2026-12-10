@@ -30,7 +30,6 @@ vgate_assert 01 serial-exact 'elf: hello from HELLO.ELF' 1
 vgate_assert 01 serial-exact 'tasks user-exec exited status=42' 1
 vgate_assert 01 serial-exact 'strace: off' 1
 vgate_assert 01 serial-exact 'rx-strace-ok' 1
-vgate_assert 01 serial-absent '[EXC] parking:'
 
 vgate_setup_python_archive tools/gate/spec-support/live-strace.pyar setup-01
 
@@ -57,7 +56,6 @@ vgate_assert 02 serial-contains 'sys_file_read(fd='
 vgate_assert 02 serial-contains 'sys_file_write(fd='
 vgate_assert 02 serial-contains 'alpha-beta'
 vgate_assert 02 serial-contains 'strace: done dropped=0'
-vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 share-equals TRACE.OUT $'trace-output\n'
 vgate_assert 02 python-archive tools/gate/spec-support/live-strace.pyar assert-02-python-01
 
@@ -69,13 +67,11 @@ vgate_assert 03 serial-contains 'trace: decoded/redacted done dropped=0'
 vgate_assert 03 serial-contains 'trace: untraced peer done'
 vgate_assert 03 serial-contains 'trace: peer excluded records=1 dropped=0'
 vgate_assert 03 serial-absent 'trace: fixture failed'
-vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 python-archive tools/gate/spec-support/live-strace.pyar assert-03-python-01
 
 vgate_run 04 -- --script '$RUN_DIR/deny.txt' --script2 '$RUN_DIR/deny2.txt' --script2-after 'exec: loaded GOSH.ELF' --script-expect 'trace: cross-uid ARM' --timeout 120
 vgate_assert 04 serial-contains 'trace: cross-uid ARM = -EACCES'
 vgate_assert 04 serial-absent 'trace: fixture failed'
-vgate_assert 04 serial-absent '[EXC] parking:'
 
 # M97g #2086: the session binds to the arming PID, not the uid. Two uid_user
 # processes: while TRACEFIX `hold` keeps its session live, TRACEFIX `grab`'s
@@ -93,7 +89,6 @@ vgate_run 07 -- --script '$RUN_DIR/hold.txt' --script2 '$RUN_DIR/grab.txt' --scr
 vgate_assert 07 serial-contains 'trace: holding session'
 vgate_assert 07 serial-exact 'trace: same-uid arm refused' 1
 vgate_assert 07 serial-absent 'trace: fixture failed'
-vgate_assert 07 serial-absent '[EXC] parking:'
 
 vgate_run 05 -- --script '$RUN_DIR/overhead.txt' --script-after 'tasks user-el0 exited status=7' --script-expect 'trace-overhead-done' --timeout 120
 vgate_assert 05 python-archive tools/gate/spec-support/live-strace.pyar assert-05-python-01
@@ -102,5 +97,4 @@ vgate_setup_python_archive tools/gate/spec-support/live-strace.pyar setup-02
 
 vgate_run 06 -- --script '$RUN_DIR/capture-overhead.txt' --script-after 'tasks user-el0 exited status=7' --script-expect 'trace-capture-overhead-done' --timeout 120
 vgate_assert 06 serial-absent 'trace: fixture failed'
-vgate_assert 06 serial-absent '[EXC] parking:'
 vgate_assert 06 python-archive tools/gate/spec-support/live-strace.pyar assert-06-python-01

@@ -144,7 +144,6 @@ vgate_assert 01 serial-contains 'probe: done'
 vgate_assert 01 serial-contains 'GRANTME.ELF exited status=0'
 vgate_assert 01 serial-absent 'denied name=GRANTME.ELF'
 vgate_assert 01 serial-absent 'verdict=refused'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 python-archive tools/gate/spec-support/live-install-consent.pyar assert-01-python-01
 
 # 02: install -> prompt -> denial leaves the ambient floor
@@ -179,7 +178,6 @@ vgate_assert 02 serial-contains 'probe: file refused EACCES'
 vgate_assert 02 serial-contains 'probe: dial refused EACCES'
 vgate_assert 02 serial-contains 'probe: done'
 vgate_assert 02 serial-contains 'DENYME.ELF exited status=0'
-vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 python-archive tools/gate/spec-support/live-install-consent.pyar assert-02-python-01
 
 # 03: the by-name negatives + the seat-or-cap gate on the verb
@@ -206,7 +204,6 @@ vgate_assert 03 serial-contains 'store: refuse sync_failed'
 vgate_assert 03 serial-contains 'store: consent DENYME.ELF'
 vgate_assert 03 serial-contains 'store: refuse eacces'
 vgate_assert 03 serial-absent 'store: grant written name=DENYME.ELF'
-vgate_assert 03 serial-absent '[EXC] parking:'
 
 # 04: the scriptable consent chain
 vgate_run 04 -- \
@@ -234,5 +231,4 @@ vgate_assert 04 serial-contains 'probe: connected'
 vgate_assert 04 serial-contains 'probe: done'
 vgate_assert 04 serial-contains 'DENYME.ELF exited status=0'
 vgate_assert 04 serial-absent 'denied name=DENYME.ELF'
-vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 python-archive tools/gate/spec-support/live-install-consent.pyar assert-04-python-01

@@ -41,5 +41,4 @@ vgate_assert 01 serial-contains 'fx-ok'
 # which is precisely how #1261 lost a whole investigation to a bare state=3.
 vgate_assert 01 output-contains 'vm-stop: state='
 vgate_assert 01 output-contains 'reason=<none reported by VZ>'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 python-archive tools/gate/spec-support/live-forensics.pyar assert-01-python-01

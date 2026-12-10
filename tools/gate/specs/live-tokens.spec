@@ -37,7 +37,6 @@ vgate_run A5 -- \
     --script-expect 'devcons: settled' --timeout 150
 
 vgate_assert A5 serial-contains 'devcons: tokens theme=dark bg=0x182026 surface=0x222d35 border=0x334155 accent=0x3b82f6'
-vgate_assert A5 serial-absent '[EXC] parking:'
 vgate_assert A5 python-archive tools/gate/spec-support/live-tokens.pyar assert-A5-python-01
 
 vgate_file script-B5.txt <<'EOF'
@@ -55,5 +54,4 @@ vgate_run B5 -- \
     --script-expect 'devcons: settled' --timeout 150
 
 vgate_assert B5 serial-contains 'devcons: tokens theme=light bg=0xf1f5f9 surface=0xffffff border=0xcbd5e1 accent=0x2563eb'
-vgate_assert B5 serial-absent '[EXC] parking:'
 vgate_assert B5 python-archive tools/gate/spec-support/live-tokens.pyar assert-B5-python-01

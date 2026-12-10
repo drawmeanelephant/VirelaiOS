@@ -48,6 +48,5 @@ vgate_assert A serial-contains 'note: saved ok n=5'
 vgate_assert A serial-contains 'note: cursor line=1 col=5 n=5'
 vgate_assert A serial-contains 'input: armed=1 fifo=0/64 dropped=0 events=6'
 vgate_assert A serial-contains 'dui: windows=5 focused=2'
-vgate_assert A serial-absent '[EXC] parking:'
 
 vgate_assert A snapshot-archive 'gpu-screen-after' tools/gate/spec-support/live-desktop-typing.pyar assert-A-snapshot-01

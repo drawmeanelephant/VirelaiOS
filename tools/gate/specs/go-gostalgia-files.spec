@@ -59,8 +59,6 @@ vgate_assert save serial-contains 'gsvfs: mkdir+remove ok'
 vgate_assert save serial-contains 'gsvfs: config sha256='
 vgate_assert save serial-contains 'gsvfs: done'
 vgate_assert save serial-absent 'gsvfs: FAIL'
-vgate_assert save serial-absent '[EXC] parking:'
-vgate_assert save serial-absent 'exited status=139'
 
 vgate_assert save serial-contains 'gsvfs: refused escape-read'
 vgate_assert save serial-contains 'gsvfs: refused escape-write'
@@ -91,7 +89,6 @@ vgate_assert drill serial-contains 'gsvfs: drill-armed'
 vgate_assert drill serial-contains 'kill: GSVFS.ELF armed'
 vgate_assert drill serial-contains 'GSVFS.ELF exited status=137'
 vgate_assert drill serial-absent 'gsvfs: FAIL'
-vgate_assert drill serial-absent '[EXC] parking:'
 
 vgate_assert drill share-equals 'GSVFS/vfs/users/guest/documents/NOTE.TXT' note.expected
 vgate_assert drill share-equals 'GSVFS/vfs/users/guest/documents/DRILL.TXT~' drill.expected
@@ -112,8 +109,6 @@ vgate_assert recover serial-contains 'gsvfs: recovered sha256='
 vgate_assert recover serial-contains 'gsvfs: config persisted wallpaper=dusk'
 vgate_assert recover serial-contains 'gsvfs: done'
 vgate_assert recover serial-absent 'gsvfs: FAIL'
-vgate_assert recover serial-absent '[EXC] parking:'
-vgate_assert recover serial-absent 'exited status=139'
 
 vgate_assert recover share-equals 'GSVFS/vfs/users/guest/documents/DRILL.TXT' drill.expected
 vgate_assert recover share-equals 'GSVFS/vfs/users/guest/documents/NOTE.TXT' note.expected

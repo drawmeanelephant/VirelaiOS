@@ -58,8 +58,6 @@ vgate_assert 01 serial-contains 'goset: close'
 vgate_assert 01 serial-contains 'goset OK'
 
 vgate_assert 01 share-contains 'SETTINGS.TXT' 'shadow=on'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 vgate_assert 01 serial-contains 'rx-goset-ok'
 
 vgate_assert 01 python-archive tools/gate/spec-support/go-settings.pyar assert-01-python-01
@@ -131,8 +129,6 @@ vgate_assert 02 serial-contains 'exec: loaded GOCLOCK.ELF'
 vgate_assert 02 serial-contains 'goclock: timer armed 3'
 vgate_assert 02 serial-contains 'gotabwm: notify id='
 vgate_assert 02 serial-contains 'gotabwm: notify fade=off'
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 serial-absent 'exited status=139'
 
 vgate_assert 02 snapshot-archive 'snap-02-*.raw' tools/gate/spec-support/go-settings.pyar assert-02-snapshot-01
 
@@ -172,8 +168,6 @@ vgate_assert 03 serial-absent 'gview: play '
 vgate_assert 03 serial-contains 'exec: loaded WEB.ELF'
 vgate_assert 03 serial-contains 'web: text_scale=150 base=20'
 vgate_assert 03 serial-contains 'web: ready'
-vgate_assert 03 serial-absent '[EXC] parking:'
-vgate_assert 03 serial-absent 'exited status=139'
 
 vgate_assert 03 snapshot-archive 'snap-03-*.raw' tools/gate/spec-support/common.pyar assert-darkhc-seat-rail-snapshot
 
@@ -210,8 +204,6 @@ vgate_assert 04 serial-contains 'goset: ready keys=32 wm=gotabwm theme=dark'
 vgate_assert 04 serial-contains 'goset: saved keys=32'
 # And the overflow rows survived the panel's own crash-safe publish.
 vgate_assert 04 share-contains 'SETTINGS.TXT' 'overflow7=zz7'
-vgate_assert 04 serial-absent '[EXC] parking:'
-vgate_assert 04 serial-absent 'exited status=139'
 
 # --- run 05: a LIVE reduce_motion flip reaches the viewer ---
 vgate_assert 04 python-archive tools/gate/spec-support/go-settings.pyar assert-04-python-02
@@ -253,7 +245,5 @@ vgate_assert 05 serial-contains 'gotabwm: settings broadcast key=a11y.reduce_mot
 vgate_assert 05 serial-contains 'gview: motion reduced'
 
 vgate_assert 05 share-contains 'SETTINGS.TXT' 'a11y.reduce_motion=on'
-vgate_assert 05 serial-absent '[EXC] parking:'
-vgate_assert 05 serial-absent 'exited status=139'
 
 vgate_assert 05 python-archive tools/gate/spec-support/go-settings.pyar assert-05-python-01

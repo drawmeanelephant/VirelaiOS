@@ -114,8 +114,6 @@ vgate_assert 01 serial-contains 'go-stress procs=2'
 vgate_assert 01 serial-contains 'go-stress done'
 vgate_assert 01 serial-absent 'go-stress FAIL'
 vgate_assert 01 serial-absent 'fatal error:'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 
 vgate_assert 01 python-archive tools/gate/spec-support/go-stress.pyar assert-01-python-01
 
@@ -200,8 +198,6 @@ vgate_assert 02 serial-contains 'go-stress procs=2'
 vgate_assert 02 serial-contains 'go-stress done'
 vgate_assert 02 serial-absent 'go-stress FAIL'
 vgate_assert 02 serial-absent 'fatal error:'
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 serial-absent 'exited status=139'
 
 vgate_assert 02 python-archive tools/gate/spec-support/go-stress.pyar assert-02-python-01
 
@@ -215,8 +211,6 @@ vgate_assert 03 serial-contains 'exec: loaded GOSTRESS.ELF'
 vgate_assert 03 serial-contains 'go-stress FAIL argv=bogus'
 vgate_assert 03 serial-absent 'go-stress done'
 vgate_assert 03 serial-absent 'fatal error:'
-vgate_assert 03 serial-absent '[EXC] parking:'
-vgate_assert 03 serial-absent 'exited status=139'
 
 vgate_setup_python_archive tools/gate/spec-support/go-stress.pyar setup-02
 
@@ -238,8 +232,6 @@ vgate_assert 04 serial-contains 'heap: leak suspected app=HEAPFIX.ELF'
 vgate_assert 04 serial-contains 'heap: done app=HEAPFIX.ELF'
 vgate_assert 04 serial-absent 'heap: publisher error'
 vgate_assert 04 serial-absent 'fatal error:'
-vgate_assert 04 serial-absent '[EXC] parking:'
-vgate_assert 04 serial-absent 'exited status=139'
 vgate_assert 04 share-contains 'HEAP/HEAPFIX.ELF.TXT' 'H1 '
 
 vgate_file check-heap.py <<'PY'
@@ -286,8 +278,6 @@ vgate_assert 05 serial-contains 'heap: done app=HEAPFIX.ELF'
 vgate_assert 05 serial-absent 'heap: leak suspected'
 vgate_assert 05 serial-absent 'heap: publisher error'
 vgate_assert 05 serial-absent 'fatal error:'
-vgate_assert 05 serial-absent '[EXC] parking:'
-vgate_assert 05 serial-absent 'exited status=139'
 vgate_assert 05 share-contains 'HEAP/HEAPFIX.ELF.TXT' 'H1 '
 vgate_assert 05 python-archive tools/gate/spec-support/go-stress.pyar assert-04-python-01
 
@@ -298,7 +288,6 @@ vgate_run 06 -- --script '$RUN_DIR/script-heap-budget.txt' \
     --script-expect 'heap: budget done polls=100' --timeout 240
 vgate_assert 06 serial-contains 'heap: budget done polls=100'
 vgate_assert 06 serial-absent 'fatal error:'
-vgate_assert 06 serial-absent '[EXC] parking:'
 vgate_assert 06 python-archive tools/gate/spec-support/go-stress.pyar assert-06-python-01
 
 # --- run 07: spawn-storm pool saturation ---
@@ -338,5 +327,4 @@ vgate_assert 07 serial-contains 'resources: tasks=64/64'
 vgate_assert 07 serial-contains 'error: no free scheduler pool slot'
 vgate_assert 07 serial-contains 'storm-pool-full'
 vgate_assert 07 serial-absent 'fatal error:'
-vgate_assert 07 serial-absent '[EXC] parking:'
 vgate_assert 07 python-archive tools/gate/spec-support/go-stress.pyar assert-07-python-01

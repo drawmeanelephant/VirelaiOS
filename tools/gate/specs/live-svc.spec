@@ -25,5 +25,4 @@ vgate_assert 01 serial-exact 'tasks user-el0 exited status=7' 1
 vgate_assert 01 serial-exact '  3 sys_exit calls=1' 1
 vgate_assert 01 serial-exact 'rx-svc-ok' 1
 vgate_assert 01 serial-exact 'userspace: el0=1 svc=2 roundtrips=1 arg=2 result=2 rejected=0' 1
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 python-archive tools/gate/spec-support/live-svc.pyar assert-01-python-01

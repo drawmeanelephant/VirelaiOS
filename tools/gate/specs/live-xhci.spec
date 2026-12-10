@@ -33,6 +33,5 @@ vgate_assert 01 serial-contains 'usb: port10='
 vgate_assert 01 serial-contains 'usb: port1='
 vgate_assert 01 serial-contains 'usb: port16=0x00000000000202a0 ccs=0 ped=0 pp=1'
 vgate_assert 01 serial-contains 'xhci-obs-done'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 serial-contains 'xhci: HID descriptor slot=0x0000000000000002 bytes='
 vgate_assert 01 python-archive tools/gate/spec-support/live-xhci.pyar assert-01-python-01

@@ -58,7 +58,6 @@ vgate_assert 01 serial-contains 'gotabwm: hostint notify-out seq=1'
 vgate_assert 01 output-contains 'host-notify: dropped reason=no_bundle seq=1 n=1'
 
 vgate_assert 01 python-archive tools/gate/spec-support/live-host-notify.pyar assert-01-python-01
-vgate_assert 01 serial-absent '[EXC] parking:'
 
 vgate_assert 01 output-contains 'host-ui: cmd=notify-click vm=1 state=performed'
 vgate_assert 01 output-contains 'host-notify: click-focus id='
@@ -77,7 +76,6 @@ vgate_run 02 -- \
 vgate_assert 02 serial-contains 'gotabwm: registered'
 vgate_assert 02 serial-contains 'gotabwm: mode live'
 vgate_assert 02 serial-absent 'gotabwm: hostint'
-vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 python-archive tools/gate/spec-support/live-host-notify.pyar assert-02-python-01
 
 # --- 03: --host-notify without the credential refuses no_credential ---

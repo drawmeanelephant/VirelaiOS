@@ -57,7 +57,6 @@ vgate_assert 01 serial-contains 'tabwm: go-scan-us='
 vgate_assert 01 serial-contains 'tabwm: start-surface'
 vgate_assert 01 serial-contains 'tabwm: new-tab'
 vgate_assert 01 serial-absent '\[EXC\]'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 python-archive tools/gate/spec-support/live-tabwm-bt.pyar assert-01-python-01
 
 vgate_run 02 -- --screen '$RUN_DIR/screen' --via-virtio \
@@ -75,5 +74,4 @@ vgate_assert 02 serial-contains 'tabwm: tabs-applied v2'
 vgate_assert 02 serial-contains 'pin=1'
 vgate_assert 02 serial-contains 'freeze=1'
 vgate_assert 02 serial-absent '\[EXC\]'
-vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 python-archive tools/gate/spec-support/live-tabwm-bt.pyar assert-02-python-01

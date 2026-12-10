@@ -34,5 +34,4 @@ vgate_assert 01 serial-contains 'tasks user-exec exited status=3'
 vgate_assert 01 serial-absent 'wasm: parse error'
 vgate_assert 01 serial-absent 'wasm: validate error'
 vgate_assert 01 serial-absent 'wasm: instantiate trap'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 python-archive tools/gate/spec-support/live-wasm-trap.pyar assert-01-python-01

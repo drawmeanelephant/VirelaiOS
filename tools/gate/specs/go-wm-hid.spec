@@ -107,8 +107,6 @@ vgate_assert 01 serial-contains 'gotabwm OK'
 vgate_assert 01 serial-contains 'wm: unregistered, shim resumed'
 vgate_assert 01 serial-contains 'rx-gotabwm-hid-ok'
 vgate_assert 01 serial-absent 'goterm: line '
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 vgate_assert 01 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-01-python-01
 vgate_assert 01 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-01-python-02
 
@@ -138,8 +136,6 @@ vgate_assert 02 serial-contains 'gotabwm OK'
 vgate_assert 02 serial-contains 'wm: unregistered, shim resumed'
 vgate_assert 02 serial-contains 'rx-gotabwm-hid-drag-ok'
 vgate_assert 02 serial-absent 'goterm: line '
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 serial-absent 'exited status=139'
 vgate_assert 02 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-02-python-01
 
 vgate_file script2-launch.txt <<'EOF'
@@ -184,8 +180,6 @@ vgate_assert 03 serial-contains 'wm: unregistered, shim resumed'
 vgate_assert 03 serial-contains 'rx-gotabwm-launch-ok'
 vgate_assert 03 serial-absent 'NOTEPAD.ELF'
 vgate_assert 03 serial-absent 'CALC.BIN'
-vgate_assert 03 serial-absent '[EXC] parking:'
-vgate_assert 03 serial-absent 'exited status=139'
 vgate_assert 03 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-03-python-01
 
 vgate_file script-bt1.txt <<'EOF'
@@ -230,8 +224,6 @@ vgate_assert 04 serial-contains 'gotabwm: close'
 vgate_assert 04 serial-contains 'gotabwm OK'
 vgate_assert 04 serial-contains 'wm: unregistered, shim resumed'
 vgate_assert 04 serial-contains 'rx-gotabwm-bt1-ok'
-vgate_assert 04 serial-absent '[EXC] parking:'
-vgate_assert 04 serial-absent 'exited status=139'
 vgate_assert 04 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-04-python-01
 
 # Same boot shape, one client.
@@ -265,8 +257,6 @@ vgate_assert 05 serial-contains 'gotabwm: close'
 vgate_assert 05 serial-contains 'gotabwm OK'
 vgate_assert 05 serial-contains 'wm: unregistered, shim resumed'
 vgate_assert 05 serial-contains 'rx-gotabwm-bt1-dup-ok'
-vgate_assert 05 serial-absent '[EXC] parking:'
-vgate_assert 05 serial-absent 'exited status=139'
 vgate_assert 05 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-05-python-01
 
 # Same boot shape as run 01 (two clients: GOEDIT + GOTERM).
@@ -303,8 +293,6 @@ vgate_assert 06 serial-contains 'gotabwm: close'
 vgate_assert 06 serial-contains 'gotabwm OK'
 vgate_assert 06 serial-contains 'wm: unregistered, shim resumed'
 vgate_assert 06 serial-contains 'rx-gotabwm-hid-ok'
-vgate_assert 06 serial-absent '[EXC] parking:'
-vgate_assert 06 serial-absent 'exited status=139'
 vgate_assert 06 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-06-python-01
 
 # The last declared client (GOCALC) owns focus on arrival, so Ctrl+Tab must wrap to rail cell 1
@@ -348,8 +336,6 @@ vgate_assert 07 serial-contains 'gotabwm: close'
 vgate_assert 07 serial-contains 'gotabwm OK'
 vgate_assert 07 serial-contains 'wm: unregistered, shim resumed'
 vgate_assert 07 serial-contains 'rx-gotabwm-hid-ok'
-vgate_assert 07 serial-absent '[EXC] parking:'
-vgate_assert 07 serial-absent 'exited status=139'
 vgate_assert 07 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-07-python-01
 
 vgate_file script-m82c.txt <<'EOF'
@@ -408,8 +394,6 @@ vgate_assert 08 serial-contains 'gotabwm: close'
 vgate_assert 08 serial-contains 'gotabwm OK'
 vgate_assert 08 serial-contains 'wm: unregistered, shim resumed'
 vgate_assert 08 serial-contains 'rx-gotabwm-chords-ok'
-vgate_assert 08 serial-absent '[EXC] parking:'
-vgate_assert 08 serial-absent 'exited status=139'
 vgate_assert 08 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-08-python-01
 
 vgate_file script-m83d2.txt <<'EOF'
@@ -440,8 +424,6 @@ vgate_assert 09 serial-contains 'gotabwm: rail-click id='
 vgate_assert 09 serial-contains 'goedit: dirty'
 vgate_assert 09 serial-contains 'goedit: saved /host/EDIT/SEED.TXT'
 vgate_assert 09 serial-contains 'rx-gotabwm-hid-ok'
-vgate_assert 09 serial-absent '[EXC] parking:'
-vgate_assert 09 serial-absent 'exited status=139'
 vgate_assert 09 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-09-python-01
 
 # Same boot as run 09.
@@ -467,8 +449,6 @@ vgate_assert 10 serial-contains 'goedit: stage circumflex'
 vgate_assert 10 serial-contains 'goedit: dirty'
 vgate_assert 10 serial-contains 'goedit: saved /host/EDIT/SEED.TXT'
 vgate_assert 10 serial-contains 'rx-gotabwm-hid-ok'
-vgate_assert 10 serial-absent '[EXC] parking:'
-vgate_assert 10 serial-absent 'exited status=139'
 vgate_assert 10 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-10-python-01
 
 vgate_file script-m87.txt <<'EOF'
@@ -573,8 +553,6 @@ vgate_assert 11 serial-contains 'gocalc: declare accepted'
 vgate_assert 11 serial-absent 'gotabwm: launcher missing '
 vgate_assert 11 serial-absent 'gotabwm: reorder '
 vgate_assert 11 serial-absent 'dui: term sel '
-vgate_assert 11 serial-absent '[EXC] parking:'
-vgate_assert 11 serial-absent 'exited status=139'
 vgate_assert 11 snapshot-archive 'menu-11-*.raw' tools/gate/spec-support/go-wm-hid.pyar assert-11-snapshot-01
 vgate_assert 11 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-11-python-01
 
@@ -605,8 +583,6 @@ vgate_assert 12 serial-contains 'goterm: line echo m87-terminal'
 vgate_assert 12 serial-contains 'goterm: done status=0'
 vgate_assert 12 serial-absent 'dui: term sel '
 vgate_assert 12 serial-absent 'gotabwm: reorder '
-vgate_assert 12 serial-absent '[EXC] parking:'
-vgate_assert 12 serial-absent 'exited status=139'
 vgate_assert 12 snapshot-archive 'menu-12-*.raw' tools/gate/spec-support/go-wm-hid.pyar assert-11-snapshot-01
 vgate_assert 12 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-12-python-01
 
@@ -635,8 +611,6 @@ vgate_assert 13 serial-absent 'gotabwm: launcher exec '
 vgate_assert 13 serial-absent 'gotabwm: rail-click id='
 vgate_assert 13 serial-absent 'gotabwm: reorder '
 vgate_assert 13 serial-absent 'dui: term sel '
-vgate_assert 13 serial-absent '[EXC] parking:'
-vgate_assert 13 serial-absent 'exited status=139'
 vgate_assert 13 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-13-python-01
 
 vgate_run 14 -- \
@@ -657,8 +631,6 @@ vgate_assert 14 share-equals EDIT/M87.TXT $'seed-line\n'
 vgate_assert 14 serial-absent 'goedit: dirty'
 vgate_assert 14 serial-absent 'gotabwm: launcher exec '
 vgate_assert 14 serial-absent 'dui: term sel '
-vgate_assert 14 serial-absent '[EXC] parking:'
-vgate_assert 14 serial-absent 'exited status=139'
 vgate_assert 14 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-14-python-01
 
 # Both it and the non-app fallback seat must remain visible and refuse clicks; padding is not a
@@ -684,8 +656,6 @@ vgate_assert 15 serial-absent 'goedit: dirty'
 vgate_assert 15 share-equals EDIT/M87.TXT $'seed-line\n'
 vgate_assert 15 serial-absent 'dui: term sel '
 vgate_assert 15 serial-absent 'gotabwm: reorder '
-vgate_assert 15 serial-absent '[EXC] parking:'
-vgate_assert 15 serial-absent 'exited status=139'
 vgate_assert 15 snapshot-archive 'menu-15-*.raw' tools/gate/spec-support/go-wm-hid.pyar assert-15-snapshot-01
 
 # Run 16: tab chords move/pin/close
@@ -718,8 +688,6 @@ vgate_assert 16 serial-contains 'gotabwm: close'
 vgate_assert 16 serial-contains 'gotabwm OK'
 vgate_assert 16 serial-contains 'wm: unregistered, shim resumed'
 vgate_assert 16 serial-contains 'rx-gotabwm-hid-ok'
-vgate_assert 16 serial-absent '[EXC] parking:'
-vgate_assert 16 serial-absent 'exited status=139'
 vgate_assert 16 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-16-python-01
 
 # GOSH/child-tty keeps the bare keystroke's meaning: the seat never swallows it.
@@ -774,8 +742,6 @@ vgate_assert 17 serial-contains 'goedit: saved /host/EDIT/SEED.TXT n=10'
 vgate_assert 17 serial-contains 'rx-gotabwm-hid-ok'
 vgate_assert 17 serial-absent 'goterm: line '
 vgate_assert 17 serial-absent 'goedit: undo none'
-vgate_assert 17 serial-absent '[EXC] parking:'
-vgate_assert 17 serial-absent 'exited status=139'
 vgate_assert 17 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-17-python-01
 
 vgate_run 18 -- \
@@ -803,8 +769,6 @@ vgate_assert 18 serial-contains 'gotabwm: close'
 vgate_assert 18 serial-contains 'gotabwm OK'
 vgate_assert 18 serial-contains 'wm: unregistered, shim resumed'
 vgate_assert 18 serial-contains 'rx-gotabwm-bt1-ok'
-vgate_assert 18 serial-absent '[EXC] parking:'
-vgate_assert 18 serial-absent 'exited status=139'
 vgate_assert 18 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-18-python-01
 
 # One hosted GOFILES on a one-file share: 'd,y' trashes NOTE.TXT, then ctrl-z reaches the tab as
@@ -840,8 +804,6 @@ vgate_assert 19 share-contains RECENT/LOG.TXT '|restore|'
 vgate_assert 19 serial-absent 'gofiles: delete refused NOTE.TXT rc='
 vgate_assert 19 serial-absent 'gofiles: restore refused rc='
 vgate_assert 19 serial-contains 'rx-gotabwm-bt1-ok'
-vgate_assert 19 serial-absent '[EXC] parking:'
-vgate_assert 19 serial-absent 'exited status=139'
 vgate_assert 19 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-19-python-01
 
 # Both copies are marker-ordered ahead of the chord batch — an in-batch app copy races the
@@ -900,8 +862,6 @@ vgate_assert 20 serial-contains 'wm: unregistered, shim resumed'
 vgate_assert 20 serial-contains 'rx-gotabwm-hid-ok'
 vgate_assert 20 serial-absent 'gotabwm: clipmenu empty'
 vgate_assert 20 serial-absent 'gotabwm: clipmenu paste refuse'
-vgate_assert 20 serial-absent '[EXC] parking:'
-vgate_assert 20 serial-absent 'exited status=139'
 vgate_assert 20 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-20-python-01
 
 # A second summon types a query with no name match anywhere: the hand-off row is the only offer
@@ -948,8 +908,6 @@ vgate_assert 21 serial-contains 'gotabwm OK'
 vgate_assert 21 serial-contains 'wm: unregistered, shim resumed'
 vgate_assert 21 serial-contains 'rx-gotabwm-verbs-ok'
 vgate_assert 21 serial-absent 'gotabwm: launcher missing '
-vgate_assert 21 serial-absent '[EXC] parking:'
-vgate_assert 21 serial-absent 'exited status=139'
 vgate_assert 21 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-21-python-01
 
 # run 22: the rail-depth leg
@@ -995,8 +953,6 @@ vgate_assert 22 serial-contains 'gotabwm: rail menu pick quit id='
 vgate_assert 22 serial-contains 'gotabwm: close'
 vgate_assert 22 serial-contains 'gotabwm OK'
 vgate_assert 22 serial-contains 'rx-gotabwm-hid-menu-ok'
-vgate_assert 22 serial-absent '[EXC] parking:'
-vgate_assert 22 serial-absent 'exited status=139'
 vgate_assert 22 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-22-python-01
 
 # The composition card's empty-seat half — go-term run 06 pins the other half (a focused GOTERM
@@ -1050,8 +1006,6 @@ vgate_assert 23 serial-absent 'gotabwm: reopen '
 vgate_assert 23 serial-absent 'gotabwm: duplicate '
 vgate_assert 23 serial-absent 'gotabwm: tab close id='
 vgate_assert 23 serial-absent 'goterm: find open'
-vgate_assert 23 serial-absent '[EXC] parking:'
-vgate_assert 23 serial-absent 'exited status=139'
 vgate_assert 23 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-23-python-01
 
 vgate_file script-m3914.txt <<'EOF'
@@ -1089,8 +1043,6 @@ vgate_assert 24 serial-contains 'gotabwm: rail-hover id='
 vgate_assert 24 serial-contains 'gotabwm: preview id='
 vgate_assert 24 serial-contains 'gotabwm: preview dismiss id='
 vgate_assert 24 serial-contains 'rx-gotabwm-hid-ok'
-vgate_assert 24 serial-absent '[EXC] parking:'
-vgate_assert 24 serial-absent 'exited status=139'
 vgate_assert 24 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-24-python-01
 vgate_assert 24 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-24-python-02
 vgate_assert 24 snapshot-archive 'hover-24-0.raw' tools/gate/spec-support/go-wm-hid.pyar assert-24-snapshot-01
@@ -1132,8 +1084,6 @@ vgate_assert 25 serial-contains 'gotabwm OK'
 vgate_assert 25 serial-contains 'wm: unregistered, shim resumed'
 vgate_assert 25 serial-contains 'rx-gotabwm-hid-ok'
 vgate_assert 25 serial-absent 'gotabwm: rail-click id='
-vgate_assert 25 serial-absent '[EXC] parking:'
-vgate_assert 25 serial-absent 'exited status=139'
 vgate_assert 25 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-25-python-01
 
 vgate_run 26 -- \
@@ -1174,8 +1124,6 @@ vgate_assert 26 serial-contains 'gotabwm: tab open id='
 vgate_assert 26 serial-contains 'goedit: state restored'
 vgate_assert 26 serial-contains 'goedit: saved /host/EDIT/M87.TXT n=12'
 vgate_assert 26 serial-contains 'rx-gotabwm-menu-ok'
-vgate_assert 26 serial-absent '[EXC] parking:'
-vgate_assert 26 serial-absent 'exited status=139'
 vgate_assert 26 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-26-python-01
 
 vgate_run vsockdrag -- \
@@ -1197,5 +1145,3 @@ vgate_assert vsockdrag serial-contains 'gotabwm: ptr'
 vgate_assert vsockdrag serial-contains 'gotabwm: rail-click id='
 vgate_assert vsockdrag serial-contains 'gotabwm: reorder 0->1'
 vgate_assert vsockdrag serial-contains 'rx-gotabwm-hid-drag-ok'
-vgate_assert vsockdrag serial-absent '[EXC] parking:'
-vgate_assert vsockdrag serial-absent 'exited status=139'

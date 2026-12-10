@@ -38,5 +38,4 @@ vgate_assert 01 output-contains 'NET-TCP: packet mode sent chunk 8/8'
 vgate_assert 01 serial-contains 'sshpacket: starting'
 vgate_assert 01 serial-contains 'sshpacket: connected'
 vgate_assert 01 serial-contains-file ssh-packet-expected.txt
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 python-archive tools/gate/spec-support/live-ssh-packet.pyar assert-01-python-01

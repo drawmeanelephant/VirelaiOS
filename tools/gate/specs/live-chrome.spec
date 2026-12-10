@@ -53,7 +53,6 @@ vgate_run A -- \
     --snapshot-after "chrome-a" \
     --script-expect "done-a" --timeout 150
 
-vgate_assert A serial-absent "[EXC] parking:"
 vgate_assert A snapshot-archive 'snap-A-*.raw' tools/gate/spec-support/live-chrome.pyar assert-A-snapshot-01
 
 # --- boot B: UNFOCUSED chrome measured edge-to-edge ---
@@ -67,7 +66,6 @@ vgate_run B -- \
     --snapshot-after "chrome-b" \
     --script-expect "done-b" --timeout 150
 
-vgate_assert B serial-absent "[EXC] parking:"
 vgate_assert B snapshot-archive 'snap-B-*.raw' tools/gate/spec-support/live-chrome.pyar assert-B-snapshot-01
 
 # --- boot C: behavioral close-click on the title-bar close glyph ---
@@ -80,4 +78,3 @@ vgate_run C -- \
 
 vgate_assert C serial-contains "note: win_close"
 vgate_assert C output-contains "PTR-CV-SEQ"
-vgate_assert C serial-absent "[EXC] parking:"

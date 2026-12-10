@@ -65,7 +65,6 @@ vgate_assert 01 serial-contains 'gotabwm: hostint clip-out seq=1 len=18 sha=09a6
 vgate_assert 01 serial-contains 'gotabwm: hostint clip-ind local'
 vgate_assert 01 output-contains 'host-clip: out seq=1 sha256=09a691a7 len=18'
 vgate_assert 01 serial-contains 'clip: gate-guest-copy-77'
-vgate_assert 01 serial-absent '[EXC] parking:'
 
 vgate_assert 01 serial-absent 'clipkey0clipkey0'
 vgate_assert 01 python-archive tools/gate/spec-support/live-host-clipboard.pyar assert-01-python-01
@@ -84,7 +83,6 @@ vgate_run 02 -- \
 vgate_assert 02 serial-contains 'gotabwm: registered'
 vgate_assert 02 serial-contains 'gotabwm: mode live'
 vgate_assert 02 serial-absent 'gotabwm: hostint'
-vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 python-archive tools/gate/spec-support/live-host-clipboard.pyar assert-02-python-01
 
 # 03: typed h->g + g->h image/png, GOVIEW copy -> GOEDIT paste
@@ -123,7 +121,6 @@ vgate_assert 03 serial-contains 'gotabwm: hostint clip-ind local'
 vgate_assert 03 output-contains 'host-clip: out seq=1 mime=image/png'
 
 vgate_assert 03 serial-contains 'goedit: paste n=73'
-vgate_assert 03 serial-absent '[EXC] parking:'
 
 # 04: GOFILES copy -> uri-list -> GOEDIT pastes the path
 vgate_file script-gofiles.txt <<'EOF'
@@ -146,4 +143,3 @@ vgate_assert 04 serial-contains 'gofiles: clip-sys n=30'
 vgate_assert 04 serial-contains 'gotabwm: hostint clip-out-t seq=1 mime=text/uri-list len=30 sha=c5313fce'
 vgate_assert 04 output-contains 'host-clip: out seq=1 mime=text/uri-list'
 vgate_assert 04 serial-contains 'goedit: paste n=30'
-vgate_assert 04 serial-absent '[EXC] parking:'

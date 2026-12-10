@@ -137,7 +137,6 @@ vgate_assert journey serial-contains 'procs GOFILES.ELF exited status=0'
 vgate_assert journey serial-contains 'jny-teardown-ok'
 vgate_assert journey serial-absent 'gofiles: open refused JOURNEY.JS'
 vgate_assert journey serial-absent 'gofiles: open launch refused'
-vgate_assert journey serial-absent 'exited status=139'
 vgate_assert journey share-equals JNEY/OUT.TXT 'jny-seed+js'
 vgate_assert journey python-archive tools/gate/spec-support/common.pyar run-generated-check-py
 

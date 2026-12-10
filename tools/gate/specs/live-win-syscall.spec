@@ -48,5 +48,4 @@ vgate_assert 01 serial-contains '  15 sys_win_close calls=0'
 vgate_assert 01 serial-contains '  12 sys_win_open calls=2'
 vgate_assert 01 serial-contains '  13 sys_win_fill calls=8'
 vgate_assert 01 serial-contains '  14 sys_win_present calls=2'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 snapshot-archive 'snap-*.raw' tools/gate/spec-support/live-win-syscall.pyar assert-01-snapshot-01

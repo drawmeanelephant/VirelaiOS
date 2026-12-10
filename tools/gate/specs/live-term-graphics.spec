@@ -42,7 +42,6 @@ vgate_assert 01 serial-contains 'exec: loaded IMGCAT.ELF'
 vgate_assert 01 serial-contains 'imgcat: image 16x32'
 vgate_assert 01 serial-contains 'image-settled'
 vgate_assert 01 serial-absent 'imgcat: tty write refused'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 snapshot-archive 'image-0.raw' tools/gate/spec-support/live-term-graphics.pyar assert-01-snapshot-01
 
 # One kind-4 capture per boot: the snapshot channel coalesces closely spaced
@@ -69,7 +68,6 @@ vgate_assert 02 serial-contains 'imgcat: scrolled'
 vgate_assert 02 serial-contains 'scroll-settled'
 vgate_assert 02 serial-contains 'imgcat: cleared'
 vgate_assert 02 serial-contains 'clear-settled'
-vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 snapshot-archive 'scroll-0.raw' tools/gate/spec-support/live-term-graphics.pyar assert-02-snapshot-01
 
 vgate_assert 02 snapshot-archive 'screen-02-after' tools/gate/spec-support/live-term-graphics.pyar assert-02-snapshot-02

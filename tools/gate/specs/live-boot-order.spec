@@ -72,7 +72,6 @@ vgate_assert cold serial-contains 'init: seated'
 vgate_assert cold serial-contains 'gotabwm: registered'
 vgate_assert cold serial-contains 'goterm: prompt'
 vgate_assert cold serial-absent 'wm: autostart gotabwm'
-vgate_assert cold serial-absent '[EXC] parking:'
 vgate_assert cold python-archive tools/gate/spec-support/live-boot-order.pyar assert-cold-python-01
 vgate_assert cold python-archive tools/gate/spec-support/live-boot-order.pyar assert-cold-python-02
 vgate_assert cold python-archive tools/gate/spec-support/live-boot-order.pyar assert-cold-python-03
@@ -90,7 +89,6 @@ vgate_assert killed serial-contains 'goterm: prompt'
 vgate_assert killed serial-absent 'init: refuse'
 vgate_assert killed serial-absent 'init: fallback direct'
 vgate_assert killed serial-absent 'wm: autostart gotabwm'
-vgate_assert killed serial-absent '[EXC] parking:'
 vgate_assert killed share-contains CRASH/INITPRE.BIN.TXT 'restart=1/5'
 vgate_assert killed share-contains CRASH/INITPRE.BIN.TXT 'status=137'
 vgate_assert killed python-archive tools/gate/spec-support/live-boot-order.pyar assert-cold-python-01
@@ -115,7 +113,6 @@ vgate_assert cycle serial-contains 'init: fallback direct (init exited)'
 vgate_assert cycle serial-contains 'wm: autostart gotabwm (settings wm=gotabwm)'
 vgate_assert cycle serial-contains 'goterm: prompt'
 vgate_assert cycle serial-absent 'init: start'
-vgate_assert cycle serial-absent '[EXC] parking:'
 vgate_assert cycle python-archive tools/gate/spec-support/live-boot-order.pyar assert-cold-python-01
 vgate_assert cycle python-archive tools/gate/spec-support/live-boot-order.pyar assert-cycle-python-02
 vgate_run noinit -- --screen '$RUN_DIR/screen-noinit' --script '$RUN_DIR/observe.txt' --script-after 'goterm: prompt' --script-expect 'm92e-boot-observed' --script-expect-tail 2 --timeout 90

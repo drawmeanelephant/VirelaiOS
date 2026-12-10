@@ -28,6 +28,5 @@ vgate_assert 01 serial-contains 'm21demo: open-b id=3'
 vgate_assert 01 serial-contains 'dui title: id=2 title=CustomTitleW12'
 vgate_assert 01 serial-contains 'tasks user-el0 exited status=7'
 vgate_assert 01 serial-contains 'tasks user-el0 reaped'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 snapshot-archive 'gpu-screen-after' tools/gate/spec-support/live-m21-persist-title-orphan.pyar assert-01-snapshot-01
 

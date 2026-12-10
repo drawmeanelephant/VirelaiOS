@@ -52,7 +52,6 @@ vgate_assert 01 serial-contains 'usb rescan: added=0 removed=0 reattached=1 coun
 vgate_assert 01 serial-count 'write_ok=1 read_ok=1 diff=0 ok=1' 2
 vgate_assert 01 serial-contains 'rx-usb-lifecycle'
 vgate_assert 01 serial-absent 'input: armed'
-vgate_assert 01 serial-absent '[EXC] parking:'
 
 # Run 02: HID-only boot (no --usb-msd). Rescan disturbs nothing: the two HID
 # devices enumerate, the rescan reports no delta, the input FIFO stays armed.
@@ -65,7 +64,6 @@ vgate_assert 02 serial-contains 'input: armed'
 vgate_assert 02 serial-contains 'usb rescan: added=0 removed=0 reattached=0 count=2 rescans=1'
 vgate_assert 02 serial-contains 'rx-usb-lifecycle-hid'
 vgate_assert 02 serial-absent 'bulk=yes'
-vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 serial-contains 'events=6'
 vgate_assert 02 serial-count 'input: usb consumed slot=0x0000000000000001 len=0x0000000000000008' 6
 # The seeded share attaches custom virtio too; --chords-view explicitly

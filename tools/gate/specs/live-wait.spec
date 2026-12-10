@@ -37,5 +37,4 @@ vgate_assert 01 serial-count 'tasks user-exec reaped' 1
 vgate_assert 01 serial-count 'ipc: saw pid=1 status=43' 1
 vgate_assert 01 serial-exact 'rx-wait-phase1' 1
 vgate_assert 01 serial-exact 'rx-wait-ok' 1
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 python-archive tools/gate/spec-support/live-wait.pyar assert-01-python-01

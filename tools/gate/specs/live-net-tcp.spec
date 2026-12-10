@@ -198,7 +198,6 @@ vgate_assert E serial-contains 'lbound=2 lsat=1'
 vgate_assert E serial-contains 'netstat: '
 vgate_assert E serial-contains 'kill: GOHTTPD.ELF armed'
 vgate_assert E output-contains 'NET-TCP-CONNECT: the guest refused the connection (RST)'
-vgate_assert E serial-absent '[EXC] parking:'
 vgate_assert E python-archive tools/gate/spec-support/live-net-tcp.pyar assert-E-python-01
 
 vgate_run F -- --net '$RUN_DIR/f-cap.bin' --net-arp-respond 10.0.0.2 \
@@ -214,5 +213,4 @@ vgate_assert F output-contains 'NET-TCP-STREAM: the viewer died; sent RST'
 vgate_assert F serial-contains 'net: conn-diag'
 vgate_assert F serial-contains 'lport=8080'
 vgate_assert F serial-contains 'httpd: bye'
-vgate_assert F serial-absent '[EXC] parking:'
 vgate_assert F python-archive tools/gate/spec-support/live-net-tcp.pyar assert-F-python-01

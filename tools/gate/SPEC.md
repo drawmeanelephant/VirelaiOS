@@ -28,11 +28,18 @@ vgate_setup_python_archive PATH UNIT
 vgate_lease PORT                   # lease fixed host loopback listener PORT
                                    #   through tools/lib/port_guard.py before
                                    #   any payload file or setup hook runs
-vgate_run TAG -- FLAGS...          # one boot; FLAGS pass through verbatim
+vgate_run TAG [--no-default-asserts] -- FLAGS...
+                                   # one boot; FLAGS pass through verbatim
                                    # to VMRunner after the harness-owned
                                    # --serial/--overlay-base/--vars and the
-                                   #   selected share device/host directory
-vgate_run TAG --from-checkpoint CKPT [--warm-strict] [--warm-corrupt KIND] -- FLAGS...
+                                   #   selected share device/host directory.
+                                   # Every leg also carries two harness-owned
+                                   # serial-absent crash assertions —
+                                   # '[EXC] parking:' and 'exited status=139' —
+                                   # unless --no-default-asserts opts the leg
+                                   # out because it deliberately exercises a
+                                   # crashing process.
+vgate_run TAG [--no-default-asserts] [--from-checkpoint CKPT [--warm-strict] [--warm-corrupt KIND]] -- FLAGS...
                                    # (ADR 0059, M131b #2639) a warm leg:
                                    # restores checkpoint CKPT in a fresh
                                    # VMRunner process. FLAGS may carry ONLY
@@ -138,6 +145,12 @@ Assert KINDs (serial = the run's `vm-serial.log` copy; output = runner stdout):
 
 Rules:
 
+- Every `vgate_run` contributes two ordinary per-tag `serial-absent`
+  assertions by default: `[EXC] parking:` and `exited status=139`.
+  Specs must not paste duplicate copies of those two assertions.
+  `--no-default-asserts` suppresses both for one leg and is reserved for
+  legs whose intended workload emits crash output; when only one needle is
+  intentionally produced, keep a hand-written `serial-absent` for the other.
 - Assert values are **literal** — no expansion. Files a hook needs go
   through `vgate_file`/`vgate_setup_python` (`$RUN_DIR` env) or the
   `FILE`/`FIXTURE` operands (resolved under `$RUN_DIR`).

@@ -32,4 +32,3 @@ vgate_assert 01 serial-contains 'reverse-i-search'
 vgate_assert 01 serial-contains 'status43: alive'
 vgate_assert 01 serial-count 'status43: alive' 2
 vgate_assert 01 serial-absent '\[EXC\]'
-vgate_assert 01 serial-absent '[EXC] parking:'

@@ -22,4 +22,3 @@ vgate_assert 01 serial-exact 'elf: hello from HELLO.ELF' 1
 vgate_assert 01 serial-exact 'tasks user-exec exited status=42' 1
 vgate_assert 01 serial-exact 'tasks user-exec reaped' 1
 vgate_assert 01 serial-exact 'rx-elf-ok' 1
-vgate_assert 01 serial-absent '[EXC] parking:'

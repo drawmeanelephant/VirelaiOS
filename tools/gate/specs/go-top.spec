@@ -74,7 +74,6 @@ vgate_assert 01 serial-contains 'top: refreshed ok'
 vgate_assert 01 serial-contains 'top: win_close'
 vgate_assert 01 serial-contains 'top: exiting 43'
 vgate_assert 01 serial-contains 'rx-gotop-ok'
-vgate_assert 01 serial-absent '[EXC] parking:'
 
 vgate_assert 01 python-archive tools/gate/spec-support/go-top.pyar assert-01-python-01
 
@@ -106,7 +105,6 @@ vgate_assert 02 serial-contains 'top: filter cleared'
 vgate_assert 02 serial-contains 'top: win_close'
 vgate_assert 02 serial-contains 'top: exiting 43'
 vgate_assert 02 serial-contains 'rx-gotop-filter-ok'
-vgate_assert 02 serial-absent '[EXC] parking:'
 
 vgate_assert 02 python-archive tools/gate/spec-support/go-top.pyar assert-02-python-01
 
@@ -131,7 +129,6 @@ vgate_assert 03 serial-contains 'exec: loaded GOTOP.ELF'
 vgate_assert 03 serial-contains 'top: ready'
 vgate_assert 03 serial-contains 'top: usage cpux10='
 vgate_assert 03 serial-contains 'top: refreshed ok'
-vgate_assert 03 serial-absent '[EXC] parking:'
 
 vgate_assert 03 python-archive tools/gate/spec-support/go-top.pyar assert-03-python-01
 
@@ -179,7 +176,6 @@ vgate_assert 04 serial-contains 'pulse: repainted'
 vgate_assert 04 serial-contains 'pulse: tick'
 vgate_assert 04 serial-contains 'pulse: close'
 vgate_assert 04 serial-contains 'pulse OK'
-vgate_assert 04 serial-absent '[EXC] parking:'
 
 vgate_assert 04 python-archive tools/gate/spec-support/go-top.pyar assert-04-python-01
 
@@ -223,7 +219,6 @@ vgate_assert 05 serial-contains 'top: agent rcpt lane=assist agent=C0001 caller=
 vgate_assert 05 serial-contains 'top: win_close'
 vgate_assert 05 serial-contains 'top: exiting 43'
 vgate_assert 05 serial-contains 'rx-gotop-agent-ok'
-vgate_assert 05 serial-absent '[EXC] parking:'
 
 # Run 06: the gpu tab shows real slot-90 counters
 # GOTOP then opens on the same boot and `c` switches to the gpu tab; the `top: gpu` marker prints
@@ -256,7 +251,6 @@ vgate_assert 06 serial-contains 'top: ready'
 vgate_assert 06 serial-contains 'top: tab=gpu'
 vgate_assert 06 serial-contains 'top: gpu busy='
 vgate_assert 06 serial-absent 'top: gpu err='
-vgate_assert 06 serial-absent '[EXC] parking:'
 # The runner advertised the second capset and a REAL compute pipeline; one submit reached Metal —
 # the host's own ledger, not the guest's claim.
 vgate_assert 06 output-contains 'VIC1 capset 0x56494331'
@@ -311,7 +305,6 @@ vgate_assert 07 serial-contains 'top: trust denial app=GRANTD.BIN verdict=audit 
 vgate_assert 07 serial-contains 'top: trust denials n='
 vgate_assert 07 serial-absent 'top: trust denials err='
 vgate_assert 07 serial-absent 'top: trust table=err='
-vgate_assert 07 serial-absent '[EXC] parking:'
 
 # The confined app's rendered posture vs the kernel's own receipts: GOTOP shows granted=file and a
 # denied set carrying net — and the kernel DID receipt audit:net_denied for that same app on the
@@ -341,7 +334,6 @@ vgate_assert 08 serial-contains 'exec: loaded GOTOP.ELF'
 vgate_assert 08 serial-contains 'top: ready'
 vgate_assert 08 serial-contains 'top: profile name=prof base=base.img rollback=yes snaps=2'
 vgate_assert 08 serial-absent 'top: profile refused'
-vgate_assert 08 serial-absent '[EXC] parking:'
 
 # Run 09: the mounts tab carries real free space
 # The host row must carry numeric free space from the slot-37 STATFS answer, never the old EINVAL
@@ -364,7 +356,6 @@ vgate_assert 09 serial-contains 'top: ready'
 vgate_assert 09 serial-contains 'top: tab=mounts'
 vgate_assert 09 serial-contains 'top: mounts n='
 vgate_assert 09 serial-contains 'top: mount host'
-vgate_assert 09 serial-absent '[EXC] parking:'
 vgate_assert 09 python-archive tools/gate/spec-support/go-top.pyar assert-09-python-01
 
 # Run 10: the appver-1 envelope's SAVE half
@@ -428,8 +419,6 @@ vgate_assert 10 python-archive tools/gate/spec-support/go-top.pyar assert-10-pyt
 
 vgate_assert 10 python-archive tools/gate/spec-support/go-top.pyar assert-10-python-02
 vgate_assert 10 serial-contains 'rx-gotop-state-save-ok'
-vgate_assert 10 serial-absent '[EXC] parking:'
-vgate_assert 10 serial-absent 'exited status=139'
 
 # Run 11: the RESTORE half
 # A FRESH boot on the share run 10 left: the seat loads SESSION.TABS, re-execs GOTOP.ELF (no argv
@@ -485,5 +474,3 @@ vgate_assert 11 serial-absent 'gotabwm: state drop'
 # listing — non-increasing names, and NOT the pid-ascending default a cold start would print.
 vgate_assert 11 python-archive tools/gate/spec-support/go-top.pyar assert-11-python-01
 vgate_assert 11 serial-contains 'rx-gotop-state-restore-ok'
-vgate_assert 11 serial-absent '[EXC] parking:'
-vgate_assert 11 serial-absent 'exited status=139'

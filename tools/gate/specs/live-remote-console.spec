@@ -230,17 +230,14 @@ vgate_run 04 -- --console-tcp '127.0.0.1:24681' --console-tcp-secret-file '$RUN_
 
 vgate_assert 01 client-contains 'auth failed'
 vgate_assert 01 output-contains 'console-tcp: auth failed'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 02 client-contains 'remote-console-ok'
 vgate_assert 02 serial-contains 'remote-console-ok'
 vgate_assert 02 output-contains 'console-tcp: client authenticated'
-vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 03 output-contains 'secret from file'
 vgate_assert 03 output-contains 'console-tcp: auth timeout'
 vgate_assert 03 output-contains 'console-tcp: client authenticated'
 vgate_assert 03 client-contains 'remote-console-ok'
 vgate_assert 03 serial-contains 'remote-console-ok'
-vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 python-archive tools/gate/spec-support/live-remote-console.pyar assert-03-python-01
 
 vgate_assert 04 serial-contains 'login: shell=sh -> GOSH.ELF serial'

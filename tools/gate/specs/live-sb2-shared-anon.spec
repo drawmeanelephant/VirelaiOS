@@ -26,5 +26,4 @@ vgate_assert 01 serial-contains 'sb2: own ack'
 vgate_assert 01 serial-contains 'sb2: owner done'
 vgate_assert 01 serial-contains 'sb2: wm-reattach=EFAULT'
 vgate_assert 01 serial-contains 'sb2: wm done'
-vgate_assert 01 serial-absent '[EXC] parking:'
 

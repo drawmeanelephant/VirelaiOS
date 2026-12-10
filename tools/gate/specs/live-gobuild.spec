@@ -67,9 +67,7 @@ vgate_assert 01 serial-contains 'gobuild: link GOCMDLINK.ELF status=0'
 vgate_assert 01 serial-contains 'gobuild: build OK -> /host/WSPPROG.ELF'
 vgate_assert 01 serial-absent 'gobuild: FAIL'
 vgate_assert 01 serial-absent 'gobuild: diag'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 serial-absent 'cannot allocate memory'
-vgate_assert 01 serial-absent 'exited status=139'
 
 vgate_assert 01 python-archive tools/gate/spec-support/live-gobuild.pyar assert-01-python-01
 
@@ -81,7 +79,6 @@ vgate_assert 01hit serial-contains 'gobuild: build OK -> /host/WSPPROG2.ELF'
 vgate_assert 01hit serial-absent 'gobuild: compile '
 vgate_assert 01hit serial-absent 'gobuild: link '
 vgate_assert 01hit serial-absent 'gobuild: FAIL'
-vgate_assert 01hit serial-absent '[EXC] parking:'
 vgate_assert 01hit serial-absent 'cannot allocate memory'
 vgate_assert 01hit python-archive tools/gate/spec-support/live-gobuild.pyar assert-01hit-python-01
 
@@ -102,7 +99,6 @@ vgate_assert 01corrupt serial-absent 'gobuild: compile punct '
 vgate_assert 01corrupt serial-absent 'gobuild: compile main '
 vgate_assert 01corrupt serial-absent 'gobuild: link '
 vgate_assert 01corrupt serial-absent 'gobuild: FAIL'
-vgate_assert 01corrupt serial-absent '[EXC] parking:'
 vgate_assert 01corrupt serial-absent 'cannot allocate memory'
 vgate_assert 01corrupt share-contains 'WSP/.BUILD/CACHE.TXT' 'hits=6 misses=1 rebuilds=1 corrupt=1'
 vgate_assert 01corrupt python-archive tools/gate/spec-support/live-gobuild.pyar assert-01corrupt-python-01
@@ -121,7 +117,6 @@ vgate_assert 01edit serial-contains 'gobuild: build OK -> /host/WSPPROG3.ELF'
 vgate_assert 01edit serial-absent 'gobuild: compile join '
 vgate_assert 01edit serial-absent 'gobuild: compile punct '
 vgate_assert 01edit serial-absent 'gobuild: FAIL'
-vgate_assert 01edit serial-absent '[EXC] parking:'
 vgate_assert 01edit serial-absent 'cannot allocate memory'
 vgate_assert 01edit share-contains 'WSP/.BUILD/CACHE.TXT' 'hits=2 misses=5 rebuilds=5'
 vgate_assert 01edit python-archive tools/gate/spec-support/live-gobuild.pyar assert-01edit-python-01
@@ -131,7 +126,6 @@ vgate_run 01clean -- --script '$RUN_DIR/script-cache-clean.txt' --script-expect 
 vgate_assert 01clean serial-contains 'exec: loaded GOBUILD.ELF'
 vgate_assert 01clean serial-contains 'gobuild: cache clean /host/WSP/.BUILD/C'
 vgate_assert 01clean serial-absent 'gobuild: cache clean failed'
-vgate_assert 01clean serial-absent '[EXC] parking:'
 vgate_assert 01clean serial-absent 'cannot allocate memory'
 vgate_assert 01clean python-archive tools/gate/spec-support/live-gobuild.pyar assert-01clean-python-01
 
@@ -139,8 +133,6 @@ vgate_run 02 -- --script '$RUN_DIR/script2.txt' --script-expect 'wsp-build: OKOK
 
 vgate_assert 02 serial-contains 'exec: loaded'
 vgate_assert 02 serial-contains 'wsp-build: OKOK! [42] 2'
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 serial-absent 'exited status=139'
 vgate_assert 02 serial-absent 'cannot allocate memory'
 
 vgate_run 03 -- --script '$RUN_DIR/script3.txt' --script-expect 'gobuild: FAIL' --timeout 300
@@ -150,7 +142,6 @@ vgate_assert 03 serial-contains 'gobuild: compile helper GOCMDCOMPILE.ELF status
 vgate_assert 03 serial-contains 'gobuild: diag'
 vgate_assert 03 serial-contains 'bad.go:'
 vgate_assert 03 serial-contains 'gobuild: FAIL'
-vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 serial-absent 'cannot allocate memory'
 vgate_assert 03 share-contains 'BAD/.BUILD/ERRORS.TXT' 'bad.go'
 
@@ -166,7 +157,6 @@ vgate_assert 04 serial-contains 'cert-root'
 vgate_assert 04 serial-contains 'gobuild: FAIL'
 vgate_assert 04 serial-absent 'gobuild: compile '
 vgate_assert 04 serial-absent 'gobuild: link '
-vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 serial-absent 'cannot allocate memory'
 vgate_assert 04 serial-absent 'panic:'
 vgate_assert 04 share-contains 'DENIED/.BUILD/ERRORS.TXT' 'dep_unsupported'
@@ -183,6 +173,5 @@ vgate_assert 05 serial-contains 'cap 64'
 vgate_assert 05 serial-contains 'gobuild: FAIL'
 vgate_assert 05 serial-absent 'gobuild: compile '
 vgate_assert 05 serial-absent 'gobuild: link '
-vgate_assert 05 serial-absent '[EXC] parking:'
 vgate_assert 05 serial-absent 'cannot allocate memory'
 vgate_assert 05 share-contains 'OVERCAP/.BUILD/ERRORS.TXT' 'closure_too_large'

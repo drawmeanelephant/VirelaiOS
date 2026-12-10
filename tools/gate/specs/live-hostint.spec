@@ -152,7 +152,6 @@ vgate_assert 01 serial-contains 'gotabwm: hostint notify-out seq=1'
 vgate_assert 01 output-contains 'host-notify: dropped reason=no_bundle seq=1 n=1'
 # The credential and payload text never reach serial or runner stdout.
 vgate_assert 01 serial-absent 'm108ekeym108ekey'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 python-archive tools/gate/spec-support/live-hostint.pyar assert-01-python-01
 
 # --- 02: flags-off is byte-silent across the whole arc ---
@@ -165,7 +164,6 @@ vgate_run 02 -- \
 vgate_assert 02 serial-contains 'gotabwm: registered'
 vgate_assert 02 serial-contains 'gotabwm: mode live'
 vgate_assert 02 serial-absent 'gotabwm: hostint'
-vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 python-archive tools/gate/spec-support/live-hostint.pyar assert-02-python-01
 
 # --- 03: no_credential refuses every lane at arm ---
@@ -186,7 +184,6 @@ vgate_assert 03 output-contains 'host-int: refuse lane=notify reason=no_credenti
 vgate_assert 03 serial-contains 'gotabwm: registered'
 vgate_assert 03 serial-contains 'gotabwm: mode live'
 vgate_assert 03 serial-absent 'gotabwm: hostint'
-vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 python-archive tools/gate/spec-support/live-hostint.pyar assert-03-python-01
 
 # --- 04: runtime lane suspend/resume + send-file over the bus ---
@@ -231,7 +228,6 @@ vgate_assert 04 serial-contains 'gotabwm: hostint drop seq=1 name=SENDME.QOI'
 vgate_assert 04 serial-contains 'gotabwm: notify id=0 host drop: SENDME.QOI'
 vgate_assert 04 serial-contains 'gotabwm: hostint notify-out seq=1'
 vgate_assert 04 output-contains 'host-notify: dropped reason=no_bundle seq=1 n=1'
-vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 python-archive tools/gate/spec-support/live-hostint.pyar assert-04-python-01
 
 # --- 05: the through-the-glass 2.0 journey, one boot ---
@@ -323,7 +319,6 @@ vgate_assert 05 serial-contains 'gotabwm: agent watch'
 vgate_assert 05 serial-contains 'gotabwm: agent session open agent=devin'
 vgate_assert 05 serial-contains 'gotabwm: agent session close agent=devin'
 
-vgate_assert 05 serial-absent '[EXC] parking:'
 vgate_assert 05 serial-absent 'agentd: auth fail'
 vgate_assert 05 serial-absent 'm108ekeym108ekey'
 vgate_assert 05 serial-absent 'a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5'
@@ -355,7 +350,6 @@ vgate_assert 06 serial-contains 'gotabwm: drag arm id='
 vgate_assert 06 serial-contains 'gotabwm: hostint dragout seq=1 name=GuestDrag.txt'
 vgate_assert 06 serial-contains 'gofiles: drag end delivered'
 vgate_assert 06 output-contains 'host-dragout: staged seq=1 name=GuestDrag.txt'
-vgate_assert 06 serial-absent '[EXC] parking:'
 vgate_assert 06 python-archive tools/gate/spec-support/live-hostint.pyar assert-06-python-01
 
 # --- 07: the seat speaks: say -> SPEAK -> synth ---
@@ -379,7 +373,6 @@ vgate_assert 07 serial-contains 'lanes=speech'
 vgate_assert 07 serial-contains 'gosh: say queued len=5'
 vgate_assert 07 serial-contains 'gotabwm: hostint speak seq=1 len=5 sha=2cf24dba'
 vgate_assert 07 output-contains 'host-speech: speak seq=1 sha256=2cf24dba len=5'
-vgate_assert 07 serial-absent '[EXC] parking:'
 vgate_assert 07 python-archive tools/gate/spec-support/live-hostint.pyar assert-07-python-01
 
 # --- 08: print through the glass ---
@@ -415,7 +408,6 @@ vgate_assert 08 serial-contains 'gotabwm: hostint refuse lane=print reason=unsup
 vgate_assert 08 serial-contains 'gotabwm: hostint refuse lane=print reason=payload_too_large'
 
 vgate_assert 08 serial-absent 'UNMARKED'
-vgate_assert 08 serial-absent '[EXC] parking:'
 vgate_assert 08 python-archive tools/gate/spec-support/live-hostint.pyar assert-08-python-01
 
 # --- 09: flags-off — the print verb names lane_disabled ---
@@ -433,7 +425,6 @@ vgate_assert 09 serial-contains 'gotabwm: registered'
 vgate_assert 09 serial-contains 'goreader: ready'
 vgate_assert 09 serial-contains 'goreader: print refused lane_disabled'
 vgate_assert 09 serial-absent 'gotabwm: hostint'
-vgate_assert 09 serial-absent '[EXC] parking:'
 vgate_assert 09 python-archive tools/gate/spec-support/live-hostint.pyar assert-09-python-01
 
 # --- 10: (audit R5 F1) — lane-dir interference bounds ---
@@ -465,5 +456,4 @@ vgate_assert 10 output-contains 'host-outbox: file seq=1 name=PAYLOAD.TXT'
 vgate_assert 10 serial-exact 'gotabwm: hostint refuse lane=speech reason=io_error' 1
 vgate_assert 10 serial-absent 'POISON'
 vgate_assert 10 serial-absent 'BAD;NAME'
-vgate_assert 10 serial-absent '[EXC] parking:'
 vgate_assert 10 python-archive tools/gate/spec-support/live-hostint.pyar assert-10-python-01

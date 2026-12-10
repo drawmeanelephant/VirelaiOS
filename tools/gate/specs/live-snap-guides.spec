@@ -49,7 +49,6 @@ vgate_run A -- \
     --script-expect "done-a" --timeout 240
 
 vgate_assert A serial-contains "wnd: snap-preview zone=left x=0 y=0 w=640 h=700"
-vgate_assert A serial-absent "[EXC] parking:"
 
 vgate_assert A snapshot-archive 'snap-A-*.raw' tools/gate/spec-support/live-snap-guides.pyar assert-A-snapshot-01
 
@@ -65,7 +64,6 @@ vgate_run B -- \
     --script-expect "done-b" --timeout 240
 
 vgate_assert B serial-contains "wnd: snap"
-vgate_assert B serial-absent "[EXC] parking:"
 
 vgate_assert B python-archive tools/gate/spec-support/live-snap-guides.pyar assert-B-python-01
 
@@ -81,6 +79,5 @@ vgate_run C -- \
     --script-expect "done-c" --timeout 240
 
 vgate_assert C serial-absent "wnd: snap-preview"
-vgate_assert C serial-absent "[EXC] parking:"
 
 vgate_assert C snapshot-archive 'snap-C-*.raw' tools/gate/spec-support/live-snap-guides.pyar assert-C-snapshot-01

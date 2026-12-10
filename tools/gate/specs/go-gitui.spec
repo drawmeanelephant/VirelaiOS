@@ -93,8 +93,6 @@ vgate_assert 01 serial-contains 'gitui: close'
 vgate_assert 01 serial-contains 'gitui OK'
 vgate_assert 01 serial-absent 'gitui: error'
 vgate_assert 01 serial-absent 'SESSION.TXT.FRAMES'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 # Window geometry, observed on this seat (not assumed): dui[4] prints the
 # declared rect 32,32,640,400 — the 640x400 classic that gives 80 client
 # columns, same rect as go-charmhello.
@@ -129,8 +127,6 @@ vgate_assert 02 serial-contains 'gitui: subject seed: first'
 vgate_assert 02 serial-contains 'gitui: close'
 vgate_assert 02 serial-contains 'gitui OK'
 vgate_assert 02 serial-absent 'gitui: error'
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 serial-absent 'exited status=139'
 
 vgate_assert 02 snapshot-archive 'gitui-log-screen-after' tools/gate/spec-support/go-gitui.pyar assert-02-snapshot-01
 
@@ -157,7 +153,5 @@ vgate_assert 03 serial-contains 'gitui: diff staged.txt'
 vgate_assert 03 serial-contains 'gitui: close'
 vgate_assert 03 serial-contains 'gitui OK'
 vgate_assert 03 serial-absent 'gitui: error'
-vgate_assert 03 serial-absent '[EXC] parking:'
-vgate_assert 03 serial-absent 'exited status=139'
 
 vgate_assert 03 snapshot-archive 'gitui-diff-screen-after' tools/gate/spec-support/go-gitui.pyar assert-03-snapshot-01

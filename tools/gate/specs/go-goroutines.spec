@@ -38,8 +38,6 @@ vgate_assert 01 serial-contains 'smp: secondary runs='
 # sched_lock probe alongside live-smp-stress. Presence is the invariant;
 # the values are observed data.
 vgate_assert 01 serial-contains 'smp: sched-lock acquires='
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 
 # ADR 0027 D6: the strace signature of slot 73 — the `syscalls` report must
 # name sys_thread with >= 2 create calls (sysmon + GC/steal Ms; the main M

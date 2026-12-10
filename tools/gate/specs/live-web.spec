@@ -228,7 +228,6 @@ vgate_assert 01 serial-contains 'web: settled'
 vgate_assert 01 serial-contains 'web: repaint items='
 vgate_assert 01 serial-contains 'web: ready'
 vgate_assert 01 serial-absent 'web: error'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 snapshot-archive 'snap-01-*.raw' tools/gate/spec-support/live-web.pyar assert-01-snapshot-01
 
 # boot 02: pointer click navigation
@@ -251,7 +250,6 @@ vgate_assert 02 serial-contains 'web: ev kind=3'
 vgate_assert 02 serial-contains 'web: nav /host/NEXT.HTML'
 vgate_assert 02 serial-contains 'web: navigated'
 vgate_assert 02 serial-contains 'web: nav-ready'
-vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 snapshot-archive 'snap-02-*.raw' tools/gate/spec-support/live-web.pyar assert-02-snapshot-01
 
 # boot 03: HTTP fetch over the host TCP responder
@@ -275,7 +273,6 @@ vgate_assert 03 serial-contains 'web: budget startup-ms='
 vgate_assert 03 serial-absent 'web: budget over'
 vgate_assert 03 serial-absent 'web: error'
 vgate_assert 03 serial-absent 'web: poll err='
-vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 output-contains "NET-TCP: answered the guest's HTTP request with 200 OK"
 vgate_assert 03 snapshot-archive 'snap-03-*.raw' tools/gate/spec-support/live-web.pyar assert-03-snapshot-01
 
@@ -295,7 +292,6 @@ vgate_assert 04 serial-contains 'web: error file'
 vgate_assert 04 serial-contains 'web: settled'
 vgate_assert 04 serial-contains 'web: repaint items='
 vgate_assert 04 serial-contains 'web: ready'
-vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 snapshot-archive 'snap-04-*.raw' tools/gate/spec-support/live-web.pyar assert-04-snapshot-01
 
 # boot 05: https is TLS, never a cleartext GET
@@ -317,7 +313,6 @@ vgate_assert 05 serial-contains 'web: error tls'
 vgate_assert 05 serial-contains 'web: ready'
 vgate_assert 05 serial-absent 'web: fetch '
 vgate_assert 05 serial-absent 'FETCHS.BIN'
-vgate_assert 05 serial-absent '[EXC] parking:'
 vgate_assert 05 python-archive tools/gate/spec-support/live-web.pyar assert-05-python-01
 
 # boot 06: a hostname is refused (no resolver), not attempted
@@ -334,7 +329,6 @@ vgate_assert 06 serial-absent 'web: budget over'
 vgate_assert 06 serial-contains 'web: error dns'
 vgate_assert 06 serial-contains 'web: ready'
 vgate_assert 06 serial-absent 'web: fetch '
-vgate_assert 06 serial-absent '[EXC] parking:'
 
 # boot 07: a malformed URL is a defined error, not a hang
 vgate_run 07 -- \
@@ -350,7 +344,6 @@ vgate_assert 07 serial-absent 'web: budget over'
 vgate_assert 07 serial-contains 'web: error url'
 vgate_assert 07 serial-contains 'web: ready'
 vgate_assert 07 serial-absent 'web: fetch '
-vgate_assert 07 serial-absent '[EXC] parking:'
 
 # boot 08: a load in flight can be stopped (cancel)
 vgate_run 08 -- \
@@ -366,7 +359,6 @@ vgate_run 08 -- \
     --script-expect "web: ready" --timeout 180
 
 vgate_assert 08 serial-absent 'web: budget over'
-vgate_assert 08 serial-absent '[EXC] parking:'
 vgate_assert 08 serial-contains 'web: fetch 10.0.0.2/'
 vgate_assert 08 python-archive tools/gate/spec-support/live-web.pyar assert-08-python-01
 
@@ -385,7 +377,6 @@ vgate_assert 09 serial-absent 'web: budget over'
 vgate_assert 09 serial-contains 'web: stores '
 vgate_assert 09 serial-contains 'web: cache store '
 vgate_assert 09 serial-contains 'web: download '
-vgate_assert 09 serial-absent '[EXC] parking:'
 vgate_assert 09 python-archive tools/gate/spec-support/live-web.pyar assert-09-python-01
 
 # boot 10: the store survives a restart, and serves an offline copy
@@ -405,7 +396,6 @@ vgate_assert 10 serial-absent 'web: budget over'
 vgate_assert 10 serial-contains 'web: offline http://10.0.0.2/'
 vgate_assert 10 serial-contains 'web: settled'
 vgate_assert 10 serial-absent 'web: error tcp'
-vgate_assert 10 serial-absent '[EXC] parking:'
 vgate_assert 10 python-archive tools/gate/spec-support/live-web.pyar assert-10-python-01
 vgate_assert 10 snapshot-archive 'snap-10-*.raw' tools/gate/spec-support/live-web.pyar assert-03-snapshot-01
 
@@ -431,7 +421,6 @@ vgate_assert 11 serial-absent 'web: fetch'
 vgate_assert 11 serial-absent 'web: error'
 vgate_assert 11 serial-absent 'web: download'
 vgate_assert 11 serial-absent 'web: budget over'
-vgate_assert 11 serial-absent '[EXC] parking:'
 vgate_assert 11 snapshot-archive 'snap-11-*.raw' tools/gate/spec-support/live-web.pyar assert-11-snapshot-01
 
 # boot 12: GOFETCH.ELF https in-process (issue )
@@ -459,7 +448,6 @@ vgate_assert 12 serial-absent 'gofetch: error'
 vgate_assert 12 serial-absent 'web: fetch '
 vgate_assert 12 serial-absent 'GET / HTTP'
 vgate_assert 12 serial-absent 'fatal error: runtime: cannot allocate memory'
-vgate_assert 12 serial-absent '[EXC] parking:'
 vgate_assert 12 python-archive tools/gate/spec-support/live-web.pyar assert-12-python-01
 
 # boot 13: console-ink re-measure in the web boot
@@ -541,7 +529,6 @@ vgate_assert 13 serial-contains 'console-burst-47-pumps=0123456789'
 vgate_assert 13 serial-contains 'web-ink-3s'
 vgate_assert 13 serial-contains 'web-ink-20s'
 vgate_assert 13 serial-contains 'web-ink-done'
-vgate_assert 13 serial-absent '[EXC] parking:'
 vgate_assert 13 snapshot-archive 'ink-0.raw' tools/gate/spec-support/live-web.pyar assert-13-snapshot-01
 vgate_assert 13 snapshot-archive 'ink-1.raw' tools/gate/spec-support/live-web.pyar assert-13-snapshot-02
 vgate_assert 13 python-archive tools/gate/spec-support/live-web.pyar assert-13-python-01
@@ -567,7 +554,6 @@ vgate_assert 14 serial-contains 'web: paint items='
 vgate_assert 14 serial-contains 'web: settled'
 vgate_assert 14 serial-contains 'web: ready'
 vgate_assert 14 serial-absent 'web: error'
-vgate_assert 14 serial-absent '[EXC] parking:'
 vgate_assert 14 snapshot-archive 'snap-14-*.raw' tools/gate/spec-support/live-web.pyar assert-14-snapshot-01
 
 # 15: type Wikipedia, click its internal link, back/forward/back, then GET.
@@ -596,7 +582,6 @@ vgate_assert 15 serial-contains 'web: nav https://en.wikipedia.org:24560/w/index
 vgate_assert 15 serial-contains 'web: nav-ready n=6'
 vgate_assert 15 serial-absent 'web: error'
 vgate_assert 15 serial-absent 'web: budget over'
-vgate_assert 15 serial-absent '[EXC] parking:'
 vgate_assert 15 python-archive tools/gate/spec-support/live-web.pyar assert-15-python-01
 vgate_assert 15 snapshot-archive 'snap-15-*.raw' tools/gate/spec-support/live-web.pyar assert-15-snapshot-01
 
@@ -618,7 +603,6 @@ vgate_assert 16 serial-contains 'web: nav https://github.com:24560/m93-next'
 vgate_assert 16 serial-contains 'web: nav-ready n=2'
 vgate_assert 16 serial-absent 'web: error'
 vgate_assert 16 serial-absent 'web: budget over'
-vgate_assert 16 serial-absent '[EXC] parking:'
 vgate_assert 16 python-archive tools/gate/spec-support/live-web.pyar assert-16-python-01
 vgate_assert 16 snapshot-archive 'snap-16-*.raw' tools/gate/spec-support/live-web.pyar assert-16-snapshot-01
 
@@ -640,7 +624,6 @@ vgate_assert 17 serial-contains 'web: nav https://developer.mozilla.org:24560/m9
 vgate_assert 17 serial-contains 'web: nav-ready n=2'
 vgate_assert 17 serial-absent 'web: error'
 vgate_assert 17 serial-absent 'web: budget over'
-vgate_assert 17 serial-absent '[EXC] parking:'
 vgate_assert 17 python-archive tools/gate/spec-support/live-web.pyar assert-17-python-01
 vgate_assert 17 snapshot-archive 'snap-17-*.raw' tools/gate/spec-support/live-web.pyar assert-17-snapshot-01
 
@@ -663,7 +646,6 @@ vgate_assert 18 serial-contains 'web: ready'
 vgate_assert 18 serial-absent 'web: fetch '
 vgate_assert 18 serial-absent 'web: tls '
 vgate_assert 18 serial-absent 'web: budget over'
-vgate_assert 18 serial-absent '[EXC] parking:'
 vgate_assert 18 python-archive tools/gate/spec-support/live-web.pyar assert-18-python-01
 
 vgate_run 19 -- \
@@ -681,7 +663,6 @@ vgate_assert 19 serial-contains 'web: error tls-expired'
 vgate_assert 19 serial-absent 'web: fetch '
 vgate_assert 19 serial-absent 'web: tls '
 vgate_assert 19 serial-absent 'web: budget over'
-vgate_assert 19 serial-absent '[EXC] parking:'
 
 # 20: the real production build must reject the very CA that gate builds trust.
 vgate_run 20 -- \
@@ -700,7 +681,6 @@ vgate_assert 20 serial-contains 'web: error tls-unknown-root'
 vgate_assert 20 serial-absent 'web: fetch '
 vgate_assert 20 serial-absent 'web: tls '
 vgate_assert 20 serial-absent 'web: budget over'
-vgate_assert 20 serial-absent '[EXC] parking:'
 
 # 21: cold largest retained-work reference and actual kernel ownership receipt.
 vgate_run 21 -- \
@@ -715,7 +695,6 @@ vgate_assert 21 serial-contains 'web: ready'
 vgate_assert 21 serial-contains 'runtime-receipt: pid='
 vgate_assert 21 serial-absent 'web: budget over'
 vgate_assert 21 serial-absent 'web: error'
-vgate_assert 21 serial-absent '[EXC] parking:'
 vgate_assert 21 python-archive tools/gate/spec-support/live-web.pyar assert-21-python-01
 
 # boot 22: reference 'borders' -- in-guest render vs approved golden
@@ -737,7 +716,6 @@ vgate_assert 22 serial-contains 'web: repaint items='
 vgate_assert 22 serial-contains 'web: ready'
 vgate_assert 22 serial-absent 'web: error'
 vgate_assert 22 serial-absent 'web: budget over'
-vgate_assert 22 serial-absent '[EXC] parking:'
 vgate_assert 22 snapshot-archive 'snap-22-*.raw' tools/gate/spec-support/live-web.pyar assert-22-snapshot-01
 
 # boot 23: reference 'box-model' -- in-guest render vs approved golden
@@ -759,7 +737,6 @@ vgate_assert 23 serial-contains 'web: repaint items='
 vgate_assert 23 serial-contains 'web: ready'
 vgate_assert 23 serial-absent 'web: error'
 vgate_assert 23 serial-absent 'web: budget over'
-vgate_assert 23 serial-absent '[EXC] parking:'
 vgate_assert 23 snapshot-archive 'snap-23-*.raw' tools/gate/spec-support/live-web.pyar assert-23-snapshot-01
 
 # boot 24: reference 'boxes-block' -- in-guest render vs approved golden
@@ -781,7 +758,6 @@ vgate_assert 24 serial-contains 'web: repaint items='
 vgate_assert 24 serial-contains 'web: ready'
 vgate_assert 24 serial-absent 'web: error'
 vgate_assert 24 serial-absent 'web: budget over'
-vgate_assert 24 serial-absent '[EXC] parking:'
 vgate_assert 24 snapshot-archive 'snap-24-*.raw' tools/gate/spec-support/live-web.pyar assert-24-snapshot-01
 
 # boot 25: reference 'boxes-collapse' -- in-guest render vs approved golden
@@ -803,7 +779,6 @@ vgate_assert 25 serial-contains 'web: repaint items='
 vgate_assert 25 serial-contains 'web: ready'
 vgate_assert 25 serial-absent 'web: error'
 vgate_assert 25 serial-absent 'web: budget over'
-vgate_assert 25 serial-absent '[EXC] parking:'
 vgate_assert 25 snapshot-archive 'snap-25-*.raw' tools/gate/spec-support/live-web.pyar assert-25-snapshot-01
 
 # boot 26: reference 'boxes-flex' -- in-guest render vs approved golden
@@ -825,7 +800,6 @@ vgate_assert 26 serial-contains 'web: repaint items='
 vgate_assert 26 serial-contains 'web: ready'
 vgate_assert 26 serial-absent 'web: error'
 vgate_assert 26 serial-absent 'web: budget over'
-vgate_assert 26 serial-absent '[EXC] parking:'
 vgate_assert 26 snapshot-archive 'snap-26-*.raw' tools/gate/spec-support/live-web.pyar assert-26-snapshot-01
 
 # boot 27: reference 'colors' -- in-guest render vs approved golden
@@ -847,7 +821,6 @@ vgate_assert 27 serial-contains 'web: repaint items='
 vgate_assert 27 serial-contains 'web: ready'
 vgate_assert 27 serial-absent 'web: error'
 vgate_assert 27 serial-absent 'web: budget over'
-vgate_assert 27 serial-absent '[EXC] parking:'
 vgate_assert 27 snapshot-archive 'snap-27-*.raw' tools/gate/spec-support/live-web.pyar assert-27-snapshot-01
 
 # boot 28: reference 'degradation' -- in-guest render vs approved golden
@@ -869,7 +842,6 @@ vgate_assert 28 serial-contains 'web: repaint items='
 vgate_assert 28 serial-contains 'web: ready'
 vgate_assert 28 serial-absent 'web: error'
 vgate_assert 28 serial-absent 'web: budget over'
-vgate_assert 28 serial-absent '[EXC] parking:'
 vgate_assert 28 snapshot-archive 'snap-28-*.raw' tools/gate/spec-support/live-web.pyar assert-28-snapshot-01
 
 # boot 29: reference 'display-tables' -- in-guest render vs approved golden
@@ -891,7 +863,6 @@ vgate_assert 29 serial-contains 'web: repaint items='
 vgate_assert 29 serial-contains 'web: ready'
 vgate_assert 29 serial-absent 'web: error'
 vgate_assert 29 serial-absent 'web: budget over'
-vgate_assert 29 serial-absent '[EXC] parking:'
 vgate_assert 29 snapshot-archive 'snap-29-*.raw' tools/gate/spec-support/live-web.pyar assert-29-snapshot-01
 
 # boot 30: reference 'flex' -- in-guest render vs approved golden
@@ -913,7 +884,6 @@ vgate_assert 30 serial-contains 'web: repaint items='
 vgate_assert 30 serial-contains 'web: ready'
 vgate_assert 30 serial-absent 'web: error'
 vgate_assert 30 serial-absent 'web: budget over'
-vgate_assert 30 serial-absent '[EXC] parking:'
 vgate_assert 30 snapshot-archive 'snap-30-*.raw' tools/gate/spec-support/live-web.pyar assert-30-snapshot-01
 
 # boot 31: reference 'fonts' -- in-guest render vs approved golden
@@ -935,7 +905,6 @@ vgate_assert 31 serial-contains 'web: repaint items='
 vgate_assert 31 serial-contains 'web: ready'
 vgate_assert 31 serial-absent 'web: error'
 vgate_assert 31 serial-absent 'web: budget over'
-vgate_assert 31 serial-absent '[EXC] parking:'
 vgate_assert 31 snapshot-archive 'snap-31-*.raw' tools/gate/spec-support/live-web.pyar assert-31-snapshot-01
 
 # boot 32: reference 'forms' -- in-guest render vs pinned guest hash
@@ -959,7 +928,6 @@ vgate_assert 32 serial-contains 'web: repaint items='
 vgate_assert 32 serial-contains 'web: ready'
 vgate_assert 32 serial-absent 'web: error'
 vgate_assert 32 serial-absent 'web: budget over'
-vgate_assert 32 serial-absent '[EXC] parking:'
 vgate_assert 32 snapshot-archive 'snap-32-*.raw' tools/gate/spec-support/live-web.pyar assert-32-snapshot-01
 
 # boot 33: reference 'github' -- in-guest render vs approved golden
@@ -981,7 +949,6 @@ vgate_assert 33 serial-contains 'web: repaint items='
 vgate_assert 33 serial-contains 'web: ready'
 vgate_assert 33 serial-absent 'web: error'
 vgate_assert 33 serial-absent 'web: budget over'
-vgate_assert 33 serial-absent '[EXC] parking:'
 vgate_assert 33 snapshot-archive 'snap-33-*.raw' tools/gate/spec-support/live-web.pyar assert-33-snapshot-01
 
 # boot 34: reference 'mdn' -- in-guest render vs approved golden
@@ -1003,7 +970,6 @@ vgate_assert 34 serial-contains 'web: repaint items='
 vgate_assert 34 serial-contains 'web: ready'
 vgate_assert 34 serial-absent 'web: error'
 vgate_assert 34 serial-absent 'web: budget over'
-vgate_assert 34 serial-absent '[EXC] parking:'
 vgate_assert 34 snapshot-archive 'snap-34-*.raw' tools/gate/spec-support/live-web.pyar assert-34-snapshot-01
 
 # boot 35: reference 'selectors' -- in-guest render vs approved golden
@@ -1025,7 +991,6 @@ vgate_assert 35 serial-contains 'web: repaint items='
 vgate_assert 35 serial-contains 'web: ready'
 vgate_assert 35 serial-absent 'web: error'
 vgate_assert 35 serial-absent 'web: budget over'
-vgate_assert 35 serial-absent '[EXC] parking:'
 vgate_assert 35 snapshot-archive 'snap-35-*.raw' tools/gate/spec-support/live-web.pyar assert-35-snapshot-01
 
 # boot 36: reference 'wikipedia' -- in-guest render vs approved golden
@@ -1047,7 +1012,6 @@ vgate_assert 36 serial-contains 'web: repaint items='
 vgate_assert 36 serial-contains 'web: ready'
 vgate_assert 36 serial-absent 'web: error'
 vgate_assert 36 serial-absent 'web: budget over'
-vgate_assert 36 serial-absent '[EXC] parking:'
 vgate_assert 36 snapshot-archive 'snap-36-*.raw' tools/gate/spec-support/live-web.pyar assert-36-snapshot-01
 
 # boot 37: reference 'fonts-family' -- serif role end to end
@@ -1072,7 +1036,6 @@ vgate_assert 37 serial-contains 'web: repaint items='
 vgate_assert 37 serial-contains 'web: ready'
 vgate_assert 37 serial-absent 'web: error'
 vgate_assert 37 serial-absent 'web: budget over'
-vgate_assert 37 serial-absent '[EXC] parking:'
 vgate_assert 37 snapshot-archive 'snap-37-*.raw' tools/gate/spec-support/live-web.pyar assert-37-snapshot-01
 
 # boot 38: reference 'fonts-size' -- relative sizes + weights
@@ -1092,7 +1055,6 @@ vgate_assert 38 serial-contains 'web: repaint items='
 vgate_assert 38 serial-contains 'web: ready'
 vgate_assert 38 serial-absent 'web: error'
 vgate_assert 38 serial-absent 'web: budget over'
-vgate_assert 38 serial-absent '[EXC] parking:'
 vgate_assert 38 snapshot-archive 'snap-38-*.raw' tools/gate/spec-support/live-web.pyar assert-38-snapshot-01
 
 # boot 39: the address bar + navigation leg
@@ -1125,7 +1087,6 @@ vgate_assert 39 serial-contains 'web: history pick /host/PAGE.HTML'
 vgate_assert 39 serial-contains 'web: nav-ready n=4'
 vgate_assert 39 serial-contains 'web: history n=3'
 vgate_assert 39 serial-absent 'web: error'
-vgate_assert 39 serial-absent '[EXC] parking:'
 vgate_assert 39 python-archive tools/gate/spec-support/live-web.pyar assert-39-python-01
 vgate_assert 39 snapshot-archive 'snap-39-0.raw' tools/gate/spec-support/live-web.pyar assert-01-snapshot-01
 vgate_assert 39 snapshot-archive 'snap-39-1.raw' tools/gate/spec-support/live-web.pyar assert-02-snapshot-01
@@ -1210,7 +1171,6 @@ vgate_assert v6 serial-contains 'web6: connected'
 vgate_assert v6 serial-contains 'web6: HTTP 200 over v6'
 vgate_assert v6 serial-contains 'web6: done'
 vgate_assert v6 serial-absent 'web6: FAIL'
-vgate_assert v6 serial-absent '[EXC] parking:'
 vgate_assert v6 output-contains 'NET-TCP6: answered'
 
 # boots 40-41: the bookmark leg
@@ -1242,7 +1202,6 @@ vgate_assert 40 serial-contains 'web: bookmarks n=1'
 vgate_assert 40 serial-contains 'web: bookmarks 0 /host/NEXT.HTML'
 vgate_assert 40 serial-absent 'web: bookmark error'
 vgate_assert 40 serial-absent 'web: error'
-vgate_assert 40 serial-absent '[EXC] parking:'
 vgate_assert 40 share-contains 'FLINT/ws/bookmarks/ATOMS.jsonl' '/host/NEXT.HTML'
 vgate_assert 40 share-contains 'FLINT/ws/bookmarks/WORKSPACE.json' '"name":"bookmarks"'
 vgate_assert 40 python-archive tools/gate/spec-support/live-web.pyar assert-40-python-01
@@ -1266,7 +1225,6 @@ vgate_assert 41 serial-contains 'web: nav /host/NEXT.HTML'
 vgate_assert 41 serial-contains 'web: nav-ready n=1'
 vgate_assert 41 serial-absent 'web: bookmark error'
 vgate_assert 41 serial-absent 'web: error'
-vgate_assert 41 serial-absent '[EXC] parking:'
 vgate_assert 41 python-archive tools/gate/spec-support/live-web.pyar assert-41-python-01
 
 # boot 42: the find-in-page leg
@@ -1290,7 +1248,6 @@ vgate_assert 42 serial-contains 'web: find hit=1/2'
 vgate_assert 42 serial-contains 'web: find hit=2/2'
 vgate_assert 42 serial-contains 'web: find close'
 vgate_assert 42 serial-absent 'web: error'
-vgate_assert 42 serial-absent '[EXC] parking:'
 vgate_assert 42 python-archive tools/gate/spec-support/live-web.pyar assert-42-python-01
 vgate_assert 42 snapshot-archive 'snap-42-*.raw' tools/gate/spec-support/live-web.pyar assert-42-snapshot-01
 
@@ -1324,7 +1281,6 @@ vgate_assert 43 serial-contains 'web: zoom 100'
 vgate_assert 43 serial-contains 'web: zoom 175'
 vgate_assert 43 serial-count 'web: layout blocks=' 10
 vgate_assert 43 serial-absent 'web: error'
-vgate_assert 43 serial-absent '[EXC] parking:'
 vgate_assert 43 share-contains 'SETTINGS.TXT' 'font_size=large'
 vgate_assert 43 python-archive tools/gate/spec-support/live-web.pyar assert-43-python-01
 vgate_assert 43 python-archive tools/gate/spec-support/live-web.pyar assert-43-python-02
@@ -1366,7 +1322,6 @@ vgate_assert 44 serial-contains 'gview: loaded WEB-DL-DLPIC.QOI 4x4'
 vgate_assert 44 serial-contains 'gview: ready'
 vgate_assert 44 serial-absent 'web: error'
 vgate_assert 44 serial-absent 'web: download failed'
-vgate_assert 44 serial-absent '[EXC] parking:'
 vgate_assert 44 python-archive tools/gate/spec-support/live-web.pyar assert-44-python-01
 
 # boot 45: save-as through appkit.FilePicker
@@ -1384,7 +1339,6 @@ vgate_assert 45 serial-contains 'web: download /host/WEBSAVE.HTML '
 vgate_assert 45 serial-contains 'web: save /host/WEBSAVE.HTML'
 vgate_assert 45 serial-absent 'web: save cancel'
 vgate_assert 45 serial-absent 'web: error'
-vgate_assert 45 serial-absent '[EXC] parking:'
 vgate_assert 45 python-archive tools/gate/spec-support/live-web.pyar assert-45-python-01
 
 # boots 46-48: the acceptance journey, K=3
@@ -1457,7 +1411,6 @@ vgate_assert 46 serial-absent 'web: error'
 vgate_assert 46 serial-absent 'web: offline '
 vgate_assert 46 serial-absent 'web: download failed'
 vgate_assert 46 serial-absent 'web: bookmark error'
-vgate_assert 46 serial-absent '[EXC] parking:'
 vgate_assert 46 share-contains 'WEB-DOWNLOADS.TXT' 'WEB-DL-DLPIC.QOI'
 vgate_assert 46 share-contains 'FLINT/ws/bookmarks/ATOMS.jsonl' '/host/NEXT.HTML'
 vgate_assert 46 python-archive tools/gate/spec-support/live-web.pyar assert-46-python-01
@@ -1518,7 +1471,6 @@ vgate_assert 47 serial-absent 'web: error'
 vgate_assert 47 serial-absent 'web: offline '
 vgate_assert 47 serial-absent 'web: download failed'
 vgate_assert 47 serial-absent 'web: bookmark error'
-vgate_assert 47 serial-absent '[EXC] parking:'
 vgate_assert 47 share-contains 'WEB-DOWNLOADS.TXT' 'WEB-DL-DLPIC.QOI'
 vgate_assert 47 share-contains 'FLINT/ws/bookmarks/ATOMS.jsonl' '/host/NEXT.HTML'
 vgate_assert 47 python-archive tools/gate/spec-support/live-web.pyar assert-47-python-01
@@ -1579,7 +1531,6 @@ vgate_assert 48 serial-absent 'web: error'
 vgate_assert 48 serial-absent 'web: offline '
 vgate_assert 48 serial-absent 'web: download failed'
 vgate_assert 48 serial-absent 'web: bookmark error'
-vgate_assert 48 serial-absent '[EXC] parking:'
 vgate_assert 48 share-contains 'WEB-DOWNLOADS.TXT' 'WEB-DL-DLPIC.QOI'
 vgate_assert 48 share-contains 'FLINT/ws/bookmarks/ATOMS.jsonl' '/host/NEXT.HTML'
 vgate_assert 48 python-archive tools/gate/spec-support/live-web.pyar assert-48-python-01
@@ -1607,7 +1558,6 @@ vgate_assert 49 serial-contains 'web: hints row ctrl+shift+p summon the command 
 vgate_assert 49 serial-absent 'web: hints row ctrl+shift+c '
 vgate_assert 49 serial-contains 'web: hints close'
 vgate_assert 49 serial-contains 'web: quit'
-vgate_assert 49 serial-absent '[EXC] parking:'
 
 # boots 50-53: HTTP/1.1 wire honesty
 # Boot 53's keep-alive pair needs a REQUEST-DRIVEN responder instead: :packet streams its blob
@@ -1632,7 +1582,6 @@ vgate_assert 50 serial-contains 'web: settled'
 vgate_assert 50 serial-contains 'web: repaint items='
 vgate_assert 50 serial-contains 'web: ready'
 vgate_assert 50 serial-absent 'web: error'
-vgate_assert 50 serial-absent '[EXC] parking:'
 vgate_assert 50 snapshot-archive 'snap-50-*.raw' tools/gate/spec-support/live-web.pyar assert-03-snapshot-01
 
 # boot 51: a gzip page inflates and renders
@@ -1652,7 +1601,6 @@ vgate_assert 51 serial-contains 'web: settled'
 vgate_assert 51 serial-contains 'web: repaint items='
 vgate_assert 51 serial-contains 'web: ready'
 vgate_assert 51 serial-absent 'web: error'
-vgate_assert 51 serial-absent '[EXC] parking:'
 vgate_assert 51 snapshot-archive 'snap-51-*.raw' tools/gate/spec-support/live-web.pyar assert-03-snapshot-01
 
 # boot 52: a corrupt gzip body refuses by name
@@ -1668,7 +1616,6 @@ vgate_assert 52 serial-contains 'web: url http://10.0.0.2/'
 vgate_assert 52 serial-contains 'web: fetch 10.0.0.2/'
 vgate_assert 52 serial-contains 'web: error gzip-crc'
 vgate_assert 52 serial-contains 'web: ready'
-vgate_assert 52 serial-absent '[EXC] parking:'
 
 # boot 53: keep-alive — page + linked CSS, exactly one connection
 vgate_run 53 -- \
@@ -1686,7 +1633,6 @@ vgate_assert 53 serial-contains 'web: fetch 10.0.0.2/ka-b.css'
 vgate_assert 53 serial-contains 'web: settled'
 vgate_assert 53 serial-contains 'web: ready'
 vgate_assert 53 serial-absent 'web: error'
-vgate_assert 53 serial-absent '[EXC] parking:'
 vgate_assert 53 python-archive tools/gate/spec-support/live-web.pyar assert-53-python-01
 vgate_assert 53 snapshot-archive 'snap-53-*.raw' tools/gate/spec-support/live-web.pyar assert-53-snapshot-01
 
@@ -1911,7 +1857,6 @@ vgate_assert 54 serial-absent 'web: diagnostic '
 vgate_assert 54 serial-absent 'httpd: tls alert'
 vgate_assert 54 serial-absent 'httpd: tls error'
 vgate_assert 54 serial-absent 'httpd: error'
-vgate_assert 54 serial-absent '[EXC] parking:'
 vgate_assert 54 output-contains 'NET-TCP-CONNECT: the guest refused the connection (RST)'
 vgate_assert 54 python-archive tools/gate/spec-support/live-web.pyar assert-54-python-01
 vgate_assert 54 python-archive tools/gate/spec-support/live-web.pyar assert-54-python-02
@@ -1956,7 +1901,6 @@ vgate_assert 55 serial-absent 'web: diagnostic '
 vgate_assert 55 serial-absent 'httpd: tls alert'
 vgate_assert 55 serial-absent 'httpd: tls error'
 vgate_assert 55 serial-absent 'httpd: error'
-vgate_assert 55 serial-absent '[EXC] parking:'
 vgate_assert 55 output-contains 'NET-TCP-CONNECT: the guest refused the connection (RST)'
 vgate_assert 55 python-archive tools/gate/spec-support/live-web.pyar assert-55-python-01
 vgate_assert 55 python-archive tools/gate/spec-support/live-web.pyar assert-55-python-02
@@ -2001,7 +1945,6 @@ vgate_assert 56 serial-absent 'web: diagnostic '
 vgate_assert 56 serial-absent 'httpd: tls alert'
 vgate_assert 56 serial-absent 'httpd: tls error'
 vgate_assert 56 serial-absent 'httpd: error'
-vgate_assert 56 serial-absent '[EXC] parking:'
 vgate_assert 56 output-contains 'NET-TCP-CONNECT: the guest refused the connection (RST)'
 vgate_assert 56 python-archive tools/gate/spec-support/live-web.pyar assert-56-python-01
 vgate_assert 56 python-archive tools/gate/spec-support/live-web.pyar assert-56-python-02
@@ -2029,7 +1972,6 @@ vgate_assert 57 serial-absent 'web: saveas pdf refused'
 vgate_assert 57 serial-absent 'web: save cancel'
 vgate_assert 57 serial-absent 'web: download failed'
 vgate_assert 57 serial-absent 'web: error'
-vgate_assert 57 serial-absent '[EXC] parking:'
 vgate_assert 57 python-archive tools/gate/spec-support/live-web.pyar assert-57-python-01
 vgate_assert 57 snapshot-archive 'snap-57-0.raw' tools/gate/spec-support/live-web.pyar assert-57-snapshot-01
 vgate_assert 57 python-archive tools/gate/spec-support/live-web.pyar assert-57-python-02
@@ -2065,8 +2007,6 @@ vgate_assert 58 serial-absent 'verdict=audit:'
 vgate_assert 58 serial-absent 'web: save cancel'
 vgate_assert 58 serial-absent 'web: download failed'
 vgate_assert 58 serial-absent 'web: error'
-vgate_assert 58 serial-absent '[EXC] parking:'
-vgate_assert 58 serial-absent 'exited status=139'
 
 vgate_assert 58 python-archive tools/gate/spec-support/live-web.pyar assert-58-python-01
 
@@ -2099,8 +2039,6 @@ vgate_assert 61 serial-contains 'web: menu open'
 vgate_assert 61 serial-contains 'web: menu Chord hints'
 vgate_assert 61 serial-contains 'web: hints n=40'
 vgate_assert 61 serial-contains 'rx-web-menu-ok'
-vgate_assert 61 serial-absent '[EXC] parking:'
-vgate_assert 61 serial-absent 'exited status=139'
 
 vgate_file script-domrpc.txt <<'EOFS'
 vf mv QJSHELD.BIN QJS.BIN
@@ -2135,7 +2073,6 @@ vgate_assert 62 serial-contains 'web: script done'
 vgate_assert 62 serial-absent 'web: script worker gone'
 vgate_assert 62 serial-absent 'web: script stage-fail'
 vgate_assert 62 serial-absent 'web: error'
-vgate_assert 62 serial-absent '[EXC] parking:'
 vgate_assert 62 share-contains 'WEBRPC.OUT~' '"out":"3'
 vgate_assert 62 share-contains 'WEBRPC.OUT~' '"out":"20'
 
@@ -2151,7 +2088,6 @@ vgate_assert 63 serial-contains 'dom_rpc_op'
 vgate_assert 63 serial-contains 'dom_rpc_version'
 vgate_assert 63 serial-contains 'dom_rpc_parse'
 vgate_assert 63 serial-contains 'qjs: clean'
-vgate_assert 63 serial-absent '[EXC] parking:'
 
 # boot 64: worker-death — no binary, page still paints
 vgate_run 64 -- \
@@ -2164,7 +2100,6 @@ vgate_assert 64 serial-contains 'web: ready'
 vgate_assert 64 serial-contains 'web: script n='
 vgate_assert 64 serial-contains 'web: script worker gone'
 vgate_assert 64 serial-absent 'web: script done'
-vgate_assert 64 serial-absent '[EXC] parking:'
 
 # boots 65-66: negotiated h2 and the h1 fallback
 # 65: WEB dials leaf.example.com over the runner relay to an ALPN-h2 peer.
@@ -2547,7 +2482,6 @@ vgate_assert 65 serial-contains 'h2-page-done'
 vgate_assert 65 serial-absent 'web: error'
 vgate_assert 65 serial-absent 'web: h2-refuse'
 vgate_assert 65 serial-absent 'GET / HTTP'
-vgate_assert 65 serial-absent '[EXC] parking:'
 vgate_assert 65 python-archive tools/gate/spec-support/live-web.pyar assert-65-python-01
 vgate_assert 65 snapshot-archive 'snap-65-*.raw' tools/gate/spec-support/live-web.pyar assert-65-snapshot-01
 
@@ -2579,7 +2513,6 @@ vgate_assert 66 serial-contains 'h2-page-done'
 vgate_assert 66 serial-absent 'proto=h2'
 vgate_assert 66 serial-absent 'web: error'
 vgate_assert 66 serial-absent 'web: h2-refuse'
-vgate_assert 66 serial-absent '[EXC] parking:'
 vgate_assert 66 python-archive tools/gate/spec-support/live-web.pyar assert-66-python-01
 vgate_assert 66 snapshot-archive 'snap-66-*.raw' tools/gate/spec-support/live-web.pyar assert-66-snapshot-01
 # boots 67-70: bounded DOM read ops over the wire
@@ -2623,7 +2556,6 @@ vgate_assert 67 serial-contains 'web: script rc=0 ops=8'
 vgate_assert 67 serial-contains 'web: script done ops=8'
 vgate_assert 67 serial-absent 'web: script worker gone'
 vgate_assert 67 serial-absent 'dom_op_'
-vgate_assert 67 serial-absent '[EXC] parking:'
 
 # boot 68: refusals name their op, on the wire and in JS
 vgate_run 68 -- \
@@ -2642,7 +2574,6 @@ vgate_assert 68 serial-contains 'web: console unknown=dom_op_unknown'
 vgate_assert 68 serial-contains 'web: script rc=0 ops=6'
 vgate_assert 68 serial-contains 'web: script done ops=6'
 vgate_assert 68 serial-absent 'web: script worker gone'
-vgate_assert 68 serial-absent '[EXC] parking:'
 
 # boot 69: the 64-op per-script budget refuses script_budget_ops
 vgate_run 69 -- \
@@ -2657,7 +2588,6 @@ vgate_assert 69 serial-contains 'script_budget_ops'
 vgate_assert 69 serial-contains 'web: script rc=70 error=JSException'
 vgate_assert 69 serial-contains 'web: script done ops=32'
 vgate_assert 69 serial-absent 'web: script worker gone'
-vgate_assert 69 serial-absent '[EXC] parking:'
 
 # boot 70: a pure-JS spin dies at the wall budget
 vgate_run 70 -- \
@@ -2670,7 +2600,6 @@ vgate_assert 70 serial-contains 'web: ready'
 vgate_assert 70 serial-contains 'web: script rc=70 error=script_budget_time'
 vgate_assert 70 serial-contains 'web: script done'
 vgate_assert 70 serial-absent 'web: script worker gone'
-vgate_assert 70 serial-absent '[EXC] parking:'
 # boots 71-73: DOM write ops + reflow, bounded timers
 vgate_file script-domwrite.txt <<'EOFI'
 vf mv QJSHELD.BIN QJS.BIN
@@ -2706,7 +2635,6 @@ vgate_assert 71 serial-contains 'web: script rc=0 ops=3'
 vgate_assert 71 serial-contains 'web: script done ops=3'
 vgate_assert 71 serial-absent 'web: script worker gone'
 vgate_assert 71 serial-absent 'dom_op_'
-vgate_assert 71 serial-absent '[EXC] parking:'
 vgate_assert 71 snapshot-archive 'snap71-*.raw' tools/gate/spec-support/live-web.pyar assert-71-snapshot-01
 
 # boot 72: the 16-mutation budget refuses script_budget_mut
@@ -2723,7 +2651,6 @@ vgate_assert 72 serial-contains 'web: console muts=done'
 vgate_assert 72 serial-contains 'web: script rc=0 ops=18'
 vgate_assert 72 serial-contains 'web: script done ops=18'
 vgate_assert 72 serial-absent 'web: script worker gone'
-vgate_assert 72 serial-absent '[EXC] parking:'
 
 # boot 73: setTimeout fires through the app timer; its write paints
 vgate_run 73 -- \
@@ -2748,7 +2675,6 @@ vgate_assert 73 serial-contains 'web: dom reflow'
 vgate_assert 73 serial-contains 'web: script rc=0 ops=4'
 vgate_assert 73 serial-contains 'web: script done ops=7'
 vgate_assert 73 serial-absent 'web: script worker gone'
-vgate_assert 73 serial-absent '[EXC] parking:'
 vgate_assert 73 snapshot-archive 'snap73-*.raw' tools/gate/spec-support/live-web.pyar assert-73-snapshot-01
 
 # boots 74-81: the scripted corpus, end to end
@@ -2819,7 +2745,6 @@ vgate_assert 74 serial-contains 'web: script rc=0 ops=8'
 vgate_assert 74 serial-contains 'web: script done ops=8'
 vgate_assert 74 serial-absent 'web: script worker gone'
 vgate_assert 74 serial-absent 'dom_op_'
-vgate_assert 74 serial-absent '[EXC] parking:'
 
 # boot 75: compute row — computed content written + read back
 vgate_run 75 -- \
@@ -2838,7 +2763,6 @@ vgate_assert 75 serial-contains 'web: script rc=0 ops=3'
 vgate_assert 75 serial-contains 'web: script done ops=3'
 vgate_assert 75 serial-absent 'web: script worker gone'
 vgate_assert 75 serial-absent 'dom_op_'
-vgate_assert 75 serial-absent '[EXC] parking:'
 
 # boot 76: form row — two field fills + a status write
 vgate_run 76 -- \
@@ -2858,7 +2782,6 @@ vgate_assert 76 serial-contains 'web: script rc=0 ops=7'
 vgate_assert 76 serial-contains 'web: script done ops=7'
 vgate_assert 76 serial-absent 'web: script worker gone'
 vgate_assert 76 serial-absent 'dom_op_'
-vgate_assert 76 serial-absent '[EXC] parking:'
 
 # boot 77: timer row — the parked drain answers, the write paints
 vgate_run 77 -- \
@@ -2879,7 +2802,6 @@ vgate_assert 77 serial-contains 'web: dom reflow'
 vgate_assert 77 serial-contains 'web: script rc=0 ops=3'
 vgate_assert 77 serial-contains 'web: script done ops=6'
 vgate_assert 77 serial-absent 'web: script worker gone'
-vgate_assert 77 serial-absent '[EXC] parking:'
 
 # boot 78: refused row — named refusals reach the page itself
 vgate_run 78 -- \
@@ -2899,7 +2821,6 @@ vgate_assert 78 serial-contains 'web: console page=refused:dom_op_refused,dom_op
 vgate_assert 78 serial-contains 'web: script rc=0 ops=7'
 vgate_assert 78 serial-contains 'web: script done ops=7'
 vgate_assert 78 serial-absent 'web: script worker gone'
-vgate_assert 78 serial-absent '[EXC] parking:'
 
 # boot 79: oversize negative — refused before exec, page paints
 vgate_run 79 -- \
@@ -2915,7 +2836,6 @@ vgate_assert 79 serial-absent 'web: script n='
 vgate_assert 79 serial-absent 'web: script worker'
 vgate_assert 79 serial-absent 'web: script done'
 vgate_assert 79 serial-absent 'dom_op_'
-vgate_assert 79 serial-absent '[EXC] parking:'
 
 # boot 80: mid-op kill — worker dies parked, page stays live
 vgate_run 80 -- \
@@ -2937,7 +2857,6 @@ vgate_assert 80 serial-contains 'web: script worker gone'
 vgate_assert 80 serial-contains 'web: url-focus'
 vgate_assert 80 serial-absent 'web: script rc=0'
 vgate_assert 80 serial-absent 'web: script done'
-vgate_assert 80 serial-absent '[EXC] parking:'
 
 # boot 81: storm row — the 32-op budget refuses script_budget_ops
 vgate_run 81 -- \
@@ -2952,7 +2871,6 @@ vgate_assert 81 serial-contains 'script_budget_ops'
 vgate_assert 81 serial-contains 'web: script rc=70 error=JSException'
 vgate_assert 81 serial-contains 'web: script done ops=32'
 vgate_assert 81 serial-absent 'web: script worker gone'
-vgate_assert 81 serial-absent '[EXC] parking:'
 
 # boots 82-87: bounded input listeners, end to end
 vgate_file script-input.txt <<'EOFS'
@@ -3043,7 +2961,6 @@ vgate_assert 82 serial-count 'web: script input id=q rc=0 ops=3' 1
 vgate_assert 82 serial-count 'web: dom reflow' 1
 vgate_assert 82 serial-absent 'web: script worker gone'
 vgate_assert 82 serial-absent 'dom_op_wire'
-vgate_assert 82 serial-absent '[EXC] parking:'
 vgate_assert 82 python-archive tools/gate/spec-support/live-web.pyar assert-82-python-01
 
 # boot 83: repeated edits ride the same focus across reflows
@@ -3066,7 +2983,6 @@ vgate_assert 83 serial-count 'web: script input id=q rc=0 ops=3' 2
 vgate_assert 83 serial-count 'web: dom reflow' 2
 vgate_assert 83 serial-absent 'web: script worker gone'
 vgate_assert 83 serial-absent 'dom_op_wire'
-vgate_assert 83 serial-absent '[EXC] parking:'
 vgate_assert 83 python-archive tools/gate/spec-support/live-web.pyar assert-83-python-01
 vgate_assert 83 snapshot-archive 'snap83-*.raw' tools/gate/spec-support/live-web.pyar assert-83-snapshot-01
 
@@ -3099,7 +3015,6 @@ vgate_assert 84 serial-contains 'web: dom event.next wait'
 vgate_assert 84 serial-contains 'web: console live=x'
 vgate_assert 84 serial-contains 'web: script input id=q rc=0 ops=2'
 vgate_assert 84 serial-absent 'web: script worker gone'
-vgate_assert 84 serial-absent '[EXC] parking:'
 
 # boot 85: an over-budget dispatch refuses, the next edit runs
 vgate_run 85 -- \
@@ -3123,7 +3038,6 @@ vgate_assert 85 serial-contains 'web: dom node.setText ok'
 vgate_assert 85 serial-contains 'web: dom reflow'
 vgate_assert 85 serial-count 'web: console live=' 1
 vgate_assert 85 serial-absent 'web: script worker gone'
-vgate_assert 85 serial-absent '[EXC] parking:'
 
 # boot 86: parked past 120 s, the page still takes a real edit
 # The idle markers are the parent's bounded receipts from the acknowledged waitParked/event.next
@@ -3151,7 +3065,6 @@ vgate_assert 86 serial-contains 'web: dom reflow'
 vgate_assert 86 serial-absent 'web: script worker gone'
 vgate_assert 86 serial-absent 'dom_op_wire'
 vgate_assert 86 serial-absent 'web: script spool-limit'
-vgate_assert 86 serial-absent '[EXC] parking:'
 vgate_assert 86 snapshot-archive 'snap86-*.raw' tools/gate/spec-support/live-web.pyar assert-86-snapshot-01
 
 # boot 87: navigation reaps page 1 before the spools are reused
@@ -3183,6 +3096,5 @@ vgate_assert 87 serial-count 'web: script input id=q rc=0 ops=3' 2
 vgate_assert 87 serial-absent 'web: console old=b'
 vgate_assert 87 serial-absent 'web: console fresh=a'
 vgate_assert 87 serial-absent 'web: script done'
-vgate_assert 87 serial-absent '[EXC] parking:'
 vgate_assert 87 python-archive tools/gate/spec-support/live-web.pyar assert-87-python-01
 vgate_assert 87 python-archive tools/gate/spec-support/live-web.pyar assert-87-python-02

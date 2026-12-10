@@ -139,7 +139,6 @@ vgate_assert 01 serial-contains 'gonet: body total='
 vgate_assert 01 serial-contains 'gonet: heartbeat survived load'
 vgate_assert 01 serial-contains 'gonet OK'
 vgate_assert 01 output-contains "NET-TCP: answered the guest's HTTP request with 200 OK"
-vgate_assert 01 serial-absent '[EXC] parking:'
 # Phase 2.1: the EL0 clock is live on target (a 0/dead clock fails here).
 vgate_assert 01 serial-contains 'gonet: clock ok'
 vgate_assert 01 serial-absent 'gonet: clock DEAD'
@@ -174,7 +173,6 @@ vgate_assert 03 serial-contains 'gonet OK'
 vgate_assert 03 output-contains "NET-DNS: answered the guest's DNS query for 'myhost.local'"
 vgate_assert 03 output-contains "NET-TCP: answered the guest's HTTP request with 200 OK"
 vgate_assert 03 serial-absent 'govinet: FAIL'
-vgate_assert 03 serial-absent '[EXC] parking:'
 
 vgate_run 04 -- --script '$RUN_DIR/script-viloop.txt' --script-expect 'gonet OK' --timeout 120
 
@@ -199,7 +197,6 @@ vgate_assert 05 serial-contains 'govinet: viclosed refused rc=-1'
 vgate_assert 05 serial-contains 'govinet: heartbeat survived load'
 vgate_assert 05 serial-contains 'gonet OK'
 vgate_assert 05 serial-absent 'govinet: FAIL'
-vgate_assert 05 serial-absent '[EXC] parking:'
 vgate_assert 05 python-archive tools/gate/spec-support/go-net.pyar assert-05-python-01
 
 # Port 8081 goes unanswered by construction; the responder matches ONLY port 8080.
@@ -217,14 +214,12 @@ vgate_assert connect serial-contains 'netconnect: no owner'
 vgate_assert connect serial-contains 'netconnect: reconnected'
 vgate_assert connect serial-contains 'netconnect: GET and close ok'
 vgate_assert connect serial-absent 'netconnect: FAIL'
-vgate_assert connect serial-absent '[EXC] parking:'
 vgate_assert connect output-contains "NET-TCP: answered the guest's HTTP request with 200 OK"
 vgate_assert connect python-archive tools/gate/spec-support/go-net.pyar assert-connect-python-01
 
 vgate_assert connect-legacy serial-contains 'netconnect: no owner'
 vgate_assert connect-legacy serial-contains 'netconnect: GET and close ok'
 vgate_assert connect-legacy serial-absent 'netconnect: FAIL'
-vgate_assert connect-legacy serial-absent '[EXC] parking:'
 vgate_assert connect-legacy output-contains "NET-TCP: answered the guest's HTTP request with 200 OK"
 vgate_assert connect-legacy python-archive tools/gate/spec-support/go-net.pyar assert-connect-legacy-python-01
 
@@ -302,7 +297,6 @@ vgate_assert multi serial-contains 'listener: accepted 6002'
 vgate_assert multi serial-contains 'listener: done 6001'
 vgate_assert multi serial-contains 'listener: done 6002'
 vgate_assert multi serial-absent 'listener: FAIL'
-vgate_assert multi serial-absent '[EXC] parking:'
 vgate_assert multi output-contains 'NET-TCP-CONNECT: sent SYN to 10.0.0.1:6001'
 vgate_assert multi output-contains 'NET-TCP-CONNECT: sent SYN to 10.0.0.1:6002'
 vgate_assert multi output-contains 'NET-TCP-CONNECT: handshake complete'
@@ -435,7 +429,6 @@ vgate_assert dialpair serial-contains 'dialpair: data one'
 vgate_assert dialpair serial-contains 'dialpair: data two'
 vgate_assert dialpair serial-contains 'dialpair: done'
 vgate_assert dialpair serial-absent 'dialpair: FAIL'
-vgate_assert dialpair serial-absent '[EXC] parking:'
 vgate_assert dialpair python-archive tools/gate/spec-support/go-net.pyar assert-dialpair-python-01
 
 # prerequisite: stdlib `net` on GOOS=virelai
@@ -581,7 +574,6 @@ vgate_assert pipe serial-contains 'gonetpipe: refused lookup'
 vgate_assert pipe serial-contains 'gonetpipe: refused interfaces'
 vgate_assert pipe serial-contains 'gonetpipe: refused interface-addrs'
 vgate_assert pipe serial-absent 'gonetpipe: FAIL'
-vgate_assert pipe serial-absent '[EXC] parking:'
 
 # the v6 transport legs
 
@@ -664,7 +656,6 @@ vgate_assert v6 serial-contains 'PING6 2001:db8:64::ff:fe00:2'
 vgate_assert v6 serial-contains '2 packets received, 0% packet loss'
 vgate_assert v6 serial-contains 'v6-transport-ok'
 vgate_assert v6 serial-absent 'net6connect: FAIL'
-vgate_assert v6 serial-absent '[EXC] parking:'
 vgate_assert v6 output-contains 'NET-UDP6: answered'
 vgate_assert v6 output-contains 'NET-TCP6: answered'
 vgate_assert v6 output-contains 'NET-ICMP6: answered'
@@ -830,7 +821,6 @@ vgate_assert loss-rx serial-contains 'gonetloss: wrote request n=8192'
 vgate_assert loss-rx serial-contains 'gonetloss: body intact total='
 vgate_assert loss-rx serial-contains 'gonetloss: done'
 vgate_assert loss-rx serial-absent 'gonetloss: FAIL'
-vgate_assert loss-rx serial-absent '[EXC] parking:'
 vgate_assert loss-rx output-contains 'VIRELAI_NET_DROP armed (rx:5)'
 vgate_assert loss-rx output-contains 'dropped guest-bound segment #5'
 vgate_assert loss-rx output-contains 'retransmitted'
@@ -844,7 +834,6 @@ vgate_assert loss-tx serial-contains 'gonetloss: wrote request n=8192'
 vgate_assert loss-tx serial-contains 'gonetloss: body intact total='
 vgate_assert loss-tx serial-contains 'gonetloss: done'
 vgate_assert loss-tx serial-absent 'gonetloss: FAIL'
-vgate_assert loss-tx serial-absent '[EXC] parking:'
 vgate_assert loss-tx output-contains 'VIRELAI_NET_DROP armed (tx:5)'
 vgate_assert loss-tx output-contains 'dropped guest->host segment #5'
 vgate_assert loss-tx python-archive tools/gate/spec-support/go-net.pyar assert-loss-tx-python-01
@@ -858,6 +847,5 @@ vgate_run stall -- --net '$RUN_DIR/stall.bin' --net-arp-respond 10.0.0.2 \
 vgate_assert stall serial-contains 'gonetloss: wrote request n=8192'
 vgate_assert stall serial-contains 'gonetloss: reset'
 vgate_assert stall serial-absent 'gonetloss: FAIL'
-vgate_assert stall serial-absent '[EXC] parking:'
 vgate_assert stall output-contains 'VIRELAI_NET_DROP armed (rx:1)'
 vgate_assert stall output-contains 'retransmission attempts'

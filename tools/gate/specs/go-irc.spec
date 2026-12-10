@@ -63,7 +63,6 @@ vgate_assert 01 serial-contains 'goirc: rejoin #goirc'
 vgate_assert 01 serial-contains 'goirc: msg #goirc alice REJOIN-MARKER'
 vgate_assert 01 serial-absent 'goirc: error'
 vgate_assert 01 serial-absent 'goirc: refuse plaintext'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 python-archive tools/gate/spec-support/go-irc.pyar assert-01-python-01
 
 # Run 02 -- plaintext without the consent bit refuses before any dial: the named refusal marker,
@@ -80,7 +79,6 @@ vgate_assert 02 serial-contains 'goirc: refuse plaintext'
 vgate_assert 02 serial-contains 'goirc: closed'
 vgate_assert 02 serial-absent 'goirc: registered'
 vgate_assert 02 serial-absent 'goirc: join #goirc'
-vgate_assert 02 serial-absent '[EXC] parking:'
 
 vgate_run 03 -- \
     --screen '$RUN_DIR/screen' \
@@ -92,7 +90,6 @@ vgate_run 03 -- \
 vgate_assert 03 serial-contains 'goirc: registered nick=gate__'
 vgate_assert 03 serial-contains 'nick in use'
 vgate_assert 03 serial-absent 'goirc: error'
-vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 python-archive tools/gate/spec-support/go-irc.pyar assert-03-python-01
 
 # run 04: mention -> toast -> click-through
@@ -150,7 +147,6 @@ vgate_assert 04 serial-contains 'gotabwm: notify dismiss id='
 vgate_assert 04 serial-contains 'gotabwm: tab focus id='
 vgate_assert 04 serial-contains 'goirc: focus #other'
 vgate_assert 04 serial-absent 'goirc: error'
-vgate_assert 04 serial-absent '[EXC] parking:'
 # Toast ordering: paint -> click/dismiss -> blur -> tab refocus -> mention landing.
 vgate_assert 04 python-archive tools/gate/spec-support/go-irc.pyar assert-04-python-01
 
@@ -183,7 +179,6 @@ vgate_assert 05 serial-contains 'goirc: refuse plaintext'
 vgate_assert 05 serial-absent 'goirc: consent yes'
 vgate_assert 05 serial-absent 'goirc: dial'
 vgate_assert 05 serial-absent 'goirc: registered'
-vgate_assert 05 serial-absent '[EXC] parking:'
 
 # run 06: consent yes is stored + dials
 vgate_file script-06.txt <<'EOF'
@@ -219,7 +214,6 @@ vgate_assert 06 serial-contains 'goirc: dial 10.0.0.2 6670 plain'
 vgate_assert 06 serial-contains 'goirc: registered nick=gate'
 vgate_assert 06 serial-contains 'goirc: join #goirc'
 vgate_assert 06 serial-absent 'goirc: refuse plaintext'
-vgate_assert 06 serial-absent '[EXC] parking:'
 vgate_assert 06 python-archive tools/gate/spec-support/go-irc.pyar assert-06-python-01
 
 # runs 07+08: the K=3 acceptance conversation
@@ -291,7 +285,6 @@ vgate_assert 07 serial-absent 'goirc: consent no'
 vgate_assert 07 serial-absent 'goirc: refuse plaintext'
 vgate_assert 07 serial-absent 'goirc: state refused'
 vgate_assert 07 serial-absent 'goirc: error'
-vgate_assert 07 serial-absent '[EXC] parking:'
 # Order: TLS must dial BEFORE the consent ask, the plain dial only after consent yes; the typed
 # 'ok' precedes the toast (the fixture sends the ping in answer to it); the toast chain runs
 # paint -> dismiss -> refocus -> land; the snapshot arm fires only after input goes quiet.
@@ -338,7 +331,6 @@ vgate_assert 08 serial-contains 'goirc: msg #goirc alice restored-tail'
 vgate_assert 08 serial-absent 'goirc: refuse plaintext'
 vgate_assert 08 serial-absent 'goirc: state refused'
 vgate_assert 08 serial-absent 'goirc: error'
-vgate_assert 08 serial-absent '[EXC] parking:'
 vgate_assert 08 python-archive tools/gate/spec-support/go-irc.pyar assert-08-python-01
 
 # run 09: /hl toast + the /log share tail
@@ -386,7 +378,6 @@ vgate_assert 09 serial-contains 'goirc: msg #goirc alice flood-40 line'
 vgate_assert 09 serial-contains 'goirc: log write /host/GOIRC/10-0-0-2-GOIRC.LOG'
 vgate_assert 09 serial-absent 'goirc: log write-fail'
 vgate_assert 09 serial-absent 'goirc: error'
-vgate_assert 09 serial-absent '[EXC] parking:'
 # Order: the verbs must land before the wire 'hi' (the flood's trigger), the toast before the
 # flood's tail, the publish before the run ends.
 vgate_assert 09 python-archive tools/gate/spec-support/go-irc.pyar assert-09-python-01
@@ -431,7 +422,6 @@ vgate_assert 10 serial-absent 'goirc: refuse sasl-argv'
 vgate_assert 10 serial-absent 'goirc: sasl fail'
 vgate_assert 10 serial-absent 'secret_not_found'
 vgate_assert 10 serial-absent 'goirc: error'
-vgate_assert 10 serial-absent '[EXC] parking:'
 vgate_assert 10 python-archive tools/gate/spec-support/go-irc.pyar assert-10-python-01
 
 vgate_file script-11.txt <<'EOF'
@@ -448,7 +438,6 @@ vgate_assert 11 serial-contains 'procs GOIRC.ELF exited status=2'
 vgate_assert 11 serial-absent 'goirc: dial'
 vgate_assert 11 serial-absent 'goirc: registered'
 vgate_assert 11 serial-absent 'goirc: sasl ok'
-vgate_assert 11 serial-absent '[EXC] parking:'
 
 # runs 12+13: the first-run connect face
 # Face precedes consent; the dial waits for yes; register precedes publish. Saved config is
@@ -495,7 +484,6 @@ vgate_assert 12 serial-contains 'goirc: config saved'
 vgate_assert 12 serial-absent 'goirc: connect cancel'
 vgate_assert 12 serial-absent 'goirc: config write-fail'
 vgate_assert 12 serial-absent 'goirc: error'
-vgate_assert 12 serial-absent '[EXC] parking:'
 # Order: the face precedes the consent ask, the dial waits on consent yes, and the register
 # precedes the publish — a prompt that never ran cannot produce any of these.
 vgate_assert 12 python-archive tools/gate/spec-support/go-irc.pyar assert-12-python-01
@@ -538,7 +526,6 @@ vgate_assert 13 serial-contains 'goirc: registered nick=gate'
 vgate_assert 13 serial-contains 'goirc: config saved'
 vgate_assert 13 serial-absent 'goirc: connect cancel'
 vgate_assert 13 serial-absent 'goirc: error'
-vgate_assert 13 serial-absent '[EXC] parking:'
 vgate_assert 13 python-archive tools/gate/spec-support/go-irc.pyar assert-13-python-01
 
 vgate_file script-14.txt <<'EOF'
@@ -588,7 +575,6 @@ vgate_assert 14 serial-contains 'wsecho: close ok'
 vgate_assert 14 serial-contains 'wsecho: done'
 vgate_assert 14 serial-absent 'wsecho: error'
 vgate_assert 14 serial-absent 'wsecho: refuse'
-vgate_assert 14 serial-absent '[EXC] parking:'
 vgate_assert 14 python-archive tools/gate/spec-support/go-irc.pyar assert-14-python-01
 
 vgate_run 15 -- \
@@ -604,7 +590,6 @@ vgate_assert 15 serial-contains 'goirc: join #goirc'
 vgate_assert 15 serial-contains 'goirc: msg #goirc alice ws-hello'
 vgate_assert 15 serial-absent 'goirc: refuse plaintext'
 vgate_assert 15 serial-absent 'ws_'
-vgate_assert 15 serial-absent '[EXC] parking:'
 vgate_assert 15 python-archive tools/gate/spec-support/go-irc.pyar assert-15-python-01
 
 # Run 16 -- the refusal leg: five poisoned conns, five named refusals.
@@ -623,5 +608,4 @@ vgate_assert 16 serial-contains 'wsecho: refuse ws_extension_unnegotiated'
 vgate_assert 16 serial-contains 'wsecho: refuse done'
 vgate_assert 16 serial-absent 'wsecho: refuse-miss'
 vgate_assert 16 serial-absent 'wsecho: error'
-vgate_assert 16 serial-absent '[EXC] parking:'
 vgate_assert 16 python-archive tools/gate/spec-support/go-irc.pyar assert-16-python-01

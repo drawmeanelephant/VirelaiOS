@@ -19,5 +19,4 @@ vgate_assert 01 serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert 01 serial-contains 'tasks: enabled=1'
 vgate_assert 01 serial-contains 'userspace: el0=1 svc=2 roundtrips=1 arg=2 result=2 rejected=0'
 vgate_assert 01 serial-contains 'rx-el0-ok'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 python-archive tools/gate/spec-support/live-userspace.pyar assert-01-python-01

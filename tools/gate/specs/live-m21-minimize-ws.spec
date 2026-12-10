@@ -36,7 +36,6 @@ vgate_assert 01 serial-contains "dui restore: restored id=2"
 vgate_assert 01 serial-contains "dui ws: workspace=1"
 vgate_assert 01 serial-contains "dui ws-cycle: workspace=2"
 vgate_assert 01 serial-contains "dui ws-cycle: workspace=0"
-vgate_assert 01 serial-absent "[EXC] parking:"
 
 vgate_assert 01 python-archive tools/gate/spec-support/live-m21-minimize-ws.pyar assert-01-python-01
 

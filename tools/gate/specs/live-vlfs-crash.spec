@@ -247,7 +247,6 @@ vgate_assert 01 serial-contains 'write: ok (journaled 25 bytes to disk:ANCHOR.TX
 vgate_assert 01 serial-contains 'vf: fsync /disk ok (FLUSH completed)'
 vgate_assert 01 serial-echo 'vf write /disk/TAIL.BIN 12000000'
 vgate_assert 01 serial-absent 'vf: write disk:TAIL.BIN'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 python-archive tools/gate/spec-support/live-vlfs-crash.pyar assert-01-python-01
 
 vgate_run 02 -- --data-disk '$RUN_DIR/vlfs.img' --script '$RUN_DIR/script-v1.txt' --script-expect 'vlfs-verify-1-done' --timeout 90
@@ -255,7 +254,6 @@ vgate_run 02 -- --data-disk '$RUN_DIR/vlfs.img' --script '$RUN_DIR/script-v1.txt
 vgate_assert 02 output-contains 'data-disk: ENABLED'
 vgate_assert 02 serial-contains 'vlfs: mounted /disk'
 vgate_assert 02 serial-absent 'vlfs: mount refused'
-vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 python-archive tools/gate/spec-support/live-vlfs-crash.pyar assert-02-python-01
 
 # --- leg 2: kill mid metadata storm (dirent/inode txns) ---
@@ -350,7 +348,6 @@ vgate_assert 03 serial-contains 'vlfs: mounted /disk'
 vgate_assert 03 serial-contains 'write: ok (journaled 28 bytes to disk:ANCHOR2.TXT)'
 vgate_assert 03 serial-contains 'vf: fsync /disk ok (FLUSH completed)'
 vgate_assert 03 serial-absent 'vlfs-storm-done'
-vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 python-archive tools/gate/spec-support/live-vlfs-crash.pyar assert-03-python-01
 
 vgate_run 04 -- --data-disk '$RUN_DIR/vlfs2.img' --script '$RUN_DIR/script-v2.txt' --script-expect 'vlfs-verify-2-done' --timeout 90
@@ -358,7 +355,6 @@ vgate_run 04 -- --data-disk '$RUN_DIR/vlfs2.img' --script '$RUN_DIR/script-v2.tx
 vgate_assert 04 output-contains 'data-disk: ENABLED'
 vgate_assert 04 serial-contains 'vlfs: mounted /disk'
 vgate_assert 04 serial-absent 'vlfs: mount refused'
-vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 python-archive tools/gate/spec-support/live-vlfs-crash.pyar assert-04-python-01
 
 # --- leg 3: deterministic mount replay on a crafted killed image ---
@@ -388,7 +384,6 @@ vgate_assert 06 serial-contains 'vf: fsync /disk ok (FLUSH completed)'
 vgate_assert 06 serial-echo 'vf write /disk/TAIL.BIN 12000000'
 vgate_assert 06 serial-absent 'vf: write disk:TAIL.BIN'
 vgate_assert 06 serial-absent 'swordfish'
-vgate_assert 06 serial-absent '[EXC] parking:'
 vgate_assert 06 python-archive tools/gate/spec-support/live-vlfs-crash.pyar assert-06-python-01
 
 vgate_run 07 -- --data-disk '$RUN_DIR/vlfs-s.img' \
@@ -401,7 +396,6 @@ vgate_assert 07 serial-contains 'vlfs: sealed — unsealed'
 vgate_assert 07 serial-contains 'vlfs: mounted /disk'
 vgate_assert 07 serial-absent 'vlfs: mount refused'
 vgate_assert 07 serial-absent 'swordfish'
-vgate_assert 07 serial-absent '[EXC] parking:'
 vgate_assert 07 python-archive tools/gate/spec-support/live-vlfs-crash.pyar assert-07-python-01
 
 vgate_run 08 -- --data-disk '$RUN_DIR/replay-s.img' \
@@ -414,7 +408,6 @@ vgate_assert 08 serial-contains 'vlfs: sealed — unsealed'
 vgate_assert 08 serial-contains 'vlfs: mounted /disk'
 vgate_assert 08 serial-contains 'vlfs: replayed 0x0000000000000001 txn(s) from the journal'
 vgate_assert 08 serial-absent 'swordfish'
-vgate_assert 08 serial-absent '[EXC] parking:'
 vgate_assert 08 python-archive tools/gate/spec-support/live-vlfs-crash.pyar assert-08-python-01
 
 # --- canary ---
@@ -426,7 +419,6 @@ vgate_assert 09 output-contains 'data-disk: ENABLED'
 vgate_assert 09 serial-contains 'vlfs: mounted /disk'
 vgate_assert 09 serial-contains 'write: ok (journaled 31 bytes to disk:CANARY.TXT)'
 vgate_assert 09 serial-contains 'vf: fsync /disk ok (FLUSH completed)'
-vgate_assert 09 serial-absent '[EXC] parking:'
 
 vgate_run 10 -- --data-disk '$RUN_DIR/vlfs-cs.img' \
     --script '$RUN_DIR/script-pass.txt' --script-after 'vlfs: sealed — passphrase: ' \
@@ -439,11 +431,9 @@ vgate_assert 10 serial-contains 'vlfs: mounted /disk'
 vgate_assert 10 serial-contains 'write: ok (journaled 31 bytes to disk:CANARY.TXT)'
 vgate_assert 10 serial-contains 'vf: fsync /disk ok (FLUSH completed)'
 vgate_assert 10 serial-absent 'swordfish'
-vgate_assert 10 serial-absent '[EXC] parking:'
 vgate_assert 10 python-archive tools/gate/spec-support/live-vlfs-crash.pyar assert-10-python-01
 
 vgate_assert 05 output-contains 'data-disk: ENABLED'
 vgate_assert 05 serial-contains 'vlfs: mounted /disk'
 vgate_assert 05 serial-contains 'vlfs: replayed 0x0000000000000001 txn(s) from the journal'
-vgate_assert 05 serial-absent '[EXC] parking:'
 vgate_assert 05 python-archive tools/gate/spec-support/live-vlfs-crash.pyar assert-05-python-01

@@ -29,7 +29,7 @@ procs
 echo m16-composition-live-ok
 EOF
 
-vgate_run 01 -- --script '$RUN_DIR/script1.txt' --script-after "tasks user-el0 exited status=7" --script2 '$RUN_DIR/script2.txt' --script2-after "tasks user-exec reaped" --script3 '$RUN_DIR/script3.txt' --script3-after "procs GUARD.BIN exited status=139" --script3-delay 2 --script-expect "m16-composition-live-ok" --timeout 120
+vgate_run 01 --no-default-asserts -- --script '$RUN_DIR/script1.txt' --script-after "tasks user-el0 exited status=7" --script2 '$RUN_DIR/script2.txt' --script2-after "tasks user-exec reaped" --script3 '$RUN_DIR/script3.txt' --script3-after "procs GUARD.BIN exited status=139" --script3-delay 2 --script-expect "m16-composition-live-ok" --timeout 120
 
 vgate_assert 01 serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert 01 serial-contains 'exec: loaded GLOBALS.BIN size=0x0000000000007000'

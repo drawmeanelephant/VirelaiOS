@@ -44,7 +44,5 @@ vgate_assert 01 serial-contains 'btmath: selftest clipboard got=65 want=65 PASS'
 vgate_assert 01 serial-contains 'btmath: selftest frame-wrong got=Not quite: 5, not 6. want=present PASS'
 vgate_assert 01 serial-contains 'btmath: selftest record-written got=SESSION.TXT want=written PASS'
 vgate_assert 01 serial-contains 'btmath: selftest RESULT PASS checks=13 failed=0'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 
 vgate_assert 01 python-archive tools/gate/spec-support/go-btmath.pyar assert-01-python-01

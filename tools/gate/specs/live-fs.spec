@@ -276,7 +276,6 @@ vgate_assert absent serial-contains 'm134d-mount usb not_mounted block ro'
 vgate_assert absent serial-contains 'm134d-mount usb4 not_mounted fat32 ro'
 vgate_assert absent serial-contains 'm134d-done'
 vgate_assert absent serial-absent 'vlfs: mounted /disk'
-vgate_assert absent serial-absent '[EXC] parking:'
 
 vgate_assert absent python-archive tools/gate/spec-support/live-fs.pyar assert-absent-python-01
 # slot 37 answers per row — the share's STATFS avail on the host row (within 64 MiB of the
@@ -293,7 +292,6 @@ vgate_assert absent python-archive tools/gate/spec-support/live-fs.pyar assert-a
 vgate_run audit -- --virtio-fs '$RUN_DIR/share' --script '$RUN_DIR/script-audit.txt' --script-expect 'auditprobe: PASS gen=' --timeout 60
 vgate_assert audit serial-contains 'exec: loaded AUDITPROBE.ELF'
 vgate_assert audit serial-contains 'auditprobe: PASS gen='
-vgate_assert audit serial-absent '[EXC] parking:'
 
 # --- leg mounted: /disk opted in — journaled write, read-back, FLUSH ---
 vgate_run mounted -- --data-disk '$RUN_DIR/vlfs.img' --script '$RUN_DIR/script-mounted.txt' --script-expect 'm134d-done' --timeout 90
@@ -307,7 +305,6 @@ vgate_assert mounted serial-contains 'm134d-stat rc=0 mtime_sec=1700000123'
 vgate_assert mounted serial-contains 'm134d-mount disk mounted vlfs rw'
 vgate_assert mounted serial-contains 'm134d-mount host mounted share rw'
 vgate_assert mounted serial-contains 'm134d-done'
-vgate_assert mounted serial-absent '[EXC] parking:'
 
 vgate_assert mounted serial-contains 'm134d-free host='
 vgate_assert mounted serial-contains 'm134d-facts alloc='
@@ -323,7 +320,6 @@ vgate_assert corrupt serial-contains 'vf ls: disk:/: not_mounted'
 vgate_assert corrupt serial-contains 'vf cat: disk:M134D.TXT: not_mounted'
 vgate_assert corrupt serial-contains 'm134d-mount disk not_mounted vlfs rw'
 vgate_assert corrupt serial-contains 'm134d-done'
-vgate_assert corrupt serial-absent '[EXC] parking:'
 
 vgate_assert corrupt serial-contains 'disk=ENOENT'
 vgate_assert corrupt serial-contains 'm134d-dfacts rc=-4'

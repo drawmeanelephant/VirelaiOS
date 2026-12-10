@@ -147,8 +147,6 @@ vgate_assert 01 serial-contains 'gotabwm: host done'
 vgate_assert 01 serial-contains 'gotabwm: close'
 vgate_assert 01 serial-contains 'gotabwm OK'
 vgate_assert 01 serial-contains 'wm: unregistered, shim resumed'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 
 # --- the manifest on the share is the versioned schema ---
 vgate_assert 01 python-archive tools/gate/spec-support/go-wm-default.pyar assert-01-python-01
@@ -179,8 +177,6 @@ vgate_assert 02 serial-contains 'tabwm: registered'
 vgate_assert 02 serial-contains 'tabwm: sidebar-rendered'
 vgate_assert 02 serial-contains 'tabwm: registered pid='
 vgate_assert 02 serial-contains 'rx-m59-fallback-ok'
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 serial-absent 'exited status=139'
 
 # --- corrupt settings fail closed, then heal ---
 vgate_file script-03.txt <<'EOF'
@@ -202,8 +198,6 @@ vgate_assert 03 serial-contains 'vf: truncate 0 size=0 ok'
 vgate_assert 03 serial-contains 'vf: write 0 n=64 wrote=64 chunks=1'
 vgate_assert 03 serial-contains 'vf: close 0 ok'
 vgate_assert 03 serial-contains 'rx-m66b-corrupt-staged'
-vgate_assert 03 serial-absent '[EXC] parking:'
-vgate_assert 03 serial-absent 'exited status=139'
 
 # The closing `settings set` then heals the file through the crash-safe save (temp + fsync +
 # delete/rename, never an in-place truncate), and the share assert below byte-compares the
@@ -227,8 +221,6 @@ vgate_assert 04 serial-contains 'gotabwm: settings bad'
 vgate_assert 04 serial-contains 'settings: wm=tabwm (persisted)'
 vgate_assert 04 serial-contains 'settings: keyboard_layout=de (persisted)'
 vgate_assert 04 serial-contains 'rx-m66b-corrupt-ok'
-vgate_assert 04 serial-absent '[EXC] parking:'
-vgate_assert 04 serial-absent 'exited status=139'
 
 vgate_assert 04 share-equals SETTINGS.TXT settings-healed.expected
 
@@ -249,7 +241,6 @@ vgate_run 05 -- \
 
 vgate_assert 05 serial-contains 'settings: wm=gotabwm (persisted)'
 vgate_assert 05 serial-contains 'settings: theme=light (persisted)'
-vgate_assert 05 serial-absent '[EXC] parking:'
 
 vgate_assert 05 share-equals SETTINGS.TXT settings-snapshot.expected
 
@@ -284,8 +275,6 @@ vgate_assert 06 serial-contains 'gotabwm: snapshot saved bytes='
 vgate_assert 06 serial-contains 'settings: theme=dark (persisted)'
 vgate_assert 06 share-equals SNAPSHOT.RESTORE '1'
 vgate_assert 06 serial-contains 'rx-m81g-snapshot-staged'
-vgate_assert 06 serial-absent '[EXC] parking:'
-vgate_assert 06 serial-absent 'exited status=139'
 
 vgate_assert 06 python-archive tools/gate/spec-support/go-wm-default.pyar assert-06-python-01
 
@@ -311,8 +300,6 @@ vgate_assert 07 serial-contains 'gotabwm: settings wm=gotabwm'
 vgate_assert 07 share-equals SETTINGS.TXT settings-snapshot.expected
 
 vgate_assert 07 python-archive tools/gate/spec-support/go-wm-default.pyar assert-07-python-01
-vgate_assert 07 serial-absent '[EXC] parking:'
-vgate_assert 07 serial-absent 'exited status=139'
 
 vgate_assert 07 share-equals SNAPSHOT.BUNDLE 'corrupted'
 vgate_assert 07 share-equals SNAPSHOT.RESTORE '1'
@@ -340,8 +327,6 @@ vgate_assert 08 share-equals SETTINGS.TXT settings-snapshot.expected
 
 vgate_assert 08 python-archive tools/gate/spec-support/go-wm-default.pyar assert-08-python-01
 vgate_assert 08 serial-absent 'gotabwm: snapshot restore'
-vgate_assert 08 serial-absent '[EXC] parking:'
-vgate_assert 08 serial-absent 'exited status=139'
 vgate_assert 08 share-equals SNAPSHOT.RESTORE '1'
 vgate_assert 08 serial-contains 'rx-m81g-absent-staged'
 
@@ -362,8 +347,6 @@ vgate_assert 09 serial-absent 'gotabwm: snapshot restore'
 vgate_assert 09 serial-contains 'wm: autostart gotabwm (settings wm=gotabwm)'
 vgate_assert 09 share-equals SETTINGS.TXT settings-snapshot.expected
 vgate_assert 09 serial-contains 'rx-m81g-absent-ok'
-vgate_assert 09 serial-absent '[EXC] parking:'
-vgate_assert 09 serial-absent 'exited status=139'
 
 vgate_assert 09 python-archive tools/gate/spec-support/go-wm-default.pyar assert-09-python-01
 
@@ -419,8 +402,6 @@ vgate_assert 10 serial-contains 'gotabwm: settings broadcast key=theme listeners
 vgate_assert 10 serial-contains 'gocalc: settings repaint key=theme value=light'
 vgate_assert 10 serial-absent 'gocalc: close'
 vgate_assert 10 serial-absent 'gocalc OK'
-vgate_assert 10 serial-absent '[EXC] parking:'
-vgate_assert 10 serial-absent 'exited status=139'
 vgate_assert 10 python-archive tools/gate/spec-support/go-wm-default.pyar assert-10-python-01
 
 vgate_assert 10 python-archive tools/gate/spec-support/go-wm-default.pyar assert-10-python-02
@@ -455,8 +436,6 @@ vgate_assert 11 serial-contains 'goset: ready keys=13 wm=gotabwm theme=light mod
 vgate_assert 11 serial-contains 'goset: set idle_minutes=7'
 vgate_assert 11 serial-contains 'goset: saved keys=13 wm=gotabwm theme=light'
 vgate_assert 11 share-contains SETTINGS.TXT 'idle_minutes=7'
-vgate_assert 11 serial-absent '[EXC] parking:'
-vgate_assert 11 serial-absent 'exited status=139'
 
 vgate_file script-12.txt <<'EOF'
 settings get idle_minutes
@@ -471,8 +450,6 @@ vgate_run 12 -- \
 vgate_assert 12 serial-contains 'settings: idle_minutes=7'
 vgate_assert 12 share-contains SETTINGS.TXT 'idle_minutes=7'
 vgate_assert 12 serial-contains 'rx-m83f-persisted'
-vgate_assert 12 serial-absent '[EXC] parking:'
-vgate_assert 12 serial-absent 'exited status=139'
 
 vgate_assert 12 python-archive tools/gate/spec-support/go-wm-default.pyar assert-12-python-01
 
@@ -516,8 +493,6 @@ vgate_assert 13 serial-contains 'gotabwm: settings broadcast key=notify_dnd list
 
 vgate_assert 13 serial-absent 'gotabwm: notify dnd=on via=boot'
 vgate_assert 13 serial-absent 'gotabwm: notify history'
-vgate_assert 13 serial-absent '[EXC] parking:'
-vgate_assert 13 serial-absent 'exited status=139'
 vgate_assert 13 python-archive tools/gate/spec-support/go-wm-default.pyar assert-13-python-01
 
 vgate_file script-14.txt <<'EOF'
@@ -542,8 +517,6 @@ vgate_assert 14 serial-contains 'vf: close 0 ok'
 vgate_assert 14 serial-contains 'rx-m82d2-history-staged'
 
 vgate_assert 14 serial-absent 'gotabwm: notify history'
-vgate_assert 14 serial-absent '[EXC] parking:'
-vgate_assert 14 serial-absent 'exited status=139'
 vgate_assert 14 python-archive tools/gate/spec-support/go-wm-default.pyar assert-14-python-01
 
 # The run must reach the seat's first PRESENT before it ends, or the "healed before the first
@@ -575,8 +548,6 @@ vgate_assert 15 serial-absent 'gotabwm: notify history write fail'
 vgate_assert 15 serial-contains 'wm: autostart gotabwm (settings wm=gotabwm)'
 vgate_assert 15 serial-contains 'gotabwm: notify dnd=on via=boot'
 vgate_assert 15 serial-contains 'rx-m82d2-heal-ok'
-vgate_assert 15 serial-absent '[EXC] parking:'
-vgate_assert 15 serial-absent 'exited status=139'
 
 vgate_assert 15 share-equals NOTIFY.HIST notify-empty.expected
 vgate_assert 15 python-archive tools/gate/spec-support/go-wm-default.pyar assert-15-python-01
@@ -597,8 +568,6 @@ vgate_assert 16 serial-absent 'gotabwm: notify history healed'
 vgate_assert 16 serial-absent 'gotabwm: notify history write'
 vgate_assert 16 serial-contains 'gotabwm: notify dnd=on via=boot'
 vgate_assert 16 serial-contains 'rx-m82d2-healed-ok'
-vgate_assert 16 serial-absent '[EXC] parking:'
-vgate_assert 16 serial-absent 'exited status=139'
 vgate_assert 16 share-equals NOTIFY.HIST notify-empty.expected
 
 vgate_assert 16 python-archive tools/gate/spec-support/go-wm-default.pyar assert-16-python-01
@@ -630,8 +599,6 @@ vgate_assert 17 serial-contains 'goset: ready keys=13 wm=gotabwm theme=light mod
 vgate_assert 17 serial-contains 'goset: set timezone=UTC+05:30'
 vgate_assert 17 serial-contains 'goset: saved keys=13 wm=gotabwm theme=light'
 vgate_assert 17 share-contains SETTINGS.TXT 'timezone=UTC+05:30'
-vgate_assert 17 serial-absent '[EXC] parking:'
-vgate_assert 17 serial-absent 'exited status=139'
 
 vgate_file script-18.txt <<'EOF'
 settings get timezone
@@ -646,8 +613,6 @@ vgate_run 18 -- \
 vgate_assert 18 serial-contains 'settings: timezone=UTC+05:30'
 vgate_assert 18 share-contains SETTINGS.TXT 'timezone=UTC+05:30'
 vgate_assert 18 serial-contains 'rx-m83c-tz-persisted'
-vgate_assert 18 serial-absent '[EXC] parking:'
-vgate_assert 18 serial-absent 'exited status=139'
 
 vgate_assert 18 python-archive tools/gate/spec-support/go-wm-default.pyar assert-18-python-01
 
@@ -684,8 +649,6 @@ vgate_assert 19 serial-contains 'goterm: done status=0'
 vgate_assert 19 serial-absent 'gotabwm: launcher exec GOEDIT.ELF'
 vgate_assert 19 serial-absent 'gotabwm: reorder '
 vgate_assert 19 serial-absent 'dui: term sel '
-vgate_assert 19 serial-absent '[EXC] parking:'
-vgate_assert 19 serial-absent 'exited status=139'
 vgate_assert 19 python-archive tools/gate/spec-support/go-wm-default.pyar assert-19-python-01
 vgate_assert 19 snapshot-archive 'menu-19-*.raw' tools/gate/spec-support/go-wm-default.pyar assert-19-snapshot-01
 
@@ -714,8 +677,6 @@ vgate_assert 20 serial-contains 'goterm: done status=0'
 vgate_assert 20 serial-exact 'gotabwm: launcher exec GOEDIT.ELF' 1
 vgate_assert 20 serial-contains 'goedit: dirty'
 vgate_assert 20 serial-contains 'goedit: saved /host/EDIT/SEED.TXT n=23'
-vgate_assert 20 serial-absent '[EXC] parking:'
-vgate_assert 20 serial-absent 'exited status=139'
 vgate_assert 20 python-archive tools/gate/spec-support/go-wm-default.pyar assert-20-python-01
 
 vgate_assert 20 python-archive tools/gate/spec-support/go-wm-default.pyar assert-20-python-02
@@ -750,8 +711,6 @@ vgate_assert 21 serial-contains 'gotabwm: launcher missing GOCLOCK.ELF'
 vgate_assert 21 serial-contains 'gotabwm: refusal ENOENT exec GOCLOCK.ELF act=retry'
 vgate_assert 21 serial-absent 'exec: loaded GOCLOCK.ELF'
 vgate_assert 21 serial-absent 'gotabwm: launcher exec GOCLOCK.ELF'
-vgate_assert 21 serial-absent '[EXC] parking:'
-vgate_assert 21 serial-absent 'exited status=139'
 
 # --- run 22: GOWELCOME's thin owning leg ---
 # The face chain (open/declare/present/ready) replays under a monitor exec, then two tour
@@ -788,8 +747,6 @@ vgate_assert 22 serial-contains 'gowelcome: launch GOTERM.ELF'
 
 vgate_assert 22 serial-contains 'goterm: open id='
 vgate_assert 22 serial-contains 'goterm: declare accepted'
-vgate_assert 22 serial-absent '[EXC] parking:'
-vgate_assert 22 serial-absent 'exited status=139'
 
 vgate_setup_python_archive tools/gate/spec-support/go-wm-default.pyar setup-07
 

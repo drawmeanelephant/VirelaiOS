@@ -113,6 +113,5 @@ vgate_assert 01 serial-absent 'wasm: validate error'
 vgate_assert 01 serial-absent 'wasm: mmap failed'
 vgate_assert 01 serial-absent 'wasm: trap'
 vgate_assert 01 serial-absent 'wasm: instantiate trap'
-vgate_assert 01 serial-absent '[EXC] parking:'
 
 vgate_assert 01 snapshot-archive 'gpu-screen-after' tools/gate/spec-support/live-wasm.pyar assert-01-snapshot-01

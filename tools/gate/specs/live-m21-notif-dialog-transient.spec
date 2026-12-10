@@ -50,7 +50,6 @@ vgate_assert 01 serial-contains "dui dialog-click: result=cancel open=no"
 vgate_assert 01 serial-contains "dui modal: id=2 flag=1"
 vgate_assert 01 serial-contains "dui modal: id=2 flag=0"
 vgate_assert 01 serial-contains "dui transient: id=2 timeout=5"
-vgate_assert 01 serial-absent "[EXC] parking:"
 
 vgate_assert 01 python-archive tools/gate/spec-support/live-m21-notif-dialog-transient.pyar assert-01-python-01
 

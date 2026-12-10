@@ -17,4 +17,3 @@ vgate_run 01 -- --script '$RUN_DIR/script.txt' --script-expect 'rx-dmesg-ok' --t
 vgate_assert 01 serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert 01 serial-count 'dmesg-marker-7777' 2
 vgate_assert 01 serial-contains 'rx-dmesg-ok'
-vgate_assert 01 serial-absent '[EXC] parking:'

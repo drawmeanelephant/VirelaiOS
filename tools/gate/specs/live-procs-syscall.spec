@@ -32,5 +32,4 @@ vgate_assert 01 serial-count 'exec: loaded PEER.BIN size=' 1
 vgate_assert 01 serial-count 'exec: loaded COUNTER.BIN size=' 1
 vgate_assert 01 serial-exact 'rx-procs-syscall-ok' 1
 vgate_assert 01 serial-exact 'rx-procs-syscall-ok2' 1
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 python-archive tools/gate/spec-support/live-procs-syscall.pyar assert-01-python-01

@@ -36,7 +36,6 @@ vgate_assert 01 serial-contains 'vmtest: munmap ok'
 vgate_assert 01 serial-contains 'vmtest: eager mmap ok'
 vgate_assert 01 serial-contains 'vmtest: all tests passed'
 vgate_assert 01 serial-contains 'rx-vmtest-ok'
-vgate_assert 01 serial-absent '[EXC] parking:'
 
 # --- run 02: exhaustion + contention journey ---
 # Type the OOM pair last so exhaustion overlaps hog/storm seating; script2 fires on the first
@@ -98,6 +97,4 @@ vgate_assert 02 serial-contains 'wm: none (shim compositing)'
 vgate_assert 02 serial-contains 'rx-depth-accept-ok'
 
 vgate_assert 02 serial-absent 'fatal error:'
-vgate_assert 02 serial-absent 'exited status=139'
-vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 python-archive tools/gate/spec-support/live-vm-depth.pyar assert-02-python-01

@@ -23,7 +23,6 @@ vgate_assert 01 serial-contains 'not_vlfs_disk'
 vgate_assert 01 serial-contains 'disk: 0x0000000000008000 sectors id=virelai-vlfs'
 vgate_assert 01 serial-contains 'vlfs-probe: write+readback ok lba=0x000000000000100f flush=1 restored'
 vgate_assert 01 serial-contains 'vlfs: mounted /disk'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 python-archive tools/gate/spec-support/live-vlfs-blk.pyar assert-01-python-01
 
 vgate_run 02 -- --data-disk '$RUN_DIR/d.img' --expect 'vlfs-probe: write+readback ok' --timeout 60
@@ -34,7 +33,6 @@ vgate_assert 02 serial-contains 'not_vlfs_disk'
 vgate_assert 02 serial-contains 'disk: 0x0000000000020000 sectors id=virelai-vlfs'
 vgate_assert 02 serial-contains 'vlfs-probe: write+readback ok lba=0x000000000001ffff flush=1 restored'
 vgate_assert 02 serial-contains 'vlfs: mount refused not_vlfs'
-vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 python-archive tools/gate/spec-support/live-vlfs-blk.pyar assert-02-python-01
 
 # --- M172d (#3037, ADR 0061): the sealed v2 mount -------------------------
@@ -69,7 +67,6 @@ vgate_assert 03 serial-contains 'vf: cat ok bytes=33'
 vgate_assert 03 serial-contains 'SEAL.TXT'
 vgate_assert 03 serial-absent 'swordfish'
 vgate_assert 03 serial-absent 'vlfs: mount refused'
-vgate_assert 03 serial-absent '[EXC] parking:'
 
 vgate_run 04 -- --data-disk '$RUN_DIR/sealed2.img' \
     --script '$RUN_DIR/script-wrong.txt' --script-after 'vlfs: sealed — passphrase: ' \
@@ -84,7 +81,6 @@ vgate_assert 04 serial-contains 'vlfs: sealed — locked out, /disk not mounted'
 vgate_assert 04 serial-contains 'vlfs: mount refused sealed'
 vgate_assert 04 serial-absent 'vlfs: mounted /disk'
 vgate_assert 04 serial-absent 'bad-pass-1'
-vgate_assert 04 serial-absent '[EXC] parking:'
 
 vgate_run 05 -- --data-disk '$RUN_DIR/sealed3.img' --expect 'virelai> ' --timeout 240
 
@@ -93,7 +89,6 @@ vgate_assert 05 serial-contains 'vlfs: mount refused sealed'
 vgate_assert 05 serial-contains 'virelai> '
 vgate_assert 05 serial-absent 'vlfs: mounted /disk'
 vgate_assert 05 serial-absent 'vlfs: sealed — unsealed'
-vgate_assert 05 serial-absent '[EXC] parking:'
 
 # --- M223b (#4099, ADR 0061 D8): sealed-class secret rows -------------------
 # 06 provisions one sealed-class row after unseal; 07 reboots the mutated

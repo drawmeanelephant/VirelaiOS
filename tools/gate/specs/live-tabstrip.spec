@@ -51,6 +51,5 @@ vgate_run A -- \
 # attached to the text client, never itself.
 vgate_assert A python-archive tools/gate/spec-support/live-tabstrip.pyar assert-A-python-01
 vgate_assert A serial-contains "tabhold: cycled"
-vgate_assert A serial-absent "[EXC] parking:"
 
 vgate_assert A snapshot-archive 'snap-A-*.raw' tools/gate/spec-support/live-tabstrip.pyar assert-A-snapshot-01

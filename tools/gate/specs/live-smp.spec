@@ -23,5 +23,3 @@ echo rx-smp-ok
 EOF
 
 vgate_run 01 -- --script '$RUN_DIR/script.txt' --script-after "tasks user-el0 exited status=7" --script-expect "rx-smp-ok" --timeout 30
-
-vgate_assert 01 serial-absent '[EXC] parking:'

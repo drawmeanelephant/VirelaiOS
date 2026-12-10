@@ -181,7 +181,6 @@ vgate_assert tail serial-contains 'logview: B 1 D net line=000001'
 vgate_assert tail serial-absent 'gap app='
 vgate_assert tail serial-absent 'logview: error'
 vgate_assert tail serial-absent 'logfix: error'
-vgate_assert tail serial-absent '[EXC] parking:'
 vgate_assert tail python-archive tools/gate/spec-support/go-selftest.pyar assert-tail-python-01
 
 vgate_run level -- --script '$RUN_DIR/log-level.txt' \
@@ -250,7 +249,6 @@ vgate_assert window serial-contains 'logview: declare accepted'
 vgate_assert window serial-count 'logview: present' 2
 vgate_assert window serial-contains 'logview: A 3 W net line=000003'
 vgate_assert window serial-absent 'logview: error'
-vgate_assert window serial-absent '[EXC] parking:'
 
 # The viewer's own render is covered by every leg above running the same -u0 path.
 vgate_file log-bound-seed.txt <<'EOF'
@@ -318,8 +316,6 @@ vgate_assert 01 serial-contains 'goself: present'
 
 vgate_assert 01 serial-contains 'selftest: FAIL n=0'
 vgate_assert 01 serial-contains 'selftest OK'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 
 vgate_assert 01 serial-contains 'owner='
 vgate_assert 01 serial-contains 'rect=32,32 640x400 ws='

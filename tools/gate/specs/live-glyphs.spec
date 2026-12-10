@@ -30,5 +30,4 @@ vgate_assert 01 serial-contains 'roadpops: armed target=fbtext'
 vgate_assert 01 python-archive tools/gate/spec-support/live-glyphs.pyar assert-01-python-02
 vgate_assert 01 serial-contains 'text: boot banner presented'
 vgate_assert 01 serial-contains 'VirelaiOS - AArch64 firmware-assisted kernel monitor'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 python-archive tools/gate/spec-support/live-glyphs.pyar assert-01-python-03

@@ -32,6 +32,5 @@ vgate_assert 01 serial-contains 'cvspike: q2 ok=1'
 vgate_assert 01 serial-contains 'gpu: setup ok scanout='
 vgate_assert 01 serial-contains 'e2e-done'
 vgate_assert 01 serial-contains 'events=6'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 snapshot-archive 'screen-snap-*.raw' tools/gate/spec-support/live-virtio-e2e.pyar assert-01-snapshot-01
 

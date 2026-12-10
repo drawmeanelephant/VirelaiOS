@@ -28,6 +28,5 @@ vgate_assert 01 serial-contains 'top: ready'
 vgate_assert 01 serial-contains 'tasks user-exec exited status=137'
 vgate_assert 01 serial-contains '29 sys_kill calls=1'
 vgate_assert 01 serial-contains 'done-sys-kill'
-vgate_assert 01 serial-absent '[EXC] parking:'
 
 vgate_assert 01 python-archive tools/gate/spec-support/live-sys-kill.pyar assert-01-python-01

@@ -58,8 +58,6 @@ vgate_assert 01 serial-contains 'procs GODIFF.ELF exited status=0'
 # leg3: a missing file is a named refusal, exit 3.
 vgate_assert 01 serial-contains 'godiff: read /host/MISSING.TXT refused rc='
 vgate_assert 01 serial-contains 'procs GODIFF.ELF exited status=3'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 
 # ---- 02: usage + -u split + "\ No newline" -------------------------------------
 vgate_run 02 -- \
@@ -81,5 +79,3 @@ vgate_assert 02 serial-contains '-tail'
 vgate_assert 02 serial-contains '+tail'
 vgate_assert 02 serial-contains '\ No newline at end of file'
 vgate_assert 02 serial-contains 'procs GODIFF.ELF exited status=1'
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 serial-absent 'exited status=139'

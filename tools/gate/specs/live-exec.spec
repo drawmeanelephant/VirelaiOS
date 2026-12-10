@@ -67,7 +67,6 @@ vgate_assert 01 serial-exact 'VirelaiOS kernel has seized control.' 1
 vgate_assert 01 serial-count 'USER.BIN' 2
 vgate_assert 01 serial-exact 'tasks user-exec reaped' 1
 vgate_assert 01 serial-exact 'rx-exec-ok' 1
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 python-archive tools/gate/spec-support/live-exec.pyar assert-01-python-01
 
 vgate_run 02 -- --script '$RUN_DIR/m02a.txt' \
@@ -80,8 +79,6 @@ vgate_assert 02 serial-contains 'selfhost: spawn verdict=5-of-5-survived GOHELLO
 vgate_assert 02 serial-contains 'selfhost: spawn verdict=2-of-2-survived STATUS43.BIN'
 vgate_assert 02 serial-contains 'selfhost: spawn verdict=1-of-1-survived GOSELFHOST.ELF'
 vgate_assert 02 serial-count 'STATUS43.BIN status=43' 7
-vgate_assert 02 serial-absent 'exited status=139'
-vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 serial-absent 'cannot allocate memory'
 vgate_assert 02 serial-absent 'NO-STATUS'
 vgate_assert 02 serial-absent 'SPAWN-FAIL'
@@ -98,8 +95,6 @@ vgate_assert 03 serial-count 'SPAWN-FAIL' 1
 vgate_assert 03 serial-contains 'of-70-survived STATUS43.BIN'
 # The tombstones that make a bound a BUG are what must be absent.
 vgate_assert 03 serial-contains 'of-16-survived GOHELLO.ELF'
-vgate_assert 03 serial-absent 'exited status=139'
-vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 serial-absent 'cannot allocate memory'
 vgate_assert 03 serial-absent 'NO-STATUS'
 vgate_assert 03 python-archive tools/gate/spec-support/live-exec.pyar assert-03-python-01
@@ -117,8 +112,6 @@ vgate_assert 04 serial-count 'selfhost: build loop OK' 1
 vgate_assert 04 serial-contains 'of-1-survived HELLO2.ELF'
 vgate_assert 04 serial-contains 'of-3-survived GOHELLO.ELF'
 vgate_assert 04 serial-contains 'of-2-survived GOHELLO.ELF'
-vgate_assert 04 serial-absent 'exited status=139'
-vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 serial-absent 'cannot allocate memory'
 vgate_assert 04 serial-absent 'NO-STATUS'
 vgate_assert 04 python-archive tools/gate/spec-support/live-exec.pyar assert-04-python-01
@@ -147,4 +140,3 @@ vgate_assert 05 serial-contains 'exited status=43'
 vgate_assert 05 serial-absent 'oom: setrlimit failed'
 vgate_assert 05 serial-absent 'oom: mmap unexpected'
 vgate_assert 05 serial-absent 'oom: reap-miss'
-vgate_assert 05 serial-absent '[EXC] parking:'

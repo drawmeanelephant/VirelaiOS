@@ -42,7 +42,6 @@ vgate_assert 01 serial-contains "dui fullscreen: id=2 on=no"
 vgate_assert 01 serial-contains "dui always-on-top: id=2 flag=on"
 vgate_assert 01 serial-contains "dui kmove: id=2"
 vgate_assert 01 serial-contains "dui kresize: id=2"
-vgate_assert 01 serial-absent "[EXC] parking:"
 
 vgate_assert 01 python-archive tools/gate/spec-support/live-m21-max-fullscreen-aot.pyar assert-01-python-01
 

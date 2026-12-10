@@ -96,7 +96,6 @@ vgate_assert 01 serial-contains 'goassist: done'
 vgate_assert 01 serial-absent 'goassist: probe refused'
 vgate_assert 01 serial-absent 'goassist: unsupported'
 vgate_assert 01 serial-absent 'gpu3d: timeout'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 output-contains 'compute-submits='
 vgate_assert 01 output-contains 'compute-refusals=0'
 # Iteration hygiene (tail-hook): clear the conversation store so leg 02's send lands in a fresh
@@ -128,7 +127,6 @@ vgate_assert 02 serial-contains 'goassist: committed conv=C0001'
 vgate_assert 02 serial-absent 'goassist: cancelled'
 vgate_assert 02 serial-absent 'goassist: error'
 vgate_assert 02 serial-absent 'gpu3d: timeout'
-vgate_assert 02 serial-absent '[EXC] parking:'
 
 vgate_assert 02 python-archive tools/gate/spec-support/go-assist.pyar assert-02-python-01
 
@@ -161,7 +159,6 @@ vgate_assert 03 serial-contains ' turns='
 vgate_assert 03 serial-count 'goassist: open id=' 2
 vgate_assert 03 serial-absent 'goassist: state refused'
 vgate_assert 03 serial-absent 'goassist: state mismatch'
-vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 python-archive tools/gate/spec-support/go-assist.pyar assert-03-python-01
 # Iteration hygiene: clear the store for leg 04's send AND un-stage the VIW so leg 04's
 # weights-absent boot stays honest on iterations after the first (leg 04's own tail re-stages it
@@ -190,7 +187,6 @@ vgate_assert 04 serial-contains 'goassist: weights absent'
 vgate_assert 04 serial-contains 'goassist: committed conv='
 vgate_assert 04 serial-absent 'goassist: answer toks='
 vgate_assert 04 serial-absent 'gpu3d: timeout'
-vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 output-contains 'compute-submits=0'
 # Iteration hygiene: clear the store so leg 05's send lands in a fresh C0001, and land the parked
 # VIW (when one exists) at the app's default path so the journey legs load it exactly like an
@@ -227,7 +223,6 @@ vgate_assert 05 serial-contains 'gotabwm: snapshot saved bytes='
 vgate_assert 05 serial-absent 'goassist: cancelled'
 vgate_assert 05 serial-absent 'goassist: error'
 vgate_assert 05 serial-absent 'gpu3d: timeout'
-vgate_assert 05 serial-absent '[EXC] parking:'
 vgate_assert 05 output-contains 'compute-refusals=0'
 
 vgate_assert 05 python-archive tools/gate/spec-support/go-assist.pyar assert-05-python-01
@@ -263,7 +258,6 @@ vgate_assert 06 serial-absent 'goassist: state mismatch'
 vgate_assert 06 serial-absent 'goassist: cancelled'
 vgate_assert 06 serial-absent 'goassist: error'
 vgate_assert 06 serial-absent 'gpu3d: timeout'
-vgate_assert 06 serial-absent '[EXC] parking:'
 vgate_assert 06 output-contains 'compute-refusals=0'
 
 vgate_assert 06 python-archive tools/gate/spec-support/go-assist.pyar assert-06-python-01
@@ -299,7 +293,6 @@ vgate_assert 07 serial-absent 'goassist: rename refused'
 vgate_assert 07 serial-absent 'goassist: error'
 vgate_assert 07 serial-absent 'goassist: cancelled'
 vgate_assert 07 serial-absent 'gpu3d: timeout'
-vgate_assert 07 serial-absent '[EXC] parking:'
 
 vgate_assert 07 python-archive tools/gate/spec-support/go-assist.pyar assert-07-python-01
 
@@ -329,7 +322,6 @@ vgate_assert 08 serial-contains 'rx-assist-8-ok'
 vgate_assert 08 serial-absent 'goassist: state refused'
 vgate_assert 08 serial-absent 'goassist: state mismatch'
 vgate_assert 08 serial-absent 'goassist: error'
-vgate_assert 08 serial-absent '[EXC] parking:'
 
 vgate_assert 08 python-archive tools/gate/spec-support/go-assist.pyar assert-08-python-01
 
@@ -365,7 +357,6 @@ vgate_assert 09 serial-absent 'goassist: conv new'
 vgate_assert 09 serial-absent 'goassist: send conv='
 vgate_assert 09 serial-absent 'goassist: error'
 vgate_assert 09 serial-absent 'gpu3d: timeout'
-vgate_assert 09 serial-absent '[EXC] parking:'
 
 # leg 10: kana->kanji conversion through the field
 vgate_file script-rx10.txt <<'EOF'
@@ -397,7 +388,6 @@ vgate_assert 10 serial-absent 'goassist: conv new'
 vgate_assert 10 serial-absent 'goassist: send conv='
 vgate_assert 10 serial-absent 'goassist: error'
 vgate_assert 10 serial-absent 'gpu3d: timeout'
-vgate_assert 10 serial-absent '[EXC] parking:'
 # Act-leg staging, tail-hook: leg 11's boot must find the 'callproc' persona's PRESETS.TXT already
 # inside the store — its @@system turn is the '@emit @call proc.list' driver the deterministic leg
 # rides.
@@ -439,7 +429,6 @@ vgate_assert 11 serial-absent 'goassist: call malformed'
 vgate_assert 11 serial-absent 'goassist: act refused'
 vgate_assert 11 serial-absent 'goassist: error'
 vgate_assert 11 serial-absent 'gpu3d: timeout'
-vgate_assert 11 serial-absent '[EXC] parking:'
 
 vgate_assert 11 python-archive tools/gate/spec-support/go-assist.pyar assert-11-python-01
 
@@ -483,7 +472,6 @@ vgate_assert 12 serial-absent 'goassist: act refused'
 vgate_assert 12 serial-absent 'goassist: conv new'
 vgate_assert 12 serial-absent 'goassist: error'
 vgate_assert 12 serial-absent 'gpu3d: timeout'
-vgate_assert 12 serial-absent '[EXC] parking:'
 
 vgate_assert 12 python-archive tools/gate/spec-support/go-assist.pyar assert-12-python-01
 # The leg's own receipt is the name its rcpt marker printed, never names[-1]: lexical order is
@@ -523,7 +511,6 @@ vgate_assert 13 serial-absent 'goassist: consent'
 vgate_assert 13 serial-absent 'goassist: act ok'
 vgate_assert 13 serial-absent 'gosh: '
 vgate_assert 13 serial-absent 'goassist: error'
-vgate_assert 13 serial-absent '[EXC] parking:'
 vgate_assert 13 python-archive tools/gate/spec-support/go-assist.pyar assert-13-python-01
 
 vgate_assert 13 serial-contains 'goassist: rcpt RCPT-'
@@ -561,7 +548,6 @@ vgate_assert 14 serial-absent 'goassist: consent'
 vgate_assert 14 serial-absent 'goassist: act ok'
 vgate_assert 14 serial-absent 'agent_input_denied'
 vgate_assert 14 serial-absent 'goassist: error'
-vgate_assert 14 serial-absent '[EXC] parking:'
 vgate_assert 14 python-archive tools/gate/spec-support/go-assist.pyar assert-14-python-01
 
 vgate_assert 14 serial-contains 'goassist: rcpt RCPT-'
@@ -597,7 +583,6 @@ vgate_assert 15 serial-absent 'goassist: consent'
 vgate_assert 15 serial-absent 'goassist: act ok'
 vgate_assert 15 serial-absent 'goassist: rcpt'
 vgate_assert 15 serial-absent 'goassist: error'
-vgate_assert 15 serial-absent '[EXC] parking:'
 vgate_assert 15 python-archive tools/gate/spec-support/go-assist.pyar assert-15-python-01
 # Iteration hygiene: restore the assist-hmac row, drop the driver persona and the convs, and clear
 # the lane so the NEXT vgate_repeat's legs start clean — PRESETS.TXT must not leak across an

@@ -34,6 +34,5 @@ vgate_assert 01 serial-contains 'START-UP'
 vgate_assert 01 serial-contains 'PRO-FILE'
 vgate_assert 01 serial-contains 'profile-done'
 vgate_assert 01 serial-absent '\[EXC\]'
-vgate_assert 01 serial-absent '[EXC] parking:'
 
 vgate_assert 01 python-archive tools/gate/spec-support/live-sh-profile.pyar assert-01-python-01

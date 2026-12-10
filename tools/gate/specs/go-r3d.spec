@@ -47,8 +47,6 @@ vgate_assert 01 serial-contains 'gor3d: open id='
 vgate_assert 01 serial-contains 'gor3d: declare accepted'
 vgate_assert 01 serial-contains 'gor3d: present'
 vgate_assert 01 serial-contains 'rx-gor3d-ok'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 
 # The load-bearing assert: the raw BGRX scanout snapshot, cropped to the
 # rasterizer's canvas minus TABWM chrome, must SHA-256-match the committed

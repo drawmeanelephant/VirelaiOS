@@ -66,7 +66,6 @@ vgate_run A -- \
 vgate_assert A serial-contains "rect=56,56,512,384"
 vgate_assert A serial-absent "dui: tile="
 vgate_assert A serial-absent "dui: about"
-vgate_assert A serial-absent "[EXC] parking:"
 vgate_assert A python-archive tools/gate/spec-support/live-wnd8-drain.pyar assert-A-python-01
 
 # --- boot B: WND.BIN owns the drag; the `dui` matrix applies; chords drain ---
@@ -103,5 +102,4 @@ vgate_assert B serial-contains "dui maximize: id=2 max=on"
 vgate_assert B serial-contains "dui ws: workspace=1"
 vgate_assert B serial-absent "dui: tile="
 vgate_assert B serial-absent "dui: about"
-vgate_assert B serial-absent "[EXC] parking:"
 vgate_assert B python-archive tools/gate/spec-support/live-wnd8-drain.pyar assert-B-python-01

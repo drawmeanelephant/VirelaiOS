@@ -63,8 +63,6 @@ vgate_assert 01 serial-contains 'goemoji: clip refuse rc=-7'
 vgate_assert 01 serial-contains 'clip: empty'
 vgate_assert 01 serial-absent 'goemoji: clip text/plain'
 vgate_assert 01 serial-contains 'rx-goemoji-ok'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 
 # run 02: bare shim — pixel probes + stay + Compose/Kaomoji picks
 vgate_file script-02.txt <<'EOF'
@@ -109,8 +107,6 @@ vgate_assert 02 serial-contains 'goemoji: tab Kaomoji'
 vgate_assert 02 serial-contains 'goemoji: pick kaomoji shrug'
 vgate_assert 02 serial-contains 'goemoji: clip text/plain n=13'
 vgate_assert 02 serial-contains 'rx-goemoji-02'
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 serial-absent 'exited status=139'
 
 vgate_assert 02 python-archive tools/gate/spec-support/go-emoji.pyar assert-02-python-01
 
@@ -153,8 +149,6 @@ vgate_assert 03 serial-contains 'exec: loaded GOEDIT.ELF'
 vgate_assert 03 serial-contains 'goedit: present'
 vgate_assert 03 serial-contains 'goedit: paste n=4'
 vgate_assert 03 serial-contains 'rx-goemoji-03'
-vgate_assert 03 serial-absent '[EXC] parking:'
-vgate_assert 03 serial-absent 'exited status=139'
 
 # run 04: the acceptance journey
 # Run 04 needs uid_system `-u0` for the seat and GOEDIT so the summoned picker inherits clipboard
@@ -219,8 +213,6 @@ vgate_assert 04 serial-contains 'goedit: sel-paste n=4'
 vgate_assert 04 serial-contains 'rx-goemoji-04'
 vgate_assert 04 serial-absent 'goemoji: clip refuse'
 vgate_assert 04 serial-absent 'gotabwm: sel refuse'
-vgate_assert 04 serial-absent '[EXC] parking:'
-vgate_assert 04 serial-absent 'exited status=139'
 
 vgate_assert 04 python-archive tools/gate/spec-support/go-emoji.pyar assert-04-python-01
 
@@ -287,8 +279,6 @@ vgate_assert 05 serial-contains 'gotabwm: state save id='
 vgate_assert 05 serial-contains 'gotabwm: snapshot saved bytes='
 vgate_assert 05 serial-contains 'rx-goemoji-05'
 vgate_assert 05 serial-absent 'goemoji: clip refuse'
-vgate_assert 05 serial-absent '[EXC] parking:'
-vgate_assert 05 serial-absent 'exited status=139'
 
 # run 06: the restore boot
 # SESSION.TABS on the armed share still names GOEMOJI with the v2 blob, so this boot's seat
@@ -324,8 +314,6 @@ vgate_assert 06 serial-contains 'goemoji: favs U+1F525'
 vgate_assert 06 serial-contains 'goemoji: recents U+2764 U+1F525'
 vgate_assert 06 serial-contains 'goemoji: present'
 vgate_assert 06 serial-contains 'rx-goemoji-06'
-vgate_assert 06 serial-absent '[EXC] parking:'
-vgate_assert 06 serial-absent 'exited status=139'
 
 # A run-scoped `--cvc-file` overrides the armed share for that boot only; enforce mode uses no
 # user rows, so the compiled base rows decide.
@@ -381,7 +369,5 @@ vgate_assert 07 serial-absent 'refused:file_denied name=GOTABWM.ELF'
 vgate_assert 07 serial-absent 'refused:'
 vgate_assert 07 serial-absent 'verdict=audit:'
 vgate_assert 07 serial-absent 'goemoji: clip refuse'
-vgate_assert 07 serial-absent '[EXC] parking:'
-vgate_assert 07 serial-absent 'exited status=139'
 
 vgate_assert 07 python-archive tools/gate/spec-support/go-emoji.pyar assert-07-python-01

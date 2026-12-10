@@ -33,6 +33,5 @@ vgate_assert 01 serial-contains 'stat: monitor command'
 vgate_assert 01 serial-contains 'NOTE.ELF: host-share application'
 vgate_assert 01 serial-contains 'nope.bin: not found'
 vgate_assert 01 serial-contains 'rx-inv-ok'
-vgate_assert 01 serial-absent '[EXC] parking:'
 
 vgate_assert 01 python-archive tools/gate/spec-support/live-inventory.pyar assert-01-python-01

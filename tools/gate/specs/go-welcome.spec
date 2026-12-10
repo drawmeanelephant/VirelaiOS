@@ -86,8 +86,6 @@ vgate_assert 01 serial-contains 'rx-go-welcome-restored'
 
 vgate_assert 01 serial-absent 'gowelcome: state refused'
 vgate_assert 01 serial-absent 'gotabwm: state drop'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 
 # Avoid Esc: it can race a modal focus grab and quit the app. Terminal geometry: the 512x384
 # canvas scales x2.5/y1.875 into 1280x720; natural (309,308,91,48) -> centre (886,622).
@@ -130,8 +128,6 @@ vgate_assert 02 serial-contains 'gowelcome: done tried='
 vgate_assert 02 serial-contains 'gowelcome: done mascot qoi 64x64'
 vgate_assert 02 serial-contains 'rx-go-welcome-done'
 
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 serial-absent 'exited status=139'
 
 # --- run 03: the designed Help button ---
 # GOHELP is really staged, so activation evidence is its own open chain; in-guest exec never
@@ -162,6 +158,3 @@ vgate_assert 03 serial-contains 'gohelp: catalog n='
 vgate_assert 03 serial-contains 'gohelp: ready'
 vgate_assert 03 serial-contains 'gowelcome: try 1 done blur'
 vgate_assert 03 serial-contains 'rx-go-welcome-help'
-
-vgate_assert 03 serial-absent '[EXC] parking:'
-vgate_assert 03 serial-absent 'exited status=139'

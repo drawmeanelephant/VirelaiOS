@@ -59,8 +59,6 @@ vgate_assert 01 serial-contains 'goedit: lease released'
 vgate_assert 01 serial-contains 'goedit: close'
 vgate_assert 01 serial-contains 'goedit OK'
 vgate_assert 01 serial-contains 'rx-goedit-ok'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 
 vgate_assert 01 python-archive tools/gate/spec-support/go-edit.pyar assert-01-python-01
 
@@ -103,7 +101,6 @@ vgate_assert 02 serial-contains 'goedit: save error /host/EDIT/LEASE.TXT -11'
 vgate_assert 02 serial-absent 'goedit: saved '
 vgate_assert 02 serial-contains 'goedit: close'
 vgate_assert 02 serial-contains 'rx-goedit-lease-ok'
-vgate_assert 02 serial-absent '[EXC] parking:'
 
 vgate_assert 02 python-archive tools/gate/spec-support/go-edit.pyar assert-02-python-01
 
@@ -136,7 +133,6 @@ vgate_assert 03 serial-contains 'goedit: saved /host/EDIT/LEASE.TXT n=14'
 vgate_assert 03 serial-contains 'goedit: lease released'
 vgate_assert 03 serial-absent 'goedit: lease released rc='
 vgate_assert 03 serial-contains 'rx-goedit-ok'
-vgate_assert 03 serial-absent '[EXC] parking:'
 
 vgate_assert 03 python-archive tools/gate/spec-support/go-edit.pyar assert-03-python-01
 
@@ -165,7 +161,6 @@ vgate_assert 04 serial-count 'goedit: saved /host/EDIT/HEAP.TXT' 5
 vgate_assert 04 serial-absent 'heap: leak suspected'
 vgate_assert 04 serial-absent 'heap: publisher error'
 vgate_assert 04 serial-absent 'fatal error:'
-vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 share-contains 'EDIT/HEAP.TXT' 'ABCDE'
 vgate_assert 04 share-contains 'HEAP/GOEDIT.ELF.TXT' 'H1 '
 
@@ -205,8 +200,6 @@ vgate_assert 05 serial-contains 'goedit: status line=3/3 col=1 *'
 
 vgate_assert 05 serial-contains 'goedit: saved /host/EDIT/UNDO.TXT n=5'
 vgate_assert 05 serial-contains 'rx-goedit-undo-ok'
-vgate_assert 05 serial-absent '[EXC] parking:'
-vgate_assert 05 serial-absent 'exited status=139'
 
 vgate_assert 05 python-archive tools/gate/spec-support/go-edit.pyar assert-05-python-01
 
@@ -251,8 +244,6 @@ vgate_assert 06 serial-contains 'goedit: saved /host/EDIT/CLIP.TXT n=8'
 
 vgate_assert 06 python-archive tools/gate/spec-support/go-edit.pyar assert-06-python-01
 vgate_assert 06 serial-contains 'rx-goedit-clip-ok'
-vgate_assert 06 serial-absent '[EXC] parking:'
-vgate_assert 06 serial-absent 'exited status=139'
 
 vgate_assert 06 python-archive tools/gate/spec-support/go-edit.pyar assert-06-python-02
 
@@ -296,7 +287,6 @@ vgate_assert 07 serial-absent 'goedit: paste n='
 vgate_assert 07 serial-absent 'goedit: saved '
 vgate_assert 07 serial-contains 'goedit: close'
 vgate_assert 07 serial-contains 'rx-goedit-refuse-ok'
-vgate_assert 07 serial-absent '[EXC] parking:'
 
 # --- run 08: replace-current and replace-all ---
 vgate_file script2-08.txt <<'EOF'
@@ -327,8 +317,6 @@ vgate_assert 08 serial-contains "goedit: find 'one' hit=1/2"
 vgate_assert 08 serial-contains "goedit: replace-all 'one' -> 'X' n=2"
 vgate_assert 08 serial-contains 'goedit: saved /host/EDIT/REPL.TXT n=14'
 vgate_assert 08 serial-contains 'rx-goedit-repl-ok'
-vgate_assert 08 serial-absent '[EXC] parking:'
-vgate_assert 08 serial-absent 'exited status=139'
 
 vgate_assert 08 python-archive tools/gate/spec-support/go-edit.pyar assert-08-python-01
 
@@ -368,8 +356,6 @@ vgate_assert 09 serial-contains 'goedit: buffer switch i=1/2'
 vgate_assert 09 serial-contains 'goedit: dirty'
 vgate_assert 09 serial-contains 'rx-goedit-pick-ok'
 vgate_assert 09 serial-absent 'goedit: pick cancel'
-vgate_assert 09 serial-absent '[EXC] parking:'
-vgate_assert 09 serial-absent 'exited status=139'
 
 vgate_assert 09 python-archive tools/gate/spec-support/go-edit.pyar assert-09-python-01
 
@@ -408,8 +394,6 @@ vgate_assert 10 serial-contains 'rx-goedit-empty-ok'
 vgate_assert 10 serial-absent 'goedit: saved '
 # a missing file is the create path — the banner must NOT raise here.
 vgate_assert 10 serial-absent 'goedit: banner '
-vgate_assert 10 serial-absent '[EXC] parking:'
-vgate_assert 10 serial-absent 'exited status=139'
 
 # The guest's own composite, streamed raw: --snapshot-after rides the kind-4 channel, so the
 # probe reads the real 1280x720 BGRX scanout — no host screen-capture permission in the path.
@@ -461,8 +445,6 @@ vgate_assert 11 serial-contains 'goedit: banner save /host/EDIT refused rc=-11'
 vgate_assert 11 serial-contains 'goedit: banner act dismiss'
 vgate_assert 11 serial-contains 'rx-goedit-banner-ok'
 vgate_assert 11 serial-absent 'goedit: saved '
-vgate_assert 11 serial-absent '[EXC] parking:'
-vgate_assert 11 serial-absent 'exited status=139'
 
 vgate_assert 11 python-archive tools/gate/spec-support/go-edit.pyar assert-11-python-01
 
@@ -506,8 +488,6 @@ vgate_assert 12 serial-absent 'goedit: hints row ctrl+shift+c '
 vgate_assert 12 serial-contains 'goedit: hints close'
 vgate_assert 12 serial-contains 'goedit: close'
 vgate_assert 12 serial-contains 'rx-goedit-hints-ok'
-vgate_assert 12 serial-absent '[EXC] parking:'
-vgate_assert 12 serial-absent 'exited status=139'
 
 # --- run 13: bracket match highlight + jump ---
 # The leg boots with NO seat: under the registered tabwm seat the kernel skips blitting migrated
@@ -555,8 +535,6 @@ vgate_assert 13 serial-contains 'goedit: buffer switch i=1/1 path=/host/EDIT/BKT
 vgate_assert 13 serial-contains 'goedit: heat fns=3 mapped=0 samples=100 top=main.f pct=80'
 vgate_assert 13 serial-contains 'goedit: heat fns=3 mapped=2 samples=100 top=main.f pct=80'
 vgate_assert 13 serial-contains 'rx-goedit-match-ok'
-vgate_assert 13 serial-absent '[EXC] parking:'
-vgate_assert 13 serial-absent 'exited status=139'
 
 # The pixel probe reads the guest's own composite: --snapshot-after rides the kind-4 channel, so
 # the evidence is the real 1280x720 BGRX scanout — no host screen-capture permission in the
@@ -597,8 +575,6 @@ vgate_assert 14 serial-contains 'goedit: minimap on'
 vgate_assert 14 serial-contains 'goedit: minimap line=30'
 vgate_assert 14 serial-contains 'goedit: status line=30/61 col=1'
 vgate_assert 14 serial-contains 'rx-goedit-mini-ok'
-vgate_assert 14 serial-absent '[EXC] parking:'
-vgate_assert 14 serial-absent 'exited status=139'
 
 vgate_assert 14 snapshot-archive 'snap-14-*.raw' tools/gate/spec-support/go-edit.pyar assert-14-snapshot-01
 
@@ -661,8 +637,6 @@ vgate_assert 15 serial-contains 'gotabwm: cursor shape txt'
 vgate_assert 15 serial-contains 'gotabwm: alt-tab id='
 
 vgate_assert 15 serial-contains 'goedit: status line=2/2 col=4 *'
-vgate_assert 15 serial-absent '[EXC] parking:'
-vgate_assert 15 serial-absent 'exited status=139'
 
 vgate_assert 15 share-contains SETTINGS.TXT 'theme=light'
 
@@ -704,8 +678,6 @@ vgate_assert 16 serial-contains 'goedit: saved /host/EDIT/PDFSEED.TXT n=21'
 vgate_assert 16 serial-absent 'goedit: saved /host/EDIT/EXPORT.PDF'
 vgate_assert 16 serial-absent 'edit: export refused'
 vgate_assert 16 serial-contains 'rx-goedit-pdf-ok'
-vgate_assert 16 serial-absent '[EXC] parking:'
-vgate_assert 16 serial-absent 'exited status=139'
 
 vgate_assert 16 python-archive tools/gate/spec-support/go-edit.pyar assert-16-python-01
 
@@ -741,8 +713,6 @@ vgate_assert 17 serial-contains 'heap: sample app=GOEDIT.ELF'
 vgate_assert 17 serial-contains 'heap: done app=GOEDIT.ELF'
 vgate_assert 17 serial-absent 'goedit: buffer full'
 vgate_assert 17 serial-absent 'goedit: save error'
-vgate_assert 17 serial-absent '[EXC] parking:'
-vgate_assert 17 serial-absent 'exited status=139'
 
 vgate_file script2-18.txt <<'EOFS'
 exec GOEDIT.ELF /host/EDIT/SEED.TXT
@@ -769,8 +739,6 @@ vgate_assert 18 serial-contains 'goedit: menu open'
 vgate_assert 18 serial-contains 'goedit: menu Save'
 vgate_assert 18 serial-contains 'goedit: saved /host/EDIT/SEED.TXT n='
 vgate_assert 18 serial-contains 'rx-goedit-menu-ok'
-vgate_assert 18 serial-absent '[EXC] parking:'
-vgate_assert 18 serial-absent 'exited status=139'
 
 # --- run 19: the ctrl+p quick-open palette ---
 vgate_setup_python_archive tools/gate/spec-support/go-edit.pyar setup-08
@@ -814,8 +782,6 @@ vgate_assert 19 serial-contains 'goedit: buffer switch i=3/3 path=/host/EDIT/QO3
 vgate_assert 19 serial-contains "goedit: qopen 'ZZZ' n=0"
 vgate_assert 19 serial-contains 'goedit: qopen cancel'
 vgate_assert 19 serial-contains 'rx-goedit-qopen-ok'
-vgate_assert 19 serial-absent '[EXC] parking:'
-vgate_assert 19 serial-absent 'exited status=139'
 
 # --- runs 20-22: format-on-save is the shipped build ---
 # Each leg opens its own 42-byte unformatted.go seed, Ctrl-S formats in place (one op ->
@@ -864,8 +830,6 @@ for leg in 20 21 22; do
     vgate_assert "$leg" serial-contains "goedit: saved /host/EDIT/FMT$n.GO n=41"
     vgate_assert "$leg" serial-contains 'goedit: close'
     vgate_assert "$leg" serial-contains 'rx-goedit-fmt-ok'
-    vgate_assert "$leg" serial-absent '[EXC] parking:'
-    vgate_assert "$leg" serial-absent 'exited status=139'
 
     vgate_assert "$leg" python-archive tools/gate/spec-support/go-edit.pyar assert-leg-python-01
 done
@@ -906,7 +870,5 @@ vgate_assert 23 serial-contains 'goedit: pointer down off=42'
 vgate_assert 23 serial-contains 'goedit: pointer up off=46 sel=4'
 vgate_assert 23 serial-contains 'goedit: status line=4/46 col=5 sel=4'
 vgate_assert 23 serial-contains 'rx-goedit-pointer-ok'
-vgate_assert 23 serial-absent '[EXC] parking:'
-vgate_assert 23 serial-absent 'exited status=139'
 
 vgate_assert 23 snapshot-archive 'snap-23-*.raw' tools/gate/spec-support/go-edit.pyar assert-23-snapshot-01

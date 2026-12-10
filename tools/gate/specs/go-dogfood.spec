@@ -193,8 +193,6 @@ vgate_assert 01 serial-count 'gotabwm: tab open id=' 2
 # NOT `serial-absent 'tabwm: registered'`: that is a SUBSTRING match (grep -F) and `gotabwm:
 # registered` contains it, so the assert could never pass.
 vgate_assert 01 serial-absent 'wm: autostart tabwm'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 
 # The order, at LINE START (a staged line that merely contains a marker cannot satisfy it -- the
 # same reason go-sh.spec anchors its typed markers).
@@ -260,8 +258,6 @@ vgate_assert 02 serial-contains 'dogfood: ok'
 vgate_assert 02 serial-contains 'rx-dogfood-02-ok'
 vgate_assert 02 serial-count 'gotabwm: tab open id=' 2
 vgate_assert 02 serial-absent 'wm: autostart tabwm'
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 serial-absent 'exited status=139'
 
 vgate_assert 02 python-archive tools/gate/spec-support/go-dogfood.pyar assert-02-python-01
 
@@ -305,7 +301,6 @@ vgate_assert 03 serial-contains 'gotabwm: tab open id='
 vgate_assert 03 serial-contains 'gosh: prompt'
 vgate_assert 03 serial-contains 'rx-dogfood-03-ok'
 vgate_assert 03 serial-absent 'wm: autostart tabwm'
-vgate_assert 03 serial-absent '[EXC] parking:'
 
 # Scale the capture (the window capture is 2x the 1280x720 scanout) instead of pinning counts to
 # one backing scale, and count only GREEN-dominant pixels: the probe window's chrome that used
@@ -416,8 +411,6 @@ vgate_assert 04 serial-contains 'charmhello: repainted'
 vgate_assert 04 serial-absent 'keyboard resize failed'
 
 vgate_assert 04 serial-count 'gotabwm: tab open id=' 2
-vgate_assert 04 serial-absent '[EXC] parking:'
-vgate_assert 04 serial-absent 'exited status=139'
 
 # THE acceptance chain, in order, with the three cross-card pins: (b) the paste carries >256 B
 # INCLUDING row2's 12 rune bytes (floor 270: the serial console cannot emit wide glyphs at all —
@@ -495,8 +488,6 @@ vgate_assert 05 serial-absent 'gotabwm: notify history write fail'
 vgate_assert 05 serial-absent 'gotabwm: notify history bad'
 vgate_assert 05 share-contains SETTINGS.TXT 'notify_dnd=on'
 vgate_assert 05 serial-absent 'wm: autostart tabwm'
-vgate_assert 05 serial-absent '[EXC] parking:'
-vgate_assert 05 serial-absent 'exited status=139'
 vgate_assert 05 serial-contains 'rx-dogfood-05-ok'
 
 # The chain as an ORDERING check, and the "not shown" half: exactly ONE toast was ever queued
@@ -544,8 +535,6 @@ vgate_assert 06 serial-contains 'gotabwm: notify dnd=off via=seat persisted=1'
 vgate_assert 06 share-contains SETTINGS.TXT 'notify_dnd=off'
 vgate_assert 06 share-equals NOTIFY.HIST notify-hist-05.bin
 vgate_assert 06 serial-absent 'gotabwm: notify history write'
-vgate_assert 06 serial-absent '[EXC] parking:'
-vgate_assert 06 serial-absent 'exited status=139'
 vgate_assert 06 serial-contains 'rx-dogfood-06-ok'
 
 vgate_assert 06 python-archive tools/gate/spec-support/go-dogfood.pyar assert-06-python-01
@@ -599,7 +588,6 @@ vgate_assert 07 serial-absent 'gosound: rec wrote'
 vgate_assert 07 serial-absent 'gosound: rec level='
 vgate_assert 07 serial-contains 'rx-dogfood-07-ok'
 vgate_assert 07 serial-absent '[EXC] parking'
-vgate_assert 07 serial-absent 'exited status=139'
 
 # A refused record leaves nothing behind on the share -- the guest's file channel is the second
 # reporter and its silence must agree with serial.
@@ -709,8 +697,6 @@ vgate_assert 08 serial-contains 'goterm: sel-paste n=17'
 vgate_assert 08 serial-contains 'goterm: line echo sel-live-ok'
 vgate_assert 08 serial-contains 'goterm: done status=0'
 vgate_assert 08 serial-count 'gotabwm: tab open id=' 4
-vgate_assert 08 serial-absent '[EXC] parking:'
-vgate_assert 08 serial-absent 'exited status=139'
 
 vgate_assert 08 python-archive tools/gate/spec-support/go-dogfood.pyar assert-08-python-02
 
@@ -837,8 +823,6 @@ vgate_assert 09 serial-absent 'gotabwm: rail-click'
 vgate_assert 09 serial-absent 'dui: term sel'
 vgate_assert 09 serial-absent 'gotabwm: drag'
 
-vgate_assert 09 serial-absent '[EXC] parking:'
-vgate_assert 09 serial-absent 'exited status=139'
 
 vgate_assert 09 python-archive tools/gate/spec-support/go-dogfood.pyar assert-01-python-05
 
@@ -927,8 +911,6 @@ vgate_assert 11 serial-absent 'gotabwm: unlocked'
 # The refusal is a UI-surface marker itself (the power row's name + serial); the refusal-pair
 # audit must not flag it as serial-only.
 vgate_assert 11 serial-contains 'rx-dogfood-11-ok'
-vgate_assert 11 serial-absent '[EXC] parking:'
-vgate_assert 11 serial-absent 'exited status=139'
 
 vgate_file script-12a.txt <<'EOF'
 exec GOVAULT.ELF
@@ -973,8 +955,6 @@ vgate_assert 12 serial-absent 'gosh: line badpass'
 vgate_assert 12 serial-absent 'gotabwm: lock refused'
 vgate_assert 12 python-archive tools/gate/spec-support/go-dogfood.pyar assert-12-python-01
 vgate_assert 12 serial-contains 'rx-dogfood-12-ok'
-vgate_assert 12 serial-absent '[EXC] parking:'
-vgate_assert 12 serial-absent 'exited status=139'
 
 vgate_assert 12 python-archive tools/gate/spec-support/go-dogfood.pyar assert-12-python-02
 
@@ -1079,8 +1059,6 @@ vgate_assert 13 serial-contains 'rx-m190f-ok'
 vgate_assert 13 serial-absent 'gotabwm: rail-click'
 vgate_assert 13 serial-absent 'dui: term sel'
 vgate_assert 13 serial-absent 'gotabwm: drag'
-vgate_assert 13 serial-absent '[EXC] parking:'
-vgate_assert 13 serial-absent 'exited status=139'
 
 vgate_assert 13 python-archive tools/gate/spec-support/go-dogfood.pyar assert-01-python-05
 

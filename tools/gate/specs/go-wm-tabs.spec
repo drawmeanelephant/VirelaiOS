@@ -143,8 +143,6 @@ vgate_assert 01 serial-contains 'wm: unregistered, shim resumed'
 vgate_assert 01 serial-contains 'rx-gotabwm-tabs-ok'
 
 vgate_assert 01 serial-contains 'dui: windows=4 focused='
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 # pin-stay wrote `.tabs` v2 while both tabs still existed.: a close is a mutation too, so the
 # file this boot leaves is the strip it ENDED with — one tab (the choreography closed Calc
 # first, because pin-stay pinned it) — and closing the last tab still must not publish an empty
@@ -198,8 +196,6 @@ vgate_assert 02 serial-contains 'gotabwm: host done'
 vgate_assert 02 serial-contains 'gotabwm: close'
 vgate_assert 02 serial-contains 'gotabwm OK'
 vgate_assert 02 serial-contains 'rx-gotabwm-session-ok'
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 serial-absent 'exited status=139'
 
 vgate_run 03 -- \
     --screen '$RUN_DIR/screen-03' \
@@ -242,8 +238,6 @@ vgate_assert 03 serial-contains 'gotabwm: close'
 vgate_assert 03 serial-contains 'gotabwm OK'
 vgate_assert 03 serial-contains 'wm: unregistered, shim resumed'
 vgate_assert 03 serial-contains 'rx-gotabwm-apps-ok'
-vgate_assert 03 serial-absent '[EXC] parking:'
-vgate_assert 03 serial-absent 'exited status=139'
 vgate_assert 03 serial-absent 'newosproc: sys_thread create failed'
 
 vgate_assert 03 python-archive tools/gate/spec-support/go-wm-tabs.pyar assert-03-python-03
@@ -296,8 +290,6 @@ vgate_assert 04 serial-contains 'gotabwm: tabs empty'
 vgate_assert 04 serial-contains 'gotabwm OK'
 vgate_assert 04 serial-contains 'wm: unregistered, shim resumed'
 vgate_assert 04 serial-contains 'rx-gotabwm-freeze-ok'
-vgate_assert 04 serial-absent '[EXC] parking:'
-vgate_assert 04 serial-absent 'exited status=139'
 vgate_assert 04 python-archive tools/gate/spec-support/go-wm-tabs.pyar assert-04-python-01
 
 vgate_assert 04 python-archive tools/gate/spec-support/go-wm-tabs.pyar assert-04-python-02
@@ -341,8 +333,6 @@ vgate_assert 05 serial-absent 'gotabwm: ptr'
 # unregistered` here: run 06 owns both, because its script3 fires on the seat's exit rather than
 # on `gotabwm: present`.
 vgate_assert 05 serial-contains 'rx-gotabwm-start-ok'
-vgate_assert 05 serial-absent '[EXC] parking:'
-vgate_assert 05 serial-absent 'exited status=139'
 vgate_assert 05 python-archive tools/gate/spec-support/go-wm-tabs.pyar assert-05-python-01
 
 vgate_assert 05 snapshot-archive 'screen-05-after*' tools/gate/spec-support/go-wm-tabs.pyar assert-05-snapshot-01
@@ -389,8 +379,6 @@ vgate_assert 06 serial-contains 'gotabwm: launcher open n='
 vgate_assert 06 serial-contains 'gotabwm OK'
 vgate_assert 06 serial-contains 'wm: unregistered, shim resumed'
 vgate_assert 06 serial-contains 'rx-gotabwm-start-click-ok'
-vgate_assert 06 serial-absent '[EXC] parking:'
-vgate_assert 06 serial-absent 'exited status=139'
 vgate_assert 06 python-archive tools/gate/spec-support/go-wm-tabs.pyar assert-06-python-01
 
 # Run 07 needs the same empty strip as run 06 (no session is written by a seat-only run, but a
@@ -472,8 +460,6 @@ vgate_assert 07 share-contains SELFTEST/LAYOUT.txt 'x=803 y=22 w=477 h=670'
 vgate_assert 07 python-archive tools/gate/spec-support/go-wm-tabs.pyar assert-07-python-04
 
 vgate_assert 07 serial-contains 'rx-gotabwm-sash-ok'
-vgate_assert 07 serial-absent '[EXC] parking:'
-vgate_assert 07 serial-absent 'exited status=139'
 
 vgate_assert 07 python-archive tools/gate/spec-support/go-wm-tabs.pyar assert-07-python-05
 
@@ -533,7 +519,6 @@ vgate_assert 08 serial-contains 'gotabwm: nav poll id='
 vgate_assert 08 serial-contains 'gofiles: nav back to /host/NAV'
 vgate_assert 08 serial-contains 'rx-gotabwm-nav-ok'
 vgate_assert 08 serial-absent '\[EXC\]'
-vgate_assert 08 serial-absent '[EXC] parking:'
 
 # Also pinned: a deduped re-declare must not print, so exactly two seat-side nav declares exist.
 vgate_assert 08 python-archive tools/gate/spec-support/go-wm-tabs.pyar assert-08-python-01
@@ -605,8 +590,6 @@ vgate_assert 09 serial-contains 'gotabwm: session write n=2'
 vgate_assert 09 serial-absent 'gotabwm: tab close id='
 vgate_assert 09 serial-absent 'gotabwm: host close id='
 vgate_assert 09 serial-contains 'rx-gotabwm-session-write-ok'
-vgate_assert 09 serial-absent '[EXC] parking:'
-vgate_assert 09 serial-absent 'exited status=139'
 
 # The strip order is resolved from the seat's own markers, not assumed: script2's two execs are
 # unordered (SPEC.md — `exec` returns at spawn), so whichever client binds first owns slot 0 and
@@ -673,8 +656,6 @@ vgate_assert 10 serial-absent 'gotabwm: tab close id='
 vgate_assert 10 serial-absent 'gotabwm: session bad'
 vgate_assert 10 serial-absent 'gotabwm: first-boot workspace'
 vgate_assert 10 serial-contains 'rx-gotabwm-session-restore-ok'
-vgate_assert 10 serial-absent '[EXC] parking:'
-vgate_assert 10 serial-absent 'exited status=139'
 vgate_assert 10 python-archive tools/gate/spec-support/go-wm-tabs.pyar assert-10-python-03
 
 vgate_assert 10 snapshot-archive 'snap-10-*.raw' tools/gate/spec-support/go-wm-tabs.pyar assert-10-snapshot-01
@@ -738,8 +719,6 @@ vgate_assert 11 serial-contains 'wmrpcprobe: short-frame drain ok'
 vgate_assert 11 serial-contains 'wmrpcprobe: auth probe ok'
 vgate_assert 11 serial-contains 'gotabwm: rpc refuse id='
 vgate_assert 11 serial-absent 'wmrpcprobe: FAIL'
-vgate_assert 11 serial-absent '[EXC] parking:'
-vgate_assert 11 serial-absent 'exited status=139'
 
 # --- Run 12: save_state on the snapshot chord — the app's blob ---
 
@@ -791,8 +770,6 @@ vgate_assert 12 serial-absent 'gotabwm: state drop'
 
 vgate_assert 12 python-archive tools/gate/spec-support/go-wm-tabs.pyar assert-12-python-01
 vgate_assert 12 serial-contains 'rx-gotabwm-state-save-ok'
-vgate_assert 12 serial-absent '[EXC] parking:'
-vgate_assert 12 serial-absent 'exited status=139'
 
 # --- Run 13: the restore half — a FRESH boot loads the file run ---
 # 12 left, re-execs GOTABAPP.ELF, the app's restore_state request gets the blob back byte-intact
@@ -838,8 +815,6 @@ vgate_assert 13 serial-contains 'gotabapp: state restored len=30'
 vgate_assert 13 serial-absent 'gotabapp: state mismatch'
 vgate_assert 13 serial-absent 'gotabwm: state drop'
 vgate_assert 13 serial-contains 'rx-gotabwm-state-restore-ok'
-vgate_assert 13 serial-absent '[EXC] parking:'
-vgate_assert 13 serial-absent 'exited status=139'
 
 # --- Run 14: GOEDIT as the state client — a REAL session, not ---
 
@@ -900,8 +875,6 @@ vgate_assert 14 serial-absent 'gotabwm: state drop'
 
 vgate_assert 14 python-archive tools/gate/spec-support/go-wm-tabs.pyar assert-14-python-01
 vgate_assert 14 serial-contains 'rx-goedit-state-save-ok'
-vgate_assert 14 serial-absent '[EXC] parking:'
-vgate_assert 14 serial-absent 'exited status=139'
 
 # --- Run 15: the restore half ---
 
@@ -952,8 +925,6 @@ vgate_assert 15 serial-contains 'goedit: status line=3/4 col=2 sel=2'
 
 vgate_assert 15 serial-contains 'goedit: undo n=0 cur=16'
 vgate_assert 15 serial-contains 'rx-goedit-state-restore-ok'
-vgate_assert 15 serial-absent '[EXC] parking:'
-vgate_assert 15 serial-absent 'exited status=139'
 
 # --- Run 16: WEB as the state client — a real session, not the ---
 # WEB.ELF opens /host/FORM.HTML (taller than the 720 CSS px viewport), pagedown leaves a real
@@ -1010,8 +981,6 @@ vgate_assert 16 serial-absent 'gotabwm: state drop'
 
 vgate_assert 16 python-archive tools/gate/spec-support/go-wm-tabs.pyar assert-16-python-01
 vgate_assert 16 serial-contains 'rx-web-state-save-ok'
-vgate_assert 16 serial-absent '[EXC] parking:'
-vgate_assert 16 serial-absent 'exited status=139'
 
 # --- Run 17: the restore half ---
 
@@ -1055,8 +1024,6 @@ vgate_assert 17 python-archive tools/gate/spec-support/go-wm-tabs.pyar assert-17
 vgate_assert 17 serial-absent 'web: state refused'
 vgate_assert 17 serial-absent 'gotabwm: state drop'
 vgate_assert 17 serial-contains 'rx-web-state-restore-ok'
-vgate_assert 17 serial-absent '[EXC] parking:'
-vgate_assert 17 serial-absent 'exited status=139'
 
 # --- Run 18: the session-fidelity acceptance — ONE live session ---
 # GOTERM + WEB.ELF open first (one script2 — their strip order races but nothing below reads it:
@@ -1121,8 +1088,6 @@ vgate_assert 18 serial-contains 'gotabwm: snapshot saved '
 vgate_assert 18 serial-absent 'gotabwm: state drop'
 
 vgate_assert 18 python-archive tools/gate/spec-support/go-wm-tabs.pyar assert-18-python-01
-vgate_assert 18 serial-absent '[EXC] parking:'
-vgate_assert 18 serial-absent 'exited status=139'
 
 # --- Run 19: the restart half ---
 
@@ -1176,8 +1141,6 @@ vgate_assert 19 serial-contains 'web: state restored url=/host/FORM.HTML'
 vgate_assert 19 serial-contains 'goedit: state restored cur=17'
 vgate_assert 19 python-archive tools/gate/spec-support/go-wm-tabs.pyar assert-19-python-01
 vgate_assert 19 serial-contains 'rx-m125g-back-ok'
-vgate_assert 19 serial-absent '[EXC] parking:'
-vgate_assert 19 serial-absent 'exited status=139'
 
 # --- Run 20: the split is a tree ---
 
@@ -1234,8 +1197,6 @@ vgate_assert 20 serial-contains 'gotabwm: session write n=3'
 vgate_assert 20 serial-contains 'gotabwm: snapshot saved'
 vgate_assert 20 serial-contains 'rx-gotabwm-tree-ok'
 vgate_assert 20 serial-absent 'gotabwm: panes bad'
-vgate_assert 20 serial-absent '[EXC] parking:'
-vgate_assert 20 serial-absent 'exited status=139'
 vgate_assert 20 python-archive tools/gate/spec-support/go-wm-tabs.pyar assert-20-python-01
 
 # --- Run 21: the snapshot restore round-trip ---
@@ -1272,8 +1233,6 @@ vgate_assert 21 serial-contains 'gotabwm: session reexec n=3'
 vgate_assert 21 serial-contains 'gotabwm: session live n=3'
 vgate_assert 21 serial-contains 'rx-gotabwm-tree-restore-ok'
 vgate_assert 21 serial-absent 'gotabwm: panes bad'
-vgate_assert 21 serial-absent '[EXC] parking:'
-vgate_assert 21 serial-absent 'exited status=139'
 vgate_assert 21 python-archive tools/gate/spec-support/go-wm-tabs.pyar assert-21-python-01
 
 # --- Run 22: spaces — named tab groups ---
@@ -1334,8 +1293,6 @@ vgate_assert 22 serial-contains 'gotabwm: snapshot saved'
 vgate_assert 22 serial-contains 'rx-gotabwm-spaces-ok'
 vgate_assert 22 serial-absent 'gotabwm: panes bad'
 vgate_assert 22 serial-absent 'gotabwm: session bad'
-vgate_assert 22 serial-absent '[EXC] parking:'
-vgate_assert 22 serial-absent 'exited status=139'
 vgate_assert 22 python-archive tools/gate/spec-support/go-wm-tabs.pyar assert-22-python-01
 
 # --- Run 23: the snapshot restore ---
@@ -1382,8 +1339,6 @@ vgate_assert 23 serial-contains 'gotabwm: space switch 2->1'
 vgate_assert 23 serial-contains 'rx-gotabwm-spaces-restore-ok'
 vgate_assert 23 serial-absent 'gotabwm: panes bad'
 vgate_assert 23 serial-absent 'gotabwm: session bad'
-vgate_assert 23 serial-absent '[EXC] parking:'
-vgate_assert 23 serial-absent 'exited status=139'
 
 # --- Run 24: pane posture — zoom, rail drag into a pane, MRU ---
 # Chord/pointer choreography (each stage waits on the previous leg's own marker): ctrl-shift-v
@@ -1452,8 +1407,6 @@ vgate_assert 24 serial-contains 'gotabwm: tab close id='
 vgate_assert 24 serial-contains 'gotabwm: focus restore id='
 vgate_assert 24 serial-contains ' why=close'
 vgate_assert 24 serial-absent 'gotabwm: panes bad'
-vgate_assert 24 serial-absent '[EXC] parking:'
-vgate_assert 24 serial-absent 'exited status=139'
 # Zoom ordering + the zoomed LAYOUT dump: the layout lines between `zoom on` and `zoom off` show
 # the zoomed tab at the full viewport with focus=1 (the dump names the applied rect, not the
 # tree's).
@@ -1537,8 +1490,6 @@ vgate_assert 25 serial-contains 'gotabwm: session spaces n=3'
 vgate_assert 25 serial-contains 'rx-gotabwm-space-switcher-ok'
 vgate_assert 25 serial-absent 'gotabwm: panes bad'
 vgate_assert 25 serial-absent 'gotabwm: session bad'
-vgate_assert 25 serial-absent '[EXC] parking:'
-vgate_assert 25 serial-absent 'exited status=139'
 
 vgate_assert 25 python-archive tools/gate/spec-support/go-wm-tabs.pyar assert-25-python-01
 # Scoped to the full-viewport tab rows (the seat's own small sink/chrome windows are user-kind
@@ -1596,8 +1547,6 @@ vgate_assert 26 serial-contains 'gotabwm: snapshot saved'
 vgate_assert 26 serial-absent 'goassist: state refused'
 vgate_assert 26 serial-absent 'gopaint: state stale'
 vgate_assert 26 serial-absent 'gotabwm: state drop'
-vgate_assert 26 serial-absent '[EXC] parking:'
-vgate_assert 26 serial-absent 'exited status=139'
 
 # --- Run 27: pair A restore — the seat re-execs both recorded bins ---
 # (both declare their ELF names, so no alias is needed) and each app's own marker reports the
@@ -1644,8 +1593,6 @@ vgate_assert 27 serial-contains 'rx-audit-a-rest-ok'
 vgate_assert 27 serial-absent 'goassist: state refused'
 vgate_assert 27 serial-absent 'gopaint: state stale'
 vgate_assert 27 serial-absent 'gotabwm: state drop'
-vgate_assert 27 serial-absent '[EXC] parking:'
-vgate_assert 27 serial-absent 'exited status=139'
 
 # --- Run 28: pair B save — GOREADER + GOSHEET ---
 
@@ -1700,8 +1647,6 @@ vgate_assert 28 serial-absent 'gosheet: state stale'
 vgate_assert 28 serial-absent 'gosheet: state oversize'
 vgate_assert 28 serial-absent 'goreader: refuse'
 vgate_assert 28 serial-absent 'gotabwm: state drop'
-vgate_assert 28 serial-absent '[EXC] parking:'
-vgate_assert 28 serial-absent 'exited status=139'
 
 # --- Run 29: pair B restore — the sheet row re-execs its ELF-named ---
 
@@ -1746,8 +1691,6 @@ vgate_assert 29 serial-contains 'rx-audit-b-rest-ok'
 vgate_assert 29 serial-absent 'gosheet: state stale'
 vgate_assert 29 serial-absent 'goreader: state stale'
 vgate_assert 29 serial-absent 'gotabwm: state drop'
-vgate_assert 29 serial-absent '[EXC] parking:'
-vgate_assert 29 serial-absent 'exited status=139'
 
 # --- Run 30: pair C save — GOMINE + GOCLOCK ---
 
@@ -1801,8 +1744,6 @@ vgate_assert 30 serial-contains 'gotabwm: snapshot saved'
 vgate_assert 30 serial-absent 'goclock: alarm save failed'
 vgate_assert 30 serial-absent 'gomine: boom'
 vgate_assert 30 serial-absent 'gotabwm: state drop'
-vgate_assert 30 serial-absent '[EXC] parking:'
-vgate_assert 30 serial-absent 'exited status=139'
 
 # --- Run 31: pair C restore — `goclock: state restored` prints only ---
 
@@ -1846,8 +1787,6 @@ vgate_assert 31 serial-contains 'gomine: state restored size=intermediate'
 vgate_assert 31 serial-contains 'rx-audit-c-rest-ok'
 vgate_assert 31 serial-absent 'gomine: state stale'
 vgate_assert 31 serial-absent 'gotabwm: state drop'
-vgate_assert 31 serial-absent '[EXC] parking:'
-vgate_assert 31 serial-absent 'exited status=139'
 
 # --- Run 32: pair D save — GOSOL + GOEMOJI ---
 
@@ -1901,8 +1840,6 @@ vgate_assert 32 serial-count 'gotabwm: state save id=' 1
 vgate_assert 32 serial-contains 'gotabwm: snapshot saved'
 vgate_assert 32 serial-absent 'gosol: drop bad'
 vgate_assert 32 serial-absent 'gotabwm: state drop'
-vgate_assert 32 serial-absent '[EXC] parking:'
-vgate_assert 32 serial-absent 'exited status=139'
 
 # --- Run 33: pair D restore — the Solitaire row re-execs GOSOL.ELF ---
 
@@ -1946,8 +1883,6 @@ vgate_assert 33 serial-contains 'goemoji: filter q=fire'
 vgate_assert 33 serial-contains 'rx-audit-d-rest-ok'
 vgate_assert 33 serial-absent 'gosol: deal seed='
 vgate_assert 33 serial-absent 'gotabwm: state drop'
-vgate_assert 33 serial-absent '[EXC] parking:'
-vgate_assert 33 serial-absent 'exited status=139'
 
 # --- Run 34: pair E save — GOVAULT + GOIRC ---
 # Vault remains at its create face because no hooks exist to answer the ask.
@@ -2002,8 +1937,6 @@ vgate_assert 34 serial-contains 'gotabwm: snapshot saved'
 vgate_assert 34 serial-absent 'goirc: refuse plaintext'
 vgate_assert 34 serial-absent 'goirc: state refused'
 vgate_assert 34 serial-absent 'gotabwm: state drop'
-vgate_assert 34 serial-absent '[EXC] parking:'
-vgate_assert 34 serial-absent 'exited status=139'
 
 # --- Run 35: pair E restore + the report ---
 
@@ -2049,7 +1982,5 @@ vgate_assert 35 serial-contains 'govault: new vault'
 vgate_assert 35 serial-contains 'rx-audit-e-rest-ok'
 vgate_assert 35 serial-absent 'goirc: state refused'
 vgate_assert 35 serial-absent 'gotabwm: state drop'
-vgate_assert 35 serial-absent '[EXC] parking:'
-vgate_assert 35 serial-absent 'exited status=139'
 
 vgate_assert 35 python-archive tools/gate/spec-support/go-wm-tabs.pyar assert-35-python-01

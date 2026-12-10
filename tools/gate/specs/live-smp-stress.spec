@@ -60,4 +60,3 @@ vgate_assert 01 serial-contains 'task=SMPWIN.BIN'
 # The line's PRESENCE is the invariant; its values are observed data.
 vgate_assert 01 serial-contains 'smp: sched-lock acquires='
 vgate_assert 01 serial-contains 'rx-smpst-ok'
-vgate_assert 01 serial-absent '[EXC] parking:'

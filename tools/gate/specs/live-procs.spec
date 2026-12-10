@@ -24,5 +24,4 @@ vgate_assert 01 serial-exact 'tasks user-exec exited status=43' 1
 vgate_assert 01 serial-exact 'procs USER.BIN exited status=43' 1
 vgate_assert 01 serial-exact 'tasks user-exec reaped' 1
 vgate_assert 01 serial-exact 'rx-procs-ok' 1
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 python-archive tools/gate/spec-support/live-procs.pyar assert-01-python-01

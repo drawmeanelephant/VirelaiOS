@@ -30,7 +30,6 @@ vgate_assert 01 serial-contains 'implemented='
 vgate_assert 01 serial-contains '  38 sys_clipboard_set calls='
 vgate_assert 01 serial-contains '  39 sys_clipboard_get calls='
 vgate_assert 01 serial-contains 'clip-live-ok'
-vgate_assert 01 serial-absent '[EXC] parking:'
 
 # the adopters' staging
 vgate_setup_python_archive tools/gate/spec-support/live-clipboard.pyar setup-01
@@ -67,7 +66,6 @@ vgate_assert 02 serial-contains 'gview: copy mime=image/png'
 vgate_assert 02 serial-contains 'exec: loaded GOFILES.ELF'
 vgate_assert 02 serial-contains 'gofiles: clip-sys adopt image/png'
 vgate_assert 02 serial-contains 'gofiles: pasted PASTE.PNG'
-vgate_assert 02 serial-absent '[EXC] parking:'
 
 # The landing is the payload: INBOX/PASTE.PNG must hold exactly the bytes GOVIEW pushed — a
 # paste that stored different bytes, or no file at all, fails here.
@@ -106,7 +104,6 @@ vgate_assert 03 serial-contains 'goedit: paste refused image/png'
 vgate_assert 03 serial-contains 'goedit: copy n=8'
 vgate_assert 03 serial-contains 'goedit: paste n=8'
 vgate_assert 03 serial-contains 'goedit: saved /host/CLIP/T.TXT n=16'
-vgate_assert 03 serial-absent '[EXC] parking:'
 
 vgate_assert 03 python-archive tools/gate/spec-support/live-clipboard.pyar assert-03-python-01
 
@@ -143,6 +140,5 @@ vgate_assert 04 serial-contains 'gofiles: list /host/CLIP/DST n=0'
 vgate_assert 04 serial-contains 'gofiles: clip-sys adopt text/uri-list n=1'
 vgate_assert 04 serial-contains 'gofiles: pasted ONE.TXT'
 vgate_assert 04 serial-contains 'rx-clip-adopt-ok'
-vgate_assert 04 serial-absent '[EXC] parking:'
 
 vgate_assert 04 python-archive tools/gate/spec-support/live-clipboard.pyar assert-04-python-01

@@ -52,7 +52,6 @@ vgate_assert 01 serial-contains 'rx-usb-probe'
 # No HID device attached: the input arm must be skipped honestly (the
 # bulk-only boot) — and the HID enumeration absent.
 vgate_assert 01 serial-absent 'input: armed'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 serial-contains 'rx-usb-bulk'
 
 # Run 02: MSD + keyboard + pointer. [observed, U1 run-02]: VZ gives the MSD
@@ -66,5 +65,4 @@ vgate_run 02 -- --display --screen '$RUN_DIR/gpu-screen-2' --script '$RUN_DIR/sc
 vgate_assert 02 serial-contains 'usb: enumerated='
 vgate_assert 02 serial-contains 'input: armed'
 vgate_assert 02 serial-absent 'bulk=yes'
-vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 serial-contains 'rx-usb-bulk-input'

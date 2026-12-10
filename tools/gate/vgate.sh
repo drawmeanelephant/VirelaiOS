@@ -184,7 +184,9 @@ vgate_checkpoint() {
     VGATE_CKPT_FLAGS+=("$([ $# -gt 0 ] && printf '%q ' "$@" || true)")
 }
 vgate_run() {
-    # vgate_run TAG [--from-checkpoint CKPT [--warm-strict] [--warm-corrupt KIND]] -- <runner flags...>
+    # vgate_run TAG [--no-default-asserts] [--from-checkpoint CKPT [--warm-strict] [--warm-corrupt KIND]] -- <runner flags...>
+    # --no-default-asserts: suppress this leg's two harness-owned crash-absence
+    # asserts for legs that deliberately exercise a crashing process.
     # --from-checkpoint CKPT (ADR 0059 D2): the leg restores checkpoint CKPT
     # into a fresh runner — its flag vector may carry ONLY --script* and
     # --timeout (an allow-list, not a deny-list); the device/attachment shape
@@ -193,9 +195,10 @@ vgate_run() {
     # instead of degrading to a single cold boot.
     # --warm-corrupt KIND (evidence hooks): mangle the leg's own bundle clone
     # before restore; KIND=truncate-state halves state.vzsave.
-    local tag="$1" from_ckpt="" strict=0 corrupt=""; shift
+    local tag="$1" from_ckpt="" strict=0 corrupt="" default_asserts=1; shift
     while [ $# -gt 0 ] && [ "$1" != "--" ]; do
         case "$1" in
+            --no-default-asserts) default_asserts=0; shift ;;
             --from-checkpoint)
                 [ $# -ge 2 ] || { echo "vgate: vgate_run $tag: --from-checkpoint requires a checkpoint tag" >&2; exit 2; }
                 from_ckpt="$2"; shift 2 ;;
@@ -203,7 +206,7 @@ vgate_run() {
             --warm-corrupt)
                 [ $# -ge 2 ] || { echo "vgate: vgate_run $tag: --warm-corrupt requires a kind" >&2; exit 2; }
                 corrupt="$2"; shift 2 ;;
-            *) echo "vgate: vgate_run $tag: unknown option '$1' (use --from-checkpoint CKPT [--warm-strict] [--warm-corrupt KIND], then --)" >&2; exit 2 ;;
+            *) echo "vgate: vgate_run $tag: unknown option '$1' (use [--no-default-asserts] [--from-checkpoint CKPT [--warm-strict] [--warm-corrupt KIND]], then --)" >&2; exit 2 ;;
         esac
     done
     [ "${1:-}" = "--" ] || { echo "vgate: vgate_run $tag missing -- separator" >&2; exit 2; }
@@ -233,6 +236,10 @@ vgate_run() {
     VGATE_RUN_FROM_CKPT+=("$from_ckpt")
     VGATE_RUN_STRICT+=("$strict")
     VGATE_RUN_CORRUPT+=("$corrupt")
+    if [ "$default_asserts" = 1 ]; then
+        VGATE_ASSERTS+=("${tag}"$'\x1f'"serial-absent"$'\x1f'"[EXC] parking:"$'\x1f'$'\x1f')
+        VGATE_ASSERTS+=("${tag}"$'\x1f'"serial-absent"$'\x1f'"exited status=139"$'\x1f'$'\x1f')
+    fi
 }
 vgate_allow_rc() {
     # vgate_allow_rc TAG RC... -- allow specific runner exit code(s) for a tag (default: 0)

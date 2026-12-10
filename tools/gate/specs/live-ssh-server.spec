@@ -48,7 +48,6 @@ vgate_assert 01 serial-contains 'sshd: auth-ok user=alice key=ssh-ed25519'
 vgate_assert 01 serial-contains 'sshd: exec echo VIRELAI-SSH-SERVER-OK-ARGV2'
 vgate_assert 01 serial-contains 'sshd: gosh rc=0'
 vgate_assert 01 serial-contains 'sshd: bye'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
 vgate_assert 01 serial-absent '4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb'
 vgate_assert 01 python-archive tools/gate/spec-support/live-ssh-server.pyar assert-01-python-01
@@ -77,7 +76,6 @@ vgate_assert 02 serial-contains 'agentd: listen 4747'
 vgate_assert 02 serial-contains 'sshd: listen 2222'
 vgate_assert 02 serial-contains 'sshd: bye'
 vgate_assert 02 serial-absent 'sshd: error'
-vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 python-archive tools/gate/spec-support/live-ssh-server.pyar assert-02-python-01
 
 # run 03: the networking end-to-end
@@ -117,8 +115,6 @@ vgate_assert 03 serial-contains 'web: settled'
 vgate_assert 03 serial-contains 'web: ready'
 vgate_assert 03 serial-absent 'sshd: error'
 vgate_assert 03 serial-absent 'web: error'
-vgate_assert 03 serial-absent '[EXC] parking:'
-vgate_assert 03 serial-absent 'exited status=139'
 vgate_assert 03 output-contains "NET-TCP: answered the guest's HTTP request with 200 OK"
 vgate_assert 03 python-archive tools/gate/spec-support/live-ssh-server.pyar assert-03-python-01
 
@@ -158,7 +154,6 @@ vgate_assert 04 serial-contains 'sshd: tui size 100x30'
 vgate_assert 04 serial-contains 'sshd: tui exit 0'
 vgate_assert 04 serial-contains 'sshd: bye'
 vgate_assert 04 serial-absent 'sshd: error'
-vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
 vgate_assert 04 serial-absent '4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb'
 vgate_assert 04 python-archive tools/gate/spec-support/live-ssh-server.pyar assert-04-python-01
@@ -182,7 +177,6 @@ vgate_assert 05 serial-contains 'sshd: tui size 100x30'
 vgate_assert 05 serial-contains 'sshd: tui exit 0'
 vgate_assert 05 serial-contains 'sshd: bye'
 vgate_assert 05 serial-absent 'sshd: error'
-vgate_assert 05 serial-absent '[EXC] parking:'
 vgate_assert 05 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
 vgate_assert 05 serial-absent '4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb'
 vgate_assert 05 python-archive tools/gate/spec-support/live-ssh-server.pyar assert-05-python-01
@@ -206,7 +200,6 @@ vgate_assert 06 serial-contains 'sshd: tui size 100x30'
 vgate_assert 06 serial-contains 'sshd: tui exit 0'
 vgate_assert 06 serial-contains 'sshd: bye'
 vgate_assert 06 serial-absent 'sshd: error'
-vgate_assert 06 serial-absent '[EXC] parking:'
 vgate_assert 06 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
 vgate_assert 06 serial-absent '4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb'
 vgate_assert 06 python-archive tools/gate/spec-support/live-ssh-server.pyar assert-06-python-01
@@ -234,7 +227,6 @@ vgate_assert 07 serial-contains 'sshd: exec echo VIRELAI-SSH-SERVER-OK-ARGV2'
 vgate_assert 07 serial-contains 'sshd: gosh rc=0'
 vgate_assert 07 serial-contains 'sshd: bye'
 vgate_assert 07 serial-absent 'sshd: error'
-vgate_assert 07 serial-absent '[EXC] parking:'
 vgate_assert 07 python-archive tools/gate/spec-support/live-ssh-server.pyar assert-07-python-01
 
 # run 08: OpenSSH authorized_keys line
@@ -261,5 +253,4 @@ vgate_assert 08 serial-contains 'sshd: exec echo VIRELAI-SSH-SERVER-OK-ARGV2'
 vgate_assert 08 serial-contains 'sshd: gosh rc=0'
 vgate_assert 08 serial-contains 'sshd: bye'
 vgate_assert 08 serial-absent 'sshd: error'
-vgate_assert 08 serial-absent '[EXC] parking:'
 vgate_assert 08 python-archive tools/gate/spec-support/live-ssh-server.pyar assert-08-python-01

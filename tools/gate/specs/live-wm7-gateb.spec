@@ -56,7 +56,6 @@ vgate_assert A serial-contains 'wnd: mail kind=2 id=2 seq=2 applied=yes title=wm
 vgate_assert A serial-contains 'wmrpc: raise-ack applied=yes'
 vgate_assert A serial-contains 'wmrpc: config-ack applied=yes'
 vgate_assert A serial-contains 'wnd: present'
-vgate_assert A serial-absent '[EXC] parking:'
 vgate_assert A python-archive tools/gate/spec-support/live-wm7-gateb.pyar assert-A-python-01
 
 vgate_run B -- \
@@ -69,5 +68,4 @@ vgate_run B -- \
 
 vgate_assert B serial-contains 'wmrpc: no-wm'
 vgate_assert B serial-contains 'wmrpc: fallback raise=ok move=ok'
-vgate_assert B serial-absent '[EXC] parking:'
 vgate_assert B python-archive tools/gate/spec-support/live-wm7-gateb.pyar assert-B-python-01

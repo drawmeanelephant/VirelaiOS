@@ -41,7 +41,6 @@ vgate_assert A serial-contains "m21demo: loop ok"
 vgate_assert A serial-contains "dui tile: id=2 mode=on master=2"
 vgate_assert A serial-contains "dui tile: id=3 mode=on master=2 stack=3"
 vgate_assert A serial-contains "dui: tiling=on master=2 stack=3 side=left"
-vgate_assert A serial-absent "[EXC] parking:"
 
 vgate_assert A python-archive tools/gate/spec-support/live-m21-tile-master.pyar assert-A-python-01
 
@@ -58,7 +57,6 @@ vgate_run B -- \
 
 vgate_assert B serial-contains "dui master: side=right master=3 stack=2"
 vgate_assert B serial-contains "dui: tiling=on master=3 stack=2 side=right"
-vgate_assert B serial-absent "[EXC] parking:"
 
 vgate_assert B python-archive tools/gate/spec-support/live-m21-tile-master.pyar assert-B-python-01
 

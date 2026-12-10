@@ -44,7 +44,6 @@ vgate_assert 01 python-archive tools/gate/spec-support/go-wm-console-ink.pyar as
 vgate_assert 01 serial-contains 'tasks '
 vgate_assert 01 serial-contains 'advances='
 vgate_assert 01 serial-contains 'rx-console-ink-probe'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 serial-absent 'owner=shim seat=1'
 vgate_assert 01 serial-absent 'captured=0'
 vgate_assert 01 serial-absent 'm91: trace ERROR'
@@ -82,5 +81,4 @@ vgate_assert 02 serial-contains 'm91-fixture-done'
 vgate_assert 02 serial-absent 'owner=shim seat=1'
 vgate_assert 02 serial-absent 'captured=0'
 vgate_assert 02 serial-absent 'm91: trace ERROR'
-vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 python-archive tools/gate/spec-support/go-wm-console-ink.pyar assert-02-python-01

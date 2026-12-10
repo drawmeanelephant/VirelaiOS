@@ -31,6 +31,5 @@ vgate_assert 01 output-contains 'text: boot banner presented'
 vgate_assert 01 output-contains 'text: rows=90 cols=160 cell=8x8'
 vgate_assert 01 output-contains 'VirelaiOS - AArch64 firmware-assisted kernel monitor'
 vgate_assert 01 output-contains 'virelai> '
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 snapshot-archive 'gpu-screen-*' tools/gate/spec-support/live-text.pyar assert-01-snapshot-01
 

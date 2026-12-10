@@ -47,7 +47,6 @@ vgate_run icons -- --script '$RUN_DIR/icons.txt' --script2 '$RUN_DIR/svg-exit.tx
 vgate_assert icons serial-contains 'svg-proof: outputs closed'
 vgate_assert icons serial-contains 'procs SVG.ELF exited status=0'
 vgate_assert icons serial-absent 'svg-proof: FAIL'
-vgate_assert icons serial-absent '[EXC] parking:'
 vgate_assert icons serial-absent 'fatal error:'
 vgate_assert icons output-contains 'memory: 512 MiB, cpus: 2'
 vgate_assert icons python-archive tools/gate/spec-support/live-svg-raster.pyar assert-icons-python-01
@@ -56,7 +55,6 @@ vgate_run reuse -- --script '$RUN_DIR/reuse.txt' --script2 '$RUN_DIR/svg-exit.tx
 vgate_assert reuse serial-contains 'svg-proof: outputs closed'
 vgate_assert reuse serial-contains 'procs SVG.ELF exited status=0'
 vgate_assert reuse serial-absent 'svg-proof: FAIL'
-vgate_assert reuse serial-absent '[EXC] parking:'
 vgate_assert reuse serial-absent 'fatal error:'
 vgate_assert reuse python-archive tools/gate/spec-support/live-svg-raster.pyar assert-reuse-python-01
 
@@ -64,7 +62,6 @@ vgate_run maximum -- --script '$RUN_DIR/maximum.txt' --script2 '$RUN_DIR/svg-exi
 vgate_assert maximum serial-contains 'svg-proof: outputs closed'
 vgate_assert maximum serial-contains 'procs SVG.ELF exited status=0'
 vgate_assert maximum serial-absent 'svg-proof: FAIL'
-vgate_assert maximum serial-absent '[EXC] parking:'
 vgate_assert maximum serial-absent 'fatal error:'
 vgate_assert maximum python-archive tools/gate/spec-support/live-svg-raster.pyar assert-maximum-python-01
 
@@ -72,6 +69,5 @@ vgate_run consumer -- --script '$RUN_DIR/consumer.txt' --script2 '$RUN_DIR/consu
 vgate_assert consumer serial-contains 'svg-proof: outputs closed'
 vgate_assert consumer serial-contains 'procs CONSUMER.ELF exited status=0'
 vgate_assert consumer serial-absent 'svg-proof: FAIL'
-vgate_assert consumer serial-absent '[EXC] parking:'
 vgate_assert consumer serial-absent 'fatal error:'
 vgate_assert consumer python-archive tools/gate/spec-support/live-svg-raster.pyar assert-consumer-python-01

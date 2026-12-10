@@ -25,7 +25,6 @@ vgate_run A -- \
 vgate_assert A serial-contains "settings: hostname=elephant-box (persisted)"
 vgate_assert A serial-contains "settings: prompt=elephant> (persisted)"
 vgate_assert A serial-contains "settings: hostname=elephant-box"
-vgate_assert A serial-absent "[EXC] parking:"
 
 # --- run B: persistence across reboot, same share ---
 vgate_run B -- \
@@ -35,6 +34,5 @@ vgate_run B -- \
 
 vgate_assert B serial-contains "hostname=elephant-box"
 vgate_assert B serial-contains "elephant>"
-vgate_assert B serial-absent "[EXC] parking:"
 
 vgate_assert B python-archive tools/gate/spec-support/live-settings.pyar assert-B-python-01

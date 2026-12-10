@@ -29,4 +29,3 @@ vgate_assert 01 serial-contains '65 sys_wmctl calls=2'
 # implemented_count; host tests pin the same line). The M32-era pin was 68.
 vgate_assert 01 serial-contains 'syscalls: slots=64 implemented=96'
 vgate_assert 01 serial-contains 'rx-wmctl-ok'
-vgate_assert 01 serial-absent '[EXC] parking:'

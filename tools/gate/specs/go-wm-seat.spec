@@ -110,8 +110,6 @@ vgate_assert 01 serial-contains 'dui: windows=4 focused='
 vgate_assert 01 serial-count 'dui[4]: user' 1
 
 vgate_assert 01 serial-absent 'gotabwm: agent'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 
 # run 02: the Go editor NOTE.ELF
 vgate_file script-02.txt <<'EOF'
@@ -152,8 +150,6 @@ vgate_assert 02 serial-contains 'note: win_close'
 vgate_assert 02 serial-contains 'gotabwm: host done'
 vgate_assert 02 serial-contains 'wm: unregistered, shim resumed'
 vgate_assert 02 serial-contains 'dui: windows=4 focused='
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 serial-absent 'exited status=139'
 
 # run 03: the seat's own clock/status chrome
 # `vf rm SESSION.TABS` first: earlier legs leave a hosted app's session row on this share, and a
@@ -187,8 +183,6 @@ vgate_assert 03 serial-contains 'gotabwm: registered'
 vgate_assert 03 serial-contains 'gotabwm: scanout'
 vgate_assert 03 serial-contains 'gotabwm: holding seat'
 vgate_assert 03 serial-absent 'gotabwm: tab open id='
-vgate_assert 03 serial-absent '[EXC] parking:'
-vgate_assert 03 serial-absent 'exited status=139'
 
 # run 04: the seat HOSTS GOVIEW.ELF
 vgate_file script-04.txt <<'EOF'
@@ -230,8 +224,6 @@ vgate_assert 04 serial-contains 'gview: win_close'
 vgate_assert 04 serial-contains 'tasks user-exec exited status=43'
 vgate_assert 04 serial-contains 'wm: unregistered, shim resumed'
 vgate_assert 04 serial-contains 'dui: windows='
-vgate_assert 04 serial-absent '[EXC] parking:'
-vgate_assert 04 serial-absent 'exited status=139'
 vgate_assert 04 python-archive tools/gate/spec-support/go-wm-seat.pyar assert-04-python-01
 
 # No FONTS.TXT is staged on this share, so BOTH roles must name the documented degrade — ui=bitmap
@@ -295,8 +287,6 @@ vgate_assert 05 serial-contains 'wm: unregistered, shim resumed'
 vgate_assert 05 serial-contains 'rx-gotabwm-live-ok'
 
 vgate_assert 05 serial-absent 'gotabwm: agent'
-vgate_assert 05 serial-absent '[EXC] parking:'
-vgate_assert 05 serial-absent 'exited status=139'
 
 # run 06: the notify seam, end to end
 # Use --input-string, not chords: arrows over cv-input arrive as non-atomic CSI bytes and
@@ -367,8 +357,6 @@ vgate_assert 06 serial-contains 'gotabwm: notify center dismiss'
 vgate_assert 06 serial-contains 'gotabwm: tab focus id='
 vgate_assert 06 serial-contains 'gotabwm: host focus id='
 vgate_assert 06 serial-contains 'rx-gotabwm-notify-ok'
-vgate_assert 06 serial-absent '[EXC] parking:'
-vgate_assert 06 serial-absent 'exited status=139'
 
 # The chain as an ORDERING check, because each of these markers can appear without any of the
 # others.
@@ -418,8 +406,6 @@ vgate_assert 07 serial-contains 'gotabwm: idle dim'
 vgate_assert 07 serial-contains 'gotabwm: idle lock'
 vgate_assert 07 serial-contains 'gotabwm: idle wake'
 vgate_assert 07 serial-contains 'rx-gotabwm-idle-ok'
-vgate_assert 07 serial-absent '[EXC] parking:'
-vgate_assert 07 serial-absent 'exited status=139'
 vgate_assert 07 python-archive tools/gate/spec-support/go-wm-seat.pyar assert-07-python-01
 
 # The plate is rounded: its corner pixel is the curtain background outside the silhouette, the 2px
@@ -489,8 +475,6 @@ vgate_assert 08 serial-contains 'gotabwm: notify paint id='
 vgate_assert 08 serial-contains 'gotabwm: notify-sound played bytes='
 vgate_assert 08 serial-absent 'gotabwm: notify-sound skipped'
 vgate_assert 08 serial-absent 'gofiles: notify refused'
-vgate_assert 08 serial-absent '[EXC] parking:'
-vgate_assert 08 serial-absent 'exited status=139'
 
 # `played bytes` must equal both the synthesized length from `ready` and the kernel's `completed`
 # counter — a partial drain or a marker printed ahead of the truth fails here, and the causal
@@ -549,8 +533,6 @@ vgate_assert 09 serial-absent 'gotabwm: notify-sound skipped'
 vgate_assert 09 serial-contains '42 sys_audio_info calls=1'
 vgate_assert 09 serial-contains '43 sys_audio_play calls=0'
 vgate_assert 09 serial-contains 'rx-gotabwm-snd-dnd-ok'
-vgate_assert 09 serial-absent '[EXC] parking:'
-vgate_assert 09 serial-absent 'exited status=139'
 
 # run 10: notify_sound=off — the toast without the chime
 # The policy row is persisted `off` before the exec, so the boot prints `notify-sound off` and
@@ -602,8 +584,6 @@ vgate_assert 10 serial-absent 'gotabwm: notify-sound unavailable'
 vgate_assert 10 serial-contains '42 sys_audio_info calls=0'
 vgate_assert 10 serial-contains '43 sys_audio_play calls=0'
 vgate_assert 10 serial-contains 'rx-gotabwm-snd-off-ok'
-vgate_assert 10 serial-absent '[EXC] parking:'
-vgate_assert 10 serial-absent 'exited status=139'
 
 # run 11: no sound device — the toast without the VM flag
 vgate_file script-11.txt <<'EOF'
@@ -651,8 +631,6 @@ vgate_assert 11 serial-contains '43 sys_audio_play calls=0'
 vgate_assert 11 serial-absent 'ENXIO'
 vgate_assert 11 serial-contains 'rx-gotabwm-snd-nodev-ok'
 vgate_assert 11 serial-absent 'gotabwm: agent'
-vgate_assert 11 serial-absent '[EXC] parking:'
-vgate_assert 11 serial-absent 'exited status=139'
 
 # run 12: the agent indicator + milestone notify lanes
 vgate_file script-12.txt <<'EOF'
@@ -710,8 +688,6 @@ vgate_assert 12 serial-exact 'gotabwm: agent milestone push' 1
 vgate_assert 12 serial-exact 'gotabwm: notify id=0 agent: push ok' 1
 vgate_assert 12 serial-absent 'gotabwm: agent session close'
 vgate_assert 12 serial-contains 'rx-gotabwm-agent-ok'
-vgate_assert 12 serial-absent '[EXC] parking:'
-vgate_assert 12 serial-absent 'exited status=139'
 
 vgate_assert 12 python-archive tools/gate/spec-support/go-wm-seat.pyar assert-12-python-01
 
@@ -752,8 +728,6 @@ vgate_assert 13 serial-contains 'gotabwm: agent session open agent=devin'
 vgate_assert 13 serial-contains 'gotabwm: agent caught n=1 bad=0'
 vgate_assert 13 serial-contains 'gotabwm: agent session close agent=devin'
 vgate_assert 13 serial-contains 'rx-gotabwm-close-ok'
-vgate_assert 13 serial-absent '[EXC] parking:'
-vgate_assert 13 serial-absent 'exited status=139'
 
 vgate_assert 13 python-archive tools/gate/spec-support/go-wm-seat.pyar assert-13-python-01
 
@@ -790,8 +764,6 @@ vgate_assert 14 serial-count 'gotabwm: tick' 8
 # the row was never served to the seat.
 vgate_assert 14 serial-absent 'gotabwm: agent'
 vgate_assert 14 serial-contains 'rx-gotabwm-off-ok'
-vgate_assert 14 serial-absent '[EXC] parking:'
-vgate_assert 14 serial-absent 'exited status=139'
 
 # run 15: the seat-owned command palette
 # Leg order is deliberate: the focus leg needs only the already-hosted Edit tab, and 'gofiles:
@@ -866,8 +838,6 @@ vgate_assert 15 serial-contains 'verdict=measured name=GOFILES.ELF'
 vgate_assert 15 serial-contains 'gofiles: declare accepted'
 vgate_assert 15 serial-contains 'gotabwm: rail n=4'
 vgate_assert 15 serial-contains 'rx-gotabwm-palette-ok'
-vgate_assert 15 serial-absent '[EXC] parking:'
-vgate_assert 15 serial-absent 'exited status=139'
 
 # run 16: progress rows + cancel, end to end
 vgate_setup_python_archive tools/gate/spec-support/go-wm-seat.pyar setup-08
@@ -922,8 +892,6 @@ vgate_assert 16 serial-contains 'gotabwm: notify progress cancel id='
 vgate_assert 16 serial-contains ' op=1 sent=1'
 vgate_assert 16 serial-contains 'goprogress: progress cancel op=1'
 vgate_assert 16 serial-contains 'rx-gotabwm-progress-ok'
-vgate_assert 16 serial-absent '[EXC] parking:'
-vgate_assert 16 serial-absent 'exited status=139'
 
 # The causal order, like run 06's: the seat's create line precedes the app's accepted ack (the ack
 # is the ANSWER), and the seat's cancel line precedes the app's observed cancel (the app can only
@@ -972,8 +940,6 @@ vgate_assert 17 serial-contains 'gotabwm: notify paint'
 vgate_assert 17 serial-contains 'gotabwm: notify dismiss'
 
 vgate_assert 17 serial-contains 'gotabwm: refusal act retry MISSING.ELF ENOENT'
-vgate_assert 17 serial-absent '[EXC] parking:'
-vgate_assert 17 serial-absent 'exited status=139'
 
 # The refusal must come from the seat's own emit: after suspension the runner refuses
 # `--host-clip-in` before anything reaches the guest.
@@ -1013,8 +979,6 @@ vgate_assert 18 serial-contains 'gotabwm: notify dismiss'
 vgate_assert 18 serial-contains 'gotabwm: refusal act grant GOSET.ELF ok'
 vgate_assert 18 serial-contains 'verdict=measured name=GOSET.ELF'
 vgate_assert 18 serial-contains 'goset: declare accepted'
-vgate_assert 18 serial-absent '[EXC] parking:'
-vgate_assert 18 serial-absent 'exited status=139'
 
 # run 19: the launcher's zero-match state
 vgate_file script-19.txt <<'EOS'
@@ -1044,8 +1008,6 @@ vgate_assert 19 serial-contains 'gotabwm: launcher filter q=zzz n=1'
 # draws and its marker stays silent.
 vgate_assert 19 serial-absent 'gotabwm: launcher empty'
 vgate_assert 19 serial-absent 'gotabwm: launcher exec'
-vgate_assert 19 serial-absent '[EXC] parking:'
-vgate_assert 19 serial-absent 'exited status=139'
 
 # The row: results region x=8..254, the selected hand-off row at y=140..162 — the 3px Accent
 # marker, then the Selection band carrying the label AND detail text lines (the two-line shape an
@@ -1114,8 +1076,6 @@ vgate_assert 20 serial-contains 'gotabwm: focus scope=term title=Term'
 vgate_assert 20 serial-contains 'gotabwm: focus scope=app title=Web'
 vgate_assert 20 serial-contains 'gotabwm: tab close id='
 vgate_assert 20 serial-contains 'rx-gotabwm-focus-ok'
-vgate_assert 20 serial-absent '[EXC] parking:'
-vgate_assert 20 serial-absent 'exited status=139'
 
 # The cycle, in order: the four titled focus lines after `rail n=4` are the alt-tab switches — one
 # line per switch at decision time, so the batch draining inside one tick still names all four —
@@ -1194,7 +1154,5 @@ vgate_assert 21 serial-contains 'gotabwm: locked'
 vgate_assert 21 serial-contains 'gotabwm: unlocked'
 vgate_assert 21 serial-absent 'gotabwm: lock refused'
 vgate_assert 21 serial-absent 'gotabwm: unlock failed'
-vgate_assert 21 serial-absent '[EXC] parking:'
-vgate_assert 21 serial-absent 'exited status=139'
 
 vgate_assert 21 python-archive tools/gate/spec-support/go-wm-seat.pyar assert-21-python-01

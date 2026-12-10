@@ -28,7 +28,6 @@ vgate_assert E1 serial-exact 'entropy: seeded n=64' 1
 vgate_assert E1 serial-count 'DID=0x0000000000001044' 1
 vgate_assert E1 serial-count 'exec: loaded USER.BIN size=' 1
 vgate_assert E1 serial-exact 'rx-entropy-ok' 1
-vgate_assert E1 serial-absent '[EXC] parking:'
 vgate_assert E1 python-archive tools/gate/spec-support/live-entropy.pyar assert-E1-python-01
 
 vgate_assert E2 serial-exact 'VirelaiOS kernel has seized control.' 1
@@ -36,6 +35,5 @@ vgate_assert E2 serial-exact 'entropy: seeded n=64' 1
 vgate_assert E2 serial-count 'DID=0x0000000000001044' 1
 vgate_assert E2 serial-count 'exec: loaded USER.BIN size=' 1
 vgate_assert E2 serial-exact 'rx-entropy-ok' 1
-vgate_assert E2 serial-absent '[EXC] parking:'
 vgate_assert E2 python-archive tools/gate/spec-support/live-entropy.pyar assert-E2-python-01
 vgate_assert E2 python-archive tools/gate/spec-support/live-entropy.pyar assert-E2-python-02

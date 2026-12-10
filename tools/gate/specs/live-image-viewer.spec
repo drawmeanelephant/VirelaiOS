@@ -121,7 +121,6 @@ vgate_assert 01 serial-contains "gview: play frames=10 elapsed_ms="
 vgate_assert 01 serial-contains "gview: unsupported JPEG"
 vgate_assert 01 serial-contains "gview: quit"
 vgate_assert 01 serial-contains "user-exec exited status=43"
-vgate_assert 01 serial-absent "[EXC] parking:"
 vgate_assert 01 python-archive tools/gate/spec-support/live-image-viewer.pyar assert-01-python-01
 
 # --- the save-as receipt, checked against the bytes on the share ---
@@ -177,7 +176,6 @@ vgate_assert 02 serial-contains "decode_us_max="
 vgate_assert 02 serial-contains "gview: unsupported MOV codec=avc1"
 vgate_assert 02 serial-contains "gview: quit"
 vgate_assert 02 serial-contains "user-exec exited status=43"
-vgate_assert 02 serial-absent "[EXC] parking:"
 vgate_assert 02 python-archive tools/gate/spec-support/live-image-viewer.pyar assert-02-python-01
 
 # --- run 03: an Adam7 interlaced PNG through DecodeImage ---
@@ -213,7 +211,6 @@ vgate_assert 03 serial-contains "gview: quit"
 vgate_assert 03 serial-contains "procs GOVIEW.ELF exited status=43"
 vgate_assert 03 serial-absent "gview: unsupported"
 vgate_assert 03 serial-absent "gview: image-"
-vgate_assert 03 serial-absent "[EXC] parking:"
 
 vgate_assert 03 snapshot-archive 'snap-ipng-0.raw' tools/gate/spec-support/live-image-viewer.pyar assert-03-snapshot-01
 
@@ -253,7 +250,6 @@ vgate_assert 04 serial-contains "gview: quit"
 vgate_assert 04 serial-contains "procs GOVIEW.ELF exited status=43"
 vgate_assert 04 serial-absent "gview: audio refused"
 vgate_assert 04 serial-absent "gview: audio stream err"
-vgate_assert 04 serial-absent "[EXC] parking:"
 vgate_assert 04 python-archive tools/gate/spec-support/live-image-viewer.pyar assert-04-python-01
 
 # --- run 05: folder-aware browsing, fit and reveal ---
@@ -294,5 +290,4 @@ vgate_assert 05 serial-contains "gview: sibling previous 03.JPG 3/3 wrap"
 vgate_assert 05 serial-contains "gview: fit 314x236"
 vgate_assert 05 serial-contains "gview: reveal 03.JPG in /host/BRWS pid="
 vgate_assert 05 serial-absent "gview: decode err"
-vgate_assert 05 serial-absent "[EXC] parking:"
 vgate_assert 05 python-archive tools/gate/spec-support/live-image-viewer.pyar assert-05-python-01

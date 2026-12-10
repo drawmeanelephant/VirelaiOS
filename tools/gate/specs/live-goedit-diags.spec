@@ -57,8 +57,6 @@ vgate_assert 01 serial-contains 'goedit: status line=1/3 col=9'
 vgate_assert 01 serial-contains 'goedit: errors end'
 vgate_assert 01 serial-absent 'goedit: errors stale'
 vgate_assert 01 serial-absent 'goedit: errors dirty'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 vgate_assert 01 share-contains 'EDBAD/.BUILD/ERRORS.TXT' 'main.go:3:8'
 vgate_assert 01 share-contains 'EDBAD/.BUILD/ERRORS.TXT' 'helper.go:1:9'
 
@@ -86,8 +84,6 @@ vgate_assert 02 serial-contains 'gobuild: compile main GOCMDCOMPILE.ELF status=0
 vgate_assert 02 serial-contains 'gobuild: link GOCMDLINK.ELF status=0'
 vgate_assert 02 serial-contains 'gobuild: build OK -> /host/EDBAD/EDBAD.ELF'
 vgate_assert 02 serial-absent 'gobuild: FAIL'
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 serial-absent 'exited status=139'
 
 vgate_assert 02 python-archive tools/gate/spec-support/live-goedit-diags.pyar assert-02-python-01
 
@@ -111,8 +107,6 @@ vgate_assert 03 serial-contains 'goedit: read /host/EDBAD/main.go n='
 vgate_assert 03 serial-contains 'goedit: errors none'
 vgate_assert 03 serial-absent 'goedit: errors n='
 vgate_assert 03 serial-absent 'goedit: errors jump'
-vgate_assert 03 serial-absent '[EXC] parking:'
-vgate_assert 03 serial-absent 'exited status=139'
 
 # run 04: a save after the build is the `stale` refusal
 # Escape must close diagnostics before editing (the panel eats document keys); save postdates
@@ -141,8 +135,6 @@ vgate_assert 04 serial-contains 'gobuild: FAIL'
 vgate_assert 04 serial-contains 'goedit: errors n=1'
 vgate_assert 04 serial-contains 'goedit: saved /host/EDSTALE/main.go'
 vgate_assert 04 serial-contains 'goedit: errors stale'
-vgate_assert 04 serial-absent '[EXC] parking:'
-vgate_assert 04 serial-absent 'exited status=139'
 
 # run 05: exact-column jump + format-or-refusal save
 vgate_file script2-05.txt <<'EOF'
@@ -174,7 +166,5 @@ vgate_assert 05 serial-contains 'goedit: status line=2/3 col=13 err=1/1'
 vgate_assert 05 serial-contains 'goedit: format n=41'
 vgate_assert 05 serial-contains 'goedit: saved /host/EDFMT/main.go n=41'
 vgate_assert 05 serial-contains 'rx-edfmt-ok'
-vgate_assert 05 serial-absent '[EXC] parking:'
-vgate_assert 05 serial-absent 'exited status=139'
 
 vgate_assert 05 python-archive tools/gate/spec-support/live-goedit-diags.pyar assert-05-python-01

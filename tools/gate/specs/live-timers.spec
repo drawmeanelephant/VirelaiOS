@@ -45,5 +45,4 @@ vgate_assert 01 serial-contains '41 sys_timer_cancel calls=2'
 vgate_assert 01 serial-contains '95 sys_timer_set_ns calls=9'
 vgate_assert 01 serial-contains 'deadline_irqs='
 vgate_assert 01 serial-contains 'timers-live-ok'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 python-archive tools/gate/spec-support/live-timers.pyar assert-01-python-01

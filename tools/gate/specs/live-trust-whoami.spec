@@ -36,7 +36,6 @@ vgate_assert 01 serial-contains 'uid=1000 user'
 vgate_assert 01 serial-contains 'uid=1000 user caps=0'
 vgate_assert 01 serial-contains 'whoami-ok'
 vgate_assert 01 serial-absent '\[EXC\]'
-vgate_assert 01 serial-absent '[EXC] parking:'
 
 vgate_file script-agent1.txt <<'EOF'
 exec GOSH.ELF serial
@@ -61,7 +60,6 @@ vgate_assert 02 serial-absent 'agentd: refuse privileged'
 vgate_assert 02 serial-absent 'agentd: refuse no-keyring'
 vgate_assert 02 serial-contains 'whoami-bind-ok'
 vgate_assert 02 serial-absent '\[EXC\]'
-vgate_assert 02 serial-absent '[EXC] parking:'
 
 vgate_file script-agent3.txt <<'EOF'
 exec -u2000 COUNTER.BIN
@@ -83,4 +81,3 @@ vgate_assert 03 serial-contains 'uid=2000'
 
 vgate_assert 03 serial-contains 'whoami-agent-ok'
 vgate_assert 03 serial-absent '\[EXC\]'
-vgate_assert 03 serial-absent '[EXC] parking:'

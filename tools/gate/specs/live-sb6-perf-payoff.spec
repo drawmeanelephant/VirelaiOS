@@ -48,7 +48,6 @@ vgate_assert 01 serial-absent 'sb6: old open-fail'
 vgate_assert 01 serial-absent 'sb6: new open-fail'
 vgate_assert 01 serial-absent 'sb6: new bind-fail'
 vgate_assert 01 serial-absent 'sb6: new no-wm'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 python-archive tools/gate/spec-support/live-sb6-perf-payoff.pyar assert-01-python-01
 
 # --- M52 card 3 (#1240): the mid-commit kill leaves no zombie window ---
@@ -80,7 +79,6 @@ vgate_run 02 -- --screen '$RUN_DIR/screen-c' \
 
 vgate_assert 02 serial-contains 'sb6: new bound'
 vgate_assert 02 serial-contains 'kill: SB6NEW.BIN armed'
-vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 serial-absent 'sb6: new open-fail'
 vgate_assert 02 serial-absent 'sb6: new bind-fail'
 # The client never reached its own end: it was killed WITH the surface

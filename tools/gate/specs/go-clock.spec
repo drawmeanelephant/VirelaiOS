@@ -55,8 +55,6 @@ vgate_assert 01 serial-contains 'goclock: ktimer armed'
 vgate_assert 01 serial-contains 'goclock: painted epoch='
 vgate_assert 01 serial-contains 'rx-goclock-face'
 vgate_assert 01 serial-absent 'goclock: ktimer arm failed'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 
 # Pixel-probe geometry: canvas row i starts at y=56+i*20; scanout is canvas+(0,22), so glyph row
 # i spans y=83+i*20..91+i*20 and column j spans x=18+j*8..26+j*8. The host allows a small lag
@@ -110,8 +108,6 @@ vgate_assert 02 serial-contains 'gotabwm: notify paint id='
 vgate_assert 02 serial-contains 'gotabwm: notify dismiss id='
 vgate_assert 02 serial-contains 'gotabwm: tab focus id='
 vgate_assert 02 serial-contains 'gotabwm: host focus id='
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 serial-absent 'exited status=139'
 
 # The chain as an ordering + identity check: fire precedes queue, queue precedes paint, paint
 # precedes dismiss, and dismiss + focus markers name the same window id. Adoption prints focus
@@ -170,8 +166,6 @@ vgate_assert 03 serial-contains 'goclock: close'
 vgate_assert 03 serial-contains 'goclock OK'
 vgate_assert 03 serial-contains 'rx-goclock-ok'
 vgate_assert 03 serial-absent 'goclock: deadline full'
-vgate_assert 03 serial-absent '[EXC] parking:'
-vgate_assert 03 serial-absent 'exited status=139'
 
 # run 04: arm -> file + blob -> snapshot chord
 vgate_file script-04.txt <<'EOF'
@@ -219,8 +213,6 @@ vgate_assert 04 serial-contains 'rx-goclock-saved'
 vgate_assert 04 serial-absent 'gotabwm: state drop'
 vgate_assert 04 serial-absent 'goclock: alarm save failed'
 vgate_assert 04 serial-absent 'goclock: deadline full'
-vgate_assert 04 serial-absent '[EXC] parking:'
-vgate_assert 04 serial-absent 'exited status=139'
 
 # The row count is not pinned: an earlier leg's unclosed tab can leave a sibling row in the
 # session.
@@ -266,8 +258,6 @@ vgate_assert 05 serial-contains 'rx-goclock-restored'
 vgate_assert 05 serial-absent 'goclock: state refused'
 vgate_assert 05 serial-absent 'goclock: alarm file bad'
 vgate_assert 05 serial-absent 'goclock: deadline full'
-vgate_assert 05 serial-absent '[EXC] parking:'
-vgate_assert 05 serial-absent 'exited status=139'
 # Armed AND fires — exactly once: the restored daily alarm fires its overdue occurrence and
 # re-arms; it never repeats inside the leg.
 vgate_assert 05 python-archive tools/gate/spec-support/go-clock.pyar assert-05-python-01
@@ -313,8 +303,6 @@ vgate_assert 06 python-archive tools/gate/spec-support/go-clock.pyar assert-06-p
 vgate_assert 06 serial-contains 'rx-goclock-late-ok'
 vgate_assert 06 serial-absent 'goclock: alarm file bad'
 vgate_assert 06 serial-absent 'goclock: deadline full'
-vgate_assert 06 serial-absent '[EXC] parking:'
-vgate_assert 06 serial-absent 'exited status=139'
 
 # run 07: two alarms + preset timer -> gocal3 -> snapshot
 # The alarm times are fixed HHMM fields: an armed row whose instant fell inside the leg's own
@@ -369,8 +357,6 @@ vgate_assert 07 serial-absent 'goclock: alarm refused'
 vgate_assert 07 serial-absent 'goclock: alarm full'
 vgate_assert 07 serial-absent 'goclock: deadline full'
 vgate_assert 07 serial-absent 'goclock: timer refused'
-vgate_assert 07 serial-absent '[EXC] parking:'
-vgate_assert 07 serial-absent 'exited status=139'
 
 # Byte-level on the share, same idiom as run 04: exactly one SESSION.TABS app_state blob IS the
 # two-row gocal3 line — the daily row flags 'd+', the once row 'o+', both summary-less ('\_').
@@ -416,8 +402,6 @@ vgate_assert 08 serial-contains 'rx-goclock-v2-restored'
 vgate_assert 08 serial-absent 'goclock: state refused'
 vgate_assert 08 serial-absent 'goclock: alarm file bad'
 vgate_assert 08 serial-absent 'goclock: deadline full'
-vgate_assert 08 serial-absent '[EXC] parking:'
-vgate_assert 08 serial-absent 'exited status=139'
 
 # run 09: enforce-mode clock file writes
 # A run-scoped `--cvc-file` overrides the armed share for that boot only; enforce mode uses no
@@ -482,8 +466,6 @@ vgate_assert 09 serial-absent 'refused:'
 vgate_assert 09 serial-absent 'verdict=audit:'
 vgate_assert 09 serial-absent 'goclock: alarm save failed'
 vgate_assert 09 serial-absent 'goclock: deadline full'
-vgate_assert 09 serial-absent '[EXC] parking:'
-vgate_assert 09 serial-absent 'exited status=139'
 
 vgate_assert 09 python-archive tools/gate/spec-support/go-clock.pyar assert-09-python-01
 
@@ -530,8 +512,6 @@ vgate_assert 10 serial-contains 'goclock: zones local=Europe/Berlin n=13'
 vgate_assert 10 serial-contains 'goclock: zone 0 Europe/Berlin'
 vgate_assert 10 serial-contains 'goclock: painted epoch='
 vgate_assert 10 serial-contains 'rx-goclock-tz-ok'
-vgate_assert 10 serial-absent '[EXC] parking:'
-vgate_assert 10 serial-absent 'exited status=139'
 
 vgate_assert 10 python-archive tools/gate/spec-support/go-clock.pyar assert-10-python-01
 
@@ -595,8 +575,6 @@ vgate_assert 11 share-contains 'GOCLOCK.ALARM' 'RRULE:FREQ=WEEKLY'
 
 vgate_assert 11 serial-absent 'goclock: fired alarm'
 vgate_assert 11 serial-absent 'goclock: alarm file bad'
-vgate_assert 11 serial-absent '[EXC] parking:'
-vgate_assert 11 serial-absent 'exited status=139'
 
 # run 12: edit in place -> export verb
 # The monitor stages a gocal3 row with a summary at the typed 0900 instant, so export must carry
@@ -648,8 +626,6 @@ vgate_assert 12 serial-absent 'goclock: alarm refused'
 vgate_assert 12 serial-absent 'goclock: alarm file bad'
 vgate_assert 12 serial-absent 'goclock: export refused'
 vgate_assert 12 serial-absent 'goclock: deadline full'
-vgate_assert 12 serial-absent '[EXC] parking:'
-vgate_assert 12 serial-absent 'exited status=139'
 
 vgate_assert 12 python-archive tools/gate/spec-support/go-clock.pyar assert-12-python-01
 
@@ -691,7 +667,6 @@ vgate_assert 13 serial-exact 'goclock: fired alarm0 late' 1
 vgate_assert 13 serial-absent 'goclock: import refused'
 vgate_assert 13 serial-absent 'goclock: alarm file bad'
 vgate_assert 13 serial-absent 'goclock: deadline full'
-vgate_assert 13 serial-absent 'exited status=139'
 
 # run 14: the comms-chain clock leg
 vgate_setup_python_archive tools/gate/spec-support/go-clock.pyar setup-05
@@ -745,8 +720,6 @@ vgate_assert 14 serial-absent 'goclock: export refused'
 vgate_assert 14 serial-absent 'goclock: import refused'
 vgate_assert 14 serial-absent 'goclock: deadline full'
 vgate_assert 14 serial-absent 'gosh: error'
-vgate_assert 14 serial-absent '[EXC] parking:'
-vgate_assert 14 serial-absent 'exited status=139'
 
 vgate_assert 14 python-archive tools/gate/spec-support/go-clock.pyar assert-14-python-01
 
@@ -811,8 +784,6 @@ vgate_assert 15 serial-contains 'rx-goclock-label-ok'
 vgate_assert 15 serial-absent 'goclock: alarm refused'
 vgate_assert 15 serial-absent 'goclock: alarm file bad'
 vgate_assert 15 serial-absent 'goclock: deadline full'
-vgate_assert 15 serial-absent '[EXC] parking:'
-vgate_assert 15 serial-absent 'exited status=139'
 
 # run 16: TZID weekly recurrence
 vgate_setup_python_archive tools/gate/spec-support/go-clock.pyar setup-06
@@ -880,7 +851,5 @@ vgate_assert 16 share-contains 'WEEKOUT.ICS' 'DTSTART:20300318T090000'
 vgate_assert 16 share-contains 'WEEKOUT.ICS' 'DTEND:20300319T090000'
 vgate_assert 16 python-archive tools/gate/spec-support/go-clock.pyar assert-16-python-01
 vgate_assert 16 serial-absent 'goclock: alarm file bad'
-vgate_assert 16 serial-absent '[EXC] parking:'
-vgate_assert 16 serial-absent 'exited status=139'
 
 vgate_assert 16 python-archive tools/gate/spec-support/go-clock.pyar assert-16-python-02

@@ -21,4 +21,3 @@ vgate_run 01 -- --script '$RUN_DIR/script.txt' --script-expect "rx-time-ok" --ti
 vgate_assert 01 serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert 01 python-archive tools/gate/spec-support/live-time.pyar assert-01-python-01
 vgate_assert 01 serial-contains 'rx-time-ok'
-vgate_assert 01 serial-absent '[EXC] parking:'

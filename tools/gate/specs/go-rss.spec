@@ -53,7 +53,6 @@ vgate_assert 01 serial-contains 'rss: got '
 vgate_assert 01 serial-contains 'rss: repainted'
 vgate_assert 01 serial-contains 'rss: close'
 vgate_assert 01 serial-contains 'rss OK'
-vgate_assert 01 serial-absent 'exited status=139'
 vgate_assert 01 serial-absent 'panic:'
 
 vgate_assert 01 snapshot-archive 'rss-screen-after' tools/gate/spec-support/go-rss.pyar assert-01-snapshot-01
@@ -72,5 +71,4 @@ vgate_run 02 -- \
 
 vgate_assert 02 serial-contains 'rss: fetch http://10.0.0.2:9/feed.xml'
 vgate_assert 02 serial-contains 'rss: error'
-vgate_assert 02 serial-absent 'exited status=139'
 vgate_assert 02 serial-absent 'panic:'

@@ -33,4 +33,3 @@ vgate_assert 01 serial-exact 'tasks user-exec reaped' 1
 vgate_assert 01 serial-contains 'smp: secondary runs='
 vgate_assert 01 serial-contains 'task=SMP1.BIN'
 vgate_assert 01 serial-contains 'rx-smp1-ok'
-vgate_assert 01 serial-absent '[EXC] parking:'

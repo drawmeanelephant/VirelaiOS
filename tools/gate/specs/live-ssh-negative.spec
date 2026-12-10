@@ -66,17 +66,14 @@ vgate_assert 01 serial-contains 'ssh: auth-error HostKeyMismatch'
 vgate_assert 01 serial-contains 'ssh: fail stage=auth rc=4'
 vgate_assert 01 output-contains 'SSH-SRV: ecdh reply sent'
 vgate_assert 01 serial-absent 'ssh: pin-ok'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 python-archive tools/gate/spec-support/live-ssh-negative.pyar assert-01-python-01
 
 vgate_assert 02 serial-contains 'ssh: kex-ok'
 vgate_assert 02 serial-contains 'ssh: auth-error AuthRejected'
 vgate_assert 02 serial-contains 'ssh: fail stage=auth rc=5'
 vgate_assert 02 output-contains 'SSH-SRV: publickey rejected: key does not match the pinned client key'
-vgate_assert 02 serial-absent '[EXC] parking:'
 
 vgate_assert 03 serial-contains 'ssh: kex-ok'
 vgate_assert 03 serial-contains 'ssh: fail stage=protocol rc=8'
 vgate_assert 03 output-contains 'SSH-SRV: tamper: flipped the first encrypted packet tag (negative mode)'
 vgate_assert 03 serial-absent 'ssh: auth-ok'
-vgate_assert 03 serial-absent '[EXC] parking:'

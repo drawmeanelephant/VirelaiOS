@@ -194,7 +194,6 @@ vgate_assert 02 output-contains 'VIRELAI-HTTPD-FIXTURE-01'
 vgate_assert 02 output-contains 'Content-Type: text/plain; charset=utf-8'
 vgate_assert 02 output-contains 'Connection: close'
 vgate_assert 02 serial-absent 'httpd: error'
-vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 python-archive tools/gate/spec-support/live-httpd.pyar assert-02-python-01
 
 # 03: keep-alive -- three requests on ONE connection
@@ -215,7 +214,6 @@ vgate_assert 03 output-contains 'HTTP/1.1 404 Not Found'
 vgate_assert 03 output-contains 'Connection: keep-alive'
 vgate_assert 03 output-contains 'Connection: close'
 vgate_assert 03 serial-absent 'httpd: error'
-vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 python-archive tools/gate/spec-support/live-httpd.pyar assert-03-python-01
 
 # 04: refusal surface -- traversal 404, POST 405, garbage 400
@@ -234,7 +232,6 @@ vgate_assert 04 output-contains 'HTTP/1.1 404 Not Found'
 vgate_assert 04 output-contains 'HTTP/1.1 405 Method Not Allowed'
 vgate_assert 04 output-contains 'HTTP/1.1 400 Bad Request'
 vgate_assert 04 serial-absent 'httpd: error'
-vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 python-archive tools/gate/spec-support/live-httpd.pyar assert-04-python-01
 
 # 05: HTTPS -- GOHTTPD --tls on 8443, host TLS 1.3 client
@@ -253,7 +250,6 @@ vgate_assert 05 serial-contains 'httpd: request /'
 vgate_assert 05 serial-contains 'httpd: served'
 vgate_assert 05 serial-absent 'httpd: tls alert'
 vgate_assert 05 serial-absent 'httpd: tls error'
-vgate_assert 05 serial-absent '[EXC] parking:'
 vgate_assert 05 python-archive tools/gate/spec-support/live-httpd.pyar assert-05-python-01
 
 # 06: TLS 1.2-only client -> protocol_version alert
@@ -272,7 +268,6 @@ vgate_assert 06 serial-contains 'httpd: accepted'
 vgate_assert 06 serial-contains 'httpd: tls alert protocol_version'
 vgate_assert 06 serial-contains 'httpd: closed'
 vgate_assert 06 serial-absent 'httpd: served'
-vgate_assert 06 serial-absent '[EXC] parking:'
 
 vgate_assert 06 python-archive tools/gate/spec-support/live-httpd.pyar assert-06-python-01
 
@@ -308,7 +303,6 @@ vgate_assert 07 output-contains 'VirelaiOS'
 vgate_assert 07 serial-absent 'init: refuse'
 vgate_assert 07 serial-absent 'init: fallback'
 vgate_assert 07 serial-absent 'svc: failed name=httpd'
-vgate_assert 07 serial-absent '[EXC] parking:'
 vgate_assert 07 share-contains CRASH/GOHTTPD.TXT 'status=1'
 vgate_assert 07 python-archive tools/gate/spec-support/live-httpd.pyar assert-07-python-01
 vgate_assert 07 python-archive tools/gate/spec-support/live-httpd.pyar assert-07-python-02
@@ -329,7 +323,6 @@ vgate_assert 08 serial-absent 'svc: start name=httpd'
 vgate_assert 08 serial-absent 'httpd: starting'
 vgate_assert 08 serial-absent 'httpd: listening'
 vgate_assert 08 serial-absent 'init: refuse'
-vgate_assert 08 serial-absent '[EXC] parking:'
 vgate_assert 08 python-archive tools/gate/spec-support/live-httpd.pyar assert-08-python-01
 
 # the opt-in /admin/ section
@@ -524,7 +517,6 @@ vgate_assert 09 output-contains 'ADMINCLI procs HTTP/1.1 404'
 vgate_assert 09 serial-absent 'm209a-gate-token'
 vgate_assert 09 serial-absent 'YWRtaW46bTIwOWEtZ2F0ZS10b2tlbg=='
 vgate_assert 09 serial-absent 'httpd: tls alert'
-vgate_assert 09 serial-absent '[EXC] parking:'
 vgate_assert 09 python-archive tools/gate/spec-support/live-httpd.pyar assert-09-python-01
 
 # 10: --admin over TLS with the row -> the whole suite
@@ -557,7 +549,6 @@ vgate_assert 10 serial-absent 'm209a-gate-token'
 vgate_assert 10 serial-absent 'YWRtaW46bTIwOWEtZ2F0ZS10b2tlbg=='
 vgate_assert 10 serial-absent 'httpd: tls alert'
 vgate_assert 10 serial-absent 'httpd: tls error'
-vgate_assert 10 serial-absent '[EXC] parking:'
 vgate_assert 10 python-archive tools/gate/spec-support/live-httpd.pyar assert-10-python-01
 
 # 11: --admin over plaintext -> 403 'admin requires tls'
@@ -575,7 +566,6 @@ vgate_assert 11 output-contains 'HTTP/1.1 403'
 vgate_assert 11 output-contains 'admin requires tls'
 vgate_assert 11 serial-absent 'm209a-gate-token'
 vgate_assert 11 serial-absent 'YWRtaW46bTIwOWEtZ2F0ZS10b2tlbg=='
-vgate_assert 11 serial-absent '[EXC] parking:'
 vgate_assert 11 python-archive tools/gate/spec-support/live-httpd.pyar assert-11-python-01
 
 # /admin/screen.png
@@ -602,7 +592,6 @@ vgate_assert 12 serial-absent 'm209a-gate-token'
 vgate_assert 12 serial-absent 'YWRtaW46bTIwOWEtZ2F0ZS10b2tlbg=='
 vgate_assert 12 serial-absent 'httpd: tls alert'
 vgate_assert 12 serial-absent 'httpd: tls error'
-vgate_assert 12 serial-absent '[EXC] parking:'
 vgate_assert 12 python-archive tools/gate/spec-support/live-httpd.pyar assert-12-python-01
 
 # 13: no graphics device -> 503 'screen unavailable (ENXIO)'
@@ -624,7 +613,6 @@ vgate_assert 13 output-contains 'screen unavailable (ENXIO)'
 vgate_assert 13 serial-absent 'm209a-gate-token'
 vgate_assert 13 serial-absent 'httpd: tls alert'
 vgate_assert 13 serial-absent 'httpd: tls error'
-vgate_assert 13 serial-absent '[EXC] parking:'
 
 # service matrix
 
@@ -794,7 +782,6 @@ vgate_assert 14 serial-contains 'svc: backoff name=flintd k=1'
 vgate_assert 14 serial-absent 'init: refuse'
 vgate_assert 14 serial-absent 'svc: failed name=httpd'
 vgate_assert 14 serial-absent 'svc: failed name=flintd'
-vgate_assert 14 serial-absent '[EXC] parking:'
 vgate_assert 14 output-contains 'MATRIXTLS: response HTTP/1.1 200'
 vgate_assert 14 output-contains 'SSH-CLI: exit-status=0'
 vgate_assert 14 output-contains 'NET-TCP-CONNECT: the guest refused the connection (RST)'

@@ -29,9 +29,7 @@ vgate_assert 01 serial-contains 'selfhost: compile GOCMDCOMPILE.ELF status=0'
 vgate_assert 01 serial-contains 'selfhost: link GOCMDLINK.ELF status=0'
 vgate_assert 01 serial-contains 'selfhost: build loop OK'
 vgate_assert 01 serial-absent 'selfhost: FAIL'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 serial-absent 'cannot allocate memory'
-vgate_assert 01 serial-absent 'exited status=139'
 
 vgate_assert 01 python-archive tools/gate/spec-support/live-selfhost-go.pyar assert-01-python-01
 
@@ -43,8 +41,6 @@ vgate_assert 02 serial-contains 'GOOS=virelai GOARCH=arm64 gc runtime alive'
 vgate_assert 02 serial-contains 'heap: wrote 1048576 bytes'
 vgate_assert 02 serial-contains 'gc: cycle completed'
 vgate_assert 02 serial-contains 'virelai-go OK'
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 serial-absent 'exited status=139'
 vgate_assert 02 serial-absent 'cannot allocate memory'
 
 # One boot, one driver run: the pinned fleet list, per-ELF named refusals (never a silently
@@ -85,9 +81,7 @@ vgate_assert 03 serial-contains 'fleet: smoke GOBUILD.ELF'
 vgate_assert 03 serial-contains 'fleet: manifest -> /host/FLEET.MF'
 vgate_assert 03 python-archive tools/gate/spec-support/common.pyar assert-go-fleet-build-summary
 vgate_assert 03 serial-absent 'fleet: fleet INCOMPLETE'
-vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 serial-absent 'cannot allocate memory'
-vgate_assert 03 serial-absent 'exited status=139'
 
 # Refusals are named, never silent.
 vgate_assert 03 python-archive tools/gate/spec-support/live-selfhost-go.pyar assert-03-python-02
@@ -114,8 +108,6 @@ vgate_assert 04 serial-contains 'test: manifest -> /host/TESTS.MF'
 vgate_assert 04 serial-contains 'test: receipts -> /host/TESTOUT'
 vgate_assert 04 serial-contains 'test: tests OK'
 vgate_assert 04 serial-absent 'test: tests INCOMPLETE'
-vgate_assert 04 serial-absent '[EXC] parking:'
-vgate_assert 04 serial-absent 'exited status=139'
 vgate_assert 04 serial-absent 'cannot allocate memory'
 
 vgate_assert 04 python-archive tools/gate/spec-support/live-selfhost-go.pyar assert-04-python-01

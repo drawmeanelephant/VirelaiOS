@@ -21,5 +21,4 @@ vgate_assert 01 serial-exact 'VirelaiOS kernel has seized control.' 1
 vgate_assert 01 serial-count 'USER.BIN' 2
 vgate_assert 01 serial-exact 'tasks user-exec reaped' 1
 vgate_assert 01 serial-exact 'rx-sleep-ok' 1
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 python-archive tools/gate/spec-support/live-sleep.pyar assert-01-python-01

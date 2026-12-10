@@ -31,4 +31,3 @@ vgate_assert 01 serial-exact 'u2cancel' 1
 vgate_assert 01 serial-exact 'NEVER' 0
 vgate_assert 01 serial-contains '^C'
 vgate_assert 01 output-contains 'input-chords: ENABLED'
-vgate_assert 01 serial-absent '[EXC] parking:'

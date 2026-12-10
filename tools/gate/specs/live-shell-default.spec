@@ -46,6 +46,5 @@ vgate_assert 01 serial-contains 'gosh: ready'
 vgate_assert 01 serial-contains 'gosh: attached'
 vgate_assert 01 serial-contains 'sh8-ok'
 vgate_assert 01 serial-absent '\[EXC\]'
-vgate_assert 01 serial-absent '[EXC] parking:'
 
 vgate_assert 01 python-archive tools/gate/spec-support/live-shell-default.pyar assert-01-python-01

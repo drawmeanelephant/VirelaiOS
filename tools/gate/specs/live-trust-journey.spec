@@ -159,7 +159,6 @@ vgate_assert 01 serial-absent 'denied name=GOTABWM.ELF'
 
 vgate_assert 01 serial-absent 'verdict=refused:grant_stale'
 vgate_assert 01 serial-absent 'verdict=audit:'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 python-archive tools/gate/spec-support/live-trust-journey.pyar assert-01-python-01
 
 # 02: a second boot — consent persisted, no prompt, same confines
@@ -186,7 +185,6 @@ vgate_assert 02 serial-contains 'TPAPP.ELF exited status=0'
 vgate_assert 02 serial-absent 'gostore: consent'
 vgate_assert 02 serial-absent 'verdict=refused:grant_stale'
 vgate_assert 02 serial-absent 'verdict=audit:'
-vgate_assert 02 serial-absent '[EXC] parking:'
 # After both boots the table must contain exactly the consented row; with `vgate_share none` the
 # assert reads `$RUN_DIR/journey-share` directly.
 vgate_assert 02 python-archive tools/gate/spec-support/live-trust-journey.pyar assert-02-python-01

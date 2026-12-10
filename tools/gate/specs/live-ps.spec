@@ -25,4 +25,3 @@ vgate_assert 01 serial-count 'PID  NAME' 2
 vgate_assert 01 serial-count 'COUNTER.BIN' 3
 vgate_assert 01 serial-exact 'ps: ready' 1
 vgate_assert 01 serial-exact 'rx-ps-ok' 1
-vgate_assert 01 serial-absent '[EXC] parking:'

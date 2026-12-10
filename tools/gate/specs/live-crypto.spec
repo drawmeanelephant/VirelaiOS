@@ -27,7 +27,6 @@ vgate_assert 01 serial-contains 'rx-crypto-ok'
 vgate_assert 01 serial-absent 'cryptod: cannot open file'
 vgate_assert 01 serial-absent 'cryptod: read error'
 vgate_assert 01 serial-absent 'cryptod: usage'
-vgate_assert 01 serial-absent '[EXC] parking:'
 
 # Independent host self-check: recompute the KAT from the pinned fixture and
 # compare against the literals committed in this spec, and against the

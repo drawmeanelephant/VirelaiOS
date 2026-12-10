@@ -106,7 +106,6 @@ vgate_assert 01 serial-absent 'gomail: cache-fail'
 # The credential itself never echoes — not from the file (there is no pass=), not from the store
 # read, not from LOGIN.
 vgate_assert 01 serial-absent 'gate-pass'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 share-contains MAIL/BOXES 'INBOX'
 vgate_assert 01 share-contains MAIL/HDRS 'gate hello'
 vgate_assert 01 share-contains MAIL/BODIES 'line one of the gate body'
@@ -134,7 +133,6 @@ vgate_assert 02 serial-contains 'gomail: sent bytes='
 vgate_assert 02 serial-contains 'gomail: closed'
 vgate_assert 02 serial-absent 'gomail: error'
 vgate_assert 02 serial-absent 'gate-pass'
-vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 python-archive tools/gate/spec-support/go-mail.pyar assert-02-python-01
 
 # Run 03: plaintext without consent refuses by name
@@ -148,7 +146,6 @@ vgate_assert 03 serial-contains 'gomail: refuse plaintext'
 vgate_assert 03 serial-contains 'gomail: closed'
 vgate_assert 03 serial-absent 'gomail: dial'
 vgate_assert 03 serial-absent 'gomail: imap ready'
-vgate_assert 03 serial-absent '[EXC] parking:'
 
 # Run 04: the consent answer — --plain dials and fetches
 vgate_run 04 -- \
@@ -166,7 +163,6 @@ vgate_assert 04 serial-contains 'gomail: text line one of the gate body'
 vgate_assert 04 serial-contains 'gomail: closed'
 vgate_assert 04 serial-absent 'gomail: refuse plaintext'
 vgate_assert 04 serial-absent 'gomail: error'
-vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 python-archive tools/gate/spec-support/go-mail.pyar assert-04-python-01
 
 # Run 05: 'use Sent' — folder browsing over the real LIST
@@ -188,7 +184,6 @@ vgate_assert 05 serial-contains 'gomail: cache /host/MAIL/USE'
 vgate_assert 05 serial-contains 'gomail: closed'
 vgate_assert 05 serial-absent 'gomail: error'
 vgate_assert 05 serial-absent 'gomail: refuse'
-vgate_assert 05 serial-absent '[EXC] parking:'
 vgate_assert 05 share-contains MAIL/USE 'Sent'
 vgate_assert 05 share-contains MAIL/BOXES 'Sent'
 vgate_assert 05 python-archive tools/gate/spec-support/go-mail.pyar assert-05-python-01
@@ -208,7 +203,6 @@ vgate_assert 06 serial-contains 'gomail: refuse use Lists'
 vgate_assert 06 serial-contains 'gomail: closed'
 vgate_assert 06 serial-absent 'gomail: use Lists'
 vgate_assert 06 serial-absent 'gomail: error'
-vgate_assert 06 serial-absent '[EXC] parking:'
 vgate_assert 06 python-archive tools/gate/spec-support/go-mail.pyar assert-06-python-01
 
 # Run 07: 'search weekly' — seeded-cache header hit, no dial
@@ -223,7 +217,6 @@ vgate_assert 07 serial-contains 'gomail: search hits=1'
 vgate_assert 07 serial-contains 'gomail: closed'
 vgate_assert 07 serial-absent 'gomail: dial'
 vgate_assert 07 serial-absent 'gomail: error'
-vgate_assert 07 serial-absent '[EXC] parking:'
 
 # Run 08: 'search orchid' — seeded-cache body hit, no dial
 vgate_run 08 -- \
@@ -236,7 +229,6 @@ vgate_assert 08 serial-contains 'gomail: search hits=1'
 vgate_assert 08 serial-contains 'gomail: closed'
 vgate_assert 08 serial-absent 'gomail: dial'
 vgate_assert 08 serial-absent 'gomail: error'
-vgate_assert 08 serial-absent '[EXC] parking:'
 
 # Run 09: cache-miss fetch — offline names itself, never fabricates
 vgate_run 09 -- \
@@ -254,7 +246,6 @@ vgate_assert 09 serial-absent 'gomail: dial'
 vgate_assert 09 serial-absent 'gomail: body 9'
 vgate_assert 09 serial-absent 'gomail: hdr 9'
 vgate_assert 09 serial-absent 'gomail: error'
-vgate_assert 09 serial-absent '[EXC] parking:'
 
 # Run 10: offline read — a remembered body paints offline
 vgate_run 10 -- \
@@ -287,7 +278,6 @@ vgate_assert 11 serial-absent 'gomail: account'
 vgate_assert 11 serial-absent 'gomail: dial'
 vgate_assert 11 serial-absent 'gomail: login'
 vgate_assert 11 serial-absent 'gate-pass'
-vgate_assert 11 serial-absent '[EXC] parking:'
 
 vgate_file script-12.txt <<'EOF'
 exec GOMAIL.ELF --pass argv-pass --tls fetch INBOX
@@ -304,7 +294,6 @@ vgate_assert 12 serial-absent 'gomail: account'
 vgate_assert 12 serial-absent 'gomail: dial'
 vgate_assert 12 serial-absent 'gomail: login'
 vgate_assert 12 serial-absent 'gate-pass'
-vgate_assert 12 serial-absent '[EXC] parking:'
 
 vgate_file script-13.txt <<'EOF'
 exec GOMAIL.ELF --tls --user ghost fetch INBOX
@@ -321,7 +310,6 @@ vgate_assert 13 serial-contains 'gomail: closed'
 vgate_assert 13 serial-absent 'gomail: dial'
 vgate_assert 13 serial-absent 'gomail: login'
 vgate_assert 13 serial-absent 'gate-pass'
-vgate_assert 13 serial-absent '[EXC] parking:'
 
 # Runs c1-c3: the chain's mail leg, K=3
 # Three identical tagged runs is the K=3 acceptance — the same boot, three times, unchanged.
@@ -347,7 +335,6 @@ vgate_assert c1 serial-contains 'gomail: sent bytes='
 vgate_assert c1 serial-contains 'gomail: closed'
 vgate_assert c1 serial-absent 'gomail: error'
 vgate_assert c1 serial-absent 'gomail: refuse'
-vgate_assert c1 serial-absent '[EXC] parking:'
 vgate_assert c1 python-archive tools/gate/spec-support/go-mail.pyar assert-c1-python-01
 
 vgate_run c2 -- \
@@ -366,7 +353,6 @@ vgate_assert c2 serial-contains 'gomail: sent bytes='
 vgate_assert c2 serial-contains 'gomail: closed'
 vgate_assert c2 serial-absent 'gomail: error'
 vgate_assert c2 serial-absent 'gomail: refuse'
-vgate_assert c2 serial-absent '[EXC] parking:'
 vgate_assert c2 python-archive tools/gate/spec-support/go-mail.pyar assert-c2-python-01
 
 vgate_run c3 -- \
@@ -385,7 +371,6 @@ vgate_assert c3 serial-contains 'gomail: sent bytes='
 vgate_assert c3 serial-contains 'gomail: closed'
 vgate_assert c3 serial-absent 'gomail: error'
 vgate_assert c3 serial-absent 'gomail: refuse'
-vgate_assert c3 serial-absent '[EXC] parking:'
 vgate_assert c3 python-archive tools/gate/spec-support/go-mail.pyar assert-c3-python-01
 
 # Runs w1-w3: the window legs, K=3
@@ -442,7 +427,6 @@ vgate_assert w1 serial-contains 'gomail: cache /host/MAIL/HDRS'
 vgate_assert w1 serial-contains 'gomail: fetch done'
 vgate_assert w1 serial-absent 'gomail: error'
 vgate_assert w1 serial-absent 'gomail: refuse'
-vgate_assert w1 serial-absent '[EXC] parking:'
 vgate_assert w1 share-contains MAIL/HDRS 'gate hello'
 vgate_assert w1 python-archive tools/gate/spec-support/go-mail.pyar assert-w1-python-01
 
@@ -469,7 +453,6 @@ vgate_assert w2 serial-contains 'gomail: text line one of the gate body'
 vgate_assert w2 serial-contains 'gomail: fetch done'
 vgate_assert w2 serial-absent 'gomail: error'
 vgate_assert w2 serial-absent 'gomail: refuse'
-vgate_assert w2 serial-absent '[EXC] parking:'
 vgate_assert w2 python-archive tools/gate/spec-support/go-mail.pyar assert-w2-python-01
 
 vgate_run w3 -- \
@@ -495,7 +478,6 @@ vgate_assert w3 serial-contains 'gomail: text line one of the gate body'
 vgate_assert w3 serial-contains 'gomail: fetch done'
 vgate_assert w3 serial-absent 'gomail: error'
 vgate_assert w3 serial-absent 'gomail: refuse'
-vgate_assert w3 serial-absent '[EXC] parking:'
 vgate_assert w3 python-archive tools/gate/spec-support/go-mail.pyar assert-w3-python-01
 
 # Runs m1-m3: compose/send + attachment hand-off, K=3
@@ -609,7 +591,6 @@ vgate_assert m1 serial-contains 'gomail: refuse open payload.bin application/oct
 vgate_assert m1 serial-absent 'gomail: error'
 vgate_assert m1 serial-absent 'gomail: attach-fail'
 vgate_assert m1 serial-absent 'gofiles: contact refused'
-vgate_assert m1 serial-absent '[EXC] parking:'
 # The saved payloads really landed, decoded — never the wire's b64.
 vgate_assert m1 share-contains MAIL/invite.ics 'BEGIN:VCALENDAR'
 vgate_assert m1 share-contains MAIL/invite.ics 'SUMMARY:Mail sync'
@@ -650,7 +631,6 @@ vgate_assert m2 serial-contains 'gofiles: contact done cards=1'
 vgate_assert m2 serial-contains 'gomail: refuse open payload.bin application/octet-stream'
 vgate_assert m2 serial-absent 'gomail: error'
 vgate_assert m2 serial-absent 'gomail: attach-fail'
-vgate_assert m2 serial-absent '[EXC] parking:'
 vgate_assert m2 python-archive tools/gate/spec-support/go-mail.pyar assert-m2-python-01
 
 vgate_run m3 -- \
@@ -683,7 +663,6 @@ vgate_assert m3 serial-contains 'gofiles: contact done cards=1'
 vgate_assert m3 serial-contains 'gomail: refuse open payload.bin application/octet-stream'
 vgate_assert m3 serial-absent 'gomail: error'
 vgate_assert m3 serial-absent 'gomail: attach-fail'
-vgate_assert m3 serial-absent '[EXC] parking:'
 vgate_assert m3 python-archive tools/gate/spec-support/go-mail.pyar assert-m3-python-01
 
 # Runs a1-a3: the mail actions engine
@@ -733,7 +712,6 @@ vgate_assert a1 serial-contains 'gomail: forward 1 to=Postmaster'
 vgate_assert a1 serial-contains 'gomail: rcpt Postmaster'
 vgate_assert a1 serial-absent 'gomail: error'
 vgate_assert a1 serial-absent 'gomail: refuse'
-vgate_assert a1 serial-absent '[EXC] parking:'
 vgate_assert a1 python-archive tools/gate/spec-support/go-mail.pyar assert-a1-python-01
 
 vgate_file script-a2.txt <<'EOS'
@@ -827,7 +805,6 @@ vgate_assert a2 serial-contains 'gomail: cache-drop INBOX'
 vgate_assert a2 serial-contains 'gomail: cache-drop Trash'
 vgate_assert a2 serial-absent 'gomail: error'
 vgate_assert a2 serial-absent 'gomail: refuse'
-vgate_assert a2 serial-absent '[EXC] parking:'
 vgate_assert a2 python-archive tools/gate/spec-support/go-mail.pyar assert-a2-python-01
 
 # Runs b1-b3: the window acts, K=3
@@ -889,7 +866,6 @@ vgate_assert b1 serial-contains 'gomail: cache-drop Sent'
 vgate_assert b1 serial-contains 'gomail: cache-drop Trash'
 vgate_assert b1 serial-absent 'gomail: error'
 vgate_assert b1 serial-absent 'gomail: refuse'
-vgate_assert b1 serial-absent '[EXC] parking:'
 vgate_assert b1 share-contains MAIL/DRAFT-1 'GOMAIL-DRAFT v2'
 vgate_assert b1 share-contains MAIL/DRAFT-1 'Re: gate hello'
 vgate_assert b1 share-contains MAIL/DRAFT-1 '/host/COMPOSE.PDF'
@@ -916,7 +892,6 @@ vgate_assert b2 serial-contains 'gomail: confirm delete 1'
 vgate_assert b2 serial-contains 'gomail: delete 1 trash'
 vgate_assert b2 serial-absent 'gomail: error'
 vgate_assert b2 serial-absent 'gomail: refuse'
-vgate_assert b2 serial-absent '[EXC] parking:'
 vgate_assert b2 share-contains MAIL/DRAFT-1 'GOMAIL-DRAFT v2'
 vgate_assert b2 python-archive tools/gate/spec-support/go-mail.pyar assert-b2-python-01
 
@@ -941,7 +916,6 @@ vgate_assert b3 serial-contains 'gomail: confirm delete 1'
 vgate_assert b3 serial-contains 'gomail: delete 1 trash'
 vgate_assert b3 serial-absent 'gomail: error'
 vgate_assert b3 serial-absent 'gomail: refuse'
-vgate_assert b3 serial-absent '[EXC] parking:'
 vgate_assert b3 share-contains MAIL/DRAFT-1 'GOMAIL-DRAFT v2'
 vgate_assert b3 python-archive tools/gate/spec-support/go-mail.pyar assert-b3-python-01
 
@@ -985,7 +959,6 @@ vgate_assert a3 serial-contains 'gomail: refuse move capability'
 vgate_assert a3 serial-contains 'gomail: refuse expunge capability uidplus'
 vgate_assert a3 serial-absent 'gomail: move 1 Trash'
 vgate_assert a3 serial-absent 'gomail: delete 1 expunge'
-vgate_assert a3 serial-absent '[EXC] parking:'
 vgate_assert a3 python-archive tools/gate/spec-support/go-mail.pyar assert-a3-python-01
 
 # Runs j1-j3: the comms journey, K=3
@@ -1077,7 +1050,6 @@ vgate_assert j1 serial-absent 'gomail: error'
 vgate_assert j1 serial-absent 'gomail: refuse'
 vgate_assert j1 serial-absent 'goclock: import refused'
 vgate_assert j1 serial-absent 'goclock: export refused'
-vgate_assert j1 serial-absent '[EXC] parking:'
 vgate_assert j1 share-contains JOUT.ICS 'DTSTART;TZID=America/New_York:20300304T083000'
 vgate_assert j1 share-contains JOUT.ICS 'RRULE:FREQ=WEEKLY;BYDAY=MO'
 vgate_assert j1 share-contains JOUT.ICS 'EXDATE;TZID=America/New_York:20300311T090000'
@@ -1129,7 +1101,6 @@ vgate_assert j2 serial-absent 'gomail: error'
 vgate_assert j2 serial-absent 'gomail: refuse'
 vgate_assert j2 serial-absent 'goclock: import refused'
 vgate_assert j2 serial-absent 'goclock: export refused'
-vgate_assert j2 serial-absent '[EXC] parking:'
 vgate_assert j2 share-contains JOUT.ICS 'DTSTART;TZID=America/New_York:20300304T083000'
 vgate_assert j2 share-contains JOUT.ICS 'RRULE:FREQ=WEEKLY;BYDAY=MO'
 vgate_assert j2 share-contains JOUT.ICS 'EXDATE;TZID=America/New_York:20300311T090000'
@@ -1181,7 +1152,6 @@ vgate_assert j3 serial-absent 'gomail: error'
 vgate_assert j3 serial-absent 'gomail: refuse'
 vgate_assert j3 serial-absent 'goclock: import refused'
 vgate_assert j3 serial-absent 'goclock: export refused'
-vgate_assert j3 serial-absent '[EXC] parking:'
 vgate_assert j3 share-contains JOUT.ICS 'DTSTART;TZID=America/New_York:20300304T083000'
 vgate_assert j3 share-contains JOUT.ICS 'RRULE:FREQ=WEEKLY;BYDAY=MO'
 vgate_assert j3 share-contains JOUT.ICS 'EXDATE;TZID=America/New_York:20300311T090000'

@@ -29,6 +29,5 @@ vgate_assert 01 output-contains 'screen: status=0x000000000000000f rearm=1 setup
 vgate_assert 01 output-contains 'screen fill: fill=0x000000000000ff00 transfer=ok flush=ok'
 vgate_assert 01 output-contains 'screen peek: fb=0x00000000'
 vgate_assert 01 output-contains 'p1=0x00000000000000ff'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 snapshot-archive 'gpu-screen-*' tools/gate/spec-support/live-screen.pyar assert-01-snapshot-01
 

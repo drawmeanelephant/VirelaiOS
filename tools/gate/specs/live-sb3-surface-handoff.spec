@@ -36,6 +36,5 @@ vgate_assert 01 serial-contains 'sb3: own stored'
 vgate_assert 01 serial-contains 'sb3: wm-read=0xAB'
 vgate_assert 01 serial-contains 'sb3: owner done'
 vgate_assert 01 serial-contains 'sb3: wm done'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 python-archive tools/gate/spec-support/live-sb3-surface-handoff.pyar assert-01-python-01
 

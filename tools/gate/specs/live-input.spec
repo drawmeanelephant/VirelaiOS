@@ -37,7 +37,6 @@ vgate_run A -- \
 
 vgate_assert A serial-contains "input: armed"
 vgate_assert A serial-contains "events=6"
-vgate_assert A serial-absent "[EXC] parking:"
 vgate_assert A serial-count "input: usb consumed slot=0x0000000000000001 len=0x0000000000000008" 6
 vgate_assert A serial-absent "cvspike: q3 armed"
 vgate_assert A python-archive tools/gate/spec-support/live-input.pyar assert-A-python-01
@@ -52,7 +51,6 @@ vgate_run B -- \
 
 vgate_assert B serial-contains "input: armed"
 vgate_assert B serial-contains "events=6"
-vgate_assert B serial-absent "[EXC] parking:"
 vgate_assert B output-contains "KEY-SEQ"
 vgate_assert B serial-absent "input: usb consumed"
 
@@ -69,7 +67,6 @@ vgate_assert C serial-contains "m91-usb-wrap"
 vgate_assert C serial-contains "events=24"
 vgate_assert C serial-count "input: usb consumed slot=0x0000000000000001 len=0x0000000000000008" 24
 vgate_assert C serial-absent "cvspike: q3 armed"
-vgate_assert C serial-absent "[EXC] parking:"
 vgate_assert C python-archive tools/gate/spec-support/live-input.pyar assert-C-python-01
 
 # --- Phase D: authenticated saveable vsock input, parallel to custom queue 3 ---
@@ -95,7 +92,6 @@ vgate_assert D serial-contains "code=unknown_verb"
 vgate_assert D serial-contains "malformed=0 dropped=0"
 vgate_assert D serial-absent "input: usb consumed"
 vgate_assert D serial-absent "cvspike: q3 armed"
-vgate_assert D serial-absent "[EXC] parking:"
 vgate_assert D python-archive tools/gate/spec-support/live-input.pyar assert-D-python-01
 
 # Fail-closed posture: a valid share without the vsock-input row arms no
@@ -108,4 +104,3 @@ vgate_run nokey -- \
 vgate_assert nokey output-contains "VSOCK-INPUT: refuse no_credential"
 vgate_assert nokey serial-contains "vsock-input: refuse no_credential"
 vgate_assert nokey serial-absent "vsock-input: authed"
-vgate_assert nokey serial-absent "[EXC] parking:"

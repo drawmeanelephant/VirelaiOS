@@ -44,7 +44,6 @@ vgate_assert 01 serial-contains 'goterm: done status=0'
 vgate_assert 01 serial-contains 'tty: copy 259 bytes'
 vgate_assert 01 serial-contains 'clip: LINE-00'
 vgate_assert 01 serial-absent '\[EXC\]'
-vgate_assert 01 serial-absent '[EXC] parking:'
 
 vgate_assert 01 python-archive tools/gate/spec-support/live-term-depth.pyar assert-01-python-01
 
@@ -87,7 +86,6 @@ vgate_assert 02 serial-contains 'dui: term sel end'
 vgate_assert 02 serial-contains 'tty: copy 259 bytes'
 vgate_assert 02 serial-contains 'clip: LINE-00'
 vgate_assert 02 serial-absent '\[EXC\]'
-vgate_assert 02 serial-absent '[EXC] parking:'
 
 # Ordering: seat registration precedes the drag, forward begin/end markers sit inside it, and
 # copy/paste/readback follow in run 01's exact order.
@@ -137,7 +135,6 @@ vgate_assert 03 serial-contains 'cvspike: snap n=1'
 vgate_assert 03 serial-contains 'cvspike: snap n=2'
 vgate_assert 03 serial-contains 'cvspike: snap n=3'
 vgate_assert 03 serial-absent '\[EXC\]'
-vgate_assert 03 serial-absent '[EXC] parking:'
 
 vgate_assert 03 python-archive tools/gate/spec-support/live-term-depth.pyar assert-03-python-01
 
@@ -170,7 +167,6 @@ vgate_assert 04 serial-contains 'goterm: line echo pppp'
 vgate_assert 04 serial-absent 'font: set (text + grid)'
 vgate_assert 04 serial-absent '  grid=large (10x21)'
 vgate_assert 04 serial-absent '\[EXC\]'
-vgate_assert 04 serial-absent '[EXC] parking:'
 
 vgate_assert 04 python-archive tools/gate/spec-support/live-term-depth.pyar assert-04-python-01
 
@@ -199,7 +195,6 @@ vgate_assert 05 serial-contains '  text=large (24x24)'
 vgate_assert 05 serial-contains '  grid=large (10x21)'
 vgate_assert 05 serial-contains 'font-zoom-done'
 vgate_assert 05 serial-absent '\[EXC\]'
-vgate_assert 05 serial-absent '[EXC] parking:'
 
 vgate_assert 05 python-archive tools/gate/spec-support/live-term-depth.pyar assert-05-python-01
 
@@ -261,7 +256,6 @@ vgate_assert 06 serial-contains 'gotabwm: snapshot saved '
 vgate_assert 06 serial-absent 'gotabwm: state drop'
 vgate_assert 06 serial-contains 'term-state-save-ok'
 vgate_assert 06 serial-absent '\[EXC\]'
-vgate_assert 06 serial-absent '[EXC] parking:'
 
 # The decoded fields must be exactly what the session produced: cwd /STATE, three env pairs, a
 # stream tail holding the proof line, and an empty profile (run 06 never applies one).
@@ -317,7 +311,6 @@ vgate_assert 07 serial-absent 'goterm: state refused'
 vgate_assert 07 serial-absent 'gotabwm: state drop'
 vgate_assert 07 serial-contains 'term-state-restore-ok'
 vgate_assert 07 serial-absent '\[EXC\]'
-vgate_assert 07 serial-absent '[EXC] parking:'
 
 # Ordering: the restore marker lands BEFORE the first prompt, and both engine proofs run after it
 # — a restored blob that never applied could not produce `done status=0` on either probe.
@@ -360,7 +353,6 @@ vgate_assert 09 serial-contains 'goterm: hints row ctrl+shift+c copy the termina
 vgate_assert 09 serial-contains 'goterm: hints row ctrl+shift+p summon the command palette'
 vgate_assert 09 serial-contains 'goterm: hints close'
 vgate_assert 09 serial-contains 'rx-term-hints-ok'
-vgate_assert 09 serial-absent '[EXC] parking:'
 vgate_assert 09 share-contains 'HINTS-Q.OUT' '?'
 
 # The pass-through pin: `read` was blocking on stdin when the first '?' was injected, so that byte
@@ -398,6 +390,5 @@ vgate_assert 08 serial-contains 'goterm: line echo L00'
 vgate_assert 08 serial-contains 'goterm: done status=0'
 vgate_assert 08 serial-contains 'rx-bracketed-paste-ok'
 vgate_assert 08 serial-absent '\[EXC\]'
-vgate_assert 08 serial-absent '[EXC] parking:'
 
 vgate_assert 08 python-archive tools/gate/spec-support/live-term-depth.pyar assert-08-python-01

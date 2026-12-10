@@ -53,8 +53,6 @@ vgate_assert 01 serial-contains 'vldoom: key dn hid=0x1b doom=0xa3'
 vgate_assert 01 serial-contains 'vldoom: key up hid=0x1b doom=0xa3'
 vgate_assert 01 serial-contains 'vldoom: key dn hid=0x50 doom=0xac'
 vgate_assert 01 serial-contains 'rx-doom-done'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 
 vgate_assert 01 snapshot-archive 'doom-screen-snap-0*.raw' tools/gate/spec-support/live-doom.pyar assert-01-snapshot-01
 
@@ -111,8 +109,6 @@ vgate_assert 02 serial-contains 'vldoom: f=105'
 vgate_assert 02 serial-absent 'store: refuse'
 vgate_assert 02 serial-absent 'verdict=refused'
 vgate_assert 02 serial-absent 'flint: refuse'
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 serial-absent 'exited status=139'
 vgate_assert 02 serial-absent 'abababababababababababababababababababababababababababababababab'
 vgate_assert 02 python-archive tools/gate/spec-support/live-doom.pyar assert-02-python-01
 
@@ -175,8 +171,6 @@ vgate_assert 03 serial-contains 'procs DOOM.ELF exited status=0'
 vgate_assert 03 serial-absent 'store: refuse'
 vgate_assert 03 serial-absent 'verdict=refused'
 vgate_assert 03 serial-absent 'flint: refuse'
-vgate_assert 03 serial-absent '[EXC] parking:'
-vgate_assert 03 serial-absent 'exited status=139'
 vgate_assert 03 serial-absent 'abababababababababababababababababababababababababababababababab'
 
 vgate_assert 03 snapshot-archive 'doomacc-screen-snap-0*.raw' tools/gate/spec-support/live-doom.pyar assert-03-snapshot-01

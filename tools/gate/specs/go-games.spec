@@ -58,8 +58,6 @@ vgate_assert 01 serial-contains 'gomine: reveal 0,7 n=1'
 vgate_assert 01 serial-contains 'gomine: win t='
 vgate_assert 01 serial-contains 'gomine: notify refused'
 vgate_assert 01 serial-contains 'rx-gomine-win'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 
 vgate_assert 01 snapshot-archive 'snap-01-*.raw' tools/gate/spec-support/go-games.pyar assert-01-snapshot-01
 
@@ -83,8 +81,6 @@ vgate_assert 02 serial-contains 'gomine: reveal 4,4 n=52'
 vgate_assert 02 serial-contains 'gomine: reveal 2,5 n=1'
 vgate_assert 02 serial-contains 'gomine: boom 2,5'
 vgate_assert 02 serial-contains 'rx-gomine-boom'
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 serial-absent 'exited status=139'
 
 # run 03: the GOSOL boot + stock-draw + drag leg, bare shim
 # A release that was never injected can never resolve, and a leg ended mid-gesture pins nothing.
@@ -117,8 +113,6 @@ vgate_assert 03 serial-count 'gosol: draw n=1' 3
 vgate_assert 03 serial-contains 'gosol: move tab0->tab5'
 vgate_assert 03 serial-absent 'gosol: drop bad'
 vgate_assert 03 serial-contains 'rx-gosol-03'
-vgate_assert 03 serial-absent '[EXC] parking:'
-vgate_assert 03 serial-absent 'exited status=139'
 
 # The landed JH is tab5's seventh card, its frame at canvas (368,166)-(424,246) -> scanout
 # (400,198)-(456,278): face interior below the corner ink at scanout (407..447, 232..257), the
@@ -196,8 +190,6 @@ vgate_assert 04 serial-count 'gotabwm: state save id=' 2
 vgate_assert 04 serial-contains 'gotabwm: snapshot saved bytes='
 vgate_assert 04 serial-absent 'gosol: drop bad'
 vgate_assert 04 serial-absent 'gomine: boom'
-vgate_assert 04 serial-absent '[EXC] parking:'
-vgate_assert 04 serial-absent 'exited status=139'
 
 # snap-04-0: the focused-full-viewport frame — 'alt-tab' landed focus on GOMINE (the
 # FIRST-declared tab) while GOSOL's surface still covered the same 1280x720 rect.
@@ -252,8 +244,6 @@ vgate_assert 05 serial-contains 'rx-mine-up'
 vgate_assert 05 serial-contains '640x670'
 vgate_assert 05 serial-absent 'gosol: deal seed='
 vgate_assert 05 serial-absent 'gomine: boom'
-vgate_assert 05 serial-absent '[EXC] parking:'
-vgate_assert 05 serial-absent 'exited status=139'
 
 # The split-V frame holds one game per pane — the pane-sized rects are disjoint, so compose
 # order cannot hide either table the way two full-viewport surfaces would.
@@ -309,8 +299,6 @@ vgate_assert 06 serial-contains 'gosol: restored moves='
 vgate_assert 06 serial-count 'gosol: stats played=1 won=1 streak=1' 2
 vgate_assert 06 serial-contains 'gosol: undo depth='
 vgate_assert 06 serial-contains 'rx-games-06'
-vgate_assert 06 serial-absent '[EXC] parking:'
-vgate_assert 06 serial-absent 'exited status=139'
 
 # run 07: the enforce leg — both games' saves under enforce
 # A row that still lacked `file` would fail BY NAME — `refused:file_denied name=<BIN> word=file`
@@ -376,7 +364,5 @@ vgate_assert 07 serial-absent 'refused:'
 vgate_assert 07 serial-absent 'verdict=audit:'
 vgate_assert 07 serial-absent 'gomine: boom'
 vgate_assert 07 serial-absent 'gosol: drop bad'
-vgate_assert 07 serial-absent '[EXC] parking:'
-vgate_assert 07 serial-absent 'exited status=139'
 
 vgate_assert 07 python-archive tools/gate/spec-support/go-games.pyar assert-07-python-01

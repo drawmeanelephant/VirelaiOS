@@ -63,7 +63,6 @@ vgate_assert 01 serial-contains 'web: ready'
 vgate_assert 01 serial-contains 'web: budget startup-ms='
 vgate_assert 01 serial-absent 'web: budget over'
 vgate_assert 01 serial-absent 'web: error'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 serial-contains 'tls: roots virelai-gate-roots-2026-09-14'
 vgate_assert 01 serial-contains 'web: fonts truetype(inter+firacode) ui=truetype mono=truetype'
 vgate_assert 01 serial-absent 'web: fonts bitmap8x8'
@@ -101,7 +100,6 @@ vgate_assert 02 serial-contains 'web: fonts truetype(inter+firacode)'
 vgate_assert 02 serial-contains ' bold-face=yes'
 vgate_assert 02 serial-contains ' bold-heavier=yes'
 vgate_assert 02 serial-absent 'web: error'
-vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 snapshot-archive 'snap-02-*.raw' tools/gate/spec-support/live-web-ttf.pyar assert-02-snapshot-01
 
 # 03: coverage faces and bold-italic
@@ -130,7 +128,6 @@ vgate_assert 03 serial-contains ' bi-face=yes'
 vgate_assert 03 serial-contains ' bi-resolve=bolditalic'
 vgate_assert 03 serial-absent 'fonts: notdef='
 vgate_assert 03 serial-absent 'web: error'
-vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 python-archive tools/gate/spec-support/live-web-ttf.pyar assert-03-python-01
 
 # 04: fail-first mirror
@@ -146,7 +143,6 @@ vgate_assert 04 serial-contains 'fonts: manifest=ok faces=11'
 vgate_assert 04 serial-contains 'fonts: notdef='
 vgate_assert 04 serial-contains 'web: ready'
 vgate_assert 04 serial-absent 'web: error'
-vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 python-archive tools/gate/spec-support/live-web-ttf.pyar assert-04-python-01
 
 # 05: remove every face through the actual host file channel
@@ -174,7 +170,6 @@ vgate_assert 05 serial-contains 'web: settled'
 vgate_assert 05 serial-contains 'web: repaint items='
 vgate_assert 05 serial-contains 'web: ready'
 vgate_assert 05 serial-absent 'web: error'
-vgate_assert 05 serial-absent '[EXC] parking:'
 vgate_assert 05 snapshot-archive 'snap-05-*.raw' tools/gate/spec-support/live-web-ttf.pyar assert-05-snapshot-01
 
 # 06: definition-list indentation and visible missing-image alt box
@@ -190,7 +185,6 @@ vgate_assert 06 serial-contains 'web: parse nodes='
 vgate_assert 06 serial-contains 'web: layout blocks='
 vgate_assert 06 serial-contains 'web: settled'
 vgate_assert 06 serial-absent 'web: error'
-vgate_assert 06 serial-absent '[EXC] parking:'
 vgate_assert 06 snapshot-archive 'snap-06-0.raw' tools/gate/spec-support/live-web-ttf.pyar assert-06-snapshot-01
 
 # 07: real guest PNG decode; no face is needed
@@ -208,7 +202,6 @@ vgate_assert 07 serial-contains 'web: repaint items='
 vgate_assert 07 serial-contains 'web: ready'
 vgate_assert 07 serial-absent 'web: error'
 vgate_assert 07 serial-absent 'web: budget over'
-vgate_assert 07 serial-absent '[EXC] parking:'
 vgate_assert 07 snapshot-archive 'snap-07-*.raw' tools/gate/spec-support/live-web-ttf.pyar assert-07-snapshot-01
 
 # run 08: the blank viewport's shared empty state
@@ -240,7 +233,6 @@ vgate_assert 08 serial-contains 'web: cleared history-entry'
 vgate_assert 08 serial-contains 'web: budget startup-ms='
 vgate_assert 08 serial-absent 'web: error'
 vgate_assert 08 serial-absent 'web: budget over'
-vgate_assert 08 serial-absent '[EXC] parking:'
 
 vgate_assert 08 snapshot-archive 'snap-08-*.raw' tools/gate/spec-support/live-web-ttf.pyar assert-08-snapshot-01
 
@@ -261,7 +253,6 @@ vgate_assert 09 serial-contains 'web: error file'
 vgate_assert 09 serial-contains 'web: banner load failed: file'
 vgate_assert 09 serial-contains 'web: banner act dismiss'
 vgate_assert 09 serial-absent 'web: banner act retry'
-vgate_assert 09 serial-absent '[EXC] parking:'
 
 # run 10: Hebrew + bidi after the deletion runs
 # The python probe pins visual order with filtered-output measurements: continuous alef-template
@@ -291,5 +282,4 @@ vgate_assert 10 serial-contains 'web: text face=truetype(inter) proportional=yes
 vgate_assert 10 serial-absent 'fonts: notdef='
 vgate_assert 10 serial-contains 'web: ready'
 vgate_assert 10 serial-absent 'web: error'
-vgate_assert 10 serial-absent '[EXC] parking:'
 vgate_assert 10 python-archive tools/gate/spec-support/live-web-ttf.pyar assert-10-python-01

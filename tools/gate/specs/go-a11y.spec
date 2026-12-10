@@ -68,8 +68,6 @@ vgate_assert 01 output-contains 'host-speech: speak seq=1'
 vgate_assert 01 serial-absent 'goa11y: say refused'
 vgate_assert 01 serial-absent 'goa11y: query '
 vgate_assert 01 serial-absent 'goa11y: bad outline win='
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 
 # --- the narration audit: focus moves announce in order ---
 vgate_assert 01 python-archive tools/gate/spec-support/go-a11y.pyar assert-01-python-01
@@ -182,8 +180,6 @@ vgate_assert 02 output-contains 'host-speech: speak seq=1'
 vgate_assert 02 serial-absent 'goa11y: say refused'
 vgate_assert 02 serial-absent 'goa11y: query '
 vgate_assert 02 serial-absent 'goa11y: bad outline win='
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 serial-absent 'exited status=139'
 
 # --- leg (b) the audit: focus moves announce in key order ---
 # The reader's announces are grouped under their `focus win=` context — a startup `document`
@@ -273,8 +269,6 @@ vgate_assert 03 serial-contains 'rx-go-a11y-scroll-done'
 vgate_assert 03 serial-absent 'goa11y: no outline win='
 vgate_assert 03 serial-absent 'goa11y: bad outline win='
 vgate_assert 03 serial-absent 'goa11y: query '
-vgate_assert 03 serial-absent '[EXC] parking:'
-vgate_assert 03 serial-absent 'exited status=139'
 
 vgate_assert 03 python-archive tools/gate/spec-support/go-a11y.pyar assert-03-python-01
 

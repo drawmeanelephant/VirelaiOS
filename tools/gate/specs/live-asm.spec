@@ -28,4 +28,3 @@ vgate_assert 01 serial-count 'exec: loaded PROG.ELF size=' 1
 vgate_assert 01 serial-count 'tasks user-exec exited status=71' 1
 vgate_assert 01 serial-count 'tasks user-exec reaped' 2
 vgate_assert 01 serial-exact 'rx-asm-ok' 1
-vgate_assert 01 serial-absent '[EXC] parking:'

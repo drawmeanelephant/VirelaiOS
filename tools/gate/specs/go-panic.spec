@@ -46,8 +46,6 @@ vgate_assert 01 serial-contains 'go-panic worker recovered=runtime error: invali
 vgate_assert 01 serial-contains 'go-panic frames sigpanic=1 probe=1'
 vgate_assert 01 serial-contains 'go-panic done'
 vgate_assert 01 serial-contains 'goself: crash receipt written'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 vgate_assert 01 share-equals CRASH/GOSELF.ELF.TXT crash-receipt.expected
 
 vgate_assert 01 python-archive tools/gate/spec-support/go-panic.pyar assert-01-python-01

@@ -47,7 +47,6 @@ vgate_assert 01 serial-contains 'tasks user-exec exited status=137'
 vgate_assert 01 serial-contains 'tasks user-exec reaped'
 vgate_assert 01 serial-contains 'wm: unregistered, shim resumed'
 vgate_assert 01 serial-contains 'rx-wnd-server-ok'
-vgate_assert 01 serial-absent '[EXC] parking:'
 
 # --- M52 card 2 (#1239): the seat release drops a WM-held capture ---
 # The WM decides the tray tooltip from its kind-19 stream (cmd 8 TOOLTIP);
@@ -81,5 +80,4 @@ vgate_run 02 -- --screen '$RUN_DIR/screen-c' --via-virtio --cvc-snap \
 
 vgate_assert 02 serial-contains 'wnd: tooltip'
 vgate_assert 02 serial-contains 'wm: unregistered, shim resumed'
-vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 python-archive tools/gate/spec-support/live-wnd-server.pyar assert-02-python-01

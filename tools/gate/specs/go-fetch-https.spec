@@ -221,7 +221,6 @@ vgate_assert 01 serial-absent 'gofetch: helper'
 vgate_assert 01 serial-absent 'gofetch: error'
 vgate_assert 01 serial-absent 'GET / HTTP'
 vgate_assert 01 serial-absent 'ETIMEDOUT'
-vgate_assert 01 serial-absent '[EXC] parking:'
 
 # Run 02 -- wrong name: SNI/verify wrong.example.com against the fixture leaf.
 vgate_run 02 -- \
@@ -240,7 +239,6 @@ vgate_assert 02 serial-absent 'gofetch: handshake ok'
 vgate_assert 02 serial-absent 'gofetch: body complete'
 vgate_assert 02 serial-absent 'ETIMEDOUT'
 vgate_assert 02 serial-absent 'FETCHS.BIN'
-vgate_assert 02 serial-absent '[EXC] parking:'
 
 # Run 03 -- expired leaf (valid path to the vendored root, dates in 2020).
 vgate_run 03 -- \
@@ -258,7 +256,6 @@ vgate_assert 03 serial-absent 'gofetch: handshake ok'
 vgate_assert 03 serial-absent 'should-not-see-expired'
 vgate_assert 03 serial-absent 'ETIMEDOUT'
 vgate_assert 03 serial-absent 'FETCHS.BIN'
-vgate_assert 03 serial-absent '[EXC] parking:'
 
 # Run 04 -- bad chain: leaf only, no intermediate, no path to the vendored root.
 vgate_run 04 -- \
@@ -276,7 +273,6 @@ vgate_assert 04 serial-absent 'gofetch: handshake ok'
 vgate_assert 04 serial-absent 'should-not-see-chain'
 vgate_assert 04 serial-absent 'ETIMEDOUT'
 vgate_assert 04 serial-absent 'FETCHS.BIN'
-vgate_assert 04 serial-absent '[EXC] parking:'
 
 # Run 05 -- M212a: --http2 negotiates ALPN h2 and the page bytes come back
 # over frames, not the h1 engine.
@@ -297,7 +293,6 @@ vgate_assert 05 serial-contains 'gofetch: ready'
 vgate_assert 05 serial-absent 'gofetch: error'
 vgate_assert 05 serial-absent 'GET / HTTP'
 vgate_assert 05 serial-absent 'ETIMEDOUT'
-vgate_assert 05 serial-absent '[EXC] parking:'
 
 # Run 06 -- M212a: the peer answers h2 but pushes anyway; ENABLE_PUSH=0 was
 # advertised, so PUSH_PROMISE names its refusal and no body is consumed.
@@ -315,7 +310,6 @@ vgate_assert 06 serial-contains 'gofetch: ready'
 vgate_assert 06 serial-absent 'gofetch: body complete'
 vgate_assert 06 serial-absent 'should-not-see-push'
 vgate_assert 06 serial-absent 'ETIMEDOUT'
-vgate_assert 06 serial-absent '[EXC] parking:'
 
 # Run 07 -- M212a: an ALPN-less peer (plain tlsresponder) negotiates
 # nothing; the --http2 fetch falls back to the HTTP/1.1 engine and still
@@ -334,7 +328,6 @@ vgate_assert 07 serial-contains 'gofetch: body complete'
 vgate_assert 07 serial-contains 'gofetch: ready'
 vgate_assert 07 serial-absent 'gofetch: error'
 vgate_assert 07 serial-absent 'ETIMEDOUT'
-vgate_assert 07 serial-absent '[EXC] parking:'
 
 # Run 08 -- M212a: --http2 on a cleartext URL never reaches a socket --
 # h2c (the HTTP/1.1 Upgrade dance) is refused by name before any dial.
@@ -349,4 +342,3 @@ vgate_assert 08 serial-contains 'gofetch: refuse h2c'
 vgate_assert 08 serial-contains 'gofetch: ready'
 vgate_assert 08 serial-absent 'gofetch: dial'
 vgate_assert 08 serial-absent 'gofetch: body complete'
-vgate_assert 08 serial-absent '[EXC] parking:'

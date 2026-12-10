@@ -62,5 +62,4 @@ vgate_assert 01 serial-contains 'resources: windows='
 vgate_assert 01 serial-contains 'resources: tables='
 vgate_assert 01 serial-contains 'resources: events=64 mbox=32 fds=8 timers=1 tcp=1'
 vgate_assert 01 serial-contains 'rx-resources-ok'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 python-archive tools/gate/spec-support/live-m16-resources.pyar assert-01-python-01

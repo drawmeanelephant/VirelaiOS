@@ -92,7 +92,6 @@ vgate_assert 01 serial-contains 'rx-usb-cat-dir'
 vgate_assert 01 serial-contains 'usb ls: is a file (use `usb cat`)'
 vgate_assert 01 serial-contains 'rx-usb-ls-file'
 # A refusal is never a trap, and no volume path may fall through to the share.
-vgate_assert 01 serial-absent '[EXC] parking:'
 
 # --- M43 U3: the raw `.usb` device, unchanged (the regression proof). ------
 vgate_assert 01 serial-contains 'exec: loaded BLKD.BIN size='
@@ -107,4 +106,3 @@ vgate_assert 01 serial-absent 'blkd: vol open failed'
 vgate_assert 01 serial-absent 'blkd: fat short read'
 vgate_assert 01 serial-absent 'blkd: fat not eof'
 vgate_assert 01 serial-absent 'input: armed'
-vgate_assert 01 serial-absent '[EXC] parking:'

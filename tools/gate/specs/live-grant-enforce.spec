@@ -124,4 +124,3 @@ vgate_assert 01 serial-contains 'seat-green'
 
 # --- posture: nothing audit-receipted under enforce --------------------
 vgate_assert 01 serial-absent 'verdict=audit:'
-vgate_assert 01 serial-absent '[EXC] parking:'

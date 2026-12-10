@@ -30,22 +30,18 @@ vgate_setup_python_archive tools/gate/spec-support/live-observe.pyar setup-01
 vgate_run samples -- --script '$RUN_DIR/samples.txt' \
     --script-expect 'proffixture: done' --timeout 60
 vgate_assert samples serial-absent 'proffixture: FAIL'
-vgate_assert samples serial-absent '[EXC] parking:'
 vgate_assert samples python-archive tools/gate/spec-support/live-observe.pyar assert-samples-python-01
 
 vgate_run overhead -- --script '$RUN_DIR/overhead.txt' \
     --script-expect 'proffixture: done' --timeout 180
 vgate_assert overhead serial-contains 'prof: samples='
 vgate_assert overhead serial-absent 'proffixture: FAIL'
-vgate_assert overhead serial-absent '[EXC] parking:'
 vgate_assert overhead python-archive tools/gate/spec-support/live-observe.pyar assert-overhead-python-01
 
 vgate_run compile -- --script '$RUN_DIR/compile.txt' \
     --script-expect 'prof: done' --timeout 180
 vgate_assert compile serial-contains 'prof: samples='
 vgate_assert compile serial-absent 'prof: FAIL'
-vgate_assert compile serial-absent '[EXC] parking:'
-vgate_assert compile serial-absent 'exited status=139'
 vgate_assert compile share-contains PROF/GOCMDPROFILE.folded 'cmd/compile/'
 vgate_assert compile share-contains PROF/GOCMDPROFILE.top 'runtime.'
 vgate_assert compile python-archive tools/gate/spec-support/live-observe.pyar assert-compile-python-01
@@ -90,9 +86,7 @@ vgate_assert session serial-contains 'observe: summary'
 vgate_assert session serial-contains 'observe: done'
 vgate_assert session serial-absent 'observe: deadline'
 vgate_assert session serial-absent 'observe: memstat'
-vgate_assert session serial-absent '[EXC] parking:'
 vgate_assert session serial-absent 'fatal error:'
-vgate_assert session serial-absent 'exited status=139'
 
 vgate_assert session serial-count 'sys_file_open(path="/host/EDIT/OBSERVE.TXT~"' 5
 vgate_assert session serial-count 'sys_file_rename(arg0="/host/EDIT/OBSERVE.TXT~"' 5
@@ -136,9 +130,7 @@ vgate_assert tree serial-contains 'observe: tree summary nodes='
 vgate_assert tree serial-contains 'observe: tree done records_dropped='
 vgate_assert tree serial-absent 'observe: tree_too_large'
 vgate_assert tree serial-absent 'observe: tree deadline'
-vgate_assert tree serial-absent '[EXC] parking:'
 vgate_assert tree serial-absent 'fatal error:'
-vgate_assert tree serial-absent 'exited status=139'
 vgate_assert tree python-archive tools/gate/spec-support/live-observe.pyar assert-tree-python-01
 
 # combined: fixed-work under tracer+sampler+heap poll
@@ -152,6 +144,5 @@ vgate_run combined -- --script '$RUN_DIR/observe-combined.txt' \
 
 vgate_assert combined serial-contains 'observe: overhead'
 vgate_assert combined serial-contains 'observe: drops'
-vgate_assert combined serial-absent '[EXC] parking:'
 vgate_assert combined serial-absent 'fatal error:'
 vgate_assert combined python-archive tools/gate/spec-support/live-observe.pyar assert-combined-python-01

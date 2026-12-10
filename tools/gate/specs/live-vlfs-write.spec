@@ -60,7 +60,6 @@ vgate_assert A serial-contains 'vf truncate: disk:PAT.BIN: txn_too_large'
 vgate_assert A serial-contains 'vf: fsync /disk ok (FLUSH completed)'
 vgate_assert A serial-contains 'vf: cat ok bytes=20000'
 vgate_assert A serial-contains 'vf: cat ok bytes=23'
-vgate_assert A serial-absent '[EXC] parking:'
 vgate_assert A python-archive tools/gate/spec-support/live-vlfs-write.pyar assert-A-python-01
 
 vgate_assert B output-contains 'data-disk: ENABLED'
@@ -68,7 +67,6 @@ vgate_assert B serial-contains 'vlfs: mounted /disk'
 vgate_assert B serial-contains 'vf write: disk:FILL.BIN: no_space after '
 vgate_assert B serial-contains 'vf: cat ok bytes=20000'
 vgate_assert B serial-contains 'vf: cat ok bytes=23'
-vgate_assert B serial-absent '[EXC] parking:'
 vgate_assert B python-archive tools/gate/spec-support/live-vlfs-write.pyar assert-B-python-01
 
 # --- leg C: mount-time check refuses a corrupt image by name (M134c) ------
@@ -85,7 +83,6 @@ vgate_assert C serial-contains 'vlfs: mount refused check=inode_checksum'
 vgate_assert C serial-absent 'vlfs: mounted /disk'
 vgate_assert C serial-contains 'vf ls: disk:/: not_mounted'
 vgate_assert C serial-contains 'vf cat: disk:GATE.TXT: not_mounted'
-vgate_assert C serial-absent '[EXC] parking:'
 
 # M188b (#3187): the cross-uid ownership leg — an agent-created file is
 # owner-claimed at create (uid 2000), uid_user's read refuses e_perm
@@ -116,4 +113,3 @@ vgate_assert D serial-contains 'user-attempts-done'
 vgate_assert D serial-contains 'owner-read-done'
 vgate_assert D serial-contains 'gofiles: vol disk mounted vlfs rw'
 vgate_assert D serial-contains 'gofiles: vol create=mkfs.vlfs--seal unlock=boot-passphrase-prompt'
-vgate_assert D serial-absent '[EXC] parking:'

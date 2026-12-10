@@ -48,8 +48,6 @@ vgate_assert 01 serial-contains "gosheet: set B1 := '=sum[a1:a2]' -> 5"
 vgate_assert 01 serial-contains "gosheet: set A1 := '10' -> 10"
 vgate_assert 01 serial-contains 'gosheet: recalc B1 -> 13'
 vgate_assert 01 serial-contains 'rx-gosheet-01'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 
 vgate_assert 01 snapshot-archive 'snap-01-*.raw' tools/gate/spec-support/go-sheet.pyar assert-01-snapshot-01
 
@@ -78,8 +76,6 @@ vgate_assert 02 serial-contains "gosheet: set C1 := '=1/0' -> #DIV/0"
 vgate_assert 02 serial-contains "gosheet: set D1 := '=zz1' -> #REF"
 vgate_assert 02 serial-contains "gosheet: set E1 := '=foo' -> #PARSE"
 vgate_assert 02 serial-contains 'rx-gosheet-02'
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 serial-absent 'exited status=139'
 
 vgate_assert 02 snapshot-archive 'snap-02-*.raw' tools/gate/spec-support/go-sheet.pyar assert-02-snapshot-01
 
@@ -117,8 +113,6 @@ vgate_assert 03 serial-contains 'gosheet: copy A1:B1 n=9'
 
 vgate_assert 03 serial-contains 'clip: 7,"e,f"'
 vgate_assert 03 serial-contains 'rx-gosheet-03'
-vgate_assert 03 serial-absent '[EXC] parking:'
-vgate_assert 03 serial-absent 'exited status=139'
 
 vgate_assert 03 snapshot-archive 'snap-03-*.raw' tools/gate/spec-support/go-sheet.pyar assert-03-snapshot-01
 
@@ -152,8 +146,6 @@ vgate_assert 04 serial-contains 'gosheet: pick open'
 vgate_assert 04 serial-contains 'gosheet: pick open /host/SMALL.CSV'
 vgate_assert 04 serial-contains 'gosheet: import /host/SMALL.CSV cells=3 rows=1'
 vgate_assert 04 serial-contains 'rx-gosheet-04'
-vgate_assert 04 serial-absent '[EXC] parking:'
-vgate_assert 04 serial-absent 'exited status=139'
 
 vgate_assert 04 snapshot-archive 'snap-04-*.raw' tools/gate/spec-support/go-sheet.pyar assert-04-snapshot-01
 
@@ -187,8 +179,6 @@ vgate_assert 05 serial-contains 'gosheet: copy clip-too-large'
 vgate_assert 05 serial-contains 'gosheet: pick save /host/OUT.CSV'
 vgate_assert 05 serial-contains 'gosheet: export /host/OUT.CSV n=1232'
 vgate_assert 05 serial-contains 'rx-gosheet-05'
-vgate_assert 05 serial-absent '[EXC] parking:'
-vgate_assert 05 serial-absent 'exited status=139'
 
 vgate_assert 05 python-archive tools/gate/spec-support/go-sheet.pyar assert-05-python-01
 
@@ -236,8 +226,6 @@ vgate_assert 06 serial-contains 'gosheet OK'
 vgate_assert 06 serial-contains 'gotabwm: reopen GOSHEET.ELF'
 vgate_assert 06 serial-contains 'rx-gosheet-06'
 vgate_assert 06 serial-absent 'gosheet: state stale'
-vgate_assert 06 serial-absent '[EXC] parking:'
-vgate_assert 06 serial-absent 'exited status=139'
 
 vgate_assert 06 python-archive tools/gate/spec-support/go-sheet.pyar assert-06-python-01
 
@@ -288,8 +276,6 @@ vgate_assert 07 serial-contains 'goedit: declare refused'
 vgate_assert 07 serial-contains 'goedit: read /host/ACC.CSV n=25'
 vgate_assert 07 serial-contains 'goedit: present'
 vgate_assert 07 serial-contains 'rx-gosheet-07'
-vgate_assert 07 serial-absent '[EXC] parking:'
-vgate_assert 07 serial-absent 'exited status=139'
 
 vgate_assert 07 python-archive tools/gate/spec-support/go-sheet.pyar assert-07-python-01
 
@@ -346,8 +332,6 @@ vgate_assert 08 serial-contains 'gosheet: state saved n='
 vgate_assert 08 serial-contains 'gotabwm: state save id='
 vgate_assert 08 serial-contains 'gotabwm: snapshot saved '
 vgate_assert 08 serial-contains 'rx-gosheet-08'
-vgate_assert 08 serial-absent '[EXC] parking:'
-vgate_assert 08 serial-absent 'exited status=139'
 
 vgate_assert 08 snapshot-archive 'snap-08-*.raw' tools/gate/spec-support/go-sheet.pyar assert-08-snapshot-01
 
@@ -386,8 +370,6 @@ vgate_assert 09 serial-contains 'gosheet: state restored cells=3 sel=B1'
 vgate_assert 09 serial-contains 'fmts=1'
 vgate_assert 09 serial-contains 'rx-gosheet-09'
 vgate_assert 09 serial-absent 'gosheet: state stale'
-vgate_assert 09 serial-absent '[EXC] parking:'
-vgate_assert 09 serial-absent 'exited status=139'
 
 # Same full-viewport geometry as run 08: values restored (A1='1', A2='2', A10 empty) and column B
 # back at percent — '50%', not '0.5'.
@@ -428,8 +410,6 @@ vgate_assert 10 serial-contains 'gosheet: pick save /host/RT.SHEET'
 vgate_assert 10 serial-contains 'gosheet: workbook save /host/RT.SHEET n='
 vgate_assert 10 serial-contains 'gosheet: clean'
 vgate_assert 10 serial-contains 'rx-gosheet-10'
-vgate_assert 10 serial-absent '[EXC] parking:'
-vgate_assert 10 serial-absent 'exited status=139'
 
 vgate_assert 10 share-contains 'RT.SHEET' '=a1+a1'
 vgate_assert 10 share-contains 'RT.SHEET' '=b1+a1'
@@ -463,8 +443,6 @@ vgate_assert 11 serial-contains 'gosheet: workbook open /host/RT.SHEET cells=3 f
 vgate_assert 11 serial-contains "gosheet: workbook formulas n=2 B1='=a1+a1'->4 C1='=b1+a1'->6"
 vgate_assert 11 serial-contains 'rx-gosheet-11'
 vgate_assert 11 serial-absent 'gosheet: workbook open refused'
-vgate_assert 11 serial-absent '[EXC] parking:'
-vgate_assert 11 serial-absent 'exited status=139'
 
 # run 12: corrupt workbook refusal is whole-file atomic
 vgate_file script-12.txt <<'EOF'
@@ -501,5 +479,3 @@ vgate_assert 12 serial-contains 'gosheet: recalc B1 -> 6'
 vgate_assert 12 serial-contains 'gosheet: recalc C1 -> 9'
 vgate_assert 12 serial-contains 'rx-gosheet-12'
 vgate_assert 12 serial-absent 'gosheet: workbook open /host/BAD.SHEET'
-vgate_assert 12 serial-absent '[EXC] parking:'
-vgate_assert 12 serial-absent 'exited status=139'

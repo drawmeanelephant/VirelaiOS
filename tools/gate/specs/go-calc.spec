@@ -73,8 +73,6 @@ vgate_assert 01 serial-contains 'gocalc: result 12-3=9'
 vgate_assert 01 serial-contains 'gocalc: close'
 vgate_assert 01 serial-contains 'gocalc OK'
 vgate_assert 01 serial-contains 'rx-gocalc-ok'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 
 # A marker that reported success without writing the bytes cannot pass this.
 # The load-bearing assert: the share file on the HOST must now hold exactly the typed expression
@@ -102,8 +100,6 @@ vgate_assert 02 serial-contains 'gocalc: result 1.5/4=0.375'
 vgate_assert 02 serial-contains 'gocalc: result 2+3.5=5.5'
 vgate_assert 02 serial-contains 'gocalc: close'
 vgate_assert 02 serial-contains 'rx-gocalc-dec-ok'
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 serial-absent 'exited status=139'
 
 vgate_assert 02 python-archive tools/gate/spec-support/go-calc.pyar assert-02-python-01
 
@@ -129,8 +125,6 @@ vgate_assert 03 serial-contains 'gocalc: result 10-1=7'
 vgate_assert 03 serial-contains 'gocalc: result 10-1=1'
 vgate_assert 03 serial-contains 'gocalc: close'
 vgate_assert 03 serial-contains 'rx-gocalc-prog-ok'
-vgate_assert 03 serial-absent '[EXC] parking:'
-vgate_assert 03 serial-absent 'exited status=139'
 
 vgate_assert 03 python-archive tools/gate/spec-support/go-calc.pyar assert-03-python-01
 
@@ -156,8 +150,6 @@ vgate_assert 04 serial-contains 'gocalc: declare refused'
 vgate_assert 04 serial-contains 'gocalc: present'
 vgate_assert 04 serial-contains 'gocalc: result FE&0F=E'
 vgate_assert 04 serial-contains 'rx-gocalc-pad-ok'
-vgate_assert 04 serial-absent '[EXC] parking:'
-vgate_assert 04 serial-absent 'exited status=139'
 
 vgate_assert 04 python-archive tools/gate/spec-support/go-calc.pyar assert-04-python-01
 # run 05: the migrated chrome, as PIXELS
@@ -183,8 +175,6 @@ vgate_assert 05 serial-contains 'gocalc: declare refused'
 vgate_assert 05 serial-contains 'gocalc: present'
 vgate_assert 05 serial-contains 'gocalc: tape copy empty'
 vgate_assert 05 serial-contains 'rx-gocalc-pixels'
-vgate_assert 05 serial-absent '[EXC] parking:'
-vgate_assert 05 serial-absent 'exited status=139'
 
 # Window-local coords are canvas coords: the app surface is blitted 1:1 at (32,32).
 vgate_assert 05 snapshot-archive 'snap-05-*.raw' tools/gate/spec-support/go-calc.pyar assert-05-snapshot-01
@@ -234,8 +224,6 @@ vgate_assert 06 serial-contains 'gotabwm: state restore id='
 vgate_assert 06 serial-contains 'gocalc: state restored mode=prog tape=1 last=HEX FF-1=FE'
 vgate_assert 06 serial-contains 'rx-gocalc-state-ok'
 vgate_assert 06 serial-absent 'gocalc: state refused'
-vgate_assert 06 serial-absent '[EXC] parking:'
-vgate_assert 06 serial-absent 'exited status=139'
 
 # run 07: the copy verb lands on the typed clipboard
 vgate_file script-07.txt <<'EOF'
@@ -265,5 +253,3 @@ vgate_assert 07 serial-contains 'gocalc: tape copy n=11'
 vgate_assert 07 serial-contains 'clip: HEX FF-1=FE'
 vgate_assert 07 serial-contains 'rx-gocalc-copy-ok'
 vgate_assert 07 serial-absent 'gocalc: tape copy refused'
-vgate_assert 07 serial-absent '[EXC] parking:'
-vgate_assert 07 serial-absent 'exited status=139'

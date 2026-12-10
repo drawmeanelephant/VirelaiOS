@@ -80,7 +80,6 @@ vgate_assert 01 serial-contains 'gotabwm: hostint refuse lane=drop reason=change
 vgate_assert 01 serial-absent 'gotabwm: hostint drop-open name=DUP-2.QOI'
 vgate_assert 01 serial-contains 'gotabwm: notify center drop-open DUP.QOI'
 vgate_assert 01 serial-contains 'gotabwm: hostint drop-open name=DUP.QOI app=GOVIEW.ELF'
-vgate_assert 01 serial-absent '[EXC] parking:'
 # The credential never reaches serial or runner stdout.
 vgate_assert 01 serial-absent 'dropkey0dropkey0'
 vgate_assert 01 python-archive tools/gate/spec-support/live-host-drop.pyar assert-01-python-01
@@ -98,7 +97,6 @@ vgate_run 02 -- \
 vgate_assert 02 serial-contains 'gotabwm: registered'
 vgate_assert 02 serial-contains 'gotabwm: mode live'
 vgate_assert 02 serial-absent 'gotabwm: hostint'
-vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 python-archive tools/gate/spec-support/live-host-drop.pyar assert-02-python-01
 
 # 03: headless --host-drop refuses lane_disabled

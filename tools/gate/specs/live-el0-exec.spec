@@ -34,7 +34,6 @@ vgate_run 01 -- --script '$RUN_DIR/script.txt' --script-after 'tasks user-el0 ex
 vgate_assert 01 serial-exact 'VirelaiOS kernel has seized control.' 1
 vgate_assert 01 serial-exact 'rx-el0-exec-ok' 1
 vgate_assert 01 serial-contains '28 sys_exec calls=2'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 serial-absent 'virfaulthandler'
 vgate_assert 01 serial-absent 'unexpected signal'
 vgate_assert 01 serial-absent 'el0-exec: exec failed'

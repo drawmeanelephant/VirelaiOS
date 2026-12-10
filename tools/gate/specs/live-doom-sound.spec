@@ -58,8 +58,6 @@ vgate_assert 01 serial-contains 'vldoom: sfx ds'
 vgate_assert 01 serial-contains 'vldoom: music unsupported'
 vgate_assert 01 serial-contains 'vldoom: key dn hid=0x09 doom=0xa3'
 vgate_assert 01 serial-contains 'rx-doomsnd-done'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 
 # The acceptance identity: after the fire chord, a pcm counter line reports
 # submitted > 0 (periods accepted), nonzero > 0 (periods carrying mixed sfx),
@@ -81,5 +79,3 @@ vgate_assert 02 serial-contains 'vldoom: music unsupported'
 vgate_assert 02 serial-contains 'vldoom: f=140 t='
 vgate_assert 02 serial-absent 'vldoom: snd fmt='
 vgate_assert 02 serial-absent 'vldoom: sfx ds'
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 serial-absent 'exited status=139'

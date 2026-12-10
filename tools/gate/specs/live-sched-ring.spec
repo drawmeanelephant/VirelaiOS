@@ -28,7 +28,6 @@ vgate_assert 01 serial-exact 'tasks user-exec reaped' 2
 vgate_assert 01 serial-contains 'smp: secondary runs='
 vgate_assert 01 serial-contains 'smp: steal runs='
 vgate_assert 01 serial-contains 'rx-schedring-ok'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 python-archive tools/gate/spec-support/live-sched-ring.pyar assert-01-python-01
 
 # ---------------------------------------------------------------------------
@@ -69,5 +68,4 @@ vgate_assert 02 serial-exact 'schedint: armed' 2
 vgate_assert 02 serial-contains 'schedint: hb=11'
 vgate_assert 02 serial-contains 'smp: run task='
 vgate_assert 02 serial-contains 'rx-schedaging-ok'
-vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 python-archive tools/gate/spec-support/live-sched-ring.pyar assert-02-python-01

@@ -70,7 +70,6 @@ vgate_run A -- \
 vgate_assert A serial-contains "dui minimize: minimized id=2"
 vgate_assert A serial-contains "dui notif-center-state: open="
 vgate_assert A serial-contains "dui tooltip-state: visible=no"
-vgate_assert A serial-absent "[EXC] parking:"
 vgate_assert A python-archive tools/gate/spec-support/live-wnd6-drain.pyar assert-A-python-01
 
 # boot B: WND.BIN owns the drained decisions
@@ -96,5 +95,4 @@ vgate_assert B serial-contains "wnd: alt-tab id="
 vgate_assert B serial-absent "dui: alt-tab"
 vgate_assert B serial-contains "wnd: tray clock="
 vgate_assert B serial-contains "wnd: present"
-vgate_assert B serial-absent "[EXC] parking:"
 vgate_assert B python-archive tools/gate/spec-support/live-wnd6-drain.pyar assert-B-python-01

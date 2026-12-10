@@ -86,7 +86,6 @@ vgate_assert A serial-contains 'gofiles: volume disk not_mounted'
 vgate_assert A serial-contains 'gofiles: volume refused disk not_mounted'
 vgate_assert A serial-contains 'gofiles: close'
 vgate_assert A serial-contains 'gofiles OK'
-vgate_assert A serial-absent '[EXC] parking:'
 
 # B: opt-in + mounted
 
@@ -109,7 +108,6 @@ vgate_assert B serial-contains 'gosh: data_root=/disk'
 vgate_assert B serial-contains 'gosh: line echo diskhist'
 vgate_assert B serial-contains 'gosh: line exit'
 vgate_assert B serial-absent 'gosh: data_root=disk but /disk not_mounted'
-vgate_assert B serial-absent '[EXC] parking:'
 
 vgate_assert B share-equals SELFTEST/OUT/file-disk.ok disk-receipt.expected
 vgate_assert B share-contains SETTINGS.TXT 'data_root=disk'
@@ -139,7 +137,6 @@ vgate_assert C serial-contains 'gofiles: entry SELFTEST dir'
 vgate_assert C serial-contains 'gofiles: pasted KNOWN.TXT'
 
 vgate_assert C serial-contains 'vf: cat ok bytes=56'
-vgate_assert C serial-absent '[EXC] parking:'
 vgate_assert C python-archive tools/gate/spec-support/live-vlfs-dataroot.pyar assert-C-python-01
 
 # D: data_root set but disk absent — named fallback to /host
@@ -159,4 +156,3 @@ vgate_assert D serial-contains 'gosh: line echo hosthist'
 vgate_assert D serial-contains 'gosh: close'
 
 vgate_assert D share-equals GOSH-HISTORY.TXT host-history.expected
-vgate_assert D serial-absent '[EXC] parking:'

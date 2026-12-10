@@ -127,7 +127,6 @@ vgate_assert 01 share-equals 'GRANTS.TXT' 'grants-seeded.txt'
 
 # posture: enforce boots emit no audit receipts, no exceptions
 vgate_assert 01 serial-absent 'verdict=audit:'
-vgate_assert 01 serial-absent '[EXC] parking:'
 
 # run 02: the CAP_PROC_ADMIN holder's row writes
 vgate_file script-02.txt <<'EOF'
@@ -161,7 +160,6 @@ vgate_assert 02 serial-absent 'FORGED.ELF exited'
 
 vgate_assert 02 share-contains 'GRANTS.TXT' 'FORGED.ELF'
 vgate_assert 02 python-archive tools/gate/spec-support/live-sandbox-negatives.pyar assert-02-python-01
-vgate_assert 02 serial-absent '[EXC] parking:'
 
 # run 03: denial flood containment
 # FLOOD makes 100 identical file-open refusals in one process; exactly one structured summary
@@ -179,4 +177,3 @@ vgate_assert 03 serial-contains 'floodprobe: denial deltas written=1 coalesced=6
 vgate_assert 03 serial-contains 'floodprobe: lifecycle survived create=yes overwritten_delta=0'
 vgate_assert 03 serial-contains 'floodprobe: PASS attempts=100 represented=64 coalesced=63 suppressed=36'
 vgate_assert 03 serial-absent 'floodprobe: FAIL'
-vgate_assert 03 serial-absent '[EXC] parking:'

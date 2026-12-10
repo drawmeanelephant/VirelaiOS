@@ -105,8 +105,6 @@ vgate_assert 01 serial-count 'goedit: match jump off=' 2
 vgate_assert 01 serial-contains 'goedit: match none'
 vgate_assert 01 serial-contains 'goedit: format n='
 vgate_assert 01 serial-contains 'goedit: saved /host/LOOP/main.go'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 vgate_assert 01 serial-absent 'cannot allocate memory'
 vgate_assert 01 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
 
@@ -141,8 +139,6 @@ vgate_assert 02 serial-contains 'flint: diff add helper/helper.go helper.AnswerP
 vgate_assert 02 serial-contains 'flint: add files='
 vgate_assert 02 serial-contains 'new=1 modified=1 deleted=0'
 vgate_assert 02 serial-absent 'gobuild: FAIL'
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 serial-absent 'exited status=139'
 vgate_assert 02 serial-absent 'cannot allocate memory'
 vgate_assert 02 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
 
@@ -166,8 +162,6 @@ vgate_assert 03 serial-contains 'flint: push ok stream=main changes=2'
 vgate_assert 03 serial-contains 'flint: push up to date'
 vgate_assert 03 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
 vgate_assert 03 serial-absent 'abababababababababababababababababababababababababababababababab'
-vgate_assert 03 serial-absent '[EXC] parking:'
-vgate_assert 03 serial-absent 'exited status=139'
 vgate_assert 03 python-archive tools/gate/spec-support/live-dev-loop.pyar assert-03-python-01
 
 # --- 04: publish the guest-built product + push the release to flintd ---
@@ -185,8 +179,6 @@ vgate_assert 04 serial-contains 'store: published LOOPAPP 1.0.0 sha256='
 vgate_assert 04 serial-contains 'flint: push'
 vgate_assert 04 serial-absent 'store: refuse'
 vgate_assert 04 serial-absent 'flint: refuse'
-vgate_assert 04 serial-absent '[EXC] parking:'
-vgate_assert 04 serial-absent 'exited status=139'
 vgate_assert 04 serial-absent 'cannot allocate memory'
 vgate_assert 04 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
 vgate_assert 04 serial-absent 'abababababababababababababababababababababababababababababababab'
@@ -207,8 +199,6 @@ vgate_assert 05 serial-exact 'store: refuse elf_mismatch LOOPAPP.ELF' 1
 vgate_assert 05 serial-absent 'store: refuse key_unknown'
 
 vgate_assert 05 serial-absent 'flint: refuse key_unknown'
-vgate_assert 05 serial-absent '[EXC] parking:'
-vgate_assert 05 serial-absent 'exited status=139'
 vgate_assert 05 serial-absent 'cannot allocate memory'
 vgate_assert 05 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
 vgate_assert 05 serial-absent 'abababababababababababababababababababababababababababababababab'

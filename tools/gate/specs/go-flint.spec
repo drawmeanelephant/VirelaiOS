@@ -191,7 +191,6 @@ vgate_assert 01 serial-contains 'exec: loaded FLINT.ELF'
 vgate_assert 01 serial-contains 'flint: parse files=100 atoms=245 parse_errors=0'
 vgate_assert 01 share-equals FLINTC.OUT expect-corpus.txt
 vgate_assert 01 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 python-archive tools/gate/spec-support/go-flint.pyar assert-01-python-01
 
 # 02: workspace init, idempotent add, body/delete/ws edit, status
@@ -208,7 +207,6 @@ vgate_assert 02 serial-contains 'flint: add files=100 new=0 modified=1 deleted=1
 vgate_assert 02 serial-contains 'flint: status ws=w stream=main atoms=244 staged=244 add=244 modify=0 delete=0 move=0 rename=0 duplicates=0'
 vgate_assert 02 share-contains FLINT/ws/w/WORKSPACE.json '"name":"w"'
 vgate_assert 02 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
-vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 python-archive tools/gate/spec-support/go-flint.pyar assert-02-python-01
 
 # 03: signed commit, log, verify --all, verify --file vectors
@@ -225,7 +223,6 @@ vgate_assert 03 serial-contains ' ops=244 author=d75a9801 msg=initial corpus'
 vgate_assert 03 serial-count 'sig: verified' 2
 vgate_assert 03 serial-exact 'flint: verify 0199de2d-dc00-7000-8000-000000000100 sig_invalid' 1
 vgate_assert 03 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
-vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 python-archive tools/gate/spec-support/go-flint.pyar assert-03-python-01
 
 # 04: secret_not_found refusal on nosign-share
@@ -240,7 +237,6 @@ vgate_assert 04 serial-contains 'flint: init ok ws=w stream=main'
 vgate_assert 04 serial-contains 'flint: add files=2 new=10 modified=0 deleted=0 unchanged=0'
 vgate_assert 04 serial-contains 'flint: refuse secret_not_found'
 vgate_assert 04 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
-vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 python-archive tools/gate/spec-support/go-flint.pyar assert-04-python-01
 
 # 05: clean-share machine A base commit + fork main -> feature
@@ -256,7 +252,6 @@ vgate_assert 05 serial-contains 'flint: add files=1 new=2 modified=0 deleted=0 u
 vgate_assert 05 serial-contains 'flint: commit ok id='
 vgate_assert 05 serial-contains 'flint: fork ok stream=feature head='
 vgate_assert 05 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
-vgate_assert 05 serial-absent '[EXC] parking:'
 vgate_assert 05 python-archive tools/gate/spec-support/go-flint.pyar assert-05-python-01
 
 # 06: clean-share machine B init --stream=feature, edit X, commit
@@ -271,7 +266,6 @@ vgate_assert 06 serial-contains 'flint: init ok ws=b stream=feature atoms=2 repl
 vgate_assert 06 serial-contains 'flint: add files=1 new=0 modified=1 deleted=0 unchanged=1'
 vgate_assert 06 serial-contains 'flint: commit ok id='
 vgate_assert 06 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
-vgate_assert 06 serial-absent '[EXC] parking:'
 vgate_assert 06 python-archive tools/gate/spec-support/go-flint.pyar assert-06-python-01
 
 vgate_run 07 -- \
@@ -287,7 +281,6 @@ vgate_assert 07 serial-contains 'flint: merge up to date'
 vgate_assert 07 serial-contains 'flint: checkout ok stream=main files=1'
 vgate_assert 07 serial-count 'sig: verified' 4
 vgate_assert 07 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
-vgate_assert 07 serial-absent '[EXC] parking:'
 vgate_assert 07 python-archive tools/gate/spec-support/go-flint.pyar assert-07-python-01
 
 # 08: conflict-share machine A base commit + fork main -> feature
@@ -303,7 +296,6 @@ vgate_assert 08 serial-contains 'flint: add files=1 new=2 modified=0 deleted=0 u
 vgate_assert 08 serial-contains 'flint: commit ok id='
 vgate_assert 08 serial-contains 'flint: fork ok stream=feature head='
 vgate_assert 08 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
-vgate_assert 08 serial-absent '[EXC] parking:'
 vgate_assert 08 python-archive tools/gate/spec-support/go-flint.pyar assert-08-python-01
 
 # 09: conflict-share machine B init --stream=feature, edit X
@@ -318,7 +310,6 @@ vgate_assert 09 serial-contains 'flint: init ok ws=b stream=feature atoms=2 repl
 vgate_assert 09 serial-contains 'flint: add files=1 new=0 modified=1 deleted=0 unchanged=1'
 vgate_assert 09 serial-contains 'flint: commit ok id='
 vgate_assert 09 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
-vgate_assert 09 serial-absent '[EXC] parking:'
 vgate_assert 09 python-archive tools/gate/spec-support/go-flint.pyar assert-09-python-01
 
 vgate_run 10 -- \
@@ -331,7 +322,6 @@ vgate_run 10 -- \
 vgate_assert 10 serial-contains 'flint: merge conflict atom=calc.X type=concurrent_modify'
 vgate_assert 10 serial-contains 'flint: merge conflicts=1'
 vgate_assert 10 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
-vgate_assert 10 serial-absent '[EXC] parking:'
 vgate_assert 10 python-archive tools/gate/spec-support/go-flint.pyar assert-10-python-01
 
 # 11: hermetic sync — ls-remote + clone land the stream
@@ -349,7 +339,6 @@ vgate_assert 11 serial-contains 'flint: stream main id=0199de2d-dc00-7000-8000-0
 vgate_assert 11 serial-contains 'flint: clone ok stream=main changes=1'
 vgate_assert 11 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
 vgate_assert 11 serial-absent 'abababababababababababababababababababababababababababababababab'
-vgate_assert 11 serial-absent '[EXC] parking:'
 vgate_assert 11 python-archive tools/gate/spec-support/go-flint.pyar assert-11-python-01
 
 # 12: same share, fresh boot: verify --all + REMOTE.json pull
@@ -366,7 +355,6 @@ vgate_assert 12 serial-count 'sig: verified' 2
 vgate_assert 12 serial-contains 'flint: pull up to date'
 vgate_assert 12 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
 vgate_assert 12 serial-absent 'abababababababababababababababababababababababababababababababab'
-vgate_assert 12 serial-absent '[EXC] parking:'
 
 # 13: refusal leg — wrong flint-remote secret → auth_failed
 vgate_run 13 -- \
@@ -382,7 +370,6 @@ vgate_assert 13 serial-contains 'flint: refuse auth_failed'
 vgate_assert 13 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
 vgate_assert 13 serial-absent 'abababababababababababababababababababababababababababababababab'
 vgate_assert 13 serial-absent 'cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd'
-vgate_assert 13 serial-absent '[EXC] parking:'
 vgate_assert 13 python-archive tools/gate/spec-support/go-flint.pyar assert-13-python-01
 
 # 14: consumer — ls, verify-then-install, launch
@@ -419,7 +406,6 @@ vgate_assert 14 serial-absent 'store: refuse'
 vgate_assert 14 serial-absent 'sig_invalid'
 vgate_assert 14 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
 vgate_assert 14 serial-absent 'abababababababababababababababababababababababababababababababab'
-vgate_assert 14 serial-absent '[EXC] parking:'
 vgate_assert 14 python-archive tools/gate/spec-support/go-flint.pyar assert-14-python-01
 
 vgate_run 15 -- \
@@ -440,7 +426,6 @@ vgate_assert 15 serial-absent 'store: refuse'
 vgate_assert 15 serial-absent 'flint: refuse'
 vgate_assert 15 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
 vgate_assert 15 serial-absent 'abababababababababababababababababababababababababababababababab'
-vgate_assert 15 serial-absent '[EXC] parking:'
 vgate_assert 15 python-archive tools/gate/spec-support/go-flint.pyar assert-15-python-01
 
 # 16: refused/torn updates leave no partial state
@@ -461,7 +446,6 @@ vgate_assert 16 serial-absent 'store: rollback ok'
 vgate_assert 16 serial-absent 'flint: refuse'
 vgate_assert 16 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
 vgate_assert 16 serial-absent 'abababababababababababababababababababababababababababababababab'
-vgate_assert 16 serial-absent '[EXC] parking:'
 vgate_assert 16 python-archive tools/gate/spec-support/go-flint.pyar assert-16-python-01
 
 # 17: tampered/unknown/revoked installs leave no partial state
@@ -484,7 +468,6 @@ vgate_assert 17 serial-absent 'store: install ok'
 vgate_assert 17 serial-absent 'store: update ok'
 vgate_assert 17 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
 vgate_assert 17 serial-absent 'abababababababababababababababababababababababababababababababab'
-vgate_assert 17 serial-absent '[EXC] parking:'
 vgate_assert 17 python-archive tools/gate/spec-support/go-flint.pyar assert-17-python-01
 
 # 18: signed catalog — filtered listings + the two-publisher detail card
@@ -518,7 +501,6 @@ vgate_assert 18 serial-contains 'store: info ok'
 vgate_assert 18 serial-absent 'store: refuse'
 vgate_assert 18 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
 vgate_assert 18 serial-absent 'abababababababababababababababababababababababababababababababab'
-vgate_assert 18 serial-absent '[EXC] parking:'
 vgate_assert 18 python-archive tools/gate/spec-support/go-flint.pyar assert-18-python-01
 
 # 19: tampered-description refusal + legacy four-const install
@@ -547,7 +529,6 @@ vgate_assert 19 serial-absent 'store: refuse category_unknown'
 vgate_assert 19 serial-absent 'store: refuse sync_failed'
 vgate_assert 19 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
 vgate_assert 19 serial-absent 'abababababababababababababababababababababababababababababababab'
-vgate_assert 19 serial-absent '[EXC] parking:'
 vgate_assert 19 python-archive tools/gate/spec-support/go-flint.pyar assert-19-python-01
 
 # 20: fresh share — catalog lists the acme app, install verifies + publishes it, the app runs
@@ -579,7 +560,6 @@ vgate_assert 20 serial-absent 'store: refuse'
 vgate_assert 20 serial-absent 'sig_invalid'
 vgate_assert 20 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
 vgate_assert 20 serial-absent 'abababababababababababababababababababababababababababababababab'
-vgate_assert 20 serial-absent '[EXC] parking:'
 vgate_assert 20 python-archive tools/gate/spec-support/go-flint.pyar assert-20-python-01
 
 # 21: install-time negatives by name + the revoked-after-publish leg
@@ -600,7 +580,6 @@ vgate_assert 21 serial-absent 'store: install ok'
 vgate_assert 21 serial-absent 'sig_invalid'
 vgate_assert 21 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
 vgate_assert 21 serial-absent 'abababababababababababababababababababababababababababababababab'
-vgate_assert 21 serial-absent '[EXC] parking:'
 vgate_assert 21 python-archive tools/gate/spec-support/go-flint.pyar assert-21-python-01
 # 22: declare + consent
 # GOSET.ELF -u0 (the monitor's admin spawn — the CAP_PROC_ADMIN half of the seat-or-cap gate)
@@ -646,7 +625,6 @@ vgate_assert 22 serial-contains 'goset: grant written name=GOHELLO.ELF words=fil
 vgate_assert 22 serial-contains 'virelai-go OK'
 vgate_assert 22 serial-absent 'verdict=refused'
 vgate_assert 22 serial-absent 'goset: grant refuse name=GOHELLO.ELF'
-vgate_assert 22 serial-absent '[EXC] parking:'
 vgate_assert 22 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
 vgate_assert 22 serial-absent 'abababababababababababababababababababababababababababababababab'
 vgate_assert 22 python-archive tools/gate/spec-support/go-flint.pyar assert-22-python-01
@@ -680,7 +658,6 @@ vgate_assert 23 serial-contains 'store: grant keep GOHELLO.ELF words=file,net'
 vgate_assert 23 serial-contains 'virelai-go V2'
 vgate_assert 23 serial-absent 'store: grant propose'
 vgate_assert 23 serial-absent 'verdict=refused'
-vgate_assert 23 serial-absent '[EXC] parking:'
 vgate_assert 23 serial-absent 'abababababababababababababababababababababababababababababababab'
 vgate_assert 23 python-archive tools/gate/spec-support/go-flint.pyar assert-23-python-01
 
@@ -721,7 +698,6 @@ vgate_assert 24 serial-contains 'verdict=refused:grant_stale'
 vgate_assert 24 serial-contains 'goset: grant row name=GOHELLO.ELF declared=file,debug,net granted=file,net state=stale'
 vgate_assert 24 serial-contains 'goset: grant written name=GOHELLO.ELF words=file,debug,net'
 vgate_assert 24 serial-absent 'store: grant keep GOHELLO.ELF'
-vgate_assert 24 serial-absent '[EXC] parking:'
 vgate_assert 24 serial-absent 'abababababababababababababababababababababababababababababababab'
 vgate_assert 24 python-archive tools/gate/spec-support/go-flint.pyar assert-24-python-01
 
@@ -764,7 +740,6 @@ vgate_assert 25 serial-contains 'virelai-go OK'
 vgate_assert 25 serial-contains 'top: tab=trust'
 vgate_assert 25 serial-contains 'top: trust app name=GOHELLO.ELF'
 vgate_assert 25 serial-absent 'verdict=refused'
-vgate_assert 25 serial-absent '[EXC] parking:'
 vgate_assert 25 serial-absent 'abababababababababababababababababababababababababababababababab'
 # The share's own record + the rendered-vs-kernel cross-proof: the row the consent wrote is
 # hash-bound to the installed bytes with exactly the declared words; GOTOP's rendered denied set
@@ -829,7 +804,6 @@ vgate_assert 26 serial-contains ' d75a9801 func X() int {'
 vgate_assert 26 serial-contains ' d75a9801 func Y() int {'
 vgate_assert 26 serial-contains 'flint: blame - - package calc'
 vgate_assert 26 serial-absent 'flint: refuse'
-vgate_assert 26 serial-absent '[EXC] parking:'
 vgate_assert 26 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
 
 vgate_run 27 -- \
@@ -846,7 +820,6 @@ vgate_assert 27 serial-contains ' d75a9801 func X() int {'
 vgate_assert 27 serial-contains 'flint: tag rm v1'
 vgate_assert 27 serial-contains 'flint: tags 0'
 vgate_assert 27 serial-absent 'flint: refuse'
-vgate_assert 27 serial-absent '[EXC] parking:'
 vgate_assert 27 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
 vgate_assert 27 python-archive tools/gate/spec-support/go-flint.pyar assert-27-python-01
 
@@ -895,7 +868,6 @@ vgate_assert 28 serial-contains ' name=stale_head'
 vgate_assert 28 serial-contains ' name=sig_invalid'
 vgate_assert 28 serial-contains ' name=message_invalid'
 vgate_assert 28 serial-contains 'flintd: session close'
-vgate_assert 28 serial-absent '[EXC] parking:'
 vgate_assert 28 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
 vgate_assert 28 output-contains 'NET-TCP-STREAM: ENABLED'
 vgate_assert 28 output-contains 'FLINTD-PROBE: ok hello proto=FLINT-SYNC/1 server=flintd spec_rev=1'
@@ -957,7 +929,6 @@ vgate_assert 29 serial-contains ' name=author_not_allowed'
 vgate_assert 29 serial-contains ' name=stale_head'
 vgate_assert 29 serial-contains ' name=stream_exists'
 vgate_assert 29 serial-contains 'flintd: session close'
-vgate_assert 29 serial-absent '[EXC] parking:'
 vgate_assert 29 output-contains 'NET-TCP-STREAM: ENABLED'
 vgate_assert 29 output-contains 'FLINTD-PROBE: ok hello challenge nonce=16 bytes spec_rev=1'
 vgate_assert 29 output-contains 'FLINTD-PROBE: ok protected verb refused auth_required'
@@ -979,7 +950,6 @@ vgate_run 30 -- \
 
 vgate_assert 30 serial-contains 'flint: refuse body_missing m.go m.F'
 vgate_assert 30 serial-absent 'flint: checkout ok'
-vgate_assert 30 serial-absent '[EXC] parking:'
 vgate_assert 30 python-archive tools/gate/spec-support/go-flint.pyar assert-30-python-01
 
 # 31: explicit rename/mv verbs and checkout round-trip
@@ -998,7 +968,6 @@ vgate_assert 31 serial-contains 'staged=1 add=0 modify=0 delete=0 move=1 rename=
 vgate_assert 31 serial-contains 'flint: change-op rename calc.go calc.Z'
 vgate_assert 31 serial-contains 'flint: change-op move util.go calc.Y'
 vgate_assert 31 serial-contains 'flint: checkout ok stream=main files=2'
-vgate_assert 31 serial-absent '[EXC] parking:'
 vgate_assert 31 python-archive tools/gate/spec-support/go-flint.pyar assert-31-python-01
 
 # 32: rev-3 upstream peer degrades content transfer visibly
@@ -1013,7 +982,6 @@ vgate_run 32 -- \
 
 vgate_assert 32 serial-contains 'flint: remote spec_rev=3 content=none degraded=history-only unknown-op=blob_read'
 vgate_assert 32 serial-contains 'flint: push ok stream=main changes=1'
-vgate_assert 32 serial-absent '[EXC] parking:'
 vgate_assert 32 python-archive tools/gate/spec-support/go-flint.pyar assert-32-python-01
 
 # 33: complete mixed-tree inventory commits and checks out bytes
@@ -1026,7 +994,6 @@ vgate_run 33 -- \
 
 vgate_assert 33 serial-contains 'flint: commit ok id='
 vgate_assert 33 serial-contains 'flint: checkout ok stream=main files=5'
-vgate_assert 33 serial-absent '[EXC] parking:'
 vgate_assert 33 python-archive tools/gate/spec-support/go-flint.pyar assert-33-python-01
 
 vgate_run 34 -- \
@@ -1039,7 +1006,6 @@ vgate_run 34 -- \
 vgate_assert 34 serial-contains 'flint: add files=2 new=0 modified=0 deleted=0 unchanged=2'
 vgate_assert 34 serial-contains ' ops=0 parent='
 vgate_assert 34 serial-contains 'flint: checkout ok stream=main files=4'
-vgate_assert 34 serial-absent '[EXC] parking:'
 vgate_assert 34 python-archive tools/gate/spec-support/go-flint.pyar assert-34-python-01
 
 # 35: corrupt content fails before checkout writes
@@ -1052,7 +1018,6 @@ vgate_run 35 -- \
 
 vgate_assert 35 serial-contains 'flint: refuse blob_malformed asset.bin'
 vgate_assert 35 serial-absent 'flint: checkout ok'
-vgate_assert 35 serial-absent '[EXC] parking:'
 vgate_assert 35 python-archive tools/gate/spec-support/go-flint.pyar assert-35-python-01
 
 # 36: upstream rev-4 content wire reaches the real oracle
@@ -1067,7 +1032,6 @@ vgate_run 36 -- \
 
 vgate_assert 36 serial-contains 'flint: remote spec_rev=4 content=upstream-manifest degraded=legacy-atom-only unknown-op=blob_read'
 vgate_assert 36 serial-contains 'flint: push ok stream=main changes=1'
-vgate_assert 36 serial-absent '[EXC] parking:'
 vgate_assert 36 python-archive tools/gate/spec-support/go-flint.pyar assert-36-python-01
 
 # 37: publish the complete mixed acceptance tree upstream
@@ -1083,7 +1047,6 @@ vgate_run 37 -- \
 vgate_assert 37 serial-contains 'flint: commit ok id='
 vgate_assert 37 serial-contains 'flint: remote spec_rev=4 content=upstream-manifest degraded=legacy-atom-only unknown-op=blob_read'
 vgate_assert 37 serial-contains 'flint: push ok stream=main changes=1'
-vgate_assert 37 serial-absent '[EXC] parking:'
 vgate_assert 37 python-archive tools/gate/spec-support/go-flint.pyar assert-37-python-01
 
 # 38: clone that upstream revision and byte-compare checkout
@@ -1098,7 +1061,6 @@ vgate_run 38 -- \
 
 vgate_assert 38 serial-contains 'flint: clone ok stream=main changes=1'
 vgate_assert 38 serial-contains 'flint: checkout ok stream=main files=6'
-vgate_assert 38 serial-absent '[EXC] parking:'
 vgate_assert 38 python-archive tools/gate/spec-support/go-flint.pyar assert-38-python-01
 
 # 39: publish a content-only second revision upstream
@@ -1114,7 +1076,6 @@ vgate_run 39 -- \
 vgate_assert 39 serial-contains ' ops=0 parent='
 vgate_assert 39 serial-contains 'flint: remote spec_rev=4 content=upstream-manifest degraded=legacy-atom-only unknown-op=blob_read'
 vgate_assert 39 serial-contains 'flint: push ok stream=main changes=1'
-vgate_assert 39 serial-absent '[EXC] parking:'
 vgate_assert 39 python-archive tools/gate/spec-support/go-flint.pyar assert-39-python-01
 
 # 40: pull the second revision and byte-compare checkout
@@ -1129,7 +1090,6 @@ vgate_run 40 -- \
 
 vgate_assert 40 serial-contains 'flint: pull ok stream=main changes=1'
 vgate_assert 40 serial-contains 'flint: checkout ok stream=main files=6'
-vgate_assert 40 serial-absent '[EXC] parking:'
 vgate_assert 40 python-archive tools/gate/spec-support/go-flint.pyar assert-40-python-01
 
 vgate_run 41 -- \
@@ -1146,7 +1106,6 @@ vgate_run 41 -- \
 vgate_assert 41 serial-contains 'flintd: listening port=4748'
 vgate_assert 41 serial-contains ' op=blob_get'
 vgate_assert 41 serial-contains 'flintd: session close'
-vgate_assert 41 serial-absent '[EXC] parking:'
 vgate_assert 41 output-contains 'ACCEPT-PROBE: ok hello server=flintd'
 vgate_assert 41 output-contains 'ACCEPT-PROBE: ok revision head='
 vgate_assert 41 output-contains 'changes=2 manifests=2'
@@ -1165,7 +1124,6 @@ vgate_run 42 -- \
 
 vgate_assert 42 serial-contains 'flint: refuse blob_missing README.md'
 vgate_assert 42 serial-absent 'flint: checkout ok'
-vgate_assert 42 serial-absent '[EXC] parking:'
 vgate_assert 42 python-archive tools/gate/spec-support/go-flint.pyar assert-42-python-01
 
 # 43: a corrupt pulled blob refuses before checkout writes
@@ -1178,5 +1136,4 @@ vgate_run 43 -- \
 
 vgate_assert 43 serial-contains 'flint: refuse blob_malformed README.md'
 vgate_assert 43 serial-absent 'flint: checkout ok'
-vgate_assert 43 serial-absent '[EXC] parking:'
 vgate_assert 43 python-archive tools/gate/spec-support/go-flint.pyar assert-43-python-01

@@ -47,7 +47,6 @@ vgate_assert 01 serial-contains '38 sys_clipboard_set calls=1'
 vgate_assert 01 serial-contains '39 sys_clipboard_get calls=2'
 vgate_assert 01 serial-contains '40 sys_timer_set calls=7'
 vgate_assert 01 serial-contains 'composition-live-ok'
-vgate_assert 01 serial-absent '[EXC] parking:'
 
 # The cadence, not just its presence: six toggles is six TIMER events serviced
 # between the arm and the completion, which is what makes the re-arm loop (the

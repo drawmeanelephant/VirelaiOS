@@ -59,7 +59,6 @@ vgate_assert 01 serial-contains 'tabwm: alt-tab id=2'
 # The kernel ALT_TAB counter moved (the monitor prints ` alt_tab=` inside
 # the wm: counter line - not `wm: alt_tab=`).
 vgate_assert 01 serial-contains ' alt_tab='
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 python-archive tools/gate/spec-support/live-tabwm-alttab.pyar assert-01-python-01
 
 vgate_run 02 -- \
@@ -74,4 +73,3 @@ vgate_assert 02 serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert 02 serial-contains 'tabwm: registered'
 vgate_assert 02 serial-contains 'note: ready'
 vgate_assert 02 output-contains 'CHORD-SEQ: typed "ctrl-tab"'
-vgate_assert 02 serial-absent '[EXC] parking:'

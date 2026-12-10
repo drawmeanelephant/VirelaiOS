@@ -59,7 +59,6 @@ vgate_assert 01 serial-contains 'gotgit OK'
 vgate_assert 01 serial-absent 'gotgit: error'
 vgate_assert 01 serial-absent 'FETCHS.BIN'
 vgate_assert 01 serial-absent 'GET / HTTP'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 share-equals 'G/HELLO' 'hello-c1'
 vgate_assert 01 python-archive tools/gate/spec-support/go-git.pyar assert-01-python-01
 

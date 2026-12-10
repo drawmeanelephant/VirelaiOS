@@ -23,6 +23,5 @@ vgate_run wp -- \
 
 vgate_assert wp serial-contains "wnd: wallpaper loaded"
 vgate_assert wp serial-contains "wnd: wallpaper present"
-vgate_assert wp serial-absent "[EXC] parking:"
 
 vgate_assert wp snapshot-archive 'snap-wp-*.raw' tools/gate/spec-support/live-wallpaper.pyar assert-wp-snapshot-01

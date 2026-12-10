@@ -50,7 +50,6 @@ vgate_assert 01 serial-absent 'TS5-TOPSECRET-VALUE'
 vgate_assert 01 serial-absent 'GOSH-BOUND-SECRET'
 vgate_assert 01 serial-absent 'HOST-BOUND-SECRET'
 vgate_assert 01 serial-absent '\[EXC\]'
-vgate_assert 01 serial-absent '[EXC] parking:'
 
 # The value scan reads the host share and never prints a value, even in a failure message.
 vgate_assert 01 python-archive tools/gate/spec-support/live-secrets.pyar assert-01-python-01
@@ -68,6 +67,5 @@ vgate_assert 02 serial-contains 'keyprobe: rotate rc=EAGAIN:'
 vgate_assert 02 serial-contains 'keyprobe: done'
 vgate_assert 02 serial-absent 'keyprobe: bad-mode'
 vgate_assert 02 serial-absent '\[EXC\]'
-vgate_assert 02 serial-absent '[EXC] parking:'
 
 vgate_assert 02 python-archive tools/gate/spec-support/live-secrets.pyar assert-02-python-01

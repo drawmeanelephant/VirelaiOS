@@ -75,8 +75,6 @@ vgate_assert 01 serial-contains '44 sys_audio_volume calls=2'
 vgate_assert 01 serial-contains '45 sys_audio_mute calls=2'
 vgate_assert 01 serial-contains 'go-fart-live-ok'
 vgate_assert 01 serial-contains 'procs FART.ELF exited status=0'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 
 # Run 02 is the negative half: one info call, one refused play call, exit 0.
 vgate_assert 02 serial-contains 'exec: loaded FART.ELF'
@@ -91,7 +89,5 @@ vgate_assert 02 serial-contains '44 sys_audio_volume calls=0'
 vgate_assert 02 serial-contains '45 sys_audio_mute calls=0'
 vgate_assert 02 serial-contains 'go-fart-soundless-ok'
 vgate_assert 02 serial-contains 'procs FART.ELF exited status=0'
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 serial-absent 'exited status=139'
 
 vgate_assert 01 python-archive tools/gate/spec-support/go-fart.pyar assert-01-python-01

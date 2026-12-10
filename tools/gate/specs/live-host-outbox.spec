@@ -60,7 +60,6 @@ vgate_assert 01 serial-contains 'gotabwm: hostint refuse lane=outbox reason=unsu
 vgate_assert 01 serial-contains 'gotabwm: hostint refuse lane=outbox reason=payload_too_large'
 
 vgate_assert 01 output-contains 'host-int: refuse lane=outbox reason=name_rejected'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 python-archive tools/gate/spec-support/live-host-outbox.pyar assert-01-python-01
 
 # 02: the per-epoch quota
@@ -88,7 +87,6 @@ vgate_assert 03 serial-contains 'gotabwm: registered'
 vgate_assert 03 serial-contains 'gotabwm: mode live'
 vgate_assert 03 serial-contains 'gosh: export refused target=DOCS/HELLO.TXT reason=io_error'
 vgate_assert 03 serial-absent 'gotabwm: hostint'
-vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 python-archive tools/gate/spec-support/live-host-outbox.pyar assert-03-python-01
 
 # 04: no_credential refuses the lane at arm
@@ -102,5 +100,4 @@ vgate_run 04 -- \
 vgate_assert 04 output-contains 'host-int: refuse lane=outbox reason=no_credential'
 vgate_assert 04 serial-contains 'gotabwm: mode live'
 vgate_assert 04 serial-absent 'gotabwm: hostint'
-vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 python-archive tools/gate/spec-support/live-host-outbox.pyar assert-04-python-01

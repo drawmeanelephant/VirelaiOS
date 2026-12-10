@@ -62,8 +62,6 @@ vgate_assert 01 serial-contains 'goreader: copy text/plain n=9'
 vgate_assert 01 serial-contains 'clip: ZOOKEEPER'
 vgate_assert 01 serial-contains 'goreader: night on'
 vgate_assert 01 serial-contains 'rx-reader-journey-ok'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 
 vgate_assert 01 snapshot-archive 'snap-01-0.raw' tools/gate/spec-support/go-reader.pyar assert-01-snapshot-01
 
@@ -102,8 +100,6 @@ vgate_assert 02 serial-contains 'goreader: quit'
 vgate_assert 02 serial-contains 'goreader: loaded DCT.PDF pages=1 128x96'
 vgate_assert 02 serial-contains 'goreader: copy image-only'
 vgate_assert 02 serial-contains 'goreader: bookmark '
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 serial-absent 'exited status=139'
 
 vgate_assert 02 snapshot-archive 'snap-02-0.raw' tools/gate/spec-support/go-reader.pyar assert-02-snapshot-01
 
@@ -188,8 +184,6 @@ vgate_assert 03 serial-absent 'gview: read err'
 vgate_assert 03 serial-absent 'gview: decode err'
 vgate_assert 03 serial-absent 'gview: unsupported '
 vgate_assert 03 serial-absent 'gview: too large'
-vgate_assert 03 serial-absent '[EXC] parking:'
-vgate_assert 03 serial-absent 'exited status=139'
 
 # The share persists across the K iterations, so the file must exist and match — the count of
 # ledger rows is intentionally not pinned.
@@ -239,8 +233,6 @@ vgate_assert 04 serial-contains 'rx-reader-v2-ok'
 vgate_assert 04 serial-absent 'goreader: refuse'
 vgate_assert 04 serial-absent 'goreader: save rc='
 vgate_assert 04 serial-absent 'goreader: pos rc='
-vgate_assert 04 serial-absent '[EXC] parking:'
-vgate_assert 04 serial-absent 'exited status=139'
 
 vgate_assert 04 python-archive tools/gate/spec-support/go-reader.pyar assert-04-python-01
 
@@ -308,8 +300,6 @@ vgate_assert 05 serial-count 'goreader: ready' 2
 vgate_assert 05 serial-absent 'goreader: refuse'
 vgate_assert 05 serial-absent 'goreader: pos rc='
 vgate_assert 05 serial-absent 'goreader: read err'
-vgate_assert 05 serial-absent '[EXC] parking:'
-vgate_assert 05 serial-absent 'exited status=139'
 
 vgate_assert 05 snapshot-archive 'snap-05-*.raw' tools/gate/spec-support/go-reader.pyar assert-05-snapshot-01
 
@@ -373,8 +363,6 @@ vgate_assert 06 serial-contains 'rx-reader-wheel-ok'
 vgate_assert 06 serial-contains 'goreader: quit'
 vgate_assert 06 serial-contains 'goreader: pos saved n=1'
 vgate_assert 06 serial-contains 'procs GOREADER.ELF exited status=0'
-vgate_assert 06 serial-absent '[EXC] parking:'
-vgate_assert 06 serial-absent 'exited status=139'
 
 vgate_assert 06 python-archive tools/gate/spec-support/go-reader.pyar assert-06-python-01
 
@@ -425,7 +413,5 @@ vgate_assert 07 serial-contains 'goreader: copy text/plain n=17'
 vgate_assert 07 serial-contains 'clip: U é Γ ש ح あ'
 vgate_assert 07 serial-contains 'rx-unicode-copy-ok'
 vgate_assert 07 serial-absent 'goreader: refuse'
-vgate_assert 07 serial-absent '[EXC] parking:'
-vgate_assert 07 serial-absent 'exited status=139'
 
 vgate_assert 07 python-archive tools/gate/spec-support/go-reader.pyar assert-07-python-01

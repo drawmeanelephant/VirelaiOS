@@ -176,5 +176,4 @@ vgate_assert j2 serial-absent 'httpd: listening'
 vgate_assert j2 serial-absent 'httpd: advertise sent'
 vgate_assert j2 serial-absent 'netstat: discover query'
 vgate_assert j2 serial-absent 'init: refuse'
-vgate_assert j2 serial-absent '[EXC] parking:'
 vgate_assert j2 python-archive tools/gate/spec-support/live-fleet-journey.pyar assert-j2-python-01

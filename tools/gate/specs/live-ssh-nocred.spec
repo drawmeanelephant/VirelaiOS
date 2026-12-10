@@ -41,4 +41,3 @@ vgate_assert 01 output-contains 'SSH-SRV: userauth none requested; offering publ
 vgate_assert 01 serial-contains 'ssh: auth-error MissingCredential'
 vgate_assert 01 serial-contains 'ssh: fail stage=auth rc=5'
 vgate_assert 01 serial-absent 'ssh: auth-ok'
-vgate_assert 01 serial-absent '[EXC] parking:'

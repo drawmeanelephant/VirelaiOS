@@ -37,7 +37,7 @@ outcome=restart=5/5 status=3 backoff_s=0
 last-log:
 EOF
 
-vgate_run 01 -- \
+vgate_run 01 --no-default-asserts -- \
     --script '$RUN_DIR/launch.txt' \
     --script2 '$RUN_DIR/kill.txt' --script2-after 'gsproc: running name=GSKILL' \
     --script-expect 'gsproc: complete' --timeout 300

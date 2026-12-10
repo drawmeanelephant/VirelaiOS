@@ -50,4 +50,3 @@ vgate_assert 01 serial-contains '12 sys_win_open calls=8'
 vgate_assert 01 serial-contains 'dui: windows=12 '
 vgate_assert 01 serial-count ' user rect=' 8
 vgate_assert 01 serial-contains 'done-wm1-sweep'
-vgate_assert 01 serial-absent '[EXC] parking:'

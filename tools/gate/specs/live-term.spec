@@ -48,7 +48,6 @@ vgate_assert 01 serial-contains 'goterm: line printf'
 vgate_assert 01 serial-contains 'goterm: done status=0'
 vgate_assert 01 serial-contains 'user user rect=64,48,640,400'
 vgate_assert 01 serial-absent '\[EXC\]'
-vgate_assert 01 serial-absent '[EXC] parking:'
 
 vgate_assert 01 snapshot-archive 'snap-*.raw' tools/gate/spec-support/live-term.pyar assert-01-snapshot-01
 
@@ -96,7 +95,6 @@ vgate_assert 03 serial-contains 'goterm: attached'
 vgate_assert 03 serial-contains 'goterm: line printf'
 vgate_assert 03 serial-contains 'goterm: done status=0'
 vgate_assert 03 serial-absent '\[EXC\]'
-vgate_assert 03 serial-absent '[EXC] parking:'
 
 vgate_file script3-fkey.txt <<'EOF'
 input
@@ -137,7 +135,6 @@ vgate_assert 05 serial-contains 'goterm: done status=0'
 vgate_assert 05 serial-contains 'osctitle-1715 user rect=64,48,640,400'
 vgate_assert 05 serial-contains 'clip: hello'
 vgate_assert 05 serial-absent '\[EXC\]'
-vgate_assert 05 serial-absent '[EXC] parking:'
 
 vgate_assert 02 serial-contains 'goterm: ready'
 vgate_assert 02 serial-contains 'goterm: attached'
@@ -149,7 +146,6 @@ vgate_assert 02 serial-contains 'settings: palette_accent=ff7733 (persisted)'
 vgate_assert 02 serial-contains 'dui focus: focused=0'
 vgate_assert 02 serial-contains 'user user rect=64,48,640,400'
 vgate_assert 02 serial-absent '\[EXC\]'
-vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 share-contains SETTINGS.TXT 'theme=custom'
 
 # Ordering is the live-apply claim: grid painted -> palette written -> composited -> snapshot.

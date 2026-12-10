@@ -59,7 +59,6 @@ vgate_assert stream serial-contains 'b7: done'
 vgate_assert stream serial-absent 'b7: FAIL'
 vgate_assert stream serial-absent 'b7: PANIC'
 vgate_assert stream serial-absent '[EXC] parking'
-vgate_assert stream serial-absent 'exited status=139'
 vgate_assert stream python-archive tools/gate/spec-support/live-sound-playback.pyar assert-stream-python-01
 
 vgate_run absent -- --script '$RUN_DIR/pcm.txt' \
@@ -126,7 +125,6 @@ vgate_assert wav serial-absent 'gofiles: open refused'
 vgate_assert wav serial-absent 'gofiles: open launch refused'
 vgate_assert wav serial-absent 'b7: FAIL'
 vgate_assert wav serial-absent '[EXC] parking'
-vgate_assert wav serial-absent 'exited status=139'
 vgate_assert wav serial-contains 'm99c-gate-done'
 
 # The counter identity, recomputed from the fixture rather than pinned: the resampler's output
@@ -178,7 +176,6 @@ vgate_assert bare serial-absent 'gosound: refused'
 vgate_assert bare serial-absent 'gosound: pick cancel'
 vgate_assert bare serial-absent 'gosound: no decoder'
 vgate_assert bare serial-absent '[EXC] parking'
-vgate_assert bare serial-absent 'exited status=139'
 
 vgate_setup_python_archive tools/gate/spec-support/live-sound-playback.pyar setup-03
 
@@ -211,7 +208,6 @@ vgate_assert wav-adpcm serial-absent 'gosound: drain failed'
 vgate_assert wav-adpcm serial-absent 'gosound: stream err'
 vgate_assert wav-adpcm serial-absent 'b7: FAIL'
 vgate_assert wav-adpcm serial-absent '[EXC] parking'
-vgate_assert wav-adpcm serial-absent 'exited status=139'
 
 vgate_assert wav-adpcm python-archive tools/gate/spec-support/live-sound-playback.pyar assert-wav-adpcm-python-01
 
@@ -270,6 +266,5 @@ vgate_assert wav-toast serial-absent 'gotabwm: notify-sound skipped'
 vgate_assert wav-toast serial-absent 'gosound: refused'
 vgate_assert wav-toast serial-absent 'gosound: drain failed'
 vgate_assert wav-toast serial-absent '[EXC] parking'
-vgate_assert wav-toast serial-absent 'exited status=139'
 
 vgate_assert wav-toast python-archive tools/gate/spec-support/live-sound-playback.pyar assert-wav-toast-python-02

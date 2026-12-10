@@ -120,7 +120,6 @@ vgate_assert 01 output-contains 'AGENTCTL: PASS full'
 vgate_assert 01 output-contains 'NET-TCP-STREAM: probe exited status=0'
 vgate_assert 01 share-equals AGENT/HELLO.TXT hello-expect.txt
 vgate_assert 01 share-equals AGENT/SUB/NEW.TXT nested-expect.txt
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 serial-absent 'a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5'
 vgate_assert 01 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a'
 vgate_assert 01 serial-absent 'agentctl-payload-sentinel-44'
@@ -154,7 +153,6 @@ vgate_assert 02 serial-absent 'agentd: req id='
 vgate_assert 02 output-contains 'AGENTCTL: PASS badsig'
 vgate_assert 02 output-contains 'NET-TCP-STREAM: probe exited status=1'
 vgate_assert 02 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a'
-vgate_assert 02 serial-absent '[EXC] parking:'
 
 # 03: a verb first -> auth_required
 vgate_run 03 -- \
@@ -176,7 +174,6 @@ vgate_assert 03 serial-absent 'agentd: req id='
 vgate_assert 03 output-contains 'AGENTCTL: PASS preauth'
 vgate_assert 03 output-contains 'NET-TCP-STREAM: probe exited status=1'
 vgate_assert 03 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a'
-vgate_assert 03 serial-absent '[EXC] parking:'
 
 # 04: a silent client -> auth_timeout inside 15 s
 vgate_run 04 -- \
@@ -199,7 +196,6 @@ vgate_assert 04 output-contains 'AGENTCTL: ok auth-timeout'
 vgate_assert 04 output-contains 'AGENTCTL: PASS mute'
 vgate_assert 04 output-contains 'NET-TCP-STREAM: probe exited status=0'
 vgate_assert 04 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a'
-vgate_assert 04 serial-absent '[EXC] parking:'
 
 # 05: no --allow-exec, no seat
 vgate_run 05 -- \
@@ -222,7 +218,6 @@ vgate_assert 05 serial-absent 'agentd: spawn pid='
 vgate_assert 05 output-contains 'AGENTCTL: PASS noexec'
 vgate_assert 05 output-contains 'NET-TCP-STREAM: probe exited status=0'
 vgate_assert 05 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a'
-vgate_assert 05 serial-absent '[EXC] parking:'
 
 # 06: exec -u0 refuses privileged before any Listen
 vgate_run 06 -- \
@@ -235,7 +230,6 @@ vgate_assert 06 serial-absent 'agentd: start exec='
 vgate_assert 06 serial-absent 'agentd: listen 4747'
 vgate_assert 06 serial-absent 'agentd: req id='
 vgate_assert 06 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a'
-vgate_assert 06 serial-absent '[EXC] parking:'
 
 # 07: no agent-hmac row refuses before any Listen
 vgate_run 07 -- \
@@ -249,7 +243,6 @@ vgate_assert 07 serial-absent 'agentd: start exec='
 vgate_assert 07 serial-absent 'agentd: listen 4747'
 vgate_assert 07 serial-absent 'agentd: req id='
 vgate_assert 07 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a'
-vgate_assert 07 serial-absent '[EXC] parking:'
 
 # 08: no AGENT/ directory refuses before any Listen
 vgate_run 08 -- \
@@ -263,7 +256,6 @@ vgate_assert 08 serial-absent 'agentd: start exec='
 vgate_assert 08 serial-absent 'agentd: listen 4747'
 vgate_assert 08 serial-absent 'agentd: req id='
 vgate_assert 08 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a'
-vgate_assert 08 serial-absent '[EXC] parking:'
 
 # 09: caps resolved per session — cap-absent negative per verb
 vgate_run 09 -- \
@@ -289,7 +281,6 @@ vgate_assert 09 serial-contains 'verb=gosh.run code=cap_required'
 vgate_assert 09 output-contains 'AGENTCTL: PASS capsneg'
 vgate_assert 09 output-contains 'NET-TCP-STREAM: probe exited status=0'
 vgate_assert 09 serial-absent '0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b'
-vgate_assert 09 serial-absent '[EXC] parking:'
 
 vgate_assert 09 python-archive tools/gate/spec-support/go-agentd.pyar assert-09-python-01
 
@@ -315,7 +306,6 @@ vgate_assert 10 serial-absent 'agentd: req id='
 vgate_assert 10 output-contains 'AGENTCTL: PASS revoked'
 vgate_assert 10 output-contains 'NET-TCP-STREAM: probe exited status=1'
 vgate_assert 10 serial-absent '0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c'
-vgate_assert 10 serial-absent '[EXC] parking:'
 
 vgate_assert 10 python-archive tools/gate/spec-support/go-agentd.pyar assert-10-python-01
 
@@ -341,7 +331,6 @@ vgate_assert 11 serial-absent 'agentd: req id='
 vgate_assert 11 output-contains 'AGENTCTL: PASS unknown'
 vgate_assert 11 output-contains 'NET-TCP-STREAM: probe exited status=1'
 vgate_assert 11 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a'
-vgate_assert 11 serial-absent '[EXC] parking:'
 
 vgate_assert 11 python-archive tools/gate/spec-support/go-agentd.pyar assert-11-python-01
 
@@ -357,7 +346,6 @@ vgate_assert 12 serial-absent 'agentd: start exec='
 vgate_assert 12 serial-absent 'agentd: listen 4747'
 vgate_assert 12 serial-absent 'agentd: req id='
 vgate_assert 12 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a'
-vgate_assert 12 serial-absent '[EXC] parking:'
 
 # 13: an unparseable keyring refuses keyring-malformed
 vgate_run 13 -- \
@@ -371,7 +359,6 @@ vgate_assert 13 serial-absent 'agentd: start exec='
 vgate_assert 13 serial-absent 'agentd: listen 4747'
 vgate_assert 13 serial-absent 'agentd: req id='
 vgate_assert 13 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a'
-vgate_assert 13 serial-absent '[EXC] parking:'
 
 # 14: no AGENT/AUDIT lane refuses no-audit before any Listen
 vgate_run 14 -- \
@@ -385,7 +372,6 @@ vgate_assert 14 serial-absent 'agentd: start exec='
 vgate_assert 14 serial-absent 'agentd: listen 4747'
 vgate_assert 14 serial-absent 'agentd: req id='
 vgate_assert 14 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a'
-vgate_assert 14 serial-absent '[EXC] parking:'
 
 # 15: ui.input drives the focused pane
 vgate_run 15 -- \
@@ -417,7 +403,6 @@ vgate_assert 15 serial-contains 'goedit: dirty'
 vgate_assert 15 output-contains 'AGENTCTL: PASS input'
 vgate_assert 15 output-contains 'NET-TCP-STREAM: probe exited status=0'
 vgate_assert 15 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a'
-vgate_assert 15 serial-absent '[EXC] parking:'
 
 # the ui.input dispatches are receipted — the applied batch AND the named refusals — and the
 # receipts carry win/events only, never the event bytes.
@@ -450,7 +435,6 @@ vgate_assert 16 output-contains 'AGENTCTL: ok shot-rate'
 vgate_assert 16 output-contains 'AGENTCTL: PASS shot'
 vgate_assert 16 output-contains 'NET-TCP-STREAM: probe exited status=0'
 vgate_assert 16 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a'
-vgate_assert 16 serial-absent '[EXC] parking:'
 
 # The full frame downsampled at the thumbnail's 8:1 grid must match the same run's scale=8
 # capture — same source pixels, same conversion — to within a small per-channel tolerance (a
@@ -489,7 +473,6 @@ vgate_assert 17 serial-contains 'code=bad_request'
 vgate_assert 17 output-contains 'AGENTCTL: PASS geom'
 vgate_assert 17 output-contains 'NET-TCP-STREAM: probe exited status=0'
 vgate_assert 17 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a'
-vgate_assert 17 serial-absent '[EXC] parking:'
 
 # Every AGENTCTL geom line must name the rect the seat's own layout line reports for the same
 # window id — the query is the seat's geometry, not a second opinion.
@@ -525,7 +508,6 @@ vgate_assert 18 serial-contains 'wmrpcprobe: auth probe ok'
 vgate_assert 18 output-contains 'AGENTCTL: PASS geom-deny'
 vgate_assert 18 output-contains 'NET-TCP-STREAM: probe exited status=0'
 vgate_assert 18 serial-absent '0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d'
-vgate_assert 18 serial-absent '[EXC] parking:'
 
 vgate_assert 18 python-archive tools/gate/spec-support/go-agentd.pyar assert-18-python-01
 
@@ -582,7 +564,6 @@ vgate_assert 21 serial-contains 'verb=gosh.run code=audit_full'
 vgate_assert 21 serial-absent 'agentd: req id='
 vgate_assert 21 output-contains 'audit_full'
 vgate_assert 21 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a'
-vgate_assert 21 serial-absent '[EXC] parking:'
 
 vgate_assert 21 python-archive tools/gate/spec-support/go-agentd.pyar assert-21-python-01
 
@@ -634,7 +615,6 @@ vgate_assert 22 serial-count 'agentd: accepted' 40
 vgate_assert 22 serial-count 'agentd: session end reason=auth_failed' 40
 vgate_assert 22 serial-contains 'agentd: session end reason=auth_required'
 vgate_assert 22 serial-contains 'agentd: audit drop JUNK-'
-vgate_assert 22 serial-absent '[EXC] parking:'
 
 vgate_assert 22 python-archive tools/gate/spec-support/go-agentd.pyar assert-22-python-01
 
@@ -675,6 +655,5 @@ vgate_assert 23 share-equals AGENT/MCP.TXT hello-expect.txt
 vgate_assert 23 serial-absent '0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e'
 vgate_assert 23 serial-absent 'agentctl-payload-sentinel-44'
 vgate_assert 23 serial-absent 'agentctl-stdout-sentinel-44'
-vgate_assert 23 serial-absent '[EXC] parking:'
 
 vgate_assert 23 python-archive tools/gate/spec-support/go-agentd.pyar assert-23-python-01

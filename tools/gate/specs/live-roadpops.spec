@@ -34,7 +34,6 @@ vgate_assert 01 output-contains 'roadpops: armed='
 vgate_assert 01 output-contains 'VirelaiOS - AArch64 firmware-assisted kernel monitor'
 vgate_assert 01 output-contains 'ROADPOPS'
 vgate_assert 01 output-contains 'VirelaiOS aarch64'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 snapshot-archive 'gpu-screen-*' tools/gate/spec-support/live-roadpops.pyar assert-01-snapshot-01
 
 vgate_assert 01 serial-contains 'wm: autostart gotabwm'

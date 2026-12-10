@@ -37,5 +37,4 @@ vgate_assert 01 serial-contains 'winloop: open id=2'
 vgate_assert 01 serial-contains 'tabwm: tab-switch'
 vgate_assert 01 serial-contains 'rx-tabwm-ok'
 vgate_assert 01 serial-absent '\[EXC\]'
-vgate_assert 01 serial-absent '[EXC] parking:'
 

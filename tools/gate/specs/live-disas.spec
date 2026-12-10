@@ -34,4 +34,3 @@ vgate_assert 01 serial-count 'movz x8, #3' 1
 vgate_assert 01 serial-count 'svc #0' 1
 vgate_assert 01 serial-count 'tasks user-exec exited status=71' 1
 vgate_assert 01 serial-exact 'rx-disas-ok' 1
-vgate_assert 01 serial-absent '[EXC] parking:'

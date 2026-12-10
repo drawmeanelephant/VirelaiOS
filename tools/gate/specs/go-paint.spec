@@ -116,8 +116,6 @@ vgate_assert 01 serial-absent 'gopaint: open refused'
 vgate_assert 01 serial-absent 'gopaint: save refused'
 vgate_assert 01 serial-absent 'gopaint: export refused'
 vgate_assert 01 serial-absent 'gopaint: undo empty'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 
 vgate_assert 01 python-archive tools/gate/spec-support/go-paint.pyar assert-01-python-01
 
@@ -158,8 +156,6 @@ vgate_assert 02 serial-absent 'gopaint: drop refused'
 vgate_assert 02 serial-absent 'gopaint: drop cancel'
 vgate_assert 02 serial-absent 'gotabwm: drag refuse'
 vgate_assert 02 serial-absent 'gotabwm: drag cancel'
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 serial-absent 'exited status=139'
 
 # --- run 03: save_state through close + reopen ---
 vgate_run 03 -- \
@@ -184,8 +180,6 @@ vgate_assert 03 serial-contains 'gopaint: state restored file=/host/DROP/SEED.QO
 vgate_assert 03 serial-contains 'rx-go-paint-state-ok'
 vgate_assert 03 serial-absent 'gopaint: state stale'
 vgate_assert 03 serial-absent 'gopaint: open refused'
-vgate_assert 03 serial-absent '[EXC] parking:'
-vgate_assert 03 serial-absent 'exited status=139'
 
 # --- runs 04/05: GOPAINT through the STORE bundle path ---
 
@@ -255,8 +249,6 @@ vgate_assert 04 serial-absent 'gopaint: save refused'
 vgate_assert 04 serial-absent 'gopaint: open refused'
 vgate_assert 04 serial-absent 'store: refuse elf_exists'
 vgate_assert 04 serial-absent 'store: refuse already_installed'
-vgate_assert 04 serial-absent '[EXC] parking:'
-vgate_assert 04 serial-absent 'exited status=139'
 vgate_assert 04 python-archive tools/gate/spec-support/go-paint.pyar assert-04-python-01
 
 # --- run 05: remove -> reinstall -> reopen -> edit -> save -> remove ---
@@ -295,6 +287,4 @@ vgate_assert 05 serial-contains 'gopaint: quit'
 vgate_assert 05 serial-absent 'store: refuse'
 vgate_assert 05 serial-absent 'gopaint: save refused'
 vgate_assert 05 serial-absent 'gopaint: open refused'
-vgate_assert 05 serial-absent '[EXC] parking:'
-vgate_assert 05 serial-absent 'exited status=139'
 vgate_assert 05 python-archive tools/gate/spec-support/go-paint.pyar assert-05-python-01

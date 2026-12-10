@@ -106,8 +106,6 @@ vgate_assert 01 serial-absent 'gohelp: doc error'
 # selection.
 vgate_assert 01 serial-absent 'dui: term sel begin'
 vgate_assert 01 serial-absent 'dui: term sel end'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 
 # scanout: the detail page's exact accent in the REAL framebuffer
 # Geometry (observed, same 2x Retina capture as go-fileman): the PNG is 2560x1440 while `dui`'s
@@ -154,5 +152,3 @@ vgate_assert 02 serial-contains 'rx-gohelp-argv-ok'
 # The refusals that must NOT happen on either exec.
 vgate_assert 02 serial-absent 'gohelp: no /dev/tty'
 vgate_assert 02 serial-absent 'gohelp: attach failed'
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 serial-absent 'exited status=139'

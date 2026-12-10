@@ -42,5 +42,4 @@ vgate_assert 01 serial-count 'exec: loaded USER.BIN size=' 1
 vgate_assert 01 serial-exact 'rx-kill-phase1' 1
 vgate_assert 01 serial-exact 'rx-kill-killed' 1
 vgate_assert 01 serial-exact 'rx-kill-ok' 1
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 python-archive tools/gate/spec-support/live-kill.pyar assert-01-python-01

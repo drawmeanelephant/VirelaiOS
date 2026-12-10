@@ -46,7 +46,6 @@ vgate_assert 01 serial-contains 'ts2-done'
 # The secret value never reaches the serial transcript.
 vgate_assert 01 serial-absent 'ts2-secret-value'
 vgate_assert 01 serial-absent '\[EXC\]'
-vgate_assert 01 serial-absent '[EXC] parking:'
 
 # The guest-written OWNERS.TXT, inspected on the host: the chmod persisted a canonical entry
 # (group triplet zero), the pre-existing system-owned entry survived, and the secret class was
@@ -107,7 +106,6 @@ vgate_assert 02 serial-contains 'tasks user-exec exited status=137'
 vgate_assert 02 serial-contains 'name=AGENTD.ELF uid=2000 caps=0 state=exited'
 vgate_assert 02 serial-contains 'name=GOTOP.ELF uid=1000 caps=0 state=running'
 vgate_assert 02 serial-absent '\[EXC\]'
-vgate_assert 02 serial-absent '[EXC] parking:'
 
 # Host side: the agent's write landed inside its root, the outside-sandbox write never
 # materialized, the user file is untouched, and every dispatch left a MAC'd receipt in the

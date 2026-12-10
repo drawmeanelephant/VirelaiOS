@@ -50,8 +50,6 @@ vgate_assert 01 serial-contains 'fleet: STORE.ELF built sha256='
 vgate_assert 01 python-archive tools/gate/spec-support/common.pyar assert-go-fleet-build-summary
 vgate_assert 01 serial-absent 'fleet: fleet INCOMPLETE'
 vgate_assert 01 serial-absent 'release: FAIL'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 vgate_assert 01 serial-absent 'cannot allocate memory'
 
 vgate_run 02 -- --script '$RUN_DIR/script2.txt' --script-expect 'release: exit rc=' --timeout 1800
@@ -66,8 +64,6 @@ vgate_assert 02 serial-contains 'release: image RELEASE.IMG bytes='
 vgate_assert 02 serial-contains 'release: manifest RELEASE.MF rows='
 vgate_assert 02 serial-contains 'release: release OK'
 vgate_assert 02 serial-absent 'release: FAIL'
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 serial-absent 'exited status=139'
 vgate_assert 02 serial-absent 'cannot allocate memory'
 
 vgate_assert 02 python-archive tools/gate/spec-support/live-release.pyar assert-02-python-02
@@ -93,6 +89,4 @@ vgate_assert 03 serial-absent 'release: smoke AGENTD.ELF spawn='
 vgate_assert 03 serial-absent 'verdict=refused:name_unprovisioned'
 vgate_assert 03 serial-contains 'release: smoke OK ran='
 vgate_assert 03 serial-absent 'release: FAIL'
-vgate_assert 03 serial-absent '[EXC] parking:'
-vgate_assert 03 serial-absent 'exited status=139'
 vgate_assert 03 serial-absent 'cannot allocate memory'

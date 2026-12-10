@@ -43,7 +43,6 @@ vgate_assert 01 serial-contains 'goscale: ticks='
 # M70b review: the wakes line is the targeting evidence. With one online
 # core every wake must be local — remote=0 is the invariant here.
 vgate_assert 01 serial-contains 'smp: wakes='
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 python-archive tools/gate/spec-support/live-smp-scale.pyar assert-01-python-01
 vgate_assert 01 python-archive tools/gate/spec-support/live-smp-scale.pyar assert-01-python-02
 
@@ -59,7 +58,6 @@ vgate_assert 02 serial-contains 'goscale: w2 units=25000'
 vgate_assert 02 serial-contains 'goscale: w3 units=25000'
 vgate_assert 02 serial-contains 'goscale: done units=100000'
 vgate_assert 02 serial-contains 'goscale: ticks='
-vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 python-archive tools/gate/spec-support/live-smp-scale.pyar assert-02-python-01
 
 vgate_run 03 -- --cpus 4 --script '$RUN_DIR/script.txt' --script2 '$RUN_DIR/script2.txt' --script2-after 'goscale: busy m=4' --script-expect 'goscale: ticks=' --timeout 240
@@ -78,5 +76,4 @@ vgate_assert 03 serial-contains 'goscale: ticks='
 # also carry the string, so the raw count exceeds the per-core report; the
 # exact placement proof is the python block below.
 vgate_assert 03 serial-count 'task=GOSCALE.ELF' 4
-vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 python-archive tools/gate/spec-support/live-smp-scale.pyar assert-03-python-01

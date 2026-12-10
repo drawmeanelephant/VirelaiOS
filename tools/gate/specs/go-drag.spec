@@ -105,8 +105,6 @@ vgate_assert 01 serial-absent 'gotabwm: drag cancel'
 vgate_assert 01 serial-absent 'gofiles: drag refused'
 vgate_assert 01 serial-absent 'gofiles: open file NOTE.TXT'
 vgate_assert 01 serial-absent 'goedit: drop no-payload'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 
 # Ordering contract: seat markers order arm -> drop; the target Seq=0 notice precedes the drop
 # and the source Seq=1 receipt follows it. Splice vs receipt ordering is not a contract because
@@ -149,8 +147,6 @@ vgate_assert 02 serial-absent 'gotabwm: drag cancel'
 vgate_assert 02 serial-absent 'gofiles: drag refused'
 vgate_assert 02 serial-absent 'gview: drop unsupported'
 vgate_assert 02 serial-absent 'gview: drop decode'
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 serial-absent 'exited status=139'
 
 # runs 03-04: the seat-owned primary selection
 # Publish and paste both require manifest `selection=primary`: GOTERM accepts the middle-click
@@ -241,8 +237,6 @@ vgate_assert 03 serial-contains 'goterm: sel-paste n=17'
 vgate_assert 03 serial-contains 'goterm: line echo sel-live-ok'
 vgate_assert 03 serial-contains 'goterm: done status=0'
 vgate_assert 03 serial-absent 'gotabwm: sel refuse'
-vgate_assert 03 serial-absent '[EXC] parking:'
-vgate_assert 03 serial-absent 'exited status=139'
 
 # Ordering proof: publish -> delivery notice -> app consume -> line submit.
 vgate_assert 03 python-archive tools/gate/spec-support/go-drag.pyar assert-03-python-01
@@ -272,8 +266,6 @@ vgate_assert 04 serial-contains 'gotabwm: sel refuse'
 vgate_assert 04 serial-contains ' paste cap'
 vgate_assert 04 serial-absent 'gotabwm: sel paste id='
 vgate_assert 04 serial-absent 'gofiles: sel-paste'
-vgate_assert 04 serial-absent '[EXC] parking:'
-vgate_assert 04 serial-absent 'exited status=139'
 
 # run 05: text/plain onto NOTE
 vgate_run 05 -- \
@@ -311,5 +303,3 @@ vgate_assert 05 serial-absent 'gotabwm: drag cancel'
 vgate_assert 05 serial-absent 'gofiles: drag refused'
 vgate_assert 05 serial-absent 'gofiles: open file NOTE.TXT'
 vgate_assert 05 serial-absent 'note: drop no-payload'
-vgate_assert 05 serial-absent '[EXC] parking:'
-vgate_assert 05 serial-absent 'exited status=139'

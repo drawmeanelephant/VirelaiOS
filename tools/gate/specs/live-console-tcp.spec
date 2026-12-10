@@ -56,7 +56,6 @@ vgate_client 03 -- --addr '127.0.0.1:24682' --after 'console-tcp-clean' --retry-
 vgate_assert 01 serial-contains 'console-tcp-ok'
 vgate_assert 01 client-contains 'console-tcp-ok'
 vgate_assert 01 output-contains 'console-tcp: client connected'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 02 client-contains 'refused as expected'
 vgate_assert 02 output-contains 'mode: interactive console'
 vgate_assert 03 output-contains 'console-tcp: second client refused (busy'
@@ -67,5 +66,4 @@ vgate_assert 03 serial-contains '^C'
 vgate_assert 03 serial-absent 'zombie-lineecho'
 vgate_assert 03 serial-contains 'console-tcp-clean'
 vgate_assert 03 client-contains 'line too long'
-vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 python-archive tools/gate/spec-support/live-console-tcp.pyar assert-03-python-01

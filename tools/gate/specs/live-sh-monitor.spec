@@ -31,7 +31,6 @@ vgate_assert 01 serial-contains 'virelai-kernel'
 # happen and `version` met a still-attached shell.
 vgate_assert 01 serial-absent 'gosh: monitor failed'
 vgate_assert 01 serial-absent '[EXC]'
-vgate_assert 01 serial-absent '[EXC] parking:'
 
 # The `version` type is sequenced on `gosh: monitor`, which GOSH prints only
 # AFTER the checked detach returned: waiting on it waits for a COMPLETED
@@ -108,7 +107,6 @@ vgate_assert 02 serial-contains 'timer: armed=1'
 vgate_assert 02 serial-absent 'gosh: monitor failed'
 vgate_assert 02 serial-absent 'quiet: receipt timeout'
 vgate_assert 02 serial-absent '[EXC]'
-vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 share-equals QUIET.TXT quiet.expected
 
 vgate_assert 02 python-archive tools/gate/spec-support/live-sh-monitor.pyar assert-02-python-01

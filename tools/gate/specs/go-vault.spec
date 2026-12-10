@@ -111,8 +111,6 @@ vgate_assert 01 serial-contains 'govault: unlocked n=1'
 vgate_assert 01 serial-contains 'govault: close'
 vgate_assert 01 serial-contains 'govault OK'
 vgate_assert 01 serial-contains 'govault: exiting 0'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 vgate_assert 01 serial-contains 'gotabwm: sel pub id='
 vgate_assert 01 python-archive tools/gate/spec-support/go-vault.pyar assert-01-python-01
 vgate_assert 01 python-archive tools/gate/spec-support/go-vault.pyar assert-01-python-02
@@ -139,8 +137,6 @@ vgate_assert 02 serial-contains 'govault: clip expired'
 vgate_assert 02 python-archive tools/gate/spec-support/go-vault.pyar assert-02-python-01
 # The KERNEL clipboard was never touched — our lane is the selection.
 vgate_assert 02 serial-contains 'clip: empty'
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 serial-absent 'exited status=139'
 
 # run 03: wrong passphrase is `unlock failed`, nothing more specific
 vgate_run 03 -- \
@@ -158,8 +154,6 @@ vgate_assert 03 serial-contains 'govault: locked'
 vgate_assert 03 serial-contains 'govault: unlock failed'
 vgate_assert 03 serial-contains 'govault: unlocked n=1'
 vgate_assert 03 serial-contains 'govault OK'
-vgate_assert 03 serial-absent '[EXC] parking:'
-vgate_assert 03 serial-absent 'exited status=139'
 
 # run 04: ciphertext tamper refuses as `unlock failed`
 vgate_run 04 -- \
@@ -177,8 +171,6 @@ vgate_assert 04 serial-contains 'govault: locked'
 vgate_assert 04 serial-contains 'govault: unlock failed'
 vgate_assert 04 serial-absent 'govault: bad file'
 vgate_assert 04 serial-absent 'govault: unlocked'
-vgate_assert 04 serial-absent '[EXC] parking:'
-vgate_assert 04 serial-absent 'exited status=139'
 
 # run 05: magic tamper refuses as `bad file`
 vgate_run 05 -- \
@@ -195,8 +187,6 @@ vgate_assert 05 serial-contains 'govault: bad file'
 vgate_assert 05 serial-absent 'govault: unlock failed'
 vgate_assert 05 serial-absent 'govault: unlocked'
 vgate_assert 05 serial-contains 'govault OK'
-vgate_assert 05 serial-absent '[EXC] parking:'
-vgate_assert 05 serial-absent 'exited status=139'
 
 # run 06: acceptance — the receipts face lists the journey in order
 # The 'v' chord rides --input-string (printable-only) gated on 'govault: clip expired', so the
@@ -242,8 +232,6 @@ vgate_assert 06 serial-contains 'govault: revealed'
 vgate_assert 06 serial-contains 'govault: copied'
 vgate_assert 06 serial-contains 'govault: clip expired'
 vgate_assert 06 serial-contains 'govault: receipts end'
-vgate_assert 06 serial-absent '[EXC] parking:'
-vgate_assert 06 serial-absent 'exited status=139'
 vgate_assert 06 python-archive tools/gate/spec-support/go-vault.pyar assert-06-python-01
 vgate_assert 06 share-contains GOVAULT/RECEIPTS.TXT 'reveal bank'
 vgate_assert 06 share-contains GOVAULT/RECEIPTS.TXT 'copy bank'
@@ -315,8 +303,6 @@ vgate_assert 07 serial-absent 'hunter3'
 vgate_assert 07 serial-absent 'letmein'
 vgate_assert 07 serial-absent 'GEZDGNBVGY3TQOJQ'
 vgate_assert 07 serial-absent 'xport1'
-vgate_assert 07 serial-absent '[EXC] parking:'
-vgate_assert 07 serial-absent 'exited status=139'
 # Import is an entry mutation: the crash-safe vault publish lands before the import success
 # marker and audit row, never after them.
 vgate_assert 07 python-archive tools/gate/spec-support/go-vault.pyar assert-07-python-01
@@ -378,8 +364,6 @@ vgate_assert 08 serial-contains 'gomail: secret mail-gate'
 # The secret never reaches serial — not in the ask marshal (names only), not in the modal, not
 # in a marker.
 vgate_assert 08 serial-absent 'pw-gate-7'
-vgate_assert 08 serial-absent '[EXC] parking:'
-vgate_assert 08 serial-absent 'exited status=139'
 vgate_assert 08 python-archive tools/gate/spec-support/go-vault.pyar assert-08-python-01
 vgate_assert 08 share-contains GOVAULT/RECEIPTS.TXT 'provision mail-gate'
 vgate_assert 08 share-contains GOVAULT/RECEIPTS.TXT 'provision-grant mail-gate'
@@ -448,8 +432,6 @@ vgate_assert 09 serial-absent 'pw-gate-7'
 vgate_assert 09 serial-absent 'sasl-gate-9'
 vgate_assert 09 serial-absent 'goirc: sasl secret_not_found irc-gate'
 vgate_assert 09 serial-absent 'goirc: refuse sasl-argv'
-vgate_assert 09 serial-absent '[EXC] parking:'
-vgate_assert 09 serial-absent 'exited status=139'
 vgate_assert 09 python-archive tools/gate/spec-support/go-vault.pyar assert-09-python-01
 vgate_assert 09 share-contains GOVAULT/RECEIPTS.TXT 'provision irc-gate'
 vgate_assert 09 share-contains GOVAULT/RECEIPTS.TXT 'provision-grant irc-gate'
@@ -506,8 +488,6 @@ vgate_assert 10 serial-contains 'govault: provision-grant mail-ptr'
 vgate_assert 10 serial-contains 'exec: loaded GOMAIL.ELF'
 vgate_assert 10 serial-contains 'gomail: secret mail-ptr'
 vgate_assert 10 serial-absent 'pw-ptr-3'
-vgate_assert 10 serial-absent '[EXC] parking:'
-vgate_assert 10 serial-absent 'exited status=139'
 vgate_assert 10 python-archive tools/gate/spec-support/go-vault.pyar assert-10-python-01
 vgate_assert 10 share-contains GOVAULT/RECEIPTS.TXT 'provision mail-ptr'
 vgate_assert 10 share-contains GOVAULT/RECEIPTS.TXT 'provision-grant mail-ptr'
@@ -562,8 +542,6 @@ vgate_assert 11 serial-contains 'exec: loaded GOMAIL.ELF'
 vgate_assert 11 serial-contains 'gomail: refuse secret_not_found mail-out'
 vgate_assert 11 serial-absent 'gotabwm: secret grant name=GOVAULT.ELF key=mail-out'
 vgate_assert 11 serial-absent 'pw-out-4'
-vgate_assert 11 serial-absent '[EXC] parking:'
-vgate_assert 11 serial-absent 'exited status=139'
 # The off-plate presses must not have moved anything: no focus or chrome-open transition may
 # appear between the ask marker and the decline — and on an unmodal build (where the decline
 # never lands, so the window runs to the log's end) the escaped press's own marker is the
@@ -619,8 +597,6 @@ vgate_assert 12 serial-absent 'hunter2'
 vgate_assert 12 serial-absent 'oldpass'
 vgate_assert 12 serial-absent 'rotated9'
 vgate_assert 12 serial-absent 'killme'
-vgate_assert 12 serial-absent '[EXC] parking:'
-vgate_assert 12 serial-absent 'exited status=139'
 vgate_assert 12 python-archive tools/gate/spec-support/go-vault.pyar assert-12-python-02
 
 # runs 13-16: conditional rotate/revoke
@@ -655,7 +631,6 @@ vgate_assert 13 serial-contains 'gotabwm: secret-ask name=GOVAULT.ELF key=bank-g
 vgate_assert 13 serial-contains 'gotabwm: secret grant name=GOVAULT.ELF key=bank-gate'
 vgate_assert 13 serial-contains 'govault: provision-grant bank-gate'
 vgate_assert 13 serial-absent 'vault-one'
-vgate_assert 13 serial-absent '[EXC] parking:'
 vgate_assert 13 python-archive tools/gate/spec-support/go-vault.pyar assert-13-python-01
 
 vgate_file script-14.txt <<'EOF3'
@@ -691,7 +666,6 @@ vgate_assert 14 serial-contains 'gotabwm: secret grant name=GOVAULT.ELF key=bank
 vgate_assert 14 serial-contains 'govault: rotate-grant bank-gate'
 vgate_assert 14 serial-absent 'vault-one'
 vgate_assert 14 serial-absent 'vault-two'
-vgate_assert 14 serial-absent '[EXC] parking:'
 vgate_assert 14 share-contains GOVAULT/RECEIPTS.TXT 'rotate bank-gate'
 vgate_assert 14 share-contains GOVAULT/RECEIPTS.TXT 'rotate-grant bank-gate'
 vgate_assert 14 python-archive tools/gate/spec-support/go-vault.pyar assert-14-python-01
@@ -728,7 +702,6 @@ vgate_assert 15 serial-contains 'gotabwm: secret-ask name=GOVAULT.ELF key=bank-g
 vgate_assert 15 serial-contains 'gotabwm: secret grant name=GOVAULT.ELF key=bank-gate'
 vgate_assert 15 serial-contains 'govault: revoke-grant bank-gate'
 vgate_assert 15 serial-absent 'vault-two'
-vgate_assert 15 serial-absent '[EXC] parking:'
 vgate_assert 15 share-contains GOVAULT/RECEIPTS.TXT 'revoke bank-gate'
 vgate_assert 15 share-contains GOVAULT/RECEIPTS.TXT 'revoke-grant bank-gate'
 vgate_assert 15 python-archive tools/gate/spec-support/go-vault.pyar assert-15-python-01
@@ -765,7 +738,6 @@ vgate_assert 16 serial-absent 'gotabwm: secret-ask name=GOVAULT.ELF key=bank-gat
 vgate_assert 16 serial-absent 'gotabwm: secret-ask name=GOVAULT.ELF key=mail-gate'
 vgate_assert 16 serial-absent 'vault-two'
 vgate_assert 16 serial-absent 'pw-gate-7'
-vgate_assert 16 serial-absent '[EXC] parking:'
 # The second is the still-existing mail-gate row: its GOMAIL.ELF binding hides it from GOVAULT,
 # so a vault writer cannot rotate a consumer- bound row or use rotation to rebind it to itself.
 vgate_assert 16 python-archive tools/gate/spec-support/go-vault.pyar assert-16-python-01

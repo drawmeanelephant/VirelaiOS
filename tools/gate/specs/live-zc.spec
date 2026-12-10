@@ -50,7 +50,6 @@ vgate_assert 01 serial-contains "tasks user-exec exited status=72"
 vgate_assert 01 serial-contains "tasks user-exec reaped"
 vgate_assert 01 serial-contains "rx-zc-ok"
 vgate_assert 01 serial-contains "smp: secondary runs="
-vgate_assert 01 serial-absent "[EXC] parking:"
 vgate_assert 02 serial-contains "S3.Z"
 vgate_assert 02 serial-contains "zc: successfully compiled in-guest"
 vgate_assert 02 serial-contains "exec: loaded S3.ELF size="
@@ -67,7 +66,6 @@ vgate_assert 02 serial-contains "s3-loop-exit"
 vgate_assert 02 serial-contains "s3-all-ok"
 vgate_assert 02 serial-absent "s3-range-continue-spin"
 vgate_assert 02 serial-absent "s3-array-continue-spin"
-vgate_assert 02 serial-absent "[EXC] parking:"
 vgate_assert 02 python-archive tools/gate/spec-support/live-zc.pyar assert-02-python-01
 
 vgate_assert 01 python-archive tools/gate/spec-support/live-zc.pyar assert-01-python-01

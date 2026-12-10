@@ -44,7 +44,6 @@ vgate_assert 01 serial-contains 'top: kill pid=1 err=-7'
 vgate_assert 01 serial-contains '29 sys_kill calls=1'
 vgate_assert 01 serial-contains 'trust-caps-denied'
 vgate_assert 01 serial-absent '\[EXC\]'
-vgate_assert 01 serial-absent '[EXC] parking:'
 
 vgate_assert 01 python-archive tools/gate/spec-support/live-trust-caps.pyar assert-01-python-01
 
@@ -75,7 +74,6 @@ vgate_assert 02 serial-exact 'top: kill pid=1' 1
 vgate_assert 02 serial-contains 'tasks user-exec exited status=137'
 vgate_assert 02 serial-contains '29 sys_kill calls=1'
 vgate_assert 02 serial-contains 'trust-caps-same-uid-ok'
-vgate_assert 02 serial-absent '[EXC] parking:'
 
 vgate_assert 02 python-archive tools/gate/spec-support/live-trust-caps.pyar assert-02-python-01
 
@@ -108,7 +106,6 @@ vgate_assert 03 serial-contains 'top: kill pid=1 err=-7'
 vgate_assert 03 serial-contains '29 sys_kill calls=1'
 vgate_assert 03 serial-contains 'caps-agent-denied'
 vgate_assert 03 serial-absent '\[EXC\]'
-vgate_assert 03 serial-absent '[EXC] parking:'
 
 vgate_assert 03 python-archive tools/gate/spec-support/live-trust-caps.pyar assert-03-python-01
 
@@ -140,7 +137,6 @@ vgate_assert 04 serial-absent 'top: kill pid=1 err='
 vgate_assert 04 serial-contains 'tasks user-exec exited status=137'
 vgate_assert 04 serial-contains '29 sys_kill calls=1'
 vgate_assert 04 serial-contains 'caps-user-stops-agent'
-vgate_assert 04 serial-absent '[EXC] parking:'
 
 # Boot 05: agent -> own agent child allowed (same-uid rule).
 vgate_file script-a5.txt <<'EOF'
@@ -170,4 +166,3 @@ vgate_assert 05 serial-exact 'top: kill pid=1' 1
 vgate_assert 05 serial-absent 'top: kill pid=1 err='
 vgate_assert 05 serial-contains 'tasks user-exec exited status=137'
 vgate_assert 05 serial-contains 'caps-agent-self-ok'
-vgate_assert 05 serial-absent '[EXC] parking:'

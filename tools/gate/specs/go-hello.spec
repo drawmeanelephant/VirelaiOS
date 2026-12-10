@@ -53,8 +53,6 @@ vgate_assert 01 serial-contains 'hello from virelai'
 vgate_assert 01 serial-contains 'heap: wrote 1048576 bytes'
 vgate_assert 01 serial-contains 'gc: cycle completed'
 vgate_assert 01 serial-contains 'virelai-go OK'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 
 vgate_run 02 -- --script '$RUN_DIR/script2.txt' --script-expect 'virelai-go big OK' --timeout 180
 
@@ -65,8 +63,6 @@ vgate_assert 02 serial-contains 'big: banner A B C E D'
 vgate_assert 02 serial-contains 'big: sum 335'
 vgate_assert 02 serial-contains 'virelai-go big OK'
 vgate_assert 02 serial-absent ': image too large'
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 serial-absent 'exited status=139'
 
 # Both refusals are asserted by their own message, and the run ends on the second one — so a
 # loader that silently accepted either fixture, or that stopped after the first refusal instead
@@ -80,7 +76,6 @@ vgate_assert 03 serial-absent 'TRUNC.ELF: image too large'
 vgate_assert 03 serial-absent 'exec: loaded XL.ELF'
 vgate_assert 03 serial-absent 'exec: loaded TRUNC.ELF'
 vgate_assert 03 serial-absent 'staging buffer'
-vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 python-archive tools/gate/spec-support/go-hello.pyar assert-03-python-01
 # `datapages=` is held to the writable segment's own headers on the host: at least the
 # file-backed pages (the streamed data) and never more than that plus the argv/envp run (two
@@ -93,8 +88,6 @@ vgate_assert 04 serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert 04 serial-contains 'exec: loaded GOREAD.ELF'
 vgate_assert 04 serial-contains 'goread: GOREAD OK'
 vgate_assert 04 serial-absent 'goread: FAIL'
-vgate_assert 04 serial-absent '[EXC] parking:'
-vgate_assert 04 serial-absent 'exited status=139'
 vgate_assert 04 python-archive tools/gate/spec-support/go-hello.pyar assert-04-python-01
 
 # The run is the assertion that the aperture story moved: before this card the same binary
@@ -112,8 +105,6 @@ vgate_assert 05 serial-contains 'gosyscall: GOSYSCALL OK'
 vgate_assert 05 serial-absent 'gosyscall: MISMATCH'
 vgate_assert 05 serial-absent 'gosyscall: FAIL'
 vgate_assert 05 serial-absent 'cannot allocate memory'
-vgate_assert 05 serial-absent '[EXC] parking:'
-vgate_assert 05 serial-absent 'exited status=139'
 vgate_assert 05 python-archive tools/gate/spec-support/go-hello.pyar assert-05-python-01
 
 # the guest builds, with its own toolchain
@@ -156,7 +147,6 @@ vgate_run 06 -- --script '$RUN_DIR/script6.txt' --script2 '$RUN_DIR/script7.txt'
 vgate_assert 06 serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert 06 serial-contains 'exec: loaded GOCMDCOMPILE.ELF'
 vgate_assert 06 serial-contains 'procs GOCMDCOMPILE.ELF exited status=0'
-vgate_assert 06 serial-absent '[EXC] parking:'
 vgate_assert 06 serial-absent 'cannot allocate memory'
 vgate_assert 06 serial-absent 'panic:'
 vgate_assert 06 python-archive tools/gate/spec-support/go-hello.pyar assert-06-python-01
@@ -165,7 +155,6 @@ vgate_run 07 -- --script '$RUN_DIR/script9.txt' --script2 '$RUN_DIR/script10.txt
 
 vgate_assert 07 serial-contains 'exec: loaded GOCMDLINK.ELF'
 vgate_assert 07 serial-contains 'procs GOCMDLINK.ELF exited status=0'
-vgate_assert 07 serial-absent '[EXC] parking:'
 vgate_assert 07 serial-absent 'cannot allocate memory'
 vgate_assert 07 serial-absent 'panic:'
 vgate_assert 07 python-archive tools/gate/spec-support/go-hello.pyar assert-07-python-01
@@ -178,8 +167,6 @@ vgate_assert 08 serial-contains 'GOOS=virelai GOARCH=arm64 gc runtime alive'
 vgate_assert 08 serial-contains 'heap: wrote 1048576 bytes'
 vgate_assert 08 serial-contains 'gc: cycle completed'
 vgate_assert 08 serial-contains 'virelai-go OK'
-vgate_assert 08 serial-absent '[EXC] parking:'
-vgate_assert 08 serial-absent 'exited status=139'
 vgate_assert 08 serial-absent 'cannot allocate memory'
 
 # the daily loop, one boot per step
@@ -204,7 +191,6 @@ vgate_run 09 -- --script '$RUN_DIR/script13.txt' --script-expect 'write: ok (per
 vgate_assert 09 serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert 09 serial-absent ': not persisted - '
 vgate_assert 09 serial-absent 'unterminated quote'
-vgate_assert 09 serial-absent '[EXC] parking:'
 vgate_assert 09 serial-absent 'build-go:'
 vgate_assert 09 serial-absent 'loop: host-built'
 vgate_assert 09 share-contains LOOP.GO 'func main()'
@@ -215,8 +201,6 @@ vgate_run 10 -- --script '$RUN_DIR/script14.txt' --script-expect 'procs LOOP.ELF
 vgate_assert 10 serial-contains 'exec: loaded LOOP.ELF'
 vgate_assert 10 serial-contains 'procs LOOP.ELF exited status=0'
 vgate_assert 10 serial-contains-file loop-marker.txt
-vgate_assert 10 serial-absent '[EXC] parking:'
-vgate_assert 10 serial-absent 'exited status=139'
 vgate_assert 10 serial-absent 'build-go:'
 vgate_assert 10 serial-absent 'loop: host-built'
 vgate_assert 10 python-archive tools/gate/spec-support/go-hello.pyar assert-10-python-01
@@ -247,8 +231,6 @@ vgate_assert 11 serial-contains 'loadbss: blob bytes 8388608 scratch bytes 41943
 vgate_assert 11 serial-contains 'loadbss: banner A B C E D'
 vgate_assert 11 serial-contains 'loadbss: scratch ends 1 2'
 vgate_assert 11 serial-contains 'virelai-go loadbss OK'
-vgate_assert 11 serial-absent '[EXC] parking:'
-vgate_assert 11 serial-absent 'exited status=139'
 
 # `datapages=` is the RESIDENT count at exec — the file-backed pages plus the argv run (two
 # pages bound), never the 40 MiB tail: that memory now exists only once the program touches it.
@@ -260,8 +242,6 @@ vgate_assert 12 serial-contains 'HUGEBSS.ELF: image maps too much memory (map bo
 vgate_assert 12 serial-absent 'exec: loaded HUGEBSS.ELF'
 vgate_assert 12 serial-absent 'staging buffer'
 vgate_assert 12 serial-absent 'HUGEBSS.ELF: image too large'
-vgate_assert 12 serial-absent '[EXC] parking:'
-vgate_assert 12 serial-absent 'exited status=139'
 vgate_assert 12 serial-contains 'allocator:  armed=1'
 vgate_assert 12 python-archive tools/gate/spec-support/go-hello.pyar assert-12-python-01
 
@@ -275,6 +255,4 @@ vgate_assert 13 serial-contains 'gobigread: readat deep+mid ok'
 vgate_assert 13 serial-contains 'gobigread: BIGREAD OK'
 vgate_assert 13 serial-absent 'gobigread: FAIL'
 vgate_assert 13 serial-absent 'bad address'
-vgate_assert 13 serial-absent '[EXC] parking:'
-vgate_assert 13 serial-absent 'exited status=139'
 vgate_assert 13 python-archive tools/gate/spec-support/go-hello.pyar assert-13-python-01

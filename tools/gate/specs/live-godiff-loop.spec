@@ -82,7 +82,6 @@ vgate_assert 01 serial-contains 'goedit: present'
 vgate_assert 01 serial-count 'gotabwm: hostint clip-in seq=' 18
 vgate_assert 01 serial-count 'goedit: paste n=' 18
 vgate_assert 01 serial-contains 'goedit: saved /host/GODIFF/diff.go'
-vgate_assert 01 serial-absent '[EXC] parking:'
 # The workspace file must be byte-identical to the canonical source — the proof every byte went
 # lane -> clipboard -> GOEDIT paste -> save.
 vgate_assert 01 python-archive tools/gate/spec-support/live-godiff-loop.pyar assert-01-python-01
@@ -102,7 +101,6 @@ vgate_run 02 -- \
 vgate_assert 02 serial-count 'gotabwm: hostint clip-in seq=' 13
 vgate_assert 02 serial-count 'goedit: paste n=' 13
 vgate_assert 02 serial-contains 'goedit: saved /host/GODIFF/main.go'
-vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 python-archive tools/gate/spec-support/live-godiff-loop.pyar assert-02-python-01
 
 # 03: GOEDIT authors diff_test.go minus the last test (5 chunks)
@@ -120,7 +118,6 @@ vgate_run 03 -- \
 vgate_assert 03 serial-count 'gotabwm: hostint clip-in seq=' 5
 vgate_assert 03 serial-count 'goedit: paste n=' 5
 vgate_assert 03 serial-contains 'goedit: saved /host/GODIFF/diff_test.go'
-vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 python-archive tools/gate/spec-support/live-godiff-loop.pyar assert-03-python-01
 
 # 04: in-guest add + commit (Change 1)
@@ -130,7 +127,6 @@ vgate_run 04 -- \
 
 vgate_assert 04 serial-contains 'flint: add files=3 new='
 vgate_assert 04 serial-contains 'flint: commit ok id='
-vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
 
 # 05: GOEDIT appends the test tail (the fixup edit, 6 chunks)
@@ -147,7 +143,6 @@ vgate_run 05 -- \
 
 vgate_assert 05 serial-count 'goedit: paste n=' 6
 vgate_assert 05 serial-contains 'goedit: saved /host/GODIFF/diff_test.go'
-vgate_assert 05 serial-absent '[EXC] parking:'
 vgate_assert 05 python-archive tools/gate/spec-support/live-godiff-loop.pyar assert-05-python-01
 
 # 06: GOBUILD.ELF builds the authored tree; the product diffs
@@ -159,8 +154,6 @@ vgate_run 06 -- \
 vgate_assert 06 serial-contains 'gobuild: build OK'
 vgate_assert 06 serial-contains 'godiff: files differ hunks=1'
 vgate_assert 06 serial-contains 'procs GODIFF.ELF exited status=1'
-vgate_assert 06 serial-absent '[EXC] parking:'
-vgate_assert 06 serial-absent 'exited status=139'
 vgate_assert 06 python-archive tools/gate/spec-support/live-godiff-loop.pyar assert-06-python-01
 
 # 07: in-guest add + commit (Change 2)
@@ -169,7 +162,6 @@ vgate_run 07 -- \
     --script-expect 'COMMIT2-DONE' --script-expect-tail 4 --timeout 180
 
 vgate_assert 07 serial-contains 'flint: commit ok id='
-vgate_assert 07 serial-absent '[EXC] parking:'
 
 # 08: push to flintd; host verifies the all-guest history
 # Earlier legs stay pure cv like every seat spec (the FUSE-session/exec-lookup race documented
@@ -183,7 +175,6 @@ vgate_run 08 -- \
 
 vgate_assert 08 serial-contains 'flint: push ok stream=main changes=2'
 vgate_assert 08 serial-contains 'flint: push up to date'
-vgate_assert 08 serial-absent '[EXC] parking:'
 vgate_assert 08 python-archive tools/gate/spec-support/live-godiff-loop.pyar assert-08-python-01
 
 # 09: `-i` viewer + 's' toggles side-by-side
@@ -206,7 +197,5 @@ vgate_assert 09 serial-contains 'godiff: key s'
 vgate_assert 09 serial-contains 'godiff: view side-by-side'
 vgate_assert 09 serial-contains 'godiff: repainted'
 vgate_assert 09 serial-absent 'godiff: error'
-vgate_assert 09 serial-absent '[EXC] parking:'
-vgate_assert 09 serial-absent 'exited status=139'
 # Side-by-side geometry invariant: on rows carrying both colors, every red pixel is strictly left of every green pixel; the unified view never produces a two-color row.
 vgate_assert 09 snapshot-archive 'screen-09-after' tools/gate/spec-support/live-godiff-loop.pyar assert-09-snapshot-01

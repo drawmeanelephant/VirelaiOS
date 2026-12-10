@@ -93,8 +93,6 @@ vgate_assert 01 serial-contains 'gotabwm: rfb drop peer'
 
 vgate_assert 01 output-contains 'NET-TCP-INTRUDER: sent a second SYN from port'
 vgate_assert 01 output-contains 'NET-TCP-INTRUDER: the guest ADMITTED (SYN-ACK)'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 vgate_assert 01 python-archive tools/gate/spec-support/live-rfb.pyar assert-01-python-01
 
 # 02: a viewer that asks for VNC password auth (never offered)
@@ -121,7 +119,6 @@ vgate_assert 02 serial-absent 'gotabwm: rfb pointer'
 vgate_assert 02 output-contains 'RFBPROBE: security type 2 refused: rfb: security type refused'
 vgate_assert 02 output-contains 'RFBPROBE: seat closed the connection after the refusal'
 vgate_assert 02 output-contains 'NET-TCP-STREAM: probe exited status=0'
-vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 python-archive tools/gate/spec-support/live-rfb.pyar assert-02-python-01
 
 # 03: an oversized message while the viewer holds a content press
@@ -145,7 +142,6 @@ vgate_assert 03 serial-contains 'gotabwm: rfb drop malformed'
 vgate_assert 03 serial-contains 'gotabwm: rfb release x=88 y=158'
 vgate_assert 03 output-contains 'RFBPROBE: sent SetEncodings count=65535 with a held press'
 vgate_assert 03 output-contains 'RFBPROBE: seat closed the connection after the oversized message'
-vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 python-archive tools/gate/spec-support/live-rfb.pyar assert-03-python-01
 
 # 04: a viewer wedged mid-message; the seat keeps presenting
@@ -169,7 +165,6 @@ vgate_assert 04 serial-contains 'gotabwm: rfb drop timeout'
 vgate_assert 04 serial-contains 'gotabwm: launcher dismiss'
 vgate_assert 04 output-contains 'RFBPROBE: stalled 7 bytes short of a FramebufferUpdateRequest'
 vgate_assert 04 output-contains 'RFBPROBE: seat closed the connection while stalled mid-message'
-vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 python-archive tools/gate/spec-support/live-rfb.pyar assert-04-python-01
 
 # 05: the viewer dies mid-drag and mid-update (RST)
@@ -195,7 +190,6 @@ vgate_assert 05 serial-absent 'gotabwm: rfb frame'
 vgate_assert 05 output-contains 'RFBPROBE: viewer dies mid-drag and mid-update (2048 of 3686400 raw bytes read)'
 vgate_assert 05 output-contains 'NET-TCP-STREAM: probe exited status=3'
 vgate_assert 05 output-contains 'NET-TCP-STREAM: the viewer died; sent RST'
-vgate_assert 05 serial-absent '[EXC] parking:'
 vgate_assert 05 python-archive tools/gate/spec-support/live-rfb.pyar assert-05-python-01
 
 # 06: the viewer dies with the launcher it summoned still open
@@ -220,7 +214,6 @@ vgate_assert 06 serial-contains 'gotabwm: rfb drop peer'
 vgate_assert 06 serial-absent 'gotabwm: rfb release x='
 vgate_assert 06 output-contains 'RFBPROBE: viewer dies mid-focus with the launcher open'
 vgate_assert 06 output-contains 'NET-TCP-STREAM: the viewer died; sent RST'
-vgate_assert 06 serial-absent '[EXC] parking:'
 vgate_assert 06 python-archive tools/gate/spec-support/live-rfb.pyar assert-06-python-01
 
 # 07: the VeNCrypt lane — type 19, 0.2, X509Plain over TLS 1.3
@@ -255,7 +248,6 @@ vgate_assert 07 output-contains 'RFBPROBE: Calc BtnIdle 16x16 pixels = #2d3748'
 vgate_assert 07 output-contains 'RFBPROBE: VeNCrypt auth + frame + input complete'
 vgate_assert 07 output-contains 'NET-TCP-STREAM: probe exited status=0'
 vgate_assert 07 output-contains 'NET-TCP-STREAM: the viewer closed; sent FIN'
-vgate_assert 07 serial-absent '[EXC] parking:'
 vgate_assert 07 python-archive tools/gate/spec-support/live-rfb.pyar assert-07-python-01
 
 # 08: a wrong X509Plain password is refused inside the channel
@@ -285,5 +277,4 @@ vgate_assert 08 serial-absent 'gotabwm: rfb frame'
 vgate_assert 08 output-contains 'RFBPROBE: X509Plain refused: rfb: X509Plain credential refused'
 vgate_assert 08 output-contains 'RFBPROBE: seat closed the connection after the credential refusal'
 vgate_assert 08 output-contains 'NET-TCP-STREAM: probe exited status=0'
-vgate_assert 08 serial-absent '[EXC] parking:'
 vgate_assert 08 python-archive tools/gate/spec-support/live-rfb.pyar assert-08-python-01

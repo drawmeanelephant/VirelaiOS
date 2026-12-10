@@ -53,6 +53,5 @@ vgate_assert 01 serial-contains '  14 sys_win_present calls=3'
 vgate_assert 01 serial-contains '  15 sys_win_close calls=0'
 vgate_assert 01 serial-contains 'dui move: moved=2 to 768,336'
 vgate_assert 01 serial-contains 'dui raise: raised=2'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 snapshot-archive 'gpu-screen-after' tools/gate/spec-support/live-win-move.pyar assert-01-snapshot-01
 vgate_assert 01 snapshot-archive 'gpu-screen-*' tools/gate/spec-support/live-win-move.pyar assert-01-snapshot-02

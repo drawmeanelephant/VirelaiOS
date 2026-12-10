@@ -103,8 +103,6 @@ vgate_assert 01 share-equals notes.txt hello
 vgate_assert 01 serial-absent 'note: state stale'
 vgate_assert 01 serial-absent 'gotabwm: state drop'
 vgate_assert 01 serial-absent 'note: save error'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 
 vgate_assert 01 python-archive tools/gate/spec-support/go-note.pyar assert-01-python-01
 
@@ -154,8 +152,6 @@ vgate_assert 02 serial-absent 'note: load miss /host/HANDOFF.TXT'
 vgate_assert 02 serial-absent 'note: load error'
 vgate_assert 02 serial-absent 'note: state stale'
 vgate_assert 02 serial-absent 'note: save error'
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 serial-absent 'exited status=139'
 
 vgate_assert 02 python-archive tools/gate/spec-support/go-note.pyar assert-02-python-01
 
@@ -188,7 +184,5 @@ vgate_assert 03 serial-contains 'note: exiting 0'
 vgate_assert 03 serial-contains 'rx-go-note-pointer-done'
 vgate_assert 03 serial-absent 'note: saved ok'
 vgate_assert 03 serial-absent 'note: save error'
-vgate_assert 03 serial-absent '[EXC] parking:'
-vgate_assert 03 serial-absent 'exited status=139'
 
 vgate_assert 03 python-archive tools/gate/spec-support/go-note.pyar assert-03-python-01

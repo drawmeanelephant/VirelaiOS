@@ -118,8 +118,6 @@ vgate_assert 01 serial-absent 'gotabwm: panes bad'
 vgate_assert 01 serial-absent 'gotabwm: session bad'
 vgate_assert 01 serial-absent 'gotabwm: snapshot bad'
 vgate_assert 01 serial-absent 'gotabwm: snapshot missing'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 # the persisted truth on the share
 vgate_assert 01 python-archive tools/gate/spec-support/go-wm-journey.pyar assert-01-python-01
 
@@ -231,8 +229,6 @@ vgate_assert 02 serial-absent 'gotabwm: panes bad'
 vgate_assert 02 serial-absent 'gotabwm: session bad'
 vgate_assert 02 serial-absent 'gotabwm: snapshot bad'
 vgate_assert 02 serial-absent 'gotabwm: snapshot missing'
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 serial-absent 'exited status=139'
 vgate_assert 02 python-archive tools/gate/spec-support/go-wm-journey.pyar assert-02-python-01
 # the persisted truth, by bytes: the bundle IS the pre-kill state
 # Restored SESSION.TABS/SESSION.PANES must equal the captured bundle except the .tabs seq field
@@ -314,8 +310,6 @@ vgate_assert 03 serial-contains 'godemo: table activate r=2 c=1'
 # focused window read as a malformed file.
 vgate_assert 03 serial-absent 'goa11y: query '
 vgate_assert 03 serial-absent 'goa11y: bad outline win='
-vgate_assert 03 serial-absent '[EXC] parking:'
-vgate_assert 03 serial-absent 'exited status=139'
 
 # the audit: every focus step is a named node, in key order
 # Focus chain order is control tree -> File/Edit/View menus -> table rows/cells; samples must
@@ -384,8 +378,6 @@ vgate_assert 04 serial-contains 'gotabwm: space new name=4'
 vgate_assert 04 serial-contains 'gotabwm: space switch 3->4'
 vgate_assert 04 serial-contains 'gotabwm: notice spaces: limit 4'
 vgate_assert 04 serial-contains 'gotabwm: refusal dedupe spaces: limit 4'
-vgate_assert 04 serial-absent '[EXC] parking:'
-vgate_assert 04 serial-absent 'exited status=139'
 vgate_assert 04 python-archive tools/gate/spec-support/go-wm-journey.pyar assert-04-python-01
 
 vgate_file script-05.txt <<'EOF'
@@ -445,6 +437,4 @@ vgate_assert 05 serial-contains 'gotabwm: space switch 1->2'
 vgate_assert 05 serial-contains ' to=1'
 vgate_assert 05 serial-contains 'gotabwm: space switch 2->1'
 vgate_assert 05 serial-contains 'rx-gotabwm-m216d-ok'
-vgate_assert 05 serial-absent '[EXC] parking:'
-vgate_assert 05 serial-absent 'exited status=139'
 vgate_assert 05 python-archive tools/gate/spec-support/go-wm-journey.pyar assert-05-python-01

@@ -49,7 +49,6 @@ vgate_assert 01 serial-contains 'note: exiting 0'
 vgate_assert 01 serial-contains 'dui: windows=4 focused='
 vgate_assert 01 serial-absent 'dui: windows=5'
 vgate_assert 01 serial-absent ' user rect='
-vgate_assert 01 serial-absent '[EXC] parking:'
 
 # The new close seam, against the id THIS boot's app reported: the WM decision
 # (closed=1) has to name the same window the app opened, and a literal id would

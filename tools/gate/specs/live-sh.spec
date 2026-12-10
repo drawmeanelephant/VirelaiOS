@@ -38,7 +38,6 @@ vgate_assert 01 serial-contains 'usage: printf FORMAT [ARGS...]'
 vgate_assert 01 serial-contains 'subset: one pipe per line'
 vgate_assert 01 serial-contains "unknown command 'nosuchverb'"
 vgate_assert 01 serial-absent '\[EXC\]'
-vgate_assert 01 serial-absent '[EXC] parking:'
 # The editor paints the fresh prompt only after RunLine returns; output must never appear inline
 # behind the next prompt.
 vgate_assert 01 python-archive tools/gate/spec-support/live-sh.pyar assert-01-python-01
@@ -55,4 +54,3 @@ vgate_assert 02 serial-contains 'gosh: prompt'
 vgate_assert 02 serial-contains 'status43: alive'
 vgate_assert 02 serial-count 'status43: alive' 1
 vgate_assert 02 serial-absent '\[EXC\]'
-vgate_assert 02 serial-absent '[EXC] parking:'

@@ -135,8 +135,6 @@ vgate_assert 01 python-archive tools/gate/spec-support/go-sh.pyar assert-01-pyth
 vgate_assert 01 serial-contains 'gosh: close'
 vgate_assert 01 serial-contains 'gosh OK'
 vgate_assert 01 serial-contains 'rx-gosh-ok'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 
 vgate_assert 01 serial-contains 'gosh: line cat <<HDOC > /host/GOSHHDOC.TXT'
 vgate_assert 01 share-equals GOSHHDOC.TXT $'expanded hello-vars\nliteral $GREET\n'
@@ -169,8 +167,6 @@ vgate_assert 02 serial-contains 'goedit: present'
 vgate_assert 02 serial-contains 'dui close: closed=2'
 vgate_assert 02 serial-contains 'rx-gosh-open-file-ok'
 vgate_assert 02 serial-absent 'gosh: open refused'
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 serial-absent 'exited status=139'
 
 vgate_run 03 -- \
     --screen '$RUN_DIR/screen-open-https' \
@@ -186,8 +182,6 @@ vgate_assert 03 serial-contains 'web: ready'
 vgate_assert 03 serial-contains 'dui close: closed=2'
 vgate_assert 03 serial-contains 'rx-gosh-open-https-ok'
 vgate_assert 03 serial-absent 'gosh: open refused'
-vgate_assert 03 serial-absent '[EXC] parking:'
-vgate_assert 03 serial-absent 'exited status=139'
 
 # A type with no handler is a named refusal, and must not spawn an app.
 vgate_run 04 -- \
@@ -201,8 +195,6 @@ vgate_assert 04 serial-contains 'gosh: open refused target=SAVE.ZIP reason=no ha
 vgate_assert 04 serial-contains 'gosh: open: SAVE.ZIP: no handler for archive'
 vgate_assert 04 serial-contains 'rx-gosh-open-unknown-ok'
 vgate_assert 04 serial-absent 'gosh: open launched'
-vgate_assert 04 serial-absent '[EXC] parking:'
-vgate_assert 04 serial-absent 'exited status=139'
 
 # --- a heredoc with no body is a named refusal ---
 # The kernel monitor itself collects `<<` bodies (kernel/src/shell.zig), so an unterminated case
@@ -231,8 +223,6 @@ vgate_run 06 -- \
 
 vgate_assert 06 serial-contains 'gosh: heredoc: unterminated <DONE>'
 vgate_assert 06 serial-contains 'rx-gosh-heredoc-unterm-ok'
-vgate_assert 06 serial-absent '[EXC] parking:'
-vgate_assert 06 serial-absent 'exited status=139'
 
 # --- date under a SECOND zone ---
 # Run 01 pinned the UTC default; this boot stores `timezone=UTC+05:30` through the kernel's own
@@ -266,8 +256,6 @@ vgate_run 05 -- \
 vgate_assert 05 serial-contains 'settings: timezone=UTC+05:30 (persisted)'
 vgate_assert 05 serial-contains 'gosh: line date > /host/GOSHDATE.TXT'
 vgate_assert 05 serial-contains 'rx-m83c-tz-ok'
-vgate_assert 05 serial-absent '[EXC] parking:'
-vgate_assert 05 serial-absent 'exited status=139'
 vgate_assert 05 python-archive tools/gate/spec-support/go-sh.pyar assert-05-python-01
 
 # --- date under a NAMED zone ---
@@ -299,8 +287,6 @@ vgate_run 07 -- \
 vgate_assert 07 serial-contains 'settings: timezone=Europe/Berlin (persisted)'
 vgate_assert 07 serial-contains 'gosh: line date > /host/GOSHDATE.TXT'
 vgate_assert 07 serial-contains 'rx-m178c-tz-ok'
-vgate_assert 07 serial-absent '[EXC] parking:'
-vgate_assert 07 serial-absent 'exited status=139'
 vgate_assert 07 python-archive tools/gate/spec-support/go-sh.pyar assert-07-python-01
 
 # --- the cwd round-trips the appver-1 envelope ---
@@ -358,8 +344,6 @@ vgate_assert 08 python-archive tools/gate/spec-support/go-sh.pyar assert-08-pyth
 vgate_assert 08 serial-absent 'gosh: state stale'
 vgate_assert 08 serial-absent 'gosh: state refused'
 vgate_assert 08 serial-absent 'gotabwm: state drop'
-vgate_assert 08 serial-absent '[EXC] parking:'
-vgate_assert 08 serial-absent 'exited status=139'
 
 # --- the shell set rides the session share ---
 # SKIP_BUILD=1 reuses the.build/go products the ensure pass below just verified; NO_GOTABWM=1
@@ -393,5 +377,3 @@ vgate_assert 09 serial-contains 'rx-shell-set-ok'
 vgate_assert 09 serial-absent ': not found on the host share'
 
 vgate_assert 09 python-archive tools/gate/spec-support/go-sh.pyar assert-09-python-01
-vgate_assert 09 serial-absent '[EXC] parking:'
-vgate_assert 09 serial-absent 'exited status=139'

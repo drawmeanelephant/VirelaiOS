@@ -33,6 +33,5 @@ vgate_assert 01 serial-contains 'seed=0xf0f12345678 ok'
 vgate_assert 01 serial-contains 'fuzz: done'
 vgate_assert 01 serial-contains 'live-fuzz-held'
 vgate_assert 01 serial-absent 'fuzz: VIOLATION'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 serial-absent 'fuzz: bad seed'
 vgate_assert 01 python-archive tools/gate/spec-support/live-fuzz.pyar assert-01-python-01

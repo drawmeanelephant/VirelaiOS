@@ -66,7 +66,6 @@ vgate_assert A serial-contains 'note: resize relayout'
 vgate_assert A serial-contains 'tabwm: tab-switch'
 vgate_assert A serial-contains 'rx-m42-ok'
 vgate_assert A serial-absent '\[EXC\]'
-vgate_assert A serial-absent '[EXC] parking:'
 vgate_assert A python-archive tools/gate/spec-support/live-tabwm-fullscreen.pyar assert-A-python-01
 
 # God-menu types "64-bit" (APPS.TXT display name) and launches GOCALC.ELF.
@@ -84,4 +83,3 @@ vgate_assert B serial-contains 'gocalc: present'
 vgate_assert B serial-contains 'tabwm: tab-switch'
 vgate_assert B serial-contains 'rx-m42-b'
 vgate_assert B serial-absent '\[EXC\]'
-vgate_assert B serial-absent '[EXC] parking:'

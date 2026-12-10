@@ -58,7 +58,6 @@ vgate_assert 01 serial-contains 'ssh: exit-status=0'
 vgate_assert 01 serial-contains 'ssh: eof'
 vgate_assert 01 serial-contains 'ssh: bye rc=0'
 vgate_assert 01 serial-contains 'ssh-endpoint-done'
-vgate_assert 01 serial-absent '[EXC] parking:'
 # Never-logged: the client seed is read through sys_secret_get and never
 # reaches the serial transcript or the runner's stdout.
 vgate_assert 01 serial-absent '4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb'

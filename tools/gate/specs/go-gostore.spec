@@ -249,7 +249,6 @@ vgate_assert 01 serial-contains 'gostore: install mascot qoi 64x64'
 vgate_assert 01 serial-contains 'virelai-go OK'
 vgate_assert 01 serial-absent 'store: refuse'
 vgate_assert 01 serial-absent 'sig_invalid'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-01
 
 vgate_assert 01 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
@@ -284,7 +283,6 @@ vgate_assert 02 serial-contains 'gostore: update rc=0'
 vgate_assert 02 serial-contains 'virelai-go V2'
 vgate_assert 02 serial-absent 'store: refuse'
 vgate_assert 02 serial-absent 'sig_invalid'
-vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 python-archive tools/gate/spec-support/go-gostore.pyar assert-02-python-01
 
 vgate_assert 02 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
@@ -315,7 +313,6 @@ vgate_assert 03 serial-contains 'gostore: rollback rc=0'
 vgate_assert 03 serial-contains 'virelai-go OK'
 vgate_assert 03 serial-absent 'virelai-go V2'
 vgate_assert 03 serial-absent 'store: refuse'
-vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 python-archive tools/gate/spec-support/go-gostore.pyar assert-03-python-01
 
 vgate_assert 03 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
@@ -345,7 +342,6 @@ vgate_assert 04 serial-contains 'gostore: pause prev'
 vgate_assert 04 serial-contains 'kill: GOSTORE.ELF armed'
 vgate_assert 04 serial-contains 'exited status=137'
 vgate_assert 04 serial-absent 'store: update ok'
-vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 python-archive tools/gate/spec-support/go-gostore.pyar assert-04-python-01
 
 vgate_assert 04 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
@@ -375,7 +371,6 @@ vgate_assert 05 serial-contains 'virelai-go OK'
 vgate_assert 05 serial-absent 'store: refuse'
 vgate_assert 05 serial-absent 'store: refuse prev_missing'
 vgate_assert 05 serial-absent 'store: refuse prev_mismatch'
-vgate_assert 05 serial-absent '[EXC] parking:'
 vgate_assert 05 python-archive tools/gate/spec-support/go-gostore.pyar assert-05-python-01
 
 vgate_assert 05 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
@@ -402,7 +397,6 @@ vgate_assert 06 serial-contains 'store: refuse elf_mismatch GOHELLO.ELF'
 vgate_assert 06 serial-contains 'gostore: refuse elf_mismatch GOHELLO.ELF'
 vgate_assert 06 serial-contains 'gostore: update rc=1'
 vgate_assert 06 serial-absent 'store: update ok'
-vgate_assert 06 serial-absent '[EXC] parking:'
 vgate_assert 06 python-archive tools/gate/spec-support/go-gostore.pyar assert-06-python-01
 
 vgate_assert 06 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
@@ -427,7 +421,6 @@ vgate_assert 07 serial-contains 'gostore: stream rel catalog-invalid release_mis
 vgate_assert 07 serial-contains 'gostore: detail rel open'
 vgate_assert 07 serial-absent 'gostore: stream rel release'
 vgate_assert 07 serial-absent 'store: install ok'
-vgate_assert 07 serial-absent '[EXC] parking:'
 
 vgate_assert 07 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
 
@@ -453,7 +446,6 @@ vgate_assert 08 serial-count 'flint: refuse key_revoked' 1
 vgate_assert 08 serial-count 'store: refuse sync_failed' 2
 vgate_assert 08 serial-count 'gostore: install rc=1' 2
 vgate_assert 08 serial-absent 'store: install ok'
-vgate_assert 08 serial-absent '[EXC] parking:'
 
 vgate_assert 08 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
 
@@ -478,7 +470,6 @@ vgate_assert 09 serial-contains 'store: refuse prev_mismatch GOHELLO.ELF'
 vgate_assert 09 serial-contains 'gostore: refuse prev_mismatch GOHELLO.ELF'
 vgate_assert 09 serial-contains 'gostore: rollback rc=1'
 vgate_assert 09 serial-absent 'store: rollback ok'
-vgate_assert 09 serial-absent '[EXC] parking:'
 
 vgate_assert 09 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
 
@@ -503,7 +494,6 @@ vgate_assert 10 serial-contains 'gostore: update rc=1'
 vgate_assert 10 serial-contains 'gostore: rollback rc=1'
 vgate_assert 10 serial-absent 'store: update ok'
 vgate_assert 10 serial-absent 'store: rollback ok'
-vgate_assert 10 serial-absent '[EXC] parking:'
 
 vgate_assert 10 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
 
@@ -528,7 +518,6 @@ vgate_assert 11 serial-contains 'gostore: leg publish'
 vgate_assert 11 serial-contains 'store: remove ok GOHELLO.ELF'
 vgate_assert 11 serial-contains 'gostore: remove rc=0'
 vgate_assert 11 serial-absent 'store: refuse'
-vgate_assert 11 serial-absent '[EXC] parking:'
 vgate_assert 11 python-archive tools/gate/spec-support/go-gostore.pyar assert-11-python-01
 
 vgate_assert 11 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
@@ -562,7 +551,6 @@ vgate_assert 12 serial-contains 'store: pin ok GOHELLO.ELF head='
 vgate_assert 12 serial-contains 'gostore: pin rc=0'
 vgate_assert 12 serial-contains 'virelai-go OK'
 vgate_assert 12 serial-absent 'store: refuse'
-vgate_assert 12 serial-absent '[EXC] parking:'
 vgate_assert 12 python-archive tools/gate/spec-support/go-gostore.pyar assert-12-python-01
 
 vgate_assert 12 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
@@ -592,7 +580,6 @@ vgate_assert 13 serial-contains 'store: install ok BOUNCE.ELF'
 vgate_assert 13 serial-contains 'store: install ok NEEDY.ELF'
 vgate_assert 13 serial-contains 'gostore: install rc=0'
 vgate_assert 13 serial-contains 'virelai-go DP'
-vgate_assert 13 serial-absent '[EXC] parking:'
 vgate_assert 13 python-archive tools/gate/spec-support/go-gostore.pyar assert-13-python-01
 
 vgate_assert 13 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
@@ -620,5 +607,4 @@ vgate_assert 14 serial-contains 'store: refuse dep_missing NOSUCHAPP'
 vgate_assert 14 serial-contains 'gostore: refuse dep_missing NOSUCHAPP'
 vgate_assert 14 serial-contains 'gostore: install rc=1'
 vgate_assert 14 serial-absent 'store: install ok ORPHAN'
-vgate_assert 14 serial-absent '[EXC] parking:'
 vgate_assert 14 python-archive tools/gate/spec-support/go-gostore.pyar assert-14-python-01

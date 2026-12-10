@@ -29,6 +29,5 @@ vgate_run A -- \
 vgate_assert A serial-contains "wnd: god-menu open"
 vgate_assert A serial-contains "wnd: god-menu exec verb=gocalc"
 vgate_assert A serial-contains "wnd: god-menu close"
-vgate_assert A serial-absent "[EXC] parking:"
 
 vgate_assert A python-archive tools/gate/spec-support/live-godmenu-summon.pyar assert-A-python-01

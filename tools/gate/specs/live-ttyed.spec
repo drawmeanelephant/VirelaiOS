@@ -26,4 +26,3 @@ vgate_assert 01 serial-contains 'ttyed: line hello'
 vgate_assert 01 serial-count 'ttyed: line hello' 2
 vgate_assert 01 serial-contains 'ttyed: line zxy!'
 vgate_assert 01 serial-absent '\[EXC\]'
-vgate_assert 01 serial-absent '[EXC] parking:'

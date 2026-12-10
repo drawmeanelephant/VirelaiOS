@@ -60,7 +60,6 @@ vgate_assert save serial-contains 'goedit OK'
 # The kernel DIALOG counters moved (script3's `wm` counter line prints
 # ` dialog=` among the WM counters - NOT `wm: dialog=`).
 vgate_assert save serial-contains ' dialog='
-vgate_assert save serial-absent '[EXC] parking:'
 vgate_assert save python-archive tools/gate/spec-support/live-tabwm-unsaved.pyar assert-save-python-01
 
 # --- boot B: the DISCARD path ---
@@ -85,4 +84,3 @@ vgate_assert discard serial-contains 'dui: windows=4'
 vgate_assert discard serial-absent 'tabwm: unsaved-save'
 vgate_assert discard serial-absent 'goedit: saved '
 vgate_assert discard serial-absent 'goedit: win_unsaved'
-vgate_assert discard serial-absent '[EXC] parking:'

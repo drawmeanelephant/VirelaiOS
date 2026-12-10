@@ -20,6 +20,5 @@ vgate_assert 01 serial-contains 'dui: cycle focused=0'
 vgate_assert 01 serial-contains 'dui: cycle focused=2'
 vgate_assert 01 serial-contains 'winloop: present ok'
 vgate_assert 01 serial-contains 'hig-serial-ok'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 snapshot-archive 'snap-*.raw' tools/gate/spec-support/live-win-hig.pyar assert-01-snapshot-01
 

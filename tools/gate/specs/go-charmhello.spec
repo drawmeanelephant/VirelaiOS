@@ -64,8 +64,6 @@ vgate_assert 01 serial-contains 'dui[4]: user user rect='
 vgate_assert 01 serial-contains 'charmhello: close'
 vgate_assert 01 serial-contains 'charmhello OK'
 vgate_assert 01 serial-absent 'SESSION.TXT.FRAMES'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 
 vgate_assert 01 snapshot-archive 'charmhello-screen-after' tools/gate/spec-support/go-charmhello.pyar assert-01-snapshot-01
 
@@ -104,8 +102,6 @@ vgate_assert 02 serial-contains 'pulse: key 2'
 vgate_assert 02 serial-contains 'pulse: repainted'
 vgate_assert 02 serial-contains 'pulse: close'
 vgate_assert 02 serial-contains 'pulse OK'
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 serial-absent 'exited status=139'
 
 # Waiting on `pulse: repainted` would race the 1 Hz timer, which emits the same marker on every
 # tick.

@@ -40,7 +40,6 @@ vgate_assert 01 serial-contains 'PWD=/'
 vgate_assert 01 serial-contains 'TOOLS-END'
 vgate_assert 01 serial-absent 'CASE-X'
 vgate_assert 01 serial-absent '\[EXC\]'
-vgate_assert 01 serial-absent '[EXC] parking:'
 
 # Never expect an echoed needle: substring matching sees the typed echo and tears down early.
 # gosh `sleep` cannot substitute (100 ticks/s vs the 1 Hz kernel timer), so HELLO.ELF's banner
@@ -67,4 +66,3 @@ vgate_assert 02 serial-contains 'elf: hello from HELLO.ELF'
 vgate_assert 02 serial-count 'tool: done status=1' 8
 vgate_assert 02 serial-absent 'tool: done status=0'
 vgate_assert 02 share-equals PIPED.TXT $'PIPE-OK\nPIPE-OK\nPIPE-OK\nPIPE-OK\nPIPE-OK\nPIPE-OK\nPIPE-OK\nPIPE-OK\n'
-vgate_assert 02 serial-absent '[EXC] parking:'

@@ -44,7 +44,6 @@ vgate_assert 01 serial-contains 'flint: add files=1 new=2 modified=0 deleted=0 u
 vgate_assert 01 serial-contains 'flint: commit ok id='
 vgate_assert 01 serial-contains ' ops=2 parent=none'
 vgate_assert 01 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
-vgate_assert 01 serial-absent '[EXC] parking:'
 
 # ---- 02: review staged set with status+diff, land the edit commit --------
 vgate_run 02 -- \
@@ -60,7 +59,6 @@ vgate_assert 02 serial-contains 'flint: diff modify prog.go loop.Answer'
 vgate_assert 02 serial-contains 'flint: diff add prog.go loop.Sub'
 vgate_assert 02 serial-contains 'flint: commit ok id='
 vgate_assert 02 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
-vgate_assert 02 serial-absent '[EXC] parking:'
 
 # ---- 03: push creates the remote stream, bare push binds REMOTE.json -----
 vgate_run 03 -- \
@@ -76,5 +74,4 @@ vgate_assert 03 serial-contains 'flint: push ok stream=main changes=2'
 vgate_assert 03 serial-contains 'flint: push up to date'
 vgate_assert 03 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
 vgate_assert 03 serial-absent 'abababababababababababababababababababababababababababababababab'
-vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 python-archive tools/gate/spec-support/live-flint-loop.pyar assert-03-python-01

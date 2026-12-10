@@ -34,5 +34,4 @@ vgate_run 01 -- --script '$RUN_DIR/script1.txt' --script-after 'tasks user-el0 e
 vgate_assert 01 serial-exact 'VirelaiOS kernel has seized control.' 1
 vgate_assert 01 serial-exact 'rx-long-lived-phase1' 1
 vgate_assert 01 serial-exact 'rx-long-lived-ok' 1
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 python-archive tools/gate/spec-support/live-long-lived.pyar assert-01-python-01

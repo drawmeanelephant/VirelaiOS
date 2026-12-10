@@ -45,4 +45,3 @@ vgate_assert 01 serial-contains 'gosh: line exec WNDSTUB.BIN'
 # (one registered marker total -- the kernel-spawned run only).
 vgate_assert 01 serial-contains 'wndstub: register refused'
 vgate_assert 01 serial-count 'wndstub: registered' 1
-vgate_assert 01 serial-absent '[EXC] parking:'

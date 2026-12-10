@@ -57,7 +57,6 @@ vgate_client 01 -- --addr '127.0.0.1:24792' --after 'svfixture: ready mode=never
 vgate_assert 01 serial-contains 'svfixture: complete'
 vgate_assert 01 serial-contains 'svfixture: fifth receipt saved'
 vgate_assert 01 serial-absent 'svfixture: FAIL'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 serial-absent 'fatal error:'
 vgate_assert 01 share-equals CRASH/SVFIXCH.TXT final-receipt.expected
 vgate_assert 01 share-equals CRASH/SVFIXNV.TXT never-receipt.expected
@@ -90,7 +89,6 @@ vgate_assert toggle serial-contains 'init: stop name=probe reason=config'
 vgate_assert toggle serial-contains 'init: next boot name=boot'
 vgate_assert toggle serial-contains 'init: reload refuse invalid-json'
 vgate_assert toggle serial-contains 'goset: services refuse invalid-json'
-vgate_assert toggle serial-absent '[EXC] parking:'
 vgate_assert toggle serial-absent 'fatal error:'
 vgate_assert toggle python-archive tools/gate/spec-support/live-supervise.pyar assert-toggle-python-01
 vgate_assert toggle python-archive tools/gate/spec-support/live-supervise.pyar assert-toggle-python-02
@@ -107,7 +105,6 @@ vgate_assert persisted serial-absent 'svc: start name=boot '
 vgate_assert persisted serial-absent 'svc: start name=probe '
 vgate_assert persisted serial-absent 'initpre: ready'
 vgate_assert persisted serial-absent 'initdep: ready'
-vgate_assert persisted serial-absent '[EXC] parking:'
 vgate_assert persisted python-archive tools/gate/spec-support/live-supervise.pyar assert-persisted-python-01
 
 # The SVFIXMEM/SVFIXCPU workloads never parse the retired limit argv contract.

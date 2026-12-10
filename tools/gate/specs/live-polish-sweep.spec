@@ -187,8 +187,6 @@ vgate_assert s1 serial-contains 'goterm: done status=0'
 
 vgate_assert s1 serial-count 'dui close: closed=' 11
 vgate_assert s1 serial-absent 'no such user window'
-vgate_assert s1 serial-absent '[EXC] parking:'
-vgate_assert s1 serial-absent 'exited status=139'
 vgate_assert s1 serial-absent 'gocalc: declare refused'
 vgate_assert s1 client-contains 's1-sweep-done'
 vgate_assert s1 python-archive tools/gate/spec-support/live-polish-sweep.pyar assert-s1-python-01
@@ -275,8 +273,6 @@ vgate_assert s2 serial-contains 'goinfer: view open id='
 
 vgate_assert s2 serial-count 'dui close: closed=' 10
 vgate_assert s2 serial-absent 'no such user window'
-vgate_assert s2 serial-absent '[EXC] parking:'
-vgate_assert s2 serial-absent 'exited status=139'
 vgate_assert s2 client-contains 's2-sweep-done'
 vgate_assert s2 python-archive tools/gate/spec-support/live-polish-sweep.pyar assert-s2-python-01
 
@@ -372,8 +368,6 @@ vgate_assert s3 serial-contains 'goemoji: filter q=fire'
 
 vgate_assert s3 serial-count 'dui close: closed=' 11
 vgate_assert s3 serial-absent 'no such user window'
-vgate_assert s3 serial-absent '[EXC] parking:'
-vgate_assert s3 serial-absent 'exited status=139'
 vgate_assert s3 client-contains 's3-sweep-done'
 vgate_assert s3 python-archive tools/gate/spec-support/live-polish-sweep.pyar assert-s3-python-01
 
@@ -428,7 +422,5 @@ vgate_assert s4 serial-contains 'procs TABWM.BIN exited status='
 
 vgate_assert s4 serial-count 'dui close: closed=' 3
 vgate_assert s4 serial-absent 'no such user window'
-vgate_assert s4 serial-absent '[EXC] parking:'
-vgate_assert s4 serial-absent 'exited status=139'
 vgate_assert s4 client-contains 's4-sweep-done'
 vgate_assert s4 python-archive tools/gate/spec-support/live-polish-sweep.pyar assert-s4-python-01
