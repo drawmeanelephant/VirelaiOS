@@ -97,7 +97,7 @@ assert "%016x" % fnv == m.group(1), \
 print("PAINT1.PNG: %d bytes, %dx%d type %d, Sub rows, pixel sum == QOI save %s"
       % (len(png), pw, ph, ptype, m.group(1)))
 # end assert-01-python-01
-# unit setup-02 lines=169
+# unit setup-02 lines=147
 import hashlib, json, os, shutil, socket, subprocess, sys, time
 
 run = os.environ["RUN_DIR"]
@@ -165,15 +165,13 @@ gp_stream_rec = {"id": gp_sid, "name": "gopaint", "head": gp_change["id"],
                  "created": gp_change["ts"], "forked_from": None}
 
 # flintd on this gate's own lane (4859) — the go-gostore sibling pattern.
-sys.path.insert(0, os.path.join(os.getcwd(), "tools", "lib"))
-import oracle
-flint_server = oracle.resolve_or_exit("flint-server")
+sys.path.insert(0, "tools/gate")
+import flintdlaunch
+flint_server, flintd = flintdlaunch.resolve_server()
 flintd_rev = flint_server.revision
-flintd = os.path.join(str(flint_server.root), "zig-out", "bin", "flintd")
 
 AUTH_KEY_HEX = "ab" * 32
-auth_key_file = os.path.join(run, "flint-auth.key")
-open(auth_key_file, "w", encoding="utf-8").write(AUTH_KEY_HEX + "\n")
+auth_key_file = flintdlaunch.write_auth_key(run, AUTH_KEY_HEX)
 
 flintd_store = os.path.join(run, "flintd-store")
 os.makedirs(os.path.join(flintd_store, "streams"), exist_ok=True)
@@ -181,29 +179,9 @@ with open(os.path.join(flintd_store, "streams", gp_sid + ".jsonl"), "w") as f:
     f.write(gp_line + "\n")
 with open(os.path.join(flintd_store, "streams", gp_sid + ".json"), "w") as f:
     f.write(json.dumps(gp_stream_rec, separators=(",", ":")) + "\n")
-subprocess.run([sys.executable,
-                os.path.join("tools", "lib", "port_guard.py"),
-                "4859"],
-               check=True)
-time.sleep(0.2)
-flintd_log = open(os.path.join(run, "flintd.log"), "wb")
-flintd_proc = subprocess.Popen(
-    [flintd, "serve", "--store=" + flintd_store,
-     "--listen=127.0.0.1:4859", "--auth-key=" + auth_key_file],
-    stdout=flintd_log, stderr=subprocess.STDOUT, start_new_session=True)
-flintd_up = False
-for _ in range(100):
-    try:
-        s = socket.create_connection(("127.0.0.1", 4859), 0.2)
-        s.close()
-        flintd_up = True
-        break
-    except OSError:
-        if flintd_proc.poll() is not None:
-            break
-        time.sleep(0.1)
-if not flintd_up:
-    sys.exit("flintd did not come up on 127.0.0.1:4859 (see flintd.log)")
+flintd_proc, flintd_log = flintdlaunch.launch(
+    flintd, flintd_store, 4859, os.path.join(run, "flintd.log"),
+    auth_key_file=auth_key_file)
 print("flintd: serving %s on 127.0.0.1:4859 pid=%d rev=%s"
       % (flintd_store, flintd_proc.pid, flintd_rev))
 

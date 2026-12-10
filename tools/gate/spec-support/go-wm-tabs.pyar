@@ -51,7 +51,7 @@ if os.path.exists(stale):
     os.remove(stale)
     print("cleared stale SESSION.TABS")
 # end setup-02
-# unit setup-04 lines=20
+# unit setup-04 lines=19
 import os, shutil, sys
 rd = os.environ["RUN_DIR"]
 share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
@@ -60,11 +60,10 @@ if not os.path.exists(src):
     sys.exit("GOFILES.ELF missing (expected " + src + ") - build it first: "
              "bash tools/go/build-files.sh")
 shutil.copy(src, os.path.join(share, "GOFILES.ELF"))
-# M79e (#1708): the nav fixture. GOFILES takes its start path from argv, so
-# run 08 starts it at /host/NAV, and NAV holds EXACTLY ONE entry which is a
-# directory. That makes the first Return deterministic: entry 0 is SUBDIR, so
-# the app descends to /host/NAV/SUBDIR without the gate having to know how the
-# share sorts. Two declared paths, which is the minimum a back-step needs.
+# M79e (#1708) nav fixture: GOFILES start path comes from argv, so run 08 starts
+# /host/NAV, which holds EXACTLY ONE entry, a directory. First Return is thus
+# deterministic: entry 0 SUBDIR descends to /host/NAV/SUBDIR without depending on
+# share sort. Two declared paths are the minimum back-step needs.
 nav = os.path.join(share, "NAV")
 sub = os.path.join(nav, "SUBDIR")
 os.makedirs(sub, exist_ok=True)
@@ -109,17 +108,15 @@ with open(os.path.join(share, "FORM.HTML"), "w") as f:
 print("staged WEB.ELF (%d bytes) + FORM.HTML" %
       os.path.getsize(os.path.join(share, "WEB.ELF")))
 # end setup-07
-# unit setup-08 lines=16
+# unit setup-08 lines=14
 import os
 rd = os.environ["RUN_DIR"]
 share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-# M125g (#2592): the acceptance session's fixtures. EDIT/M125G.TXT is the
-# editor's open target; PROFILE.SH is the shell startup contract GOTERM
-# sources at every boot — `cd /M125G` + an env var + a proof line give the
-# terminal real cwd/env/scrollback state without spending an input phase
-# (the legs need the two scripted input slots elsewhere). The lines are
-# silent (no `goterm: line` markers — nobody typed them) and the other
-# GOTERM boot in this spec (run 03) asserts nothing they could trip.
+# M125g (#2592) acceptance fixtures: EDIT/M125G.TXT is editor target; PROFILE.SH
+# is GOTERM startup contract sourced every boot — `cd /M125G` + env var + proof
+# line supply cwd/env/scrollback without spending an input phase (legs need both
+# scripted input slots elsewhere). Lines are silent (no `goterm: line` markers —
+# nobody typed them); run 03's other GOTERM boot asserts nothing they could trip.
 os.makedirs(os.path.join(share, "M125G"), exist_ok=True)
 with open(os.path.join(share, "PROFILE.SH"), "w") as f:
     f.write("cd /M125G\nset M125G_X=alive-7\necho M125G-PROOF\n")
@@ -127,7 +124,7 @@ with open(os.path.join(share, "EDIT", "M125G.TXT"), "wb") as f:
     f.write(b"m125g-session\n")
 print("staged PROFILE.SH + EDIT/M125G.TXT (run 18/19 session fixtures)")
 # end setup-08
-# unit setup-09 lines=46
+# unit setup-09 lines=45
 import os, shutil, sys
 rd = os.environ["RUN_DIR"]
 share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
@@ -145,12 +142,11 @@ qoi = os.path.join("tests", "fixtures", "qoi", "viewer_160x120.qoi")
 if not os.path.exists(qoi):
     sys.exit("QOI fixture missing (expected " + qoi + ")")
 shutil.copy(qoi, os.path.join(share, "PAINT.QOI"))
-# AUDIT.PDF: a minimal valid 3-page document (one filled rect per page) —
-# the audit only needs GOREADER to load it and count the pages. MediaBox
-# edges must be multiples of 0.75 pt (fixed-point x1e6, dim*4e6 mod 3e6
-# must be 0 — UnsupportedPageGeometry, observed live on 200x280/200x300)
-# and the stream op is `re f` — `re S` trips UnsupportedStroke (also
-# observed live on run 28).
+# AUDIT.PDF: minimal valid 3-page document (one filled rect/page); audit only
+# needs GOREADER load+page count. MediaBox edges must be multiples of 0.75 pt
+# (fixed-point x1e6, dim*4e6 mod 3e6 == 0 — UnsupportedPageGeometry observed live
+# on 200x280/200x300); stream op `re f` — `re S` trips UnsupportedStroke (observed
+# live run 28).
 objs = ["<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R 5 0 R 7 0 R] /Count 3 >>"]
 for i in range(3):
@@ -401,14 +397,13 @@ if os.path.exists(stale):
     os.remove(stale)
     print("cleared SESSION.TABS for run 04")
 # end assert-03-python-03
-# unit assert-04-python-01 lines=24
+# unit assert-04-python-01 lines=23
 import os, sys
-# The frozen bit must actually be ON DISK: this is the half of the card that
-# was missing (the codec knew 0x02; GOTABWM dropped it on encode AND decode).
-# M79g (#1718): the closes persist now, so what is on disk when the boot ends
-# is the ONE tab the choreography left, and it is the frozen one — the chord
-# is anchored on the client pin-stay does not pin (see the run's header).
-# Offsets match tabsv2.go: header 6, title 32 -> flags at 6+32=38, bin at 51.
+# Frozen bit must be ON DISK — the missing half: codec knew 0x02 but GOTABWM
+# dropped it on encode AND decode. M79g (#1718): closes persist, so disk at boot
+# end has the ONE tab choreography left, the frozen one; chord anchors client
+# pin-stay-does-not-pin (run header). Offsets match tabsv2.go: header 6, title
+# 32 -> flags 38, bin 51.
 p = os.path.join(os.environ["VG_SHARE"], "SESSION.TABS")
 try:
     b = open(p, "rb").read()
@@ -445,7 +440,7 @@ if rx <= surf:
     sys.exit("rx marker precedes the surface paint (surf@%d rx@%d)" % (surf, rx))
 print("start-surface@%d, capture marker@%d (%d lines later)" % (surf, rx, rx - surf))
 # end assert-05-python-01
-# unit assert-05-snapshot-01 lines=84
+# unit assert-05-snapshot-01 lines=78
 import sys
 from collections import Counter
 path = sys.argv[1]
@@ -487,20 +482,16 @@ for y in range(int(420 * scale), int(520 * scale)):
 dmodal, _ = desk.most_common(1)[0]
 if not near(dmodal, bg):
     sys.exit("desktop modal %r is not Bg %r" % (dmodal, bg))
-# The 2px accent rule on the panel's left edge is the seat's identity mark and
-# the pixel anchor that proves this is seat chrome, not a hosted app window.
+# 2px accent rule on panel left edge is seat identity and pixel anchor proving
+# seat chrome, not hosted app window. Test BLUE DOMINANCE, not token match:
+# capture shift is large on saturated blue (measured 2026-09-21 Accent 0x3b82f6
+# (59,130,246) -> (78,128,238) at rule centre, +19 red, because 2px rule at
+# scale 2 lands fractional and blends). Nothing else here is blue-dominant:
+# Bg/Surface dark grey, text near-white.
 #
-# It is tested by BLUE DOMINANCE, not a token match: the capture's shift is
-# large on saturated blue (measured 2026-09-21: Accent 0x3b82f6 = (59,130,246)
-# reads back as (78,128,238) at the rule's centre — +19 red — because a 2px
-# rule at scale 2 lands on fractional pixels and blends with its neighbours).
-# Nothing else on this frame is blue-dominant: Bg and Surface are dark grey
-# and the text is near-white.
-#
-# M104e (#2272): the sample column moved one pixel right. The plate now
-# carries the §2.2 1px Border stroke on its silhouette, so the outermost
-# column is the border and the accent rule is column x0+1 — the same rule,
-# one column in, through the shared rounded plate.
+# M104e (#2272): sample column moved one px right. Plate carries §2.2 1px Border
+# stroke on silhouette, so outermost column is border and accent is x0+1 — same
+# rule one column in through shared rounded plate.
 n = 0
 for y in range(int((y0 + 2) * scale), int((y0 + ph - 2) * scale)):
     r, g, b = px(int((x0 + 1) * scale), y)
@@ -509,11 +500,9 @@ for y in range(int((y0 + 2) * scale), int((y0 + ph - 2) * scale)):
 if n == 0:
     sys.exit("no accent rule on the start surface's left edge")
 
-# M104e (#2272): the panel is a §2.5 floating plate — it casts the shared
-# drop shadow onto the uniform Bg desktop, and its §2.2 radius cuts the
-# corners. The shadow band below the silhouette (dy=4, blur 16) darkens
-# Bg by ~25% on every channel; the corner pixel sits outside the
-# silhouette, so it cannot read Surface.
+# M104e (#2272): §2.5 floating plate casts shared drop shadow on uniform Bg and
+# §2.2 radius cuts corners. Shadow band below silhouette (dy=4, blur 16) darkens
+# Bg ~25% per channel; corner pixel lies outside silhouette, so cannot read Surface.
 band = Counter()
 for y in range(int((y0 + ph + 6) * scale), int((y0 + ph + 18) * scale)):
     for x in range(int((x0 + 40) * scale), int((x0 + pw - 40) * scale)):
@@ -852,7 +841,7 @@ if any(row[8] != "none" for row in parsed):
     sys.exit("restore dump must be unsplit")
 print("LAYOUT.txt restore n=2 live ids=%s bins=%s in the recorded order" % (ids, bins))
 # end assert-10-python-03
-# unit assert-10-snapshot-01 lines=79
+# unit assert-10-snapshot-01 lines=78
 import sys
 
 W, H = 1280, 720
@@ -898,11 +887,10 @@ assert px(1, 11) == BTN_IDLE, \
 assert px(0, 11) == BG and px(640, 11) == BG, \
     "the 1px trough between cells is not Bg: %r %r" % (px(0, 11), px(640, 11))
 
-# Every cell carries the close glyph in its close zone — Muted ink on the
-# cell face (Danger only while the pointer hovers the zone, and no pointer
-# ran in this boot). Cell 0's bitmap 'x' lands at 626..633 x 7..14; the
-# PUA glyph lands in the same zone on a fonted seat, so the probe counts
-# non-face pixels, not a bitmap mask.
+# Every cell carries close glyph in close zone — Muted ink on cell face (Danger
+# only while hovering; no pointer ran). Cell 0 bitmap 'x' lands 626..633 x 7..14;
+# PUA glyph lands same zone on fonted seat, so probe counts non-face pixels, not
+# bitmap mask.
 def glyph_strokes(x0, y0, face):
     n = 0
     for y in range(y0, y0 + 8):
@@ -1294,7 +1282,7 @@ if len(hidden) != 1 or len(shown) != 1:
     sys.exit("post-pick dui tab rows: %s" % rows)
 print("post-pick dui: 1 parked tab hidden, 1 shown")
 # end assert-25-python-02
-# unit assert-25-snapshot-01 lines=52
+# unit assert-25-snapshot-01 lines=51
 import sys
 path = sys.argv[1]
 d = open(path, "rb").read()
@@ -1325,11 +1313,10 @@ if sum(1 for p in r1 if blue(px(*p))) < 150:
              sum(1 for p in r1 if blue(px(*p))))
 if sum(1 for p in r1 if max(px(*p)) < 0x60) < 2:
     sys.exit("live pill shows no name glyph")
-# Dormant pills "2" [1240,1256) and "3" [1260,1276): recessed plates over
-# the Selection cell. The capture path crushes the dark channels (Bg
-# 0x182026 reads ~(8,9,37) — measured on this run's evidence file), so the
-# plate is asserted as a dark non-cell family and the name's muted-ink
-# glyph strokes prove a pill — not a bare gap — sits there.
+# Dormant pills "2" [1240,1256), "3" [1260,1276): recessed plates over Selection
+# cell. Capture crushes dark channels (Bg 0x182026 ~(8,9,37), measured on this
+# evidence file), so assert plate as dark non-cell family; muted-ink glyph strokes
+# prove a pill, not bare gap.
 def darkish(rgb):
     return rgb[2] < 80 and rgb[0] < 40 and rgb[1] < 45
 def muted_ink(rgb):

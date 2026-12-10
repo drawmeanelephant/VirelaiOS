@@ -1,5 +1,5 @@
 # vgate-python-archive v1
-# unit setup-01 lines=227
+# unit setup-01 lines=210
 import hashlib, hmac, os, shutil, struct, subprocess, socket, sys, time
 
 run = os.environ["RUN_DIR"]
@@ -193,36 +193,19 @@ feed_proc = subprocess.Popen(
     stdout=feed_log, stderr=subprocess.STDOUT, start_new_session=True)
 
 # 8. Host flintd on an empty store + the host client for verify --all.
-sys.path.insert(0, os.path.join(os.getcwd(), "tools", "lib"))
-import oracle
-flint_server = oracle.resolve_or_exit("flint-server")
-flintd = os.path.join(str(flint_server.root), "zig-out", "bin", "flintd")
-flint_client = oracle.resolve_or_exit("flint-client")
-flint_host = os.path.join(str(flint_client.root), "zig-out", "bin", "flint")
+sys.path.insert(0, "tools/gate")
+import flintdlaunch
+flint_server, flintd = flintdlaunch.resolve_server()
+flint_client, flint_host = flintdlaunch.resolve_client()
 open(os.path.join(run, "flint-client-path.txt"), "w").write(flint_host + "\n")
 flintd_store = os.path.join(run, "loopd-store")
 subprocess.check_call([flintd, "init", "--store=" + flintd_store])
-auth_key_file = os.path.join(run, "flint-auth.key")
-open(auth_key_file, "w").write(AUTH_KEY_HEX + "\n")
-subprocess.run([sys.executable,
-                os.path.join("tools", "lib", "port_guard.py"),
-                "4752"],
-               check=True)
-time.sleep(0.2)
-flintd_log = open(os.path.join(run, "flintd.log"), "wb")
-flintd_proc = subprocess.Popen(
-    [flintd, "serve", "--store=" + flintd_store,
-     "--listen=127.0.0.1:4752", "--auth-key=" + auth_key_file],
-    stdout=flintd_log, stderr=subprocess.STDOUT, start_new_session=True)
-for _ in range(100):
-    try:
-        s = socket.create_connection(("127.0.0.1", 4752), 0.2)
-        s.close()
-        break
-    except OSError:
-        if flintd_proc.poll() is not None:
-            sys.exit("flintd did not come up on 127.0.0.1:4752")
-        time.sleep(0.1)
+auth_key_file = flintdlaunch.write_auth_key(run, AUTH_KEY_HEX)
+flintd_proc, flintd_log = flintdlaunch.launch(
+    flintd, flintd_store, 4752, os.path.join(run, "flintd.log"),
+    auth_key_file=auth_key_file,
+    up_error="flintd did not come up on 127.0.0.1:4752",
+    exit_on_death=True, require_up=False)
 
 n_chunks = sum(len(v) for v in feeds.values())
 print("godiff-loop staged: %d chunks across %d authoring runs, feeder "

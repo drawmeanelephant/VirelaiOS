@@ -257,7 +257,7 @@ if want not in ser:
              % (want, m.group(0) if m else "absent"))
 print("apps decode receipt matches the share manifest: %d rows" % len(rows))
 # end assert-04-python-01
-# unit assert-04-python-02 lines=110
+# unit assert-04-python-02 lines=105
 import os, re, sys
 
 ser = open(os.environ["VG_SER"], errors="replace").read()
@@ -268,10 +268,9 @@ def at(sub, start=0):
         sys.exit("missing %r (after %d)" % (sub, start))
     return i
 
-# The chain, each link found AFTER the previous one. The string phase
-# fires on NOTE's tab close (the 16-tick hostTicks choreography that
-# empties the strip); stage1 prints before NOTE even declares and present
-# lands on the first composite tick, so the close — 16 ticks after that
+# Chain links are found AFTER the previous. String phase fires on NOTE tab close
+# (16-tick hostTicks choreography emptying strip); stage1 prints before NOTE even
+# declares and present lands on first composite tick, so close — 16 ticks after
 # declare — is strictly after both.
 i_seat = at("dogfood: seat")
 i_stage = at("m73z-stage1", i_seat)
@@ -297,18 +296,16 @@ m = re.search(r"tty: paste (\d+) bytes", ser)
 n = int(m.group(1))
 if n <= 256:
     sys.exit("paste must exceed the old 256 B queue (got %d)" % n)
-# Row 2 (echo + box-drawing + wide rune + p-run) contributes 12 rune
-# bytes: an ASCII-only copy of the five rows tops out near 265, so a
-# floor of 270 pins that the rune bytes travelled. The serial console
-# cannot PRINT wide glyphs (observed serial-04: zero box runes in the
-# entire log), so the pixel proof of the glyphs is (e)'s snapshot.
+# Row 2 (echo + box-drawing + wide rune + p-run) contributes 12 rune bytes:
+# ASCII-only copy of five rows tops near 265, so floor 270 pins rune-byte travel.
+# Serial console cannot PRINT wide glyphs (observed serial-04 zero box runes in
+# whole log), so glyph pixel proof is (e)'s snapshot.
 if n < 270 + 12:
     sys.exit("paste lost the rune bytes (got %d, want >= 282 incl the 12 B wrap)" % n)
-# M154a (#2926): the wrapped paste is ONE pending edit until the chord's
-# return — exactly one `goterm: line` between the paste and its done, and
-# every staged row rides inside it (the row-2 marker prints without its
-# wide glyphs — serial limitation — so the row proof anchors on the ASCII
-# rows and the byte count above).
+# M154a (#2926): wrapped paste is ONE pending edit until chord return — exactly
+# one `goterm: line` between paste and done, with every staged row inside. Row-2
+# marker prints without wide glyphs (serial limitation), so row proof anchors
+# ASCII rows and byte count above.
 i_line = at("goterm: line ", i_paste)
 i_done = at("goterm: done status=0", i_line)
 n_lines = ser.count("goterm: line ", i_paste, i_done)
@@ -336,15 +333,13 @@ i_lower = at("dui lower: lowered=", i_tty)
 if mtty.group(1) != "0" or mtty.group(2) != "0":
     sys.exit("drop counters must read 0/0 (got %r)" % mtty.group(0))
 
-# (d): size relation — baseline = the LAST `charmhello: size` before
-# the `r` resize (tabapp.Init's declare is synchronous with the
-# seat's host-view — NOTE's `host view` prints before its `open`, r7
-# serial — so the startup marker reads the content-viewport 1280x670 grid as
-# 80x40 through M73l's class-A clamp cols=clamp(w/8,8,80); a queued
-# duplicate of the same grid may follow), post = the M73j-pinned grid
-# of the self-resized 512x384 rect (64x23), and i_repaint-after-i_rsize
-# is the repaint that pairs with it (size and repaint print back-to-back
-# after the app's one-tick Sleep).
+# (d) size relation: baseline = LAST `charmhello: size` before `r` resize.
+# tabapp.Init declare is synchronous with seat host-view — NOTE `host view` prints
+# before `open` (r7 serial) — so startup marker reads content-viewport 1280x670
+# as 80x40 through M73l class-A clamp cols=clamp(w/8,8,80) (queued duplicate grid
+# may follow). post = M73j grid of self-resized 512x384 rect (64x23);
+# i_repaint-after-i_rsize is its paired repaint (size+repaint print back-to-back
+# after app one-tick Sleep).
 sizes = [(m.start(), int(m.group(1)), int(m.group(2)))
          for m in re.finditer(r"charmhello: size (\d+)x(\d+)", ser)]
 before = [s for s in sizes if s[0] < i_rsize]
@@ -769,7 +764,7 @@ if got != b"seeded77":
 print("save-as verified on the share: %s == seeded77 (%d bytes)"
       % (new[0], len(got)))
 # end assert-08-python-01
-# unit assert-08-python-02 lines=52
+# unit assert-08-python-02 lines=50
 import os, sys
 ser = open(os.environ["VG_SER"], errors="replace").read()
 def at(sub, start=0):
@@ -783,14 +778,12 @@ i_gf = at("gofiles: ready", i_clip)
 i_ge = at("goedit: read /host/FLOW/SEL.TXT n=17", i_gf)
 i_present = at("goedit: present", i_ge)
 i_split = at("gotabwm: split v", i_present)
-# App-vs-seat serial positions are NOT contract-pinned: each side drains
-# its own queue on its own M, so whichever is faster wins the byte race
-# (the M121e rule -- "the seat's mirror is processed after delivery";
-# on a loaded host `drag arm` was observed ahead of `saved`). What IS
-# pinned: goedit's chord answers queue in batch order (selpub -> paste ->
-# saved), the seat's `sel pub` RPC cannot predate the batch that sent it,
-# and the pointer script is phase-armed on `split v` so every drag/rail
-# marker follows it in the seat's own stream order.
+# App-vs-seat serial positions are NOT contract-pinned: each side drains its own
+# queue on its own M, fastest wins byte race (M121e: seat mirror processed after
+# delivery; loaded host observed `drag arm` before `saved`). Pinned: goedit chord
+# answers queue in batch order (selpub -> paste -> saved); seat `sel pub` RPC
+# cannot predate sending batch; pointer script phase-arms on `split v`, so every
+# drag/rail marker follows it in seat stream order.
 i_selpub = at("goedit: selpub n=17", i_present)
 i_paste = at("goedit: paste n=8", i_selpub)
 i_save = at("goedit: saved /host/FLOW/", i_paste)
@@ -853,7 +846,7 @@ open(os.path.join(share, "SESSION.TABS"), "wb").write(b"\x02\x00\x00\x00\x00\x00
 print("between-run cleanup: empty SESSION.TABS for boot 09 "
       "(restored-empty: no starter, strip starts at 0)")
 # end assert-08-python-03
-# unit assert-09-python-02 lines=43
+# unit assert-09-python-02 lines=41
 import os, sys
 ser = open(os.environ["VG_SER"], errors="replace").read()
 def at(sub, start=0):
@@ -867,15 +860,13 @@ i_edit = at("goedit: present", i_term)
 i_dirty = at("goedit: dirty", i_edit)
 i_hints = at("goedit: hints n=", i_dirty)
 i_hclose = at("goedit: hints close", i_hints)
-# The undo leg pins route AND effect, never their serial order: the kernel
-# delivers the ctrl-z KEY_DOWN straight to the focused app (goedit's own
-# binding reverts the ring) while the seat's `undo id=` names the route when
-# it drains its own event queue — under an input burst that is millions of
-# scheduler-runs after the app's answer (applyUndo's own contract; go-wm-hid
-# run 17 pins the same "not pinned" rule). What IS ordered: app-side the
-# revert follows the escape that closed hints (one input queue), and
-# seat-side the route precedes the move chord (one event queue). The route
-# therefore anchors on the batch's own fire point, not on an app marker.
+# Undo leg pins route AND effect, never serial order: kernel delivers ctrl-z
+# KEY_DOWN directly to focused app (goedit binding reverts ring), while seat
+# `undo id=` names route when draining its own queue — under input burst this is
+# millions of scheduler runs after app answer (applyUndo contract; go-wm-hid
+# run 17 same "not pinned" rule). Ordered facts: app revert follows hint-closing
+# escape (one input queue); seat route precedes move chord (one event queue).
+# Route anchors batch fire point, not app marker.
 i_undo = at("goedit: undo n=0", i_hclose)
 i_uroute = at("gotabwm: undo id=", i_edit)
 i_move = at("gotabwm: reorder ", i_uroute)
@@ -898,7 +889,7 @@ print("M121f journey chain OK: seat -> goterm -> goedit -> dirty -> "
       "(goset declare@%d, edit redeclare@%d)"
       % (i_undo, i_uroute, i_gset, i_edit2))
 # end assert-09-python-02
-# unit assert-09-python-03 lines=43
+# unit assert-09-python-03 lines=41
 import os, re, sys
 ser = open(os.environ["VG_SER"], errors="replace").read()
 lines = [(m.start(), m.group(1), (m.group(2) or "").strip())
@@ -919,12 +910,10 @@ def match(chain, seq, label):
                      % ((want_s, want_t), label, seq))
         i += 1
 
-# The pinned spine: boot seat -> TERM's declare -> Edit's declare ->
-# the close's term landing (Edit is the only close in the journey and
-# Term is the only other open tab when it fires). The reopen's Edit
-# badge, the palette's seat modal and GOSET's Settings badge are each
-# pinned only after the marker that causes them: an async declare's
-# badge can land before, during, or after the palette's drain.
+# Pinned spine: boot seat -> TERM declare -> Edit declare -> close's term landing
+# (Edit is journey's only close; Term the only other open tab). Reopen Edit badge,
+# palette seat modal, GOSET Settings badge are pinned only after causing marker:
+# async declare badge can land before/during/after palette drain.
 match([("seat", ""), ("term", "Term"), ("app", "Edit"),
        ("term", "Term")],
       lines, "journey")

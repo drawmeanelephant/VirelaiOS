@@ -1,5 +1,5 @@
 # vgate-python-archive v1
-# unit setup-01 lines=1643
+# unit setup-01 lines=1502
 import json, os, shutil, socket, subprocess, sys, time
 
 run = os.environ["RUN_DIR"]
@@ -208,12 +208,11 @@ open(os.path.join(run, "clean-share", "FLINTJ", "07.SH"), "w", encoding="utf-8")
 
 stage_merge_share(os.path.join(run, "conflict-share"), "08.SH", "09.SH", "10.SH", edit_x_conflict)
 
-# Runs 26-27 (M138c #2777): hist-share — blame, log --graph, and tags.
-# Same two-workspace fork+merge shape as clean-share: base on main, fork
-# feature, X:=10 on feature, Y:=20 on main, merge -> the DAG carries one
-# fork lane and one merge edge. Run 26 builds history and exercises the
-# new verbs; run 27 re-boots the SAME share so `tag -l` proves the tag
-# file survived (and blame/graph re-render over the persisted store).
+# Runs 26-27 (M138c #2777): hist-share blame/log --graph/tags. Same two-workspace
+# fork+merge shape as clean-share: base main, fork feature, X:=10 feature, Y:=20
+# main, merge -> one fork lane + one merge edge. Run 26 builds history/exercises
+# verbs; run 27 reboots SAME share so `tag -l` proves tag file persisted and
+# blame/graph re-render over persisted store.
 hist_share = os.path.join(run, "hist-share")
 for sub in ("SRCA", "SRCB", "FLINTJ"):
     os.makedirs(os.path.join(hist_share, sub), exist_ok=True)
@@ -263,11 +262,10 @@ open(os.path.join(run, "conflict-share", "FLINTJ", "10.SH"), "w", encoding="utf-
     "FLINT.ELF merge feature\n"
 )
 
-# Run 30 (M215a #3922): noblob-share — a stream whose history predates the
-# content lane. A Change JSON line is enough: checkout never verifies the
-# signature on the refusal path, so the seeded add Op needs only the shape
-# replay understands (kind/name/span/hash). streams/<id>.json{,l} is the
-# byte-portable contract the flintd seed uses above.
+# Run 30 (M215a #3922) noblob-share: stream history predates content lane. Change
+# JSON line suffices: checkout never verifies signature on refusal path, so seeded
+# add Op needs only replay shape (kind/name/span/hash). streams/<id>.json{,l} is
+# byte-portable contract flintd seed uses above.
 noblob = os.path.join(run, "noblob-share")
 for sub in ("FLINT", "FLINTJ"):
     os.makedirs(os.path.join(noblob, sub), exist_ok=True)
@@ -416,30 +414,24 @@ open(os.path.join(mixed_share, "FLINTJ", "35.SH"), "w", encoding="utf-8").write(
     "echo MIXED-CORRUPT-DONE\n"
 )
 
-# ---- M101a (#2313): host flintd for the hermetic --net sync runs ------------
-# flintd is not built in this repo: the resolver verifies the pinned sibling
-# checkout (FLINT_SERVER_DIR env override, then ../flint-server), exports that
-# commit into this run's isolated tree, zig-builds it there, seeds a store
-# with the pinned sig-vector stream, and serves it with --auth-key for runs 11-12.
-sys.path.insert(0, os.path.join(os.getcwd(), "tools", "lib"))
-import oracle
-flint_server = oracle.resolve_or_exit("flint-server")
+# ---- M101a (#2313): host flintd for hermetic --net sync ----------------------
+# flintd is external: resolver verifies pinned sibling checkout (FLINT_SERVER_DIR,
+# then ../flint-server), exports that commit to this run's isolated tree,
+# zig-builds there, seeds pinned sig-vector stream, serves --auth-key for runs 11-12.
+sys.path.insert(0, "tools/gate")
+import flintdlaunch
+oracle = flintdlaunch.oracle_module()
+flint_server, flintd, specrev = flintdlaunch.resolve_server_specrev("4")
 flint_server_dir = str(flint_server.root)
 flintd_rev = flint_server.revision
-specrev_path = os.path.join(flint_server_dir, "SPECREV")
-specrev = open(specrev_path, encoding="utf-8").read().strip()
-if specrev != "4":
-    sys.exit("flint-server SPECREV=%s, pinned oracle wants 4" % specrev)
-flintd = os.path.join(str(flint_server.root), "zig-out", "bin", "flintd")
 
-# Seed the served store with the pinned sync-seed stream (testdata/sync/
-# seed-stream.jsonl — one signed empty-ops Change on `main`). streams/<id>.json
-# + .jsonl are the byte-portable contract, so a store written here loads in
-# flintd and in FLINT.ELF identically. The seed stays under the ~1.4 KiB wire
-# cliff observed in the go-flint run-11 capture: the runner's TCP relay
-# re-delivers retransmitted guest segments to flintd without dedup AND drops
-# inbound data past the first ~1460-byte segment, so a >MTU `read` response
-# starves the guest of its '\n' terminator (flint-server @ 3e18fc0 observed).
+# Seed served store with pinned sync-seed stream (testdata/sync/seed-stream.jsonl:
+# one signed empty-ops Change on `main`). streams/<id>.json/.jsonl are byte-portable,
+# loading identically in flintd and FLINT.ELF. Seed stays under the ~1.4 KiB wire
+# cliff observed in go-flint run-11: runner TCP relay re-delivers retransmitted
+# guest segments to flintd without dedup AND drops inbound data after the first
+# ~1460-byte segment, so >MTU `read` responses starve guest of its '\n' terminator
+# (flint-server @ 3e18fc0 observed).
 good_raw = open(os.path.join("user", "go", "flint", "testdata", "sync", "seed-stream.jsonl"), "rb").read()
 good_changes = [json.loads(l) for l in good_raw.decode("utf-8").splitlines() if l.strip()]
 stream_id = good_changes[-1]["stream"]
@@ -454,52 +446,27 @@ rec = {
 with open(os.path.join(flintd_store, "streams", stream_id + ".json"), "w") as f:
     f.write(json.dumps(rec, separators=(",", ":")) + "\n")
 
-# M101c (#2315): a second remote stream `rel`, headless — the release
-# stream's reserved slot. The producer run clones it (zero Changes, so the
-# keyring gate is never demanded), attaches a workspace, signs the release
-# commit, and pushes — flintd refuses a pushed stream whose NAME already
-# exists, which is why `rel` is seeded rather than pushed into existence.
+# M101c (#2315): second remote stream `rel`, headless — release reserved slot.
+# Producer clones it (zero Changes, keyring gate undemanded), attaches workspace,
+# signs release commit, pushes. flintd refuses pushed stream whose NAME exists,
+# so `rel` is seeded rather than pushed into existence.
 rel_stream_id = "0199de2d-dc00-7000-8000-00000000b010"
 
 # The shared --auth-key secret: 64 lowercase hex + newline, outside the store
 # and outside the share (the guest reads its copy from the slot-70 secret
 # lane, never from /host).
 AUTH_KEY_HEX = "ab" * 32
-auth_key_file = os.path.join(run, "flint-auth.key")
-open(auth_key_file, "w", encoding="utf-8").write(AUTH_KEY_HEX + "\n")
+auth_key_file = flintdlaunch.write_auth_key(run, AUTH_KEY_HEX)
 
-subprocess.run([sys.executable,
-                os.path.join("tools", "lib", "port_guard.py"),
-                "4749"],
-               check=True)
-time.sleep(0.2)
-flintd_log = open(os.path.join(run, "flintd.log"), "wb")
-flintd_proc = subprocess.Popen(
-    [flintd, "serve", "--store=" + flintd_store,
-     "--listen=127.0.0.1:4749", "--auth-key=" + auth_key_file],
-    stdout=flintd_log, stderr=subprocess.STDOUT, start_new_session=True,
-)
-flintd_up = False
-for _ in range(100):
-    try:
-        s = socket.create_connection(("127.0.0.1", 4749), 0.2)
-        s.close()
-        flintd_up = True
-        break
-    except OSError:
-        if flintd_proc.poll() is not None:
-            break
-        time.sleep(0.1)
-if not flintd_up:
-    sys.exit("flintd did not come up on 127.0.0.1:4749 (see flintd.log)")
+flintd_proc, flintd_log = flintdlaunch.launch(
+    flintd, flintd_store, 4749, os.path.join(run, "flintd.log"),
+    auth_key_file=auth_key_file)
 print("flintd: serving %s on 127.0.0.1:4749 pid=%d rev=%s spec_rev=%s" % (flintd_store, flintd_proc.pid, flintd_rev, specrev))
 
-# Run 32's compatibility peer is the real upstream server at the rev-3
-# introduction commit, not a patched rev-4 binary. It is built fresh in the
-# run directory from the same validated pinned-object exporter; this is a
-# history-only fixture, while 492ec039/SPECREV=4 above remains the adoption
-# oracle. No mutable git metadata, git-archive attributes, or tar state enter
-# that export.
+# Run 32 compatibility peer is real upstream server at rev-3 introduction commit,
+# not patched rev-4. Built fresh in run dir from same validated pinned-object
+# exporter; history-only fixture, while 492ec039/SPECREV=4 remains adoption oracle.
+# No mutable git metadata, git-archive attributes, or tar state enter export.
 PINNED_FLINT_SERVER_REV3 = "4ce827e969224f8f2265b0d3d72fd21efae3a402"
 rev3_root = os.path.join(run, "flint-server-r3")
 os.makedirs(rev3_root, exist_ok=True)
@@ -516,30 +483,9 @@ if not os.path.isfile(rev3_flintd):
     sys.exit("rev-3 flintd missing after zig build (expected " + rev3_flintd + ")")
 rev3_store = os.path.join(run, "flintd-r3-store")
 os.makedirs(os.path.join(rev3_store, "streams"), exist_ok=True)
-subprocess.run([sys.executable,
-                os.path.join("tools", "lib", "port_guard.py"),
-                "4753"],
-               check=True)
-time.sleep(0.2)
-rev3_log = open(os.path.join(run, "flintd-r3.log"), "wb")
-rev3_proc = subprocess.Popen(
-    [rev3_flintd, "serve", "--store=" + rev3_store,
-     "--listen=127.0.0.1:4753"],
-    stdout=rev3_log, stderr=subprocess.STDOUT, start_new_session=True,
-)
-rev3_up = False
-for _ in range(100):
-    try:
-        s3 = socket.create_connection(("127.0.0.1", 4753), 0.2)
-        s3.close()
-        rev3_up = True
-        break
-    except OSError:
-        if rev3_proc.poll() is not None:
-            break
-        time.sleep(0.1)
-if not rev3_up:
-    sys.exit("rev-3 flintd did not come up on 127.0.0.1:4753 (see flintd-r3.log)")
+rev3_proc, rev3_log = flintdlaunch.launch(
+    rev3_flintd, rev3_store, 4753, os.path.join(run, "flintd-r3.log"),
+    up_error="rev-3 flintd did not come up on 127.0.0.1:4753 (see flintd-r3.log)")
 print("flintd-r3: serving %s on 127.0.0.1:4753 pid=%d rev=%s spec_rev=%s" %
       (rev3_store, rev3_proc.pid, PINNED_FLINT_SERVER_REV3, rev3_specrev))
 
@@ -548,30 +494,9 @@ print("flintd-r3: serving %s on 127.0.0.1:4753 pid=%d rev=%s spec_rev=%s" %
 # a dedicated lane with an empty store rather than overloading that fixture.
 rev4_empty_store = os.path.join(run, "flintd-r4-empty-store")
 os.makedirs(os.path.join(rev4_empty_store, "streams"), exist_ok=True)
-subprocess.run([sys.executable,
-                os.path.join("tools", "lib", "port_guard.py"),
-                "4754"],
-               check=True)
-time.sleep(0.2)
-rev4_empty_log = open(os.path.join(run, "flintd-r4-empty.log"), "wb")
-rev4_empty_proc = subprocess.Popen(
-    [flintd, "serve", "--store=" + rev4_empty_store,
-     "--listen=127.0.0.1:4754"],
-    stdout=rev4_empty_log, stderr=subprocess.STDOUT, start_new_session=True,
-)
-rev4_empty_up = False
-for _ in range(100):
-    try:
-        s4 = socket.create_connection(("127.0.0.1", 4754), 0.2)
-        s4.close()
-        rev4_empty_up = True
-        break
-    except OSError:
-        if rev4_empty_proc.poll() is not None:
-            break
-        time.sleep(0.1)
-if not rev4_empty_up:
-    sys.exit("empty rev-4 flintd did not come up on 127.0.0.1:4754 (see flintd-r4-empty.log)")
+rev4_empty_proc, rev4_empty_log = flintdlaunch.launch(
+    flintd, rev4_empty_store, 4754, os.path.join(run, "flintd-r4-empty.log"),
+    up_error="empty rev-4 flintd did not come up on 127.0.0.1:4754 (see flintd-r4-empty.log)")
 print("flintd-r4-empty: serving %s on 127.0.0.1:4754 pid=%d spec_rev=%s" %
       (rev4_empty_store, rev4_empty_proc.pid, specrev))
 
@@ -579,30 +504,9 @@ print("flintd-r4-empty: serving %s on 127.0.0.1:4754 pid=%d spec_rev=%s" %
 # canonical `main` name without colliding with run 36's pinned push fixture.
 accept_upstream_store = os.path.join(run, "flintd-accept-store")
 os.makedirs(os.path.join(accept_upstream_store, "streams"), exist_ok=True)
-subprocess.run([sys.executable,
-                os.path.join("tools", "lib", "port_guard.py"),
-                "4755"],
-               check=True)
-time.sleep(0.2)
-accept_upstream_log = open(os.path.join(run, "flintd-accept.log"), "wb")
-accept_upstream_proc = subprocess.Popen(
-    [flintd, "serve", "--store=" + accept_upstream_store,
-     "--listen=127.0.0.1:4755"],
-    stdout=accept_upstream_log, stderr=subprocess.STDOUT, start_new_session=True,
-)
-accept_upstream_up = False
-for _ in range(100):
-    try:
-        s5 = socket.create_connection(("127.0.0.1", 4755), 0.2)
-        s5.close()
-        accept_upstream_up = True
-        break
-    except OSError:
-        if accept_upstream_proc.poll() is not None:
-            break
-        time.sleep(0.1)
-if not accept_upstream_up:
-    sys.exit("acceptance rev-4 flintd did not come up on 127.0.0.1:4755 (see flintd-accept.log)")
+accept_upstream_proc, accept_upstream_log = flintdlaunch.launch(
+    flintd, accept_upstream_store, 4755, os.path.join(run, "flintd-accept.log"),
+    up_error="acceptance rev-4 flintd did not come up on 127.0.0.1:4755 (see flintd-accept.log)")
 print("flintd-accept: serving %s on 127.0.0.1:4755 pid=%d spec_rev=%s" %
       (accept_upstream_store, accept_upstream_proc.pid, specrev))
 
@@ -628,11 +532,10 @@ stage_sync_share(
     "FLINT.ELF ls-remote 10.0.0.2:4749\n"
     "FLINT.ELF clone 10.0.0.2:4749 main\n",
 )
-# M101b (#2314): the publisher keyring at /host/FLINT/TRUSTED.TXT pins the
-# seed stream's author key, so clone/pull/verify --remote trust the seeded
-# stream. badauth-share carries none on purpose: auth_failed refuses at
-# hello before the keyring is ever read (and its FLINT/ dir must stay
-# absent for the run-13 no-writes assert).
+# M101b (#2314): /host/FLINT/TRUSTED.TXT pins seed stream author key, so
+# clone/pull/verify --remote trust it. badauth-share intentionally carries none:
+# auth_failed refuses at hello before keyring read; FLINT/ must stay absent for
+# run-13 no-writes assert.
 os.makedirs(os.path.join(run, "sync-share", "FLINT"), exist_ok=True)
 open(os.path.join(run, "sync-share", "FLINT", "TRUSTED.TXT"), "w", encoding="utf-8").write(
     "#v1\nkey=" + good_changes[-1]["author"] + " name=sync-seed\n"
@@ -674,12 +577,10 @@ open(os.path.join(specrev_src, "calc.go"), "w", encoding="utf-8").write(
     "}\n"
 )
 
-# ---- M101c (#2315): the release stream + install shares -------------------
-# The producer half (run 14) signs release.go in-guest and pushes it; the
-# hook only renders the release.go text — the real sha256(GOHELLO.ELF) and
-# the schema-v2 row a publisher would ship — so the signed Change's
-# new_hash covers exactly what the consumer re-parses off the untrusted
-# drop.
+# ---- M101c (#2315): release stream + install shares ---------------------------
+# Producer run 14 signs release.go in-guest and pushes it. Hook only renders
+# release.go text — real sha256(GOHELLO.ELF) and schema-v2 row a publisher ships —
+# so signed Change new_hash covers exactly what consumer re-parses off untrusted drop.
 store_elf = os.path.join(".build", "go", "STORE.ELF")
 if not os.path.isfile(store_elf):
     sys.exit("STORE.ELF missing (expected " + store_elf + ") - build it first: "
@@ -693,12 +594,10 @@ import hashlib
 elf_bytes = open(gohello, "rb").read()
 elf_sha = hashlib.sha256(elf_bytes).hexdigest()
 
-# M110d (#2406): the third-party fixture app. Built per run with the
-# same fork toolchain path as the other guests so the signed release
-# manifest's sha256 always matches the delivered ELF — a frozen fixture
-# would go stale the way the release fixture does (the guest build is
-# not bit-reproducible). GO_BUILD_NAME pins the gate-canonical output
-# name; the program is a runtime-only println app like tools/go/hello.go.
+# M110d (#2406): third-party fixture app built per run with the same fork toolchain
+# path as other guests, so signed release sha256 matches delivered ELF; frozen
+# fixture would stale because guest builds are not bit-reproducible. GO_BUILD_NAME
+# pins gate-canonical output; program is runtime-only println like tools/go/hello.go.
 subprocess.check_call(
     ["bash", "tools/go/build-go.sh",
      "tools/gate/fixtures/third-party-app/acmeapp.go"],
@@ -708,30 +607,25 @@ if not os.path.isfile(acme_elf):
     sys.exit("ACMEAPP.ELF missing after build-go.sh (expected " + acme_elf + ")")
 acme_bytes = open(acme_elf, "rb").read()
 
-# The signed release Change is minted by store's env-gated generator
-# test (user/go/store/fixture_gen_test.go): it parses the release
-# manifest with the real parser, replicates FLINT's canonical bytes, and
-# signs with the pinned test seed — same author the consumer keyring
-# trusts. Regenerated per run so the fixture always matches the CURRENT
-# GOHELLO.ELF (the guest build is not bit-reproducible across
-# toolchains/paths). The in-guest producer leg was cut: under load the
-# file-channel/exec reclamation race ate init/add/commit execs whole
-# (observed `gosh: FLINT.ELF: not found` across several runs), and the
-# producer machinery is upstream's card anyway (flint-client#49). The
-# fixture's signature still goes through the full M101b verify path —
-# the consumer's evidence is unchanged.
-# M110b (#2404): the v1/v2 manifests carry ADR 0055's optional signed
-# catalog consts — summary + description + category — so `store ls`/`info`
-# render them out of the signed atoms. A second publisher (rel2) and a
-# bare four-const legacy stream join the catalog below.
+# Signed release Change minted by store's env-gated generator test
+# (user/go/store/fixture_gen_test.go): real manifest parser, FLINT canonical
+# bytes, pinned test seed (same author consumer keyring trusts). Regenerated per
+# run because current GOHELLO.ELF is not bit-reproducible across toolchains/paths.
+# In-guest producer leg cut: under load the file-channel/exec reclamation race ate
+# init/add/commit execs whole (observed `gosh: FLINT.ELF: not found`, several
+# runs); producer machinery is upstream flint-client#49. Fixture signature still
+# traverses full M101b verify, so consumer evidence is unchanged.
+# M110b (#2404): v1/v2 manifests carry ADR 0055 optional signed catalog consts
+# (summary+description+category) so `store ls`/`info` render signed atoms. Second
+# publisher rel2 and a bare four-const legacy stream join the catalog below.
 REL_SUMMARY = "Go Hello greets VirelaiOS"
 REL_DESCRIPTION = ("Go Hello prints a greeting over the serial console.\n"
                    "It is the fleet's smallest signed release.")
 REL_CATEGORY = "demo"
-# Every generation, including the first, writes into the run-private fixture
-# directory. Without STORE_FIXTURE_DIR the env-gated generator defaults to the
-# tracked user/go/store/testdata/ and a normal gate run would mutate shared
-# source/hash inputs; the later tagged generations already pass it.
+# Every generation, including first, writes run-private fixture dir. Without
+# STORE_FIXTURE_DIR the env-gated generator defaults to tracked user/go/store/
+# testdata/ and a normal gate run mutates shared source/hash inputs; later tagged
+# generations already pass it.
 fixture_dir = os.path.join(run, "fixtures")
 os.makedirs(fixture_dir, exist_ok=True)
 gen = subprocess.run(
@@ -764,10 +658,9 @@ for name in ("FLINT.ELF", "GOSH.ELF", "STORE.ELF"):
 open(os.path.join(store_share, "OWNERS.TXT"), "w", encoding="utf-8").write(
     "#v1\nFLINT.ELF\t644\t0\t-\nSTORE.ELF\t644\t0\t-\n"
 )
-# STORE.ELF needs its own flint-remote binding for `store ls`'s wire
-# handshake — the slot-70 lane scopes secrets per app. The apps field is
-# a COMMA allowlist inside ONE row: a second same-key row overwrites the
-# first (set_internal dedupes on uid+key), observed FLINT.ELF losing its
+# STORE.ELF needs own flint-remote binding for `store ls` wire handshake — slot-70
+# scopes secrets per app. apps field is COMMA allowlist in ONE row: second same-key
+# row overwrites first (set_internal dedupes uid+key), observed FLINT.ELF losing
 # binding to auth_required.
 open(os.path.join(store_share, "SECRETS.TXT"), "w", encoding="utf-8").write(
     "#v1\nflint-remote\t1000\t" + AUTH_KEY_HEX + "\tFLINT.ELF,STORE.ELF\n"
@@ -775,15 +668,11 @@ open(os.path.join(store_share, "SECRETS.TXT"), "w", encoding="utf-8").write(
 open(os.path.join(store_share, "FLINT", "TRUSTED.TXT"), "w", encoding="utf-8").write(
     "#v1\nkey=" + good_changes[-1]["author"] + " name=sync-seed\n"
 )
-# Local stream replicas on store-share. The wire `read` behind clone/
-# pull cannot carry a release-sized Change (>~1460 B, the guest fill
-# boundary — see the spec header), so the streams the consumer legs
-# touch are materialized on the share instead: `main` verbatim from the
-# pinned seed, `rel` verbatim from the generated release fixture —
-# byte-identical to what a clone would have written. `store ls`/`install`
-# then pull only `heads`/`list`-sized responses and verify locally — the
-# keyring, signature, atom-hash, and ELF-sha checks are unchanged, only
-# the transport of the signed bytes differs.
+# Local store-share replicas use the spec header's staged-bytes seam: `main`
+# verbatim from pinned seed, `rel` verbatim from generated fixture — byte-identical
+# to clone output. `store ls`/`install` pull only heads/list-sized responses and
+# verify locally; keyring/signature/atom-hash/ELF-sha checks are unchanged, only
+# transport of signed release bytes differs.
 os.makedirs(os.path.join(store_share, "FLINT", "streams"), exist_ok=True)
 with open(os.path.join(store_share, "FLINT", "streams", stream_id + ".jsonl"), "wb") as f:
     f.write(good_raw)
@@ -800,12 +689,10 @@ with open(os.path.join(store_share, "FLINT", "streams", rel_stream_id + ".json")
 with open(os.path.join(store_share, "FLINT", "streams", rel_stream_id + ".jsonl"), "w") as f:
     f.write(rel_change_line + "\n")
 
-# The remote's `rel` stream carries the same signed Change — staged
-# verbatim because the ~2 KiB append request outruns the kernel's
-# 1460-byte TCPSend payload bound and the relay's verbatim
-# retransmission mangles multi-segment requests, while the matching
-# `read` reply crosses the guest's ~1460 B recv-fill boundary (both
-# observed; small hello/auth/list/heads traffic stays honest).
+# Remote `rel` carries same signed Change, staged verbatim: ~2 KiB append request
+# outruns kernel 1460-byte TCPSend payload bound and relay verbatim retransmission
+# mangles multi-segment requests; matching `read` reply crosses guest ~1460 B
+# recv-fill boundary (both observed). Small hello/auth/list/heads traffic stays honest.
 with open(os.path.join(flintd_store, "streams", rel_stream_id + ".json"), "w") as f:
     f.write(json.dumps(
         {"id": rel_stream_id, "name": "rel", "head": rel_change["id"],
@@ -823,17 +710,14 @@ def write_drop(drop, rel_text, elf, sname="rel", bin_name="GOHELLO.ELF"):
 
 write_drop("DROP", release_go, elf_bytes)
 
-# ---- M101e (#2317): update/rollback + the standing negatives -----------
-# v2 is GOHELLO.ELF with its marker literal patched: same program,
-# distinct bytes, distinct sha256, a distinct serial marker — the update
-# swap is visible without a second build. The v2 release Change is
-# parented on v1's and carries modify ops for the two moved atoms; the
-# same env-gated generator (user/go/store/fixture_gen_test.go) mints it
-# plus two ~400 B empty-ops Changes signed by untrusted keys for the
-# publisher negatives — small enough to clone over the wire for real, so
-# the M101b keyring gate is what refuses them (a locally-staged replica
-# would short-circuit pull at "up to date" and never consult
-# TRUSTED.TXT).
+# ---- M101e (#2317): update/rollback + standing negatives ----------------------
+# v2 is GOHELLO.ELF with marker literal patched: same program, distinct bytes/
+# sha256/serial marker, so update swap is visible without a second build. v2
+# release Change parents v1 and modifies the two moved atoms; the env-gated
+# generator also mints two ~400 B empty-ops Changes signed by untrusted keys for
+# publisher negatives. They are small enough to clone over the wire for real, so
+# the M101b keyring gate refuses them; a locally staged replica would short-circuit
+# pull at "up to date" and never consult TRUSTED.TXT.
 mark_v1 = b"virelai-go OK"
 mark_v2 = b"virelai-go V2"
 if elf_bytes.count(mark_v1) != 1:
@@ -874,11 +758,10 @@ gen_release_fixture({
     "STORE_FIXTURE_TAG": "v2",
 })
 
-# M110b (#2404): the two-publisher catalog. A second publisher key signs
-# stream `rel2` — BOUNCE carries every ADR 0055 catalog field including a
-# ReleaseIconSHA256 pin naming the <stream>/icon channel blob (D7) — and
-# stream `legacy` ships a bare four-const manifest (D4 backward-compat:
-# a v1-format release still installs).
+# M110b (#2404) two-publisher catalog: second publisher key signs `rel2` — BOUNCE
+# carries every ADR 0055 catalog field including ReleaseIconSHA256 pin naming
+# <stream>/icon channel blob (D7) — and `legacy` ships bare four-const manifest
+# (D4 backward-compat: v1-format release still installs).
 ICON_BLOB = (b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'>"
              b"<rect width='8' height='8' fill='#36c'/>"
              b"<circle cx='4' cy='4' r='3' fill='#fff'/></svg>\n")
@@ -997,11 +880,9 @@ for ch, line, sname in ((badkey_ch, badkey_line, "badkey"),
              "created": ch["ts"], "forked_from": None},
             separators=(",", ":")) + "\n")
 
-# M110b: flintd also serves the second publisher's `rel2` and the legacy
-# `legacy` stream; the consumer replica is staged verbatim like `rel`'s
-# (the wire `read` cannot carry a release-sized Change — spec header).
-# M110d: `acme` joins the same store — the acme publisher's second app —
-# served + staged like the others.
+# M110b: flintd also serves second publisher `rel2` + legacy stream; consumer
+# replica staged verbatim like `rel` (spec header's staged-bytes seam). M110d:
+# `acme`, acme publisher's second app, joins same store served + staged likewise.
 for ch, line, sname in ((rel2_ch, rel2_line, "rel2"),
                         (legacy_ch, legacy_line, "legacy"),
                         (acme_ch, acme_line, "acme")):
@@ -1040,10 +921,9 @@ write_drop("DROPV2", release_v2_go, elf_v2)
 write_drop("DROPV2BAD", release_v2_go, elf_v2 + b"\x00")
 write_drop("DROPV2SIG", release_v2_tampered, elf_v2)
 
-# M110b drops: the second publisher's stream + icon blob (the D7 member
-# `<stream>/icon` — pinned, fetched on demand, never by install/ls), the
-# legacy four-const stream, and a drop whose rel release.go carries a
-# tampered ReleaseDescription (the atom hash moves off the signed set ->
+# M110b drops: second publisher stream + icon blob (D7 `<stream>/icon` — pinned,
+# fetched on demand, never by install/ls), legacy four-const stream, and drop whose
+# rel release.go has tampered ReleaseDescription (atom hash leaves signed set ->
 # release_mismatch).
 write_drop("DROP", rel2_go, elf_bytes, sname="rel2", bin_name="BOUNCE.ELF")
 open(os.path.join(store_share, "DROP", "rel2", "icon"), "wb").write(ICON_BLOB)
@@ -1054,11 +934,10 @@ write_drop("DROP", acme_go, acme_bytes, sname="acme", bin_name="ACMEAPP.ELF")
 desc_tampered = release_v2_go.replace("smallest signed release",
                                       "smallest unsigned release")
 assert desc_tampered != release_v2_go
-# DROPBADDESC is the full DROP with only rel's release.go tampered, so a
-# catalog `ls` over it refuses rel's entry (release_mismatch) at ANY
-# replica head — the v1-vs-v2 mismatch the DROP copy would show depends
-# on run 15's record advance landing on the share, which the virtio-fs
-# window has lost once (observed: run 18's ls silently filtered rel).
+# DROPBADDESC is full DROP with only rel release.go tampered, so catalog `ls`
+# refuses rel entry (release_mismatch) at ANY replica head. v1-vs-v2 mismatch in
+# DROP copy depends on run 15 record advance surviving virtio-fs window, lost once
+# (observed run 18 ls silently filtered rel).
 shutil.copytree(os.path.join(store_share, "DROP"),
                 os.path.join(store_share, "DROPBADDESC"))
 write_drop("DROPBADDESC", desc_tampered, elf_v2)
@@ -1074,13 +953,11 @@ flintj_m101e = {
         "STORE.ELF rollback GOHELLO\n"
         "GOHELLO.ELF\n"
     ),
-    # 16: a mutated v2 drop refuses elf_mismatch before any publish; then
-    # byte-appends stage the two torn-publish shapes the state file fences
-    # on — a diverged .prev refuses rollback with prev_mismatch, and a
-    # diverged live ELF (state still records v1) makes update AND rollback
-    # refuse state_mismatch. `cat` cannot move a >4 KiB file in-guest
-    # (readBounded), so the tears are `echo >>` appends — byte-exact for
-    # the post-run python.
+    # 16: mutated v2 drop refuses elf_mismatch before publish; byte-appends stage
+    # torn-publish shapes fenced by state: diverged .prev refuses rollback with
+    # prev_mismatch; diverged live ELF (state still v1) makes update AND rollback
+    # refuse state_mismatch. `cat` cannot move >4 KiB in-guest (readBounded), so
+    # tears are byte-exact `echo >>` appends for post-run python.
     "16.SH": (
         "STORE.ELF update GOHELLO --remote=10.0.0.2:4749 --channel=/host/DROPV2BAD\n"
         "echo x >> /host/GOHELLO.ELF.prev\n"
@@ -1100,26 +977,22 @@ flintj_m101e = {
         "STORE.ELF install revkey --remote=10.0.0.2:4749 --channel=/host/DROP\n"
         "echo m101e: negatives done\n"
     ),
-    # 18 (M110b): the signed catalog — the --category listing plus the
-    # two-publisher detail card. Six back-to-back store verbs in one boot
-    # lost execs to the task-pool reclamation race (observed `newosproc`
-    # + `wait failed`), so the catalog legs split across boots like the
-    # M101a sync runs did. NOTE: do NOT pace with gosh `sleep` — bSleep
-    # parks 100·n ticks (~100 s per unit, a pre-existing quirk in
-    # user/go/shlib/builtins.go) and two `sleep 2` lines consumed an
+    # 18 (M110b): signed catalog — --category listing + two-publisher detail card.
+    # Six back-to-back store verbs in one boot lost execs to task-pool reclamation
+    # (observed `newosproc` + `wait failed`), so catalog legs split across boots as
+    # M101a sync did. Never pace with gosh `sleep`: bSleep parks 100·n ticks
+    # (~100 s/unit, user/go/shlib/builtins.go quirk); two `sleep 2` consumed an
     # entire 300 s run budget (observed).
     "18.SH": (
         "STORE.ELF ls --remote=10.0.0.2:4749 --channel=/host/DROP --category=game\n"
         "STORE.ELF info rel2 --remote=10.0.0.2:4749 --channel=/host/DROP\n"
         "echo m110b: catalog ls done\n"
     ),
-    # 19 (M110b): the --search listing, the tampered-description refusal,
-    # and the legacy four-const install, on a fresh boot so the run-18
-    # sockets can't starve the install's execs. The ls runs over
-    # DROPBADDESC: the tampered v2 manifest mismatches the signed atom
-    # set at whatever head the replica stands at, so rel's
-    # catalog-invalid marker does not depend on run 15's record advance
-    # surviving the share.
+    # 19 (M110b): --search, tampered-description refusal, legacy four-const install
+    # on fresh boot so run-18 sockets cannot starve install execs. ls runs over
+    # DROPBADDESC: tampered v2 manifest mismatches signed atom set at whatever head
+    # replica stands at, so rel catalog-invalid marker does not depend on run 15's
+    # record advance surviving the share.
     "19.SH": (
         "STORE.ELF ls --remote=10.0.0.2:4749 --channel=/host/DROPBADDESC --search=bounce\n"
         "STORE.ELF info rel --remote=10.0.0.2:4749 --channel=/host/DROPBADDESC\n"
@@ -1133,14 +1006,11 @@ for sname, sbody in flintj_m101e.items():
          "w", encoding="utf-8").write(sbody)
 
 
-# ---- M110d (#2406): the third-party publisher drill -------------------
-# The fresh consumer share: its own APPS.TXT/STORE.TXT, the FULL release
-# replica set staged verbatim (the wire `read` cannot carry a
-# release-sized Change — the spec header's staged-bytes seam), the
-# per-stream drops `store ls` folds, and a keyring that pins sync-seed +
-# acme and revokes revkey's author while badkey's stays absent. The
-# revoked variant run 21 swaps in moves acme itself to a revoked= row —
-# revocation AFTER publish, exercised at materialization.
+# ---- M110d (#2406): third-party publisher drill --------------------------------
+# Fresh consumer share: own APPS.TXT/STORE.TXT, FULL release replicas staged
+# verbatim (spec header's staged-bytes seam), per-stream drops `store ls` folds,
+# keyring pinning sync-seed+acme, revoking revkey's author, badkey absent. Run 21
+# swaps acme itself to revoked= — revocation AFTER publish at materialization.
 tp_share = os.path.join(run, "tp-share")
 os.makedirs(os.path.join(tp_share, "FLINTJ"), exist_ok=True)
 os.makedirs(os.path.join(tp_share, "FLINT", "streams"), exist_ok=True)
@@ -1210,16 +1080,13 @@ open(os.path.join(tp_share, "FLINTJ", "20.SH"), "w", encoding="utf-8").write(
     "ACMEAPP.ELF\n"
     "echo m110d: install done\n"
 )
-# 21: a second boot proves the installed app persists and still runs
-# BEFORE any socket session (the fresh-boot exec is the reclaim-safe
-# one — the same line right after run 20's socket-heavy install is the
-# shape the task-pool race eats). The revoked-after-publish leg runs
-# next — this card's new negative — ahead of the clone-negative legs:
-# each refused clone is ~3 socket sessions of retries, so the legs
-# late in the script are the first execs the task-pool race eats
-# (observed in both orders). The keyring swap revokes acme AND revkey
-# before all three installs, so the refusals land the same names
-# regardless of order.
+# 21: second boot proves installed app persists/runs BEFORE any socket session —
+# fresh-boot exec is reclaim-safe; the same line after run 20's socket-heavy
+# install is the shape the task-pool race eats. Revoked-after-publish negative
+# precedes clone negatives: each refused clone costs ~3 socket sessions of
+# retries, so late-script legs are first eaten (observed in both orders). Keyring
+# swap revokes acme AND revkey before all three installs, making refusal names
+# order-independent.
 open(os.path.join(tp_share, "FLINTJ", "21.SH"), "w", encoding="utf-8").write(
     "ACMEAPP.ELF\n"
     "cat /host/FLINTJ/trusted-revoked.txt > /host/FLINT/TRUSTED.TXT\n"
@@ -1230,16 +1097,13 @@ open(os.path.join(tp_share, "FLINTJ", "21.SH"), "w", encoding="utf-8").write(
 )
 
 
-# ---- M113d (#2420): ReleaseCaps declare + consent ----------------------
-# `caprel` is a third release stream whose signed manifests carry ADR
-# 0054 D10's ReleaseCaps — v1 asks file,net, v2 narrows to file (the
-# non-widening keep leg), v3 widens to file,debug,net (the re-ask leg).
-# Runs 22-24 drive the whole lifecycle on one fresh share under the Go
-# seat: STORE.ELF unprivileged can only PROPOSE (the admin slot refuses
-# it EACCES — nothing the publisher signs becomes power), GOSET.ELF
-# exec'd -u0 (the monitor's admin spawn — the CAP_PROC_ADMIN half of the
-# seat-or-cap gate) is the consenting pane, and -u0 update runs the
-# keep's sha re-pin through the same slot.
+# ---- M113d (#2420): ReleaseCaps declare + consent -----------------------------
+# `caprel` signed manifests carry ADR 0054 D10 ReleaseCaps: v1 file,net; v2 file
+# (non-widening keep); v3 file,debug,net (re-ask). Runs 22-24 drive lifecycle on
+# one fresh share under Go seat: unprivileged STORE.ELF can only PROPOSE (admin
+# slot refuses EACCES — publisher signatures never become power), monitor-spawned
+# GOSET.ELF -u0 is the CAP_PROC_ADMIN consenting pane, and -u0 update runs keep's
+# sha re-pin through the same slot.
 goset_elf = os.path.join(".build", "go", "GOSET.ELF")
 if not os.path.isfile(goset_elf):
     sys.exit("GOSET.ELF missing (expected " + goset_elf +
@@ -1301,12 +1165,11 @@ os.makedirs(os.path.join(caps_share, "FLINTJ"), exist_ok=True)
 os.makedirs(os.path.join(caps_share, "FLINT", "streams"), exist_ok=True)
 for name in ("FLINT.ELF", "GOSH.ELF", "STORE.ELF", "GOSET.ELF"):
     shutil.copy(os.path.join(".build", "go", name), os.path.join(caps_share, name))
-# NO seat (wm=none — the go-calc shim shape): a seat + GOSH + STORE +
-# the FLINT child is four Go runtimes at once, the shape the task-pool
-# race eats (observed: `newosproc: sys_thread create failed` inside the
-# install leg), and typed input under a shim lands on the only window —
-# GOSET's — with no seat-side focus arbitration to race (observed: the
-# Zig seat's `tab-switch idx=1` stole focus over `goset: ready`).
+# NO seat (wm=none, go-calc shim shape): seat+GOSH+STORE+FLINT child = four Go
+# runtimes at once, the task-pool-race shape (observed `newosproc: sys_thread
+# create failed` inside install leg). Typed input under shim lands on only window
+# (GOSET) with no seat focus arbitration race (observed Zig seat `tab-switch idx=1`
+# stole focus over `goset: ready`).
 shutil.copy(os.path.join("image", "apps.txt"), os.path.join(caps_share, "APPS.TXT"))
 if os.path.isfile(os.path.join("image", "WALLPAPER.QOI")):
     shutil.copy(os.path.join("image", "WALLPAPER.QOI"),
@@ -1428,11 +1291,10 @@ for sname, sbody in flintj_m113d.items():
     open(os.path.join(caps_share, "FLINTJ", sname),
          "w", encoding="utf-8").write(sbody)
 
-# ---- M113f (#2422): the acceptance chain leg ------------------------------
-# m113f-share is a pristine copy of caps-share's staging — runs 22-24
-# mutate that share (the consent row, the v2/v3 image moves) and the
-# chain leg must open on a declared-only store like run 22 did. GOTOP.ELF
-# joins the bundle for the viewer step.
+# ---- M113f (#2422): acceptance chain leg --------------------------------------
+# m113f-share is pristine copy of caps-share staging: runs 22-24 mutate caps-share
+# (consent row, v2/v3 image moves), while chain leg must open declared-only like
+# run 22. GOTOP.ELF joins bundle for viewer step.
 gotop_elf = os.path.join(".build", "go", "GOTOP.ELF")
 if not os.path.isfile(gotop_elf):
     sys.exit("GOTOP.ELF missing (expected " + gotop_elf +
@@ -1440,17 +1302,14 @@ if not os.path.isfile(gotop_elf):
 m113f_share = os.path.join(run, "m113f-share")
 shutil.copytree(caps_share, m113f_share)
 shutil.copy(gotop_elf, os.path.join(m113f_share, "GOTOP.ELF"))
-# The guest script IS the ordering (gosh foregrounds each command):
-# install declares the signed ask -> GOSET (inside the -u0 gosh, so the
-# consent write carries CAP_PROC_ADMIN) exits on the typed `escape` ->
-# GOHELLO execs under the row the consent just wrote -> GOTOP opens
-# foreground and the `t` typed after `top: ready` parks it on the trust
-# tab with auto-refresh. GOTOP deliberately comes AFTER GOSET:
-# a resident viewer + STORE install overflowed the 16-entry task pool
-# (64 after M129b / #2611 — the incident stayed in this shape at 16)
-# (`newosproc: sys_thread create failed`, observed twice — once each
-# under default and single-core layouts) because STORE and the viewer's
-# Go runtimes spawn threads on demand.
+# Guest script ordering (gosh foregrounds each command): install declares signed
+# ask -> GOSET in -u0 gosh (consent write carries CAP_PROC_ADMIN) exits on typed
+# `escape` -> GOHELLO execs under that row -> GOTOP opens foreground; `t` typed
+# after `top: ready` parks it on trust tab with auto-refresh. GOTOP deliberately
+# follows GOSET: resident viewer + STORE install overflowed the then-16-entry
+# task pool (64 after M129b/#2611) — observed `newosproc: sys_thread create
+# failed` once each under default and single-core layouts — because STORE and
+# viewer Go runtimes spawn threads on demand.
 open(os.path.join(m113f_share, "FLINTJ", "M113F.SH"),
      "w", encoding="utf-8").write(
     "STORE.ELF install caprel --remote=10.0.0.2:4749 --channel=/host/DROP\n"

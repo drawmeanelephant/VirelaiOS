@@ -1,5 +1,5 @@
 # vgate-python-archive v1
-# unit setup-01 lines=435
+# unit setup-01 lines=392
 import hashlib, json, os, shutil, socket, subprocess, sys, time
 
 run = os.environ["RUN_DIR"]
@@ -18,17 +18,15 @@ for name, cmd in (
                  ") - build it first: " + cmd)
 
 # ---- host flintd (the go-flint discovery pattern, its own port lane) --------
-sys.path.insert(0, os.path.join(os.getcwd(), "tools", "lib"))
-import oracle
-flint_server = oracle.resolve_or_exit("flint-server")
+sys.path.insert(0, "tools/gate")
+import flintdlaunch
+flint_server, flintd = flintdlaunch.resolve_server()
 flintd_rev = flint_server.revision
-flintd = os.path.join(str(flint_server.root), "zig-out", "bin", "flintd")
 
 # The shared --auth-key secret: 64 lowercase hex + newline (guest copy rides
 # the slot-70 lane bound to the named apps, never the share).
 AUTH_KEY_HEX = "ab" * 32
-auth_key_file = os.path.join(run, "flint-auth.key")
-open(auth_key_file, "w", encoding="utf-8").write(AUTH_KEY_HEX + "\n")
+auth_key_file = flintdlaunch.write_auth_key(run, AUTH_KEY_HEX)
 
 # flintd serves the pinned sync-seed `main` plus the release streams the
 # catalog legs enumerate (rel/rel2/legacy replicas are staged on the share
@@ -254,30 +252,9 @@ for ch, line, sname in ((rel_change, rel_change_line, "rel"),
              "created": ch["ts"], "forked_from": None},
             separators=(",", ":")) + "\n")
 
-subprocess.run([sys.executable,
-                os.path.join("tools", "lib", "port_guard.py"),
-                "4857"],
-               check=True)
-time.sleep(0.2)
-flintd_log = open(os.path.join(run, "flintd.log"), "wb")
-flintd_proc = subprocess.Popen(
-    [flintd, "serve", "--store=" + flintd_store,
-     "--listen=127.0.0.1:4857", "--auth-key=" + auth_key_file],
-    stdout=flintd_log, stderr=subprocess.STDOUT, start_new_session=True,
-)
-flintd_up = False
-for _ in range(100):
-    try:
-        s = socket.create_connection(("127.0.0.1", 4857), 0.2)
-        s.close()
-        flintd_up = True
-        break
-    except OSError:
-        if flintd_proc.poll() is not None:
-            break
-        time.sleep(0.1)
-if not flintd_up:
-    sys.exit("flintd did not come up on 127.0.0.1:4857 (see flintd.log)")
+flintd_proc, flintd_log = flintdlaunch.launch(
+    flintd, flintd_store, 4857, os.path.join(run, "flintd.log"),
+    auth_key_file=auth_key_file)
 print("flintd: serving %s on 127.0.0.1:4857 pid=%d rev=%s"
       % (flintd_store, flintd_proc.pid, flintd_rev))
 
@@ -298,29 +275,9 @@ with open(os.path.join(flintd_store_v2, "streams",
         {"id": rel_stream_id, "name": "rel", "head": rel_v2["id"],
          "created": rel_v2["ts"], "forked_from": None},
         separators=(",", ":")) + "\n")
-subprocess.run([sys.executable,
-                os.path.join("tools", "lib", "port_guard.py"),
-                "4858"],
-               check=True)
-time.sleep(0.2)
-flintd2_proc = subprocess.Popen(
-    [flintd, "serve", "--store=" + flintd_store_v2,
-     "--listen=127.0.0.1:4858", "--auth-key=" + auth_key_file],
-    stdout=flintd_log, stderr=subprocess.STDOUT, start_new_session=True,
-)
-flintd2_up = False
-for _ in range(100):
-    try:
-        s = socket.create_connection(("127.0.0.1", 4858), 0.2)
-        s.close()
-        flintd2_up = True
-        break
-    except OSError:
-        if flintd2_proc.poll() is not None:
-            break
-        time.sleep(0.1)
-if not flintd2_up:
-    sys.exit("flintd did not come up on 127.0.0.1:4858 (see flintd.log)")
+flintd2_proc, _ = flintdlaunch.launch(
+    flintd, flintd_store_v2, 4858, flintd_log,
+    auth_key_file=auth_key_file)
 print("flintd: v2 remote serving %s on 127.0.0.1:4858 pid=%d"
       % (flintd_store_v2, flintd2_proc.pid))
 

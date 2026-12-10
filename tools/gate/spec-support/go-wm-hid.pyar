@@ -7,7 +7,7 @@ runpy.run_path("tests/fixtures/desktop/m91/fresh.py")["stage"]({
     "GOSET": "build-goset.sh", "GOSH": "build-gosh.sh",
 })
 # end setup-01
-# unit setup-03 lines=85
+# unit setup-03 lines=84
 import os, shutil, sys
 rd = os.environ["RUN_DIR"]
 share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
@@ -66,11 +66,10 @@ fmu = os.path.join(share, "FMUNDO")
 os.makedirs(fmu, exist_ok=True)
 with open(os.path.join(fmu, "NOTE.TXT"), "w") as f:
     f.write("m121e trash-restore\n")
-# M191b (#3243): run 21's filename hit — a one-file dir so the reveal
-# verb's `GOFILES.ELF /host/AALV` lands with VERB.TXT the selected row.
-# The name sorts first among the share's directories, and the kernel's
-# DirList page is 16 entries with dirs first: a later name (LV) fell off
-# the page once the staged share filled up, and the walk never saw it.
+# M191b (#3243) run 21 filename hit: one-file dir makes reveal `GOFILES.ELF
+# /host/AALV` land with VERB.TXT selected. Name sorts first among share dirs;
+# kernel DirList page is 16 entries, dirs first — later name LV fell off once
+# staged share filled and walk never saw it.
 lv = os.path.join(share, "AALV")
 os.makedirs(lv, exist_ok=True)
 with open(os.path.join(lv, "VERB.TXT"), "w") as f:
@@ -112,7 +111,7 @@ if before != after:
     raise SystemExit(f"kernel flushed over the owning seat: {before} -> {after}")
 print(f"console/app-load batches preserve exclusive seat presentation: kernel presents={after}")
 # end assert-01-python-01
-# unit assert-01-python-02 lines=100
+# unit assert-01-python-02 lines=99
 import os, re, sys
 ser = open(os.environ["VG_SER"], errors="replace").read().splitlines()
 order_re = re.compile(
@@ -182,12 +181,11 @@ alt_i = first_after("gotabwm: alt-tab id=")
 if alt_i <= saved_i:
     sys.exit("alt-tab must follow GOEDIT save (saved@%d alt@%d)" % (
         saved_i, alt_i))
-# The demo choreography can pin the focused tab before the chord batch
-# lands (observed 2026-11-17: pin@397, save@405). The chord's own outcome
-# is the pin BIT in the orders around it — Pin() honestly no-ops on an
-# already-pinned tab, so anchoring on "the first pin marker" would race
-# the choreography. Read the last order before the chord's alt-tab and
-# the first order after it instead: pin set, then focus changed.
+# Demo choreography can pin focused tab before chord batch lands (observed
+# 2026-11-17 pin@397, save@405). Chord outcome is pin BIT in surrounding orders —
+# Pin() honestly no-ops when already pinned, so anchoring first pin marker races
+# choreography. Read last order before chord alt-tab and first after it instead:
+# pin set, then focus changed.
 def order_before(start):
     for i in range(start - 1, -1, -1):
         m = order_re.match(ser[i])
@@ -272,7 +270,7 @@ if (reo_o.group(1), reo_o.group(2)) != (click_o.group(2), click_o.group(1)):
 print("HID drag rail-click id=%s (was focus %s) flip %s" % (
     click_id, rail_m.group(1), reo_o.group(0)))
 # end assert-02-python-01
-# unit assert-03-python-01 lines=63
+# unit assert-03-python-01 lines=60
 import os, sys
 share = os.environ["VG_SHARE"]
 manifest = open(os.path.join(share, "APPS.TXT"), errors="replace").read()
@@ -293,10 +291,9 @@ need = {"GOCALC.ELF", "NOTE.ELF", "GOEDIT.ELF", "GOFILES.ELF", "WEB.ELF",
         # either Zig program (both in the forbidden list below) -- the
         # deletion cannot be quietly undone by an APPS.TXT row.
         "GOTOP.ELF",
-        # M71h (#1567): and the image viewer, GOVIEW.ELF, in place of the
-        # retired Zig VIEW.BIN. The catalogue is how a docked app is actually
-        # reached, so this is where the deletion has to hold -- a leftover
-        # manifest row would keep launching a binary that no longer exists.
+        # M71h (#1567): image viewer GOVIEW.ELF replaces retired Zig VIEW.BIN.
+        # Catalogue is how docked app is reached, so deletion must hold here — a
+        # leftover manifest row would keep launching a binary that no longer exists.
         "GOVIEW.ELF"}
 if not need.issubset(set(bins)):
     sys.exit("APPS.TXT missing daily set: %s" % sorted(need - set(bins)))
@@ -326,18 +323,16 @@ if exec_i <= filt_i:
     sys.exit("exec must follow filter (filter@%d exec@%d)" % (filt_i, exec_i))
 print("launcher open@%d filter@%d exec@%d catalog honest" % (
     open_i, filt_i, exec_i))
-# Run 04 is seat-only and needs an empty strip on arrival: the seat's two-tab
-# choreography in run 02 wrote SESSION.TABS (M62e `session write n=2`), and a
-# later boot that restores it sets stripDone, which skips the single-tab close
-# run 04's chord trigger waits on (observed 2026-09-21: run 03 and 04 both
-# logged `session load n=2`). Drop it here, the same way go-wm-tabs clears it
-# before its last boot.
+# Run 04 is seat-only and needs empty strip on arrival: run 02 two-tab choreography
+# wrote SESSION.TABS (`session write n=2`); restoring it sets stripDone, skipping
+# the single-tab close run 04's chord trigger awaits (observed 2026-09-21 runs 03
+# and 04 both `session load n=2`). Drop it here as go-wm-tabs does before last boot.
 stale = os.path.join(os.environ["VG_SHARE"], "SESSION.TABS")
 if os.path.exists(stale):
     os.remove(stale)
     print("cleared SESSION.TABS for run 04")
 # end assert-03-python-01
-# unit assert-04-python-01 lines=34
+# unit assert-04-python-01 lines=32
 import os, re, sys
 ser = open(os.environ["VG_SER"], errors="replace").read().splitlines()
 
@@ -352,28 +347,26 @@ reopen_i = first_after("gotabwm: reopen GOCALC.ELF")
 if reopen_i <= close_i:
     sys.exit("reopen must follow the close that recorded the bin (close@%d reopen@%d)" %
              (close_i, reopen_i))
-# The seat's own markers are the authoritative evidence: the re-exec'd app
-# declared over WM_RPC and joined the strip as a fresh tab.
-# NOT asserted: `exec: loaded GOCALC.ELF`, which is the MONITOR's exec-command
-# echo. The seat's vi.Exec goes through the ADR 0007 slot-28 syscall and does
-# not print it (measured 2026-09-21: exactly one such line, the script2 exec).
+# Seat markers are authoritative: re-exec'd app declared over WM_RPC and joined
+# strip as fresh tab. NOT asserted: `exec: loaded GOCALC.ELF`, the MONITOR exec
+# echo. Seat vi.Exec uses ADR 0007 slot-28 syscall and does not print it (measured
+# 2026-09-21 exactly one such line, script2 exec).
 opens = [i for i, l in enumerate(ser) if l.startswith("gotabwm: tab open id=")]
 if len(opens) < 2:
     sys.exit("want 2 tab opens (initial + reopen), got %d" % len(opens))
 if len([i for i in opens if i > reopen_i]) < 1:
     sys.exit("want an open after the reopen chord (reopen@%d opens=%s)" % (reopen_i, opens))
-# Each re-exec is a real process that runs to a clean exit, not a fake ack.
-# Substring match, the house serial-contains semantic: teardown-time console
-# output can interleave a byte fragment onto the marker's line (measured
-# 2026-09-24: `40gocalc OK` while tasks were tearing down). The marker itself
-# is the evidence; an exact-line check rejected a real clean exit.
+# Each re-exec is a real process running to clean exit, not fake ack. Substring
+# match is house serial-contains semantics: teardown console output can interleave
+# a byte fragment into marker line (measured 2026-09-24 `40gocalc OK`). Marker is
+# evidence; exact-line check rejected a real clean exit.
 exits = [i for i, l in enumerate(ser) if "gocalc OK" in l]
 if len(exits) < 2:
     sys.exit("want 2 GOCALC processes to exit cleanly, got %d" % len(exits))
 print("BT1 reopen: close@%d reopen@%d; %d tab opens, %d clean GOCALC exits" % (
     close_i, reopen_i, len(opens), len(exits)))
 # end assert-04-python-01
-# unit assert-05-python-01 lines=32
+# unit assert-05-python-01 lines=28
 import os, sys
 ser = open(os.environ["VG_SER"], errors="replace").read().splitlines()
 
@@ -393,11 +386,7 @@ if len(opens) < 2:
     sys.exit("want 2 tab opens (initial + clone), got %d" % len(opens))
 if len([i for i in opens if i > dup_i]) < 1:
     sys.exit("want an open after the duplicate chord (dup@%d opens=%s)" % (dup_i, opens))
-# Each re-exec is a real process that runs to a clean exit, not a fake ack.
-# Substring match, the house serial-contains semantic: teardown-time console
-# output can interleave a byte fragment onto the marker's line (measured
-# 2026-09-24: `40gocalc OK` while tasks were tearing down). The marker itself
-# is the evidence; an exact-line check rejected a real clean exit.
+# Re-exec/clean-exit substring contract: see assert-04-python-01.
 exits = [i for i, l in enumerate(ser) if "gocalc OK" in l]
 if len(exits) < 2:
     sys.exit("want 2 GOCALC processes to exit cleanly, got %d" % len(exits))
@@ -930,7 +919,7 @@ if not any(re.match(r"^gotabwm: rail n=1 ", l) for l in ser[close_i:]):
 print("M190c leg: badge n=1@%d clear@%d menu@%d quit->close@%d" % (
     badge_i, clear_i, menu_i, close_i))
 # end assert-22-python-01
-# unit assert-23-python-01 lines=46
+# unit assert-23-python-01 lines=45
 import os, re, sys
 ser = open(os.environ["VG_SER"], errors="replace").read().splitlines()
 
@@ -943,11 +932,10 @@ def first_after(prefix, start=0):
 present_i = first_after("gotabwm: present")
 open_i = first_after("gotabwm: launcher open n=", present_i)
 
-# The dispatch window: cs-g + cs-f are the only chords before the
-# launcher opens. The seat prints 'gotabwm: key' for every kind-21
-# WM_KEY it observes — at least three must be inside the window (the
-# chords' own delivery receipts), but no chord-triggerable seat action
-# may print alongside them.
+# Dispatch window: cs-g + cs-f are the only chords before launcher opens. Seat
+# prints 'gotabwm: key' for every observed kind-21 WM_KEY — at least three in
+# window (chord delivery receipts), but no chord-triggerable seat action may
+# print alongside.
 window = ser[present_i:open_i]
 keys = [l for l in window if l == "gotabwm: key"]
 if len(keys) < 3:

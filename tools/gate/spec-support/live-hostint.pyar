@@ -1,5 +1,5 @@
 # vgate-python-archive v1
-# unit setup-01 lines=108
+# unit setup-01 lines=103
 import hashlib, hmac, os, shutil, struct, sys
 run = os.environ["RUN_DIR"]
 share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
@@ -43,15 +43,13 @@ open(os.path.join(share, "HOSTINT", "DROP-00000077"), "wb").write(
     rec(4, 0, 0x77, 999, drop_payload("STALE.QOI", 9), KEY))
 open(os.path.join(share, "HOSTINT", "DROP-00000088"), "wb").write(
     rec(4, 0, 0x88, 1, drop_payload("FORGED.QOI", 9), "wrongkey" * 8))
-# M202c (#3386) run 08: the print lane's seeds. GOREADER opens
-# PRINTSRC.PDF (a real PDF fixture — the payload IS the open document);
-# the PREQ plants exercise the seat's refusal names (absent payload,
-# directory payload, over-bound payload); UNMARKED.PDF is the anti-spoof
-# (a payload with no PREQ earns no record). No forged/stale PRINT records
-# are planted in HOSTINT/: the seat's Poll refuses bad_mac/stale_epoch on
-# ANY lane file regardless of direction, so a planted outbound tag would
-# race the runner's consume — the host-side negatives are pinned
-# deterministically class-A instead (HostPrintTests.swift).
+# M202c (#3386) run 08 print-lane seeds: GOREADER opens PRINTSRC.PDF (real PDF;
+# payload IS open document); PREQ plants exercise refusal names (absent,
+# directory, over-bound payload); UNMARKED.PDF anti-spoof (payload without PREQ
+# earns no record). No forged/stale PRINT records in HOSTINT/: seat Poll refuses
+# bad_mac/stale_epoch on ANY lane file either direction, so planted outbound tag
+# would race runner consume; host-side negatives are deterministic class-A
+# (HostPrintTests.swift).
 shutil.copy("user/go/goreader/testdata/dct.pdf",
             os.path.join(share, "PRINTSRC.PDF"))
 pq = os.path.join(share, "PRINT")
@@ -64,10 +62,9 @@ for hexid, name in (("00000010", "ABSENT.PDF"),
                     ("00000012", "BIG.PDF")):
     open(os.path.join(pq, "PREQ-" + hexid), "w").write(name)
 os.makedirs(os.path.join(run, "printdest"), exist_ok=True)
-# The 18-path drop gesture: items 1-4 land (real QOIs), item 5 is over
-# the 64 MiB cap (sparse), items 6-16 are not regular files, items 17-18
-# are REGULAR files the >16 gesture bound refuses without ever
-# evaluating -- the count cap named apart from the size cap by ordering.
+# 18-path drop gesture: items 1-4 land (real QOIs); 5 exceeds 64 MiB cap (sparse);
+# 6-16 non-regular; 17-18 REGULAR but refused unevaluated by >16 gesture bound —
+# ordering names count cap apart from size cap.
 qoi = "tests/fixtures/qoi/viewer_160x120.qoi"
 src_dir = os.path.join(run, "drop-src")
 os.makedirs(os.path.join(src_dir, "somedir"), exist_ok=True)
@@ -77,17 +74,15 @@ for n in ("A.QOI", "B.QOI", "C.QOI", "D.QOI", "TAIL1.QOI", "TAIL2.QOI"):
     shutil.copy(qoi, os.path.join(src_dir, n))
 with open(os.path.join(src_dir, "BIG.BIN"), "wb") as f:
     f.truncate(65 * 1024 * 1024)  # sparse: over the 64 MiB cap, instant
-# M114c run 04: the send-file source — the --host-drop-file list doubles
-# as the bus verb's file source. --host-drop-after 'lanes=notify' fires
-# the marker-path drop WHILE drop is suspended (the lane_disabled
-# refusal); the bus's send-file then delivers the same list post-resume.
+# M114c run 04 send-file source: --host-drop-file list doubles as bus verb source.
+# --host-drop-after 'lanes=notify' fires marker-path drop WHILE drop is suspended
+# (lane_disabled refusal); bus send-file delivers same list post-resume.
 os.makedirs(os.path.join(run, "send-src"), exist_ok=True)
 shutil.copy(qoi, os.path.join(run, "send-src", "SENDME.QOI"))
 open(os.path.join(run, "key-sentinel.txt"), "w").write(KEY + "\n")
-# The flags-off and no_credential postures need shares the lane never
-# armed: the runner owns HOSTINT//INBOX/ creation, so a boot on THESE
-# directories proves byte-silence / the arm refusal while holding the
-# same seat + wm=none posture the armed run uses.
+# Flags-off/no_credential postures need shares the lane never armed: runner owns
+# HOSTINT//INBOX creation, so booting THESE dirs proves byte-silence/arm refusal
+# while retaining the armed run's seat + wm=none posture.
 for off in ("off-share", "nocred-share"):
     d = os.path.join(run, off)
     os.makedirs(d, exist_ok=True)
@@ -109,7 +104,7 @@ open(os.path.join(run, "off-share", "SECRETS.TXT"), "w").write(
 print("staged hostint share (3 ELFs + credential + 4 refusal plants"
       " + 18-path drop gesture) + 2 clean shares")
 # end setup-01
-# unit setup-02 lines=71
+# unit setup-02 lines=69
 import os, shutil, sys
 run = os.environ["RUN_DIR"]
 sys.path.insert(0, os.path.join("tools", "agentctl"))
@@ -137,10 +132,9 @@ pub = agentctl.ed_public_key(bytes.fromhex(SEED)).hex()
 open(os.path.join(share, "AGENTS.TXT"), "w").write(
     "#v1\nagent=devin key=%s caps=file,process,window,term\n" % pub)
 open(os.path.join(run, "devin.key"), "w").write("devin " + SEED + "\n")
-# The M109c receipt key, appended beside the host-int row: agentd signs
-# with it, the seat's agentwatch and the host companion both verify —
-# one provisioned row, three readers (the ADR 0051 v2 double-reader).
-# (These are APPENDS — the block above owns the file's host-int row.)
+# M109c receipt key appended beside host-int row: agentd signs; seat agentwatch
+# and host companion verify — one provisioned row, three readers (ADR 0051 v2
+# double-reader). APPENDS: block above owns file's host-int row.
 AKEY = "a5" * 32
 with open(os.path.join(share, "SECRETS.TXT"), "a") as f:
     f.write("agent-hmac\t2000\t" + AKEY + "\tAGENTD.ELF\n")
@@ -156,12 +150,11 @@ open(os.path.join(ad, "SEED.TXT"), "wb").write(agentctl.SEED_BYTES)
 open(os.path.join(ad, "SUB", "DEEP.TXT"), "wb").write(agentctl.DEEP_BYTES)
 open(os.path.join(ad, "WIDE.TXT"), "wb").write(agentctl.wide_bytes())
 open(os.path.join(ad, "BIG.BIN"), "wb").write(b"\x00" * 4097)
-# The export source (GOSH resolves `export DOCS/x` against the share
-# root), the GOFILES paste range (one dir, one file — a single
-# `copied SRC.TXT` toast), and the journey's drop payload + landing dir.
-# OUTBOX/ is pre-created so the seat's first outbox poll cannot race the
-# runner's mkdir into an io_error refusal toast (which would push an
-# extra center row ahead of the drop's).
+# Export source (GOSH resolves `export DOCS/x` at share root), GOFILES paste
+# range (one dir + one file -> single `copied SRC.TXT` toast), journey drop
+# payload + landing dir. OUTBOX/ pre-created so seat's first outbox poll cannot
+# race runner mkdir into io_error refusal toast, which would add a center row
+# ahead of the drop's.
 os.makedirs(os.path.join(share, "DOCS"), exist_ok=True)
 open(os.path.join(share, "DOCS", "HELLO.TXT"), "w").write(
     "through the glass, back again\n")
@@ -182,16 +175,15 @@ open(os.path.join(dx, "EDGE.TXT"), "w").write("off the glass\n")
 print("staged v2 journey: +5 ELFs, agentd keyring + audit lane, DOCS/NFY"
       " fixtures, TRIP.QOI + dest05")
 # end setup-02
-# unit assert-01-python-01 lines=80
+# unit assert-01-python-01 lines=78
 import os, re, sys
 run = os.environ["RUN_DIR"]
 out = open(os.path.join(run, "run-01.out"), errors="replace").read()
 ser = open(os.environ["VG_SER"], errors="replace").read()
-# Never-logged: the lane key stays off runner stdout entirely; payload
-# text stays off every `host-*` lane line. The forwarded serial
-# transcript inside run-01.out legitimately carries the guest's own
-# `clip` echo -- that is the seat's console, not a lane marker, so the
-# check is scoped to the lane's own line shapes.
+# Never-logged: lane key absent from runner stdout; payload text absent from every
+# `host-*` lane line. Forwarded serial transcript inside run-01.out legitimately
+# carries guest `clip` echo — seat console, not lane marker — so check is scoped
+# to lane line shapes.
 key = open(os.path.join(run, "key-sentinel.txt")).read().strip()
 if key in out:
     sys.exit("FAIL: the lane key reached runner stdout")
@@ -206,10 +198,9 @@ for line in out.splitlines():
 if out.count("host-clip: out ") != 1:
     sys.exit("FAIL: expected exactly 1 host-clip: out line (the consented "
              "write), got %d" % out.count("host-clip: out "))
-# The drop refusal shape: exactly three payload_too_large (2 count-cap +
-# 1 size) and eleven unsupported_kind, and the count-cap pair precedes
-# every per-item line -- items 17-18 were refused by COUNT, never
-# evaluated (a regular file would otherwise have landed).
+# Drop refusal shape: exactly three payload_too_large (2 count-cap + 1 size) and
+# eleven unsupported_kind; count-cap pair precedes every per-item line — items
+# 17-18 refused by COUNT, never evaluated (a regular file would otherwise land).
 ptl = [m.start() for m in re.finditer(r"reason=payload_too_large", out)]
 uk = [m.start() for m in re.finditer(r"reason=unsupported_kind", out)]
 first_item = out.find("host-drop: file ")
@@ -289,7 +280,7 @@ for d in ("HOSTINT", "INBOX"):
         sys.exit("FAIL: no_credential arm created " + d + "/")
 print("run-03 no_credential refusal ok")
 # end assert-03-python-01
-# unit assert-04-python-01 lines=39
+# unit assert-04-python-01 lines=38
 import os, sys
 run = os.environ["RUN_DIR"]
 out = open(os.path.join(run, "run-04.out"), errors="replace").read()
@@ -314,10 +305,9 @@ if not os.path.isfile(got):
     sys.exit("FAIL: INBOX/SENDME.QOI missing")
 if os.path.getsize(got) != want:
     sys.exit("FAIL: INBOX/SENDME.QOI size != %d" % want)
-# The send-file was the ONLY thing that could publish SENDME.QOI: the
-# suspended-era marker gesture refused before publishing, so exactly one
-# DROP record ever reached INBOX (the runner's `host-drop: file` line —
-# the seat's own `hostint drop` echo also sits in the merged output).
+# Send-file was ONLY possible SENDME.QOI publisher: suspended-era marker gesture
+# refused before publish, so exactly one DROP record reached INBOX (runner
+# `host-drop: file`; seat's `hostint drop` echo also sits in merged output).
 if out.count("host-drop: file seq=") != 1:
     sys.exit("FAIL: %d host-drop landings" % out.count("host-drop: file seq="))
 # The suspended-era clip write crossed exactly once — after resume.

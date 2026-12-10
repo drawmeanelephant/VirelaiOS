@@ -1,5 +1,5 @@
 # vgate-python-archive v1
-# unit setup-01 lines=167
+# unit setup-01 lines=151
 import os, shutil, socket, subprocess, sys, time
 
 run = os.environ["RUN_DIR"]
@@ -99,39 +99,23 @@ if os.path.isdir(adir):
 #    the live-dev-loop pattern verbatim: relay 10.0.0.2:4750 <->
 #    127.0.0.1:4750. The pid + paths land in RUN_DIR so run 04's reset
 #    assert can re-init and relaunch between iterations.
-sys.path.insert(0, os.path.join(os.getcwd(), "tools", "lib"))
-import oracle
-flint_server = oracle.resolve_or_exit("flint-server")
-flintd = os.path.join(str(flint_server.root), "zig-out", "bin", "flintd")
-oracle.resolve_or_exit("flint-client")
+sys.path.insert(0, "tools/gate")
+import flintdlaunch
+flint_server, flintd = flintdlaunch.resolve_server()
+flintdlaunch.resolve_client()
 open(os.path.join(run, "flintd-path.txt"), "w").write(flintd + "\n")
-open(os.path.join(run, "flint-auth.key"), "w").write(AUTH_KEY_HEX + "\n")
+flintdlaunch.write_auth_key(run, AUTH_KEY_HEX)
 open(os.path.join(run, "flintd-store.txt"), "w").write(
     os.path.join(run, "agentloopd-store") + "\n")
 
 def serve_flintd():
     store = os.path.join(run, "agentloopd-store")
     subprocess.check_call([flintd, "init", "--store=" + store])
-    subprocess.run([sys.executable,
-                    os.path.join("tools", "lib", "port_guard.py"),
-                    "4750"],
-                   check=True)
-    time.sleep(0.2)
-    log = open(os.path.join(run, "flintd.log"), "ab")
-    proc = subprocess.Popen(
-        [flintd, "serve", "--store=" + store,
-         "--listen=127.0.0.1:4750",
-         "--auth-key=" + os.path.join(run, "flint-auth.key")],
-        stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-    for _ in range(100):
-        try:
-            s = socket.create_connection(("127.0.0.1", 4750), 0.2)
-            s.close()
-            break
-        except OSError:
-            if proc.poll() is not None:
-                sys.exit("flintd did not come up on 127.0.0.1:4750")
-            time.sleep(0.1)
+    proc, log = flintdlaunch.launch(
+        flintd, store, 4750, os.path.join(run, "flintd.log"),
+        auth_key_file=os.path.join(run, "flint-auth.key"), log_mode="ab",
+        up_error="flintd did not come up on 127.0.0.1:4750",
+        exit_on_death=True, require_up=False)
     open(os.path.join(run, "flintd.pid"), "w").write(str(proc.pid) + "\n")
 
 serve_flintd()
@@ -320,8 +304,10 @@ if "AGENTAPP.ELF" not in state or "main" not in state:
     sys.exit("STORE.TXT did not record the install: %r" % state)
 print("run-07: installed ELF hash matches the guest build; manifest row + state landed")
 # end assert-07-python-01
-# unit assert-07-python-02 lines=63
+# unit assert-07-python-02 lines=50
 import os, shutil, signal, socket, subprocess, sys, time
+sys.path.insert(0, "tools/gate")
+import flintdlaunch
 run = os.environ["RUN_DIR"]
 share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
 
@@ -364,24 +350,9 @@ if os.path.isdir(store):
     shutil.rmtree(store)
 flintd = open(os.path.join(run, "flintd-path.txt")).read().strip()
 subprocess.check_call([flintd, "init", "--store=" + store])
-log = open(os.path.join(run, "flintd.log"), "ab")
-proc = subprocess.Popen(
-    [flintd, "serve", "--store=" + store,
-     "--listen=127.0.0.1:4750",
-     "--auth-key=" + os.path.join(run, "flint-auth.key")],
-    stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-up = False
-for _ in range(100):
-    try:
-        s = socket.create_connection(("127.0.0.1", 4750), 0.2)
-        s.close()
-        up = True
-        break
-    except OSError:
-        if proc.poll() is not None:
-            break
-        time.sleep(0.1)
-if not up:
-    sys.exit("flintd did not relaunch for the next iteration")
+proc, log = flintdlaunch.launch(
+    flintd, store, 4750, os.path.join(run, "flintd.log"),
+    auth_key_file=os.path.join(run, "flint-auth.key"), guard=False,
+    log_mode="ab", up_error="flintd did not relaunch for the next iteration")
 print("run-07: iteration reset complete, flintd relaunched pid=%d" % proc.pid)
 # end assert-07-python-02

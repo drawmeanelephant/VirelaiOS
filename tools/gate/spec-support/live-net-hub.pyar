@@ -1,5 +1,5 @@
 # vgate-python-archive v1
-# unit setup-01 lines=1057
+# unit setup-01 lines=906
 import os, shutil, struct, subprocess, sys, time
 rd = os.environ["RUN_DIR"]
 repo = os.getcwd()
@@ -13,11 +13,9 @@ if not os.path.isfile(src):
              "bash tools/go/build-gohttpd.sh")
 shutil.copy(src, os.path.join(share, "GOHTTPD.ELF"))
 
-# M217 (#3921) — the supervised boot's own binaries: INIT (the ordinary
-# supervisor) and the GO seat its manifest starts. The manifest itself
-# is staged by the between-runs step below (the SHIPPED one first, so
-# the default boot proves the flintd row disabled; the opt-in copy is
-# switched in only after the run-a evidence is in).
+# M217 supervised boot binaries: INIT (ordinary supervisor) and GO seat manifest
+# starts. Between-runs step stages SHIPPED manifest first (default boot proves
+# flintd row disabled), then switches opt-in copy only after run-a evidence.
 for name, how in (("INIT.ELF", "build-init.sh"),
                   ("GOTABWM.ELF", "build-gotabwm.sh")):
     src = os.path.join(".build", "go", name)
@@ -26,20 +24,16 @@ for name, how in (("INIT.ELF", "build-init.sh"),
                  "bash tools/go/" + how)
     shutil.copy(src, os.path.join(share, name))
 
-# M206c — vm-a's publish lane: the store/shell ELFs, the payload app
-# (built here from this spec's vgate_file'd hubapp.go), an empty FLINT
-# workspace, the journey script, and the signer credentials (agent-sign
-# is the same RFC 8032 TEST 1 seed live-dev-loop pins as GUEST_KEY; the
-# flint-remote key matches the setup's hubd --auth-key). wm=none: the
-# gosh->store->flint chain is the same task-pool shape live-dev-loop
-# measured, so A's seat stays off too.
+# M206c — vm-a publish lane: store/shell ELFs, payload app built here from this
+# spec's vgate_file'd hubapp.go, empty FLINT workspace, journey script, signer
+# credentials (agent-sign is RFC 8032 TEST 1 seed live-dev-loop pins as GUEST_KEY;
+# flint-remote key matches hubd --auth-key). wm=none: gosh->store->flint is the
+# task-pool shape live-dev-loop measured, so A's seat stays off too.
 AUTH_KEY_HEX = "ab" * 32
 GUEST_KEY = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
-# M214c (#3920): vm-b's own signer is RFC 8032 TEST 2. It can author its
-# own Changes (that is what a direct guest-to-guest push means) while
-# still being unable to forge vm-a's release: vm-a's TRUSTED.TXT pins
-# both keys, the wire secret stays vm-a's, and each side's verify still
-# walks the raw publisher signature.
+# M214c: vm-b signer is RFC 8032 TEST 2. It can author direct guest-to-guest
+# Changes but cannot forge vm-a's release: vm-a TRUSTED pins both keys, wire
+# secret stays vm-a's, verify walks raw publisher signature.
 BGUEST_SEED = "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb"
 BGUEST_KEY = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
 for name, how in (("STORE.ELF", "build-store.sh"),
@@ -110,13 +104,10 @@ for rel, body in (
         ("WS/a2.go", "package main\n\nfunc A2() string { return \"a2\" }\n"),
         ("WS2/x.go", "package demo\n\nfunc LineA() string { return \"line-a\" }\n"),
         ("WS2T/x.go", "package demo\n\nfunc LineA() string { return \"line-a\" }\n"),
-        # M217 (#3921): the supervised journey's own atoms. WSV opens the
-        # stream vm-b clones; WSVA is the advance it pulls while the
-        # daemon is live; WSF opens the stream the kill interrupts. The T
-        # copies are templates: `flint init --stream` materializes the
-        # stream into these shared working directories and can remove a
-        # previous iteration's extra file, so each script restores the
-        # atom it is about to add after init.
+        # M217 supervised atoms: WSV opens stream vm-b clones; WSVA is advance pulled
+        # while daemon lives; WSF opens interrupted stream. T copies are templates:
+        # `flint init --stream` materializes into shared working dirs and can remove
+        # a prior iteration's extra file, so each script restores its atom after init.
         ("WSV/x.go", "package demo\n\nfunc SupA() string { return \"sup-a\" }\n"),
         ("WSV/x2.go", "package demo\n\nfunc SupA2() string { return \"sup-a2\" }\n"),
         ("WSVT/x.go", "package demo\n\nfunc SupA() string { return \"sup-a\" }\n"),
@@ -134,44 +125,31 @@ open(os.path.join(share, "AUTH.key"), "w").write(AUTH_KEY_HEX + "\n")
 open(os.path.join(share, "ALLOW-AB.TXT"), "w").write(
     GUEST_KEY + "\n" + BGUEST_KEY + "\n")
 open(os.path.join(share, "ALLOW-A.TXT"), "w").write(GUEST_KEY + "\n")
-# Per-iteration token. The shares (and vm-b's store) outlive vgate_repeat's
-# iterations, but fork/workspace names must be fresh each boot. Both
-# guests start at "a" and rotate once per iteration, so the names below
-# cannot collide with the previous iteration's streams. `main` itself is
-# never rewritten after the first publish: it stays byte-identical to the
-# host flintd's copy, which is what lets the existing install lane
-# fast-forward instead of colliding on a persistent local stream.
+# Per-iteration token: shares and vm-b store outlive vgate_repeat, but fork/
+# workspace names must be fresh. Both guests start at "a" and rotate once per
+# iteration, preventing stream-name collision. `main` is never rewritten after
+# first publish: byte-identical to host flintd copy, letting install lane
+# fast-forward rather than collide on persistent local stream.
 open(os.path.join(share, "SEQ"), "w").write("a\n")
-# FA.SH: the M214c staged lifecycle. One GOSH, sequential children (the
-# live-dev-loop-proven shape): a1/a2 + the signed drop and host push on
-# stream `main`, then FOUR bounded FLINTD phases. A daemon started by
-# INIT is a long-lived service: its accept loop treats the bounded
-# AcceptConn idle timeout as a routine interval and keeps listening (the
-# staged phases below therefore pass the optional `--idle-exit` so a phase
-# still ends deterministically after vm-b's last connection and the next
-# command runs — one :5353 owner at a time, no second responder, no added
-# admission). Phase 1 gets 120 s: its window must outlive vm-b's discovery
-# train plus the clone before the first session resets it, and a 30 s
-# window is measurably too tight under gate load (observed
-# `flint: refuse stream_missing la` when phase 1 ended before F1's push).
-# Phases 2-4 only wait for a push that starts within ~15 s, so 60 s is
-# ample. Each daemon is started as a background job and waited with `fg`:
-# the shell's foreground wait has a 120 s budget, so a longer phase would
-# return `gosh: wait failed` and leave the daemon owning :4748 for every
-# later phase (observed `flintd: listen failed port=4748` cascades), while
-# the job table reaps by polling and has no such budget. The shipped row
-# does NOT pass the flag: the supervised daemon is persistent by default.
-#   phase 1  auth + allowlist A,B — vm-b discovers/clones/pulls and pushes
-#            its `l<N>` fork (accepted: the signed change lands in A).
-#   after 1  A advances `l<N>` with its own signed Change.
-#   phase 2  auth + allowlist A,B — vm-b's stale push on `l<N>` refuses
-#            stale_head, then its `e<N>` push is accepted.
-#   phase 3  auth + allowlist A only — vm-b's `d<N>` push refuses
-#            author_not_allowed.
-#   phase 4  auth + allowlist A,B — the same client as uid_agent (no
-#            flint-remote row binds) refuses auth_required.
-# Only then does the GOHTTPD restart loop take :5353 for the store lane.
-# JA-DONE stays the first-phase receipt the older asserts name.
+# FA.SH M214c lifecycle: one GOSH, sequential children (live-dev-loop shape) —
+# a1/a2 + signed drop/host push on `main`, then four bounded FLINTD phases.
+# INIT-started daemons treat bounded AcceptConn idle timeout as routine; phases
+# pass optional `--idle-exit` so each ends after vm-b's last conn (one :5353
+# owner, no second responder/admission). Phase 1=120s: must outlive discovery+
+# clone before first session resets window; 30s measurably tight under gate load
+# (observed `flint: refuse stream_missing la` when phase 1 ended before F1 push).
+# Phases 2-4 wait only for pushes starting within ~15s, so 60s is ample. Daemons
+# are background jobs waited with `fg`: shell foreground wait has 120s budget, so
+# longer phases return `gosh: wait failed` and leave daemon owning :4748 (observed
+# `flintd: listen failed port=4748` cascades); job-table polling reaps without it.
+# Shipped supervised row omits flag: persistent by default.
+#   phase 1  auth+allowlist A,B — discover/clone/pull, push `l<N>` accepted in A.
+#   after 1  A advances `l<N>` with own signed Change.
+#   phase 2  auth+allowlist A,B — stale `l<N>` push refuses stale_head; `e<N>` accepted.
+#   phase 3  auth+allowlist A only — `d<N>` refuses author_not_allowed.
+#   phase 4  auth+allowlist A,B — uid_agent client (no flint-remote row) refuses auth_required.
+# Then GOHTTPD restart loop takes :5353 for store lane. JA-DONE remains first-phase
+# receipt older asserts name.
 open(os.path.join(share, "JA.SH"), "w").write(
     "set N=$(cat /host/SEQ)\n"
     "if [ \"$N\" = \"a\" ]; then echo b > /host/SEQ; fi\n"
@@ -212,13 +190,11 @@ open(os.path.join(share, "JA.SH"), "w").write(
     "echo VMA-FA-DONE\n"
     "while true; do GOHTTPD.ELF ; done\n")
 
-# M217 (#3921) — vm-a's supervised journey scripts, sourced by the run-b
-# monitor stages. Nothing here edits INIT's schema, restart policy or
-# admission: the daemon is started by the SHIPPED manifest row once the
-# between-runs switch enables it, and the supervisor's own receipts
-# (`svc: start`, `svc: exit status=137`, `svc: backoff`, the next start)
-# are the lifecycle evidence. `CURA` pins the iteration token once, so an
-# INIT reload or a later stage cannot re-read a rotated `/host/SEQB`.
+# M217 (#3921) — vm-a supervised journey scripts, sourced by run-b monitor stages.
+# No INIT schema/restart/admission edit: SHIPPED manifest row starts daemon after
+# between-runs switch; supervisor receipts (`svc: start`, `svc: exit status=137`,
+# `svc: backoff`, next start) are lifecycle evidence. CURA pins iteration token so
+# INIT reload/later stage cannot re-read rotated `/host/SEQB`.
 open(os.path.join(share, "SEQB"), "w").write("a\n")
 # Stage 1: open the stream vm-b clones, then print the opt-in marker. The
 # marker is the LAST line so the stream exists before any client can be
@@ -233,15 +209,11 @@ open(os.path.join(share, "SUPSTART.SH"), "w").write(
     "FLINT.ELF commit --ws=wsv$N -m \"a-sup-$N\" || echo A-SUP-UP-TO-DATE\n"
     "echo VMA-SUP-STREAM-READY\n"
     "echo VMA-SUP-OPTOUT\n")
-# Stage 2 (after the supervisor restarted the daemon): advance the cloned
-# stream while it is live, open the stream the kill interrupts, pull
-# `main` and verify every signature the store holds — the same
-# discover/clone/commit/push/pull/verify journey the M214c phases carry,
-# now through a supervised daemon. The 40 s pause is a DELIBERATE idle
-# window, not readiness: the daemon's bounded accept wait always expires
-# at 30 s, and vm-b's next pull (gated on VMA-SUP-ADVANCED, a marker)
-# must be served by the SAME supervised pid — the proof that the timeout
-# is a routine interval and not a reason to exit.
+# Stage 2 post-restart: advance cloned stream live, open the stream the kill
+# interrupts, pull `main`, verify every store signature — M214c journey through
+# supervised daemon. 40 s pause is DELIBERATE idle, not readiness: bounded accept
+# expires at 30 s, and vm-b's marker-gated pull (VMA-SUP-ADVANCED) must use the
+# SAME pid, proving timeout is routine interval rather than exit cause.
 open(os.path.join(share, "SUPADV.SH"), "w").write(
     "set N=$(cat /host/CURA)\n"
     "FLINT.ELF init --name=wsv2$N --src=/host/WSV --stream=sv$N || echo A-SUPA-INIT-EXISTS\n"
@@ -261,32 +233,22 @@ open(os.path.join(share, "SUPADV.SH"), "w").write(
     "echo VMA-SUP-JOURNEY-DONE\n"
     "echo VMA-SUP-FAULT-READY\n"
     'exec GOSH.ELF -c "source /host/SUPKILL.SH"\n')
-# The killer runs on the supervised guest: it signals the pid INIT
-# recorded for the daemon (`svc: start name=flintd pid=`, captured by the
-# marker-driven switch into /host/SUPPID). Do not use a fixed lead here:
-# clone/fork/init cost varies enough that 70 s can fire before the first
-# fault push has landed (observed: VMB-SUP-INTERRUPTED with no prior push,
-# then `push ok changes=2` after the interruption). The exact edge is the
-# tiny sg<N> signal stream: vm-b pushes it only after one bf<N> Change is
-# already accepted and the next large Change is committed locally. Poll the
-# daemon's store for that stream's fixed file-body blob key, then kill 8 s
-# later: the following bf<N> push is mid-transfer by then (observed
-# 2026-12-01: firing 2 s after the blob landed killed the daemon before
-# the push had even dialed — every push succeeded, no interruption), and
-# the token in the payload keeps the transfer slow on repeat iterations.
-# The probe is passive because polling
-# ls-remote starves the single daemon and prevents the signal push itself
-# (observed live); do not probe with `flint log` either: local log walks
-# fork ancestry and can refuse change_missing even after the stream exists.
-# The key is the deterministic FLINT-SRC/2 file-body key of SIG/s.go. GOSH
-# caps a for-list
-# at 16 words, so these waits are bounded `while` loops (256 iterations),
-# never long numeric lists. After the kill the same script waits for the
-# iteration's DONE/s.go file-body key: vm-b pushes that tiny Change only
-# after the fault stream is recovered, remote-verified, and the independent
-# sv<N> pull has finished. The runner can therefore stop on
-# VMA-SUP-RECOVERY-LANDED instead of holding the supervised VM for a fixed
-# five-minute tail.
+# Killer runs on supervised guest, signaling INIT-recorded flintd pid (`svc: start
+# name=flintd pid=` marker-switched into /host/SUPPID). No fixed lead: clone/fork/
+# init cost varies enough that 70s can precede first fault push (observed
+# VMB-SUP-INTERRUPTED with no prior push, then `push ok changes=2` after interruption).
+# Edge is tiny sg<N> signal stream, pushed only after one bf<N> Change is accepted
+# and next large Change committed locally. Poll daemon store for its fixed file-body
+# blob key, kill 8s later: following bf<N> push is mid-transfer (observed 2026-12-01:
+# 2s firing killed before dial — every push succeeded, no interruption); payload
+# token keeps repeats slow. Probe local blob keys passively; ls-remote polling would
+# starve the single daemon and prevent signal push (observed live); never probe `flint log` —
+# local fork-ancestry walk can refuse change_missing even after stream exists. Key
+# is deterministic FLINT-SRC/2 file-body key of SIG/s.go. GOSH for-lists cap at 16
+# words, so waits are bounded `while` loops (256 iterations). After kill, wait for
+# iteration DONE/s.go file-body key: vm-b pushes it only after fault stream recovery,
+# remote verify, and independent sv<N> pull, so runner stops on VMA-SUP-RECOVERY-LANDED
+# instead of fixed five-minute tail.
 open(os.path.join(share, "SUPKILL.SH"), "w").write(
     "set N=$(cat /host/SEQB)\n"
     "set K=$(cat /host/SIGKEY$N)\n"
@@ -299,25 +261,16 @@ open(os.path.join(share, "SUPKILL.SH"), "w").write(
     "echo VMA-SUP-KILLED\n"
     "while true; do test -e /host/FLINT/blobs/$D && break; sleep 2; done\n"
     "echo VMA-SUP-RECOVERY-LANDED\n")
-# Stage 2's tail is the fault hand-off. It prints VMA-SUP-FAULT-READY
-# ("advance and pull are done") and then launches SUPKILL.SH with `exec`,
-# which returns at once: the killer runs as its own task in THIS guest —
-# the guest whose INIT recorded the daemon pid — so its `kill` reaches the
-# supervised process, and the two desks plus the killing desk all overlap
-# without racing for the console bridge. The killer's stream-created
-# trigger lands after the first successful bf<N> push and after the next
-# large Change is committed, while its push is starting; because every
-# attempt carries a real Change, the
-# interrupted attempt still meets the daemon inside its on-failure backoff
-# window. A push that succeeds before the kill is real progress; one that
-# meets the down window prints VMB-SUP-INTERRUPTED, and the leg then
-# reports its real recovery outcome — VMB-SUP-RECOVERED only when the
-# restarted daemon served the push again, otherwise VMB-SUP-RETRY-FAILED
-# with the store
-# left as an unrepaired verifiable prefix. It never claims a success it
-# did not get.
-# vm-b's share: the browse + fetch verbs; wm=none keeps the seat's EL0
-# slots for the discover/fetch children.
+# Stage 2 tail is fault hand-off: print VMA-SUP-FAULT-READY ("advance+pull done"),
+# launch SUPKILL.SH with `exec` (returns at once). Killer runs in THIS guest, whose
+# INIT recorded daemon pid, so `kill` reaches supervised process while both desks
+# plus killing desk overlap without console-bridge race. Trigger lands after first
+# successful bf<N> push and after next large Change committed/as push starts; every
+# attempt carries real Change, so interrupted attempt meets daemon on-failure backoff.
+# Pre-kill success is real progress; down-window attempt prints VMB-SUP-INTERRUPTED.
+# Report VMB-SUP-RECOVERED only if restarted daemon serves push again, otherwise
+# VMB-SUP-RETRY-FAILED with unrepaired verifiable prefix — never unearned success.
+# vm-b share: browse+fetch; wm=none keeps seat EL0 slots for discover/fetch children.
 os.makedirs(bshare, exist_ok=True)
 for name, how in (("GONETSTAT.ELF", "build-netdiag.sh"),
                   ("GOFETCH.ELF", "build-gofetch.sh")):
@@ -327,29 +280,22 @@ for name, how in (("GONETSTAT.ELF", "build-netdiag.sh"),
                  "bash tools/go/" + how)
     shutil.copy(src, os.path.join(bshare, name))
 open(os.path.join(bshare, "SETTINGS.TXT"), "w").write("#v2\nwm=none\n")
-# The browse leg lives in a script, not one -c chain: gosh caps a chain at
-# four commands. One line per bounded step keeps each chain inside the cap
-# and still orders discover -> fetch -> marker. A retry around discover is
-# NOT safe here: each bounded discover window is seconds long, and vm-a's
-# HTTPD exits 30 s after it starts accepting, so a second discover pushed
-# the fetch past that window (observed: `fetch: connect failed EINVAL`
-# after the HTTPD's `bye`). The committed single-discover timing is the
-# one inside the window.
+# Browse leg is a script because gosh caps one -c chain at four commands; one
+# bounded step per line orders discover -> fetch -> marker inside the cap. No
+# discover retry: windows are seconds, vm-a HTTPD exits 30 s after accept starts,
+# and a second discover pushed fetch past it (observed `fetch: connect failed
+# EINVAL` after HTTPD `bye`). Committed single-discover timing fits the window.
 open(os.path.join(bshare, "BROWSE.SH"), "w").write(
     "GONETSTAT.ELF discover _http._tcp\n"
     "GOFETCH.ELF http://10.0.0.16:8080/healthz\n"
     "echo vmb-browse-fetch-done\n")
 
-# M206c — vm-b's consumer side: STORE/FLINT/GOSH for the install chain,
-# OWNERS.TXT naming the two system images, a SECRETS.TXT carrying
-# flint-remote plus vm-b's own agent-sign seed at uid_user (uid-scoped:
-# see the note at the write below for why app-binding cannot bind on this
-# launcher), a keyring pinning only vm-a's public key, an enforce-mode
-# GRANTS.TXT the consent row lands in, and JB.SH — the install script the
-# -u0 gosh sources:
-# tampered drop refuses elf_mismatch first (bare line, pinned by count),
-# the honest drop verifies + installs + stands the signed ask, consent
-# writes the row, the app runs.
+# M206c — vm-b consumer: STORE/FLINT/GOSH install chain; OWNERS names both system
+# images; SECRETS.TXT carries flint-remote plus vm-b agent-sign seed at uid_user
+# (app-binding note at write); keyring pins only vm-a; enforce GRANTS.TXT receives
+# consent. JB.SH (-u0 gosh): tampered drop refuses elf_mismatch first (bare,
+# count-pinned), honest drop verifies+installs+stands signed ask, consent writes
+# row, app runs.
 for name in ("STORE.ELF", "FLINT.ELF", "FLINTD.ELF", "GOSH.ELF", "GOBUILD.ELF",
              "GOCMDCOMPILE.ELF", "GOCMDLINK.ELF"):
     src = os.path.join(".build", "go", name)
@@ -364,25 +310,20 @@ for name in os.listdir(selfhost):
     if (name.startswith("GPKG_") and name.endswith(".a")) or \
        name in ("GOIMPORT.CFG", "GOPKGS.TXT"):
         shutil.copy(os.path.join(selfhost, name), os.path.join(bshare, name))
-# M214c (#3920): vm-b authors its own signed Changes now, so it carries
-# its OWN RFC 8032 TEST 2 agent-sign seed (never vm-a's), still bound to
-# FLINT.ELF only. The auth phase runs the SAME binary under uid_agent
-# (2000), where no `flint-remote` row binds: it reads no wire secret and
-# the client refuses auth_required when the daemon challenges. A renamed
-# copy of FLINT.ELF (FLINTU) cannot stand in for that — an unknown image
-# name lands on the ambient floor, which denies `file` at exec, so the
-# client never runs (observed: `refused:file_denied name=FLINTU.ELF`).
+# M214c (#3920): vm-b authors signed Changes with its OWN RFC 8032 TEST 2
+# agent-sign seed (never vm-a's), bound only to FLINT.ELF. The SAME binary under
+# uid_agent (2000) has no flint-remote row: no wire secret, daemon challenge ->
+# client refuses auth_required. Renamed FLINTU cannot substitute: unknown image
+# hits ambient floor and is denied `file` at exec before running (observed
+# `refused:file_denied name=FLINTU.ELF`).
 open(os.path.join(bshare, "OWNERS.TXT"), "w").write(
     "#v1\nFLINT.ELF\t644\t0\t-\nSTORE.ELF\t644\t0\t-\n")
-# M214c (#3920) review fix (#3921): vm-b's rows are app-bound to
-# FLINT.ELF, exactly like vm-a's, and vm-b's launcher now arms the
-# queue-5 virtio-fs probe (`--cvc-file bshare`, above) so OWNERS.TXT is
-# loaded and `trust.system_owned_key` can see the uid_system row an
-# app-bound secret needs. The previous UID-scoped shape was a
-# consequence of the missing probe, not a deliberate trust decision —
-# with OWNERS loaded the app-bound row, not the uid, is the binding this
-# boot enforces. The uid_agent (2000) leg still reads no secret and
-# refuses auth_required: that negative is preserved unchanged.
+# M214c review fix (#3921): vm-b rows are app-bound to FLINT.ELF like vm-a's, and
+# vm-b's launcher arms the queue-5 virtio-fs probe (`--cvc-file bshare`, above)
+# so OWNERS.TXT loads and `trust.system_owned_key` sees the uid_system row an
+# app-bound secret needs. The prior UID scope was caused by the missing probe,
+# not a trust decision; with OWNERS loaded, app-binding is enforced. uid_agent's
+# auth_required negative is unchanged (see secret note below).
 open(os.path.join(bshare, "SECRETS.TXT"), "w").write(
     "#v1\nflint-remote\t1000\t" + AUTH_KEY_HEX + "\tFLINT.ELF\n"
     "agent-sign\t1000\t" + BGUEST_SEED + "\tFLINT.ELF\n")
@@ -408,10 +349,9 @@ os.makedirs(os.path.join(bshare, "FW"), exist_ok=True)
 for _i in range(1, 3):
     body = "package demo\n\nfunc FaultB%d() string { return \"fault-b%d\" }\n" % (_i, _i)
     if _i == 2:
-        # The second pre-kill Change is deliberately a real payload, not a
-        # one-line file: once the sg<N> edge opens, the next push is inside
-        # blob replication long enough for the supervised kill to split it.
-        # Fixed-seed hex inside a valid Go string does not compress away.
+        # Second pre-kill Change is a real payload, not one line: once sg<N> edge
+        # opens, next push stays inside blob replication long enough for supervised
+        # kill to split it. Fixed-seed hex in a valid Go string does not compress away.
         import random as _random
         rng = _random.Random(3921)
         hexrows = []
@@ -452,11 +392,10 @@ for _tok, _key, _donekey in (
     open(os.path.join(share, "SIGKEY" + _tok), "w").write(_key + "\n")
     open(os.path.join(bshare, "DONEKEY" + _tok), "w").write(_donekey + "\n")
     open(os.path.join(share, "DONEKEY" + _tok), "w").write(_donekey + "\n")
-# The alternate corpus: same paths, different bytes. The fault leg adds one
-# pass of each corpus in turn, so every attempt carries a real Change
-# (`new` on the first pass, `modified` after) instead of an up-to-date
-# no-op — a train of no-op pushes has nothing in flight for the kill to
-# split, which is how an honest fault leg degrades into a vacuous pass.
+# Alternate corpus: same paths, different bytes. Fault leg alternates corpora so
+# every push carries a real Change (`new` first pass, `modified` after), never an
+# up-to-date no-op with nothing in flight for kill to split (the vacuous-pass
+# degradation assert-b pins).
 os.makedirs(os.path.join(bshare, "FWS"), exist_ok=True)
 for _i in range(1, 3):
     open(os.path.join(bshare, "FWS", "f%d.go" % _i), "w").write(
@@ -477,12 +416,10 @@ open(os.path.join(bshare, "GRANTS.TXT"), "w").write(
     "GOCMDCOMPILE.ELF\t*\tfile,memory,process,debug,net\n"
     "GOCMDLINK.ELF\t*\tfile,memory,process,debug,net\n"
     "FLINTD.ELF\t*\tfile,memory,process,debug,net\n")
-# The tampered leg is a BARE line: its expected outcome IS the refusal, so
-# the `X || sleep 1 ; X` retry idiom (correct on every happy-path verb
-# below) would re-run it after every guaranteed failure. The judge pins
-# `store: refuse elf_mismatch HUBAPP.ELF` at exactly one per JB2-DONE
-# completion, and the retry made that structurally unreachable — observed
-# 2 refusals for 1 pass on every iteration before this line was bare.
+# Tampered leg is BARE: refusal is expected, so happy-path `X || sleep 1 ; X`
+# would re-run every guaranteed failure. Judge pins `store: refuse elf_mismatch
+# HUBAPP.ELF` exactly once per JB2-DONE; retry made that unreachable — observed
+# 2 refusals per pass before this line was bare.
 open(os.path.join(bshare, "JB.SH"), "w").write(
     "STORE.ELF install main --remote=10.0.0.2:4853 --channel=http://10.0.0.16:8080/DROPBAD\n"
     "STORE.ELF install main --remote=10.0.0.2:4853 --channel=http://10.0.0.16:8080/DROP || sleep 1 ; STORE.ELF install main --remote=10.0.0.2:4853 --channel=http://10.0.0.16:8080/DROP\n"
@@ -496,17 +433,14 @@ open(os.path.join(bshare, "JB2.SH"), "w").write(
     "HUBAPP.ELF || sleep 1 ; HUBAPP.ELF\n"
     "echo JB2-DONE\n")
 
-# M214c (#3920) — vm-b's direct-sync legs, one bounded script per FLINTD
-# phase. Each is sourced by a monitor `GOSH.ELF -c` (foreground, so the
-# console bridge stays busy until the script's marker; the next phase's
-# client queues behind it with --retry-busy). N is the per-iteration
-# token both shares rotate; stream names `l$N`/`e$N`/`d$N` are therefore
-# fresh even though vm-b's store survives vgate_repeat's iterations.
+# M214c (#3920) — vm-b direct sync: one bounded script per FLINTD phase, sourced
+# by foreground monitor `GOSH.ELF -c` so console bridge stays busy until marker;
+# next client queues with --retry-busy. Rotated per-iteration N keeps
+# `l$N`/`e$N`/`d$N` fresh although vm-b's store survives vgate_repeat.
 #
-# F1: discover AFTER vm-a's announce burst (the client is gated on
-# 'flintd: advertise burst done'), then clone/pull `main` and push the
-# `l<N>` fork the stale leg advances later. `flint log` is the raw-history
-# receipt on B; verify --all re-walks every signature against TRUSTED.
+# F1: after vm-a's announce burst ('flintd: advertise burst done'), discover,
+# clone/pull `main`, push `l<N>` fork the stale leg advances. `flint log` is B's
+# raw-history receipt; verify --all re-walks signatures against TRUSTED.TXT.
 open(os.path.join(bshare, "F1A.SH"), "w").write(
     "set N=$(cat /host/SEQ)\n"
     "echo $N > /host/CUR\n"
@@ -569,11 +503,10 @@ open(os.path.join(bshare, "F3.SH"), "w").write(
     "FLINT.ELF commit --ws=bd$N -m \"b-denied-$N\"\n"
     "FLINT.ELF push --remote=10.0.0.16:4748 --stream=d$N\n"
     "echo VMB-F3-DONE\n")
-# F4: the same push as uid_agent, where no flint-remote row binds. The
-# client reads no wire secret, the daemon answers hello with a nonce, and
-# the client refuses auth_required itself — the literal line the card
-# asks for. Bare, not the retry idiom: the refusal IS the expected
-# outcome, and a retry would print it twice.
+# F4: same push as uid_agent, where no flint-remote row binds. Client reads no
+# wire secret; daemon hello nonce leads client itself to refuse auth_required —
+# the card's literal line. Bare, not retry idiom: refusal is expected and retry
+# would print it twice.
 open(os.path.join(bshare, "F4.SH"), "w").write(
     "set N=$(cat /host/CUR)\n"
     "sleep 5\n"
@@ -656,41 +589,31 @@ if "this runner owns the segment hub" not in log_text:
     sys.exit("vm-b is not the hub owner — first-runner-binds violated; "
              "runner log tail: " + log_text[-2000:])
 
-# vm-b's leg file: dhcp, the paced ARP settle + B->A ping train, then ONE
-# GOSH whose children browse and fetch sequentially.
+# vm-b legs: dhcp, paced ARP settle + B->A ping train, then ONE GOSH whose children
+# browse/fetch sequentially.
 #
-# The settle is load-bearing and is why the train cannot simply be typed
-# after the browse. The kernel learns a peer's MAC only from an ARP reply
-# for an outstanding solicitation, the pending slot never lapses inside a
-# run, but the FIRST reply can trickle in tens of seconds after the guest
-# binds (observed live: 42 `net ping` attempts errored 'peer not in ARP
-# table' while the same guest resolved the entry a minute later, and
-# another run learned .16 only after ~20 s of pacer waits). GOFETCH refuses
-# an unresolved peer outright ('no route ... resolve first'), so a fetch
-# immediately after the browse fails on a cold B. Each cycle therefore
-# sends `net ping 10.0.0.2` first — the runner's --net-arp-respond target
-# gets no ICMP answer, so the monitor's bounded wait is a real ~1 s
-# delay — then re-opens the .16 solicitation and pings it. The train is a
-# settle, not the acceptance: five cycles plus the paced browse is enough
-# on the observed runs, and the B->A echo itself is typed by its own
-# client only after A logs the fetch (vmb-ping-legs.txt), so a reply that
-# trails the train can no longer fail the run. Only then does the browse
-# run — after A's burst, as the client's --after boundary requires.
+# Settle is load-bearing: kernel learns peer MAC only from ARP reply to outstanding
+# solicitation; pending slot never lapses in a run, but first reply can take tens of
+# seconds after bind (observed 42 `net ping` attempts errored 'peer not in ARP table'
+# before resolution a minute later; another run learned .16 after ~20s pacer waits).
+# GOFETCH refuses unresolved peer ('no route ... resolve first'), so immediate post-
+# browse fetch fails cold B. Each cycle sends `net ping 10.0.0.2` first
+# (--net-arp-respond target never
+# answers, making monitor bounded wait a real ~1s), reopens .16 solicitation, then
+# pings it. Five cycles + paced browse sufficed on observed runs; echo client types
+# only after A logs fetch (vmb-ping-legs.txt), so trailing reply cannot fail run.
+# Browse runs after A burst per client --after boundary.
 #
-# GOSH's children run sequentially, so the fetch cannot start until
-# GONETSTAT's bounded window has closed and its resolved service line has
-# printed. That ordering is the card's acceptance (M206b residual, #3814):
-# a monitor `exec` browse is asynchronous, so a fetch typed after it raced
-# the browse and could reach /healthz before B had folded the answer. Each
-# child runs with its OWN manifest row's words (GONETSTAT: net + net-mdns;
-# GOFETCH: net), the same shape JB.SH's STORE/FLINT children rely on.
+# Sequential GOSH children prevent fetch starting until GONETSTAT bounded window
+# closes and prints resolved service line — M206b residual acceptance (#3814). Async
+# monitor `exec` browse typed before fetch once raced it and could reach /healthz
+# before B folded answer. Children use own manifest words (GONETSTAT net+net-mdns;
+# GOFETCH net), JB.SH shape.
 #
-# The watchdog arm leads the legs, before even dhcp: an unanswered .99
-# solicitation keeps a pending slot valid for B's whole session (B's
-# runner spans all runs) — observed live: a stall during the dhcp legs
-# killed every pump unanswered with owed=0, reset never armed. Armed
-# first, the rxq stall-reset stays live through dhcp, the browse AND
-# the install legs — where a mid-transfer wedge would otherwise tear.
+# Watchdog arms before dhcp: unanswered .99 solicitation keeps pending slot valid
+# for B's whole cross-run session. Observed dhcp-leg stall killed every pump
+# unanswered owed=0, reset never armed. Armed first, rxq stall-reset stays live
+# through dhcp/browse/install, where mid-transfer wedge would otherwise tear.
 legs = ["net arp 10.0.0.99", "net dhcp"] * 5
 legs += ["net arp 10.0.0.16", "net arp 10.0.0.2"]
 for _ in range(5):
@@ -701,58 +624,38 @@ for _ in range(5):
 legs += ['exec GOSH.ELF -c "source /host/BROWSE.SH"']
 open(os.path.join(rd, "vmb-legs.txt"), "w").write("\n".join(legs) + "\n")
 
-# vm-b's B->A echo legs, typed by a SECOND run-a client gated on A's
-# 'httpd: request /healthz' — that line means B already resolved and used
-# `10.0.0.16` for the health fetch. A monitor `exec` is asynchronous, so a
-# ping typed right after the browse raced GOFETCH's ARP resolution: on cold
-# boots A's solicited reply can trail the whole monitor-paced train, and the
-# ping ran before `.16` was in B's table (`error: peer not in ARP table`).
-# Waiting for A's request line makes the order deterministic: discovery
-# folded the answer, the fetch resolved and used `10.0.0.16`, and only then
-# does this leg solicit, resolve (the `is at` line) and echo. The split
-# marker string keeps the console echo of the typed line from matching.
+# vm-b B->A echo: a SECOND run-a client gated on A's 'httpd: request /healthz'
+# (proof B resolved/used `10.0.0.16` for the health fetch). Monitor `exec` is
+# async; immediate ping raced GOFETCH ARP resolution, and cold A replies can trail
+# the paced train, so ping ran before `.16` entered B's table (`error: peer not
+# in ARP table`). Gated order is deterministic: discovery folded answer -> fetch
+# resolved/used .16 -> solicit/resolve (`is at`)/echo. Split marker prevents the
+# typed line's console echo matching.
 open(os.path.join(rd, "vmb-ping-legs.txt"), "w").write(
     "net arp 10.0.0.16\n"
     "net ping 10.0.0.16\n"
     'exec GOSH.ELF -c "echo vmb-ping""-done"\n')
 
-# vm-b's M206c leg file — typed by the M206c run-a client once 'flint:
-# push ' lands on A's serial. TWO monitor execs (both async spawns): a
-# detached gosh loops `GOFETCH ... /keepalive` — the keep-alive traffic
-# that keeps whichever GOHTTPD instance is bound from hitting its 30 s
-# AcceptConn expiry mid-install (JA.SH's restart loop only covers the
-# publish gap; a served conn resets the window, so a live instance stays
-# bound for the whole leg) — and the plain (uid_user) gosh that sources
-# JB.SH, whose children run sequentially — the live-dev-loop-proven
-# shape for the install legs (the flint-remote secret serves the
-# uid-1000 lane).
+# vm-b M206c legs, typed once A logs 'flint: push ': two async monitor execs.
+# Detached gosh loops paced/bounded `GOFETCH ... /keepalive`; uid_user gosh sources
+# JB.SH, whose sequential children are proven install shape (flint-remote secret
+# serves uid 1000). /keepalive prevents bound GOHTTPD hitting 30s AcceptConn expiry
+# mid-install: any served conn resets window; JA.SH restart loop covers publish gap only.
 #
-# The keep-alive is PACED and BOUNDED, and both are load-bearing. vm-b is
-# one long-lived peer_watch runner across all of vgate_repeat's
-# iterations, so this line is typed once per iteration into the SAME
-# shell and the loops stack: an unpaced `while true; do GOFETCH ...; done`
-# spins a new TCP connection with no gap, and by iterations 2-3 two or
-# three of them were churning the guest's bounded client-slot table
-# against STORE's own two connections. Observed on the 2026-11-06
-# reference run: 200 keep-alive fetches connected and only 6 EOFs, while
-# the four installs in iterations 2-3 were refused `store: refuse
-# channel_missing` and A never saw their GETs at all (`httpd: request
-# /DROP*` = 0). `sleep 20` holds the 30 s window open with one fetch per
-# loop per 20 s, i.e. the same coverage at ~100x less socket churn. The
-# 10-iteration bound (~200 s, longer than any one M206c leg) then ends
-# the loop instead of leaving a `while true` running to the end of the
-# whole K=3 run — observed 2026-11-19 a-03: with three unbounded loops
-# the guest logged `net: rxq reset n=89`, A's ARP repl froze at 0 and
-# the install refused channel_missing.
+# Pacing/bounding required because one peer_watch vm-b spans vgate_repeat: line
+# re-enters SAME shell each iteration and loops stack. Unpaced
+# `while true; do GOFETCH ...; done` loops churn bounded
+# client-slot table against STORE's two conns (observed 2026-11-06: 200 keepalive
+# fetches, 6 EOFs, iteration-2/3 installs refused `store: refuse channel_missing`,
+# `/DROP*` GETs=0). `sleep 20` gives same 30s coverage at ~100x less socket churn;
+# 10-iteration (~200s) bound outlives one M206c leg without running through K=3.
+# Observed 2026-11-19 a-03 with three unbounded loops: `net: rxq reset n=89`,
+# A ARP repl=0, install channel_missing.
 #
-# The keep-alive hits /keepalive, NOT /healthz: A's stage-2 (the A->B
-# ARP/ping proof) and the B->A echo client both gate on 'httpd: request
-# /healthz', which must mean "vm-b's browse fetch just landed". A stacked
-# keep-alive from an earlier iteration printing /healthz made that marker
-# fire mid-train in iterations 2-3; A's 21 pings then arrived while B's
-# rxq was stalled, B's icmp repl froze, and A's pong stayed 0 (observed
-# 2026-11-19, a-02: A req=40/repl=11/pong=0, B repl frozen at 42). Any
-# served path keeps the connection window open, so /keepalive is enough.
+# Not /healthz: that marker gates A ARP/ping proof and B->A echo, meaning "vm-b
+# browse fetch landed". Stacked earlier keepalives firing /healthz made A's 21
+# pings arrive while B rxq stalled; observed 2026-11-19 a-02 A req=40/repl=11/
+# pong=0, B repl frozen 42. Any served path keeps window open, so /keepalive suffices.
 open(os.path.join(rd, "vmb-store-legs.txt"), "w").write(
     "net arp 10.0.0.2\n"
     "net\n"
@@ -762,33 +665,23 @@ open(os.path.join(rd, "vmb-store-legs.txt"), "w").write(
     'exec GOSH.ELF -c "for i in 1 2 3 4 5 6 7 8 9 10; do GOFETCH.ELF http://10.0.0.16:8080/keepalive ; sleep 20 ; done"\n'
     'exec GOSH.ELF -c "source /host/JB.SH"\n'
     "net recv\n")
-# M214c (#3920): one GOSH per FLINTD phase, typed with a busy-retry
-# client so no two sync scripts race the store. Phase 4 is the auth leg:
-# uid_agent (2000) has no `flint-remote` row, so the same FLINT.ELF
-# client is challenged and refuses auth_required. `exec -u2000` only
-# spells the principal; the secret split, not a renamed binary, is what
-# makes the client keyless (a renamed copy lands on the ambient floor and
-# is refused at exec before it can run — observed `refused:file_denied`).
-# Phase 1 is deliberately split into clone, push, build, and receipt
-# inputs. The monitor shell has no sleep/wait primitive and its job slots
-# are not synchronization (F1C starts a background FLINTD, so repeat
-# iterations can find slot 1 occupied or already reaped); --retry-busy only
-# queues clients, it does not choose which queued client wins. A host-side
-# chain watcher therefore waits for vm-b's own serial markers and launches
-# each copy of vgate-client only after the previous unit is complete. The
-# compile itself is monitor-exec'd, never a GOSH child (the live-dev-loop
-# task-cap rule). The ORDER is the load-bearing part: F1C leads the build
-# because only its `l<N>` push must land while vm-a's phase-1 daemon still
-# listens — the daemon exits after 30 idle seconds and the compile alone
-# burns about that long with the wire silent (observed 2026-12-01: F1A
-# done tick 95, build OK tick 125, push tick 140 — create landed in phase
-# 2 and vm-a's pull-back refused stream_missing). The build product is
-# end-of-run evidence with its own 120 s assert grace, so it trails the
-# push instead of blocking it. gobuild's own `build OK ->` line names the
-# per-iteration product, so no separate receipt session is needed — one
-# fewer console client for the F2-F4 phases to queue behind (observed
-# 2026-12-01: a third chained session starved F2/F4 past their 180 s
-# connect budgets).
+# M214c (#3920): one GOSH per FLINTD phase, typed by busy-retry client so sync
+# scripts never race store. Phase 4 auth: uid_agent (2000) lacks `flint-remote` row,
+# so same FLINT.ELF client is challenged and refuses auth_required. `exec -u2000`
+# only names principal; secret split, not renamed binary, makes it keyless (renamed
+# copies hit ambient floor, refused at exec — observed `refused:file_denied`). Phase
+# 1 splits clone/push/build/receipt because monitor shell lacks sleep/wait, job slots
+# are not synchronization (F1C backgrounds FLINTD; repeats can find slot 1 occupied/
+# reaped), and --retry-busy queues clients without choosing winner. Host chain watcher
+# waits for vm-b serial markers and launches each vgate-client after prior completion.
+# Compile is monitor-exec'd, never GOSH child (live-dev-loop task-cap rule). ORDER is
+# load-bearing: F1C leads because `l<N>` push must reach vm-a phase-1 daemon before
+# 30 idle seconds expire; compile alone burns about that long with wire silent
+# (observed 2026-12-01 F1A tick95, build OK tick125, push tick140 — create landed
+# phase 2; vm-a pull-back refused stream_missing). Build product is end-of-run
+# evidence with 120s assert grace, so trails push. gobuild `build OK ->` names
+# per-iteration product, avoiding another receipt session; observed 2026-12-01 a
+# third chained session starved F2/F4 past 180s connect budgets.
 open(os.path.join(rd, "vmb-f1a.txt"), "w").write(
     'exec GOSH.ELF -c "source /host/F1A.SH"\n')
 open(os.path.join(rd, "vmb-f1build.txt"), "w").write(
@@ -799,12 +692,10 @@ open(os.path.join(rd, "vmb-f1build.txt"), "w").write(
 open(os.path.join(rd, "vmb-f1c.txt"), "w").write(
     'exec GOSH.ELF -c "source /host/F1C.SH"\n')
 
-# The chain watcher is host plumbing, not evidence: it never fabricates a
-# marker, it only types the next input after the guest itself printed the
-# previous completion marker. It counts VMB-F1A-DONE occurrences because
-# vm-b (and its serial) span every repeated iteration while run-a's serial
-# is fresh per boot. When the run directory disappears at gate teardown the
-# watcher exits rather than leaking.
+# Chain watcher is host plumbing, not evidence: it never fabricates markers, only
+# types next input after guest printed prior completion. It counts VMB-F1A-DONE
+# because vm-b/serial span repeated iterations while run-a serial is fresh per
+# boot; disappearing run directory makes watcher exit rather than leak.
 f1chain = r'''import os, subprocess, sys, time
 rd, ser, client = sys.argv[1:4]
 addr = "127.0.0.1:24720"
@@ -864,28 +755,20 @@ for _ph in (2, 3, 4):
         'exec%s GOSH.ELF -c "source /host/F%d.SH"\n'
         % (" -u2000" if _ph == 4 else "", _ph))
 
-# M217 (#3921) — vm-b's supervised journey. Two GOSH legs, one console
-# session each, both gated on markers the DAEMON's guest prints to its
-# serial (a desk's own markers arrive on the console bridge's client
-# capture, not in a serial file, so they cannot gate the next desk):
-#   SUP1  discover the supervised daemon's instance after its burst,
-#         clone the stream vm-a opened, pull it, author a signed fork and
-#         push it back — the ordinary journey.
-#   SUP2  one session for the rest: the fault leg begins immediately —
-#         clone vm-a's
-#         `fv<N>` and push a REAL multi-Change suffix in a bounded train
-#         alternating the /host/BWSF and /host/FWS byte variants of the
-#         same paths, so every add is new-or-modified and every push
-#         carries bytes. A's stage 2 has already launched
-#         SUPKILL.SH in its own guest, and its lead lands inside this
-#         train; the failed push prints VMB-SUP-INTERRUPTED and the
-#         retries after the restart finish the stream. The pull after the
-#         restart is honest either way: it either recovers the verified
-#         complete suffix or refuses stream_torn (recorded as
-#         VMB-SUP-TORN) — no silent repair, no fabricated success. Only
-#         then does the leg pull and verify vm-a's advanced sv<N>; keeping
-#         that independent evidence after the train prevents its blob
-#         replication cost from consuming the killer's fixed lead.
+# M217 (#3921) — vm-b supervised journey: two GOSH legs/one console session each,
+# gated on serial markers from DAEMON guest (desk markers reach console-bridge client
+# capture, not serial, so cannot gate next desk):
+#   SUP1  after burst, discover supervised instance, clone/pull vm-a stream, author
+#         signed fork, push back — ordinary journey.
+#   SUP2  fault leg immediately: clone vm-a `fv<N>`, push REAL multi-Change suffix in
+#         bounded train alternating /host/BWSF and /host/FWS byte variants of same
+#         paths, so every add is new-or-modified and every push carries bytes. A stage
+#         2 already launched SUPKILL.SH; lead lands inside train. Failed pushes print
+#         VMB-SUP-INTERRUPTED; post-restart retries finish stream. Post-restart pull
+#         either recovers verified complete suffix or refuses stream_torn
+#         (VMB-SUP-TORN) — no silent repair/fabricated success. Only then pull/verify
+#         vm-a advanced sv<N>; independent evidence after train prevents blob
+#         replication cost consuming killer's fixed lead.
 open(os.path.join(bshare, "SUP1.SH"), "w").write(
     "set N=$(cat /host/SEQB)\n"
     "echo $N > /host/CURB\n"
@@ -958,64 +841,30 @@ open(os.path.join(rd, "vmb-consent-legs.txt"), "w").write(
     'exec -u0 GOSH.ELF -c "source /host/JB2.SH"\n'
     "net recv\n")
 
-# Host flintd on this spec's own lane (127.0.0.1:4853 <-> 10.0.0.2:4853
-# through EACH runner's --net-tcp-respond relay): the live-dev-loop
-# pattern, an EMPTY store so vm-a's push `create`s stream main — and
-# every later iteration answers 'push up to date'. The signed Changes
-# are the trust plane; no guest FLINT server exists (the M206 index's
-# explicit non-goal), so the canonical remote is the host daemon both
-# guests reach through their own runner.
-sys.path.insert(0, os.path.join(os.getcwd(), "tools", "lib"))
-import oracle
-flint_server = oracle.resolve_or_exit("flint-server")
-flintd = os.path.join(str(flint_server.root), "zig-out", "bin", "flintd")
+# Host flintd on lane 4853 (127.0.0.1:4853 <-> 10.0.0.2:4853 via EACH runner's
+# --net-tcp-respond), live-dev-loop pattern, EMPTY store: vm-a's first push
+# `create`s main, later iterations answer 'push up to date'. Signed Changes are
+# trust plane; no guest FLINT server exists (M206 explicit non-goal), so canonical
+# remote is the host daemon both guests reach through their own runner.
+sys.path.insert(0, "tools/gate")
+import flintdlaunch
+flint_server, flintd = flintdlaunch.resolve_server()
 flintd_store = os.path.join(rd, "hubd-store")
 subprocess.check_call([flintd, "init", "--store=" + flintd_store])
-auth_key_file = os.path.join(rd, "flint-auth.key")
-open(auth_key_file, "w").write(AUTH_KEY_HEX + "\n")
-# Lane claim (issue #3909): this hook used to sweep 4853 with
-# `lsof -ti tcp:4853 | xargs kill -9`, which kills ANY holder. 4853 is this
-# spec's own lane, but a second worktree running this same spec is normal in
-# the multiagent model, and the sweep would SIGKILL that run's hubd mid-gate.
-# tools/lib/port_guard.py leases the lane instead: a LIVE sibling is refused
-# by name (exit 3, nothing signaled), while a dead run's leftover hubd is
-# reaped — the #3731 self-heal this sweep was reaching for, without the
-# collateral. check=True because a refusal must fail setup, not be swallowed.
-subprocess.run([sys.executable,
-                os.path.join("tools", "lib", "port_guard.py"),
-                "4853"],
-               check=True)
-time.sleep(0.2)
-flintd_log = open(os.path.join(rd, "hubd.log"), "wb")
-# No --auth-key: the daemon serves without an auth challenge. The
-# wire-secret lane (auth_required) is a live-dev-loop concern, not this
-# card's verification bar — the trust evidence here is the clone's
-# Ed25519 verify + the signed-release sha gate.
-flintd_proc = subprocess.Popen(
-    [flintd, "serve", "--store=" + flintd_store,
-     "--listen=127.0.0.1:4853"],
-    stdout=flintd_log, stderr=subprocess.STDOUT, start_new_session=True)
-import socket as _socket
-flintd_up = False
-for _ in range(100):
-    try:
-        s = _socket.create_connection(("127.0.0.1", 4853), 0.2)
-        s.close()
-        flintd_up = True
-        break
-    except OSError:
-        if flintd_proc.poll() is not None:
-            break
-        time.sleep(0.1)
-if not flintd_up:
-    sys.exit("hubd did not come up on 127.0.0.1:4853 (see hubd.log)")
+auth_key_file = flintdlaunch.write_auth_key(rd, AUTH_KEY_HEX)
+# port_guard leases lane 4853: LIVE same-spec sibling is refused by name (exit 3,
+# nothing signaled); dead hubd is reaped (#3909/#3731), unlike the old
+# `lsof -ti tcp:4853 | xargs kill -9` sweep.
+# check=True fails setup on refusal. No --auth-key: auth_required is live-dev-loop
+# scope; trust evidence here is clone Ed25519 verify + signed-release sha gate.
+flintd_proc, flintd_log = flintdlaunch.launch(
+    flintd, flintd_store, 4853, os.path.join(rd, "hubd.log"),
+    up_error="hubd did not come up on 127.0.0.1:4853 (see hubd.log)")
 
-# dropwatch: the tampered channel B refuses by name. A's publish writes
-# /host/DROP/main/{release.go,HUBAPP.ELF} mid-run; this watcher waits for
-# both members (with a settle poll, the same read-after-write discipline
-# the run-04 python used), then drops DROPBAD — the same release.go and
-# the ELF with one byte flipped, so release.go still verifies and the
-# sha gate alone produces 'store: refuse elf_mismatch HUBAPP.ELF'.
+# dropwatch for tampered channel B refuses by name: wait for A's published
+# /host/DROP/main/{release.go,HUBAPP.ELF} (settle poll, run-04 read-after-write
+# discipline), then drop DROPBAD — same release.go, ELF one byte flipped. Manifest
+# still verifies and sha gate alone yields `store: refuse elf_mismatch HUBAPP.ELF`.
 dropwatch = '''
 import os, shutil, sys, time
 share, logp = sys.argv[1], sys.argv[2]
@@ -1513,7 +1362,7 @@ log.close()
 print("m217: staged the shipped manifest (flintd disabled) + the marker-driven "
       "opt-in switch for run b; token rotated")
 # end assert-a-python-04
-# unit assert-b-python-01 lines=229
+# unit assert-b-python-01 lines=220
 import json, os, pathlib, shutil, sys
 rd = os.environ["RUN_DIR"]
 share = pathlib.Path(os.environ["VG_SHARE"])
@@ -1578,11 +1427,9 @@ else:
     if "flintd: idle exit" in seg:
         fail.append("the supervised daemon used the optional idle exit")
 
-# --- one pid served every pre-kill connection ------------------------------
-# The supervised daemon must survive the bounded accept wait expiring
-# (the deliberate 40 s idle window in stage 2) and then serve vm-b's
-# later pull on the SAME pid. Any exit before the kill means the timeout
-# still ended the service.
+# Same supervised pid must survive bounded accept expiry (stage 2's deliberate
+# 40 s idle) and serve vm-b's later pull. Any pre-kill exit means timeout ended
+# the service.
 if "VMA-SUP-KILL-PID=" in ser:
     pre = ser[:ser.index("VMA-SUP-KILL-PID=")]
     if "svc: exit name=flintd" in pre:
@@ -1592,13 +1439,10 @@ if "VMA-SUP-KILL-PID=" in ser:
         fail.append("the supervised daemon served fewer than three "
                     "connections before the kill")
 
-# --- the desk: a real discovery, the journey, an interrupted push ----------
-# The second desk's console is the harness console bridge, and the bridge
-# hands the guest's output to the attached client: on this leg the bytes
-# arrive in the client captures, not in the spawned runner's serial file.
-# Both are guest output, so the judging text is the desk's own captured
-# console (plus the serial when the runner also mirrored it there, which it
-# does on other legs).
+# Desk evidence: console bridge hands guest output to attached client, so on this
+# leg bytes arrive in client captures, not spawned runner serial. Both are guest
+# output; judging text is desk captured console (plus serial where runner mirrored
+# it on other legs). Covers real discovery, journey, interrupted push.
 desk = ser_b
 for _n in (1, 2):
     _p = os.path.join(rd, "client-b-sup%d.out" % _n)
@@ -1639,12 +1483,10 @@ for _m, _txt in (("VMB-SUP-RECOVERED", "recovery"),
     _i = desk.find(_m)
     if _i >= 0 and i_fail >= 0 and _i < i_fail:
         fail.append("the leg reported " + _txt + " before the interruption")
-# The kill must split a REAL sync: the fault train stages new bytes on its
-# first pass and modified bytes on the next two (the /host/BWSF and
-# /host/FWS variants of the same paths), and each of those pushes carries a
-# Change to bf<N>. A train of up-to-date no-ops would have nothing in
-# flight, so this is the assertion that keeps the fault leg from passing
-# vacuously.
+# Kill must split REAL sync: fault train stages new bytes first pass and modified
+# bytes next two (/host/BWSF,/host/FWS same paths), each push carrying a Change to
+# bf<N>. Up-to-date no-ops leave nothing in flight; this assertion prevents a
+# vacuous fault-leg pass.
 add_re = r"flint: add files=1 new=(\d+) modified=(\d+)"
 real_adds = sum(int(m.group(1)) + int(m.group(2))
                 for m in re.finditer(add_re, desk))
@@ -1717,12 +1559,10 @@ else:
 if not any("flint: verify " in l for l in ser.splitlines()):
     fail.append("vm-a never verified the supervised store")
 
-# vgate_repeat reuses this armed share for the next run a. The opt-in copy is
-# evidence only inside run b; leaving it enabled lets the next cold boot's INIT
-# autostart FLINTD beside GOHTTPD, where the two advertisers race the guest's
-# single :5353 owner (observed: `flintd: advertise bind failed` on a-02/a-03).
-# Restore the byte-exact shipped manifest after the supervised evidence has
-# been read, before the next iteration boots.
+# vgate_repeat reuses this armed share. Opt-in copy is run-b evidence only; leaving
+# it enabled makes next cold boot INIT autostart FLINTD beside GOHTTPD, racing the
+# single :5353 owner (observed `flintd: advertise bind failed` a-02/a-03). Restore
+# byte-exact shipped manifest after supervised evidence, before next iteration.
 try:
     (share / "SETTINGS.TXT").write_text("#v2\nwm=none\n")
     (share / "INIT/SERVICES.JSON").write_bytes(

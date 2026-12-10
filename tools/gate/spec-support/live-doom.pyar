@@ -1,5 +1,5 @@
 # vgate-python-archive v1
-# unit setup-01 lines=241
+# unit setup-01 lines=221
 import hashlib, os, shutil, subprocess, sys
 
 share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
@@ -7,6 +7,8 @@ os.makedirs(share, exist_ok=True)
 
 sys.path.insert(0, os.path.join(os.getcwd(), "tools", "lib"))
 import oracle
+sys.path.insert(0, "tools/gate")
+import flintdlaunch
 doom_engine = oracle.resolve_or_exit("doom-engine")
 engine = str(doom_engine.root)
 elf = str(doom_engine.artifact)
@@ -88,9 +90,8 @@ for name, cmd in (
 
 # flintd serves the doom stream — the flint-server sibling pattern from
 # go-flint (FLINT_SERVER_DIR else ../flint-server, zig build per run).
-flint_server = oracle.resolve_or_exit("flint-server")
+flint_server, flintd = flintdlaunch.resolve_server()
 flintd_rev = flint_server.revision
-flintd = os.path.join(str(flint_server.root), "zig-out", "bin", "flintd")
 
 flintd_store = os.path.join(run, "flintd-store")
 os.makedirs(os.path.join(flintd_store, "streams"), exist_ok=True)
@@ -100,31 +101,10 @@ with open(os.path.join(flintd_store, "streams", doom_sid + ".json"), "w") as f:
     f.write(json.dumps(stream_rec, separators=(",", ":")) + "\n")
 
 AUTH_KEY_HEX = "ab" * 32
-auth_key_file = os.path.join(run, "flint-auth.key")
-open(auth_key_file, "w", encoding="utf-8").write(AUTH_KEY_HEX + "\n")
-subprocess.run([sys.executable,
-                os.path.join("tools", "lib", "port_guard.py"),
-                "4763"],
-               check=True)
-time.sleep(0.2)
-flintd_log = open(os.path.join(run, "flintd.log"), "wb")
-flintd_proc = subprocess.Popen(
-    [flintd, "serve", "--store=" + flintd_store,
-     "--listen=127.0.0.1:4763", "--auth-key=" + auth_key_file],
-    stdout=flintd_log, stderr=subprocess.STDOUT, start_new_session=True)
-flintd_up = False
-for _ in range(100):
-    try:
-        s = socket.create_connection(("127.0.0.1", 4763), 0.2)
-        s.close()
-        flintd_up = True
-        break
-    except OSError:
-        if flintd_proc.poll() is not None:
-            break
-        time.sleep(0.1)
-if not flintd_up:
-    sys.exit("flintd did not come up on 127.0.0.1:4763 (see flintd.log)")
+auth_key_file = flintdlaunch.write_auth_key(run, AUTH_KEY_HEX)
+flintd_proc, flintd_log = flintdlaunch.launch(
+    flintd, flintd_store, 4763, os.path.join(run, "flintd.log"),
+    auth_key_file=auth_key_file)
 print("flintd: serving %s on 127.0.0.1:4763 pid=%d rev=%s"
       % (flintd_store, flintd_proc.pid, flintd_rev))
 
