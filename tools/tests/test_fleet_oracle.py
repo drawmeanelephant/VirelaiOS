@@ -1351,13 +1351,20 @@ class TestFleetOracle(unittest.TestCase):
 
     def test_every_consuming_spec_calls_the_resolver_for_that_oracle(self):
         pins = oracle.load_pins(ROOT / "tools/lib/oracles.tsv")
+        # Units delegating to tools/gate/flintdlaunch.py resolve through that
+        # shared helper instead of inline; the helper itself must carry the
+        # pinned resolver call for the delegation to satisfy this ratchet.
+        helper = (ROOT / "tools/gate/flintdlaunch.py").read_text(encoding="utf-8")
         for pin in pins.values():
+            needle = 'oracle.resolve_or_exit("%s")' % pin.name
             for spec in pin.consuming_specs:
                 text = spec_python_surface(spec)
-                self.assertIn(
-                    'oracle.resolve_or_exit("%s")' % pin.name,
-                    text,
-                    "%s does not resolve %s through tools/lib/oracle.py" % (spec, pin.name),
+                if needle in text:
+                    continue
+                if "flintdlaunch" in text and needle in helper:
+                    continue
+                self.fail(
+                    "%s does not resolve %s through tools/lib/oracle.py" % (spec, pin.name)
                 )
 
     def test_live_doom_seed_assertion_uses_run_scoped_oracle_copy(self):
