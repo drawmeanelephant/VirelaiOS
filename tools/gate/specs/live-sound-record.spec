@@ -19,10 +19,6 @@ EOF
 
 vgate_setup_python_archive tools/gate/spec-support/live-sound-record.pyar setup-01
 
-# Run 01 -- the stock VM's named refusal. No --sound device on the bus, so
-# the capture request answers ENXIO before the tuple is even checked.
-# `gorec: done` is the program's own terminal marker (SPEC.md idiom 1),
-# printed on the refusal path too.
 vgate_run 01 -- --script '$RUN_DIR/script.txt' --script-expect 'gorec: done' --timeout 90
 
 vgate_assert 01 serial-contains 'exec: loaded GOREC.ELF'
@@ -32,19 +28,15 @@ vgate_assert 01 serial-contains 'gorec: done'
 vgate_assert 01 serial-absent 'gorec: wrote'
 vgate_assert 01 serial-absent '[EXC] parking'
 
-# A refused record leaves nothing behind on the share — the guest's file
-# channel is the second reporter, and its silence must agree with serial.
+# A refused record leaves nothing behind on the share — the guest's file channel is the second
+# reporter, and its silence must agree with serial.
 vgate_assert 01 python-archive tools/gate/spec-support/live-sound-record.pyar assert-01-python-01
 
-# Run 02 -- M122c (#2572) + #4080: a BARE `exec GOREC.ELF` is the
-# launcher's click. It must open the windowed view — `gorec: view open id=`
-# on serial — never fall to the usage line. The injected `1,r,escape`
-# chooses the 1 s preset, records against the no-audio ENXIO refusal, and
-# closes. With CLIP.WAV already occupied the pre-capture scan hint must be CLIP-2.WAV
-# and the seed must survive byte-for-byte: the live leg honestly proves choice,
-# not publication, because this boot has no capture device. The leg boots
-# the seat like its sibling bare-launch legs: GOTABWM.ELF on the share, a
-# scanout for the compositor, and the exec held until `gotabwm: mode live`.
+# It must open the windowed view — `gorec: view open id=` on serial — never fall to the usage
+# line.
+# With CLIP.WAV already occupied the pre-capture scan hint must be CLIP-2.WAV and the seed must
+# survive byte-for-byte: the live leg honestly proves choice, not publication, because this boot
+# has no capture device.
 vgate_file script-view.txt <<'EOF'
 exec GOREC.ELF
 EOF
@@ -69,10 +61,6 @@ vgate_assert 02 serial-absent 'gorec: window refused'
 vgate_assert 02 serial-absent 'gorec: usage:'
 vgate_assert 02 serial-absent '[EXC] parking'
 
-# The capture leg -- SoundInProbe --sound-in --share: the input stream at
-# index 0, the VirtioFS share as exec's app source and the WAV's /host. The
-# guest takes 2 s of the v1 tuple (192000 B = 3 bounded slot-92 calls) and
-# publishes through WriteFileSafe. A consented host lands a file the host
-# re-verifies byte for byte; a denied host prints the bounded ETIMEDOUT and
-# the share stays empty — never a hang, never a truncated WAV.
+# A consented host lands a file the host re-verifies byte for byte; a denied host prints the
+# bounded ETIMEDOUT and the share stays empty — never a hang, never a truncated WAV.
 vgate_assert 01 python-archive tools/gate/spec-support/live-sound-record.pyar assert-01-python-02

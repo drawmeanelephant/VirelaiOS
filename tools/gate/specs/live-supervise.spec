@@ -64,8 +64,7 @@ vgate_assert 01 share-equals CRASH/SVFIXNV.TXT never-receipt.expected
 
 vgate_assert 01 python-archive tools/gate/spec-support/live-supervise.pyar assert-01-python-01
 
-# GOSET's HID edits and corrupt refusal share one init-owned boot. A valid
-# empty session leaves the reserved shell's four tasks available to GOSET.
+# GOSET's HID edits and corrupt refusal share one init-owned boot.
 vgate_assert 01 python-archive tools/gate/spec-support/live-supervise.pyar assert-01-python-02
 vgate_file services-launch.txt <<'EOF'
 exec GOSET.ELF
@@ -94,7 +93,6 @@ vgate_assert toggle serial-contains 'goset: services refuse invalid-json'
 vgate_assert toggle serial-absent '[EXC] parking:'
 vgate_assert toggle serial-absent 'fatal error:'
 vgate_assert toggle python-archive tools/gate/spec-support/live-supervise.pyar assert-toggle-python-01
-# Restore only the exact GOSET-published checkpoint, not a host-rebuilt config.
 vgate_assert toggle python-archive tools/gate/spec-support/live-supervise.pyar assert-toggle-python-02
 vgate_file services-reboot.txt <<'EOF'
 procs
@@ -112,14 +110,7 @@ vgate_assert persisted serial-absent 'initdep: ready'
 vgate_assert persisted serial-absent '[EXC] parking:'
 vgate_assert persisted python-archive tools/gate/spec-support/live-supervise.pyar assert-persisted-python-01
 
-
-# #4043 K=3: three independent boots of the same schema-v2 resource leg.
 # The SVFIXMEM/SVFIXCPU workloads never parse the retired limit argv contract.
-# Init's one-added-ELF task budget makes the proof sequential: memory runs as
-# the enabled on-demand service behind the seat, then the gate publishes the
-# already-staged manifest that disables it and enables CPU. Kernel-armed
-# ceilings must still reap both as statuses 140/141 with unchanged restarts and
-# bounded tails.
 vgate_assert persisted python-archive tools/gate/spec-support/live-supervise.pyar assert-persisted-python-02
 vgate_file resource-switch.txt <<'EOF'
 vf rm INIT/SERVICES.JSON
@@ -173,11 +164,6 @@ vgate_assert resource3 serial-absent 'fatal error:'
 vgate_assert resource3 share-contains CRASH/SVFIXMEM.TXT 'outcome=restart=2/2 status=140 backoff_s=0'
 vgate_assert resource3 share-contains CRASH/SVFIXCPU.TXT 'outcome=restart=2/2 status=141 backoff_s=0'
 vgate_assert resource3 python-archive tools/gate/spec-support/live-supervise.pyar assert-resource1-python-01
-# M225a (#4109): measure each shipped network service alone. The boot starts
-# seat-only, captures the quiet resources baseline, then reloads exactly one
-# service into the live manifest. The post-listen resources read happens
-# BEFORE GOTOP.ELF is exec'd, so the task/table delta belongs to the service;
-# GOTOP's rows are the sys_procs v2 resident-memory evidence.
 vgate_assert resource3 python-archive tools/gate/spec-support/live-supervise.pyar assert-resource3-python-02
 
 vgate_file measure-net.txt <<'EOF'

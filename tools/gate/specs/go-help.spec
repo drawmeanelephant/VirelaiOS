@@ -25,12 +25,7 @@ dui close 2
 echo rx-gohelp-ok
 EOF
 
-# --- run 02: the #3767 argv deep-link, hit then honest miss ----------------
-# script-argv execs `GOHELP.ELF help` — argv[1] follows NOTE's convention
-# (vi.Args() -> argv[1]) — and the app opens straight onto help's detail
-# page. chords back out and quit it; script-argv-miss then execs
-# `GOHELP.ELF nosuchtopic`, which must refuse (status line + index, never a
-# crash) and quit on `q`; script-argv-done's rx marker is the run barrier.
+# run 02: the argv deep-link, hit then honest miss
 vgate_file script-argv.txt <<'EOF'
 exec GOHELP.ELF help
 EOF
@@ -45,16 +40,6 @@ EOF
 
 vgate_setup_python_archive tools/gate/spec-support/go-help.pyar setup-01
 
-# The chord batch, in full (21 strokes at the cv-input transport's fixed
-# 0.25 s): `l` hops to the files group head, `h` hops back to shell, then
-# open the docs bundle, read its first page, back out to browse, arm `/`,
-# type `directory` — the #3767 full-text pin: no NAME contains it, so all
-# five hits (cd, dirs, popd, pushd, pwd — pinned in model_test.go) come
-# from usage/blurb/notes — escape to clear, move onto echo with `j,j,j`
-# (M98b's alias leads the shell group, M83a's date sorts between clear and
-# echo), and open the full detail — the LAST stroke, so the screenshot
-# barrier fires against an idle app. Printable h/j/l
-# avoid the currently unreliable multi-byte arrow input path.
 vgate_run 01 -- \
     --screen '$RUN_DIR/help-screen' \
     --input --via-virtio \
@@ -68,7 +53,7 @@ vgate_run 01 -- \
     --script3-after 'gohelp: settled after detail' \
     --script-expect 'rx-gohelp-ok' --timeout 240
 
-# --- serial: the app ran, jumped, browsed, filtered, opened a detail -------
+# serial: the app ran, jumped, browsed, filtered, opened a detail
 vgate_assert 01 serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert 01 serial-contains 'exec: loaded GOHELP.ELF'
 vgate_assert 01 serial-contains 'gohelp: open id='
@@ -77,97 +62,60 @@ vgate_assert 01 serial-contains 'gohelp: painted'
 vgate_assert 01 serial-contains 'gohelp: ready'
 vgate_assert 01 serial-contains 'gohelp: present'
 
-# The catalog came from shlib.HelpRows — single-sourced from GOSH's
-# helpCatalog (n=62 is the drift tripwire; model_test.go pins the same
-# number on the host), and the seeded docs bundle is visible.
 vgate_assert 01 serial-contains 'gohelp: catalog n=62'
 vgate_assert 01 serial-contains 'gohelp: docs n=2'
 
-# The window itself: native rect on the kernel desktop (dui from script2,
-# fired at `gohelp: ready` — the rect never changes, and firing this early
-# leaves seconds of headroom before script3's close can race it; observed
-# 2026-10-26: a detail-barrier dui can lose to `dui close 2` and list four
-# windows) — the charmhello/fileman dui row shape.
+# The window itself: native rect on the kernel desktop (dui from script2, fired at `gohelp:
+# ready` — the rect never changes, and firing this early leaves seconds of headroom before
+# script3's close can race it; observed 2026-10-26: a detail-barrier dui can lose to `dui close
+# 2` and list four windows) — the charmhello/fileman dui row shape.
 vgate_assert 01 serial-contains 'dui[4]: user user rect=32,32,512,384'
 
-# Group navigation: `l` lands on the files head (ASCII sorts `.` before the
-# letters — observed), `h` hops back to the shell head (M98b's alias leads).
 vgate_assert 01 serial-contains 'gohelp: focus . group=files'
 vgate_assert 01 serial-contains 'gohelp: focus alias group=shell'
 vgate_assert 01 serial-contains 'gohelp: key l'
 vgate_assert 01 serial-contains 'gohelp: key h'
 
-# Docs section: the seeded bundle's first page read whole (26 bytes).
 vgate_assert 01 serial-contains 'gohelp: docs open'
 vgate_assert 01 serial-contains 'gohelp: docfocus GUIDE.TXT'
 vgate_assert 01 serial-contains 'gohelp: doc GUIDE.TXT bytes=26'
 
-# Back to browse, then `/`-to-filter (#3767's full-text leg): `directory`
-# matches exactly five rows (cd, dirs, popd, pushd, pwd — pinned in
-# model_test.go) and NO row's name contains it, so every hit is proof the
-# query read usage/blurb/notes. Escape clears to the full catalog.
 vgate_assert 01 serial-contains 'gohelp: browse'
 vgate_assert 01 serial-contains 'gohelp: filter on'
 vgate_assert 01 serial-contains 'gohelp: filter directory n=5'
 vgate_assert 01 serial-contains 'gohelp: filter cleared n=62'
 
-# Key labels line up with the chord table verbatim.
 vgate_assert 01 serial-contains 'gohelp: key d'
 vgate_assert 01 serial-contains 'gohelp: key /'
 vgate_assert 01 serial-contains 'gohelp: key escape'
 
-# The detail page the screenshot captures: name, then the usage line the
-# barrier sequences on.
 vgate_assert 01 serial-contains 'gohelp: focus echo group=shell'
 vgate_assert 01 serial-contains 'gohelp: detail echo usage=echo [ARG...]'
 vgate_assert 01 serial-contains 'gohelp: key j'
 vgate_assert 01 serial-contains 'gohelp: settled after detail'
 
-# Clean teardown through the window-close path.
 vgate_assert 01 serial-contains 'gohelp: close'
 vgate_assert 01 serial-contains 'gohelp OK'
 vgate_assert 01 serial-contains 'rx-gohelp-ok'
 
-# --- serial: the refusals that must NOT happen ------------------------------
+# serial: the refusals that must NOT happen
 vgate_assert 01 serial-absent 'gohelp: no /dev/tty'
 vgate_assert 01 serial-absent 'gohelp: attach failed'
 vgate_assert 01 serial-absent 'gohelp: doc error'
-# M73i selection precedence: with ?1000/?1006 enabled, a plain pointer
-# never falls through to kernel selection.
+# selection precedence: with ?1000/?1006 enabled, a plain pointer never falls through to kernel
+# selection.
 vgate_assert 01 serial-absent 'dui: term sel begin'
 vgate_assert 01 serial-absent 'dui: term sel end'
 vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 serial-absent 'exited status=139'
 
-# --- scanout: the detail page's exact accent in the REAL framebuffer -------
-# The barrier is the detail marker itself (printed AFTER its frame
-# painted). At that frame the full-page detail shows echo's name in the
-# header and its usage/blurb in the body — painted by the kernel's
-# truecolour path from `38;2;255;199;92`.
-#
-# Geometry (observed, same 2x Retina capture as go-fileman): the PNG is
-# 2560x1440 while `dui`'s rect is in LOGICAL points, so the native 512x384
-# window at (32,32) occupies x=64..1088, y=64..832 and the client starts at
-# y=96. The 8x16 terminal cell is 16x32 capture pixels; detail rows 0..3
-# (header, usage, blank, blurb) occupy y=96..224. This band excludes the
-# amber STATUS row (row 20), so only detail text can count.
-#
-# ScreenCaptureKit's compositing can shift glyph pixels more than 20/channel
-# from the ANSI RGB. Across observed captures, +/-36 finds 399..1711 pixels
-# in the detail band. The 300-pixel floor exceeds the largest single detail
-# line in the lower-count capture (274 pixels), requiring multiple detail
-# lines while excluding other panes and status rows.
+# scanout: the detail page's exact accent in the REAL framebuffer
+# Geometry (observed, same 2x Retina capture as go-fileman): the PNG is 2560x1440 while `dui`'s
+# rect is in LOGICAL points, so the native 512x384 window at (32,32) occupies x=64..1088,
+# y=64..832 and the client starts at y=96.
 vgate_assert 01 snapshot-archive 'help-screen-after' tools/gate/spec-support/go-help.pyar assert-01-snapshot-01
 
-# --- run 02 (issue #3767): argv deep-link, hit then honest miss -----------
-# Boot: `exec GOHELP.ELF help` — argv[1] is the topic name (the NOTE argv
-# convention). The app deep-links onto help's detail page and earns the
-# same settle barrier a key-opened detail does; the chords then back out
-# to the index and quit. script2's second exec — `GOHELP.ELF nosuchtopic`
-# — must refuse honestly: a `deeplink miss` marker, the status line naming
-# the bad topic, and the index view still up (catalog + focus markers are
-# its face). chords2 quits it; script3's echo (delayed past the quit) is
-# the run barrier.
+# run 02: argv deep-link, hit then honest miss
 vgate_run 02 -- \
     --screen '$RUN_DIR/help-argv-screen' \
     --input --via-virtio \
@@ -183,8 +131,6 @@ vgate_run 02 -- \
     --script3-delay 3 \
     --script-expect 'rx-gohelp-argv-ok' --timeout 240
 
-# The hit: argv[1]=help landed straight on the detail page — deeplink and
-# detail markers, the settle barrier, then backspace/q walked it back out.
 vgate_assert 02 serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert 02 serial-contains 'exec: loaded GOHELP.ELF'
 vgate_assert 02 serial-contains 'gohelp: attached'
@@ -195,16 +141,12 @@ vgate_assert 02 serial-contains 'gohelp: settled after detail'
 vgate_assert 02 serial-contains 'gohelp: browse'
 vgate_assert 02 serial-contains 'gohelp: key backspace'
 
-# The miss: `deeplink miss nosuchtopic` is the honest refusal — the index
-# view stays up (both instances booted a catalog and focused its head),
-# and exactly one detail page ever opened across both execs.
 vgate_assert 02 serial-contains 'gohelp: deeplink miss nosuchtopic'
 vgate_assert 02 serial-count 'gohelp: catalog n=62' 2
 vgate_assert 02 serial-count 'gohelp: docs n=2' 2
 vgate_assert 02 serial-count 'gohelp: focus alias group=shell' 2
 vgate_assert 02 serial-count 'gohelp: detail ' 1
 
-# Clean teardown through each instance's own quit path.
 vgate_assert 02 serial-count 'gohelp: close' 2
 vgate_assert 02 serial-count 'gohelp OK' 2
 vgate_assert 02 serial-contains 'rx-gohelp-argv-ok'

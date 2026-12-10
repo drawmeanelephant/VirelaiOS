@@ -42,28 +42,26 @@ vgate_run 01 -- \
     --script3-after 'goa11y: announce row 3 of 64' \
     --script-expect 'rx-go-a11y-done' --timeout 300
 
-# --- the seat + the armed speech lane --------------------------------------
+# --- the seat + the armed speech lane ---
 vgate_assert 01 serial-contains 'exec: loaded GOTABWM.ELF'
 vgate_assert 01 serial-contains 'gotabwm: registered'
 vgate_assert 01 serial-contains 'gotabwm: mode live'
 vgate_assert 01 serial-contains 'gotabwm: hostint armed epoch='
 vgate_assert 01 serial-contains 'lanes=speech'
 
-# --- the reader + the hosted demo -------------------------------------------
+# --- the reader + the hosted demo ---
 vgate_assert 01 serial-contains 'exec: loaded GOA11Y.ELF'
 vgate_assert 01 serial-contains 'goa11y: open id='
 vgate_assert 01 serial-contains 'goa11y: declare accepted'
 vgate_assert 01 serial-contains 'goa11y: present'
-# GODEMO's exec rode the host serial-send seam, fired by the reader's own
-# accepted declare — the leg's ordering pin, receipt on stdout (#3972).
+# GODEMO's exec rode the host serial-send seam, fired by the reader's own accepted declare — the
+# leg's ordering pin, receipt on stdout.
 vgate_assert 01 output-contains 'host-ui: cmd=send-serial vm=1 state=performed sent=1'
 vgate_assert 01 serial-contains 'exec: loaded GODEMO.ELF'
 vgate_assert 01 serial-contains 'godialog: painted'
 vgate_assert 01 serial-contains 'goa11y: focus win='
 
-# --- the speak path, both receipts -------------------------------------------
-# The reader staged at least one utterance; the seat signed it; the runner
-# handed the decode to the synth — and no staging was ever refused.
+# --- the speak path, both receipts ---
 vgate_assert 01 serial-contains 'goa11y: say queued len='
 vgate_assert 01 serial-contains 'gotabwm: hostint speak seq=1'
 vgate_assert 01 output-contains 'host-speech: speak seq=1'
@@ -73,120 +71,25 @@ vgate_assert 01 serial-absent 'goa11y: bad outline win='
 vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 serial-absent 'exited status=139'
 
-# --- the narration audit: focus moves announce in order ----------------------
-# GOA11Y dedups on (win, outline bytes), so serial carries one announce per
-# DISTINCT utterance the 500 ms poll sampled — a subsequence of the states
-# the key drive published, not necessarily all of them. GODEMO always
-# publishes exactly one focused node, so every announce is a focused
-# node's name.
-#
-# Canonical utterance chain, in key order:
-#   Tree            the initial ring focus (the CONTROL holds it)
-#   File            F10 activates the bar on title 0
-#   Open            down drops File; first enabled item hovered
-#   Edit            right lands the all-disabled menu's title
-#   Expand All      right drops View on its first item
-#   Tree            e fires &Expand All; the ring refocuses
-#   row 1 of 64     tab hands the table the keys (Row=0)
-#   row 2 of 64     down
-#   row 3 of 64     down,right land cell r=2 c=1 — the run's own stage
-#                   gate, guaranteed present
-# Any sample the poll caught must sit on this chain, in order.
+# --- the narration audit: focus moves announce in order ---
 vgate_assert 01 python-archive tools/gate/spec-support/go-a11y.pyar assert-01-python-01
 
-# --- iteration hygiene (M197e: the spec is K=3 now) -------------------------
-# The armed share persists across the vgate_repeat boots and the VM stops
-# mid-run, so UnpublishOutline never ran. A leftover outline is dead data
-# only until a window re-binds the same id — the next boot's GODEMO would
-# then announce `row 3 of 64` BEFORE its drive ran (script3's gate fires
-# early) or read a dedup-silent repeat (the utterance never re-announces).
-# Drop every staged A11Y.* so each iteration reads only what it published.
+# --- iteration hygiene ---
+# A leftover outline is dead data only until a window re-binds the same id — the next boot's
+# GODEMO would then announce `row 3 of 64` BEFORE its drive ran (script3's gate fires early) or
+# read a dedup-silent repeat (the utterance never re-announces).
+# The armed share persists across the vgate_repeat boots and the VM stops mid-run, so
+# UnpublishOutline never ran.
 vgate_assert 01 python-archive tools/gate/spec-support/go-a11y.pyar assert-01-python-02
 
-# ===========================================================================
-# Run 02 (M197e / #3420): the acceptance journey — one boot, all four legs.
-#
-#   script-02    exec GOTABWM.ELF — the same wm=none opt-in posture as
-#                run 01 (the vf rm sweep drops any session/snapshot state a
-#                prior iteration left before the seat can restore it).
-#   script2-02   on `gotabwm: hostint armed`: dui focus 0 parks the console,
-#                then exec GODEMO.ELF ALONE. Exec order is not declare
-#                order (#3972) but bind order follows it closely enough to
-#                matter: every windowed app binds a scanout-sized shared
-#                surface, each bind + review consumes one row of the seat's
-#                16-row mmap mirror table, and a late binder loses the last
-#                rows (observed: `surface failed ENOMEM`, seat regions=16,
-#                when GODEMO's exec was marker-gated behind rail n=3).
-#                tabapp callers degrade on a refused bind and keep running;
-#                godialog exits — so the demo gets a solo bind window while
-#                the table is nearly empty, and `godialog: painted` below
-#                is its bind evidence.
-#   script3-02   on `godialog: painted`: the three tabapp apps exec as one
-#                burst — GOA11Y -announce -say, GOEDIT, GOVIEW -play. Their
-#                binds contend for the seat's leftover rows and degrade on
-#                refusal; every leg below reads evidence that survives a
-#                degraded surface (declared rail cells, announces, outlines
-#                over the share, the settings broadcast) — none needs these
-#                windows composited.
-#   focus park   on `gotabwm: rail n=4` — all four apps declared, so no
-#                declare can still steal focus — send `dui focus 0` before
-#                the palette chord. The chord's ctrl-shift-p can leak its
-#                `p` to whichever app declared last; in a GOVIEW-last boot
-#                that is the viewer's previous-sibling key and the GIF is
-#                no longer playing when the reduce-motion flip arrives
-#                (observed twice). Parking the terminal makes the leak
-#                harmless and keeps the leg about the settings broadcast.
-#   chords       on `dui focus: focused=0`: ctrl-shift-p + type `dialog`
-#                + return. The palette's palTab row is labelled by the
-#                declared title, so the demo takes focus by name whatever
-#                strip slot it opened at. The rest is run 01's menu drive
-#                verbatim, ending on return — announces Tree -> File ->
-#                Open -> Edit -> Expand All -> row 1..3 of 64 on GODEMO.
-#   script4      on `godemo: table activate r=2 c=1` — the drive's own
-#                synchronous end receipt, printed when the last injected
-#                key is consumed: exec GOSET.ELF. The announce gate was
-#                tried first and lost: GOA11Y's 500 ms poll can utter
-#                `row 3 of 64` while `right`/`return` are still in the
-#                chord queue, and GOSET's declare steals focus fast enough
-#                to eat them (observed — the seat forwarded the tail keys
-#                to id=8 and `table activate` never printed). The activate
-#                marker postdates every key; the `row 3 of 64` announce is
-#                already in serial by then (the poll fires within 500 ms
-#                of the row-3 selection, GOSET's declare lands ~1 s+ after
-#                the exec). GOSET's declare self-raise holds the keyboard
-#                when the typed lines arrive (the go-settings run-05
-#                posture without GOSH), and its surface bind degrading on
-#                a full seat-mirror table is harmless — every goset:
-#                marker is RPC-driven, not surface-driven (observed: bind
-#                ENOMEM, all markers printed).
-#   input-string on `goset: ready `: `access` opens the a11y pane, then
-#                `a11y.reduce_motion=on` is apply+save+notify on Enter —
-#                the run-05 typed pair verbatim.
-#   expect       `gview: motion reduced` — the flip's live receipt; every
-#                leg's evidence precedes it in serial.
-#
-# The four legs, asserted below:
-#   (a) the seat describes itself  — `gotabwm: a11y seat nodes=` prints and
-#       A11Y.SEAT decodes to the five live rail cells (A11y / Edit /
-#       PLAY.GIF 160x120 GIF 100 / Dialog / Settings — the cell name is the
-#       24-byte wire title, so GOVIEW's composed title loses its last
-#       char), focused=Settings.
-#   (b) the reader narrates        — GODEMO's announces replay the key-order
-#       chain ending at `row 3 of 64`, plus the -say speak receipts.
-#   (c) the live flip              — goset set -> saved -> notified ->
-#       seat broadcast -> `gview: motion reduced`, and playback parks (no
-#       `gview: play ` receipt may follow).
-#   (d) the adopted app            — GOEDIT's published A11Y.<win> outline
-#       decodes with its window/menubar/textfield structure and the focused
-#       document field. Read off the share, not a rail-chord detour: rail
-#       position is declare order, and a five-app exec burst can race a
-#       mid-window declare onto the wrong cell (observed on the first
-#       iteration — ctrl-2 landed on GOVIEW, which publishes nothing).
-#
-# HOST PREREQUISITE (fails honestly when missing):
-#   bash tools/go/build-goedit.sh   -> .build/go/GOEDIT.ELF
-#   bash tools/go/build-goview.sh   -> .build/go/GOVIEW.ELF
-#   bash tools/go/build-goset.sh    -> .build/go/GOSET.ELF
+# --- Run 02: the acceptance journey — one boot, all four legs. ---
+# The rest is run 01's menu drive verbatim, ending on return — announces Tree -> File -> Open ->
+# Edit -> Expand All -> row 1..3 of 64 on GODEMO. script4 on `godemo: table activate r=2 c=1` —
+# the drive's own synchronous end receipt, printed when the last injected key is consumed: exec
+# GOSET.ELF.
+# Read off the share, not a rail-chord detour: rail position is declare order, and a five-app
+# exec burst can race a mid-window declare onto the wrong cell (observed on the first iteration
+# — ctrl-2 landed on GOVIEW, which publishes nothing).
 
 vgate_file script-02.txt <<'EOF'
 vf rm GOTABWM.DEMO
@@ -233,13 +136,13 @@ vgate_run 02 -- \
     --input-string-after 'goset: ready ' \
     --script-expect 'gview: motion reduced' --timeout 420
 
-# --- the opt-in seat + the armed speech lane --------------------------------
+# --- the opt-in seat + the armed speech lane ---
 vgate_assert 02 serial-contains 'exec: loaded GOTABWM.ELF'
 vgate_assert 02 serial-contains 'gotabwm: registered'
 vgate_assert 02 serial-contains 'gotabwm: mode live'
 vgate_assert 02 serial-contains 'gotabwm: hostint armed epoch='
 vgate_assert 02 serial-contains 'lanes=speech'
-# --- the five runtimes of the journey ----------------------------------------
+# --- the five runtimes of the journey ---
 vgate_assert 02 serial-contains 'exec: loaded GOA11Y.ELF'
 vgate_assert 02 serial-contains 'goa11y: open id='
 vgate_assert 02 serial-contains 'goa11y: declare accepted'
@@ -248,22 +151,20 @@ vgate_assert 02 serial-contains 'exec: loaded GOEDIT.ELF'
 vgate_assert 02 serial-contains 'exec: loaded GOVIEW.ELF'
 vgate_assert 02 serial-contains 'exec: loaded GODEMO.ELF'
 vgate_assert 02 serial-contains 'exec: loaded GOSET.ELF'
-# The focus park rode the host serial-send seam; GOSET's exec is script4,
-# fired by the drive's own end receipt — #3972's pin: ordering evidence,
-# not exec order.
+# GOSET's exec is fired by the drive's own end receipt over the host serial-send seam: ordering
+# evidence, not exec order.
 vgate_assert 02 output-contains 'host-ui: cmd=send-serial vm=1 state=performed sent=1'
 vgate_assert 02 serial-contains 'dui focus: focused=0'
 vgate_assert 02 serial-contains 'godialog: painted'
-# --- the key drive landed (leg b's substrate) --------------------------------
+# --- the key drive landed (leg b's substrate) ---
 vgate_assert 02 serial-contains 'godemo: menu expand-all'
 vgate_assert 02 serial-contains 'godemo: table activate r=2 c=1'
-# --- leg (a): the seat describes itself --------------------------------------
-# The per-publish line, then the file itself decoded below.
+# --- leg (a): the seat describes itself ---
 vgate_assert 02 serial-contains 'gotabwm: a11y seat nodes='
-# --- leg (c): the live flip, marker by marker --------------------------------
+# --- leg (c): the live flip, marker by marker ---
 vgate_assert 02 serial-contains 'gview: loaded PLAY.GIF 160x120 GIF bytes=24121 frames=10'
 vgate_assert 02 serial-contains 'gview: settings subscribed key=a11y.reduce_motion'
-# Really playing before the flip — at least one loop-wrap receipt.
+
 vgate_assert 02 serial-contains 'gview: play '
 vgate_assert 02 serial-contains 'goset: declare accepted'
 vgate_assert 02 serial-contains 'goset: ready keys='
@@ -274,7 +175,7 @@ vgate_assert 02 serial-contains 'goset: settings notified key=a11y.reduce_motion
 vgate_assert 02 serial-contains 'gotabwm: settings broadcast key=a11y.reduce_motion listeners=1'
 vgate_assert 02 serial-contains 'gview: motion reduced'
 vgate_assert 02 share-contains 'SETTINGS.TXT' 'a11y.reduce_motion=on'
-# --- leg (b): the speak path's receipts, both ends ---------------------------
+# --- leg (b): the speak path's receipts, both ends ---
 vgate_assert 02 serial-contains 'goa11y: say queued len='
 vgate_assert 02 serial-contains 'gotabwm: hostint speak seq=1'
 vgate_assert 02 output-contains 'host-speech: speak seq=1'
@@ -284,57 +185,36 @@ vgate_assert 02 serial-absent 'goa11y: bad outline win='
 vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 serial-absent 'exited status=139'
 
-# --- leg (b) the audit: focus moves announce in key order --------------------
-# The reader's announces are grouped under their `focus win=` context — a
-# startup `document` announce off GOEDIT's declare window sits in its own
-# stream and can never break GODEMO's chain. GODEMO's win is the one whose
-# stream ends on `row 3 of 64` — the drive's own last utterance, and the
-# run's stage gate, so it is guaranteed present.
+# --- leg (b) the audit: focus moves announce in key order ---
+# The reader's announces are grouped under their `focus win=` context — a startup `document`
+# announce off GOEDIT's declare window sits in its own stream and can never break GODEMO's
+# chain.
 vgate_assert 02 python-archive tools/gate/spec-support/go-a11y.pyar assert-02-python-01
 
-# --- leg (a) the file: the seat's outline names the rail's live tabs --------
-# A11Y.SEAT is the fixed rendezvous (the seat is not a kind-16 row — the
-# reader never sees it as a window). Read at gate time it holds the final
-# chrome: five tab cells — the five exec'd apps' declared titles — with the
-# still-focused GOSET cell carrying 'f'.
+# --- leg (a) the file: the seat's outline names the rail's live tabs ---
+# A11Y.SEAT is the fixed rendezvous (the seat is not a kind-16 row — the reader never sees it as
+# a window).
 vgate_assert 02 python-archive tools/gate/spec-support/go-a11y.pyar assert-02-python-02
 
-# --- leg (d) the adopted app's outline, off the share -------------------------
-# GOEDIT's publishOutline runs on every loop pass, deduped on bytes — the
-# file lands shortly after its first frame regardless of which window the
-# seat focuses. Find the adopted outline among the staged A11Y.<win> files:
-# it is the one carrying a focused `document` textfield under a
-# window+menubar tree — the structure only GOEDIT publishes in this boot
-# (GODEMO's tree/table outline has no textfield, and A11Y.SEAT is the
-# seat's own chrome).
+# --- leg (d) the adopted app's outline, off the share ---
 vgate_assert 02 python-archive tools/gate/spec-support/go-a11y.pyar assert-02-python-03
 
-# --- leg (c) the chain as an ordering pin, and the park as liveness ---------
-# go-settings run 05's spine verbatim: only cross-process causality is safe
-# to order on serial (the broadcast and the receipt can flush before GOSET's
-# own `settings notified` line), so subscribe < play < set < broadcast <
-# receipt; and once the notice applied, no `gview: play ` loop receipt may
-# follow `motion reduced` — the armed timer's next event found playing off.
+# --- leg (c) the chain as an ordering pin, and the park as liveness ---
 vgate_assert 02 python-archive tools/gate/spec-support/go-a11y.pyar assert-02-python-04
 
-# --- iteration hygiene -------------------------------------------------------
-# The next boot's GOVIEW must open with reduce_motion OFF or the flip is no
-# longer a live off->on transition: GOSET's crash-safe publish persisted the
-# row, so restage the seed byte-for-byte. And drop every staged A11Y.* — the
-# VM stopped mid-run, UnpublishOutline never ran, and a stale body would
-# fire (or dedup-silence) a later iteration's announces.
+# --- iteration hygiene ---
+# The next boot's GOVIEW must open with reduce_motion OFF or the flip is no longer a live
+# off->on transition: GOSET's crash-safe publish persisted the row, so restage the seed
+# byte-for-byte.
 vgate_assert 02 python-archive tools/gate/spec-support/go-a11y.pyar assert-02-python-05
 
-# ===========================================================================
-# Run 03 (#4079): deep-outline viewport scrolling in the production shape.
-# GOA11Y declares first, then a separate GODEMO -deep-a11y process declares,
-# takes focus, and publishes its bounded 64-node outline at its own window
-# id. Once the reader has mirrored that target, ctrl-1 focuses the reader's
-# first rail cell. The wheel pair starts only after the seat's A11y focus
-# marker, and the End/Home/PgDn/PgUp batch starts only after the wheel pair:
-# every content key reaches GOA11Y after the focus transition has completed,
-# while the mirrored target must remain GODEMO's outline — never the reader's
-# own missing A11Y.<id> file.
+# --- Run 03: deep-outline viewport scrolling in the production shape. ---
+# The wheel pair starts only after the seat's A11y focus marker, and the End/Home/PgDn/PgUp
+# batch starts only after the wheel pair: every content key reaches GOA11Y after the focus
+# transition has completed, while the mirrored target must remain GODEMO's outline — never the
+# reader's own missing A11Y.<id> file.
+# GOA11Y declares first, then a separate GODEMO -deep-a11y process declares, takes focus, and
+# publishes its bounded 64-node outline at its own window id.
 
 vgate_file script-03.txt <<'EOF'
 vf rm GOTABWM.DEMO

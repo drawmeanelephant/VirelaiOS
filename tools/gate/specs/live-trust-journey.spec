@@ -16,10 +16,6 @@ vgate_name live-trust-journey "#2472 M116f: the confined third-party app journey
 vgate_share none
 vgate_runner_flags -Xswiftc -DSPIKE
 
-# --- the third-party app: one binary driving the whole confined boundary.
-# Granted words land (file read, the dial reaches the wire); the
-# undeclared `audio` word and every grant-table escape answer EACCES —
-# refused, never stuck, exit 0.
 vgate_file journey_probe.go <<'EOF'
 package main
 
@@ -90,9 +86,8 @@ func main() {
 }
 EOF
 
-# --- scripts -------------------------------------------------------------
-# Monitor `exec` is fire-and-forget — sequential legs chain through the
-# script slots' -after markers, never through lines inside one file.
+# Monitor `exec` is fire-and-forget; chain sequential legs through script-slot `-after` markers,
+# not lines in one file.
 vgate_file script-01a.txt <<'EOF'
 net ip 10.0.0.1
 net arp 10.0.0.2
@@ -112,14 +107,11 @@ net arp 10.0.0.2
 exec TPAPP.ELF
 EOF
 
-# --- setup -----------------------------------------------------------------
 vgate_setup_python_archive tools/gate/spec-support/live-trust-journey.pyar setup-01
 
-# ---- 01: install -> consent -> confined run -> refused escalation -------
-# -> seat still routing input. Every stage is guest-output anchored; the
-# final Return reaches the still-focused GOSTORE only after the app's own
-# `journey: done`, so `gostore: detail` is both the run's end marker and
-# the seat-green receipt.
+# 01: install -> consent -> confined run -> refused escalation
+# The final Return must reach focused GOSTORE only after `journey: done`, making `gostore: detail`
+# both the end marker and the seat-green receipt.
 vgate_run 01 -- \
     --via-virtio \
     --screen '$RUN_DIR/screen-01' \
@@ -141,15 +133,12 @@ vgate_run 01 -- \
     --input-key-after 'journey: done name=TPAPP.ELF' \
     --script-expect 'gostore: detail' --timeout 900
 
-# The install: signed pipeline landed, the signed ask surfaced.
 vgate_assert 01 serial-contains 'store: install ok TPAPP.ELF version=1.0.0'
 vgate_assert 01 serial-contains 'store: grant propose TPAPP.ELF words=file,memory,process,debug,net'
-# The consent prompt stood on the seat and the `g` gesture wrote the
-# hash-bound row — the user's answer, not the publisher's.
+
 vgate_assert 01 serial-contains 'gostore: consent name=TPAPP.ELF words=file,memory,process,debug,net'
 vgate_assert 01 serial-contains 'gostore: grant written name=TPAPP.ELF words=file,memory,process,debug,net'
-# The confined run: measured in under the consented row; the granted
-# words land, the undeclared word and every table escape refuse EACCES.
+
 vgate_assert 01 serial-contains 'verdict=measured name=TPAPP.ELF'
 vgate_assert 01 serial-contains 'journey: file ok name=TPAPP.ELF'
 vgate_assert 01 serial-contains 'journey: net ok name=TPAPP.ELF'
@@ -160,22 +149,20 @@ vgate_assert 01 serial-contains 'journey: grant-write name=TPAPP.ELF rc=EACCES'
 vgate_assert 01 serial-contains 'journey: grants-file name=TPAPP.ELF rc=EACCES'
 vgate_assert 01 serial-contains 'journey: done name=TPAPP.ELF'
 vgate_assert 01 serial-contains 'TPAPP.ELF exited status=0'
-# Granted words never receipt a denial naming this app.
+
 vgate_assert 01 serial-absent 'denied name=TPAPP.ELF word=file'
 vgate_assert 01 serial-absent 'denied name=TPAPP.ELF word=net'
-# The seat stays green: after the confined app's whole run, a keystroke
-# still routes to the store app — and no refusal ever names the seat.
+
 vgate_assert 01 serial-contains 'gostore: detail'
 vgate_assert 01 serial-absent 'denied name=GOSTORE.ELF'
 vgate_assert 01 serial-absent 'denied name=GOTABWM.ELF'
-# No exec ever refused by name — the only `verdict=refused:` receipts are
-# the app's own word denials, asserted above.
+
 vgate_assert 01 serial-absent 'verdict=refused:grant_stale'
 vgate_assert 01 serial-absent 'verdict=audit:'
 vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 python-archive tools/gate/spec-support/live-trust-journey.pyar assert-01-python-01
 
-# ---- 02: a second boot — consent persisted, no prompt, same confines ------
+# 02: a second boot — consent persisted, no prompt, same confines
 vgate_run 02 -- \
     --via-virtio \
     --screen '$RUN_DIR/screen-02' \
@@ -186,8 +173,6 @@ vgate_run 02 -- \
     --script '$RUN_DIR/script-02.txt' \
     --script-expect 'journey: done name=TPAPP.ELF' --timeout 300
 
-# The persisted row binds the measured image — no prompt, no re-consent,
-# and the identical confined legs replay against the durable grant.
 vgate_assert 02 serial-contains 'verdict=measured name=TPAPP.ELF'
 vgate_assert 02 serial-contains 'journey: file ok name=TPAPP.ELF'
 vgate_assert 02 serial-contains 'journey: net ok name=TPAPP.ELF'
@@ -202,7 +187,6 @@ vgate_assert 02 serial-absent 'gostore: consent'
 vgate_assert 02 serial-absent 'verdict=refused:grant_stale'
 vgate_assert 02 serial-absent 'verdict=audit:'
 vgate_assert 02 serial-absent '[EXC] parking:'
-# The grant table after both boots still carries exactly the consented
-# row — the journey's refused writes never landed (no armed share under
-# `vgate_share none`, so this reads $RUN_DIR/journey-share directly).
+# After both boots the table must contain exactly the consented row; with `vgate_share none` the
+# assert reads `$RUN_DIR/journey-share` directly.
 vgate_assert 02 python-archive tools/gate/spec-support/live-trust-journey.pyar assert-02-python-01

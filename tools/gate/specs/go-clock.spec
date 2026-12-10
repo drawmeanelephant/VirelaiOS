@@ -17,9 +17,7 @@ vgate_repeat 3 BOOTS
 
 vgate_setup_python_archive tools/gate/spec-support/go-clock.pyar setup-01
 
-# --- run 01: the World face, as pixels ------------------------------------
-# Boot, seat autostarts (wm=gotabwm default), exec the app, let it paint a
-# few seconds of frames, snapshot, then end on the marker script3 prints.
+# run 01: the World face, as pixels
 vgate_file script-01.txt <<'EOF'
 echo rx-goclock-01-boot
 EOF
@@ -60,37 +58,15 @@ vgate_assert 01 serial-absent 'goclock: ktimer arm failed'
 vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 serial-absent 'exited status=139'
 
-# The pixel probe. Geometry (pinned by user/go/goclock/main.go's layout
-# and widgets.drawGlyphRun): row i's plate is (16, 56+i*20, 608, 18) in
-# canvas coords; the bitmap run lives in plate.Inset(2). The seat places
-# the canvas at scanout (0,22), so glyph cell j occupies
-#   x = 18+j*8 .. 26+j*8,  y = 83+i*20 .. 91+i*20   (scanout px).
-# Each row's string is clockfmt.Format: 'YYYY-MM-DD HH:MM:SS UTC±HH:MM'
-# (29 chars). The host recomputes the string from the app's epoch marker
-# (plus a small lag window — the seat composites on its own ~1s tick, so
-# the snapshotted frame can trail the marker) and requires a glyph-exact
-# match on at least TWO rows: the settings row (UTC on a default share)
-# and a fixed-offset row.
-#
-# #2795: the kind-4 snap request reads a live scanout while the seat's
-# composite tick runs on its own cadence — under vgate_repeat an iteration
-# occasionally captures a pre-surface frame (observed: seat chrome present,
-# the shared-surface region still background). The spec therefore fires two
-# spaced triggers — the first painted marker and the terminal marker — and
-# the probe accepts ANY captured frame that reads back a world face, while
-# still failing closed when no capture carries the app's pixels.
+# Pixel-probe geometry: canvas row i starts at y=56+i*20; scanout is canvas+(0,22), so glyph row
+# i spans y=83+i*20..91+i*20 and column j spans x=18+j*8..26+j*8. The host allows a small lag
+# because the seat composites on its own tick after the epoch marker.
 vgate_assert 01 snapshot-archive 'snap-01-*.raw' tools/gate/spec-support/go-clock.pyar assert-01-snapshot-01
 
-# --- run 02: countdown -> seat toast -> click-through ---------------------
-# Arm a 3-second timer on the Timer tab ('e' opens the custom-seconds
-# entry — a bare '3' would arm the 3-minute preset), blur the app with
-# dui cycle so the click's focus change is a real transition, then press
-# the painted toast.
-# The click gates on `timer done` — the app's own `notify id=` line: it is
-# printed after the toast is already queued (hit-test scans the queue, not
-# the pixels), and unlike `notify paint id=` it can never match a seat-side
-# toast that predates the app. Run 01's `vf rm SESSION.TABS` keeps the
-# session-restore refusal toast out of runs 02/03 entirely.
+# run 02: countdown -> seat toast -> click-through
+# The click gates on `timer done` — the app's own `notify id=` line: it is printed after the toast
+# is already queued (hit-test scans the queue, not the pixels), and unlike `notify paint id=` it
+# can never match a seat-side toast that predates the app.
 vgate_file script-02.txt <<'EOF'
 echo rx-goclock-02-boot
 EOF
@@ -121,13 +97,11 @@ vgate_assert 02 serial-contains 'exec: loaded GOCLOCK.ELF'
 vgate_assert 02 serial-contains 'goclock: declare accepted'
 vgate_assert 02 serial-contains 'goclock: tab timer'
 vgate_assert 02 serial-contains 'goclock: timer armed 3'
-# The blur: focus left the app before the deadline fired.
+
 vgate_assert 02 serial-contains 'dui: cycle focused='
-# The fire chain, in order: deadline fired -> marker + notify request ->
-# seat queued -> toast painted -> click dismissed -> sender focused.
+
 vgate_assert 02 serial-contains 'goclock: fired timer'
-# A one-shot deadline fires exactly once — the multiplexer must not
-# re-arm it.
+# A one-shot deadline fires exactly once — the multiplexer must not re-arm it.
 vgate_assert 02 serial-exact 'goclock: fired timer' 1
 vgate_assert 02 serial-absent 'goclock: notify refused timer'
 vgate_assert 02 serial-contains 'gotabwm: notify id='
@@ -139,23 +113,13 @@ vgate_assert 02 serial-contains 'gotabwm: host focus id='
 vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 serial-absent 'exited status=139'
 
-# The chain as an ordering + identity check: the fire precedes the queue,
-# the queue precedes the paint, the paint precedes the dismiss, and the
-# dismiss + focus markers name the same window id the queue line carried —
-# the toast belonged to GOCLOCK and the click focused exactly it.
-#
-# The adoption pair is the trap: a fresh declare's taskbar-click prints
-# `gotabwm: host focus id=` AND `gotabwm: tab focus id=` at exec time —
-# long before the timer fires — so the focus legs of this chain are the
-# FIRST occurrences AFTER the dismiss, not the first occurrences overall.
-# (The same reason `--script-expect` ends on the dismiss marker, never on
-# a focus one: a focus marker at adoption would stop the VM while the
-# armed timer was still counting.)
+# The chain as an ordering + identity check: fire precedes queue, queue precedes paint, paint
+# precedes dismiss, and dismiss + focus markers name the same window id. Adoption prints focus
+# markers at exec time, so the focus legs are first-after-dismiss, never overall-first;
+# script-expect likewise ends on dismiss.
 vgate_assert 02 python-archive tools/gate/spec-support/go-clock.pyar assert-02-python-01
 
-# --- run 03: stopwatch + alarm surface ------------------------------------
-# The same multiplexed timer drives the watch's 1 Hz face; the alarm arm
-# is the sched.Add that takes HHMM -> next civil occurrence, daily repeat.
+# run 03: stopwatch + alarm surface
 vgate_file script-03.txt <<'EOF'
 echo rx-goclock-03-boot
 EOF
@@ -164,23 +128,18 @@ vgate_file script2-03.txt <<'EOF'
 exec GOCLOCK.ELF
 EOF
 
-# The rm runs after 'x'/'q' have settled: run 02's tab row survives its
-# unclosed VM stop, and the cancelled app leaves its own rows empty — the
-# rm makes run 04's boot a n=0 session so its arm is the only instance.
+# The rm runs after 'x'/'q' have settled: run 02's tab row survives its unclosed VM stop, and the
+# cancelled app leaves its own rows empty — the rm makes run 04's boot a n=0 session so its arm is
+# the only instance.
 vgate_file script3-03.txt <<'EOF'
 vf rm SESSION.TABS
 echo rx-goclock-ok
 EOF
 
-# 'q' is the app's own quit key (Escape is not a gate chord); the run ends
-# on the rx marker after goclock's clean-exit pair prints. 'x' deletes the
-# picked alarm row first — with M144b persistence an armed-at-exit alarm
-# would leak a GOCLOCK.ALARM file and an armed state blob into run 04's
-# boot. The first lap is the 'l' key, the second a pointer press inside
-# the Lap plate: btnR2's canvas centre is (402,178), which the content
-# viewport's scanout origin (0,22) places at (402,200). input-chords2
-# waits for lap 2, so the alarm half cannot jump tabs before the click
-# wiring has fired.
+# The first lap is the 'l' key, the second a pointer press inside the Lap plate: btnR2's canvas
+# centre is (402,178), which the content viewport's scanout origin (0,22) places at (402,200).
+# input-chords2 waits for lap 2, so the alarm half cannot jump tabs before the click wiring has
+# fired.
 vgate_run 03 -- \
     --screen '$RUN_DIR/screen-03' \
     --via-virtio \
@@ -214,12 +173,7 @@ vgate_assert 03 serial-absent 'goclock: deadline full'
 vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 serial-absent 'exited status=139'
 
-# --- run 04 (M144b): arm -> file + blob -> snapshot chord ------------------
-# Chords switch to the Alarm tab and arm 23:59: the app publishes
-# `gocal3 1 <at> 2359 d+ \_` crash-safe to /host/GOCLOCK.ALARM and pushes
-# the same record through save_state. ctrl-shift-s then asks every bound
-# tab and captures the bundle — SESSION.TABS's AS trailer carries the
-# blob.
+# run 04: arm -> file + blob -> snapshot chord
 vgate_file script-04.txt <<'EOF'
 echo rx-goclock-04-boot
 EOF
@@ -250,14 +204,13 @@ vgate_assert 04 serial-contains 'exec: loaded GOCLOCK.ELF'
 vgate_assert 04 serial-contains 'goclock: declare accepted'
 vgate_assert 04 serial-contains 'goclock: tab alarm'
 vgate_assert 04 serial-contains 'goclock: alarm armed 23:59 daily'
-# The record landed crash-safe on the share...
+
 vgate_assert 04 serial-contains 'goclock: alarm saved'
 vgate_assert 04 share-contains 'GOCLOCK.ALARM' 'BEGIN:VCALENDAR'
 vgate_assert 04 share-contains 'GOCLOCK.ALARM' 'X-VIRELAI-HHMM:2359'
-# ...and the unsolicited push kept the seat's stored blob current.
+
 vgate_assert 04 serial-contains 'goclock: state posted'
-# The snapshot chord asked the bound tab, stored its answer on the tab's
-# session record, republished the session, and captured the bundle.
+
 vgate_assert 04 serial-contains 'gotabwm: state ask id='
 vgate_assert 04 serial-contains 'gotabwm: state save id='
 vgate_assert 04 serial-contains ' ver=2'
@@ -269,20 +222,11 @@ vgate_assert 04 serial-absent 'goclock: deadline full'
 vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 serial-absent 'exited status=139'
 
-# Byte-level on the share (the go-wm-tabs run-12 idiom): the .tabs v2
-# trailer framing and the record — exactly one row's blob IS the gocal3
-# line, byte identity being the card's claim. The row count is not pinned:
-# an earlier leg's unclosed tab can leave a sibling row in the session.
+# The row count is not pinned: an earlier leg's unclosed tab can leave a sibling row in the
+# session.
 vgate_assert 04 python-archive tools/gate/spec-support/go-clock.pyar assert-04-python-01
 
-# --- run 05 (M144b): reboot -> session restore -> armed -> fires -----------
-# A fresh boot's session load re-execs GOCLOCK; restore_state hands the
-# blob back and the alarm re-arms (`alarm restored`). Then `time sync`
-# inside serial-attached GOSH steps the wall clock 25 hours forward — the
-# armed instant is long past — and the next face tick fires it ONCE: the
-# daily repeater catches up to the next future occurrence rather than
-# re-firing. `fired alarm` late-spellings count too (a sub-minute boundary
-# arm is still an honest single fire).
+# run 05: reboot -> session restore -> armed -> fires
 vgate_file script-05.txt <<'EOF'
 net ip 10.0.0.1
 net arp 10.0.0.2
@@ -306,15 +250,15 @@ vgate_run 05 -- \
 
 vgate_assert 05 serial-contains 'wm: autostart gotabwm (settings wm=gotabwm)'
 vgate_assert 05 serial-contains 'gotabwm: mode live'
-# n is unpinned — the first-boot workspace's GOSH tab is a second row.
+
 vgate_assert 05 serial-contains 'gotabwm: session load n='
 vgate_assert 05 serial-contains ' mode=restore'
 vgate_assert 05 serial-contains 'gotabwm: session reexec n='
 vgate_assert 05 serial-contains 'gotabwm: session exec GOCLOCK.ELF'
 vgate_assert 05 serial-contains 'goclock: declare accepted'
-# The stored blob came back through restore_state...
+
 vgate_assert 05 serial-contains 'goclock: state restored'
-# ...and the persisted record re-armed the daily alarm.
+
 vgate_assert 05 serial-contains 'goclock: alarm restored 23:59'
 vgate_assert 05 serial-contains 'gosh: attached'
 vgate_assert 05 serial-contains 'time sync: synced server=10.0.0.2'
@@ -324,23 +268,14 @@ vgate_assert 05 serial-absent 'goclock: alarm file bad'
 vgate_assert 05 serial-absent 'goclock: deadline full'
 vgate_assert 05 serial-absent '[EXC] parking:'
 vgate_assert 05 serial-absent 'exited status=139'
-# Armed AND fires — exactly once: the restored daily alarm fires its
-# overdue occurrence and re-arms; it never repeats inside the leg.
+# Armed AND fires — exactly once: the restored daily alarm fires its overdue occurrence and
+# re-arms; it never repeats inside the leg.
 vgate_assert 05 python-archive tools/gate/spec-support/go-clock.pyar assert-05-python-01
 
-# --- run 06 (M144b): reboot late-fire --------------------------------------
-# The monitor's own share write stages the record the app itself writes —
-# `gocal1 1 2359`, due at epoch 1 — so the exec is a reboot landing after
-# the armed instant: the file re-arms the alarm and the overdue deadline
-# fires once at start, marked late. Run 05's residue may add a second
-# session-restored goclock beside the exec'd one. They share one store,
-# not one alarm per window: the first late fire advances the row's
-# persisted next-fire cursor and republishes it, so a viewer that opens
-# after that save restores the row but is not due. The leg holds cleanup
-# long enough for the exec'd instance to restore; the assert requires
-# exactly one late fire across every instance and no plain fire. Tail
-# cleanup (monitor context — run 06 attaches no gosh) leaves the share
-# empty of clock state so the next iteration boots clean.
+# run 06: reboot late-fire
+# They share one store, not one alarm per window: the first late fire advances the row's persisted
+# next-fire cursor and republishes it, so a viewer that opens after that save restores the row but
+# is not due.
 vgate_file script-06.txt <<'EOF'
 write GOCLOCK.ALARM gocal1 1 2359
 EOF
@@ -371,7 +306,7 @@ vgate_run 06 -- \
 vgate_assert 06 serial-contains 'write: ok (persisted '
 vgate_assert 06 serial-contains 'exec: loaded GOCLOCK.ELF'
 vgate_assert 06 serial-contains 'goclock: declare accepted'
-# Re-armed from the file, then fired once on start — marked late.
+
 vgate_assert 06 serial-contains 'goclock: alarm restored 23:59'
 vgate_assert 06 serial-contains 'goclock: fired alarm0 late'
 vgate_assert 06 python-archive tools/gate/spec-support/go-clock.pyar assert-06-python-01
@@ -381,15 +316,10 @@ vgate_assert 06 serial-absent 'goclock: deadline full'
 vgate_assert 06 serial-absent '[EXC] parking:'
 vgate_assert 06 serial-absent 'exited status=139'
 
-# --- run 07 (M152b): two alarms + preset timer -> gocal3 -> snapshot -----
-# Chords switch to the Alarm tab and add two rows — 06:45 daily via
-# Return, 19:20 once via 'o' — then 'left' reaches the Timer tab and '1'
-# arms the 1-minute preset, so `goclock: fired timer` lands inside the
-# leg. ctrl-shift-s (same batch — the state ask is answered while the
-# countdown runs) snapshots the gocal3 list for run 08's restore boot.
-# The alarm times are fixed HHMM fields: an armed row whose instant fell
-# inside the leg's own ~4-minute window would fire early, so the asserts
-# below only pin the arm markers, never the absence of a fire.
+# run 07: two alarms + preset timer -> gocal3 -> snapshot
+# The alarm times are fixed HHMM fields: an armed row whose instant fell inside the leg's own
+# ~4-minute window would fire early, so the asserts below only pin the arm markers, never the
+# absence of a fire.
 vgate_file script-07.txt <<'EOF'
 echo rx-goclock-07-boot
 EOF
@@ -417,20 +347,20 @@ vgate_run 07 -- \
 vgate_assert 07 serial-contains 'exec: loaded GOCLOCK.ELF'
 vgate_assert 07 serial-contains 'goclock: declare accepted'
 vgate_assert 07 serial-contains 'goclock: tab alarm'
-# Two rows side by side: the daily wake-up and the one-off reminder.
+
 vgate_assert 07 serial-contains 'goclock: alarm armed 06:45 daily'
 vgate_assert 07 serial-contains 'goclock: alarm armed 19:20 once'
-# Every mutation republished the gocal3 list through both carriers.
+
 vgate_assert 07 serial-contains 'goclock: alarm saved'
 vgate_assert 07 serial-contains 'goclock: state posted'
 vgate_assert 07 share-contains 'GOCLOCK.ALARM' 'BEGIN:VCALENDAR'
 vgate_assert 07 share-contains 'GOCLOCK.ALARM' 'X-VIRELAI-HHMM:645'
 vgate_assert 07 share-contains 'GOCLOCK.ALARM' 'X-VIRELAI-HHMM:1920'
-# One key armed the 1-minute preset and it fired its marker, exactly once.
+
 vgate_assert 07 serial-contains 'goclock: tab timer'
 vgate_assert 07 serial-contains 'goclock: timer armed 60'
 vgate_assert 07 serial-exact 'goclock: fired timer' 1
-# The snapshot chord captured the session with the blob aboard.
+
 vgate_assert 07 serial-contains 'gotabwm: state ask id='
 vgate_assert 07 serial-contains 'gotabwm: state save id='
 vgate_assert 07 serial-contains 'gotabwm: snapshot saved '
@@ -442,18 +372,14 @@ vgate_assert 07 serial-absent 'goclock: timer refused'
 vgate_assert 07 serial-absent '[EXC] parking:'
 vgate_assert 07 serial-absent 'exited status=139'
 
-# Byte-level on the share, same idiom as run 04: exactly one SESSION.TABS
-# app_state blob IS the two-row gocal3 line — the daily row flags 'd+',
-# the once row 'o+', both summary-less ('\_').
+# Byte-level on the share, same idiom as run 04: exactly one SESSION.TABS app_state blob IS the
+# two-row gocal3 line — the daily row flags 'd+', the once row 'o+', both summary-less ('\_').
 vgate_assert 07 python-archive tools/gate/spec-support/go-clock.pyar assert-07-python-01
 
-# --- run 08 (M152b): restore boot — both rows armed, the daily re-armed ---
-# A fresh boot's session load mode=restore re-execs GOCLOCK; restore_state
-# hands the gocal3 blob back (the share file agrees — file wins on a tie)
-# and each row re-arms under its index id: `alarm restored HH:MM daily`
-# for the repeater, `alarm restored HH:MM once` for the one-shot. No
-# timer comes back — a countdown is a deadline, not a record. Tail
-# cleanup leaves the share empty of clock state for the next iteration.
+# run 08: restore boot — both rows armed, the daily re-armed
+# A fresh boot's session load mode=restore re-execs GOCLOCK; restore_state hands the gocal3 blob
+# back (the share file agrees — file wins on a tie) and each row re-arms under its index id:
+# `alarm restored HH:MM daily` for the repeater, `alarm restored HH:MM once` for the one-shot.
 vgate_file script-08.txt <<'EOF'
 echo rx-goclock-08-boot
 EOF
@@ -481,9 +407,9 @@ vgate_assert 08 serial-contains ' mode=restore'
 vgate_assert 08 serial-contains 'gotabwm: session reexec n='
 vgate_assert 08 serial-contains 'gotabwm: session exec GOCLOCK.ELF'
 vgate_assert 08 serial-contains 'goclock: declare accepted'
-# The stored blob came back through restore_state...
+
 vgate_assert 08 serial-contains 'goclock: state restored'
-# ...and both rows re-armed: the daily one armed to ring again tomorrow.
+
 vgate_assert 08 serial-contains 'goclock: alarm restored 06:45 daily'
 vgate_assert 08 serial-contains 'goclock: alarm restored 19:20 once'
 vgate_assert 08 serial-contains 'rx-goclock-v2-restored'
@@ -493,24 +419,9 @@ vgate_assert 08 serial-absent 'goclock: deadline full'
 vgate_assert 08 serial-absent '[EXC] parking:'
 vgate_assert 08 serial-absent 'exited status=139'
 
-# --- run 09 (#2940): the enforce leg — the clock's writes land under --------
-# mode=enforce, not only under the audit default. A run-scoped share
-# (`--cvc-file`, the go-agentd posture-leg pattern: a later --cvc-file in a
-# run's own flags overrides the armed share for that boot only) carries a
-# GRANTS.TXT of `#v1 mode=enforce` and NO user rows, so the compiled base
-# rows decide — under #2939's table GOCLOCK.ELF's row carries `file`, so the
-# arm's crash-safe /host/GOCLOCK.ALARM write and the save_ask's staged
-# /host/APPSTATE.<win> write both land. A row that still lacked `file`
-# would fail BY NAME — `refused:file_denied name=GOCLOCK.ELF word=file`
-# plus the app's own `goclock: alarm save failed rc=` — never quietly; the
-# asserts pin that refusal's absence AND the audit receipt's absence (the
-# enforce posture), while the python hook proves the share's GRANTS.TXT
-# really carried mode=enforce.
-#
-# The seat execs from the monitor on a wm=none copy (no autostart) so a
-# prior iteration's SESSION.TABS cannot pre-restore a second clock before
-# the leading `vf rm`s; the boot script cleans the share first, which is
-# what makes the leg vgate_repeat-safe.
+# run 09: enforce-mode clock file writes
+# A run-scoped `--cvc-file` overrides the armed share for that boot only; enforce mode uses no
+# user rows, so the compiled base rows decide.
 
 vgate_setup_python_archive tools/gate/spec-support/go-clock.pyar setup-02
 
@@ -552,52 +463,34 @@ vgate_assert 09 serial-contains 'exec: loaded GOCLOCK.ELF'
 vgate_assert 09 serial-contains 'goclock: declare accepted'
 vgate_assert 09 serial-contains 'goclock: tab alarm'
 vgate_assert 09 serial-contains 'goclock: alarm armed 23:59 daily'
-# The arm's durable write landed: under enforce a missing `file` word
-# would refuse it BY NAME, so `alarm saved` can only print because the
-# row carried file and the write went through.
+# The arm's durable write landed: under enforce a missing `file` word would refuse it BY NAME, so
+# `alarm saved` can only print because the row carried file and the write went through.
 vgate_assert 09 serial-contains 'goclock: alarm saved'
-# The unsolicited save_state push: the app staged /host/APPSTATE.<win>
-# itself (same `file` word, same receipt surface).
+
 vgate_assert 09 serial-contains 'goclock: state posted'
-# The snapshot chord's exchange, seat side: ask -> the app's staged
-# blob -> stored -> bundle.
+
 vgate_assert 09 serial-contains 'gotabwm: state ask id='
 vgate_assert 09 serial-contains 'gotabwm: state save id='
 vgate_assert 09 serial-contains 'gotabwm: snapshot saved '
 vgate_assert 09 serial-contains 'rx-goclock-enf'
-# The enforce legs' named failures, absent by name — a write refused
-# under enforce names its binary and its word, never silently.
+# The enforce legs' named failures, absent by name — a write refused under enforce names its
+# binary and its word, never silently.
 vgate_assert 09 serial-absent 'refused:file_denied name=GOCLOCK.ELF'
 vgate_assert 09 serial-absent 'refused:file_denied name=GOTABWM.ELF'
 vgate_assert 09 serial-absent 'refused:'
-# Posture: nothing audit-receipted — audit only receipts denied calls,
-# so this line also proves the boot really ran under enforce's shape.
+
 vgate_assert 09 serial-absent 'verdict=audit:'
 vgate_assert 09 serial-absent 'goclock: alarm save failed'
 vgate_assert 09 serial-absent 'goclock: deadline full'
 vgate_assert 09 serial-absent '[EXC] parking:'
 vgate_assert 09 serial-absent 'exited status=139'
 
-# The share evidence (this run's share is enf-share, not the armed one —
-# share-* asserts read the armed share, so the check is python): the
-# GRANTS.TXT the boot read really was `#v1 mode=enforce` with no user
-# rows, GOCLOCK.ALARM carries the armed row, and SESSION.TABS's AS
-# trailer carries the app's blob — proof the APPSTATE.<win> staging
-# write happened (the envelope's bytes ride no other channel).
 vgate_assert 09 python-archive tools/gate/spec-support/go-clock.pyar assert-09-python-01
 
-# --- run 10 (M178c #3146): the named-zone row — World row + seat face -------
-# A run-scoped share (`--cvc-file`, the run-09 pattern) carries SETTINGS.TXT
-# with `timezone=Europe/Berlin`, so the seat reads the row at boot — before
-# its first chromeTick — and GOCLOCK's own settings.Load picks it up at
-# exec. Two independent witnesses make the leg: the serial zone markers
-# (`goclock: zones local=Europe/Berlin`, `goclock: zone 0 Europe/Berlin`)
-# plus row 0's pixels glyph-decoded against python's zoneinfo at the
-# painted epoch (the run-01 probe, scoped to the named row — its string is
-# 33-34 chars: `YYYY-MM-DD HH:MM:SS CEST UTC+02:00`), and the seat clock's
-# `gotabwm: clock HH:MM:SS` checked against the Berlin faces the host's own
-# epoch window allows. The check is DST-boundary correct by construction —
-# it computes the rule's answer, it does not pin CEST.
+# run 10: the named-zone row — World row + seat face
+# A run-scoped share (`--cvc-file`, the run-09 pattern) carries SETTINGS.TXT with
+# `timezone=Europe/Berlin`, so the seat reads the row at boot — before its first chromeTick — and
+# GOCLOCK's own settings.Load picks it up at exec.
 vgate_setup_python_archive tools/gate/spec-support/go-clock.pyar setup-03
 
 vgate_file script-10.txt <<'EOF'
@@ -640,33 +533,15 @@ vgate_assert 10 serial-contains 'rx-goclock-tz-ok'
 vgate_assert 10 serial-absent '[EXC] parking:'
 vgate_assert 10 serial-absent 'exited status=139'
 
-# The seat clock's local face: the one-shot `gotabwm: clock HH:MM:SS` marker
-# is the kernel epoch under the row. The host computes every Berlin face
-# the epoch window could show (the marker prints seconds after boot; the
-# window brackets boot with the go-sh legs' 60 s slack) and requires the
-# marker to be one of them — a face that read UTC would be two hours off.
 vgate_assert 10 python-archive tools/gate/spec-support/go-clock.pyar assert-10-python-01
 
-# The named world row, as pixels: row 0 is the settings row — decode its
-# glyph cells at scanout y=83 (canvas y=61 plus the content viewport's
-# 22 px origin) and require the exact clockfmt string python computes for
-# the painted epoch (or a second either side of it, the run-01 lag window).
+# The named world row, as pixels: row 0 is the settings row — decode its glyph cells at scanout
+# y=83 (canvas y=61 plus the content viewport's 22 px origin) and require the exact clockfmt
+# string python computes for the painted epoch (or a second either side of it, the run-01 lag
+# window).
 vgate_assert 10 snapshot-archive 'snap-10-*.raw' tools/gate/spec-support/go-clock.pyar assert-10-snapshot-01
 
-# --- run 11 (M187d #3185): the .ics import verb + reopen ---------------------
-# The headless half of opens=text/calendar: `exec GOCLOCK.ELF import
-# <path>` merges a VCALENDAR into the persisted calendar store and exits
-# before a window exists — the markers ARE the face. MEET.ICS is staged
-# at setup across the bound: UTC, daily, all-day and weekly events land;
-# two further events deliberately overlap in time and both land because
-# their event content differs; non-cancelling STATUS and ATTACH ride in as
-# descriptive metadata, while RECURRENCE-ID, EXRULE and STATUS:CANCELLED
-# name refusals rather than being silently dropped. A second exec opens
-# the app windowed: the `alarm restored` markers prove the merged rows
-# survived reopen — the file is the always-current half, so a fresh
-# process reads exactly what the verb wrote. The boot script cleans
-# GOCLOCK.ALARM + SESSION.TABS first, which is what makes the leg
-# vgate_repeat-safe.
+# run 11: the .ics import verb + reopen
 vgate_setup_python_archive tools/gate/spec-support/go-clock.pyar setup-04
 
 vgate_file script-11.txt <<'EOF'
@@ -694,8 +569,7 @@ vgate_run 11 -- \
     --script-expect 'goclock: alarm restored 09:00 daily' --timeout 300
 
 vgate_assert 11 serial-contains 'exec: loaded GOCLOCK.ELF'
-# The verb's verdicts, in file order: the honoured rows land (including
-# both overlapping distinct events) and the semantic shapes name refusals.
+
 vgate_assert 11 serial-contains 'goclock: import 14:30 once Quarterly sync'
 vgate_assert 11 serial-contains 'goclock: import 09:00 daily Daily standup'
 vgate_assert 11 serial-contains 'goclock: import --:-- all-day All-day thing'
@@ -707,39 +581,26 @@ vgate_assert 11 serial-contains 'goclock: import refused exrule'
 vgate_assert 11 serial-contains 'goclock: import refused status'
 vgate_assert 11 serial-contains 'goclock: alarm saved'
 vgate_assert 11 serial-contains 'goclock: import done added=6 refused=3'
-# The reopened app restored both imported rows from the share file —
-# the "survives reopen" half of the card's leg.
+
 vgate_assert 11 serial-contains 'goclock: alarm restored 14:30 once'
 vgate_assert 11 serial-exact 'goclock: alarm restored 09:00 daily' 2
 vgate_assert 11 serial-contains 'goclock: alarm restored --:-- all-day'
 vgate_assert 11 serial-contains 'goclock: alarm restored 10:00 weekly'
 vgate_assert 11 serial-contains 'goclock: alarm restored 09:00 once'
-# Byte-level on the share: the VCALENDAR store carries the imported
-# events, their recurrence rules, and their SUMMARYs.
+
 vgate_assert 11 share-contains 'GOCLOCK.ALARM' 'BEGIN:VCALENDAR'
 vgate_assert 11 share-contains 'GOCLOCK.ALARM' 'SUMMARY:Quarterly sync'
 vgate_assert 11 share-contains 'GOCLOCK.ALARM' 'SUMMARY:All-day thing'
 vgate_assert 11 share-contains 'GOCLOCK.ALARM' 'RRULE:FREQ=WEEKLY'
-# No imported deadline fires inside the leg — both instants are 2027.
+
 vgate_assert 11 serial-absent 'goclock: fired alarm'
 vgate_assert 11 serial-absent 'goclock: alarm file bad'
 vgate_assert 11 serial-absent '[EXC] parking:'
 vgate_assert 11 serial-absent 'exited status=139'
 
-# --- run 12 (M193b #3254): edit in place -> export verb --------------------
-# The monitor's own share write stages a gocal3 row with a summary aboard
-# (at=1813136400 is the 09:00 UTC instant, matching the typed 0900 field)
-# so the store begins with the shape an M187d import would have left —
-# the summary is what the export must carry back out. The app execs,
-# restores the row, and the chords drive the Alarm tab: 'e' opens the
-# edit on the picked row (the entry preloads 0900), four backspaces and
-# a re-typed 0700 commit it in place (`alarm edited 07:00 daily` —
-# mode, flags and summary are the row's own), 'q' quits, and the
-# headless `export` verb publishes the persisted list as a VCALENDAR to
-# /host/EDITOUT.ICS through WriteFileSafe (`export done n=1 bound=8`
-# names the MaxAlarms ≤ ical.MaxEvents bound). The emitted file is
-# checked byte-level: the VEVENT carries DTSTART for the re-anchored
-# 07:00 floating local time, the SUMMARY, and RRULE:FREQ=DAILY — nothing else.
+# run 12: edit in place -> export verb
+# The monitor stages a gocal3 row with a summary at the typed 0900 instant, so export must carry
+# that summary back out.
 vgate_file script-12.txt <<'EOF'
 vf rm SESSION.TABS
 vf rm GOCLOCK.ALARM
@@ -770,17 +631,15 @@ vgate_run 12 -- \
 vgate_assert 12 serial-contains 'write: ok (persisted '
 vgate_assert 12 serial-contains 'exec: loaded GOCLOCK.ELF'
 vgate_assert 12 serial-contains 'goclock: declare accepted'
-# The staged gocal3 record (summary aboard) restored into the app...
+
 vgate_assert 12 serial-contains 'goclock: alarm restored 09:00 daily'
 vgate_assert 12 serial-contains 'goclock: tab alarm'
-# ...its HHMM was edited in place — the row's mode, flags and summary
-# are its own — and the mutation republished the record.
+
 vgate_assert 12 serial-contains 'goclock: alarm edited 07:00 daily'
 vgate_assert 12 serial-contains 'goclock: alarm saved'
 vgate_assert 12 serial-contains 'goclock: close'
 vgate_assert 12 serial-contains 'goclock OK'
-# The export verb wrote the whole list through WriteFileSafe, naming
-# the reader's bound the list always fits.
+
 vgate_assert 12 serial-contains 'goclock: export done n=1 bound=32'
 vgate_assert 12 share-contains 'EDITOUT.ICS' 'BEGIN:VCALENDAR'
 vgate_assert 12 share-contains 'EDITOUT.ICS' 'SUMMARY:Reveille'
@@ -792,20 +651,10 @@ vgate_assert 12 serial-absent 'goclock: deadline full'
 vgate_assert 12 serial-absent '[EXC] parking:'
 vgate_assert 12 serial-absent 'exited status=139'
 
-# Byte-level on the export: the whole document is exactly the reader's
-# accepted field set — DTSTART for the re-anchored 07:00 floating local time,
-# the carried SUMMARY, RRULE:FREQ=DAILY — and no property the parser
-# would skip or refuse.
 vgate_assert 12 python-archive tools/gate/spec-support/go-clock.pyar assert-12-python-01
 
-# --- run 13 (M193b #3254): the export re-parses -> restore -> the alarm fires -
-# A fresh boot re-imports the app's OWN export: the `import HH:MM mode
-# summary` verdict is the independent-reader proof that the emitted file
-# round-trips — the 07:00 daily instant, the RRULE and the SUMMARY all
-# land. Then the run-06 idiom stages an overdue gocal3 record (at=1 —
-# the leg's own row with its instant already past) and the reopened app
-# restores it and fires once, marked late: the persisted row re-armed
-# and fired, closing the card's chain.
+# The monitor then stages an overdue gocal3 record (at=1); the reopened app restores it and fires
+# once, marked late.
 vgate_file script-13.txt <<'EOF'
 vf rm SESSION.TABS
 vf rm GOCLOCK.ALARM
@@ -831,13 +680,11 @@ vgate_run 13 -- \
     --script-expect 'goclock: fired alarm0 late' --timeout 300
 
 vgate_assert 13 serial-contains 'exec: loaded GOCLOCK.ELF'
-# The emitted file re-parsed through the independent reader — the
-# verdict names the round-tripped instant, mode and summary.
+
 vgate_assert 13 serial-contains 'goclock: import 07:00 daily Reveille'
 vgate_assert 13 serial-contains 'goclock: import done added=1 refused=0'
 vgate_assert 13 serial-contains 'goclock: alarm saved'
-# The staged overdue record restored and fired once, marked late —
-# restore -> the alarm fires.
+
 vgate_assert 13 serial-contains 'write: ok (persisted '
 vgate_assert 13 serial-contains 'goclock: alarm restored 07:00 daily'
 vgate_assert 13 serial-exact 'goclock: fired alarm0 late' 1
@@ -846,17 +693,7 @@ vgate_assert 13 serial-absent 'goclock: alarm file bad'
 vgate_assert 13 serial-absent 'goclock: deadline full'
 vgate_assert 13 serial-absent 'exited status=139'
 
-# --- run 14 (M193d #3256): the comms-chain clock leg ---------------------
-# Runs 12/13 split the round trip across two boots; the acceptance leg
-# compresses edit -> export -> re-parse into one. The monitor stages the
-# pre-edit gocal3 row (0900 Reveille), the windowed app edits its HHMM to
-# 0700 in place and quits, then a serial-detached GOSH runs the last two
-# hops through `source /host/GOCHAIN.SH` — GOSH's foreground exec waits
-# on each child, so `export` fully publishes EDITOUT.ICS and the store is
-# cleared (`echo gocal3 0 >`, the same WriteFileSafe-adjacent seam) BEFORE
-# `import` re-parses the app's own export into an empty list: 'import
-# 07:00 daily Reveille' + 'added=1 refused=0' is the independent-reader
-# verdict — ordering a same-burst console script could never guarantee.
+# run 14: the comms-chain clock leg
 vgate_setup_python_archive tools/gate/spec-support/go-clock.pyar setup-05
 
 vgate_file script-14.txt <<'EOF'
@@ -888,20 +725,18 @@ vgate_run 14 -- \
 
 vgate_assert 14 serial-contains 'write: ok (persisted '
 vgate_assert 14 serial-contains 'exec: loaded GOCLOCK.ELF'
-# The staged row restored, edited in place, and republished.
+
 vgate_assert 14 serial-contains 'goclock: alarm restored 09:00 daily'
 vgate_assert 14 serial-contains 'goclock: alarm edited 07:00 daily'
 vgate_assert 14 serial-contains 'goclock: alarm saved'
 vgate_assert 14 serial-contains 'goclock OK'
-# The export verb wrote the list out through WriteFileSafe inside the
-# GOSH-sequenced tail.
+
 vgate_assert 14 serial-contains 'exec: loaded GOSH.ELF'
 vgate_assert 14 serial-contains 'goclock: export done n=1 bound=32'
 vgate_assert 14 share-contains 'EDITOUT.ICS' 'BEGIN:VCALENDAR'
 vgate_assert 14 share-contains 'EDITOUT.ICS' 'SUMMARY:Reveille'
 vgate_assert 14 share-contains 'EDITOUT.ICS' 'RRULE:FREQ=DAILY'
-# The same boot's import re-parsed the app's own export into a fresh
-# list — the round trip closing inside the leg.
+
 vgate_assert 14 serial-contains 'goclock: import 07:00 daily Reveille'
 vgate_assert 14 serial-contains 'goclock: import done added=1 refused=0'
 vgate_assert 14 serial-absent 'goclock: alarm refused'
@@ -913,38 +748,12 @@ vgate_assert 14 serial-absent 'gosh: error'
 vgate_assert 14 serial-absent '[EXC] parking:'
 vgate_assert 14 serial-absent 'exited status=139'
 
-# Byte-level on the emitted file — the same reader's-field-set proof
-# run 12 carries: DTSTART for the re-anchored 07:00 floating local time, the
-# carried SUMMARY, RRULE:FREQ=DAILY, nothing else.
 vgate_assert 14 python-archive tools/gate/spec-support/go-clock.pyar assert-14-python-01
 
-# --- run 15 (#3782): alarm labels — prompt-set, toast-carried --------------
-# The monitor stages a two-row gocal3 record with both instants already
-# past (at=1): the daily 06:45 labelled Wakesup, the once 23:59 labelled
-# Old — single-token labels only, because the monitor's `write` path
-# cannot carry the record's backslash escapes (observed 15-01: `\_` and
-# `\s` arrive stripped). The exec'd app restores both rows and each
-# overdue deadline fires once, marked late: every toast names its row's
-# label ('notify id=<n> alarm0 Wakesup done' / 'alarm1 Old done') — the
-# seat's queue line IS the fire-with-label evidence. The chords then
-# reach the Alarm tab and 'l' opens the appkit prompt on the picked row
-# (alarm1, the last-restored row, switched off by its own late fire),
-# preloaded with 'Old'; three backspaces clear it and the typed
-# 'Med pack' + Return commits the rename — 'goclock: alarm label 23:59
-# Med pack' — republishing the record whose escaped `Med\spack` token
-# proves the label rode the write (the space survives through the APP's
-# own encoder, which is the direction this card adds).
-#
-# Iteration safety is the leg's hard half: a non-empty blob in the seat's
-# session table can be re-published by ANY later `session write` — the
-# watchdog's periodic state asks included — AFTER the tail's SESSION.TABS
-# rm (observed twice: a two-row labelled blob surfacing inside the next
-# iteration's run-04 snapshot, and its late-fire toasts stealing the
-# pointer click in run-02's chain). rm'ing earlier or later only narrows
-# the race. Deleting both rows first makes the residue harmless instead:
-# the app's last posted blob is the empty answer — 'no state' — so a
-# resurrected row restores nothing. 'q' then quits, and the settle +
-# rm cover the file side the same way the other legs do.
+# run 15: alarm labels — prompt-set, toast-carried
+# Iteration safety: delete both rows before quitting; any later `session write` can otherwise
+# republish a non-empty blob after the SESSION.TABS rm. The last posted blob must be the empty
+# state.
 vgate_file script-15.txt <<'EOF'
 vf rm SESSION.TABS
 write GOCLOCK.ALARM gocal3 2 1 0645 d+ Wakesup 1 2359 o+ Old
@@ -977,26 +786,23 @@ vgate_run 15 -- \
 vgate_assert 15 serial-contains 'write: ok (persisted '
 vgate_assert 15 serial-contains 'exec: loaded GOCLOCK.ELF'
 vgate_assert 15 serial-contains 'goclock: declare accepted'
-# Both staged rows restored — the daily and the once.
+
 vgate_assert 15 serial-contains 'goclock: alarm restored 06:45 daily'
 vgate_assert 15 serial-contains 'goclock: alarm restored 23:59 once'
-# Each overdue deadline fired exactly once, marked late.
+
 vgate_assert 15 serial-exact 'goclock: fired alarm0 late' 1
 vgate_assert 15 serial-exact 'goclock: fired alarm1 late' 1
-# Both fired toasts carry their row's label.
+
 vgate_assert 15 serial-contains 'alarm0 Wakesup done'
 vgate_assert 15 serial-contains 'alarm1 Old done'
-# 'l' opened the prompt preloaded with the row's label; the backspaced
-# + retyped answer committed as the rename.
+
 vgate_assert 15 serial-contains 'goclock: alarm label 23:59 Med pack'
-# The commit republished through both carriers — the record's escaped
-# token (Med\spack) is byte-pinned by the host test, since the leg's own
-# teardown (below) empties the store before the share assert could read it.
+# The commit republished through both carriers — the record's escaped token (Med\spack) is
+# byte-pinned by the host test, since the leg's own teardown (below) empties the store before the
+# share assert could read it.
 vgate_assert 15 serial-contains 'goclock: alarm saved'
 vgate_assert 15 serial-contains 'goclock: state posted'
-# The teardown: both rows deleted — 'x' on the picked row (the renamed
-# 23:59), then the 06:45 — so the app's last posted blob is the empty
-# 'no state' answer and nothing can leak into the next iteration.
+
 vgate_assert 15 serial-contains 'goclock: alarm deleted 23:59'
 vgate_assert 15 serial-contains 'goclock: alarm deleted 06:45'
 vgate_assert 15 serial-contains 'goclock: close'
@@ -1008,16 +814,7 @@ vgate_assert 15 serial-absent 'goclock: deadline full'
 vgate_assert 15 serial-absent '[EXC] parking:'
 vgate_assert 15 serial-absent 'exited status=139'
 
-
-# --- run 16 (M227c #4120): TZID weekly recurrence --------------------------
-# Import a TZID-anchored weekly event with EXDATEs (one UTC alias of the
-# second zoned exception), observe civil occurrences across the US
-# spring-forward boundary, prove the reordered exception set reimports as a
-# duplicate, refuse METHOD/CALSCALE/VERSION wrapper semantics by name, prove
-# nonexistent spring-gap wall times use RFC 5545's pre-transition offset
-# without aliasing real EXDATE instants, refuse unsupported VALUE domains,
-# bare DATE/second-60 stamps, and malformed structure by name, edit in the
-# UI, export, clear, re-import, and byte-compare a second export.
+# run 16: TZID weekly recurrence
 vgate_setup_python_archive tools/gate/spec-support/go-clock.pyar setup-06
 
 vgate_file script-16.txt <<'EOF'

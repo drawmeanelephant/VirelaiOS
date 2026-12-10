@@ -50,16 +50,7 @@ vgate_assert B serial-contains 'hello world'
 vgate_assert B serial-contains 'vf: probe 32k ok'
 vgate_assert B python-archive tools/gate/spec-support/live-fs.pyar assert-B-python-01
 
-# --- M134d (#2762): the storage acceptance journey -------------------------
-#
-# One probe ELF answers both EL0 surfaces the card names: the pinned host
-# mtime and ctime (the slot-79 op-0 stat record — mtime_sec rides wire
-# offset 48, the M134a v2 STAT; ctime_sec offset 64, filled from the
-# M160a v3 STAT) and the kernel mount table (the slot-27
-# dir_list("/") rows — the reserved triple {state, kind, flags} decoded
-# to the M134b names). It prints m134d-done last, so --script-expect on
-# that marker is the graded run end: the VM stops only after every
-# evidence line the asserts read.
+# --- the storage acceptance journey ---
 
 vgate_file m134d.zig <<'EOF'
 // M134d probe: stat /host/pinned-mtime.txt through the metadata syscall
@@ -272,7 +263,6 @@ EOF
 
 vgate_setup_python_archive tools/gate/spec-support/live-fs.pyar setup-02
 
-# --- leg absent: no --data-disk — mount rows enumerated, /disk not_mounted --
 vgate_run absent -- --virtio-fs '$RUN_DIR/share' --script '$RUN_DIR/script-absent.txt' --script-expect 'm134d-done' --timeout 60
 vgate_assert absent serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert absent serial-contains 'vf ls: disk:/: not_mounted'
@@ -287,29 +277,25 @@ vgate_assert absent serial-contains 'm134d-mount usb4 not_mounted fat32 ro'
 vgate_assert absent serial-contains 'm134d-done'
 vgate_assert absent serial-absent 'vlfs: mounted /disk'
 vgate_assert absent serial-absent '[EXC] parking:'
-# M160a (#2981): the stat record's ctime_sec equals the staged file's
-# host st_ctime, read after the run — nothing mutates it between the
-# setup python's stage and this check, so the equality is exact.
+
 vgate_assert absent python-archive tools/gate/spec-support/live-fs.pyar assert-absent-python-01
-# M160b (#2990): slot 37 answers per row — the share's STATFS avail on
-# the host row (within 64 MiB of the host's own statvfs, read in the same
-# step) and ENOENT on the never-mounted disk row. Op 15 answers the host
-# file's birth+alloc; /disk's op-15 surface names its refusal.
+# slot 37 answers per row — the share's STATFS avail on the host row (within 64 MiB of the
+# host's own statvfs, read in the same step) and ENOENT on the never-mounted disk row.
 vgate_assert absent serial-contains 'm134d-free host='
 vgate_assert absent serial-contains 'disk=ENOENT'
 vgate_assert absent serial-contains 'm134d-facts alloc='
 vgate_assert absent serial-contains 'm134d-dfacts rc=-4'
 vgate_assert absent python-archive tools/gate/spec-support/live-fs.pyar assert-absent-python-02
 
-# --- leg audit: M222b durable-plane create evidence -------------------------
-# A separate run is the floodprobe shape: the script's graded end is the
-# probe's own PASS marker, never a race with the unrelated M134D process.
+# --- leg audit: durable-plane create evidence ---
+# A separate run is the floodprobe shape: the script's graded end is the probe's own PASS
+# marker, never a race with the unrelated D process.
 vgate_run audit -- --virtio-fs '$RUN_DIR/share' --script '$RUN_DIR/script-audit.txt' --script-expect 'auditprobe: PASS gen=' --timeout 60
 vgate_assert audit serial-contains 'exec: loaded AUDITPROBE.ELF'
 vgate_assert audit serial-contains 'auditprobe: PASS gen='
 vgate_assert audit serial-absent '[EXC] parking:'
 
-# --- leg mounted: /disk opted in — journaled write, read-back, FLUSH -------
+# --- leg mounted: /disk opted in — journaled write, read-back, FLUSH ---
 vgate_run mounted -- --data-disk '$RUN_DIR/vlfs.img' --script '$RUN_DIR/script-mounted.txt' --script-expect 'm134d-done' --timeout 90
 vgate_assert mounted output-contains 'data-disk: ENABLED'
 vgate_assert mounted serial-contains 'vlfs: mounted /disk'
@@ -322,15 +308,13 @@ vgate_assert mounted serial-contains 'm134d-mount disk mounted vlfs rw'
 vgate_assert mounted serial-contains 'm134d-mount host mounted share rw'
 vgate_assert mounted serial-contains 'm134d-done'
 vgate_assert mounted serial-absent '[EXC] parking:'
-# M160b (#2990): the disk row answers from the mounted volume's bbitmap —
-# positive and below the 16 MiB fixture size — and op 15 reads the VLFS
-# inode's allocated blocks for the staged file (24 bytes → one block).
+
 vgate_assert mounted serial-contains 'm134d-free host='
 vgate_assert mounted serial-contains 'm134d-facts alloc='
 vgate_assert mounted serial-contains 'm134d-dfacts alloc='
 vgate_assert mounted python-archive tools/gate/spec-support/live-fs.pyar assert-mounted-python-01
 
-# --- leg corrupt: the M134c mount-time check refuses by name ---------------
+# --- leg corrupt: the mount-time check refuses by name ---
 vgate_run corrupt -- --data-disk '$RUN_DIR/corrupt.img' --script '$RUN_DIR/script-corrupt.txt' --script-expect 'm134d-done' --timeout 90
 vgate_assert corrupt output-contains 'data-disk: ENABLED'
 vgate_assert corrupt serial-contains 'vlfs: mount refused check=inode_checksum'
@@ -340,6 +324,6 @@ vgate_assert corrupt serial-contains 'vf cat: disk:M134D.TXT: not_mounted'
 vgate_assert corrupt serial-contains 'm134d-mount disk not_mounted vlfs rw'
 vgate_assert corrupt serial-contains 'm134d-done'
 vgate_assert corrupt serial-absent '[EXC] parking:'
-# M160b (#2990): a refused mount is still the ENOENT row — never a number.
+
 vgate_assert corrupt serial-contains 'disk=ENOENT'
 vgate_assert corrupt serial-contains 'm134d-dfacts rc=-4'

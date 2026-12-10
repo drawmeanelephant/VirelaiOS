@@ -11,26 +11,20 @@
 vgate_name go-snap "M115e #2464: GOSNAP.ELF named snapshots — ls/save/restore/rm, consent-gated, staged --resume restore; #3369 named-store cap eviction + pin"
 vgate_share none
 
-# The crash/offer legs need the SPIKE runner: offer's toast click rides
-# the custom-virtio INPUT queue (--pointer-virtio) — headless-safe,
-# unlike the VZ-view pointer whose NSEvents hit the claim-4769
-# activation wall. The offer run never saves, so a cv device is legal
-# there; the crash run stays pure-VZ because its vzsave refuses cv.
+# The offer run never saves, so a cv device is legal there; the crash run stays pure-VZ because
+# its vzsave refuses cv.
 vgate_runner_flags -Xswiftc -DSPIKE
 
-# The profile is minted INSIDE the setup hook (hooks precede every run)
-# — same shape as live-suspend-resume: the credential and the app land
-# on the bundle's own share; devices.share is flipped OFF in config.json
-# so the profile boots WITHOUT the cvc-file attachment a save cannot
-# survive — the boot runs pass --virtio-fs instead.
+# The profile is minted INSIDE the setup hook (hooks precede every run) — same shape as
+# live-suspend-resume: the credential and the app land on the bundle's own share; devices.share
+# is flipped OFF in config.json so the profile boots WITHOUT the cvc-file attachment a save
+# cannot survive — the boot runs pass --virtio-fs instead.
 vgate_setup_python_archive tools/gate/spec-support/go-snap.pyar setup-01
 
-# The minted bundle loads: manifest + members + the patched config read
-# back cleanly before any boot leans on them.
 vgate_run setup -- --profile '$RUN_DIR/prof.virelaivm' --profile-init --timeout 60
 vgate_assert setup output-contains 'profile: loaded'
 
-# --- ops-a: ls empty, save BASE, ls lists it --------------------------------
+# ops-a: ls empty, save BASE, ls lists it
 vgate_file a1.txt <<'EOF'
 clip snap-clip-1
 exec GOSNAP.ELF ls
@@ -62,7 +56,7 @@ vgate_assert ops-a serial-contains 'gosnap: save BASE ok'
 vgate_assert ops-a serial-contains 'gosnap: snap name=BASE bytes='
 vgate_assert ops-a serial-absent '[EXC]'
 
-# --- ops-b: exists refusal, name grammar, consent ask on rm -----------------
+# ops-b: exists refusal, name grammar, consent ask on rm
 vgate_file b1.txt <<'EOF'
 exec GOSNAP.ELF save BASE
 EOF
@@ -85,10 +79,9 @@ vgate_assert ops-b serial-contains 'gosnap: save .. refused name_rejected'
 vgate_assert ops-b serial-contains 'gosnap: consent rm BASE'
 vgate_assert ops-b serial-contains 'gosnap: rm BASE refused consent_required'
 vgate_assert ops-b serial-absent '[EXC]'
-# Consent was the whole answer — nothing was deleted.
 vgate_assert ops-b python-archive tools/gate/spec-support/go-snap.pyar assert-ops-b-python-01
 
-# --- ops-c: consent ask on restore, staged restore, consent'd rm ------------
+# ops-c: consent ask on restore, staged restore, consent'd rm
 vgate_file c1.txt <<'EOF'
 exec GOSNAP.ELF restore BASE
 EOF
@@ -111,19 +104,12 @@ vgate_assert ops-c output-contains 'VSOCK-CTL: restore staged name=BASE'
 vgate_assert ops-c serial-contains 'gosnap: restore BASE staged'
 vgate_assert ops-c serial-contains 'gosnap: rm BASE ok'
 vgate_assert ops-c serial-absent '[EXC]'
-# The stage is a real host-side copy — byte-identical to the named
-# snapshot (python stashes the hash before the rm leg can run: the
-# assert reads AFTER the run, so it compares the staged file against the
-# snapshot that ops-a wrote — which rm then deleted; the rm's absence is
-# itself the delete evidence).
 vgate_assert ops-c python-archive tools/gate/spec-support/go-snap.pyar assert-ops-c-python-01
 
-# --- ld: the restore drill ---------------------------------------------------
-# --resume reads the staged copy (BASE's image), the guest resumes inside
-# `gosnap save BASE`, the stale ctl session ends, and `clip` reads the
-# PRE-snapshot clipboard — snap-clip-2 was set only after the save, so a
-# restored machine proves the rewind. On this host the M119e bound may
-# answer first: `restore refused code=12` is the pinned honest outcome.
+# ld: the restore drill
+# --resume reads the staged copy (BASE's image), the guest resumes inside `gosnap save BASE`,
+# the stale ctl session ends, and `clip` reads the PRE-snapshot clipboard — snap-clip-2 was set
+# only after the save, so a restored machine proves the rewind.
 vgate_file ld.txt <<'EOF'
 clip
 echo gosnap-ld-done
@@ -136,11 +122,6 @@ vgate_run ld -- --resume '$RUN_DIR/prof.virelaivm' --virtio-fs '$RUN_DIR/prof.vi
 vgate_allow_rc ld 0 1
 vgate_assert ld output-contains 'SUSPEND-RESUME: armed state='
 vgate_assert ld python-archive tools/gate/spec-support/go-snap.pyar assert-ld-python-01
-
-# ---------------------------------------------------------------------------
-# M125f (#2591): crash — force-crash the hosted state client and watch the
-# seat's auto-save arm: crash receipt -> rotated CRASH0 vzsave -> LAST ->
-# in-boot restart carrying the pre-crash blob back.
 
 vgate_file crash1.txt <<'EOF'
 set GOMAXPROCS=1
@@ -164,26 +145,17 @@ vgate_run crash -- --profile '$RUN_DIR/prof.virelaivm' --virtio-fs '$RUN_DIR/pro
 
 vgate_assert crash serial-contains 'exec: loaded GOTABWM.ELF'
 vgate_assert crash serial-contains 'gotabapp: declare accepted'
-# The demo posts its blob unsolicited on present (SaveStateNow) — the
-# seat stores it on the tab record before the kill ever lands.
 vgate_assert crash serial-contains 'gotabwm: state save id='
-# The force-crash receipt: the kernel's exit report, then the seat's arm.
 vgate_assert crash serial-contains 'GOTABAPP.ELF exited status=137'
 vgate_assert crash serial-contains 'gotabwm: crash id='
 vgate_assert crash serial-contains 'status=137'
 vgate_assert crash serial-contains 'gotabwm: crashsnap save CRASH0 ok'
 vgate_assert crash output-contains 'VSOCK-CTL: snapshot saved CRASH0.vzsave'
 vgate_assert crash serial-contains 'gotabwm: crash restart GOTABAPP.ELF'
-# The restarted client's own byte-identity verdict — pre-crash state back.
 vgate_assert crash serial-contains 'gotabapp: state restored len=30'
 vgate_assert crash serial-absent 'gotabapp: state mismatch'
 vgate_assert crash serial-absent '[EXC]'
 vgate_assert crash python-archive tools/gate/spec-support/go-snap.pyar assert-crash-python-01
-
-# ---------------------------------------------------------------------------
-# M125f (#2591): offer — a FRESH boot finds LAST, posts the recovery toast,
-# and a press on the toast is the Restore gesture: `restore CRASH0` stages
-# saved-state/state.vzsave and the offer file is consumed.
 
 vgate_file offer1.txt <<'EOF'
 set GOMAXPROCS=1
@@ -203,7 +175,6 @@ vgate_run offer -- --profile '$RUN_DIR/prof.virelaivm' --virtio-fs '$RUN_DIR/pro
   --script-expect 'rx-crash-offer-ok' --timeout 300
 
 vgate_assert offer serial-contains 'gotabwm: registered'
-# The toast leg: offered, painted, clicked away by the press.
 vgate_assert offer serial-contains 'gotabwm: crashsnap offer CRASH0'
 vgate_assert offer serial-contains 'gotabwm: notify paint'
 vgate_assert offer serial-contains 'gotabwm: notify dismiss'
@@ -212,13 +183,6 @@ vgate_assert offer output-contains 'VSOCK-CTL: restore staged name=CRASH0'
 vgate_assert offer serial-contains 'rx-crash-offer-ok'
 vgate_assert offer serial-absent '[EXC]'
 vgate_assert offer python-archive tools/gate/spec-support/go-snap.pyar assert-offer-python-01
-
-# ---------------------------------------------------------------------------
-# M125f (#2591): ld-crash — `--resume` continues the crash-moment image: the
-# seat's crash arm resumes mid-ctl-reply, writes LAST, closes the dead row
-# and crash-restarts GOTABAPP.ELF; `state restored` on the resumed timeline
-# IS the pre-crash-bytes proof. The M119e bound stands: code=12 is the
-# honest refusal on this host.
 
 vgate_file ldc.txt <<'EOF'
 echo rx-crash-ld-done
@@ -232,14 +196,8 @@ vgate_allow_rc ld-crash 0 1
 vgate_assert ld-crash output-contains 'SUSPEND-RESUME: armed state='
 vgate_assert ld-crash python-archive tools/gate/spec-support/go-snap.pyar assert-ld-crash-python-01
 
-# ---------------------------------------------------------------------------
-# M120d (#2561): windowed — the seat hosts a BARE GOSNAP.ELF, its tab paints,
-# and a snapshot minted AFTER the window is open (the argv verb, out of band)
-# arrives on the window's ~1 Hz re-list. Pure-VZ like crash: the run's own
-# `gosnap save` must survive validateSaveRestoreSupport, so no cv input rides
-# along — the leg needs none (monitor execs only). SNAPSHOTS still holds
-# CRASH0 from the crash leg, so the fresh window reads n=1, then n=2 when
-# the poll sees WINBASE.
+# Pure-VZ like crash: the run's own `gosnap save` must survive validateSaveRestoreSupport, so no
+# cv input rides along — the leg needs none (monitor execs only).
 
 vgate_file win1.txt <<'EOF'
 set GOMAXPROCS=1
@@ -272,22 +230,8 @@ vgate_assert windowed serial-contains 'gosnap: ls n=2'
 vgate_assert windowed serial-absent '[EXC]'
 vgate_assert windowed python-archive tools/gate/spec-support/go-snap.pyar assert-windowed-python-01
 
-# ---------------------------------------------------------------------------
-# M120d (#2561): pwr — the PWR menu's Snapshot row, driven by the pointer the
-# way a person reaches it: press PWR -> the menu -> press Snapshot.
-# The seat execs GOSNAP.ELF (no Snapshots tab is open), which opens, declares
-# and lists. cv input is legal here exactly like offer: the run never saves.
-# M195c (#3308): the windowed leg's GOSNAP tab now carries an appver-1
-# session row — a stale SESSION.TABS would restore a second Snapshots
-# window at this boot and the PWR row would focus it instead of execing
-# (observed on this spec's first M195c run). The go-calc run-06 recipe —
-# `vf rm` the session files before `wm` — restores the leg's premise.
-# The row click moved one row up: M190e (#3240) added the Lock row, so the
-# menu grew 20px taller and the old y=675 lands on Lock — `lock refused
-# no_credential` observed on this spec's first M195c run (pre-existing
-# drift: the leg clicks Suspend/Snapshot/Lock now, not the two-row menu
-# it was written against). y=655 is Snapshot's centre on the 1280x720
-# scanout (button band y=692, menu y=622, rows at 625+20*i).
+# The seat execs GOSNAP.ELF (no Snapshots tab is open), which opens, declares and lists. cv
+# input is legal here exactly like offer: the run never saves.
 
 vgate_file pwr1.txt <<'EOF'
 set GOMAXPROCS=1
@@ -319,21 +263,6 @@ vgate_assert pwr serial-contains 'gosnap: ready n='
 vgate_assert pwr serial-contains 'rx-gosnap-pwr-ok'
 vgate_assert pwr serial-absent '[EXC]'
 
-# ---------------------------------------------------------------------------
-# M195c (#3308): winstate — the appver-1 envelope round-trip on the windowed
-# face. The seat hosts a BARE GOSNAP.ELF; `down` selects CRASH0's row and
-# `w` fills the name field, ctrl-shift-w closes the tab (the seat's
-# kind-20 ask collects the blob before the close lands), ctrl-shift-t
-# re-execs the recorded bin, and the app decodes the envelope — the row
-# re-selects by NAME and the field refills. cv INPUT carries the chords
-# (--via-virtio, headless-safe like offer): this leg never runs `gosnap
-# save`, so no vzsave needs the pure-VZ device set. SNAPSHOTS still holds
-# CRASH0 + WINBASE, so the fresh window reads n=2 on both execs. The same
-# M195c session hygiene as pwr: `vf rm` the session files first — a stale
-# row would restore a second Snapshots window whose `state restored`
-# marker matches this leg's own after-marker (observed on the first run)
-# and split the chord input across two tabs.
-
 vgate_file st1.txt <<'EOF'
 set GOMAXPROCS=1
 vf rm GOTABWM.DEMO
@@ -364,7 +293,6 @@ vgate_assert winstate serial-contains 'gosnap: open id='
 vgate_assert winstate serial-contains 'gosnap: declare accepted'
 vgate_assert winstate serial-contains 'gosnap: snap name=CRASH0 bytes='
 vgate_assert winstate serial-contains 'gosnap: ready n=2'
-# The seat's ask, the app's appver-1 answer, the close, the reopen.
 vgate_assert winstate serial-contains 'gotabwm: state ask id='
 vgate_assert winstate serial-contains 'gosnap: state saved sel=CRASH0 field=w'
 vgate_assert winstate serial-contains 'gotabwm: state save id='
@@ -376,26 +304,6 @@ vgate_assert winstate serial-contains 'rx-gosnap-state-ok'
 vgate_assert winstate serial-absent 'gosnap: state refused'
 vgate_assert winstate serial-absent 'gotabwm: state drop'
 vgate_assert winstate serial-absent '[EXC]'
-
-# ---------------------------------------------------------------------------
-# #3369: the named store's retention cap — newest-8 auto-eviction with an
-# explicit pin, enforced host-side in the ctl `snapshot` path.
-#
-# The fill rides the monitor's SYNCHRONOUS `vsock ctl snapshot <name>`
-# (live-vsock-ctl's idiom): one line is a whole ctl session, so ten
-# saves fit the three script phases where async `exec`s would
-# interleave. The windowed leg's WINBASE is still parked and is the
-# oldest unpinned name — the cap's first eviction victim.
-#
-#   fill:  CAP0..CAP6 join WINBASE — eight named files, the cap.
-#          `clip cap-witness-6` lands in CAP6's image as capld's RAM
-#          witness; `gosnap pin CAP6` then exempts it from eviction.
-#   over:  CAP7's save evicts WINBASE (oldest unpinned), CAP8's evicts
-#          CAP0, and `gosnap save CAP9` evicts CAP1 — the argv face
-#          prints the `gosnap: evicted` line the wire reply's `evicted`
-#          member named. CAP6 survives all three evictions: pinned.
-#   stage: `restore CAP6 confirm` copies the pinned survivor over
-#          saved-state/state.vzsave — the capld leg's --resume target.
 
 vgate_file cap1.txt <<'EOF'
 vsock ctl snapshot CAP0
@@ -424,11 +332,8 @@ vgate_run cap -- --profile '$RUN_DIR/prof.virelaivm' --virtio-fs '$RUN_DIR/prof.
   --script3 '$RUN_DIR/cap3.txt' --script3-after 'gosnap: save CAP9 ok' \
   --script-expect 'gosnap: restore CAP6 staged' --timeout 480
 
-# Every fill save was a whole synchronous session: auth, reply, close.
 vgate_assert cap serial-contains 'vsock-ctl: reply id=1 ok=true'
 vgate_assert cap serial-contains 'gosnap: pin CAP6 ok'
-# The cap's evictions, on both faces: the host names each dropped file;
-# the guest's save answers with its own `evicted` line.
 vgate_assert cap output-contains 'VSOCK-CTL: snapshot evicted WINBASE.vzsave'
 vgate_assert cap output-contains 'VSOCK-CTL: snapshot evicted CAP0.vzsave'
 vgate_assert cap output-contains 'VSOCK-CTL: snapshot evicted CAP1.vzsave'
@@ -437,18 +342,7 @@ vgate_assert cap serial-contains 'gosnap: evicted CAP1'
 vgate_assert cap serial-contains 'gosnap: save CAP9 ok'
 vgate_assert cap serial-contains 'gosnap: restore CAP6 staged'
 vgate_assert cap serial-absent '[EXC]'
-# The store's post-state, proven from the share: the named set is
-# exactly CAP2..CAP9 at the cap, CRASH0 untouched on its exempt
-# rotation, CAP6's pin file beside it, and the stage is byte-identical
-# to the pinned survivor.
 vgate_assert cap python-archive tools/gate/spec-support/go-snap.pyar assert-cap-python-01
-
-# ---------------------------------------------------------------------------
-# #3369: capld — `--resume` continues the pinned survivor's image: the
-# guest rewinds into mid-`vsock ctl snapshot CAP6`, the stale ctl session
-# closes, and `clip` reads cap-witness-6 — the RAM witness proving the
-# surviving snapshot booted. Same M119e bound as ld: code=12 is the
-# honest refusal on a saturated host.
 
 vgate_file capld.txt <<'EOF'
 clip
@@ -462,16 +356,6 @@ vgate_run capld -- --resume '$RUN_DIR/prof.virelaivm' --virtio-fs '$RUN_DIR/prof
 vgate_allow_rc capld 0 1
 vgate_assert capld output-contains 'SUSPEND-RESUME: armed state='
 vgate_assert capld python-archive tools/gate/spec-support/go-snap.pyar assert-capld-python-01
-
-# ---------------------------------------------------------------------------
-# #3399 (audit R3-F2): neg — slot 93 gates the destructive verbs to the
-# operator classes. The monitor's `exec` lands GOSH kernel-spawned, but
-# everything IT execs is an ordinary EL0 child: a nested `suspend`, a
-# `gosnap save`, and a consented `gosnap restore` all die at the gate with
-# EACCES before a session opens — no authed line, no .vzsave, no stage.
-# The positive side is unchanged and covered above: the legs' own
-# kernel-spawned `gosnap save`/`restore` round-trips, and the seat's
-# suspend/crash-snapshot verbs pass grant_admin_authorized.
 
 vgate_file neg1.txt <<'EOF'
 exec GOSH.ELF serial

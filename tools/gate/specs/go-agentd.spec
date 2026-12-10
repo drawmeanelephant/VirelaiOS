@@ -37,9 +37,8 @@ exec GOCALC.ELF
 exec GOEDIT.ELF
 EOF
 
-# Run 18's deny leg: GOCALC is the query target, WMRPCPROBE is the
-# in-guest non-AGENTD sender whose bound kind-30 frame must hear
-# win_geometry_denied.
+# Run 18's deny leg: GOCALC is the query target, WMRPCPROBE is the in-guest non-AGENTD sender
+# whose bound kind-30 frame must hear win_geometry_denied.
 vgate_file script-probe.txt <<'EOF'
 dui focus 0
 exec GOCALC.ELF
@@ -66,10 +65,6 @@ EOF
 
 vgate_setup_python_archive tools/gate/spec-support/go-agentd.pyar setup-01
 
-# Runs 19/20 (R4-F1 #3390): the plant runs inside the guest — GOSH
-# (-c, headless) sources PLANT.SH, which creates /host/AGENTD.ELF as
-# uid_user and then execs it; the monitor script then tries the name
-# through both the plain and the -u2000 admin spawns.
 vgate_file script-plant.txt <<'EOF'
 exec GOSH.ELF -c "source /host/PLANT.SH"
 EOF
@@ -79,7 +74,7 @@ exec AGENTD.ELF
 exec -u2000 AGENTD.ELF
 EOF
 
-# ---- 01: the full journey on a live seat -------------------------------------
+# 01: the full journey on a live seat
 vgate_run 01 -- \
     --screen '$RUN_DIR/screen' \
     --net '$RUN_DIR/cap.bin' --net-arp-respond 10.0.0.2 \
@@ -133,18 +128,11 @@ vgate_assert 01 serial-absent 'agentctl-stdout-sentinel-44'
 vgate_assert 01 serial-absent 'agentd: auth fail'
 vgate_assert 01 python-archive tools/gate/spec-support/go-agentd.pyar assert-01-python-01
 
-# M109c: the journey's dispatch receipts land in AGENT/AUDIT/ — allowed
-# and refused alike, every one MAC-verified under the agent-hmac row, and
-# no payload bytes (size+sha256_8 only; the cmd text exception is the
-# ADR's own). The lane caps at 64 files, so asserts are set-membership,
-# not counts.
+# The lane caps at 64 files, so asserts are set-membership, not counts.
 vgate_assert 01 python-archive tools/gate/spec-support/go-agentd.pyar assert-01-python-02
 
-# ---- 02: wrong signature -> auth_failed, damped relisten ----------------------
-# Runs 02-03 assert probe status=1 on purpose: the harness exits hard after
-# a refused session (the peer-vanished shape), which the runner answers
-# with RST -- the frame that releases the guest's socket machine back to
-# .listen so the second 'agentd: listen 4747' lands inside the tail.
+# 02: wrong signature -> auth_failed, damped relisten
+# Probe status=1 is intentional: the runner answers the vanished peer with RST, releasing the guest socket back to listen before the tail check.
 vgate_run 02 -- \
     --net '$RUN_DIR/cap.bin' --net-arp-respond 10.0.0.2 \
     --net-tcp-connect 10.0.0.1:4747 \
@@ -168,7 +156,7 @@ vgate_assert 02 output-contains 'NET-TCP-STREAM: probe exited status=1'
 vgate_assert 02 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a'
 vgate_assert 02 serial-absent '[EXC] parking:'
 
-# ---- 03: a verb first -> auth_required ---------------------------------------
+# 03: a verb first -> auth_required
 vgate_run 03 -- \
     --net '$RUN_DIR/cap.bin' --net-arp-respond 10.0.0.2 \
     --net-tcp-connect 10.0.0.1:4747 \
@@ -190,7 +178,7 @@ vgate_assert 03 output-contains 'NET-TCP-STREAM: probe exited status=1'
 vgate_assert 03 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a'
 vgate_assert 03 serial-absent '[EXC] parking:'
 
-# ---- 04: a silent client -> auth_timeout inside 15 s --------------------------
+# 04: a silent client -> auth_timeout inside 15 s
 vgate_run 04 -- \
     --net '$RUN_DIR/cap.bin' --net-arp-respond 10.0.0.2 \
     --net-tcp-connect 10.0.0.1:4747 \
@@ -213,7 +201,7 @@ vgate_assert 04 output-contains 'NET-TCP-STREAM: probe exited status=0'
 vgate_assert 04 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a'
 vgate_assert 04 serial-absent '[EXC] parking:'
 
-# ---- 05: no --allow-exec, no seat ---------------------------------------------
+# 05: no --allow-exec, no seat
 vgate_run 05 -- \
     --net '$RUN_DIR/cap.bin' --net-arp-respond 10.0.0.2 \
     --net-tcp-connect 10.0.0.1:4747 \
@@ -236,7 +224,7 @@ vgate_assert 05 output-contains 'NET-TCP-STREAM: probe exited status=0'
 vgate_assert 05 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a'
 vgate_assert 05 serial-absent '[EXC] parking:'
 
-# ---- 06: exec -u0 refuses privileged before any Listen ------------------------
+# 06: exec -u0 refuses privileged before any Listen
 vgate_run 06 -- \
     --script '$RUN_DIR/script-u0.txt' \
     --script-expect 'agentd: refuse privileged' \
@@ -249,7 +237,7 @@ vgate_assert 06 serial-absent 'agentd: req id='
 vgate_assert 06 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a'
 vgate_assert 06 serial-absent '[EXC] parking:'
 
-# ---- 07: no agent-hmac row refuses before any Listen --------------------------
+# 07: no agent-hmac row refuses before any Listen
 vgate_run 07 -- \
     --cvc-file '$RUN_DIR/nocred-share' \
     --script '$RUN_DIR/script-posture.txt' \
@@ -263,7 +251,7 @@ vgate_assert 07 serial-absent 'agentd: req id='
 vgate_assert 07 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a'
 vgate_assert 07 serial-absent '[EXC] parking:'
 
-# ---- 08: no AGENT/ directory refuses before any Listen ------------------------
+# 08: no AGENT/ directory refuses before any Listen
 vgate_run 08 -- \
     --cvc-file '$RUN_DIR/noroot-share' \
     --script '$RUN_DIR/script-posture.txt' \
@@ -277,10 +265,7 @@ vgate_assert 08 serial-absent 'agentd: req id='
 vgate_assert 08 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a'
 vgate_assert 08 serial-absent '[EXC] parking:'
 
-# ---- 09: caps resolved per session — cap-absent negative per verb -------------
-# viewer declares `process` only: the ready line advertises just the proc
-# verbs, each other verb refuses cap_required:<cap> by name, and the one
-# held cap still serves.
+# 09: caps resolved per session — cap-absent negative per verb
 vgate_run 09 -- \
     --net '$RUN_DIR/cap.bin' --net-arp-respond 10.0.0.2 \
     --net-tcp-connect 10.0.0.1:4747 \
@@ -306,15 +291,9 @@ vgate_assert 09 output-contains 'NET-TCP-STREAM: probe exited status=0'
 vgate_assert 09 serial-absent '0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b'
 vgate_assert 09 serial-absent '[EXC] parking:'
 
-# M109c: the cap-absent refusals are receipted too — viewer's session on a
-# small share (no rotation) shows open, the allowed proc.list, the five
-# named cap_required results, and the close, all MAC-verified.
 vgate_assert 09 python-archive tools/gate/spec-support/go-agentd.pyar assert-09-python-01
 
-# ---- 10: a revoked credential refuses by name --------------------------------
-# bobby's row is listed AND revoked: the signature is valid under the
-# listed key and still refused agent_revoked — revocation wins over
-# listing (ADR 0052 D1/D2).
+# 10: a revoked credential refuses by name
 vgate_run 10 -- \
     --net '$RUN_DIR/cap.bin' --net-arp-respond 10.0.0.2 \
     --net-tcp-connect 10.0.0.1:4747 \
@@ -338,11 +317,9 @@ vgate_assert 10 output-contains 'NET-TCP-STREAM: probe exited status=1'
 vgate_assert 10 serial-absent '0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c'
 vgate_assert 10 serial-absent '[EXC] parking:'
 
-# M109c: a refused credential is receipted by name — the claimed agent id
-# and its agent_revoked verdict are on the share, MAC-verified.
 vgate_assert 10 python-archive tools/gate/spec-support/go-agentd.pyar assert-10-python-01
 
-# ---- 11: an unlisted id refuses by name ---------------------------------------
+# 11: an unlisted id refuses by name
 vgate_run 11 -- \
     --net '$RUN_DIR/cap.bin' --net-arp-respond 10.0.0.2 \
     --net-tcp-connect 10.0.0.1:4747 \
@@ -366,10 +343,9 @@ vgate_assert 11 output-contains 'NET-TCP-STREAM: probe exited status=1'
 vgate_assert 11 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a'
 vgate_assert 11 serial-absent '[EXC] parking:'
 
-# M109c: an unlisted id is receipted by the name it claimed.
 vgate_assert 11 python-archive tools/gate/spec-support/go-agentd.pyar assert-11-python-01
 
-# ---- 12: no AGENTS.TXT refuses no-keyring before any Listen -------------------
+# 12: no AGENTS.TXT refuses no-keyring before any Listen
 vgate_run 12 -- \
     --cvc-file '$RUN_DIR/nokeyring-share' \
     --script '$RUN_DIR/script-posture.txt' \
@@ -383,7 +359,7 @@ vgate_assert 12 serial-absent 'agentd: req id='
 vgate_assert 12 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a'
 vgate_assert 12 serial-absent '[EXC] parking:'
 
-# ---- 13: an unparseable keyring refuses keyring-malformed ---------------------
+# 13: an unparseable keyring refuses keyring-malformed
 vgate_run 13 -- \
     --cvc-file '$RUN_DIR/badkeyring-share' \
     --script '$RUN_DIR/script-posture.txt' \
@@ -397,7 +373,7 @@ vgate_assert 13 serial-absent 'agentd: req id='
 vgate_assert 13 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a'
 vgate_assert 13 serial-absent '[EXC] parking:'
 
-# ---- 14: no AGENT/AUDIT lane refuses no-audit before any Listen ---------------
+# 14: no AGENT/AUDIT lane refuses no-audit before any Listen
 vgate_run 14 -- \
     --cvc-file '$RUN_DIR/noaudit-share' \
     --script '$RUN_DIR/script-posture.txt' \
@@ -411,15 +387,7 @@ vgate_assert 14 serial-absent 'agentd: req id='
 vgate_assert 14 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a'
 vgate_assert 14 serial-absent '[EXC] parking:'
 
-# ---- 15: M139b — ui.input drives the focused pane ------------------------------
-# devin now declares `input` (AGENTS.TXT above). GOEDIT execs after the
-# first ui.windows request — the task-pool staging run 01 uses — and the
-# input journey types "hi" plus a click into the focused Edit pane over
-# kind-29, then re-shoots the framebuffer: the repaint (the status row's
-# dirty `*` and the inserted glyphs) IS the pixels-changed proof. The
-# reds assert the seat's refusal name verbatim (agent_input_no_focus for
-# a non-focused win), the 64-event bound (too_large), and the malformed
-# shapes (bad_request).
+# 15: ui.input drives the focused pane
 vgate_run 15 -- \
     --screen '$RUN_DIR/screen-15' \
     --net '$RUN_DIR/cap.bin' --net-arp-respond 10.0.0.2 \
@@ -451,21 +419,11 @@ vgate_assert 15 output-contains 'NET-TCP-STREAM: probe exited status=0'
 vgate_assert 15 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a'
 vgate_assert 15 serial-absent '[EXC] parking:'
 
-# M139b: the ui.input dispatches are receipted — the applied batch AND
-# the named refusals — and the receipts carry win/events only, never the
-# event bytes.
+# the ui.input dispatches are receipted — the applied batch AND the named refusals — and the
+# receipts carry win/events only, never the event bytes.
 vgate_assert 15 python-archive tools/gate/spec-support/go-agentd.pyar assert-15-python-01
 
-# ---- 16: ui.screenshot scale=1 — the full-resolution read (#2977) --------------
-# Card #2977 (ADR 0044 D3 amendment): ui.screenshot takes an optional
-# `scale` — 8 is the 160x90 thumbnail (default, unbound), 1 is the whole
-# 1280x720 frame read in 12-row slot-88 bands and streamed through the
-# chunk path (1,843,200 bytes). A second scale=1 inside the per-session
-# 2 s bound is rate_limited; every other scale is bad_request. The
-# journey saves both frames into $RUN_DIR and the python leg downsamples
-# the full frame at the thumbnail's own sampling grid and diffs it
-# against the same run's scale=8 capture within a small per-channel
-# tolerance. GOCALC stages on the first ui.windows marker, as in run 01.
+# 16: ui.screenshot scale=1 — the full-resolution read
 vgate_run 16 -- \
     --screen '$RUN_DIR/screen-16' \
     --net '$RUN_DIR/cap.bin' --net-arp-respond 10.0.0.2 \
@@ -494,20 +452,12 @@ vgate_assert 16 output-contains 'NET-TCP-STREAM: probe exited status=0'
 vgate_assert 16 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a'
 vgate_assert 16 serial-absent '[EXC] parking:'
 
-# The full frame downsampled at the thumbnail's 8:1 grid must match the
-# same run's scale=8 capture — same source pixels, same conversion — to
-# within a small per-channel tolerance (a repaint may land between the
-# two reads). At most 5% of thumbnail pixels may drift.
+# The full frame downsampled at the thumbnail's 8:1 grid must match the same run's scale=8
+# capture — same source pixels, same conversion — to within a small per-channel tolerance (a
+# repaint may land between the two reads).
 vgate_assert 16 python-archive tools/gate/spec-support/go-agentd.pyar assert-16-python-01
 
-# ---- 17: card #2985 — ui.geometry query/sash/move over kind 30 -----------------
-# devin holds window+input. GOCALC and GOEDIT exec together on the first
-# ui.windows marker; the journey splits the focused pane through
-# ui.input's ctrl+shift+v chord, queries both panes (each AGENTCTL geom
-# line is diffed against the seat's own `gotabwm: layout` below), sets
-# the sash to 30 %, and moves a window to space 1 — where ui.windows no
-# longer lists it. The reds land bad_request, win_geometry_bad_op and
-# win_geometry_no_window by name.
+# 17: ui.geometry query/sash/move over kind 30
 vgate_run 17 -- \
     --screen '$RUN_DIR/screen-17' \
     --net '$RUN_DIR/cap.bin' --net-arp-respond 10.0.0.2 \
@@ -541,20 +491,13 @@ vgate_assert 17 output-contains 'NET-TCP-STREAM: probe exited status=0'
 vgate_assert 17 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a'
 vgate_assert 17 serial-absent '[EXC] parking:'
 
-# Every AGENTCTL geom line must name the rect the seat's own layout line
-# reports for the same window id — the query is the seat's geometry, not
-# a second opinion.
+# Every AGENTCTL geom line must name the rect the seat's own layout line reports for the same
+# window id — the query is the seat's geometry, not a second opinion.
 vgate_assert 17 python-archive tools/gate/spec-support/go-agentd.pyar assert-17-python-01
 
-# The ui.geometry dispatches are receipted — the applied ops AND the
-# named refusals.
 vgate_assert 17 python-archive tools/gate/spec-support/go-agentd.pyar assert-17-python-02
 
-# ---- 18: card #2985 — the cap split + the non-AGENTD sender --------------------
-# watcher declares `window` only: query serves (observation), move and
-# sash refuse cap_required:input (the M139b drive grant) before any
-# kind-30 frame. WMRPCPROBE.ELF is the in-guest non-AGENTD sender: its
-# bound kind-30 frame hears win_geometry_denied from the seat itself.
+# 18: the cap split + the non-AGENTD sender
 vgate_run 18 -- \
     --screen '$RUN_DIR/screen-18' \
     --net '$RUN_DIR/cap.bin' --net-arp-respond 10.0.0.2 \
@@ -584,17 +527,9 @@ vgate_assert 18 output-contains 'NET-TCP-STREAM: probe exited status=0'
 vgate_assert 18 serial-absent '0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d'
 vgate_assert 18 serial-absent '[EXC] parking:'
 
-# The watcher's dispatches are receipted too — query ok and both
-# cap_required:input refusals.
 vgate_assert 18 python-archive tools/gate/spec-support/go-agentd.pyar assert-18-python-01
 
-# ---- 19: R4-F1 #3390 — in-guest plant + exec must not bind the name --------
-# The issue's path verbatim: a boot with no provisioned AGENTD.ELF. GOSH
-# (uid_user) plants /host/AGENTD.ELF and execs it through sys_exec; the
-# kernel refuses the recorded name (no uid_system OWNERS row) before any
-# spawn — no uid_agent, no fleet-row words, no kind-29/30 admission is
-# ever possible. The monitor then retries the same planted file through
-# the plain and -u2000 spawns: admin paths refuse identically.
+# 19: in-guest plant + exec must not bind the name
 vgate_run 19 -- \
     --cvc-file '$RUN_DIR/unprov-share' \
     --script '$RUN_DIR/script-plant.txt' \
@@ -603,19 +538,14 @@ vgate_run 19 -- \
 
 vgate_assert 19 serial-contains 'exec: loaded GOSH.ELF'
 vgate_assert 19 serial-contains 'plant-done'
-# The EL0 exec refused: GOSH's seam folds the kernel's EACCES into its
-# own not-found line, and the loader's receipt names the real verdict.
 vgate_assert 19 serial-contains 'gosh: AGENTD.ELF: not found'
 vgate_assert 19 serial-contains 'verdict=refused:name_unprovisioned name=AGENTD.ELF'
-# Both monitor-side spawns refuse the planted file by name.
 vgate_assert 19 serial-count 'exec refused (name_unprovisioned' 2
-# Nothing ever spawned under the recorded name.
 vgate_assert 19 serial-absent 'exec: loaded AGENTD.ELF'
 
-# ---- 20: R4-F1 #3390 — a uid_user OWNERS row is not a provision ------------
-# The strongest squat shape: the image is present AND OWNERS.TXT names
-# it — but owned by uid_user, not uid_system. Exec must still refuse:
-# the provision test is the owner, not the row's existence.
+# 20: a uid_user OWNERS row is not a provision
+# The strongest squat shape: the image is present AND OWNERS.TXT names it — but owned by
+# uid_user, not uid_system.
 vgate_run 20 -- \
     --cvc-file '$RUN_DIR/userown-share' \
     --script '$RUN_DIR/script-refuse.txt' \
@@ -625,11 +555,10 @@ vgate_assert 20 serial-count 'exec refused (name_unprovisioned' 2
 vgate_assert 20 serial-contains 'verdict=refused:name_unprovisioned name=AGENTD.ELF'
 vgate_assert 20 serial-absent 'exec: loaded AGENTD.ELF'
 
-# ---- 21: #3391 F2 — a refused receipt write fails the lane closed -----------
-# auditro-share's AUDIT lane is staged read-only on the host: the session
-# open receipt is the first write, its EACCES is the named-degraded mark
-# (`agentd: audit full`), and every dispatch after refuses audit_full
-# rather than run unreceipted — the trail goes silent only because the
+# 21: a refused receipt write fails the lane closed
+# auditro-share's AUDIT lane is staged read-only on the host: the session open receipt is the
+# first write, its EACCES is the named-degraded mark (`agentd: audit full`), and every dispatch
+# after refuses audit_full rather than run unreceipted — the trail goes silent only because the
 # verbs stop, never silently.
 vgate_setup_python_archive tools/gate/spec-support/go-agentd.pyar setup-02
 
@@ -655,22 +584,15 @@ vgate_assert 21 output-contains 'audit_full'
 vgate_assert 21 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a'
 vgate_assert 21 serial-absent '[EXC] parking:'
 
-# The dead lane writes nothing — the refused session leaves no receipts.
 vgate_assert 21 python-archive tools/gate/spec-support/go-agentd.pyar assert-21-python-01
 
-# ---- 22: #3391 F3/F8 — connect-spam cannot evict the lane's evidence --------
-# spamaudit-share carries 30 real older-epoch receipts. The spam client
-# re-SYNs on every 'agentd: listen 4747' sighting (the daemon's own
-# relisten is the sequential-session clock): 40 refused sessions, each a
-# bad-signature payload. The ender client skips 40 sightings and its
-# pre-auth payload answers auth_required — the run's deterministic end
-# marker. Mid-boot, script3 clones foreign + lowercase junk into the
-# lane: the per-emit re-list counts and rotates it ahead of evidence.
+# 22: connect-spam cannot evict the lane's evidence
+# Mid-boot, script3 clones foreign + lowercase junk into the lane: the per-emit re-list counts
+# and rotates it ahead of evidence.
 vgate_setup_python_archive tools/gate/spec-support/go-agentd.pyar setup-03
 
-# The plants run while the spam sessions cycle: lowercase receipt-shaped
-# names and plain junk, cloned into the lane mid-boot (F8's hole was that
-# names snapshot at start never re-listed).
+# The plants run while the spam sessions cycle: lowercase receipt-shaped names and plain junk,
+# cloned into the lane mid-boot (F8's hole was that names snapshot at start never re-listed).
 vgate_file script3-spam.txt <<'EOF'
 vf clone AGENT/SEED.TXT AGENT/AUDIT/rcpt-zzzz0000-00000001
 vf clone AGENT/SEED.TXT AGENT/AUDIT/rcpt-zzzz0000-00000002
@@ -711,24 +633,11 @@ vgate_run 22 -- \
 vgate_assert 22 serial-count 'agentd: accepted' 40
 vgate_assert 22 serial-count 'agentd: session end reason=auth_failed' 40
 vgate_assert 22 serial-contains 'agentd: session end reason=auth_required'
-# F8: planted foreign names rotate out ahead of the evidence (the drop
-# marker prints them sanitized — JUNK sorts ahead of RCPT-).
 vgate_assert 22 serial-contains 'agentd: audit drop JUNK-'
 vgate_assert 22 serial-absent '[EXC] parking:'
 
-# F3+F8: 41 refused sessions produced <= ~8 coalesced auth_fail receipts
-# (one per auditRefuseBatch plus the boot's first), all 30 staged
-# evidence receipts survive, and the lane never passed its 64 bound.
 vgate_assert 22 python-archive tools/gate/spec-support/go-agentd.pyar assert-22-python-01
 
-# ---- 23: #4004 — the bounded MCP adapter over the unchanged wire -------------
-# `agentctl_mcp.py stream-selftest` is the runner stream child: it spawns
-# the real MCP stdio server with pipes, bridges those pipes to the
-# runner-owned guest byte stream over the private AF_UNIX rendezvous, then
-# drives initialize/tools/list/tools/call as a synchronous MCP client.
-# `mcp` declares file+process+window+term but not input, so the same MCP
-# session proves the green proc/fs/ui legs and the structured
-# cap_required:input tool error. No adapter process listens on TCP.
 vgate_run 23 -- \
     --screen '$RUN_DIR/screen-23' \
     --net '$RUN_DIR/cap.bin' --net-arp-respond 10.0.0.2 \
@@ -768,7 +677,4 @@ vgate_assert 23 serial-absent 'agentctl-payload-sentinel-44'
 vgate_assert 23 serial-absent 'agentctl-stdout-sentinel-44'
 vgate_assert 23 serial-absent '[EXC] parking:'
 
-# The adapter's own redaction check runs inside the stream child; this
-# python half proves the runner output the gate captures stayed clean of
-# the seed, file payload and command stdout too.
 vgate_assert 23 python-archive tools/gate/spec-support/go-agentd.pyar assert-23-python-01

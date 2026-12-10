@@ -18,10 +18,7 @@ vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_repeat 5 BOOTS
 
-# ---- boot scripts -----------------------------------------------------------
-# Runs 01/03 ride the session daemon under --allow-exec (the gosh.run
-# verb); run 02 is the agentd-free build boot (the four-runtime wall is
-# the header's subject); run 04 is the fresh-share consumer.
+# boot scripts
 vgate_file script-01.txt <<'EOF'
 net ip 10.0.0.1
 net arp 10.0.0.2
@@ -64,10 +61,10 @@ net arp 10.0.0.2
 exec GOSH.ELF -c "source /host/FLINTJ/I.SH"
 EOF
 
-# ---- setup --------------------------------------------------------------------
+# setup
 vgate_setup_python_archive tools/gate/spec-support/live-agent-loop.pyar setup-01
 
-# ---- 01: the agent authors the app and commits the sources ----------------------
+# 01: the agent authors the app and commits the sources
 vgate_run 01 -- \
     --cpus 1 \
     --net '$RUN_DIR/cap01.bin' --net-arp-respond 10.0.0.2 \
@@ -120,7 +117,7 @@ vgate_assert 01 serial-absent 'ababababababababababababababababababababababababa
 vgate_assert 01 serial-absent 'a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5'
 vgate_assert 01 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a'
 
-# ---- 02: the agentd-free build boot consumes the dispatch -----------------------
+# 02: the agentd-free build boot consumes the dispatch
 vgate_run 02 -- \
     --cpus 1 \
     --virtio-fs '$RUN_DIR/share' \
@@ -128,9 +125,6 @@ vgate_run 02 -- \
     --script-expect 'gobuild: build OK -> /host/AGENT/APP.ELF' \
     --script-expect-tail 3 --timeout 240
 
-# `vf cat` is a stat op — it prints path+size+cksum, not the body — so the
-# dispatch's serial marker is the cat of the agent-written request file
-# itself (its content is run 01's share-contains + the AUDIT receipt).
 vgate_assert 02 serial-contains 'vf: cat AGENT/BUILD.REQ size='
 vgate_assert 02 serial-contains 'vf: cat ok'
 vgate_assert 02 serial-contains 'gobuild: order main'
@@ -144,7 +138,7 @@ vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 serial-absent 'exited status=139'
 vgate_assert 02 python-archive tools/gate/spec-support/live-agent-loop.pyar assert-02-python-01
 
-# ---- 03: the agent resumes — manifest, release commits, push --------------------
+# 03: the agent resumes — manifest, release commits, push
 vgate_run 03 -- \
     --cpus 1 \
     --net '$RUN_DIR/cap03.bin' --net-arp-respond 10.0.0.2 \
@@ -184,12 +178,7 @@ vgate_assert 03 serial-absent 'ababababababababababababababababababababababababa
 vgate_assert 03 serial-absent 'a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5'
 vgate_assert 03 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a'
 
-# ---- 04: the agent's THIRD session — last manifest half, dispatch, roundtrip ----
-# Two release sessions instead of one: each gosh.run burns task slots the
-# reaper returns only lazily, and ~10 sequential flint children in one
-# boot starves the pool — the live evidence is `agentd: spawn pid=0
-# status=-1` then a timed_out refusal, #2430's own ENOSPC corner. A
-# fresh boot is a fresh pool.
+# 04: the agent's THIRD session — last manifest half, dispatch, roundtrip
 vgate_run 04 -- \
     --cpus 1 \
     --net '$RUN_DIR/cap04.bin' --net-arp-respond 10.0.0.2 \
@@ -230,14 +219,7 @@ vgate_assert 04 serial-absent 'ababababababababababababababababababababababababa
 vgate_assert 04 serial-absent 'a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5'
 vgate_assert 04 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a'
 
-# ---- 05: the agentd-free publish boot consumes PUSH.REQ ---------------------------
-# The ~2-4 min wire round trip always outlives an in-session verb — the
-# response is sent by agentd and never delivered (the same class of
-# transport death as #2436, just the slow-drip trigger; observed live on
-# every attempt). So the push rides the SAME monitor-dispatch seam as the
-# build: vf cat consumes the agent's fs.write'd request, GOSH execs the
-# push detached, and 'flint: push ok' is the marker. No session exists to
-# kill.
+# The wire round trip outlives in-session verbs, so an agentd response can be sent yet never delivered.
 vgate_run 05 -- \
     --cpus 1 \
     --net '$RUN_DIR/cap05.bin' --net-arp-respond 10.0.0.2 \
@@ -260,20 +242,13 @@ vgate_assert 05 serial-absent 'ababababababababababababababababababababababababa
 vgate_assert 05 serial-absent 'a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5'
 vgate_assert 05 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a'
 
-# M109c receipts: every dispatch — fs.write, every gosh.run (each with its
-# pre-exec intent pair), and the session frames — lands in AGENT/AUDIT as
-# a MAC'd RCPT- file across ALL agentd boots (the lane persists on the
-# armed share); verified against the pinned agent-hmac row.
+# Every dispatch and session frame lands as a MAC'd receipt in the persistent AGENT/AUDIT lane.
 vgate_assert 05 python-archive tools/gate/spec-support/live-agent-loop.pyar assert-05-python-01
 
-# The pushed stream: byte-verbatim against the local log, every Change
-# authored by the guest's agent-sign key, and each Change line under the
-# relay fill bound the two-half manifest was designed around. Then the
-# fresh share's untrusted drop materializes — the only bytes that can
-# never ride the wire.
+# The fresh share's untrusted drop is the only byte flow that must never ride the wire.
 vgate_assert 05 python-archive tools/gate/spec-support/live-agent-loop.pyar assert-05-python-02
 
-# ---- 06: the fresh VM's catalog leg — ls folds the wire clone --------------------
+# 06: the fresh VM's catalog leg — ls folds the wire clone
 vgate_run 06 -- \
     --cpus 1 \
     --cvc-file '$RUN_DIR/install-share' \
@@ -295,11 +270,7 @@ vgate_assert 06 serial-absent 'sig_invalid'
 vgate_assert 06 serial-absent '[EXC] parking:'
 vgate_assert 06 serial-absent 'exited status=139'
 vgate_assert 06 serial-absent 'abababababababababababababababababababababababababababababababab'
-# ---- 07: the fresh VM installs and runs what the agent shipped ------------------
-# Install+run gets its own boot apart from ls: the consumer chain is
-# GOSH→STORE→FLINT per command and the task pool starves past ~8 nested
-# children (live: `store: refuse sync_failed exec` with the fourth spawn
-# refusing outright — the same pool wall, at the leaf of the journey).
+# 07: the fresh VM installs and runs what the agent shipped
 vgate_run 07 -- \
     --cpus 1 \
     --cvc-file '$RUN_DIR/install-share' \
@@ -326,9 +297,5 @@ vgate_assert 07 serial-absent 'ababababababababababababababababababababababababa
 
 vgate_assert 07 python-archive tools/gate/spec-support/live-agent-loop.pyar assert-07-python-01
 
-# Per-iteration reset (K consecutive runs): wipe every artifact of the
-# loop so the next pass is a fresh journey — the sandbox workspace, the
-# flint store, the receipts, the dispatch artifact, the fresh share's
-# replica/drop/install — and restart flintd on an empty store (the push
-# must `create` again).
+# Per iteration, wipe the workspace, flint store, receipts, dispatch artifact, and fresh-share state; restart flintd empty so the push is a create again.
 vgate_assert 07 python-archive tools/gate/spec-support/live-agent-loop.pyar assert-07-python-02

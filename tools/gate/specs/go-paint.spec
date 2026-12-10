@@ -16,7 +16,7 @@ vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_repeat 3 BOOTS
 
-# --- run 01: shim-mode draw / undo / save / reopen --------------------------
+# --- run 01: shim-mode draw / undo / save / reopen ---
 
 vgate_file script-01.txt <<'EOF'
 exec GOPAINT.ELF
@@ -30,7 +30,7 @@ vgate_file script3-01.txt <<'EOF'
 echo rx-go-paint-ok
 EOF
 
-# --- run 02: the seat-mediated drop -----------------------------------------
+# --- run 02: the seat-mediated drop ---
 
 vgate_file script-02.txt <<'EOF'
 set GOMAXPROCS=1
@@ -49,7 +49,7 @@ vgate_file script3-02.txt <<'EOF'
 exec GOPAINT.ELF
 EOF
 
-# --- run 03: close -> reopen -> restored state -------------------------------
+# --- run 03: close -> reopen -> restored state ---
 
 vgate_file script-03.txt <<'EOF'
 set GOMAXPROCS=1
@@ -94,7 +94,6 @@ vgate_assert 01 serial-contains 'gopaint: not-tab-aware'
 vgate_assert 01 serial-contains 'gopaint: canvas 640x480'
 vgate_assert 01 serial-contains 'gopaint: ready'
 
-# The gesture set — every commit carries its touched count and canvas digest.
 vgate_assert 01 serial-contains 'gopaint: color 9'
 vgate_assert 01 serial-contains 'gopaint: commit brush n=710 sum=5c81f313b5e994e1'
 vgate_assert 01 serial-contains 'gopaint: tool line'
@@ -104,16 +103,9 @@ vgate_assert 01 serial-contains 'gopaint: color 11'
 vgate_assert 01 serial-contains 'gopaint: commit fill n=11677 sum=5b5a7eeede3e7cdb'
 vgate_assert 01 serial-contains 'gopaint: commit erase n=513 sum=1736b82007e7fe87'
 
-# Undo twice: the erase reverts (line restored), then the fill — the probe
-# pixel returns to paper and the digest to the post-rect value.
 vgate_assert 01 serial-contains 'gopaint: undo depth=4 sum=5b5a7eeede3e7cdb probe=0xff00e436'
 vgate_assert 01 serial-contains 'gopaint: undo depth=3 sum=84b28dfa95fb6f29 probe=0xfffff1e8'
 
-# Save through the picker, then 'x' exports the PNG twin next to it (the
-# key rides --input-key because the runner's stage budget has one free
-# plain-key slot, and the export needs no picker of its own), then a
-# second exec reopens the QOI: the reopened canvas digest equals the
-# post-undo one — "reopen gets the same pixels back".
 vgate_assert 01 serial-contains 'gopaint: pick save /host/PAINT1.QOI'
 vgate_assert 01 serial-contains 'gopaint: saved /host/PAINT1.QOI n=6042 sum=84b28dfa95fb6f29'
 vgate_assert 01 serial-contains 'gopaint: exported /host/PAINT1.PNG fmt=png n=7996 sum=84b28dfa95fb6f29'
@@ -127,19 +119,9 @@ vgate_assert 01 serial-absent 'gopaint: undo empty'
 vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 serial-absent 'exited status=139'
 
-# The file on the share: SHA-256 of the actual saved bytes plus a QOI decode
-# probing two pixels — the filled rect interior is green (palette 11) and the
-# probe point the undo restored is paper. Then the PNG twin: IHDR/IDAT/IEND
-# framing with real CRCs, the IDAT inflated with zlib, every row un-Subbed,
-# and the reconstructed pixels' FNV-1a compared against the sum= the QOI
-# save itself printed — the export is the same canvas, byte for byte.
 vgate_assert 01 python-archive tools/gate/spec-support/go-paint.pyar assert-01-python-01
 
-# --- run 02: the seat drop ----------------------------------------------------
-# go-drag run 02's shape with GOPAINT as the target: press PIC.QOI's row,
-# a held move through the split, release mid-right-pane; the seat's opens=
-# admission reads the staged APPS.TXT row, the target's confirm dialog
-# answers, and the canvas becomes the image.
+# --- run 02: the seat drop ---
 vgate_run 02 -- \
     --screen '$RUN_DIR/paint-drop-screen' \
     --via-virtio \
@@ -169,8 +151,6 @@ vgate_assert 02 serial-contains 'gotabwm: drag over id='
 vgate_assert 02 serial-contains 'accept=1'
 vgate_assert 02 serial-contains 'gotabwm: drag drop id='
 
-# The confirm gated the replace: dialog raised, the typed Tab+Return chose
-# Yes, and the canvas is the dropped raster.
 vgate_assert 02 serial-contains 'gopaint: drop-confirm'
 vgate_assert 02 serial-contains 'gopaint: drop image/qoi 160x120 sum=9ea88033bfdfe325'
 
@@ -181,10 +161,7 @@ vgate_assert 02 serial-absent 'gotabwm: drag cancel'
 vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 serial-absent 'exited status=139'
 
-# --- run 03: save_state through close + reopen -------------------------------
-# 'r' selects the rect tool (keys reach the focused app under the seat even
-# though the pointer never does), ctrl-shift-w closes the tab — the seat
-# collects the blob first — and ctrl-shift-t re-execs the recorded bin.
+# --- run 03: save_state through close + reopen ---
 vgate_run 03 -- \
     --screen '$RUN_DIR/paint-state-screen' \
     --via-virtio \
@@ -210,7 +187,7 @@ vgate_assert 03 serial-absent 'gopaint: open refused'
 vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 serial-absent 'exited status=139'
 
-# --- runs 04/05: M141b — GOPAINT through the STORE bundle path -------------
+# --- runs 04/05: GOPAINT through the STORE bundle path ---
 
 vgate_file script-04.txt <<'EOF'
 net ip 10.0.0.1
@@ -232,10 +209,10 @@ EOF
 
 vgate_setup_python_archive tools/gate/spec-support/go-paint.pyar setup-02
 
-# ---- run 04: install through STORE, tamper refused by name, draw + save ----
-# exec-order: assert-proven -- the journey lives inside the gosh .SH; every
-# assert reads program output (store/gopaint markers), and the run ends on
-# the script's own rx echo only after the app exited.
+# --- run 04: install through STORE, tamper refused by name, draw + save ---
+# exec-order: assert-proven -- the journey lives inside the gosh .SH; every assert reads program
+# output (store/gopaint markers), and the run ends on the script's own rx echo only after the
+# app exited.
 vgate_run 04 -- \
     --screen '$RUN_DIR/paint-store-screen' \
     --input --via-virtio \
@@ -256,8 +233,7 @@ vgate_assert 04 serial-contains 'exec: loaded GOSH.ELF'
 vgate_assert 04 serial-contains 'store: stream gopaint release name=GOPAINT version=1.0.0 category=app'
 vgate_assert 04 serial-contains 'publisher_name=virelai publisher_state=trusted'
 vgate_assert 04 serial-contains 'store: ls ok entries=1'
-# The tampered payload refuses by name before any publish; the real
-# install then runs every signed-pipeline leg.
+
 vgate_assert 04 serial-contains 'store: refuse elf_mismatch GOPAINT.ELF'
 vgate_assert 04 serial-contains 'm141b: tamper refused'
 vgate_assert 04 serial-contains 'store: verified gopaint'
@@ -283,9 +259,9 @@ vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 serial-absent 'exited status=139'
 vgate_assert 04 python-archive tools/gate/spec-support/go-paint.pyar assert-04-python-01
 
-# ---- run 05: remove -> reinstall -> reopen -> edit -> save -> remove -----
-# exec-order: assert-proven -- same .SH shape as run 04; asserts read only
-# program output, and the run ends on the script's own rx echo.
+# --- run 05: remove -> reinstall -> reopen -> edit -> save -> remove ---
+# exec-order: assert-proven -- same .SH shape as run 04; asserts read only program output, and
+# the run ends on the script's own rx echo.
 vgate_run 05 -- \
     --screen '$RUN_DIR/paint-store2-screen' \
     --input --via-virtio \

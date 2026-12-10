@@ -124,20 +124,18 @@ vgate_file script-43.txt <<'EOF'
 exec GOSH.ELF -c "source /host/FLINTJ/43.SH"
 EOF
 
-# One GOSH.ELF -c pipeline: monitor `exec` lines all feed at boot —
-# they do NOT sequence (observed `exec GOHELLO.ELF` racing ahead of the
-# install that had not run yet). gosh's `;` chain sequences in-process,
-# and the reclaim-safe depth is outer-gosh -> store -> flint = 3 Go
-# runtimes (~12 slots, under the 13-user cap).
+# Monitor `exec` lines all feed at boot and do not sequence; one gosh `;` chain sequences
+# in-process. outer-gosh -> store -> flint is already 3 Go runtimes (~12 slots), near the 13-user
+# cap.
 vgate_file script-14.txt <<'EOF'
 net ip 10.0.0.1
 net arp 10.0.0.2
 exec GOSH.ELF -c "STORE.ELF ls --remote=10.0.0.2:4749 --channel=/host/DROP;STORE.ELF install rel --remote=10.0.0.2:4749 --channel=/host/DROP;GOHELLO.ELF"
 EOF
 
-# Runs 15-17 drive the multi-line install legs through staged .SH files —
-# the replica advance and the torn-publish leg need `cat >` redirection,
-# and a sourced script keeps the sequencing in-guest like runs 02-13.
+# Runs 15-17 drive the multi-line install legs through staged .SH files — the replica advance and
+# the torn-publish leg need `cat >` redirection, and a sourced script keeps the sequencing
+# in-guest like runs 02-13.
 vgate_file script-15.txt <<'EOF'
 net ip 10.0.0.1
 net arp 10.0.0.2
@@ -182,7 +180,7 @@ EOF
 
 vgate_setup_python_archive tools/gate/spec-support/go-flint.pyar setup-01
 
-# ---- 01: M103a in-guest parse-corpus over /host/FLINTC -----------------------
+# 01: in-guest parse-corpus over /host/FLINTC
 vgate_run 01 -- \
     --virtio-fs '$RUN_DIR/share' \
     --script '$RUN_DIR/script-01.txt' \
@@ -196,7 +194,7 @@ vgate_assert 01 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b3269197
 vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 python-archive tools/gate/spec-support/go-flint.pyar assert-01-python-01
 
-# ---- 02: M103b workspace init, idempotent add, body/delete/ws edit, status ---
+# 02: workspace init, idempotent add, body/delete/ws edit, status
 vgate_run 02 -- \
     --virtio-fs '$RUN_DIR/share' \
     --script '$RUN_DIR/script-02.txt' \
@@ -213,7 +211,7 @@ vgate_assert 02 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b3269197
 vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 python-archive tools/gate/spec-support/go-flint.pyar assert-02-python-01
 
-# ---- 03: M103c signed commit, log, verify --all, verify --file vectors -------
+# 03: signed commit, log, verify --all, verify --file vectors
 vgate_run 03 -- \
     --virtio-fs '$RUN_DIR/share' \
     --script '$RUN_DIR/script-03.txt' \
@@ -230,7 +228,7 @@ vgate_assert 03 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b3269197
 vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 python-archive tools/gate/spec-support/go-flint.pyar assert-03-python-01
 
-# ---- 04: M103c secret_not_found refusal on nosign-share ----------------------
+# 04: secret_not_found refusal on nosign-share
 vgate_run 04 -- \
     --cvc-file '$RUN_DIR/nosign-share' \
     --virtio-fs '$RUN_DIR/nosign-share' \
@@ -245,7 +243,7 @@ vgate_assert 04 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b3269197
 vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 python-archive tools/gate/spec-support/go-flint.pyar assert-04-python-01
 
-# ---- 05: M103d clean-share machine A base commit + fork main -> feature ------
+# 05: clean-share machine A base commit + fork main -> feature
 vgate_run 05 -- \
     --cvc-file '$RUN_DIR/clean-share' \
     --virtio-fs '$RUN_DIR/clean-share' \
@@ -261,7 +259,7 @@ vgate_assert 05 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b3269197
 vgate_assert 05 serial-absent '[EXC] parking:'
 vgate_assert 05 python-archive tools/gate/spec-support/go-flint.pyar assert-05-python-01
 
-# ---- 06: M103d clean-share machine B init --stream=feature, edit X, commit ---
+# 06: clean-share machine B init --stream=feature, edit X, commit
 vgate_run 06 -- \
     --cvc-file '$RUN_DIR/clean-share' \
     --virtio-fs '$RUN_DIR/clean-share' \
@@ -276,7 +274,6 @@ vgate_assert 06 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b3269197
 vgate_assert 06 serial-absent '[EXC] parking:'
 vgate_assert 06 python-archive tools/gate/spec-support/go-flint.pyar assert-06-python-01
 
-# ---- 07: M103d clean-share machine A edit Y, commit, merge, re-merge, verify -
 vgate_run 07 -- \
     --cvc-file '$RUN_DIR/clean-share' \
     --virtio-fs '$RUN_DIR/clean-share' \
@@ -293,7 +290,7 @@ vgate_assert 07 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b3269197
 vgate_assert 07 serial-absent '[EXC] parking:'
 vgate_assert 07 python-archive tools/gate/spec-support/go-flint.pyar assert-07-python-01
 
-# ---- 08: M103d conflict-share machine A base commit + fork main -> feature ---
+# 08: conflict-share machine A base commit + fork main -> feature
 vgate_run 08 -- \
     --cvc-file '$RUN_DIR/conflict-share' \
     --virtio-fs '$RUN_DIR/conflict-share' \
@@ -309,7 +306,7 @@ vgate_assert 08 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b3269197
 vgate_assert 08 serial-absent '[EXC] parking:'
 vgate_assert 08 python-archive tools/gate/spec-support/go-flint.pyar assert-08-python-01
 
-# ---- 09: M103d conflict-share machine B init --stream=feature, edit X --------
+# 09: conflict-share machine B init --stream=feature, edit X
 vgate_run 09 -- \
     --cvc-file '$RUN_DIR/conflict-share' \
     --virtio-fs '$RUN_DIR/conflict-share' \
@@ -324,7 +321,6 @@ vgate_assert 09 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b3269197
 vgate_assert 09 serial-absent '[EXC] parking:'
 vgate_assert 09 python-archive tools/gate/spec-support/go-flint.pyar assert-09-python-01
 
-# ---- 10: M103d conflict-share machine A edit X differently, merge -> conflict
 vgate_run 10 -- \
     --cvc-file '$RUN_DIR/conflict-share' \
     --virtio-fs '$RUN_DIR/conflict-share' \
@@ -338,7 +334,7 @@ vgate_assert 10 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b3269197
 vgate_assert 10 serial-absent '[EXC] parking:'
 vgate_assert 10 python-archive tools/gate/spec-support/go-flint.pyar assert-10-python-01
 
-# ---- 11: M101a hermetic sync — ls-remote + clone land the stream ------------
+# 11: hermetic sync — ls-remote + clone land the stream
 vgate_run 11 -- \
     --cvc-file '$RUN_DIR/sync-share' \
     --virtio-fs '$RUN_DIR/sync-share' \
@@ -356,7 +352,7 @@ vgate_assert 11 serial-absent 'ababababababababababababababababababababababababa
 vgate_assert 11 serial-absent '[EXC] parking:'
 vgate_assert 11 python-archive tools/gate/spec-support/go-flint.pyar assert-11-python-01
 
-# ---- 12: M101a — same share, fresh boot: verify --all + REMOTE.json pull -----
+# 12: same share, fresh boot: verify --all + REMOTE.json pull
 vgate_run 12 -- \
     --cvc-file '$RUN_DIR/sync-share' \
     --virtio-fs '$RUN_DIR/sync-share' \
@@ -372,7 +368,7 @@ vgate_assert 12 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b3269197
 vgate_assert 12 serial-absent 'abababababababababababababababababababababababababababababababab'
 vgate_assert 12 serial-absent '[EXC] parking:'
 
-# ---- 13: M101a refusal leg — wrong flint-remote secret → auth_failed ---------
+# 13: refusal leg — wrong flint-remote secret → auth_failed
 vgate_run 13 -- \
     --cvc-file '$RUN_DIR/badauth-share' \
     --virtio-fs '$RUN_DIR/badauth-share' \
@@ -389,7 +385,7 @@ vgate_assert 13 serial-absent 'cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdc
 vgate_assert 13 serial-absent '[EXC] parking:'
 vgate_assert 13 python-archive tools/gate/spec-support/go-flint.pyar assert-13-python-01
 
-# ---- 14: M101c consumer — ls, verify-then-install, launch ------------------
+# 14: consumer — ls, verify-then-install, launch
 vgate_run 14 -- \
     --cvc-file '$RUN_DIR/store-share' \
     --virtio-fs '$RUN_DIR/store-share' \
@@ -402,11 +398,7 @@ vgate_run 14 -- \
 vgate_assert 14 serial-contains 'store: stream main no-release'
 vgate_assert 14 serial-contains 'store: stream badkey sync-failed'
 vgate_assert 14 serial-contains 'store: stream revkey sync-failed'
-# M110b: `store ls` renders the signed catalog — every release stream's
-# manifest consts plus the derived publisher fingerprint (the head
-# Change's author key, labeled from TRUSTED.TXT). Two pinned publishers
-# and one legacy four-const stream. M110d: the acme publisher's second
-# app joins the fold — the 4-entry count is the honest one.
+
 vgate_assert 14 serial-contains 'store: stream rel release name=GOHELLO version=1.0.0 category=demo'
 vgate_assert 14 serial-contains 'store: stream rel2 release name=BOUNCE version=1.4.0 category=game'
 vgate_assert 14 serial-contains 'store: stream legacy release name=LEGACY version=0.9.0 category=-'
@@ -420,8 +412,7 @@ vgate_assert 14 serial-contains 'store: ls ok entries=4'
 vgate_assert 14 serial-contains 'sig: verified'
 vgate_assert 14 serial-contains 'store: install ok GOHELLO.ELF version=1.0.0'
 vgate_assert 14 serial-contains 'virelai-go OK'
-# M101e: the untrusted-publisher streams are refused by the keyring inside
-# the same boot as the happy path — `store ls` tolerates them per-stream.
+
 vgate_assert 14 serial-count 'flint: refuse key_unknown' 1
 vgate_assert 14 serial-count 'flint: refuse key_revoked' 1
 vgate_assert 14 serial-absent 'store: refuse'
@@ -431,7 +422,6 @@ vgate_assert 14 serial-absent 'ababababababababababababababababababababababababa
 vgate_assert 14 serial-absent '[EXC] parking:'
 vgate_assert 14 python-archive tools/gate/spec-support/go-flint.pyar assert-14-python-01
 
-# ---- 15: M101e update — advance the replica, publish v2, roll back to v1 -
 vgate_run 15 -- \
     --cvc-file '$RUN_DIR/store-share' \
     --virtio-fs '$RUN_DIR/store-share' \
@@ -453,8 +443,7 @@ vgate_assert 15 serial-absent 'ababababababababababababababababababababababababa
 vgate_assert 15 serial-absent '[EXC] parking:'
 vgate_assert 15 python-archive tools/gate/spec-support/go-flint.pyar assert-15-python-01
 
-# ---- 16: M101e update negatives — refused update touches nothing, torn ---
-# ---- publish makes update AND rollback refuse state_mismatch ------------
+# 16: refused/torn updates leave no partial state
 vgate_run 16 -- \
     --cvc-file '$RUN_DIR/store-share' \
     --virtio-fs '$RUN_DIR/store-share' \
@@ -475,8 +464,7 @@ vgate_assert 16 serial-absent 'ababababababababababababababababababababababababa
 vgate_assert 16 serial-absent '[EXC] parking:'
 vgate_assert 16 python-archive tools/gate/spec-support/go-flint.pyar assert-16-python-01
 
-# ---- 17: M101e remove + install negatives — tampered ELF/release, --------
-# ---- unknown + revoked publisher keys, zero partial state ---------------
+# 17: tampered/unknown/revoked installs leave no partial state
 vgate_run 17 -- \
     --cvc-file '$RUN_DIR/store-share' \
     --virtio-fs '$RUN_DIR/store-share' \
@@ -499,8 +487,7 @@ vgate_assert 17 serial-absent 'ababababababababababababababababababababababababa
 vgate_assert 17 serial-absent '[EXC] parking:'
 vgate_assert 17 python-archive tools/gate/spec-support/go-flint.pyar assert-17-python-01
 
-# ---- 18: M110b (#2404) signed catalog — filtered listings + the ------
-# ---- two-publisher detail card --------------------------------------
+# 18: signed catalog — filtered listings + the two-publisher detail card
 vgate_run 18 -- \
     --cvc-file '$RUN_DIR/store-share' \
     --virtio-fs '$RUN_DIR/store-share' \
@@ -510,14 +497,9 @@ vgate_run 18 -- \
     --script-expect 'm110b: catalog ls done' \
     --script-expect-tail 3 --timeout 300
 
-# The filtered listing renders exactly the one matching entry; the
-# filtered-out release lines pin the behavior.
 vgate_assert 18 serial-count 'store: ls ok entries=1' 1
 vgate_assert 18 serial-count 'store: stream rel2 release name=BOUNCE version=1.4.0 category=game' 1
-# `rel` filters out cleanly — whether its catalog-invalid marker prints
-# here depends on which head the replica's record read back (the share
-# has dropped that write once); run 19 asserts the marker deterministically
-# against the tampered drop.
+
 vgate_assert 18 serial-absent 'store: stream rel release'
 vgate_assert 18 serial-absent 'store: stream legacy release'
 vgate_assert 18 serial-contains 'store: stream main no-release'
@@ -539,8 +521,7 @@ vgate_assert 18 serial-absent 'ababababababababababababababababababababababababa
 vgate_assert 18 serial-absent '[EXC] parking:'
 vgate_assert 18 python-archive tools/gate/spec-support/go-flint.pyar assert-18-python-01
 
-# ---- 19: M110b (#2404) — tampered-description refusal + legacy -------
-# ---- four-const install ---------------------------------------------
+# 19: tampered-description refusal + legacy four-const install
 vgate_run 19 -- \
     --cvc-file '$RUN_DIR/store-share' \
     --virtio-fs '$RUN_DIR/store-share' \
@@ -550,8 +531,6 @@ vgate_run 19 -- \
     --script-expect 'm110b: catalog legs done' \
     --script-expect-tail 3 --timeout 300
 
-# The --search leg repeats the filtered-catalog behavior: exactly one
-# match, same invalid/absent markers for the rest.
 vgate_assert 19 serial-count 'store: ls ok entries=1' 1
 vgate_assert 19 serial-count 'store: stream rel2 release name=BOUNCE version=1.4.0 category=game' 1
 vgate_assert 19 serial-absent 'store: stream rel release'
@@ -571,8 +550,7 @@ vgate_assert 19 serial-absent 'ababababababababababababababababababababababababa
 vgate_assert 19 serial-absent '[EXC] parking:'
 vgate_assert 19 python-archive tools/gate/spec-support/go-flint.pyar assert-19-python-01
 
-# ---- 20: M110d (#2406) fresh share — catalog lists the acme app, ------
-# ---- install verifies + publishes it, the app runs -------------------
+# 20: fresh share — catalog lists the acme app, install verifies + publishes it, the app runs
 vgate_run 20 -- \
     --cvc-file '$RUN_DIR/tp-share' \
     --virtio-fs '$RUN_DIR/tp-share' \
@@ -582,10 +560,9 @@ vgate_run 20 -- \
     --script-expect 'm110d: install done' \
     --script-expect-tail 3 --timeout 300
 
-# The catalog fold over the fresh share: the acme entry renders with its
-# signed consts + the derived acme fingerprint beside the other three
-# release streams, and the remote-only negative-key streams refuse
-# their clones inside the same boot.
+# The catalog fold over the fresh share: the acme entry renders with its signed consts + the
+# derived acme fingerprint beside the other three release streams, and the remote-only
+# negative-key streams refuse their clones inside the same boot.
 vgate_assert 20 serial-contains 'store: stream acme release name=ACMEAPP version=1.0.0 category=app'
 vgate_assert 20 serial-contains 'store: stream rel2 release name=BOUNCE version=1.4.0 category=game'
 vgate_assert 20 serial-contains 'publisher_name=acme publisher_state=trusted'
@@ -605,8 +582,7 @@ vgate_assert 20 serial-absent 'ababababababababababababababababababababababababa
 vgate_assert 20 serial-absent '[EXC] parking:'
 vgate_assert 20 python-archive tools/gate/spec-support/go-flint.pyar assert-20-python-01
 
-# ---- 21: M110d (#2406) install-time negatives by name + the ----------
-# ---- revoked-after-publish leg --------------------------------------
+# 21: install-time negatives by name + the revoked-after-publish leg
 vgate_run 21 -- \
     --cvc-file '$RUN_DIR/tp-share' \
     --virtio-fs '$RUN_DIR/tp-share' \
@@ -626,16 +602,10 @@ vgate_assert 21 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b3269197
 vgate_assert 21 serial-absent 'abababababababababababababababababababababababababababababababab'
 vgate_assert 21 serial-absent '[EXC] parking:'
 vgate_assert 21 python-archive tools/gate/spec-support/go-flint.pyar assert-21-python-01
-# ---- 22: M113d (#2420) declare + consent -------------------------------
-# The seat boots (go-gostore's shape), STORE.ELF installs caprel
-# unprivileged — the admin slot refuses it EACCES, so the install can
-# only PROPOSE the row the manifest asked for. GOHELLO.ELF then execs at
-# the ambient baseline (no row, every word ambient — the refused-consent
-# posture is the default). GOSET.ELF -u0 (the monitor's admin spawn —
-# the CAP_PROC_ADMIN half of the seat-or-cap gate) opens the grants
-# pane: one row marker per install shows declared-vs-granted, `refuse`
-# declines without a write, `grant` lands (bin, sha, words) through slot
-# 89.
+# 22: declare + consent
+# GOSET.ELF -u0 (the monitor's admin spawn — the CAP_PROC_ADMIN half of the seat-or-cap gate)
+# opens the grants pane: one row marker per install shows declared-vs-granted, `refuse` declines
+# without a write, `grant` lands (bin, sha, words) through slot 89.
 vgate_file script-22.txt <<'EOF'
 net ip 10.0.0.1
 net arp 10.0.0.2
@@ -671,8 +641,8 @@ vgate_assert 22 serial-contains 'goset: grants n='
 vgate_assert 22 serial-contains 'goset: grant row name=GOHELLO.ELF declared=file,net granted=- state=pending'
 vgate_assert 22 serial-contains 'goset: grant declined name=GOHELLO.ELF'
 vgate_assert 22 serial-contains 'goset: grant written name=GOHELLO.ELF words=file,net'
-# The pre-consent exec ran at the ambient baseline — no row, every word
-# ambient, and no refused verdict anywhere in the boot.
+# The pre-consent exec ran at the ambient baseline — no row, every word ambient, and no refused
+# verdict anywhere in the boot.
 vgate_assert 22 serial-contains 'virelai-go OK'
 vgate_assert 22 serial-absent 'verdict=refused'
 vgate_assert 22 serial-absent 'goset: grant refuse name=GOHELLO.ELF'
@@ -681,11 +651,9 @@ vgate_assert 22 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b3269197
 vgate_assert 22 serial-absent 'abababababababababababababababababababababababababababababababab'
 vgate_assert 22 python-archive tools/gate/spec-support/go-flint.pyar assert-22-python-01
 
-# ---- 23: M113d (#2420) non-widening update keeps the grant -------------
-# caprel v2 asks file — a subset of the consented file,net. The update
-# under -u0 reads the row, re-pins its sha binding to the new image with
-# the consented words verbatim (the keep — no fresh ask), and the v2
-# bytes exec.
+# 23: non-widening update keeps the grant
+# The update under -u0 reads the row, re-pins its sha binding to the new image with the consented
+# words verbatim (the keep — no fresh ask), and the v2 bytes exec.
 vgate_file script-23.txt <<'EOF'
 net ip 10.0.0.1
 net arp 10.0.0.2
@@ -716,12 +684,7 @@ vgate_assert 23 serial-absent '[EXC] parking:'
 vgate_assert 23 serial-absent 'abababababababababababababababababababababababababababababababab'
 vgate_assert 23 python-archive tools/gate/spec-support/go-flint.pyar assert-23-python-01
 
-# ---- 24: M113d (#2420) widening update re-asks; consent re-pins --------
-# caprel v3 asks file,debug,net — debug is NOT inside the consented
-# file,net, so this is a distinct consent event: the update leaves the
-# row bound to v2's image (the unconsented image refuses grant_stale at
-# exec — the widening never silently lands), re-proposes, and the
-# pane's `grant` writes the widened set bound to v3.
+# 24: widening update re-asks; consent re-pins
 vgate_file script-24.txt <<'EOF'
 net ip 10.0.0.1
 net arp 10.0.0.2
@@ -753,8 +716,7 @@ vgate_run 24 -- \
 
 vgate_assert 24 serial-contains 'store: update ok GOHELLO.ELF version=3.0.0'
 vgate_assert 24 serial-contains 'store: grant propose GOHELLO.ELF words=file,debug,net'
-# The unconsented v3 image is refused at exec — the widening did not
-# silently ride the old consent.
+
 vgate_assert 24 serial-contains 'verdict=refused:grant_stale'
 vgate_assert 24 serial-contains 'goset: grant row name=GOHELLO.ELF declared=file,debug,net granted=file,net state=stale'
 vgate_assert 24 serial-contains 'goset: grant written name=GOHELLO.ELF words=file,debug,net'
@@ -763,22 +725,7 @@ vgate_assert 24 serial-absent '[EXC] parking:'
 vgate_assert 24 serial-absent 'abababababababababababababababababababababababababababababababab'
 vgate_assert 24 python-archive tools/gate/spec-support/go-flint.pyar assert-24-python-01
 
-# ---- 25: M113f (#2422) — ONE app through the whole chain, ONE boot --------
-# caprel-v1's signed ReleaseCaps declares file,net; the pane's consent
-# lands the hash-bound row through slot 89; the confined exec measures in
-# (verdict=measured) and receipts audit:<word>_denied for every word the
-# image touches outside the row — audit mode records, it never refuses;
-# GOTOP's trust tab renders the same posture back. --input-chords types
-# the consent conversation (grants pane -> grant -> two padding returns
-# so the slot-89 persist has landed before `escape` hands the console
-# back); the chord tail then carries ~15 s of harmless down/up padding
-# (row navigation in whatever window is up) so the `t` reaches GOTOP's
-# window only after the .SH has run the confined GOHELLO and opened the
-# viewer — the `t` parks it on the trust tab and ONE post-consent
-# render prints the markers this leg asserts. The script-expect is the
-# trust-app marker itself: under the deferred `smp: secondary runs=`
-# drain, the post-kill `chain done` echo in the .SH can sit in queue
-# past the timeout even though every step ran (observed).
+# 25: ONE app through the whole chain, ONE boot
 vgate_file script-25.txt <<'EOF'
 net ip 10.0.0.1
 net arp 10.0.0.2
@@ -803,38 +750,31 @@ vgate_run 25 -- \
     --input --input-string 't' --input-string-after 'top: ready' \
     --script-expect 'top: trust app name=GOHELLO.ELF' --timeout 300
 
-# declared: the signed ReleaseCaps survived verify + publish, and the ask
-# is surfaced — nothing consented yet.
 vgate_assert 25 serial-contains 'store: install ok GOHELLO.ELF version=1.0.0'
 vgate_assert 25 serial-contains 'store: grant propose GOHELLO.ELF words=file,net'
 vgate_assert 25 serial-contains 'm113f: declared'
-# consent: the grants pane landed the hash-bound row through slot 89.
+
 vgate_assert 25 serial-contains 'goset: grants n='
 vgate_assert 25 serial-contains 'goset: grant written name=GOHELLO.ELF words=file,net'
-# measured exec + the denied word receipted in audit — and the call still
-# landed (audit records, never refuses: 'virelai-go OK' printed).
+
 vgate_assert 25 serial-contains 'verdict=measured name=GOHELLO.ELF'
 vgate_assert 25 serial-contains 'audit:debug_denied name=GOHELLO.ELF word=debug'
 vgate_assert 25 serial-contains 'virelai-go OK'
-# viewer: GOTOP renders the confined posture of the same app.
+
 vgate_assert 25 serial-contains 'top: tab=trust'
 vgate_assert 25 serial-contains 'top: trust app name=GOHELLO.ELF'
 vgate_assert 25 serial-absent 'verdict=refused'
 vgate_assert 25 serial-absent '[EXC] parking:'
 vgate_assert 25 serial-absent 'abababababababababababababababababababababababababababababababab'
-# The share's own record + the rendered-vs-kernel cross-proof: the row
-# the consent wrote is hash-bound to the installed bytes with exactly
-# the declared words; GOTOP's rendered denied set names every word the
-# kernel receipted a denial for on the same boot; the rendered sha pin
-# and publisher come from the share's own stream replica, not constants.
+# The share's own record + the rendered-vs-kernel cross-proof: the row the consent wrote is
+# hash-bound to the installed bytes with exactly the declared words; GOTOP's rendered denied set
+# names every word the kernel receipted a denial for on the same boot; the rendered sha pin and
+# publisher come from the share's own stream replica, not constants.
 vgate_assert 25 python-archive tools/gate/spec-support/go-flint.pyar assert-25-python-01
 
-# ---- 26-27: M138c (#2777) — blame, log --graph, tags -----------------------
-# A self-contained fork+merge history on its own share: base on main,
-# feature fork (X:=10), main edit (Y:=20), merge back. Run 26 builds the
-# DAG and exercises the new verbs end to end; run 27 re-boots the SAME
-# share so `tag -l` proves TAGS.jsonl persisted and the history verbs
-# re-render over the store bytes alone.
+# 26-27: blame, log --graph, tags
+# A self-contained fork+merge history on its own share: base on main, feature fork (X:=10), main
+# edit (Y:=20), merge back.
 vgate_file script-26.txt <<'EOF'
 exec GOSH.ELF -c "source /host/FLINTJ/26.SH"
 EOF
@@ -872,20 +812,18 @@ vgate_run 26 -- \
 vgate_assert 26 serial-contains 'flint: commit ok id='
 vgate_assert 26 serial-contains 'flint: fork ok stream=feature head='
 vgate_assert 26 serial-contains 'flint: merge ok conflicts=0'
-# tag: create prints ok, list resolves the stream name.
+
 vgate_assert 26 serial-contains 'flint: tag ok v1 '
 vgate_assert 26 serial-contains 'flint: tag v1 '
 vgate_assert 26 serial-contains ' main'
 vgate_assert 26 serial-contains 'flint: tags 1'
-# graph: the merge node opens the feature lane (`|\`), the fold lands on
-# base (`|/`), and the tagged head annotates.
+
 vgate_assert 26 serial-contains 'flint: graph * '
 vgate_assert 26 serial-contains 'flint: graph |\'
 vgate_assert 26 serial-contains 'flint: graph |/'
 vgate_assert 26 serial-contains '(tag: v1)'
 vgate_assert 26 serial-contains 'flint: graph *'
-# blame: per-line `flint: blame <id> <author8> <text>` — the merge change
-# touched atom X and the main commit touched atom Y.
+
 vgate_assert 26 serial-contains 'flint: blame '
 vgate_assert 26 serial-contains ' d75a9801 func X() int {'
 vgate_assert 26 serial-contains ' d75a9801 func Y() int {'
@@ -900,8 +838,6 @@ vgate_run 27 -- \
     --script '$RUN_DIR/script-27.txt' \
     --script-expect 'M138C-2-DONE' --script-expect-tail 3 --timeout 240
 
-# The reboot leg: v1 survived the restart on the same share, graph and
-# blame re-render identically, and -d removes it for real.
 vgate_assert 27 serial-contains 'flint: tag v1 '
 vgate_assert 27 serial-contains 'flint: tags 1'
 vgate_assert 27 serial-contains 'flint: graph |\'
@@ -914,18 +850,7 @@ vgate_assert 27 serial-absent '[EXC] parking:'
 vgate_assert 27 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60'
 vgate_assert 27 python-archive tools/gate/spec-support/go-flint.pyar assert-27-python-01
 
-# ---- 28: M214a/b (#3918/#3919) — FLINTD.ELF serves read + write to a host ----
-# The daemon runs on the guest's slot-80 listener (port 4748) over a private
-# share; the host probe rides the runner's --net-tcp-connect-stream path and
-# speaks FLINT-SYNC/1: hello/list/heads/open/read, 256/1024 pagination,
-# coalesced and >1460-byte fragmented requests, a ~100 KiB reply, client-side
-# Ed25519 verification of every served raw Change line, named refusals, real
-# create/append with stale_head/sig_invalid/message_invalid negatives and
-# single-batch atomicity, upstream rev-4 blob_put/blob_get/put_manifest/
-# get_manifest success plus refusal envelopes, full-suffix head recovery after a simulated crash,
-# torn-log refusal, and the 4 MiB store-file bound. This share configures no
-# auth; run 29 drives the authenticated/author-gated half. The received raw
-# JSONL is byte-compared with the host-seeded log.
+# 28: FLINTD.ELF serves read + write to a host
 vgate_file script-28.txt <<'EOF'
 net ip 10.0.0.1
 net arp 10.0.0.2
@@ -994,18 +919,11 @@ vgate_assert 28 output-contains 'FLINTD-PROBE: ok torn history refused stream_to
 vgate_assert 28 output-contains 'FLINTD-PROBE: ok session alive after refusals'
 vgate_assert 28 output-contains 'FLINTD-PROBE: PASS read/framing/recovery legs'
 vgate_assert 28 output-contains 'NET-TCP-STREAM: probe exited status=0'
-# The daemon's read reply, unescaped by the host client, is the seeded log.
+
 vgate_assert 28 capture-equals flintd-received.jsonl flintd-seed.jsonl
 vgate_assert 28 python-archive tools/gate/spec-support/go-flint.pyar assert-28-python-01
 
-# ---- 29: M214b (#3919) — FLINTD.ELF authenticates a real write session ----
-# The daemon runs with --auth-key and --allow-author (both outside the store
-# root). A successful nonce hello is followed by auth_required on protected
-# verbs, the HMAC challenge admits the session, a real create/append lands and
-# reads back byte-identically, a second author refuses author_not_allowed, a
-# stale expected head refuses stale_head, and a fresh hello plus a wrong HMAC
-# refuses auth_failed and closes the session. No key or workspace state is
-# written under the store.
+# 29: FLINTD.ELF authenticates a real write session
 vgate_file script-29.txt <<'EOF'
 net ip 10.0.0.1
 net arp 10.0.0.2
@@ -1051,7 +969,7 @@ vgate_assert 29 output-contains 'FLINTD-PROBE: PASS auth/author/write gates'
 vgate_assert 29 output-contains 'NET-TCP-STREAM: probe exited status=0'
 vgate_assert 29 python-archive tools/gate/spec-support/go-flint.pyar assert-29-python-01
 
-# ---- 30: M215a checkout on a pre-content-store stream refuses body_missing --
+# 30: checkout on a pre-content-store stream refuses body_missing
 vgate_run 30 -- \
     --cvc-file '$RUN_DIR/noblob-share' \
     --virtio-fs '$RUN_DIR/noblob-share' \
@@ -1064,7 +982,7 @@ vgate_assert 30 serial-absent 'flint: checkout ok'
 vgate_assert 30 serial-absent '[EXC] parking:'
 vgate_assert 30 python-archive tools/gate/spec-support/go-flint.pyar assert-30-python-01
 
-# ---- 31: M215b explicit rename/mv verbs and checkout round-trip ------------
+# 31: explicit rename/mv verbs and checkout round-trip
 vgate_run 31 -- \
     --cvc-file '$RUN_DIR/rename-share' \
     --virtio-fs '$RUN_DIR/rename-share' \
@@ -1083,7 +1001,7 @@ vgate_assert 31 serial-contains 'flint: checkout ok stream=main files=2'
 vgate_assert 31 serial-absent '[EXC] parking:'
 vgate_assert 31 python-archive tools/gate/spec-support/go-flint.pyar assert-31-python-01
 
-# ---- 32: M218a rev-3 upstream peer degrades content transfer visibly ------
+# 32: rev-3 upstream peer degrades content transfer visibly
 vgate_run 32 -- \
     --cvc-file '$RUN_DIR/specrev-share' \
     --virtio-fs '$RUN_DIR/specrev-share' \
@@ -1098,7 +1016,7 @@ vgate_assert 32 serial-contains 'flint: push ok stream=main changes=1'
 vgate_assert 32 serial-absent '[EXC] parking:'
 vgate_assert 32 python-archive tools/gate/spec-support/go-flint.pyar assert-32-python-01
 
-# ---- 33: M218b complete mixed-tree inventory commits and checks out bytes --
+# 33: complete mixed-tree inventory commits and checks out bytes
 vgate_run 33 -- \
     --cvc-file '$RUN_DIR/mixed-share' \
     --virtio-fs '$RUN_DIR/mixed-share' \
@@ -1111,7 +1029,6 @@ vgate_assert 33 serial-contains 'flint: checkout ok stream=main files=5'
 vgate_assert 33 serial-absent '[EXC] parking:'
 vgate_assert 33 python-archive tools/gate/spec-support/go-flint.pyar assert-33-python-01
 
-# ---- 34: M218b deletion plus comment-only edit is an empty-Ops content commit
 vgate_run 34 -- \
     --cvc-file '$RUN_DIR/mixed-share' \
     --virtio-fs '$RUN_DIR/mixed-share' \
@@ -1125,7 +1042,7 @@ vgate_assert 34 serial-contains 'flint: checkout ok stream=main files=4'
 vgate_assert 34 serial-absent '[EXC] parking:'
 vgate_assert 34 python-archive tools/gate/spec-support/go-flint.pyar assert-34-python-01
 
-# ---- 35: M218b corrupt content fails before checkout writes -----------------
+# 35: corrupt content fails before checkout writes
 vgate_run 35 -- \
     --cvc-file '$RUN_DIR/mixed-share' \
     --virtio-fs '$RUN_DIR/mixed-share' \
@@ -1138,11 +1055,7 @@ vgate_assert 35 serial-absent 'flint: checkout ok'
 vgate_assert 35 serial-absent '[EXC] parking:'
 vgate_assert 35 python-archive tools/gate/spec-support/go-flint.pyar assert-35-python-01
 
-# ---- 36: M218c upstream rev-4 content wire reaches the real oracle --------
-# The same content-bearing replica created in run 32 pushes to the pinned
-# upstream SPECREV=4 flintd on empty-store lane 4754. The rev-4 blob/manifest lane lands;
-# the private M215 Atom lane still refuses as unknown upstream, so the serial
-# must say the degradation is legacy-atom-only rather than history-only.
+# 36: upstream rev-4 content wire reaches the real oracle
 vgate_run 36 -- \
     --cvc-file '$RUN_DIR/specrev-share' \
     --virtio-fs '$RUN_DIR/specrev-share' \
@@ -1157,7 +1070,7 @@ vgate_assert 36 serial-contains 'flint: push ok stream=main changes=1'
 vgate_assert 36 serial-absent '[EXC] parking:'
 vgate_assert 36 python-archive tools/gate/spec-support/go-flint.pyar assert-36-python-01
 
-# ---- 37: M218d publish the complete mixed acceptance tree upstream ----
+# 37: publish the complete mixed acceptance tree upstream
 vgate_run 37 -- \
     --cvc-file '$RUN_DIR/accept-share' \
     --virtio-fs '$RUN_DIR/accept-share' \
@@ -1173,7 +1086,7 @@ vgate_assert 37 serial-contains 'flint: push ok stream=main changes=1'
 vgate_assert 37 serial-absent '[EXC] parking:'
 vgate_assert 37 python-archive tools/gate/spec-support/go-flint.pyar assert-37-python-01
 
-# ---- 38: M218d clone that upstream revision and byte-compare checkout ----
+# 38: clone that upstream revision and byte-compare checkout
 vgate_run 38 -- \
     --cvc-file '$RUN_DIR/accept-clone-share' \
     --virtio-fs '$RUN_DIR/accept-clone-share' \
@@ -1188,7 +1101,7 @@ vgate_assert 38 serial-contains 'flint: checkout ok stream=main files=6'
 vgate_assert 38 serial-absent '[EXC] parking:'
 vgate_assert 38 python-archive tools/gate/spec-support/go-flint.pyar assert-38-python-01
 
-# ---- 39: M218d publish a content-only second revision upstream ----
+# 39: publish a content-only second revision upstream
 vgate_run 39 -- \
     --cvc-file '$RUN_DIR/accept-share' \
     --virtio-fs '$RUN_DIR/accept-share' \
@@ -1204,7 +1117,7 @@ vgate_assert 39 serial-contains 'flint: push ok stream=main changes=1'
 vgate_assert 39 serial-absent '[EXC] parking:'
 vgate_assert 39 python-archive tools/gate/spec-support/go-flint.pyar assert-39-python-01
 
-# ---- 40: M218d pull the second revision and byte-compare checkout ----
+# 40: pull the second revision and byte-compare checkout
 vgate_run 40 -- \
     --cvc-file '$RUN_DIR/accept-clone-share' \
     --virtio-fs '$RUN_DIR/accept-clone-share' \
@@ -1219,7 +1132,6 @@ vgate_assert 40 serial-contains 'flint: checkout ok stream=main files=6'
 vgate_assert 40 serial-absent '[EXC] parking:'
 vgate_assert 40 python-archive tools/gate/spec-support/go-flint.pyar assert-40-python-01
 
-# ---- 41: M218d the pulled guest store serves the same revision to a host probe
 vgate_run 41 -- \
     --net '$RUN_DIR/cap41.bin' --net-arp-respond 10.0.0.2 \
     --cvc-file '$RUN_DIR/accept-clone-share' \
@@ -1243,7 +1155,7 @@ vgate_assert 41 output-contains 'ACCEPT-PROBE: PASS cross-implementation serve'
 vgate_assert 41 output-contains 'NET-TCP-STREAM: probe exited status=0'
 vgate_assert 41 python-archive tools/gate/spec-support/go-flint.pyar assert-41-python-01
 
-# ---- 42: M218d a missing pulled blob refuses before checkout writes ----
+# 42: a missing pulled blob refuses before checkout writes
 vgate_run 42 -- \
     --cvc-file '$RUN_DIR/accept-missing-share' \
     --virtio-fs '$RUN_DIR/accept-missing-share' \
@@ -1256,7 +1168,7 @@ vgate_assert 42 serial-absent 'flint: checkout ok'
 vgate_assert 42 serial-absent '[EXC] parking:'
 vgate_assert 42 python-archive tools/gate/spec-support/go-flint.pyar assert-42-python-01
 
-# ---- 43: M218d a corrupt pulled blob refuses before checkout writes ----
+# 43: a corrupt pulled blob refuses before checkout writes
 vgate_run 43 -- \
     --cvc-file '$RUN_DIR/accept-corrupt-share' \
     --virtio-fs '$RUN_DIR/accept-corrupt-share' \

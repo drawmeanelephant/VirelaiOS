@@ -21,15 +21,9 @@ wm
 exec GOTABWM.ELF
 EOF
 
-# The second app's exec rides script3 so it is issued only after
-# `gofiles: ready` — i.e. after GOFILES' window has opened; an
-# unsequenced pair races (the first gate run put GOVIEW on the left),
-# so this staging pins GOFILES to tab 0 deterministically. M137a
-# (#2846) re-contracted pane assignment — the focused tab takes child A
-# (the left/top pane) and the next unplaced tab takes B, where the
-# pre-M137a seat assigned panes in window-open order — so the chord
-# batch leads with ctrl-1 to focus GOFILES before the split. GOFILES
-# lands on the left under BOTH contracts (it is also strip index 0).
+# The second app's exec is sequenced after `gofiles: ready` so GOFILES deterministically owns tab
+# 0. Focus GOFILES before the split: the focused tab takes child A (left/top) and the next
+# unplaced tab takes B.
 vgate_file script2-01.txt <<'EOF'
 dui focus 0
 exec GOFILES.ELF /host/DRAG
@@ -58,12 +52,7 @@ EOF
 
 vgate_setup_python_archive tools/gate/spec-support/go-drag.pyar setup-01
 
-# --- run 01: text/plain onto GOEDIT ----------------------------------------
-# The gesture is one drag: press on NOTE.TXT's row (x=40, y=84 — cell row 2,
-# the first list entry), a held move to (200,222) still inside the left pane
-# (the ?1002 report that arms the source), then release mid-right-pane. The
-# seat's kind-24 arm validated the staged envelope; the release hit-tests
-# GOEDIT (opens=text,binary accepts text/plain) and delivers.
+# run 01: text/plain onto GOEDIT
 vgate_run 01 -- \
     --screen '$RUN_DIR/drag-edit-screen' \
     --via-virtio \
@@ -91,32 +80,26 @@ vgate_assert 01 serial-contains 'gofiles: ready'
 vgate_assert 01 serial-contains 'exec: loaded GOEDIT.ELF'
 vgate_assert 01 serial-contains 'goedit: present'
 
-# The split: two live panes edge-to-edge before the gesture starts.
 vgate_assert 01 serial-contains 'gotabwm: split v'
 vgate_assert 01 serial-contains 'x=640 y=22 w=640 h=670'
 
-# The source's half: the app armed off the held move and named its payload.
 vgate_assert 01 serial-contains 'gofiles: drag arm NOTE.TXT text/plain len=8'
 vgate_assert 01 serial-contains 'gotabwm: drag arm id='
 vgate_assert 01 serial-contains ' mime=text/plain len=8'
 
-# The seat's half: the hover accepted and the release delivered.
 vgate_assert 01 serial-contains 'gotabwm: drag over id='
 vgate_assert 01 serial-contains 'accept=1'
-# #3348 cursor-context: the held-drag samples over the SOURCE pane
-# (GOFILES' opens=text/vcard refuses text/plain) pick the staged refused
-# mask (wmctl cmd 24) — the receipt prints once per accepted pick.
+
 vgate_assert 01 serial-contains 'gotabwm: cursor shape no'
 vgate_assert 01 serial-contains 'gotabwm: drag drop id='
 vgate_assert 01 serial-contains ' mime=text/plain'
 
-# The target's half: the payload spliced through the paste path.
 vgate_assert 01 serial-contains 'goedit: drop text/plain n=8'
 vgate_assert 01 serial-contains 'gofiles: drag end delivered win='
 
-# The refusals that must NOT happen: no arm refusal, no cancel, no app-side
-# refusal marker, no pended open firing as a second click (the gesture stole
-# it — `open file` would mean releaseClick ran openSel).
+# The refusals that must NOT happen: no arm refusal, no cancel, no app-side refusal marker, no
+# pended open firing as a second click (the gesture stole it — `open file` would mean releaseClick
+# ran openSel).
 vgate_assert 01 serial-absent 'gotabwm: drag refuse'
 vgate_assert 01 serial-absent 'gotabwm: drag cancel'
 vgate_assert 01 serial-absent 'gofiles: drag refused'
@@ -125,18 +108,12 @@ vgate_assert 01 serial-absent 'goedit: drop no-payload'
 vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 serial-absent 'exited status=139'
 
-# The ordering is the proof, but only where drag.go pins one: the seat's
-# own markers order arm -> drop in its stream; the drop's Seq=0 target
-# notice posts BEFORE the `drag drop` marker and the source's Seq=1
-# receipt posts AFTER it, while each app drains its own queue on its own
-# M — splice vs receipt is a byte race, not a contract (the M121e rule;
-# same anchoring as go-dogfood boot 08).
+# Ordering contract: seat markers order arm -> drop; the target Seq=0 notice precedes the drop
+# and the source Seq=1 receipt follows it. Splice vs receipt ordering is not a contract because
+# each app drains its own queue independently.
 vgate_assert 01 python-archive tools/gate/spec-support/go-drag.pyar assert-01-python-01
 
-# --- run 02: image/png onto GOVIEW -----------------------------------------
-# Identical shape, one row lower: press PIC.PNG (list row 1, y=100) and
-# release over GOVIEW (opens=image). The viewer's DropTarget decodes the
-# envelope's bytes — `drop image/png 160x120 bytes=` is the whole proof.
+# run 02: image/png onto GOVIEW
 vgate_run 02 -- \
     --screen '$RUN_DIR/drag-view-screen' \
     --via-virtio \
@@ -175,25 +152,11 @@ vgate_assert 02 serial-absent 'gview: drop decode'
 vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 serial-absent 'exited status=139'
 
-# --- M124e (#2584): the seat-owned primary selection -------------------------
-# Runs 03/04 are the card's seat leg: select in one app -> middle-click in
-# another pastes, gated by the manifest's `selection=primary` on BOTH ends.
-#
-#   03  GOEDIT /host/SEL.TXT, ctrl-a selects all -> `goedit: selpub` +
-#       `gotabwm: sel pub`; then GOTERM opens and a middle-click inside its
-#       pane stages the buffer at GOTERM's rendezvous and notices it —
-#       `gotabwm: sel paste` + `goterm: sel-paste`, and the pasted line
-#       (which ends in a newline) submits: `goterm: line echo sel-live-ok`.
-#   04  Same boot shape, but the middle-click target is GOFILES — its
-#       manifest row has no `selection=` cap. GOEDIT's publish still
-#       lands (the buffer fills), then the click is refused by name
-#       (`paste cap`) and no notice is ever posted: no `sel paste`, no
-#       `gofiles: sel-paste`. The shipped manifest itself is the
-#       fixture — one app opted in, one not.
-#
-# Geometry: no split is needed — GOTERM's declare proposes the content
-# viewport, so (640,422) sits inside its pane. The middle click rides the
-# `mc` pointer-virtio step (buttons bit2, this card's runner grammar).
+# runs 03-04: the seat-owned primary selection
+# Publish and paste both require manifest `selection=primary`: GOTERM accepts the middle-click
+# paste; GOFILES lacks the cap, so GOEDIT's publish lands but paste is refused by name and no
+# notice posts. No split is needed because GOTERM proposes the content viewport and (640,422)
+# sits inside it; `mc` is buttons bit2 in the runner grammar.
 
 vgate_file script-03.txt <<'EOF'
 set GOMAXPROCS=1
@@ -248,10 +211,10 @@ EOF
 
 vgate_setup_python_archive tools/gate/spec-support/go-drag.pyar setup-02
 
-# --- run 03: select in GOEDIT -> middle-click in GOTERM pastes ---------------
-# The chords fire after `goedit: present` (its event loop is live), the term
-# opens after the publish marker (ordering, not a race), and the middle click
-# waits on GOTERM's ready so its binding exists before the seat delivers.
+# run 03: select in GOEDIT -> middle-click in GOTERM pastes
+# The chords fire after `goedit: present` (its event loop is live), the term opens after the
+# publish marker (ordering, not a race), and the middle click waits on GOTERM's ready so its
+# binding exists before the seat delivers.
 vgate_run 03 -- \
     --screen '$RUN_DIR/sel-screen' \
     --via-virtio \
@@ -281,16 +244,11 @@ vgate_assert 03 serial-absent 'gotabwm: sel refuse'
 vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 serial-absent 'exited status=139'
 
-# The ordering is the proof: publish -> delivery notice -> app consume ->
-# line submitted.
+# Ordering proof: publish -> delivery notice -> app consume -> line submit.
 vgate_assert 03 python-archive tools/gate/spec-support/go-drag.pyar assert-03-python-01
 
-# --- run 04: the cap is the gate ----------------------------------------------
-# Same boot shape, but the target is GOFILES — its manifest row has no
-# selection= cap. GOEDIT's publish still lands (the buffer fills), then the
-# middle-click inside GOFILES' pane is refused by name (`paste cap`) and no
-# notice is ever posted. The shipped manifest itself is the fixture: one app
-# opted in, one not.
+# run 04: the cap is the gate
+# Same boot shape, but the target is GOFILES — its manifest row has no selection= cap.
 vgate_run 04 -- \
     --screen '$RUN_DIR/sel-nocap-screen' \
     --via-virtio \
@@ -317,11 +275,7 @@ vgate_assert 04 serial-absent 'gofiles: sel-paste'
 vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 serial-absent 'exited status=139'
 
-# --- #3706 run 05: text/plain onto NOTE -----------------------------------
-# Same gesture as run 01 with the manifest's other text target as the
-# landing pane: NOTE's opens=text row admits the drop and the DropTarget
-# splices the payload at the caret. The notepad's own load miss on
-# /host/notes.txt leaves an empty buffer, so `n=8` is the whole splice.
+# run 05: text/plain onto NOTE
 vgate_run 05 -- \
     --screen '$RUN_DIR/drag-note-screen' \
     --via-virtio \

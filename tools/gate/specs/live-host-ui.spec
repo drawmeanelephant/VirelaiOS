@@ -24,12 +24,8 @@ vgate_file script-cap2.txt <<'EOF'
 echo cap-stop
 EOF
 
-# Run 05's share + CAPTURES dir must exist before the runner validates
-# --virtio-fs and before the screenshot verb writes into it (the boot
-# marker races ahead of record-start). Runs 06-07 mint their
-# .virelaivm here too — devices.share stays OFF so the share rides
-# --virtio-fs (the save-capable posture live-suspend-resume pinned;
-# --cvc-file's custom-virtio device is what save/restore refuses).
+# Run 05's share + CAPTURES dir must exist before the runner validates --virtio-fs and before
+# the screenshot verb writes into it (the boot marker races ahead of record-start).
 vgate_setup_python_archive tools/gate/spec-support/live-host-ui.pyar setup-01
 
 vgate_run 01 -- --screen '$RUN_DIR/screen' --script '$RUN_DIR/script.txt' \
@@ -52,17 +48,11 @@ vgate_assert 01 output-contains 'host-ui: cmd=fullscreen vm=1 state=performed'
 vgate_assert 01 output-contains 'host-ui: cmd=capture-keys vm=1 state=performed capture=on'
 vgate_assert 01 output-contains 'host-ui: cmd=capture-keys vm=1 state=performed capture=off'
 vgate_assert 01 output-contains 'host-ui: cmd=send-file vm=1 state=unavailable'
-# M120c (#2560): on a posture-less flag run every lifecycle verb is
-# disabled — no saved-state dir (no profile), no share, nothing staged,
-# no .prev. Enablement is the receipt, not silence.
 vgate_assert 01 output-contains 'host-ui: cmd=suspend vm=1 state=disabled'
 vgate_assert 01 output-contains 'host-ui: cmd=snapshot vm=1 state=disabled'
 vgate_assert 01 output-contains 'host-ui: cmd=apply-update vm=1 state=disabled'
 vgate_assert 01 output-contains 'host-ui: cmd=rollback-update vm=1 state=disabled'
 vgate_assert 01 output-contains 'host-ui: cmd=reveal-share vm=1 state=disabled'
-# M122d (#2573): the ⌘/ cheat-sheet verb is a self-registered companion
-# — always armed, so its receipt carries the open flip and the row
-# count generated from the menu's command table.
 vgate_assert 01 output-contains 'host-ui: cmd=shortcuts vm=1 state=performed open=1 chords=8'
 vgate_assert 01 output-contains 'framebuffer screenshot saved'
 vgate_assert 01 snapshot-archive 'screen-hostui-*' tools/gate/spec-support/live-host-ui.pyar assert-01-snapshot-01
@@ -84,16 +74,6 @@ vgate_assert 03 output-contains 'host-capture-keys: ENABLED'
 vgate_assert 03 output-contains 'host-ui: cmd=capture-keys vm=1 state=performed capture=on'
 vgate_assert 03 output-contains 'host-ui: cmd=capture-keys vm=1 state=performed capture=off'
 
-# Run 04 is M114d's (#2457): the send-serial verb writes the armed
-# --host-serial-send line into the console pipe — the same path --script
-# forwards through — and the drawer's ring buffer, fed from the same
-# serial text, reports it saw the echo. `send-serial` fires on the boot
-# marker and receipts `sent=1` from the model's own counter; the guest's
-# shell echoes the line back over serial (gosh's `line` record wraps the
-# command), and the second trigger fires `inspector` on that echo — its
-# receipt's `saw=1` is the drawer model testifying it ingested the
-# injected line, not just that a dispatch happened.
-
 vgate_run 04 -- --script '$RUN_DIR/script.txt' \
     --host-serial-send 'echo inspector-ping' \
     --host-cmd-after 'VirelaiOS kernel has seized control.:send-serial' \
@@ -105,13 +85,6 @@ vgate_assert 04 serial-contains 'inspector-ping'
 vgate_assert 04 output-contains 'host-ui: cmd=inspector vm=1 state=performed open=1'
 vgate_assert 04 output-contains 'saw=1'
 
-# Run 05: the M114e capture leg. `cap-start` both fires record-start on
-# the bus and releases script2 (`echo cap-stop`) after a 2 s settle, so
-# record-stop lands ~2 s later — a real take, not a same-tick open/close.
-# --screen's base lands the screenshot PNG inside CAPTURES too, so the
-# leg's whole evidence set lives under <share>/CAPTURES/ as the card
-# names it (the `rec` prefix keeps its basename off run 01's
-# `screen-hostui-*` — the teardown's keep-file copy is basename-keyed).
 vgate_run 05 -- --screen '$RUN_DIR/capshare/CAPTURES/rec' \
     --virtio-fs '$RUN_DIR/capshare' \
     --script '$RUN_DIR/script-cap.txt' \
@@ -124,26 +97,11 @@ vgate_run 05 -- --screen '$RUN_DIR/capshare/CAPTURES/rec' \
 vgate_assert 05 output-contains 'host-ui: cmd=screenshot vm=1 state=performed'
 vgate_assert 05 output-contains 'host-ui: cmd=record-start vm=1 state=performed recording=on'
 vgate_assert 05 output-contains 'host-ui: cmd=record-stop vm=1 state=performed recording=off frames='
-# The receipt's frames=/bytes= are the writer's actuals — a gate that
-# only read "performed" would pass on a zero-byte MP4.
 vgate_assert 05 python-archive tools/gate/spec-support/live-host-ui.pyar assert-05-python-01
-# The teardown's keep-file copy reads $RUN_DIR/<basename> — the CAPTURES
-# files are nested under capshare/, so lift them to the run dir root or
-# the evidence disappears with the temp dir (SPEC.md: a spec that reads
-# the share with python does its own copy).
 vgate_assert 05 python-archive tools/gate/spec-support/live-host-ui.pyar assert-05-python-02
 vgate_assert 05 snapshot-archive 'capshare/CAPTURES/rec-hostui-*' tools/gate/spec-support/live-host-ui.pyar assert-05-snapshot-01
 vgate_assert 05 snapshot-archive 'capshare/CAPTURES/capture-*.mp4' tools/gate/spec-support/live-host-ui.pyar assert-05-snapshot-02
 
-# Run 06 is M120c's (#2560) armed-posture leg: the .virelaivm the setup
-# minted, the share riding --virtio-fs (the save-capable transport).
-# `snapshot` performs FOR REAL — the same SnapshotCtl the ctl wire
-# serves freezes the VM and writes SNAPSHOTS/menu-<stamp>.vzsave — and
-# `reveal-share` performs (the armed share resolves from argv).
-# `apply-update`/`rollback-update` still receipt disabled: nothing is
-# staged, no .prev exists — enablement is live posture, not arm-time
-# truth. The 'virelai> ' marker fires the verbs on a seated guest, well
-# ahead of the script's 'host-ui-idle' echo.
 vgate_run 06 -- --profile '$RUN_DIR/m120c.virelaivm' \
     --overlay-base '$RUN_DIR/m120c-base.img' \
     --virtio-fs '$RUN_DIR/m120c.virelaivm/share' \
@@ -158,15 +116,8 @@ vgate_assert 06 output-contains 'host-ui: cmd=snapshot vm=1 state=performed'
 vgate_assert 06 output-contains 'host-ui: cmd=reveal-share vm=1 state=performed'
 vgate_assert 06 output-contains 'host-ui: cmd=apply-update vm=1 state=disabled'
 vgate_assert 06 output-contains 'host-ui: cmd=rollback-update vm=1 state=disabled'
-# The performed snapshot is a file, not a receipt word — a
-# menu-<stamp>.vzsave under the armed share's SNAPSHOTS/, non-empty.
 vgate_assert 06 python-archive tools/gate/spec-support/live-host-ui.pyar assert-06-python-01
 
-# Run 07 is the suspend leg: same posture, the `suspend` verb drives the
-# M115d SuspendCtl — pause, save into the profile's saved-state/, then
-# the suspended-teardown ends the run (the script-expect is the
-# deliberately-unreached marker; the receipt + the state file are the
-# evidence).
 vgate_run 07 -- --profile '$RUN_DIR/m120c.virelaivm' \
     --overlay-base '$RUN_DIR/m120c-base.img' \
     --virtio-fs '$RUN_DIR/m120c.virelaivm/share' \
@@ -178,21 +129,11 @@ vgate_assert 07 output-contains 'host-ui: cmd=suspend vm=1 state=performed'
 vgate_assert 07 output-contains 'VSOCK-CTL: suspend saved state.vzsave'
 vgate_assert 07 python-archive tools/gate/spec-support/live-host-ui.pyar assert-07-python-01
 
-# Run 09 is M139a's (#2779) multi-VM leg: one process, two profiles, two
-# windows. `virelai> ` on VM 1's serial dispatches `new-window@ws2` on
-# vm 1's bus; VM 2 boots in-session and its own prompt fires the
-# `vm2:`-bound suspend on ITS bus — the receipt's `vm=2` and the saved
-# state.vzsave prove the verb acted on the sibling, not the primary.
-# Recording starts on VM 1 only (vm=1 receipt; no vm=2 record line).
-# The duplicate `new-window@ws2` fires on the SAME first-prompt marker,
-# one trigger after the open: the minted session is registered before
-# the second dispatch runs, so the refusal is deterministic — a later
-# marker would race vm 2's own suspend (observed pre-fix: at cap-stop
-# the sibling had already stopped, the dedup missed, and a third
-# session tried to boot the still-held bundle → VZ start error AND a
-# truncated serial.log). VM 1 keeps printing until its own
-# script-expect ends the run — the process exit drains whatever is
-# left.
+# The duplicate `new-window@ws2` fires on the SAME first-prompt marker, one trigger after the
+# open: the minted session is registered before the second dispatch runs, so the refusal is
+# deterministic — a later marker would race vm 2's own suspend (observed pre-fix: at cap-stop
+# the sibling had already stopped, the dedup missed, and a third session tried to boot the
+# still-held bundle → VZ start error AND a truncated serial.log).
 vgate_file script9.txt <<'EOF'
 echo cap-start
 EOF
@@ -221,19 +162,11 @@ vgate_assert 09 output-contains 'host-ui: cmd=suspend vm=2 state=performed'
 vgate_assert 09 output-contains 'host-ui: cmd=new-window vm=1 state=disabled reason=profile_in_use'
 vgate_assert 09 output-contains 'host-ui: cmd=record-stop vm=1 state=performed recording=off'
 vgate_assert 09 output-contains 'vm=2: stopped'
-# Recording was VM 1's only — no take ever started on vm 2's bus.
 vgate_assert 09 python-archive tools/gate/spec-support/live-host-ui.pyar assert-09-python-01
 
-# Run 08 is M120e's (#2562) forced-failure leg: `shutdown` in the script
-# powers the VM off through EFI ResetSystem (live-reboot's mechanism) —
-# the early-stop path's noteStop opens the drawer model and emits the
-# `host-inspector: postmortem … open=1` receipt, and the armed
-# --virtio-fs share routes the screenshot verb's PNG into
-# <share>/CAPTURES/ (the verb creates the dir — setup only mints the
-# share root). The screenshot trigger anchors on the boot banner so the
-# capture provably lands BEFORE the shutdown lands; the expected marker
-# never arrives, so the run ends on the VM's own death (rc 1).
-# warm-cold: 08 (b) the leg exercises guest power-off semantics, not restore.
+# The screenshot trigger anchors on the boot banner so the capture provably lands BEFORE the
+# shutdown lands; the expected marker never arrives, so the run ends on the VM's own death (rc
+# 1). warm-cold: 08 (b) the leg exercises guest power-off semantics, not restore.
 
 vgate_file script-fail.txt <<'EOF'
 shutdown
@@ -251,26 +184,11 @@ vgate_assert 08 output-contains 'host-cap: saved '
 vgate_assert 08 output-contains 'host-inspector: postmortem ending=stopped'
 vgate_assert 08 output-contains 'open=1'
 vgate_assert 08 output-contains 'VM ended before the expected transcript'
-# The screenshot landed in CAPTURES and nowhere else — the routing, not
-# just the write.
 vgate_assert 08 snapshot-archive 'capshare8/CAPTURES/screen8-hostui-*' tools/gate/spec-support/live-host-ui.pyar assert-08-snapshot-01
 vgate_assert 08 python-archive tools/gate/spec-support/live-host-ui.pyar assert-08-python-01
 
-# Run 10 is M139e's (#2783) acceptance journey — the arc's two halves in
-# ONE process: vm 1's first prompt opens ws2 through the new-window verb
-# on vm 1's own bus (M139a), and on vm 1 the staged j1 share brings the
-# seat up on script so agentctl's `input` journey (M139b) drives an
-# AGENTD session over --net — ui.windows polls until script3's GOEDIT
-# registers, ui.input types 'hi' + a click into the focused Edit pane,
-# and the following ui.screenshot sees the repaint (pixels-changed is
-# the card's "shows the typed text"). Vm 2's own prompt suspends it on
-# ITS bus (vm=2 receipts; its saved-state/state.vzsave is the real
-# stop), its serial never shows an agent effect, and the session's end
-# marker stops vm 1 on ITS bus — the verdict's re-read path (#1024) sees
-# the transcript already landed, so the run greens rc 0 with both
-# machines' own stop receipts in the out file. A tail assert (#2865)
-# holds the share's WINDOWS.SAV record count non-increasing across the
-# K=3 — restored phantoms never re-persist.
+# Run 10 acceptance journey: vm-local bus ownership is load-bearing — ws2 opens, suspends, and
+# stops on its own bus; the vm1 session end stops vm1, with no cross-agent effect.
 vgate_file script10.txt <<'EOF'
 net ip 10.0.0.1
 net arp 10.0.0.2
@@ -318,30 +236,13 @@ vgate_assert 10 output-contains 'host-ui: cmd=suspend vm=2 state=performed'
 vgate_assert 10 output-contains 'host-ui: cmd=stop vm=1 state=performed'
 vgate_assert 10 output-contains 'vm-stop: state=0'
 vgate_assert 10 output-contains 'vm=2: stopped'
-# The agent session rode vm 1 only: vm 2's own serial log shows its own
-# boot and prompt, and not one agentd/ui.input/agent-input byte — the
-# "no effect" half of the card. Its suspend is real: state.vzsave is
-# non-empty, like run 09's check.
 vgate_assert 10 python-archive tools/gate/spec-support/live-host-ui.pyar assert-10-python-01
 
-# #2865: WINDOWS.SAV must not accumulate phantom records across the K=3
-# boots. j1's share rides --virtio-fs (runner-armed, not harness-armed —
-# the per-boot WINDOWS.SAV reset does not apply), which is exactly why
-# run 10 found the leak: restored phantoms were re-serialized, so the
-# file went 0 -> 4 -> 8 records and the third boot's opens hit ENOSPC.
-# Post-fix the file describes LIVE windows only — its record count is
-# bounded by the eight user slots, and the ENOSPC signature
-# (`win open failed`) never appears. The record ids+titles are dumped
-# into the check output and the file itself lifted as evidence.
+# WINDOWS.SAV records must describe live windows only and stay bounded by user slots; restored
+# phantoms must never re-persist into ENOSPC.
 vgate_assert 10 serial-absent 'win open failed'
 vgate_assert 10 python-archive tools/gate/spec-support/live-host-ui.pyar assert-10-python-02
 
-# Run 11 is M157a's (#2934): per-VM window identity + the close policy.
-# The primary's `window` line names the m120c profile; the sibling cv2
-# carries closeAction=suspend, so `close@vm=2` — fired on vm 2's OWN
-# prompt, dispatched on vm 2's OWN bus — runs the SuspendCtl save path:
-# a saved-state/state.vzsave lands and the sibling stops. The primary
-# keeps running to its own expect — runs 01-10 are unchanged.
 vgate_file script11.txt <<'INNER'
 echo cv2-boot
 INNER
@@ -362,20 +263,11 @@ vgate_run 11 -- --profile '$RUN_DIR/m120c.virelaivm' \
 vgate_assert 11 output-contains 'host-ui: cmd=new-window vm=1 state=performed opened=2'
 vgate_assert 11 output-contains 'host-ui: cmd=close vm=2 state=performed target=2 action=suspend'
 vgate_assert 11 output-contains 'vm=2: stopped'
-# Both window lines carry the right titles — the em dash is the titles'
-# own — and close vm=2 ends in a saved-state file OR the named Code=2
-# line (a custom-virtio set is not in this run, so saved is expected).
 vgate_assert 11 python-archive tools/gate/spec-support/live-host-ui.pyar assert-11-python-01
 
-# Run 13 is M183c's (#3173): the idle-pause policy. A gate cannot produce
-# a real NSWindow occlusion change (index thesis 1), so `idle-occlude`
-# and `idle-focus` are the scripted twins of the occlusion and focus
-# edges — the close@vm= precedent — driving the identical policy path the
-# window delegates ride. `idle-occlude@600` stages a stretch already past
-# the default 300 s interval, so the dispatch itself runs the real
-# vm.pause on the live VM; `idle-focus` on the same marker runs the real
-# vm.resume (a paused guest can print no marker — the focus trigger must
-# ride a pre-pause marker, in dispatch order after the occlude).
+# Real NSWindow occlusion cannot be produced in a gate; idle-occlude/idle-focus are scripted
+# policy-edge twins. Focus resume must be dispatched pre-pause because a paused guest prints no
+# marker.
 vgate_run 13 -- --script '$RUN_DIR/script.txt' \
     --host-cmd-after 'virelai> :idle-occlude@600' \
     --host-cmd-after 'virelai> :idle-focus' \
@@ -387,20 +279,9 @@ vgate_assert 13 output-contains 'host-machine: idle-pause paused occluded=600s'
 vgate_assert 13 output-contains 'host-ui: cmd=idle-focus vm=1 state=performed'
 vgate_assert 13 output-contains 'host-machine: idle-pause resumed'
 
-# Run 12 is M157e's (#2938): the whole M157 arc in one journey, under
-# the spec's inherited K=3. On vm 1's first prompt two triggers fire in
-# order — `new-window@tr2` boots the sibling, and `send-serial` writes
-# the armed `strace exec HELLO.ELF` into the console pipe (run 04's
+# On vm 1's first prompt two triggers fire in order — `new-window@tr2` boots the sibling, and
+# `send-serial` writes the armed `strace exec HELLO.ELF` into the console pipe (run 04's
 # injection seam; HELLO.ELF was staged on the primary's share in setup).
-# The guest's own strace arm produces the `[strace <pid>] sys_*` rows
-# the HostTracer ring parses off the same serial feed, so the
-# `inspector` verb — fired on the traced program's exit record, after
-# the rows provably landed — receipts `host-inspector: trace rows=<n>`
-# with n > 0. tr2's own prompt then fires `close@vm=2` on ITS bus:
-# closeAction=suspend runs the save path and the sibling stops while
-# the primary prints to its own expect. The run's K=3 semantics are run
-# 10's: each iteration re-mints nothing, but every leg re-runs and the
-# python asserts read their own run's out file via VG_TAG.
 vgate_file script12.txt <<'INNER'
 echo tr-boot
 INNER
@@ -427,17 +308,10 @@ vgate_assert 12 output-contains 'host-ui: cmd=inspector vm=1 state=performed ope
 vgate_assert 12 output-contains 'saw=1'
 vgate_assert 12 output-contains 'host-ui: cmd=close vm=2 state=performed target=2 action=suspend'
 vgate_assert 12 output-contains 'vm=2: stopped'
-# The injected line really ran: the shell echo wraps it, the arm
-# receipts, and the traced program's write + exit land on serial — the
-# same records the host-side ring parsed into rows.
 vgate_assert 12 serial-contains 'strace exec HELLO.ELF'
 vgate_assert 12 serial-contains 'strace: armed'
 vgate_assert 12 serial-contains '] sys_write('
 vgate_assert 12 serial-contains '] sys_exit('
 vgate_assert 12 serial-contains 'elf: hello from HELLO.ELF'
 vgate_assert 12 serial-contains 'tasks user-exec exited status=42'
-# Titles on both buses, a positive trace-rows receipt, and the close
-# verdict — the card's three legs in one check. `saw=1` already proved
-# the injection echoed; the rows bound is the M157b ring's count, not a
-# replayed serial grep.
 vgate_assert 12 python-archive tools/gate/spec-support/live-host-ui.pyar assert-12-python-01

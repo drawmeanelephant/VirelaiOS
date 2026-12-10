@@ -32,23 +32,13 @@ vgate_assert 01 serial-contains '  39 sys_clipboard_get calls='
 vgate_assert 01 serial-contains 'clip-live-ok'
 vgate_assert 01 serial-absent '[EXC] parking:'
 
-# --- M202d (#3443): the adopters' staging -----------------------------------
-# PIC.PNG is a pinned 2x2 truecolour PNG (90-ish bytes, far under the kernel
-# clipboard's 512): synthesized byte-exact here so the host compares can be
-# ==, not "looks like". CLIP/INBOX receives run 02's paste, CLIP/T.TXT is
-# the editor's seeded buffer, CLIP/SRC+DST are run 03's uri-list endpoints.
+# the adopters' staging
 vgate_setup_python_archive tools/gate/spec-support/live-clipboard.pyar setup-01
 
-# --- run 02: image/png adopt — GOVIEW's typed write -> GOFILES paste-as-file
-# `wnd start` is load-bearing (the live-image-viewer shape): graphics windows
-# need a compositing server — under the bare shim GOVIEW's open refuses
-# (`gview: failed to open window`, observed run 1). Anchor chain:
-# `wnd: registered` arms the GOVIEW exec, its loaded receipt arms the 'c'
-# keystroke (the M124c typed WRITE), `gview: copy mime=image/png` arms the
-# GOFILES exec, and the per-path nav-declare (post-paint: the window is
-# live AND focused — `list` precedes the window and `ready` repeats per
-# instance) arms `p`. The run ends on the pasted receipt; the host assert
-# compares bytes.
+# run 02: image/png adopt — GOVIEW's typed write -> GOFILES paste-as-file
+# `wnd start` is load-bearing (the live-image-viewer shape): graphics windows need a compositing
+# server — under the bare shim GOVIEW's open refuses (`gview: failed to open window`, observed
+# run 1).
 vgate_file clip2a.txt <<'EOF'
 wnd start
 EOF
@@ -79,16 +69,15 @@ vgate_assert 02 serial-contains 'gofiles: clip-sys adopt image/png'
 vgate_assert 02 serial-contains 'gofiles: pasted PASTE.PNG'
 vgate_assert 02 serial-absent '[EXC] parking:'
 
-# The landing is the payload: INBOX/PASTE.PNG must hold exactly the bytes
-# GOVIEW pushed — a paste that stored different bytes, or no file at all,
-# fails here.
+# The landing is the payload: INBOX/PASTE.PNG must hold exactly the bytes GOVIEW pushed — a
+# paste that stored different bytes, or no file at all, fails here.
 vgate_assert 02 python-archive tools/gate/spec-support/live-clipboard.pyar assert-02-python-01
 
-# --- run 03: the editor's named refusal + its text/plain round trip ---------
-# Same wnd+GOVIEW lead-in (the clipboard still holds image/png when GOEDIT
-# opens), then ctrl-v names the refusal and the copy/paste/save burst proves
-# the declared text/plain direction both ways; the saved file is the seed
-# doubled — a refusal that spliced anyway could never produce n=16.
+# run 03: the editor's named refusal + its text/plain round trip
+# Same wnd+GOVIEW lead-in (the clipboard still holds image/png when GOEDIT opens), then ctrl-v
+# names the refusal and the copy/paste/save burst proves the declared text/plain direction both
+# ways; the saved file is the seed doubled — a refusal that spliced anyway could never produce
+# n=16.
 vgate_file clip3a.txt <<'EOF'
 wnd start
 EOF
@@ -121,13 +110,7 @@ vgate_assert 03 serial-absent '[EXC] parking:'
 
 vgate_assert 03 python-archive tools/gate/spec-support/live-clipboard.pyar assert-03-python-01
 
-# --- run 04: uri-list adopt + the text/plain refusal (GOFILES only) ---------
-# The go-fileman shape verbatim: kernel desktop, no wnd (the file manager's
-# window is the tty grid, not a graphics surface), --input + --via-virtio.
-# `clip holdtext` seeds a text/plain body first so `p` names its refusal;
-# the in-app `c` then overwrites the buffer with the file:// URI it
-# publishes, and the SECOND GOFILES (empty in-app queue, different dir)
-# adopts it — the adopted set crosses between two live apps.
+# run 04: uri-list adopt + the text/plain refusal (GOFILES only)
 vgate_file clip4a.txt <<'EOF'
 clip holdtext
 exec -u0 GOFILES.ELF /host/CLIP/SRC

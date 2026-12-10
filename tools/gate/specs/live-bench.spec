@@ -16,15 +16,12 @@ vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_repeat 1 BOOTS
 
-# --- the bench legs -----------------------------------------------------------
-# boot-shell: `sysinfo` is the FIRST scripted command — the `uptime: ticks=`
-# it reports is the boot-to-prompt wall in 1 Hz scheduler ticks.
+# the bench legs
 vgate_file script-boot.txt <<'EOF'
 sysinfo
 echo bench-boot-done
 EOF
 
-# gosh-cmd: GOSH's own `time` builtin; `real N.NNs` is the program's line.
 vgate_file script-goshls.txt <<'EOF'
 exec GOSH.ELF -c "time ls"
 EOF
@@ -32,22 +29,14 @@ vgate_file script-goshecho.txt <<'EOF'
 exec GOSH.ELF -c "time echo bench-echo"
 EOF
 
-# hf-read: GOREAD.ELF drains the staged >8 MiB GOBIG.ELF at the kernel's
-# 2048-B read cap and reports `goread: rate us <u> kib_s <k> ns_call <n>`.
 vgate_file script-hfread.txt <<'EOF'
 exec GOREAD.ELF /host/GOBIG.ELF
 EOF
 
-# pcm-drain: the synchronous submit+drain of `beep 440 300` on a --sound
-# boot; the device-reported buffered bytes ride the `beep: tx` line.
 vgate_file script-pcm.txt <<'EOF'
 beep 440 300
 EOF
 
-# wm-present: the live-wm-pacing run 01 shape verbatim — that fleet run is
-# the baseline the budgets were pinned from, so the bench measures the
-# SAME shape: `wm` + `wnd start`, a kind-19 pointer burst over the cv-input
-# queue (8 steps, 2.5 s), then a second `wm` dump after the burst lands.
 vgate_file script-wm.txt <<'EOF'
 wm
 wnd start
@@ -57,17 +46,10 @@ wm
 echo pacing-done
 EOF
 
-# smp-scale: one exec per boot; the run ends on the program's own final
-# `goscale: ticks=` line (phase B's raw CNTPCT delta around 100k units).
 vgate_file script-smp.txt <<'EOF'
 exec GOSCALE.ELF
 EOF
 
-# protocol-matrix (#4002): one network boot carries the deterministic
-# protocol rows. The first script resolves the v4 relay peer; the second
-# waits for the bounded RS train, resolves the v6 echo peer, then runs
-# every measurement in one GONETRATE process. Each measurement prints its
-# own corpus line; the run ends only on the matrix-complete marker.
 vgate_file script-proto1.txt <<'EOF'
 net ip 10.0.0.1
 net arp 10.0.0.2
@@ -252,26 +234,15 @@ PY
 
 vgate_setup_python_archive tools/gate/spec-support/live-bench.pyar setup-01
 
-# The net legs' host side (M179a #3147): the runner's `--net-tcp-respond
-# :relay` endpoint proxies the guest's dial of 10.0.0.2:<port> to a real
-# TCP server on 127.0.0.1 — netrate.py is that server in both modes:
-# `serve` writes the deterministic 4 MiB pattern per connection (the rx
-# source), `sink` reads to EOF and logs `netsink: conn=N bytes=<n>
-# fnv=0x<hash>` per connection (the tx byte-count + checksum the card
-# assigns to the host). Leftover servers from a previous run are killed
-# by port, exactly like go-fetch-https; each server exits after CONNS
-# connections or its accept deadline, so nothing outlives the spec.
+# Leftover servers from a previous run are killed by port, exactly like go-fetch-https; each
+# server exits after CONNS connections or its accept deadline, so nothing outlives the spec.
 vgate_setup_python_archive tools/gate/spec-support/live-bench.pyar setup-02
 
-# The protocol-matrix host fixtures (#4002). protobench.py carries two
-# deterministic endpoints behind relay ports: a TLS 1.3 server using the
-# pinned in-tree chain (ALPN h2 answers the fixed h2 response; no-ALPN
-# connections are handshake-only) and a cleartext WebSocket echo server.
-# Both are host-side fixtures: the rows measure the guest protocol stack
-# plus the relay, never a mocked in-guest peer.
+# Both are host-side fixtures: the rows measure the guest protocol stack plus the relay, never a
+# mocked in-guest peer.
 vgate_setup_python_archive tools/gate/spec-support/live-bench.pyar setup-03
 
-# --- run 01: boot-shell -------------------------------------------------------
+# run 01: boot-shell
 vgate_run boot -- --script '$RUN_DIR/script-boot.txt' \
     --script-expect 'bench-boot-done' --timeout 60
 
@@ -280,7 +251,7 @@ vgate_assert boot serial-contains 'uptime:     ticks='
 vgate_assert boot serial-absent '[EXC]'
 vgate_assert boot python-archive tools/gate/spec-support/live-bench.pyar assert-boot-python-01
 
-# --- runs 02/03: gosh-cmd -----------------------------------------------------
+# runs 02/03: gosh-cmd
 vgate_run goshls -- --script '$RUN_DIR/script-goshls.txt' \
     --script-expect 'real ' --timeout 120
 
@@ -298,14 +269,7 @@ vgate_assert goshecho serial-absent '[EXC]'
 vgate_assert goshecho serial-absent 'bench-echo: not found'
 vgate_assert goshecho python-archive tools/gate/spec-support/live-bench.pyar assert-goshecho-python-01
 
-# --- runs 04a-c: hf-read (K=3 variance samples) -------------------------------
-# Observed intra-host spread on this channel is ~3x (#2485 recorded 8.4
-# MB/s vs ~30 MB/s cross-host; this card observed 4726 -> 2799 KiB/s on
-# two same-shape boots), so the leg samples K=3 and the verdict is the
-# direction-aware best (max — the bound is `>=`). NO starvation tolerance
-# here: unlike the smp fixture there is no documented no-completion
-# mechanism for a read — an attempt that produces no `goread: rate`
-# inside its timeout is a hang and stays a hard FAIL (rc 1 not allowed).
+# runs 04a-c: hf-read (K=3 variance samples)
 vgate_run hfreada -- --script '$RUN_DIR/script-hfread.txt' \
     --script-expect 'goread: GOREAD OK' --timeout 300
 vgate_run hfreadb -- --script '$RUN_DIR/script-hfread.txt' \
@@ -332,7 +296,7 @@ vgate_assert hfreadc serial-absent '[EXC]'
 vgate_assert hfreadc python-archive tools/gate/spec-support/live-bench.pyar assert-hfreada-python-01
 vgate_assert hfreadc python-archive tools/gate/spec-support/live-bench.pyar assert-hfreadc-python-02
 
-# --- run 05: pcm-drain --------------------------------------------------------
+# run 05: pcm-drain
 vgate_run pcm -- --sound --script '$RUN_DIR/script-pcm.txt' \
     --script-expect 'beep: ok' --timeout 150
 
@@ -342,7 +306,7 @@ vgate_assert pcm serial-contains 'beep: tx submitted='
 vgate_assert pcm serial-absent '[EXC]'
 vgate_assert pcm python-archive tools/gate/spec-support/live-bench.pyar assert-pcm-python-01
 
-# --- run 06: wm-present (cadence + latency rows off one boot) -----------------
+# run 06: wm-present (cadence + latency rows off one boot)
 vgate_run wm -- --screen '$RUN_DIR/screen' --via-virtio --cvc-snap \
     --script '$RUN_DIR/script-wm.txt' \
     --pointer-virtio '180,180;340,180;500,180;660,180;820,180;180,360;340,360;500,360' \
@@ -359,10 +323,10 @@ vgate_assert wm serial-absent '[EXC]'
 vgate_assert wm serial-absent 'm91: trace ERROR'
 vgate_assert wm python-archive tools/gate/spec-support/live-bench.pyar assert-wm-python-01
 
-# --- smp-scale legs -----------------------------------------------------------
-# c1: K=3 variance samples, no starvation tolerance — the no-completion
-# mechanism (the fixture's racy cross-core placement) needs >1 online
-# core, so a no-metric c1 attempt is a hang and stays a hard FAIL.
+# smp-scale legs
+# c1: K=3 variance samples, no starvation tolerance — the no-completion mechanism (the fixture's
+# racy cross-core placement) needs >1 online core, so a no-metric c1 attempt is a hang and stays
+# a hard FAIL.
 vgate_run smp1a -- --cpus 1 --script '$RUN_DIR/script-smp.txt' \
     --script-expect 'goscale: ticks=' --timeout 240
 vgate_run smp1b -- --cpus 1 --script '$RUN_DIR/script-smp.txt' \
@@ -386,12 +350,8 @@ vgate_assert smp1c serial-absent '[EXC]'
 vgate_assert smp1c python-archive tools/gate/spec-support/live-bench.pyar assert-smp1a-python-01
 vgate_assert smp1c python-archive tools/gate/spec-support/live-bench.pyar assert-smp1c-python-02
 
-# c2/c4: K=3 starvation attempts each (see the RETRY / SAMPLE POLICY in
-# the header). A measured attempt records a `sample` receipt (not a
-# verdict — samples are never individually budget-checked); a no-metric
-# attempt is tolerated ONLY on the documented starvation signature. The
-# leg's verdict is the budget check over the direction-aware BEST of its
-# samples, run on the c-attempt's cross-scan of every attempt's serial.
+# A measured attempt records a `sample` receipt (not a verdict — samples are never individually
+# budget-checked); a no-metric attempt is tolerated ONLY on the documented starvation signature.
 vgate_run smp2a -- --cpus 2 --script '$RUN_DIR/script-smp.txt' \
     --script-expect 'goscale: ticks=' --timeout 240
 vgate_allow_rc smp2a 0 1
@@ -412,9 +372,8 @@ vgate_run smp4c -- --cpus 4 --script '$RUN_DIR/script-smp.txt' \
     --script-expect 'goscale: ticks=' --timeout 240
 vgate_allow_rc smp4c 0 1
 
-# Per-attempt asserts. `exec: loaded` stays required on every attempt — a
-# starved attempt still proves the boot+exec landed before it is allowed
-# to count as the documented flake (a program that never LOADED is a
+# `exec: loaded` stays required on every attempt — a starved attempt still proves the boot+exec
+# landed before it is allowed to count as the documented flake (a program that never LOADED is a
 # different failure and stays red).
 vgate_assert smp2a serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert smp2a serial-contains 'exec: loaded GOSCALE.ELF'
@@ -430,8 +389,7 @@ vgate_assert smp2c serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert smp2c serial-contains 'exec: loaded GOSCALE.ELF'
 vgate_assert smp2c serial-absent '[EXC]'
 vgate_assert smp2c python-archive tools/gate/spec-support/live-bench.pyar assert-smp2a-python-01
-# Leg verdict on the c-attempt: min over every attempt's serial samples;
-# all-starved fails. Samples are recorded, never individually checked.
+# Samples are recorded, never individually checked.
 vgate_assert smp2c python-archive tools/gate/spec-support/live-bench.pyar assert-smp2c-python-02
 
 vgate_assert smp4a serial-contains 'VirelaiOS kernel has seized control.'
@@ -450,18 +408,8 @@ vgate_assert smp4c serial-absent '[EXC]'
 vgate_assert smp4c python-archive tools/gate/spec-support/live-bench.pyar assert-smp4a-python-01
 vgate_assert smp4c python-archive tools/gate/spec-support/live-bench.pyar assert-smp4c-python-02
 
-# --- run 07: seat-mbox (M119c #2487) ------------------------------------------
-# The M99 wav-toast starvation was the seat's 8-deep IPC mailbox refusing
-# client posts with ENOSPC while the seat was stalled draining an input
-# burst under sustained PCM — a post that never lands can never service
-# (the notify toast died here; pending high-water measured 7/8 on a
-# healthy run, one slot from the loss). This leg reproduces the pressure
-# deterministically: the seat streams PCM while GOMBURST posts 40
-# WM-RPC-shaped frames back-to-back, and a concurrently-draining seat
-# clears at most one serviceRPC pass during the burst. `accepted` lands
-# on the ring bound: <= 8+8 on the pre-fix kernel, >= 32 on the fix —
-# the budget separates them by construction, so the leg is red before
-# the raise and green after it. No retry: a measurement is never one.
+# run 07: seat-mbox
+# No retry: a measurement is never one.
 vgate_file script-mburst-seat.txt <<'EOF'
 vf rm GOTABWM.DEMO
 vf rm SESSION.TABS
@@ -478,15 +426,7 @@ set GOMAXPROCS=1
 exec GOMBURST.ELF
 EOF
 
-# --- run 08: app-launch (card #3042: app-launch-cold + go-rss) ---------------
-# One windowed boot carries both new rows. `sysinfo` runs immediately before
-# `exec GOCALC.ELF` (uptime T0); a second `sysinfo` rides script2, forwarded
-# the moment the app's own first window marker `gocalc: open id=` lands in
-# the serial log (uptime T1). T1-T0 in 1 Hz ticks is the launch measure,
-# honestly carrying the runner's ~0.5 s marker poll + forward settle — a
-# floor-resolution bound like boot-shell's, not a stopwatch. ~4 s after
-# `gocalc: present` script3 execs GOTOP.ELF; its startup listing prints the
-# sys_procs v2 snapshot row for the idled app (`top: row ... mem=<bytes>`).
+# run 08: app-launch
 vgate_file script-launch.txt <<'EOF'
 sysinfo
 exec GOCALC.ELF
@@ -535,13 +475,9 @@ vgate_assert mburst serial-absent 'mburst: FAIL'
 vgate_assert mburst serial-absent '[EXC]'
 vgate_assert mburst python-archive tools/gate/spec-support/live-bench.pyar assert-mburst-python-01
 
-# --- run 09: timer-jitter (M170f #3040) -------------------------------------
-# TIMER.BIN's jitter argv mode (card #3036): 20 sequential 10 ms arms on
-# the deadline overlay (slot 95, ADR 0060 D2's 1 ms quantum), each blocked
-# on its TIMER event; the summary's `max_late_us` is the worst IRQ-side
-# lateness — the overlay's own number, not the heartbeat's. Single attempt
-# like every leg without an observed instability: a missing summary line
-# means the exec never ran, not a flake to retry.
+# run 09: timer-jitter
+# Single attempt like every leg without an observed instability: a missing summary line means
+# the exec never ran, not a flake to retry.
 vgate_file script-jitter.txt <<'EOF'
 exec TIMER.BIN jitter 20
 EOF
@@ -554,18 +490,9 @@ vgate_assert jitter serial-contains 'timertest: jitter n=20'
 vgate_assert jitter serial-absent '[EXC]'
 vgate_assert jitter python-archive tools/gate/spec-support/live-bench.pyar assert-jitter-python-01
 
-
-# --- runs 09a-c: audit self-cost (M217d #4034, K=3 samples) ------------------
-# ADR 0062 D7's synthetic measurement is deliberately kernel-side: the
-# monitor command runs the production writer core against a separate
-# in-memory fixture, so the live evidence planes are never overwritten or
-# coalesced by the benchmark. Each boot reports write mean/p95, the
-# uncovered-event guard delta, fixed-work overhead paced near 1000
-# writes/second, and a full 192-record plane drain. K=3 because these are
-# timing measurements on a virtualized reference host; the leg verdict is
-# the direction-aware best sample exactly like the other unstable timing
-# legs. A missing metric is a failure, never starvation: the command is
-# synchronous and either reports or the boot is broken.
+# runs 09a-c: audit self-cost
+# A missing metric is a failure, never starvation: the command is synchronous and either reports
+# or the boot is broken.
 vgate_file script-auditbench.txt <<'EOF'
 auditbench
 echo auditbench-done
@@ -590,27 +517,9 @@ done
 
 vgate_assert auditc python-archive tools/gate/spec-support/live-bench.pyar assert-auditc-python-01
 
-# --- runs 10a-c: seat-key (M170f #3040, K=3 samples) -------------------------
-# GOTABWM + GOCALC + GOSOUND = three Go runtimes — the seat envelope's
-# proven ceiling (docs/testing.md's three-runtime bound). The runner types
-# `1,+,2,=` over the cv-input queue after `gocalc: present` (0.25 s/stroke,
-# the transport's fixed pace): each key-down is a fanned input sample
-# (wm_server.fan_key -> note_input) and the seat's REQUEST_PRESENT closes
-# it, so the `wm` row's lat_max_us is the worst keystroke-to-present of
-# the burst — card #3034's damage tick is the thing this number proves.
-# The `wm` dump rides script3 anchored on `gocalc: result 1+2=3` — a
-# marker that only exists after the burst landed — plus a settle delay so
-# the result's own repaint has presented and closed its sample. K=3
-# samples per the card's best-of-K instruction (same verdict shape as
-# hf-read: best-of-K min for a `<=` bound, no starvation tolerance — a
-# boot whose keys never land is a failure, not a flake).
-# Script layout: GOSOUND execs in script1 (its tab opens while the seat
-# comes up — or windowless if its declare lands before registration, the
-# PCM pump does not care); GOCALC execs in script2 ONLY after
-# 'gosound: streaming gen=' — so Calc is always the LAST tab to bind and
-# deterministically holds focus when the chords type. Exec'ing both in
-# one burst lost the race on-card (Sound Player bound last 1-in-3 and ate
-# the burst; 'gocalc: result' never landed).
+# runs 10a-c: seat-key
+# Exec'ing both in one burst lost the race on-card (Sound Player bound last 1-in-3 and ate the
+# burst; 'gocalc: result' never landed).
 vgate_file script-key-seat.txt <<'EOF'
 vf rm GOTABWM.DEMO
 vf rm SESSION.TABS
@@ -688,22 +597,9 @@ vgate_assert keyc serial-contains 'gocalc: result 1+2=3'
 vgate_assert keyc serial-contains 'keylat-done'
 vgate_assert keyc serial-absent '[EXC]'
 vgate_assert keyc python-archive tools/gate/spec-support/live-bench.pyar assert-keyb-python-01
-# Leg verdict on the c-attempt: direction-aware best (min — the bound is
-# `<=`) over every attempt's lat_max_us sample, then the budget check.
 vgate_assert keyc python-archive tools/gate/spec-support/live-bench.pyar assert-keyc-python-02
 
-# --- runs 11a-c/12a-c: net-rx + net-tx (M179a #3147, K=3 samples) ----------
-# The first network bench rows: guest stack PLUS the host relay, not the
-# NAT path. GONETRATE.ELF dials the runner's `--net-tcp-respond :relay`
-# endpoint (10.0.0.2:24660 rx / :24661 tx), which forwards the byte stream
-# to a real host-side netrate.py source/sink the setup block started on
-# 127.0.0.1. Both directions move a FIXED 4 MiB deterministic stream:
-# rx hashes AND pattern-checks every received byte guest-side (the card's
-# checksum check), tx streams the same pattern for the host sink's
-# byte-count + FNV receipt. K=3 variance samples per direction like
-# hf-read, verdict on the direction-aware best; NO starvation tolerance —
-# a dial or stream that lands no `gonetrate: rate` in 300 s is a hang,
-# not a flake.
+# runs 11a-c/12a-c: net-rx + net-tx
 vgate_file netrate.py <<'PY'
 #!/usr/bin/env python3
 """netrate.py -- the live-bench net-rx/net-tx host source+sink (M179a #3147).
@@ -923,11 +819,7 @@ vgate_assert nettxc serial-absent 'gonetrate: FAIL'
 vgate_assert nettxc serial-absent '[EXC]'
 vgate_assert nettxc python-archive tools/gate/spec-support/live-bench.pyar assert-nettxb-python-01
 vgate_assert nettxc python-archive tools/gate/spec-support/live-bench.pyar assert-nettxc-python-02
-# --- runs 13a: net-tx-bulk (M213b #3877, K=3 samples) --------------------
-# The windowed upload row: GONETRATE.ELF txb streams the same pinned 4 MiB
-# to a second sink (127.0.0.1:24662) with NO pacing sleep — the send
-# window's burst shape, where net-tx's 1 ms cadence stays a one-segment
-# rhythm. The verdict is the direction-aware best of three samples.
+# runs 13a: net-tx-bulk
 vgate_run nettxbulka -- --net '$RUN_DIR/nettxbulka.bin' --net-arp-respond 10.0.0.2 \
     --net-tcp-respond 10.0.0.2:24662:relay --net-tcp-respond-relay 127.0.0.1:24662 \
     --script '$RUN_DIR/script-nettxb.txt' \
@@ -938,11 +830,7 @@ vgate_assert nettxbulka serial-contains 'exec: loaded GONETRATE.ELF'
 vgate_assert nettxbulka serial-absent 'gonetrate: FAIL'
 vgate_assert nettxbulka serial-absent '[EXC]'
 vgate_assert nettxbulka python-archive tools/gate/spec-support/live-bench.pyar assert-nettxbulka-python-01
-# --- runs 13b: net-tx-bulk (M213b #3877, K=3 samples) --------------------
-# The windowed upload row: GONETRATE.ELF txb streams the same pinned 4 MiB
-# to a second sink (127.0.0.1:24662) with NO pacing sleep — the send
-# window's burst shape, where net-tx's 1 ms cadence stays a one-segment
-# rhythm. The verdict is the direction-aware best of three samples.
+# runs 13b: net-tx-bulk
 vgate_run nettxbulkb -- --net '$RUN_DIR/nettxbulkb.bin' --net-arp-respond 10.0.0.2 \
     --net-tcp-respond 10.0.0.2:24662:relay --net-tcp-respond-relay 127.0.0.1:24662 \
     --script '$RUN_DIR/script-nettxb.txt' \
@@ -953,11 +841,7 @@ vgate_assert nettxbulkb serial-contains 'exec: loaded GONETRATE.ELF'
 vgate_assert nettxbulkb serial-absent 'gonetrate: FAIL'
 vgate_assert nettxbulkb serial-absent '[EXC]'
 vgate_assert nettxbulkb python-archive tools/gate/spec-support/live-bench.pyar assert-nettxbulka-python-01
-# --- runs 13c: net-tx-bulk (M213b #3877, K=3 samples) --------------------
-# The windowed upload row: GONETRATE.ELF txb streams the same pinned 4 MiB
-# to a second sink (127.0.0.1:24662) with NO pacing sleep — the send
-# window's burst shape, where net-tx's 1 ms cadence stays a one-segment
-# rhythm. The verdict is the direction-aware best of three samples.
+# runs 13c: net-tx-bulk
 vgate_run nettxbulkc -- --net '$RUN_DIR/nettxbulkc.bin' --net-arp-respond 10.0.0.2 \
     --net-tcp-respond 10.0.0.2:24662:relay --net-tcp-respond-relay 127.0.0.1:24662 \
     --script '$RUN_DIR/script-nettxb.txt' \
@@ -970,22 +854,7 @@ vgate_assert nettxbulkc serial-absent '[EXC]'
 vgate_assert nettxbulkc python-archive tools/gate/spec-support/live-bench.pyar assert-nettxbulka-python-01
 vgate_assert nettxbulkc python-archive tools/gate/spec-support/live-bench.pyar assert-nettxbulkc-python-02
 
-# --- run 14: protocol matrix (#4002) -----------------------------------------
-# One deterministic network boot measures the shipped protocol matrix
-# beyond IPv4 TCP bulk throughput:
-#   net-tcp6       eight complete bounded-client connect handshakes
-#                  against the runner's TCPv6 responder (mean connect
-#                  cost, us; NDP resolution and close excluded);
-#   net-udp4       64 synchronous 512-B datagram echoes through the owned
-#                  UDP seam (mean round-trip cost, us);
-#   h2-stream      16 sequential GETs on ONE negotiated-h2 TLS connection
-#                  (mean stream-reuse cost, us; connection setup excluded);
-#   tls-handshake  eight complete pinned-chain TLS 1.3 handshakes on fresh
-#                  TCP connections (mean cost, us; TCP connect excluded);
-#   ws-echo        64 synchronous small WebSocket echoes (mean cost, us);
-#   ws-bulk        64 x 4 KiB binary frames through the echo fixture
-#                  with a four-frame sliding window (payload throughput,
-#                  KiB/s).
+# run 14: protocol matrix
 vgate_file protobench.py <<'PY'
 #!/usr/bin/env python3
 """protobench.py — deterministic host endpoints for live-bench #4002.
@@ -1208,8 +1077,6 @@ vgate_assert proto serial-absent 'gonetrate: FAIL'
 vgate_assert proto serial-absent '[EXC]'
 vgate_assert proto python-archive tools/gate/spec-support/live-bench.pyar assert-proto-python-01
 
-# --- trend table (#2936) -----------------------------------------------------
-# The last assert on the last leg: every measurement of the run is in
-# artifacts/bench/history.tsv by now, so print the regression table over
-# it. Informational — flags warn; they never fail the run.
+# trend table
+# Informational — flags warn; they never fail the run.
 vgate_assert proto python-archive tools/gate/spec-support/live-bench.pyar assert-proto-python-02

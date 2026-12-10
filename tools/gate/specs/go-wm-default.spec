@@ -11,26 +11,13 @@ vgate_runner_flags -Xswiftc -DSPIKE
 
 vgate_setup_python_archive tools/gate/spec-support/go-wm-default.pyar setup-01
 
-# Boot 01, stage 1: forwarded once the seat holds its window and is WAITING for
-# the blur, so `dui focus 0` (the fixed terminal window) hands focus away and
-# the kernel routes WIN_BLUR to the seat. No `wm` key anywhere: the autostart
-# is what put this seat on the scanout.
+# No `wm` key anywhere: the autostart is what put this seat on the scanout.
 vgate_file script.txt <<'EOF'
 dui focus 0
 EOF
 
-# Boot 01, stage 2: after the first-boot GOSH prompt has had six seconds to
-# reach scanout, capture it and launch the settings panel. GOSH and GOSET share
-# the seat's proven two-client envelope; the seat closes both before stage 3.
-# The capture window is two-sided and the host-side dispatch JITTER spans it
-# both ways. `gosh: prompt` serial-prints BEFORE the first paint, and the
-# runner's screenshot path (SCShareableContent failure -> cacheDisplay
-# fallback) has been observed at ~0.5 s AND ~4 s from marker to frame read —
-# at 0.5 s the prompt has not painted (0 green pixels); at 4 s anchored on a
-# late marker it lands past GOSET's tab-open `host focus` swap (0 pixels).
-# --screenshot-after-delay 4 pins the read to prompt+4.5..8 s — the prompt is
-# long painted, and the swap is held at prompt+~12 s by script2-delay 6 +
-# `sleep 5` before the exec.
+# Boot 01, stage 2: after the first-boot GOSH prompt has had six seconds to reach scanout,
+# capture it and launch the settings panel.
 vgate_file script2.txt <<'EOF'
 sleep 5
 set GOMAXPROCS=1
@@ -38,45 +25,20 @@ wm
 exec GOSET.ELF
 EOF
 
-# Boot 01, stage 3: the two-tab choreography has started closing — GOCALC.ELF
-# is exec'd as the M59 hosted-client proof, and the chain's remaining closes
-# sweep it like any hosted tab. The anchor is the first `host close id=`,
-# ~hidChordHold+teardown ticks before exit: lastActivity re-arms only on
-# events, so anchors that print after the last close (`tabs empty`, the old
-# `goset: close`) sit ~2s from `host done` — less than the exec's dispatch
-# latency (observed 2026-10-26: the exec reached a dead seat both ways,
-# `declare refused`). The save under test already happened in stage 2 and
-# was the PANEL's, never the monitor's `settings set`. The trailing `wm`
-# dumps the kernel's M53 rate row AFTER both typed legs landed (card #3034:
-# the typed-key latency evidence).
 vgate_file script3.txt <<'EOF'
 exec GOCALC.ELF
 wm
 EOF
 
-# M79a (#1704): the seat's bounded demo choreography (auto-close, the
-# two-tab close chain, the run budget) is DEMO mode, opted in by the PRESENCE
-# of /host/GOTABWM.DEMO. Boot 01/04 autostart the seat (no monitor exec to
-# seed anything at), and boot 01's stage chain is written against the
-# choreography's closes -- so the trigger is seeded here like any other share
-# fixture. "Untouched" stays true of the SETTINGS/SESSION state, which is
-# what this spec's boots actually pin. A daily session never stages this file
-# and gets the live seat (go-wm-seat run 05 proves that path end to end).
 vgate_setup_python_archive tools/gate/spec-support/go-wm-default.pyar setup-02
 
 vgate_setup_python_archive tools/gate/spec-support/go-wm-default.pyar setup-03
 
-# M81g (#1767): the documents selection the snapshot carries, seeded here on
-# the HOST share. The seat's capture lists /host/DOCS and takes the first
-# maxDocs regular files in NAME order, so these two are what `docs=2` on the
-# snapshot marker counts. They are staged from the host rather than through
-# the monitor's `vf` verbs because the seat only READS this directory here —
-# the restore writes through the EL0 file ABI, and vf's own trust gate is not
-# part of what this card is testing.
+# They are staged from the host rather than through the monitor's `vf` verbs because the seat
+# only READS this directory here — the restore writes through the EL0 file ABI, and vf's own
+# trust gate is not part of what this card is testing.
 vgate_setup_python_archive tools/gate/spec-support/go-wm-default.pyar setup-04
 
-# The kernel's compiled table with `wm=tabwm` (boot 04's corrupt-file heal).
-# The accepted-but-unseeded idle_minutes row is absent by design.
 vgate_file settings-healed.expected <<'EOF'
 #v2
 hostname=virelai
@@ -91,34 +53,8 @@ init=on
 keyboard_layout=de
 EOF
 
-# Boot 01's panel publishes the same rows plus its visible idle_minutes,
-# notify_dnd and timezone rows (all accepted-but-unseeded, shown with their
-# defaults, in Display() order). Generate from the kernel fixture to keep its
-# trailing prompt space exact.
 vgate_setup_python_archive tools/gate/spec-support/go-wm-default.pyar setup-05
 
-# M81g (#1767): the settings table the SNAPSHOT carries, and the one the
-# restore must put back byte-exact. It differs from settings-healed.expected in
-# exactly two rows — `theme=light` and `wm=gotabwm` — which is what makes the
-# restore observable rather than circular: the live file is set to theme=dark
-# after the snapshot is taken, so boot 07 reporting `theme=light` AND
-# byte-equalling THIS fixture can only have got those bytes from the bundle.
-# `wm=gotabwm` is also what seats the Go desktop that performs the restore, so
-# it has to be in the table.
-#
-# `theme` has to be a value the theme module HONORS: user/go/theme's Set
-# accepts only dark and light, so `theme=amber` — a legal settings vocab value —
-# leaves the seat painting dark and the token probe would report `theme=dark`
-# whatever the file said (observed on the first M81g run). light is real, so
-# the probe is a true witness of the decoded row.
-#
-# `prompt` carries NO trailing space here, unlike settings-healed.expected.
-# That is not a typo: boot 04 heals a CORRUPT file, so the kernel serializes
-# its compiled default table with `prompt=virelai> ` intact, whereas boot 05's
-# `settings set` re-serializes a PARSED table — and the schema-v2 parse
-# trims each value (virelai/settings Parse). So after any parse+set cycle the
-# space is gone, and a fixture carrying it can never match (observed on the
-# first M81g run, boot 05).
 vgate_file settings-snapshot.expected <<'EOF'
 #v2
 hostname=virelai
@@ -133,13 +69,6 @@ init=on
 keyboard_layout=de
 EOF
 
-# M71f (#1565): the run gains HID. Once the panel says it is ready, the
-# idle and seat rows save on Enter through the same safe path. The layout
-# row follows by the gate's existing chord path, with leading spaces
-# trimmed by GOSET so lost HID startup strokes cannot eat the key name. The
-# keys ride the custom-virtio INPUT queue (headless HID reports, no view), the
-# same channel go-wm-hid's type-in boot uses, and they land in the FOCUSED
-# window -- which is GOSET, because its declare takes focus over the starter.
 vgate_run 01 -- \
     --screen '$RUN_DIR/screen' \
     --screenshot-after 'gosh: prompt' --screenshot-after-delay 4 \
@@ -156,38 +85,34 @@ vgate_run 01 -- \
     --script3-after 'gotabwm: host close id=' \
     --script-expect 'gotabwm: tabs empty' --script-expect-tail 60 --timeout 300
 
-# --- the flip: an untouched boot lands in the Go desktop ------------------
+# --- the flip: an untouched boot lands in the Go desktop ---
 vgate_assert 01 serial-contains 'VirelaiOS kernel has seized control.'
-# The shell idle seated the Go desktop because nothing else was configured.
+
 vgate_assert 01 serial-contains 'wm: autostart gotabwm (settings wm=gotabwm)'
-# The seat's own marker chain (each printed after its syscall succeeded).
+
 vgate_assert 01 serial-contains 'gotabwm: registered'
 vgate_assert 01 serial-contains 'gotabwm: seat-taken'
 vgate_assert 01 serial-contains 'gotabwm: scanout'
 vgate_assert 01 serial-contains 'gotabwm: draw'
 vgate_assert 01 serial-contains 'gotabwm: holding seat'
-# #3348 (#1254): the seat-side boot plate — the staged raster presented
-# over the blocking startup between the blank-desktop frame and the
-# first composite.
+
 vgate_assert 01 serial-contains 'gotabwm: boot plate qoi 800x450'
 vgate_assert 01 serial-contains 'gotabwm: tick'
 vgate_assert 01 serial-contains 'gotabwm: present'
-# M76b: the empty SESSION.TABS branch launches one GOSH tab on the default
-# seat. The marker is the seat's successful sys_exec; these app/seat markers
-# prove that GOSH declared and the seat accepted it.
+
 vgate_assert 01 serial-contains 'gotabwm: first-boot workspace'
-# M122b (#2571): the welcome tour is LIVE-mode only — this demo boot's
-# choreography owns the strip and must never see it.
+# the welcome tour is LIVE-mode only — this demo boot's choreography owns the strip and must
+# never see it.
 vgate_assert 01 serial-absent 'gotabwm: welcome tour'
 vgate_assert 01 serial-absent 'gowelcome: open id='
 vgate_assert 01 serial-contains 'gosh: declare accepted'
 vgate_assert 01 serial-contains 'gotabwm: tab open id='
 vgate_assert 01 serial-contains 'gosh: prompt'
-# The kernel's own report of the live seat, queried while it is up.
+
 vgate_assert 01 serial-contains 'wm: registered pid='
 vgate_assert 01 serial-contains 'wm: present_seq='
-# The seat's own window lifecycle, with the kernel-clamped rect (4000,3000
-# clamped to the 1280x720 scanout: x=1024, y=528).
+# The seat's own window lifecycle, with the kernel-clamped rect (4000,3000 clamped to the
+# 1280x720 scanout: x=1024, y=528).
 vgate_assert 01 serial-contains 'gotabwm: win open id='
 vgate_assert 01 serial-contains 'gotabwm: win rect x=1024 y=528 w=256 h=192'
 vgate_assert 01 serial-contains 'gotabwm: win focus'
@@ -195,10 +120,7 @@ vgate_assert 01 serial-contains 'gotabwm: win blur'
 vgate_assert 01 serial-contains 'gotabwm: win close'
 vgate_assert 01 serial-contains 'gotabwm: win gone'
 
-# --- M71f (#1565): the DEFAULT seat's Go panel writes the setting ----------
-# The panel is focused after its declare on the live default seat. It decodes
-# the ABSENT settings file as compiled defaults (so `wm` is a row it can set),
-# takes the typed command line, and publishes.
+# --- the DEFAULT seat's Go panel writes the setting ---
 vgate_assert 01 serial-contains 'exec: loaded GOSET.ELF'
 vgate_assert 01 serial-contains 'goset: open id='
 vgate_assert 01 serial-contains 'goset: ready keys=13 wm=gotabwm theme=dark mode=rw'
@@ -206,14 +128,12 @@ vgate_assert 01 serial-contains 'goset: set keyboard_layout=de'
 vgate_assert 01 serial-contains 'goset: set wm=tabwm'
 vgate_assert 01 serial-contains 'goset: saved keys=13 wm=tabwm theme=dark'
 vgate_assert 01 serial-contains 'goset OK'
-# The panel's publish is a real file on the share, including idle_minutes and
-# the M82d2 do-not-disturb default.
+
 vgate_assert 01 share-equals SETTINGS.TXT settings-panel.expected
-# The panel's window closed before the second client was exec'd: the strip
-# really emptied, so GOCALC never shared the strip with it.
+
 vgate_assert 01 serial-contains 'gotabwm: tabs empty'
 
-# --- and still hosts GOCALC.ELF (M59) ---------------------------------------
+# --- and still hosts GOCALC.ELF ---
 vgate_assert 01 serial-contains 'exec: loaded GOCALC.ELF'
 vgate_assert 01 serial-contains 'gotabwm: rpc declare id='
 vgate_assert 01 serial-contains 'gocalc: declare accepted'
@@ -230,34 +150,14 @@ vgate_assert 01 serial-contains 'wm: unregistered, shim resumed'
 vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 serial-absent 'exited status=139'
 
-# --- M82a (#1768): the manifest on the share is the versioned schema -------
-# This spec never summons the launcher, so the decode receipt go-dogfood
-# asserts is not observable here. What IS observable is the file the seat
-# read: the staged share's APPS.TXT, decoded on the host with the same rules
-# the Go parser uses. What this proves is deliberately narrow — the manifest
-# the seat boots on is the v2 file, its positional fields are intact, and the
-# dock set is the 10 rows the sexiburger manifest pin claims. The v2 tail's
-# SEMANTICS (argv/caps/opens) are host-tested in user/go/gotabwm/apps_test.go
-# and read live by go-dogfood; this is the share-side half.
+# --- the manifest on the share is the versioned schema ---
 vgate_assert 01 python-archive tools/gate/spec-support/go-wm-default.pyar assert-01-python-01
 
-# card #3034 (ADR 0007 X4): the two typed GOSET legs are the keystroke-to-
-# glyph path — every key the kernel fans to the seat (kind 21) opens the M53
-# latency sample, and the damage-driven tick's present is what answers it.
-# The LAST `wm` row is script3's dump, taken after both legs landed; its
-# lat_max_us is the worst keystroke wait of the whole boot. 250000 us is the
-# proposed bound — the heartbeat path alone would show ~1 s.
 vgate_assert 01 python-archive tools/gate/spec-support/go-wm-default.pyar assert-01-python-02
 
-# The prompt capture happens before the first-boot GOSH tab's bounded single-
-# tab close. Count the green prompt glyphs to prove it reached scanout.
 vgate_assert 01 snapshot-archive 'screen-after' tools/gate/spec-support/go-wm-default.pyar assert-01-snapshot-01
 
 # --- boot 02: the PANEL's `wm=tabwm` from boot 01 -> the Zig fallback seat ---
-# The vf rm is load-bearing: boot 01's scripted GOCALC lands mid-choreography
-# now, so its row (or the survivor's) is the last session write before the
-# empty-strip refusal — boot 03+'s gotabwm would otherwise restore a stale
-# tab it never staged.
 vgate_file script-02.txt <<'EOF'
 vf rm SESSION.TABS
 settings get keyboard_layout
@@ -272,10 +172,6 @@ vgate_run 02 -- \
     --script-after 'tabwm: registered' \
     --script-expect 'rx-m59-fallback-ok' --timeout 300
 
-# The persisted setting, not a hardcode: the same share that booted the Go
-# seat in run 01 boots the Zig seat here. This is ALSO M71f's D2 -- the value
-# the GO PANEL wrote is what makes the named Zig fallback (ADR 0034) reachable
-# from the default seat. Panel-driven save, and the panel-driven fallback.
 vgate_assert 02 serial-contains 'wm: autostart tabwm (settings wm=tabwm)'
 vgate_assert 02 serial-contains 'settings: keyboard_layout=de'
 vgate_assert 02 serial-contains 'settings: idle_minutes=5'
@@ -286,12 +182,7 @@ vgate_assert 02 serial-contains 'rx-m59-fallback-ok'
 vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 serial-absent 'exited status=139'
 
-# --- M66b (#1444): corrupt settings fail closed, then heal ------------------
-# Boot 03 stages the corruption the M66b design exists for: the monitor's
-# `vf` verbs overwrite SETTINGS.TXT with 64 probe-pattern bytes -- the exact
-# shape a partial in-place write used to leave (binary garbage, no valid
-# `#v` header). Handle 0 is the first host write handle of a fresh boot.
-# The boot itself seated the Zig tabwm (run 01's persisted `wm=tabwm`).
+# --- corrupt settings fail closed, then heal ---
 vgate_file script-03.txt <<'EOF'
 vf open SETTINGS.TXT
 vf truncate 0 0
@@ -314,13 +205,9 @@ vgate_assert 03 serial-contains 'rx-m66b-corrupt-staged'
 vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 serial-absent 'exited status=139'
 
-# Boot 04 boots ON the corrupt file. The kernel refuses it whole (no valid
-# schema header -> one honest line, compiled defaults), so the compiled
-# default seats the GO desktop again, and the seat's own decode reports the
-# corruption and runs on defaults -- corrupt-fails-closed, never a boot
-# failure. The closing `settings set` then heals the file through the
-# crash-safe save (temp + fsync + delete/rename, never an in-place
-# truncate), and the share assert below byte-compares the healed bytes.
+# The closing `settings set` then heals the file through the crash-safe save (temp + fsync +
+# delete/rename, never an in-place truncate), and the share assert below byte-compares the
+# healed bytes.
 vgate_file script-04.txt <<'EOF'
 settings set wm tabwm
 settings set keyboard_layout de
@@ -343,45 +230,12 @@ vgate_assert 04 serial-contains 'rx-m66b-corrupt-ok'
 vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 serial-absent 'exited status=139'
 
-# The healed file, byte-exact: the same settings-healed.expected boot 01's Go
-# panel published (declared above). `share-equals` lifts the compared file
-# into evidence automatically.
 vgate_assert 04 share-equals SETTINGS.TXT settings-healed.expected
-# The publish consumed its temp: a crash-safe save leaves no SETTINGS.TXT~
-# on the share (the rename is the publish).
+
 vgate_assert 04 python-archive tools/gate/spec-support/go-wm-default.pyar assert-04-python-01
 
-# ---------------------------------------------------------------------------
-# M81g (#1767): the snapshot bundle, and the restore DRILL
-# ---------------------------------------------------------------------------
-# The card's deliverable is the drill, not the archive step, so the runs below
-# are staged by the seat and the monitor together and every step is checked
-# against the share from the host:
-#
-#   05  prep        the settings table the snapshot will carry (wm=gotabwm so
-#                   the Go desktop is seated, theme=light as the marker value)
-#   06  take        the SEAT presses Ctrl+Shift+S; the follow-up script runs
-#                   only after the `snapshot saved` marker, so the capture is
-#                   provably taken BEFORE the settings are changed underneath
-#                   it. That script then sets theme=dark (so a later restore is
-#                   observable) and stages the one-shot SNAPSHOT.RESTORE.
-#   07  restore     the seat rehydrates the share from the bundle: the token
-#                   probe reports theme=light again and SETTINGS.TXT
-#                   byte-equals settings-snapshot.expected.
-#   08  corrupt     invalid bytes are staged over the bundle and the
-#                   request re-armed. The seat refuses the bundle WHOLE:
-#                   one `snapshot bad` line, SETTINGS.TXT untouched, the
-#                   request consumed, the boot otherwise normal.
-#   09  absent      the bundle is removed and the request re-armed. A missing
-#                   bundle is a different diagnosis from a corrupt one and is
-#                   named as such; nothing is written either way.
-#
-# The two refusal runs are the M66b corrupt-settings shape reused verbatim:
-# refuse whole, one honest line, compiled defaults, never a boot failure.
+# --- the snapshot bundle, and the restore DRILL ---
 
-# Boot 05: the table the snapshot will carry. `wm=gotabwm` cannot be assumed —
-# boot 04 healed the file to wm=tabwm — so the Go seat that performs the
-# capture has to be asked for first, and the seat is chosen at boot.
 vgate_file script-05.txt <<'EOF'
 settings set wm gotabwm
 settings set theme light
@@ -397,22 +251,10 @@ vgate_assert 05 serial-contains 'settings: wm=gotabwm (persisted)'
 vgate_assert 05 serial-contains 'settings: theme=light (persisted)'
 vgate_assert 05 serial-absent '[EXC] parking:'
 
-# The table boot 06 snapshots, and boot 07 must bring back.
 vgate_assert 05 share-equals SETTINGS.TXT settings-snapshot.expected
 
-# Boot 06: the seat takes the snapshot. Two orderings have to be right and both
-# are marker-caused, never slept on:
-#
-#   - `dui focus 0` (script 1) hands focus away from the seat's window, which is
-#     what the seat's bounded choreography waits for. Without it the seat sits
-#     in `win blur timeout` and never reaches the loop that handles keys — the
-#     first M81g run stalled there for the full 300 s and no chord was ever
-#     read. This is boot 01's own focus step, and the seat needs it here for the
-#     same reason.
-#   - the chord is anchored AFTER `gotabwm: win gone`, so it is delivered once
-#     the seat is actually polling events, and --script2-after keys the
-#     follow-up off the seat's OWN `snapshot saved` marker — establishing
-#     "capture, then change the settings under it" without a sleep.
+# Without it the seat sits in `win blur timeout` and never reaches the loop that handles keys —
+# the first run stalled there for the full 300 s and no chord was ever read.
 vgate_file script-06-focus.txt <<'EOF'
 dui focus 0
 EOF
@@ -434,37 +276,21 @@ vgate_run 06 -- \
     --script2-after 'gotabwm: snapshot saved' \
     --script-expect 'rx-m81g-snapshot-staged' --timeout 300
 
-# The seat is the Go desktop (boot 05 asked for it) and the chord armed.
 vgate_assert 06 serial-contains 'wm: autostart gotabwm (settings wm=gotabwm)'
 vgate_assert 06 serial-contains 'gotabwm: registered'
 # The capture marker, printed only after the crash-safe publish returned.
 vgate_assert 06 serial-contains 'gotabwm: snapshot saved bytes='
-# The follow-up then moved the live settings AWAY from what was captured, and
-# armed the one-shot restore request.
+
 vgate_assert 06 serial-contains 'settings: theme=dark (persisted)'
 vgate_assert 06 share-equals SNAPSHOT.RESTORE '1'
 vgate_assert 06 serial-contains 'rx-m81g-snapshot-staged'
 vgate_assert 06 serial-absent '[EXC] parking:'
 vgate_assert 06 serial-absent 'exited status=139'
-# The publish consumed its temp, like every other safe publish in this spec.
+
 vgate_assert 06 python-archive tools/gate/spec-support/go-wm-default.pyar assert-06-python-01
-# The bundle's shape, read on the HOST: the header carries the entry count, and
-# the selection is settings + the session strip + both documents. The byte
-# count is checked against the file's real size, so the marker's `bytes=` is
-# held to what actually landed rather than trusted.
+
 vgate_assert 06 python-archive tools/gate/spec-support/go-wm-default.pyar assert-06-python-02
 
-# Boot 07: the drill's positive half. The seat finds the one-shot request,
-# rehydrates the share, and the boot then reads the restored files through its
-# ORDINARY paths — which is why no boot-07 assert is about a new code path.
-#
-# The script is anchored on `gotabwm: tokens theme=`, NOT left to run at
-# monitor-ready: the seat's restore happens EARLY in its own life, and a script
-# with no --script-after runs as soon as the console is up, which the first
-# M81g run showed is BEFORE the seat gets there — the corruption landed at
-# serial line 93 and the seat then refused its own snapshot at line 126. The
-# token probe is printed unconditionally right after the settings decode, so it
-# is both always-present and always after the restore.
 vgate_file script-07.txt <<'EOF'
 write SNAPSHOT.BUNDLE corrupted
 write SNAPSHOT.RESTORE 1
@@ -477,30 +303,21 @@ vgate_run 07 -- \
     --script-after 'gotabwm: tokens theme=' \
     --script-expect 'rx-m81g-corrupt-staged' --timeout 300
 
-# The restore marker, printed only after the last publish returned.
 vgate_assert 07 serial-contains 'gotabwm: snapshot restore bytes='
-# The restored settings are what the seat HONORS: the theme probe reports the
-# value the bundle carried, not the theme=dark the live file was left on.
+
 vgate_assert 07 serial-contains 'gotabwm: tokens theme=light'
 vgate_assert 07 serial-contains 'gotabwm: settings wm=gotabwm'
-# Byte-exact: the whole file, not "a settings table that decodes the same".
+
 vgate_assert 07 share-equals SETTINGS.TXT settings-snapshot.expected
-# The seat's restore ran BEFORE this boot's script re-armed the request for
-# boot 08 — which is the ordering that makes the one-shot property checkable
-# at all. Boats 07 and 08 deliberately re-stage the request, so the FILE is
-# legitimately present at their end; what has to hold is that the seat had
-# already consumed it. Boot 09 is where the file's ABSENCE is the evidence.
+
 vgate_assert 07 python-archive tools/gate/spec-support/go-wm-default.pyar assert-07-python-01
 vgate_assert 07 serial-absent '[EXC] parking:'
 vgate_assert 07 serial-absent 'exited status=139'
-# 07's script then staged the corruption and re-armed the request for boot 08.
+
 vgate_assert 07 share-equals SNAPSHOT.BUNDLE 'corrupted'
 vgate_assert 07 share-equals SNAPSHOT.RESTORE '1'
 vgate_assert 07 serial-contains 'rx-m81g-corrupt-staged'
 
-# Boot 08: the refusal half, the M66b shape. A corrupt bundle is refused
-# WHOLE — one line naming the reason, nothing written, and the boot continues
-# on the live settings it already had.
 vgate_file script-08.txt <<'EOF'
 vf rm SNAPSHOT.BUNDLE
 write SNAPSHOT.RESTORE 1
@@ -514,15 +331,13 @@ vgate_run 08 -- \
     --script-expect 'rx-m81g-absent-staged' --timeout 300
 
 vgate_assert 08 serial-contains 'gotabwm: snapshot bad header'
-# A refusal is not a boot failure: the seat ran, and it ran on the settings
-# that were already there.
+
 vgate_assert 08 serial-contains 'wm: autostart gotabwm (settings wm=gotabwm)'
 vgate_assert 08 serial-contains 'gotabwm: registered'
 vgate_assert 08 serial-contains 'gotabwm: tokens theme=light'
-# Refused WHOLE: the live settings are exactly what boot 07 left there.
+
 vgate_assert 08 share-equals SETTINGS.TXT settings-snapshot.expected
-# Same ordering evidence as boot 07: the refusal is the seat's, and it happened
-# before this boot's script re-armed the request for boot 09.
+
 vgate_assert 08 python-archive tools/gate/spec-support/go-wm-default.pyar assert-08-python-01
 vgate_assert 08 serial-absent 'gotabwm: snapshot restore'
 vgate_assert 08 serial-absent '[EXC] parking:'
@@ -530,8 +345,6 @@ vgate_assert 08 serial-absent 'exited status=139'
 vgate_assert 08 share-equals SNAPSHOT.RESTORE '1'
 vgate_assert 08 serial-contains 'rx-m81g-absent-staged'
 
-# Boot 09: the absent half. Different diagnosis, same outcome — nothing is
-# written and the boot is normal.
 vgate_file script-09.txt <<'EOF'
 echo rx-m81g-absent-ok
 EOF
@@ -551,30 +364,15 @@ vgate_assert 09 share-equals SETTINGS.TXT settings-snapshot.expected
 vgate_assert 09 serial-contains 'rx-m81g-absent-ok'
 vgate_assert 09 serial-absent '[EXC] parking:'
 vgate_assert 09 serial-absent 'exited status=139'
-# The one-shot property, where the file's ABSENCE is the evidence: boot 08's
-# script armed this request, boot 09's seat consumed it while refusing the
-# absent bundle, and boot 09's own script arms nothing — so a request left on
-# the share would mean the seat does not consume it, and a bad bundle could
-# refuse on every later boot.
+
 vgate_assert 09 python-archive tools/gate/spec-support/go-wm-default.pyar assert-09-python-01
 
-# Between-run pin for boot 10 (M120b #2559): the session file a boot
-# restores is LIVE now — every backed row re-execs — so the file is staged
-# deterministically here rather than inherited from whichever write the
-# earlier boots happened to leave. One Calc row, the same `.tabs` v2
-# encoding live-vz-restore's fixture writes: the boot's `session load`
-# marker still fires, the starter stays suppressed, and the re-exec itself
-# provides the subscribed calculator the proof needs — a scripted second
-# exec would double it (gocalc: open id= is asserted exactly once).
 vgate_assert 09 python-archive tools/gate/spec-support/go-wm-default.pyar assert-09-python-02
 
-# --- M82b (#1769): settings broadcast reaches a live second app -------------
-# A persisted session means the rebooted default seat does not auto-open the
-# first-boot GOSH workspace — and under M120b the restore's own re-exec is
-# what puts GOCALC on the strip, subscribed to theme. GOSET is the second
-# app, scripted as before: it writes theme=light while GOCALC remains live.
-# SETTINGS.TXT is still the persistent source of truth; the WM_RPC notice
-# only names the changed key.
+# --- settings broadcast reaches a live second app ---
+# A persisted session means the rebooted default seat does not auto-open the first-boot GOSH
+# workspace — and under the restore's own re-exec is what puts GOCALC on the strip, subscribed
+# to theme.
 vgate_file script-10.txt <<'EOF'
 settings set wm gotabwm
 settings set keyboard_layout us
@@ -607,13 +405,10 @@ vgate_assert 10 serial-contains 'wm: autostart gotabwm (settings wm=gotabwm)'
 vgate_assert 10 serial-contains 'gotabwm: settings wm=gotabwm'
 vgate_assert 10 serial-contains 'gotabwm: session load n='
 vgate_assert 10 serial-absent 'gotabwm: first-boot workspace'
-# M122b (#2571): a restored strip replays what it recorded — the tour is
-# first-boot-only, never re-added on a restored boot.
+
 vgate_assert 10 serial-absent 'gotabwm: welcome tour'
 vgate_assert 10 serial-absent 'gowelcome: open id='
-# The restore's re-exec, not a monitor exec, is what loads GOCALC now
-# (M120b): the kernel's `exec: loaded` marker belongs to scripted execs,
-# while the seat names every bin it fans back out.
+
 vgate_assert 10 serial-contains 'gotabwm: session exec GOCALC.ELF'
 vgate_assert 10 serial-contains 'gocalc: settings subscribed key=theme'
 vgate_assert 10 serial-contains 'exec: loaded GOSET.ELF'
@@ -628,19 +423,9 @@ vgate_assert 10 serial-absent '[EXC] parking:'
 vgate_assert 10 serial-absent 'exited status=139'
 vgate_assert 10 python-archive tools/gate/spec-support/go-wm-default.pyar assert-10-python-01
 
-# Between-run pin for boot 11 (#3972): the typed GOSET leg must meet a
-# session WITHOUT a Settings row — a session-restored GOSET prints its own
-# `goset: ready` during the restore fan-out, re-arms the typist early, and
-# the scripted exec's later focus steal drops leading strokes (observed:
-# `goset: discard dle_minutes=7`). One Calc row — boot 10's pin bytes —
-# makes the restore deterministic AND guarantees `session live` fires for
-# script2's re-anchored gate.
 vgate_assert 10 python-archive tools/gate/spec-support/go-wm-default.pyar assert-10-python-02
 
-# M83f (#1779): one typed GOSET edit, one safe publish, then a fresh boot
-# reads the value. Boot 01 keeps its proven wm/layout choreography; running a
-# second HID line there loses the first stroke on this input transport. This
-# separate boot avoids confusing a transport race with settings persistence.
+# This separate boot avoids confusing a transport race with settings persistence.
 vgate_file script-11-focus.txt <<'EOF'
 dui focus 0
 EOF
@@ -650,11 +435,9 @@ set GOMAXPROCS=1
 exec GOSET.ELF
 EOF
 
-# The panel exec waits on `session live`, not `win gone`: the restore
-# fan-out runs BETWEEN those markers, so an exec gated on win gone lands
-# mid-restore — ahead of the settle's focus raise, beside any restored
-# row (#3972). `session live` is the post-settle marker: the scripted
-# GOSET declares after it as the strip's last, focused declare.
+# The panel exec waits on `session live`, not `win gone`: the restore fan-out runs BETWEEN those
+# markers, so an exec gated on win gone lands mid-restore — ahead of the settle's focus raise,
+# beside any restored row.
 vgate_run 11 -- \
     --screen '$RUN_DIR/screen-11' \
     --via-virtio \
@@ -691,37 +474,14 @@ vgate_assert 12 serial-contains 'rx-m83f-persisted'
 vgate_assert 12 serial-absent '[EXC] parking:'
 vgate_assert 12 serial-absent 'exited status=139'
 
-# Between-run pin for boot 13 (#3972): same contract as boot 11 — the
-# typed GOSET leg needs a session with no Settings row (a restored GOSET
-# would re-arm the typist mid-fan-out) and a deterministic `session
-# live` for the panel exec's gate.
 vgate_assert 12 python-archive tools/gate/spec-support/go-wm-default.pyar assert-12-python-01
 
-# --- M82d2 (#1785): notifications policy, the persisted halves --------------
+# --- notifications policy, the persisted halves ---
 # Boots 13-16 prove what a restart must not lose or resurrect wrongly.
-#
-#   13  one typed GOSET edit, `notify_dnd=on`: a safe publish, and the LIVE
-#       seat applies it without a restart (`via=settings`).
-#   14  a fresh boot reads the persisted key (`via=boot`, printed only when it
-#       is ON, so a default boot's log is unchanged) before the loop. The
-#       script then stages a corrupt NOTIFY.HIST with the monitor's vf verbs,
-#       the M66b boot-03 shape: 64 probe-pattern bytes, no valid header.
-#   15  boots on the corrupt history. The seat refuses it WHOLE (`history
-#       bad`, nothing restored) and heals it at once with a valid empty one
-#       (`history healed`) -- BEFORE the first composite paint, so there is no
-#       frame that ever showed a half-trusted history. The healed bytes are
-#       byte-compared on the host.
-#   16  the boot after the heal restores the empty history cleanly and says
-#       nothing is wrong: a bad file costs the user their history once, and is
-#       never re-reported.
-#
-# The seat's history file is /host/NOTIFY.HIST, written through the same
-# crash-safe publish as SETTINGS.TXT (temp + fsync + delete/rename); a stale
-# NOTIFY.HIST~ on the share after a publish would mean the rename never ran.
+# The seat's history file is /host/NOTIFY.HIST, written through the same crash-safe publish as
+# SETTINGS.TXT (temp + fsync + delete/rename); a stale NOTIFY.HIST~ on the share after a publish
+# would mean the rename never ran.
 
-# The empty history the heal publishes, computed on the host from the codec's
-# documented layout: magic "VNH" + version 1, a zero count, then the FNV-1a 32
-# of those five bytes, little-endian (user/go/gotabwm/notify_policy.go).
 vgate_setup_python_archive tools/gate/spec-support/go-wm-default.pyar setup-06
 
 vgate_file script-13-focus.txt <<'EOF'
@@ -750,12 +510,10 @@ vgate_assert 13 serial-contains 'goset: ready keys=13 wm=gotabwm theme=light mod
 vgate_assert 13 serial-contains 'goset: set notify_dnd=on'
 vgate_assert 13 serial-contains 'goset: saved keys=13 wm=gotabwm theme=light'
 vgate_assert 13 share-contains SETTINGS.TXT 'notify_dnd=on'
-# The seat applied the published value live, and told any subscriber.
+
 vgate_assert 13 serial-contains 'gotabwm: notify dnd=on via=settings'
 vgate_assert 13 serial-contains 'gotabwm: settings broadcast key=notify_dnd listeners=0'
-# The control: the boot itself read no DND (the key was default-off), and a
-# boot that received no notice has no history to report -- a default boot's
-# log is unchanged by the policy.
+
 vgate_assert 13 serial-absent 'gotabwm: notify dnd=on via=boot'
 vgate_assert 13 serial-absent 'gotabwm: notify history'
 vgate_assert 13 serial-absent '[EXC] parking:'
@@ -770,10 +528,6 @@ vf close 0
 echo rx-m82d2-history-staged
 EOF
 
-# Anchored on the mode marker, which the seat prints AFTER its DND read and its
-# history load: the corruption below can only land on a seat that has already
-# looked, so this boot reports a MISSING history (silent) and boot 15 is the
-# one that meets the bad bytes.
 vgate_run 14 -- \
     --screen '$RUN_DIR/screen-14' \
     --script '$RUN_DIR/script-14.txt' \
@@ -786,17 +540,16 @@ vgate_assert 14 serial-contains 'vf: open NOTIFY.HIST h=0'
 vgate_assert 14 serial-contains 'vf: write 0 n=64 wrote=64 chunks=1'
 vgate_assert 14 serial-contains 'vf: close 0 ok'
 vgate_assert 14 serial-contains 'rx-m82d2-history-staged'
-# No history existed, so the seat said nothing about one and wrote nothing.
+
 vgate_assert 14 serial-absent 'gotabwm: notify history'
 vgate_assert 14 serial-absent '[EXC] parking:'
 vgate_assert 14 serial-absent 'exited status=139'
 vgate_assert 14 python-archive tools/gate/spec-support/go-wm-default.pyar assert-14-python-01
 
-# The run must reach the seat's first PRESENT before it ends, or the "healed
-# before the first paint" order below has nothing to compare: the run ends on
-# its own marker, and a seat still holding its startup probe never ticks (boot
-# 01's `dui focus 0`, phase one, is what lets the composite loop start). So
-# phase one hands focus away, phase two waits for the first present.
+# The run must reach the seat's first PRESENT before it ends, or the "healed before the first
+# paint" order below has nothing to compare: the run ends on its own marker, and a seat still
+# holding its startup probe never ticks (boot 01's `dui focus 0`, phase one, is what lets the
+# composite loop start).
 vgate_file script-15-focus.txt <<'EOF'
 dui focus 0
 EOF
@@ -813,20 +566,18 @@ vgate_run 15 -- \
     --script2-after 'gotabwm: present' \
     --script-expect 'rx-m82d2-heal-ok' --timeout 300
 
-# Refused WHOLE, then healed: one honest line each, nothing restored.
 vgate_assert 15 serial-contains 'gotabwm: notify history bad'
 vgate_assert 15 serial-contains 'gotabwm: notify history healed'
 vgate_assert 15 serial-contains 'gotabwm: notify history write n=0'
 vgate_assert 15 serial-absent 'gotabwm: notify history restore'
 vgate_assert 15 serial-absent 'gotabwm: notify history write fail'
-# A bad history is not a boot failure: the seat ran, on the DND the settings
-# file carries.
+
 vgate_assert 15 serial-contains 'wm: autostart gotabwm (settings wm=gotabwm)'
 vgate_assert 15 serial-contains 'gotabwm: notify dnd=on via=boot'
 vgate_assert 15 serial-contains 'rx-m82d2-heal-ok'
 vgate_assert 15 serial-absent '[EXC] parking:'
 vgate_assert 15 serial-absent 'exited status=139'
-# The healed file, byte-exact: a valid EMPTY history, never a partial one.
+
 vgate_assert 15 share-equals NOTIFY.HIST notify-empty.expected
 vgate_assert 15 python-archive tools/gate/spec-support/go-wm-default.pyar assert-15-python-01
 
@@ -840,8 +591,6 @@ vgate_run 16 -- \
     --script-after 'gotabwm: mode ' \
     --script-expect 'rx-m82d2-healed-ok' --timeout 300
 
-# The healed file is a valid history like any other: restored, silent about
-# trouble, and left untouched.
 vgate_assert 16 serial-contains 'gotabwm: notify history restore n=0'
 vgate_assert 16 serial-absent 'gotabwm: notify history bad'
 vgate_assert 16 serial-absent 'gotabwm: notify history healed'
@@ -852,19 +601,9 @@ vgate_assert 16 serial-absent '[EXC] parking:'
 vgate_assert 16 serial-absent 'exited status=139'
 vgate_assert 16 share-equals NOTIFY.HIST notify-empty.expected
 
-# Between-run pin for boot 17 (#3972): same contract as boots 11/13 —
-# the typed GOSET leg needs a session with no Settings row (a restored
-# GOSET would re-arm the typist mid-fan-out) and a deterministic
-# `session live` for the panel exec's gate.
 vgate_assert 16 python-archive tools/gate/spec-support/go-wm-default.pyar assert-16-python-01
 
-# --- M83c (#1776): the timezone row persists -------------------------------
-# Boots 17/18 are the idle_minutes pair's shape: one typed GOSET edit, one
-# safe publish, then a fresh boot reads the row back through the kernel's
-# `settings get`. The value is a fixed offset with the canonical label
-# clockfmt parses; a mistyped one is refused by the panel before it can
-# reach the file (host-tested in user/go/goset), so nothing here stages a
-# bad value.
+# --- the timezone row persists ---
 vgate_file script-17-focus.txt <<'EOF'
 dui focus 0
 EOF
@@ -910,12 +649,8 @@ vgate_assert 18 serial-contains 'rx-m83c-tz-persisted'
 vgate_assert 18 serial-absent '[EXC] parking:'
 vgate_assert 18 serial-absent 'exited status=139'
 
-# M91: a fresh desktop-first workspace on the compiled default seat.
-# No script drives startup focus, no explicit seat exec, and no wm key.
 vgate_assert 18 python-archive tools/gate/spec-support/go-wm-default.pyar assert-18-python-01
 
-# VMRunner enables its injected-input watchers in script mode. This
-# observation-only echo starts AFTER the first workspace, never unblocks it.
 vgate_file script-m91-observe.txt <<'EOF'
 echo m91-fixture-ready
 EOF
@@ -934,9 +669,7 @@ vgate_run 19 -- \
 vgate_assert 19 serial-contains 'wm: autostart gotabwm (settings wm=gotabwm)'
 vgate_assert 19 serial-contains 'gotabwm: mode live'
 vgate_assert 19 serial-contains 'gotabwm: first-boot workspace'
-# M122b (#2571): the live first-boot workspace opens the welcome tour
-# beside GOSH — the seat's exec marker plus the app's own open/declare/
-# present markers prove the surface painted.
+
 vgate_assert 19 serial-contains 'gotabwm: welcome tour'
 vgate_assert 19 serial-contains 'gowelcome: open id='
 vgate_assert 19 serial-contains 'gowelcome: declare accepted'
@@ -956,28 +689,6 @@ vgate_assert 19 serial-absent 'exited status=139'
 vgate_assert 19 python-archive tools/gate/spec-support/go-wm-default.pyar assert-19-python-01
 vgate_assert 19 snapshot-archive 'menu-19-*.raw' tools/gate/spec-support/go-wm-default.pyar assert-19-snapshot-01
 
-# Relaunch on the SAME share, without touching the receipt or changing wm.
-# Restored tabs re-exec their recorded bins now (M120b #2559): boot 19's
-# [Sh, Term] file re-execs BOTH rows — the tour row is excluded from the
-# session entirely now (M122b's first-boot-only contract), so the strip is
-# [Sh, Term, Edit] and the focus-back chord is ctrl-2 (1-indexed rail
-# cells; ctrl-1 hits Sh, observed r20 `alt-tab id=3`), not the old
-# placeholder-strip ctrl-3. It rides chords2 anchored on `goedit: saved` —
-# in one batch the chord lands before the editor's async write flushes and
-# the saved-before-focus pin fails (observed 2026-10-27).
-# A scripted second term also costs a task-pool
-# slot the boot cannot spare: observed r20 — seat + restored Term +
-# scripted Term left GOEDIT's runtime unable to make an M
-# (`newosproc: sys_thread create failed`, no `goedit: present`).
-# The editor is opened by CLICKING its launcher row, not by filtering:
-# script2 feeds the kernel monitor (observed r20: `unknown command
-# 'goedit'` — filter text is HID input, and every HID channel this boot
-# already owns is spoken for), and the stray 800,400 release was harmless
-# only while dead placeholder rows sat under it — on a live strip it is a
-# real press that rips keyboard focus off the launcher sink. GOEDIT sits
-# at catalog row 2 of this fixture's 18-row APPS.TXT (0=GOCALC, 1=NOTE):
-# the 264px panel paints rows at x=8..253, y=140+i*24 — a down at
-# (120,199) lands inside row 2's rect (y=188..209).
 vgate_file script-m91-relaunch.txt <<'EOF'
 set GOMAXPROCS=1
 EOF
@@ -1007,17 +718,6 @@ vgate_assert 20 serial-absent '[EXC] parking:'
 vgate_assert 20 serial-absent 'exited status=139'
 vgate_assert 20 python-archive tools/gate/spec-support/go-wm-default.pyar assert-20-python-01
 
-# --- M132b (#2753) run 21: a reserved manifest row refuses its launch by name
-#
-# APPS.TXT now carries the nine M140-M148 reservation rows; their binaries
-# ship with the app cards, and M201d (#3455) shipped GOPAINT's row. The
-# launcher decodes all 32 rows (the decode
-# receipt and the open count name it), and a click on a row whose binary
-# the share lacks is a NAMED refusal, not a silent death — the same shape
-# go-wm-seat run 17 pins for a deleted binary. GOCLOCK.ELF is staged
-# between boots so the availability probe admits the row at open, then
-# `vf rm` removes it behind the 'launcher open' marker — the click execs
-# into ENOENT and prints the seat's missing-binary marker.
 vgate_assert 20 python-archive tools/gate/spec-support/go-wm-default.pyar assert-20-python-02
 
 vgate_file script-21.txt <<'EOF'
@@ -1040,18 +740,12 @@ vgate_run 21 -- \
 
 vgate_assert 21 serial-contains 'wm: autostart gotabwm (settings wm=gotabwm)'
 vgate_assert 21 serial-contains 'gotabwm: mode live'
-# The live decode: all 32 manifest rows — shipped and reserved — are in
-# the seat's catalog, schema v2, 10 docked (the host-side APPS.TXT check
-# on boot 01 pins the file half).
+
 vgate_assert 21 serial-contains 'gotabwm: apps decode n=32 v=2 schema=2'
 vgate_assert 21 serial-contains 'gotabwm: launcher open n=32'
-# M191b: `goclock` ranks the manifest row plus the "Search files"
-# hand-off — the staged-then-removed GOCLOCK.ELF is gone before the
-# query completes, so the filename walk contributes nothing.
+
 vgate_assert 21 serial-contains 'gotabwm: launcher filter q=goclock n=2'
-# The named refusal: the reserved row's exec was attempted and refused by
-# name — the launcher's existing missing-binary marker plus the refusal
-# toast's errno line.
+
 vgate_assert 21 serial-contains 'gotabwm: launcher missing GOCLOCK.ELF'
 vgate_assert 21 serial-contains 'gotabwm: refusal ENOENT exec GOCLOCK.ELF act=retry'
 vgate_assert 21 serial-absent 'exec: loaded GOCLOCK.ELF'
@@ -1059,19 +753,13 @@ vgate_assert 21 serial-absent 'gotabwm: launcher exec GOCLOCK.ELF'
 vgate_assert 21 serial-absent '[EXC] parking:'
 vgate_assert 21 serial-absent 'exited status=139'
 
-# --- M194f (#3286) run 22: GOWELCOME's thin owning leg -----------------------
-#
-# Boot 19 already proves the seat's first-boot exec reaches the tour's face;
-# this is the app's OWN leg — the registry row's pin. The face chain
-# (open/declare/present/ready) replays under a monitor exec, then two tour
-# buttons answer through digit keys — the tour's documented keyboard
-# spelling of the launcher row (tour.go digitLaunch rides the same
-# a.launch path a click takes, so no canvas-geometry click is needed).
-# `2` names the honest refusal — GOFILES.ELF is deliberately never staged
-# in this spec — and `4` execs the staged GOTERM.ELF for real. The leg
-# ends on the launch receipt: the successful exec moves focus to the new
-# Terminal tab, so a following `q` would land there, not on the tour —
-# GOWELCOME's Esc/q quit chord is unpinned by design in this spec.
+# --- run 22: GOWELCOME's thin owning leg ---
+# The face chain (open/declare/present/ready) replays under a monitor exec, then two tour
+# buttons answer through digit keys — the tour's documented keyboard spelling of the launcher
+# row (tour.go digitLaunch rides the same a.launch path a click takes, so no canvas-geometry
+# click is needed).
+# Boot 19 already proves the seat's first-boot exec reaches the tour's face; this is the app's
+# OWN leg — the registry row's pin.
 vgate_file script-22.txt <<'EOF'
 set GOMAXPROCS=1
 exec GOWELCOME.ELF
@@ -1097,33 +785,24 @@ vgate_assert 22 serial-contains 'gowelcome: present'
 vgate_assert 22 serial-contains 'gowelcome: ready'
 vgate_assert 22 serial-contains 'gowelcome: launch fail GOFILES.ELF'
 vgate_assert 22 serial-contains 'gowelcome: launch GOTERM.ELF'
-# The launched app is live on the seat: `exec: loaded` is the MONITOR's
-# marker — an in-guest exec shows as the app's own open/declare chain.
+
 vgate_assert 22 serial-contains 'goterm: open id='
 vgate_assert 22 serial-contains 'goterm: declare accepted'
 vgate_assert 22 serial-absent '[EXC] parking:'
 vgate_assert 22 serial-absent 'exited status=139'
 
-# #4142: separate shares let the clean boot and recovery legs run without
-# carrying over the desktop and demo fixtures from boots 01-22.
 vgate_setup_python_archive tools/gate/spec-support/go-wm-default.pyar setup-07
 
 vgate_file terminal-observe.txt <<'EOF_OBSERVE'
 echo rx-terminal-first-observing
 EOF_OBSERVE
 
-# The second raw scanout must include the repainted prompt after the
-# terminal-first relayout, not merely the state at the command receipt.
-# A kernel timer probe armed when the restart shell finishes QZXQ2 is the
-# paint-settle barrier: its deadline output is guest evidence that the
-# terminal's output pump had a quiet window, so the kind-4 trigger never
-# keys on a marker emitted before the repaint caught up.
+# The second raw scanout must include the repainted prompt after the terminal-first relayout,
+# not merely the state at the command receipt.
 vgate_file terminal-first-shot.txt <<'EOF_SHOT'
 timer probe 5000
 EOF_SHOT
 
-# Type and restart in the boot terminal, click Desktop and then Apps,
-# open Calculator, and use the first rail slot to focus the same shell.
 vgate_run 23 -- \
     --screen '$RUN_DIR/screen-23' --cvc-file '$RUN_DIR/terminal-first' \
     --script '$RUN_DIR/terminal-observe.txt' --script-after 'goterm: prompt' \

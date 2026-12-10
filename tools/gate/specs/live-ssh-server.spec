@@ -53,21 +53,8 @@ vgate_assert 01 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b3269197
 vgate_assert 01 serial-absent '4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb'
 vgate_assert 01 python-archive tools/gate/spec-support/live-ssh-server.pyar assert-01-python-01
 
-# --- M99g (#2185): two concurrent sessions -------------------------------
-# The pre-M99g daemon served exactly one session on the singleton socket.
-# On the slot-80 handle listener every accepted child is its own Conn on
-# its own goroutine, so the kernel's child_limit=2 becomes two
-# concurrent SSH sessions — each running GOSH -c independently — while a
-# DIFFERENT process (AGENTD.ELF, legacy slot-30 listener) holds its own
-# socket: listener + two children + a second process's listener coexist
-# inside the one socket table.
+# two concurrent sessions
 
-# GOMAXPROCS=1 pins every runtime to 3 tasks (primary+sysmon+helper, the
-# WM-spec convention): agentd + sshd + two session GOSH children = 12 of
-# the 13 EL0t slots. At the compiled default of 2 the second session's
-# GOSH hits EAGAIN on sys_thread create and dies status=2 — observed
-# 2026-10-12 with the run unchanged since M99g, i.e. the two-session leg
-# had been silently capacity-racing on faster hosts.
 vgate_file script-2.txt <<'EOF'
 set GOMAXPROCS=1
 net ip 10.0.0.1
@@ -78,10 +65,8 @@ EOF
 
 vgate_setup_python_archive tools/gate/spec-support/live-ssh-server.pyar setup-02
 
-# Two :ssh clients on ports 12345/12346 dial once 'sshd: listen' lands;
-# both must complete KEX+auth+exec. The daemon keeps its listener for the
-# next SYN; the bounded idle accept then closes the loop and 'sshd: bye'
-# is the run's own end marker.
+# Two :ssh clients on ports 12345/12346 dial once 'sshd: listen' lands; both must complete
+# KEX+auth+exec.
 vgate_run 02 -- --net '$RUN_DIR/cap2.bin' --net-arp-respond 10.0.0.2 \
     --net-tcp-connect 10.0.0.1:2222:ssh --net-tcp-connect 10.0.0.1:2222:ssh \
     --net-tcp-connect-after 'sshd: listen' \
@@ -95,31 +80,11 @@ vgate_assert 02 serial-absent 'sshd: error'
 vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 python-archive tools/gate/spec-support/live-ssh-server.pyar assert-02-python-01
 
-# --- M99z (#2194) run 03: the networking end-to-end ----------------------
-#
-# The card's concurrency bar, all on the one hermetic --net attachment at
-# once: AGENTD.ELF listening on 4747, GOSSHD.ELF serving TWO concurrent
-# sessions, and WEB.ELF fetching http://10.0.0.2/ through the runner's
-# relay responder — three connection-bearing apps plus a listener, live
-# together in the one socket table. The web fetch is armed on 'sshd:
-# listen' with zero delay so its SYN lands while the paced KEX traffic of
-# session 1 is still in flight; the pcap walk below asserts the three
-# distinct 5-tuples and that the web flow's window interleaves the SSH
-# sessions'.
-#
-# NAT real-peer result, recorded per the card: M99h's live-net-tcp run C
-# drove a SYN to the real NAT gateway (192.168.64.1:9999) on this host and
-# the gateway answered RST — 'named-blocked', documented in that spec's
-# header (rst_r=1, the gateway refuses rather than drops). The hermetic
-# --net path below is unaffected: it never leaves the runner.
+# run 03: the networking end-to-end
+# The hermetic --net path below is unaffected: it never leaves the runner.
 
-# Same GOMAXPROCS=1 pin, and it is load-bearing here: agentd + sshd + WEB +
-# the session GOSH children are FIVE runtimes in one boot. At 3 tasks each
-# the steady state is 9 slots and each GOSH adds 3 while its exec lives —
-# inside 13 only because the paced KEX keeps the two sessions' execs out of
-# phase (observed ~2 s apart, each echo under a second). A run where the
-# two GOSHs genuinely overlap would hit EAGAIN and print rc=2 — an honest
-# capacity edge, not a silent result.
+# Same GOMAXPROCS=1 pin, and it is load-bearing here: agentd + sshd + WEB + the session GOSH
+# children are FIVE runtimes in one boot.
 vgate_file script-3.txt <<'EOF'
 set GOMAXPROCS=1
 net ip 10.0.0.1
@@ -157,20 +122,7 @@ vgate_assert 03 serial-absent 'exited status=139'
 vgate_assert 03 output-contains "NET-TCP: answered the guest's HTTP request with 200 OK"
 vgate_assert 03 python-archive tools/gate/spec-support/live-ssh-server.pyar assert-03-python-01
 
-# --- M168f (#2962) runs 04-06: the scripted pty session, K=3 -------------
-#
-# The runner client's `--net-tcp-connect …:ssh` leg switches from `exec` to
-# `pty-req` (TERM=xterm-256color) + `shell` when armed with
-# `--net-tcp-connect-ssh-pty 80x24`, and `--net-tcp-connect-ssh-keys` drives
-# the decrypted channel stream: GOSSHD's Bubble Tea TUI title lands, the
-# client answers `window-change` 100x30, the resized repaint carries
-# `100x30`, and `send q` exits the Program — exit-status 0, EOF, CLOSE.
-# CHANNEL_DATA is appended byte-for-byte to ssh-session-<tag>.bin in the
-# run dir; WINDOW_ADJUST returns the credit the client consumes (the TUI
-# frame count stays under the half-window mark, so none is owed here).
-#
-# The leg runs K=3 as three tagged runs — `vgate_repeat 3` would also
-# repeat runs 01-03, so tagged legs keep the card's bar at lower cost.
+# runs 04-06: the scripted pty session, K=3
 vgate_file keys-tui.txt <<'EOF'
 after GOSSHD session
 resize 100x30
@@ -259,10 +211,7 @@ vgate_assert 06 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b3269197
 vgate_assert 06 serial-absent '4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb'
 vgate_assert 06 python-archive tools/gate/spec-support/live-ssh-server.pyar assert-06-python-01
 
-# --- #4003 run 07: three RFC 4253 rekeys before channel open -------------
-# The runner client completes K=3 full rekeys after publickey auth and
-# before CHANNEL_OPEN. Sequence numbers keep running; each NEWKEYS pair
-# installs fresh chacha20-poly1305 keys in both directions.
+# run 07: three RFC 4253 rekeys before channel open
 vgate_run 07 -- --net '$RUN_DIR/cap7.bin' --net-arp-respond 10.0.0.2 \
     --net-tcp-connect 10.0.0.1:2222:ssh \
     --net-tcp-connect-ssh-rekeys 3 \
@@ -288,10 +237,7 @@ vgate_assert 07 serial-absent 'sshd: error'
 vgate_assert 07 serial-absent '[EXC] parking:'
 vgate_assert 07 python-archive tools/gate/spec-support/live-ssh-server.pyar assert-07-python-01
 
-# --- #4003 run 08: OpenSSH authorized_keys line ---------------------------
-# The same RFC 8032 TEST 2 public key as the #v1 legs, encoded as the plain
-# OpenSSH subset (`ssh-ed25519 <base64-blob>`). This boot rewrites the shared
-# file before launching sshd; the earlier legs remain the live #v1 fallback.
+# run 08: OpenSSH authorized_keys line
 vgate_file script-openssh-keys.txt <<'EOF'
 net ip 10.0.0.1
 net arp 10.0.0.2

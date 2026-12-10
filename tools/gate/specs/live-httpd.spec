@@ -57,8 +57,6 @@ Connection: close
 
 EOF
 
-# run 04 payloads: a traversal probe (404, keep-alive survives it) then
-# POST (405, closes), and a second client whose bytes are not HTTP (400).
 vgate_file req-errors.txt <<'EOF'
 GET /../SECRETS.TXT HTTP/1.1
 
@@ -71,9 +69,6 @@ HELLO WORLD
 
 EOF
 
-# run 05/06: the TLS-over-stdio client. ssl.MemoryBIO drives TLS 1.3 over the
-# runner's byte relay; stderr is the evidence channel (into the run log).
-# argv: CERT_DER_PATH [tls12]
 vgate_file tlscli.py <<'EOF'
 #!/usr/bin/env python3
 import os, ssl, sys
@@ -154,10 +149,9 @@ if b"VirelaiOS" not in body:
 sys.exit(0)
 EOF
 
-# script-1.txt's `net ip` matters here too: SocketListen refuses ENXIO
-# until the guest carries an IP (leg 07's comment names the rule), and
-# without this line the legs raced autonomous DHCP — observed failing as
-# 'httpd: listen failed' under a loaded host (2026-10-27).
+# script-1.txt's `net ip` matters here too: SocketListen refuses ENXIO until the guest carries
+# an IP (leg 07's comment names the rule), and without this line the legs raced autonomous DHCP
+# — observed failing as 'httpd: listen failed' under a loaded host (2026-10-27).
 vgate_file script-tls.txt <<'EOF'
 net ip 10.0.0.1
 exec GOHTTPD.ELF --tls /host/TLS.CRT /host/TLS.SEED 8443
@@ -172,7 +166,7 @@ EOF
 
 vgate_setup_python_archive tools/gate/spec-support/live-httpd.pyar setup-01
 
-# ---- 01: passive open (the kept M71l leg) --------------------------------
+# 01: passive open (the kept leg)
 vgate_run 01 -- --net '$RUN_DIR/cap.bin' --script '$RUN_DIR/script-1.txt' --script2 '$RUN_DIR/script-2.txt' --script2-after 'httpd: listening on port 8080' --script-expect 'httpd-ok' --timeout 60
 
 vgate_assert 01 serial-contains 'net ip: ip=10.0.0.1'
@@ -182,7 +176,7 @@ vgate_assert 01 serial-contains 'echo httpd-launched'
 vgate_assert 01 serial-contains 'GOHTTPD.ELF'
 vgate_assert 01 serial-contains 'echo httpd-ok'
 
-# ---- 02: two sequential clients, then kill mid-listen --------------------
+# 02: two sequential clients, then kill mid-listen
 vgate_run 02 -- --net '$RUN_DIR/cap2.bin' --net-arp-respond 10.0.0.2 \
     --net-tcp-connect '10.0.0.1:8080:$RUN_DIR/req-index.txt' \
     --net-tcp-connect '10.0.0.1:8080:$RUN_DIR/req-file.txt' \
@@ -203,7 +197,7 @@ vgate_assert 02 serial-absent 'httpd: error'
 vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 python-archive tools/gate/spec-support/live-httpd.pyar assert-02-python-01
 
-# ---- 03: keep-alive -- three requests on ONE connection -------------------
+# 03: keep-alive -- three requests on ONE connection
 vgate_run 03 -- --net '$RUN_DIR/cap3.bin' --net-arp-respond 10.0.0.2 \
     --net-tcp-connect '10.0.0.1:8080:$RUN_DIR/req-keepalive.txt' \
     --net-tcp-connect-after 'httpd: listening on port 8080' \
@@ -224,7 +218,7 @@ vgate_assert 03 serial-absent 'httpd: error'
 vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 python-archive tools/gate/spec-support/live-httpd.pyar assert-03-python-01
 
-# ---- 04: refusal surface -- traversal 404, POST 405, garbage 400 ----------
+# 04: refusal surface -- traversal 404, POST 405, garbage 400
 vgate_run 04 -- --net '$RUN_DIR/cap4.bin' --net-arp-respond 10.0.0.2 \
     --net-tcp-connect '10.0.0.1:8080:$RUN_DIR/req-errors.txt' \
     --net-tcp-connect '10.0.0.1:8080:$RUN_DIR/req-garbage.txt' \
@@ -243,7 +237,7 @@ vgate_assert 04 serial-absent 'httpd: error'
 vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 python-archive tools/gate/spec-support/live-httpd.pyar assert-04-python-01
 
-# ---- 05: HTTPS -- GOHTTPD --tls on 8443, host TLS 1.3 client (M135a) ------
+# 05: HTTPS -- GOHTTPD --tls on 8443, host TLS 1.3 client
 vgate_run 05 -- --net '$RUN_DIR/cap5.bin' --net-arp-respond 10.0.0.2 \
     --net-tcp-connect '10.0.0.1:8443' \
     --net-tcp-connect-stream '$RUN_DIR/tlscli.py' \
@@ -262,7 +256,7 @@ vgate_assert 05 serial-absent 'httpd: tls error'
 vgate_assert 05 serial-absent '[EXC] parking:'
 vgate_assert 05 python-archive tools/gate/spec-support/live-httpd.pyar assert-05-python-01
 
-# ---- 06: TLS 1.2-only client -> protocol_version alert --------------------
+# 06: TLS 1.2-only client -> protocol_version alert
 vgate_run 06 -- --net '$RUN_DIR/cap6.bin' --net-arp-respond 10.0.0.2 \
     --net-tcp-connect '10.0.0.1:8443' \
     --net-tcp-connect-stream '$RUN_DIR/tlscli.py' \
@@ -282,17 +276,7 @@ vgate_assert 06 serial-absent '[EXC] parking:'
 
 vgate_assert 06 python-archive tools/gate/spec-support/live-httpd.pyar assert-06-python-01
 
-# ---- 07: M201c -- init owns the server lifecycle on an opt-in boot -------
-# The enabled httpd row makes init start GOHTTPD.ELF in plan order (httpd
-# sorts before seat). The kernel's SocketListen refuses ENXIO until the
-# guest carries an IP (syscall.zig op 0), so the pre-`net ip` start fails
-# by name -- 'httpd: listen failed' / 'svc: exit status=1' -- and the
-# manifest's on-failure policy retries in backoff until the scripted IP
-# lands. That churn IS the lifecycle evidence: the manifest, not a manual
-# exec, owns every start, backoff and receipt. (An external `kill NAME`
-# would only ever reach the exited first incarnation -- live-supervise
-# documents the lowest-id name rule -- so the natural ENXIO failure is
-# what exercises the restart policy.)
+# 07: -- init owns the server lifecycle on an opt-in boot
 vgate_file script-7.txt <<'EOF'
 net ip 10.0.0.1
 procs
@@ -328,7 +312,7 @@ vgate_assert 07 serial-absent '[EXC] parking:'
 vgate_assert 07 share-contains CRASH/GOHTTPD.TXT 'status=1'
 vgate_assert 07 python-archive tools/gate/spec-support/live-httpd.pyar assert-07-python-01
 vgate_assert 07 python-archive tools/gate/spec-support/live-httpd.pyar assert-07-python-02
-# ---- 08: opt-out is honest -- the shipped manifest boots without it ------
+# 08: opt-out is honest -- the shipped manifest boots without it
 vgate_file script-8.txt <<'EOF'
 procs
 echo optout-observed
@@ -348,15 +332,10 @@ vgate_assert 08 serial-absent 'init: refuse'
 vgate_assert 08 serial-absent '[EXC] parking:'
 vgate_assert 08 python-archive tools/gate/spec-support/live-httpd.pyar assert-08-python-01
 
-# ---- M209a (#3825): the opt-in /admin/ section -------------------------
-# Legs 09-11 cover the card's auth lattice end to end. Leg 09 boots with
-# NO SECRETS.TXT on the share (leg 08's tail cleanup enforces it, which
-# also keeps the shape under vgate_repeat), so StoreGet finds no
-# httpd-admin row and even correct credentials answer 404 — locked by
-# default means the section does not exist. That run's tail assert then
-# stages the uid_user row legs 10/11 authenticate against; the token is
-# asserted serial-absent everywhere — creds never reach a marker or the
-# log (only request targets are logged, never headers).
+# the opt-in /admin/ section
+# That run's tail assert then stages the uid_user row legs 10/11 authenticate against; the token
+# is asserted serial-absent everywhere — creds never reach a marker or the log (only request
+# targets are logged, never headers).
 
 vgate_file script-admin-tls.txt <<'EOF'
 net ip 10.0.0.1
@@ -370,8 +349,6 @@ exec GOHTTPD.ELF --admin
 echo admin-plain-launched
 EOF
 
-# Leg 11's payload: correct credentials on a PLAINTEXT request — the 403
-# named refusal fires before the credential is ever looked at.
 vgate_file req-admin-plain.txt <<'EOF'
 GET /admin/procs HTTP/1.1
 Authorization: Basic YWRtaW46bTIwOWEtZ2F0ZS10b2tlbg==
@@ -379,13 +356,6 @@ Connection: close
 
 EOF
 
-# Legs 09/10's client: TLS 1.3 over the runner's byte relay (tlscli.py's
-# shape), then the /admin/ suite on ONE keep-alive connection.
-# argv: CERT_DER GOOD_B64 BAD_B64 [mode] — the *_B64 args are base64'd
-# Basic user:pass pairs; "norow" runs only the procs request (leg 09),
-# "screen" runs the M209b authed+unauthed /admin/screen.png pair
-# (legs 12/13). stderr carries "ADMINCLI <tag> <status>" plus
-# ADMINCLI-BODY blocks; a PNG body is elided to its IHDR shape.
 vgate_file admincli.py <<'EOF'
 #!/usr/bin/env python3
 import os, ssl, sys
@@ -531,11 +501,11 @@ for i, (tag, path, cred) in enumerate(seq):
 sys.exit(0)
 EOF
 
-# Leg 09's no-row boot precondition, owned by the run before it so the
-# order is honest under vgate_repeat too.
+# Leg 09's no-row boot precondition, owned by the run before it so the order is honest under
+# vgate_repeat too.
 vgate_assert 08 python-archive tools/gate/spec-support/live-httpd.pyar assert-08-python-02
 
-# ---- 09: --admin over TLS, no httpd-admin row -> the section is 404 ----
+# 09: --admin over TLS, no httpd-admin row -> the section is 404
 vgate_run 09 -- --net '$RUN_DIR/cap9.bin' --net-arp-respond 10.0.0.2 \
     --net-tcp-connect '10.0.0.1:8443' \
     --net-tcp-connect-stream '$RUN_DIR/admincli.py' \
@@ -557,7 +527,7 @@ vgate_assert 09 serial-absent 'httpd: tls alert'
 vgate_assert 09 serial-absent '[EXC] parking:'
 vgate_assert 09 python-archive tools/gate/spec-support/live-httpd.pyar assert-09-python-01
 
-# ---- 10: --admin over TLS with the row -> the whole suite --------------
+# 10: --admin over TLS with the row -> the whole suite
 vgate_run 10 -- --net '$RUN_DIR/cap10.bin' --net-arp-respond 10.0.0.2 \
     --net-tcp-connect '10.0.0.1:8443' \
     --net-tcp-connect-stream '$RUN_DIR/admincli.py' \
@@ -580,8 +550,8 @@ vgate_assert 10 output-contains 'ADMINCLI secrets HTTP/1.1 404'
 vgate_assert 10 output-contains 'ADMINCLI noadmin HTTP/1.1 404'
 vgate_assert 10 output-contains 'ADMINCLI index HTTP/1.1 200'
 vgate_assert 10 output-contains 'WWW-Authenticate: Basic'
-# The first-check pin: the armed share carries SECRETS.TXT this boot AND
-# the fallback still answered 404 for it — it can never be served.
+# The first-check pin: the armed share carries SECRETS.TXT this boot AND the fallback still
+# answered 404 for it — it can never be served.
 vgate_assert 10 share-contains SECRETS.TXT 'httpd-admin'
 vgate_assert 10 serial-absent 'm209a-gate-token'
 vgate_assert 10 serial-absent 'YWRtaW46bTIwOWEtZ2F0ZS10b2tlbg=='
@@ -590,7 +560,7 @@ vgate_assert 10 serial-absent 'httpd: tls error'
 vgate_assert 10 serial-absent '[EXC] parking:'
 vgate_assert 10 python-archive tools/gate/spec-support/live-httpd.pyar assert-10-python-01
 
-# ---- 11: --admin over plaintext -> 403 'admin requires tls' ------------
+# 11: --admin over plaintext -> 403 'admin requires tls'
 vgate_run 11 -- --net '$RUN_DIR/cap11.bin' --net-arp-respond 10.0.0.2 \
     --net-tcp-connect '10.0.0.1:8080:$RUN_DIR/req-admin-plain.txt' \
     --net-tcp-connect-after 'httpd: listening on port 8080' \
@@ -608,14 +578,9 @@ vgate_assert 11 serial-absent 'YWRtaW46bTIwOWEtZ2F0ZS10b2tlbg=='
 vgate_assert 11 serial-absent '[EXC] parking:'
 vgate_assert 11 python-archive tools/gate/spec-support/live-httpd.pyar assert-11-python-01
 
-# ---- M209b (#3826): /admin/screen.png ------------------------------------
-# Leg 12 boots with --screen, which attaches the virtio-gpu device, so the
-# kernel arms the scanout (virtio_gpu.gpu_ready set at transport init) and
-# slot 88 serves real pixels. Leg 13 boots with no graphics device at all:
-# gpu_ready stays false and the same authenticated GET reads back ENXIO,
-# which the handler names in a 503.
+# /admin/screen.png
 
-# ---- 12: armed framebuffer -> authed PNG, unauthed 401 -------------------
+# 12: armed framebuffer -> authed PNG, unauthed 401
 vgate_run 12 -- --screen '$RUN_DIR/screen-png' --net '$RUN_DIR/cap12.bin' --net-arp-respond 10.0.0.2 \
     --net-tcp-connect '10.0.0.1:8443' \
     --net-tcp-connect-stream '$RUN_DIR/admincli.py' \
@@ -640,7 +605,7 @@ vgate_assert 12 serial-absent 'httpd: tls error'
 vgate_assert 12 serial-absent '[EXC] parking:'
 vgate_assert 12 python-archive tools/gate/spec-support/live-httpd.pyar assert-12-python-01
 
-# ---- 13: no graphics device -> 503 'screen unavailable (ENXIO)' ----------
+# 13: no graphics device -> 503 'screen unavailable (ENXIO)'
 vgate_run 13 -- --net '$RUN_DIR/cap13.bin' --net-arp-respond 10.0.0.2 \
     --net-tcp-connect '10.0.0.1:8443' \
     --net-tcp-connect-stream '$RUN_DIR/admincli.py' \
@@ -661,9 +626,7 @@ vgate_assert 13 serial-absent 'httpd: tls alert'
 vgate_assert 13 serial-absent 'httpd: tls error'
 vgate_assert 13 serial-absent '[EXC] parking:'
 
-# ---- M225c (#4111): service matrix -----------------------------------------
-# exec-order: intentional -- console `exec` lines launch concurrent services
-# and clients; serial markers and wire receipts order every leg.
+# service matrix
 
 vgate_file matrixtls.py <<'EOF'
 #!/usr/bin/env python3
@@ -757,7 +720,6 @@ vgate_file flint-hello.txt <<'EOF'
 {"op":"hello","seq":1,"proto":"FLINT-SYNC/1"}
 EOF
 
-# Incomplete on purpose: the filler listener holds these children open.
 vgate_file http-hold.txt <<'EOF'
 GET / HTTP/1.1
 EOF
@@ -776,21 +738,13 @@ vgate_file matrix-sat.txt <<'EOF'
 exec GOSH.ELF -c "source /host/MATRIXSAT.SH"
 EOF
 
-
 vgate_setup_python_archive tools/gate/spec-support/live-httpd.pyar setup-02
 
-# Stage the matrix boot after leg 13. `.virelairc` sets the static IP before
-# the shell's first idle autostarts INIT, so neither service burns an exited
-# pre-IP incarnation and `kill 2` unambiguously hits the live first flintd row.
 vgate_assert 13 python-archive tools/gate/spec-support/live-httpd.pyar assert-13-python-01
 
-# 14: the first marker starts one held HTTPS session, two SSH sessions, two
-# held FLINTD sessions, the guest clone and the outbound fetch. The second
-# marker adds one idle HTTPS child and one plaintext filler after the clone;
-# the blackhole outbound fetch then allocates the eighth connection. The
-# third marker sends a ninth to the plaintext listener (one existing child,
-# so the table bound rather than the listener bound is what refuses it).
-# The fourth marker is the post-restart FLINTD probe.
+# 14: service matrix connection-bound control
+# Held sessions fill eight connections; the ninth plaintext dial must fail on the table bound
+# rather than the listener bound, and the post-restart FLINTD probe is last.
 vgate_run 14 -- --screen '$RUN_DIR/screen-matrix' \
     --net '$RUN_DIR/cap14.bin' --net-arp-respond 10.0.0.2 \
     --net-tcp-respond 10.0.0.2:24557:relay --net-tcp-respond-relay 127.0.0.1:24557 \
@@ -819,7 +773,6 @@ vgate_run 14 -- --screen '$RUN_DIR/screen-matrix' \
     --script3 '$RUN_DIR/matrix-fill.txt' --script3-after 'flint: clone ok stream=main changes=1' \
     --script4 '$RUN_DIR/matrix-sat.txt' --script4-after 'gofetch: dial 10.0.0.2 24559' \
     --script-expect 'matrix-done' --script-expect-tail 4 --timeout 90
-
 
 vgate_assert 14 serial-contains 'init: manifest ok n=3'
 vgate_assert 14 serial-contains 'init: start name=flintd order=1'

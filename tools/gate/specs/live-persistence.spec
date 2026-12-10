@@ -17,25 +17,15 @@ vgate_name live-persistence "M115g #2466: the machine keeps itself — snapshot 
 vgate_share none
 vgate_runner_flags -Xswiftc -DSPIKE
 
-# The profile is minted INSIDE the setup hook — same shape as
-# live-suspend-resume: credentials + all three guest apps land on the
-# bundle's own share, devices.share is flipped OFF in config.json so no
-# transport auto-arms, and each leg passes its channel by flag —
-# --virtio-fs on the save legs, --cvc-file on the update legs (see the
-# header note). One share, one SECRETS.TXT carrying both rows: `vsock-ctl`
-# (uid_system, app-unbound — the ctl channel credential) and `os-update`
-# (slot-70 seed bound to GOUPD.ELF — the update signing key); OWNERS.TXT
-# makes GOUPD.ELF uid_system-owned so the bound row is served to it.
-# The bundle pins the update trust root itself via config.updatePubkey —
-# no --update-key flag anywhere in the journey.
+# One share, one SECRETS.TXT carrying both rows: `vsock-ctl` (uid_system, app-unbound — the ctl
+# channel credential) and `os-update` (slot-70 seed bound to GOUPD.ELF — the update signing
+# key); OWNERS.TXT makes GOUPD.ELF uid_system-owned so the bound row is served to it.
 vgate_setup_python_archive tools/gate/spec-support/live-persistence.pyar setup-01
 
-# The minted bundle loads: manifest + members + the patched config read
-# back cleanly before any boot leans on them.
 vgate_run setup -- --profile '$RUN_DIR/prof.virelaivm' --profile-init --timeout 60
 vgate_assert setup output-contains 'profile: loaded'
 
-# --- Iteration 1 -------------------------------------------------------------
+# Iteration 1
 vgate_file script-j1.txt <<'EOF'
 clip jp-clip-1
 write JP-HOST.TXT host-bytes-j1-0123456789abcdef
@@ -95,12 +85,8 @@ vgate_assert j1 output-contains 'VSOCK-CTL: suspend paused; saving'
 vgate_assert j1 output-contains 'VSOCK-CTL: suspend saved state.vzsave'
 vgate_assert j1 output-contains 'VSOCK-CTL: reply ok=true verb=suspend'
 vgate_assert j1 output-contains 'VSOCK-CTL: suspend stopping'
-# Exactly ONE ctl reply is delivered in-guest before the freeze: the
-# snapshot's. On the measured macOS 27.3 host the suspend reply is written
-# to the host endpoint while the VM is paused, but never reaches the
-# frozen guest's posted buffers. Even on a host whose virtio-vsock write
-# path is synchronous, the paused guest cannot print it in j1; r1 names
-# whichever exact outcome the restore transcript carries.
+# On the measured macOS 27.3 host the suspend reply is written to the host endpoint while the VM
+# is paused, but never reaches the frozen guest's posted buffers.
 vgate_assert j1 serial-exact 'vsock-ctl: reply id=1 ok=true' 1
 vgate_assert j1 serial-absent 'suspend: ok'
 vgate_assert j1 serial-absent '[EXC]'
@@ -154,7 +140,7 @@ vgate_assert rb1 serial-contains 'version=dev'
 vgate_assert rb1 serial-absent 'version=m115g-b'
 vgate_assert rb1 python-archive tools/gate/spec-support/live-persistence.pyar assert-rb1-python-01
 
-# --- Iteration 2 -------------------------------------------------------------
+# Iteration 2
 vgate_file script-j2.txt <<'EOF'
 clip jp-clip-2
 write JP-HOST.TXT host-bytes-j2-fedcba9876543210
@@ -221,7 +207,7 @@ vgate_assert rb2 serial-contains 'version=dev'
 vgate_assert rb2 serial-absent 'version=m115g-b'
 vgate_assert rb2 python-archive tools/gate/spec-support/live-persistence.pyar assert-rb2-python-01
 
-# --- Iteration 3 -------------------------------------------------------------
+# Iteration 3
 vgate_file script-j3.txt <<'EOF'
 clip jp-clip-3
 write JP-HOST.TXT host-bytes-j3-13579bdf02468ace

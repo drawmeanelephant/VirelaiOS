@@ -38,42 +38,9 @@ vgate_assert 01 serial-contains 'vmtest: all tests passed'
 vgate_assert 01 serial-contains 'rx-vmtest-ok'
 vgate_assert 01 serial-absent '[EXC] parking:'
 
-# ---------------------------------------------------------------------------
-# Run 02 — M133d (#2758): exhaustion + contention journey, one boot, K=3.
-# All three arc stressors at once:
-#   * alloc pressure — the M133a (#2755) child: EL0EXEC.BIN's two oom
-#     modes under a 6-page rlimit (ENOMEM named, status-140 mem-limit
-#     reap named);
-#   * CPU contention — the M133b (#2756) tasks: SCHEDHOG.BIN plus two
-#     SCHEDINT.BIN interactives pinned to core 1 (`exec -c1`), burning
-#     for the whole window;
-#   * spawn storm — the M133c (#2757) ceiling: twelve GOSTORM.ELF
-#     instances seating slot-73 children until the 64-slot task pool
-#     saturates, over-cap spawns refused EAGAIN by name and one more
-#     exec refused `error: no free scheduler pool slot`.
-# The OOM pair is typed last in script 1 so it exhausts while the hog
-# burns and the twelve storm runtimes are seating — maximum overlap, and
-# at ~54 of 64 slots there is still named headroom for both 1-task procs.
-# (The first pass exposed a kernel bug this card fixes in syscall.zig:
-# `sys_setrlimit` armed the LAST-CREATED process, not the caller's, so an
-# `oom` child's limit landed on a GOSTORM that then reaped status=140.)
-# script 2 fires on the FIRST `gostorm: up` report then delays past the
-# staggered settles and retry windows (the go-stress run-07 margin, +10 s
-# for the hog's core-1 share), so `resources` reads the saturated pool
-# and every refusal has already printed before the seat probe.
-#
-# The seat probe: `wm` answered with `wm: none (shim compositing)` — the
-# shim seat's own report — plus the closing echo marker, both typed and
-# answered while the pool sits at 64/64 and the hog is still burning.
-#
-# exec-order: assert-proven -- every assert reads program/kernel lines;
-# `--script-expect` is the seat's own echo, which only prints when the
-# console still answers after saturation.
-#
-# HOST PREREQUISITE (fails the gate honestly when missing):
-#   bash tools/go/build-storm.sh   -> .build/go/GOSTORM.ELF
-# (the pinned go-virelai fork — tools/go/README.md).
-# ---------------------------------------------------------------------------
+# --- run 02: exhaustion + contention journey ---
+# Type the OOM pair last so exhaustion overlaps hog/storm seating; script2 fires on the first
+# `gostorm: up` and waits out settles/retries, so every refusal precedes the seat probe.
 
 vgate_setup_python_archive tools/gate/spec-support/live-vm-depth.pyar setup-01
 
@@ -111,27 +78,25 @@ vgate_run 02 -- --cpus 2 --script '$RUN_DIR/m133d.txt' \
     --script2-delay 35 --script-expect 'rx-depth-accept-ok' --timeout 300
 
 vgate_assert 02 serial-contains 'VirelaiOS kernel has seized control.'
-# The M133b contenders: armed, and still beating under storm+hog load.
+
 vgate_assert 02 serial-exact 'schedhog: armed' 1
 vgate_assert 02 serial-exact 'schedint: armed' 2
 vgate_assert 02 serial-count 'schedint: hb=' 4
-# The M133a named OOM under contention: ENOMEM named by the populate
-# refusal, the demand-fault refusal named by the mem-limit reap receipt.
+
 vgate_assert 02 serial-contains 'oom: enomem ok'
 vgate_assert 02 serial-contains 'EL0EXEC.BIN exited status=140'
 vgate_assert 02 serial-absent 'oom: setrlimit failed'
 vgate_assert 02 serial-absent 'oom: mmap unexpected'
 vgate_assert 02 serial-absent 'oom: reap-miss'
-# The M133c storm at the ceiling: twelve drivers, named EAGAIN refusals,
-# the saturated read, the named pool-full exec refusal.
+
 vgate_assert 02 serial-count 'exec: loaded GOSTORM.ELF' 12
 vgate_assert 02 serial-count 'gostorm: up spawned=' 12
 vgate_assert 02 serial-contains 'resources: tasks=64/64'
 vgate_assert 02 serial-contains 'error: no free scheduler pool slot'
-# The seat still answers a probe at saturation.
+
 vgate_assert 02 serial-contains 'wm: none (shim compositing)'
 vgate_assert 02 serial-contains 'rx-depth-accept-ok'
-# Nothing dies badly anywhere in the boot.
+
 vgate_assert 02 serial-absent 'fatal error:'
 vgate_assert 02 serial-absent 'exited status=139'
 vgate_assert 02 serial-absent '[EXC] parking:'

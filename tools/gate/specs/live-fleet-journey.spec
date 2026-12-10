@@ -15,15 +15,6 @@ vgate_note "K=3 consecutive green spec runs is the acceptance record (BOOTS over
 vgate_note "j1 --net-vmnet 192.168.80.0/24: stage -> supervised-run -> browsed fetch -> goodbye; registry session-table vs share proven in setup"
 vgate_note "j2 --net-nat: supervised 'advertise needs bridged' + svc receipts, 'discover needs bridged', no socket opens"
 
-# j1's browsed fetch -- one fetch window per observed announce
-# generation, the live-net-bridged h2 shape: the shared dns-sd -B log is
-# the trigger, each new Add for the v201ej1 instance opens a bounded
-# window that resolves the advertised .local name through the OS
-# resolver and GETs the share canary, falls back to the DNS-SD stack's
-# own answer, and finally records via=literal-ip honestly. The window
-# then CLOSES so the guest's sequential listener can idle out -- a
-# polling fetcher would keep it busy past the run's end and the
-# clean-exit goodbye would never come.
 vgate_file j1_fetch.py <<'EOF'
 import http.client, os, re, socket, subprocess, sys, time
 
@@ -122,11 +113,7 @@ while True:
     handled += 1
 EOF
 
-# s1 runs at the first prompt while the guest still carries NO address:
-# every supervised httpd start is a named ENXIO exit until s2 lands the
-# static vmnet IP. The six `help`-advertised CLIs prove the staged fleet
-# resolves under `exec`. GOHTTPD.ELF is deliberately NOT exec'd -- init
-# owns it.
+# GOHTTPD.ELF is deliberately NOT exec'd -- init owns it.
 vgate_file j1.s1 <<'EOF'
 exec GOPING.ELF
 exec GOFETCH.ELF
@@ -137,9 +124,9 @@ exec GOTGIT.ELF
 echo j1-staged
 EOF
 
-# s2 is gated on s1's own marker so its burst can never interleave with
-# the exec burst: the IP lands, the next supervised retry binds, and
-# `procs` leaves the live process table on the serial.
+# s2 is gated on s1's own marker so its burst can never interleave with the exec burst: the IP
+# lands, the next supervised retry binds, and `procs` leaves the live process table on the
+# serial.
 vgate_file j1.s2 <<'EOF'
 net ip 192.168.80.5
 procs
@@ -157,13 +144,9 @@ procs
 echo j2-ok
 EOF
 
-# --- setup: provision the real session share, prove the registry, lay
-# the opt-in supervised manifest on it, arm the LAN witnesses -----------
 vgate_setup_python_archive tools/gate/spec-support/live-fleet-journey.pyar setup-01
 
-# ---- j1: the journey -- stage -> supervised-run -> fetch -> goodbye ---
-# s2 is gated on s1's own marker so the two bursts can never interleave;
-# --screen seats GOTABWM the same way live-httpd 07's opt-in boot did.
+# --- j1: the journey -- stage -> supervised-run -> fetch -> goodbye ---
 vgate_run j1 -- --screen '$RUN_DIR/screen-j1' --net-vmnet --net-vmnet-subnet 192.168.80.0/24 \
     --script '$RUN_DIR/j1.s1' \
     --script2 '$RUN_DIR/j1.s2' --script2-after 'j1-staged' --script2-delay 1 \
@@ -171,13 +154,9 @@ vgate_run j1 -- --screen '$RUN_DIR/screen-j1' --net-vmnet --net-vmnet-subnet 192
 vgate_allow_rc j1 0 1
 vgate_assert j1 python-archive tools/gate/spec-support/live-fleet-journey.pyar assert-j1-python-01
 
-# ---- j2: the refusal surface names itself ------------------------------
-# The same opt-in boot on --net-nat: the supervised httpd refuses
-# `advertise needs bridged` before the listener binds on every retry,
-# and `discover` names the same wall before any socket opens. s2 is
-# gated on the k=2 backoff so the run can only end after the
-# supervisor's second owned refusal -- the receipts, not a timing guess,
-# are the supervised-refusal evidence.
+# --- j2: the refusal surface names itself ---
+# NAT negative control: supervised advertise refuses before binding and discover before any socket;
+# s2 waits for the k=2 backoff so supervisor-owned refusals, not timing, end the run.
 vgate_run j2 -- --screen '$RUN_DIR/screen-j2' --net-nat \
     --script '$RUN_DIR/j2.s1' \
     --script2 '$RUN_DIR/j2.s2' --script2-after 'svc: backoff name=httpd k=2' --script2-delay 1 \

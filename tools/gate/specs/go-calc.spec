@@ -22,8 +22,6 @@ vgate_file script2.txt <<'EOF'
 exec GOCALC.ELF
 EOF
 
-# The close is driven from the harness after the app's own `gocalc: result `
-# (the stage gate), so the bytes are on the share before the window closes.
 vgate_file script3.txt <<'EOF'
 dui close 2
 echo rx-gocalc-ok
@@ -39,8 +37,8 @@ dui close 2
 echo rx-gocalc-prog-ok
 EOF
 
-# Run 04 (pad leg) boots with NO seat so the kernel's own pointer path
-# delivers MOUSE_* to the app window: the script is just the exec.
+# Run 04 (pad leg) boots with NO seat so the kernel's own pointer path delivers MOUSE_* to the
+# app window: the script is just the exec.
 vgate_file script-pad.txt <<'EOF'
 exec GOCALC.ELF
 EOF
@@ -51,10 +49,6 @@ EOF
 
 vgate_setup_python_archive tools/gate/spec-support/go-calc.pyar setup-01
 
-# HID chord vocabulary maps '-', '/', '=', '.', digits, letters, '+' (as
-# shift-=) and return — not '&' '|' '^' '~' '<' '>' or '%' (those still work
-# from a real keyboard, and run 04 drives them through the pad instead).
-# 12-3=9 is the short expression this run types.
 vgate_run 01 -- \
     --screen '$RUN_DIR/screen' \
     --via-virtio \
@@ -82,17 +76,12 @@ vgate_assert 01 serial-contains 'rx-gocalc-ok'
 vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 serial-absent 'exited status=139'
 
-# The load-bearing assert: the share file on the HOST must now hold exactly
-# the typed expression plus the result. A marker that reported success
-# without writing the bytes cannot pass this.
+# A marker that reported success without writing the bytes cannot pass this.
+# The load-bearing assert: the share file on the HOST must now hold exactly the typed expression
+# plus the result.
 vgate_assert 01 python-archive tools/gate/spec-support/go-calc.pyar assert-01-python-01
 
-# --- run 02: the decimal leg ------------------------------------------------
-# Two evaluations in one boot: 1.5/4 exercises point entry + fixed-point
-# division (0.375 exactly, no float), 2+3.5 exercises the '+' chord and an
-# exact decimal add. The RESULT.TXT contract is last-write-wins, so the
-# share assert checks the second line; both result markers are pinned on
-# serial.
+# run 02: the decimal leg
 vgate_run 02 -- \
     --screen '$RUN_DIR/screen-02' \
     --via-virtio \
@@ -118,15 +107,7 @@ vgate_assert 02 serial-absent 'exited status=139'
 
 vgate_assert 02 python-archive tools/gate/spec-support/go-calc.pyar assert-02-python-01
 
-# --- run 03: the programmer keyboard leg ------------------------------------
-# 'p' toggles programmer mode (default base HEX), 'f'/'f' enter hex digits
-# through the SAME engine calls as the pad's F button, '-' and return do
-# the integer op + equals. 0xFF - 1 = 0xFE -> 'FF-1=FE'. #3701 then
-# exercises the radix row's keyboard path: a-f being hex digits is why no
-# letter could spell the bases, so they ride the app's registered chords
-# — 'ctrl-o' puts the display in OCT (10-1=7, not the HEX 'F') and
-# 'ctrl-b' puts it in BIN (10-1=1, not the OCT '7'). The serial markers
-# and the share file pin the base the SAME doBase call produced.
+# run 03: the programmer keyboard leg
 vgate_run 03 -- \
     --screen '$RUN_DIR/screen-03' \
     --via-virtio \
@@ -153,29 +134,10 @@ vgate_assert 03 serial-absent 'exited status=139'
 
 vgate_assert 03 python-archive tools/gate/spec-support/go-calc.pyar assert-03-python-01
 
-# --- run 04: the pad leg, under the shim ------------------------------------
-# No `tabwm start`: the boot autostart finds no seat on the share and stays
-# shim-compositing, so `declare` is refused and GOCALC keeps its native
-# 512x384 window at (32,32) — exactly the coords WinOpen was called with
-# (user_open stores them verbatim). Under the shim the kernel's pointer
-# tick hit-tests every sample and pushes MOUSE_DOWN/UP to the hit user
-# window in WINDOW-LOCAL coords — this run cannot work under a seat (see
-# the header).
-#
-# Button centres in window-local px (PadMD=8, pad top y0=84):
-#   decimal pad (5x4, btn 118x52):  P at (67,350)
-#   prog pad    (6x6, btn  76x42):  F (466,155)  E (382,155)
-#                                   AND (46,205)  0 (298,355)  = (466,305)
-# Window at (32,32) adds the framebuffer offset:
-#   P (99,382) -> prog pad; F (498,187) E (414,187) -> 'FE';
-#   AND (78,237); 0 (330,387); F (498,187) -> 'FE&0F';
-#   = (498,337) -> 0xFE & 0x0F = 0x0E -> 'FE&0F=E'.
-# Each tap is a 'd' + 'u' pair, NOT the 'c' shorthand: the press must stay
-# held across TWO shell-idle pointer ticks (the press/release edges are
-# detected per tick — a down+up inside one slow tick collapses to no edge
-# and the click is eaten; the run-04 'c' attempt lost the E tap exactly
-# that way: observed F&0F=F). At ~2.5 s/message the seven pairs need
-# ~70 s after present.
+# run 04: the pad leg, under the shim
+# Pad hit-testing uses window-local coordinates; add the (32,32) window origin for scanout. Each
+# click must be separate d/u pairs across two pointer ticks — `c` can collapse inside one tick
+# and be eaten.
 vgate_run 04 -- \
     --screen '$RUN_DIR/screen-04' \
     --via-virtio \
@@ -188,9 +150,8 @@ vgate_run 04 -- \
 
 vgate_assert 04 serial-contains 'exec: loaded GOCALC.ELF'
 vgate_assert 04 serial-contains 'gocalc: open id='
-# `declare refused` is load-bearing: it pins the bare-shim path where the
-# kernel itself delivers MOUSE_* — under a seat this run could never
-# reach the pad.
+# `declare refused` is load-bearing: it pins the bare-shim path where the kernel itself delivers
+# MOUSE_* — under a seat this run could never reach the pad.
 vgate_assert 04 serial-contains 'gocalc: declare refused'
 vgate_assert 04 serial-contains 'gocalc: present'
 vgate_assert 04 serial-contains 'gocalc: result FE&0F=E'
@@ -199,18 +160,7 @@ vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 serial-absent 'exited status=139'
 
 vgate_assert 04 python-archive tools/gate/spec-support/go-calc.pyar assert-04-python-01
-# --- run 05 (M104h / #2275): the migrated chrome, as PIXELS ---------------
-# Same bare-shim boot as run 04: `declare` refused, native 512x384 window
-# at (32,32), so the app's bound surface is blitted 1:1 at the declared
-# rect and the kernel's 16px title band covers canvas rows 0..15. '1,2,+,3'
-# lands after the first present; script3's echo at +20 s is the snapshot
-# trigger, so the kind-4 stream reads a fully settled frame — the same
-# marker-settle idiom as the seat specs. No '=': the run ends with the
-# app still open (RESULT.TXT is run 01-04's evidence, not this leg's).
-# The trailing 't' is #3701's visible refusal: the tape is empty (no eval
-# ran), so the copy verb stages its "tape empty" notice — the strip's
-# bottom row in Warning ink (canvas y 19..26 -> scanout 51..57, clear of
-# the kernel band that covers the top row's first 6 glyph rows).
+# run 05: the migrated chrome, as PIXELS
 vgate_file script3-pixels.txt <<'S3EOF'
 echo rx-gocalc-pixels
 S3EOF
@@ -236,26 +186,10 @@ vgate_assert 05 serial-contains 'rx-gocalc-pixels'
 vgate_assert 05 serial-absent '[EXC] parking:'
 vgate_assert 05 serial-absent 'exited status=139'
 
-# The M104 composite, probed on the raw BGRX scanout. Window-local coords
-# are canvas coords: the app surface is blitted 1:1 at (32,32). Decimal pad
-# is 5x4, btn 118x52, PadMD=8, pad top y0=84:
-#   "C" plate canvas (8,84,118,52) -> scanout x 40..157, y 116..167
-#   "7" plate canvas (8,144,118,52) -> scanout x 40..157, y 176..227
-#   display canvas (8,32,496,44) -> scanout x 40..535, y 64..107
-# The discriminating probe is the corner: the v2 full-canvas path paints
-# FillRoundedRect + StrokeRoundedRect, so each plate's OUTER corner pixel
-# keeps the window Bg the app filled first; the v1 RectCanvas path filled
-# the whole outer rect with Border, and would read 0x334155 there.
+# Window-local coords are canvas coords: the app surface is blitted 1:1 at (32,32).
 vgate_assert 05 snapshot-archive 'snap-05-*.raw' tools/gate/spec-support/go-calc.pyar assert-05-snapshot-01
 
-# --- run 06 (M192c / #3248): the state leg under GOTABWM ---------------------
-# go-sheet run-06's boot shape: a clean session (no stale SESSION.TABS, no
-# leftover demo countdown), the Go seat, `dui focus 0` then the app. The
-# chord run puts the calc in programmer mode, evaluates one entry so the
-# tape holds 'HEX FF-1=FE', runs the copy verb — refused under uid_user
-# (CAP_CLIPBOARD/seat-only; the honest refusal rides the marker — then
-# closes the tab and reopens it. The seat collects the envelope on close
-# and hands it back to the re-exec'd process.
+# run 06: the state leg under GOTABWM
 vgate_file script-06.txt <<'EOF'
 set GOMAXPROCS=1
 vf rm GOTABWM.DEMO
@@ -290,27 +224,20 @@ vgate_assert 06 serial-contains 'exec: loaded GOCALC.ELF'
 vgate_assert 06 serial-contains 'gocalc: declare accepted'
 vgate_assert 06 serial-contains 'gocalc: present'
 vgate_assert 06 serial-contains 'gocalc: result FF-1=FE'
-# The copy verb under a plain seat launch: the named refusal, not silence.
 vgate_assert 06 serial-contains 'gocalc: tape copy refused rc='
-# The seat's ask, the app's appver-1 answer, the close, the reopen.
 vgate_assert 06 serial-contains 'gotabwm: state ask id='
 vgate_assert 06 serial-contains 'gocalc: state saved n='
 vgate_assert 06 serial-contains 'gotabwm: state save id='
 vgate_assert 06 serial-contains 'gotabwm: tab close id='
 vgate_assert 06 serial-contains 'gotabwm: reopen GOCALC.ELF'
 vgate_assert 06 serial-contains 'gotabwm: state restore id='
-# Byte-for-byte: the marker names mode AND the tape's surviving entry.
 vgate_assert 06 serial-contains 'gocalc: state restored mode=prog tape=1 last=HEX FF-1=FE'
 vgate_assert 06 serial-contains 'rx-gocalc-state-ok'
 vgate_assert 06 serial-absent 'gocalc: state refused'
 vgate_assert 06 serial-absent '[EXC] parking:'
 vgate_assert 06 serial-absent 'exited status=139'
 
-# --- run 07 (M192c / #3248): the copy verb lands on the typed clipboard ------
-# `exec -u0` is the capable path (the go-sheet clipboard-leg convention):
-# a uid_user app gets EACCES from slot 38 by design, so run 06 pins the
-# refusal and this run pins the landing. 't' publishes the tape as
-# text/plain; the monitor's `clip` reads the kernel buffer back verbatim.
+# run 07: the copy verb lands on the typed clipboard
 vgate_file script-07.txt <<'EOF'
 exec -u0 GOCALC.ELF
 EOF

@@ -48,35 +48,21 @@ vgate_assert 01 serial-absent '[EXC] parking:'
 
 vgate_assert 01 python-archive tools/gate/spec-support/live-term-depth.pyar assert-01-python-01
 
-# M73f-2 (#1632): the monitor `tty` line prints the ADR 0020 D1 drop
-# counters. Assert the SHAPE after real activity — not zero: honest values
-# until M73f-1/the acceptance card, where M73z pins 0/0 after a repaint.
 vgate_assert 01 python-archive tools/gate/spec-support/live-term-depth.pyar assert-01-python-02
 
-# M73e (#1629): the reverse direction — Ctrl+Shift+V pastes the >256 B
-# selection back through the bound tty. The marker's byte count must
-# exceed the old 256 B queue (the raised in_capacity + DECSET 2004 wrap
-# are what make that land). M154a (#2926) repins the submit contract:
-# bracketed paste is ON by default, so the region stages as ONE pending
-# edit and the chord's return submits it once — exactly one `goterm: line`
-# after the paste marker, holding every pasted row — and `echo after`
-# still submits as its own line right behind it.
+# Reverse paste must exceed the old 256 B input queue. Bracketed paste is on by default: the
+# region stages as one pending edit, Return submits exactly one `goterm: line` holding every
+# pasted row, and `echo after` remains its own line.
 vgate_assert 01 python-archive tools/gate/spec-support/live-term-depth.pyar assert-01-python-03
 
-# #1688 staged proof: stage the seat binary BETWEEN boots — run 01 (above)
-# must never see it, so its shim boot stays byte-identical.
+# Stage the seat binary between boots; run 01 must never see it, so its shim boot stays
+# byte-identical.
 vgate_assert 01 python-archive tools/gate/spec-support/live-term-depth.pyar assert-01-python-04
 
-# Run 02: the identical chain with the seat registered. The forward
-# (gotabwm handleWmPointer -> WmctlContentPtr -> wm_content_pointer ->
-# content_pointer_pass) is the only way the sel markers can print here.
-# Run 02 geometry: under the seat, the declare is ACCEPTED and the
-# seat's host-view proposal (SetWindowRect full viewport) lands the
-# window at 0,0 1280x720 — NOT run 01's refused-declare 64,48 640x400.
-# Client top_y = 0+16 = 16, col = px/8: row1 col0 (LINE-00) = (4,58),
-# row20 col79 (LINE-19) = (632,370). Observed mismatch before the
-# retarget: begin landed line4/col8 -> `tty: copy 219 bytes`, head
-# `clip: pppp`.
+# Run 02: the identical chain with the seat registered
+# Run 02 geometry: under the seat, the declare is ACCEPTED and the seat's host-view proposal
+# (SetWindowRect full viewport) lands the window at 0,0 1280x720 — NOT run 01's refused-declare
+# 64,48 640x400.
 vgate_run 02 -- --display --input --via-virtio --screen '$RUN_DIR/screen' \
     --script '$RUN_DIR/script.txt' \
     --input-string 'source BIG.SH'$'\n' \
@@ -103,60 +89,23 @@ vgate_assert 02 serial-contains 'clip: LINE-00'
 vgate_assert 02 serial-absent '\[EXC\]'
 vgate_assert 02 serial-absent '[EXC] parking:'
 
-# The #1688 chain order: seat registered BEFORE the drag, the forward's
-# begin/end markers INSIDE it, and the copy/paste/readback after — with
-# the script's own done/copy/clip tail in run 01's exact order.
+# Ordering: seat registration precedes the drag, forward begin/end markers sit inside it, and
+# copy/paste/readback follow in run 01's exact order.
 vgate_assert 02 python-archive tools/gate/spec-support/live-term-depth.pyar assert-02-python-01
-# M80k (#1727): run 03 is a SHIM boot again — same shape as run 01 — so
-# drop the seat that run 01's #1688 assert staged between boots. Without
-# this, run 03 inherits the seat, the window lands at 0,0 1280x720, and
-# the seat's own input routing + single-tab countdown govern the chords.
+# Run 03 must boot as a shim again: unstage the seat between boots, or it inherits seat geometry
+# and input routing and invalidates the run-01 chord choreography.
 vgate_assert 02 python-archive tools/gate/spec-support/live-term-depth.pyar assert-02-python-02
 
-# --- M80k (#1727): the terminal hygiene chords -------------------------------
-# Run 03 is a third boot of the SAME shim chain (no seat, so GOTERM's window
-# is the refused-declare 64,48 640x400 rect run 01 uses). FILL.SH scrolls the
-# 128-row grid until the ring genuinely holds history, then the chords are
-# typed in order:
-#   ctrl-shift-k      clear the scrollback (ED 3) + snap the view to the tail
-#   ctrl-shift-r      soft reset — styles and modes, grid intact
-#   ctrl-shift-alt-r  full RIS — the grid goes too
-# Each is intercepted in kernel/src/input.zig BEFORE the tty queue, so the
-# guest never sees a byte and the run ends on a monitor command issued after
-# all three (script2 is forwarded on the RIS marker, which no script supplies
-# — the exec-order anchor). Three snapshots read the SCANOUT at three points:
-# filled, cleared (tail still painted), reset (client blank).
-#
-# exec-order: assert-proven — the run ends on `fill-chords-done`, which only
-# script2 prints, and script2 is held behind the `tty: reset full` chord
-# marker, so every chord has fired before the run can end.
+# run 03: terminal hygiene chords
 vgate_file fill.txt <<'EOF'
 tty
 echo fill-chords-done
 EOF
 
-# shot.txt is snap-03-0's anchor: `goterm: done status=0` prints when
-# FILL.SH's RunLine returns, but the fill's last rows can still sit in the
-# tty pump (pend>0) and the composite that puts them on the scanout lags
-# the marker (OBSERVED: snap-03-0 anchored on `done` shipped a
-# mid-repaint frame, ink=98 < 200). The monitor echo behind a 4 s settle
-# is the live-term `shot-term-pixels` pattern — by the time it prints,
-# the filled grid is provably on the scanout.
 vgate_file shot.txt <<'EOF'
 echo shot-03-filled
 EOF
 
-# The two chord batches are serialized through the stream receipts, which
-# is the whole point of `--input-chords2`:
-#   batch1 (K+R) waits on `cvspike: snap n=1` — stream0 done — so no
-#     stroke can outrun req0's service and the fill frame is always
-#     pre-chord;
-#   batch2 (RIS) waits on `cvspike: snap n=2` — stream1 done — so the
-#     cleared-state frame can never be beaten by the RIS composite. With
-#     one batch a guest poll stall drains every stroke in ONE pass, the
-#     req1 request lands behind the RIS it was supposed to precede, and
-#     snap-03-1 ships the post-RIS grid (OBSERVED: ink=12 on a request
-#     fired inside the same burst).
 vgate_run 03 -- --display --input --via-virtio --screen '$RUN_DIR/screen' \
     --cvc-snap --snapshot-out '$RUN_DIR/snap-03' \
     --script '$RUN_DIR/script.txt' \
@@ -183,83 +132,20 @@ vgate_assert 03 serial-contains 'tty: clear'
 vgate_assert 03 serial-contains 'tty: reset soft'
 vgate_assert 03 serial-contains 'tty: reset full'
 vgate_assert 03 serial-contains 'fill-chords-done'
-# The stream-completion receipts, pinned so a marker rename fails the run
-# with the assert name rather than a missing snap-03-*.raw — and n=3
-# proves the THIRD stream completed (the drain could otherwise ship a
-# short tail).
+
 vgate_assert 03 serial-contains 'cvspike: snap n=1'
 vgate_assert 03 serial-contains 'cvspike: snap n=2'
 vgate_assert 03 serial-contains 'cvspike: snap n=3'
 vgate_assert 03 serial-absent '\[EXC\]'
 vgate_assert 03 serial-absent '[EXC] parking:'
 
-# The clear marker counts what the ring ACTUALLY dropped (Screen.historyCount
-# before minus after) and, since #1757, carries the ring-state figures AT
-# READ TIME: hist/used/total (the unified depth), vis (the focused window's
-# visible rows) and pend (tty output still queued). The chord order is the
-# contract: the RIS is the ctrl+shift+alt-R one, and a mis-dispatch would
-# show up as a soft/full pair out of order or missing.
 vgate_assert 03 python-archive tools/gate/spec-support/live-term-depth.pyar assert-03-python-01
 
-# SNAPSHOT-CHANNEL SERIALIZATION (the run-03 coalescing fix; the defect
-# #1757 documented, OBSERVED 2026-09-26 and again on the #3121 re-run):
-# when several `--snapshot-after` requests were in flight together the
-# channel coalesced them — the guest's `snap_pending` is a bool, so two
-# requests drained by one poll_input merge into ONE stream, and the host's
-# `pendingSnapPath` was a single slot the next stream header stole (3
-# requests, 2 streams, no snap-03-0.raw). The fix is three seams:
-#   * the runner parks every fired trigger while an earlier request is
-#     still armed-but-unstreamed, so at most one request ever reaches the
-#     guest undrained — the labels can no longer steal each other;
-#   * the guest prints `cvspike: snap n=N` after each COMPLETED stream —
-#     the reliable marker each state-change burst waits on;
-#   * every anchor is now post-state: `shot-03-filled` lands after the
-#     fill's composite (not `done`, which raced the repaint), `tty: clear`
-#     is post-composite by #1757's present-then-marker, and batch2's RIS
-#     cannot run until `snap n=2` — so the cleared grid exists on the
-#     scanout for the whole window req1 can fire in. A guest poll stall
-#     can still delay a request, but it can never again ship a frame of
-#     the wrong state or under the wrong name.
-#
-# The scanout, in the same run. Window client = x 64..700, y 64..448 (run
-# 01's refused-declare rect: 79 cols x 24 rows at the M73l 8x16 cell).
-# "Ink" = every sampled pixel that differs from the client's own modal
-# background, so the measure is theme-agnostic. The three readings ARE the
-# deliverable:
-#   snap-0  filled   the scrollback tail is on screen
-#   snap-1  cleared  STILL on screen — ED 3 drops the ring, it does not blank
-#                    the grid the user is looking at
-#   snap-2  ris      gone — the full reset took the grid with it
 vgate_assert 03 python-archive tools/gate/spec-support/live-term-depth.pyar assert-03-python-02
 
-# --- M80i (#1725): the zoom ladder leaves 8x16 --------------------------------
-# Runs 04 and 05 are two more shim boots of the SAME chain (run 03's asserts
-# left the share seat-free, so the window is the refused-declare 64,48 640x400
-# rect). `echo pppp` paints THREE content rows (echo line, `pppp`, prompt);
-# the pair of scanout frames — one per boot — is the pixel proof that the
-# bound grid left 8x16:
-#   run 04  the boot cell (8x16: rows at y 64/80/96). Glyph descent stays
-#           inside the cell, so the client band y 112..127 is EMPTY: for
-#           three rows of content there IS no row 4.
-#   run 05  the large rung (10x21: rows at y 64/85/106) after the monitor
-#           `font` gesture. Row 2 (the prompt) now paints through the same
-#           band — glyph bodies and the `g` descender down to y 126, the
-#           block cursor filling the cell — so the band MUST carry ink.
-# Ink below y=112 is impossible at 8x16 for this content and unavoidable at
-# 10x21: its appearance is the glyph-at-the-large-size pixel proof. Run 05's
-# serial report names both ladders — the boot look (text small + grid medium)
-# and the rung in force after (text large + grid large).
-#
-# TWO boots with ONE snapshot each, deliberately (the flake #1757 carries
-# as a fixup; OBSERVED 2026-09-26): when more than one kind-4 request is in flight the channel
-# coalesces it — the guest's `snap_pending` is a bool and the host's
-# `pendingSnapPath` is a single slot the next stream header steals — so a
-# multi-snapshot run can lose its first frame and misfile the rest (run 03
-# and the first M80i draft both did). A lone request on an idle guest serves
-# promptly (observed: the surviving streams in those runs), which is the
-# live-web-ttf.spec single-trigger pattern this pair uses. The boots are the
-# identical chain and content, so the frame pair states the same relation a
-# one-boot before/after would.
+# the zoom ladder leaves 8x16
+# Row 2 (the prompt) now paints through the same band — glyph bodies and the `g` descender down to
+# y 126, the block cursor filling the cell — so the band MUST carry ink.
 vgate_file font.txt <<'EOF'
 font
 font large
@@ -268,8 +154,7 @@ tty
 echo font-zoom-done
 EOF
 
-# Run 04: the pre-zoom control frame at the boot cell. This boot never runs
-# the gesture (asserted absent below), so the boot rung is the rung in force.
+# This boot never runs the gesture (asserted absent below), so the boot rung is the rung in force.
 vgate_run 04 -- --display --input --via-virtio --screen '$RUN_DIR/screen' \
     --cvc-snap --snapshot-out '$RUN_DIR/snap-04' \
     --script '$RUN_DIR/script.txt' \
@@ -287,17 +172,11 @@ vgate_assert 04 serial-absent '  grid=large (10x21)'
 vgate_assert 04 serial-absent '\[EXC\]'
 vgate_assert 04 serial-absent '[EXC] parking:'
 
-# The control frame: nothing in the client band below y=112 at the boot
-# cell. Window client = x 64..704, y 64..448 (run 01's refused-declare
-# rect); the 4 px inset keeps the sample off the window chrome (the M80k
-# probe's rule). "Ink" is theme-agnostic — pixels far from the snapshot's
-# own modal client background.
 vgate_assert 04 python-archive tools/gate/spec-support/live-term-depth.pyar assert-04-python-01
 
-# Run 05: the gesture and the post-zoom frame — same chain, same content.
-# script2 is the monitor `font` workflow: report the boot look (both
-# ladders), move to `large`, report again, then a plain command after the
-# zoom (the exec-order anchor, same as run 03: the run ends on a marker
+# Run 05: the gesture and the post-zoom frame — same chain, same content. script2 is the monitor
+# `font` workflow: report the boot look (both ladders), move to `large`, report again, then a
+# plain command after the zoom (the exec-order anchor, same as run 03: the run ends on a marker
 # only script2 prints).
 vgate_run 05 -- --display --input --via-virtio --screen '$RUN_DIR/screen' \
     --cvc-snap --snapshot-out '$RUN_DIR/snap-05' \
@@ -322,45 +201,16 @@ vgate_assert 05 serial-contains 'font-zoom-done'
 vgate_assert 05 serial-absent '\[EXC\]'
 vgate_assert 05 serial-absent '[EXC] parking:'
 
-# The gesture chain in order: the boot look is REPORTED before the zoom
-# (the one-key/two-ladders wart is visible in the report itself), the
-# zoom lands, the large rung is reported, and a monitor command still
-# runs after it (the guest is alive — same exec-order anchor as run 03).
 vgate_assert 05 python-archive tools/gate/spec-support/live-term-depth.pyar assert-05-python-01
 
-# The pair, in one probe: run 04's control frame and run 05's post-zoom
-# frame over the SAME band (y 112..127, the same 4 px inset and modal-bg
-# ink rule as run 04). The relation IS the deliverable — the identical
-# content's ink moved below y=111, which the 8x16 cell cannot do.
-# Thresholds: pre is strict zero by geometry (3 x 16-px rows end at
-# y=111); post > 60 is the measured scale of the prompt row's body and
-# descender ink (the probe prints the measured values).
 vgate_assert 05 python-archive tools/gate/spec-support/live-term-depth.pyar assert-05-python-02
 
-# --- M125e (#2590): GOTERM session state ------------------------------------
-# Runs 06/07 are SEATED boots of the save/restore half, mirroring the
-# go-wm-tabs runs 12/13 choreography: the tag-02 assert unstaged the
-# seat for the shim boots (03-05), so the tag-05 assert below re-stages
-# GOTABWM.ELF into the share and run 06 execs it fresh. GOTERM declares,
-# the user changes
-# directory, sets a variable, and paints a proof line — then the snapshot
-# chord asks every bound tab to serialize and the blob lands in
-# SESSION.TABS's `AS` trailer. Run 07 is a fresh boot: the seat loads the
-# file, re-execs GOTERM.ELF, and the app's restore lands the capped
-# scrollback tail, the saved cwd and env, and the alt flag.
-#
-# The scrollback itself is a captured BYTE STREAM (the kernel owns the
-# tty grid and exposes no readback), replayed read-only into the fresh
-# tty — the marker carries the byte count and the last complete line
-# (`tail=`), which is content proof on serial that the replayed stream
-# is what run 06 painted. `test "$V" = alive-7` / `test "$PWD" = /STATE`
-# are the engine's own status proof for env/cwd — the markerDone
-# contract this file's header documents.
+# GOTERM session state
 vgate_assert 05 python-archive tools/gate/spec-support/live-term-depth.pyar assert-05-python-03
 
-# The share carries the seat (tag-05 stage), so wm_autostart races this
-# exec — go-wm-tabs runs 12/13 carry the same shape: whichever instance
-# registers first is the live seat, the loser prints `seat-taken` once.
+# The share carries the seat (tag-05 stage), so wm_autostart races this exec — go-wm-tabs runs
+# 12/13 carry the same shape: whichever instance registers first is the live seat, the loser
+# prints `seat-taken` once.
 vgate_file script-06.txt <<'EOF'
 set GOMAXPROCS=1
 vf rm SESSION.TABS
@@ -376,9 +226,8 @@ vgate_file script3-06.txt <<'EOF'
 echo term-state-save-ok
 EOF
 
-# --input-string is a single runner slot (a repeat overwrites): the three
-# session lines go in ONE string, newline-submitted in order, and the
-# chord waits on the last line's marker.
+# input-string is a single runner slot (a repeat overwrites): the three session lines go in ONE
+# string, newline-submitted in order, and the chord waits on the last line's marker.
 vgate_run 06 -- --display --input --via-virtio --screen '$RUN_DIR/screen' \
     --script '$RUN_DIR/script-06.txt' \
     --script2 '$RUN_DIR/script2-06.txt' \
@@ -400,13 +249,11 @@ vgate_assert 06 serial-contains 'goterm: attached'
 vgate_assert 06 serial-contains 'goterm: line cd STATE'
 vgate_assert 06 serial-contains 'goterm: line set GOTERM_STATE_X=alive-7'
 vgate_assert 06 serial-contains 'goterm: line echo SCROLL-PROOF-LINE'
-# A fresh tab has no stored state — the restore request is the honest
-# empty answer, never a fabricated blob.
+# A fresh tab has no stored state — the restore request is the honest empty answer, never a
+# fabricated blob.
 vgate_assert 06 serial-absent 'goterm: state restored'
 vgate_assert 06 serial-absent 'goterm: state refused'
-# The snapshot chord asked the bound tab; GOTERM staged its blob at
-# appver 2 (M154c #2927 bumped termStateVersion 1 -> 2 for the profile
-# field) and the seat stored it into the session.
+
 vgate_assert 06 serial-contains 'gotabwm: state ask id='
 vgate_assert 06 serial-contains 'gotabwm: state save id='
 vgate_assert 06 serial-contains 'ver=2'
@@ -416,27 +263,13 @@ vgate_assert 06 serial-contains 'term-state-save-ok'
 vgate_assert 06 serial-absent '\[EXC\]'
 vgate_assert 06 serial-absent '[EXC] parking:'
 
-# Byte-level on the share: the .tabs v2 `AS` trailer carries one entry —
-# appver 2, and GOTERM's v2 blob framing (u8 fmt | u8 flags | u16 cwd |
-# u16 envN | pairs | u32 scroll | u16 profLen | profile). The decoded
-# fields must be exactly what the session produced: cwd /STATE, three env
-# pairs, a stream tail holding the proof line, and an empty profile (run
-# 06 never applies one).
+# The decoded fields must be exactly what the session produced: cwd /STATE, three env pairs, a
+# stream tail holding the proof line, and an empty profile (run 06 never applies one).
 vgate_assert 06 python-archive tools/gate/spec-support/live-term-depth.pyar assert-06-python-01
 
-# Run 07 (M125e / #2590): the restore half — a FRESH boot loads the file
-# run 06 left, re-execs GOTERM.ELF, and the app's restore_state request
-# hands the blob back. The replayed stream tail, cwd, env, and alt flag
-# are all asserted: the marker carries them, and two `test` lines make
-# the ENGINE prove the env var and cwd are live ($? is a status only the
-# real engine computes — the markerDone contract).
-#
-# The probes must be typed through the cv-input HID map, which has no
-# `$` or `"` usage (observed run 07 r1: KEY-SEQ aborted on the literal
-# `test "$X" = v` line and zero keystrokes landed). The engine check
-# therefore lives in share scripts: `source /PENV.SH` / `source /PCWD.SH`
-# are all-mappable, and each run's markerDone status IS the engine's own
-# verdict on the restored env/cwd.
+# The engine check therefore lives in share scripts: `source /PENV.SH` / `source /PCWD.SH` are
+# all-mappable, and each run's markerDone status IS the engine's own verdict on the restored
+# env/cwd.
 vgate_assert 06 python-archive tools/gate/spec-support/live-term-depth.pyar assert-06-python-02
 
 vgate_file script-07.txt <<'EOF'
@@ -449,19 +282,10 @@ vgate_file script3-07.txt <<'EOF'
 echo term-state-restore-ok
 EOF
 
-# Input waits on `goterm: prompt` — the strictest precondition: the
-# editor loop is live AND finishReexec has long since committed the
-# adopted window's focus (serial: `tab focus id=3` -> `session live` ->
-# `state restore` -> `ready` -> `prompt`, over ~1.5 s). No `dui focus`:
-# it takes kernel window ids, not tab indices — `dui focus 0` aims at the
-# seat's own launcher, and the recorded focus arrives on its own anyway.
-#
-# script3 is held on the LAST probe's line marker, not the restore one:
-# the cv-input ladder paces one stroke per 0.25 s of guest rx-pool
-# consumption — gating the run's end on `state restored` let the expect
-# match mid-typing and the VM stopped with the strokes undelivered
-# (observed run 07 r3: two strokes enqueued, then SUCCESS). The line
-# marker can only print once the whole string was consumed.
+# Run 07 input waits on `goterm: prompt`, after focus, restore, and ready have all committed; do
+# not use `dui focus` because it takes kernel window ids, not tab indices. script3 waits on the
+# last probe's line marker because cv-input strokes can still be undelivered when `state restored`
+# prints.
 vgate_run 07 -- --display --input --via-virtio --screen '$RUN_DIR/screen' \
     --script '$RUN_DIR/script-07.txt' \
     --input-string 'source /PENV.SH'$'\n''source /PCWD.SH'$'\n' \
@@ -476,11 +300,9 @@ vgate_assert 07 serial-contains 'gotabwm: session load n=1 mode=restore'
 vgate_assert 07 serial-contains 'gotabwm: session reexec n=1'
 vgate_assert 07 serial-contains 'gotabwm: session exec GOTERM.ELF'
 vgate_assert 07 serial-contains 'gotabwm: session live n=1'
-# The seat's session reexec path names the bin but never crosses the
-# loader's `exec: loaded` line — `session exec GOTERM.ELF` is the marker.
+
 vgate_assert 07 serial-absent 'exec: loaded GOTERM.ELF'
-# The seat staged the stored blob for the re-exec'd tab; GOTERM's own
-# restore decoded it — the marker's fields ARE the serialized state.
+
 vgate_assert 07 serial-contains 'gotabwm: state restore id='
 vgate_assert 07 serial-contains 'goterm: state restored cwd=/STATE'
 vgate_assert 07 serial-contains 'env=3'
@@ -497,62 +319,21 @@ vgate_assert 07 serial-contains 'term-state-restore-ok'
 vgate_assert 07 serial-absent '\[EXC\]'
 vgate_assert 07 serial-absent '[EXC] parking:'
 
-# Ordering: the restore marker lands BEFORE the first prompt, and both
-# engine proofs run after it — a restored blob that never applied could
-# not produce `done status=0` on either probe.
+# Ordering: the restore marker lands BEFORE the first prompt, and both engine proofs run after it
+# — a restored blob that never applied could not produce `done status=0` on either probe.
 vgate_assert 07 python-archive tools/gate/spec-support/live-term-depth.pyar assert-07-python-01
 
-# The tag-02 unstage precedent, again: the two legs behind run 07 (M121c's
-# hints leg and M154a's run 08) are SHIM boots of the run-01 chain — the
-# drag coords and the single-prompt choreography were written for the
-# refused-declare 64,48 640x400 rect at the BOOT font pair (grid medium,
-# 8x16). Runs 06/07 leave the seat AND its saved session on the share; an
-# unrestored boot after them seats every later run, reexecs the stored
-# tabs (doubled `goterm: ready`/`prompt`), and lands the run-08 drag on
-# the wrong window rect. Run 05's `font large` is the other leak: it
-# persists `font_size` into SETTINGS.TXT on the share, so every later
-# boot's grid is 10x21 — 18 visible rows, the 22-row script output
-# scrolls, and the run-08 drag captures a shifted window of it (observed:
-# `tty: copy 368 bytes` seated and `399 bytes` shim for the 499 B region).
+# Runs 08/09 must be shim boots: unstage the seat/session and reset run 05's persisted font size
+# first, or seat geometry, session reexec, and the 10x21 grid invalidate the run-01 drag
+# coordinates and prompt choreography.
 vgate_assert 07 python-archive tools/gate/spec-support/live-term-depth.pyar assert-07-python-02
 
-# --- M121c (#2566) run 09: the '?' chord-hint overlay + child pass-through --
-# GOTERM is a tty front-end: '?' at the prompt paints the registry's rows
-# on the alternate screen (app + seat + kernel-terminal chrome — this
-# window answers all three scopes) and a lone Esc pops it. The pass-through
-# half the card names: while `read` blocks inside RunLine the main loop is
-# not reading the tty, so a '?' keystroke is stdin, not the overlay chord —
-# proven by the byte landing in HINTS-Q.OUT on the share and by `hints`
-# being absent until after the echo submits.
-#
-# The runner's input slots are one apiece (a repeat overwrites — the run-06
-# comment), so the whole guest-side conversation rides ONE chord batch on
-# ONE anchor plus ONE input-string: `read Q` opens the leg, `?` + Return
-# answer the blocked `read`, `source /HINTSE.SH` types the write of $Q
-# into the share (`$` and `>` are outside the cv-input HID map — the same
-# reason run 07 probes via PENV.SH/PCWD.SH).
-#
-# The overlay-open '?' is NOT in the batch at all: a batch-internal '?' is
-# hopeless against the n==1 check because poll_input drains the whole
-# used ring per pass — a neighbour report 0.25 s away co-delivers and a
-# bundled '?' is literal text (observed: `line ?` 127 from a batch-end '?'
-# at an idle prompt, PROVEN by the return probe). Instead --input-string
-# fires a guaranteed-lone '?' on `goterm: done status=1` — the unique
-# marker HINTSE.SH's trailing `false` produces AFTER the editor has
-# resumed its own read. The batch ENDS on '?' too: whichever '?' lands
-# first at a live FileRead opens; the second one closes it (the overlay's
-# own read loop pops '?' out of ANY-sized read, so the batch-side '?'
-# stays useful even bundled).
-#
-# The backspaces are dead time, not input, three times over: between the
-# `read Q` submit and the stdin '?' (a '?' that lands in the editor's
-# post-submit window, BEFORE the builtin arms its stdin read, gets queued
-# as the NEXT line — observed: `line ?` 127 while `read` went on to eat
-# the source line as ITS stdin); before `source` (`read` consumes
-# TypeAhead in one drain and DROPS whatever trails the newline —
-# observed: 's','o' lost -> `urce` 127); and before the trailing '?' (a
-# child-time keystroke rides the M98f stash and is Fed back as literal
-# text, never the chord).
+# run 09: the '?' chord-hint overlay + child pass-through
+# The runner has one input slot of each kind: the conversation uses one chord batch plus one lone
+# `--input-string '?'`. The overlay-opening '?' must fire after `goterm: done status=1`; a batched
+# '?' can co-deliver as literal text. Backspaces are deliberate dead time around read/source
+# boundaries where queued or trailing input is dropped. HINTSE.SH is sourced because `$`/`>` are
+# outside the HID map.
 vgate_file script-hints.txt <<'EOFX'
 exec GOTERM.ELF
 EOFX
@@ -573,11 +354,7 @@ vgate_run 09 -- --display --input --via-virtio --screen '$RUN_DIR/screen-09' \
 
 vgate_assert 09 serial-contains 'goterm: ready'
 vgate_assert 09 serial-contains 'goterm: line read Q'
-# n= is the registry's own count for GOTERM's scope (app + seat +
-# kernel-terminal): 36 at M121c, 48 after the M121b/M121e/M132/M137
-# additions, 52 with the M190a clip-menu, M190b shot pair and M190e
-# lock seat rows — re-pinned, not relaxed (the value is what the
-# registry reports today; a drift in the overlay's row list fails here).
+# n= is a strict registry-count pin for GOTERM's scope, not a relaxed lower bound.
 vgate_assert 09 serial-contains 'goterm: hints n=52'
 vgate_assert 09 serial-contains 'goterm: hints row ctrl+shift+c copy the terminal selection'
 vgate_assert 09 serial-contains 'goterm: hints row ctrl+shift+p summon the command palette'
@@ -586,24 +363,14 @@ vgate_assert 09 serial-contains 'rx-term-hints-ok'
 vgate_assert 09 serial-absent '[EXC] parking:'
 vgate_assert 09 share-contains 'HINTS-Q.OUT' '?'
 
-# The pass-through pin: `read` was blocking on stdin when the first '?' was
-# injected, so that byte had to go to the shell's stdin — the hints n= line
-# may only appear after the HINTSE line, never inside the read window.
-# (The anchor is the typed `source` line: the literal `echo $Q >` it runs
-# cannot be typed — `$`/`>` are outside the HID map.)
+# The pass-through pin: `read` was blocking on stdin when the first '?' was injected, so that byte
+# had to go to the shell's stdin — the hints n= line may only appear after the HINTSE line, never
+# inside the read window.
 vgate_assert 09 python-archive tools/gate/spec-support/live-term-depth.pyar assert-09-python-01
 
-# --- M154a (#2926) run 08: bracketed paste ON by default ---------------------
-# The card's class-B proof, with NO opt-out anywhere. `cat SCRIPT2.SH`
-# paints 20 RUNNABLE lines (each appends a row to PL.TXT on the share),
-# the drag copies all 20 rows (~499 B — under the 512 B clipboard, over
-# the old 256 B input queue), and Ctrl+Shift+V lands them BRACKETED
-# because the editor now writes ?2004h with every line-read prompt. Two
-# assertions follow from that: nothing submits between the paste push and
-# the Enter chord — no `goterm: line` may appear there — and the Enter
-# produces ONE submit whose script ran all 20 lines, read back by the
-# monitor's `cat PL.TXT` (the append path makes the print serial-visible,
-# where tty output is not).
+# run 08: bracketed paste ON by default
+# The drag copies about 499 B, over the old 256 B input queue. With bracketed paste on by default,
+# no submit may occur before Enter; Enter produces one submit that runs all 20 pasted lines.
 vgate_file paste-done.txt <<'EOFX'
 cat PL.TXT
 echo rx-bracketed-paste-ok
@@ -633,8 +400,4 @@ vgate_assert 08 serial-contains 'rx-bracketed-paste-ok'
 vgate_assert 08 serial-absent '\[EXC\]'
 vgate_assert 08 serial-absent '[EXC] parking:'
 
-# The pin: copy = exactly the 20 script rows (499 B), the paste push = the
-# DECSET-wrapped count (499 + 12), ZERO submits between the push and the
-# Enter (one `goterm: line` in the whole window, holding all 20 lines in
-# its one marker), and the monitor's cat proves every line ran.
 vgate_assert 08 python-archive tools/gate/spec-support/live-term-depth.pyar assert-08-python-01

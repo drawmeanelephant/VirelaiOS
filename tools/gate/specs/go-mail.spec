@@ -14,10 +14,9 @@ vgate_name go-mail "M227b #4119 + M227a #4118 + M187c #3184 + M193a #3253 + M193
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-# The monitor's exec verb packs at most 8 argv slots and the program
-# name takes one (max_exec_args); every leg stays inside the bound
-# because the account file carries host/user/from/sni and the password
-# arrives through the store — never argv.
+# The monitor's exec verb packs at most 8 argv slots and the program name takes one
+# (max_exec_args); every leg stays inside the bound because the account file carries
+# host/user/from/sni and the password arrives through the store — never argv.
 vgate_file script-01.txt <<'EOF'
 net ip 10.0.0.1
 net arp 10.0.0.2
@@ -52,8 +51,7 @@ net arp 10.0.0.2
 exec GOMAIL.ELF --tls use Lists
 EOF
 
-# Runs 07/08 carry no net lines at all: search is a cache read and must
-# never dial.
+# Runs 07/08 carry no net lines at all: search is a cache read and must never dial.
 vgate_file script-07.txt <<'EOF'
 exec GOMAIL.ELF search weekly
 EOF
@@ -62,8 +60,6 @@ vgate_file script-08.txt <<'EOF'
 exec GOMAIL.ELF search orchid
 EOF
 
-# Runs 09/10 ask for TLS with no net configured: the dial fails and the
-# verb answers from the cache — hit and miss both named.
 vgate_file script-09.txt <<'EOF'
 exec GOMAIL.ELF --tls fetch INBOX 9
 EOF
@@ -74,12 +70,7 @@ EOF
 
 vgate_setup_python_archive tools/gate/spec-support/go-mail.pyar setup-01
 
-# --- Run 01: the card leg — IMAP4+TLS fetch/list/read journey ---------
-#
-# 'fetch INBOX 1 2 3' over the gate-roots TLS dial: account file ->
-# LIST two boxes -> SELECT 3 EXISTS -> the bounded ENVELOPE list ->
-# seq 1 text/plain verbatim, seq 2 text/html rendered stripped, seq 3
-# multipart whose report.pdf attachment lists by name and refuses.
+# Run 01: the card leg — IMAP4+TLS fetch/list/read journey
 vgate_run 01 -- \
     --screen '$RUN_DIR/screen' \
     --via-virtio \
@@ -112,27 +103,20 @@ vgate_assert 01 serial-contains 'gomail: cache /host/MAIL/BODIES'
 vgate_assert 01 serial-absent 'gomail: error'
 vgate_assert 01 serial-absent 'gomail: refuse plaintext'
 vgate_assert 01 serial-absent 'gomail: cache-fail'
-# The credential itself never echoes — not from the file (there is no
-# pass=), not from the store read, not from LOGIN.
+# The credential itself never echoes — not from the file (there is no pass=), not from the store
+# read, not from LOGIN.
 vgate_assert 01 serial-absent 'gate-pass'
 vgate_assert 01 serial-absent '[EXC] parking:'
-# The cache really landed: the share holds the folders, the envelopes,
-# and the bodies the wire just proved.
 vgate_assert 01 share-contains MAIL/BOXES 'INBOX'
 vgate_assert 01 share-contains MAIL/HDRS 'gate hello'
 vgate_assert 01 share-contains MAIL/BODIES 'line one of the gate body'
-# M208b: the attachment landed base64-decoded with an index row.
 vgate_assert 01 share-contains MAIL/report.pdf '%PDF-1.4 gate report bytes'
 vgate_assert 01 share-contains MAIL/ATTACH 'report.pdf'
-# The wire half: the fixture transcript carries the exact tagged
-# commands — a program that never ran cannot produce them.
+# The wire half: the fixture transcript carries the exact tagged commands — a program that never
+# ran cannot produce them.
 vgate_assert 01 python-archive tools/gate/spec-support/go-mail.pyar assert-01-python-01
 
-# --- Run 02: SMTP+TLS submit -------------------------------------------
-#
-# One multipart/mixed message: greeting -> EHLO -> AUTH PLAIN ->
-# MAIL/RCPT -> dot-stuffed DATA carrying the plaintext part and the
-# bounded COMPOSE.PDF attachment as canonical base64 -> 250 queued -> QUIT.
+# Run 02: SMTP+TLS submit
 vgate_run 02 -- \
     --screen '$RUN_DIR/screen-02' \
     --via-virtio \
@@ -153,13 +137,7 @@ vgate_assert 02 serial-absent 'gate-pass'
 vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 python-archive tools/gate/spec-support/go-mail.pyar assert-02-python-01
 
-# --- Run 03: plaintext without consent refuses by name -----------------
-#
-# GOMAIL.TXT carries no transport answer and the exec has no flag, so
-# the request is plaintext and unconsented: the named refusal prints
-# BEFORE any dial — no socket, no fixture traffic, no net config. The
-# store read precedes the dial boundary, so 'gomail: secret mail-gate'
-# lands first — the credential resolved even though the wire refused.
+# Run 03: plaintext without consent refuses by name
 vgate_run 03 -- \
     --screen '$RUN_DIR/screen-03' \
     --via-virtio \
@@ -172,7 +150,7 @@ vgate_assert 03 serial-absent 'gomail: dial'
 vgate_assert 03 serial-absent 'gomail: imap ready'
 vgate_assert 03 serial-absent '[EXC] parking:'
 
-# --- Run 04: the consent answer — --plain dials and fetches -------------
+# Run 04: the consent answer — --plain dials and fetches
 vgate_run 04 -- \
     --screen '$RUN_DIR/screen-04' \
     --via-virtio \
@@ -191,10 +169,7 @@ vgate_assert 04 serial-absent 'gomail: error'
 vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 python-archive tools/gate/spec-support/go-mail.pyar assert-04-python-01
 
-# --- Run 05: 'use Sent' — folder browsing over the real LIST ------------
-#
-# M193a: LIST paints the folders, `use` SELECTs the named one and writes
-# the remembered selection + folder list into /host/MAIL/.
+# Run 05: 'use Sent' — folder browsing over the real LIST
 vgate_run 05 -- \
     --screen '$RUN_DIR/screen-05' \
     --via-virtio \
@@ -218,11 +193,7 @@ vgate_assert 05 share-contains MAIL/USE 'Sent'
 vgate_assert 05 share-contains MAIL/BOXES 'Sent'
 vgate_assert 05 python-archive tools/gate/spec-support/go-mail.pyar assert-05-python-01
 
-# --- Run 06: 'use Lists' — no fake folders ------------------------------
-#
-# The seeded BOXES remembers 'Lists' but the wire LIST does not: `use`
-# validates over the REAL LIST, so the name refuses by name and no
-# SELECT is ever sent.
+# Run 06: 'use Lists' — no fake folders
 vgate_run 06 -- \
     --screen '$RUN_DIR/screen-06' \
     --via-virtio \
@@ -240,7 +211,7 @@ vgate_assert 06 serial-absent 'gomail: error'
 vgate_assert 06 serial-absent '[EXC] parking:'
 vgate_assert 06 python-archive tools/gate/spec-support/go-mail.pyar assert-06-python-01
 
-# --- Run 07: 'search weekly' — seeded-cache header hit, no dial ----------
+# Run 07: 'search weekly' — seeded-cache header hit, no dial
 vgate_run 07 -- \
     --screen '$RUN_DIR/screen-07' \
     --via-virtio \
@@ -254,7 +225,7 @@ vgate_assert 07 serial-absent 'gomail: dial'
 vgate_assert 07 serial-absent 'gomail: error'
 vgate_assert 07 serial-absent '[EXC] parking:'
 
-# --- Run 08: 'search orchid' — seeded-cache body hit, no dial ------------
+# Run 08: 'search orchid' — seeded-cache body hit, no dial
 vgate_run 08 -- \
     --screen '$RUN_DIR/screen-08' \
     --via-virtio \
@@ -267,12 +238,7 @@ vgate_assert 08 serial-absent 'gomail: dial'
 vgate_assert 08 serial-absent 'gomail: error'
 vgate_assert 08 serial-absent '[EXC] parking:'
 
-# --- Run 09: cache-miss fetch — offline names itself, never fabricates ---
-#
-# --tls asks for the wire with no net configured: the dial fails, the
-# offline leg paints the remembered folders + INBOX envelopes, then
-# 'gomail: cache-miss INBOX 9' names the miss — no 'gomail: body 9' is
-# ever invented.
+# Run 09: cache-miss fetch — offline names itself, never fabricates
 vgate_run 09 -- \
     --screen '$RUN_DIR/screen-09' \
     --via-virtio \
@@ -290,7 +256,7 @@ vgate_assert 09 serial-absent 'gomail: hdr 9'
 vgate_assert 09 serial-absent 'gomail: error'
 vgate_assert 09 serial-absent '[EXC] parking:'
 
-# --- Run 10: offline read — a remembered body paints offline --------------
+# Run 10: offline read — a remembered body paints offline
 vgate_run 10 -- \
     --screen '$RUN_DIR/screen-10' \
     --via-virtio \
@@ -301,17 +267,9 @@ vgate_assert 10 serial-contains 'gomail: body 1 text/plain'
 vgate_assert 10 serial-contains 'gomail: text line one of the gate body'
 vgate_assert 10 serial-contains 'gomail: closed'
 
-# --- Runs 11-13 (M196b #3379): the credential legs ---------------------
-#
-# Every dial above already proved the store row works ('gomail: secret
-# mail-gate' + the wire's own LOGIN/AUTH bytes — the fixture account
-# carries no pass=). These three legs name the three refusal shapes:
-# run 11's GOMAIL-PLAIN.TXT still carries a plaintext pass= row and the
-# file refuses by name before any dial; run 12's --pass argv refuses the
-# same way (a password never rides the command line — the flag is
-# recognized only so the refusal can name it); run 13 steers the lookup
-# at mail-ghost via --user, which nothing provisioned, so the named
-# secret_not_found refusal lands before any socket opens.
+# Runs 11-13: credential refusal controls
+# Plaintext pass= file, --pass argv, and unprovisioned --user each refuse before dialing; secret
+# values never echo.
 vgate_file script-11.txt <<'EOF'
 exec GOMAIL.ELF --account /host/GOMAIL-PLAIN.TXT --tls fetch INBOX
 EOF
@@ -323,8 +281,8 @@ vgate_run 11 -- \
 
 vgate_assert 11 serial-contains 'gomail: refuse pass /host/GOMAIL-PLAIN.TXT'
 vgate_assert 11 serial-contains 'gomail: closed'
-# No account line prints for a refused file, no socket opens, and the
-# seeded value never echoes — the refusal names the row, not the secret.
+# No account line prints for a refused file, no socket opens, and the seeded value never echoes
+# — the refusal names the row, not the secret.
 vgate_assert 11 serial-absent 'gomail: account'
 vgate_assert 11 serial-absent 'gomail: dial'
 vgate_assert 11 serial-absent 'gomail: login'
@@ -342,7 +300,6 @@ vgate_run 12 -- \
 
 vgate_assert 12 serial-contains 'gomail: refuse pass argv'
 vgate_assert 12 serial-contains 'gomail: closed'
-# The argv refusal lands before the file even loads.
 vgate_assert 12 serial-absent 'gomail: account'
 vgate_assert 12 serial-absent 'gomail: dial'
 vgate_assert 12 serial-absent 'gomail: login'
@@ -366,16 +323,8 @@ vgate_assert 13 serial-absent 'gomail: login'
 vgate_assert 13 serial-absent 'gate-pass'
 vgate_assert 13 serial-absent '[EXC] parking:'
 
-# --- Runs c1-c3 (M193d #3256): the chain's mail leg, K=3 ---------------
-# The contact card's mail-them row execs `GOMAIL.ELF send --to
-# grace@example.com` — the two-token --to form, no subject/body flags.
-# Each leg drives that same verb shape at the SMTP+TLS fixture (the
-# --tls flag stands in for the account file's transport row, which the
-# spec's GOMAIL.TXT deliberately lacks): 'gomail: rcpt
-# grace@example.com' is the argv's own echo and the transcript's
-# RCPT TO:<grace@example.com> is the wire-level receipt. Three
-# identical tagged runs is the K=3 acceptance — the same boot, three
-# times, unchanged.
+# Runs c1-c3: the chain's mail leg, K=3
+# Three identical tagged runs is the K=3 acceptance — the same boot, three times, unchanged.
 vgate_file script-c.txt <<'EOF'
 net ip 10.0.0.1
 net arp 10.0.0.2
@@ -439,23 +388,7 @@ vgate_assert c3 serial-absent 'gomail: refuse'
 vgate_assert c3 serial-absent '[EXC] parking:'
 vgate_assert c3 python-archive tools/gate/spec-support/go-mail.pyar assert-c3-python-01
 
-# --- Runs w1-w3 (M208a #3822): the window legs, K=3 ---------------------
-#
-# A bare `exec GOMAIL.ELF` — the dock/launcher's argv shape — opens the
-# tabapp window under a live GOTABWM seat. Each leg first clears the
-# cache's remembered box + corpus so the open is deterministic: no USE
-# means resolveBox's INBOX default, no HDRS/BODIES means the pane's
-# evidence can only come from THIS leg's fetch. The chord batch is just
-# 'f,f' — the pane nav letters/arrows stay app-side (the seat's chord
-# palette claims some of them, so the leg proves the model through the
-# keys that always reach): the first Fetch runs the existing fetch path
-# and the fixture's envelopes land as the pane's new rows — "the new
-# mail" the leg proves; the second reads seq 1's body through the same
-# path and the message pane renders it on reload. GOMAIL-TLS.TXT is
-# cloned over GOMAIL.TXT in each leg's own script (the shared file
-# stays transport-less for run 03; the legs run LAST so the mutation
-# reaches no CLI leg). SESSION.TABS is cleared so no stale session row
-# re-execs a second GOMAIL tab mid-leg.
+# Runs w1-w3: the window legs, K=3
 vgate_file script-w.txt <<'EOF'
 net ip 10.0.0.1
 net arp 10.0.0.2
@@ -510,7 +443,6 @@ vgate_assert w1 serial-contains 'gomail: fetch done'
 vgate_assert w1 serial-absent 'gomail: error'
 vgate_assert w1 serial-absent 'gomail: refuse'
 vgate_assert w1 serial-absent '[EXC] parking:'
-# The fetched rows really landed on the share.
 vgate_assert w1 share-contains MAIL/HDRS 'gate hello'
 vgate_assert w1 python-archive tools/gate/spec-support/go-mail.pyar assert-w1-python-01
 
@@ -566,29 +498,9 @@ vgate_assert w3 serial-absent 'gomail: refuse'
 vgate_assert w3 serial-absent '[EXC] parking:'
 vgate_assert w3 python-archive tools/gate/spec-support/go-mail.pyar assert-w3-python-01
 
-# --- Runs m1-m3 (M208b #3823): compose/send + attachment hand-off, K=3 --
-#
-# Each leg boots the seat, opens the window, and types a whole message
-# through the compose pane: 'c' opens it, the To/Subject/Body fields
-# fill in order (Tab walks the ring), Ctrl-S submits through the same
-# runSend path the verb drives — the fixture's RCPT TO:<Postmaster> is the
-# wire receipt. 'q' then quits the window so the console is free again.
-# script3 runs the four attachment legs in order: fetch Attach saves
-# the three fixture parts under /host/MAIL (base64-decoded), `open`
-# routes invite.ics to GOCLOCK's headless merge and card.vcf to
-# GOFILES' contact face, and payload.bin refuses by type — saved,
-# never executed. The leg's own script clears ATTACH, the saved names,
-# and GOCLOCK.ALARM first so all three runs are byte-identical.
-# exec spawns async (the shell does not wait), so each leg runs under
-# `&` and the following `fg` lines hold it: one fg waits up to ~5 ticks
-# on the latest background job, so the run of fgs gives the fetch its
-# whole window before the opens read MAIL/ATTACH — without the wait
-# the opens race the fetch and refuse on the missing index. The opened
-# handlers are grandchildren — fg waits only for the gomail job that
-# spawned them — so the leg's --script-expect-tail holds the VM 30 s
-# past the payload.bin refuse marker: GOFILES.ELF streams 3.5 MiB and
-# Go-inits before its contact markers print, which the default 1.5 s
-# tail cut off (#3858).
+# Runs m1-m3: compose/send + attachment hand-off, K=3
+# Each iteration clears ATTACH, saved names, and GOCLOCK.ALARM. Fetch runs backgrounded; the
+# `fg` chain must finish before open legs read MAIL/ATTACH or they race the missing index.
 vgate_file script-m.txt <<'EOF'
 net ip 10.0.0.1
 net arp 10.0.0.2
@@ -672,14 +584,12 @@ vgate_assert m1 serial-contains 'exec: loaded GOTABWM.ELF'
 vgate_assert m1 serial-contains 'gotabwm: mode live'
 vgate_assert m1 serial-contains 'gomail: open id='
 vgate_assert m1 serial-contains 'gomail: window'
-# The compose pane typed, submitted and named itself.
 vgate_assert m1 serial-contains 'gomail: compose'
 vgate_assert m1 serial-contains 'gomail: smtp ready'
 vgate_assert m1 serial-contains 'gomail: mail gate@fixture.local'
 vgate_assert m1 serial-contains 'gomail: rcpt Postmaster'
 vgate_assert m1 serial-contains 'gomail: sent bytes='
 vgate_assert m1 serial-contains 'gomail: compose sent'
-# The fetch proved the Attach box and saved all three parts.
 vgate_assert m1 serial-contains 'gomail: box Attach'
 vgate_assert m1 serial-contains 'gomail: select Attach exists=3'
 vgate_assert m1 serial-contains 'gomail: attach 1 invite.ics text/calendar'
@@ -688,8 +598,6 @@ vgate_assert m1 serial-contains 'gomail: attach 3 payload.bin application/octet-
 vgate_assert m1 serial-contains 'gomail: saved /host/MAIL/invite.ics'
 vgate_assert m1 serial-contains 'gomail: saved /host/MAIL/card.vcf'
 vgate_assert m1 serial-contains 'gomail: saved /host/MAIL/payload.bin'
-# The opens= route: .ics -> GOCLOCK's merge markers, .vcf -> GOFILES'
-# contact face, .bin -> named refusal and no exec.
 vgate_assert m1 serial-contains 'gomail: open invite.ics handler=GOCLOCK.ELF'
 vgate_assert m1 serial-contains 'goclock: import 09:00 weekly Mail sync'
 vgate_assert m1 serial-contains 'goclock: import done added=1 refused=0'
@@ -778,16 +686,7 @@ vgate_assert m3 serial-absent 'gomail: attach-fail'
 vgate_assert m3 serial-absent '[EXC] parking:'
 vgate_assert m3 python-archive tools/gate/spec-support/go-mail.pyar assert-m3-python-01
 
-# --- Runs a1-a3 (M227a #4118): the mail actions engine -------------------
-#
-# a1 composes a reply and a forward from the fixture's real envelope and
-# decoded body: In-Reply-To/References ride the SMTP wire and the quoted
-# original is in DATA. a2 walks every mutation verb in fixture order:
-# flag, copy, APPEND, MOVE-capable move, move-to-Trash delete, and a
-# permanent UIDPLUS expunge behind --confirm. Cache-drop markers are the
-# coherence contract after mutation. a3 uses the plaintext fixture (which
-# advertises neither MOVE nor UIDPLUS): move and permanent delete refuse
-# by capability after the probe and before any mutating UID command.
+# Runs a1-a3: the mail actions engine
 vgate_file script-a1.txt <<'EOS'
 net ip 10.0.0.1
 net arp 10.0.0.2
@@ -923,8 +822,6 @@ vgate_assert a2 serial-contains 'gomail: append Sent bytes='
 vgate_assert a2 serial-contains 'gomail: move 1 Trash'
 vgate_assert a2 serial-contains 'gomail: delete 1 trash'
 vgate_assert a2 serial-contains 'gomail: delete 1 expunge'
-# Mutation coherence is explicit: destination and source cache memory is
-# dropped rather than trusted across copy/append/move/delete renumbering.
 vgate_assert a2 serial-contains 'gomail: cache-drop Sent'
 vgate_assert a2 serial-contains 'gomail: cache-drop INBOX'
 vgate_assert a2 serial-contains 'gomail: cache-drop Trash'
@@ -933,19 +830,8 @@ vgate_assert a2 serial-absent 'gomail: refuse'
 vgate_assert a2 serial-absent '[EXC] parking:'
 vgate_assert a2 python-archive tools/gate/spec-support/go-mail.pyar assert-a2-python-01
 
-# --- Runs b1-b3 (M227b #4119): the window acts, K=3 ---------------------
-#
-# Each leg fetches Sent in the window, replies to its first row through the
-# action engine's real IMAP composition path, picks COMPOSE.PDF through the
-# shared FilePicker, closes the compose pane, and quits with the draft still
-# local. script3 then execs GOMAIL.ELF again: the draft restore marker must
-# come from the bounded MAIL/DRAFT-1 file, not session memory. The second
-# chord batch closes the restored draft and proves delete's in-window
-# confirm is real: Enter alone would be the safe default No, so the batch
-# tabs to Yes before Enter. Each repetition deletes the first visible Sent
-# row; because the prior repetition removed one, the three runs act on the
-# first three distinct fixture messages without depending on pane navigation
-# chords.
+# Runs b1-b3: the window acts, K=3
+# Draft restore must come from bounded MAIL/DRAFT-1, not session memory.
 vgate_file script-b.txt <<'EOS'
 net ip 10.0.0.1
 net arp 10.0.0.2
@@ -1102,21 +988,10 @@ vgate_assert a3 serial-absent 'gomail: delete 1 expunge'
 vgate_assert a3 serial-absent '[EXC] parking:'
 vgate_assert a3 python-archive tools/gate/spec-support/go-mail.pyar assert-a3-python-01
 
-# --- Runs j1-j3 (M227d #4121): the comms journey, K=3 -------------------
-#
-# One boot walks the arc end to end. The window starts on Trash (the
-# corpus the action legs deliberately leave there), fetches the first row, replies
-# through the wire-proven prefill, picks COMPOSE.PDF in
-# the shared FilePicker, and closes with the draft local. A fresh GOMAIL
-# relaunch restores that DRAFT-1 file, Ctrl-S submits the reply with its
-# attachment, and the original is moved to INBOX only after the move
-# prompt's typed destination is accepted. script4 then runs the emailed
-# weekly-TZID invite through the opens= hand-off: fetch Attach saves
-# invite.ics, GOCLOCK imports it, the first row edits 09:00 -> 08:30, and
-# export -> clear -> re-import -> export must produce byte-equal output
-# whose canonical VCALENDAR still carries TZID/RRULE/EXDATE. Each journey
-# consumes the first Trash row, so the three repetitions re-enter the same
-# shape on the fixture's next original.
+# Runs j1-j3: the comms journey, K=3
+# A fresh relaunch restores DRAFT-1; reply+attachment submits, the original moves only after the
+# typed destination is accepted, and invite export/clear/re-import must stay byte-equal with
+# TZID/RRULE/EXDATE.
 vgate_file script-j.txt <<'EOS'
 net ip 10.0.0.1
 net arp 10.0.0.2

@@ -15,9 +15,7 @@ vgate_name go-gostore "M110c #2405: GOSTORE GUI — browse/search/detail/install
 vgate_share none
 vgate_runner_flags -Xswiftc -DSPIKE
 
-# --- scripts -----------------------------------------------------------------
-# Phase a always configures the hermetic net before anything dials, then
-# execs GOSTORE (or the one GOSH -c step some legs need).
+# scripts
 vgate_file script-01a.txt <<'EOF'
 net ip 10.0.0.1
 net arp 10.0.0.2
@@ -204,10 +202,10 @@ vgate_file script-14b.txt <<'EOF'
 echo rx-gostore-14-ok
 EOF
 
-# --- setup -------------------------------------------------------------------
+# setup
 vgate_setup_python_archive tools/gate/spec-support/go-gostore.pyar setup-01
 
-# ---- 01: browse -> search -> detail -> install, each leg visible -----------
+# 01: browse -> search -> detail -> install, each leg visible
 vgate_run 01 -- \
     --via-virtio \
     --screen '$RUN_DIR/screen-01' \
@@ -237,11 +235,8 @@ vgate_assert 01 serial-contains 'gostore: stream rel release'
 vgate_assert 01 serial-contains 'gostore: stream main no-release'
 vgate_assert 01 serial-contains 'gostore: stream badkey sync-failed'
 vgate_assert 01 serial-contains 'gostore: stream revkey sync-failed'
-# The two keyring negatives refuse inside the FLINT children the GUI's own
-# catalog sync spawned — the live negatives on the happy-path boot.
 vgate_assert 01 serial-count 'flint: refuse key_unknown' 1
 vgate_assert 01 serial-count 'flint: refuse key_revoked' 1
-# install + every leg of the signed pipeline visible in the GUI's narration.
 vgate_assert 01 serial-contains 'gostore: install rel'
 vgate_assert 01 serial-contains 'gostore: leg sync'
 vgate_assert 01 serial-contains 'gostore: leg verify'
@@ -250,8 +245,6 @@ vgate_assert 01 serial-contains 'gostore: leg sha'
 vgate_assert 01 serial-contains 'gostore: leg publish'
 vgate_assert 01 serial-contains 'store: install ok GOHELLO.ELF version=1.0.0'
 vgate_assert 01 serial-contains 'gostore: install rc=0'
-# #3348: the install-done verdict stands the staged celebrate pose — the
-# decode receipt prints on the first frame the line paints with it.
 vgate_assert 01 serial-contains 'gostore: install mascot qoi 64x64'
 vgate_assert 01 serial-contains 'virelai-go OK'
 vgate_assert 01 serial-absent 'store: refuse'
@@ -261,7 +254,7 @@ vgate_assert 01 python-archive tools/gate/spec-support/go-gostore.pyar assert-01
 
 vgate_assert 01 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
 
-# ---- 02: replica advance + update through the GUI -> v2 runs --------------
+# 02: replica advance + update through the GUI -> v2 runs
 vgate_run 02 -- \
     --via-virtio \
     --screen '$RUN_DIR/screen-02' \
@@ -296,7 +289,7 @@ vgate_assert 02 python-archive tools/gate/spec-support/go-gostore.pyar assert-02
 
 vgate_assert 02 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
 
-# ---- 03: rollback through the GUI -> v1 runs -------------------------------
+# 03: rollback through the GUI -> v1 runs
 vgate_run 03 -- \
     --via-virtio \
     --screen '$RUN_DIR/screen-03' \
@@ -327,7 +320,7 @@ vgate_assert 03 python-archive tools/gate/spec-support/go-gostore.pyar assert-03
 
 vgate_assert 03 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
 
-# ---- 04: update killed mid-publish — the .prev target must survive ---------
+# 04: update killed mid-publish — the .prev target must survive
 vgate_run 04 -- \
     --via-virtio \
     --screen '$RUN_DIR/screen-04' \
@@ -357,7 +350,7 @@ vgate_assert 04 python-archive tools/gate/spec-support/go-gostore.pyar assert-04
 
 vgate_assert 04 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
 
-# ---- 05: rollback after the kill — the .prev target re-materializes --------
+# 05: rollback after the kill — the .prev target re-materializes
 vgate_run 05 -- \
     --via-virtio \
     --screen '$RUN_DIR/screen-05' \
@@ -387,7 +380,7 @@ vgate_assert 05 python-archive tools/gate/spec-support/go-gostore.pyar assert-05
 
 vgate_assert 05 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
 
-# ---- 06: elf_mismatch through the GUI update --------------------------------
+# 06: elf_mismatch through the GUI update
 vgate_run 06 -- \
     --via-virtio \
     --screen '$RUN_DIR/screen-06' \
@@ -414,7 +407,7 @@ vgate_assert 06 python-archive tools/gate/spec-support/go-gostore.pyar assert-06
 
 vgate_assert 06 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
 
-# ---- 07: release_mismatch — the tampered manifest refuses at browse --------
+# 07: release_mismatch — the tampered manifest refuses at browse
 vgate_run 07 -- \
     --via-virtio \
     --screen '$RUN_DIR/screen-07' \
@@ -438,7 +431,7 @@ vgate_assert 07 serial-absent '[EXC] parking:'
 
 vgate_assert 07 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
 
-# ---- 08: key_unknown + key_revoked — GUI install attempts refuse by name ---
+# 08: key_unknown + key_revoked — GUI install attempts refuse by name
 vgate_run 08 -- \
     --via-virtio \
     --screen '$RUN_DIR/screen-08' \
@@ -464,7 +457,7 @@ vgate_assert 08 serial-absent '[EXC] parking:'
 
 vgate_assert 08 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
 
-# ---- 09: prev_mismatch — torn .prev refuses the GUI rollback ---------------
+# 09: prev_mismatch — torn .prev refuses the GUI rollback
 vgate_run 09 -- \
     --via-virtio \
     --screen '$RUN_DIR/screen-09' \
@@ -489,7 +482,7 @@ vgate_assert 09 serial-absent '[EXC] parking:'
 
 vgate_assert 09 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
 
-# ---- 10: state_mismatch — torn live ELF refuses update AND rollback --------
+# 10: state_mismatch — torn live ELF refuses update AND rollback
 vgate_run 10 -- \
     --via-virtio \
     --screen '$RUN_DIR/screen-10' \
@@ -514,7 +507,7 @@ vgate_assert 10 serial-absent '[EXC] parking:'
 
 vgate_assert 10 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
 
-# ---- 11: remove through the GUI --------------------------------------------
+# 11: remove through the GUI
 vgate_run 11 -- \
     --via-virtio \
     --screen '$RUN_DIR/screen-11' \
@@ -540,7 +533,7 @@ vgate_assert 11 python-archive tools/gate/spec-support/go-gostore.pyar assert-11
 
 vgate_assert 11 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
 
-# ---- 12: install the v2 head, then pin to the prior signed head (v1) -------
+# 12: install the v2 head, then pin to the prior signed head (v1)
 vgate_run 12 -- \
     --via-virtio \
     --screen '$RUN_DIR/screen-12' \
@@ -574,7 +567,7 @@ vgate_assert 12 python-archive tools/gate/spec-support/go-gostore.pyar assert-12
 
 vgate_assert 12 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
 
-# ---- 13: ReleaseDepends resolved — NEEDY pulls BOUNCE first ----------------
+# 13: ReleaseDepends resolved — NEEDY pulls BOUNCE first
 vgate_run 13 -- \
     --via-virtio \
     --screen '$RUN_DIR/screen-13' \
@@ -604,7 +597,7 @@ vgate_assert 13 python-archive tools/gate/spec-support/go-gostore.pyar assert-13
 
 vgate_assert 13 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
 
-# ---- 14: dep_missing — ORPHAN names a release no stream carries ------------
+# 14: dep_missing — ORPHAN names a release no stream carries
 vgate_run 14 -- \
     --via-virtio \
     --screen '$RUN_DIR/screen-14' \

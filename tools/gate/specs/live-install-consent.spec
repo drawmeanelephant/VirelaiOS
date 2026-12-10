@@ -15,9 +15,7 @@ vgate_name live-install-consent "#2469 M116c: install-time consent — prompt st
 vgate_share none
 vgate_runner_flags -Xswiftc -DSPIKE
 
-# --- the probe: one binary exercising the two boundary words the consent
-# row grants (file -> share read, net -> slot-80 dial). Runs granted AND
-# refused from the same bytes: the row is the only variable. -----------
+# refused from the same bytes: the row is the only variable.
 vgate_file consent_probe.go <<'EOF'
 package main
 
@@ -55,7 +53,7 @@ func main() {
 }
 EOF
 
-# --- scripts -------------------------------------------------------------
+# scripts
 vgate_file script-01a.txt <<'EOF'
 net ip 10.0.0.1
 net arp 10.0.0.2
@@ -82,8 +80,8 @@ vgate_file script-02b.txt <<'EOF'
 exec DENYME.ELF
 EOF
 
-# Monitor `exec` is fire-and-forget — sequential legs chain through the
-# script slots' -after markers, never through lines inside one file.
+# Monitor `exec` is fire-and-forget — sequential legs chain through the script slots' -after
+# markers, never through lines inside one file.
 vgate_file script-03a.txt <<'EOF'
 net ip 10.0.0.1
 net arp 10.0.0.2
@@ -112,10 +110,10 @@ vgate_file script-04c.txt <<'EOF'
 exec DENYME.ELF
 EOF
 
-# --- setup -----------------------------------------------------------------
+# setup
 vgate_setup_python_archive tools/gate/spec-support/live-install-consent.pyar setup-01
 
-# ---- 01: install -> prompt -> consent writes the row -> exec granted ------
+# 01: install -> prompt -> consent writes the row -> exec granted
 vgate_run 01 -- \
     --via-virtio \
     --screen '$RUN_DIR/screen-01' \
@@ -135,15 +133,10 @@ vgate_run 01 -- \
     --script3-after 'gostore: grant written name=GRANTME.ELF' \
     --script-expect 'probe: done' --timeout 900
 
-# The install's signed ask printed as the propose line, then the prompt
-# stood on the seat app and the typed gesture landed the hash-bound row.
 vgate_assert 01 serial-contains 'store: install ok GRANTME.ELF version=1.0.0'
 vgate_assert 01 serial-contains 'store: grant propose GRANTME.ELF words=file,memory,process,debug,net'
 vgate_assert 01 serial-contains 'gostore: consent name=GRANTME.ELF words=file,memory,process,debug,net'
 vgate_assert 01 serial-contains 'gostore: grant written name=GRANTME.ELF words=file,memory,process,debug,net'
-# The granted exec: measured, both boundary words land — "allowed"
-# reached the wire (the relay answered the SYN), and no denied receipt
-# names the app anywhere in the boot.
 vgate_assert 01 serial-contains 'verdict=measured name=GRANTME.ELF'
 vgate_assert 01 serial-contains 'probe: file read'
 vgate_assert 01 serial-contains 'probe: connected'
@@ -154,7 +147,7 @@ vgate_assert 01 serial-absent 'verdict=refused'
 vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 python-archive tools/gate/spec-support/live-install-consent.pyar assert-01-python-01
 
-# ---- 02: install -> prompt -> denial leaves the ambient floor --------------
+# 02: install -> prompt -> denial leaves the ambient floor
 vgate_run 02 -- \
     --via-virtio \
     --screen '$RUN_DIR/screen-02' \
@@ -179,10 +172,6 @@ vgate_assert 02 serial-contains 'store: grant propose DENYME.ELF words=file,memo
 vgate_assert 02 serial-contains 'gostore: consent name=DENYME.ELF words=file,memory,process,debug,net'
 vgate_assert 02 serial-contains 'gostore: grant declined name=DENYME.ELF'
 vgate_assert 02 serial-absent 'gostore: grant written name=DENYME.ELF'
-# The denied exec falls to the ambient floor: file and net are refused
-# BY NAME (the app and the word), the syscall answers honest EACCES the
-# app prints itself, and the app still reaches exit — debug/memory/
-# process are existence verbs the floor keeps.
 vgate_assert 02 serial-contains 'verdict=measured name=DENYME.ELF'
 vgate_assert 02 serial-contains 'refused:file_denied name=DENYME.ELF word=file'
 vgate_assert 02 serial-contains 'refused:net_denied name=DENYME.ELF word=net'
@@ -193,12 +182,7 @@ vgate_assert 02 serial-contains 'DENYME.ELF exited status=0'
 vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 python-archive tools/gate/spec-support/live-install-consent.pyar assert-02-python-01
 
-# ---- 03: the by-name negatives + the seat-or-cap gate on the verb ---------
-# Monitor-driven, each leg gated by the previous refusal's marker: the
-# caps-malformed manifest refuses caps_unknown by name, the unsigned
-# stream refuses through the keyring gate inside the FLINT child, and an
-# unprivileged `store consent` answers the seat-or-cap gate's EACCES —
-# nothing the publisher signs becomes power off a script.
+# 03: the by-name negatives + the seat-or-cap gate on the verb
 vgate_run 03 -- \
     --via-virtio \
     --screen '$RUN_DIR/screen-03' \
@@ -224,11 +208,7 @@ vgate_assert 03 serial-contains 'store: refuse eacces'
 vgate_assert 03 serial-absent 'store: grant written name=DENYME.ELF'
 vgate_assert 03 serial-absent '[EXC] parking:'
 
-# ---- 04: the scriptable consent chain --------------------------------------
-# decline writes nothing (the ambient floor stands), then the -u0
-# consent lands the row the denied install left pending — the exec runs
-# granted: the whole declare -> answer -> confined-run chain without a
-# GUI in the loop.
+# 04: the scriptable consent chain
 vgate_run 04 -- \
     --via-virtio \
     --screen '$RUN_DIR/screen-04' \

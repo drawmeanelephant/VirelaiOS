@@ -27,15 +27,9 @@ EOF
 
 vgate_setup_python_archive tools/gate/spec-support/go-settings.pyar setup-01
 
-# The window opens at (48,48) native 560x360 — local = screen - (48,48).
-# Tab strip {8,8,544,20}: SIX ~90px cells since M165b's access tab —
-# Services centre local (136,18) -> screen (184,66). `shadow` (an on|off
-# toggle) is display row 4 on a fresh share: row local y 122..140 — the
-# press lands on the row BODY local (200,131) -> screen (248,179), the
-# new M122e gesture (not the toggle plate, which rowControlClick already
-# owned).
-# Each press is a d+u PAIR (the run-04 lesson: one 'c' message can land
-# inside a single slow pointer tick and collapse to no edge).
+# `shadow` (an on|off toggle) is display row 4 on a fresh share: row local y 122..140 — the
+# press lands on the row BODY local (200,131) -> screen (248,179), the new gesture (not the
+# toggle plate, which rowControlClick already owned).
 vgate_run 01 -- \
     --screen '$RUN_DIR/screen' \
     --via-virtio \
@@ -49,15 +43,12 @@ vgate_run 01 -- \
     --script-expect 'rx-goset-ok' --timeout 300
 
 vgate_assert 01 serial-contains 'VirelaiOS kernel has seized control.'
-# Shim-mode proof: the seat never registered, so the kernel's own pointer
-# path delivered every press — the only route MOUSE_DOWN reaches GOSET.
+# Shim-mode proof: the seat never registered, so the kernel's own pointer path delivered every
+# press — the only route MOUSE_DOWN reaches GOSET.
 vgate_assert 01 serial-contains 'exec: loaded GOSET.ELF'
 vgate_assert 01 serial-contains 'goset: declare refused'
 vgate_assert 01 serial-contains 'goset: ready keys='
-# The click legs: the toggle press set the row, the tab-header press
-# opened Services, and the Esc pop landed back on Settings — the `goset:
-# tab settings` line is the pop's only producer in this run (the pointer
-# batch never clicks the Settings cell).
+
 vgate_assert 01 serial-contains 'goset: set shadow=on'
 vgate_assert 01 serial-contains 'goset: tab services'
 vgate_assert 01 serial-contains 'goset: services n='
@@ -65,47 +56,20 @@ vgate_assert 01 serial-exact 'goset: tab settings' 1
 vgate_assert 01 serial-contains 'goset: saved keys='
 vgate_assert 01 serial-contains 'goset: close'
 vgate_assert 01 serial-contains 'goset OK'
-# The toggled value persisted: the share's SETTINGS.TXT carries shadow=on.
+
 vgate_assert 01 share-contains 'SETTINGS.TXT' 'shadow=on'
 vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 serial-absent 'exited status=139'
 vgate_assert 01 serial-contains 'rx-goset-ok'
 
-# The chain as an ordering pin: set (the toggle click) -> tab services
-# (the header click) -> tab settings (Esc's pop) -> saved (Enter) ->
-# close (Esc's quit) — each marker can appear without the others, so the
-# order is the evidence.
 vgate_assert 01 python-archive tools/gate/spec-support/go-settings.pyar assert-01-python-01
 
-# --- run 02 (M165b / #2983): the a11y leg under the Go seat -----------------
-# The seat CANNOT be staged under its real name: this spec's other run is a
-# shim boot whose asserts hinge on `goset: declare refused`, and a share
-# carrying GOTABWM.ELF autostarts the seat at boot. It is staged as
-# GOTABWM.STAGE and renamed in-run (`vf mv`) — the file is literally
-# GOTABWM.ELF again by the time `exec` loads it, so grants and markers are
-# the autostart path's own. GOSET then opens under it, the typed `access`
-# line opens the sixth tab, and two typed key=value lines set + save
-# a11y.contrast=high and a11y.reduce_motion=on through the panel's
-# crash-safe publish. GOCALC — an ApplySettings caller — then opens and a
-# kind-4 scanout snap reads its window's background pixel as the
-# high-contrast Bg token; GOCLOCK's armed 3-second timer produces the
-# toast that prints `gotabwm: notify fade=off`.
-#
-# The file — not a bus subscription — is the reduce-motion channel: the
-# seat re-reads a11y.reduce_motion per queued toast, so a GOSET save from
-# seconds ago applies to the very next one (see notify.go's
-# refreshReduceMotion).
-#
-# Stage order is load-bearing: GOSET alone at first (it must hold focus
-# for the typed lines), then CALC + CLOCK together after the first save —
-# CALC's exec is what the snapshot's win-rect correlation anchors on.
-#
-# HOST PREREQUISITE (fails honestly when missing):
-#   bash tools/go/build-gotabwm.sh  -> .build/go/GOTABWM.ELF
-#   bash tools/go/build-gosh.sh     -> .build/go/GOSH.ELF (first-boot workspace)
-#   bash tools/go/build-goset.sh    -> .build/go/GOSET.ELF
-#   bash tools/go/build-gocalc.sh   -> .build/go/GOCALC.ELF
-#   bash tools/go/build-goclock.sh  -> .build/go/GOCLOCK.ELF
+# --- run 02: the a11y leg under the Go seat ---
+# It is staged as GOTABWM.STAGE and renamed in-run (`vf mv`) — the file is literally GOTABWM.ELF
+# again by the time `exec` loads it, so grants and markers are the autostart path's own.
+# GOSET then opens under it, the typed `access` line opens the sixth tab, and two typed
+# key=value lines set + save a11y.contrast=high and a11y.reduce_motion=on through the panel's
+# crash-safe publish.
 
 vgate_file script-02.txt <<'EOF'
 vf mv GOTABWM.STAGE GOTABWM.ELF
@@ -123,26 +87,11 @@ EOF
 
 vgate_setup_python_archive tools/gate/spec-support/go-settings.pyar setup-02
 
-# script2 fires on `gosh: attached`, NOT `gotabwm: mode live`: the
-# first-boot workspace's GOSH declares around the same marker, and the
-# seat hands focus to the LAST declare — anchoring on the shell's own
-# settle marker makes GOSET's declare the last one, so the typed lines
-# land in the panel (observed 2026-10-22: GOSET exec'd on `mode live`
-# lost the declare race; `access` et al. arrived as `gosh: line` input).
-#
-# The input-string is three typed lines: `access` opens the tab (the
-# `goset: tab access` marker is its only producer), then each key=value
-# line is apply+save on Enter — two `goset: set`/`goset: saved` pairs.
-# script3 waits on the SECOND save (keys=15: the fresh share's 13 + both
-# a11y rows) — firing on the first `saved` would exec the apps while the
-# third line was still typing, and a declare's focus steal would feed the
-# tail of it to the calculator (observed 2026-10-21: reduce_motion lost,
-# no fade=off marker, the run timed out on its own expect). Chords arm
-# GOCLOCK's 3-second custom timer on
-# the Timer tab ('e' opens the seconds entry; a bare '3' would arm the
-# 3-minute preset) — the go-clock run-02 idiom — and the snapshot trigger
-# is `timer armed 3`: CALC's window is composited by then and the toast
-# has not yet fired, so the probe reads a clean desktop.
+# script2 fires on `gosh: attached`, NOT `gotabwm: mode live`: the first-boot workspace's GOSH
+# declares around the same marker, and the seat hands focus to the LAST declare — anchoring on
+# the shell's own settle marker makes GOSET's declare the last one, so the typed lines land in
+# the panel (observed 2026-10-22: GOSET exec'd on `mode live` lost the declare race; `access` et
+# al. arrived as `gosh: line` input).
 vgate_run 02 -- \
     --screen '$RUN_DIR/screen-02' \
     --via-virtio --cvc-snap --snapshot-out '$RUN_DIR/snap-02' \
@@ -158,29 +107,26 @@ vgate_run 02 -- \
     --snapshot-after 'goclock: timer armed 3' \
     --script-expect 'gotabwm: notify fade=off' --timeout 300
 
-# The seat was absent at boot (shim note), then the staged rename+exec
-# seated it — `mode live` is the seat's own settled marker.
 vgate_assert 02 serial-contains 'GOTABWM.ELF not on the share (shim compositing)'
 vgate_assert 02 serial-contains 'exec: loaded GOTABWM.ELF'
 vgate_assert 02 serial-contains 'gotabwm: mode live'
 vgate_assert 02 serial-contains 'exec: loaded GOSET.ELF'
-# Under the seat the declare is accepted — the typed lines land in a
-# hosted window, not a shim orphan.
+
 vgate_assert 02 serial-contains 'goset: declare accepted'
 vgate_assert 02 serial-contains 'goset: ready keys='
-# The access tab opened, and both rows were set through it.
+
 vgate_assert 02 serial-contains 'goset: tab access'
 vgate_assert 02 serial-contains 'goset: set a11y.contrast=high'
 vgate_assert 02 serial-contains 'goset: set a11y.reduce_motion=on'
 vgate_assert 02 serial-contains 'goset: saved keys='
-# Both rows persisted on the share.
+
 vgate_assert 02 share-contains 'SETTINGS.TXT' 'a11y.contrast=high'
 vgate_assert 02 share-contains 'SETTINGS.TXT' 'a11y.reduce_motion=on'
-# CALC opened as a hosted window and presented.
+
 vgate_assert 02 serial-contains 'exec: loaded GOCALC.ELF'
 vgate_assert 02 serial-contains 'gocalc: declare accepted'
 vgate_assert 02 serial-contains 'gocalc: present'
-# The toast chain: armed, fired, queued — with the ramp switched off.
+
 vgate_assert 02 serial-contains 'exec: loaded GOCLOCK.ELF'
 vgate_assert 02 serial-contains 'goclock: timer armed 3'
 vgate_assert 02 serial-contains 'gotabwm: notify id='
@@ -188,42 +134,12 @@ vgate_assert 02 serial-contains 'gotabwm: notify fade=off'
 vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 serial-absent 'exited status=139'
 
-# The seat's workspace window — the surface hosted apps are composited
-# into — is the one win rect the seat reports (1024,528,256,192; observed
-# on both the go-wm-default single-app boot and this run). Its interior
-# must read the DarkHC table, never the plain Dark one — ApplySettings
-# took the a11y.contrast=high row GOSET saved. M197c (#3402) widened the
-# probe from Bg-only to the whole DarkHC token family: the hosted app's
-# armed-timer face paints BtnIdle surfaces over most of the rect, which
-# is the SAME proof (16/81 Bg + 63/81 BtnIdle read as a failure under the
-# old probe while the contrast apply had plainly landed). The token sets
-# mirror the run-03 rail probe.
 vgate_assert 02 snapshot-archive 'snap-02-*.raw' tools/gate/spec-support/go-settings.pyar assert-02-snapshot-01
 
-# --- run 03 (M177a / #3142): the three a11y keys WITH their consumers ------
-# Run 02's leftover GOTABWM.ELF autostarts the seat on this boot — the
-# rename only needed to exist once — and the tag-02 python below writes
-# the third row into SETTINGS.TXT, so the file the seat decodes at boot
-# carries a11y.contrast=high + a11y.reduce_motion=on + a11y.text_scale=150.
-# GOVIEW and WEB exec beside each other under it — the seat plus two
-# hosted Go runtimes, the card's three-runtime envelope.
-#
-#   - the seat's own chrome is an a11y.contrast consumer now: the token
-#     probe reports the DarkHC table and the rail's pixels are HC tokens;
-#   - `-play` is playback GOVIEW starts itself, so reduce_motion parks the
-#     ten-frame GIF on frame 1: `gview: motion reduced`, no `gview: play `;
-#   - WEB's cascade base is fontRung x text_scale/100: the effective
-#     medium rung (13) at 150 reads `web: text_scale=150 base=20`.
-#
-# EXTRA HOST PREREQUISITES (fails honestly when missing):
-#   bash tools/go/build-goview.sh        ->  .build/go/GOVIEW.ELF
-#   bash tools/go/build-web.sh browser   ->  .build/go/WEB.ELF
+# --- run 03: the three a11y keys WITH their consumers ---
 
 vgate_setup_python_archive tools/gate/spec-support/go-settings.pyar setup-03
 
-# The run-03 seed, written between the runs the same way go-gostalgia's
-# between-run restore does it: the GOSET save from run 02 already carries
-# the two rows it set, so append-if-absent is the honest complete seed.
 vgate_assert 02 python-archive tools/gate/spec-support/go-settings.pyar assert-02-python-01
 
 vgate_file script-03.txt <<'EOF'
@@ -231,10 +147,8 @@ exec GOVIEW.ELF -play /host/PLAY.GIF
 exec WEB.ELF
 EOF
 
-# The seat autostarts (run 02 left GOTABWM.ELF on the share); the script
-# waits on its settled marker, then both clients declare at once. The
-# snapshot rides `web: repaint` — WEB's start-surface settle — and the run
-# ends on `web: ready`, the marker-settle drain after it.
+# The seat autostarts (run 02 left GOTABWM.ELF on the share); the script waits on its settled
+# marker, then both clients declare at once.
 vgate_run 03 -- \
     --screen '$RUN_DIR/screen-03' \
     --via-virtio --cvc-snap --snapshot-out '$RUN_DIR/snap-03' \
@@ -243,53 +157,27 @@ vgate_run 03 -- \
     --snapshot-after 'web: repaint' \
     --script-expect 'web: ready' --timeout 300
 
-# The seat autostarted on the file that carries the a11y rows — the boot
-# path loaded it, so there is no `exec: loaded` line for it; `mode live`
-# is the seat's own settled marker.
 vgate_assert 03 serial-contains 'wm: autostart gotabwm (settings wm=gotabwm)'
 vgate_assert 03 serial-contains 'gotabwm: mode live'
-# The token probe itself says the seat's chrome is the DarkHC table — the
-# boot read applied a11y.contrast=high (DarkHC Bg/Surface/Border/Accent).
+
 vgate_assert 03 serial-contains 'gotabwm: tokens theme=dark bg=0x000000 surface=0x0d1117 border=0x8b949e accent=0x58a6ff'
-# GOVIEW: settings applied, three subscriptions landed, and -play stayed
-# parked — the reduce_motion gate's marker with NO playback receipt.
+
 vgate_assert 03 serial-contains 'exec: loaded GOVIEW.ELF'
 vgate_assert 03 serial-contains 'gview: loaded PLAY.GIF 160x120 GIF bytes=24121 frames=10'
 vgate_assert 03 serial-contains 'gview: settings subscribed key=a11y.reduce_motion'
 vgate_assert 03 serial-contains 'gview: motion reduced'
 vgate_assert 03 serial-contains 'gview: ready'
 vgate_assert 03 serial-absent 'gview: play '
-# WEB: the medium rung (13) at 150 percent is the 20px cascade base.
+
 vgate_assert 03 serial-contains 'exec: loaded WEB.ELF'
 vgate_assert 03 serial-contains 'web: text_scale=150 base=20'
 vgate_assert 03 serial-contains 'web: ready'
 vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 serial-absent 'exited status=139'
 
-# The rail is the seat's own chrome: two cells (GOVIEW, WEB) across the
-# 1280 band, focused cell Selection-filled, idle cell BtnIdle, gaps Bg —
-# the DarkHC answers (0x1f3a5f / 0x1c2128 / 0x000000, accent 0x58a6ff) and
-# none of the plain-Dark ones (0x2a4460 / 0x2d3748 / 0x182026 / 0x3b82f6).
 vgate_assert 03 snapshot-archive 'snap-03-*.raw' tools/gate/spec-support/go-settings.pyar assert-03-snapshot-01
 
-# --- run 04 (M183a / #3171): the table past 24 — the second bank -----------
-# The between-runs python (tagged to run 03, the seed-before-next-boot
-# idiom) rewrites SETTINGS.TXT as a #v2 file carrying the full known union
-# — all 24 rows a pre-M183a table held AT its cap — plus eight overflow
-# rows. Run 04 boots on it: the kernel's own `settings list` must print
-# every row (rows 25..32 are the second bank — at the old cap they dropped
-# silently at load), GOSET opens on the same file and renders the whole
-# 32-row table (`goset: ready keys=32`), and a bare Enter publishes the
-# table crash-safe with the overflow rows still in it.
-#
-# The seat autostarts on the seeded file (run 02's rename left
-# GOTABWM.ELF on the share; the seed carries wm=gotabwm init=on). The
-# script's `settings list` is a kernel-console command — it runs under the
-# live seat the same way run 03's `exec` lines did. The seed also removes
-# SESSION.TABS: the seat's dogfood restore of the earlier runs' tabs would
-# re-open a second GOSET and leave focus on a restored window — the
-# Return below must land in THE exec'd panel (observed: with the stale
-# session, five apps re-opened and no save marker ever printed).
+# --- run 04: the table past 24 — the second bank ---
 
 vgate_assert 03 python-archive tools/gate/spec-support/go-settings.pyar assert-03-python-01
 
@@ -298,11 +186,7 @@ settings list
 exec GOSET.ELF
 EOF
 
-# The script waits on the first-boot workspace's `gosh: attached`, NOT
-# `mode live` — the seat hands focus to the LAST declare, so GOSET must
-# exec after the workspace's shell settles or the later declare steals
-# the keystroke (the run-02 lesson). The bare Enter after
-# `goset: ready keys=32` is the crash-safe publish; the run ends on the
+# The bare Enter after `goset: ready keys=32` is the crash-safe publish; the run ends on the
 # save marker (graded run — the program's own line).
 vgate_run 04 -- \
     --screen '$RUN_DIR/screen-04' \
@@ -319,12 +203,9 @@ vgate_assert 04 serial-contains 'gotabwm: mode live'
 vgate_assert 04 serial-contains 'gosh: attached'
 vgate_assert 04 serial-contains 'exec: loaded GOSET.ELF'
 vgate_assert 04 serial-contains 'goset: declare accepted'
-# The kernel table held all 32 rows — every seeded pair prints from
-# `settings list`, rows 25..32 included. Under the old cap the tail
-# dropped silently at load and the dict compare fails.
+
 vgate_assert 04 python-archive tools/gate/spec-support/go-settings.pyar assert-04-python-01
-# GOSET decoded the same file and renders the whole list — the codec's
-# MaxKeys mirrors the banked cap, so keys=32 not 24.
+
 vgate_assert 04 serial-contains 'goset: ready keys=32 wm=gotabwm theme=dark'
 vgate_assert 04 serial-contains 'goset: saved keys=32'
 # And the overflow rows survived the panel's own crash-safe publish.
@@ -332,21 +213,7 @@ vgate_assert 04 share-contains 'SETTINGS.TXT' 'overflow7=zz7'
 vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 serial-absent 'exited status=139'
 
-# --- run 05 (M197c / #3402): a LIVE reduce_motion flip reaches the viewer ---
-# The card's leg: GOVIEW is already running -play on the ten-frame GIF —
-# actually playing, reduce_motion off at boot — when GOSET's access pane
-# writes a11y.reduce_motion=on. The save publishes, the seat broadcasts
-# kind-15 to the one subscriber, and the running viewer answers `gview:
-# motion reduced` — and parks: no `gview: play ` loop receipt may print
-# after that marker. The same bus shape go-edit run 15 proved for theme.
-#
-# The between-runs seed rewrites SETTINGS.TXT to the two rows the leg
-# needs (wm=gotabwm autostarts the seat run 02 left on the share; init=on
-# brings the first-boot GOSH workspace up) — the a11y rows are absent, so
-# the compiled defaults are in force and GOSET's write is a real off->on
-# transition the bus will fan out. SESSION.TABS goes away the same way
-# run 04's seed did: a restored GOSET would steal the declare/focus order
-# the typed lines need.
+# --- run 05: a LIVE reduce_motion flip reaches the viewer ---
 vgate_assert 04 python-archive tools/gate/spec-support/go-settings.pyar assert-04-python-02
 
 vgate_file script-05.txt <<'EOF'
@@ -354,13 +221,9 @@ exec GOVIEW.ELF -play /host/PLAY.GIF
 exec GOSET.ELF
 EOF
 
-# script fires on `gosh: attached`, not `mode live` — the run-02 lesson:
-# the seat hands focus to the LAST declare, so GOVIEW and GOSET exec only
-# after the first-boot workspace's shell settles, and GOSET (exec'd
-# second) holds the focus the typed lines need. `access` opens the pane
-# (its `goset: tab access` marker is the only producer), then the typed
-# key=value line is apply+save+publish on Enter. The run ends on the
-# viewer's live receipt — graded output, not a sleep.
+# script fires on `gosh: attached`, not `mode live` — the run-02 lesson: the seat hands focus to
+# the LAST declare, so GOVIEW and GOSET exec only after the first-boot workspace's shell
+# settles, and GOSET (exec'd second) holds the focus the typed lines need.
 vgate_run 05 -- \
     --screen '$RUN_DIR/screen-05' \
     --via-virtio \
@@ -375,11 +238,9 @@ vgate_assert 05 serial-contains 'gotabwm: mode live'
 vgate_assert 05 serial-contains 'gosh: attached'
 vgate_assert 05 serial-contains 'exec: loaded GOVIEW.ELF'
 vgate_assert 05 serial-contains 'gview: loaded PLAY.GIF 160x120 GIF bytes=24121 frames=10'
-# The Go seat is up, so the subscription landed — the mailbox the flip
-# will arrive on.
+
 vgate_assert 05 serial-contains 'gview: settings subscribed key=a11y.reduce_motion'
-# And it was really playing: at least one loop wrap receipt printed
-# BEFORE the settings write went out.
+
 vgate_assert 05 serial-contains 'gview: play '
 vgate_assert 05 serial-contains 'exec: loaded GOSET.ELF'
 vgate_assert 05 serial-contains 'goset: declare accepted'
@@ -387,21 +248,12 @@ vgate_assert 05 serial-contains 'goset: tab access'
 vgate_assert 05 serial-contains 'goset: set a11y.reduce_motion=on'
 vgate_assert 05 serial-contains 'goset: saved keys='
 vgate_assert 05 serial-contains 'goset: settings notified key=a11y.reduce_motion'
-# GOVIEW is the only a11y.reduce_motion subscriber in this boot.
+
 vgate_assert 05 serial-contains 'gotabwm: settings broadcast key=a11y.reduce_motion listeners=1'
 vgate_assert 05 serial-contains 'gview: motion reduced'
-# The write persisted, not just broadcast.
+
 vgate_assert 05 share-contains 'SETTINGS.TXT' 'a11y.reduce_motion=on'
 vgate_assert 05 serial-absent '[EXC] parking:'
 vgate_assert 05 serial-absent 'exited status=139'
 
-# The chain as an ordering pin, and the park as a liveness proof. Only
-# cross-process causality is safe to order on serial: GOSET's own
-# `settings notified` line is printed AFTER the publish RPC returned, so
-# the seat's broadcast — and the viewer's receipt — can flush to the log
-# before it (observed: broadcast and `motion reduced` both precede the
-# notified line's serial bytes). The guaranteed spine is subscribe < play
-# < set < broadcast < receipt; and the last `gview: play ` loop receipt
-# sits BEFORE the marker — once the notice applied, the armed timer's
-# next event found playing=false, so no wrap receipt can follow it.
 vgate_assert 05 python-archive tools/gate/spec-support/go-settings.pyar assert-05-python-01

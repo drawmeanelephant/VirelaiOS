@@ -155,14 +155,12 @@ vgate_assert 02 serial-contains 'gonet: failclosed ms='
 vgate_assert 02 serial-contains 'gonet: heartbeat survived load'
 vgate_assert 02 serial-contains 'gonet OK'
 vgate_assert 02 output-contains "NET-TCP: answered the guest's SYN"
-# The ORDER proof: a heartbeat line must appear AFTER the fail-closed line,
-# i.e. the second goroutine kept running while the read was failing.
+# The ORDER proof: a heartbeat line must appear AFTER the fail-closed line, i.e. the second
+# goroutine kept running while the read was failing.
 vgate_assert 02 python-archive tools/gate/spec-support/go-net.pyar assert-02-python-01
 
-# --- M67a (#1446): the vi socket surface, the N5 bar -----------------------
+# the vi socket surface, the N5 bar
 
-# Run 03 -- the host round trip through vi: DNS-resolve a NAME (the host
-# responder answers myhost.local -> 10.0.0.2), then Dial/Send/Recv the GET.
 vgate_run 03 -- --net '$RUN_DIR/cap3.bin' --net-arp-respond 10.0.0.2 \
     --net-dns-respond 10.0.0.2:53 --net-tcp-respond 10.0.0.2:8080 \
     --script '$RUN_DIR/script-vidns.txt' --script-expect 'gonet OK' --timeout 120
@@ -178,9 +176,6 @@ vgate_assert 03 output-contains "NET-TCP: answered the guest's HTTP request with
 vgate_assert 03 serial-absent 'govinet: FAIL'
 vgate_assert 03 serial-absent '[EXC] parking:'
 
-# Run 04 -- the loopback bar: the vi UDP seam's own-IP datagram comes back
-# to the guest's own listen ring. No --net is armed: there is no device to
-# leak onto, so a pass IS the loopback proof.
 vgate_run 04 -- --script '$RUN_DIR/script-viloop.txt' --script-expect 'gonet OK' --timeout 120
 
 vgate_assert 04 serial-contains 'govinet: viloop start'
@@ -191,9 +186,9 @@ vgate_assert 04 serial-contains 'gonet OK'
 vgate_assert 04 serial-absent 'govinet: viloop no echo'
 vgate_assert 04 serial-absent 'govinet: FAIL'
 
-# Run 05 -- the closed-port drop: 8081 has no responder, so the connect
-# waits in the kernel for its 30 s window and then refuses (rc = -1, the
-# kernel's einval on connect timeout) while the heartbeat keeps printing.
+# Run 05 -- the closed-port drop: 8081 has no responder, so the connect waits in the kernel for
+# its 30 s window and then refuses (rc = -1, the kernel's einval on connect timeout) while the
+# heartbeat keeps printing.
 vgate_run 05 -- --net '$RUN_DIR/cap5.bin' --net-arp-respond 10.0.0.2 \
     --net-tcp-respond 10.0.0.2:8080 \
     --script '$RUN_DIR/script-viclosed.txt' --script-expect 'gonet OK' --timeout 120
@@ -205,12 +200,9 @@ vgate_assert 05 serial-contains 'govinet: heartbeat survived load'
 vgate_assert 05 serial-contains 'gonet OK'
 vgate_assert 05 serial-absent 'govinet: FAIL'
 vgate_assert 05 serial-absent '[EXC] parking:'
-# The ORDER proof for a BLOCKING Dial: the heartbeat ran before the dial
-# started, and — the point — it kept running across the 30 s refused dial.
 vgate_assert 05 python-archive tools/gate/spec-support/go-net.pyar assert-05-python-01
 
-# No injection, NAT, relay, or other TCP responder is armed. Port 8081
-# goes unanswered by construction; the responder matches ONLY port 8080.
+# Port 8081 goes unanswered by construction; the responder matches ONLY port 8080.
 vgate_run connect -- --net '$RUN_DIR/connect.bin' --net-arp-respond 10.0.0.2 \
     --net-tcp-respond 10.0.0.2:8080 --script '$RUN_DIR/script-connect.txt' \
     --script2 '$RUN_DIR/script-connect-after.txt' --script2-after 'netconnect: done' \
@@ -236,13 +228,7 @@ vgate_assert connect-legacy serial-absent '[EXC] parking:'
 vgate_assert connect-legacy output-contains "NET-TCP: answered the guest's HTTP request with 200 OK"
 vgate_assert connect-legacy python-archive tools/gate/spec-support/go-net.pyar assert-connect-legacy-python-01
 
-# --- M99f (#2184): socket multiplicity ------------------------------------
-# The sshd+agentd+rfb shape: three processes each hold a vi.Listen slot-30
-# listener — three coexisting table listeners, distinct owners — while the
-# host dials two of them at once: two live connections, distinct 5-tuples,
-# in one capture. The listener-only 6003 proves the table holds more than
-# the two sockets a connection pair needs. Each accepted process exits
-# after the peer's FIN, so owner death also reclaims the sockets.
+# socket multiplicity
 
 vgate_file listener.go <<'EOF'
 package main
@@ -301,10 +287,6 @@ EOF
 
 vgate_setup_python_archive tools/gate/spec-support/go-net.pyar setup-04
 
-# The two 'done' markers are unordered across the two connections, so the
-# run ends on a script2 echo fired by a bounded delay after the SECOND
-# connection's listener reports — the same script2-delay mechanism the
-# live-net-tcp black-hole run uses.
 vgate_run multi -- --net '$RUN_DIR/multi.bin' --net-arp-respond 10.0.0.2 \
     --net-tcp-connect 10.0.0.1:6001 --net-tcp-connect 10.0.0.1:6002 \
     --net-tcp-connect-after 'listener: listen 6003' \
@@ -326,15 +308,10 @@ vgate_assert multi output-contains 'NET-TCP-CONNECT: sent SYN to 10.0.0.1:6002'
 vgate_assert multi output-contains 'NET-TCP-CONNECT: handshake complete'
 vgate_assert multi python-archive tools/gate/spec-support/go-net.pyar assert-multi-python-01
 
-# --- M99g (#2185): per-handle outbound conns -----------------------------
-# One process now holds several outbound vi.Dial connections: op-10 of
-# the slot-80 socket ABI mints a table handle per Dial, priced against
-# the kernel's own owner_limit (4 per process). The fifth Dial is the
-# bound's own ENOSPC, surfaced as ErrConnBusy BY NAME — there is no
-# userland copy of the bound. Two of the held conns carry data so the
-# capture shows two distinct guest source ports with interleaved
-# lifecycles; GONETSTAT.ELF runs alongside and its `netstat: sock`
-# diff-log must list the live conns with the owner's pid.
+# per-handle outbound conns
+# Two of the held conns carry data so the capture shows two distinct guest source ports with
+# interleaved lifecycles; GONETSTAT.ELF runs alongside and its `netstat: sock` diff-log must
+# list the live conns with the owner's pid.
 
 vgate_file dialpair.go <<'EOF'
 package main
@@ -446,8 +423,6 @@ EOF
 
 vgate_setup_python_archive tools/gate/spec-support/go-net.pyar setup-05
 
-# script2 ends the run a beat after the pair finishes: the markers are all
-# emitted by then, and netstat's diff-log has already printed the rows.
 vgate_run dialpair -- --net '$RUN_DIR/dialpair.bin' --net-arp-respond 10.0.0.2 \
     --net-tcp-respond 10.0.0.2:8080 \
     --script '$RUN_DIR/script-dialpair.txt' \
@@ -463,13 +438,9 @@ vgate_assert dialpair serial-absent 'dialpair: FAIL'
 vgate_assert dialpair serial-absent '[EXC] parking:'
 vgate_assert dialpair python-archive tools/gate/spec-support/go-net.pyar assert-dialpair-python-01
 
-# --- M95 prerequisite #2029: stdlib `net` on GOOS=virelai ---------------
-# The package compiles for in-process IPC only: net.Pipe is a real Conn
-# pair (channel plumbing, no netFD), while every path that would need a
-# kernel socket — dial, listen, DNS, interface enumeration — refuses with
-# a named error. GOPIPE.ELF is pure stdlib: no `virelai/vi` socket seam,
-# so a pass proves the std `net` port itself, not the SDK. The run arms
-# no network attachment on purpose: in-process IPC needs no peer.
+# prerequisite: stdlib `net` on GOOS=virelai
+# GOPIPE.ELF is pure stdlib: no `virelai/vi` socket seam, so a pass proves the std `net` port
+# itself, not the SDK.
 
 vgate_file gonetpipe.go <<'EOF'
 package main
@@ -612,18 +583,7 @@ vgate_assert pipe serial-contains 'gonetpipe: refused interface-addrs'
 vgate_assert pipe serial-absent 'gonetpipe: FAIL'
 vgate_assert pipe serial-absent '[EXC] parking:'
 
-# --- M117c (#2475, ADR 0057): the v6 transport legs -----------------------
-# UDP/IPv6 echo + TCP/IPv6 connect through the hermetic peer. The guest's
-# global forms from the RA's PIO + the EUI-64 IID ('net: v6 g6=... valid'
-# gates script2 — a connect before SLAAC settles would refuse no_src6),
-# the peer resolves through --net-ndp-respond, and the legs are:
-#   * `net udp6 listen/send/recv` — the monitor's own v6 datagram drive;
-#   * GOCONNECT6.ELF — `vi.Dial` on the BRACKETED v6 literal, then
-#     GET/200/close on the TCP6 responder;
-#   * GOPING.ELF on a bare v6 literal — the ping6 marshal (slots 59/60
-#     with the family tag).
-# HOST PREREQUISITE beyond the listed ones:
-#   bash tools/go/build-goping.sh -> .build/go/GOPING.ELF
+# the v6 transport legs
 
 vgate_file connect6.go <<'EOF'
 package main
@@ -678,9 +638,6 @@ vgate_setup_python_archive tools/gate/spec-support/go-net.pyar setup-07
 
 vgate_setup_python_archive tools/gate/spec-support/go-net.pyar setup-08
 
-# Run v6 -- the hermetic v6 fleet: the RA arms SLAAC, the NDP responder
-# resolves the peer, then the UDP echo, the TCP6 connect and the ping6
-# legs all land on the same peer.
 vgate_run v6 -- --net '$RUN_DIR/v6.bin' \
     --net-ra-respond '2001:db8:64::/64' \
     --net-ndp-respond '2001:db8:64::ff:fe00:2' \
@@ -711,23 +668,11 @@ vgate_assert v6 serial-absent '[EXC] parking:'
 vgate_assert v6 output-contains 'NET-UDP6: answered'
 vgate_assert v6 output-contains 'NET-TCP6: answered'
 vgate_assert v6 output-contains 'NET-ICMP6: answered'
-# The wire walk: the capture carries the guest's frames only — every
-# 0x86dd frame either the autonomous SLAAC/NDP traffic or the legs'
-# UDP/TCP/echo frames. The UDP datagram's pseudo-header checksum and the
-# SYN's are recomputed here — a corrupt one could not have been answered.
 vgate_assert v6 python-archive tools/gate/spec-support/go-net.pyar assert-v6-python-01
 
-# --- M179c (#3152): relay loss recovery — loss-rx, loss-tx, stall ----------
-# The `:relay` responder now keeps guest-bound bytes until the guest ACKs
-# them and retransmits on RTO + three duplicate ACKs. The legs inject loss
-# through VIRELAI_NET_DROP's gate channel: the DSL forwards no per-run
-# environment, so each leg stages `net-drop-<tag>` (the relay resolves its
-# tag from the harness-owned `--serial vm-serial-<tag>.log` argv). GONETLOSS
-# moves a multi-segment request AND a multi-segment reply so `every 5th`
-# fires in both directions; the reply's tail is the N10 responder's pinned
-# body, byte-checked by the fixture. The stall leg drops every guest-bound
-# segment — the bounded retransmission budget exhausts and the relay's
-# named RST lands (~160 s at the 200 ms doubling schedule).
+# relay loss recovery — loss-rx, loss-tx, stall
+# The stall leg drops every guest-bound segment until the bounded retransmission budget exhausts
+# and the relay emits the named RST.
 
 vgate_file net-drop-loss-rx <<'EOF'
 rx:5
@@ -877,8 +822,6 @@ vgate_setup_python_archive tools/gate/spec-support/go-net.pyar setup-09
 
 vgate_setup_python_archive tools/gate/spec-support/go-net.pyar setup-10
 
-# loss-rx -- every 5th guest-bound segment is discarded: the relay's own
-# retransmission (RTO + dup-ACK) repairs it; the pinned body lands intact.
 vgate_run loss-rx -- --net '$RUN_DIR/loss-rx.bin' --net-arp-respond 10.0.0.2 \
     --net-tcp-respond 10.0.0.2:8080:relay --net-tcp-respond-relay 127.0.0.1:24080 \
     --script '$RUN_DIR/script-loss.txt' --script-expect 'gonetloss: done' --timeout 180
@@ -893,8 +836,6 @@ vgate_assert loss-rx output-contains 'dropped guest-bound segment #5'
 vgate_assert loss-rx output-contains 'retransmitted'
 vgate_assert loss-rx python-archive tools/gate/spec-support/go-net.pyar assert-loss-rx-python-01
 
-# loss-tx -- every 5th guest->host segment is discarded: the guest's own
-# retransmission (existing kernel path) lands the request intact.
 vgate_run loss-tx -- --net '$RUN_DIR/loss-tx.bin' --net-arp-respond 10.0.0.2 \
     --net-tcp-respond 10.0.0.2:8080:relay --net-tcp-respond-relay 127.0.0.1:24080 \
     --script '$RUN_DIR/script-loss.txt' --script-expect 'gonetloss: done' --timeout 180
@@ -908,9 +849,8 @@ vgate_assert loss-tx output-contains 'VIRELAI_NET_DROP armed (tx:5)'
 vgate_assert loss-tx output-contains 'dropped guest->host segment #5'
 vgate_assert loss-tx python-archive tools/gate/spec-support/go-net.pyar assert-loss-tx-python-01
 
-# stall -- every guest-bound segment is discarded: the bounded
-# retransmission budget exhausts and the relay's named RST lands — the
-# same observable reset the old stallLimit emitted.
+# stall -- every guest-bound segment is discarded: the bounded retransmission budget exhausts
+# and the relay's named RST lands — the same observable reset the old stallLimit emitted.
 vgate_run stall -- --net '$RUN_DIR/stall.bin' --net-arp-respond 10.0.0.2 \
     --net-tcp-respond 10.0.0.2:8080:relay --net-tcp-respond-relay 127.0.0.1:24080 \
     --script '$RUN_DIR/script-loss.txt' --script-expect 'gonetloss: reset' --timeout 300

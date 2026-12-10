@@ -11,13 +11,9 @@ vgate_fmt kernel/src/*.zig user/src/*.zig build.zig
 
 vgate_setup_python_archive tools/gate/spec-support/live-sandbox-negatives.pyar setup-01
 
-# --- run 01: the refusal battery -----------------------------------------
-# The exec-refused names emit their receipts synchronously inside the
-# `exec` line and never spawn; the live probes are sequenced through the
-# script stages — the 16-slot task ring cannot hold five Go ELFs at once
-# (observed: `newosproc: sys_thread create failed` on the fourth) — each
-# stage waits on the previous program's own terminal marker, so at most
-# two probes are alive at once and the run ends on the last one's.
+# run 01: the refusal battery
+# Exec refusals are synchronous and spawn nothing. Live probes use separate script stages because
+# the 16-slot task ring cannot hold five Go ELFs; each stage waits on the prior terminal marker.
 vgate_file script-01.txt <<'EOF'
 net ip 10.0.0.1
 net arp 10.0.0.2
@@ -55,7 +51,7 @@ vgate_run 01 -- --net '$RUN_DIR/cap.bin' \
     --script4 '$RUN_DIR/script-01d.txt' --script4-after 'rowwrite: done name=WRITER.ELF op=batch' \
     --script-expect 'auditprobe: PASS' --timeout 90
 
-# --- ambient floor: an unlisted binary stays confined --------------------
+# ambient floor: an unlisted binary stays confined
 vgate_assert 01 serial-contains 'verdict=measured name=NOROW.ELF'
 vgate_assert 01 serial-contains 'refused:file_denied name=NOROW.ELF word=file'
 vgate_assert 01 serial-contains 'refused:net_denied name=NOROW.ELF word=net'
@@ -64,7 +60,7 @@ vgate_assert 01 serial-contains 'negprobe: net denied name=NOROW.ELF rc=EACCES'
 vgate_assert 01 serial-contains 'negprobe: done name=NOROW.ELF'
 vgate_assert 01 serial-contains 'NOROW.ELF exited status=0'
 
-# --- undeclared words: the row grants the other word, refuses this one ---
+# undeclared words: row grants the other word, refuses this one
 vgate_assert 01 serial-contains 'verdict=measured name=NONET.ELF'
 vgate_assert 01 serial-contains 'negprobe: file ok name=NONET.ELF'
 vgate_assert 01 serial-contains 'refused:net_denied name=NONET.ELF word=net'
@@ -77,7 +73,7 @@ vgate_assert 01 serial-contains 'negprobe: file denied name=NOFILE.ELF rc=EACCES
 vgate_assert 01 serial-contains 'negprobe: net ok name=NOFILE.ELF'
 vgate_assert 01 serial-absent 'denied name=NOFILE.ELF word=net'
 
-# --- the full-words control: same bytes, both calls land ------------------
+# the full-words control: same bytes, both calls land
 vgate_assert 01 serial-contains 'verdict=measured name=GRANTED.ELF'
 vgate_assert 01 serial-contains 'negprobe: file ok name=GRANTED.ELF'
 vgate_assert 01 serial-contains 'negprobe: net ok name=GRANTED.ELF'
@@ -97,10 +93,10 @@ vgate_assert 01 serial-contains 'auditprobe: PASS actor='
 vgate_assert 01 serial-absent 'auditprobe: FAIL'
 vgate_assert 01 serial-contains 'negprobe: done name=GRANTED.ELF'
 vgate_assert 01 serial-absent 'denied name=GRANTED.ELF'
-# "Allowed" reached the wire — the responder saw the SYNs.
+
 vgate_assert 01 output-contains 'NET-TCP: answered the guest'
 
-# --- stale + poisoned rows: refused by name, no process born -------------
+# stale + poisoned rows: refused by name, no process born
 vgate_assert 01 serial-contains 'verdict=refused:grant_stale name=STALE.ELF'
 vgate_assert 01 serial-contains 'STALE.ELF: exec refused (grant_stale'
 vgate_assert 01 serial-absent 'verdict=measured name=STALE.ELF'
@@ -119,8 +115,6 @@ vgate_assert 01 serial-contains 'AGENTD.ELF: exec refused (name_unprovisioned'
 vgate_assert 01 serial-absent 'verdict=measured name=AGENTD.ELF'
 vgate_assert 01 serial-absent 'AGENTD.ELF exited'
 
-# --- row-write escapes, unprivileged: the seat-or-cap gate, the self-name
-# check, and the file-ABI GRANTS.TXT write all answer EACCES --------------
 vgate_assert 01 serial-contains 'verdict=measured name=WRITER.ELF'
 vgate_assert 01 serial-contains 'rowwrite: admin read name=WRITER.ELF rc=EACCES'
 vgate_assert 01 serial-contains 'rowwrite: admin write name=WRITER.ELF target=VICTIM.ELF rc=EACCES'
@@ -128,19 +122,14 @@ vgate_assert 01 serial-contains 'rowwrite: self write name=WRITER.ELF target=WRI
 vgate_assert 01 serial-contains 'rowwrite: file write name=WRITER.ELF target=GRANTS.TXT rc=EACCES'
 vgate_assert 01 serial-contains 'rowwrite: done name=WRITER.ELF op=batch'
 vgate_assert 01 serial-absent 'denied name=WRITER.ELF'
-# The receipt that nothing landed: the share's GRANTS.TXT is byte-identical
-# to the seeded fixture (no VICTIM row, no WRITER self-row, no file write).
+
 vgate_assert 01 share-equals 'GRANTS.TXT' 'grants-seeded.txt'
 
-# --- posture: enforce boots emit no audit receipts, no exceptions --------
+# posture: enforce boots emit no audit receipts, no exceptions
 vgate_assert 01 serial-absent 'verdict=audit:'
 vgate_assert 01 serial-absent '[EXC] parking:'
 
-# --- run 02: the CAP_PROC_ADMIN holder's row writes -----------------------
-# `exec -u0` = uid_system + kernel_caps (the monitor's admin spawn). The
-# batch runs in-process order: self-name write (EACCES), the forged
-# FORGED.ELF binding (lands — it is the consent-shaped write), the
-# malformed line (EINVAL), the op-0 read (the gate's admit half).
+# run 02: the CAP_PROC_ADMIN holder's row writes
 vgate_file script-02.txt <<'EOF'
 exec -u0 WRITER.ELF adminbatch
 EOF
@@ -155,33 +144,29 @@ vgate_run 02 -- --net '$RUN_DIR/cap2.bin' \
     --script2 '$RUN_DIR/script-02b.txt' --script2-after 'rowwrite: done name=WRITER.ELF op=adminbatch' \
     --script-expect 'neg-02-done' --timeout 90
 
-# Never the app the row names — the cap holder cannot widen its own row.
 vgate_assert 02 serial-contains 'rowwrite: self write name=WRITER.ELF target=WRITER.ELF rc=EACCES'
-# The strict grammar answers malformed input by name.
+
 vgate_assert 02 serial-contains 'rowwrite: admin write name=WRITER.ELF target=MALROW.ELF rc=EINVAL'
-# The gate's admit half: reads and the well-formed cross-app write land.
+
 vgate_assert 02 serial-contains 'rowwrite: admin read name=WRITER.ELF rc=OK'
 vgate_assert 02 serial-contains 'rowwrite: admin write name=WRITER.ELF target=FORGED.ELF rc=OK'
 vgate_assert 02 serial-contains 'rowwrite: admin write name=WRITER.ELF target=REVOKED.ELF rc=OK'
 vgate_assert 02 serial-contains 'auditprobe: PASS grantrows grant_denied='
-# ...but a written row cannot arm bytes it does not pin: FORGED.ELF's
-# measured sha mismatches the written row and refuses grant_stale.
+# A written row cannot arm bytes it does not pin: FORGED.ELF's measured sha mismatches the written
+# row and refuses grant_stale.
 vgate_assert 02 serial-contains 'verdict=refused:grant_stale name=FORGED.ELF'
 vgate_assert 02 serial-contains 'FORGED.ELF: exec refused (grant_stale'
 vgate_assert 02 serial-absent 'verdict=measured name=FORGED.ELF'
 vgate_assert 02 serial-absent 'FORGED.ELF exited'
-# The forged row persisted as text (the write landed); VICTIM and MALROW
-# never did — the table's honest state is on the share.
+
 vgate_assert 02 share-contains 'GRANTS.TXT' 'FORGED.ELF'
 vgate_assert 02 python-archive tools/gate/spec-support/live-sandbox-negatives.pyar assert-02-python-01
 vgate_assert 02 serial-absent '[EXC] parking:'
 
-# --- run 03: M217c denial flood containment -------------------------------
-# FLOOD.ELF carries audit/memory/process/debug but deliberately not file/net.
-# In one process instance it makes 100 identical refused file opens, drains
-# slot 97 itself, validates that exactly one new structured denial summary
-# represents the first 64 attempts while counters carry 63 coalesces and 36
-# suppressions, and re-reads its own lifecycle create record after the flood.
+# run 03: denial flood containment
+# FLOOD makes 100 identical file-open refusals in one process; exactly one structured summary
+# covers the first 64, counters split 63 coalesces/36 suppressions, and the lifecycle record
+# remains readable.
 vgate_file script-03.txt <<'EOF'
 exec FLOOD.ELF
 EOF

@@ -24,14 +24,7 @@ EOF
 
 vgate_setup_python_archive tools/gate/spec-support/go-sheet.pyar setup-01
 
-# --- run 01: values, a SUM, and the recalculation leg -----------------------
-# Chord trace (grid starts focused on A1; a printable char seeds the edit
-# line, 'return' commits it):
-#   A1 <- '2'; down -> A2 <- '3'; up,right -> B1 <- '=sum[a1:a2]' -> 5;
-#   left -> A1 <- '10' -> B1 recalcs to 13; right,right -> C1 so no probed
-#   cell sits under the selection highlight.
-# The 20 s settle after the last recalc marker lets the repaint land before
-# the echo that triggers the kind-4 snapshot (the calc run-05 idiom).
+# run 01: values, a SUM, and the recalculation leg
 vgate_run 01 -- \
     --screen '$RUN_DIR/screen-01' \
     --via-virtio --cvc-snap --snapshot-out '$RUN_DIR/snap-01' \
@@ -58,21 +51,9 @@ vgate_assert 01 serial-contains 'rx-gosheet-01'
 vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 serial-absent 'exited status=139'
 
-# The pixel probe. Geometry (canvas coords; scanout adds the 64,48 window
-# origin): M152a moved the grid down one menu-bar row — the table plate is
-# now {8,76,656,316}; inside the 1px border the 22px header band leaves
-# the body at {9,98,654,315}, rowH=20 paints row r at y=98+20r, and column
-# c (64px wide) at x=9+64c while ScrollTop/ScrollX stay 0 — all probed
-# cells sit inside the untouched top-left window. Cell text is
-# drawGlyphRun: plate inset 2, the 8-row glyph band centred in the 16px
-# inner height, 8px advance — so cell (r,c)'s glyph zone starts at
-# (9+64c+2, 98+20r+6) canvas = (75+64c, 152+20r) scanout. Each character
-# decodes by matching its 8x8 lit-mask against Font8x8 read from the repo.
 vgate_assert 01 snapshot-archive 'snap-01-*.raw' tools/gate/spec-support/go-sheet.pyar assert-01-snapshot-01
 
-# --- run 02: the cycle refusal + the other three error codes ----------------
-# A1 <- '=b1' (B1 empty -> displays 0); B1 <- '=a1' closes the loop;
-# C1 <- '=1/0'; D1 <- '=zz1' (column ZZ is outside DX); E1 <- '=foo'.
+# run 02: the cycle refusal + the other three error codes
 vgate_run 02 -- \
     --screen '$RUN_DIR/screen-02' \
     --via-virtio --cvc-snap --snapshot-out '$RUN_DIR/snap-02' \
@@ -102,14 +83,6 @@ vgate_assert 02 serial-absent 'exited status=139'
 
 vgate_assert 02 snapshot-archive 'snap-02-*.raw' tools/gate/spec-support/go-sheet.pyar assert-02-snapshot-01
 
-# --- M142b (issue #2790) ---------------------------------------------------
-#
-# run 03: the paste leg. `clip '7,"e,f",9'` seeds the kernel buffer with a
-# quoted-comma CSV row; ctrl-v fills A1:C1 from the cursor (the pasted
-# region becomes the selection), escape drops it, ctrl-shift-m at A1 +
-# right re-selects A1:B1, and ctrl-c stores `7,"e,f"` on the text/csv lane.
-# script3's bare `clip` reads the kernel buffer back — serial carries the
-# copied bytes verbatim. `exec -u0` is the CAP_CLIPBOARD path.
 vgate_file script-03.txt <<'EOF'
 clip '7,"e,f",9'
 exec -u0 GOSHEET.ELF
@@ -141,21 +114,15 @@ vgate_assert 03 serial-contains 'gosheet: sel A1:C1'
 vgate_assert 03 serial-contains 'gosheet: mark off'
 vgate_assert 03 serial-contains 'gosheet: mark A1'
 vgate_assert 03 serial-contains 'gosheet: copy A1:B1 n=9'
-# The kernel buffer holds the copied text/csv bytes — the monitor's own
-# `clip` prints them back to serial.
+
 vgate_assert 03 serial-contains 'clip: 7,"e,f"'
 vgate_assert 03 serial-contains 'rx-gosheet-03'
 vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 serial-absent 'exited status=139'
 
-# The pasted cells on pixels: A1='7', B1='e,f' (the quoted comma landed in
-# one cell), C1='9'. Same glyph-decode idiom as run 01.
 vgate_assert 03 snapshot-archive 'snap-03-*.raw' tools/gate/spec-support/go-sheet.pyar assert-03-snapshot-01
 
-# --- run 04: FilePicker open -> CSV import ---------------------------------
-# ctrl-o raises the shared picker, the typed name resolves under /host, and
-# the file replaces the sheet wholesale — SMALL.CSV's quoted-comma field
-# lands as one cell ('be,ta'), decoded on pixels.
+# run 04: FilePicker open -> CSV import
 vgate_file script-04.txt <<'EOF'
 exec GOSHEET.ELF
 EOF
@@ -190,12 +157,7 @@ vgate_assert 04 serial-absent 'exited status=139'
 
 vgate_assert 04 snapshot-archive 'snap-04-*.raw' tools/gate/spec-support/go-sheet.pyar assert-04-snapshot-01
 
-# --- run 05: oversized copy refusal + FilePicker export ---------------------
-# BIG.CSV lands via argv (the same import the picker reaches), ctrl-a
-# selects the used box A1:H32, and ctrl-c refuses with the card's named
-# reason — the serialized range (1232 bytes) is over the kernel's 512.
-# ctrl-e explicitly exports CSV through the picker; the host-side byte-compare
-# proves OUT.CSV is BIG.CSV verbatim — the CRLF-framed round trip.
+# run 05: oversized copy refusal + FilePicker export
 vgate_file script-05.txt <<'EOF'
 vf rm OUT.CSV
 exec -u0 GOSHEET.ELF /host/BIG.CSV
@@ -228,16 +190,9 @@ vgate_assert 05 serial-contains 'rx-gosheet-05'
 vgate_assert 05 serial-absent '[EXC] parking:'
 vgate_assert 05 serial-absent 'exited status=139'
 
-# The exported bytes on the host share must be BIG.CSV verbatim — a save
-# that reported success without writing those bytes cannot pass.
 vgate_assert 05 python-archive tools/gate/spec-support/go-sheet.pyar assert-05-python-01
 
-# --- run 06: save_state through close + reopen (the seat leg) ---------------
-# Under GOTABWM: A1=5, A2==a1+a1 -> 10 (the runner's chord table has no
-# '*'; '+' rides shift+=), `end` + `pagedown` scroll the view off the
-# origin, ctrl-shift-w closes the tab (the seat collects the state blob
-# first), and ctrl-shift-t re-execs the recorded bin — the restored marker
-# names the cell count, the cursor cell, and both scroll offsets.
+# run 06: save_state through close + reopen (the seat leg)
 vgate_file script-06.txt <<'EOF'
 set GOMAXPROCS=1
 vf rm GOTABWM.DEMO
@@ -284,34 +239,11 @@ vgate_assert 06 serial-absent 'gosheet: state stale'
 vgate_assert 06 serial-absent '[EXC] parking:'
 vgate_assert 06 serial-absent 'exited status=139'
 
-# The restored marker must name the two cells, a DX-column cursor
-# (end-jumped), and nonzero scroll offsets — pagedown moved ScrollTop,
-# end moved ScrollX. A blob that kept the sheet but dropped the view
-# cannot pass.
 vgate_assert 06 python-archive tools/gate/spec-support/go-sheet.pyar assert-06-python-01
 
-# --- M142c (issue #2791): the acceptance journey -----------------------------
-# run 07: edit -> explicit CSV export -> reopen in GOEDIT -> host
-# byte-compare, every iteration of the spec's K=3. The typed sheet is chosen so the expected
-# body exercises the codec's three write-side paths in 25 bytes:
-#   A1 <- '7'        (a number: display "7")
-#   B1 <- '=a1+a1'   (a formula: exports the DISPLAYED 14, never the raw
-#                     expression — '+' rides shift+= like run 06)
-#   C1 <- 'hi,there' (a comma-bearing string: writeCSV must quote it —
-#                     `comma` is the chord-table spelling for the literal
-#                     ',', which is the chord list's own separator)
-#   A2 <- 'done'     (a second row: the used box pads B2:C2 to empty
-#                     fields — 'done,,')
-# Expected ACC.CSV: '7,14,"hi,there"\r\ndone,,\r\n' (25 bytes).
-#
-# `vf rm ACC.CSV` keeps each iteration honest — a leftover export from the
-# previous iteration cannot mask a leg that never wrote. script2 execs
-# GOEDIT.ELF only after `gosheet: export ` lands (the file is sealed by
-# WriteFileSafe's temp+rename before the marker prints); GOEDIT's own
-# `goedit: read /host/ACC.CSV n=25` is the reopen receipt, and the python
-# assert byte-compares the share file against the host-computed CSV. The
-# run needs no CAP_CLIPBOARD — the picker path is grant-free — so a plain
-# `exec` is the honest spelling.
+# run 07: the acceptance journey
+# `vf rm ACC.CSV` prevents a leftover export masking a missing write. script2 waits for `gosheet:
+# export ` because the temp+rename seals the file before that marker.
 vgate_file script-07.txt <<'EOF'
 vf rm ACC.CSV
 exec GOSHEET.ELF
@@ -359,25 +291,9 @@ vgate_assert 07 serial-contains 'rx-gosheet-07'
 vgate_assert 07 serial-absent '[EXC] parking:'
 vgate_assert 07 serial-absent 'exited status=139'
 
-# The acceptance compare: the armed share's ACC.CSV must be the
-# host-computed RFC 4180 body verbatim — formula cell as its displayed 14,
-# the comma string quoted, the used box's trailing holes as empty fields.
-# A stale file, a raw-formula export, or an unquoted comma all fail here.
 vgate_assert 07 python-archive tools/gate/spec-support/go-sheet.pyar assert-07-python-01
 
-# --- M152a (issue #2915): fill series, seat undo, column formats ----------
-# run 08: the interactive half under the Go seat (ctrl+z and the snapshot
-# chord are both seat-owned). B1 gets 0.5 first so the percent format has
-# a value to render; then A1=1, A2=2, the mark latches at A1 and 9 downs
-# extend the selection to A10. The menu bar drives the rest by its own
-# vocabulary: F10 engages on the Edit title, down opens the menu, down
-# down reaches Fill series, return fires — A3..A10 fill 3..10 (the
-# per-cell set lines announce them). ctrl-z is the seat's undo route: the
-# ring pops the fill step and A3..A10 empty again. Then the cursor walks
-# home to B1, F10 -> Format -> Percent repaints B1 as '50%', and
-# ctrl-shift-s asks the tab for its v2 blob and publishes the bundle.
-# The end-of-run snapshot decodes the post-gesture frame: A1='1', A2='2',
-# A10 empty (undo), B1='50%' (the live percent column).
+# run 08: fill series, seat undo, column formats
 vgate_file script-08.txt <<'EOF'
 set GOMAXPROCS=1
 vf rm GOTABWM.DEMO
@@ -417,14 +333,14 @@ vgate_assert 08 serial-contains "gosheet: set B1 := '.5' -> 0.5"
 vgate_assert 08 serial-contains "gosheet: set A1 := '1' -> 1"
 vgate_assert 08 serial-contains "gosheet: set A2 := '2' -> 2"
 vgate_assert 08 serial-contains 'gosheet: mark A1'
-# The fill announces its span and the written cells; A10 must read 10.
+
 vgate_assert 08 serial-contains 'gosheet: fill series A1:A10 n=8'
 vgate_assert 08 serial-contains "gosheet: set A10 := '10' -> 10"
-# One ctrl+z pops exactly the fill step; the emptied cells announce clear.
+
 vgate_assert 08 serial-contains 'gosheet: undo cells=8 fmts=0'
 vgate_assert 08 serial-contains 'gosheet: clear A10'
 vgate_assert 08 serial-contains 'gosheet: fmt percent cols=B'
-# The snapshot leg: the seat's ask, the app's v2 answer, the bundle.
+
 vgate_assert 08 serial-contains 'gotabwm: state ask id='
 vgate_assert 08 serial-contains 'gosheet: state saved n='
 vgate_assert 08 serial-contains 'gotabwm: state save id='
@@ -433,18 +349,12 @@ vgate_assert 08 serial-contains 'rx-gosheet-08'
 vgate_assert 08 serial-absent '[EXC] parking:'
 vgate_assert 08 serial-absent 'exited status=139'
 
-# Under the seat the pane starts below the 22px rail (hostTab geometry),
-# so the glyph-zone origins are the canvas coords plus that rail offset:
-# x=11+64c, y=126+20r — run 01's plate minus the 64,48 window offset, then
-# plus the rail the full-scanout snapshot honestly includes.
 vgate_assert 08 snapshot-archive 'snap-08-*.raw' tools/gate/spec-support/go-sheet.pyar assert-08-snapshot-01
 
-# --- run 09: the second boot restores values AND formats ------------------
-# A fresh boot on the share run 08 left: the seat loads SESSION.TABS,
-# re-execs GOSHEET.ELF, and the v2 blob restores the three cells (A1=1,
-# A2=2, B1=0.5 — A3..A10 stayed undone) plus column B's percent format.
-# The restored marker names the counts; the snapshot decodes '50%' back
-# off the pixels — a format that did not round-trip would show '0.5'.
+# run 09: the second boot restores values AND formats
+# A fresh boot on the share run 08 left: the seat loads SESSION.TABS, re-execs GOSHEET.ELF, and
+# the v2 blob restores the three cells (A1=1, A2=2, B1=0.5 — A3..A10 stayed undone) plus column
+# B's percent format.
 vgate_file script-09.txt <<'EOF'
 set GOMAXPROCS=1
 vf rm SNAPSHOT.BUNDLE
@@ -479,15 +389,13 @@ vgate_assert 09 serial-absent 'gosheet: state stale'
 vgate_assert 09 serial-absent '[EXC] parking:'
 vgate_assert 09 serial-absent 'exited status=139'
 
-# Same full-viewport geometry as run 08: values restored (A1='1', A2='2',
-# A10 empty) and column B back at percent — '50%', not '0.5'.
+# Same full-viewport geometry as run 08: values restored (A1='1', A2='2', A10 empty) and column B
+# back at percent — '50%', not '0.5'.
 vgate_assert 09 snapshot-archive 'snap-09-*.raw' tools/gate/spec-support/go-sheet.pyar assert-08-snapshot-01
 
-# --- M224b (issue #4104): native workbook save/load -------------------------
-# run 10: enter a tiny cross-cell formula chain and save it as the native
-# workbook. The file is deleted before exec every iteration, so the picker
-# cannot silently reuse a stale artifact. ctrl-s is the native document verb;
-# CSV export remains ctrl-e in runs 05/07.
+# run 10: native workbook save/load
+# The file is deleted before exec every iteration, so the picker cannot silently reuse a stale
+# artifact. ctrl-s is the native document verb; CSV export remains ctrl-e in runs 05/07.
 vgate_file script-10.txt <<'EOF'
 vf rm RT.SHEET
 exec GOSHEET.ELF
@@ -523,17 +431,10 @@ vgate_assert 10 serial-contains 'rx-gosheet-10'
 vgate_assert 10 serial-absent '[EXC] parking:'
 vgate_assert 10 serial-absent 'exited status=139'
 
-# The raw formula source is independently visible in the share artifact;
-# these two assertions are byte searches, not a host-side container decode.
-# Run 11's successful open is the behavioral evidence that the container
-# passed the decoder's magic/version/CRC checks before any formula loaded.
 vgate_assert 10 share-contains 'RT.SHEET' '=a1+a1'
 vgate_assert 10 share-contains 'RT.SHEET' '=b1+a1'
 
-# --- run 11: relaunch, open, same raw formulas + recalculated values -------
-# A fresh boot leaves the sheet clean, so ctrl-o reaches the picker directly.
-# The serial formula receipt is exact raw source in row-major order paired
-# with the values recalculated after load; this leg has no pixel oracle.
+# run 11: relaunch, open, same raw formulas + recalculated values
 vgate_file script-11.txt <<'EOF'
 exec GOSHEET.ELF
 EOF
@@ -565,13 +466,7 @@ vgate_assert 11 serial-absent 'gosheet: workbook open refused'
 vgate_assert 11 serial-absent '[EXC] parking:'
 vgate_assert 11 serial-absent 'exited status=139'
 
-# --- run 12: corrupt workbook refusal is whole-file atomic -------------------
-# Start already associated with the valid RT.SHEET so ctrl-o does not need a
-# dirty-discard confirm. The guest script writes BAD.SHEET as ordinary text:
-# opened through the .sheet extension it is a corrupt workbook and must fail
-# bad_magic before one byte mutates the document. Editing A1 afterwards is the
-# behavioral proof the previously opened formulas survived untouched: B1
-# becomes 6 and C1 becomes 9 only if both raw formulas still drive recalculation.
+# run 12: corrupt workbook refusal is whole-file atomic
 vgate_file script-12.txt <<'EOF'
 echo not-a-workbook > BAD.SHEET
 exec GOSHEET.ELF /host/RT.SHEET

@@ -76,20 +76,9 @@ vgate_assert C serial-absent 'offline'
 vgate_assert C serial-absent 'no route'
 vgate_assert C python-archive tools/gate/spec-support/live-net-offline.pyar assert-C-python-01
 
-# --- M184a (#3174): a hostname can dial v6 ----------------------------------
-# vi.Dial's name path is v4-first: the A question goes first and a
-# usable answer dials v4 unchanged; only an A answer with nothing
-# dialable (NODATA or the passive-open 0.0.0.0) sends the AAAA
-# question, whose answer opens the tagged familyV6Tag socket. The
-# hermetic responder answers EVERY A query, so the legs pin the A
-# answer to 0.0.0.0 to stand in for NODATA — the same "nothing
-# dialable" condition the fallback keys on.
-#   run D   A=0.0.0.0 + AAAA=<peer> + the v6 fleet -> the name resolves
-#           AAAA and dials TCP6 (the card's bet, end to end)
-#   run E   A=10.0.0.2 + the v4 fleet -> the name dials v4 and the wire
-#           shows exactly one DNS query (A) — A-only names unchanged
-#   run F   A=0.0.0.0 + AAAA=:: -> every record undialable -> the named
-#           refusal (ErrServerDial), no socket op spent
+# --- a hostname can dial v6 ---
+# The responder answers every A query, so 0.0.0.0 stands in for NODATA: D must fall back to
+# AAAA/TCP6, E must dial v4 with exactly one query, and F must refuse before any socket.
 
 vgate_file namedial.go <<'EOF'
 package main
@@ -186,9 +175,6 @@ exec GODIALNAME.ELF zero.local 8080
 echo namedial-refused-launched
 EOF
 
-# Run D -- the AAAA path end to end: the name's A answer is the
-# undialable 0.0.0.0, so the second question asks AAAA, the answer is
-# the hermetic v6 peer, and the connect lands on the TCP6 responder.
 vgate_run D -- --net '$RUN_DIR/d-cap.bin' \
     --net-arp-respond 10.0.0.2 --net-dns-respond 10.0.0.2 \
     --net-dns-answer 0.0.0.0 --net-dns-answer6 20010db800640000000000fffe000002 \
@@ -211,8 +197,6 @@ vgate_assert D serial-contains 'namedial: done'
 vgate_assert D serial-absent 'namedial: FAIL'
 vgate_assert D python-archive tools/gate/spec-support/live-net-offline.pyar assert-D-python-01
 
-# Run E -- A-only unchanged: a usable A answer dials v4 and the wire
-# shows exactly one DNS query (qtype=1) — no AAAA question is paid.
 vgate_run E -- --net '$RUN_DIR/e-cap.bin' \
     --net-arp-respond 10.0.0.2 --net-dns-respond 10.0.0.2 \
     --net-dns-answer 10.0.0.2 --net-tcp-respond 10.0.0.2:8080 \
@@ -225,9 +209,6 @@ vgate_assert E serial-contains 'namedial: resolved family=v4'
 vgate_assert E serial-contains 'namedial: done'
 vgate_assert E python-archive tools/gate/spec-support/live-net-offline.pyar assert-E-python-01
 
-# Run F -- the named refusal: every record the name carries is
-# undialable (A=0.0.0.0, AAAA=::), so the dial refuses by name before
-# any socket op — the wire shows both questions and zero connects.
 vgate_run F -- --net '$RUN_DIR/f-cap.bin' \
     --net-arp-respond 10.0.0.2 --net-dns-respond 10.0.0.2 \
     --net-dns-answer 0.0.0.0 --net-dns-answer6 00000000000000000000000000000000 \

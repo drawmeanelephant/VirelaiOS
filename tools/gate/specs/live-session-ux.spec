@@ -11,29 +11,18 @@ vgate_name live-session-ux "M120f #2563: the session-UX journey — tab re-exec,
 vgate_share none
 vgate_runner_flags -Xswiftc -DSPIKE
 
-# The profile is minted INSIDE the setup hook — the live-persistence
-# shape: all five guest apps land on the bundle's own share,
-# devices.share is flipped OFF in config.json so no transport auto-arms,
-# and each leg passes its channel by flag (--virtio-fs on the
-# save-capable legs, --cvc-file on the update legs). One SECRETS.TXT
-# carries the single row this journey serves: `os-update` (slot-70 seed
-# bound to GOUPD.ELF — the update signing key); OWNERS.TXT makes
-# GOUPD.ELF uid_system-owned so the bound row is served to it. The
-# bundle pins the update trust root itself via config.updatePubkey.
-# SETTINGS.TXT pins wm=none — the seat is always an explicit exec, never
-# the autostart path.
+# One SECRETS.TXT carries the single row this journey serves: `os-update` (slot-70 seed bound to
+# GOUPD.ELF — the update signing key); OWNERS.TXT makes GOUPD.ELF uid_system-owned so the bound
+# row is served to it.
 vgate_setup_python_archive tools/gate/spec-support/live-session-ux.pyar setup-01
 
-# The minted bundle loads: manifest + members + the patched config read
-# back cleanly before any boot leans on them.
+# The minted bundle loads: manifest + members + the patched config read back cleanly before any
+# boot leans on them.
 vgate_run setup -- --profile '$RUN_DIR/prof.virelaivm' --profile-init --timeout 60
 vgate_assert setup output-contains 'profile: loaded'
 
-# --- Iteration 1 -------------------------------------------------------------
+# --- Iteration 1 ---
 
-# t1: a fresh seat, one NOTE tab, SESSION.TABS records it. The update
-# verbs' `disabled` receipts are the journey's nothing-staged baseline —
-# the same posture read the banner's isHidden takes.
 vgate_file script-t1.txt <<'EOF'
 set GOMAXPROCS=1
 wm
@@ -46,15 +35,10 @@ vgate_file script-t1c.txt <<'EOF'
 echo ux-t1-done
 EOF
 
-# The NOTE exec arms on 'gotabwm: serving' — the live loop's first
-# serviceRPC — never on 'gotabwm: win focus': the focus probe sits inside
-# runWindowPhase, ahead of the mailbox serving, so a declare launched there
-# can out-wait its 8-tick ack budget while the seat is still mid-probe
-# (observed t3 flake: 'not-tab-aware' + a late 'session write n=1'). The
-# done-echo arms on 'note: ready' — the app's own post-declare marker —
-# for the same reason: the write lands inside the SERVE, before the reply
-# reaches NOTE, so an earlier arming could end the run while the ack-bound
-# 'note: tab-aware' print was still tick-parked.
+# The NOTE exec arms on 'gotabwm: serving' — the live loop's first serviceRPC — never on
+# 'gotabwm: win focus': the focus probe sits inside runWindowPhase, ahead of the mailbox
+# serving, so a declare launched there can out-wait its 8-tick ack budget while the seat is
+# still mid-probe (observed t3 flake: 'not-tab-aware' + a late 'session write n=1').
 vgate_run t1 -- --profile '$RUN_DIR/prof.virelaivm' --virtio-fs '$RUN_DIR/prof.virelaivm/share' \
   --overlay-base '$RUN_DIR/base.img' --screen '$RUN_DIR/screen-t1' \
   --script '$RUN_DIR/script-t1.txt' \
@@ -71,9 +55,6 @@ vgate_assert t1 output-contains 'host-ui: cmd=apply-update vm=1 state=disabled s
 vgate_assert t1 serial-absent '[EXC]'
 vgate_assert t1 python-archive tools/gate/spec-support/live-session-ux.pyar assert-t1-python-01
 
-# u1: the next boot re-execs the saved row — a live NOTE tab, not a
-# corpse — then a BARE GOSNAP.ELF opens its windowed surface and an argv
-# save parks UX-1 under SNAPSHOTS/.
 vgate_file script-u1.txt <<'EOF'
 set GOMAXPROCS=1
 wm
@@ -108,10 +89,6 @@ vgate_assert u1 serial-contains 'gosnap: ls n='
 vgate_assert u1 serial-absent '[EXC]'
 vgate_assert u1 python-archive tools/gate/spec-support/live-session-ux.pyar assert-u1-python-01
 
-# s1: the seat restores both rows; the bus `snapshot` parks a menu save
-# while the session is live; GOSH attaches and parks on `sleep 30` with
-# the post-restore probe queued in the serial RX buffer; the bus
-# `suspend` freezes the machine mid-sleep.
 vgate_file script-s1.txt <<'EOF'
 clip ux-clip-k1
 write UX-PROOF.TXT ux-bytes-k1-0123456789abcdef
@@ -138,10 +115,8 @@ vgate_assert s1 output-contains 'VSOCK-CTL: suspend saved state.vzsave'
 vgate_assert s1 serial-absent '[EXC]'
 vgate_assert s1 python-archive tools/gate/spec-support/live-session-ux.pyar assert-s1-python-01
 
-# r1: --resume continues the suspended machine. The probe queued in
-# GOSH's RX buffer pre-freeze executes on the far side: clipboard and
-# share bytes read back. The M119e bound accepts only the two honest
-# shapes.
+# The probe queued in GOSH's RX buffer pre-freeze executes on the far side: clipboard and share
+# bytes read back.
 vgate_run r1 -- --resume '$RUN_DIR/prof.virelaivm' --virtio-fs '$RUN_DIR/prof.virelaivm/share' \
   --overlay-base '$RUN_DIR/base.img' --screen '$RUN_DIR/screen-r1' \
   --script '$RUN_DIR/noop.txt' --script-after '__UX_R1_ARM__' \
@@ -150,9 +125,6 @@ vgate_allow_rc r1 0 1
 vgate_assert r1 output-contains 'SUSPEND-RESUME: armed state='
 vgate_assert r1 python-archive tools/gate/spec-support/live-session-ux.pyar assert-r1-python-01
 
-# f1: the failure surface — `shutdown` powers the VM off mid-run; the
-# postmortem card opens the drawer model (open=1) and the screenshot
-# verb's PNG routes into <share>/CAPTURES/ (saved=1, file=<name>).
 vgate_file script-f1.txt <<'EOF'
 shutdown
 EOF
@@ -171,9 +143,6 @@ vgate_assert f1 output-contains 'open=1'
 vgate_assert f1 output-contains 'VM ended before the expected transcript'
 vgate_assert f1 snapshot-archive 'prof.virelaivm/share/CAPTURES/screen-f1-hostui-*' tools/gate/spec-support/live-session-ux.pyar assert-f1-snapshot-01
 
-# st1: a cvc boot stages the signed update; the bus `apply-update` verb —
-# enabled because the banner's stagedUpdate truth just became real —
-# verifies the set and swaps the private base mid-run.
 vgate_file script-st1.txt <<'EOF'
 sysinfo
 exec GOUPD.ELF stage
@@ -194,9 +163,6 @@ vgate_assert st1 output-contains 'host-ui: cmd=apply-update vm=1 state=performed
 vgate_assert st1 output-contains 'host-machine: applied version=m120f-b image=OS.IMG'
 vgate_assert st1 python-archive tools/gate/spec-support/live-session-ux.pyar assert-st1-python-01
 
-# g1: the next boot runs the APPLIED base — sysinfo's version=m120f-b is
-# the swap's end-to-end proof — and the bus `rollback-update` verb swaps
-# .prev back so the arc can repeat.
 vgate_file script-g1.txt <<'EOF'
 sysinfo
 echo g1-go
@@ -218,7 +184,7 @@ vgate_assert g1 output-contains 'host-machine: rollback restored sha256='
 vgate_assert g1 serial-absent '[EXC]'
 vgate_assert g1 python-archive tools/gate/spec-support/live-session-ux.pyar assert-g1-python-01
 
-# --- Iteration 2 -------------------------------------------------------------
+# --- Iteration 2 ---
 
 vgate_file script-t2.txt <<'EOF'
 set GOMAXPROCS=1
@@ -367,7 +333,7 @@ vgate_assert g2 output-contains 'host-machine: rollback restored sha256='
 vgate_assert g2 serial-absent '[EXC]'
 vgate_assert g2 python-archive tools/gate/spec-support/live-session-ux.pyar assert-g2-python-01
 
-# --- Iteration 3 -------------------------------------------------------------
+# --- Iteration 3 ---
 
 vgate_file script-t3.txt <<'EOF'
 set GOMAXPROCS=1

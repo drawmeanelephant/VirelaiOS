@@ -8,7 +8,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 SPECS = ROOT / "tools/gate/specs"
 MAX_HEADER_LINES = 15
-MAX_FLEET_SPEC_COMMENT_BYTES = 1_128_714
+MAX_FLEET_SPEC_COMMENT_BYTES = 435_622
 
 
 def heredoc_opener(line):

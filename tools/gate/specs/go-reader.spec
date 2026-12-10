@@ -28,7 +28,7 @@ EOF
 
 vgate_setup_python_archive tools/gate/spec-support/go-reader.pyar setup-01
 
-# --- run 01: the journey ---------------------------------------------------
+# run 01: the journey
 vgate_run 01 -- \
     --screen '$RUN_DIR/screen-01' \
     --via-virtio --cvc-snap --snapshot-out '$RUN_DIR/snap-01' \
@@ -51,12 +51,8 @@ vgate_assert 01 serial-contains 'goreader: not-tab-aware'
 vgate_assert 01 serial-contains 'goreader: loaded PAGES.PDF pages=3 128x96'
 vgate_assert 01 serial-contains 'goreader: present'
 vgate_assert 01 serial-contains 'goreader: ready'
-# pagedown turned the page model, = stepped the zoom, the find hit landed.
 vgate_assert 01 serial-contains 'goreader: page 2/3'
 vgate_assert 01 serial-contains 'goreader: zoom z=150%'
-# The M191c shared overlay: ctrl-f docks the appkit bar, two Returns cycle
-# the two-page 'PAGE' hit set, Escape closes, n/N repeat the search out of
-# the bar, and the reopened bar takes backspaces + a fresh pattern.
 vgate_assert 01 serial-contains 'goreader: find bar'
 vgate_assert 01 serial-contains "goreader: find 'PAGE' hit=1/2 page=1"
 vgate_assert 01 serial-contains "goreader: find 'PAGE' hit=2/2 page=3"
@@ -69,21 +65,11 @@ vgate_assert 01 serial-contains 'rx-reader-journey-ok'
 vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 serial-absent 'exited status=139'
 
-# The find hit is on screen: the accent band blends onto the ZOOKEEPER
-# glyphs. Page 2 at 150% displays 192x144; centered in the 760px canvas it
-# starts at canvas x=(760-192)/2=284, y=16. The band in page pixels is
-# ~(37,8)-(109,18) -> displayed (55,12)-(164,27) -> canvas (339,28)-(448,43)
-# -> scanout (+40,+24): x 379..488, y 52..67. The probe counts the blended
-# accent over the white page (147,186,250) inside that box, tolerantly.
 vgate_assert 01 snapshot-archive 'snap-01-0.raw' tools/gate/spec-support/go-reader.pyar assert-01-snapshot-01
 
-# Night mode's visual evidence is the same page crop getting darker while
-# the rest of the app's chrome stays outside the crop. snap-01-0 is the
-# day-mode find frame and snap-01-1 is the display-copy inversion; compare
-# mean luminance over the page interior rather than trusting a marker.
 vgate_assert 01 python-archive tools/gate/spec-support/go-reader.pyar assert-01-python-01
 
-# --- run 02: the DCT page, then the named refusal ----------------------------
+# run 02: the DCT page, then the named refusal
 vgate_file script-dct.txt <<'EOF'
 exec GOREADER.ELF /host/READER/DCT.PDF
 EOF
@@ -92,14 +78,6 @@ vgate_file script2-rx.txt <<'EOF'
 echo rx-reader-refuse-ok
 EOF
 
-# Snapshots fire in registration order with the proven capture timing:
-# the refusal window opens first, script2 echoes the rx- marker 15 s
-# after the refusal lands — settling the composite for snap-02-0 — and
-# 'q' after it ends that lifetime. script3 re-execs on DCT.PDF once the
-# quit marker lands (late-boot composites are warm here, where the
-# bookmark marker's post-repaint capture is reliable — on or off, the
-# prefix is iteration-stable against the persisted pos row), producing
-# snap-02-1 and the run's terminal marker.
 vgate_run 02 -- \
     --screen '$RUN_DIR/screen-02' \
     --via-virtio --cvc-snap --snapshot-out '$RUN_DIR/snap-02' \
@@ -127,24 +105,11 @@ vgate_assert 02 serial-contains 'goreader: bookmark '
 vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 serial-absent 'exited status=139'
 
-# The refusal names itself in the window: "REFUSED: UNSUPPORTEDSTROKE" is
-# drawn at 2x in theme.Danger (0xef4444) centered in the canvas. The probe
-# counts Danger-ink pixels inside the window (canvas 40..760 x, 24..584 y).
 vgate_assert 02 snapshot-archive 'snap-02-0.raw' tools/gate/spec-support/go-reader.pyar assert-02-snapshot-01
 
-# The DCT leg's evidence: the committed fixture's page raster on the
-# scanout matches the A2 outside reference. The 128x96 page centers at
-# canvas (316,16) -> scanout (356,40); cgrender draws the same page at
-# 96 dpi and the crop compares inside the spec's existing live-web-57
-# bounds. Grayscale baseline JPEG at 1:1 has no chroma upsampling or
-# scale slack — only IDCT rounding, far inside the tolerance.
 vgate_assert 02 python-archive tools/gate/spec-support/go-reader.pyar assert-02-python-01
 
-# --- run 03 (M143b #2793): the K=3 open-chain journey ------------------------
-# One boot per iteration walks all three open chains. The armed share is
-# shared across iterations, so iteration n's download rewrites
-# WEB-DL-RDRPDF.PDF through the same staged `~` -> rename path and adds a
-# ledger row; the asserts below pin markers, not the row count.
+# run 03: the K=3 open-chain journey
 
 vgate_file script-chain.txt <<'EOF'
 settings set font_size medium
@@ -161,15 +126,6 @@ EOF
 
 vgate_setup_python_archive tools/gate/spec-support/go-reader.pyar setup-02
 
-# Leg 1 (WEB -> download -> plate 'o' -> GOREADER): pointer click after
-# `web: ready` hits the link; `--input-key 31` is the plate's 'o' (keyDown
-# over the cv-input queue, the live-web boot-46 delivery). Leg 2: script2
-# execs GOFILES on RD once leg 1's reader is fully up (`goreader: ready` —
-# its first occurrence is leg 1's); the chords Return opens DOC.PDF. Leg 3:
-# script3 execs GOFILES on RDS only after `goreader: loaded DOC.PDF` —
-# GOREADER#2's window is already open, so GOFILES-B's window takes focus
-# and --input-string 'j\n' selects PIC.SVG (sorted second) into GOVIEW.
-# The run's terminal marker is leg 3's own `gview: ready`.
 vgate_run 03 -- \
     --screen '$RUN_DIR/screen-03' \
     --via-virtio --cvc-snap --snapshot-out '$RUN_DIR/snap-03' \
@@ -186,7 +142,7 @@ vgate_run 03 -- \
     --input-string-after 'gofiles: list /host/RDS n=2' \
     --script-expect 'gview: ready' --timeout 300
 
-# --- leg 1: WEB download -> completion plate -> GOREADER -------------------
+# leg 1: WEB download -> completion plate -> GOREADER
 vgate_assert 03 serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert 03 serial-contains 'exec: loaded WEB.ELF'
 vgate_assert 03 serial-contains 'web: url /host/RDLPAGE.HTML'
@@ -200,7 +156,7 @@ vgate_assert 03 serial-contains 'goreader: loaded WEB-DL-RDRPDF.PDF pages=1 '
 vgate_assert 03 serial-contains 'goreader: present'
 vgate_assert 03 serial-contains 'goreader: ready'
 
-# --- leg 2: GOFILES .pdf -> mime Document -> GOREADER -----------------------
+# leg 2: GOFILES .pdf -> mime Document -> GOREADER
 vgate_assert 03 serial-contains 'exec: loaded GOFILES.ELF'
 vgate_assert 03 serial-contains 'gofiles: ready'
 vgate_assert 03 serial-contains 'gofiles: list /host/RD n=2'
@@ -209,7 +165,7 @@ vgate_assert 03 serial-contains 'gofiles: open file DOC.PDF type=document handle
 vgate_assert 03 serial-contains 'gofiles: open launched DOC.PDF handler=GOREADER.ELF pid='
 vgate_assert 03 serial-contains 'goreader: loaded DOC.PDF pages=1 '
 
-# --- leg 3: GOFILES .svg -> mime Image -> GOVIEW ----------------------------
+# leg 3: GOFILES .svg -> mime Image -> GOVIEW
 vgate_assert 03 serial-contains 'gofiles: list /host/RDS n=2'
 vgate_assert 03 serial-contains 'gofiles: entry PIC.SVG file'
 vgate_assert 03 serial-contains 'gofiles: open file PIC.SVG type=image handler=GOVIEW.ELF'
@@ -217,7 +173,7 @@ vgate_assert 03 serial-contains 'gofiles: open launched PIC.SVG handler=GOVIEW.E
 vgate_assert 03 serial-contains 'gview: loaded PIC.SVG 48x32 '
 vgate_assert 03 serial-contains 'gview: ready'
 
-# --- the chain's refusals that must NOT happen ------------------------------
+# the chain's refusals that must NOT happen
 vgate_assert 03 serial-absent 'web: download failed'
 vgate_assert 03 serial-absent 'web: download open refused'
 vgate_assert 03 serial-absent 'web: download open exec-failed'
@@ -235,14 +191,11 @@ vgate_assert 03 serial-absent 'gview: too large'
 vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 serial-absent 'exited status=139'
 
-# Chain order on the serial stream + the download's share-side evidence:
-# the staged file matches the linked PDF byte-for-byte and the ledger row
-# names it. The share persists across the K iterations, so the file must
-# exist and match — the count of ledger rows is intentionally not pinned.
+# The share persists across the K iterations, so the file must exist and match — the count of
+# ledger rows is intentionally not pinned.
 vgate_assert 03 python-archive tools/gate/spec-support/go-reader.pyar assert-03-python-01
 
-# --- run 04 (M153c #2923): bookmarks, position memory, save a copy --------
-# script files
+# run 04: bookmarks, position memory, save a copy
 vgate_file script-v2.txt <<'EOF'
 exec GOREADER.ELF /host/READER/PAGES.PDF
 EOF
@@ -255,11 +208,10 @@ vgate_file script2-v2.txt <<'EOF'
 echo rx-reader-v2-ok
 EOF
 
-# One chord batch drives the whole first lifetime: end -> page 3 (absolute
-# landing, so a position row left by run 01 cannot skew it), b -> bookmark,
-# s -> picker with the seeded PAGES-COPY.PDF name, return -> the picker's
-# save verb, q -> quit (the close-write publishes GOREADER.POS). script2
-# re-execs the same document once the quit marker lands; its 'pos page=3'
+# One chord batch drives the whole first lifetime: end -> page 3 (absolute landing, so a
+# position row left by run 01 cannot skew it), b -> bookmark, s -> picker with the seeded
+# PAGES-COPY.PDF name, return -> the picker's save verb, q -> quit (the close-write publishes
+# GOREADER.POS). script2 re-execs the same document once the quit marker lands; its 'pos page=3'
 # restore marker fires script3's rx- end marker.
 vgate_run 04 -- \
     --screen '$RUN_DIR/screen-04' \
@@ -281,7 +233,6 @@ vgate_assert 04 serial-contains 'goreader: save pick'
 vgate_assert 04 serial-contains 'goreader: save /host/READER/PAGES-COPY.PDF bytes='
 vgate_assert 04 serial-contains 'goreader: quit'
 vgate_assert 04 serial-contains 'goreader: pos saved n='
-# The reopen: position + the bookmark list ride back out of GOREADER.POS.
 vgate_assert 04 serial-contains 'goreader: pos page=3'
 vgate_assert 04 serial-contains ' bm=3'
 vgate_assert 04 serial-contains 'rx-reader-v2-ok'
@@ -291,16 +242,12 @@ vgate_assert 04 serial-absent 'goreader: pos rc='
 vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 serial-absent 'exited status=139'
 
-# Share-side proof, then the reset that keeps vgate_repeat deterministic:
-# the copy is byte-identical (SHA-256) and the POS row names page 2
-# (0-based) with bookmark [2] under the document's path+size+sha8 key; then
-# both artifacts are removed so iteration n+1's run 01 opens PAGES.PDF cold.
 vgate_assert 04 python-archive tools/gate/spec-support/go-reader.pyar assert-04-python-01
 
-# --- run 05 (M153d #2924): author -> export -> read -> host verify ----------
-# Script files: one exec per phase. script2's `dui close 2` releases
-# GOEDIT's window (first user window on a bare boot) before GOREADER#1
-# execs — the seat envelope never sees more than two user Go runtimes.
+# run 05: author -> export -> read -> host verify
+# Script files: one exec per phase. script2's `dui close 2` releases GOEDIT's window (first user
+# window on a bare boot) before GOREADER#1 execs — the seat envelope never sees more than two
+# user Go runtimes.
 vgate_file script-05.txt <<'EOF'
 exec GOEDIT.ELF /host/ACCSEED.TXT
 EOF
@@ -314,26 +261,8 @@ vgate_file script3-05.txt <<'EOF'
 exec GOREADER.ELF /host/EXPORT.PDF
 EOF
 
-# The run-scoped share and the seeded position row. ACCSEED.TXT is
-# 161 short ASCII lines: the export's 80-row grid paginates that
-# into three pages with one text row on page 1, two on page 2, and
-# a footer row on every page — the shown-glyph total stays inside
-# both pdfwrite's normalized-command budget and the reader engine's
-# per-page edge bound (a third short line on page 2 trips
-# SegmentLimit); the CreationDate sits past byte 4096 so the pos
-# row's head hash keys cleanly.
 vgate_setup_python_archive tools/gate/spec-support/go-reader.pyar setup-03
 
-# The single --input-chords burst drives the picker (ctrl-shift-s is
-# unreachable any other way); GOREADER#1's landing is the seeded pos
-# row, its bookmark is --input-string's 'b', and the snapshot anchors
-# on `bookmark on page=2` — the post-repaint marker. The quit is
-# --input-chords2's 'q' gated on `cvspike: snap n=1`, the kernel's own
-# snap-stream receipt: a same-burst 'bq' lets the window die before
-# the kind-4 request reaches the scanout, and the capture then reads
-# the post-close frame. script3's exec is the reopen: `pos page=2 z=100 bm=2`
-# is both the proof and the terminal marker (the 1.5 s tail still
-# catches the second lifetime's present/ready/pos-saved lines).
 vgate_run 05 -- \
     --screen '$RUN_DIR/screen-05' \
     --via-virtio --cvc-snap --snapshot-out '$RUN_DIR/snap-05' \
@@ -350,7 +279,6 @@ vgate_run 05 -- \
     --script3-after 'goreader: quit' \
     --script-expect 'goreader: pos page=2 z=100 bm=2' --timeout 300
 
-# The author side.
 vgate_assert 05 serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert 05 serial-contains 'exec: loaded GOEDIT.ELF'
 vgate_assert 05 serial-contains 'goedit: open id=2'
@@ -360,12 +288,11 @@ vgate_assert 05 serial-contains 'goedit: pick save /host/EXPORT.PDF'
 vgate_assert 05 serial-contains 'edit: export pdf /host/EXPORT.PDF pages=3 bytes='
 vgate_assert 05 serial-contains 'goedit: close'
 vgate_assert 05 serial-contains 'goedit OK'
-# The export moved neither the session path nor the dirty flag: the
-# picker name is never a saved document.
+# The export moved neither the session path nor the dirty flag: the picker name is never a saved
+# document.
 vgate_assert 05 serial-absent 'goedit: saved /host/EXPORT.PDF'
 vgate_assert 05 serial-absent 'edit: export refused'
 
-# The read side: open, seeded landing, bookmark, pos-writing close.
 vgate_assert 05 serial-contains 'exec: loaded GOREADER.ELF'
 vgate_assert 05 serial-contains 'goreader: open id='
 vgate_assert 05 serial-contains 'goreader: not-tab-aware'
@@ -375,8 +302,6 @@ vgate_assert 05 serial-contains 'goreader: page 2/3'
 vgate_assert 05 serial-contains 'goreader: bookmark on page=2 n=1'
 vgate_assert 05 serial-contains 'goreader: quit'
 vgate_assert 05 serial-contains 'goreader: pos saved n=1'
-# The reopen: the row's page and bookmark come back — the OS reads the
-# position memory the OS wrote, on the file the OS exported.
 vgate_assert 05 serial-contains 'goreader: pos page=2 z=100 bm=2'
 vgate_assert 05 serial-count 'goreader: page 2/3' 2
 vgate_assert 05 serial-count 'goreader: ready' 2
@@ -386,28 +311,19 @@ vgate_assert 05 serial-absent 'goreader: read err'
 vgate_assert 05 serial-absent '[EXC] parking:'
 vgate_assert 05 serial-absent 'exited status=139'
 
-# The scanout probe: page 2's top-left 760x531 sits 1:1 at scanout
-# (40,40) — the page is 816x1056 at the restored 100% inside the 760x531
-# viewport, so the crop carries white page fill plus the three text
-# rows' glyph ink.
 vgate_assert 05 snapshot-archive 'snap-05-*.raw' tools/gate/spec-support/go-reader.pyar assert-05-snapshot-01
 
-# The file the OS wrote is a file the host reads: structure, the pos
-# row it earned, and the cgrender pixel compare against the scanout
-# crop — then the seeded row is restored for the next iteration.
 vgate_assert 05 python-archive tools/gate/spec-support/go-reader.pyar assert-05-python-01
 
-# --- run 06 (M216k #3950): wheel-on-the-wire under GOTABWM -----------------
-# Seated boot on a run-scoped share: GOTABWM hosts GOREADER on PAGES.PDF.
-# After `goreader: ready`, --pointer-virtio injects wheel-down (+1 line) over
-# GOREADER's client area (640,360) -- advancing from page 1 to page 2/3 --
-# followed by wheel-down (+1 line) over the top rail (320,10), which the seat
-# must swallow so GOREADER stays on page 2/3 and never reaches page 3/3.
-# The same sequence then drags across ZOOKEEPER at the full-viewport 100%
-# geometry (page x 576..703, viewport top y=16): GOREADER publishes the
-# selection through the seat primary, `c` names the primary copy lane, and
-# 'q' flushes GOREADER.POS, proving the changed page position on disk as
-# well as in the serial marker.
+# run 06: wheel-on-the-wire under GOTABWM
+# After `goreader: ready`, --pointer-virtio injects wheel-down (+1 line) over GOREADER's client
+# area (640,360) -- advancing from page 1 to page 2/3 -- followed by wheel-down (+1 line) over
+# the top rail (320,10), which the seat must swallow so GOREADER stays on page 2/3 and never
+# reaches page 3/3.
+# The same sequence then drags across ZOOKEEPER at the full-viewport 100% geometry (page x
+# 576..703, viewport top y=16): GOREADER publishes the selection through the seat primary, `c`
+# names the primary copy lane, and 'q' flushes GOREADER.POS, proving the changed page position
+# on disk as well as in the serial marker.
 
 vgate_file script-06.txt <<'EOF'
 exec GOTABWM.ELF
@@ -445,12 +361,10 @@ vgate_assert 06 serial-contains 'exec: loaded GOREADER.ELF'
 vgate_assert 06 serial-contains 'goreader: tab-aware'
 vgate_assert 06 serial-contains 'goreader: loaded PAGES.PDF pages=3 128x96'
 vgate_assert 06 serial-contains 'goreader: ready'
-# Wheel-down over GOREADER's client area flipped to page 2/3.
 vgate_assert 06 serial-contains 'goreader: page 2/3'
-# Wheel-down over the top rail was swallowed by the seat (no flip to page 3/3).
 vgate_assert 06 serial-absent 'goreader: page 3/3'
-# The drag crossed exactly ZOOKEEPER; the manifest's selection=primary row
-# admits the publish, and the unprivileged copy verb honestly uses that lane.
+# The drag crossed exactly ZOOKEEPER; the manifest's selection=primary row admits the publish,
+# and the unprivileged copy verb honestly uses that lane.
 vgate_assert 06 serial-contains 'goreader: select n=9'
 vgate_assert 06 serial-contains 'goreader: sel publish primary n=9'
 vgate_assert 06 serial-contains 'gotabwm: sel pub id='
@@ -464,12 +378,7 @@ vgate_assert 06 serial-absent 'exited status=139'
 
 vgate_assert 06 python-archive tools/gate/spec-support/go-reader.pyar assert-06-python-01
 
-# --- run 07 (M224d #4106): GOEDIT Unicode export -> GOREADER copy --------
-# One bare boot on a run-scoped share. GOEDIT exports a one-line UTF-8
-# seed; GOREADER opens the PDF, a pointer drag selects the whole line, and
-# `c` publishes exactly those runes to the kernel clipboard. The bundled
-# faces are staged under their frozen 8.3 share names because the generic
-# gate seed carries only the older UI font subset.
+# run 07: GOEDIT Unicode export -> GOREADER copy
 
 vgate_file script-07.txt <<'EOF'
 exec GOEDIT.ELF /host/UNISEED.TXT

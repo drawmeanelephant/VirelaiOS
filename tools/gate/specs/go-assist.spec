@@ -26,8 +26,8 @@ wm
 exec GOTABWM.ELF
 EOF
 
-# Leg 06's boot is the restore leg: SESSION.TABS and SNAPSHOT.BUNDLE are
-# its INPUTS, so its seat script carries none of script-seat.txt's rms.
+# Leg 06's boot is the restore leg: SESSION.TABS and SNAPSHOT.BUNDLE are its INPUTS, so its seat
+# script carries none of script-seat.txt's rms.
 vgate_file script-seat6.txt <<'EOF'
 set GOMAXPROCS=1
 wm
@@ -66,25 +66,16 @@ vgate_file script-rx6.txt <<'EOF'
 echo rx-assist-6-ok
 EOF
 
-# GOTABWM.ELF and GOASSIST.ELF are .build products, not zig-out: stage
-# both plus the wm=none seat opt-in so each leg boots exactly one seat
-# and each app's build stamp is honoured.
+# GOTABWM.ELF and GOASSIST.ELF are .build products, not zig-out: stage both plus the wm=none seat
+# opt-in so each leg boots exactly one seat and each app's build stamp is honoured.
 vgate_setup_python_archive tools/gate/spec-support/go-assist.pyar setup-01
 
-# The model VIW (M111c #2410's owner-approved SmolLM2-135M-Instruct,
-# Apache-2.0; the same artifact live-gpu3d's leg 13 stages) parks in
-# RUN_DIR, NOT the share: leg 04's weights-absent boot must still find
-# GOINFER/SMOLLM2.VIW missing. Leg 04's python tail moves it onto the
-# share for legs 05/06 — and leg 03's tail moves it back so EVERY
-# iteration's leg 04 is honest. An absent artifact is not an error: the
-# journey legs then prove the named refusal (the #2410 clawback).
+# The owner-approved SmolLM2-135M-Instruct VIW (Apache-2.0, shared with live-gpu3d leg 13) parks
+# in RUN_DIR, not the share: leg 04's weights-absent boot must still find GOINFER/SMOLLM2.VIW
+# missing.
 vgate_setup_python_archive tools/gate/spec-support/go-assist.pyar setup-02
 
-# --- leg 01: the generate probe under the seat ------------------------------
-# The card's first deliverable: one compute session opened and one
-# generate run while the seat holds its own device path. `probe ok`
-# answers "the device can be shared"; a named refusal would have been
-# the card's stop line.
+# leg 01: the generate probe under the seat
 vgate_run 01 -- \
     --screen '$RUN_DIR/screen-01' \
     --gpu3d-metal --via-virtio \
@@ -108,20 +99,11 @@ vgate_assert 01 serial-absent 'gpu3d: timeout'
 vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 output-contains 'compute-submits='
 vgate_assert 01 output-contains 'compute-refusals=0'
-# Iteration hygiene (the armed share persists across vgate_repeat):
-# clear the conversation store so leg 02's send lands in a fresh C0001
-# and its pinned stub decode stays valid on every iteration. Tail-hook:
-# declared after this leg's asserts so the checks above see the share
-# exactly as the leg left it.
+# Iteration hygiene (tail-hook): clear the conversation store so leg 02's send lands in a fresh
+# C0001 and its pinned stub decode stays valid on every iteration.
 vgate_assert 01 python-archive tools/gate/spec-support/go-assist.pyar assert-01-python-01
 
-# --- leg 02: a prompt streams its answer ------------------------------------
-# The stub persona needs no weights, so this leg is deterministic on any
-# host. Chords type "hi there" + return into the focused prompt field;
-# every produced id is a `goassist: tokens=N` marker, and the answer's
-# pinned id list is the same stream the host-fake produces in
-# TestStubAnswerIdsPinned (the leg-10 property: fake and Metal decode
-# byte-identical).
+# leg 02: a prompt streams its answer
 vgate_run 02 -- \
     --screen '$RUN_DIR/screen-02' \
     --gpu3d-metal --via-virtio \
@@ -139,11 +121,7 @@ vgate_assert 02 serial-contains 'goassist: declare accepted'
 vgate_assert 02 serial-contains 'goassist: present'
 vgate_assert 02 serial-contains 'goassist: send conv=C0001'
 vgate_assert 02 serial-contains 'goassist: tokens=1'
-# The ids pin lives in the python below and is alphabet-valued, not
-# position-exact: the Metal path resolved argmax near-ties two ways in
-# K=3 bring-up (tail 209->EOS; position 36: 79->71) on identical inputs
-# (SynthStub is fixed-seed). The alphabet {71,79,209,2} is the honest
-# pin — it still fails a fabricated or wrong-model answer.
+
 vgate_assert 02 serial-contains 'goassist: answer toks='
 vgate_assert 02 serial-contains 'goassist: saved C0001.CHAT'
 vgate_assert 02 serial-contains 'goassist: committed conv=C0001'
@@ -151,22 +129,14 @@ vgate_assert 02 serial-absent 'goassist: cancelled'
 vgate_assert 02 serial-absent 'goassist: error'
 vgate_assert 02 serial-absent 'gpu3d: timeout'
 vgate_assert 02 serial-absent '[EXC] parking:'
-# The token markers must count 1..N in order — "increase over time" is a
-# property of the sequence, not of two spot checks — and every emitted
-# id must come from the pinned stub alphabet.
+
 vgate_assert 02 python-archive tools/gate/spec-support/go-assist.pyar assert-02-python-01
-# The conversation file on the HOST is the load-bearing evidence: the
-# typed prompt and the streamed answer both landed crash-safe.
+
 vgate_assert 02 python-archive tools/gate/spec-support/go-assist.pyar assert-02-python-02
-# Iteration hygiene, same tail-hook shape as leg 01: leg 03's send must
-# also land in a fresh C0001.
+# Iteration hygiene: leg 03's send must also land in a fresh C0001.
 vgate_assert 02 python-archive tools/gate/spec-support/go-assist.pyar assert-02-python-03
 
-# --- leg 03: snapshot mid-conversation, restore --------------------------------
-# A completed turn, then `kill` — the seat's crash arm stores the last
-# posted blob ({conv, scroll}), re-execs the binary, and restore_state
-# re-opens the same conversation file. turns=2 is the intact transcript:
-# the user turn plus the streamed answer.
+# leg 03: snapshot mid-conversation, restore
 vgate_run 03 -- \
     --screen '$RUN_DIR/screen-03' \
     --gpu3d-metal --via-virtio \
@@ -186,25 +156,21 @@ vgate_assert 03 serial-contains 'GOASSIST.ELF exited status=137'
 vgate_assert 03 serial-contains 'gotabwm: crash id='
 vgate_assert 03 serial-contains 'gotabwm: crash restart GOASSIST.ELF'
 vgate_assert 03 serial-contains 'goassist: state restored conv='
-# ` turns=` presence + the file check below are the evidence (the store
-# is cleared per leg, so the restored conversation is this leg's own —
-# always [user, assistant] on a green run).
+
 vgate_assert 03 serial-contains ' turns='
 vgate_assert 03 serial-count 'goassist: open id=' 2
 vgate_assert 03 serial-absent 'goassist: state refused'
 vgate_assert 03 serial-absent 'goassist: state mismatch'
 vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 python-archive tools/gate/spec-support/go-assist.pyar assert-03-python-01
-# Iteration hygiene, tail-hook: clear the store for leg 04's send AND
-# un-stage the VIW so leg 04's weights-absent boot stays honest on
-# iterations after the first (leg 04's own tail re-stages it for the
-# journey legs). An absent staged file is a skipped move, not a failure.
+# Iteration hygiene: clear the store for leg 04's send AND un-stage the VIW so leg 04's
+# weights-absent boot stays honest on iterations after the first (leg 04's own tail re-stages it
+# for the journey legs). Absent staged files are skipped moves, not failures.
 vgate_assert 03 python-archive tools/gate/spec-support/go-assist.pyar assert-03-python-02
 
-# --- leg 04: absent weights are a named refusal ------------------------------
-# The default persona reads the staged VIW — absent here — and the send
-# must name it (GOINFER leg-12's wording) without ever opening the
-# compute session.
+# leg 04: absent weights are a named refusal
+# The default persona reads the staged VIW — absent here — and the send must name it (GOINFER
+# leg-12's wording) without ever opening the compute session.
 vgate_run 04 -- \
     --screen '$RUN_DIR/screen-04' \
     --gpu3d-metal --via-virtio \
@@ -226,21 +192,16 @@ vgate_assert 04 serial-absent 'goassist: answer toks='
 vgate_assert 04 serial-absent 'gpu3d: timeout'
 vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 output-contains 'compute-submits=0'
-# Iteration hygiene, tail-hook: the weights-absent boot just proved the
-# named refusal — NOW clear the store so leg 05's send lands in a fresh
-# C0001, and land the parked VIW (when one exists) at the app's default
-# path so the journey legs load it exactly like an operator's install.
-# Strict optional-file semantics: absent staged file = skipped move.
+# Iteration hygiene: clear the store so leg 05's send lands in a fresh C0001, and land the parked
+# VIW (when one exists) at the app's default path so the journey legs load it exactly like an
+# operator's install. Absent staged files are skipped moves, not failures.
 vgate_assert 04 python-archive tools/gate/spec-support/go-assist.pyar assert-04-python-01
 
-# --- leg 05: the M140c journey's question + snapshot ------------------------
-# The default persona opens the process's one compute session and streams
-# the staged SmolLM2 VIW into sealed weight buffers — the real Metal path,
-# the same load GOINFER's leg 13 pinned. Chords type the card's question
-# and the snapshot chord queues behind it: the seat's snapshot arm is
-# focus-quiet gated, so 'state ask' cannot land until the decode + commit
-# go quiet — the python orders 'committed conv=' before 'snapshot saved',
-# and the share's conv file is the byte-level evidence.
+# leg 05: the journey's question + snapshot
+# Chords type the question and the snapshot chord queues behind it: the seat's snapshot arm
+# is focus-quiet gated, so 'state ask' cannot land until the decode + commit go quiet — the python
+# orders 'committed conv=' before 'snapshot saved', and the share's conv file is the byte-level
+# evidence.
 vgate_run 05 -- \
     --screen '$RUN_DIR/screen-05' \
     --gpu3d-metal --via-virtio \
@@ -268,20 +229,13 @@ vgate_assert 05 serial-absent 'goassist: error'
 vgate_assert 05 serial-absent 'gpu3d: timeout'
 vgate_assert 05 serial-absent '[EXC] parking:'
 vgate_assert 05 output-contains 'compute-refusals=0'
-# The answer pin is bimodal like live-gpu3d leg 13: a staged VIW must
-# produce the pinned greedy decode for the typed prompt (determinism,
-# not fluency, is the property — the ids were observed on the Metal
-# path), and an absent VIW must produce the named refusal and no answer.
+
 vgate_assert 05 python-archive tools/gate/spec-support/go-assist.pyar assert-05-python-01
 
-# --- leg 06: session restore + the follow-up, same conversation -------------
-# The restore boot the card names: SESSION.TABS (leg 05's snapshot) makes
-# the seat re-exec GOASSIST.ELF bare under mode=restore and the staged
-# blob re-opens C0001 — 'state restored conv=C0001 turns=2' is the
-# transcript's own count. The follow-up chords then type a second
-# question into the same open conversation: 'conv new' must stay absent
-# (a fresh conversation would be the wrong answer), 'send conv=C0001'
-# pairs the turn, and the share file ends [Q1, A1, Q2, A2].
+# leg 06: session restore + the follow-up, same conversation
+# The follow-up chords then type a second question into the same open conversation: 'conv new'
+# must stay absent (a fresh conversation would be the wrong answer), 'send conv=C0001' pairs the
+# turn, and the share file ends [Q1, A1, Q2, A2].
 vgate_run 06 -- \
     --screen '$RUN_DIR/screen-06' \
     --gpu3d-metal --via-virtio \
@@ -311,22 +265,12 @@ vgate_assert 06 serial-absent 'goassist: error'
 vgate_assert 06 serial-absent 'gpu3d: timeout'
 vgate_assert 06 serial-absent '[EXC] parking:'
 vgate_assert 06 output-contains 'compute-refusals=0'
-# Same bimodal shape as leg 05, plus the same-conversation proof: the
-# restored conv name is parsed from the serial, the follow-up's send
-# must carry it, and the file's turn sequence is asserted verbatim.
+
 vgate_assert 06 python-archive tools/gate/spec-support/go-assist.pyar assert-06-python-01
-# Iteration hygiene, tail-hook: the M152f legs want a fresh store so leg
-# 07's send lands in C0001. Declared after this leg's asserts so the checks
-# above still see the share exactly as the leg left it.
+# Iteration hygiene: the legs want a fresh store so leg 07's send lands in C0001.
 vgate_assert 06 python-archive tools/gate/spec-support/go-assist.pyar assert-06-python-02
 
-# --- leg 07 (M152f #2920): rename C0001 -> "Trip plan", then snapshot -----
-# The stub leg keeps this deterministic on any host: "hi" + Return opens
-# C0001 and streams its answer, `tab` moves focus onto the sidebar, `f2`
-# raises the rename prompt, the chords type the title, and Return lands
-# it — the file's codec-v2 header carries it from there on. The queued
-# snapshot chord then saves SESSION.TABS + SNAPSHOT.BUNDLE with the blob's
-# title aboard, exactly like leg 05's commit-quiet ask.
+# leg 07: rename C0001 -> "Trip plan", then snapshot
 vgate_file script-rx8.txt <<'EOF'
 echo rx-assist-8-ok
 EOF
@@ -356,19 +300,12 @@ vgate_assert 07 serial-absent 'goassist: error'
 vgate_assert 07 serial-absent 'goassist: cancelled'
 vgate_assert 07 serial-absent 'gpu3d: timeout'
 vgate_assert 07 serial-absent '[EXC] parking:'
-# The conversation file IS the rename evidence: codec v2, the title line
-# ahead of the user turn, and the C#### name unmoved.
+
 vgate_assert 07 python-archive tools/gate/spec-support/go-assist.pyar assert-07-python-01
-# The blob carries the title too — the card's contract — and the rename
-# committed before the snapshot arm answered (order like leg 05's).
+
 vgate_assert 07 python-archive tools/gate/spec-support/go-assist.pyar assert-07-python-02
 
-# --- leg 08 (M152f #2920): the restore boot shows the title; delete --------
-# SESSION.TABS re-execs GOASSIST.ELF bare (mode=restore) like leg 06; the
-# blob re-opens C0001 and the restored marker names the title the file
-# carries. Then `tab` focuses the sidebar, `delete` raises the confirm
-# (focus starts on No), `tab` moves to Yes, `return` confirms — the python
-# tail checks the file is gone.
+# leg 08: the restore boot shows the title; delete
 vgate_run 08 -- \
     --screen '$RUN_DIR/screen-08' \
     --gpu3d-metal --via-virtio \
@@ -393,20 +330,10 @@ vgate_assert 08 serial-absent 'goassist: state refused'
 vgate_assert 08 serial-absent 'goassist: state mismatch'
 vgate_assert 08 serial-absent 'goassist: error'
 vgate_assert 08 serial-absent '[EXC] parking:'
-# Delete-with-confirm evidence: the transcript file is gone from the
-# armed share — exactly the check the card names.
+
 vgate_assert 08 python-archive tools/gate/spec-support/go-assist.pyar assert-08-python-01
 
-# --- leg 09 (M178b #3145): romaji->kana composition in the prompt ---------
-# The stub leg keeps the leg deterministic like legs 02/07 — nothing here
-# needs a model answer, only the prompt field. ctrl-j arms the composer
-# (a chord the seat's table leaves free at every scope), n,i,h,o,n,g,o
-# paints the hiragana pre-edit underlined through the ui chain, and Return
-# commits the shown form — it is NOT the send, so no conversation opens
-# and no store hygiene is owed. The second word cycles once to katakana
-# before its Return. 'fonts: notdef=0' is printed at each commit: the
-# registry's running count proving every rune the prompt painted — kana
-# pre-edit, candidate strip, committed text — found a face on the chain.
+# leg 09: romaji->kana composition in the prompt
 vgate_file script-rx9.txt <<'EOF'
 echo rx-assist-9-ok
 EOF
@@ -440,16 +367,7 @@ vgate_assert 09 serial-absent 'goassist: error'
 vgate_assert 09 serial-absent 'gpu3d: timeout'
 vgate_assert 09 serial-absent '[EXC] parking:'
 
-# --- leg 10 (M186c #3180): kana->kanji conversion through the field ----
-# Same deterministic stub shape as leg 09 — the prompt field is the whole
-# stage. With KANADICT.BIN staged (setup hook), 'nihongo' stages the
-# hiragana pre-edit and ONE Space converts to the dictionary's top
-# surface: 'ime commit 日本語' is the kanji reaching the text, and the
-# absent kana commit proves the kana did not just pass through. The
-# second word is a reading outside the curated subset: no conversion is
-# offered, so Return commits the hiragana — the card's honest bound.
-# 'fonts: notdef=0' again proves every painted rune (pre-edit, candidate
-# strip, committed kanji) found a face on the staged chain.
+# leg 10: kana->kanji conversion through the field
 vgate_file script-rx10.txt <<'EOF'
 echo rx-assist-10-ok
 EOF
@@ -480,19 +398,12 @@ vgate_assert 10 serial-absent 'goassist: send conv='
 vgate_assert 10 serial-absent 'goassist: error'
 vgate_assert 10 serial-absent 'gpu3d: timeout'
 vgate_assert 10 serial-absent '[EXC] parking:'
-# Act-leg staging, tail-hook: leg 11's boot must find the 'callproc'
-# persona's PRESETS.TXT already inside the store — its @@system turn is
-# the '@emit @call proc.list' driver the deterministic leg rides.
+# Act-leg staging, tail-hook: leg 11's boot must find the 'callproc' persona's PRESETS.TXT already
+# inside the store — its @@system turn is the '@emit @call proc.list' driver the deterministic leg
+# rides.
 vgate_assert 10 python-archive tools/gate/spec-support/go-assist.pyar assert-10-python-01
 
-# --- leg 11 (M205c #3810): the allow act --------------------------------
-# The whole loop under the seat: 'hi' + Return raises the preset picker,
-# down,return chooses 'callproc' (row 1 after the default), the stub's
-# @@system turn emits '@call proc.list' verbatim, the cap gate passes
-# (process is a floor word GOASSIST holds), and the consent dialog comes
-# up on the deny default — tab moves to Yes, return allows, proc.list
-# runs in-process through virelai/agentverbs under GOASSIST's own grants,
-# and the v3 records land crash-safe in C0001.CHAT.
+# leg 11: the allow act
 vgate_file script-rx11.txt <<'EOF'
 echo rx-assist-11-ok
 EOF
@@ -529,26 +440,18 @@ vgate_assert 11 serial-absent 'goassist: act refused'
 vgate_assert 11 serial-absent 'goassist: error'
 vgate_assert 11 serial-absent 'gpu3d: timeout'
 vgate_assert 11 serial-absent '[EXC] parking:'
-# The conversation file is the load-bearing v3 evidence: the driver
-# persona, the emitted call in the assistant turn, and the act's three
-# records — call, consent allow, ok result holding the live proc table.
+
 vgate_assert 11 python-archive tools/gate/spec-support/go-assist.pyar assert-11-python-01
-# M205d (#3811): the allowed act left exactly one new RCPT file in the
-# assist lane, MAC'd under assist-hmac — the card's own acceptance.
+
 vgate_assert 11 serial-contains 'goassist: rcpt RCPT-'
 vgate_assert 11 python-archive tools/gate/spec-support/go-assist.pyar assert-11-python-02
-# Iteration hygiene: C0001 stays — leg 12's boot must reload this v3
-# file (its own @@system turn carries the driver), so clearing here
-# would erase the evidence, not just the state.
+# Iteration hygiene: C0001 stays — leg 12's boot must reload this v3 file (its own @@system turn
+# carries the driver), so clearing here would erase the evidence, not just the state.
 
-# --- leg 12 (M205c): the reload proves the records; deny is named ------
-# A fresh boot over the armed share: the store's C0001 v3 file must pass
-# the strict decode or the @@system driver is gone and 'goassist: emit'
-# never prints — the reload IS this leg's first assert. 'hi' + Return
-# sends into the open conversation (no picker: the conv is already open),
-# the same call raises the consent dialog, and a bare return lands on
-# the deny default: consent deny + refuse:declined, and the verb never
-# runs.
+# leg 12: the reload proves the records; deny is named
+# A fresh boot over the armed share: the store's C0001 v3 file must pass the strict decode or the
+# @@system driver is gone and 'goassist: emit' never prints — the reload IS this leg's first
+# assert.
 vgate_file script-rx12.txt <<'EOF'
 echo rx-assist-12-ok
 EOF
@@ -581,25 +484,20 @@ vgate_assert 12 serial-absent 'goassist: conv new'
 vgate_assert 12 serial-absent 'goassist: error'
 vgate_assert 12 serial-absent 'gpu3d: timeout'
 vgate_assert 12 serial-absent '[EXC] parking:'
-# Deny evidence: leg 11's allow act survives the reload byte-for-byte,
-# and this leg's decline appended consent deny + refuse:declined with no
-# result body — the file holds BOTH verdicts.
+
 vgate_assert 12 python-archive tools/gate/spec-support/go-assist.pyar assert-12-python-01
-# M205d: the declined act receipted too — the lane holds both verdicts.
-# The leg's own receipt is the name its rcpt marker printed, never
-# names[-1]: lexical order is chronological only within one epoch (the
-# VHI1 contract), and a fresh boot's random epoch can sort below the
-# last boot's.
+# The leg's own receipt is the name its rcpt marker printed, never names[-1]: lexical order is
+# chronological only within one epoch (the VHI1 contract), and a fresh boot's random epoch can
+# sort below the last boot's.
 vgate_assert 12 serial-contains 'goassist: rcpt RCPT-'
 vgate_assert 12 python-archive tools/gate/spec-support/go-assist.pyar assert-12-python-02
-# Iteration hygiene + next-leg staging: the gosh.run leg wants a fresh
-# store AND its own driver persona.
+# Iteration hygiene: the gosh.run leg wants a fresh store AND its own driver persona.
 vgate_assert 12 python-archive tools/gate/spec-support/go-assist.pyar assert-12-python-03
 
-# --- leg 13 (M205c): gosh.run is cap-gated before any dialog ------------
-# The emit driver makes the stub call gosh.run; GOASSIST's grants hold
-# no `term` word, so the cap gate refuses cap_required:term and no
-# consent dialog ever stands — the file records call + refusal only.
+# leg 13: gosh.run is cap-gated before any dialog
+# The emit driver makes the stub call gosh.run; GOASSIST's grants hold no `term` word, so the cap
+# gate refuses cap_required:term and no consent dialog ever stands — the file records call +
+# refusal only.
 vgate_file script-rx13.txt <<'EOF'
 echo rx-assist-13-ok
 EOF
@@ -627,20 +525,17 @@ vgate_assert 13 serial-absent 'gosh: '
 vgate_assert 13 serial-absent 'goassist: error'
 vgate_assert 13 serial-absent '[EXC] parking:'
 vgate_assert 13 python-archive tools/gate/spec-support/go-assist.pyar assert-13-python-01
-# M205d: the cap-gated call receipted its named refusal too — picked by
-# this leg's rcpt marker (the epoch draw is random per boot, so the new
-# receipt can sort anywhere in the lane).
+
 vgate_assert 13 serial-contains 'goassist: rcpt RCPT-'
 vgate_assert 13 python-archive tools/gate/spec-support/go-assist.pyar assert-13-python-02
-# Iteration hygiene + staging: the ui.input leg's own store and driver.
+# Iteration hygiene: the ui.input leg's own store and driver.
 vgate_assert 13 python-archive tools/gate/spec-support/go-assist.pyar assert-13-python-03
 
-# --- leg 14 (M205c): ui.input's named refusal ---------------------------
-# The seat-facing verb GOASSIST can never hold: `input` is an
-# agent-keyring word outside the caps= vocabulary, so the cap gate
-# refuses cap_required:input and the seat's agent_input_denied is
-# unreachable in-process — the named refusal lands one layer earlier,
-# still with no dialog and no dispatch.
+# leg 14: ui.input's named refusal
+# The seat-facing verb GOASSIST can never hold: `input` is an agent-keyring word outside the caps=
+# vocabulary, so the cap gate refuses cap_required:input and the seat's agent_input_denied is
+# unreachable in-process — the named refusal lands one layer earlier, still with no dialog and no
+# dispatch.
 vgate_file script-rx14.txt <<'EOF'
 echo rx-assist-14-ok
 EOF
@@ -668,21 +563,15 @@ vgate_assert 14 serial-absent 'agent_input_denied'
 vgate_assert 14 serial-absent 'goassist: error'
 vgate_assert 14 serial-absent '[EXC] parking:'
 vgate_assert 14 python-archive tools/gate/spec-support/go-assist.pyar assert-14-python-01
-# M205d: the ui.input refusal receipted as well — four files now. Same
-# rcpt-marker pick as leg 13 (random per-boot epoch, so not names[-1]).
+
 vgate_assert 14 serial-contains 'goassist: rcpt RCPT-'
 vgate_assert 14 python-archive tools/gate/spec-support/go-assist.pyar assert-14-python-02
-# Iteration hygiene + next-leg staging: leg 15 is the M205d no-key leg —
-# it wants a fresh store, its own driver persona, AND a SECRETS.TXT
-# with no assist-hmac row (leg 15's tail restores the row for the next
-# iteration). The lane's files stay: they are legs 11-14's evidence.
+# Iteration hygiene: leg 15 is the no-key leg — it wants a fresh store, its own driver persona,
+# AND a SECRETS.TXT with no assist-hmac row (leg 15's tail restores the row for the next
+# iteration).
 vgate_assert 14 python-archive tools/gate/spec-support/go-assist.pyar assert-14-python-03
 
-# --- leg 15 (M205d #3811): no key row — the act refuses before consent --
-# The emit driver lands '@call proc.list' as always, the cap gate
-# passes (process is a floor word GOASSIST holds), but the lane gate
-# finds no assist-hmac row: the act refuses no_receipt_key BEFORE the
-# consent dialog — nothing runs, no dialog, no receipt.
+# leg 15: no key row — the act refuses before consent
 vgate_file script-rx15.txt <<'EOF'
 echo rx-assist-15-ok
 EOF
@@ -710,8 +599,7 @@ vgate_assert 15 serial-absent 'goassist: rcpt'
 vgate_assert 15 serial-absent 'goassist: error'
 vgate_assert 15 serial-absent '[EXC] parking:'
 vgate_assert 15 python-archive tools/gate/spec-support/go-assist.pyar assert-15-python-01
-# Iteration hygiene, last act leg: restore the assist-hmac row, drop the
-# driver persona and the convs, and clear the lane so the NEXT
-# vgate_repeat's legs start clean — PRESETS.TXT must not leak across an
+# Iteration hygiene: restore the assist-hmac row, drop the driver persona and the convs, and clear
+# the lane so the NEXT vgate_repeat's legs start clean — PRESETS.TXT must not leak across an
 # iteration.
 vgate_assert 15 python-archive tools/gate/spec-support/go-assist.pyar assert-15-python-02

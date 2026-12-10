@@ -14,11 +14,7 @@ vgate_fmt kernel/src/main.zig kernel/src/vlfs/*.zig build.zig
 vgate_repeat 5 BOOTS
 vgate_note "K=5 consecutive full-spec runs green is the M100g acceptance record (BOOTS overrides the default 5)"
 
-# mkreplay.py: rebuild replay.img fresh — an empty 16 MiB golden volume
-# plus one committed, uncheckpointed journal txn that installs REPLAY.TXT
-# (ibitmap + itable + bbitmap + root dirent + data payloads). Mount must
-# replay seq 1 to see the file at all; the home blocks for those regions
-# carry no trace of it.
+# Mount must replay seq 1; the home blocks carry no trace of REPLAY.TXT.
 vgate_file mkreplay.py <<'PY'
 import plistlib, re, struct, subprocess, sys, time
 from pathlib import Path
@@ -226,7 +222,7 @@ EOF
 
 vgate_setup_python_archive tools/gate/spec-support/live-vlfs-crash.pyar setup-01
 
-# --- leg 1: kill mid file-write stream -------------------------------------
+# --- leg 1: kill mid file-write stream ---
 vgate_file script-w1.txt <<'EOF'
 vf rm /disk/TAIL.BIN
 write /disk/ANCHOR.TXT virelai vlfs crash anchor
@@ -242,11 +238,6 @@ vf ls /disk
 echo vlfs-verify-1-done
 EOF
 
-# warm-cold: 01,02,03,04,05,06,07,08,09,10 (f) every leg sequences on a shared --data-disk
-#   image a sibling leg or assert built/crashed (02 verifies 01's killed
-#   vlfs.img, 04 verifies 03's, 05 replays the image 04's assert re-crafts)
-#   — the image is outside the bundle so warm isolation never carries it
-#   (ADR 0059 D7(f))
 vgate_run 01 -- --data-disk '$RUN_DIR/vlfs.img' --script '$RUN_DIR/script-w1.txt' --script-expect 'vlfs-committed-anchor-1' --script-expect-tail 1.5 --timeout 90
 
 vgate_assert 01 output-contains 'data-disk: ENABLED'
@@ -267,7 +258,7 @@ vgate_assert 02 serial-absent 'vlfs: mount refused'
 vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 python-archive tools/gate/spec-support/live-vlfs-crash.pyar assert-02-python-01
 
-# --- leg 2: kill mid metadata storm (dirent/inode txns) --------------------
+# --- leg 2: kill mid metadata storm (dirent/inode txns) ---
 vgate_file script-w2.txt <<'EOF'
 write /disk/ANCHOR2.TXT storm anchor committed bytes
 vf fsync /disk
@@ -370,7 +361,7 @@ vgate_assert 04 serial-absent 'vlfs: mount refused'
 vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 python-archive tools/gate/spec-support/live-vlfs-crash.pyar assert-04-python-01
 
-# --- leg 3: deterministic mount replay on a crafted killed image -----------
+# --- leg 3: deterministic mount replay on a crafted killed image ---
 vgate_file script-r.txt <<'EOF'
 vf cat /disk/REPLAY.TXT
 vf ls /disk
@@ -379,10 +370,9 @@ EOF
 
 vgate_run 05 -- --data-disk '$RUN_DIR/replay.img' --script '$RUN_DIR/script-r.txt' --script-expect 'vlfs-replay-done' --timeout 90
 
-# --- M172e legs: the sealed pass -------------------------------------------
-# Every sealed leg forwards two scripts: the passphrase after the unseal
-# prompt marker, then the leg script after the shell prompt (the
-# live-vlfs-blk sealed-leg shape). 'swordfish' must never reach serial.
+# --- sealed pass ---
+# 'swordfish' must never reach serial; send the passphrase only after the unseal prompt, then the
+# leg script at the shell prompt.
 
 vgate_run 06 -- --data-disk '$RUN_DIR/vlfs-s.img' \
     --script '$RUN_DIR/script-pass.txt' --script-after 'vlfs: sealed — passphrase: ' \
@@ -427,10 +417,8 @@ vgate_assert 08 serial-absent 'swordfish'
 vgate_assert 08 serial-absent '[EXC] parking:'
 vgate_assert 08 python-archive tools/gate/spec-support/live-vlfs-crash.pyar assert-08-python-01
 
-# --- M172e legs: the canary -------------------------------------------------
-# 09 writes CANARY-<random> to a plaintext image, 10 the same bytes to a
-# sealed one; 10's assert scans both raw images — zero hits sealed, at
-# least one plaintext (the scan is proven to work).
+# --- canary ---
+# Negative control: zero canary hits in the sealed raw image, at least one in the plaintext twin.
 
 vgate_run 09 -- --data-disk '$RUN_DIR/vlfs-c.img' --script '$RUN_DIR/script-canary.txt' --script-expect 'canary-plain-done' --timeout 90
 

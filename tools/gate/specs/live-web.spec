@@ -21,24 +21,12 @@ vgate_file script-local.txt <<'EOF'
 exec WEB.ELF /host/PAGE.HTML
 EOF
 
-# M211a (#3867): vgate_repeat iteration hygiene — the armed share persists
-# across iterations, so the bookmark chain's head (leg 40) drops the atoms
-# file before exec; legs 41 and 46-48 deliberately keep the residue — the
-# chain's expected state IS leg 40's surviving atom plus each leg's own
-# adds, exactly as at K=1.
 vgate_file script-local40.txt <<'EOF'
 vf rm FLINT/ws/bookmarks/ATOMS.jsonl
 exec WEB.ELF /host/PAGE.HTML
 EOF
 
-# M211d (#3913): hold the sidebar-open frame before the pick/remove chords.
-# The capture request rides the cv-input queue with the chords, and queued
-# chords are serviced first — OBSERVED snap-40 streamed AFTER the pick had
-# closed the panel (plate pixels 0). Chord 2 is therefore gated on the
-# guest's own stream-completion receipt (`cvspike: snap n=1`, the same
-# anchor live-term-depth/go-wm-seat use), so nothing is queued ahead of
-# the frame. The host's CVC-SNAPSHOT lines are not guest serial and the
-# chord watcher cannot see them.
+# The host's CVC-SNAPSHOT lines are not guest serial and the chord watcher cannot see them.
 vgate_file script-bm-shot.txt <<'EOF'
 echo snap40-go
 EOF
@@ -47,10 +35,8 @@ vgate_file script-nav.txt <<'EOF'
 exec WEB.ELF /host/PAGE.HTML
 EOF
 
-# M211d (#3913): the pointer transport's second step (park the OS cursor
-# outside the 512x288 graded crop) lands 2.5 s after the click. Arm the one
-# graded capture on this script marker, 4 s after the navigation, so the
-# frame cannot carry the click-point cursor overlay.
+# Arm the one graded capture on this script marker, 4 s after the navigation, so the frame
+# cannot carry the click-point cursor overlay.
 vgate_file script-navshot.txt <<'EOF'
 echo snap-go
 EOF
@@ -118,18 +104,11 @@ net ip 10.0.0.1
 net arp 93.184.216.34
 exec WEB.ELF --dns=93.184.216.34
 EOF
-# DNS/ARP sync (boots 18, 65, 66): `net arp <ip>` only TRANSMITS a request.
-# The host's reply (--net-arp-respond, answered from the capture thread) is
-# learned by a later guest RX drain, which the monitor performs on its next
-# `net arp` poll -- an `exec WEB.ELF` in the same burst can outrun it and the
-# app's first DNS send is refused (observed 2026-11-18 on boot 65: "web:
-# dns-error dns: send refused", while the runner logged NET-ARP: answered).
-# The request therefore ends phase 1; phase 2 polls the existing ARP table
-# (each poll drains, and a miss re-sends) and the exact learned-neighbour
-# line arms the exec through the runner's existing send-serial console lane.
-# A neighbour that never learns leaves the exec unforwarded, so the leg's
-# expected outcome marker times out -- an honest FAIL, not a guessed pass.
-# No new net-stack API, app retry or connection bound is added.
+# A neighbour that never learns leaves the exec unforwarded, so the leg's expected outcome
+# marker times out -- an honest FAIL, not a guessed pass.
+# The request therefore ends phase 1; phase 2 polls the existing ARP table (each poll drains,
+# and a miss re-sends) and the exact learned-neighbour line arms the exec through the runner's
+# existing send-serial console lane.
 vgate_file script-arp-probe.txt <<'EOF'
 net arp 93.184.216.34
 net arp 93.184.216.34
@@ -160,9 +139,6 @@ vgate_file script-m93-receipt.txt <<'EOF'
 procs receipt WEB.ELF
 EOF
 
-# M93g #1999: one boot per frozen reference page (boots 22-38). The script
-# bodies differ only in the share name, kept literal so the exec-order guard
-# can read every one of them.
 vgate_file script-ref-borders.txt <<'EOF'
 exec WEB.ELF /host/BORDERS.HTML
 EOF
@@ -228,7 +204,7 @@ vgate_setup_python_archive tools/gate/spec-support/live-web.pyar setup-04
 
 vgate_setup_python_archive tools/gate/spec-support/live-web.pyar setup-05
 
-# --- boot 01: a local page renders (markers + pixels) --------------------
+# boot 01: a local page renders (markers + pixels)
 vgate_run 01 -- \
     --screen '$RUN_DIR/screen' \
     --via-virtio --cvc-snap \
@@ -255,19 +231,10 @@ vgate_assert 01 serial-absent 'web: error'
 vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 snapshot-archive 'snap-01-*.raw' tools/gate/spec-support/live-web.pyar assert-01-snapshot-01
 
-# --- boot 02: a pointer click on the in-page link replaces the page ------
-# The click lands on the link at the page's top-left; the second step parks
-# the OS cursor at (700,650), outside the 512x288 viewport the exact
-# presentation comparator grades, so the shim's cursor overlay cannot ride
-# into the reference frame. The click itself is unchanged.
-# #3913: exactly ONE capture, armed on the post-navigation marker. Arming a
-# second one on the pre-click `web: settled` made the graded raw depend on a
-# race: the causal settle wait holds a request while the scene is dirty (up
-# to 1 s), the click lands inside that window, and the "initial" capture then
-# streamed the NEXT page with the cursor still on the click point — a frame
-# that was neither of the two states the leg names, and the cursor overlay
-# then cost 135 pixels against `next`. The initial-capture duty is run 01's
-# (page.png exact presentation); this leg grades the replaced page.
+# boot 02: pointer click navigation
+# After the link click park the cursor at (700,650), outside the 512x288 graded viewport, so
+# overlay pixels cannot contaminate either capture. Capturing on pre-click settled is a race
+# while the scene is dirty.
 vgate_run 02 -- \
     --screen '$RUN_DIR/screen' \
     --via-virtio --cvc-snap \
@@ -278,15 +245,6 @@ vgate_run 02 -- \
     --snapshot-after 'snap-go' \
     --script-expect "web: nav-ready" --script-expect-tail 6 --timeout 120
 
-# #1586: EVERY boot that launches WEB asserts the absence, not just the old
-# 01/03/11. The guest printed `web: budget over startup ...` in all thirteen
-# WEB boots for months while only three looked, which is why the red set
-# looked load-driven. Measured then: startup=10048ms (7013ms of it vi.WmPeers
-# retrying for a WM seat that does not exist on the shim path, 3022ms the four
-# faces). After the fix: startup=3029-3054ms, so the absence is true everywhere
-# and a real regression trips it in whichever boot it happens. Boot 12 is
-# deliberately NOT asserted: it launches GOFETCH, not WEB, and prints no
-# `web:` line at all (an absence there could only ever be vacuous).
 vgate_assert 02 serial-absent 'web: budget over'
 vgate_assert 02 serial-contains 'web: settled'
 vgate_assert 02 serial-contains 'web: ev kind=3'
@@ -296,7 +254,7 @@ vgate_assert 02 serial-contains 'web: nav-ready'
 vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 snapshot-archive 'snap-02-*.raw' tools/gate/spec-support/live-web.pyar assert-02-snapshot-01
 
-# --- boot 03: HTTP fetch over the host TCP responder --------------------
+# boot 03: HTTP fetch over the host TCP responder
 vgate_run 03 -- \
     --screen '$RUN_DIR/screen' \
     --via-virtio --cvc-snap \
@@ -321,7 +279,7 @@ vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 output-contains "NET-TCP: answered the guest's HTTP request with 200 OK"
 vgate_assert 03 snapshot-archive 'snap-03-*.raw' tools/gate/spec-support/live-web.pyar assert-03-snapshot-01
 
-# --- boot 04: a missing target renders an error page, still settles -----
+# boot 04: a missing target renders an error page, still settles
 vgate_run 04 -- \
     --screen '$RUN_DIR/screen' \
     --via-virtio --cvc-snap \
@@ -340,11 +298,9 @@ vgate_assert 04 serial-contains 'web: ready'
 vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 snapshot-archive 'snap-04-*.raw' tools/gate/spec-support/live-web.pyar assert-04-snapshot-01
 
-# --- boot 05: https is TLS, never a cleartext GET -------------------------
-# The host TCP responder IS armed for 10.0.0.2:80, so a silent downgrade to
-# plain http would print web: fetch and a NET-TCP 200. WEB.ELF instead
-# tls.Dials :80; the handshake fails closed on the HTTP peer (not a hang),
-# and the GET is never armed.
+# boot 05: https is TLS, never a cleartext GET
+# WEB.ELF instead tls.Dials :80; the handshake fails closed on the HTTP peer (not a hang), and
+# the GET is never armed.
 vgate_run 05 -- \
     --screen '$RUN_DIR/screen' \
     --via-virtio --cvc-snap \
@@ -364,7 +320,7 @@ vgate_assert 05 serial-absent 'FETCHS.BIN'
 vgate_assert 05 serial-absent '[EXC] parking:'
 vgate_assert 05 python-archive tools/gate/spec-support/live-web.pyar assert-05-python-01
 
-# --- boot 06: a hostname is refused (no resolver), not attempted ---------
+# boot 06: a hostname is refused (no resolver), not attempted
 vgate_run 06 -- \
     --screen '$RUN_DIR/screen' \
     --via-virtio --cvc-snap \
@@ -380,7 +336,7 @@ vgate_assert 06 serial-contains 'web: ready'
 vgate_assert 06 serial-absent 'web: fetch '
 vgate_assert 06 serial-absent '[EXC] parking:'
 
-# --- boot 07: a malformed URL is a defined error, not a hang -------------
+# boot 07: a malformed URL is a defined error, not a hang
 vgate_run 07 -- \
     --screen '$RUN_DIR/screen' \
     --via-virtio --cvc-snap \
@@ -396,10 +352,7 @@ vgate_assert 07 serial-contains 'web: ready'
 vgate_assert 07 serial-absent 'web: fetch '
 vgate_assert 07 serial-absent '[EXC] parking:'
 
-# --- boot 08: a load in flight can be stopped (cancel) -------------------
-# The guest's request is relayed to the silent host peer (see the first setup
-# hook), so the browser is genuinely waiting when the injected `x` arrives:
-# the assert requires the cancel, not a fast connection failure.
+# boot 08: a load in flight can be stopped (cancel)
 vgate_run 08 -- \
     --screen '$RUN_DIR/screen' \
     --via-virtio --cvc-snap \
@@ -417,10 +370,7 @@ vgate_assert 08 serial-absent '[EXC] parking:'
 vgate_assert 08 serial-contains 'web: fetch 10.0.0.2/'
 vgate_assert 08 python-archive tools/gate/spec-support/live-web.pyar assert-08-python-01
 
-# --- boot 09: the stores are written, and they land on the host share ----
-# Fetch with the responder armed, then save the page. The python assert reads
-# the share itself, so this is evidence of a persistent store, not of a
-# marker the app printed about itself.
+# boot 09: the stores are written, and they land on the host share
 vgate_run 09 -- \
     --screen '$RUN_DIR/screen' \
     --via-virtio --cvc-snap \
@@ -438,11 +388,9 @@ vgate_assert 09 serial-contains 'web: download '
 vgate_assert 09 serial-absent '[EXC] parking:'
 vgate_assert 09 python-archive tools/gate/spec-support/live-web.pyar assert-09-python-01
 
-# --- boot 10: the store survives a restart, and serves an offline copy ---
-# A second, independent boot with NO responder: the connection cannot be
-# answered, so the browser must fall back to what it stored in boot 09 and
-# say so. The boot-time inventory is what proves the rows were read back
-# from disk.
+# boot 10: the store survives a restart, and serves an offline copy
+# A second, independent boot with NO responder: the connection cannot be answered, so the
+# browser must fall back to what it stored in boot 09 and say so.
 vgate_run 10 -- \
     --screen '$RUN_DIR/screen' \
     --via-virtio --cvc-snap \
@@ -461,12 +409,9 @@ vgate_assert 10 serial-absent '[EXC] parking:'
 vgate_assert 10 python-archive tools/gate/spec-support/live-web.pyar assert-10-python-01
 vgate_assert 10 snapshot-archive 'snap-10-*.raw' tools/gate/spec-support/live-web.pyar assert-03-snapshot-01
 
-# --- boot 11: a hostile page is inert ------------------------------------
-# The fixture carries a script whose body would fetch a URL and read a local
-# file, an iframe/object/img pointing at the browser's own store files, and
-# javascript:/file: links. This browser has no JavaScript and no way for an
-# element to act on an attribute, so the page must render as text with no
-# request armed, no file read, and no extra syscall path.
+# boot 11: a hostile page is inert
+# This browser has no JavaScript and no way for an element to act on an attribute, so the page
+# must render as text with no request armed, no file read, and no extra syscall path.
 vgate_run 11 -- \
     --screen '$RUN_DIR/screen' \
     --via-virtio --cvc-snap \
@@ -489,13 +434,7 @@ vgate_assert 11 serial-absent 'web: budget over'
 vgate_assert 11 serial-absent '[EXC] parking:'
 vgate_assert 11 snapshot-archive 'snap-11-*.raw' tools/gate/spec-support/live-web.pyar assert-11-snapshot-01
 
-# --- boot 12: GOFETCH.ELF https in-process (issue #1447) ------------------
-# The host TLS 1.3 fixture peer (setup hook) is relayed at 10.0.0.2:24533.
-# GOFETCH dials in-process via tls.Dial; FETCHS.BIN is not exec'd. The
-# handshake and GET complete in this process (single goroutine).
-# M71k (#1570): FETCHS.BIN no longer exists, so the serial-absent probe
-# below can no longer be proven "by a binary that is not built" -- it is
-# the identity the retired live-tls13 spec named.
+# boot 12: GOFETCH.ELF https in-process (issue )
 vgate_run 12 -- \
     --screen '$RUN_DIR/screen' \
     --via-virtio --cvc-snap \
@@ -523,29 +462,11 @@ vgate_assert 12 serial-absent 'fatal error: runtime: cannot allocate memory'
 vgate_assert 12 serial-absent '[EXC] parking:'
 vgate_assert 12 python-archive tools/gate/spec-support/live-web.pyar assert-12-python-01
 
-# --- boot 13: M69b console-ink re-measure in the web boot (#1592) ----------
-# live-web 01-12 are shim-compositing (GOTABWM.ELF is not on the share;
-# serial: "wm: autostart gotabwm: GOTABWM.ELF not on the share"). The
-# M69b numbers came from this shape. Observed 2026-09-21 on this spec's
-# first boot-13 run (macOS 27.2 / arm64, VZ): after web: settled, the
-# band below WEB.ELF's 40,28 512x384 window held console-green
-# 4747/82792 (5.734%) at +3 s and 4646/82792 (5.612%) at +20 s -- the
-# M69b ~5.8% 20 s figure, already at plateau. Kernel fg_rgb = 0x00ff00.
-# There is no seat, so paint_scene still blits the full-screen terminal
-# and this probe pins that ink. A seated boot is go-wm-console-ink
-# (#1561): paint_scene skips the terminal blit while the seat owns the
-# layer (M71c) but the present must still flush. Skipping the drain
-# outright leaves the pre-seat console frame (measured 1789 green pixels).
-#
-# The +3 s sample is a console-retention re-measure, not a console-speed
-# product gate. WEB owns the foreground and prints its one-line pump, so
-# at +3 s the uncovered band still holds too few rows to reach the pinned
-# M69b band (observed 2026-11-18: 0 green at +3 s, 7.7 % at +20 s). The
-# burst below is an explicit bounded workload -- 48 echo lines of 32 green
-# glyphs -- emitted BEFORE the existing capture marker, so the +3 s frame
-# samples the same retained console rows the +20 s frame does. The 3 s /
-# 17 s delays, the window geometry, the WEB window-paint precondition and
-# the 2-12 % console-green bounds are unchanged.
+# boot 13: console-ink re-measure in the web boot
+# There is no seat, so paint_scene still blits the full-screen terminal and this probe pins that
+# ink.
+# The 3 s / 17 s delays, the window geometry, the WEB window-paint precondition and the 2-12 %
+# console-green bounds are unchanged.
 vgate_file script-ink-3s.txt <<'EOF'
 echo console-burst-00-pumps=0123456789
 echo console-burst-01-pumps=0123456789
@@ -616,8 +537,6 @@ vgate_run 13 -- \
 
 vgate_assert 13 serial-absent 'web: budget over'
 vgate_assert 13 serial-contains 'web: settled'
-# The bounded burst really ran before the capture marker (its last line
-# precedes web-ink-3s); the pixel hook below proves those rows painted.
 vgate_assert 13 serial-contains 'console-burst-47-pumps=0123456789'
 vgate_assert 13 serial-contains 'web-ink-3s'
 vgate_assert 13 serial-contains 'web-ink-20s'
@@ -627,14 +546,10 @@ vgate_assert 13 snapshot-archive 'ink-0.raw' tools/gate/spec-support/live-web.py
 vgate_assert 13 snapshot-archive 'ink-1.raw' tools/gate/spec-support/live-web.pyar assert-13-snapshot-02
 vgate_assert 13 python-archive tools/gate/spec-support/live-web.pyar assert-13-python-01
 
-# --- boot 14: M70d shard 1 corpus page, on the surviving consumer --------
-# M71i (#1568): inherited from the retired live-doc-web boot 05. The fixture
-# (CERN's first-website hub) is the corpus's own pinned bytes, and the page is
-# readable from the compiled-in UA table alone -- no cascade, no script (ADR
-# 0028 D2). The probe asserts a multi-paragraph real page, not a marker: the
-# retired boot pinned 16 px of h1 ink, this one pins ink bands and text ink
-# inside the client box so a page that failed to lay out cannot pass on its
-# own `settled`.
+# boot 14: shard 1 corpus page, on the surviving consumer
+# The probe asserts a multi-paragraph real page, not a marker: the retired boot pinned 16 px of
+# h1 ink, this one pins ink bands and text ink inside the client box so a page that failed to
+# lay out cannot pass on its own `settled`.
 vgate_run 14 -- \
     --screen '$RUN_DIR/screen' \
     --via-virtio --cvc-snap \
@@ -656,9 +571,6 @@ vgate_assert 14 serial-absent '[EXC] parking:'
 vgate_assert 14 snapshot-archive 'snap-14-*.raw' tools/gate/spec-support/live-web.pyar assert-14-snapshot-01
 
 # 15: type Wikipedia, click its internal link, back/forward/back, then GET.
-# The fixed 2.5 s pointer transport pacing includes inert toolbar moves while
-# the translated URL strokes arrive; every transition is independently pinned
-# by program nav markers, real peer GET lines and final pixels.
 vgate_run 15 -- \
     --screen '$RUN_DIR/screen' --via-virtio --cvc-snap \
     --snapshot-out '$RUN_DIR/snap-15' \
@@ -688,7 +600,6 @@ vgate_assert 15 serial-absent '[EXC] parking:'
 vgate_assert 15 python-archive tools/gate/spec-support/live-web.pyar assert-15-python-01
 vgate_assert 15 snapshot-archive 'snap-15-*.raw' tools/gate/spec-support/live-web.pyar assert-15-snapshot-01
 
-# 16/17: independently type GitHub/MDN and follow one original internal link.
 vgate_run 16 -- \
     --screen '$RUN_DIR/screen' --via-virtio --cvc-snap \
     --snapshot-out '$RUN_DIR/snap-16' \
@@ -733,8 +644,9 @@ vgate_assert 17 serial-absent '[EXC] parking:'
 vgate_assert 17 python-archive tools/gate/spec-support/live-web.pyar assert-17-python-01
 vgate_assert 17 snapshot-archive 'snap-17-*.raw' tools/gate/spec-support/live-web.pyar assert-17-snapshot-01
 
-# 18: name mismatch. Reverting the browser verification/SNI name to the old
-# leaf.example.com incorrectly passes this peer and makes this negative red.
+# 18: name mismatch negative control
+# Reverting verification/SNI to leaf.example.com would falsely pass this peer; the mismatch must
+# stay refused.
 vgate_run 18 -- \
     --screen '$RUN_DIR/screen' --via-virtio --cvc-snap \
     --net '$RUN_DIR/cap18.bin' --net-arp-respond 93.184.216.34 --net-dns-respond 93.184.216.34 \
@@ -791,8 +703,6 @@ vgate_assert 20 serial-absent 'web: budget over'
 vgate_assert 20 serial-absent '[EXC] parking:'
 
 # 21: cold largest retained-work reference and actual kernel ownership receipt.
-# Receipt sampling is anchored after the program's published frame, not an
-# estimated heap counter. The script's receipt text is independently asserted.
 vgate_run 21 -- \
     --screen '$RUN_DIR/screen' --via-virtio --cvc-snap \
     --script '$RUN_DIR/script-m93-largest.txt' \
@@ -808,10 +718,7 @@ vgate_assert 21 serial-absent 'web: error'
 vgate_assert 21 serial-absent '[EXC] parking:'
 vgate_assert 21 python-archive tools/gate/spec-support/live-web.pyar assert-21-python-01
 
-# --- boot 22: M93g reference 'borders' -- in-guest render vs approved golden --
-# One page, one boot, one exec. The boot ends on `web: ready`, printed after
-# the repaint's present; the snapshot assert runs the ADR 0028 D9 comparator,
-# which crops by WEB's own viewport marker and requires the exact manifest hash.
+# boot 22: reference 'borders' -- in-guest render vs approved golden
 vgate_run 22 -- \
     --screen '$RUN_DIR/screen' --via-virtio --cvc-snap \
     --snapshot-out '$RUN_DIR/snap-22' \
@@ -833,10 +740,7 @@ vgate_assert 22 serial-absent 'web: budget over'
 vgate_assert 22 serial-absent '[EXC] parking:'
 vgate_assert 22 snapshot-archive 'snap-22-*.raw' tools/gate/spec-support/live-web.pyar assert-22-snapshot-01
 
-# --- boot 23: M93g reference 'box-model' -- in-guest render vs approved golden --
-# One page, one boot, one exec. The boot ends on `web: ready`, printed after
-# the repaint's present; the snapshot assert runs the ADR 0028 D9 comparator,
-# which crops by WEB's own viewport marker and requires the exact manifest hash.
+# boot 23: reference 'box-model' -- in-guest render vs approved golden
 vgate_run 23 -- \
     --screen '$RUN_DIR/screen' --via-virtio --cvc-snap \
     --snapshot-out '$RUN_DIR/snap-23' \
@@ -858,10 +762,7 @@ vgate_assert 23 serial-absent 'web: budget over'
 vgate_assert 23 serial-absent '[EXC] parking:'
 vgate_assert 23 snapshot-archive 'snap-23-*.raw' tools/gate/spec-support/live-web.pyar assert-23-snapshot-01
 
-# --- boot 24: M93g reference 'boxes-block' -- in-guest render vs approved golden --
-# One page, one boot, one exec. The boot ends on `web: ready`, printed after
-# the repaint's present; the snapshot assert runs the ADR 0028 D9 comparator,
-# which crops by WEB's own viewport marker and requires the exact manifest hash.
+# boot 24: reference 'boxes-block' -- in-guest render vs approved golden
 vgate_run 24 -- \
     --screen '$RUN_DIR/screen' --via-virtio --cvc-snap \
     --snapshot-out '$RUN_DIR/snap-24' \
@@ -883,10 +784,7 @@ vgate_assert 24 serial-absent 'web: budget over'
 vgate_assert 24 serial-absent '[EXC] parking:'
 vgate_assert 24 snapshot-archive 'snap-24-*.raw' tools/gate/spec-support/live-web.pyar assert-24-snapshot-01
 
-# --- boot 25: M93g reference 'boxes-collapse' -- in-guest render vs approved golden --
-# One page, one boot, one exec. The boot ends on `web: ready`, printed after
-# the repaint's present; the snapshot assert runs the ADR 0028 D9 comparator,
-# which crops by WEB's own viewport marker and requires the exact manifest hash.
+# boot 25: reference 'boxes-collapse' -- in-guest render vs approved golden
 vgate_run 25 -- \
     --screen '$RUN_DIR/screen' --via-virtio --cvc-snap \
     --snapshot-out '$RUN_DIR/snap-25' \
@@ -908,10 +806,7 @@ vgate_assert 25 serial-absent 'web: budget over'
 vgate_assert 25 serial-absent '[EXC] parking:'
 vgate_assert 25 snapshot-archive 'snap-25-*.raw' tools/gate/spec-support/live-web.pyar assert-25-snapshot-01
 
-# --- boot 26: M93g reference 'boxes-flex' -- in-guest render vs approved golden --
-# One page, one boot, one exec. The boot ends on `web: ready`, printed after
-# the repaint's present; the snapshot assert runs the ADR 0028 D9 comparator,
-# which crops by WEB's own viewport marker and requires the exact manifest hash.
+# boot 26: reference 'boxes-flex' -- in-guest render vs approved golden
 vgate_run 26 -- \
     --screen '$RUN_DIR/screen' --via-virtio --cvc-snap \
     --snapshot-out '$RUN_DIR/snap-26' \
@@ -933,10 +828,7 @@ vgate_assert 26 serial-absent 'web: budget over'
 vgate_assert 26 serial-absent '[EXC] parking:'
 vgate_assert 26 snapshot-archive 'snap-26-*.raw' tools/gate/spec-support/live-web.pyar assert-26-snapshot-01
 
-# --- boot 27: M93g reference 'colors' -- in-guest render vs approved golden --
-# One page, one boot, one exec. The boot ends on `web: ready`, printed after
-# the repaint's present; the snapshot assert runs the ADR 0028 D9 comparator,
-# which crops by WEB's own viewport marker and requires the exact manifest hash.
+# boot 27: reference 'colors' -- in-guest render vs approved golden
 vgate_run 27 -- \
     --screen '$RUN_DIR/screen' --via-virtio --cvc-snap \
     --snapshot-out '$RUN_DIR/snap-27' \
@@ -958,10 +850,7 @@ vgate_assert 27 serial-absent 'web: budget over'
 vgate_assert 27 serial-absent '[EXC] parking:'
 vgate_assert 27 snapshot-archive 'snap-27-*.raw' tools/gate/spec-support/live-web.pyar assert-27-snapshot-01
 
-# --- boot 28: M93g reference 'degradation' -- in-guest render vs approved golden --
-# One page, one boot, one exec. The boot ends on `web: ready`, printed after
-# the repaint's present; the snapshot assert runs the ADR 0028 D9 comparator,
-# which crops by WEB's own viewport marker and requires the exact manifest hash.
+# boot 28: reference 'degradation' -- in-guest render vs approved golden
 vgate_run 28 -- \
     --screen '$RUN_DIR/screen' --via-virtio --cvc-snap \
     --snapshot-out '$RUN_DIR/snap-28' \
@@ -983,10 +872,7 @@ vgate_assert 28 serial-absent 'web: budget over'
 vgate_assert 28 serial-absent '[EXC] parking:'
 vgate_assert 28 snapshot-archive 'snap-28-*.raw' tools/gate/spec-support/live-web.pyar assert-28-snapshot-01
 
-# --- boot 29: M93g reference 'display-tables' -- in-guest render vs approved golden --
-# One page, one boot, one exec. The boot ends on `web: ready`, printed after
-# the repaint's present; the snapshot assert runs the ADR 0028 D9 comparator,
-# which crops by WEB's own viewport marker and requires the exact manifest hash.
+# boot 29: reference 'display-tables' -- in-guest render vs approved golden
 vgate_run 29 -- \
     --screen '$RUN_DIR/screen' --via-virtio --cvc-snap \
     --snapshot-out '$RUN_DIR/snap-29' \
@@ -1008,10 +894,7 @@ vgate_assert 29 serial-absent 'web: budget over'
 vgate_assert 29 serial-absent '[EXC] parking:'
 vgate_assert 29 snapshot-archive 'snap-29-*.raw' tools/gate/spec-support/live-web.pyar assert-29-snapshot-01
 
-# --- boot 30: M93g reference 'flex' -- in-guest render vs approved golden --
-# One page, one boot, one exec. The boot ends on `web: ready`, printed after
-# the repaint's present; the snapshot assert runs the ADR 0028 D9 comparator,
-# which crops by WEB's own viewport marker and requires the exact manifest hash.
+# boot 30: reference 'flex' -- in-guest render vs approved golden
 vgate_run 30 -- \
     --screen '$RUN_DIR/screen' --via-virtio --cvc-snap \
     --snapshot-out '$RUN_DIR/snap-30' \
@@ -1033,10 +916,7 @@ vgate_assert 30 serial-absent 'web: budget over'
 vgate_assert 30 serial-absent '[EXC] parking:'
 vgate_assert 30 snapshot-archive 'snap-30-*.raw' tools/gate/spec-support/live-web.pyar assert-30-snapshot-01
 
-# --- boot 31: M93g reference 'fonts' -- in-guest render vs approved golden --
-# One page, one boot, one exec. The boot ends on `web: ready`, printed after
-# the repaint's present; the snapshot assert runs the ADR 0028 D9 comparator,
-# which crops by WEB's own viewport marker and requires the exact manifest hash.
+# boot 31: reference 'fonts' -- in-guest render vs approved golden
 vgate_run 31 -- \
     --screen '$RUN_DIR/screen' --via-virtio --cvc-snap \
     --snapshot-out '$RUN_DIR/snap-31' \
@@ -1058,17 +938,9 @@ vgate_assert 31 serial-absent 'web: budget over'
 vgate_assert 31 serial-absent '[EXC] parking:'
 vgate_assert 31 snapshot-archive 'snap-31-*.raw' tools/gate/spec-support/live-web.pyar assert-31-snapshot-01
 
-# --- boot 32: M93g reference 'forms' -- in-guest render vs pinned guest hash --
-# One page, one boot, one exec. The boot ends on `web: ready`, printed after
-# the repaint's present. Owner-authorized exception (#1999): the approved M93e
-# golden predates M93f's intentional `[x]` checkbox overlay
-# (TestInitialCheckedStateIsPaintedBeforeEditing), so no guest render can equal
-# it. The comparator still enforces manifest, fonts, geometry and exact crop
-# pixels -- but against the deterministic guest hash re-observed on 2026-11-15
-# after M99m's coverage faces and M99o's linear-light blending moved glyph edge
-# pixels (the guest's delta vs the approved golden is still exactly the 15-px
-# checkbox-overlay region; original pin 3ba79ded... was observed 2026-10-08).
-# Any drift in EITHER direction goes red.
+# boot 32: reference 'forms' -- in-guest render vs pinned guest hash
+# The comparator grades manifest, fonts, geometry, and exact crop pixels against the re-observed
+# deterministic guest hash.
 vgate_run 32 -- \
     --screen '$RUN_DIR/screen' --via-virtio --cvc-snap \
     --snapshot-out '$RUN_DIR/snap-32' \
@@ -1090,10 +962,7 @@ vgate_assert 32 serial-absent 'web: budget over'
 vgate_assert 32 serial-absent '[EXC] parking:'
 vgate_assert 32 snapshot-archive 'snap-32-*.raw' tools/gate/spec-support/live-web.pyar assert-32-snapshot-01
 
-# --- boot 33: M93g reference 'github' -- in-guest render vs approved golden --
-# One page, one boot, one exec. The boot ends on `web: ready`, printed after
-# the repaint's present; the snapshot assert runs the ADR 0028 D9 comparator,
-# which crops by WEB's own viewport marker and requires the exact manifest hash.
+# boot 33: reference 'github' -- in-guest render vs approved golden
 vgate_run 33 -- \
     --screen '$RUN_DIR/screen' --via-virtio --cvc-snap \
     --snapshot-out '$RUN_DIR/snap-33' \
@@ -1115,10 +984,7 @@ vgate_assert 33 serial-absent 'web: budget over'
 vgate_assert 33 serial-absent '[EXC] parking:'
 vgate_assert 33 snapshot-archive 'snap-33-*.raw' tools/gate/spec-support/live-web.pyar assert-33-snapshot-01
 
-# --- boot 34: M93g reference 'mdn' -- in-guest render vs approved golden --
-# One page, one boot, one exec. The boot ends on `web: ready`, printed after
-# the repaint's present; the snapshot assert runs the ADR 0028 D9 comparator,
-# which crops by WEB's own viewport marker and requires the exact manifest hash.
+# boot 34: reference 'mdn' -- in-guest render vs approved golden
 vgate_run 34 -- \
     --screen '$RUN_DIR/screen' --via-virtio --cvc-snap \
     --snapshot-out '$RUN_DIR/snap-34' \
@@ -1140,10 +1006,7 @@ vgate_assert 34 serial-absent 'web: budget over'
 vgate_assert 34 serial-absent '[EXC] parking:'
 vgate_assert 34 snapshot-archive 'snap-34-*.raw' tools/gate/spec-support/live-web.pyar assert-34-snapshot-01
 
-# --- boot 35: M93g reference 'selectors' -- in-guest render vs approved golden --
-# One page, one boot, one exec. The boot ends on `web: ready`, printed after
-# the repaint's present; the snapshot assert runs the ADR 0028 D9 comparator,
-# which crops by WEB's own viewport marker and requires the exact manifest hash.
+# boot 35: reference 'selectors' -- in-guest render vs approved golden
 vgate_run 35 -- \
     --screen '$RUN_DIR/screen' --via-virtio --cvc-snap \
     --snapshot-out '$RUN_DIR/snap-35' \
@@ -1165,10 +1028,7 @@ vgate_assert 35 serial-absent 'web: budget over'
 vgate_assert 35 serial-absent '[EXC] parking:'
 vgate_assert 35 snapshot-archive 'snap-35-*.raw' tools/gate/spec-support/live-web.pyar assert-35-snapshot-01
 
-# --- boot 36: M93g reference 'wikipedia' -- in-guest render vs approved golden --
-# One page, one boot, one exec. The boot ends on `web: ready`, printed after
-# the repaint's present; the snapshot assert runs the ADR 0028 D9 comparator,
-# which crops by WEB's own viewport marker and requires the exact manifest hash.
+# boot 36: reference 'wikipedia' -- in-guest render vs approved golden
 vgate_run 36 -- \
     --screen '$RUN_DIR/screen' --via-virtio --cvc-snap \
     --snapshot-out '$RUN_DIR/snap-36' \
@@ -1190,11 +1050,10 @@ vgate_assert 36 serial-absent 'web: budget over'
 vgate_assert 36 serial-absent '[EXC] parking:'
 vgate_assert 36 snapshot-archive 'snap-36-*.raw' tools/gate/spec-support/live-web.pyar assert-36-snapshot-01
 
-# --- boot 37: M99p reference 'fonts-family' -- serif role end to end ------
-# One page, one boot, one exec. font-family:serif must reach the registry's
-# serif role (Noto Serif) in the guest, not alias to Inter: the probe's
-# serif-face/serif-resolve markers prove the role loaded and the comparator
-# grades the pixels against the approved golden.
+# boot 37: reference 'fonts-family' -- serif role end to end
+# One page, one boot, one exec. font-family:serif must reach the registry's serif role (Noto
+# Serif) in the guest, not alias to Inter: the probe's serif-face/serif-resolve markers prove
+# the role loaded and the comparator grades the pixels against the approved golden.
 vgate_run 37 -- \
     --screen '$RUN_DIR/screen' --via-virtio --cvc-snap \
     --snapshot-out '$RUN_DIR/snap-37' \
@@ -1216,12 +1075,7 @@ vgate_assert 37 serial-absent 'web: budget over'
 vgate_assert 37 serial-absent '[EXC] parking:'
 vgate_assert 37 snapshot-archive 'snap-37-*.raw' tools/gate/spec-support/live-web.pyar assert-37-snapshot-01
 
-# --- boot 38: M99p reference 'fonts-size' -- relative sizes + weights ------
-# One page, one boot, one exec. em/rem/smaller/larger and the absolute-size
-# keywords resolve to px in the cascade; numeric weights 100-900 map to the
-# two-weight engine (>=600 -> the real bold face). The comparator grades the
-# rendered result against the approved golden, so a wrong resolved size is a
-# wrong pixel, not a silent pass.
+# boot 38: reference 'fonts-size' -- relative sizes + weights
 vgate_run 38 -- \
     --screen '$RUN_DIR/screen' --via-virtio --cvc-snap \
     --snapshot-out '$RUN_DIR/snap-38' \
@@ -1241,19 +1095,9 @@ vgate_assert 38 serial-absent 'web: budget over'
 vgate_assert 38 serial-absent '[EXC] parking:'
 vgate_assert 38 snapshot-archive 'snap-38-*.raw' tools/gate/spec-support/live-web.pyar assert-38-snapshot-01
 
-# --- boot 39 (M126a #2593): the address bar + navigation leg --------------
-# One boot, all file-channel loads so every transition is instant. The chord
-# channel types ctrl-l + the path (its marker wait is keyed to the run
-# deadline, unlike --input-string's fixed 40 s, which expired before
-# url-focus on this boot — observed 2026-10-18); the pointer channel then
-# clicks the back/forward/reload chips, the history chip, a dropdown row,
-# and reopens the dropdown LAST so the kind-4 snapshot cannot drain after
-# the pick closed it (observed: the capture outran an open menu while queued
-# pointer steps were still draining). Inert hovers pace the fixed 2.5 s
-# pointer transport around the typed navigation and each reload. Snapshots
-# grade PAGE after the repaint and after back, NEXT after the typed URL, and
-# the open dropdown's pixels (plate, selected row, cursor bar) so "history
-# list shown" is proven on the scanout, not only on serial.
+# boot 39: the address bar + navigation leg
+# Chord input waits on the run deadline rather than the fixed input-string timeout; reopen the
+# dropdown last so capture cannot outrun queued pointer drainage.
 vgate_run 39 -- \
     --screen '$RUN_DIR/screen' --via-virtio --cvc-snap \
     --snapshot-out '$RUN_DIR/snap-39' \
@@ -1287,23 +1131,9 @@ vgate_assert 39 snapshot-archive 'snap-39-0.raw' tools/gate/spec-support/live-we
 vgate_assert 39 snapshot-archive 'snap-39-1.raw' tools/gate/spec-support/live-web.pyar assert-02-snapshot-01
 vgate_assert 39 snapshot-archive 'snap-39-2.raw' tools/gate/spec-support/live-web.pyar assert-39-snapshot-03
 
-# --- run v6: M117f (#2478, ADR 0057) — the v6 leg -------------------------
-# The card's thesis is "WEB.ELF fetches https over a v6 literal"; the honest
-# landable leg inside spec Touches is one step narrower, and this run pins
-# both halves of that bound:
-#   * WEB.ELF on https://[v6]:80/ names its refusal — 'web: error url'.
-#     user/go/browser/url.go's validHost accepts DNS labels only ("No
-#     userinfo, IPv6 ... is accepted"); webrender.URL stores a [4]byte
-#     IPv4. A v6 literal never reaches a dial.
-#   * The fetch itself is proven one layer down: GOWEB6.ELF (built in
-#     setup, the go-net connect6 shape) vi.Dials the BRACKETED v6 literal
-#     and does GET / -> 'HTTP/1.0 200 OK' against --net-tcp6-respond's
-#     answer table — the same hermetic responder the v4 fetch legs use.
-# A full https-over-v6 fetch needs a v6 URL grammar in the browser AND a
-# TLS-capable v6 responder (the TCP6 responder speaks the HTTP answer
-# table only — no :relay mode exists for v6): both are follow-on code
-# outside this card's Touches. SLAAC gates script2 exactly like the
-# go-net v6 run: a connect before 'net: v6 g6=... valid' refuses no_src6.
+# WEB must refuse v6 literals before dialing because its URL grammar accepts only DNS
+# labels/IPv4; GOWEB6 proves the bracketed v6 transport one layer down against the net-tcp6
+# responder.
 
 vgate_file web6.go <<'EOF'
 package main
@@ -1342,11 +1172,8 @@ vgate_file script-v6-ready.txt <<'EOF'
 echo v6-ready
 EOF
 
-# exec spawns asynchronously, so the two programs are sequenced by stage
-# gates on their own markers: script2's WEB.ELF exec waits for SLAAC, and
-# script3's GOWEB6 exec waits for WEB.ELF's own 'web: ready'. The run ends
-# on 'web6: done' — a program marker, not a script echo — so the VM cannot
-# stop before the fetch completed.
+# The run ends on 'web6: done' — a program marker, not a script echo — so the VM cannot stop
+# before the fetch completed.
 vgate_file script-v6.txt <<'EOF'
 net ndp 2001:db8:64::ff:fe00:2
 net ndp 2001:db8:64::ff:fe00:2
@@ -1386,22 +1213,10 @@ vgate_assert v6 serial-absent 'web6: FAIL'
 vgate_assert v6 serial-absent '[EXC] parking:'
 vgate_assert v6 output-contains 'NET-TCP6: answered'
 
-# --- boots 40-41 (M126b #2594): the bookmark leg --------------------------
-# Boot 40 adds two pages (Ctrl+D), opens the sidebar (Ctrl+Shift+B), picks
-# row 0, and deletes it — all over the chord channel, all file-channel
-# loads. The store is the FLINT workspace shape on the armed share:
-# streams/<uuid>.json + ws/bookmarks/{WORKSPACE.json,ATOMS.jsonl}, which the
-# share-* asserts and a python glob read back after the run.
-# Boot 41 is the SAME armed share on a fresh VM: the boot-time store
-# inventory must report one surviving atom (the deleted row must stay
-# deleted), the sidebar lists it, and Enter navigates there.
-# Boot 40 opens the panel with bare Ctrl+B — Firefox's sidebar key, the
-# same toggle as the card's Ctrl+Shift+B — so the scanout snapshot sees a
-# raised window. Under shim compositing the kernel ALSO lowers the focused
-# window on Ctrl+Shift+B (input.zig, Arc4 #238, kept with no WM coverage —
-# OBSERVED: 'dui: lower-back id=2' precedes the app's own markers and the
-# panel hides behind the terminal), so the mandated chord is exercised
-# LAST, after the visible pick/remove — its marker evidence is binding.
+# boots 40-41: the bookmark leg
+# Boot 41 is the SAME armed share on a fresh VM: the boot-time store inventory must report one
+# surviving atom (the deleted row must stay deleted), the sidebar lists it, and Enter navigates
+# there.
 vgate_run 40 -- \
     --screen '$RUN_DIR/screen' --via-virtio --cvc-snap \
     --snapshot-out '$RUN_DIR/snap-40' \
@@ -1454,17 +1269,10 @@ vgate_assert 41 serial-absent 'web: error'
 vgate_assert 41 serial-absent '[EXC] parking:'
 vgate_assert 41 python-archive tools/gate/spec-support/live-web.pyar assert-41-python-01
 
-# --- boot 42 (M126c #2595): the find-in-page leg -----------------------------
-# One boot, a file-channel load, all chords. 'the' has exactly two matches
-# on PAGE.HTML ("the greedy", "the browser" — "The end." is a capital-T
-# miss, the matcher is case-sensitive). Each keystroke recomputes and
-# re-lands on match 1; the two Enters step forward and wrap; Escape closes.
-# The f1 pads are no-ops the open bar consumes — ~8 s of dwell so the
-# kind-4 snapshot request lands while the highlights are still on the
-# scanout. The capture anchors on script3's 'find-shot' echo (3 s after
-# hit=2/2, mid-dwell) instead of the hit marker itself: observed 2026-10-19
-# under fleet load, a marker-anchored request was serviced after Escape's
-# clean repaint (the same race boots 45-47's comment describes).
+# boot 42: the find-in-page leg
+# The capture anchors on script3's 'find-shot' echo (3 s after hit=2/2, mid-dwell) instead of
+# the hit marker itself: observed 2026-10-19 under fleet load, a marker-anchored request was
+# serviced after Escape's clean repaint (the same race boots 45-47's comment describes).
 vgate_run 42 -- \
     --screen '$RUN_DIR/screen' --via-virtio --cvc-snap \
     --snapshot-out '$RUN_DIR/snap-42' \
@@ -1486,23 +1294,11 @@ vgate_assert 42 serial-absent '[EXC] parking:'
 vgate_assert 42 python-archive tools/gate/spec-support/live-web.pyar assert-42-python-01
 vgate_assert 42 snapshot-archive 'snap-42-*.raw' tools/gate/spec-support/live-web.pyar assert-42-snapshot-01
 
-# --- boot 43 (M126d #2596): per-tab zoom + the font_size setting ----------
-# One boot, all file-channel. `settings set font_size large` publishes the
-# row on the armed share BEFORE the exec, so WEB's startup read already
-# resolves base=17 (the kernel's rasterized text ladder: 11/13/17 px). The
-# chords then step the per-tab zoom ladder — Ctrl+= thrice (110/125/150),
-# Ctrl+- once (125), Ctrl+0 (100), and four more Ctrl+= back up to 175 — and
-# each step re-runs the cascade + layout: `web: layout` reprints with
-# different lines/height — reflow, not bitmap scaling. `web: zoom <pct>`
-# prints only AFTER the reflowed frame is on the wire (the
-# announceNavigation rule). A kind-4 snapshot request rides queue 3 and is
-# serviced at the guest's own pace — under load that is seconds — and the
-# runner's pendingSnapPath is a single slot a later trigger overwrites (the
-# boot-42 collision). So the two snapshots hang on frames that stay current:
-# `web: repaint` is followed by the settle sleeps and the ready wait, and
-# `web: zoom 175` is the run's last marker — its frame cannot go stale while
-# the drain window holds the VM. This boot runs LAST so the persisted row
-# cannot reach the exact-match golden legs.
+# boot 43: per-tab zoom + the font_size setting
+# This boot runs LAST so the persisted row cannot reach the exact-match golden legs.
+# So the two snapshots hang on frames that stay current: `web: repaint` is followed by the
+# settle sleeps and the ready wait, and `web: zoom 175` is the run's last marker — its frame
+# cannot go stale while the drain window holds the VM.
 vgate_file script-zoom.txt <<'EOF'
 settings set font_size large
 exec WEB.ELF /host/PAGE.HTML
@@ -1535,13 +1331,9 @@ vgate_assert 43 python-archive tools/gate/spec-support/live-web.pyar assert-43-p
 vgate_assert 43 snapshot-archive 'snap-43-0.raw' tools/gate/spec-support/live-web.pyar assert-43-snapshot-01
 vgate_assert 43 snapshot-archive 'snap-43-1.raw' tools/gate/spec-support/live-web.pyar assert-43-snapshot-02
 vgate_assert 43 python-archive tools/gate/spec-support/live-web.pyar assert-43-python-03
-# --- boot 44 (M126e #2597): the download leg --------------------------------
-# The M126e PR carried this run without its staging (observed 2026-10-19:
-# the trimmed spec that produced its evidence lived in artifacts/ and the
-# vgate_file/setup lines never reached main). M126f restores them here.
-# `settings set font_size medium` pins base=13 — the geometry the leg's
-# evidence was produced at — so the 42,95 click does not depend on the
-# settings row an earlier boot happened to leave (boot 43 sets large).
+# boot 44: the download leg
+# Set font_size medium before the click so coordinates do not depend on persisted state from
+# boot 43.
 vgate_file script-dl.txt <<'EOF'
 vf rm WEB-DOWNLOADS.TXT
 settings set font_size medium
@@ -1550,16 +1342,6 @@ EOF
 
 vgate_setup_python_archive tools/gate/spec-support/live-web.pyar setup-07
 
-# DLPAGE.HTML's first link targets DLPIC.QOI — an image extension the
-# mime table already knows, so the click downloads instead of navigating.
-# The staged write steps over event-loop passes: `web: download start`,
-# `web: download progress` on each tenth, the boot-09-shaped
-# `web: download <path> <bytes>` at commit, then `web: download done` and
-# the completion plate. 'o' is the plate's Open: mime dispatch execs
-# GOVIEW.ELF on the saved file, and GOVIEW's own `gview:` markers prove the
-# decode landed. Under the shim there is no Go seat — the kind-22 reports
-# and the kind-12 toast refuse fast, and `seat=`/`web: download toast`
-# say so instead of pretending.
 vgate_run 44 -- \
     --screen '$RUN_DIR/screen' --via-virtio --cvc-snap \
     --snapshot-out '$RUN_DIR/snap-44' \
@@ -1587,12 +1369,7 @@ vgate_assert 44 serial-absent 'web: download failed'
 vgate_assert 44 serial-absent '[EXC] parking:'
 vgate_assert 44 python-archive tools/gate/spec-support/live-web.pyar assert-44-python-01
 
-# --- boot 45: M124b (#2581) save-as through appkit.FilePicker -------------
-# Ctrl-Shift-S raises the shared picker seeded with the download name
-# (PAGE.HTML — nine runes, nine backspaces to clear); a fresh name resolves
-# against the picker's cwd (/host) and the picked path runs the same
-# write+ledger leg as the fixed download, printing both markers. The host
-# assert compares WEBSAVE.HTML to the PAGE.HTML fixture byte-for-byte.
+# boot 45: save-as through appkit.FilePicker
 vgate_run 45 -- \
     --screen '$RUN_DIR/screen' --via-virtio --cvc-snap \
     --snapshot-out '$RUN_DIR/snap-45' \
@@ -1610,36 +1387,9 @@ vgate_assert 45 serial-absent 'web: error'
 vgate_assert 45 serial-absent '[EXC] parking:'
 vgate_assert 45 python-archive tools/gate/spec-support/live-web.pyar assert-45-python-01
 
-# --- boots 46-48 (M126f #2598): the acceptance journey, K=3 -----------------
-# One boot per leg of the daily-browser arc, three independent VMs: a file-
-# channel load of PAGE.HTML (browse), Ctrl+D (bookmark),
-# Ctrl+F on 'the' with step+wrap (find), Ctrl+=/Ctrl+-/Ctrl+0 with a real
-# reflow (zoom), a typed-URL nav to DLPAGE.HTML and a click on its .QOI link
-# (download), then the completion plate's 'o' -> mime.Open -> GOVIEW (open in
-# viewer). The armed share is shared, so the boot-40 NEXT bookmark rides in:
-# 46 adds PAGE (atoms 1->2), 47 toggles it off (2->1), 48 adds it again
-# (1->2) — each boot's startup inventory proves the previous boot's store
-# write persisted, and the ' downloads=' count climbs one per leg.
-#
-# Channel choreography: everything keyboard-side is one --input-chords burst
-# after 'web: ready' (the chord watcher's marker wait is keyed to the run
-# deadline, unlike --input-string's fixed 40 s). The two six-second dwells
-# are pads the open find bar / the idle page swallow (f1 is consumed by the
-# bar — outside it f1 toggles the diagnostics overlay, which would pollute
-# the zoom-100 crop; 'g' binds to nothing in the page keymap).
-#
-# The kind-4 captures are marker-raced (the request copies the CURRENT
-# scanout), so the snapshots anchor on markers that postdate their frames:
-# snap-N-0 on 'find-shot' — script3's echo 4 s into the f1 dwell, well after
-# the hit=2/2 highlight paint; snap-N-1 on 'web: url-focus' — the page crop
-# (letterbox region) is untouched by the chrome url bar, and the zoom-100
-# reflow+repaint settled during the 'g' dwell; snap-N-2 on 'web: download
-# done ' — script2's 8 s delay keeps the plate up until its echo 'web-dl-open'
-# releases --input-key's 'o' (macOS keycode 0x1f). The gview end state is
-# serial-evidenced (open/loaded/ready markers); a fourth capture on 'gview:
-# ready' never lands — the run ends on that marker before queue 3 is serviced.
-# 'settings set font_size medium' pins base=13 so the zoom-100 crop is the
-# approved golden whatever settings row boot 43 left.
+# boots 46-48: the acceptance journey, K=3
+# Kind-4 captures copy the current scanout; snapshot anchors must postdate their frames (find
+# dwell, url-focus/zoom settle, download dwell).
 
 vgate_file script-journey.txt <<'EOF'
 settings set font_size medium
@@ -1838,11 +1588,7 @@ vgate_assert 48 snapshot-archive 'snap-48-1.raw' tools/gate/spec-support/live-we
 vgate_assert 48 snapshot-archive 'snap-48-2.raw' tools/gate/spec-support/live-web.pyar assert-48-snapshot-03
 vgate_assert 48 python-archive tools/gate/spec-support/live-web.pyar assert-48-python-02
 
-# --- M121c (#2566) run 49: the '?' chord-hint overlay ----------------------
-# '?' in browsing mode raises the appkit overlay fed by the chord registry;
-# Esc closes it. n= is the row count: no WEB app rows registered + the
-# seat's globals — no kernel-terminal section, WEB's window is not a tty
-# front-end. The `hints row` lines are the serial copy of the plate.
+# run 49: the '?' chord-hint overlay
 vgate_file script-hints.txt <<'EOFX'
 exec WEB.ELF /host/PAGE.HTML
 EOFX
@@ -1863,18 +1609,13 @@ vgate_assert 49 serial-contains 'web: hints close'
 vgate_assert 49 serial-contains 'web: quit'
 vgate_assert 49 serial-absent '[EXC] parking:'
 
-# --- boots 50-53 (M135b #2764): HTTP/1.1 wire honesty ---------------------
-# The :packet responder streams canned responses, paced one segment per
-# guest ACK: a chunked page, a gzip page, a corrupt gzip body (refused by
-# name). Boot 53's keep-alive pair needs a REQUEST-DRIVEN responder instead:
-# :packet streams its blob once per connection and never answers a second
-# request on it, so it cannot prove one connection carried the page and its
-# stylesheets. Boot 53 uses the responder boots 54-56 also use (started by
-# their setup hook, which runs before every run): gzip page + two linked
-# stylesheets, three requests down ONE connection.
+# boots 50-53: HTTP/1.1 wire honesty
+# Boot 53's keep-alive pair needs a REQUEST-DRIVEN responder instead: :packet streams its blob
+# once per connection and never answers a second request on it, so it cannot prove one
+# connection carried the page and its stylesheets.
 vgate_setup_python_archive tools/gate/spec-support/live-web.pyar setup-08
 
-# --- boot 50: a chunked page decodes and renders --------------------------
+# boot 50: a chunked page decodes and renders
 vgate_run 50 -- \
     --screen '$RUN_DIR/screen' --via-virtio --cvc-snap \
     --snapshot-out '$RUN_DIR/snap-50' \
@@ -1894,7 +1635,7 @@ vgate_assert 50 serial-absent 'web: error'
 vgate_assert 50 serial-absent '[EXC] parking:'
 vgate_assert 50 snapshot-archive 'snap-50-*.raw' tools/gate/spec-support/live-web.pyar assert-03-snapshot-01
 
-# --- boot 51: a gzip page inflates and renders ----------------------------
+# boot 51: a gzip page inflates and renders
 vgate_run 51 -- \
     --screen '$RUN_DIR/screen' --via-virtio --cvc-snap \
     --snapshot-out '$RUN_DIR/snap-51' \
@@ -1914,7 +1655,7 @@ vgate_assert 51 serial-absent 'web: error'
 vgate_assert 51 serial-absent '[EXC] parking:'
 vgate_assert 51 snapshot-archive 'snap-51-*.raw' tools/gate/spec-support/live-web.pyar assert-03-snapshot-01
 
-# --- boot 52: a corrupt gzip body refuses by name --------------------------
+# boot 52: a corrupt gzip body refuses by name
 vgate_run 52 -- \
     --screen '$RUN_DIR/screen' --via-virtio --cvc-snap \
     --snapshot-out '$RUN_DIR/snap-52' \
@@ -1929,7 +1670,7 @@ vgate_assert 52 serial-contains 'web: error gzip-crc'
 vgate_assert 52 serial-contains 'web: ready'
 vgate_assert 52 serial-absent '[EXC] parking:'
 
-# --- boot 53: keep-alive — page + linked CSS, exactly one connection ------
+# boot 53: keep-alive — page + linked CSS, exactly one connection
 vgate_run 53 -- \
     --screen '$RUN_DIR/screen' --via-virtio --cvc-snap \
     --snapshot-out '$RUN_DIR/snap-53' \
@@ -1949,48 +1690,10 @@ vgate_assert 53 serial-absent '[EXC] parking:'
 vgate_assert 53 python-archive tools/gate/spec-support/live-web.pyar assert-53-python-01
 vgate_assert 53 snapshot-archive 'snap-53-*.raw' tools/gate/spec-support/live-web.pyar assert-53-snapshot-01
 
-# --- boots 54-56 (M135d #2766): the net acceptance journey, K=3 ---------
-# One boot per iteration — three independent VMs running the same journey:
-#
-#   1. GOHTTPD --tls /host/TLS.CRT /host/TLS.SEED 8443 answers a host TLS
-#      1.3 client driven over the runner's byte relay (the live-httpd run
-#      05 shape): handshake completes, the peer DER equals the staged
-#      fixture, and the index page body comes back.
-#   2. WEB fetches a GZIP page plus its two linked stylesheets off a real
-#      keep-alive responder behind :relay — three requests down ONE
-#      connection (the responder's receipt log counts one accept, three
-#      requests; the runner prints 'answered the guest's SYN' once), both
-#      stylesheets reaching the scanout.
-#   3. Three more host SYNs land on the PLAIN listener (8080) at the same
-#      marker; child_limit=2 admits two children and the third draws the
-#      named refusal 'net: listen-saturated port=8080 bound=2' + RST —
-#      the M135c (#2765) surface, run E's shape. The two rewarded children
-#      send no Connection: close (HTTP/1.1 keep-alive) and the runner holds
-#      its FIN behind a sentinel no reply contains, so they stay ESTABLISHED
-#      while the third SYN meets the bound instead of closing first.
-#
-# The leg-2 responder is a real request-driven HTTP/1.1 server, not the
-# :packet blob: packet mode streams its payload once per connection and
-# never answers a second request on it, which cannot prove keep-alive.
-#
-# Two listeners keep the journey deterministic: --net-tcp-connect-after is
-# one marker for every declared client, so the saturation trio shares its
-# dispatch with the TLS client — aimed at 8443 the TLS SYN could lose the
-# bound race and flake leg 1; separate ports cannot starve each other.
-#
-# The TLS listener execs FIRST for a subtler reason: the kernel's slot-0
-# listener is the ipv4 fast path's `sockets.listener`, and that path feeds
-# `sockets.receive` directly — past `claimTcpFrame`'s `noteSaturated`, so a
-# saturated slot-0 port counts lsat but never prints the named marker
-# (observed 2026-10-20: 'lbound=2 lsat=1' rows with no 'net:
-# listen-saturated' line). The plain 8080 listener sits in
-# extra_listeners, where every saturating SYN is named.
-# script2 forwards only once 'httpd: listening on port 8443' prints, so
-# both legs' targets exist before any client can fire; the runs end on
-# script3's echo gated on 'web: ready', which postdates every handshake
-# and refusal marker by seconds. GOHTTPD.ELF, TLS.CRT and TLS.SEED are
-# staged by the setup hook below (the same env-gated fixture generator
-# live-httpd uses).
+# boots 54-56: the net acceptance journey, K=3
+# Separate TLS/plain ports prevent the saturation trio from starving the TLS client. TLS execs
+# first because slot-0 uses the ipv4 fast path that bypasses noteSaturated; keep-alive children
+# stay ESTABLISHED so the third SYN meets a genuinely full listener.
 
 vgate_file m135d-a.txt <<'EOF'
 settings set font_size medium
@@ -2008,11 +1711,10 @@ vgate_file m135d-c.txt <<'EOF'
 echo m135d-accept-done
 EOF
 
-# Saturation trio payloads: one GET each, no Connection: close. HTTP/1.1
-# defaults to keep-alive, so the two children the bound admits stay
-# ESTABLISHED (the runner holds its FIN until the sentinel below appears in
-# a reply, which never happens) and the third SYN meets a full listener —
-# the genuine bound race, not three sessions that close before it fires.
+# HTTP/1.1 defaults to keep-alive, so the two children the bound admits stay ESTABLISHED (the
+# runner holds its FIN until the sentinel below appears in a reply, which never happens) and the
+# third SYN meets a full listener — the genuine bound race, not three sessions that close before
+# it fires.
 vgate_file m135d-req-a.txt <<'EOF'
 GET /A HTTP/1.1
 
@@ -2028,9 +1730,6 @@ GET /C HTTP/1.1
 
 EOF
 
-# The TLS-over-stdio client, verbatim from live-httpd: ssl.MemoryBIO drives
-# TLS 1.3 over the runner's byte relay; stderr is the evidence channel
-# (into the run log). argv: CERT_DER_PATH [tls12]
 vgate_file tlscli.py <<'EOF'
 #!/usr/bin/env python3
 import os, ssl, sys
@@ -2111,11 +1810,9 @@ if b"VirelaiOS" not in body:
 sys.exit(0)
 EOF
 
-# Leg 2's responder: a minimal keep-alive HTTP/1.1 server the runner
-# reaches through :relay. It never parses beyond the request line and
-# never closes on its own; every accept and request appends a receipt
-# line the gate counts afterward (one accept, three requests = the whole
-# page load rode one connection).
+# It never parses beyond the request line and never closes on its own; every accept and request
+# appends a receipt line the gate counts afterward (one accept, three requests = the whole page
+# load rode one connection).
 vgate_file m135d_httpd.py <<'EOF'
 #!/usr/bin/env python3
 import gzip, os, socket, sys, threading
@@ -2309,18 +2006,7 @@ vgate_assert 56 output-contains 'NET-TCP-CONNECT: the guest refused the connecti
 vgate_assert 56 python-archive tools/gate/spec-support/live-web.pyar assert-56-python-01
 vgate_assert 56 python-archive tools/gate/spec-support/live-web.pyar assert-56-python-02
 vgate_assert 56 snapshot-archive 'snap-56-*.raw' tools/gate/spec-support/live-web.pyar assert-56-snapshot-01
-# --- boot 57 (M153e #2925): save-as .pdf — the raster leg -------------------
-# The M124b picker again, but the picked name ends .pdf: the laid-out
-# document is repainted full-height off-screen, center-sampled 1280->1024,
-# sliced to Letter pages and written through pdfwrite. '?' and Esc ride the
-# same chord burst after Return so the 'web: hints close' receipt postdates
-# the restored frame; a 3 s script2 echo ('web-pdf-shot') then anchors the
-# scanout snapshot — the kind-4 capture copies the CURRENT scanout, so it
-# needs a marker behind the composite, like run 46's plate capture.
-# Host-side, a python leg parses the file and cross-checks the
-# marker's page/byte counts against it; a second renders page 1 through
-# CoreGraphics (cgrender, the ADR 0040 outside reference) and compares it
-# with the scanout's page crop inside the pinned tolerance.
+# boot 57: save-as .pdf — the raster leg
 vgate_file script-pdf-shot.txt <<'EOF'
 echo web-pdf-shot
 EOF
@@ -2348,24 +2034,10 @@ vgate_assert 57 python-archive tools/gate/spec-support/live-web.pyar assert-57-p
 vgate_assert 57 snapshot-archive 'snap-57-0.raw' tools/gate/spec-support/live-web.pyar assert-57-snapshot-01
 vgate_assert 57 python-archive tools/gate/spec-support/live-web.pyar assert-57-python-02
 
-# --- boot 58 (#2940): the enforce leg — WEB's writes land under enforce -----
-# A run-scoped share (`--cvc-file`, the go-agentd posture-leg pattern: a
-# later --cvc-file in a run's own flags overrides the armed share for that
-# boot only) carries a GRANTS.TXT of `#v1 mode=enforce` and NO user rows,
-# so the compiled base rows decide — under #2939's table WEB.ELF's row
-# carries `file`, so the picker's save-as lands WEBSAVE.HTML and the
-# bare-'s' download lands WEB-DL-PAGE.HTML (plus the ledger row). A row
-# that still lacked `file` would fail BY NAME — `refused:file_denied
-# name=WEB.ELF word=file` and `web: download failed file` — never quietly;
-# the asserts pin that refusal's absence AND the audit receipt's absence
-# (the enforce posture), while the python hook proves the share's
-# GRANTS.TXT really carried mode=enforce and both payloads are byte-exact.
-#
-# Run 45's picker choreography verbatim — ctrl-shift-s, nine backspaces
-# clearing the seeded PAGE.HTML name, the fresh name, Return — then one
-# `--input-key 1` (macOS kVK_S) fires the bare-s save only AFTER the
-# save-as marker, so the 's' can never land inside the picker's name
-# field. Run ends on the download's done marker.
+# boot 58: the enforce leg — WEB writes under enforce
+# Finish picker choreography before the bare-s save; delayed `--input-key 1` keeps `s` out of
+# the picker name field. The enforce control must fail missing `file` by name while byte-exact
+# payloads prove the positive path.
 
 vgate_setup_python_archive tools/gate/spec-support/live-web.pyar setup-10
 
@@ -2379,18 +2051,14 @@ vgate_run 58 -- \
 
 vgate_assert 58 serial-absent 'web: budget over'
 vgate_assert 58 serial-contains 'web: url /host/PAGE.HTML'
-# The save-as leg: the picker returned /host/WEBSAVE.HTML, the staged
-# write committed it and the ledger path marked it — under a missing
-# `file` word the FileOpen is refused EACCES and `web: save` never
-# prints.
+# The save-as leg: the picker returned /host/WEBSAVE.HTML, the staged write committed it and the
+# ledger path marked it — under a missing `file` word the FileOpen is refused EACCES and `web:
+# save` never prints.
 vgate_assert 58 serial-contains 'web: download /host/WEBSAVE.HTML '
 vgate_assert 58 serial-contains 'web: save /host/WEBSAVE.HTML'
-# The bare-s download leg: the same staged-write path under the fixed
-# WEB-DL- name.
 vgate_assert 58 serial-contains 'web: download start PAGE.HTML bytes='
 vgate_assert 58 serial-contains 'web: download /host/WEB-DL-PAGE.HTML '
 vgate_assert 58 serial-contains 'web: download done PAGE.HTML'
-# The enforce posture's named failures, absent by name.
 vgate_assert 58 serial-absent 'refused:file_denied name=WEB.ELF'
 vgate_assert 58 serial-absent 'refused:'
 vgate_assert 58 serial-absent 'verdict=audit:'
@@ -2400,17 +2068,8 @@ vgate_assert 58 serial-absent 'web: error'
 vgate_assert 58 serial-absent '[EXC] parking:'
 vgate_assert 58 serial-absent 'exited status=139'
 
-# The share evidence (this run's share is enf-share, not the armed one —
-# share-* asserts read the armed share, so the check is python): the
-# GRANTS.TXT the boot read really was `#v1 mode=enforce` with no user
-# rows; WEBSAVE.HTML is byte-exact PAGE.HTML (the run-45 compare);
-# WEB-DL-PAGE.HTML holds the same body; the downloads ledger rows both.
 vgate_assert 58 python-archive tools/gate/spec-support/live-web.pyar assert-58-python-01
 
-# --- M190d (#3239): the menubar — F10 engages the bar on the title row,
-# right right right lands on Tools, down opens it, and the Chord hints row
-# fires the identical '?' overlay path (registry receipts included). The
-# start surface needs no page.
 vgate_file script-menu.txt <<'EOFS'
 tabwm
 tabwm start
@@ -2443,12 +2102,6 @@ vgate_assert 61 serial-contains 'rx-web-menu-ok'
 vgate_assert 61 serial-absent '[EXC] parking:'
 vgate_assert 61 serial-absent 'exited status=139'
 
-# --- M211a (#3867): the DOM-RPC worker seam. Leg 62's scripted page execs
-# QJS.BIN --dom-rpc over the inherited-fd wire after the frame is painted;
-# 63 direct-drives the worker over an argv ops spool for the protocol's
-# named refusals; 64 removes the binary so the refused exec lands
-# 'web: script worker gone' while the page still paints. K=3 rides the
-# spec-level vgate_repeat.
 vgate_file script-domrpc.txt <<'EOFS'
 vf mv QJSHELD.BIN QJS.BIN
 exec WEB.ELF /host/SCRIPTED.HTML
@@ -2466,7 +2119,7 @@ EOFS
 
 vgate_setup_python_archive tools/gate/spec-support/live-web.pyar setup-11
 
-# --- boot 62: the eval round-trip — page paints, worker runs to done ----
+# boot 62: the eval round-trip — page paints, worker runs to done
 vgate_run 62 -- \
     --screen '$RUN_DIR/screen-rpc' \
     --via-virtio --cvc-snap \
@@ -2486,7 +2139,7 @@ vgate_assert 62 serial-absent '[EXC] parking:'
 vgate_assert 62 share-contains 'WEBRPC.OUT~' '"out":"3'
 vgate_assert 62 share-contains 'WEBRPC.OUT~' '"out":"20'
 
-# --- boot 63: the protocol's named refusals, direct-drive ---------------
+# boot 63: the protocol's named refusals, direct-drive
 vgate_run 63 -- \
     --script '$RUN_DIR/script-rpcops.txt' \
     --script-expect 'qjs: clean' --timeout 120
@@ -2500,7 +2153,7 @@ vgate_assert 63 serial-contains 'dom_rpc_parse'
 vgate_assert 63 serial-contains 'qjs: clean'
 vgate_assert 63 serial-absent '[EXC] parking:'
 
-# --- boot 64: worker-death — no binary, page still paints ---------------
+# boot 64: worker-death — no binary, page still paints
 vgate_run 64 -- \
     --screen '$RUN_DIR/screen-dead' \
     --via-virtio --cvc-snap \
@@ -2513,14 +2166,11 @@ vgate_assert 64 serial-contains 'web: script worker gone'
 vgate_assert 64 serial-absent 'web: script done'
 vgate_assert 64 serial-absent '[EXC] parking:'
 
-# --- boots 65-66 (M212b #3873): negotiated h2 and the h1 fallback ------
+# boots 65-66: negotiated h2 and the h1 fallback
 # 65: WEB dials leaf.example.com over the runner relay to an ALPN-h2 peer.
-# The whole keep-alive journey rides ONE connection — page on stream 1,
-# ka-a.css on 3, ka-b.css on 5 — and ka-b.css is padded past the 65535-
-# byte receive window so the peer cannot finish it until the guest
-# returns WINDOW_UPDATE credit (the flow-control leg). 66: the same
-# routes on a TLS peer with no ALPN configured — the negotiated pick is
-# "none", the wire speaks HTTP/1.1, and the same page paints.
+# The whole keep-alive journey rides ONE connection — page on stream 1, ka-a.css on 3, ka-b.css
+# on 5 — and ka-b.css is padded past the 65535-byte receive window so the peer cannot finish it
+# until the guest returns WINDOW_UPDATE credit (the flow-control leg).
 
 vgate_file script-h2page.txt <<'EOF'
 net ip 10.0.0.1
@@ -2532,8 +2182,6 @@ net ip 10.0.0.1
 net arp 93.184.216.34
 EOF
 
-# The snapshot's deterministic present window (see boot 65 note): echo a
-# marker 3 s after 'web: ready', and arm the snapshot on THAT marker.
 vgate_file h2-done.txt <<'EOF'
 echo h2-page-done
 EOF
@@ -2903,7 +2551,7 @@ vgate_assert 65 serial-absent '[EXC] parking:'
 vgate_assert 65 python-archive tools/gate/spec-support/live-web.pyar assert-65-python-01
 vgate_assert 65 snapshot-archive 'snap-65-*.raw' tools/gate/spec-support/live-web.pyar assert-65-snapshot-01
 
-# --- boot 66: ALPN-less peer — the same routes over HTTP/1.1 ----------
+# boot 66: ALPN-less peer — the same routes over HTTP/1.1
 vgate_run 66 -- \
     --screen '$RUN_DIR/screen' --via-virtio --cvc-snap \
     --snapshot-out '$RUN_DIR/snap-66' \
@@ -2934,17 +2582,7 @@ vgate_assert 66 serial-absent 'web: h2-refuse'
 vgate_assert 66 serial-absent '[EXC] parking:'
 vgate_assert 66 python-archive tools/gate/spec-support/live-web.pyar assert-66-python-01
 vgate_assert 66 snapshot-archive 'snap-66-*.raw' tools/gate/spec-support/live-web.pyar assert-66-snapshot-01
-# --- boots 67-70 (M211b #3868): bounded DOM read ops over the wire -----
-# 67: a real script reads the page it rode in on — <title>, an id'd
-# node's textContent, an attribute, a missing id's null — and logs the
-# values to serial through console.log's own wire op. 68: an op outside
-# the v3 set is refused by name — node.query/doc.write get
-# dom_op_refused, an unknown name dom_op_unknown, each reaching JS as a
-# catchable exception. 69: a console.log storm hits the 64-op per-script
-# budget — the refusal lands on serial from the worker's exception
-# diagnostic and every served op's marker precedes it. 70: a pure-JS
-# spin dies at the script's wall budget — the eval reply names
-# script_budget_time. Each restocks QJS.BIN the way leg 62 does.
+# boots 67-70: bounded DOM read ops over the wire
 vgate_file script-domread.txt <<'EOFS'
 vf mv QJSHELD.BIN QJS.BIN
 exec WEB.ELF /host/DOMREAD.HTML
@@ -2965,7 +2603,7 @@ vf mv QJSHELD.BIN QJS.BIN
 exec WEB.ELF /host/DOMSPIN.HTML
 EOFS
 
-# --- boot 67: title + id-addressed reads, console.log -> serial -------
+# boot 67: title + id-addressed reads, console.log -> serial
 vgate_run 67 -- \
     --screen '$RUN_DIR/screen-domread' \
     --via-virtio --cvc-snap \
@@ -2987,7 +2625,7 @@ vgate_assert 67 serial-absent 'web: script worker gone'
 vgate_assert 67 serial-absent 'dom_op_'
 vgate_assert 67 serial-absent '[EXC] parking:'
 
-# --- boot 68: refusals name their op, on the wire and in JS -----------
+# boot 68: refusals name their op, on the wire and in JS
 vgate_run 68 -- \
     --screen '$RUN_DIR/screen-domref' \
     --via-virtio --cvc-snap \
@@ -3006,7 +2644,7 @@ vgate_assert 68 serial-contains 'web: script done ops=6'
 vgate_assert 68 serial-absent 'web: script worker gone'
 vgate_assert 68 serial-absent '[EXC] parking:'
 
-# --- boot 69: the 64-op per-script budget refuses script_budget_ops ---
+# boot 69: the 64-op per-script budget refuses script_budget_ops
 vgate_run 69 -- \
     --screen '$RUN_DIR/screen-domstorm' \
     --via-virtio --cvc-snap \
@@ -3021,7 +2659,7 @@ vgate_assert 69 serial-contains 'web: script done ops=32'
 vgate_assert 69 serial-absent 'web: script worker gone'
 vgate_assert 69 serial-absent '[EXC] parking:'
 
-# --- boot 70: a pure-JS spin dies at the wall budget ------------------
+# boot 70: a pure-JS spin dies at the wall budget
 vgate_run 70 -- \
     --screen '$RUN_DIR/screen-domspin' \
     --via-virtio --cvc-snap \
@@ -3033,16 +2671,7 @@ vgate_assert 70 serial-contains 'web: script rc=70 error=script_budget_time'
 vgate_assert 70 serial-contains 'web: script done'
 vgate_assert 70 serial-absent 'web: script worker gone'
 vgate_assert 70 serial-absent '[EXC] parking:'
-# --- boots 71-73 (M211c #3869): DOM write ops + reflow, bounded timers --
-# 71: a real script's writes land on the scanout — the page's targets
-# start EMPTY, so text pixels after `web: dom reflow` can only be the
-# writes; the field's scripted value rides the value attribute through
-# the same re-layout a typed value takes. 72: a setText storm hits the
-# 16-mutation per-script budget — worker-side the refusal never crosses
-# the wire, JS catches the named exception and the script finishes.
-# 73: setTimeout arms through the app's one kernel timer, `timer.next`
-# parks, EvTimer answers it, and the callback's own write paints;
-# setInterval names its refusal. Each restocks QJS.BIN the way 62 does.
+# boots 71-73: DOM write ops + reflow, bounded timers
 vgate_file script-domwrite.txt <<'EOFI'
 vf mv QJSHELD.BIN QJS.BIN
 exec WEB.ELF /host/DOMWRITE.HTML
@@ -3058,7 +2687,7 @@ vf mv QJSHELD.BIN QJS.BIN
 exec WEB.ELF /host/DOMTIMER.HTML
 EOFI
 
-# --- boot 71: text + field writes reflow and paint on the scanout -----
+# boot 71: text + field writes reflow and paint on the scanout
 vgate_run 71 -- \
     --screen '$RUN_DIR/screen-domwrite' \
     --via-virtio --cvc-snap \
@@ -3080,7 +2709,7 @@ vgate_assert 71 serial-absent 'dom_op_'
 vgate_assert 71 serial-absent '[EXC] parking:'
 vgate_assert 71 snapshot-archive 'snap71-*.raw' tools/gate/spec-support/live-web.pyar assert-71-snapshot-01
 
-# --- boot 72: the 16-mutation budget refuses script_budget_mut ---------
+# boot 72: the 16-mutation budget refuses script_budget_mut
 vgate_run 72 -- \
     --screen '$RUN_DIR/screen-dommut' \
     --via-virtio --cvc-snap \
@@ -3096,7 +2725,7 @@ vgate_assert 72 serial-contains 'web: script done ops=18'
 vgate_assert 72 serial-absent 'web: script worker gone'
 vgate_assert 72 serial-absent '[EXC] parking:'
 
-# --- boot 73: setTimeout fires through the app timer; its write paints -
+# boot 73: setTimeout fires through the app timer; its write paints
 vgate_run 73 -- \
     --screen '$RUN_DIR/screen-domtimer' \
     --via-virtio --cvc-snap \
@@ -3122,24 +2751,10 @@ vgate_assert 73 serial-absent 'web: script worker gone'
 vgate_assert 73 serial-absent '[EXC] parking:'
 vgate_assert 73 snapshot-archive 'snap73-*.raw' tools/gate/spec-support/live-web.pyar assert-73-snapshot-01
 
-# --- boots 74-81 (M211d #3870): the scripted corpus, end to end --------
-# The corpus rows are COMMITTED fixtures (webrender/testdata/corpus,
-# staged verbatim in setup) — the acceptance verdict on whether the v3
-# op set moves pages. 74-77 exercise every landed op: reads (title,
-# text, attr, missing-id null, console.log), computed content written
-# into an empty node and read back over the same wire, a two-field form
-# fill, and a setTimeout whose parked timer.next the app timer answers.
-# 78 is the refused row: query/fetch/setAttr name dom_op_refused, an
-# unknown name dom_op_unknown — and the caught words are written INTO
-# the page, so the refusal reaches the user as page text, not a gap.
-# 79 is the oversize negative: an inline script over the per-eval source
-# bound and a src= fetch over the same cap refuse before exec with the
-# admission policy's own words — no worker ever spawns. 80 kills the
-# worker mid-op: the script's timer.next ask parks unanswered on the
-# wire, the monitor's kill lands inside the eval, and the page stays
-# responsive after `web: script worker gone`. 81 is the op-storm: the
-# 32-op per-script budget refuses script_budget_ops. Each restocks
-# QJS.BIN the way leg 62 does.
+# boots 74-81: the scripted corpus, end to end
+# 79 is the oversize negative: an inline script over the per-eval source bound and a src= fetch
+# over the same cap refuse before exec with the admission policy's own words — no worker ever
+# spawns.
 vgate_file script-sreads.txt <<'EOFS'
 vf mv QJSHELD.BIN QJS.BIN
 exec WEB.ELF /host/SCRIPTED-READS.HTML
@@ -3184,7 +2799,7 @@ vf mv QJSHELD.BIN QJS.BIN
 exec WEB.ELF /host/SCRIPTED-STORM.HTML
 EOFS
 
-# --- boot 74: reads row — title/text/attr/null + console.log ----------
+# boot 74: reads row — title/text/attr/null + console.log
 vgate_run 74 -- \
     --screen '$RUN_DIR/screen-sreads' \
     --via-virtio --cvc-snap \
@@ -3206,7 +2821,7 @@ vgate_assert 74 serial-absent 'web: script worker gone'
 vgate_assert 74 serial-absent 'dom_op_'
 vgate_assert 74 serial-absent '[EXC] parking:'
 
-# --- boot 75: compute row — computed content written + read back ------
+# boot 75: compute row — computed content written + read back
 vgate_run 75 -- \
     --screen '$RUN_DIR/screen-scompute' \
     --via-virtio --cvc-snap \
@@ -3225,7 +2840,7 @@ vgate_assert 75 serial-absent 'web: script worker gone'
 vgate_assert 75 serial-absent 'dom_op_'
 vgate_assert 75 serial-absent '[EXC] parking:'
 
-# --- boot 76: form row — two field fills + a status write -------------
+# boot 76: form row — two field fills + a status write
 vgate_run 76 -- \
     --screen '$RUN_DIR/screen-sform' \
     --via-virtio --cvc-snap \
@@ -3245,7 +2860,7 @@ vgate_assert 76 serial-absent 'web: script worker gone'
 vgate_assert 76 serial-absent 'dom_op_'
 vgate_assert 76 serial-absent '[EXC] parking:'
 
-# --- boot 77: timer row — the parked drain answers, the write paints --
+# boot 77: timer row — the parked drain answers, the write paints
 vgate_run 77 -- \
     --screen '$RUN_DIR/screen-stimer' \
     --via-virtio --cvc-snap \
@@ -3266,7 +2881,7 @@ vgate_assert 77 serial-contains 'web: script done ops=6'
 vgate_assert 77 serial-absent 'web: script worker gone'
 vgate_assert 77 serial-absent '[EXC] parking:'
 
-# --- boot 78: refused row — named refusals reach the page itself ------
+# boot 78: refused row — named refusals reach the page itself
 vgate_run 78 -- \
     --screen '$RUN_DIR/screen-srefused' \
     --via-virtio --cvc-snap \
@@ -3286,7 +2901,7 @@ vgate_assert 78 serial-contains 'web: script done ops=7'
 vgate_assert 78 serial-absent 'web: script worker gone'
 vgate_assert 78 serial-absent '[EXC] parking:'
 
-# --- boot 79: oversize negative — refused before exec, page paints ----
+# boot 79: oversize negative — refused before exec, page paints
 vgate_run 79 -- \
     --screen '$RUN_DIR/screen-sovr' \
     --via-virtio --cvc-snap \
@@ -3302,7 +2917,7 @@ vgate_assert 79 serial-absent 'web: script done'
 vgate_assert 79 serial-absent 'dom_op_'
 vgate_assert 79 serial-absent '[EXC] parking:'
 
-# --- boot 80: mid-op kill — worker dies parked, page stays live -------
+# boot 80: mid-op kill — worker dies parked, page stays live
 vgate_run 80 -- \
     --screen '$RUN_DIR/screen-skill' \
     --via-virtio --cvc-snap \
@@ -3324,7 +2939,7 @@ vgate_assert 80 serial-absent 'web: script rc=0'
 vgate_assert 80 serial-absent 'web: script done'
 vgate_assert 80 serial-absent '[EXC] parking:'
 
-# --- boot 81: storm row — the 32-op budget refuses script_budget_ops --
+# boot 81: storm row — the 32-op budget refuses script_budget_ops
 vgate_run 81 -- \
     --screen '$RUN_DIR/screen-sstorm' \
     --via-virtio --cvc-snap \
@@ -3339,20 +2954,7 @@ vgate_assert 81 serial-contains 'web: script done ops=32'
 vgate_assert 81 serial-absent 'web: script worker gone'
 vgate_assert 81 serial-absent '[EXC] parking:'
 
-# --- boots 82-87 (M211d #3913): bounded input listeners, end to end ----
-# The worker registers ONE `input` listener on an enabled id-addressed
-# text/search control and parks on `event.next`; real seat keystrokes edit
-# the focused control, the browser mirrors the live value into the value
-# attribute and answers the parked ask, the worker calls JS with that
-# value, the callback writes the DOM, and the same reflow repaints while
-# focus rides through. 82 is the committed corpus row's typed edit (live
-# value, echo write, reflow, pixel growth); 83 repeats edits after
-# reflows with no compensating refocus; 84 names every admission refusal
-# in the page itself; 85 refuses one over-budget dispatch and then runs
-# the next edit; 86 parks past the 120 s active-work deadline with only
-# parent-owned idle markers and still dispatches; 87 navigates from a
-# scripted page, reaps page 1's worker before the spool is reused, and
-# drives the new page's own listener.
+# boots 82-87: bounded input listeners, end to end
 vgate_file script-input.txt <<'EOFS'
 vf mv QJSHELD.BIN QJS.BIN
 exec WEB.ELF /host/SCRIPTED-INPUT.HTML
@@ -3384,9 +2986,6 @@ EOFS
 
 vgate_setup_python_archive tools/gate/spec-support/live-web.pyar setup-13
 
-# The frame comparator every listener leg shares: count dark (ink) pixels in
-# the presented page band of one 1280x720 BGRX raw and require the later
-# frame to carry strictly more ink than the earlier one.
 vgate_file ink.py <<'EOFP'
 import glob, os, sys
 
@@ -3420,7 +3019,7 @@ assert second > first + 8, "typed edit did not add ink (%d -> %d)" % (first, sec
 print("listener leg %s: ink %d -> %d across the typed edit" % (tag, first, second))
 EOFP
 
-# --- boot 82: a real typed edit reaches the corpus row's listener -----
+# boot 82: a real typed edit reaches the corpus row's listener
 vgate_run 82 -- \
     --screen '$RUN_DIR/screen-input' \
     --via-virtio --cvc-snap \
@@ -3447,7 +3046,7 @@ vgate_assert 82 serial-absent 'dom_op_wire'
 vgate_assert 82 serial-absent '[EXC] parking:'
 vgate_assert 82 python-archive tools/gate/spec-support/live-web.pyar assert-82-python-01
 
-# --- boot 83: repeated edits ride the same focus across reflows -------
+# boot 83: repeated edits ride the same focus across reflows
 vgate_run 83 -- \
     --screen '$RUN_DIR/screen-input2' \
     --via-virtio --cvc-snap \
@@ -3468,13 +3067,10 @@ vgate_assert 83 serial-count 'web: dom reflow' 2
 vgate_assert 83 serial-absent 'web: script worker gone'
 vgate_assert 83 serial-absent 'dom_op_wire'
 vgate_assert 83 serial-absent '[EXC] parking:'
-# The typed values only grow: each dispatch's current live value extends the
-# previous one, and the last one is the fully typed string — repeated edits
-# after the earlier reflows, with no refocus between the two bursts.
 vgate_assert 83 python-archive tools/gate/spec-support/live-web.pyar assert-83-python-01
 vgate_assert 83 snapshot-archive 'snap83-*.raw' tools/gate/spec-support/live-web.pyar assert-83-snapshot-01
 
-# --- boot 84: every admission refusal is named into the page ----------
+# boot 84: every admission refusal is named into the page
 vgate_run 84 -- \
     --screen '$RUN_DIR/screen-listen' \
     --via-virtio --cvc-snap \
@@ -3505,7 +3101,7 @@ vgate_assert 84 serial-contains 'web: script input id=q rc=0 ops=2'
 vgate_assert 84 serial-absent 'web: script worker gone'
 vgate_assert 84 serial-absent '[EXC] parking:'
 
-# --- boot 85: an over-budget dispatch refuses, the next edit runs -----
+# boot 85: an over-budget dispatch refuses, the next edit runs
 vgate_run 85 -- \
     --screen '$RUN_DIR/screen-lbudget' \
     --via-virtio --cvc-snap \
@@ -3529,11 +3125,10 @@ vgate_assert 85 serial-count 'web: console live=' 1
 vgate_assert 85 serial-absent 'web: script worker gone'
 vgate_assert 85 serial-absent '[EXC] parking:'
 
-# --- boot 86: parked past 120 s, the page still takes a real edit -----
-# The idle markers are the parent's bounded receipts from the acknowledged
-# waitParked/event.next state; the worker writes nothing while parked, so
-# the reply stream cannot grow its way to a truncated prefix. The marker
-# is not worker progress: the deadline exemption is the parked state.
+# boot 86: parked past 120 s, the page still takes a real edit
+# The idle markers are the parent's bounded receipts from the acknowledged waitParked/event.next
+# state; the worker writes nothing while parked, so the reply stream cannot grow its way to a
+# truncated prefix.
 vgate_run 86 -- \
     --screen '$RUN_DIR/screen-lidle' \
     --via-virtio --cvc-snap \
@@ -3559,7 +3154,7 @@ vgate_assert 86 serial-absent 'web: script spool-limit'
 vgate_assert 86 serial-absent '[EXC] parking:'
 vgate_assert 86 snapshot-archive 'snap86-*.raw' tools/gate/spec-support/live-web.pyar assert-86-snapshot-01
 
-# --- boot 87: navigation reaps page 1 before the spools are reused ----
+# boot 87: navigation reaps page 1 before the spools are reused
 vgate_run 87 -- \
     --screen '$RUN_DIR/screen-lnav' \
     --via-virtio --cvc-snap \

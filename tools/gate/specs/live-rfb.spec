@@ -61,7 +61,7 @@ EOF
 
 vgate_setup_python_archive tools/gate/spec-support/live-rfb.pyar setup-01
 
-# ---- 01: pixels + input, a clean close, and one viewer only ----
+# 01: pixels + input, a clean close, and one viewer only
 vgate_run 01 -- \
     --screen '$RUN_DIR/screen' \
     --net '$RUN_DIR/cap.bin' --net-arp-respond 10.0.0.2 \
@@ -90,19 +90,14 @@ vgate_assert 01 serial-contains 'gotabwm: rfb key usage=44'
 vgate_assert 01 serial-contains 'gotabwm: rfb pointer x=800 y=600 buttons=1'
 vgate_assert 01 serial-contains 'gotabwm: launcher dismiss'
 vgate_assert 01 serial-contains 'gotabwm: rfb drop peer'
-# Under M99f's per-listener two-child table (#2184) the kernel ADMITS the
-# second SYN (child 2 of 2); the seat then drops the extra peer at the
-# RFB layer (`rfb drop peer`), so the session still serves one viewer.
-# The kernel's RST refusal now lives at the third SYN.
+
 vgate_assert 01 output-contains 'NET-TCP-INTRUDER: sent a second SYN from port'
 vgate_assert 01 output-contains 'NET-TCP-INTRUDER: the guest ADMITTED (SYN-ACK)'
 vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 serial-absent 'exited status=139'
 vgate_assert 01 python-archive tools/gate/spec-support/live-rfb.pyar assert-01-python-01
 
-# ---- 02: a viewer that asks for VNC password auth (never offered) ----
-# It keeps talking after its choice: a fake DES answer, ClientInit, and a
-# press. The seat must answer SecurityResult=failed and hang up.
+# 02: a viewer that asks for VNC password auth (never offered)
 vgate_run 02 -- \
     --screen '$RUN_DIR/screen-02' \
     --via-virtio \
@@ -129,7 +124,7 @@ vgate_assert 02 output-contains 'NET-TCP-STREAM: probe exited status=0'
 vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 python-archive tools/gate/spec-support/live-rfb.pyar assert-02-python-01
 
-# ---- 03: an oversized message while the viewer holds a content press ----
+# 03: an oversized message while the viewer holds a content press
 vgate_run 03 -- \
     --screen '$RUN_DIR/screen-03' \
     --net '$RUN_DIR/cap-03.bin' --net-arp-respond 10.0.0.2 \
@@ -153,9 +148,8 @@ vgate_assert 03 output-contains 'RFBPROBE: seat closed the connection after the 
 vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 python-archive tools/gate/spec-support/live-rfb.pyar assert-03-python-01
 
-# ---- 04: a viewer wedged mid-message; the seat keeps presenting ----
-# Local Ctrl+Space and a dismiss click must land while the session waits,
-# then the 30 s read budget drops it.
+# 04: a viewer wedged mid-message; the seat keeps presenting
+# Local Ctrl+Space/click must work while the viewer is wedged; the 30 s read budget then drops it.
 vgate_run 04 -- \
     --screen '$RUN_DIR/screen-04' \
     --net '$RUN_DIR/cap-04.bin' --net-arp-respond 10.0.0.2 \
@@ -178,7 +172,7 @@ vgate_assert 04 output-contains 'RFBPROBE: seat closed the connection while stal
 vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 python-archive tools/gate/spec-support/live-rfb.pyar assert-04-python-01
 
-# ---- 05: the viewer dies mid-drag and mid-update (RST) ----
+# 05: the viewer dies mid-drag and mid-update (RST)
 vgate_run 05 -- \
     --screen '$RUN_DIR/screen-05' \
     --net '$RUN_DIR/cap-05.bin' --net-arp-respond 10.0.0.2 \
@@ -204,7 +198,7 @@ vgate_assert 05 output-contains 'NET-TCP-STREAM: the viewer died; sent RST'
 vgate_assert 05 serial-absent '[EXC] parking:'
 vgate_assert 05 python-archive tools/gate/spec-support/live-rfb.pyar assert-05-python-01
 
-# ---- 06: the viewer dies with the launcher it summoned still open ----
+# 06: the viewer dies with the launcher it summoned still open
 vgate_run 06 -- \
     --screen '$RUN_DIR/screen-06' \
     --net '$RUN_DIR/cap-06.bin' --net-arp-respond 10.0.0.2 \
@@ -229,11 +223,7 @@ vgate_assert 06 output-contains 'NET-TCP-STREAM: the viewer died; sent RST'
 vgate_assert 06 serial-absent '[EXC] parking:'
 vgate_assert 06 python-archive tools/gate/spec-support/live-rfb.pyar assert-06-python-01
 
-# ---- 07: the VeNCrypt lane — type 19, 0.2, X509Plain over TLS 1.3 ----
-# rfbprobe -mode=vencrypt is the reachable verifier: it pins the fixture
-# leaf as its trust anchor and requires the real chain + Ed25519
-# CertificateVerify from the in-tree server half. Auth, ClientInit, a
-# verified Calc patch, and one routed press — then a clean FIN.
+# 07: the VeNCrypt lane — type 19, 0.2, X509Plain over TLS 1.3
 vgate_run 07 -- \
     --screen '$RUN_DIR/screen-07' \
     --net '$RUN_DIR/cap-07.bin' --net-arp-respond 10.0.0.2 \
@@ -268,10 +258,8 @@ vgate_assert 07 output-contains 'NET-TCP-STREAM: the viewer closed; sent FIN'
 vgate_assert 07 serial-absent '[EXC] parking:'
 vgate_assert 07 python-archive tools/gate/spec-support/live-rfb.pyar assert-07-python-01
 
-# ---- 08: a wrong X509Plain password is refused inside the channel ----
-# The seat emits the refusal SecurityResult in TLS records, hangs up, and
-# still takes a local Ctrl+Space afterwards — authentication actually
-# gates the lane, it is not a vacuous accept.
+# 08: a wrong X509Plain password is refused inside the channel
+# A wrong password must fail inside TLS, hang up, and leave local Ctrl+Space usable.
 vgate_run 08 -- \
     --screen '$RUN_DIR/screen-08' \
     --net '$RUN_DIR/cap-08.bin' --net-arp-respond 10.0.0.2 \

@@ -50,15 +50,11 @@ vgate_assert compile share-contains PROF/GOCMDPROFILE.folded 'cmd/compile/'
 vgate_assert compile share-contains PROF/GOCMDPROFILE.top 'runtime.'
 vgate_assert compile python-archive tools/gate/spec-support/live-observe.pyar assert-compile-python-01
 
-# --- M94g (#2007) session: one OBSERVE over a real GOEDIT -heap session ---
-# OBSERVE attaches (-p) after GOEDIT presents, so the editor's own markers
-# stay ahead of the armed window; the chords are gated on 'observe: armed'
-# so all five edit/save cycles are traced, profiled and heap-observed.
-# GOEDIT.ELF is stripped (-s -w); GOEDITSYM.ELF is the identical source
-# linked with -w only — the symbol donor for the profiler leg. The -watch
-# path is the WriteFileSafe publish target: a save is the rename landing
-# on it. 'observe: done' is emitted only after saves>=5 AND the heap leg's
-# own 'heap: done', so a missing leg cannot satisfy the end marker.
+# session: one OBSERVE over a real GOEDIT -heap session
+# OBSERVE attaches after GOEDIT presents and chords wait on `observe: armed`, so all five
+# edit/save cycles are inside the observation window. `observe: done` requires both saves>=5 and
+# `heap: done`. GOEDITSYM.ELF is the unstripped symbol donor; `-watch` observes the WriteFileSafe
+# rename landing.
 vgate_setup_python_archive tools/gate/spec-support/live-observe.pyar setup-02
 
 vgate_file observe-script.txt <<'EOF'
@@ -68,11 +64,9 @@ EOF
 vgate_file observe-script2.txt <<'EOF'
 exec GOEDIT.ELF /host/EDIT/OBSERVE.TXT -heap
 EOF
-# script3 execs the observer, then asks the monitor for the task table in
-# the same stage: exec returns at spawn, so `tasks` lands mid-session —
-# seat up, GOEDIT up, OBSERVE up — while the chords are still gated on
-# 'observe: armed'. (--console-tcp would work too, but it forces the
-# runner's console mode, which switches off script forwarding entirely.)
+# script3 execs the observer, then asks the monitor for the task table in the same stage: exec
+# returns at spawn, so `tasks` lands mid-session — seat up, GOEDIT up, OBSERVE up — while the
+# chords are still gated on 'observe: armed'.
 vgate_file observe-script3.txt <<'EOF'
 exec OBSERVE.ELF -p GOEDIT.ELF -sym GOEDITSYM.ELF -watch /host/EDIT/OBSERVE.TXT
 tasks
@@ -100,43 +94,30 @@ vgate_assert session serial-absent '[EXC] parking:'
 vgate_assert session serial-absent 'fatal error:'
 vgate_assert session serial-absent 'exited status=139'
 
-# Trace leg: the save path is decoded, not just recorded — each Ctrl-S is
-# open(~tmp,WRITE|CREATE) -> write(len=n)=n -> fsync -> close -> delete ->
-# rename(~tmp -> OBSERVE.TXT); five cycles.
 vgate_assert session serial-count 'sys_file_open(path="/host/EDIT/OBSERVE.TXT~"' 5
 vgate_assert session serial-count 'sys_file_rename(arg0="/host/EDIT/OBSERVE.TXT~"' 5
 vgate_assert session serial-contains 'sys_file_write(fd='
 vgate_assert session serial-count 'goedit: saved /host/EDIT/OBSERVE.TXT' 5
 
-# Heap leg: GOEDIT's in-process publisher is joined with kernel memstats by
-# the SAME OBSERVE process (not a second viewer); no false leak call.
 vgate_assert session serial-contains 'heap: kernel app=GOEDIT.ELF'
 vgate_assert session serial-contains 'heap: sample app=GOEDIT.ELF'
 vgate_assert session serial-contains 'heap: done app=GOEDIT.ELF'
 vgate_assert session serial-absent 'heap: leak suspected'
 vgate_assert session serial-absent 'heap: publisher error'
 
-# Profile leg: symbolized GOEDIT hotspots land in the folded/top reports
-# the combiner writes via prof.Save.
 vgate_assert session serial-contains 'prof: samples='
 vgate_assert session serial-contains 'prof: top '
 vgate_assert session share-contains 'PROF/GOEDIT.folded' ' '
 vgate_assert session share-contains 'HEAP/GOEDIT.ELF.TXT' 'H1 '
 
-# The live task table, printed by the monitor mid-session (script3's second
-# line) while seat+GOEDIT+OBSERVE are all resident.
 vgate_assert session serial-contains 'tasks: enabled=1'
 vgate_assert session serial-contains 'zombies='
 
 vgate_assert session python-archive tools/gate/spec-support/live-observe.pyar assert-session-python-01
 
-# --- #4001 process-tree exec session: shell child plus GOBUILD descendants ---
-# One boot, one root: OBSERVE execs GOSH itself, and the sourced shell flow
-# first spawns a nested shell (the live shell-spawns-child half) and then
-# GOBUILD (the compile/link-tree half). Compile-child assertions below are
-# joined to the driver's own step lines, never a fixed count: #4000's
-# incremental-build work may legitimately change how many compile children
-# exist, while every child the driver reports must still appear in the tree.
+# process-tree exec session: shell child plus GOBUILD descendants
+# Compile-child assertions join the driver's own step lines rather than a fixed count:
+# incremental-build work may change the child count, but every reported child must still appear.
 vgate_file tree-observe.txt <<'EOF'
 exec OBSERVE.ELF exec GOSH.ELF -c "source /host/TREEFLOW.SH"
 EOF
@@ -160,12 +141,7 @@ vgate_assert tree serial-absent 'fatal error:'
 vgate_assert tree serial-absent 'exited status=139'
 vgate_assert tree python-archive tools/gate/spec-support/live-observe.pyar assert-tree-python-01
 
-# --- M94g (#2007) combined: fixed-work under tracer+sampler+heap poll ----
-# The same xorshift kernel and interleaved off/on pairs as the M94c boot
-# above, but "on" arms all three observers on OBSERVE itself: the tracer
-# with an empty slot mask (every call is a filtered check), the 100 Hz
-# sampler, and the 1/s heap memstat poll. ADR 0043 D6's last row: median
-# paired overhead <3%.
+# combined: fixed-work under tracer+sampler+heap poll
 vgate_file observe-combined.txt <<'EOF'
 set GOMAXPROCS=1
 exec -c1 OBSERVE.ELF overhead

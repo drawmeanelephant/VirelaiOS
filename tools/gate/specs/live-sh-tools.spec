@@ -42,25 +42,9 @@ vgate_assert 01 serial-absent 'CASE-X'
 vgate_assert 01 serial-absent '\[EXC\]'
 vgate_assert 01 serial-absent '[EXC] parking:'
 
-# M97g #2081: the EL0 pipe is bound per-process, not one global buffer.
-# A victim GOSH runs eight staged pipelines appending PIPE-OK rows;
-# meanwhile eight FRESH TOOL.BIN readers hammer slot 56 (`grep PIPE-OK`
-# on their own — empty — pipe). Under the old shared buffer a reader
-# landing in the victim's stage window could steal a staged line (status
-# 0 + the row printed); per-pid every read sees only its own slot, so
-# grep reports no match (status 1) every time, and the victim's file
-# stays byte-exact. `-c` allows at most four `;` segments and expands the
-# body once before runFor binds the loop variable, so the loop emits
-# identical rows — byte-exactness is still the observable. Two traps in
-# the old line (#2649): parseFor DISCARDS everything after `done`, so
-# `done; sleep 25; echo VICTIM-DONE` never slept and never printed — the
-# marker only ever matched its own typed echo; and an echoed needle lets
-# --script-expect's substring search match the ECHO instantly, tearing
-# the VM down while the eighth reader was mid-flight (observed 7/8).
-# (gosh `sleep` cannot substitute here: it maps seconds to ticks at 100/s
-# while the kernel timer runs at 1 Hz.) The late marker is now HELLO.ELF's
-# banner — `elf: hello from HELLO.ELF` never appears in a typed script
-# line, so the expect waits for real output after the readers report.
+# Never expect an echoed needle: substring matching sees the typed echo and tears down early.
+# gosh `sleep` cannot substitute (100 ticks/s vs the 1 Hz kernel timer), so HELLO.ELF's banner
+# is the real late marker.
 vgate_file pipevictim.txt <<'EOF'
 exec GOSH.ELF -c "for i in a b c d e f g h; do echo PIPE-OK | grep PIPE-OK >> /host/PIPED.TXT; sort /host/APPS.TXT; done"
 EOF

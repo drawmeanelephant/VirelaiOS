@@ -21,8 +21,6 @@ vgate_file script-01.txt <<'EOF'
 echo rx-go-infer-boot
 EOF
 
-# GOMAXPROCS=1 is the go-wm-default run-22 headroom setting, kept for
-# this app's exec (the go-welcome convention).
 vgate_file script2-01.txt <<'EOF'
 set GOMAXPROCS=1
 exec GOINFER.ELF
@@ -34,11 +32,6 @@ EOF
 
 vgate_setup_python_archive tools/gate/spec-support/go-infer.pyar setup-01
 
-# The seat autostarts (wm=gotabwm default); exec GOINFER bare once the
-# seat is live — a person clicking the "LLM Infer" launcher row. chords1
-# 's' arms the stub journey once the view marker says the window opened;
-# chords2 closes then reopens once the journey's `goinfer: done` proves
-# the run finished; script3 rides the restore marker.
 vgate_run 01 -- \
     --screen '$RUN_DIR/screen-01' \
     --gpu3d-metal \
@@ -60,8 +53,6 @@ vgate_assert 01 serial-contains 'gpu3d: armed did=0x1083'
 vgate_assert 01 serial-contains 'exec: loaded GOINFER.ELF'
 vgate_assert 01 serial-contains 'goinfer: view open id='
 
-# The stub journey on the real Metal pipelines: the pinned ids sequence
-# and the consistent answer, then the receipt rows on the share.
 vgate_assert 01 serial-count 'goinfer: stub run k=' 5
 vgate_assert 01 serial-count 'ids=196,99,196,196,196,196,196,196,99,133,99,99,99,99,99,133' 5
 vgate_assert 01 serial-contains 'goinfer: stub consistent K=5'
@@ -69,23 +60,16 @@ vgate_assert 01 serial-contains 'goinfer: stub answer'
 vgate_assert 01 serial-contains 'goinfer OK'
 vgate_assert 01 serial-contains 'goinfer: done'
 
-# The whole golden transcript — the file the class-A golden test pins —
-# is an ordered subsequence of the serial log (the seat's own lines may
-# interleave, so this is not a contiguity demand the seat can flake).
+# The whole golden transcript — the file the class-A golden test pins — is an ordered subsequence
+# of the serial log (the seat's own lines may interleave, so this is not a contiguity demand the
+# seat can flake).
 vgate_assert 01 python-archive tools/gate/spec-support/go-infer.pyar assert-01-python-01
 
-# Close: the seat's ask is answered (the appver-1 envelope — armed
-# journey + log tail — is staged and stored) before the tab close lands.
 vgate_assert 01 serial-contains 'gotabwm: state ask id='
 vgate_assert 01 serial-contains 'gotabwm: state save id='
 vgate_assert 01 serial-contains ' ver=1'
 vgate_assert 01 serial-contains 'gotabwm: tab close id='
 
-# Reopen: the seat re-execs the recorded bin, restore_state hands the
-# blob back, and the face reports the armed journey plus the bounded
-# tail (viewLogMax lines — the intro's first line has already scrolled
-# off by save time). NOTHING re-runs: the python assert pins the run
-# count at the closed session's five and 'goinfer OK' at one.
 vgate_assert 01 serial-contains 'gotabwm: reopen GOINFER.ELF'
 vgate_assert 01 serial-contains 'gotabwm: state restore id='
 vgate_assert 01 serial-contains 'goinfer: state restored journey=stub tail=12'

@@ -52,13 +52,8 @@ vgate_assert 01 serial-absent '[EXC] parking:'
 
 vgate_assert 01 snapshot-archive 'snap-*.raw' tools/gate/spec-support/live-term.pyar assert-01-snapshot-01
 
-# --- M73m (#1662) run 02: the user's palette, applied LIVE ------------------
-# Same boot shape as run 01 (classic rect, shim compositing, one exec). The
-# burst paints the DEFAULT (dark) grid first; only after `goterm: done` does
-# the monitor write a non-default palette through the REAL store, and the
-# `dui focus` line below composites — the snapshot therefore reads cells that
-# were painted BEFORE the write, recoloured by it. The share assertions lift
-# the SETTINGS.TXT that chose it.
+# run 02: the user's palette, applied LIVE
+# Same boot shape as run 01 (classic rect, shim compositing, one exec).
 vgate_file script2-palette.txt <<'EOF'
 settings set theme custom
 settings set palette_fg 20ff9e
@@ -103,10 +98,6 @@ vgate_assert 03 serial-contains 'goterm: done status=0'
 vgate_assert 03 serial-absent '\[EXC\]'
 vgate_assert 03 serial-absent '[EXC] parking:'
 
-# M80h (#1724): F5 travels through the real XHCI/custom-virtio input path
-# into the bound GOTERM tty. The monitor report runs after the injected key
-# and pins both the HID usage and the xterm final byte; class-A encoder tests
-# pin the complete F1-F12/Insert vocabulary.
 vgate_file script3-fkey.txt <<'EOF'
 input
 echo rx-live-fkey-ok
@@ -124,10 +115,7 @@ vgate_run 04 -- --display --input --screen '$RUN_DIR/screen-fkey' \
 vgate_assert 04 serial-contains 'kb-usage=0x3f'
 vgate_assert 04 serial-contains 'kb-byte=~'
 
-# M80g (#1715): a title and a clipboard copy, both injected as a typed
-# printf through the REAL tty seam. Receipts are read back from the
-# kernel: the window title of record (`dui`) and the shared clipboard
-# (`clip`). Markers follow the readback, never precede it.
+# Markers follow the readback, never precede it.
 vgate_file script2-osc.txt <<'EOF'
 dui
 clip
@@ -154,23 +142,19 @@ vgate_assert 05 serial-absent '[EXC] parking:'
 vgate_assert 02 serial-contains 'goterm: ready'
 vgate_assert 02 serial-contains 'goterm: attached'
 vgate_assert 02 serial-contains 'goterm: done status=0'
-# The write went through the real store AND persisted to the share.
 vgate_assert 02 serial-contains 'settings: theme=custom (persisted)'
 vgate_assert 02 serial-contains 'settings: palette_fg=20ff9e (persisted)'
 vgate_assert 02 serial-contains 'settings: palette_bg=0b1020 (persisted)'
 vgate_assert 02 serial-contains 'settings: palette_accent=ff7733 (persisted)'
-# The repaint trigger: focus the console terminal (window id 0 — this boot's
-# registry has no clock, observed 2026-09-23) forces mark+composite, and the
-# registry dump that follows shows the windows still dirty from the write.
 vgate_assert 02 serial-contains 'dui focus: focused=0'
 vgate_assert 02 serial-contains 'user user rect=64,48,640,400'
 vgate_assert 02 serial-absent '\[EXC\]'
 vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 share-contains SETTINGS.TXT 'theme=custom'
 
-# Ordering is the live-apply claim: grid painted -> palette written ->
-# composited -> snapshot. A write that raced ahead of the paint would put
-# the custom colours on a first frame and prove nothing about LIVE apply.
+# Ordering is the live-apply claim: grid painted -> palette written -> composited -> snapshot.
+# A write that raced ahead of the paint would put the custom colours on a first frame and prove
+# nothing about LIVE apply.
 vgate_assert 02 python-archive tools/gate/spec-support/live-term.pyar assert-02-python-01
 
 vgate_assert 02 snapshot-archive 'palette-*.raw' tools/gate/spec-support/live-term.pyar assert-02-snapshot-01

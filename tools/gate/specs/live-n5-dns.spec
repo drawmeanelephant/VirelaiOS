@@ -52,7 +52,7 @@ EOF
 
 vgate_setup_python_archive tools/gate/spec-support/live-n5-dns.pyar setup-01
 
-# --- boot 01: basic A resolve ----------------------------------------------
+# --- boot 01: basic A resolve ---
 vgate_run 01 -- --net '$RUN_DIR/cap-01.bin' --net-arp-respond 10.0.0.2 --net-dns-respond 10.0.0.2 --script '$RUN_DIR/script-1.txt' --script2 '$RUN_DIR/script-2.txt' --script2-after 'dns: status=ok' --script-expect 'tasks user-exec reaped' --timeout 60
 
 vgate_assert 01 serial-contains 'net ip: ip=10.0.0.1'
@@ -62,10 +62,7 @@ vgate_assert 01 serial-contains 'dns: status=ok'
 vgate_assert 01 serial-contains 'echo dns-ok'
 vgate_assert 01 python-archive tools/gate/spec-support/live-n5-dns.pyar assert-01-python-01
 
-# --- boot 02: AAAA + multi-answer ------------------------------------------
-# The responder carries three pinned A records for every A query and the
-# default 2001:db8::53 for AAAA; the CLI prints each usable answer and the
-# transaction's ANCOUNT/TTL on the first line.
+# --- boot 02: AAAA + multi-answer ---
 vgate_run 02 -- --net '$RUN_DIR/cap-02.bin' --net-arp-respond 10.0.0.2 \
     --net-dns-respond 10.0.0.2 \
     --net-dns-answer 93.184.216.34 --net-dns-answer 93.184.216.35 --net-dns-answer 93.184.216.36 \
@@ -82,10 +79,7 @@ vgate_assert 02 serial-contains 'dns: status=ok'
 vgate_assert 02 output-contains "NET-DNS: answered the guest's DNS query for 'example.com' qtype=28 ancount=1 ttl=120"
 vgate_assert 02 output-contains "NET-DNS: answered the guest's DNS query for 'multi.example' qtype=1 ancount=3 ttl=120"
 
-# --- boot 03: spoofed source + corrupted question are dropped ---------------
-# The responder injects a reply forged from 10.0.0.9 and a reply whose
-# echoed question is mangled BEFORE the real answer. The guest must consume
-# and count both (ignored=2) and still accept the genuine reply.
+# --- boot 03: spoofed source + corrupted question are dropped ---
 vgate_run 03 -- --net '$RUN_DIR/cap-03.bin' --net-arp-respond 10.0.0.2 \
     --net-dns-respond 10.0.0.2 --net-dns-spoof --net-dns-wrong-question \
     --script '$RUN_DIR/script-1.txt' --script-expect 'dns: status=ok' --timeout 60
@@ -95,7 +89,7 @@ vgate_assert 03 serial-contains 'dns: status=ok'
 vgate_assert 03 output-contains "NET-DNS: injected a reply forged from 10.0.0.9 for 'example.com'"
 vgate_assert 03 output-contains "NET-DNS: injected a corrupted-question reply for 'example.com'"
 
-# --- boot 04: TC=1 is refused, no fallback ----------------------------------
+# --- boot 04: TC=1 is refused, no fallback ---
 vgate_run 04 -- --net '$RUN_DIR/cap-04.bin' --net-arp-respond 10.0.0.2 \
     --net-dns-respond 10.0.0.2 --net-dns-truncate \
     --script '$RUN_DIR/script-1.txt' --script-expect 'dns: status=err' --timeout 60
@@ -105,10 +99,7 @@ vgate_assert 04 serial-contains 'dns: status=err'
 vgate_assert 04 serial-absent 'Answer: example.com'
 vgate_assert 04 output-contains "NET-DNS: answered the guest's DNS query for 'example.com' qtype=1 with TC=1 ANCOUNT=0"
 
-# --- boot 05: the TTL cache answers the second resolve ----------------------
-# GODNS --twice resolves example.com twice in one process. The second result
-# must be the cache entry (`cached`) — proven on the wire: exactly ONE DNS
-# query leaves the guest, not two.
+# --- boot 05: the TTL cache answers the second resolve ---
 vgate_run 05 -- --net '$RUN_DIR/cap-05.bin' --net-arp-respond 10.0.0.2 \
     --net-dns-respond 10.0.0.2 \
     --script '$RUN_DIR/script-cache.txt' --script-expect 'dns: status=ok' --timeout 60
@@ -118,20 +109,9 @@ vgate_assert 05 serial-contains 'cached'
 vgate_assert 05 serial-contains 'dns: status=ok'
 vgate_assert 05 python-archive tools/gate/spec-support/live-n5-dns.pyar assert-05-python-01
 
-# --- boot 06: TTL expiry re-queries; concurrent processes get distinct ports
-# Server TTL 1 clamps to the guest's 5 s floor; --gap 8 outlives it, so the
-# second resolve MUST hit the wire again (2 queries for expire.example).
-# Then two GODNS processes run concurrently (& is the shell's own job
-# control) — each binds its own ephemeral port, so the wire shows two more
-# queries and the four transactions use at least two distinct source ports.
-# The SECOND `net arp` is not redundancy: exec spawns asynchronously and
-# the script races to its end, so the request's reply must be drained
-# into the table synchronously before any child can send (the monitor's
-# own `net arp` drains first, then lookups — 'is at' proves the entry).
-# The run ends on `fg`'s job-done line — guest-produced output, not a
-# script echo — plus a 16 s tail: the expire process needs its ~12 s
-# transaction (resolve + 8-tick gap + resolve) to finish inside the tail
-# so all four queries and all Answer lines exist.
+# The SECOND `net arp` is not redundancy: exec spawns asynchronously and the script races to its
+# end, so the request's reply must be drained into the table synchronously before any child can
+# send (the monitor's own `net arp` drains first, then lookups — 'is at' proves the entry).
 vgate_run 06 -- --net '$RUN_DIR/cap-06.bin' --net-arp-respond 10.0.0.2 \
     --net-dns-respond 10.0.0.2 --net-dns-ttl 1 \
     --script '$RUN_DIR/script-expire.txt' --script-expect 'Done: GODNS.ELF' --script-expect-tail 16 --timeout 120

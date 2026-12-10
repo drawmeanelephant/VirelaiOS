@@ -34,37 +34,31 @@ vgate_run rxok -- --net '$RUN_DIR/rxok.cap' --net-arp-respond 10.0.0.2 \
     --script2-after 'net rxreset: ok' --script-expect rxrecover-ok \
     --script-expect-tail 12 --timeout 90
 
-# No --script-expect: the refusal is a HOST-side marker, never a serial
-# one — the run ends at --timeout (rc 0, the honest bound), and the
-# asserts below are the verdict. 90 s covers boot + detect + 2 bounded
-# attempts + the refusal window.
+# No `--script-expect`: the refusal is host-side, so the run ends at `--timeout` and the asserts
+# are the verdict.
 vgate_run rxref -- --net '$RUN_DIR/rxref.cap' --net-arp-respond 10.0.0.2 \
     --net-rx-dead stall \
     --script '$RUN_DIR/legs.txt' --timeout 90
 
-# --- rxok: detection, bounded re-init, named recovery marker ---
+# rxok: detection, bounded re-init, named recovery marker
 
-# The detector fired (the dead-rx signature named with its evidence).
 vgate_assert rxok output-contains 'NET-RECOVER: dead-rx'
-# The recovery dispatch reached the guest: transport_init + re-arm ran.
+
 vgate_assert rxok serial-contains 'net rxreset: ok'
-# Delivery resumed: the wedged solicitation's reply completed after the
-# re-init — its learn lands in the guest's ARP table.
+
 vgate_assert rxok serial-contains 'net arp: 10.0.0.2 -> 02:00:00:00:00:02'
-# The named recovery marker in host logs — delivery restored.
+
 vgate_assert rxok output-contains 'NET-RECOVER: rx delivery restored'
 vgate_assert rxok serial-contains 'rxrecover-ok'
-# Bounded: at least one re-init dispatch, never an unbounded stream.
-# Post-restore the detector re-arms by design — a still-dying segment may
-# earn a second bounded episode; what must never happen is a silent loop.
+# Post-restore re-arm is intentional: a still-dead segment may trigger one more bounded episode,
+# never a silent loop.
 vgate_assert rxok python-archive tools/gate/spec-support/live-net-rxrecover.pyar assert-rxok-python-01
 
-# --- rxref: the fault never clears -> bounded attempts -> named refusal ---
+# rxref: the fault never clears -> bounded attempts -> named refusal
 
 vgate_assert rxref output-contains 'NET-RECOVER: dead-rx'
-# Two bounded attempts, then the named refusal — never a silent loop.
+
 vgate_assert rxref output-contains 'NET-RECOVER: refusing further attachment re-inits'
 vgate_assert rxref python-archive tools/gate/spec-support/live-net-rxrecover.pyar assert-rxref-python-01
-# The run ends at --timeout — nothing recovered; the guest must NOT
-# print a learn line for the wedged solicitation target.
+# Timeout is expected; no learn line may appear for the wedged solicitation target.
 vgate_assert rxref serial-absent 'net arp: 10.0.0.2 -> 02:00:00:00:00:02'

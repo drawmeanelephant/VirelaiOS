@@ -31,11 +31,7 @@ syscalls
 echo gostress-held-window
 EOF
 
-# Pinned corpus, 4 seeds × 17 lines (8 iteration markers + 8 phase-ok
-# detail lines + 1 seed-ok line), in exact program order. The `procs=`
-# line and the closing `done` marker are deliberately NOT in the pin —
-# they are asserted separately below. Regenerate with the fixture, never
-# by loosening an assert.
+# Regenerate with the fixture, never by loosening an assert.
 vgate_file pins.txt <<'EOF'
 go-stress seed=0x9e3779b97f4a7c15 iter=1 phase=timer
 go-stress seed=0x9e3779b97f4a7c15 iter=1 phase=timer n=6 maxms=14 ok
@@ -109,8 +105,8 @@ EOF
 
 vgate_setup_python_archive tools/gate/spec-support/go-stress.pyar setup-01
 
-# Process exit can precede the last task's reap. Give the idle reaper a turn,
-# then require reaped=1 AND exact restoration, never treating exit as reap.
+# Give the idle reaper a turn, then require reaped=1 AND exact restoration, never treating exit
+# as reap.
 vgate_run 01 -- --script '$RUN_DIR/script.txt' --script2 '$RUN_DIR/script2.txt' --script2-after 'procs GOSTRESS.ELF exited status=0' --script2-delay 1 --script-expect 'gostress-held-window' --timeout 120
 
 vgate_assert 01 serial-contains 'exec: loaded GOSTRESS.ELF'
@@ -207,19 +203,12 @@ vgate_assert 02 serial-absent 'fatal error:'
 vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 serial-absent 'exited status=139'
 
-# Same-seed-twice determinism, second boot: the argv replay of seed
-# 0x9e3779b97f4a7c15 must reproduce run 01's first 17 pinned lines in
-# order (the seed's full sequence).
 vgate_assert 02 python-archive tools/gate/spec-support/go-stress.pyar assert-02-python-01
 
 vgate_assert 02 python-archive tools/gate/spec-support/go-stress.pyar assert-01-python-02
 
-# Bad-argv path (card-explicit contract): an unparseable seed prints the
-# FAIL line and withholds the `done` marker, so a failed seeded run can
-# never be mistaken for a clean one — the run's red comes from the
-# missing anchor, and here the FAIL line itself ends the boot. The
-# fixture's exit status stays 0; the gate reads the lines, not the
-# status. No syscalls report needed for this run.
+# Bad argv prints FAIL and withholds done; exit status stays 0, so the missing done anchor is
+# the red.
 vgate_run 03 -- --script '$RUN_DIR/script-bad.txt' --script-expect 'go-stress FAIL argv=bogus' --timeout 120
 
 vgate_assert 03 serial-contains 'exec: loaded GOSTRESS.ELF'
@@ -229,7 +218,6 @@ vgate_assert 03 serial-absent 'fatal error:'
 vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 serial-absent 'exited status=139'
 
-# M94d: independent boots; the GOSTRESS corpus and assertions above are frozen.
 vgate_setup_python_archive tools/gate/spec-support/go-stress.pyar setup-02
 
 vgate_file script-heap-leak.txt <<'EOF'
@@ -303,8 +291,6 @@ vgate_assert 05 serial-absent 'exited status=139'
 vgate_assert 05 share-contains 'HEAP/HEAPFIX.ELF.TXT' 'H1 '
 vgate_assert 05 python-archive tools/gate/spec-support/go-stress.pyar assert-04-python-01
 
-# Owner D6 ruling: mean and nearest-rank p95 <= 100 us; max is always reported.
-# Run this gate on a quiet host when recording the 100-poll acceptance row.
 vgate_file script-heap-budget.txt <<'EOF'
 exec HEAPBUDG.ELF
 EOF
@@ -315,10 +301,7 @@ vgate_assert 06 serial-absent 'fatal error:'
 vgate_assert 06 serial-absent '[EXC] parking:'
 vgate_assert 06 python-archive tools/gate/spec-support/go-stress.pyar assert-06-python-01
 
-# ---------------------------------------------------------------------------
-# M129b (#2611) run 07: spawn-storm — saturate the 64-slot task pool with
-# concurrent slot-73 children and prove the named over-cap refusal.
-# ---------------------------------------------------------------------------
+# --- run 07: spawn-storm pool saturation ---
 
 vgate_setup_python_archive tools/gate/spec-support/go-stress.pyar setup-03
 
@@ -337,13 +320,8 @@ exec GOSTORM.ELF 6 10
 exec GOSTORM.ELF 6 11
 EOF
 
-# script2 fires on the FIRST `gostorm: up` marker (~10 s post-exec: the
-# settle window lets every peer's runtime seat before children spawn);
-# the 25 s delay covers the staggered settles (~5.5 s spread) plus the
-# retry windows (a full-pool proc retries ~10 s: its 20 ms sleeps land
-# on ~1 s tick edges), so all twelve reports precede the read —
-# `resources` reads a stable saturated pool and the one-more-exec gets
-# the named pool-full refusal by name.
+# script2 fires on the first `gostorm: up`; the 25 s delay covers staggered settles/retries so
+# `resources` reads a stable saturated pool before the one-more-exec pool-full refusal.
 vgate_file script2-storm.txt <<'EOF'
 resources
 exec COUNTER.BIN

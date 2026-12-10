@@ -54,15 +54,7 @@ dui tray-state
 echo drain-done
 EOF
 
-# --- boot A: dormant shim (no WM) — every kernel-shim decision in one boot ---
-# Order is event-gated: M21DEMO.BIN keeps >=2 cyclable windows up (the shim
-# alt-tab self-cycle is a no-op with one window — the same rule WND.BIN
-# mirrors in next_alt_tab_target), so the chord fires 5s after
-# `m21demo: loop ok` while every window is visible; the minimize lands in s2
-# 15s later, then the pointer burst restores it from the dock (focused=2 is
-# the last focus change), toggles the notification center on the tray-corner
-# click, and ends hovering the clock (the shim still shows no tooltip — the
-# dwell decision is deleted).
+# boot A: dormant shim (no WM) — every kernel-shim decision in one boot
 vgate_setup_python_archive tools/gate/spec-support/live-wnd6-drain.pyar setup-01
 
 vgate_run A -- \
@@ -81,17 +73,11 @@ vgate_assert A serial-contains "dui tooltip-state: visible=no"
 vgate_assert A serial-absent "[EXC] parking:"
 vgate_assert A python-archive tools/gate/spec-support/live-wnd6-drain.pyar assert-A-python-01
 
-# --- boot B: WND.BIN owns the drained decisions ---
-# The alt-tab chord fires 10s after `m21demo: loop ok`: WND.BIN needs >=2
-# cyclable windows (next_alt_tab_target returns null below that, which is
-# why a NOTE.ELF-only boot never emits `wnd: alt-tab id=`), and landing it
-# before the burst keeps the dock restore the LAST focus change so the
-# `focused=2` probe still holds. One pointer burst then covers the surviving
-# Gate B/D surfaces: dock-icon hover + click (restores the minimized window
-# 2; the dock-label tooltip is the `wnd: tooltip` assert) and the
-# tray-corner click (notif-open); s3 probes every state once the center is
-# open. The clock hover is gone: its tooltip decision is red on main (see
-# header).
+# boot B: WND.BIN owns the drained decisions
+# The alt-tab chord fires 10s after `m21demo: loop ok`: WND.BIN needs >=2 cyclable windows
+# (next_alt_tab_target returns null below that, which is why a NOTE.ELF-only boot never emits
+# `wnd: alt-tab id=`), and landing it before the burst keeps the dock restore the LAST focus
+# change so the `focused=2` probe still holds.
 vgate_run B -- \
     --screen '$RUN_DIR/screen' \
     --via-virtio --cvc-snap \
