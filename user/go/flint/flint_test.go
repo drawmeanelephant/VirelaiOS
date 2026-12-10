@@ -12,6 +12,7 @@ import (
 	"testing"
 	ved25519 "virelai/ed25519"
 	"virelai/sshlib"
+	"virelai/testutil/check"
 )
 
 const testRFC8032SeedHex = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
@@ -231,9 +232,7 @@ func TestAddIdempotentAndEdits(t *testing.T) {
 		ids1[a.Name] = a
 	}
 	stageBytes1, err := h.fs.ReadFile("/host/FLINT/ws/w/STAGE.jsonl", MaxFileReadBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 
 	// Re-add is idempotent: no new ids and byte-identical STAGE.jsonl.
 	h.now += 10
@@ -242,18 +241,14 @@ func TestAddIdempotentAndEdits(t *testing.T) {
 		t.Fatalf("unexpected second add: rc=%d logs=%v", rc, logs)
 	}
 	atoms2, err := LoadWorkspaceAtoms(h.fs, h.root, "w")
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	for _, a := range atoms2 {
 		if ids1[a.Name].ID != a.ID {
 			t.Fatalf("atom %s id changed on re-add: %s -> %s", a.Name, ids1[a.Name].ID, a.ID)
 		}
 	}
 	stageBytes2, err := h.fs.ReadFile("/host/FLINT/ws/w/STAGE.jsonl", MaxFileReadBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if !bytes.Equal(stageBytes1, stageBytes2) {
 		t.Fatalf("STAGE.jsonl changed on idempotent re-add:\n%s\nvs\n%s", stageBytes1, stageBytes2)
 	}
@@ -732,9 +727,7 @@ func TestPinnedSigVectorsAndStdlibOracle(t *testing.T) {
 		t.Fatalf("stdlib pub=%x want %s", stdPub, good.Author)
 	}
 	sigBytes, err := hex.DecodeString(good.Sig)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if !ed25519.Verify(stdPub, gotMsg, sigBytes) {
 		t.Fatal("stdlib crypto/ed25519 failed to verify good.jsonl")
 	}
@@ -787,13 +780,9 @@ func cloneChange(c Change) Change {
 
 func TestFlipAnySingleFieldFailsVerify(t *testing.T) {
 	goodLines, err := ReadJSONLLines(readSigVector(t, "good.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	base, err := ParseChange(goodLines[0])
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	otherUUID := "0199de2d-dc00-7000-8000-000000000999"
 	otherHash := "ff" + strings.Repeat("11", 31)
 	// RFC 8032 §7.1 TEST 2 public key (valid compressed Edwards point).
@@ -843,13 +832,9 @@ func TestFlipAnySingleFieldFailsVerify(t *testing.T) {
 
 func TestJSONKeyOrderAndWhitespaceInvariance(t *testing.T) {
 	goodLines, err := ReadJSONLLines(readSigVector(t, "good.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	c, err := ParseChange(goodLines[0])
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 
 	// Re-encode with reversed op order, reordered object keys, and extra whitespace inside the line.
 	reordered := `{  "sig" : "` + c.Sig + `" , "merged" : null , "message" : "` + c.Message + `" , ` +
@@ -885,9 +870,7 @@ func TestCommitLogVerifyAndRollForward(t *testing.T) {
 
 	// Inject a fault AFTER the append to streams/<id>.jsonl and BEFORE rewriting streams/<id>.json.
 	wsBytes, err := h.fs.ReadFile("/host/FLINT/ws/w/WORKSPACE.json", MaxFileReadBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	var ws Workspace
 	if err := json.Unmarshal(wsBytes, &ws); err != nil {
 		t.Fatal(err)
@@ -912,9 +895,7 @@ func TestCommitLogVerifyAndRollForward(t *testing.T) {
 		t.Fatal("expected stream log to exist after append")
 	}
 	rawRec, err := h.fs.ReadFile(recPath, MaxFileReadBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	var staleSt Stream
 	if err := json.Unmarshal(rawRec, &staleSt); err != nil {
 		t.Fatal(err)
@@ -1275,9 +1256,7 @@ func TestForkInitStreamReplayMergeAndSrcBehind(t *testing.T) {
 	}
 
 	idx, err := LoadStoreIndex(h.fs, h.root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	mainSt := idx.StreamsByName["main"]
 	if mainSt == nil || mainSt.Head == nil {
 		t.Fatalf("expected main head after base commit, got %+v", mainSt)
@@ -1299,9 +1278,7 @@ func TestForkInitStreamReplayMergeAndSrcBehind(t *testing.T) {
 
 	// Verify forked_from in `feature`'s stream record.
 	idx, err = LoadStoreIndex(h.fs, h.root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	featSt := idx.StreamsByName["feature"]
 	if featSt == nil || featSt.Head == nil || *featSt.Head != baseHead ||
 		featSt.ForkedFrom == nil || featSt.ForkedFrom.Stream != mainSt.ID || featSt.ForkedFrom.Change != baseHead {
@@ -1316,13 +1293,9 @@ func TestForkInitStreamReplayMergeAndSrcBehind(t *testing.T) {
 	}
 
 	atomsA, err := LoadWorkspaceAtoms(h.fs, h.root, "a")
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	atomsB, err := LoadWorkspaceAtoms(h.fs, h.root, "b")
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if len(atomsA) != 2 || len(atomsB) != 2 {
 		t.Fatalf("expected 2 atoms in a and b, got %d and %d", len(atomsA), len(atomsB))
 	}
@@ -1395,9 +1368,7 @@ func TestForkInitStreamReplayMergeAndSrcBehind(t *testing.T) {
 	// holds the merged source (X from feature, Y from main).
 	mergedSrc := []byte("package calc\n\nfunc X() int {\n\treturn 10\n}\n\nfunc Y() int {\n\treturn 20\n}\n")
 	onDisk, err := h.fs.ReadFile("/host/SRCA/calc.go", MaxFileReadBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if !bytes.Equal(onDisk, mergedSrc) {
 		t.Fatalf("merged src not materialized, got:\n%s", onDisk)
 	}
@@ -1447,9 +1418,7 @@ func TestForkInitStreamReplayMergeAndSrcBehind(t *testing.T) {
 	// M215a materialized the merged source above, so the guard is exercised by
 	// first diverging the working copy (X := 99 disagrees with the merged Atom).
 	atomsAfterMerge, err := LoadWorkspaceAtoms(h.fs, h.root, "a")
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	foundMergeOrigin := false
 	for _, a := range atomsAfterMerge {
 		if a.Name == "calc.X" && a.Origin == "merge" {
@@ -1482,9 +1451,7 @@ func TestForkInitStreamReplayMergeAndSrcBehind(t *testing.T) {
 		t.Fatalf("expected clean add once disk matches merged state, got rc=%d logs=%v", rc, logs)
 	}
 	atomsCleared, err := LoadWorkspaceAtoms(h.fs, h.root, "a")
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	for _, a := range atomsCleared {
 		if a.Origin != "" {
 			t.Fatalf("expected origin: merge to clear after matching add, got %+v", a)
@@ -1545,17 +1512,11 @@ func TestConflictingMergeLeavesHistoryByteIdentical(t *testing.T) {
 	idx, _ := LoadStoreIndex(h.fs, h.root)
 	mainID := idx.StreamsByName["main"].ID
 	recBefore, err := h.fs.ReadFile(streamRecordPath(h.root, mainID), MaxFileReadBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	logBefore, err := h.fs.ReadFile(streamLogPath(h.root, mainID), MaxFileReadBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	atomsBefore, err := h.fs.ReadFile(workspaceAtomsPath(h.root, "a"), MaxFileReadBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 
 	rc, logs := h.runCmd("merge", "feature")
 	if rc != 2 || len(logs) != 2 ||

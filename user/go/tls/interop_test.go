@@ -18,6 +18,7 @@ import (
 	"net"
 	"testing"
 	"time"
+	"virelai/testutil/check"
 )
 
 // buildTestChain makes a CA and a server leaf for serverName with SANs for
@@ -26,9 +27,7 @@ import (
 func buildTestChain(t *testing.T, dnsNames ...string) ([]byte, tls.Certificate) {
 	t.Helper()
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	caTmpl := &x509.Certificate{
 		SerialNumber:          big.NewInt(1),
 		Subject:               pkix.Name{CommonName: "interop test root"},
@@ -39,18 +38,12 @@ func buildTestChain(t *testing.T, dnsNames ...string) ([]byte, tls.Certificate) 
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
 	}
 	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	caCert, err := x509.ParseCertificate(caDER)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 
 	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	leafTmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(2),
 		Subject:      pkix.Name{CommonName: dnsNames[0]},
@@ -61,9 +54,7 @@ func buildTestChain(t *testing.T, dnsNames ...string) ([]byte, tls.Certificate) 
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
 	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, caCert, &leafKey.PublicKey, caKey)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	return caDER, tls.Certificate{Certificate: [][]byte{leafDER, caDER}, PrivateKey: leafKey}
 }
 
@@ -72,9 +63,7 @@ func buildTestChain(t *testing.T, dnsNames ...string) ([]byte, tls.Certificate) 
 func startTLSServer(t *testing.T, cert tls.Certificate, cfgHook func(*tls.Config)) (addr string, done chan error) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	done = make(chan error, 1)
 	go func() {
 		defer ln.Close()
@@ -147,9 +136,7 @@ func TestInteropWithHostStdlib(t *testing.T) {
 	addr, done := startTLSServer(t, cert, nil)
 
 	conn, err := net.Dial("tcp", addr)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	nt := &netTransport{conn: conn}
 	cl := newClient(nt, "interop.example.com", time.Now().Unix(), func(p []byte) error {
 		_, err := rand.Read(p)
@@ -175,9 +162,7 @@ func TestInteropWithHostStdlib(t *testing.T) {
 	}
 	buf := make([]byte, 256)
 	n, err := cl.read(buf)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if string(buf[:n]) != "echo:"+string(req) {
 		t.Fatalf("echo mismatch: %q", buf[:n])
 	}
@@ -198,9 +183,7 @@ func TestInteropNegativesFailClosed(t *testing.T) {
 	// reaches our own validation and fails with hostname_mismatch — either
 	// way, no application data flows and the client is not usable.
 	conn, err := net.Dial("tcp", addr)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	nt := &netTransport{conn: conn}
 	cl := newClient(nt, "wrong.example.com", time.Now().Unix(), func(p []byte) error {
 		_, err := rand.Read(p)
@@ -224,9 +207,7 @@ func TestInteropNegativesFailClosed(t *testing.T) {
 	_, cert2 := buildTestChain(t, "interop.example.com")
 	addr2, done2 := startTLSServer(t, cert2, nil)
 	conn2, err := net.Dial("tcp", addr2)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	nt2 := &netTransport{conn: conn2}
 	cl2 := newClient(nt2, "interop.example.com", time.Now().Unix(), func(p []byte) error {
 		_, err := rand.Read(p)

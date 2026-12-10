@@ -20,21 +20,21 @@ func TestParseBrokenGoldenPreview(t *testing.T) {
 	}
 	before := mustReadTestdata(t, "testdata/golden/broken.png")
 	_, f := renderFixture(t, "broken.html", 512, 384, 0)
-	after := f.pngBytes(t)
+	after := f.PNGBytes(t)
 	old, err := png.Decode(bytes.NewReader(before))
 	if err != nil {
 		t.Fatal(err)
 	}
 	bounds := old.Bounds()
-	if bounds.Dx() != f.w || bounds.Dy() != f.h {
+	if bounds.Dx() != f.W || bounds.Dy() != f.H {
 		t.Fatal("preview size changed")
 	}
 	diff := 0
-	minX, minY, maxX, maxY := f.w, f.h, -1, -1
-	for y := 0; y < f.h; y++ {
-		for x := 0; x < f.w; x++ {
+	minX, minY, maxX, maxY := f.W, f.H, -1, -1
+	for y := 0; y < f.H; y++ {
+		for x := 0; x < f.W; x++ {
 			r, g, b, _ := old.At(bounds.Min.X+x, bounds.Min.Y+y).RGBA()
-			if f.px[y*f.w+x] == (r>>8)<<16|(g>>8)<<8|(b>>8) {
+			if f.Px[y*f.W+x] == (r>>8)<<16|(g>>8)<<8|(b>>8) {
 				continue
 			}
 			diff++
@@ -77,7 +77,7 @@ func TestParseCompatibilityGoldens(t *testing.T) {
 				_, f = renderFixture(t, name+".html", 512, 384, 0)
 			}
 			want := mustReadTestdata(t, "testdata/golden/"+name+".png")
-			if !bytes.Equal(f.pngBytes(t), want) {
+			if !bytes.Equal(f.PNGBytes(t), want) {
 				t.Fatal("render is not byte-identical to pinned PNG")
 			}
 		})

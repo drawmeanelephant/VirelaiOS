@@ -3,78 +3,36 @@ package webrender
 import (
 	"bytes"
 	"fmt"
-	"image"
 	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"virelai/testutil/fbtest"
 	"virelai/webstyle"
 )
 
-// fb is a host-side framebuffer implementing Surface, used for golden-image
-// tests. It stores 0x00RRGGBB words exactly as the guest fills them.
-type fb struct {
-	w, h int
-	px   []uint32
-}
+// fb is the shared test framebuffer plus the Fill method that makes it a
+// Surface, used for golden-image tests.
+type fb struct{ *fbtest.FB }
 
-func newFB(w, h int, bg uint32) *fb {
-	f := &fb{w: w, h: h, px: make([]uint32, w*h)}
-	for i := range f.px {
-		f.px[i] = bg
-	}
-	return f
-}
+func newFB(w, h int, bg uint32) *fb { return &fb{fbtest.New(w, h, bg)} }
 
 func (f *fb) Fill(x, y, w, h int, rgb uint32) {
 	if w <= 0 || h <= 0 {
 		return
 	}
 	for yy := y; yy < y+h; yy++ {
-		if yy < 0 || yy >= f.h {
+		if yy < 0 || yy >= f.H {
 			continue
 		}
 		for xx := x; xx < x+w; xx++ {
-			if xx < 0 || xx >= f.w {
+			if xx < 0 || xx >= f.W {
 				continue
 			}
-			f.px[yy*f.w+xx] = rgb
+			f.Px[yy*f.W+xx] = rgb
 		}
 	}
-}
-
-func (f *fb) at(x, y int) uint32 {
-	if x < 0 || y < 0 || x >= f.w || y >= f.h {
-		return 0
-	}
-	return f.px[y*f.w+x]
-}
-
-func (f *fb) count(pred func(uint32) bool) int {
-	n := 0
-	for _, v := range f.px {
-		if pred(v) {
-			n++
-		}
-	}
-	return n
-}
-
-func (f *fb) pngBytes(t *testing.T) []byte {
-	t.Helper()
-	img := image.NewRGBA(image.Rect(0, 0, f.w, f.h))
-	for i, v := range f.px {
-		img.Pix[4*i+0] = byte(v >> 16)
-		img.Pix[4*i+1] = byte(v >> 8)
-		img.Pix[4*i+2] = byte(v)
-		img.Pix[4*i+3] = 0xFF
-	}
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
-		t.Fatalf("png: %v", err)
-	}
-	return buf.Bytes()
 }
 
 func mustReadTestdata(t *testing.T, path string) []byte {
@@ -100,7 +58,7 @@ func renderFixture(t *testing.T, name string, w, h int, scroll int) (*Layout, *f
 // WEBRENDER_ACCEPT_DIFF=1 to record an explicitly reviewed diff.
 func checkGolden(t *testing.T, name string, f *fb) {
 	t.Helper()
-	got := f.pngBytes(t)
+	got := f.PNGBytes(t)
 	path := filepath.Join("testdata", "golden", name+".png")
 	if os.Getenv("WEBRENDER_UPDATE_GOLDEN") == "1" {
 		if err := os.WriteFile(path, got, 0o644); err != nil {
@@ -157,18 +115,18 @@ func TestGoldenSimplePage(t *testing.T) {
 	if l.Height < 200 {
 		t.Fatalf("unexpectedly short layout: %d", l.Height)
 	}
-	if bg := f.count(func(v uint32) bool { return v == ColorPageBg }); bg < 1000 {
+	if bg := f.Count(func(v uint32) bool { return v == ColorPageBg }); bg < 1000 {
 		t.Fatalf("page background missing: %d", bg)
 	}
-	accent := f.count(func(v uint32) bool { return v == ColorAccent })
+	accent := f.Count(func(v uint32) bool { return v == ColorAccent })
 	if accent < 8 {
 		t.Fatalf("link accent/underline pixels missing: %d", accent)
 	}
-	surface := f.count(func(v uint32) bool { return v == ColorSurface })
+	surface := f.Count(func(v uint32) bool { return v == ColorSurface })
 	if surface < 100 {
 		t.Fatalf("code/pre surface pixels missing: %d", surface)
 	}
-	ink := f.count(func(v uint32) bool { return v == ColorText })
+	ink := f.Count(func(v uint32) bool { return v == ColorText })
 	if ink < 300 {
 		t.Fatalf("text ink pixels too few: %d", ink)
 	}
@@ -177,10 +135,10 @@ func TestGoldenSimplePage(t *testing.T) {
 
 func TestGoldenTablePage(t *testing.T) {
 	_, f := renderFixture(t, "table.html", 512, 384, 0)
-	if ink := f.count(func(v uint32) bool { return v == ColorText }); ink < 200 {
+	if ink := f.Count(func(v uint32) bool { return v == ColorText }); ink < 200 {
 		t.Fatalf("table page ink too few: %d", ink)
 	}
-	if rule := f.count(func(v uint32) bool { return v == ColorRule }); rule < 10 {
+	if rule := f.Count(func(v uint32) bool { return v == ColorRule }); rule < 10 {
 		t.Fatalf("table/rule pixels too few: %d", rule)
 	}
 	checkGolden(t, "table", f)
@@ -188,10 +146,10 @@ func TestGoldenTablePage(t *testing.T) {
 
 func TestGoldenBrokenPage(t *testing.T) {
 	_, f := renderFixture(t, "broken.html", 512, 384, 0)
-	if ink := f.count(func(v uint32) bool { return v == ColorText }); ink < 200 {
+	if ink := f.Count(func(v uint32) bool { return v == ColorText }); ink < 200 {
 		t.Fatalf("malformed page rendered too little text: %d", ink)
 	}
-	if f.count(func(v uint32) bool { return v != ColorPageBg }) < 200 {
+	if f.Count(func(v uint32) bool { return v != ColorPageBg }) < 200 {
 		t.Fatal("malformed markup blanked the viewport")
 	}
 	checkGolden(t, "broken", f)
@@ -203,14 +161,14 @@ func TestPaintClipsToViewport(t *testing.T) {
 	Paint(lay, f, 0, 40, 300, 120, 0)
 	for y := 0; y < 40; y++ {
 		for x := 0; x < 300; x++ {
-			if f.at(x, y) != ColorChromeBg {
+			if f.At(x, y) != ColorChromeBg {
 				t.Fatalf("page paint spilled into the chrome band at %d,%d", x, y)
 			}
 		}
 	}
 	for y := 160; y < 200; y++ {
 		for x := 0; x < 300; x++ {
-			if f.at(x, y) != ColorChromeBg {
+			if f.At(x, y) != ColorChromeBg {
 				t.Fatalf("page paint spilled below the viewport at %d,%d", x, y)
 			}
 		}
@@ -225,12 +183,12 @@ func TestScrollShiftsContent(t *testing.T) {
 	scrolled := newFB(470, 120, ColorPageBg)
 	Paint(l, scrolled, 0, 0, 470, 120, 40)
 	same := 0
-	for i := range top.px {
-		if top.px[i] == scrolled.px[i] {
+	for i := range top.Px {
+		if top.Px[i] == scrolled.Px[i] {
 			same++
 		}
 	}
-	if same == len(top.px) {
+	if same == len(top.Px) {
 		t.Fatal("scrolling did not move content")
 	}
 }
@@ -303,7 +261,7 @@ func TestGoldenCorpusPages(t *testing.T) {
 					t.Fatalf("corpus %s lost %q; laid out %q", tc.html, want, trunc(got, 400))
 				}
 			}
-			if ink := f.count(func(v uint32) bool { return v != ColorPageBg }); ink < 80 {
+			if ink := f.Count(func(v uint32) bool { return v != ColorPageBg }); ink < 80 {
 				t.Fatalf("corpus %s painted too little ink: %d", tc.html, ink)
 			}
 			if tc.html == "w3-png.html" {
@@ -376,7 +334,7 @@ func TestScriptedCorpusPages(t *testing.T) {
 					t.Fatalf("scripted corpus %s leaked script source %q into layout", tc.html, leak)
 				}
 			}
-			if ink := f.count(func(v uint32) bool { return v != ColorPageBg }); ink < 80 {
+			if ink := f.Count(func(v uint32) bool { return v != ColorPageBg }); ink < 80 {
 				t.Fatalf("scripted corpus %s painted too little ink: %d", tc.html, ink)
 			}
 		})
@@ -428,7 +386,7 @@ func TestPaintCSSBorders(t *testing.T) {
 			} else if col >= 26-right {
 				want = 0x00ff00
 			}
-			if got := f.at(5+col, 6+row); got != want {
+			if got := f.At(5+col, 6+row); got != want {
 				t.Fatalf("exact border pixel (%d,%d)=%06x, want %06x", col, row, got, want)
 			}
 		}
@@ -438,7 +396,7 @@ func TestPaintCSSBorders(t *testing.T) {
 		want uint32
 	}{{15, 6, 0xff0000}, {30, 12, 0x00ff00}, {15, 21, 0x0000ff},
 		{5, 12, 0xffff00}, {15, 12, 0x00ffff}, {4, 12, 0x123456}} {
-		if got := f.at(p.x, p.y); got != p.want {
+		if got := f.At(p.x, p.y); got != p.want {
 			t.Errorf("pixel (%d,%d)=%06x, want %06x", p.x, p.y, got, p.want)
 		}
 	}
@@ -468,7 +426,7 @@ func TestCSSControlUsesComputedBackground(t *testing.T) {
 				if color.RGBA == 0 {
 					want = 0xabcdef
 				}
-				if got := f.at(it.X+it.W/2, it.Y+it.H/2); got != want {
+				if got := f.At(it.X+it.W/2, it.Y+it.H/2); got != want {
 					t.Fatalf("computed background=%08x, pixel=%06x, want %06x", color.RGBA, got, want)
 				}
 			}
@@ -506,8 +464,8 @@ func TestCSSPaintCurrentTransparentNoneAndClipping(t *testing.T) {
 					if clip.Contains(x, y) {
 						want = tc.want
 					}
-					if f.at(x, y) != want {
-						t.Fatalf("pixel (%d,%d)=%06x, want %06x", x, y, f.at(x, y), want)
+					if f.At(x, y) != want {
+						t.Fatalf("pixel (%d,%d)=%06x, want %06x", x, y, f.At(x, y), want)
 					}
 				}
 			}

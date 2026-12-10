@@ -8,6 +8,7 @@ import (
 	"errors"
 	"testing"
 
+	"virelai/testutil/check"
 	"virelai/vi"
 )
 
@@ -107,9 +108,7 @@ func TestComputeSessionLifecycle(t *testing.T) {
 	compHarness(t, f)
 
 	s, err := OpenCompute()
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if s.handle != 0x0000_0001_0000_0007 {
 		t.Fatalf("handle=%x", s.handle)
 	}
@@ -119,9 +118,7 @@ func TestComputeSessionLifecycle(t *testing.T) {
 	}
 
 	buf, err := s.AllocBuffer(4096, BufIO)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if err := s.Write(buf, 0, []byte{1, 2, 3, 4}); err != nil {
 		t.Fatal(err)
 	}
@@ -170,9 +167,7 @@ func TestComputeSessionLifecycle(t *testing.T) {
 
 	// STATS answers through its own window.
 	st, err := s.Stats()
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	_ = st
 
 	if err := s.Close(); err != nil {
@@ -221,9 +216,7 @@ func TestComputeRefusedOpenUnmaps(t *testing.T) {
 	// normally.
 	f.replies[vi.GpucompOpen] = 0x0000_0001_0000_0007
 	s, err := OpenCompute()
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -246,9 +239,7 @@ func TestComputeSecondSession(t *testing.T) {
 	}
 
 	s1, err := OpenCompute()
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if err := s1.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -264,9 +255,7 @@ func TestComputeSecondSession(t *testing.T) {
 		t.Fatalf("maps=%d, want 2", maps)
 	}
 	buf, err := s2.AllocBuffer(4096, BufIO)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if err := s2.Write(buf, 0, []byte{1, 2, 3}); err != nil {
 		t.Fatal(err)
 	}
@@ -295,13 +284,9 @@ func TestComputePostCloseOpsRefuse(t *testing.T) {
 	}}
 	compHarness(t, f)
 	s, err := OpenCompute()
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	buf, err := s.AllocBuffer(4096, BufIO)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -379,9 +364,7 @@ func TestSampleStatsDecodesTheBlock(t *testing.T) {
 	t.Cleanup(func() { CompSyscall, CompMap = oldSys, oldMap })
 
 	st, err := SampleStats()
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	// One STATS descriptor went out; no OPEN preceded it.
 	if len(f.calls) != 1 || getU32(f.calls[0]) != vi.GpucompStats {
 		t.Fatalf("calls=%d ops=%v", len(f.calls), f.calls)
@@ -419,9 +402,7 @@ func TestComputeReadRoundTripsStaging(t *testing.T) {
 	f := &compFake{replies: map[uint32]int64{vi.GpucompOpen: 7}}
 	compHarness(t, f)
 	s, err := OpenCompute()
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	// A READ leaves the payload in the window; fake the device-written
 	// bytes by answering and pre-staging.
 	copy(s.stage[:3], []byte{9, 8, 7})

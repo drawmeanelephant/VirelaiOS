@@ -17,6 +17,7 @@ import (
 	"virelai/flintstore"
 
 	"virelai/sshlib"
+	"virelai/testutil/check"
 )
 
 // ---------------------------------------------------------------------------
@@ -267,9 +268,7 @@ func TestGoldenUpstreamContentOps(t *testing.T) {
 
 	blobHex := transcriptStr(t, steps[3].want, "hex")
 	blobBody, err := hex.DecodeString(blobHex)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	blobID := transcriptStr(t, steps[3].want, "id")
 	for _, step := range []int{3, 4} {
 		if err := c.blobPut(blobID, blobBody); err != nil {
@@ -277,9 +276,7 @@ func TestGoldenUpstreamContentOps(t *testing.T) {
 		}
 	}
 	zigBody, err := hex.DecodeString(transcriptStr(t, steps[5].want, "hex"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if err := c.blobPut(transcriptStr(t, steps[5].want, "id"), zigBody); err != nil {
 		t.Fatalf("blob_put zig: %v", err)
 	}
@@ -1145,9 +1142,7 @@ func signServerChange(t *testing.T, c *Change) {
 func signChangeHexSeed(t *testing.T, c *Change, seedHex string) {
 	t.Helper()
 	seed, err := hex.DecodeString(seedHex)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if err := signChangeWithSeed(c, seed); err != nil {
 		t.Fatalf("signChangeWithSeed: %v", err)
 	}
@@ -1158,9 +1153,7 @@ func signChangeHexSeed(t *testing.T, c *Change, seedHex string) {
 func pubHexForSeed(t *testing.T, seedHex string) string {
 	t.Helper()
 	seed, err := hex.DecodeString(seedHex)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	var arr [32]byte
 	copy(arr[:], seed)
 	pub := ved25519.EdDerivePublic(arr)
@@ -1177,17 +1170,13 @@ func mkSignedStream(t *testing.T, h *remoteHarness, name string, n int) (*Stream
 func mkSignedStreamSeed(t *testing.T, h *remoteHarness, name string, n int, seedHex string) (*Stream, [][]byte) {
 	t.Helper()
 	sid, err := h.uuid.New()
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	st := &Stream{ID: sid, Name: name, Head: nil, Created: 1760000000000, ForkedFrom: nil}
 	var lines [][]byte
 	var parent *string
 	for i := 0; i < n; i++ {
 		cid, err := h.uuid.New()
-		if err != nil {
-			t.Fatal(err)
-		}
+		check.OK(t, err)
 		c := Change{
 			ID: cid, Parent: parent, Stream: sid,
 			TS: 1760000000000 + int64(i+1)*1000, Message: "srv change",
@@ -1195,9 +1184,7 @@ func mkSignedStreamSeed(t *testing.T, h *remoteHarness, name string, n int, seed
 		}
 		signChangeHexSeed(t, &c, seedHex)
 		line, err := MarshalChangeLine(c)
-		if err != nil {
-			t.Fatal(err)
-		}
+		check.OK(t, err)
 		lines = append(lines, bytes.TrimRight(line, "\n"))
 		parent = &c.ID
 	}
@@ -1239,9 +1226,7 @@ func TestRemoteClonePullVerify(t *testing.T) {
 		t.Fatalf("local log not verbatim:\n got: %s\nwant: %s", got, want)
 	}
 	recBytes, err := h.fs.ReadFile("/host/FLINT/streams/"+st.ID+".json", MaxFileReadBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	var rec Stream
 	if err := json.Unmarshal(recBytes, &rec); err != nil {
 		t.Fatal(err)
@@ -1279,9 +1264,7 @@ func TestRemoteClonePullVerify(t *testing.T) {
 
 	// Remote-side append: pull lands the new Change verbatim.
 	extra, err := h.uuid.New()
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	c3 := Change{
 		ID: extra, Parent: st.Head, Stream: st.ID,
 		TS: 1760000003000, Message: "srv third",
@@ -1289,9 +1272,7 @@ func TestRemoteClonePullVerify(t *testing.T) {
 	}
 	signServerChange(t, &c3)
 	l3, err := MarshalChangeLine(c3)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	srv.streams[st.ID].lines = append(srv.streams[st.ID].lines, bytes.TrimRight(l3, "\n"))
 	srv.streams[st.ID].rec.Head = &c3.ID
 
@@ -1350,9 +1331,7 @@ func TestRemotePushAndLsRemote(t *testing.T) {
 		t.Fatalf("server stream=%+v lines=%d", srvSt.rec, len(srvSt.lines))
 	}
 	local, err := h.fs.ReadFile("/host/FLINT/streams/"+srvSt.rec.ID+".jsonl", MaxFileReadBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	ll, err := ReadJSONLLines(local)
 	if err != nil || len(ll) != 1 {
 		t.Fatalf("local lines=%d", len(ll))
@@ -1455,26 +1434,16 @@ func TestRemotePushBatchesByBytes(t *testing.T) {
 	// The first append is itself a publishable head. Its pre-edit Answer body
 	// must be present even though the final head no longer contains that version.
 	first, err := ParseChange(srvSt.lines[0])
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	idx, err := LoadStoreIndex(h.fs, h.root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	changes, err := LoadAllStreamChanges(h.fs, h.root, idx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	firstAtoms, _, err := ReplayStreamAtoms(&first.ID, changes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	for _, a := range firstAtoms {
 		key, err := atomBodyKey(a)
-		if err != nil {
-			t.Fatal(err)
-		}
+		check.OK(t, err)
 		if _, ok := srv.blobs[key]; !ok {
 			t.Fatalf("intermediate-head atom body missing for %s key %s", a.Name, key)
 		}
@@ -1505,26 +1474,18 @@ func TestRemotePushEmptyForkUploadsForkPointBodies(t *testing.T) {
 		t.Fatalf("push fork: rc=%d logs=%v", rc, logs)
 	}
 	idx, err := LoadStoreIndex(h.fs, h.root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	feature := idx.StreamsByName["feature"]
 	if feature == nil || feature.ForkedFrom == nil {
 		t.Fatal("local feature fork missing")
 	}
 	changes, err := LoadAllStreamChanges(h.fs, h.root, idx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	forkAtoms, _, err := ReplayStreamAtoms(&feature.ForkedFrom.Change, changes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	for _, a := range forkAtoms {
 		key, err := atomBodyKey(a)
-		if err != nil {
-			t.Fatal(err)
-		}
+		check.OK(t, err)
 		if _, ok := srv.blobs[key]; !ok {
 			t.Fatalf("fork-point atom body missing for %s key %s", a.Name, key)
 		}
@@ -1556,9 +1517,7 @@ func TestRemotePushStaleHead(t *testing.T) {
 		srvSt = fs
 	}
 	div, err := h.uuid.New()
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	dc := Change{
 		ID: div, Parent: srvSt.rec.Head, Stream: srvSt.rec.ID,
 		TS: 1760000009000, Message: "other client",
@@ -1566,9 +1525,7 @@ func TestRemotePushStaleHead(t *testing.T) {
 	}
 	signServerChange(t, &dc)
 	dl, err := MarshalChangeLine(dc)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	srvSt.lines = append(srvSt.lines, bytes.TrimRight(dl, "\n"))
 	srvSt.rec.Head = &dc.ID
 
@@ -1607,9 +1564,7 @@ func TestRemotePullShortRead(t *testing.T) {
 
 	// The remote serves one new Change but advertises a head beyond it.
 	cid, err := h.uuid.New()
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	c3 := Change{
 		ID: cid, Parent: st.Head, Stream: st.ID,
 		TS: 1760000003000, Message: "srv third",
@@ -1617,16 +1572,12 @@ func TestRemotePullShortRead(t *testing.T) {
 	}
 	signServerChange(t, &c3)
 	l3, err := MarshalChangeLine(c3)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	clonedHead := *st.Head
 	srvSt := srv.streams[st.ID]
 	srvSt.lines = append(srvSt.lines, bytes.TrimRight(l3, "\n"))
 	ghost, err := h.uuid.New()
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	srvSt.rec.Head = &ghost
 
 	rc, logs := h.runCmd("pull")
@@ -1635,9 +1586,7 @@ func TestRemotePullShortRead(t *testing.T) {
 	}
 	// Nothing landed: the local log and record stay at the cloned head.
 	got, err := h.fs.ReadFile("/host/FLINT/streams/"+st.ID+".jsonl", MaxFileReadBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	gl, err := ReadJSONLLines(got)
 	if err != nil || len(gl) != 2 {
 		t.Fatalf("local log lines=%d err=%v", len(gl), err)
@@ -1718,9 +1667,7 @@ func TestRemoteCloneSigInvalidWritesNothing(t *testing.T) {
 
 func TestRemoteAuthSession(t *testing.T) {
 	keyBytes, err := hex.DecodeString(strings.Repeat("ab", 32))
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	var key [32]byte
 	copy(key[:], keyBytes)
 
@@ -1769,9 +1716,7 @@ func TestRemoteAuthSession(t *testing.T) {
 // consumes a stale copy.
 func TestRemoteDupDelivery(t *testing.T) {
 	keyBytes, err := hex.DecodeString(strings.Repeat("ab", 32))
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	var key [32]byte
 	copy(key[:], keyBytes)
 
@@ -1790,9 +1735,7 @@ func TestRemoteDupDelivery(t *testing.T) {
 	mustOneLog(t, logs, "flint: clone ok stream=main changes=2")
 
 	got, err := h.fs.ReadFile("/host/FLINT/streams/"+st.ID+".jsonl", MaxFileReadBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	want := append(bytes.Join(lines, []byte("\n")), '\n')
 	if !bytes.Equal(got, want) {
 		t.Fatal("cloned log not verbatim under dup delivery")
@@ -1814,9 +1757,7 @@ func TestRemoteMissingAndMalformed(t *testing.T) {
 
 	// A resolvable local stream with no remote binding → remote_missing.
 	sid, err := h.uuid.New()
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if err := h.fs.WriteFileSafe("/host/FLINT/streams/"+sid+".json",
 		[]byte(`{"id":"`+sid+`","name":"main","head":null,"created":1,"forked_from":null}`+"\n")); err != nil {
 		t.Fatal(err)
@@ -1854,21 +1795,15 @@ func commitSampleForBlobTest(t *testing.T, h *remoteHarness) {
 func headAtomTableForTest(t *testing.T, h *remoteHarness, streamName string) []StoredAtom {
 	t.Helper()
 	idx, err := LoadStoreIndex(h.fs, h.root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	st := idx.StreamsByName[streamName]
 	if st == nil {
 		t.Fatalf("stream %s missing", streamName)
 	}
 	changes, err := LoadAllStreamChanges(h.fs, h.root, idx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	atoms, _, err := ReplayStreamAtoms(st.Head, changes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if len(atoms) == 0 {
 		t.Fatal("test fixture produced no atoms")
 	}
@@ -1915,9 +1850,7 @@ func TestRemoteUpstreamContentRoundTripCloneCheckout(t *testing.T) {
 		t.Fatalf("push: %v", logs)
 	}
 	idx, err := LoadStoreIndex(h1.fs, h1.root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	st := idx.StreamsByName["main"]
 	if st == nil {
 		t.Fatal("fixture stream missing")
@@ -1973,9 +1906,7 @@ func TestRemoteUpstreamCloneRepairsOutOfOrderManifestLog(t *testing.T) {
 		t.Fatalf("push: %v", logs)
 	}
 	idx, err := LoadStoreIndex(h1.fs, h1.root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	st := idx.StreamsByName["main"]
 	if st == nil || len(srv.manifests[st.ID]) != 2 {
 		t.Fatalf("fixture stream=%v uploaded manifests=%d", st != nil, len(srv.manifests[st.ID]))
@@ -1988,33 +1919,21 @@ func TestRemoteUpstreamCloneRepairsOutOfOrderManifestLog(t *testing.T) {
 		t.Fatalf("clone: %v", logs)
 	}
 	rawManifests, err := h2.fs.ReadFile(ManifestLogPath(h2.root, st.ID), MaxFileReadBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	manifestLines, err := ReadJSONLLines(rawManifests)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	rawChanges, err := h2.fs.ReadFile("/host/FLINT/streams/"+st.ID+".jsonl", MaxFileReadBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	changeLines, err := ReadJSONLLines(rawChanges)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if len(manifestLines) != len(changeLines) || len(changeLines) != 2 {
 		t.Fatalf("manifests=%d changes=%d, want 2/2", len(manifestLines), len(changeLines))
 	}
 	for i := range changeLines {
 		chg, err := ParseChange(changeLines[i])
-		if err != nil {
-			t.Fatal(err)
-		}
+		check.OK(t, err)
 		m, err := flintstore.ParseManifestLine(manifestLines[i])
-		if err != nil {
-			t.Fatal(err)
-		}
+		check.OK(t, err)
 		if m.Change != chg.ID {
 			t.Fatalf("manifest order[%d]=%s, want stream order %s", i, m.Change, chg.ID)
 		}
@@ -2032,9 +1951,7 @@ func TestRemoteUpstreamCloneRejectsBadSignatureAndBlobBeforeHistory(t *testing.T
 				t.Fatalf("push: %v", logs)
 			}
 			idx, err := LoadStoreIndex(h1.fs, h1.root)
-			if err != nil {
-				t.Fatal(err)
-			}
+			check.OK(t, err)
 			st := idx.StreamsByName["main"]
 			if st == nil {
 				t.Fatal("fixture stream missing")
@@ -2047,9 +1964,7 @@ func TestRemoteUpstreamCloneRejectsBadSignatureAndBlobBeforeHistory(t *testing.T
 				}
 				fields["sig"] = strings.Repeat("00", 64)
 				bad, err := json.Marshal(fields)
-				if err != nil {
-					t.Fatal(err)
-				}
+				check.OK(t, err)
 				srv.manifests[st.ID][0] = string(bad)
 			} else {
 				for id := range srv.contentBlobs {
@@ -2069,9 +1984,7 @@ func TestRemoteUpstreamCloneRejectsBadSignatureAndBlobBeforeHistory(t *testing.T
 			}
 			mustOneLog(t, logs, want)
 			idx2, err := LoadStoreIndex(h2.fs, h2.root)
-			if err != nil {
-				t.Fatal(err)
-			}
+			check.OK(t, err)
 			if len(idx2.Streams) != 0 {
 				t.Fatalf("invalid upstream content clone wrote %d stream records", len(idx2.Streams))
 			}
@@ -2088,9 +2001,7 @@ func TestRemoteCloneMissingAtomBodyRefusesWithoutHistory(t *testing.T) {
 	}
 	atoms := headAtomTableForTest(t, h1, "main")
 	key, err := atomBodyKey(atoms[0])
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if _, ok := srv.blobs[key]; !ok {
 		t.Fatalf("server lacks uploaded atom body key %s", key)
 	}
@@ -2103,9 +2014,7 @@ func TestRemoteCloneMissingAtomBodyRefusesWithoutHistory(t *testing.T) {
 	}
 	mustOneLog(t, logs, "flint: refuse blob_missing")
 	idx, err := LoadStoreIndex(h2.fs, h2.root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if len(idx.Streams) != 0 {
 		t.Fatalf("blob_missing clone wrote %d stream records", len(idx.Streams))
 	}
@@ -2121,9 +2030,7 @@ func TestRemoteCloneRejectsStaleHashOnlyFallbackBeforeHistory(t *testing.T) {
 	atoms := headAtomTableForTest(t, h1, "main")
 	target := atoms[0]
 	keyV2, err := atomBodyKey(target)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if _, ok := srv.blobs[keyV2]; !ok {
 		t.Fatalf("server lacks uploaded name-aware body key %s", keyV2)
 	}
@@ -2139,9 +2046,7 @@ func TestRemoteCloneRejectsStaleHashOnlyFallbackBeforeHistory(t *testing.T) {
 	}
 	mustOneLog(t, logs, "flint: refuse body_mismatch")
 	idx, err := LoadStoreIndex(h2.fs, h2.root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if len(idx.Streams) != 0 {
 		t.Fatalf("body_mismatch clone wrote %d stream records", len(idx.Streams))
 	}
@@ -2156,9 +2061,7 @@ func TestRemotePushRejectsPoisonedFirstWriteBeforeAppend(t *testing.T) {
 	commitSampleForBlobTest(t, h)
 	atoms := headAtomTableForTest(t, h, "main")
 	key, err := atomBodyKey(atoms[0])
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	// The server lane is first-write-wins. A poisoned body already under the
 	// name-aware key means the client's correct write will be ignored; push
 	// must discover that by read-back validation rather than trust the ack.
@@ -2218,27 +2121,21 @@ func TestRemotePullMissingAtomBodyRefusesBeforeAppend(t *testing.T) {
 		t.Fatal("head table lacks add atom")
 	}
 	key, err := atomBodyKey(changed)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if _, ok := srv.blobs[key]; !ok {
 		t.Fatalf("server lacks second-version atom body key %s", key)
 	}
 	delete(srv.blobs, key)
 
 	beforeLog, err := h2.fs.ReadFile("/host/FLINT/streams/"+h2StoreStreamID(t, h2, "main")+".jsonl", MaxFileReadBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	rc, logs := h2.runCmd("pull")
 	if rc == 0 {
 		t.Fatalf("pull unexpectedly succeeded: %v", logs)
 	}
 	mustOneLog(t, logs, "flint: refuse blob_missing")
 	afterLog, err := h2.fs.ReadFile("/host/FLINT/streams/"+h2StoreStreamID(t, h2, "main")+".jsonl", MaxFileReadBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if !bytes.Equal(beforeLog, afterLog) {
 		t.Fatal("blob_missing pull appended history")
 	}
@@ -2265,9 +2162,7 @@ func TestRemoteCloneUnknownBlobOpDegradesHistoryOnly(t *testing.T) {
 		t.Fatalf("clone degradation logs=%v", logs)
 	}
 	idx, err := LoadStoreIndex(h2.fs, h2.root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if len(idx.Streams) != 1 {
 		t.Fatalf("history-only clone streams=%d, want 1", len(idx.Streams))
 	}
@@ -2348,9 +2243,7 @@ func TestRemoteLsRemotePrintsAnnouncedSpecRev(t *testing.T) {
 func h2StoreStreamID(t *testing.T, h *remoteHarness, name string) string {
 	t.Helper()
 	idx, err := LoadStoreIndex(h.fs, h.root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	st := idx.StreamsByName[name]
 	if st == nil {
 		t.Fatalf("stream %s missing", name)
