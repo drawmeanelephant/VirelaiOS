@@ -76,47 +76,17 @@ if "focus=1" not in lay:
 print("sidecar %dB nspaces=2 cur=1; session records=%d groups=%s; layout: %s"
       % (len(blob), count, sorted(groups), rows))
 # end assert-01-python-01
-# unit assert-01-snapshot-01 lines=75
-import sys, zlib, struct
+# unit assert-01-snapshot-01 lines=45
+import sys
 from collections import Counter
 path = sys.argv[1]
 d = open(path, "rb").read()
 if d[:8] != b"\x89PNG\r\n\x1a\n":
     sys.exit("not a PNG")
-pos = 8; idat = b""; w = h = ct = 0
-while pos < len(d):
-    ln, typ = struct.unpack(">I4s", d[pos:pos+8])
-    data = d[pos+8:pos+8+ln]
-    if typ == b"IHDR":
-        w, h, bd, ct = struct.unpack(">IIBB", data[:10])
-    elif typ == b"IDAT":
-        idat += data
-    pos += 12 + ln
-raw = zlib.decompress(idat)
-bpp = 4 if ct == 6 else 3
+sys.path.insert(0, "tools/gate")
+from pngscan import decode_png
+w, h, bpp, ct, depth, out = decode_png(d)
 stride = w * bpp
-out = bytearray(); prev = bytearray(stride); i = 0
-for y in range(h):
-    f = raw[i]; i += 1
-    line = bytearray(raw[i:i+stride]); i += stride
-    if f == 1:
-        for x in range(bpp, stride): line[x] = (line[x] + line[x-bpp]) & 0xff
-    elif f == 2:
-        for x in range(stride): line[x] = (line[x] + prev[x]) & 0xff
-    elif f == 3:
-        for x in range(stride):
-            a = line[x-bpp] if x >= bpp else 0
-            line[x] = (line[x] + ((a + prev[x]) >> 1)) & 0xff
-    elif f == 4:
-        for x in range(stride):
-            a = line[x-bpp] if x >= bpp else 0
-            b = prev[x]; c = prev[x-bpp] if x >= bpp else 0
-            p = a + b - c
-            pa, pb, pc = abs(p-a), abs(p-b), abs(p-c)
-            pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
-            line[x] = (line[x] + pr) & 0xff
-    out += line
-    prev = line
 def px(x, y):
     k = (y * w + x) * bpp
     return out[k], out[k+1], out[k+2]
@@ -287,46 +257,16 @@ if groups != {b"1", b"2"}:
 print("bundle<->restored bytes match: session %dB (seq masked), panes %dB; "
       "records=3 groups=%s" % (len(tabs), len(panes), sorted(groups)))
 # end assert-02-python-02
-# unit assert-02-snapshot-01 lines=73
-import sys, zlib, struct
+# unit assert-02-snapshot-01 lines=43
+import sys
 path = sys.argv[1]
 d = open(path, "rb").read()
 if d[:8] != b"\x89PNG\r\n\x1a\n":
     sys.exit("not a PNG")
-pos = 8; idat = b""; w = h = ct = 0
-while pos < len(d):
-    ln, typ = struct.unpack(">I4s", d[pos:pos+8])
-    data = d[pos+8:pos+8+ln]
-    if typ == b"IHDR":
-        w, h, bd, ct = struct.unpack(">IIBB", data[:10])
-    elif typ == b"IDAT":
-        idat += data
-    pos += 12 + ln
-raw = zlib.decompress(idat)
-bpp = 4 if ct == 6 else 3
+sys.path.insert(0, "tools/gate")
+from pngscan import decode_png
+w, h, bpp, ct, depth, out = decode_png(d)
 stride = w * bpp
-out = bytearray(); prev = bytearray(stride); i = 0
-for y in range(h):
-    f = raw[i]; i += 1
-    line = bytearray(raw[i:i+stride]); i += stride
-    if f == 1:
-        for x in range(bpp, stride): line[x] = (line[x] + line[x-bpp]) & 0xff
-    elif f == 2:
-        for x in range(stride): line[x] = (line[x] + prev[x]) & 0xff
-    elif f == 3:
-        for x in range(stride):
-            a = line[x-bpp] if x >= bpp else 0
-            line[x] = (line[x] + ((a + prev[x]) >> 1)) & 0xff
-    elif f == 4:
-        for x in range(stride):
-            a = line[x-bpp] if x >= bpp else 0
-            b = prev[x]; c = prev[x-bpp] if x >= bpp else 0
-            p = a + b - c
-            pa, pb, pc = abs(p-a), abs(p-b), abs(p-c)
-            pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
-            line[x] = (line[x] + pr) & 0xff
-    out += line
-    prev = line
 def px(x, y):
     k = (y * w + x) * bpp
     return out[k], out[k+1], out[k+2]

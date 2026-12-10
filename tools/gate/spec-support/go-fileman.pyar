@@ -138,56 +138,17 @@ print("staged GOFILES.ELF (%d bytes), GOEDIT.ELF (%d bytes), %s (%d bytes), "
        pic, os.path.getsize(pic), ogg, os.path.getsize(ogg),
        readme, os.path.getsize(readme), base5, os.path.getsize(base5)))
 # end setup-01
-# unit assert-01-snapshot-01 lines=89
-import struct, sys, zlib
+# unit assert-01-snapshot-01 lines=50
+import sys
 
 d = open(sys.argv[1], "rb").read()
 assert d[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG scanout"
-pos = 8
-idat = b""
-w = h = ct = 0
-while pos < len(d):
-    n, typ = struct.unpack(">I4s", d[pos:pos + 8])
-    chunk = d[pos + 8:pos + 8 + n]
-    if typ == b"IHDR":
-        w, h, depth, ct = struct.unpack(">IIBB", chunk[:10])
-        assert depth == 8, "unexpected PNG depth"
-    elif typ == b"IDAT":
-        idat += chunk
-    pos += 12 + n
-assert (w, h) == (2560, 1440), "wanted 2560x1440 scanout, got %dx%d" % (w, h)
-bpp = 4 if ct == 6 else 3
-raw = zlib.decompress(idat)
+sys.path.insert(0, "tools/gate")
+from pngscan import decode_png
+w, h, bpp, ct, depth, out = decode_png(d)
 stride = w * bpp
-out = bytearray()
-prev = bytearray(stride)
-i = 0
-for _ in range(h):
-    filt = raw[i]
-    i += 1
-    row = bytearray(raw[i:i + stride])
-    i += stride
-    if filt == 1:
-        for x in range(bpp, stride):
-            row[x] = (row[x] + row[x - bpp]) & 0xff
-    elif filt == 2:
-        for x in range(stride):
-            row[x] = (row[x] + prev[x]) & 0xff
-    elif filt == 3:
-        for x in range(stride):
-            left = row[x - bpp] if x >= bpp else 0
-            row[x] = (row[x] + ((left + prev[x]) >> 1)) & 0xff
-    elif filt == 4:
-        for x in range(stride):
-            left = row[x - bpp] if x >= bpp else 0
-            up = prev[x]
-            up_left = prev[x - bpp] if x >= bpp else 0
-            p = left + up - up_left
-            pa, pb, pc = abs(p - left), abs(p - up), abs(p - up_left)
-            pred = (left if pa <= pb and pa <= pc else up if pb <= pc else up_left)
-            row[x] = (row[x] + pred) & 0xff
-    out += row
-    prev = row
+assert depth == 8, "unexpected PNG depth"
+assert (w, h) == (2560, 1440), "wanted 2560x1440 scanout, got %dx%d" % (w, h)
 
 # The capture is 2x Retina: the native 512x384 window at (32,32) occupies
 # x=64..1088, y=64..832, and its client starts at y=96. Each 8x16 terminal
@@ -282,55 +243,16 @@ if os.listdir(fme):
     sys.exit("FME must be empty - the leg renders the zero-entry listing")
 print("staged empty dir FME")
 # end setup-02
-# unit assert-11-snapshot-01 lines=57
-import struct, sys, zlib
+# unit assert-11-snapshot-01 lines=18
+import sys
 
 d = open(sys.argv[1], "rb").read()
 assert d[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG scanout"
-pos = 8
-idat = b""
-w = h = ct = 0
-while pos < len(d):
-    n, typ = struct.unpack(">I4s", d[pos:pos + 8])
-    chunk = d[pos + 8:pos + 8 + n]
-    if typ == b"IHDR":
-        w, h, depth, ct = struct.unpack(">IIBB", chunk[:10])
-        assert depth == 8
-    elif typ == b"IDAT":
-        idat += chunk
-    pos += 12 + n
-bpp = 4 if ct == 6 else 3
-raw = zlib.decompress(idat)
+sys.path.insert(0, "tools/gate")
+from pngscan import decode_png
+w, h, bpp, ct, depth, out = decode_png(d)
 stride = w * bpp
-out = bytearray()
-prev = bytearray(stride)
-i = 0
-for _ in range(h):
-    filt = raw[i]
-    i += 1
-    row = bytearray(raw[i:i + stride])
-    i += stride
-    if filt == 1:
-        for x in range(bpp, stride):
-            row[x] = (row[x] + row[x - bpp]) & 0xff
-    elif filt == 2:
-        for x in range(stride):
-            row[x] = (row[x] + prev[x]) & 0xff
-    elif filt == 3:
-        for x in range(stride):
-            left = row[x - bpp] if x >= bpp else 0
-            row[x] = (row[x] + ((left + prev[x]) >> 1)) & 0xff
-    elif filt == 4:
-        for x in range(stride):
-            left = row[x - bpp] if x >= bpp else 0
-            up = prev[x]
-            up_left = prev[x - bpp] if x >= bpp else 0
-            p = left + up - up_left
-            pa, pb, pc = abs(p - left), abs(p - up), abs(p - up_left)
-            pred = (left if pa <= pb and pa <= pc else up if pb <= pc else up_left)
-            row[x] = (row[x] + pred) & 0xff
-    out += row
-    prev = row
+assert depth == 8
 
 dim = 0
 for y in range(384, 544):
@@ -351,55 +273,16 @@ for name in ("known.txt", "other.txt", "third.txt"):
         f.write(name + "\n")
 print("staged FMR with three files")
 # end setup-03
-# unit assert-12-snapshot-01 lines=60
-import struct, sys, zlib
+# unit assert-12-snapshot-01 lines=21
+import sys
 
 d = open(sys.argv[1], "rb").read()
 assert d[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG scanout"
-pos = 8
-idat = b""
-w = h = ct = 0
-while pos < len(d):
-    n, typ = struct.unpack(">I4s", d[pos:pos + 8])
-    chunk = d[pos + 8:pos + 8 + n]
-    if typ == b"IHDR":
-        w, h, depth, ct = struct.unpack(">IIBB", chunk[:10])
-        assert depth == 8
-    elif typ == b"IDAT":
-        idat += chunk
-    pos += 12 + n
-bpp = 4 if ct == 6 else 3
-raw = zlib.decompress(idat)
+sys.path.insert(0, "tools/gate")
+from pngscan import decode_png
+w, h, bpp, ct, depth, out = decode_png(d)
 stride = w * bpp
-out = bytearray()
-prev = bytearray(stride)
-i = 0
-for _ in range(h):
-    filt = raw[i]
-    i += 1
-    row = bytearray(raw[i:i + stride])
-    i += stride
-    if filt == 1:
-        for x in range(bpp, stride):
-            row[x] = (row[x] + row[x - bpp]) & 0xff
-    elif filt == 2:
-        for x in range(stride):
-            row[x] = (row[x] + prev[x]) & 0xff
-    elif filt == 3:
-        for x in range(stride):
-            left = row[x - bpp] if x >= bpp else 0
-            row[x] = (row[x] + ((left + prev[x]) >> 1)) & 0xff
-    elif filt == 4:
-        for x in range(stride):
-            left = row[x - bpp] if x >= bpp else 0
-            up = prev[x]
-            up_left = prev[x - bpp] if x >= bpp else 0
-            p = left + up - up_left
-            pa, pb, pc = abs(p - left), abs(p - up), abs(p - up_left)
-            pred = (left if pa <= pb and pa <= pc else up if pb <= pc else up_left)
-            row[x] = (row[x] + pred) & 0xff
-    out += row
-    prev = row
+assert depth == 8
 
 # The banner takeover paints the status row in colWarn (255,96,96) — the
 # strip's own ink, not the idle status line's amber. ±48: the glyphs are
@@ -475,55 +358,16 @@ tarent("PIC.QOI", bytes(qoi))
 tf.close()
 print("staged FMQ: LOOK.QOI 16x16 quadrants, WORDS.TXT 45 lines, SAMPLE.TAR")
 # end setup-05
-# unit assert-16-snapshot-01 lines=96
-import struct, sys, zlib
+# unit assert-16-snapshot-01 lines=57
+import sys
 
 d = open(sys.argv[1], "rb").read()
 assert d[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG scanout"
-pos = 8
-idat = b""
-w = h = ct = 0
-while pos < len(d):
-    n, typ = struct.unpack(">I4s", d[pos:pos + 8])
-    chunk = d[pos + 8:pos + 8 + n]
-    if typ == b"IHDR":
-        w, h, depth, ct = struct.unpack(">IIBB", chunk[:10])
-        assert depth == 8
-    elif typ == b"IDAT":
-        idat += chunk
-    pos += 12 + n
-bpp = 4 if ct == 6 else 3
-raw = zlib.decompress(idat)
+sys.path.insert(0, "tools/gate")
+from pngscan import decode_png
+w, h, bpp, ct, depth, out = decode_png(d)
 stride = w * bpp
-out = bytearray()
-prev = bytearray(stride)
-i = 0
-for _ in range(h):
-    filt = raw[i]
-    i += 1
-    row = bytearray(raw[i:i + stride])
-    i += stride
-    if filt == 1:
-        for x in range(bpp, stride):
-            row[x] = (row[x] + row[x - bpp]) & 0xff
-    elif filt == 2:
-        for x in range(stride):
-            row[x] = (row[x] + prev[x]) & 0xff
-    elif filt == 3:
-        for x in range(stride):
-            left = row[x - bpp] if x >= bpp else 0
-            row[x] = (row[x] + ((left + prev[x]) >> 1)) & 0xff
-    elif filt == 4:
-        for x in range(stride):
-            left = row[x - bpp] if x >= bpp else 0
-            up = prev[x]
-            up_left = prev[x - bpp] if x >= bpp else 0
-            p = left + up - up_left
-            pa, pb, pc = abs(p - left), abs(p - up), abs(p - up_left)
-            pred = (left if pa <= pb and pa <= pc else up if pb <= pc else up_left)
-            row[x] = (row[x] + pred) & 0xff
-    out += row
-    prev = row
+assert depth == 8
 
 # The capture path's colour shift is hue-preserving but NOT channel-small:
 # a pure (255,0,0) quadrant is observed ~(234,51,35) and (0,255,0) as
@@ -584,55 +428,16 @@ if "gofiles: view WORDS.TXT bytes=" not in tail:
     sys.exit("wheel step 120,120,w+2 after cd /host/FMQ did not scroll list to WORDS.TXT")
 print("go-fileman 17 wheel: scrolled from LOOK.QOI to WORDS.TXT after cd /host/FMQ")
 # end assert-17-python-01
-# unit assert-17-snapshot-01 lines=58
-import struct, sys, zlib
+# unit assert-17-snapshot-01 lines=19
+import sys
 
 d = open(sys.argv[1], "rb").read()
 assert d[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG scanout"
-pos = 8
-idat = b""
-w = h = ct = 0
-while pos < len(d):
-    n, typ = struct.unpack(">I4s", d[pos:pos + 8])
-    chunk = d[pos + 8:pos + 8 + n]
-    if typ == b"IHDR":
-        w, h, depth, ct = struct.unpack(">IIBB", chunk[:10])
-        assert depth == 8
-    elif typ == b"IDAT":
-        idat += chunk
-    pos += 12 + n
-bpp = 4 if ct == 6 else 3
-raw = zlib.decompress(idat)
+sys.path.insert(0, "tools/gate")
+from pngscan import decode_png
+w, h, bpp, ct, depth, out = decode_png(d)
 stride = w * bpp
-out = bytearray()
-prev = bytearray(stride)
-i = 0
-for _ in range(h):
-    filt = raw[i]
-    i += 1
-    row = bytearray(raw[i:i + stride])
-    i += stride
-    if filt == 1:
-        for x in range(bpp, stride):
-            row[x] = (row[x] + row[x - bpp]) & 0xff
-    elif filt == 2:
-        for x in range(stride):
-            row[x] = (row[x] + prev[x]) & 0xff
-    elif filt == 3:
-        for x in range(stride):
-            left = row[x - bpp] if x >= bpp else 0
-            row[x] = (row[x] + ((left + prev[x]) >> 1)) & 0xff
-    elif filt == 4:
-        for x in range(stride):
-            left = row[x - bpp] if x >= bpp else 0
-            up = prev[x]
-            up_left = prev[x - bpp] if x >= bpp else 0
-            p = left + up - up_left
-            pa, pb, pc = abs(p - left), abs(p - up), abs(p - up_left)
-            pred = (left if pa <= pb and pa <= pc else up if pb <= pc else up_left)
-            row[x] = (row[x] + pred) & 0xff
-    out += row
-    prev = row
+assert depth == 8
 
 accent = 0
 for y in range(160, 736):
@@ -899,55 +704,16 @@ with open(os.path.join(fmpdf, "BAD.PDF"), "wb") as f:
     f.write(b"a text file that borrowed a .pdf name\n")
 print("staged FMPDF: BAD.PDF + two-page PAGE.PDF (%d bytes)" % len(pdf))
 # end setup-11
-# unit assert-22-snapshot-01 lines=66
-import struct, sys, zlib
+# unit assert-22-snapshot-01 lines=27
+import sys
 
 d = open(sys.argv[1], "rb").read()
 assert d[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG scanout"
-pos = 8
-idat = b""
-w = h = ct = 0
-while pos < len(d):
-    n, typ = struct.unpack(">I4s", d[pos:pos + 8])
-    chunk = d[pos + 8:pos + 8 + n]
-    if typ == b"IHDR":
-        w, h, depth, ct = struct.unpack(">IIBB", chunk[:10])
-        assert depth == 8
-    elif typ == b"IDAT":
-        idat += chunk
-    pos += 12 + n
-bpp = 4 if ct == 6 else 3
-raw = zlib.decompress(idat)
+sys.path.insert(0, "tools/gate")
+from pngscan import decode_png
+w, h, bpp, ct, depth, out = decode_png(d)
 stride = w * bpp
-out = bytearray()
-prev = bytearray(stride)
-i = 0
-for _ in range(h):
-    filt = raw[i]
-    i += 1
-    row = bytearray(raw[i:i + stride])
-    i += stride
-    if filt == 1:
-        for x in range(bpp, stride):
-            row[x] = (row[x] + row[x - bpp]) & 0xff
-    elif filt == 2:
-        for x in range(stride):
-            row[x] = (row[x] + prev[x]) & 0xff
-    elif filt == 3:
-        for x in range(stride):
-            left = row[x - bpp] if x >= bpp else 0
-            row[x] = (row[x] + ((left + prev[x]) >> 1)) & 0xff
-    elif filt == 4:
-        for x in range(stride):
-            left = row[x - bpp] if x >= bpp else 0
-            up = prev[x]
-            up_left = prev[x - bpp] if x >= bpp else 0
-            p = left + up - up_left
-            pa, pb, pc = abs(p - left), abs(p - up), abs(p - up_left)
-            pred = (left if pa <= pb and pa <= pc else up if pb <= pc else up_left)
-            row[x] = (row[x] + pred) & 0xff
-    out += row
-    prev = row
+assert depth == 8
 
 def count(x0, x1, y0, y1, pred):
     n = 0
@@ -1221,56 +987,17 @@ if listing != ["SUB-1.TAR", "SUB.TAR"]:
 print("carry bytes: prior SUB.TAR intact, SUB-1.TAR %d bytes, members %r, "
       "no extraction" % (len(data), names))
 # end assert-24-python-01
-# unit assert-24-snapshot-01 lines=59
-import struct, sys, zlib
+# unit assert-24-snapshot-01 lines=20
+import sys
 
 d = open(sys.argv[1], "rb").read()
 assert d[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG scanout"
-pos = 8
-idat = b""
-w = h = ct = 0
-while pos < len(d):
-    n, typ = struct.unpack(">I4s", d[pos:pos + 8])
-    chunk = d[pos + 8:pos + 8 + n]
-    if typ == b"IHDR":
-        w, h, depth, ct = struct.unpack(">IIBB", chunk[:10])
-        assert depth == 8, "unexpected PNG depth"
-    elif typ == b"IDAT":
-        idat += chunk
-    pos += 12 + n
-assert (w, h) == (2560, 1440), "wanted 2560x1440 scanout, got %dx%d" % (w, h)
-bpp = 4 if ct == 6 else 3
-raw = zlib.decompress(idat)
+sys.path.insert(0, "tools/gate")
+from pngscan import decode_png
+w, h, bpp, ct, depth, out = decode_png(d)
 stride = w * bpp
-out = bytearray()
-prev = bytearray(stride)
-i = 0
-for _ in range(h):
-    filt = raw[i]
-    i += 1
-    row = bytearray(raw[i:i + stride])
-    i += stride
-    if filt == 1:
-        for x in range(bpp, stride):
-            row[x] = (row[x] + row[x - bpp]) & 0xff
-    elif filt == 2:
-        for x in range(stride):
-            row[x] = (row[x] + prev[x]) & 0xff
-    elif filt == 3:
-        for x in range(stride):
-            left = row[x - bpp] if x >= bpp else 0
-            row[x] = (row[x] + ((left + prev[x]) >> 1)) & 0xff
-    elif filt == 4:
-        for x in range(stride):
-            left = row[x - bpp] if x >= bpp else 0
-            up = prev[x]
-            up_left = prev[x - bpp] if x >= bpp else 0
-            p = left + up - up_left
-            pa, pb, pc = abs(p - left), abs(p - up), abs(p - up_left)
-            pred = (left if pa <= pb and pa <= pc else up if pb <= pc else up_left)
-            row[x] = (row[x] + pred) & 0xff
-    out += row
-    prev = row
+assert depth == 8, "unexpected PNG depth"
+assert (w, h) == (2560, 1440), "wanted 2560x1440 scanout, got %dx%d" % (w, h)
 
 ink = 0
 for y in range(88, 600):

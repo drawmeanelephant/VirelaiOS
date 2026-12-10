@@ -338,56 +338,17 @@ if rec.get("head") != json.loads(lines[-1]).get("id"):
 print("run-08: 2 guest-signed Changes byte-verbatim, all authors = guest "
       "agent-sign key, host verify sig:verified x2, head rolled")
 # end assert-08-python-01
-# unit assert-09-snapshot-01 lines=82
-import struct, sys, zlib
+# unit assert-09-snapshot-01 lines=43
+import sys
 
 d = open(sys.argv[1], "rb").read()
 assert d[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG scanout"
-pos = 8
-idat = b""
-w = h = ct = 0
-while pos < len(d):
-    n, typ = struct.unpack(">I4s", d[pos:pos + 8])
-    chunk = d[pos + 8:pos + 8 + n]
-    if typ == b"IHDR":
-        w, h, depth, ct = struct.unpack(">IIBB", chunk[:10])
-        assert depth == 8, "unexpected PNG depth"
-    elif typ == b"IDAT":
-        idat += chunk
-    pos += 12 + n
-assert (w, h) == (2560, 1440), "wanted 2560x1440 scanout, got %dx%d" % (w, h)
-bpp = 4 if ct == 6 else 3
-raw = zlib.decompress(idat)
+sys.path.insert(0, "tools/gate")
+from pngscan import decode_png
+w, h, bpp, ct, depth, out = decode_png(d)
 stride = w * bpp
-out = bytearray()
-prev = bytearray(stride)
-i = 0
-for _ in range(h):
-    filt = raw[i]
-    i += 1
-    row = bytearray(raw[i:i + stride])
-    i += stride
-    if filt == 1:
-        for x in range(bpp, stride):
-            row[x] = (row[x] + row[x - bpp]) & 0xff
-    elif filt == 2:
-        for x in range(stride):
-            row[x] = (row[x] + prev[x]) & 0xff
-    elif filt == 3:
-        for x in range(stride):
-            left = row[x - bpp] if x >= bpp else 0
-            up = prev[x]
-            row[x] = (row[x] + ((left + up) >> 1)) & 0xff
-    elif filt == 4:
-        for x in range(stride):
-            left = row[x - bpp] if x >= bpp else 0
-            up = prev[x]
-            up_left = prev[x - bpp] if x >= bpp else 0
-            p = left + up - up_left
-            pa, pb, pc = abs(p - left), abs(p - up), abs(p - up_left)
-            row[x] = (row[x] + (left if pa <= pb and pa <= pc else up if pb <= pc else up_left)) & 0xff
-    out += row
-    prev = row
+assert depth == 8, "unexpected PNG depth"
+assert (w, h) == (2560, 1440), "wanted 2560x1440 scanout, got %dx%d" % (w, h)
 
 def is_red(r, g, b):
     return r > 170 and g < 110 and b < 110

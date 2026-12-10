@@ -183,45 +183,15 @@ share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share
 open(os.path.join(share, "SESSION.TABS"), "wb").write(b"\x02\x00\x00\x00\x00\x00")
 print("between-run cleanup: empty SESSION.TABS for boot 03")
 # end assert-02-python-02
-# unit assert-03-snapshot-01 lines=57
-import sys, zlib, struct
+# unit assert-03-snapshot-01 lines=27
+import sys
 path = sys.argv[1]
 d = open(path, 'rb').read()
 assert d[:8] == b'\x89PNG\r\n\x1a\n', "not a PNG"
-pos = 8; idat = b''; w = h = ct = 0
-while pos < len(d):
-    ln, typ = struct.unpack('>I4s', d[pos:pos+8])
-    data = d[pos+8:pos+8+ln]
-    if typ == b'IHDR':
-        w, h, bd, ct = struct.unpack('>IIBB', data[:10])
-    elif typ == b'IDAT':
-        idat += data
-    pos += 12 + ln
-raw = zlib.decompress(idat)
-bpp = 4 if ct == 6 else 3
+sys.path.insert(0, "tools/gate")
+from pngscan import decode_png
+w, h, bpp, ct, depth, out = decode_png(d)
 stride = w * bpp
-out = bytearray(); prev = bytearray(stride); i = 0
-for y in range(h):
-    f = raw[i]; i += 1
-    line = bytearray(raw[i:i+stride]); i += stride
-    if f == 1:
-        for x in range(bpp, stride): line[x] = (line[x] + line[x-bpp]) & 0xff
-    elif f == 2:
-        for x in range(stride): line[x] = (line[x] + prev[x]) & 0xff
-    elif f == 3:
-        for x in range(stride):
-            a = line[x-bpp] if x >= bpp else 0
-            line[x] = (line[x] + ((a + prev[x]) >> 1)) & 0xff
-    elif f == 4:
-        for x in range(stride):
-            a = line[x-bpp] if x >= bpp else 0
-            b = prev[x]; c = prev[x-bpp] if x >= bpp else 0
-            p = a + b - c
-            pa, pb, pc = abs(p-a), abs(p-b), abs(p-c)
-            pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
-            line[x] = (line[x] + pr) & 0xff
-    out += line
-    prev = line
 
 def px(x, y):
     k = (y * w + x) * bpp
@@ -407,45 +377,15 @@ print("acceptance chain OK: seat@%d stage@%d present@%d close@%d "
          i_alttab, i_rsize, mtty.group(0).split(":")[0], i_tty,
          i_lower, i_repaint, c0, r0, c1, r1))
 # end assert-04-python-02
-# unit assert-04-snapshot-01 lines=68
-import sys, zlib, struct
+# unit assert-04-snapshot-01 lines=38
+import sys
 path = sys.argv[1]
 d = open(path, 'rb').read()
 assert d[:8] == b'\x89PNG\r\n\x1a\n', "not a PNG"
-pos = 8; idat = b''; w = h = ct = 0
-while pos < len(d):
-    ln, typ = struct.unpack('>I4s', d[pos:pos+8])
-    data = d[pos+8:pos+8+ln]
-    if typ == b'IHDR':
-        w, h, bd, ct = struct.unpack('>IIBB', data[:10])
-    elif typ == b'IDAT':
-        idat += data
-    pos += 12 + ln
-raw = zlib.decompress(idat)
-bpp = 4 if ct == 6 else 3
+sys.path.insert(0, "tools/gate")
+from pngscan import decode_png
+w, h, bpp, ct, depth, out = decode_png(d)
 stride = w * bpp
-out = bytearray(); prev = bytearray(stride); i = 0
-for y in range(h):
-    f = raw[i]; i += 1
-    line = bytearray(raw[i:i+stride]); i += stride
-    if f == 1:
-        for x in range(bpp, stride): line[x] = (line[x] + line[x-bpp]) & 0xff
-    elif f == 2:
-        for x in range(stride): line[x] = (line[x] + prev[x]) & 0xff
-    elif f == 3:
-        for x in range(stride):
-            a = line[x-bpp] if x >= bpp else 0
-            line[x] = (line[x] + ((a + prev[x]) >> 1)) & 0xff
-    elif f == 4:
-        for x in range(stride):
-            a = line[x-bpp] if x >= bpp else 0
-            b = prev[x]; c = prev[x-bpp] if x >= bpp else 0
-            p = a + b - c
-            pa, pb, pc = abs(p-a), abs(p-b), abs(p-c)
-            pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
-            line[x] = (line[x] + pr) & 0xff
-    out += line
-    prev = line
 
 def px(x, y):
     k = (y * w + x) * bpp
@@ -1118,8 +1058,8 @@ print("between-run cleanup: removed " +
       (", ".join(removed) if removed else "nothing") +
       " (boot 10 shoots a first-boot strip)")
 # end assert-09-python-06
-# unit assert-10-python-01 lines=77
-import glob, os, struct, sys, zlib
+# unit assert-10-python-01 lines=38
+import glob, os, sys
 share = os.environ["VG_SHARE"]
 rd = os.environ["RUN_DIR"]
 
@@ -1130,51 +1070,12 @@ path = shots[-1]
 d = open(path, "rb").read()
 if d[:8] != b'\x89PNG\r\n\x1a\n':
     sys.exit(os.path.basename(path) + " is not a PNG")
-pos = 8
-idat = b''
-w = h = ct = 0
-while pos < len(d):
-    ln, typ = struct.unpack('>I4s', d[pos:pos+8])
-    data = d[pos+8:pos+8+ln]
-    if typ == b'IHDR':
-        w, h, bd, ct = struct.unpack('>IIBB', data[:10])
-    elif typ == b'IDAT':
-        idat += data
-    pos += 12 + ln
+sys.path.insert(0, "tools/gate")
+from pngscan import decode_png
+w, h, bpp, ct, depth, out = decode_png(d)
+stride = w * bpp
 if (w, h) != (1280, 720):
     sys.exit("SHOT png is %dx%d, want the scanout's 1280x720" % (w, h))
-raw = zlib.decompress(idat)
-bpp = 4 if ct == 6 else 3
-stride = w * bpp
-out = bytearray()
-prev = bytearray(stride)
-i = 0
-for y in range(h):
-    f = raw[i]
-    i += 1
-    line = bytearray(raw[i:i+stride])
-    i += stride
-    if f == 1:
-        for x in range(bpp, stride):
-            line[x] = (line[x] + line[x-bpp]) & 0xff
-    elif f == 2:
-        for x in range(stride):
-            line[x] = (line[x] + prev[x]) & 0xff
-    elif f == 3:
-        for x in range(stride):
-            a = line[x-bpp] if x >= bpp else 0
-            line[x] = (line[x] + ((a + prev[x]) >> 1)) & 0xff
-    elif f == 4:
-        for x in range(stride):
-            a = line[x-bpp] if x >= bpp else 0
-            b = prev[x]
-            c = prev[x-bpp] if x >= bpp else 0
-            p = a + b - c
-            pa, pb, pc = abs(p-a), abs(p-b), abs(p-c)
-            pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
-            line[x] = (line[x] + pr) & 0xff
-    out += line
-    prev = line
 
 snaps = sorted(glob.glob(os.path.join(rd, "snap-10-*.raw")))
 if not snaps:
@@ -1333,8 +1234,8 @@ print("M190f desk journey chain OK: seat -> clipA@%d -> push -> goedit -> "
       % (i_clip, clock_id, i_copy, i_open, i_paste, i_shot,
          i_saved, badge_i, i_popen, i_locked, i_dirty2))
 # end assert-13-python-02
-# unit assert-13-python-03 lines=65
-import glob, os, struct, sys, zlib
+# unit assert-13-python-03 lines=26
+import glob, os, sys
 share = os.environ["VG_SHARE"]
 shots = sorted(glob.glob(os.path.join(share, "SHOTS", "SHOT-*.png")))
 if not shots:
@@ -1346,51 +1247,12 @@ path = shots[0]
 d = open(path, "rb").read()
 if d[:8] != b'\x89PNG\r\n\x1a\n':
     sys.exit(os.path.basename(path) + " is not a PNG")
-pos = 8
-idat = b''
-w = h = ct = 0
-while pos < len(d):
-    ln, typ = struct.unpack('>I4s', d[pos:pos+8])
-    data = d[pos+8:pos+8+ln]
-    if typ == b'IHDR':
-        w, h, bd, ct = struct.unpack('>IIBB', data[:10])
-    elif typ == b'IDAT':
-        idat += data
-    pos += 12 + ln
+sys.path.insert(0, "tools/gate")
+from pngscan import decode_png
+w, h, bpp, ct, depth, out = decode_png(d)
+stride = w * bpp
 if (w, h) != (1280, 720):
     sys.exit("SHOT png is %dx%d, want the scanout's 1280x720" % (w, h))
-raw = zlib.decompress(idat)
-bpp = 4 if ct == 6 else 3
-stride = w * bpp
-out = bytearray()
-prev = bytearray(stride)
-i = 0
-for y in range(h):
-    f = raw[i]
-    i += 1
-    line = bytearray(raw[i:i+stride])
-    i += stride
-    if f == 1:
-        for x in range(bpp, stride):
-            line[x] = (line[x] + line[x-bpp]) & 0xff
-    elif f == 2:
-        for x in range(stride):
-            line[x] = (line[x] + prev[x]) & 0xff
-    elif f == 3:
-        for x in range(stride):
-            a = line[x-bpp] if x >= bpp else 0
-            line[x] = (line[x] + ((a + prev[x]) >> 1)) & 0xff
-    elif f == 4:
-        for x in range(stride):
-            a = line[x-bpp] if x >= bpp else 0
-            b = prev[x]
-            c = prev[x-bpp] if x >= bpp else 0
-            p = a + b - c
-            pa, pb, pc = abs(p-a), abs(p-b), abs(p-c)
-            pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
-            line[x] = (line[x] + pr) & 0xff
-    out += line
-    prev = line
 if len(out) != h * stride:
     sys.exit("decoded %d bytes, want %d (%dx%d bpp=%d)"
              % (len(out), h * stride, w, h, bpp))

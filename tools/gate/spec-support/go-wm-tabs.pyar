@@ -476,47 +476,17 @@ if rx <= surf:
     sys.exit("rx marker precedes the surface paint (surf@%d rx@%d)" % (surf, rx))
 print("start-surface@%d, capture marker@%d (%d lines later)" % (surf, rx, rx - surf))
 # end assert-05-python-01
-# unit assert-05-snapshot-01 lines=114
-import sys, zlib, struct
+# unit assert-05-snapshot-01 lines=84
+import sys
 from collections import Counter
 path = sys.argv[1]
 d = open(path, "rb").read()
 if d[:8] != b"\x89PNG\r\n\x1a\n":
     sys.exit("not a PNG")
-pos = 8; idat = b""; w = h = ct = 0
-while pos < len(d):
-    ln, typ = struct.unpack(">I4s", d[pos:pos+8])
-    data = d[pos+8:pos+8+ln]
-    if typ == b"IHDR":
-        w, h, bd, ct = struct.unpack(">IIBB", data[:10])
-    elif typ == b"IDAT":
-        idat += data
-    pos += 12 + ln
-raw = zlib.decompress(idat)
-bpp = 4 if ct == 6 else 3
+sys.path.insert(0, "tools/gate")
+from pngscan import decode_png
+w, h, bpp, ct, depth, out = decode_png(d)
 stride = w * bpp
-out = bytearray(); prev = bytearray(stride); i = 0
-for y in range(h):
-    f = raw[i]; i += 1
-    line = bytearray(raw[i:i+stride]); i += stride
-    if f == 1:
-        for x in range(bpp, stride): line[x] = (line[x] + line[x-bpp]) & 0xff
-    elif f == 2:
-        for x in range(stride): line[x] = (line[x] + prev[x]) & 0xff
-    elif f == 3:
-        for x in range(stride):
-            a = line[x-bpp] if x >= bpp else 0
-            line[x] = (line[x] + ((a + prev[x]) >> 1)) & 0xff
-    elif f == 4:
-        for x in range(stride):
-            a = line[x-bpp] if x >= bpp else 0
-            b = prev[x]; c = prev[x-bpp] if x >= bpp else 0
-            p = a + b - c
-            pa, pb, pc = abs(p-a), abs(p-b), abs(p-c)
-            pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
-            line[x] = (line[x] + pr) & 0xff
-    out += line
-    prev = line
 def px(x, y):
     k = (y * w + x) * bpp
     return out[k], out[k+1], out[k+2]
@@ -1355,46 +1325,16 @@ if len(hidden) != 1 or len(shown) != 1:
     sys.exit("post-pick dui tab rows: %s" % rows)
 print("post-pick dui: 1 parked tab hidden, 1 shown")
 # end assert-25-python-02
-# unit assert-25-snapshot-01 lines=82
-import sys, zlib, struct
+# unit assert-25-snapshot-01 lines=52
+import sys
 path = sys.argv[1]
 d = open(path, "rb").read()
 if d[:8] != b"\x89PNG\r\n\x1a\n":
     sys.exit("not a PNG")
-pos = 8; idat = b""; w = h = ct = 0
-while pos < len(d):
-    ln, typ = struct.unpack(">I4s", d[pos:pos+8])
-    data = d[pos+8:pos+8+ln]
-    if typ == b"IHDR":
-        w, h, bd, ct = struct.unpack(">IIBB", data[:10])
-    elif typ == b"IDAT":
-        idat += data
-    pos += 12 + ln
-raw = zlib.decompress(idat)
-bpp = 4 if ct == 6 else 3
+sys.path.insert(0, "tools/gate")
+from pngscan import decode_png
+w, h, bpp, ct, depth, out = decode_png(d)
 stride = w * bpp
-out = bytearray(); prev = bytearray(stride); i = 0
-for y in range(h):
-    f = raw[i]; i += 1
-    line = bytearray(raw[i:i+stride]); i += stride
-    if f == 1:
-        for x in range(bpp, stride): line[x] = (line[x] + line[x-bpp]) & 0xff
-    elif f == 2:
-        for x in range(stride): line[x] = (line[x] + prev[x]) & 0xff
-    elif f == 3:
-        for x in range(stride):
-            a = line[x-bpp] if x >= bpp else 0
-            line[x] = (line[x] + ((a + prev[x]) >> 1)) & 0xff
-    elif f == 4:
-        for x in range(stride):
-            a = line[x-bpp] if x >= bpp else 0
-            b = prev[x]; c = prev[x-bpp]
-            p = a + b - c
-            pa, pb, pc = abs(p-a), abs(p-b), abs(p-c)
-            pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
-            line[x] = (line[x] + pr) & 0xff
-    out += line
-    prev = line
 def px(x, y):
     k = (y * w + x) * bpp
     return out[k], out[k+1], out[k+2]

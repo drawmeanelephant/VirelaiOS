@@ -44,48 +44,23 @@ for xy, c in want.items():
 assert rgb(99, 116) not in want.values(), "the old bottom row did not move"
 print("scrolled 2x2 tiles RGB", [rgb(*xy) for xy in want])
 # end assert-02-snapshot-01
-# unit assert-02-snapshot-02 lines=47
-import sys, struct, zlib
+# unit assert-02-snapshot-02 lines=22
+import sys
 d = open(sys.argv[1], "rb").read()
 assert d[:8] == b"\x89PNG\r\n\x1a\n", "not a host scanout PNG"
-pos, chunks, width, height, ct = 8, [], 0, 0, 0
-while pos < len(d):
-    n, typ = struct.unpack(">I4s", d[pos:pos+8])
-    body = d[pos+8:pos+8+n]
-    if typ == b"IHDR":
-        width, height, depth, ct = struct.unpack(">IIBB", body[:10])
-        assert depth == 8 and ct in (2, 6), "unsupported scanout PNG"
-    if typ == b"IDAT":
-        chunks.append(body)
-    pos += n + 12
+sys.path.insert(0, "tools/gate")
+from pngscan import decode_png
+w, h, bpp, ct, depth, out = decode_png(d)
+stride = w * bpp
+width, height = w, h
+assert depth == 8 and ct in (2, 6), "unsupported scanout PNG"
 assert width in (1280, 2560) and height == width * 720 // 1280, "scanout dimensions drifted"
-bpp = 4 if ct == 6 else 3
-stride = width * bpp
-raw = zlib.decompress(b"".join(chunks))
-prev = bytearray(stride)
 scale = width // 1280
 targets = {(x*scale, y*scale) for x in (99, 107) for y in (84, 100, 116)}
 colours = {}
-i = 0
-for y in range(height):
-    filt = raw[i]; i += 1
-    row = bytearray(raw[i:i+stride]); i += stride
-    for x in range(stride):
-        a = row[x-bpp] if x >= bpp else 0
-        b = prev[x]
-        c = prev[x-bpp] if x >= bpp else 0
-        if filt == 1: add = a
-        elif filt == 2: add = b
-        elif filt == 3: add = (a+b)//2
-        elif filt == 4:
-            p = a+b-c
-            add = min((a,b,c), key=lambda v: (abs(p-v), (a,b,c).index(v)))
-        else: add = 0
-        row[x] = (row[x] + add) & 255
-    for x, yy in targets:
-        if y == yy:
-            colours[(x, y)] = tuple(row[x*bpp:x*bpp+3])
-    prev = row
+for x, yy in sorted(targets, key=lambda item: item[1]):
+    at = (yy * width + x) * bpp
+    colours[(x, yy)] = tuple(out[at:at+3])
 assert len(colours) == len(targets), "missing sampled scanout pixels"
 assert len(set(colours.values())) == 1, f"clear left image pixels: {colours}"
 assert next(iter(colours.values())) not in ((255, 0, 0), (0, 255, 0),
