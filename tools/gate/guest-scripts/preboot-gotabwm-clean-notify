@@ -1,0 +1,6 @@
+vf rm GOTABWM.DEMO
+vf rm SESSION.TABS
+vf rm NOTIFY.HIST
+set GOMAXPROCS=1
+wm
+exec GOTABWM.ELF

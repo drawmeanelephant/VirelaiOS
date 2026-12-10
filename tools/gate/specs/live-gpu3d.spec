@@ -10,10 +10,7 @@ vgate_name live-gpu3d "M102f2 #2171: guest triangle through real VIR1/Metal into
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script-seat.txt <<'EOF'
-set GOMAXPROCS=1
-exec GOTABWM.ELF
-EOF
+vgate_file script-seat.txt --shared boot-gotabwm
 
 vgate_file script-tri.txt <<'EOF'
 exec GPUTRIANGLE.ELF triangle
@@ -39,9 +36,7 @@ vgate_file script-forged.txt <<'EOF'
 exec GPUTRIANGLE.ELF forged
 EOF
 
-vgate_file script-gemm.txt <<'EOF'
-exec GPUTRIANGLE.ELF gemm
-EOF
+vgate_file script-gemm.txt --shared gputriangle-gemm
 
 vgate_file script-gemmrefuse.txt <<'EOF'
 exec GPUTRIANGLE.ELF gemmrefuse

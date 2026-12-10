@@ -12,15 +12,10 @@ vgate_runner_flags -Xswiftc -DSPIKE
 # Phase 1: the monitor registers WNDSTUB itself (kernel-spawned seat);
 # the stub ticks, presents, exits, and the shim resumes -- all before the
 # shell takes the console.
-vgate_file script.txt <<'EOF'
-wm
-exec WNDSTUB.BIN
-EOF
+vgate_file script.txt --shared wm-wndstub
 
 # Phase 2: after the seat released, hand the console to GOSH serial.
-vgate_file script2.txt <<'EOF'
-exec GOSH.ELF serial
-EOF
+vgate_file script2.txt --shared gosh-serial
 
 vgate_setup_python_archive tools/gate/spec-support/live-wm-seat-gate.pyar setup-01
 

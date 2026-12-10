@@ -50,9 +50,7 @@ exec -c1 SCHEDINT.BIN
 exec -c1 SCHEDINT.BIN
 EOF
 
-vgate_file snapshot_a.txt <<'EOF'
-smp
-EOF
+vgate_file snapshot_a.txt --shared smp
 
 vgate_file snapshot_b.txt <<'EOF'
 smp

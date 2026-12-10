@@ -1129,9 +1129,7 @@ func main() {
 }
 EOF
 
-vgate_file script-v6-ready.txt <<'EOF'
-echo v6-ready
-EOF
+vgate_file script-v6-ready.txt --shared echo-v6-ready
 
 # The run ends on 'web6: done' — a program marker, not a script echo — so the VM cannot stop
 # before the fetch completed.
@@ -1676,85 +1674,7 @@ GET /C HTTP/1.1
 
 EOF
 
-vgate_file tlscli.py <<'EOF'
-#!/usr/bin/env python3
-import os, ssl, sys
-
-cert_path = sys.argv[1]
-tls12 = len(sys.argv) > 2 and sys.argv[2] == "tls12"
-
-ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-ctx.check_hostname = False
-ctx.verify_mode = ssl.CERT_NONE
-if tls12:
-    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-    ctx.maximum_version = ssl.TLSVersion.TLSv1_2
-else:
-    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
-    ctx.maximum_version = ssl.TLSVersion.TLSv1_3
-
-inbio = ssl.MemoryBIO()
-outbio = ssl.MemoryBIO()
-so = ctx.wrap_bio(inbio, outbio, server_side=False)
-
-def flush():
-    while True:
-        b = outbio.read()
-        if not b:
-            return
-        os.write(1, b)
-
-# Handshake loop: flush outgoing BIO, feed incoming stdin. An SSLError means
-# the peer's alert arrived — print it for the log and stop.
-ok = False
-while True:
-    try:
-        so.do_handshake()
-        ok = True
-        break
-    except ssl.SSLWantReadError:
-        flush()
-        block = os.read(0, 65536)
-        if not block:
-            break
-        inbio.write(block)
-    except ssl.SSLWantWriteError:
-        flush()
-    except ssl.SSLError as e:
-        sys.stderr.write("TLSCLI: handshake ssl error %r\n" % (e,))
-        break
-    flush()
-
-if not ok:
-    sys.exit(0 if tls12 else 2)
-
-peer = so.getpeercert(binary_form=True)
-want = open(cert_path, "rb").read()
-sys.stderr.write("TLSCLI: handshake ok, peer cert %d bytes, fixture match=%s\n"
-                 % (len(peer or b""), peer == want))
-so.write(b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n")
-flush()
-body = b""
-while True:
-    try:
-        d = so.read(4096)
-        if not d:
-            break
-        body += d
-    except ssl.SSLWantReadError:
-        pass
-    except ssl.SSLError as e:
-        sys.stderr.write("TLSCLI: read err %r\n" % (e,))
-        break
-    block = os.read(0, 65536)
-    if not block:
-        break
-    inbio.write(block)
-sys.stderr.write("TLSCLI: body=%r\n" % body)
-if b"VirelaiOS" not in body:
-    sys.exit(3)
-sys.exit(0)
-EOF
+vgate_file tlscli.py --shared tlscli
 
 # It never parses beyond the request line and never closes on its own; every accept and request
 # appends a receipt line the gate counts afterward (one accept, three requests = the whole page
@@ -2010,14 +1930,9 @@ vgate_assert 58 serial-absent 'web: error'
 
 vgate_assert 58 python-archive tools/gate/spec-support/live-web.pyar assert-58-python-01
 
-vgate_file script-menu.txt <<'EOFS'
-tabwm
-tabwm start
-EOFS
+vgate_file script-menu.txt --shared tabwm-init
 
-vgate_file script2-menu.txt <<'EOFS'
-exec WEB.ELF
-EOFS
+vgate_file script2-menu.txt --shared web
 
 vgate_file script3-menu.txt <<'EOFS'
 dui close 2

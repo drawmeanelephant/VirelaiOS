@@ -138,9 +138,7 @@ vgate_assert 02 serial-contains 'rx-gotabwm-hid-drag-ok'
 vgate_assert 02 serial-absent 'goterm: line '
 vgate_assert 02 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-02-python-01
 
-vgate_file script2-launch.txt <<'EOF'
-dui focus 0
-EOF
+vgate_file script2-launch.txt --shared focus-0
 
 vgate_file script3-launch.txt <<'EOF'
 wm
@@ -190,10 +188,7 @@ wm
 exec GOTABWM.ELF
 EOF
 
-vgate_file script2-bt1.txt <<'EOF'
-dui focus 0
-exec GOCALC.ELF
-EOF
+vgate_file script2-bt1.txt --shared focus-gocalc
 
 vgate_file script3-bt1.txt <<'EOF'
 wm
@@ -260,12 +255,7 @@ vgate_assert 05 serial-contains 'rx-gotabwm-bt1-dup-ok'
 vgate_assert 05 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-05-python-01
 
 # Same boot shape as run 01 (two clients: GOEDIT + GOTERM).
-vgate_file script-m79b.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm SESSION.TABS
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-m79b.txt --shared boot-gotabwm-tabs
 
 vgate_run 06 -- \
     --screen '$RUN_DIR/screen-06' \
@@ -345,10 +335,7 @@ wm
 exec GOTABWM.ELF
 EOF
 
-vgate_file script2-m82c.txt <<'EOF'
-dui focus 0
-exec GOSET.ELF
-EOF
+vgate_file script2-m82c.txt --shared focus-goset
 
 vgate_file script3-m82c.txt <<'EOF'
 wm
@@ -957,13 +944,7 @@ vgate_assert 22 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-22-
 
 # The composition card's empty-seat half — go-term run 06 pins the other half (a focused GOTERM
 # answers ctrl-shift-g with ITS find bar and no seat row fires).
-vgate_file script-m191d.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-m191d.txt --shared boot-gotabwm-demo-tabs
 
 vgate_file script3-m191d.txt <<'EOF'
 wm
@@ -1008,13 +989,7 @@ vgate_assert 23 serial-absent 'gotabwm: tab close id='
 vgate_assert 23 serial-absent 'goterm: find open'
 vgate_assert 23 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-23-python-01
 
-vgate_file script-m3914.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-m3914.txt --shared boot-gotabwm-demo-tabs
 
 vgate_run 24 -- \
     --screen '$RUN_DIR/screen-24' \

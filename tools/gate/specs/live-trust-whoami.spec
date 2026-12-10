@@ -37,9 +37,7 @@ vgate_assert 01 serial-contains 'uid=1000 user caps=0'
 vgate_assert 01 serial-contains 'whoami-ok'
 vgate_assert 01 serial-absent '\[EXC\]'
 
-vgate_file script-agent1.txt <<'EOF'
-exec GOSH.ELF serial
-EOF
+vgate_file script-agent1.txt --shared gosh-serial
 
 vgate_setup_python_archive tools/gate/spec-support/live-trust-whoami.pyar setup-03
 

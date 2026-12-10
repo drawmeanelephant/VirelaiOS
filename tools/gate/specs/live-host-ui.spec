@@ -168,9 +168,7 @@ vgate_assert 09 python-archive tools/gate/spec-support/live-host-ui.pyar assert-
 # shutdown lands; the expected marker never arrives, so the run ends on the VM's own death (rc
 # 1). warm-cold: 08 (b) the leg exercises guest power-off semantics, not restore.
 
-vgate_file script-fail.txt <<'EOF'
-shutdown
-EOF
+vgate_file script-fail.txt --shared shutdown
 
 vgate_run 08 -- --screen '$RUN_DIR/screen8' --virtio-fs '$RUN_DIR/capshare8' \
     --script '$RUN_DIR/script-fail.txt' \
@@ -189,20 +187,11 @@ vgate_assert 08 python-archive tools/gate/spec-support/live-host-ui.pyar assert-
 
 # Run 10 acceptance journey: vm-local bus ownership is load-bearing — ws2 opens, suspends, and
 # stops on its own bus; the vm1 session end stops vm1, with no cross-agent effect.
-vgate_file script10.txt <<'EOF'
-net ip 10.0.0.1
-net arp 10.0.0.2
-exec GOTABWM.ELF
-EOF
+vgate_file script10.txt --shared net-gotabwm
 
-vgate_file script10b.txt <<'EOF'
-exec -u2000 AGENTD.ELF --allow-exec
-EOF
+vgate_file script10b.txt --shared agentd-allow-exec
 
-vgate_file script10c.txt <<'EOF'
-dui focus 0
-exec GOEDIT.ELF
-EOF
+vgate_file script10c.txt --shared focus-goedit
 
 vgate_run 10 -- --profile '$RUN_DIR/j1.virelaivm' \
     --overlay-base '$RUN_DIR/j1-base.img' \

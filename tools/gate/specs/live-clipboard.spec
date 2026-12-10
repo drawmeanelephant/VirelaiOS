@@ -38,9 +38,7 @@ vgate_setup_python_archive tools/gate/spec-support/live-clipboard.pyar setup-01
 # `wnd start` is load-bearing (the live-image-viewer shape): graphics windows need a compositing
 # server — under the bare shim GOVIEW's open refuses (`gview: failed to open window`, observed
 # run 1).
-vgate_file clip2a.txt <<'EOF'
-wnd start
-EOF
+vgate_file clip2a.txt --shared wnd-start
 
 vgate_file clip2b.txt <<'EOF'
 exec -u0 GOVIEW.ELF /host/CLIP/PIC.PNG
@@ -76,9 +74,7 @@ vgate_assert 02 python-archive tools/gate/spec-support/live-clipboard.pyar asser
 # names the refusal and the copy/paste/save burst proves the declared text/plain direction both
 # ways; the saved file is the seed doubled — a refusal that spliced anyway could never produce
 # n=16.
-vgate_file clip3a.txt <<'EOF'
-wnd start
-EOF
+vgate_file clip3a.txt --shared wnd-start
 
 vgate_file clip3b.txt <<'EOF'
 exec -u0 GOVIEW.ELF /host/CLIP/PIC.PNG

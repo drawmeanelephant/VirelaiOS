@@ -24,9 +24,7 @@ EOF
 
 # script-02c's bare `dui` registry dump doubles as the post-echo repaint barrier: it runs 2 s
 # after the echo reply marker, so the guest-side snapshot (on `dui[`) reads the repainted grid.
-vgate_file script-02c.txt <<'EOF'
-dui
-EOF
+vgate_file script-02c.txt --shared dui
 
 vgate_file script-05.txt <<'EOF'
 exec GOSTALGIA.ELF
@@ -38,45 +36,33 @@ vgate_file script-05b.txt <<'EOF'
 font large
 EOF
 
-vgate_file script-05c.txt <<'EOF'
-dui
-EOF
+vgate_file script-05c.txt --shared dui
 
 vgate_file script-03.txt <<'EOF'
 exec GOSTALGIA.ELF
 EOF
 
-vgate_file script-03b.txt <<'EOF'
-exec CHARMHELLO.ELF
-EOF
+vgate_file script-03b.txt --shared charmhello
 
 # `dui` first (geometry evidence + the screenshot marker); the close is the seat's own
 # ctrl-shift-w chords after `dui[` — one per tab, never a hardcoded window id (ids recycle — the
 # clock can hold the pinned one).
-vgate_file script-03c.txt <<'EOF'
-dui
-EOF
+vgate_file script-03c.txt --shared dui
 
 vgate_file script-04.txt <<'EOF'
 exec GOSTALGIA.ELF
 EOF
 
-vgate_file script-04c.txt <<'EOF'
-clip
-EOF
+vgate_file script-04c.txt --shared clip
 
 # boots 06/07 inputs
 # Baseline process snapshot before the launcher runs anything: its `procs: count=` line doubles as
 # the chords anchor, since script delivery is already gated on the seat's first present.
-vgate_file script-06.txt <<'EOF'
-procs
-EOF
+vgate_file script-06.txt --shared procs
 
 # The kernel registry dump while GOSTALGIA is hosted — the dui[ row set is what the post-exit dump
 # is diffed against.
-vgate_file script-06b.txt <<'EOF'
-dui
-EOF
+vgate_file script-06b.txt --shared dui
 
 vgate_file script-06c.txt <<'EOF'
 procs
@@ -358,9 +344,7 @@ vgate_assert 07 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-
 # race the framebuffer stream.
 vgate_setup_python_archive tools/gate/spec-support/go-gostalgia.pyar setup-02
 
-vgate_file script-08.txt <<'EOF'
-procs
-EOF
+vgate_file script-08.txt --shared procs
 
 vgate_file script-08b.txt <<'EOF'
 clip call fs/read '{"path":"/apps/manifests/com.gostalgia.echo.json"}'
@@ -452,9 +436,7 @@ vgate_assert 08 snapshot-archive 'gos-08-after' tools/gate/spec-support/go-gosta
 vgate_assert 08 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-05-python-02
 
 # boot 09: durable /users/guest — the write half
-vgate_file script-09.txt <<'EOF'
-procs
-EOF
+vgate_file script-09.txt --shared procs
 
 vgate_file script-09b.txt <<'EOF'
 clip call fs/write '{"path":"/users/guest/keep.txt","data_base64":"bTE5NWEgZHVyYWJsZSBob21lCg=="}'
@@ -499,9 +481,7 @@ vgate_assert 09 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-
 # A fresh boot over the same share: the shell mounts the same host root (`home durable` again),
 # and `type keep.txt` — all lowercase, so plain chords carry it — answers `call fs/read ok`: bytes
 # written by a process that no longer exists, on a boot that never ran it.
-vgate_file script-10.txt <<'EOF'
-procs
-EOF
+vgate_file script-10.txt --shared procs
 
 vgate_run 10 -- \
     --screen '$RUN_DIR/gos-10' \

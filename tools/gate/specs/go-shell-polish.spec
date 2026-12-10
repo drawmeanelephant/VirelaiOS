@@ -26,9 +26,7 @@ settings set prompt [\\?]
 exec GOSH.ELF serial
 EOF
 
-vgate_file script-02a.txt <<'EOF'
-dui focus 0
-EOF
+vgate_file script-02a.txt --shared focus-0
 
 # Boot 02, phase 2 (monitor): release GOEDIT's hosted window after its own `goedit: present`
 # (printed after the window exists and the first frame is up).

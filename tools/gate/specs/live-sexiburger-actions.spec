@@ -12,10 +12,7 @@ vgate_name live-sexiburger-actions "M19 Sexiburger Action Registry & Tab Model"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script-A.txt <<'EOF'
-wnd start
-exec NOTE.ELF
-EOF
+vgate_file script-A.txt --shared wnd-note
 
 vgate_file s2-A.txt <<'EOF'
 exec SEXITEST.BIN

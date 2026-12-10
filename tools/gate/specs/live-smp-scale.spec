@@ -19,9 +19,7 @@ EOF
 # Fires on the busy anchor, inside the held window: exactly one `smp`
 # during the window, so the per-core task=GOSCALE.ELF lines below come
 # from this one report.
-vgate_file script2.txt <<'EOF'
-smp
-EOF
+vgate_file script2.txt --shared smp
 
 vgate_setup_python_archive tools/gate/spec-support/live-smp-scale.pyar setup-01
 

@@ -10,15 +10,11 @@ vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_repeat 1 BOOTS
 
-vgate_file script-seat.txt <<'EOF'
-exec GOTABWM.ELF
-EOF
+vgate_file script-seat.txt --shared gotabwm
 
 # Once the seat has adopted lanes=outbox, GOSH -c runs the real `export` builtin against a share
 # file -- REQ + payload staged under OUTBOX/.
-vgate_file script-export.txt <<'EOF'
-exec GOSH.ELF -c "export DOCS/HELLO.TXT"
-EOF
+vgate_file script-export.txt --shared gosh-export-docs-hello
 
 # During the suspended window the same gesture stages a REQ that sits unsigned until resume -- the
 # REQ is inert intent, so the suspension holds it, the resume drains it.

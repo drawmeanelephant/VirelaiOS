@@ -23,14 +23,8 @@ vgate_assert setup output-contains 'profile: loaded'
 
 # --- Iteration 1 ---
 
-vgate_file script-t1.txt <<'EOF'
-set GOMAXPROCS=1
-wm
-exec GOTABWM.ELF
-EOF
-vgate_file script-t1b.txt <<'EOF'
-exec NOTE.ELF
-EOF
+vgate_file script-t1.txt --shared boot-gotabwm-wm
+vgate_file script-t1b.txt --shared note
 vgate_file script-t1c.txt <<'EOF'
 echo ux-t1-done
 EOF
@@ -55,14 +49,8 @@ vgate_assert t1 output-contains 'host-ui: cmd=apply-update vm=1 state=disabled s
 vgate_assert t1 serial-absent '[EXC]'
 vgate_assert t1 python-archive tools/gate/spec-support/live-session-ux.pyar assert-t1-python-01
 
-vgate_file script-u1.txt <<'EOF'
-set GOMAXPROCS=1
-wm
-exec GOTABWM.ELF
-EOF
-vgate_file script-u1b.txt <<'EOF'
-exec GOSNAP.ELF
-EOF
+vgate_file script-u1.txt --shared boot-gotabwm-wm
+vgate_file script-u1b.txt --shared gosnap
 vgate_file script-u1c.txt <<'EOF'
 exec GOSNAP.ELF save UX-1
 EOF
@@ -95,9 +83,7 @@ write UX-PROOF.TXT ux-bytes-k1-0123456789abcdef
 vf cat UX-PROOF.TXT
 exec GOSH.ELF serial
 EOF
-vgate_file script-s1b.txt <<'EOF'
-exec GOSH.ELF serial
-EOF
+vgate_file script-s1b.txt --shared gosh-serial
 
 vgate_run s1 -- --profile '$RUN_DIR/prof.virelaivm' --virtio-fs '$RUN_DIR/prof.virelaivm/share' \
   --overlay-base '$RUN_DIR/base.img' --screen '$RUN_DIR/screen-s1' \
@@ -125,9 +111,7 @@ vgate_allow_rc r1 0 1
 vgate_assert r1 output-contains 'SUSPEND-RESUME: armed state='
 vgate_assert r1 python-archive tools/gate/spec-support/live-session-ux.pyar assert-r1-python-01
 
-vgate_file script-f1.txt <<'EOF'
-shutdown
-EOF
+vgate_file script-f1.txt --shared shutdown
 
 vgate_run f1 -- --profile '$RUN_DIR/prof.virelaivm' --virtio-fs '$RUN_DIR/prof.virelaivm/share' \
   --overlay-base '$RUN_DIR/base.img' --screen '$RUN_DIR/screen-f1' \
@@ -143,10 +127,7 @@ vgate_assert f1 output-contains 'open=1'
 vgate_assert f1 output-contains 'VM ended before the expected transcript'
 vgate_assert f1 snapshot-archive 'prof.virelaivm/share/CAPTURES/screen-f1-hostui-*' tools/gate/spec-support/live-session-ux.pyar assert-f1-snapshot-01
 
-vgate_file script-st1.txt <<'EOF'
-sysinfo
-exec GOUPD.ELF stage
-EOF
+vgate_file script-st1.txt --shared sysinfo-goupd-stage
 
 vgate_run st1 -- --profile '$RUN_DIR/prof.virelaivm' --cvc-file '$RUN_DIR/prof.virelaivm/share' \
   --overlay-base '$RUN_DIR/base.img' \
@@ -186,14 +167,8 @@ vgate_assert g1 python-archive tools/gate/spec-support/live-session-ux.pyar asse
 
 # --- Iteration 2 ---
 
-vgate_file script-t2.txt <<'EOF'
-set GOMAXPROCS=1
-wm
-exec GOTABWM.ELF
-EOF
-vgate_file script-t2b.txt <<'EOF'
-exec NOTE.ELF
-EOF
+vgate_file script-t2.txt --shared boot-gotabwm-wm
+vgate_file script-t2b.txt --shared note
 vgate_file script-t2c.txt <<'EOF'
 echo ux-t2-done
 EOF
@@ -211,14 +186,8 @@ vgate_assert t2 output-contains 'host-ui: cmd=apply-update vm=1 state=disabled s
 vgate_assert t2 serial-absent '[EXC]'
 vgate_assert t2 python-archive tools/gate/spec-support/live-session-ux.pyar assert-t2-python-01
 
-vgate_file script-u2.txt <<'EOF'
-set GOMAXPROCS=1
-wm
-exec GOTABWM.ELF
-EOF
-vgate_file script-u2b.txt <<'EOF'
-exec GOSNAP.ELF
-EOF
+vgate_file script-u2.txt --shared boot-gotabwm-wm
+vgate_file script-u2b.txt --shared gosnap
 vgate_file script-u2c.txt <<'EOF'
 exec GOSNAP.ELF save UX-2
 EOF
@@ -247,9 +216,7 @@ write UX-PROOF.TXT ux-bytes-k2-fedcba9876543210
 vf cat UX-PROOF.TXT
 exec GOSH.ELF serial
 EOF
-vgate_file script-s2b.txt <<'EOF'
-exec GOSH.ELF serial
-EOF
+vgate_file script-s2b.txt --shared gosh-serial
 
 vgate_run s2 -- --profile '$RUN_DIR/prof.virelaivm' --virtio-fs '$RUN_DIR/prof.virelaivm/share' \
   --overlay-base '$RUN_DIR/base.img' --screen '$RUN_DIR/screen-s2' \
@@ -275,9 +242,7 @@ vgate_allow_rc r2 0 1
 vgate_assert r2 output-contains 'SUSPEND-RESUME: armed state='
 vgate_assert r2 python-archive tools/gate/spec-support/live-session-ux.pyar assert-r2-python-01
 
-vgate_file script-f2.txt <<'EOF'
-shutdown
-EOF
+vgate_file script-f2.txt --shared shutdown
 
 vgate_run f2 -- --profile '$RUN_DIR/prof.virelaivm' --virtio-fs '$RUN_DIR/prof.virelaivm/share' \
   --overlay-base '$RUN_DIR/base.img' --screen '$RUN_DIR/screen-f2' \
@@ -293,10 +258,7 @@ vgate_assert f2 output-contains 'open=1'
 vgate_assert f2 output-contains 'VM ended before the expected transcript'
 vgate_assert f2 snapshot-archive 'prof.virelaivm/share/CAPTURES/screen-f2-hostui-*' tools/gate/spec-support/live-session-ux.pyar assert-f2-snapshot-01
 
-vgate_file script-st2.txt <<'EOF'
-sysinfo
-exec GOUPD.ELF stage
-EOF
+vgate_file script-st2.txt --shared sysinfo-goupd-stage
 
 vgate_run st2 -- --profile '$RUN_DIR/prof.virelaivm' --cvc-file '$RUN_DIR/prof.virelaivm/share' \
   --overlay-base '$RUN_DIR/base.img' \
@@ -335,14 +297,8 @@ vgate_assert g2 python-archive tools/gate/spec-support/live-session-ux.pyar asse
 
 # --- Iteration 3 ---
 
-vgate_file script-t3.txt <<'EOF'
-set GOMAXPROCS=1
-wm
-exec GOTABWM.ELF
-EOF
-vgate_file script-t3b.txt <<'EOF'
-exec NOTE.ELF
-EOF
+vgate_file script-t3.txt --shared boot-gotabwm-wm
+vgate_file script-t3b.txt --shared note
 vgate_file script-t3c.txt <<'EOF'
 echo ux-t3-done
 EOF
@@ -360,14 +316,8 @@ vgate_assert t3 output-contains 'host-ui: cmd=apply-update vm=1 state=disabled s
 vgate_assert t3 serial-absent '[EXC]'
 vgate_assert t3 python-archive tools/gate/spec-support/live-session-ux.pyar assert-t3-python-01
 
-vgate_file script-u3.txt <<'EOF'
-set GOMAXPROCS=1
-wm
-exec GOTABWM.ELF
-EOF
-vgate_file script-u3b.txt <<'EOF'
-exec GOSNAP.ELF
-EOF
+vgate_file script-u3.txt --shared boot-gotabwm-wm
+vgate_file script-u3b.txt --shared gosnap
 vgate_file script-u3c.txt <<'EOF'
 exec GOSNAP.ELF save UX-3
 EOF
@@ -396,9 +346,7 @@ write UX-PROOF.TXT ux-bytes-k3-13579bdf02468ace
 vf cat UX-PROOF.TXT
 exec GOSH.ELF serial
 EOF
-vgate_file script-s3b.txt <<'EOF'
-exec GOSH.ELF serial
-EOF
+vgate_file script-s3b.txt --shared gosh-serial
 
 vgate_run s3 -- --profile '$RUN_DIR/prof.virelaivm' --virtio-fs '$RUN_DIR/prof.virelaivm/share' \
   --overlay-base '$RUN_DIR/base.img' --screen '$RUN_DIR/screen-s3' \
@@ -424,9 +372,7 @@ vgate_allow_rc r3 0 1
 vgate_assert r3 output-contains 'SUSPEND-RESUME: armed state='
 vgate_assert r3 python-archive tools/gate/spec-support/live-session-ux.pyar assert-r3-python-01
 
-vgate_file script-f3.txt <<'EOF'
-shutdown
-EOF
+vgate_file script-f3.txt --shared shutdown
 
 vgate_run f3 -- --profile '$RUN_DIR/prof.virelaivm' --virtio-fs '$RUN_DIR/prof.virelaivm/share' \
   --overlay-base '$RUN_DIR/base.img' --screen '$RUN_DIR/screen-f3' \
@@ -442,10 +388,7 @@ vgate_assert f3 output-contains 'open=1'
 vgate_assert f3 output-contains 'VM ended before the expected transcript'
 vgate_assert f3 snapshot-archive 'prof.virelaivm/share/CAPTURES/screen-f3-hostui-*' tools/gate/spec-support/live-session-ux.pyar assert-f3-snapshot-01
 
-vgate_file script-st3.txt <<'EOF'
-sysinfo
-exec GOUPD.ELF stage
-EOF
+vgate_file script-st3.txt --shared sysinfo-goupd-stage
 
 vgate_run st3 -- --profile '$RUN_DIR/prof.virelaivm' --cvc-file '$RUN_DIR/prof.virelaivm/share' \
   --overlay-base '$RUN_DIR/base.img' \

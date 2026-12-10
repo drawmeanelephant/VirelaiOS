@@ -21,14 +21,9 @@ vgate_runner_flags -Xswiftc -DSPIKE
 # opens first (its own `top: ready` is the gate) and NOTE.ELF second, so window
 # 2 is still GOTOP (moved, unfocused) and window 3 is still NOTE.ELF (newest,
 # focused) — the roles the two pixel expectations below were measured in.
-vgate_file script-A.txt <<'EOF'
-wnd start
-exec GOTOP.ELF
-EOF
+vgate_file script-A.txt --shared wnd-gotop
 
-vgate_file s2-A.txt <<'EOF'
-exec NOTE.ELF
-EOF
+vgate_file s2-A.txt --shared note
 
 vgate_file s3-A.txt <<'EOF'
 dui move 2 700 200
@@ -37,10 +32,7 @@ wm
 echo wm4-a-go
 EOF
 
-vgate_file script-B.txt <<'EOF'
-wnd start
-exec NOTE.ELF
-EOF
+vgate_file script-B.txt --shared wnd-note
 
 vgate_file s2-B.txt <<'EOF'
 dui

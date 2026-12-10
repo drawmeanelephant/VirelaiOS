@@ -4,9 +4,7 @@ vgate_name live-win-hig "milestone eight card U5: window chrome visible and move
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script.txt <<'EOF'
-exec WINLOOP.BIN
-EOF
+vgate_file script.txt --shared winloop
 
 vgate_file script2.txt <<'EOF'
 dui cycle

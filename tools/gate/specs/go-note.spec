@@ -14,9 +14,7 @@ vgate_file script-01.txt <<'EOF'
 echo rx-go-note-boot
 EOF
 
-vgate_file script2-01.txt <<'EOF'
-exec NOTE.ELF
-EOF
+vgate_file script2-01.txt --shared note
 
 vgate_file script3-01.txt <<'EOF'
 echo rx-go-note-restored

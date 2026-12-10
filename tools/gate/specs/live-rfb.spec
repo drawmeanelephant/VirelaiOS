@@ -25,10 +25,7 @@ vf rm SESSION.PANES
 exec GOTABWM.ELF --rfb-hermetic
 EOF
 
-vgate_file script2.txt <<'EOF'
-dui focus 0
-exec GOCALC.ELF
-EOF
+vgate_file script2.txt --shared focus-gocalc
 
 vgate_file script-venc.txt <<'EOF'
 net ip 10.0.0.1

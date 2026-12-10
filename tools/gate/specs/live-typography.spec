@@ -20,9 +20,7 @@ vgate_runner_flags -Xswiftc -DSPIKE
 # on window creation — the Go clients (NOTE.ELF, GOEDIT.ELF) never touch it, so
 # a Go client cannot carry this boot. M71g (#1566): SYSMON.BIN is deleted with
 # this card, so the font-heavy Zig app carrying the boot is DEVCONS.BIN.
-vgate_file script.txt <<'EOF'
-exec DEVCONS.BIN
-EOF
+vgate_file script.txt --shared devcons
 
 vgate_run 01 -- --screen '$RUN_DIR/screen' --via-virtio --cvc-snap --snapshot-out '$RUN_DIR/snap' --script '$RUN_DIR/script.txt' --snapshot-after "devcons: settled" --script-expect "devcons: settled" --script-expect-tail 2 --timeout 120
 

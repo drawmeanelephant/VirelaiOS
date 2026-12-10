@@ -17,9 +17,7 @@ vgate_name go-settings "issue #2574 M122e: GOSET's click surface — toggle row,
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script.txt <<'EOF'
-exec GOSET.ELF
-EOF
+vgate_file script.txt --shared goset
 
 vgate_file script3.txt <<'EOF'
 echo rx-goset-ok
@@ -74,9 +72,7 @@ vf mv GOTABWM.STAGE GOTABWM.ELF
 exec GOTABWM.ELF
 EOF
 
-vgate_file script2-02.txt <<'EOF'
-exec GOSET.ELF
-EOF
+vgate_file script2-02.txt --shared goset
 
 vgate_file script3-02.txt <<'EOF'
 exec GOCALC.ELF

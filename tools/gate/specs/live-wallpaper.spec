@@ -4,9 +4,7 @@ vgate_name live-wallpaper "M33 IMG4: WND.BIN desktop wallpaper"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script-wp.txt <<'EOF'
-wnd start
-EOF
+vgate_file script-wp.txt --shared wnd-start
 
 vgate_file s2-wp.txt <<'EOF'
 echo done-wp

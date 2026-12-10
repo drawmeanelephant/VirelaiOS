@@ -4,9 +4,7 @@ vgate_name live-m21-minimize-ws "M21 W3 minimize/restore + W4 workspace switchin
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script1.txt <<'EOF'
-exec M21DEMO.BIN
-EOF
+vgate_file script1.txt --shared m21demo
 
 vgate_file script2.txt <<'EOF'
 dui minimize 2

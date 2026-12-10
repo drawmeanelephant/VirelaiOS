@@ -1,0 +1,3 @@
+net ip 10.0.0.1
+net arp 10.0.0.2
+exec GOTABWM.ELF

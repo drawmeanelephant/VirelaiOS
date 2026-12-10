@@ -32,13 +32,7 @@ EOF
 
 # --- run 02: the seat-mediated drop ---
 
-vgate_file script-02.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-02.txt --shared boot-gotabwm-demo-tabs
 
 vgate_file script2-02.txt <<'EOF'
 dui focus 0
@@ -51,13 +45,7 @@ EOF
 
 # --- run 03: close -> reopen -> restored state ---
 
-vgate_file script-03.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-03.txt --shared boot-gotabwm-demo-tabs
 
 vgate_file script2-03.txt <<'EOF'
 dui focus 0
@@ -183,19 +171,13 @@ vgate_assert 03 serial-absent 'gopaint: open refused'
 
 # --- runs 04/05: GOPAINT through the STORE bundle path ---
 
-vgate_file script-04.txt <<'EOF'
-net ip 10.0.0.1
-net arp 10.0.0.2
-EOF
+vgate_file script-04.txt --shared net-10
 
 vgate_file script2-04.txt <<'EOF'
 exec GOSH.ELF -c "source /host/FLINTJ/P4.SH"
 EOF
 
-vgate_file script-05.txt <<'EOF'
-net ip 10.0.0.1
-net arp 10.0.0.2
-EOF
+vgate_file script-05.txt --shared net-10
 
 vgate_file script2-05.txt <<'EOF'
 exec GOSH.ELF -c "source /host/FLINTJ/P5.SH"

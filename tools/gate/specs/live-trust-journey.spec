@@ -88,10 +88,7 @@ EOF
 
 # Monitor `exec` is fire-and-forget; chain sequential legs through script-slot `-after` markers,
 # not lines in one file.
-vgate_file script-01a.txt <<'EOF'
-net ip 10.0.0.1
-net arp 10.0.0.2
-EOF
+vgate_file script-01a.txt --shared net-10
 
 vgate_file script-01x.txt <<'EOF'
 exec -u0 GOSTORE.ELF --remote=10.0.0.2:4879 --channel=/host/DROP

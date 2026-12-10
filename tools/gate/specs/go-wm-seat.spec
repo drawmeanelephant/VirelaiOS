@@ -13,11 +13,7 @@ vgate_name go-wm-seat "issues #1313/#1317/#1318 M57a+b+c: a Go WM registers the 
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script.txt <<'EOF'
-set GOMAXPROCS=1
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script.txt --shared boot-gotabwm-wm
 
 # Phase 2: forwarded while the program holds its own window and is WAITING for the blur.
 vgate_file script2.txt <<'EOF'
@@ -112,16 +108,9 @@ vgate_assert 01 serial-count 'dui[4]: user' 1
 vgate_assert 01 serial-absent 'gotabwm: agent'
 
 # run 02: the Go editor NOTE.ELF
-vgate_file script-02.txt <<'EOF'
-set GOMAXPROCS=1
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-02.txt --shared boot-gotabwm-wm
 
-vgate_file script2-02.txt <<'EOF'
-dui focus 0
-exec NOTE.ELF
-EOF
+vgate_file script2-02.txt --shared focus-note
 
 vgate_file script3-02.txt <<'EOF'
 dui
@@ -154,16 +143,9 @@ vgate_assert 02 serial-contains 'dui: windows=4 focused='
 # run 03: the seat's own clock/status chrome
 # `vf rm SESSION.TABS` first: earlier legs leave a hosted app's session row on this share, and a
 # restored tab would print the `tab open id=` line this leg asserts absent.
-vgate_file script-03.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm SESSION.TABS
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-03.txt --shared boot-gotabwm-tabs
 
-vgate_file script2-03.txt <<'EOF'
-dui focus 0
-EOF
+vgate_file script2-03.txt --shared focus-0
 
 vgate_file script3-03.txt <<'EOF'
 echo rx-gotabwm-chrome-ok
@@ -185,11 +167,7 @@ vgate_assert 03 serial-contains 'gotabwm: holding seat'
 vgate_assert 03 serial-absent 'gotabwm: tab open id='
 
 # run 04: the seat HOSTS GOVIEW.ELF
-vgate_file script-04.txt <<'EOF'
-set GOMAXPROCS=1
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-04.txt --shared boot-gotabwm-wm
 
 vgate_file script2-04.txt <<'EOF'
 dui focus 0
@@ -292,14 +270,7 @@ vgate_assert 05 serial-absent 'gotabwm: agent'
 # Use --input-string, not chords: arrows over cv-input arrive as non-atomic CSI bytes and
 # keys.Decode treats ESC as KeyEsc. The toast click uses (112,702), the center of
 # notifyRect(1280,720,0), and is scheduled on paint rather than request.
-vgate_file script-06.txt <<'EOF'
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-vf rm NOTIFY.HIST
-set GOMAXPROCS=1
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-06.txt --shared preboot-gotabwm-clean-notify
 
 vgate_file script2-06.txt <<'EOF'
 dui focus 0
@@ -377,9 +348,7 @@ set GOMAXPROCS=1
 exec GOTABWM.ELF
 EOF
 
-vgate_file script2-07.txt <<'EOF'
-dui focus 0
-EOF
+vgate_file script2-07.txt --shared focus-0
 
 vgate_file script3-07.txt <<'EOF'
 kill GOTABWM.ELF
@@ -423,10 +392,7 @@ settings set audio_volume 25
 exec GOTABWM.ELF
 EOF
 
-vgate_file script2-08.txt <<'EOF'
-dui focus 0
-exec GOSET.ELF
-EOF
+vgate_file script2-08.txt --shared focus-goset
 
 vgate_file script3-08.txt <<'EOF'
 sound
@@ -633,14 +599,9 @@ vgate_assert 11 serial-contains 'rx-gotabwm-snd-nodev-ok'
 vgate_assert 11 serial-absent 'gotabwm: agent'
 
 # run 12: the agent indicator + milestone notify lanes
-vgate_file script-12.txt <<'EOF'
-set GOMAXPROCS=1
-exec GOTABWM.ELF
-EOF
+vgate_file script-12.txt --shared boot-gotabwm
 
-vgate_file script2-12.txt <<'EOF'
-dui focus 0
-EOF
+vgate_file script2-12.txt --shared focus-0
 
 vgate_file script3-12.txt <<'EOF'
 vf mv AGENT/STAGED/R1 AGENT/AUDIT/RCPT-b0000001-00000002
@@ -698,14 +659,9 @@ vgate_assert 12 python-archive tools/gate/spec-support/go-wm-seat.pyar assert-12
 vgate_assert 12 snapshot-archive 'snap-12-*.raw' tools/gate/spec-support/go-wm-seat.pyar assert-12-snapshot-01
 
 # run 13: the session close takes the badge back down
-vgate_file script-13.txt <<'EOF'
-set GOMAXPROCS=1
-exec GOTABWM.ELF
-EOF
+vgate_file script-13.txt --shared boot-gotabwm
 
-vgate_file script2-13.txt <<'EOF'
-dui focus 0
-EOF
+vgate_file script2-13.txt --shared focus-0
 
 vgate_file script3-13.txt <<'EOF'
 vf mv AGENT/STAGED/R2 AGENT/AUDIT/RCPT-b0000001-00000002
@@ -734,14 +690,9 @@ vgate_assert 13 python-archive tools/gate/spec-support/go-wm-seat.pyar assert-13
 # run 14: flags-off is byte-silent
 # The watch's probe comes back unserved, so the boot never prints a line: not the armed marker,
 # not the catch-up, not a verb line, nothing.
-vgate_file script-14.txt <<'EOF'
-set GOMAXPROCS=1
-exec GOTABWM.ELF
-EOF
+vgate_file script-14.txt --shared boot-gotabwm
 
-vgate_file script2-14.txt <<'EOF'
-dui focus 0
-EOF
+vgate_file script2-14.txt --shared focus-0
 
 vgate_file script3-14.txt <<'EOF'
 echo rx-gotabwm-off-ok
@@ -779,10 +730,7 @@ wm
 exec GOTABWM.ELF
 EOF
 
-vgate_file script2-15.txt <<'EOF'
-dui focus 0
-exec GOEDIT.ELF
-EOF
+vgate_file script2-15.txt --shared focus-goedit
 
 vgate_file script3-15.txt <<'EOF'
 wm
@@ -845,14 +793,7 @@ vgate_setup_python_archive tools/gate/spec-support/go-wm-seat.pyar setup-08
 # The rms are load-bearing: earlier SESSION.TABS rows reexec tabs that race the declare the
 # pointer batch anchors on, and restored NOTIFY.HIST toasts can fill early rows so the scripted
 # (876,227) click hits a stale row instead of the progress row's Cancel.
-vgate_file script-16.txt <<'EOF'
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-vf rm NOTIFY.HIST
-set GOMAXPROCS=1
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-16.txt --shared preboot-gotabwm-clean-notify
 
 vgate_file script2-16.txt <<'EOF'
 dui focus 0
@@ -945,13 +886,7 @@ vgate_assert 17 serial-contains 'gotabwm: refusal act retry MISSING.ELF ENOENT'
 # `--host-clip-in` before anything reaches the guest.
 vgate_setup_python_archive tools/gate/spec-support/go-wm-seat.pyar setup-10
 
-vgate_file script-18.txt <<'EOF'
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-set GOMAXPROCS=1
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-18.txt --shared preboot-gotabwm-demo-tabs
 vgate_file script2-18.txt <<'EOF'
 clip m123a-denied
 EOF
@@ -981,13 +916,7 @@ vgate_assert 18 serial-contains 'verdict=measured name=GOSET.ELF'
 vgate_assert 18 serial-contains 'goset: declare accepted'
 
 # run 19: the launcher's zero-match state
-vgate_file script-19.txt <<'EOS'
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-set GOMAXPROCS=1
-wm
-exec GOTABWM.ELF
-EOS
+vgate_file script-19.txt --shared preboot-gotabwm-demo-tabs
 
 # The triggers name the FULL query's marker: `z` and `zz` print their own n=1 lines, so only
 # complete `q=zzz n=1` can satisfy them; partial input cannot race ahead of keystroke pacing.
@@ -1112,9 +1041,7 @@ exec GOCALC.ELF
 exec NOTE.ELF
 EOF
 
-vgate_file script3-21.txt <<'EOF'
-exec GOCALC.ELF
-EOF
+vgate_file script3-21.txt --shared gocalc
 
 vgate_run 21 -- \
     --via-virtio \

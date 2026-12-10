@@ -54,9 +54,7 @@ vgate_assert 01 serial-absent 'm91: trace ERROR'
 vgate_assert 01 snapshot-archive 'screen-after' tools/gate/spec-support/go-wm-console-ink.pyar assert-01-snapshot-01
 
 # Run 02 restores run 01's single-tab session and explicitly starts one GOSH.
-vgate_file script.txt <<'EOF'
-exec GOSH.ELF
-EOF
+vgate_file script.txt --shared gosh
 
 vgate_file presentation-end.txt <<'EOF'
 tasks

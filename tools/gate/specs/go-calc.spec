@@ -13,14 +13,9 @@ vgate_name go-calc "issues #1378/#2201: a fixed-point decimal + programmer-mode 
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script.txt <<'EOF'
-tabwm
-tabwm start
-EOF
+vgate_file script.txt --shared tabwm-init
 
-vgate_file script2.txt <<'EOF'
-exec GOCALC.ELF
-EOF
+vgate_file script2.txt --shared gocalc
 
 vgate_file script3.txt <<'EOF'
 dui close 2
@@ -39,9 +34,7 @@ EOF
 
 # Run 04 (pad leg) boots with NO seat so the kernel's own pointer path delivers MOUSE_* to the
 # app window: the script is just the exec.
-vgate_file script-pad.txt <<'EOF'
-exec GOCALC.ELF
-EOF
+vgate_file script-pad.txt --shared gocalc
 
 vgate_file script3-pad.txt <<'EOF'
 echo rx-gocalc-pad-ok
@@ -180,18 +173,9 @@ vgate_assert 05 serial-contains 'rx-gocalc-pixels'
 vgate_assert 05 snapshot-archive 'snap-05-*.raw' tools/gate/spec-support/go-calc.pyar assert-05-snapshot-01
 
 # run 06: the state leg under GOTABWM
-vgate_file script-06.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-06.txt --shared boot-gotabwm-demo-tabs
 
-vgate_file script2-06.txt <<'EOF'
-dui focus 0
-exec GOCALC.ELF
-EOF
+vgate_file script2-06.txt --shared focus-gocalc
 
 vgate_file script3-06.txt <<'EOF'
 echo rx-gocalc-state-ok

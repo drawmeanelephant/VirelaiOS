@@ -12,9 +12,7 @@ vgate_name live-sh "#1078 SH2 userland shell: builtins, cd, external app + Up-hi
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script.txt <<'EOF'
-exec GOSH.ELF serial
-EOF
+vgate_file script.txt --shared gosh-serial
 
 vgate_setup_python_archive tools/gate/spec-support/live-sh.pyar setup-01
 

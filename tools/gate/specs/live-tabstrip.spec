@@ -18,10 +18,7 @@ vgate_runner_flags -Xswiftc -DSPIKE
 # frame carried the desktop fill and no client pixels anywhere). Exec'ing
 # TABHOLD only after the client's own `top: ready` puts the attach after the
 # container exists, which is the order these coordinates were derived from.
-vgate_file script-A.txt <<'EOF'
-wnd start
-exec GOTOP.ELF
-EOF
+vgate_file script-A.txt --shared wnd-gotop
 
 vgate_file script2-A.txt <<'EOF'
 exec TABHOLD.BIN

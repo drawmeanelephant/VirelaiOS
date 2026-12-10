@@ -21,9 +21,7 @@ exec FLINT.ELF init --name=godiff --src=/host/GODIFF
 exec GOTABWM.ELF
 EOF
 
-vgate_file script-seat.txt <<'EOF'
-exec GOTABWM.ELF
-EOF
+vgate_file script-seat.txt --shared gotabwm
 
 vgate_file script-open-diff.txt <<'EOF'
 exec -u0 GOEDIT.ELF /host/GODIFF/diff.go

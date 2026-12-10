@@ -18,9 +18,7 @@ EOF
 # — the terminal and the clock are the fixed windows — and the run asserts the
 # program's own `gowin: open id=` line, so a drift in that id shows up as a
 # failed gate rather than a silent pass.
-vgate_file script2.txt <<'EOF'
-dui close 2
-EOF
+vgate_file script2.txt --shared dui-close-2
 
 vgate_setup_python_archive tools/gate/spec-support/go-win.pyar setup-01
 

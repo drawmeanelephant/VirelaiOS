@@ -10,17 +10,13 @@ vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_repeat 1 BOOTS
 
-vgate_file script-seat.txt <<'EOF'
-exec GOTABWM.ELF
-EOF
+vgate_file script-seat.txt --shared gotabwm
 
 vgate_file script-files.txt <<'EOF'
 exec GOFILES.ELF /host/NFY
 EOF
 
-vgate_file script-nop.txt <<'EOF'
-echo run03-booted
-EOF
+vgate_file script-nop.txt --shared echo-run03-booted
 
 vgate_setup_python_archive tools/gate/spec-support/live-host-notify.pyar setup-01
 

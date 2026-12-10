@@ -13,13 +13,7 @@ vgate_name go-drag "M124a-2 #2677: GOFILES drags a file onto GOEDIT (text/plain 
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script-01.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-01.txt --shared boot-gotabwm-demo-tabs
 
 # The second app's exec is sequenced after `gofiles: ready` so GOFILES deterministically owns tab
 # 0. Focus GOFILES before the split: the focused tab takes child A (left/top) and the next
@@ -29,17 +23,9 @@ dui focus 0
 exec GOFILES.ELF /host/DRAG
 EOF
 
-vgate_file script3-01.txt <<'EOF'
-exec GOEDIT.ELF
-EOF
+vgate_file script3-01.txt --shared goedit
 
-vgate_file script-02.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-02.txt --shared boot-gotabwm-demo-tabs
 
 vgate_file script2-02.txt <<'EOF'
 dui focus 0
@@ -154,30 +140,16 @@ vgate_assert 02 serial-absent 'gview: drop decode'
 # notice posts. No split is needed because GOTERM proposes the content viewport and (640,422)
 # sits inside it; `mc` is buttons bit2 in the runner grammar.
 
-vgate_file script-03.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-03.txt --shared boot-gotabwm-demo-tabs
 
 vgate_file script2-03.txt <<'EOF'
 dui focus 0
 exec GOEDIT.ELF /host/SEL.TXT
 EOF
 
-vgate_file script3-03.txt <<'EOF'
-exec GOTERM.ELF
-EOF
+vgate_file script3-03.txt --shared goterm
 
-vgate_file script-04.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-04.txt --shared boot-gotabwm-demo-tabs
 
 vgate_file script2-04.txt <<'EOF'
 dui focus 0
@@ -188,22 +160,14 @@ vgate_file script3-04.txt <<'EOF'
 exec GOFILES.ELF /host/DRAG
 EOF
 
-vgate_file script-05.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-05.txt --shared boot-gotabwm-demo-tabs
 
 vgate_file script2-05.txt <<'EOF'
 dui focus 0
 exec GOFILES.ELF /host/DRAG
 EOF
 
-vgate_file script3-05.txt <<'EOF'
-exec NOTE.ELF
-EOF
+vgate_file script3-05.txt --shared note
 
 vgate_setup_python_archive tools/gate/spec-support/go-drag.pyar setup-02
 

@@ -14,13 +14,9 @@ vgate_name go-fileman "M74a + M81a #1761 + M125c #2588 + M124b #2581 + M124d #25
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script.txt <<'EOF'
-exec GOFILES.ELF /host/FM
-EOF
+vgate_file script.txt --shared gofiles-fm
 
-vgate_file script2.txt <<'EOF'
-dui
-EOF
+vgate_file script2.txt --shared dui
 
 vgate_file script3.txt <<'EOF'
 dui close 2
@@ -31,9 +27,7 @@ vgate_file script6.txt <<'EOF'
 exec GOFILES.ELF /host/FM2
 EOF
 
-vgate_file script4.txt <<'EOF'
-dui
-EOF
+vgate_file script4.txt --shared dui
 
 vgate_file script5.txt <<'EOF'
 dui close 2
@@ -90,9 +84,7 @@ dui close 2
 echo rx-go-fileman-openwith-ok
 EOF
 
-vgate_file script11.txt <<'EOF'
-dui
-EOF
+vgate_file script11.txt --shared dui
 
 vgate_file script12.txt <<'EOF'
 dui close 2
@@ -316,14 +308,7 @@ vgate_assert 06 serial-absent 'gofiles: no /dev/tty'
 vgate_assert 06 python-archive tools/gate/spec-support/go-fileman.pyar assert-06-python-01
 
 # run 07, session SAVE on the snapshot chord
-vgate_file script-07.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-vf rm SNAPSHOT.BUNDLE
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-07.txt --shared boot-gotabwm-demo-tabs-snap
 
 vgate_file script2-07.txt <<'EOF'
 dui focus 0
@@ -368,16 +353,9 @@ vgate_assert 07 python-archive tools/gate/spec-support/go-fileman.pyar assert-07
 vgate_assert 07 serial-contains 'rx-go-fileman-state-save-ok'
 
 # run 08, the RESTORE half
-vgate_file script-08.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm SNAPSHOT.BUNDLE
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-08.txt --shared boot-gotabwm-snap
 
-vgate_file script2-08.txt <<'EOF'
-dui focus 0
-EOF
+vgate_file script2-08.txt --shared focus-0
 
 vgate_file script3-08.txt <<'EOF'
 wm
@@ -579,9 +557,7 @@ vgate_assert 13 serial-contains 'rx-go-fileman-execrefusal-ok'
 vgate_assert 13 serial-absent 'gofiles: open launched NOTES.TXT handler=MISSING.ELF'
 
 # run 14: the '?' chord-hint overlay
-vgate_file script-14.txt <<'EOFX'
-exec GOFILES.ELF /host/FM
-EOFX
+vgate_file script-14.txt --shared gofiles-fm
 
 vgate_file script3-14.txt <<'EOFX'
 dui close 2
@@ -605,9 +581,7 @@ vgate_assert 14 serial-contains 'gofiles: hints close'
 vgate_assert 14 serial-contains 'gofiles OK'
 
 # run 15: the mount table + pins
-vgate_file script-15.txt <<'EOFM'
-exec GOFILES.ELF /host/FM
-EOFM
+vgate_file script-15.txt --shared gofiles-fm
 
 vgate_file script2-15.txt <<'EOFM'
 echo rx-go-fileman-mounts-ok
@@ -1381,13 +1355,7 @@ vgate_assert 23 serial-absent 'gofiles: open launch refused'
 # OUTSIDE.TXT is the negative control; the receiver's pre-existing SUB.TAR bytes must survive.
 vgate_setup_python_archive tools/gate/spec-support/go-fileman.pyar setup-14
 
-vgate_file script-24.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-24.txt --shared boot-gotabwm-demo-tabs
 
 vgate_file script2-24.txt <<'EOF'
 dui focus 0

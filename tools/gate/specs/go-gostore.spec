@@ -16,49 +16,31 @@ vgate_share none
 vgate_runner_flags -Xswiftc -DSPIKE
 
 # scripts
-vgate_file script-01a.txt <<'EOF'
-net ip 10.0.0.1
-net arp 10.0.0.2
-EOF
+vgate_file script-01a.txt --shared net-10
 
 vgate_file script-01x.txt <<'EOF'
 exec GOSTORE.ELF --remote=10.0.0.2:4857 --channel=/host/DROP
 EOF
 
-vgate_file script-01b.txt <<'EOF'
-exec GOHELLO.ELF
-EOF
+vgate_file script-01b.txt --shared gohello
 
-vgate_file script-02a.txt <<'EOF'
-net ip 10.0.0.1
-net arp 10.0.0.2
-EOF
+vgate_file script-02a.txt --shared net-10
 
 vgate_file script-02b.txt <<'EOF'
 exec GOSTORE.ELF --remote=10.0.0.2:4858 --channel=/host/DROPV2
 EOF
 
-vgate_file script-02c.txt <<'EOF'
-exec GOHELLO.ELF
-EOF
+vgate_file script-02c.txt --shared gohello
 
-vgate_file script-03a.txt <<'EOF'
-net ip 10.0.0.1
-net arp 10.0.0.2
-EOF
+vgate_file script-03a.txt --shared net-10
 
 vgate_file script-03x.txt <<'EOF'
 exec GOSTORE.ELF --remote=10.0.0.2:4857 --channel=/host/DROPV2
 EOF
 
-vgate_file script-03b.txt <<'EOF'
-exec GOHELLO.ELF
-EOF
+vgate_file script-03b.txt --shared gohello
 
-vgate_file script-04a.txt <<'EOF'
-net ip 10.0.0.1
-net arp 10.0.0.2
-EOF
+vgate_file script-04a.txt --shared net-10
 
 vgate_file script-04x.txt <<'EOF'
 exec GOSTORE.ELF --remote=10.0.0.2:4858 --channel=/host/DROPV2 --kill-at=prev
@@ -68,23 +50,15 @@ vgate_file script-04b.txt <<'EOF'
 kill GOSTORE.ELF
 EOF
 
-vgate_file script-05a.txt <<'EOF'
-net ip 10.0.0.1
-net arp 10.0.0.2
-EOF
+vgate_file script-05a.txt --shared net-10
 
 vgate_file script-05x.txt <<'EOF'
 exec GOSTORE.ELF --remote=10.0.0.2:4857 --channel=/host/DROPV2
 EOF
 
-vgate_file script-05b.txt <<'EOF'
-exec GOHELLO.ELF
-EOF
+vgate_file script-05b.txt --shared gohello
 
-vgate_file script-06a.txt <<'EOF'
-net ip 10.0.0.1
-net arp 10.0.0.2
-EOF
+vgate_file script-06a.txt --shared net-10
 
 vgate_file script-06x.txt <<'EOF'
 exec GOSTORE.ELF --remote=10.0.0.2:4858 --channel=/host/DROPV2BAD
@@ -94,10 +68,7 @@ vgate_file script-06b.txt <<'EOF'
 echo rx-gostore-06-ok
 EOF
 
-vgate_file script-07a.txt <<'EOF'
-net ip 10.0.0.1
-net arp 10.0.0.2
-EOF
+vgate_file script-07a.txt --shared net-10
 
 vgate_file script-07x.txt <<'EOF'
 exec GOSTORE.ELF --remote=10.0.0.2:4857 --channel=/host/DROPBADDESC
@@ -107,10 +78,7 @@ vgate_file script-07b.txt <<'EOF'
 echo rx-gostore-07-ok
 EOF
 
-vgate_file script-08a.txt <<'EOF'
-net ip 10.0.0.1
-net arp 10.0.0.2
-EOF
+vgate_file script-08a.txt --shared net-10
 
 vgate_file script-08x.txt <<'EOF'
 exec GOSTORE.ELF --remote=10.0.0.2:4857 --channel=/host/DROP
@@ -124,10 +92,7 @@ vgate_file script-08c.txt <<'EOF'
 echo rx-gostore-08-done
 EOF
 
-vgate_file script-09a.txt <<'EOF'
-net ip 10.0.0.1
-net arp 10.0.0.2
-EOF
+vgate_file script-09a.txt --shared net-10
 
 vgate_file script-09b.txt <<'EOF'
 exec GOSTORE.ELF --remote=10.0.0.2:4857 --channel=/host/DROPV2 --tear=/host/GOHELLO.ELF.prev
@@ -137,10 +102,7 @@ vgate_file script-09c.txt <<'EOF'
 echo rx-gostore-09-ok
 EOF
 
-vgate_file script-10a.txt <<'EOF'
-net ip 10.0.0.1
-net arp 10.0.0.2
-EOF
+vgate_file script-10a.txt --shared net-10
 
 vgate_file script-10b.txt <<'EOF'
 exec GOSTORE.ELF --remote=10.0.0.2:4858 --channel=/host/DROPV2 --tear=/host/GOHELLO.ELF
@@ -150,10 +112,7 @@ vgate_file script-10c.txt <<'EOF'
 echo rx-gostore-10-ok
 EOF
 
-vgate_file script-11a.txt <<'EOF'
-net ip 10.0.0.1
-net arp 10.0.0.2
-EOF
+vgate_file script-11a.txt --shared net-10
 
 vgate_file script-11x.txt <<'EOF'
 exec GOSTORE.ELF --remote=10.0.0.2:4857 --channel=/host/DROPV2
@@ -163,23 +122,15 @@ vgate_file script-11b.txt <<'EOF'
 echo rx-gostore-11-ok
 EOF
 
-vgate_file script-12a.txt <<'EOF'
-net ip 10.0.0.1
-net arp 10.0.0.2
-EOF
+vgate_file script-12a.txt --shared net-10
 
 vgate_file script-12x.txt <<'EOF'
 exec GOSTORE.ELF --remote=10.0.0.2:4858 --channel=/host/DROPV2
 EOF
 
-vgate_file script-12b.txt <<'EOF'
-exec GOHELLO.ELF
-EOF
+vgate_file script-12b.txt --shared gohello
 
-vgate_file script-13a.txt <<'EOF'
-net ip 10.0.0.1
-net arp 10.0.0.2
-EOF
+vgate_file script-13a.txt --shared net-10
 
 vgate_file script-13x.txt <<'EOF'
 exec GOSTORE.ELF --remote=10.0.0.2:4857 --channel=/host/DROP
@@ -189,10 +140,7 @@ vgate_file script-13b.txt <<'EOF'
 exec NEEDY.ELF
 EOF
 
-vgate_file script-14a.txt <<'EOF'
-net ip 10.0.0.1
-net arp 10.0.0.2
-EOF
+vgate_file script-14a.txt --shared net-10
 
 vgate_file script-14x.txt <<'EOF'
 exec GOSTORE.ELF --remote=10.0.0.2:4857 --channel=/host/DROP

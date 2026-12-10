@@ -1,0 +1,4 @@
+set GOMAXPROCS=1
+vf rm SESSION.TABS
+wm
+exec GOTABWM.ELF

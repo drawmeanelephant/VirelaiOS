@@ -12,10 +12,7 @@ vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_setup_python_archive tools/gate/spec-support/common.pyar seed-m91-presentation-trace
 
-vgate_file script.txt <<'EOF'
-wm
-wnd start
-EOF
+vgate_file script.txt --shared wm-wnd-start
 
 # Dumped after the burst has had time to land: the `wm` row carries the
 # rate window and both latency aggregates, and the `timer` row carries the

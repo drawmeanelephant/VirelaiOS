@@ -13,10 +13,7 @@ vgate_name live-term "#1082 SH6 + M72b + M73d #1628: GOTERM window tty paints SG
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script.txt <<'EOF'
-set GOMAXPROCS=1
-exec GOTERM.ELF
-EOF
+vgate_file script.txt --shared boot-goterm
 
 vgate_file script2.txt <<'EOF'
 echo shot-term-pixels

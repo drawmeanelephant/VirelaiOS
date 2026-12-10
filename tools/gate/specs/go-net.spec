@@ -610,9 +610,7 @@ func main() {
 }
 EOF
 
-vgate_file script-v6-ready.txt <<'EOF'
-echo v6-ready
-EOF
+vgate_file script-v6-ready.txt --shared echo-v6-ready
 
 vgate_file script-v6.txt <<'EOF'
 net ndp 2001:db8:64::ff:fe00:2

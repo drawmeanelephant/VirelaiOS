@@ -12,9 +12,7 @@ vgate_file script-reboot.txt <<'EOF'
 reboot
 EOF
 
-vgate_file script-shutdown.txt <<'EOF'
-shutdown
-EOF
+vgate_file script-shutdown.txt --shared shutdown
 
 # warm-cold: reboot,shutdown (b) the legs exercise EFI ResetSystem — a
 #   leg that restores a checkpoint and then reboots tests reboot semantics,

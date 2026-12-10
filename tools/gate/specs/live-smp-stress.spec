@@ -23,9 +23,7 @@ EOF
 # only starting, so its counters are early-window — and script2's `smp`,
 # fired after the first `smpnet` heartbeat with all four hammers
 # mid-load. The contention reading quotes the script2 report.
-vgate_file script2.txt <<'EOF'
-smp
-EOF
+vgate_file script2.txt --shared smp
 
 # The FILE hammer's fixture (the READ side of its round trips): legacy
 # planted it in the share with no trailing newline (40 bytes) — the

@@ -12,9 +12,7 @@ vgate_name live-wnd8-drain "WMS5 Gate 2 + WMS8 Gates 2/3/5/6 merged: drained dec
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script-A.txt <<'EOF'
-exec NOTE.ELF
-EOF
+vgate_file script-A.txt --shared note
 
 vgate_file s2-A.txt <<'EOF'
 dui
@@ -26,10 +24,7 @@ dui
 echo shim-done
 EOF
 
-vgate_file script-B.txt <<'EOF'
-wnd start
-exec NOTE.ELF
-EOF
+vgate_file script-B.txt --shared wnd-note
 
 vgate_file s2-B.txt <<'EOF'
 dui

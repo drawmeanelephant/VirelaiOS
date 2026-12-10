@@ -12,14 +12,9 @@ vgate_name go-menubar "M190d #3239: GOFILES menubar — F10 engages, File menu o
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script.txt <<'EOFS'
-tabwm
-tabwm start
-EOFS
+vgate_file script.txt --shared tabwm-init
 
-vgate_file script2.txt <<'EOFS'
-exec GOFILES.ELF /host/FM
-EOFS
+vgate_file script2.txt --shared gofiles-fm
 
 vgate_file script3.txt <<'EOFS'
 dui close 2

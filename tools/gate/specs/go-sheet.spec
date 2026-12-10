@@ -10,9 +10,7 @@ vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_repeat 3
 
-vgate_file script.txt <<'EOF'
-exec GOSHEET.ELF
-EOF
+vgate_file script.txt --shared gosheet
 
 vgate_file script3.txt <<'EOF'
 echo rx-gosheet-01
@@ -117,9 +115,7 @@ vgate_assert 03 serial-contains 'rx-gosheet-03'
 vgate_assert 03 snapshot-archive 'snap-03-*.raw' tools/gate/spec-support/go-sheet.pyar assert-03-snapshot-01
 
 # run 04: FilePicker open -> CSV import
-vgate_file script-04.txt <<'EOF'
-exec GOSHEET.ELF
-EOF
+vgate_file script-04.txt --shared gosheet
 
 vgate_file script3-04.txt <<'EOF'
 echo rx-gosheet-04
@@ -183,13 +179,7 @@ vgate_assert 05 serial-contains 'rx-gosheet-05'
 vgate_assert 05 python-archive tools/gate/spec-support/go-sheet.pyar assert-05-python-01
 
 # run 06: save_state through close + reopen (the seat leg)
-vgate_file script-06.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-06.txt --shared boot-gotabwm-demo-tabs
 
 vgate_file script2-06.txt <<'EOF'
 dui focus 0
@@ -280,14 +270,7 @@ vgate_assert 07 serial-contains 'rx-gosheet-07'
 vgate_assert 07 python-archive tools/gate/spec-support/go-sheet.pyar assert-07-python-01
 
 # run 08: fill series, seat undo, column formats
-vgate_file script-08.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-vf rm SNAPSHOT.BUNDLE
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-08.txt --shared boot-gotabwm-demo-tabs-snap
 
 vgate_file script2-08.txt <<'EOF'
 dui focus 0
@@ -339,12 +322,7 @@ vgate_assert 08 snapshot-archive 'snap-08-*.raw' tools/gate/spec-support/go-shee
 # A fresh boot on the share run 08 left: the seat loads SESSION.TABS, re-execs GOSHEET.ELF, and
 # the v2 blob restores the three cells (A1=1, A2=2, B1=0.5 — A3..A10 stayed undone) plus column
 # B's percent format.
-vgate_file script-09.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm SNAPSHOT.BUNDLE
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-09.txt --shared boot-gotabwm-snap
 
 vgate_file script3-09.txt <<'EOF'
 echo rx-gosheet-09
@@ -415,9 +393,7 @@ vgate_assert 10 share-contains 'RT.SHEET' '=a1+a1'
 vgate_assert 10 share-contains 'RT.SHEET' '=b1+a1'
 
 # run 11: relaunch, open, same raw formulas + recalculated values
-vgate_file script-11.txt <<'EOF'
-exec GOSHEET.ELF
-EOF
+vgate_file script-11.txt --shared gosheet
 
 vgate_file script3-11.txt <<'EOF'
 echo rx-gosheet-11

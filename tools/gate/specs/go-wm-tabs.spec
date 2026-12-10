@@ -14,17 +14,9 @@ vgate_name go-wm-tabs "issues #1400–#1405/#1426 + #1564 + #1707 + #1718 + #255
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script.txt <<'EOF'
-set GOMAXPROCS=1
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script.txt --shared boot-gotabwm-wm
 
-vgate_file script2.txt <<'EOF'
-dui focus 0
-exec GOCALC.ELF
-exec NOTE.ELF
-EOF
+vgate_file script2.txt --shared focus-gocalc-note
 
 vgate_file script3.txt <<'EOF'
 wm
@@ -32,26 +24,16 @@ dui
 echo rx-gotabwm-tabs-ok
 EOF
 
-vgate_file script-02.txt <<'EOF'
-set GOMAXPROCS=1
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-02.txt --shared boot-gotabwm-wm
 
-vgate_file script2-02.txt <<'EOF'
-dui focus 0
-EOF
+vgate_file script2-02.txt --shared focus-0
 
 vgate_file script3-02.txt <<'EOF'
 wm
 echo rx-gotabwm-session-ok
 EOF
 
-vgate_file script-03.txt <<'EOF'
-set GOMAXPROCS=1
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-03.txt --shared boot-gotabwm-wm
 
 vgate_file script2-03.txt <<'EOF'
 dui focus 0
@@ -249,17 +231,9 @@ vgate_assert 03 python-archive tools/gate/spec-support/go-wm-tabs.pyar assert-03
 # `ctrl-shift-f` is Zig's BT6 binding; GOTABWM's only other ctrl-shift letter chords then were
 # ctrl-shift-p (pin — the palette's chord now) and friends.: the chords are anchored on
 # pin-stay's own marker — NOT on a client-side marker like `note: tab-aware`.
-vgate_file script-04.txt <<'EOF'
-set GOMAXPROCS=1
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-04.txt --shared boot-gotabwm-wm
 
-vgate_file script2-04.txt <<'EOF'
-dui focus 0
-exec GOCALC.ELF
-exec NOTE.ELF
-EOF
+vgate_file script2-04.txt --shared focus-gocalc-note
 
 vgate_file script3-04.txt <<'EOF'
 wm
@@ -295,15 +269,9 @@ vgate_assert 04 python-archive tools/gate/spec-support/go-wm-tabs.pyar assert-04
 vgate_assert 04 python-archive tools/gate/spec-support/go-wm-tabs.pyar assert-04-python-02
 
 # --- Run 05: the empty-strip start surface, as PIXELS. ---
-vgate_file script-05.txt <<'EOF'
-set GOMAXPROCS=1
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-05.txt --shared boot-gotabwm-wm
 
-vgate_file script2-05.txt <<'EOF'
-dui focus 0
-EOF
+vgate_file script2-05.txt --shared focus-0
 
 vgate_file script3-05.txt <<'EOF'
 wm
@@ -341,15 +309,9 @@ vgate_assert 05 snapshot-archive 'screen-05-after*' tools/gate/spec-support/go-w
 # Serial only, so the present-race that forced run 05 onto an rx marker cannot bite here.
 vgate_assert 05 python-archive tools/gate/spec-support/go-wm-tabs.pyar assert-05-python-02
 
-vgate_file script-06.txt <<'EOF'
-set GOMAXPROCS=1
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-06.txt --shared boot-gotabwm-wm
 
-vgate_file script2-06.txt <<'EOF'
-dui focus 0
-EOF
+vgate_file script2-06.txt --shared focus-0
 
 vgate_file script3-06.txt <<'EOF'
 wm
@@ -390,17 +352,9 @@ vgate_assert 06 python-archive tools/gate/spec-support/go-wm-tabs.pyar assert-06
 # choreography never fires: no reorder, no unsplit, no session write, and LAYOUT.txt keeps the
 # sash geometry.
 # Anchor the drag after the split chord; anchoring on the choreography's own split cannot land.
-vgate_file script-07.txt <<'EOF'
-set GOMAXPROCS=1
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-07.txt --shared boot-gotabwm-wm
 
-vgate_file script2-07.txt <<'EOF'
-dui focus 0
-exec GOCALC.ELF
-exec NOTE.ELF
-EOF
+vgate_file script2-07.txt --shared focus-gocalc-note
 
 vgate_file script3-07.txt <<'EOF'
 wm
@@ -470,11 +424,7 @@ vgate_assert 07 python-archive tools/gate/spec-support/go-wm-tabs.pyar assert-07
 # `gofiles: nav back to`, a marker only the hosted app can print (so a broken round trip fails
 # the run rather than being skipped).
 # The two strokes are DELIBERATELY in two stages, each gated on a marker the app prints.
-vgate_file script-08.txt <<'EOF'
-set GOMAXPROCS=1
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-08.txt --shared boot-gotabwm-wm
 
 vgate_file script2-08.txt <<'EOF'
 dui focus 0
@@ -524,19 +474,9 @@ vgate_assert 08 serial-absent '\[EXC\]'
 vgate_assert 08 python-archive tools/gate/spec-support/go-wm-tabs.pyar assert-08-python-01
 
 # --- SESSION.TABS records what the USER did ---
-vgate_file script-09.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-09.txt --shared boot-gotabwm-demo-tabs
 
-vgate_file script2-09.txt <<'EOF'
-dui focus 0
-exec GOCALC.ELF
-exec NOTE.ELF
-EOF
+vgate_file script2-09.txt --shared focus-gocalc-note
 
 vgate_file script3-09.txt <<'EOF'
 wm
@@ -601,15 +541,9 @@ vgate_assert 09 python-archive tools/gate/spec-support/go-wm-tabs.pyar assert-09
 # --- +: the second boot re-execs it ---
 # The rx marker waits on `session live` so the serial and LAYOUT.txt both describe the settled
 # strip.
-vgate_file script-10.txt <<'EOF'
-set GOMAXPROCS=1
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-10.txt --shared boot-gotabwm-wm
 
-vgate_file script2-10.txt <<'EOF'
-dui focus 0
-EOF
+vgate_file script2-10.txt --shared focus-0
 
 vgate_file script3-10.txt <<'EOF'
 wm
@@ -667,18 +601,9 @@ vgate_assert 10 snapshot-archive 'snap-10-*.raw' tools/gate/spec-support/go-wm-t
 # path works end to end on the real wire), then sprays forged SetTitle frames at every other
 # user window id — bare frames, guessed-token frames, and an echo of a challenge it was issued
 # but cannot prove.
-vgate_file script-11.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-11.txt --shared boot-gotabwm-demo-tabs
 
-vgate_file script2-11.txt <<'EOF'
-dui focus 0
-exec NOTE.ELF
-EOF
+vgate_file script2-11.txt --shared focus-note
 
 vgate_file script3-11.txt <<'EOF'
 exec WMRPCPROBE.ELF
@@ -722,19 +647,9 @@ vgate_assert 11 serial-absent 'wmrpcprobe: FAIL'
 
 # --- Run 12: save_state on the snapshot chord — the app's blob ---
 
-vgate_file script-12.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-vf rm SNAPSHOT.BUNDLE
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-12.txt --shared boot-gotabwm-demo-tabs-snap
 
-vgate_file script2-12.txt <<'EOF'
-dui focus 0
-exec GOTABAPP.ELF
-EOF
+vgate_file script2-12.txt --shared focus-gotabapp
 
 vgate_file script3-12.txt <<'EOF'
 wm
@@ -775,16 +690,9 @@ vgate_assert 12 serial-contains 'rx-gotabwm-state-save-ok'
 # 12 left, re-execs GOTABAPP.ELF, the app's restore_state request gets the blob back byte-intact
 # and its own callback says so.
 
-vgate_file script-13.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm SNAPSHOT.BUNDLE
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-13.txt --shared boot-gotabwm-snap
 
-vgate_file script2-13.txt <<'EOF'
-dui focus 0
-EOF
+vgate_file script2-13.txt --shared focus-0
 
 vgate_file script3-13.txt <<'EOF'
 wm
@@ -820,14 +728,7 @@ vgate_assert 13 serial-contains 'rx-gotabwm-state-restore-ok'
 
 vgate_setup_python_archive tools/gate/spec-support/go-wm-tabs.pyar setup-10
 
-vgate_file script-14.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-vf rm SNAPSHOT.BUNDLE
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-14.txt --shared boot-gotabwm-demo-tabs-snap
 
 vgate_file script2-14.txt <<'EOF'
 dui focus 0
@@ -878,16 +779,9 @@ vgate_assert 14 serial-contains 'rx-goedit-state-save-ok'
 
 # --- Run 15: the restore half ---
 
-vgate_file script-15.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm SNAPSHOT.BUNDLE
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-15.txt --shared boot-gotabwm-snap
 
-vgate_file script2-15.txt <<'EOF'
-dui focus 0
-EOF
+vgate_file script2-15.txt --shared focus-0
 
 vgate_file script3-15.txt <<'EOF'
 wm
@@ -932,14 +826,7 @@ vgate_assert 15 serial-contains 'rx-goedit-state-restore-ok'
 # checkbox, tab+down moves the select to "beta" — then ctrl-shift-s has the seat ask and the app
 # stage its v1 blob: url + scroll + zoom + the field values.
 
-vgate_file script-16.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-vf rm SNAPSHOT.BUNDLE
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-16.txt --shared boot-gotabwm-demo-tabs-snap
 
 vgate_file script2-16.txt <<'EOF'
 dui focus 0
@@ -984,16 +871,9 @@ vgate_assert 16 serial-contains 'rx-web-state-save-ok'
 
 # --- Run 17: the restore half ---
 
-vgate_file script-17.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm SNAPSHOT.BUNDLE
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-17.txt --shared boot-gotabwm-snap
 
-vgate_file script2-17.txt <<'EOF'
-dui focus 0
-EOF
+vgate_file script2-17.txt --shared focus-0
 
 vgate_file script3-17.txt <<'EOF'
 wm
@@ -1032,14 +912,7 @@ vgate_assert 17 serial-contains 'rx-web-state-restore-ok'
 # machine stops existing — no suspend, no vzsave, nothing but the crash-safe SESSION.TABS
 # publish crossing onto the share.
 
-vgate_file script-18.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-vf rm SNAPSHOT.BUNDLE
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-18.txt --shared boot-gotabwm-demo-tabs-snap
 
 vgate_file script2-18.txt <<'EOF'
 dui focus 0
@@ -1091,16 +964,9 @@ vgate_assert 18 python-archive tools/gate/spec-support/go-wm-tabs.pyar assert-18
 
 # --- Run 19: the restart half ---
 
-vgate_file script-19.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm SNAPSHOT.BUNDLE
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-19.txt --shared boot-gotabwm-snap
 
-vgate_file script2-19.txt <<'EOF'
-dui focus 0
-EOF
+vgate_file script2-19.txt --shared focus-0
 
 vgate_file script3-19.txt <<'EOF'
 wm
@@ -1144,16 +1010,7 @@ vgate_assert 19 serial-contains 'rx-m125g-back-ok'
 
 # --- Run 20: the split is a tree ---
 
-vgate_file script-20.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-vf rm SESSION.PANES
-vf rm SNAPSHOT.BUNDLE
-vf rm SNAPSHOT.RESTORE
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-20.txt --shared boot-gotabwm-full-clean
 
 vgate_file script2-20.txt <<'EOF'
 dui focus 0
@@ -1249,11 +1106,7 @@ wm
 exec GOTABWM.ELF
 EOF
 
-vgate_file script2-22.txt <<'EOF'
-dui focus 0
-exec GOCALC.ELF
-exec NOTE.ELF
-EOF
+vgate_file script2-22.txt --shared focus-gocalc-note
 
 vgate_file script3-22.txt <<'EOF'
 wm
@@ -1353,26 +1206,11 @@ vgate_assert 23 serial-absent 'gotabwm: session bad'
 # a focused close: `focus restore id= why=close` names the most recent survivor The run ends on
 # the seat's `focus restore` marker — the last leg's own evidence, so no script-supplied tail
 # can outrun it.
-vgate_file script-24.txt <<'EOF2'
-set GOMAXPROCS=1
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-vf rm SESSION.PANES
-vf rm SNAPSHOT.BUNDLE
-vf rm SNAPSHOT.RESTORE
-wm
-exec GOTABWM.ELF
-EOF2
+vgate_file script-24.txt --shared boot-gotabwm-full-clean
 
-vgate_file script2-24.txt <<'EOF2'
-dui focus 0
-exec GOCALC.ELF
-exec NOTE.ELF
-EOF2
+vgate_file script2-24.txt --shared focus-gocalc-note
 
-vgate_file script3-24.txt <<'EOF2'
-dui
-EOF2
+vgate_file script3-24.txt --shared dui
 
 vgate_run 24 -- \
     --screen '$RUN_DIR/screen-24' \
@@ -1426,22 +1264,9 @@ vgate_assert 24 python-archive tools/gate/spec-support/go-wm-tabs.pyar assert-24
 # script3 rides the pick marker; its rx echo keys the screenshot — many ticks sit between the
 # last switch and the grab (the run-05 idiom), so the frame is the settled space-1 rail with
 # pill "1" on the Accent plate.
-vgate_file script-25.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-vf rm SESSION.PANES
-vf rm SNAPSHOT.BUNDLE
-vf rm SNAPSHOT.RESTORE
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-25.txt --shared boot-gotabwm-full-clean
 
-vgate_file script2-25.txt <<'EOF'
-dui focus 0
-exec GOCALC.ELF
-exec NOTE.ELF
-EOF
+vgate_file script2-25.txt --shared focus-gocalc-note
 
 vgate_file script3-25.txt <<'EOF'
 wm
@@ -1500,25 +1325,14 @@ vgate_assert 25 snapshot-archive 'screen-25-after*' tools/gate/spec-support/go-w
 
 # --- Run 26: pair A save — GOPAINT + GOASSIST ---
 
-vgate_file script-26.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-vf rm SESSION.PANES
-vf rm SNAPSHOT.BUNDLE
-vf rm SNAPSHOT.RESTORE
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-26.txt --shared boot-gotabwm-full-clean
 
 vgate_file script2-26.txt <<'EOF'
 dui focus 0
 exec GOPAINT.ELF /host/PAINT.QOI
 EOF
 
-vgate_file script3-26.txt <<'EOF'
-exec GOASSIST.ELF
-EOF
+vgate_file script3-26.txt --shared goassist
 
 vgate_run 26 -- \
     --screen '$RUN_DIR/screen-26' \
@@ -1552,16 +1366,9 @@ vgate_assert 26 serial-absent 'gotabwm: state drop'
 # (both declare their ELF names, so no alias is needed) and each app's own marker reports the
 # blob back: Assist's conv name/turns, Paint's file.
 
-vgate_file script-27.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm SNAPSHOT.BUNDLE
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-27.txt --shared boot-gotabwm-snap
 
-vgate_file script2-27.txt <<'EOF'
-dui focus 0
-EOF
+vgate_file script2-27.txt --shared focus-0
 
 vgate_file script3-27.txt <<'EOF'
 wm
@@ -1596,25 +1403,14 @@ vgate_assert 27 serial-absent 'gotabwm: state drop'
 
 # --- Run 28: pair B save — GOREADER + GOSHEET ---
 
-vgate_file script-28.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-vf rm SESSION.PANES
-vf rm SNAPSHOT.BUNDLE
-vf rm SNAPSHOT.RESTORE
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-28.txt --shared boot-gotabwm-full-clean
 
 vgate_file script2-28.txt <<'EOF'
 dui focus 0
 exec GOREADER.ELF /host/AUDIT.PDF
 EOF
 
-vgate_file script3-28.txt <<'EOF'
-exec GOSHEET.ELF
-EOF
+vgate_file script3-28.txt --shared gosheet
 
 vgate_run 28 -- \
     --screen '$RUN_DIR/screen-28' \
@@ -1650,16 +1446,9 @@ vgate_assert 28 serial-absent 'gotabwm: state drop'
 
 # --- Run 29: pair B restore — the sheet row re-execs its ELF-named ---
 
-vgate_file script-29.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm SNAPSHOT.BUNDLE
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-29.txt --shared boot-gotabwm-snap
 
-vgate_file script2-29.txt <<'EOF'
-dui focus 0
-EOF
+vgate_file script2-29.txt --shared focus-0
 
 vgate_file script3-29.txt <<'EOF'
 wm
@@ -1694,25 +1483,14 @@ vgate_assert 29 serial-absent 'gotabwm: state drop'
 
 # --- Run 30: pair C save — GOMINE + GOCLOCK ---
 
-vgate_file script-30.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-vf rm SESSION.PANES
-vf rm SNAPSHOT.BUNDLE
-vf rm SNAPSHOT.RESTORE
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-30.txt --shared boot-gotabwm-full-clean
 
 vgate_file script2-30.txt <<'EOF'
 dui focus 0
 exec GOMINE.ELF 1 1
 EOF
 
-vgate_file script3-30.txt <<'EOF'
-exec GOCLOCK.ELF
-EOF
+vgate_file script3-30.txt --shared goclock
 
 vgate_run 30 -- \
     --screen '$RUN_DIR/screen-30' \
@@ -1747,16 +1525,9 @@ vgate_assert 30 serial-absent 'gotabwm: state drop'
 
 # --- Run 31: pair C restore — `goclock: state restored` prints only ---
 
-vgate_file script-31.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm SNAPSHOT.BUNDLE
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-31.txt --shared boot-gotabwm-snap
 
-vgate_file script2-31.txt <<'EOF'
-dui focus 0
-EOF
+vgate_file script2-31.txt --shared focus-0
 
 vgate_file script3-31.txt <<'EOF'
 wm
@@ -1843,16 +1614,9 @@ vgate_assert 32 serial-absent 'gotabwm: state drop'
 
 # --- Run 33: pair D restore — the Solitaire row re-execs GOSOL.ELF ---
 
-vgate_file script-33.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm SNAPSHOT.BUNDLE
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-33.txt --shared boot-gotabwm-snap
 
-vgate_file script2-33.txt <<'EOF'
-dui focus 0
-EOF
+vgate_file script2-33.txt --shared focus-0
 
 vgate_file script3-33.txt <<'EOF'
 wm
@@ -1899,14 +1663,9 @@ wm
 exec GOTABWM.ELF
 EOF
 
-vgate_file script2-34.txt <<'EOF'
-dui focus 0
-exec GOVAULT.ELF
-EOF
+vgate_file script2-34.txt --shared focus-govault
 
-vgate_file script3-34.txt <<'EOF'
-exec GOIRC.ELF --ui --host=10.0.0.2 --nick=gate --join '#goirc'
-EOF
+vgate_file script3-34.txt --shared goirc-ui
 
 vgate_run 34 -- \
     --screen '$RUN_DIR/screen-34' \
@@ -1940,16 +1699,9 @@ vgate_assert 34 serial-absent 'gotabwm: state drop'
 
 # --- Run 35: pair E restore + the report ---
 
-vgate_file script-35.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm SNAPSHOT.BUNDLE
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-35.txt --shared boot-gotabwm-snap
 
-vgate_file script2-35.txt <<'EOF'
-dui focus 0
-EOF
+vgate_file script2-35.txt --shared focus-0
 
 vgate_file script3-35.txt <<'EOF'
 wm

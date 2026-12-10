@@ -19,9 +19,7 @@ vgate_file script-01.txt <<'EOF'
 exec GOSH.ELF -c "source /host/FLINTJ/01.SH"
 EOF
 
-vgate_file script-02.txt <<'EOF'
-exec GOSH.ELF -c "source /host/FLINTJ/02.SH"
-EOF
+vgate_file script-02.txt --shared gosh-flintj-02
 
 vgate_file script-03.txt <<'EOF'
 net ip 10.0.0.1

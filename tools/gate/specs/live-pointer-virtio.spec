@@ -12,9 +12,7 @@ vgate_name live-pointer-virtio "claim 9367 (issue #523 item 3"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script-ptr.txt <<'EOF'
-exec WINLOOP.BIN
-EOF
+vgate_file script-ptr.txt --shared winloop
 
 vgate_file script-ptr2.txt <<'EOF'
 dui raise 2

@@ -12,10 +12,7 @@ vgate_name live-term-depth "#1132 SD5 + M73d #1628: GOTERM pointer selection + C
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script.txt <<'EOF'
-set GOMAXPROCS=1
-exec GOTERM.ELF
-EOF
+vgate_file script.txt --shared boot-goterm
 
 vgate_file clip.txt <<'EOF'
 tty
@@ -213,9 +210,7 @@ vf mkdir STATE
 exec GOTABWM.ELF
 EOF
 
-vgate_file script2-06.txt <<'EOF'
-exec GOTERM.ELF
-EOF
+vgate_file script2-06.txt --shared goterm
 
 vgate_file script3-06.txt <<'EOF'
 echo term-state-save-ok
@@ -327,9 +322,7 @@ vgate_assert 07 python-archive tools/gate/spec-support/live-term-depth.pyar asse
 # '?' can co-deliver as literal text. Backspaces are deliberate dead time around read/source
 # boundaries where queued or trailing input is dropped. HINTSE.SH is sourced because `$`/`>` are
 # outside the HID map.
-vgate_file script-hints.txt <<'EOFX'
-exec GOTERM.ELF
-EOFX
+vgate_file script-hints.txt --shared goterm
 
 vgate_file hints-done.txt <<'EOFX'
 echo rx-term-hints-ok

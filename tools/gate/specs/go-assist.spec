@@ -28,11 +28,7 @@ EOF
 
 # Leg 06's boot is the restore leg: SESSION.TABS and SNAPSHOT.BUNDLE are its INPUTS, so its seat
 # script carries none of script-seat.txt's rms.
-vgate_file script-seat6.txt <<'EOF'
-set GOMAXPROCS=1
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-seat6.txt --shared boot-gotabwm-wm
 
 vgate_file script-probe.txt <<'EOF'
 exec GOASSIST.ELF probe
@@ -42,9 +38,7 @@ vgate_file script-stub.txt <<'EOF'
 exec GOASSIST.ELF stub
 EOF
 
-vgate_file script-bare.txt <<'EOF'
-exec GOASSIST.ELF
-EOF
+vgate_file script-bare.txt --shared goassist
 
 vgate_file script-kill.txt <<'EOF'
 kill GOASSIST.ELF

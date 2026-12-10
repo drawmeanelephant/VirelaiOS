@@ -215,13 +215,7 @@ vgate_assert wav-adpcm python-archive tools/gate/spec-support/live-sound-playbac
 # key-marker count assert), and the kind-12 post must paint + play inside the stream.
 vgate_setup_python_archive tools/gate/spec-support/live-sound-playback.pyar setup-04
 
-vgate_file script-seat.txt <<'EOF'
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-set GOMAXPROCS=1
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-seat.txt --shared preboot-gotabwm-demo-tabs
 
 vgate_file script-notify.txt <<'EOF'
 dui focus 0

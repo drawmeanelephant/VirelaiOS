@@ -4,9 +4,7 @@ vgate_name live-m21-notif-dialog-transient "M21 W5 notif + W13 dialog + W15 moda
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script1.txt <<'EOF'
-exec M21DEMO.BIN
-EOF
+vgate_file script1.txt --shared m21demo
 
 vgate_file script2.txt <<'EOF'
 dui notif HelloNotification

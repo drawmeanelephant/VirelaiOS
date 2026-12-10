@@ -20,9 +20,7 @@ vgate_file script-01.txt <<'EOF'
 exec FLINT.ELF parse-corpus /host/FLINTC
 EOF
 
-vgate_file script-02.txt <<'EOF'
-exec GOSH.ELF -c "source /host/FLINTJ/02.SH"
-EOF
+vgate_file script-02.txt --shared gosh-flintj-02
 
 vgate_file script-03.txt <<'EOF'
 exec GOSH.ELF -c "source /host/FLINTJ/03.SH"
@@ -585,10 +583,7 @@ vgate_assert 21 python-archive tools/gate/spec-support/go-flint.pyar assert-21-p
 # GOSET.ELF -u0 (the monitor's admin spawn — the CAP_PROC_ADMIN half of the seat-or-cap gate)
 # opens the grants pane: one row marker per install shows declared-vs-granted, `refuse` declines
 # without a write, `grant` lands (bin, sha, words) through slot 89.
-vgate_file script-22.txt <<'EOF'
-net ip 10.0.0.1
-net arp 10.0.0.2
-EOF
+vgate_file script-22.txt --shared net-10
 
 vgate_file script2-22.txt <<'EOF'
 exec GOSH.ELF -c "source /host/FLINTJ/22.SH"
@@ -632,10 +627,7 @@ vgate_assert 22 python-archive tools/gate/spec-support/go-flint.pyar assert-22-p
 # 23: non-widening update keeps the grant
 # The update under -u0 reads the row, re-pins its sha binding to the new image with the consented
 # words verbatim (the keep — no fresh ask), and the v2 bytes exec.
-vgate_file script-23.txt <<'EOF'
-net ip 10.0.0.1
-net arp 10.0.0.2
-EOF
+vgate_file script-23.txt --shared net-10
 
 vgate_file script2-23.txt <<'EOF'
 exec -u0 GOSH.ELF -c "source /host/FLINTJ/23.SH"
@@ -662,10 +654,7 @@ vgate_assert 23 serial-absent 'ababababababababababababababababababababababababa
 vgate_assert 23 python-archive tools/gate/spec-support/go-flint.pyar assert-23-python-01
 
 # 24: widening update re-asks; consent re-pins
-vgate_file script-24.txt <<'EOF'
-net ip 10.0.0.1
-net arp 10.0.0.2
-EOF
+vgate_file script-24.txt --shared net-10
 
 vgate_file script2-24.txt <<'EOF'
 exec -u0 GOSH.ELF -c "source /host/FLINTJ/24.SH"
@@ -702,10 +691,7 @@ vgate_assert 24 serial-absent 'ababababababababababababababababababababababababa
 vgate_assert 24 python-archive tools/gate/spec-support/go-flint.pyar assert-24-python-01
 
 # 25: ONE app through the whole chain, ONE boot
-vgate_file script-25.txt <<'EOF'
-net ip 10.0.0.1
-net arp 10.0.0.2
-EOF
+vgate_file script-25.txt --shared net-10
 
 vgate_file script2-25.txt <<'EOF'
 exec -u0 GOSH.ELF -c "source /host/FLINTJ/M113F.SH"

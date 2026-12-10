@@ -1,0 +1,1 @@
+exec GOIRC.ELF --ui --host=10.0.0.2 --nick=gate --join '#goirc'

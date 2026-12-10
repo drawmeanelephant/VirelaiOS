@@ -20,15 +20,9 @@ net arp 10.0.0.2
 exec GOTABWM.ELF
 EOF
 
-vgate_file script-calc.txt <<'EOF'
-dui focus 0
-exec GOCALC.ELF
-EOF
+vgate_file script-calc.txt --shared focus-gocalc
 
-vgate_file script-edit.txt <<'EOF'
-dui focus 0
-exec GOEDIT.ELF
-EOF
+vgate_file script-edit.txt --shared focus-goedit
 
 # Run 17 needs two apps to split: both exec on the same trigger.
 vgate_file script-two.txt <<'EOF'
@@ -45,9 +39,7 @@ exec GOCALC.ELF
 exec WMRPCPROBE.ELF
 EOF
 
-vgate_file script-agentd.txt <<'EOF'
-exec -u2000 AGENTD.ELF --allow-exec
-EOF
+vgate_file script-agentd.txt --shared agentd-allow-exec
 
 vgate_file script-daemon.txt <<'EOF'
 net ip 10.0.0.1

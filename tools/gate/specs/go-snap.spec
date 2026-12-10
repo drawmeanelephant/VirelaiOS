@@ -123,15 +123,8 @@ vgate_allow_rc ld 0 1
 vgate_assert ld output-contains 'SUSPEND-RESUME: armed state='
 vgate_assert ld python-archive tools/gate/spec-support/go-snap.pyar assert-ld-python-01
 
-vgate_file crash1.txt <<'EOF'
-set GOMAXPROCS=1
-wm
-exec GOTABWM.ELF
-EOF
-vgate_file crash2.txt <<'EOF'
-dui focus 0
-exec GOTABAPP.ELF
-EOF
+vgate_file crash1.txt --shared boot-gotabwm-wm
+vgate_file crash2.txt --shared focus-gotabapp
 vgate_file crash3.txt <<'EOF'
 kill GOTABAPP.ELF
 EOF
@@ -157,11 +150,7 @@ vgate_assert crash serial-absent 'gotabapp: state mismatch'
 vgate_assert crash serial-absent '[EXC]'
 vgate_assert crash python-archive tools/gate/spec-support/go-snap.pyar assert-crash-python-01
 
-vgate_file offer1.txt <<'EOF'
-set GOMAXPROCS=1
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file offer1.txt --shared boot-gotabwm-wm
 vgate_file offer2.txt <<'EOF'
 echo rx-crash-offer-ok
 EOF
@@ -199,14 +188,8 @@ vgate_assert ld-crash python-archive tools/gate/spec-support/go-snap.pyar assert
 # Pure-VZ like crash: the run's own `gosnap save` must survive validateSaveRestoreSupport, so no
 # cv input rides along — the leg needs none (monitor execs only).
 
-vgate_file win1.txt <<'EOF'
-set GOMAXPROCS=1
-wm
-exec GOTABWM.ELF
-EOF
-vgate_file win2.txt <<'EOF'
-exec GOSNAP.ELF
-EOF
+vgate_file win1.txt --shared boot-gotabwm-wm
+vgate_file win2.txt --shared gosnap
 vgate_file win3.txt <<'EOF'
 exec GOSNAP.ELF save WINBASE
 EOF
@@ -233,13 +216,7 @@ vgate_assert windowed python-archive tools/gate/spec-support/go-snap.pyar assert
 # The seat execs GOSNAP.ELF (no Snapshots tab is open), which opens, declares and lists. cv
 # input is legal here exactly like offer: the run never saves.
 
-vgate_file pwr1.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file pwr1.txt --shared boot-gotabwm-demo-tabs
 vgate_file pwr2.txt <<'EOF'
 echo rx-gosnap-pwr-ok
 EOF
@@ -263,16 +240,8 @@ vgate_assert pwr serial-contains 'gosnap: ready n='
 vgate_assert pwr serial-contains 'rx-gosnap-pwr-ok'
 vgate_assert pwr serial-absent '[EXC]'
 
-vgate_file st1.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-wm
-exec GOTABWM.ELF
-EOF
-vgate_file st2.txt <<'EOF'
-exec GOSNAP.ELF
-EOF
+vgate_file st1.txt --shared boot-gotabwm-demo-tabs
+vgate_file st2.txt --shared gosnap
 vgate_file st3.txt <<'EOF'
 echo rx-gosnap-state-ok
 EOF
@@ -357,9 +326,7 @@ vgate_allow_rc capld 0 1
 vgate_assert capld output-contains 'SUSPEND-RESUME: armed state='
 vgate_assert capld python-archive tools/gate/spec-support/go-snap.pyar assert-capld-python-01
 
-vgate_file neg1.txt <<'EOF'
-exec GOSH.ELF serial
-EOF
+vgate_file neg1.txt --shared gosh-serial
 
 vgate_run neg -- --profile '$RUN_DIR/prof.virelaivm' --virtio-fs '$RUN_DIR/prof.virelaivm/share' \
   --vsock --vsock-ctl \

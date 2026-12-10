@@ -65,9 +65,7 @@ vgate_assert 01 python-archive tools/gate/spec-support/live-supervise.pyar asser
 
 # GOSET's HID edits and corrupt refusal share one init-owned boot.
 vgate_assert 01 python-archive tools/gate/spec-support/live-supervise.pyar assert-01-python-02
-vgate_file services-launch.txt <<'EOF'
-exec GOSET.ELF
-EOF
+vgate_file services-launch.txt --shared goset
 vgate_file services-corrupt.txt <<'EOF'
 vf clone INIT/SERVICES.JSON INIT/SAVED.JSON
 vf open INIT/SERVICES.JSON

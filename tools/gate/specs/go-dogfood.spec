@@ -16,13 +16,9 @@ vgate_runner_flags -Xswiftc -DSPIKE
 # returned Road Pops terminal.
 
 # boot 01: the shell and the editor on the default seat
-vgate_file script-01a.txt <<'EOF'
-dui focus 0
-EOF
+vgate_file script-01a.txt --shared focus-0
 
-vgate_file script-01b.txt <<'EOF'
-exec NOTE.ELF
-EOF
+vgate_file script-01b.txt --shared note
 
 # Phase 3 waits on the seat's `dogfood: ok` (host-done), so the beat slice has finished before
 # the run ends; the end marker itself is script-owned.
@@ -209,10 +205,7 @@ vgate_assert 01 python-archive tools/gate/spec-support/go-dogfood.pyar assert-01
 vgate_assert 01 python-archive tools/gate/spec-support/go-dogfood.pyar assert-01-python-05
 
 # boot 02: the calculator and the browser on the same default seat
-vgate_file script-02a.txt <<'EOF'
-set GOMAXPROCS=1
-exec GOCALC.ELF
-EOF
+vgate_file script-02a.txt --shared boot-gocalc
 
 vgate_file script-02b.txt <<'EOF'
 exec WEB.ELF /host/DOGFOOD.HTML
@@ -344,9 +337,7 @@ EOF
 
 # script-04c fires at `goterm: prompt`: CHARMHELLO must be ON the strip before the 16-tick
 # single-tab countdown closes GOTERM (observed r7: `host close id=3` mid-drag).
-vgate_file script-04c.txt <<'EOF'
-exec CHARMHELLO.ELF
-EOF
+vgate_file script-04c.txt --shared charmhello
 
 vgate_run 04 -- \
     --via-virtio \
@@ -433,9 +424,7 @@ vgate_assert 04 python-archive tools/gate/spec-support/go-dogfood.pyar assert-04
 # script a: `dui focus 0` hands focus away from the seat's startup probe (boot 01's own first
 # phase). gosh: prompt script b: GOFILES on the second slot, at the fixture tree, under `set
 # GOMAXPROCS=1` like every app in boots 01-04.
-vgate_file script-05a.txt <<'EOF'
-dui focus 0
-EOF
+vgate_file script-05a.txt --shared focus-0
 
 vgate_file script-05b.txt <<'EOF'
 set GOMAXPROCS=1
@@ -501,9 +490,7 @@ vgate_assert 05 python-archive tools/gate/spec-support/go-dogfood.pyar assert-05
 vgate_assert 05 python-archive tools/gate/spec-support/go-dogfood.pyar assert-01-python-05
 
 # boot 06: restart -> DND still on, both notices still there
-vgate_file script-06a.txt <<'EOF'
-dui focus 0
-EOF
+vgate_file script-06a.txt --shared focus-0
 
 vgate_file script-06b.txt <<'EOF'
 kill GOTABWM.ELF
@@ -551,9 +538,7 @@ vgate_assert 06 python-archive tools/gate/spec-support/go-dogfood.pyar assert-01
 # `rec done` is the mode's terminal marker -- it prints on EVERY path (wrote, refused, stopped),
 # so a refusal can never stall the run.
 
-vgate_file script-07a.txt <<'EOF'
-dui focus 0
-EOF
+vgate_file script-07a.txt --shared focus-0
 
 vgate_file script-07b.txt <<'EOF'
 set GOMAXPROCS=1
@@ -611,9 +596,7 @@ vgate_file script-08b.txt <<'EOF'
 exec -u0 GOEDIT.ELF /host/FLOW/SEL.TXT
 EOF
 
-vgate_file script-08c.txt <<'EOF'
-exec -u0 GOTERM.ELF
-EOF
+vgate_file script-08c.txt --shared u0-goterm
 
 vgate_run 08 -- \
     --via-virtio --cvc-snap \
@@ -713,9 +696,7 @@ set GOMAXPROCS=1
 exec GOTERM.ELF
 EOF
 
-vgate_file script-09b.txt <<'EOF'
-exec GOEDIT.ELF
-EOF
+vgate_file script-09b.txt --shared goedit
 
 vgate_file script-09c.txt <<'EOF'
 dui
@@ -966,9 +947,7 @@ clip alpha
 exec -u0 GOEDIT.ELF /host/DESK.TXT
 EOF
 
-vgate_file script-13b.txt <<'EOF'
-exec GOCLOCK.ELF
-EOF
+vgate_file script-13b.txt --shared goclock
 
 vgate_file script-13c.txt <<'EOF'
 echo rx-m190f-ok

@@ -12,10 +12,7 @@ vgate_name live-wm7-gateb "live-wm7-gateb: toolkit round-trip and no-wm fallback
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script-A.txt <<'EOF'
-wnd start
-exec NOTE.ELF
-EOF
+vgate_file script-A.txt --shared wnd-note
 
 vgate_file s2-A.txt <<'EOF'
 exec WMRPC.BIN
@@ -28,13 +25,9 @@ wm
 echo wmipc-a2-done
 EOF
 
-vgate_file sB.txt <<'EOF'
-exec NOTE.ELF
-EOF
+vgate_file sB.txt --shared note
 
-vgate_file s2-B.txt <<'EOF'
-exec WMRPC.BIN
-EOF
+vgate_file s2-B.txt --shared wmrpc
 
 vgate_file s3-B.txt <<'EOF'
 dui

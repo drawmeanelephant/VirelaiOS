@@ -8,25 +8,17 @@ vgate_name live-tabwm-bt "M48 BT1-BT6: rail-native pin, freeze, start surface, t
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script.txt <<'EOF'
-tabwm start
-EOF
+vgate_file script.txt --shared tabwm-start
 
-vgate_file script2.txt <<'EOF'
-exec NOTE.ELF
-EOF
+vgate_file script2.txt --shared note
 
 vgate_file script3.txt <<'EOF'
 echo rx-m48-ok
 EOF
 
-vgate_file script-02.txt <<'EOF'
-tabwm start
-EOF
+vgate_file script-02.txt --shared tabwm-start
 
-vgate_file script2-02.txt <<'EOF'
-exec NOTE.ELF
-EOF
+vgate_file script2-02.txt --shared note
 
 vgate_file script3-02.txt <<'EOF'
 echo rx-m48-v2-ok

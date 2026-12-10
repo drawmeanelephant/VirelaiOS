@@ -15,10 +15,7 @@ vgate_name go-selftest "issues #1382-#1386 M61b-f: GOSELF.ELF runs the guest sel
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script.txt <<'EOF'
-tabwm
-tabwm start
-EOF
+vgate_file script.txt --shared tabwm-init
 
 vgate_file script2.txt <<'EOF'
 exec GOSELF.ELF

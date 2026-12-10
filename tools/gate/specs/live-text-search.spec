@@ -10,9 +10,7 @@ vgate_name live-text-search "M20 U3 -- GOEDIT.ELF find/goto on VZ"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script-A.txt <<'EOF'
-exec GOEDIT.ELF /host/EDIT/SEED.TXT
-EOF
+vgate_file script-A.txt --shared goedit-seed
 
 vgate_file settle-A.txt <<'EOF'
 dui focus 0

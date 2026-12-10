@@ -16,11 +16,7 @@ vgate_name live-roadpops "claim 1574 (milestone six, card G3) class-B"
 # This run is share mode `none` — the seat program is not on the share — so no seat can register
 # and the timeout MUST fire.
 
-vgate_file script.txt <<'EOF'
-echo ROADPOPS
-uname
-roadpops
-EOF
+vgate_file script.txt --shared roadpops
 
 vgate_run 01 -- --screen '$RUN_DIR/gpu-screen' --script '$RUN_DIR/script.txt' --expect "roadpops: armed target=fbtext" --timeout 30
 

@@ -16,10 +16,7 @@ vgate_allow_rc A 0 1
 vgate_allow_rc B 0 1
 vgate_allow_rc C 0 1
 
-vgate_file script-base.txt <<'EOF'
-wnd start
-exec NOTE.ELF
-EOF
+vgate_file script-base.txt --shared wnd-note
 
 vgate_file s2-A.txt <<'EOF'
 dui

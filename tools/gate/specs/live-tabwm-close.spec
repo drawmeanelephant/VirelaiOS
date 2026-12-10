@@ -9,13 +9,9 @@ vgate_name live-tabwm-close "M42 UX: TABWM tab close seam end to end (WM decisio
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script.txt <<'EOF'
-tabwm start
-EOF
+vgate_file script.txt --shared tabwm-start
 
-vgate_file script2.txt <<'EOF'
-exec NOTE.ELF
-EOF
+vgate_file script2.txt --shared note
 
 vgate_file script3.txt <<'EOF'
 dui

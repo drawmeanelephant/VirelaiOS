@@ -48,10 +48,7 @@ vgate_assert 01 serial-absent '\[EXC\]'
 vgate_assert 01 python-archive tools/gate/spec-support/live-trust-caps.pyar assert-01-python-01
 
 # Boot 02: the boot-default control — same-uid kill still works.
-vgate_file script3.txt <<'EOF'
-exec COUNTER.BIN
-exec GOTOP.ELF
-EOF
+vgate_file script3.txt --shared counter-gotop
 
 vgate_file script4.txt <<'EOF'
 procs

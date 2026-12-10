@@ -20,9 +20,7 @@ vgate_share seed
 
 vgate_setup_python_archive tools/gate/spec-support/live-scrollback.pyar setup-01
 
-vgate_file script.txt <<'EOF'
-exec GOTERM.ELF
-EOF
+vgate_file script.txt --shared goterm
 
 # The `input` report is a MONITOR command (monitor.zig cmd_input), so it
 # rides script2 to the serial console after the chord tail proves delivery

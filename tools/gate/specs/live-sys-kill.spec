@@ -7,10 +7,7 @@ vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_repeat 1 BOOTS
 
-vgate_file script1.txt <<'EOF'
-exec COUNTER.BIN
-exec GOTOP.ELF
-EOF
+vgate_file script1.txt --shared counter-gotop
 
 vgate_file script2.txt <<'EOF'
 procs

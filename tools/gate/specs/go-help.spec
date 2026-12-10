@@ -16,9 +16,7 @@ vgate_file script.txt <<'EOF'
 exec GOHELP.ELF
 EOF
 
-vgate_file script2.txt <<'EOF'
-dui
-EOF
+vgate_file script2.txt --shared dui
 
 vgate_file script3.txt <<'EOF'
 dui close 2

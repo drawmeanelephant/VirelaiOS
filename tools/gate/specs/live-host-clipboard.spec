@@ -14,9 +14,7 @@ vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_repeat 1 BOOTS
 
-vgate_file script-seat.txt <<'EOF'
-exec GOTABWM.ELF
-EOF
+vgate_file script-seat.txt --shared gotabwm
 
 vgate_file script-clip.txt <<'EOF'
 clip
@@ -25,9 +23,7 @@ EOF
 
 # The post-emit read: proves the buffer holds the guest text when the CLIP_OUT is in flight (the
 # runner's echo guard must NOT bounce it back).
-vgate_file script-read.txt <<'EOF'
-clip
-EOF
+vgate_file script-read.txt --shared clip
 
 vgate_setup_python_archive tools/gate/spec-support/live-host-clipboard.pyar setup-01
 
@@ -92,9 +88,7 @@ vgate_file script-goview.txt <<'EOF'
 exec -u0 GOVIEW.ELF /host/TINY.PNG
 EOF
 
-vgate_file script-goedit.txt <<'EOF'
-exec -u0 GOEDIT.ELF
-EOF
+vgate_file script-goedit.txt --shared u0-goedit
 
 vgate_run 03 -- \
     --screen '$RUN_DIR/screen-03' \

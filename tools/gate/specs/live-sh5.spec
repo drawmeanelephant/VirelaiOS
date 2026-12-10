@@ -14,9 +14,7 @@ vgate_name live-sh5 "#1081 SH5 scripting: arith, for, if, fn, \$(), &&/|| from a
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script.txt <<'EOF'
-exec GOSH.ELF serial
-EOF
+vgate_file script.txt --shared gosh-serial
 
 vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-gosh-elf
 

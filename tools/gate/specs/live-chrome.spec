@@ -11,9 +11,7 @@ vgate_name live-chrome "M20 U4 -- window chrome metrics + close click on VZ"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script-A.txt <<'EOF'
-exec NOTE.ELF
-EOF
+vgate_file script-A.txt --shared note
 
 vgate_file s2-A.txt <<'EOF'
 echo chrome-a
@@ -23,9 +21,7 @@ vgate_file s3-A.txt <<'EOF'
 echo done-a
 EOF
 
-vgate_file script-B.txt <<'EOF'
-exec NOTE.ELF
-EOF
+vgate_file script-B.txt --shared note
 
 vgate_file s2-B.txt <<'EOF'
 dui focus 0
@@ -36,9 +32,7 @@ vgate_file s3-B.txt <<'EOF'
 echo done-b
 EOF
 
-vgate_file script-C.txt <<'EOF'
-exec NOTE.ELF
-EOF
+vgate_file script-C.txt --shared note
 
 vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-note-elf
 

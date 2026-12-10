@@ -12,9 +12,7 @@ vgate_name live-m21-persist-title-orphan "tools/verify-live-m21-persist-title-or
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script1.txt <<'EOF'
-exec M21DEMO.BIN
-EOF
+vgate_file script1.txt --shared m21demo
 
 vgate_file script2.txt <<'EOF'
 dui title 2 CustomTitleW12

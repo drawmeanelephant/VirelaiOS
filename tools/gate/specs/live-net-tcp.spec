@@ -165,11 +165,7 @@ procs
 echo m135c-rst-done
 EOF
 
-vgate_file req-a.txt <<'EOF'
-GET / HTTP/1.1
-Connection: close
-
-EOF
+vgate_file req-a.txt --shared http-get-close
 
 vgate_file req-b.txt <<'EOF'
 GET /B HTTP/1.1

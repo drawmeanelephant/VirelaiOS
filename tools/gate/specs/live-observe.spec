@@ -53,10 +53,7 @@ vgate_assert compile python-archive tools/gate/spec-support/live-observe.pyar as
 # rename landing.
 vgate_setup_python_archive tools/gate/spec-support/live-observe.pyar setup-02
 
-vgate_file observe-script.txt <<'EOF'
-tabwm
-tabwm start
-EOF
+vgate_file observe-script.txt --shared tabwm-init
 vgate_file observe-script2.txt <<'EOF'
 exec GOEDIT.ELF /host/EDIT/OBSERVE.TXT -heap
 EOF

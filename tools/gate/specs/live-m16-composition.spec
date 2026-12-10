@@ -7,14 +7,9 @@ vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_repeat 1 BOOTS
 
-vgate_file script1.txt <<'EOF'
-exec GLOBALS.BIN
-EOF
+vgate_file script1.txt --shared globals
 
-vgate_file script2.txt <<'EOF'
-exec COUNTER.BIN
-exec GUARD.BIN
-EOF
+vgate_file script2.txt --shared counter-guard
 
 vgate_file script3.txt <<'EOF'
 exec USER.BIN

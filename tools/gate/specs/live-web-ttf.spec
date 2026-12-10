@@ -208,9 +208,7 @@ vgate_assert 07 snapshot-archive 'snap-07-*.raw' tools/gate/spec-support/live-we
 # The start surface skips post-composite settle sleeps, so `ready` is not scanout-safe. The c/k/d
 # keys force repaints; request scanout on the middle marker and use the final marker to keep the
 # VM up until the framebuffer stream finishes.
-vgate_file script-empty.txt <<'EOS'
-exec WEB.ELF
-EOS
+vgate_file script-empty.txt --shared web
 
 vgate_run 08 -- \
     --screen '$RUN_DIR/screen-08' --via-virtio --cvc-snap \

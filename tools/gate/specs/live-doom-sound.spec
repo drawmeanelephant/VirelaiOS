@@ -16,9 +16,7 @@ vgate_repeat 1 BOOTS
 
 vgate_setup_python_archive tools/gate/spec-support/live-doom-sound.pyar setup-01
 
-vgate_file script.txt <<'EOF'
-exec DOOM.ELF -iwad doom1.wad -warp 1 1
-EOF
+vgate_file script.txt --shared doom-warp
 
 vgate_file script-poke.txt <<'EOF'
 echo rx-doomsnd-poke

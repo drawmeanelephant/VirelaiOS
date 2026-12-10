@@ -17,14 +17,9 @@ vgate_runner_flags -Xswiftc -DSPIKE
 
 # Boot 01 phase 1 must bring the interface up before GOSH attaches; afterward the serial console
 # input is shell-owned.
-vgate_file net.txt <<'EOF'
-net ip 10.0.0.1
-net arp 10.0.0.2
-EOF
+vgate_file net.txt --shared net-10
 
-vgate_file sh.txt <<'EOF'
-exec GOSH.ELF serial
-EOF
+vgate_file sh.txt --shared gosh-serial
 
 vgate_setup_python_archive tools/gate/spec-support/go-net-clis.pyar setup-01
 

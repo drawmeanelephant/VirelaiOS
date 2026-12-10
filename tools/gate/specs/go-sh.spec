@@ -17,14 +17,9 @@ vgate_name go-sh "issue #1449 M68a: GOSH runs the M49 bar as a tab (exec, pipe, 
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script.txt <<'EOF'
-tabwm
-tabwm start
-EOF
+vgate_file script.txt --shared tabwm-init
 
-vgate_file script2.txt <<'EOF'
-exec GOSH.ELF
-EOF
+vgate_file script2.txt --shared gosh
 
 vgate_file script3.txt <<'EOF'
 dui close 2
@@ -234,9 +229,7 @@ tabwm
 tabwm start
 EOF
 
-vgate_file script2-05.txt <<'EOF'
-exec GOSH.ELF
-EOF
+vgate_file script2-05.txt --shared gosh
 
 vgate_file script3-05.txt <<'EOF'
 dui close 2
@@ -265,9 +258,7 @@ tabwm
 tabwm start
 EOF
 
-vgate_file script2-07.txt <<'EOF'
-exec GOSH.ELF
-EOF
+vgate_file script2-07.txt --shared gosh
 
 vgate_file script3-07.txt <<'EOF'
 dui close 2
@@ -294,9 +285,7 @@ vgate_file script-08.txt <<'EOF'
 echo rx-gosh-cwd-boot
 EOF
 
-vgate_file script2-08.txt <<'EOF'
-exec GOSH.ELF
-EOF
+vgate_file script2-08.txt --shared gosh
 
 vgate_file script3-08.txt <<'EOF'
 echo rx-gosh-cwd-ok

@@ -18,9 +18,7 @@ vgate_share seed-virtiofs
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_repeat 1 BOOTS
 
-vgate_file script-seat.txt <<'EOF'
-exec GOTABWM.ELF
-EOF
+vgate_file script-seat.txt --shared gotabwm
 
 # The post-apply burst, gated on the real CLIP_IN landing: `clip` reads the host text back (h->g
 # proven), `clip m108e-guest-copy-02` stores the local write the next seat diff carries out as
@@ -35,9 +33,7 @@ EOF
 
 # The post-emit read: the buffer holds the guest text while CLIP_OUT is in flight (the runner's
 # echo guard must NOT bounce it back).
-vgate_file script-read.txt <<'EOF'
-clip
-EOF
+vgate_file script-read.txt --shared clip
 
 # run 04: the suspended-era clipboard write — `clip` stores while the clip lane is suspended;
 # the emit is deferred until resume (the seat's own deferral evidence: stored under the revoked
@@ -47,11 +43,7 @@ clip m114c-deferred
 EOF
 
 # --- run 05: the through-the-glass 2.0 journey ---
-vgate_file script-v2-seat.txt <<'EOF'
-net ip 10.0.0.1
-net arp 10.0.0.2
-exec GOTABWM.ELF
-EOF
+vgate_file script-v2-seat.txt --shared net-gotabwm
 
 vgate_file script-v2-apps.txt <<'EOF'
 exec -u2000 AGENTD.ELF --allow-exec
@@ -59,9 +51,7 @@ exec GOCALC.ELF
 exec GOFILES.ELF /host/NFY
 EOF
 
-vgate_file script-v2-late.txt <<'EOF'
-exec GOSH.ELF -c "export DOCS/HELLO.TXT"
-EOF
+vgate_file script-v2-late.txt --shared gosh-export-docs-hello
 
 vgate_setup_python_archive tools/gate/spec-support/live-hostint.pyar setup-01
 

@@ -29,26 +29,19 @@ vgate_file script-goshecho.txt <<'EOF'
 exec GOSH.ELF -c "time echo bench-echo"
 EOF
 
-vgate_file script-hfread.txt <<'EOF'
-exec GOREAD.ELF /host/GOBIG.ELF
-EOF
+vgate_file script-hfread.txt --shared goread-gobig
 
 vgate_file script-pcm.txt <<'EOF'
 beep 440 300
 EOF
 
-vgate_file script-wm.txt <<'EOF'
-wm
-wnd start
-EOF
+vgate_file script-wm.txt --shared wm-wnd-start
 vgate_file script-wm2.txt <<'EOF'
 wm
 echo pacing-done
 EOF
 
-vgate_file script-smp.txt <<'EOF'
-exec GOSCALE.ELF
-EOF
+vgate_file script-smp.txt --shared goscale
 
 vgate_file script-proto1.txt <<'EOF'
 net ip 10.0.0.1
@@ -410,13 +403,7 @@ vgate_assert smp4c python-archive tools/gate/spec-support/live-bench.pyar assert
 
 # run 07: seat-mbox
 # No retry: a measurement is never one.
-vgate_file script-mburst-seat.txt <<'EOF'
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-set GOMAXPROCS=1
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-mburst-seat.txt --shared preboot-gotabwm-demo-tabs
 vgate_file script-mburst-stream.txt <<'EOF'
 set GOMAXPROCS=1
 exec GOSOUND.ELF /host/SND/TONE.WAV
@@ -431,12 +418,8 @@ vgate_file script-launch.txt <<'EOF'
 sysinfo
 exec GOCALC.ELF
 EOF
-vgate_file script-launch-t1.txt <<'EOF'
-sysinfo
-EOF
-vgate_file script-launch-rss.txt <<'EOF'
-exec GOTOP.ELF
-EOF
+vgate_file script-launch-t1.txt --shared sysinfo
+vgate_file script-launch-rss.txt --shared gotop
 
 vgate_run launch -- --screen '$RUN_DIR/launch-screen' --via-virtio \
     --script '$RUN_DIR/script-launch.txt' \
@@ -528,10 +511,7 @@ wm
 exec GOTABWM.ELF
 exec GOSOUND.ELF /host/SND/TONE.WAV
 EOF
-vgate_file script-key-load.txt <<'EOF'
-set GOMAXPROCS=1
-exec GOCALC.ELF
-EOF
+vgate_file script-key-load.txt --shared boot-gocalc
 vgate_file script-key-dump.txt <<'EOF'
 wm
 echo keylat-done

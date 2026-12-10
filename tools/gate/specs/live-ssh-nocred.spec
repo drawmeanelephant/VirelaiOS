@@ -13,12 +13,7 @@ vgate_name live-ssh-nocred "M71j: GOSSH.ELF with no ssh-user-ed25519 credential 
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script-1.txt <<'EOF'
-net ip 10.0.0.1
-net arp 10.0.0.2
-exec GOSSH.ELF alice@10.0.0.2:2222 VIRELAI-GATE-EXEC
-echo ssh-launched
-EOF
+vgate_file script-1.txt --shared net-ssh-launched
 
 vgate_file script-2.txt <<'EOF'
 procs

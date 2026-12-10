@@ -10,11 +10,7 @@
 
 vgate_name live-glyphs "the MIRROR-REGRESSION TRIPWIRE (follow-on to the"
 
-vgate_file script.txt <<'EOF'
-echo ROADPOPS
-uname
-roadpops
-EOF
+vgate_file script.txt --shared roadpops
 
 vgate_run 01 -- --screen '$RUN_DIR/gpu-screen' --script '$RUN_DIR/script.txt' --expect "roadpops: armed target=fbtext" --script-expect "roadpops: armed=1" --script-expect-tail 5.0 --timeout 30
 

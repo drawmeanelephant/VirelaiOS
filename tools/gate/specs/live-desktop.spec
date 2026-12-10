@@ -9,14 +9,9 @@ vgate_name live-desktop "desktop platform, Go launcher, hosted app, and input on
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script.txt <<'EOF'
-set GOMAXPROCS=1
-exec GOTABWM.ELF
-EOF
+vgate_file script.txt --shared boot-gotabwm
 
-vgate_file script2.txt <<'EOF'
-dui focus 0
-EOF
+vgate_file script2.txt --shared focus-0
 
 vgate_file script3.txt <<'EOF'
 procs

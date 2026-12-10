@@ -12,14 +12,9 @@ vgate_name live-wm-ipc "M32 WMS7: app<->WM mailbox protocol (WM_RPC) on VZ"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file sB.txt <<'EOF'
-exec WMRPC.BIN
-EOF
+vgate_file sB.txt --shared wmrpc
 
-vgate_file script-A.txt <<'EOF'
-wnd start
-exec NOTE.ELF
-EOF
+vgate_file script-A.txt --shared wnd-note
 
 vgate_file s2-A.txt <<'EOF'
 exec WMRPC.BIN

@@ -4,10 +4,7 @@ vgate_name live-wmctl-register "M32 WMS2: kernel render-server register on VZ"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script.txt <<'EOF'
-wm
-exec WNDSTUB.BIN
-EOF
+vgate_file script.txt --shared wm-wndstub
 
 vgate_file script2.txt <<'EOF'
 wm

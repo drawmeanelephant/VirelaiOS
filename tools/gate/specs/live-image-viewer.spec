@@ -25,9 +25,7 @@ vgate_setup_python_archive tools/gate/spec-support/live-image-viewer.pyar setup-
 # 05, and the fix for the observed race where a snap taken at the dwell's END caught the NEXT
 # window's unfaded frame occluding the leg's own (the PNG snap showed a fresh `dui3` title over
 # a black client).
-vgate_file script-wm.txt <<'EOF'
-wnd start
-EOF
+vgate_file script-wm.txt --shared wnd-start
 
 vgate_file script.txt <<'EOF'
 exec GOVIEW.ELF /host/TEST.PNG &

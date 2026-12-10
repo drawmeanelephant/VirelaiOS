@@ -15,9 +15,7 @@ vgate_file script.txt <<'EOF'
 exec GOSELFHOST.ELF
 EOF
 
-vgate_file script2.txt <<'EOF'
-exec HELLO2.ELF
-EOF
+vgate_file script2.txt --shared hello2
 
 vgate_setup_python_archive tools/gate/spec-support/live-selfhost-go.pyar setup-01
 

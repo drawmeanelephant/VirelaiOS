@@ -12,9 +12,7 @@ vgate_name live-wm3-taskbar "M32 WM3: taskbar per-window entries, workspace-awar
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script-A.txt <<'EOF'
-exec NOTE.ELF
-EOF
+vgate_file script-A.txt --shared note
 
 vgate_file s2-A.txt <<'EOF'
 dui taskbar

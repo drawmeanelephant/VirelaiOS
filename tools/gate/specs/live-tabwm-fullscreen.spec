@@ -24,9 +24,7 @@ vgate_file script-A.txt <<'EOF'
 echo boot-a-idle
 EOF
 
-vgate_file script2-A.txt <<'EOF'
-exec NOTE.ELF
-EOF
+vgate_file script2-A.txt --shared note
 
 vgate_file script3-A.txt <<'EOF'
 dui

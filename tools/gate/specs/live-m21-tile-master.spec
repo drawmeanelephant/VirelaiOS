@@ -4,9 +4,7 @@ vgate_name live-m21-tile-master "claim 8777: M21 W1 tiling + W2 master swap"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script1.txt <<'EOF'
-exec M21DEMO.BIN
-EOF
+vgate_file script1.txt --shared m21demo
 
 vgate_file script2a.txt <<'EOF'
 dui tile 2

@@ -17,9 +17,7 @@ vgate_name live-sh4 "#1080 SH4 pipes + redirection on the userland shell"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script.txt <<'EOF'
-exec GOSH.ELF serial
-EOF
+vgate_file script.txt --shared gosh-serial
 
 vgate_setup_python_archive tools/gate/spec-support/live-sh4.pyar setup-01
 

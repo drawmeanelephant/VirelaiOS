@@ -16,9 +16,7 @@ vgate_file script-e2e.txt <<'EOF'
 echo e2e-pre
 EOF
 
-vgate_file script-e2e2.txt <<'EOF'
-exec WINLOOP.BIN
-EOF
+vgate_file script-e2e2.txt --shared winloop
 
 vgate_file script-e2e3.txt <<'EOF'
 echo e2e-done

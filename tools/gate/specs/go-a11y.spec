@@ -12,9 +12,7 @@ vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_repeat 3 BOOTS
 
-vgate_file script-01.txt <<'EOF'
-exec GOTABWM.ELF
-EOF
+vgate_file script-01.txt --shared gotabwm
 
 vgate_file script2-01.txt <<'EOF'
 dui focus 0
@@ -109,9 +107,7 @@ exec GOEDIT.ELF
 exec GOVIEW.ELF -play /host/PLAY.GIF
 EOF
 
-vgate_file script4-02.txt <<'EOF'
-exec GOSET.ELF
-EOF
+vgate_file script4-02.txt --shared goset
 
 vgate_setup_python_archive tools/gate/spec-support/go-a11y.pyar setup-02
 
@@ -221,10 +217,7 @@ vf rm SNAPSHOT.RESTORE
 exec GOTABWM.ELF
 EOF
 
-vgate_file script2-03.txt <<'EOF'
-dui focus 0
-exec GOA11Y.ELF
-EOF
+vgate_file script2-03.txt --shared focus-goa11y
 
 vgate_file script3-03.txt <<'EOF'
 echo rx-go-a11y-scroll-done

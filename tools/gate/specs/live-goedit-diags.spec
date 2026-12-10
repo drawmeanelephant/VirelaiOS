@@ -8,10 +8,7 @@ vgate_name live-goedit-diags "issue #2320 M107c: GOEDIT navigates ERRORS.TXT fil
 vgate_share seed-virtiofs
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script.txt <<'EOF'
-tabwm
-tabwm start
-EOF
+vgate_file script.txt --shared tabwm-init
 
 vgate_setup_python_archive tools/gate/spec-support/live-goedit-diags.pyar setup-01
 

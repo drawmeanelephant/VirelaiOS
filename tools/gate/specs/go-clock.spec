@@ -22,9 +22,7 @@ vgate_file script-01.txt <<'EOF'
 echo rx-goclock-01-boot
 EOF
 
-vgate_file script2-01.txt <<'EOF'
-exec GOCLOCK.ELF
-EOF
+vgate_file script2-01.txt --shared goclock
 
 vgate_file script3-01.txt <<'EOF'
 vf rm SESSION.TABS
@@ -69,13 +67,9 @@ vgate_file script-02.txt <<'EOF'
 echo rx-goclock-02-boot
 EOF
 
-vgate_file script2-02.txt <<'EOF'
-exec GOCLOCK.ELF
-EOF
+vgate_file script2-02.txt --shared goclock
 
-vgate_file script3-02.txt <<'EOF'
-dui cycle
-EOF
+vgate_file script3-02.txt --shared dui-cycle
 
 vgate_run 02 -- \
     --screen '$RUN_DIR/screen-02' \
@@ -120,9 +114,7 @@ vgate_file script-03.txt <<'EOF'
 echo rx-goclock-03-boot
 EOF
 
-vgate_file script2-03.txt <<'EOF'
-exec GOCLOCK.ELF
-EOF
+vgate_file script2-03.txt --shared goclock
 
 # The rm runs after 'x'/'q' have settled: run 02's tab row survives its unclosed VM stop, and the
 # cancelled app leaves its own rows empty — the rm makes run 04's boot a n=0 session so its arm is
@@ -172,9 +164,7 @@ vgate_file script-04.txt <<'EOF'
 echo rx-goclock-04-boot
 EOF
 
-vgate_file script2-04.txt <<'EOF'
-exec GOCLOCK.ELF
-EOF
+vgate_file script2-04.txt --shared goclock
 
 vgate_file script3-04.txt <<'EOF'
 ps
@@ -270,9 +260,7 @@ vgate_file script-06.txt <<'EOF'
 write GOCLOCK.ALARM gocal1 1 2359
 EOF
 
-vgate_file script2-06.txt <<'EOF'
-exec GOCLOCK.ELF
-EOF
+vgate_file script2-06.txt --shared goclock
 
 vgate_file script3-06.txt <<'EOF'
 vf rm SESSION.TABS
@@ -312,9 +300,7 @@ vgate_file script-07.txt <<'EOF'
 echo rx-goclock-07-boot
 EOF
 
-vgate_file script2-07.txt <<'EOF'
-exec GOCLOCK.ELF
-EOF
+vgate_file script2-07.txt --shared goclock
 
 vgate_file script3-07.txt <<'EOF'
 echo rx-goclock-v2-armed
@@ -420,9 +406,7 @@ wm
 exec GOTABWM.ELF
 EOF
 
-vgate_file script2-09.txt <<'EOF'
-exec GOCLOCK.ELF
-EOF
+vgate_file script2-09.txt --shared goclock
 
 vgate_file script3-09.txt <<'EOF'
 echo rx-goclock-enf
@@ -480,9 +464,7 @@ vf rm SESSION.TABS
 echo rx-goclock-10-boot
 EOF
 
-vgate_file script2-10.txt <<'EOF'
-exec GOCLOCK.ELF
-EOF
+vgate_file script2-10.txt --shared goclock
 
 vgate_file script3-10.txt <<'EOF'
 vf rm SESSION.TABS
@@ -534,9 +516,7 @@ vgate_file script2-11.txt <<'EOF'
 exec GOCLOCK.ELF import /host/MEET.ICS
 EOF
 
-vgate_file script3-11.txt <<'EOF'
-exec GOCLOCK.ELF
-EOF
+vgate_file script3-11.txt --shared goclock
 
 vgate_run 11 -- \
     --screen '$RUN_DIR/screen-11' \
@@ -586,9 +566,7 @@ vf rm EDITOUT.ICS
 write GOCLOCK.ALARM gocal3 1 1813136400 0900 d+ Reveille
 EOF
 
-vgate_file script2-12.txt <<'EOF'
-exec GOCLOCK.ELF
-EOF
+vgate_file script2-12.txt --shared goclock
 
 vgate_file script3-12.txt <<'EOF'
 exec GOCLOCK.ELF export /host/EDITOUT.ICS
@@ -678,9 +656,7 @@ vf rm EDITOUT.ICS
 write GOCLOCK.ALARM gocal3 1 1813136400 0900 d+ Reveille
 EOF
 
-vgate_file script2-14.txt <<'EOF'
-exec GOCLOCK.ELF
-EOF
+vgate_file script2-14.txt --shared goclock
 
 vgate_file script3-14.txt <<'EOF'
 exec GOSH.ELF -c "source /host/GOCHAIN.SH"
@@ -733,9 +709,7 @@ write GOCLOCK.ALARM gocal3 2 1 0645 d+ Wakesup 1 2359 o+ Old
 echo rx-goclock-15-boot
 EOF
 
-vgate_file script2-15.txt <<'EOF'
-exec GOCLOCK.ELF
-EOF
+vgate_file script2-15.txt --shared goclock
 
 vgate_file script3-15.txt <<'EOF'
 vf rm SESSION.TABS

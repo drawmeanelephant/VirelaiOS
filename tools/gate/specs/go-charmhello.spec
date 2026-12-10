@@ -11,17 +11,11 @@ vgate_name go-charmhello "M72c: Bubble Tea v2 Model on a bound tty, real HID inp
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script.txt <<'EOF'
-exec CHARMHELLO.ELF
-EOF
+vgate_file script.txt --shared charmhello
 
-vgate_file script2.txt <<'EOF'
-dui
-EOF
+vgate_file script2.txt --shared dui
 
-vgate_file script3.txt <<'EOF'
-dui close 2
-EOF
+vgate_file script3.txt --shared dui-close-2
 
 vgate_setup_python_archive tools/gate/spec-support/go-charmhello.pyar setup-01
 
@@ -67,17 +61,11 @@ vgate_assert 01 serial-absent 'SESSION.TXT.FRAMES'
 
 vgate_assert 01 snapshot-archive 'charmhello-screen-after' tools/gate/spec-support/go-charmhello.pyar assert-01-snapshot-01
 
-vgate_file pulsescript.txt <<'EOF'
-exec PULSE.ELF
-EOF
+vgate_file pulsescript.txt --shared pulse
 
-vgate_file pulsescript2.txt <<'EOF'
-dui
-EOF
+vgate_file pulsescript2.txt --shared dui
 
-vgate_file pulsescript3.txt <<'EOF'
-dui close 2
-EOF
+vgate_file pulsescript3.txt --shared dui-close-2
 
 vgate_run 02 -- \
     --screen '$RUN_DIR/pulse-screen' \

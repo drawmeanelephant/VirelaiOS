@@ -11,14 +11,9 @@ vgate_name go-term "issue #1307 M58c + #3251: a Go terminal attaches /dev/tty se
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script.txt <<'EOF'
-tabwm
-tabwm start
-EOF
+vgate_file script.txt --shared tabwm-init
 
-vgate_file script2.txt <<'EOF'
-exec GOTERM.ELF
-EOF
+vgate_file script2.txt --shared goterm
 
 vgate_file script3.txt <<'EOF'
 dui close 2
@@ -71,10 +66,7 @@ vgate_assert 01 python-archive tools/gate/spec-support/go-term.pyar assert-01-py
 # release pairs and resolves (self-healing); WEB isn't a bound terminal, so its over-window
 # never shields GOTERM's cells from later attempts.
 
-vgate_file linkboot.txt <<'EOF'
-set GOMAXPROCS=1
-exec GOTERM.ELF
-EOF
+vgate_file linkboot.txt --shared boot-goterm
 
 vgate_file linkclose.txt <<'EOF'
 dui close 2
@@ -135,9 +127,7 @@ wm
 exec -u0 GOTABWM.ELF
 EOF
 
-vgate_file script2-03.txt <<'EOF'
-exec -u0 GOTERM.ELF
-EOF
+vgate_file script2-03.txt --shared u0-goterm
 
 vgate_file script3-03.txt <<'EOF'
 echo rx-goterm-03-ok
@@ -179,9 +169,7 @@ vgate_assert 03 share-contains SETTINGS.TXT 'term_profile=day'
 vgate_assert 03 share-contains SETTINGS.TXT 'theme=light'
 vgate_assert 03 snapshot-archive 'snap-03-*.raw' tools/gate/spec-support/go-term.pyar assert-03-snapshot-01
 
-vgate_file script-04.txt <<'EOF'
-exec -u0 GOTABWM.ELF
-EOF
+vgate_file script-04.txt --shared u0-gotabwm
 
 vgate_file script2-04.txt <<'EOF'
 echo rx-goterm-04-ok
@@ -228,9 +216,7 @@ wm
 exec -u0 GOTABWM.ELF
 EOF
 
-vgate_file script2-d.txt <<'EOF'
-exec -u0 GOTERM.ELF
-EOF
+vgate_file script2-d.txt --shared u0-goterm
 
 vgate_file script3-d.txt <<'EOF'
 clip
@@ -404,13 +390,9 @@ wm
 exec -u0 GOTABWM.ELF
 EOF
 
-vgate_file script2-05.txt <<'EOF'
-exec -u0 GOTERM.ELF
-EOF
+vgate_file script2-05.txt --shared u0-goterm
 
-vgate_file script3-05.txt <<'EOF'
-dui cycle
-EOF
+vgate_file script3-05.txt --shared dui-cycle
 
 vgate_run 05 -- --display --input \
     --screen '$RUN_DIR/screen-05' \
@@ -451,9 +433,7 @@ vgate_assert 05 serial-contains 'gotabwm: host focus id='
 # nothing either.
 vgate_assert 05 python-archive tools/gate/spec-support/go-term.pyar assert-05-python-01
 
-vgate_file script2-09.txt <<'EOFS'
-exec GOTERM.ELF
-EOFS
+vgate_file script2-09.txt --shared goterm
 
 vgate_file script3-09.txt <<'EOFS'
 dui close 2
@@ -480,9 +460,7 @@ vgate_assert 09 serial-contains 'rx-goterm-menu-ok'
 # Batch 2 must end on escape: the bar consumes Esc and drops the rest of that read buffer, so post-close input in the same read dies silently.
 # Hit row/top are corpus coordinates relative to the fold (negative means scrollback above the visible grid).
 
-vgate_file script2-06.txt <<'EOF'
-exec -u0 GOTERM.ELF
-EOF
+vgate_file script2-06.txt --shared u0-goterm
 
 vgate_file script3-06.txt <<'EOF'
 echo rx-goterm-find-ok

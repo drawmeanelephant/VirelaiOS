@@ -22,9 +22,7 @@ wm
 exec GOTABWM.ELF
 EOF
 
-vgate_file script2-01.txt <<'EOF'
-clip
-EOF
+vgate_file script2-01.txt --shared clip
 
 vgate_file script3-01.txt <<'EOF'
 echo rx-goemoji-ok
@@ -117,9 +115,7 @@ vgate_file script-03.txt <<'EOF'
 exec -u0 GOEMOJI.ELF
 EOF
 
-vgate_file script2-03.txt <<'EOF'
-exec -u0 GOEDIT.ELF
-EOF
+vgate_file script2-03.txt --shared u0-goedit
 
 vgate_file script3-03.txt <<'EOF'
 echo rx-goemoji-03
@@ -285,9 +281,7 @@ vgate_assert 05 serial-absent 'goemoji: clip refuse'
 # restore IS the leg: loadSession re-execs the row, the picker's RestoreState decodes it (ver=2),
 # and the app prints the same favs/recents lines the save leg ended on — the favorite and the
 # recents row made it across.
-vgate_file script-06.txt <<'EOF'
-exec -u0 GOTABWM.ELF
-EOF
+vgate_file script-06.txt --shared u0-gotabwm
 
 vgate_file script2-06.txt <<'EOF'
 echo rx-goemoji-06

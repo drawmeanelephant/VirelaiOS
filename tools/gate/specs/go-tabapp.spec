@@ -9,10 +9,7 @@ vgate_name go-tabapp "issue #1315 M56d: a Go EL0 app full-viewport inside Zig TA
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script.txt <<'EOF'
-tabwm
-tabwm start
-EOF
+vgate_file script.txt --shared tabwm-init
 
 vgate_file script2.txt <<'EOF'
 exec GOTABAPP.ELF

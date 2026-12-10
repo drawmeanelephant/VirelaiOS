@@ -15,9 +15,7 @@ vgate_repeat 1 BOOTS
 
 # The run waits on the program's own final line: echoing a done marker raced VM shutdown against
 # exec scheduling.
-vgate_file script.txt <<'EOF'
-exec GOHELLO.ELF
-EOF
+vgate_file script.txt --shared gohello
 
 vgate_file script2.txt <<'EOF'
 exec GOBIG.ELF
@@ -28,9 +26,7 @@ exec XL.ELF
 exec TRUNC.ELF
 EOF
 
-vgate_file script4.txt <<'EOF'
-exec GOREAD.ELF /host/GOBIG.ELF
-EOF
+vgate_file script4.txt --shared goread-gobig
 
 # run 05: the same image, read through the STANDARD LIBRARY instead of the guest SDK —
 # os.File/os.ReadDir/os.WriteFile/os.Remove over the syscall+os port, printed with fmt into
@@ -112,9 +108,7 @@ vgate_file script6.txt <<'EOF'
 exec GOCMDCOMPILE.ELF -o /host/HELLO.o -importcfg /host/GOIMPORT.CFG /host/HELLO.GO
 EOF
 
-vgate_file script7.txt <<'EOF'
-sysinfo
-EOF
+vgate_file script7.txt --shared sysinfo
 
 vgate_file script8.txt <<'EOF'
 sysinfo
@@ -126,9 +120,7 @@ vgate_file script9.txt <<'EOF'
 exec GOCMDLINK.ELF -importcfg /host/GOIMPORT.CFG -tmpdir /host -o /host/HELLO2.ELF /host/HELLO.o
 EOF
 
-vgate_file script10.txt <<'EOF'
-sysinfo
-EOF
+vgate_file script10.txt --shared sysinfo
 
 vgate_file script11.txt <<'EOF'
 sysinfo
@@ -136,9 +128,7 @@ syscalls
 echo selfhost-link-done
 EOF
 
-vgate_file script12.txt <<'EOF'
-exec HELLO2.ELF
-EOF
+vgate_file script12.txt --shared hello2
 
 vgate_setup_python_archive tools/gate/spec-support/go-hello.pyar setup-02
 

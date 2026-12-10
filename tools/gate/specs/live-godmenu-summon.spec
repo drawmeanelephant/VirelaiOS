@@ -12,10 +12,7 @@ vgate_name live-godmenu-summon "M37 DQ1 God Menu summon + dynamic apps"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script-A.txt <<'EOF'
-wnd start
-exec NOTE.ELF
-EOF
+vgate_file script-A.txt --shared wnd-note
 
 vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-note-elf
 

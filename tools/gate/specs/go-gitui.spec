@@ -13,37 +13,25 @@ vgate_file script.txt <<'EOF'
 exec GOGITUI.ELF /host/R
 EOF
 
-vgate_file script2.txt <<'EOF'
-dui
-EOF
+vgate_file script2.txt --shared dui
 
-vgate_file script3.txt <<'EOF'
-dui close 2
-EOF
+vgate_file script3.txt --shared dui-close-2
 
 vgate_file scriptL.txt <<'EOF'
 exec GOGITUI.ELF /host/R
 EOF
 
-vgate_file scriptL2.txt <<'EOF'
-dui
-EOF
+vgate_file scriptL2.txt --shared dui
 
-vgate_file scriptL3.txt <<'EOF'
-dui close 2
-EOF
+vgate_file scriptL3.txt --shared dui-close-2
 
 vgate_file scriptD.txt <<'EOF'
 exec GOGITUI.ELF /host/R
 EOF
 
-vgate_file scriptD2.txt <<'EOF'
-dui
-EOF
+vgate_file scriptD2.txt --shared dui
 
-vgate_file scriptD3.txt <<'EOF'
-dui close 2
-EOF
+vgate_file scriptD3.txt --shared dui-close-2
 
 vgate_setup_python_archive tools/gate/spec-support/go-gitui.pyar setup-01
 

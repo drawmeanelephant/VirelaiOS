@@ -24,10 +24,7 @@ wm
 exec GOTABWM.ELF
 EOF
 
-vgate_file script2-01.txt <<'EOF'
-dui focus 0
-exec GOVAULT.ELF
-EOF
+vgate_file script2-01.txt --shared focus-govault
 
 vgate_file script-02.txt <<'EOF'
 set GOMAXPROCS=1
@@ -39,28 +36,16 @@ wm
 exec GOTABWM.ELF
 EOF
 
-vgate_file script2-02.txt <<'EOF'
-dui focus 0
-exec GOVAULT.ELF
-EOF
+vgate_file script2-02.txt --shared focus-govault
 
 vgate_file script3-02.txt <<'EOF'
 clip
 echo rx-vault-done
 EOF
 
-vgate_file script-03.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-03.txt --shared boot-gotabwm-demo-tabs
 
-vgate_file script2-03.txt <<'EOF'
-dui focus 0
-exec GOVAULT.ELF
-EOF
+vgate_file script2-03.txt --shared focus-govault
 
 # Tamper legs need no seat: the refusals live in the load/unlock path.
 vgate_file script-04.txt <<'EOF'
@@ -202,10 +187,7 @@ wm
 exec GOTABWM.ELF
 EOF
 
-vgate_file script2-06.txt <<'EOF'
-dui focus 0
-exec GOVAULT.ELF
-EOF
+vgate_file script2-06.txt --shared focus-govault
 
 vgate_run 06 -- \
     --screen '$RUN_DIR/vault-screen-06' \
@@ -250,10 +232,7 @@ wm
 exec GOTABWM.ELF
 EOF
 
-vgate_file script2-07.txt <<'EOF'
-dui focus 0
-exec GOVAULT.ELF
-EOF
+vgate_file script2-07.txt --shared focus-govault
 
 vgate_file script3-07.txt <<'EOF'
 vf rm GOVAULT/VAULT.BIN
@@ -323,10 +302,7 @@ wm
 exec GOTABWM.ELF
 EOF
 
-vgate_file script2-08.txt <<'EOF'
-dui focus 0
-exec GOVAULT.ELF
-EOF
+vgate_file script2-08.txt --shared focus-govault
 
 vgate_file script3-08.txt <<'EOF'
 exec GOMAIL.ELF boxes
@@ -384,10 +360,7 @@ wm
 exec GOTABWM.ELF
 EOF
 
-vgate_file script2-09.txt <<'EOF'
-dui focus 0
-exec GOVAULT.ELF
-EOF
+vgate_file script2-09.txt --shared focus-govault
 
 vgate_file script3-09.txt <<'EOF'
 exec GOIRC.ELF --host=10.0.0.2 --nick=gate --plain --sasl=gate --no-reconnect --max-ms 15000
@@ -453,10 +426,7 @@ wm
 exec GOTABWM.ELF
 EOF
 
-vgate_file script2-10.txt <<'EOF'
-dui focus 0
-exec GOVAULT.ELF
-EOF
+vgate_file script2-10.txt --shared focus-govault
 
 vgate_file script3-10.txt <<'EOF'
 exec GOMAIL.ELF --user ptr boxes
@@ -506,10 +476,7 @@ wm
 exec GOTABWM.ELF
 EOF
 
-vgate_file script2-11.txt <<'EOF'
-dui focus 0
-exec GOVAULT.ELF
-EOF
+vgate_file script2-11.txt --shared focus-govault
 
 vgate_file script3-11.txt <<'EOF'
 exec GOMAIL.ELF --user out boxes
@@ -560,10 +527,7 @@ wm
 exec GOTABWM.ELF
 EOF2
 
-vgate_file script2-12.txt <<'EOF2'
-dui focus 0
-exec GOVAULT.ELF
-EOF2
+vgate_file script2-12.txt --shared focus-govault
 
 vgate_run 12 -- \
     --screen '$RUN_DIR/vault-screen-12' \
@@ -609,10 +573,7 @@ wm
 exec GOTABWM.ELF
 EOF3
 
-vgate_file script2-13.txt <<'EOF3'
-dui focus 0
-exec GOVAULT.ELF
-EOF3
+vgate_file script2-13.txt --shared focus-govault
 
 vgate_run 13 -- \
     --screen '$RUN_DIR/vault-screen-13' \
@@ -642,10 +603,7 @@ wm
 exec GOTABWM.ELF
 EOF3
 
-vgate_file script2-14.txt <<'EOF3'
-dui focus 0
-exec GOVAULT.ELF
-EOF3
+vgate_file script2-14.txt --shared focus-govault
 
 vgate_run 14 -- \
     --screen '$RUN_DIR/vault-screen-14' \
@@ -679,10 +637,7 @@ wm
 exec GOTABWM.ELF
 EOF3
 
-vgate_file script2-15.txt <<'EOF3'
-dui focus 0
-exec GOVAULT.ELF
-EOF3
+vgate_file script2-15.txt --shared focus-govault
 
 vgate_run 15 -- \
     --screen '$RUN_DIR/vault-screen-15' \
@@ -715,10 +670,7 @@ wm
 exec GOTABWM.ELF
 EOF3
 
-vgate_file script2-16.txt <<'EOF3'
-dui focus 0
-exec GOVAULT.ELF
-EOF3
+vgate_file script2-16.txt --shared focus-govault
 
 vgate_run 16 -- \
     --screen '$RUN_DIR/vault-screen-16' \

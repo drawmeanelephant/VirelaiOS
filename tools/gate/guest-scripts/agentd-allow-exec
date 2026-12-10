@@ -1,0 +1,1 @@
+exec -u2000 AGENTD.ELF --allow-exec

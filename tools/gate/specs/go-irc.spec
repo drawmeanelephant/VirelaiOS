@@ -151,14 +151,7 @@ vgate_assert 04 serial-absent 'goirc: error'
 vgate_assert 04 python-archive tools/gate/spec-support/go-irc.pyar assert-04-python-01
 
 # run 05: plaintext consent refuses by name
-vgate_file script-05.txt <<'EOF'
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-vf rm NOTIFY.HIST
-set GOMAXPROCS=1
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-05.txt --shared preboot-gotabwm-clean-notify
 
 vgate_file script2-05.txt <<'EOF'
 dui focus 0
@@ -237,9 +230,7 @@ dui focus 0
 exec GOIRC.ELF --ui --tls --sni=leaf.example.com 10.0.0.2 gate '#goirc' '#other'
 EOF
 
-vgate_file script3-07.txt <<'EOF'
-exec GOIRC.ELF --ui --host=10.0.0.2 --nick=gate --join '#goirc'
-EOF
+vgate_file script3-07.txt --shared goirc-ui
 
 vgate_run 07 -- \
     --screen '$RUN_DIR/screen-07' \
@@ -396,9 +387,7 @@ vf rm NOTIFY.HIST
 exec GOIRC.ELF --host=10.0.0.2 --port=6673 --nick=gate --join '#goirc' --plain --sasl=gate
 EOF
 
-vgate_file script2-10.txt <<'EOF'
-procs
-EOF
+vgate_file script2-10.txt --shared procs
 
 vgate_run 10 -- \
     --screen '$RUN_DIR/screen-10' \

@@ -21,9 +21,7 @@ EOF
 
 # The honest limit: mute=0 here is the app's `mute off` OR just the default, and those are
 # indistinguishable, so this run does NOT claim the app's mute call is visible in kernel state.
-vgate_file script3.txt <<'EOF'
-exec FART.ELF
-EOF
+vgate_file script3.txt --shared fart
 
 vgate_file script4.txt <<'EOF'
 sound

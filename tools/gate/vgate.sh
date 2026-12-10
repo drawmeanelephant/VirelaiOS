@@ -119,7 +119,23 @@ vgate_file() {
     # script line to the next forwarded chunk (observed: `echo
     # arp-phase1-ready` + `net recv` executed as one line). Re-append
     # exactly one: bodies are newline-terminated files by contract.
-    local b; b="$(cat; echo x)"; b="${b%x}"
+    local b
+    if [ "${2:-}" = "--shared" ]; then
+        [ $# -eq 3 ] || { echo "vgate: vgate_file NAME --shared GUEST_SCRIPT" >&2; exit 2; }
+        case "$3" in
+            ""|*/*|..)
+                echo "vgate: shared guest script must name a file directly inside tools/gate/guest-scripts: '$3'" >&2
+                exit 2 ;;
+        esac
+        vgate_repo_file "tools/gate/guest-scripts/$3"
+        b="$(cat < "tools/gate/guest-scripts/$3"; echo x)"; b="${b%x}"
+    else
+        b="$(cat; echo x)"; b="${b%x}"
+    fi
+    case "$b" in
+        ""|*$'\n') ;;
+        *) echo "vgate: vgate_file $1 body is not newline-terminated" >&2; exit 2 ;;
+    esac
     VGATE_FILE_NAMES+=("$1"); VGATE_FILE_BODIES+=("$b");
 }
 vgate_setup_python() { local b; b="$(cat; echo x)"; b="${b%x}"; VGATE_SETUP_PY+=("$b"); }

@@ -11,15 +11,9 @@ vgate_name go-top "issue #1566 M71g: GOTOP.ELF lists a live pid and kills it in 
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script.txt <<'EOF'
-tabwm
-tabwm start
-EOF
+vgate_file script.txt --shared tabwm-init
 
-vgate_file script2.txt <<'EOF'
-exec COUNTER.BIN
-exec GOTOP.ELF
-EOF
+vgate_file script2.txt --shared counter-gotop
 
 # `procs` is the kernel's OWN table read-back: the killed pid must show exited/137 there, which is
 # what makes the kill more than a marker.
@@ -39,13 +33,9 @@ EOF
 # Run 03's busy fixture + GOTOP launch: the exec waits on `goscale: busy m=4` so both snapshots
 # land inside the ~6 s spin window — the workers' pids have real per-core tick charges by then,
 # while the process row is still live.
-vgate_file script2u.txt <<'EOF'
-exec GOSCALE.ELF
-EOF
+vgate_file script2u.txt --shared goscale
 
-vgate_file script3u.txt <<'EOF'
-exec GOTOP.ELF
-EOF
+vgate_file script3u.txt --shared gotop
 
 vgate_setup_python_archive tools/gate/spec-support/go-top.pyar setup-01
 
@@ -135,17 +125,11 @@ vgate_assert 03 python-archive tools/gate/spec-support/go-top.pyar assert-03-pyt
 # Run 04: PULSE renders the same real figures
 # The `2` chord must ride after `pulse: tick`; a ready-anchored chord can outrun HID routing on a
 # busy guest. The close waits for `pulse: key S`.
-vgate_file script4p.txt <<'EOS'
-exec GOSCALE.ELF
-EOS
+vgate_file script4p.txt --shared goscale
 
-vgate_file script4q.txt <<'EOS'
-exec PULSE.ELF
-EOS
+vgate_file script4q.txt --shared pulse
 
-vgate_file script4r.txt <<'EOS'
-dui close 2
-EOS
+vgate_file script4r.txt --shared dui-close-2
 
 vgate_run 04 -- \
     --screen '$RUN_DIR/screen' \
@@ -223,13 +207,9 @@ vgate_assert 05 serial-contains 'rx-gotop-agent-ok'
 # Run 06: the gpu tab shows real slot-90 counters
 # GOTOP then opens on the same boot and `c` switches to the gpu tab; the `top: gpu` marker prints
 # only after the handle-free STATS op returned the broker's block.
-vgate_file script6a.txt <<'EOF2'
-exec GPUTRIANGLE.ELF gemm
-EOF2
+vgate_file script6a.txt --shared gputriangle-gemm
 
-vgate_file script6b.txt <<'EOF2'
-exec GOTOP.ELF
-EOF2
+vgate_file script6b.txt --shared gotop
 
 vgate_run 06 -- \
     --screen '$RUN_DIR/screen' \
@@ -316,9 +296,7 @@ vgate_assert 07 python-archive tools/gate/spec-support/go-top.pyar assert-07-pyt
 # profile` marker prints only after the slot-93 session answered — a boot in which the verb never
 # reached the host, or the kernel dropped `result`, cannot emit it (assert-proven, run 03's
 # convention).
-vgate_file script8.txt <<'EOF'
-exec GOTOP.ELF
-EOF
+vgate_file script8.txt --shared gotop
 
 vgate_run 08 -- --profile '$RUN_DIR/prof.virelaivm' \
     --overlay-base '$RUN_DIR/base.img' \
@@ -338,9 +316,7 @@ vgate_assert 08 serial-absent 'top: profile refused'
 # Run 09: the mounts tab carries real free space
 # The host row must carry numeric free space from the slot-37 STATFS answer, never the old EINVAL
 # placeholder.
-vgate_file script9.txt <<'EOS'
-exec GOTOP.ELF
-EOS
+vgate_file script9.txt --shared gotop
 
 vgate_run 09 -- \
     --screen '$RUN_DIR/screen' \
@@ -424,16 +400,9 @@ vgate_assert 10 serial-contains 'rx-gotop-state-save-ok'
 # A FRESH boot on the share run 10 left: the seat loads SESSION.TABS, re-execs GOTOP.ELF (no argv
 # — the recorded row carries only the bin), and the app's restore_state request gets the blob back
 # byte-intact.
-vgate_file script-11.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm SNAPSHOT.BUNDLE
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-11.txt --shared boot-gotabwm-snap
 
-vgate_file script2-11.txt <<'EOF'
-dui focus 0
-EOF
+vgate_file script2-11.txt --shared focus-0
 
 vgate_file script3-11.txt <<'EOF'
 wm

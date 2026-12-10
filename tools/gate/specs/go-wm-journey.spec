@@ -136,16 +136,7 @@ vgate_assert 01 snapshot-archive 'snap-01-*.raw' tools/gate/spec-support/go-wm-j
 # state; clients die before their seat.
 # Rail-close x=1232 depends on railLayout truncating cells before the pill lane (1240); do not
 # reuse the old full-width 1278 coordinate.
-vgate_file script-02.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-vf rm SESSION.PANES
-vf rm SNAPSHOT.BUNDLE
-vf rm SNAPSHOT.RESTORE
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-02.txt --shared boot-gotabwm-full-clean
 
 vgate_file script2-02.txt <<'EOF'
 dui focus 0
@@ -257,14 +248,9 @@ wm
 exec GOTABWM.ELF
 EOF
 
-vgate_file script2-03.txt <<'EOF'
-dui focus 0
-exec GOA11Y.ELF
-EOF
+vgate_file script2-03.txt --shared focus-goa11y
 
-vgate_file script3-03.txt <<'EOF'
-exec GOEDIT.ELF
-EOF
+vgate_file script3-03.txt --shared goedit
 
 vgate_setup_python_archive tools/gate/spec-support/go-wm-journey.pyar setup-02
 
@@ -346,10 +332,7 @@ wm
 exec GOTABWM.ELF
 EOF
 
-vgate_file script2-04.txt <<'EOF'
-dui focus 0
-exec GOCALC.ELF
-EOF
+vgate_file script2-04.txt --shared focus-gocalc
 
 vgate_run 04 -- \
     --screen '$RUN_DIR/screen-04' \
@@ -391,11 +374,7 @@ wm
 exec GOTABWM.ELF
 EOF
 
-vgate_file script2-05.txt <<'EOF'
-dui focus 0
-exec GOCALC.ELF
-exec NOTE.ELF
-EOF
+vgate_file script2-05.txt --shared focus-gocalc-note
 
 vgate_file script3-05.txt <<'EOF'
 wm

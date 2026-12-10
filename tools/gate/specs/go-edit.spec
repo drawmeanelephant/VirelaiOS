@@ -8,14 +8,9 @@ vgate_name go-edit "issue #1306 M58b: a Go editor opens, edits and saves a share
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script.txt <<'EOF'
-tabwm
-tabwm start
-EOF
+vgate_file script.txt --shared tabwm-init
 
-vgate_file script2.txt <<'EOF'
-exec GOEDIT.ELF /host/EDIT/SEED.TXT
-EOF
+vgate_file script2.txt --shared goedit-seed
 
 # The close is driven from the harness after the app's own `goedit: saved ` (the stage gate), so
 # the bytes are on the share before the window closes.
@@ -453,9 +448,7 @@ vgate_assert 11 python-archive tools/gate/spec-support/go-edit.pyar assert-11-py
 # + the seat's globals — the kernel terminal rows do not apply to a canvas window), and each
 # `hints row` line is one registry row verbatim, so the content pin is the table, not a
 # screenshot.
-vgate_file script2-12.txt <<'EOFX'
-exec GOEDIT.ELF /host/EDIT/SEED.TXT
-EOFX
+vgate_file script2-12.txt --shared goedit-seed
 
 vgate_file script3-12.txt <<'EOFX'
 dui close 2
@@ -579,17 +572,13 @@ vgate_assert 14 serial-contains 'rx-goedit-mini-ok'
 vgate_assert 14 snapshot-archive 'snap-14-*.raw' tools/gate/spec-support/go-edit.pyar assert-14-snapshot-01
 
 # --- run 15: light/dark theme follows the settings bus ---
-vgate_file script-15.txt <<'EOF'
-exec GOTABWM.ELF
-EOF
+vgate_file script-15.txt --shared gotabwm
 
 vgate_file script2-15.txt <<'EOF'
 exec GOEDIT.ELF /host/EDIT/THEME.TXT
 EOF
 
-vgate_file script3-15.txt <<'EOF'
-exec GOSET.ELF
-EOF
+vgate_file script3-15.txt --shared goset
 
 vgate_run 15 -- \
     --screen '$RUN_DIR/screen-15' \
@@ -714,9 +703,7 @@ vgate_assert 17 serial-contains 'heap: done app=GOEDIT.ELF'
 vgate_assert 17 serial-absent 'goedit: buffer full'
 vgate_assert 17 serial-absent 'goedit: save error'
 
-vgate_file script2-18.txt <<'EOFS'
-exec GOEDIT.ELF /host/EDIT/SEED.TXT
-EOFS
+vgate_file script2-18.txt --shared goedit-seed
 
 vgate_file script3-18.txt <<'EOFS'
 dui close 2

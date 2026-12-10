@@ -63,9 +63,7 @@ exec -u2000 AGENTD.ELF --allow-exec
 procs
 EOF
 
-vgate_file script-gotop.txt <<'EOF'
-exec GOTOP.ELF
-EOF
+vgate_file script-gotop.txt --shared gotop
 
 vgate_file script-post.txt <<'EOF'
 procs

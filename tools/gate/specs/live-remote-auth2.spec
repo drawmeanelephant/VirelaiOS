@@ -22,14 +22,9 @@ net ip 10.0.0.1
 exec GOSH.ELF net 2323
 EOF
 
-vgate_file script-open.txt <<'EOF'
-net ip 10.0.0.1
-exec GOSH.ELF net 2323 open
-EOF
+vgate_file script-open.txt --shared net-gosh-2323
 
-vgate_file help.txt <<'EOF'
-help
-EOF
+vgate_file help.txt --shared help
 
 vgate_setup_python_archive tools/gate/spec-support/live-remote-auth2.pyar setup-01
 

@@ -17,9 +17,7 @@ net arp 10.0.0.2
 exec RSS.ELF
 EOF
 
-vgate_file script2.txt <<'EOF'
-dui close 2
-EOF
+vgate_file script2.txt --shared dui-close-2
 
 vgate_setup_python_archive tools/gate/spec-support/go-rss.pyar setup-01
 

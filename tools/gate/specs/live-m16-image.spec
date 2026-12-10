@@ -12,9 +12,7 @@ vgate_name live-m16-image "claim 3805 (Milestone 16, Card C1) class-B gate:"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script.txt <<'EOF'
-exec GLOBALS.BIN
-EOF
+vgate_file script.txt --shared globals
 
 vgate_file script2.txt <<'EOF'
 echo m16-image-live-ok

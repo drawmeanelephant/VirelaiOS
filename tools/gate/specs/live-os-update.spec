@@ -11,14 +11,9 @@ vgate_share none
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_repeat 1 BOOTS
 
-vgate_file script-stage.txt <<'EOF'
-sysinfo
-exec GOUPD.ELF stage
-EOF
+vgate_file script-stage.txt --shared sysinfo-goupd-stage
 
-vgate_file script-sysinfo.txt <<'EOF'
-sysinfo
-EOF
+vgate_file script-sysinfo.txt --shared sysinfo
 
 vgate_file script-tamper.txt <<'EOF'
 exec GOUPD.ELF stage

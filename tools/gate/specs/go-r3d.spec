@@ -10,10 +10,7 @@ vgate_name go-r3d "moonshot: a from-scratch Go EL0 software triangle rasterizer 
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script.txt <<'EOF'
-tabwm
-tabwm start
-EOF
+vgate_file script.txt --shared tabwm-init
 
 vgate_file script2.txt <<'EOF'
 exec GOR3D.ELF

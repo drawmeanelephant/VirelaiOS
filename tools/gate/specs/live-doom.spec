@@ -12,9 +12,7 @@ vgate_repeat 3 BOOTS
 
 vgate_setup_python_archive tools/gate/spec-support/live-doom.pyar setup-01
 
-vgate_file script.txt <<'EOF'
-exec DOOM.ELF -iwad doom1.wad -warp 1 1
-EOF
+vgate_file script.txt --shared doom-warp
 
 vgate_file script-poke.txt <<'EOF'
 echo rx-doom-poke
@@ -59,10 +57,7 @@ vgate_assert 01 snapshot-archive 'doom-screen-snap-0*.raw' tools/gate/spec-suppo
 vgate_assert 01 snapshot-archive 'doom-screen-snap-1*.raw' tools/gate/spec-support/live-doom.pyar assert-01-snapshot-02
 
 # 02: the signed `doom` release installs through STORE on a fresh share and launches to TITLEPIC
-vgate_file script-store.txt <<'EOF'
-net ip 10.0.0.1
-net arp 10.0.0.2
-EOF
+vgate_file script-store.txt --shared net-10
 
 vgate_file script2-store.txt <<'EOF'
 exec -u0 GOSH.ELF -c "source /host/FLINTJ/E.SH"

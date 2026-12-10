@@ -315,9 +315,7 @@ vgate_assert 05 python-archive tools/gate/spec-support/go-reader.pyar assert-05-
 # names the primary copy lane, and 'q' flushes GOREADER.POS, proving the changed page position
 # on disk as well as in the serial marker.
 
-vgate_file script-06.txt <<'EOF'
-exec GOTABWM.ELF
-EOF
+vgate_file script-06.txt --shared gotabwm
 
 vgate_file script2-06.txt <<'EOF'
 exec GOREADER.ELF /host/READER/PAGES.PDF

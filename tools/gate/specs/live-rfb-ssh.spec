@@ -27,10 +27,7 @@ set GOMAXPROCS=1
 exec GOTABWM.ELF --rfb-ssh
 EOF2
 
-vgate_file script2.txt <<'EOF2'
-dui focus 0
-exec GOCALC.ELF
-EOF2
+vgate_file script2.txt --shared focus-gocalc
 
 vgate_file rfbsshcheck.py <<'EOF2'
 import os, sys

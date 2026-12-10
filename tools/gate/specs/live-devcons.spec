@@ -9,9 +9,7 @@ vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_repeat 1 BOOTS
 
-vgate_file script.txt <<'EOF'
-exec DEVCONS.BIN
-EOF
+vgate_file script.txt --shared devcons
 
 vgate_file script2.txt <<'EOF'
 dui close 3

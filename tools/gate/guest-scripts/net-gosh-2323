@@ -1,0 +1,2 @@
+net ip 10.0.0.1
+exec GOSH.ELF net 2323 open

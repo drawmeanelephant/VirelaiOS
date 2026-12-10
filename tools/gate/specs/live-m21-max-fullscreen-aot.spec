@@ -4,9 +4,7 @@ vgate_name live-m21-max-fullscreen-aot "M21 W6 max + W7 fullscreen + W8 always-o
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script1.txt <<'EOF'
-exec M21DEMO.BIN
-EOF
+vgate_file script1.txt --shared m21demo
 
 vgate_file script2.txt <<'EOF'
 dui maximize 2

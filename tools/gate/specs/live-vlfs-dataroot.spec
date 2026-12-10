@@ -9,27 +9,20 @@ vgate_name live-vlfs-dataroot "M100f (#2311) class-B: opt-in /disk data root on 
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script-A1.txt <<'EOF'
-exec GOFILES.ELF /host/FM
-EOF
+vgate_file script-A1.txt --shared gofiles-fm
 
 vgate_file script-A2.txt <<'EOF'
 echo rx-dataroot-default-ok
 EOF
 
-vgate_file script-B1.txt <<'EOF'
-tabwm
-tabwm start
-EOF
+vgate_file script-B1.txt --shared tabwm-init
 
 vgate_file script-B2.txt <<'EOF'
 settings set data_root disk
 exec GOSELF.ELF
 EOF
 
-vgate_file script-B3.txt <<'EOF'
-exec GOSH.ELF
-EOF
+vgate_file script-B3.txt --shared gosh
 
 vgate_file script-C1.txt <<'EOF'
 settings set data_root disk

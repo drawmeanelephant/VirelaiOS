@@ -12,9 +12,7 @@ vgate_runner_flags -Xswiftc -DSPIKE
 vgate_setup_python_archive tools/gate/spec-support/go-wm-default.pyar setup-01
 
 # No `wm` key anywhere: the autostart is what put this seat on the scanout.
-vgate_file script.txt <<'EOF'
-dui focus 0
-EOF
+vgate_file script.txt --shared focus-0
 
 # Boot 01, stage 2: after the first-boot GOSH prompt has had six seconds to reach scanout,
 # capture it and launch the settings panel.
@@ -246,9 +244,7 @@ vgate_assert 05 share-equals SETTINGS.TXT settings-snapshot.expected
 
 # Without it the seat sits in `win blur timeout` and never reaches the loop that handles keys —
 # the first run stalled there for the full 300 s and no chord was ever read.
-vgate_file script-06-focus.txt <<'EOF'
-dui focus 0
-EOF
+vgate_file script-06-focus.txt --shared focus-0
 
 vgate_file script-06.txt <<'EOF'
 settings set theme dark
@@ -363,13 +359,9 @@ settings set theme dark
 reboot
 EOF
 
-vgate_file script-10-seat.txt <<'EOF'
-dui focus 0
-EOF
+vgate_file script-10-seat.txt --shared focus-0
 
-vgate_file script-10-publish.txt <<'EOF'
-exec GOSET.ELF
-EOF
+vgate_file script-10-publish.txt --shared goset
 
 vgate_run 10 -- \
     --screen '$RUN_DIR/screen-10' \
@@ -407,9 +399,7 @@ vgate_assert 10 python-archive tools/gate/spec-support/go-wm-default.pyar assert
 vgate_assert 10 python-archive tools/gate/spec-support/go-wm-default.pyar assert-10-python-02
 
 # This separate boot avoids confusing a transport race with settings persistence.
-vgate_file script-11-focus.txt <<'EOF'
-dui focus 0
-EOF
+vgate_file script-11-focus.txt --shared focus-0
 
 vgate_file script-11-panel.txt <<'EOF'
 set GOMAXPROCS=1
@@ -461,9 +451,7 @@ vgate_assert 12 python-archive tools/gate/spec-support/go-wm-default.pyar assert
 
 vgate_setup_python_archive tools/gate/spec-support/go-wm-default.pyar setup-06
 
-vgate_file script-13-focus.txt <<'EOF'
-dui focus 0
-EOF
+vgate_file script-13-focus.txt --shared focus-0
 
 vgate_file script-13-panel.txt <<'EOF'
 set GOMAXPROCS=1
@@ -523,9 +511,7 @@ vgate_assert 14 python-archive tools/gate/spec-support/go-wm-default.pyar assert
 # paint" order below has nothing to compare: the run ends on its own marker, and a seat still
 # holding its startup probe never ticks (boot 01's `dui focus 0`, phase one, is what lets the
 # composite loop start).
-vgate_file script-15-focus.txt <<'EOF'
-dui focus 0
-EOF
+vgate_file script-15-focus.txt --shared focus-0
 
 vgate_file script-15.txt <<'EOF'
 echo rx-m82d2-heal-ok
@@ -573,9 +559,7 @@ vgate_assert 16 share-equals NOTIFY.HIST notify-empty.expected
 vgate_assert 16 python-archive tools/gate/spec-support/go-wm-default.pyar assert-16-python-01
 
 # --- the timezone row persists ---
-vgate_file script-17-focus.txt <<'EOF'
-dui focus 0
-EOF
+vgate_file script-17-focus.txt --shared focus-0
 
 vgate_file script-17-panel.txt <<'EOF'
 set GOMAXPROCS=1

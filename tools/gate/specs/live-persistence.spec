@@ -38,9 +38,7 @@ wm
 exec GOTABWM.ELF
 EOF
 
-vgate_file gosh-exec.txt <<'EOF'
-exec GOSH.ELF serial
-EOF
+vgate_file gosh-exec.txt --shared gosh-serial
 
 vgate_file gosnap-j1.txt <<'EOF'
 exec GOSNAP.ELF save J-1
@@ -102,14 +100,9 @@ vgate_allow_rc r1 0 1
 vgate_assert r1 output-contains 'SUSPEND-RESUME: armed state='
 vgate_assert r1 python-archive tools/gate/spec-support/live-persistence.pyar assert-r1-python-01
 
-vgate_file script-stage.txt <<'EOF'
-sysinfo
-exec GOUPD.ELF stage
-EOF
+vgate_file script-stage.txt --shared sysinfo-goupd-stage
 
-vgate_file script-sysinfo.txt <<'EOF'
-sysinfo
-EOF
+vgate_file script-sysinfo.txt --shared sysinfo
 
 vgate_run st1 -- --profile '$RUN_DIR/prof.virelaivm' --cvc-file '$RUN_DIR/prof.virelaivm/share' \
   --overlay-base '$RUN_DIR/base.img' \

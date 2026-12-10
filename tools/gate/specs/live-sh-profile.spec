@@ -17,9 +17,7 @@ vgate_name live-sh-profile "#1129 SD2: the shell runs STARTUP.SH then PROFILE.SH
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script.txt <<'EOF'
-exec GOSH.ELF serial
-EOF
+vgate_file script.txt --shared gosh-serial
 
 vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-gosh-elf
 

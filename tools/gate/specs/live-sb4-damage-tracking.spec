@@ -17,9 +17,7 @@ vgate_file script.txt <<'EOF'
 exec SB4DAM.BIN
 EOF
 
-vgate_file script2.txt <<'EOF'
-dui
-EOF
+vgate_file script2.txt --shared dui
 
 vgate_run 01 -- --screen '$RUN_DIR/screen' --script '$RUN_DIR/script.txt' --script2 '$RUN_DIR/script2.txt' --script2-after 'timer heartbeat ticks=20' --script-expect 'last=8,8,108,68' --timeout 120
 

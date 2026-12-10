@@ -54,10 +54,7 @@ func main() {
 EOF
 
 # scripts
-vgate_file script-01a.txt <<'EOF'
-net ip 10.0.0.1
-net arp 10.0.0.2
-EOF
+vgate_file script-01a.txt --shared net-10
 
 vgate_file script-01x.txt <<'EOF'
 exec -u0 GOSTORE.ELF --remote=10.0.0.2:4871 --channel=/host/DROP
@@ -67,10 +64,7 @@ vgate_file script-01b.txt <<'EOF'
 exec GRANTME.ELF
 EOF
 
-vgate_file script-02a.txt <<'EOF'
-net ip 10.0.0.1
-net arp 10.0.0.2
-EOF
+vgate_file script-02a.txt --shared net-10
 
 vgate_file script-02x.txt <<'EOF'
 exec -u0 GOSTORE.ELF --remote=10.0.0.2:4871 --channel=/host/DROP

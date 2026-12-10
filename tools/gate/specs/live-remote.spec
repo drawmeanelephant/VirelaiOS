@@ -12,16 +12,11 @@ vgate_name live-remote "#1083 SH7 remote front-end: host->guest inbound TCP driv
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script.txt <<'EOF'
-net ip 10.0.0.1
-exec GOSH.ELF net 2323 open
-EOF
+vgate_file script.txt --shared net-gosh-2323
 
 vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-gosh-elf
 
-vgate_file payload.txt <<'EOF'
-help
-EOF
+vgate_file payload.txt --shared help
 
 vgate_run 01 -- --net '$RUN_DIR/cap.bin' \
     --script '$RUN_DIR/script.txt' \

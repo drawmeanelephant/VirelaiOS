@@ -17,10 +17,7 @@ vgate_share seed
 # --cvc-file implies the full custom-virtio device shape — SPIKE-only.
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script.txt <<'EOF'
-wm
-wnd start
-EOF
+vgate_file script.txt --shared wm-wnd-start
 
 vgate_file script2.txt <<'EOF'
 wm

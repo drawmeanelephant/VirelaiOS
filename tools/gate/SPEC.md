@@ -18,6 +18,8 @@ vgate_note TEXT                    # report line (repeatable)
 vgate_file NAME <<'EOF'            # write NAME into $RUN_DIR (repeatable,
 ...                                #   in order; contents are literal)
 EOF
+vgate_file NAME --shared SCRIPT    # write tools/gate/guest-scripts/SCRIPT's
+                                   #   bytes as NAME into $RUN_DIR (same order)
 vgate_setup_python <<'PY'          # python3 hook, $RUN_DIR env (repeatable,
 ...                                #   in order; nonzero exit is runner-error,
 ...                                #   except the blocked-prereq status below)
@@ -173,10 +175,14 @@ Rules:
 - The one exception is `vgate_run` FLAGS: a literal `$RUN_DIR` (or
   `${RUN_DIR}`) token there expands to the run dir at execution, so specs
   can name their `vgate_file` outputs (`--script $RUN_DIR/script.txt`).
-- `vgate_file` bodies are newline-terminated files by contract (the
-  harness re-appends the single trailing newline `$(cat)` strips — a
-  missing terminator glues the last script line to the next forwarded
-  chunk and the guest executes them as one line).
+- `vgate_file` bodies are newline-terminated files by contract: a missing
+  terminator glues the last script line to the next forwarded chunk and
+  the guest executes them as one line. `vgate_file NAME --shared SCRIPT`
+  is the same staging primitive with its bytes read from
+  `tools/gate/guest-scripts/SCRIPT`; SCRIPT is one filename directly in
+  that directory and must not be a symlink. Use it for a byte-identical
+  body shared across specs, and keep a single-use body inline. Give
+  shared scripts short descriptive names.
 - Python archive paths are repo-relative and must not escape the repo. A
   `.pyar` file is a length-prefixed archive of independent Python bodies,
   not an importable module: the harness extracts the named unit and executes
