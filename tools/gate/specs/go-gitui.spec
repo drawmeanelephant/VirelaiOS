@@ -1,37 +1,9 @@
-# go-gitui.spec -- M74b #1645: GOGITUI.ELF opens a REAL repository at
-# /host/R and renders status, log and diff views into its window over the
-# bound /dev/tty (tea.Model, M72c loop shape). The seed is host `git`
-# (go-git.spec precedent): two commits with pinned dates, one staged add,
-# one unstaged edit, one untracked file — all LOOSE objects, deliberately
-# not repacked: a pack filename is 50 bytes against vi.DirEntry.Name[32]
-# and a pack path needs 76 bytes against file_table.max_path_len (64), so
-# the guest can neither enumerate nor open packs (deliverable 4 #1645
-# records both measured bounds and the kernel-side change they imply).
-# Loose object paths are 62 bytes here — exactly the fit store.go's
-# maxPath was designed for — and a GOTGIT clone writes loose objects too,
-# so this is the shape a clone integration will actually read; the pack
-# path is covered host-side (gitread tests parse real packs, deltas
-# included). The index the reader parses is real `git add` output,
-# closing the layout loop host tests can only approximate.
-#
-# Views are proven by serial data markers (entries, subjects, diff paths)
-# AND by PNG colour counts with exclusivity zeros: each view paints only
-# its own colour class (status green/yellow/red, log cyan shas, diff
-# green/red/blue hunks; the magenta header is the app identity), so a
-# screenshot that showed the wrong view fails on BOTH counts.
-#
-# Mouse: M73i ?1000/?1006 enabled by the app; run 01 clicks the `log` tab
-# (cell x=12 y=1 = screen 124,52 over the 32,32 rect with 16 px title) and
-# must switch views — press b=0 and release b=32 are both reported, never
-# consumed by kernel selection (`term sel` must stay absent).
-#
-# exec-order: assert-proven -- input waits for ready, the screenshot waits
-# for the view marker (emitted AFTER the frame write + yield), dui waits on
-# its own marker, the close waits for `dui: windows=`.
-#
-# HOST PREREQUISITE (fails honestly when missing):
-#   bash tools/go/build-gitui.sh -> .build/go/GOGITUI.ELF plus `git` on
-#   PATH for the seed.
+# go-gitui.spec -- GOGITUI renders status/log/diff from a real dirty git repository over the bound /dev/tty, with keyboard and mouse coverage.
+# The seed deliberately uses loose objects only: pack names/paths exceed the guest's 32-byte dirent and 64-byte path bounds, while loose object paths fit the reader.
+# The index is real `git add` output, closing a layout loop host tests can only approximate.
+# View proof is serial data markers plus PNG color counts with exclusivity zeros; each view has its own color class, so the wrong view fails twice.
+# The mouse click targets the log tab by cell geometry and must arrive as press/release without kernel selection consuming it (`term sel` absent).
+# Input, screenshot, dui and close stages are gated on markers emitted after the corresponding frame/write/window operations.
 
 vgate_name go-gitui "M74b: in-guest Git TUI over local .git — status/log/diff over a real dirty repo, HID keys and an M73i tab click"
 vgate_share seed

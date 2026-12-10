@@ -1,25 +1,13 @@
-# live-vlfs-blk.spec -- M100b (issue #2307, ADR 0050) class-B
-#
-# gate: the virtio-blk data-disk path on real VZ hardware. The runner's
-# --data-disk attaches a second DID-0x1042 function named "virelai-vlfs"
-# (blockDeviceIdentifier); the guest collects every blk function pre-exit,
-# re-arms post-MMU, names each by VIRTIO_BLK_T_GET_ID, and the boot probe
-# writes one sector, FLUSHes, reads it back, and restores. Two legs
-# (issue #2381: the probe targets a scratch block, never live data):
-#   01 — a VLFS image (golden 16 MiB regions + a seeded journal-tail
-#     sector): the probe must pick the last sector of the journal region
-#     (LBA 0x100f — journal blocks 2..513, tail sector (2+512)*8-1), the
-#     volume must still mount, and the post-run image must be byte-exact:
-#     restore lands and a clean mount writes nothing.
-#   02 — a raw 64 MiB scratch image (last sector seeded): no valid
-#     superblock, so the probe keeps the last-sector target (LBA 0x1ffff)
-#     and the mount names its not_vlfs refusal.
-# Asserts: both functions identified by name, the vlfs capacity line, and
-# the probe marker with a negotiated flush (flush=1 — a device that cannot
-# flush fails this gate honestly, since ADR 0050's ordering contract needs
-# the barrier, not a hint). What this proves: attach + identity + RW +
-# completed-FLUSH on the wire — NOT the journal's crash ordering (M100e
-# owns that; a clean run leaves the image byte-untouched by restore).
+# live-vlfs-blk.spec -- virtio-blk data-disk attach, identity, read/write and
+# completed FLUSH on real VZ.
+# The probe writes only scratch sectors, never live data: the VLFS leg targets
+# the journal tail sector and restores it, while the raw-image leg targets the
+# final sector. Post-run byte equality proves restore landed and a clean mount
+# wrote nothing.
+# flush=1 is mandatory because the ordering contract needs a real barrier; a
+# device that cannot flush must fail honestly.
+# This gate proves attach/identity/RW/completed-FLUSH only. Crash-ordered
+# journal replay belongs to the separate kill gate.
 
 vgate_name live-vlfs-blk "M100b (#2307) class-B: virtio-blk RW + --data-disk attach"
 vgate_share seed

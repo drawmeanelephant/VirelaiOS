@@ -1,35 +1,8 @@
-# live-goedit-diags.spec -- M107c (issue #2320) class-B gate: GOEDIT reads a
-# build's ERRORS.TXT and navigates it. Run 01: GOBUILD.ELF fails /host/EDBAD
-# at the driver stage (positioned no_package + bad_package diags, no
-# toolchain children), GOEDIT opens the file, Ctrl-E populates the list, and
-# Enter/ctrl-n/ctrl-comma jump file:line:col — the cross-file row swaps the
-# one buffer. (M192g #3252 re-homed prev-error off ctrl+p: quick-open owns
-# that chord now, so the leg spells prev as ctrl-comma.)
-# Run 02's fix+rebuild runs in a seat-less boot — with tabwm up,
-# the second sequential compile child answers -ENOSPC (twice observed:
-# rc=-5) because a just-exited child's slots are not reaped instantly.
-# Run 03 then reads the clean build's empty ERRORS.TXT off the persisted
-# share: `errors none` — the card's clear-on-success. Run 04: a save after
-# the build makes the list `errors stale` — the saved-since refusal through
-# slot-79 mtimes. Run 05 (M138b #2776): a seeded one-row ERRORS.TXT in its
-# own EDFMT workspace — ctrl-n jumps to the exact column (status err=1/1),
-# and ctrl-s runs format-on-save, which on the shipped build prints the
-# named refusal and publishes verbatim (the python assert checks the bytes
-# against whichever path the binary took).
-#
-# Its own spec, not a go-edit leg, for the same reason live-gobuild stands
-# alone: the toolchain staging (fork `go list -export -deps` + archives) is
-# a prerequisite the editor's other runs must not pay.
-#
-# HOST PREREQUISITE (fails the gate honestly when missing):
-#   bash tools/go/build-goedit.sh  -> .build/go/GOEDIT.ELF
-#   bash tools/go/build-gobuild.sh -> .build/go/GOBUILD.ELF
-#   bash tools/go/build-gosh.sh    -> .build/go/GOSH.ELF
-#   bash tools/go/build-gotool.sh  -> .build/go/GOCMD*.ELF
-# exec-order: assert-proven -- run 01 ends on `goedit: errors end`, printed
-# only after the last chord; run 02 on `build OK`; 03 on `errors none`; 04
-# on `errors stale`; 05's close script is stage-gated on `goedit: saved `.
-# A program that never ran cannot pass. SPEC.md.
+# live-goedit-diags.spec -- GOEDIT reads build ERRORS.TXT and navigates file:line:col diagnostics across failure, fixed rebuild, clean, stale and seeded-format cases.
+# Run 02 is seat-less on purpose: with tabwm up, a second sequential compile child can answer -ENOSPC because a just-exited child's slots are not reaped instantly.
+# This is separate from go-edit because expensive toolchain staging must remain a prerequisite only for gates that need it.
+# Previous-error is ctrl-comma because quick-open owns ctrl+p; do not restore the old chord in the leg.
+# Each run ends on the program's own errors/build/saved marker, so exec-order is assert-proven.
 
 vgate_name live-goedit-diags "issue #2320 M107c: GOEDIT navigates ERRORS.TXT file:line:col diagnostics on VZ"
 # seed-virtiofs, not seed: the stale check stats through the slot-79

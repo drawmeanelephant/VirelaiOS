@@ -1,21 +1,10 @@
-# live-tabstrip.spec -- M37 DQ2 tab-strip chrome (issue #840)
-#
-# M71g (#1566): the tab HOST here is GOTOP.ELF (Go, the successor to Zig
-# TOP.BIN) —
-# the spec's subject is the kernel/WM tab-strip CHROME, which is app-agnostic,
-# and under a WM seat the Go client is not a usable host: with NOTE.ELF as the
-# tab host the scanout carried NO chrome at all (observed: zero (71,85,105)
-# border/trough pixels anywhere), which is undiagnosed — the client's surface
-# ends up full-viewport under the WM seat, but that is a hypothesis, not a
-# finding. GOTOP.ELF is a tab-aware app that declares TOP's own rect, and
-# TABHOLD attaches to it the same way it attached to the notepad (`own_id==2 -> 3`).
-#
-# GEOMETRY (M66c review, #1495): the pixel scan below is derived from the
-# HOST's declaration, and GOTOP declares 40,40 512x384 (user/go/top/main.go),
-# not the retired app's 56,56. The first version of this retarget kept X,SY=56,72,
-# which put nearly every sample outside TOP's strip — the scan has to follow
-# the rect: strip = (host_x .. host_x+host_w), y = host_y + title_bar_h ..
-# +tab_bar_height (kernel/src/wnd_core.zig: title_bar_h 16, tab_bar_height 22).
+# live-tabstrip.spec — kernel/WM tab-strip chrome pixels, using GOTOP as the host app.
+# GOTOP is deliberate: under a WM seat NOTE produced no observable chrome, so it cannot host
+# this app-agnostic chrome proof; GOTOP declares its own rect and accepts TABHOLD.
+# Pixel geometry must derive from the host declaration: TOP declares 40,40 512x384, with
+# strip samples inside x=host_x..host_x+width and y after the 16px title band within the
+# 22px tab bar.
+# Do not resurrect the retired 56,56 coordinate assumptions; they put samples outside the strip.
 
 vgate_name live-tabstrip "M37 DQ2 tab-strip chrome: attached tabs paint visible strip"
 vgate_share seed

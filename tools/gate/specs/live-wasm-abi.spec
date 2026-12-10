@@ -1,33 +1,12 @@
-# live-wasm-abi.spec -- M70e (#1457) contract v2: capability + delivery
-# admission, live on Apple Virtualization.framework.
-#
-# docs/wasm-import-contract.md §9 is the authority. One boot proves the whole
-# refusal surface, plus the two paths that must KEEP WORKING:
-#
-#   * a v2 module with a matching manifest row runs        (TRIO, TICKER)
-#   * a v1 module (no `virelai.abi` section) still runs with NO row at all
-#     (WC — the additivity promise, the thing every M35 module depends on)
-#
-# and each §9 refusal is a NAMED error with its own exit status, never a trap:
-#
-#   HIABI.WASM   virelai.abi=9            -> unsupported revision   exit 14
-#   UNDECL.WASM  imports timers, declares  -> undeclared capability  exit 16
-#                `debug` only
-#   NOROW.WASM   v2, absent from WASM.TXT -> no row                  exit 17
-#   TAMPER.WASM  same length and still    -> digest mismatch         exit 19
-#                valid, different bytes
-#   SIZE.WASM    one benign custom        -> size mismatch           exit 18
-#                section appended
-#   ESCAL.WASM   row grants `debug`, the  -> capability not granted  exit 21
-#                module uses `timer`
-#
-# Every variant is produced at gate time from the pinned corpus module by
-# tools/wasm-manifest.py, so the rows are generated from the exact delivered
-# bytes rather than hand-written into this spec.
-#
-# Host prerequisite: `zig` on PATH (the setup borrows the §7 compile line for
-# nothing here — the modules are the checked-in corpus — but `gen`/`stamp` run
-# with the same interpreter the project uses).
+# live-wasm-abi.spec -- WASM contract v2 admission: capability declarations,
+# delivery rows, digest/size binding, and named refusal surface on VZ.
+# docs/wasm-import-contract.md section 9 is authoritative. Every malformed or
+# unauthorized variant must exit with its own named status, never trap; the
+# two admitted paths must keep working beside those refusals.
+# Test variants are generated at gate time from the pinned corpus module by
+# tools/wasm-manifest.py, so WASM.TXT rows describe the exact delivered bytes
+# rather than hand-maintained copies.
+# Setup requires zig on PATH for the generator/stamper interpreter path.
 
 vgate_name live-wasm-abi "M70e (#1457): contract v2 capability + manifest admission"
 vgate_share seed

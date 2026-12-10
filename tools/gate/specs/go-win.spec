@@ -1,20 +1,8 @@
-# go-win.spec -- M53 Card 1 (issue #1245): the raw ADR 0007 window, from Go.
-#
-# GOWIN.ELF (tools/go/gowin.go, linked by tools/go/build-go.sh) opens one
-# window, gives it a shared-anonymous back-buffer over sys_mmap, fills a
-# visible rect, presents it, waits for CloseRequested and exits clean. No
-# LIBUI, no webrender, no browser, no HTTP, no new syscall, kernel untouched.
-# Serial markers are the proof; each one is printed only after its syscall
-# succeeded.
-#
-# HOST PREREQUISITE (fails the gate honestly when missing):
-#   bash tools/go/build-go.sh tools/go/gowin.go   ->  .build/go/GOWIN.ELF
-#
-# exec-order: assert-proven -- the run ends on `gowin OK`, which only the
-# PROGRAM prints, and the stage gate that forwards the close waits on the
-# program's own `gowin: present`; a program that never ran cannot pass. The
-# residual risk is the program's tail sitting inside the expect window (a
-# flaky FAIL, never a false pass). See tools/gate/SPEC.md (exec ordering).
+# go-win.spec — the raw window syscall journey from Go: open, shared-anonymous back-buffer,
+# visible fill, present, close request, clean exit. No UI library or kernel change is involved.
+# Serial markers are printed only after their syscalls succeed, and the close forward waits
+# on the program's own `gowin: present`.
+# The residual risk is a flaky fail from the program tail inside the expect window, never a false pass.
 
 vgate_name go-win "issue #1245 M53 Card 1: a Go EL0 program owns a raw ADR 0007 window on VZ"
 vgate_share seed

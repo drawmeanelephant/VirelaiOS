@@ -619,10 +619,6 @@ if s.count("gotabwm: launcher exec ") != 1:
     sys.exit("header/held/release caused another exec")
 print("pointer Calculator declared and focused; header did not exec")
 # end assert-11-python-01
-# unit assert-12-snapshot-01 lines=2
-import pathlib, sys
-exec((pathlib.Path(sys.argv[1]).parent / "menu-glyphs.py").read_text())
-# end assert-12-snapshot-01
 # unit assert-12-python-01 lines=11
 import os, re, sys
 s = open(os.environ["VG_SER"], errors="replace").read()

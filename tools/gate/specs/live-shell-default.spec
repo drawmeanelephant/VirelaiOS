@@ -13,7 +13,6 @@
 # a persisted share does not need a schema migration.
 #
 # HOST PREREQ: bash tools/go/build-gosh.sh -> .build/go/GOSH.ELF
-
 vgate_name live-shell-default "#1084 SH8 default-shell flip: shell=sh boots into GOSH.ELF, default stays the monitor"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE

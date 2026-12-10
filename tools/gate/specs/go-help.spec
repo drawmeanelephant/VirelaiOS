@@ -1,32 +1,12 @@
-# go-help.spec -- M74c (issue #1646): GOHELP.ELF is a Bubble Tea TUI over
-# the bound /dev/tty: one chord batch group-jumps through the GOSH catalog,
-# browses the seeded /host/docs bundle, filters with `/`, and opens a full
-# detail page. The screenshot asserts the detail page's exact truecolour
-# accent (M73h) in the real scanout — not a host ANSI render.
-#
-# Issue #3767 adds two legs: `/` is now a FULL-TEXT filter (name hits lead,
-# then usage/blurb/notes hits — the launcher idiom), so the batch types a
-# query no NAME contains; and run 02 execs `GOHELP.ELF <topic>` twice to
-# prove the argv deep-link — a hit lands on the detail page, a miss refuses
-# on the status line and stays on the index.
-#
-# Shape: go-charmhello / go-fileman — direct exec on the kernel desktop
-# (no `tabwm start` seat), native 512x384 window = the kernel grid's 64x23
-# client (cols <= the grid's 80-col cap), chords over the real HID path,
-# `dui` rect proof, and a screenshot barrier on the app's own post-detail
-# marker.
-#
-# Marker discipline is load-bearing: the app flushes each frame's markers
-# only AFTER painting it, so the screenshot at `gohelp: detail …` sees the
-# detail frame, and `gohelp: settled after detail` (one yield later) is
-# what script3 waits on before closing — the teardown can never race the
-# capture.
-#
-# exec-order: assert-proven -- run 01 ends on `rx-gohelp-ok`, which only
-# script3 prints, and script3 waits on the app's own settle marker; an app
-# that never ran, never opened a detail, or never settled cannot pass.
-# Run 02 ends on `rx-gohelp-argv-ok`, printed only after both exec'd
-# instances have quit.
+# go-help.spec — GOHELP Bubble Tea catalog on a bound tty: browsing, full-text `/` filter,
+# detail pages, argv deep-links, truecolour scanout probe, and honest miss behavior.
+# Runs execute directly on the kernel desktop (no seat); native 512x384 window geometry and
+# real HID chords are part of the proof.
+# Marker discipline is load-bearing: frame markers flush only after paint, and teardown waits
+# for the post-detail settle marker so capture cannot race repainting.
+# Run 02 execs the topic deep-link twice: hit lands on detail; miss stays on index with a
+# status-line refusal.
+# exec-order: assert-proven — final script echoes are gated on app settle/exit evidence.
 
 vgate_name go-help "M74c #1646: the GOHELP.ELF Charm help browser group-jumps, filters, browses /host/docs and pixel-asserts a detail page over the bound tty"
 vgate_share seed

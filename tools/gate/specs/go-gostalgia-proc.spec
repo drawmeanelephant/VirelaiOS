@@ -1,22 +1,10 @@
-# go-gostalgia-proc.spec -- M95e (#2013): the pinned Gostalgia child-process
-# model over real kernel EL0 processes — gsport/child + supervise under the
-# overlaid internal/process, driven by cmd/gsproc (GSPROC.ELF) inside the
-# guest. Proven in one boot: spawn + bounded APPLOG capture (the only
-# output channel an EL0 child has), clean exit 0, an EXTERNAL monitor kill
-# -> status 137 + latest-only receipt, a BRK fault -> status 139 +
-# receipt, and an on-failure crash loop that spends its 5-retry budget
-# (6 starts, give-up, refused restart) with the registry's live rows back
-# at baseline — no slot leak, no ENOSPC.
-#
-# wm=none keeps supervisor + fixture children inside the task budget.
-# The fixture ELF is staged under four names (GSCHK/GSKILL/GSFAULT/GSLOOP)
-# because the monitor's `kill <name>` reaches only the lowest-id row of a
-# name — the kill child needs a name no other phase uses. The kill is a
-# scripted second phase: --script2 fires once `gsproc: running name=GSKILL`
-# appears in serial, the same claim-4613 sequencing live-kill uses.
-#
-# exec-order: assert-proven -- the run ends on `gsproc: complete`, a marker
-# emitted only after every phase's state/code/restart accounting checked.
+# go-gostalgia-proc.spec — the pinned Gostalgia child-process model over real EL0 processes.
+# One boot proves spawn plus bounded APPLOG capture, clean exit, external kill -> 137,
+# BRK fault -> 139, retry-budget exhaustion, refused restart, and no registry slot leak.
+# wm=none keeps supervisor and fixture children inside the task budget.
+# The fixture is staged under four names because monitor `kill <name>` reaches only the
+# lowest-id row of that name; the external kill is marker-gated on `gsproc: running`.
+# `gsproc: complete` is emitted only after every phase's state, code, and restart accounting checked.
 
 vgate_name go-gostalgia-proc "M95e: Gostalgia children as EL0 processes — bounded capture, receipts, M92c supervision"
 vgate_share arm

@@ -13,7 +13,6 @@
 # exec-order: assert-proven -- legs end on console echoes, but every
 # per-app assert reads guest-produced markers a program that never ran
 # cannot print.
-
 vgate_name live-polish-sweep "polish rotation dogfood sweep (#3668, goal #3337): default seat on NAT+sound, every shipped app opened by registry name -> cheapest verifiable action -> clean close, no leaked state"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE

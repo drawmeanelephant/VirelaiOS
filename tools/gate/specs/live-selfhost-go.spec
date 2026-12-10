@@ -1,48 +1,10 @@
-# live-selfhost-go.spec -- M70c-S2 (issue #1544) class-B gate: the in-guest
-# build loop. GOSELFHOST.ELF (tools/go/selfhost.go) compiles the pinned fixture
-# with the guest's own cmd/compile and links it with the guest's own cmd/link,
-# sequencing the two steps by spawn-and-wait (ADR 0007 slot 28 + the wait
-# slots) instead of by two boots' worth of monitor `exec` — the shape the #1544
-# spike chose and recorded (ADR 0035 amendment 6). Nothing fetches a toolchain:
-# GOTOOLCHAIN=local is literal for a guest with no `go` command, and every byte
-# the loop reads is staged in the share.
-#
-# TWO boots, and the shape is conservative rather than forced. The product as a
-# third child died ONCE (run 01: `fault: HELLO2.ELF far=0x47c29000 ec=0x24
-# esr=0x9200004f`, status 139) — the wall go-sh.spec documents for Go children
-# ("A THIRD sequential exec from one EL0 parent currently dies in the Go
-# runtime's own schedinit ... follow-up owed to the runtime/kernel owners",
-# issue #1449) with a different symptom. It does NOT reproduce at this head:
-# the driver's argv-gated measurement (tools/go/selfhost.go `--spawn`, off by
-# default) ran three children of EITHER kind 3/3, and the exact failing
-# configuration — loop, then the product as the third child — came back
-# status=0 (four boots; the matrix is ADR 0035 amendment 8). So the BUILD stays
-# the guest's own two-child loop and the RUN stays one monitor `exec` of what it
-# produced (the same execution go-hello run 08 performs) because this shape is
-# PROVEN green, not because a third child is known to fail. A one-boot
-# three-child loop is feasible and is the first thing to try once #1449 is
-# characterised.
-#
-# HOST PREREQUISITE (fails the gate honestly when missing):
-#   bash tools/go/build-go.sh tools/go/selfhost.go   -> .build/go/GOSELFHOST.ELF
-#   bash tools/go/build-gotool.sh                    -> .build/go/GOCMD*.ELF
-#   bash tools/go/stage-selfhost.sh                  -> .build/go/selfhost/
-#   bash tools/go/build-gobuild.sh                   -> .build/go/GOBUILD.ELF
-#   bash tools/go/build-<app>.sh per fleet ELF       -> .build/go/<NAME>.ELF
-#     (gocalc note goedit files goterm web pulse gosh help gotop goset
-#      godiff goview gosound flint store agentd — REF/ names them)
-# exec-order: assert-proven -- run 01 ends on a marker only the driver prints,
-# and its asserts read the driver's own steps; run 02 ends on the executed
-# program's own pinned line. A loop that never ran cannot go green. See
-# tools/gate/SPEC.md.
-#
-# M112a (#2413) run 03 — the fleet leg. GOBUILD.ELF's `fleet` verb builds
-# every row of the pinned list (user/go/gobuild/fleet.txt, staged as
-# /host/FLEET.TXT) from the staged source tree (/host/SRC) with the real
-# M107b policy table, writes the source->ELF manifest to /host/FLEET.MF, and
-# smoke-execs each product once. GOSTALGIA's `external:` row earns the named
-# refusal by design — its source is a pinned host-side checkout plus overlay
-# trees, not share-stageable source.
+# live-selfhost-go.spec — the in-guest compile/link loop using the guest's own cmd/compile and
+# cmd/link, sequenced by spawn-and-wait. GOTOOLCHAIN=local is literal; every input byte is staged.
+# The two-boot shape is conservative, not evidence that a third child currently fails: the build
+# stays in-guest and the product is monitor-exec'd because that shape is proven green. Do not
+# reintroduce the old third-child assumption without fresh measurements.
+# The fleet leg builds every pinned FLEET.TXT row and smoke-execs each product. GOSTALGIA's
+# `external:` row must remain a named refusal because its source is not share-stageable.
 
 vgate_name live-selfhost-go "issue #1544 M70c-S2: the guest's own toolchain builds the pinned hello in one loop, and the product runs"
 vgate_share seed
@@ -213,4 +175,4 @@ vgate_assert 04 python-archive tools/gate/spec-support/live-selfhost-go.pyar ass
 
 # Diagnostic, never-fail: child crashes leave kernel tombstones — surface
 # them so a mid-test fault is legible evidence, not an invisible stack.
-vgate_assert 04 python-archive tools/gate/spec-support/live-selfhost-go.pyar assert-04-python-02
+vgate_assert 04 python-archive tools/gate/spec-support/live-selfhost-go.pyar assert-03-python-03

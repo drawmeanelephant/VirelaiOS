@@ -1,239 +1,11 @@
-# go-dogfood.spec -- M69a (issue #1528) class-B gate: the daily-driver beat on
-# the DEFAULT Go seat (no `wm` override anywhere in this spec).
-#
-# Two boots, one beat. Each boot stages a slice of the beat's apps on the same
-# default seat, and each slice is phase-gated: the harness forwards the next
-# `exec` only after the previous app's own marker says it was HOSTED, so the
-# serial order is the beat order and not the scheduler's. The six markers are
-# printed by guest programs -- the seat and the apps themselves -- so no staged
-# line and no harness echo can produce one (D2).
-#
-#   boot 01   first-boot GOSH -> exec NOTE.ELF      seat, gosh, note, ok
-#   boot 02   exec GOCALC.ELF -> exec WEB.ELF PAGE  seat, calc, page, ok
-#
-# WHY TWO BOOTS, not one (both limits observed in-tree, neither invented here):
-#
-#  1. The runner forwards at most THREE command phases per boot (`--script`,
-#     `--script2`, `--script3`, each released by its own `-after` marker --
-#     host/vm-runner/Sources/VMRunner/main.swift). Four phase-gated execs need
-#     four phases. Putting two execs in one phase would leave their declare
-#     order to the scheduler, and an ordered assert on a race is a flake, not
-#     evidence.
-#  2. The seat's PROVEN envelope is three Go runtimes: itself plus two clients
-#     (M65d / #1442: 3 kernel + 3x4 Ms + 1 spare; see the maxTicks note in
-#     user/go/gotabwm/seat.go). That is an envelope, not a documented failure --
-#     four live Go runtimes have not been tried, and #1449 is the record of a
-#     different shape entirely (a THIRD SEQUENTIAL exec from one EL0 parent,
-#     which M70c-S2 then measured as unreproduced at its head). So each boot
-#     stages two client apps, which is also the shape go-wm-default (one app)
-#     and go-wm-tabs (two) already prove. Reason 1 alone is a hard limit; this
-#     one is the conservative choice inside a proven envelope, and is labelled
-#     as such rather than cited as a wall.
-#
-# The beat is therefore a tour of the default seat: shell+editor together,
-# then calculator+browser together. All four apps, one seat, same share.
-#
-# What each marker actually proves -- stated precisely, because the obvious
-# reading of the app markers is stronger than the wire supports:
-#
-#   dogfood: seat   the seat's own line, after registration AND the one-seat
-#                   probe returned: the DEFAULT seat owns the desktop.
-#   dogfood: gosh   the APP, on its accepted-declare path only. Read this for
-#   dogfood: note   what it is: the seat ANSWERED the declare with the ack's
-#   dogfood: calc   applied bit set, i.e. a WM seat is there and the app is on
-#                   it -- NOT proof that a tab opened. gotabwm's applyRPC acks
-#                   applied=1 on this path whether or not tabs.OpenTab took
-#                   (interop.go), and the app cannot see the difference, so
-#                   these three lines must not be asked to carry the hosting.
-#   dogfood: page   WEB, once, on the first frame of a LAID-OUT page reaching
-#                   the scanout -- the page rendered.
-#   dogfood: ok     the seat's host-done line, printed only when this boot
-#                   actually hosted a tab: the dogfoodHosted latch is set by a
-#                   successful tabs.OpenTab alone (interop.go).
-#
-# HOSTING is therefore pinned where the kernel-side truth lives: the seat's own
-# `gotabwm: tab open id=` counter, asserted at TWO per boot below -- the idiom
-# go-wm-tabs.spec uses for the same two-tab property. Without that count the
-# gate could regress to one hosted app per boot and still pass, since one tab
-# sets the latch that `dogfood: ok` hangs on and every app marker above would
-# still fire.
-#
-# The browser is attached with WM_RPC kind 5 (attach), not kind 8
-# (declare_fullscreen), so the page keeps the 512x384 geometry the live-web
-# gates pin. Attach is what makes the page VISIBLE here: the seat paints the
-# blank desktop only while its strip is empty, and that compose-N fill sits
-# ABOVE user windows -- an undeclared browser would be silently overpainted.
-#
-# HOST PREREQUISITE (fails the gate honestly when missing):
-#   bash tools/go/build-gotabwm.sh        ->  .build/go/GOTABWM.ELF
-#   bash tools/go/build-gosh.sh           ->  .build/go/GOSH.ELF
-#   bash tools/go/build-note.sh           ->  .build/go/NOTE.ELF
-#   bash tools/go/build-gocalc.sh         ->  .build/go/GOCALC.ELF
-#   bash tools/go/build-web.sh browser    ->  .build/go/WEB.ELF (the name the
-#                                             app claims to the WM; the script
-#                                             defaults it now)
-#   bash tools/go/build-goterm.sh         ->  .build/go/GOTERM.ELF    (boot 04)
-#   bash tools/go/build-charmhello.sh     ->  .build/go/CHARMHELLO.ELF (boot 04)
-#   bash tools/go/build-files.sh          ->  .build/go/GOFILES.ELF   (boots 05/06/08)
-#   bash tools/go/build-gosound.sh        ->  .build/go/GOSOUND.ELF   (boot 07)
-#   bash tools/go/build-goedit.sh         ->  .build/go/GOEDIT.ELF    (boots 08/09/13)
-#   bash tools/go/build-goview.sh         ->  .build/go/GOVIEW.ELF    (boot 08)
-#   bash tools/go/build-goset.sh          ->  .build/go/GOSET.ELF     (boot 09)
-#   bash tools/go/build-goclock.sh        ->  .build/go/GOCLOCK.ELF   (boot 13)
-#   bash tools/go/build-goterm.sh already covers boot 09's terminal tab.
-#   (the page is the pinned fixture user/go/browser/testdata/gate-page.html,
-#    staged as /host/DOGFOOD.HTML; no new fixture)
-#
-# M69b subscribes to the same six markers for its `--screenshot-after`; see
-# docs/testing.md.
-#
-# M69g (#1558) adds a THIRD boot: GOSH ALONE on the same default Go seat,
-# captured after a settle, with a PIXEL assert on its first terminal line.
-# The two boots above are marker-only by design; a tab that renders nothing is
-# invisible to every one of them, which is exactly how #1558 escaped. Boot 03
-# is the falsifiable half — the seed, the seat and the shell are the same, and
-# only GOSH is hosted, so the captured frame's tab region is the shell's own
-# pixels and nothing else.
-#
-# M73z (#1638) adds a FOURTH boot: the M73 milestone acceptance, one boot in
-# which the default seat drives the whole terminal promise as a user would:
-# (a) Enter-summon + the docked Terminal entry (apps.txt:8, dock=true) through
-# the launcher -> M73c's honest goterm: markers; (b) a staged share script's
-# rows (box-drawing + wide rune, paste >256 B) drag-selected and pushed back
-# through GOTERM's bound tty with Ctrl+Shift+C/V (M73e's exact chain) -> every
-# line runs; (c) its clear+redraw burst followed by the monitor `tty` line
-# reading 0/0 (M73f-1 polarity + M73f-2's line, after the burst settles);
-# (d) a LIVE resize -> charmhello's own `charmhello: size` with the NEW
-# cells + repaint (M73j — there is no window-edge drag seam under the
-# seat: no kernel resize grip, no gotabwm gesture, and the monitor's
-# `dui kresize` moves the rect WITHOUT notifying the owner
-# (resize_window_keyboard emits no WIN_RESIZE; driving_award.zig:3078
-# vs user_resize:1977 — observed serial-04: kresize marker, zero size
-# markers after), so the card's "whichever the spec pick supports"
-# picks M73j's OWN proven owner seam: one `r` keydown ->
-# vi.WinResize(512x384 -> 64x23, go-charmhello's green path) — with
-# `r` delivered by --input-key ANCHORED on the seat's own
-# `gotabwm: alt-tab id=4` marker, because the seat drains WM_KEY one
-# event per composite tick: an in-list `r` 0.25 s behind alt-tab
-# reaches the kernel BEFORE focus moves (observed serial-04: the `r`
-# fanned at 2002, the pin step forced focus 3 later, zero
-# charmhello key markers));
-# (e) the captured scanout pixel-asserts
-# the rune row's box cells, the wide rune's cell pair, and no ink past col 79
-# (M73a-2 + M73g's width wall) at the END of the sequence. Staging rides the
-# STARTUP.SH contract (host-side file, silent run before GOTERM's first
-# prompt — the serial line cap is 256 B, so a >256 B line cannot be staged
-# through the console), and the phases mirror go-wm-hid's proven input set
-# (`--via-virtio` alone). The pick of this spec over live-term-depth is
-# evidence-made: live-term-depth boots WITHOUT GOTABWM by design (M73d
-# geometry, header), so the launcher half cannot exist there; only this spec
-# has the default seat + staging + snapshot shape. STARTUP.SH is shared by
-# all four boots on purpose: boot 03's pixel pin counts terminal-green pixels
-# in row 0 and the first staged row is a dense ASCII echo, so the assertion
-# still measures green ink, not a prompt.
-#
-# M82d2 (#1785) adds boots 05 and 06: the notifications center's POLICY, on the
-# LIVE default seat (the demo trigger is removed between boots 04 and 05 -- see
-# the hook there). Boot 05 is a user's away-from-keyboard sequence: an app
-# raises a toast (GOFILES, a completed copy), the user opens the center and
-# turns do-not-disturb ON from its header, the same app raises a SECOND notice
-# and it is HELD -- acked to the app, kept in the center's history, never
-# painted as a toast. Boot 06 restarts the seat on the same share: the DND
-# choice and both notices are still there, restored before the first paint,
-# and the reopened center shows them. GOTABWM.DEMO's removal is what makes the
-# seat live; nothing else about the default seat is overridden (still no `wm`
-# row anywhere). The corrupt-history half of the card is go-wm-default's
-# boots 13-16.
-#
-# M118e (#2483) adds boot 07: GOSOUND's RECORD mode on the default seat. The
-# dogfood runner attaches no audio device at all, so the boot pins the
-# mode's existence and the device-absent honest outcome (slot 91 ready=0,
-# slot 92's ENXIO, no file on the share). The assert-time SoundInProbe
-# --sound-in --share leg then repeats the record under a real input stream
-# -- the consented shape lands a WAV the host re-verifies off the share
-# (header, duration, sha256), the mic-denied shape is the bounded ETIMEDOUT
-# refusal with no file: both pinned, exactly as live-sound-record does for
-# GOREC.
-#
-# M124f (#2585) adds boot 08: the cross-app data-flow journey, one boot on
-# the LIVE default seat (the demo trigger stayed removed since boot 05),
-# exercising every M124 pipe end-to-end the way a user would hit them:
-#
-#   * an EMPTY SESSION.TABS is staged on boot 07's tag asserts, so the seat
-#     restores an empty strip — no starter GOSH — and GOFILES + GOEDIT are
-#     exactly the two tabs the ctrl-shift-v split needs (SplitV refuses
-#     count!=2).
-#   * script a seeds the kernel clipboard (`clip seeded77`) before exec —
-#     GOEDIT's ctrl-v then proves the clipboard's READ direction (slots
-#     38/39, so every app here is exec'd -u0 for CAP_CLIPBOARD), and
-#     GOVIEW's 'c' later proves the typed WRITE direction
-#     (`gview: copy mime=image/png` — the M124c receipt).
-#   * ONE chords burst does the whole keyboard half while GOEDIT stays
-#     focused: ctrl-shift-v splits {GOFILES|GOEDIT} (seat-scope, focus
-#     keeps), ctrl-a selects SEL.TXT's 17 bytes (the M124e publish:
-#     `goedit: selpub` + `gotabwm: sel pub`), ctrl-v pastes the seeded
-#     clipboard over the selection, ctrl-shift-s raises the M124b shared
-#     picker seeded "SEL.TXT" — six backspaces clear it (a seventh would
-#     climb to /host), a fresh name resolves against the picker's cwd, and
-#     the save lands SAVED.TXT on the share, which GOFILES' watch feed
-#     reports (`gofiles: watch created SAVED.TXT` — the picker -> /disk ->
-#     visible-in-GOFILES leg).
-#   * ONE pointer sequence does the whole gesture half: a rail click on
-#     GOEDIT's cell pins focus (the drop hit-test resolves an overlap to
-#     the focused tab — GOFILES' live rect still spans the release point),
-#     press+held move on NOTE.TXT's row arms the M124a drag, and the
-#     release over GOEDIT's right pane drops it (`goedit: drop text/plain`
-#     + `gofiles: drag end delivered`); a rail click on GOFILES' cell then
-#     hands it the keys. NOTE: the seat's content forward does not deliver
-#     a right-button press to an SGR app (observed: only b=0/b=32 reports
-#     ever print — go-fileman's menu boot ran on the kernel desktop), so
-#     M124d is exercised through GOFILES' 'o' handler list on PIC.PNG —
-#     the same choose->launch pipe the submenu feeds — typed by
-#     --input-string after the rail click; the pick launches GOVIEW.ELF,
-#     which is also how the journey stages the image GOVIEW's 'c' then
-#     copies (--input-key 8). A run of unpressed hovers gives the boots
-#     wall-clock headroom, and the last step middle-clicks inside GOTERM's
-#     fullscreen pane delivering the published buffer (`goterm: sel-paste`
-#     -> the pasted line submits -> `goterm: line echo sel-live-ok` —
-#     M124e cross-app).
-#   * script c execs GOTERM only after `gview: copy` — an earlier declare
-#     would paint its fullscreen window over the panes mid-gesture. The run
-#     ends on `goterm: done status=0` and the cvc-snap pixel assert proves
-#     the pasted line painted real ink.
-# M123e (#2579) adds no boot: a per-run assert (refusal-pair.py, staged
-# below) fails any refusal-shaped serial line -- `rc=-<n>` or a
-# `refuse[d]` verb -- that no UI-surface marker answers. The journey's
-# observed refusal set (boot 05's `gofiles: clip-sys rc=-7` receipt,
-# boot 06's refusal toast, boot 07's `gosound: rec refused ENXIO`) and
-# the named non-failure classes are documented in the helper.
-#
-# M121f (#2569) adds boot 09: the M121 arc's acceptance -- a keyboard-only
-# daily-driver journey on the LIVE default seat (the demo trigger stayed
-# removed since boot 04's between-run cleanup, and a tag-08 assert below
-# empties SESSION.TABS so the strip starts restored-empty). NO pointer
-# phase is armed at all: the run carries no --pointer-virtio, and the
-# serial is pinned free of the pointer-produced markers (rail-click, the
-# tty drag-select pair, the drag/drop family). One chord batch walks the
-# surfaces the way a user drives them -- a typed run -> the '?' hint
-# overlay -> ctrl+z undo -> the move pair -> pin -> palette exec ->
-# close -> reopen -- and the M121d badge's transition lines plus its
-# panel pixels pin the focus tracking. Choreography in the boot-09
-# block at the end.
-#
-# exec-order: assert-proven -- every phase gate is anchored on guest output
-# (the seat's, an app's, or the kernel's own marker: dogfood: seat ->
-# user-el0 reaped -> gotabwm: present (the seat's own first present, reached
-# only once NOTE's user window created render demand — boot 04's string
-# phase fires here, go-wm-hid's chords fire on this same marker);
-# goterm: prompt / dui: term sel end / goterm: done status=0 /
-# charmhello: ready are all program markers), and the run ends on
-# `charmhello: repainted` — a marker only charmhello prints after
-# ActionResized, so a program that never ran still fails the run.
-# Boot 09's shape is the same: script phases anchor on dogfood: seat /
-# goterm: ready / gotabwm: rail n=3 (both async declares must have landed
-# for the rail to reach three), the chord batch releases on
-# `goedit: present`, and the script-owned rx echo ends the run only after
-# every load-bearing assert has program output to read.
+# go-dogfood.spec — daily-driver acceptance on the default Go seat; no wm override.
+# Boots are phase-gated on guest markers so serial order is evidence, not scheduler order.
+# The runner has only three command phases per boot; two client Go runtimes per boot stay inside the seat's proven envelope.
+# App `dogfood:{gosh,note,calc}` markers mean only declare-ack; hosting truth is the seat's `gotabwm: tab open id=` count (two per boot) plus `dogfood: ok`.
+# WEB must attach with WM_RPC kind 5; an undeclared browser is overpainted by the seat desktop.
+# Boot 09 is intentionally keyboard-only: adding pointer input invalidates its proof and the pinned absence of pointer-produced markers.
+# STARTUP.SH is shared because serial line-length/console staging constraints make it the only safe path for long terminal input.
+# exec-order: assert-proven — terminal echoes are forwarded only after program/seat output.
 
 vgate_name go-dogfood "issue #1528 M69a: the DEFAULT Go seat hosts the daily-driver beat (GOSH+NOTE, then GOCALC+WEB) with ordered guest-printed dogfood: markers"
 vgate_share seed
@@ -573,7 +345,7 @@ vgate_assert 02 python-archive tools/gate/spec-support/go-dogfood.pyar assert-02
 
 # M123e (#2579): no serial-only refusals in this boot -- every `rc=-<n>` /
 # `refuse[d]` line pairs with a UI-surface marker (rules in refusal-pair.py).
-vgate_assert 02 python-archive tools/gate/spec-support/go-dogfood.pyar assert-02-python-03
+vgate_assert 02 python-archive tools/gate/spec-support/go-dogfood.pyar assert-01-python-05
 
 # --- boot 03: the shell tab's PIXELS on the default seat (M69g, #1558) ------
 # Same compiled default seat, same share, GOSH alone. The capture is released
@@ -644,7 +416,7 @@ vgate_assert 03 python-archive tools/gate/spec-support/go-dogfood.pyar assert-03
 
 # M123e (#2579): no serial-only refusals in this boot -- every `rc=-<n>` /
 # `refuse[d]` line pairs with a UI-surface marker (rules in refusal-pair.py).
-vgate_assert 03 python-archive tools/gate/spec-support/go-dogfood.pyar assert-03-python-02
+vgate_assert 03 python-archive tools/gate/spec-support/go-dogfood.pyar assert-01-python-05
 
 # --- boot 04: THE M73 ACCEPTANCE (M73z, #1638) ------------------------------
 # One boot, the default seat, the user's actual sequence. Every phase chains
@@ -1004,7 +776,7 @@ vgate_assert 04 snapshot-archive 'screen-04-after' tools/gate/spec-support/go-do
 # ---------------------------------------------------------------------------
 # M123e (#2579): no serial-only refusals in this boot -- every `rc=-<n>` /
 # `refuse[d]` line pairs with a UI-surface marker (rules in refusal-pair.py).
-vgate_assert 04 python-archive tools/gate/spec-support/go-dogfood.pyar assert-04-python-03
+vgate_assert 04 python-archive tools/gate/spec-support/go-dogfood.pyar assert-01-python-05
 
 # M82d2 (#1785): the notifications center's policy, on the LIVE default seat
 # ---------------------------------------------------------------------------
@@ -1136,7 +908,7 @@ vgate_assert 05 python-archive tools/gate/spec-support/go-dogfood.pyar assert-05
 
 # M123e (#2579): no serial-only refusals in this boot -- every `rc=-<n>` /
 # `refuse[d]` line pairs with a UI-surface marker (rules in refusal-pair.py).
-vgate_assert 05 python-archive tools/gate/spec-support/go-dogfood.pyar assert-05-python-03
+vgate_assert 05 python-archive tools/gate/spec-support/go-dogfood.pyar assert-01-python-05
 
 # --- boot 06: restart -> DND still on, both notices still there ---------------
 # A fresh VM on the same share. The seat that left was killed, not asked to
@@ -1218,7 +990,7 @@ vgate_assert 06 python-archive tools/gate/spec-support/go-dogfood.pyar assert-06
 # ---------------------------------------------------------------------------
 # M123e (#2579): no serial-only refusals in this boot -- every `rc=-<n>` /
 # `refuse[d]` line pairs with a UI-surface marker (rules in refusal-pair.py).
-vgate_assert 06 python-archive tools/gate/spec-support/go-dogfood.pyar assert-06-python-03
+vgate_assert 06 python-archive tools/gate/spec-support/go-dogfood.pyar assert-01-python-05
 
 # M118e (#2483): boot 07 -- GOSOUND's record mode on the default seat
 # ---------------------------------------------------------------------------
@@ -1735,7 +1507,7 @@ vgate_assert 09 serial-absent 'exited status=139'
 
 # M123e (#2579): no serial-only refusals in this boot -- every `rc=-<n>` /
 # `refuse[d]` line pairs with a UI-surface marker (rules in refusal-pair.py).
-vgate_assert 09 python-archive tools/gate/spec-support/go-dogfood.pyar assert-09-python-01
+vgate_assert 09 python-archive tools/gate/spec-support/go-dogfood.pyar assert-01-python-05
 
 # The journey as ONE ordered chain -- each marker located strictly after
 # the one before it, so no leg can pass on a stale or reordered log.
@@ -2188,7 +1960,7 @@ vgate_assert 13 serial-absent '[EXC] parking:'
 vgate_assert 13 serial-absent 'exited status=139'
 
 # M123e (#2579): no serial-only refusals in this boot either.
-vgate_assert 13 python-archive tools/gate/spec-support/go-dogfood.pyar assert-13-python-01
+vgate_assert 13 python-archive tools/gate/spec-support/go-dogfood.pyar assert-01-python-05
 
 # The journey as ONE ordered chain. The seat queue is the spine: the
 # clipmenu's open->pick->paste, the shot's save and the PWR pair all print

@@ -1,58 +1,16 @@
-# WEB.ELF bounded HTML/CSS/GET browser, plus GOFETCH TLS regression. One
-# exec per boot, ended by program markers or an anchored kernel receipt.
-# 01-11 retain render/link/fetch/error/cancel/store/offline/hostile behaviors.
-# 12 proves in-process GOFETCH TLS; 13-14 retain shim console-ink + the
-# pinned corpus. 15-17 type real hostnames against hermetic stand-ins;
-# 18-20 prove wrong-host/expired/production-unknown-root refusal before GET.
-# 21 measures the largest reference with actual kernel ownership counters.
-# 22-38 (M93g #1999): each frozen reference renders in-guest; the marker-
-# geometry crop SHA-256-matches its approved M93e golden (web-proof/compare.py,
-# ADR 0028 D9 exact RGB8, zero tolerance; the comparator self-test runs in setup).
-# 39 (M126a #2593): the address-bar/nav leg — a typed URL loads, the chips
-# drive back/forward/reload, and the history dropdown lists + revisits entries.
-# 40-41 (M126b #2594): the bookmark leg — Ctrl+D stores two pages as FLINT
-# ws/bookmarks atoms on the armed share, Ctrl+Shift+B's sidebar lists and
-# picks one, and boot 41 (a fresh VM on the SAME share) loads the surviving
-# atom off disk and navigates to it.
-# 42 (M126c #2595): the find-in-page leg — Ctrl+F's bar searches the laid-out
-# text, the match set paints amber and the current match orange on the
-# scanout, Enter steps next (wrapping), Esc closes.
-# 43 (M126d #2596): per-tab zoom Ctrl+=/-/0 with reflow + font_size setting.
-# 44 (M126e #2597): .QOI link click -> staged download -> completion plate ->
-# 'o' mime-opens GOVIEW.
-# 45-47 (M126f #2598): the K=3 acceptance journey — one boot per iteration of
-# browse -> bookmark -> find -> zoom -> download -> open in viewer, three
-# independent VMs on the shared armed share.
-# 57 (M153e #2925): the picker save with a .pdf name writes the laid-out
-# page as a raster PDF (pdfwrite Letter slices); host parses the file and
-# compares cgrender's page 1 with the scanout's page crop.
-# 54-56 (M135d #2766): the K=3 net acceptance journey — one boot per
-# iteration: GOHTTPD --tls serves a page to a host TLS 1.3 client over the
-# byte relay, WEB pulls a gzip page plus two linked stylesheets off the host
-# packet responder on ONE keep-alive connection, and a third simultaneous
-# SYN past the plain listener's child bound draws the named refusal.
-# 65-66 (M212b #3873): the negotiated-h2 leg — ALPN picks h2, the page and
-# two stylesheets ride streams 1/3/5 on ONE connection, a >64 KiB body
-# forces WINDOW_UPDATE credit — and the ALPN-less fallback paints the same
-# routes over HTTP/1.1.
-# 62-73 (M211a-c): the dom-rpc seam, read ops, refusals and budgets, the
-# write ops + timer pair. 74-81 (M211d #3870): the scripted corpus rows
-# end to end — every landed op on committed fixtures, the refused row
-# reaching the page itself, and the negatives (oversize pre-exec refusal,
-# mid-op kill, op-storm budget).
-# 82-87 (M211d #3913): bounded input listeners — a real typed edit reaches
-# the corpus row's callback and repaints with live values, repeated edits
-# keep focus, every admission refusal is named in the page, an over-budget
-# dispatch refuses by name and the next edit runs, a page parked past the
-# 120 s active-work deadline still dispatches, and navigation reaps the
-# old worker before the spools are reused.
-# v6 (M117f #2478, ADR 0057): vi.Dial v6 connect+GET to the hermetic
-# responder; WEB.ELF's named v6-literal URL refusal beside it — no v6 URL
-# grammar or TLS-over-v6 responder exists yet. No public-internet access,
-# scripts or POST; owner authorized the fixed three-pixel shim-border
-# composition; font markers are live-web-ttf's. Prereqs: build-web.sh
-# browser WEB and browser WEB --gate, fetch GOFETCH --gate,
-# build-goview.sh, build-files.sh, build-gohttpd.sh.
+# live-web.spec -- WEB.ELF bounded browser plus GOFETCH TLS regression:
+# rendering goldens, navigation/bookmarks/find/zoom/downloads/pdf, hermetic
+# hostnames/TLS negatives, keep-alive/h2, dom-rpc/input listeners, v6, and
+# K=3 browse/net journeys. One exec per boot.
+# Golden comparison is exact RGB8, zero tolerance after marker-geometry crop;
+# comparator self-test is setup. No public Internet, scripts, or POST.
+# TLS negatives (wrong host, expired, production-unknown root) must fail
+# before GET. v6 is only hermetic connect+GET plus WEB's explicit v6-literal
+# refusal; no v6 URL grammar or TLS-over-v6 responder exists.
+# The third simultaneous SYN beyond the plain listener's child bound must
+# draw the named refusal. Over-budget dom-rpc/input admissions must also
+# refuse by name without poisoning later edits or reusing spools early.
+# Setup checks browser/gate-fetch/viewer/files/httpd builds.
 
 vgate_name live-web "WEB: bounded CSS browser, exact M93 presentation, DNS/SNI/GET navigation and fail-closed TLS"
 vgate_share seed
@@ -501,7 +459,7 @@ vgate_assert 10 serial-contains 'web: settled'
 vgate_assert 10 serial-absent 'web: error tcp'
 vgate_assert 10 serial-absent '[EXC] parking:'
 vgate_assert 10 python-archive tools/gate/spec-support/live-web.pyar assert-10-python-01
-vgate_assert 10 snapshot-archive 'snap-10-*.raw' tools/gate/spec-support/live-web.pyar assert-10-snapshot-01
+vgate_assert 10 snapshot-archive 'snap-10-*.raw' tools/gate/spec-support/live-web.pyar assert-03-snapshot-01
 
 # --- boot 11: a hostile page is inert ------------------------------------
 # The fixture carries a script whose body would fetch a URL and read a local
@@ -1325,8 +1283,8 @@ vgate_assert 39 serial-contains 'web: history n=3'
 vgate_assert 39 serial-absent 'web: error'
 vgate_assert 39 serial-absent '[EXC] parking:'
 vgate_assert 39 python-archive tools/gate/spec-support/live-web.pyar assert-39-python-01
-vgate_assert 39 snapshot-archive 'snap-39-0.raw' tools/gate/spec-support/live-web.pyar assert-39-snapshot-01
-vgate_assert 39 snapshot-archive 'snap-39-1.raw' tools/gate/spec-support/live-web.pyar assert-39-snapshot-02
+vgate_assert 39 snapshot-archive 'snap-39-0.raw' tools/gate/spec-support/live-web.pyar assert-01-snapshot-01
+vgate_assert 39 snapshot-archive 'snap-39-1.raw' tools/gate/spec-support/live-web.pyar assert-02-snapshot-01
 vgate_assert 39 snapshot-archive 'snap-39-2.raw' tools/gate/spec-support/live-web.pyar assert-39-snapshot-03
 
 # --- run v6: M117f (#2478, ADR 0057) — the v6 leg -------------------------
@@ -1754,7 +1712,7 @@ vgate_assert 46 share-contains 'WEB-DOWNLOADS.TXT' 'WEB-DL-DLPIC.QOI'
 vgate_assert 46 share-contains 'FLINT/ws/bookmarks/ATOMS.jsonl' '/host/NEXT.HTML'
 vgate_assert 46 python-archive tools/gate/spec-support/live-web.pyar assert-46-python-01
 vgate_assert 46 snapshot-archive 'snap-46-0.raw' tools/gate/spec-support/live-web.pyar assert-46-snapshot-01
-vgate_assert 46 snapshot-archive 'snap-46-1.raw' tools/gate/spec-support/live-web.pyar assert-46-snapshot-02
+vgate_assert 46 snapshot-archive 'snap-46-1.raw' tools/gate/spec-support/live-web.pyar assert-01-snapshot-01
 vgate_assert 46 snapshot-archive 'snap-46-2.raw' tools/gate/spec-support/live-web.pyar assert-46-snapshot-03
 vgate_assert 46 python-archive tools/gate/spec-support/live-web.pyar assert-46-python-02
 vgate_run 47 -- \
@@ -1815,7 +1773,7 @@ vgate_assert 47 share-contains 'WEB-DOWNLOADS.TXT' 'WEB-DL-DLPIC.QOI'
 vgate_assert 47 share-contains 'FLINT/ws/bookmarks/ATOMS.jsonl' '/host/NEXT.HTML'
 vgate_assert 47 python-archive tools/gate/spec-support/live-web.pyar assert-47-python-01
 vgate_assert 47 snapshot-archive 'snap-47-0.raw' tools/gate/spec-support/live-web.pyar assert-47-snapshot-01
-vgate_assert 47 snapshot-archive 'snap-47-1.raw' tools/gate/spec-support/live-web.pyar assert-47-snapshot-02
+vgate_assert 47 snapshot-archive 'snap-47-1.raw' tools/gate/spec-support/live-web.pyar assert-01-snapshot-01
 vgate_assert 47 snapshot-archive 'snap-47-2.raw' tools/gate/spec-support/live-web.pyar assert-47-snapshot-03
 vgate_assert 47 python-archive tools/gate/spec-support/live-web.pyar assert-47-python-02
 vgate_run 48 -- \
@@ -1876,7 +1834,7 @@ vgate_assert 48 share-contains 'WEB-DOWNLOADS.TXT' 'WEB-DL-DLPIC.QOI'
 vgate_assert 48 share-contains 'FLINT/ws/bookmarks/ATOMS.jsonl' '/host/NEXT.HTML'
 vgate_assert 48 python-archive tools/gate/spec-support/live-web.pyar assert-48-python-01
 vgate_assert 48 snapshot-archive 'snap-48-0.raw' tools/gate/spec-support/live-web.pyar assert-48-snapshot-01
-vgate_assert 48 snapshot-archive 'snap-48-1.raw' tools/gate/spec-support/live-web.pyar assert-48-snapshot-02
+vgate_assert 48 snapshot-archive 'snap-48-1.raw' tools/gate/spec-support/live-web.pyar assert-01-snapshot-01
 vgate_assert 48 snapshot-archive 'snap-48-2.raw' tools/gate/spec-support/live-web.pyar assert-48-snapshot-03
 vgate_assert 48 python-archive tools/gate/spec-support/live-web.pyar assert-48-python-02
 
@@ -1934,7 +1892,7 @@ vgate_assert 50 serial-contains 'web: repaint items='
 vgate_assert 50 serial-contains 'web: ready'
 vgate_assert 50 serial-absent 'web: error'
 vgate_assert 50 serial-absent '[EXC] parking:'
-vgate_assert 50 snapshot-archive 'snap-50-*.raw' tools/gate/spec-support/live-web.pyar assert-50-snapshot-01
+vgate_assert 50 snapshot-archive 'snap-50-*.raw' tools/gate/spec-support/live-web.pyar assert-03-snapshot-01
 
 # --- boot 51: a gzip page inflates and renders ----------------------------
 vgate_run 51 -- \
@@ -1954,7 +1912,7 @@ vgate_assert 51 serial-contains 'web: repaint items='
 vgate_assert 51 serial-contains 'web: ready'
 vgate_assert 51 serial-absent 'web: error'
 vgate_assert 51 serial-absent '[EXC] parking:'
-vgate_assert 51 snapshot-archive 'snap-51-*.raw' tools/gate/spec-support/live-web.pyar assert-51-snapshot-01
+vgate_assert 51 snapshot-archive 'snap-51-*.raw' tools/gate/spec-support/live-web.pyar assert-03-snapshot-01
 
 # --- boot 52: a corrupt gzip body refuses by name --------------------------
 vgate_run 52 -- \

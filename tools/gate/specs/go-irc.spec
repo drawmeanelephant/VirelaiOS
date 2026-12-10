@@ -1,82 +1,16 @@
-# go-irc.spec -- M147a #2801 + M147b #2802 + M147c #2803: GOIRC.ELF
-# protocol core vs a host Python fixture IRCd over the --net-tcp-respond
-# relay; runs 04-08 drive the --ui tabapp front-end under a live GOTABWM
-# seat. M152e #2919 adds run 09: /hl highlight rules firing the mention
-# toast + the bounded per-channel log file's 32-line flush on the share.
-#
-# Run 01 is the M147a card leg: register (NICK/USER -> 001), JOIN #goirc,
-# receive a PRIVMSG, hard-drop, watch the client back off, re-register
-# and REJOIN (the 'goirc: rejoin #goirc' marker + the fixture's
-# post-rejoin REJOIN-MARKER message). Run 02 refuses plaintext without
-# the session consent bit -- 'goirc: refuse plaintext' before any dial.
-# Run 03 exercises 433 nick-in-use retry (gate -> gate_ -> gate__).
-#
-# M147b (#2802):
-#   run 04 -- the mention chain end to end: GOIRC --ui joins #goirc +
-#     #other under the seat, the fixture sends alice's "ping gate"
-#     on #other, the app posts vi.Notify ('goirc: toast #other' +
-#     'gotabwm: notify paint id='), a seat alt-tab blurs GOIRC to
-#     GOTABAPP, and the toast click refocuses it -- the pending mention
-#     lands the user on #other ('goirc: focus #other').
-#   run 05 -- plaintext without a stored consent asks the dialog and
-#     No is the safe default: 'return' on the focused No refuses by
-#     name before any dial.
-#   run 06 -- the same dialog with 'tab,return' (focus Yes): the answer
-#     is stored ('goirc: state saved' from the seat's kind-20 ack) and
-#     the session dials + joins.
-#
-# M196c (#3380) adds runs 10+11. Run 10 is the stored-SASL leg: the
-# 'irc-gate' row rides the share's SECRETS.TXT (app-bound to the
-# uid_system-owned GOIRC.ELF), '--sasl=gate' resolves it through slot 70,
-# the fixture only 903s when the AUTHENTICATE payload decodes to the
-# row's value, and a 'procs' read gated on 'goirc: sasl ok' plus a
-# serial-absent pin the password out of every line the boot printed --
-# the card's "no password substring in argv". Run 11 is the argv
-# refusal: '--sasl acct:pass' prints 'goirc: refuse sasl-argv' and never
-# dials.
-#
-# #3779 adds runs 12+13, the first-run connect face: run 12 rm's
-# GOIRC.TXT and bare-execs GOIRC.ELF under the seat -- the server+nick
-# prompts take --input-string's two lines, the consent ask answers, and
-# 'goirc: config saved' proves the register-time persist; run 13 boots
-# the very next share state (the file run 12 wrote stays put), re-execs
-# bare, and the picker's stored row connects with no prompt and no
-# consent re-ask.
-#
-# M212c (#3874) adds runs 14-16, the WebSocket wave: run 14 is the
-# codec's echo leg (WSECHO.ELF vs wsd.py's echo mode -- text, binary,
-# ping/pong, fragmented text, close); run 15 is the consumer leg
-# (GOIRC's --ws gateway transport, ircv3 line-per-message framing);
-# run 16 dials five conn-indexed poisons for the named refusals.
-#
-# M147c (#2803) is the K=3 acceptance: vgate_repeat 3 replays every leg.
-# Run 07 is the scripted conversation the card names -- TLS first,
-# plaintext only after the stored consent, a mention toast with a real
-# click-through inside its TTL, then the seat's ctrl-shift-s
-# SNAPSHOT.BUNDLE as the terminal marker; run 08 is the restore boot
-# (SESSION.TABS re-execs both rows bare -- no consent re-ask -- and the
-# fixture's 'restored-tail' proves the scrollback/channels round-trip,
-# corroborated by a byte-level decode of the bundle's session trailer).
-# The armed share persists across iterations, so run 07's script re-rm's
-# GOTABWM.DEMO/SESSION.TABS/NOTIFY.HIST/SNAPSHOT.BUNDLE and the fixture
-# conn budget counts per-iteration legs.
-#
-# exec-order: assert-proven -- run 07's stage gates anchor on markers
-# only the seat or the app prints ('goirc: join #other', 'goirc:
-# consent ask', 'gotabwm: notify paint id='); run 07 ends on the
-# snapshot marker the seat prints after publishing, run 08 on a
-# fixture-answered PRIVMSG, so a program that never ran cannot pass.
-#
-# HOST PREREQUISITES:
-#   bash tools/go/build-web.sh goirc GOIRC --gate -> .build/go/GOIRC-GATE.ELF
-#   bash tools/go/build-gotabwm.sh                 -> .build/go/GOTABWM.ELF
-#   bash tools/go/build-tabapp.sh                  -> .build/go/GOTABAPP.ELF
-# GOIRC-GATE is the virelai_gate_roots build (the GOFETCH-GATE pattern):
-# run 07's TLS leg anchors on the pinned fixture root, so the gate
-# binary is what every run execs under the GOIRC.ELF name.
-# Fixture transcripts land in $RUN_DIR/ircd-<port>.log for the python
-# asserts. Run 07's TLS leg wraps the same pinned leaf.example.com
-# chain go-fetch-https serves (user/src/lib/tls/vectors/fx).
+# go-irc.spec -- GOIRC.ELF protocol core and tabapp UI against hermetic
+# IRC/WebSocket fixtures: rejoin, plaintext consent, mention toast/focus,
+# session restore, stored config, SASL, TLS, and named transport refusals.
+# Plaintext is refused before dialing unless consent is stored; No is the
+# dialog default. `--sasl acct:pass` must refuse before dialing, and no SASL
+# secret may appear in argv or serial output.
+# Runs 07/08 are the K=3 acceptance pair. The armed share persists across
+# iterations, so run 07 removes SESSION.TABS/NOTIFY.HIST/SNAPSHOT.BUNDLE
+# and fixture connection budgets are counted per iteration.
+# The pinned-root virelai_gate_roots binary is staged as GOIRC.ELF; fixture
+# transcripts in $RUN_DIR/ircd-<port>.log are evidence.
+# exec-order: assert-proven -- terminal markers come from app/seat/fixture
+# output after stage gates. Setup checks GOIRC, GOTABWM, and GOTABAPP.
 
 vgate_name go-irc "M147a+b+c #2801/#2802/#2803: GOIRC.ELF core (register/join/recv/drop/reconnect, consent refusal, 433) + UI legs (mention toast click-through, consent dialog) + K=3 journey (TLS first, consent-stored plaintext, toast, snapshot, restore) + M152e #2919 run 09 (/hl toast, /log share file tail) + M196c #3380 runs 10-11 (slot-70 stored SASL + procs no-secret-on-argv, sasl-argv refusal) + #3779 runs 12-13 (first-run connect face: server+nick prompts + GOIRC.TXT persist, saved-server picker) + M212c #3874 runs 14-16 (WSECHO echo leg, GOIRC --ws consumer leg, five named ws refusals)"
 vgate_share seed

@@ -1,52 +1,16 @@
-# live-trust-journey.spec -- M116f (issue #2472, ADR 0054): the M116
-# acceptance — ONE confined third-party app, the whole journey end to
-# end on VZ, on a share provisioned with `GRANTS.TXT` `#v1
-# mode=enforce`. The building blocks are the fleet's own: install +
-# consent (live-install-consent), the word gate (live-grant-enforce),
-# the row-write escapes (live-sandbox-negatives). This spec composes
-# them into the single signed-app journey:
-#
-#   * run 01 — install -> consent -> confined run -> refused escalation:
-#     TPAPP.ELF is a signed third-party release (stream `tpapp`,
-#     publisher pinned in TRUSTED.TXT) declaring ReleaseCaps
-#     file,memory,process,debug,net. `exec -u0 GOSTORE.ELF` runs the real
-#     install pipeline (flint clone, keyring verify, stage), the seat's
-#     prompt stands (`gostore: consent name=TPAPP.ELF`), the typed `g`
-#     writes the hash-bound row through slot 89, and the exec'd app runs
-#     INSIDE its words: the `file` read and the `net` dial land, while
-#     the undeclared `audio` query is refused by name
-#     (`refused:audio_denied` + the app's own EACCES print) and every
-#     grant-table escape — the slot-89 read, a cross-app row write, the
-#     file-ABI GRANTS.TXT write — answers EACCES. A final Return keystroke
-#     gated on `journey: done` toggles GOSTORE's detail row: the seat that
-#     took the consent gesture still routes input after the confined app
-#     ran and exited (seat stays green).
-#   * run 02 — a second boot of the same share: no install, no prompt.
-#     `exec TPAPP.ELF` binds the row consent persisted in run 01 (the
-#     hash matches the staged image) and the same confined legs replay —
-#     consent is durable state, not a per-boot gesture.
-#
-# K=3 is three gate invocations (the live-sandbox-negatives rule): run
-# 01's consent persists GRANTS.TXT, so in-spec vgate_repeat would re-boot
-# a share whose journey already ran.
-#
-# HOST PREREQ:
-#   bash tools/go/build-gotabwm.sh -> GOTABWM.ELF
-#   bash tools/go/build-gostore.sh -> GOSTORE.ELF
-#   bash tools/go/build-store.sh   -> STORE.ELF
-#   bash tools/go/build-flint.sh   -> FLINT.ELF
-#   bash tools/go/build-gosh.sh    -> GOSH.ELF
-#   ../flint-server checkout (or FLINT_SERVER_DIR=...): the hook zig-builds
-#   flintd and serves it on 127.0.0.1:4879 (this spec's own lane — sibling
-#   gates must not share a port). flint-server is drawmeanelephant's repo
-#   under the VirelaiOS proprietary source-available license (not
-#   GPL-family). The probe ELF is built from the in-spec source via
-#   tools/go/build-go.sh.
-#
-# exec-order: assert-proven -- run 01 ends on `gostore: detail`, guest
-# output the --input-key Return produces only after `journey: done` (the
-# program's own terminal marker gates the keystroke); run 02 ends on
-# `journey: done` itself. A probe that never ran fails both runs.
+# live-trust-journey.spec -- M116 acceptance journey for one signed confined
+# third-party app under GRANTS.TXT v1 enforce: install, consent, confined
+# execution, named refusal, grant-table escape denials, and revocation.
+# TPAPP declares file,memory,process,debug,net. Approved install must write
+# the hash-bound row through slot 89; file/net then land, undeclared audio is
+# refused by name, and slot-89 reads, cross-app writes, and GRANTS.TXT file-ABI
+# writes all answer EACCES.
+# K=3 means three separate gate invocations, not in-spec vgate_repeat: consent
+# persists GRANTS.TXT, so repeating inside one armed share would replay a
+# journey that already ran.
+# flintd uses exclusive lane 127.0.0.1:4879. exec-order: assert-proven --
+# `journey: done` gates the final keystroke and terminal markers come from the
+# probe/store journey. Setup checks the store/seat/flint/gosh/probe inputs.
 
 vgate_name live-trust-journey "#2472 M116f: the confined third-party app journey — install, consent, granted words only, refused words named EACCES, seat stays green"
 vgate_share none

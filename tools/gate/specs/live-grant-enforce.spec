@@ -1,26 +1,11 @@
-# live-grant-enforce.spec -- M116b (issue #2468, ADR 0054 D8/D9/D12):
-# the audit -> enforce flip, live on VZ, on one share with a host-seeded
-# `GRANTS.TXT` carrying `#v1 mode=enforce`:
-#
-#   * DENIED.ELF — a fixture binary carrying NO row: the M116b ambient
-#     floor applies (file/audio/net are row-only words now; debug stays
-#     because ping/write/exit are existence verbs). Its file open is
-#     refused by name — `refused:file_denied name=DENIED.ELF word=file`
-#     AND the syscall answers honest EACCES the app prints itself — and
-#     its socket open is refused the same way. It still prints and exits
-#     cleanly: confined, not stuck.
-#   * GRANTED.ELF — the SAME bytes under a `*`-bound row carrying
-#     file,memory,process,debug,net: under enforce the file/net calls
-#     land — a row overrides the ambient floor — but its :5353 bind is
-#     refused by name: `net` no longer covers the mDNS service endpoint
-#     (#3444's `net-mdns` word, ADR 0054 D9 amendment).
-#   * MDNSOK.ELF — the same bytes again under net,net-mdns: the :5353
-#     bind lands — the service right consented by name.
-#   * GOHELLO.ELF / GOSH.ELF — the in-tree fleet: rowed apps measure in,
-#     run, and the serial seat still attaches under enforce.
-#
-# The rows key the RECORDED image name, so same-bytes copies are the
-# experiment's controlled variable (the live-trust-grants pattern).
+# live-grant-enforce.spec — audit-to-enforce behavior with a host-seeded mode=enforce GRANTS.TXT.
+# DENIED.ELF has no row: file/net are refused by name with honest EACCES while existence verbs still work.
+# GRANTED.ELF is the same bytes under a broad row: rowed file/net calls land, but :5353 still
+# refuses because `net` does not imply the `net-mdns` service right.
+# MDNSOK.ELF adds net-mdns and proves the named service bind. Rowed in-tree apps and the serial
+# seat must still run under enforce.
+# Rows key the recorded image name; same-bytes copies are the controlled variable.
+
 vgate_name live-grant-enforce "#2468 M116b: mode=enforce — denied words answer named EACCES; fleet boots/seats green"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE

@@ -1,35 +1,12 @@
-# go-welcome.spec — GOWELCOME.ELF (M195b #3307, #3769, #3790)
-# class-B gate: the welcome tour's owning spec. Three boots under the live
-# Go seat, one per flow the app now ships:
-#
-#   run 01  READ: `exec GOWELCOME.ELF --read` keeps the read-only walk —
-#           one Right press walks the tour to gesture step 1 ->
-#           ctrl-shift-w closes the tab (the seat's kind-20 ask collects
-#           the appver-1 blob before the close lands) -> ctrl-shift-t
-#           re-execs the recorded bin -> restore_state hands the envelope
-#           back -> the tour reports the same step, applied after its
-#           first paint.
-#
-#   run 02  TRY (the #3769 interactive tour): the seat's LIVE first-boot
-#           autostart opens the bare exec — no monitor exec, so exactly
-#           ONE instance exists and every chord lands on it. ctrl-space
-#           opens the launcher (the sink takes kernel focus: a WIN_BLUR
-#           the armed row counts) and Esc hands focus back; ctrl-shift-p
-#           does the same for the palette. Right presses skip the rows
-#           whose evidence cannot be driven in this boot (ctrl+tab needs
-#           a second tab; the rail drag is unobservable by declaration),
-#           and a pointer-virtio click on a launcher button is the last
-#           row's press evidence. The done screen stands MSC_CELB and
-#           prints its decode receipt.
-#
-#   run 03  HELP (the #3790 designed button): a pointer-virtio click on
-#           the Help launcher execs the staged GOHELP.ELF for real — the
-#           app's own open chain on the seat is the activation proof the
-#           design master's `btn/Help` row owed the face.
-#
-# The done-flag half (a finished tour never re-runs) is pinned by the
-# host tests in user/go/welcome/tour_test.go — the leg needs the app's
-# own serial markers, not a second close/reopen cycle.
+# go-welcome.spec — GOWELCOME acceptance under the live Go seat.
+# It covers read-only tour state restore, the interactive TRY flow, and the Help button's
+# real GOHELP open chain.
+# TRY relies on the seat's first-boot autostart producing exactly one instance; monitor exec
+# would create a second target and invalidate chord routing.
+# Rows whose evidence cannot be driven in the boot are intentionally skipped; the launcher
+# button click is the final row's pointer evidence.
+# The done-flag behavior is pinned by host tests because this gate's evidence is serial
+# markers, not repeated close/reopen cycles.
 
 vgate_name go-welcome "M195b #3307 + #3769: GOWELCOME.ELF — read walk + try-it steps, done screen (MSC_CELB), envelope round-trip"
 vgate_share seed

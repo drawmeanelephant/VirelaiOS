@@ -29,10 +29,10 @@ PY
 vgate_run b0 -- --script '$RUN_DIR/start-0.txt' --script-after 'tasks user-el0 reaped' --script2 '$RUN_DIR/after.txt' --script2-after 'boris-gate: done cases=' --script2-delay 1 --script-expect 'done-boris' --timeout 120
 vgate_assert b0 python-archive tools/gate/spec-support/live-boris.pyar assert-b0-python-01
 vgate_run b1 -- --script '$RUN_DIR/start-1.txt' --script-after 'tasks user-el0 reaped' --script2 '$RUN_DIR/after.txt' --script2-after 'boris-gate: done cases=' --script2-delay 1 --script-expect 'done-boris' --timeout 120
-vgate_assert b1 python-archive tools/gate/spec-support/live-boris.pyar assert-b1-python-01
+vgate_assert b1 python-archive tools/gate/spec-support/live-boris.pyar assert-b0-python-01
 vgate_run b2 -- --script '$RUN_DIR/start-2.txt' --script-after 'tasks user-el0 reaped' --script2 '$RUN_DIR/after.txt' --script2-after 'boris-gate: done cases=' --script2-delay 1 --script-expect 'done-boris' --timeout 120
-vgate_assert b2 python-archive tools/gate/spec-support/live-boris.pyar assert-b2-python-01
+vgate_assert b2 python-archive tools/gate/spec-support/live-boris.pyar assert-b0-python-01
 vgate_run b3 -- --script '$RUN_DIR/start-3.txt' --script-after 'tasks user-el0 reaped' --script2 '$RUN_DIR/after.txt' --script2-after 'boris-gate: done cases=' --script2-delay 1 --script-expect 'done-boris' --timeout 120
-vgate_assert b3 python-archive tools/gate/spec-support/live-boris.pyar assert-b3-python-01
+vgate_assert b3 python-archive tools/gate/spec-support/live-boris.pyar assert-b0-python-01
 vgate_run b4 -- --script '$RUN_DIR/start-4.txt' --script-after 'tasks user-el0 reaped' --script2 '$RUN_DIR/after.txt' --script2-after 'boris-gate: done cases=' --script2-delay 1 --script-expect 'done-boris' --timeout 120
-vgate_assert b4 python-archive tools/gate/spec-support/live-boris.pyar assert-b4-python-01
+vgate_assert b4 python-archive tools/gate/spec-support/live-boris.pyar assert-b0-python-01

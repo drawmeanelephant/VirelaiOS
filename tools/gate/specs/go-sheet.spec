@@ -1,94 +1,9 @@
-# go-sheet.spec -- M142a (issue #2789) class-B gate: the Go spreadsheet opens
-# under the bare shim, takes values and formulas through injected keystrokes,
-# recalculates dependents on edit, and refuses a cycle by name (#CYCLE).
-#
-# user/go/gosheet is a tabapp client: init -> declare (refused under the shim,
-# so the window keeps its declared 672x420 rect at (64,48) and the kernel blits
-# it 1:1) -> present -> accept keystrokes into the grid + edit line. The grid
-# is the M137b (#2772) virtualized table; the cell text is the kit's 8x8
-# bitmap face, so the snapshot probe below DECODES cell text back from the
-# BGRX scanout (glyph rows matched bit-exact against Font8x8) instead of
-# trusting a serial marker.
-#
-# Chord vocabulary note: the runner's --input-chords table cannot spell
-# '(' or ')' (go-calc.spec documents the same bound), so the grammar accepts
-# '[' and ']' as paren aliases — '=sum[a1:a2]' is the gate spelling.
-#
-#   run 01  recalc leg: A1=2, A2=3, B1==sum[a1:a2] -> 5, re-edit A1 to 10,
-#           the probe decodes B1 = '13' (and A1='10', A2='3') from pixels.
-#   run 02  error leg: A1==b1 waits on an empty cell (0), B1==a1 closes the
-#           loop -> A1,B1 both #CYCLE; C1==1/0 -> #DIV/0; D1==zz1 -> #REF;
-#           E1==foo -> #PARSE. The probe decodes all four error codes.
-#
-# M142b (issue #2790) legs — CSV import/export through the FilePicker, the
-# text/csv clipboard lane, and save_state/restore_state:
-#   run 03  paste leg: `clip '7,"e,f",9'` seeds the kernel buffer, ctrl-v
-#           fills A1:C1 from the cursor, ctrl-shift-m + right marks A1:B1,
-#           ctrl-c stores `7,"e,f"` as text/csv — `clip` reads the bytes
-#           back — and the probe decodes all three pasted cells on pixels.
-#   run 04  picker-open leg: ctrl-o raises the FilePicker, SMALL.CSV (one
-#           quoted-comma field) imports wholesale, the probe decodes it.
-#   run 05  refusal+export leg: argv imports BIG.CSV (32x8, ~1 KiB), ctrl-a
-#           selects the used box, ctrl-c refuses `clip-too-large` (the
-#           card's named reason), ctrl-e explicitly exports CSV through the
-#           picker and a host-side byte-compare proves OUT.CSV == BIG.CSV.
-#   run 06  seat state leg (GOTABWM): cells typed, end+pagedown scroll the
-#           view, ctrl-shift-w closes (seat collects the blob), ctrl-shift-t
-#           re-execs — `gosheet: state restored` reports cells=2 and the
-#           saved cursor+scroll.
-#
-# M142c (issue #2791) acceptance — run 07 is the card's journey, and
-# vgate_repeat 3 runs EVERY leg three times: type cells (a number, a
-# formula that recalcs, a comma-bearing string the codec must quote),
-# ctrl-s exports through the picker as ACC.CSV, GOEDIT.ELF reopens the
-# file (`goedit: read` is the receipt), and a host-side byte-compare
-# proves ACC.CSV is the host-computed CSV verbatim.
-#
-# M152a (issue #2915) — the GOSHEET v2 legs. NOTE: the menu bar moved the
-# grid down 28px (edit strip 20->48, table 48->76), so every pixel probe's
-# glyph-zone origin moved 124+20r -> 152+20r scanout.
-#   run 08  fill/undo/format leg (GOTABWM): B1=0.5, A1=1 A2=2, mark+extend
-#           to A10, F10 -> Edit -> Fill series fills A3..A10 (A10 reads
-#           '10' on serial + the fill marker); the seat's ctrl+z pops the
-#           undo step and the cells empty again; F10 -> Format -> Percent
-#           shows B1 as '50%'; ctrl-shift-s snapshots the v2 blob.
-#   run 09  second boot: the seat restores SESSION.TABS, re-execs
-#           GOSHEET.ELF, and the v2 blob restores cells=3 + fmts=1 — the
-#           pixel probe decodes '50%' (not '0.5') back off the grid.
-#
-# M224b (issue #4104) — native workbook save/load. CSV moves behind the
-# explicit projection chords (ctrl-i import, ctrl-e export); ctrl-s/ctrl-o
-# now mean the ADR 0063 workbook document.
-#   run 10  enter A1=2, B1==a1+a1, C1==b1+a1, ctrl-s saves RT.SHEET; the
-#           host share assertions find both raw formula strings in the
-#           published container bytes.
-#   run 11  a fresh boot opens RT.SHEET through ctrl-o; the serial load
-#           receipt names the exact raw formulas and their recalculated
-#           values B1=4, C1=6.
-#   run 12  a fresh boot starts on RT.SHEET, ctrl-o BAD.SHEET is refused as
-#           bad_magic, and editing A1 still recalculates the loaded
-#           cross-cell formulas — the corrupt file did not half-replace the
-#           open document.
-#
-# REPEAT SEMANTICS: the armed share persists across iterations, so each
-# leg must be iteration-safe (the go-vault convention). Runs 01-04 keep
-# their state in the per-boot guest — nothing carries. Runs 05 and 07
-# `vf rm` their export target before exec so a stale file cannot pass the
-# byte-compare; run 06 already resets SESSION.TABS/GOTABWM.DEMO.
-#
-# The clipboard legs need CAP_CLIPBOARD: `exec -u0` is the capable path —
-# an exec'd app under the tabbed seat runs uid_user without caps (the
-# go-edit.spec run-06 convention). The FilePicker and save_state need no
-# manifest grant.
-#
-# HOST PREREQUISITE (fails the gate honestly when missing):
-#   bash tools/go/build-gosheet.sh   ->  .build/go/GOSHEET.ELF
-#   bash tools/go/build-gotabwm.sh   ->  .build/go/GOTABWM.ELF  (run 06)
-#   bash tools/go/build-goedit.sh    ->  .build/go/GOEDIT.ELF   (run 07)
-#
-# exec-order: assert-proven -- each run ends on an rx- marker only its script
-# prints, and the stage gates forward on the app's own `gosheet:` markers; a
-# program that never ran cannot pass.
+# go-sheet.spec -- class-B gate for the Go spreadsheet: recalculation/errors, CSV projection, clipboard, seat state, v2 menus/undo/format and native workbooks.
+# Cell evidence is decoded bit-exact from BGRX scanout glyphs; v2 probes use row origin 152+20r, not the pre-menu 124+20r.
+# The runner chord table cannot spell parentheses; `[` and `]` are deliberate aliases, so `=sum[a1:a2]` is the gate spelling.
+# vgate_repeat reuses the armed share, so legs must be iteration-safe and export legs remove stale targets before byte-compare.
+# Clipboard legs need CAP_CLIPBOARD (`exec -u0`); clip-too-large is a named refusal, not a partial copy.
+# Native workbook assertions preserve raw formulas and prove corrupt input refuses whole without half-replacing the open document.
 
 vgate_name go-sheet "issues #2789/#2790/#2791/#4104 M142+M224b: a Go spreadsheet recalculates and refuses cycles, keeps CSV as explicit projection, round-trips native workbooks with raw formulas, and refuses corrupt workbooks whole"
 vgate_share seed
@@ -566,7 +481,7 @@ vgate_assert 09 serial-absent 'exited status=139'
 
 # Same full-viewport geometry as run 08: values restored (A1='1', A2='2',
 # A10 empty) and column B back at percent — '50%', not '0.5'.
-vgate_assert 09 snapshot-archive 'snap-09-*.raw' tools/gate/spec-support/go-sheet.pyar assert-09-snapshot-01
+vgate_assert 09 snapshot-archive 'snap-09-*.raw' tools/gate/spec-support/go-sheet.pyar assert-08-snapshot-01
 
 # --- M224b (issue #4104): native workbook save/load -------------------------
 # run 10: enter a tiny cross-cell formula chain and save it as the native

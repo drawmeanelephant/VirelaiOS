@@ -1,68 +1,12 @@
-# go-vault.spec -- M148a (issue #2804) + M148b (issue #2805) + M156c (#2933):
-# GOVAULT.ELF class-B gate, run K=3. A PBKDF2+AES-256-GCM vault file under
-# the Go seat: create through the masked pair, add an entry, reveal it, copy
-# the secret onto the seat's primary selection, watch the 30 s lease expire,
-# lock, unlock, quit. Two tamper legs and a wrong-pass leg pin the named
-# refusals. The M148b acceptance leg (run 06) stores, locks, unlocks,
-# reveals, copies, expires, then opens the Receipts face and pins its rows
-# in order — on the serial listing AND on the vault's own receipts file in
-# the share. M156c (run 07) is the bundle arc end to end — picker save,
-# GVLX under its own passphrase, a fresh vault, picker open, the no-clobber
-# merge — plus the M125a save_state hook and the TOTP probe (hmac/sha1 in
-# class-A; guest clock within ±30 s of host, and the displayed six-digit
-# code glyph-matched against a host-computed TOTP). M196d (run 08) is the
-# provisioning leg: the vault's 'p' verb stages a mail-<acct> row through
-# the slot-96 ask seam, the seat's modal consents, and the consumer —
-# GOMAIL, reading the app-bound row — is the sys_secret_get read-back in
-# the same boot. Iteration 1's ask is mode-new; iterations 2/3 exercise
-# the #3407 replace path (SECRETS.TXT persists and the file ABI cannot
-# delete it, so the row is already there). M196e (run 09) is the wave's
-# acceptance journey — one boot where the whole arc holds at once: the
-# vault provisions irc-gate through the seat's modal (the OTHER bind arm,
-# bound to GOIRC.ELF — the modal owns the keyboard while it stands and
-# focus falls to the terminal when it closes, so one boot consents one
-# ask), GOIRC resolves the just-granted row into its dial boundary,
-# GOMAIL reads the mail-gate row run 08 persisted earlier in the same
-# iteration, and an unprovisioned mail-ghost names secret_not_found —
-# all in the same boot, K=3. M216l (runs 10/11) pins the consent surface's
-# new input rules: run 10 answers a standing ask through the Grant
-# button's pointer press (gated on 'gotabwm: secret armed' — the arm
-# delay's post-window), and run 11 proves the prompt is modal to the
-# pointer — a press inside the plate off the buttons and a press on the
-# rail are both swallowed (no tab-focus marker in the standing window),
-# the prompt survives them, and a Deny press answers it. Run 08's early
-# 'g' is the type-through probe: a grant may never precede the armed
-# marker (the order assert is the red half on an unarmed-seat build).
-# #4072 (run 12) is the mutation leg: edit preserves untouched fields,
-# invalid TOTP refuses by name, delete stands behind an explicit confirm,
-# and the lock->unlock count proves the published round-trip.
-#
-# REPEAT SEMANTICS: vgate_repeat 3 re-runs EVERY leg, and the armed share
-# persists across iterations — so each leg must be iteration-safe. Run 01
-# deletes VAULT.BIN so the create face returns; run 02 re-clones it to
-# VAULT.REF so the tamper legs (04/05) can restore a valid vault before
-# mangling it; run 06 deletes VAULT.BIN and recreates it self-contained.
-# RECEIPTS.TXT is never reset — the accumulating audit file IS the K=3
-# evidence (the receipts view's n= grows 11, 22, 33).
-#
-# The clipboard story, for whoever audits the asserts: the KERNEL clipboard
-# (slots 38/39) is seat/CAP_CLIPBOARD only, so the app's copy surface is the
-# seat's primary selection (M124e kind-27 publish / kind-28 pull). The buffer
-# contents are proven by the SEAT's own `gotabwm: sel pub` len markers — the
-# buffer is seat memory, not a file a python assert can read — and the
-# `clip: empty` read proves the secret never reached the kernel buffer.
-# Clearing is an overwrite (`[cleared]`, 9 bytes) because kind-27 refuses an
-# empty publish.
-#
-# exec-order: assert-proven -- every stage gate is anchored on output only
-# the seat or the app produces (`gotabwm: registered`, `govault: *`); a
-# program that never ran cannot pass.
-#
-# HOST PREREQUISITE (fails the gate honestly when missing):
-#   bash tools/go/build-govault.sh  ->  .build/go/GOVAULT.ELF
-#   bash tools/go/build-gotabwm.sh  ->  .build/go/GOTABWM.ELF
-#   bash tools/go/build-gomail.sh   ->  .build/go/GOMAIL.ELF
-#   bash tools/go/build-goirc.sh    ->  .build/go/GOIRC.ELF
+# go-vault.spec — GOVAULT acceptance under the Go seat: vault lifecycle, receipts, bundles, save_state, TOTP, provisioning consent, mutation, K=3.
+# vgate_repeat reuses the armed share: reset vault/reference files only where designed; RECEIPTS.TXT intentionally accumulates as evidence.
+# App copy uses the seat primary selection, not kernel clipboard; `clip: empty` is the invariant that secrets never enter the kernel buffer.
+# Selection clearing overwrites with `[cleared]` because kind-27 refuses empty publishes.
+# Provisioning is mode-new on iteration 1 and replace later; SECRETS.TXT persists and the file ABI cannot delete rows.
+# Consent prompts are modal: pre-arm grant input and off-button pointer presses must not answer or focus through them.
+# Run 09 consents exactly one ask per boot because the modal owns the keyboard while standing.
+# HOST PREREQUISITES: setup checks vault/seat/mail/irc ELFs.
+# exec-order: assert-proven — stage gates anchor only on seat/app output.
 
 vgate_name go-vault "M148a #2804 + M148b #2805 + M196d #3433 + M196e #3445 + M216l #3951: PBKDF2/AES-GCM vault — masked unlock, entry store, per-entry reveal, copy-with-expiry on the seat selection, idle lock, named refusals, receipts file + Receipts view; K=3, + the slot-96 provision leg: 'p' asks, the seat consents, GOMAIL reads the bound row back, + the acceptance journey: two consent-provisioned rows (GOMAIL+GOIRC consume, ghost names secret_not_found), + the secret-ask arm delay: no grant before armed, pointer Grant/Deny answers, outside presses swallowed, + #4072 entry edit/delete mutation verbs with confirm, receipts, and persistence"
 vgate_share seed

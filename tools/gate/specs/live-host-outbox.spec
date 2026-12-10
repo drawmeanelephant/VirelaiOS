@@ -1,42 +1,9 @@
-# live-host-outbox.spec -- M127d (#2602, ADR 0051 V2-D5) class-B: the
-# OUTBOX export lane end to end. Guest intent (GOSH `export`, planted
-# REQ markers) -> the seat's signed OUTBOX record -> the runner's
-# verify -> the move into --host-outbox-dir. It is the drop arc
-# reversed: the REQ is unsigned intent, the record is provenance, and an
-# unmarked payload in OUTBOX/ is the mirror of an unannounced INBOX
-# plant -- inert forever.
-#
-# Run 01 is the arc on one boot: arm -> lane-adoption -> GOSH `export`
-# staged REQ -> seat emit -> host move -> suspension mid-flight ->
-# a second export held through the suspend and landing after resume ->
-# every planted REQ refusal named -> the unsigned plant sitting inert.
-# The REQ plants exercise the seat's refusal table live: a REQ naming
-# nothing (gone), one carrying a traversal name and one carrying an
-# invalid name (name_rejected), one naming a directory
-# (unsupported_kind) and one naming an over-cap payload
-# (payload_too_large) -- the marker is deleted, the payload is left in
-# place, and nothing is emitted. A REQ for COLL.TXT emits and moves all
-# the way to the destination, where nine pre-filled collision slots force
-# the runner's own name_rejected (the move-side refusal the seat cannot
-# see coming).
-#
-# Run 02 is the per-epoch quota: 65 REQ+payload plants drain at the
-# seat's 1-REQ/tick bound into 65 signed records; the runner accepts 64
-# and refuses the 65th quota_exceeded -- the hostile-guest wall, counted
-# per epoch.
-#
-# Run 03 is the flags-off posture (D7): the credentialed share, zero
-# lane flags -- no OUTBOX/, no REQ watch, no lane markers, and a GOSH
-# `export` refusing io_error because the dir it would stage into was
-# never created.
-#
-# Run 04 is no_credential: the flag is up but the share has no host-int
-# row -- the arm refuses lane=outbox no_credential and nothing is
-# created.
-#
-# HOST PREREQ:
-#   bash tools/go/build-gotabwm.sh   ->  .build/go/GOTABWM.ELF
-#   bash tools/go/build-gosh.sh      ->  .build/go/GOSH.ELF
+# live-host-outbox.spec -- signed OUTBOX export: guest REQ intent, seat emission, runner verification/move, suspend/resume, quota, flags-off and no-credential legs.
+# An unmarked payload in OUTBOX/ is the mirror of an unannounced INBOX plant: it must remain inert forever.
+# REQ negatives are exact: the marker is deleted, the payload stays, and nothing emits for missing/traversal/invalid names, directories or over-cap payloads.
+# Collision refusal is host move-side and cannot be known by the seat.
+# The quota is per epoch and hostile-guest facing: 64 records pass and the 65th refuses quota_exceeded after draining at one REQ/tick.
+# With flags off even the staging directory is absent, so GOSH export's io_error is intended; no_credential similarly creates nothing.
 
 vgate_name live-host-outbox "M127d #2602: OUTBOX export lane -- REQ intent -> signed TagOutbox -> host Downloads (ADR 0051 V2-D5)"
 vgate_share seed

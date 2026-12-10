@@ -45,12 +45,12 @@ vgate_assert accepted python-archive tools/gate/spec-support/live-pdf-raster.pya
 vgate_run refusals -- --script '$RUN_DIR/refusals.txt' --script2 '$RUN_DIR/reaped.txt' --script2-after 'procs PDFPROOF.ELF exited status=' --script2-delay 1 --script-expect 'pdf-proof: complete' --script-expect-tail 5 --timeout 180
 vgate_assert refusals serial-contains 'pdf-proof: complete'
 vgate_assert refusals serial-absent '[EXC] parking:'
-vgate_assert refusals python-archive tools/gate/spec-support/live-pdf-raster.pyar assert-refusals-python-01
+vgate_assert refusals python-archive tools/gate/spec-support/live-pdf-raster.pyar assert-accepted-python-01
 
 vgate_run maxima -- --script '$RUN_DIR/maxima.txt' --script2 '$RUN_DIR/reaped.txt' --script2-after 'procs PDFPROOF.ELF exited status=' --script2-delay 1 --script-expect 'pdf-proof: complete' --script-expect-tail 5 --timeout 360
 vgate_assert maxima serial-contains 'pdf-proof: complete'
 vgate_assert maxima serial-absent '[EXC] parking:'
-vgate_assert maxima python-archive tools/gate/spec-support/live-pdf-raster.pyar assert-maxima-python-01
+vgate_assert maxima python-archive tools/gate/spec-support/live-pdf-raster.pyar assert-accepted-python-01
 
 # Allow 100 forced-GC cycles plus startup/tail, not 100 page deadlines.
 # This harness wait does not change the 5,000 ms per-page time budget.

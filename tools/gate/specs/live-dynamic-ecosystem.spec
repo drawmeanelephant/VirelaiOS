@@ -31,7 +31,7 @@ vgate_assert CALC serial-contains 'calc.elf: plugin pow(2, 8) = 256 ok'
 vgate_assert CALC serial-contains 'tasks user-exec exited status=0'
 vgate_assert CALC serial-contains 'tasks user-exec reaped'
 vgate_assert CALC serial-absent '[EXC] parking:'
-vgate_assert CALC python-archive tools/gate/spec-support/live-dynamic-ecosystem.pyar assert-CALC-python-01
+vgate_assert CALC python-archive tools/gate/spec-support/live-dynamic-ecosystem.pyar assert-DYNAPP-python-01
 
 vgate_file script-NOTEPAD.txt <<'EOF'
 ls
@@ -45,7 +45,7 @@ vgate_assert NOTEPAD serial-contains 'notepad.elf: clipboard roundtrip ok'
 vgate_assert NOTEPAD serial-contains 'tasks user-exec exited status=0'
 vgate_assert NOTEPAD serial-contains 'tasks user-exec reaped'
 vgate_assert NOTEPAD serial-absent '[EXC] parking:'
-vgate_assert NOTEPAD python-archive tools/gate/spec-support/live-dynamic-ecosystem.pyar assert-NOTEPAD-python-01
+vgate_assert NOTEPAD python-archive tools/gate/spec-support/live-dynamic-ecosystem.pyar assert-DYNAPP-python-01
 
 vgate_file script-FILE.txt <<'EOF'
 ls
@@ -59,7 +59,7 @@ vgate_assert FILE serial-contains 'file.elf: file table and ui ok'
 vgate_assert FILE serial-contains 'tasks user-exec exited status=0'
 vgate_assert FILE serial-contains 'tasks user-exec reaped'
 vgate_assert FILE serial-absent '[EXC] parking:'
-vgate_assert FILE python-archive tools/gate/spec-support/live-dynamic-ecosystem.pyar assert-FILE-python-01
+vgate_assert FILE python-archive tools/gate/spec-support/live-dynamic-ecosystem.pyar assert-DYNAPP-python-01
 
 vgate_file script-DESKTOP.txt <<'EOF'
 ls
@@ -73,4 +73,4 @@ vgate_assert DESKTOP serial-contains 'desktop.elf: composition session active ok
 vgate_assert DESKTOP serial-contains 'tasks user-exec exited status=0'
 vgate_assert DESKTOP serial-contains 'tasks user-exec reaped'
 vgate_assert DESKTOP serial-absent '[EXC] parking:'
-vgate_assert DESKTOP python-archive tools/gate/spec-support/live-dynamic-ecosystem.pyar assert-DESKTOP-python-01
+vgate_assert DESKTOP python-archive tools/gate/spec-support/live-dynamic-ecosystem.pyar assert-DYNAPP-python-01

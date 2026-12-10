@@ -1,45 +1,16 @@
-# live-gobuild.spec -- M107a (issue #2318) class-B gate: the in-guest build
-# driver, plus the M107b (#2319) refusal surface. GOBUILD.ELF (user/go/gobuild)
-# walks a multi-package program's import graph in the guest, writes each
-# package a -importcfg, and drives the guest's own GOCMDCOMPILE.ELF once per
-# package plus GOCMDLINK.ELF once — children sequenced by spawn-and-wait with
-# the B1 stream request binding each child's fd-1 stream to a capture file, so
-# compiler diagnostics land in WSP/.BUILD/*.diag and aggregate into
-# WSP/.BUILD/ERRORS.TXT.
-#
-# The fixture proves the card's acceptance and the card's three prerequisite
-# measurements at once: main + FIVE local packages (six sequential compiles
-# plus the link — seven children from one EL0 parent, past the "a third child
-# died once" wall of #1449/ADR 0035 amendment 8) + two std imports (strconv,
-# strings) resolved to staged GPKG_*.a archives, all under NESTED share paths
-# (/host/WSP/<pkg>/*.go) — the nested-share proof the review notes asked for.
-#
-# M107b adds runs 04-05: the named refusals. The staged artifacts are now the
-# REAL ones — .build/go/selfhost/{GOIMPORT.CFG,GOPKGS.TXT,GPKG_*.a} written by
-# tools/go/stage-selfhost.sh from tools/go/pkg-table.txt — so a denied package
-# refuses dep_unsupported against the shipped table (run 04) and an over-cap
-# local closure refuses closure_too_large before a single child spawns
-# (run 05). Both refuse in the graph phase, so no compile line may appear.
-#
-# The product's run is a separate monitor exec so a build boot never has to
-# host the loop's children AND the product at once. The refusal runs need no
-# product boot. Issue #4000 adds four cache boots between build and product:
-# fresh-boot no-op hit, host-corrupted helper recovery, leaf-edit reverse
-# slice, and explicit cache clean. Assert-time share mutation is choreography
-# only; each mutation is
-# preceded by the prior boot's completed build marker and followed by asserts
-# on the next boot's driver-produced serial/receipt.
-#
-# HOST PREREQUISITE (fails the gate honestly when missing):
-#   bash tools/go/build-gobuild.sh   -> .build/go/GOBUILD.ELF
-#   bash tools/go/build-gotool.sh    -> .build/go/GOCMD*.ELF
-#   bash tools/go/stage-selfhost.sh  -> .build/go/selfhost/{GOIMPORT.CFG,
-#                                       GOPKGS.TXT,GPKG_*.a}
-# exec-order: assert-proven -- run 01 ends on a marker only the driver prints
-# after its last child exits, and its asserts read the driver's own step
-# lines; run 02 ends on the product's pinned output; runs 03-05 end on the
-# driver's own FAIL marker with asserts that read driver-produced text only.
-# A driver that never ran cannot go green. See tools/gate/SPEC.md.
+# live-gobuild.spec -- GOBUILD.ELF in-guest build driver: graph walking,
+# importcfg generation, compile/link children, captured diagnostics, product
+# execution, cache behavior, and graph-phase refusals.
+# The fixture compiles main plus five local packages (seven children from one
+# parent) past the historical sequential-exec wall, with real staged selfhost
+# artifacts and nested share paths.
+# dep_unsupported and closure_too_large must refuse before any compile line.
+# Assert-time cache/share mutation is choreography only: it follows a completed
+# build marker and is validated by the next boot's output.
+# The product runs as a separate monitor exec so one boot never hosts both
+# the build's children and the product.
+# exec-order: assert-proven -- runs end on driver/product markers printed
+# after the relevant child chain. Setup checks GOBUILD, GOCMD*, and selfhost archives.
 
 vgate_name live-gobuild "issue #2318 M107a plus #4000: the guest builds and runs a 6-package program; cache hit, corrupt recovery, and reverse-slice rebuild"
 vgate_share seed

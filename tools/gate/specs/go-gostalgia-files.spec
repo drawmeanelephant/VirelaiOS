@@ -1,44 +1,15 @@
-# go-gostalgia-files.spec -- M95d (#2012): Gostalgia's host-backed VFS
-# confined on /host, recoverable document saves, byte-identical results
-# on both share transports.
-#
-# One spec, three boots over ONE armed share:
-#   save    -- the full pinned boot (runtime.Boot over vfs.NewHost =
-#              gsport/vfs, not gssmoke's memfs substitute), then document
-#              create/edit/save/readback through the fs service over the
-#              env's own IPC, config persistence through the same
-#              publish, plus the whole refusal class (escapes, the
-#              reserved "~" suffix, over-long and over-deep names).
-#   drill   -- a second boot that writes DRILL.TXT, then freezes inside
-#              the publish at "target-delete" (fsynced temp closed, live
-#              file gone, rename not yet run) and is killed there -- the
-#              worst crash point of the sequence.
-#   recover -- a third boot whose first read of DRILL.TXT completes the
-#              pending publish and returns the NEW bytes; the config
-#              value set in "save" must also be back.
-#
-# Old-or-new semantics (gsport/vfs): a live document is never truncated
-# in place; "absent target + present `name~`" is provably a complete
-# pending publish and the next access finishes the rename. The drill
-# run's share asserts pin the intermediate state byte-exactly.
-#
-# Both transports: vgate_share is env-selectable. The guest program and
-# every assertion are identical either way; byte-identity on the host
-# side is what share-equals checks.
-#   just gate go-gostalgia-files                                  # custom virtio (seed)
-#   GOSTALGIA_FILES_SHARE=seed-virtiofs just gate go-gostalgia-files  # standard VirtioFS
-#
-# The driver ELF is a host prerequisite staged in setup: the overlay
-# recipe (tools/go/build-gostalgia.sh, not in this card's Touches) is
-# invoked unmodified to stage pin+overlays and emit the transient
-# modfile, then ./cmd/gsvfs is built against that stage into
-# .build/go/GSVFS.ELF.
-#
-# exec-order: assert-proven -- "save" and "recover" end on `gsvfs: done`,
-# a marker only the program emits after every step succeeded; "drill"
-# ends on the kernel's own kill receipt (`GSVFS.ELF exited status=137`),
-# and its kill script is anchored on the program's `gsvfs: drill-armed`
-# marker via --script2-after, never on timing.
+# go-gostalgia-files.spec -- Gostalgia host-backed VFS confined on /host:
+# document/config saves, crash-recoverable publish, path refusal class, and
+# byte-identical behavior over custom-virtio seed and standard VirtioFS.
+# The drill boot freezes after the fsynced temp is closed and the live file
+# deleted but before rename; recovery must treat absent target plus `name~`
+# as a complete pending publish and finish it without truncating data.
+# Both transports run the same guest/assertions; share-equals byte identity
+# is the comparison. Select with GOSTALGIA_FILES_SHARE=seed-virtiofs or the
+# default VirtioFS arm.
+# exec-order: assert-proven -- save/recover end on `gsvfs: done`; drill ends
+# on the kernel kill receipt anchored to `gsvfs: drill-armed`, never timing.
+# Setup stages the pin/overlay recipe and builds GSVFS.ELF.
 
 vgate_name go-gostalgia-files "M95d: confined host VFS docs, recoverable saves, byte-identical on both transports"
 vgate_share ${GOSTALGIA_FILES_SHARE:-seed}

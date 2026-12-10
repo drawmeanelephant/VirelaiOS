@@ -1,30 +1,8 @@
-# live-tabwm-bt.spec -- M48 BT1-BT6 (umbrella #1120) class-B gate: the
-# browser-style tab depth behaviours end to end on real VZ hardware.
-#
-# TWO headless boots sharing the seeded host share (`vgate_share seed`):
-#
-#   01  `tabwm start` + `exec NOTE.ELF` + HID chords. Pins M48 markers and
-#       the TWM quick-jump (`tabwm: go-summon` + `tabwm: go-scan-us=N`).
-#       Ctrl+Shift+P / F persist pin+freeze into `.tabs` v2.
-#   02  A second boot of TABWM + CALC against the same share. Proves the
-#       v2 record's *content* (pin, freeze, title) actually restores —
-#       boot 01 writing v2 without fault is not enough; the temp share used
-#       to be discarded at run end.
-#
-# Chord sequence on 01 (after `note: open id=2`; via-virtio paces 0.25 s):
-#   ctrl-shift-p, ctrl-shift-f, ctrl-shift-a, escape,
-#   ctrl-shift-g, escape, ctrl-t, escape
-#
-# The class-A suite covers chords the runner cannot type. A v2 file is
-# refused by a v1 parser (loud version mismatch → no saved state).
-# M66c (#1445 retarget, #1485 retirement): the client is NOTE.ELF, the Go
-# successor to the Zig notepad, and the Zig binary itself is now GONE. The
-# lifecycle vocabulary is shared by design (`note:` mirrors `notepad:`), so the
-# assertions below moved by prefix alone. The coverage that app alone had moved
-# to GOEDIT.ELF (find/goto, the unsaved-decline contract) or GOCOMP.ELF (its
-# clipboard+timer composition); the theme-token boots were retired with it.
-#
-# HOST PREREQUISITE: bash tools/go/build-note.sh -> .build/go/NOTE.ELF
+# live-tabwm-bt.spec — browser-style tab depth behaviors end to end on real VZ.
+# Boot 01 drives NOTE.ELF through the pin/freeze/quick-jump chord sequence and writes .tabs v2.
+# Boot 02 reopens the same share specifically to prove v2 content restores; writing without fault
+# is not sufficient evidence.
+# A v2 file must be refused loudly by a v1 parser; version mismatch means no saved state.
 
 vgate_name live-tabwm-bt "M48 BT1-BT6: rail-native pin, freeze, start surface, tab search"
 vgate_share seed

@@ -1,115 +1,12 @@
-# go-reader.spec -- M143a (issue #2792) + M143b (issue #2793) + M153c
-# (issue #2923) + M153d (issue #2924) class-B gate:
-# GOREADER.ELF, the Document mime's registered handler, opens a corpus-
-# authored PDF on VZ, and the three open chains that route documents to it
-# and images to GOVIEW all land end to end.
-#
-# Run 01 is the product journey on a bare boot (no seat: the app's declared
-# window blits 1:1 at (40,24), the kernel's 16px title band covers canvas
-# rows 0..15, and the --cvc-snap scanout probes the hit band's blended
-# pixels):
-#   pagedown   -> the scroll-and-flip rule turns to page 2 (`page 2/3`)
-#   =          -> one zoom-table step to 150% (`zoom z=150%`)
-#   ctrl-f P A G E return return escape n N -> the shared appkit find
-#     overlay (M191c): 'PAGE' hits on pages 1 and 3 cycle
-#     (`find 'PAGE' hit=1/2 page=1`, `hit=2/2 page=3`), Escape closes the
-#     bar, and n/N repeat the search out of it
-#   ctrl-f backspace x4 Z O O return escape -> the bar reopens with the
-#     surviving pattern, the backspaces clear it, and 'ZOO' lands on the
-#     page-2 `ZOOKEEPER` hit (`find 'ZOO' hit=1/1 page=2`); Escape closes
-#     the bar so copy/night reach the app, and the snapshot probe counts
-#     the accent band. A pointer drag then selects exactly ZOOKEEPER, `c`
-#     copies it into the kernel clipboard (`clip` prints the live bytes),
-#     and `d` turns on display-only night mode, proven by the second
-#     snapshot's inverted page-crop luminance.
-#
-# Run 02 is the refusal leg plus the M164a (#2988) DCT leg: STROKE.PDF
-# is the M89 corpus's pinned unsupported-stroke negative; the engine's
-# UnsupportedStroke must reach the console AND the window (Danger-ink
-# probe on snap-02-0, fired by the rx- marker 15 s after the refusal —
-# the run's original capture timing). 'q' then ends that lifetime and
-# script3 execs GOREADER on DCT.PDF — the committed one-page fixture
-# (user/go/goreader/testdata/dct.pdf, 1,184 B, license in the directory's
-# SOURCES.txt) carrying one 32x32 baseline-JPEG DCTDecode image placed
-# 1:1 at page pixels (48,32)-(80,64). 'c' names the image-only copy
-# state, then 'b' produces the post-repaint
-# bookmark marker that fires snap-02-1 (the prefix matches on/off so the
-# persisted pos row's restored bookmark cannot flip the trigger across
-# K iterations), and the python block compares the 128x96 page crop at
-# scanout (356,40) — window (40,24) + centered page (316,16) — with the
-# cgrender outside reference inside the spec's existing tolerance.
-#
-# Run 04 (M153c) is the v2 leg: one boot execs GOREADER on PAGES.PDF, 'end'
-# lands page 3 (absolute — immune to a carried-over position row), 'b'
-# bookmarks it, 's'+return saves a byte copy through the picker (the app's
-# seeded PAGES-COPY.PDF name), and 'q' quits, which flush-writes
-# /host/GOREADER.POS. script2 re-execs the same document: the row's
-# page/zoom/bookmarks restore and the 'goreader: pos page=3 bm=3' marker is
-# the reopen's proof. The python assert compares the copy's SHA-256 to the
-# source's AND removes both GOREADER.POS and the copy, because the armed
-# share persists across the vgate_repeat boots — position memory must not
-# bleed into the next iteration's run 01.
-#
-# Run 03 (M143b) is the K=3 acceptance journey: one boot walks all three
-# open chains, and vgate_repeat 3 replays the whole spec so every leg is
-# green three times.
-#   1. WEB file-loads RDLPAGE.HTML, a pointer click on its .pdf link stages
-#      the download (mime Document now downloads, never navigates), and the
-#      completion plate's 'o' --input-key dispatches mime.Open ->
-#      GOREADER.ELF, which renders page 1.
-#   2. script2 execs GOFILES.ELF on /host/RD (DOC.PDF + PIC.SVG, sorted
-#      DOC.PDF first); the --input-chords Return opens it -> GOREADER.ELF
-#      renders page 1.
-#   3. script3 execs GOFILES.ELF on /host/RDS (identical rows); the
-#      --input-string 'j\n' moves the cursor to PIC.SVG and opens it ->
-#      GOVIEW.ELF decodes the SVG.
-#
-# Focus choreography (the launch-then-focus handoff this spec relies on):
-# every injection lands on whichever window opened LAST, and each script
-# phase is anchored so the previous chain member's window already exists.
-# script2 waits on leg 1's `goreader: ready`; script3 waits on leg 2's
-# `goreader: loaded DOC.PDF` -- GOREADER#2's window is already open when
-# GOFILES-B execs, so GOFILES-B's window takes focus and the typed Enter
-# hits its listing, not the reader.
-#
-# Run 05 (M153d) closes the M153 loop: the file the OS writes is a file
-# the OS and the host both read. One boot on a RUN-SCOPED share
-# (--cvc-file: run 04 deletes the armed share's GOREADER.POS every
-# iteration, so this leg cannot live there):
-#   phase 1: GOEDIT opens the staged ACCSEED.TXT, the M153b picker lands
-#     a .pdf name -> `edit: export pdf /host/EXPORT.PDF pages=3`, then
-#     `dui close 2` ends the author side.
-#   phase 2: GOREADER opens EXPORT.PDF. The run's single --input-chords
-#     burst belongs to the picker (only it can spell ctrl-shift-s), so
-#     page 2 is reached through the app's own position memory: the share
-#     seeds a GOREADER.POS row keyed to the export's (path,size,sha8) —
-#     computed host-side through the same virelai/pdfwrite, whose only
-#     nondeterminism is the tail CreationDate, outside the 4096-byte
-#     head the row hashes. `pos page=2` is the landing; 'b'+'q' over
-#     --input-string are the bookmark and the pos-writing close; the
-#     `bookmark on page=2` anchors the scanout probe — post-repaint,
-#     the window idles until 'q' lands, so the composite is settled.
-#   phase 3: the reopen — `pos page=2 z=100 bm=2` proves the page and
-#     the bookmark both survived the close.
-# Host side, the built cgrender (ADR 0040 outside reference) renders
-# EXPORT.PDF page 2 at 96 dpi and the python block compares it with the
-# scanout crop inside the live-web-57 tolerance, verifies the PDF's
-# structure, then restores the seeded row so the next iteration
-# replays identically.
-#
-# HOST PREREQUISITES (fail the gate honestly when missing):
-#   bash tools/go/build-gotabwm.sh              ->  .build/go/GOTABWM.ELF
-#   bash tools/go/build-goreader.sh             ->  .build/go/GOREADER.ELF
-#   bash tools/go/build-goedit.sh               ->  .build/go/GOEDIT.ELF
-#   bash tools/go/build-files.sh                ->  .build/go/GOFILES.ELF
-#   bash tools/go/build-goview.sh               ->  .build/go/GOVIEW.ELF
-#   bash tools/go/build-web.sh browser WEB --gate -> .build/go/WEB-GATE.ELF
-#
-# exec-order: assert-proven -- runs 01/02 end on an rx- marker only the
-# scripts print; run 03's three script phases are spent exec-ing the chain,
-# so its terminal marker is the leg-3 app's own `gview: ready` (printed
-# after the decoded frame paints) and every leg's decision/outcome/child
-# marker set is asserted. A program that never ran cannot pass.
+# go-reader.spec — GOREADER acceptance: navigation/find/copy/night, unsupported-stroke/JPEG rendering, persistence, open chains, export/reopen, K=3.
+# Run 01 is deliberately bare (no seat): 1:1 geometry, kernel title band, and scanout crops are load-bearing.
+# STROKE.PDF is the negative control: UnsupportedStroke must reach console and window; delayed snapshot timing makes the Danger-ink probe meaningful.
+# The armed share persists across repeats: run 04 must delete GOREADER.POS and PAGES-COPY.PDF after proof.
+# Open-chain focus is last-opened-wins; script2/script3 wait on prior reader markers before typing onward.
+# Run 05 uses a run-scoped share because run 04 mutates the armed share; its seeded POS row keys export path/size/head-sha8 and is restored after verification.
+# cgrender is the outside reference for exported PDF page 2; pixel comparison uses the established tolerance.
+# HOST PREREQUISITES: setup checks the reader/edit/files/view/browser/seat ELFs.
+# exec-order: assert-proven — final markers are guest output or script echoes gated on it.
 
 vgate_name go-reader "M143a (#2792) + M143b (#2793) + #3996: GOREADER opens a corpus PDF - nav, zoom, find, selectable/copyable text, night mode, named refusals; K=3 open chains"
 vgate_share seed

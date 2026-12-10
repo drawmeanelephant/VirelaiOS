@@ -1,94 +1,11 @@
-# go-top.spec -- M71g (issue #1566) class-B gate: GOTOP.ELF lists a live
-# process, kills it with `k`, and closes -- full-viewport inside Zig TABWM.
-#
-# user/go/top is a tabapp client: init -> declare (kind-8 WM_RPC) -> sys_procs
-# (slot 7) -> paint -> `k` arms the selected pid through sys_kill (slot 29) ->
-# the kernel converts it into the reserved status 137 -> window close.
-#
-# The card's D2 is "kill is the live proof, not a pretty chart", so this spec
-# proves the kill against a process it first listed by NAME (the pid is read
-# out of GOTOP's own row line, not pinned, so the boot's pid allocation stays
-# free to move). GOTOP.ELF is the successor to Zig TOP.BIN and SYSMON.BIN, both
-# deleted by this card; it keeps TOP's `top:` marker vocabulary and its
-# 40,40 512x384 declaration, so the retargeted live-* specs moved by binary
-# name.
-#
-# exec-order: assert-proven -- the run ends on `rx-gotop-ok`, which only the
-# script prints, and the stage gate that forwards the close waits on the
-# kernel's own `tasks user-exec exited status=137` (the kill's consequence),
-# so a boot in which the kill never landed cannot reach the echo.
-#
-# Run 02 (issue #2197) is the filter leg: TOP.BIN's retired text filter is
-# back on the Go kit's widgets.TextInput. `/` opens the field, typed text
-# live-narrows the table (the row dump then shows only matching names), Enter
-# commits it, `/` reopens the committed text and Escape clears it -- the full
-# list returns. The leg fails before the widget exists: none of its `top:
-# filter*` markers are ever printed.
-#
-# Run 03 (issue #2198) is the real-figures leg: GOSCALE.ELF's four spinning
-# workers saturate the cores for a ~6 s window, so a GOTOP snapshot taken
-# after `goscale: released` MUST show that pid's cpu_ticks > 0 — under the
-# pre-0047 kernel the `top: usage` marker and the cpu=/mem= row fields do not
-# exist at all, so every assert below fails before this card. GOSCALE is the
-# honest fixture: it holds real runnable Ms instead of parking between
-# yields, which is exactly what tick-attributed accounting measures.
-#
-# Run 04 is the PULSE half — and, since M194f (#3286), PULSE's registry-
-# pinned owning leg: PULSE.ELF's negotiated read prints
-# `pulse: usage cpux10= memused= memtotal=` right after `pulse: ready` when
-# the v2 rows arrived — absent on a v1 kernel — and a `2` chord repaints the
-# Processes tab with real CPU%/MEM columns over the same busy guest. The
-# `2` rides after `pulse: tick` (the armed 1 Hz timer's first marker). The
-# same burst then proves #4074's navigation verbs: `l`/`h` cycle tabs in both
-# directions, `s` advances the process sort column, and `S` reverses its
-# direction. The close waits on `pulse: key S`, and the run ends on
-# `pulse OK`, so the leg pins face + tick + keys + named quit.
-#
-# Run 06 (issue #2411, M111d) is the gpu tab leg: GPUTRIANGLE's `gemm`
-# journey runs one real Metal compute submit first (slot-90 sys_gpucomp,
-# --gpu3d-metal arms the VIC1 device), then GOTOP opens and `c` switches to
-# the gpu tab. The `top: gpu` marker is printed only after the handle-free
-# STATS op returned, so its submits/completed/lastus fields are nonzero
-# evidence of a real kernel — the run ends on that marker (assert-proven,
-# the same convention run 03 uses). busy/queued are the broker's
-# instantaneous flags: a synchronous RUN leaves both at zero once its fence
-# completes, so the assert pins the ledger, not the flags.
-#
-# Run 07 (issue #2421, M113e) is the trust tab leg: a confined app and a
-# granted app run under real GRANTS.TXT rows first (CONFINE.BIN's socket
-# path receipts the kernel's own audit:net_denied while still connecting —
-# audit mode records, does not refuse), then GOTOP opens through the
-# monitor's admin spawn (`exec -u0`, the CAP_PROC_ADMIN half of the slot-89
-# gate) and `t` renders per-app posture: uid, declared-vs-granted words,
-# the measured sha256 against the row's pin, the ADR 0055-derived
-# publisher fingerprint, and the published RCPT.TXT receipts. The kernel's
-# own denial receipts on the same serial log cross-prove the rendered
-# denied-word sets are real.
-#
-# The old-row decode leg is pinned on the host, not here: a v2 kernel always
-# answers a tagged request with v2 rows, so "v1 stream decodes correctly"
-# is `go test ./vi ./top` (TestProcsV2OldKernel, TestUsageGoneOnV1) plus the
-# kernel-side byte-frozen snapshot test.
-#
-# Runs 10/11 (issue #3249, M192d) are the appver-1 state legs, and they seat
-# GOTABWM — the snapshot chord and SESSION.TABS restore are Go-seat features
-# (Zig TABWM owns neither). Run 10 sorts the procs tab name-descending (`2
-# 2`), dumps the order (`r`), makes mounts the active tab (`m`), then
-# ctrl-shift-s asks the seat to take GOTOP's 4-byte blob — `u8 fmtver | u8
-# page | u8 col | u8 dir` — into SESSION.TABS's app_state trailer. Run 11 is
-# the fresh boot on that share: the seat session-reexecs GOTOP.ELF, the
-# restore_state request hands the blob back at appver=1, and the startup row
-# dump lands in the same name-descending order on the mounts tab — sorted
-# like you left it. Staging GOTABWM.ELF arms the kernel's compiled
-# wm=gotabwm autostart, so SETTINGS.TXT carries wm=none to keep runs 01-09
-# booting exactly as before (the go-emoji/go-term idiom).
-#
-# HOST PREREQUISITES (fail the gate honestly when missing):
-#   bash tools/go/build-gotop.sh                    -> .build/go/GOTOP.ELF
-#   bash tools/go/build-go.sh tools/go/smpscale.go  -> .build/go/GOSCALE.ELF
-#   bash tools/go/build-pulse.sh                    -> .build/go/PULSE.ELF
-#   bash tools/go/build-gputriangle.sh              -> .build/go/GPUTRIANGLE.ELF
-#   bash tools/go/build-gotabwm.sh                  -> .build/go/GOTABWM.ELF
+# go-top.spec — GOTOP acceptance: list/kill, filtering, CPU/memory truth, PULSE, GPU stats, trust posture, snapshot/restore.
+# Kill target pid is parsed from GOTOP's row, never pinned; closing echo is gated on kernel `status=137`.
+# GOSCALE is the honest busy fixture because it holds real runnable Ms; post-`goscale: released` snapshots must show nonzero cpu_ticks.
+# GPU busy/queued are instantaneous broker flags and may stay zero after synchronous RUN; assert ledger fields, not those flags.
+# Trust-tab posture depends on real GRANTS.TXT rows and CAP_PROC_ADMIN (`exec -u0`).
+# Runs 10/11 require GOTABWM; SETTINGS keeps wm=none for other runs so autostart cannot alter their boot shape.
+# HOST PREREQUISITES: setup checks GOTOP/GOSCALE/PULSE/GPUTRIANGLE/GOTABWM ELFs.
+# exec-order: assert-proven — markers are guest/kernel output or echoes gated on them.
 
 vgate_name go-top "issue #1566 M71g: GOTOP.ELF lists a live pid and kills it in Zig TABWM on VZ; #2197: `/` filter leg; #2411: `c` gpu tab over real slot-90 counters; #2421: `t` trust tab — real grant posture + receipts; #3249: appver-1 sort+tab persistence under the Go seat; #4074: PULSE bidirectional tabs + reverse sort"
 vgate_share seed

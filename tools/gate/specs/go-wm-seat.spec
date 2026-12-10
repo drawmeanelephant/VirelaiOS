@@ -1,105 +1,13 @@
-# go-wm-seat.spec -- M57a/b/c (issues #1313/#1317/#1318) class-B gate: a Go WM
-# (GOTABWM.ELF) registers the kernel render-server seat (slot 65), composites a
-# blank desktop, manages its OWN Go windows, and HOSTS GOCALC.ELF (M62h)
-# plus NOTE.ELF (M66c; the Zig notepad it replaced is deleted in #1485).
-#
-# M57a: REGISTER (slot 65 cmd 1), the seam-B scanout grant, and a REQUEST_PRESENT
-# loop paced by the kind-18 COMPOSITE_TICK. M57b: the seat's own window
-# lifecycle (open, chrome descriptor, a kernel-clamped rect, focus/blur, a
-# WM-seam close, the client-death probe). M57c: interop — GOCALC.ELF
-# discovers the seat by process name, declares over the WM_RPC
-# mailbox, and is focused, given the full viewport, and closed by the seat.
-# Zig CALC.BIN is gone (M62h / #1406).
-#
-# One headless boot arms the GPU, execs GOTABWM.ELF, queries the seat and the
-# window registry while both are live, execs GOCALC.ELF under it, and lets the
-# program exit cleanly (the kernel unregisters the seat, falling back to the
-# shim). Serial markers are the proof; each is printed only after its syscall
-# returned.
-#
-# M59 (issue #1298) note: the COMPILED default is now the Go seat, so this
-# spec seeds `wm=none` in its share to keep what it actually proves -- the
-# seat's explicit, opt-in registration path -- separate from the default flip
-# (go-wm-default.spec owns that). Its "shim at boot" asserts are therefore
-# about the seeded setting, not about the out-of-the-box boot.
-# M63f (#1463): re-verified green after GOTABWM maxTicks 90 (M73z;
-# was 48). No HID here.
-#
-# HOST PREREQUISITE (fails the gate honestly when missing):
-#   bash tools/go/build-gotabwm.sh   ->  .build/go/GOTABWM.ELF
-#   bash tools/go/build-gocalc.sh    ->  .build/go/GOCALC.ELF
-#
-# M79k (#1720) adds run 06: the notify seam. GOFILES.ELF is the adopter (it
-# raises a toast on a completed copy, over the real WM_RPC kind-12 frame, to
-# a LIVE seat); the run proves the whole chain — the app's own ack, the
-# seat's queue line, a kind-4 snapshot of the toast ON the composed scanout
-# (exact-RGB, straight out of the guest), and a `--pointer-virtio` click on
-# the toast that dismisses it and focuses the sender.
-#
-# M99d (#2182) adds runs 08-11: the audible half of the same seam, played
-# through the M99b vi.AudioStream mixer path (never the blocking slot-43
-# drain), plus the GOSET volume row on kernel slot 44. Run 08 is the full
-# sound-on chain — the seat boots with --sound, re-applies the persisted
-# audio_volume row at startup, probes and synthesizes once, then a GOFILES
-# toast plays the chime and the NEXT composite tick prints `notify-sound
-# played` with the kernel's own completed counter. The same run drives
-# GOSET.ELF's typed `audio_volume=40` row and reads the kernel's `sound`
-# report for `sound: vol=40`. Runs 09-11 are the silence contracts: a
-# DND-held notice, a `notify_sound=off` boot, and a soundless VM each keep
-# the toast working while `43 sys_audio_play calls=0` (the kernel's own
-# counter — stream opens and legacy plays share it) proves nothing ever
-# reached the audio path. HOST PREREQUISITE for run 08:
-#   bash tools/go/build-goset.sh -> .build/go/GOSET.ELF
-#
-# exec-order: assert-proven -- each run ends on a marker only its script prints
-# (`rx-gotabwm-ok`, `rx-gotabwm-np-ok`, `rx-gotabwm-chrome-ok`), and every stage
-# gate waits on guest output the program, the kernel and the hosted app produce
-# (`gotabwm: win focus`, `gotabwm: present`, `wm: unregistered, shim resumed`).
-# The M99d runs are graded the strong way: 08 ends on `gotabwm: notify-sound
-# played` (a marker only the seat's completed-drain check can print) and
-# 09-11 end on their own `rx-*` echoes, gated behind guest markers
-# (`gofiles: notify sent` / `gotabwm: notify dismiss id=`).
-#
-# M71c (#1562) adds run 03: the seat's OWN clock/status chrome, on an EMPTY
-# strip. Run 01/02 host a full-viewport client that the kernel repaints every
-# tick, which covers the bottom-right panel; with no client exec'd the panel is
-# the seat's last write and is stable in the capture. The capture is timed to
-# `gotabwm: present` because the tick loop is paint -> chromeTick -> present, so
-# that marker is the first moment the frame is both painted and flushed
-# (capturing on `gotabwm: clock` races the flush and reads a black resource --
-# measured 2026-09-21).
-# M66c (#1445 retarget, #1485 retirement): the client is NOTE.ELF, the Go
-# successor to the Zig notepad, and the Zig binary itself is now GONE. The
-# lifecycle vocabulary is shared by design (`note:` mirrors `notepad:`), so the
-# assertions below moved by prefix alone. The coverage that app alone had moved
-# to GOEDIT.ELF (find/goto, the unsaved-decline contract) or GOCOMP.ELF (its
-# clipboard+timer composition); the theme-token boots were retired with it.
-#
-# HOST PREREQUISITE: bash tools/go/build-note.sh -> .build/go/NOTE.ELF
-#
-# M79a (#1704): the seat is LIVE by default -- no run budget, no auto-close,
-# no strip choreography. The bounded M57-era demo is DEMO mode, opted in by
-# the PRESENCE of /host/GOTABWM.DEMO; the setup below seeds it so runs 01-04
-# drive exactly the choreography they always have. Run 05 REMOVES the trigger
-# before exec and proves the product default: the loop ticks PAST the demo
-# ceiling (maxTicks 90) with the tab still open, nothing ever says `host
-# done`/`tab close`, and the run ends by KILLING the seat -- process exit,
-# which still unwinds through the kernel's exit seam (`wm: unregistered`).
-#
-# M109e (#2401) adds runs 12-14: the seat's agent watch on the M109c audit
-# lane. The indicator is the AGENT badge in the clock panel's badge row, lit
-# while a MAC-verified session-open receipt stands without its close; the
-# notify lanes are seat toasts (sender id 0, the hostdrop shape) for the
-# three agent milestones — FLINT.ELF commit / push and STORE.ELF install —
-# recognized inside verified ok+exit-0 gosh.run receipts. The flag is the
-# agent-hmac row's allowlist, the ADR 0051 D7 posture: run 12/13's share
-# names GOTABWM.ELF (and OWNERS.TXT binds the image uid_system-owned, the
-# same serve condition agentd itself meets), run 14's names only
-# AGENTD.ELF,GOTOP.ELF — valid signed receipts sit in AGENT/AUDIT the whole
-# run and the boot stays byte-silent. Run 12's snapshot reads the badge and
-# the toast off the guest's own composed scanout; the forged close proves
-# the MAC is the gate. Runs 01/05/11 also assert `gotabwm: agent` absent —
-# on the seeded share there is no SECRETS.TXT at all.
+# go-wm-seat.spec -- GOTABWM seat registration/compositing, window lifecycle, hosted clients, notify/sound seams, live-vs-demo mode and the agent audit indicator.
+# This spec seeds wm=none on purpose: it proves explicit opt-in registration, while go-wm-default owns the compiled-default path.
+# Capture the empty-strip clock/panel on `gotabwm: present`; paint -> chrome tick -> present means the earlier clock marker can race the flush and read black.
+# The product default is live/unbounded; GOTABWM.DEMO existing on the share is the trigger for the bounded legacy choreography.
+# Removing that trigger is what makes run 05 prove the real default: ticks pass the demo ceiling and the run ends by killing the seat.
+# Audible notifications use the mixer path, never the blocking slot-43 drain; run 08's strong end marker is printed only by the completed-drain check.
+# Silence negatives are exact: DND, notify_sound=off and soundless boots keep toasts working while the kernel audio counter remains zero.
+# Agent-watch runs depend on the agent-hmac allowlist and image ownership; valid signed receipts with no GOTABWM grant must stay byte-silent.
+# A forged close receipt proves the MAC is the gate for clearing the agent badge.
+# Runs are graded on program/seat/kernel markers, not script echoes.
 
 vgate_name go-wm-seat "issues #1313/#1317/#1318 M57a+b+c: a Go WM registers the slot-65 seat and HOSTS GOCALC.ELF/NOTE.ELF/GOVIEW.ELF on VZ"
 vgate_share seed

@@ -1,36 +1,13 @@
-# live-vf.spec -- M34 HF1+HF2+HF3+HF4+HF7 (issues #735-#738/#741)
-#
-# class-B gate: the HOST FILE CHANNEL over custom-virtio queue 5 on VZ.
-#
-#   Phase 1 (HF1): the guest's VF_PROBE spike proves the ONE unproven
-#   transport fact -- a full 32,768-byte device-WRITE reply. Serial shows
-#   `vf: probe 32k ok len=0x8000 cksum=0x0000 free=0020` (the XOR-symmetric
-#   pattern genuinely folds to 0x0000; the guest Zig, Swift, and python
-#   all agree); the runner prints `VF-PROBE: wrote 32768/32768 bytes`.
-#
-#   Phase 2 (HF2): the guest lists the share and streams a >32 KiB fixture
-#   byte-exactly across >= 2 READ round trips -- `vf cat` prints the STAT
-#   byte count FIRST, then `vf: cat ok bytes=N rts>=2 cksum=0x<...>` where
-#   the checksum (RFC-1071 over the stream) must equal the gate's python
-#   computation over the same fixture. LIST + STAT + READ all exercised; a
-#   subdirectory proves /-paths.
-#
-#   Phase 3 (HF3 -- issue #737): MUTATION, one phase per boot:
-#     mutate:   vf mkdir hf3 -> open hf3/new.bin -> write 100k pattern bytes
-#               -> fsync -> mv -> open append -> write 4 bytes -> fsync -> close.
-#     readback: vf cat hf3/renamed.bin -> verified byte-exact after reboot.
-#     delete:   vf rm hf3/renamed.bin -> verified gone; hf3 dir survived;
-#               a non-empty hf3del refuses with its file still readable,
-#               then file + empty-dir deletes succeed.
-#
-#   Phase 4 (HF4 -- issue #738): APP DELIVERY, one boot: drop-and-exec
-#   HF4APP.ELF with no image rebuild; headless GOSH reads the two-row
-#   /host/APPS.TXT manifest over the same host file channel.
-#
-#   Phase 5/6 (HF7 -- issue #741): CLONE -> clonefile COW dedup:
-#     clone: 3 worktrees cloned via `vf clone repo wtN`.
-#     edit:  append 512 pattern bytes to wt1/README; verify wt2/wt3 stay
-#            byte-identical to repo and wt1 differs ONLY in README.
+# live-vf.spec -- host-share transport fundamentals: a full 32 KiB device
+# write reply, multi-round-trip reads, byte-exact mutation/readback/delete,
+# and path/list/stat behavior.
+# The 32 KiB probe checksum is genuinely 0x0000 because the XOR-symmetric
+# pattern folds there; guest Zig, Swift, and python agree. Do not "correct"
+# it to a nonzero expected value.
+# `vf cat` prints STAT byte count before streaming; large-file checksums are
+# RFC-1071 and must match the gate's independent host computation.
+# Mutation is split across boots so rename/append/fsync state is verified
+# after reboot; non-empty directory delete must refuse while contents remain.
 
 vgate_name live-vf "host file channel over custom-virtio queue 5 on VZ"
 vgate_share seed

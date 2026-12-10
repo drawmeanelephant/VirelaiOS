@@ -1,19 +1,13 @@
-# live-user-fs.spec — userland storage ABI & utilities on VZ.
-# Proves round-trip persistence across two boots sharing the host share:
-# Boot A: headless GOSH redirection writes /host/hello.txt through the file ABI.
-# Boot B: headless GOSH cat reads the payload back and GOFILES lists /host.
-# B1's kernel-owned native probe independently checks redirected EOF,
-# separate HTML/JSON destinations, inheritance, close/panic and short writes.
-# exec-order: assert-proven -- stream boot waits for the probe's exit.
-# B2 runs one raw native fixture on both backends, with independent
-# share-byte validation, real continuation/EOF and post-death page recovery.
-# B4: one raw native-ABI probe runs against each backend. The host compares
-# both publications, retained stages, failure receipts and trust metadata.
-# Shared SDK: rich pages, native containment, honest refusals, publication
-# and mixed-resource limits through the real Zig 0.16 EL0 adapter.
-# B5 (#1895): pinned create/mkdir/remove/rename and handle metadata run a
-# Boris-style stage/swap/park publication raw and through the SDK; the host
-# checks the resulting tree, untouched refusals and reclaimed pins.
+# live-user-fs.spec -- userland storage ABI and utilities on VZ: persistence
+# across boots, GOSH redirection/cat, GOFILES listing, native probes, raw
+# backends, SDK behavior, publication, refusals and resource limits.
+# Independent host-side share validation is part of the proof: serial success
+# without published bytes, retained stages, failure receipts, trust metadata or
+# post-death page recovery is insufficient.
+# Native probes deliberately run both raw and through the Zig EL0 adapter so
+# SDK behavior cannot hide backend or containment failures.
+# The pinned create/mkdir/remove/rename stage/swap/park publication must leave
+# the expected tree, untouched refusals and reclaimed pins.
 
 vgate_name live-user-fs "userland storage ABI & utilities on VZ"
 vgate_share arm

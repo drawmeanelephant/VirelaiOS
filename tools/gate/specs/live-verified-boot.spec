@@ -1,32 +1,10 @@
-# live-verified-boot -- M113b (#2418, ADR 0054 Part I): verified + measured
-# boot on the new opt-in runner flag family.
-#
-# exec-order: assert-proven -- all runs boot independent VMs with private
-# --vars stores; tamper legs halt before any script runs (their serial is
-# empty by definition, asserted), so nothing orders on another run.
-#
-# Four legs:
-#   ok              -- the canonical image boots under Secure Boot with its
-#                      Authenticode digest enrolled in db; the host
-#                      recomputes BOTH receipt digests independently
-#                      (Authenticode of the extracted BOOTAA64.EFI, raw
-#                      SHA-256 of KERNEL.BIN) and pins the serial lines +
-#                      the RCPT.TXT share file to them.
-#   tampered-loader -- one flipped byte in BOOTAA64.EFI, digest NOT in db:
-#                      the firmware refuses the image — VM halts with zero
-#                      serial bytes and no receipt (the M113a probe's
-#                      observed refusal shape, now gated under the flag).
-#   tampered-kernel -- canonical BOOTAA64.EFI, one flipped byte in
-#                      KERNEL.BIN: the loader's pin check fires — the named
-#                      refusal `kernel_hash_mismatch` lands in the per-run
-#                      variable store (the ESP \REFUSED.TXT receipt is
-#                      written too, but ESP writes die in the discarded
-#                      ASIF overlay, so the NVRAM copy is the assertion).
-#   off             -- NO --secure-boot flags: the byte-identical path —
-#                      the same store-open code as every spec, the boot
-#                      reaches userspace, and the measured chain receipt
-#                      still publishes (measurement is always on; the
-#                      firmware anchor is the opt-in part).
+# live-verified-boot.spec — verified plus measured boot on the opt-in Secure Boot flags.
+# The ok leg independently recomputes both receipt digests and pins serial plus RCPT.TXT to them.
+# A tampered loader not enrolled in db must halt before scripts with zero serial bytes; absence is
+# the expected evidence. A tampered kernel must produce the named kernel_hash_mismatch in NVRAM.
+# ESP write receipts do not survive the discarded ASIF overlay, so the variable-store copy is authoritative.
+# The off leg must remain byte-identical userspace behavior with measurement still published;
+# measurement is always on and only the firmware anchor is opt-in.
 
 vgate_name live-verified-boot "verified+measured boot: db-pinned loader, pinned KERNEL.BIN, chain receipt"
 vgate_share arm

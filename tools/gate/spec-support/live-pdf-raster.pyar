@@ -13,14 +13,6 @@ start_observer(run)
 import os, runpy
 runpy.run_path("tools/pdf-proof/check_run.py", run_name="__main__")
 # end assert-accepted-python-01
-# unit assert-refusals-python-01 lines=2
-import os, runpy
-runpy.run_path("tools/pdf-proof/check_run.py", run_name="__main__")
-# end assert-refusals-python-01
-# unit assert-maxima-python-01 lines=2
-import os, runpy
-runpy.run_path("tools/pdf-proof/check_run.py", run_name="__main__")
-# end assert-maxima-python-01
 # unit assert-runtime-python-01 lines=9
 import json, os, runpy, sys
 from pathlib import Path

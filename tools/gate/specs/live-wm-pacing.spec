@@ -1,20 +1,9 @@
-# live-wm-pacing.spec -- M53 card 1 (#1247): what the desktop's frame cadence
-# and input latency ACTUALLY are, measured rather than assumed.
-#
-# The question this gate exists to answer: in WM mode the kind-18
-# COMPOSITE_TICK is 1 Hz (timer.zig `period_ns`), but `pointer_tick` returns
-# early once a seat is registered and the present is the WM's own
-# REQUEST_PRESENT — so 1 Hz is the HEARTBEAT, not necessarily the cadence.
-# Nothing bounded either the rate or the latency before this card.
-#
-# The latency is measured in its two halves, because they have different
-# owners: input sample -> REQUEST_PRESENT (the WM's loop turn) and
-# REQUEST_PRESENT -> transfer+flush complete (the kernel + GPU cost). The
-# `wm` monitor row reports both, plus the present and tick rates side by side.
-#
-# This gate proves the INSTRUMENT is live and sane on real hardware. The
-# measured VALUES are the card's finding and are reported on the issue, not
-# frozen here as a threshold nobody has justified.
+# live-wm-pacing.spec — live measurement of desktop frame cadence and input latency.
+# In WM mode the 1 Hz COMPOSITE_TICK is only the heartbeat; presents are driven by the WM's
+# REQUEST_PRESENT once a seat is registered.
+# Latency is split into input->REQUEST_PRESENT and REQUEST_PRESENT->transfer/flush because the
+# halves have different owners. This gate proves the instrument is live and sane; it does not freeze
+# unmeasured performance values as thresholds.
 
 vgate_name live-wm-pacing "M53 card 1: measured present cadence + input latency on VZ"
 vgate_share seed

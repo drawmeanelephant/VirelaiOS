@@ -1,101 +1,18 @@
-# live-image-viewer.spec -- M136d (#2770): five formats in one viewer, K=3.
-# Third retarget of the M36 IMG5 gate (M71h #1567 moved it onto GOVIEW.ELF,
-# M93e/M136b/M136c added the PNG/JPEG/GIF legs): vgate_repeat is spec-global,
-# and this card's iteration IS one boot, so the seven per-format boots close
-# into a single journey boot replayed three times.
-#
-# Each boot first raises WND.BIN (`wnd start`) — under a registered WM the
-# composite paces on the scheduler tick, so the scanout is fresh while the
-# shell is busy (the shim composite only runs in the shell's idle loop —
-# snaps taken on it captured the bare desktop, observed). Then PNG, JPEG,
-# GIF, SVG and QOI fixtures open in GOVIEW in sequence — the five viewers
-# coexist (the window cap is 8), each new exec's window landing on top of
-# the last. Every `gview: loaded` receipt is followed by an `fg` dwell
-# (paint + composite settle), then an `echo snap-<fmt>` marker that fires
-# that leg's kind-4 BGRX scanout snap, then a SECOND `fg` dwell that
-# keeps the next exec ~5s away while the 3.5 MiB stream runs — the
-# marker-settle idiom from go-calc run 05. Firing on the dwell's own END
-# line raced the next `open:`: the request is queued host-side while the
-# guest keeps running, and the observed snap showed the NEW window's
-# `dui3` title over its still-empty client — an unfaded frame occluding
-# the painted leg beneath. The padding dwell removes the race entirely.
-# JPROG is the JPEG fixture with its SOF0 byte flipped to SOF2 in setup;
-# its named refusal `gview: unsupported JPEG` is where the one `q` chord
-# lands, ending the boot on the viewer's own exit 43. The SVG comes by
-# path (GOFILES mime dispatch is M132b's row, covered by M143b); GOVIEW
-# sniffs no SVG header, so it opens the 320x240 default window and its
-# receipt honestly tags `???` while the decoded 64x64 still proves the
-# raster. Issue #2975 made the GIF leg animated: TEST.GIF is the
-# three-frame anim3_160x120.gif, and `--input-string '..'` presses the
-# frame stepper twice so the serial carries `gview: frame 1/3`, `2/3`,
-# `3/3` with three distinct pixel sums; the two presses now ride
-# `--input-chords '.,.'` because Issue #2986's save-as leg owns the
-# input-string channel: `$'sOUT.QOI\n'` is anchored to `snap-png` — AFTER
-# the PNG snapshot, inside the padding dwell while the PNG viewer is still
-# topmost — `s` raises GOVIEW's save picker, the typed name resolves to
-# /host/OUT.QOI, Enter writes it. The anchor matters: cv-input paces even
-# string chars per keystroke, and anchoring the picker to the same
-# `snap-png` marker let its plate straddle snap-0 (observed 0/3, and a
-# repeat black-client failure under host load). `snap-png-shot` is echoed
-# after one full padding dwell, so the scanout has drained before the
-# picker opens and the remaining dwell still completes the save. Then a
-# SIXTH exec reopens OUT.QOI so
-# `gview: loaded` proves the bytes we wrote are the bytes we show. The `q`
-# for JPROG moved onto `--input-key` (keycode 12) because the chords
-# channel now carries the frame steps.
-#
-# Issue #3155 (M180a) adds run 02 — the MOV leg, one boot replayed the
-# same K=3 times: CLIP.MOV is stepped (the `.,.` chords anchored to its
-# own loaded receipt), `-play`'d (two dwells over several 1 s loops of
-# ten 100 ms samples, receipt `gview: video frames=10 elapsed_ms=
-# decode_us_max=`), and refused by name as AVC1.MOV (`unsupported MOV
-# codec=avc1` anchors the q that ends the boot on exit 43).
-#
-# Issue #3350 (M202a) adds run 03 — the Adam7 leg. Run 01's window cap is
-# full, so IPNG.PNG (the pinned 160x120 RGB interlaced vector) gets its
-# own boot: exec, marker-settle snap, `q` on the snap marker, exit 43.
-# The scanout probe anchors the window like the PNG/JPEG probes and
-# samples the raster against the vector's integer expressions.
-#
-# Issue #3385 (M202b) adds run 04 — the soun-track leg, on a `--sound`
-# boot. AUD.MOV is CLIP.MOV grown a PCM sound track in setup (ten 4410 B
-# sowt s16-mono samples = 22050 frames at 22050 Hz, exactly the video
-# loop's one second, a 440 Hz sine). `-play` opens a mixer seat, decodes
-# the track through virelai/pcm and pumps it paced by the queue's own
-# EAGAIN; the loop receipt carries the mixer's completed-frame count and
-# the named drift bound against the video clock. MP4A.MOV is the same
-# shape with its sound entry fourcc named mp4a — the coded-codec
-# refusal, pinned as `audio=skipped codec=mp4a` on its loaded receipt.
-#
-# Issue #3039 (M170e) adds a SEVENTH exec — the playback leg. Every
-# scripted input channel is spent above (chords on the frame steps, the
-# string on save-as, the key on JPROG's q), so play starts by argv:
-# `GOVIEW.ELF -play /host/PLAY.GIF &` opens the ten-frame 50 ms fixture
-# already playing on slot 95. Two `fg 5` dwells then cover several loops
-# before JPROG's exec ends the boot; each wrap prints `gview: play
-# frames=10 elapsed_ms=<t>` and the window assert (400–1500 ms) admits
-# one busy-core loop under D3's no-forced-preemption rule. The stepper
-# receipts stay pinned because playback advances silently — the loop
-# receipt is its evidence, not a `gview: frame` line per tick.
-#
-# Issue #3994 adds run 05 — the folder-browsing leg. BRWS/ holds the
-# stable order 01.PNG, 02.QOI, 03.JPG and malformed 04BAD.PNG beside
-# non-image NOTES.TXT. Opening 02.QOI, the scripted n,n,p,f,r burst proves
-# next, malformed exclusion by name, explicit wrap in both directions,
-# fit-to-window geometry distinct from the zoom table, and the GOFILES
-# reveal handoff.
-#
-# HOST PREREQUISITES (fail the gate honestly when missing):
-#   bash tools/go/build-goview.sh   ->  .build/go/GOVIEW.ELF
-#   bash tools/go/build-files.sh    ->  .build/go/GOFILES.ELF
-#
-# exec-order: assert-proven -- runs 01-02 end on `user-exec exited
-# status=43`, which only the last foreground viewer's `q`-driven quit
-# produces. Runs 03-04 launch their viewers as background jobs, so their
-# exit evidence is the kernel's `procs GOVIEW.ELF exited status=43` row;
-# run 05 ends on its guest shell marker after bounded `fg` dwells. Every
-# acceptance fact is a serial assertion on output only the guest produces.
-
+# live-image-viewer.spec — GOVIEW format acceptance, with each multi-format journey replayed K=3.
+# WND is raised first so composition is paced while the shell is busy; shim-idle composites can
+# otherwise capture the bare desktop.
+# Each loaded viewer gets an `fg` dwell, a snap marker, then a padding dwell. The padding is a
+# race fix: firing on dwell end once queued the snap as the next window opened, producing an
+# unfaded occluding frame.
+# Scripted input channels are allocated deliberately: chords step frames, input-string performs
+# save-as, and input-key supplies JPROG's q. Do not reassign one without reworking the anchors.
+# The save-as string is anchored after snap-png inside the dwell; anchoring it to the same marker
+# let the picker straddle the snapshot and caused empty/black-client failures.
+# JPROG is the SOF0->SOF2 negative and drives the named unsupported-JPEG refusal plus exit 43.
+# Later runs cover MOV, Adam7 in its own boot because run 01 fills the window cap, sowt audio,
+# argv-started playback because all input channels are spent, and folder browsing/malformed exclusion.
+# Exit evidence differs by run shape (foreground `user-exec` versus background `procs` row);
+# acceptance facts remain guest-produced serial assertions.
 vgate_name live-image-viewer "M136d (#2770): one boot decodes PNG+JPEG+GIF+SVG+QOI in GOVIEW in sequence — size markers, scanout pixel probes, JPROG named refusal — K=3; run 03 (M202a #3350) pixel-compares an Adam7 interlaced PNG"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE

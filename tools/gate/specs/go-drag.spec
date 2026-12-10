@@ -1,43 +1,13 @@
-# go-drag.spec -- M124a-2 (issue #2677): the guest drag-and-drop adopters
-# exercised with a REAL pointer drag on the live seat. GOFILES (the M124a
-# #2580 protocol's first source) arms a drag off a pressed row via the ?1002
-# button-motion report; the seat owns the ghost and the hit-test from there,
-# and the release lands the staged envelope on the opens=-accepting pane.
-#
-# Shape: go-wm-tabs run 07 (the sash-drag leg) — an explicit live seat
-# (wm=none + `exec GOTABWM.ELF`), two client tabs, the ctrl-shift-v split
-# cycle, then a --pointer-virtio `d ; move ; u` gesture whose held move
-# crosses from GOFILES' left pane onto the target's right pane.
-#
-#   01  GOFILES + GOEDIT, split v. Press NOTE.TXT (list row 0), held move,
-#       release over GOEDIT: `drag arm` / `drag over accept=1` /
-#       `drag drop` seat-side, `goedit: drop text/plain n=` and
-#       `gofiles: drag end delivered` app-side.
-#   02  GOFILES + GOVIEW, same gesture on PIC.PNG: the image/png envelope
-#       decodes through the same DecodeImage as a file load
-#       (`gview: drop image/png 160x120 bytes=`).
-#   05  GOFILES + NOTE (#3706), same gesture on NOTE.TXT: the manifest's
-#       opens=text row admits the drop and the notepad splices the
-#       payload at the caret (`note: drop text/plain n=8`).
-#
-# Geometry: SplitVert tiles 0..640 / 640..1280 edge-to-edge (unset sash has
-# no gutter) and the hosted window starts at RailHeight=22 — observed on
-# the first gate run: a scanout-y press maps to SGR row (y-22)/16+1.
-# GOFILES' two chrome rows occupy cells 0-1, so list row 0 (NOTE.TXT)
-# centres near y=62 and row 1 (PIC.PNG) near y=78; the release point
-# (900,360) sits mid-pane on the right. The press/motion samples stay
-# inside the left pane so the ?1002 report reaches GOFILES; once
-# BeginDrag acks the seat owns every later sample. The samples pace at
-# 2.5 s per step and the first gate run showed the synchronous BeginDrag
-# RPC landing within a hair of the release edge — the extra held moves
-# between the arming motion and the release exist purely to give that
-# RPC wall-clock headroom (pre-arm moves just forward to the pressed
-# window as more ?1002 reports).
-#
-# exec-order: assert-proven -- each run ends on the app's own
-# `gofiles: drag end delivered` receipt (the expect is guest output, not
-# a script echo); a drag that never armed, never delivered, or was
-# refused can never reach it.
+# go-drag.spec — real-pointer drag-and-drop from GOFILES into accepting apps on a live seat.
+# Shape follows the go-wm-tabs sash-drag boot: wm=none plus explicit GOTABWM, two clients,
+# split panes, then a virtio `d/move/u` gesture; never synthetic app input.
+# Geometry is load-bearing: SplitVert has no sash gutter, windows start below RailHeight=22,
+# and the row/pane coordinates in the run scripts assume that mapping.
+# Extra held moves between arming motion and release give the synchronous BeginDrag RPC time;
+# do not optimize them away.
+# Once BeginDrag acks, the seat owns subsequent samples; pre-arm samples remain ?1002 reports
+# to the pressed window.
+# exec-order: assert-proven — each run ends on guest `gofiles: drag end delivered`.
 
 vgate_name go-drag "M124a-2 #2677: GOFILES drags a file onto GOEDIT (text/plain splice) and GOVIEW (image/png decode) through the seat's drag session; #3706: NOTE takes a text/plain drop through its opens=text row"
 vgate_share seed

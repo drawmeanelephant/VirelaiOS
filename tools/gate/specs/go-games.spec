@@ -1,83 +1,11 @@
-# go-games.spec -- M145a (#2796): GOMINE.ELF, the Go minesweeper, class-B
-# gate. The fleet's game lane starts here; sibling cards (GOSOL #2797,
-# the boot legs in M145c) extend this spec, so legs are tagged per game.
-#
-# user/go/gomine is a tabapp client: init -> declare (kind-8 WM_RPC) ->
-# present -> EvMouseDown hit-tests the seeded board -> reveal (explicit-
-# stack flood fill), flag, chord -> win raises vi.Notify -> WIN_CLOSE.
-# Mines are placed lazily on the first reveal from the exec'd seed, the
-# clicked cell plus neighbours excluded, so a scripted first click is
-# always safe.
-#
-# Both legs boot the bare shim (no `tabwm start`): with a WM registered
-# the kernel fans the raw pointer stream to the seat and app windows
-# never see MOUSE_* (see go-calc.spec run 04's header). `declare` is
-# refused, the window keeps its declared 720x560 at (32,32), and Notify
-# has no seat to ack -- `gomine: notify refused` is the honest marker
-# that vi.Notify ran; `ok` is the seat-hosted form.
-#
-#   run 01  the WIN leg. `exec GOMINE.ELF 1 0` (seed 1, beginner 9x9/10)
-#           drives the exact path engine_gate_test.go pins on the host:
-#           reveal (4,4) floods 52; flags on mines (3,0) and (3,1);
-#           reveal (4,0); `rc` on the satisfied number chords 14 more;
-#           (8,4) (7,5) (8,6) (0,7) finish the board -> `gomine: win`.
-#           A kind-4 snapshot on the settled rx echo probes the flag
-#           glyphs, the number ink, the revealed plate, the auto-flagged
-#           mines, the "M 0 W" counter and the kernel title band.
-#   run 02  the LOSS leg. Same seed; after the flood, a click on the
-#           mine at (2,5) -> `gomine: boom`.
-#
-# Pointer coordinates: window at (32,32); beginner cells are 28px on a
-# grid at canvas (234,176); cell centre scanout = (280+28x, 222+28y).
-# Taps are `d`+`u` pairs, not `c` — the press must stay held across two
-# pointer ticks (go-calc run 04 ate a same-tick click). `rc` is atomic.
-#
-# M145b (#2797) run 03: the GOSOL leg, bare shim like the GOMINE pair.
-# `exec GOSOL.ELF --seed=1` deals the pinned table; three stock clicks
-# fan the waste and a scripted press/move/release drags tab0's lone JH
-# onto tab5's QC — 'gosol: move tab0->tab5' resolves the legal drop.
-# The leg once pinned the drop unreachable (#2878: kernel MOUSE_UP
-# carried flags=0, so gosol's BtnLeft-gated up() never ran). The fix
-# landed, yet the pin held (#3721): the choreography anchored the run's
-# end on 'draw n=1' +35s and the VM stopped while the host still paced
-# out the final release message — the release was never INJECTED, so
-# the serial-absent pins could never have flipped either way. script3
-# now anchors on the app's own drop-resolved marker, so the run cannot
-# end mid-gesture; the probe reads the waste fan + the landed JH.
-# Layout: stock (16,12,56,80), waste (88,12), tab p at (18+70p,108);
-# canvas->scanout is +32,+32 exactly like run 01.
-#
-# M145c (#2798) runs 04+05: the K=3 acceptance (vgate_repeat 3). The
-# seat owns the pointer stream but forwards it into the focused bound
-# app (#2878), so "play" is keys routed to the focused tab plus the
-# forwarded pointer batch. Run 04 seats GOTABWM (staged as SEATWM.ELF
-# so the wm=gotabwm autostart cannot seat the shim legs) and execs
-# GOMINE (rail cell 0) then GOSOL (cell 1, steals focus). Pointer clicks
-# play GOMINE's beginner board to a win, '2' reseeds the 16x16
-# intermediate board, and one chords batch on 'gosol: ready' plays
-# GOSOL part way ('d' draw-mode 3, 'n' fresh deal) then 'alt-tab's
-# focus back to GOMINE while both full-viewport surfaces still
-# overlap — snap-04-0 pins the focused-last compose (#3940). A second
-# chords batch splits V and arms the seat snapshot, whose own quiet
-# window defers the ask until every repaint has composited; snap-04-1
-# is the settled two-pane frame the run-05 python byte-compares
-# against the restore boot. Run 05 boots the session restore — the
-# share's GOTABWM.ELF autostarts the seat, which re-execs both rows
-# from their blobs and rebuilds the saved pane tree — delayed echoes
-# give the ~1 Hz composite tick a full window before the kind-4
-# snapshot, and the python compares the restored tables byte-for-byte
-# after proving each raw is fresh to its own iteration. The
-# per-iteration GOMINE win completes in run 01's seeded win leg.
-#
-# exec-order: assert-proven -- runs 04/05 end on markers only the seat
-# or apps print ('gotabwm: snapshot saved') or on script echoes anchored
-# by stage gates on guest output ('gotabwm: alt-tab id=', 'session live
-# n=2'), so a program that never ran cannot pass.
-#
-# HOST PREREQUISITES (fail the gate honestly when missing):
-#   bash tools/go/build-gomine.sh   ->  .build/go/GOMINE.ELF
-#   bash tools/go/build-gosol.sh    ->  .build/go/GOSOL.ELF
-#   bash tools/go/build-gotabwm.sh  ->  .build/go/GOTABWM.ELF
+# go-games.spec — GOMINE/GOSOL acceptance: bare-window play, seat-hosted play, snapshot, restore, repeats.
+# Runs 01-03 boot the bare shim (no WM seat): apps keep declared geometry and see raw pointer input; declare/notify refusals are honest no-seat markers.
+# Mines are lazily placed after first click with its neighborhood excluded, so the scripted first click is safe by design.
+# Pointer taps are `d`+`u` pairs held across ticks, not `c`; fixed window/canvas geometry makes every coordinate load-bearing.
+# The GOSOL drop leg anchors on the app's drop-resolved marker: ending mid-gesture means release was never injected.
+# Runs 04/05 byte-compare settled snapshot/restore pixels; delayed echoes give the ~1 Hz composite tick time before capture.
+# HOST PREREQUISITES: setup checks GOMINE/GOSOL/GOTABWM ELFs.
+# exec-order: assert-proven — end markers are guest/seat output or echoes gated on it.
 
 vgate_name go-games "M145a+b+c #2796/#2797/#2798: GOMINE.ELF seeded win/loss legs + GOSOL.ELF stock-draw + in-surface drag leg + K=3 acceptance — both games played part way under the seat, mid-game session snapshot, exact-restore pixel compare (drag resolves tab0->tab5 on the shim path, #3721)"
 vgate_share seed

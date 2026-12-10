@@ -1,23 +1,9 @@
-# go-btmath.spec -- Bubble Tea on VirelaiOS: the framework itself runs here.
-#
-# Subject: user/go/btmath, a tea.Model/Init-Update-View program built with
-# charm.land/bubbletea/v2 for GOOS=virelai. Nothing in the framework is
-# reimplemented: Bubble Tea's own Program loop, renderer, key decoding and
-# WindowSize handling run on this OS. Only two seams come from the guest -- input
-# (an io.Reader via tea.WithInput) and output (the kernel console via
-# tea.WithOutput) -- plus tea.WithWindowSize, because a VirelaiOS console is not
-# a POSIX tty to ioctl a size from.
-#
-# The load-bearing evidence is NOT the app's own markers: the last assert reads
-# /host/BTMATH/SESSION.TXT back ON THE HOST and requires the exact record the
-# scripted session must produce (played 5, score 65, 3 correct, 2 wrong). A stub
-# that printed success without running the model cannot pass that.
-#
-# HOST PREREQUISITE (fails the gate honestly when missing):
-#   bash tools/go/build-btmath.sh   ->   .build/go/BTMATH.ELF
-#
-# exec-order: assert-proven -- the run ends on `btmath: OK`, which only the
-# program prints after saving the session.
+# go-btmath.spec — Bubble Tea itself running on VirelaiOS, not a reimplementation.
+# Only input, output, and window-size seams are adapted; a VirelaiOS console is not a
+# POSIX tty and cannot provide the size by ioctl.
+# The load-bearing proof is /host/BTMATH/SESSION.TXT read back on the host with the
+# exact session record. App-printed success without running the model cannot pass.
+# `btmath: OK` is printed only after the session is saved.
 
 vgate_name go-btmath "Bubble Tea (charm.land/bubbletea/v2) runs a TUI on VZ"
 vgate_share seed

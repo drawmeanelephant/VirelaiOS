@@ -1,26 +1,15 @@
-# live-flint-loop.spec -- M107d (issue #2321) class-B: the versioned dev
-# loop on VZ. Run 01: init -> add -> commit -> in-guest edit -> re-add.
-# Run 02: `flint status` + the M107d `flint diff` review, second commit.
-# Run 03: push to an EMPTY flintd store (create + one Change per append
-# under maxBatchBytes) then a REMOTE.json-bound bare push; host asserts
-# byte-compare the pushed log and run `flint verify --all`.
-#
-# Three boots because the sequential-exec reclamation race drops execs
-# past ~6 (`gosh: FLINT.ELF: not found`, observed on exec 7 here);
-# echo/cat are builtins and the one `sleep 1` is go-flint's
-# socket-session spacing. NOT vgate_repeat-safe (share state carries).
-#
-# flintd lane: 127.0.0.1:4751 — its own lane since #3909. It used to share
-# 4748 with live-dev-loop and live-godiff-loop, whose setup hooks killed the
-# incumbent listener; the shared contract in tools/lib/port_guard.py now
-# reaps only orphans and refuses a live holder by name.
-#
-# HOST PREREQ: bash tools/go/build-flint.sh + build-gosh.sh; sibling
-# ../flint-server + ../flint-client checkouts (FLINT_SERVER_DIR /
-# FLINT_CLIENT_DIR overrides) zig-built by the hook — drawmeanelephant
-# repos under the VirelaiOS license, not GPL-family.
-# exec-order: assert-proven -- run 01 ends on `new=1 modified=1`, run 02
-# on the LOOP-COMMITTED echo, run 03 on `flint: push up to date`.
+# live-flint-loop.spec -- versioned dev loop on VZ: init/add/commit,
+# in-guest edit and diff review, then pushes to empty and REMOTE-bound
+# flintd stores with host byte-compare plus `flint verify --all`.
+# Three boots are required because sequential exec reclamation drops execs
+# after roughly six children; echo/cat are builtins and the single sleep is
+# socket-session spacing. Not vgate_repeat-safe: share state carries forward.
+# flintd uses exclusive lane 127.0.0.1:4751. port_guard reaps only orphans
+# and refuses a live holder by name; do not share the lane with sibling gates.
+# exec-order: assert-proven -- runs end on driver-visible commit/diff/push
+# markers (`new=1 modified=1`, LOOP-COMMITTED, `flint: push up to date`).
+# Setup builds FLINT/GOSH and zig-builds the sibling flint-server/client
+# checkouts (FLINT_SERVER_DIR/FLINT_CLIENT_DIR override the defaults).
 
 vgate_name live-flint-loop "issue #2321 M107d: init->edit->add->diff->commit->push round-trip; host flint verify + byte-compare"
 vgate_share seed

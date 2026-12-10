@@ -1,49 +1,15 @@
-# live-install-consent.spec -- M116c (#2469, ADR 0054 D10 + D12): the
-# install-time consent gesture, live on VZ on one share provisioned with
-# `GRANTS.TXT` `#v1 mode=enforce`:
-#
-#   * GRANTME.ELF — a signed release stream (`grantme`) declaring
-#     ReleaseCaps file,memory,process,debug,net. GOSTORE -u0 (the
-#     CAP_PROC_ADMIN half of the seat-or-cap admin gate, the go-flint
-#     run-22 drive shape) installs it: the ask prints
-#     (`store: grant propose`), the install-time prompt stands
-#     (`gostore: consent name=GRANTME.ELF words=...`), the typed `g`
-#     writes the hash-bound row through slot 89, and the exec'd probe
-#     gets its words — file read lands, the dial reaches the wire.
-#   * DENYME.ELF — same probe bytes, same ask, the prompt answered `d`:
-#     NO row is written, and the exec falls to the M116b ambient floor —
-#     `refused:file_denied`/`refused:net_denied` name the app and the
-#     words, the syscall answers honest EACCES, and the app still prints
-#     and exits (confined, not stuck).
-#   * Runs 03-04 — the scriptable consent path plus the by-name
-#     negatives: `store install badcaps` refuses `caps_unknown` (a
-#     signed manifest whose ReleaseCaps names a word outside the
-#     vocabulary), `store install badkey` refuses through the keyring
-#     gate (`flint: refuse key_unknown`), an unprivileged `store
-#     consent` answers `store: refuse eacces` (the seat-or-cap gate
-#     stands), `store decline` writes nothing, and `-u0 store consent`
-#     lands the row — the exec then runs granted.
-#
-# The rows key the RECORDED image name; the two fixture streams ship the
-# same probe bytes so the consent/denial gesture is the experiment's
-# controlled variable.
-#
-# HOST PREREQ:
-#   bash tools/go/build-gotabwm.sh -> GOTABWM.ELF
-#   bash tools/go/build-gostore.sh -> GOSTORE.ELF
-#   bash tools/go/build-store.sh   -> STORE.ELF
-#   bash tools/go/build-flint.sh   -> FLINT.ELF
-#   bash tools/go/build-gosh.sh    -> GOSH.ELF
-#   ../flint-server checkout (or FLINT_SERVER_DIR=...): the hook zig-builds
-#   flintd and serves it on 127.0.0.1:4871 (this spec's own lane — sibling
-#   gates must not share a port). flint-server is drawmeanelephant's repo
-#   under the VirelaiOS proprietary source-available license (not
-#   GPL-family). The probe ELF is built from the in-spec source via
-#   tools/go/build-go.sh.
-#
-# exec-order: assert-proven -- runs 01/02/04 end on `probe: done` (the
-# post-gesture execs) and run 03 ends on `store: refuse eacces` (the
-# seat-or-cap gate answering the unprivileged consent).
+# live-install-consent.spec -- install-time capability consent under
+# GRANTS.TXT v1 enforce mode: signed grant/deny probes, hash-bound rows,
+# ambient-floor refusals, and the seat-or-cap consent gate.
+# GRANTME/DENYME ship the same probe bytes under different recorded image
+# names so consent versus denial is the controlled variable. Approval writes
+# through slot 89 and grants the declared words; denial writes no row and
+# leaves syscalls honestly EACCES without sticking the app.
+# Unprivileged consent attempts must refuse through the seat-or-cap gate.
+# flintd serves this spec's exclusive 127.0.0.1:4871 lane; do not share it.
+# exec-order: assert-proven -- probe completions or `store: refuse eacces`
+# terminate the runs. Setup checks GOSTORE/STORE/FLINT/GOSH/GOTABWM, the
+# flint-server checkout, and the probe ELF build.
 
 vgate_name live-install-consent "#2469 M116c: install-time consent — prompt stands, consent writes the row, the app runs with the granted words only"
 vgate_share none

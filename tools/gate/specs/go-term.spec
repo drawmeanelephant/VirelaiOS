@@ -1,66 +1,11 @@
-# go-term.spec -- M58c (issue #1307) class-B gate: a Go terminal window opens
-# over the existing /dev/tty seam, attaches selector 2, types a line, and
-# closes, full-viewport inside Zig TABWM. M80j (#1726) also drives `exit`:
-# the default `term_restart=stay` keeps the same window/fd, announces the
-# shell status, and starts a second prompt before the harness closes it.
-#
-# user/go/term is a tabapp client: init -> declare (kind-8 WM_RPC) -> open
-# /dev/tty -> sys_tty_attach(2, window_id) -> startup block through the tty
-# (M73c #1627: startup contract banner, SETTINGS prompt load, history load,
-# `goterm: ready`, first prompt painted by shlib's editor) -> injected
-# keystrokes (ADR 0020 A5) feed editor.Feed, and each EvSubmit runs the line
-# through shlib's Shell.RunLine -> a shell exit restarts the session (or
-# closes it under term_restart=exit), and WIN_CLOSE detaches and exits.
-# Zig TERM.BIN / SH.BIN are untouched; kernel untouched; no second renderer.
-#
-# M73c (#1627) execution proof: observed on the first reshaped run --
-# WINDOWED tty bytes never reach serial (ADR 0020 selector 2 paints the
-# window grid; only ConsoleLine lines are serial-observable), so output
-# text (live-sh's `PWD=/data` shape) can never vouch for execution here.
-# The proof is instead `goterm: done status=N`, printed by the app AFTER
-# Shell.RunLine returned, carrying the engine's OWN status: the typed line
-# `cd /data` yields status=0 only after host.Chdir verified the real
-# directory (term's cd checks sys_dir_list, same as GOSH; `data/` is
-# seeded in setup), and the negative control `cd /nosuchdir` yields a
-# nonzero status -- so neither marker can come from a constant, an echo
-# stub, or an unexecuted line. Chords are limited to characters both key
-# tables map (`$`, `%`, `>` are unmapped in macKey/hidUsage -- observed in
-# host/vm-runner main.swift), which is why the lines are cd forms typed
-# over --input-chords.
-#
-# M149b (#2807) adds leg 02: OSC-8 hyperlinks — a sourced script paints an
-# https and an ftp link, SGR mouse reports over ?1000/?1006 resolve the
-# clicks against the app's own cell mirror, ftp refuses by name and https
-# opens through mime.Open -> WEB.ELF; `term-profile` applies a seeded named
-# profile into SETTINGS.TXT.
-#
-# Card #2927 adds legs 03/04: profiles cycle (`term-profile next`) and the
-# save_state blob carries the active name — a seat snapshot under GOTABWM,
-# then a restore boot that comes back in the same profile (serial markers
-# and palette pixel probes on both halves).
-#
-# M154d (#2928) adds tagged legs d1/d2/d3: the daily loop, K=3 — an OSC 52
-# "remote" copy read back by the monitor `clip`, a Ctrl+Shift+V bracketed
-# paste (one edit, one Enter submit), a Ctrl+Shift+F kernel-search
-# regression, then issue #3997's menubar-driven find/profile/restart
-# control surface under the seat with leg 03's rail probe.
-#
-# Issue #3251 adds leg 05: notify-on-finish — a foreground command that ran
-# past term_notify_seconds (default 5 s) while the tab was unfocused posts
-# a vi.Notify toast naming it, its exit status and the duration; a focused
-# tab or a fast command posts nothing.
-#
-# HOST PREREQUISITE (fails the gate honestly when missing):
-#   bash tools/go/build-goterm.sh   ->  .build/go/GOTERM.ELF
-#   bash tools/go/build-web.sh browser  ->  .build/go/WEB.ELF  (leg 02)
-#   bash tools/go/build-gotabwm.sh  ->  .build/go/GOTABWM.ELF  (legs 03/04)
-#
-# exec-order: assert-proven -- the run ends on `rx-goterm-ok`, which only the
-# script prints, and the stage gate that forwards the close waits on the app's
-# own `goterm: restart` marker; a program that never ran, or one that echoed
-# without executing, cannot pass (the two `goterm: done status=` markers
-# carry engine-computed statuses 0 then nonzero, and the ordering python
-# asserts the whole chain).
+# go-term.spec — Go terminal over /dev/tty: shell execution, restart modes, hyperlinks, profiles, clipboard/search/menubar, notify, restore.
+# WINDOWED tty bytes do not reach serial; execution proof is post-RunLine `goterm: done status=N`, including nonzero `cd /nosuchdir` negative control.
+# Chords are restricted to characters in both macOS and HID key tables; that is why shell lines avoid unmapped punctuation.
+# OSC-8 clicks use SGR reports against the app cell mirror; ftp refuses by name while https opens through mime.Open.
+# Profile snapshot/restore uses GOTABWM and pixel probes because serial markers alone do not prove palette repaint.
+# Notify-on-finish negative controls matter: focused tabs and fast commands post nothing.
+# HOST PREREQUISITES: setup checks GOTERM plus WEB/GOTABWM for legs that use them.
+# exec-order: assert-proven — closing script output is gated on app restart/done markers.
 
 vgate_name go-term "issue #1307 M58c + #3251: a Go terminal attaches /dev/tty selector 2 in Zig TABWM on VZ; notify-on-finish toasts a >5s command that ended unfocused"
 vgate_share seed
@@ -536,7 +481,7 @@ vgate_assert d2 share-contains SETTINGS.TXT 'theme=light'
 vgate_assert d2 share-contains SETTINGS.TXT 'term_restart=stay'
 vgate_assert d2 python-archive tools/gate/spec-support/go-term.pyar assert-d2-python-01
 
-vgate_assert d2 snapshot-archive 'snap-d2-*.raw' tools/gate/spec-support/go-term.pyar assert-d2-snapshot-01
+vgate_assert d2 snapshot-archive 'snap-d2-*.raw' tools/gate/spec-support/go-term.pyar assert-d1-snapshot-01
 
 vgate_run d3 -- --display --input \
     --screen '$RUN_DIR/screen-d3' \
@@ -591,9 +536,9 @@ vgate_assert d3 serial-absent 'exited status=139'
 vgate_assert d3 share-contains SETTINGS.TXT 'term_profile=day'
 vgate_assert d3 share-contains SETTINGS.TXT 'theme=light'
 vgate_assert d3 share-contains SETTINGS.TXT 'term_restart=stay'
-vgate_assert d3 python-archive tools/gate/spec-support/go-term.pyar assert-d3-python-01
+vgate_assert d3 python-archive tools/gate/spec-support/go-term.pyar assert-d2-python-01
 
-vgate_assert d3 snapshot-archive 'snap-d3-*.raw' tools/gate/spec-support/go-term.pyar assert-d3-snapshot-01
+vgate_assert d3 snapshot-archive 'snap-d3-*.raw' tools/gate/spec-support/go-term.pyar assert-d1-snapshot-01
 
 # --- issue #3251: notify-on-finish -----------------------------------------
 # One input burst types three commands; the M98f interrupter's type-ahead

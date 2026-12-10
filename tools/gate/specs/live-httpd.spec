@@ -1,52 +1,11 @@
-# live-httpd.spec -- GOHTTPD.ELF (exec'd) serves HTTP/1.1 on port 8080.
-#
-# M71l (#1571) proved the passive open only -- the monitor showed
-# tcp=listen while the one-shot responder lived. Second pass (#2200):
-# GOHTTPD is a persistent server on the slot-80 handle listener
-# (vi.SocketListen), so the gate now drives real exchanges with the
-# runner's --net-tcp-connect host clients:
-#
-#   01 passive listen (kept leg)
-#   02 two clients on one listener without a restart
-#   03 keep-alive: three requests on ONE connection (GET, GET 404, HEAD)
-#   04 refusal surface: traversal 404, POST 405, garbage 400
-#   05 HTTPS: --tls on 8443, host TLS 1.3 client over the
-#      --net-tcp-connect-stream relay, cert DER + body checked (M135a)
-#   06 negative: a TLS 1.2-only client gets the protocol_version alert
-#      in the serial log
-#   07 M201c: the shipped manifest's httpd row enabled — INIT.ELF owns
-#      the lifecycle (order-1 start, kill 137 -> backoff -> supervisor
-#      relisten -> a second client served)
-#   08 opt-out: the shipped manifest as-is (httpd enabled=false) boots
-#      to the seat with no svc: start for it
-#   09 M209a: --admin over TLS with NO httpd-admin store row -> the
-#      section does not exist (404); the run then stages SECRETS.TXT
-#   10 M209a: --admin over TLS with the row: one connection carries the
-#      whole suite — procs 200 (GOHTTPD.ELF in the table), grants 200
-#      (rows or the named unknown), wrong creds 401, GET /SECRETS.TXT
-#      404 while the file is armed (the card's first check, pinned),
-#      unknown admin path 404, index 200
-#   11 M209a: --admin over plaintext -> 403 'admin requires tls'
-#   12 M209b: /admin/screen.png on an ARMED framebuffer (--screen boots
-#      the virtio-gpu) — the authed GET answers image/png whose IHDR is
-#      the fixed 1280x720 frame; the unauthed GET on the same boot is 401
-#   13 M209b: same TLS+row shape with NO graphics device — scanout_read's
-#      ENXIO answers 503 by name
-#   14 M225c: httpd+flintd test manifest, overlapping HTTPS/SSH/FLINT/
-#      outbound sessions, ninth-connection refusal, supervised restart
-#
-# The kernel's child_limit=2 bounds simultaneous children and every
-# --net-tcp-connect client fires on its own dispatch queue at the same
-# marker, so a literal third SEQUENTIAL connect in one boot is not
-# expressible: run 02 instead proves the accept loop iterates -- one
-# client's session completes and the pending child is served after it.
-# Runs 02/03/04 re-accept five sessions total on one listener, and the
-# payload clients FIN on the response so client-initiated close is
-# covered too. GOHTTPD.ELF is staged into the share by the setup hook
-# along with the HTTPD.TXT fixture the file route serves.
-#
-# HOST PREREQUISITE (fails honestly when missing):
-#   bash tools/go/build-gohttpd.sh  ->  .build/go/GOHTTPD.ELF
+# live-httpd.spec — GOHTTPD serving real HTTP/HTTPS exchanges through runner host clients.
+# Coverage includes passive listen, repeated accept, keep-alive, method/traversal refusals,
+# TLS 1.3, the TLS 1.2 protocol_version negative, supervised lifecycle/opt-out, admin auth,
+# screen capture, no-framebuffer ENXIO, and overlapping-service restart behavior.
+# The kernel child_limit and simultaneous client dispatch make a literal third sequential connect
+# inexpressible in one boot; run 02 instead proves accept-loop iteration across completed sessions.
+# Payload clients FIN after responses so client-initiated close is covered. Admin proof includes
+# wrong-credential 401 and the armed SECRETS.TXT path staying 404.
 
 vgate_name live-httpd "GOHTTPD.ELF persistent HTTP/1.1 on 8080 (sequential, keep-alive, refusals)"
 vgate_share seed

@@ -1,50 +1,13 @@
-# go-wm-journey.spec -- M137d (issue #2774) class-B gate: the seat
-# acceptance journey, keyboard-only, K=3. One vgate_run is one boot is one
-# iteration; vgate_repeat 3 replays it so all three iterations must be
-# green. The journey rides LIVE mode (no GOTABWM.DEMO trigger is seeded):
-# GOCALC, NOTE and GODEMO (the M137b appkit-controls demo) open as tabs,
-# two split-cycle presses lay them out as a three-pane tree, the demo's
-# menu bar and table are driven by keys alone (F10 -> View -> Expand All;
-# Tab -> arrows -> Return), ctrl-alt-pagedown creates + visits space "2"
-# and pageup comes home, ctrl-shift-s takes the snapshot bundle, and the
-# script then kills the seat AND its clients, stages the SNAPSHOT.RESTORE
-# one-shot, and execs the seat again — the restore rehydrates SESSION.TABS
-# + SESSION.PANES off the bundle and re-execs every recorded bin onto the
-# rebuilt tree.
-#
-# Two pixel probes per boot: a --screenshot-after PNG of space 2's start
-# surface the instant `space switch 1->2` lands, and a kind-4 BGRX scanout
-# snap at `session live n=3` proving the restored three-pane composition —
-# every pane and every space is checked as pixels across the boot, beside
-# the byte-level SESSION.TABS/SESSION.PANES/LAYOUT.txt asserts.
-#
-# A dedicated spec, not more runs under go-wm-seat/go-wm-tabs: vgate_repeat
-# is spec-global, so K=3 inside either host spec would re-run every leg
-# (20 and 23 runs) and neither is repeat-safe (the GOTABWM.DEMO trigger is
-# consumed in-boot); "each iteration, one boot" is only true when the spec
-# IS the journey — the go-dogfood/live-agent-loop acceptance pattern.
-#
-# Run 03 (M177c / #3154) is the same journey audited as accessibility:
-# a11y.contrast=high seeds the boot, GODEMO and GOA11Y (the M177b outline
-# reader) are the hosted pair, run 01's key drive replays, and every
-# focus step GOA11Y samples must read as a named node in key order on
-# high-contrast seat chrome. M197a (#3381) adds the seat's own half: a
-# leg decodes the staged /host/A11Y.SEAT outline the seat publishes and
-# names the rail's live tab cells. M197d (#3416) adds the adoption leg:
-# GOEDIT rides the boot between the pair, and the drive's ctrl-2/ctrl-3
-# detour makes GOA11Y read its published outline mid-run.
-#
-# HOST PREREQUISITES (fail the gate honestly when missing):
-#   bash tools/go/build-gotabwm.sh     ->  .build/go/GOTABWM.ELF
-#   bash tools/go/build-gocalc.sh      ->  .build/go/GOCALC.ELF
-#   bash tools/go/build-note.sh        ->  .build/go/NOTE.ELF
-#   bash tools/go/build-appkitdemo.sh  ->  .build/go/GODEMO.ELF
-#   bash tools/go/build-goa11y.sh      ->  .build/go/GOA11Y.ELF
-#
-# exec-order: assert-proven — the run ends on `gotabwm: session live n=3`,
-# a marker only the post-kill restore can print (the first seat exec finds
-# no session file), and every stage gate waits on guest output the seat and
-# the hosted apps produce.
+# go-wm-journey.spec — keyboard-only seat acceptance, K=3: tabs, splits, menu/table drive,
+# spaces, snapshot bundle, seat/client kill, restore, pixel and byte-level verification.
+# This is a dedicated spec because vgate_repeat is spec-global; folding it into another seat
+# spec would repeat every unrelated leg and hit non-repeat-safe demo triggers.
+# Restore evidence must come after the first seat is killed: `session live n=3` can only be
+# printed by the post-kill seat after rehydrating SESSION.TABS/SESSION.PANES.
+# Accessibility runs reuse the same drive under high contrast; GOA11Y must read named nodes
+# in key order, including seat chrome and adopted GOEDIT outlines.
+# HOST PREREQUISITES: setup checks GOTABWM plus the hosted GOCALC/NOTE/GODEMO/GOA11Y ELFs.
+# exec-order: assert-proven — every stage gate waits on guest output.
 
 vgate_name go-wm-journey "M137d (#2774): K=3 keyboard-only seat journey — three-pane split, appkit menu bar + table, second space, snapshot -> seat restart -> restore, pixel probes on VZ"
 vgate_share seed

@@ -1,22 +1,13 @@
-# live-vlfs-write.spec -- M100d (issue #2309, ADR 0050 D4/D6) class-B
-#
-# gate: the journaled write path on real VZ hardware. Run A formats nothing —
-# the setup hook rebuilds the 16 MiB golden volume from
-# kernel/src/vlfs/testdata/empty-16m.regions — boots with it as --data-disk,
-# and drives the monitor verbs through real virtio-blk commits: whole-file
-# write, chunked pattern write, mkdir, cross-directory rename, fsync
-# (VIRTIO_BLK_T_FLUSH), and an oversized truncate that must refuse
-# `txn_too_large` by name. Run B boots the SAME image — the remount leg —
-# and cats both files back with their stream checksums; the byte-exactness
-# assert is a recomputed expectation, not a pattern match. B then fills the
-# device: `vf write` past capacity must stop with the named `no_space`
-# refusal, and the earlier files still read back byte-exact after it.
-# Leg C (M134c #2761): a corrupted image is refused by name at mount —
-# `vlfs: mount refused check=inode_checksum` — and the boot continues
-# share-only (/disk verbs answer not_mounted, the monitor keeps running).
-# What this proves: commit ordering + fsync barrier + persistence across a
-# remount at completed-request granularity, plus three named refusals. What
-# it does NOT prove: crash-ordered replay (M100e's kill gate owns that).
+# live-vlfs-write.spec -- journaled VLFS write path: commit, chunked write,
+# mkdir/rename, FLUSH, refusal, remount readback, capacity exhaustion and
+# corrupt-mount refusal.
+# Run A starts from the rebuilt golden image; run B boots that same image, so
+# byte-exact readback after remount is recomputed evidence rather than pattern
+# matching.
+# `txn_too_large`, `no_space`, `inode_checksum` and `not_mounted` are named
+# refusal controls; after corruption the boot must continue share-only.
+# This proves commit ordering plus fsync barrier at completed-request
+# granularity, not crash-ordered replay; the kill gate owns that proof.
 
 vgate_name live-vlfs-write "M100d (#2309) class-B: journaled write->flush->readback->remount on VZ"
 # M188b (#3187): the armed share exists for leg D's `exec GOSH.ELF`

@@ -13,7 +13,6 @@
 # unchanged: nothing listens unless a process asks.
 #
 # HOST PREREQ: bash tools/go/build-gosh.sh -> .build/go/GOSH.ELF
-
 vgate_name live-remote-auth2 "#1138 TS4: HMAC challenge-response — wrong MAC rejected, right MAC drives the shell, captured handshake replayed, open still accepts"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE

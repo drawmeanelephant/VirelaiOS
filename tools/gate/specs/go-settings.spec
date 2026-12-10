@@ -13,7 +13,6 @@
 #
 # HOST PREREQUISITE:
 #   bash tools/go/build-goset.sh  ->  .build/go/GOSET.ELF
-
 vgate_name go-settings "issue #2574 M122e: GOSET's click surface — toggle row, tab headers, Esc back-out — under the shim's own pointer delivery"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE

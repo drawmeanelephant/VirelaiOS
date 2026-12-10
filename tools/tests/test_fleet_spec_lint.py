@@ -601,6 +601,22 @@ vgate_run 01 -- --timeout 1
         self.assertNotEqual(fp1, fp3)
         self.assertTrue(all(len(item) >= 16 for item in fp1 + fp3))
 
+    def test_shell_opacity_fingerprint_ignores_comment_only_line_shifts(self):
+        body = """cat > tools/lib/port_guard.py <<'EOF'
+overwritten
+EOF
+vgate_lease 46417
+vgate_run 01 -- --console-tcp 127.0.0.1:46417 --timeout 1
+"""
+        base = "vgate_name shell-fingerprint-line-shift\n" + body
+        shifted = "# comment-only header line\n" * 12 + base
+        first = self.findings_for_text(base, name="shell-fingerprint-line-shift")
+        second = self.findings_for_text(shifted, name="shell-fingerprint-line-shift")
+        fp1 = sorted(getattr(f, "fingerprint", "") for f in first if f.kind == "opaque-shell-invocation")
+        fp2 = sorted(getattr(f, "fingerprint", "") for f in second if f.kind == "opaque-shell-invocation")
+        self.assertTrue(fp1)
+        self.assertEqual(fp1, fp2)
+
     def test_python_fingerprint_golden_is_interpreter_independent(self):
         source = """import socket
 from rfbsshcheck import scan_key_leaks

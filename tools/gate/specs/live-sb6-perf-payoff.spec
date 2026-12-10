@@ -1,19 +1,13 @@
-# live-sb6-perf-payoff.spec -- M33 SB6 (claim 6864) class-B gate:
-#
-# measure seam B against the WMS9 baselines, live on real VZ hardware.
-# M52 card 3 (#1240) adds run 02: SB6NEW.BIN is the ONE live client that
-# holds a surface-backed window across a deterministic window (8 committed
-# frames, each `sys_sleep(1)` = a full 1 s tick), so a `kill` armed on its
-# `sb6: new bound` marker lands mid-commit — the surface bound, the WM's RO
-# mirror auto-granted, frames in flight — and must leave no zombie window.
-# (SB2OWN/SB3OWN hand off and exit within milliseconds of their acks, so
-# they cannot be interrupted deterministically; this app can.)
-#
-# ONE headless boot, THREE scripted programs, TWO snapshots:
-#   Phase 1 (the "before" control):  SB6OLD.BIN opens a 256x192 user window
-#     and renders an 8x8 grid (static + 8 dynamic redraws) through the
-#     FROZEN per-rect path — 576 `sys_win_fill` (slot 13) SVCs + 9
-#     `sys_win_present` (slot 14) SVCs, each present kernel-blitted.
+# live-sb6-perf-payoff.spec -- seam-B surface-backed rendering payoff,
+# measured live against WMS9 baselines, plus a deterministic mid-commit kill.
+# SB6NEW.BIN is the controlled interruption victim: it holds a surface-backed
+# window across eight one-second committed frames, so a kill armed on
+# `sb6: new bound` lands while the surface, WM RO mirror, and frames are in
+# flight. It must leave no zombie window; the older handoff clients exit too
+# quickly to make that interruption deterministic.
+# Run 01 uses SB6OLD's frozen per-rect path as the before control: 576
+# sys_win_fill calls plus presents through the kernel-blitted path contrast
+# with the surface-backed zero-fill client and WM readback/composition path.
 
 vgate_name live-sb6-perf-payoff "M33 SB6: seam-B perf-payoff on VZ"
 vgate_share seed

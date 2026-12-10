@@ -1,23 +1,9 @@
-# WEB TrueType/depth/image regressions at the frozen M93 presentation.
-# Owner authorized the physical-pixel re-pin and approved all ten host-generated
-# expectations. Exact RGB SHA-256 replaces impossible old near-native counts.
-# Native font metrics, font-removal falsification and every behavior boot remain.
-# No guest capture is a golden. Gate-only root artifacts retain guest WEB.ELF identity.
-# Prerequisite: bash tools/go/build-web.sh browser WEB --gate
-#
-# M99m (#2190): the share now also stages FONTS.TXT, CHROME.TTF and the two
-# coverage faces, so runs enter the M99l manifest path. Runs 03/04 are the
-# coverage boots — they must precede 05, whose `vf rm` deletions persist on
-# the share for the rest of the gate.
-# M99o (#2192): INTERBI.TTF stages beside the other faces, the manifest pins
-# faces=9, and run 03's COVER.HTML carries a font-weight:700;font-style:italic
-# line so the gate watches it resolve to the dedicated face (bi-resolve).
-# M178a (#3144): NOTOHEB.TTF joins the manifest (faces=11) and run 10 proves
-# the bidi path on hardware. Runs 04/05 delete fonts through vf rm, so run 10
-# restores what it needs by vf clone of the BAK-* copies staged at setup.
-# M186b (#3179): NOTOARAB.TTF joins the manifest (faces=11); run 10 also
-# proves the presentation-form shaper — shaped Arabic must paint the same
-# pixels as the literal FExx code points it shapes to.
+# live-web-ttf.spec — WEB TrueType/depth/image regressions at the frozen M93 presentation.
+# Exact RGB SHA-256 is the golden mechanism; no guest capture is a golden, and behavior boots remain.
+# The font manifest/coverage faces are part of the fixture. Coverage runs 03/04 must precede run 05
+# because run 05's `vf rm` deletions persist on the share.
+# Later bold/italic, Hebrew bidi, and Arabic shaping legs restore deleted faces from the BAK copies;
+# shaped Arabic must paint the same pixels as the literal presentation-form code points.
 
 vgate_name live-web-ttf "WEB: native font metrics and exact M93 typography/table/image/fallback presentation"
 vgate_share seed

@@ -183,11 +183,6 @@ share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share
 open(os.path.join(share, "SESSION.TABS"), "wb").write(b"\x02\x00\x00\x00\x00\x00")
 print("between-run cleanup: empty SESSION.TABS for boot 03")
 # end assert-02-python-02
-# unit assert-02-python-03 lines=3
-import os
-exec(compile(open(os.path.join(os.environ["RUN_DIR"], "refusal-pair.py")).read(),
-             "refusal-pair.py", "exec"))
-# end assert-02-python-03
 # unit assert-03-snapshot-01 lines=57
 import sys, zlib, struct
 path = sys.argv[1]
@@ -262,11 +257,6 @@ assert not os.path.exists(st), "SESSION.TABS survived removal"
 print("between-run cleanup: removed SESSION.TABS "
       "(boot 04 summons on an empty strip)")
 # end assert-03-python-01
-# unit assert-03-python-02 lines=3
-import os
-exec(compile(open(os.path.join(os.environ["RUN_DIR"], "refusal-pair.py")).read(),
-             "refusal-pair.py", "exec"))
-# end assert-03-python-02
 # unit setup-05 lines=23
 import os, shutil, sys
 rd = os.environ["RUN_DIR"]
@@ -487,11 +477,6 @@ assert pfield >= 100, "the P-run after col 6 is absent (got %d)" % pfield
 assert past <= 20, "ink past col 79: the grid shifted (got %d)" % past
 print("(e) rune cell rendered, alignment exact, no ink past col 79")
 # end assert-04-snapshot-01
-# unit assert-04-python-03 lines=3
-import os
-exec(compile(open(os.path.join(os.environ["RUN_DIR"], "refusal-pair.py")).read(),
-             "refusal-pair.py", "exec"))
-# end assert-04-python-03
 # unit assert-04-python-04 lines=20
 import os, sys
 share = os.environ.get("VG_SHARE")
@@ -621,11 +606,6 @@ shutil.copy(path, os.path.join(rd, "notify-hist-05.bin"))
 print("NOTIFY.HIST on the share: %d bytes, %d valid entries (%s), no temp left"
       % (len(raw), n, ", ".join(repr(t.decode()) for _, t in recs)))
 # end assert-05-python-02
-# unit assert-05-python-03 lines=3
-import os
-exec(compile(open(os.path.join(os.environ["RUN_DIR"], "refusal-pair.py")).read(),
-             "refusal-pair.py", "exec"))
-# end assert-05-python-03
 # unit assert-06-python-01 lines=26
 import os, sys
 ser = open(os.environ["VG_SER"], errors="replace").read().splitlines()
@@ -709,11 +689,6 @@ else:
     print("between-run cleanup: no SESSION.TABS to remove "
           "(boot 07 already boots an empty strip)")
 # end assert-06-python-02
-# unit assert-06-python-03 lines=3
-import os
-exec(compile(open(os.path.join(os.environ["RUN_DIR"], "refusal-pair.py")).read(),
-             "refusal-pair.py", "exec"))
-# end assert-06-python-03
 # unit assert-07-python-01 lines=5
 import os, sys
 share = os.environ["VG_SHARE"]
@@ -946,11 +921,6 @@ open(os.path.join(share, "SESSION.TABS"), "wb").write(b"\x02\x00\x00\x00\x00\x00
 print("between-run cleanup: empty SESSION.TABS for boot 09 "
       "(restored-empty: no starter, strip starts at 0)")
 # end assert-08-python-03
-# unit assert-09-python-01 lines=3
-import os
-exec(compile(open(os.path.join(os.environ["RUN_DIR"], "refusal-pair.py")).read(),
-             "refusal-pair.py", "exec"))
-# end assert-09-python-01
 # unit assert-09-python-02 lines=43
 import os, sys
 ser = open(os.environ["VG_SER"], errors="replace").read()
@@ -1277,11 +1247,6 @@ with open(os.path.join(share, "DESK.TXT"), "w") as f:
     f.write("desk\n")
 print("staged DESK.TXT (5 bytes) for the desk journey's GOEDIT")
 # end setup-06
-# unit assert-13-python-01 lines=3
-import os
-exec(compile(open(os.path.join(os.environ["RUN_DIR"], "refusal-pair.py")).read(),
-             "refusal-pair.py", "exec"))
-# end assert-13-python-01
 # unit assert-13-python-02 lines=84
 import os, re, sys
 ser = open(os.environ["VG_SER"], errors="replace").read()

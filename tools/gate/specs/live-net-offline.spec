@@ -1,28 +1,11 @@
-# live-net-offline.spec -- the offline preflight (N13/N14): Run A
-# with no net device (both apps exit fast with the diagnosis, never
-# connected); Run B with net but no route (no-route exit, no stats);
-# Run C the online control (healthy paths unaffected, no
-# false-positive preflight).
-# Mirrors tools/verify-live-net-offline.sh (claim 8852). One structural
-# note: legacy seeds the share for Run A only (B/C run gateless);
-# the spec seeds all runs (per-spec share mode) -- behavior-neutral
-# for network paths, validated by the equivalence runs.
-#
-# M71n (#1573) retargeted the ping rows to GOPING.ELF, the Go successor to
-# Zig PING.BIN (deleted with user/src/ping.zig). GOPING speaks the same
-# slots 59/60 and the same N13/N14 preflight (vi.NetPreflight is the Go twin
-# of user/src/lib/netstatus.zig), so the 0/2/3 exit contract is unchanged and
-# only the binary name moved.
-#
-# M78b (#1683) flips the card's former non-goal: the FETCH rows move onto
-# GOFETCH.ELF's explicit http:// mode (user/go/fetch legacy.go). The Zig
-# FETCH.BIN is deleted; GOFETCH speaks the same N13/N14 preflight through the
-# same vi.NetPreflight and keeps the fetch: message shapes and the 3 / 4 / 42
-# exit contract, so only the binary name moved on these rows.
-#
-# HOST PREREQUISITE (fails the gate honestly when missing):
-#   bash tools/go/build-goping.sh         ->  .build/go/GOPING.ELF
-#   bash tools/go/build-web.sh fetch GOFETCH ->  .build/go/GOFETCH.ELF
+# live-net-offline.spec — offline/online preflight matrix for GOPING and GOFETCH.
+# Run A has no net device and both apps must exit fast with diagnosis, never connected;
+# Run B has net but no route; Run C is the healthy control against false positives.
+# The shared 0/2/3 or 3/4/42 exit contracts are behavior pinned through vi.NetPreflight;
+# only binary names changed from the retired Zig tools.
+# Unlike the legacy verifier, the spec seeds all runs' shares; that equivalence is intentional
+# and behavior-neutral for network paths.
+# HOST PREREQUISITES: setup checks GOPING.ELF and GOFETCH.ELF.
 
 vgate_name live-net-offline "offline + no-route preflight, online control on VZ"
 vgate_share seed

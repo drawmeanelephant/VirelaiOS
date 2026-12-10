@@ -1,21 +1,11 @@
-# go-rss.spec -- the VirelaiOS RSS/Atom reader (RSS.ELF).
-#
-# Boot 01: the reader launches as a tabapp window on a bound /dev/tty, renders
-# the subscriptions and cached articles from /host/RSS.OPML + /host/RSS.CACHE,
-# fetches a real RSS 2.0 document relayed from a host HTTP server, repaints on a
-# real HID key, and exits cleanly. The capture is the default GOTABWM scanout,
-# so the ink proves the frame reached the scanout.
-#
-# Boot 02: a subscription whose port is closed is opened and must fail LEGIBLY:
-# `rss: error`, cached articles still on screen, no crash, no hang.
-#
-# HOST PREREQUISITE: .build/go/RSS.ELF (`bash tools/go/build-rss.sh`).
-#
-# The feed server is a real host PROCESS (Popen), not a thread: a thread inside
-# the setup hook dies when the hook returns, which leaves the relay with no
-# upstream and the guest's connect times out. It is not `python -m http.server`:
-# /feed.xml answers 301, /rss.xml is chunked, and a Host header without the
-# port is refused.
+# go-rss.spec — RSS/Atom reader on the Go seat: OPML/cache render, real HTTP fetch, HID repaint,
+# clean exit, and legible failure for a closed subscription port.
+# Boot 02 is the negative control: `rss: error` with cached articles still visible, no crash/hang.
+# The feed server must remain a separate host process; a setup-hook thread dies when the hook
+# returns and leaves the relay without upstream.
+# The relay intentionally exercises real HTTP behavior: /feed.xml redirects, /rss.xml is chunked,
+# and Host headers missing the port are refused.
+# HOST PREREQUISITE: setup expects .build/go/RSS.ELF.
 
 vgate_name go-rss "RSS.ELF: the in-guest Go RSS/Atom reader renders, fetches, takes HID keys, and fails legibly"
 vgate_share seed

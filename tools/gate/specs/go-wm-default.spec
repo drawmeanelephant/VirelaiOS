@@ -1,74 +1,9 @@
-# go-wm-default.spec -- M59 (issue #1298) class-B gate: the boot-default flip.
-#
-# Boot 01 carries NO `wm` setting or SESSION.TABS: the compiled default seats
-# GOTABWM.ELF and M76b opens its first-boot GOSH workspace before the settings
-# and calculator runs. A marker and prompt-pixel capture pin the hosted
-# terminal. Zig CALC.BIN is gone (M62h / #1406).
-#
-# M71f (#1565): the run then persists `wm=tabwm` FROM THE GO PANEL. GOSET.ELF
-# is exec'd under the seat after the first-boot shell tab, typed into, and applies
-# `wm=tabwm` with one command line -- the panel publishes it crash-safe. That is
-# the card's premise repaired in place: on the DEFAULT seat, a Go UI changes the
-# seat. Boot 01's publish includes the visible, accepted-but-unseeded
-# idle_minutes default row; boot 04's kernel-side heal does not seed it.
-# Boots 11/12 set a nondefault idle_minutes FROM GOSET and read it on reboot.
-# M82d2 (#1785) adds the notifications policy's two persisted halves as boots
-# 13-16: the do-not-disturb key (GOSET writes `notify_dnd=on`, the seat applies
-# it live, the next boot reads it) and the crash-safe notification history (a
-# corrupt NOTIFY.HIST is refused whole and heals to an empty one; the boot
-# after finds nothing wrong). The notify -> DND -> held -> restart chain with
-# a real sender is go-dogfood's boots 05/06.
-# M83c (#1776) adds boots 17/18: the `timezone` row is a visible
-# accepted-but-unseeded GOSET row like the two above, and a typed fixed
-# offset survives the safe publish into the next boot (`settings get`). The
-# zone's effect on `date` is go-sh's two-zone boot.
-#
-# The panel takes focus when its declare is accepted and is typed into before
-# the two-tab close choreography completes (the runner's --input-string
-# watcher gives up after 40 s). GOCALC.ELF starts after both tabs close, so it
-# gets the strip alone and cannot be captured by the M62e SESSION.TABS snapshot.
-#
-# Boot 02 proves the flip is a SETTING, not a hardcode: the same share boots
-# the Zig TABWM seat -- the fallback the card requires to stay reachable.
-# M63f (#1463): re-verified green after GOTABWM maxTicks 90 (M73z;
-# was 48). No HID here.
-#
-# M66b (#1444): boots 03/04 add the corrupt-settings story. Boot 03 stages
-# real corruption (the monitor's vf verbs overwrite SETTINGS.TXT with
-# probe-pattern garbage); boot 04 boots on it -- the kernel refuses the
-# file whole (one honest line, compiled defaults, the Go seat again), the
-# seat's own decode reports `gotabwm: settings bad`, and the closing
-# `settings set` heals the file through the crash-safe save (temp + fsync
-# + delete/rename). The healed bytes are byte-compared on the host.
-#
-# M81g (#1767) adds boots 05-09: the SNAPSHOT bundle and the restore DRILL, in
-# five steps staged by the seat and the monitor together — prep the table, take
-# the snapshot with the seat's own Ctrl+Shift+S chord, restore it into the next
-# boot, then refuse a corrupt bundle and a missing one. The card's deliverable
-# is the drill, so the positive half is a boot like any other: the seat
-# rehydrates the share and the boot then reads the restored files through its
-# ORDINARY loadSettings/loadSession paths, which is why boot 07's byte-exact
-# `share-equals` needs no new assert shape. The refusal halves are the M66b
-# corrupt-settings story reused verbatim — one honest line, nothing written,
-# the boot carries on. See the run-by-run table above the boots.
-#
-# HOST PREREQUISITE (fails the gate honestly when missing):
-#   bash tools/go/build-gotabwm.sh   ->  .build/go/GOTABWM.ELF
-#   bash tools/go/build-gosh.sh      ->  .build/go/GOSH.ELF (M76b first boot)
-#   bash tools/go/build-gocalc.sh    ->  .build/go/GOCALC.ELF
-#
-# exec-order: assert-proven -- every stage gate is anchored on guest output the
-# kernel, the seat or the hosted app produced (`gotabwm: win focus`,
-# `gotabwm: win gone`, `gotabwm: tabs empty`, `goset: ready`, `tabwm:
-# registered`). Runs 02-04 end on a marker only their own script prints. Run 01
-# ends on the PANEL's publish line (`goset: saved `) and carries
-# --script-expect-tail so the hold covers the seat's own clean exit -- the
-# panel's save is the thing under test, and the tail keeps the `gotabwm OK` /
-# `wm: unregistered, shim resumed` asserts honest rather than dropping them.
-# Tail 90 -> 150 for M73z: the seat's budget went maxTicks 48 -> 90 (seat.go,
-# boot 04's acceptance chain), so the exit now lands near the OLD 90 s tail's
-# boundary -- observed 2026-09-23: serial cut at `gotabwm OK`, the kernel's
-# unregister line just outside the capture.
+# go-wm-default.spec -- the boot-default flip and persistence stories: default Go seat, GOSET writes, Zig fallback, corrupt healing, notify/timezone rows and snapshot restore.
+# Boot 02 is the control that the flip is a setting rather than a hardcode: the same share must still reach the Zig TABWM fallback.
+# Corrupt settings or snapshot bundles are refused whole with no partial write; healing occurs only through the crash-safe temp/fsync/delete/rename publish path.
+# The snapshot drill deliberately reuses ordinary loadSettings/loadSession on the next boot, so byte-exact share equality is the acceptance evidence.
+# GOSET is typed before the two-tab close choreography completes; GOCALC starts only after both tabs close so it cannot be captured into SESSION.TABS.
+# Run 01 ends on the panel publish line and carries an extended tail so the seat's clean exit/unregister evidence is not cut off near the seat budget.
 
 vgate_name go-wm-default "issue #1298 M59 / M71f #1565: a DEFAULT boot seats the Go desktop (GOTABWM.ELF hosting GOCALC.ELF), and the GO PANEL (GOSET.ELF) writing wm=tabwm keeps the Zig fallback reachable across a reboot"
 vgate_share seed

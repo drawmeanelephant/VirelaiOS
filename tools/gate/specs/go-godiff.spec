@@ -1,22 +1,10 @@
-# go-godiff.spec -- M107e (#2322) class-B fleet spec for GODIFF.ELF: a
-# unified context diff for two share files, staged host-built like every
-# other fleet ELF. The capstone's in-guest provenance proof lives in
-# live-godiff-loop.spec; this spec is the fleet-behavior gate every app
-# gets: real diffs, the identical/refusal/usage surfaces, the -u context
-# flag and the "\ No newline" ending marker.
-#
-# The legs chain on the kernel's own exit line (`procs GODIFF.ELF exited
-# status=N`) — the async exec contract means each leg's output is only
-# sequenced by waiting for the previous leg to die. Three phases fit per
-# run (script + script2 + script3), so run 01 covers the change/identical/
-# io legs and run 02 covers usage/-u/eol.
-#
-# exec-order: assert-proven -- every leg ends on `procs GODIFF.ELF exited
-# status=N`, which only prints after that program ran; a green run proves
-# each exec'd leg executed (no script-echo race, tools/gate/SPEC.md).
-#
-# HOST PREREQ:
-#   bash tools/go/build-godiff.sh  -> .build/go/GODIFF.ELF
+# go-godiff.spec -- fleet gate for GODIFF.ELF: real unified diffs over share
+# files, identical/refusal/usage surfaces, `-u`, and the no-newline marker.
+# Legs chain on the kernel's `procs GODIFF.ELF exited status=N` line because
+# monitor exec is asynchronous; waiting for the previous process death is the
+# sequencing mechanism. Three phases fit per run, hence the two-boot split.
+# exec-order is assert-proven by those exit lines and the program output; the
+# in-guest provenance capstone belongs to live-godiff-loop.spec.
 
 vgate_name go-godiff "M107e #2322: GODIFF.ELF fleet spec - unified context diff over share files"
 vgate_share seed

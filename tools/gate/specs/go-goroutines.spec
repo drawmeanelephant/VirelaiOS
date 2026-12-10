@@ -1,29 +1,10 @@
-# go-goroutines.spec -- ADR 0027 D6 / M65c (#1441): the compiled-default
-# GOMAXPROCS proof for GOOS=virelai (no env pin — numCPUStartup = 2).
-#
-# The fixture (tools/go/goroutines.go) runs N=8 goroutines (N >
-# compiled GOMAXPROCS=2): each bumps an atomic counter and sends on a
-# buffered channel; main drains 8 completions and prints the done line
-# with counter == n. This exercises the whole ADR 0027 chain on real VZ:
-#   1. slot 73 sys_thread op 0 — newosproc maps Ms onto same-process
-#      kernel tasks (mp.g0.stack.hi / trampoline / mp), sysmon + GC Ms
-#      included;
-#   2. slot 74 sys_futex — lock_sema's semasleep/semawakeup park in the
-#      kernel instead of spinning (the scheduler never deadlocks on a
-#      parked M);
-#   3. numCPUStartup = 2 — the runtime actually runs two Ps;
-#   4. the cross-core scheduling proof: a slot-73 task carries the
-#      PROCESS name, so the monitor `smp` report shows task=GOROUT.ELF
-#      on a secondary core during the held window (the live-smp1/
-#      live-smp-stress pattern).
-#
-# HOST PREREQUISITE (not hermetic — see tools/go/README.md):
-# `just go-toolchain` must have produced .build/go/GOROUT.ELF.
-#
-# exec-order: assert-proven -- the run's --script-expect IS the program's
-# own output line, so a green run always proves the exec'd program ran;
-# the `syscalls` dump afterwards names the slot-73/74 call counts
-# (asserted >= 2 for sys_thread by the python block below).
+# go-goroutines.spec — compiled-default GOMAXPROCS proof for GOOS=virelai.
+# There is no env pin: numCPUStartup=2, while eight cooperating goroutines run on real VZ.
+# The proof spans slot 73 sys_thread task creation, slot 74 sys_futex parking/waking,
+# two running Ps, and cross-core placement visible as task=GOROUT.ELF in `smp`.
+# HOST PREREQUISITE: setup expects .build/go/GOROUT.ELF from the Go toolchain.
+# exec-order: assert-proven — `--script-expect` is the program's own done line; the
+# syscall dump then independently asserts slot-73/74 activity.
 
 vgate_name go-goroutines "ADR 0027 D6: goroutines on kernel slot-73 tasks with the cross-core proof"
 vgate_share seed

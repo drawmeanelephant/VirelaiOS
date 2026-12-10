@@ -1,27 +1,13 @@
-# go-git.spec -- issue #1337 / M67b #1447 (clone) + #2203 (fetch/pull):
-# GOTGIT.ELF clones a tiny fixture repo over HTTPS in-process (tls.Dial over
-# vi.Dial, ADR 0029), then fetches and pulls against the same remote after
-# it advances.
-#
-# Smart HTTP against a real `git http-backend` on the host, TLS 1.3 only.
-# Never a cleartext GET. FETCHS.BIN is not exec'd. Kernel untouched.
-# The fixture remote starts at commit one (HELLO + SECOND, a delta pair so
-# `git repack` emits a depth-1 delta and class-B runs the delta path); a
-# post-run python hook pushes commit two (HELLO punched, NEWS added), so
-# the runs exercise: clone -> fetch (refs move, worktree does NOT) ->
-# dirty pull (refuses, clobbers nothing) -> clean pull (files + branch ref
-# advance) -> no-op fetch (one GET, no POST). Guest-facing TCP 24541 is the
-# runner --net-tcp-respond pin (the TLS fixture family live-web boot 12 now
-# owns, M71k #1570); a leftover listener is killed in setup AND in the last
-# run's hook (collides with a concurrent go-git; per-run bind(:0) needs
-# vgate_run to expand a generated host port).
-#
-# HOST PREREQUISITE: bash tools/go/build-git.sh --gate -> .build/go/
-# GOTGIT-GATE.ELF plus `git` on PATH.
-#
-# exec-order: assert-proven -- every run ends on a marker only GOTGIT
-# prints (`gotgit OK` or the dirty refusal); a program that never ran
-# fails its run.
+# go-git.spec -- GOTGIT.ELF clones, fetches, and pulls a tiny advancing
+# fixture repository over smart HTTPS using in-process TLS/TCP.
+# TLS 1.3 against host git http-backend only; never cleartext. The fixture
+# begins with a delta-producing pair and the post-run hook advances it, so
+# clone/fetch/dirty-pull/clean-pull/no-op ordering is the controlled variable.
+# Guest TCP 24541 is this spec's pinned relay lane. Setup and the final hook
+# kill leftover listeners because a stale holder collides with concurrent
+# go-git runs; do not move it onto a sibling gate's lane.
+# exec-order: assert-proven -- runs end on `gotgit OK` or the dirty-pull
+# refusal printed by GOTGIT itself. Setup checks the gate ELF and host git.
 
 vgate_name go-git "issue #1337/#1447 clone + #2203 fetch/pull over in-process TLS from git http-backend"
 vgate_share seed

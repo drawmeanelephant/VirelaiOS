@@ -1,70 +1,13 @@
-# go-emoji.spec -- GOEMOJI.ELF (M146a, issue #2799) class-B gate: the emoji
-# picker — a grid of the glyphs kernel/src/font_emoji.zig covers, fuzzy
-# search by name, Enter to pick. A pick writes text/plain to the typed
-# clipboard (vsys.ClipboardSetTyped) and closes or keeps the app per its
-# stay toggle. Three legs:
-#
-#   run 01  the card's journey under the live gotabwm seat (exec'd from the
-#           monitor — wm=none keeps the shared share's autostart off so run
-#           02's bare shim stays seatless): ctrl-space opens the launcher,
-#           the 'goemoji' filter names the one row, Return execs it; 'fire'
-#           narrows the grid to the one glyph, Return picks. A hosted app
-#           is uid_user — slots 38/39 refuse it (M97g), so the pick prints
-#           'clip refuse rc=-7' and `clip` must read back EMPTY: the policy
-#           boundary is the receipt (the go-edit run-07 shape).
-#   run 02  bare shim, native 512x384 at (32,32): `exec -u0` is the
-#           capable path (M97g-F4) — the picks land on the kernel clipboard
-#           for real. A kind-4 snapshot on the settled first frame probes
-#           the grid's REAL 16x16 art (the smile disc's carved eyes and the
-#           fire cell the run-01 pick names). The kernel's own hit path
-#           delivers MOUSE_* under the shim, so a pointer click toggles
-#           'stay', then Tab cycles to the Compose tab (the kernel's
-#           input.zig pairs) and the Kaomoji tab (the fixed dozen); both
-#           picks land on `clip`, which must read back the shrug's exact
-#           bytes.
-#   run 03  the paste leg, capable end to end: `exec -u0 GOEMOJI`, 'fire'
-#           pick lands on the kernel clipboard, `exec -u0 GOEDIT`, ctrl-v
-#           -> 'goedit: paste n=4' — the typed clipboard's read direction
-#           end-to-end (the emoji is four UTF-8 bytes).
-#
-# exec-order: assert-proven -- every run ends on a script marker, and the
-# asserts read output only the programs produce (app markers, the kernel
-# clipboard's own bytes), so a program that never ran cannot pass.
-#
-# HOST PREREQUISITES (fail the gate honestly when missing):
-#   bash tools/go/build-goemoji.sh   ->  .build/go/GOEMOJI.ELF
-#   bash tools/go/build-goedit.sh    ->  .build/go/GOEDIT.ELF (run 03)
-#   bash tools/go/build-gotabwm.sh   ->  .build/go/GOTABWM.ELF (runs 01/03:
-#                                      the kernel autostarts the seat only
-#                                      when GOTABWM.ELF is on the share)
-#
-# The font staging mirrors tools/session.sh: the seed share carries only the
-# five frozen 8.3 faces, so this adds FONTS.TXT plus the M99m coverage faces
-# (NOTOSERF/NOTOCJK/CHROME). With the manifest present the app's LoadRegistry
-# prints 'manifest=ok faces=9' and the Kaomoji tab's chain paint resolves
-# through the real ui cascade — the same path kaomoji_test.go pins on the
-# host. 'manifest=missing' would degrade the chain to the bitmap face.
-#
-# M146b (issue #2800) acceptance — run 04 is the card's journey, and
-# vgate_repeat 3 replays EVERY leg three times (the go-sheet/go-irc
-# convention): GOEDIT focused under a capable seat, ctrl+shift+E summons
-# GOEMOJI, 'fire' picks the glyph, the picker quits and focus returns to
-# GOEDIT, and a paste shows the glyph's ink on the scanout.
-#
-# M152c (issue #2917) — runs 05/06 are the shelf pair: run 05 picks two
-# emoji in stay mode (recents accumulate inside the instance — the card's
-# named limitation is that close-on-pick drops them), pins the first as a
-# favorite, and ctrl-shift-s has the seat collect the v2 blob into
-# SESSION.TABS; run 06 is the restore boot, where the re-exec'd picker's
-# own restored markers read the favorite and the recents row back.
-#
-# REPEAT SEMANTICS: the armed share persists across iterations, so each
-# leg must be iteration-safe. Runs 02/03 are bare-shim legs that write no
-# share state. Runs 01/04/05 exec a live seat, and the seat persists
-# SESSION.TABS/SESSION.PANES on every tab attach/detach — each boot's
-# script re-rm's both so a prior iteration's strip cannot restore extra
-# tabs over the journey. Run 05 re-rm's them too (it makes run 06's) and
-# run 06 is the consumer — it must not rm.
+# go-emoji.spec — class-B gate for the GOEMOJI picker, clipboard, and shelf state.
+# Run 01 under the live seat is the policy negative: uid_user picks are refused and the
+# clipboard stays empty. Runs 02/03 use `exec -u0`; the first probes real glyph art and
+# tab picks on the kernel clipboard, the second pastes the typed clipboard into GOEDIT.
+# Run 04 is the chord-summon acceptance path. Runs 05/06 collect and restore favorites
+# and recents; close-on-pick dropping recents is the app's named limitation.
+# The staged font manifest must resolve the coverage faces; `manifest=missing` degrades
+# kaomoji chain paint to the bitmap face and is not a pass.
+# The share persists across repeats. Seat-using legs remove SESSION.TABS/SESSION.PANES
+# before use, except run 06, which is the restore consumer and must not remove them.
 
 vgate_name go-emoji "issue #2799+#2800+#2917: GOEMOJI.ELF picks a covered glyph by fuzzy name; the pick lands text/plain on the typed clipboard; K=3 chord-summon/pick/paste acceptance journey; recents/favorites shelf survives the seat snapshot"
 vgate_share seed

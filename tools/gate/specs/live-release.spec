@@ -1,44 +1,9 @@
-# live-release.spec -- M112c (issue #2415) class-B gate: a release is a
-# guest command — the guest assembles what the host boots.
-#
-# Run 01 is the M112a fleet leg verbatim in shape: `GOBUILD.ELF fleet` at
-# the monitor's own nesting depth over the staged SRC tree, its products
-# landing in BUNDLE/ and its manifest at FLEET.MF.
-#
-# Run 02 execs `GORELEASE.ELF assemble`: it verifies the sha-pinned host
-# boot inputs (BOOTIN.MF vs the staged BOOTAA64.EFI/KERNEL.BIN), checks
-# every built FLEET.MF row is in BUNDLE/ at its guest= sha256, collects the
-# rest of the bundle (APPS.TXT + SETTINGS.TXT + the driver + staged
-# assets), streams a GPT+FAT32 boot image to RELEASE.IMG, and writes the
-# RELEASE.MF manifest. The kernel's FAT support is read-only
-# (kernel/src/fat32_ro.zig) and never touches the boot volume, so the
-# writer is userspace Go — user/go/release is a byte-exact port of
-# image/mkfat32.py, which the run-02 asserts prove by building the
-# reference image from the same inputs and comparing bytes.
-#
-# (The one-shot `gorelease release` verb still drives the fleet as a
-# spawned child for standalone use; the gate splits it so the fleet churn
-# does not run under an extra resident process — kernel max_tasks was 16,
-# 64 after M129b / #2611.)
-#
-# Run 03 boots the guest-built image (--overlay-base RELEASE.IMG) with the
-# guest-built bundle armed as the share (--cvc-file BUNDLE/) and execs the
-# driver's own smoke verb: every kind=fleet manifest row is spawned and
-# observed — the fleet smoke markers the card asks for.
-#
-# HOST PREREQUISITES (the setup fails honestly when any is missing):
-#   bash tools/go/build-gorelease.sh   -> .build/go/GORELEASE.ELF
-#   bash tools/go/build-gobuild.sh     -> .build/go/GOBUILD.ELF
-#   bash tools/go/build-gotool.sh      -> .build/go/GOCMD*.ELF
-#   bash tools/go/stage-selfhost.sh    -> .build/go/selfhost/
-#   bash tools/go/build-*.sh           -> .build/go/<FLEET>.ELF (REF/ column)
-#
-# exec-order: assert-proven -- run 01 ends on `fleet: fleet ` (the driver's
-# own summary line), runs 02/03 on the driver's `release: exit rc=` sentinel
-# (printed on every path, so a failure ends promptly rather than riding the
-# timeout). The green asserts require program-printed OK lines plus the
-# guest-written artifacts on the share — a driver that never ran cannot go
-# green (SPEC.md).
+# live-release.spec — guest-assembled release media: fleet build, manifest verification, GPT+FAT32 image writing, reference byte comparison, boot smoke.
+# Kernel FAT is read-only and never writes boot media; userspace Go is deliberately the writer.
+# Fleet and assemble are split so fleet churn does not run under an extra resident process within the task budget.
+# Run 03 boots guest-built RELEASE.IMG with guest-built BUNDLE as share; smoke evidence comes from those artifacts, not original build tree.
+# HOST PREREQUISITES: setup checks GORELEASE/GOBUILD/toolchain/selfhost and fleet ELFs.
+# exec-order: assert-proven — legs end on driver sentinels; green requires program OK lines plus guest-written artifacts.
 
 vgate_name live-release "M112c #2415: the guest assembles a bootable GPT/FAT32 image + share bundle; the host boots the result"
 vgate_share seed

@@ -1,71 +1,13 @@
-# go-calc.spec -- Go calculator (CALC.BIN successor, issue #1378; second
-# pass #2201) class-B gate: a fixed-point decimal + programmer-mode calc
-# opens inside Zig TABWM (or the bare shim for the pad-click leg), types a
-# short expression, and reports the result.
-#
-# user/go/calc is a tabapp client: init -> declare (kind-8 WM_RPC) -> present
-# -> accept injected keystrokes (Win_DOWN arg1 is the Unicode codepoint) or
-# pointer taps (EvMouseDown hit-tests the pad) -> evaluate -> write
-# /host/CALC/RESULT.TXT -> WIN_CLOSE exits. Zig CALC.BIN is gone (M62h /
-# #1406). Kernel untouched.
-#
-# #2201 second-pass coverage:
-#   run 01  the original integer regression leg (12-3=9), unchanged
-#   run 02  decimal leg: '.', '/' and '+' chords drive 1.5/4=0.375 and
-#           2+3.5=5.5 — fixed-point division with round-half-away, and an
-#           exact decimal add (never the float 5.5000000000000004)
-#   run 03  programmer keyboard leg: 'p' toggles the mode, hex digits
-#           enter and display in HEX (FF-1=FE), then the radix row's
-#           keyboard path (#3701): ctrl-o/ctrl-b drive the same doBase the
-#           pad's OCT/BIN cells own — '10-1=7' in OCT, '10-1=1' in BIN
-#   run 04  the PAD leg: --pointer-virtio clicks hit-test real pad buttons.
-#           It must run under the bare shim (no seat): with a WM registered,
-#           the kernel fans the raw pointer stream to the seat and never
-#           delivers MOUSE_* to user windows (pointer_tick early-return,
-#           driving_award); the seat's own content forward (slot-65 cmd 15)
-#           only feeds terminal selection/mouse-reports, not app events.
-#           Under the shim the kernel's own hit path pushes MOUSE_DOWN/UP
-#           to the hit user window, so FE,AND,0F,= really clicks the pad.
-#   run 05  M104h (#2275): the migrated surface, as PIXELS. Bare shim like
-#           run 04 so the window keeps its declared 512x384 at (32,32); a
-#           kind-4 snapshot on a settled rx echo probes the §2.2 rounded
-#           pad plates (outer corner pixels stay window-Bg, never Border),
-#           the Border stroke + BtnIdle faces, the bitmap '7' label ink,
-#           and the Ink digits a typed '12+3' leaves in the display — the
-#           draw-engine composite end-to-end, discriminated from the v1
-#           flat-rect path by the corner probe. The trailing 't' presses
-#           the copy verb on an EMPTY tape: the staged notice paints the
-#           strip's bottom row in Warning ink — #3701's visible-refusal
-#           candidate, probed as Warning pixels.
-#
-# M192c (#3248) legs — the appver-1 envelope, the bounded tape, the copy verb:
-#   run 06  state leg (GOTABWM): 'p' + 'f,f,-,1,return' puts the app in
-#           programmer mode with one tape entry ('HEX FF-1=FE'); 't' runs
-#           the copy verb — refused under a seat-launched uid_user (the
-#           kernel buffer is CAP_CLIPBOARD/seat-only; the marker names the
-#           rc). ctrl-shift-w closes the tab so the seat collects the
-#           envelope, ctrl-shift-t re-execs: 'gocalc: state restored
-#           mode=prog tape=1 last=HEX FF-1=FE' is the byte-for-byte proof
-#           that mode AND tape came back.
-#   run 07  the copy verb lands: `exec -u0` is the capable path (the
-#           go-sheet clipboard-leg convention — a seat-launched app runs
-#           uid_user without caps). 't' publishes the tape as text/plain
-#           on the kernel buffer and the monitor's `clip` reads the exact
-#           bytes back — 'clip: HEX FF-1=FE'.
-#
-# The load-bearing evidence is NOT only the app's own markers: each run's
-# last assert reads the share file back ON THE HOST and requires it to
-# equal the typed expression plus the result, so a stub that printed
-# success without doing the arithmetic cannot pass.
-#
-# HOST PREREQUISITE (fails the gate honestly when missing):
-#   bash tools/go/build-gocalc.sh   ->  .build/go/GOCALC.ELF
-#   bash tools/go/build-gotabwm.sh  ->  .build/go/GOTABWM.ELF  (run 06)
-#
-# exec-order: assert-proven -- every run ends on an rx- marker only its
-# script prints, and the stage gate that forwards the close/echo waits on
-# the app's own `gocalc: result ` line; a program that never ran cannot
-# pass.
+# go-calc.spec -- GOCALC.ELF fixed-point decimal/programmer calculator:
+# keyboard radix entry, real pad hit-testing, seat state snapshot/restore,
+# bounded tape, and clipboard copy.
+# The pad-click leg must use the bare shim: once a WM is registered the
+# kernel routes raw pointer input to the seat and user windows never see
+# MOUSE_* events.
+# Seat-launched uid_user lacks CAP_CLIPBOARD, so the refusal is asserted
+# there; the successful copy leg uses exec -u0 and reads exact bytes back.
+# exec-order: assert-proven -- close/echo stages wait on the app's own
+# `gocalc: result ` line. Setup checks build GOCALC and GOTABWM.
 
 vgate_name go-calc "issues #1378/#2201: a fixed-point decimal + programmer-mode calc evaluates keyboard and pad input on VZ"
 vgate_share seed

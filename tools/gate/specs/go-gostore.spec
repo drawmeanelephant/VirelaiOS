@@ -1,41 +1,15 @@
-# go-gostore.spec -- M110c (#2405) class-B: GOSTORE, the GUI store. Browse,
-# search, detail, install, update, remove and rollback as a tab on the
-# DEFAULT Go seat, driving the same signed legs STORE.ELF runs (verify ->
-# fetch -> sha -> publish -> .prev) through package virelai/store linked
-# in-process. STORE stays the scriptable path and the only implementation
-# of the legs — GOSTORE never execs STORE.ELF: seat + GOSTORE + STORE +
-# FLINT would be four concurrent Go runtimes (16 > 13 user slots); linking
-# keeps seat + GOSTORE + FLINT at the proven three-runtime envelope
-# (M65d/#1442). The GUI is driven by --input-string keys; the mid-publish
-# kill is the --kill-at=prev marker hook. The visual check is a class-C
-# owner leg, not this gate.
-#
-# Runs (one share, state persists):
-#   01  browse/search/detail + install, legs visible + GOHELLO exec
-#   02  replica advance + update -> v2 exec
-#   03  rollback -> v1 exec
-#   04  update killed mid-publish (--kill-at=prev): .prev.new survives
-#   05  rollback after the kill -> v1 exec (the .prev target survived)
-#   06  elf_mismatch        07  release_mismatch    08  key_unknown+key_revoked
-#   09  prev_mismatch       10  state_mismatch x2   11  remove
-#   12  install v2 then pin to the prior signed head (v1) -> v1 exec
-#   13  ReleaseDepends resolved install: NEEDY pulls BOUNCE first
-#   14  ReleaseDepends dep_missing refusal
-#
-# HOST PREREQ:
-#   bash tools/go/build-gotabwm.sh -> GOTABWM.ELF
-#   bash tools/go/build-gostore.sh -> GOSTORE.ELF
-#   bash tools/go/build-store.sh   -> STORE.ELF
-#   bash tools/go/build-flint.sh   -> FLINT.ELF
-#   bash tools/go/build-gosh.sh    -> GOSH.ELF
-#   bash tools/go/build-go.sh      -> GOHELLO.ELF
-#   ../flint-server checkout (or FLINT_SERVER_DIR=...): the hook zig-builds
-#   flintd and serves it on 127.0.0.1:4857 (go-gostore's own lane, like
-#   go-flint's 4749 — sibling gates must not share a port, see the LANES
-#   table in tools/lib/port_guard.py).
-#
-# exec-order: assert-proven -- every phase anchors on a guest marker, and
-# each run ends on a script-owned echo or the killed process's reap line.
+# go-gostore.spec -- GOSTORE.ELF GUI store on the default Go seat: browse,
+# install, update, rollback, remove, dependency resolution, and signed
+# negative-release cases against the hermetic flintd lane.
+# GOSTORE links package virelai/store in-process and must not exec STORE.ELF:
+# seat+GOSTORE+STORE+FLINT would exceed the proven user-task envelope.
+# Runs intentionally share one persistent share; mid-publish kill leaves
+# .prev.new and the following rollback proves the .prev target survived.
+# flintd serves 127.0.0.1:4857, this spec's exclusive lane; sibling gates
+# must not share it (tools/lib/port_guard.py owns the lane discipline).
+# exec-order: assert-proven -- each phase anchors on guest markers and ends
+# on a script echo or the killed process's reap line. Setup checks the
+# required Go ELFs, flint checkouts, and staged probe artifacts.
 
 vgate_name go-gostore "M110c #2405: GOSTORE GUI — browse/search/detail/install/update/remove/rollback through STORE's signed legs on the default seat"
 vgate_share none
@@ -320,7 +294,7 @@ vgate_assert 02 serial-absent 'sig_invalid'
 vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 python-archive tools/gate/spec-support/go-gostore.pyar assert-02-python-01
 
-vgate_assert 02 python-archive tools/gate/spec-support/go-gostore.pyar assert-02-python-02
+vgate_assert 02 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
 
 # ---- 03: rollback through the GUI -> v1 runs -------------------------------
 vgate_run 03 -- \
@@ -351,7 +325,7 @@ vgate_assert 03 serial-absent 'store: refuse'
 vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 python-archive tools/gate/spec-support/go-gostore.pyar assert-03-python-01
 
-vgate_assert 03 python-archive tools/gate/spec-support/go-gostore.pyar assert-03-python-02
+vgate_assert 03 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
 
 # ---- 04: update killed mid-publish — the .prev target must survive ---------
 vgate_run 04 -- \
@@ -381,7 +355,7 @@ vgate_assert 04 serial-absent 'store: update ok'
 vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 python-archive tools/gate/spec-support/go-gostore.pyar assert-04-python-01
 
-vgate_assert 04 python-archive tools/gate/spec-support/go-gostore.pyar assert-04-python-02
+vgate_assert 04 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
 
 # ---- 05: rollback after the kill — the .prev target re-materializes --------
 vgate_run 05 -- \
@@ -411,7 +385,7 @@ vgate_assert 05 serial-absent 'store: refuse prev_mismatch'
 vgate_assert 05 serial-absent '[EXC] parking:'
 vgate_assert 05 python-archive tools/gate/spec-support/go-gostore.pyar assert-05-python-01
 
-vgate_assert 05 python-archive tools/gate/spec-support/go-gostore.pyar assert-05-python-02
+vgate_assert 05 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
 
 # ---- 06: elf_mismatch through the GUI update --------------------------------
 vgate_run 06 -- \
@@ -438,7 +412,7 @@ vgate_assert 06 serial-absent 'store: update ok'
 vgate_assert 06 serial-absent '[EXC] parking:'
 vgate_assert 06 python-archive tools/gate/spec-support/go-gostore.pyar assert-06-python-01
 
-vgate_assert 06 python-archive tools/gate/spec-support/go-gostore.pyar assert-06-python-02
+vgate_assert 06 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
 
 # ---- 07: release_mismatch — the tampered manifest refuses at browse --------
 vgate_run 07 -- \
@@ -462,7 +436,7 @@ vgate_assert 07 serial-absent 'gostore: stream rel release'
 vgate_assert 07 serial-absent 'store: install ok'
 vgate_assert 07 serial-absent '[EXC] parking:'
 
-vgate_assert 07 python-archive tools/gate/spec-support/go-gostore.pyar assert-07-python-01
+vgate_assert 07 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
 
 # ---- 08: key_unknown + key_revoked — GUI install attempts refuse by name ---
 vgate_run 08 -- \
@@ -488,7 +462,7 @@ vgate_assert 08 serial-count 'gostore: install rc=1' 2
 vgate_assert 08 serial-absent 'store: install ok'
 vgate_assert 08 serial-absent '[EXC] parking:'
 
-vgate_assert 08 python-archive tools/gate/spec-support/go-gostore.pyar assert-08-python-01
+vgate_assert 08 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
 
 # ---- 09: prev_mismatch — torn .prev refuses the GUI rollback ---------------
 vgate_run 09 -- \
@@ -513,7 +487,7 @@ vgate_assert 09 serial-contains 'gostore: rollback rc=1'
 vgate_assert 09 serial-absent 'store: rollback ok'
 vgate_assert 09 serial-absent '[EXC] parking:'
 
-vgate_assert 09 python-archive tools/gate/spec-support/go-gostore.pyar assert-09-python-01
+vgate_assert 09 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
 
 # ---- 10: state_mismatch — torn live ELF refuses update AND rollback --------
 vgate_run 10 -- \
@@ -538,7 +512,7 @@ vgate_assert 10 serial-absent 'store: update ok'
 vgate_assert 10 serial-absent 'store: rollback ok'
 vgate_assert 10 serial-absent '[EXC] parking:'
 
-vgate_assert 10 python-archive tools/gate/spec-support/go-gostore.pyar assert-10-python-01
+vgate_assert 10 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
 
 # ---- 11: remove through the GUI --------------------------------------------
 vgate_run 11 -- \
@@ -564,7 +538,7 @@ vgate_assert 11 serial-absent 'store: refuse'
 vgate_assert 11 serial-absent '[EXC] parking:'
 vgate_assert 11 python-archive tools/gate/spec-support/go-gostore.pyar assert-11-python-01
 
-vgate_assert 11 python-archive tools/gate/spec-support/go-gostore.pyar assert-11-python-02
+vgate_assert 11 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
 
 # ---- 12: install the v2 head, then pin to the prior signed head (v1) -------
 vgate_run 12 -- \
@@ -598,7 +572,7 @@ vgate_assert 12 serial-absent 'store: refuse'
 vgate_assert 12 serial-absent '[EXC] parking:'
 vgate_assert 12 python-archive tools/gate/spec-support/go-gostore.pyar assert-12-python-01
 
-vgate_assert 12 python-archive tools/gate/spec-support/go-gostore.pyar assert-12-python-02
+vgate_assert 12 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
 
 # ---- 13: ReleaseDepends resolved — NEEDY pulls BOUNCE first ----------------
 vgate_run 13 -- \
@@ -628,7 +602,7 @@ vgate_assert 13 serial-contains 'virelai-go DP'
 vgate_assert 13 serial-absent '[EXC] parking:'
 vgate_assert 13 python-archive tools/gate/spec-support/go-gostore.pyar assert-13-python-01
 
-vgate_assert 13 python-archive tools/gate/spec-support/go-gostore.pyar assert-13-python-02
+vgate_assert 13 python-archive tools/gate/spec-support/go-gostore.pyar assert-01-python-02
 
 # ---- 14: dep_missing — ORPHAN names a release no stream carries ------------
 vgate_run 14 -- \

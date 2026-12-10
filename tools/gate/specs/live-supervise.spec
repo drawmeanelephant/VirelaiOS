@@ -157,7 +157,7 @@ vgate_assert resource2 serial-absent 'svfixture: uncooperative'
 vgate_assert resource2 serial-absent 'fatal error:'
 vgate_assert resource2 share-contains CRASH/SVFIXMEM.TXT 'outcome=restart=2/2 status=140 backoff_s=0'
 vgate_assert resource2 share-contains CRASH/SVFIXCPU.TXT 'outcome=restart=2/2 status=141 backoff_s=0'
-vgate_assert resource2 python-archive tools/gate/spec-support/live-supervise.pyar assert-resource2-python-01
+vgate_assert resource2 python-archive tools/gate/spec-support/live-supervise.pyar assert-resource1-python-01
 
 vgate_run resource3 -- --screen '$RUN_DIR/screen-resource3' \
     --script '$RUN_DIR/resource-switch.txt' --script-after 'svc: failed name=memuncoop reason=restart-limit ' \
@@ -172,7 +172,7 @@ vgate_assert resource3 serial-absent 'svfixture: uncooperative'
 vgate_assert resource3 serial-absent 'fatal error:'
 vgate_assert resource3 share-contains CRASH/SVFIXMEM.TXT 'outcome=restart=2/2 status=140 backoff_s=0'
 vgate_assert resource3 share-contains CRASH/SVFIXCPU.TXT 'outcome=restart=2/2 status=141 backoff_s=0'
-vgate_assert resource3 python-archive tools/gate/spec-support/live-supervise.pyar assert-resource3-python-01
+vgate_assert resource3 python-archive tools/gate/spec-support/live-supervise.pyar assert-resource1-python-01
 # M225a (#4109): measure each shipped network service alone. The boot starts
 # seat-only, captures the quiet resources baseline, then reloads exactly one
 # service into the live manifest. The post-listen resources read happens

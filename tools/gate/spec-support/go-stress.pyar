@@ -54,10 +54,6 @@ for i, want in enumerate(pins[:17]):
     pos = idx + len(want)
 print("go-stress run 02: argv replay reproduced the pinned seed sequence")
 # end assert-02-python-01
-# unit assert-02-python-02 lines=2
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check-receipt.py"))
-# end assert-02-python-02
 # unit setup-02 lines=7
 import os, shutil, sys
 share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
@@ -71,10 +67,6 @@ for name in ("HEAP.ELF", "HEAPFIX.ELF", "HEAPBUDG.ELF"):
 import os, runpy
 runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check-heap.py"))
 # end assert-04-python-01
-# unit assert-05-python-01 lines=2
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check-heap.py"))
-# end assert-05-python-01
 # unit assert-06-python-01 lines=17
 import json, math, os, re, statistics
 ser = open(os.environ["VG_SER"], errors="replace").read()

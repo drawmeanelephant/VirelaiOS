@@ -1,83 +1,13 @@
-# go-agentd.spec -- M98 (#2145, ADR 0044) + M109b (#2398, ADR 0052)
-# + M109c (#2399, ADR 0052 D4): the audit trail. Every dispatch — allowed
-# and refused — plus each auth outcome and session open/close leaves a
-# MAC'd RCPT-<epoch>-<seq> file in AGENT/AUDIT/, and the python legs below
-# verify those receipts on the share against the pinned agent-hmac row
-# (the M108 lane shape: one record per file, bounded, signed).
-# class-B: the agent control channel. Run 01 is the full journey on a
-# live seat under virelai-agent/2: the Ed25519 handshake names agent
-# devin, all the verbs green (fs depth, streamed gosh.run, the
-# ui.screenshot stream, the gosh.spawn non-blocking launch — a spawned
-# `sleep 20` answering its pid at once and an `exec GOEDIT.ELF` desk-app
-# launch landing the Edit row, card #3900), the whole in-session
-# refusal matrix, the gosh.run kill path, and a second peer's SYN
-# refused while the session stays intact. Runs 02-04 are the auth
-# negatives (bad signature,
-# pre-auth verb, mute client); run 05 is --allow-exec off with no seat
-# (verb_disabled + seat_absent); runs 06-08 are the v1 startup postures
-# (privileged, no credential, no sandbox root). Run 09 is the cap-absent
-# negative: viewer declares process only, every other verb refuses
-# cap_required:<cap>. Run 10 is the revoked-credential negative
-# (agent_revoked), run 11 the unknown-id negative (agent_unknown).
-# Runs 12-14 are the new ADR 0052 D1 postures: no AGENTS.TXT
-# (no-keyring), an unparseable keyring (keyring-malformed), and no
-# AGENT/AUDIT lane (no-audit). Every run asserts the never-logged
-# sentinels. Run 15 is M139b (#2780): the `input` journey — ui.input
-# types "hi" and clicks into the focused GOEDIT pane over WM_RPC
-# kind 29, the next ui.screenshot sees the repaint, and the named
-# refusals (agent_input_no_focus, too_large, bad_request) land. Run 16
-# is #2977: ui.screenshot scale=1 streams the full 1280x720 RGB565 frame
-# through slot-88 12-row bands under a per-session 2 s rate bound, and
-# the spec's python diffs it downsampled against the scale=8 capture.
-# Run 17 is #2985: the `geom` journey — ui.geometry query over a two-pane
-# split (each answer diffed against the seat's `gotabwm: layout` lines),
-# sash percent=30, and move to space 1 over WM_RPC kind 30. Run 18 is
-# the `geom-deny` leg: watcher declares `window` only, so query serves
-# while move/sash refuse cap_required:input, and WMRPCPROBE.ELF's bound
-# kind-30 frame hears win_geometry_denied from the seat itself. Run 23
-# is #4004: the bounded MCP adapter over the unchanged agentd wire —
-# initialize/tools/list plus proc.list, fs write/read, ui.windows and a
-# cap_required:input refusal all arrive through MCP JSON-RPC.
-#
-# The agent credentials are five pinned Ed25519 seeds; each reaches its
-# harness through $RUN_DIR/<agent>.key (agent id + seed hex, never argv)
-# and the PUBLIC halves reach the guest in AGENTS.TXT (world-readable by
-# design — private keys never enter the VM, ADR 0052 D1). The legacy
-# agent-hmac row stays app-bound to AGENTD.ELF: posture check 2 keeps it
-# as the no-credential probe (it is the M109c receipt key, not the door
-# key). AGENT/SEED.TXT, SUB/DEEP.TXT, WIDE.TXT and the HELLO/NEW
-# expectations are imported from tools/agentctl/agentctl.py so the
-# fixtures live in one place.
-#
-# Runs 07/08/12/13/14 need DIFFERENT shares (no agent-hmac row / no
-# AGENT/ / no AGENTS.TXT / a malformed keyring / no AUDIT lane). A later
-# --cvc-file in a run's own flags overrides the armed share for that
-# boot only, which is how one spec covers every absent-resource posture.
-#
-# Run 01 stages GOCALC LAST for the task pool: scheduler.max_tasks was 16
-# (64 after M129b / #2611) and a Go runtime holds ~4 slots (main + sysmon
-# + startup Ms), so seat + Calc + agentd + a gosh.run child could not
-# coexist. The journey's
-# gosh.run calls all land before ui.windows, so Calc execs when the
-# first 'verb=ui.windows' marker prints -- the harness then polls
-# ui.windows until the Calc row registers, and ui.screenshot runs after
-# the focused Calc is up.
-#
-# ui.windows rides the M97g-F2 bind (owner ruling 2026-10-13): agentd
-# opens its own undeclared window on the first call, walks the ownership
-# challenge, and its bound kind-16 page requests quote the session
-# token. The 'gotabwm: rpc bind id=' marker is the serial proof.
-#
-# ui.screenshot rides slot 88 sys_scanout_read (ADR 0007 amendment,
-# M109b): a bounded read-only scanout copy through uaccess; the verb
-# refuses seat_absent when no seat is registered before touching it.
-#
-# HOST PREREQ:
-#   bash tools/go/build-agentd.sh  -> .build/go/AGENTD.ELF
-#   bash tools/go/build-gosh.sh    -> .build/go/GOSH.ELF
-#   bash tools/go/build-gotabwm.sh -> .build/go/GOTABWM.ELF
-#   bash tools/go/build-gocalc.sh  -> .build/go/GOCALC.ELF
-#   bash tools/go/build-goedit.sh  -> .build/go/GOEDIT.ELF
+# go-agentd.spec -- class-B gate for the agent control channel: live virelai-agent/2 journeys, auth/startup/capability/revocation negatives, and MCP.
+# Every dispatch, auth outcome and session open/close leaves a MAC'd receipt in AGENT/AUDIT; every run asserts the never-logged secret sentinels.
+# The pinned Ed25519 seeds reach harnesses only through files and private keys never enter the VM; AGENTS.TXT is public by design.
+# The legacy agent-hmac row is the receipt key and no-credential probe, not the door key.
+# Runs needing absent or malformed resources arm different shares; a later run-local --cvc-file overrides the armed share for that boot only.
+# Run 01 stages GOCALC last because scheduler slots are tight: gosh.run legs land before ui.windows, and Calc execs when that marker prints.
+# ui.windows uses the ownership-challenge bind: agentd opens an undeclared window and quotes the session token in bound kind-16 requests.
+# ui.screenshot is the bounded read-only slot-88 scanout copy, refuses seat_absent before touching scanout, and scale=1 is rate-bounded.
+# Later legs cover ui.input, ui.geometry and their cap refusals, plus the bounded MCP adapter over the unchanged agentd wire.
+# exec-order is assert-proven: stage gates and final markers are program/seat output rather than script echoes.
 
 vgate_name go-agentd "M109b #2398: AGENTD.ELF v2 - Ed25519 identity, declared caps, bounded verbs"
 vgate_share seed

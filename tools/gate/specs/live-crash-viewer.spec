@@ -112,20 +112,20 @@ vgate_assert 02 serial-contains 'crashview: shown app=CRASHFIX.ELF kind=go frame
 vgate_assert 02 serial-contains 'crashview: frame main.'
 vgate_assert 02 serial-contains 'exited status=2'
 vgate_assert 02 python-archive tools/gate/spec-support/live-crash-viewer.pyar assert-02-python-01
-vgate_assert 02 python-archive tools/gate/spec-support/live-crash-viewer.pyar assert-02-python-02
+vgate_assert 02 python-archive tools/gate/spec-support/live-crash-viewer.pyar assert-01-python-01
 
 vgate_run 03 -- --script '$RUN_DIR/kernel.txt' --script-after 'tasks user-el0 exited status=7' --script-expect 'crashview: done shown=1' --timeout 60
 vgate_assert 03 serial-contains 'crashview: shown app=CRASH.ELF kind=kernel frames=1'
 vgate_assert 03 serial-contains 'crashview: frame (in crasher+0x4)'
 vgate_assert 03 serial-contains 'stack: one recorded PC (not an unwound stack)'
 vgate_assert 03 python-archive tools/gate/spec-support/live-crash-viewer.pyar assert-03-python-01
-vgate_assert 03 python-archive tools/gate/spec-support/live-crash-viewer.pyar assert-03-python-02
+vgate_assert 03 python-archive tools/gate/spec-support/live-crash-viewer.pyar assert-01-python-01
 
 vgate_run 04 -- --script '$RUN_DIR/twice.txt' --script-after 'tasks user-el0 exited status=7' --script-expect 'crashview: done shown=' --timeout 60
 vgate_assert 04 serial-count 'crashview: shown app=CRASHFIX.ELF kind=go frames=' 2
 vgate_assert 04 serial-contains 'crashview: done shown=2'
 vgate_assert 04 python-archive tools/gate/spec-support/live-crash-viewer.pyar assert-04-python-01
-vgate_assert 04 python-archive tools/gate/spec-support/live-crash-viewer.pyar assert-04-python-02
+vgate_assert 04 python-archive tools/gate/spec-support/live-crash-viewer.pyar assert-01-python-01
 
 vgate_run 05 -- --script '$RUN_DIR/reopen.txt' --script-after 'tasks user-el0 exited status=7' --script-expect 'crashview: done shown=' --timeout 60
 vgate_assert 05 serial-contains 'crashview: reopened app=CRASHFIX.ELF pid='

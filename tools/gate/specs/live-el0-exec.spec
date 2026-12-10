@@ -139,12 +139,12 @@ if any(tag.startswith(kind) for kind in ("sdk-oom", "sdk-reserve", "sdk-panic"))
 print(tag + ": exact post-reap page recovery")
 PY
 vgate_assert sdk-env python-archive tools/gate/spec-support/live-el0-exec.pyar assert-sdk-env-python-02
-vgate_assert sdk-launch python-archive tools/gate/spec-support/live-el0-exec.pyar assert-sdk-launch-python-02
-vgate_assert sdk-oom python-archive tools/gate/spec-support/live-el0-exec.pyar assert-sdk-oom-python-01
-vgate_assert sdk-reserve python-archive tools/gate/spec-support/live-el0-exec.pyar assert-sdk-reserve-python-01
-vgate_assert sdk-panic python-archive tools/gate/spec-support/live-el0-exec.pyar assert-sdk-panic-python-01
-vgate_assert sdk-io python-archive tools/gate/spec-support/live-el0-exec.pyar assert-sdk-io-python-02
-vgate_assert sdk-unsupported python-archive tools/gate/spec-support/live-el0-exec.pyar assert-sdk-unsupported-python-01
+vgate_assert sdk-launch python-archive tools/gate/spec-support/live-el0-exec.pyar assert-sdk-env-python-02
+vgate_assert sdk-oom python-archive tools/gate/spec-support/live-el0-exec.pyar assert-sdk-env-python-02
+vgate_assert sdk-reserve python-archive tools/gate/spec-support/live-el0-exec.pyar assert-sdk-env-python-02
+vgate_assert sdk-panic python-archive tools/gate/spec-support/live-el0-exec.pyar assert-sdk-env-python-02
+vgate_assert sdk-io python-archive tools/gate/spec-support/live-el0-exec.pyar assert-sdk-env-python-02
+vgate_assert sdk-unsupported python-archive tools/gate/spec-support/live-el0-exec.pyar assert-sdk-env-python-02
 
 vgate_file threads.txt <<'EOF'
 pages

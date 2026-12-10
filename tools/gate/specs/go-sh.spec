@@ -13,7 +13,6 @@
 # exec-order: assert-proven -- the run ends on `rx-gosh-ok`, which only the
 # stage script prints, and the stage gate waits on `gosh: line echo ay`,
 # which only the typed recall can produce; a shell that never ran cannot pass.
-
 vgate_name go-sh "issue #1449 M68a: GOSH runs the M49 bar as a tab (exec, pipe, redirect, jobs/fg, editing) on VZ"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE

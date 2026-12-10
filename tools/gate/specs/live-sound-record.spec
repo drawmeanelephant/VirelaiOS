@@ -1,21 +1,12 @@
-# live-sound-record.spec -- M118d (issue #2482): GOREC.ELF records N seconds
-# of the v1 capture tuple (S16/48 kHz/mono, slot 92) to a RIFF/WAVE file
-# published crash-safe through vi.WriteFileSafe.
-#
-# Run 01 pins the device-absent named refusal: the stock VMRunner boot has
-# no --sound, slot 91 reports ready=0 and slot 92 answers ENXIO — and a
-# refused record leaves NO file. The assert-time SoundInProbe
-# --sound-in --share leg puts the input stream at index 0 and records 2 s to
-# /host/GOREC/clip.wav; the host then checks the share itself: a byte-exact
-# 44-byte PCM header, the recomputed duration, and sha256(file) == the
-# sha256 the guest printed. Whether frames arrive is the HOST's mic-consent
-# answer (M118b observed: an unentitled launcher is denied without a prompt
-# and the device completes nothing), so BOTH outcomes are pinned — the
-# consented byte-proof or the bounded ETIMEDOUT refusal with no file.
-#
-# HOST PREREQUISITE (fails honestly when missing):
-#   bash tools/go/build-gorec.sh    ->  .build/go/GOREC.ELF
-#   bash tools/go/build-gotabwm.sh  ->  .build/go/GOTABWM.ELF (run 02's seat)
+# live-sound-record.spec -- GOREC.ELF records the v1 capture tuple
+# (S16/48 kHz/mono, slot 92) to a crash-safe RIFF/WAVE file.
+# The no-device boot must fail closed: slot 91 reports ready=0, slot 92
+# answers ENXIO, and no file appears. With SoundInProbe armed, host-side
+# assertions validate the 44-byte PCM header, recomputed duration, and the
+# guest-printed sha256 against share bytes.
+# Whether frames arrive depends on host microphone consent, so both honest
+# outcomes are pinned: consented byte proof, or bounded ETIMEDOUT with no file.
+# Setup checks GOREC.ELF and GOTABWM.ELF.
 
 vgate_name live-sound-record "M118d (#2482) + #4080: GOREC.ELF records N s to WAV via the shared capture pipeline — the host recomputes header, duration and sha256 off the share — and the windowed face picks bounded durations and atomic numbered clip names"
 vgate_share seed

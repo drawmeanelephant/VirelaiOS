@@ -1,81 +1,15 @@
-# live-dev-loop.spec -- M107f (issue #2323) + M138d (issue #2778) class-B:
-# the STANDING dev-loop acceptance gate, K=3 via vgate_repeat. One scripted
-# pass per boot over the whole in-guest story, every chain marker observed
-# on all three iterations: `flint init` on a staged base program -> add +
-# commit -> a heredoc script scaffolds main.go (M138a gosh `<<`) ->
-# GOBUILD.ELF fails with a positioned `gobuild: diag` (ERRORS.TXT, checked
-# host-side) -> GOEDIT opens the file, ctrl-n jumps the diagnostic to its
-# line:col, ctrl-b checks the bracket match (plus the `match none`
-# refusal), and ctrl-s save prints the format named refusal and publishes
-# -> a scripted fix -> rebuild -> the guest-built product runs -> `flint
-# status`/`diff` review -> second commit -> `flint blame` names the new
-# change -> `flint push` over the hermetic --net relay to host flintd ->
-# python assert: stream byte-verbatim, `flint verify --all`, every Change
-# authored by the guest's agent-sign key. The heavyweight capstone (every
-# source byte through a GOEDIT paste lane) is live-godiff-loop; this is the
-# cheap standing form — scripted edits, no seat, three boots per iteration.
-#
-# M181b (#3157): runs 04-05 extend the loop past the first machine — the
-# dev loop ends in a stranger's VM. Run 04 rides VM A's same share and
-# relay: STORE.ELF publishes the guest-built product (`store publish`
-# renders release/release.go, commits it signed under the guest's
-# agent-sign key into the SAME stream `main`, and refreshes the
-# /host/DROP/main/ channel drop), then FLINT.ELF pushes the release to
-# flintd — iteration 1 lands `changes=1`, later iterations' identical
-# manifest is `push up to date`. The run-04 python folds flintd's head for
-# release/release.go coverage, pins ReleaseELFSHA256 to both the share's
-# LOOPAPP.ELF and the drop's, re-runs host `flint verify --all`, and then
-# rebuilds vmb-share from scratch — GOSH/FLINT/STORE ELFs, wm=none, an
-# OWNERS.TXT making FLINT.ELF/STORE.ELF uid_system-owned (app-bound
-# secrets are invisible without it), a SECRETS.TXT carrying only
-# `flint-remote` bound to FLINT.ELF,STORE.ELF (NO agent-sign: VM B can
-# verify and install but cannot sign), a FLINT/TRUSTED.TXT pinning only
-# VM A's public key, VM A's DROP/main/ copied in, and BADDROP/main/ — the
-# same drop with one ELF byte flipped.
-# Run 05 boots VM B on that share over the same relay: `store install main
-# --channel=/host/BADDROP` clones the stream and refuses elf_mismatch, the
-# /host/DROP install verifies, installs, and the product runs —
-# `devloop: answer=43`, the same line run 02 printed. No host-minted
-# release anywhere in the chain.
-#
-# REPEAT SEMANTICS (M138d): the armed share persists across iterations, so
-# the spec keeps ONE workspace on ONE stream and replays real history.
-# J1 restores the base sources, then init lands 'init ok' on iteration 1
-# and 'flint: refuse ws_exists' later (the DEVLOOP-INIT-FRESH/-EXISTS
-# branches) — the base restore makes each iteration's first commit a real
-# revert-to-base change, so run 03's push APPENDS two changes per
-# iteration to the server's stream 'main' (a second `create` of stream
-# "main" is the stream_exists refusal a fresh-store model hits). The
-# run-03 python pins the stream's dev-loop Change count — even and
-# growing by 2 once the release Changes run 04 lands are excluded — the
-# head, and blame's attribution of AnswerPlusOne to that head.
-#
-# HOST PREREQS:
-#   bash tools/go/build-gosh.sh    -> .build/go/GOSH.ELF
-#   bash tools/go/build-flint.sh   -> .build/go/FLINT.ELF
-#   bash tools/go/build-gobuild.sh -> .build/go/GOBUILD.ELF
-#   bash tools/go/build-gotool.sh  -> .build/go/GOCMD{COMPILE,LINK}.ELF
-#   bash tools/go/build-goedit.sh  -> .build/go/GOEDIT.ELF
-#   bash tools/go/build-store.sh   -> .build/go/STORE.ELF
-#   bash tools/go/stage-selfhost.sh -> .build/go/selfhost/{GOIMPORT.CFG,
-#                                      GOPKGS.TXT,GPKG_*.a}
-#   ../flint-server + ../flint-client checkouts (see live-flint-loop.spec)
-# exec-order: assert-proven -- run 01 ends on `goedit: saved ` (a marker
-# only the editor prints after the last chord), run 02 on the J2-DONE echo
-# a sequential gosh `source` reaches only after the staged-set review, run
-# 03 on `flint: push up to date` after the second commit + both pushes,
-# run 04 on the J4-DONE echo after publish + push, run 05 on
-# `devloop: answer=` once the installed product runs on VM B.
-# Transports: run 01 rides the armed cv channel like every console gate;
-# run 02 mounts --virtio-fs because the link's ~15 MiB of archive reads
-# faulted once on pure cv (live-godiff-loop's note), and run 03 needs it
-# outright — FLINT's push-time streams/ listing is virtiofs-only (the
-# v1 DirList fallback truncates the 41-char stream names). cv writes are
-# synchronous host IO (VFWire FileHandle.write), so run 01's cv-side
-# edits are visible to run 02's virtio-fs reads. wm=none keeps the seat's
-# EL0 slots for the toolchain children (live-goedit-diags run 02's wall).
-# Runs 04-05 keep run 03's virtio-fs + relay shape; run 05 retargets both
-# share channels onto vmb-share — the armed share stays VM A's.
+# live-dev-loop.spec — the standing in-guest dev-loop acceptance gate, K=3 by vgate_repeat.
+# Each pass edits, diagnoses, builds, runs, reviews, commits, blames, and pushes real flint
+# history, then publishes the guest-built product and installs it in a stranger VM. No host-
+# minted release is anywhere in the chain.
+# VM B can verify and install but cannot sign: its share carries only flint-remote secrets,
+# app-bound rows, and VM A's public key. BADDROP differs by one ELF byte and must refuse elf_mismatch.
+# Repeats intentionally keep one workspace on one stream. The base restore makes each iteration
+# a real revert-to-base change; init may therefore answer ws_exists after iteration 1, and pushes append.
+# The python stream-count/head/blame checks are what distinguish real replayed history from a fresh-store model.
+# virtio-fs is required for the link-heavy and flint push legs: push-time stream listing does
+# not survive the cv DirList fallback. cv writes remain synchronous, so earlier cv edits are visible.
+# wm=none preserves EL0 child slots for the toolchain; run 05 retargets both share channels to vmb-share.
 
 vgate_name live-dev-loop "issue #2323 M107f + #2778 M138d + #3157 M181b: standing dev-loop gate — init, heredoc scaffold, GOEDIT diag-jump/bracket/save, fix, build, run, commit, blame, push, host-verified; then publish + a stranger VM's verify/install/run — K=3"
 vgate_share seed

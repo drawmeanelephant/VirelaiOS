@@ -1,59 +1,13 @@
-# go-gostalgia.spec -- M95b (#2010) + M95c (#2011) + M95f (#2014): the
-# pinned Gostalgia tree built as a GOOS=virelai guest through the overlay
-# mechanism. Run 01 is the M95b adapter gate (mem:// IPC, file primitives,
-# sys_exec'd child, in-band shutdown) and is unchanged. Runs 02-04 are the
-# M95c terminal backend gate: GOSTALGIA.ELF's Bubble Tea v1 shell on a
-# GOTABWM-hosted window tty, driven by real HID keystrokes — never
-# synthetic app input. Runs 06-07 are the M95f packaging gate: the
-# APPS.TXT v2 row launched from the seat's own launcher over real HID,
-# the hosted window on the strip + kernel registry with its title, and
-# clean exit back to the desktop.
-#
-#   run 02: render + echo + typed `exit` -> status 0. The exec waits for
-#           `gotabwm: present` — the seat's adoption handoff then leaves
-#           the new tab focused with no `dui focus <n>` (window ids
-#           recycle; the seat's own chrome can hold a pinned one).
-#   run 03: seat relayout resize + WIN_CLOSE. ctrl-shift-v cycles the
-#           live seat's split (needs the staged CHARMHELLO tab), both
-#           panes re-rect through wm_apply_rect -> WIN_RESIZE -> 80x19.
-#   run 04: text-grid readback — kernel selection -> ctrl-shift-c copy ->
-#           monitor `clip` — proves typed commands reached the shell and
-#           its replies painted the grid; ctrl-c exits via the sig seam.
-#   run 05: font-zoom resize — `font large` is the kernel's own WIN_RESIZE
-#           delivery (M80i): the bound grid re-flows to the 10x21 rung and
-#           the app re-reads TerminalCell — 80x40 -> 80x31.
-#   run 06: launcher exec — ctrl-space + typed filter `gostalgia` + Return
-#           over real HID runs the APPS.TXT v2 row's argv; `exit` typed on
-#           the bound tty exits 0; a post-exit Enter on the emptied strip
-#           re-opens the launcher (desktop took the keyboard back).
-#   run 07: same launch, then the rail close-x click (rightmost 16 px of
-#           the single cell, y<22) drives closeTabByID -> WmctlWinClose ->
-#           WIN_CLOSE -> the same in-band shutdown seam -> status 0.
-#   run 08: M95g acceptance (#2015) — the full guest journey in one cold
-#           boot: seat -> launcher exec -> the marker-paced shell session
-#           (launch + echo, dir + type on the seeded manifest, apps
-#           LIVE/READY, a clipboard-pasted `call fs/read` byte channel)
-#           -> a marker-triggered raw-framebuffer snapshot whose glyph
-#           decode proves the seeded document byte-exact -> typed `exit`
-#           -> status 0, window gone, focus on the desktop.
-#   run 09: M195a (#3306) durable home, write half — a launcher-exec'd
-#           shell (the seat hands focus, no hardcoded window id) pastes a
-#           clip-seeded `call fs/write` that lands keep.txt under
-#           /users/guest, which the card's mount binds to /host/GS/home;
-#           share-equals proves the bytes are on the armed share (a
-#           memory-backed env could never put them there).
-#   run 10: durable home, readback half — a fresh boot over the same
-#           share mounts the same host root and `type keep.txt` answers
-#           fs/read ok: bytes written by a process that no longer exists,
-#           on a boot that never ran it.
-#
-# HOST PREREQUISITE: `.build/go/GSSMOKE.ELF` and `.build/go/GOSTALGIA.ELF`
-# via `bash tools/go/build-gostalgia.sh` (overlay leg; --no-overlay is the
-# fail-before leg — the staged pin has no cmd/gssmoke and refuses).
-#
-# exec-order: assert-proven -- every run ends on markers only the exec'd
-# program emits (`gostalgia: done`, `procs GOSTALGIA.ELF exited status=0`,
-# `gssmoke: done`); no script-supplied echo gates a run's end.
+# go-gostalgia.spec — Gostalgia as a GOOS=virelai guest: adapter proof, Bubble Tea shell
+# over a GOTABWM tty, launcher packaging, durable-home write/readback, and the full journey.
+# Input is real HID only; synthetic app input would not prove the terminal chain.
+# Runs depend on seat focus handoff after launcher exec — never hardcode recycled window ids.
+# Resize proof has two distinct seams: ctrl-shift-v relayout and kernel font-zoom WIN_RESIZE.
+# The clipboard `call fs/read` and fs/write legs prove byte channels through the shell, not
+# merely painted output; durable-home readback must come from a fresh boot over the same share.
+# `--no-overlay` is the fail-before control because the staged pin lacks cmd/gssmoke.
+# HOST PREREQUISITES: setup checks GSSMOKE/GOSTALGIA built by tools/go/build-gostalgia.sh.
+# exec-order: assert-proven — runs end only on program/kernel exit markers, not script echoes.
 
 vgate_name go-gostalgia "M95b/c: pinned Gostalgia on Virelai — gsport adapters + Bubble Tea v1 on a bound GOTABWM window tty"
 vgate_share seed
@@ -337,7 +291,7 @@ vgate_assert 03 serial-absent 'panic:'
 
 # Same semantic correlation as runs 02/05: gostalgia's bound window is
 # the seat's first adopted+focused tab (charmhello adopts second).
-vgate_assert 03 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-03-python-01
+vgate_assert 03 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-02-python-01
 
 # Same between-run delete as tag 02: run 03's declares (gostalgia +
 # charmhello) wrote two SESSION.TABS rows; boot 04 would otherwise
@@ -402,7 +356,7 @@ vgate_assert 04 serial-absent 'exited status=139'
 vgate_assert 04 serial-absent 'panic:'
 
 # Same semantic correlation as runs 02/03/05.
-vgate_assert 04 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-04-python-01
+vgate_assert 04 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-02-python-01
 
 # The readback: `clip` prints the whole clipboard after one `clip: ` prefix,
 # so a multi-row copy lands as the `clip:` line plus continuation rows. The
@@ -471,7 +425,7 @@ vgate_assert 05 serial-absent 'panic:'
 # the seat adopted AND the window it host-focused — the exit chords land
 # on the bound tty without a `dui focus <n>` (which once refocused the
 # recycled id the seat's leak probe was holding).
-vgate_assert 05 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-05-python-01
+vgate_assert 05 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-02-python-01
 
 # The large-font frame still carries the lipgloss border (ANSI 62) and the
 # accent line (117): a repaint that never ran would leave the border at the
@@ -626,7 +580,7 @@ vgate_assert 07 share-contains SESSION.TABS 'Gostalgia'
 # leave the desktop in the same state the typed `exit` did.
 vgate_assert 07 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-07-python-01
 
-vgate_assert 07 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-07-python-02
+vgate_assert 07 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-06-python-02
 
 # Repeat-cycle hygiene, same as tag 05. Run 05's `font large` persists in
 # SETTINGS.TXT across boots (the same hazard the boot-03 restore guards
@@ -856,7 +810,7 @@ vgate_assert 08 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-
 vgate_assert 08 snapshot-archive 'gos-08-after' tools/gate/spec-support/go-gostalgia.pyar assert-08-snapshot-02
 
 # Repeat-cycle hygiene, same as tags 05-07.
-vgate_assert 08 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-08-python-04
+vgate_assert 08 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-05-python-02
 
 # --- boot 09: durable /users/guest — the write half (M195a #3306) --------
 # The card's mount binds the shell's home to a gsport/vfs HostFS over
@@ -969,4 +923,4 @@ vgate_assert 10 serial-absent 'exited status=139'
 vgate_assert 10 serial-absent 'panic:'
 
 # Repeat-cycle hygiene, same as tags 05-08.
-vgate_assert 10 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-10-python-01
+vgate_assert 10 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-05-python-02

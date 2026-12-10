@@ -1,68 +1,12 @@
-# go-snap.spec — M115e (#2464, ADR 0056): GOSNAP.ELF and the armed
-# `snapshot`/`restore` verbs on the virelai-ctl/1 channel.
-#
-# One minted .virelaivm profile carries every run; the share is attached
-# over virtio-fs (the restore-safe device set — a custom-virtio share
-# fails validateSaveRestoreSupport, so like live-suspend-resume the
-# bundle's devices.share is flipped OFF and --virtio-fs carries the same
-# dir) and the ctl listener is armed by the share's uid_system
-# `vsock-ctl` credential (the ADR 0056 pinned vector).
-#
-# The driver is the kernel monitor, NOT GOSH, and each scripted phase
-# carries exactly ONE `exec GOSNAP.ELF ...`: the monitor's exec is
-# asynchronous, so a burst of execs would interleave, and a GOSH parent
-# dies exec'ing a third child (#1449). Marker-gated phases are the
-# machinery made for this — each phase fires only after the previous
-# app's verdict line.
-#
-#   ops-a: ls (empty) -> save BASE -> ls (BASE listed, `bytes=`).
-#          `clip snap-clip-1` was set BEFORE the save and `clip
-#          snap-clip-2` after — the clipboard is the drill's RAM witness.
-#   ops-b: save BASE again (`exists`) -> save `..` (`name_rejected`,
-#          refused locally, never reaches the wire) -> rm BASE WITHOUT
-#          `confirm` (`consent_required`, nothing deleted).
-#   ops-c: restore BASE WITHOUT `confirm` (`consent_required`, nothing
-#          staged) -> restore BASE confirm (host copies the named file
-#          over saved-state/state.vzsave) -> rm BASE confirm (file gone).
-#          Python proves the stage was byte-identical to the snapshot
-#          and that rm removed it.
-#   ld:    `--resume <profile>` reads the staged copy — the machine
-#          rewinds to mid-`gosnap save BASE`, the stale ctl session
-#          closes, and `clip` reads snap-clip-1: the post-save set is
-#          gone with the rewind. THE NAMED BOUND (M119e):
-#          restoreMachineStateFrom saturates at VZErrorDomain Code=12 on
-#          this host, so ld accepts only `SUSPEND-RESUME: restored` +
-#          the rewind transcript or `restore refused code=12` — the
-#          bound live-suspend-resume already pins.
-#
-#   M125f (#2591) crash auto-snapshot legs, on the same profile:
-#   crash: GOTABWM.ELF hosts GOTABAPP.ELF; ctrl-shift-s stores the app's
-#          blob, then `kill GOTABAPP.ELF` is the force-crash — the seat's
-#          released-mirror hook reads the bound owner's status=137 exit,
-#          parks CRASH0 via the ctl snapshot verb, writes CRASHSNAP.LAST,
-#          and re-execs the binary so its own restore_state takes the
-#          pre-crash blob back.
-#   offer: a FRESH boot finds LAST and posts the recovery toast
-#          (`crashsnap offer CRASH0`); a pointer press on the toast is the
-#          Restore gesture — `restore CRASH0` stages state.vzsave and the
-#          one-shot offer file is consumed.
-#   ld-crash: `--resume` continues the crash-moment image: the seat's
-#          crash arm completes post-resume — `crash restart` re-execs the
-#          app and `state restored` is the pre-crash-bytes proof. Same
-#          M119e bound as ld: code=12 is the honest refusal.
-#
-#   #3369 named-store retention cap legs, same profile:
-#   cap:   fills the named store to the host's cap of 8, then saves past
-#          it — oldest-unpinned eviction (WINBASE, CAP0, CAP1 drop) while
-#          the pinned CAP6 survives; `gosnap save` surfaces the eviction
-#          as `gosnap: evicted`. Ends staging `restore CAP6 confirm`.
-#   capld: `--resume` boots the pinned survivor's image — the same
-#          M119e bound applies (code=12 is the honest refusal).
-#
-# HOST PREREQ: bash tools/go/build-gosnap.sh -> .build/go/GOSNAP.ELF
-#              bash tools/go/build-gotabwm.sh -> .build/go/GOTABWM.ELF
-#              bash tools/go/build-tabapp.sh -> .build/go/GOTABAPP.ELF
-#              bash tools/go/build-gosh.sh -> .build/go/GOSH.ELF
+# go-snap.spec -- GOSNAP named snapshots, consent-gated restore/rm, crash auto-snapshots, and named-store retention eviction on one minted profile.
+# Save-capable legs attach the share by virtio-fs because custom-virtio shares fail validateSaveRestoreSupport.
+# Each scripted phase has exactly one `exec GOSNAP.ELF`: monitor exec is asynchronous, bursts interleave, and a GOSH parent can die execing a third child.
+# Marker-gated phases are therefore mandatory ordering, not style.
+# The clipboard is the RAM witness across restore: pre-save content must survive the rewind and the post-save set must disappear.
+# Missing `confirm` must leave both snapshot bytes and staged restore state untouched, while `..` is rejected locally before the wire.
+# Crash recovery depends on the released-mirror hook seeing status=137, parking CRASH0, writing the one-shot offer, and re-execing into the pre-crash blob.
+# Retention eviction must drop oldest unpinned snapshots while the pinned survivor remains restorable.
+# Restore legs accept either the full restored transcript or `restore refused code=12`; that VZErrorDomain saturation is the named host bound.
 
 vgate_name go-snap "M115e #2464: GOSNAP.ELF named snapshots — ls/save/restore/rm, consent-gated, staged --resume restore; #3369 named-store cap eviction + pin"
 vgate_share none

@@ -1,23 +1,10 @@
-# Profiler-only boots: 7 interleaved fixed-work off/on pairs, CNTV on both
-# cores, and the guest's cmd/compile profiled by a monitor-launched PROF.
-# Existing fork/selfhost inputs only; tools/go/build-prof.sh keeps .symtab.
-# Compile the same pinned hello with SSA/GC invariant checks enabled, so this
-# tiny source supplies enough actual compiler CPU work for 100 Hz sampling.
-# GOCMDPROFILE is the named compiler variant, SSA built with -N -l only.
-# Its two existing read-only SSA check sites run 256 checks each, explicitly
-# amplifying this pinned tiny build; never presented as normal build timing.
-# Owner must release M94b's window first. No competing VM/build/test work;
-# hold /tmp/virelai-vz.lock and record uptime before/after (no load floor).
-#
-# M94g (#2007) appends two boots. `session` runs ONE combined OBSERVE
-# process over a real GOEDIT -heap session: ADR 0043 D7 budgets 16 tasks
-# (64 after M129b) and three separate viewers would need 23, so OBSERVE
-# is one four-task
-# process carrying the M94b filtered tracer, the M94c 100 Hz sampler, and
-# the M94d kernel-memstat/in-process-series join. `combined` re-runs the
-# M94c fixed-work fixture under all three at once against the D6 <3%
-# combined-overhead bound (the <2% profiler-only boot above is unchanged).
-# exec-order: assert-proven -- all end markers are emitted by the guest tool.
+# live-observe.spec — profiler overhead/combined observation boots using pinned selfhost inputs, fixed-work pairs, CNTV on both cores, monitor PROF.
+# GOCMDPROFILE is a named compiler variant built -N -l with SSA checks amplifying a tiny pinned compile solely to supply sampler work; never normal build timing.
+# Owner must release M94b's window first; no competing VM/build/test work, hold VZ lock, record uptime before/after because there is no load floor.
+# Combined OBSERVE exists because separate viewers exceed task budget; it carries tracer, sampler, memory-series join in one four-task process.
+# The <2% profiler-only and <3% combined-overhead bounds are separate evidence; do not merge or reinterpret them.
+# exec-order: assert-proven — end markers are emitted by guest tools.
+
 vgate_name live-observe "M94c: 100 Hz IRQ sampler, fixed-work overhead <2%, symbolized Go compile"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE

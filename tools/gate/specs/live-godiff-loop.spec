@@ -1,74 +1,13 @@
-# live-godiff-loop.spec -- M107e (#2322) class-B: THE CAPSTONE PROOF. A real
-# fleet program (GODIFF.ELF, unified context diff) is developed ENTIRELY in
-# the guest on VZ: FLINT.ELF init, every source byte entered through GOEDIT
-# editor sessions, GOBUILD.ELF compiles the guest's own toolchain output,
-# the guest-built product runs and diffs, and in-guest FLINT add/diff/
-# commit/push lands the history on flintd.
-#
-# flintd lane: 127.0.0.1:4752 — its own lane since #3909. It used to share
-# 4748 with live-dev-loop and live-flint-loop, whose setup hooks killed the
-# incumbent listener; tools/lib/port_guard.py now reaps only orphans and
-# refuses a live holder by name.
-#
-# Run 09 (M138c #2777): the guest-built GODIFF.ELF's `-i` viewer opens
-# under the seat, an 's' chord toggles the side-by-side mode, and a
-# scanout probe pins the aligned-hunk signature: on every painted row
-# that carries both change colors, the red removal cell sits strictly
-# left of the green addition cell. The host then verifies the
-# pushed stream byte-for-byte, `flint verify --all`, and pins every
-# Change's author key to the guest's agent-sign key.
-#
-# ---- how source enters the workspace (the card's definition, verbatim) ----
-# "After `flint init`, every source byte entered the workspace through an
-#  in-guest editor session (GOEDIT, typed by a human or driven by runner
-#  --input-string/--script or AGENTD). There must be no host copy into the
-#  workspace dir."
-#
-# The driver here is --script + GOEDIT's own paste, riding the M108b
-# clipboard lane: a setup-spawned feeder (clipfeed.py, written into
-# $RUN_DIR) publishes SIGNED VHI1 CLIP_IN records into the share's
-# HOSTINT/ lane directory — the same signed-record path live-host-clipboard
-# .spec's refusal plants exercise, keyed to the session epoch the seat
-# prints (`gotabwm: hostint armed epoch=`). The seat applies at most one
-# record per composite tick, so the kernel clipboard cycles chunk-by-chunk
-# while the --input-chords' ctrl-v tokens paste each through GOEDIT's real
-# paste op (the `-u0` exec carries cap_clipboard — the M97g gate — the same
-# way go-edit.spec's clipboard leg drove it) and ctrl-s saves.
-#
-# Determinism: pastes pace the lane, not vice versa. The feeder emits the
-# NEXT chunk only after the previous chunk's `goedit: paste` receipt, and
-# the seat polls the lane on every dispatched key event (the M107e
-# consumeSeatEvent hook — a host clipboard item now lands within the
-# keystroke that asked for it instead of waiting up to a whole composite
-# tick), so each filler chord between two ctrl-v's is also a lane poll
-# that applies the just-emitted record before the next paste reads it.
-# The per-run asserts count `clip-in seq=` == `paste n=` == chunk count
-# AND the saved file byte-compares equal to the canonical source, so a
-# raced paste fails the run instead of silently splicing the wrong chunk.
-#
-# Chunks are ~500 B — GOEDIT's clipRead was widened to vsys.ClipboardGetInto
-# (this card) so a paste can carry the kernel clipboard's full 512 bytes;
-# without it the 256-byte vsys staging bound would silently truncate every
-# M108b host paste.
-#
-# exec-order: multi-exec, marker-sequenced. Each stage's program is exec'd
-# only after the previous stage's own serial marker (`gotabwm: hostint
-# armed`, `goedit: saved`, `flint: commit ok`) proves the prior step
-# finished — the async exec contract is never raced. Gosh `source` scripts
-# keep multi-command steps sequential inside the guest (each external run
-# waits, the go-flint pattern).
-#
-# HOST PREREQS:
-#   bash tools/go/build-goedit.sh   -> .build/go/GOEDIT.ELF (with the
-#       ClipboardGetInto read — the 512 B paste)
-#   bash tools/go/build-gotabwm.sh  -> .build/go/GOTABWM.ELF
-#   bash tools/go/build-gosh.sh     -> .build/go/GOSH.ELF
-#   bash tools/go/build-flint.sh    -> .build/go/FLINT.ELF
-#   bash tools/go/build-gobuild.sh  -> .build/go/GOBUILD.ELF
-#   bash tools/go/build-gotool.sh   -> .build/go/GOCMD{COMPILE,LINK}.ELF
-#   bash tools/go/stage-selfhost.sh -> .build/go/selfhost/{GOIMPORT.CFG,
-#                                      GOPKGS.TXT,GPKG_*.a}
-#   ../flint-server + ../flint-client checkouts (see live-flint-loop.spec)
+# live-godiff-loop.spec — capstone in-guest development: GOEDIT-entered source, guest-built GODIFF,
+# in-guest diff/run, and flint commit/push.
+# Lane ownership: flintd is pinned to 127.0.0.1:4752; port_guard may reap orphans but refuses a live holder.
+# After `flint init`, no host copy may enter the workspace; runner-driven paste through GOEDIT is the permitted input path.
+# Clipboard chunks are paced by paste receipts, not wall-clock guesses; filler keys double as lane polls so each
+# signed record is applied before the next paste reads the clipboard.
+# Paste chunks are ~500 B because GOEDIT uses the full 512-byte kernel clipboard read; the old 256-byte bound truncated silently.
+# clip-in sequence count, paste count, chunk count, and saved-file bytes must all match canonical input; a raced paste must fail.
+# exec-order: multi-exec, marker-sequenced — no stage execs until the prior stage's own serial marker proves completion.
+# HOST PREREQUISITES: setup checks the Go editor/seat/shell/flint/build/toolchain artifacts and sibling flint checkouts.
 
 vgate_name live-godiff-loop "M107e #2322: capstone — app authored+built+committed entirely in-guest (GOEDIT paste authoring, GOBUILD, FLINT push)"
 vgate_share seed

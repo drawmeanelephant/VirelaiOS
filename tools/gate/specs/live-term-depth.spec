@@ -1,64 +1,12 @@
-# live-term-depth.spec -- M49 card SD5 class-B gate (issue #1132),
-# retargeted by M73d (#1628) onto GOTERM.ELF (the Zig TERM.BIN retires
-# into M60's leftovers; markers move `term:` -> `goterm:` by prefix alone,
-# the M66c/NOTE pattern — no assertion dropped).
-#
-# GOTERM first-class window terminal: a share script prints 20 numbered
-# lines into the kernel presentation grid, the host pointer (custom-virtio
-# kind-2, guest pixels) drag-selects a row in the window's client area, and
-# the Ctrl+Shift+C chord copies the selection into the shared clipboard —
-# all kernel-side for ANY tty-bound window (kernel/src/input.zig chord
-# table, driving_award.zig selection), which is what makes this a front-end
-# swap. The monitor `clip` command then prints the copied bytes on the
-# serial console — observed selection/copy. M73e (#1629) adds the reverse:
-# the wide drag selects all 20 rows (259 B > the old 256 B input queue),
-# Ctrl+Shift+V pastes it back through the bound tty (bracketed, DECSET
-# 2004), and the editor runs every pasted line — tail line included. Reflow/
-# scrollback math is class-A (kernel/src/terminal.zig tests) with the
-# paint-path width sync. Boot default is unchanged (the serial console
-# still belongs to the monitor while GOTERM owns only its window).
-# M73d geometry: this gate boots WITHOUT GOTABWM.ELF (shim compositing,
-# GOTERM's kind-8 declare refused — the plain .user window still paints)
-# at the classic terminal rect 64,48,640,400 — the SAME rect TERM.BIN
-# declared. M73l (#1661, cell 8x16) re-anchors this gate: the 384 px
-# client fits 24 rows at cell_h=16 (was 48 at 8), so a 30-line script
-# would scroll LINE-00 out of the view and the drag could no longer
-# reach it. BIG.SH is 20 lines — still every line, total 22 <= 24 so
-# the view never scrolls and line1 stays visible. Both drag ends move:
-# y76 = row1 at cell_h=8 but row0 (the prompt line) at 16, so the start
-# becomes y84 (row1, client top y64) and the end y392 (row20) — line1
-# col0 -> line20 col79 = exactly the 20 BIG.SH rows (259 B, still > the
-# 256 B input queue the M73e assertion exists to prove) the copy
-# asserts count, with the prompt line excluded and `clip: LINE-00`
-# (not `clip: gosh> source ...`) back as the clipboard head.
-#
-# M80k (#1727) gets its OWN boot (run 03, below): the scrollback only
-# exists once the 128-row grid has actually scrolled, and a 20-line paste
-# never gets there. Runs 01/02 stay byte-identical to their M73d/#1688
-# shape.
-#
-# M80i (#1725) gets its OWN boot (run 04, below): the zoom ladder leaves
-# the 8x16 cell. `font` reports BOTH ladders (the boot look is text small
-# + grid MEDIUM), `font large` moves both and re-flows the bound grid to
-# the 10x21 cell, and the scanout carries the pixel proof — ink below
-# y=112 in the client is impossible for three rows at 8x16 and is exactly
-# where the 10x21 cell paints row 2.
-#
-# #1688: run 02 boots the SAME chain WITH the seat registered —
-# GOTABWM.ELF is staged by a tag-01 assert (the go-dogfood WINDOWS.SAV
-# precedent) so run 01's shim boot stays byte-identical — and the
-# drag-select travels the new slot-65 cmd 15 content forward. Under a
-# seat, kernel terminal selection is dormant by WMS5 (pointer_tick
-# returns before every selection site); the forward is the only path
-# that can print `dui: term sel begin/end` there, which is what makes
-# the >256 B Ctrl+Shift+V paste reachable in a seated boot. This is the
-# class-B proof for claim #1688, which unblocks M73z (#1638).
-#
-# HOST PREREQUISITE (fails the gate honestly when missing):
-#   bash tools/go/build-gotabwm.sh   ->  .build/go/GOTABWM.ELF (the seat —
-#     same reason as live-term: without it the boot falls back to shim
-#     compositing and GOTERM's declare is refused)
-#   bash tools/go/build-goterm.sh   ->  .build/go/GOTERM.ELF
+# live-term-depth.spec — deep terminal selection/copy/paste behavior through GOTERM.
+# Selection and clipboard chords are kernel-side for any tty-bound window; the monitor `clip`
+# output and pasted command execution are the observable proof.
+# Geometry is load-bearing: at 64,48,640,400 and cell 8x16 the client fits 24 rows. BIG.SH is
+# capped at 20 lines so no scroll occurs and the fixed drag endpoints select exactly those rows.
+# The 259-byte paste is deliberately larger than the old 256-byte input queue.
+# Scrollback and zoom need separate boots because the 20-line fixture never scrolls and the zoom
+# ladder changes cell metrics. Run 02 is the seated case: kernel terminal selection is dormant,
+# so only the slot-65 content-forward path can produce selection and large paste there.
 
 vgate_name live-term-depth "#1132 SD5 + M73d #1628: GOTERM pointer selection + Ctrl+Shift+C copy through the kernel grid"
 vgate_share seed

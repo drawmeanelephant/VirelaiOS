@@ -1,25 +1,12 @@
-# go-panic.spec -- issue #1228: GOOS=virelai phase 0c fault delivery.
-#
-# The fixture (tools/go/gopanic.go) forces REAL data aborts (loads from
-# unmapped 0x8 through an opaque pointer) and prints one completion line
-# per phase so this run is assert-proven by program output:
-#   1. main goroutine faults, recovers, reports the runtime.Error text
-#   2. a worker goroutine (a different M / kernel task) does the same
-#   3. a faulting probe walks runtime.CallersFrames mid-panic and finds
-#      runtime.sigpanic + the faulting function (the traceback proof)
-#
-# The kernel side: slot 75 sys_exnotify registers sigtramp (initsig);
-# deliverable EL0 faults redirect to it with the fault record in x0-x6;
-# virfaulthandler arms sigpanic on the faulting stack (recover() works).
-#
-# HOST PREREQUISITE (not hermetic — see tools/go/README.md):
-# `just go-toolchain` must have produced .build/go/GOPANIC.ELF, and
-# `bash tools/go/build-goself.sh` must have produced .build/go/GOSELF.ELF.
-#
-# exec-order: assert-proven -- --script2-after waits on the program's
-# `go-panic done` line, then script2 launches GOSELF in its deliberate panic
-# fixture mode. Its recovery publishes a receipt before printing the marker;
-# the host byte-compares that share file before the final echo ends the run.
+# go-panic.spec — fault delivery and recovery for GOOS=virelai across main and worker
+# goroutines, plus traceback identity through runtime.sigpanic.
+# Fixtures force real data aborts through unmapped memory; recovery text alone is insufficient
+# unless the phase markers prove each faulting context.
+# Kernel contract: slot 75 sys_exnotify registers sigtramp, EL0 faults redirect with x0-x6,
+# and virfaulthandler arms sigpanic on the faulting stack so recover() works.
+# HOST PREREQUISITES: setup expects GOPANIC.ELF and GOSELF.ELF.
+# exec-order: assert-proven — script2 waits for `go-panic done`; GOSELF's panic receipt is
+# byte-compared on the share before the final echo may end the run.
 
 vgate_name go-panic "issue #1228 + #1772: GOOS=virelai panic recovery and per-app crash receipt on VZ"
 vgate_share seed

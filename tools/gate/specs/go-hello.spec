@@ -1,66 +1,12 @@
-# go-hello.spec -- issue #1163, GOOS=virelai phase 0a: the gc Go runtime
-# runs on VirelaiOS. Runs 01-03 (M70c-K, #1504): svc #0 console + sbrk heap +
-# GC; a >9 MiB image STREAMED into its mapped pages; the two refusals by name.
-# Run 04 (M70c, #1455): the guest reads that same 9.5 MiB from the share
-# end to end at the ABI's 32 KiB read cap (2048 B before card #3035) —
-# bytes, call count and FNV hash asserted against the file on macOS, the
-# rate reported (ADR 0035 measures it).
-# Run 05 (M70c-S1L, #1540): the std fixture — a Go program whose file I/O goes
-# through `os`/`fmt` (the #1525 port) instead of the guest SDK — RUNS. Its own
-# output is held to the file on macOS: the whole 9.5 MiB image read through
-# os.File and hashed, os.Mkdir/WriteFile/ReadDir/Stat/Remove exercised in a
-# directory the fixture creates (so the entry counts are exact), and the
-# removes checked from the host's copy of the share afterwards. The aperture
-# that used to refuse this image is fixed in the runtime's break base, and the
-# run also pins the two port bugs it caught (ADR 0035 amendment 4).
-# Runs 06-08 (M70c-S1T, #1543): the guest's OWN cmd/compile and cmd/link build
-# tools/go/hello.go in the guest (object -> ELF), and the ELF the guest linked
-# runs and prints the pinned lines. The in-guest memory samples (run 06/07) are
-# the ADR 0035 D6 figure: reported, not asserted, because a footprint is a
-# property of the machine.
-# Runs 11-12 (M72a, #1579; redefined M171a, card #3032): the loader's TWO
-# bounds, on one real Go image — a `gobig.go`-shaped file plus 40 MiB of
-# `.noptrbss` (the shape `crypto/internal/fips140/drbg`'s 32 MiB
-# `entropy.ScratchBuffer` gives every Charm-sized binary). That image once
-# refused as `segment_too_large`, because the single acceptance bound
-# charged MAPPED bytes: zero-initialized bytes cost no file bytes, so an
-# image the file could not even hold was refused for being big on disk.
-# Run 11 pins the fix — the 9.1 MiB file maps 48 MiB and EXECS, reading
-# both ends of its 40 MiB tail back — and, since M171a, holds the guest's
-# `mappedpages=` (VIRTUAL span) to the image's own headers while
-# `datapages=` (RESIDENT at exec) stays within the file-backed count plus
-# the argv headroom page: the tail is demand-zero, not eagerly resident.
-# Run 12 pins that the bound MOVED rather than disappeared: the same bytes
-# with `p_memsz` rewritten to 1 GiB are still refused, by a message that
-# names the mapped-memory bound and never says "staging buffer" (the lie
-# the old fall-through told about this exact shape).
-# HOST PREREQUISITE, in addition to the list below:
-# `.build/go/GOLOADBSS.ELF` (`just go-toolchain` builds it).
-# Runs 09-10 (M69e, #1532): the DAILY LOOP, and the only boots here where a
-# compiler runs because of the guest's own action. Run 09 has the guest author
-# a Go source on /host with the monitor's `write` verb; the Mac compiles THAT
-# file between the two boots (a python hook on run 09, so the compile sits
-# after the edit and before the run); run 10 executes the image the Mac built
-# from the guest's own bytes. The guest never sees a compiler - both runs
-# assert the host's own receipt line absent from their serial.
-# Run 13 (#2354): GOBIGREAD.ELF reads GOBIG.ELF through os.ReadFile — the
-# growing-buffer shape that lands a read chunk ACROSS the armed
-# region boundary where the Go runtime's sbrk chain grows the heap
-# (observed live: `read /host/GPKG_runtime.a: bad address` ~4.4 MiB into a
-# 12 MiB archive on the pure cv channel, live-godiff-loop run 06). Every
-# other big-read fixture uses a fixed 2-4 KiB buffer that never straddles.
-# The bytes are held to the file on macOS (FNV-1a-64), and a deep+mid
-# ReadAt pair proves the port's shadow pull after the sequential pass.
-# HOST PREREQUISITE: `.build/go/{GOHELLO,GOBIG,GOREAD,GOSYSCALL,GOBIGREAD}.ELF`
-# must exist first via `bash tools/go/build-go.sh tools/go/hello.go
-# tools/go/gobig.go tools/go/goread.go tools/go/gosyscall.go
-# tools/go/gobigread.go` (fork prerequisites in
-# tools/go/README.md); runs 06-08 additionally need `bash tools/go/build-gotool.sh`
-# (the GOOS=virelai toolchain images) and `bash tools/go/stage-selfhost.sh`
-# (the import config + package archives the guest's linker resolves against).
-# Runs 09-10 need only that same fork toolchain: the harness compiles in the
-# gate, and refuses (before any boot) when `$GO_FORK_DIR/bin/go` is missing.
-# exec-order: assert-proven — a run cannot go green without the program's own output. See tools/gate/SPEC.md.
+# go-hello.spec -- the gc Go runtime's first class-B target: console/sbrk/GC, streamed large images, share and stdlib I/O, in-guest compile+link, loader bounds, daily loop and boundary-crossing reads.
+# Loader bounds are charged on mapped memory, not file bytes; zero-filled `.noptrbss` may be large without being eagerly resident.
+# Run 11 pins the virtual/resident split (`mappedpages` from headers, `datapages` bounded by file-backed pages plus argv headroom).
+# Run 12 proves the bound moved rather than disappeared: a rewritten 1 GiB memsz refuses with the mapped-memory message, never the old staging-buffer lie.
+# In-guest compile memory samples are reported, not asserted, because footprint is machine-dependent.
+# Runs 09-10 are the daily loop: the guest writes source, the Mac compiles it between boots, and the guest only executes the result.
+# Both daily-loop boots assert no host compiler receipt appears in guest serial.
+# Run 13 uses os.ReadFile because its growing buffer can straddle the armed-region boundary where the runtime extends the heap; fixed-small-buffer fixtures miss that shape.
+# exec-order is assert-proven: green runs require the programs' own output.
 
 vgate_name go-hello "issue #1163 GOOS=virelai phase 0a: gc Go runtime first target on VZ"
 vgate_share seed

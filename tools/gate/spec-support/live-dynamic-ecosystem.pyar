@@ -4,23 +4,3 @@ import os, re
 ser = open(os.environ["VG_SER"]).read()
 assert not re.search(r"(panic|EXCEPTION|Synchronous|FAULT)", ser), "fault detected"
 # end assert-DYNAPP-python-01
-# unit assert-CALC-python-01 lines=3
-import os, re
-ser = open(os.environ["VG_SER"]).read()
-assert not re.search(r"(panic|EXCEPTION|Synchronous|FAULT)", ser), "fault detected"
-# end assert-CALC-python-01
-# unit assert-NOTEPAD-python-01 lines=3
-import os, re
-ser = open(os.environ["VG_SER"]).read()
-assert not re.search(r"(panic|EXCEPTION|Synchronous|FAULT)", ser), "fault detected"
-# end assert-NOTEPAD-python-01
-# unit assert-FILE-python-01 lines=3
-import os, re
-ser = open(os.environ["VG_SER"]).read()
-assert not re.search(r"(panic|EXCEPTION|Synchronous|FAULT)", ser), "fault detected"
-# end assert-FILE-python-01
-# unit assert-DESKTOP-python-01 lines=3
-import os, re
-ser = open(os.environ["VG_SER"]).read()
-assert not re.search(r"(panic|EXCEPTION|Synchronous|FAULT)", ser), "fault detected"
-# end assert-DESKTOP-python-01

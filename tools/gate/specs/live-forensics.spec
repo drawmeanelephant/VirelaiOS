@@ -1,35 +1,10 @@
-# live-forensics.spec -- #1278 class-B gate: the last-words recorder.
-#
-# What this gate is for: #1261 could not be closed because a dying boot reported
-# NOTHING -- no `[EXC]`, no tombstone, just `VZVirtualMachine.State.error` with
-# no reason. The recorder's whole claim is that a record reaches serial BEFORE
-# the death, so this gate proves the two halves of that claim on real VZ:
-#
-#   1. OFF BY DEFAULT. The first `forensics status` must report enabled=0, on a
-#      boot nothing armed. A recorder that is always on would be paying for
-#      itself on every boot, and byte-identical default output is the property
-#      that lets it exist at all.
-#   2. IT REACHES SERIAL. After `forensics on`, records must appear in the
-#      serial log as `fx: site=...` lines -- the IRQ probe (every interrupt the
-#      guest services) and the rotation probe (every switch, with the task it
-#      switched away from) both have to be there, because those are the two
-#      sites a silent death lands between.
-#
-# The `dump` subcommand is asserted too: it is the path a gate or a human uses
-# to force the tail out without waiting for the next ordinary console line.
-#
-#   3. THE HOST HALF IS WIRED. The runner now reports a stop verdict on every
-#      run (`vm-stop: state=… reason=…`). A healthy boot must say VZ reported no
-#      reason, which is the one line that disappears if the VZVirtualMachine
-#      delegate stops being installed.
-#
-#   4. THE #1261 PROBES ARE WIRED. `entry` (exception entry, before GIC
-#      consumption), `rearm` (comparator programmed, arg = the delta) and
-#      `shot` (the console-free idle-loop sample) must all be present: each
-#      one is a call site whose silent deletion would zero exactly the
-#      reading a dying boot is read for. `spur` is deliberately NOT required
-#      here -- a healthy boot legitimately acks zero spurious interrupts --
-#      but it is still reported in the site census.
+# live-forensics.spec — the last-words recorder gate. The default boot must report enabled=0;
+# a recorder that is always on would violate byte-identical default output.
+# After `forensics on`, IRQ and rotation records must reach serial before death as `fx: site=...`;
+# those are the sites a silent VZ death otherwise lands between. `dump` is the forced-tail path.
+# The runner's `vm-stop` verdict is asserted because loss of the VZ delegate removes the reason line.
+# entry/rearm/shot are required call-site probes. `spur` is reported in the census but not required:
+# a healthy boot can legitimately ack zero spurious interrupts.
 
 vgate_name live-forensics "#1278 -- last-words recorder: off by default, records reach serial"
 vgate_share seed

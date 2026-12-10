@@ -1,129 +1,13 @@
-# live-net-hub.spec -- M206b (issue #3814, index #3812): the first gate that
-# boots TWO concurrent VirelaiOS VMs on one --net-hub segment and proves they
-# share a LAN — ARP + ICMP echo both directions, then VM B browsing VM A's
-# GOHTTPD --advertise over mDNS and fetching its /healthz. No entitlements:
-# both NICs ride --net socketpairs relayed by card a's learning hub.
-#
-# Layout — two runners on one hub path (first-runner-binds, ADR 0057):
-#   * VM B (background): the setup hook spawns a second VMRunner under
-#     peer_watch (the h1/m1 background-process shape, scoped to this gate
-#     invocation) — --mac 02:00:00:00:00:0b on --net-hub $RUN_DIR/nethub.sock.
-#     Started first, it OWNS the segment switch + the hub-side DHCP responder
-#     (one lease per MAC, 10.0.0.16-31). Console-mode --console-tcp
-#     127.0.0.1:24720: it sits at `virelai> ` until the run-a client types its
-#     legs; peer_watch kills it at gate end. Serial: vm-serial-vmb.log, lifted
-#     into artifacts/ by the python leg (the run dir is deleted at gate_end).
-#   * VM A (foreground vgate_run a): --mac 02:00:00:00:00:0a, attaches to the
-#     same hub path as a client (`NET-HUB: attached to hub ... as client` on
-#     stdout), DHCP-binds 10.0.0.16 — the pool's first lease, guaranteed
-#     because B's guest does not DISCOVER until the client types it.
-#
-# Legs (each names the VM it asserts):
-#   * s1 on vm-a: dhcp pump -> `net: dhcp bound ip=10.0.0.16` ->
-#     `exec GOHTTPD.ELF --advertise v206b`. 'httpd: advertise sent' is A's
-#     announce receipt; 'httpd: advertise burst done' (after the third emit)
-#     is the client's --after marker — the post-burst discovery boundary.
-#   * client on run a (the vgate_client pattern, vgate.sh :189/:580): waits
-#     for A's 'httpd: advertise burst done' — the post-burst boundary — then
-#     drives VM B's console over the TCP bridge: dhcp pump (B binds 10.0.0.17
-#     — the second lease), a paced ARP settle and the B->A ARP/ping train,
-#     then ONE sequential GOSH whose children are `GONETSTAT.ELF discover
-#     _http._tcp` (a real query: A's responder answers after the burst has
-#     finished; B's browse folds the reply into the exact service/IP/port
-#     line) and `GOFETCH.ELF http://10.0.0.16:8080/healthz` — the fetch
-#     cannot start before the browse prints its resolution. The capture
-#     lands in client-a.out, stopped at GOSH's own post-chain marker so the
-#     resolved line is present; every line also lands in B's serial.
-#   * s2 on vm-a is gated on 'httpd: request /healthz' — a marker only B's
-#     fetch can produce, so B is provably bound — then A arps + pings B and
-#     echoes the run's end marker. The 3 s forward delay lets B's fetch
-#     print its tail before A's run ends.
-#
-# Asserts: A's serial pins bound/advertise/request/served + the A->B arp and
-# ping counters; the client capture pins B's bound/arp/ping/fetch lines; the
-# python leg polls B's serial for the discover + fetch records (the browse
-# window can outlive the client capture) and copies BOTH VMs' serials + B's
-# runner stdout into artifacts/. vgate_repeat 3 = K=3.
-#
-# M206c (#3815): the store legs card b's LAN makes reachable. VM A also
-# carries STORE/FLINT/GOSH + a publisher workspace: stage 3 (chained on
-# 'vma-legs-done') runs JA.SH — flint init, `store publish` (the new
-# --caps flag signing an install-time ask), `flint push` to a HOST flintd
-# through run-a's own --net-tcp-respond relay (10.0.0.2:4853). VM B then
-# proves the peer's channel is usable end to end: a later client waits
-# on the 'VMA-FA-DONE' marker on A's serial (after the FLINTD phases and
-# A's verify) and types `exec -u0
-# GOSH.ELF -c "source /host/JB.SH"` — gosh's sequential children, run as
-# the admin principal so `store consent` can land the row:
-#   * `store install main --remote=10.0.0.2:4853 --channel=http://
-#     10.0.0.16:8080/DROPBAD` — the tampered drop the setup's dropwatch
-#     builds (same signed release.go, one ELF byte flipped): the clone
-#     crosses B's own relay to the host flintd, the artifacts cross the
-#     HUB from vm-a's GOHTTPD, and the sha gate refuses elf_mismatch by
-#     name (the live-dev-loop pin).
-#   * the same install against /DROP — verified, installed, `store:
-#     grant propose` stands the signed ask — then `store consent` writes
-#     the hash-bound row through slot 89 and HUBAPP.ELF prints its
-#     marker.
-# M214c (#3920): the direct guest-to-guest FLINT legs, staged so the
-# existing journey survives. vm-a's stage 3 now runs a lifecycle script:
-# a1/a2 + the signed drop and the host push (unchanged), then four
-# bounded FLINTD.ELF phases on :5353 — vm-b genuinely discovers the
-# advertised `_flint._tcp` instance after its burst, clones/pulls, and
-# pushes signed history straight back to vm-a (no host daemon, no file
-# copy). Each phase is gated by its own B client on an A-serial marker,
-# so no sleep races the store. The refusals are the wire's own words:
-# stale_head (vm-a advanced the same fork after B's push), author_not_allowed
-# (a fresh fork pushed while vm-a's allowlist is vm-a only), auth_required
-# (the same FLINT.ELF client run as uid_agent, where no flint-remote row
-# binds, is challenged and refuses client-side). FLINTD exits on the same
-# 30 s idle budget GOHTTPD has, so
-# only one :5353 owner exists at a time; when the last phase is done the
-# GOHTTPD restart loop retakes the port and the M206c install/consent/run
-# lane proceeds unchanged. The host flintd stays the STORE remote: vm-a
-# pushes `main` to it after every publish, so vm-b's local `main` is a
-# prefix of the host's and the existing install fast-forwards.
-#
-# M217 (#3921): run b is the supervised boot the card names. vm-a boots
-# the SHIPPED manifest (flintd disabled: `init: manifest ok n=1`, the
-# seat is the only started row), then a marker-driven between-runs switch
-# writes the SAME shipped manifest with the flintd row enabled — an
-# ordinary reload, not a schema/restart-policy/admission change and not a
-# test-only fault hook. INIT starts FLINTD.ELF, publishes
-# `flint._flint._tcp.local`, and supervises it. vm-b (its launcher now
-# arms the same `--cvc-file` share the harness gives vm-a, so OWNERS.TXT
-# loads and the app-bound `flint-remote`/`agent-sign` rows bind — the
-# uid_agent 2000 negative is preserved) discovers after the burst, clones,
-# pulls, commits, pushes and verifies; vm-a advances the stream and
-# verifies; then vm-a kills the supervisor-recorded pid during vm-b's
-# two-pass push train, INIT restarts it (status=137 -> named backoff ->
-# new pid), vm-b records the interrupted attempt, and the fault stream is
-# either a verified complete suffix or an explicit `stream_torn` — never a
-# silent repair. The daemon is persistent by default: the 40 s idle gap in
-# vm-a's stage 2 exercises the accept timeout while the same pid serves
-# vm-b's later pull, and only the staged run-a phases pass `--idle-exit`.
-# Cold K=3 is three BOOTS=1 invocations (services.yaml gate_hub): vm-b's
-# store outlives vgate_repeat's iterations, so the in-spec loop is not
-# isolated enough for the card's K3 on its own.
-#
-# HOST PREREQS (the setup hook fails honestly when absent):
-#   bash tools/go/build-gohttpd.sh -> .build/go/GOHTTPD.ELF
-#   bash tools/go/build-netdiag.sh -> .build/go/GONETSTAT.ELF
-#   bash tools/go/build-gofetch.sh -> .build/go/GOFETCH.ELF
-#   bash tools/go/build-store.sh   -> .build/go/STORE.ELF
-#   bash tools/go/build-flint.sh   -> .build/go/FLINT.ELF
-#   bash tools/go/build-flintd.sh  -> .build/go/FLINTD.ELF
-#   bash tools/go/build-gosh.sh    -> .build/go/GOSH.ELF
-#   bash tools/go/build-goping.sh  -> .build/go/GOPING.ELF
-#   bash tools/go/build-init.sh    -> .build/go/INIT.ELF
-#   bash tools/go/build-gotabwm.sh -> .build/go/GOTABWM.ELF
-#   bash tools/go/build-gobuild.sh  -> .build/go/GOBUILD.ELF
-#   bash tools/go/build-gotool.sh   -> compile/link driver ELFs
-#   bash tools/go/stage-selfhost.sh -> .build/go/selfhost/
-#   ../flint-server checkout (or FLINT_SERVER_DIR=...): hubd serves the
-#   release stream on 127.0.0.1:4853 (this spec's own lane) — the M181
-#   trust shape: stream history from the canonical remote, payload bytes
-#   from the untrusted channel.
+# live-net-hub.spec — two concurrent VMs on one learning --net-hub segment, with no entitlements.
+# VM B starts first in peer_watch and owns the hub switch/DHCP responder; VM A attaches as a client.
+# Fixed MACs plus B's delayed DISCOVER make A take 10.0.0.16 and B 10.0.0.17; B's console is 127.0.0.1:24720 and its serial must be copied before run-dir deletion.
+# The client waits for A's post-burst advertisement before driving B; mDNS browse must complete before GOFETCH, and A's /healthz request marker proves B generated it.
+# The store lane crosses host flintd on 127.0.0.1:4853 plus A's HTTP drop; the one-byte-tampered drop must refuse elf_mismatch before the good install, consent, and run.
+# Guest-to-guest FLINT phases are marker-gated so no sleep races the store; stale_head, author_not_allowed, and auth_required are wire-level negatives.
+# FLINTD normally persists; only staged phases use --idle-exit so one :5353 owner exists at a time and GOHTTPD can retake the port for the store lane.
+# The supervised leg enables flintd by ordinary manifest reload, then kills its supervised pid during B's push; the stream must verify as a suffix or explicit stream_torn.
+# vm-b arms the same cvc share shape as vm-a so OWNERS.TXT and app-bound secrets bind; the uid_agent negative remains intentional.
+# Cold K=3 means three BOOTS=1 invocations because vm-b's persistent store survives vgate_repeat iterations; the in-spec loop is not sufficient isolation evidence.
 
 vgate_name live-net-hub "M206b #3814 + M206c #3815 + M214c #3920: two concurrent VMs on one --net-hub — ARP+ping both ways; vm-b browses vm-a's GOHTTPD _http._tcp over mDNS and fetches /healthz; vm-a advertises _flint._tcp and vm-b discovers, clones/pulls/pushes signed history directly guest-to-guest (literal stale_head/author_not_allowed/auth_required); then vm-a publishes+serves a signed release and vm-b installs it over the hub (tamper refuses elf_mismatch), consents, and runs it; M217 #3921: run b boots the shipped manifest, opts the FLINTD row in by reload, and INIT restarts a mid-sync kill on the two-desk journey; K=3"
 vgate_share seed

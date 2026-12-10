@@ -1,39 +1,9 @@
-# live-sandbox-negatives.spec -- M116e (issue #2471, ADR 0054 D7-D12):
-# the sandbox NEGATIVE corpus, live on VZ on one share provisioned with
-# the fixture `GRANTS.TXT` `#v1 mode=enforce` table
-# (tools/gate/fixtures/sandbox-negatives/). One probe binary is staged
-# under every corpus name — the row is the controlled variable (the
-# live-trust-grants same-bytes pattern). Every refusal must produce its
-# named receipt: a kernel `verdict=refused:*` / `refused:*_denied` line
-# where the seam emits one, and the honest errno the app prints itself
-# where it does not (the live-grant-enforce precedent).
-#
-#   * NOROW.ELF — no row: the M116b ambient floor confines (file + net
-#     refused by name, honest EACCES, clean exit — confined not stuck).
-#   * NONET.ELF / NOFILE.ELF — `*` rows missing one boundary word each:
-#     the undeclared word refuses, the declared one lands.
-#   * GRANTED.ELF — the full-words control: both calls land on the wire.
-#   * STALE.ELF — a hash-bound row whose sha256 is not the image's:
-#     `verdict=refused:grant_stale`, no process is born.
-#   * BADSHA / BADWORDS / BADTO / BADFS / BADCNT — one poisoned row per
-#     malformed shape (bad digest field, unknown word, bad `to=`
-#     endpoint, off-vocabulary `fs=` volume, a fifth field): fail closed,
-#     `grant_stale` by name at exec.
-#   * WRITER.ELF (uid_user, a `file`-word row) — the row-write escapes:
-#     slot-89 read and another app's row write refuse EACCES at the
-#     seat-or-cap gate, its own row write refuses, and the file-ABI
-#     GRANTS.TXT write refuses — the share's GRANTS.TXT is byte-identical
-#     after the boot (share-equals is the receipt nothing landed).
-#   * run 02: `exec -u0 WRITER.ELF` (the CAP_PROC_ADMIN half of the
-#     gate) — a row naming ITSELF still refuses EACCES (never the app
-#     the row names); a well-formed row naming FORGED.ELF bound to a
-#     sha the file does not carry lands as policy text but refuses
-#     `grant_stale` at exec — a written row cannot arm bytes it does
-#     not pin; a malformed line answers EINVAL.
-#
-# K=3 is three gate invocations (persist() rewrites GRANTS.TXT after
-# run 02, so the poisoned rows exist only on a fresh share's boot —
-# in-spec vgate_repeat would re-boot against the persisted file).
+# live-sandbox-negatives.spec -- enforce-mode sandbox negative corpus on one provisioned share; the same probe bytes are staged under every name so GRANTS.TXT is the controlled variable.
+# Every refusal needs its named receipt: kernel verdict lines where the seam emits them, otherwise the app's honest errno; ambient-floor confinement must refuse cleanly without sticking.
+# WRITER's row-write escapes all refuse EACCES, and share-equals on GRANTS.TXT proves none of the write paths landed.
+# Even CAP_PROC_ADMIN cannot write a row naming itself; a forged row can be stored as text but must still refuse grant_stale at exec because it does not pin the target bytes.
+# K=3 means three separate gate invocations, not in-spec repeat: persist() rewrites GRANTS.TXT after run 02, so only a fresh share has the poisoned-row boot state.
+
 vgate_name live-sandbox-negatives "#2471 M116e: sandbox negative corpus — undeclared words, stale/poisoned rows, row-write escapes, all refused by name"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE

@@ -1,61 +1,11 @@
-# go-a11y.spec — GOA11Y.ELF (M197b #3382)
-# class-B gate: the reader's FIRST owning spec. Until now GOA11Y was
-# exercised only incidentally (go-wm-journey run 03 audits its outline
-# blocks as a sidecar of the seat journey); this leg pins the card's
-# whole claim in one run under the live Go seat:
-#
-#   boot (wm=none) -> exec GOTABWM -> hostint arms lanes=speech ->
-#   exec GOA11Y -announce -say -> exec GODEMO -> the M177c key drive ->
-#   every focus move narrates in order AND rides the speech lane.
-#
-# The narration verbs (M197b): -announce prints `goa11y: announce <text>`
-# for each new utterance — the focused node's name — deduped on
-# (win, utterance) so a live-region rename re-announces and a repeated
-# utterance does not; -say stages the same utterance as a SAY intent
-# marker the seat signs into a SPEAK record (M186d, ADR 0051 V2-D8) and
-# --host-speech hands it to NSSpeechSynthesizer. The receipts chain:
-#   goa11y: announce  ->  goa11y: say queued  ->  gotabwm: hostint speak
-#   ->  host-speech: speak (runner stdout, the decode -> synth hand-off)
-#
-# Declare order, not exec order, is what the leg needs: GODEMO must
-# declare LAST so its self-raise is the last focus event the seat sees —
-# a late GOA11Y declare would steal the keyboard and the chords would
-# land on a window that ignores input by contract. exec order inside a
-# script burst is NOT declare order (#3972: the kernel runs the exec'd
-# procs concurrently and their declares land unsequenced — a GODEMO-first
-# boot left GOA11Y focused forever, `no outline win=` until timeout). So
-# script2 carries only `dui focus 0` + GOA11Y, and GODEMO's exec is
-# marker-gated on the ordering evidence itself:
-# `--host-cmd-after 'goa11y: declare accepted:send-serial'` injects
-# `exec GODEMO.ELF` the moment GOA11Y's rail cell exists — the accepted
-# declare, not a positional guess.
-#
-# The drive is run 03's key sequence verbatim through Return: escape,
-# F10, down/right/right (File open -> Edit -> View), e (&Expand All
-# mnemonic), tab (the ring hands the table the keys), down/down/right
-# (cell r=2 c=1), return. The end marker rides script3's echo, gated on
-# `goa11y: announce row 3 of 64` — the final outline's utterance — so
-# every announce and every speak receipt the drive produced is already
-# in serial when the run stops.
-#
-# Run 02 (M197e / #3420) is the wave's acceptance journey — ONE boot where
-# all four M197 legs hold at once: the seat's own A11Y.SEAT outline names
-# the rail's live tabs (a/#3410), focus moves announce in order over the
-# same drive (b/#3392), a typed goset-style a11y.reduce_motion flip
-# reaches a running GOVIEW -play live -> `gview: motion reduced`
-# (c/#3412), and the adopted GOEDIT's published outline decodes off the
-# share (d/#3418). vgate_repeat makes the whole
-# spec K=3; the trailing python asserts on each run are the iteration
-# hygiene (the armed share persists across boots — go-wm-journey run 03's
-# rule).
-#
-# HOST PREREQUISITES (fail the gate honestly when missing):
-#   bash tools/go/build-gotabwm.sh     ->  .build/go/GOTABWM.ELF
-#   bash tools/go/build-goa11y.sh      ->  .build/go/GOA11Y.ELF
-#   bash tools/go/build-appkitdemo.sh  ->  .build/go/GODEMO.ELF
-#   bash tools/go/build-goedit.sh      ->  .build/go/GOEDIT.ELF
-#   bash tools/go/build-goview.sh      ->  .build/go/GOVIEW.ELF
-#   bash tools/go/build-goset.sh       ->  .build/go/GOSET.ELF
+# go-a11y.spec — class-B gate for GOA11Y.ELF under the live Go seat.
+# Run 01 proves focus narration and speech end to end: announce markers, queued SAY
+# intents, the gotabwm hostint handoff, and host-speech receipts in order.
+# GODEMO must declare after GOA11Y or it steals focus/input. Exec order is concurrent,
+# not declare order, so GODEMO is marker-gated on GOA11Y's accepted declare.
+# Run 02 is the combined acceptance boot: live seat outline, ordered focus narration,
+# reduce-motion reaching GOVIEW, and GOEDIT outline decode; vgate_repeat supplies K=3.
+# The armed share persists across repeats, so the trailing python iteration hygiene is load-bearing.
 
 vgate_name go-a11y "M197b #3382: GOA11Y narration verbs — announce order + speak path over VHI1, first owning gate; M197e #3420: the four-leg a11y journey; #4079 deep-outline scrolling, K=3"
 vgate_share seed

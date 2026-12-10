@@ -1,25 +1,9 @@
-# live-usb-block.spec -- M43 U3 (issue #1034) + M70f F1 (issue #1458): the
-# block-device userland seam and its read-only FAT32 volume surface.
-#
-# M43 U3: the EL0 app BLKD.BIN opens the file-table `.usb` read-only volume
-# (slots 23/24/26), reads 1024 bytes (LBA 0 + LBA 1) through the U2 BOT/SCSI
-# driver, and prints the host-staged LBA-1 marker.
-#
-# M70f F1: the same disk now carries real volumes. The spec proves, in one
-# boot, that the guest can (a) walk the MBR and report each slot's FAT32
-# geometry, (b) list a volume directory and a subdirectory, (c) read a file
-# BYTE-EXACT from EL0 through the `usb1/<path>` file-table handle, and (d)
-# refuse honestly when the partition is not a FAT32 volume, the partition does
-# not exist, or the name is absent. Two reads carry a whole-file FNV-1a 32:
-# `PROBE.TXT` (120 B, one cluster) and `DOCS/NOTE.TXT` (5000 B, three clusters
-# 5 -> 6 -> 7), so a multi-cluster chain walk is verified over EVERY byte
-# without dumping 5 KB of serial. The pinned checksums are recomputed by the
-# setup python below, which fails the run if the staged content ever changes.
-#
-# The disk image is a 12 MiB MBR-partitioned disk because VZ's sniffer refuses
-# a bare/zeroed image; the marker bytes and the file bytes are the byte-exact
-# composition proofs. Partition 2 is deliberately a non-FAT32 type (0x83) so
-# the "honest refusal" half of the card is observed, not asserted in prose.
+# live-usb-block.spec — the USB/BOT/SCSI block seam and read-only FAT32 surface.
+# The 12 MiB MBR image exists because VZ refuses bare/zeroed images. Partition 2 is deliberately
+# non-FAT32 so honest refusal is observed rather than described.
+# File reads are byte-exact through the `usb1/<path>` file-table handle; whole-file FNV-1a sums
+# cover one-cluster and multi-cluster chains without dumping kilobytes to serial.
+# Setup recomputes the pinned checksums and must fail if staged content changes.
 
 vgate_name live-usb-block "M43 U3 + M70f F1: EL0 reads the USB disk raw and through a read-only FAT32 volume"
 vgate_share seed

@@ -1,21 +1,11 @@
-# live-chain.spec -- milestone-nineteen cards P3+P4 class-B gate
-#
-# (issues #292, #293): command chaining (`;`, `&&`, `||`) and `$?` exit
-# status propagation.
-#
-# Mechanism: boots the production image and drives the walk over serial:
-#   echo chain-a && echo chain-b        -> both lines printed
-#   false && echo chain-skip ; echo chain-seq
-#                                        -> "chain-seq" printed,
-#                                           "chain-skip" NEVER printed
-#   exec NOTEXIST.BIN ; echo exit=$?    -> honest exec refusal, exit=1
-#   true ; echo ok=$?                   -> ok=0
-#   echo chain-done                     -> completion marker
-
-# exec-order: intentional -- the script's only exec is `exec NOTEXIST.BIN`,
-# which fails synchronously (nothing is staged under that name), so no program
-# is ever running when the closing marker is echoed; every assert reads a shell
-# or kernel line that predates it.
+# live-chain.spec — shell command chaining (`;`, `&&`, `||`)
+# and `$?` propagation on the production image.
+# The serial walk proves both sides of `&&`, sequencing after `;`, honest exec refusal,
+# and success status.
+# `chain-skip` is the negative control for `false &&`; `exec NOTEXIST.BIN` must refuse with
+# exit=1, while `true` yields ok=0.
+# exec-order: intentional — the only exec fails synchronously, so no program is alive at the
+# closing marker and every assert reads shell/kernel output that predates it.
 
 vgate_name live-chain "milestone-nineteen cards P3+P4 class-B gate"
 vgate_share seed

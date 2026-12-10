@@ -1,22 +1,12 @@
-# live-session-persistence.spec — M120a (#2558): the `just session` path
-# now wires the machine M115 proved. The setup hook drives
-# `tools/session.sh --provision-only` — the session's own mint, not a
-# gate-local reconstruction: profile init, the four SECRETS.TXT rows
-# (vsock-ctl / os-update / agent-hmac / host-int), the OWNERS.TXT rows,
-# the config.updatePubkey pin, and the vlfs.img format all land through
-# the same code a human session runs.
-#
-# Two boots then ride that profile through the transports session.sh
-# picks: `save` on the virtio-fs share posture (--save-capable —
-# suspend=armed, the device set VZ accepts) and `cvc` on the default
-# custom-virtio posture (suspend=unsupported — the honest verdict the
-# PWR menu's Suspend used to answer `no_device` for want of the ctl
-# channel at all). Both must auth on the ctl channel and mount the
-# session-minted VLFS at /disk.
-#
-# HOST PREREQUISITES: none beyond the gate preamble — mkfs.vlfs builds
-# from stock go inside session.sh; GOUPD.ELF/AGENTD.ELF staging is
-# warn-only when the fork toolchain is absent.
+# live-session-persistence.spec — session persistence using the real `just session` mint.
+# Setup must call tools/session.sh --provision-only itself: profile, SECRETS/OWNERS rows,
+# update pubkey pin, and vlfs formatting are not reconstructed gate-locally.
+# The two boot postures intentionally differ: virtio-fs save is save-capable/armed, while
+# custom-virtio cvc honestly reports suspend unsupported.
+# Both transports must authenticate on the control channel and mount the session-minted VLFS
+# at /disk.
+# HOST PREREQUISITES: none beyond the gate preamble; missing fork-built GOUPD/AGENTD staging
+# is warn-only by design.
 
 vgate_name live-session-persistence "M120a #2558: just-session persistence wiring — provision via session.sh, vsock-ctl authed + VLFS mounted on both share postures"
 vgate_share none

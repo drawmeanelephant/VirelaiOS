@@ -1,115 +1,13 @@
-# live-host-ui.spec -- M114a (#2454) + M114b (#2455, index #2447): the
-# HostCommand action bus's headless mirror. `--host-cmd-after <marker>:<verb>`
-# dispatches a menu verb through the same bus the AppKit menu items dispatch
-# on, once the marker appears in the serial stream — the window is never
-# driven by synthesized clicks (index thesis 1); the bus is the testable
-# seam. Every dispatch writes one `host-ui: cmd=<verb> vm=<n> state=<...>`
-# receipt on runner stdout — `vm=<n>` names the session the verb landed on
-# (M139a #2779); a toggle verb appends its live post-action state
-# (`capture=on|off`) to the receipt.
-#
-# Run 01 fires `screenshot` — the same --screen framebuffer capture
-# --screenshot-after uses — plus the M114b viewport verbs: `fullscreen`
-# (now wired; performed on the run's evidence window) and `capture-keys`
-# twice, so the toggle's receipts prove the capturesSystemKeys property
-# itself changed (on then off), not just that the action ran. `send-file`
-# stays unavailable until M114c wires it. The PNG the screenshot wrote is
-# held to a PNG signature.
-#
-# Run 02 fires `stop`: the performed receipt and the run's own early end
-# (rc 1 — the VM really stopped before the transcript appeared) prove the
-# verb acted, not just reported.
-#
-# Run 03 arms `--host-capture-keys`: the flag rides the same bus — its
-# startup dispatch emits the identical `capture=on` receipt a trigger,
-# Cmd+Opt+K or the toolbar pill would, then a --host-cmd-after trigger
-# toggles capture back off.
-#
-# Run 04 is M114d's (#2457): send-serial injects the --host-serial-send
-# line into the console pipe and the inspector verb's receipt reports
-# the drawer model saw the echo (saw=1).
-#
-# Run 05 is M114e's (#2458): the one-chord capture pair. `screenshot`
-# (the M114a verb, unchanged) plus a bounded record-start/record-stop
-# through the bus: `cap-start` arms record-start AND script2's forward,
-# so `echo cap-stop` lands ~2 s later and stops the take. The run arms
-# its own share via --virtio-fs (the plain-build share — --cvc-file is
-# SPIKE-only, and vgate_share is spec-global so arming it here would
-# change the device shape of runs 01-04), and the recorder writes
-# <share>/CAPTURES/ resolved from that same argv. The stop receipt's
-# frames=/bytes= are the writer's actuals; the asserts hold the PNG to
-# a signature and the MP4 to a real ftyp+moov.
-#
-# Runs 06-07 are M120c's (#2560): the Machine-menu persistence verbs.
-# Run 01 additionally fires all five on a posture-less flag run — every
-# one receipts `disabled` (no profile, no share, nothing staged), the
-# enablement half of the card. Run 06 boots a minted .virelaivm on a
-# save-capable device set (devices.share off; the share rides
-# --virtio-fs — the standard transport validateSaveRestoreSupport
-# accepts, the custom-virtio --cvc-file being what it refuses):
-# `snapshot` performs FOR REAL (a menu-<stamp>.vzsave lands under
-# <share>/SNAPSHOTS/), `reveal-share` performs, and `apply-update`/
-# `rollback-update` still receipt `disabled` — the posture is read at
-# dispatch, not at arm. Run 07 fires `suspend` on the same posture: the
-# guest's own M115d SuspendCtl freezes, saves saved-state/state.vzsave
-# and the run ends through the suspended-teardown path.
-#
-# Run 08 is M120e's (#2562): the failure-surfaces leg. The guest's own
-# `shutdown` monitor verb (EFI ResetSystem — the live-reboot shutdown
-# leg's proven mechanism) powers the VM off mid-run; the poll's
-# early-stop path notes the postmortem, the drawer model opens on its
-# own, and the `host-inspector: postmortem … open=1` line is the receipt.
-# The armed --virtio-fs share routes the screenshot verb's PNG into
-# <share>/CAPTURES/ — ⌘⇧5's destination — and the dispatch's
-# saved=/file= tail is the saved-badge truth a window would mirror.
-#
-# Run 01 also fires M122d's (#2573) `shortcuts` verb — the ⌘/
-# cheat-sheet companion self-registers on the bus, so the scripted run
-# receipts the open flip and the chord-row count generated from the
-# menu's command table.
-#
-# M114f (#2459) acceptance: taken together the five runs are the
-# full-window journey — bus dispatch (screenshot, clean stop), the
-# viewport verbs (fullscreen, capture-keys on/off, the
-# --host-capture-keys arming flag), the inspector's send-serial
-# injection, and the one-chord capture pair. The same bus's lane
-# suspend/resume leg lives in live-hostint run 04 (M114c, #2456).
-#
-# Run 10 is M139e's (#2783) acceptance journey: one runner process, two
-# profiles — vm 1 (j1) rides --net + a staged agentd share and an
-# agentctl 'input' session types into the focused GOEDIT pane then
-# re-shoots the framebuffer (the M139b verb pair end to end), while
-# vm 2 (ws2, opened by the new-window verb on vm 1's own bus) suspends
-# on ITS bus and its serial shows no agent effect. Both sessions end on
-# their own receipts — vm=2 suspend+stopped, vm=1 stop. REPEAT
-# SEMANTICS: vgate_repeat 3 is the card's K=3 — every leg re-runs, so
-# each iteration is one full journey; python asserts read their own
-# run's out file via VG_TAG and profile state surviving an iteration
-# (saved-state, snapshots, audit receipts) is overwritten, never
-# accumulated-into, on the next.
-#
-# HOST PREREQ (run 10 only — the journey's staged share):
-#   bash tools/go/build-agentd.sh  -> .build/go/AGENTD.ELF
-#   bash tools/go/build-gotabwm.sh -> .build/go/GOTABWM.ELF
-#   bash tools/go/build-goedit.sh  -> .build/go/GOEDIT.ELF
-#
-# Run 11 is M157a's (#2934): per-VM window identity + the close policy.
-# The primary boots m120c's bundle — its `window` line names the
-# profile; cv2's bundle carries closeAction=suspend on the virtio-fs
-# set, so the `vm2:`-bound `close@vm=2` on vm 2's own prompt runs the
-# save path: state.vzsave lands and the sibling stops while the primary
-# runs on to its own expect.
-#
-# Run 12 is M157e's (#2938) acceptance: the arc's surfaces in one
-# journey. The m120c primary plus a dedicated tr2 sibling both receipt
-# their profile titles; --host-serial-send arms `strace exec
-# HELLO.ELF` — the live-strace form, with the mkhello fixture staged on
-# the primary's share — and the send-serial verb injects it on vm 1's
-# first prompt so the tracer rows the HostTracer ring parses off the
-# same serial feed precede the inspector verb's flip, whose
-# `host-inspector: trace rows=<n>` receipt must name n > 0. tr2 carries
-# closeAction=suspend like cv2, so `close@vm=2` on vm 2's own prompt
-# saves (or names the Code=2 refusal) while the primary runs on.
+# live-host-ui.spec — headless acceptance of the HostCommand action bus. Marker-triggered
+# dispatch uses the same bus as menu items; windows are never driven by synthesized clicks.
+# Every receipt carries the target `vm=<n>` and, for toggles, post-action state. The legs cover
+# screenshot/capture, viewport verbs, stop, serial injection, persistence verbs, failure surfaces,
+# shortcuts, multi-VM isolation, close policy, and tracer inspection.
+# Run 05 arms its own virtio-fs share because vgate_share is spec-global and --cvc-file would
+# change earlier device shapes; capture artifacts are asserted from that share.
+# Save-capable postures use virtio-fs rather than custom virtio because validateSaveRestoreSupport
+# refuses the latter, and enablement is read at dispatch time rather than arm time.
+# vgate_repeat is K=3. Per-iteration output files and profile state are overwritten, never accumulated.
 
 vgate_name live-host-ui "M114a #2454 + M114b #2455 + M114d #2457 + M114e #2458 + M120e #2562 + M122d #2573 + M139a #2779 + M139e #2783: HostCommand bus — host-ui: receipts, one-chord capture, postmortem, multi-VM + agent ui.input journey K=3"
 vgate_repeat 3 BOOTS

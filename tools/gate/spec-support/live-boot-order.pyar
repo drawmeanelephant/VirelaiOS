@@ -62,10 +62,6 @@ nodes["seat"]["requires"] = ["a-dep", "z-pre"]
 (share / "INIT/SERVICES.JSON").write_text(json.dumps(m))
 assert not (share / "CRASH/INITPRE.BIN.TXT").exists(), "stale kill receipt"
 # end assert-cold-python-03
-# unit assert-killed-python-01 lines=2
-import os, pathlib, runpy
-runpy.run_path(str(pathlib.Path(os.environ["RUN_DIR"], "prerequisites.py")))
-# end assert-killed-python-01
 # unit assert-killed-python-02 lines=43
 import os, pathlib, re
 serial = pathlib.Path(os.environ["VG_SER"]).read_text(errors="replace")
@@ -118,20 +114,12 @@ share = pathlib.Path(os.environ["VG_SHARE"])
 for name in ("SESSION.TABS", "WINDOWS.SAV"):
     (share / name).unlink(missing_ok=True)
 # end assert-killed-python-03
-# unit assert-off-python-01 lines=2
-import os, pathlib, runpy
-runpy.run_path(str(pathlib.Path(os.environ["RUN_DIR"], "prerequisites.py")))
-# end assert-off-python-01
 # unit assert-off-python-02 lines=4
 import os, pathlib
 share = pathlib.Path(os.environ["VG_SHARE"])
 for name in ("SETTINGS.TXT", "SESSION.TABS", "WINDOWS.SAV", "INIT/SERVICES.JSON"):
     (share / name).unlink(missing_ok=True)
 # end assert-off-python-02
-# unit assert-missing-python-01 lines=2
-import os, pathlib, runpy
-runpy.run_path(str(pathlib.Path(os.environ["RUN_DIR"], "prerequisites.py")))
-# end assert-missing-python-01
 # unit assert-missing-python-02 lines=7
 import json, os, pathlib
 share = pathlib.Path(os.environ["VG_SHARE"])
@@ -141,20 +129,12 @@ m = json.loads(pathlib.Path("tests/fixtures/init/boot/cold.json").read_text())
 m["services"][2]["requires"] = ["seat"]
 (share / "INIT/SERVICES.JSON").write_text(json.dumps(m))
 # end assert-missing-python-02
-# unit assert-cycle-python-01 lines=2
-import os, pathlib, runpy
-runpy.run_path(str(pathlib.Path(os.environ["RUN_DIR"], "prerequisites.py")))
-# end assert-cycle-python-01
 # unit assert-cycle-python-02 lines=4
 import os, pathlib
 share = pathlib.Path(os.environ["VG_SHARE"])
 for name in ("SESSION.TABS", "WINDOWS.SAV", "INIT.ELF"):
     (share / name).unlink(missing_ok=True)
 # end assert-cycle-python-02
-# unit assert-noinit-python-01 lines=2
-import os, pathlib, runpy
-runpy.run_path(str(pathlib.Path(os.environ["RUN_DIR"], "prerequisites.py")))
-# end assert-noinit-python-01
 # unit assert-noinit-python-02 lines=6
 import os, pathlib, shutil
 share = pathlib.Path(os.environ["VG_SHARE"])
@@ -163,10 +143,6 @@ for name in ("SESSION.TABS", "WINDOWS.SAV"):
 shutil.copyfile(".build/go/INIT.ELF", share / "INIT.ELF")
 (share / "INIT/SERVICES.JSON").write_text('{"version":1,"services":null}')
 # end assert-noinit-python-02
-# unit assert-invalid-python-01 lines=2
-import os, pathlib, runpy
-runpy.run_path(str(pathlib.Path(os.environ["RUN_DIR"], "prerequisites.py")))
-# end assert-invalid-python-01
 # unit assert-invalid-python-02 lines=5
 import os, pathlib
 share = pathlib.Path(os.environ["VG_SHARE"])
@@ -174,10 +150,6 @@ for name in ("SESSION.TABS", "WINDOWS.SAV"):
     (share / name).unlink(missing_ok=True)
 (share / "INIT/SERVICES.JSON").write_bytes(b" " * 8193)
 # end assert-invalid-python-02
-# unit assert-oversize-python-01 lines=2
-import os, pathlib, runpy
-runpy.run_path(str(pathlib.Path(os.environ["RUN_DIR"], "prerequisites.py")))
-# end assert-oversize-python-01
 # unit assert-oversize-python-02 lines=7
 import json, os, pathlib
 share = pathlib.Path(os.environ["VG_SHARE"])
@@ -187,10 +159,6 @@ m = json.loads(pathlib.Path("tests/fixtures/init/boot/cold.json").read_text())
 m["services"][1]["argv"] = ["GOSH.ELF"]
 (share / "INIT/SERVICES.JSON").write_text(json.dumps(m))
 # end assert-oversize-python-02
-# unit assert-budget-python-01 lines=2
-import os, pathlib, runpy
-runpy.run_path(str(pathlib.Path(os.environ["RUN_DIR"], "prerequisites.py")))
-# end assert-budget-python-01
 # unit assert-budget-python-02 lines=5
 import os, pathlib, shutil
 share = pathlib.Path(os.environ["VG_SHARE"])
@@ -198,10 +166,6 @@ for name in ("SESSION.TABS", "WINDOWS.SAV", "INITDEP.BIN"):
     (share / name).unlink(missing_ok=True)
 shutil.copyfile("tests/fixtures/init/boot/cold.json", share / "INIT/SERVICES.JSON")
 # end assert-budget-python-02
-# unit assert-spawn-python-01 lines=2
-import os, pathlib, runpy
-runpy.run_path(str(pathlib.Path(os.environ["RUN_DIR"], "prerequisites.py")))
-# end assert-spawn-python-01
 # unit assert-spawn-python-02 lines=8
 import os, pathlib, re, subprocess
 serial = pathlib.Path(os.environ["VG_SER"]).read_text(errors="replace")
@@ -212,10 +176,6 @@ for name in ("SESSION.TABS", "WINDOWS.SAV"):
     (share / name).unlink(missing_ok=True)
 subprocess.run(["python3", "tests/fixtures/init/boot/native.py", str(share)], check=True)
 # end assert-spawn-python-02
-# unit assert-died-python-01 lines=2
-import os, pathlib, runpy
-runpy.run_path(str(pathlib.Path(os.environ["RUN_DIR"], "prerequisites.py")))
-# end assert-died-python-01
 # unit assert-died-python-02 lines=6
 import os, pathlib, re
 serial = pathlib.Path(os.environ["VG_SER"]).read_text(errors="replace")

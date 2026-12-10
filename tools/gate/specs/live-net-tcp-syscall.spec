@@ -135,7 +135,7 @@ vgate_assert native-timeout serial-contains 'procs ZNET.BIN exited status=0'
 vgate_assert native-timeout output-contains 'NATIVE-PROBE: third client refused at its own IP'
 vgate_assert native-timeout output-contains 'NATIVE-PROBE: second peer silent after ACK'
 vgate_assert native-timeout serial-absent '[EXC] parking:'
-vgate_assert native-timeout python-archive tools/gate/spec-support/live-net-tcp-syscall.pyar assert-native-timeout-python-01
+vgate_assert native-timeout python-archive tools/gate/spec-support/live-net-tcp-syscall.pyar assert-native-reset-python-01
 vgate_assert native-dns serial-contains 'native-socket: DNS std.Io lookup cleanup ok'
 vgate_assert native-dns serial-contains 'procs ZNET.BIN exited status=0'
 vgate_assert native-dns output-contains "NET-DNS: answered the guest's DNS query for 'myhost.local'"

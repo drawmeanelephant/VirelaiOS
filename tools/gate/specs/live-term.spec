@@ -1,66 +1,13 @@
-# live-term.spec -- M45 card SH6 class-B gate (issue #1082, ADR 0020 A),
-# retargeted by M73d (#1628) onto GOTERM.ELF — the canonical terminal; the
-# Zig TERM.BIN front-end retires into M60's leftovers (the verbose status
-# ledger is pinned in git history at ddd00578).
-#
-# GOTERM.ELF (EL0, tabapp client) opens a .user window, opens /dev/tty,
-# attaches the window front-end via sys_tty_attach(2, id), and runs the
-# shared shlib core (M73c #1627). The seam this gate proves is unchanged:
-# the kernel drains the terminal output ring into a bounded grid and renders
-# it into the bound window (A4); window keys are encoded by hid_to_bytes into
-# the terminal input queue (A5); closing auto-detaches (A6). Boot default is
-# unchanged -- the monitor keeps the raw console and GOTERM never touches
-# it. Markers are emitted in single writes (the SMP heartbeat splits lines).
-# GOTERM says `goterm:` where TERM.BIN said `term:`; every assertion below
-# moved by prefix alone (the M66c/NOTE precedent) — none dropped: the SGR
-# thresholds, the M73a-2 frame-rune proofs, and the M73h exact-RGB
-# truecolour proofs keep their ORIGINAL coordinates, because GOTERM declares
-# the classic terminal rect 64,48,640,400 — the rect TERM.BIN declared.
-#
-# The rect is load-bearing, not cosmetic (observed 2026-09-22, M73d):
-# 640px = 80 grid columns = the kernel grid's default, so syncWindowCols
-# never reflows (Screen.reflow early-outs when cols is unchanged). A 512px
-# window forced an 80->64 reflow of live history and the window kept
-# painting PRE-clear rows while the grid itself held the fresh content —
-# the typed burst never reached the scanout. Retired TERM.BIN (always
-# 640) never reflowed; every 512px tabapp client did (GOSH and GOTERM both
-# went stale, control stayed green — the four-cell A/B).
-#
-# COMPOSITOR REGIME: this gate boots WITHOUT GOTABWM.ELF on the share, so
-# `wm: autostart` falls back to shim compositing and GOTERM's kind-8
-# declare is refused (asserted below; the plain .user window paints — the
-# pre-retirement gate ran this same regime: the old header's "default
-# GOTABWM seat" claim was aspirational, it never staged the binary).
-# Capture is the M69b settle recipe (go-dogfood run 03): a monitor echo
-# 4s after `goterm: done` releases --cvc-snap (a fresh guest capture), so
-# the frame holds settled output instead of the boot frame.
-#
-# HOST PREREQUISITE (fails the gate honestly when missing):
-#   bash tools/go/build-goterm.sh   ->  .build/go/GOTERM.ELF
-#
-# M80f (#1723) run 03: DSR query through the real window tty. The reply is
-# synthesized by the kernel and enters the same bounded input FIFO as keys;
-# the next shell read and completion marker prove it cannot wedge the session.
-# The class-A corpus pins the exact reply bytes and queue ordering.
-#
-# M80g (#1715) run 05: OSC through the real window tty. The typed printf
-# carries `ESC ] 0 ; osctitle-1715 BEL` (window title) and
-# `ESC ] 52 ; c ; aGVsbG8= BEL` (clipboard copy). Both receipts print from
-# the MONITOR after the kernel parsed the sequence out of the typed line:
-# `dui`'s registry row shows the new title of record, `clip` prints the
-# decoded bytes. The class-A corpus pins the parser itself (consumed,
-# never painted); delivery rides the window pump beside the M80f replies.
-#
-# M73m (#1662) run 02 — the palette the USER chose, live: same boot shape,
-# but after `goterm: done` has painted the DEFAULT (dark) grid, the monitor
-# writes a NON-default palette through the REAL store (`settings set theme
-# custom` + palette_fg/bg/accent) and `dui focus` composites. The very next
-# frame must show the chosen colours on cells that were painted BEFORE the
-# write — no reboot, no re-exec — at exact RGB (0x20ff9e on 0x0b1020), while
-# the 38;2/48;2 truecolour pair keeps its exact app-driven RGB (Amendment E
-# semantics: a palette never restyles an app's colours) and the old dark
-# default green is gone from the client area. Run 01 is untouched and stays
-# the dark-theme byte-parity evidence.
+# live-term.spec — GOTERM as the canonical window terminal: tty attach, kernel grid render,
+# key encoding, and close auto-detach while the monitor keeps the raw serial console.
+# The 64,48,640,400 rect is load-bearing: 640px is exactly 80 columns, avoiding live-history reflow.
+# Smaller windows have observed stale pre-clear paint even when the grid held fresh content.
+# This gate intentionally boots without GOTABWM.ELF, so shim compositing is used and GOTERM's
+# kind-8 declare is refused while the plain .user window still paints.
+# Capture uses the settle recipe: the snap is released seconds after `goterm: done` so the frame
+# contains settled output rather than the boot frame.
+# Later legs pin DSR/OSC delivery through the real window tty and live palette replacement; app
+# truecolour must not be restyled by the user's palette.
 
 vgate_name live-term "#1082 SH6 + M72b + M73d #1628: GOTERM window tty paints SGR cells (classic rect, shim compositing)"
 vgate_share seed

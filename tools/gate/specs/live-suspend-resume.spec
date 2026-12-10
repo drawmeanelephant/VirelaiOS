@@ -1,43 +1,13 @@
-# live-suspend-resume.spec — M115d (#2463, ADR 0056): guest-initiated
-# suspend over virelai-ctl/1 into a .virelaivm profile, and the --resume
-# continuation.
-#
-# Run `setup` mints the profile (`--profile-init`); the hook then seeds
-# the bundle's share/ (GOSH.ELF + the uid_system `vsock-ctl` credential)
-# and flips `devices.share` OFF — a custom-virtio share cannot be saved
-# (live-vz-restore's negative runs), so the boot attaches the share over
-# Apple's virtio-fs instead: the restore-safe host channel (ADR 0056's
-# double-reader reads the credential off either transport).
-#
-# Three save/load pairs (K=3), each a full cycle on the same profile.
-# Every `svN` boot: the kernel monitor writes byte-fixtures to BOTH
-# persistence surfaces (`write SR-HOST.TXT` on the /host share, a
-# journaled `write /disk/SR-DISK.TXT` on VLFS), checksums them (`vf cat`
-# size+cksum), loads the kernel clipboard with a per-iteration text, then
-# execs GOSH on the serial console, sets `$SRN`, and runs the `suspend`
-# builtin — the EL0 sys_vsock_ctl door: connect, HMAC auth, the guest
-# quiesce (VLFS fsync, the settings re-save, and the SUSPEND.MARK request
-# receipt), THEN the verb. The host pauses the VM, saves machine state
-# into the bundle's saved-state/state.vzsave, writes the `ok:true` reply
-# WHILE THE GUEST IS FROZEN (the saved machine's first post-restore read
-# is its answer), then stops and exits — so the sv serial must contain
-# `vsock-ctl: authed` and NEVER a reply line.
-#
-# Each `ldN` is `--resume <profile>`: VZ restores the state file and the
-# GOSH session continues mid-syscall — the builtin prints `suspend: ok`,
-# the seat/script state ($SRN, the clipboard) and both surfaces' bytes
-# (same size + cksum) must read back. `SUSPEND-RESUME: restored` and the
-# absence of a kernel banner prove a restore, not a boot.
-#
-# THE NAMED BOUND (M119e): `restoreMachineStateFrom` on this host
-# saturates at VZErrorDomain Code=12 — the same refusal live-vz-restore
-# and live-vsock-restore already pin. Every save cycle is real evidence;
-# each ld run accepts ONLY the two honest shapes: `SUSPEND-RESUME:
-# restored` + the full state transcript, or `restore refused code=12`
-# (the bound). A silent boot, any other error, or a missing marker
-# fails.
-#
-# HOST PREREQ: bash tools/go/build-gosh.sh -> .build/go/GOSH.ELF
+# live-suspend-resume.spec — guest-initiated suspend into a .virelaivm profile and --resume continuation.
+# The profile keeps devices.share off because custom-virtio shares cannot be saved; the share rides
+# virtio-fs, which is the restore-safe host channel for both credential and data.
+# Each save boot writes/checksums both persistence surfaces, loads clipboard state, authenticates
+# over vsock, quiesces, then suspends. The host writes the reply while the guest is frozen, so the
+# save serial must show authed but never the reply line.
+# Each restore must continue the same GOSH syscall mid-flight and prove state by `SUSPEND-RESUME:
+# restored`, absent kernel banner, $SRN, clipboard, and matching size/checksums.
+# restoreMachineStateFrom may hit the named host bound VZErrorDomain Code=12. Only full restore or
+# that exact honest refusal is acceptable; silent reboots, other errors, and missing markers fail.
 
 vgate_name live-suspend-resume "M115d #2463: guest-initiated suspend via virelai-ctl/1 -> profile saved-state; --resume restore; K=3; M119e Code=12 bound"
 vgate_share none

@@ -13,7 +13,6 @@
 # child), a CPU hog (M133b's SCHEDHOG/SCHEDINT pair on core 1) and a spawn
 # storm at the M133c task-pool ceiling (12 x GOSTORM.ELF), all at once.
 # Every refusal must be named and the seat still answers a probe.
-
 vgate_name live-vm-depth "Milestone 29 (Issue #598, Claim 8247) Class-B gate:"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE

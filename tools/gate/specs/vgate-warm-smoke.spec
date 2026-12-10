@@ -1,22 +1,15 @@
-# vgate-warm-smoke.spec -- M131b (#2639, ADR 0059) evidence for the
-# warm-checkpoint leg primitives: boot once, checkpoint at a quiescent
-# prompt, restore per leg, nothing crosses.
-#
-#   ck   the dedicated base boot (D4): settle on `tasks user-el0 reaped`
-#        then a fresh `virelai> ` prompt, pause/save/stop. No workload.
-#   w1/w2 strict warm legs (D8) sharing ck. w1 writes a nonce into guest
-#        RAM (the `clip` clipboard) and into the share (W1.NONCE); w2 must
-#        find BOTH absent — it restored the pristine checkpoint, not w1's
-#        residue (D3 isolation positive control). Both also prove the D6
-#        epoch: the base-boot-only banner `VirelaiOS kernel has seized
-#        control.` never reaches a warm leg's serial.
-#   f1   restores a deliberately TRUNCATED state.vzsave clone — the refusal
-#        is machine-distinguishable (rc 75 + `VZ-RESTORE: refused code=N`),
-#        degrades to exactly one cold boot, and records
-#        `warm=fallback(<code>)` (D8).
-# Saveable devices only: `vgate_share arm-virtiofs`, no custom-virtio.
-# exec-order: assert-proven -- every script ends on its own echo marker;
-# asserts read guest output, never the script's echo alone.
+# vgate-warm-smoke.spec -- warm-checkpoint primitive smoke: one quiescent
+# base boot checkpoints, strict warm legs restore it, and no state crosses.
+# w1 writes nonces to guest RAM and the share; w2 must find both absent.
+# That isolation control proves w2 restored the pristine checkpoint rather
+# than w1 residue. Warm legs must also never print the base-boot-only banner.
+# f1 restores a deliberately truncated state.vzsave clone: refusal must be
+# machine-distinguishable (rc 75 plus `VZ-RESTORE: refused code=N`), degrade
+# to exactly one cold boot, and record `warm=fallback(<code>)`.
+# Saveable devices only: `vgate_share arm-virtiofs`, never custom-virtio.
+# exec-order: assert-proven -- scripts end on echo markers, but asserts read
+# guest output rather than trusting those echoes.
+
 vgate_name vgate-warm-smoke "M131b warm-checkpoint legs: per-leg clones, epoch, strict restore, refusal fallback"
 vgate_share arm-virtiofs
 vgate_repeat 1

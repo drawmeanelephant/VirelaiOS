@@ -1,75 +1,14 @@
-# go-mail.spec -- M187c #3184 + M193a #3253: GOMAIL.ELF — the smallest
-# honest mail client: IMAP4rev1 LIST/SELECT/FETCH (boxes, bounded
-# headers, one readable body) + SMTP submit, over tls.Dial with the
-# pinned fixture chain, encoded bodies decoded in bounds, plaintext only
-# behind the consent bit, named
-# refusals for everything else — and now a bounded local cache under
-# /host/MAIL/ (folders + envelopes + last-N bodies, LRU) that `use`
-# writes and `search`/offline legs read. Host Python fixture = the
-# go-irc pattern: a scripted server on 127.0.0.1 behind
-# --net-tcp-respond ...:relay; no live net.
-#
-# Run 01 is the card leg: the GOMAIL.TXT account file resolves host/
-# creds/sni, --tls dials 993, and `fetch INBOX 1 2 3` walks the whole
-# journey in one session — LIST, SELECT (3 EXISTS), the bounded
-# ENVELOPE list, a base64 text/plain body decoded verbatim, a
-# quoted-printable text/html body decoded then rendered stripped, and a
-# multipart whose application/pdf attachment
-# saves decoded under /host/MAIL — while the cache write-through
-# lands on the share. Run 02 submits a multipart/mixed message over
-# SMTP+TLS (AUTH PLAIN, dot-stuffed DATA) with a bounded base64 PDF
-# attachment. Run 03 asks for plaintext
-# without consent — 'gomail: refuse plaintext' before any dial. Run 04
-# is the consent answer: --plain dials 143 and fetches. Runs 05/06 are
-# the folder legs: `use Sent` LISTs, SELECTs and remembers; `use Lists`
-# refuses a name the real LIST never carried even though the seeded
-# cache remembers it. Runs 07/08 are the search legs: seeded-cache
-# header and body hits with no dial at all. Run 09 is the cache-miss
-# leg: a dead transport names itself offline, paints remembered rows,
-# and refuses seq 9 by name; run 10 serves a remembered body offline.
-# Runs c1-c3 (M193d #3256) are the comms-chain mail leg, K=3: `send
-# --to grace@example.com` — the exact argv shape the M193c contact
-# face's mail-them row execs (two-token --to, no subject/body flags) —
-# submits over SMTP+TLS, the fixture transcript carrying the RCPT.
-#
-# M196b (#3379): the credential left the file — GOMAIL.TXT carries no
-# pass= and the password resolves out of the kernel secret store as the
-# `mail-gate` row (slot 70, seeded app-bound to GOMAIL.ELF), so every
-# dial leg prints 'gomail: secret mail-gate' and the wire's own
-# LOGIN/AUTH bytes carry what only the store could supply. Runs 11-13
-# are the credential legs: a plaintext pass= file row refuses by name,
-# --pass refuses on argv, and an unprovisioned mail-<acct> names
-# secret_not_found before any socket opens.
-#
-# Runs w1-w3 (M208a #3822) are the window legs, K=3: a live GOTABWM seat,
-# a bare `exec GOMAIL.ELF` (the dock/launcher argv shape), and one chord
-# batch walks the panes with the letter keys — INBOX's cached headers +
-# body (run 01 left them), then 'f' on Sent runs the existing fetch path
-# against the IMAP+TLS fixture so its envelopes land in the pane and the
-# cache. Each leg clones the seeded GOMAIL-TLS.TXT over GOMAIL.TXT first
-# (the shared file must stay transport-less for run 03's plaintext
-# refusal); the legs are LAST so the mutation can never reach a CLI leg.
-#
-# Runs m1-m3 (M208b #3823) are the compose + attachment legs, K=3: the
-# window's 'c' compose pane types To/Subject/Body through real chords
-# and Ctrl-S submits over SMTP+TLS to the fixture (RCPT TO:<Postmaster>), then
-# `fetch Attach` saves the box's three fixture attachments under
-# /host/MAIL/ and `open` routes them through APPS.TXT's opens= contract
-# — invite.ics execs GOCLOCK.ELF (headless import, the merge markers),
-# card.vcf execs GOFILES.ELF (the contact face), payload.bin refuses by
-# type and is never executed.
-#
-# exec-order: assert-proven — runs end on markers only the app prints
-# from fixture traffic ('gomail: saved /host/MAIL/report.pdf',
-# 'gomail: sent bytes='), and the python halves read the fixture's own
-# transcript of the wire bytes.
-#
-# HOST PREREQUISITES:
-#   bash tools/go/build-gomail.sh --gate -> .build/go/GOMAIL-GATE.ELF
-# GOMAIL-GATE is the virelai_gate_roots build (the GOIRC-GATE pattern):
-# the TLS legs anchor on the pinned leaf.example.com chain, so the gate
-# binary is what every run execs under the GOMAIL.ELF name. Fixture
-# transcripts land in $RUN_DIR/maild-<port>.log for the python asserts.
+# go-mail.spec — GOMAIL IMAP/SMTP over pinned TLS fixtures behind runner relays; no live network.
+# The legs cover LIST/SELECT/FETCH, bounded decoding, attachment save/open, SMTP submit,
+# local cache/search/offline behavior, plaintext refusal and consent, compose, and window use.
+# Credentials come from the kernel secret store's app-bound `mail-gate` row. A file pass=,
+# argv --pass, or an unprovisioned secret must refuse before a socket opens.
+# Host-side fixture transcripts are part of the proof; app markers alone are insufficient.
+# GOMAIL.TXT must stay transport-less for the plaintext refusal. Window legs clone the TLS
+# config over it and are ordered last so that mutation cannot affect CLI legs.
+# Attachment dispatch is part of the contract: invite.ics and card.vcf open in their apps;
+# payload.bin is refused by type and never executed.
+# GOMAIL-GATE is the pinned-root build, staged and exec'd under the GOMAIL.ELF name.
 
 vgate_name go-mail "M227b #4119 + M227a #4118 + M187c #3184 + M193a #3253 + M193d #3256 + M196b #3379 + M208a #3822 + M208b #3823 + MIME-v2 #3998: GOMAIL.ELF — IMAP4 fetch/list/read + SMTP submit over tls.Dial (pinned fixture chain), plaintext consent refusal + grant, attachment/html truth-in-bounds, + use-able folders, bounded /host/MAIL cache, offline search + cache-miss legs, + the chain's send --to leg in the contact face's own argv shape, K=3, + the keychain credential — mail-<user> out of the slot-70 store, pass= and --pass refused by name, secret_not_found named, + the no-arg window: boxes/headers/message panes over the cache with an explicit Fetch, K=3 under a live seat, + compose pane send + attachment save/open: .ics -> GOCLOCK merge, .vcf -> GOFILES contact face, .bin saved not run, K=3, + canonical bounded base64/quoted-printable body decode and multipart/mixed composition with a bounded base64 attachment, + reply/reply-all/forward threading, flags, copy/move/delete consent, UIDPLUS/MOVE probing, cache invalidation, and APPEND, + the acting window: reply prefill, FilePicker attachment, crash-safe local draft relaunch, and delete confirm, K=3"
 vgate_share seed

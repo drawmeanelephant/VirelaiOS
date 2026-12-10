@@ -1,44 +1,13 @@
-# live-vlfs-crash.spec -- M100e/M100g (issues #2310/#2312, ADR 0050 D5)
-# class-B: the STANDING crash-resilience acceptance gate. The M100e
-# kill-mid-write proof at vgate_repeat 5 is the permanent record; M100g
-# raised the default from 3 so every invocation is itself K=5 consecutive
-# kill/remount cycles.
-#
-# gate: crash recovery on real VZ hardware. Three legs over data-disk
-# images built in setup; the kill is the runner's own vm.stop (a hard
-# power-off) reached when --script-expect matches and the claim-4912 tail
-# window expires mid-workload.
-#   01/02 write-stream pair (vlfs.img): commit ANCHOR.TXT + fsync, print
-#     the marker, keep streaming TAIL.BIN. 02 remounts and proves A
-#     byte-exact and TAIL absent-or-committed-prefix, never half-present.
-#   03/04 metadata-storm pair (vlfs2.img): the same kill shape over
-#     mkdir/write/mv/rm (dirent + inode txns, not a payload stream).
-#   05 deterministic replay (replay.img): a crafted image whose journal
-#     holds one committed-but-uncheckpointed txn installing REPLAY.TXT;
-#     run 04's assert re-crafts it per repeat so 05 always replays.
-# M172e (#3043, ADR 0061): the sealed pass + the canary.
-#   06/07 the 01/02 pair re-run on a sealed v2 image (vlfs-s.img, built by
-#     mkfs.vlfs --seal in setup): the runner types the passphrase at the
-#     unseal prompt, the same kill lands mid-stream, 07 unseals/remounts
-#     and proves the same replay contract. mkfs.vlfs --check with the
-#     passphrase must report no hard findings on the killed image.
-#   08 the 05 leg re-run sealed (replay-s.img, crafted by mkreplay.py
-#     --seal — the tool's own code built via `go build -overlay`, never
-#     hand-rolled crypto); re-crafted by run 07's assert per repeat.
-#   09/10 the canary pair: both boots write CANARY-<random> to
-#     /disk/CANARY.TXT, fsync, power off. 10's python assert scans the
-#     sealed image for the canary bytes and requires ZERO hits, then the
-#     plaintext twin vlfs-c.img for >= 1 (the scan works). "The host
-#     cannot read the disk" is the bet this leg turns into a gate.
-# A python assert runs mkfs.vlfs --check (built in setup) on the killed
-# image BEFORE its remount: only journal_torn/journal_unreplayed infos are
-# legal; a sealed image may also carry authenticated vz_tag_tear infos (the
-# ADR 0061/#3685 VZ minimal-length host artifact), and run 02/04/07 must
-# then print `vlfs: replayed` when unreplayed
-# txns were seen. Honesty bound: stop() preserves completed requests, so
-# this proves replay + ordering at completed-request granularity, not
-# FLUSH correctness under a host power cut (that is the class-A crash-state
-# enumerator in kernel/src/vlfs/write.zig tests).
+# live-vlfs-crash.spec — standing VLFS crash-resilience acceptance: K=5 hard vm.stop power-offs
+# mid-write or mid-metadata-storm, then remount/replay checks.
+# Committed anchors must be byte-exact and tails must be absent or committed prefixes, never half-present.
+# Deterministic replay images are re-crafted per repeat so the replay leg always has work to do.
+# Sealed legs repeat the same contract after passphrase unseal; the canary scan must find zero plaintext
+# bytes in the sealed image and at least one in the plaintext twin so the scan itself is proven sensitive.
+# mkfs.vlfs --check runs before remount. Only journal_torn/journal_unreplayed infos are legal; sealed
+# images may also carry authenticated vz_tag_tear infos, and unreplayed txns require `vlfs: replayed`.
+# Honesty bound: stop() preserves completed host requests. This proves replay/ordering at completed-request
+# granularity, not FLUSH correctness under a real host power cut.
 
 vgate_name live-vlfs-crash "M100e/g (#2310/#2312) class-B: STANDING crash-resilience gate — kill-mid-write -> remount replay consistency"
 vgate_fmt kernel/src/main.zig kernel/src/vlfs/*.zig build.zig

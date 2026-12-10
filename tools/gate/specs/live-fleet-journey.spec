@@ -1,64 +1,11 @@
-# live-fleet-journey.spec -- the fleet arc's acceptance (issue #3460,
-# index #3335): ONE opt-in boot runs the journey end to end -- the gated
-# binaries stage honestly, GOHTTPD serves as the init-supervised service
-# on the LAN, a discovered fetch lands, and the NAT boot names the
-# refusal surface. The journey needs its own spec because the armed
-# share is shared across every leg and every repeat: an INIT.ELF +
-# enabled httpd manifest staged into a multi-leg spec's share would
-# autostart the supervised service into legs that exec it by hand.
-#
-#   stage:          the share is provisioned by tools/session.sh
-#                   --provision-only itself -- the same call a `just
-#                   session` desk makes -- and the setup hook proves the
-#                   registry against it: every "Seat and staged tools"
-#                   row's binary is on the share (the GORELEASE.ELF row's
-#                   move to the gate-fleet table is the drift this leg
-#                   named and fixed), and every session-staged machine
-#                   tool has a `tool` row. The in-guest half: the six
-#                   `help`-advertised CLIs all resolve under `exec`.
-#   supervised-run: INIT.ELF + the SHIPPED manifest with the httpd row
-#                   enabled, argv carrying `--advertise v201ej1` and caps
-#                   the net-mdns word the verb declares (the opt-in boot
-#                   live-httpd 07 lands, plus the LAN service grant
-#                   word). INIT owns every start, the pre-`net ip` ENXIO
-#                   backoff churn, the relisten, and the exit receipts.
-#   fetch:          the host's dns-sd -B records the Add and the
-#                   peer-scoped j1_fetch.py GETs the share canary off the
-#                   advertised service -- the browsed fetch, with the
-#                   live-net-bridged h2 leg's observed bound on
-#                   announced-name resolution (via=literal-ip is the
-#                   honest record until a query-answering responder
-#                   exists).
-#   goodbye:        the bounded AcceptConn expiry unwinds adv.stop()'s
-#                   TTL=0 -- the browse records Rmv and `svc: exit
-#                   name=httpd status=0` receipts the designed clean
-#                   exit the on-failure policy does NOT restart.
-#
-# j1 --net-vmnet 192.168.80.0/24 runs the four stages in wire order on
-# the host-independent segment. The deterministic part of the
-# supervised-run evidence is the guest carrying NO address until s2:
-# every httpd start before `net ip` fails by name and the manifest's
-# on-failure policy retries it in backoff -- observed on this host:
-# the --advertise check runs before the listen, and the no-address
-# signature reads as no-LAN, so the churn names `advertise needs
-# bridged` (the refusal surface inside the success boot; the assert
-# confines it to before the first listen). The retry after s2 is what
-# binds, listens and advertises. j2 --net-nat is the named-refuse half:
-# the same opt-in manifest's httpd row refuses `advertise needs
-# bridged` before the listener binds on every supervised retry, and the
-# discover verb refuses `needs bridged` before any socket opens.
-#
-# HOST PREREQUISITE: none beyond the shared build preamble -- the setup
-# hook ensures every Go binary the session stages through
-# ensure-guest-elf (hash-cached), builds QJS.BIN when its pin is stale,
-# and dns-sd is macOS's own.
-#
-# exec-order: assert-proven -- j1 ends on `httpd: advertise goodbye
-# sent`, guest output only the supervised service's clean-exit path can
-# produce (the listen, the announce and the served fetch all precede
-# it); j2 ends on `j2-ok` but the run reaches it only after `svc:
-# backoff name=httpd k=2`, the supervisor's second owned refusal -- an
-# echo the boot cannot fake.
+# live-fleet-journey.spec — opt-in fleet acceptance: session-provisioned share, supervised GOHTTPD on LAN, browsed fetch, goodbye withdrawal, NAT refusals.
+# Dedicated spec because the armed share persists across legs/repeats; an enabled INIT manifest elsewhere would autostart into unrelated legs.
+# Provisioning must use tools/session.sh --provision-only itself; registry rows are checked against that real session shape.
+# Bridged leg intentionally has no address before `net ip`: pre-listen `advertise needs bridged` failures/retries are required only before first listen.
+# NAT leg is negative control: supervised retries refuse before binding; discovery refuses before opening a socket.
+# Fetch uses observed literal-IP bound until query-answering responder exists; name resolution is not proven.
+# HOST PREREQUISITES: setup hook builds/hash-caches guest artifacts; dns-sd is macOS-provided.
+# exec-order: assert-proven — j1 ends on service goodbye output; j2 reaches echo only after supervisor-owned refusals.
 
 vgate_name live-fleet-journey "fleet acceptance journey (#3460): session-staged share + init-supervised GOHTTPD --advertise + host browsed fetch + goodbye on vmnet; NAT named refusals"
 vgate_share seed

@@ -1,19 +1,9 @@
-# go-tabapp.spec -- M56d (issue #1315) class-B gate: one Go app full-viewport
-# inside the Zig TABWM tabbed desktop.
-#
-# user/go/tabapp (+ user/go/tabapp/demo) is the Go mirror of lib/tabapp.zig:
-# init -> declare (kind-8 WM_RPC) -> draw -> present -> dispatch WIN_RESIZE ->
-# relayout/redraw -> close. One headless boot arms the GPU, starts TABWM, then
-# execs the Go app; TABWM ACCEPTS the declare and hands the tab a WIN_RESIZE on
-# activation. Serial markers are the proof; each is printed only after its
-# syscall returned.
-#
-# HOST PREREQUISITE (fails the gate honestly when missing):
-#   bash tools/go/build-tabapp.sh   ->  .build/go/GOTABAPP.ELF
-#
-# exec-order: assert-proven -- the run ends on `rx-gotabapp-ok`, which only the
-# script prints, and the stage gate that forwards the close waits on the app's
-# own `gotabapp: present`; a program that never ran cannot pass.
+# go-tabapp.spec -- fleet gate for one Go tabapp client full-viewport inside
+# Zig TABWM: init, declare, draw/present, resize dispatch, relayout/redraw, and
+# close.
+# Serial markers are printed only after their syscalls return; the close chain
+# is gated on the app's own present marker and the script-only rx marker, so a
+# program that never ran cannot pass.
 
 vgate_name go-tabapp "issue #1315 M56d: a Go EL0 app full-viewport inside Zig TABWM on VZ"
 vgate_share seed

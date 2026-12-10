@@ -72,30 +72,6 @@ assert 5000 < peak < 1024 * 1024 and 0 < stack <= 128 * 1024
 import os, runpy
 runpy.run_path(os.path.join(os.environ["RUN_DIR"], "sdk-cleanup.py"))
 # end assert-sdk-env-python-02
-# unit assert-sdk-launch-python-02 lines=2
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "sdk-cleanup.py"))
-# end assert-sdk-launch-python-02
-# unit assert-sdk-oom-python-01 lines=2
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "sdk-cleanup.py"))
-# end assert-sdk-oom-python-01
-# unit assert-sdk-reserve-python-01 lines=2
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "sdk-cleanup.py"))
-# end assert-sdk-reserve-python-01
-# unit assert-sdk-panic-python-01 lines=2
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "sdk-cleanup.py"))
-# end assert-sdk-panic-python-01
-# unit assert-sdk-io-python-02 lines=2
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "sdk-cleanup.py"))
-# end assert-sdk-io-python-02
-# unit assert-sdk-unsupported-python-01 lines=2
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "sdk-cleanup.py"))
-# end assert-sdk-unsupported-python-01
 # unit assert-threads-python-01 lines=10
 import os, pathlib, re
 ser = pathlib.Path(os.environ["VG_SER"]).read_text()

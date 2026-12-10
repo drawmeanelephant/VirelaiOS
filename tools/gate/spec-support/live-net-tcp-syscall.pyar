@@ -89,11 +89,6 @@ import os, pathlib
 out = (pathlib.Path(os.environ["RUN_DIR"]) / ("run-" + os.environ["VG_TAG"] + ".out")).read_text()
 assert "NATIVE-PROBE: FAIL" not in out
 # end assert-native-reset-python-01
-# unit assert-native-timeout-python-01 lines=3
-import os, pathlib
-out = (pathlib.Path(os.environ["RUN_DIR"]) / ("run-" + os.environ["VG_TAG"] + ".out")).read_text()
-assert "NATIVE-PROBE: FAIL" not in out
-# end assert-native-timeout-python-01
 # unit assert-native-dns-python-01 lines=8
 import os, re, sys
 out = open(os.environ["RUN_DIR"] + "/run-native-dns.out", errors="replace").read()

@@ -1,30 +1,13 @@
-# live-host-clipboard.spec -- M108b (#2325, ADR 0051) class-B: the
-# bidirectional clipboard lane over signed VHI1 share files.
-#
-# Run 01 is the full journey: the seat adopts the runner's ARMED, a
-# marker-timed host pasteboard write lands in the guest clipboard (seat
-# applies CLIP_IN through slot 38, the badge flips host-marked, a `clip`
-# read proves the bytes), THEN a monitor `clip` write crosses the other
-# way (seat emits CLIP_OUT, runner mirrors to the NAMED pasteboard --
-# never .general), and two planted records prove the MAC/epoch refusals
-# live. The ordering is load-bearing: the guest write rides the seat's
-# post-apply diff so `clip-ind host` and `clip-ind local` are BOTH
-# observed transitions, not a race — and NO -after/expect marker carries
-# payload bytes (the runner echoes its marker flags verbatim, so a marker
-# containing the text would self-trip the never-logged check).
-#
-# Run 02 is the flags-off posture: the same credentialed share shape on a
-# clean dir, no --host-clipboard -- byte-silent both directions, no
-# HOSTINT/ created.
-#
-# The credential rides the share's SECRETS.TXT, bound to GOTABWM.ELF (the
-# ADR 0024 D8 app binding: uid_system-owned in OWNERS.TXT, 644). The seat
-# is exec'd explicitly (wm=none) so the choreography times off its
-# markers, and --screen arms the virtio-gpu the seat's WmctlRegister
-# requires (headless boots get ENXIO — the go-wm-seat shape).
-#
-# HOST PREREQ:
-#   bash tools/go/build-gotabwm.sh  -> .build/go/GOTABWM.ELF
+# live-host-clipboard.spec -- bidirectional host/guest clipboard lane over
+# signed VHI1 share files.
+# Ordering is load-bearing: marker-timed host pasteboard input is applied
+# by the seat before a monitor `clip` write crosses outbound, so both
+# host-marked and local badge transitions are observed rather than raced.
+# Outbound data is mirrored only to the runner-named pasteboard, never
+# .general. Planted MAC/epoch records are negative controls and must be
+# refused. No marker or expect may carry clipboard payload bytes because the
+# runner echoes marker flags verbatim and would self-trip the never-logged check.
+# Setup checks GOTABWM.ELF.
 
 vgate_name live-host-clipboard "M108b #2325: bidirectional clipboard lane over signed VHI1 share files (ADR 0051)"
 vgate_share seed

@@ -1,47 +1,8 @@
-# live-vlfs-dataroot.spec -- M100f (issue #2311, ADR 0050) class-B
-#
-# gate: the opt-in `/disk` data root on real VZ hardware. The default boot
-# never moves; `data_root=disk` in SETTINGS.TXT moves exactly the movable
-# set — GOSH's history file, the seat's notify history, and the fetch
-# download default — onto the mounted VLFS volume, and a set-but-absent
-# disk is a NAMED fallback to /host, never a boot failure.
-#
-# Runs (the share is armed fresh per run; the vlfs.img under RUN_DIR is
-# shared across runs, which is what makes run C's remount leg real):
-#
-#   A — DEFAULT BOOT, no --data-disk and no data_root row. GOFILES's `v`
-#       volumes list is the kernel's mount table (M134b #2760): one row per
-#       mount — host, disk, usb, usb1..usb4 — each row naming its live
-#       state. The disk row marks `not_mounted` (the kernel's refusal
-#       name), and the enter refuses by name — no phantom directory, no
-#       silent /host.
-#
-#   B — OPT-IN + MOUNTED. `settings set data_root disk` persists the row,
-#       then GOSELF runs under the tabwm seat (its `disk` case writes,
-#       fsyncs and reads back /disk/SELFTEST/DISK.TXT with the receipts on
-#       /host), then GOSH types one line: `gosh: data_root=/disk` at the
-#       latched resolve and GOSH-HISTORY.TXT lands on the volume, NOT the
-#       share. Host python cross-checks: the receipt line byte-exact, the
-#       420-byte read-back copy byte-exact, the share carrying NO
-#       GOSH-HISTORY.TXT, and SETTINGS.TXT — the pointer file — still on
-#       the share holding the row.
-#
-#   C — OPT-IN + MOUNTED, REMOUNT + CROSS-VOLUME COPY. The same vlfs.img
-#       attaches again: `vf cat /disk/GOSH-HISTORY.TXT` reads back run B's
-#       bytes (persistence across the remount, checksum-recomputed), then
-#       GOFILES copies /host/FM/KNOWN.TXT onto /disk through the volumes
-#       view (c, v, j, return, p) — the write side is WriteFileSafe on a
-#       second partition.
-#
-#   D — SET-BUT-ABSENT. `settings set data_root disk` with NO --data-disk:
-#       GOSH prints the named fallback `gosh: data_root=disk but /disk
-#       not_mounted; using /host`, and the typed line's history lands on
-#       the SHARE — the fallback is honest, not silent.
-#
-# HOST PREREQUISITES (fails the gate honestly when missing):
-#   bash tools/go/build-goself.sh  ->  .build/go/GOSELF.ELF
-#   bash tools/go/build-files.sh   ->  .build/go/GOFILES.ELF
-#   bash tools/go/build-gosh.sh    ->  .build/go/GOSH.ELF
+# live-vlfs-dataroot.spec -- opt-in `/disk` data root: default unchanged, mounted opt-in, remount persistence/cross-volume copy and set-but-absent fallback.
+# `data_root=disk` moves only GOSH history, notify history and the fetch download default; SETTINGS.TXT remains on the share as the pointer file.
+# The vlfs image is intentionally shared across runs, making the remount leg prove persistence rather than a fresh format.
+# Absent-disk fallback is named and falls back to /host without boot failure or silent redirection; history bytes landing on the share are the receipt.
+# Host python byte checks include negative evidence: no GOSH-HISTORY.TXT may appear on the share in the mounted leg.
 
 vgate_name live-vlfs-dataroot "M100f (#2311) class-B: opt-in /disk data root on VZ — default, mounted opt-in, remount copy, absent fallback"
 

@@ -1,19 +1,10 @@
-# go-r3d.spec -- class-B gate for the moonshot: a from-scratch Go EL0
-# software triangle rasterizer (GOR3D.ELF, user/go/r3d) full-viewport inside
-# Zig TABWM, painted through the ADR 0007 fill batcher via user/go/tabapp.
-#
-# The proof is a committed golden: the host-side framebuffer snapshot
-# (custom-virtio scanout stream, raw BGRX) taken after `gor3d: present` must
-# SHA-256-match user/go/r3d/golden/viewport.sha256 over the app viewport the
-# rasterizer owns (scene pixels scaled x5 into the 1100x720 tab canvas by
-# windowSink; TABWM chrome is excluded by cropping it out).
-#
-# HOST PREREQUISITE (fails the gate honestly when missing):
-#   bash tools/go/build-gor3d.sh   ->  .build/go/GOR3D.ELF
-#
-# exec-order: assert-proven -- the run ends on `rx-gor3d-ok`, which only the
-# script prints, and the stage gate that forwards the close waits on the
-# app's own `gor3d: present`; a program that never ran cannot pass.
+# go-r3d.spec — Go software triangle rasterizer full-viewport in Zig TABWM.
+# Painting goes through the ADR 0007 fill batcher.
+# The proof is the committed viewport SHA-256 golden over the app-owned crop only; TABWM
+# chrome is excluded because the rasterizer does not own it.
+# HOST PREREQUISITE: setup expects .build/go/GOR3D.ELF.
+# exec-order: assert-proven — close forwarding waits on `gor3d: present`; a program that
+# never rendered cannot reach `rx-gor3d-ok`.
 
 vgate_name go-r3d "moonshot: a from-scratch Go EL0 software triangle rasterizer full-viewport in Zig TABWM on VZ, matched against a committed golden"
 vgate_share seed

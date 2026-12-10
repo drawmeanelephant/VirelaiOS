@@ -1,59 +1,8 @@
-# go-edit.spec -- M58b (issue #1306) class-B gate: a Go editor opens a share
-# file, edits the buffer, saves it, and closes, full-viewport inside Zig TABWM.
-#
-# user/go/edit is a tabapp client: init -> declare (kind-8 WM_RPC) -> read the
-# seeded /host/EDIT/SEED.TXT -> accept injected keystrokes into the buffer
-# (Win_DOWN arg1 is the Unicode codepoint) -> Ctrl-S writes the buffer back ->
-# WIN_CLOSE exits. Zig EDIT.BIN is gone (M60 / #1297) and so is the Zig notepad
-# (M66c / #1485); this gate pins the Go editor that replaced EDIT.BIN. Kernel untouched.
-#
-# The load-bearing evidence is NOT only the app's own markers: the run's last
-# assert reads the share file back ON THE HOST and requires it to equal the
-# seed plus the typed characters, so a save that reported success without
-# writing the bytes cannot pass.
-#
-# M81d (#1764) adds the advisory write lease. Run 01 takes the lease, saves
-# under it, and releases it at close. Run 02 is the SECOND WRITER: a foreign
-# live record (stamped so no run outlives it) is on the path, the open-time
-# acquire refuses with `lease held rc=-11`, Ctrl-S refuses with the
-# save-error line carrying -11, and the host assert proves the bytes were
-# NOT written. Run 03 is the takeover: a foreign STALE record (ts=1) is
-# taken over at the open-time acquire, the save lands, and the record reads
-# back as GOEDIT's own (pid= present, the foreign token gone). Runs 02/03
-# drive /host/EDIT/LEASE.TXT (its own seed) so run 01's saved bytes are
-# never on their paths; `--lease-fixture=` is the app's named fixture verb
-# (the GOSELF --panic-receipt-fixture precedent).
-#
-# #2199 (second pass) adds runs 05-08, one leg per landed feature:
-#   05 undo/redo + status line -- a typed run, a newline, another run and a
-#      backspace are undone three deep and redone once; `goedit: undo n=` /
-#      `redo n=` count the stacks, `goedit: status line=L/T col=C [*]` tracks
-#      each landing, and the saved bytes are the post-undo buffer exactly.
-#   06 selection + clipboard, CAP_CLIPBOARD path -- `exec -u0`, the monitor's
-#      `clip` preloads the shared buffer, paste splices it, ctrl-a selects
-#      all (sel=8 in the status line), ctrl-shift-m + arrows extend a mark
-#      selection (the runner cannot spell shift+arrow -- mark mode is the
-#      same anchor+caret rule), ctrl-x cuts it and a second `clip` reads the
-#      cut text back through the kernel buffer an app cannot fake.
-#   07 the M97g-F4 (#2082) refusal leg -- a plain `exec` GOEDIT gets -EACCES
-#      from slots 38/39; the markers carry rc=-7 and the share stays clean.
-#   08 replace -- Ctrl-R's two-field bar: Return replaces the match find
-#      lands on (hit=N/M), a find after it reports the remaining total, and
-#      Ctrl-A replaces all in one op whose n= equals that total.
-#   M138b (#2776) adds run 13: bracket matching — caret on `{`, the `}`
-#      match under-painted teal (pixel probe on the captured frame), and
-#      Ctrl-B jumping caret->match->caret->`match none` on a non-bracket.
-#   #3916 runs 20-22: format-on-save is the shipped build — three tagged
-#      legs, one unformatted .go seed each, asserting the gofmt receipt
-#      (`format n=41`), the named refusal's absence, and the formatted
-#      bytes on the share.
-#
-# HOST PREREQUISITE (fails the gate honestly when missing):
-#   bash tools/go/build-goedit.sh   ->  .build/go/GOEDIT.ELF
-#
-# exec-order: assert-proven -- the runs end on `rx-goedit-*`, which only the
-# scripts print, and the stage gates that forward the close wait on the app's
-# own markers; a program that never ran cannot pass.
+# go-edit.spec -- class-B gate for the Go editor under TABWM: open/edit/save/close plus lease, undo, selection/clipboard, replace, bracket-match and format-on-save legs.
+# The save proof is host-side: final assertions read the share bytes back, so a success marker without written bytes cannot pass.
+# Lease negatives are exact: a foreign live record blocks open and Ctrl-S without writing; a foreign stale record is taken over and becomes GOEDIT's own after save.
+# Clipboard legs need CAP_CLIPBOARD, hence `exec -u0`; plain exec is the deliberate -EACCES refusal, and the kernel `clip` buffer is evidence the app cannot fake.
+# Runs are sequenced on app markers and script-only rx markers; a program that never ran cannot satisfy the close chain.
 
 vgate_name go-edit "issue #1306 M58b: a Go editor opens, edits and saves a share file in Zig TABWM on VZ"
 vgate_share seed

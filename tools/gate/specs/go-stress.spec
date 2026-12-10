@@ -1,50 +1,10 @@
-# go-stress.spec -- M70a2 (#1469, parent #1453): seeded randomized
-# GOOS=virelai runtime stress on the compiled default GOMAXPROCS (no env
-# pin — numCPUStartup = 2, ADR 0027 D6). Supersedes the #1227 fixed
-# four-phase shape.
-#
-# The fixture (tools/go/gostress.go) runs 4 fixed seeds × 8 iterations;
-# each iteration draws shape (gc / chan / timer / futex / mem / churn)
-# and parameters from an in-tree splitmix64 seeded by the seed — no
-# wall-clock, no host entropy (M70a D1); bounded guest time (D2). Run 02
-# replays the first roster seed via argv. pins.txt is the pinned corpus:
-# the exact deterministic line sequence per seed. A generator, PRNG or
-# roster change regenerates it deliberately in the same PR; a crash on
-# any seed fails the run.
-#
-# Matching is ordered-substring with an advancing cursor, NOT whole-line:
-# the runtime writes a line's text and newline as separate writes, and
-# the shell idle-loop reporters (smp/timer/userspace) interleave between
-# them, so kernel fragments can sit inside a serial line — but never
-# inside the program's write itself.
-#
-# Kernel-effect ties (python over the `syscalls` report): sys_mmap grew
-# (the mem phase extends the sbrk break through slot 63); its ceiling is
-# the kernel's loud-refusal budget (max_mmap_regions=16) — observed 8 on
-# the landed roster, with the region count depending on allocator
-# chunking the fixture does not control, so the ceiling enforces the
-# budget rather than an allocator invariant. sys_futex ≥ floor (slot-74
-# contention); sys_thread ≥ 2 (multi-M runtime, M65c).
-#
-# M129b (#2611) spawn-storm leg (run 07): at the 512 MiB default the
-# 64-slot task pool is the sole concurrency bound — twelve GOSTORM.ELF
-# instances each seat six slot-73 children (sys_thread op 0, same seam
-# the runtime's newosproc rides) after a 2 s settle window that lets
-# every exec'd runtime finish seating its own Ms first, so only children
-# absorb the overshoot: the pool saturates at tasks=64/64 with all twelve
-# programs still alive, children refuse EAGAIN, and one more exec gets
-# the named `error: no free scheduler pool slot`.
-#
-# HOST PREREQUISITE (not hermetic — see tools/go/README.md):
-# `just go-toolchain` must have produced .build/go/GOSTRESS.ELF; run 07
-# also needs .build/go/GOSTORM.ELF (bash tools/go/build-storm.sh) and
-# COUNTER.BIN.
-#
-# exec-order: assert-proven -- runs 01/02 are a single exec whose script2
-# waits on the kernel's final process-exit report to read its retained
-# peak page/region receipt; run 03 (bad argv) ends on
-# the program's own FAIL marker. All asserts read the program's lines, so
-# a green run always proves it ran.
+# go-stress.spec -- seeded deterministic GOOS=virelai runtime stress on the compiled default GOMAXPROCS, plus the spawn-storm scheduler-pool leg.
+# pins.txt is the exact corpus for fixed seeds/iterations; regenerate it only deliberately with a generator, PRNG or roster change, and any seed crash fails.
+# Matching is ordered-substring with an advancing cursor because runtime text/newline are separate writes and kernel idle reporters can interleave between them.
+# sys_mmap has only the kernel loud-refusal ceiling: region count depends on allocator chunking, so do not assert allocator accidents as invariants.
+# The spawn-storm settle window lets parent runtimes seat their own Ms before children start, so only children absorb the overshoot.
+# The intended saturation is tasks=64/64 with parents alive and named EAGAIN/no-free-slot refusals.
+# exec-order is assert-proven through program output and final process-exit receipts.
 
 vgate_name go-stress "M70a2 #1469: seeded GOOS=virelai runtime stress (gc/chan/timer/futex/mem/churn) on VZ"
 vgate_share seed
@@ -252,7 +212,7 @@ vgate_assert 02 serial-absent 'exited status=139'
 # order (the seed's full sequence).
 vgate_assert 02 python-archive tools/gate/spec-support/go-stress.pyar assert-02-python-01
 
-vgate_assert 02 python-archive tools/gate/spec-support/go-stress.pyar assert-02-python-02
+vgate_assert 02 python-archive tools/gate/spec-support/go-stress.pyar assert-01-python-02
 
 # Bad-argv path (card-explicit contract): an unparseable seed prints the
 # FAIL line and withholds the `done` marker, so a failed seeded run can
@@ -341,7 +301,7 @@ vgate_assert 05 serial-absent 'fatal error:'
 vgate_assert 05 serial-absent '[EXC] parking:'
 vgate_assert 05 serial-absent 'exited status=139'
 vgate_assert 05 share-contains 'HEAP/HEAPFIX.ELF.TXT' 'H1 '
-vgate_assert 05 python-archive tools/gate/spec-support/go-stress.pyar assert-05-python-01
+vgate_assert 05 python-archive tools/gate/spec-support/go-stress.pyar assert-04-python-01
 
 # Owner D6 ruling: mean and nearest-rank p95 <= 100 us; max is always reported.
 # Run this gate on a quiet host when recording the 100-poll acceptance row.

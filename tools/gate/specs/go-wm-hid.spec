@@ -1,124 +1,13 @@
-# go-wm-hid.spec -- M63a–e (issues #1419–#1423) class-B gate: GOTABWM HID
-# capstone, plus M69c/c2 (#1530/#1535): token serial/pixel probe and the
-# Ctrl+Space launcher from an honest APPS.TXT.
-#
-# Seed wm=none, exec GOTABWM.ELF (explicit seat, not the boot-default path).
-# SPIKE + --via-virtio. Pairing is GOEDIT+GOTERM (#1405) on runs 01/02.
-#
-# Run 01: last declare is GOTERM (right cell, focused). After `rail n=2`,
-# click `(320,10)` so TASKBAR focuses GOEDIT. `--input-string 'XYZ'` waits
-# on `gotabwm: rail-click id=` (not early `goedit: present`). Chords after
-# `goedit: dirty` still belong to the seat.
-#
-# Run 02: same pairing. `--pointer-virtio '320,10,d;960,10,u'` after
-# `rail n=2` (press unfocused cell, release over the other → Reorder).
-# Pin/Alt+Tab stay on run 01; this boot is the HID drag leg. go-wm-tabs
-# `reorder 0->1` is M62d choreography, not this path.
-#
-# Run 03: seat only (no GOEDIT/GOTERM — three Go runtimes is the #1449 wall).
-# `dui focus 0` after `gotabwm: win focus` supplies the M57b blur (same
-# handshake as go-wm-seat). After `gotabwm: present`, Ctrl+Space opens the
-# APPS.TXT launcher, type `calc` + Enter execs GOCALC.ELF as a hosted tab.
-# Tokens marker pins the dark table (same shape as sysmon: tokens). A GPU
-# pixel of compose-N is not what --cvc-snap returns on this seat-only boot
-# (observed: 0x101418 boot fill / terminal bg). live-tokens owns window
-# pixels. The catalog must not offer NOTEPAD.ELF / CALC.BIN.
-#
-# M71f (#1565): the same catalogue assert now covers the settings panel --
-# GOSET.ELF must be offered and the retired SETTINGS.BIN must not, so the
-# deletion cannot be quietly undone by an APPS.TXT row.
-#
-# M71g (#1566): and the process monitor -- GOTOP.ELF must be offered while
-# TOP.BIN and SYSMON.BIN must not, so the same deletion of the two Zig
-# programs cannot be silently undone by a manifest row either.
-#
-# M71h (#1567): and the image viewer -- GOVIEW.ELF must be offered while
-# VIEW.BIN must not, for the same reason.
-#
-# Runs 04/05 (M71d / #1563, M48 BT1): seat-only. One client (GOCALC.ELF via
-# script2), whose single-tab path auto-closes it after hostTicks, recording the
-# bin in the reopen LIFO. Run 04's chord fires on that close marker
-# (ctrl-shift-t reopens the closed bin); run 05's chord fires on the client's
-# tab-open marker (ctrl-shift-d duplicates the focused tab). The two chords are
-# proven in SEPARATE boots on purpose: the cv-input chord transport paces at a
-# fixed 0.25 s/stroke and IGNORES --input-chords-delay (VMRunner main.swift,
-# DELIVERY TRANSPORT), so in one batch the duplicate chord always lands before
-# the re-exec'd clone has declared and DuplicateFocused() honest-no-ops --
-# measured 2026-09-24 (and identically at baseline 8bcda39): `reopen` prints,
-# `duplicate` does not. Seat-only because three Go runtimes is the #1449 wall.
-# Run 02's M62e SESSION.TABS is cleared before this boot: a restore sets
-# stripDone and skips the auto-close.
-#
-# Run 07 (M79f / #1717): four Go runtimes (seat + GOEDIT + GOTERM + GOCALC)
-# at GOMAXPROCS=1 — that fit the M65 max_tasks=16 budget (64 after M129b).
-# Once the rail
-# reaches n=3, one chord batch proves Ctrl+Tab wrapping from the focused third
-# cell to cell 1, then Ctrl+2 focusing cell 2. Both chords intentionally emit
-# the established alt-tab marker chain because they share the same focus path.
-#
-# Run 08 (M82c / #1770): the global shortcuts registry. The monitor seeds
-# GOTABWM.CHORDCONFLICT, so the seat's prologue feeds the checker the
-# deliberately conflicting fixture (FIXTURE.ELF claiming the seat's palette
-# chord — pin's home before M121a) and prints the full named
-# refusal, then the whole table (one `gotabwm: chord` line per row) and the
-# summary. The seat carries on with the UNTOUCHED shipped table: the
-# fixture is a refusal exercise, not a reconfiguration. GOSET then opens
-# its shortcuts view with the panel's own registered chord (ctrl+shift+h,
-# a GOSET.ELF app row — re-bound from ctrl+shift+s when M81g #1767 landed
-# the seat's snapshot arm on that chord first) — the registry is visible
-# to a user, not just asserted. Two Go runtimes is inside the #1449 wall.
-#
-# Run 09/10 (M83d2 / #1786, M83e / #1778): the persisted DE layout. Run 10 is
-# the dead keys: GOEDIT stages an accent, shows it, and resolves it to a
-# composed letter or to literals, never dropping a key. Same two-runtime
-# boot as run 09.
-#
-# Run 16 (M121b / #2565): run 07's three-client boot driving the tab chords —
-# ctrl+shift+pageup/pagedown move the focused cell, ctrl+shift+n pins it to
-# the front, ctrl+shift+w closes it. Reopen/duplicate keep runs 04/05.
-#
-# Run 21 (M191b / #3243): launcher verbs + filename hits — the filename
-# hit as a second result kind, Tab arming the reveal verb, GOFILES
-# opening the containing folder, and the M165f hand-off row as this
-# face's answer to a content-intent query.
-#
-# Run 23 (M191d / #3245): the chord-dispatch leg — GOTERM's app-scope
-# find chord and the seat's freeze-badge chord both silent on an empty
-# strip, then the same freeze chord toggling once a tab holds focus.
-#
-# Runs 17–19 (M121e / #2568): the undo chord on every surface it routes.
-# One boot per surface — a focus switch cannot ride inside a chord batch:
-# the seat's WM_KEY mirror lags the app's own KEY_DOWN delivery (measured
-# 2026-10-19: ~90k serial lines on this boot shape), so a batch that
-# alt-tabs and keeps typing lands its tail on the OLD focus. Run 17 is
-# run 01's GOEDIT+GOTERM pair: XYZ into the editor, ctrl-z routes
-# `undo id=` to the focused tab and the op ring reverts (`goedit: undo`),
-# and the follow-up save writes the seed bytes exactly — the revert, not
-# a repaint fib. Run 18 is run 04's single-tab boot: after the auto-close
-# leaves an empty strip the same chord is the seat's own undo —
-# `gotabwm: undo seat` pops the reopen LIFO. Run 19 hosts GOFILES alone on
-# a one-file share: d,y trashes NOTE.TXT, and ctrl-z reaches the tty-bound
-# tab as the 0x1a byte — the model's own restore path answers
-# (`gofiles: restored`).
-
-# Two equal-width cells on a 1280 rail: tab 0 [0,640)=(320,10), tab 1
-# [640,1280)=(960,10). Zig's left-rail (158,70) is the wrong target.
-# Pane rects include y=0. No client-area mouse. No edit/term rewrite.
-
-# HOST PREREQUISITE (fails the gate honestly when missing):
-#   bash tools/go/build-gotabwm.sh   ->  .build/go/GOTABWM.ELF
-#   bash tools/go/build-goedit.sh    ->  .build/go/GOEDIT.ELF
-#   bash tools/go/build-goterm.sh    ->  .build/go/GOTERM.ELF
-#   bash tools/go/build-gocalc.sh    ->  .build/go/GOCALC.ELF
-#   bash tools/go/build-goset.sh     ->  .build/go/GOSET.ELF   (run 08)
-#   bash tools/go/build-files.sh     ->  .build/go/GOFILES.ELF (runs 18-21)
-#   bash tools/go/build-goclock.sh   ->  .build/go/GOCLOCK.ELF (run 22)
-#
-# exec-order: assert-proven -- each run ends on a script-only marker
-# (`rx-gotabwm-hid-ok` / `rx-gotabwm-hid-drag-ok`), and every stage gate
-# waits on guest output the program produces (`gotabwm: win focus`,
-# `gotabwm: rail n=2`, `gotabwm: rail-click`, `goedit: dirty`,
-# `wm: unregistered, shim resumed`).
+# go-wm-hid.spec -- GOTABWM HID capstone: rail focus/reorder, launcher, tab chords, shortcut registry, dead keys, launcher verbs, chord dispatch and undo routing.
+# The seat is exec'd explicitly on a wm=none share; several legs are seat-only or use fewer clients because three or more Go runtimes hit the task-pool wall.
+# Reopen and duplicate are separate boots because cv-input chords use fixed pacing and ignore --input-chords-delay; in one batch duplicate lands before the re-exec'd clone declares and honestly no-ops.
+# Undo surfaces are one boot each because the seat's WM_KEY mirror lags app KEY_DOWN delivery; a focus switch inside a chord batch can send the tail to the old focus.
+# Rail coordinates are cell centers on a 1280-wide two-cell strip: tab 0 is (320,10), tab 1 is (960,10); Zig's left-rail coordinate is the wrong target.
+# Input waits must anchor on the seat event being exercised (`rail-click`, focus, dirty or close), not an earlier app-ready marker.
+# Run 02's SESSION.TABS is cleared before the auto-close boots because a restore sets stripDone and skips the choreography under test.
+# Launcher catalog negatives are controls against resurrecting retired Zig binaries through APPS.TXT; the Go replacements must be offered instead.
+# The chord-conflict fixture is a refusal exercise only: the seat must print the named conflict and continue with the untouched shipped table.
+# exec-order is assert-proven: each boot ends on a script-only marker gated by guest output from the seat or hosted app.
 
 vgate_name go-wm-hid "issues #1419–#1423 M63a-e + #1563 M71d + #1717 M79f: GOTABWM type-in, HID drag, BT1, ctrl-tab/ctrl-digit on VZ"
 vgate_share seed
@@ -843,7 +732,7 @@ vgate_assert 12 serial-absent 'dui: term sel '
 vgate_assert 12 serial-absent 'gotabwm: reorder '
 vgate_assert 12 serial-absent '[EXC] parking:'
 vgate_assert 12 serial-absent 'exited status=139'
-vgate_assert 12 snapshot-archive 'menu-12-*.raw' tools/gate/spec-support/go-wm-hid.pyar assert-12-snapshot-01
+vgate_assert 12 snapshot-archive 'menu-12-*.raw' tools/gate/spec-support/go-wm-hid.pyar assert-11-snapshot-01
 vgate_assert 12 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-12-python-01
 
 # The dual-path negative: pointer-open while GOEDIT owns focus, filter with

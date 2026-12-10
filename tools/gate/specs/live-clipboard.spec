@@ -1,53 +1,8 @@
-# live-clipboard.spec -- milestone-fourteen card S1 class-B gate (claim
-#
-# 0169): the bounded shared kernel clipboard on real VZ. Host scripted
-# keystrokes drive the terminal half (`clip <text...>` sets it, `clip` pastes
-# it) and assert the same buffer round-trips across multiple sets/gets, then
-# `syscalls` proves the ADR 0007 slots 38/39 are wired into the live dispatch
-# table (implemented=46).
-#
-# Mechanism: the production image is booted with the runner's scripted-input
-#
-# Issue #3443 (M202d) adds runs 02-04 — the typed seam's two new adopters on
-# their REAL paths, one boot each (the exec-order rule: one app's serial
-# receipt anchors the next app's exec, never two execs ungated):
-#
-#   02 image adopt -- GOVIEW.ELF ('c' copies the decoded PNG onto the kernel
-#      clipboard as image/png through ClipboardSetTyped), then GOFILES.ELF's
-#      `p` with an empty in-app queue adopts the payload and writes it back
-#      to the share as INBOX/PASTE.PNG (host byte-compare: the file IS the
-#      clipboard body, not a re-encode).
-#   03 the editor's named refusal + text path -- with image/png still on
-#      the clipboard GOEDIT.ELF's ctrl-v names its refusal (`goedit: paste
-#      refused image/png`), then the editor's own copy/paste proves the
-#      declared text/plain direction both ways (select-all, copy, paste,
-#      save; the host compares the doubled buffer).
-#   04 uri-list adopt + the text refusal -- `clip` seeds text/plain and
-#      GOFILES refuses it by name; the app's own `c` then publishes
-#      file:///host/CLIP/SRC/ONE.TXT, a SECOND GOFILES in DST pastes with
-#      an empty in-app queue, adopts the uri-list, and ONE.TXT lands on
-#      the share byte-identical — the "copy here, paste there" the typed
-#      vocabulary promised.
-#
-# Runs 02/03 `wnd start` first (live-image-viewer: graphics windows need a
-# compositing server — the bare shim refuses GOVIEW's open) and carry
-# --display (no GPU, no windows: `gofiles: error open -1`, observed). Run
-# 04 is the go-fileman shape: tty-grid windows on the kernel desktop need
-# --screen + --input but no wnd.
-#
-# Every exec is `-u0` (CAP_CLIPBOARD — the dogfood boot-08 convention):
-# slots 38/39 refuse a plain principal, so without it every leg would end
-# on the rc=-7 receipt instead of the adoption.
-#
-# exec-order: assert-proven -- every exec's next stage is gated on that
-# app's own serial receipt (loaded/copy/list/pasted/present), and each
-# run ends on a marker only the last program prints (saved / echo after
-# pasted); a program that never ran cannot reach its anchor.
-#
-# HOST PREREQUISITES (fail the gate honestly when missing):
-#   bash tools/go/build-goview.sh -> .build/go/GOVIEW.ELF
-#   bash tools/go/build-files.sh -> .build/go/GOFILES.ELF
-#   bash tools/go/build-goedit.sh -> .build/go/GOEDIT.ELF
+# live-clipboard.spec -- the bounded shared kernel clipboard and typed image/text/uri-list adopters across GOVIEW, GOFILES and GOEDIT.
+# Runs chain apps one at a time: the next exec is gated on the previous app's serial receipt because concurrent ungated execs would interleave.
+# Graphics-window runs must `wnd start` and carry --display; the tty-grid GOFILES leg needs --screen plus --input and no compositing server.
+# Every adopter exec is `-u0` because slots 38/39 require CAP_CLIPBOARD; a plain principal is the refusal shape, not adoption.
+# Negative controls are media-type specific: GOEDIT refuses image/png while text/plain round-trips, and GOFILES refuses seeded text/plain before uri-list paste succeeds byte-identically.
 
 vgate_name live-clipboard "milestone-fourteen card S1 + M202d (#3443): the shared kernel clipboard and its typed adopters on VZ"
 vgate_repeat 1 BOOTS

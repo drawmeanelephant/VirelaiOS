@@ -1,37 +1,10 @@
-# live-doom.spec -- class-B gate (M130c/e, #2620/#2622, ADR 0058): DOOM.ELF
-# from the sibling doom-engine repo (ozkl/doomgeneric, GPLv2) execs as a real
-# EL0 app off the virtio share, opens a shim-composited window, and runs the
-# real game loop at tic rate. Scripted cv-input drives the player: 'w' held =
-# forward, chords for use (space)/fire (ctrl-x)/turn (left). Raw scanout
-# snapshots pixel-assert the E1M1 scene + HUD and a scene delta.
-#
-# Run 02 (M130e): the stranger's-app journey made real — doom-engine signs
-# the `doom` release stream under its own publisher key (pinned name=doom in
-# the consumer TRUSTED.TXT), a fresh share installs it through STORE off a
-# host flintd + channel drop, the signed ReleaseCaps ask is proposed and a
-# GOSET consent writes the hash-bound grant row, and the installed
-# DOOM.ELF launches to TITLEPIC (pixel-asserted). The IWAD + the GPL
-# LICENSE ride the channel as signed ReleaseAssetSHA256-pinned members and
-# the app opens the WAD in place — STORE has no asset fetch (out of scope:
-# a store change would be its own card).
-#
-# Run 03 (M130f): the acceptance journey on a second fresh consumer —
-# install, scripted `store consent`, launch, then scripted keys ride
-# TITLEPIC→demo1 (the melt reserve-x18 fixed) → menu → E1M1: move, open
-# the exit door, fire, kill, and menu-quit to a clean task exit.
-#
-# Nothing GPL lands in this repo or image: the resolver exports the pinned
-# doom-engine commit into a fresh build tree, builds DOOM.ELF there, verifies
-# the shareware doom1.wad sha256, and stages both into the RUN share. The guest
-# resolves bare paths against /host, so `exec DOOM.ELF -iwad doom1.wad` is
-# the store-path equivalent the card asks for.
-#
-# HOST PREREQ (run 02): bash tools/go/build-flint.sh / build-gosh.sh /
-# build-store.sh / build-goset.sh -> .build/go/{FLINT,GOSH,STORE,GOSET}.ELF;
-# ../flint-server checkout (or FLINT_SERVER_DIR=...) — the hook zig-builds
-# flintd and serves the signed doom stream on 127.0.0.1:4763.
-# Lane: 4763 since #3909 (was 4749, which is go-flint's flintd — the old
-# `lsof|kill -9` setup sweep let this spec kill a running go-flint gate).
+# live-doom.spec — ADR 0058 DOOM store/install/play acceptance: signed payload, consent, pixels, gameplay, clean exit.
+# No GPL bytes enter this repo or image; the pinned sibling doom-engine tree is exported, built, license/WAD-verified, and staged only into the run share.
+# Run 02 is the stranger's-app path through fresh consumer, host flintd, STORE, ReleaseCaps ask, GOSET grant; run 03 is gameplay acceptance.
+# Bare paths resolve against /host, so `exec DOOM.ELF -iwad doom1.wad` is this gate's store-path equivalent; STORE asset fetch is out of scope.
+# Lane ownership is load-bearing: flintd uses 127.0.0.1:4763 (not go-flint's 4749) so this spec cannot kill an unrelated gate.
+# HOST PREREQUISITES: setup checks signed stream inputs, FLINT/GOSH/STORE/GOSET ELFs, and flint-server checkout.
+
 vgate_name live-doom "M130c: DOOM runs in-guest, input+frames proven"
 vgate_share arm
 vgate_runner_flags -Xswiftc -DSPIKE

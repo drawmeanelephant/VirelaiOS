@@ -1,25 +1,10 @@
-# go-note.spec — NOTE.ELF (M192b #3247)
-# class-B gate: the notepad's FIRST owning spec. Until now NOTE was exercised
-# only incidentally (go-wm-hid, go-dogfood, live-desktop-typing); this leg
-# pins the card's whole claim in one run under the live Go seat:
-#
-#   boot -> gotabwm autostart -> exec NOTE.ELF -> type "hello" -> ctrl-s
-#   saves /host/notes.txt -> ctrl-shift-w closes the tab (the seat's kind-20
-#   ask collects the appver-1 blob before the close lands) -> ctrl-shift-t
-#   re-execs the recorded bin -> restore_state hands the envelope back ->
-#   the open path and the caret round-trip, and the file on the share is
-#   the typed text.
-#
-# NOTE saves on close only when dirty, so the clean close here must NOT
-# rewrite notes.txt — and the restored blob carries no buffer bytes at all
-# (the flag was clean), which is why the assert set has both a `state save`
-# and a `state restore` seat marker.
-#
-# Run 02 is #3706: the opens=text argv hand-off — `exec NOTE.ELF
-# /host/HANDOFF.TXT` opens the named file (the M124d convention GOFILES'
-# Open With dispatch builds), and the same close/reopen pair proves the
-# ordering the fix keeps: a session re-exec runs the bare bin and the
-# blob's path wins.
+# go-note.spec -- NOTE.ELF's first owning gate: type/save/close/reopen state
+# round-trip under the live Go seat, plus the opens=text argv hand-off.
+# NOTE saves on close only when dirty. The clean close must not rewrite the
+# file, and the clean restore blob carries no buffer bytes; both seat state
+# markers are therefore required evidence.
+# The argv leg proves the ordering invariant: session re-exec launches the
+# bare binary and the blob's path wins over the original opens=text argument.
 
 vgate_name go-note "M192b #3247: NOTE.ELF appver 1 envelope — type/save/close/reopen round-trip, first owning gate; #3706 opens=text argv hand-off; #4073 pointer caret + wheel scroll"
 vgate_share seed

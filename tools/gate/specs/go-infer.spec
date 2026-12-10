@@ -13,7 +13,6 @@
 #   lands) -> ctrl-shift-t re-execs the recorded bin -> restore_state
 #   hands the blob back -> the face reports the armed journey and the
 #   restored tail, and runs NOTHING: generation stays a click.
-
 vgate_name go-infer "M195e #3310: GOINFER.ELF windowed stub journey — golden transcript + appver-1 envelope round-trip, first owning gate"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE

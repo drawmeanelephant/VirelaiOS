@@ -1,23 +1,15 @@
-# live-rfb.spec -- M84c/M84d: explicit in-seat RFB 3.8/None over hermetic --net.
-# Run 01: an independent host probe reads Calc's real button pixels, drives
-# Ctrl+Space and a launcher-dismiss click, and a second viewer's SYN is
-# refused honestly with RST (M84f, #1836). Runs 02-04 are the negatives:
-# a refused security type, an oversized message with a press held, and a
-# wedged viewer. Runs 05-06 are
-# the M52 death sweep: the viewer dies mid-drag+mid-update, then mid-focus.
-# Every refusal must name its drop reason, and the seat must then take
-# LOCAL input: a fresh press edge is the proof that no capture is stuck.
-# None authenticates nobody; no LAN/real-iron claim.
-# Runs 07-08 are the M213c VeNCrypt lane (#3878): the seat offers security
-# type 19 only and terminates VeNCrypt 0.2 subtype X509Plain (262) on the
-# M135 TLS server half. The verifier is the probe's TLS mode — no
-# third-party VeNCrypt viewer is reachable (Screen Sharing speaks type 2
-# only; TigerVNC-class viewers are GPL, barred as a test reference). X509Vnc
-# is refused: guest-side DES is rejected (ADR 0037 D6).
-# Prereqs: .build/go/{GOTABWM.ELF,GOCALC.ELF,rfbprobe}.
-# exec-order: assert-proven -- script2 waits for the seat's own window focus,
-# and every run ends on a seat marker only the RFB session or post-session
-# local input can print.
+# live-rfb.spec -- explicit in-seat RFB 3.8 over hermetic networking: pixel
+# verification, input injection, second-viewer RST, malformed/wedged/dead
+# client negatives, and the VeNCrypt X509Plain lane.
+# Every refusal must name its drop reason, and after viewer death the seat
+# must accept a fresh LOCAL press edge — the proof no capture is stuck.
+# `None` authenticates nobody; this gate makes no LAN or real-iron claim.
+# VeNCrypt coverage terminates subtype X509Plain with the probe's TLS mode;
+# X509Vnc remains refused because guest-side DES is rejected. No GPL viewer
+# is used as a test reference.
+# exec-order: assert-proven -- scripts wait for seat focus and runs end on
+# markers only the RFB session or post-session local input can print.
+# Setup checks GOTABWM, GOCALC, and rfbprobe.
 
 vgate_name live-rfb "M84c/M84d/M213c: RFB 3.8/None pixels, input, fail-closed negatives, viewer-death sweep, and the VeNCrypt X509Plain lane on the Go seat"
 vgate_share seed

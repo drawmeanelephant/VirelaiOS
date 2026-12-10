@@ -479,20 +479,6 @@ if prev != ids["v1_sha"]:
     sys.exit("post-update .prev %s != v1" % prev)
 print("run-02 GUI update published v2 and retained v1 as .prev")
 # end assert-02-python-01
-# unit assert-02-python-02 lines=12
-import os
-run = os.environ["RUN_DIR"]
-share = os.path.join(run, "store-share")
-# WINDOWS.SAV restores kernel-owned windows next boot — delete it so the
-# seat's session windows do not accumulate into the 8-slot cap.
-# SESSION.TABS gets the empty-seed bytes back, not a delete: a missing
-# file is the seat's first-boot branch (starter GOSH).
-p = os.path.join(share, "WINDOWS.SAV")
-if os.path.isfile(p):
-    os.remove(p)
-open(os.path.join(share, "SESSION.TABS"), "wb").write(b"\x00" * 6)
-print("reset seat session files")
-# end assert-02-python-02
 # unit assert-03-python-01 lines=11
 import hashlib, json, os, sys
 run = os.environ["RUN_DIR"]
@@ -506,20 +492,6 @@ if prev != ids["v2_sha"]:
     sys.exit("post-rollback .prev %s != v2" % prev)
 print("run-03 GUI rollback restored v1 and rotated v2 into .prev")
 # end assert-03-python-01
-# unit assert-03-python-02 lines=12
-import os
-run = os.environ["RUN_DIR"]
-share = os.path.join(run, "store-share")
-# WINDOWS.SAV restores kernel-owned windows next boot — delete it so the
-# seat's session windows do not accumulate into the 8-slot cap.
-# SESSION.TABS gets the empty-seed bytes back, not a delete: a missing
-# file is the seat's first-boot branch (starter GOSH).
-p = os.path.join(share, "WINDOWS.SAV")
-if os.path.isfile(p):
-    os.remove(p)
-open(os.path.join(share, "SESSION.TABS"), "wb").write(b"\x00" * 6)
-print("reset seat session files")
-# end assert-03-python-02
 # unit assert-04-python-01 lines=19
 import hashlib, json, os, sys
 run = os.environ["RUN_DIR"]
@@ -541,20 +513,6 @@ if ids["v2"] not in state or ids["v1_sha"] not in state:
     sys.exit("STORE.TXT did not commit v2 + prev=v1 before the kill:\n" + state)
 print("run-04 killed mid-publish: commit landed, .prev.new keeps the v1 rollback target")
 # end assert-04-python-01
-# unit assert-04-python-02 lines=12
-import os
-run = os.environ["RUN_DIR"]
-share = os.path.join(run, "store-share")
-# WINDOWS.SAV restores kernel-owned windows next boot — delete it so the
-# seat's session windows do not accumulate into the 8-slot cap.
-# SESSION.TABS gets the empty-seed bytes back, not a delete: a missing
-# file is the seat's first-boot branch (starter GOSH).
-p = os.path.join(share, "WINDOWS.SAV")
-if os.path.isfile(p):
-    os.remove(p)
-open(os.path.join(share, "SESSION.TABS"), "wb").write(b"\x00" * 6)
-print("reset seat session files")
-# end assert-04-python-02
 # unit assert-05-python-01 lines=8
 import hashlib, json, os, sys
 run = os.environ["RUN_DIR"]
@@ -565,20 +523,6 @@ if live != ids["v1_sha"]:
     sys.exit("rollback after the killed update restored %s != v1" % live)
 print("run-05 the killed update's .prev target re-materialized as the live v1")
 # end assert-05-python-01
-# unit assert-05-python-02 lines=12
-import os
-run = os.environ["RUN_DIR"]
-share = os.path.join(run, "store-share")
-# WINDOWS.SAV restores kernel-owned windows next boot — delete it so the
-# seat's session windows do not accumulate into the 8-slot cap.
-# SESSION.TABS gets the empty-seed bytes back, not a delete: a missing
-# file is the seat's first-boot branch (starter GOSH).
-p = os.path.join(share, "WINDOWS.SAV")
-if os.path.isfile(p):
-    os.remove(p)
-open(os.path.join(share, "SESSION.TABS"), "wb").write(b"\x00" * 6)
-print("reset seat session files")
-# end assert-05-python-02
 # unit assert-06-python-01 lines=8
 import hashlib, json, os, sys
 run = os.environ["RUN_DIR"]
@@ -589,76 +533,6 @@ if live != ids["v1_sha"]:
     sys.exit("refused update touched the live ELF: %s != v1" % live)
 print("run-06 elf_mismatch refused before any publish; live bytes untouched")
 # end assert-06-python-01
-# unit assert-06-python-02 lines=12
-import os
-run = os.environ["RUN_DIR"]
-share = os.path.join(run, "store-share")
-# WINDOWS.SAV restores kernel-owned windows next boot — delete it so the
-# seat's session windows do not accumulate into the 8-slot cap.
-# SESSION.TABS gets the empty-seed bytes back, not a delete: a missing
-# file is the seat's first-boot branch (starter GOSH).
-p = os.path.join(share, "WINDOWS.SAV")
-if os.path.isfile(p):
-    os.remove(p)
-open(os.path.join(share, "SESSION.TABS"), "wb").write(b"\x00" * 6)
-print("reset seat session files")
-# end assert-06-python-02
-# unit assert-07-python-01 lines=12
-import os
-run = os.environ["RUN_DIR"]
-share = os.path.join(run, "store-share")
-# WINDOWS.SAV restores kernel-owned windows next boot — delete it so the
-# seat's session windows do not accumulate into the 8-slot cap.
-# SESSION.TABS gets the empty-seed bytes back, not a delete: a missing
-# file is the seat's first-boot branch (starter GOSH).
-p = os.path.join(share, "WINDOWS.SAV")
-if os.path.isfile(p):
-    os.remove(p)
-open(os.path.join(share, "SESSION.TABS"), "wb").write(b"\x00" * 6)
-print("reset seat session files")
-# end assert-07-python-01
-# unit assert-08-python-01 lines=12
-import os
-run = os.environ["RUN_DIR"]
-share = os.path.join(run, "store-share")
-# WINDOWS.SAV restores kernel-owned windows next boot — delete it so the
-# seat's session windows do not accumulate into the 8-slot cap.
-# SESSION.TABS gets the empty-seed bytes back, not a delete: a missing
-# file is the seat's first-boot branch (starter GOSH).
-p = os.path.join(share, "WINDOWS.SAV")
-if os.path.isfile(p):
-    os.remove(p)
-open(os.path.join(share, "SESSION.TABS"), "wb").write(b"\x00" * 6)
-print("reset seat session files")
-# end assert-08-python-01
-# unit assert-09-python-01 lines=12
-import os
-run = os.environ["RUN_DIR"]
-share = os.path.join(run, "store-share")
-# WINDOWS.SAV restores kernel-owned windows next boot — delete it so the
-# seat's session windows do not accumulate into the 8-slot cap.
-# SESSION.TABS gets the empty-seed bytes back, not a delete: a missing
-# file is the seat's first-boot branch (starter GOSH).
-p = os.path.join(share, "WINDOWS.SAV")
-if os.path.isfile(p):
-    os.remove(p)
-open(os.path.join(share, "SESSION.TABS"), "wb").write(b"\x00" * 6)
-print("reset seat session files")
-# end assert-09-python-01
-# unit assert-10-python-01 lines=12
-import os
-run = os.environ["RUN_DIR"]
-share = os.path.join(run, "store-share")
-# WINDOWS.SAV restores kernel-owned windows next boot — delete it so the
-# seat's session windows do not accumulate into the 8-slot cap.
-# SESSION.TABS gets the empty-seed bytes back, not a delete: a missing
-# file is the seat's first-boot branch (starter GOSH).
-p = os.path.join(share, "WINDOWS.SAV")
-if os.path.isfile(p):
-    os.remove(p)
-open(os.path.join(share, "SESSION.TABS"), "wb").write(b"\x00" * 6)
-print("reset seat session files")
-# end assert-10-python-01
 # unit assert-11-python-01 lines=13
 import os, sys
 run = os.environ["RUN_DIR"]
@@ -674,20 +548,6 @@ if "GOHELLO.ELF" in state:
     sys.exit("STORE.TXT entry survived remove: %r" % state)
 print("run-11 GUI remove dropped ELF, .prev, manifest row, and state entry")
 # end assert-11-python-01
-# unit assert-11-python-02 lines=12
-import os
-run = os.environ["RUN_DIR"]
-share = os.path.join(run, "store-share")
-# WINDOWS.SAV restores kernel-owned windows next boot — delete it so the
-# seat's session windows do not accumulate into the 8-slot cap.
-# SESSION.TABS gets the empty-seed bytes back, not a delete: a missing
-# file is the seat's first-boot branch (starter GOSH).
-p = os.path.join(share, "WINDOWS.SAV")
-if os.path.isfile(p):
-    os.remove(p)
-open(os.path.join(share, "SESSION.TABS"), "wb").write(b"\x00" * 6)
-print("reset seat session files")
-# end assert-11-python-02
 # unit assert-12-python-01 lines=14
 import hashlib, json, os, sys
 run = os.environ["RUN_DIR"]
@@ -704,20 +564,6 @@ if ids["rel"] not in state or ids["v2"] not in state:
     sys.exit("STORE.TXT did not pin v1 head with v2 as prev:\n" + state)
 print("run-12 pin to the prior signed head restored v1; v2 rides .prev")
 # end assert-12-python-01
-# unit assert-12-python-02 lines=12
-import os
-run = os.environ["RUN_DIR"]
-share = os.path.join(run, "store-share")
-# WINDOWS.SAV restores kernel-owned windows next boot — delete it so the
-# seat's session windows do not accumulate into the 8-slot cap.
-# SESSION.TABS gets the empty-seed bytes back, not a delete: a missing
-# file is the seat's first-boot branch (starter GOSH).
-p = os.path.join(share, "WINDOWS.SAV")
-if os.path.isfile(p):
-    os.remove(p)
-open(os.path.join(share, "SESSION.TABS"), "wb").write(b"\x00" * 6)
-print("reset seat session files")
-# end assert-12-python-02
 # unit assert-13-python-01 lines=10
 import os, sys
 run = os.environ["RUN_DIR"]
@@ -730,20 +576,6 @@ if "BOUNCE.ELF |" not in apps or "NEEDY.ELF |" not in apps:
     sys.exit("dep-resolved install rows missing:\n" + apps)
 print("run-13 dep-resolved install landed BOUNCE then NEEDY")
 # end assert-13-python-01
-# unit assert-13-python-02 lines=12
-import os
-run = os.environ["RUN_DIR"]
-share = os.path.join(run, "store-share")
-# WINDOWS.SAV restores kernel-owned windows next boot — delete it so the
-# seat's session windows do not accumulate into the 8-slot cap.
-# SESSION.TABS gets the empty-seed bytes back, not a delete: a missing
-# file is the seat's first-boot branch (starter GOSH).
-p = os.path.join(share, "WINDOWS.SAV")
-if os.path.isfile(p):
-    os.remove(p)
-open(os.path.join(share, "SESSION.TABS"), "wb").write(b"\x00" * 6)
-print("reset seat session files")
-# end assert-13-python-02
 # unit assert-14-python-01 lines=9
 import os, sys
 run = os.environ["RUN_DIR"]

@@ -817,13 +817,3 @@ if want not in sm:
 print("test manifest: %d/%d run rows passed (%d tests), %d exclusions named, "
       "receipts + loader-clean ELFs on the share" % (passed, len(run_rows), ntests, len(ex_rows)))
 # end assert-04-python-01
-# unit assert-04-python-02 lines=8
-import glob, os
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-tombs = sorted(glob.glob(os.path.join(share, "crash", "*.txt")))
-if not tombs:
-    print("no crash tombstones on the share")
-for t in tombs[:8]:
-    print("=== %s ===" % os.path.basename(t))
-    print(open(t, errors="replace").read()[:4000])
-# end assert-04-python-02

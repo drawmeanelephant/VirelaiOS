@@ -1,40 +1,10 @@
-# live-os-update.spec — M115f (issue #2465) class-B gate: the OS upgrades
-# itself. The guest stages a signed update set (OS.IMG + KERNEL.BIN +
-# BOOTAA64.EFI + UPDATE.MF + UPDATE.SIG) to the profile share's UPDATE/
-# via WriteFileSafe; the runner's opt-in --apply-update verifies the
-# Ed25519 signature + every manifest hash, swaps the boot base (old ->
-# <base>.prev), discards the persistent overlay.asif (stale sectors must
-# not shadow the new image), and boots; --rollback-update swaps .prev
-# back.
-#
-# Legs:
-#   stage    — boot the ORIGINAL base on the machine's profile;
-#              --apply-update reports "none staged" (the flag is safe to
-#              carry permanently), `sysinfo` shows version=dev, then
-#              GOUPD.ELF stages the signed set to /host/UPDATE.
-#   badkey   — --apply-update with the WRONG Ed25519 public key refuses
-#              sig_invalid before boot and leaves UPDATE/ in place.
-#   apply    — --apply-update + the pinned key swaps the base and boots
-#              the NEW kernel: sysinfo version=m115f-b.
-#   rollback — --rollback-update restores .prev and boots the OLD kernel:
-#              sysinfo version=dev.
-#   tamper   — boot old, restage, then corrupt UPDATE/OS.IMG in-guest.
-#   neg      — --apply-update on the torn set refuses hash_mismatch.
-#
-# Signing reuses the fleet's pinned test key (RFC 8032 TEST 1 — the same
-# seed go-flint.spec stages as `agent-sign`, here the `os-update` slot-70
-# entry bound to GOUPD.ELF); no new key material. The payload kernel pair
-# is a real second build: zig build -Dos-version=m115f-b --prefix, so the
-# update's KERNEL.BIN carries the version label sysinfo reports AND the
-# loader's baked-in kernel pin (M113b) still verifies end to end.
-#
-# HOST PREREQUISITES:
-#   bash tools/go/build-goupd.sh    -> .build/go/GOUPD.ELF   (staged + freshness-checked)
-#   zig build                       -> zig-out/bin/*         (the "old" payload, gate preamble)
-#
-# exec-order: run 01 ends on the driver's `update: exit rc=` sentinel
-# (printed on every path, so a failing stage ends promptly); sysinfo
-# runs end on the 'uptime:' tail line; the tamper leg ends on `write: ok`.
+# live-os-update.spec — signed OS self-update: stage, wrong-key refusal, apply, rollback, tamper, hash_mismatch negative on real boot media.
+# --apply-update verifies Ed25519 signature and every manifest hash before swapping base; old base becomes .prev and stale overlay.asif is discarded.
+# `none staged` is required safe outcome because the flag may be carried permanently.
+# Signing reuses pinned RFC8032 test seed in os-update slot bound to GOUPD; no new key material.
+# Payload is a real second kernel build with version m115f-b, exercising sysinfo labeling and loader kernel pin end to end.
+# HOST PREREQUISITES: setup checks GOUPD.ELF and normal zig-out payload build.
+# exec-order: stage legs end on driver sentinels printed on every path; sysinfo legs end on uptime tail.
 
 vgate_name live-os-update "M115f #2465: guest-staged signed OS update — stage -> verify+swap -> sysinfo version changes -> rollback restores"
 vgate_share none

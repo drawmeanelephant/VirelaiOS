@@ -1,91 +1,17 @@
-# live-agent-loop.spec -- M109d (issue #2400, ADR 0052) class-B: the agent
-# loop end to end — one agent, one chain, six boots of the same truth.
-# A host-side driver (tools/gate/fixtures/agent-app/agentloop.py, an
-# agentctl Session over --net-tcp-connect-stream) acts ONLY through
-# AGENTD verbs. Run 01's session authors the app (fs.write main.go) and
-# does `flint init/add/commit` for the sources (gosh.run), then leaves
-# its build-dispatch artifact (fs.write BUILD.REQ). The build CANNOT run
-# in-session: agentd+gobuild+compile exceeds the 13-slot user task pool
-# (observed live: `newosproc: sys_thread create failed` inside the
-# compile child — the same wall live-dev-loop's header pins), so run 02
-# is a monitor-only build boot that `vf cat`s the agent's request and
-# execs GOBUILD on the armed share — the agent's dispatch, consumed
-# on serial. Runs 03/04's sessions resume: they check the product exists
-# via fs.read (the ELF outgrows the 4 KiB read cap, so `too_large` is the
-# yes answer), compute its sha256 host-side over --share — named gap: no
-# in-guest hasher exists (crypto/sha256 is outside the staged package
-# surface) — write release.go in THREE fs.write halves so every pushed
-# Change fits one wire segment (a multi-segment append request risks
-# the documented retransmit-dedup corruption), commit thrice more,
-# check the stream has all four commits, leave the second dispatch
-# artifact (fs.write PUSH.REQ), and read the manifest back byte-for-byte.
-# The release work is split across TWO sessions because each gosh.run
-# burns task slots the reaper returns only lazily — ~10 sequential
-# flint children in one boot starves the pool (live: `agentd: spawn
-# pid=0 status=-1` then a timed_out refusal, #2430's own ENOSPC corner)
-# and a fresh boot is a fresh pool. Run 05 is the SECOND monitor-dispatch
-# boot — vf cat consumes PUSH.REQ, GOSH execs the push detached —
-# because the ~2-4 min wire round trip always outlives an in-session
-# verb: agentd sends the answer and it is never delivered (the same
-# class of transport death as #2436, with the slow op as the trigger;
-# observed live on every attempt).
-#
-# M173d (#3045, ADR 0052 amendment) two-principal posture: AGENTD runs
-# under `exec -u2000` and every child it spawns inherits uid_agent
-# (index D15), so everything the loop writes must live under an
-# agent-owned root. AGENT/ and AGENT/AUDIT/ are kernel-minted
-# (`trust.ensure_agent_roots`); the FLINT store subtree is granted to
-# the agent by the seeded OWNERS.TXT row `FLINT 755 2000`, and the
-# agent-sign/flint-remote SECRETS.TXT rows are scoped to uid 2000 —
-# every FLINT consumer on this share is an agent principal. The two
-# monitor-dispatch boots exec their consumers as uid_agent too: they
-# are the agent's own build/push requests landing inside agent-owned
-# workspace (a uid_user GOBUILD cannot write AGENT/APP/.BUILD, and a
-# uid_user push cannot write FLINT/REMOTE.json). Runs 06/07 stay
-# uid_user by design — the fresh share is the USER's machine pulling
-# what the agent pushed. The hermetic flintd rides this spec's
-# own lane, 127.0.0.1:4750 (a shared port means a sibling gate's claim
-# refuses this run at setup; go-flint pins 4749 for the same
-# reason). Run 05's post-run assert verifies the stream landed
-# byte-verbatim + every Change signed by the guest's agent-sign key,
-# then materializes only the untrusted drop — the fresh share's
-# streams/ stays EMPTY, so the install leg must clone the stream over
-# the wire itself (the ELF can never ride a wire read: go-flint's
-# documented bound).
-# Runs 06/07 boot a FRESH --cvc-file share: `store ls` clones the
-# stream over the wire and folds the catalog (one boot — the consumer
-# chain is GOSH→STORE→FLINT per command and ~8 nested children starves
-# the same pool), then `store install main` verifies keyring + signature
-# + manifest + ELF sha end to end and the guest-built app prints its own
-# marker on the final boot. Every hop leaves an AGENT/AUDIT receipt (the
-# lane persists across the three agentd boots on the one armed share);
-# vgate_repeat 5 is the card's K=5, and the last run's assert resets the
-# workspaces, drops, receipts, and the flintd store so each pass is a
-# fresh loop rather than a replay.
-#
-# Every run rides --cpus 1: the chain's evidence is the agent's verbs and
-# the install, not core count — and the KNOWN OPEN FLAKE #2436 can starve
-# the guest's TCP TX under the smp serial flood (observed here: the guest
-# ACKed the full fs.write request, then its session died and the daemon
-# reported client_close while the runner still held the socket open).
-# Single-core removes the flood the flake rides on; when #2436 lands this
-# spec can drop the flag.
-#
-# HOST PREREQS:
-#   bash tools/go/build-gosh.sh    -> .build/go/GOSH.ELF
-#   bash tools/go/build-agentd.sh  -> .build/go/AGENTD.ELF
-#   bash tools/go/build-flint.sh   -> .build/go/FLINT.ELF
-#   bash tools/go/build-gobuild.sh -> .build/go/GOBUILD.ELF
-#   bash tools/go/build-gotool.sh  -> .build/go/GOCMD{COMPILE,LINK}.ELF
-#   bash tools/go/build-store.sh   -> .build/go/STORE.ELF
-#   bash tools/go/stage-selfhost.sh -> .build/go/selfhost/{GOIMPORT.CFG,
-#                                      GOPKGS.TXT,GPKG_*.a}
-#   ../flint-server + ../flint-client checkouts (see live-dev-loop.spec)
-# exec-order: intentional -- runs 01/03/04 exec AGENTD (the session
-#   daemon, never awaited) and end on 'agentd: session end', which only
-#   the session lifecycle prints. Runs 02/05 `vf cat` precede the exec
-#   and end on the build's/push's own markers; runs 06/07 are one
-#   sourced chain each, ending on ls' and the app's own markers.
+# live-agent-loop.spec -- end-to-end agent loop: AGENTD-authored source,
+# flint commits, monitor-consumed build/push dispatches, signed stream,
+# wire clone/install, audit receipts, and the final guest-built app.
+# Build/push are monitor-dispatched because in-session compile exhausts the
+# user task pool, long flint sequences starve lazy reaping, and pushes
+# outlive session verbs.
+# AGENTD/children run as uid_agent (-u2000); agent-owned roots, FLINT grants,
+# and uid-scoped secrets are mandatory. Monitor consumers use that uid;
+# runs 06/07 are the uid_user consumer machine.
+# flintd uses exclusive lane 127.0.0.1:4750; only the untrusted drop is
+# materialized locally, so install must clone the stream over the wire.
+# --cpus 1 avoids known TCP-TX flake #2436. The final assert resets state
+# for repeat. exec-order intentional: sessions end on `agentd: session end`;
+# dispatch/consumer boots end on their own build/push/app markers.
 
 vgate_name live-agent-loop "issue #2400 M109d: the agent loop end to end — agent-authored app, GOBUILD, flint push, fresh-share install + run"
 vgate_share seed

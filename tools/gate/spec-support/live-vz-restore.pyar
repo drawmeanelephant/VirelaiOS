@@ -49,15 +49,6 @@ markers = re.findall(rb'^clip: (VZSR-[0-9A-F-]{36})$', serial, re.M)
 assert len(markers) == 2 and markers[0] == markers[1], markers
 assert serial.count(b'VirelaiOS kernel has seized control.') == 1, 'reboot is not restore'
 # end assert-gpu-python-01
-# unit assert-usb-python-01 lines=7
-import os
-import re
-from pathlib import Path
-serial = Path(os.environ['VG_SER']).read_bytes()
-markers = re.findall(rb'^clip: (VZSR-[0-9A-F-]{36})$', serial, re.M)
-assert len(markers) == 2 and markers[0] == markers[1], markers
-assert serial.count(b'VirelaiOS kernel has seized control.') == 1, 'reboot is not restore'
-# end assert-usb-python-01
 # unit setup-01 lines=3
 import os
 with open(os.path.join(os.environ['RUN_DIR'], 'msd.img'), 'wb') as f:

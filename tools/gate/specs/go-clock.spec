@@ -1,118 +1,14 @@
-# go-clock.spec -- GOCLOCK.ELF (M144a #2794 + M144b #2795 + M152b #2916
-# + M187d #3185 + M193b #3254 + #4026 + M227c #4120)
-# class-B gate: the four-tab clock app (World / Stopwatch / Timer / Alarm)
-# hosted by the live Go seat, with every app deadline multiplexed onto the
-# process's ONE kernel app timer (sys_timer_set / EvTimer kind 9,
-# kernel/src/app_timers.zig), and the alarm list persisting through the
-# seat's save_state blob and its own crash-safe share file.
-#
-# user/go/goclock is a tabapp client: init -> declare (kind-8 WM_RPC) ->
-# present -> accept injected keystrokes. Its scheduler (sched.go) arms the
-# kernel timer for the earliest pending deadline and fans each TIMER event
-# out to every due entry; a fired user deadline raises a seat toast
-# (vi.Notify, WM_RPC kind 12) and prints `goclock: fired <id>` (alarm
-# deadline ids are the row index: alarm0..alarm31).
-#
-# Legs:
-#   run 01  the World tab as PIXELS. The seat hosts the app in the desktop
-#           content viewport — its surface origin is scanout (0,22) under
-#           the 22px rail, so scanout y is canvas y+22 (x is unchanged).
-#           The app prints
-#           `goclock: painted epoch=<n>` once per presented frame; the
-#           probe takes the last marker's epoch, computes each row's
-#           string on the HOST (python's own gmtime for epoch+offset, the
-#           label re-canonicalized from the app-claimed zone), and
-#           glyph-decodes the scanout's 8x8 cells against the same
-#           font8x8 table the widget kit paints with — two zones must
-#           render the same instant at their own offsets.
-#   run 02  the countdown -> toast -> click-through chain. Chords switch
-#           to the Timer tab and arm a 3-second timer; `dui cycle` blurs
-#           the app so the focus change is real; the seat paints the
-#           toast (slot 0 of notifyRect(1280,720,0,1) = (8,692,208,20),
-#           centre 112,702); the pointer press on it dismisses the toast
-#           and focuses GOCLOCK's tab — dismiss/focus markers bound to
-#           the sender id the `notify id=` line named.
-#   run 03  the stopwatch + alarm surface: the watch ticks via the same
-#           multiplexed timer (start plus keyboard and pointer Lap markers),
-#           and a 4-digit
-#           HHMM entry arms the daily alarm (`goclock: alarm armed
-#           HH:MM`), then cancels.
-#   run 04  M144b save half: chords arm 23:59 — the app publishes
-#           `gocal3 <n> <at> <hhmm> <flags> <sum>` crash-safe to
-#           /host/GOCLOCK.ALARM
-#           (`goclock: alarm saved`) and pushes the same record through
-#           save_state (`state posted`); the ctrl-shift-s chord then asks
-#           every bound tab, stores the blob in SESSION.TABS's AS trailer
-#           and publishes SNAPSHOT.BUNDLE (`gotabwm: snapshot saved`).
-#   run 05  M144b restore half: a fresh boot's session load mode=restore
-#           re-execs GOCLOCK — restore_state hands the blob back
-#           (`state restored`, `alarm restored 23:59`); then a `time sync`
-#           inside serial-attached GOSH steps the wall clock +90000 s
-#           (--net-sntp-skew) and the armed deadline, now long due, fires
-#           exactly once on the next face tick — "came due while the
-#           machine was suspended", observed live. The typed sync waits
-#           --script2-delay 10 past `gosh: attached`: the `net arp` reply
-#           is learned asynchronously by the RX drain, and under vgate_repeat
-#           contention the request occasionally lands before the learn —
-#           `time sync` then reports `no route` and the leg times out.
-#   run 06  M144b reboot leg: a hand-staged stale record (`write
-#           GOCLOCK.ALARM gocal1 1 2359`, the monitor's own share write)
-#           re-arms from the file at exec and the overdue deadline fires
-#           once at start, marked late (`goclock: fired alarm0 late`) —
-#           also the gocal1-still-reads leg.
-#   run 07  M152b arm leg: chords add a daily 06:45 and a once 19:20 row
-#           on the Alarm tab, preset key '1' arms the 60 s countdown on
-#           the Timer tab (`goclock: timer armed 60` -> `goclock: fired
-#           timer`), and ctrl-shift-s snapshots the gocal3 list into
-#           SESSION.TABS + the share file.
-#   run 08  M152b restore leg: a fresh boot's session restore re-execs
-#           GOCLOCK — both rows come back (`goclock: alarm restored
-#           HH:MM daily|once`), the daily one armed to ring again. Tail
-#           cleanup leaves the share empty for the next iteration.
-#   run 11  M187d (#3185) import leg: `exec GOCLOCK.ELF import
-#           /host/MEET.ICS` runs the headless verb — two VEVENTs land as
-#           gocal3 rows (a once 14:30 and a FREQ=DAILY 09:00, summaries
-#           aboard since M193b), an all-day and a FREQ=WEEKLY event name
-#           their refusals, then a plain `exec GOCLOCK.ELF` reopens the
-#           app and the `alarm restored` markers prove the rows survived
-#           reopen.
-#   run 12  M193b (#3254) edit+export leg: a staged gocal3 row (summary
-#           aboard) restores into the app; 'e' edits its HHMM in place
-#           (`alarm edited 07:00 daily`), the app quits, and the
-#           headless `export` verb writes the persisted list as a
-#           VCALENDAR through WriteFileSafe — EDITOUT.ICS on the share,
-#           `export done n=1 bound=8` naming MaxAlarms ≤ ical.MaxEvents.
-#   run 13  M193b re-parse + fire leg: a fresh boot re-imports the app's
-#           own export — the `import 07:00 daily Reveille` verdict is the
-#           independent-reader proof the emitted file round-trips,
-#           summary and RRULE alike. The run-06 idiom then stages an
-#           overdue gocal3 record and the reopened app restores it and
-#           fires once, marked late — the persisted row re-armed and
-#           fired, closing edit -> export -> re-parse -> restore -> fire.
-#   run 14  M193d (#3256) comms-chain leg: the same edit -> export ->
-#           re-parse chain compressed into one boot — the staged gocal3
-#           row edits 0900 -> 0700 in place, `export` publishes
-#           EDITOUT.ICS through WriteFileSafe, the store is then cleared
-#           and `import` re-parses the app's own export into a fresh
-#           list, the verdict naming the round-tripped instant.
-#   run 15  #3782 alarm labels: a staged overdue two-row record (labels
-#           aboard) restores and late-fires — each row's toast names its
-#           label; then 'l' opens the appkit prompt on the picked row,
-#           the preloaded label is backspaced and 'Med pack' retyped +
-#           Return commits the rename ('alarm saved'/'state posted' are
-#           the republish evidence). The leg then DELETES both rows so
-#           the app's last posted blob is empty — a session row that
-#           survives the tail's rm carries 'no state' and nothing
-#           restores into the next iteration (observed leaks: 04-03's
-#           blob check found the 3-row union, 05-03 double-fired).
-#
-# HOST PREREQUISITES (the gate fails honestly when missing):
-#   bash tools/go/build-goclock.sh  ->  .build/go/GOCLOCK.ELF
-#   bash tools/go/build-gotabwm.sh  ->  .build/go/GOTABWM.ELF
-#   bash tools/go/build-gosh.sh     ->  .build/go/GOSH.ELF (run 05)
-#
-# exec-order: assert-proven -- each run ends on a marker only its own
-# stage chain can produce.
+# go-clock.spec -- GOCLOCK.ELF World/Stopwatch/Timer/Alarm under the Go
+# seat. All app deadlines multiplex onto one kernel app timer; alarms
+# persist both in the seat save_state blob and the crash-safe share file.
+# World-pixel assertions must account for the 22 px rail: scanout y is
+# canvas y+22. The restore-time `time sync` intentionally waits after
+# GOSH attach because the ARP reply is learned asynchronously; sending it
+# too early can legitimately report `no route` under repeat contention.
+# Iteration hygiene is load-bearing: delete rows/state when a leg ends
+# empty so stale session blobs cannot restore or double-fire next pass.
+# exec-order: assert-proven -- every run ends on a marker only its stage
+# chain can produce. Setup checks build GOCLOCK, GOTABWM, and GOSH.
 
 vgate_name go-clock "issue #2794 M144a + #2795 M144b + #2916 M152b + #3185 M187d + #3254 M193b + #3256 M193d + #3782 + #4026 + #4120: GOCLOCK.ELF — world clock, stopwatch with laps, timer, alarm->toast over one multiplexed kernel timer; the v2 calendar store (up to 32 events, all-day/TZID/weekly/monthly recurrence, toggled, summary'd) persists through save_state + its own share file, gocal1/gocal2/gocal3 still read, late-fire on start; the .ics import verb lands VEVENTs into the same store and the export verb writes it back — alarms edit in place and re-import their own export, the chain leg proving edit -> export -> re-parse inside one boot; #4026's Lap control records and rows stopwatch splits; 'l' labels a row through the appkit prompt and the label rides the row and the fired toast"
 vgate_share seed

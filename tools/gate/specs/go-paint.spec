@@ -1,90 +1,15 @@
-# go-paint.spec -- M141a (issue #2787): GOPAINT.ELF on the draw-v2 canvas.
-#
-# Three legs, two boot shapes — driven by the kernel's own input rules:
-#
-#   01  SHIM (no seat): the kernel hit-tests every pointer sample and pushes
-#       MOUSE_* to the window in LOCAL coords (the go-calc pad-leg shape —
-#       the kernel's own no-seat pointer path; under GOTABWM the seat's
-#       content forward delivers the same window MOUSE_* since #2878).
-#       A scripted gesture set exercises all five
-#       tools; ctrl-z twice reverts the newest two ops; ctrl-s raises the
-#       save picker, a typed name lands /host/PAINT1.QOI, 'x' then exports
-#       /host/PAINT1.PNG (issue #2976 — one keyDown through --input-key),
-#       and a second exec reopens the QOI — every hop pinned by the app's
-#       own sum= digests, the pixel probe, the file's host-verified
-#       SHA-256, and a python inflate+unfilter of the PNG matching its
-#       pixels to the QOI save's sum=.
-#   02  SEAT (GOTABWM): the M124a drag — GOFILES arms PIC.QOI, the release
-#       lands on GOPAINT's split pane, the in-app confirm answers the
-#       staged payload, and the canvas becomes the image. Since #3455 the
-#       repo manifest itself carries the GOPAINT row, so the opens=
-#       admission under test reads the desk's own APPS.TXT entry — the
-#       setup hook fails honestly if it ever goes missing again.
-#   03  SEAT: M125a state — tool rect, ctrl-shift-w closes (the seat
-#       collects the blob), ctrl-shift-t reopens the recorded bin, and the
-#       restored app reloads the file and the tool selection.
-#
-# M141b (#2788) adds two store legs on a second share (paint-store-share),
-# shim-mode like run 01, driven by STORE.ELF .SH journeys inside gosh:
-#
-#   04  An APPS.TXT with the GOPAINT row stripped (the repo manifest
-#       carries it since #3455; the release's signed ReleaseManifestRow
-#       still has to prove it self-registers at install), a host flintd
-#       serving the `gopaint` stream on this gate's own lane (4859), then:
-#       ls folds the signed catalog card, a tampered-ELF install refuses
-#       by name (elf_mismatch GOPAINT.ELF), the real install verifies and
-#       publishes, and scripted pointer work draws + ctrl-s saves
-#       PSTORE.QOI.
-#   05  The round trip — store remove, reinstall, reopen the saved file,
-#       a fill edits it, ctrl-s saves the same name. The leftover install
-#       is deleted at the START of run 04's .SH (iteration 1's remove
-#       honestly refuses not_installed), so every repeat installs for
-#       real. Both legs end on the app's own `gopaint: quit` marker —
-#       never a script echo: a `gosh: GOPAINT.ELF: wait failed` spawn
-#       race (observed under host load) lets the .SH run ahead while the
-#       app is still drawing, and a script-supplied expect would stop the
-#       VM mid-chords.
-#
-# vgate_repeat 3 (BOOTS overridable) is the card's K=3: every iteration
-# runs install -> launch -> draw -> save -> remove -> reinstall -> open ->
-# edit -> save, with the tamper refusal inside each iteration's run 04.
-#
-# Geometry (run 01): the window opens at (24,24), 832x600. The document's
-# window-local origin is (64,32); everything interactive sits at local
-# y >= 28, clear of the kernel's 16px title band (a press inside it drags
-# the WINDOW, it does not deliver). Pointer digits below are SCANOUT coords
-# (local + 24,24). Palette cell i sits at (8 + (i%4)*13, 200 + (i/4)*13) with
-# an 11px tile.
-#
-#   palette 9   (orange)    local (26,231)   -> scanout (50,255)
-#   brush L                  doc (40,40)->(120,40)->(120,100)
-#                            -> scanout (128,96)->(208,96)->(208,156)
-#   line button              local (28,65)   -> scanout (52,89)
-#   line drag                doc (240,40)->(300,140)
-#                            -> scanout (328,96)->(388,196)
-#   rect button              local (28,91)   -> scanout (52,115)
-#   rect drag                doc (100,80)->(220,180)
-#                            -> scanout (188,136)->(308,236)
-#   palette 11  (green)      local (52,231)  -> scanout (76,255)
-#   fill button              local (28,117)  -> scanout (52,141)
-#   fill click (rect inside) doc (160,120)   -> scanout (248,176)
-#   erase button             local (28,143)  -> scanout (52,167)
-#   erase drag               doc (220,90)->(320,90)  (cuts the line)
-#                            -> scanout (308,146)->(408,146)
-#
-# Every sum=/probe value below is pinned in class-A too: gatevec_test.go's
-# gateGesture replays this exact sequence and asserts the same digests, so
-# the spec's literals cannot drift from the implementation.
-#
-# HOST PREREQUISITE (the setup hook fails honestly when missing):
-#   bash tools/go/build-gopaint.sh   ->  .build/go/GOPAINT.ELF
-#   bash tools/go/build-gotabwm.sh   ->  .build/go/GOTABWM.ELF  (runs 02-03)
-#   bash tools/go/build-files.sh     ->  .build/go/GOFILES.ELF  (run 02)
-#   bash tools/go/build-gosh.sh      ->  .build/go/GOSH.ELF     (runs 04-05)
-#   bash tools/go/build-store.sh     ->  .build/go/STORE.ELF    (runs 04-05)
-#   bash tools/go/build-flint.sh     ->  .build/go/FLINT.ELF    (runs 04-05)
-#   ../flint-server checkout (or FLINT_SERVER_DIR=...) — the hook zig-builds
-#   flintd and serves the signed gopaint stream on 127.0.0.1:4859.
+# go-paint.spec — GOPAINT on the draw-v2 canvas, in shim, seat, and store journeys.
+# Run 01 exercises tools, undo, QOI save, PNG export, and reopen; digests, pixel probes,
+# host SHA-256, and PNG inflate/unfilter must agree. Runs 02/03 prove drag-open and close/
+# reopen state under the seat, with the repo APPS.TXT row required for admission.
+# Runs 04/05 use the signed gopaint stream on this gate's host-flintd lane (4859): tamper
+# refusal, install, draw/save, remove, reinstall, reopen, edit, save. Leftovers are removed
+# at the start of run 04 so every repeat installs for real.
+# Store legs must end on `gopaint: quit`, never a script echo: a gosh spawn/wait race can
+# otherwise let the script run ahead while the app is still drawing.
+# Run-01 pointer literals are scanout coordinates (window-local + 24,24); interactive y is
+# kept at local y >= 28 because the 16px title band drags the window instead of delivering.
+# The same gesture digests are pinned by class-A gatevec_test.go, so these literals cannot drift.
 
 vgate_name go-paint "M141a #2787 + M141b #2788 + #2976 + M201d #3455: GOPAINT.ELF — tools/undo/QOI, PNG export, drop-in, save_state, signed STORE install + round-trip K=3, upstream manifest row"
 vgate_share seed

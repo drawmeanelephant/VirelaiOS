@@ -1,28 +1,9 @@
-# live-wm-seat-gate.spec -- M97g #2079: the WM seat is provenance-gated on VZ
-#
-# The audit finding: any EL0 process could take the WM seat with three
-# syscalls (find the seat pid, same-uid kill it, sys_wmctl REGISTER) and
-# receive the raw key/pointer fan-out plus the writable scanout -- a
-# keylogger primitive plus pixel injection. REGISTER is now gated on
-# kernel-recorded spawn provenance: kernel-context spawns (monitor exec,
-# boot autostart), launcher children bearing the configured seat program
-# name (INIT -> GOTABWM.ELF/TABWM.BIN), or cap_proc_admin. Everything an
-# ordinary EL0 app can spawn is refused EACCES.
-#
-# This spec proves both directions in ONE boot with a GPU armed:
-#   1. monitor `exec WNDSTUB.BIN` (kernel-spawned) still registers: the
-#      seat lifecycle is byte-identical (registered, tick, present ok,
-#      `wm: unregistered, shim resumed` on exit).
-#   2. `exec WNDSTUB.BIN` typed into `GOSH.ELF serial` -- the SAME binary
-#      as a launcher-class child of a kernel-spawned shell, carrying a
-#      non-seat name -- is refused EACCES and reports `wndstub: register
-#      refused`. `wndstub: registered` must appear EXACTLY ONCE: under an
-#      unfixed kernel the GOSH child would register (the seat is free by
-#      then) and print it a second time.
-#
-# HOST PREREQUISITE (fails honestly when missing):
-#   bash tools/go/build-gosh.sh  ->  .build/go/GOSH.ELF
-# WNDSTUB.BIN is part of the seeded zig-out bundle.
+# live-wm-seat-gate.spec — provenance gating of the WM seat on VZ.
+# REGISTER is limited to kernel-context spawns, configured seat-program launcher children, or
+# cap_proc_admin because the seat receives raw input fan-out plus writable scanout.
+# The positive control is monitor-exec'd WNDSTUB.BIN registering and unregistering cleanly. The negative
+# control is the same binary launched as a non-seat child of GOSH, which must refuse EACCES.
+# `wndstub: registered` must appear exactly once; a second occurrence means the unfixed keylogger shape is back.
 
 vgate_name live-wm-seat-gate "M97g #2079: WM seat REGISTER is provenance-gated on VZ"
 vgate_share seed

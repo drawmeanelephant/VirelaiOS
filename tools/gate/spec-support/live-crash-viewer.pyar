@@ -23,10 +23,6 @@ assert spawn and child and 0 <= int(child[1])-int(spawn[1]) <= 10_000_000_000, "
 capture()
 report(delays)
 # end assert-02-python-01
-# unit assert-02-python-02 lines=2
-import os
-exec(open(os.path.join(os.environ["RUN_DIR"], "reset-crash.py")).read())
-# end assert-02-python-02
 # unit assert-03-python-01 lines=12
 import os
 exec(open(os.path.join(os.environ["RUN_DIR"], "check-crash.py")).read())
@@ -41,10 +37,6 @@ assert len(paths) == 1
 shutil.copyfile(next(iter(paths.values())), "artifacts/live-crash-viewer-03-kernel.txt" + suffix)
 report([delay])
 # end assert-03-python-01
-# unit assert-03-python-02 lines=2
-import os
-exec(open(os.path.join(os.environ["RUN_DIR"], "reset-crash.py")).read())
-# end assert-03-python-02
 # unit assert-04-python-01 lines=10
 import os
 exec(open(os.path.join(os.environ["RUN_DIR"], "check-crash.py")).read())
@@ -57,10 +49,6 @@ for ext in ("TXT", "STK"):
 capture()
 report(delays)
 # end assert-04-python-01
-# unit assert-04-python-02 lines=2
-import os
-exec(open(os.path.join(os.environ["RUN_DIR"], "reset-crash.py")).read())
-# end assert-04-python-02
 # unit assert-05-python-01 lines=10
 import os
 exec(open(os.path.join(os.environ["RUN_DIR"], "check-crash.py")).read())

@@ -297,10 +297,6 @@ assert int(fields.get("history", 0)) >= 1, "history did not survive the restart:
 assert int(fields.get("downloads", 0)) >= 1, "downloads did not survive the restart: " + line
 print("live-web 10 restart-persistence ok (%s)" % line.strip())
 # end assert-10-python-01
-# unit assert-10-snapshot-01 lines=2
-import subprocess, sys
-subprocess.check_call([sys.executable, 'user/go/browser/pixel_probe.py', sys.argv[1], 'fetch'])
-# end assert-10-snapshot-01
 # unit assert-11-snapshot-01 lines=2
 import subprocess, sys
 subprocess.check_call([sys.executable, 'user/go/browser/pixel_probe.py', sys.argv[1], 'hostile'])
@@ -577,14 +573,6 @@ for marker in order:
     pos = at + 1
 print("live-web 39 nav ordering ok (type->load, back, forward, reload, list, pick, relist)")
 # end assert-39-python-01
-# unit assert-39-snapshot-01 lines=2
-import subprocess, sys
-subprocess.check_call([sys.executable, 'user/go/browser/pixel_probe.py', sys.argv[1], 'page'])
-# end assert-39-snapshot-01
-# unit assert-39-snapshot-02 lines=2
-import subprocess, sys
-subprocess.check_call([sys.executable, 'user/go/browser/pixel_probe.py', sys.argv[1], 'next'])
-# end assert-39-snapshot-02
 # unit assert-39-snapshot-03 lines=51
 import sys
 sys.path.insert(0, 'user/go/browser')
@@ -1029,10 +1017,6 @@ assert current >= 10, "current-match highlight pixels %d" % current
 assert plate > 1500, "find bar plate pixels %d" % plate
 print("live-web 46 journey: find highlights ok (match=%d current=%d plate=%d)" % (match, current, plate))
 # end assert-46-snapshot-01
-# unit assert-46-snapshot-02 lines=2
-import subprocess, sys
-subprocess.check_call([sys.executable, 'user/go/browser/pixel_probe.py', sys.argv[1], 'page'])
-# end assert-46-snapshot-02
 # unit assert-46-snapshot-03 lines=35
 import sys
 data = open(sys.argv[1], "rb").read()
@@ -1157,10 +1141,6 @@ assert current >= 10, "current-match highlight pixels %d" % current
 assert plate > 1500, "find bar plate pixels %d" % plate
 print("live-web 47 journey: find highlights ok (match=%d current=%d plate=%d)" % (match, current, plate))
 # end assert-47-snapshot-01
-# unit assert-47-snapshot-02 lines=2
-import subprocess, sys
-subprocess.check_call([sys.executable, 'user/go/browser/pixel_probe.py', sys.argv[1], 'page'])
-# end assert-47-snapshot-02
 # unit assert-47-snapshot-03 lines=35
 import sys
 data = open(sys.argv[1], "rb").read()
@@ -1285,10 +1265,6 @@ assert current >= 10, "current-match highlight pixels %d" % current
 assert plate > 1500, "find bar plate pixels %d" % plate
 print("live-web 48 journey: find highlights ok (match=%d current=%d plate=%d)" % (match, current, plate))
 # end assert-48-snapshot-01
-# unit assert-48-snapshot-02 lines=2
-import subprocess, sys
-subprocess.check_call([sys.executable, 'user/go/browser/pixel_probe.py', sys.argv[1], 'page'])
-# end assert-48-snapshot-02
 # unit assert-48-snapshot-03 lines=35
 import sys
 data = open(sys.argv[1], "rb").read()
@@ -1366,14 +1342,6 @@ open(os.path.join(rd, "page-gzip-bad.bin"), "wb").write(
     str(len(bad)).encode() + b"\r\n\r\n" + bytes(bad))
 print("M135b: staged chunked/gzip/corrupt-gzip payloads")
 # end setup-08
-# unit assert-50-snapshot-01 lines=2
-import subprocess, sys
-subprocess.check_call([sys.executable, 'user/go/browser/pixel_probe.py', sys.argv[1], 'fetch'])
-# end assert-50-snapshot-01
-# unit assert-51-snapshot-01 lines=2
-import subprocess, sys
-subprocess.check_call([sys.executable, 'user/go/browser/pixel_probe.py', sys.argv[1], 'fetch'])
-# end assert-51-snapshot-01
 # unit assert-53-python-01 lines=20
 import os, sys
 run = open(os.path.join(os.environ["RUN_DIR"], "run-" + os.environ["VG_TAG"] + ".out"), errors="replace").read()

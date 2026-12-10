@@ -1,80 +1,12 @@
-# live-net-bridged.spec — M117d (issue #2476, ADR 0057 D11): the opt-in
-# real-LAN attachments --net-bridged <iface> / --net-vmnet. r1-r5 are the
-# named refusals, asserted as loudly as the success path and
-# host-independent: a nonexistent interface names itself, the
-# one-network-device wall names both flags, and --net-vmnet-subnet's
-# validation names itself. b1/v1 are dual-branch on entitlement: on a
-# development-signed runner carrying the restricted keys
-# (host/vm-runner/entitlements-net.plist — an ad-hoc signature cannot
-# carry them; observed amfid "adhoc signed but contains restricted
-# entitlements" on macOS 27.2) the VM boots and the guest's existing
-# dhcp.zig binds a real lease plus a LAN-peer ping; on an ad-hoc-signed
-# runner the runner refuses by name and the same asserts pass on the
-# refusal line.
-#
-# Observed on this reference host (macOS 27.2, 2026-10-17): --net-bridged
-# en0 refuses (com.apple.vm.networking absent from the ad-hoc signature —
-# the SecTask self-check names it before VZ's config.validate() can).
-# --net-vmnet SUCCEEDS here: the InternetSharing daemon's
-# client_entitlement_check accepts com.apple.security.virtualization
-# (which this signature carries) alongside com.apple.developer.
-# networking.vmnet/root, so v1 exercises the full bound+ping branch.
-# --net-vmnet-subnet 192.168.77.0/24 pins the daemon's rotating /24 so
-# the branch is byte-assertable: the daemon's DHCP serves host=.1,
-# guest=.2, and the lease records mask=0.0.0.0 gw=0.0.0.0 (the observed
-# wire contents — the OFFER/ACK carries no option 1 or 3).
-#
-# M117f (#2478): h1 is the LAN-httpd leg — setup binds a real HTTP/1.0
-# responder on THIS host's en0 IPv4:8077 (the host's own stack is a LAN
-# peer from the bridged guest) and the guest ARPs, TCP-connects, and
-# reads the canned 200 byte-patterned on the wire. The leg is
-# conditional on en0 carrying an IPv4; the named entitlements/iface
-# refusals short-circuit it exactly like b1. vgate_repeat makes the
-# acceptance K: 3 consecutive green spec runs.
-#
-# M198b (#3361, index #3313): a0-a3 are the advertise legs — GOHTTPD.ELF
-# --advertise announces _http._tcp over 224.0.0.251:5353 while it serves.
-# a0 is the host-independent half: --net capture decodes the wire frames
-# byte-exact (group MAC, TTL 255, 5353->5353, PTR/SRV/TXT/A/AAAA, TTL=0
-# goodbye). a1 is the observable browse leg on this host: vmnet static,
-# host `dns-sd -B _http._tcp` scoped to the gate sees the Add and the
-# idle-expiry Rmv. a2 is the en0 dual-branch like b1/m1 — the named
-# com.apple.vm.networking refusal passes on ad-hoc signatures; a
-# development-signed runner runs the full chain (dhcp bound -> announce
-# -> dns-sd Add -> idle expiry -> Rmv). a3 is the NAT named refusal — the
-# observed VZ NAT subnet 192.168.64.0/24 is the in-guest signature
-# (the attachment serves no DHCP and no LAN segment), so --advertise
-# there exits with `advertise needs bridged`, never silently absent.
-#
-# M198a (#3349, index #3313): m1 is the multicast-delivery probe — the
-# measurement the M198 arc hinges on. Setup spawns a host emitter that
-# sends a fixed mDNS PTR query once a second to 224.0.0.251:5353 (en0,
-# TTL 255) and to ff02::fb%en0 when a v6 scope exists: the
-# "_m198a-probe._tcp.local" canary (nobody else queries it — a frame
-# carrying it is provably host-originated) and a plain-IN "_http._tcp"
-# query whose replies a real LAN's responders multicast. The guest's
-# M198a MAC filter admits the two mDNS group MACs; the `net` report's
-# mcast=/mdns=/mcast-filt= counters and `net recv` dumps record what
-# arrived, and `net: offered=` records whether the device offers
-# CTRL_VQ/CTRL_MAC_ADDR programming at all. The leg asserts the probe
-# RAN end to end (markers + an offered= line + a parsed rx= counter
-# line) and prints the verdict; arrived-v4/arrived-v6/arrived-both/
-# absent are all legitimate findings — the gate pins the mechanics,
-# the comment records the observation. The same named refusals as b1
-# short-circuit it.
-#
-# M198e (#3454, index #3313): h2 is the acceptance journey — one boot on
-# the host-independent vmnet segment (the dev-signed en0 branch is a2's)
-# runs the arc end to end in wire order: the guest browses (GONETSTAT
-# discover sees the host's dns-sd -R registration over the unicast
-# QU-answer shape), then advertises through the landed net-mdns grant
-# word, the host's dns-sd -B records the Add, a peer-scoped fetcher
-# resolves the advertised .local name through the OS resolver and GETs
-# the share canary off the advertised port — the browsed fetch — and
-# `adv.stop()` unwinds the goodbye the browse records as Rmv
-# once the listener's AcceptConn idles out. h3 is the
-# named-refuse half: on --net-nat both verbs name "needs bridged"
-# before any socket opens.
+# live-net-bridged.spec -- opt-in real-LAN networking: bridged/vmnet attach, named refusals, DHCP/ping, LAN HTTP, multicast, mDNS advertise/browse/fetch and goodbye.
+# Success is dual-branch by signature because restricted networking entitlements cannot ride an ad-hoc signature: either the full journey or the named entitlement refusal is valid.
+# The vmnet leg pins a static /24 because the daemon otherwise rotates; its lease deliberately records zero mask/gateway when the wire omits those options.
+# LAN HTTP is conditional on en0 having IPv4, and entitlement/interface refusals must short-circuit dependent legs rather than fail as network noise.
+# The multicast probe's canary makes frames provably host-originated; arrived-v4, arrived-v6, both or absent are all legitimate observations.
+# Do not rewrite the multicast leg into a false success requirement: it asserts end-to-end mechanics, counters and a verdict, not LAN delivery.
+# NAT advertise/browse legs are negative controls: verbs must name `needs bridged` before opening sockets rather than silently disappearing.
+# The acceptance journey's order matters: browse the host registration, advertise through the grant, observe Add, resolve/fetch the canary, then stop and observe Rmv.
+# vgate_repeat here is the acceptance K mechanism: three consecutive green spec runs.
 
 vgate_name live-net-bridged "M117d #2476 ADR 0057 D11 — --net-bridged/--net-vmnet named refusals + dual-branch lease/LAN-ping; M117f h1 LAN-httpd; M198a m1 multicast-delivery probe; M198b a0-a3 advertise; M198e h2 journey + h3 refusals"
 vgate_share seed

@@ -93,21 +93,21 @@ vgate_assert killed serial-absent 'wm: autostart gotabwm'
 vgate_assert killed serial-absent '[EXC] parking:'
 vgate_assert killed share-contains CRASH/INITPRE.BIN.TXT 'restart=1/5'
 vgate_assert killed share-contains CRASH/INITPRE.BIN.TXT 'status=137'
-vgate_assert killed python-archive tools/gate/spec-support/live-boot-order.pyar assert-killed-python-01
+vgate_assert killed python-archive tools/gate/spec-support/live-boot-order.pyar assert-cold-python-01
 vgate_assert killed python-archive tools/gate/spec-support/live-boot-order.pyar assert-killed-python-02
 vgate_assert killed python-archive tools/gate/spec-support/live-boot-order.pyar assert-killed-python-03
 vgate_run off -- --screen '$RUN_DIR/screen-off' --script '$RUN_DIR/observe.txt' --script-after 'goterm: prompt' --script-expect 'm92e-boot-observed' --script-expect-tail 2 --timeout 90
 vgate_assert off serial-contains 'wm: autostart gotabwm (settings wm=gotabwm)'
 vgate_assert off serial-contains 'goterm: prompt'
 vgate_assert off serial-absent 'init:'
-vgate_assert off python-archive tools/gate/spec-support/live-boot-order.pyar assert-off-python-01
+vgate_assert off python-archive tools/gate/spec-support/live-boot-order.pyar assert-cold-python-01
 vgate_assert off python-archive tools/gate/spec-support/live-boot-order.pyar assert-off-python-02
 vgate_run missing -- --screen '$RUN_DIR/screen-missing' --script '$RUN_DIR/observe.txt' --script-after 'goterm: prompt' --script-expect 'm92e-boot-observed' --script-expect-tail 2 --timeout 90
 vgate_assert missing serial-contains 'init: refuse missing-manifest'
 vgate_assert missing serial-contains 'init: fallback direct (init exited)'
 vgate_assert missing serial-contains 'wm: autostart gotabwm (settings wm=gotabwm)'
 vgate_assert missing serial-contains 'goterm: prompt'
-vgate_assert missing python-archive tools/gate/spec-support/live-boot-order.pyar assert-missing-python-01
+vgate_assert missing python-archive tools/gate/spec-support/live-boot-order.pyar assert-cold-python-01
 vgate_assert missing python-archive tools/gate/spec-support/live-boot-order.pyar assert-missing-python-02
 vgate_run cycle -- --screen '$RUN_DIR/screen-cycle' --script '$RUN_DIR/observe.txt' --script-after 'goterm: prompt' --script-expect 'm92e-boot-observed' --script-expect-tail 2 --timeout 90
 vgate_assert cycle serial-contains 'init: refuse cycle: a-dep -> z-pre -> seat -> a-dep'
@@ -116,40 +116,40 @@ vgate_assert cycle serial-contains 'wm: autostart gotabwm (settings wm=gotabwm)'
 vgate_assert cycle serial-contains 'goterm: prompt'
 vgate_assert cycle serial-absent 'init: start'
 vgate_assert cycle serial-absent '[EXC] parking:'
-vgate_assert cycle python-archive tools/gate/spec-support/live-boot-order.pyar assert-cycle-python-01
+vgate_assert cycle python-archive tools/gate/spec-support/live-boot-order.pyar assert-cold-python-01
 vgate_assert cycle python-archive tools/gate/spec-support/live-boot-order.pyar assert-cycle-python-02
 vgate_run noinit -- --screen '$RUN_DIR/screen-noinit' --script '$RUN_DIR/observe.txt' --script-after 'goterm: prompt' --script-expect 'm92e-boot-observed' --script-expect-tail 2 --timeout 90
 vgate_assert noinit serial-contains 'init: refuse missing-init'
 vgate_assert noinit serial-contains 'wm: autostart gotabwm (settings wm=gotabwm)'
 vgate_assert noinit serial-contains 'goterm: prompt'
-vgate_assert noinit python-archive tools/gate/spec-support/live-boot-order.pyar assert-noinit-python-01
+vgate_assert noinit python-archive tools/gate/spec-support/live-boot-order.pyar assert-cold-python-01
 vgate_assert noinit python-archive tools/gate/spec-support/live-boot-order.pyar assert-noinit-python-02
 vgate_run invalid -- --screen '$RUN_DIR/screen-invalid' --script '$RUN_DIR/observe.txt' --script-after 'goterm: prompt' --script-expect 'm92e-boot-observed' --script-expect-tail 2 --timeout 90
 vgate_assert invalid serial-contains 'init: refuse null-field'
 vgate_assert invalid serial-contains 'init: fallback direct (init exited)'
 vgate_assert invalid serial-contains 'goterm: prompt'
 vgate_assert invalid serial-absent 'init: start'
-vgate_assert invalid python-archive tools/gate/spec-support/live-boot-order.pyar assert-invalid-python-01
+vgate_assert invalid python-archive tools/gate/spec-support/live-boot-order.pyar assert-cold-python-01
 vgate_assert invalid python-archive tools/gate/spec-support/live-boot-order.pyar assert-invalid-python-02
 vgate_run oversize -- --screen '$RUN_DIR/screen-oversize' --script '$RUN_DIR/observe.txt' --script-after 'goterm: prompt' --script-expect 'm92e-boot-observed' --script-expect-tail 2 --timeout 90
 vgate_assert oversize serial-contains 'init: refuse oversize'
 vgate_assert oversize serial-contains 'init: fallback direct (init exited)'
 vgate_assert oversize serial-contains 'goterm: prompt'
-vgate_assert oversize python-archive tools/gate/spec-support/live-boot-order.pyar assert-oversize-python-01
+vgate_assert oversize python-archive tools/gate/spec-support/live-boot-order.pyar assert-cold-python-01
 vgate_assert oversize python-archive tools/gate/spec-support/live-boot-order.pyar assert-oversize-python-02
 vgate_run budget -- --screen '$RUN_DIR/screen-budget' --script '$RUN_DIR/observe.txt' --script-after 'goterm: prompt' --script-expect 'm92e-boot-observed' --script-expect-tail 2 --timeout 90
 vgate_assert budget serial-contains 'init: refuse task-budget'
 vgate_assert budget serial-contains 'init: fallback direct (init exited)'
 vgate_assert budget serial-contains 'goterm: prompt'
 vgate_assert budget serial-absent 'init: start'
-vgate_assert budget python-archive tools/gate/spec-support/live-boot-order.pyar assert-budget-python-01
+vgate_assert budget python-archive tools/gate/spec-support/live-boot-order.pyar assert-cold-python-01
 vgate_assert budget python-archive tools/gate/spec-support/live-boot-order.pyar assert-budget-python-02
 vgate_run spawn -- --screen '$RUN_DIR/screen-spawn' --script '$RUN_DIR/observe.txt' --script-after 'goterm: prompt' --script-expect 'm92e-boot-observed' --script-expect-tail 2 --timeout 90
 vgate_assert spawn serial-contains 'init: refuse unstartable'
 vgate_assert spawn serial-contains 'init: fallback direct (init exited)'
 vgate_assert spawn serial-contains 'goterm: prompt'
 vgate_assert spawn serial-absent 'init: start name=seat'
-vgate_assert spawn python-archive tools/gate/spec-support/live-boot-order.pyar assert-spawn-python-01
+vgate_assert spawn python-archive tools/gate/spec-support/live-boot-order.pyar assert-cold-python-01
 vgate_assert spawn python-archive tools/gate/spec-support/live-boot-order.pyar assert-spawn-python-02
 vgate_file kill-init.txt <<'EOF'
 kill INIT.ELF
@@ -160,7 +160,7 @@ vgate_assert died serial-contains 'init: fallback direct (init exited)'
 vgate_assert died serial-contains 'wm: autostart gotabwm (settings wm=gotabwm)'
 vgate_assert died serial-contains 'goterm: prompt'
 vgate_assert died serial-absent 'init: seated'
-vgate_assert died python-archive tools/gate/spec-support/live-boot-order.pyar assert-died-python-01
+vgate_assert died python-archive tools/gate/spec-support/live-boot-order.pyar assert-cold-python-01
 vgate_assert died python-archive tools/gate/spec-support/live-boot-order.pyar assert-died-python-02
 # M183b (issue #3172): the virtio-balloon reclaim leg. --balloon attaches
 # VZ's traditional memory-balloon device; the two --balloon-target-after

@@ -133,28 +133,6 @@ if v is None:
              "not a retryable flake")
 benchlib.receipt("hf-read", v, "sample", run=os.environ["VG_TAG"])
 # end assert-hfreada-python-01
-# unit assert-hfreadb-python-01 lines=9
-import os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("hf-read", ser)
-if v is None:
-    sys.exit("bench: no `goread: rate` line — a hung read is a bug, "
-             "not a retryable flake")
-benchlib.receipt("hf-read", v, "sample", run=os.environ["VG_TAG"])
-# end assert-hfreadb-python-01
-# unit assert-hfreadc-python-01 lines=9
-import os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("hf-read", ser)
-if v is None:
-    sys.exit("bench: no `goread: rate` line — a hung read is a bug, "
-             "not a retryable flake")
-benchlib.receipt("hf-read", v, "sample", run=os.environ["VG_TAG"])
-# end assert-hfreadc-python-01
 # unit assert-hfreadc-python-02 lines=11
 import glob, os, sys
 sys.path.insert(0, os.environ["RUN_DIR"])
@@ -222,28 +200,6 @@ if v is None:
              "not a retryable flake")
 benchlib.receipt("smp-scale-c1", v, "sample", run=os.environ["VG_TAG"])
 # end assert-smp1a-python-01
-# unit assert-smp1b-python-01 lines=9
-import os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("smp-scale-c1", ser)
-if v is None:
-    sys.exit("bench: no `goscale: ticks=` line — a hung program is a bug, "
-             "not a retryable flake")
-benchlib.receipt("smp-scale-c1", v, "sample", run=os.environ["VG_TAG"])
-# end assert-smp1b-python-01
-# unit assert-smp1c-python-01 lines=9
-import os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("smp-scale-c1", ser)
-if v is None:
-    sys.exit("bench: no `goscale: ticks=` line — a hung program is a bug, "
-             "not a retryable flake")
-benchlib.receipt("smp-scale-c1", v, "sample", run=os.environ["VG_TAG"])
-# end assert-smp1c-python-01
 # unit assert-smp1c-python-02 lines=11
 import glob, os, sys
 sys.path.insert(0, os.environ["RUN_DIR"])
@@ -268,28 +224,6 @@ if v is None:
 else:
     benchlib.receipt("smp-scale-c2", v, "sample", run=os.environ["VG_TAG"])
 # end assert-smp2a-python-01
-# unit assert-smp2b-python-01 lines=9
-import os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("smp-scale-c2", ser)
-if v is None:
-    benchlib.starved("smp-scale-c2", os.environ["VG_TAG"])
-else:
-    benchlib.receipt("smp-scale-c2", v, "sample", run=os.environ["VG_TAG"])
-# end assert-smp2b-python-01
-# unit assert-smp2c-python-01 lines=9
-import os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("smp-scale-c2", ser)
-if v is None:
-    benchlib.starved("smp-scale-c2", os.environ["VG_TAG"])
-else:
-    benchlib.receipt("smp-scale-c2", v, "sample", run=os.environ["VG_TAG"])
-# end assert-smp2c-python-01
 # unit assert-smp2c-python-02 lines=11
 import glob, os, sys
 sys.path.insert(0, os.environ["RUN_DIR"])
@@ -314,28 +248,6 @@ if v is None:
 else:
     benchlib.receipt("smp-scale-c4", v, "sample", run=os.environ["VG_TAG"])
 # end assert-smp4a-python-01
-# unit assert-smp4b-python-01 lines=9
-import os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("smp-scale-c4", ser)
-if v is None:
-    benchlib.starved("smp-scale-c4", os.environ["VG_TAG"])
-else:
-    benchlib.receipt("smp-scale-c4", v, "sample", run=os.environ["VG_TAG"])
-# end assert-smp4b-python-01
-# unit assert-smp4c-python-01 lines=9
-import os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("smp-scale-c4", ser)
-if v is None:
-    benchlib.starved("smp-scale-c4", os.environ["VG_TAG"])
-else:
-    benchlib.receipt("smp-scale-c4", v, "sample", run=os.environ["VG_TAG"])
-# end assert-smp4c-python-01
 # unit assert-smp4c-python-02 lines=11
 import glob, os, sys
 sys.path.insert(0, os.environ["RUN_DIR"])
@@ -483,34 +395,6 @@ if v is None:
     sys.exit("bench: no lat_max_us field in the wm: rate row")
 benchlib.receipt("seat-key-latency", v, "sample", run=os.environ["VG_TAG"])
 # end assert-keyb-python-01
-# unit assert-keyc-python-01 lines=26
-import os, re, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-ser = open(os.environ["VG_SER"], errors="replace").read()
-rows = [l for l in ser.splitlines() if "wm: rate window_ms=" in l]
-if not rows:
-    sys.exit("bench: no `wm: rate` row — the instrument never printed")
-last = rows[-1]
-def field(name):
-    m = re.search(name + r"=(\d+)", last)
-    if not m:
-        sys.exit("bench: field %s missing from %s" % (name, last))
-    return int(m.group(1))
-if field("lat_n") < 1:
-    sys.exit("bench: no input->present latency sample was recorded")
-fan = [l for l in ser.splitlines() if "wm: ptr_fan=" in l]
-if not fan:
-    sys.exit("bench: no `wm: ptr_fan=` row — the input seam never reported")
-kf = re.search(r"key_fan=(\d+)", fan[-1])
-if not kf or int(kf.group(1)) < 4:
-    sys.exit("bench: fewer than 4 key samples fanned — the typed burst "
-             "did not land: %s" % fan[-1])
-v = benchlib.measure("seat-key-latency", ser)
-if v is None:
-    sys.exit("bench: no lat_max_us field in the wm: rate row")
-benchlib.receipt("seat-key-latency", v, "sample", run=os.environ["VG_TAG"])
-# end assert-keyc-python-01
 # unit assert-keyc-python-02 lines=11
 import glob, os, sys
 sys.path.insert(0, os.environ["RUN_DIR"])
@@ -563,24 +447,6 @@ if m.group(1) != netrate.expected_hex():
              % (m.group(1), netrate.expected_hex()))
 benchlib.receipt("net-rx", v, "sample", run=os.environ["VG_TAG"])
 # end assert-netrxb-python-01
-# unit assert-netrxc-python-01 lines=16
-import os, re, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib, netrate
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("net-rx", ser)
-if v is None:
-    sys.exit("bench: no `gonetrate: rate` line — a hung stream is a bug, "
-             "not a retryable flake")
-m = re.search(r"gonetrate: fnv 0x([0-9a-f]{16})", ser)
-if not m:
-    sys.exit("bench: no `gonetrate: fnv` line — the checksum never printed")
-if m.group(1) != netrate.expected_hex():
-    sys.exit("bench: rx fnv %s != pattern fnv %s — the stream the guest "
-             "read is not the stream the source sent"
-             % (m.group(1), netrate.expected_hex()))
-benchlib.receipt("net-rx", v, "sample", run=os.environ["VG_TAG"])
-# end assert-netrxc-python-01
 # unit assert-netrxc-python-02 lines=11
 import glob, os, sys
 sys.path.insert(0, os.environ["RUN_DIR"])
@@ -676,45 +542,6 @@ if ("fnv=0x%s" % netrate.expected_hex()) not in r:
              "not the stream: " + r)
 benchlib.receipt("net-tx", v, "sample", run=os.environ["VG_TAG"])
 # end assert-nettxb-python-01
-# unit assert-nettxc-python-01 lines=37
-import os, re, sys, time
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib, netrate
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("net-tx", ser)
-if v is None:
-    sys.exit("bench: no `gonetrate: rate` line — a hung stream is a bug, "
-             "not a retryable flake")
-m = re.search(r"gonetrate: fnv 0x([0-9a-f]{16})", ser)
-if not m:
-    sys.exit("bench: no `gonetrate: fnv` line — the checksum never printed")
-if m.group(1) != netrate.expected_hex():
-    sys.exit("bench: tx fnv %s != pattern fnv %s — the guest hashed bytes "
-             "that are not the stream" % (m.group(1), netrate.expected_hex()))
-idx = {"nettxa": 1, "nettxb": 2, "nettxc": 3}.get(
-    os.environ["VG_TAG"].split("-")[0], 1)
-logp = os.path.join(os.environ["RUN_DIR"], "netsink.log")
-deadline = time.time() + 60
-while True:
-    receipts = []
-    if os.path.exists(logp):
-        receipts = [l for l in open(logp).read().splitlines()
-                    if l.startswith("netsink:")]
-    if len(receipts) >= idx:
-        break
-    if time.time() > deadline:
-        sys.exit("bench: sink logged %d receipt(s); this leg is #%d — the "
-                 "upload never reached the host" % (len(receipts), idx))
-    time.sleep(1)
-r = receipts[idx - 1]
-want = "bytes=%d" % netrate.SIZE
-if want not in r:
-    sys.exit("bench: sink receipt for this leg is not the pinned stream: " + r)
-if ("fnv=0x%s" % netrate.expected_hex()) not in r:
-    sys.exit("bench: sink checksum mismatch — the bytes on the wire are "
-             "not the stream: " + r)
-benchlib.receipt("net-tx", v, "sample", run=os.environ["VG_TAG"])
-# end assert-nettxc-python-01
 # unit assert-nettxc-python-02 lines=11
 import glob, os, sys
 sys.path.insert(0, os.environ["RUN_DIR"])
@@ -767,84 +594,6 @@ if ("fnv=0x%s" % netrate.expected_hex()) not in r:
              "not the stream: " + r)
 benchlib.receipt("net-tx-bulk", v, "sample", run=os.environ["VG_TAG"])
 # end assert-nettxbulka-python-01
-# unit assert-nettxbulkb-python-01 lines=37
-import os, re, sys, time
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib, netrate
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("net-tx-bulk", ser)
-if v is None:
-    sys.exit("bench: no `gonetrate: rate` line — a hung stream is a bug, "
-             "not a retryable flake")
-m = re.search(r"gonetrate: fnv 0x([0-9a-f]{16})", ser)
-if not m:
-    sys.exit("bench: no `gonetrate: fnv` line — the checksum never printed")
-if m.group(1) != netrate.expected_hex():
-    sys.exit("bench: tx fnv %s != pattern fnv %s — the guest hashed bytes "
-             "that are not the stream" % (m.group(1), netrate.expected_hex()))
-idx = {"nettxbulka": 1, "nettxbulkb": 2, "nettxbulkc": 3}.get(
-    os.environ["VG_TAG"].split("-")[0], 1)
-logp = os.path.join(os.environ["RUN_DIR"], "netsink-bulk.log")
-deadline = time.time() + 60
-while True:
-    receipts = []
-    if os.path.exists(logp):
-        receipts = [l for l in open(logp).read().splitlines()
-                    if l.startswith("netsink:")]
-    if len(receipts) >= idx:
-        break
-    if time.time() > deadline:
-        sys.exit("bench: bulk sink logged %d receipt(s); this leg is #%d "
-                 "— the upload never reached the host" % (len(receipts), idx))
-    time.sleep(1)
-r = receipts[idx - 1]
-want = "bytes=%d" % netrate.SIZE
-if want not in r:
-    sys.exit("bench: sink receipt for this leg is not the pinned stream: " + r)
-if ("fnv=0x%s" % netrate.expected_hex()) not in r:
-    sys.exit("bench: sink checksum mismatch — the bytes on the wire are "
-             "not the stream: " + r)
-benchlib.receipt("net-tx-bulk", v, "sample", run=os.environ["VG_TAG"])
-# end assert-nettxbulkb-python-01
-# unit assert-nettxbulkc-python-01 lines=37
-import os, re, sys, time
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib, netrate
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("net-tx-bulk", ser)
-if v is None:
-    sys.exit("bench: no `gonetrate: rate` line — a hung stream is a bug, "
-             "not a retryable flake")
-m = re.search(r"gonetrate: fnv 0x([0-9a-f]{16})", ser)
-if not m:
-    sys.exit("bench: no `gonetrate: fnv` line — the checksum never printed")
-if m.group(1) != netrate.expected_hex():
-    sys.exit("bench: tx fnv %s != pattern fnv %s — the guest hashed bytes "
-             "that are not the stream" % (m.group(1), netrate.expected_hex()))
-idx = {"nettxbulka": 1, "nettxbulkb": 2, "nettxbulkc": 3}.get(
-    os.environ["VG_TAG"].split("-")[0], 1)
-logp = os.path.join(os.environ["RUN_DIR"], "netsink-bulk.log")
-deadline = time.time() + 60
-while True:
-    receipts = []
-    if os.path.exists(logp):
-        receipts = [l for l in open(logp).read().splitlines()
-                    if l.startswith("netsink:")]
-    if len(receipts) >= idx:
-        break
-    if time.time() > deadline:
-        sys.exit("bench: bulk sink logged %d receipt(s); this leg is #%d "
-                 "— the upload never reached the host" % (len(receipts), idx))
-    time.sleep(1)
-r = receipts[idx - 1]
-want = "bytes=%d" % netrate.SIZE
-if want not in r:
-    sys.exit("bench: sink receipt for this leg is not the pinned stream: " + r)
-if ("fnv=0x%s" % netrate.expected_hex()) not in r:
-    sys.exit("bench: sink checksum mismatch — the bytes on the wire are "
-             "not the stream: " + r)
-benchlib.receipt("net-tx-bulk", v, "sample", run=os.environ["VG_TAG"])
-# end assert-nettxbulkc-python-01
 # unit assert-nettxbulkc-python-02 lines=11
 import glob, os, sys
 sys.path.insert(0, os.environ["RUN_DIR"])

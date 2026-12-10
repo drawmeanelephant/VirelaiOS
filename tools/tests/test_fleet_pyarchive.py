@@ -40,7 +40,20 @@ class TestPyarchive(unittest.TestCase):
         count = 0
         for archive in (ROOT / "tools/gate/spec-support").glob("*.pyar"):
             count += len(pyarchive.check(archive))
-        self.assertGreater(count, 1800)
+        self.assertGreater(count, 1600)
+
+    def test_no_exact_duplicate_units_within_an_archive(self):
+        offenders = []
+        for archive in sorted((ROOT / "tools/gate/spec-support").glob("*.pyar")):
+            order, bodies = pyarchive.read_units(archive)
+            canonical = {}
+            for name in order:
+                body = bodies[name]
+                if body in canonical:
+                    offenders.append("%s:%s duplicates %s" % (archive.name, name, canonical[body]))
+                else:
+                    canonical[body] = name
+        self.assertEqual([], offenders)
 
     def test_round_trip_preserves_exact_unit_bodies(self):
         units = [

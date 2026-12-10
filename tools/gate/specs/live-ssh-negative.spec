@@ -13,7 +13,6 @@
 #
 # HOST PREREQ:
 #   bash tools/go/build-ssh.sh -> .build/go/GOSSH.ELF
-
 vgate_name live-ssh-negative "M71j: GOSSH.ELF unknown host pin refused, wrong user key rejected, tampered MAC disconnected"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE

@@ -1334,6 +1334,11 @@ def shell_redirection_entries(tokens, line_no):
     return entries
 
 
+def shell_redirection_fingerprint_entries(entries):
+    """Redirection shape without source positions, which are not behavior."""
+    return [entry[:4] if len(entry) == 5 and isinstance(entry[4], int) else entry for entry in entries]
+
+
 def shell_command_shape(command):
     return {
         "words": [
@@ -1599,7 +1604,7 @@ def shell_scoped_closure(command, commands, spec, payload_files):
                 "prefix": payload.prefix,
                 "payload-path": payload.payload_path,
                 "normalized-payload-path": normalized_shell_target(payload.payload_path or ""),
-                "prefix-redirections": prefix_redirections,
+                "prefix-redirections": shell_redirection_fingerprint_entries(prefix_redirections),
                 "prefix-opaque": payload.prefix_opaque,
             },
         ])
@@ -2679,7 +2684,7 @@ def scan_spec(path):
                         "delimiter-bare": heredoc.delimiter_bare,
                         "strip-tabs": heredoc.strip_tabs,
                         "prefix": heredoc.prefix,
-                        "prefix-redirections": prefix_redirections,
+                        "prefix-redirections": shell_redirection_fingerprint_entries(prefix_redirections),
                     }, sort_keys=True, separators=(",", ":")),
                 ),
             ))
@@ -2708,7 +2713,7 @@ def scan_spec(path):
                     "shell-heredoc",
                     json.dumps({
                         "prefix": heredoc.prefix,
-                        "prefix-redirections": prefix_redirections,
+                        "prefix-redirections": shell_redirection_fingerprint_entries(prefix_redirections),
                         "body-sha256": hashlib.sha256(heredoc.body.encode("utf-8", "replace")).hexdigest(),
                         "kind": heredoc.kind,
                         "name": heredoc.name,

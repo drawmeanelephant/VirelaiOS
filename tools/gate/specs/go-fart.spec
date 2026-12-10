@@ -1,48 +1,13 @@
-# go-fart.spec -- M58f (issue #1327) class-B gate: FART.ELF, the Go sound app.
-# The runner boots with --sound and execs FART.ELF. The Go program asks slot 42
-# for the negotiated state (the vi audio bindings, #1328), synthesizes one
-# descending 550 ms blip in exactly that format, and hands the WHOLE buffer to
-# vi.AudioPlay -- 211200 bytes at FLOAT/48 kHz/stereo, over three times the
-# kernel's 64 KiB audio_max_len, so it is vi's 4096-byte chunking that makes it
-# legal at all. The app prints the chunk arithmetic it expects; the gate checks
-# it against the kernel's own sys_audio_play count, so the run proves the
-# wrapper and not just the app.
-#
-# M70f2 (#1476) gave the same binary three more phases, and this spec gates
-# them: slots 44/45 (volume/mute) through the Go seam, the MUTED-DRAIN
-# IDENTITY, and a JINGLE-shaped note sequence. All three run AFTER the blip, so
-# nothing M58f asserted about the blip changed -- including its digest. What
-# changed is the run's TOTAL sys_audio_play count (52 -> 196), which is why it
-# is now a sum of four phases rather than one number: the python block below
-# checks each phase's arithmetic separately, then the total against the
-# kernel's single counter.
-#
-# The two properties worth naming, because they are the reason the phases
-# exist:
-#   - `fart: vol over=101 err=EINVAL` is ADR 0007 row 44's rule ("honest
-#     refusal, no silent clamping") observed from EL0. A kernel that started
-#     clamping answers err=nil and the app prints CLAMPED instead, which is
-#     asserted absent.
-#   - `fart: unmuted played=` and `fart: muted played=` are the SAME buffer
-#     submitted twice, once each way, so a mute that shortened the return could
-#     not hide. What that does NOT prove is that the device received zeros --
-#     nothing in this project observes the waveform that reaches the device
-#     (host-side capture is out of scope), so silence is asserted as kernel
-#     state in live-sound-control.spec, never as audio.
-#
-# Run 02 is the same binary with NO --sound (the default VM), where slot 42
-# succeeds with ready=0 and slot 43 refuses with ENXIO. The app reports that
-# honestly and exits 0 -- a documented outcome, not a failure -- so the
-# soundless contract is observed here rather than asserted in prose.
-#
-# HOST PREREQUISITE (fails the gate honestly when missing):
-#   bash tools/go/build-fart.sh   ->  .build/go/FART.ELF
-#
-# exec-order: assert-proven -- each run ends on its own script marker, but the
-# asserts read the program's vocabulary (`fart: info`, `fart: blip`, `fart:
-# done`), and the stage gate that forwards `syscalls` waits on `fart: done`, so
-# a program that never ran cannot pass. Residual risk is a late tail (flake),
-# never a false pass (tools/gate/SPEC.md).
+# go-fart.spec — FART.ELF sound gate: format negotiation, chunked playback, volume/mute,
+# muted-drain identity, note sequencing, and the no-sound-device refusal contract.
+# The blip deliberately exceeds the kernel audio_max_len, so vi.AudioPlay chunking is part
+# of the proof; kernel sys_audio_play totals are checked as the sum of separate phases.
+# `vol over=101 err=EINVAL` is a negative control: silent clamping would print CLAMPED.
+# Muted and unmuted submissions use the same buffer; this proves kernel return behavior,
+# never device silence (no host waveform capture exists).
+# Run 02 boots without --sound: ready=0 and ENXIO are documented success outcomes, not failures.
+# HOST PREREQUISITE: setup expects .build/go/FART.ELF and fails honestly when absent.
+# exec-order: assert-proven — script markers are gated on the program's `fart: done` vocabulary.
 
 vgate_name go-fart "issue #1327 M58f: a Go app plays a synthesized blip through slot 43 on VZ (and refuses honestly without a device)"
 vgate_share seed

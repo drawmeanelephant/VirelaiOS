@@ -1,36 +1,12 @@
-# live-exec.spec -- a real user program (USER.BIN) loaded from the ESP
-# through the FAT path and entered at EL0: load line, EL0 markers, and
-# the exit/reap lifecycle closing, shell left responsive.
-# Mirrors tools/verify-live-exec.sh (claim 6783).
-#
-# Runs 02-04 are the M119d (#2488) spawn-shape matrix for ADR 0035
-# amendment 8's "uncharacterised" third-child death. One EL0 parent
-# (GOSELFHOST.ELF, the same driver amendment 8 measured with) is swept
-# across: sequential depth (spawn -> wait -> next, run 02), tree depth (a
-# GOSELFHOST child that itself spawns grandchildren, run 02), concurrent
-# breadth (--spawn-par: every child spawned before any wait, so the pool
-# holds them all live at once, run 03), and the amendment's exact failing
-# shape -- cmd/compile + cmd/link followed by the product as the THIRD
-# child of the same parent (run 04). The verdict line
-# `selfhost: spawn[-par] verdict=K-of-M-survived IMAGE` is both the
-# per-leg stage gate and the per-leg assert; a leg that hits a bound
-# still prints it (K<M is the finding, SPAWN-FAIL names the refusal) —
-# it never silently passes.
-#
-# Run 05 is the M133a (#2755) named-OOM leg: EL0EXEC.BIN oom modes
-# exhaust a 6-page memory rlimit twice — the MAP_POPULATE refusal names
-# ENOMEM, the demand-fault refusal reaps the caller with the status-140
-# receipt — then USER.BIN finishing 43 proves the scheduler is not
-# wedged.
-#
-# exec-order: assert-proven -- each boot's --script-expect is the LAST
-# leg's verdict marker, which only that leg's driver prints.
-#
-# HOST PREREQUISITE (fails the gate honestly when missing):
-#   bash tools/go/build-go.sh                        -> .build/go/GOHELLO.ELF
-#   bash tools/go/build-go.sh tools/go/selfhost.go   -> .build/go/GOSELFHOST.ELF
-#   bash tools/go/build-gotool.sh                    -> .build/go/GOCMD{COMPILE,LINK}.ELF
-#   bash tools/go/stage-selfhost.sh                  -> .build/go/selfhost/
+# live-exec.spec — EL0 exec lifecycle plus the spawn-shape matrix and named-OOM behavior.
+# Runs 02-04 sweep sequential/tree/concurrent child shapes and the exact compile+link+product
+# third-child case; verdict lines are evidence even when K<M or SPAWN-FAIL occurs.
+# Never treat a bounded spawn verdict as silent success: the per-leg assert reads the same
+# driver-emitted verdict line that gates the stage.
+# Run 05 distinguishes MAP_POPULATE ENOMEM from demand-fault death (status 140), then uses
+# USER.BIN completion as proof the scheduler is not wedged.
+# HOST PREREQUISITES: setup checks the Go selfhost/toolchain fixtures it stages.
+# exec-order: assert-proven — each boot ends on the last leg driver marker.
 
 vgate_name live-exec "load + exec USER.BIN at EL0; M119d spawn-shape matrix (depth x breadth x seq/par)"
 vgate_share seed

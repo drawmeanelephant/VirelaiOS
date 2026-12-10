@@ -1,25 +1,15 @@
-# live-fs.spec -- host-share storage (M34 HF6): run A writes
-# hello.txt, lists it [host], cats it, lists the seeded subdir, and
-# hits the honest 2 KiB direct-read cap; run B fresh-boots the SAME
-# share and still lists + prints the file; the host-disk bytes are
-# the ground truth. The ANSI-tailed script-expects ride $'...'
-# (the merged wave-1a n8 pattern).
-# Mirrors tools/verify-live-fs.sh (issue #740). Two harness notes:
-# per-TAG efi-vars rm (legacy reuses A's store in B -- neutral for
-# file paths) and no inter-run sleep (local APFS needs none).
-# M134d (#2762) adds the K=3 acceptance journey: `absent` boots with no
-# --data-disk (the pinned host mtime at EL0, the mount-table rows
-# enumerated, /disk named not_mounted), `mounted` opts /disk in
-# (journaled write, read-back, FLUSH), `corrupt` boots the
-# inode-checksum fixture (the M134c mount-time check refuses it by
-# name). REPEAT SEMANTICS: vgate_repeat 3 re-runs EVERY leg; the armed
-# share and vlfs.img persist across iterations, so each write is an
-# idempotent whole-file replace and each refusal deterministic. Legs
-# end on `m134d-done`, a marker only the probe ELF prints -- exec
-# ordering is proven, never assumed. M221a parity: `absent` also arms
-# --virtio-fs, so its metadata/statfs/facts assertions exercise FUSE while
-# the custom queue still carries bulk vf traffic; later legs omit it and
-# repeat the facts/free-space assertions on the legacy channel.
+# live-fs.spec -- host-share storage persistence plus the /disk mount
+# acceptance journey. Run A writes/lists/cats on the armed share and hits
+# the 2 KiB direct-read cap; run B fresh-boots the same share with host
+# bytes as ground truth.
+# The M134 legs cover absent, mounted, and corrupt data disks. vgate_repeat
+# reuses the armed share and vlfs.img, so writes must be idempotent whole-file
+# replaces and refusals deterministic; `m134d-done` is the probe-only end marker.
+# `absent` also arms --virtio-fs for metadata/statfs/facts parity while the
+# custom queue carries bulk traffic; later legs omit it and repeat facts on
+# the legacy channel.
+# Harness notes: efi-vars are removed per TAG (legacy reuses A's store in B,
+# neutral for file paths) and local APFS needs no inter-run sleep.
 
 vgate_name live-fs "write/ls/cat persist through reboot on the host share on VZ + M134d storage acceptance journey K=3"
 vgate_share arm

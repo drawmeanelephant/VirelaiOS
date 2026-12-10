@@ -1,20 +1,12 @@
-# live-remote.spec -- M45 card SH7 class-B gate (issue #1083, ADR 0020 B),
-# retargeted to GOSH by M68b (#1450).
-#
-# A guest shell hosts the NET front-end (selector 3): GOSH.ELF opens /dev/tty,
-# enters LISTEN on port 2323 via sys_tty_attach(3, port), and runs the shared
-# shell core. The kernel pumps raw bytes between the terminal rings and the
-# single bounded TCP connection. Because kernel/src/tcp.zig has NO loopback
-# and the guest is behind VZ NAT, the HOST initiates the connection via the
-# runner's --net-tcp-connect seam: SYN -> handshake -> `help` payload -> the
-# shell's reply -> FIN, which auto-detaches the terminal (B4). M50 TS4
-# (#1138, ADR 0024 D6): `open` is the explicit insecure mode (no credential
-# in the store on this share); the default posture refuses to listen.
-#
-# Boot default unchanged: nothing attaches until GOSH is asked with the
-# `net` argument; the untouched serial default is the other live-sh gates.
-#
-# HOST PREREQ: bash tools/go/build-gosh.sh -> .build/go/GOSH.ELF
+# live-remote.spec -- a guest shell hosts the network front-end and a host-
+# initiated TCP connection drives it through the kernel terminal rings.
+# The guest TCP stack has no loopback and VZ NAT blocks guest-visible inbound
+# initiation, so the runner's --net-tcp-connect seam is the required transport:
+# SYN, handshake, payload/reply, FIN and auto-detach.
+# `open` is the explicit insecure mode because this share has no credential;
+# the default posture must refuse to listen.
+# Boot default remains unchanged: nothing attaches until GOSH is exec'd with
+# the `net` argument.
 
 vgate_name live-remote "#1083 SH7 remote front-end: host->guest inbound TCP drives the shell (selector 3)"
 vgate_share seed

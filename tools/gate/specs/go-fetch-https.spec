@@ -13,7 +13,6 @@
 #
 # HOST PREREQUISITE: bash tools/go/build-web.sh fetch GOFETCH
 # -> .build/go/GOFETCH.ELF. OpenSSL 3 for the expired-leaf fixture.
-
 vgate_name go-fetch-https "M67c #1448 + M212a #3872: GOFETCH.ELF HTTPS in-process vs runner TLS responder; negatives fail closed; --http2 legs (h2, push refusal, ALPN-less fallback, h2c)"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE

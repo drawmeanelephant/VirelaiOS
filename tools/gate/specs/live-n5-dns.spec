@@ -1,22 +1,11 @@
-# live-n5-dns.spec -- GODNS.ELF (exec'd) resolves through the host
-# responder from EL0 and exits 0; M99i (#2187) adds the depth legs.
-# M78a (#1682) retargets the existing RFC 1035/UDP behavior to Go.
-# Mirrors tools/verify-live-n5-dns.sh (M26 N5, issue #403).
-#
-#   boot 01   basic A resolve (the pre-M99i leg, new output shape)
-#   boot 02   AAAA + multi-answer: -6 answers 2001:db8::53, an A query
-#             answers 3 records, TTL and ANCOUNT ride the Answer lines
-#   boot 03   hostile wire: a forged-source reply and a corrupted-question
-#             reply precede the real answer -> ignored=2, still resolved
-#   boot 04   TC=1 reply -> explicit truncated refusal, exit 1, no fallback
-#   boot 05   TTL cache: GODNS --twice answers the second resolve from the
-#             per-process cache -> exactly ONE query on the wire
-#   boot 06   TTL expiry + concurrent transactions: --twice --gap 8 with a
-#             1-second server TTL re-queries (2 wire queries), then two
-#             backgrounded GODNS processes resolve concurrently -> 2 more
-#             queries, every transaction on its OWN ephemeral source port
-#
-# HOST PREREQUISITE: bash tools/go/build-netdiag.sh -> .build/go/GODNS.ELF
+# live-n5-dns.spec -- GODNS.ELF RFC 1035/UDP resolver depth: A/AAAA and
+# multi-answer decoding, hostile-wire filtering, truncation refusal, TTL
+# cache/expiry, and concurrent transactions.
+# Negative controls matter: forged-source and corrupted-question replies are
+# ignored before the real answer, and TC=1 fails explicitly with no fallback.
+# Cache behavior is wire-counted: a per-process hit emits exactly one query,
+# expiry re-queries, and concurrent resolvers use distinct ephemeral ports.
+# Setup checks GODNS.ELF.
 
 vgate_name live-n5-dns "GODNS.ELF resolution from EL0 on VZ (M99i depth)"
 vgate_share seed

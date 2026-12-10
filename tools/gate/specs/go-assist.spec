@@ -1,101 +1,15 @@
-# go-assist.spec -- M140b (#2785) + M140c (#2786) class-B acceptance:
-# GOASSIST.ELF, the chat client over virelai/infer, under GOTABWM on the
-# real VIR1/Metal compute path, K=3 via vgate_repeat. Legs 01-04 are the
-# M140b shape; legs 05+06 are the M140c journey the card names: the
-# owner-approved SmolLM2 VIW on the real Metal path answers a typed
-# question, the seat snapshots (ctrl-shift-s), a fresh boot
-# session-restores the app, and a typed follow-up lands in the same
-# conversation.
-#
-#   01  probe under the seat: one OpenCompute + SynthStub generate —
-#       the card's first question (does the device share) answered.
-#   02  streamed answer: chords type "hi there" into the stub-backed
-#       window; `goassist: tokens=N` markers must count 1..N, the
-#       pinned stub ids close it, and the conversation lands crash-safe
-#       at ASSIST/C0001.CHAT on the share.
-#   03  mid-conversation snapshot: kill the app after its committed
-#       turn; the seat's crash arm re-execs it and restore_state hands
-#       back {conv, scroll} — the transcript reloads from the file.
-#   04  weights absent: the staged-model persona (bare launch) names
-#       the refusal GOINFER's leg-12 wording pinned, before the device
-#       is ever opened (compute-submits=0).
-#   05  the journey's question: the default persona loads the staged
-#       SmolLM2 VIW (real weights, real Metal path), a typed question
-#       streams its pinned greedy answer, then the queued snapshot
-#       chord saves SESSION.TABS + SNAPSHOT.BUNDLE once the commit
-#       goes quiet.
-#   06  the journey's restore + follow-up: SESSION.TABS re-execs the
-#       app bare (mode=restore), the staged blob re-opens the same
-#       C0001, and a typed follow-up commits a second turn pair into
-#       the same conversation file.
-#   07  (M152f #2920, stub) a typed "hi" opens C0001, F2 renames it to
-#       "Trip plan" (codec v2 header — the C#### name stays), then the
-#       snapshot chord saves SESSION.TABS with the title in the blob.
-#   08  (M152f #2920) the restore boot's marker names the title; then
-#       tab/delete/tab/return runs the confirm dialog to Yes and the
-#       file is gone from the share.
-#   09  (M178b #3145, stub) FONTS.TXT + NOTOCJK.TTF staged: ctrl-j arms
-#       the prompt's romaji composer, n,i,h,o,n,g,o + Return commits
-#       hiragana, a second word cycles to katakana first, and the
-#       prompt's chain painting closes with fonts: notdef=0.
-#   10  (M186c #3180, stub) KANADICT.BIN staged: nihongo + one Space
-#       converts to the dict's top kanji (日本語) and commits it; a
-#       reading outside the subset commits kana-only — the honest bound.
-#   11  (M205c #3810, stub) the allow leg: a staged PRESETS.TXT persona's
-#       @@system turn carries '@emit @call proc.list' — the deterministic
-#       driver — and tab,return on the consent dialog runs proc.list
-#       in-process under GOASSIST's grants; the v3 call/consent/result
-#       records land in C0001.CHAT.
-#   12  (M205c) reload + deny: the armed share's C0001 v3 file reloads at
-#       boot (strict decode or the emit never fires), the same call's
-#       dialog gets return on the deny default, and refuse:declined is
-#       recorded with no result body.
-#   13  (M205c) gosh.run refuses cap_required:term before any dialog.
-#   14  (M205c) ui.input refuses cap_required:input — `input` is an
-#       agent-keyring word with no caps= spelling, so the seat's
-#       agent_input_denied is unreachable in-process and the refusal
-#       lands one layer earlier, still a named refusal with no dialog.
-#   15  (M205d #3811) the no-key leg: SECRETS.TXT carries no assist-hmac
-#       row, so the same call refuses no_receipt_key BEFORE the consent
-#       dialog — nothing runs, no receipt lands.
-#
-# M205d's receipts ride legs 11-14 too: every resolved act leaves one
-# RCPT file in the assist lane (allow's ok, deny's declined, the two
-# cap-gated refusals), MAC'd under assist-hmac — the python asserts
-# count the lane per leg and verify the newest receipt's MAC + result.
-#
-# The act legs stage their PRESETS.TXT in the previous leg's tail hook
-# (leg 10's for leg 11, leg 12's for 13, leg 13's for 14): the file must
-# exist before the boot's loadPresets, and leg 14's tail removes it so
-# the next iteration's legs 01-10 see the old picker-less store again.
-# Leg 12's tail also stages its own conversation: keeping C0001 across
-# the leg boundary is the reload evidence, not leftover state.
-#
-# The armed share persists across iterations, so per-leg python tails
-# keep each iteration honest: legs 01-04 and leg 06 clear ASSIST/*.CHAT
-# after their asserts (a fresh store => every sending leg sees C0001 and
-# the pinned decodes stay deterministic), leg 03's tail un-stages the VIW
-# and leg 04's tail re-stages it so leg 04's weights-absent boot is
-# honest every iteration while legs 05/06 ride the real model. Leg 08's
-# own delete leaves the store empty again.
-# script-seat.txt's `vf rm`s keep a leftover SESSION.TABS from
-# restoring into legs 01-05's and 07's boots; legs 06 and 08 alone must
-# find it.
-#
-# Legs 02/03 use the `stub` persona (SynthStub) so the stream is
-# deterministic without staged weights; leg 04 covers the absent-weight
-# path of the default persona. Legs 05/06 ride the same engine path and
-# the same staged artifact live-gpu3d's leg 13 pinned — and like that
-# leg they are honest in both states of the staged file: VIW present
-# -> the pinned greedy answer ids; absent -> the named refusal.
-#
-# exec-order: assert-proven -- each run's expect marker is printed by the
-# script AFTER the guest markers its stage gates wait on; a leg whose
-# app never ran cannot pass.
-# HOST PREREQUISITE (fails honestly):
-#   bash tools/go/build-gotabwm.sh tools/go/build-goassist.sh
-# OPTIONAL (else the journey legs prove the named refusal):
-#   artifacts/goinfer/SMOLLM2.VIW -- python3 tools/goinfer/convert-smollm2.py
+# go-assist.spec -- GOASSIST.ELF chat over virelai/infer under the live
+# Go seat on the VIR1/Metal path: deterministic stub conversations,
+# snapshot/session restore, input methods, consent-gated tool calls, and
+# MACed receipts, with the SmolLM2 VIW journey when weights are staged.
+# The armed share persists across vgate_repeat; leg tails must clear
+# ASSIST/*.CHAT and SESSION.TABS except where reload is the evidence, and
+# unstage/restage the VIW so the weights-absent leg remains honest.
+# Act-leg PRESETS.TXT files are staged by the previous leg's tail because
+# loadPresets runs at boot; leg 14 must remove them for the next iteration.
+# exec-order: assert-proven -- expect markers are printed only after the
+# guest markers their stage gates wait on. Setup checks build GOTABWM and
+# GOASSIST; missing SMOLLM2.VIW leaves the model legs proving the named refusal.
 
 vgate_name go-assist "M140b #2785 + M140c #2786 + M152f #2920: GOASSIST.ELF under GOTABWM — seat GPU-compute probe, streamed stub answer + conversation file, crash-restart restore, weights-absent named refusal, K=3 journey: real SmolLM2 question + snapshot + session-restore + same-conversation follow-up; v2 legs: stub rename C0001 -> 'Trip plan' + snapshot, restore boot shows the title, delete with confirm removes the file"
 vgate_share seed

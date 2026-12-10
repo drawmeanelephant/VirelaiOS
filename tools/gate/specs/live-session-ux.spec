@@ -1,61 +1,11 @@
-# live-session-ux.spec — M120f (#2563): the M120 acceptance journey. One
-# minted .virelaivm profile carries the session-UX arc K=3: tab re-exec
-# across reboot, a windowed GOSNAP save, Machine-menu snapshot + suspend
-# dispatched down the HostCommand bus, --resume continuing the suspended
-# machine, the postmortem drawer's forced-failure open, and a guest-staged
-# signed update turned into a bus apply + rollback.
-#
-# Per iteration k (1..3), seven runs on $RUN_DIR/prof.virelaivm:
-#   t<k>  — seat boot on the save-capable posture: NOTE.ELF opens a tab,
-#           SESSION.TABS records it; the update verbs receipt `disabled`
-#           (the nothing-staged, no-.prev baseline).
-#   u<k>  — the next boot re-execs the saved row (session reexec n=1, live
-#           window ids < 0x100); a BARE GOSNAP.ELF opens its tabapp window
-#           and an argv `save UX-k` lands under SNAPSHOTS/ — both M120d
-#           surfaces.
-#   s<k>  — GOSH attaches, the bus `snapshot` verb parks
-#           menu-<stamp>.vzsave while the session is live, then parks on
-#           `sleep 30` with the post-restore probe queued in the serial
-#           RX buffer, and the bus `suspend` verb freezes the machine
-#           mid-sleep.
-#   r<k>  — `--resume` restores the suspended machine: GOSH's sleep ends,
-#           the queued probe executes (`clip` + `vf cat` read pre-suspend
-#           bytes), `ux-r<k>-done` lands — or the M119e Code=12 bound.
-#   f<k>  — the failure surface: `shutdown` powers the VM off mid-run; the
-#           postmortem card opens the inspector drawer (open=1) and the
-#           screenshot verb routes into <share>/CAPTURES/ (saved=1).
-#   st<k> — a cvc boot stages the signed update (GOUPD.ELF writes UPDATE/
-#           to the share), then the bus `apply-update` verb verifies it
-#           and swaps the private base — its `performed` outcome is the
-#           banner's stagedUpdate truth proven at dispatch.
-#   g<k>  — boots the APPLIED base (sysinfo version=m120f-b is the swap's
-#           end-to-end proof), then the bus `rollback-update` verb swaps
-#           .prev back — iteration k+1's st sees version=dev again.
-#
-# FIXED LEG (was KNOWN-OPEN): the bus `apply-update` verb receipted
-# `performed`/`applied version=m120f-b` yet the private base was never
-# swapped — the harness prepends its own --overlay-base before the
-# leg's (tools/lib/gate-run.sh GATE_RUNNER_ARGS), the runner's flag
-# loop resolves repeats LAST-wins, and the model read the FIRST match,
-# so the swap landed on the shared artifacts/disk.img instead of the
-# leg's base. Fixed in HostMachineModel (#2560's files); the file-level
-# and next-boot asserts below pin the honest behavior.
-#
-# The transport split mirrors live-persistence: save-capable legs ride
-# --virtio-fs (a custom-virtio share cannot be saved), update legs ride
-# --cvc-file because OWNERS.TXT only loads at the queue-5 arming point and
-# GOUPD's `os-update` signing row is app-bound. THE NAMED BOUND (M119e):
-# `restoreMachineStateFrom` saturates at VZErrorDomain Code=12 on some
-# hosts — every r<k> accepts ONLY `SUSPEND-RESUME: restored` + the full
-# transcript or `restore refused code=12`.
-#
-# HOST PREREQUISITES:
-#   zig build                         -> zig-out/bin/* + artifacts/disk.img
-#   (gate preamble; guest ELFs are ensure-check'd by the setup hook)
-#
-# exec-order: intentional -- s<k> launches the seat and GOSH, then ends
-#             through the suspended-teardown path, never on a script
-#             marker (same shape as live-host-ui run 07).
+# live-session-ux.spec -- session-UX acceptance K=3 on one minted profile: tab re-exec, windowed snapshot save, bus snapshot/suspend/resume, postmortem drawer, staged update apply, boot and rollback.
+# Save-capable legs use virtio-fs because custom-virtio shares cannot be saved.
+# Update legs use --cvc-file because OWNERS.TXT and the app-bound os-update signing row load only at the queue-5 arming point.
+# Every resume leg accepts either the full restore transcript or the named `restore refused code=12` bound; nothing else is an honest pass.
+# The suspend run intentionally ends through suspended teardown rather than a script marker: it freezes mid-sleep with the post-restore probe queued in serial RX.
+# Apply/rollback evidence must include both the bus receipt and file-level or next-boot proof of the private-base swap; a receipt alone once hid overlay-base precedence failure.
+# Iteration state is deliberate: SESSION.TABS, SNAPSHOTS and UPDATE/.prev carry across the seven legs, and rollback restores the baseline needed by the next iteration.
+# exec-order for the suspend leg is intentional rather than assert-proven; the other legs still anchor on guest or host receipts.
 
 vgate_name live-session-ux "M120f #2563: the session-UX journey — tab re-exec, windowed GOSNAP, bus snapshot+suspend, --resume, postmortem drawer, staged-update apply+rollback; K=3 on one .virelaivm; M119e bound"
 vgate_share none

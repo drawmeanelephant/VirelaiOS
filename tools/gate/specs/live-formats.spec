@@ -1,37 +1,9 @@
-# live-formats.spec -- M202e (#3453): the formats acceptance journey, K=3.
-#
-# One boot where the whole arc holds at once: an Adam7 interlaced PNG
-# opens in GOVIEW (the corpus's 153-byte vector doubles as the clipboard
-# payload -- the only interlaced fixture under the kernel buffer's 512
-# bound), a MOV plays its sowt track through the mixer (the receipt's
-# audio_frames rate is the play evidence -- the strict drift bound stays
-# run 04 of live-image-viewer under WND), GOREADER's `p` stages a PDF
-# onto the VHI1 print lane and the bare runner's consent-free degrade
-# lands it byte-equal,
-# and the decoded image crosses two apps through the typed seam (GOVIEW
-# `c` -> GOFILES `p` -> PASTE.PNG byte-identical on the share).
-#
-# The focus choreography is the design: new declares take focus under
-# the seat, so each keyed app is provably the focused window when its
-# input lands. GOREADER rides script2's tail -- its `p` cannot land on
-# anyone else; the IPNG viewer is script3's last declare for `c`; the
-# GOFILES paste is the single hop one alt-shift-tab takes from the
-# newest tab (the strip is declare order: ..., GOFILES, IPNG-viewer).
-# lane_clip is never armed, so the seat's host clipboard sync cannot
-# clobber the pinned payload mid-leg (the flake M202d's wm=none shape
-# kept off this boot too). The pixel-level interlace proof stays in
-# live-image-viewer run 03; here `gview: loaded IPNG.PNG` IS the
-# interlace-path-landed claim (pre-M202a it was the named refusal).
-#
-# HOST PREREQUISITES (fail the gate honestly when missing):
-#   bash tools/go/build-gotabwm.sh  ->  .build/go/GOTABWM.ELF
-#   bash tools/go/build-goview.sh   ->  .build/go/GOVIEW.ELF
-#   bash tools/go/build-files.sh    ->  .build/go/GOFILES.ELF
-#   bash tools/go/build-goreader.sh ->  .build/go/GOREADER.ELF
-#
-# exec-order: assert-proven -- every stage is gated on that app's own
-# receipt (armed -> ready -> print seq=1 -> loaded -> copy -> pasted);
-# a program that never ran cannot reach its anchor.
+# live-formats.spec — one K=3 boot joining the formats arc: interlaced PNG in GOVIEW,
+# MOV sowt audio through the mixer, PDF print-lane degrade, and image copy/paste across apps.
+# Focus order is the choreography: each keyed app must be the newest/focused declare when input lands.
+# lane_clip is deliberately not armed, so host clipboard sync cannot clobber the pinned payload mid-leg.
+# Pixel-level interlace proof stays in live-image-viewer; here `gview: loaded IPNG.PNG` is the
+# interlace-path claim. Every stage is gated on the app's own receipt, not timing alone.
 
 vgate_name live-formats "M202e (#3453): the formats acceptance journey -- Adam7 open + MOV audio + VHI1 print + cross-app typed clipboard, one boot, K=3"
 vgate_share seed

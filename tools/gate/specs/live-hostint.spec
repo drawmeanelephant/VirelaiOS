@@ -1,122 +1,16 @@
-# live-hostint.spec -- M108e (#2329, ADR 0051) class-B: the STANDING
-# host-integration acceptance gate. Where the per-lane specs prove one
-# lane each, this spec proves the arc: every lane exercised on ONE armed
-# session AND the negatives the index's consent story rests on.
-#
-# Run 01 is the whole story on one boot: ARMED names clip,drop,notify on
-# one shared epoch; the clipboard crosses both directions (host inject ->
-# slot-38 apply -> named-pasteboard mirror of the guest write back); an
-# 18-path drop gesture lands four files AND proves all three refusal
-# caps in one shot (items 17-18 refused by the >16 gesture bound BEFORE
-# per-item evaluation -- two regular files that would otherwise land --
-# plus the 64 MiB size cap and the non-regular kind refusal); the four
-# DROP toasts cross back out as NOTIFY_OUT records the bare runner
-# drains as named no_bundle drops at the lane's 1/tick emit bound.
-# The negatives ride the same boot:
-#   - stale_epoch + bad_mac plants on BOTH inbound tags (signed under
-#     the real key with a foreign epoch; forged under a wrong key) --
-#     deleted, never applied, never toasted.
-#   - anti-spoof: the guest plants a file in INBOX/ itself (vf, the
-#     monitor's own share write) -> no DROP record, no `host drop:`
-#     toast, the file just sits there; plus a guest-planted garbage
-#     lane file in HOSTINT/ -> bad_record, deleted.
-#   - consent: an unprivileged EL0 exec (GOCOMP -- no CAP_CLIPBOARD,
-#     not the seat) hits the M97g wall on slot 39 with EACCES (-7), so
-#     its bytes never reach the buffer and the runner shows exactly ONE
-#     `host-clip: out` line -- the consented monitor write. (The
-#     same-epoch re-ARMED mask revocation that produces consent_denied
-#     cannot be planted in class B -- the epoch is minted per boot; it
-#     is pinned host-side by gotabwm/hostint_test.go and
-#     hostnotify_test.go's re-ARMED case.)
-#
-# Run 02 is the flags-off posture: the same credentialed share shape on
-# a clean dir, ZERO lane flags -- no HOSTINT/, no INBOX/, no lane marker
-# either end. Byte-silence for the arc, not per lane.
-#
-# Run 03 is no_credential on ALL THREE lanes at once: the share has the
-# seat but no `host-int` row -- one arm, three named refusals, boot
-# continues with every lane dead and no directories created.
-#
-# Run 04 is M114c (#2456): runtime lane suspend/resume over the HostCommand
-# bus (`--host-cmd-after` fires the same verbs the Integration menu's
-# toggles dispatch). Clip + drop are suspended right at arm (the bus
-# republishes ARMED under the same epoch with the bits cleared; the seat
-# re-adopts `lanes=notify`); while suspended the --host-clip-in inject and
-# the --host-drop-after gesture are both refused lane_disabled and
-# send-file receipts `disabled`; clip + drop resume on the stored marker
-# (the seat re-adopts `lanes=clip,drop,notify` a second time) and the
-# suspended-era write crosses as clip-out seq=1 — the lane held its diff,
-# not lost it; send-file then performs and SENDME.QOI lands in INBOX/ ->
-# seat DROP notice -> toast -> NOTIFY_OUT -> the bare runner's named
-# no_bundle drop. Guest-side emit under a revoked mask prints
-# lane_disabled ONLY when a toast is already staged for the lane
-# (staging and emit pair inside one seat tick, so it cannot be planted
-# in class B — the path is pinned by gotabwm/hostnotify_test.go's
-# re-ARMED case); the class-B legs observe the runner-side lane_disabled
-# refusals + the seat's mask re-adoption lines + the deferred emit.
-#
-# Run 05 is the M127f (#2604) acceptance journey — the through-the-glass
-# 2.0 round trip on ONE armed session (lanes=drop,notify,outbox): the
-# host drop lands TRIP.QOI -> seat toast -> a pointer press on the OLDER
-# strip slot dispatches the drop-open action (M127b) while a GOFILES
-# paste toast stays newest; GOSH `export` rides the OUTBOX lane to
-# --host-outbox-dir (M127d); a `notify-click` bus verb answers the last
-# consumed NOTIFY_OUT — the sender-bound GOFILES toast — as a signed
-# NFOCUS the seat turns into focusHosted (M127c); and an AGENTD session
-# under agentctl's `full` journey feeds AGENT/AUDIT receipts the host
-# companion surfaces (`host-agent: watch`/`session open`/`close`) while
-# `lane-agent` SIGSTOP/SIGCONTs the stream child mid-session (M127e).
-# Ordering that makes it deterministic: the drop gesture waits for
-# `gofiles: ready` so the paste input lands on a focused GOFILES; the
-# paste input waits for the drop-toast marker so the GOFILES toast is
-# seq=2 (the sender the click-through answers); the drop-open rides the
-# center ROW (a persistent surface — no toast-expiry race): the pointer
-# train opens the clock panel once `agent verb ui.windows` prints, then
-# sweeps rows bottom-up so a dismissal can't shift the drop row out from
-# under a later press (run 01's D.QOI click gets the same fallback); the
-# lane-agent pause fires on
-# `agentd: auth ok` (the stream child provably exists, and — because the
-# connect itself waits on the paste toast — strictly after the burst) and
-# resume fires on the export emit, which script3 only stages post-auth.
-#
-# Run 08 is M202c (#3386): the print lane. --host-print arms lane_print;
-# GOREADER's `p` verb stages its open document (/host/PRINTSRC.PDF — the
-# PDF bytes themselves, a reader never re-renders) plus a PREQ intent
-# marker under PRINT/; the seat signs the PRINT record; the BARE runner
-# verifies and takes the consent-free degrade: the payload moves to
-# --host-print-dir, receipt `saved` (NSPrintPanel needs an app bundle the
-# headless run does not have — the panel path is pinned by
-# HostPrintTests.swift's bundled-leg case). The negatives ride the same
-# boot: forged + foreign-epoch PRINT records (bad_mac / stale_epoch,
-# deleted), seat-side PREQ plants naming an absent payload (gone), a
-# directory (unsupported_kind) and an over-4-MiB file (payload_too_large),
-# and an UNMARKED payload that must never earn a record. A byte-equal
-# check on the landed file proves the PDF bytes crossed the glass.
-#
-# Run 09 is the lane's flags-off posture on the credentialed off-share:
-# same seat + same print verb, zero lane flags — the app names
-# lane_disabled, no PRINT/ or HOSTINT/ is created, no lane marker either
-# end.
-#
-# The credential rides the share's SECRETS.TXT, bound to GOTABWM.ELF (the
-# ADR 0024 D8 app binding). --screen arms the virtio-gpu the seat's
-# WmctlRegister requires AND the display path the drop lane needs.
-# exec-order: intentional -- run 05's later scripts exec several programs
-# (and run 08/09 exec GOREADER post-seat, the verb gated on its `ready`)
-# (AGENTD/GOCALC/GOFILES at arm, then GOSH post-auth); each consumer is
-# gated on that program's own marker and the run ends on `hostint
-# notify-focus`, which no script prints.
-#
-# HOST PREREQ:
-#   bash tools/go/build-gotabwm.sh   ->  .build/go/GOTABWM.ELF
-#   bash tools/go/build-goview.sh    ->  .build/go/GOVIEW.ELF
-#   bash tools/go/build-files.sh     ->  .build/go/GOFILES.ELF
-#   bash tools/go/build-gosh.sh      ->  .build/go/GOSH.ELF
-#   bash tools/go/build-agentd.sh    ->  .build/go/AGENTD.ELF
-#   bash tools/go/build-gocalc.sh    ->  .build/go/GOCALC.ELF
-#   bash tools/go/build-goedit.sh    ->  .build/go/GOEDIT.ELF
-#   bash tools/go/build-goreader.sh  ->  .build/go/GOREADER.ELF
-#   GO_BUILD_NAME=GOCOMP bash tools/go/build-go.sh user/go/compose/main.go
+# live-hostint.spec — standing host-integration acceptance: all lanes, consent/anti-spoof negatives, suspend/resume, journey, print.
+# Credential is the share SECRETS.TXT row bound to GOTABWM; --screen is required for WmctlRegister and the drop display path.
+# Run 01's 18-item drop is deliberate: entries 17-18 hit the gesture cap before per-item evaluation, alongside size/kind refusals.
+# stale_epoch/bad_mac inbound plants are deleted without apply/toast; guest-planted INBOX files earn no DROP/toast and garbage HOSTINT records are bad_record/deleted.
+# Unprivileged clipboard exec is the consent negative: exactly one host-clip out line may appear — the consented monitor write.
+# Some revocation paths cannot be planted in class B (per-boot epochs or inaccessible seat-tick pairing); named host tests pin them.
+# Run 04 suspend/resume must preserve the clipboard diff and show runner lane_disabled refusals plus seat mask re-adoption.
+# Run 05 ordering is load-bearing: wait for GOFILES ready before drop and drop toast before paste; use persistent center-row targets swept bottom-up, with lane-agent pause/resume anchored on auth/export.
+# Print degrade is consent-free `saved` because the bare runner has no app bundle; bundled NSPrintPanel path is host-test coverage.
+# Print negatives include forged/stale records, absent/directory/oversize payloads, and no record for an unmarked payload; bytes must match.
+# Flags-off/no_credential boots are byte-silence controls: no lane directories or markers may be created.
+# HOST PREREQUISITES: setup checks the seat and staged guest tools, including GOCOMP.
+# exec-order: intentional — consumers exec only after their own markers; terminal notify-focus output is never script-printed.
 
 vgate_name live-hostint "M108e #2329: standing host-integration acceptance -- all lanes + negatives (ADR 0051)"
 # M221b (#4050): the lanes are signed files in the armed share, not clients

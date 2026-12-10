@@ -205,23 +205,6 @@ assert border >= 200, ("post-zoom frame lost the shell border (%d px): the "
                        "app repainted nothing at the new cell rung" % border)
 assert accent >= 15, ("post-zoom frame lost the accent text (%d px)" % accent)
 # end assert-02-snapshot-02
-# unit assert-03-python-01 lines=15
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-w = re.search(r"gostalgia: tty attached window=(\d+)", ser)
-if not w:
-    sys.exit("no tty-attached marker")
-wid = w.group(1)
-t = re.search(r"gotabwm: tab open id=(\d+)", ser)
-f = re.search(r"gotabwm: host focus id=(\d+)", ser)
-if not t or t.group(1) != wid:
-    sys.exit("seat adopted id=%s but the app bound id=%s"
-             % (t.group(1) if t else "none", wid))
-if not f or f.group(1) != wid:
-    sys.exit("seat host-focus went to id=%s, not the bound window id=%s"
-             % (f.group(1) if f else "none", wid))
-print("attach/adopt/focus agree on window id=%s" % wid)
-# end assert-03-python-01
 # unit assert-03-python-02 lines=8
 import os
 share = os.environ.get("VG_SHARE")
@@ -303,23 +286,6 @@ assert ok, ("border ink top=%d bottom=%d: no clean pane-bounded repaint — "
             "either nothing repainted after the split or the old layout "
             "spilled into the other pane" % (top, bot))
 # end assert-03-snapshot-01
-# unit assert-04-python-01 lines=15
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-w = re.search(r"gostalgia: tty attached window=(\d+)", ser)
-if not w:
-    sys.exit("no tty-attached marker")
-wid = w.group(1)
-t = re.search(r"gotabwm: tab open id=(\d+)", ser)
-f = re.search(r"gotabwm: host focus id=(\d+)", ser)
-if not t or t.group(1) != wid:
-    sys.exit("seat adopted id=%s but the app bound id=%s"
-             % (t.group(1) if t else "none", wid))
-if not f or f.group(1) != wid:
-    sys.exit("seat host-focus went to id=%s, not the bound window id=%s"
-             % (f.group(1) if f else "none", wid))
-print("attach/adopt/focus agree on window id=%s" % wid)
-# end assert-04-python-01
 # unit assert-04-python-02 lines=18
 import os, re, sys
 ser = open(os.environ["VG_SER"], errors="replace").read()
@@ -350,23 +316,6 @@ if st and os.path.exists(st):
 else:
     print("between-run cleanup: no SESSION.TABS (nothing to remove)")
 # end assert-04-python-03
-# unit assert-05-python-01 lines=15
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-w = re.search(r"gostalgia: tty attached window=(\d+)", ser)
-if not w:
-    sys.exit("no tty-attached marker")
-wid = w.group(1)
-t = re.search(r"gotabwm: tab open id=(\d+)", ser)
-f = re.search(r"gotabwm: host focus id=(\d+)", ser)
-if not t or t.group(1) != wid:
-    sys.exit("seat adopted id=%s but the app bound id=%s"
-             % (t.group(1) if t else "none", wid))
-if not f or f.group(1) != wid:
-    sys.exit("seat host-focus went to id=%s, not the bound window id=%s"
-             % (f.group(1) if f else "none", wid))
-print("attach/adopt/focus agree on window id=%s" % wid)
-# end assert-05-python-01
 # unit assert-05-snapshot-01 lines=68
 import struct, sys, zlib
 
@@ -614,17 +563,6 @@ if opens != 2:
 print("window gone, focused=0, procs %d->%d (zombie retained), launcher reopened"
       % (base, last))
 # end assert-07-python-01
-# unit assert-07-python-02 lines=9
-import os, sys
-share = os.environ.get("VG_SHARE")
-if not share:
-    sys.exit("no armed share exported to the assert")
-for rel in ("GS/CRASH", "CRASH"):
-    d = os.path.join(share, rel)
-    if os.path.isdir(d) and os.listdir(d):
-        sys.exit("crash receipt(s) under %s: %s" % (rel, os.listdir(d)))
-print("no crash receipts on the share")
-# end assert-07-python-02
 # unit assert-07-python-03 lines=11
 import os
 share = os.environ.get("VG_SHARE")
@@ -965,16 +903,6 @@ assert accent >= 10, ("no accent-colour header on the prompt scanout "
 assert gold >= 20, ("no gold prompt/badge on the scanout (%d px): the "
                     "frame is not at the shell prompt" % gold)
 # end assert-08-snapshot-02
-# unit assert-08-python-04 lines=8
-import os
-share = os.environ.get("VG_SHARE")
-st = os.path.join(share, "SESSION.TABS") if share else None
-if st and os.path.exists(st):
-    os.remove(st)
-    print("between-run cleanup: SESSION.TABS removed (repeat hygiene)")
-else:
-    print("between-run cleanup: no SESSION.TABS (nothing to remove)")
-# end assert-08-python-04
 # unit assert-09-python-01 lines=11
 import os, sys
 share = os.environ.get("VG_SHARE")
@@ -988,13 +916,3 @@ with open(os.path.join(share, "SETTINGS.TXT"), "w") as f:
     f.write("#v2\n")
 print("between-run restore: SETTINGS.TXT back to defaults")
 # end assert-09-python-01
-# unit assert-10-python-01 lines=8
-import os
-share = os.environ.get("VG_SHARE")
-st = os.path.join(share, "SESSION.TABS") if share else None
-if st and os.path.exists(st):
-    os.remove(st)
-    print("between-run cleanup: SESSION.TABS removed (repeat hygiene)")
-else:
-    print("between-run cleanup: no SESSION.TABS (nothing to remove)")
-# end assert-10-python-01

@@ -1,35 +1,16 @@
-# Real VZ machine-state restore, not a framebuffer snapshot or a reboot.
-#
-# M70g G3 (#1459) extends the #1370 same-process probe with what VZ actually
-# does beyond it, all observed on macOS 27.2 (26B5086k) 2026-09-18:
-#   save/load  cross-process: the `save` run (one VMRunner process) stores a
-#              RAM-only clipboard marker, saves state + the ASIF overlay + the
-#              marker + the platform machineIdentifier into $RUN_DIR/vzsr and
-#              exits; the `load` run (a NEW process) restores from it without
-#              booting and must recover the marker by a fresh serial query.
-#   gpu        virtio-gpu attached (`--display`, headless): full cycle PASS.
-#   usb        USB HID keyboard+pointer on XHCI (`--input`): full cycle PASS.
-#   msd        USB mass storage on XHCI (`--usb-msd`): validation passes and the
-#              save completes every time; the restore PASSED 8 of 9 cycles and
-#              once (under this harness) failed VZErrorRestore 12 "permission
-#              denied" — not reproduced by file shape, location, or preceding
-#              run. #2489's repro loop then measured the refusal directly: under
-#              concurrent VZ load every restoreMachineStateFrom refuses
-#              Code=12, and the reason string is not stable — "invalid
-#              argument" and "permission denied" were both observed on one host
-#              build (26B5112a). The run therefore asserts the deterministic
-#              half hard and accepts a PASS or a Code=12 refusal carrying
-#              either recorded reason; anything else FAILs.
-#   cvc        custom-virtio attached: VZ REFUSES at validateSaveRestoreSupport
-#              (VZErrorDomain 2 "Unsupported custom virtio device in
-#              configuration.") — the negative result, pinned verbatim.
-#   gpu3d      gpu3d-metal attached: the M102 VIR1 render device is itself a
-#              VZCustomVirtioDevice; VZ REFUSES the same way (#2261). VZ has
-#              no detach/quiesce API for live devices, so the contract is a
-#              documented refusal and the runner error names the blocking
-#              device(s) — asserted verbatim for both negative runs.
-# The SPIKE runner variant is needed for the `cvc`/`gpu3d` runs (custom-virtio
-# types); every other run is byte-identical on it.
+# live-vz-restore.spec -- real cross-process VZ machine-state restore, not a
+# framebuffer snapshot or reboot: save in one VMRunner process, restore in a
+# new one, and recover a RAM-only marker by fresh serial query.
+# virtio-gpu and USB HID full cycles pass. USB mass-storage restore is not
+# deterministic under concurrent VZ load: Code=12 has been observed with both
+# "permission denied" and "invalid argument". Assert the deterministic save
+# hard and accept only PASS or Code=12 with a recorded reason; anything else fails.
+# Custom-virtio devices are a hard negative: VZ refuses save validation with
+# "Unsupported custom virtio device". gpu3d-metal is such a device and has no
+# detach/quiesce API, so the runner must name the blocking device verbatim.
+# The SPIKE runner variant is required for the custom-virtio negative runs;
+# every other run is byte-identical on it.
+
 vgate_name live-vz-restore "Real VZ pause/save/stop/restore/resume preserves a RAM-only clipboard marker; M70g G3 cross-process + device verdicts"
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_share none
@@ -93,7 +74,7 @@ vgate_assert usb output-contains 'VZ-RESTORE: devices=usb-hid(xhci) mode=same-pr
 vgate_assert usb output-contains 'VZ-RESTORE: validateSaveRestoreSupport passed'
 vgate_assert usb output-contains 'VZ-RESTORE: PASS CPU/memory/device restore; fresh serial query recovered RAM marker'
 vgate_assert usb serial-absent '[EXC]'
-vgate_assert usb python-archive tools/gate/spec-support/live-vz-restore.pyar assert-usb-python-01
+vgate_assert usb python-archive tools/gate/spec-support/live-vz-restore.pyar assert-gpu-python-01
 
 vgate_setup_python_archive tools/gate/spec-support/live-vz-restore.pyar setup-01
 # Measurement run (see header): rc 0 = full cycle PASS; rc 1 is accepted ONLY

@@ -1,27 +1,10 @@
-# live-gpu3d.spec -- M102f2 (issue #2171) class-B acceptance: a guest Go app
-# (GPUTRIANGLE.ELF) drives the opt-in VIR1 render device over the real seat
-# -> broker -> Metal path; the private profile's raw BGRA readback export and
-# the VZ scanout are pixel-proven by f1's independent comparator/geometry.
-# Fifteen independent boots, one leg each: 01 triangle, 02 mixed margins,
-# 03 resize/second generation, 04 close/reuse, 05 native-only (no render
-# device), 06 malformed/auth (invalid battery + forged kind-17), 07
-# wrong/stale fence, 08 stall/timeout + next-open drain, 09 M111b GPU
-# compute (slot-90 GEMM submit->fence->readback + named refusal), 10 M111c
-# GOINFER stub-model inference K=5, 11 GOINFER on a device-less boot, 12
-# GOINFER weights-absent honesty, 13 GOINFER owner-approved model
-# (SmolLM2-135M-Instruct, Apache-2.0) K=5 decode when a VIW is staged, 14
-# GOINFER hostile .VIW named refusal (swapped-shape embed), 15 the virgl
-# coverage matrix (#3176 — every attach prints the observed verdict per
-# probe; the leg asserts the pinned refusal names).
-# `wm=none`
-# is seeded so the seat is the spec's own scripted exec; every leg ends on
-# a marker only its script can print. Leg 05 RUNS FIRST: the seed share is
-# spec-scoped, so its no-receipt assert is only honest before any 3D leg
-# has written GPUTRI/ files to it.
-# exec-order: assert-proven -- each run's expect marker is printed by the
-# script AFTER the guest markers its stage gates wait on; a leg whose
-# device/app never ran cannot pass. HOST PREREQUISITE (fails honestly):
-#   bash tools/go/build-gotabwm.sh tools/go/build-gputriangle.sh
+# live-gpu3d.spec — guest-driven VIR1 rendering/compute over the seat -> broker -> Metal path,
+# with independent readback/scanout comparison and fifteen one-leg boots.
+# The matrix covers rendering, resize/reuse, negative auth/fence/stall cases, GPU compute,
+# inference honesty/refusals, and the virgl probe matrix; the spec body carries per-leg details.
+# `wm=none` is seeded so the seat is the spec's own scripted exec and every leg ends on its marker.
+# Leg 05 must run first: the share is spec-scoped and its no-render-device/no-receipt assertion
+# is honest only before any 3D leg has written GPUTRI/ files.
 
 vgate_name live-gpu3d "M102f2 #2171: guest triangle through real VIR1/Metal into the native 2D seat, 15 legs, raw-BGRA readback + scanout pixels + fence/timeout lifecycle + M111b #2409 slot-90 compute round trip + M111c #2410 GOINFER stub-model + owner-approved SmolLM2 inference + hostile .VIW named refusal + virgl coverage matrix #3176"
 vgate_share seed

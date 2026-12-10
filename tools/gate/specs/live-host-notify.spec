@@ -1,44 +1,9 @@
-# live-host-notify.spec -- M108d (#2328, ADR 0051 D5) class-B: the
-# notify-out lane — seat toasts crossing the glass as signed NOTIFY_OUT
-# records the runner drains on its 250 ms poll.
-#
-# Run 01 is the full journey on the BARE runner: ARMED names notify+drop,
-# three drop gestures land `host drop:` toasts through the real DROP
-# consume, and a GOFILES burst (one yank + five pastes into five dirs —
-# a paste never overwrites) raises five real `tabapp.Notify` kind-12
-# toasts. Every strip-queued toast stages for the lane; the seat emits
-# <=1 NOTIFY_OUT per tick and <=4 outstanding, so the burst overflows the
-# staging bound and the strip's own `notify drop total=` accounting carries
-# the overflow. The bare runner has no bundle identity, so each verified
-# record logs `host-notify: dropped reason=no_bundle` — the ADR-named
-# honest answer; the banner pixel is the class-C owner leg.
-#
-# M127c (#2601, ADR 0051 V2-D3) extends run 01 with the click-through leg:
-# NOTIFY_OUT now carries the toast's sender tab id, and the
-# --host-cmd-after '…notify-out seq=5:notify-click' trigger fires the
-# IDENTICAL click path a banner's didReceive takes — the runner emits a
-# signed NOTIFY_FOCUS{sender} (NFOCUS-00000001) the seat verifies and runs
-# through focusHosted. By the fifth emit the runner's most-recent consumed
-# record is a GOFILES toast (the three drop toasts, sender 0, drained
-# first), so the click answers a real tab id, not a seat notice.
-#
-# Run 02 is the flags-off posture: same credentialed share, no lane flags —
-# no HOSTINT/, no markers either end, byte-silent.
-#
-# Run 03 is the credential refusal: --host-notify on a share with no
-# `host-int` SECRETS.TXT row refuses no_credential at arm; the boot
-# continues with the lane dead (fail closed per lane, never a boot
-# failure) and the seat never arms.
-#
-# The credential rides the share's SECRETS.TXT, bound to GOTABWM.ELF (the
-# ADR 0024 D8 app binding). The seat is exec'd explicitly (wm=none) so the
-# choreography times off its markers; --screen arms the virtio-gpu the
-# seat's WmctlRegister requires AND gives the drop lane its display path;
-# --via-virtio carries the --input-string keystrokes to GOFILES.
-#
-# HOST PREREQ:
-#   bash tools/go/build-gotabwm.sh  ->  .build/go/GOTABWM.ELF
-#   bash tools/go/build-files.sh    ->  .build/go/GOFILES.ELF
+# live-host-notify.spec -- seat toasts cross the glass as signed NOTIFY_OUT records drained by the runner, including click-through focus, flags-off and no-credential postures.
+# The burst intentionally exceeds the one-record-per-tick/four-outstanding staging bound; `notify drop total=` accounting is the overflow evidence, not a failure.
+# On the bare runner, verified records must drop with reason=no_bundle: the honest negative control for the bundle-owned banner path.
+# The click trigger must use the same signed NOTIFY_FOCUS path as a macOS banner click; sender identity matters because seat drop notices drain before the GOFILES toast.
+# --screen is required for the seat GPU path and drop-lane display path; --via-virtio carries input to GOFILES.
+# The lane fails closed per lane: no credential means no arm and no seat lane, never a boot failure; flags-off must stay byte-silent.
 
 vgate_name live-host-notify "M108d #2328: seat toasts -> NOTIFY_OUT records -> macOS banners, bundle-gated, rate-limited (ADR 0051 D5)"
 vgate_share seed

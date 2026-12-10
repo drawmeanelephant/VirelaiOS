@@ -13,7 +13,6 @@
 #
 # HOST PREREQUISITE (fails the gate honestly when missing):
 #   bash tools/go/build-gosh.sh   ->  .build/go/GOSH.ELF
-
 vgate_name live-sh4 "#1080 SH4 pipes + redirection on the userland shell"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE

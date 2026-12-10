@@ -1,26 +1,12 @@
-# live-trust-grants.spec -- ADR 0054 Part II (M113c, issue #2419): the
-# kernel grant table live on VZ, on one share with a host-seeded
-# `GRANTS.TXT` (secret-class by construction, like SECRETS.TXT):
-#
-#   * CONFINE.BIN — a byte-identical TCP.BIN under a confined wildcard
-#     row (`file` only): its slot-80-adjacent socket path emits
-#     `audit:net_denied` receipts AND the connect still lands — audit
-#     mode records a would-be denial, it does not refuse.
-#   * GRANTD.BIN — the same bytes granted `file,net`: the socket path is
-#     unchanged (no net denial) while `debug` is still denied — the
-#     narrowing is word-scoped, not app-scoped.
-#   * TCP.BIN — a hash-bound row whose sha256 does not match the file:
-#     the measured exec refuses `grant_stale` and no process is born
-#     (a swapped ELF is no longer the granted image).
-#   * BOUND.BIN (M116a #2467) — the matching half: a hash-bound row whose
-#     sha256 is the staged file's real digest BINDS — the measured exec
-#     applies the row's mask (net granted, debug denied, connect lands).
-#   * GRANTS.TXT itself — denied at BOTH seams: the monitor's `vf cat`
-#     and the EL0 file ABI (TOOL.BIN `head` reads nothing; ASM.BIN
-#     cannot take it as an output path — a non-owner write is refused).
-#
-# The rows key the RECORDED image name, so same-bytes copies are the
-# experiment's controlled variable.
+# live-trust-grants.spec — live grant-table behavior over host-seeded GRANTS.TXT rows.
+# Audit mode is the key invariant: confined net use must emit audit:net_denied yet still
+# connect; audit records a would-be denial rather than refusing.
+# Granted narrowing is word-scoped, not app-scoped: net may pass while debug stays denied.
+# Hash rows are measured-exec binding checks: mismatched bytes refuse grant_stale before a
+# process is born; matching bytes bind and apply the row mask.
+# GRANTS.TXT itself must be unreadable/unwritable through both monitor and EL0 file seams.
+# Rows key the recorded image name, so byte-identical copies are the controlled variable.
+
 vgate_name live-trust-grants "#2419 M113c: GRANTS.TXT secret-class + measured exec + word-gate audit receipts on VZ"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE

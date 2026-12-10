@@ -1,20 +1,12 @@
-# live-wnd8-drain.spec -- WMS5 Gate 2 + WMS8 Gates 2/3/5/6 merged into two
-# boots (M139c #2781). Subsumes live-wnd5-gate2-policy, live-wnd5-geometry,
-# live-wnd8-geom-kbd-delete, live-wnd8-ptr-drag-delete and
-# live-wnd8-dialog-drain.
-#
-# Boot A keeps the dormant-shim legs: with no seat the drained decisions
-# (geometry chords ctrl-t, the ctrl-shift-a about toggle, the title-bar
-# drag) do nothing and the kernel faults on none of them. Boot B keeps the
-# WM-driven legs that still land: WND.BIN owns the drag (grab/drag/drop +
-# the moved rect) and the registered-WM `dui` matrix applies through the
-# kernel's kept primitives. The WM-driven chord asserts (`wnd: tile`,
-# `wnd: about`, the tile rect, `dialog=`) were ALREADY RED on origin/main
-# at 3f2c92dc — key_fan ticks, WND never decides — so the chords are still
-# sent (key_fan + drain absents keep their coverage) but the WND-decision
-# half is dropped as Zig-seat rot (see the PR coverage table).
-#
-# HOST PREREQUISITE: bash tools/go/build-note.sh -> .build/go/NOTE.ELF
+# live-wnd8-drain.spec -- merged WMS5/WMS8 drain matrix in two boots.
+# Boot A is the dormant-shim negative control: without a seat, geometry
+# chords, the about toggle, and title-bar drags are drained without effect
+# or kernel fault. Boot B keeps the WM-driven behavior that still lands:
+# WND owns drag/drop and registered-WM `dui` operations use kept primitives.
+# WM-driven chord assertions were already red on origin/main because key_fan
+# ticks but WND never decides; chords are still sent for fan/drain coverage,
+# but the WND-decision half is intentionally absent as Zig-seat rot.
+# Setup checks NOTE.ELF.
 
 vgate_name live-wnd8-drain "WMS5 Gate 2 + WMS8 Gates 2/3/5/6 merged: drained decisions in two boots"
 vgate_share seed

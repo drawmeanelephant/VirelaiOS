@@ -155,18 +155,6 @@ print("label binding observed: own/privileged C ring intact, FORGED refused")
 import os
 exec(open(os.path.join(os.environ["RUN_DIR"], "log-reset.py")).read())
 # end assert-tail-python-02
-# unit assert-level-python-02 lines=2
-import os
-exec(open(os.path.join(os.environ["RUN_DIR"], "log-reset.py")).read())
-# end assert-level-python-02
-# unit assert-tag-python-02 lines=2
-import os
-exec(open(os.path.join(os.environ["RUN_DIR"], "log-reset.py")).read())
-# end assert-tag-python-02
-# unit assert-app-python-02 lines=2
-import os
-exec(open(os.path.join(os.environ["RUN_DIR"], "log-reset.py")).read())
-# end assert-app-python-02
 # unit assert-grep-python-02 lines=8
 import os
 exec(open(os.path.join(os.environ["RUN_DIR"], "log-reset.py")).read())

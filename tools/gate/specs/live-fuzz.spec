@@ -1,22 +1,7 @@
-# live-fuzz.spec -- M70a-live (#1466) / M70a3 (#1470): in-guest EL0
-# syscall sweep plus live HF-wire STAT/mutations on queue 5.
-#
-# Distinct boot proof from live-hardening (window isolation vs a seeded
-# trap-path corpus). Guest work is the `fuzz roster` command; typically
-# well under; 90s timeout covers host stalls. Assert-proven: the run reads
-# the program's own `seed=0x… ok` / `fuzz: caller-not-moved ok` /
-# `fuzz: done` lines, not a script echo.
-#
-# Skip list (live-only, named): write/yield/exit/sleep/wait/udp_recv/
-# wait_event/kill/tcp_connect/tcp_recv/setrlimit/thread/futex/sock_ready
-# — they block, reap the caller, or sit on the kernel's 30 s TCP clock.
-# Reply-byte mutations stay host-side (PR #1464); this spec mutates
-# guest→host requests and proves the STAT `[size][type]` parse live.
-
-# exec-order: assert-proven -- script waits for the boot USER.BIN reap
-# (`tasks user-el0 exited status=7`) before typing `fuzz roster`; script2
-# waits on the program's own `fuzz: done` and asserts seed-ok /
-# caller-not-moved / wire lines the program (and the monitor command) print.
+# live-fuzz.spec -- in-guest EL0 syscall sweep plus live host-frontend wire STAT/mutation coverage, distinct from live-hardening's window-isolation corpus.
+# The named skip list is deliberate: those syscalls block, reap the caller or wait on the kernel's 30 s TCP clock; do not "complete" the roster by adding them back.
+# Reply-byte mutation stays host-side; this spec mutates guest-to-host requests and proves the live STAT `[size][type]` parse.
+# Ordering is assert-proven: wait for the boot USER.BIN reap before typing `fuzz roster`, then require the fixture's own seed/caller/done lines rather than echoes.
 
 vgate_name live-fuzz "M70a-live #1466: in-guest EL0 sweep + live HF-wire corpus on VZ"
 vgate_share seed

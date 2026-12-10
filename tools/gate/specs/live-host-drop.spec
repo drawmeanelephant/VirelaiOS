@@ -1,37 +1,13 @@
-# live-host-drop.spec -- M108c (#2326, ADR 0051 D4) class-B: the host->guest
-# file-drop lane over the share.
-#
-# Run 01 is the full journey: the runner arms the lane (ARMED names the
-# drop bit), a marker-timed --host-drop-file gesture feeds SIX host paths
-# through the REAL drop handler the NSView calls -- a QOI, a name needing
-# sanitizing, a collision pair, an over-cap file and a directory -- so the
-# run proves INBOX landing (temp+rename, collision suffix), the four
-# refusal names that are not landings, the seat's signed-notice consume
-# (toast `host drop: <name>` on the kind-12 strip), and the M81b dispatch
-# unchanged (GOSH `open` routes the landed file to GOVIEW). Two planted
-# records prove the MAC/epoch refusals live on the DROP tag. A
-# marker-timed --host-write then rewrites INBOX/DUP-2.QOI between its
-# notice and the click: the #3388 attested-size binding refuses the
-# open-drop `changed` instead of dispatching substituted bytes as a host
-# drop; the untouched seq=3 toast still dispatches on the next press.
-#
-# Run 02 is the flags-off posture: same credentialed share shape, no
-# --host-drop -- no INBOX/, no HOSTINT/, no lane marker either end.
-#
-# Run 03 is the headless refusal: --host-drop with no display path refuses
-# lane_disabled at arm (the drop target is the display view) -- named, not
-# silent, and no directories are created.
-#
-# The credential rides the share's SECRETS.TXT, bound to GOTABWM.ELF (the
-# ADR 0024 D8 app binding: uid_system-owned in OWNERS.TXT, 644). The seat
-# is exec'd explicitly (wm=none) so the choreography times off its
-# markers, and --screen arms the virtio-gpu the seat's WmctlRegister
-# requires -- AND is the display path the drop lane requires at arm.
-#
-# HOST PREREQ:
-#   bash tools/go/build-gotabwm.sh  ->  .build/go/GOTABWM.ELF
-#   bash tools/go/build-gosh.sh     ->  .build/go/GOSH.ELF
-#   bash tools/go/build-goview.sh   ->  .build/go/GOVIEW.ELF
+# live-host-drop.spec -- host-to-guest file-drop lane over signed share
+# records: landing, sanitizing, collision naming, over-cap/directory refusal,
+# seat notice, and mime dispatch.
+# The host gesture must pass through the real NSView drop handler after the
+# lane is armed; planted MAC/epoch records are negative controls and must be
+# refused. INBOX landings use temp+rename and collision suffixes.
+# A marker-timed rewrite between notice and click must trip the attested-size
+# binding and refuse open-drop as `changed` instead of dispatching stale bytes.
+# Headless arming refuses `lane_disabled` by name and creates no directories.
+# Setup checks GOTABWM, GOSH, and GOVIEW.
 
 vgate_name live-host-drop "M108c #2326: host file drop -> /host/INBOX + seat toast + mime dispatch (ADR 0051 D4)"
 vgate_share seed

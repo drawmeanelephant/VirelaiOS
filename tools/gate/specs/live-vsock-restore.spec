@@ -1,25 +1,13 @@
-# M115a (#2460): does Apple's standard VZVirtioSocketDevice survive a real
-# VZ save/restore, and does a host listener still accept a guest connect
-# afterwards? The custom-virtio devices are refused at
-# validateSaveRestoreSupport (M70g G3), so vsock is the candidate
-# restore-safe control channel the whole M115 arc rides on.
-#
-# Three legs, all observed on the host that runs this spec:
-#   boot — plain `--vsock` boot: the guest arms DID 0x1053, `vsock 1208`
-#          issues one OP_REQUEST to VMADDR_CID_HOST:1208, and the runner's
-#          VZVirtioSocketListener accepts it (`VSOCK: listener accepted`);
-#          an unlistened port answers RST (`vsock: refused`). This leg is
-#          the proof the channel works at all, independent of restore.
-#   save — `--vz-restore --vsock --vz-restore-save`: validation, boot,
-#          marker, saveMachineStateTo, exit. The `vsock: ready did=0x1053`
-#          serial line is the witness (a bare fixed line re-printed by the
-#          `vsock` monitor command, so it recurs post-restore).
-#   load — a NEW process restores the state and the serial-driven
-#          `vsock 1208` verify command issues a FRESH guest connect; the
-#          host listener accepting it is the positive verdict. The M119e
-#          bound applies: when restoreMachineStateFrom saturates
-#          VZErrorDomain Code=12 on the host, the leg asserts that refusal
-#          verbatim instead (the recorded bound, not a fight against it).
+# live-vsock-restore.spec — whether Apple's VZVirtioSocketDevice and listener connections
+# survive real save/restore; custom-virtio devices are rejected for save/restore.
+# The plain boot leg is required control evidence: listener accept on port 1208 and RST on
+# an unlistened port prove the channel independent of restore.
+# Save and load are separate processes; after restore the guest must issue a fresh connect,
+# not merely replay serial state.
+# `vsock: ready did=0x1053` is intentionally a fixed re-printable witness line so it can recur
+# post-restore.
+# VZErrorDomain Code=12 saturation is the recorded host bound: when observed, assert that
+# refusal verbatim instead of treating it as a fightable gate failure.
 
 vgate_name live-vsock-restore "M115a: VZVirtioSocketDevice across save/restore — post-restore guest connect accepted, or the Code=12 bound"
 vgate_share none

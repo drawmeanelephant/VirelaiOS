@@ -1,28 +1,13 @@
-# live-wm4-paint.spec -- M32 WM4 (Lane 1, #707): WM rest policy blends unfocused, focused pure
-#
-# The two clients are Go apps now (NOTE.ELF since M66c, GOTOP.ELF since M71g
-# #1566), and both paint their page with `theme.Current.Bg` — 0x182026, the
-# value M69c pinned onto the Zig table. The background behind them is NOT a
-# seat desktop: with a tab hosted the seat paints no desktop (seat.go keeps the
-# blank desktop for the empty strip), so 0x101418 shows through — the kernel's
-# own boot/text fill (kernel/src/text.zig bg_rgb).
-#
-# RE-PINNED BY MEASUREMENT in M71g. This spec's two focused-window
-# expectations still read 0x101418 "NOTE.ELF's own palette" as M66c (#1445,
-# d60c340a) pinned them — but M69c/c2 (a8b9aca7) moved NOTE off its local
-# palette onto the token table, so the focused client has read 0x182026 ever
-# since while nobody re-ran this spec. Both runs below failed on that stale
-# byte when M71g touched them; the values now asserted are the ones the
-# captures carry, plus a background control pixel that the old form lacked
-# (0x182026 is also what the seat would paint for an empty strip, so "the rect
-# is a window, not a blank desktop" needs the 0x101418 control to be an
-# assertion at all).
-#
-# The MOVE side was unchanged and still holds: the kernel blits the unfocused
-# window's OWN content at rest-alpha 240 (driving_award.zig client_alpha +
-# blit_rect_alpha), so 0x182026 over 0x101418 lands on (23,31,37).
-#
-# HOST PREREQUISITE: bash tools/go/build-note.sh -> .build/go/NOTE.ELF
+# live-wm4-paint.spec -- WM rest policy pixels: unfocused windows alpha-blend
+# at rest while the focused window remains pure.
+# The clients paint theme.Current.Bg (0x182026). With a tab hosted the seat
+# does not paint a desktop, so the surrounding 0x101418 is the kernel boot/text
+# fill and is required as the control pixel; without it a blank desktop could
+# masquerade as a window rect.
+# The unfocused blend expectation is exact: 0x182026 over 0x101418 at rest
+# alpha 240 lands on RGB (23,31,37).
+# The focused-window expectations intentionally differ from the old local
+# palette values; they were re-pinned to the token table by measurement.
 
 vgate_name live-wm4-paint "M32 WM4: WM rest policy blends unfocused, focused pure"
 vgate_share seed

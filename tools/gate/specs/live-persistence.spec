@@ -1,65 +1,17 @@
-# live-persistence.spec — M115g (#2466): the M115 acceptance journey. One
-# minted .virelaivm profile carries the whole arc K=3: a profile'd session
-# snapshots itself, suspends itself, resumes, stages a signed OS update,
-# applies it, rolls it back — every leg on the SAME bundle. This is the
-# receipt M91's persistence exception never had ("the machine keeps
-# itself", index #2448).
-#
-# M221d (#4052) seats iteration 1 for real: the share carries SETTINGS +
-# SESSION.TABS + VZRESTORE.WITNESS, the script explicitly seats GOTABWM
-# on virtio-gpu after arming input, and the authenticated vsock-input wire
-# drives ctrl-shift-3. The seat publishes
-# /host/SHOTS/SHOT-<unix>.png before suspend and again after
-# --resume, so scanout evidence and vsock-after-restore are both guest-observed
-# facts, not host-side inference.
-#
-# Per iteration k (1..3), five runs on $RUN_DIR/prof.virelaivm:
-#   j<k>  — virtio-fs share + vsock ctl. The monitor writes byte-fixtures
-#           to BOTH surfaces (/host share + journaled /disk VLFS), loads
-#           the clipboard, then `gosnap save J-k` parks a named snapshot
-#           on share/SNAPSHOTS/ (pause, save, reply-while-frozen, resume)
-#           and GOSH's `suspend` builtin quiesces (VLFS fsync, settings,
-#           SUSPEND.MARK seq=k) and asks the host to save — the machine
-#           freezes mid-syscall, state lands in saved-state/state.vzsave,
-#           the host stops. The snapshot leg rides INSIDE this run: a
-#           suspended machine has already stopped (nothing left to ask),
-#           and on a Code=12 host a post-resume guest leg never runs —
-#           the only honest place to park a checkpoint is while the
-#           machine is live.
-#   r<k>  — `--resume` restores the saved machine; GOSH records exactly
-#           one ctl outcome (the old positive reply contract or the
-#           measured cross-process `reply timeout` / `suspend: io_error`
-#           boundary), $JRN survives, and the clipboard plus both fixture
-#           surfaces read back byte-identical.
-#   st<k> — a fresh profile boot stages the signed update: `sysinfo`
-#           shows version=dev, GOUPD.ELF writes UPDATE/ to the share.
-#   a<k>  — `--apply-update` verifies Ed25519 + manifest, swaps
-#           base.img (.prev retained), discards the stale overlay, boots
-#           the NEW kernel: sysinfo version=m115g-b.
-#   rb<k> — `--rollback-update` swaps .prev back: sysinfo version=dev.
-#
-# The transport split is the M115 thesis made mechanical: the save legs
-# ride --virtio-fs because a custom-virtio share cannot be saved
-# (validateSaveRestoreSupport refuses it — M115a); the update legs ride
-# --cvc-file because OWNERS.TXT only loads at the queue-5 arming point,
-# and GOUPD's `os-update` signing row is app-bound (M97g) — on a
-# virtio-fs-only boot the bound credential is unservable by design.
-#
-# THE NAMED BOUND (M119e): `restoreMachineStateFrom` saturates at
-# VZErrorDomain Code=12 on some hosts — the bound live-vz-restore,
-# live-vsock-restore, live-suspend-resume and go-snap all pin. Every r<k>
-# accepts ONLY the two honest shapes: `SUSPEND-RESUME: restored` + the
-# full state transcript (including exactly one named ctl outcome), or
-# `restore refused code=12`. A silent boot, any
-# other error, or a missing marker fails. Save legs, staging, apply and
-# rollback are unaffected by the bound — they run for real everywhere.
-#
-# HOST PREREQUISITES:
-#   bash tools/go/build-gosh.sh    -> .build/go/GOSH.ELF   (ensure-guest-elf)
-#   bash tools/go/build-gosnap.sh  -> .build/go/GOSNAP.ELF (hook check)
-#   bash tools/go/build-goupd.sh   -> .build/go/GOUPD.ELF  (ensure-guest-elf)
-#   zig build                      -> zig-out/bin/* + artifacts/disk.img
-#                                   (the "old" payload, gate preamble)
+# live-persistence.spec -- one minted .virelaivm profile carries the K=3
+# persistence arc (snapshot, suspend, resume, signed OS update, rollback)
+# on the same bundle.
+# Iteration 1 seats GOTABWM explicitly on virtio-gpu and uses authenticated
+# vsock input; SHOT files before/after resume are guest-observed evidence.
+# Snapshot work belongs inside the live pre-suspend run: a suspended machine
+# is stopped, and on Code=12 hosts no post-resume guest leg runs.
+# Save legs use virtio-fs because custom virtio cannot be saved; update legs
+# use --cvc-file because OWNERS.TXT and the app-bound os-update signing row
+# load only at queue-5 arming.
+# restoreMachineStateFrom may saturate at VZErrorDomain Code=12. Resume accepts
+# only `SUSPEND-RESUME: restored` with the full transcript or `restore refused
+# code=12`; silent boot/any other error fails. Save/stage/apply/rollback run for real.
+# Setup checks GOSH/GOSNAP/GOUPD and the zig-built old payload artifacts.
 
 vgate_name live-persistence "M115g #2466: the machine keeps itself — snapshot -> suspend -> resume -> stage -> apply -> rollback, K=3 on one .virelaivm profile; M119e Code=12 bound"
 vgate_share none

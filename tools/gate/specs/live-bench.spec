@@ -1,67 +1,15 @@
-# live-bench.spec -- M119b (#2486): the benchmark corpus as a contract.
-# Runs every corpus shape (tools/gate/bench/corpus.tsv) on VZ and fails on
-# a breach of tools/gate/bench/budgets.tsv — every budget is baseline x
-# named-margin measured on #2485. Each leg's python assert emits a
-# `bench: id=... observed=... verdict=ok|breach|starved|sample` receipt
-# line (`sample` = a recorded attempt measurement; the verdict-bearing
-# check runs once per leg, on the direction-aware best of K attempt
-# samples or the single attempt's value).
-#
-# TREND HISTORY (#2936): benchlib.check() — the single verdict choke
-# point — also appends one row per verdict-bearing measurement to
-# artifacts/bench/history.tsv (date, rev, host, id, value, budget,
-# verdict; gitignored — per-host evidence, never the contract), and the
-# final leg prints the `bench-check.py --trend` regression table.
-#
-# RETRY / SAMPLE POLICY (the card's call): a MEASUREMENT is never
-# retried — a measured value is a sample, recorded in a receipt, never
-# re-drawn for luck. Legs with an OBSERVED instability run K=3 attempts
-# (smp{2,4}{a,b,c}, hfread{a,b,c}; M170f #3040 adds key{a,b,c} — the
-# three-runtime seat leg samples K=3 per the card's best-of-K instruction,
-# not an observed flake; M179a #3147 adds netrx{a,b,c}/nettx{a,b,c} — the
-# card's K=3 variance-sample shape, and like hf-read a no-metric attempt
-# is a hang and stays a hard FAIL); the leg's verdict checks ONE aggregate
-# — the direction-aware best sample (min for `<=`, max for `>=`: the
-# corpus metric is an achievable bound and each baseline was itself a
-# best-case observation; contention noise perturbs single samples, a real
-# regression moves ALL of them, and best-still-breaches fails).
-#   smp c2/c4: starvation-tolerant. The fixture's no-preemption placement
-#     raciness (documented in live-smp-scale.spec) starved a run 1-in-2 on
-#     #2485, and c2 spread 38M..83M ticks here. A no-metric attempt is
-#     allowed ONLY on the signature: kernel seized + exec loaded + runner
-#     timeout on --script-expect + no [EXC]; all-starved is a FAIL.
-#   hf-read: variance-sampled. #2485 recorded 8.4 vs ~30 MB/s cross-host
-#     and this card observed 4726 -> 2799 KiB/s same-shape intra-host —
-#     a ~3x spread. NO starvation tolerance: a read that produces no
-#     `goread: rate` in 300 s is a hang, not a flake (rc 1 not allowed).
-#   smp c1: variance-sampled like hf-read (observed 72M then 157M ticks
-#     on two same-shape boots here) but NOT starvation-tolerant: the
-#     no-completion bounce needs >1 online core, so a no-metric attempt
-#     is a hang and stays a hard FAIL.
-# Every other leg is single-attempt: no metric there is a hard FAIL —
-# extend the policy if starvation/variance is ever observed on them. The
-# #4002 protocol matrix is in this single-attempt class: its endpoints
-# are deterministic and its rows are small bounded synchronous costs (or
-# one bounded bulk stream), so a missing line is a broken measurement,
-# never a retryable draw.
-#
-# FORCED-BREACH NEGATIVE (the card's second deliverable): set
-# LIVE_BENCH_BUDGETS to a sabotaged budgets.tsv (e.g. inflate the hf-read
-# `>=` row past any achievable rate) and the run must fail with a
-# `verdict=breach` receipt naming the row. Recorded on #2486.
-#
-# HOST PREREQUISITE (not hermetic — tools/go/README.md):
-# .build/go/{GOSH,GOSCALE,GOBIG,GOREAD,GONETRATE,GOTABWM,GOSOUND,GOMBURST,
-# GOCALC,GOTOP}.ELF; setup stages them into the seeded share and refuses
-# when one is missing. TIMER.BIN rides the seeded zig-out bundle like
-# every other .BIN (card #3036's jitter mode is its M170f consumer). The
-# net legs also need the setup-started host servers: netrate.py `serve`
-# on 127.0.0.1:24660 (the rx source) and `sink` on 127.0.0.1:24661 (the
-# tx sink) behind the runner's `--net-tcp-respond :relay` endpoint — the
-# rows measure the guest stack PLUS the host relay, not a NAT path. The
-# #4002 protocol-matrix leg adds protobench.py on 127.0.0.1:24665 (the
-# pinned-chain TLS/h2 endpoint) and :24666 (the WebSocket echo fixture),
-# while TCPv6/UDPv4 use the runner's own deterministic responders.
+# live-bench.spec -- benchmark corpus contract: corpus.tsv shapes run on VZ
+# and fail on budgets.tsv breach; one choke point emits receipts/trend rows.
+# Measurements are never retried for luck: values are recorded samples. K=3
+# legs aggregate direction-aware best once; no-metric is hard fail except
+# smp c2/c4's documented starvation signature. All-starved still fails.
+# hf-read and smp c1 are variance-sampled but not starvation-tolerant; all
+# other legs, including protocol-matrix rows, are single-attempt.
+# Forced-breach negative: LIVE_BENCH_BUDGETS with sabotaged budgets must fail
+# with a `verdict=breach` receipt naming the row.
+# Fixture ports are exclusive: netrate 24660/24661 and protobench 24665/24666
+# behind the runner relay; rows measure guest stack plus relay, not NAT.
+# Setup checks staged ELFs.
 
 vgate_name live-bench "M119b: run the benchmark corpus on VZ, fail on budget breach"
 vgate_share seed
@@ -375,13 +323,13 @@ vgate_assert hfreadb serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert hfreadb serial-contains 'exec: loaded GOREAD.ELF'
 vgate_assert hfreadb serial-absent 'goread: FAIL'
 vgate_assert hfreadb serial-absent '[EXC]'
-vgate_assert hfreadb python-archive tools/gate/spec-support/live-bench.pyar assert-hfreadb-python-01
+vgate_assert hfreadb python-archive tools/gate/spec-support/live-bench.pyar assert-hfreada-python-01
 
 vgate_assert hfreadc serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert hfreadc serial-contains 'exec: loaded GOREAD.ELF'
 vgate_assert hfreadc serial-absent 'goread: FAIL'
 vgate_assert hfreadc serial-absent '[EXC]'
-vgate_assert hfreadc python-archive tools/gate/spec-support/live-bench.pyar assert-hfreadc-python-01
+vgate_assert hfreadc python-archive tools/gate/spec-support/live-bench.pyar assert-hfreada-python-01
 vgate_assert hfreadc python-archive tools/gate/spec-support/live-bench.pyar assert-hfreadc-python-02
 
 # --- run 05: pcm-drain --------------------------------------------------------
@@ -430,12 +378,12 @@ vgate_assert smp1a python-archive tools/gate/spec-support/live-bench.pyar assert
 vgate_assert smp1b serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert smp1b serial-contains 'exec: loaded GOSCALE.ELF'
 vgate_assert smp1b serial-absent '[EXC]'
-vgate_assert smp1b python-archive tools/gate/spec-support/live-bench.pyar assert-smp1b-python-01
+vgate_assert smp1b python-archive tools/gate/spec-support/live-bench.pyar assert-smp1a-python-01
 
 vgate_assert smp1c serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert smp1c serial-contains 'exec: loaded GOSCALE.ELF'
 vgate_assert smp1c serial-absent '[EXC]'
-vgate_assert smp1c python-archive tools/gate/spec-support/live-bench.pyar assert-smp1c-python-01
+vgate_assert smp1c python-archive tools/gate/spec-support/live-bench.pyar assert-smp1a-python-01
 vgate_assert smp1c python-archive tools/gate/spec-support/live-bench.pyar assert-smp1c-python-02
 
 # c2/c4: K=3 starvation attempts each (see the RETRY / SAMPLE POLICY in
@@ -476,12 +424,12 @@ vgate_assert smp2a python-archive tools/gate/spec-support/live-bench.pyar assert
 vgate_assert smp2b serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert smp2b serial-contains 'exec: loaded GOSCALE.ELF'
 vgate_assert smp2b serial-absent '[EXC]'
-vgate_assert smp2b python-archive tools/gate/spec-support/live-bench.pyar assert-smp2b-python-01
+vgate_assert smp2b python-archive tools/gate/spec-support/live-bench.pyar assert-smp2a-python-01
 
 vgate_assert smp2c serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert smp2c serial-contains 'exec: loaded GOSCALE.ELF'
 vgate_assert smp2c serial-absent '[EXC]'
-vgate_assert smp2c python-archive tools/gate/spec-support/live-bench.pyar assert-smp2c-python-01
+vgate_assert smp2c python-archive tools/gate/spec-support/live-bench.pyar assert-smp2a-python-01
 # Leg verdict on the c-attempt: min over every attempt's serial samples;
 # all-starved fails. Samples are recorded, never individually checked.
 vgate_assert smp2c python-archive tools/gate/spec-support/live-bench.pyar assert-smp2c-python-02
@@ -494,12 +442,12 @@ vgate_assert smp4a python-archive tools/gate/spec-support/live-bench.pyar assert
 vgate_assert smp4b serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert smp4b serial-contains 'exec: loaded GOSCALE.ELF'
 vgate_assert smp4b serial-absent '[EXC]'
-vgate_assert smp4b python-archive tools/gate/spec-support/live-bench.pyar assert-smp4b-python-01
+vgate_assert smp4b python-archive tools/gate/spec-support/live-bench.pyar assert-smp4a-python-01
 
 vgate_assert smp4c serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert smp4c serial-contains 'exec: loaded GOSCALE.ELF'
 vgate_assert smp4c serial-absent '[EXC]'
-vgate_assert smp4c python-archive tools/gate/spec-support/live-bench.pyar assert-smp4c-python-01
+vgate_assert smp4c python-archive tools/gate/spec-support/live-bench.pyar assert-smp4a-python-01
 vgate_assert smp4c python-archive tools/gate/spec-support/live-bench.pyar assert-smp4c-python-02
 
 # --- run 07: seat-mbox (M119c #2487) ------------------------------------------
@@ -739,7 +687,7 @@ vgate_assert keyc serial-contains 'gocalc: present'
 vgate_assert keyc serial-contains 'gocalc: result 1+2=3'
 vgate_assert keyc serial-contains 'keylat-done'
 vgate_assert keyc serial-absent '[EXC]'
-vgate_assert keyc python-archive tools/gate/spec-support/live-bench.pyar assert-keyc-python-01
+vgate_assert keyc python-archive tools/gate/spec-support/live-bench.pyar assert-keyb-python-01
 # Leg verdict on the c-attempt: direction-aware best (min — the bound is
 # `<=`) over every attempt's lat_max_us sample, then the budget check.
 vgate_assert keyc python-archive tools/gate/spec-support/live-bench.pyar assert-keyc-python-02
@@ -941,7 +889,7 @@ vgate_assert netrxc serial-contains 'exec: loaded GONETRATE.ELF'
 vgate_assert netrxc serial-contains 'gonetrate: cksum ok'
 vgate_assert netrxc serial-absent 'gonetrate: FAIL'
 vgate_assert netrxc serial-absent '[EXC]'
-vgate_assert netrxc python-archive tools/gate/spec-support/live-bench.pyar assert-netrxc-python-01
+vgate_assert netrxc python-archive tools/gate/spec-support/live-bench.pyar assert-netrxb-python-01
 vgate_assert netrxc python-archive tools/gate/spec-support/live-bench.pyar assert-netrxc-python-02
 
 vgate_run nettxa -- --net '$RUN_DIR/nettxa.bin' --net-arp-respond 10.0.0.2 \
@@ -973,7 +921,7 @@ vgate_assert nettxc serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert nettxc serial-contains 'exec: loaded GONETRATE.ELF'
 vgate_assert nettxc serial-absent 'gonetrate: FAIL'
 vgate_assert nettxc serial-absent '[EXC]'
-vgate_assert nettxc python-archive tools/gate/spec-support/live-bench.pyar assert-nettxc-python-01
+vgate_assert nettxc python-archive tools/gate/spec-support/live-bench.pyar assert-nettxb-python-01
 vgate_assert nettxc python-archive tools/gate/spec-support/live-bench.pyar assert-nettxc-python-02
 # --- runs 13a: net-tx-bulk (M213b #3877, K=3 samples) --------------------
 # The windowed upload row: GONETRATE.ELF txb streams the same pinned 4 MiB
@@ -1004,7 +952,7 @@ vgate_assert nettxbulkb serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert nettxbulkb serial-contains 'exec: loaded GONETRATE.ELF'
 vgate_assert nettxbulkb serial-absent 'gonetrate: FAIL'
 vgate_assert nettxbulkb serial-absent '[EXC]'
-vgate_assert nettxbulkb python-archive tools/gate/spec-support/live-bench.pyar assert-nettxbulkb-python-01
+vgate_assert nettxbulkb python-archive tools/gate/spec-support/live-bench.pyar assert-nettxbulka-python-01
 # --- runs 13c: net-tx-bulk (M213b #3877, K=3 samples) --------------------
 # The windowed upload row: GONETRATE.ELF txb streams the same pinned 4 MiB
 # to a second sink (127.0.0.1:24662) with NO pacing sleep — the send
@@ -1019,7 +967,7 @@ vgate_assert nettxbulkc serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert nettxbulkc serial-contains 'exec: loaded GONETRATE.ELF'
 vgate_assert nettxbulkc serial-absent 'gonetrate: FAIL'
 vgate_assert nettxbulkc serial-absent '[EXC]'
-vgate_assert nettxbulkc python-archive tools/gate/spec-support/live-bench.pyar assert-nettxbulkc-python-01
+vgate_assert nettxbulkc python-archive tools/gate/spec-support/live-bench.pyar assert-nettxbulka-python-01
 vgate_assert nettxbulkc python-archive tools/gate/spec-support/live-bench.pyar assert-nettxbulkc-python-02
 
 # --- run 14: protocol matrix (#4002) -----------------------------------------
