@@ -27,7 +27,7 @@ syscalls
 echo trust-caps-denied
 EOF
 
-vgate_setup_python_archive tools/gate/spec-support/live-trust-caps.pyar setup-01
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-gotop-elf
 
 vgate_run 01 -- --display --input \
     --script '$RUN_DIR/script1.txt' \

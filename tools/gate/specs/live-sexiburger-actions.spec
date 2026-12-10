@@ -29,7 +29,7 @@ sexiburger
 echo sexitest-done
 EOF
 
-vgate_setup_python_archive tools/gate/spec-support/live-sexiburger-actions.pyar setup-01
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-note-elf
 
 vgate_run A -- \
     --screen '$RUN_DIR/screen' \

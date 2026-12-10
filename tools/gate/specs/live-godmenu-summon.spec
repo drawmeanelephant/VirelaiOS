@@ -17,7 +17,7 @@ wnd start
 exec NOTE.ELF
 EOF
 
-vgate_setup_python_archive tools/gate/spec-support/live-godmenu-summon.pyar setup-01
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-note-elf
 
 vgate_run A -- \
     --screen '$RUN_DIR/screen' \

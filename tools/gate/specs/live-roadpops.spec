@@ -27,7 +27,7 @@ vgate_run 01 -- --screen '$RUN_DIR/gpu-screen' --script '$RUN_DIR/script.txt' --
 vgate_assert 01 output-contains 'roadpops: armed target=fbtext'
 vgate_assert 01 output-contains 'capture path:'
 # Every capture must be the composited SCK window, never the offscreen cacheDisplay render.
-vgate_assert 01 python-archive tools/gate/spec-support/live-roadpops.pyar assert-01-python-01
+vgate_assert 01 python-archive tools/gate/spec-support/common.pyar report-capture-compositor-path
 vgate_assert 01 output-contains 'roadpops: armed target=fbtext'
 vgate_assert 01 output-contains 'text: boot banner presented'
 vgate_assert 01 output-contains 'roadpops: armed='

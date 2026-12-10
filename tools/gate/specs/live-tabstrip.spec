@@ -29,7 +29,7 @@ EOF
 
 # HOST PREREQUISITE (fails the gate honestly when missing):
 #   bash tools/go/build-gotop.sh   ->  .build/go/GOTOP.ELF
-vgate_setup_python_archive tools/gate/spec-support/live-tabstrip.pyar setup-01
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-gotop-elf
 
 vgate_run A -- \
     --screen '$RUN_DIR/screen' \

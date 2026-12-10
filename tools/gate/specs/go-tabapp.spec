@@ -25,7 +25,7 @@ dui close 2
 echo rx-gotabapp-ok
 EOF
 
-vgate_setup_python_archive tools/gate/spec-support/go-tabapp.pyar setup-01
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-gotabapp-elf
 
 vgate_run 01 -- \
     --screen '$RUN_DIR/screen' \

@@ -329,7 +329,7 @@ vgate_assert 03 serial-contains 'gotabwm: a11y seat nodes='
 vgate_assert 03 python-archive tools/gate/spec-support/go-wm-journey.pyar assert-03-python-02
 
 # seat chrome is the high-contrast table
-vgate_assert 03 snapshot-archive 'snap-03-*.raw' tools/gate/spec-support/go-wm-journey.pyar assert-03-snapshot-01
+vgate_assert 03 snapshot-archive 'snap-03-*.raw' tools/gate/spec-support/common.pyar assert-darkhc-seat-rail-snapshot
 
 # iteration hygiene
 # Also drop every A11Y.<win> outline — the VM stops mid-run, so UnpublishOutline never ran, and

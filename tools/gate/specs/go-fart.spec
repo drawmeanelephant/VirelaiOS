@@ -28,7 +28,7 @@ syscalls
 echo go-fart-soundless-ok
 EOF
 
-vgate_setup_python_archive tools/gate/spec-support/go-fart.pyar setup-01
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-fart-elf
 
 vgate_run 01 -- \
     --sound \

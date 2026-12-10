@@ -40,7 +40,7 @@ vgate_file script-C.txt <<'EOF'
 exec NOTE.ELF
 EOF
 
-vgate_setup_python_archive tools/gate/spec-support/live-chrome.pyar setup-01
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-note-elf
 
 # --- boot A: FOCUSED window chrome (ring + title + close glyph) ---
 vgate_run A -- \

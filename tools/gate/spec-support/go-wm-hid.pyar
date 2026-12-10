@@ -7,14 +7,6 @@ runpy.run_path("tests/fixtures/desktop/m91/fresh.py")["stage"]({
     "GOSET": "build-goset.sh", "GOSH": "build-gosh.sh",
 })
 # end setup-01
-# unit setup-02 lines=6
-import os
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-with open(os.path.join(share, "GOTABWM.DEMO"), "w") as f:
-    f.write("demo\n")
-print("seeded GOTABWM.DEMO (seat demo mode: bounded choreography)")
-# end setup-02
 # unit setup-03 lines=85
 import os, shutil, sys
 rd = os.environ["RUN_DIR"]

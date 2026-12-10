@@ -7,7 +7,3 @@ subprocess.run(["python3", "tools/zig/k4o/check.py", "stage", "--share", str(rd 
 for batch in range(18):
     (rd / f"start-{batch}.txt").write_text(f"tasks\npages\nexec K4OGATE.BIN {batch}\n")
 # end setup-01
-# unit assert-b0-python-01 lines=2
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-# end assert-b0-python-01

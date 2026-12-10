@@ -52,7 +52,7 @@ vgate_setup_python_archive tools/gate/spec-support/live-tabwm-fullscreen.pyar se
 # Flake #1063: script3 runs AFTER the functional completion marker
 # (`note: resize relayout`), so its `dui`/`echo` round trip is the LAST
 # thing before --script-expect.
-vgate_setup_python_archive tools/gate/spec-support/live-tabwm-fullscreen.pyar setup-02
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-note-elf
 
 vgate_run A -- --screen '$RUN_DIR/screen' --script '$RUN_DIR/script-A.txt' --script2 '$RUN_DIR/script2-A.txt' --script2-after 'tabwm: sidebar-rendered' --script3 '$RUN_DIR/script3-A.txt' --script3-after 'note: resize relayout' --script-expect 'rx-m42-ok' --timeout 180
 

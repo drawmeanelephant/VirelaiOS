@@ -48,11 +48,11 @@ wm
 echo wm4-b-go
 EOF
 
-vgate_setup_python_archive tools/gate/spec-support/live-wm4-paint.pyar setup-01
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-note-elf
 
 # HOST PREREQUISITE (fails the gate honestly when missing):
 #   bash tools/go/build-gotop.sh   ->  .build/go/GOTOP.ELF
-vgate_setup_python_archive tools/gate/spec-support/live-wm4-paint.pyar setup-02
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-gotop-elf
 
 vgate_run A -- --screen '$RUN_DIR/screen' --via-virtio --cvc-snap --snapshot-out '$RUN_DIR/snap-A' --script '$RUN_DIR/script-A.txt' --script2 '$RUN_DIR/s2-A.txt' --script2-after 'top: ready' --script2-delay 20 --script3 '$RUN_DIR/s3-A.txt' --script3-after 'note: ready' --script3-delay 20 --snapshot-after 'wm4-a-go' --script-expect 'wm4-a-go' --timeout 260
 

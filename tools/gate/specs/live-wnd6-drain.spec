@@ -55,7 +55,7 @@ echo drain-done
 EOF
 
 # boot A: dormant shim (no WM) — every kernel-shim decision in one boot
-vgate_setup_python_archive tools/gate/spec-support/live-wnd6-drain.pyar setup-01
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-note-elf
 
 vgate_run A -- \
     --screen '$RUN_DIR/screen' \

@@ -32,7 +32,7 @@ usb bulk
 echo rx-usb-bulk-input
 EOF
 
-vgate_setup_python_archive tools/gate/spec-support/live-usb-bulk.pyar setup-01
+vgate_setup_python_archive tools/gate/spec-support/common.pyar usb-fat32-disk-setup
 
 # Run 01: bulk-only boot (no --input). The probe boot for the bulk engine.
 vgate_run 01 -- --display --screen '$RUN_DIR/gpu-screen' --script '$RUN_DIR/script1.txt' --script-after "virelai>" --usb-msd '$RUN_DIR/msd.img' --timeout 90

@@ -25,7 +25,7 @@ vgate_assert 01 output-contains 'capture path:'
 # — every capture must be the composited SCK window, never the offscreen
 # render. No output-absent kind exists, so the absence rides the python
 # hook over the run output (RUN_DIR/run-<tag>.out).
-vgate_assert 01 python-archive tools/gate/spec-support/live-text.pyar assert-01-python-01
+vgate_assert 01 python-archive tools/gate/spec-support/common.pyar report-capture-compositor-path
 vgate_assert 01 output-contains 'gpu: pre-rearm st=00'
 vgate_assert 01 output-contains 'text: boot banner presented'
 vgate_assert 01 output-contains 'text: rows=90 cols=160 cell=8x8'

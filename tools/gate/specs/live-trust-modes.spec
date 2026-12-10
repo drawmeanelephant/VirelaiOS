@@ -21,7 +21,7 @@ sh SECRETS.TXT
 exec GOSH.ELF serial
 EOF
 
-vgate_setup_python_archive tools/gate/spec-support/live-trust-modes.pyar setup-01
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-gosh-elf
 
 vgate_setup_python_archive tools/gate/spec-support/live-trust-modes.pyar setup-02
 

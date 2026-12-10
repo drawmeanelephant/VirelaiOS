@@ -394,17 +394,6 @@ if missing:
 print("fleet source tree: %d package dirs, %d .go files under SRC/"
       % (len(staged), files_total))
 # end setup-02
-# unit assert-03-python-01 lines=9
-import os, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-rows = [l.split()[0] for l in open("user/go/gobuild/fleet.txt")
-        if l.strip() and not l.startswith("#")]
-refused = {"GOSTALGIA.ELF", "GOFILES.ELF", "PULSE.ELF", "GOHELP.ELF"}
-want = "fleet: fleet OK built=%d refused=%d" % (
-    len(rows) - len(refused), len(refused))
-if want not in ser:
-    sys.exit("FAIL: serial lacks %r" % want)
-# end assert-03-python-01
 # unit assert-03-python-02 lines=73
 import os, re, sys
 sys.path.insert(0, os.path.join("tools", "lib"))

@@ -35,12 +35,12 @@ EOF
 
 vgate_setup_python_archive tools/gate/spec-support/go-wm-seat.pyar setup-01
 
-vgate_setup_python_archive tools/gate/spec-support/go-wm-seat.pyar setup-02
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-note-elf
 
 # See run 06's input note for the exact strokes.
 vgate_setup_python_archive tools/gate/spec-support/go-wm-seat.pyar setup-03
 
-vgate_setup_python_archive tools/gate/spec-support/go-wm-seat.pyar setup-04
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-goset-elf
 
 vgate_setup_python_archive tools/gate/spec-support/go-wm-seat.pyar setup-05
 

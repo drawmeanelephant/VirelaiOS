@@ -31,7 +31,7 @@ syscalls
 echo control-go-ok
 EOF
 
-vgate_setup_python_archive tools/gate/spec-support/live-sound-control.pyar setup-01
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-fart-elf
 
 vgate_file script2.txt <<'EOF'
 sound

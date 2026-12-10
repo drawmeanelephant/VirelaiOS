@@ -31,7 +31,7 @@ usb devices
 echo rx-usb-lifecycle-hid
 EOF
 
-vgate_setup_python_archive tools/gate/spec-support/live-usb-lifecycle.pyar setup-01
+vgate_setup_python_archive tools/gate/spec-support/common.pyar usb-fat32-disk-setup
 
 # Run 01: bulk-only boot (no --input). Detach -> clean error -> rescan ->
 # usable again, all sequenced mid-run over serial.

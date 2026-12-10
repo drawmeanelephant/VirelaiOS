@@ -25,7 +25,7 @@ vgate_file script3.txt <<'EOF'
 echo rx-goset-ok
 EOF
 
-vgate_setup_python_archive tools/gate/spec-support/go-settings.pyar setup-01
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-goset-elf
 
 # `shadow` (an on|off toggle) is display row 4 on a fresh share: row local y 122..140 — the
 # press lands on the row BODY local (200,131) -> screen (248,179), the new gesture (not the
@@ -175,7 +175,7 @@ vgate_assert 03 serial-contains 'web: ready'
 vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 serial-absent 'exited status=139'
 
-vgate_assert 03 snapshot-archive 'snap-03-*.raw' tools/gate/spec-support/go-settings.pyar assert-03-snapshot-01
+vgate_assert 03 snapshot-archive 'snap-03-*.raw' tools/gate/spec-support/common.pyar assert-darkhc-seat-rail-snapshot
 
 # --- run 04: the table past 24 — the second bank ---
 

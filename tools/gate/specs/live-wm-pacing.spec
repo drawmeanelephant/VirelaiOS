@@ -10,7 +10,7 @@ vgate_share seed
 # The custom-virtio INPUT queue (the headless-safe pointer transport) is
 # SPIKE-gated, exactly like live-wnd-server run 02.
 vgate_runner_flags -Xswiftc -DSPIKE
-vgate_setup_python_archive tools/gate/spec-support/live-wm-pacing.pyar setup-01
+vgate_setup_python_archive tools/gate/spec-support/common.pyar seed-m91-presentation-trace
 
 vgate_file script.txt <<'EOF'
 wm

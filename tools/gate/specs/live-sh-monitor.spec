@@ -12,7 +12,7 @@ vgate_runner_flags -Xswiftc -DSPIKE
 vgate_file script.txt <<'EOF'
 EOF
 
-vgate_setup_python_archive tools/gate/spec-support/live-sh-monitor.pyar setup-01
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-gosh-elf
 
 vgate_setup_python_archive tools/gate/spec-support/live-sh-monitor.pyar setup-02
 

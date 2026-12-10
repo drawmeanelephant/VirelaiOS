@@ -27,7 +27,7 @@ vgate_file edit.txt <<'EOF'
 echo sh8-ok
 EOF
 
-vgate_setup_python_archive tools/gate/spec-support/live-shell-default.pyar setup-01
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-gosh-elf
 
 vgate_run 01 -- --screen '$RUN_DIR/screen' \
     --script '$RUN_DIR/script.txt' \

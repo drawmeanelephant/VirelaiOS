@@ -47,7 +47,7 @@ vgate_assert 01 serial-contains 'fleet: PULSE.ELF refused dep_unsupported'
 vgate_assert 01 serial-contains 'fleet: GOHELP.ELF refused dep_unsupported'
 vgate_assert 01 serial-contains 'fleet: GOSTALGIA.ELF refused external_tree'
 vgate_assert 01 serial-contains 'fleet: STORE.ELF built sha256='
-vgate_assert 01 python-archive tools/gate/spec-support/live-release.pyar assert-01-python-01
+vgate_assert 01 python-archive tools/gate/spec-support/common.pyar assert-go-fleet-build-summary
 vgate_assert 01 serial-absent 'fleet: fleet INCOMPLETE'
 vgate_assert 01 serial-absent 'release: FAIL'
 vgate_assert 01 serial-absent '[EXC] parking:'

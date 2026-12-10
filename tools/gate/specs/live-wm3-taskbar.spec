@@ -64,11 +64,11 @@ wm
 echo taskbar-b2-done
 EOF
 
-vgate_setup_python_archive tools/gate/spec-support/live-wm3-taskbar.pyar setup-01
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-note-elf
 
 # HOST PREREQUISITE (fails the gate honestly when missing):
 #   bash tools/go/build-gotop.sh   ->  .build/go/GOTOP.ELF
-vgate_setup_python_archive tools/gate/spec-support/live-wm3-taskbar.pyar setup-02
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-gotop-elf
 
 vgate_run A -- --screen '$RUN_DIR/screen' --via-virtio --cvc-snap --script '$RUN_DIR/script-A.txt' --script2 '$RUN_DIR/s2-A.txt' --script2-after 'note: ready' --script2-delay 20 --script-expect 'echo taskbar-a-go' --timeout 260
 

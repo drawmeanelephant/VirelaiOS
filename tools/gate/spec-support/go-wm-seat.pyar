@@ -32,17 +32,6 @@ with open(os.path.join(share, "GOTABWM.DEMO"), "w") as f:
     f.write("demo\n")
 print("seeded GOTABWM.DEMO (seat demo mode: bounded choreography)")
 # end setup-01
-# unit setup-02 lines=9
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "NOTE.ELF")
-if not os.path.exists(src):
-    sys.exit("NOTE.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-note.sh")
-shutil.copy(src, os.path.join(share, "NOTE.ELF"))
-print("staged NOTE.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "NOTE.ELF")))
-# end setup-02
 # unit setup-03 lines=15
 import os, shutil, sys
 rd = os.environ["RUN_DIR"]
@@ -60,17 +49,6 @@ with open(os.path.join(notify, "SOURCE.TXT"), "w") as f:
 print("staged GOFILES.ELF (%d bytes) + NOTIFY/SOURCE.TXT + NOTIFY/SUB"
       % os.path.getsize(os.path.join(share, "GOFILES.ELF")))
 # end setup-03
-# unit setup-04 lines=9
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOSET.ELF")
-if not os.path.exists(src):
-    sys.exit("GOSET.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-goset.sh")
-shutil.copy(src, os.path.join(share, "GOSET.ELF"))
-print("staged GOSET.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "GOSET.ELF")))
-# end setup-04
 # unit setup-05 lines=9
 import os, shutil, sys
 rd = os.environ["RUN_DIR"]

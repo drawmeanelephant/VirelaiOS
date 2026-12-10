@@ -19,7 +19,7 @@ vgate_file script.txt <<'EOF'
 exec TOOL.BIN wc -l DATA.TXT
 EOF
 
-vgate_setup_python_archive tools/gate/spec-support/live-sh-tools.pyar setup-01
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-gosh-elf
 
 vgate_setup_python_archive tools/gate/spec-support/live-sh-tools.pyar setup-02
 

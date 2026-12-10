@@ -15,7 +15,7 @@ vgate_name live-n11-download "GOFETCH.ELF --download HTTP fetch persisted to the
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_setup_python_archive tools/gate/spec-support/live-n11-download.pyar setup-01
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-gofetch-elf
 
 vgate_file script-1.txt <<'EOF'
 net ip 10.0.0.1

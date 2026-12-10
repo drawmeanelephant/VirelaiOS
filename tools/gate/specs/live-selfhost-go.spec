@@ -83,7 +83,7 @@ vgate_assert 03 serial-contains 'fleet: GOSTALGIA.ELF refused external_tree'
 vgate_assert 03 serial-contains 'fleet: smoke GOCALC.ELF'
 vgate_assert 03 serial-contains 'fleet: smoke GOBUILD.ELF'
 vgate_assert 03 serial-contains 'fleet: manifest -> /host/FLEET.MF'
-vgate_assert 03 python-archive tools/gate/spec-support/live-selfhost-go.pyar assert-03-python-01
+vgate_assert 03 python-archive tools/gate/spec-support/common.pyar assert-go-fleet-build-summary
 vgate_assert 03 serial-absent 'fleet: fleet INCOMPLETE'
 vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 serial-absent 'cannot allocate memory'

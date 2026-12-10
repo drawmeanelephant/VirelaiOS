@@ -36,7 +36,7 @@ echo done-c
 EOF
 
 # --- boot A: near-edge hold -> snap preview outline ---
-vgate_setup_python_archive tools/gate/spec-support/live-snap-guides.pyar setup-01
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-note-elf
 
 vgate_run A -- \
     --screen '$RUN_DIR/screen' \

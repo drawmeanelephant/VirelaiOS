@@ -66,7 +66,7 @@ EOF
 # 05's duplicate chord on the tab-open marker -- so the trigger is seeded like any other share
 # fixture; a daily session never stages it and gets the live seat (go-wm-seat run 05 proves that
 # path end to end).
-vgate_setup_python_archive tools/gate/spec-support/go-wm-hid.pyar setup-02
+vgate_setup_python_archive tools/gate/spec-support/common.pyar seed-gotabwm-demo
 
 vgate_setup_python_archive tools/gate/spec-support/go-wm-hid.pyar setup-03
 

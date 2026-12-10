@@ -28,7 +28,7 @@ exec TABHOLD.BIN
 EOF
 
 # boot A: click cell body → activate
-vgate_setup_python_archive tools/gate/spec-support/live-tabclick.pyar setup-01
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-gotop-elf
 
 vgate_run A -- \
     --screen '$RUN_DIR/screen' \

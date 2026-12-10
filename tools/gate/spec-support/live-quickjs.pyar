@@ -103,7 +103,3 @@ expected = ("APPS.TXT summary\napps: %d (%d docked)\n%s\n"
 got = (share / "APPSUM.TXT").read_text()
 assert got == expected, "APPSUM.TXT mismatch:\n%r\nwant\n%r" % (got, expected)
 # end assert-workflow-python-01
-# unit assert-journey-python-01 lines=2
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-# end assert-journey-python-01

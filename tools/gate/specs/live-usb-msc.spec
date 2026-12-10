@@ -17,7 +17,7 @@ usb msc probe
 echo rx-usb-msc
 EOF
 
-vgate_setup_python_archive tools/gate/spec-support/live-usb-msc.pyar setup-01
+vgate_setup_python_archive tools/gate/spec-support/common.pyar usb-fat32-disk-setup
 
 # Bulk-only boot (no --input): the probe consumes the MSD through the U1
 # engine; no HID device is attached, so `input: armed` must be absent.

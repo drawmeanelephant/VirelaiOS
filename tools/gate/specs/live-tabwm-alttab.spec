@@ -16,7 +16,7 @@ exec GOTOP.ELF
 exec NOTE.ELF
 EOF
 
-vgate_setup_python_archive tools/gate/spec-support/live-tabwm-alttab.pyar setup-01
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-note-elf
 
 vgate_file script3.txt <<'EOF'
 dui
@@ -32,7 +32,7 @@ EOF
 
 # HOST PREREQUISITE (fails the gate honestly when missing):
 #   bash tools/go/build-gotop.sh   ->  .build/go/GOTOP.ELF
-vgate_setup_python_archive tools/gate/spec-support/live-tabwm-alttab.pyar setup-02
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-gotop-elf
 
 vgate_run 01 -- \
     --screen '$RUN_DIR/screen' \

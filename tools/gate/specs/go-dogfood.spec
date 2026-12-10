@@ -32,7 +32,7 @@ EOF
 
 # A daily session never stages this file and gets the live seat (go-wm-seat run 05 proves that
 # path end to end).
-vgate_setup_python_archive tools/gate/spec-support/go-dogfood.pyar setup-01
+vgate_setup_python_archive tools/gate/spec-support/common.pyar seed-gotabwm-demo
 
 vgate_setup_python_archive tools/gate/spec-support/go-dogfood.pyar setup-02
 

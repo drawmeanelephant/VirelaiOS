@@ -65,17 +65,17 @@ dui
 echo rx-gotabwm-apps-ok
 EOF
 
-vgate_setup_python_archive tools/gate/spec-support/go-wm-tabs.pyar setup-01
+vgate_setup_python_archive tools/gate/spec-support/common.pyar seed-gotabwm-demo
 
 vgate_setup_python_archive tools/gate/spec-support/go-wm-tabs.pyar setup-02
 
-vgate_setup_python_archive tools/gate/spec-support/go-wm-tabs.pyar setup-03
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-note-elf
 
 vgate_setup_python_archive tools/gate/spec-support/go-wm-tabs.pyar setup-04
 
 vgate_setup_python_archive tools/gate/spec-support/go-wm-tabs.pyar setup-05
 
-vgate_setup_python_archive tools/gate/spec-support/go-wm-tabs.pyar setup-06
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-gotabapp-elf
 
 vgate_setup_python_archive tools/gate/spec-support/go-wm-tabs.pyar setup-07
 

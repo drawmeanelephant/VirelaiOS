@@ -17,7 +17,7 @@ net ip 10.0.0.1
 exec GOSH.ELF net 2323 open
 EOF
 
-vgate_setup_python_archive tools/gate/spec-support/live-remote.pyar setup-01
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-gosh-elf
 
 vgate_file payload.txt <<'EOF'
 help

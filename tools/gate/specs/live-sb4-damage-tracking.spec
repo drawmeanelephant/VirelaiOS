@@ -11,7 +11,7 @@
 vgate_name live-sb4-damage-tracking "M33 SB4: rect-granular damage tracking on VZ"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
-vgate_setup_python_archive tools/gate/spec-support/live-sb4-damage-tracking.pyar setup-01
+vgate_setup_python_archive tools/gate/spec-support/common.pyar seed-m91-presentation-trace
 
 vgate_file script.txt <<'EOF'
 exec SB4DAM.BIN

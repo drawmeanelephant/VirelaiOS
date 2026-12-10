@@ -167,10 +167,12 @@ Rules:
 - Python archive paths are repo-relative and must not escape the repo. A
   `.pyar` file is a length-prefixed archive of independent Python bodies,
   not an importable module: the harness extracts the named unit and executes
-  it exactly as it executed the equivalent inline heredoc. Use
-  `python3 tools/gate/pyarchive.py check PATH` after editing one. New Python
-  belongs in archives; new inline Python requires the same scrutiny as an
-  intentional exception.
+  it exactly as it executed the equivalent inline heredoc. A byte-identical
+  unit shared by multiple specs lives once in
+  `tools/gate/spec-support/common.pyar`; spec-specific units stay in the
+  spec archive. Use `python3 tools/gate/pyarchive.py check PATH` after
+  editing one. New Python belongs in archives; new inline Python requires
+  the same scrutiny as an intentional exception.
 - Runner flags are **passthrough** — the harness never enumerates the
   VMRunner surface, so new runner knobs need no harness change.
 - Evidence per run: `artifacts/NAME-serial-TAG.log`,

@@ -1,12 +1,4 @@
 # vgate-python-archive v1
-# unit setup-01 lines=6
-import os
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-with open(os.path.join(share, "GOTABWM.DEMO"), "w") as f:
-    f.write("demo\n")
-print("seeded GOTABWM.DEMO (seat demo mode: bounded choreography)")
-# end setup-01
 # unit setup-02 lines=50
 import os, shutil, sys
 rd = os.environ["RUN_DIR"]
@@ -59,17 +51,6 @@ if os.path.exists(stale):
     os.remove(stale)
     print("cleared stale SESSION.TABS")
 # end setup-02
-# unit setup-03 lines=9
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "NOTE.ELF")
-if not os.path.exists(src):
-    sys.exit("NOTE.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-note.sh")
-shutil.copy(src, os.path.join(share, "NOTE.ELF"))
-print("staged NOTE.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "NOTE.ELF")))
-# end setup-03
 # unit setup-04 lines=20
 import os, shutil, sys
 rd = os.environ["RUN_DIR"]
@@ -104,18 +85,6 @@ shutil.copy(src, os.path.join(share, "WMRPCPROBE.ELF"))
 print("staged WMRPCPROBE.ELF into share (%d bytes)" %
       os.path.getsize(os.path.join(share, "WMRPCPROBE.ELF")))
 # end setup-05
-# unit setup-06 lines=10
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOTABAPP.ELF")
-if not os.path.exists(src):
-    sys.exit("GOTABAPP.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-tabapp.sh")
-shutil.copy(src, os.path.join(share, "GOTABAPP.ELF"))
-print("staged GOTABAPP.ELF into share (%d bytes)" %
-      os.path.getsize(os.path.join(share, "GOTABAPP.ELF")))
-# end setup-06
 # unit setup-07 lines=22
 import os, shutil, sys
 rd = os.environ["RUN_DIR"]

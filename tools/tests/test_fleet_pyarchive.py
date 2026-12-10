@@ -55,6 +55,20 @@ class TestPyarchive(unittest.TestCase):
                     canonical[body] = name
         self.assertEqual([], offenders)
 
+    def test_no_exact_duplicate_units_across_archives(self):
+        offenders = []
+        canonical = {}
+        for archive in sorted((ROOT / "tools/gate/spec-support").glob("*.pyar")):
+            order, bodies = pyarchive.read_units(archive)
+            for name in order:
+                body = bodies[name].encode("utf-8")
+                first = canonical.get(body)
+                if first is None:
+                    canonical[body] = (archive.name, name)
+                elif first[0] != archive.name:
+                    offenders.append("%s:%s duplicates %s:%s" % (archive.name, name, first[0], first[1]))
+        self.assertEqual([], offenders)
+
     def test_round_trip_preserves_exact_unit_bodies(self):
         units = [
             ("setup-01", "import sys\nprint(sys.argv)\n"),

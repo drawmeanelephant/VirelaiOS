@@ -10,17 +10,6 @@ shutil.copy(src, os.path.join(share, "GOCALC.ELF"))
 print("staged GOCALC.ELF into share (%d bytes)" %
       os.path.getsize(os.path.join(share, "GOCALC.ELF")))
 # end setup-01
-# unit setup-02 lines=9
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "NOTE.ELF")
-if not os.path.exists(src):
-    sys.exit("NOTE.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-note.sh")
-shutil.copy(src, os.path.join(share, "NOTE.ELF"))
-print("staged NOTE.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "NOTE.ELF")))
-# end setup-02
 # unit assert-A-python-01 lines=4
 import os
 settings = os.path.join(os.environ.get("VG_SHARE", ""), "SETTINGS.TXT")

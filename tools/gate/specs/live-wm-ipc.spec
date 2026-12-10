@@ -32,7 +32,7 @@ wm
 echo wmipc-a-done
 EOF
 
-vgate_setup_python_archive tools/gate/spec-support/live-wm-ipc.pyar setup-01
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-note-elf
 
 vgate_run B -- --screen '$RUN_DIR/screen' --via-virtio --cvc-snap --script '$RUN_DIR/sB.txt' --script-expect 'wmrpc: no-wm' --timeout 180
 

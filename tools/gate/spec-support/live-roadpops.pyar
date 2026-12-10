@@ -1,12 +1,4 @@
 # vgate-python-archive v1
-# unit assert-01-python-01 lines=6
-import os, sys
-out = open(os.path.join(os.environ["RUN_DIR"], "run-%s.out" % os.environ["VG_TAG"]), errors="replace").read()
-if "capture path: cacheDisplay fallback" in out:
-    print("note: cacheDisplay fallback (Screen Recording permission unavailable)")
-else:
-    print("all captures composited via ScreenCaptureKit")
-# end assert-01-python-01
 # unit assert-01-snapshot-01 lines=61
 import sys
 path = sys.argv[1]

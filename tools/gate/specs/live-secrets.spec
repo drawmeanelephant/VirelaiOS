@@ -23,7 +23,7 @@ secrets
 exec -u0 GOKEY.ELF bound-probe
 EOF
 
-vgate_setup_python_archive tools/gate/spec-support/live-secrets.pyar setup-01
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-gosh-elf
 
 # Seeded row values are generated independently below and never enter the probe at all.
 vgate_setup_python_archive tools/gate/spec-support/live-secrets.pyar setup-02

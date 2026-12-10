@@ -32,7 +32,7 @@ EOF
 # survives into artifacts/.
 # HOST PREREQUISITE (fails the gate honestly when missing):
 #   bash tools/go/build-gotop.sh   ->  .build/go/GOTOP.ELF
-vgate_setup_python_archive tools/gate/spec-support/live-n4-top-net.pyar setup-01
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-gotop-elf
 
 vgate_run 01 -- --display --input --screen '$RUN_DIR/gpu-screen' --net '$RUN_DIR/cap.bin' --script '$RUN_DIR/script-1.txt' --input-chords 'n,r,p' --input-chords-after 'top: open id=2' --script2 '$RUN_DIR/script-2.txt' --script2-after 'top: tab=procs' --script-expect 'done-top-net' --timeout 60
 

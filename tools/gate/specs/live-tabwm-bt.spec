@@ -32,7 +32,7 @@ vgate_file script3-02.txt <<'EOF'
 echo rx-m48-v2-ok
 EOF
 
-vgate_setup_python_archive tools/gate/spec-support/live-tabwm-bt.pyar setup-01
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-note-elf
 
 vgate_run 01 -- --screen '$RUN_DIR/screen' --via-virtio \
     --script '$RUN_DIR/script.txt' \

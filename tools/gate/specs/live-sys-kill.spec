@@ -20,7 +20,7 @@ EOF
 
 # HOST PREREQUISITE (fails the gate honestly when missing):
 #   bash tools/go/build-gotop.sh   ->  .build/go/GOTOP.ELF
-vgate_setup_python_archive tools/gate/spec-support/live-sys-kill.pyar setup-01
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-gotop-elf
 
 vgate_run 01 -- --display --input --script '$RUN_DIR/script1.txt' --script-after 'tasks user-el0 exited status=7' --input-string 'k' --input-string-after 'top: ready' --script2 '$RUN_DIR/script2.txt' --script2-after 'tasks user-exec exited status=137' --script-expect 'done-sys-kill' --timeout 75
 

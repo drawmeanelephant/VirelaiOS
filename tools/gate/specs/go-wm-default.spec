@@ -30,7 +30,7 @@ exec GOCALC.ELF
 wm
 EOF
 
-vgate_setup_python_archive tools/gate/spec-support/go-wm-default.pyar setup-02
+vgate_setup_python_archive tools/gate/spec-support/common.pyar seed-gotabwm-demo
 
 vgate_setup_python_archive tools/gate/spec-support/go-wm-default.pyar setup-03
 
