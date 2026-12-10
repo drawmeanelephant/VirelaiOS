@@ -1,0 +1,176 @@
+# vgate-python-archive v1
+# unit setup-01 lines=43
+import json, os, shutil, subprocess, sys
+run = os.environ["RUN_DIR"]
+prof = os.path.join(run, "prof.virelaivm")
+share = os.path.join(prof, "share")
+runner = os.path.join("host", "vm-runner", ".build", "release", "VMRunner")
+r = subprocess.run([runner, "--profile", prof, "--profile-init"],
+                   capture_output=True, text=True)
+if r.returncode != 0:
+    sys.exit("--profile-init refused the mint: " + r.stdout + r.stderr)
+src = os.path.join(".build", "go", "GOSNAP.ELF")
+if not os.path.exists(src):
+    sys.exit("GOSNAP.ELF missing (expected " + src + ") — build it first: "
+             "bash tools/go/build-gosnap.sh")
+shutil.copy(src, os.path.join(share, "GOSNAP.ELF"))
+# M125f (#2591): the crash legs also need the seat and its state client.
+# #3399: the neg leg's serial GOSH — the EL0-spawned callers it execs.
+for elf, tool in (("GOTABWM.ELF", "build-gotabwm.sh"),
+                  ("GOTABAPP.ELF", "build-tabapp.sh"),
+                  ("GOSH.ELF", "build-gosh.sh")):
+    s = os.path.join(".build", "go", elf)
+    if not os.path.exists(s):
+        sys.exit(elf + " missing (expected " + s + ") — build it first: "
+                 "bash tools/go/" + tool)
+    shutil.copy(s, os.path.join(share, elf))
+open(os.path.join(share, "SECRETS.TXT"), "w").write(
+    "#v1\nvsock-ctl\t0\t" + "a5" * 32 + "\n")
+# shim-only boot: the seat is the explicit opt-in, never the default wm.
+open(os.path.join(share, "SETTINGS.TXT"), "w").write("#v2\nwm=none\n")
+cfg_path = os.path.join(prof, "config.json")
+cfg = json.load(open(cfg_path))
+cfg.setdefault("devices", {})["share"] = False
+json.dump(cfg, open(cfg_path, "w"), indent=2, sort_keys=True)
+# #3399: the neg leg's serial-GOSH input. The monitor's exec lands GOSH
+# kernel-spawned (an operator class — the same console that runs
+# `vsock ctl` verbatim), so every ctl caller below is an EL0 CHILD of
+# that shell (spawned_by = the shell's pid), never an operator class.
+open(os.path.join(run, "gosh-neg.bin"), "wb").write(
+    ("exec GOSH.ELF -c suspend\r"
+     + "exec GOSNAP.ELF save NEG1\r"
+     + "exec GOSNAP.ELF restore NEG1 confirm\r"
+     + "echo neg-done\r").encode())
+print("staged profile share (GOSNAP.ELF + vsock-ctl credential), "
+      "devices.share=false")
+# end setup-01
+# unit assert-ops-b-python-01 lines=5
+import os
+from pathlib import Path
+snap = Path(os.environ["RUN_DIR"]) / "prof.virelaivm" / "share" / "SNAPSHOTS" / "BASE.vzsave"
+assert snap.exists() and snap.stat().st_size > 0, "consent-less rm deleted BASE"
+print("BASE survived the consent ask")
+# end assert-ops-b-python-01
+# unit assert-ops-c-python-01 lines=10
+import os, sys
+from pathlib import Path
+prof = Path(os.environ["RUN_DIR"]) / "prof.virelaivm"
+staged = prof / "saved-state" / "state.vzsave"
+snapdir = prof / "share" / "SNAPSHOTS"
+assert staged.exists() and staged.stat().st_size > 0, \
+    "restore never staged state.vzsave"
+assert not (snapdir / "BASE.vzsave").exists(), "rm BASE confirm left the file"
+assert not (snapdir / "BASE.vzsave.part").exists(), "a .part write leaked"
+print("state.vzsave staged (%d bytes); BASE deleted by rm" % staged.stat().st_size)
+# end assert-ops-c-python-01
+# unit assert-ld-python-01 lines=18
+import os, sys
+from pathlib import Path
+run = Path(os.environ["RUN_DIR"])
+out = Path(os.environ["RUN_DIR"], "run-%s.out" % os.environ["VG_TAG"]).read_bytes()
+sp = Path(os.environ["VG_SER"])
+serial = sp.read_bytes() if sp.exists() else b""
+assert b"VirelaiOS kernel has seized control." not in serial, "a restore never boots"
+if b"SUSPEND-RESUME: restore refused code=12" in out:
+    print("bound: restoreMachineStateFrom -> VZErrorDomain Code=12 (M119e)")
+    sys.exit(0)
+assert b"SUSPEND-RESUME: restored" in out, out[-800:]
+# Restored: the guest continued mid-`gosnap save BASE`; the clipboard
+# holds the PRE-snapshot text and the post-save set is gone with the
+# rewind.
+for needle in (b"clip: snap-clip-1", b"gosnap-ld-done"):
+    assert needle in serial, (needle, serial[-1500:])
+assert b"snap-clip-2" not in serial, "post-snapshot state survived the restore"
+print("resume: earlier state observed — clip=snap-clip-1, post-save change rewound")
+# end assert-ld-python-01
+# unit assert-crash-python-01 lines=12
+import os, sys
+from pathlib import Path
+share = Path(os.environ["RUN_DIR"]) / "prof.virelaivm" / "share"
+vz = share / "SNAPSHOTS" / "CRASH0.vzsave"
+assert vz.exists() and vz.stat().st_size > 0, "CRASH0.vzsave was never parked"
+last = (share / "CRASHSNAP.LAST").read_bytes()
+assert last == b"CRASH0\n", "LAST = %r" % last
+b = (share / "SESSION.TABS").read_bytes()
+assert b"gotabapp state v1: hello strip" in b, \
+    "the crash save's session file dropped the app's blob"
+print("CRASH0 parked (%d bytes), LAST offers it, blob rides .tabs" %
+      vz.stat().st_size)
+# end assert-crash-python-01
+# unit assert-offer-python-01 lines=12
+import os
+from pathlib import Path
+prof = Path(os.environ["RUN_DIR"]) / "prof.virelaivm"
+staged = prof / "saved-state" / "state.vzsave"
+vz = prof / "share" / "SNAPSHOTS" / "CRASH0.vzsave"
+assert staged.exists() and staged.stat().st_size > 0, "restore never staged"
+assert staged.read_bytes() == vz.read_bytes(), \
+    "the staged image is not byte-identical to CRASH0"
+assert not (prof / "share" / "CRASHSNAP.LAST").exists(), \
+    "the answered offer's LAST was not consumed"
+print("toast Restore staged state.vzsave (%d bytes); LAST consumed" %
+      staged.stat().st_size)
+# end assert-offer-python-01
+# unit assert-ld-crash-python-01 lines=16
+import os, sys
+from pathlib import Path
+out = Path(os.environ["RUN_DIR"], "run-%s.out" % os.environ["VG_TAG"]).read_bytes()
+serial = Path(os.environ["VG_SER"]).read_bytes() if Path(os.environ["VG_SER"]).exists() else b""
+assert b"VirelaiOS kernel has seized control." not in serial, "a restore never boots"
+if b"SUSPEND-RESUME: restore refused code=12" in out:
+    print("bound: restoreMachineStateFrom -> VZErrorDomain Code=12 (M119e)")
+    sys.exit(0)
+assert b"SUSPEND-RESUME: restored" in out, out[-800:]
+# Restored: the crash arm completed on the resumed timeline — the restarted
+# client's restore_state took the pre-crash blob back.
+for needle in (b"gotabwm: crashsnap save CRASH0 ok",
+               b"gotabwm: crash restart GOTABAPP.ELF",
+               b"gotabapp: state restored len=30"):
+    assert needle in serial, (needle, serial[-1500:])
+print("resume: crash arm completed — CRASH0 saved, GOTABAPP restarted, blob restored")
+# end assert-ld-crash-python-01
+# unit assert-windowed-python-01 lines=5
+import os
+from pathlib import Path
+snap = Path(os.environ["RUN_DIR"]) / "prof.virelaivm" / "share" / "SNAPSHOTS" / "WINBASE.vzsave"
+assert snap.exists() and snap.stat().st_size > 0, "WINBASE was never parked"
+print("WINBASE parked (%d bytes), listed by the window" % snap.stat().st_size)
+# end assert-windowed-python-01
+# unit assert-cap-python-01 lines=13
+import os
+from pathlib import Path
+snaps = Path(os.environ["RUN_DIR"]) / "prof.virelaivm" / "share" / "SNAPSHOTS"
+named = sorted(p.name for p in snaps.glob("*.vzsave") if not p.name.startswith("CRASH"))
+assert named == ["CAP%d.vzsave" % i for i in range(2, 10)], named
+assert (snaps / "CRASH0.vzsave").exists(), "the exempt rotation was touched"
+assert (snaps / "CAP6.pin").exists(), "the pin marker is missing"
+assert not (snaps / "WINBASE.vzsave").exists(), "WINBASE survived the cap"
+assert not (snaps / "CAP0.vzsave").exists() and not (snaps / "CAP1.vzsave").exists()
+staged = Path(os.environ["RUN_DIR"]) / "prof.virelaivm" / "saved-state" / "state.vzsave"
+assert staged.read_bytes() == (snaps / "CAP6.vzsave").read_bytes(), \
+    "the staged image is not byte-identical to the pinned survivor"
+print("cap held at 8 named (CAP2..CAP9); CAP6 pinned+staged; CRASH0 exempt")
+# end assert-cap-python-01
+# unit assert-capld-python-01 lines=13
+import os, sys
+from pathlib import Path
+out = Path(os.environ["RUN_DIR"], "run-%s.out" % os.environ["VG_TAG"]).read_bytes()
+sp = Path(os.environ["VG_SER"])
+serial = sp.read_bytes() if sp.exists() else b""
+assert b"VirelaiOS kernel has seized control." not in serial, "a restore never boots"
+if b"SUSPEND-RESUME: restore refused code=12" in out:
+    print("bound: restoreMachineStateFrom -> VZErrorDomain Code=12 (M119e)")
+    sys.exit(0)
+assert b"SUSPEND-RESUME: restored" in out, out[-800:]
+for needle in (b"clip: cap-witness-6", b"gosnap-capld-done"):
+    assert needle in serial, (needle, serial[-1500:])
+print("resume: the pinned survivor booted — clip=cap-witness-6")
+# end assert-capld-python-01
+# unit assert-neg-python-01 lines=6
+import os
+from pathlib import Path
+share = Path(os.environ["RUN_DIR"]) / "prof.virelaivm" / "share"
+assert not (share / "SNAPSHOTS" / "NEG1.vzsave").exists(), \
+    "an EL0-spawned child parked a snapshot"
+print("neg: no NEG1.vzsave — the slot-93 gate refused all three verbs")
+# end assert-neg-python-01

@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -38,6 +39,16 @@ COPY_README_BUILD_COMMAND = (
     "Path('bin').mkdir(exist_ok=True); "
     "Path('bin/tool').write_text(Path('README').read_text())\""
 )
+
+
+def spec_python_surface(spec):
+    """Return a spec plus the Python archive bodies its DSL references."""
+    path = ROOT / "tools/gate/specs" / (spec + ".spec")
+    pieces = [path.read_text(encoding="utf-8")]
+    archives = sorted(set(re.findall(r"tools/gate/spec-support/[A-Za-z0-9_.-]+\.pyar", pieces[0])))
+    for relative in archives:
+        pieces.append((ROOT / relative).read_text(encoding="utf-8"))
+    return "\n".join(pieces)
 
 
 class TestFleetOracle(unittest.TestCase):
@@ -1342,7 +1353,7 @@ class TestFleetOracle(unittest.TestCase):
         pins = oracle.load_pins(ROOT / "tools/lib/oracles.tsv")
         for pin in pins.values():
             for spec in pin.consuming_specs:
-                text = (ROOT / "tools/gate/specs" / (spec + ".spec")).read_text(encoding="utf-8")
+                text = spec_python_surface(spec)
                 self.assertIn(
                     'oracle.resolve_or_exit("%s")' % pin.name,
                     text,
@@ -1350,14 +1361,14 @@ class TestFleetOracle(unittest.TestCase):
                 )
 
     def test_live_doom_seed_assertion_uses_run_scoped_oracle_copy(self):
-        text = (ROOT / "tools/gate/specs/live-doom.spec").read_text(encoding="utf-8")
+        text = spec_python_surface("live-doom")
         self.assertIn('seed_probe = os.path.join(run, "doom-publisher.seed")', text)
         self.assertIn('seed = open(os.path.join(run, "doom-publisher.seed")', text)
         self.assertNotIn('os.environ.get("DOOM_ENGINE_DIR")', text)
         self.assertNotIn('os.path.abspath("../doom-engine")', text)
 
     def test_go_flint_rev3_compatibility_export_uses_the_oracle_boundary(self):
-        text = (ROOT / "tools/gate/specs/go-flint.spec").read_text(encoding="utf-8")
+        text = spec_python_surface("go-flint")
         self.assertIn("oracle.export_revision_or_exit(", text)
         self.assertIn('rev3_env = oracle.build_environment(rev3_root)', text)
         self.assertIn('["zig", "build"], cwd=rev3_root, env=rev3_env', text)

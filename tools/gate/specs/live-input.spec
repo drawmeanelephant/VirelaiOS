@@ -12,19 +12,7 @@ vgate_file script-virtio.txt <<'EOF'
 echo i3-virtio-pre
 EOF
 
-vgate_setup_python <<'PY'
-import os
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-key_ctl = "a5" * 32
-key_input = "5a" * 32
-open(os.path.join(share, "SECRETS.TXT"), "w").write(
-    "#v1\nvsock-ctl\t0\t" + key_ctl + "\nvsock-input\t0\t" + key_input + "\n"
-)
-alt = os.path.join(os.environ["RUN_DIR"], "nokey-share")
-os.makedirs(alt, exist_ok=True)
-open(os.path.join(alt, "SECRETS.TXT"), "w").write("#v1\nhost-int\t1000\t" + "00" * 32 + "\n")
-print("staged vsock-input shares (keyed + nokey)")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-input.pyar setup-01
 
 vgate_file script-vsock-input.txt <<'EOF'
 vsock input
@@ -52,16 +40,7 @@ vgate_assert A serial-contains "events=6"
 vgate_assert A serial-absent "[EXC] parking:"
 vgate_assert A serial-count "input: usb consumed slot=0x0000000000000001 len=0x0000000000000008" 6
 vgate_assert A serial-absent "cvspike: q3 armed"
-vgate_assert A python <<'PY'
-import os, re
-from pathlib import Path
-
-serial = Path(os.environ["VG_SER"]).read_text(errors="replace")
-reports = re.findall(r"input: armed=1 fifo=\d+/\d+ dropped=(\d+) events=(\d+)\b", serial)
-if ("0", "6") not in reports:
-    raise SystemExit("native USB keyboard sequence incomplete or FIFO dropped input")
-print("native USB keyboard sequence completed without FIFO drops")
-PY
+vgate_assert A python-archive tools/gate/spec-support/live-input.pyar assert-A-python-01
 
 # --- Phase 2: custom-virtio INPUT queue ---
 vgate_run B -- \
@@ -91,14 +70,7 @@ vgate_assert C serial-contains "events=24"
 vgate_assert C serial-count "input: usb consumed slot=0x0000000000000001 len=0x0000000000000008" 24
 vgate_assert C serial-absent "cvspike: q3 armed"
 vgate_assert C serial-absent "[EXC] parking:"
-vgate_assert C python <<'PY'
-import os, re
-from pathlib import Path
-serial = Path(os.environ["VG_SER"]).read_text(errors="replace")
-if not re.search(r"input: armed=1 fifo=\d+/\d+ dropped=0 events=24\b", serial):
-    raise SystemExit("native USB wrap sequence incomplete or FIFO dropped input")
-print("native USB completion consumption and typed wrap sequence observed")
-PY
+vgate_assert C python-archive tools/gate/spec-support/live-input.pyar assert-C-python-01
 
 # --- Phase D: authenticated saveable vsock input, parallel to custom queue 3 ---
 # `input\n` first proves ordinary keyboard decode (the command runs; because
@@ -124,22 +96,7 @@ vgate_assert D serial-contains "malformed=0 dropped=0"
 vgate_assert D serial-absent "input: usb consumed"
 vgate_assert D serial-absent "cvspike: q3 armed"
 vgate_assert D serial-absent "[EXC] parking:"
-vgate_assert D python <<'PY'
-import os, re
-serial = open(os.environ["VG_SER"], errors="replace").read()
-rows = re.findall(r"vsock-input: armed frames=(\d+) malformed=(\d+) dropped=(\d+)", serial)
-if not rows:
-    raise SystemExit("missing vsock-input status row")
-input_rows = re.findall(r"input: armed=[01] fifo=\d+/64 dropped=0 events=(\d+)\b", serial)
-if not input_rows or int(input_rows[-1]) < 6:
-    raise SystemExit("missing ordinary input monitor row with at least the six input-command events")
-frames, malformed, dropped = map(int, rows[-1])
-# 25 injected characters are two keyboard frames each; the final Enter's
-# release can still be behind the shell's status read, so 49 is the floor.
-if frames < 49 or frames > 50 or malformed != 0 or dropped != 0:
-    raise SystemExit(f"bad vsock-input counters frames={frames} malformed={malformed} dropped={dropped}")
-print(f"vsock-input counters observed frames={frames} malformed=0 dropped=0")
-PY
+vgate_assert D python-archive tools/gate/spec-support/live-input.pyar assert-D-python-01
 
 # Fail-closed posture: a valid share without the vsock-input row arms no
 # listener, and the guest refuses before connecting.

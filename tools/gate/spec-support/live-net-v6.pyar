@@ -1,0 +1,80 @@
+# vgate-python-archive v1
+# unit setup-01 lines=77
+import os, ipaddress
+
+GUEST = bytes([0x02, 0, 0, 0, 0, 1])
+HOST = bytes([0x02, 0, 0, 0, 0, 2])
+LL = ipaddress.IPv6Address("fe80::ff:fe00:1").packed
+G6 = ipaddress.IPv6Address("2001:db8:64::ff:fe00:1").packed
+RT = ipaddress.IPv6Address("fe80::ff:fe00:2").packed
+PEER = ipaddress.IPv6Address("2001:db8:64::ff:fe00:2").packed
+OFF = ipaddress.IPv6Address("2001:db8:99::1").packed
+ALLR = ipaddress.IPv6Address("ff02::2").packed
+ALLR_MAC = bytes([0x33, 0x33, 0, 0, 0, 2])
+UNSPEC = bytes(16)
+
+def snm(a):
+    return bytes([0xff, 0x02]) + bytes(9) + bytes([0x01, 0xff]) + a[13:16]
+
+def snm_mac(a):
+    return bytes([0x33, 0x33, 0xff]) + a[13:16]
+
+def cksum6(src, dst, msg, nh):
+    s = 0
+    for i in range(0, 16, 2):
+        s += (src[i] << 8) | src[i + 1]
+        s += (dst[i] << 8) | dst[i + 1]
+    s += (len(msg) >> 16) + (len(msg) & 0xffff) + nh
+    i = 0
+    while i + 1 < len(msg):
+        s += (msg[i] << 8) | msg[i + 1]
+        i += 2
+    if i < len(msg):
+        s += msg[i] << 8
+    while s >> 16:
+        s = (s & 0xffff) + (s >> 16)
+    return (~s) & 0xffff
+
+def v6hdr(dst_mac, src_mac, nh, hop, src, dst, msg):
+    return (dst_mac + src_mac + b"\x86\xdd" + b"\x60\x00\x00\x00"
+            + len(msg).to_bytes(2, "big") + bytes([nh, hop]) + src + dst + msg)
+
+def dad_ns(target):
+    m = bytes([135, 0, 0, 0]) + bytes(4) + target
+    m = m[:2] + cksum6(UNSPEC, snm(target), m, 58).to_bytes(2, "big") + m[4:]
+    return v6hdr(snm_mac(target), GUEST, 58, 255, UNSPEC, snm(target), m)
+
+def rs():
+    m = bytes([133, 0, 0, 0]) + bytes(4) + bytes([1, 1]) + GUEST
+    m = m[:2] + cksum6(LL, ALLR, m, 58).to_bytes(2, "big") + m[4:]
+    return v6hdr(ALLR_MAC, GUEST, 58, 255, LL, ALLR, m)
+
+def ns(target):
+    m = bytes([135, 0, 0, 0]) + bytes(4) + target + bytes([1, 1]) + GUEST
+    m = m[:2] + cksum6(LL, snm(target), m, 58).to_bytes(2, "big") + m[4:]
+    return v6hdr(snm_mac(target), GUEST, 58, 255, LL, snm(target), m)
+
+def echo_req(dst_ip, dst_mac, seq):
+    m = bytes([128, 0, 0, 0]) + bytes([0, 1]) + seq.to_bytes(2, "big") + bytes([1, 2, 3, 4])
+    m = m[:2] + cksum6(G6, dst_ip, m, 58).to_bytes(2, "big") + m[4:]
+    return v6hdr(dst_mac, GUEST, 58, 64, G6, dst_ip, m)
+
+run_dir = os.environ["RUN_DIR"]
+LL99 = ipaddress.IPv6Address("fe80::99").packed
+UNS = ipaddress.IPv6Address("2001:db8:64::99").packed
+
+# p1 TX stream — script-driven transmits wait for 'net: v6 rs=3', so the
+# whole bounded train precedes the resolve/echo frames (deterministic).
+p1 = (dad_ns(LL) + rs() + dad_ns(G6) + rs() + rs()
+      + ns(PEER) + echo_req(PEER, HOST, 1)
+      + ns(RT) + echo_req(OFF, HOST, 2))
+open(os.path.join(run_dir, "p1.want"), "wb").write(p1)
+
+# p2 — the unlisted-target leg: same SLAAC stream + one unanswered NS.
+p2 = dad_ns(LL) + rs() + dad_ns(G6) + rs() + rs() + ns(UNS)
+open(os.path.join(run_dir, "p2.want"), "wb").write(p2)
+
+# p3 — flags-off: no RA, no global, one unanswered resolve-NS.
+p3 = dad_ns(LL) + rs() + rs() + rs() + ns(LL99)
+open(os.path.join(run_dir, "p3.want"), "wb").write(p3)
+# end setup-01

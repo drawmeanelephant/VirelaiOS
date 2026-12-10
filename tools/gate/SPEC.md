@@ -22,6 +22,9 @@ vgate_setup_python <<'PY'          # python3 hook, $RUN_DIR env (repeatable,
 ...                                #   in order; nonzero exit is runner-error,
 ...                                #   except the blocked-prereq status below)
 PY
+vgate_setup_python_archive PATH UNIT
+                                   # same execution contract; body is UNIT in
+                                   # the repo-relative pyarchive at PATH
 vgate_lease PORT                   # lease fixed host loopback listener PORT
                                    #   through tools/lib/port_guard.py before
                                    #   any payload file or setup hook runs
@@ -130,6 +133,8 @@ Assert KINDs (serial = the run's `vm-serial.log` copy; output = runner stdout):
 | `share-contains` | RELPATH STR | the armed share's `RELPATH` exists and STR occurs in it (fixed-string; copied to evidence) |
 | `snapshot` | GLOB + python on stdin | newest `$RUN_DIR/GLOB` exists and the python (path as `sys.argv[1]`, `sys.exit(str)` fails) passes; snapshot copied to evidence |
 | `python` | python on stdin | hook passes (`$RUN_DIR`/`$VG_SER`/`$VG_TAG`/`$VG_SHARE` env; nonzero exit fails) |
+| `python-archive` | PATH UNIT | exactly the `python` contract, with the body extracted from `UNIT` in the pyarchive at repo-relative `PATH` |
+| `snapshot-archive` | GLOB PATH UNIT | exactly the `snapshot` contract, with the body extracted from `UNIT` in the pyarchive at repo-relative `PATH` |
 
 Rules:
 
@@ -159,6 +164,13 @@ Rules:
   harness re-appends the single trailing newline `$(cat)` strips — a
   missing terminator glues the last script line to the next forwarded
   chunk and the guest executes them as one line).
+- Python archive paths are repo-relative and must not escape the repo. A
+  `.pyar` file is a length-prefixed archive of independent Python bodies,
+  not an importable module: the harness extracts the named unit and executes
+  it exactly as it executed the equivalent inline heredoc. Use
+  `python3 tools/gate/pyarchive.py check PATH` after editing one. New Python
+  belongs in archives; new inline Python requires the same scrutiny as an
+  intentional exception.
 - Runner flags are **passthrough** — the harness never enumerates the
   VMRunner surface, so new runner knobs need no harness change.
 - Evidence per run: `artifacts/NAME-serial-TAG.log`,

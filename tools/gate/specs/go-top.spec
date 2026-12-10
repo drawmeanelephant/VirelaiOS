@@ -133,201 +133,7 @@ vgate_file script3u.txt <<'EOF'
 exec GOTOP.ELF
 EOF
 
-vgate_setup_python <<'PY'
-import json, os, shutil, subprocess, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOTOP.ELF")
-if not os.path.exists(src):
-    sys.exit("GOTOP.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-gotop.sh")
-shutil.copy(src, os.path.join(share, "GOTOP.ELF"))
-print("staged GOTOP.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "GOTOP.ELF")))
-gsrc = os.path.join(".build", "go", "GOSCALE.ELF")
-if not os.path.exists(gsrc):
-    sys.exit("GOSCALE.ELF missing (expected " + gsrc + ") - build it first: "
-             "bash tools/go/build-go.sh tools/go/smpscale.go")
-shutil.copy(gsrc, os.path.join(share, "GOSCALE.ELF"))
-print("staged GOSCALE.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "GOSCALE.ELF")))
-psrc = os.path.join(".build", "go", "PULSE.ELF")
-if not os.path.exists(psrc):
-    sys.exit("PULSE.ELF missing (expected " + psrc + ") - build it first: "
-             "bash tools/go/build-pulse.sh")
-shutil.copy(psrc, os.path.join(share, "PULSE.ELF"))
-print("staged PULSE.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "PULSE.ELF")))
-# M109c run 05: the agent-activity leg. Stage the audit lane AGENT/AUDIT/
-# would carry after an AGENTD session — four RCPT files, one with a
-# deliberately bad MAC — plus the agent-hmac row GOTOP shares with
-# AGENTD.ELF (ADR 0052 D4; GOTOP.ELF must be uid_system-owned for the
-# app-bound row to be served, hence the OWNERS.TXT entry).
-import hashlib as _hashlib, hmac as _hmac
-KEY = "a5" * 32
-# M205d (#3811): the second lane's own row — assist-hmac, one uid_user
-# credential on the GOASSIST.ELF,GOTOP.ELF allowlist. AGENTD holds
-# neither; GOTOP verifies both lanes with two different keys.
-AKEY = "b5" * 32
-open(os.path.join(share, "SECRETS.TXT"), "w").write(
-    "#v1\n" + "agent-hmac\t1000\t" + KEY + "\tAGENTD.ELF,GOTOP.ELF\n" +
-    "assist-hmac\t1000\t" + AKEY + "\tGOASSIST.ELF,GOTOP.ELF\n")
-open(os.path.join(share, "OWNERS.TXT"), "w").write(
-    "#v1\nGOTOP.ELF\t644\t0\t-\n")
-adir = os.path.join(share, "AGENT", "AUDIT")
-os.makedirs(adir, exist_ok=True)
-
-
-def rcpt(seq, agent, verb, args, result, forge=False, epoch="01020304"):
-    line = ('{"seq":%d,"epoch":"%s","agent":"%s","verb":"%s",'
-            '"args":%s,"ts":1761234567,"mono":42,"result":"%s"}'
-            % (seq, epoch, agent, verb, args, result))
-    mac = _hmac.new(KEY.encode(), line.encode(), _hashlib.sha256).hexdigest()
-    if forge:
-        mac = ("0" if mac[0] != "0" else "1") + mac[1:]
-    return (line + "\n" + mac + "\n").encode()
-
-
-open(os.path.join(adir, "RCPT-01020304-00000001"), "wb").write(
-    rcpt(1, "-", "session", '{"event":"open"}', "ok"))
-open(os.path.join(adir, "RCPT-01020304-00000002"), "wb").write(
-    rcpt(2, "devin", "fs.write",
-         '{"path":"HELLO.TXT","size":27,"sha256_8":"01234567"}', "ok"))
-open(os.path.join(adir, "RCPT-01020304-00000003"), "wb").write(
-    rcpt(3, "viewer", "fs.read", '{"path":"SEED.TXT"}', "cap_required:file"))
-open(os.path.join(adir, "RCPT-01020304-00000004"), "wb").write(
-    rcpt(4, "mallory", "gosh.run", '{"cmd":"rm -rf /"}', "ok", forge=True))
-# A second-epoch receipt from an older boot — the lane keeps it, the view
-# shows it verified. The epoch field must match the name (the F4 #3391
-# name binding): a real writer emits both from the same draw.
-open(os.path.join(adir, "RCPT-00aa11bb-00000007"), "wb").write(
-    rcpt(7, "ghost", "proc.list", '{}', "ok", epoch="00aa11bb"))
-# #3391 F4: a replayed receipt — seq-2's verified body under a fresh
-# name — marks forged like any other planting.
-open(os.path.join(adir, "RCPT-01020304-00000008"), "wb").write(
-    rcpt(2, "devin", "fs.write",
-         '{"path":"HELLO.TXT","size":27,"sha256_8":"01234567"}', "ok"))
-# Foreign files the view must skip.
-open(os.path.join(adir, "RCPT-01020304-0000000~"), "wb").write(b"tmp\n")
-open(os.path.join(adir, "OTHER.TXT"), "wb").write(b"x\n")
-print("staged audit lane (6 receipts, 1 forged, 1 replayed, + noise files)")
-# M205d (#3811): GOASSIST's act lane — the same record shape under its
-# own store, MAC'd under assist-hmac, plus the caller field naming
-# GOASSIST.ELF. One receipt verifies; one carries a one-byte tamper of
-# line 1 under its intact MAC (bad-mac).
-sdir = os.path.join(share, "ASSIST", "AUDIT")
-os.makedirs(sdir, exist_ok=True)
-
-
-def arcpt(seq, agent, verb, args, result, tamper=False, epoch="10111213"):
-    line = ('{"seq":%d,"epoch":"%s","agent":"%s","caller":"GOASSIST.ELF",'
-            '"verb":"%s","args":%s,"ts":1761234567,"mono":42,"result":"%s"}'
-            % (seq, epoch, agent, verb, args, result))
-    mac = _hmac.new(AKEY.encode(), line.encode(), _hashlib.sha256).hexdigest()
-    if tamper:
-        line = line[:20] + "X" + line[21:]
-    return (line + "\n" + mac + "\n").encode()
-
-
-open(os.path.join(sdir, "RCPT-10111213-00000001"), "wb").write(
-    arcpt(1, "C0001", "proc.list", '{}', "ok"))
-open(os.path.join(sdir, "RCPT-10111213-00000002"), "wb").write(
-    arcpt(2, "C0001", "fs.read", '{"path":"C0001.CHAT"}', "ok", tamper=True))
-open(os.path.join(sdir, "NOISE.TXT"), "wb").write(b"x\n")
-print("staged assist lane (2 receipts, 1 tampered, + noise)")
-# M111d run 06: GPUTRIANGLE.ELF is the compute-submit fixture — its `gemm`
-# journey is the real slot-90 workload whose counters the gpu tab must show.
-trsrc = os.path.join(".build", "go", "GPUTRIANGLE.ELF")
-if not os.path.exists(trsrc):
-    sys.exit("GPUTRIANGLE.ELF missing (expected " + trsrc + ") - build it first: "
-             "bash tools/go/build-gputriangle.sh")
-shutil.copy(trsrc, os.path.join(share, "GPUTRIANGLE.ELF"))
-print("staged GPUTRIANGLE.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "GPUTRIANGLE.ELF")))
-# M113e run 07 (issue #2421): the trust tab leg. CONFINE.BIN/GRANTD.BIN
-# are byte-identical TCP.BIN copies (live-trust-grants' controlled
-# variable — rows key the recorded name): CONFINE rides a confined
-# wildcard row (file only, so its socket path receipts audit:net_denied
-# while still connecting — audit records, does not refuse), GRANTD a
-# HASH-BOUND row pinned to the bytes staged here. STORE.TXT carries
-# GRANTD's signed ReleaseCaps declaration and stream name; the FLINT
-# stream replica under FLINT/streams/ is what ADR 0055 D5 derives the
-# publisher fingerprint from (the head change's author key). The OWNERS
-# rows split the two images' recorded owner uid (GRANTD operator-
-# provisioned uid_system, CONFINE the uid_user default). No other leg's
-# exec name is rowed, so GRANTS.TXT leaves their posture at baseline.
-tcp = os.path.join(share, "TCP.BIN")
-if not os.path.exists(tcp):
-    sys.exit("TCP.BIN missing from the seeded share - zig build first")
-for dst in ("CONFINE.BIN", "GRANTD.BIN"):
-    shutil.copyfile(tcp, os.path.join(share, dst))
-grantd_sha = _hashlib.sha256(
-    open(os.path.join(share, "GRANTD.BIN"), "rb").read()).hexdigest()
-open(os.path.join(share, "GRANTS.TXT"), "w").write(
-    "#v1\n"
-    "CONFINE.BIN\t*\tfile\n"
-    "GRANTD.BIN\t" + grantd_sha + "\tfile,net\n")
-with open(os.path.join(share, "OWNERS.TXT"), "a") as f:
-    f.write("GRANTD.BIN\t644\t0\t-\n")
-TRUST_STREAM = "0199de2d-dc00-7000-8000-00000000f020"
-TRUST_HEAD = "0199de2d-dc00-7000-8000-00000000f021"
-TRUST_PUB = "0123abcd" * 8
-tdir = os.path.join(share, "FLINT", "streams")
-os.makedirs(tdir, exist_ok=True)
-open(os.path.join(tdir, TRUST_STREAM + ".json"), "w").write(
-    '{"id":"%s","name":"trustrel","head":"%s","created":1760000000000,'
-    '"forked_from":null}\n' % (TRUST_STREAM, TRUST_HEAD))
-open(os.path.join(tdir, TRUST_STREAM + ".jsonl"), "w").write(
-    '{"id":"%s","parent":null,"stream":"%s","ts":1760000000000,'
-    '"author":"%s","message":"release","ops":[],"merged":null,'
-    '"sig":"%s"}\n' % (TRUST_HEAD, TRUST_STREAM, TRUST_PUB, "00" * 64))
-open(os.path.join(share, "STORE.TXT"), "w").write(
-    "#v1\n"
-    "name=GRANTD.BIN stream=trustrel head=" + TRUST_HEAD +
-    " sha256=" + grantd_sha +
-    " caps=file,net prev_head=- prev_sha256=- prev_caps=- prev_row=-\n")
-print("staged trust fixtures: confined+hash-bound rows, store entry, "
-      "stream replica (grantd sha256=%s)" % grantd_sha)
-# M128d run 08 (issue #2608): the profile-info leg. One minted
-# .virelaivm arms this boot — the bundle's name (prof) is the answer's
-# profile field — pointed at a private base.img whose .prev sibling makes
-# rollback true, while the seeded cvc share carries exactly two named
-# SNAPSHOTS members and the uid_system vsock-ctl credential (the cvc
-# channel wins the guest's SECRETS.TXT read on a both-armed boot, and the
-# host's snapshot count reads the armed share — both are the seeded one).
-with open(os.path.join(share, "SECRETS.TXT"), "a") as f:
-    f.write("vsock-ctl\t0\t" + KEY + "\n")
-snapdir = os.path.join(share, "SNAPSHOTS")
-os.makedirs(snapdir, exist_ok=True)
-for n in ("ALPHA", "BETA"):
-    open(os.path.join(snapdir, n + ".vzsave"), "wb").write(b"snap\n")
-prof = os.path.join(rd, "prof.virelaivm")
-if not os.path.exists(prof):
-    base = os.path.join(rd, "base.img")
-    shutil.copyfile(os.path.join("artifacts", "disk.img"), base)
-    open(base + ".prev", "wb").write(b"prev\n")
-    runner = os.path.join("host", "vm-runner", ".build", "release", "VMRunner")
-    r = subprocess.run([runner, "--profile", prof, "--profile-init"],
-                       capture_output=True, text=True)
-    if r.returncode != 0:
-        sys.exit("--profile-init refused the mint: " + r.stdout + r.stderr)
-    cfg_path = os.path.join(prof, "config.json")
-    cfg = json.load(open(cfg_path))
-    cfg["baseImage"] = base
-    cfg.setdefault("devices", {})["share"] = False
-    json.dump(cfg, open(cfg_path, "w"), indent=2, sort_keys=True)
-    print("minted profile fixture: base.img+.prev, 2 snapshots, ctl credential")
-# M192d runs 10/11 (issue #3249): the appver state legs seat GOTABWM — the
-# snapshot chord and SESSION.TABS restore are Go-seat features. Staging the
-# binary arms the kernel's compiled wm=gotabwm autostart on EVERY leg of
-# this spec, so wm=none keeps runs 01-09 seatless exactly as before (their
-# `tabwm start` / direct execs are unaffected); runs 10/11 exec the seat
-# from the monitor (the go-emoji/go-term idiom).
-gsrc = os.path.join(".build", "go", "GOTABWM.ELF")
-if not os.path.exists(gsrc):
-    sys.exit("GOTABWM.ELF missing (expected " + gsrc + ") - build it first: "
-             "bash tools/go/build-gotabwm.sh")
-shutil.copy(gsrc, os.path.join(share, "GOTABWM.ELF"))
-with open(os.path.join(share, "SETTINGS.TXT"), "w") as f:
-    f.write("#v2\nwm=none\n")
-print("staged GOTABWM.ELF + SETTINGS.TXT wm=none")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-top.pyar setup-01
 
 vgate_run 01 -- \
     --screen '$RUN_DIR/screen' \
@@ -358,44 +164,7 @@ vgate_assert 01 serial-absent '[EXC] parking:'
 
 # The kill is real: the pid GOTOP ARMED is the pid its own listing showed for
 # COUNTER.BIN, the listing came first, and the counter stops afterwards.
-vgate_assert 01 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-lines = ser.splitlines()
-listed = next((i for i, l in enumerate(lines)
-               if l.startswith("top: row pid=") and "name=COUNTER.BIN state=running" in l), None)
-if listed is None:
-    sys.exit("FAIL: GOTOP never listed COUNTER.BIN as a running row")
-m = re.search(r"top: row pid=(\d+) name=COUNTER\.BIN state=running", lines[listed])
-pid = m.group(1)
-killed = next((i for i, l in enumerate(lines) if l.strip() == "top: kill pid=" + pid), None)
-if killed is None:
-    cands = [repr(l) for l in lines if "top: kill" in l]
-    sys.exit("FAIL: no exact `top: kill pid=%s` for the listed COUNTER.BIN row; saw: %s"
-             % (pid, "; ".join(cands) or "nothing"))
-if killed < listed:
-    sys.exit("FAIL: the kill preceded the listing it names")
-# SMP caveat (observed 2026-10-12): sys_kill only ARMS the task — the
-# kill_pending flag converts to status 137 at the counter's next resume — so
-# a counter mid-quantum on another core can land ONE more `counter: alive`
-# between the arm marker and its exit report. The hard invariant is zero
-# markers after the kernel's own `exited status=137`: a dead task cannot
-# print.
-exit_line = next((i for i, l in enumerate(lines)
-                  if i > killed and "exited status=137" in l), None)
-if exit_line is None:
-    sys.exit("FAIL: no exit report follows the kill marker")
-after = sum(1 for l in lines[exit_line + 1:] if "counter: alive" in l)
-if after != 0:
-    sys.exit("FAIL: the killed process produced %d markers after its exit report" % after)
-inflight = sum(1 for l in lines[killed + 1:exit_line] if "counter: alive" in l)
-if inflight > 1:
-    sys.exit("FAIL: %d markers between arm and exit — at most one in-flight "
-             "tick is explainable" % inflight)
-if not re.search(r"procs: id=%s name=COUNTER\.BIN .*state=exited .*exit=137" % pid, ser):
-    sys.exit("FAIL: no exited/137 row for the killed pid %s" % pid)
-print("gotop kill ok: listed+armed pid=%s, status 137, no markers after" % pid)
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/go-top.pyar assert-01-python-01
 
 # The declared window IS the design frame (issue #3792): apps-V1R00 draws
 # GOTOP at 512x412 = the win_open rect + the seat's 28px titlebar. The
@@ -404,24 +173,7 @@ PY
 # app's own `top: open id=` reported keeps the pin on GOTOP's window, not
 # any neighbour's. A shrunk or stretched declaration fails here before a
 # review lane ever compares the face.
-vgate_assert 01 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-m = re.search(r"top: open id=(\d+)", ser)
-if m is None:
-    sys.exit("FAIL: no `top: open id=` marker")
-wid = m.group(1)
-rec = re.search(r"open: id=%s owner=\d+ rect=(\d+),(\d+) (\d+)x(\d+)" % wid,
-                ser)
-if rec is None:
-    sys.exit("FAIL: no kernel open record for window id=%s" % wid)
-x, y, w, h = (int(v) for v in rec.groups())
-if (x, y, w, h) != (40, 40, 512, 384):
-    sys.exit("FAIL: declared rect is %d,%d %dx%d — design frame wants "
-             "40,40 512x384 (+28px titlebar = 512x412)" % (x, y, w, h))
-print("gotop geometry ok: open id=%s rect=40,40 512x384 "
-      "(design frame 512x412 = +28px titlebar)" % wid)
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/go-top.pyar assert-01-python-02
 
 # Run 02 -- the `/` filter leg (issue #2197). One cv-input chord sequence does
 # the whole dance: `/` opens the field, `counter` narrows the table to the one
@@ -459,32 +211,7 @@ vgate_assert 02 serial-absent '[EXC] parking:'
 # nothing else (non-match rows hidden), and after the clear the dumped list
 # names the seat and GOTOP again -- the full table restored, not a reprint of
 # the narrowed one.
-vgate_assert 02 python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-lines = ser.splitlines()
-try:
-    op = next(i for i, l in enumerate(lines) if l.strip() == "top: filter open")
-    cl = next(i for i, l in enumerate(lines) if l.strip() == "top: filter cleared")
-except StopIteration:
-    sys.exit("FAIL: filter open/cleared markers missing")
-if cl <= op:
-    sys.exit("FAIL: filter cleared precedes filter open")
-narrowed = [l for l in lines[op:cl] if l.startswith("top: row pid=")]
-if not narrowed:
-    sys.exit("FAIL: no filtered row dump between open and cleared")
-bad = [l for l in narrowed if "name=COUNTER.BIN" not in l]
-if bad:
-    sys.exit("FAIL: non-match rows visible while filtered: %s" % bad)
-restored = [l for l in lines[cl:] if l.startswith("top: row pid=")]
-names = {l.split("name=")[1].split(" ")[0] for l in restored if "name=" in l}
-missing = {"COUNTER.BIN", "TABWM.BIN", "GOTOP.ELF"} - names
-if missing:
-    sys.exit("FAIL: full list not restored after clear; missing %s (saw %s)"
-             % (sorted(missing), sorted(names)))
-print("gotop filter ok: %d narrowed row(s) all COUNTER.BIN; restored names %s"
-      % (len(narrowed), sorted(names)))
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/go-top.pyar assert-02-python-01
 
 # --- Run 03 (issue #2198): real CPU/MEM figures against a busy fixture ---------
 #
@@ -515,35 +242,7 @@ vgate_assert 03 serial-contains 'top: usage cpux10='
 vgate_assert 03 serial-contains 'top: refreshed ok'
 vgate_assert 03 serial-absent '[EXC] parking:'
 
-vgate_assert 03 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-lines = ser.splitlines()
-# The busy fixture's row must carry a nonzero tick count — real scheduler
-# attribution, not wall-clock math.
-busy = [l for l in lines if l.startswith("top: row pid=") and "name=GOSCALE.ELF" in l]
-if not busy:
-    sys.exit("FAIL: GOTOP never listed GOSCALE.ELF")
-cpus = [int(m.group(1)) for l in busy
-        for m in [re.search(r" cpu=(\d+)", l)] if m]
-if not cpus or max(cpus) == 0:
-    sys.exit("FAIL: GOSCALE.ELF rows have no nonzero cpu= tick count: %s" % busy)
-# Memory: a live process (GOTOP itself) must report a real footprint.
-gotop = [l for l in lines if "name=GOTOP.ELF" in l and "state=running" in l]
-mems = [int(m.group(1)) for l in gotop
-        for m in [re.search(r" mem=(\d+)", l)] if m]
-if not mems or max(mems) == 0:
-    sys.exit("FAIL: GOTOP.ELF rows have no nonzero mem= footprint: %s" % gotop)
-# The machine summary: nonzero busy share and a real pool denominator.
-us = [l for l in lines if l.startswith("top: usage cpux10=")]
-if not us:
-    sys.exit("FAIL: no `top: usage` marker — v2 rows never arrived")
-m = re.search(r"cpux10=(\d+) memused=(\d+) memtotal=(\d+)", us[-1])
-if not m or int(m.group(1)) == 0 or int(m.group(3)) == 0:
-    sys.exit("FAIL: usage marker carries no real figures: %r" % us[-1])
-print("gotop usage ok: busy cpu_ticks=%d, gotop mem=%dB, machine cpux10=%s"
-      % (max(cpus), max(mems), m.group(1)))
-PY
+vgate_assert 03 python-archive tools/gate/spec-support/go-top.pyar assert-03-python-01
 
 
 # --- Run 04 (issue #2198): PULSE renders the same real figures -----------------
@@ -603,30 +302,7 @@ vgate_assert 04 serial-contains 'pulse: close'
 vgate_assert 04 serial-contains 'pulse OK'
 vgate_assert 04 serial-absent '[EXC] parking:'
 
-vgate_assert 04 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-m = re.search(r"pulse: usage cpux10=(\d+) memused=(\d+) memtotal=(\d+)", ser)
-if not m:
-    sys.exit("FAIL: no `pulse: usage` marker - the v2 rows never arrived")
-if int(m.group(2)) == 0 or int(m.group(3)) == 0:
-    sys.exit("FAIL: pulse usage has no real memory figures: %r" % m.group(0))
-print("pulse usage ok: cpux10=%s memused=%sB memtotal=%sB" % m.groups())
-
-def pos(needle, start=0):
-    i = ser.find(needle, start)
-    if i < 0:
-        sys.exit("FAIL: missing %r after byte %d" % (needle, start))
-    return i
-
-key2 = pos("pulse: key 2")
-network = pos("pulse: tab=network", key2)
-back = pos("pulse: tab=processes", network)
-sort_asc = pos("pulse: sort col=name dir=asc", back)
-sort_desc = pos("pulse: sort col=name dir=desc", sort_asc)
-pos("pulse: key S", sort_desc)
-print("pulse navigation ok: digit tab, l/h cycle, sort column+direction")
-PY
+vgate_assert 04 python-archive tools/gate/spec-support/go-top.pyar assert-04-python-01
 
 
 # --- Run 05 (M109c #2399): the agent-activity tab renders the audit lane ------
@@ -661,31 +337,7 @@ vgate_assert 05 serial-contains 'top: tab=agent'
 vgate_assert 05 serial-contains 'top: agent n=6 verified=4 bad=2 key=yes'
 vgate_assert 05 serial-absent 'auditj life=err'
 vgate_assert 05 serial-absent 'auditj denial=err'
-vgate_assert 05 python <<'PY_M217B'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-marks = [l for l in ser.splitlines() if l.startswith("top: agent n=") and " auditj " in l]
-if not marks:
-    sys.exit("FAIL: no agent marker carries the slot-97 audit journal summary")
-pattern = (
-    r"auditj lifewm=(?P<lifewm>\d+) lifemissed=(?P<lifemissed>\d+)"
-    r" lifeov=(?P<lifeov>\d+) lifeco=(?P<lifeco>\d+) lifesup=(?P<lifesup>\d+)"
-    r" denialwm=(?P<denialwm>\d+) denialmissed=(?P<denialmissed>\d+)"
-    r" denialov=(?P<denialov>\d+) denialco=(?P<denialco>\d+) denialsup=(?P<denialsup>\d+)"
-    r" durablewm=(?P<durablewm>\d+) durablemissed=(?P<durablemissed>\d+)"
-    r" durableov=(?P<durableov>\d+) durableco=(?P<durableco>\d+) durablesup=(?P<durablesup>\d+)"
-    r" authoritywm=(?P<authoritywm>\d+) authoritymissed=(?P<authoritymissed>\d+)"
-    r" authorityov=(?P<authorityov>\d+) authorityco=(?P<authorityco>\d+) authoritysup=(?P<authoritysup>\d+)"
-)
-m = re.search(pattern, marks[-1])
-if not m:
-    sys.exit("FAIL: audit journal summary is missing per-plane watermark/loss fields: %r" % marks[-1])
-counts = {name: int(value) for name, value in m.groupdict().items()}
-if counts["lifewm"] == 0:
-    sys.exit("FAIL: lifecycle watermark is zero — no journal batch was drained: %r" % marks[-1])
-print("gotop audit journal ok: lifewm=%(lifewm)d denialwm=%(denialwm)d durablewm=%(durablewm)d authoritywm=%(authoritywm)d "
-      "lifemissed=%(lifemissed)d lifeov=%(lifeov)d lifeco=%(lifeco)d lifesup=%(lifesup)d" % counts)
-PY_M217B
+vgate_assert 05 python-archive tools/gate/spec-support/go-top.pyar assert-05-python-01
 vgate_assert 05 serial-contains 'top: agent rcpt lane=agent agent=viewer verb=fs.read result=cap_required:file mark=v'
 # #3391 F4: the replayed seq-2 body under the seq-8 name marks forged.
 vgate_assert 05 serial-contains 'top: agent rcpt lane=agent agent=devin verb=fs.write result=ok mark=!'
@@ -752,26 +404,7 @@ vgate_assert 06 output-contains 'compute-submits=1'
 # are nonzero and lastus carries the kernel's measured run time. busy and
 # queued are instantaneous flags — honestly zero after the fence — and are
 # pinned present, not nonzero.
-vgate_assert 06 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-marks = [l for l in ser.splitlines() if l.strip().startswith("top: gpu busy=")]
-if not marks:
-    sys.exit("FAIL: no `top: gpu` stats marker — the tab never sampled")
-m = re.search(r"busy=(\d+) queued=(\d+) sessions=(\d+) lastus=(\d+)"
-              r" totalus=(\d+) submits=(\d+) completed=(\d+)"
-              r" refusals=(\d+) timeouts=(\d+)", marks[-1])
-if not m:
-    sys.exit("FAIL: `top: gpu` marker is not the full counter set: %r" % marks[-1])
-busy, queued, sessions, lastus, totalus, submits, completed, refusals, timeouts = \
-    (int(g) for g in m.groups())
-if submits < 1 or completed < 1:
-    sys.exit("FAIL: no submit completed in the ledger: %r" % marks[-1])
-if lastus < 1 or totalus < 1:
-    sys.exit("FAIL: no kernel time recorded: %r" % marks[-1])
-print("gotop gpu ok: submits=%d completed=%d lastus=%d busy=%d queued=%d"
-      % (submits, completed, lastus, busy, queued))
-PY
+vgate_assert 06 python-archive tools/gate/spec-support/go-top.pyar assert-06-python-01
 
 
 # --- Run 07 (M113e #2421): the trust tab renders real posture -----------------
@@ -863,107 +496,7 @@ vgate_assert 07 serial-absent '[EXC] parking:'
 # granted app: hash-bound pin matches GOTOP's own measurement of the
 # staged bytes (verdict=match), declared==granted (file,net), and the
 # publisher fingerprint is the staged replica's head-change author.
-vgate_assert 07 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-lines = ser.splitlines()
-
-apps = {}
-for l in lines:
-    m = re.match(r"top: trust app name=(\S+) uid=(\S+) declared=(\S+)"
-                 r" granted=(\S+) denied=(\S+) state=(\S+)", l.strip())
-    if m:
-        apps[m.group(1)] = m.groups()
-
-for want in ("CONFINE.BIN", "GRANTD.BIN"):
-    if want not in apps:
-        sys.exit("FAIL: no trust row for %s (saw %s)" % (want, sorted(apps)))
-
-co = apps["CONFINE.BIN"]
-if co[1] != "1000":
-    sys.exit("FAIL: CONFINE.BIN uid=%s want the uid_user default 1000" % co[1])
-if co[3] != "file":
-    sys.exit("FAIL: CONFINE.BIN granted=%s want file" % co[3])
-if "net" not in co[4].split(","):
-    sys.exit("FAIL: CONFINE.BIN denied=%s does not carry net" % co[4])
-
-gr = apps["GRANTD.BIN"]
-if gr[1] != "0":
-    sys.exit("FAIL: GRANTD.BIN uid=%s want the OWNERS uid_system row" % gr[1])
-if gr[2] != "file,net" or gr[3] != "file,net":
-    sys.exit("FAIL: GRANTD.BIN declared/granted = %s/%s want file,net/file,net"
-             % (gr[2], gr[3]))
-
-# The measured digest against the row's pin — GOTOP's own sha256 of the
-# staged file must equal the host-side pin the setup wrote into GRANTS.TXT.
-shas = {}
-for l in lines:
-    m = re.match(r"top: trust sha name=(\S+) measured=(\S+) pin=(\S+)"
-                 r" verdict=(\S+)", l.strip())
-    if m:
-        shas[m.group(1)] = m.groups()
-g = shas.get("GRANTD.BIN")
-if not g or g[3] != "match" or g[2] != g[1]:
-    sys.exit("FAIL: GRANTD.BIN sha marker = %r" % (g,))
-c = shas.get("CONFINE.BIN")
-if not c or c[3] != "wild":
-    sys.exit("FAIL: CONFINE.BIN sha marker = %r" % (c,))
-
-pubs = {}
-for l in lines:
-    m = re.match(r"top: trust pub name=(\S+) stream=(\S+) publisher=(\S+)",
-                 l.strip())
-    if m:
-        pubs[m.group(1)] = m.groups()
-p = pubs.get("GRANTD.BIN")
-if not p or p[1] != "trustrel" or p[2] != "0123abcd" * 8:
-    sys.exit("FAIL: GRANTD.BIN publisher = %r (want the staged head "
-             "author)" % (p,))
-if pubs.get("CONFINE.BIN", (None, None, "x"))[2] != "-":
-    sys.exit("FAIL: untracked CONFINE.BIN shows a publisher: %r"
-             % (pubs.get("CONFINE.BIN"),))
-
-# Cross-proof: the kernel's own denial receipts for the same apps on the
-# same boot — the rendered denied= set names what the kernel receipted.
-if "audit:net_denied name=CONFINE.BIN" not in ser:
-    sys.exit("FAIL: kernel never receipted CONFINE.BIN's net denial")
-if "audit:debug_denied name=GRANTD.BIN" not in ser:
-    sys.exit("FAIL: kernel never receipted GRANTD.BIN's debug denial")
-if "name=GRANTD.BIN word=net" in ser:
-    sys.exit("FAIL: GRANTD.BIN's granted word receipted a denial")
-
-# The observed-denial leg (#2982): every rendered `top: trust denial`
-# entry must pair with the kernel's own serial receipt for the same
-# boot — the op-2 ring is evidence, not a prediction. The summary's
-# count must cover at least the two receipted denials above.
-denials = []
-for l in lines:
-    m = re.match(r"top: trust denial app=(\S+) verdict=(\S+) word=(\S+)",
-                 l.strip())
-    if m:
-        denials.append(m.groups())
-if not denials:
-    sys.exit("FAIL: no `top: trust denial` markers — the op-2 drain "
-             "never reached the trust tab")
-for app, verdict, word in denials:
-    want = "%s:%s_denied name=%s" % (verdict, word, app)
-    if want not in ser:
-        sys.exit("FAIL: rendered denial %s:%s_denied app=%s has no "
-                 "kernel receipt (%r not on serial)"
-                 % (verdict, word, app, want))
-pairs = set((a, w) for a, v, w in denials)
-if ("CONFINE.BIN", "net") not in pairs:
-    sys.exit("FAIL: CONFINE.BIN's receipted net denial not rendered")
-if ("GRANTD.BIN", "debug") not in pairs:
-    sys.exit("FAIL: GRANTD.BIN's receipted debug denial not rendered")
-m = re.search(r"top: trust denials n=(\d+) dropped=(\d+)", ser)
-if not m or int(m.group(1)) < 2:
-    sys.exit("FAIL: denials summary missing or under-counted: %r"
-             % (m.group(0) if m else None,))
-print("gotop trust ok: confined granted=file denied(+net), "
-      "granted pin=match pub derived, kernel receipts agree, "
-      "%d observed-denial entries cross-proven" % len(denials))
-PY
+vgate_assert 07 python-archive tools/gate/spec-support/go-top.pyar assert-07-python-01
 
 
 # --- Run 08 (M128d #2608): the profile-info line — guest-visible identity ----
@@ -1023,15 +556,7 @@ vgate_assert 09 serial-contains 'top: tab=mounts'
 vgate_assert 09 serial-contains 'top: mounts n='
 vgate_assert 09 serial-contains 'top: mount host'
 vgate_assert 09 serial-absent '[EXC] parking:'
-vgate_assert 09 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-m = re.search(r"top: mount host state=\S+ kind=\S+ flags=\S+ free=(\d+)", ser)
-if not m:
-    sys.exit("FAIL: no numeric free= on the host mount row: %r"
-             % ([l for l in ser.splitlines() if "top: mount host" in l],))
-print("gotop mounts free=%d" % int(m.group(1)))
-PY
+vgate_assert 09 python-archive tools/gate/spec-support/go-top.pyar assert-09-python-01
 
 
 # --- Run 10 (M192d #3249): the appver-1 envelope's SAVE half -----------------
@@ -1100,47 +625,11 @@ vgate_assert 10 serial-contains 'gotabwm: snapshot saved '
 vgate_assert 10 serial-absent 'gotabwm: state drop'
 # Byte-level on the share: the .tabs v2 AS trailer framing and the blob's
 # own fields — byte identity is the card's claim, not a checksum.
-vgate_assert 10 python <<'PY'
-import os, sys
-b = open(os.path.join(os.environ["VG_SHARE"], "SESSION.TABS"), "rb").read()
-if b[0] != 2 or b[2] != 1:
-    sys.exit("SESSION.TABS header ver=%d count=%d" % (b[0], b[2]))
-off = 6 + 69
-if len(b) < off + 6 + 8 + 4:
-    sys.exit("SESSION.TABS too short for a state trailer: %d" % len(b))
-if b[off:off+2] != b"AS" or b[off+2] != 1 or b[off+3] != 1:
-    sys.exit("app_state header %r" % b[off:off+6])
-ent = b[off+6:off+14]
-if ent[0] != 0 or ent[1] != 1:
-    sys.exit("app_state entry index=%d appver=%d" % (ent[0], ent[1]))
-ln = int.from_bytes(ent[4:8], "little")
-blob = b[off+14:off+14+ln]
-# GOTOP blob v1: u8 fmtver | u8 page | u8 col | u8 dir.
-# page 5 = mounts, col 1 = name, dir 0 = descending.
-if blob != bytes([1, 5, 1, 0]):
-    sys.exit("blob %r is not [fmtver=1 page=5 col=1 dir=0]" % bytes(blob))
-print("SESSION.TABS app_state: idx=0 appver=1 len=%d "
-      "tab=mounts sort=name dir=desc" % ln)
-PY
+vgate_assert 10 python-archive tools/gate/spec-support/go-top.pyar assert-10-python-01
 # The `r` dump after the sort chords IS the saved ordering: every dumped
 # name is >= the next under the app's case-insensitive comparator (name
 # descending — the non-default sort the blob recorded).
-vgate_assert 10 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-lines = ser.splitlines()
-ref = next((i for i, l in enumerate(lines) if l.strip() == "top: refreshed ok"), None)
-if ref is None:
-    sys.exit("FAIL: no `top: refreshed ok` — the r chord never landed")
-procs = max(i for i, l in enumerate(lines[:ref]) if l.startswith("top: procs n="))
-names = [m.group(1) for l in lines[procs:ref]
-         for m in [re.search(r"top: row pid=\d+ name=(\S+)", l)] if m]
-if len(names) < 2:
-    sys.exit("FAIL: fewer than two rows dumped after the sort: %r" % names)
-if names != sorted(names, key=str.lower, reverse=True):
-    sys.exit("FAIL: post-sort dump is not name-descending: %r" % names)
-print("gotop save leg: %d rows dumped name-descending %r" % (len(names), names))
-PY
+vgate_assert 10 python-archive tools/gate/spec-support/go-top.pyar assert-10-python-02
 vgate_assert 10 serial-contains 'rx-gotop-state-save-ok'
 vgate_assert 10 serial-absent '[EXC] parking:'
 vgate_assert 10 serial-absent 'exited status=139'
@@ -1207,29 +696,7 @@ vgate_assert 11 serial-absent 'gotabwm: state drop'
 # Same ordering: the startup dump between the restore marker and `top:
 # ready` is the post-restore listing — non-increasing names, and NOT the
 # pid-ascending default a cold start would print.
-vgate_assert 11 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-lines = ser.splitlines()
-res = next((i for i, l in enumerate(lines)
-            if l.strip().startswith("top: state restored")), None)
-rdy = next((i for i, l in enumerate(lines) if l.strip() == "top: ready"), None)
-if res is None or rdy is None or rdy <= res:
-    sys.exit("FAIL: restore/ready markers missing or misordered")
-names = [m.group(1) for l in lines[res:rdy]
-         for m in [re.search(r"top: row pid=\d+ name=(\S+)", l)] if m]
-if len(names) < 2:
-    sys.exit("FAIL: fewer than two rows dumped after restore: %r" % names)
-if names != sorted(names, key=str.lower, reverse=True):
-    sys.exit("FAIL: restored listing is not name-descending: %r" % names)
-pids = [int(m.group(1)) for l in lines[res:rdy]
-        for m in [re.search(r"top: row pid=(\d+)", l)] if m]
-if pids == sorted(pids):
-    sys.exit("FAIL: restored listing is pid-ascending — the default sort, "
-             "not the saved one: %r" % pids)
-print("gotop restore leg: %d rows in the saved name-desc order %r"
-      % (len(names), names))
-PY
+vgate_assert 11 python-archive tools/gate/spec-support/go-top.pyar assert-11-python-01
 vgate_assert 11 serial-contains 'rx-gotop-state-restore-ok'
 vgate_assert 11 serial-absent '[EXC] parking:'
 vgate_assert 11 serial-absent 'exited status=139'

@@ -30,32 +30,7 @@ procs
 echo ssh-negative-done
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-run = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
-src = os.path.join(".build", "go", "GOSSH.ELF")
-if not os.path.exists(src):
-    sys.exit("GOSSH.ELF missing (expected " + src + ") - build it first: bash tools/go/build-ssh.sh")
-shutil.copy(src, os.path.join(share, "GOSSH.ELF"))
-os.makedirs(os.path.join(share, "SSH"), exist_ok=True)
-# The honest client fixtures: TEST 2 seed, TEST 1 host pin. Each run varies
-# only the RESPONDER's pinned keys (or the tamper knob), not the share.
-open(os.path.join(share, "SECRETS.TXT"), "w").write(
-    "#v1\n"
-    "ssh-user-ed25519\t1000\t4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb\tGOSSH.ELF\n"
-)
-# M97g (#2083): the app binding needs GOSSH.ELF pinned uid_system.
-open(os.path.join(share, "OWNERS.TXT"), "w").write(
-    "#v1\n"
-    "GOSSH.ELF\t644\t0\t-\n"
-)
-open(os.path.join(share, "SSH", "KNOWN_HOSTS"), "w").write(
-    "#v1\n"
-    "10.0.0.2\t2222\tssh-ed25519\td75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a\n"
-)
-print("staged GOSSH.ELF (%d bytes)" % os.path.getsize(os.path.join(share, "GOSSH.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-ssh-negative.pyar setup-01
 
 # 01: the responder's host key is TEST 3 (pin mismatch -> exit 4).
 vgate_run 01 -- --net '$RUN_DIR/cap1.bin' --net-arp-respond 10.0.0.2 \
@@ -93,13 +68,7 @@ vgate_assert 01 serial-contains 'ssh: fail stage=auth rc=4'
 vgate_assert 01 output-contains 'SSH-SRV: ecdh reply sent'
 vgate_assert 01 serial-absent 'ssh: pin-ok'
 vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 python <<'PY'
-import os, sys
-out = open(os.path.join(os.environ["RUN_DIR"], "run-01.out"), errors="replace").read()
-if "SSH-SRV: service-accept" in out:
-    sys.exit("FAIL: the responder saw a userauth service request from a client with an unknown host pin")
-print("unknown pin: no userauth was attempted")
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-ssh-negative.pyar assert-01-python-01
 
 vgate_assert 02 serial-contains 'ssh: kex-ok'
 vgate_assert 02 serial-contains 'ssh: auth-error AuthRejected'

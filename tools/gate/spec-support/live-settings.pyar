@@ -1,0 +1,9 @@
+# vgate-python-archive v1
+# unit assert-B-python-01 lines=6
+import os
+p = os.path.join(os.environ["VG_SHARE"], "SETTINGS.TXT")
+assert os.path.exists(p), "SETTINGS.TXT missing on share"
+txt = open(p).read()
+assert "hostname=elephant-box" in txt, "hostname missing from SETTINGS.TXT"
+assert "prompt=elephant>" in txt, "prompt missing from SETTINGS.TXT"
+# end assert-B-python-01

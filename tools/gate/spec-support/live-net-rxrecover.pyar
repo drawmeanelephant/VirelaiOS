@@ -1,0 +1,17 @@
+# vgate-python-archive v1
+# unit assert-rxok-python-01 lines=6
+import os, sys
+ser = open(os.environ["VG_SER"], errors="replace").read()
+n = ser.count("net rxreset: ok")
+if not (1 <= n <= 4):
+    sys.exit(f"FAIL: rxok saw {n} 'net rxreset: ok' lines, want 1..4 (bounded)")
+print(f"rxok re-init bounded at {n} dispatch(es)")
+# end assert-rxok-python-01
+# unit assert-rxref-python-01 lines=6
+import os, sys
+ser = open(os.environ["VG_SER"], errors="replace").read()
+n = ser.count("net rxreset: ok")
+if n != 2:
+    sys.exit(f"FAIL: rxref saw {n} 'net rxreset: ok' lines, want exactly 2 (the bounded attempt count)")
+print("rxref re-init bounded at 2 dispatches")
+# end assert-rxref-python-01

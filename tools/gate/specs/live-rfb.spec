@@ -67,43 +67,7 @@ def probe_ok(out):
         sys.exit("probe rejected the live wire: " + out.split("RFBPROBE: FAIL", 1)[1].splitlines()[0])
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, subprocess, sys
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-subprocess.run(["bash", "tools/go/rfbprobe/build.sh"], check=True)
-for name, cmd in (("GOTABWM.ELF", "bash tools/go/build-gotabwm.sh"),
-                  ("GOCALC.ELF", "bash tools/go/build-gocalc.sh")):
-    src = os.path.join(".build", "go", name)
-    if not os.path.isfile(src):
-        sys.exit(name + " missing: " + cmd)
-    shutil.copy(src, os.path.join(share, name))
-# Disable autostart, then explicitly exec the opt-in seat from the monitor.
-# Do not seed GOTABWM.DEMO: the real live seat must outlast the exchange.
-with open(os.path.join(share, "SETTINGS.TXT"), "w") as f:
-    f.write("#v2\nwm=none\n")
-
-# M213c legs 07-08: the VeNCrypt lane's credential set — the same env-gated
-# host fixture generator live-httpd uses (DER self-signed Ed25519, CA:TRUE
-# + serverAuth + the 10.0.0.1 IP SAN the probe verifies), plus the staged
-# X509Plain credential. The probe reads its trust anchor from a RUN_DIR copy.
-env = dict(os.environ)
-env["HTTPD_TLS_GEN_FIXTURE"] = "1"
-env["HTTPD_TLS_FIXTURE_DIR"] = share
-r = subprocess.run(["go", "-C", "user/go", "test", "-run", "TestGenTLSFixture",
-                    "./httpd/"], cwd=os.getcwd(), env=env,
-                   capture_output=True, text=True)
-sys.stderr.write(r.stdout[-800:] + r.stderr[-800:])
-if r.returncode != 0:
-    sys.exit("TLS fixture generator failed")
-for name in ("TLS.CRT", "TLS.SEED"):
-    if not os.path.exists(os.path.join(share, name)):
-        sys.exit("fixture missing " + name)
-with open(os.path.join(share, "RFB.CRED"), "w") as f:
-    f.write("vncuser\nRFB-CRED-01\n")
-shutil.copy(os.path.join(share, "TLS.CRT"),
-            os.path.join(os.environ["RUN_DIR"], "TLS.CRT"))
-print("live-rfb: staged TLS.CRT + TLS.SEED + RFB.CRED for the VeNCrypt legs")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-rfb.pyar setup-01
 
 # ---- 01: pixels + input, a clean close, and one viewer only ----
 vgate_run 01 -- \
@@ -142,22 +106,7 @@ vgate_assert 01 output-contains 'NET-TCP-INTRUDER: sent a second SYN from port'
 vgate_assert 01 output-contains 'NET-TCP-INTRUDER: the guest ADMITTED (SYN-ACK)'
 vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 serial-absent 'exited status=139'
-vgate_assert 01 python <<'PY'
-import os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-from rfborder import texts, ordered, probe_ok
-ser, out = texts()
-ordered(ser, ("gocalc: present", "gotabwm: rfb ready", "gotabwm: rfb frame",
-              "gotabwm: launcher open n=", "gotabwm: rfb key usage=44",
-              "gotabwm: launcher dismiss", "gotabwm: rfb pointer x=800 y=600 buttons=1"))
-ordered(ser, ("gotabwm: rfb ready", "gotabwm: rfb drop peer", "gotabwm: rfb done"))
-probe_ok(out)
-if "NET-TCP-INTRUDER: the guest ADMITTED (SYN-ACK)" not in out:
-    sys.exit("the second SYN saw no SYN-ACK — the M99f two-child listener should admit it")
-if "rfb drop peer" not in ser:
-    sys.exit("the seat did not drop the admitted second peer at the RFB layer")
-print("RFB pixels + seat key/pointer receipts ordered; FIN closed it; the second SYN was admitted (M99f child 2) and the seat dropped the extra peer")
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-rfb.pyar assert-01-python-01
 
 # ---- 02: a viewer that asks for VNC password auth (never offered) ----
 # It keeps talking after its choice: a fake DES answer, ClientInit, and a
@@ -186,20 +135,7 @@ vgate_assert 02 output-contains 'RFBPROBE: security type 2 refused: rfb: securit
 vgate_assert 02 output-contains 'RFBPROBE: seat closed the connection after the refusal'
 vgate_assert 02 output-contains 'NET-TCP-STREAM: probe exited status=0'
 vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 python <<'PY'
-import os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-from rfborder import texts, ordered, probe_ok
-ser, out = texts()
-# `gocalc: present` is unordered (serial-contains above): the probe SYN
-# lands at `rfb listen` while Calc's launch is still in flight, so under
-# shared-host noise the refused handshake legitimately precedes it.
-ordered(ser, ("gotabwm: rfb handshake refused",
-              "gotabwm: rfb drop handshake malformed", "gotabwm: rfb done",
-              "gotabwm: launcher open n="))
-probe_ok(out)
-print("security type 2 refused on the wire; the seat took local input afterwards")
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/live-rfb.pyar assert-02-python-01
 
 # ---- 03: an oversized message while the viewer holds a content press ----
 vgate_run 03 -- \
@@ -223,18 +159,7 @@ vgate_assert 03 serial-contains 'gotabwm: rfb release x=88 y=158'
 vgate_assert 03 output-contains 'RFBPROBE: sent SetEncodings count=65535 with a held press'
 vgate_assert 03 output-contains 'RFBPROBE: seat closed the connection after the oversized message'
 vgate_assert 03 serial-absent '[EXC] parking:'
-vgate_assert 03 python <<'PY'
-import os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-from rfborder import texts, ordered, probe_ok
-ser, out = texts()
-ordered(ser, ("gotabwm: rfb ready", "gotabwm: rfb drop malformed", "gotabwm: rfb done",
-              "gotabwm: rfb release x=88 y=158",
-              "gotabwm: launcher open n=", "gotabwm: launcher dismiss"))
-ordered(ser, ("gotabwm: rfb pointer x=88 y=158 buttons=1", "gotabwm: rfb release x=88 y=158"))
-probe_ok(out)
-print("oversized SetEncodings dropped the session; the held press was released; local click routed")
-PY
+vgate_assert 03 python-archive tools/gate/spec-support/live-rfb.pyar assert-03-python-01
 
 # ---- 04: a viewer wedged mid-message; the seat keeps presenting ----
 # Local Ctrl+Space and a dismiss click must land while the session waits,
@@ -259,16 +184,7 @@ vgate_assert 04 serial-contains 'gotabwm: launcher dismiss'
 vgate_assert 04 output-contains 'RFBPROBE: stalled 7 bytes short of a FramebufferUpdateRequest'
 vgate_assert 04 output-contains 'RFBPROBE: seat closed the connection while stalled mid-message'
 vgate_assert 04 serial-absent '[EXC] parking:'
-vgate_assert 04 python <<'PY'
-import os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-from rfborder import texts, ordered, probe_ok
-ser, out = texts()
-ordered(ser, ("gotabwm: rfb ready", "gotabwm: launcher open n=",
-              "gotabwm: launcher dismiss", "gotabwm: rfb drop timeout", "gotabwm: rfb done"))
-probe_ok(out)
-print("wedged viewer timed out; local input composited while it waited")
-PY
+vgate_assert 04 python-archive tools/gate/spec-support/live-rfb.pyar assert-04-python-01
 
 # ---- 05: the viewer dies mid-drag and mid-update (RST) ----
 vgate_run 05 -- \
@@ -294,18 +210,7 @@ vgate_assert 05 output-contains 'RFBPROBE: viewer dies mid-drag and mid-update (
 vgate_assert 05 output-contains 'NET-TCP-STREAM: probe exited status=3'
 vgate_assert 05 output-contains 'NET-TCP-STREAM: the viewer died; sent RST'
 vgate_assert 05 serial-absent '[EXC] parking:'
-vgate_assert 05 python <<'PY'
-import os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-from rfborder import texts, ordered, probe_ok
-ser, out = texts()
-ordered(ser, ("gotabwm: rfb ready", "gotabwm: rfb drop peer", "gotabwm: rfb done",
-              "gotabwm: rfb release x=128 y=188",
-              "gotabwm: launcher open n=", "gotabwm: launcher dismiss"))
-ordered(ser, ("gotabwm: rfb pointer x=128 y=188 buttons=1", "gotabwm: rfb release x=128 y=188"))
-probe_ok(out)
-print("viewer died mid-drag and mid-update; drag released at its last point; local click routed")
-PY
+vgate_assert 05 python-archive tools/gate/spec-support/live-rfb.pyar assert-05-python-01
 
 # ---- 06: the viewer dies with the launcher it summoned still open ----
 vgate_run 06 -- \
@@ -330,18 +235,7 @@ vgate_assert 06 serial-absent 'gotabwm: rfb release x='
 vgate_assert 06 output-contains 'RFBPROBE: viewer dies mid-focus with the launcher open'
 vgate_assert 06 output-contains 'NET-TCP-STREAM: the viewer died; sent RST'
 vgate_assert 06 serial-absent '[EXC] parking:'
-vgate_assert 06 python <<'PY'
-import os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-from rfborder import texts, ordered, probe_ok
-ser, out = texts()
-ordered(ser, ("gotabwm: rfb ready", "gotabwm: launcher open n=",
-              "gotabwm: launcher filter q=c ", "gotabwm: launcher dismiss"))
-ordered(ser, ("gotabwm: rfb ready", "gotabwm: rfb drop peer", "gotabwm: rfb done",
-              "gotabwm: launcher dismiss"))
-probe_ok(out)
-print("viewer died holding the launcher; the local pointer dismissed it")
-PY
+vgate_assert 06 python-archive tools/gate/spec-support/live-rfb.pyar assert-06-python-01
 
 # ---- 07: the VeNCrypt lane — type 19, 0.2, X509Plain over TLS 1.3 ----
 # rfbprobe -mode=vencrypt is the reachable verifier: it pins the fixture
@@ -380,18 +274,7 @@ vgate_assert 07 output-contains 'RFBPROBE: VeNCrypt auth + frame + input complet
 vgate_assert 07 output-contains 'NET-TCP-STREAM: probe exited status=0'
 vgate_assert 07 output-contains 'NET-TCP-STREAM: the viewer closed; sent FIN'
 vgate_assert 07 serial-absent '[EXC] parking:'
-vgate_assert 07 python <<'PY'
-import os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-from rfborder import texts, ordered, probe_ok
-ser, out = texts()
-ordered(ser, ("gotabwm: rfb listen 5900 (VeNCrypt X509Plain; hermetic only)",
-              "gotabwm: rfb ready", "gotabwm: rfb frame",
-              "gotabwm: rfb pointer x=800 y=600 buttons=1",
-              "gotabwm: rfb drop peer", "gotabwm: rfb done"))
-probe_ok(out)
-print("VeNCrypt 0.2 X509Plain over the in-tree TLS 1.3 server: auth + frame + routed input")
-PY
+vgate_assert 07 python-archive tools/gate/spec-support/live-rfb.pyar assert-07-python-01
 
 # ---- 08: a wrong X509Plain password is refused inside the channel ----
 # The seat emits the refusal SecurityResult in TLS records, hangs up, and
@@ -423,14 +306,4 @@ vgate_assert 08 output-contains 'RFBPROBE: X509Plain refused: rfb: X509Plain cre
 vgate_assert 08 output-contains 'RFBPROBE: seat closed the connection after the credential refusal'
 vgate_assert 08 output-contains 'NET-TCP-STREAM: probe exited status=0'
 vgate_assert 08 serial-absent '[EXC] parking:'
-vgate_assert 08 python <<'PY'
-import os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-from rfborder import texts, ordered, probe_ok
-ser, out = texts()
-ordered(ser, ("gotabwm: rfb handshake refused",
-              "gotabwm: rfb drop handshake malformed", "gotabwm: rfb done",
-              "gotabwm: launcher open n="))
-probe_ok(out)
-print("bad X509Plain credential refused inside TLS; the seat took local input afterwards")
-PY
+vgate_assert 08 python-archive tools/gate/spec-support/live-rfb.pyar assert-08-python-01

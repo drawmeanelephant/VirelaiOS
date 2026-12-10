@@ -59,17 +59,7 @@ echo drain-done
 EOF
 
 # --- boot A: dormant shim (no WM) — the deleted kernel decisions stay dead ---
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "NOTE.ELF")
-if not os.path.exists(src):
-    sys.exit("NOTE.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-note.sh")
-shutil.copy(src, os.path.join(share, "NOTE.ELF"))
-print("staged NOTE.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "NOTE.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-wnd8-drain.pyar setup-01
 
 vgate_run A -- \
     --screen '$RUN_DIR/screen' \
@@ -85,14 +75,7 @@ vgate_assert A serial-contains "rect=56,56,512,384"
 vgate_assert A serial-absent "dui: tile="
 vgate_assert A serial-absent "dui: about"
 vgate_assert A serial-absent "[EXC] parking:"
-vgate_assert A python <<'PY'
-import os, re
-ser = open(os.environ["VG_SER"]).read()
-assert not re.search(r'(panic|abort|kernel fault|data abort)', ser), "fault detected"
-lines = [l for l in ser.splitlines() if "user user rect=" in l]
-assert lines, "no user rect line found"
-assert "rect=56,56,512,384" in lines[-1], f"shim drag moved the window: {lines[-1]}"
-PY
+vgate_assert A python-archive tools/gate/spec-support/live-wnd8-drain.pyar assert-A-python-01
 
 # --- boot B: WND.BIN owns the drag; the `dui` matrix applies; chords drain ---
 # Event-gated order: the title-bar drag fires at `note: ready` while the
@@ -129,12 +112,4 @@ vgate_assert B serial-contains "dui ws: workspace=1"
 vgate_assert B serial-absent "dui: tile="
 vgate_assert B serial-absent "dui: about"
 vgate_assert B serial-absent "[EXC] parking:"
-vgate_assert B python <<'PY'
-import os, re
-ser = open(os.environ["VG_SER"]).read()
-assert re.search(r'key_fan=[1-9][0-9]*', ser), "key_fan check failed"
-assert re.search(r'wm: ptr_fan=[1-9][0-9]*', ser), "ptr_fan check failed"
-assert re.search(r'win_mirror=[1-9][0-9]*', ser), "win_mirror check failed"
-assert "rect=56,56 512x384" in ser, "initial rect missing"
-assert re.search(r'dui\[\d+\]: user user rect=(?!56,56)(?!24,0)[0-9]+,[0-9]+,512,384', ser), "dragged-landing rect missing"
-PY
+vgate_assert B python-archive tools/gate/spec-support/live-wnd8-drain.pyar assert-B-python-01

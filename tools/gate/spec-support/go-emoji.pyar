@@ -1,0 +1,199 @@
+# vgate-python-archive v1
+# unit setup-01 lines=30
+import os, shutil, sys
+share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
+for name in ("GOEMOJI.ELF", "GOEDIT.ELF", "GOTABWM.ELF"):
+    src = os.path.join(".build", "go", name)
+    if not os.path.exists(src):
+        sys.exit("%s missing (expected %s) - build it first: "
+                 "bash tools/go/build-%s.sh" %
+                 (name, src, name[:-4].lower()))
+    shutil.copy(src, os.path.join(share, name))
+    print("staged %s (%d bytes)" % (name, os.path.getsize(src)))
+for name in ("fonts.txt", "NotoSerif-Regular.ttf", "NotoSansJP-Regular.ttf",
+             "VirelaiChrome-Regular.ttf"):
+    src = os.path.join("image", "fonts", name)
+    if not os.path.exists(src):
+        sys.exit("%s missing (expected %s) - the font registry needs it" %
+                 (name, src))
+    # Share names are the frozen 8.3 convention (M69d #1531).
+    dst = {"fonts.txt": "FONTS.TXT",
+           "NotoSerif-Regular.ttf": "NOTOSERF.TTF",
+           "NotoSansJP-Regular.ttf": "NOTOCJK.TTF",
+           "VirelaiChrome-Regular.ttf": "CHROME.TTF"}[name]
+    shutil.copy(src, os.path.join(share, dst))
+    print("staged %s -> %s" % (name, dst))
+# The armed share is ONE share for all three runs, so autostart must not
+# fire: run 02 is the bare-shim leg and a live seat would accept the app's
+# declare. `wm=none` (the go-paint idiom) keeps every boot seatless; runs
+# 01/03 exec GOTABWM.ELF from the monitor instead — same seat, honest
+# 'exec: loaded GOTABWM.ELF' marker.
+with open(os.path.join(share, "SETTINGS.TXT"), "w") as f:
+    f.write("#v2\nwm=none\n")
+# end setup-01
+# unit assert-02-python-01 lines=6
+import os, sys
+raw = open(os.environ["VG_SER"], "rb").read()
+want = "clip: ¯\\_(ツ)_/¯\n".encode("utf-8")
+if want not in raw:
+    sys.exit("kernel clipboard did not read back the shrug kaomoji")
+print("kaomoji read-back verified on the host: %r" % want)
+# end assert-02-python-01
+# unit assert-02-snapshot-01 lines=57
+import sys
+
+W, H = 1280, 720
+raw = open(sys.argv[1], "rb").read()
+need = W * H * 4
+if len(raw) < need:
+    sys.exit("snapshot is %d bytes, want at least %d (%dx%d BGRX)"
+             % (len(raw), need, W, H))
+
+def px(x, y):
+    off = (y * W + x) * 4
+    b, g, r = raw[off], raw[off + 1], raw[off + 2]
+    return (r, g, b)
+
+BG      = (0x18, 0x20, 0x26)  # theme.Dark.Bg — the window fill
+SURFACE = (0x22, 0x2d, 0x35)  # cell plate
+ACCENT  = (0x3b, 0x82, 0xf6)  # selection ring
+INK     = (0xe6, 0xed, 0xf3)  # glyph art
+TITLE   = (0x1a, 0x2b, 0x3c)  # kernel title band (user_title_bg dark)
+
+# Kernel chrome band over canvas rows 0..15 -> scanout rows 32..47.
+band = [px(x, y) for y in range(34, 46) for x in range(60, 530, 10)]
+if sum(1 for c in band if c == TITLE) * 2 < len(band):
+    sys.exit("title band rows are not the kernel chrome colour")
+
+# Cell 0's Accent selection ring: the outer 2px are Accent, inside is
+# Surface. (43,115) sits on the ring's left column; (50,140) is plate
+# interior left of the glyph art (which starts at canvas x 32).
+assert px(43, 115) == ACCENT, \
+    "selected cell ring %r is not Accent" % (px(43, 115),)
+assert px(50, 140) == SURFACE, \
+    "cell plate %r is not Surface" % (px(50, 140),)
+
+# The smile's real art at canvas (32,73) -> scanout (64..95, 105..136):
+# row 2 = 0x0FE0 (the disc's top lip, bits 5..10) probes (78,109); row 5 =
+# 0x73CC has lit edges at bits 2 and 13 (68,115)/(90,115); the eye boxes
+# (cols 4..5 and 10..11, rows 5..6) are CARVED — background, not ink,
+# inside the lit face: (73,116)/(85,116).
+if px(78, 109) != INK:
+    sys.exit("smile lip at (78,109) is %r, want INK — the art did not paint" % (px(78, 109),))
+if px(68, 115) != INK or px(90, 115) != INK:
+    sys.exit("smile row 5 edges are not ink: %r %r" % (px(68, 115), px(90, 115)))
+if px(73, 116) == INK or px(85, 116) == INK:
+    sys.exit("smile eyes are lit — the carve did not paint")
+
+# The fire cell (index 12 -> grid row 2 col 0) is {10,186,76,54}: glyph at
+# canvas (32,189) -> scanout (64..95, 221..252); row 3 = 0x0180 lights bits
+# 7..8 -> scanout (78..81, 227..228).
+if px(79, 227) != INK:
+    sys.exit("fire tip at (79,227) is %r, want INK" % (px(79, 227),))
+
+# Outside the window is NOT the app: the wallpaper shares no token.
+out = px(700, 300)
+if out in (BG, SURFACE, ACCENT, INK, TITLE):
+    sys.exit("outside-window pixel %r collides with an app token" % (out,))
+print("emoji grid: title band ok, selection ring Accent, smile art + carved "
+      "eyes ink, fire cell ink")
+# end assert-02-snapshot-01
+# unit setup-02 lines=8
+import os, sys
+share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
+# G.TXT is the glyph-bearing file GOEDIT opens and select-all publishes —
+# the same four UTF-8 bytes the 'fire' pick writes to the kernel buffer,
+# so the sel-paste lands "the glyph" the journey picked.
+with open(os.path.join(share, "G.TXT"), "wb") as f:
+    f.write("\U0001F525".encode("utf-8"))
+print("staged G.TXT (fire glyph, 4 bytes)")
+# end setup-02
+# unit assert-04-python-01 lines=6
+import os, sys
+raw = open(os.environ["VG_SER"], "rb").read()
+want = "clip: \U0001F525\n".encode("utf-8")
+if want not in raw:
+    sys.exit("kernel clipboard did not read back the picked fire glyph")
+print("clipboard read-back verified on the host: %r" % want)
+# end assert-04-python-01
+# unit assert-04-snapshot-01 lines=33
+import sys
+W, H = 1280, 720
+raw = open(sys.argv[1], "rb").read()
+need = W * H * 4
+if len(raw) < need:
+    sys.exit("snapshot is %d bytes, want at least %d (%dx%d BGRX)"
+             % (len(raw), need, W, H))
+INK = (0xe6, 0xed, 0xf3)   # goedit colText
+BG  = (0x18, 0x20, 0x26)   # goedit colPageBg
+ROWS = [0x1e, 0x33, 0x30, 0x18, 0x0c, 0x00, 0x0c, 0x00]  # Glyph8('?')
+def px(x, y):
+    off = (y * W + x) * 4
+    return (raw[off + 2], raw[off + 1], raw[off])
+found = 0
+for y in range(0, H - 8):
+    for x in range(0, W - 8):
+        ok = True
+        for gy in range(8):
+            bits = ROWS[gy]
+            for gx in range(8):
+                want = INK if bits & (1 << gx) else BG
+                if px(x + gx, y + gy) != want:
+                    ok = False
+                    break
+            if not ok:
+                break
+        if ok:
+            found += 1
+if found == 0:
+    sys.exit("no '?' fallback cell found — the pasted glyph is not on "
+             "the scanout")
+print("pixel probe: %d exact '?' cell(s) in editor ink on the page "
+      "background" % found)
+# end assert-04-snapshot-01
+# unit setup-03 lines=11
+# Declared LAST of this spec's setup hooks so the copy sees the armed
+# share's final state (fonts manifest + faces + G.TXT included), then
+# layers the enforce posture on top.
+import os, shutil, sys
+share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
+enf = os.path.join(os.environ["RUN_DIR"], "enf-share")
+if os.path.exists(enf):
+    shutil.rmtree(enf)
+shutil.copytree(share, enf)
+open(os.path.join(enf, "GRANTS.TXT"), "w").write("#v1 mode=enforce\n")
+print("enf-share: %d files, GRANTS.TXT mode=enforce" % len(os.listdir(enf)))
+# end setup-03
+# unit assert-07-python-01 lines=31
+import os, sys
+sh = os.path.join(os.environ["RUN_DIR"], "enf-share")
+g = open(os.path.join(sh, "GRANTS.TXT")).read()
+if g != "#v1 mode=enforce\n":
+    sys.exit("enforce share GRANTS.TXT is %r — not the bare enforce header"
+             % g)
+t = open(os.path.join(sh, "SESSION.TABS"), "rb").read()
+if t[0] != 2 or t[2] < 1:
+    sys.exit("SESSION.TABS header ver=%d count=%d" % (t[0], t[2]))
+off = 6 + 69 * t[2]
+if len(t) < off + 6 + 8 or t[off:off+2] != b"AS" or t[off+2] != 1 \
+        or t[off+3] < 1:
+    sys.exit("app_state trailer %r — want AS ver=1 count>=1"
+             % t[off:off+6])
+asc = t[off+3]
+# The trailer interleaves 8-byte entries with their blobs: ent{row,
+# appver, _, _, len LE} then len bytes, per stored state.
+pos = off + 6
+lens = []
+for i in range(asc):
+    ent = t[pos:pos+8]
+    ln = int.from_bytes(ent[4:8], "little")
+    pos += 8 + ln
+    lens.append(ln)
+if pos > len(t) or not any(ln > 0 for ln in lens):
+    sys.exit("no non-empty blob in the AS trailer: lens=%r tail=%d"
+             % (lens, len(t) - pos))
+if not os.path.getsize(os.path.join(sh, "SNAPSHOT.BUNDLE")):
+    sys.exit("SNAPSHOT.BUNDLE missing or empty")
+print("enforce leg: GRANTS.TXT mode=enforce; SESSION.TABS %d row(s), AS "
+      "blobs %r; bundle present" % (t[2], lens))
+# end assert-07-python-01

@@ -61,17 +61,7 @@ fg 1
 fg 2
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GODNS.ELF")
-if not os.path.exists(src):
-    sys.exit("GODNS.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-netdiag.sh")
-shutil.copy(src, os.path.join(share, "GODNS.ELF"))
-print("staged GODNS.ELF (%d bytes)" % os.path.getsize(src))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-n5-dns.pyar setup-01
 
 # --- boot 01: basic A resolve ----------------------------------------------
 vgate_run 01 -- --net '$RUN_DIR/cap-01.bin' --net-arp-respond 10.0.0.2 --net-dns-respond 10.0.0.2 --script '$RUN_DIR/script-1.txt' --script2 '$RUN_DIR/script-2.txt' --script2-after 'dns: status=ok' --script-expect 'tasks user-exec reaped' --timeout 60
@@ -81,37 +71,7 @@ vgate_assert 01 serial-contains 'DNS query for example.com (A) via 10.0.0.2:53'
 vgate_assert 01 serial-contains 'Answer: example.com -> 93.184.216.34 (ttl=300s answers=1 ignored=0)'
 vgate_assert 01 serial-contains 'dns: status=ok'
 vgate_assert 01 serial-contains 'echo dns-ok'
-vgate_assert 01 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-if not re.search(r"net arp: (request for|resolved)", ser):
-    sys.exit("FAIL: no ARP resolution line")
-if not re.search(r"GODNS.ELF.*state=exited.*0|GODNS.ELF\s+exit=0x0000000000000000", ser):
-    sys.exit("FAIL: no GODNS.ELF exit-0 row")
-# The transaction's source port is ephemeral (M99i): the query on the wire
-# must NOT come from the legacy fixed port 7000.
-rd = os.environ["RUN_DIR"]
-d = open(os.path.join(rd, "cap-01.bin"), "rb").read()
-off, ports = 0, []
-while off < len(d):
-    if d[off+12:off+14] == b"\x08\x00":
-        flen = 14 + ((d[off+16] << 8) | d[off+17])
-        f = d[off:off+flen]
-        off += flen
-        if len(f) >= 42 and f[23] == 17 and f[30:34] == bytes([10,0,0,2]) and f[36:38] == b"\x00\x35":
-            ports.append((f[34] << 8) | f[35])
-    elif d[off+12:off+14] == b"\x86\xdd":
-        # M117b (#2474): NDP/ICMPv6 frames are legitimate capture traffic;
-        # skip them by the v6 length decode (14 + 40 + payload_len).
-        off += 14 + 40 + ((d[off+18] << 8) | d[off+19])
-    else:
-        off += 42
-if len(ports) != 1:
-    sys.exit("FAIL: want exactly 1 DNS query on the wire, saw %d" % len(ports))
-if not 49152 <= ports[0] <= 65535:
-    sys.exit("FAIL: query source port %d outside the ephemeral range" % ports[0])
-print("dns arp + reap ok; ephemeral src port %d" % ports[0])
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-n5-dns.pyar assert-01-python-01
 
 # --- boot 02: AAAA + multi-answer ------------------------------------------
 # The responder carries three pinned A records for every A query and the
@@ -167,34 +127,7 @@ vgate_run 05 -- --net '$RUN_DIR/cap-05.bin' --net-arp-respond 10.0.0.2 \
 vgate_assert 05 serial-contains 'Answer: example.com -> 93.184.216.34 (ttl=300s answers=1 ignored=0)'
 vgate_assert 05 serial-contains 'cached'
 vgate_assert 05 serial-contains 'dns: status=ok'
-vgate_assert 05 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-answers = re.findall(r"Answer: example\.com -> 93\.184\.216\.34 \(ttl=(\d+)s answers=1 ignored=0( cached)?\)", ser)
-if len(answers) != 2:
-    sys.exit("FAIL: want 2 Answer lines, saw %r" % (answers,))
-if answers[0][1] != "" or answers[1][1] != " cached":
-    sys.exit("FAIL: want first Answer wire-fresh, second cached: %r" % (answers,))
-rd = os.environ["RUN_DIR"]
-d = open(os.path.join(rd, "cap-05.bin"), "rb").read()
-off, queries = 0, 0
-while off < len(d):
-    if d[off+12:off+14] == b"\x08\x00":
-        flen = 14 + ((d[off+16] << 8) | d[off+17])
-        f = d[off:off+flen]
-        off += flen
-        if len(f) >= 42 and f[23] == 17 and f[30:34] == bytes([10,0,0,2]) and f[36:38] == b"\x00\x35":
-            queries += 1
-    elif d[off+12:off+14] == b"\x86\xdd":
-        # M117b (#2474): NDP/ICMPv6 frames are legitimate capture traffic;
-        # skip them by the v6 length decode (14 + 40 + payload_len).
-        off += 14 + 40 + ((d[off+18] << 8) | d[off+19])
-    else:
-        off += 42
-if queries != 1:
-    sys.exit("FAIL: cache hit should mean exactly 1 wire query, saw %d" % queries)
-print("cache ok: 2 Answers (second cached), 1 wire query")
-PY
+vgate_assert 05 python-archive tools/gate/spec-support/live-n5-dns.pyar assert-05-python-01
 
 # --- boot 06: TTL expiry re-queries; concurrent processes get distinct ports
 # Server TTL 1 clamps to the guest's 5 s floor; --gap 8 outlives it, so the
@@ -216,40 +149,4 @@ vgate_run 06 -- --net '$RUN_DIR/cap-06.bin' --net-arp-respond 10.0.0.2 \
 
 vgate_assert 06 serial-contains 'DNS query for expire.example (A) via 10.0.0.2:53'
 vgate_assert 06 serial-contains 'dns: status=ok'
-vgate_assert 06 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-# Expiry: two Answer lines for expire.example, NEITHER cached.
-exp_answers = re.findall(r"Answer: expire\.example -> 93\.184\.216\.34 \(ttl=5s answers=1 ignored=0( cached)?\)", ser)
-if len(exp_answers) != 2 or any(c for c in exp_answers):
-    sys.exit("FAIL: want 2 uncached expire.example Answers, saw %r" % (exp_answers,))
-# Concurrent: two Answer lines for shared.example, each on its own
-# transaction (the per-process cache cannot share between them).
-shared = re.findall(r"Answer: shared\.example -> 93\.184\.216\.34 \(ttl=5s answers=1 ignored=0\)", ser)
-if len(shared) != 2:
-    sys.exit("FAIL: want 2 shared.example Answer lines, saw %d" % len(shared))
-rd = os.environ["RUN_DIR"]
-d = open(os.path.join(rd, "cap-06.bin"), "rb").read()
-off, ports = 0, []
-while off < len(d):
-    if d[off+12:off+14] == b"\x08\x00":
-        flen = 14 + ((d[off+16] << 8) | d[off+17])
-        f = d[off:off+flen]
-        off += flen
-        if len(f) >= 42 and f[23] == 17 and f[30:34] == bytes([10,0,0,2]) and f[36:38] == b"\x00\x35":
-            ports.append((f[34] << 8) | f[35])
-    elif d[off+12:off+14] == b"\x86\xdd":
-        # M117b (#2474): NDP/ICMPv6 frames are legitimate capture traffic;
-        # skip them by the v6 length decode (14 + 40 + payload_len).
-        off += 14 + 40 + ((d[off+18] << 8) | d[off+19])
-    else:
-        off += 42
-if len(ports) != 4:
-    sys.exit("FAIL: want 4 wire queries (expired re-resolve + 2 concurrent), saw %d" % len(ports))
-for p in ports:
-    if not 49152 <= p <= 65535:
-        sys.exit("FAIL: query source port %d outside the ephemeral range" % p)
-if len(set(ports)) < 2:
-    sys.exit("FAIL: concurrent transactions drew identical source ports %r" % ports)
-print("expiry+concurrent ok: 4 queries, ports %r" % (ports,))
-PY
+vgate_assert 06 python-archive tools/gate/spec-support/live-n5-dns.pyar assert-06-python-01

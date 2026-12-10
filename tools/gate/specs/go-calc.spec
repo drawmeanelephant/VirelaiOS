@@ -107,30 +107,7 @@ vgate_file script3-pad.txt <<'EOF'
 echo rx-gocalc-pad-ok
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOCALC.ELF")
-if not os.path.exists(src):
-    sys.exit("GOCALC.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-gocalc.sh")
-shutil.copy(src, os.path.join(share, "GOCALC.ELF"))
-seat = os.path.join(".build", "go", "GOTABWM.ELF")
-if not os.path.exists(seat):
-    sys.exit("GOTABWM.ELF missing (expected " + seat + ") - build it first: "
-             "bash tools/go/build-gotabwm.sh (run 06's seat)")
-shutil.copy(seat, os.path.join(share, "GOTABWM.ELF"))
-# wm=none (the go-drag convention): the seat is exec'd explicitly in run 06.
-# Without it, a staged GOTABWM.ELF makes the boot autostart register the
-# seat and runs 04/05 lose their bare-shim world — the pad leg's MOUSE_*
-# delivery and the pixel leg's native window both require 'declare refused'.
-open(os.path.join(share, "SETTINGS.TXT"), "w").write("#v2\nwm=none\n")
-calc = os.path.join(share, "CALC")
-os.makedirs(calc, exist_ok=True)
-print("staged GOCALC.ELF into share (%d bytes) and %s" %
-      (os.path.getsize(os.path.join(share, "GOCALC.ELF")), calc))
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-calc.pyar setup-01
 
 # HID chord vocabulary maps '-', '/', '=', '.', digits, letters, '+' (as
 # shift-=) and return — not '&' '|' '^' '~' '<' '>' or '%' (those still work
@@ -166,17 +143,7 @@ vgate_assert 01 serial-absent 'exited status=139'
 # The load-bearing assert: the share file on the HOST must now hold exactly
 # the typed expression plus the result. A marker that reported success
 # without writing the bytes cannot pass this.
-vgate_assert 01 python <<'PY'
-import os
-share = os.environ["VG_SHARE"]
-path = os.path.join(share, "CALC", "RESULT.TXT")
-want = b"12-3=9\n"
-got = open(path, "rb").read()
-if got != want:
-    print("RESULT CONTENT MISMATCH: got %r want %r" % (got, want))
-    raise SystemExit(1)
-print("result verified on the host: %r (%d bytes)" % (got, len(got)))
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/go-calc.pyar assert-01-python-01
 
 # --- run 02: the decimal leg ------------------------------------------------
 # Two evaluations in one boot: 1.5/4 exercises point entry + fixed-point
@@ -207,17 +174,7 @@ vgate_assert 02 serial-contains 'rx-gocalc-dec-ok'
 vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 serial-absent 'exited status=139'
 
-vgate_assert 02 python <<'PY'
-import os
-share = os.environ["VG_SHARE"]
-path = os.path.join(share, "CALC", "RESULT.TXT")
-want = b"2+3.5=5.5\n"
-got = open(path, "rb").read()
-if got != want:
-    print("RESULT CONTENT MISMATCH: got %r want %r" % (got, want))
-    raise SystemExit(1)
-print("result verified on the host: %r (%d bytes)" % (got, len(got)))
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/go-calc.pyar assert-02-python-01
 
 # --- run 03: the programmer keyboard leg ------------------------------------
 # 'p' toggles programmer mode (default base HEX), 'f'/'f' enter hex digits
@@ -252,17 +209,7 @@ vgate_assert 03 serial-contains 'rx-gocalc-prog-ok'
 vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 serial-absent 'exited status=139'
 
-vgate_assert 03 python <<'PY'
-import os
-share = os.environ["VG_SHARE"]
-path = os.path.join(share, "CALC", "RESULT.TXT")
-want = b"10-1=1\n"
-got = open(path, "rb").read()
-if got != want:
-    print("RESULT CONTENT MISMATCH: got %r want %r" % (got, want))
-    raise SystemExit(1)
-print("result verified on the host: %r (%d bytes)" % (got, len(got)))
-PY
+vgate_assert 03 python-archive tools/gate/spec-support/go-calc.pyar assert-03-python-01
 
 # --- run 04: the pad leg, under the shim ------------------------------------
 # No `tabwm start`: the boot autostart finds no seat on the share and stays
@@ -309,17 +256,7 @@ vgate_assert 04 serial-contains 'rx-gocalc-pad-ok'
 vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 serial-absent 'exited status=139'
 
-vgate_assert 04 python <<'PY'
-import os
-share = os.environ["VG_SHARE"]
-path = os.path.join(share, "CALC", "RESULT.TXT")
-want = b"FE&0F=E\n"
-got = open(path, "rb").read()
-if got != want:
-    print("RESULT CONTENT MISMATCH: got %r want %r" % (got, want))
-    raise SystemExit(1)
-print("result verified on the host: %r (%d bytes)" % (got, len(got)))
-PY
+vgate_assert 04 python-archive tools/gate/spec-support/go-calc.pyar assert-04-python-01
 # --- run 05 (M104h / #2275): the migrated chrome, as PIXELS ---------------
 # Same bare-shim boot as run 04: `declare` refused, native 512x384 window
 # at (32,32), so the app's bound surface is blitted 1:1 at the declared
@@ -367,93 +304,7 @@ vgate_assert 05 serial-absent 'exited status=139'
 # FillRoundedRect + StrokeRoundedRect, so each plate's OUTER corner pixel
 # keeps the window Bg the app filled first; the v1 RectCanvas path filled
 # the whole outer rect with Border, and would read 0x334155 there.
-vgate_assert 05 snapshot 'snap-05-*.raw' <<'PY'
-import sys
-
-W, H = 1280, 720
-raw = open(sys.argv[1], "rb").read()
-need = W * H * 4
-if len(raw) < need:
-    sys.exit("snapshot is %d bytes, want at least %d (%dx%d BGRX)"
-             % (len(raw), need, W, H))
-
-def px(x, y):
-    off = (y * W + x) * 4
-    b, g, r = raw[off], raw[off + 1], raw[off + 2]
-    return (r, g, b)
-
-BG       = (0x18, 0x20, 0x26)  # theme.Dark.Bg - the window fill (tabapp.FillRGB)
-SURFACE  = (0x22, 0x2d, 0x35)  # display/history plate
-BORDER   = (0x33, 0x41, 0x55)  # §2.2 plate stroke
-BTNIDLE  = (0x2d, 0x37, 0x48)  # §2.3 idle face
-TEXT     = (0xff, 0xff, 0xff)  # button label ink
-INK      = (0xe6, 0xed, 0xf3)  # display text ink
-TITLE    = (0x1a, 0x2b, 0x3c)  # kernel title band (user_title_bg dark)
-WARNING  = (0xf5, 0x9e, 0x0b)  # theme.Dark.Warning - the notice row's ink
-
-# Kernel chrome band over canvas rows 0..15 -> scanout rows 32..47: the
-# window's own chrome frame is present and the surface sits below it.
-band = [px(x, y) for y in range(34, 46) for x in range(60, 530, 10)]
-if sum(1 for c in band if c == TITLE) * 2 < len(band):
-    sys.exit("title band rows are not the kernel chrome colour")
-
-# The "C" plate's OUTER corner is the v2/v1 discriminator: rounded plates
-# leave it at the window Bg the app's FillRect painted first.
-c = px(40, 116)
-if c == BORDER:
-    sys.exit("plate outer corner is Border - the flat RectCanvas v1 path "
-             "painted, not the rounded §2.2 plate")
-if c != BG:
-    sys.exit("plate outer corner is %r, want window Bg %r" % (c, BG))
-# The stroke rides the plate edge, the face fills inside it.
-assert px(99, 116) == BORDER, \
-    "plate top edge %r is not the Border stroke" % (px(99, 116),)
-assert px(40, 141) == BORDER, \
-    "plate left edge %r is not the Border stroke" % (px(40, 141),)
-assert px(70, 130) == BTNIDLE and px(99, 160) == BTNIDLE, \
-    "plate interior is not BtnIdle: %r %r" % (px(70, 130), px(99, 160))
-
-# The gap between the display's bottom (canvas 76) and the pad top (84)
-# is the window fill - proof the app, not the kernel, painted this field.
-assert px(300, 112) == BG, "pad/display gap %r is not window Bg" % (px(300, 112),)
-
-# The '7' label: the kit's 8x8 bitmap face in Text ink. Nil-face labels
-# are LEFT-anchored (drawGlyphRun: plate inset 2, vertically centred), so
-# the glyph box is canvas x 11..18, y 166..173 -> scanout x 43..50,
-# y 198..205 - a live counterpart to the composite golden's degrade-path
-# labels.
-glyph = sum(1 for y in range(198, 206) for x in range(43, 51)
-            if px(x, y) == TEXT)
-if glyph < 4:
-    sys.exit("only %d Text px in the '7' label zone - the bitmap label "
-             "did not paint" % glyph)
-
-# '12+3' in the display: Ink digits over the Surface plate.
-digits = sum(1 for y in range(64, 108) for x in range(40, 536)
-             if px(x, y) == INK)
-if digits < 12:
-    sys.exit("only %d Ink px in the display band - '12+3' did not repaint" % digits)
-
-# #3701: the copy refusal is VISIBLE, not serial-only — the "tape empty"
-# notice is the strip's bottom row in Warning ink: canvas y 19..26 ->
-# scanout rows 51..57, below the kernel band. "tape empty: nothing to
-# copy" is 27 glyphs of ~10 lit px each; 24 is a floor no wallpaper or
-# chrome token can fake.
-notice = sum(1 for y in range(51, 58) for x in range(42, 534)
-             if px(x, y) == WARNING)
-if notice < 24:
-    sys.exit("only %d Warning px in the strip's notice row - the "
-             "copy-refusal notice did not paint" % notice)
-
-# Outside the window is NOT the app: the wallpaper gradient, which shares
-# no token with the pad field.
-out = px(700, 300)
-if out in (BG, SURFACE, BORDER, BTNIDLE, TEXT, INK, TITLE):
-    sys.exit("outside-window pixel %r collides with an app token - the "
-             "window may not be where the probes assume" % (out,))
-print("calc chrome: corner=Bg, border+BtnIdle plates, '7' label %d px, "
-      "display %d Ink px, title band ok" % (glyph, digits))
-PY
+vgate_assert 05 snapshot-archive 'snap-05-*.raw' tools/gate/spec-support/go-calc.pyar assert-05-snapshot-01
 
 # --- run 06 (M192c / #3248): the state leg under GOTABWM ---------------------
 # go-sheet run-06's boot shape: a clean session (no stale SESSION.TABS, no

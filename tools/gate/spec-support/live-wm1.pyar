@@ -1,0 +1,15 @@
+# vgate-python-archive v1
+# unit setup-01 lines=12
+import os, shutil, sys
+rd = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
+for name, script in (("NOTE.ELF", "build-note.sh"),
+                      ("GOTOP.ELF", "build-gotop.sh")):
+    src = os.path.join(".build", "go", name)
+    if not os.path.exists(src):
+        sys.exit("%s missing (expected %s) - build it first: bash tools/go/%s"
+                 % (name, src, script))
+    shutil.copy(src, os.path.join(share, name))
+    print("staged %s into share (%d bytes)"
+          % (name, os.path.getsize(os.path.join(share, name))))
+# end setup-01

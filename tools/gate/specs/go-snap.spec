@@ -79,51 +79,7 @@ vgate_runner_flags -Xswiftc -DSPIKE
 # on the bundle's own share; devices.share is flipped OFF in config.json
 # so the profile boots WITHOUT the cvc-file attachment a save cannot
 # survive — the boot runs pass --virtio-fs instead.
-vgate_setup_python <<'PY'
-import json, os, shutil, subprocess, sys
-run = os.environ["RUN_DIR"]
-prof = os.path.join(run, "prof.virelaivm")
-share = os.path.join(prof, "share")
-runner = os.path.join("host", "vm-runner", ".build", "release", "VMRunner")
-r = subprocess.run([runner, "--profile", prof, "--profile-init"],
-                   capture_output=True, text=True)
-if r.returncode != 0:
-    sys.exit("--profile-init refused the mint: " + r.stdout + r.stderr)
-src = os.path.join(".build", "go", "GOSNAP.ELF")
-if not os.path.exists(src):
-    sys.exit("GOSNAP.ELF missing (expected " + src + ") — build it first: "
-             "bash tools/go/build-gosnap.sh")
-shutil.copy(src, os.path.join(share, "GOSNAP.ELF"))
-# M125f (#2591): the crash legs also need the seat and its state client.
-# #3399: the neg leg's serial GOSH — the EL0-spawned callers it execs.
-for elf, tool in (("GOTABWM.ELF", "build-gotabwm.sh"),
-                  ("GOTABAPP.ELF", "build-tabapp.sh"),
-                  ("GOSH.ELF", "build-gosh.sh")):
-    s = os.path.join(".build", "go", elf)
-    if not os.path.exists(s):
-        sys.exit(elf + " missing (expected " + s + ") — build it first: "
-                 "bash tools/go/" + tool)
-    shutil.copy(s, os.path.join(share, elf))
-open(os.path.join(share, "SECRETS.TXT"), "w").write(
-    "#v1\nvsock-ctl\t0\t" + "a5" * 32 + "\n")
-# shim-only boot: the seat is the explicit opt-in, never the default wm.
-open(os.path.join(share, "SETTINGS.TXT"), "w").write("#v2\nwm=none\n")
-cfg_path = os.path.join(prof, "config.json")
-cfg = json.load(open(cfg_path))
-cfg.setdefault("devices", {})["share"] = False
-json.dump(cfg, open(cfg_path, "w"), indent=2, sort_keys=True)
-# #3399: the neg leg's serial-GOSH input. The monitor's exec lands GOSH
-# kernel-spawned (an operator class — the same console that runs
-# `vsock ctl` verbatim), so every ctl caller below is an EL0 CHILD of
-# that shell (spawned_by = the shell's pid), never an operator class.
-open(os.path.join(run, "gosh-neg.bin"), "wb").write(
-    ("exec GOSH.ELF -c suspend\r"
-     + "exec GOSNAP.ELF save NEG1\r"
-     + "exec GOSNAP.ELF restore NEG1 confirm\r"
-     + "echo neg-done\r").encode())
-print("staged profile share (GOSNAP.ELF + vsock-ctl credential), "
-      "devices.share=false")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-snap.pyar setup-01
 
 # The minted bundle loads: manifest + members + the patched config read
 # back cleanly before any boot leans on them.
@@ -186,13 +142,7 @@ vgate_assert ops-b serial-contains 'gosnap: consent rm BASE'
 vgate_assert ops-b serial-contains 'gosnap: rm BASE refused consent_required'
 vgate_assert ops-b serial-absent '[EXC]'
 # Consent was the whole answer — nothing was deleted.
-vgate_assert ops-b python <<'PY'
-import os
-from pathlib import Path
-snap = Path(os.environ["RUN_DIR"]) / "prof.virelaivm" / "share" / "SNAPSHOTS" / "BASE.vzsave"
-assert snap.exists() and snap.stat().st_size > 0, "consent-less rm deleted BASE"
-print("BASE survived the consent ask")
-PY
+vgate_assert ops-b python-archive tools/gate/spec-support/go-snap.pyar assert-ops-b-python-01
 
 # --- ops-c: consent ask on restore, staged restore, consent'd rm ------------
 vgate_file c1.txt <<'EOF'
@@ -222,18 +172,7 @@ vgate_assert ops-c serial-absent '[EXC]'
 # assert reads AFTER the run, so it compares the staged file against the
 # snapshot that ops-a wrote — which rm then deleted; the rm's absence is
 # itself the delete evidence).
-vgate_assert ops-c python <<'PY'
-import os, sys
-from pathlib import Path
-prof = Path(os.environ["RUN_DIR"]) / "prof.virelaivm"
-staged = prof / "saved-state" / "state.vzsave"
-snapdir = prof / "share" / "SNAPSHOTS"
-assert staged.exists() and staged.stat().st_size > 0, \
-    "restore never staged state.vzsave"
-assert not (snapdir / "BASE.vzsave").exists(), "rm BASE confirm left the file"
-assert not (snapdir / "BASE.vzsave.part").exists(), "a .part write leaked"
-print("state.vzsave staged (%d bytes); BASE deleted by rm" % staged.stat().st_size)
-PY
+vgate_assert ops-c python-archive tools/gate/spec-support/go-snap.pyar assert-ops-c-python-01
 
 # --- ld: the restore drill ---------------------------------------------------
 # --resume reads the staged copy (BASE's image), the guest resumes inside
@@ -252,26 +191,7 @@ vgate_run ld -- --resume '$RUN_DIR/prof.virelaivm' --virtio-fs '$RUN_DIR/prof.vi
   --script-expect 'gosnap-ld-done' --timeout 120
 vgate_allow_rc ld 0 1
 vgate_assert ld output-contains 'SUSPEND-RESUME: armed state='
-vgate_assert ld python <<'PY'
-import os, sys
-from pathlib import Path
-run = Path(os.environ["RUN_DIR"])
-out = Path(os.environ["RUN_DIR"], "run-%s.out" % os.environ["VG_TAG"]).read_bytes()
-sp = Path(os.environ["VG_SER"])
-serial = sp.read_bytes() if sp.exists() else b""
-assert b"VirelaiOS kernel has seized control." not in serial, "a restore never boots"
-if b"SUSPEND-RESUME: restore refused code=12" in out:
-    print("bound: restoreMachineStateFrom -> VZErrorDomain Code=12 (M119e)")
-    sys.exit(0)
-assert b"SUSPEND-RESUME: restored" in out, out[-800:]
-# Restored: the guest continued mid-`gosnap save BASE`; the clipboard
-# holds the PRE-snapshot text and the post-save set is gone with the
-# rewind.
-for needle in (b"clip: snap-clip-1", b"gosnap-ld-done"):
-    assert needle in serial, (needle, serial[-1500:])
-assert b"snap-clip-2" not in serial, "post-snapshot state survived the restore"
-print("resume: earlier state observed — clip=snap-clip-1, post-save change rewound")
-PY
+vgate_assert ld python-archive tools/gate/spec-support/go-snap.pyar assert-ld-python-01
 
 # ---------------------------------------------------------------------------
 # M125f (#2591): crash — force-crash the hosted state client and watch the
@@ -314,20 +234,7 @@ vgate_assert crash serial-contains 'gotabwm: crash restart GOTABAPP.ELF'
 vgate_assert crash serial-contains 'gotabapp: state restored len=30'
 vgate_assert crash serial-absent 'gotabapp: state mismatch'
 vgate_assert crash serial-absent '[EXC]'
-vgate_assert crash python <<'PY'
-import os, sys
-from pathlib import Path
-share = Path(os.environ["RUN_DIR"]) / "prof.virelaivm" / "share"
-vz = share / "SNAPSHOTS" / "CRASH0.vzsave"
-assert vz.exists() and vz.stat().st_size > 0, "CRASH0.vzsave was never parked"
-last = (share / "CRASHSNAP.LAST").read_bytes()
-assert last == b"CRASH0\n", "LAST = %r" % last
-b = (share / "SESSION.TABS").read_bytes()
-assert b"gotabapp state v1: hello strip" in b, \
-    "the crash save's session file dropped the app's blob"
-print("CRASH0 parked (%d bytes), LAST offers it, blob rides .tabs" %
-      vz.stat().st_size)
-PY
+vgate_assert crash python-archive tools/gate/spec-support/go-snap.pyar assert-crash-python-01
 
 # ---------------------------------------------------------------------------
 # M125f (#2591): offer — a FRESH boot finds LAST, posts the recovery toast,
@@ -360,20 +267,7 @@ vgate_assert offer serial-contains 'gotabwm: crashsnap restore CRASH0 ok'
 vgate_assert offer output-contains 'VSOCK-CTL: restore staged name=CRASH0'
 vgate_assert offer serial-contains 'rx-crash-offer-ok'
 vgate_assert offer serial-absent '[EXC]'
-vgate_assert offer python <<'PY'
-import os
-from pathlib import Path
-prof = Path(os.environ["RUN_DIR"]) / "prof.virelaivm"
-staged = prof / "saved-state" / "state.vzsave"
-vz = prof / "share" / "SNAPSHOTS" / "CRASH0.vzsave"
-assert staged.exists() and staged.stat().st_size > 0, "restore never staged"
-assert staged.read_bytes() == vz.read_bytes(), \
-    "the staged image is not byte-identical to CRASH0"
-assert not (prof / "share" / "CRASHSNAP.LAST").exists(), \
-    "the answered offer's LAST was not consumed"
-print("toast Restore staged state.vzsave (%d bytes); LAST consumed" %
-      staged.stat().st_size)
-PY
+vgate_assert offer python-archive tools/gate/spec-support/go-snap.pyar assert-offer-python-01
 
 # ---------------------------------------------------------------------------
 # M125f (#2591): ld-crash — `--resume` continues the crash-moment image: the
@@ -392,24 +286,7 @@ vgate_run ld-crash -- --resume '$RUN_DIR/prof.virelaivm' --virtio-fs '$RUN_DIR/p
   --script-expect 'gotabapp: state restored' --timeout 180
 vgate_allow_rc ld-crash 0 1
 vgate_assert ld-crash output-contains 'SUSPEND-RESUME: armed state='
-vgate_assert ld-crash python <<'PY'
-import os, sys
-from pathlib import Path
-out = Path(os.environ["RUN_DIR"], "run-%s.out" % os.environ["VG_TAG"]).read_bytes()
-serial = Path(os.environ["VG_SER"]).read_bytes() if Path(os.environ["VG_SER"]).exists() else b""
-assert b"VirelaiOS kernel has seized control." not in serial, "a restore never boots"
-if b"SUSPEND-RESUME: restore refused code=12" in out:
-    print("bound: restoreMachineStateFrom -> VZErrorDomain Code=12 (M119e)")
-    sys.exit(0)
-assert b"SUSPEND-RESUME: restored" in out, out[-800:]
-# Restored: the crash arm completed on the resumed timeline — the restarted
-# client's restore_state took the pre-crash blob back.
-for needle in (b"gotabwm: crashsnap save CRASH0 ok",
-               b"gotabwm: crash restart GOTABAPP.ELF",
-               b"gotabapp: state restored len=30"):
-    assert needle in serial, (needle, serial[-1500:])
-print("resume: crash arm completed — CRASH0 saved, GOTABAPP restarted, blob restored")
-PY
+vgate_assert ld-crash python-archive tools/gate/spec-support/go-snap.pyar assert-ld-crash-python-01
 
 # ---------------------------------------------------------------------------
 # M120d (#2561): windowed — the seat hosts a BARE GOSNAP.ELF, its tab paints,
@@ -449,13 +326,7 @@ vgate_assert windowed serial-contains 'gosnap: save WINBASE ok'
 vgate_assert windowed serial-contains 'gosnap: snap name=WINBASE bytes='
 vgate_assert windowed serial-contains 'gosnap: ls n=2'
 vgate_assert windowed serial-absent '[EXC]'
-vgate_assert windowed python <<'PY'
-import os
-from pathlib import Path
-snap = Path(os.environ["RUN_DIR"]) / "prof.virelaivm" / "share" / "SNAPSHOTS" / "WINBASE.vzsave"
-assert snap.exists() and snap.stat().st_size > 0, "WINBASE was never parked"
-print("WINBASE parked (%d bytes), listed by the window" % snap.stat().st_size)
-PY
+vgate_assert windowed python-archive tools/gate/spec-support/go-snap.pyar assert-windowed-python-01
 
 # ---------------------------------------------------------------------------
 # M120d (#2561): pwr — the PWR menu's Snapshot row, driven by the pointer the
@@ -626,21 +497,7 @@ vgate_assert cap serial-absent '[EXC]'
 # exactly CAP2..CAP9 at the cap, CRASH0 untouched on its exempt
 # rotation, CAP6's pin file beside it, and the stage is byte-identical
 # to the pinned survivor.
-vgate_assert cap python <<'PY'
-import os
-from pathlib import Path
-snaps = Path(os.environ["RUN_DIR"]) / "prof.virelaivm" / "share" / "SNAPSHOTS"
-named = sorted(p.name for p in snaps.glob("*.vzsave") if not p.name.startswith("CRASH"))
-assert named == ["CAP%d.vzsave" % i for i in range(2, 10)], named
-assert (snaps / "CRASH0.vzsave").exists(), "the exempt rotation was touched"
-assert (snaps / "CAP6.pin").exists(), "the pin marker is missing"
-assert not (snaps / "WINBASE.vzsave").exists(), "WINBASE survived the cap"
-assert not (snaps / "CAP0.vzsave").exists() and not (snaps / "CAP1.vzsave").exists()
-staged = Path(os.environ["RUN_DIR"]) / "prof.virelaivm" / "saved-state" / "state.vzsave"
-assert staged.read_bytes() == (snaps / "CAP6.vzsave").read_bytes(), \
-    "the staged image is not byte-identical to the pinned survivor"
-print("cap held at 8 named (CAP2..CAP9); CAP6 pinned+staged; CRASH0 exempt")
-PY
+vgate_assert cap python-archive tools/gate/spec-support/go-snap.pyar assert-cap-python-01
 
 # ---------------------------------------------------------------------------
 # #3369: capld — `--resume` continues the pinned survivor's image: the
@@ -660,21 +517,7 @@ vgate_run capld -- --resume '$RUN_DIR/prof.virelaivm' --virtio-fs '$RUN_DIR/prof
   --script-expect 'gosnap-capld-done' --timeout 180
 vgate_allow_rc capld 0 1
 vgate_assert capld output-contains 'SUSPEND-RESUME: armed state='
-vgate_assert capld python <<'PY'
-import os, sys
-from pathlib import Path
-out = Path(os.environ["RUN_DIR"], "run-%s.out" % os.environ["VG_TAG"]).read_bytes()
-sp = Path(os.environ["VG_SER"])
-serial = sp.read_bytes() if sp.exists() else b""
-assert b"VirelaiOS kernel has seized control." not in serial, "a restore never boots"
-if b"SUSPEND-RESUME: restore refused code=12" in out:
-    print("bound: restoreMachineStateFrom -> VZErrorDomain Code=12 (M119e)")
-    sys.exit(0)
-assert b"SUSPEND-RESUME: restored" in out, out[-800:]
-for needle in (b"clip: cap-witness-6", b"gosnap-capld-done"):
-    assert needle in serial, (needle, serial[-1500:])
-print("resume: the pinned survivor booted — clip=cap-witness-6")
-PY
+vgate_assert capld python-archive tools/gate/spec-support/go-snap.pyar assert-capld-python-01
 
 # ---------------------------------------------------------------------------
 # #3399 (audit R3-F2): neg — slot 93 gates the destructive verbs to the
@@ -704,11 +547,4 @@ vgate_assert neg serial-absent 'vsock-ctl: authed'
 vgate_assert neg serial-absent 'gosnap: save NEG1 ok'
 vgate_assert neg serial-absent 'gosnap: restore NEG1 staged'
 vgate_assert neg serial-absent '[EXC]'
-vgate_assert neg python <<'PY'
-import os
-from pathlib import Path
-share = Path(os.environ["RUN_DIR"]) / "prof.virelaivm" / "share"
-assert not (share / "SNAPSHOTS" / "NEG1.vzsave").exists(), \
-    "an EL0-spawned child parked a snapshot"
-print("neg: no NEG1.vzsave — the slot-93 gate refused all three verbs")
-PY
+vgate_assert neg python-archive tools/gate/spec-support/go-snap.pyar assert-neg-python-01

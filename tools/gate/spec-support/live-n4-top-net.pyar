@@ -1,0 +1,26 @@
+# vgate-python-archive v1
+# unit setup-01 lines=9
+import os, shutil, sys
+rd = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
+src = os.path.join(".build", "go", "GOTOP.ELF")
+if not os.path.exists(src):
+    sys.exit("GOTOP.ELF missing (expected " + src + ") - build it first: "
+             "bash tools/go/build-gotop.sh")
+shutil.copy(src, os.path.join(share, "GOTOP.ELF"))
+print("staged GOTOP.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "GOTOP.ELF")))
+# end setup-01
+# unit assert-01-python-01 lines=6
+import os, re, sys
+ser = open(os.environ["VG_SER"], errors="replace").read()
+# Legacy -E: the sys_net_stats seam shows real calls (slot 62).
+if not re.search(r"62 sys_net_stats calls=[1-9]", ser):
+    sys.exit("FAIL: no counted sys_net_stats row")
+print("top-net seam row ok")
+# end assert-01-python-01
+# unit assert-01-snapshot-01 lines=4
+import sys
+data = open(sys.argv[1], 'rb').read()
+assert data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) > 8, "screen capture is not a non-empty PNG"
+print("top-net screen evidence ok")
+# end assert-01-snapshot-01

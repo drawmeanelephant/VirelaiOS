@@ -33,18 +33,7 @@ dui close 2
 echo rx-gor3d-ok
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOR3D.ELF")
-if not os.path.exists(src):
-    sys.exit("GOR3D.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-gor3d.sh")
-shutil.copy(src, os.path.join(share, "GOR3D.ELF"))
-print("staged GOR3D.ELF into share (%d bytes)" %
-      os.path.getsize(os.path.join(share, "GOR3D.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-r3d.pyar setup-01
 
 vgate_run 01 -- \
     --screen '$RUN_DIR/screen' \
@@ -78,24 +67,4 @@ vgate_assert 01 serial-absent 'exited status=139'
 # The scene is the fixed 0.6 rad cube pose (five-times upscaled by
 # windowSink), so any rasterizer regression (wrong triangle, wrong depth
 # order, missing face, broken clip) moves the hash.
-vgate_assert 01 snapshot 'snap-01-*.raw' <<'PY'
-import hashlib, os, sys
-path = sys.argv[1]
-data = open(path, "rb").read()
-W = 1280
-STRIDE = W * 4
-if len(data) < STRIDE * 720:
-    sys.exit("snapshot too small: %d bytes" % len(data))
-X0, X1 = 184, 1276
-Y0, Y1 = 16, 716
-gold = os.path.join("user", "go", "r3d", "golden", "viewport.sha256")
-want = open(gold).read().strip()
-h = hashlib.sha256()
-for y in range(Y0, Y1 + 1):
-    base = y * STRIDE + X0 * 4
-    h.update(data[base:base + (X1 - X0 + 1) * 4])
-got = h.hexdigest()
-if got != want:
-    sys.exit("VIEWPORT MISMATCH: got %s want %s (%s)" % (got, want, path))
-print("viewport golden matched: %s" % got)
-PY
+vgate_assert 01 snapshot-archive 'snap-01-*.raw' tools/gate/spec-support/go-r3d.pyar assert-01-snapshot-01

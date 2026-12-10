@@ -1,0 +1,12 @@
+# vgate-python-archive v1
+# unit setup-01 lines=9
+import os
+path = os.path.join(os.environ["RUN_DIR"], "chords.txt")
+with open(path, "wb") as f:
+    f.write(b"cho u2chord\x01e\n")
+    f.write(b"echo u2en\x01\x05d\n")
+    f.write(b"echo u2killXXXX\x1b[D\x1b[D\x1b[D\x1b[D\x0b\n")
+    f.write(b"JUNK\x15echo u2under\n")
+    f.write(b"echo u2clear\x0c\n")
+    f.write(b"echo NEVER\x03echo u2cancel\n")
+# end setup-01

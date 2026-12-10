@@ -118,40 +118,7 @@ vgate_file m04c.txt <<'EOF'
 exec GOSELFHOST.ELF --after-loop --spawn-par GOHELLO.ELF 2 0
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-share = os.path.join(os.environ["RUN_DIR"], "share")
-fixtures = [".build/go/GOSELFHOST.ELF", ".build/go/GOHELLO.ELF",
-            ".build/go/GOCMDCOMPILE.ELF", ".build/go/GOCMDLINK.ELF"]
-for src in fixtures:
-    if not os.path.exists(src):
-        sys.exit("%s missing — build it first (see this spec's header): "
-                 "bash tools/go/build-go.sh, "
-                 "bash tools/go/build-go.sh tools/go/selfhost.go, "
-                 "bash tools/go/build-gotool.sh" % src)
-    shutil.copy(src, os.path.join(share, os.path.basename(src)))
-    print("staged %s (%d bytes)" % (os.path.basename(src), os.path.getsize(src)))
-# The loop's inputs: import config naming export data, the archives, and the
-# pinned source (same staging as live-selfhost-go).
-stage = ".build/go/selfhost"
-if not os.path.isdir(stage):
-    sys.exit("missing %s — run: bash tools/go/stage-selfhost.sh" % stage)
-n = total = 0
-for name in sorted(os.listdir(stage)):
-    if name.startswith("."):
-        continue
-    shutil.copy(os.path.join(stage, name), os.path.join(share, name))
-    n += 1
-    total += os.path.getsize(os.path.join(stage, name))
-print("staged %d selfhost inputs (%.2f MiB)" % (n, total / 1048576.0))
-# The products must not be leftovers: a stale HELLO2.ELF would let a broken
-# loop fake the third-child leg.
-for stale in ("HELLO.o", "HELLO2.ELF"):
-    p = os.path.join(share, stale)
-    if os.path.exists(p):
-        os.remove(p)
-        print("removed stale %s from a previous run" % stale)
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-exec.pyar setup-01
 
 vgate_run 01 -- --script '$RUN_DIR/script.txt' --script-after 'tasks user-el0 exited status=7' --script-expect 'tasks user-exec reaped' --timeout 60
 
@@ -160,23 +127,7 @@ vgate_assert 01 serial-count 'USER.BIN' 2
 vgate_assert 01 serial-exact 'tasks user-exec reaped' 1
 vgate_assert 01 serial-exact 'rx-exec-ok' 1
 vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 python <<'PY'
-import os, sys
-lines = open(os.environ["VG_SER"], errors="replace").read().splitlines()
-# Legacy -Fc = 1: exactly one line CONTAINING the needle (substring, not
-# whole-line: markers can share a line with the prompt tail).
-need = [
-    "exec: loaded USER.BIN size=",
-    "user: hello from the ESP",
-    "user: exec ok",
-    "tasks user-exec exited status=43",
-]
-bad = [(n, sum(1 for l in lines if n in l)) for n in need]
-bad = [(n, c) for n, c in bad if c != 1]
-if bad:
-    sys.exit("FAIL: exec markers not exactly-once: %s" % bad)
-print("exec markers exactly-once ok")
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-exec.pyar assert-01-python-01
 
 # Run 02 — the matrix's sequential legs: Zig depth-5 (control: a status only
 # the child itself can produce), Go depth-5 (the language of both observed
@@ -229,26 +180,7 @@ vgate_assert 03 serial-absent 'exited status=139'
 vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 serial-absent 'cannot allocate memory'
 vgate_assert 03 serial-absent 'NO-STATUS'
-vgate_assert 03 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-# Report the breadth verdicts; the par-go16 leg's K is scheduler-dependent
-# (which child's newosproc hits the full pool first), so it is read, not
-# pinned — but SOME refusal must have occurred: if all sixteen Go children
-# survived, the recorded bound is wrong and the ADR needs re-measuring.
-verdicts = re.findall(r"selfhost: spawn-par verdict=(\d+)-of-(\d+)-survived (\S+)", ser)
-for k, n, img in verdicts:
-    print("spawn-par verdict: %s-of-%s survived %s" % (k, n, img))
-go16 = [k for k, n, img in verdicts if img == "GOHELLO.ELF" and n == "16"]
-if len(go16) != 1 or int(go16[0]) >= 16:
-    sys.exit("FAIL: par-go16 must refuse past the pool (K<16), got %r" % go16)
-print("par-go16 survived count: %s of 16 (task-pool bound: a status-2 "
-      "newosproc death, never a crash)" % go16[0])
-zig70 = [k for k, n, img in verdicts if img == "STATUS43.BIN" and n == "70"]
-if len(zig70) != 1 or int(zig70[0]) >= 70:
-    sys.exit("FAIL: par-zig70 must refuse past the bounds (K<70), got %r" % zig70)
-print("par-zig70 spawned/survived: %s of 70 (the rest SPAWN-FAIL ENOSPC)" % zig70[0])
-PY
+vgate_assert 03 python-archive tools/gate/spec-support/live-exec.pyar assert-03-python-01
 
 # Run 04 — the amendment-8 shape itself: after the build loop's compile+link
 # children, a third sequential child (the product HELLO2.ELF — the exact
@@ -280,32 +212,7 @@ vgate_assert 04 serial-absent 'exited status=139'
 vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 serial-absent 'cannot allocate memory'
 vgate_assert 04 serial-absent 'NO-STATUS'
-vgate_assert 04 python <<'PY'
-import os, sys
-sys.path.insert(0, os.path.join("tools", "lib"))
-import elf_rules
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-# Leg A's third child is not a liveness artifact: the loop's own products
-# are checked on the host — the object is a virelai ar archive and the ELF
-# passes every loader rule the kernel enforces (same checker as
-# live-selfhost-go).
-obj = os.path.join(share, "HELLO.o")
-if not os.path.exists(obj):
-    sys.exit("FAIL: the loop produced no object at " + obj)
-raw = open(obj, "rb").read()
-if not raw.startswith(b"!<arch>") or b"go object virelai arm64 " not in raw:
-    sys.exit("FAIL: HELLO.o is not a virelai Go object (first bytes %r)" % raw[:16])
-elf = os.path.join(share, "HELLO2.ELF")
-if not os.path.exists(elf):
-    sys.exit("FAIL: the loop produced no ELF at " + elf)
-receipt, fails = elf_rules.check_file(elf, "HELLO2.ELF")
-print("loop products: HELLO.o %d bytes (virelai object), %s" % (len(raw), receipt))
-if fails:
-    for f in fails:
-        print("FAIL: " + f)
-    sys.exit(1)
-print("the third child's ELF satisfies every loader rule the kernel enforces")
-PY
+vgate_assert 04 python-archive tools/gate/spec-support/live-exec.pyar assert-04-python-01
 
 # Run 05 — M133a (#2755): named OOM. EL0EXEC.BIN's new `oom` modes set a 6-page
 # memory rlimit (sys_setrlimit type 0) and exhaust it twice: refuse

@@ -63,17 +63,7 @@ EOF
 # the last focus change), toggles the notification center on the tray-corner
 # click, and ends hovering the clock (the shim still shows no tooltip — the
 # dwell decision is deleted).
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "NOTE.ELF")
-if not os.path.exists(src):
-    sys.exit("NOTE.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-note.sh")
-shutil.copy(src, os.path.join(share, "NOTE.ELF"))
-print("staged NOTE.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "NOTE.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-wnd6-drain.pyar setup-01
 
 vgate_run A -- \
     --screen '$RUN_DIR/screen' \
@@ -89,14 +79,7 @@ vgate_assert A serial-contains "dui minimize: minimized id=2"
 vgate_assert A serial-contains "dui notif-center-state: open="
 vgate_assert A serial-contains "dui tooltip-state: visible=no"
 vgate_assert A serial-absent "[EXC] parking:"
-vgate_assert A python <<'PY'
-import os, re
-ser = open(os.environ["VG_SER"]).read()
-assert re.search(r'dui: alt-tab (active|cycle)', ser), "shim alt-tab check failed"
-assert re.search(r'dui: windows=[0-9]+ focused=2', ser), "dock restore focus check failed"
-assert re.search(r'dui tray-state: clock=[0-9][0-9]:[0-9][0-9] clock_set=no', ser), "kernel clock check failed"
-assert not re.search(r'(panic|abort|kernel fault|data abort)', ser), "fault detected"
-PY
+vgate_assert A python-archive tools/gate/spec-support/live-wnd6-drain.pyar assert-A-python-01
 
 # --- boot B: WND.BIN owns the drained decisions ---
 # The alt-tab chord fires 10s after `m21demo: loop ok`: WND.BIN needs >=2
@@ -128,19 +111,4 @@ vgate_assert B serial-absent "dui: alt-tab"
 vgate_assert B serial-contains "wnd: tray clock="
 vgate_assert B serial-contains "wnd: present"
 vgate_assert B serial-absent "[EXC] parking:"
-vgate_assert B python <<'PY'
-import os, re
-ser = open(os.environ["VG_SER"]).read()
-for counter in ("key_fan", "ptr_fan", "alt_tab", "dock", "notif", "tooltip", "tray"):
-    assert re.search(r'%s=[1-9][0-9]*' % counter, ser), counter + " counter check failed"
-assert re.search(r'dui: windows=[0-9]+ focused=2', ser), "focused=2 check failed"
-assert re.search(r'dui tray-state: clock=[0-9][0-9]:[0-9][0-9] clock_set=yes', ser), "clock_set=yes missing"
-assert re.search(r'dui tray-state: .*clip=yes clip_set=yes', ser), "clip=yes check failed"
-
-mclk = re.findall(r'wnd: tray clock=([0-9][0-9]:[0-9][0-9])', ser)
-sclk = re.findall(r'dui tray-state: clock=([0-9][0-9]:[0-9][0-9])', ser)
-assert mclk and sclk and mclk[-1] == sclk[-1], f"clock mismatch: mclk={mclk} sclk={sclk}"
-
-tray_vals = [int(x) for x in re.findall(r'wm: .*tray=([0-9]+)', ser)]
-assert len(tray_vals) >= 2 and tray_vals[-1] > tray_vals[0], f"tray counter did not grow: {tray_vals}"
-PY
+vgate_assert B python-archive tools/gate/spec-support/live-wnd6-drain.pyar assert-B-python-01

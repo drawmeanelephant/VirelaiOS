@@ -28,17 +28,7 @@ vgate_file edit.txt <<'EOF'
 echo sh8-ok
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOSH.ELF")
-if not os.path.exists(src):
-    sys.exit("GOSH.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-gosh.sh")
-shutil.copy(src, os.path.join(share, "GOSH.ELF"))
-print("staged GOSH.ELF (%d bytes) into share" % os.path.getsize(src))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-shell-default.pyar setup-01
 
 vgate_run 01 -- --screen '$RUN_DIR/screen' \
     --script '$RUN_DIR/script.txt' \
@@ -59,18 +49,4 @@ vgate_assert 01 serial-contains 'sh8-ok'
 vgate_assert 01 serial-absent '\[EXC\]'
 vgate_assert 01 serial-absent '[EXC] parking:'
 
-vgate_assert 01 python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-# Boot 1 is the monitor; boot 2 is the shell seat. Prove the ORDER: the
-# monitor-side settings write precedes the login handoff, which precedes the
-# shell's ready marker.
-i_settings = ser.find("settings: shell=sh (persisted)")
-i_login = ser.find("login: shell=sh -> GOSH.ELF serial")
-i_ready = ser.find("gosh: ready")
-assert i_settings >= 0 and i_login >= 0 and i_ready >= 0, "missing marker(s)"
-assert i_settings < i_login < i_ready, f"wrong order: settings={i_settings} login={i_login} ready={i_ready}"
-# The shell adopted the persisted prompt (it appears after its ready marker).
-assert "SH8PROMPT" in ser[i_ready:], "the login shell did not adopt the settings prompt"
-print("shell-default boot ordering + prompt adoption OK")
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-shell-default.pyar assert-01-python-01

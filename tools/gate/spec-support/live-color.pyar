@@ -1,0 +1,6 @@
+# vgate-python-archive v1
+# unit setup-01 lines=3
+import os
+share = os.path.join(os.environ["RUN_DIR"], "share")
+os.makedirs(os.path.join(share, "testdir"), exist_ok=True)
+# end setup-01

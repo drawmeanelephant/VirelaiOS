@@ -32,42 +32,9 @@ vgate_file script.txt <<'EOF'
 exec GOSH.ELF serial
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOSH.ELF")
-if not os.path.exists(src):
-    sys.exit("GOSH.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-gosh.sh")
-shutil.copy(src, os.path.join(share, "GOSH.ELF"))
-# The `cd /data` target must actually EXIST on the share, or the assert
-# below is weaker than it reads. SH.BIN's `cd` was pure shell-local
-# bookkeeping (user/src/lib/shell.zig: "pwd/cd track the shell-local cwd"),
-# so it accepted any string and `PWD=/data` passed for a path that was not
-# there at all. GOSH verifies the directory through sys_dir_list before it
-# moves, which is the behavior the M49 bar wants, so the gate has to hand
-# it a real directory instead of a name.
-os.makedirs(os.path.join(share, "data"), exist_ok=True)
-print("staged GOSH.ELF (%d bytes) + data/ into share" % os.path.getsize(src))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-sh.pyar setup-01
 
-vgate_setup_python <<'PY'
-import os
-run = os.environ["RUN_DIR"]
-# echo sh-echo-ok; cd /data; echo PWD=$PWD; the M69f2 help trio (the
-# grouped catalog, one verb page, one unknown verb); run status43; then Up
-# + Enter to recall and re-run the last command from history.
-seq = (b"echo sh-echo-ok\rcd /data\recho PWD=$PWD\r"
-       b"help\rhelp printf\rhelp nosuchverb\r"
-       b"status43\r\x1b[A\r")
-with open(os.path.join(run, "edit.bin"), "wb") as f:
-    f.write(seq)
-# Run 02 types Up + Enter and NOTHING else: the recalled line must come
-# from the persisted file, not from this byte sequence.
-with open(os.path.join(run, "recall.bin"), "wb") as f:
-    f.write(b"\x1b[A\r")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-sh.pyar setup-02
 
 vgate_run 01 -- --screen '$RUN_DIR/screen' --script '$RUN_DIR/script.txt' --script2 '$RUN_DIR/edit.bin' --script2-after 'gosh: attached' --script-expect 'status43: alive' --script-expect-tail 16 --timeout 90
 
@@ -100,16 +67,7 @@ vgate_assert 01 serial-absent '[EXC] parking:'
 # with `echo sh-echo-ok` the old submit repaint (`gosh> echo sh-echo-ok`)
 # forges the same adjacency and the assert could not tell the orders apart
 # (observed in the negative check).
-vgate_assert 01 python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-norm = ser.replace("\r\n", "\n").replace("\r", "\n")
-if "PWD=/data\ngosh> " not in norm:
-    sys.exit("FAIL: no `PWD=/data` output line followed by the `gosh> ` prompt (post-execution order)")
-if "gosh> PWD=/data" in norm:
-    sys.exit("FAIL: prompt-before-output shape `gosh> PWD=/data` present (pre-M73d protocol)")
-print("prompt-after-output order ok: `PWD=/data` line then `gosh> `")
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-sh.pyar assert-01-python-01
 # M69f1 (#1537): the submitted lines are on the share in ring order, one
 # per line, oldest first -- and it is GOSH's own file, not the monitor's.
 vgate_assert 01 share-equals GOSH-HISTORY.TXT $'echo sh-echo-ok\ncd /data\necho PWD=$PWD\nhelp\nhelp printf\nhelp nosuchverb\nstatus43\n'

@@ -11,13 +11,7 @@ vgate_runner_flags -Xswiftc -DSPIKE
 vgate_fmt user/src/quickjs.zig tools/js-client/*.zig
 vgate_note "QJS-FILE-EVAL QJS-INTERACTIVE-EVAL QJS-REFUSALS QJS-BOUNDS QJS-COLD-AND-CLEANUP QJS-STAGED QJS-VIRELAI-NS QJS-SHIPPED-WORKFLOW QJS-JOURNEY"
 
-vgate_setup_python <<'PY'
-import os, pathlib, sys
-sys.dont_write_bytecode = True
-sys.path.insert(0, str(pathlib.Path("tools/js-client").resolve()))
-from prepare import prepare
-prepare(pathlib.Path(os.environ["RUN_DIR"]))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-quickjs.pyar setup-01
 
 # M200a (issue #3352): the engine must also arrive through the session's own
 # staging, not only the gate's prepare(). prepare() already dropped its copy
@@ -29,50 +23,7 @@ PY
 # provisioned .virelairc is removed afterward — session.sh writes a seat
 # line into it and the kernel monitor runs the rc on EVERY boot, which
 # would change the serial-monitor shape of all 23 legs.
-vgate_setup_python <<'PY'
-import filecmp, os, pathlib, subprocess, sys
-rd = os.environ["RUN_DIR"]
-share = pathlib.Path(rd) / "share"
-(share / "QJS.BIN").unlink(missing_ok=True)
-# --work rides RUN_DIR, not the persistent .build/js-client/product: a
-# Finder .DS_Store in either tree makes math_library's pinned file-set
-# answer SourceDrift/EEXIST on a warm rerun (observed on this host).
-subprocess.run([sys.executable, "tools/js-client/build.py", "build",
-                "--work", os.path.join(rd, "build-product"),
-                "--output", ".build/js-client/QJS.BIN"], check=True)
-env = dict(os.environ)
-env["VIRELAI_SESSION_PROFILE"] = os.path.join(rd, "session.virelaivm")
-env["VIRELAI_SESSION_SHARE"] = str(share)
-env["VIRELAI_SESSION_SKIP_BUILD"] = "1"
-env["VIRELAI_SESSION_NO_GOTABWM"] = "1"
-r = subprocess.run(["bash", "tools/session.sh", "--provision-only"],
-                   capture_output=True, text=True, env=env)
-sys.stdout.write(r.stdout)
-if r.returncode != 0:
-    sys.exit("session.sh --provision-only failed rc=%d: %s" % (r.returncode, r.stderr))
-if "session: provisioning complete" not in r.stdout:
-    sys.exit("no provisioning-complete receipt")
-staged = share / "QJS.BIN"
-assert staged.is_file(), "session.sh did not stage QJS.BIN"
-assert filecmp.cmp(str(staged), ".build/js-client/QJS.BIN", shallow=False), \
-    "staged QJS.BIN differs from the .build/js-client product"
-(share / ".virelairc").unlink(missing_ok=True)
-(share / "QJSESS.js").write_text("print('qjs-session-staged');\n")
-(pathlib.Path(rd) / "staged.txt").write_text(
-    "pages\nexec QJS.BIN /host/QJSESS.js --receipt=/host/QJSESS.R\n")
-# M200d (issue #3441): the shipped script must also arrive through the
-# session's own staging — image/scripts/report.js lands as
-# SCRIPTS/REPORT.JS, beside the APPS.TXT input the workflow reads.
-script = share / "SCRIPTS" / "REPORT.JS"
-assert script.is_file(), "session.sh did not stage SCRIPTS/REPORT.JS"
-assert filecmp.cmp(str(script), "image/scripts/report.js", shallow=False), \
-    "staged SCRIPTS/REPORT.JS differs from image/scripts/report.js"
-assert (share / "APPS.TXT").is_file(), "session.sh did not stage APPS.TXT"
-(pathlib.Path(rd) / "workflow.txt").write_text(
-    "pages\nexec QJS.BIN /host/SCRIPTS/REPORT.JS --receipt=/host/REPORT.R\n")
-print("setup: session.sh staged QJS.BIN into the session share "
-      "(byte-equal to the .build/js-client product)")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-quickjs.pyar setup-02
 
 # M200e (issue #3446): the acceptance journey fixture. The NO_GOTABWM
 # provision above skips manifest apps, so the consumer itself —
@@ -82,36 +33,7 @@ PY
 # sits at the share root, outside that listing. JOURNEY.JS reads JSEED,
 # writes OUT.TXT through the virelai namespace, reads it back, then
 # names the out-of-policy refusals — the whole arc in one script.
-vgate_setup_python <<'PY'
-import os, pathlib, shutil, subprocess, sys
-rd = os.environ["RUN_DIR"]
-share = pathlib.Path(rd) / "share"
-subprocess.run(["bash", "tools/go/ensure-guest-elf.sh", "ensure", "GOFILES"],
-               check=True)
-shutil.copy2(".build/go/GOFILES.ELF", share / "GOFILES.ELF")
-(share / "JSEED.TXT").write_text("jny-seed")
-jdir = share / "JNEY"
-jdir.mkdir(exist_ok=True)
-(jdir / "JOURNEY.JS").write_text(
-    "print('jny-args:' + virelai.args.join('|'));\n"
-    "var s = virelai.readFile('/host/JSEED.TXT');\n"
-    "print('jny-read:' + s);\n"
-    "virelai.writeFile('/host/JNEY/OUT.TXT', s + '+js');\n"
-    "print('jny-roundtrip:' + virelai.readFile('/host/JNEY/OUT.TXT'));\n"
-    "for (const f of [\n"
-    "  () => virelai.readFile('/dev/tty'),\n"
-    "  () => virelai.readFile('/host/JNEY/GONE.TXT'),\n"
-    "  () => virelai.writeFile('/etc/nope', 'x'),\n"
-    "  () => virelai.writeFile('/host/JSEED.TXT', 'x'),\n"
-    "]) { try { f(); print('jny-refusal-miss'); } catch (e) { print('jny-refusal:' + e.name); } }\n"
-    "print('jny-done');\n")
-(pathlib.Path(rd) / "journey-open.txt").write_text(
-    "pages\nexec GOFILES.ELF /host/JNEY\n")
-(pathlib.Path(rd) / "journey-close.txt").write_text("dui close 2\n")
-(pathlib.Path(rd) / "journey-after.txt").write_text(
-    "pages\nprocs receipt QJS.BIN\ntty\nsyscalls\necho jny-teardown-ok\n")
-print("setup: staged GOFILES.ELF + JNEY/JOURNEY.JS journey fixture")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-quickjs.pyar setup-03
 
 vgate_file check.py <<'PY'
 import pathlib, sys
@@ -231,29 +153,7 @@ vgate_assert workflow serial-contains 'procs QJS.BIN exited status=0'
 # VG_SHARE, not RUN_DIR/share: a --from-checkpoint leg mounts the warm
 # bundle's share clone (ADR 0059 D3), which is where the guest's write
 # lands — warm or D8 cold-fallback alike.
-vgate_assert workflow python <<'PY'
-import os, pathlib
-share = pathlib.Path(os.environ.get("VG_SHARE")
-                     or os.path.join(os.environ["RUN_DIR"], "share"))
-rows = docked = 0
-names = []
-for raw in (share / "APPS.TXT").read_text().split("\n"):
-    line = raw.strip()
-    if not line or line.startswith("#"):
-        continue
-    f = [s.strip() for s in line.split("|")]
-    if len(f) < 4:
-        continue
-    rows += 1
-    if f[3] == "dock=true":
-        docked += 1
-    names.append(f[1])
-assert rows > 0, "APPS.TXT carried no app rows — the report is meaningless"
-expected = ("APPS.TXT summary\napps: %d (%d docked)\n%s\n"
-            % (rows, docked, "\n".join(names)))
-got = (share / "APPSUM.TXT").read_text()
-assert got == expected, "APPSUM.TXT mismatch:\n%r\nwant\n%r" % (got, expected)
-PY
+vgate_assert workflow python-archive tools/gate/spec-support/live-quickjs.pyar assert-workflow-python-01
 
 # M200e: the journey, in order — the dispatch decision pairs with the
 # named console sink, the launch outcome names the handler + pid, the
@@ -282,112 +182,31 @@ vgate_assert journey serial-absent 'gofiles: open refused JOURNEY.JS'
 vgate_assert journey serial-absent 'gofiles: open launch refused'
 vgate_assert journey serial-absent 'exited status=139'
 vgate_assert journey share-equals JNEY/OUT.TXT 'jny-seed+js'
-vgate_assert journey python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
+vgate_assert journey python-archive tools/gate/spec-support/live-quickjs.pyar assert-journey-python-01
 
-vgate_assert file python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
-vgate_assert refused python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
-vgate_assert exact python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
-vgate_assert over python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
-vgate_assert invalid python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
-vgate_assert dense python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
-vgate_assert string python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
-vgate_assert conversion python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
-vgate_assert missing python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
-vgate_assert denied python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
-vgate_assert exists python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
-vgate_assert bounds python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
-vgate_assert cold python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
-vgate_assert repl python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
-vgate_assert line python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
-vgate_assert line-over python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
-vgate_assert session python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
-vgate_assert evals python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
-vgate_assert diagnostics python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
-vgate_assert receipt python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
-vgate_assert eof python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
-vgate_assert idle python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
-vgate_assert usage python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
-vgate_assert staged python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
-vgate_assert virelai python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
-vgate_assert virelai-refused python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
+vgate_assert file python-archive tools/gate/spec-support/live-quickjs.pyar assert-file-python-01
+vgate_assert refused python-archive tools/gate/spec-support/live-quickjs.pyar assert-refused-python-01
+vgate_assert exact python-archive tools/gate/spec-support/live-quickjs.pyar assert-exact-python-01
+vgate_assert over python-archive tools/gate/spec-support/live-quickjs.pyar assert-over-python-01
+vgate_assert invalid python-archive tools/gate/spec-support/live-quickjs.pyar assert-invalid-python-01
+vgate_assert dense python-archive tools/gate/spec-support/live-quickjs.pyar assert-dense-python-01
+vgate_assert string python-archive tools/gate/spec-support/live-quickjs.pyar assert-string-python-01
+vgate_assert conversion python-archive tools/gate/spec-support/live-quickjs.pyar assert-conversion-python-01
+vgate_assert missing python-archive tools/gate/spec-support/live-quickjs.pyar assert-missing-python-01
+vgate_assert denied python-archive tools/gate/spec-support/live-quickjs.pyar assert-denied-python-01
+vgate_assert exists python-archive tools/gate/spec-support/live-quickjs.pyar assert-exists-python-01
+vgate_assert bounds python-archive tools/gate/spec-support/live-quickjs.pyar assert-bounds-python-01
+vgate_assert cold python-archive tools/gate/spec-support/live-quickjs.pyar assert-cold-python-01
+vgate_assert repl python-archive tools/gate/spec-support/live-quickjs.pyar assert-repl-python-01
+vgate_assert line python-archive tools/gate/spec-support/live-quickjs.pyar assert-line-python-01
+vgate_assert line-over python-archive tools/gate/spec-support/live-quickjs.pyar assert-line-over-python-01
+vgate_assert session python-archive tools/gate/spec-support/live-quickjs.pyar assert-session-python-01
+vgate_assert evals python-archive tools/gate/spec-support/live-quickjs.pyar assert-evals-python-01
+vgate_assert diagnostics python-archive tools/gate/spec-support/live-quickjs.pyar assert-diagnostics-python-01
+vgate_assert receipt python-archive tools/gate/spec-support/live-quickjs.pyar assert-receipt-python-01
+vgate_assert eof python-archive tools/gate/spec-support/live-quickjs.pyar assert-eof-python-01
+vgate_assert idle python-archive tools/gate/spec-support/live-quickjs.pyar assert-idle-python-01
+vgate_assert usage python-archive tools/gate/spec-support/live-quickjs.pyar assert-usage-python-01
+vgate_assert staged python-archive tools/gate/spec-support/live-quickjs.pyar assert-staged-python-01
+vgate_assert virelai python-archive tools/gate/spec-support/live-quickjs.pyar assert-virelai-python-01
+vgate_assert virelai-refused python-archive tools/gate/spec-support/live-quickjs.pyar assert-virelai-refused-python-01

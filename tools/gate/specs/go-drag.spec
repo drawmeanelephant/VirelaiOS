@@ -86,39 +86,7 @@ vgate_file script3-02.txt <<'EOF'
 exec GOVIEW.ELF
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-for elf, build in (("GOTABWM.ELF", "tools/go/build-gotabwm.sh"),
-                   ("GOFILES.ELF", "tools/go/build-files.sh"),
-                   ("GOEDIT.ELF", "tools/go/build-goedit.sh"),
-                   ("GOVIEW.ELF", "tools/go/build-goview.sh"),
-                   ("NOTE.ELF", "tools/go/build-note.sh")):
-    src = os.path.join(".build", "go", elf)
-    if not os.path.exists(src):
-        sys.exit("%s missing (expected %s) - build it first: bash %s"
-                 % (elf, src, build))
-    shutil.copy(src, os.path.join(share, elf))
-# The drag fixtures: exactly two files, name-sorted NOTE.TXT then PIC.PNG —
-# list rows 0 and 1. NOTE.TXT is 8 bytes so `n=` pins the splice length;
-# PIC.PNG is the repo's own 160x120 decoder fixture so the viewer's drop
-# path is the decode path, not a synthetic.
-drag = os.path.join(share, "DRAG")
-os.makedirs(drag, exist_ok=True)
-with open(os.path.join(drag, "NOTE.TXT"), "w") as f:
-    f.write("drag-me\n")
-png = os.path.join("tests", "fixtures", "png", "viewer_160x120.png")
-if not os.path.exists(png):
-    sys.exit("PNG fixture missing (expected " + png + ")")
-shutil.copy(png, os.path.join(drag, "PIC.PNG"))
-# Explicit opt-in, same as go-wm-tabs: the compiled default is already the
-# Go seat (M59). Seed wm=none so this boot proves the drag on an executed
-# GOTABWM, not the autostart path.
-with open(os.path.join(share, "SETTINGS.TXT"), "w") as f:
-    f.write("#v2\nwm=none\n")
-print("staged GOTABWM/GOFILES/GOEDIT/GOVIEW/NOTE + DRAG/{NOTE.TXT,PIC.PNG}")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-drag.pyar setup-01
 
 # --- run 01: text/plain onto GOEDIT ----------------------------------------
 # The gesture is one drag: press on NOTE.TXT's row (x=40, y=84 — cell row 2,
@@ -193,25 +161,7 @@ vgate_assert 01 serial-absent 'exited status=139'
 # receipt posts AFTER it, while each app drains its own queue on its own
 # M — splice vs receipt is a byte race, not a contract (the M121e rule;
 # same anchoring as go-dogfood boot 08).
-vgate_assert 01 python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], errors="replace").read().splitlines()
-def first(prefix, start=0):
-    for i in range(start, len(ser)):
-        if prefix in ser[i]:
-            return i
-    sys.exit("missing " + prefix)
-arm = first("gotabwm: drag arm id=")
-src = first("gofiles: drag arm NOTE.TXT")
-drop = first("gotabwm: drag drop id=")
-splice = first("goedit: drop text/plain")
-receipt = first("gofiles: drag end delivered")
-if not (arm < drop and arm < splice and drop < receipt):
-    sys.exit("order arm@%d drop@%d splice@%d receipt@%d (src@%d)" % (
-        arm, drop, splice, receipt, src))
-print("drag ordering: seat-arm@%d src-arm@%d seat-drop@%d splice@%d receipt@%d"
-      % (arm, src, drop, splice, receipt))
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/go-drag.pyar assert-01-python-01
 
 # --- run 02: image/png onto GOVIEW -----------------------------------------
 # Identical shape, one row lower: press PIC.PNG (list row 1, y=100) and
@@ -326,24 +276,7 @@ vgate_file script3-05.txt <<'EOF'
 exec NOTE.ELF
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-for elf, build in (("GOTERM.ELF", "tools/go/build-goterm.sh"),
-                   ("GOFILES.ELF", "tools/go/build-files.sh")):
-    src = os.path.join(".build", "go", elf)
-    if not os.path.exists(src):
-        sys.exit("%s missing (expected %s) - build it first: bash %s"
-                 % (elf, src, build))
-    shutil.copy(src, os.path.join(share, elf))
-# The selection fixture: its tail newline means a paste into GOTERM's line
-# editor SUBMITS — `goterm: line echo sel-live-ok` is the end-to-end proof
-# the bytes reached the shell, not just a buffer.
-with open(os.path.join(share, "SEL.TXT"), "w") as f:
-    f.write("echo sel-live-ok\n")
-print("staged GOTERM/GOFILES + SEL.TXT")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-drag.pyar setup-02
 
 # --- run 03: select in GOEDIT -> middle-click in GOTERM pastes ---------------
 # The chords fire after `goedit: present` (its event loop is live), the term
@@ -380,22 +313,7 @@ vgate_assert 03 serial-absent 'exited status=139'
 
 # The ordering is the proof: publish -> delivery notice -> app consume ->
 # line submitted.
-vgate_assert 03 python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], errors="replace").read().splitlines()
-def first(prefix):
-    for i, l in enumerate(ser):
-        if prefix in l:
-            return i
-    sys.exit("missing " + prefix)
-pub = first("gotabwm: sel pub id=")
-paste = first("gotabwm: sel paste id=")
-take = first("goterm: sel-paste")
-line = first("goterm: line echo sel-live-ok")
-if not (pub < paste < take < line):
-    sys.exit("order pub@%d paste@%d take@%d line@%d" % (pub, paste, take, line))
-print("sel ordering: pub@%d paste@%d take@%d line@%d" % (pub, paste, take, line))
-PY
+vgate_assert 03 python-archive tools/gate/spec-support/go-drag.pyar assert-03-python-01
 
 # --- run 04: the cap is the gate ----------------------------------------------
 # Same boot shape, but the target is GOFILES — its manifest row has no

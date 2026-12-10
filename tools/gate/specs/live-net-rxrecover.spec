@@ -57,28 +57,14 @@ vgate_assert rxok serial-contains 'rxrecover-ok'
 # Bounded: at least one re-init dispatch, never an unbounded stream.
 # Post-restore the detector re-arms by design — a still-dying segment may
 # earn a second bounded episode; what must never happen is a silent loop.
-vgate_assert rxok python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-n = ser.count("net rxreset: ok")
-if not (1 <= n <= 4):
-    sys.exit(f"FAIL: rxok saw {n} 'net rxreset: ok' lines, want 1..4 (bounded)")
-print(f"rxok re-init bounded at {n} dispatch(es)")
-PY
+vgate_assert rxok python-archive tools/gate/spec-support/live-net-rxrecover.pyar assert-rxok-python-01
 
 # --- rxref: the fault never clears -> bounded attempts -> named refusal ---
 
 vgate_assert rxref output-contains 'NET-RECOVER: dead-rx'
 # Two bounded attempts, then the named refusal — never a silent loop.
 vgate_assert rxref output-contains 'NET-RECOVER: refusing further attachment re-inits'
-vgate_assert rxref python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-n = ser.count("net rxreset: ok")
-if n != 2:
-    sys.exit(f"FAIL: rxref saw {n} 'net rxreset: ok' lines, want exactly 2 (the bounded attempt count)")
-print("rxref re-init bounded at 2 dispatches")
-PY
+vgate_assert rxref python-archive tools/gate/spec-support/live-net-rxrecover.pyar assert-rxref-python-01
 # The run ends at --timeout — nothing recovered; the guest must NOT
 # print a learn line for the wedged solicitation target.
 vgate_assert rxref serial-absent 'net arp: 10.0.0.2 -> 02:00:00:00:00:02'

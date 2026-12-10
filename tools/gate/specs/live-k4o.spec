@@ -10,14 +10,7 @@ vgate_share arm-virtiofs
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_fmt user/zig/k4o.zig user/zig/k4o/*.zig
 vgate_repeat 1
-vgate_setup_python <<'PY'
-import os, pathlib, subprocess
-rd = pathlib.Path(os.environ["RUN_DIR"])
-subprocess.run(["python3", "tools/zig/k4o/check.py", "stage", "--share", str(rd / "share"),
-                "--expected", str(rd / "expected")], check=True)
-for batch in range(18):
-    (rd / f"start-{batch}.txt").write_text(f"tasks\npages\nexec K4OGATE.BIN {batch}\n")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-k4o.pyar setup-01
 vgate_file after.txt <<'EOF'
 tasks
 pages
@@ -53,92 +46,38 @@ subprocess.run(["python3", "tools/zig/k4o/check.py", "compare", "--share", os.en
                 "--batch", str(batch)], check=True)
 PY
 vgate_run b0 -- --script '$RUN_DIR/start-0.txt' --script-after 'tasks user-el0 reaped' --script2 '$RUN_DIR/after.txt' --script2-after 'k4o-gate: done cases=' --script2-delay 1 --script-expect 'done-k4o' --timeout 90
-vgate_assert b0 python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
+vgate_assert b0 python-archive tools/gate/spec-support/live-k4o.pyar assert-b0-python-01
 vgate_run b1 -- --script '$RUN_DIR/start-1.txt' --script-after 'tasks user-el0 reaped' --script2 '$RUN_DIR/after.txt' --script2-after 'k4o-gate: done cases=' --script2-delay 1 --script-expect 'done-k4o' --timeout 90
-vgate_assert b1 python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
+vgate_assert b1 python-archive tools/gate/spec-support/live-k4o.pyar assert-b1-python-01
 vgate_run b2 -- --script '$RUN_DIR/start-2.txt' --script-after 'tasks user-el0 reaped' --script2 '$RUN_DIR/after.txt' --script2-after 'k4o-gate: done cases=' --script2-delay 1 --script-expect 'done-k4o' --timeout 90
-vgate_assert b2 python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
+vgate_assert b2 python-archive tools/gate/spec-support/live-k4o.pyar assert-b2-python-01
 vgate_run b3 -- --script '$RUN_DIR/start-3.txt' --script-after 'tasks user-el0 reaped' --script2 '$RUN_DIR/after.txt' --script2-after 'k4o-gate: done cases=' --script2-delay 1 --script-expect 'done-k4o' --timeout 90
-vgate_assert b3 python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
+vgate_assert b3 python-archive tools/gate/spec-support/live-k4o.pyar assert-b3-python-01
 vgate_run b4 -- --script '$RUN_DIR/start-4.txt' --script-after 'tasks user-el0 reaped' --script2 '$RUN_DIR/after.txt' --script2-after 'k4o-gate: done cases=' --script2-delay 1 --script-expect 'done-k4o' --timeout 90
-vgate_assert b4 python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
+vgate_assert b4 python-archive tools/gate/spec-support/live-k4o.pyar assert-b4-python-01
 vgate_run b5 -- --script '$RUN_DIR/start-5.txt' --script-after 'tasks user-el0 reaped' --script2 '$RUN_DIR/after.txt' --script2-after 'k4o-gate: done cases=' --script2-delay 1 --script-expect 'done-k4o' --timeout 90
-vgate_assert b5 python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
+vgate_assert b5 python-archive tools/gate/spec-support/live-k4o.pyar assert-b5-python-01
 vgate_run b6 -- --script '$RUN_DIR/start-6.txt' --script-after 'tasks user-el0 reaped' --script2 '$RUN_DIR/after.txt' --script2-after 'k4o-gate: done cases=' --script2-delay 1 --script-expect 'done-k4o' --timeout 90
-vgate_assert b6 python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
+vgate_assert b6 python-archive tools/gate/spec-support/live-k4o.pyar assert-b6-python-01
 vgate_run b7 -- --script '$RUN_DIR/start-7.txt' --script-after 'tasks user-el0 reaped' --script2 '$RUN_DIR/after.txt' --script2-after 'k4o-gate: done cases=' --script2-delay 1 --script-expect 'done-k4o' --timeout 90
-vgate_assert b7 python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
+vgate_assert b7 python-archive tools/gate/spec-support/live-k4o.pyar assert-b7-python-01
 vgate_run b8 -- --script '$RUN_DIR/start-8.txt' --script-after 'tasks user-el0 reaped' --script2 '$RUN_DIR/after.txt' --script2-after 'k4o-gate: done cases=' --script2-delay 1 --script-expect 'done-k4o' --timeout 90
-vgate_assert b8 python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
+vgate_assert b8 python-archive tools/gate/spec-support/live-k4o.pyar assert-b8-python-01
 vgate_run b9 -- --script '$RUN_DIR/start-9.txt' --script-after 'tasks user-el0 reaped' --script2 '$RUN_DIR/after.txt' --script2-after 'k4o-gate: done cases=' --script2-delay 1 --script-expect 'done-k4o' --timeout 90
-vgate_assert b9 python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
+vgate_assert b9 python-archive tools/gate/spec-support/live-k4o.pyar assert-b9-python-01
 vgate_run b10 -- --script '$RUN_DIR/start-10.txt' --script-after 'tasks user-el0 reaped' --script2 '$RUN_DIR/after.txt' --script2-after 'k4o-gate: done cases=' --script2-delay 1 --script-expect 'done-k4o' --timeout 90
-vgate_assert b10 python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
+vgate_assert b10 python-archive tools/gate/spec-support/live-k4o.pyar assert-b10-python-01
 vgate_run b11 -- --script '$RUN_DIR/start-11.txt' --script-after 'tasks user-el0 reaped' --script2 '$RUN_DIR/after.txt' --script2-after 'k4o-gate: done cases=' --script2-delay 1 --script-expect 'done-k4o' --timeout 90
-vgate_assert b11 python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
+vgate_assert b11 python-archive tools/gate/spec-support/live-k4o.pyar assert-b11-python-01
 vgate_run b12 -- --script '$RUN_DIR/start-12.txt' --script-after 'tasks user-el0 reaped' --script2 '$RUN_DIR/after.txt' --script2-after 'k4o-gate: done cases=' --script2-delay 1 --script-expect 'done-k4o' --timeout 90
-vgate_assert b12 python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
+vgate_assert b12 python-archive tools/gate/spec-support/live-k4o.pyar assert-b12-python-01
 vgate_run b13 -- --script '$RUN_DIR/start-13.txt' --script-after 'tasks user-el0 reaped' --script2 '$RUN_DIR/after.txt' --script2-after 'k4o-gate: done cases=' --script2-delay 1 --script-expect 'done-k4o' --timeout 90
-vgate_assert b13 python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
+vgate_assert b13 python-archive tools/gate/spec-support/live-k4o.pyar assert-b13-python-01
 vgate_run b14 -- --script '$RUN_DIR/start-14.txt' --script-after 'tasks user-el0 reaped' --script2 '$RUN_DIR/after.txt' --script2-after 'k4o-gate: done cases=' --script2-delay 1 --script-expect 'done-k4o' --timeout 90
-vgate_assert b14 python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
+vgate_assert b14 python-archive tools/gate/spec-support/live-k4o.pyar assert-b14-python-01
 vgate_run b15 -- --script '$RUN_DIR/start-15.txt' --script-after 'tasks user-el0 reaped' --script2 '$RUN_DIR/after.txt' --script2-after 'k4o-gate: done cases=' --script2-delay 1 --script-expect 'done-k4o' --timeout 90
-vgate_assert b15 python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
+vgate_assert b15 python-archive tools/gate/spec-support/live-k4o.pyar assert-b15-python-01
 vgate_run b16 -- --script '$RUN_DIR/start-16.txt' --script-after 'tasks user-el0 reaped' --script2 '$RUN_DIR/after.txt' --script2-after 'k4o-gate: done cases=' --script2-delay 1 --script-expect 'done-k4o' --timeout 90
-vgate_assert b16 python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
+vgate_assert b16 python-archive tools/gate/spec-support/live-k4o.pyar assert-b16-python-01
 vgate_run b17 -- --script '$RUN_DIR/start-17.txt' --script-after 'tasks user-el0 reaped' --script2 '$RUN_DIR/after.txt' --script2-after 'k4o-gate: done cases=' --script2-delay 1 --script-expect 'done-k4o' --timeout 90
-vgate_assert b17 python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check.py"))
-PY
+vgate_assert b17 python-archive tools/gate/spec-support/live-k4o.pyar assert-b17-python-01

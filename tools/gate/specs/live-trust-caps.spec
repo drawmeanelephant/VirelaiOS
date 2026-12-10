@@ -30,17 +30,7 @@ EOF
 
 # HOST PREREQUISITE (fails the gate honestly when missing):
 #   bash tools/go/build-gotop.sh   ->  .build/go/GOTOP.ELF
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOTOP.ELF")
-if not os.path.exists(src):
-    sys.exit("GOTOP.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-gotop.sh")
-shutil.copy(src, os.path.join(share, "GOTOP.ELF"))
-print("staged GOTOP.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "GOTOP.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-trust-caps.pyar setup-01
 
 vgate_run 01 -- --display --input \
     --script '$RUN_DIR/script1.txt' \
@@ -64,22 +54,7 @@ vgate_assert 01 serial-absent '[EXC] parking:'
 
 # The denial armed nothing: the uid_system probe's markers continue after
 # the EACCES line, and its final procs row is still running.
-vgate_assert 01 python <<'PY'
-import os, sys, re
-ser = open(os.environ["VG_SER"], errors="replace").read()
-lines = ser.splitlines()
-denied = next((i for i, l in enumerate(lines) if "top: kill pid=1 err=-7" in l), None)
-if denied is None:
-    sys.exit("FAIL: no cross-principal EACCES (-7) denial line")
-after = sum(1 for l in lines[denied + 1:] if "counter: alive" in l)
-if after < 1:
-    sys.exit("FAIL: uid_system probe produced no markers after the denied kill (it was armed)")
-if "uid=1000" not in ser:
-    sys.exit("FAIL: no uid_user principal observed in the run")
-if not re.search(r"procs: id=1 name=COUNTER\.BIN uid=0 caps=3 state=running", ser):
-    sys.exit("FAIL: uid_system probe is not still running at the end")
-print("trust-caps EACCES ok: probe survived with %d markers after denial" % after)
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-trust-caps.pyar assert-01-python-01
 
 # Boot 02: the boot-default control — same-uid kill still works.
 vgate_file script3.txt <<'EOF'
@@ -112,18 +87,7 @@ vgate_assert 02 serial-contains 'trust-caps-same-uid-ok'
 vgate_assert 02 serial-absent '[EXC] parking:'
 
 # The killed uid_user counter stops: no markers after the success line.
-vgate_assert 02 python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-lines = ser.splitlines()
-killed = next((i for i, l in enumerate(lines) if l.strip() == "top: kill pid=1"), None)
-if killed is None:
-    sys.exit("FAIL: no same-uid kill success line")
-after = sum(1 for l in lines[killed + 1:] if "counter: alive" in l)
-if after != 0:
-    sys.exit("FAIL: killed uid_user counter ran %d times after the kill" % after)
-print("trust-caps same-uid kill ok: no markers after the kill")
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/live-trust-caps.pyar assert-02-python-01
 
 # ---------------------------------------------------------------------------
 # M173b (#3041, index D12): the agent asymmetry in the kill gate.
@@ -164,20 +128,7 @@ vgate_assert 03 serial-absent '\[EXC\]'
 vgate_assert 03 serial-absent '[EXC] parking:'
 
 # Nothing armed: the uid_user counter kept running past the denial.
-vgate_assert 03 python <<'PY'
-import os, sys, re
-ser = open(os.environ["VG_SER"], errors="replace").read()
-lines = ser.splitlines()
-denied = next((i for i, l in enumerate(lines) if "top: kill pid=1 err=-7" in l), None)
-if denied is None:
-    sys.exit("FAIL: no agent->user EACCES line")
-after = sum(1 for l in lines[denied + 1:] if "counter: alive" in l)
-if after < 1:
-    sys.exit("FAIL: uid_user target produced no markers after the denied kill")
-if not re.search(r"procs: id=1 name=COUNTER\.BIN uid=1000 caps=0 state=running", ser):
-    sys.exit("FAIL: uid_user target is not still running at the end")
-print("trust-caps agent->user EACCES ok: %d markers after denial" % after)
-PY
+vgate_assert 03 python-archive tools/gate/spec-support/live-trust-caps.pyar assert-03-python-01
 
 # Boot 04: user -> agent allowed (D12). The agent principal on COUNTER.BIN
 # is minted by the monitor's -u2000 admin spawn; a uid_user GOTOP stops it.

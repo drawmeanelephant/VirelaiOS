@@ -54,17 +54,7 @@ vgate_file script3-02.txt <<'EOF'
 echo rx-m48-v2-ok
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "NOTE.ELF")
-if not os.path.exists(src):
-    sys.exit("NOTE.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-note.sh")
-shutil.copy(src, os.path.join(share, "NOTE.ELF"))
-print("staged NOTE.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "NOTE.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-tabwm-bt.pyar setup-01
 
 vgate_run 01 -- --screen '$RUN_DIR/screen' --via-virtio \
     --script '$RUN_DIR/script.txt' \
@@ -90,34 +80,7 @@ vgate_assert 01 serial-contains 'tabwm: start-surface'
 vgate_assert 01 serial-contains 'tabwm: new-tab'
 vgate_assert 01 serial-absent '\[EXC\]'
 vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 python <<'PY'
-import os, re
-ser = open(os.environ["VG_SER"], "rb").read().decode("utf-8", "replace")
-m = re.search(r"tabwm: go-scan-us=(\d+)", ser)
-if not m:
-    raise SystemExit("missing tabwm: go-scan-us")
-us = int(m.group(1))
-if us > 5000:
-    raise SystemExit("go_refresh too slow: %d us (limit 5000)" % us)
-share = os.environ["VG_SHARE"]
-path = os.path.join(share, ".tabs")
-data = open(path, "rb").read()
-if not data or data[0] != 2:
-    raise SystemExit(".tabs is not v2 (got %r)" % (data[:8],))
-count = data[2]
-if count < 1 or len(data) < 6 + count * 69:
-    raise SystemExit("v2 truncated: len=%d count=%d" % (len(data), count))
-found = None
-for i in range(count):
-    off = 6 + i * 69
-    flags = data[off + 32]
-    if (flags & 0x01) and (flags & 0x02):
-        found = data[off:off + 69]
-        break
-if found is None:
-    raise SystemExit("no v2 record with pin+freeze")
-open(os.path.join(os.environ["RUN_DIR"], "tabs-v2-pinned.bin"), "wb").write(found)
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-tabwm-bt.pyar assert-01-python-01
 
 vgate_run 02 -- --screen '$RUN_DIR/screen' --via-virtio \
     --script '$RUN_DIR/script-02.txt' \
@@ -135,31 +98,4 @@ vgate_assert 02 serial-contains 'pin=1'
 vgate_assert 02 serial-contains 'freeze=1'
 vgate_assert 02 serial-absent '\[EXC\]'
 vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 python <<'PY'
-import os, re
-ser = open(os.environ["VG_SER"], "rb").read().decode("utf-8", "replace")
-m = re.search(r"tabwm: tabs-applied v2 n=(\d+) pin=(\d+) freeze=(\d+) title=(.*)", ser)
-if not m:
-    raise SystemExit("missing tabs-applied content line")
-n, pin, freeze, title = int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4).strip()
-if n < 1 or pin < 1 or freeze < 1:
-    raise SystemExit("restore missing pin/freeze: n=%d pin=%d freeze=%d" % (n, pin, freeze))
-expect_path = os.path.join(os.environ["RUN_DIR"], "tabs-v2-pinned.bin")
-expect = open(expect_path, "rb").read()
-want_title = expect[:32].split(b"\x00", 1)[0].decode("ascii", "replace")
-if title != want_title:
-    raise SystemExit("restored title %r != boot1 title %r" % (title, want_title))
-share = os.environ["VG_SHARE"]
-data = open(os.path.join(share, ".tabs"), "rb").read()
-if not data or data[0] != 2:
-    raise SystemExit("boot2 .tabs is not v2")
-got = None
-for i in range(data[2]):
-    off = 6 + i * 69
-    rec = data[off:off + 69]
-    if rec[:32] == expect[:32] and (rec[32] & 0x03) == 0x03:
-        got = rec
-        break
-if got is None:
-    raise SystemExit("boot2 .tabs lost pin+freeze for %r" % (want_title,))
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/live-tabwm-bt.pyar assert-02-python-01

@@ -32,28 +32,7 @@ vgate_file help.txt <<'EOF'
 help
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOSH.ELF")
-if not os.path.exists(src):
-    sys.exit("GOSH.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-gosh.sh")
-shutil.copy(src, os.path.join(share, "GOSH.ELF"))
-print("staged GOSH.ELF (%d bytes) into share" % os.path.getsize(src))
-# The TS5 store: net-hmac = the HMAC-SHA256 pre-shared key (byte-for-byte).
-# M97g (#2083): the key is app-bound to GOSH.ELF, and OWNERS.TXT pins the
-# image uid_system — the binding is operator-provisioned, not name-forgeable.
-open(os.path.join(share, "SECRETS.TXT"), "w").write(
-    "#v1\n"
-    "net-hmac\t1000\ts3cret\tGOSH.ELF\n"
-)
-open(os.path.join(share, "OWNERS.TXT"), "w").write(
-    "#v1\n"
-    "GOSH.ELF\t644\t0\t-\n"
-)
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-remote-auth2.pyar setup-01
 
 # Run 01: a client with the wrong key. The kernel rejects on the verdict.
 vgate_run 01 -- --net '$RUN_DIR/cap1.bin' \

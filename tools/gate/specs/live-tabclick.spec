@@ -47,17 +47,7 @@ EOF
 # --- boot A: click cell body → activate ---
 # HOST PREREQUISITE (fails the gate honestly when missing):
 #   bash tools/go/build-gotop.sh   ->  .build/go/GOTOP.ELF
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOTOP.ELF")
-if not os.path.exists(src):
-    sys.exit("GOTOP.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-gotop.sh")
-shutil.copy(src, os.path.join(share, "GOTOP.ELF"))
-print("staged GOTOP.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "GOTOP.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-tabclick.pyar setup-01
 
 vgate_run A -- \
     --screen '$RUN_DIR/screen' \
@@ -71,28 +61,8 @@ vgate_run A -- \
 # above; its centre is 560. Its id varies with open census (TABHOLD can be 2 or 3 — see
 # live-tabstrip.spec), so parse the child from THIS boot's attach line and
 # require the click activated exactly that id.
-vgate_assert A python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"]).read()
-m = re.search(r'(?m)^wnd: tab-attach child=(\d+) parent=(\d+)', ser)
-if not m:
-    print("tab-attach line missing", file=sys.stderr)
-    sys.exit(1)
-child, parent = m.group(1), m.group(2)
-if child == parent:
-    print(f"self-attach child==parent={child}", file=sys.stderr)
-    sys.exit(1)
-if not re.search(rf'(?m)^wnd: tab-activate id={child}$', ser):
-    print(f"click did not activate the attached child id={child}", file=sys.stderr)
-    sys.exit(1)
-print(f"activate-ok child={child}")
-PY
-vgate_assert A python <<'PY'
-import os
-# Reset share state between boots
-p = os.path.join(os.environ["VG_SHARE"], "WINDOWS.SAV")
-if os.path.exists(p): os.remove(p)
-PY
+vgate_assert A python-archive tools/gate/spec-support/live-tabclick.pyar assert-A-python-01
+vgate_assert A python-archive tools/gate/spec-support/live-tabclick.pyar assert-A-python-02
 
 # --- boot B: click × → detach, no drag ---
 vgate_run B -- \
@@ -104,28 +74,9 @@ vgate_run B -- \
 
 # Same census tolerance as boot A: the × click must detach the attached
 # child (TABHOLD), whose id comes from this boot's attach line.
-vgate_assert B python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"]).read()
-m = re.search(r'(?m)^wnd: tab-attach child=(\d+) parent=(\d+)', ser)
-if not m:
-    print("tab-attach line missing", file=sys.stderr)
-    sys.exit(1)
-child, parent = m.group(1), m.group(2)
-if child == parent:
-    print(f"self-attach child==parent={child}", file=sys.stderr)
-    sys.exit(1)
-if not re.search(rf'(?m)^wnd: tab-detach child={child}$', ser):
-    print(f"× click did not detach child id={child}", file=sys.stderr)
-    sys.exit(1)
-print(f"detach-ok child={child}")
-PY
+vgate_assert B python-archive tools/gate/spec-support/live-tabclick.pyar assert-B-python-01
 vgate_assert B serial-absent "wnd: tab-drag"
-vgate_assert B python <<'PY'
-import os
-p = os.path.join(os.environ["VG_SHARE"], "WINDOWS.SAV")
-if os.path.exists(p): os.remove(p)
-PY
+vgate_assert B python-archive tools/gate/spec-support/live-tabclick.pyar assert-B-python-02
 
 # --- boot C: drag out → detach at drop ---
 vgate_run C -- \
@@ -138,19 +89,4 @@ vgate_run C -- \
 vgate_assert C serial-contains "wnd: tab-drag"
 # Census-tolerant (see boot A): the drag-out must detach the attached
 # child (TABHOLD), whose id comes from this boot's attach line.
-vgate_assert C python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"]).read()
-m = re.search(r'(?m)^wnd: tab-attach child=(\d+) parent=(\d+)', ser)
-if not m:
-    print("tab-attach line missing", file=sys.stderr)
-    sys.exit(1)
-child, parent = m.group(1), m.group(2)
-if child == parent:
-    print(f"self-attach child==parent={child}", file=sys.stderr)
-    sys.exit(1)
-if not re.search(rf'(?m)^wnd: tab-detach child={child}$', ser):
-    print(f"drag-out did not detach child id={child}", file=sys.stderr)
-    sys.exit(1)
-print(f"drag-detach-ok child={child}")
-PY
+vgate_assert C python-archive tools/gate/spec-support/live-tabclick.pyar assert-C-python-01

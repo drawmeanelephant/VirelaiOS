@@ -119,24 +119,7 @@ vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_repeat 3 BOOTS
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-for name, how in (("GOCLOCK", "build-goclock.sh"),
-                  ("GOTABWM", "build-gotabwm.sh"),
-                  ("GOSH", "build-gosh.sh")):
-    src = os.path.join(".build", "go", name + ".ELF")
-    if not os.path.exists(src):
-        sys.exit(name + ".ELF missing (expected " + src + ") - build it first: "
-                 "bash tools/go/" + how)
-    shutil.copy(src, os.path.join(share, name + ".ELF"))
-    print("staged %s.ELF into share (%d bytes)" %
-          (name, os.path.getsize(os.path.join(share, name + ".ELF"))))
-# Run 05's typed line is raw console bytes — CR submits the line in GOSH's
-# editor — so it is written here rather than as a heredoc (go-net-clis).
-with open(os.path.join(os.environ["RUN_DIR"], "typed-sync-05.bin"), "wb") as f:
-    f.write(b"time sync 10.0.0.2\r")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-clock.pyar setup-01
 
 # --- run 01: the World face, as pixels ------------------------------------
 # Boot, seat autostarts (wm=gotabwm default), exec the app, let it paint a
@@ -200,175 +183,7 @@ vgate_assert 01 serial-absent 'exited status=139'
 # spaced triggers — the first painted marker and the terminal marker — and
 # the probe accepts ANY captured frame that reads back a world face, while
 # still failing closed when no capture carries the app's pixels.
-vgate_assert 01 snapshot 'snap-01-*.raw' <<'PY'
-import os, re, sys, time, glob as _glob
-
-W, H = 1280, 720
-need = W * H * 4
-snaps = sorted(_glob.glob(os.path.join(os.path.dirname(sys.argv[1]),
-                                       "snap-%s-*.raw"
-                                       % re.match(r"snap-(\w+)-\d+\.raw",
-                                                  os.path.basename(sys.argv[1])).group(1))),
-               key=os.path.getmtime)
-frames = []
-for p in snaps:
-    raw = open(p, "rb").read()
-    if len(raw) >= need:
-        frames.append((os.path.basename(p), raw))
-if not frames:
-    sys.exit("no complete snapshot in %s" % snaps)
-
-# The 8x8 face — lifted from the same source the widget kit links
-# (user/go/webrender/font/font8x8.go): 95 glyphs, 8 rows of 1 byte,
-# bit 0 the leftmost pixel.
-def px(raw, x, y):
-    off = (y * W + x) * 4
-    b, g, r = raw[off], raw[off + 1], raw[off + 2]
-    return (r, g, b)
-
-def lum(p):
-    return p[0] * 0.30 + p[1] * 0.55 + p[2] * 0.15
-
-src = open("user/go/webrender/font/font8x8.go").read()
-rows = re.findall(r"\{(0x[0-9a-fA-F]{2}(?:,\s*0x[0-9a-fA-F]{2}){7})\}", src)
-if len(rows) != 95:
-    sys.exit("font8x8.go: %d glyph rows, want 95" % len(rows))
-GB = {}
-for i, r in enumerate(rows):
-    vals = [int(v, 16) for v in r.split(",") if v.strip()]
-    mask = 0
-    for y in range(8):
-        for x in range(8):
-            mask = (mask << 1) | ((vals[y] >> x) & 1)
-    GB[0x20 + i] = mask
-
-# Snapshot asserts run without VG_SER; the run's serial log sits in the same
-# RUN_DIR as the snap file (vm-serial-<tag>.log, tag taken from snap name).
-tag = re.match(r"snap-(\w+)-\d+\.raw", os.path.basename(sys.argv[1]))
-if not tag:
-    sys.exit("unexpected snap name %r" % os.path.basename(sys.argv[1]))
-# The snapshot-out base is the spec's static `snap-01` while the serial
-# carries the repeat suffix (vm-serial-01-02.log) — resolve by newest
-# match rather than the derived literal so the leg is vgate_repeat-safe.
-import glob as _glob
-ser_hits = sorted(
-    _glob.glob(os.path.join(os.path.dirname(sys.argv[1]),
-                            "vm-serial-%s*.log" % tag.group(1))),
-    key=os.path.getmtime)
-if not ser_hits:
-    sys.exit("no serial log for snap tag %s" % tag.group(1))
-ser = open(ser_hits[-1], errors="replace").read()
-
-mz = re.search(r"(?m)^goclock: zones local=(\S+) n=(\d+)$", ser)
-if not mz:
-    sys.exit("no 'goclock: zones' marker in serial")
-local_label, nrows = mz.group(1), int(mz.group(2))
-zone_marks = dict(
-    (int(m.group(1)), m.group(2))
-    for m in re.finditer(r"(?m)^goclock: zone (\d+) (\S+)$", ser))
-if len(zone_marks) != nrows:
-    sys.exit("zone markers: %d rows, want %d" % (len(zone_marks), nrows))
-
-me = list(re.finditer(r"(?m)^goclock: painted epoch=(\d+)$", ser))
-if not me:
-    sys.exit("no painted-epoch markers in serial")
-epoch = int(me[-1].group(1))
-
-def label_to_off(lab):
-    if lab == "UTC":
-        return 0
-    m = re.fullmatch(r"UTC([+-])(\d{2}):(\d{2})", lab)
-    if not m:
-        sys.exit("zone label %r is not the canonical shape" % lab)
-    off = int(m.group(2)) * 3600 + int(m.group(3)) * 60
-    return -off if m.group(1) == "-" else off
-
-def expected(epoch, off, lab):
-    return time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(epoch + off)) + " " + lab
-
-def decode_cell(raw, x0, y0):
-    lums = [lum(px(raw, x0 + k % 8, y0 + k // 8)) for k in range(64)]
-    lo, hi = min(lums), max(lums)
-    if hi - lo < 20:
-        return " "
-    mid = (lo + hi) / 2
-    mask = 0
-    for v in lums:
-        mask = (mask << 1) | (v >= mid)
-    best, bs = 32, 999
-    for cp, gm in GB.items():
-        d = bin(mask ^ gm).count("1")
-        if d < bs:
-            bs, best = d, cp
-    return chr(best)
-
-def decode_row(raw, i, nchars=29):
-    y0 = 83 + i * 20
-    return "".join(decode_cell(raw, 18 + j * 8, y0) for j in range(nchars))
-
-# Candidates: the last painted epoch and the few seconds before it (the
-# seat's composite tick can lag the marker). Wider than the dep leg's
-# original window — the first capture can precede the last paints.
-cand = [epoch - d for d in range(0, 10)]
-def expected_at(text, i):
-    lab = zone_marks[i]
-    off = label_to_off(lab)
-    return any(text == expected(e, off, lab) for e in cand)
-
-best_match, best_name, best_decoded, best_fails = 0, None, {}, []
-for name, raw in frames:
-    decoded = {}
-    matched = 0
-    fails = []
-    for i in range(nrows):
-        text = decode_row(raw, i)
-        decoded[i] = text
-        if expected_at(text, i):
-            matched += 1
-        else:
-            fails.append("row %d (%s): got %r" % (i, zone_marks[i], text))
-    # Fallback (#2795): under the pane/space seat an iteration can
-    # composite the window somewhere other than the declared full-viewport
-    # origin (observed 01-01/01-02 K=3: the face lands shifted or the
-    # captured frame is a mid-relayout composite). The pixels are still
-    # the app's — scan the origin grid for the row pattern and keep
-    # the same glyph-exact bar; a frame with no face still fails.
-    if matched < 2:
-        found = set()
-        stride = W * 4
-        for y0 in range(0, 712):
-            for x0 in range(0, 1040):
-                # Cheap shape probe for the leading '2': three set pixels
-                # share one colour, two clear pixels share another. Only
-                # survivors pay decode_cell's 64-pixel read.
-                o = (y0 * W + x0) * 4
-                if not (raw[o + 4] == raw[o + 8] == raw[o + (stride + 16)]
-                        and raw[o] == raw[o + (stride + 8)]
-                        and raw[o + 4] != raw[o]):
-                    continue
-                if decode_cell(raw, x0, y0) != "2":
-                    continue
-                if "".join(decode_cell(raw, x0 + j * 8, y0)
-                           for j in range(1, 5)) != "026-":
-                    continue
-                row = "".join(decode_cell(raw, x0 + j * 8, y0)
-                              for j in range(29))
-                for i in range(nrows):
-                    if expected_at(row, i):
-                        found.add((x0, y0 // 20, i))
-        matched = max(matched, len(found))
-        if found:
-            fails = ["face found at offsets %s" % sorted(found)[:6]]
-    if matched > best_match:
-        best_match, best_name, best_decoded, best_fails = matched, name, decoded, fails
-if best_match < 2:
-    sys.exit("fewer than two zone rows render host-computed strings "
-             "across %d captures (epoch %d, window %s; best %s):\n%s" %
-             (len(frames), epoch, cand, best_name, "\n".join(best_fails[:6])))
-print("world face: %d/%d rows glyph-exact at epoch ~%d (%s); row0=%r row1=%r"
-      % (best_match, nrows, epoch, best_name,
-         best_decoded.get(0), best_decoded.get(1)))
-PY
+vgate_assert 01 snapshot-archive 'snap-01-*.raw' tools/gate/spec-support/go-clock.pyar assert-01-snapshot-01
 
 # --- run 02: countdown -> seat toast -> click-through ---------------------
 # Arm a 3-second timer on the Timer tab ('e' opens the custom-seconds
@@ -440,41 +255,7 @@ vgate_assert 02 serial-absent 'exited status=139'
 # (The same reason `--script-expect` ends on the dismiss marker, never on
 # a focus one: a focus marker at adoption would stop the VM while the
 # armed timer was still counting.)
-vgate_assert 02 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-
-def at(pat, what, start=0):
-    m = re.compile(pat).search(ser, start)
-    if not m:
-        sys.exit("no %s in the serial log" % what)
-    return m
-
-armed   = at(r"(?m)^goclock: timer armed 3$", "arm marker")
-blurred = at(r"(?m)^dui: cycle focused=(\d+)$", "blur marker")
-fired   = at(r"(?m)^goclock: fired timer$", "fire marker")
-queued  = at(r"(?m)^gotabwm: notify id=(\d+) timer done$", "seat queue line")
-painted = at(r"(?m)^gotabwm: notify paint id=(\d+)$", "toast paint")
-dismiss = at(r"(?m)^gotabwm: notify dismiss id=(\d+)$", "toast dismiss", painted.end())
-tabfoc  = at(r"(?m)^gotabwm: tab focus id=(\d+)$", "tab focus", dismiss.end())
-hostfoc = at(r"(?m)^gotabwm: host focus id=(\d+)$", "host focus", dismiss.end())
-
-if not (armed.start() < blurred.start() < fired.start() < queued.start()
-        < painted.start() < dismiss.start() < tabfoc.start() <= hostfoc.start()):
-    sys.exit("chain out of order: armed=%d blur=%d fired=%d queued=%d "
-             "painted=%d dismiss=%d tabfoc=%d hostfoc=%d"
-             % (armed.start(), blurred.start(), fired.start(), queued.start(),
-                painted.start(), dismiss.start(), tabfoc.start(), hostfoc.start()))
-
-wid = queued.group(1)
-for name, m in (("paint", painted), ("dismiss", dismiss),
-                ("tab focus", tabfoc), ("host focus", hostfoc)):
-    if m.group(1) != wid:
-        sys.exit("the %s marker names id=%s, want the sender id=%s"
-                 % (name, m.group(1), wid))
-print("toast chain OK: timer armed -> blurred -> fired -> toast id=%s "
-      "painted -> clicked -> goclock focused" % wid)
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/go-clock.pyar assert-02-python-01
 
 # --- run 03: stopwatch + alarm surface ------------------------------------
 # The same multiplexed timer drives the watch's 1 Hz face; the alarm arm
@@ -596,36 +377,7 @@ vgate_assert 04 serial-absent 'exited status=139'
 # trailer framing and the record — exactly one row's blob IS the gocal3
 # line, byte identity being the card's claim. The row count is not pinned:
 # an earlier leg's unclosed tab can leave a sibling row in the session.
-vgate_assert 04 python <<'PY'
-import os, sys
-sh = os.environ["VG_SHARE"]
-file_blob = open(os.path.join(sh, "GOCLOCK.ALARM"), "rb").read()
-b = open(os.path.join(sh, "SESSION.TABS"), "rb").read()
-if b[0] != 2 or b[2] < 1:
-    sys.exit("SESSION.TABS header ver=%d count=%d" % (b[0], b[2]))
-off = 6 + 69 * b[2]
-if len(b) < off + 6 + 8:
-    sys.exit("SESSION.TABS too short for a state trailer: %d" % len(b))
-if b[off:off+2] != b"AS" or b[off+2] != 1 or b[off+3] < 1:
-    sys.exit("app_state header %r" % b[off:off+6])
-asc = b[off+3]
-pos = off + 6
-hits = []
-for i in range(asc):
-    ent = b[pos:pos+8]
-    ln = int.from_bytes(ent[4:8], "little")
-    blob = b[pos+8:pos+8+ln]
-    pos += 8 + ln
-    if blob == file_blob:
-        hits.append((ent[0], ent[1], blob))
-if len(hits) != 1 or hits[0][1] != 2:
-    sys.exit("want exactly one appver=2 blob byte-identical to GOCLOCK.ALARM, found %r" % hits)
-for needle in (b"BEGIN:VCALENDAR", b"RRULE:FREQ=DAILY", b"X-VIRELAI-HHMM:2359"):
-    if needle not in file_blob:
-        sys.exit("calendar store missing %r: %r" % (needle, file_blob))
-print("SESSION.TABS app_state: idx=%d appver=%d blob byte-identical to store (%d bytes)"
-      % (hits[0][0], hits[0][1], len(file_blob)))
-PY
+vgate_assert 04 python-archive tools/gate/spec-support/go-clock.pyar assert-04-python-01
 
 # --- run 05 (M144b): reboot -> session restore -> armed -> fires -----------
 # A fresh boot's session load re-execs GOCLOCK; restore_state hands the
@@ -678,19 +430,7 @@ vgate_assert 05 serial-absent '[EXC] parking:'
 vgate_assert 05 serial-absent 'exited status=139'
 # Armed AND fires — exactly once: the restored daily alarm fires its
 # overdue occurrence and re-arms; it never repeats inside the leg.
-vgate_assert 05 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-fires = re.findall(r"^goclock: fired alarm\d+( late)?$", ser, re.M)
-n = len(fires)
-if n != 1:
-    sys.exit("goclock alarm fired %d times after restore, want exactly 1" % n)
-restored = re.search(r"^goclock: alarm restored 23:59", ser, re.M)
-fired = re.search(r"^goclock: fired alarm\d+( late)?$", ser, re.M)
-if not (restored and fired and restored.start() < fired.start()):
-    sys.exit("arm/restore must precede the fire")
-print("restore leg: alarm restored 23:59, fired once after the clock step")
-PY
+vgate_assert 05 python-archive tools/gate/spec-support/go-clock.pyar assert-05-python-01
 
 # --- run 06 (M144b): reboot late-fire --------------------------------------
 # The monitor's own share write stages the record the app itself writes —
@@ -738,23 +478,7 @@ vgate_assert 06 serial-contains 'goclock: declare accepted'
 # Re-armed from the file, then fired once on start — marked late.
 vgate_assert 06 serial-contains 'goclock: alarm restored 23:59'
 vgate_assert 06 serial-contains 'goclock: fired alarm0 late'
-vgate_assert 06 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-if re.search(r"^goclock: fired alarm\d+$", ser, re.M):
-    sys.exit("a plain fire printed — the reboot catch-up must be marked late")
-restored = list(re.finditer(r"^goclock: alarm restored 23:59", ser, re.M))
-late = list(re.finditer(r"^goclock: fired alarm\d+ late$", ser, re.M))
-if len(restored) < 1:
-    sys.exit("no instance re-armed from the staged record")
-if len(late) != 1:
-    sys.exit("late-fires=%d — the shared store cursor must be consumed "
-             "exactly once" % len(late))
-if not any(r.start() < late[0].start() for r in restored):
-    sys.exit("the lone late fire has no preceding restore")
-print("reboot leg: %d instance(s) re-armed 23:59 from the staged record; "
-      "the shared cursor produced exactly one late fire" % len(restored))
-PY
+vgate_assert 06 python-archive tools/gate/spec-support/go-clock.pyar assert-06-python-01
 vgate_assert 06 serial-contains 'rx-goclock-late-ok'
 vgate_assert 06 serial-absent 'goclock: alarm file bad'
 vgate_assert 06 serial-absent 'goclock: deadline full'
@@ -825,37 +549,7 @@ vgate_assert 07 serial-absent 'exited status=139'
 # Byte-level on the share, same idiom as run 04: exactly one SESSION.TABS
 # app_state blob IS the two-row gocal3 line — the daily row flags 'd+',
 # the once row 'o+', both summary-less ('\_').
-vgate_assert 07 python <<'PY'
-import os, sys
-sh = os.environ["VG_SHARE"]
-file_blob = open(os.path.join(sh, "GOCLOCK.ALARM"), "rb").read()
-b = open(os.path.join(sh, "SESSION.TABS"), "rb").read()
-if b[0] != 2 or b[2] < 1:
-    sys.exit("SESSION.TABS header ver=%d count=%d" % (b[0], b[2]))
-off = 6 + 69 * b[2]
-if len(b) < off + 6 + 8 or b[off:off+2] != b"AS" or b[off+2] != 1 or b[off+3] < 1:
-    sys.exit("no app_state trailer: %r" % b[off:off+6])
-asc = b[off+3]
-pos = off + 6
-hits = []
-entries = []
-for i in range(asc):
-    ent = b[pos:pos+8]
-    ln = int.from_bytes(ent[4:8], "little")
-    blob = b[pos+8:pos+8+ln]
-    pos += 8 + ln
-    entries.append((ent[0], ent[1], blob))
-    if blob == file_blob:
-        hits.append((ent[0], ent[1], blob))
-if len(hits) != 1 or hits[0][1] != 2:
-    sys.exit("want exactly one appver=2 two-row store blob, entries=%r" % entries)
-if file_blob.count(b"BEGIN:VEVENT") != 2:
-    sys.exit("store does not carry two VEVENTs: %r" % file_blob)
-for needle in (b"X-VIRELAI-HHMM:645", b"X-VIRELAI-HHMM:1920", b"RRULE:FREQ=DAILY"):
-    if needle not in file_blob:
-        sys.exit("two-row store missing %r: %r" % (needle, file_blob))
-print("SESSION.TABS app_state: two rows byte-identical to store (%d bytes)" % len(file_blob))
-PY
+vgate_assert 07 python-archive tools/gate/spec-support/go-clock.pyar assert-07-python-01
 
 # --- run 08 (M152b): restore boot — both rows armed, the daily re-armed ---
 # A fresh boot's session load mode=restore re-execs GOCLOCK; restore_state
@@ -922,20 +616,7 @@ vgate_assert 08 serial-absent 'exited status=139'
 # the leading `vf rm`s; the boot script cleans the share first, which is
 # what makes the leg vgate_repeat-safe.
 
-vgate_setup_python <<'PY'
-# Declared LAST of this spec's setup hooks so the copy sees the armed
-# share's final state, then layers the enforce posture on top.
-import os, shutil, sys
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-enf = os.path.join(os.environ["RUN_DIR"], "enf-share")
-if os.path.exists(enf):
-    shutil.rmtree(enf)
-shutil.copytree(share, enf)
-open(os.path.join(enf, "GRANTS.TXT"), "w").write("#v1 mode=enforce\n")
-open(os.path.join(enf, "SETTINGS.TXT"), "w").write("#v2\nwm=none\n")
-print("enf-share: %d files, GRANTS.TXT mode=enforce, wm=none"
-      % len(os.listdir(enf)))
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-clock.pyar setup-02
 
 vgate_file script-09.txt <<'EOF'
 vf rm SESSION.TABS
@@ -1007,40 +688,7 @@ vgate_assert 09 serial-absent 'exited status=139'
 # rows, GOCLOCK.ALARM carries the armed row, and SESSION.TABS's AS
 # trailer carries the app's blob — proof the APPSTATE.<win> staging
 # write happened (the envelope's bytes ride no other channel).
-vgate_assert 09 python <<'PY'
-import os, re, sys
-sh = os.path.join(os.environ["RUN_DIR"], "enf-share")
-g = open(os.path.join(sh, "GRANTS.TXT")).read()
-if g != "#v1 mode=enforce\n":
-    sys.exit("enforce share GRANTS.TXT is %r — not the bare enforce header"
-             % g)
-b = open(os.path.join(sh, "GOCLOCK.ALARM"), "rb").read()
-if not (b"BEGIN:VCALENDAR" in b and b"RRULE:FREQ=DAILY" in b and b"X-VIRELAI-HHMM:2359" in b):
-    sys.exit("GOCLOCK.ALARM = %r, want one armed calendar row" % b)
-t = open(os.path.join(sh, "SESSION.TABS"), "rb").read()
-if t[0] != 2 or t[2] < 1:
-    sys.exit("SESSION.TABS header ver=%d count=%d" % (t[0], t[2]))
-off = 6 + 69 * t[2]
-if len(t) < off + 6 + 8 or t[off:off+2] != b"AS" or t[off+2] != 1 or t[off+3] < 1:
-    sys.exit("no app_state trailer: %r" % t[off:off+6])
-asc = t[off+3]
-pos = off + 6
-hits = []
-for i in range(asc):
-    ent = t[pos:pos+8]
-    ln = int.from_bytes(ent[4:8], "little")
-    blob = t[pos+8:pos+8+ln]
-    pos += 8 + ln
-    if blob == b:
-        hits.append((ent[0], ent[1], blob))
-if len(hits) != 1 or hits[0][1] != 2:
-    sys.exit("want exactly one appver=2 store blob under enforce, found %r"
-             % hits)
-if not os.path.getsize(os.path.join(sh, "SNAPSHOT.BUNDLE")):
-    sys.exit("SNAPSHOT.BUNDLE missing or empty")
-print("enforce leg: GRANTS.TXT mode=enforce, GOCLOCK.ALARM row landed, "
-      "SESSION.TABS blob %r, bundle present" % hits[0][2])
-PY
+vgate_assert 09 python-archive tools/gate/spec-support/go-clock.pyar assert-09-python-01
 
 # --- run 10 (M178c #3146): the named-zone row — World row + seat face -------
 # A run-scoped share (`--cvc-file`, the run-09 pattern) carries SETTINGS.TXT
@@ -1054,27 +702,7 @@ PY
 # `gotabwm: clock HH:MM:SS` checked against the Berlin faces the host's own
 # epoch window allows. The check is DST-boundary correct by construction —
 # it computes the rule's answer, it does not pin CEST.
-vgate_setup_python <<'PY'
-# Declared LAST of this spec's setup hooks so the copy sees the armed
-# share's final state, then layers the named-zone row on top. The boot
-# epoch is sampled here too — the seat clock check needs the same host
-# window the go-sh legs use.
-import os, shutil, time
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-tz = os.path.join(os.environ["RUN_DIR"], "tz-share")
-if os.path.exists(tz):
-    shutil.rmtree(tz)
-shutil.copytree(share, tz)
-open(os.path.join(tz, "SETTINGS.TXT"), "w").write(
-    "#v2\ntimezone=Europe/Berlin\n")
-for stale in ("SESSION.TABS", "GOCLOCK.ALARM"):
-    p = os.path.join(tz, stale)
-    if os.path.exists(p):
-        os.remove(p)
-with open(os.path.join(os.environ["RUN_DIR"], "host-epoch-start.txt"), "w") as fh:
-    fh.write(repr(time.time()))
-print("tz-share: %d files, timezone=Europe/Berlin" % len(os.listdir(tz)))
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-clock.pyar setup-03
 
 vgate_file script-10.txt <<'EOF'
 vf rm SESSION.TABS
@@ -1121,150 +749,13 @@ vgate_assert 10 serial-absent 'exited status=139'
 # the epoch window could show (the marker prints seconds after boot; the
 # window brackets boot with the go-sh legs' 60 s slack) and requires the
 # marker to be one of them — a face that read UTC would be two hours off.
-vgate_assert 10 python <<'PY'
-import datetime, glob, os, re, sys, time, zoneinfo
-rd = os.environ["RUN_DIR"]
-ser_hits = sorted(glob.glob(os.path.join(rd, "vm-serial-10*.log")),
-                  key=os.path.getmtime)
-if not ser_hits:
-    sys.exit("no serial log for run 10")
-ser = open(ser_hits[-1], errors="replace").read()
-mc = re.search(r"(?m)^gotabwm: clock (\d\d:\d\d:\d\d)$", ser)
-if not mc:
-    sys.exit("no 'gotabwm: clock' marker in serial")
-face = mc.group(1)
-with open(os.path.join(rd, "host-epoch-start.txt")) as fh:
-    host_start = float(fh.read())
-host_end = time.time()
-zi = zoneinfo.ZoneInfo("Europe/Berlin")
-faces = set()
-e = int(host_start) - 90
-while e <= host_end + 90:
-    loc = datetime.datetime.fromtimestamp(e, datetime.timezone.utc).astimezone(zi)
-    faces.add(loc.strftime("%H:%M:%S"))
-    e += 1
-if face not in faces:
-    sys.exit("seat clock face %s is not a Europe/Berlin face in the host "
-             "window [%d, %d]" % (face, host_start, host_end))
-print("seat clock %s is a Europe/Berlin face inside the host window" % face)
-PY
+vgate_assert 10 python-archive tools/gate/spec-support/go-clock.pyar assert-10-python-01
 
 # The named world row, as pixels: row 0 is the settings row — decode its
 # glyph cells at scanout y=83 (canvas y=61 plus the content viewport's
 # 22 px origin) and require the exact clockfmt string python computes for
 # the painted epoch (or a second either side of it, the run-01 lag window).
-vgate_assert 10 snapshot 'snap-10-*.raw' <<'PY'
-import datetime, os, re, sys, time, glob as _glob, zoneinfo
-
-W, H = 1280, 720
-need = W * H * 4
-snaps = sorted(_glob.glob(os.path.join(os.path.dirname(sys.argv[1]),
-                                       "snap-%s-*.raw"
-                                       % re.match(r"snap-(\w+)-\d+\.raw",
-                                                  os.path.basename(sys.argv[1])).group(1))),
-               key=os.path.getmtime)
-frames = []
-for p in snaps:
-    raw = open(p, "rb").read()
-    if len(raw) >= need:
-        frames.append((os.path.basename(p), raw))
-if not frames:
-    sys.exit("no complete snapshot in %s" % snaps)
-
-def px(raw, x, y):
-    off = (y * W + x) * 4
-    b, g, r = raw[off], raw[off + 1], raw[off + 2]
-    return (r, g, b)
-
-def lum(p):
-    return p[0] * 0.30 + p[1] * 0.55 + p[2] * 0.15
-
-src = open("user/go/webrender/font/font8x8.go").read()
-rows = re.findall(r"\{(0x[0-9a-fA-F]{2}(?:,\s*0x[0-9a-fA-F]{2}){7})\}", src)
-if len(rows) != 95:
-    sys.exit("font8x8.go: %d glyph rows, want 95" % len(rows))
-GB = {}
-for i, r in enumerate(rows):
-    vals = [int(v, 16) for v in r.split(",") if v.strip()]
-    mask = 0
-    for y in range(8):
-        for x in range(8):
-            mask = (mask << 1) | ((vals[y] >> x) & 1)
-    GB[0x20 + i] = mask
-
-tag = re.match(r"snap-(\w+)-\d+\.raw", os.path.basename(sys.argv[1]))
-ser_hits = sorted(
-    _glob.glob(os.path.join(os.path.dirname(sys.argv[1]),
-                            "vm-serial-%s*.log" % tag.group(1))),
-    key=os.path.getmtime)
-if not ser_hits:
-    sys.exit("no serial log for snap tag %s" % tag.group(1))
-ser = open(ser_hits[-1], errors="replace").read()
-
-mz = re.search(r"(?m)^goclock: zones local=(\S+) n=(\d+)$", ser)
-if not mz:
-    sys.exit("no 'goclock: zones' marker in serial")
-local_label, nrows = mz.group(1), int(mz.group(2))
-if local_label != "Europe/Berlin":
-    sys.exit("local row is %r, want Europe/Berlin" % local_label)
-z0 = re.search(r"(?m)^goclock: zone 0 (\S+)$", ser)
-if not z0 or z0.group(1) != "Europe/Berlin":
-    sys.exit("zone 0 marker = %r, want Europe/Berlin"
-             % (z0.group(1) if z0 else None))
-
-me = list(re.finditer(r"(?m)^goclock: painted epoch=(\d+)$", ser))
-if not me:
-    sys.exit("no painted-epoch markers in serial")
-epoch = int(me[-1].group(1))
-
-zi = zoneinfo.ZoneInfo("Europe/Berlin")
-def expected(e):
-    loc = datetime.datetime.fromtimestamp(e, datetime.timezone.utc).astimezone(zi)
-    off = int(loc.utcoffset().total_seconds())
-    canon = "UTC" if off == 0 else "UTC%s%02d:%02d" % (
-        "+" if off >= 0 else "-", abs(off) // 3600, abs(off) // 60 % 60)
-    return "%s %s %s" % (loc.strftime("%Y-%m-%d %H:%M:%S"),
-                         loc.tzname(), canon)
-
-def decode_cell(raw, x0, y0):
-    lums = [lum(px(raw, x0 + k % 8, y0 + k // 8)) for k in range(64)]
-    lo, hi = min(lums), max(lums)
-    if hi - lo < 20:
-        return " "
-    mid = (lo + hi) / 2
-    mask = 0
-    for v in lums:
-        mask = (mask << 1) | (v >= mid)
-    best, bs = 32, 999
-    for cp, gm in GB.items():
-        d = bin(mask ^ gm).count("1")
-        if d < bs:
-            bs, best = d, cp
-    return chr(best)
-
-# Candidates: EVERY epoch the app painted, plus a second either way — the
-# capture can lag the last marker by far more than run 01's 10 s window
-# under vgate_repeat contention (observed 10-01: a 13 s-stale frame that
-# was itself a correct face). The row must render one of the app's own
-# painted epochs, which is the honest bound.
-cand = sorted({e + d for e in (int(m.group(1)) for m in me)
-               for d in (-1, 0, 1)})
-matched, decoded, want = False, None, None
-for name, raw in frames:
-    for e in cand:
-        w = expected(e)
-        text = "".join(decode_cell(raw, 18 + j * 8, 83)
-                       for j in range(len(w)))
-        if text == w:
-            matched, decoded, want = True, text, w
-if not matched:
-    decoded = "".join(decode_cell(frames[-1][1], 18 + j * 8, 83)
-                      for j in range(34))
-    sys.exit("row 0 is not a Europe/Berlin face across %d captures "
-             "(epoch %d; decoded %r, want e.g. %r)"
-             % (len(frames), epoch, decoded, expected(epoch)))
-print("world row 0 = %r (epoch ~%d, %s)" % (want or decoded, epoch, "matched"))
-PY
+vgate_assert 10 snapshot-archive 'snap-10-*.raw' tools/gate/spec-support/go-clock.pyar assert-10-snapshot-01
 
 # --- run 11 (M187d #3185): the .ics import verb + reopen ---------------------
 # The headless half of opens=text/calendar: `exec GOCLOCK.ELF import
@@ -1280,73 +771,7 @@ PY
 # process reads exactly what the verb wrote. The boot script cleans
 # GOCLOCK.ALARM + SESSION.TABS first, which is what makes the leg
 # vgate_repeat-safe.
-vgate_setup_python <<'PY'
-import os, sys
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-ics = "\r\n".join([
-    "BEGIN:VCALENDAR",
-    "VERSION:2.0",
-    "PRODID:-//VirelaiOS//M187d//EN",
-    "BEGIN:VEVENT",
-    "UID:meet-1@virelai",
-    "DTSTAMP:20261022T120000Z",
-    "DTSTART:20270615T143000Z",
-    "DTEND:20270615T153000Z",
-    "STATUS:CONFIRMED",
-    "SUMMARY:Quarterly sync",
-    "END:VEVENT",
-    "BEGIN:VEVENT",
-    "UID:standup@virelai",
-    "DTSTAMP:20261022T120000Z",
-    "DTSTART:20270616T090000Z",
-    "ATTACH:https://example.com/standup-notes.pdf",
-    "SUMMARY:Daily standup",
-    "RRULE:FREQ=DAILY",
-    "END:VEVENT",
-    "BEGIN:VEVENT",
-    "UID:allday@virelai",
-    "DTSTART;VALUE=DATE:20270617",
-    "SUMMARY:All-day thing",
-    "END:VEVENT",
-    "BEGIN:VEVENT",
-    "UID:weekly@virelai",
-    "DTSTART:20270618T100000Z",
-    "SUMMARY:Weekly sync",
-    "RRULE:FREQ=WEEKLY",
-    "END:VEVENT",
-    "BEGIN:VEVENT",
-    "UID:overlap-daily@virelai",
-    "DTSTART:20270616T090000Z",
-    "SUMMARY:Overlap daily",
-    "RRULE:FREQ=DAILY",
-    "END:VEVENT",
-    "BEGIN:VEVENT",
-    "UID:overlap-once@virelai",
-    "DTSTART:20270616T090000Z",
-    "SUMMARY:Overlap once",
-    "END:VEVENT",
-    "BEGIN:VEVENT",
-    "UID:override@virelai",
-    "DTSTART:20270618T100000Z",
-    "RECURRENCE-ID:20270618T100000Z",
-    "END:VEVENT",
-    "BEGIN:VEVENT",
-    "UID:exrule@virelai",
-    "DTSTART:20270618T100000Z",
-    "EXRULE:FREQ=WEEKLY",
-    "END:VEVENT",
-    "BEGIN:VEVENT",
-    "UID:cancelled@virelai",
-    "DTSTART:20270618T100000Z",
-    "STATUS:CANCELLED",
-    "END:VEVENT",
-    "END:VCALENDAR",
-    ""])
-p = os.path.join(share, "MEET.ICS")
-with open(p, "w", newline="") as f:
-    f.write(ics)
-print("staged MEET.ICS (%d bytes)" % os.path.getsize(p))
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-clock.pyar setup-04
 
 vgate_file script-11.txt <<'EOF'
 vf rm SESSION.TABS
@@ -1475,21 +900,7 @@ vgate_assert 12 serial-absent 'exited status=139'
 # accepted field set — DTSTART for the re-anchored 07:00 floating local time,
 # the carried SUMMARY, RRULE:FREQ=DAILY — and no property the parser
 # would skip or refuse.
-vgate_assert 12 python <<'PY'
-import os, re, sys
-p = os.path.join(os.environ["VG_SHARE"], "EDITOUT.ICS")
-b = open(p, "rb").read()
-want = (rb"BEGIN:VCALENDAR\r\nVERSION:2\.0\r\n"
-        rb"PRODID:-//VirelaiOS//ical//EN\r\n"
-        rb"BEGIN:VEVENT\r\nDTSTART:\d{8}T070000\r\n"
-        rb"SUMMARY:Reveille\r\nRRULE:FREQ=DAILY\r\n"
-        rb"X-VIRELAI-NEXT:\d+\r\nX-VIRELAI-HHMM:700\r\n"
-        rb"END:VEVENT\r\nEND:VCALENDAR\r\n")
-if not re.fullmatch(want, b):
-    sys.exit("EDITOUT.ICS = %r, want one daily 07:00Z event 'Reveille'" % b)
-print("EDITOUT.ICS = one VEVENT, DTSTART %s, SUMMARY:Reveille, FREQ=DAILY"
-      % re.search(rb"DTSTART:(\S+)", b).group(1).decode())
-PY
+vgate_assert 12 python-archive tools/gate/spec-support/go-clock.pyar assert-12-python-01
 
 # --- run 13 (M193b #3254): the export re-parses -> restore -> the alarm fires -
 # A fresh boot re-imports the app's OWN export: the `import HH:MM mode
@@ -1550,15 +961,7 @@ vgate_assert 13 serial-absent 'exited status=139'
 # `import` re-parses the app's own export into an empty list: 'import
 # 07:00 daily Reveille' + 'added=1 refused=0' is the independent-reader
 # verdict — ordering a same-burst console script could never guarantee.
-vgate_setup_python <<'PY'
-import os
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-with open(os.path.join(share, "GOCHAIN.SH"), "w") as f:
-    f.write("exec GOCLOCK.ELF export /host/EDITOUT.ICS\n"
-            "echo gocal3 0 > /host/GOCLOCK.ALARM\n"
-            "exec GOCLOCK.ELF import /host/EDITOUT.ICS\n")
-print("staged GOCHAIN.SH (export -> clear store -> re-parse)")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-clock.pyar setup-05
 
 vgate_file script-14.txt <<'EOF'
 vf rm SESSION.TABS
@@ -1617,21 +1020,7 @@ vgate_assert 14 serial-absent 'exited status=139'
 # Byte-level on the emitted file — the same reader's-field-set proof
 # run 12 carries: DTSTART for the re-anchored 07:00 floating local time, the
 # carried SUMMARY, RRULE:FREQ=DAILY, nothing else.
-vgate_assert 14 python <<'PY'
-import os, re, sys
-p = os.path.join(os.environ["VG_SHARE"], "EDITOUT.ICS")
-b = open(p, "rb").read()
-want = (rb"BEGIN:VCALENDAR\r\nVERSION:2\.0\r\n"
-        rb"PRODID:-//VirelaiOS//ical//EN\r\n"
-        rb"BEGIN:VEVENT\r\nDTSTART:\d{8}T070000\r\n"
-        rb"SUMMARY:Reveille\r\nRRULE:FREQ=DAILY\r\n"
-        rb"X-VIRELAI-NEXT:\d+\r\nX-VIRELAI-HHMM:700\r\n"
-        rb"END:VEVENT\r\nEND:VCALENDAR\r\n")
-if not re.fullmatch(want, b):
-    sys.exit("EDITOUT.ICS = %r, want one daily 07:00Z event 'Reveille'" % b)
-print("chain leg EDITOUT.ICS = one VEVENT, DTSTART %s" %
-      re.search(rb"DTSTART:(\S+)", b).group(1).decode())
-PY
+vgate_assert 14 python-archive tools/gate/spec-support/go-clock.pyar assert-14-python-01
 
 # --- run 15 (#3782): alarm labels — prompt-set, toast-carried --------------
 # The monitor stages a two-row gocal3 record with both instants already
@@ -1733,144 +1122,7 @@ vgate_assert 15 serial-absent 'exited status=139'
 # without aliasing real EXDATE instants, refuse unsupported VALUE domains,
 # bare DATE/second-60 stamps, and malformed structure by name, edit in the
 # UI, export, clear, re-import, and byte-compare a second export.
-vgate_setup_python <<'PY'
-import os
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-ics = "\r\n".join([
-    "BEGIN:VCALENDAR",
-    "VERSION:2.0",
-    "BEGIN:VEVENT",
-    "UID:m227c-weekly@virelai",
-    "DTSTART;TZID=America/New_York:20300304T090000",
-    "SUMMARY:TZ weekly",
-    "RRULE:FREQ=WEEKLY;BYDAY=MO",
-    "EXDATE;TZID=America/New_York:20300311T090000,20300408T090000",
-    "EXDATE:20300408T130000Z",
-    "END:VEVENT",
-    "BEGIN:VEVENT",
-    "UID:m227c-allday@virelai",
-    "DTSTART;VALUE=DATE:20300318",
-    "DTEND;VALUE=DATE:20300319",
-    "SUMMARY:All-day edit",
-    "END:VEVENT",
-    "END:VCALENDAR",
-    ""])
-with open(os.path.join(share, "WEEKLY.ICS"), "w", newline="") as f:
-    f.write(ics)
-reordered = ics.replace(
-    "EXDATE;TZID=America/New_York:20300311T090000,20300408T090000",
-    "EXDATE;TZID=America/New_York:20300408T090000,20300311T090000")
-if reordered == ics:
-    raise SystemExit("EXDATE reorder fixture did not change")
-with open(os.path.join(share, "WEEKREORDER.ICS"), "w", newline="") as f:
-    f.write(reordered)
-wrapped = "\r\n".join([
-    "BEGIN:VCALENDAR",
-    "VERSION:2.0",
-    "METHOD:CANCEL",
-    "BEGIN:VEVENT",
-    "DTSTART:20300304T140000Z",
-    "SUMMARY:Wrapped cancel",
-    "END:VEVENT",
-    "END:VCALENDAR",
-    "BEGIN:VCALENDAR",
-    "VERSION:2.0",
-    "CALSCALE:CHINESE",
-    "BEGIN:VEVENT",
-    "DTSTART:20300304T140000Z",
-    "SUMMARY:Wrong scale",
-    "END:VEVENT",
-    "END:VCALENDAR",
-    "BEGIN:VCALENDAR",
-    "VERSION:1.0",
-    "BEGIN:VEVENT",
-    "DTSTART:20300304T140000Z",
-    "SUMMARY:Wrong version",
-    "END:VEVENT",
-    "END:VCALENDAR",
-    ""])
-with open(os.path.join(share, "WEEKWRAP.ICS"), "w", newline="") as f:
-    f.write(wrapped)
-gapics = "\r\n".join([
-    "BEGIN:VCALENDAR",
-    "VERSION:2.0",
-    "BEGIN:VEVENT",
-    "DTSTART;TZID=America/New_York:20300306T030000",
-    "SUMMARY:gap survivor",
-    "RRULE:FREQ=DAILY;COUNT=5",
-    "EXDATE;TZID=America/New_York:20300310T023000",
-    "END:VEVENT",
-    "BEGIN:VEVENT",
-    "DTSTART;TZID=America/New_York:20300308T023000",
-    "SUMMARY:gap candidate",
-    "RRULE:FREQ=DAILY;COUNT=4",
-    "END:VEVENT",
-    "END:VCALENDAR",
-    ""])
-with open(os.path.join(share, "WEEKGAP.ICS"), "w", newline="") as f:
-    f.write(gapics)
-badics = "\r\n".join([
-    "BEGIN:VCALENDAR",
-    "VERSION:2.0",
-    "BEGIN:VEVENT",
-    "DTSTART;VALUE=URI:20300318T100000Z",
-    "END:VEVENT",
-    "BEGIN:VEVENT",
-    "DTSTART:20300318T100000Z",
-    "DTEND;VALUE=PERIOD:20300318T110000Z",
-    "END:VEVENT",
-    "BEGIN:VEVENT",
-    "DTSTART:20300318T100000Z",
-    "EXDATE;VALUE=PERIOD:20300319T100000Z",
-    "END:VEVENT",
-    "BEGIN:VEVENT",
-    "DTSTART:20300318T100000Z",
-    "RRULE;VALUE=URI:FREQ=DAILY",
-    "END:VEVENT",
-    "BEGIN:VEVENT",
-    "DTSTART:20300318T100000Z",
-    "SUMMARY;VALUE=URI:https://example.invalid/summary",
-    "END:VEVENT",
-    "BEGIN:VEVENT",
-    "DTSTART:20300318",
-    "END:VEVENT",
-    "BEGIN:VEVENT",
-    "DTSTART:20300318T105960Z",
-    "END:VEVENT",
-    "END:VCALENDAR",
-    "BEGIN:VCALENDAR",
-    "VERSION:2.0",
-    "BEGIN:VEVENT",
-    "DTSTART:20300318T100000Z",
-    "END:VCALENDAR",
-    "BEGIN:VCALENDAR",
-    "VERSION:2.0",
-    "BEGIN;X-P=1:VEVENT",
-    "DTSTART:20300318T100000Z",
-    "END;X-P=1:VEVENT",
-    "END:VCALENDAR",
-    ""])
-with open(os.path.join(share, "WEEKBAD.ICS"), "w", newline="") as f:
-    f.write(badics)
-with open(os.path.join(share, "WEEKBOOT.SH"), "w") as f:
-    f.write("exec GOCLOCK.ELF import /host/WEEKLY.ICS\n"
-            "exec GOCLOCK.ELF next 3\n"
-            "exec GOCLOCK.ELF import /host/WEEKREORDER.ICS\n"
-            "exec GOCLOCK.ELF import /host/WEEKWRAP.ICS\n"
-            "exec GOCLOCK.ELF import /host/WEEKGAP.ICS\n"
-            "exec GOCLOCK.ELF next 8\n"
-            "exec GOCLOCK.ELF import /host/WEEKBAD.ICS\n"
-            "exec GOCLOCK.ELF edit 0 0830\n"
-            "exec GOCLOCK.ELF edit 1 0900\n"
-            "echo week-edit-done\n")
-with open(os.path.join(share, "WEEKCHAIN.SH"), "w") as f:
-    f.write("exec GOCLOCK.ELF export /host/WEEKOUT.ICS\n"
-            "echo gocal3 0 > /host/GOCLOCK.ALARM\n"
-            "exec GOCLOCK.ELF import /host/WEEKOUT.ICS\n"
-            "exec GOCLOCK.ELF export /host/WEEKRT.ICS\n"
-            "echo week-chain-done\n")
-print("staged WEEKLY.ICS (%d bytes) and WEEKCHAIN.SH" % len(ics))
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-clock.pyar setup-06
 
 vgate_file script-16.txt <<'EOF'
 vf rm SESSION.TABS
@@ -1933,33 +1185,9 @@ vgate_assert 16 share-contains 'WEEKOUT.ICS' 'RRULE:FREQ=WEEKLY;BYDAY=MO'
 vgate_assert 16 share-contains 'WEEKOUT.ICS' 'EXDATE;TZID=America/New_York:20300311T090000'
 vgate_assert 16 share-contains 'WEEKOUT.ICS' 'DTSTART:20300318T090000'
 vgate_assert 16 share-contains 'WEEKOUT.ICS' 'DTEND:20300319T090000'
-vgate_assert 16 python <<'PY'
-import os, sys
-lines = open(os.environ["VG_SER"], errors="replace").read().splitlines()
-allowed = {"goclock: import refused dup", "goclock: import refused method",
-           "goclock: import refused calscale", "goclock: import refused version",
-           "goclock: import refused dtstart", "goclock: import refused dtend",
-           "goclock: import refused exdate", "goclock: import refused rrule",
-           "goclock: import refused property", "goclock: import refused structure"}
-bad = [ln for ln in lines if "goclock: import refused " in ln and ln not in allowed]
-if bad:
-    sys.exit("unexpected import refusals: %r" % bad)
-print("run 16 import refusals are the canonical-EXDATE dups plus wrapper, lexical/VALUE-domain, and structural refusals")
-PY
+vgate_assert 16 python-archive tools/gate/spec-support/go-clock.pyar assert-16-python-01
 vgate_assert 16 serial-absent 'goclock: alarm file bad'
 vgate_assert 16 serial-absent '[EXC] parking:'
 vgate_assert 16 serial-absent 'exited status=139'
 
-vgate_assert 16 python <<'PY'
-import os, sys
-sh = os.environ["VG_SHARE"]
-a = open(os.path.join(sh, "WEEKOUT.ICS"), "rb").read()
-b = open(os.path.join(sh, "WEEKRT.ICS"), "rb").read()
-if a != b:
-    sys.exit("reimport mismatch\nfirst=%r\nsecond=%r" % (a, b))
-for needle in (b"TZID=America/New_York", b"RRULE:FREQ=WEEKLY;BYDAY=MO",
-               b"EXDATE;TZID=America/New_York:20300311T090000"):
-    if needle not in a:
-        sys.exit("round-trip file missing %r: %r" % (needle, a))
-print("weekly TZID export/reimport byte-equal (%d bytes)" % len(a))
-PY
+vgate_assert 16 python-archive tools/gate/spec-support/go-clock.pyar assert-16-python-02

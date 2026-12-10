@@ -1,0 +1,12 @@
+# vgate-python-archive v1
+# unit setup-01 lines=9
+import os, shutil, sys
+rd = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
+src = os.path.join(".build", "go", "FART.ELF")
+if not os.path.exists(src):
+    sys.exit("FART.ELF missing (expected " + src + ") - build it first: "
+             "bash tools/go/build-fart.sh")
+shutil.copy(src, os.path.join(share, "FART.ELF"))
+print("staged FART.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "FART.ELF")))
+# end setup-01

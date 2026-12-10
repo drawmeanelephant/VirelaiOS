@@ -1,0 +1,28 @@
+# vgate-python-archive v1
+# unit setup-01 lines=9
+import os, shutil, sys
+rd = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
+src = os.path.join(".build", "go", "GOFETCH.ELF")
+if not os.path.exists(src):
+    sys.exit("GOFETCH.ELF missing (expected " + src + ") - build it first: "
+             "bash tools/go/build-web.sh fetch GOFETCH")
+shutil.copy(src, os.path.join(share, "GOFETCH.ELF"))
+print("staged GOFETCH.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "GOFETCH.ELF")))
+# end setup-01
+# unit assert-01-python-01 lines=14
+import os, re, sys
+ser = open(os.environ["VG_SER"], errors="replace").read()
+# The exit-0 reap row now names GOFETCH.ELF.
+if not re.search(r"GOFETCH\.ELF.*state=exited.*0|GOFETCH\.ELF\s+exit=0x0000000000000000", ser):
+    sys.exit("FAIL: no GOFETCH.ELF exit-0 row")
+# Legacy HF5-DISK: the exact HTTP body on the host share.
+p = os.path.join(os.environ["VG_SHARE"], "DOWNLOAD.OUT")
+try:
+    body = open(p, "rb").read()
+except OSError:
+    sys.exit("FAIL: DOWNLOAD.OUT missing from the host share")
+if b"Hello from VirelaiOS Host!" not in body:
+    sys.exit("FAIL: DOWNLOAD.OUT content mismatch on the host share")
+print("download reap + host-disk body ok")
+# end assert-01-python-01

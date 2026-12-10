@@ -147,29 +147,7 @@ go-stress seed=0xc0ffee iter=8 phase=futex g=21 iters=23 counter=483 parkwake=1 
 go-stress seed=0xc0ffee ok
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, struct, sys
-share = os.path.join(os.environ["RUN_DIR"], "share")
-src = os.path.join(".build", "go", "GOSTRESS.ELF")
-if not os.path.exists(src):
-    sys.exit("GOSTRESS.ELF missing (expected " + src + ") - "
-             "build the fork binaries first: just go-toolchain "
-             "(fork prerequisites in tools/go/README.md)")
-shutil.copy(src, os.path.join(share, "GOSTRESS.ELF"))
-elf = open(src, "rb").read()
-phoff = struct.unpack_from("<Q", elf, 32)[0]
-phsize, phnum = struct.unpack_from("<HH", elf, 54)
-pages = 0
-for i in range(phnum):
-    kind, flags, off, va, pa, filesz, memsz, align = struct.unpack_from(
-        "<IIQQQQQQ", elf, phoff + i * phsize)
-    if kind == 1:
-        pages += (memsz + 4095) // 4096
-with open(os.path.join(os.environ["RUN_DIR"], "static-pages.txt"), "w") as f:
-    f.write(str(pages))
-print("staged GOSTRESS.ELF into share (%d bytes)" %
-      os.path.getsize(os.path.join(share, "GOSTRESS.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-stress.pyar setup-01
 
 # Process exit can precede the last task's reap. Give the idle reaper a turn,
 # then require reaped=1 AND exact restoration, never treating exit as reap.
@@ -183,20 +161,7 @@ vgate_assert 01 serial-absent 'fatal error:'
 vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 serial-absent 'exited status=139'
 
-vgate_assert 01 python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-pins = [l for l in open(os.path.join(os.environ["RUN_DIR"], "pins.txt"))
-        .read().splitlines() if l]
-pos = 0
-for i, want in enumerate(pins):
-    idx = ser.find(want, pos)
-    if idx < 0:
-        sys.exit("FAIL: pin %d/%d missing or out of order:\n  %s"
-                 % (i + 1, len(pins), want))
-    pos = idx + len(want)
-print("go-stress run 01: pinned corpus matched in order (%d lines)" % len(pins))
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/go-stress.pyar assert-01-python-01
 
 vgate_file check-receipt.py <<'PY'
 import os, re, sys
@@ -270,10 +235,7 @@ print("go-stress runtime receipt OK: pid=%d peak_pages=%d (inline 4096) "
       % (pid, pages, regions, static_pages, total))
 PY
 
-vgate_assert 01 python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check-receipt.py"))
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/go-stress.pyar assert-01-python-02
 
 vgate_run 02 -- --script '$RUN_DIR/script-seed.txt' --script2 '$RUN_DIR/script2.txt' --script2-after 'procs GOSTRESS.ELF exited status=0' --script2-delay 1 --script-expect 'gostress-held-window' --timeout 120
 
@@ -288,25 +250,9 @@ vgate_assert 02 serial-absent 'exited status=139'
 # Same-seed-twice determinism, second boot: the argv replay of seed
 # 0x9e3779b97f4a7c15 must reproduce run 01's first 17 pinned lines in
 # order (the seed's full sequence).
-vgate_assert 02 python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-pins = [l for l in open(os.path.join(os.environ["RUN_DIR"], "pins.txt"))
-        .read().splitlines() if l]
-pos = 0
-for i, want in enumerate(pins[:17]):
-    idx = ser.find(want, pos)
-    if idx < 0:
-        sys.exit("FAIL: replay pin %d/17 missing or out of order:\n  %s"
-                 % (i + 1, want))
-    pos = idx + len(want)
-print("go-stress run 02: argv replay reproduced the pinned seed sequence")
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/go-stress.pyar assert-02-python-01
 
-vgate_assert 02 python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check-receipt.py"))
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/go-stress.pyar assert-02-python-02
 
 # Bad-argv path (card-explicit contract): an unparseable seed prints the
 # FAIL line and withholds the `done` marker, so a failed seeded run can
@@ -324,15 +270,7 @@ vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 serial-absent 'exited status=139'
 
 # M94d: independent boots; the GOSTRESS corpus and assertions above are frozen.
-vgate_setup_python <<'PY'
-import os, shutil, sys
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-for name in ("HEAP.ELF", "HEAPFIX.ELF", "HEAPBUDG.ELF"):
-    src = os.path.join(".build", "go", name)
-    if not os.path.exists(src):
-        sys.exit(name + " missing: bash tools/go/build-heap.sh")
-    shutil.copy(src, os.path.join(share, name))
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-stress.pyar setup-02
 
 vgate_file script-heap-leak.txt <<'EOF'
 exec HEAPFIX.ELF leak
@@ -390,10 +328,7 @@ assert 5 <= len(rows) <= 32 and all(len(row) <= 256 for row in rows)
 shutil.copy(path, os.path.join("artifacts", "m94d-heapfix-series-" + os.environ["VG_TAG"] + ".txt"))
 PY
 
-vgate_assert 04 python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check-heap.py"))
-PY
+vgate_assert 04 python-archive tools/gate/spec-support/go-stress.pyar assert-04-python-01
 
 vgate_run 05 -- --script '$RUN_DIR/script-heap-clean.txt' \
     --script2 '$RUN_DIR/script-heap-view.txt' --script2-after 'heapfixture: ready mode=clean' \
@@ -406,10 +341,7 @@ vgate_assert 05 serial-absent 'fatal error:'
 vgate_assert 05 serial-absent '[EXC] parking:'
 vgate_assert 05 serial-absent 'exited status=139'
 vgate_assert 05 share-contains 'HEAP/HEAPFIX.ELF.TXT' 'H1 '
-vgate_assert 05 python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check-heap.py"))
-PY
+vgate_assert 05 python-archive tools/gate/spec-support/go-stress.pyar assert-05-python-01
 
 # Owner D6 ruling: mean and nearest-rank p95 <= 100 us; max is always reported.
 # Run this gate on a quiet host when recording the 100-poll acceptance row.
@@ -421,42 +353,14 @@ vgate_run 06 -- --script '$RUN_DIR/script-heap-budget.txt' \
 vgate_assert 06 serial-contains 'heap: budget done polls=100'
 vgate_assert 06 serial-absent 'fatal error:'
 vgate_assert 06 serial-absent '[EXC] parking:'
-vgate_assert 06 python <<'PY'
-import json, math, os, re, statistics
-ser = open(os.environ["VG_SER"], errors="replace").read()
-rows = [tuple(map(int, row)) for row in re.findall(
-    r"heap: budget seq=(\d+) ns=(\d+) cntpct=(\d+) pages=(\d+) peak=(\d+)", ser)]
-assert len(rows) == 100 and [row[0] for row in rows] == list(range(1,101)), "need all 100 polls"
-costs = [row[1] for row in rows]
-assert all(cost > 0 for cost in costs), "no zero/negative or sub-counter-tick claim"
-frequency = int(re.search(r"freq=0x([0-9a-f]+)", ser)[1], 16)
-assert frequency > 0 and all(b[2]-a[2] >= frequency for a,b in zip(rows, rows[1:]))
-assert all(0 <= row[3] <= row[4] for row in rows)
-summary = dict(polls=len(rows), mean_ns=statistics.mean(costs),
-               p95_ns=sorted(costs)[math.ceil(len(costs)*0.95)-1],
-               max_ns=max(costs), counter_hz=frequency)
-print("heap 100-poll budget:", summary)
-with open(os.path.join("artifacts", "m94d-budget-" + os.environ["VG_TAG"] + ".json"), "w") as f:
-    json.dump(summary, f)
-assert summary["mean_ns"] <= 100000 and summary["p95_ns"] <= 100000, summary
-PY
+vgate_assert 06 python-archive tools/gate/spec-support/go-stress.pyar assert-06-python-01
 
 # ---------------------------------------------------------------------------
 # M129b (#2611) run 07: spawn-storm — saturate the 64-slot task pool with
 # concurrent slot-73 children and prove the named over-cap refusal.
 # ---------------------------------------------------------------------------
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-for name in ("GOSTORM.ELF",):
-    src = os.path.join(".build", "go", name)
-    if not os.path.exists(src):
-        sys.exit(name + " missing: bash tools/go/build-storm.sh")
-    shutil.copy(src, os.path.join(share, name))
-# COUNTER.BIN ships in the standard seed share (the kernel build's
-# zig-out/bin) — live-m16-resources execs it the same way.
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-stress.pyar setup-03
 
 vgate_file script-storm.txt <<'EOF'
 exec GOSTORM.ELF 6 0
@@ -497,25 +401,4 @@ vgate_assert 07 serial-contains 'error: no free scheduler pool slot'
 vgate_assert 07 serial-contains 'storm-pool-full'
 vgate_assert 07 serial-absent 'fatal error:'
 vgate_assert 07 serial-absent '[EXC] parking:'
-vgate_assert 07 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-ups = re.findall(r"gostorm: up spawned= (\d+)  refused= (\d+)", ser)
-if len(ups) != 12:
-    sys.exit("FAIL: expected 12 gostorm reports, got %d: %s" % (len(ups), ups))
-spawned = sum(int(a) for a, _ in ups)
-refused = sum(int(b) for _, b in ups)
-if refused == 0:
-    sys.exit("FAIL: no slot-73 EAGAIN refusal observed (over-cap spawn "
-             "must refuse by name)")
-# 12 procs x (runtime Ms + up to 6 children, ≤16-seat thread bound) must
-# cover the 61 user slots; saturation is separately asserted by
-# `resources: tasks=64/64`.
-if spawned == 0:
-    sys.exit("FAIL: no slot-73 child task seated")
-# The over-cap exec refusal follows the saturated-pool read.
-if ser.index("resources: tasks=64/64") >= ser.index("error: no free scheduler pool slot"):
-    sys.exit("FAIL: pool-full refusal did not follow the saturated read")
-print("go-storm leg OK: 12 procs, spawned=%d slot-73 children, refused=%d (EAGAIN), "
-      "tasks=64/64, exec pool_full by name" % (spawned, refused))
-PY
+vgate_assert 07 python-archive tools/gate/spec-support/go-stress.pyar assert-07-python-01

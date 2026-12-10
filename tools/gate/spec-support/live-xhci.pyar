@@ -1,0 +1,14 @@
+# vgate-python-archive v1
+# unit assert-01-python-01 lines=11
+import os, re
+from pathlib import Path
+serial = Path(os.environ["VG_SER"]).read_text(errors="replace")
+for slot, name in ((1, "native-keyboard-descriptor.hex"), (2, "native-descriptor.hex")):
+    marker = f"HID descriptor slot=0x{slot:016x} bytes="
+    line = next((s for s in serial.splitlines() if marker in s), "")
+    raw = bytes(int(h, 16) for h in re.findall(r"0x[0-9a-f]{16}", line.split("bytes=")[-1]))
+    fixture = bytes.fromhex(Path("tests/fixtures/input/m91", name).read_text())
+    if raw != fixture:
+        raise SystemExit(f"native VZ slot {slot} descriptor differs from its genuine pinned capture")
+print("native VZ keyboard and report-ID/button/absolute-axis descriptors re-observed byte-exact")
+# end assert-01-python-01

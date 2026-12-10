@@ -54,17 +54,7 @@ procs
 echo rx-close-ok
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "NOTE.ELF")
-if not os.path.exists(src):
-    sys.exit("NOTE.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-note.sh")
-shutil.copy(src, os.path.join(share, "NOTE.ELF"))
-print("staged NOTE.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "NOTE.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-tabwm-close.pyar setup-01
 
 vgate_run 01 -- --screen '$RUN_DIR/screen' --via-virtio \
     --script '$RUN_DIR/script.txt' \
@@ -95,15 +85,4 @@ vgate_assert 01 serial-absent '[EXC] parking:'
 # The new close seam, against the id THIS boot's app reported: the WM decision
 # (closed=1) has to name the same window the app opened, and a literal id would
 # stop testing that as soon as the Go app's window census changed.
-vgate_assert 01 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-m = re.search(r"(?m)^note: open id=(\d+)$", ser)
-if not m:
-    sys.exit("no `note: open id=` line, so the app never declared a window")
-wid = m.group(1)
-if not re.search(r"(?m)^tabwm: win-close id=%s closed=1$" % wid, ser):
-    sys.exit("no `tabwm: win-close id=%s closed=1`: the WM did not route the "
-             "click to this window, or the kernel did not apply the release" % wid)
-print("close seam ok: id=%s closed=1" % wid)
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-tabwm-close.pyar assert-01-python-01

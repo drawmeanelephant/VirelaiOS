@@ -63,97 +63,18 @@ wm
 echo wm4-b-go
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "NOTE.ELF")
-if not os.path.exists(src):
-    sys.exit("NOTE.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-note.sh")
-shutil.copy(src, os.path.join(share, "NOTE.ELF"))
-print("staged NOTE.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "NOTE.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-wm4-paint.pyar setup-01
 
 # HOST PREREQUISITE (fails the gate honestly when missing):
 #   bash tools/go/build-gotop.sh   ->  .build/go/GOTOP.ELF
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOTOP.ELF")
-if not os.path.exists(src):
-    sys.exit("GOTOP.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-gotop.sh")
-shutil.copy(src, os.path.join(share, "GOTOP.ELF"))
-print("staged GOTOP.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "GOTOP.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-wm4-paint.pyar setup-02
 
 vgate_run A -- --screen '$RUN_DIR/screen' --via-virtio --cvc-snap --snapshot-out '$RUN_DIR/snap-A' --script '$RUN_DIR/script-A.txt' --script2 '$RUN_DIR/s2-A.txt' --script2-after 'top: ready' --script2-delay 20 --script3 '$RUN_DIR/s3-A.txt' --script3-after 'note: ready' --script3-delay 20 --snapshot-after 'wm4-a-go' --script-expect 'wm4-a-go' --timeout 260
 
 vgate_assert A serial-contains 'wnd: rest-alpha=240'
-vgate_assert A python <<'PY'
-import os, re
-ser = open(os.environ["VG_SER"]).read()
-assert re.search(r'wm: chrome window id=2 kind=0x[0-9a-f]+ rest=240', ser), "rest alpha id=2 check failed"
-assert re.search(r'wm: chrome window id=3 kind=0x[0-9a-f]+ rest=240', ser), "rest alpha id=3 check failed"
-PY
-vgate_assert A snapshot 'snap-A-*.raw' <<'PY'
-import sys, collections
-data = open(sys.argv[1], "rb").read()
-W, H = 1280, 720
-assert len(data) == W * H * 4, f"size {len(data)}"
-def px(x, y):
-    k = (y * W + x) * 4
-    return (data[k + 2], data[k + 1], data[k])
-def mode(grid):
-    return collections.Counter(grid).most_common(1)[0]
-# Window 2 is GOTOP.ELF (see the script split above): it opens first, so
-# `dui move 2` moves IT. Moved and UNFOCUSED, its own content (page fill
-# 0x182026) is blitted over the background at rest-alpha 240 -> the blended
-# value.
-moved = [px(x, y) for y in range(290, 560, 5) for x in range(720, 1180, 5)]
-(m_n, n_n) = mode(moved)
-# The FOCUSED window is NOTE.ELF at 56,56 (opened last, so it holds focus):
-# focused = PURE, so this is NOTE's own page fill itself — theme.Current.Bg,
-# 0x182026. The two windows are pixel-identical in fill, so what this pair
-# proves is the POLICY (one blended, one not), not which app is which; that
-# identity comes from `dui move 2` and the serial chrome rows above.
-note = [px(x, y) for y in range(90, 460, 5) for x in range(70, 540, 5)]
-(m_c, n_c) = mode(note)
-# Background control: a patch that is inside NEITHER window (window 1 ends at
-# x=564, the moved window starts at x=704), so it must still be the kernel's
-# 0x101418 — the assertion that the 0x182026 above is a WINDOW.
-bg = [px(x, y) for y in range(590, 620) for x in range(600, 660)]
-(m_b, n_b) = mode(bg)
-print(f"moved_mode={m_n} note_focused_mode={m_c} note_frac={n_c / len(note):.2f} "
-      f"background_mode={m_b}")
-ok = (m_n == (23, 31, 37) and m_c == (24, 32, 38) and n_c / len(note) > 0.5
-      and m_b == (16, 20, 24))
-sys.exit(0 if ok else 1)
-PY
+vgate_assert A python-archive tools/gate/spec-support/live-wm4-paint.pyar assert-A-python-01
+vgate_assert A snapshot-archive 'snap-A-*.raw' tools/gate/spec-support/live-wm4-paint.pyar assert-A-snapshot-01
 
 vgate_run B -- --screen '$RUN_DIR/screen' --via-virtio --cvc-snap --snapshot-out '$RUN_DIR/snap-B' --script '$RUN_DIR/script-B.txt' --script2 '$RUN_DIR/s2-B.txt' --script2-after 'note: ready' --script2-delay 20 --snapshot-after 'wm4-b-go' --script-expect 'wm4-b-go' --timeout 260
 
-vgate_assert B snapshot 'snap-B-*.raw' <<'PY'
-import sys, collections
-data = open(sys.argv[1], "rb").read()
-W, H = 1280, 720
-assert len(data) == W * H * 4, f"size {len(data)}"
-def px(x, y):
-    k = (y * W + x) * 4
-    return (data[k + 2], data[k + 1], data[k])
-def mode(grid):
-    return collections.Counter(grid).most_common(1)[0]
-note_area = [px(x, y) for y in range(140, 410, 5) for x in range(84, 560, 5)]
-(m_n, n_n) = mode(note_area)
-# Background control, same reason as run A: this boot's only window is NOTE at
-# 56,56 512x384, so x=620..680 is outside it (and outside any dock).
-bg = [px(x, y) for y in range(590, 620) for x in range(600, 660)]
-(m_b, n_b) = mode(bg)
-print(f"note_mode_focused={m_n} frac={n_n / len(note_area):.2f} background_mode={m_b}")
-# Focused: the WM blits it with NO alpha, so this is NOTE.ELF's page fill
-# itself (theme.Current.Bg = 0x182026 since M69c re-pinned the tables).
-sys.exit(0 if (m_n == (24, 32, 38) and m_b == (16, 20, 24)
-               and n_n / len(note_area) > 0.5) else 1)
-PY
+vgate_assert B snapshot-archive 'snap-B-*.raw' tools/gate/spec-support/live-wm4-paint.pyar assert-B-snapshot-01

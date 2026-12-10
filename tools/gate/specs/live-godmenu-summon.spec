@@ -17,17 +17,7 @@ wnd start
 exec NOTE.ELF
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "NOTE.ELF")
-if not os.path.exists(src):
-    sys.exit("NOTE.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-note.sh")
-shutil.copy(src, os.path.join(share, "NOTE.ELF"))
-print("staged NOTE.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "NOTE.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-godmenu-summon.pyar setup-01
 
 vgate_run A -- \
     --screen '$RUN_DIR/screen' \
@@ -41,13 +31,4 @@ vgate_assert A serial-contains "wnd: god-menu exec verb=gocalc"
 vgate_assert A serial-contains "wnd: god-menu close"
 vgate_assert A serial-absent "[EXC] parking:"
 
-vgate_assert A python <<'PY'
-import os, re
-ser = open(os.environ["VG_SER"]).read()
-m = re.search(r'wnd: god-menu apps=([0-9]+)', ser)
-assert m, "apps marker missing"
-n = int(m.group(1))
-# The bound is "the dynamic catalog loaded", not a pinned row count —
-# it drifts with APPS.TXT (32 rows now, 10 dock=true, menu_apps_max=16).
-assert n >= 1, f"dynamic apps count {n}: catalog failed to load"
-PY
+vgate_assert A python-archive tools/gate/spec-support/live-godmenu-summon.pyar assert-A-python-01

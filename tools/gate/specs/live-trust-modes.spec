@@ -25,46 +25,9 @@ sh SECRETS.TXT
 exec GOSH.ELF serial
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOSH.ELF")
-if not os.path.exists(src):
-    sys.exit("GOSH.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-gosh.sh")
-shutil.copy(src, os.path.join(share, "GOSH.ELF"))
-print("staged GOSH.ELF (%d bytes) into share" % os.path.getsize(src))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-trust-modes.pyar setup-01
 
-vgate_setup_python <<'PY'
-import os
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-# Host-seeded files + OWNERS.TXT (`#v1`; uid_system = 0).
-open(os.path.join(share, "TARGET.TXT"), "w").write("ts2-owner-content\n")
-open(os.path.join(share, "PLAIN.TXT"), "w").write("ts2-plain-content\n")
-open(os.path.join(share, "SECRETS.TXT"), "w").write("ts2-secret-value\n")
-open(os.path.join(share, "OWNERS.TXT"), "w").write(
-    "#v1\n"
-    "TARGET.TXT\t600\t0\t-\n"
-    "SECRETS.TXT\t600\t0\tsecret\n"
-)
-# The EL0 shell session; CR (0x0d) submits on this seam. TARGET.TXT is read
-# BOTH ways (a direct `cat FILE` argument and a `< FILE` redirect) so the
-# denial message is pinned on both paths, and GONE.TXT does not exist, which
-# pins the production shape of an ordinary missing file: the message must
-# carry the kernel's ENOENT rather than a generic "not found".
-open(os.path.join(rd, "edit.bin"), "wb").write(
-    b"cat TARGET.TXT\r"
-    b"cat < TARGET.TXT\r"
-    b"cat < GONE.TXT\r"
-    b"cat < PLAIN.TXT\r"
-    b"chmod 600 PLAIN.TXT\r"
-    b"cat < SECRETS.TXT\r"
-    b"echo ts2-done\r"
-)
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-trust-modes.pyar setup-02
 
 vgate_run 01 -- --script '$RUN_DIR/script.txt' \
     --script2 '$RUN_DIR/edit.bin' \
@@ -99,21 +62,7 @@ vgate_assert 01 serial-absent '[EXC] parking:'
 # The guest-written OWNERS.TXT, inspected on the host: the chmod persisted a
 # canonical entry (group triplet zero), the pre-existing system-owned entry
 # survived, and the secret class was not stripped.
-vgate_assert 01 python <<'PY'
-import os, sys
-p = os.path.join(os.environ["VG_SHARE"], "OWNERS.TXT")
-try:
-    body = open(p, errors="replace").read()
-except OSError:
-    sys.exit("FAIL: OWNERS.TXT missing from the host share")
-if "PLAIN.TXT\t600\t1000\t-" not in body:
-    sys.exit("FAIL: guest-written PLAIN.TXT entry missing: " + repr(body))
-if "TARGET.TXT\t600\t0\t-" not in body:
-    sys.exit("FAIL: pre-existing TARGET.TXT entry lost")
-if "SECRETS.TXT\t600\t0\tsecret" not in body:
-    sys.exit("FAIL: SECRETS.TXT secret class lost")
-print("trust-modes host inspection ok")
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-trust-modes.pyar assert-01-python-01
 
 # ---------------------------------------------------------------------------
 # M173d (#3045, ADR 0052 amendment): the two-principal journey. AGENTD runs
@@ -148,48 +97,7 @@ EOF
 # Run 02 rides its OWN share (--cvc-file overrides the armed share for
 # that boot, the go-agentd posture-leg pattern): run 01's OWNERS.TXT and
 # SECRETS.TXT rows are the TS2 fixture and must not be disturbed.
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.path.join(rd, "agent-share")
-os.makedirs(share, exist_ok=True)
-for name, cmd in (("AGENTD.ELF", "bash tools/go/build-agentd.sh"),
-                  ("GOSH.ELF", "bash tools/go/build-gosh.sh"),
-                  ("GOTOP.ELF", "bash tools/go/build-top.sh")):
-    src = os.path.join(".build", "go", name)
-    if not os.path.exists(src):
-        sys.exit(name + " missing (expected " + src + ") - build it first: " + cmd)
-    shutil.copy(src, os.path.join(share, name))
-sys.path.insert(0, os.path.join("tools", "agentctl"))
-import agentctl
-KEY = "a5" * 32
-DEVIN_SEED = "0a" * 32
-# uid_agent owns the channel key now: the daemon reads agent-hmac as
-# uid 2000, app-bound to the system-owned image.
-open(os.path.join(share, "SECRETS.TXT"), "w").write(
-    "#v1\nagent-hmac\t2000\t" + KEY + "\tAGENTD.ELF\n")
-open(os.path.join(share, "AGENTS.TXT"), "w").write(
-    "#v1\nagent=devin key="
-    + agentctl.ed_public_key(bytes.fromhex(DEVIN_SEED)).hex()
-    + " caps=file,process,term\n")
-open(os.path.join(rd, "devin.key"), "w").write(
-    "devin " + DEVIN_SEED + "\n")
-os.makedirs(os.path.join(share, "GOVAULT"), exist_ok=True)
-open(os.path.join(share, "GOVAULT", "VAULT.BIN"), "wb").write(b"vault-ciphertext\n")
-open(os.path.join(share, "USERFILE.TXT"), "w").write("boundary-user-content\n")
-os.makedirs(os.path.join(share, "AGENT", "AUDIT"), exist_ok=True)
-# OWNERS: AGENTD.ELF system-owned (the app-bound secret's M97g honesty
-# rule), AGENTS.TXT world-readable, the vault 0600 uid_user (the agent's
-# other triplet is nothing), the user file the explicit 0644 uid_user.
-open(os.path.join(share, "OWNERS.TXT"), "w").write(
-    "#v1\n"
-    "AGENTD.ELF\t644\t0\t-\n"
-    "AGENTS.TXT\t444\t0\t-\n"
-    "USERFILE.TXT\t644\t1000\t-\n"
-    "GOVAULT/VAULT.BIN\t600\t1000\t-\n"
-)
-print("boundary share staged")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-trust-modes.pyar setup-03
 
 vgate_run 02 -- --cvc-file '$RUN_DIR/agent-share' \
     --display --input \
@@ -229,21 +137,7 @@ vgate_assert 02 serial-absent '[EXC] parking:'
 # Host side: the agent's write landed inside its root, the outside-sandbox
 # write never materialized, the user file is untouched, and every dispatch
 # left a MAC'd receipt in the agent-owned audit lane.
-vgate_assert 02 python <<'PY'
-import os, sys
-share = os.path.join(os.environ["RUN_DIR"], "agent-share")
-if open(os.path.join(share, "AGENT", "WROTE.TXT"), "rb").read() != b"boundary-write":
-    sys.exit("FAIL: agent write inside AGENT/ missing or wrong")
-if os.path.exists(os.path.join(share, "OUTSIDE.TXT")):
-    sys.exit("FAIL: the outside-sandbox write materialized")
-if open(os.path.join(share, "USERFILE.TXT"), "rb").read() != b"boundary-user-content\n":
-    sys.exit("FAIL: USERFILE.TXT changed (the agent's chmod was refused)")
-adir = os.path.join(share, "AGENT", "AUDIT")
-names = [n for n in os.listdir(adir) if n.startswith("RCPT-") and not n.endswith("~")]
-if not names:
-    sys.exit("FAIL: no agentd dispatch receipts in AGENT/AUDIT")
-print("boundary host inspection ok: %d receipts, write inside only" % len(names))
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/live-trust-modes.pyar assert-02-python-01
 
 # ---------------------------------------------------------------------------
 # M188a (#3186, ADR 0054 amendment): the manifest `caps=` ceiling. One probe
@@ -285,37 +179,7 @@ func main() {
 }
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, subprocess, sys
-
-run = os.environ["RUN_DIR"]
-share = os.path.join(run, "caps-share")
-os.makedirs(share, exist_ok=True)
-
-probe_dir = os.path.join(run, "capsprobe-build")
-os.makedirs(probe_dir, exist_ok=True)
-env = dict(os.environ, TMPDIR=probe_dir,
-           GO_BUILD_OUT=probe_dir, GO_BUILD_NAME="PROBE",
-           GO_LDFLAGS_VALUE="-s -w")
-subprocess.run(["bash", "tools/go/build-go.sh",
-                os.path.join(run, "caps_probe.go")], env=env, check=True)
-probe = os.path.join(probe_dir, "PROBE.ELF")
-for name in ("CAPSP.ELF", "NOCAPS.ELF"):
-    shutil.copy(probe, os.path.join(share, name))
-
-open(os.path.join(share, "PROBE.TXT"), "w").write("caps-probe-payload\n")
-# The manifest: ONE row, declaring file only — net and window are the
-# granted words the ceiling strips.
-open(os.path.join(share, "APPS.TXT"), "w").write(
-    "# manifest under test\n"
-    "CAPSP.ELF | Caps Probe | p | dock=false | v=2 | caps=file\n")
-# Enforce posture + wildcard rows granting the same set to both names.
-open(os.path.join(share, "GRANTS.TXT"), "w").write(
-    "#v1 mode=enforce\n"
-    "CAPSP.ELF\t*\tfile,window,memory,process,debug,net\n"
-    "NOCAPS.ELF\t*\tfile,window,memory,process,debug,net\n")
-print("caps-share staged: two probe names, enforce GRANTS, one caps row")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-trust-modes.pyar setup-04
 
 vgate_file script-03a.txt <<'PYEOF'
 exec CAPSP.ELF

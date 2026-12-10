@@ -1,0 +1,6 @@
+# vgate-python-archive v1
+# unit setup-01 lines=3
+import os
+with open(os.path.join(os.environ["RUN_DIR"], "keys.txt"), "wb") as f:
+    f.write(b"\x12")
+# end setup-01

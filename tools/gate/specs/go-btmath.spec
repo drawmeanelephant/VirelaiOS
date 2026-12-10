@@ -27,19 +27,7 @@ vgate_file script.txt <<'EOF'
 exec -u0 BTMATH.ELF --selftest
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "BTMATH.ELF")
-if not os.path.exists(src):
-    sys.exit("BTMATH.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-btmath.sh")
-shutil.copy(src, os.path.join(share, "BTMATH.ELF"))
-os.makedirs(os.path.join(share, "BTMATH"), exist_ok=True)
-print("staged BTMATH.ELF into share (%d bytes)" %
-      os.path.getsize(os.path.join(share, "BTMATH.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-btmath.pyar setup-01
 
 vgate_run 01 -- \
     --screen '$RUN_DIR/screen' \
@@ -73,14 +61,4 @@ vgate_assert 01 serial-contains 'btmath: selftest RESULT PASS checks=13 failed=0
 vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 serial-absent 'exited status=139'
 
-vgate_assert 01 python <<'PY'
-import os
-share = os.environ["VG_SHARE"]
-path = os.path.join(share, "BTMATH", "SESSION.TXT")
-got = open(path, "rb").read().decode()
-want = "app=BTMATH\nscore=65\nrounds=5\ncorrect=3\nincorrect=2\nseed=7\n"
-if not got.startswith(want):
-    print("SESSION CONTENT MISMATCH:\ngot          %r\nwant prefix  %r" % (got, want))
-    raise SystemExit(1)
-print("session verified on the host: %r" % got.replace("\n", " | "))
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/go-btmath.pyar assert-01-python-01

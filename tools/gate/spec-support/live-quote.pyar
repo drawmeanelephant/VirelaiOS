@@ -1,0 +1,9 @@
+# vgate-python-archive v1
+# unit assert-01-python-01 lines=6
+import os, sys
+# Legacy grep -x -q: at least one whole line exactly 'value bar'.
+lines = open(os.environ["VG_SER"], errors="replace").read().splitlines()
+if sum(1 for l in lines if l == "value bar") < 1:
+    sys.exit("FAIL: no whole 'value bar' line")
+print("value expansion ok")
+# end assert-01-python-01

@@ -1,0 +1,152 @@
+# vgate-python-archive v1
+# unit setup-01 lines=92
+import os
+rd = os.environ["RUN_DIR"]
+def csum(b):
+    s = 0
+    for i in range(0, len(b) - 1, 2):
+        s += (b[i] << 8) | b[i + 1]
+    if len(b) % 2:
+        s += b[-1] << 8
+    while s >> 16:
+        s = (s & 0xffff) + (s >> 16)
+    return (~s) & 0xffff
+
+def arp_pkt(dst, src, op, sha, spa, tha, tpa):
+    return (bytes(dst) + bytes(src) + bytes([0x08,0x06])
+            + bytes([0x00,0x01,0x08,0x00,0x06,0x04])
+            + bytes([op>>8, op&0xff])
+            + bytes(sha) + bytes(spa) + bytes(tha) + bytes(tpa))
+
+def echo_req(dst_mac, src_mac, src_ip, dst_ip, ident, icmp_id, seq, ttl=64):
+    buf = bytearray(46)
+    buf[0:6] = dst_mac
+    buf[6:12] = src_mac
+    buf[12:14] = b"\x08\x00"
+    buf[14] = 0x45
+    buf[16:18] = (32).to_bytes(2, "big")
+    buf[18:20] = ident.to_bytes(2, "big")
+    buf[22] = ttl
+    buf[23] = 0x01
+    buf[26:30] = src_ip
+    buf[30:34] = dst_ip
+    c = csum(bytes(buf[14:34]))
+    buf[24:26] = c.to_bytes(2, "big")
+    icmp = bytearray(12)
+    icmp[0] = 0x08
+    icmp[4:6] = icmp_id.to_bytes(2, "big")
+    icmp[6:8] = seq.to_bytes(2, "big")
+    icmp[8:12] = b"\x01\x02\x03\x04"
+    c2 = csum(bytes(icmp))
+    icmp[2:4] = c2.to_bytes(2, "big")
+    buf[34:46] = icmp
+    return bytes(buf)
+
+def echo_reply_from_req(req, guest_mac, guest_ip):
+    buf = bytearray(len(req))
+    buf[0:6] = req[6:12]
+    buf[6:12] = guest_mac
+    buf[12:14] = b"\x08\x00"
+    buf[14] = 0x45
+    buf[16:18] = req[16:18]
+    buf[18:20] = req[18:20]
+    buf[22] = 64
+    buf[23] = 0x01
+    buf[26:30] = guest_ip
+    buf[30:34] = req[26:30]
+    c = csum(bytes(buf[14:34]))
+    buf[24:26] = c.to_bytes(2, "big")
+    buf[34] = 0x00
+    icmp_len = len(buf) - 34
+    icmp = bytearray(icmp_len)
+    icmp[4:] = req[38:]
+    c2 = csum(bytes(icmp))
+    icmp[2:4] = c2.to_bytes(2, "big")
+    buf[34:] = icmp
+    return bytes(buf)
+
+host_mac = [0x02,0,0,0,0,2]
+guest_mac = [0x02,0,0,0,0,1]
+host_ip = [10,0,0,2]
+guest_ip = [10,0,0,1]
+other_ip = [10,0,0,99]
+bcast = [0xff]*6
+zero6 = [0]*6
+
+req1 = echo_req(bcast, host_mac, host_ip, guest_ip, ident=0xabcd, icmp_id=0x1234, seq=0x5678)
+assert len(req1) == 46, len(req1)
+open(rd+"/live-net-icmp-fixture-1.bin","wb").write(req1)
+rep1 = echo_reply_from_req(req1, guest_mac, guest_ip)
+assert len(rep1) == 46, len(rep1)
+open(rd+"/live-net-icmp-reply-1.bin","wb").write(rep1)
+req2_arp = arp_pkt(bcast, guest_mac, 1, guest_mac, guest_ip, zero6, host_ip)
+assert len(req2_arp) == 42, len(req2_arp)
+req2_icmp = echo_req(host_mac, guest_mac, guest_ip, host_ip, ident=1, icmp_id=1, seq=1)
+assert len(req2_icmp) == 46, len(req2_icmp)
+open(rd+"/live-net-icmp-fixture-2.bin","wb").write(req2_arp + req2_icmp)
+req3 = echo_req(bcast, host_mac, host_ip, other_ip, ident=1, icmp_id=1, seq=1)
+assert len(req3) == 46, len(req3)
+open(rd+"/live-net-icmp-fixture-3.bin","wb").write(req3)
+def hexs(b): return " ".join("%02x" % x for x in b)
+obs_hdr = bytes([0]*10) + bytes([0x01, 0x00])
+def recv_line(b): return "net recv: " + hexs(obs_hdr) + " " + hexs(b)
+open(rd+"/live-net-icmp-recv-1.txt","w").write(recv_line(req1))
+open(rd+"/live-net-icmp-recv-3.txt","w").write(recv_line(req3))
+# end setup-01
+# unit assert-p1-python-01 lines=21
+import os, sys
+def _v4only(cap):
+    # M117b (#2474): boot-time NDP/ICMPv6 frames ride the same capture —
+    # noise to this v4 contract; drop them by the v6 length decode.
+    out = bytearray(); i = 0
+    while i < len(cap):
+        et = cap[i+12:i+14]
+        if et == b"\x86\xdd":
+            i += 14 + 40 + ((cap[i+18] << 8) | cap[i+19])
+        elif et == b"\x08\x06":
+            out += cap[i:i+42]; i += 42
+        else:
+            fl = 14 + ((cap[i+16] << 8) | cap[i+17])
+            out += cap[i:i+fl]; i += fl
+    return bytes(out)
+rd = os.environ["RUN_DIR"]
+cap = _v4only(open(os.path.join(rd, "live-net-icmp-cap-1.bin"), "rb").read())
+want = open(os.path.join(rd, "live-net-icmp-reply-1.bin"), "rb").read()
+if cap != want:
+    sys.exit("FAIL: icmp reply capture != fixture (v6-filtered)")
+print("icmp reply byte-exact (v6-filtered)")
+# end assert-p1-python-01
+# unit assert-p2-python-01 lines=21
+import os, sys
+def _v4only(cap):
+    # M117b (#2474): boot-time NDP/ICMPv6 frames ride the same capture —
+    # noise to this v4 contract; drop them by the v6 length decode.
+    out = bytearray(); i = 0
+    while i < len(cap):
+        et = cap[i+12:i+14]
+        if et == b"\x86\xdd":
+            i += 14 + 40 + ((cap[i+18] << 8) | cap[i+19])
+        elif et == b"\x08\x06":
+            out += cap[i:i+42]; i += 42
+        else:
+            fl = 14 + ((cap[i+16] << 8) | cap[i+17])
+            out += cap[i:i+fl]; i += fl
+    return bytes(out)
+rd = os.environ["RUN_DIR"]
+cap = _v4only(open(os.path.join(rd, "live-net-icmp-cap-2.bin"), "rb").read())
+want = open(os.path.join(rd, "live-net-icmp-fixture-2.bin"), "rb").read()
+if cap != want:
+    sys.exit("FAIL: icmp request capture != fixture (v6-filtered)")
+print("icmp request byte-exact (v6-filtered)")
+# end assert-p2-python-01
+# unit assert-p3-python-01 lines=9
+import os, sys
+rd = os.environ["RUN_DIR"]
+cap = open(os.path.join(rd, "live-net-icmp-cap-3.bin"), "rb").read()
+i = 0
+while i < len(cap):
+    if cap[i+12:i+14] == b"\x86\xdd":
+        i += 14 + 40 + ((cap[i+18] << 8) | cap[i+19]); continue
+    sys.exit("FAIL: non-NDP frame in the refused-ping capture")
+print("refused-ping clean (NDP filtered)")
+# end assert-p3-python-01

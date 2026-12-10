@@ -34,18 +34,7 @@ vgate_file script2.txt <<'EOF'
 dui close 2
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOWIN.ELF")
-if not os.path.exists(src):
-    sys.exit("GOWIN.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-go.sh tools/go/gowin.go")
-shutil.copy(src, os.path.join(share, "GOWIN.ELF"))
-print("staged GOWIN.ELF into share (%d bytes)" %
-      os.path.getsize(os.path.join(share, "GOWIN.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-win.pyar setup-01
 
 # script.txt is forwarded as soon as the boot self-test settles (the default
 # --script-after marker); script2.txt is HELD until the program's own

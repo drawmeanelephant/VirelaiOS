@@ -74,50 +74,7 @@ tty
 clip
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-run = os.environ["RUN_DIR"]
-share = os.path.join(run, "share")
-for name, how in (("GOTERM.ELF", "build-goterm.sh"),):
-    src = os.path.join(".build", "go", name)
-    if not os.path.exists(src):
-        sys.exit(name + " missing (expected " + src + ") - build it first: "
-                 "bash tools/go/" + how)
-    shutil.copy(src, os.path.join(share, name))
-    print("staged %s into share (%d bytes)" % (name, os.path.getsize(src)))
-lines = ["echo LINE-%02d pppp" % i for i in range(20)]
-with open(os.path.join(share, "BIG.SH"), "w") as f:
-    f.write("\n".join(lines) + "\n")
-# M80k (#1727): FILL.SH is the scrollback FILLER for run 03. The real
-# arithmetic (#1757, measured — the original "~300 grid rows" here was
-# arithmetic on a wrong assumption): gosh does NOT echo `source`d script
-# lines, so 150 echo outputs plus the typed `source FILL.SH` line is 151
-# newlines against the 128-row grid — the grid absorbs 127 of them and
-# exactly 24 rows scroll into the ring. The observed `clear 24` matching
-# the window's 24 visible rows was numerology, not a viewport cap (the
-# class-A pin in kernel/src/terminal.zig holds both halves). A 20-line
-# script would not reach the ring at all: `used` never gets to 128, so
-# there is no history to clear and the chord would honestly report 0.
-fill = ["echo FILL-%03d pppp" % i for i in range(150)]
-with open(os.path.join(share, "FILL.SH"), "w") as f:
-    f.write("\n".join(fill) + "\n")
-# M154a (#2926): SCRIPT2.SH is run 08's RUNNABLE 20-line script — each
-# line appends a row to PL.TXT on the share, so a monitor `cat` reads the
-# script's execution back from serial. 24 chars x 20 rows + 19 newlines
-# = 499 B: under the 512 B clipboard, over the old 256 B input queue.
-lines = ["echo L%02d >> /host/PL.TXT" % i for i in range(20)]
-with open(os.path.join(share, "SCRIPT2.SH"), "w") as f:
-    f.write("\n".join(lines) + "\n")
-# M121c (#2566): run 09's $Q readback — `$`/`>` are outside the cv-input
-# HID map (the PENV.SH/PCWD.SH constraint), so the write of the read's
-# answer into the share lives in a script the leg can `source`.
-with open(os.path.join(share, "HINTSE.SH"), "w") as f:
-    # `false` ends the script at status=1: `goterm: done status=1` is then
-    # the unique "the source child has fully exited" anchor the
-    # overlay-open '?' hangs on (read's own `done status=0` is ambiguous —
-    # it fires for EVERY zero-exit line).
-    f.write("echo $Q > /host/HINTS-Q.OUT\nfalse\n")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-term-depth.pyar setup-01
 
 vgate_run 01 -- --display --input --via-virtio --screen '$RUN_DIR/screen' \
     --script '$RUN_DIR/script.txt' \
@@ -141,32 +98,12 @@ vgate_assert 01 serial-contains 'clip: LINE-00'
 vgate_assert 01 serial-absent '\[EXC\]'
 vgate_assert 01 serial-absent '[EXC] parking:'
 
-vgate_assert 01 python <<'PY'
-import os
-ser = open(os.environ["VG_SER"], errors="replace").read()
-i_done = ser.find("goterm: done status=0")
-i_copy = ser.find("tty: copy ")
-i_clip = ser.find("clip: LINE-00")
-assert i_done >= 0, "BIG.SH did not finish"
-assert i_copy > i_done, f"copy marker not after the script (done={i_done} copy={i_copy})"
-assert i_clip > i_copy, f"clip read not after the copy (copy={i_copy} clip={i_clip})"
-print("selection/copy ordering OK: goterm done < tty copy < clip read")
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-term-depth.pyar assert-01-python-01
 
 # M73f-2 (#1632): the monitor `tty` line prints the ADR 0020 D1 drop
 # counters. Assert the SHAPE after real activity — not zero: honest values
 # until M73f-1/the acceptance card, where M73z pins 0/0 after a repaint.
-vgate_assert 01 python <<'PY'
-import os, re
-ser = open(os.environ["VG_SER"], errors="replace").read()
-m = re.search(r"tty\[\d+\]: out_dropped=\d+ in_dropped=\d+", ser)
-assert m, "tty drop-counter line missing from serial"
-i_copy = ser.find("tty: copy ")
-assert i_copy >= 0, "copy marker missing (precondition)"
-i_tty = ser.find(m.group(0))
-assert i_tty > i_copy, f"tty line not after activity (copy={i_copy} tty={i_tty})"
-print(f"drop-counter line OK: {m.group(0)} (after copy activity)")
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-term-depth.pyar assert-01-python-02
 
 # M73e (#1629): the reverse direction — Ctrl+Shift+V pastes the >256 B
 # selection back through the bound tty. The marker's byte count must
@@ -176,58 +113,11 @@ PY
 # edit and the chord's return submits it once — exactly one `goterm: line`
 # after the paste marker, holding every pasted row — and `echo after`
 # still submits as its own line right behind it.
-vgate_assert 01 python <<'PY'
-import os, re
-ser = open(os.environ["VG_SER"], errors="replace").read()
-m = re.search(r"tty: paste (\d+) bytes", ser)
-assert m, "paste marker missing from serial"
-n = int(m.group(1))
-assert n > 256, f"paste must exceed the old 256 B queue (got {n})"
-i_copy = ser.find("tty: copy ")
-i_paste = ser.find(m.group(0))
-assert i_copy >= 0 and i_paste > i_copy, f"paste not after copy (copy={i_copy} paste={i_paste})"
-i_line = ser.find("goterm: line ", i_paste)
-i_done = ser.find("goterm: done status=", i_line)
-i_after = ser.find("goterm: line echo after", i_done)
-for name, i in (("submit", i_line), ("done", i_done), ("echo after", i_after)):
-    assert i >= 0, f"{name} missing after the paste"
-n_sub = ser.count("goterm: line ", i_paste, i_done)
-assert n_sub == 1, f"bracketed paste must be ONE submit on Enter (got {n_sub})"
-seg = ser[i_line:i_done]
-for i in range(20):
-    assert ("LINE-%02d pppp" % i) in seg, f"LINE-{i:02d} pppp missing from the one submit"
-print(f"bracketed paste OK: {n} bytes; 20 rows in ONE submit, echo after followed")
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-term-depth.pyar assert-01-python-03
 
 # #1688 staged proof: stage the seat binary BETWEEN boots — run 01 (above)
 # must never see it, so its shim boot stays byte-identical.
-vgate_assert 01 python <<'PY'
-import os, shutil, sys
-src = os.path.join(".build", "go", "GOTABWM.ELF")
-if not os.path.exists(src):
-    sys.exit("GOTABWM.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-gotabwm.sh")
-dst = os.path.join(os.environ["VG_SHARE"], "GOTABWM.ELF")
-shutil.copy(src, dst)
-print("staged %s into share (%d bytes)" % (dst, os.path.getsize(src)))
-
-# #1688 (b): one restored placeholder tab = the seat's stable state.
-# loadSession sets stripDone (the two-tab choreography is skipped) and
-# the single-tab countdown only arms on a LIVE declare — GOTERM's
-# declare makes n=2, so neither closer fires and the hosted window
-# survives the whole chain. Without this, hostTicks=16 closes GOTERM
-# mid-drag (observed run 02 r1: `gotabwm: host close id=3` after 3 ptr
-# events). `.tabs` v2 pinned byte vector (tabsv2.go layout): header
-# [v2, active+1=0, count=1, seq=1, prefs=0] + one 69-byte record
-# "Placeholder" (title 32 NUL-pad, flags 0, group 12, bin 24).
-rec = b"Placeholder".ljust(32, b"\x00") + bytes(1) + bytes(12) + bytes(24)
-blob = bytes([2, 0, 1, 1, 0, 0]) + rec
-assert len(blob) == 6 + 69, len(blob)
-sess = os.path.join(os.environ["VG_SHARE"], "SESSION.TABS")
-with open(sess, "wb") as f:
-    f.write(blob)
-print("staged %s (%d bytes)" % (sess, len(blob)))
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-term-depth.pyar assert-01-python-04
 
 # Run 02: the identical chain with the seat registered. The forward
 # (gotabwm handleWmPointer -> WmctlContentPtr -> wm_content_pointer ->
@@ -268,40 +158,12 @@ vgate_assert 02 serial-absent '[EXC] parking:'
 # The #1688 chain order: seat registered BEFORE the drag, the forward's
 # begin/end markers INSIDE it, and the copy/paste/readback after — with
 # the script's own done/copy/clip tail in run 01's exact order.
-vgate_assert 02 python <<'PY'
-import os
-ser = open(os.environ["VG_SER"], errors="replace").read()
-i_reg = ser.find("gotabwm: registered")
-i_src = ser.find("goterm: line source BIG.SH")
-i_begin = ser.find("dui: term sel begin")
-i_end = ser.find("dui: term sel end")
-i_done = ser.find("goterm: done status=0")
-i_copy = ser.find("tty: copy ")
-i_clip = ser.find("clip: LINE-00")
-for name, i in (("registered", i_reg), ("source line", i_src),
-                ("sel begin", i_begin), ("sel end", i_end),
-                ("done", i_done), ("copy", i_copy), ("clip", i_clip)):
-    assert i >= 0, f"{name} marker missing from serial"
-assert i_reg < i_src < i_begin < i_end, (
-    f"forward chain out of order: reg={i_reg} src={i_src} begin={i_begin} end={i_end}")
-assert i_done < i_copy < i_clip, (
-    f"script/copy/readback out of order: done={i_done} copy={i_copy} clip={i_clip}")
-print("seated forward chain OK: registered < source < sel begin < sel end < copy < clip")
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/live-term-depth.pyar assert-02-python-01
 # M80k (#1727): run 03 is a SHIM boot again — same shape as run 01 — so
 # drop the seat that run 01's #1688 assert staged between boots. Without
 # this, run 03 inherits the seat, the window lands at 0,0 1280x720, and
 # the seat's own input routing + single-tab countdown govern the chords.
-vgate_assert 02 python <<'PY'
-import os
-share = os.environ["VG_SHARE"]
-for name in ("GOTABWM.ELF", "SESSION.TABS"):
-    p = os.path.join(share, name)
-    if os.path.exists(p):
-        os.unlink(p)
-        print("unstaged %s from share (run 03 boots shim-only)" % p)
-print("share now: %s" % sorted(os.listdir(share)))
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/live-term-depth.pyar assert-02-python-02
 
 # --- M80k (#1727): the terminal hygiene chords -------------------------------
 # Run 03 is a third boot of the SAME shim chain (no seat, so GOTERM's window
@@ -389,40 +251,7 @@ vgate_assert 03 serial-absent '[EXC] parking:'
 # visible rows) and pend (tty output still queued). The chord order is the
 # contract: the RIS is the ctrl+shift+alt-R one, and a mis-dispatch would
 # show up as a soft/full pair out of order or missing.
-vgate_assert 03 python <<'PY'
-import os, re
-ser = open(os.environ["VG_SER"], errors="replace").read()
-# #1757: the figures are deterministic and ARE the root-cause evidence.
-# 151 newlines (the typed line + 150 echo outputs; gosh does not echo
-# source'd script lines) against the 128-row grid: 127 absorbed, 24
-# scrolled into the ring. hist=24 used=128 total=152 says the ring held
-# exactly the fill's overshoot — NOT a viewport cap (24 == rows_visible
-# is numerology; the class-A pin in terminal.zig proves a deeper fill
-# saturates at history_lines instead) — and pend=0 total=152 at read
-# time is the pump-timing proof: the chord read the COMPLETE fill, so
-# the "chord raced the pump" reading from the original observation is
-# dead too.
-m = re.search(r"tty: clear (\d+) lines \(hist=(\d+) used=(\d+) total=(\d+) vis=(\d+) pend=(\d+)\)", ser)
-assert m, "clear-scrollback chord marker (with #1757 figures) missing from serial"
-n, hist, used, total, vis, pend = (int(m.group(i)) for i in range(1, 7))
-assert (n, hist, used, total, vis, pend) == (24, 24, 128, 152, 24, 0), (
-    f"clear figures drifted: clear={n} hist={hist} used={used} total={total} "
-    f"vis={vis} pend={pend} — expected 24/24/128/152/24/0; see the #1757 "
-    f"arithmetic above before touching this pin")
-i_fill = ser.find("goterm: done status=0")
-i_clear = ser.find(m.group(0))
-i_soft = ser.find("tty: reset soft")
-i_ris = ser.find("tty: reset full")
-i_done = ser.find("fill-chords-done")
-for name, i in (("fill finished", i_fill), ("clear", i_clear),
-                ("soft reset", i_soft), ("RIS", i_ris), ("post-chord command", i_done)):
-    assert i >= 0, f"{name} marker missing from serial"
-assert i_fill < i_clear < i_soft < i_ris < i_done, (
-    f"chord chain out of order: fill={i_fill} clear={i_clear} "
-    f"soft={i_soft} ris={i_ris} done={i_done}")
-print(f"M80k chords OK: cleared {n} scrollback lines (hist={hist} used={used} "
-      f"total={total} vis={vis} pend={pend}); clear < soft < RIS; guest alive after")
-PY
+vgate_assert 03 python-archive tools/gate/spec-support/live-term-depth.pyar assert-03-python-01
 
 # SNAPSHOT-CHANNEL SERIALIZATION (the run-03 coalescing fix; the defect
 # #1757 documented, OBSERVED 2026-09-26 and again on the #3121 re-run):
@@ -453,50 +282,7 @@ PY
 #   snap-1  cleared  STILL on screen — ED 3 drops the ring, it does not blank
 #                    the grid the user is looking at
 #   snap-2  ris      gone — the full reset took the grid with it
-vgate_assert 03 python <<'PY'
-import os, sys
-RUN = os.environ["RUN_DIR"]
-W = 1280
-X, Y, CW, CH = 68, 68, 628, 372
-
-
-def ink(name):
-    d = open(os.path.join(RUN, name), "rb").read()
-    if len(d) < W * 720 * 4:
-        sys.exit("%s too small: %d bytes" % (name, len(d)))
-
-    def px(x, y):
-        k = (y * W + x) * 4
-        return (d[k + 2], d[k + 1], d[k])
-
-    hist = {}
-    for y in range(Y, Y + CH, 2):
-        for x in range(X, X + CW, 2):
-            p = px(x, y)
-            hist[p] = hist.get(p, 0) + 1
-    bg = max(hist, key=hist.get)
-    n = 0
-    for y in range(Y, Y + CH, 2):
-        for x in range(X, X + CW, 2):
-            p = px(x, y)
-            if max(abs(p[0] - bg[0]), abs(p[1] - bg[1]), abs(p[2] - bg[2])) > 40:
-                n += 1
-    return n
-
-
-filled = ink("snap-03-0.raw")
-cleared = ink("snap-03-1.raw")
-reset = ink("snap-03-2.raw")
-print("M80k client ink: filled=%d cleared=%d ris=%d" % (filled, cleared, reset))
-assert filled > 200, "the fill tail is not on the scanout (ink=%d)" % filled
-assert cleared * 2 >= filled, (
-    "ctrl-shift-K blanked the visible grid (filled=%d cleared=%d) — ED 3 "
-    "clears the SCROLLBACK, not the screen" % (filled, cleared))
-assert reset * 4 <= filled, (
-    "ctrl-shift-alt-R left the grid on the scanout (filled=%d ris=%d)"
-    % (filled, reset))
-print("M80k scanout OK: clear keeps the tail, RIS takes the grid")
-PY
+vgate_assert 03 python-archive tools/gate/spec-support/live-term-depth.pyar assert-03-python-02
 
 # --- M80i (#1725): the zoom ladder leaves 8x16 --------------------------------
 # Runs 04 and 05 are two more shim boots of the SAME chain (run 03's asserts
@@ -558,44 +344,7 @@ vgate_assert 04 serial-absent '[EXC] parking:'
 # rect); the 4 px inset keeps the sample off the window chrome (the M80k
 # probe's rule). "Ink" is theme-agnostic — pixels far from the snapshot's
 # own modal client background.
-vgate_assert 04 python <<'PY'
-import os, sys
-RUN = os.environ["RUN_DIR"]
-W = 1280
-X, Y, CW, CH = 68, 68, 628, 372
-
-
-def band_ink(name):
-    d = open(os.path.join(RUN, name), "rb").read()
-    if len(d) < W * 720 * 4:
-        sys.exit("%s too small: %d bytes" % (name, len(d)))
-
-    def px(x, y):
-        k = (y * W + x) * 4
-        return (d[k + 2], d[k + 1], d[k])
-
-    hist = {}
-    for y in range(Y, Y + CH, 2):
-        for x in range(X, X + CW, 2):
-            p = px(x, y)
-            hist[p] = hist.get(p, 0) + 1
-    bg = max(hist, key=hist.get)
-    n = 0
-    for y in range(112, 128):
-        for x in range(X, X + CW):
-            p = px(x, y)
-            if max(abs(p[0] - bg[0]), abs(p[1] - bg[1]), abs(p[2] - bg[2])) > 40:
-                n += 1
-    return n
-
-
-pre = band_ink("snap-04-0.raw")
-print("M80i boot-cell band ink (y 112..127): %d" % pre)
-assert pre == 0, (
-    "the boot-cell 8x16 grid painted ink below y=112 (ink=%d) — three "
-    "16-px rows end at y=111; the control frame is not the boot cell" % pre)
-print("M80i control frame OK: empty band at the 8x16 cell")
-PY
+vgate_assert 04 python-archive tools/gate/spec-support/live-term-depth.pyar assert-04-python-01
 
 # Run 05: the gesture and the post-zoom frame — same chain, same content.
 # script2 is the monitor `font` workflow: report the boot look (both
@@ -629,21 +378,7 @@ vgate_assert 05 serial-absent '[EXC] parking:'
 # (the one-key/two-ladders wart is visible in the report itself), the
 # zoom lands, the large rung is reported, and a monitor command still
 # runs after it (the guest is alive — same exec-order anchor as run 03).
-vgate_assert 05 python <<'PY'
-import os
-ser = open(os.environ["VG_SER"], errors="replace").read()
-i_boot = ser.find("  grid=medium (8x16)")
-i_set = ser.find("font: set (text + grid)")
-i_large = ser.find("  grid=large (10x21)")
-i_done = ser.find("font-zoom-done")
-for name, i in (("boot report", i_boot), ("font large", i_set),
-                ("large report", i_large), ("post command", i_done)):
-    assert i >= 0, f"{name} marker missing from serial"
-assert i_boot < i_set < i_large < i_done, (
-    f"font chain out of order: boot={i_boot} set={i_set} "
-    f"large={i_large} done={i_done}")
-print("font zoom chain OK: boot report < font large < large report < guest alive after")
-PY
+vgate_assert 05 python-archive tools/gate/spec-support/live-term-depth.pyar assert-05-python-01
 
 # The pair, in one probe: run 04's control frame and run 05's post-zoom
 # frame over the SAME band (y 112..127, the same 4 px inset and modal-bg
@@ -652,48 +387,7 @@ PY
 # Thresholds: pre is strict zero by geometry (3 x 16-px rows end at
 # y=111); post > 60 is the measured scale of the prompt row's body and
 # descender ink (the probe prints the measured values).
-vgate_assert 05 python <<'PY'
-import os, sys
-RUN = os.environ["RUN_DIR"]
-W = 1280
-X, Y, CW, CH = 68, 68, 628, 372
-
-
-def band_ink(name):
-    d = open(os.path.join(RUN, name), "rb").read()
-    if len(d) < W * 720 * 4:
-        sys.exit("%s too small: %d bytes" % (name, len(d)))
-
-    def px(x, y):
-        k = (y * W + x) * 4
-        return (d[k + 2], d[k + 1], d[k])
-
-    hist = {}
-    for y in range(Y, Y + CH, 2):
-        for x in range(X, X + CW, 2):
-            p = px(x, y)
-            hist[p] = hist.get(p, 0) + 1
-    bg = max(hist, key=hist.get)
-    n = 0
-    for y in range(112, 128):
-        for x in range(X, X + CW):
-            p = px(x, y)
-            if max(abs(p[0] - bg[0]), abs(p[1] - bg[1]), abs(p[2] - bg[2])) > 40:
-                n += 1
-    return n
-
-
-pre = band_ink("snap-04-0.raw")
-post = band_ink("snap-05-0.raw")
-print("M80i band ink: boot-cell=%d large-cell=%d" % (pre, post))
-assert pre == 0, (
-    "the boot-cell 8x16 control frame has ink below y=112 (ink=%d) — the "
-    "pair's baseline is not the boot cell" % pre)
-assert post > 60, (
-    "no glyph ink below y=112 after `font large` (ink=%d) — the bound "
-    "grid did not re-flow to the 10x21 cell" % post)
-print("M80i scanout OK: the bound grid left 8x16 (ink moved below y=112)")
-PY
+vgate_assert 05 python-archive tools/gate/spec-support/live-term-depth.pyar assert-05-python-02
 
 # --- M125e (#2590): GOTERM session state ------------------------------------
 # Runs 06/07 are SEATED boots of the save/restore half, mirroring the
@@ -714,16 +408,7 @@ PY
 # is what run 06 painted. `test "$V" = alive-7` / `test "$PWD" = /STATE`
 # are the engine's own status proof for env/cwd — the markerDone
 # contract this file's header documents.
-vgate_assert 05 python <<'PY'
-import os, shutil, sys
-src = os.path.join(".build", "go", "GOTABWM.ELF")
-if not os.path.exists(src):
-    sys.exit("GOTABWM.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-gotabwm.sh")
-dst = os.path.join(os.environ["VG_SHARE"], "GOTABWM.ELF")
-shutil.copy(src, dst)
-print("staged %s into share (%d bytes)" % (dst, os.path.getsize(src)))
-PY
+vgate_assert 05 python-archive tools/gate/spec-support/live-term-depth.pyar assert-05-python-03
 
 # The share carries the seat (tag-05 stage), so wm_autostart races this
 # exec — go-wm-tabs runs 12/13 carry the same shape: whichever instance
@@ -789,57 +474,7 @@ vgate_assert 06 serial-absent '[EXC] parking:'
 # fields must be exactly what the session produced: cwd /STATE, three env
 # pairs, a stream tail holding the proof line, and an empty profile (run
 # 06 never applies one).
-vgate_assert 06 python <<'PY'
-import os, sys
-b = open(os.path.join(os.environ["VG_SHARE"], "SESSION.TABS"), "rb").read()
-if b[0] != 2 or b[2] != 1:
-    sys.exit("SESSION.TABS header ver=%d count=%d" % (b[0], b[2]))
-off = 6 + 69
-if len(b) < off + 6 + 8 or b[off:off+2] != b"AS" or b[off+2] != 1 or b[off+3] != 1:
-    sys.exit("app_state trailer %r" % b[off:off+6])
-ent = b[off+6:off+14]
-if ent[0] != 0 or ent[1] != 2:
-    sys.exit("app_state entry index=%d appver=%d" % (ent[0], ent[1]))
-ln = int.from_bytes(ent[4:8], "little")
-blob = b[off+14:off+14+ln]
-if len(blob) != ln:
-    sys.exit("blob truncated: %d of %d" % (len(blob), ln))
-if blob[0] != 2:
-    sys.exit("goterm blob format=%d want 2" % blob[0])
-cwdLen = int.from_bytes(blob[2:4], "little")
-cwd = blob[4:4+cwdLen].decode()
-if cwd != "/STATE":
-    sys.exit("goterm blob cwd=%r want /STATE" % cwd)
-envN = int.from_bytes(blob[4+cwdLen:6+cwdLen], "little")
-p = 6 + cwdLen
-pairs = []
-for _ in range(envN):
-    pl = int.from_bytes(blob[p:p+2], "little")
-    p += 2
-    pairs.append(blob[p:p+pl].decode())
-    p += pl
-want = ["PWD=/STATE", "OLDPWD=/", "GOTERM_STATE_X=alive-7"]
-if pairs != want:
-    sys.exit("goterm blob env=%r want %r" % (pairs, want))
-scLen = int.from_bytes(blob[p:p+4], "little")
-scroll = blob[p+4:p+4+scLen]
-if b"SCROLL-PROOF-LINE" not in scroll:
-    sys.exit("scrollback lost the proof line (%d bytes)" % len(scroll))
-# v2's last field is the term-profile name — it must consume the blob
-# tail exactly, and run 06 applies no profile so it decodes empty.
-p += 4 + scLen
-if len(blob) - p < 2:
-    sys.exit("v2 blob truncated before profLen")
-profLen = int.from_bytes(blob[p:p+2], "little")
-profile = blob[p+2:p+2+profLen].decode()
-if p + 2 + profLen != len(blob):
-    sys.exit("v2 profile field leaves %d trailing bytes"
-             % (len(blob) - p - 2 - profLen))
-if profile != "":
-    sys.exit("run 06 applied no profile, want empty, got %r" % profile)
-print("SESSION.TABS GOTERM blob: cwd=%r env=%d scroll=%dB alt=%d "
-      "profile=%r tail intact" % (cwd, envN, scLen, blob[1] & 1, profile))
-PY
+vgate_assert 06 python-archive tools/gate/spec-support/live-term-depth.pyar assert-06-python-01
 
 # Run 07 (M125e / #2590): the restore half — a FRESH boot loads the file
 # run 06 left, re-execs GOTERM.ELF, and the app's restore_state request
@@ -854,17 +489,7 @@ PY
 # therefore lives in share scripts: `source /PENV.SH` / `source /PCWD.SH`
 # are all-mappable, and each run's markerDone status IS the engine's own
 # verdict on the restored env/cwd.
-vgate_assert 06 python <<'PY'
-import os
-share = os.environ["VG_SHARE"]
-for name, body in (
-    ("PENV.SH", "test $GOTERM_STATE_X = alive-7\n"),
-    ("PCWD.SH", "test $PWD = /STATE\n"),
-):
-    with open(os.path.join(share, name), "w") as f:
-        f.write(body)
-    print("wrote %s: %r" % (name, body))
-PY
+vgate_assert 06 python-archive tools/gate/spec-support/live-term-depth.pyar assert-06-python-02
 
 vgate_file script-07.txt <<'EOF'
 set GOMAXPROCS=1
@@ -927,28 +552,7 @@ vgate_assert 07 serial-absent '[EXC] parking:'
 # Ordering: the restore marker lands BEFORE the first prompt, and both
 # engine proofs run after it — a restored blob that never applied could
 # not produce `done status=0` on either probe.
-vgate_assert 07 python <<'PY'
-import os, re
-ser = open(os.environ["VG_SER"], errors="replace").read()
-m = re.search(
-    r"goterm: state restored cwd=/STATE env=3 back=(\d+) alt=0 "
-    r"tail=SCROLL-PROOF-LINE", ser)
-assert m, "restored marker missing or fields drifted"
-back = int(m.group(1))
-assert back > 0, "replayed scrollback is empty"
-i_rest = m.start()
-i_ready = ser.find("goterm: ready")
-i_env = ser.find("goterm: line source /PENV.SH")
-i_done = ser.find("goterm: done status=0", i_env)
-for name, i in (("restored", i_rest), ("ready", i_ready),
-                ("probe line", i_env), ("probe done", i_done)):
-    assert i >= 0, f"{name} marker missing from serial"
-assert i_rest < i_ready < i_env < i_done, (
-    f"restore chain out of order: restored={i_rest} ready={i_ready} "
-    f"probe={i_env} done={i_done}")
-print(f"restore chain OK: back={back}B replayed; restored < ready < env/cwd "
-      f"proofs")
-PY
+vgate_assert 07 python-archive tools/gate/spec-support/live-term-depth.pyar assert-07-python-01
 
 # The tag-02 unstage precedent, again: the two legs behind run 07 (M121c's
 # hints leg and M154a's run 08) are SHIM boots of the run-01 chain — the
@@ -962,37 +566,7 @@ PY
 # boot's grid is 10x21 — 18 visible rows, the 22-row script output
 # scrolls, and the run-08 drag captures a shifted window of it (observed:
 # `tty: copy 368 bytes` seated and `399 bytes` shim for the 499 B region).
-vgate_assert 07 python <<'PY'
-import os, shutil
-share = os.environ["VG_SHARE"]
-for name in ("GOTABWM.ELF", "SESSION.TABS", "PENV.SH", "PCWD.SH",
-             "HINTS-Q.OUT", "PL.TXT"):
-    p = os.path.join(share, name)
-    if os.path.exists(p):
-        os.unlink(p)
-        print("unstaged %s from share (runs 09/08 boot shim-only)" % p)
-d = os.path.join(share, "STATE")
-if os.path.isdir(d):
-    shutil.rmtree(d)
-    print("unstaged STATE/ from share")
-# font_size is a share-persisted setting: drop the row so the legs boot
-# at the compiled default pair (text small + grid medium). Keep every
-# other key; a file left with only its #v header is removed entirely.
-sp = os.path.join(share, "SETTINGS.TXT")
-if os.path.exists(sp):
-    lines = open(sp).read().splitlines()
-    hdr = next((l for l in lines if l.startswith("#")), "#v2")
-    kept = [l for l in lines if l and not l.startswith("#")
-            and not l.startswith("font_size")]
-    if kept:
-        with open(sp, "w") as f:
-            f.write(hdr + "\n" + "\n".join(kept) + "\n")
-        print("stripped font_size from SETTINGS.TXT (kept %d rows)" % len(kept))
-    else:
-        os.unlink(sp)
-        print("removed SETTINGS.TXT (font_size was the only row)")
-print("share now: %s" % sorted(os.listdir(share)))
-PY
+vgate_assert 07 python-archive tools/gate/spec-support/live-term-depth.pyar assert-07-python-02
 
 # --- M121c (#2566) run 09: the '?' chord-hint overlay + child pass-through --
 # GOTERM is a tty front-end: '?' at the prompt paints the registry's rows
@@ -1069,22 +643,7 @@ vgate_assert 09 share-contains 'HINTS-Q.OUT' '?'
 # may only appear after the HINTSE line, never inside the read window.
 # (The anchor is the typed `source` line: the literal `echo $Q >` it runs
 # cannot be typed — `$`/`>` are outside the HID map.)
-vgate_assert 09 python <<'PY'
-import os
-ser = open(os.environ["VG_SER"], errors="replace").read()
-i_read = ser.find("goterm: line read Q")
-i_echo = ser.find("goterm: line source /HINTSE.SH")
-i_hints = ser.find("goterm: hints n=")
-i_close = ser.find("goterm: hints close")
-for name, i in (("read line", i_read), ("source line", i_echo),
-                ("hints open", i_hints), ("hints close", i_close)):
-    assert i >= 0, f"{name} marker missing"
-assert i_read < i_echo < i_hints < i_close, (
-    f"pass-through broken: read={i_read} source={i_echo} "
-    f"hints={i_hints} close={i_close} — '?' reached the overlay while a "
-    f"child owned the tty")
-print("'?' pass-through OK: stdin byte to `read`, overlay only at the prompt")
-PY
+vgate_assert 09 python-archive tools/gate/spec-support/live-term-depth.pyar assert-09-python-01
 
 # --- M154a (#2926) run 08: bracketed paste ON by default ---------------------
 # The card's class-B proof, with NO opt-out anywhere. `cat SCRIPT2.SH`
@@ -1130,26 +689,4 @@ vgate_assert 08 serial-absent '[EXC] parking:'
 # DECSET-wrapped count (499 + 12), ZERO submits between the push and the
 # Enter (one `goterm: line` in the whole window, holding all 20 lines in
 # its one marker), and the monitor's cat proves every line ran.
-vgate_assert 08 python <<'PY'
-import os, re
-ser = open(os.environ["VG_SER"], errors="replace").read()
-mc = re.search(r"tty: copy (\d+) bytes", ser)
-assert mc, "copy marker missing"
-assert int(mc.group(1)) == 499, f"copy must be the 20 script rows (got {mc.group(1)})"
-mp = re.search(r"tty: paste (\d+) bytes", ser)
-assert mp, "paste marker missing"
-assert int(mp.group(1)) == 499 + 12, (
-    f"paste must carry the DECSET wrap: 499+12 (got {mp.group(1)})")
-i_paste = ser.find(mp.group(0))
-i_line = ser.find("goterm: line ", i_paste)
-i_done = ser.find("goterm: done status=0", i_line)
-assert i_line > 0 and i_done > i_line, "no submit after the paste"
-n_sub = ser.count("goterm: line ", i_paste, i_done)
-assert n_sub == 1, f"no submit may appear until Enter; Enter yields ONE (got {n_sub})"
-seg = ser[i_line:i_done]
-for i in range(20):
-    assert ("echo L%02d" % i) in seg, f"echo L{i:02d} missing from the one submit"
-rows = re.findall(r"(?m)^L\d\d$", ser[i_done:])
-assert len(rows) == 20, f"PL.TXT holds {len(rows)} rows, want 20 — the script must run all lines"
-print(f"bracketed run OK: copy=499B paste=511B, one submit, PL.TXT has all 20 rows")
-PY
+vgate_assert 08 python-archive tools/gate/spec-support/live-term-depth.pyar assert-08-python-01

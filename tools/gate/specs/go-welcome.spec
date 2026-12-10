@@ -66,20 +66,7 @@ vgate_file script3-03.txt <<'EOF'
 echo rx-go-welcome-help
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-for name, how in (("GOWELCOME", "build-gowelcome.sh"),
-                  ("GOTABWM", "build-gotabwm.sh"),
-                  ("GOHELP", "build-help.sh")):
-    src = os.path.join(".build", "go", name + ".ELF")
-    if not os.path.exists(src):
-        sys.exit(name + ".ELF missing (expected " + src + ") - build it first: "
-                 "bash tools/go/" + how)
-    shutil.copy(src, os.path.join(share, name + ".ELF"))
-    print("staged %s.ELF into share (%d bytes)" %
-          (name, os.path.getsize(os.path.join(share, name + ".ELF"))))
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-welcome.pyar setup-01
 
 # The seat autostarts (wm=gotabwm default); exec GOWELCOME --read once the
 # seat is live. chords1 walks the tour one step once its ready marker says

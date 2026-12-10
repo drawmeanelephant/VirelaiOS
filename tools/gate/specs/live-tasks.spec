@@ -20,19 +20,4 @@ vgate_assert 01 serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert 01 serial-contains 'interrupts: gic='
 vgate_assert 01 serial-contains 'tasks: enabled=1'
 vgate_assert 01 serial-contains 'rx-tasks-ok'
-vgate_assert 01 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-# Exactly the legacy pass rule (claim 5275): shell row, worker row, and
-# the worker report. advances/heartbeat/switches shapes are diagnostic
-# only in the original and stay out of the verdict here too.
-need = [
-    r"shell +saves=[0-9]+ resumes=[0-9]+ advances=0",
-    r"worker +saves=[0-9]+ resumes=[0-9]+ advances=[0-9]+",
-    r"tasks worker advances=[1-9][0-9]*",
-]
-missing = [p for p in need if not re.search(p, ser)]
-if missing:
-    sys.exit("FAIL: task-row patterns absent: %s" % missing)
-print("task rows ok: shell/worker/report shapes hold")
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-tasks.pyar assert-01-python-01

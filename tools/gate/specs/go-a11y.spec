@@ -75,38 +75,7 @@ vgate_file script3-01.txt <<'EOF'
 echo rx-go-a11y-done
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-for name, tool in (("GOTABWM.ELF", "build-gotabwm.sh"),
-                   ("GOA11Y.ELF", "build-goa11y.sh"),
-                   ("GODEMO.ELF", "build-appkitdemo.sh")):
-    src = os.path.join(".build", "go", name)
-    if not os.path.exists(src):
-        sys.exit("%s missing (expected %s) - build it first: "
-                 "bash tools/go/%s" % (name, src, tool))
-    shutil.copy(src, os.path.join(share, name))
-    print("staged %s (%d bytes)" % (name, os.path.getsize(src)))
-# GODEMO exits 3 without its faces; the seat degrades cleanly but the
-# demo does not.
-for src, dst in (("Inter-Regular.ttf", "INTER.TTF"),
-                 ("VirelaiChrome-Regular.ttf", "CHROME.TTF")):
-    p = os.path.join("image", "fonts", src)
-    if not os.path.isfile(p):
-        sys.exit("font %s missing" % p)
-    shutil.copy(p, os.path.join(share, dst))
-print("staged INTER.TTF + CHROME.TTF")
-# wm=none: the seat is exec'd on script, like the per-lane specs.
-open(os.path.join(share, "SETTINGS.TXT"), "w").write("#v2\nwm=none\n")
-# The lane credential --host-speech requires (the row the seat reads via
-# sys_secret_get; the image binding needs the uid_system OWNERS row).
-KEY = "m197bkey" * 8  # 64 bytes, ASCII
-open(os.path.join(share, "SECRETS.TXT"), "w").write(
-    "#v1\n" + "host-int\t1000\t" + KEY + "\tGOTABWM.ELF\n")
-open(os.path.join(share, "OWNERS.TXT"), "w").write(
-    "#v1\nGOTABWM.ELF\t644\t0\t-\n")
-print("staged SETTINGS.TXT (wm=none) + host-int credential for GOTABWM.ELF")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-a11y.pyar setup-01
 
 vgate_run 01 -- \
     --screen '$RUN_DIR/screen-01' \
@@ -173,35 +142,7 @@ vgate_assert 01 serial-absent 'exited status=139'
 #   row 3 of 64     down,right land cell r=2 c=1 — the run's own stage
 #                   gate, guaranteed present
 # Any sample the poll caught must sit on this chain, in order.
-vgate_assert 01 python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-i0 = ser.find("godialog: painted")
-if i0 < 0:
-    sys.exit("godialog: painted never printed")
-anns = [ln[len("goa11y: announce "):]
-        for ln in ser[i0:].splitlines()
-        if ln.startswith("goa11y: announce ")]
-# Unchanged-focus repeats are benign: a refocus poll or a re-published
-# identical outline re-announces the same utterance — consecutive, no new
-# narration step (#3972). Collapse them before the order walk.
-anns = [t for i, t in enumerate(anns) if i == 0 or t != anns[i - 1]]
-canonical = ["Tree", "File", "Open", "Edit", "Expand All",
-             "Tree", "row 1 of 64", "row 2 of 64", "row 3 of 64"]
-ci = 0
-for text in anns:
-    while ci < len(canonical) and canonical[ci] not in text:
-        ci += 1
-    if ci == len(canonical):
-        sys.exit("announce %r breaks key order: observed %r" % (text, anns))
-    ci += 1
-if not anns or anns[-1] != "row 3 of 64":
-    sys.exit("last announce %r, want row 3 of 64 (the run's stage gate)"
-             % (anns[-1] if anns else None))
-if not any(t in ("File", "Open", "Edit", "Expand All") for t in anns):
-    sys.exit("no menu-mode announce observed: %r" % anns)
-print("a11y narrate: %d announces in key order, chain %r" % (len(anns), anns))
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/go-a11y.pyar assert-01-python-01
 
 # --- iteration hygiene (M197e: the spec is K=3 now) -------------------------
 # The armed share persists across the vgate_repeat boots and the VM stops
@@ -210,17 +151,7 @@ PY
 # then announce `row 3 of 64` BEFORE its drive ran (script3's gate fires
 # early) or read a dedup-silent repeat (the utterance never re-announces).
 # Drop every staged A11Y.* so each iteration reads only what it published.
-vgate_assert 01 python <<'PY'
-import glob, os, sys
-share = os.environ.get("VG_SHARE")
-if not share:
-    sys.exit("no armed share exported to the assert (vgate_share seed?)")
-stale = [p for p in glob.glob(os.path.join(share, "A11Y.*"))
-         if os.path.isfile(p)]
-for p in stale:
-    os.remove(p)
-print("run-01 hygiene: dropped %d stale A11Y.* outline(s)" % len(stale))
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/go-a11y.pyar assert-01-python-02
 
 # ===========================================================================
 # Run 02 (M197e / #3420): the acceptance journey — one boot, all four legs.
@@ -331,25 +262,7 @@ vgate_file script4-02.txt <<'EOF'
 exec GOSET.ELF
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-for name, tool in (("GOEDIT.ELF", "build-goedit.sh"),
-                   ("GOVIEW.ELF", "build-goview.sh"),
-                   ("GOSET.ELF", "build-goset.sh")):
-    src = os.path.join(".build", "go", name)
-    if not os.path.exists(src):
-        sys.exit("%s missing (expected %s) - build it first: "
-                 "bash tools/go/%s" % (name, src, tool))
-    shutil.copy(src, os.path.join(share, name))
-    print("staged %s (%d bytes)" % (name, os.path.getsize(src)))
-# GOVIEW -play's ten-frame loop (the same fixture go-settings run 03/05 use).
-src = "user/go/view/testdata/play10_160x120.gif"
-if not os.path.isfile(src):
-    sys.exit("fixture %s missing" % src)
-shutil.copy(src, os.path.join(share, "PLAY.GIF"))
-print("staged PLAY.GIF (ten frames at 50 ms)")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-a11y.pyar setup-02
 
 vgate_run 02 -- \
     --screen '$RUN_DIR/screen-02' \
@@ -427,98 +340,14 @@ vgate_assert 02 serial-absent 'exited status=139'
 # stream and can never break GODEMO's chain. GODEMO's win is the one whose
 # stream ends on `row 3 of 64` — the drive's own last utterance, and the
 # run's stage gate, so it is guaranteed present.
-vgate_assert 02 python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-i0 = ser.find("godialog: painted")
-if i0 < 0:
-    sys.exit("godialog: painted never printed")
-# Attribute each announce to its window: a `focus win=` block (or a bare
-# `no outline win=` state) sets the context announce lines land under —
-# the lines themselves never repeat the id.
-anns = {}
-cur = None
-for ln in ser[i0:].splitlines():
-    if ln.startswith("goa11y: focus win=") or \
-            ln.startswith("goa11y: no outline win="):
-        cur = ln.split("win=", 1)[1].split(" ", 1)[0]
-    elif ln.startswith("goa11y: announce ") and cur is not None:
-        anns.setdefault(cur, []).append(ln[len("goa11y: announce "):])
-
-# Unchanged-focus repeats are benign — a refocus poll or a re-published
-# identical outline re-announces the same utterance under the same win
-# (#3972). Collapse consecutive repeats per window before the order walk.
-for w in anns:
-    ts = anns[w]
-    anns[w] = [t for i, t in enumerate(ts) if i == 0 or t != ts[i - 1]]
-
-demo = None
-for w, ts in anns.items():
-    if "row 3 of 64" in ts:
-        demo = w
-if demo is None:
-    sys.exit("no window announced 'row 3 of 64': %r" % anns)
-
-# Run 01's audit, scoped to the demo's window: any utterance the 500 ms poll
-# caught must sit on the canonical chain, in key order.
-canonical = ["Tree", "File", "Open", "Edit", "Expand All",
-             "Tree", "row 1 of 64", "row 2 of 64", "row 3 of 64"]
-ci = 0
-for text in anns[demo]:
-    while ci < len(canonical) and canonical[ci] not in text:
-        ci += 1
-    if ci == len(canonical):
-        sys.exit("announce %r breaks key order: observed %r"
-                 % (text, anns[demo]))
-    ci += 1
-if anns[demo][-1] != "row 3 of 64":
-    sys.exit("last demo announce %r, want row 3 of 64" % anns[demo][-1])
-if not any(t in ("File", "Open", "Edit", "Expand All") for t in anns[demo]):
-    sys.exit("no menu-mode announce observed: %r" % anns[demo])
-print("journey leg b: demo win=%s announces %r in key order"
-      % (demo, anns[demo]))
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/go-a11y.pyar assert-02-python-01
 
 # --- leg (a) the file: the seat's outline names the rail's live tabs --------
 # A11Y.SEAT is the fixed rendezvous (the seat is not a kind-16 row — the
 # reader never sees it as a window). Read at gate time it holds the final
 # chrome: five tab cells — the five exec'd apps' declared titles — with the
 # still-focused GOSET cell carrying 'f'.
-vgate_assert 02 python <<'PY'
-import os, sys
-share = os.environ["VG_SHARE"]
-path = os.path.join(share, "A11Y.SEAT")
-if not os.path.isfile(path):
-    sys.exit("A11Y.SEAT missing — the seat never staged its outline")
-body = open(path, "rb").read()
-if not body.startswith(b"#a11y v1\n"):
-    sys.exit("A11Y.SEAT header %r" % body[:16])
-nodes = []
-for ln in body[len(b"#a11y v1\n"):].decode("utf-8", "replace").splitlines():
-    if not ln:
-        continue
-    f = ln.split(" ", 3)
-    if len(f) < 3:
-        sys.exit("bad seat-outline line %r" % ln)
-    nodes.append((int(f[0]), f[1], f[2], f[3] if len(f) > 3 else ""))
-if not nodes or nodes[0][:3] != (0, "seat", "-"):
-    sys.exit("seat root %r" % (nodes[0] if nodes else None))
-rails = [n for n in nodes if n[1] == "rail"]
-if len(rails) != 1 or rails[0][3] != "space 1":
-    sys.exit("rail container %r" % rails)
-cells = [(n[2], n[3]) for n in nodes if n[1] == "tab"]
-# Cell names are the declared titles as the wire carries them — truncated
-# to wnd_core.wm_rpc_title_max (24), which clips the '%' off GOVIEW's
-# composed title.
-want = ["A11y", "Dialog", "Edit", "PLAY.GIF 160x120 GIF 100", "Settings"]
-if sorted(name for _, name in cells) != want:
-    sys.exit("rail cells %r want %r" % (cells, want))
-focused = [name for st, name in cells if "f" in st]
-if focused != ["Settings"]:
-    sys.exit("focused cell %r, want only Settings" % focused)
-print("journey leg a: %d nodes; rail cells %r; focused %s"
-      % (len(nodes), cells, focused[0]))
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/go-a11y.pyar assert-02-python-02
 
 # --- leg (d) the adopted app's outline, off the share -------------------------
 # GOEDIT's publishOutline runs on every loop pass, deduped on bytes — the
@@ -528,32 +357,7 @@ PY
 # window+menubar tree — the structure only GOEDIT publishes in this boot
 # (GODEMO's tree/table outline has no textfield, and A11Y.SEAT is the
 # seat's own chrome).
-vgate_assert 02 python <<'PY'
-import glob, os, sys
-share = os.environ["VG_SHARE"]
-hit = None
-for path in glob.glob(os.path.join(share, "A11Y.*")):
-    if os.path.basename(path) == "A11Y.SEAT" or not os.path.isfile(path):
-        continue
-    body = open(path, "rb").read()
-    if not body.startswith(b"#a11y v1\n"):
-        continue
-    lines = [ln for ln in
-             body[len(b"#a11y v1\n"):].decode("utf-8", "replace").splitlines()
-             if ln]
-    fields = [ln.split(" ", 3) for ln in lines]
-    roles = {f[1] for f in fields if len(f) > 1}
-    if not ({"window", "menubar", "textfield"} <= roles):
-        continue
-    if any(len(f) > 3 and f[1] == "textfield" and "f" in f[2]
-           and f[3] == "document" for f in fields):
-        hit = (os.path.basename(path), len(lines))
-        break
-if hit is None:
-    sys.exit("no adopted outline with a focused document field on the share")
-print("journey leg d: %s — %d nodes, window+menubar+focused document field"
-      % (hit[0], hit[1]))
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/go-a11y.pyar assert-02-python-03
 
 # --- leg (c) the chain as an ordering pin, and the park as liveness ---------
 # go-settings run 05's spine verbatim: only cross-process causality is safe
@@ -561,24 +365,7 @@ PY
 # own `settings notified` line), so subscribe < play < set < broadcast <
 # receipt; and once the notice applied, no `gview: play ` loop receipt may
 # follow `motion reduced` — the armed timer's next event found playing off.
-vgate_assert 02 python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-patterns = [
-    "gview: settings subscribed key=a11y.reduce_motion",
-    "gview: play ",
-    "goset: set a11y.reduce_motion=on",
-    "gotabwm: settings broadcast key=a11y.reduce_motion listeners=1",
-    "gview: motion reduced",
-]
-pos = [ser.find(p) for p in patterns]
-if any(p < 0 for p in pos) or pos != sorted(pos):
-    sys.exit("live-flip chain out of order: " + repr(list(zip(patterns, pos))))
-if ser.find("gview: play ", pos[-1]) >= 0:
-    sys.exit("a play receipt printed AFTER `gview: motion reduced` — the "
-             "flip did not park playback")
-print("live a11y.reduce_motion flip reached the running viewer and parked playback")
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/go-a11y.pyar assert-02-python-04
 
 # --- iteration hygiene -------------------------------------------------------
 # The next boot's GOVIEW must open with reduce_motion OFF or the flip is no
@@ -586,25 +373,7 @@ PY
 # row, so restage the seed byte-for-byte. And drop every staged A11Y.* — the
 # VM stopped mid-run, UnpublishOutline never ran, and a stale body would
 # fire (or dedup-silence) a later iteration's announces.
-vgate_assert 02 python <<'PY'
-import glob, os, sys
-share = os.environ.get("VG_SHARE")
-if not share:
-    sys.exit("no armed share exported to the assert (vgate_share seed?)")
-with open(os.path.join(share, "SETTINGS.TXT"), "w") as f:
-    f.write("#v2\nwm=none\n")
-stale = [p for p in glob.glob(os.path.join(share, "A11Y.*"))
-         if os.path.isfile(p)]
-for p in stale:
-    os.remove(p)
-for name in ("SESSION.TABS", "SESSION.PANES",
-             "SNAPSHOT.BUNDLE", "SNAPSHOT.RESTORE", "GOTABWM.DEMO"):
-    p = os.path.join(share, name)
-    if os.path.isfile(p):
-        os.remove(p)
-print("run-02 hygiene: SETTINGS.TXT reseeded (wm=none); dropped %d stale "
-      "A11Y.* outline(s)" % len(stale))
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/go-a11y.pyar assert-02-python-05
 
 # ===========================================================================
 # Run 03 (#4079): deep-outline viewport scrolling in the production shape.
@@ -635,33 +404,7 @@ vgate_file script3-03.txt <<'EOF'
 echo rx-go-a11y-scroll-done
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.path.join(rd, "scroll-share")
-os.makedirs(share, exist_ok=True)
-for dst, src, build in (
-    ("GOTABWM.ELF", os.path.join(".build", "go", "GOTABWM.ELF"),
-     "bash tools/go/build-gotabwm.sh"),
-    ("GOA11Y.ELF", os.path.join(".build", "go", "GOA11Y.ELF"),
-     "bash tools/go/build-goa11y.sh"),
-    ("GODEMO.ELF", os.path.join(".build", "go", "GODEMO.ELF"),
-     "bash tools/go/build-appkitdemo.sh"),
-):
-    if not os.path.exists(src):
-        sys.exit(dst + " missing (expected " + src + ") - build it first: " + build)
-    shutil.copy(src, os.path.join(share, dst))
-for src, dst in (("Inter-Regular.ttf", "INTER.TTF"),
-                 ("VirelaiChrome-Regular.ttf", "CHROME.TTF")):
-    p = os.path.join("image", "fonts", src)
-    if not os.path.isfile(p):
-        sys.exit("font %s missing" % p)
-    shutil.copy(p, os.path.join(share, dst))
-shutil.copy(os.path.join("image", "apps.txt"), os.path.join(share, "APPS.TXT"))
-with open(os.path.join(share, "SETTINGS.TXT"), "w") as fh:
-    fh.write("#v2\nwm=none\n")
-print("scroll-share staged: GOTABWM.ELF + GOA11Y.ELF + GODEMO.ELF deep target")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-a11y.pyar setup-03
 
 vgate_run 03 -- \
     --screen '$RUN_DIR/screen-03' \
@@ -703,69 +446,6 @@ vgate_assert 03 serial-absent 'goa11y: query '
 vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 serial-absent 'exited status=139'
 
-vgate_assert 03 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
+vgate_assert 03 python-archive tools/gate/spec-support/go-a11y.pyar assert-03-python-01
 
-# The production shape: the reader's own id never becomes the mirrored
-# outline. A distinct target id carries every 64-node focus report, the
-# target's staged file exists at that id, and no file exists at the reader's.
-mopen = re.search(r"^goa11y: open id=([0-9]+)$", ser, re.M)
-if not mopen:
-    sys.exit("goa11y open id missing")
-reader = int(mopen.group(1))
-focuses = re.findall(r"^goa11y: focus win=([0-9]+) nodes=64$", ser, re.M)
-if not focuses:
-    sys.exit("no 64-node target focus report")
-if len(set(focuses)) != 1:
-    sys.exit("mirrored target changed during the scroll leg: %r" % focuses)
-target = int(focuses[0])
-if target == reader:
-    sys.exit("reader mirrored its own id %d" % reader)
-share = os.path.join(os.environ["RUN_DIR"], "scroll-share")
-if not os.path.isfile(os.path.join(share, "A11Y.%d" % target)):
-    sys.exit("target outline A11Y.%d missing from the share" % target)
-if os.path.exists(os.path.join(share, "A11Y.%d" % reader)):
-    sys.exit("reader-id outline A11Y.%d exists" % reader)
-
-lines = [ln for ln in ser.splitlines() if ln.startswith("goa11y: scroll ")]
-if any(re.fullmatch(r"goa11y: scroll top=[0-9]+ of=64", ln) is None for ln in lines):
-    sys.exit("scroll marker carried content or a bad total: %r" % lines)
-# ctrl-1 must have put the keyboard on the reader before the first scroll;
-# otherwise the key evidence does not exercise the follow-up's user flow.
-first = ser.find(lines[0]) if lines else -1
-seat_focus = re.findall(r"^gotabwm: tab focus id=([0-9]+)$", ser[:first], re.M)
-if not seat_focus or int(seat_focus[-1]) != reader:
-    sys.exit("last seat focus before scrolling was %r, want reader id %d"
-             % (seat_focus[-1] if seat_focus else None, reader))
-
-seq = [int(re.search(r"top=([0-9]+)", ln).group(1)) for ln in lines]
-if len(seq) < 6:
-    sys.exit("too few scroll markers: %r" % seq)
-if seq[:2] != [3, 1]:
-    sys.exit("wheel pair prefix %r: want exactly 3 -> 1" % seq[:2])
-if len(seq) < 6 or seq[2] <= seq[1] or seq[3] != 0:
-    sys.exit("End/Home did not move down then home after the wheel: %r" % seq)
-if seq[4] <= seq[3] or seq[5] >= seq[4]:
-    sys.exit("PgDn/PgUp did not move down then up: %r" % seq)
-print("go-a11y 03 scroll: target win=%d reader win=%d stayed distinct; sequence %r"
-      % (target, reader, seq))
-PY
-
-vgate_assert 03 python <<'PY'
-import glob, os
-share = os.path.join(os.environ["RUN_DIR"], "scroll-share")
-dropped = 0
-for name in ("SESSION.TABS", "SESSION.PANES", "SNAPSHOT.BUNDLE",
-             "SNAPSHOT.RESTORE", "GOTABWM.DEMO", "WINDOWS.SAV"):
-    path = os.path.join(share, name)
-    if os.path.isfile(path):
-        os.remove(path)
-        dropped += 1
-outlines = [p for p in glob.glob(os.path.join(share, "A11Y.*"))
-            if os.path.isfile(p)]
-for path in outlines:
-    os.remove(path)
-print("run-03 hygiene: dropped %d seat state file(s) + %d outline(s)"
-      % (dropped, len(outlines)))
-PY
+vgate_assert 03 python-archive tools/gate/spec-support/go-a11y.pyar assert-03-python-02

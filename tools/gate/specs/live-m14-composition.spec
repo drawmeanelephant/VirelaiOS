@@ -38,17 +38,7 @@ syscalls
 echo composition-live-ok
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOCOMP.ELF")
-if not os.path.exists(src):
-    sys.exit("GOCOMP.ELF missing (expected " + src + ") - build it first: "
-             "GO_BUILD_NAME=GOCOMP bash tools/go/build-go.sh user/go/compose/main.go")
-shutil.copy(src, os.path.join(share, "GOCOMP.ELF"))
-print("staged GOCOMP.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "GOCOMP.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-m14-composition.pyar setup-01
 
 vgate_run 01 -- --display --script '$RUN_DIR/script.txt' --script-after "tasks user-el0 exited status=7" --script2 '$RUN_DIR/script2.txt' --script2-after "compose: done" --script-expect "procs GOCOMP.ELF exited status=43" --timeout 90
 
@@ -78,13 +68,4 @@ vgate_assert 01 serial-absent '[EXC] parking:'
 # The cadence, not just its presence: six toggles is six TIMER events serviced
 # between the arm and the completion, which is what makes the re-arm loop (the
 # whole point of S2 over a spin) observable rather than incidental.
-vgate_assert 01 python <<'PY'
-import os
-ser = open(os.environ["VG_SER"]).read()
-n = ser.count("compose: blink")
-assert n == 6, "compose: blink count = %d want 6 (one per TIMER event)" % n
-i_arm = ser.index("compose: armed blink")
-i_done = ser.index("compose: done")
-assert i_arm < ser.index("compose: blink") < i_done, "blinks must fall between the arm and the completion"
-print("blink cadence: 6 toggles between arm and done")
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-m14-composition.pyar assert-01-python-01

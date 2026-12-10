@@ -134,51 +134,9 @@ dui
 echo rx-gotabwm-ok
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOTABWM.ELF")
-if not os.path.exists(src):
-    sys.exit("GOTABWM.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-gotabwm.sh")
-shutil.copy(src, os.path.join(share, "GOTABWM.ELF"))
-print("staged GOTABWM.ELF into share (%d bytes)" %
-      os.path.getsize(os.path.join(share, "GOTABWM.ELF")))
-src = os.path.join(".build", "go", "GOCALC.ELF")
-if not os.path.exists(src):
-    sys.exit("GOCALC.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-gocalc.sh")
-shutil.copy(src, os.path.join(share, "GOCALC.ELF"))
-print("staged GOCALC.ELF into share (%d bytes)" %
-      os.path.getsize(os.path.join(share, "GOCALC.ELF")))
-# M59 (issue #1298): the compiled default is the Go seat now. Seed `wm=none`
-# so this boot composites via the shim and the seat arrives only where the
-# script asks for it -- the point of THIS spec (go-wm-default.spec owns the
-# default-flip proof). `none` is the documented shim-only seat value.
-with open(os.path.join(share, "SETTINGS.TXT"), "w") as f:
-    f.write("#v2\nwm=none\n")
-print("seeded SETTINGS.TXT (wm=none: shim-only boot, explicit seat opt-in)")
-# M79a (#1704): the demo choreography is opt-in (the trigger's PRESENCE).
-# Runs 01-04 drive it, so seed the fixture here; run 05 removes it with
-# `vf rm GOTABWM.DEMO` before exec and proves the live default instead.
-# A daily session never stages this file and gets the live seat.
-with open(os.path.join(share, "GOTABWM.DEMO"), "w") as f:
-    f.write("demo\n")
-print("seeded GOTABWM.DEMO (seat demo mode: bounded choreography)")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-wm-seat.pyar setup-01
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "NOTE.ELF")
-if not os.path.exists(src):
-    sys.exit("NOTE.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-note.sh")
-shutil.copy(src, os.path.join(share, "NOTE.ELF"))
-print("staged NOTE.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "NOTE.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-wm-seat.pyar setup-02
 
 # M79k (#1720): run 06 hosts GOFILES.ELF as the NOTIFY adopter, so stage it
 # and the fixture its copy needs. HOST PREREQUISITE:
@@ -187,69 +145,21 @@ PY
 # The fixture is one file plus one directory, and that is exactly what the
 # run's key batch needs: dirs sort first, so entry 0 is SUB and entry 1 is
 # SOURCE.TXT. See run 06's input note for the exact strokes.
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOFILES.ELF")
-if not os.path.exists(src):
-    sys.exit("GOFILES.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-files.sh")
-shutil.copy(src, os.path.join(share, "GOFILES.ELF"))
-notify = os.path.join(share, "NOTIFY")
-sub = os.path.join(notify, "SUB")
-os.makedirs(sub, exist_ok=True)
-with open(os.path.join(notify, "SOURCE.TXT"), "w") as f:
-    f.write("notify-adopter-payload\n")
-print("staged GOFILES.ELF (%d bytes) + NOTIFY/SOURCE.TXT + NOTIFY/SUB"
-      % os.path.getsize(os.path.join(share, "GOFILES.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-wm-seat.pyar setup-03
 
 # M99d (#2182): run 08 hosts GOSET.ELF to drive the volume row — the typed
 # `audio_volume=40` line lands on kernel slot 44 through the panel's normal
 # set+save path. HOST PREREQUISITE: bash tools/go/build-goset.sh
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOSET.ELF")
-if not os.path.exists(src):
-    sys.exit("GOSET.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-goset.sh")
-shutil.copy(src, os.path.join(share, "GOSET.ELF"))
-print("staged GOSET.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "GOSET.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-wm-seat.pyar setup-04
 
 # M121a (#2564): run 15 hosts GOEDIT.ELF so the palette's 'edit' leg has a
 # tab to focus. HOST PREREQUISITE:
 #   bash tools/go/build-goedit.sh -> .build/go/GOEDIT.ELF
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOEDIT.ELF")
-if not os.path.exists(src):
-    sys.exit("GOEDIT.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-goedit.sh")
-shutil.copy(src, os.path.join(share, "GOEDIT.ELF"))
-print("staged GOEDIT.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "GOEDIT.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-wm-seat.pyar setup-05
 
 # M71h (#1567): run 04 hosts the image viewer, so stage it and the QOI fixture
 # it opens. HOST PREREQUISITE: bash tools/go/build-goview.sh -> .build/go/GOVIEW.ELF
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOVIEW.ELF")
-if not os.path.exists(src):
-    sys.exit("GOVIEW.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-goview.sh")
-shutil.copy(src, os.path.join(share, "GOVIEW.ELF"))
-shutil.copy("tests/fixtures/qoi/viewer_160x120.qoi", os.path.join(share, "TEST.QOI"))
-print("staged GOVIEW.ELF into share (%d bytes) + TEST.QOI" %
-      os.path.getsize(os.path.join(share, "GOVIEW.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-wm-seat.pyar setup-06
 
 # M109e (#2401): runs 12-14 drive the agent watch through staged
 # alternate shares. The receipts are real lane files — the JSON line the
@@ -258,95 +168,7 @@ PY
 # is provisioned with. Staged files publish atomically through `vf mv`
 # (the lane's own publish shape), which is what makes a mid-run arrival
 # a live receipt rather than boot backlog.
-vgate_setup_python <<'PY'
-import hashlib, hmac, json, os, shutil, sys
-rd = os.environ["RUN_DIR"]
-run = rd
-elf = os.path.join(".build", "go", "GOTABWM.ELF")
-if not os.path.exists(elf):
-    sys.exit("GOTABWM.ELF missing (expected " + elf + ") - build it first: "
-             "bash tools/go/build-gotabwm.sh")
-KEY = "a5" * 32  # the pinned receipt key (the go-agentd.spec vector)
-
-def receipt(agent, verb, args, result, seq=1, epoch="b0000001"):
-    line = ('{"seq":%d,"epoch":%s,"agent":%s,"verb":%s,"args":%s,'
-            '"ts":100,"mono":200,"result":%s}'
-            % (seq, json.dumps(epoch), json.dumps(agent), json.dumps(verb),
-               args, json.dumps(result)))
-    mac = hmac.new(KEY.encode(), line.encode(), hashlib.sha256).hexdigest()
-    return (line + "\n" + mac + "\n").encode()
-
-def write_at(root, rel, body):
-    dst = os.path.join(root, rel)
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
-    with open(dst, "wb") as f:
-        f.write(body if isinstance(body, bytes) else body.encode())
-
-def stage(tag, secrets_rows, audit, staged):
-    alt = os.path.join(run, tag + "-share")
-    os.makedirs(alt, exist_ok=True)
-    shutil.copy(elf, os.path.join(alt, "GOTABWM.ELF"))
-    # wm=none keeps the boot shim-only (the spec's Phase-1 contract), the
-    # seat is opted in explicitly, and wm!=gotabwm suppresses the
-    # first-boot workspace exec the empty SESSION.TABS would trigger.
-    write_at(alt, "SETTINGS.TXT", "#v2\nwm=none\n")
-    # OWNERS.TXT binds GOTABWM.ELF uid_system-owned with no non-owner
-    # write — the serve condition an allowlisted image must meet.
-    write_at(alt, "OWNERS.TXT", "#v1\nGOTABWM.ELF\t644\t0\t-\n")
-    write_at(alt, "SECRETS.TXT", secrets_rows)
-    for rel, body in audit:
-        write_at(alt, os.path.join("AGENT", "AUDIT", rel), body)
-    for rel, body in staged:
-        write_at(alt, os.path.join("AGENT", "STAGED", rel), body)
-    return alt
-
-GOSH = lambda cmd, st: ('{"cmd":%s,"timeout_ms":10000,"exit_status":%d}'
-                        % (json.dumps(cmd), st))
-
-secrets_on = ("#v1\nagent-hmac\t1000\t" + KEY + "\tAGENTD.ELF,GOTOP.ELF,GOTABWM.ELF\n")
-secrets_off = ("#v1\nagent-hmac\t1000\t" + KEY + "\tAGENTD.ELF,GOTOP.ELF\n")
-
-# Run 12's share: one backlog fs.read (the catch-up leg), then the staged
-# publishes — session open, the three milestones, and a forged close.
-a12 = stage("agent", secrets_on,
-    audit=[("RCPT-b0000001-00000001",
-            receipt("devin", "fs.read", '{"path":"APP/main.go","size":4,"sha256_8":"deadbeef"}', "ok"))],
-    staged=[
-        ("R1", receipt("devin", "session", '{"event":"open"}', "ok", seq=2)),
-        ("R2", receipt("devin", "gosh.run", GOSH('FLINT.ELF commit -m "x"', 0), "ok", seq=3)),
-        ("R3", receipt("devin", "gosh.run", GOSH("FLINT.ELF push --remote=10.0.0.2:4750 --stream=main", 0), "ok", seq=4)),
-        ("R4", receipt("devin", "gosh.run", GOSH("STORE.ELF install main --remote=10.0.0.2:4750", 0), "ok", seq=5)),
-        # The forged close: a valid-shape file with a junk MAC — it must
-        # be named `rcpt bad`, must not print a close marker, and must
-        # not take the badge down.
-        ("R5", b'{"seq":6,"epoch":"b0000001","agent":"devin","verb":"session",'
-               b'"args":{"event":"close"},"ts":100,"mono":200,"result":"ok"}\n'
-               + b"0" * 64 + b"\n"),
-        # #3391 F4: the replay — R2's own verified bytes copied to a
-        # fresh name. The MAC still verifies, but the name does not
-        # recompute from the receipt's epoch+seq, so it is `rcpt bad`
-        # and must NOT re-toast the push milestone.
-        ("R6", receipt("devin", "gosh.run", GOSH("FLINT.ELF push --remote=10.0.0.2:4750 --stream=main", 0), "ok", seq=4)),
-    ])
-
-# Run 13's share: the open is boot backlog (the catch-up lights the
-# badge from it) and the real close publishes live.
-a13 = stage("agent-close", secrets_on,
-    audit=[("RCPT-b0000001-00000001",
-            receipt("devin", "session", '{"event":"open"}', "ok"))],
-    staged=[("R2", receipt("devin", "session", '{"event":"close"}', "client_close", seq=2))])
-
-# Run 14's share: verifiable receipts and the row exist — but the
-# allowlist does not name the seat, so the watch is the flags-off
-# posture: no init marker, no poll, no output.
-a14 = stage("agent-off", secrets_off,
-    audit=[
-        ("RCPT-b0000001-00000001", receipt("devin", "session", '{"event":"open"}', "ok")),
-        ("RCPT-b0000001-00000002", receipt("devin", "gosh.run", GOSH('FLINT.ELF commit -m "x"', 0), "ok", seq=2)),
-    ],
-    staged=[])
-print("agent-watch shares staged: %s / %s / %s" % (a12, a13, a14))
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-wm-seat.pyar setup-07
 
 vgate_run 01 -- \
     --screen '$RUN_DIR/screen' \
@@ -553,18 +375,7 @@ vgate_assert 04 serial-contains 'wm: unregistered, shim resumed'
 vgate_assert 04 serial-contains 'dui: windows='
 vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 serial-absent 'exited status=139'
-vgate_assert 04 python <<'PY'
-import os, re
-ser = open(os.environ["VG_SER"], errors="replace").read()
-# The request is the aspect-fitted 328x264; the GRANTED canvas is the seat's
-# scanout (1280x720), which is what "full-viewport" means here. Both must
-# appear, in that order, or the app never relayouted.
-req = ser.find("gview: open id")
-grant = ser.find("gview: resize relayout 1280x670")
-assert req >= 0 and grant >= 0, "missing the open or the granted-canvas marker"
-assert req < grant, "the resize marker must follow the open marker"
-assert re.search(r"gview: open id=[0-9]+ 328x264", ser), "open dimension check failed"
-PY
+vgate_assert 04 python-archive tools/gate/spec-support/go-wm-seat.pyar assert-04-python-01
 
 # The face and its source: the marker is one-shot and comes after the seat
 # registered, so a gate never has to guess which of VZ's three cases (kernel
@@ -574,52 +385,10 @@ PY
 # documented degrade — ui=bitmap chrome=bitmap — and the seat still paints
 # everything this run asserts (the never-blank contract). The marker is
 # well-formed, one-shot, and lands after the seat registered.
-vgate_assert 03 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-hits = re.findall(r"(?m)^gotabwm: fonts (.*?) ui=(\w+) chrome=(\w+)$", ser)
-if not hits:
-    sys.exit("no `gotabwm: fonts` marker — the seat never resolved a font")
-if len(hits) != 1:
-    sys.exit("the fonts marker is one-shot, saw %d" % len(hits))
-payload, ui, chrome = hits[0]
-if not payload.startswith("manifest="):
-    sys.exit("malformed fonts payload: %r" % payload)
-if ui != "bitmap" or chrome != "bitmap":
-    sys.exit("ui=%s chrome=%s — this share stages no FONTS.TXT, so both "
-             "roles must degrade to the bitmap face" % (ui, chrome))
-if ser.find("gotabwm: registered") > ser.find("gotabwm: fonts "):
-    sys.exit("the fonts marker printed before the seat registered")
-print("fonts marker: %s ui=%s chrome=%s — the degrade path, observed"
-      % (payload, ui, chrome))
-PY
+vgate_assert 03 python-archive tools/gate/spec-support/go-wm-seat.pyar assert-03-python-01
 
 vgate_assert 03 serial-contains 'gotabwm: clock-source '
-vgate_assert 03 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-src = re.search(r"(?m)^gotabwm: clock-source (kernel|host|uptime)$", ser)
-if not src:
-    sys.exit("no well-formed gotabwm: clock-source line (want kernel|host|uptime)")
-face = re.search(r"(?m)^gotabwm: clock (\d\d):(\d\d):(\d\d)$", ser)
-if not face:
-    sys.exit("no well-formed gotabwm: clock HH:MM:SS line")
-h, mi, sec = (int(g) for g in face.groups())
-if mi > 59 or sec > 59:
-    sys.exit("clock face out of range: %s" % face.group(0))
-if h > 99:
-    sys.exit("clock hours past 99: %s" % face.group(0))
-reg = ser.find("gotabwm: registered")
-src_i, face_i = src.start(), face.start()
-if not (0 <= reg < src_i < face_i):
-    sys.exit("clock markers out of order (registered=%d source=%d face=%d)"
-             % (reg, src_i, face_i))
-if ser.count("gotabwm: clock-source ") != 1:
-    sys.exit("the clock-source marker is one-shot, saw %d"
-             % ser.count("gotabwm: clock-source "))
-print("clock source=%s face=%02d:%02d:%02d (one-shot, after registered)"
-      % (src.group(1), h, mi, sec))
-PY
+vgate_assert 03 python-archive tools/gate/spec-support/go-wm-seat.pyar assert-03-python-02
 
 # THE chrome pixel assert: the panel's own rect on the SAME frame. The rect is
 # chromeRect(1280,720) = ChromeW 148 x ChromeH 20 inset 8 -> (1124,692); the
@@ -628,100 +397,7 @@ PY
 # kernel terminal is 0x101418 with 0x00ff00 text, so neither can satisfy a
 # ChromeBg-modal panel with no console-green in it. Reported margins came in at
 # modal 7848/11840 pixels and >= 3 distinct colours (measured 2026-09-21).
-vgate_assert 03 snapshot 'screen-03-after' <<'PY'
-import sys, zlib, struct
-from collections import Counter
-path = sys.argv[1]
-d = open(path, 'rb').read()
-assert d[:8] == b'\x89PNG\r\n\x1a\n', "not a PNG"
-pos = 8; idat = b''; w = h = ct = 0
-while pos < len(d):
-    ln, typ = struct.unpack('>I4s', d[pos:pos+8])
-    data = d[pos+8:pos+8+ln]
-    if typ == b'IHDR':
-        w, h, bd, ct = struct.unpack('>IIBB', data[:10])
-    elif typ == b'IDAT':
-        idat += data
-    pos += 12 + ln
-raw = zlib.decompress(idat)
-bpp = 4 if ct == 6 else 3
-stride = w * bpp
-out = bytearray(); prev = bytearray(stride); i = 0
-for y in range(h):
-    f = raw[i]; i += 1
-    line = bytearray(raw[i:i+stride]); i += stride
-    if f == 1:
-        for x in range(bpp, stride): line[x] = (line[x] + line[x-bpp]) & 0xff
-    elif f == 2:
-        for x in range(stride): line[x] = (line[x] + prev[x]) & 0xff
-    elif f == 3:
-        for x in range(stride):
-            a = line[x-bpp] if x >= bpp else 0
-            line[x] = (line[x] + ((a + prev[x]) >> 1)) & 0xff
-    elif f == 4:
-        for x in range(stride):
-            a = line[x-bpp] if x >= bpp else 0
-            b = prev[x]; c = prev[x-bpp] if x >= bpp else 0
-            p = a + b - c
-            pa, pb, pc = abs(p-a), abs(p-b), abs(p-c)
-            pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
-            line[x] = (line[x] + pr) & 0xff
-    out += line
-    prev = line
-
-def px(x, y):
-    k = (y * w + x) * bpp
-    return out[k], out[k+1], out[k+2]
-
-scale = w / 1280.0
-x0, y0, pw, ph = 1124, 692, 148, 20
-# seat theme tokens: ChromeBg 0x11171c, Ink 0xe6edf3; the kernel terminal is
-# 0x101418 bg with 0x00ff00 text. The capture applies a small colour-space
-# shift, hence the tolerances below (measured: ChromeBg reads 0x12171c).
-chrome_bg = (0x11, 0x17, 0x1c)
-modal = Counter(); ink = green = total = 0
-for y in range(int(y0 * scale), int((y0 + ph) * scale)):
-    for x in range(int(x0 * scale), int((x0 + pw) * scale)):
-        r, g, b = px(x, y)
-        total += 1
-        modal[(r, g, b)] += 1
-        if min(r, g, b) >= 150:
-            ink += 1
-        if g > 150 and r < 120 and b < 120:
-            green += 1
-best, best_n = modal.most_common(1)[0]
-dist = max(abs(best[0]-chrome_bg[0]), abs(best[1]-chrome_bg[1]),
-           abs(best[2]-chrome_bg[2]))
-print("panel rect %dx%d (%d px): modal=#%02x%02x%02x n=%d distinct=%d "
-      "ink=%d console-green=%d"
-      % (int(pw*scale), int(ph*scale), total,
-         best[0], best[1], best[2], best_n, len(modal), ink, green))
-assert dist <= 4, ("the panel rect is not the seat's ChromeBg (modal #%02x%02x%02x "
-                   "is %d off 0x11171c) - the panel was not painted"
-                   % (best[0], best[1], best[2], dist))
-assert best_n >= 3000, ("only %d/%d panel-rect pixels are ChromeBg - the panel "
-                        "is not covering its rect" % (best_n, total))
-assert len(modal) >= 3, ("the panel rect holds only %d colour(s) - no rule and "
-                         "no glyphs, so the chrome is a bare fill" % len(modal))
-assert ink >= 20, ("only %d ink-white pixels in the panel rect - the clock face "
-                   "did not paint" % ink)
-assert green == 0, ("%d console-green pixels inside the panel rect - the kernel's "
-                    "terminal is compositing over the seat's scanout" % green)
-
-# M104e: the accent rule still rides the panel's left edge, now through the
-# shared plate's rounded silhouette — column x0+1 (the outermost column is
-# the 1px Rule stroke). Blue dominance, not a token match: the capture's
-# shift is large on saturated blue (measured in M71e: Accent 0x3b82f6 reads
-# back ~(78,128,238)), and nothing else on this frame is blue-dominant.
-arule = 0
-for y in range(int((y0 + 2) * scale), int((y0 + ph - 2) * scale)):
-    r, g, b = px(int((x0 + 1) * scale), y)
-    if b > 150 and b > r + 40 and b > g + 40:
-        arule += 1
-assert arule > 0, ("no accent rule on the clock panel's left edge - the "
-                   "seat's identity mark did not paint")
-print("clock panel accent rule: %d blue-dominant rows" % arule)
-PY
+vgate_assert 03 snapshot-archive 'screen-03-after' tools/gate/spec-support/go-wm-seat.pyar assert-03-snapshot-01
 
 # --- M79a (#1704) run 05: LIVE mode persistence --------------------------
 # Runs 01-04 opt into the bounded demo (the seeded trigger). This run removes
@@ -947,155 +623,14 @@ vgate_assert 06 serial-absent 'exited status=139'
 # asserted sent < painted and failed on a rebuild that changed nothing about
 # the chain (observed 2026-09-26: sent=25056 painted=25015) — asserting a
 # race is asserting a flake.
-vgate_assert 06 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-
-def at(pat, what):
-    m = re.search(pat, ser)
-    if not m:
-        sys.exit("no %s in the serial log" % what)
-    return m
-
-pasted = at(r"(?m)^gofiles: pasted SOURCE\.TXT$", "the app's completed copy")
-queued = at(r"(?m)^gotabwm: notify id=(\d+) copied SOURCE\.TXT$", "the seat's queue line")
-sent = at(r"(?m)^gofiles: notify sent copied SOURCE\.TXT$", "the app's accepted ack")
-painted = at(r"(?m)^gotabwm: notify paint id=(\d+)$", "the seat's paint marker")
-dismissed = at(r"(?m)^gotabwm: notify dismiss id=(\d+)$", "the click's dismiss marker")
-# queued BEFORE sent, not after: the seat prints its line while it services
-# the request, and the app's ack can only print once that answer has made
-# the mailbox round trip back. Getting this backwards would mean the app
-# claimed the user was told before the seat had queued anything.
-if not (pasted.start() < queued.start() < sent.start()
-        and queued.start() < painted.start() < dismissed.start()):
-    sys.exit("notify chain out of order: paste=%d queued=%d sent=%d painted=%d dismissed=%d"
-             % (pasted.start(), queued.start(), sent.start(), painted.start(), dismissed.start()))
-
-wid = queued.group(1)
-for name, m in (("paint", painted), ("dismiss", dismissed)):
-    if m.group(1) != wid:
-        sys.exit("the %s marker names id=%s, want the sender id=%s" % (name, m.group(1), wid))
-
-# The message the app printed is byte-for-byte the message the seat queued
-# (the `queued` regex above anchors on the full line, so any truncation by
-# the 24-byte title budget would have failed to match). "copied SOURCE.TXT"
-# is 17 bytes, so nothing was cut.
-if len("copied SOURCE.TXT") > 24:
-    sys.exit("the adopter's message exceeds the 24-byte title budget")
-
-# The dismiss is the CLICK's, not the NotifyTicks expiry's, and this is the
-# one check that tells them apart. Both print the same line — one marker, two
-# causes — but only the click path focuses the sender, so the focus pair must
-# be the two lines IMMEDIATELY after the dismiss. Searching for the pair on
-# its own would not do it: the DECLARE already printed `tab focus id=` for
-# this window, so the first occurrence is long before the toast. An expiry
-# that fired instead of the click would leave the pair absent here.
-lines = ser.split("\n")
-hits = [k for k, l in enumerate(lines) if l == "gotabwm: notify dismiss id=" + wid]
-if not hits:
-    sys.exit("no dismiss line for id=%s" % wid)
-i = hits[0]
-if lines[i + 1] != "gotabwm: tab focus id=" + wid or lines[i + 2] != "gotabwm: host focus id=" + wid:
-    sys.exit("the dismiss at line %d is not the click's: followed by %r / %r, want the focus pair"
-             % (i, lines[i + 1][:44], lines[i + 2][:44]))
-print("M79k notify chain OK: paste -> seat queue (id=%s) + app ack + paint -> CLICK dismiss -> focus"
-      % wid)
-PY
+vgate_assert 06 python-archive tools/gate/spec-support/go-wm-seat.pyar assert-06-python-01
 
 # THE pixel assert: the toast on the scanout, read out of the guest's own
 # composed frame. The panel is notifyRect(1280,720,0,1) = (8, 692, 208, 20): a
 # 2px accent rule down the left edge, the 8x8 face text, and Surface between
 # them. Tokens are the dark palette's Accent 0x3b82f6, Surface 0x222d35, Ink
 # 0xe6edf3. The snapshot is raw BGRX at the scanout's own resolution.
-vgate_assert 06 snapshot 'snap-06-*.raw' <<'PY'
-import sys
-from collections import Counter
-
-W, H = 1280, 720
-raw = open(sys.argv[1], "rb").read()
-need = W * H * 4
-if len(raw) < need:
-    sys.exit("snapshot is %d bytes, want at least %d (%dx%d BGRX)" % (len(raw), need, W, H))
-
-def px(x, y):
-    off = (y * W + x) * 4
-    b, g, r = raw[off], raw[off + 1], raw[off + 2]
-    return (r, g, b)
-
-# The toast rect, and the seat chrome it must NOT have eaten: the 22px top
-# rail, and the bottom-right clock panel chromeRect(1280,720) = (1124, 692).
-TX, TY, TW, TH = 8, 692, 208, 20
-CX, CY, CW, CH = 1124, 692, 148, 20
-if TX + TW > CX:
-    sys.exit("the toast rect and the clock panel overlap; the layout pin is wrong")
-if TY < 22:
-    sys.exit("the toast rect starts inside the 22px rail; the layout pin is wrong")
-
-ACCENT = (0x3b, 0x82, 0xf6)
-SURFACE = (0x22, 0x2d, 0x35)
-INK = (0xe6, 0xed, 0xf3)
-CHROME_BG = (0x11, 0x17, 0x1c)
-
-BORDER = (0x33, 0x41, 0x55)
-
-modal = Counter()
-ink = surface = 0
-for y in range(TY, TY + TH):
-    for x in range(TX, TX + TW):
-        c = px(x, y)
-        modal[c] += 1
-        if c == INK:
-            ink += 1
-        elif c == SURFACE:
-            surface += 1
-
-best, n = modal.most_common(1)[0]
-print("toast rect (%d,%d %dx%d): modal=#%02x%02x%02x n=%d distinct=%d "
-      "ink=%d surface=%d"
-      % (TX, TY, TW, TH, best[0], best[1], best[2], n, len(modal), ink, surface))
-
-# M104e: the accent rule rides the plate's ROUNDED left edge — the §2.2
-# radius is the visible claim, the exact-token probes the raw scanout
-# permits. On the straight section the outermost column is the 1px Border
-# stroke and column TX+1 is the accent rule; the corner pixels are outside
-# the silhouette (the §2.5 shadow / the client beneath), so they can never
-# read accent — a square plate painted accent at every row of both columns.
-assert px(TX + 1, TY + TH // 2) == ACCENT, \
-    "no accent rule at the toast's left edge mid-height"
-assert px(TX, TY + TH // 2) == BORDER, \
-    "the plate's 1px Border stroke is missing at the left edge"
-assert px(TX + 2, TY + TH // 2) == SURFACE, \
-    "the toast's interior is not Surface past the rule"
-for cx, cy in ((TX, TY), (TX, TY + TH - 1), (TX + TW - 1, TY), (TX + TW - 1, TY + TH - 1)):
-    assert px(cx, cy) != ACCENT, \
-        "corner %d,%d reads accent - the toast plate is not rounded" % (cx, cy)
-assert px(TX + 1, TY) != ACCENT and px(TX + 1, TY + TH - 1) != ACCENT, \
-    "the accent rule reaches the corner rows - the left edge is not rounded"
-# The face painted, in ink, inside the panel and clear of the rule.
-assert ink >= 20, ("only %d ink pixels in the toast rect - the message text did not paint" % ink)
-# And the panel is Surface, NOT the blank desktop Bg (0x182026): a toast that
-# blended into the background would be invisible and still "painted".
-assert best == SURFACE, ("the toast rect's modal colour is #%02x%02x%02x, want the "
-                         "Surface token #%02x%02x%02x - the panel is not a toast"
-                         % (best + SURFACE))
-assert surface >= n // 2, ("only %d of %d modal pixels read Surface" % (surface, n))
-
-# The clock panel is still ITS OWN chrome: the toast did not overpaint it.
-clock = Counter(px(x, y) for y in range(CY, CY + CH) for x in range(CX, CX + CW))
-cbest, cn = clock.most_common(1)[0]
-assert cbest == CHROME_BG, ("the clock panel reads #%02x%02x%02x, want the ChromeBg "
-                            "token #%02x%02x%02x - the toast overpainted it"
-                            % (cbest + CHROME_BG))
-
-# The RAIL is deliberately NOT probed for colour here: the rail paints the
-# Accent token itself (a focused cell's underline), so an accent count in the
-# top 22 rows measures the rail, not the toast. What the layout pin at the
-# top of this hook already proves is the real claim: the toast rect starts
-# below the 22px rail and ends before the clock panel, so nothing it paints
-# can land on either.
-print("toast: ink=%d surface=%d; clock panel intact at #%02x%02x%02x (n=%d)"
-      % (ink, surface, cbest[0], cbest[1], cbest[2], cn))
-PY
+vgate_assert 06 snapshot-archive 'snap-06-*.raw' tools/gate/spec-support/go-wm-seat.pyar assert-06-snapshot-01
 
 # --- M83f (#1779) run 07: seat-owned presence, never a waited-out minute ---
 # The monitor persists idle_minutes=1 and seeds a gate-only threshold of
@@ -1151,17 +686,7 @@ vgate_assert 07 serial-contains 'gotabwm: idle wake'
 vgate_assert 07 serial-contains 'rx-gotabwm-idle-ok'
 vgate_assert 07 serial-absent '[EXC] parking:'
 vgate_assert 07 serial-absent 'exited status=139'
-vgate_assert 07 python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-names = ["gotabwm: idle thresholds dim=2 lock=4", "gotabwm: idle dim",
-         "gotabwm: idle lock", "gotabwm: ptr", "gotabwm: idle wake",
-         "rx-gotabwm-idle-ok"]
-positions = [ser.find(name) for name in names]
-if any(p < 0 for p in positions) or positions != sorted(positions):
-    sys.exit("seat presence order: " + repr(list(zip(names, positions))))
-print("seeded thresholds -> presented dim -> presented curtain -> input -> presented wake")
-PY
+vgate_assert 07 python-archive tools/gate/spec-support/go-wm-seat.pyar assert-07-python-01
 
 # Full-frame cover, centred Surface panel, accent rule, and actual text ink.
 # The top-left is ChromeBg, not the bright underlying desktop; the panel
@@ -1169,35 +694,7 @@ PY
 # M104e: the plate is rounded — its corner pixel is the curtain's own
 # ChromeBg cover (outside the silhouette), the 2px accent rule rides the
 # straight left edge, and Surface fills the interior from column x+2.
-vgate_assert 07 snapshot 'snap-idle-0.raw' <<'PY'
-import sys
-from collections import Counter
-W, H = 1280, 720
-raw = open(sys.argv[1], "rb").read()
-if len(raw) < W*H*4:
-    sys.exit("no full BGRX scanout in idle snapshot")
-def px(x, y):
-    i = (y*W+x)*4
-    return tuple(raw[i+2-j] for j in range(3))
-bg = (0x11, 0x17, 0x1c)
-surface = (0x22, 0x2d, 0x35)
-accent = (0x3b, 0x82, 0xf6)
-x, y = (W-256)//2, (H-64)//2
-if px(40, 40) != bg or px(W-40, H-40) != bg:
-    sys.exit("curtain does not cover the full scanout")
-if px(x, y) != bg:
-    sys.exit("the curtain plate's top-left corner is painted - not rounded")
-if px(x, y+32) != accent or px(x+1, y+32) != accent:
-    sys.exit("no accent rule on the curtain plate's left edge")
-if px(x+2, y+32) != surface or px(x+128, y+32) != surface:
-    sys.exit("the curtain plate's interior is not Surface")
-colours = Counter(px(col, row) for row in range(y+8, y+40)
-                  for col in range(x+10, x+240))
-ink = sum(n for c, n in colours.items() if min(c) >= 150)
-if ink < 20:
-    sys.exit("curtain's honesty text did not paint (%d ink pixels)" % ink)
-print("curtain covers full frame; panel accent and honesty text painted (ink=%d)" % ink)
-PY
+vgate_assert 07 snapshot-archive 'snap-idle-0.raw' tools/gate/spec-support/go-wm-seat.pyar assert-07-snapshot-01
 
 # --- M99d (#2182) run 08: an audible toast + the GOSET volume row ----------
 #
@@ -1315,48 +812,7 @@ vgate_assert 08 serial-absent 'exited status=139'
 # a partial drain or a marker printed ahead of the truth fails here, and the
 # causal order (row applied, chime built, toast queued, drain confirmed) is
 # pinned because every one of these markers can appear without the others.
-vgate_assert 08 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-
-def at(pat, what):
-    m = re.search(pat, ser)
-    if not m:
-        sys.exit("no %s in the serial log" % what)
-    return m
-
-volume = at(r"(?m)^gotabwm: notify-sound volume=(\d+)$", "the boot volume re-apply")
-ready = at(r"(?m)^gotabwm: notify-sound ready bytes=(\d+) fmt=(\d+) rate=(\d+) ch=(\d+)$",
-           "the synthesized chime")
-queued = at(r"(?m)^gotabwm: notify id=(\d+) copied SOURCE\.TXT$", "the toast's queue line")
-vol40 = at(r"(?m)^sound: vol=40", "the kernel's own volume report")
-played = at(r"(?m)^gotabwm: notify-sound played bytes=(\d+) completed=(\d+)$",
-            "the drain confirmation")
-
-if not (volume.start() < ready.start() < queued.start() < played.start()):
-    sys.exit("sound chain out of order: volume=%d ready=%d queued=%d played=%d"
-             % (volume.start(), ready.start(), queued.start(), played.start()))
-# GOSET's apply landed before the `sound` report was forwarded (script3 waits
-# on `goset: saved`, which prints after the set), and the toast's chime came
-# after both — the volume the chime drained at was GOSET's, not the boot row's.
-if not (at(r"goset: set audio_volume=40", "the panel's set").start()
-        < vol40.start() < queued.start()):
-    sys.exit("volume chain out of order: the kernel report must sit between "
-             "the panel's set and the toast")
-
-# The kernel's counters are the honest arithmetic: the chime the seat built
-# is the chime the device confirmed, byte for byte.
-chime = int(ready.group(1))
-if chime <= 0 or chime > 4 * 4096:
-    sys.exit("chime length %d outside the stream prefill bound (4 x 4096)" % chime)
-if int(played.group(1)) != chime:
-    sys.exit("played bytes=%s, want the synthesized %d" % (played.group(1), chime))
-if int(played.group(2)) != chime:
-    sys.exit("the kernel confirmed %s of %d chime bytes" % (played.group(2), chime))
-print("M99d sound chain OK: volume -> ready (%dB fmt=%s rate=%s ch=%s) -> "
-      "set vol=40 -> toast -> played completed=%s"
-      % (chime, ready.group(2), ready.group(3), ready.group(4), played.group(2)))
-PY
+vgate_assert 08 python-archive tools/gate/spec-support/go-wm-seat.pyar assert-08-python-01
 
 # --- M99d (#2182) run 09: DND holds the notice, so nothing ever plays ------
 #
@@ -1623,40 +1079,11 @@ vgate_assert 12 serial-absent 'exited status=139'
 # The publishes landed in the lane itself — the same AUDIT directory the
 # daemon writes (the alt share is this run's --cvc-file, not the seeded
 # share the share-* asserts read).
-vgate_assert 12 python <<'PY'
-import os, sys
-alt = os.path.join(os.environ["RUN_DIR"], "agent-share")
-dst = os.path.join(alt, "AGENT", "AUDIT", "RCPT-b0000001-00000002")
-try:
-    body = open(dst, "rb").read()
-except OSError:
-    sys.exit("the published open receipt is not in AGENT/AUDIT")
-if b'"event":"open"' not in body:
-    sys.exit("the published file is not the session-open receipt")
-staged = os.path.join(alt, "AGENT", "STAGED")
-left = [n for n in os.listdir(staged) if n.startswith("R")]
-if left:
-    sys.exit("unconsumed staged receipts remain: %r" % left)
-print("all five staged receipts published into AGENT/AUDIT")
-PY
+vgate_assert 12 python-archive tools/gate/spec-support/go-wm-seat.pyar assert-12-python-01
 
 # The causal order is the whole chain: armed -> caught-up -> live open ->
 # milestones -> forged refusal -> the presented frame that carries them.
-vgate_assert 12 python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-names = ["gotabwm: agent watch", "gotabwm: agent caught n=1 bad=0",
-         "gotabwm: agent session open agent=devin",
-         "gotabwm: agent milestone commit", "gotabwm: agent milestone push",
-         "gotabwm: agent milestone install",
-         "gotabwm: agent rcpt bad RCPT-b0000001-00000006",
-         "gotabwm: notify paint id=0"]
-positions = [ser.find(name) for name in names]
-if any(p < 0 for p in positions) or positions != sorted(positions):
-    sys.exit("agent-watch order: " + repr(list(zip(names, positions))))
-print("agent watch chain OK: armed -> caught -> open -> commit/push/install "
-      "-> forged refused -> presented")
-PY
+vgate_assert 12 python-archive tools/gate/spec-support/go-wm-seat.pyar assert-12-python-02
 
 # The pixel proof, on the guest's own composed frame: the AGENT badge in
 # the clock panel's badge row reads Accent (nothing else in that zone is
@@ -1665,40 +1092,7 @@ PY
 # badge sits at the panel's right edge: chromeRect is (1124,692,148,20),
 # the badge row ends at 1124+148-6=1266, and AGENT is 5 cells x 8px in
 # the bitmap face = [1226,1266) x [698,706).
-vgate_assert 12 snapshot 'snap-12-*.raw' <<'PY'
-import sys
-from collections import Counter
-W, H = 1280, 720
-raw = open(sys.argv[1], "rb").read()
-if len(raw) < W * H * 4:
-    sys.exit("no full BGRX scanout in the agent snapshot")
-def px(x, y):
-    i = (y * W + x) * 4
-    return raw[i + 2], raw[i + 1], raw[i]
-ACCENT = (0x3b, 0x82, 0xf6)
-SURFACE = (0x22, 0x2d, 0x35)
-INK = (0xe6, 0xed, 0xf3)
-accent = 0
-for y in range(698, 706):
-    for x in range(1226, 1266):
-        r, g, b = px(x, y)
-        if b > 150 and b > r + 40 and b > g + 40:
-            accent += 1
-if accent < 20:
-    sys.exit("only %d accent pixels in the badge zone — the AGENT tag did "
-             "not paint while the session was open" % accent)
-modal = Counter(px(x, y) for y in range(692, 712) for x in range(8, 216))
-best, n = modal.most_common(1)[0]
-if best != SURFACE:
-    sys.exit("the bottom toast rect's modal colour is #%02x%02x%02x, want "
-             "Surface — no toast on the scanout" % best)
-ink = modal.get(INK, 0)
-if ink < 20:
-    sys.exit("only %d ink pixels in the toast rect — the milestone text did "
-             "not paint" % ink)
-print("agent badge accent px=%d; toast modal=Surface n=%d ink=%d"
-      % (accent, n, ink))
-PY
+vgate_assert 12 snapshot-archive 'snap-12-*.raw' tools/gate/spec-support/go-wm-seat.pyar assert-12-snapshot-01
 
 # --- M109e (#2401) run 13: the session close takes the badge back down ---
 #
@@ -1738,17 +1132,7 @@ vgate_assert 13 serial-contains 'rx-gotabwm-close-ok'
 vgate_assert 13 serial-absent '[EXC] parking:'
 vgate_assert 13 serial-absent 'exited status=139'
 
-vgate_assert 13 python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-o = ser.find("gotabwm: agent session open agent=devin")
-c = ser.find("gotabwm: agent caught n=1 bad=0")
-x = ser.find("gotabwm: agent session close agent=devin")
-if not (0 <= o < c < x):
-    sys.exit("session transitions out of order: open=%d caught=%d close=%d"
-             % (o, c, x))
-print("catch-up lit the badge from backlog, the live close took it down")
-PY
+vgate_assert 13 python-archive tools/gate/spec-support/go-wm-seat.pyar assert-13-python-01
 
 # --- M109e (#2401) run 14: flags-off is byte-silent ---------------------
 #
@@ -1949,18 +1333,7 @@ vgate_assert 15 serial-absent 'exited status=139'
 # which only script3 prints, and script3 is held behind
 # `goprogress: progress cancel`, a marker only the app can print after
 # the kind-23 push lands.
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOPROGRESS.ELF")
-if not os.path.exists(src):
-    sys.exit("GOPROGRESS.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-web.sh goprogress GOPROGRESS")
-shutil.copy(src, os.path.join(share, "GOPROGRESS.ELF"))
-print("staged GOPROGRESS.ELF into share (%d bytes)" %
-      os.path.getsize(os.path.join(share, "GOPROGRESS.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-wm-seat.pyar setup-08
 
 # The rms are load-bearing: earlier legs leave SESSION.TABS rows (their
 # reexec'd tabs race the declare the pointer batch anchors on) and a
@@ -2023,27 +1396,7 @@ vgate_assert 16 serial-absent 'exited status=139'
 # app's accepted ack (the ack is the ANSWER), and the seat's cancel line
 # precedes the app's observed cancel (the app can only print after the
 # kind-23 push lands). One sender id and one op throughout.
-vgate_assert 16 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-
-def at(pat, what):
-    m = re.search(pat, ser)
-    if not m:
-        sys.exit("no %s in the serial log" % what)
-    return m
-
-created = at(r"(?m)^gotabwm: notify progress id=(\d+) op=1 ", "the row's create line")
-sent = at(r"(?m)^goprogress: progress sent op=1$", "the app's accepted ack")
-cancelled = at(r"(?m)^gotabwm: notify progress cancel id=(\d+) op=1 sent=1$", "the seat's cancel push")
-seen = at(r"(?m)^goprogress: progress cancel op=1$", "the app's observed cancel")
-if not (created.start() < sent.start() and cancelled.start() < seen.start()):
-    sys.exit("progress chain out of order: create=%d sent=%d cancel=%d seen=%d"
-             % (created.start(), sent.start(), cancelled.start(), seen.start()))
-if created.group(1) != cancelled.group(1):
-    sys.exit("cancel named id=%s, want the reporter id=%s"
-             % (cancelled.group(1), created.group(1)))
-PY
+vgate_assert 16 python-archive tools/gate/spec-support/go-wm-seat.pyar assert-16-python-01
 
 # --- M123a (#2575) runs 17-18: kernel refusals become actionable toasts ---
 #
@@ -2070,21 +1423,7 @@ PY
 # palette's apps source read a one-row manifest and 'calc' dispatched a
 # chord row). The swap persists, so run 19's `launcher open n=1` still
 # reads the Ghost catalog exactly as before.
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOCALC.ELF")
-if not os.path.isfile(src):
-    sys.exit("GOCALC.ELF missing - build it first: bash tools/go/build-gocalc.sh")
-shutil.copy(src, os.path.join(share, "MISSING.ELF"))
-# One-row manifest so the Ghost row is unambiguously the click target;
-# swapped into place by script-17's `vf mv` (see the note above).
-open(os.path.join(share, "GHOSTAPPS.TXT"), "w").write(
-    "# v2 test manifest for the M123a missing-binary leg\n"
-    "MISSING.ELF | Ghost | g | dock=true\n")
-print("staged MISSING.ELF + one-row GHOSTAPPS.TXT")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-wm-seat.pyar setup-09
 
 vgate_file script-17.txt <<'EOF'
 vf rm GOTABWM.DEMO
@@ -2137,23 +1476,7 @@ vgate_assert 17 serial-absent 'exited status=139'
 # suspend is refused runner-side (M114c's "nothing stages while the lane
 # is off") and never reaches the guest. HOST PREREQUISITE: GOSET.ELF
 # staged beside the seat.
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOSET.ELF")
-if not os.path.isfile(src):
-    sys.exit("GOSET.ELF missing - build it first: bash tools/go/build-goset.sh")
-shutil.copy(src, os.path.join(share, "GOSET.ELF"))
-# The lane credential (ADR 0024 D8 binding: uid_system OWNERS row +
-# image-bound SECRETS row). Value bytes ARE the HMAC key verbatim.
-KEY = "m123akey" * 8  # 64 bytes, ASCII
-open(os.path.join(share, "SECRETS.TXT"), "w").write(
-    "#v1\n" + "host-int\t1000\t" + KEY + "\tGOTABWM.ELF\n")
-open(os.path.join(share, "OWNERS.TXT"), "w").write(
-    "#v1\nGOTABWM.ELF\t644\t0\t-\n")
-print("staged GOSET.ELF + host-int credential")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-wm-seat.pyar setup-10
 
 vgate_file script-18.txt <<'EOF'
 vf rm GOTABWM.DEMO
@@ -2247,102 +1570,7 @@ vgate_assert 19 serial-absent 'exited status=139'
 # The --screenshot-after capture is a host-side PNG like run 03's — decode
 # and scale the probe the same way (a raw-BGRX read failed this assert on
 # 2026-10-20: 138305 PNG bytes < 3686400 wanted).
-vgate_assert 19 snapshot 'screen-19-after' <<'PY'
-import sys, zlib, struct
-
-path = sys.argv[1]
-d = open(path, 'rb').read()
-assert d[:8] == b'\x89PNG\r\n\x1a\n', "not a PNG"
-pos = 8; idat = b''; w = h = ct = 0
-while pos < len(d):
-    ln, typ = struct.unpack('>I4s', d[pos:pos+8])
-    data = d[pos+8:pos+8+ln]
-    if typ == b'IHDR':
-        w, h, bd, ct = struct.unpack('>IIBB', data[:10])
-    elif typ == b'IDAT':
-        idat += data
-    pos += 12 + ln
-raw = zlib.decompress(idat)
-bpp = 4 if ct == 6 else 3
-stride = w * bpp
-out = bytearray(); prev = bytearray(stride); i = 0
-for y in range(h):
-    f = raw[i]; i += 1
-    line = bytearray(raw[i:i+stride]); i += stride
-    if f == 1:
-        for x in range(bpp, stride): line[x] = (line[x] + line[x-bpp]) & 0xff
-    elif f == 2:
-        for x in range(stride): line[x] = (line[x] + prev[x]) & 0xff
-    elif f == 3:
-        for x in range(stride):
-            a = line[x-bpp] if x >= bpp else 0
-            line[x] = (line[x] + ((a + prev[x]) >> 1)) & 0xff
-    elif f == 4:
-        for x in range(stride):
-            a = line[x-bpp] if x >= bpp else 0
-            b = prev[x]; c = prev[x-bpp] if x >= bpp else 0
-            p = a + b - c
-            pa, pb, pc = abs(p-a), abs(p-b), abs(p-c)
-            pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
-            line[x] = (line[x] + pr) & 0xff
-    out += line
-    prev = line
-
-def px(x, y):
-    k = (y * w + x) * bpp
-    return out[k], out[k+1], out[k+2]
-
-# Observed-through-wallpaper strip background (nominal Surface blended
-# over the dark wallpaper) — the selected row's opaque fill stands ~20+
-# per channel away from it.
-SUR = (36, 45, 52)
-def off_bg(c, tol=12):
-    return any(abs(a - b) > tol for a, b in zip(c, SUR))
-def is_accent(c):
-    r, g, b = c
-    return b > 150 and b > g + 60 and g > r + 20
-def is_text(c):
-    return c[0] > 120
-
-scale = w / 1280.0
-X0, X1 = int(8 * scale), int(254 * scale)
-RY0, RY1 = int(140 * scale), int(162 * scale)
-band = accent = detail = plate = 0
-# The opaque selected-row fill covers the whole band (rounded corners
-# excepted): wallpaper cannot bleed through it.
-for y in range(RY0 + int(2 * scale), RY1 - int(2 * scale)):
-    for x in range(X0 + int(1 * scale), X1 - int(1 * scale)):
-        if off_bg(px(x, y)):
-            band += 1
-# The selection marker: the left 3px of the row, sampled off the corners.
-for y in range(RY0 + int(3 * scale), RY1 - int(3 * scale)):
-    for x in range(X0, X0 + int(3 * scale)):
-        if is_accent(px(x, y)):
-            accent += 1
-# The detail line (row y+13..y+21) inks text on the hand-off row's second
-# line — an app row's lower half is bare fill.
-for y in range(RY0 + int(13 * scale), RY0 + int(21 * scale)):
-    for x in range(X0 + int(4 * scale), X1):
-        if is_text(px(x, y)):
-            detail += 1
-# The M123b plate's old outline, sampled only where the wallpaper emblem
-# cannot reach: side columns below guest y=650 and the bottom edge. A real
-# 1px Border ring scores hundreds here.
-for y in range(int(650 * scale), int(710 * scale)):
-    for x in (X0, X0 + 1, X1 - 1, X1):
-        if off_bg(px(x, y)):
-            plate += 1
-for x in range(X0, X1):
-    for y in range(int(710 * scale), int(713 * scale)):
-        if off_bg(px(x, y)):
-            plate += 1
-print("launcher zero-match leg: band=%d accent=%d detail=%d plate=%d"
-      % (band, accent, detail, plate))
-assert band >= 8000, "selected hand-off row fill not painted"
-assert accent >= 40, "hand-off row's accent marker absent"
-assert detail >= 150, "hand-off row's detail line bare — not the two-line row"
-assert plate < 50, "the empty-state plate ring still paints post-M191b"
-PY
+vgate_assert 19 snapshot-archive 'screen-19-after' tools/gate/spec-support/go-wm-seat.pyar assert-19-snapshot-01
 
 # --- M121d (#2567) run 20: the chrome focus indicator ------------------------
 #
@@ -2386,20 +1614,7 @@ PY
 # starves (observed 2026-10-20). HOST PREREQUISITES:
 #   bash tools/go/build-goterm.sh            -> .build/go/GOTERM.ELF
 #   bash tools/go/build-web.sh               -> .build/go/WEB.ELF
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-for name, builder in (("GOTERM.ELF", "tools/go/build-goterm.sh"),
-                      ("WEB.ELF", "tools/go/build-web.sh")):
-    src = os.path.join(".build", "go", name)
-    if not os.path.exists(src):
-        sys.exit("%s missing (expected %s) - build it first: bash %s"
-                 % (name, src, builder))
-    shutil.copy(src, os.path.join(share, name))
-    print("staged %s into share (%d bytes)"
-          % (name, os.path.getsize(os.path.join(share, name))))
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-wm-seat.pyar setup-11
 vgate_file script-20.txt <<'EOS'
 set GOMAXPROCS=1
 vf rm GOTABWM.DEMO
@@ -2468,124 +1683,13 @@ vgate_assert 20 serial-absent 'exited status=139'
 # NOT required to each print (one RPC drain can serve several declares;
 # the badge's transition reporter then names the batch's last state —
 # the cycle is the leg's per-switch proof).
-vgate_assert 20 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-want = [("app", "Edit"), ("term", "Files"), ("term", "Term"), ("app", "Web")]
-lines = [(m.start(), m.group(1), (m.group(2) or "").strip())
-         for m in re.finditer(
-             r"(?m)^gotabwm: focus scope=(\w+)(?: title=(.*))?$", ser)]
-rail = ser.index("gotabwm: rail n=4")
-close = ser.index("gotabwm: tab close id=")
-# rail n=4 and the last declare's focus line land in the same tick (the
-# rail marker prints during paint, the badge's line after) — the cycle is
-# the LAST four titled lines before the close, not the first four after.
-# GOTERM retitles to `Term — <cwd>` on its first paint, and the retitle
-# races the alt-tab cycle (observed 2026-10-20: the cycle's Term line
-# already carried `Term — /`), so Term entries compare by prefix like
-# the post-close line below.
-titled = [(s, "Term" if s == "term" and t.startswith("Term") else t)
-          for pos, s, t in lines if rail < pos < close and t]
-cycle = titled[-4:]
-# The rail order is the exec race's, not script order (observed
-# 2026-10-20: opens id 5,6,3,4 -> strip [Term,Web,Edit,Files]), so the
-# assert pins the leg's contract, not a permutation: the batch walked
-# each of the four tabs exactly once — every switch printed its own
-# line, which is the badge discipline this card proves.
-if sorted(cycle) != sorted(want):
-    sys.exit("alt-tab cycle %r is not one pass over %r"
-             % (cycle, want))
-# GOTERM retitles to `Term — <cwd>` on its first paint — compare Term by
-# prefix here too, same as the cycle entries above.
-post = [(s, "Term" if s == "term" and t.startswith("Term") else t)
-        for pos, s, t in lines if pos > close and t]
-# The close hands focus to a ring NEIGHBOUR of the closed tab: the cell
-# shifting into its slot (the walk entry after Web, wrapped) when a cell
-# shifts in, else the new last tab (the entry before Web) when Web was
-# rightmost (tabs.go CloseTab). Web's rail slot is the race's, so either
-# ring neighbour is the documented close-fall: cycle[-2] or cycle[0].
-neighbours = {cycle[-2], cycle[0]}
-if not post or post[0] not in neighbours:
-    sys.exit("close landed the badge on %r, want a rail neighbour of "
-             "the closed tab %r" % (post[:1], sorted(neighbours)))
-print("M121d focus badge: cycle %r, close -> %r" % (cycle, post[0]))
-PY
+vgate_assert 20 python-archive tools/gate/spec-support/go-wm-seat.pyar assert-20-python-01
 
 # THE pixel assert: the badge's own rect on the captured frame — the
 # --screenshot-after PNG is the run 03 decode (colour-space tolerant):
 # the ChromeBg panel, accent (the scope chip + the seat rule) and ink text
 # inside focusRect = (clock x) - 4 - 216 .. (clock x) - 4.
-vgate_assert 20 snapshot 'screen-20-after' <<'PY'
-import sys, zlib, struct
-from collections import Counter
-path = sys.argv[1]
-d = open(path, 'rb').read()
-assert d[:8] == b'\x89PNG\r\n\x1a\n', "not a PNG"
-pos = 8; idat = b''; w = h = ct = 0
-while pos < len(d):
-    ln, typ = struct.unpack('>I4s', d[pos:pos+8])
-    data = d[pos+8:pos+8+ln]
-    if typ == b'IHDR':
-        w, h, bd, ct = struct.unpack('>IIBB', data[:10])
-    elif typ == b'IDAT':
-        idat += data
-    pos += 12 + ln
-raw = zlib.decompress(idat)
-bpp = 4 if ct == 6 else 3
-stride = w * bpp
-out = bytearray(); prev = bytearray(stride); i = 0
-for y in range(h):
-    f = raw[i]; i += 1
-    line = bytearray(raw[i:i+stride]); i += stride
-    if f == 1:
-        for x in range(bpp, stride): line[x] = (line[x] + line[x-bpp]) & 0xff
-    elif f == 2:
-        for x in range(stride): line[x] = (line[x] + prev[x]) & 0xff
-    elif f == 3:
-        for x in range(stride):
-            a = line[x-bpp] if x >= bpp else 0
-            line[x] = (line[x] + ((a + prev[x]) >> 1)) & 0xff
-    elif f == 4:
-        for x in range(stride):
-            a = line[x-bpp] if x >= bpp else 0
-            b = prev[x]; c = prev[x-bpp] if x >= bpp else 0
-            p = a + b - c
-            pa, pb, pc = abs(p-a), abs(p-b), abs(p-c)
-            pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
-            line[x] = (line[x] + pr) & 0xff
-    out += line
-    prev = line
-
-def px(x, y):
-    k = (y * w + x) * bpp
-    return out[k], out[k+1], out[k+2]
-
-scale = w / 1280.0
-x0, y0, pw, ph = 1124 - 4 - 216, 720 - 8 - 20, 216, 20
-chrome_bg = (0x11, 0x17, 0x1c)
-modal = Counter(); accent = ink = total = 0
-for y in range(int(y0 * scale), int((y0 + ph) * scale)):
-    for x in range(int(x0 * scale), int((x0 + pw) * scale)):
-        r, g, b = px(x, y)
-        total += 1
-        modal[(r, g, b)] += 1
-        if min(r, g, b) >= 150:
-            ink += 1
-        if abs(r - 0x3b) <= 32 and abs(g - 0x82) <= 32 and abs(b - 0xf6) <= 32:
-            accent += 1
-best, best_n = modal.most_common(1)[0]
-dist = max(abs(best[0]-chrome_bg[0]), abs(best[1]-chrome_bg[1]),
-           abs(best[2]-chrome_bg[2]))
-print("badge rect %dx%d (%d px): modal=#%02x%02x%02x n=%d accent=%d ink=%d"
-      % (int(pw*scale), int(ph*scale), total,
-         best[0], best[1], best[2], best_n, accent, ink))
-assert dist <= 4, ("the badge rect is not the seat's ChromeBg (modal "
-                   "#%02x%02x%02x) — the panel was not painted"
-                   % (best[0], best[1], best[2]))
-assert best_n >= 4000, "the badge panel does not cover its rect"
-assert accent > int(ph * scale), "no scope chip / seat rule on the badge"
-assert ink >= 20, "no title text on the badge"
-PY
+vgate_assert 20 snapshot-archive 'screen-20-after' tools/gate/spec-support/go-wm-seat.pyar assert-20-snapshot-01
 
 # --- M216m (#3952) run 21: the user-window ceiling ---------------------------
 #
@@ -2622,20 +1726,7 @@ PY
 # watch's catalog test has its row. VAULT.BIN is a pinned 64-byte fixture:
 # an empty GVLT v2 vault sealed under `hunter2` at the codec's minimum
 # iteration count (vaultlib.SealWithKey; salt `m216m-ceil-salt!`).
-vgate_setup_python <<'PY'
-import os
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-os.makedirs(os.path.join(share, "GOVAULT"), exist_ok=True)
-with open(os.path.join(share, "GOVAULT", "VAULT.BIN"), "wb") as f:
-    f.write(bytes.fromhex(
-        "47564c5402000000a086010010006d3231366d2d6365696c2d73616c74210c00"
-        "6d3231366d2d6e6f6e6365216df9da631db3e6691df00807af4089fe010d2efe"))
-with open(os.path.join(share, "CEILAPPS.TXT"), "w") as f:
-    f.write("# v2 test manifest for the M216m window-ceiling leg\n"
-            "GOCALC.ELF | Calc | c | dock=true\n")
-print("staged GOVAULT/VAULT.BIN (64 bytes) + one-row CEILAPPS.TXT")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-wm-seat.pyar setup-12
 
 vgate_file script-21.txt <<'EOF'
 set GOMAXPROCS=1
@@ -2710,50 +1801,4 @@ vgate_assert 21 serial-absent 'exited status=139'
 # on the ONE reserve window (three lends of the same id, each parked before
 # the next), and the power menu really held key focus (the badge reached
 # scope=seat between its open and its dismiss).
-vgate_assert 21 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-
-def at(needle, start=0):
-    i = ser.find(needle, start)
-    if i < 0:
-        sys.exit("missing %r after offset %d" % (needle, start))
-    return i
-
-full = at("gotabwm: rail n=6")
-windowless = at("gotabwm: launch windowless GOCALC.ELF pid=", full)
-paint = at("gotabwm: notify paint id=", windowless)
-lend1 = at("gotabwm: sink reserve lend id=", windowless)
-opened = at("gotabwm: launcher open n=1", lend1)
-refused = at("gotabwm: launch refused GOCALC.ELF windows: limit 8", opened)
-dismissed = at("gotabwm: launcher dismiss", refused)
-power = at("gotabwm: power open", dismissed)
-seat = at("gotabwm: focus scope=seat", power)
-pdismiss = at("gotabwm: power dismiss", power)
-if not seat < pdismiss:
-    sys.exit("the power menu never held key focus: no scope=seat badge "
-             "between its open and its dismiss")
-locked = at("gotabwm: locked", pdismiss)
-unlocked = at("gotabwm: unlocked", locked)
-
-lends = [(m.start(), m.group(1)) for m in
-         re.finditer(r"(?m)^gotabwm: sink reserve lend id=(\d+) ", ser)]
-parks = [(m.start(), m.group(1)) for m in
-         re.finditer(r"(?m)^gotabwm: sink reserve park id=(\d+)$", ser)]
-if len(lends) != 3 or len(parks) != 3:
-    sys.exit("want 3 lends + 3 parks (launcher, power menu, lock), got "
-             "%d + %d" % (len(lends), len(parks)))
-ids = {i for _, i in lends} | {i for _, i in parks}
-if len(ids) != 1:
-    sys.exit("the modals used more than one window: %r" % sorted(ids))
-for (lp, _), (pp, _) in zip(lends, parks):
-    if not lp < pp:
-        sys.exit("a park precedes its lend")
-for (pp, _), (lp, _) in zip(parks, lends[1:]):
-    if not pp < lp:
-        sys.exit("the reserve was lent again before it was parked")
-if not (lends[2][0] < locked and parks[2][0] < unlocked):
-    sys.exit("the lock did not ride the reserve")
-print("M216m ceiling: windowless -> notice -> launcher on reserve id=%s -> "
-      "refused -> power (scope=seat) -> locked -> unlocked" % ids.pop())
-PY
+vgate_assert 21 python-archive tools/gate/spec-support/go-wm-seat.pyar assert-21-python-01

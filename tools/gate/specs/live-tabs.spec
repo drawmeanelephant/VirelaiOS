@@ -47,16 +47,7 @@ vgate_run A -- \
     --script3 '$RUN_DIR/done-A.txt' --script3-after "m20-tabs-probeA-settled" --script3-delay 25 \
     --script-expect "m20-tabs-probeA-done" --timeout 150
 
-vgate_assert A snapshot 'snap-A-*.raw' <<'PY'
-import sys, subprocess, re
-path = sys.argv[1]
-res = subprocess.run(["python3", "tools/decode-screen-glyphs.py", "--raw", "1280", "720", path], capture_output=True, text=True)
-assert res.returncode == 0, f"decoder failed: {res.stderr}"
-out = res.stdout
-assert re.search(r'^ {3}AAAAB {8}Ztext put: ok$', out, re.M), f"decoded probe failed: {out}"
-m = re.search(r'fwd_unknowns=([0-9]*)', out)
-assert m and int(m.group(1)) <= 2, f"too many unknowns: {m}"
-PY
+vgate_assert A snapshot-archive 'snap-A-*.raw' tools/gate/spec-support/live-tabs.pyar assert-A-snapshot-01
 
 # --- boot B: the adjacent control ---
 vgate_run B -- \
@@ -69,13 +60,4 @@ vgate_run B -- \
     --script3 '$RUN_DIR/done-B.txt' --script3-after "m20-tabs-probeB-settled" --script3-delay 25 \
     --script-expect "m20-tabs-probeB-done" --timeout 150
 
-vgate_assert B snapshot 'snap-B-*.raw' <<'PY'
-import sys, subprocess, re
-path = sys.argv[1]
-res = subprocess.run(["python3", "tools/decode-screen-glyphs.py", "--raw", "1280", "720", path], capture_output=True, text=True)
-assert res.returncode == 0, f"decoder failed: {res.stderr}"
-out = res.stdout
-assert re.search(r'^ {3}AAAAABZtext put: ok$', out, re.M), f"decoded control failed: {out}"
-m = re.search(r'fwd_unknowns=([0-9]*)', out)
-assert m and int(m.group(1)) <= 2, f"too many unknowns: {m}"
-PY
+vgate_assert B snapshot-archive 'snap-B-*.raw' tools/gate/spec-support/live-tabs.pyar assert-B-snapshot-01

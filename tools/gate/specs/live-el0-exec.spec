@@ -17,24 +17,7 @@ vgate_share seed
 vgate_repeat 1 BOOTS
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_setup_python <<'PY'
-import json, os, pathlib, shutil, subprocess
-rd = pathlib.Path(os.environ["RUN_DIR"])
-output = rd / "share/ZGUEST.BIN"
-subprocess.run(["python3", "tools/zig/sdk.py", "build", "--output", str(output),
-                "--work", str(rd / "sdk-build")], check=True)
-subprocess.run(["python3", "-B", "tools/zig/threads.py",
-                "--output", str(rd / "share/ZTHREAD.BIN"),
-                "--work", str(rd / "thread-build")], check=True)
-shutil.copyfile(output, rd / "share/ZLAUNCH.BIN")
-(rd / "share/ZIO.INPUT").write_bytes(bytes(i % 251 for i in range(5000)))
-# The monitor has a narrower 64-byte VALUE limit than the ABI's 127-byte
-# KEY=VALUE slots. Test this real route losslessly; full slots are host-tested.
-env = [f"G{i:02}=" + "e" * 64 for i in range(16)]
-(rd / "sdk-env.txt").write_text(
-    "".join(f"set {entry}\n" for entry in env) + "pages\nexec ZGUEST.BIN alpha beta\n")
-(rd / "sdk-env.json").write_text(json.dumps(env))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-el0-exec.pyar setup-01
 
 vgate_file script.txt <<'EOF'
 ls
@@ -56,26 +39,7 @@ vgate_assert 01 serial-absent 'virfaulthandler'
 vgate_assert 01 serial-absent 'unexpected signal'
 vgate_assert 01 serial-absent 'el0-exec: exec failed'
 vgate_assert 01 serial-absent 'el0-exec: enoent unexpected'
-vgate_assert 01 python <<'PY'
-import os, sys
-lines = open(os.environ["VG_SER"], errors="replace").read().splitlines()
-need = {
-    "el0-exec: enoent ok": 1,
-    "el0-exec: parent survived": 1,
-    "el0-exec: child done": 1,
-    "user: arg=alpha": 1,
-    "user: hello from the ESP": 1,
-    "user: exec ok": 1,
-    "user: awake": 1,
-    "tasks user-exec exited status=43": 1,
-    "tasks user-exec exited status=0": 1,
-}
-bad = [(n, sum(1 for l in lines if n in l), w) for n, w in need.items()]
-bad = [(n, c, w) for n, c, w in bad if c != w]
-if bad:
-    sys.exit("FAIL: el0-exec markers off: %s" % bad)
-print("el0-exec markers ok")
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-el0-exec.pyar assert-01-python-01
 
 vgate_file sdk-after.txt <<'EOF'
 pages
@@ -127,32 +91,14 @@ vgate_run sdk-unsupported -- --script '$RUN_DIR/sdk-unsupported.txt' --script-af
 vgate_assert sdk-env serial-exact 'zig-guest: done' 1
 vgate_assert sdk-env serial-exact 'tasks user-exec exited status=0' 1
 vgate_assert sdk-env serial-contains '63 sys_mmap calls=1'
-vgate_assert sdk-env python <<'PY'
-import json, os, pathlib, re
-rd = pathlib.Path(os.environ["RUN_DIR"])
-ser = pathlib.Path(os.environ["VG_SER"]).read_text()
-lines = ser.splitlines()
-expected = ["zig-guest: arg[0]=ZGUEST.BIN", "zig-guest: arg[1]=alpha",
-            "zig-guest: arg[2]=beta"]
-expected += ["zig-guest: env=" + entry for entry in json.loads((rd / "sdk-env.json").read_text())]
-assert all(lines.count(line) == 1 for line in expected), "startup bytes differ"
-assert len([line for line in lines if line.startswith("zig-guest: env=")]) == 16
-peak, stack = map(int, re.search(r"reuse=64 arena_peak=(\d+) stack_high_water=(\d+)", ser).groups())
-assert 49152 < peak <= 1024 * 1024 and 0 < stack <= 128 * 1024
-PY
+vgate_assert sdk-env python-archive tools/gate/spec-support/live-el0-exec.pyar assert-sdk-env-python-01
 
 vgate_assert sdk-launch serial-exact 'zig-guest: ArgumentLimit (256-byte argument)' 1
 vgate_assert sdk-launch serial-exact 'zig-guest: ArgumentLimit (eight user arguments)' 1
 vgate_assert sdk-launch serial-exact 'zig-guest: launcher done' 1
 vgate_assert sdk-launch serial-exact 'tasks user-exec exited status=0' 2
 vgate_assert sdk-launch serial-contains '28 sys_exec calls=1'
-vgate_assert sdk-launch python <<'PY'
-import os, pathlib
-lines = pathlib.Path(os.environ["VG_SER"]).read_text().splitlines()
-args = ["ZGUEST.BIN", "boundary", "x" * 255, "", "alpha", "beta", "six", "seven"]
-assert all(lines.count(f"zig-guest: arg[{i}]={arg}") == 1 for i, arg in enumerate(args))
-assert not any(line.startswith("zig-guest: env=") for line in lines), "slot 28 must not claim env inheritance"
-PY
+vgate_assert sdk-launch python-archive tools/gate/spec-support/live-el0-exec.pyar assert-sdk-launch-python-01
 
 vgate_assert sdk-oom serial-exact 'zig-guest: bounded allocation refused' 1
 vgate_assert sdk-oom serial-exact 'OutOfMemory' 1
@@ -172,17 +118,7 @@ vgate_assert sdk-io serial-exact 'tasks user-exec exited status=0' 1
 vgate_assert sdk-io serial-contains '72 sys_getrandom calls=3'
 vgate_assert sdk-io serial-contains '77 sys_file_sync calls=2'
 vgate_assert sdk-io serial-contains '36 sys_file_truncate calls=1'
-vgate_assert sdk-io python <<'PY'
-import os, pathlib, re
-rd = pathlib.Path(os.environ["RUN_DIR"])
-ser = pathlib.Path(os.environ["VG_SER"]).read_text()
-expected = bytes(i % 251 for i in range(5000))
-assert (rd / "share/ZIO.INPUT").read_bytes() == expected
-assert (rd / "share/ZIO.OUTPUT").read_bytes() == expected
-assert (rd / "share/ZIO.DIR/TRUNCATED").read_bytes() == b"tru"
-peak, stack = map(int, re.search(r"zig-io: file=5000 arena_peak=(\d+) stack_high_water=(\d+)", ser).groups())
-assert 5000 < peak < 1024 * 1024 and 0 < stack <= 128 * 1024
-PY
+vgate_assert sdk-io python-archive tools/gate/spec-support/live-el0-exec.pyar assert-sdk-io-python-01
 vgate_assert sdk-unsupported serial-contains 'Unsupported:now'
 vgate_assert sdk-unsupported serial-exact 'tasks user-exec exited status=70' 1
 vgate_assert sdk-unsupported serial-absent 'UnsupportedReturned'
@@ -202,34 +138,13 @@ if any(tag.startswith(kind) for kind in ("sdk-oom", "sdk-reserve", "sdk-panic"))
     assert "zig-guest: done" not in ser, tag
 print(tag + ": exact post-reap page recovery")
 PY
-vgate_assert sdk-env python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "sdk-cleanup.py"))
-PY
-vgate_assert sdk-launch python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "sdk-cleanup.py"))
-PY
-vgate_assert sdk-oom python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "sdk-cleanup.py"))
-PY
-vgate_assert sdk-reserve python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "sdk-cleanup.py"))
-PY
-vgate_assert sdk-panic python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "sdk-cleanup.py"))
-PY
-vgate_assert sdk-io python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "sdk-cleanup.py"))
-PY
-vgate_assert sdk-unsupported python <<'PY'
-import os, runpy
-runpy.run_path(os.path.join(os.environ["RUN_DIR"], "sdk-cleanup.py"))
-PY
+vgate_assert sdk-env python-archive tools/gate/spec-support/live-el0-exec.pyar assert-sdk-env-python-02
+vgate_assert sdk-launch python-archive tools/gate/spec-support/live-el0-exec.pyar assert-sdk-launch-python-02
+vgate_assert sdk-oom python-archive tools/gate/spec-support/live-el0-exec.pyar assert-sdk-oom-python-01
+vgate_assert sdk-reserve python-archive tools/gate/spec-support/live-el0-exec.pyar assert-sdk-reserve-python-01
+vgate_assert sdk-panic python-archive tools/gate/spec-support/live-el0-exec.pyar assert-sdk-panic-python-01
+vgate_assert sdk-io python-archive tools/gate/spec-support/live-el0-exec.pyar assert-sdk-io-python-02
+vgate_assert sdk-unsupported python-archive tools/gate/spec-support/live-el0-exec.pyar assert-sdk-unsupported-python-01
 
 vgate_file threads.txt <<'EOF'
 pages
@@ -246,15 +161,4 @@ vgate_assert threads serial-exact 'zig-threads: lost-wake=changed raw-fine=timed
 vgate_assert threads serial-exact 'zig-threads: done' 1
 vgate_assert threads serial-absent '[EXC]'
 vgate_assert threads serial-absent 'zig-threads: FAIL'
-vgate_assert threads python <<'PY'
-import os, pathlib, re
-ser = pathlib.Path(os.environ["VG_SER"]).read_text()
-pages = re.findall(r"^pages: armed=1 total=(0x[0-9a-f]+) free=(0x[0-9a-f]+)", ser, re.M)
-assert len(pages) == 2 and pages[0] == pages[1], pages
-assert ser.count("tasks ZTHREAD.BIN reaped") == 16, "every child kstack reclaimed"
-assert ser.count("tasks user-exec reaped") == 1, "primary/address space reclaimed"
-assert int(re.search(r"73 sys_thread calls=(\d+)", ser)[1]) >= 20
-assert int(re.search(r"74 sys_futex calls=(\d+)", ser)[1]) > 24
-assert int(re.search(r"zig-threads: contention=(\d+)", ser)[1]) > 0, "mutex must actually contend"
-print("B5: sixteen independent contexts, joins, native capacity, futex contention and exact page recovery")
-PY
+vgate_assert threads python-archive tools/gate/spec-support/live-el0-exec.pyar assert-threads-python-01

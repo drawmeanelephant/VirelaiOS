@@ -1,0 +1,7 @@
+# vgate-python-archive v1
+# unit setup-01 lines=4
+import os
+share = os.path.join(os.environ["RUN_DIR"], "share")
+with open(os.path.join(share, "M91-PRESENTATION.TRACE"), "w") as f:
+    f.write("v1\n")
+# end setup-01

@@ -26,21 +26,7 @@ dui close 2
 echo rx-menubar-ok
 EOFS
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOFILES.ELF")
-if not os.path.exists(src):
-    sys.exit("GOFILES.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-files.sh")
-shutil.copy(src, os.path.join(share, "GOFILES.ELF"))
-fm = os.path.join(share, "FM")
-os.makedirs(fm, exist_ok=True)
-with open(os.path.join(fm, "LOOK.TXT"), "wb") as f:
-    f.write(b"quicklook me\n")
-print("staged GOFILES.ELF + FM/LOOK.TXT")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-menubar.pyar setup-01
 
 # File menu: Open(0), Open With(1), Quick Look(2) — f10 engages, down
 # opens with hover on Open, down down reaches Quick Look, return fires the

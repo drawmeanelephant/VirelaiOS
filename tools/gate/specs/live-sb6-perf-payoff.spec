@@ -55,17 +55,7 @@ vgate_assert 01 serial-absent 'sb6: new open-fail'
 vgate_assert 01 serial-absent 'sb6: new bind-fail'
 vgate_assert 01 serial-absent 'sb6: new no-wm'
 vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 python <<'PY'
-import os, sys, re
-ser = open(os.environ["VG_SER"]).read()
-for line in ser.splitlines():
-    if "dui: windows=" in line:
-        m_b = re.search(r'blits=([0-9]+)', line)
-        m_s = re.search(r'skips=([0-9]+)', line)
-        if m_b and m_s and int(m_b.group(1)) >= 9 and int(m_s.group(1)) >= 9:
-            sys.exit(0)
-sys.exit(1)
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-sb6-perf-payoff.pyar assert-01-python-01
 
 # --- M52 card 3 (#1240): the mid-commit kill leaves no zombie window ---
 # The client is killed while its committed frames are in flight and its
@@ -105,26 +95,4 @@ vgate_assert 02 serial-absent 'sb6: new bind-fail'
 # not exit: the armed kill is asynchronous and may land after the first
 # pass under load (observed on the reference host).
 vgate_assert 02 serial-absent 'sb6: new done'
-vgate_assert 02 python <<'PY'
-import os, re
-ser = open(os.environ["VG_SER"]).read()
-# Ordering + non-vacuity: the surface was BOUND and the mirror live before
-# the kill was armed (cmd_kill refuses an already-exited process, so an armed
-# kill proves the client was alive), and the probe ran after the reap.
-i_bound = ser.index("sb6: new bound")
-i_kill = ser.index("kill: SB6NEW.BIN armed")
-i_reap = ser.index("tasks user-exec reaped")
-i_probe = ser.index("dui: windows=", i_reap)
-i_done = ser.index("sb6-zombie-probe-done")
-assert i_bound < i_kill < i_reap < i_probe < i_done, "probe ordering"
-# The probe's registry block: `dui: windows=N` then one `dui[i]: <title>
-# <kind> rect=...` row per window. The killed client's window must be GONE —
-# a zombie row would still composite from the region the revoke freed.
-block = ser[i_probe:i_done].splitlines()
-rows = [l for l in block if re.match(r'dui\[[0-9]+\]: ', l)]
-m = re.search(r'dui: windows=([0-9]+)', block[0])
-assert m, "no windows= count"
-assert int(m.group(1)) == len(rows) and rows, "windows= disagrees with the rows"
-zombies = [l for l in rows if " user user " in l]
-assert not zombies, f"zombie window after the mid-commit kill: {zombies}"
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/live-sb6-perf-payoff.pyar assert-02-python-01

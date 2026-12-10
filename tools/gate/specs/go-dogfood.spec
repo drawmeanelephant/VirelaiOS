@@ -275,49 +275,9 @@ EOF
 # 04 ends on the budget + sweep), so the trigger is seeded here like any
 # other share fixture. A daily session never stages this file and gets the
 # live seat (go-wm-seat run 05 proves that path end to end).
-vgate_setup_python <<'PY'
-import os
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-with open(os.path.join(share, "GOTABWM.DEMO"), "w") as f:
-    f.write("demo\n")
-print("seeded GOTABWM.DEMO (seat demo mode: bounded choreography)")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-dogfood.pyar setup-01
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-for name, how in (("GOTABWM.ELF", "build-gotabwm.sh"),
-                  ("GOSH.ELF", "build-gosh.sh"),
-                  ("NOTE.ELF", "build-note.sh"),
-                  ("GOCALC.ELF", "build-gocalc.sh"),
-                  ("WEB.ELF", "build-web.sh browser WEB"),
-                  ("GOTERM.ELF", "build-goterm.sh"),
-                  ("CHARMHELLO.ELF", "build-charmhello.sh"),
-                  ("GOFILES.ELF", "build-files.sh"),
-                  ("GOSOUND.ELF", "build-gosound.sh"),
-                  ("GOEDIT.ELF", "build-goedit.sh"),
-                  ("GOVIEW.ELF", "build-goview.sh"),
-                  ("GOVAULT.ELF", "build-govault.sh"),
-                  ("GOSET.ELF", "build-goset.sh"),
-                  ("GOCLOCK.ELF", "build-goclock.sh")):
-    src = os.path.join(".build", "go", name)
-    if not os.path.exists(src):
-        sys.exit(name + " missing (expected " + src + ") - build it first: "
-                 "bash tools/go/" + how)
-    shutil.copy(src, os.path.join(share, name))
-shutil.copy(os.path.join("user", "go", "browser", "testdata", "gate-page.html"),
-            os.path.join(share, "DOGFOOD.HTML"))
-# The whole point of this spec is the COMPILED default seat: a persisted `wm`
-# row would test the setting instead of the daily driver.
-if os.path.exists(os.path.join(share, "SETTINGS.TXT")):
-    sys.exit("SETTINGS.TXT already present in the share; the dogfood beat must "
-             "boot with no persisted `wm`")
-print("staged GOTABWM/GOSH/NOTE/GOCALC/WEB/GOTERM/CHARMHELLO/GOFILES/GOSOUND/"
-      "GOEDIT/GOVIEW/GOVAULT/GOSET/GOCLOCK + DOGFOOD.HTML from the pinned "
-      "gate-page.html fixture")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-dogfood.pyar setup-02
 
 # M82d2 (#1785): boot 05's notice sender is GOFILES.ELF (its completed copy
 # raises a toast, go-wm-seat run 06's adopter), so stage the tree its copies
@@ -325,17 +285,7 @@ PY
 # entry 2 -- which is what the key batches in boot 05 count on. Two
 # destinations because a paste never overwrites: the SECOND notice needs a
 # copy that succeeds, and the same file cannot be pasted twice into one dir.
-vgate_setup_python <<'PY'
-import os
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-notify = os.path.join(share, "NOTIFY")
-for d in ("DIR1", "DIR2"):
-    os.makedirs(os.path.join(notify, d), exist_ok=True)
-with open(os.path.join(notify, "SOURCE.TXT"), "w") as f:
-    f.write("notify-policy-payload\n")
-print("staged NOTIFY/{DIR1,DIR2,SOURCE.TXT} for the M82d2 notify boots")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-dogfood.pyar setup-03
 # M123e (#2579): the refusal-pairing audit. Every boot's serial is scanned by
 # refusal-pair.py (written into $RUN_DIR here, asserted per run below): any
 # `rc=-<n>` or `refuse[d]` line must pair with a UI-surface marker in the same
@@ -459,22 +409,7 @@ EOF
 # (the file GOEDIT opens: its trailing newline means a primary-selection
 # paste into GOTERM's line editor SUBMITS — `goterm: line echo sel-live-ok`
 # is the end-to-end proof the bytes reached the shell).
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-flow = os.path.join(share, "FLOW")
-os.makedirs(flow, exist_ok=True)
-with open(os.path.join(flow, "NOTE.TXT"), "w") as f:
-    f.write("drag-me\n")
-with open(os.path.join(flow, "SEL.TXT"), "w") as f:
-    f.write("echo sel-live-ok\n")
-png = os.path.join("tests", "fixtures", "png", "viewer_160x120.png")
-if not os.path.exists(png):
-    sys.exit("PNG fixture missing (expected " + png + ")")
-shutil.copy(png, os.path.join(flow, "PIC.PNG"))
-print("staged FLOW/{NOTE.TXT,PIC.PNG,SEL.TXT} for the M124f journey boot")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-dogfood.pyar setup-04
 
 vgate_run 01 -- \
     --screen '$RUN_DIR/screen-01' \
@@ -537,86 +472,19 @@ vgate_assert 01 serial-absent 'exited status=139'
 # satisfy it -- the same reason go-sh.spec anchors its typed markers). The
 # second half of the beat must be ABSENT from this boot: without that, a run
 # that printed every marker off one app could pass as an ordered beat.
-vgate_assert 01 python <<'PY'
-import os, re, sys
-
-ser = open(os.environ["VG_SER"], errors="replace").read()
-
-
-def at(marker):
-    m = re.search(r"(?m)^" + re.escape(marker), ser)
-    return -1 if m is None else m.start()
-
-
-want = ["dogfood: seat", "dogfood: gosh", "dogfood: note", "dogfood: ok"]
-pos = [(w, at(w)) for w in want]
-missing = [w for w, i in pos if i < 0]
-if missing:
-    sys.exit("marker(s) never printed at line start: " + ", ".join(missing))
-order = [w for w, _ in sorted(pos, key=lambda p: p[1])]
-if order != want:
-    sys.exit("beat order = " + " < ".join(order) + " want " + " < ".join(want))
-for other in ("dogfood: calc", "dogfood: page"):
-    if at(other) >= 0:
-        sys.exit(other + " appeared in the shell/editor boot")
-# The Zig seat's own marker, at line start: `serial-absent 'tabwm: registered'`
-# is unusable here because `gotabwm: registered` contains it.
-if re.search(r"(?m)^tabwm: registered", ser):
-    sys.exit("the Zig TABWM seat registered: this is not the default Go seat")
-print("boot 01 order ok: " + " < ".join(want) +
-      " (and the calculator/browser half is absent)")
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/go-dogfood.pyar assert-01-python-01
 
 # M76d: the splash success path is intentionally silent. Pin the complete
 # observable startup chain by line index, including the banner being presented
 # while the splash holds scanout and the first-boot shell's prompt after the
 # seat registers. The absent timeout above distinguishes the silent seat bind
 # from live-roadpops' bounded no-seat fallback.
-vgate_assert 01 python <<'PY'
-import os, re, sys
-
-ser = open(os.environ["VG_SER"], errors="replace").read()
-chain = [
-    "VirelaiOS kernel has seized control.",
-    "text: boot banner presented",
-    "wm: autostart gotabwm (settings wm=gotabwm)",
-    "gotabwm: registered",
-    "gotabwm: first-boot workspace",
-    "gosh: prompt",
-]
-positions = []
-for marker in chain:
-    match = re.search(r"(?m)^" + re.escape(marker) + r"$", ser)
-    if match is None:
-        sys.exit("M76d startup marker missing: " + marker)
-    positions.append(match.start())
-if positions != sorted(positions) or len(set(positions)) != len(positions):
-    sys.exit("M76d startup chain out of order: " + repr(list(zip(chain, positions))))
-if "splash: seat present not observed within 3s" in ser:
-    sys.exit("M76d seat-bound boot took the no-seat splash timeout path")
-print("M76d boot 01 chain ordered: " + " -> ".join(chain) +
-      " (silent splash handoff; no bounded-timeout marker)")
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/go-dogfood.pyar assert-01-python-02
 
 # D1, re-checked between the boots (the staging guard only saw the pre-run
 # share). Boot 01 must not have left a `wm` row behind: the moment it does, boot
 # 02 tests the SETTING while every assert it makes still passes.
-vgate_assert 01 python <<'PY'
-import os, sys
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-p = os.path.join(share, "SETTINGS.TXT")
-if os.path.exists(p):
-    rows = [l for l in open(p, errors="replace").read().splitlines()
-            if l.strip().startswith("wm=")]
-    if rows:
-        sys.exit("FAIL: boot 01 persisted a `wm` row (%s) - boot 02 would boot "
-                 "the SETTING, not the compiled default seat" % rows)
-    print("between the boots: SETTINGS.TXT exists and carries no `wm` row, so "
-          "boot 02 boots the compiled default")
-else:
-    print("between the boots: no SETTINGS.TXT on the share at all, so boot 02 "
-          "boots the compiled default")
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/go-dogfood.pyar assert-01-python-03
 
 # Boot 02 keeps the strip clean of boot 01's apps. M120b (#2559): a restored
 # session is LIVE now — the seat re-execs every backed row — so boot 01's
@@ -625,21 +493,11 @@ PY
 # as restored (no first-boot starter, no `dogfood: gosh` either) with
 # nothing to re-exec. The fix was a delete before M120b, when restored rows
 # stayed dead placeholders; an empty file is the same intent one step over.
-vgate_assert 01 python <<'PY'
-import os, sys
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-open(os.path.join(share, "SESSION.TABS"), "wb").write(b"\x02\x00\x00\x00\x00\x00")
-print("between-run cleanup: empty SESSION.TABS for boot 02 "
-      "(restored-empty: no re-exec fan-out, no starter)")
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/go-dogfood.pyar assert-01-python-04
 
 # M123e (#2579): no serial-only refusals in this boot -- every `rc=-<n>` /
 # `refuse[d]` line pairs with a UI-surface marker (rules in refusal-pair.py).
-vgate_assert 01 python <<'PY'
-import os
-exec(compile(open(os.path.join(os.environ["RUN_DIR"], "refusal-pair.py")).read(),
-             "refusal-pair.py", "exec"))
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/go-dogfood.pyar assert-01-python-05
 
 # --- boot 02: the calculator and the browser on the same default seat -------
 # Same share, same compiled default. D1 says the seat is the COMPILED default
@@ -705,52 +563,17 @@ vgate_assert 02 serial-absent 'wm: autostart tabwm'
 vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 serial-absent 'exited status=139'
 
-vgate_assert 02 python <<'PY'
-import os, re, sys
-
-ser = open(os.environ["VG_SER"], errors="replace").read()
-
-
-def at(marker):
-    m = re.search(r"(?m)^" + re.escape(marker), ser)
-    return -1 if m is None else m.start()
-
-
-want = ["dogfood: seat", "dogfood: calc", "dogfood: page", "dogfood: ok"]
-pos = [(w, at(w)) for w in want]
-missing = [w for w, i in pos if i < 0]
-if missing:
-    sys.exit("marker(s) never printed at line start: " + ", ".join(missing))
-order = [w for w, _ in sorted(pos, key=lambda p: p[1])]
-if order != want:
-    sys.exit("beat order = " + " < ".join(order) + " want " + " < ".join(want))
-for other in ("dogfood: gosh", "dogfood: note"):
-    if at(other) >= 0:
-        sys.exit(other + " appeared in the calculator/browser boot")
-if re.search(r"(?m)^tabwm: registered", ser):
-    sys.exit("the Zig TABWM seat registered: this is not the default Go seat")
-print("boot 02 order ok: " + " < ".join(want) +
-      " (and the shell/editor half is absent)")
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/go-dogfood.pyar assert-02-python-01
 
 # Same neutralization for boot 03 (M120b #2559): boot 02's [Calc, web] file
 # would otherwise re-exec a real GOCALC.ELF into the GOSH pixel boot — an
 # extra hosted tab the scanout assert was never written around. Empty file,
 # same suppression.
-vgate_assert 02 python <<'PY'
-import os, sys
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-open(os.path.join(share, "SESSION.TABS"), "wb").write(b"\x02\x00\x00\x00\x00\x00")
-print("between-run cleanup: empty SESSION.TABS for boot 03")
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/go-dogfood.pyar assert-02-python-02
 
 # M123e (#2579): no serial-only refusals in this boot -- every `rc=-<n>` /
 # `refuse[d]` line pairs with a UI-surface marker (rules in refusal-pair.py).
-vgate_assert 02 python <<'PY'
-import os
-exec(compile(open(os.path.join(os.environ["RUN_DIR"], "refusal-pair.py")).read(),
-             "refusal-pair.py", "exec"))
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/go-dogfood.pyar assert-02-python-03
 
 # --- boot 03: the shell tab's PIXELS on the default seat (M69g, #1558) ------
 # Same compiled default seat, same share, GOSH alone. The capture is released
@@ -803,65 +626,7 @@ vgate_assert 03 serial-absent '[EXC] parking:'
 # scanout) instead of pinning counts to one backing scale, and count only
 # GREEN-dominant pixels: the probe window's chrome that used to occupy this
 # band is white-on-grey, so a chrome-green tint cannot pass this by accident.
-vgate_assert 03 snapshot 'screen-03-after' <<'PY'
-import sys, zlib, struct
-path = sys.argv[1]
-d = open(path, 'rb').read()
-assert d[:8] == b'\x89PNG\r\n\x1a\n', "not a PNG"
-pos = 8; idat = b''; w = h = ct = 0
-while pos < len(d):
-    ln, typ = struct.unpack('>I4s', d[pos:pos+8])
-    data = d[pos+8:pos+8+ln]
-    if typ == b'IHDR':
-        w, h, bd, ct = struct.unpack('>IIBB', data[:10])
-    elif typ == b'IDAT':
-        idat += data
-    pos += 12 + ln
-raw = zlib.decompress(idat)
-bpp = 4 if ct == 6 else 3
-stride = w * bpp
-out = bytearray(); prev = bytearray(stride); i = 0
-for y in range(h):
-    f = raw[i]; i += 1
-    line = bytearray(raw[i:i+stride]); i += stride
-    if f == 1:
-        for x in range(bpp, stride): line[x] = (line[x] + line[x-bpp]) & 0xff
-    elif f == 2:
-        for x in range(stride): line[x] = (line[x] + prev[x]) & 0xff
-    elif f == 3:
-        for x in range(stride):
-            a = line[x-bpp] if x >= bpp else 0
-            line[x] = (line[x] + ((a + prev[x]) >> 1)) & 0xff
-    elif f == 4:
-        for x in range(stride):
-            a = line[x-bpp] if x >= bpp else 0
-            b = prev[x]; c = prev[x-bpp] if x >= bpp else 0
-            p = a + b - c
-            pa, pb, pc = abs(p-a), abs(p-b), abs(p-c)
-            pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
-            line[x] = (line[x] + pr) & 0xff
-    out += line
-    prev = line
-
-def px(x, y):
-    k = (y * w + x) * bpp
-    return out[k], out[k+1], out[k+2]
-
-scale = w / 1280.0
-# The tab's first terminal line: device rows 17..29 (inside the 16-row
-# grid cell that starts at the kernel's 16-row title band — M73l #1661
-# cell_h=16), columns 1..55 — the
-# "gosh> " prompt and its block cursor.
-green = 0
-for y in range(int(39 * scale), int(52 * scale)):
-    for x in range(int(1 * scale), int(56 * scale)):
-        r, g, b = px(x, y)
-        if g > r + 30 and g > b + 30:
-            green += 1
-print("terminal-green pixels on the tab's first line: %d" % green)
-assert green >= 200, ("GOSH's tab shows no prompt text (%d green pixels on "
-                      "the first terminal line) - the tab is blank" % green)
-PY
+vgate_assert 03 snapshot-archive 'screen-03-after' tools/gate/spec-support/go-dogfood.pyar assert-03-snapshot-01
 
 # Between-run cleanup for boot 04, on THIS tag's asserts: boots 01-03 share
 # one RUN_DIR, and the seat's close writes SESSION.TABS (writeSession,
@@ -875,29 +640,11 @@ PY
 # and before run 04 (vgate.sh tag filter). The harness itself uses this
 # between-run slot for WINDOWS.SAV (`rm -f "$SHARE/WINDOWS.SAV"` before
 # each run); this is the boot-04-specific instance of that pattern.
-vgate_assert 03 python <<'PY'
-import os, sys
-share = os.environ.get("VG_SHARE")
-if not share:
-    sys.exit("no armed share exported to the assert (vgate_share arm?)")
-st = os.path.join(share, "SESSION.TABS")
-if not os.path.exists(st):
-    sys.exit("boot 03's GOSH tab writes SESSION.TABS (declare mutates) — "
-             "the file is gone at between-run cleanup time; re-check the "
-             "strip assumption before moving this cleanup")
-os.remove(st)
-assert not os.path.exists(st), "SESSION.TABS survived removal"
-print("between-run cleanup: removed SESSION.TABS "
-      "(boot 04 summons on an empty strip)")
-PY
+vgate_assert 03 python-archive tools/gate/spec-support/go-dogfood.pyar assert-03-python-01
 
 # M123e (#2579): no serial-only refusals in this boot -- every `rc=-<n>` /
 # `refuse[d]` line pairs with a UI-surface marker (rules in refusal-pair.py).
-vgate_assert 03 python <<'PY'
-import os
-exec(compile(open(os.path.join(os.environ["RUN_DIR"], "refusal-pair.py")).read(),
-             "refusal-pair.py", "exec"))
-PY
+vgate_assert 03 python-archive tools/gate/spec-support/go-dogfood.pyar assert-03-python-02
 
 # --- boot 04: THE M73 ACCEPTANCE (M73z, #1638) ------------------------------
 # One boot, the default seat, the user's actual sequence. Every phase chains
@@ -1069,31 +816,7 @@ EOF
 
 # The hook computes the SELECTION host-side (the double-echo rows are what
 # lands on screen) and refuses to stage anything the old queue could hold.
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-p = os.path.join(rd, "STARTUP.SH")
-if not os.path.exists(p):
-    sys.exit("vgate_file STARTUP.SH must precede this hook")
-rows = []
-for ln in open(p, encoding="utf-8").read().splitlines():
-    if ln.startswith("echo "):
-        rows.append(ln[5:])
-sel = "\n".join(rows)
-assert len(sel.encode()) > 256, \
-    "selection must exceed the old 256 B queue: %d" % len(sel.encode())
-assert "\u250c" in sel and "\u4f60" in sel, "selection lost its runes"
-for r in rows:
-    cells = len(r) + (1 if "\u4f60" in r else 0)
-    assert cells <= 79, "row would wrap at 80 cols: %d cells %r" % (cells, r)
-shutil.copy(p, os.path.join(share, "STARTUP.SH"))
-print("staged STARTUP.SH: %d rows, selection = %d bytes" %
-      (len(rows), len(sel.encode())))
-# The SESSION.TABS between-run cleanup lives on boot 03's tag-03 assert:
-# this hook runs before boot 01, when boots 02/03 have not yet restored
-# and re-written the file (the delete here was a no-op).
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-dogfood.pyar setup-05
 
 vgate_file script-04a.txt <<'EOF'
 set GOMAXPROCS=1
@@ -1162,19 +885,7 @@ vgate_assert 04 share-contains APPS.TXT 'WEB.ELF | Web | w | dock=true | v=2 | c
 # `launcher open n=` and would report v=0 here. The row count is derived
 # from the staged APPS.TXT, not a literal -- a literal went stale the day
 # image/apps.txt gained a row (observed: n=15 pinned while the file held 20).
-vgate_assert 04 python <<'PY'
-import os, re, sys
-share = os.environ["VG_SHARE"]
-rows = [l for l in open(os.path.join(share, "APPS.TXT"), errors="replace")
-        if re.match(r"^[A-Z]", l)]
-want = "gotabwm: apps decode n=%d v=2 schema=2" % len(rows)
-ser = open(os.environ["VG_SER"], errors="replace").read()
-if want not in ser:
-    m = re.search(r"gotabwm: apps decode .*", ser)
-    sys.exit("want %r in serial, saw %r"
-             % (want, m.group(0) if m else "absent"))
-print("apps decode receipt matches the share manifest: %d rows" % len(rows))
-PY
+vgate_assert 04 python-archive tools/gate/spec-support/go-dogfood.pyar assert-04-python-01
 
 # --- (a) the docked Terminal entry opens through the launcher ---------------
 # The seat's own 16-tick choreography emptied the strip first; without it
@@ -1262,118 +973,7 @@ vgate_assert 04 serial-absent 'exited status=139'
 #      grid for a 512x384 rect (512/8 = 64 cols, (384-16)/16 = 23 rows
 #      — main_test.go pins the formula) after the 80x44 baseline, and
 #      the repaint marker follows it.
-vgate_assert 04 python <<'PY'
-import os, re, sys
-
-ser = open(os.environ["VG_SER"], errors="replace").read()
-
-def at(sub, start=0):
-    i = ser.find(sub, start)
-    if i < 0:
-        sys.exit("missing %r (after %d)" % (sub, start))
-    return i
-
-# The chain, each link found AFTER the previous one. The string phase
-# fires on NOTE's tab close (the 16-tick hostTicks choreography that
-# empties the strip); stage1 prints before NOTE even declares and present
-# lands on the first composite tick, so the close — 16 ticks after that
-# declare — is strictly after both.
-i_seat = at("dogfood: seat")
-i_stage = at("m73z-stage1", i_seat)
-i_present = at("gotabwm: present", i_seat)
-i_close = at("gotabwm: tab close id=", max(i_stage, i_present))
-i_open = at("launcher open n=", i_close)
-# GOTERM's own host-view proposal (fullscreen) — the origin the drag
-# coords and (e) assume. NOTE's identical marker sits before i_close,
-# so searching from i_open pins GOTERM's.
-i_hv = at("gotabwm: host view id=", i_open)
-i_prompt = at("goterm: prompt", i_open)
-# The pointer phase runs only after charmhello's declare (its
-# fullscreen face would otherwise eat the press — mouse capture),
-# rail click FIRST (focus+raise GOTERM), then the drag: press -> sel
-# begin, release -> sel end; then copy/paste/return/alt-tab/r.
-i_ready = at("charmhello: ready", i_prompt)
-i_rail = at("gotabwm: rail-click id=", i_ready)
-i_sel = at("dui: term sel end", i_rail)
-i_paste = at("tty: paste ", i_sel)
-
-# (b): paste bytes, all staged rows submitted, rune row byte-intact.
-m = re.search(r"tty: paste (\d+) bytes", ser)
-n = int(m.group(1))
-if n <= 256:
-    sys.exit("paste must exceed the old 256 B queue (got %d)" % n)
-# Row 2 (echo + box-drawing + wide rune + p-run) contributes 12 rune
-# bytes: an ASCII-only copy of the five rows tops out near 265, so a
-# floor of 270 pins that the rune bytes travelled. The serial console
-# cannot PRINT wide glyphs (observed serial-04: zero box runes in the
-# entire log), so the pixel proof of the glyphs is (e)'s snapshot.
-if n < 270 + 12:
-    sys.exit("paste lost the rune bytes (got %d, want >= 282 incl the 12 B wrap)" % n)
-# M154a (#2926): the wrapped paste is ONE pending edit until the chord's
-# return — exactly one `goterm: line` between the paste and its done, and
-# every staged row rides inside it (the row-2 marker prints without its
-# wide glyphs — serial limitation — so the row proof anchors on the ASCII
-# rows and the byte count above).
-i_line = at("goterm: line ", i_paste)
-i_done = at("goterm: done status=0", i_line)
-n_lines = ser.count("goterm: line ", i_paste, i_done)
-if n_lines != 1:
-    sys.exit("bracketed paste must be ONE submit on Enter (got %d)" % n_lines)
-seg = ser[i_line:i_done]
-for row in ("echo aaa", "clear", "echo bbb", "echo ccc"):
-    if row not in seg:
-        sys.exit("staged row %r missing from the one submit" % row)
-
-# The seat's alt-tab flipped focus to charmhello, whose `r` handler
-# printed the new grid — script2 gates on THAT marker, so its `tty`
-# line lands after both the burst and the resize.
-i_alttab = at("gotabwm: alt-tab id=", i_done)
-i_rsize = at("charmhello: size 64x23", i_alttab)
-i_repaint = at("charmhello: repainted", i_rsize)
-
-# (c): the tty counters, read by script2 (2 s after size 64x23), land
-# AFTER the burst and read 0/0.
-mtty = re.search(r"tty\[\d+\]: out_dropped=(\d+) in_dropped=(\d+)", ser[i_rsize:])
-if not mtty:
-    sys.exit("tty drop-counter line missing after the burst")
-i_tty = i_rsize + mtty.start()
-i_lower = at("dui lower: lowered=", i_tty)
-if mtty.group(1) != "0" or mtty.group(2) != "0":
-    sys.exit("drop counters must read 0/0 (got %r)" % mtty.group(0))
-
-# (d): size relation — baseline = the LAST `charmhello: size` before
-# the `r` resize (tabapp.Init's declare is synchronous with the
-# seat's host-view — NOTE's `host view` prints before its `open`, r7
-# serial — so the startup marker reads the content-viewport 1280x670 grid as
-# 80x40 through M73l's class-A clamp cols=clamp(w/8,8,80); a queued
-# duplicate of the same grid may follow), post = the M73j-pinned grid
-# of the self-resized 512x384 rect (64x23), and i_repaint-after-i_rsize
-# is the repaint that pairs with it (size and repaint print back-to-back
-# after the app's one-tick Sleep).
-sizes = [(m.start(), int(m.group(1)), int(m.group(2)))
-         for m in re.finditer(r"charmhello: size (\d+)x(\d+)", ser)]
-before = [s for s in sizes if s[0] < i_rsize]
-if not before:
-    sys.exit("no pre-resize charmhello: size marker")
-_, c0, r0 = before[-1]
-pr = re.match(r"charmhello: size (\d+)x(\d+)", ser[i_rsize:])
-c1, r1 = int(pr.group(1)), int(pr.group(2))
-if (c0, r0) != (80, 40):
-    sys.exit("baseline grid %dx%d want 80x40 (host-view content viewport)"
-             % (c0, r0))
-if (c1, r1) != (64, 23):
-    sys.exit("resize cells %dx%d want 64x23 (r key: 512x384)"
-             % (c1, r1))
-
-print("acceptance chain OK: seat@%d stage@%d present@%d close@%d "
-      "launcher@%d prompt@%d ready@%d rail@%d sel@%d paste=%dB "
-      "submits=%d line@%d done@%d alt@%d rsize@%d "
-      "%s@%d lower@%d repaint@%d size %dx%d -> %dx%d"
-      % (i_seat, i_stage, i_present, i_close, i_open, i_prompt,
-         i_ready, i_rail, i_sel, n, n_lines, i_line, i_done,
-         i_alttab, i_rsize, mtty.group(0).split(":")[0], i_tty,
-         i_lower, i_repaint, c0, r0, c1, r1))
-PY
+vgate_assert 04 python-archive tools/gate/spec-support/go-dogfood.pyar assert-04-python-02
 
 # --- (e) THE pixel proof: the pasted line's cells at the END of the run ------
 # The pasted `clear` wiped the screen and the pasted rune row re-printed at
@@ -1399,85 +999,12 @@ PY
 # and the past-wall pins at once). script3's `dui` dump records every window
 # rect as geometry evidence; if another window ever covered this band the
 # pins would fail rather than pass on someone else's pixels.
-vgate_assert 04 snapshot 'screen-04-after' <<'PY'
-import sys, zlib, struct
-path = sys.argv[1]
-d = open(path, 'rb').read()
-assert d[:8] == b'\x89PNG\r\n\x1a\n', "not a PNG"
-pos = 8; idat = b''; w = h = ct = 0
-while pos < len(d):
-    ln, typ = struct.unpack('>I4s', d[pos:pos+8])
-    data = d[pos+8:pos+8+ln]
-    if typ == b'IHDR':
-        w, h, bd, ct = struct.unpack('>IIBB', data[:10])
-    elif typ == b'IDAT':
-        idat += data
-    pos += 12 + ln
-raw = zlib.decompress(idat)
-bpp = 4 if ct == 6 else 3
-stride = w * bpp
-out = bytearray(); prev = bytearray(stride); i = 0
-for y in range(h):
-    f = raw[i]; i += 1
-    line = bytearray(raw[i:i+stride]); i += stride
-    if f == 1:
-        for x in range(bpp, stride): line[x] = (line[x] + line[x-bpp]) & 0xff
-    elif f == 2:
-        for x in range(stride): line[x] = (line[x] + prev[x]) & 0xff
-    elif f == 3:
-        for x in range(stride):
-            a = line[x-bpp] if x >= bpp else 0
-            line[x] = (line[x] + ((a + prev[x]) >> 1)) & 0xff
-    elif f == 4:
-        for x in range(stride):
-            a = line[x-bpp] if x >= bpp else 0
-            b = prev[x]; c = prev[x-bpp] if x >= bpp else 0
-            p = a + b - c
-            pa, pb, pc = abs(p-a), abs(p-b), abs(p-c)
-            pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
-            line[x] = (line[x] + pr) & 0xff
-    out += line
-    prev = line
-
-def px(x, y):
-    k = (y * w + x) * bpp
-    return out[k], out[k+1], out[k+2]
-
-def green(x0, x1, y0, y1):
-    n = 0
-    for y in range(int(y0), int(y1)):
-        for x in range(int(x0), int(x1)):
-            r, g, b = px(x, y)
-            if g > r + 30 and g > b + 30:
-                n += 1
-    return n
-
-scale = w / 1280.0
-y0, y1 = 38 * scale, 54 * scale          # grid row 0 (22px rail + 16-row title band)
-def X(dev): return dev * scale
-box    = green(X(0),   X(24), y0, y1)    # \u250c \u2500 \u2510, cells 0..2
-rune   = green(X(24),  X(40), y0, y1)    # \u4f60 across BOTH pair cells 3..4
-gap    = green(X(40),  X(48), y0, y1)    # cell 5 = the space after the rune
-pfield = green(X(48),  X(640), y0, y1)   # the P-run, cells 6..79
-past   = green(X(640), X(1280), y0, y1)  # col 79's wall and beyond
-print("cells: box=%d rune=%d gap=%d pfield=%d past-wall=%d (png %dx%d)"
-      % (box, rune, gap, pfield, past, w, h))
-assert box >= 20, "box-drawing cells absent (got %d green px)" % box
-assert rune >= 30, "wide rune did not paint its cell pair (got %d)" % rune
-assert gap <= 10, "cell after the wide rune must be blank (got %d)" % gap
-assert pfield >= 100, "the P-run after col 6 is absent (got %d)" % pfield
-assert past <= 20, "ink past col 79: the grid shifted (got %d)" % past
-print("(e) rune cell rendered, alignment exact, no ink past col 79")
-PY
+vgate_assert 04 snapshot-archive 'screen-04-after' tools/gate/spec-support/go-dogfood.pyar assert-04-snapshot-01
 
 # ---------------------------------------------------------------------------
 # M123e (#2579): no serial-only refusals in this boot -- every `rc=-<n>` /
 # `refuse[d]` line pairs with a UI-surface marker (rules in refusal-pair.py).
-vgate_assert 04 python <<'PY'
-import os
-exec(compile(open(os.path.join(os.environ["RUN_DIR"], "refusal-pair.py")).read(),
-             "refusal-pair.py", "exec"))
-PY
+vgate_assert 04 python-archive tools/gate/spec-support/go-dogfood.pyar assert-04-python-03
 
 # M82d2 (#1785): the notifications center's policy, on the LIVE default seat
 # ---------------------------------------------------------------------------
@@ -1490,28 +1017,7 @@ PY
 # SESSION.TABS (see above), and the SESSION.TABS goes here too: boot 04's close
 # left a session the next boot would re-exec live (M120b), and boot 05 wants
 # the first-boot workspace branch (a real GOSH tab), not spawned ghosts.
-vgate_assert 04 python <<'PY'
-import os, sys
-share = os.environ.get("VG_SHARE")
-if not share:
-    sys.exit("no armed share exported to the assert (vgate_share arm?)")
-removed = []
-for name in ("GOTABWM.DEMO", "SESSION.TABS"):
-    p = os.path.join(share, name)
-    if os.path.exists(p):
-        os.remove(p)
-        removed.append(name)
-    assert not os.path.exists(p), name + " survived removal"
-if "GOTABWM.DEMO" not in removed:
-    sys.exit("GOTABWM.DEMO was already gone: the demo trigger's staging changed, "
-             "re-check what boots 05/06 run on")
-settings = os.path.join(share, "SETTINGS.TXT")
-body = open(settings).read() if os.path.exists(settings) else "#v2\n"
-with open(settings, "w") as f:
-    f.write(body.rstrip("\n") + "\nstartup_view=desktop\n")
-print("between-run cleanup: removed " + ", ".join(removed) +
-      " (boots 05/06 run the LIVE seat on a first-boot strip)")
-PY
+vgate_assert 04 python-archive tools/gate/spec-support/go-dogfood.pyar assert-04-python-04
 
 # --- boot 05: notify -> do-not-disturb ON -> notify HELD -> history holds both
 # Every stage is caused by a marker the guest printed, never by a delay:
@@ -1619,127 +1125,18 @@ vgate_assert 05 serial-contains 'rx-dogfood-05-ok'
 # was ever queued and painted (the one before DND), the second notice reached
 # the seat AFTER DND was on and was held, and the held line names the same
 # sender the toast did.
-vgate_assert 05 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-
-def all_at(pat):
-    return [m for m in re.finditer(pat, ser, re.M)]
-
-def one(pat, what):
-    ms = all_at(pat)
-    if len(ms) != 1:
-        sys.exit("want exactly one %s, found %d (%s)" % (what, len(ms), pat))
-    return ms[0]
-
-pasted = all_at(r"gofiles: pasted SOURCE\.TXT$")
-if len(pasted) != 2:
-    sys.exit("want two completed copies, saw %d" % len(pasted))
-queued = all_at(r"gotabwm: notify id=(\d+) copied SOURCE\.TXT$")
-if len(queued) != 1:
-    sys.exit("want exactly ONE queued toast (the one before DND), saw %d: a held "
-             "notice must not be queued" % len(queued))
-painted = all_at(r"gotabwm: notify paint id=(\d+)$")
-if len(painted) != 1:
-    sys.exit("want exactly ONE toast painted, saw %d: the held notice was shown" % len(painted))
-dnd = one(r"gotabwm: notify dnd=on via=seat persisted=1$", "DND-on transition")
-held = all_at(r"gotabwm: notify held id=(\d+) copied SOURCE\.TXT$")
-if len(held) != 1:
-    sys.exit("want exactly one held notice, saw %d" % len(held))
-w1 = one(r"gotabwm: notify history write n=1$", "one-entry publish")
-w2 = one(r"gotabwm: notify history write n=2$", "two-entry publish")
-outcomes = sorted(
-    [(m.start(), "sent") for m in all_at(r"gofiles: notify sent copied SOURCE\.TXT$")] +
-    [(m.start(), "refused") for m in all_at(r"gofiles: notify refused copied SOURCE\.TXT$")])
-if len(outcomes) != 2:
-    sys.exit("want one app-side ack outcome per copy, saw %r" % outcomes)
-
-order = [
-    ("first copy", pasted[0].start()),
-    ("toast queued", queued[0].start()),
-    ("toast painted", painted[0].start()),
-    ("DND on", dnd.start()),
-    ("second copy", pasted[1].start()),
-    ("notice held", held[0].start()),
-    ("two-entry publish", w2.start()),
-]
-if [n for n, _ in order] != [n for n, _ in sorted(order, key=lambda p: p[1])]:
-    sys.exit("notify/DND chain out of order: " + repr(order))
-# The one-entry publish belongs to the toast, so it precedes DND.
-if not (queued[0].start() < w1.start() < dnd.start()):
-    sys.exit("the one-entry publish is not between the toast and DND-on")
-# The second notice was held and yet ACKED, and the ack answers the seat's
-# decision (never before it). Only the first notice's outcome is allowed to be
-# a timeout (see the assertions above).
-if outcomes[1][1] != "sent":
-    sys.exit("the notice sent under DND was not acked: the app saw a refusal")
-if not held[0].start() < outcomes[1][0]:
-    sys.exit("the app's second ack came before the seat's hold")
-# One sender throughout.
-if not (queued[0].group(1) == painted[0].group(1) == held[0].group(1)):
-    sys.exit("sender ids differ: toast %s, paint %s, held %s"
-             % (queued[0].group(1), painted[0].group(1), held[0].group(1)))
-# After DND-on, nothing was queued or painted.
-tail = ser[dnd.start():]
-if re.search(r"gotabwm: notify (id=|paint id=)", tail, re.M):
-    sys.exit("a toast was queued or painted after DND was turned on")
-print("M82d2 chain OK: toast (id=%s) -> center open -> DND on -> second notice HELD "
-      "(id=%s, acked, never painted) -> history published n=1 then n=2"
-      % (queued[0].group(1), held[0].group(1)))
-PY
+vgate_assert 05 python-archive tools/gate/spec-support/go-dogfood.pyar assert-05-python-01
 
 # What is on the share, decoded on the HOST by an independent reader of the
 # documented layout ("VNH\x01", a count byte, length-framed (source, text)
 # records, FNV-1a 32 trailer): a valid two-entry history whose entries are the
 # two notices -- the held one included -- and no temp left behind. The bytes
 # are also kept for boot 06, which must leave them untouched.
-vgate_assert 05 python <<'PY'
-import os, shutil, sys
-share = os.environ["VG_SHARE"]
-rd = os.environ["RUN_DIR"]
-path = os.path.join(share, "NOTIFY.HIST")
-if not os.path.exists(path):
-    sys.exit("no NOTIFY.HIST on the share")
-if os.path.exists(path + "~"):
-    sys.exit("NOTIFY.HIST~ survived the publish - the rename did not run")
-raw = open(path, "rb").read()
-
-def fnv(b):
-    h = 2166136261
-    for c in b:
-        h ^= c
-        h = (h * 16777619) & 0xffffffff
-    return h
-
-if raw[:4] != b"VNH\x01":
-    sys.exit("bad magic %r" % raw[:4])
-body, tail = raw[:-4], raw[-4:]
-if fnv(body) != int.from_bytes(tail, "little"):
-    sys.exit("checksum does not match the body")
-n = body[4]
-off = 5
-recs = []
-for _ in range(n):
-    sl, tl = body[off], body[off + 1]
-    off += 2
-    recs.append((body[off:off + sl], body[off + sl:off + sl + tl]))
-    off += sl + tl
-if off != len(body):
-    sys.exit("%d stray bytes after the last record" % (len(body) - off))
-if n != 2 or any(t != b"copied SOURCE.TXT" for _, t in recs):
-    sys.exit("history holds %r, want the two copied-SOURCE.TXT notices" % recs)
-shutil.copy(path, os.path.join(rd, "notify-hist-05.bin"))
-print("NOTIFY.HIST on the share: %d bytes, %d valid entries (%s), no temp left"
-      % (len(raw), n, ", ".join(repr(t.decode()) for _, t in recs)))
-PY
+vgate_assert 05 python-archive tools/gate/spec-support/go-dogfood.pyar assert-05-python-02
 
 # M123e (#2579): no serial-only refusals in this boot -- every `rc=-<n>` /
 # `refuse[d]` line pairs with a UI-surface marker (rules in refusal-pair.py).
-vgate_assert 05 python <<'PY'
-import os
-exec(compile(open(os.path.join(os.environ["RUN_DIR"], "refusal-pair.py")).read(),
-             "refusal-pair.py", "exec"))
-PY
+vgate_assert 05 python-archive tools/gate/spec-support/go-dogfood.pyar assert-05-python-03
 
 # --- boot 06: restart -> DND still on, both notices still there ---------------
 # A fresh VM on the same share. The seat that left was killed, not asked to
@@ -1800,34 +1197,7 @@ vgate_assert 06 serial-contains 'rx-dogfood-06-ok'
 # line comes before the seat's first tick and first present -- there is no
 # frame that showed an empty center which then filled in. DND is read before
 # that too, so the first notice this seat ever receives already obeys it.
-vgate_assert 06 python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], errors="replace").read().splitlines()
-def line_of(prefix):
-    for i, l in enumerate(ser):
-        if prefix in l:
-            return i
-    sys.exit("the serial has no %r line" % prefix)
-dnd = line_of("gotabwm: notify dnd=on via=boot")
-restore = line_of("gotabwm: notify history restore n=2")
-mode = line_of("gotabwm: mode live")
-tick = line_of("gotabwm: tick")
-present = line_of("gotabwm: present")
-opened = line_of("gotabwm: notify center open")
-off = line_of("gotabwm: notify dnd=off via=seat")
-if not (dnd < mode and restore < mode):
-    sys.exit("DND (%d) and the restore (%d) must both precede the mode line (%d)"
-             % (dnd, restore, mode))
-if not (restore < tick and restore < present):
-    sys.exit("restore (line %d) did not precede the first tick (%d) / present (%d)"
-             % (restore, tick, present))
-if not (present < opened < off):
-    sys.exit("center open (%d) / DND off (%d) out of order after the first present (%d)"
-             % (opened, off, present))
-print("boot read DND (line %d) and restored 2 entries (line %d) before the first "
-      "tick (%d) and present (%d); center opened at %d, DND turned off at %d"
-      % (dnd, restore, tick, present, opened, off))
-PY
+vgate_assert 06 python-archive tools/gate/spec-support/go-dogfood.pyar assert-06-python-01
 
 # THE pixel proof, from the guest's own composed scanout at the moment the
 # reopened center was PRESENTED: the panel holds the two restored entries (their
@@ -1837,75 +1207,18 @@ PY
 # notifyCenterRect(1280,720) = (380, 180, 520, 360); row i's source line is at
 # y = 180+30+34i+2 and its text at +16; the control is at (682, 180, 176, 30).
 # Dark palette: Accent 0x3b82f6, Muted 0x94a3b8, InkMuted 0x8b98a5.
-vgate_assert 06 snapshot 'snap-06-*.raw' <<'PY'
-import sys
-
-W, H = 1280, 720
-raw = open(sys.argv[1], "rb").read()
-need = W * H * 4
-if len(raw) < need:
-    sys.exit("snapshot is %d bytes, want at least %d (%dx%d BGRX)" % (len(raw), need, W, H))
-
-def px(x, y):
-    off = (y * W + x) * 4
-    return (raw[off + 2], raw[off + 1], raw[off])
-
-def count(color, x0, x1, y0, y1):
-    return sum(1 for y in range(y0, y1) for x in range(x0, x1) if px(x, y) == color)
-
-ACCENT = (0x3b, 0x82, 0xf6)
-MUTED = (0x94, 0xa3, 0xb8)
-INKMUTED = (0x8b, 0x98, 0xa5)
-PX, PY, PW, PH = 380, 180, 520, 360
-ROW0, ROW = PY + 30, 34
-
-dnd = count(ACCENT, 682, 858, PY + 4, PY + 26)
-src0 = count(MUTED, PX + 12, PX + 12 + 48 * 8, ROW0 + 2, ROW0 + 10)
-src1 = count(MUTED, PX + 12, PX + 12 + 48 * 8, ROW0 + ROW + 2, ROW0 + ROW + 10)
-txt0 = count(INKMUTED, PX + 12, PX + 12 + 48 * 8, ROW0 + 16, ROW0 + 24)
-txt1 = count(INKMUTED, PX + 12, PX + 12 + 48 * 8, ROW0 + ROW + 16, ROW0 + ROW + 24)
-txt2 = count(INKMUTED, PX + 12, PX + 12 + 48 * 8, ROW0 + 2 * ROW + 16, ROW0 + 2 * ROW + 24)
-print("center rows: dnd-accent=%d closed-source=%d/%d text=%d/%d row2-text=%d"
-      % (dnd, src0, src1, txt0, txt1, txt2))
-assert dnd >= 20, ("only %d accent pixels in the DND control: the label is not in "
-                   "the ON colour, or the control did not paint" % dnd)
-assert src0 >= 10 and src1 >= 10, ("the restored senders are not rendered as closed "
-                                   "(%d/%d muted pixels)" % (src0, src1))
-assert txt0 >= 20 and txt1 >= 20, ("the restored notices' text is not on the scanout "
-                                   "(%d/%d ink pixels)" % (txt0, txt1))
-assert txt2 == 0, ("a third row painted text (%d px): the center holds more than the "
-                   "two restored notices" % txt2)
-print("the reopened center shows exactly the two restored notices, DND on")
-PY
+vgate_assert 06 snapshot-archive 'snap-06-*.raw' tools/gate/spec-support/go-dogfood.pyar assert-06-snapshot-01
 
 # Between-run cleanup for boot 07, on THIS tag's asserts: boot 07 wants the
 # first-boot workspace branch (a real starter GOSH tab to exec from), so a
 # SESSION.TABS left by any earlier seat close must not survive into it --
 # the same between-run slot boots 03->04 and 04->05 already use.
-vgate_assert 06 python <<'PY'
-import os, sys
-share = os.environ.get("VG_SHARE")
-if not share:
-    sys.exit("no armed share exported to the assert (vgate_share arm?)")
-st = os.path.join(share, "SESSION.TABS")
-if os.path.exists(st):
-    os.remove(st)
-    assert not os.path.exists(st), "SESSION.TABS survived removal"
-    print("between-run cleanup: removed SESSION.TABS "
-          "(boot 07 summons on an empty strip)")
-else:
-    print("between-run cleanup: no SESSION.TABS to remove "
-          "(boot 07 already boots an empty strip)")
-PY
+vgate_assert 06 python-archive tools/gate/spec-support/go-dogfood.pyar assert-06-python-02
 
 # ---------------------------------------------------------------------------
 # M123e (#2579): no serial-only refusals in this boot -- every `rc=-<n>` /
 # `refuse[d]` line pairs with a UI-surface marker (rules in refusal-pair.py).
-vgate_assert 06 python <<'PY'
-import os
-exec(compile(open(os.path.join(os.environ["RUN_DIR"], "refusal-pair.py")).read(),
-             "refusal-pair.py", "exec"))
-PY
+vgate_assert 06 python-archive tools/gate/spec-support/go-dogfood.pyar assert-06-python-03
 
 # M118e (#2483): boot 07 -- GOSOUND's record mode on the default seat
 # ---------------------------------------------------------------------------
@@ -1973,13 +1286,7 @@ vgate_assert 07 serial-absent 'exited status=139'
 
 # A refused record leaves nothing behind on the share -- the guest's file
 # channel is the second reporter and its silence must agree with serial.
-vgate_assert 07 python <<'PY'
-import os, sys
-share = os.environ["VG_SHARE"]
-p = os.path.join(share, "GOSOUND", "dogfood.wav")
-if os.path.exists(p):
-    sys.exit("the absent-device refusal left a file behind: " + p)
-PY
+vgate_assert 07 python-archive tools/gate/spec-support/go-dogfood.pyar assert-07-python-01
 
 # The capture leg -- SoundInProbe --sound-in --share: the input stream at
 # index 0, the VirtioFS share as exec's app source and the WAV's /host. The
@@ -1988,138 +1295,13 @@ PY
 # consented host lands a file the host re-verifies byte for byte; a denied
 # host prints the bounded ETIMEDOUT and the share stays empty -- never a
 # hang, never a truncated WAV. Same two-outcome pin as live-sound-record.
-vgate_assert 07 python <<'PY'
-import hashlib, os, re, shutil, subprocess, sys
-
-rd = os.environ["RUN_DIR"]
-suffix = os.environ.get("VIRELAI_GATE_SUFFIX", "")
-probe = os.path.join(os.getcwd(), "host/vm-runner/.build/release/SoundInProbe")
-if not os.path.exists(probe):
-    sys.exit("SoundInProbe missing at %s (the package swift build precedes the run)" % probe)
-codesign = subprocess.run(
-    ["codesign", "--force", "--sign", "-", "--entitlements",
-     "host/vm-runner/entitlements.plist", probe],
-    capture_output=True, text=True)
-if codesign.returncode != 0:
-    sys.exit("codesign of SoundInProbe failed: %s%s" % (codesign.stdout, codesign.stderr))
-
-share = os.path.join(rd, "gosound-share")
-os.makedirs(share, exist_ok=True)
-src = os.path.join(".build", "go", "GOSOUND.ELF")
-if not os.path.exists(src):
-    sys.exit("GOSOUND.ELF missing (expected %s) - build it first: "
-             "bash tools/go/build-gosound.sh" % src)
-shutil.copy(src, os.path.join(share, "GOSOUND.ELF"))
-
-script = os.path.join(rd, "gosound-rec-script.txt")
-with open(script, "w") as fh:
-    fh.write("exec GOSOUND.ELF record 2 /host/GOSOUND/clip.wav\n")
-serial = os.path.join(rd, "gosound-rec-serial.log")
-run = subprocess.run(
-    [probe, "--disk", "artifacts/disk.img",
-     "--vars", os.path.join(rd, "gosound-rec-vars.bin"),
-     "--serial", serial,
-     "--sound-in", "--share", share,
-     "--script", script,
-     "--script-expect", "gosound: rec done",
-     "--timeout", "180"],
-    capture_output=True, text=True)
-with open(os.path.join(rd, "gosound-rec-run.txt"), "w") as fh:
-    fh.write(run.stdout + run.stderr)
-if os.path.exists(serial):
-    shutil.copyfile(serial, "artifacts/go-dogfood-serial-gosound-rec%s.log" % suffix)
-if run.returncode != 0:
-    sys.exit("SoundInProbe --sound-in --share (GOSOUND record) exited %d:\n%s%s"
-             % (run.returncode, run.stdout[-1500:], run.stderr[-1500:]))
-text = open(serial, errors="replace").read()
-
-# The guest took the scripted exec and ran to its terminal marker.
-for want in ("exec: loaded GOSOUND.ELF", "gosound: rec done"):
-    if want not in text:
-        sys.exit("guest serial missing %r -- the recorder never finished" % want)
-m = re.search(r"gosound: cap ready=(\d+)", text)
-if not m or m.group(1) != "1":
-    sys.exit("slot 91 did not report the observed INPUT stream "
-             "(cap line: %r)" % (m.group(0) if m else "absent"))
-
-clip = os.path.join(share, "GOSOUND", "clip.wav")
-wrote = re.search(r"gosound: rec wrote (\S+) seconds=(\d+) frames=(\d+)"
-                  r" bytes=(\d+) peak=(\d+) sha256=([0-9a-f]{64})", text)
-refused = re.search(r"gosound: rec refused (\w+)", text)
-
-if wrote:
-    path, seconds, frames, nbytes, peak, sha = wrote.groups()
-    if path != "/host/GOSOUND/clip.wav" or seconds != "2":
-        sys.exit("receipt path/seconds wrong: %r" % wrote.group(0))
-    if int(frames) != 96000 or int(nbytes) != 192000:
-        sys.exit("receipt arithmetic broken: frames=%s bytes=%s"
-                 % (frames, nbytes))
-    if not os.path.isfile(clip):
-        sys.exit("guest reported wrote but the share holds no clip.wav")
-    # Lift the evidence before the share is torn down.
-    kept = os.path.join(rd, "share-GOSOUND_clip.wav")
-    shutil.copyfile(clip, kept)
-    shutil.copyfile(kept, "artifacts/go-dogfood-share-GOSOUND_clip%s.wav" % suffix)
-    body = open(clip, "rb").read()
-    # The whole 44-byte header is determined by the v1 tuple -- byte-compare
-    # it, then recompute duration and sha256 off the share, never trusting
-    # the receipt for either.
-    want_hdr = (
-        b"RIFF" + (36 + 192000).to_bytes(4, "little") + b"WAVE"
-        + b"fmt " + (16).to_bytes(4, "little")
-        + (1).to_bytes(2, "little")      # WAVE_FORMAT_PCM
-        + (1).to_bytes(2, "little")      # mono
-        + (48000).to_bytes(4, "little")
-        + (96000).to_bytes(4, "little")  # byte rate
-        + (2).to_bytes(2, "little")      # block align
-        + (16).to_bytes(2, "little")     # bits
-        + b"data" + (192000).to_bytes(4, "little")
-    )
-    if len(body) != 44 + 192000 or body[:44] != want_hdr:
-        sys.exit("clip.wav is not the expected PCM16/48k/mono RIFF/WAVE: "
-                 "len=%d" % len(body))
-    data_len = int.from_bytes(body[40:44], "little")
-    if data_len % 96000 != 0 or data_len // 96000 != 2:
-        sys.exit("recomputed duration is not 2 s: data=%d B" % data_len)
-    if hashlib.sha256(body).hexdigest() != sha:
-        sys.exit("share file sha256 disagrees with the guest's receipt")
-    # The meter really ran: at least one reading reached serial (the first
-    # captured chunk always prints its level).
-    if "gosound: rec level=" not in text:
-        sys.exit("the wrote receipt landed but no meter level ever printed")
-    print("record leg: captured=192000 peak=%s sha256=%s verified off the share"
-          % (peak, sha))
-elif refused:
-    name = refused.group(1)
-    if name != "ETIMEDOUT":
-        sys.exit("capture refused %s, want ETIMEDOUT (or the wrote receipt)"
-                 % name)
-    if "gosound: rec wrote" in text:
-        sys.exit("both refused and wrote markers present")
-    if os.path.exists(clip):
-        sys.exit("a refused record left a WAV behind")
-    if "gosound: rec level=" in text:
-        sys.exit("a meter level printed on a refused record -- no frames "
-                 "could have landed")
-    print("record leg: host mic denied -- bounded ETIMEDOUT, no file (pass shape)")
-else:
-    sys.exit("no outcome: neither a wrote receipt nor a refused marker")
-PY
+vgate_assert 07 python-archive tools/gate/spec-support/go-dogfood.pyar assert-07-python-02
 
 # Between-run cleanup for boot 08, on THIS tag's asserts: the journey wants
 # a restored-EMPTY strip (no starter GOSH) so GOFILES + GOEDIT are the only
 # two tabs the split needs — a count=0 v2 file is the same suppression
 # boots 01/02 used against M120b's re-exec.
-vgate_assert 07 python <<'PY'
-import os, sys
-share = os.environ.get("VG_SHARE")
-if not share:
-    sys.exit("no armed share exported to the assert (vgate_share arm?)")
-st = os.path.join(share, "SESSION.TABS")
-open(st, "wb").write(b"\x02\x00\x00\x00\x00\x00")
-print("between-run cleanup: empty SESSION.TABS for boot 08 "
-      "(restored-empty: no starter, strip starts at 0)")
-PY
+vgate_assert 07 python-archive tools/gate/spec-support/go-dogfood.pyar assert-07-python-03
 
 # ---------------------------------------------------------------------------
 # M124f (#2585): boot 08 -- the cross-app data-flow journey, one boot
@@ -2252,20 +1434,7 @@ vgate_assert 08 serial-absent 'goedit: pick cancel'
 # single dropped backspace stroke legitimately spells it differently
 # (observed SSAVED.TXT) and the pipe is the same.
 vgate_assert 08 serial-contains 'gofiles: watch created '
-vgate_assert 08 python <<'PY'
-import os, sys
-share = os.environ["VG_SHARE"]
-flow = os.path.join(share, "FLOW")
-new = [n for n in os.listdir(flow)
-       if n not in ("NOTE.TXT", "PIC.PNG", "SEL.TXT")]
-if len(new) != 1:
-    sys.exit("want exactly one new file in FLOW, got %r" % new)
-got = open(os.path.join(flow, new[0]), "rb").read()
-if got != b"seeded77":
-    sys.exit("saved %r holds %r, want the pasted seeded77" % (new[0], got))
-print("save-as verified on the share: %s == seeded77 (%d bytes)"
-      % (new[0], len(got)))
-PY
+vgate_assert 08 python-archive tools/gate/spec-support/go-dogfood.pyar assert-08-python-01
 
 # --- M124a: the drag ---------------------------------------------------------
 vgate_assert 08 serial-contains 'gofiles: drag arm NOTE.TXT text/plain len=8'
@@ -2312,102 +1481,21 @@ vgate_assert 08 serial-absent 'exited status=139'
 
 # The journey as ONE ordered chain — each marker located strictly after the
 # one before it, so no leg can pass on a stale or reordered log.
-vgate_assert 08 python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-def at(sub, start=0):
-    i = ser.find(sub, start)
-    if i < 0:
-        sys.exit("missing %r (after %d)" % (sub, start))
-    return i
-i_seat = at("dogfood: seat")
-i_clip = at("clip: stored 8 bytes", i_seat)
-i_gf = at("gofiles: ready", i_clip)
-i_ge = at("goedit: read /host/FLOW/SEL.TXT n=17", i_gf)
-i_present = at("goedit: present", i_ge)
-i_split = at("gotabwm: split v", i_present)
-# App-vs-seat serial positions are NOT contract-pinned: each side drains
-# its own queue on its own M, so whichever is faster wins the byte race
-# (the M121e rule -- "the seat's mirror is processed after delivery";
-# on a loaded host `drag arm` was observed ahead of `saved`). What IS
-# pinned: goedit's chord answers queue in batch order (selpub -> paste ->
-# saved), the seat's `sel pub` RPC cannot predate the batch that sent it,
-# and the pointer script is phase-armed on `split v` so every drag/rail
-# marker follows it in the seat's own stream order.
-i_selpub = at("goedit: selpub n=17", i_present)
-i_paste = at("goedit: paste n=8", i_selpub)
-i_save = at("goedit: saved /host/FLOW/", i_paste)
-i_pub = at("gotabwm: sel pub id=", i_present)
-i_arm = at("gotabwm: drag arm id=", i_split)
-i_ddrop = at("gotabwm: drag drop id=", i_arm)
-i_rclick = at("gotabwm: rail-click", i_ddrop)
-# The drop's Seq=0 notice posts BEFORE the seat's `drag drop` marker and
-# the source's Seq=1 receipt posts AFTER it (drag.go), so goedit's answer
-# anchors on the arm and gofiles' receipt anchors on the drop marker.
-i_drop = at("goedit: drop text/plain n=8", i_arm)
-i_rcpt = at("gofiles: drag end delivered", i_ddrop)
-i_menu = at("gofiles: open with PIC.PNG", i_rclick)
-i_launch = at("gofiles: open launched PIC.PNG handler=GOVIEW.ELF", i_menu)
-i_gv = at("gview: ready", i_launch)
-i_copy = at("gview: copy mime=image/png", i_gv)
-i_term = at("goterm: ready", i_copy)
-i_sp = at("goterm: sel-paste n=17", i_term)
-i_echo = at("goterm: line echo sel-live-ok", i_sp)
-i_done = at("goterm: done status=0", i_echo)
-# M154a (#2926): the M124e delivery is raw staged text, not a wrapped
-# paste — it submits once and stays exactly one submit.
-if ser.count("goterm: line ", i_sp) != 1:
-    sys.exit("sel-paste must remain ONE submit (got %d)"
-             % ser.count("goterm: line ", i_sp))
-i_watch = at("gofiles: watch created ", i_save)
-print("M124f journey chain OK: seat -> clip-seed -> gofiles -> goedit -> "
-      "split | app lane: selpub -> paste -> saved | seat lane: sel-pub "
-      "-> drag-arm -> drop -> rail-click | goedit drop@%d gofiles "
-      "delivered@%d | openwith -> launched -> gview -> copy -> goterm -> "
-      "sel-paste -> echo -> done (watch@%d)" % (i_drop, i_rcpt, i_watch))
-PY
+vgate_assert 08 python-archive tools/gate/spec-support/go-dogfood.pyar assert-08-python-02
 
 # THE pixel proof: GOTERM's own scanout at the moment the pasted command
 # finished — the terminal's green text (the echoed line and its output)
 # painted real ink in the window's first grid rows. Same palette rule as
 # boot 03's pin: count only GREEN-dominant pixels so a painted ghost or
 # plate cannot pass by accident. BGRX raw, 1280x720.
-vgate_assert 08 snapshot 'snap-08-*.raw' <<'PY'
-import sys
-W, H = 1280, 720
-raw = open(sys.argv[1], "rb").read()
-need = W * H * 4
-if len(raw) < need:
-    sys.exit("snapshot is %d bytes, want at least %d (%dx%d BGRX)"
-             % (len(raw), need, W, H))
-def px(x, y):
-    off = (y * W + x) * 4
-    return (raw[off + 2], raw[off + 1], raw[off])
-green = 0
-for y in range(16, 112):
-    for x in range(0, 640):
-        r, g, b = px(x, y)
-        if g > r + 30 and g > b + 30:
-            green += 1
-print("terminal-green pixels in GOTERM's first grid rows: %d" % green)
-assert green >= 50, ("the pasted line painted no terminal ink (%d green px) "
-                     "- the sel-paste->echo chain is not on the scanout" % green)
-PY
+vgate_assert 08 snapshot-archive 'snap-08-*.raw' tools/gate/spec-support/go-dogfood.pyar assert-08-snapshot-01
 
 # Boot 09 wants boot 08's own start state: a restored-empty strip. The
 # M124f journey ends its boot with {GOFILES,GOEDIT,GOVIEW,GOTERM} written
 # to SESSION.TABS, and an M120b restore of those rows would re-exec four
 # clients before the first phase -- so the same tag-level cleanup boot 07
 # ran for boot 08 runs here for boot 09.
-vgate_assert 08 python <<'PY'
-import os, sys
-share = os.environ.get("VG_SHARE")
-if not share:
-    sys.exit("no armed share exported to the assert (vgate_share arm?)")
-open(os.path.join(share, "SESSION.TABS"), "wb").write(b"\x02\x00\x00\x00\x00\x00")
-print("between-run cleanup: empty SESSION.TABS for boot 09 "
-      "(restored-empty: no starter, strip starts at 0)")
-PY
+vgate_assert 08 python-archive tools/gate/spec-support/go-dogfood.pyar assert-08-python-03
 
 # ---------------------------------------------------------------------------
 # M121f (#2569): boot 09 -- the keyboard-only daily-driver journey, one boot
@@ -2647,59 +1735,11 @@ vgate_assert 09 serial-absent 'exited status=139'
 
 # M123e (#2579): no serial-only refusals in this boot -- every `rc=-<n>` /
 # `refuse[d]` line pairs with a UI-surface marker (rules in refusal-pair.py).
-vgate_assert 09 python <<'PY'
-import os
-exec(compile(open(os.path.join(os.environ["RUN_DIR"], "refusal-pair.py")).read(),
-             "refusal-pair.py", "exec"))
-PY
+vgate_assert 09 python-archive tools/gate/spec-support/go-dogfood.pyar assert-09-python-01
 
 # The journey as ONE ordered chain -- each marker located strictly after
 # the one before it, so no leg can pass on a stale or reordered log.
-vgate_assert 09 python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-def at(sub, start=0):
-    i = ser.find(sub, start)
-    if i < 0:
-        sys.exit("missing %r (after %d)" % (sub, start))
-    return i
-i_seat = at("dogfood: seat")
-i_term = at("goterm: ready", i_seat)
-i_edit = at("goedit: present", i_term)
-i_dirty = at("goedit: dirty", i_edit)
-i_hints = at("goedit: hints n=", i_dirty)
-i_hclose = at("goedit: hints close", i_hints)
-# The undo leg pins route AND effect, never their serial order: the kernel
-# delivers the ctrl-z KEY_DOWN straight to the focused app (goedit's own
-# binding reverts the ring) while the seat's `undo id=` names the route when
-# it drains its own event queue — under an input burst that is millions of
-# scheduler-runs after the app's answer (applyUndo's own contract; go-wm-hid
-# run 17 pins the same "not pinned" rule). What IS ordered: app-side the
-# revert follows the escape that closed hints (one input queue), and
-# seat-side the route precedes the move chord (one event queue). The route
-# therefore anchors on the batch's own fire point, not on an app marker.
-i_undo = at("goedit: undo n=0", i_hclose)
-i_uroute = at("gotabwm: undo id=", i_edit)
-i_move = at("gotabwm: reorder ", i_uroute)
-i_pin = at("gotabwm: pin id=", i_move)
-# close+reopen fire before the palette exec so no declare can be in
-# flight to steal the close's target (see the batch comment); both are
-# seat-queue ordered, so the reopen marker follows the close's.
-i_close = at("gotabwm: tab close id=", i_pin)
-i_reopen = at("gotabwm: reopen GOEDIT.ELF", i_close)
-i_popen = at("gotabwm: palette open n=", i_reopen)
-i_pfilter = at("gotabwm: palette filter q=sett n=", i_popen)
-i_pexec = at("gotabwm: palette exec GOSET.ELF", i_pfilter)
-i_gset = at("goset: declare accepted", i_pexec)
-i_edit2 = at("goedit: declare accepted", i_reopen)
-i_rest = at("goedit: state restored", i_edit2)
-i_ok = at("rx-m121f-ok", i_rest)
-print("M121f journey chain OK: seat -> goterm -> goedit -> dirty -> "
-      "hints -> hints-close -> undo(effect@%d) + undo-route@%d -> reorder -> "
-      "pin -> close -> reopen -> palette -> filter -> exec -> state-restored "
-      "(goset declare@%d, edit redeclare@%d)"
-      % (i_undo, i_uroute, i_gset, i_edit2))
-PY
+vgate_assert 09 python-archive tools/gate/spec-support/go-dogfood.pyar assert-09-python-02
 
 # The M121d badge's serial order, as an ordered subsequence (extra lines
 # are legal -- GOTERM's retitle can re-report, and the two trailing
@@ -2709,51 +1749,7 @@ PY
 # after their own markers in either order vs each other -- an async
 # declare against a chord drain is a race both directions. GOSET's
 # Settings badge is pinned only after the palette exec.
-vgate_assert 09 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-lines = [(m.start(), m.group(1), (m.group(2) or "").strip())
-         for m in re.finditer(
-             r"(?m)^gotabwm: focus scope=(\w+)(?: title=(.*))?$", ser)]
-reopen = ser.index("gotabwm: reopen GOEDIT.ELF")
-popen = ser.index("gotabwm: palette open n=")
-pexec = ser.index("gotabwm: palette exec GOSET.ELF")
-
-def match(chain, seq, label):
-    i = 0
-    for want_s, want_t in chain:
-        while i < len(seq) and not (seq[i][1] == want_s
-                                    and seq[i][2].startswith(want_t)):
-            i += 1
-        if i >= len(seq):
-            sys.exit("badge walk: no %r in %s (lines seen: %r)"
-                     % ((want_s, want_t), label, seq))
-        i += 1
-
-# The pinned spine: boot seat -> TERM's declare -> Edit's declare ->
-# the close's term landing (Edit is the only close in the journey and
-# Term is the only other open tab when it fires). The reopen's Edit
-# badge, the palette's seat modal and GOSET's Settings badge are each
-# pinned only after the marker that causes them: an async declare's
-# badge can land before, during, or after the palette's drain.
-match([("seat", ""), ("term", "Term"), ("app", "Edit"),
-       ("term", "Term")],
-      lines, "journey")
-if not any(s == "app" and t.startswith("Edit") and p > reopen
-           for p, s, t in lines):
-    sys.exit("badge walk: no app/Edit badge after the reopen "
-             "(lines seen: %r)" % lines)
-if not any(s == "seat" and p > popen for p, s, t in lines):
-    sys.exit("badge walk: no seat badge after the palette open "
-             "(lines seen: %r)" % lines)
-if not any(s == "app" and t.startswith("Settings") and p > pexec
-           for p, s, t in lines):
-    sys.exit("badge walk: no app/Settings badge after the palette exec "
-             "(lines seen: %r)" % lines)
-print("M121d badge walk OK: seat -> Term -> Edit -> Term(close); "
-      "Edit(reopen), seat(palette) and Settings pinned after their own "
-      "markers only")
-PY
+vgate_assert 09 python-archive tools/gate/spec-support/go-dogfood.pyar assert-09-python-03
 
 # ---------------------------------------------------------------------------
 # The pixel legs -- two kind-4 raws: the palette's plate and the badge's
@@ -2788,54 +1784,7 @@ PY
 # satisfies it; a raw that caught a pre-paint or post-dismiss frame is a
 # latency miss, not a verdict -- but a boot where NO armed frame ever
 # carried the plate fails honestly.
-vgate_assert 09 python <<'PY'
-import glob, os, sys
-from collections import Counter
-W, H = 1280, 720
-files = sorted(f for i in range(3)
-               for f in glob.glob(os.path.join(
-                   os.environ["RUN_DIR"], "snap-09-%d.raw" % i)))
-if not files:
-    sys.exit("no palette-armed snapshots (snap-09-{0,1,2}.raw) captured")
-def px(raw, x, y):
-    o = (y * W + x) * 4
-    return (raw[o + 2], raw[o + 1], raw[o])
-verdicts = []
-for path in files:
-    raw = open(path, "rb").read()
-    if len(raw) < W * H * 4:
-        verdicts.append((os.path.basename(path), "short raw", 0))
-        continue
-    modal = Counter(); accent = ink = plate = total = 0
-    for y in range(30, 700):
-        for x in range(4, 258):
-            r, g, b = px(raw, x, y)
-            total += 1
-            modal[(r, g, b)] += 1
-            if max(abs(r - 0x22), abs(g - 0x2d), abs(b - 0x35)) <= 4 or \
-               max(abs(r - 0x19), abs(g - 0x21), abs(b - 0x27)) <= 4:
-                plate += 1
-            if min(r, g, b) >= 150:
-                ink += 1
-            if abs(r - 0x3b) <= 48 and abs(g - 0x82) <= 48 \
-               and abs(b - 0xf6) <= 48:
-                accent += 1
-    best, best_n = modal.most_common(1)[0]
-    dist = max(abs(best[0] - 0x22), abs(best[1] - 0x2d), abs(best[2] - 0x35))
-    print("%s: palette strip %d px: modal=#%02x%02x%02x n=%d plate=%d "
-          "ink=%d accent=%d" % (os.path.basename(path), total,
-                                best[0], best[1], best[2], best_n,
-                                plate, ink, accent))
-    verdicts.append((os.path.basename(path),
-                     "painted" if (dist <= 4 and plate >= total // 2
-                                   and accent >= 100 and ink >= 100)
-                     else "not the plate", plate))
-if not any(v == "painted" for _, v, _ in verdicts):
-    sys.exit("no armed snapshot caught the painted palette plate: %r"
-             % (verdicts,))
-print("palette plate painted on the scanout in %d of %d armed frames"
-      % (sum(1 for _, v, _ in verdicts if v == "painted"), len(verdicts)))
-PY
+vgate_assert 09 python-archive tools/gate/spec-support/go-dogfood.pyar assert-09-python-04
 
 # snap-09-{3,4}.raw: the M121d badge's own rect -- the same tokens the
 # go-wm-seat run-20 check pins: the ChromeBg panel, the Accent scope
@@ -2846,47 +1795,7 @@ PY
 # an all-black rect while every serial badge leg was green). The badge
 # is persistent chrome: any painted frame proves the leg; a frame that
 # predates the panel's paint is a latency miss, not a verdict.
-vgate_assert 09 python <<'PY'
-import glob, os, sys
-from collections import Counter
-W, H = 1280, 720
-files = sorted(f for i in (3, 4)
-               for f in glob.glob(os.path.join(
-                   os.environ["RUN_DIR"], "snap-09-%d.raw" % i)))
-if not files:
-    sys.exit("no badge-armed snapshots (snap-09-{3,4}.raw) captured")
-def px(raw, x, y):
-    o = (y * W + x) * 4
-    return (raw[o + 2], raw[o + 1], raw[o])
-x0, y0, pw, ph = 1124 - 4 - 216, 720 - 8 - 20, 216, 20
-painted = []
-for path in files:
-    raw = open(path, "rb").read()
-    if len(raw) < W * H * 4:
-        continue
-    modal = Counter(); accent = ink = total = 0
-    for y in range(y0, y0 + ph):
-        for x in range(x0, x0 + pw):
-            r, g, b = px(raw, x, y)
-            total += 1
-            modal[(r, g, b)] += 1
-            if min(r, g, b) >= 150:
-                ink += 1
-            if abs(r - 0x3b) <= 32 and abs(g - 0x82) <= 32 \
-               and abs(b - 0xf6) <= 32:
-                accent += 1
-    best, best_n = modal.most_common(1)[0]
-    dist = max(abs(best[0] - 0x11), abs(best[1] - 0x17), abs(best[2] - 0x1c))
-    print("%s: badge rect %dx%d (%d px): modal=#%02x%02x%02x n=%d "
-          "accent=%d ink=%d" % (os.path.basename(path), pw, ph, total,
-                                best[0], best[1], best[2], best_n,
-                                accent, ink))
-    if dist <= 4 and best_n >= 3000 and accent > ph and ink >= 20:
-        painted.append(os.path.basename(path))
-if not painted:
-    sys.exit("no armed snapshot caught the painted badge rect")
-print("badge rect painted on the scanout in %s" % (painted,))
-PY
+vgate_assert 09 python-archive tools/gate/spec-support/go-dogfood.pyar assert-09-python-05
 
 # ---------------------------------------------------------------------------
 # M190b (#3237): the guest photographs itself. One ctrl-shift-3 makes the
@@ -2920,24 +1829,7 @@ PY
 # tree, so the boot lands on the first-boot workspace — a starter GOSH
 # — and the glob below can only name this boot's shot.
 # ---------------------------------------------------------------------------
-vgate_assert 09 python <<'PY'
-import os, shutil, sys
-share = os.environ.get("VG_SHARE")
-if not share:
-    sys.exit("no armed share exported to the assert (vgate_share arm?)")
-removed = []
-p = os.path.join(share, "SESSION.TABS")
-if os.path.exists(p):
-    os.remove(p)
-    removed.append("SESSION.TABS")
-d = os.path.join(share, "SHOTS")
-if os.path.isdir(d):
-    shutil.rmtree(d)
-    removed.append("SHOTS/")
-print("between-run cleanup: removed " +
-      (", ".join(removed) if removed else "nothing") +
-      " (boot 10 shoots a first-boot strip)")
-PY
+vgate_assert 09 python-archive tools/gate/spec-support/go-dogfood.pyar assert-09-python-06
 
 vgate_file script-10a.txt <<'EOF'
 echo rx-m190b-ok
@@ -2973,85 +1865,7 @@ vgate_assert 10 serial-absent 'gotabwm: shot refused'
 
 # The pixel leg: the share's SHOT-*.png decodes to the scanout's shape,
 # and two pinned rows byte-compare against the armed .raw snapshot.
-vgate_assert 10 python <<'PY'
-import glob, os, struct, sys, zlib
-share = os.environ["VG_SHARE"]
-rd = os.environ["RUN_DIR"]
-
-shots = sorted(glob.glob(os.path.join(share, "SHOTS", "SHOT-*.png")))
-if not shots:
-    sys.exit("no SHOTS/SHOT-*.png on the share after the shot chord")
-path = shots[-1]
-d = open(path, "rb").read()
-if d[:8] != b'\x89PNG\r\n\x1a\n':
-    sys.exit(os.path.basename(path) + " is not a PNG")
-pos = 8
-idat = b''
-w = h = ct = 0
-while pos < len(d):
-    ln, typ = struct.unpack('>I4s', d[pos:pos+8])
-    data = d[pos+8:pos+8+ln]
-    if typ == b'IHDR':
-        w, h, bd, ct = struct.unpack('>IIBB', data[:10])
-    elif typ == b'IDAT':
-        idat += data
-    pos += 12 + ln
-if (w, h) != (1280, 720):
-    sys.exit("SHOT png is %dx%d, want the scanout's 1280x720" % (w, h))
-raw = zlib.decompress(idat)
-bpp = 4 if ct == 6 else 3
-stride = w * bpp
-out = bytearray()
-prev = bytearray(stride)
-i = 0
-for y in range(h):
-    f = raw[i]
-    i += 1
-    line = bytearray(raw[i:i+stride])
-    i += stride
-    if f == 1:
-        for x in range(bpp, stride):
-            line[x] = (line[x] + line[x-bpp]) & 0xff
-    elif f == 2:
-        for x in range(stride):
-            line[x] = (line[x] + prev[x]) & 0xff
-    elif f == 3:
-        for x in range(stride):
-            a = line[x-bpp] if x >= bpp else 0
-            line[x] = (line[x] + ((a + prev[x]) >> 1)) & 0xff
-    elif f == 4:
-        for x in range(stride):
-            a = line[x-bpp] if x >= bpp else 0
-            b = prev[x]
-            c = prev[x-bpp] if x >= bpp else 0
-            p = a + b - c
-            pa, pb, pc = abs(p-a), abs(p-b), abs(p-c)
-            pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
-            line[x] = (line[x] + pr) & 0xff
-    out += line
-    prev = line
-
-snaps = sorted(glob.glob(os.path.join(rd, "snap-10-*.raw")))
-if not snaps:
-    sys.exit("no snap-10-*.raw captured (the shot-saved arm never fired)")
-snap = open(snaps[0], "rb").read()
-if len(snap) < 1280*720*4:
-    sys.exit("snapshot raw is %d bytes, want %d" % (len(snap), 1280*720*4))
-
-# Rows 360 and 600 sit above the bottom chrome band (the toast and the
-# clock live at y 692..712 — the only repaints the armed frame can add).
-# Every RGB triple in each row must equal the raw's BGRX pixel.
-for y in (360, 600):
-    for x in range(1280):
-        o = (y * 1280 + x) * bpp
-        k = (y * 1280 + x) * 4
-        if (out[o], out[o+1], out[o+2]) != (snap[k+2], snap[k+1], snap[k]):
-            sys.exit("row %d x=%d: png #%02x%02x%02x != scanout #%02x%02x%02x"
-                     % (y, x, out[o], out[o+1], out[o+2],
-                        snap[k+2], snap[k+1], snap[k]))
-print("%s %dx%d ctype=%d: rows 360,600 byte-equal to the scanout (%s)"
-      % (os.path.basename(path), w, h, ct, os.path.basename(snaps[0])))
-PY
+vgate_assert 10 python-archive tools/gate/spec-support/go-dogfood.pyar assert-10-python-01
 
 # ---------------------------------------------------------------------------
 # M190e (#3240): the screen lock over the vault credential. Two boots.
@@ -3159,30 +1973,7 @@ vgate_assert 12 serial-contains 'gotabwm: unlocked'
 vgate_assert 12 serial-absent 'gosh: line ls'
 vgate_assert 12 serial-absent 'gosh: line badpass'
 vgate_assert 12 serial-absent 'gotabwm: lock refused'
-vgate_assert 12 python <<'PY'
-import os, sys
-lines = open(os.environ["VG_SER"], errors="replace").read().splitlines()
-def at(marker):
-    for i, l in enumerate(lines):
-        if marker in l:
-            return i
-    sys.exit("missing marker: %r" % marker)
-locked, unlocked = at("gotabwm: locked"), at("gotabwm: unlocked")
-# No hosted-app line while locked: the sink held kernel focus, so ADR 0009
-# had nowhere to deliver — the passphrase field is the seat's alone.
-for i in range(locked, unlocked):
-    if lines[i].startswith("gosh: line") or lines[i].startswith("govault: rcpt"):
-        sys.exit("input reached a hosted app under the curtain: %r" % lines[i])
-# The prompt is live after unlock: unlock restored focus to GOVAULT (the
-# tab the chord found focused), the rail click handed it back to GOSH, and
-# the one Return keyDown answered with an empty 'gosh: line ' submit.
-for l in lines[unlocked:]:
-    if l.rstrip() == "gosh: line":
-        print("lock leg: no hosted input under the curtain; prompt live after unlock")
-        break
-else:
-    sys.exit("no 'gosh: line ' after 'gotabwm: unlocked' — prompt never answered")
-PY
+vgate_assert 12 python-archive tools/gate/spec-support/go-dogfood.pyar assert-12-python-01
 vgate_assert 12 serial-contains 'rx-dogfood-12-ok'
 vgate_assert 12 serial-absent '[EXC] parking:'
 vgate_assert 12 serial-absent 'exited status=139'
@@ -3191,24 +1982,7 @@ vgate_assert 12 serial-absent 'exited status=139'
 # the only tabs, so ctrl-1/ctrl-2 name them) and a SHOTS/ tree holding only
 # this boot's PNG. GOVAULT/VAULT.BIN is deliberately KEPT: boot 12's minted
 # hunter2 credential is the file this boot's lock curtain verifies.
-vgate_assert 12 python <<'PY'
-import os, shutil, sys
-share = os.environ.get("VG_SHARE")
-if not share:
-    sys.exit("no armed share exported to the assert (vgate_share arm?)")
-open(os.path.join(share, "SESSION.TABS"), "wb").write(b"\x02\x00\x00\x00\x00\x00")
-removed = ["SESSION.TABS"]
-d = os.path.join(share, "SHOTS")
-if os.path.isdir(d):
-    shutil.rmtree(d)
-    removed.append("SHOTS/")
-vault = os.path.exists(os.path.join(share, "GOVAULT", "VAULT.BIN"))
-print("between-run cleanup: emptied SESSION.TABS, removed " +
-      ", ".join(removed[1:]) +
-      " (boot 13 restores empty + shoots its own PNG); " +
-      ("GOVAULT/VAULT.BIN kept" if vault else
-       "WARNING: no GOVAULT/VAULT.BIN — boot 13's lock leg will refuse"))
-PY
+vgate_assert 12 python-archive tools/gate/spec-support/go-dogfood.pyar assert-12-python-02
 
 # ---------------------------------------------------------------------------
 # M190f (#3241): the desk journey — the wave's five seat legs chained in ONE
@@ -3314,14 +2088,7 @@ EOF
 # saved n=14 and saved n=5 are both observed honest outcomes (go-edit
 # run 18 drops the count for the same reason). Share-root, not FLOW/ —
 # boot 08 pins `gofiles: list /host/FLOW n=3`.
-vgate_setup_python <<'PY'
-import os
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-with open(os.path.join(share, "DESK.TXT"), "w") as f:
-    f.write("desk\n")
-print("staged DESK.TXT (5 bytes) for the desk journey's GOEDIT")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-dogfood.pyar setup-06
 
 vgate_run 13 -- \
     --via-virtio \
@@ -3421,11 +2188,7 @@ vgate_assert 13 serial-absent '[EXC] parking:'
 vgate_assert 13 serial-absent 'exited status=139'
 
 # M123e (#2579): no serial-only refusals in this boot either.
-vgate_assert 13 python <<'PY'
-import os
-exec(compile(open(os.path.join(os.environ["RUN_DIR"], "refusal-pair.py")).read(),
-             "refusal-pair.py", "exec"))
-PY
+vgate_assert 13 python-archive tools/gate/spec-support/go-dogfood.pyar assert-13-python-01
 
 # The journey as ONE ordered chain. The seat queue is the spine: the
 # clipmenu's open->pick->paste, the shot's save and the PWR pair all print
@@ -3436,162 +2199,11 @@ PY
 # stream (the M121e rule: each side drains its own queue). The badge ->
 # PWR -> locked order is phase-anchored, not a race: the pointer batch
 # fires only after the host sees `rail badge id=`.
-vgate_assert 13 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-lines = ser.splitlines()
-
-def at(sub, start=0):
-    i = ser.find(sub, start)
-    if i < 0:
-        sys.exit("missing %r (after %d)" % (sub, start))
-    return i
-
-def first_after(rx, start):
-    for i, l in enumerate(lines):
-        m = rx.match(l)
-        if m:
-            return i, m
-    sys.exit("missing /%s/" % rx.pattern)
-
-i_seat = at("dogfood: seat")
-i_clip = at("clip: stored 5 bytes", i_seat)
-i_pushA = at("gotabwm: cliphist push mime=text/plain len=5 ", i_clip)
-i_edit = at("goedit: read /host/DESK.TXT n=5", i_pushA)
-i_present = at("goedit: present", i_edit)
-_, clock_m = first_after(re.compile(r"^goclock: open id=(\d+)$"), 0)
-clock_id = clock_m.group(1)
-# Copy B in chords 1 — all app-side, so pinned in GOEDIT's own order and
-# before the push the chords-2 anchor waits on.
-i_dirty = at("goedit: dirty", i_present)
-i_copy = at("goedit: copy n=9", i_dirty)
-i_pushB = at("gotabwm: cliphist push mime=text/plain len=9 ", i_copy)
-i_arm = at("goclock: timer armed 5", i_pushB)
-# The menu half of chords 2 — seat-queue order after the push that
-# released the batch.
-i_open = at("gotabwm: clipmenu open n=2", i_pushB)
-i_pick = at("gotabwm: clipmenu pick i=1 mime=text/plain ", i_open)
-i_paste = at("gotabwm: clipmenu paste id=", i_pick)
-i_lands = at("goedit: paste n=5", i_paste)
-# The shot is synchronous inside the seat's chord dispatch (shotChord):
-# its save pins in the seat stream after the paste menu's return drained.
-i_shot = at("gotabwm: shot saved /host/SHOTS/SHOT-", i_paste)
-i_menufire = at("goedit: menu Save", i_lands)
-i_saved = at("goedit: saved /host/DESK.TXT", i_menufire)
-# The badge's provable pins: it counts the CLOCK's cell (never GOEDIT's),
-# it follows that cell's own toast, and it stands before the PWR open —
-# the pointer batch is armed on this marker.
-badge_i, badge_m = first_after(
-    re.compile(r"^gotabwm: rail badge id=" + clock_id + r" n=(\d+)$"), 0)
-if badge_m.group(1) != "1":
-    sys.exit("first badge on the clock cell is n=%s, want n=1" % badge_m.group(1))
-i_fired = at("goclock: fired timer", i_arm)
-fired_line = ser[:i_fired].count("\n")
-i_popen = at("gotabwm: power open", i_saved)
-popen_line = ser[:i_popen].count("\n")
-i_locked = at("gotabwm: locked", i_popen)
-locked_line = ser[:i_locked].count("\n")
-if not (fired_line < badge_i < popen_line < locked_line):
-    sys.exit("badge order broken: fired@%d badge@%d power-open@%d locked@%d "
-             "— the toast must count while the menu journey is up, before "
-             "the curtain drops" % (fired_line, badge_i, popen_line, locked_line))
-if re.search(r"^gotabwm: rail badge id=" + clock_id + r" n=0$",
-             ser[ser.find("gotabwm: rail badge id=" + clock_id):], re.M):
-    sys.exit("the clock badge cleared without a focus click — the leg's "
-             "one toast should still be counting")
-i_u1 = at("gotabwm: unlock failed", i_locked)
-i_u2 = at("gotabwm: unlock failed", i_u1 + 1)
-i_unlocked = at("gotabwm: unlocked", i_u2)
-# The swallow: the curtain's sink held kernel focus, so no hosted app may
-# print an input-evidence line between locked and unlocked. Painted/fired
-# rows are app OUTPUT (the clock's own cadence), not input — excluded.
-INPUT_EVIDENCE = re.compile(
-    r"^(goedit: (dirty|paste|copy|menu|saved|read|open|close)|"
-    r"goclock: (timer armed|timer refused|tab |sw |alarm))")
-lo, hi = locked_line, ser[:i_unlocked].count("\n")
-for l in lines[lo:hi]:
-    if INPUT_EVIDENCE.match(l):
-        sys.exit("input reached a hosted app under the curtain: %r" % l)
-# Input flows again: the second dirty lands between unlocked and the echo.
-i_dirty2 = at("goedit: dirty", i_unlocked)
-i_ok = at("rx-m190f-ok", i_dirty2)
-print("M190f desk journey chain OK: seat -> clipA@%d -> push -> goedit -> "
-      "goclock(%s) -> copyB@%d -> push -> armed -> menu@%d -> pick -> "
-      "paste@%d -> shot@%d -> save@%d -> badge(n=1 @%d) -> pwr@%d -> "
-      "locked@%d -> swallowed(2 fails) -> unlocked -> dirty2@%d -> rx"
-      % (i_clip, clock_id, i_copy, i_open, i_paste, i_shot,
-         i_saved, badge_i, i_popen, i_locked, i_dirty2))
-PY
+vgate_assert 13 python-archive tools/gate/spec-support/go-dogfood.pyar assert-13-python-02
 
 # The PNG leg: the share's SHOT-*.png is a real decode — signature, IHDR
 # at the scanout's shape, zlib inflate, the four filter kinds undone —
 # and the decoded field is NOT one flat color (the rail, the menubar
 # chrome and the hosted window are on it). Byte-equality against the
 # framebuffer is boot 10's own leg and stays there.
-vgate_assert 13 python <<'PY'
-import glob, os, struct, sys, zlib
-share = os.environ["VG_SHARE"]
-shots = sorted(glob.glob(os.path.join(share, "SHOTS", "SHOT-*.png")))
-if not shots:
-    sys.exit("no SHOTS/SHOT-*.png on the share after the shot chord")
-if len(shots) != 1:
-    sys.exit("want exactly one SHOT-*.png (cleanup keeps this boot's), got %r"
-             % [os.path.basename(s) for s in shots])
-path = shots[0]
-d = open(path, "rb").read()
-if d[:8] != b'\x89PNG\r\n\x1a\n':
-    sys.exit(os.path.basename(path) + " is not a PNG")
-pos = 8
-idat = b''
-w = h = ct = 0
-while pos < len(d):
-    ln, typ = struct.unpack('>I4s', d[pos:pos+8])
-    data = d[pos+8:pos+8+ln]
-    if typ == b'IHDR':
-        w, h, bd, ct = struct.unpack('>IIBB', data[:10])
-    elif typ == b'IDAT':
-        idat += data
-    pos += 12 + ln
-if (w, h) != (1280, 720):
-    sys.exit("SHOT png is %dx%d, want the scanout's 1280x720" % (w, h))
-raw = zlib.decompress(idat)
-bpp = 4 if ct == 6 else 3
-stride = w * bpp
-out = bytearray()
-prev = bytearray(stride)
-i = 0
-for y in range(h):
-    f = raw[i]
-    i += 1
-    line = bytearray(raw[i:i+stride])
-    i += stride
-    if f == 1:
-        for x in range(bpp, stride):
-            line[x] = (line[x] + line[x-bpp]) & 0xff
-    elif f == 2:
-        for x in range(stride):
-            line[x] = (line[x] + prev[x]) & 0xff
-    elif f == 3:
-        for x in range(stride):
-            a = line[x-bpp] if x >= bpp else 0
-            line[x] = (line[x] + ((a + prev[x]) >> 1)) & 0xff
-    elif f == 4:
-        for x in range(stride):
-            a = line[x-bpp] if x >= bpp else 0
-            b = prev[x]
-            c = prev[x-bpp] if x >= bpp else 0
-            p = a + b - c
-            pa, pb, pc = abs(p-a), abs(p-b), abs(p-c)
-            pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
-            line[x] = (line[x] + pr) & 0xff
-    out += line
-    prev = line
-if len(out) != h * stride:
-    sys.exit("decoded %d bytes, want %d (%dx%d bpp=%d)"
-             % (len(out), h * stride, w, h, bpp))
-colors = len(set(bytes(out[i:i+bpp]) for i in range(0, len(out), 977 * bpp)))
-if colors < 2:
-    sys.exit("decoded shot is one flat color — no rail, no chrome, no window")
-print("%s %dx%d ctype=%d decoded; sampled colors=%d"
-      % (os.path.basename(path), w, h, ct, colors))
-PY
+vgate_assert 13 python-archive tools/gate/spec-support/go-dogfood.pyar assert-13-python-03

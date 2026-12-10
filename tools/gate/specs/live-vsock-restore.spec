@@ -69,23 +69,4 @@ vgate_run load -- --vz-restore --vsock --vz-restore-load '$RUN_DIR/vsv' \
 vgate_allow_rc load 0 1
 vgate_assert load output-contains 'VZ-RESTORE: devices=vsock mode=load'
 vgate_assert load output-contains 'VZ-RESTORE: validateSaveRestoreSupport passed'
-vgate_assert load python <<'PY'
-import os
-import re
-from pathlib import Path
-out = Path(os.environ['RUN_DIR'], 'run-%s.out' % os.environ['VG_TAG']).read_bytes()
-if b'VZ-RESTORE: CROSS-PROCESS PASS' in out:
-    # Positive verdict: the restore ran AND the fresh guest connect issued
-    # by the verify command reached the host listener in this process.
-    assert b'VZ-RESTORE: after-restore guest verify=vsock: connected port=1208' in out, out[-600:]
-    assert b'VSOCK: listener accepted guest connect dport=1208' in out, 'restored but the post-restore guest connect never reached the host listener'
-    save_out = Path(os.environ['RUN_DIR'], 'run-save.out').read_bytes()
-    m = re.search(rb'SAVE PASS pid (\d+)', save_out)
-    l = re.search(rb'CROSS-PROCESS PASS restored in pid (\d+)', out)
-    assert m and l and m.group(1) != l.group(1), 'must be two different processes'
-    print('load: CROSS-PROCESS PASS — post-restore guest connect accepted by the host listener')
-else:
-    refusal = b'ERROR: VZ-RESTORE: restore: restoreMachineStateFrom: Error Domain=VZErrorDomain Code=12' in out
-    assert refusal, 'neither CROSS-PROCESS PASS nor the M119e Code=12 bound: ' + out[-600:].decode('utf-8', 'replace')
-    print('load: M119e bound — restoreMachineStateFrom refused Code=12; verdict recorded in docs/hardware-contract.md')
-PY
+vgate_assert load python-archive tools/gate/spec-support/live-vsock-restore.pyar assert-load-python-01

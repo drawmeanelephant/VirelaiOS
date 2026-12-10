@@ -1,0 +1,43 @@
+# vgate-python-archive v1
+# unit setup-01 lines=32
+import os, pathlib, shutil, subprocess, sys
+rd = pathlib.Path(os.environ["RUN_DIR"])
+share = pathlib.Path(os.environ.get("VG_SHARE") or rd / "share")
+tmp = rd / "enforce-build"
+tmp.mkdir(exist_ok=True)
+# One binary, two row names — same-bytes copies are the controlled
+# variable (the live-trust-grants pattern).
+env = dict(os.environ, TMPDIR=str(tmp), GO_BUILD_OUT=str(share),
+           GO_BUILD_NAME="ENPROBE", GO_LDFLAGS_VALUE="-s -w")
+subprocess.run(["bash", "tools/go/build-go.sh", str(rd / "enforce.go")],
+               env=env, check=True)
+for name in ("DENIED", "GRANTED", "MDNSOK"):
+    shutil.copyfile(share / "ENPROBE.ELF", share / (name + ".ELF"))
+os.remove(share / "ENPROBE.ELF")
+# The fleet legs: GOHELLO (rowed, debug+memory+process+file) and GOSH
+# (the serial seat — rowed file,memory,process,debug,term).
+for name, script in (("GOHELLO.ELF", ["tools/go/build-go.sh", "tools/go/hello.go"]),
+                      ("GOSH.ELF", ["tools/go/build-gosh.sh"])):
+    src = pathlib.Path(".build/go") / name
+    if not src.exists():
+        subprocess.run(["bash"] + script, check=True)
+    shutil.copy(src, share / name)
+# The share file the `file` word leg opens.
+(share / "PROBE.TXT").write_text("probe-payload\n")
+# The user grant table: `mode=enforce` posture; GRANTED carries its
+# words, DENIED carries no row -> the M116b ambient floor.
+(share / "GRANTS.TXT").write_text(
+    "#v1 mode=enforce\n"
+    "GRANTED.ELF\t*\tfile,memory,process,debug,net\n"
+    "MDNSOK.ELF\t*\tfile,memory,process,debug,net,net-mdns\n"
+)
+print("enforce fixtures + GRANTS.TXT ok")
+# end setup-01
+# unit setup-02 lines=6
+import os
+rd = os.environ["RUN_DIR"]
+open(os.path.join(rd, "seat.bin"), "wb").write(
+    b"echo seat-green\r"
+)
+print("seat input ok")
+# end setup-02

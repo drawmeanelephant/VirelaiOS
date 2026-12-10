@@ -124,14 +124,7 @@ vgate_name go-wm-hid "issues #1419–#1423 M63a-e + #1563 M71d + #1717 M79f: GOT
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_setup_python <<'PY'
-import runpy
-runpy.run_path("tests/fixtures/desktop/m91/fresh.py")["stage"]({
-    "GOTABWM": "build-gotabwm.sh", "GOEDIT": "build-goedit.sh",
-    "GOTERM": "build-goterm.sh", "GOCALC": "build-gocalc.sh",
-    "GOSET": "build-goset.sh", "GOSH": "build-gosh.sh",
-})
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-wm-hid.pyar setup-01
 
 vgate_file script.txt <<'EOF'
 set GOMAXPROCS=1
@@ -188,102 +181,9 @@ EOF
 # the tab-open marker -- so the trigger is seeded like any other share fixture;
 # a daily session never stages it and gets the live seat (go-wm-seat run 05
 # proves that path end to end).
-vgate_setup_python <<'PY'
-import os
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-with open(os.path.join(share, "GOTABWM.DEMO"), "w") as f:
-    f.write("demo\n")
-print("seeded GOTABWM.DEMO (seat demo mode: bounded choreography)")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-wm-hid.pyar setup-02
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOTABWM.ELF")
-if not os.path.exists(src):
-    sys.exit("GOTABWM.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-gotabwm.sh")
-shutil.copy(src, os.path.join(share, "GOTABWM.ELF"))
-print("staged GOTABWM.ELF into share (%d bytes)" %
-      os.path.getsize(os.path.join(share, "GOTABWM.ELF")))
-src = os.path.join(".build", "go", "GOEDIT.ELF")
-if not os.path.exists(src):
-    sys.exit("GOEDIT.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-goedit.sh")
-shutil.copy(src, os.path.join(share, "GOEDIT.ELF"))
-print("staged GOEDIT.ELF into share (%d bytes)" %
-      os.path.getsize(os.path.join(share, "GOEDIT.ELF")))
-src = os.path.join(".build", "go", "GOTERM.ELF")
-if not os.path.exists(src):
-    sys.exit("GOTERM.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-goterm.sh")
-shutil.copy(src, os.path.join(share, "GOTERM.ELF"))
-print("staged GOTERM.ELF into share (%d bytes)" %
-      os.path.getsize(os.path.join(share, "GOTERM.ELF")))
-src = os.path.join(".build", "go", "GOCALC.ELF")
-if not os.path.exists(src):
-    sys.exit("GOCALC.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-gocalc.sh")
-shutil.copy(src, os.path.join(share, "GOCALC.ELF"))
-print("staged GOCALC.ELF into share (%d bytes)" %
-      os.path.getsize(os.path.join(share, "GOCALC.ELF")))
-# M82c (#1770): run 08 opens the shortcuts registry in the GO panel.
-src = os.path.join(".build", "go", "GOSET.ELF")
-if not os.path.exists(src):
-    sys.exit("GOSET.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-goset.sh")
-shutil.copy(src, os.path.join(share, "GOSET.ELF"))
-print("staged GOSET.ELF into share (%d bytes)" %
-      os.path.getsize(os.path.join(share, "GOSET.ELF")))
-src = os.path.join(".build", "go", "GOSH.ELF")
-if not os.path.exists(src):
-    sys.exit("GOSH.ELF missing - build it first: bash tools/go/build-gosh.sh")
-shutil.copy(src, os.path.join(share, "GOSH.ELF"))
-# M190c (#3238): run 22's badge leg needs a toast poster — GOCLOCK's
-# timer fires vi.Notify.
-src = os.path.join(".build", "go", "GOCLOCK.ELF")
-if not os.path.exists(src):
-    sys.exit("GOCLOCK.ELF missing - build it first: bash tools/go/build-goclock.sh")
-shutil.copy(src, os.path.join(share, "GOCLOCK.ELF"))
-# M121e (#2568): run 17's GOFILES trash leg — one file so 'd' selects it.
-src = os.path.join(".build", "go", "GOFILES.ELF")
-if not os.path.exists(src):
-    sys.exit("GOFILES.ELF missing - build it first: bash tools/go/build-files.sh")
-shutil.copy(src, os.path.join(share, "GOFILES.ELF"))
-fmu = os.path.join(share, "FMUNDO")
-os.makedirs(fmu, exist_ok=True)
-with open(os.path.join(fmu, "NOTE.TXT"), "w") as f:
-    f.write("m121e trash-restore\n")
-# M191b (#3243): run 21's filename hit — a one-file dir so the reveal
-# verb's `GOFILES.ELF /host/AALV` lands with VERB.TXT the selected row.
-# The name sorts first among the share's directories, and the kernel's
-# DirList page is 16 entries with dirs first: a later name (LV) fell off
-# the page once the staged share filled up, and the walk never saw it.
-lv = os.path.join(share, "AALV")
-os.makedirs(lv, exist_ok=True)
-with open(os.path.join(lv, "VERB.TXT"), "w") as f:
-    f.write("m191b launcher verbs\n")
-ed = os.path.join(share, "EDIT")
-os.makedirs(ed, exist_ok=True)
-seed = os.path.join(ed, "SEED.TXT")
-with open(seed, "wb") as f:
-    f.write(b"seed-line\n")
-# Run 17 re-seeds from this copy: earlier runs rewrite EDIT/SEED.TXT, so
-# the undo leg needs the exact original bytes moved back into place.
-with open(os.path.join(share, "SEED10.TXT"), "wb") as f:
-    f.write(b"seed-line\n")
-print("seeded %s (%d bytes)" % (seed, os.path.getsize(seed)))
-with open(os.path.join(ed, "M87.TXT"), "wb") as f:
-    f.write(b"seed-line\n")
-with open(os.path.join(share, "SETTINGS.TXT"), "w") as f:
-    f.write("#v2\nwm=none\n")
-print("seeded SETTINGS.TXT (wm=none: shim-only boot, explicit seat opt-in)")
-with open(os.path.join(share, "SECRETS.TXT"), "w") as f:
-    f.write("#v1\nvsock-input\t0\t" + "5a" * 32 + "\n")
-print("seeded SECRETS.TXT (vsock-input)")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-wm-hid.pyar setup-03
 
 vgate_run 01 -- \
     --screen '$RUN_DIR/screen' \
@@ -324,126 +224,8 @@ vgate_assert 01 serial-contains 'rx-gotabwm-hid-ok'
 vgate_assert 01 serial-absent 'goterm: line '
 vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 serial-absent 'exited status=139'
-vgate_assert 01 python <<'PY'
-import os, re
-
-serial = open(os.environ["VG_SER"], errors="replace").read()
-def kernel_presents(marker):
-    match = re.search(
-        re.escape(marker) + r".*?dui: windows=\d+ focused=\d+ presents=(\d+)",
-        serial, re.S)
-    if not match:
-        raise SystemExit("missing seat-owned kernel-present checkpoint: " + marker)
-    return int(match.group(1))
-
-before = kernel_presents("m87-seat-flush-before")
-after = kernel_presents("m87-seat-flush-after")
-if before != after:
-    raise SystemExit(f"kernel flushed over the owning seat: {before} -> {after}")
-print(f"console/app-load batches preserve exclusive seat presentation: kernel presents={after}")
-PY
-vgate_assert 01 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read().splitlines()
-order_re = re.compile(
-    r"^gotabwm: order ids=(\d+),(\d+) pin=(\d),(\d) focus=(\d+)$")
-rail2_re = re.compile(r"^gotabwm: rail n=2 focus=(\d+) space=\d+$")
-click_re = re.compile(r"^gotabwm: rail-click id=(\d+)$")
-edit_re = re.compile(r"^goedit: open id=(\d+)$")
-term_re = re.compile(r"^goterm: open id=(\d+)$")
-
-def first_after(prefix):
-    for i, line in enumerate(ser):
-        if line.startswith(prefix):
-            return i
-    sys.exit("missing %s" % prefix)
-
-def first_match(rx):
-    for i, line in enumerate(ser):
-        m = rx.match(line)
-        if m:
-            return i, m
-    sys.exit("missing /%s/" % rx.pattern)
-
-def first_order_after(start):
-    for line in ser[start + 1:]:
-        m = order_re.match(line)
-        if m:
-            return m
-    sys.exit("no order line after index %d" % start)
-
-edit_i, edit_m = first_match(edit_re)
-term_i, term_m = first_match(term_re)
-rail_i, rail_m = first_match(rail2_re)
-click_i, click_m = first_match(click_re)
-if click_i <= rail_i:
-    sys.exit("rail-click must follow rail n=2 (rail@%d click@%d)" % (
-        rail_i, click_i))
-click_id = click_m.group(1)
-edit_id = edit_m.group(1)
-term_id = term_m.group(1)
-if click_id != edit_id:
-    sys.exit("rail-click id=%s is not GOEDIT id=%s (GOTERM id=%s)" % (
-        click_id, edit_id, term_id))
-if click_id == term_id:
-    sys.exit("rail-click focused GOTERM id=%s" % term_id)
-if click_id == rail_m.group(1):
-    sys.exit("rail-click did not move focus (still %s)" % click_id)
-
-click_o = first_order_after(click_i)
-if click_o.group(5) != click_id:
-    sys.exit("order after rail-click focus=%s want %s: %s" % (
-        click_o.group(5), click_id, click_o.group(0)))
-if click_o.group(1) != click_id:
-    sys.exit("clicked cell 0 but order left id=%s want %s: %s" % (
-        click_o.group(1), click_id, click_o.group(0)))
-
-dirty_i = first_after("goedit: dirty")
-if dirty_i <= click_i:
-    sys.exit("goedit: dirty must follow rail-click (click@%d dirty@%d)" % (
-        click_i, dirty_i))
-saved_i = first_after("goedit: saved /host/EDIT/SEED.TXT n=13")
-if saved_i <= dirty_i:
-    sys.exit("goedit: saved must follow dirty (dirty@%d saved@%d)" % (
-        dirty_i, saved_i))
-
-pin_i = first_after("gotabwm: pin id=")
-alt_i = first_after("gotabwm: alt-tab id=")
-if alt_i <= saved_i:
-    sys.exit("alt-tab must follow GOEDIT save (saved@%d alt@%d)" % (
-        saved_i, alt_i))
-# The demo choreography can pin the focused tab before the chord batch
-# lands (observed 2026-11-17: pin@397, save@405). The chord's own outcome
-# is the pin BIT in the orders around it — Pin() honestly no-ops on an
-# already-pinned tab, so anchoring on "the first pin marker" would race
-# the choreography. Read the last order before the chord's alt-tab and
-# the first order after it instead: pin set, then focus changed.
-def order_before(start):
-    for i in range(start - 1, -1, -1):
-        m = order_re.match(ser[i])
-        if m:
-            return m
-    sys.exit("no order line before index %d" % start)
-
-pin_o = order_before(alt_i)
-alt_o = first_order_after(alt_i)
-if pin_o.group(3) != "1" and pin_o.group(4) != "1":
-    sys.exit("pin chord left no pin bit: %s" % pin_o.group(0))
-if alt_o.group(5) == pin_o.group(5):
-    sys.exit("alt-tab did not change focus (still %s): pin=%s alt=%s" % (
-        pin_o.group(5), pin_o.group(0), alt_o.group(0)))
-if "1" not in (alt_o.group(3), alt_o.group(4)):
-    sys.exit("pin bit lost after alt-tab: %s" % alt_o.group(0))
-
-share = os.environ["VG_SHARE"]
-path = os.path.join(share, "EDIT", "SEED.TXT")
-want = b"seed-line\nXYZ"
-got = open(path, "rb").read()
-if got != want:
-    sys.exit("SAVED CONTENT MISMATCH: got %r want %r" % (got, want))
-print("rail-click GOEDIT id=%s (was focus %s) dirty then saved %r then pin %s then focus %s -> %s" % (
-    click_id, rail_m.group(1), got, pin_o.group(0), pin_o.group(5), alt_o.group(5)))
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-01-python-01
+vgate_assert 01 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-01-python-02
 
 vgate_run 02 -- \
     --screen '$RUN_DIR/screen-02' \
@@ -473,64 +255,7 @@ vgate_assert 02 serial-contains 'rx-gotabwm-hid-drag-ok'
 vgate_assert 02 serial-absent 'goterm: line '
 vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 serial-absent 'exited status=139'
-vgate_assert 02 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read().splitlines()
-order_re = re.compile(
-    r"^gotabwm: order ids=(\d+),(\d+) pin=(\d),(\d) focus=(\d+)$")
-rail2_re = re.compile(r"^gotabwm: rail n=2 focus=(\d+) space=\d+$")
-click_re = re.compile(r"^gotabwm: rail-click id=(\d+)$")
-reorder_re = re.compile(r"^gotabwm: reorder (\d+)->(\d+)$")
-
-def first_match(rx):
-    for i, line in enumerate(ser):
-        m = rx.match(line)
-        if m:
-            return i, m
-    sys.exit("missing /%s/" % rx.pattern)
-
-def first_order_after(start):
-    for line in ser[start + 1:]:
-        m = order_re.match(line)
-        if m:
-            return m
-    sys.exit("no order line after index %d" % start)
-
-def first_match_after(rx, start):
-    for i, line in enumerate(ser[start + 1:], start + 1):
-        m = rx.match(line)
-        if m:
-            return i, m
-    sys.exit("missing /%s/ after index %d" % (rx.pattern, start))
-
-rail_i, rail_m = first_match(rail2_re)
-click_i, click_m = first_match(click_re)
-if click_i <= rail_i:
-    sys.exit("rail-click must follow rail n=2 (rail@%d click@%d)" % (
-        rail_i, click_i))
-click_id = click_m.group(1)
-if click_id == rail_m.group(1):
-    sys.exit("rail-click did not move focus (still %s)" % click_id)
-
-click_o = first_order_after(click_i)
-if click_o.group(5) != click_id:
-    sys.exit("order after rail-click focus=%s want %s: %s" % (
-        click_o.group(5), click_id, click_o.group(0)))
-if click_o.group(1) != click_id:
-    sys.exit("clicked cell 0 but order left id=%s want %s: %s" % (
-        click_o.group(1), click_id, click_o.group(0)))
-
-reo_i, reo_m = first_match_after(reorder_re, click_i)
-if reo_m.group(1) != "0" or reo_m.group(2) != "1":
-    sys.exit("HID drag must be 0->1, got %s->%s" % (
-        reo_m.group(1), reo_m.group(2)))
-reo_o = first_order_after(reo_i)
-if (reo_o.group(1), reo_o.group(2)) != (click_o.group(2), click_o.group(1)):
-    sys.exit("drag did not flip ids: click=%s drag=%s" % (
-        click_o.group(0), reo_o.group(0)))
-print("HID drag rail-click id=%s (was focus %s) flip %s" % (
-    click_id, rail_m.group(1), reo_o.group(0)))
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-02-python-01
 
 vgate_file script2-launch.txt <<'EOF'
 dui focus 0
@@ -580,71 +305,7 @@ vgate_assert 03 serial-absent 'NOTEPAD.ELF'
 vgate_assert 03 serial-absent 'CALC.BIN'
 vgate_assert 03 serial-absent '[EXC] parking:'
 vgate_assert 03 serial-absent 'exited status=139'
-vgate_assert 03 python <<'PY'
-import os, sys
-share = os.environ["VG_SHARE"]
-manifest = open(os.path.join(share, "APPS.TXT"), errors="replace").read()
-bins = []
-for line in manifest.splitlines():
-    s = line.strip()
-    if not s or s.startswith("#") or "|" not in s:
-        continue
-    bins.append(s.split("|", 1)[0].strip())
-need = {"GOCALC.ELF", "NOTE.ELF", "GOEDIT.ELF", "GOFILES.ELF", "WEB.ELF",
-        # M71f (#1565): the settings panel is the Go GOSET.ELF now, so the
-        # catalogue must carry it -- and must NOT offer the retired Zig
-        # SETTINGS.BIN (also in the forbidden list below), which is the whole
-        # point of the deletion: no path may launch the dead panel.
-        "GOSET.ELF",
-        # M71g (#1566): TOP.BIN and SYSMON.BIN are retired into the one Go
-        # GOTOP.ELF, so the catalogue must carry it and must NOT still offer
-        # either Zig program (both in the forbidden list below) -- the
-        # deletion cannot be quietly undone by an APPS.TXT row.
-        "GOTOP.ELF",
-        # M71h (#1567): and the image viewer, GOVIEW.ELF, in place of the
-        # retired Zig VIEW.BIN. The catalogue is how a docked app is actually
-        # reached, so this is where the deletion has to hold -- a leftover
-        # manifest row would keep launching a binary that no longer exists.
-        "GOVIEW.ELF"}
-if not need.issubset(set(bins)):
-    sys.exit("APPS.TXT missing daily set: %s" % sorted(need - set(bins)))
-if "GOSH.ELF" not in bins and "GOTERM.ELF" not in bins:
-    sys.exit("APPS.TXT missing GOSH.ELF and GOTERM.ELF")
-for bad in ("NOTEPAD.ELF", "CALC.BIN", "CALC.ELF", "FILE.ELF", "DESKTOP.ELF",
-            "SETTINGS.BIN", "TOP.BIN", "SYSMON.BIN", "VIEW.BIN"):
-    if bad in bins:
-        sys.exit("APPS.TXT still offers %s" % bad)
-if "TABWM.BIN" in bins:
-    # named fallback is allowed; dock=true is not
-    for line in manifest.splitlines():
-        if line.strip().startswith("TABWM.BIN") and "dock=true" in line:
-            sys.exit("TABWM.BIN must not be a default dock target")
-ser = open(os.environ["VG_SER"], errors="replace").read().splitlines()
-def first_after(prefix):
-    for i, line in enumerate(ser):
-        if line.startswith(prefix):
-            return i
-    sys.exit("missing %s" % prefix)
-open_i = first_after("gotabwm: launcher open n=")
-filt_i = first_after("gotabwm: launcher filter q=calc n=")
-exec_i = first_after("gotabwm: launcher exec GOCALC.ELF")
-if filt_i <= open_i:
-    sys.exit("filter must follow open (open@%d filter@%d)" % (open_i, filt_i))
-if exec_i <= filt_i:
-    sys.exit("exec must follow filter (filter@%d exec@%d)" % (filt_i, exec_i))
-print("launcher open@%d filter@%d exec@%d catalog honest" % (
-    open_i, filt_i, exec_i))
-# Run 04 is seat-only and needs an empty strip on arrival: the seat's two-tab
-# choreography in run 02 wrote SESSION.TABS (M62e `session write n=2`), and a
-# later boot that restores it sets stripDone, which skips the single-tab close
-# run 04's chord trigger waits on (observed 2026-09-21: run 03 and 04 both
-# logged `session load n=2`). Drop it here, the same way go-wm-tabs clears it
-# before its last boot.
-stale = os.path.join(os.environ["VG_SHARE"], "SESSION.TABS")
-if os.path.exists(stale):
-    os.remove(stale)
-    print("cleared SESSION.TABS for run 04")
-PY
+vgate_assert 03 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-03-python-01
 
 # ---------------------------------------------------------------------------
 # Run 04 (M71d / #1563, M48 BT1): the reopen chord.
@@ -704,42 +365,7 @@ vgate_assert 04 serial-contains 'wm: unregistered, shim resumed'
 vgate_assert 04 serial-contains 'rx-gotabwm-bt1-ok'
 vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 serial-absent 'exited status=139'
-vgate_assert 04 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read().splitlines()
-
-def first_after(prefix, start=0):
-    for i in range(start, len(ser)):
-        if ser[i].startswith(prefix):
-            return i
-    sys.exit("missing %s after %d" % (prefix, start))
-
-close_i = first_after("gotabwm: tab close id=")
-reopen_i = first_after("gotabwm: reopen GOCALC.ELF")
-if reopen_i <= close_i:
-    sys.exit("reopen must follow the close that recorded the bin (close@%d reopen@%d)" %
-             (close_i, reopen_i))
-# The seat's own markers are the authoritative evidence: the re-exec'd app
-# declared over WM_RPC and joined the strip as a fresh tab.
-# NOT asserted: `exec: loaded GOCALC.ELF`, which is the MONITOR's exec-command
-# echo. The seat's vi.Exec goes through the ADR 0007 slot-28 syscall and does
-# not print it (measured 2026-09-21: exactly one such line, the script2 exec).
-opens = [i for i, l in enumerate(ser) if l.startswith("gotabwm: tab open id=")]
-if len(opens) < 2:
-    sys.exit("want 2 tab opens (initial + reopen), got %d" % len(opens))
-if len([i for i in opens if i > reopen_i]) < 1:
-    sys.exit("want an open after the reopen chord (reopen@%d opens=%s)" % (reopen_i, opens))
-# Each re-exec is a real process that runs to a clean exit, not a fake ack.
-# Substring match, the house serial-contains semantic: teardown-time console
-# output can interleave a byte fragment onto the marker's line (measured
-# 2026-09-24: `40gocalc OK` while tasks were tearing down). The marker itself
-# is the evidence; an exact-line check rejected a real clean exit.
-exits = [i for i, l in enumerate(ser) if "gocalc OK" in l]
-if len(exits) < 2:
-    sys.exit("want 2 GOCALC processes to exit cleanly, got %d" % len(exits))
-print("BT1 reopen: close@%d reopen@%d; %d tab opens, %d clean GOCALC exits" % (
-    close_i, reopen_i, len(opens), len(exits)))
-PY
+vgate_assert 04 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-04-python-01
 
 # ---------------------------------------------------------------------------
 # Run 05 (M71d / #1563, M48 BT1): the duplicate chord.
@@ -785,40 +411,7 @@ vgate_assert 05 serial-contains 'wm: unregistered, shim resumed'
 vgate_assert 05 serial-contains 'rx-gotabwm-bt1-dup-ok'
 vgate_assert 05 serial-absent '[EXC] parking:'
 vgate_assert 05 serial-absent 'exited status=139'
-vgate_assert 05 python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], errors="replace").read().splitlines()
-
-def first_after(prefix, start=0):
-    for i in range(start, len(ser)):
-        if ser[i].startswith(prefix):
-            return i
-    sys.exit("missing %s after %d" % (prefix, start))
-
-open_i = first_after("gotabwm: tab open id=")
-dup_i = first_after("gotabwm: duplicate GOCALC.ELF")
-if dup_i <= open_i:
-    sys.exit("duplicate must follow the focused tab's open (open@%d dup@%d)" %
-             (open_i, dup_i))
-opens = [i for i, l in enumerate(ser) if l.startswith("gotabwm: tab open id=")]
-if len(opens) < 2:
-    sys.exit("want 2 tab opens (initial + clone), got %d" % len(opens))
-if len([i for i in opens if i > dup_i]) < 1:
-    sys.exit("want an open after the duplicate chord (dup@%d opens=%s)" % (dup_i, opens))
-# Each re-exec is a real process that runs to a clean exit, not a fake ack.
-# Substring match, the house serial-contains semantic: teardown-time console
-# output can interleave a byte fragment onto the marker's line (measured
-# 2026-09-24: `40gocalc OK` while tasks were tearing down). The marker itself
-# is the evidence; an exact-line check rejected a real clean exit.
-exits = [i for i, l in enumerate(ser) if "gocalc OK" in l]
-if len(exits) < 2:
-    sys.exit("want 2 GOCALC processes to exit cleanly, got %d" % len(exits))
-# The clone put a SECOND tab on the strip: the rail is n=2 with the clone focused.
-if not any(l.startswith("gotabwm: rail n=2 focus=") and i > dup_i for i, l in enumerate(ser)):
-    sys.exit("duplicate left no n=2 rail after the chord")
-print("BT1 dup: open@%d duplicate@%d; %d tab opens, %d clean GOCALC exits" % (
-    open_i, dup_i, len(opens), len(exits)))
-PY
+vgate_assert 05 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-05-python-01
 
 # ---------------------------------------------------------------------------
 # Run 06 (M79b / #1705): the close-x button and hover highlight.
@@ -876,38 +469,7 @@ vgate_assert 06 serial-contains 'wm: unregistered, shim resumed'
 vgate_assert 06 serial-contains 'rx-gotabwm-hid-ok'
 vgate_assert 06 serial-absent '[EXC] parking:'
 vgate_assert 06 serial-absent 'exited status=139'
-vgate_assert 06 python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], errors="replace").read().splitlines()
-
-def first_after(prefix, start=0):
-    for i in range(start, len(ser)):
-        if ser[i].startswith(prefix):
-            return i
-    sys.exit("missing %s after %d" % (prefix, start))
-
-hover_i = first_after("gotabwm: rail-hover id=")
-close_i = first_after("gotabwm: tab close id=")
-if close_i <= hover_i:
-    sys.exit("the close-x must follow the hover (hover@%d close@%d)" % (hover_i, close_i))
-hover_id = ser[hover_i].split("id=")[1]
-close_id = ser[close_i].split("id=")[1]
-if hover_id != close_id:
-    sys.exit("hover named id=%s but the close-x closed id=%s" % (hover_id, close_id))
-# Hit-test honesty: between the hover and the close there is no focus change
-# and no rail click -- the close-x closes a BUTTON, not a cell.
-for i in range(hover_i, close_i):
-    if ser[i].startswith(("gotabwm: rail-click id=", "gotabwm: tab focus id=", "gotabwm: host focus id=")):
-        sys.exit("focus changed before the close-x (line %d: %s)" % (i, ser[i]))
-rail_i = -1
-for i in range(close_i, len(ser)):
-    if ser[i].startswith("gotabwm: rail n=1 focus="):
-        rail_i = i
-        break
-if rail_i < 0:
-    sys.exit("the rail marker never dropped to n=1 after the close-x")
-print("M79b: hover@%d id=%s close-x@%d rail n=1@%d" % (hover_i, hover_id, close_i, rail_i))
-PY
+vgate_assert 06 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-06-python-01
 
 # ---------------------------------------------------------------------------
 # Run 07 (M79f / #1717): Ctrl+Tab and Ctrl+2 across a three-tab strip.
@@ -957,87 +519,7 @@ vgate_assert 07 serial-contains 'wm: unregistered, shim resumed'
 vgate_assert 07 serial-contains 'rx-gotabwm-hid-ok'
 vgate_assert 07 serial-absent '[EXC] parking:'
 vgate_assert 07 serial-absent 'exited status=139'
-vgate_assert 07 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read().splitlines()
-
-def first_after(prefix, start=0):
-    for i in range(start + 1, len(ser)):
-        if ser[i].startswith(prefix):
-            return i
-    sys.exit("missing %s after %d" % (prefix, start))
-
-def first_match(rx):
-    for i, line in enumerate(ser):
-        m = rx.match(line)
-        if m:
-            return i, m
-    sys.exit("missing /%s/" % rx.pattern)
-
-def first_order_after(start):
-    rx = re.compile(
-        r"^gotabwm: order ids=(\d+),(\d+),(\d+) pin=(\d),(\d),(\d) focus=(\d+)$")
-    for i in range(start + 1, len(ser)):
-        m = rx.match(ser[i])
-        if m:
-            return i, m
-    sys.exit("no order after index %d" % start)
-
-edit_i, edit_m = first_match(re.compile(r"^goedit: open id=(\d+)$"))
-term_i, term_m = first_match(re.compile(r"^goterm: open id=(\d+)$"))
-calc_i, calc_m = first_match(re.compile(r"^gocalc: open id=(\d+)$"))
-rail_i, rail_m = first_match(re.compile(r"^gotabwm: rail n=3 focus=(\d+) space=\d+$"))
-wrap_i = first_after("gotabwm: alt-tab id=", rail_i)
-if wrap_i <= max(edit_i, term_i, calc_i):
-    sys.exit("M79f chords must follow all three client opens")
-# The rail's cell order is the SEAT's host order — the three execs race,
-# so the clients' own open-marker order need not match it (observed
-# 2026-10-18 under load: declares landed 4,5,3 while the client markers
-# printed 3,4,5). Read the seat's tab-open chain instead.
-ids = []
-for line in ser:
-    m = re.match(r"^gotabwm: tab open id=(\d+)$", line)
-    if m:
-        ids.append(int(m.group(1)))
-    if len(ids) == 3:
-        break
-if len(set(ids)) != 3:
-    sys.exit("seat tab-open chain is not three distinct ids: %s" % (ids,))
-ids = tuple(ids)
-start = ids.index(int(rail_m.group(1)))
-want_wrap = ids[(start + 1) % len(ids)]
-# Ctrl+2 selects the second RAIL cell — under the MRU rail that is the
-# wrap order's second entry, not the open order's.
-want_direct = None  # resolved after the wrap order is read
-
-wrap_o_i, wrap_o = first_order_after(wrap_i)
-direct_i = first_after("gotabwm: alt-tab id=", wrap_i)
-direct_o_i, direct_o = first_order_after(direct_i)
-if not (rail_i < wrap_i < wrap_o_i < direct_i < direct_o_i):
-    sys.exit("chord marker/order chain out of order")
-# The rail now MRU-orders: a wrap chord pulls the focused cell to the
-# front, a direct chord focuses without reordering. The contract below
-# checks the observed orders against exactly that rule, not the older
-# tab-open-order invariant.
-wrap_order = tuple(int(wrap_o.group(i)) for i in range(1, 4))
-want_order = (want_wrap,) + tuple(i for i in ids if i != want_wrap)
-if wrap_order != want_order:
-    sys.exit("wrap chord order: got %s want %s (focused-first MRU)" %
-             (wrap_order, want_order))
-direct_order = tuple(int(direct_o.group(i)) for i in range(1, 4))
-if direct_order != wrap_order:
-    sys.exit("direct chord reordered the rail: got %s want %s" %
-             (direct_order, wrap_order))
-want_direct = wrap_order[1]
-if int(wrap_o.group(7)) != want_wrap:
-    sys.exit("Ctrl+Tab focused %s want next rail cell %s" % (
-        wrap_o.group(7), want_wrap))
-if int(direct_o.group(7)) != want_direct:
-    sys.exit("Ctrl+2 focused %s want second rail cell %s" % (
-        direct_o.group(7), want_direct))
-print("M79f: focus %s --ctrl-tab--> %s --ctrl-2--> %s across three tabs" % (
-    rail_m.group(1), wrap_o.group(7), direct_o.group(7)))
-PY
+vgate_assert 07 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-07-python-01
 
 # ---------------------------------------------------------------------------
 # Run 08 (M82c / #1770): the global shortcuts registry and the conflict
@@ -1124,57 +606,7 @@ vgate_assert 08 serial-contains 'wm: unregistered, shim resumed'
 vgate_assert 08 serial-contains 'rx-gotabwm-chords-ok'
 vgate_assert 08 serial-absent '[EXC] parking:'
 vgate_assert 08 serial-absent 'exited status=139'
-vgate_assert 08 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read().splitlines()
-
-def first_after(prefix, start=0):
-    for i in range(start, len(ser)):
-        if ser[i].startswith(prefix):
-            return i
-    sys.exit("missing %s" % prefix)
-
-reg_i = first_after("gotabwm: registered")
-ref_i = first_after(
-    "gotabwm: chords refused chord conflict: ctrl+shift+p at seat owned by seat and FIXTURE.ELF")
-sum_i = first_after("gotabwm: chords n=")
-if not (reg_i < ref_i < sum_i):
-    sys.exit("prologue out of order (registered@%d refused@%d summary@%d)" % (
-        reg_i, ref_i, sum_i))
-m = re.match(r"^gotabwm: chords n=(\d+) seat=(\d+) kernel=(\d+) app=(\d+)$", ser[sum_i])
-if not m:
-    sys.exit("summary line malformed: %s" % ser[sum_i])
-n, seat, kernel, app = map(int, m.groups())
-if not (n == seat + kernel + app and min(seat, kernel, app) > 0):
-    sys.exit("summary counts inconsistent: %s" % ser[sum_i])
-
-# The dump is the whole table: one line per row, and no (chord, scope) pair
-# twice — the checker's invariant, observed on the serial.
-rows = [l for l in ser if l.startswith("gotabwm: chord ")]
-if len(rows) != n:
-    sys.exit("dumped %d rows for n=%d" % (len(rows), n))
-seen = set()
-for r in rows:
-    body = r[len("gotabwm: chord "):]
-    chord = body.split(" owner=")[0]
-    scope = body.split(" scope=")[1].split(" ")[0]
-    if (chord, scope) in seen:
-        sys.exit("two rows for %s at %s" % (chord, scope))
-    seen.add((chord, scope))
-
-# The GO panel's view: opened after the refusal, and its size is the table.
-goset_i = first_after("goset: open id=")
-view_i = first_after("goset: shortcuts n=")
-if view_i <= goset_i:
-    sys.exit("the shortcuts view must follow the panel's open (open@%d view@%d)" % (
-        goset_i, view_i))
-vm = re.search(r"goset: shortcuts n=(\d+)", ser[view_i])
-if int(vm.group(1)) != n:
-    sys.exit("GOSET rendered n=%s, seat dumped n=%d" % (vm.group(1), n))
-print("M82c: refused@%d summary@%d n=%d (%d seat, %d kernel, %d app); "
-      "%d dumped rows all unique per (chord, scope); GOSET view@%d" % (
-          ref_i, sum_i, n, seat, kernel, app, len(rows), view_i))
-PY
+vgate_assert 08 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-08-python-01
 
 # ---------------------------------------------------------------------------
 # Run 09 (M83d2 / #1786): the persisted DE table at the measured kernel path.
@@ -1214,15 +646,7 @@ vgate_assert 09 serial-contains 'goedit: saved /host/EDIT/SEED.TXT'
 vgate_assert 09 serial-contains 'rx-gotabwm-hid-ok'
 vgate_assert 09 serial-absent '[EXC] parking:'
 vgate_assert 09 serial-absent 'exited status=139'
-vgate_assert 09 python <<'PY'
-import os, sys
-path = os.path.join(os.environ["VG_SHARE"], "EDIT", "SEED.TXT")
-got = open(path, "rb").read()
-want = "seed-line\nXYZzyZö".encode("utf-8")
-if got != want:
-    sys.exit("DE kernel keymap saved %r, want %r" % (got, want))
-print("DE keymap: physical y,z,Y,; arrived as z,y,Z,ö in GOEDIT and saved UTF-8 byte-exactly")
-PY
+vgate_assert 09 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-09-python-01
 
 # ---------------------------------------------------------------------------
 # Run 10 (M83e / #1778): dead keys under the persisted DE table.
@@ -1264,19 +688,7 @@ vgate_assert 10 serial-contains 'goedit: saved /host/EDIT/SEED.TXT'
 vgate_assert 10 serial-contains 'rx-gotabwm-hid-ok'
 vgate_assert 10 serial-absent '[EXC] parking:'
 vgate_assert 10 serial-absent 'exited status=139'
-vgate_assert 10 python <<'PY'
-import os, sys
-path = os.path.join(os.environ["VG_SHARE"], "EDIT", "SEED.TXT")
-got = open(path, "rb").read()
-tail = "\u00e9\u00f4\u00b4x\u00b4".encode("utf-8")
-if not got.startswith(b"seed-line\n"):
-    sys.exit("seed lost: %r" % got)
-if not got.endswith(tail) or got.count(tail) != 1:
-    sys.exit("dead keys saved %r, want the run to end in %r (e-acute, o-circumflex, "
-             "stray acute + x, bare acute)" % (got, tail))
-print("dead keys: =e -> e-acute, `o -> o-circumflex, =x -> acute+x, =space -> acute; "
-      "%d bytes saved UTF-8 byte-exactly" % len(got))
-PY
+vgate_assert 10 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-10-python-01
 
 # M87a: keep every prior rail/drag/close boot above. The live menu boots
 # below have no demo choreography and no keyboard launch stand-ins.
@@ -1397,24 +809,8 @@ vgate_assert 11 serial-absent 'gotabwm: reorder '
 vgate_assert 11 serial-absent 'dui: term sel '
 vgate_assert 11 serial-absent '[EXC] parking:'
 vgate_assert 11 serial-absent 'exited status=139'
-vgate_assert 11 snapshot 'menu-11-*.raw' <<'PY'
-import pathlib, sys
-exec((pathlib.Path(sys.argv[1]).parent / "menu-glyphs.py").read_text())
-PY
-vgate_assert 11 python <<'PY'
-import os, re, sys
-s = open(os.environ["VG_SER"], errors="replace").read()
-opened = re.search(r'gocalc: open id=(\d+)', s)
-if not opened:
-    sys.exit("Calculator never opened a real window")
-focus = 'gotabwm: host focus id=' + opened[1]
-launch = s.index('gotabwm: launcher exec GOCALC.ELF')
-if focus not in s[launch:]:
-    sys.exit("launched Calculator did not take real hosted focus")
-if s.count("gotabwm: launcher exec ") != 1:
-    sys.exit("header/held/release caused another exec")
-print("pointer Calculator declared and focused; header did not exec")
-PY
+vgate_assert 11 snapshot-archive 'menu-11-*.raw' tools/gate/spec-support/go-wm-hid.pyar assert-11-snapshot-01
+vgate_assert 11 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-11-python-01
 
 # Existing GOSH -> pointer-open -> named Terminal row (manifest index 4).
 # The launched app must attach a tty, present its prompt, and run a command
@@ -1447,23 +843,8 @@ vgate_assert 12 serial-absent 'dui: term sel '
 vgate_assert 12 serial-absent 'gotabwm: reorder '
 vgate_assert 12 serial-absent '[EXC] parking:'
 vgate_assert 12 serial-absent 'exited status=139'
-vgate_assert 12 snapshot 'menu-12-*.raw' <<'PY'
-import pathlib, sys
-exec((pathlib.Path(sys.argv[1]).parent / "menu-glyphs.py").read_text())
-PY
-vgate_assert 12 python <<'PY'
-import os, re, sys
-s = open(os.environ["VG_SER"], errors="replace").read()
-opened = re.search(r'goterm: open id=(\d+)', s)
-if not opened:
-    sys.exit("Terminal never opened a real window")
-launch = s.index('gotabwm: launcher exec GOTERM.ELF')
-if 'gotabwm: host focus id=' + opened[1] not in s[launch:]:
-    sys.exit("launched Terminal never took hosted focus")
-if s.count("gotabwm: launcher exec ") != 1:
-    sys.exit("Terminal gesture caused more than one exec")
-print("pointer Terminal declared, focused, attached, prompted and ran the receipt command")
-PY
+vgate_assert 12 snapshot-archive 'menu-12-*.raw' tools/gate/spec-support/go-wm-hid.pyar assert-12-snapshot-01
+vgate_assert 12 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-12-python-01
 
 # The dual-path negative: pointer-open while GOEDIT owns focus, filter with
 # ordinary HID keys, header press (no exec), outside press (no underlying
@@ -1495,19 +876,7 @@ vgate_assert 13 serial-absent 'gotabwm: reorder '
 vgate_assert 13 serial-absent 'dui: term sel '
 vgate_assert 13 serial-absent '[EXC] parking:'
 vgate_assert 13 serial-absent 'exited status=139'
-vgate_assert 13 python <<'PY'
-import os, re, sys
-s = open(os.environ["VG_SER"], errors="replace").read()
-edit = re.search(r'goedit: open id=(\d+)', s)
-sink = re.search(r'gotabwm: launcher focus sink=(\d+)', s)
-restore = re.search(r'gotabwm: launcher restore id=(\d+)', s)
-if not edit or not sink or not restore or edit[1] != restore[1] or sink[1] == edit[1]:
-    sys.exit("menu did not own a distinct sink and restore the former live editor")
-if not (sink.start() < s.index('gotabwm: launcher filter q=calc') < restore.start()
-        < s.index('goedit: saved /host/EDIT/M87.TXT n=10')):
-    sys.exit("sink/filter/restore/save order wrong")
-print("real-focus dual-path negative: filtered while editor unfocused, restored, saved unchanged")
-PY
+vgate_assert 13 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-13-python-01
 
 # M91: Escape is independently exercised on the real dual-path input seam.
 # #2054 AC-C4 makes it two-step on the live path: the first Escape clears
@@ -1532,17 +901,7 @@ vgate_assert 14 serial-absent 'gotabwm: launcher exec '
 vgate_assert 14 serial-absent 'dui: term sel '
 vgate_assert 14 serial-absent '[EXC] parking:'
 vgate_assert 14 serial-absent 'exited status=139'
-vgate_assert 14 python <<'PY'
-import os, pathlib, re
-s = pathlib.Path(os.environ["VG_SER"]).read_text(errors="replace")
-edit = re.search(r"goedit: open id=(\d+)", s)
-sink = re.search(r"gotabwm: launcher focus sink=(\d+)", s)
-restore = re.search(r"gotabwm: launcher restore id=(\d+)", s)
-assert edit and sink and restore and edit[1] == restore[1] and sink[1] != edit[1]
-assert sink.start() < s.index("gotabwm: launcher filter q=calc n=3") < restore.start()
-assert restore.start() < s.index("gotabwm: launcher dismiss")
-print("Escape restored the former live editor after filtering, without app input")
-PY
+vgate_assert 14 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-14-python-01
 
 # NOTE is deliberately unstaged in this spec. Both it and the non-app
 # fallback seat must remain visible and refuse clicks; padding is not a row.
@@ -1569,25 +928,7 @@ vgate_assert 15 serial-absent 'dui: term sel '
 vgate_assert 15 serial-absent 'gotabwm: reorder '
 vgate_assert 15 serial-absent '[EXC] parking:'
 vgate_assert 15 serial-absent 'exited status=139'
-vgate_assert 15 snapshot 'menu-15-*.raw' <<'PY'
-import pathlib, sys
-exec((pathlib.Path(sys.argv[1]).parent / "menu-glyphs.py").read_text())
-# Exact unavailable text, not just a gray rectangle: B in Binary not staged,
-# under the dimmed NOTE label on strip row 1 (y=164; the reason sits at +13).
-rows = [0x3f, 0x66, 0x66, 0x3e, 0x66, 0x66, 0x3f, 0]
-# #3357 paints the row's app icon left of the label, so the reason text
-# starts at x=32 like every other launcher row glyph.
-x, y = 32, 177
-def px(dx, dy):
-    p = ((y + dy) * W + x + dx) * 4
-    return raw[p:p+3]
-bg, ink = px(7, 7), px(0, 0)
-assert min(abs(a-b) for a, b in zip(ink, bg)) >= 32, "unavailable reason unreadable"
-for dy, bits in enumerate(rows):
-    for dx in range(8):
-        assert px(dx, dy) == (ink if bits & (1 << dx) else bg), "unavailable glyph mismatch"
-print("missing NOTE binary has readable unavailable reason pixels")
-PY
+vgate_assert 15 snapshot-archive 'menu-15-*.raw' tools/gate/spec-support/go-wm-hid.pyar assert-15-snapshot-01
 
 # ---------------------------------------------------------------------------
 # Run 16 (M121b / #2565): the tab chords — move-left/right on
@@ -1637,60 +978,7 @@ vgate_assert 16 serial-contains 'wm: unregistered, shim resumed'
 vgate_assert 16 serial-contains 'rx-gotabwm-hid-ok'
 vgate_assert 16 serial-absent '[EXC] parking:'
 vgate_assert 16 serial-absent 'exited status=139'
-vgate_assert 16 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read().splitlines()
-
-def first_after(prefix, start=0):
-    for i in range(start, len(ser)):
-        if ser[i].startswith(prefix):
-            return i
-    sys.exit("missing %s after %d" % (prefix, start))
-
-def first_match_after(rx, start):
-    for i in range(start, len(ser)):
-        m = rx.match(ser[i])
-        if m:
-            return i, m
-    sys.exit("missing /%s/ after %d" % (rx.pattern, start))
-
-rail_re = re.compile(r"^gotabwm: rail n=3 focus=(\d+) space=\d+$")
-order3_re = re.compile(
-    r"^gotabwm: order ids=(\d+),(\d+),(\d+) pin=(\d),(\d),(\d) focus=(\d+)$")
-reorder_re = re.compile(r"^gotabwm: reorder (\d+)->(\d+)$")
-
-rail_i, rail_m = first_match_after(rail_re, 0)
-focus_id = rail_m.group(1)
-# No order line exists before the first chord (vf rm SESSION.TABS means no
-# restore dump), so the focused cell index is derived from the FIRST reorder
-# marker — the chord's own `reorder from->to` — not assumed to be 2.
-left_i, left_m = first_match_after(reorder_re, rail_i)
-i, j = int(left_m.group(1)), int(left_m.group(2))
-if j != i - 1 or i < 1:
-    sys.exit("move-left must be i->i-1 with i>0, got %s" % left_m.group(0))
-right_i, right_m = first_match_after(reorder_re, left_i + 1)
-if (right_m.group(1), right_m.group(2)) != (str(i - 1), str(i)):
-    sys.exit("move-right must be %d->%d, got %s" % (i - 1, i, right_m.group(0)))
-# Focus followed the moved tab back to cell i.
-back_i, back_m = first_match_after(order3_re, right_i)
-if back_m.group(7) != focus_id or list(back_m.group(1, 2, 3)).index(focus_id) != i:
-    sys.exit("after the move pair focus/order lost %s: %s" % (focus_id, back_m.group(0)))
-# Pin: the focused cell jumps to the front with its pin bit set.
-pin_i = first_after("gotabwm: pin id=" + focus_id, back_i)
-pin_o_i, pin_o = first_match_after(order3_re, pin_i)
-if pin_o.group(1) != focus_id or pin_o.group(4) != "1":
-    sys.exit("pin did not front cell %s with its bit: %s" % (focus_id, pin_o.group(0)))
-# Close: the pinned tab still closes (pin is a partition, not a lock), the
-# shared close pair names it, and the rail drops to n=2.
-host_i = first_after("gotabwm: host close id=" + focus_id, pin_i)
-close_i = first_after("gotabwm: tab close id=" + focus_id, host_i)
-rail2_i = first_after("gotabwm: rail n=2", close_i)
-if not (rail_i < left_i < right_i < pin_i < close_i < rail2_i):
-    sys.exit("chord marker chain out of order: rail@%d left@%d right@%d pin@%d close@%d n2@%d" % (
-        rail_i, left_i, right_i, pin_i, close_i, rail2_i))
-print("M121b: cell %d move %s->%s then %s->%s, pin fronted %s, close dropped to n=2" % (
-    i, left_m.group(1), left_m.group(2), right_m.group(1), right_m.group(2), focus_id))
-PY
+vgate_assert 16 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-16-python-01
 
 # ---------------------------------------------------------------------------
 # Runs 17–19 (M121e / #2568): the seat-owned ctrl+z undo chord.
@@ -1784,42 +1072,7 @@ vgate_assert 17 serial-absent 'goterm: line '
 vgate_assert 17 serial-absent 'goedit: undo none'
 vgate_assert 17 serial-absent '[EXC] parking:'
 vgate_assert 17 serial-absent 'exited status=139'
-vgate_assert 17 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read().splitlines()
-
-def first_after(prefix, start=0):
-    for i in range(start, len(ser)):
-        if ser[i].startswith(prefix):
-            return i
-    sys.exit("missing %s after %d" % (prefix, start))
-
-def first_match_after(rx, start):
-    for i in range(start, len(ser)):
-        m = rx.match(ser[i])
-        if m:
-            return i, m
-    sys.exit("missing /%s/ after %d" % (rx.pattern, start))
-
-# The route names GOEDIT's own window — the seat dispatches to the focused
-# tab, and the app's own markers tell the revert story: the typed run
-# merged to one op, the undo ring emptied (n=0), and the saved bytes are
-# the seed exactly (a partial revert would save n>10).
-open_i, open_m = first_match_after(re.compile(r"^goedit: open id=(\d+)"), 0)
-route_i, route_m = first_match_after(
-    re.compile(r"^gotabwm: undo id=(\d+)"), open_i)
-if route_m.group(1) != open_m.group(1):
-    sys.exit("undo routed to id=%s, want the focused editor %s" % (
-        route_m.group(1), open_m.group(1)))
-dirty_i = first_after("goedit: dirty")
-undo_i = first_after("goedit: undo n=0", dirty_i)
-saved_i = first_after("goedit: saved /host/EDIT/SEED.TXT n=10", undo_i)
-if not (dirty_i < undo_i < saved_i):
-    sys.exit("GOEDIT leg out of order: dirty@%d undo@%d saved@%d" % (
-        dirty_i, undo_i, saved_i))
-print("M121e GOEDIT leg: route id=%s@%d, undo@%d, saved-seed@%d" % (
-    route_m.group(1), route_i, undo_i, saved_i))
-PY
+vgate_assert 17 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-17-python-01
 
 # Run 18 (M121e): the strip-focused press is the seat's own undo — the
 # reopen LIFO. Run 04's exact boot shape (single GOCALC the demo
@@ -1855,29 +1108,7 @@ vgate_assert 18 serial-contains 'wm: unregistered, shim resumed'
 vgate_assert 18 serial-contains 'rx-gotabwm-bt1-ok'
 vgate_assert 18 serial-absent '[EXC] parking:'
 vgate_assert 18 serial-absent 'exited status=139'
-vgate_assert 18 python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], errors="replace").read().splitlines()
-
-def first_after(prefix, start=0):
-    for i in range(start, len(ser)):
-        if ser[i].startswith(prefix):
-            return i
-    sys.exit("missing %s after %d" % (prefix, start))
-
-close_i = first_after("gotabwm: tab close id=")
-seat_i = first_after("gotabwm: undo seat", close_i)
-reopen_i = first_after("gotabwm: reopen GOCALC.ELF", seat_i)
-opens = [i for i, l in enumerate(ser) if l.startswith("gotabwm: tab open id=")]
-if len([i for i in opens if i > reopen_i]) < 1:
-    sys.exit("want a tab open after the undo reopen (reopen@%d opens=%s)" % (
-        reopen_i, opens))
-if not (close_i < seat_i < reopen_i):
-    sys.exit("strip leg out of order: close@%d seat@%d reopen@%d" % (
-        close_i, seat_i, reopen_i))
-print("M121e strip leg: close@%d undo-seat@%d reopen@%d, %d tab opens" % (
-    close_i, seat_i, reopen_i, len(opens)))
-PY
+vgate_assert 18 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-18-python-01
 
 # Run 19 (M121e): the GOFILES leg — the chord's bound-tty spelling. One
 # hosted GOFILES on a one-file share: 'd,y' trashes NOTE.TXT, then ctrl-z
@@ -1922,36 +1153,7 @@ vgate_assert 19 serial-absent 'gofiles: restore refused rc='
 vgate_assert 19 serial-contains 'rx-gotabwm-bt1-ok'
 vgate_assert 19 serial-absent '[EXC] parking:'
 vgate_assert 19 serial-absent 'exited status=139'
-vgate_assert 19 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read().splitlines()
-
-def first_after(prefix, start=0):
-    for i in range(start, len(ser)):
-        if ser[i].startswith(prefix):
-            return i
-    sys.exit("missing %s after %d" % (prefix, start))
-
-def first_match_after(rx, start):
-    for i in range(start, len(ser)):
-        m = rx.match(ser[i])
-        if m:
-            return i, m
-    sys.exit("missing /%s/ after %d" % (rx.pattern, start))
-
-open_i, open_m = first_match_after(re.compile(r"^gofiles: open id=(\d+)"), 0)
-route_i, route_m = first_match_after(
-    re.compile(r"^gotabwm: undo id=(\d+)"), open_i)
-if route_m.group(1) != open_m.group(1):
-    sys.exit("undo routed to id=%s, want the focused files tab %s" % (
-        route_m.group(1), open_m.group(1)))
-del_i = first_after("gofiles: deleted NOTE.TXT trash=")
-restore_i = first_after("gofiles: restored NOTE.TXT trash=", del_i)
-if not (del_i < restore_i):
-    sys.exit("GOFILES leg out of order: del@%d restore@%d" % (del_i, restore_i))
-print("M121e GOFILES leg: route id=%s@%d, deleted@%d, restored@%d" % (
-    route_m.group(1), route_i, del_i, restore_i))
-PY
+vgate_assert 19 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-19-python-01
 
 # ---------------------------------------------------------------------------
 
@@ -2025,43 +1227,7 @@ vgate_assert 20 serial-absent 'gotabwm: clipmenu empty'
 vgate_assert 20 serial-absent 'gotabwm: clipmenu paste refuse'
 vgate_assert 20 serial-absent '[EXC] parking:'
 vgate_assert 20 serial-absent 'exited status=139'
-vgate_assert 20 python <<'PYEOF'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read().splitlines()
-
-def first_after(prefix, start=0):
-    for i in range(start, len(ser)):
-        if ser[i].startswith(prefix):
-            return i
-    sys.exit("missing %s after %d" % (prefix, start))
-
-def first_match_after(rx, start):
-    for i in range(start, len(ser)):
-        m = rx.match(ser[i])
-        if m:
-            return i, m
-    sys.exit("missing /%s/ after %d" % (rx.pattern, start))
-
-# The ring pushes in copy order — the seeded alpha first (the older
-# clip), the file URI second — then the menu lists, picks index 1 (the
-# older), and the focused editor's own paste lands it.
-txt_i = first_after("gotabwm: cliphist push mime=text/plain len=5 ")
-uri_i = first_after("gotabwm: cliphist push mime=text/uri-list len=28 ", txt_i)
-open_i = first_after("gotabwm: clipmenu open n=2", uri_i)
-pick_i = first_after("gotabwm: clipmenu pick i=1 ", open_i)
-paste_i, paste_m = first_match_after(
-    re.compile(r"^gotabwm: clipmenu paste id=(\d+) mime=text/plain len=5"), pick_i)
-app_i, app_m = first_match_after(
-    re.compile(r"^goedit: paste n=(\d+)"), paste_i)
-open_m = re.match(r"^goedit: open id=(\d+)", ser[first_after("goedit: open id=")])
-if paste_m.group(1) != open_m.group(1):
-    sys.exit("paste targeted id=%s, want the focused editor %s" % (
-        paste_m.group(1), open_m.group(1)))
-if app_m.group(1) != "5":
-    sys.exit("app pasted n=%s, want the older clip's 5 bytes" % app_m.group(1))
-print("M190a leg: text push@%d uri push@%d menu@%d pick i=1@%d paste id=%s@%d app n=5@%d" % (
-    txt_i, uri_i, open_i, pick_i, paste_m.group(1), paste_i, app_i))
-PYEOF
+vgate_assert 20 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-20-python-01
 
 # ---------------------------------------------------------------------------
 # Run 21 (M191b / #3243): launcher verbs + filename hits. Seat-only; the
@@ -2119,33 +1285,7 @@ vgate_assert 21 serial-contains 'rx-gotabwm-verbs-ok'
 vgate_assert 21 serial-absent 'gotabwm: launcher missing '
 vgate_assert 21 serial-absent '[EXC] parking:'
 vgate_assert 21 serial-absent 'exited status=139'
-vgate_assert 21 python <<'PYEOF'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read().splitlines()
-
-def first_after(prefix, start=0):
-    for i in range(start, len(ser)):
-        if ser[i].startswith(prefix):
-            return i
-    sys.exit("missing %s after %d" % (prefix, start))
-
-opens = [l for l in ser if l.startswith("gofiles: open id=")]
-if len(opens) != 2:
-    sys.exit("want exactly two GOFILES windows (reveal + hand-off), got %d" % len(opens))
-
-files_i = first_after("gotabwm: launcher files q=verb n=1")
-verb_i = first_after("gotabwm: launcher verb reveal", files_i)
-exec_i = first_after("gotabwm: launcher exec GOFILES.ELF argv=/host/AALV", verb_i)
-list_i = first_after("gofiles: list /host/AALV n=1", exec_i)
-entry_i = first_after("gofiles: entry VERB.TXT file", list_i)
-search_i = first_after("gotabwm: launcher search q=zzzqq", entry_i)
-arg_i = first_after("gofiles: search arg q=zzzqq", search_i)
-if not (files_i < verb_i < exec_i < list_i < entry_i < search_i < arg_i):
-    sys.exit("verb leg out of order: files@%d verb@%d exec@%d list@%d entry@%d search@%d arg@%d" % (
-        files_i, verb_i, exec_i, list_i, entry_i, search_i, arg_i))
-print("M191b leg: hit@%d verb@%d exec@%d list@%d hand-off@%d arg@%d" % (
-    files_i, verb_i, exec_i, list_i, search_i, arg_i))
-PYEOF
+vgate_assert 21 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-21-python-01
 
 # --- run 22 (M190c / #3238): the rail-depth leg -------------------------
 # Seat + GOEDIT + GOCLOCK (three Go runtimes, inside the #1449 wall at
@@ -2201,62 +1341,7 @@ vgate_assert 22 serial-contains 'gotabwm OK'
 vgate_assert 22 serial-contains 'rx-gotabwm-hid-menu-ok'
 vgate_assert 22 serial-absent '[EXC] parking:'
 vgate_assert 22 serial-absent 'exited status=139'
-vgate_assert 22 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read().splitlines()
-
-def first_match(rx, start=0):
-    for i in range(start, len(ser)):
-        m = rx.match(ser[i])
-        if m:
-            return i, m
-    sys.exit("missing /%s/ after %d" % (rx.pattern, start))
-
-edit_re = re.compile(r"^goedit: open id=(\d+)$")
-clock_re = re.compile(r"^goclock: open id=(\d+)$")
-badge_re = re.compile(r"^gotabwm: rail badge id=(\d+) n=(\d+)$")
-click_re = re.compile(r"^gotabwm: rail-click id=(\d+)$")
-menu_re = re.compile(r"^gotabwm: rail menu open id=(\d+)$")
-pick_re = re.compile(r"^gotabwm: rail menu pick quit id=(\d+)$")
-close_re = re.compile(r"^gotabwm: tab close id=(\d+)$")
-
-_, edit_m = first_match(edit_re)
-_, clock_m = first_match(clock_re)
-edit_id, clock_id = edit_m.group(1), clock_m.group(1)
-
-# The toast lands as a badge on GOCLOCK's cell, then its focus click
-# clears it, then the button-2 menu's Quit takes the window down.
-queued_i, _ = first_match(re.compile(r"^gotabwm: notify id=" + clock_id + " "))
-badge_i, badge_m = first_match(badge_re, queued_i)
-if badge_m.group(1) != clock_id or badge_m.group(2) != "1":
-    sys.exit("first badge transition = id=%s n=%s, want id=%s n=1" % (
-        badge_m.group(1), badge_m.group(2), clock_id))
-click_i, click_m = first_match(click_re, badge_i)
-if click_m.group(1) != edit_id:
-    sys.exit("first rail click after the badge hit id=%s want GOEDIT %s" % (
-        click_m.group(1), edit_id))
-click2_i, click2_m = first_match(click_re, click_i + 1)
-if click2_m.group(1) != clock_id:
-    sys.exit("second rail click id=%s want GOCLOCK %s" % (click2_m.group(1), clock_id))
-clear_i, clear_m = first_match(badge_re, click2_i)
-if clear_m.group(1) != clock_id or clear_m.group(2) != "0":
-    sys.exit("badge clear = id=%s n=%s, want id=%s n=0" % (
-        clear_m.group(1), clear_m.group(2), clock_id))
-menu_i, menu_m = first_match(menu_re, clear_i)
-if menu_m.group(1) != clock_id:
-    sys.exit("menu opened on id=%s want GOCLOCK %s" % (menu_m.group(1), clock_id))
-pick_i, pick_m = first_match(pick_re, menu_i)
-if pick_m.group(1) != clock_id:
-    sys.exit("quit pick id=%s want %s" % (pick_m.group(1), clock_id))
-close_i, close_m = first_match(close_re, pick_i)
-if close_m.group(1) != clock_id:
-    sys.exit("closed id=%s want %s" % (close_m.group(1), clock_id))
-# The strip drops to one live cell.
-if not any(re.match(r"^gotabwm: rail n=1 ", l) for l in ser[close_i:]):
-    sys.exit("no rail n=1 after the quit")
-print("M190c leg: badge n=1@%d clear@%d menu@%d quit->close@%d" % (
-    badge_i, clear_i, menu_i, close_i))
-PY
+vgate_assert 22 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-22-python-01
 
 # ---------------------------------------------------------------------------
 # Run 23 (M191d / #3245): the chord-dispatch leg. The composition card's
@@ -2331,54 +1416,7 @@ vgate_assert 23 serial-absent 'gotabwm: tab close id='
 vgate_assert 23 serial-absent 'goterm: find open'
 vgate_assert 23 serial-absent '[EXC] parking:'
 vgate_assert 23 serial-absent 'exited status=139'
-vgate_assert 23 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read().splitlines()
-
-def first_after(prefix, start=0):
-    for i in range(start, len(ser)):
-        if ser[i].startswith(prefix):
-            return i
-    sys.exit("missing %s after %d" % (prefix, start))
-
-present_i = first_after("gotabwm: present")
-open_i = first_after("gotabwm: launcher open n=", present_i)
-
-# The dispatch window: cs-g + cs-f are the only chords before the
-# launcher opens. The seat prints 'gotabwm: key' for every kind-21
-# WM_KEY it observes — at least three must be inside the window (the
-# chords' own delivery receipts), but no chord-triggerable seat action
-# may print alongside them.
-window = ser[present_i:open_i]
-keys = [l for l in window if l == "gotabwm: key"]
-if len(keys) < 3:
-    sys.exit("only %d seat key receipts before the launcher opened — "
-             "the chord batch did not arrive" % len(keys))
-bad = re.compile(
-    r"^gotabwm: (freeze|thaw|undo|reopen|duplicate|pin|palette|snapshot|"
-    r"nav|clipmenu|shot|emoji|summon|lock|split|space|alt-tab|"
-    r"tab (open|close)|start-surface|sel|reorder|move)")
-hits = [l for l in window if bad.match(l)]
-if hits:
-    sys.exit("seat actions fired on the empty strip: %s" % hits)
-
-filter_i = first_after("gotabwm: launcher filter q=calc n=", open_i)
-exec_i = first_after("gotabwm: launcher exec GOCALC.ELF", filter_i)
-tab_i = first_after("gotabwm: tab open id=", exec_i)
-tab_id = ser[tab_i].rsplit("id=", 1)[1]
-freeze_i = first_after("gotabwm: freeze id=" + tab_id + " on", tab_i)
-
-# Exactly one badge toggle in the whole run — the phase-3 one.
-freezes = [l for l in ser if l.startswith("gotabwm: freeze id=")]
-if len(freezes) != 1:
-    sys.exit("freeze fired %d times, want exactly 1: %s" % (len(freezes), freezes))
-
-rx_i = first_after("rx-gotabwm-dispatch-ok", freeze_i)
-print("M191d dispatch leg: quiet strip@%d-%d (%d key receipts), "
-      "launcher@%d exec@%d tab %s open@%d, freeze on@%d rx@%d" % (
-      present_i, open_i, len(keys), open_i, exec_i, tab_id, tab_i,
-      freeze_i, rx_i))
-PY
+vgate_assert 23 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-23-python-01
 
 # ---------------------------------------------------------------------------
 # Run 24 (#3914): the rail hover-preview card. Run 23 removed GOTABWM.DEMO
@@ -2442,160 +1480,17 @@ vgate_assert 24 serial-contains 'gotabwm: preview dismiss id='
 vgate_assert 24 serial-contains 'rx-gotabwm-hid-ok'
 vgate_assert 24 serial-absent '[EXC] parking:'
 vgate_assert 24 serial-absent 'exited status=139'
-vgate_assert 24 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read().splitlines()
-
-def first_after(prefix, start=0):
-    for i in range(start, len(ser)):
-        if ser[i].startswith(prefix):
-            return i
-    sys.exit("missing %s after %d" % (prefix, start))
-
-hover_i = first_after("gotabwm: rail-hover id=")
-prev_i = first_after("gotabwm: preview id=", hover_i + 1)
-hover_id = ser[hover_i].split("id=")[1]
-prev_line = ser[prev_i]
-m = re.match(r"^gotabwm: preview id=(\d+) title=(.*) bin=(.*) status=(\S+)$",
-             prev_line)
-if not m:
-    sys.exit("preview receipt is not the bounded payload: %r" % prev_line)
-prev_id = m.group(1)
-if prev_id != hover_id:
-    sys.exit("preview id=%s is not the hovered tab id=%s" % (prev_id, hover_id))
-if not m.group(2) or m.group(2) == "-":
-    sys.exit("preview card has no truthful title: %r" % prev_line)
-if m.group(4) not in ("active", "focused", "pinned", "frozen",
-                      "focused+pinned", "focused+frozen",
-                      "pinned+frozen", "focused+pinned+frozen"):
-    sys.exit("preview status is not a seat-held status: %r" % m.group(4))
-
-# M216n (#3953): dwell rides a 500 ms ADR 0060 deadline on slot 95 through
-# the seat's timer queue, not the 1 Hz heartbeat. Depending on heartbeat
-# phase at hover entry, 0 or 1 `gotabwm: tick` line can land before the
-# preview receipt, never >= 2.
-ticks_before_hover = sum(1 for l in ser[:hover_i] if l == "gotabwm: tick")
-ticks_before_preview = sum(1 for l in ser[:prev_i] if l == "gotabwm: tick")
-if ticks_before_preview - ticks_before_hover > 1:
-    sys.exit("preview appeared %d heartbeats after hover, want <= 1" % (
-        ticks_before_preview - ticks_before_hover))
-
-dismiss_i = first_after("gotabwm: preview dismiss id=", prev_i + 1)
-dismiss_id = ser[dismiss_i].split("id=")[1]
-if dismiss_id != prev_id:
-    sys.exit("dismiss id=%s is not the card id=%s" % (dismiss_id, prev_id))
-alt_i = first_after("gotabwm: alt-tab id=", prev_i + 1)
-if not (prev_i < alt_i < dismiss_i):
-    sys.exit("identity change did not sit between card and dismissal")
-# One card at a time: no different identity's card before the dismissal.
-for line in ser[prev_i + 1:dismiss_i]:
-    if line.startswith("gotabwm: preview id="):
-        other = line.split("id=")[1].split()[0]
-        if other != prev_id:
-            sys.exit("a second card (%s) appeared while %s was up" % (other, prev_id))
-print("hover preview: hover id=%s@%d card@%d after %d heartbeats, "
-      "identity change@%d, dismiss@%d" % (
-      hover_id, hover_i, prev_i, ticks_before_preview - ticks_before_hover,
-      alt_i, dismiss_i))
-PY
-vgate_assert 24 python <<'PY'
-import os, glob, sys
-paths = sorted(glob.glob(os.path.join(os.environ["RUN_DIR"], "hover-24-*.raw")))
-if len(paths) != 3:
-    sys.exit("expected three scanouts (pre/card/dismiss), got %s" % paths)
-print("hover preview scanouts: " + ", ".join(os.path.basename(p) for p in paths))
-PY
-vgate_assert 24 snapshot 'hover-24-0.raw' <<'PY'
-import sys
-W, H = 1280, 720
-raw = open(sys.argv[1], "rb").read()
-if len(raw) != W * H * 4:
-    sys.exit("missing full guest scanout")
-X, Y, CW, CH = 640, 26, 240, 60
-def row_accents(y):
-    n = 0
-    for x in range(X, X + CW):
-        p = (y * W + x) * 4
-        if raw[p] == 0xf6 and raw[p+1] == 0x82 and raw[p+2] == 0x3b:
-            n += 1
-    return n
-if row_accents(Y) >= 40 or row_accents(Y + CH - 1) >= 40:
-    sys.exit("a preview card border is already painted before the dwell")
-print("before dwell: no accent card border over cell 1 (preview absent)")
-PY
+vgate_assert 24 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-24-python-01
+vgate_assert 24 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-24-python-02
+vgate_assert 24 snapshot-archive 'hover-24-0.raw' tools/gate/spec-support/go-wm-hid.pyar assert-24-snapshot-01
 # M216b (#3941): the rail cell carries its tab's title. Cell 0 is GOEDIT's
 # "Edit" — the bitmap 'E' row 0 is 0x7f, seven lit px starting at the
 # title origin x=27 (contentX 7 + icon slot 16 + gap 4), band y=7..14.
 # The seat stages no FONTS.TXT, so this is the 8px degrade face; the ink
 # is Ink focused / InkMuted idle, so either token's bytes count.
-vgate_assert 24 snapshot 'hover-24-0.raw' <<'PY'
-import sys
-W, H = 1280, 720
-raw = open(sys.argv[1], "rb").read()
-if len(raw) != W * H * 4:
-    sys.exit("missing full guest scanout")
-inks = {bytes([0xf3, 0xed, 0xe6]), bytes([0xa5, 0x98, 0x8b])}  # Ink / InkMuted BGRA
-lit = 0
-for x in range(27, 34):
-    p = (7 * W + x) * 4
-    if raw[p:p+3] in inks:
-        lit += 1
-if lit < 5:
-    sys.exit("cell 0's 'E' title row has %d ink px at y=7, want >= 5" % lit)
-print("rail title: cell 0 'Edit' glyph present (%d ink px at y=7)" % lit)
-PY
-vgate_assert 24 snapshot 'hover-24-1.raw' <<'PY'
-import sys
-W, H = 1280, 720
-raw = open(sys.argv[1], "rb").read()
-if len(raw) != W * H * 4:
-    sys.exit("missing full guest scanout")
-X, Y, CW, CH = 640, 26, 240, 60
-def px(x, y):
-    p = (y * W + x) * 4
-    return raw[p:p+3]
-def row_accents(y):
-    n = 0
-    for x in range(X, X + CW):
-        if px(x, y) == b"\xf6\x82\x3b":
-            n += 1
-    return n
-top, bottom = row_accents(Y), row_accents(Y + CH - 1)
-if top < 200 or bottom < 200:
-    sys.exit("card border rows = %d/%d, not the bounded 240px card" % (top, bottom))
-surface = sum(1 for y in range(Y + 4, Y + CH - 4)
-              for x in range(X + 6, X + CW - 6)
-              if px(x, y) == b"\x35\x2d\x22")
-if surface < 1000:
-    sys.exit("card body has %d surface pixels, not a painted plate" % surface)
-# The card sits under the rail and covers no rail row: a card border row
-# is 240 accent pixels wide, while the rail's own focus/hover stripe in
-# the same columns is only a few pixels, so the band is checked for a
-# card-sized run rather than for accent at all.
-band = row_accents(10)
-if band >= 120:
-    sys.exit("the card painted over the rail band (%d accent px at y=10)" % band)
-print("card scanout: 240x60 accent border rows=%d/%d, %d surface px under "
-      "cell 1" % (top, bottom, surface))
-PY
-vgate_assert 24 snapshot 'hover-24-2.raw' <<'PY'
-import sys
-W, H = 1280, 720
-raw = open(sys.argv[1], "rb").read()
-if len(raw) != W * H * 4:
-    sys.exit("missing full guest scanout")
-X, Y, CW, CH = 640, 26, 240, 60
-def row_accents(y):
-    n = 0
-    for x in range(X, X + CW):
-        p = (y * W + x) * 4
-        if raw[p] == 0xf6 and raw[p+1] == 0x82 and raw[p+2] == 0x3b:
-            n += 1
-    return n
-if row_accents(Y) >= 40 or row_accents(Y + CH - 1) >= 40:
-    sys.exit("the dismissed card is still painted")
-print("after dismissal: the card border is gone from the presented scanout")
-PY
+vgate_assert 24 snapshot-archive 'hover-24-0.raw' tools/gate/spec-support/go-wm-hid.pyar assert-24-snapshot-02
+vgate_assert 24 snapshot-archive 'hover-24-1.raw' tools/gate/spec-support/go-wm-hid.pyar assert-24-snapshot-03
+vgate_assert 24 snapshot-archive 'hover-24-2.raw' tools/gate/spec-support/go-wm-hid.pyar assert-24-snapshot-04
 
 # ---------------------------------------------------------------------------
 # Run 25 (M216d / #3943): the pointer-only gestures' keyboard/pointer
@@ -2656,69 +1551,7 @@ vgate_assert 25 serial-contains 'rx-gotabwm-hid-ok'
 vgate_assert 25 serial-absent 'gotabwm: rail-click id='
 vgate_assert 25 serial-absent '[EXC] parking:'
 vgate_assert 25 serial-absent 'exited status=139'
-vgate_assert 25 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read().splitlines()
-
-def first_after(prefix, start=0):
-    for i in range(start, len(ser)):
-        if ser[i].startswith(prefix):
-            return i
-    sys.exit("missing %s after %d" % (prefix, start))
-
-def first_match(rx, start=0):
-    for i in range(start, len(ser)):
-        m = rx.match(ser[i])
-        if m:
-            return i, m
-    sys.exit("missing /%s/ after %d" % (rx.pattern, start))
-
-rail3_re = re.compile(r"^gotabwm: rail n=3 focus=(\d+) space=\d+$")
-order_re = re.compile(
-    r"^gotabwm: order ids=(\d+),(\d+) pin=(\d),(\d) focus=(\d+)$")
-open_re = re.compile(r"^gotabwm: tab open id=(\d+)$")
-
-rail3_i, rail3_m = first_match(rail3_re, 0)
-focus_id = rail3_m.group(1)
-# Cell 0's tab is the FIRST tab-open on the seat's declare chain — the
-# strip order, not the clients' own marker order (the execs race, run
-# 07's note). The middle click must close exactly that id.
-opened = []
-for l in ser:
-    m = open_re.match(l)
-    if m:
-        opened.append(m.group(1))
-    if len(opened) == 3:
-        break
-if len(set(opened)) != 3:
-    sys.exit("seat tab-open chain is not three distinct ids: %s" % opened)
-cell0_id = opened[0]
-if cell0_id == focus_id:
-    sys.exit("cell 0 holds the focused tab — the leg needs an unfocused "
-             "close target")
-host_i = first_after("gotabwm: host close id=" + cell0_id, rail3_i)
-close_i = first_after("gotabwm: tab close id=" + cell0_id, host_i)
-rail2_i = first_after("gotabwm: rail n=2", close_i)
-# Between the rail and the close there is no focus move and no rail
-# click — a middle press closes a CELL, it does not select it.
-for i in range(rail3_i, host_i):
-    if ser[i].startswith(("gotabwm: rail-click id=", "gotabwm: tab focus id=",
-                          "gotabwm: host focus id=")):
-        sys.exit("middle-click moved focus before the close (line %d: %s)"
-                 % (i, ser[i]))
-# The toggle pair names the focused tab: on, then off, in that order.
-pin_on_i = first_after("gotabwm: pin id=" + focus_id + " on", rail2_i)
-pin_off_i = first_after("gotabwm: pin id=" + focus_id + " off", pin_on_i)
-# The order line after the unpin carries every pin bit down.
-o_i, o_m = first_match(order_re, pin_off_i)
-if o_m.group(3) != "0" or o_m.group(4) != "0" or o_m.group(5) != focus_id:
-    sys.exit("post-unpin order line wrong: %s" % o_m.group(0))
-if not (rail3_i < host_i < close_i < rail2_i < pin_on_i < pin_off_i < o_i):
-    sys.exit("leg order wrong: rail3@%d close@%d n2@%d on@%d off@%d order@%d" % (
-        rail3_i, host_i, rail2_i, pin_on_i, pin_off_i, o_i))
-print("M216d: mc closed cell0 id=%s (unfocused), toggle on@%d off@%d "
-      "focus %s" % (cell0_id, pin_on_i, pin_off_i, focus_id))
-PY
+vgate_assert 25 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-25-python-01
 
 # ---------------------------------------------------------------------------
 # Run 26 (M216e / #3944): the dirty tab's dot and its Reopen toast.
@@ -2778,55 +1611,7 @@ vgate_assert 26 serial-contains 'goedit: saved /host/EDIT/M87.TXT n=12'
 vgate_assert 26 serial-contains 'rx-gotabwm-menu-ok'
 vgate_assert 26 serial-absent '[EXC] parking:'
 vgate_assert 26 serial-absent 'exited status=139'
-vgate_assert 26 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read().splitlines()
-
-def first_after(prefix, start=0):
-    for i in range(start, len(ser)):
-        if ser[i].startswith(prefix):
-            return i
-    sys.exit("missing %s after %d" % (prefix, start))
-
-def first_match_after(rx, start):
-    for i in range(start, len(ser)):
-        m = rx.match(ser[i])
-        if m:
-            return i, m
-    sys.exit("missing /%s/ after %d" % (rx.pattern, start))
-
-# The bit-12 mirror marked the SAME window id the close then dropped, and
-# the 'on' edge precedes the close markers.
-open_i, open_m = first_match_after(re.compile(r"^gotabwm: tab open id=(\d+)$"), 0)
-uns_i, uns_m = first_match_after(
-    re.compile(r"^gotabwm: unsaved id=(\d+) on$"), open_i)
-if uns_m.group(1) != open_m.group(1):
-    sys.exit("unsaved on id=%s is not the opened tab id=%s" % (
-        uns_m.group(1), open_m.group(1)))
-close_i = first_after("gotabwm: tab close id=" + uns_m.group(1), uns_i)
-uc_i = first_after("gotabwm: unsaved close id=" + uns_m.group(1), close_i)
-paint_i = first_after("gotabwm: notify paint id=", uc_i)
-dism_i = first_after("gotabwm: notify dismiss id=", paint_i)
-reop_i = first_after("gotabwm: reopen GOEDIT.ELF", dism_i)
-rest_i = first_after("goedit: state restored", reop_i)
-save_i = first_after("goedit: saved /host/EDIT/M87.TXT n=12", rest_i)
-if not (uns_i < close_i < uc_i < paint_i < dism_i < reop_i < rest_i < save_i):
-    sys.exit("M216e leg out of order: on@%d close@%d uc@%d paint@%d "
-             "dismiss@%d reopen@%d restored@%d saved@%d" % (
-                 uns_i, close_i, uc_i, paint_i, dism_i, reop_i, rest_i, save_i))
-# The reopened tab is a NEW window id — its own dirty cycle re-marks it,
-# and the save's clear is the 'off' edge on that id.
-new_open_i, new_open_m = first_match_after(
-    re.compile(r"^gotabwm: tab open id=(\d+)$"), reop_i)
-new_uns_i, new_uns_m = first_match_after(
-    re.compile(r"^gotabwm: unsaved id=(\d+) on$"), new_open_i)
-if new_uns_m.group(1) != new_open_m.group(1):
-    sys.exit("reopened tab's unsaved id=%s is not its window id=%s" % (
-        new_uns_m.group(1), new_open_m.group(1)))
-print("M216e: dirty id=%s on@%d close@%d toast@%d dismiss@%d reopen@%d "
-      "restored@%d saved-n12@%d" % (
-          uns_m.group(1), uns_i, close_i, uc_i, dism_i, reop_i, rest_i, save_i))
-PY
+vgate_assert 26 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-26-python-01
 
 # M221c (#4051) parallel leg: run 02's rail drag rides the authenticated
 # saveable vsock-input stream. This leg is intentionally additive — the

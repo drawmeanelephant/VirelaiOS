@@ -186,190 +186,9 @@ exec GOSH.ELF -c "export DOCS/HELLO.TXT"
 EOF
 
 
-vgate_setup_python <<'PY'
-import hashlib, hmac, os, shutil, struct, sys
-run = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
-for name, build in (
-    ("GOTABWM.ELF", "bash tools/go/build-gotabwm.sh"),
-    ("GOVIEW.ELF", "bash tools/go/build-goview.sh"),
-    ("GOREADER.ELF", "bash tools/go/build-goreader.sh"),
-    ("GOCOMP.ELF", "GO_BUILD_NAME=GOCOMP bash tools/go/build-go.sh user/go/compose/main.go"),
-):
-    src = os.path.join(".build", "go", name)
-    if not os.path.isfile(src):
-        sys.exit(name + " missing (expected " + src + ") - build it first: " + build)
-    shutil.copy(src, os.path.join(share, name))
-# wm=none: the seat is exec'd on script, like the per-lane specs.
-open(os.path.join(share, "SETTINGS.TXT"), "w").write("#v2\nwm=none\n")
-# The lane credential: the row the seat reads via sys_secret_get (image
-# binding needs the uid_system OWNERS row) and the runner reads as a host
-# file. Value bytes ARE the HMAC key verbatim.
-KEY = "m108ekey" * 8  # 64 bytes, ASCII
-open(os.path.join(share, "SECRETS.TXT"), "w").write(
-    "#v1\n" + "host-int\t1000\t" + KEY + "\tGOTABWM.ELF\n")
-open(os.path.join(share, "OWNERS.TXT"), "w").write(
-    "#v1\nGOTABWM.ELF\t644\t0\t-\n")
-# Planted lane records exercise the refusals live on BOTH inbound tags:
-# (a) correctly signed under a foreign epoch -> stale_epoch; (b) forged
-# under a wrong key -> bad_mac. All deleted, never applied/toasted.
-def rec(tag, flags, seq, epoch, payload, key):
-    hdr = b"VHI1" + bytes([tag, flags, 0, 0]) + struct.pack(
-        "<IIH", seq, epoch, len(payload))
-    body = hdr + payload
-    return body + hmac.new(key.encode(), body, hashlib.sha256).digest()
-def drop_payload(name, size):
-    n = name.encode()
-    return bytes([len(n)]) + n + struct.pack("<Q", size)
-os.makedirs(os.path.join(share, "HOSTINT"), exist_ok=True)
-open(os.path.join(share, "HOSTINT", "CLIPIN-00000077"), "wb").write(
-    rec(2, 0, 0x77, 999, b"stale-epoch-plant", KEY))
-open(os.path.join(share, "HOSTINT", "CLIPIN-00000088"), "wb").write(
-    rec(2, 0, 0x88, 1, b"forged-plant", "wrongkey" * 8))
-open(os.path.join(share, "HOSTINT", "DROP-00000077"), "wb").write(
-    rec(4, 0, 0x77, 999, drop_payload("STALE.QOI", 9), KEY))
-open(os.path.join(share, "HOSTINT", "DROP-00000088"), "wb").write(
-    rec(4, 0, 0x88, 1, drop_payload("FORGED.QOI", 9), "wrongkey" * 8))
-# M202c (#3386) run 08: the print lane's seeds. GOREADER opens
-# PRINTSRC.PDF (a real PDF fixture — the payload IS the open document);
-# the PREQ plants exercise the seat's refusal names (absent payload,
-# directory payload, over-bound payload); UNMARKED.PDF is the anti-spoof
-# (a payload with no PREQ earns no record). No forged/stale PRINT records
-# are planted in HOSTINT/: the seat's Poll refuses bad_mac/stale_epoch on
-# ANY lane file regardless of direction, so a planted outbound tag would
-# race the runner's consume — the host-side negatives are pinned
-# deterministically class-A instead (HostPrintTests.swift).
-shutil.copy("user/go/goreader/testdata/dct.pdf",
-            os.path.join(share, "PRINTSRC.PDF"))
-pq = os.path.join(share, "PRINT")
-os.makedirs(os.path.join(pq, "BADDIR.PDF"), exist_ok=True)
-with open(os.path.join(pq, "BIG.PDF"), "wb") as f:
-    f.truncate(4 * 1024 * 1024 + 1)  # sparse: over the job bound, instant
-open(os.path.join(pq, "UNMARKED.PDF"), "wb").write(b"%PDF-inert\n")
-for hexid, name in (("00000010", "ABSENT.PDF"),
-                    ("00000011", "BADDIR.PDF"),
-                    ("00000012", "BIG.PDF")):
-    open(os.path.join(pq, "PREQ-" + hexid), "w").write(name)
-os.makedirs(os.path.join(run, "printdest"), exist_ok=True)
-# The 18-path drop gesture: items 1-4 land (real QOIs), item 5 is over
-# the 64 MiB cap (sparse), items 6-16 are not regular files, items 17-18
-# are REGULAR files the >16 gesture bound refuses without ever
-# evaluating -- the count cap named apart from the size cap by ordering.
-qoi = "tests/fixtures/qoi/viewer_160x120.qoi"
-src_dir = os.path.join(run, "drop-src")
-os.makedirs(os.path.join(src_dir, "somedir"), exist_ok=True)
-for i in range(1, 11):
-    os.makedirs(os.path.join(src_dir, "d%02d" % i), exist_ok=True)
-for n in ("A.QOI", "B.QOI", "C.QOI", "D.QOI", "TAIL1.QOI", "TAIL2.QOI"):
-    shutil.copy(qoi, os.path.join(src_dir, n))
-with open(os.path.join(src_dir, "BIG.BIN"), "wb") as f:
-    f.truncate(65 * 1024 * 1024)  # sparse: over the 64 MiB cap, instant
-# M114c run 04: the send-file source — the --host-drop-file list doubles
-# as the bus verb's file source. --host-drop-after 'lanes=notify' fires
-# the marker-path drop WHILE drop is suspended (the lane_disabled
-# refusal); the bus's send-file then delivers the same list post-resume.
-os.makedirs(os.path.join(run, "send-src"), exist_ok=True)
-shutil.copy(qoi, os.path.join(run, "send-src", "SENDME.QOI"))
-open(os.path.join(run, "key-sentinel.txt"), "w").write(KEY + "\n")
-# The flags-off and no_credential postures need shares the lane never
-# armed: the runner owns HOSTINT//INBOX/ creation, so a boot on THESE
-# directories proves byte-silence / the arm refusal while holding the
-# same seat + wm=none posture the armed run uses.
-for off in ("off-share", "nocred-share"):
-    d = os.path.join(run, off)
-    os.makedirs(d, exist_ok=True)
-    shutil.copy(os.path.join(".build", "go", "GOTABWM.ELF"),
-                os.path.join(d, "GOTABWM.ELF"))
-    open(os.path.join(d, "SETTINGS.TXT"), "w").write("#v2\nwm=none\n")
-    open(os.path.join(d, "OWNERS.TXT"), "w").write(
-        "#v1\nGOTABWM.ELF\t644\t0\t-\n")
-# run 09's flags-off print leg: off-share carries the reader + its source
-# but zero lane flags — the verb names lane_disabled app-side.
-shutil.copy(os.path.join(".build", "go", "GOREADER.ELF"),
-            os.path.join(run, "off-share", "GOREADER.ELF"))
-shutil.copy("user/go/goreader/testdata/dct.pdf",
-            os.path.join(run, "off-share", "PRINTSRC.PDF"))
-# off-share keeps the credential (flags are the consent switch);
-# nocred-share deliberately omits the host-int row.
-open(os.path.join(run, "off-share", "SECRETS.TXT"), "w").write(
-    "#v1\n" + "host-int\t1000\t" + KEY + "\tGOTABWM.ELF\n")
-print("staged hostint share (3 ELFs + credential + 4 refusal plants"
-      " + 18-path drop gesture) + 2 clean shares")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-hostint.pyar setup-01
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-run = os.environ["RUN_DIR"]
-sys.path.insert(0, os.path.join("tools", "agentctl"))
-import agentctl
-# Run 05 stages on the armed share — the companion resolves argv's
-# `--cvc-file`/`--virtio-fs` share (the harness's own), so the audit
-# lane must live on the seeded share for host-agent: to see receipts.
-share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
-for name, build in (
-    ("GOFILES.ELF", "bash tools/go/build-files.sh"),
-    ("GOSH.ELF", "bash tools/go/build-gosh.sh"),
-    ("AGENTD.ELF", "bash tools/go/build-agentd.sh"),
-    ("GOCALC.ELF", "bash tools/go/build-gocalc.sh"),
-    ("GOEDIT.ELF", "bash tools/go/build-goedit.sh"),
-):
-    src = os.path.join(".build", "go", name)
-    if not os.path.isfile(src):
-        sys.exit(name + " missing (expected " + src + ") - build it first: " + build)
-    shutil.copy(src, os.path.join(share, name))
-# The agent's Ed25519 identity: the seed stays host-side ($RUN_DIR key
-# file, never argv); AGENTS.TXT carries the public half with full caps
-# for the `full` journey.
-SEED = "0a" * 32
-pub = agentctl.ed_public_key(bytes.fromhex(SEED)).hex()
-open(os.path.join(share, "AGENTS.TXT"), "w").write(
-    "#v1\nagent=devin key=%s caps=file,process,window,term\n" % pub)
-open(os.path.join(run, "devin.key"), "w").write("devin " + SEED + "\n")
-# The M109c receipt key, appended beside the host-int row: agentd signs
-# with it, the seat's agentwatch and the host companion both verify —
-# one provisioned row, three readers (the ADR 0051 v2 double-reader).
-# (These are APPENDS — the block above owns the file's host-int row.)
-AKEY = "a5" * 32
-with open(os.path.join(share, "SECRETS.TXT"), "a") as f:
-    f.write("agent-hmac\t2000\t" + AKEY + "\tAGENTD.ELF\n")
-    f.write("agent-hmac\t1000\t" + AKEY + "\tGOTABWM.ELF\n")
-with open(os.path.join(share, "OWNERS.TXT"), "a") as f:
-    f.write("AGENTD.ELF\t644\t0\t-\nAGENTS.TXT\t444\t0\t-\n")
-# The agent sandbox + the journey's fs fixture set (imported constants,
-# so the fixtures live in tools/agentctl).
-ad = os.path.join(share, "AGENT")
-os.makedirs(os.path.join(ad, "AUDIT"), exist_ok=True)
-os.makedirs(os.path.join(ad, "SUB"), exist_ok=True)
-open(os.path.join(ad, "SEED.TXT"), "wb").write(agentctl.SEED_BYTES)
-open(os.path.join(ad, "SUB", "DEEP.TXT"), "wb").write(agentctl.DEEP_BYTES)
-open(os.path.join(ad, "WIDE.TXT"), "wb").write(agentctl.wide_bytes())
-open(os.path.join(ad, "BIG.BIN"), "wb").write(b"\x00" * 4097)
-# The export source (GOSH resolves `export DOCS/x` against the share
-# root), the GOFILES paste range (one dir, one file — a single
-# `copied SRC.TXT` toast), and the journey's drop payload + landing dir.
-# OUTBOX/ is pre-created so the seat's first outbox poll cannot race the
-# runner's mkdir into an io_error refusal toast (which would push an
-# extra center row ahead of the drop's).
-os.makedirs(os.path.join(share, "DOCS"), exist_ok=True)
-open(os.path.join(share, "DOCS", "HELLO.TXT"), "w").write(
-    "through the glass, back again\n")
-os.makedirs(os.path.join(share, "NFY", "D1"), exist_ok=True)
-open(os.path.join(share, "NFY", "SRC.TXT"), "w").write(
-    "notify-range-payload\n")
-os.makedirs(os.path.join(share, "OUTBOX"), exist_ok=True)
-shutil.copy("tests/fixtures/qoi/viewer_160x120.qoi",
-            os.path.join(run, "drop-src", "TRIP.QOI"))
-os.makedirs(os.path.join(run, "dest05"), exist_ok=True)
-open(os.path.join(run, "agent-hmac-sentinel.txt"), "w").write(AKEY + "\n")
-# M184b run 06: the drag-out source — one file in its own dir so the
-# pointer press is unambiguous (list row 0).
-dx = os.path.join(share, "DRAGX")
-os.makedirs(dx, exist_ok=True)
-open(os.path.join(dx, "EDGE.TXT"), "w").write("off the glass\n")
-
-print("staged v2 journey: +5 ELFs, agentd keyring + audit lane, DOCS/NFY"
-      " fixtures, TRIP.QOI + dest05")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-hostint.pyar setup-02
 
 # ---- 01: every lane + every negative, one boot -------------------------------
 # --screen arms the virtio-gpu (WmctlRegister) AND the drop lane's
@@ -476,88 +295,7 @@ vgate_assert 01 output-contains 'host-notify: dropped reason=no_bundle seq=1 n=1
 # The credential and payload text never reach serial or runner stdout.
 vgate_assert 01 serial-absent 'm108ekeym108ekey'
 vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 python <<'PY'
-import os, re, sys
-run = os.environ["RUN_DIR"]
-out = open(os.path.join(run, "run-01.out"), errors="replace").read()
-ser = open(os.environ["VG_SER"], errors="replace").read()
-# Never-logged: the lane key stays off runner stdout entirely; payload
-# text stays off every `host-*` lane line. The forwarded serial
-# transcript inside run-01.out legitimately carries the guest's own
-# `clip` echo -- that is the seat's console, not a lane marker, so the
-# check is scoped to the lane's own line shapes.
-key = open(os.path.join(run, "key-sentinel.txt")).read().strip()
-if key in out:
-    sys.exit("FAIL: the lane key reached runner stdout")
-for line in out.splitlines():
-    if line.startswith(("host-int:", "host-clip:", "host-drop:", "host-notify:")):
-        for text in ("m108e-host-paste-01", "m108e-guest-copy-02"):
-            if text in line:
-                sys.exit("FAIL: a lane line carried payload text: " + line[:80])
-# The consent consequence: exactly ONE guest->host clipboard record
-# exists -- the monitor's own write. Had the unprivileged probe's bytes
-# reached the buffer, a second CLIP_OUT would name them.
-if out.count("host-clip: out ") != 1:
-    sys.exit("FAIL: expected exactly 1 host-clip: out line (the consented "
-             "write), got %d" % out.count("host-clip: out "))
-# The drop refusal shape: exactly three payload_too_large (2 count-cap +
-# 1 size) and eleven unsupported_kind, and the count-cap pair precedes
-# every per-item line -- items 17-18 were refused by COUNT, never
-# evaluated (a regular file would otherwise have landed).
-ptl = [m.start() for m in re.finditer(r"reason=payload_too_large", out)]
-uk = [m.start() for m in re.finditer(r"reason=unsupported_kind", out)]
-first_item = out.find("host-drop: file ")
-if len(ptl) != 3 or len(uk) != 11:
-    sys.exit("FAIL: refusal counts ptl=%d uk=%d (want 3/11)"
-             % (len(ptl), len(uk)))
-if not (ptl[0] < first_item and ptl[1] < first_item and ptl[2] > first_item):
-    sys.exit("FAIL: count-cap refusals not ordered before the landings")
-for tail in ("TAIL1.QOI", "TAIL2.QOI"):
-    if "name=" + tail in out:
-        sys.exit("FAIL: over-cap item named in a drop marker: " + tail)
-# Anti-spoof: the guest-planted INBOX file earned no DROP record and no
-# toast -- the file exists (proven below) yet the host never announced it.
-if "name=PLANTED" in out or "host drop: PLANTED" in ser:
-    sys.exit("FAIL: a guest-planted INBOX file was attributed to the host")
-# Notify-out: every seq the seat emitted, the runner consumed in order
-# as a named no_bundle drop -- and at least one `gotabwm: tick` sits
-# between each pair of emit markers (the 1/tick structural bound).
-if "host-notify: post" in out:
-    sys.exit("FAIL: bare runner claimed a banner post")
-emitted = [int(m) for m in re.findall(r"hostint notify-out seq=(\d+)", ser)]
-dropped = [int(m) for m in re.findall(
-    r"host-notify: dropped reason=no_bundle seq=(\d+)", out)]
-if len(emitted) < 4:
-    sys.exit("FAIL: only %d notify-out emits" % len(emitted))
-if emitted != sorted(emitted) or emitted[0] != 1:
-    sys.exit("FAIL: emit seqs not monotonic from 1: %r" % emitted)
-if dropped != emitted:
-    sys.exit("FAIL: runner consumed %r but seat emitted %r" % (dropped, emitted))
-lines = ser.splitlines()
-emit_at = [i for i, l in enumerate(lines) if "hostint notify-out seq=" in l]
-for a, b in zip(emit_at, emit_at[1:]):
-    if not any("gotabwm: tick" in l for l in lines[a + 1:b]):
-        sys.exit("FAIL: two notify-out emits inside one seat tick")
-# End state: INBOX holds the four landings + the guest's own plant and
-# NOTHING else -- no refusal leaked a file, no temp survived; HOSTINT
-# has no unconsumed lane files.
-share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
-want = os.path.getsize("tests/fixtures/qoi/viewer_160x120.qoi")
-inbox = sorted(os.listdir(os.path.join(share, "INBOX")))
-if inbox != ["A.QOI", "B.QOI", "C.QOI", "D.QOI", "PLANTED.BIN"]:
-    sys.exit("FAIL: INBOX = %r" % inbox)
-for n in inbox:
-    if n == "PLANTED.BIN":
-        continue
-    if os.path.getsize(os.path.join(share, "INBOX", n)) != want:
-        sys.exit("FAIL: INBOX/%s size != %d" % (n, want))
-left = [n for n in os.listdir(os.path.join(share, "HOSTINT"))
-        if not n.endswith("~")]
-if left:
-    sys.exit("FAIL: unconsumed lane files left in HOSTINT: %r" % left)
-print("run-01 arc: lanes live, %d notify emits paced, caps + anti-spoof"
-      " + consent all held" % len(emitted))
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-hostint.pyar assert-01-python-01
 
 # ---- 02: flags-off is byte-silent across the whole arc -----------------------
 # Same credential + seat + wm=none posture on a CLEAN share, ZERO lane
@@ -576,19 +314,7 @@ vgate_assert 02 serial-contains 'gotabwm: registered'
 vgate_assert 02 serial-contains 'gotabwm: mode live'
 vgate_assert 02 serial-absent 'gotabwm: hostint'
 vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 python <<'PY'
-import os, sys
-run = os.environ["RUN_DIR"]
-out = open(os.path.join(run, "run-02.out"), errors="replace").read()
-for needle in ("host-int:", "host-clip:", "host-drop:", "host-notify:"):
-    if needle in out:
-        sys.exit("FAIL: flags-off run printed lane traffic: " + needle)
-share = os.path.join(run, "off-share")
-for d in ("HOSTINT", "INBOX"):
-    if os.path.isdir(os.path.join(share, d)):
-        sys.exit("FAIL: flags-off run created " + d + "/")
-print("run-02 flags-off silence ok")
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/live-hostint.pyar assert-02-python-01
 
 # ---- 03: no_credential refuses every lane at arm -----------------------------
 # The share has the seat but NO `host-int` row: all three flags request
@@ -609,18 +335,7 @@ vgate_assert 03 serial-contains 'gotabwm: registered'
 vgate_assert 03 serial-contains 'gotabwm: mode live'
 vgate_assert 03 serial-absent 'gotabwm: hostint'
 vgate_assert 03 serial-absent '[EXC] parking:'
-vgate_assert 03 python <<'PY'
-import os, sys
-run = os.environ["RUN_DIR"]
-out = open(os.path.join(run, "run-03.out"), errors="replace").read()
-if "host-int: armed" in out:
-    sys.exit("FAIL: a credentialless arm still published ARMED")
-share = os.path.join(run, "nocred-share")
-for d in ("HOSTINT", "INBOX"):
-    if os.path.isdir(os.path.join(share, d)):
-        sys.exit("FAIL: no_credential arm created " + d + "/")
-print("run-03 no_credential refusal ok")
-PY
+vgate_assert 03 python-archive tools/gate/spec-support/live-hostint.pyar assert-03-python-01
 
 # ---- 04: M114c runtime lane suspend/resume + send-file over the bus -----
 # The marker chain is strictly ordered by the seat's own armed lines:
@@ -679,47 +394,7 @@ vgate_assert 04 serial-contains 'gotabwm: notify id=0 host drop: SENDME.QOI'
 vgate_assert 04 serial-contains 'gotabwm: hostint notify-out seq=1'
 vgate_assert 04 output-contains 'host-notify: dropped reason=no_bundle seq=1 n=1'
 vgate_assert 04 serial-absent '[EXC] parking:'
-vgate_assert 04 python <<'PY'
-import os, sys
-run = os.environ["RUN_DIR"]
-out = open(os.path.join(run, "run-04.out"), errors="replace").read()
-ser = open(os.environ["VG_SER"], errors="replace").read()
-# The suspension ordering is real, not just presence: suspend receipts
-# before the suspended-lane refusals, refusals before the resume + landing.
-def idx(s):
-    i = out.find(s)
-    if i < 0: sys.exit("FAIL: missing " + s)
-    return i
-susp = idx("host-ui: cmd=lane-drop vm=1 state=performed")
-refuse = idx("host-int: refuse lane=drop reason=lane_disabled")
-land = idx("host-drop: file seq=1 name=SENDME.QOI")
-if not (susp < refuse < land):
-    sys.exit("FAIL: suspend/refuse/landing not ordered")
-# INBOX holds the send-file landing (run 01's own drops share this share —
-# SENDME.QOI lands by its own name, byte-identical to the fixture).
-share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
-want = os.path.getsize("tests/fixtures/qoi/viewer_160x120.qoi")
-got = os.path.join(share, "INBOX", "SENDME.QOI")
-if not os.path.isfile(got):
-    sys.exit("FAIL: INBOX/SENDME.QOI missing")
-if os.path.getsize(got) != want:
-    sys.exit("FAIL: INBOX/SENDME.QOI size != %d" % want)
-# The send-file was the ONLY thing that could publish SENDME.QOI: the
-# suspended-era marker gesture refused before publishing, so exactly one
-# DROP record ever reached INBOX (the runner's `host-drop: file` line —
-# the seat's own `hostint drop` echo also sits in the merged output).
-if out.count("host-drop: file seq=") != 1:
-    sys.exit("FAIL: %d host-drop landings" % out.count("host-drop: file seq="))
-# The suspended-era clip write crossed exactly once — after resume.
-if out.count("host-clip: out ") != 1:
-    sys.exit("FAIL: expected exactly 1 host-clip: out (the resumed emit)")
-# Never-logged: lane key + payload text stay off every host-* lane line.
-key = open(os.path.join(run, "key-sentinel.txt")).read().strip()
-if key in out:
-    sys.exit("FAIL: the lane key reached runner stdout")
-print("run-04: suspend -> lane_disabled refusals -> resume recovery +"
-      " send-file landing all held")
-PY
+vgate_assert 04 python-archive tools/gate/spec-support/live-hostint.pyar assert-04-python-01
 
 # ---- 05: M127f (#2604) — the through-the-glass 2.0 journey, one boot --------
 # The ordering spine (each edge is causal, none is a sleep): armed ->
@@ -829,98 +504,7 @@ vgate_assert 05 serial-absent 'agentd: auth fail'
 vgate_assert 05 serial-absent 'm108ekeym108ekey'
 vgate_assert 05 serial-absent 'a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5'
 vgate_assert 05 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a'
-vgate_assert 05 python <<'PY'
-import os, re, sys
-run = os.environ["RUN_DIR"]
-out = open(os.path.join(run, "run-05.out"), errors="replace").read()
-ser = open(os.environ["VG_SER"], errors="replace").read()
-share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
-
-def sidx(s):
-    i = ser.find(s)
-    if i < 0: sys.exit("FAIL: missing serial marker " + s)
-    return i
-
-def oidx(s):
-    i = out.find(s)
-    if i < 0: sys.exit("FAIL: missing output marker " + s)
-    return i
-
-# The journey spine, in order: drop apply -> the drop toast -> the paste
-# toast -> the click dispatched drop-open -> the viewer opened.
-if not (sidx("hostint drop seq=1 name=TRIP.QOI")
-        < sidx("notify id=0 host drop: TRIP.QOI")
-        < sidx("gofiles: notify sent copied SRC.TXT")
-        < sidx("hostint drop-open name=TRIP.QOI")
-        < sidx("gview: open id=")):
-    sys.exit("FAIL: drop -> toast -> paste -> click -> open ordering broken")
-# The click-through answered a real tab id — never a seat toast — and
-# the seat's notify-focus named the same pair.
-m = re.search(r"host-notify: click-focus id=(\d+) seq=(\d+)", out)
-n = re.search(r"hostint notify-focus seq=(\d+) id=(\d+)", ser)
-if not m:
-    sys.exit("FAIL: no runner click-focus receipt")
-if not n:
-    sys.exit("FAIL: no seat notify-focus receipt")
-if m.group(1) == "0":
-    sys.exit("FAIL: click answered a sender-0 toast")
-if m.group(1) != n.group(2) or m.group(2) != n.group(1):
-    sys.exit("FAIL: click-focus %r vs seat notify-focus %r"
-             % (m.groups(), n.groups()))
-# The focused tab IS the toast's sender — the focus markers that follow
-# the notify-focus receipt name the same id.
-after = ser[n.end():]
-if ("gotabwm: tab focus id=" + n.group(2)) not in after or \
-   ("gotabwm: host focus id=" + n.group(2)) not in after:
-    sys.exit("FAIL: notify-focus did not focus the sender tab")
-# The agent choke: the companion saw the session, the child froze, the
-# journey still completed — pause strictly before resume before PASS.
-if not (oidx("host-agent: session open") > -1 and
-        oidx("host-agent: lane paused") < oidx("host-agent: lane resumed")
-        < oidx("AGENTCTL: PASS full")):
-    sys.exit("FAIL: pause/resume/pass ordering broken")
-# The landed files are byte-true: the drop sits in INBOX at fixture
-# size, the export moved to dest05 with the source's bytes.
-want = os.path.getsize("tests/fixtures/qoi/viewer_160x120.qoi")
-got = os.path.join(share, "INBOX", "TRIP.QOI")
-if not os.path.isfile(got) or os.path.getsize(got) != want:
-    sys.exit("FAIL: INBOX/TRIP.QOI missing or wrong size")
-exp = open(os.path.join(share, "DOCS", "HELLO.TXT"), "rb").read()
-landed = os.path.join(run, "dest05", "HELLO.TXT")
-if not os.path.isfile(landed) or open(landed, "rb").read() != exp:
-    sys.exit("FAIL: dest05/HELLO.TXT missing or content mismatch")
-# Lane hygiene: HOSTINT holds no unconsumed records (NFOCUS included),
-# no REQ marker survives, and the payload moved out of OUTBOX.
-left = [x for x in os.listdir(os.path.join(share, "HOSTINT"))
-        if not x.endswith("~")]
-if left:
-    sys.exit("FAIL: unconsumed lane files left in HOSTINT: %r" % left)
-ob = sorted(os.listdir(os.path.join(share, "OUTBOX")))
-if any(x.startswith("REQ-") for x in ob):
-    sys.exit("FAIL: REQ markers left in OUTBOX: %r" % ob)
-if "HELLO.TXT" in ob:
-    sys.exit("FAIL: the payload stayed in OUTBOX after landing")
-# The audit lane fed real receipts and the host companion verified
-# every one (a 'rcpt bad' line anywhere is tamper evidence).
-adir = os.path.join(share, "AGENT", "AUDIT")
-rcpts = [x for x in os.listdir(adir)
-         if x.startswith("RCPT-") and not x.endswith("~")]
-if not rcpts:
-    sys.exit("FAIL: no audit receipts landed in AGENT/AUDIT")
-if "host-agent: rcpt bad" in out:
-    sys.exit("FAIL: a receipt failed host-side MAC verification")
-# Never-logged on the runner side: neither key nor the seed reached
-# stdout (the serial transcript inside out may carry guest echoes only).
-for secret in (
-    open(os.path.join(run, "key-sentinel.txt")).read().strip(),
-    open(os.path.join(run, "agent-hmac-sentinel.txt")).read().strip(),
-    "0a" * 32,
-):
-    if secret in out:
-        sys.exit("FAIL: a key reached runner stdout")
-print("run-05 journey: %d receipts verified, drop-open + sender focus +"
-      " export landing + lane pause/resume all held" % len(rcpts))
-PY
+vgate_assert 05 python-archive tools/gate/spec-support/live-hostint.pyar assert-05-python-01
 
 # ---- 06: M184b (#3175) — drag a file out of a guest window -----------------
 # GOFILES on /host/DRAGX arms a drag on EDGE.TXT (the held-move ?1002 arm —
@@ -956,27 +540,7 @@ vgate_assert 06 serial-contains 'gotabwm: hostint dragout seq=1 name=GuestDrag.t
 vgate_assert 06 serial-contains 'gofiles: drag end delivered'
 vgate_assert 06 output-contains 'host-dragout: staged seq=1 name=GuestDrag.txt'
 vgate_assert 06 serial-absent '[EXC] parking:'
-vgate_assert 06 python <<'PY'
-import os, sys
-run = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
-# Byte-equal landing: the staged artifact carries the source's bytes.
-src = os.path.join(share, "DRAGX", "EDGE.TXT")
-got = os.path.join(share, "DRAGOUT", "GuestDrag.txt")
-if not os.path.isfile(got):
-    sys.exit("FAIL: DRAGOUT/GuestDrag.txt missing")
-if open(got, "rb").read() != open(src, "rb").read():
-    sys.exit("FAIL: staged payload not byte-equal")
-# The guest still has its source (copy semantics); OUTBOX holds nothing
-# but the staging dir's own population — no partial file either side.
-if not os.path.isfile(src):
-    sys.exit("FAIL: guest source file vanished")
-ob = [x for x in os.listdir(os.path.join(share, "OUTBOX"))
-      if not x.endswith("~")]
-if "GuestDrag.txt" in ob:
-    sys.exit("FAIL: the payload stayed in OUTBOX after staging")
-print("run-06 drag-out: edge handoff, signed record, byte-equal stage")
-PY
+vgate_assert 06 python-archive tools/gate/spec-support/live-hostint.pyar assert-06-python-01
 
 # ---- 07: M186d (#3181) — the seat speaks: say -> SPEAK -> synth -------
 # --host-speech arms the lane (lanes=speech, a bit no earlier run has
@@ -1010,30 +574,7 @@ vgate_assert 07 serial-contains 'gosh: say queued len=5'
 vgate_assert 07 serial-contains 'gotabwm: hostint speak seq=1 len=5 sha=2cf24dba'
 vgate_assert 07 output-contains 'host-speech: speak seq=1 sha256=2cf24dba len=5'
 vgate_assert 07 serial-absent '[EXC] parking:'
-vgate_assert 07 python <<'PY'
-import os, sys
-run = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
-# The runner created SAY/ at arm and the seat consumed the marker —
-# intent and provenance both discharged, nothing left behind.
-say = os.path.join(share, "SAY")
-if not os.path.isdir(say):
-    sys.exit("FAIL: --host-speech arm did not create SAY/")
-left = [x for x in os.listdir(say) if not x.endswith("~")]
-if left:
-    sys.exit("FAIL: unconsumed SAY markers left: %r" % left)
-left = [x for x in os.listdir(os.path.join(share, "HOSTINT"))
-        if not x.endswith("~")]
-if left:
-    sys.exit("FAIL: unconsumed lane files left in HOSTINT: %r" % left)
-# Never-logged: the utterance text stays off every lane line (the seat's
-# own `say` echo on serial is the guest console, not a lane marker).
-out = open(os.path.join(run, "run-07.out"), errors="replace").read()
-for line in out.splitlines():
-    if line.startswith(("host-int:", "host-speech:")) and "hello" in line:
-        sys.exit("FAIL: a lane line carried the utterance: " + line[:80])
-print("run-07 speak: say -> signed SPEAK -> synth hand-off, marker drained")
-PY
+vgate_assert 07 python-archive tools/gate/spec-support/live-hostint.pyar assert-07-python-01
 
 # ---- 08: M202c (#3386) — print through the glass ----------------------
 # --host-print arms lane_print; the arm holds PRINT/ (pre-seeded with the
@@ -1078,39 +619,7 @@ vgate_assert 08 serial-contains 'gotabwm: hostint refuse lane=print reason=paylo
 # Anti-spoof: the unmarked payload was never attributed.
 vgate_assert 08 serial-absent 'UNMARKED'
 vgate_assert 08 serial-absent '[EXC] parking:'
-vgate_assert 08 python <<'PY'
-import os, sys
-run = os.environ["RUN_DIR"]
-out = open(os.path.join(run, "run-08.out"), errors="replace").read()
-share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
-# The byte-equal check: the PDF that crossed the glass IS the fixture —
-# the card's "PDF bytes arrive host-side" claim, verified.
-want = open("user/go/goreader/testdata/dct.pdf", "rb").read()
-landed = os.path.join(run, "printdest", "PRINTSRC.PDF")
-if not os.path.isfile(landed):
-    sys.exit("FAIL: the degrade landing is absent")
-if open(landed, "rb").read() != want:
-    sys.exit("FAIL: landed bytes differ from the guest-side source")
-# The bare runner's honesty: `saved`, never a claimed `printed`/`panel`.
-for line in out.splitlines():
-    if line.startswith("host-print:") and "saved" not in line:
-        sys.exit("FAIL: bare-runner lane line claims a print: " + line[:80])
-if out.count("host-print: saved") != 1:
-    sys.exit("FAIL: saved count = %d" % out.count("host-print: saved"))
-# End state: the refused payloads + the anti-spoof file stay put (a
-# refusal is named, the bytes are the caller's), the consumed job is gone,
-# and no lane files remain.
-left = sorted(x for x in os.listdir(os.path.join(share, "PRINT"))
-              if not x.endswith("~"))
-if left != ["BADDIR.PDF", "BIG.PDF", "UNMARKED.PDF"]:
-    sys.exit("FAIL: PRINT/ end state = %r" % left)
-left = [x for x in os.listdir(os.path.join(share, "HOSTINT"))
-        if x.startswith("PRINT-")]
-if left:
-    sys.exit("FAIL: unconsumed PRINT records left: %r" % left)
-print("run-08 print: verb -> signed PRINT -> saved landing, %d payload "
-      "bytes byte-identical, every refusal named" % len(want))
-PY
+vgate_assert 08 python-archive tools/gate/spec-support/live-hostint.pyar assert-08-python-01
 
 # ---- 09: M202c flags-off — the print verb names lane_disabled ---------
 # The credentialed off-share with ZERO lane flags: GOREADER opens, `p`
@@ -1132,19 +641,7 @@ vgate_assert 09 serial-contains 'goreader: ready'
 vgate_assert 09 serial-contains 'goreader: print refused lane_disabled'
 vgate_assert 09 serial-absent 'gotabwm: hostint'
 vgate_assert 09 serial-absent '[EXC] parking:'
-vgate_assert 09 python <<'PY'
-import os, sys
-run = os.environ["RUN_DIR"]
-out = open(os.path.join(run, "run-09.out"), errors="replace").read()
-for needle in ("host-int:", "host-print:"):
-    if needle in out:
-        sys.exit("FAIL: flags-off print run printed lane traffic: " + needle)
-share = os.path.join(run, "off-share")
-for d in ("HOSTINT", "PRINT"):
-    if os.path.isdir(os.path.join(share, d)):
-        sys.exit("FAIL: flags-off run created " + d + "/")
-print("run-09 flags-off print: lane_disabled named, nothing created")
-PY
+vgate_assert 09 python-archive tools/gate/spec-support/live-hostint.pyar assert-09-python-01
 
 # ---- 10: #3387 (audit R5 F1) — lane-dir interference bounds -----------
 # One armed session on a dedicated share: a >31-byte bad-charset poison
@@ -1154,43 +651,7 @@ PY
 # the paged v2 snapshot: the poison is a foreign row evicted by name,
 # the REQ signs normally while the sweep drains, and the SAY flood is a
 # bounded once-named io_error that takes down NO other lane.
-vgate_setup_python <<'PY'
-import os, shutil, sys
-run = os.environ["RUN_DIR"]
-d = os.path.join(run, "flood-share")
-os.makedirs(d, exist_ok=True)
-src = os.path.join(".build", "go", "GOTABWM.ELF")
-if not os.path.isfile(src):
-    sys.exit("GOTABWM.ELF missing — build it first: bash tools/go/build-gotabwm.sh")
-shutil.copy(src, os.path.join(d, "GOTABWM.ELF"))
-open(os.path.join(d, "SETTINGS.TXT"), "w").write("#v2\nwm=none\n")
-KEY = "m108ekey" * 8
-open(os.path.join(d, "SECRETS.TXT"), "w").write(
-    "#v1\n" + "host-int\t1000\t" + KEY + "\tGOTABWM.ELF\n")
-open(os.path.join(d, "OWNERS.TXT"), "w").write(
-    "#v1\nGOTABWM.ELF\t644\t0\t-\n")
-# The poison: 44 bytes, spaces outside the D4 charset — old listing died
-# on st_path_limit; now it is one foreign row the engine evicts.
-os.makedirs(os.path.join(d, "HOSTINT"), exist_ok=True)
-open(os.path.join(d, "HOSTINT",
-     "POISON NAME WITH SPACES AND A VERY LONG TAIL.BIN"), "w").write("x")
-# OUTBOX: 20 unutterable names beside one honest REQ+payload pair.
-ob = os.path.join(d, "OUTBOX")
-os.makedirs(ob, exist_ok=True)
-for i in range(20):
-    open(os.path.join(ob, "BAD;NAME%02d" % i), "w").write("x")
-open(os.path.join(ob, "PAYLOAD.TXT"), "w").write("flood-survivor\n")
-open(os.path.join(ob, "REQ-00000001"), "w").write("PAYLOAD.TXT")
-# SAY: 300 lawful names — over the 256 snapshot bound, a host-adversary
-# flood no guest listing can enumerate; the refusal must stay scoped.
-say = os.path.join(d, "SAY")
-os.makedirs(say, exist_ok=True)
-for i in range(300):
-    open(os.path.join(say, "FLOOD%04d" % i), "w").write("x")
-open(os.path.join(run, "key-sentinel.txt"), "w").write(KEY + "\n")
-os.makedirs(os.path.join(run, "dest10"), exist_ok=True)
-print("staged flood share: HOSTINT poison + OUTBOX bad names + REQ + 300-file SAY")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-hostint.pyar setup-03
 
 vgate_run 10 -- \
     --screen '$RUN_DIR/screen-10' \
@@ -1221,34 +682,4 @@ vgate_assert 10 serial-exact 'gotabwm: hostint refuse lane=speech reason=io_erro
 vgate_assert 10 serial-absent 'POISON'
 vgate_assert 10 serial-absent 'BAD;NAME'
 vgate_assert 10 serial-absent '[EXC] parking:'
-vgate_assert 10 python <<'PY'
-import os, sys
-run = os.environ["RUN_DIR"]
-share = os.path.join(run, "flood-share")
-# The HOSTINT poison was evicted by name — nothing foreign remains.
-hi = [n for n in os.listdir(os.path.join(share, "HOSTINT"))
-      if not n.endswith("~")]
-if hi:
-    sys.exit("FAIL: unconsumed lane files left in HOSTINT: %r" % hi)
-# Every bad OUTBOX name drained (40 s tail ≈ 40 ticks ≥ 20 evictions);
-# the payload moved host-side byte-identical.
-ob = os.listdir(os.path.join(share, "OUTBOX"))
-if any(";" in n for n in ob):
-    sys.exit("FAIL: foreign names left in OUTBOX: %r" % ob)
-if any(n.startswith("REQ-") and not n.endswith("~") for n in ob):
-    sys.exit("FAIL: REQ marker left in OUTBOX: %r" % ob)
-landed = os.path.join(run, "dest10", "PAYLOAD.TXT")
-if not os.path.isfile(landed) or \
-   open(landed).read() != "flood-survivor\n":
-    sys.exit("FAIL: the REQ payload did not land byte-equal")
-# The SAY flood still sits (host-planted, lawful names — the named
-# refusal is the answer, not deletion of plausible markers).
-say = os.listdir(os.path.join(share, "SAY"))
-if len(say) < 290:
-    sys.exit("FAIL: the seat ate lawful-name files in SAY: %d left" % len(say))
-out = open(os.path.join(run, "run-10.out"), errors="replace").read()
-key = open(os.path.join(run, "key-sentinel.txt")).read().strip()
-if key in out:
-    sys.exit("FAIL: the lane key reached runner stdout")
-print("run-10: poison evicted, REQ signed beside the sweep, flood named once")
-PY
+vgate_assert 10 python-archive tools/gate/spec-support/live-hostint.pyar assert-10-python-01

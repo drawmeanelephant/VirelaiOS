@@ -155,52 +155,7 @@ EOF
 # GOTABWM.ELF and GOASSIST.ELF are .build products, not zig-out: stage
 # both plus the wm=none seat opt-in so each leg boots exactly one seat
 # and each app's build stamp is honoured.
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-for name in ("GOTABWM.ELF", "GOASSIST.ELF"):
-    src = os.path.join(".build", "go", name)
-    if not os.path.exists(src):
-        sys.exit("%s missing (expected %s) - build it first: "
-                 "bash tools/go/build-%s.sh"
-                 % (name, src, name[:-4].lower()))
-    shutil.copy(src, os.path.join(share, name))
-# FONTS.TXT + NOTOCJK.TTF (M178b #3145): the seed share already carries
-# the five frozen 8.3 faces, so the manifest's ui chain resolves Inter as
-# primary and reaches the JP face through the symbol consult — leg 09's
-# kana pre-edit paints real glyphs and 'fonts: notdef=0' is the honest
-# count. The absent NOTOSERF/CHROME rows degrade lazily, as designed.
-for name, dst in (("fonts.txt", "FONTS.TXT"),
-                  ("NotoSansJP-Regular.ttf", "NOTOCJK.TTF")):
-    src = os.path.join("image", "fonts", name)
-    if not os.path.exists(src):
-        sys.exit("%s missing (expected %s) - the font registry needs it"
-                 % (name, src))
-    shutil.copy(src, os.path.join(share, dst))
-# KANADICT.BIN (M186c #3180): the packed JMdict subset the prompt's
-# composer reads at /host/KANADICT.BIN. Leg 10's conversions come from
-# it; leg 09's words are outside the subset, so its pins hold either way.
-kd = os.path.join("image", "kanadict", "KANADICT.BIN")
-if not os.path.exists(kd):
-    sys.exit("%s missing - regenerate it: python3 tools/kanadict/pack.py"
-             % kd)
-shutil.copy(kd, os.path.join(share, "KANADICT.BIN"))
-with open(os.path.join(share, "SETTINGS.TXT"), "w") as f:
-    f.write("#v2\nwm=none\n")
-# M205d (#3811): the receipt legs' credential + owner rows. assist-hmac
-# is ONE uid_user row on a two-app allowlist — GOASSIST writes the lane,
-# GOTOP verifies it, AGENTD holds neither (the kernel store dedupes on
-# name+uid, so the M173d two-row split cannot apply at same-uid). The
-# kernel serves it to GOASSIST.ELF only while the image is
-# uid_system-owned, hence the OWNERS.TXT row.
-ASSIST_KEY = "b5" * 32
-open(os.path.join(share, "SECRETS.TXT"), "w").write(
-    "#v1\nassist-hmac\t1000\t" + ASSIST_KEY + "\tGOASSIST.ELF,GOTOP.ELF\n")
-open(os.path.join(share, "OWNERS.TXT"), "w").write(
-    "#v1\nGOASSIST.ELF\t644\t0\t-\n")
-print("staged Go seat + GOASSIST.ELF + FONTS.TXT/NOTOCJK.TTF/KANADICT.BIN, wm=none, assist-hmac row")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-assist.pyar setup-01
 
 # The model VIW (M111c #2410's owner-approved SmolLM2-135M-Instruct,
 # Apache-2.0; the same artifact live-gpu3d's leg 13 stages) parks in
@@ -209,20 +164,7 @@ PY
 # share for legs 05/06 — and leg 03's tail moves it back so EVERY
 # iteration's leg 04 is honest. An absent artifact is not an error: the
 # journey legs then prove the named refusal (the #2410 clawback).
-vgate_setup_python <<'PY'
-import hashlib, os, shutil, sys
-rd = os.environ["RUN_DIR"]
-VIW_PIN = "2f5d4c774ea89016ae2b049e288e21a73987fc1c37eb1a58fc1284fad86878bd"
-viw = os.path.join("artifacts", "goinfer", "SMOLLM2.VIW")
-if os.path.exists(viw):
-    sha = hashlib.sha256(open(viw, "rb").read()).hexdigest()
-    if sha != VIW_PIN:
-        sys.exit("staged VIW sha256 %s != pinned %s" % (sha, VIW_PIN))
-    shutil.copy(viw, os.path.join(rd, "SMOLLM2.VIW"))
-    print("model VIW verified against pin, parked until leg 04 stages it")
-else:
-    print("no staged VIW: journey legs assert the weights-absent path")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-assist.pyar setup-02
 
 # --- leg 01: the generate probe under the seat ------------------------------
 # The card's first deliverable: one compute session opened and one
@@ -257,14 +199,7 @@ vgate_assert 01 output-contains 'compute-refusals=0'
 # and its pinned stub decode stays valid on every iteration. Tail-hook:
 # declared after this leg's asserts so the checks above see the share
 # exactly as the leg left it.
-vgate_assert 01 python <<'PY'
-import glob, os
-n = 0
-for f in glob.glob(os.path.join(os.environ["VG_SHARE"], "ASSIST", "*.CHAT")):
-    os.remove(f)
-    n += 1
-print("conversation store cleared for leg 02 (%d file(s))" % n)
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/go-assist.pyar assert-01-python-01
 
 # --- leg 02: a prompt streams its answer ------------------------------------
 # The stub persona needs no weights, so this leg is deterministic on any
@@ -305,44 +240,13 @@ vgate_assert 02 serial-absent '[EXC] parking:'
 # The token markers must count 1..N in order — "increase over time" is a
 # property of the sequence, not of two spot checks — and every emitted
 # id must come from the pinned stub alphabet.
-vgate_assert 02 python <<'PY'
-import os, re, sys
-ALPHABET = {"71", "79", "209", "2"}  # the stub answer's token set (Metal-path observed)
-ser = open(os.environ["VG_SER"], errors="replace").read()
-nums = [int(m.group(1)) for m in re.finditer(r"goassist: tokens=(\d+)", ser)]
-if not nums or nums != list(range(1, len(nums) + 1)):
-    sys.exit("token markers did not count 1..N in order: %r" % nums)
-m = re.search(r"goassist: answer toks=(\d+) ids=([0-9,]+)", ser)
-if not m:
-    sys.exit("answer line missing")
-ids = m.group(2).split(",")
-bad = [i for i in ids if i not in ALPHABET]
-if bad or len(ids) != int(m.group(1)) or len(ids) < 32:
-    sys.exit("answer ids outside the stub alphabet: %s" % m.group(2))
-print("%d token markers, strictly increasing; ids within stub alphabet" % len(ids))
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/go-assist.pyar assert-02-python-01
 # The conversation file on the HOST is the load-bearing evidence: the
 # typed prompt and the streamed answer both landed crash-safe.
-vgate_assert 02 python <<'PY'
-import os, sys
-share = os.environ["VG_SHARE"]
-path = os.path.join(share, "ASSIST", "C0001.CHAT")
-body = open(path, "rb").read().decode("utf-8", "replace")
-for want in ("GOASSIST-CHAT v1", "@@user\nhi there\n", "@@assistant\n"):
-    if want not in body:
-        sys.exit("conversation file missing %r\n%s" % (want, body))
-print("C0001.CHAT holds the user turn and the streamed answer")
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/go-assist.pyar assert-02-python-02
 # Iteration hygiene, same tail-hook shape as leg 01: leg 03's send must
 # also land in a fresh C0001.
-vgate_assert 02 python <<'PY'
-import glob, os
-n = 0
-for f in glob.glob(os.path.join(os.environ["VG_SHARE"], "ASSIST", "*.CHAT")):
-    os.remove(f)
-    n += 1
-print("conversation store cleared for leg 03 (%d file(s))" % n)
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/go-assist.pyar assert-02-python-03
 
 # --- leg 03: snapshot mid-conversation, restore --------------------------------
 # A completed turn, then `kill` — the seat's crash arm stores the last
@@ -376,35 +280,12 @@ vgate_assert 03 serial-count 'goassist: open id=' 2
 vgate_assert 03 serial-absent 'goassist: state refused'
 vgate_assert 03 serial-absent 'goassist: state mismatch'
 vgate_assert 03 serial-absent '[EXC] parking:'
-vgate_assert 03 python <<'PY'
-import os, sys
-share = os.environ["VG_SHARE"]
-d = os.path.join(share, "ASSIST")
-conv = sorted(os.path.join(d, n) for n in os.listdir(d)
-              if n.endswith(".CHAT"))[-1]
-body = open(conv, "rb").read().decode("utf-8", "replace")
-if body.count("@@user\n") < 1 or body.count("@@assistant\n") < 1:
-    sys.exit("restored conversation lost a turn\n%s" % body)
-print("conversation file intact across the crash restart: %s" % conv)
-PY
+vgate_assert 03 python-archive tools/gate/spec-support/go-assist.pyar assert-03-python-01
 # Iteration hygiene, tail-hook: clear the store for leg 04's send AND
 # un-stage the VIW so leg 04's weights-absent boot stays honest on
 # iterations after the first (leg 04's own tail re-stages it for the
 # journey legs). An absent staged file is a skipped move, not a failure.
-vgate_assert 03 python <<'PY'
-import glob, os
-share = os.environ["VG_SHARE"]
-n = 0
-for f in glob.glob(os.path.join(share, "ASSIST", "*.CHAT")):
-    os.remove(f)
-    n += 1
-viw = os.path.join(share, "GOINFER", "SMOLLM2.VIW")
-if os.path.exists(viw):
-    os.replace(viw, os.path.join(os.environ["RUN_DIR"], "SMOLLM2.VIW"))
-    print("store cleared (%d); VIW un-staged back to RUN_DIR" % n)
-else:
-    print("store cleared (%d); no staged VIW to un-stage" % n)
-PY
+vgate_assert 03 python-archive tools/gate/spec-support/go-assist.pyar assert-03-python-02
 
 # --- leg 04: absent weights are a named refusal ------------------------------
 # The default persona reads the staged VIW — absent here — and the send
@@ -436,22 +317,7 @@ vgate_assert 04 output-contains 'compute-submits=0'
 # C0001, and land the parked VIW (when one exists) at the app's default
 # path so the journey legs load it exactly like an operator's install.
 # Strict optional-file semantics: absent staged file = skipped move.
-vgate_assert 04 python <<'PY'
-import glob, os
-share = os.environ["VG_SHARE"]
-n = 0
-for f in glob.glob(os.path.join(share, "ASSIST", "*.CHAT")):
-    os.remove(f)
-    n += 1
-src = os.path.join(os.environ["RUN_DIR"], "SMOLLM2.VIW")
-if os.path.exists(src):
-    dst_dir = os.path.join(share, "GOINFER")
-    os.makedirs(dst_dir, exist_ok=True)
-    os.replace(src, os.path.join(dst_dir, "SMOLLM2.VIW"))
-    print("store cleared (%d); VIW staged at GOINFER/SMOLLM2.VIW" % n)
-else:
-    print("store cleared (%d); no parked VIW (clawback state)" % n)
-PY
+vgate_assert 04 python-archive tools/gate/spec-support/go-assist.pyar assert-04-python-01
 
 # --- leg 05: the M140c journey's question + snapshot ------------------------
 # The default persona opens the process's one compute session and streams
@@ -492,53 +358,7 @@ vgate_assert 05 output-contains 'compute-refusals=0'
 # produce the pinned greedy decode for the typed prompt (determinism,
 # not fluency, is the property — the ids were observed on the Metal
 # path), and an absent VIW must produce the named refusal and no answer.
-vgate_assert 05 python <<'PY'
-import hashlib, os, re, sys
-VIW_PIN = "2f5d4c774ea89016ae2b049e288e21a73987fc1c37eb1a58fc1284fad86878bd"
-# The greedy answer's alphabet for "what is the capital of france" on a
-# fresh C0001 — observed on the real Metal path 2026-10-21 ("Franconia";
-# determinism, not fluency, is the pin). Alphabet-valued like leg 02:
-# Metal resolves argmax near-ties differently run to run.
-ANSWER_ALPHABET = {"54", "3347", "607", "542", "2"}
-share = os.environ["VG_SHARE"]
-ser = open(os.environ["VG_SER"], errors="replace").read()
-if ser.find("gotabwm: snapshot saved") < ser.find("goassist: committed conv="):
-    sys.exit("snapshot landed before the answer committed")
-conv = os.path.join(share, "ASSIST", "C0001.CHAT")
-body = open(conv, "rb").read().decode("utf-8", "replace")
-viw = os.path.join(share, "GOINFER", "SMOLLM2.VIW")
-if not os.path.exists(viw):
-    # Clawback state: the named refusal, never a fabricated answer.
-    for want in ("goassist: weights absent", "goassist: committed conv=C0001",
-                 "gotabwm: snapshot saved"):
-        if want not in ser:
-            sys.exit("absent-path marker missing: %r" % want)
-    if "goassist: answer toks=" in ser or "goassist: tokens=" in ser:
-        sys.exit("an answer appeared without a staged VIW")
-    if "@@user\nwhat is the capital of france\n" not in body:
-        sys.exit("clawback conv file lost the question\n%s" % body)
-    print("no staged VIW: snapshot + named refusal verified (clawback clean)")
-    sys.exit(0)
-sha = hashlib.sha256(open(viw, "rb").read()).hexdigest()
-if sha != VIW_PIN:
-    sys.exit("staged VIW sha256 %s != pinned %s" % (sha, VIW_PIN))
-m = re.search(r"goassist: answer toks=(\d+) ids=([0-9,]+)", ser)
-if not m:
-    sys.exit("model answer line missing:\n%s" % ser[-2000:])
-ntoks = int(m.group(1))
-ids = m.group(2).split(",")
-bad = [i for i in ids if i not in ANSWER_ALPHABET]
-if bad or len(ids) != ntoks or ntoks < 2:
-    sys.exit("answer ids outside the pinned alphabet: %s" % m.group(2))
-nums = [int(t.group(1)) for t in re.finditer(r"goassist: tokens=(\d+)", ser)]
-if nums != list(range(1, ntoks + 1)):
-    sys.exit("token markers did not count 1..%d in order: %r" % (ntoks, nums))
-for want in ("@@user\nwhat is the capital of france\n", "@@assistant\n"):
-    if want not in body:
-        sys.exit("conversation file missing %r\n%s" % (want, body))
-print("question leg: pinned sha, %d streamed tokens, conv file committed" % ntoks)
-print("observed ids: " + m.group(2))
-PY
+vgate_assert 05 python-archive tools/gate/spec-support/go-assist.pyar assert-05-python-01
 
 # --- leg 06: session restore + the follow-up, same conversation -------------
 # The restore boot the card names: SESSION.TABS (leg 05's snapshot) makes
@@ -580,74 +400,11 @@ vgate_assert 06 output-contains 'compute-refusals=0'
 # Same bimodal shape as leg 05, plus the same-conversation proof: the
 # restored conv name is parsed from the serial, the follow-up's send
 # must carry it, and the file's turn sequence is asserted verbatim.
-vgate_assert 06 python <<'PY'
-import hashlib, os, re, sys
-VIW_PIN = "2f5d4c774ea89016ae2b049e288e21a73987fc1c37eb1a58fc1284fad86878bd"
-# The greedy follow-up answer's alphabet for "what about spain" in the
-# C0001 context — observed via the kernel-emulating host fake
-# (byte-identical to the Metal decode, the leg-10 property) and on the
-# Metal path in K=3 bring-up.
-ANSWER2_ALPHABET = {"49028", "2"}
-share = os.environ["VG_SHARE"]
-ser = open(os.environ["VG_SER"], errors="replace").read()
-m = re.search(r"goassist: state restored conv=(C\d+) turns=(\d+)", ser)
-if not m:
-    sys.exit("no restore marker:\n%s" % ser[-2000:])
-name = m.group(1)
-if "goassist: send conv=" + name not in ser:
-    sys.exit("the follow-up did not send into the restored %s" % name)
-body = open(os.path.join(share, "ASSIST", name + ".CHAT"),
-            "rb").read().decode("utf-8", "replace")
-roles = [r.group(1) for r in re.finditer(r"^@@(\w+)$", body, re.M)]
-viw = os.path.join(share, "GOINFER", "SMOLLM2.VIW")
-if not os.path.exists(viw):
-    # Clawback: two refusals, never an answer; turns are user/meta pairs.
-    for want in ("goassist: weights absent", "goassist: committed conv=" + name):
-        if want not in ser:
-            sys.exit("absent-path marker missing: %r" % want)
-    if ser.count("goassist: weights absent") != 1:
-        sys.exit("want exactly one refusal this leg")
-    if "goassist: answer toks=" in ser or "goassist: tokens=" in ser:
-        sys.exit("an answer appeared without a staged VIW")
-    if roles != ["user", "meta", "user", "meta"]:
-        sys.exit("clawback turn sequence wrong: %r\n%s" % (roles, body))
-    print("no staged VIW: restored conv held the follow-up refusal (clawback clean)")
-    sys.exit(0)
-sha = hashlib.sha256(open(viw, "rb").read()).hexdigest()
-if sha != VIW_PIN:
-    sys.exit("staged VIW sha256 %s != pinned %s" % (sha, VIW_PIN))
-m2 = re.search(r"goassist: answer toks=(\d+) ids=([0-9,]+)", ser)
-if not m2:
-    sys.exit("model answer line missing:\n%s" % ser[-2000:])
-ntoks = int(m2.group(1))
-ids = m2.group(2).split(",")
-bad = [i for i in ids if i not in ANSWER2_ALPHABET]
-if bad or len(ids) != ntoks or ntoks < 2:
-    sys.exit("follow-up ids outside the pinned alphabet: %s" % m2.group(2))
-nums = [int(t.group(1)) for t in re.finditer(r"goassist: tokens=(\d+)", ser)]
-if nums != list(range(1, ntoks + 1)):
-    sys.exit("token markers did not count 1..%d in order: %r" % (ntoks, nums))
-if roles != ["user", "assistant", "user", "assistant"]:
-    sys.exit("turn sequence wrong — the follow-up left the conversation: %r\n%s"
-             % (roles, body))
-for want in ("what is the capital of france", "what about spain"):
-    if want not in body:
-        sys.exit("restored conversation lost %r\n%s" % (want, body))
-print("restore leg: same conv %s, %d streamed follow-up tokens, 4 turns intact"
-      % (name, ntoks))
-print("observed ids: " + m2.group(2))
-PY
+vgate_assert 06 python-archive tools/gate/spec-support/go-assist.pyar assert-06-python-01
 # Iteration hygiene, tail-hook: the M152f legs want a fresh store so leg
 # 07's send lands in C0001. Declared after this leg's asserts so the checks
 # above still see the share exactly as the leg left it.
-vgate_assert 06 python <<'PY'
-import glob, os
-n = 0
-for f in glob.glob(os.path.join(os.environ["VG_SHARE"], "ASSIST", "*.CHAT")):
-    os.remove(f)
-    n += 1
-print("conversation store cleared for leg 07 (%d file(s))" % n)
-PY
+vgate_assert 06 python-archive tools/gate/spec-support/go-assist.pyar assert-06-python-02
 
 # --- leg 07 (M152f #2920): rename C0001 -> "Trip plan", then snapshot -----
 # The stub leg keeps this deterministic on any host: "hi" + Return opens
@@ -687,31 +444,10 @@ vgate_assert 07 serial-absent 'gpu3d: timeout'
 vgate_assert 07 serial-absent '[EXC] parking:'
 # The conversation file IS the rename evidence: codec v2, the title line
 # ahead of the user turn, and the C#### name unmoved.
-vgate_assert 07 python <<'PY'
-import os, sys
-share = os.environ["VG_SHARE"]
-body = open(os.path.join(share, "ASSIST", "C0001.CHAT"),
-            "rb").read().decode("utf-8", "replace")
-for want in ("GOASSIST-CHAT v2\n@@title Trip plan\n",
-             "@@user\nhi\n", "@@assistant\n"):
-    if want not in body:
-        sys.exit("renamed conv file missing %r\n%s" % (want, body))
-print("C0001.CHAT carries @@title Trip plan")
-PY
+vgate_assert 07 python-archive tools/gate/spec-support/go-assist.pyar assert-07-python-01
 # The blob carries the title too — the card's contract — and the rename
 # committed before the snapshot arm answered (order like leg 05's).
-vgate_assert 07 python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-r = ser.find("goassist: renamed conv=C0001 title=Trip plan")
-s = ser.find("gotabwm: snapshot saved")
-if r < 0 or s < 0 or s < r:
-    sys.exit("rename must commit before the snapshot saves")
-b = open(os.path.join(os.environ["VG_SHARE"], "SESSION.TABS"), "rb").read()
-if b"Trip plan" not in b:
-    sys.exit("the session blob did not carry the title")
-print("snapshot landed after the rename; the blob carries 'Trip plan'")
-PY
+vgate_assert 07 python-archive tools/gate/spec-support/go-assist.pyar assert-07-python-02
 
 # --- leg 08 (M152f #2920): the restore boot shows the title; delete --------
 # SESSION.TABS re-execs GOASSIST.ELF bare (mode=restore) like leg 06; the
@@ -745,13 +481,7 @@ vgate_assert 08 serial-absent 'goassist: error'
 vgate_assert 08 serial-absent '[EXC] parking:'
 # Delete-with-confirm evidence: the transcript file is gone from the
 # armed share — exactly the check the card names.
-vgate_assert 08 python <<'PY'
-import os, sys
-path = os.path.join(os.environ["VG_SHARE"], "ASSIST", "C0001.CHAT")
-if os.path.exists(path):
-    sys.exit("the confirmed delete left %s on the share" % path)
-print("delete-with-confirm removed ASSIST/C0001.CHAT")
-PY
+vgate_assert 08 python-archive tools/gate/spec-support/go-assist.pyar assert-08-python-01
 
 # --- leg 09 (M178b #3145): romaji->kana composition in the prompt ---------
 # The stub leg keeps the leg deterministic like legs 02/07 — nothing here
@@ -839,14 +569,7 @@ vgate_assert 10 serial-absent '[EXC] parking:'
 # Act-leg staging, tail-hook: leg 11's boot must find the 'callproc'
 # persona's PRESETS.TXT already inside the store — its @@system turn is
 # the '@emit @call proc.list' driver the deterministic leg rides.
-vgate_assert 10 python <<'PY'
-import os
-d = os.path.join(os.environ["VG_SHARE"], "ASSIST")
-os.makedirs(d, exist_ok=True)
-with open(os.path.join(d, "PRESETS.TXT"), "w") as f:
-    f.write("GOASSIST-PRESETS v1\n@@callproc\n@emit @call proc.list\n")
-print("staged PRESETS.TXT with the callproc @emit driver for leg 11")
-PY
+vgate_assert 10 python-archive tools/gate/spec-support/go-assist.pyar assert-10-python-01
 
 # --- leg 11 (M205c #3810): the allow act --------------------------------
 # The whole loop under the seat: 'hi' + Return raises the preset picker,
@@ -895,37 +618,11 @@ vgate_assert 11 serial-absent '[EXC] parking:'
 # The conversation file is the load-bearing v3 evidence: the driver
 # persona, the emitted call in the assistant turn, and the act's three
 # records — call, consent allow, ok result holding the live proc table.
-vgate_assert 11 python <<'PY'
-import os, sys
-path = os.path.join(os.environ["VG_SHARE"], "ASSIST", "C0001.CHAT")
-body = open(path, "rb").read().decode("utf-8", "replace")
-for want in ("GOASSIST-CHAT v3", "@@system\n@emit @call proc.list\n",
-             "@@user\nhi\n", "@@assistant\n@call proc.list\n",
-             "@@call proc.list\n", "@@consent allow\n",
-             "@@result ok\n", '"procs":[', "GOASSIST.ELF"):
-    if want not in body:
-        sys.exit("C0001.CHAT missing %r\n%s" % (want, body))
-print("v3 records: call + consent allow + ok result with the proc table")
-PY
+vgate_assert 11 python-archive tools/gate/spec-support/go-assist.pyar assert-11-python-01
 # M205d (#3811): the allowed act left exactly one new RCPT file in the
 # assist lane, MAC'd under assist-hmac — the card's own acceptance.
 vgate_assert 11 serial-contains 'goassist: rcpt RCPT-'
-vgate_assert 11 python <<'PY'
-import hashlib, hmac, os, sys
-adir = os.path.join(os.environ["VG_SHARE"], "ASSIST", "AUDIT")
-names = [n for n in os.listdir(adir) if n.startswith("RCPT-")]
-if len(names) != 1:
-    sys.exit("assist lane holds %d receipts, want exactly 1: %r" % (len(names), names))
-lines = open(os.path.join(adir, names[0]), "rb").read().decode().splitlines()
-want = hmac.new(("b5" * 32).encode(), lines[0].encode(), hashlib.sha256).hexdigest()
-if lines[1] != want:
-    sys.exit("assist receipt MAC does not verify under assist-hmac")
-for field in ('"verb":"proc.list"', '"caller":"GOASSIST.ELF"',
-              '"agent":"C0001"', '"result":"ok"'):
-    if field not in lines[0]:
-        sys.exit("assist receipt missing %s\n%s" % (field, lines[0]))
-print("assist lane: 1 new RCPT, MAC verifies under assist-hmac, caller GOASSIST.ELF")
-PY
+vgate_assert 11 python-archive tools/gate/spec-support/go-assist.pyar assert-11-python-02
 # Iteration hygiene: C0001 stays — leg 12's boot must reload this v3
 # file (its own @@system turn carries the driver), so clearing here
 # would erase the evidence, not just the state.
@@ -973,58 +670,17 @@ vgate_assert 12 serial-absent '[EXC] parking:'
 # Deny evidence: leg 11's allow act survives the reload byte-for-byte,
 # and this leg's decline appended consent deny + refuse:declined with no
 # result body — the file holds BOTH verdicts.
-vgate_assert 12 python <<'PY'
-import os, sys
-path = os.path.join(os.environ["VG_SHARE"], "ASSIST", "C0001.CHAT")
-body = open(path, "rb").read().decode("utf-8", "replace")
-if body.count("@@consent allow\n") != 1 or body.count("@@result ok\n") != 1:
-    sys.exit("leg 11's allow act did not survive the reload\n%s" % body)
-# The codec writes one empty body line per empty-bodied record, so the
-# wire order is marker, blank line, next marker — the declined result
-# is the file's empty-bodied tail.
-if body.count("@@consent deny\n") != 1:
-    sys.exit("deny consent record missing\n%s" % body)
-if not body.endswith("@@result refuse:declined\n\n"):
-    sys.exit("the declined result is not the empty-bodied tail\n%s" % body)
-print("reload held leg 11's records; deny appended refuse:declined, no body")
-PY
+vgate_assert 12 python-archive tools/gate/spec-support/go-assist.pyar assert-12-python-01
 # M205d: the declined act receipted too — the lane holds both verdicts.
 # The leg's own receipt is the name its rcpt marker printed, never
 # names[-1]: lexical order is chronological only within one epoch (the
 # VHI1 contract), and a fresh boot's random epoch can sort below the
 # last boot's.
 vgate_assert 12 serial-contains 'goassist: rcpt RCPT-'
-vgate_assert 12 python <<'PY'
-import hashlib, hmac, os, re, sys
-adir = os.path.join(os.environ["VG_SHARE"], "ASSIST", "AUDIT")
-names = sorted(n for n in os.listdir(adir) if n.startswith("RCPT-"))
-if len(names) != 2:
-    sys.exit("assist lane holds %d receipts, want 2 (allow + decline): %r" % (len(names), names))
-ser = open(os.environ["VG_SER"], errors="replace").read()
-wrote = re.findall(r"goassist: rcpt (RCPT-\S+)", ser)
-if not wrote or wrote[-1] not in names:
-    sys.exit("this leg's rcpt marker %r is not in the lane: %r" % (wrote, names))
-lines = open(os.path.join(adir, wrote[-1]), "rb").read().decode().splitlines()
-want = hmac.new(("b5" * 32).encode(), lines[0].encode(), hashlib.sha256).hexdigest()
-if lines[1] != want:
-    sys.exit("deny receipt MAC does not verify")
-if '"result":"declined"' not in lines[0]:
-    sys.exit("this leg's receipt does not name declined\n%s" % lines[0])
-print("assist lane: 2 receipts (ok + declined), newest MAC verifies")
-PY
+vgate_assert 12 python-archive tools/gate/spec-support/go-assist.pyar assert-12-python-02
 # Iteration hygiene + next-leg staging: the gosh.run leg wants a fresh
 # store AND its own driver persona.
-vgate_assert 12 python <<'PY'
-import glob, os
-share = os.environ["VG_SHARE"]
-n = 0
-for f in glob.glob(os.path.join(share, "ASSIST", "*.CHAT")):
-    os.remove(f)
-    n += 1
-with open(os.path.join(share, "ASSIST", "PRESETS.TXT"), "w") as f:
-    f.write("GOASSIST-PRESETS v1\n@@callgosh\n@emit @call gosh.run cmd=ls\n")
-print("store cleared (%d); staged callgosh @emit driver for leg 13" % n)
-PY
+vgate_assert 12 python-archive tools/gate/spec-support/go-assist.pyar assert-12-python-03
 
 # --- leg 13 (M205c): gosh.run is cap-gated before any dialog ------------
 # The emit driver makes the stub call gosh.run; GOASSIST's grants hold
@@ -1056,49 +712,14 @@ vgate_assert 13 serial-absent 'goassist: act ok'
 vgate_assert 13 serial-absent 'gosh: '
 vgate_assert 13 serial-absent 'goassist: error'
 vgate_assert 13 serial-absent '[EXC] parking:'
-vgate_assert 13 python <<'PY'
-import os, sys
-path = os.path.join(os.environ["VG_SHARE"], "ASSIST", "C0001.CHAT")
-body = open(path, "rb").read().decode("utf-8", "replace")
-for want in ("@@call gosh.run\ncmd=ls\n", "@@result refuse:cap_required:term\n"):
-    if want not in body:
-        sys.exit("gosh.run act missing %r\n%s" % (want, body))
-if "@@consent" in body:
-    sys.exit("a consent record landed for a cap-refused call\n%s" % body)
-print("gosh.run: @@call + refuse:cap_required:term, no consent record")
-PY
+vgate_assert 13 python-archive tools/gate/spec-support/go-assist.pyar assert-13-python-01
 # M205d: the cap-gated call receipted its named refusal too — picked by
 # this leg's rcpt marker (the epoch draw is random per boot, so the new
 # receipt can sort anywhere in the lane).
 vgate_assert 13 serial-contains 'goassist: rcpt RCPT-'
-vgate_assert 13 python <<'PY'
-import hashlib, hmac, os, re, sys
-adir = os.path.join(os.environ["VG_SHARE"], "ASSIST", "AUDIT")
-names = sorted(n for n in os.listdir(adir) if n.startswith("RCPT-"))
-if len(names) != 3:
-    sys.exit("assist lane holds %d receipts, want 3: %r" % (len(names), names))
-ser = open(os.environ["VG_SER"], errors="replace").read()
-wrote = re.findall(r"goassist: rcpt (RCPT-\S+)", ser)
-if not wrote or wrote[-1] not in names:
-    sys.exit("this leg's rcpt marker %r is not in the lane: %r" % (wrote, names))
-lines = open(os.path.join(adir, wrote[-1]), "rb").read().decode().splitlines()
-want = hmac.new(("b5" * 32).encode(), lines[0].encode(), hashlib.sha256).hexdigest()
-if lines[1] != want or '"result":"cap_required:term"' not in lines[0]:
-    sys.exit("gosh.run receipt wrong: %s" % lines[0])
-print("assist lane: 3 receipts, cap_required:term verifies")
-PY
+vgate_assert 13 python-archive tools/gate/spec-support/go-assist.pyar assert-13-python-02
 # Iteration hygiene + staging: the ui.input leg's own store and driver.
-vgate_assert 13 python <<'PY'
-import glob, os
-share = os.environ["VG_SHARE"]
-n = 0
-for f in glob.glob(os.path.join(share, "ASSIST", "*.CHAT")):
-    os.remove(f)
-    n += 1
-with open(os.path.join(share, "ASSIST", "PRESETS.TXT"), "w") as f:
-    f.write("GOASSIST-PRESETS v1\n@@callui\n@emit @call ui.input win=0 events=x\n")
-print("store cleared (%d); staged callui @emit driver for leg 14" % n)
-PY
+vgate_assert 13 python-archive tools/gate/spec-support/go-assist.pyar assert-13-python-03
 
 # --- leg 14 (M205c): ui.input's named refusal ---------------------------
 # The seat-facing verb GOASSIST can never hold: `input` is an
@@ -1132,56 +753,16 @@ vgate_assert 14 serial-absent 'goassist: act ok'
 vgate_assert 14 serial-absent 'agent_input_denied'
 vgate_assert 14 serial-absent 'goassist: error'
 vgate_assert 14 serial-absent '[EXC] parking:'
-vgate_assert 14 python <<'PY'
-import os, sys
-path = os.path.join(os.environ["VG_SHARE"], "ASSIST", "C0001.CHAT")
-body = open(path, "rb").read().decode("utf-8", "replace")
-for want in ("@@call ui.input\nwin=0 events=x\n",
-             "@@result refuse:cap_required:input\n"):
-    if want not in body:
-        sys.exit("ui.input act missing %r\n%s" % (want, body))
-if "@@consent" in body:
-    sys.exit("a consent record landed for a cap-refused call\n%s" % body)
-print("ui.input: @@call + refuse:cap_required:input, no consent record")
-PY
+vgate_assert 14 python-archive tools/gate/spec-support/go-assist.pyar assert-14-python-01
 # M205d: the ui.input refusal receipted as well — four files now. Same
 # rcpt-marker pick as leg 13 (random per-boot epoch, so not names[-1]).
 vgate_assert 14 serial-contains 'goassist: rcpt RCPT-'
-vgate_assert 14 python <<'PY'
-import hashlib, hmac, os, re, sys
-adir = os.path.join(os.environ["VG_SHARE"], "ASSIST", "AUDIT")
-names = sorted(n for n in os.listdir(adir) if n.startswith("RCPT-"))
-if len(names) != 4:
-    sys.exit("assist lane holds %d receipts, want 4: %r" % (len(names), names))
-ser = open(os.environ["VG_SER"], errors="replace").read()
-wrote = re.findall(r"goassist: rcpt (RCPT-\S+)", ser)
-if not wrote or wrote[-1] not in names:
-    sys.exit("this leg's rcpt marker %r is not in the lane: %r" % (wrote, names))
-lines = open(os.path.join(adir, wrote[-1]), "rb").read().decode().splitlines()
-want = hmac.new(("b5" * 32).encode(), lines[0].encode(), hashlib.sha256).hexdigest()
-if lines[1] != want or '"result":"cap_required:input"' not in lines[0]:
-    sys.exit("ui.input receipt wrong: %s" % lines[0])
-print("assist lane: 4 receipts, cap_required:input verifies")
-PY
+vgate_assert 14 python-archive tools/gate/spec-support/go-assist.pyar assert-14-python-02
 # Iteration hygiene + next-leg staging: leg 15 is the M205d no-key leg —
 # it wants a fresh store, its own driver persona, AND a SECRETS.TXT
 # with no assist-hmac row (leg 15's tail restores the row for the next
 # iteration). The lane's files stay: they are legs 11-14's evidence.
-vgate_assert 14 python <<'PY'
-import glob, os
-share = os.environ["VG_SHARE"]
-n = 0
-for f in glob.glob(os.path.join(share, "ASSIST", "*.CHAT")):
-    os.remove(f)
-    n += 1
-with open(os.path.join(share, "ASSIST", "PRESETS.TXT"), "w") as f:
-    f.write("GOASSIST-PRESETS v1\n@@callnokey\n@emit @call proc.list\n")
-sp = os.path.join(share, "SECRETS.TXT")
-rows = [l for l in open(sp).read().splitlines()
-        if not l.startswith("assist-hmac\t")]
-open(sp, "w").write("\n".join(rows) + "\n")
-print("store cleared (%d); callnokey driver staged; assist-hmac row stripped for leg 15" % n)
-PY
+vgate_assert 14 python-archive tools/gate/spec-support/go-assist.pyar assert-14-python-03
 
 # --- leg 15 (M205d #3811): no key row — the act refuses before consent --
 # The emit driver lands '@call proc.list' as always, the cap gate
@@ -1214,43 +795,9 @@ vgate_assert 15 serial-absent 'goassist: act ok'
 vgate_assert 15 serial-absent 'goassist: rcpt'
 vgate_assert 15 serial-absent 'goassist: error'
 vgate_assert 15 serial-absent '[EXC] parking:'
-vgate_assert 15 python <<'PY'
-import os, sys
-share = os.environ["VG_SHARE"]
-# Nothing ran and nothing receipted: legs 11-14's four receipts stand,
-# but no fifth landed for the keyless act.
-adir = os.path.join(share, "ASSIST", "AUDIT")
-names = [n for n in os.listdir(adir)] if os.path.isdir(adir) else []
-if len(names) != 4:
-    sys.exit("lane count moved on a keyless act: %r" % names)
-body = open(os.path.join(share, "ASSIST", "C0001.CHAT"), "rb").read().decode("utf-8", "replace")
-for want in ("@@call proc.list\n", "@@result refuse:no_receipt_key\n"):
-    if want not in body:
-        sys.exit("no-key act missing %r\n%s" % (want, body))
-if "@@consent" in body:
-    sys.exit("a consent record landed for a keyless act\n%s" % body)
-print("no-key leg: named refusal before consent, no dispatch, no receipt")
-PY
+vgate_assert 15 python-archive tools/gate/spec-support/go-assist.pyar assert-15-python-01
 # Iteration hygiene, last act leg: restore the assist-hmac row, drop the
 # driver persona and the convs, and clear the lane so the NEXT
 # vgate_repeat's legs start clean — PRESETS.TXT must not leak across an
 # iteration.
-vgate_assert 15 python <<'PY'
-import glob, os
-share = os.environ["VG_SHARE"]
-sp = os.path.join(share, "SECRETS.TXT")
-rows = open(sp).read()
-if "assist-hmac\t" not in rows:
-    open(sp, "w").write(
-        rows + "assist-hmac\t1000\t" + "b5" * 32 + "\tGOASSIST.ELF,GOTOP.ELF\n")
-n = 0
-for f in glob.glob(os.path.join(share, "ASSIST", "*.CHAT")):
-    os.remove(f)
-    n += 1
-for f in glob.glob(os.path.join(share, "ASSIST", "AUDIT", "RCPT-*")):
-    os.remove(f)
-p = os.path.join(share, "ASSIST", "PRESETS.TXT")
-if os.path.exists(p):
-    os.remove(p)
-print("assist-hmac restored; store + lane cleared (%d) for the next iteration" % n)
-PY
+vgate_assert 15 python-archive tools/gate/spec-support/go-assist.pyar assert-15-python-02

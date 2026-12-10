@@ -11,13 +11,7 @@ vgate_runner_flags -Xswiftc -DSPIKE
 vgate_fmt boot/src/*.zig kernel/src/*.zig build.zig
 vgate_repeat 1 BOOTS
 
-vgate_setup_python <<'PY'
-import os
-share = os.path.join(os.environ["RUN_DIR"], "share")
-open(os.path.join(share, "README.TXT"), "w").write("VirelaiOS general store README")
-open(os.path.join(share, "DATA.TXT"), "w").write("general data volume contents: 1234567890")
-print("gfs fixtures ok")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-gfs.pyar setup-01
 
 vgate_file script-A.txt <<'EOF'
 mount
@@ -41,27 +35,8 @@ vgate_assert A serial-contains 'ls: host=0x'
 vgate_assert A serial-contains 'write: ok (persisted'
 vgate_assert A serial-contains 'general data volume contents'
 vgate_assert A serial-contains 'hello world'
-vgate_assert A python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-# Common requirement (both runs): the OR-needles + insensitive hello.
-if not ("  README.TXT" in ser or "  DATA.TXT" in ser or "  [host]" in ser):
-    sys.exit("FAIL: no data-files needle")
-if "  hello" not in ser.lower():
-    sys.exit("FAIL: hello.txt not listed")
-print("gfs files ok")
-PY
+vgate_assert A python-archive tools/gate/spec-support/live-gfs.pyar assert-A-python-01
 vgate_assert B serial-contains 'mount: host share armed files=0x'
 vgate_assert B serial-contains 'ls: host=0x'
 vgate_assert B serial-contains 'hello world'
-vgate_assert B python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-# Legacy DATAFILES is an OR across the three needles (flag
-# overwrite); hello match is case-insensitive (-i).
-if not ("  README.TXT" in ser or "  DATA.TXT" in ser or "  [host]" in ser):
-    sys.exit("FAIL: no data-files needle")
-if "  hello" not in ser.lower():
-    sys.exit("FAIL: hello.txt not listed")
-print("gfs files ok")
-PY
+vgate_assert B python-archive tools/gate/spec-support/live-gfs.pyar assert-B-python-01

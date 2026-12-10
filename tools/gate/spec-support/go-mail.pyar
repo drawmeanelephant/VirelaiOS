@@ -1,0 +1,1074 @@
+# vgate-python-archive v1
+# unit setup-01 lines=609
+import os, shutil, subprocess, sys, time
+
+run = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
+os.makedirs(share, exist_ok=True)
+
+gomail = os.path.join(".build", "go", "GOMAIL-GATE.ELF")
+if not os.path.exists(gomail):
+    sys.exit("GOMAIL-GATE.ELF missing (expected " + gomail + ") - build it "
+             "first: bash tools/go/build-web.sh gomail GOMAIL --gate")
+# The gate-roots build rides under the shipping name: the TLS legs
+# validate the pinned leaf.example.com chain.
+shutil.copy(gomail, os.path.join(share, "GOMAIL.ELF"))
+print("go-mail: staged GOMAIL-GATE.ELF as GOMAIL.ELF (%d)"
+      % os.path.getsize(os.path.join(share, "GOMAIL.ELF")))
+
+# M208a runs w1-w3 drive the window under a live seat: stage GOTABWM and
+# keep the boot seatless (wm=none — the go-irc/go-vault idiom) so each
+# window leg execs the seat itself; the CLI legs never needed one.
+gotabwm = os.path.join(".build", "go", "GOTABWM.ELF")
+if not os.path.exists(gotabwm):
+    sys.exit("GOTABWM.ELF missing (expected " + gotabwm + ") - build it "
+             "first: bash tools/go/build-gotabwm.sh")
+shutil.copy(gotabwm, os.path.join(share, "GOTABWM.ELF"))
+print("go-mail: staged GOTABWM.ELF (%d)" % os.path.getsize(gotabwm))
+with open(os.path.join(share, "SETTINGS.TXT"), "w") as f:
+    f.write("#v2\nwm=none\n")
+
+# M208b: the attachment hand-off targets — GOCLOCK's headless .ics
+# merge and GOFILES' .vcf contact face — plus the real manifest whose
+# opens= rows route them (gomail's `open` reads APPS.TXT, never a
+# hardcoded table).
+for elf, build in (("GOFILES.ELF", "build-files.sh"),
+                   ("GOCLOCK.ELF", "build-goclock.sh"),
+                   ("GOSH.ELF", "build-gosh.sh")):
+    src = os.path.join(".build", "go", elf)
+    if not os.path.exists(src):
+        sys.exit(elf + " missing (expected " + src + ") - build it "
+                 "first: bash tools/go/" + build)
+    shutil.copy(src, os.path.join(share, elf))
+    print("go-mail: staged %s (%d)" % (elf, os.path.getsize(src)))
+shutil.copy(os.path.join("image", "apps.txt"),
+            os.path.join(share, "APPS.TXT"))
+print("go-mail: staged APPS.TXT manifest for the opens= route")
+
+# The account file the app resolves at boot — deliberately WITHOUT a
+# tls/plain row: run 03's bare fetch must hit the plaintext refusal, so
+# the file never carries a transport answer and each leg's flag decides.
+# And deliberately WITHOUT a pass= row: since M196b the credential is
+# the store's, not the file's.
+with open(os.path.join(share, "GOMAIL.TXT"), "w") as f:
+    f.write("# go-mail gate fixture account\n"
+            "host=10.0.0.2\n"
+            "user=gate\n"
+            "from=gate@fixture.local\n"
+            "sni=leaf.example.com\n")
+shutil.copy(os.path.join(share, "GOMAIL.TXT"),
+            os.path.join(share, "GOMAIL-NOTRANS.TXT"))
+print("go-mail: wrote GOMAIL.TXT account file (no pass= — store holds it)")
+
+# M208a: the same account with its transport answer filled — the window
+# legs clone it over GOMAIL.TXT so their bare `exec GOMAIL.ELF` (no argv
+# can carry --tls) dials TLS; run 03's refusal keeps the plain file.
+with open(os.path.join(share, "GOMAIL-TLS.TXT"), "w") as f:
+    f.write("# go-mail gate fixture account — tls=on for the window legs\n"
+            "host=10.0.0.2\n"
+            "user=gate\n"
+            "from=gate@fixture.local\n"
+            "sni=leaf.example.com\n"
+            "tls=on\n")
+print("go-mail: wrote GOMAIL-TLS.TXT (the window legs' account)")
+
+# M196b: the credential row, app-bound to GOMAIL.ELF. An apps-allowlist
+# entry is visible only when the named image is operator-owned on /host
+# (kernel secret.zig visible() -> trust.system_owned_key), so OWNERS.TXT
+# pins GOMAIL.ELF uid_system 0644 — the same pair go-flint seeds for
+# FLINT.ELF's agent-sign row.
+with open(os.path.join(share, "SECRETS.TXT"), "w") as f:
+    f.write("#v1\nmail-gate\t1000\tgate-pass\tGOMAIL.ELF\n")
+with open(os.path.join(share, "OWNERS.TXT"), "w") as f:
+    f.write("#v1\nGOMAIL.ELF\t644\t0\t-\n")
+print("go-mail: seeded SECRETS.TXT mail-gate (app-bound) + OWNERS.TXT")
+
+# The refused fixture: an account file still carrying a plaintext pass=
+# row — run 11's named-refusal leg.
+with open(os.path.join(share, "GOMAIL-PLAIN.TXT"), "w") as f:
+    f.write("# legacy plaintext account — refused by name\n"
+            "host=10.0.0.2\n"
+            "user=gate\n"
+            "pass=gate-pass\n"
+            "from=gate@fixture.local\n"
+            "sni=leaf.example.com\n")
+print("go-mail: wrote GOMAIL-PLAIN.TXT (the pass= refusal fixture)")
+
+# M193a seed: remembered mail under /host/MAIL/ — the cache files the
+# app's own codec reads. 'Lists' exists ONLY here: the wire LIST never
+# carries it, so run 06's `use Lists` proves `use` trusts the real LIST
+# over the cache, while runs 07/08 prove search reads the seeded corpus
+# and run 09 proves a miss names itself instead of fabricating.
+maildir = os.path.join(share, "MAIL")
+os.makedirs(maildir, exist_ok=True)
+with open(os.path.join(maildir, "BOXES"), "w") as f:
+    f.write("INBOX\nSent\nLists\n")
+with open(os.path.join(maildir, "HDRS"), "w") as f:
+    f.write("Lists\t7\tdana@fixture.local\tweekly digest\t"
+            "Wed, 21 Oct 2026 11:00:00 +0000\n")
+seed_body = b"the orchid thread grows\r\nsecond seeded line"
+# M208a: a body matching the seeded envelope too (Lists/7) — the window
+# legs' message pane renders it; 'weekly' still hits once (the envelope
+# dedupes), 'orchid' is untouched.
+seed_body7 = b"weekly digest body"
+with open(os.path.join(maildir, "BODIES"), "wb") as f:
+    f.write(b"@Lists\t9\t1\ttext/plain\t" + str(len(seed_body)).encode()
+            + b"\n" + seed_body + b"\n")
+    f.write(b"@Lists\t7\t1\ttext/plain\t" + str(len(seed_body7)).encode()
+            + b"\n" + seed_body7 + b"\n")
+print("go-mail: seeded /host/MAIL cache (BOXES, Lists hdr 7, bodies 9+7)")
+
+# MIME v2: the outbound composition fixture — a small real PDF whose
+# bytes let the SMTP transcript prove Content-Type, base64 encoding, and
+# the exact attachment payload rather than a guessed multipart shape.
+with open(os.path.join(share, "COMPOSE.PDF"), "wb") as f:
+    f.write(b"%PDF-1.4 compose attachment\n")
+print("go-mail: seeded COMPOSE.PDF outbound attachment")
+
+# M227d: the ordered post-window half of the journey. GOSH's foreground
+# exec waits on each direct child; the opens= handler itself is a grandchild,
+# so the chain waits for the import's crash-safe store write before the
+# headless edit. The boot script removed GOCLOCK.ALARM, and runImport writes
+# it only after the event merge, so existence is the ordering edge a fixed
+# sleep cannot guarantee under fleet load.
+with open(os.path.join(share, "JCHAIN.SH"), "w") as f:
+    f.write("exec GOMAIL.ELF --tls fetch Attach 1\n"
+            "exec GOMAIL.ELF open invite.ics\n"
+            "while true; do test -e /host/GOCLOCK.ALARM && break; sleep 1; done\n"
+            "exec GOCLOCK.ELF edit 0 0830\n"
+            "exec GOCLOCK.ELF export /host/JOUT.ICS\n"
+            "echo gocal3 0 > /host/GOCLOCK.ALARM\n"
+            "exec GOCLOCK.ELF import /host/JOUT.ICS\n"
+            "exec GOCLOCK.ELF export /host/JRT.ICS\n"
+            "echo j-comms-done\n")
+print("go-mail: staged JCHAIN.SH (fetch/open/edit/export round trip)")
+
+fixture = os.path.join(run, "maild.py")
+with open(fixture, "w") as f:
+    f.write('''
+import socket, sys, time
+
+mode, port, logpath = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+logf = open(logpath, "w", buffering=1)
+
+def log(s):
+    logf.write(s + "\\n")
+
+# mode: "imap-tls" | "imap-plain" | "smtp-tls" | "smtp-plain" — one VM
+# arms ONE --net-tcp-respond, so each run gets its own fixture leg on
+# its own port. TLS wraps with the pinned leaf.example.com chain (the
+# same material go-irc's journey leg serves).
+proto, _, transport = mode.partition("-")
+ctx = None
+if transport == "tls":
+    import ssl
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.maximum_version = ssl.TLSVersion.TLSv1_3
+    ctx.load_cert_chain(sys.argv[4], sys.argv[5])
+
+srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+srv.bind(("127.0.0.1", port))
+srv.listen(4)
+srv.settimeout(1800)
+log("listening mode=" + mode)
+
+def send(conn, line):
+    conn.sendall(line.encode() + b"\\r\\n")
+    log("tx " + line)
+
+def sendlit(conn, seq, key, payload):
+    # '* n FETCH (BODY[s] {n}CRLF<payload>)' — the literal is inline in
+    # the record; the closing paren rides the post-literal line.
+    head = "* %d FETCH (%s {%d}" % (seq, key, len(payload))
+    conn.sendall(head.encode() + b"\\r\\n" + payload + b")\\r\\n")
+    log("tx " + head + " <lit %d> )" % len(payload))
+
+def recvline(conn, buf):
+    while b"\\n" not in buf:
+        chunk = conn.recv(4096)
+        if not chunk:
+            return None, buf
+        buf += chunk
+    line, buf = buf.split(b"\\n", 1)
+    return line.decode("utf-8", "replace").rstrip("\\r"), buf
+
+# The three fixture messages: a base64 text/plain, a quoted-printable
+# text/html (decoded, then rendered stripped), and a multipart/mixed whose
+# application/pdf
+# attachment saves under /host/MAIL/ (M208b — fetched parts land on the
+# share base64-decoded instead of an unconditional refuse).
+import base64, quopri
+B1 = b"line one of the gate body\\r\\nsecond line\\r\\nthird line"
+B1_B64 = base64.b64encode(B1)
+B2 = b"<html><body><p>html <b>hello</b> fixture cost=now</p></body></html>"
+B2_QP = quopri.encodestring(B2)
+B3 = b"see the attached report"
+PDF_B64 = base64.b64encode(b"%PDF-1.4 gate report bytes")
+# M208b: the Attach box's three messages each carry one hand-off-class
+# attachment — text/calendar -> GOCLOCK's merge, text/vcard -> GOFILES'
+# contact face, application/octet-stream -> saved, never routed. The
+# payloads ride the wire base64 like a real MIME part.
+ICS = (b"BEGIN:VCALENDAR\\r\\nVERSION:2.0\\r\\nPRODID:-//VirelaiOS//M227d//EN\\r\\n"
+       b"BEGIN:VEVENT\\r\\nUID:mail-attach-1@virelai\\r\\nDTSTAMP:20261028T120000Z\\r\\n"
+       b"DTSTART;TZID=America/New_York:20300304T090000\\r\\nSUMMARY:Mail sync\\r\\n"
+       b"RRULE:FREQ=WEEKLY;BYDAY=MO\\r\\nEXDATE;TZID=America/New_York:20300311T090000\\r\\n"
+       b"END:VEVENT\\r\\nEND:VCALENDAR\\r\\n")
+VCF = (b"BEGIN:VCARD\\r\\nVERSION:4.0\\r\\nFN:Grace Hopper\\r\\nORG:Cognition\\r\\n"
+       b"TEL:+1-555-0100\\r\\nEMAIL:grace@example.com\\r\\nEND:VCARD\\r\\n")
+BIN = b"\\x00\\x01\\x02payload-not-a-program"
+ICS_B64, VCF_B64, BIN_B64 = (base64.b64encode(ICS), base64.b64encode(VCF),
+                           base64.b64encode(BIN))
+def att_bs(media, sub, fn, payload):
+    return ("((\\"TEXT\\" \\"PLAIN\\" (\\"CHARSET\\" \\"US-ASCII\\") NIL NIL \\"7BIT\\" %d 1) "
+            "(\\"%s\\" \\"%s\\" NIL NIL NIL \\"BASE64\\" %d NIL "
+            "(\\"attachment\\" (\\"filename\\" \\"%s\\")) NIL NIL) \\"MIXED\\")"
+            % (len(B3), media, sub, len(payload), fn))
+ATTACH_MSGS = {
+    1: dict(
+        env="\\"Wed, 21 Oct 2026 11:00:00 +0000\\" \\"calendar invite\\" "
+            "((\\"Dana\\" NIL \\"dana\\" \\"fixture.local\\")) NIL NIL NIL NIL NIL NIL "
+            "\\"<a1@fixture.local>\\"",
+        bs=att_bs("TEXT", "CALENDAR", "invite.ics", ICS_B64),
+        parts={"1": B3, "2": ICS_B64}),
+    2: dict(
+        env="\\"Wed, 21 Oct 2026 11:05:00 +0000\\" \\"contact card\\" "
+            "((\\"Erin\\" NIL \\"erin\\" \\"fixture.local\\")) NIL NIL NIL NIL NIL NIL "
+            "\\"<a2@fixture.local>\\"",
+        bs=att_bs("TEXT", "VCARD", "card.vcf", VCF_B64),
+        parts={"1": B3, "2": VCF_B64}),
+    3: dict(
+        env="\\"Wed, 21 Oct 2026 11:10:00 +0000\\" \\"binary blob\\" "
+            "((\\"Fran\\" NIL \\"fran\\" \\"fixture.local\\")) NIL NIL NIL NIL NIL NIL "
+            "\\"<a3@fixture.local>\\"",
+        bs=att_bs("APPLICATION", "OCTET-STREAM", "payload.bin", BIN_B64),
+        parts={"1": B3, "2": BIN_B64}),
+}
+MSGS = {
+    1: dict(
+        env="\\"Wed, 21 Oct 2026 10:00:00 +0000\\" \\"gate hello\\" "
+            "((\\"Alice\\" NIL \\"alice\\" \\"fixture.local\\")) NIL NIL "
+            "((\\"Gate\\" NIL \\"gate\\" \\"fixture.local\\")) "
+            "((\\"Carol\\" NIL \\"carol\\" \\"fixture.local\\")) NIL NIL "
+            "\\"<m1@fixture.local>\\"",
+        bs="(\\"TEXT\\" \\"PLAIN\\" (\\"CHARSET\\" \\"US-ASCII\\") NIL NIL \\"BASE64\\" %d 3)" % len(B1_B64),
+        parts={"TEXT": B1_B64, "1": B1_B64}),
+    2: dict(
+        env="\\"Wed, 21 Oct 2026 10:05:00 +0000\\" \\"html issue\\" "
+            "((NIL NIL \\"bob\\" \\"fixture.local\\")) NIL NIL NIL NIL NIL NIL "
+            "\\"<m2@fixture.local>\\"",
+        bs="(\\"TEXT\\" \\"HTML\\" (\\"CHARSET\\" \\"UTF-8\\") NIL NIL \\"QUOTED-PRINTABLE\\" %d 1)" % len(B2_QP),
+        parts={"TEXT": B2_QP, "1": B2_QP}),
+    3: dict(
+        env="\\"Wed, 21 Oct 2026 10:10:00 +0000\\" \\"report attached\\" "
+            "((\\"Carol\\" NIL \\"carol\\" \\"fixture.local\\")) NIL NIL NIL NIL NIL NIL "
+            "\\"<m3@fixture.local>\\"",
+        bs="((\\"TEXT\\" \\"PLAIN\\" (\\"CHARSET\\" \\"US-ASCII\\") NIL NIL \\"7BIT\\" %d 1) "
+           "(\\"APPLICATION\\" \\"PDF\\" NIL NIL NIL \\"BASE64\\" %d NIL "
+           "(\\"attachment\\" (\\"filename\\" \\"report.pdf\\")) NIL NIL) \\"MIXED\\")"
+           % (len(B3), len(PDF_B64)),
+        parts={"1": B3, "2": PDF_B64, "TEXT": B3}),
+}
+
+def seqset(spec):
+    out = []
+    for part in spec.split(","):
+        if not part:
+            continue
+        if ":" in part:
+            a, _, b = part.partition(":")
+            out.extend(range(int(a), int(b) + 1))
+        else:
+            out.append(int(part))
+    return out
+
+def unquote(s):
+    s = s.strip()
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        return s[1:-1]
+    return s
+
+def seed_box(src):
+    import copy
+    rows = copy.deepcopy(src)
+    for seq, m in rows.items():
+        m["uid"] = seq
+        m["flags"] = set()
+    return rows
+
+# Mutation state is shared across connections but the server accepts one
+# connection at a time, so the action legs observe the same mailbox model a
+# real server would keep. The pre-M227 legs never mutate it.
+MAILBOXES = {
+    "INBOX": seed_box(MSGS),
+    "Sent": seed_box(MSGS),
+    "Attach": seed_box(ATTACH_MSGS),
+    "Drafts": {},
+    "Trash": {},
+}
+NEXTUID = {box: (max((m["uid"] for m in rows.values()), default=0) + 1)
+           for box, rows in MAILBOXES.items()}
+CAPS = "IMAP4rev1 UIDPLUS MOVE" if transport == "tls" else "IMAP4rev1"
+
+def compact(box):
+    rows = MAILBOXES[box]
+    MAILBOXES[box] = {i + 1: m for i, (seq, m) in enumerate(sorted(rows.items()))}
+
+def targets(rows, spec, uidmode):
+    want = set(seqset(spec))
+    return [(seq, m) for seq, m in sorted(rows.items())
+            if (m.get("uid") if uidmode else seq) in want]
+
+def recvn(conn, n, buf):
+    while len(buf) < n:
+        chunk = conn.recv(4096)
+        if not chunk:
+            return None, buf
+        buf += chunk
+    out, buf = buf[:n], buf[n:]
+    return out, buf
+
+def append_one(box, payload, flags):
+    rows = MAILBOXES.setdefault(box, {})
+    seq = max(rows.keys(), default=0) + 1
+    uid = NEXTUID.get(box, 1)
+    NEXTUID[box] = uid + 1
+    env = '"" "" NIL NIL NIL NIL NIL NIL NIL NIL'
+    bs = '("TEXT" "PLAIN" NIL NIL NIL "7BIT" %d 1)' % len(payload)
+    rows[seq] = dict(env=env, bs=bs, parts={"TEXT": payload, "1": payload},
+                     uid=uid, flags=set(flags))
+
+def imap_serve(conn, idx):
+    send(conn, "* OK fixture IMAP4rev1 ready")
+    buf = b""
+    selbox = "INBOX"
+    deadline = time.time() + 120
+    while time.time() < deadline:
+        conn.settimeout(max(1.0, deadline - time.time()))
+        try:
+            line, buf = recvline(conn, buf)
+        except socket.timeout:
+            break
+        if line is None:
+            break
+        log("c%d rx %s" % (idx, line))
+        parts = line.split(" ", 2)
+        if len(parts) < 2 or not parts[0].startswith("a"):
+            continue
+        tag, verb = parts[0], parts[1].upper()
+        rest = parts[2] if len(parts) > 2 else ""
+        uidmode = False
+        if verb == "UID":
+            sub, _, subrest = rest.partition(" ")
+            verb, rest, uidmode = sub.upper(), subrest, True
+        msgs = MAILBOXES.get(selbox, {})
+        if verb == "LOGIN":
+            send(conn, tag + " OK Login completed")
+        elif verb == "CAPABILITY":
+            send(conn, "* CAPABILITY " + CAPS)
+            send(conn, tag + " OK Capability completed")
+        elif verb == "LIST":
+            for box in ("INBOX", "Sent", "Attach", "Drafts", "Trash"):
+                send(conn, '* LIST (\\\\HasNoChildren) "/" "' + box + '"')
+            send(conn, tag + " OK List completed")
+        elif verb == "SELECT":
+            name = unquote(rest)
+            if name not in MAILBOXES:
+                send(conn, tag + " NO no such mailbox")
+                continue
+            selbox = name
+            msgs = MAILBOXES[selbox]
+            send(conn, "* %d EXISTS" % len(msgs))
+            send(conn, "* 1 RECENT")
+            send(conn, "* FLAGS (\\\\Seen \\\\Answered \\\\Draft \\\\Deleted)")
+            send(conn, "* OK [UIDVALIDITY 7] UIDs valid")
+            send(conn, tag + " OK [READ-WRITE] Select completed")
+        elif verb == "FETCH":
+            spec, _, items = rest.partition(" ")
+            items = items.strip()
+            for seq, m in targets(msgs, spec, uidmode):
+                if "UID" in items and "ENVELOPE" not in items and "BODY" not in items:
+                    send(conn, "* %d FETCH (UID %d)" % (seq, m.get("uid", seq)))
+                elif "ENVELOPE" in items:
+                    prefix = ""
+                    if "UID" in items:
+                        prefix = "UID %d " % m.get("uid", seq)
+                    send(conn, "* %d FETCH (%sENVELOPE (%s))" % (seq, prefix, m["env"]))
+                elif "BODYSTRUCTURE" in items:
+                    prefix = ""
+                    if "UID" in items:
+                        prefix = "UID %d " % m.get("uid", seq)
+                    send(conn, "* %d FETCH (%sBODYSTRUCTURE %s)" % (seq, prefix, m["bs"]))
+                elif "BODY[" in items:
+                    section = items.split("BODY[", 1)[1].split("]", 1)[0]
+                    payload = m["parts"].get(section, b"")
+                    key = "BODY[" + section + "]"
+                    if "UID" in items:
+                        key = "UID %d " % m.get("uid", seq) + key
+                    sendlit(conn, seq, key, payload)
+            send(conn, tag + " OK Fetch completed")
+        elif verb == "STORE":
+            spec, _, opflags = rest.partition(" ")
+            op, _, flagpart = opflags.partition(" ")
+            flags = [x for x in flagpart.strip().strip("()").split(" ") if x]
+            for seq, m in targets(msgs, spec, uidmode):
+                if op.startswith("+"):
+                    m["flags"].update(flags)
+                elif op.startswith("-"):
+                    m["flags"].difference_update(flags)
+            send(conn, tag + " OK Store completed")
+        elif verb == "COPY":
+            spec, _, destq = rest.partition(" ")
+            dest = unquote(destq)
+            if dest not in MAILBOXES:
+                send(conn, tag + " NO no such mailbox")
+                continue
+            import copy
+            for seq, m in targets(msgs, spec, uidmode):
+                rows = MAILBOXES[dest]
+                nseq = max(rows.keys(), default=0) + 1
+                uid = NEXTUID.get(dest, 1)
+                NEXTUID[dest] = uid + 1
+                nm = copy.deepcopy(m)
+                nm["uid"] = uid
+                rows[nseq] = nm
+            send(conn, tag + " OK Copy completed")
+        elif verb == "MOVE":
+            if "MOVE" not in CAPS:
+                send(conn, tag + " BAD MOVE unsupported")
+                continue
+            spec, _, destq = rest.partition(" ")
+            dest = unquote(destq)
+            if dest not in MAILBOXES:
+                send(conn, tag + " NO no such mailbox")
+                continue
+            import copy
+            picked = targets(msgs, spec, uidmode)
+            for seq, m in picked:
+                rows = MAILBOXES[dest]
+                nseq = max(rows.keys(), default=0) + 1
+                uid = NEXTUID.get(dest, 1)
+                NEXTUID[dest] = uid + 1
+                nm = copy.deepcopy(m)
+                nm["uid"] = uid
+                rows[nseq] = nm
+                del msgs[seq]
+            compact(selbox)
+            send(conn, tag + " OK Move completed")
+        elif verb == "EXPUNGE":
+            doomed = []
+            if uidmode:
+                for seq, m in targets(msgs, rest, True):
+                    if any(f.lower() == "\\\\deleted" for f in m.get("flags", ())):
+                        doomed.append(seq)
+            else:
+                doomed = [seq for seq, m in msgs.items()
+                          if any(f.lower() == "\\\\deleted" for f in m.get("flags", ()))]
+            for seq in doomed:
+                msgs.pop(seq, None)
+            compact(selbox)
+            send(conn, tag + " OK Expunge completed")
+        elif verb == "APPEND":
+            try:
+                n = int(rest.rsplit("{", 1)[1].rstrip("}"))
+            except Exception:
+                send(conn, tag + " BAD bad append literal")
+                continue
+            before = rest.rsplit("{", 1)[0].strip()
+            flags = []
+            boxpart = before
+            if " (" in before:
+                boxpart, flagpart = before.split(" (", 1)
+                flags = [x for x in flagpart.rstrip(")").split(" ") if x]
+            box = unquote(boxpart)
+            if box not in MAILBOXES:
+                send(conn, tag + " NO no such mailbox")
+                continue
+            send(conn, "+ Ready for literal data")
+            payload, buf = recvn(conn, n, buf)
+            if payload is None:
+                break
+            tail, buf = recvn(conn, 2, buf)
+            if tail != b"\\r\\n":
+                send(conn, tag + " BAD literal missing CRLF")
+                continue
+            append_one(box, payload, flags)
+            log("c%d append %s bytes=%d" % (idx, box, len(payload)))
+            send(conn, tag + " OK Append completed")
+        elif verb == "LOGOUT":
+            send(conn, "* BYE fixture logging out")
+            send(conn, tag + " OK Logout completed")
+            return
+        else:
+            send(conn, tag + " BAD verb not implemented")
+
+def smtp_serve(conn, idx):
+    send(conn, "220 fixture ESMTP ready")
+    buf = b""
+    data = False
+    deadline = time.time() + 120
+    while time.time() < deadline:
+        conn.settimeout(max(1.0, deadline - time.time()))
+        try:
+            line, buf = recvline(conn, buf)
+        except socket.timeout:
+            break
+        if line is None:
+            break
+        log("c%d rx %s" % (idx, line))
+        if data:
+            if line == ".":
+                data = False
+                send(conn, "250 2.0.0 queued as m001")
+            continue
+        verb = line.split(" ", 1)[0].upper()
+        if verb == "EHLO" or verb == "HELO":
+            send(conn, "250-fixture greets virelai")
+            send(conn, "250 AUTH PLAIN")
+        elif verb == "AUTH":
+            send(conn, "235 2.7.0 authenticated")
+        elif verb == "MAIL":
+            send(conn, "250 2.1.0 sender ok")
+        elif verb == "RCPT":
+            send(conn, "250 2.1.5 rcpt ok")
+        elif verb == "DATA":
+            send(conn, "354 end with <CR><LF>.<CR><LF>")
+            data = True
+        elif verb == "QUIT":
+            send(conn, "221 2.0.0 bye")
+            return
+        else:
+            send(conn, "502 5.5.2 verb not implemented")
+
+conns = 53  # c0 fetch, c1-c2 use, c3-c8 windows, c9-c11 attach, c12-c19 M227a actions, c20-c34 M227b windows, c35-c52 M227d journeys (imap-tls)
+for idx in range(conns):
+    try:
+        conn, _ = srv.accept()
+    except socket.timeout:
+        log("accept timeout at conn %d" % idx)
+        break
+    conn.settimeout(60)
+    if ctx is not None:
+        try:
+            conn = ctx.wrap_socket(conn, server_side=True)
+            log("c%d tls ok" % idx)
+        except Exception as e:
+            log("c%d tls %s" % (idx, e))
+            try:
+                conn.close()
+            except Exception:
+                pass
+            continue
+    log("c%d open" % idx)
+    try:
+        if proto == "imap":
+            imap_serve(conn, idx)
+        else:
+            smtp_serve(conn, idx)
+    except Exception as e:
+        log("c%d serve %s" % (idx, e))
+    try:
+        conn.close()
+    except Exception:
+        pass
+    log("c%d close" % idx)
+
+srv.close()
+log("fixture done")
+''')
+
+# The TLS legs serve the pinned leaf.example.com chain — identical to
+# go-irc's journey material; nothing regenerates.
+cfx = os.path.join("user", "src", "lib", "tls", "vectors", "fx")
+chain = os.path.join(cfx, "chain-ec.pem")
+mailkey = os.path.join(cfx, "leaf-ec.key")
+if not os.path.exists(chain) or not os.path.exists(mailkey):
+    sys.exit("pinned fixture chain missing under %s" % cfx)
+
+procs = []
+for mode, port in (("imap-tls", 26993), ("smtp-tls", 26465),
+                   ("imap-plain", 26143)):
+    subprocess.run([sys.executable,
+                    os.path.join("tools", "lib", "port_guard.py"),
+                    str(port)],
+                   check=True)
+    logpath = os.path.join(run, "maild-%d.log" % port)
+    log = open(logpath, "w")
+    log.close()
+    argv = [sys.executable, fixture, mode, str(port), logpath]
+    if mode.endswith("-tls"):
+        argv += [chain, mailkey]
+    proc = subprocess.Popen(argv,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT,
+                            start_new_session=True)
+    procs.append(proc)
+    print("go-mail: fixture %s pid=%d on 127.0.0.1:%d" % (mode, proc.pid, port))
+
+time.sleep(0.4)
+for proc in procs:
+    if proc.poll() is not None:
+        sys.exit("go-mail: fixture exited early rc=%s" % proc.returncode)
+# end setup-01
+# unit assert-01-python-01 lines=11
+import os, sys
+log = open(os.path.join(os.environ["RUN_DIR"], "maild-26993.log")).read()
+need = ["c0 tls ok", "c0 rx a1 LOGIN", "c0 rx a2 LIST", "c0 rx a3 SELECT",
+        "c0 rx a4 FETCH 1:3 (UID ENVELOPE)",
+        "c0 rx a5 FETCH 1 (BODYSTRUCTURE)", "c0 rx a6 FETCH 1 (BODY[TEXT])",
+        "FETCH 2 (BODYSTRUCTURE)", "FETCH 2 (BODY[TEXT])",
+        "FETCH 3 (BODYSTRUCTURE)", "FETCH 3 (BODY[1])", "FETCH 3 (BODY[2])",
+        "rx a12 LOGOUT"]
+missing = [n for n in need if n not in log]
+if missing:
+    sys.exit("imap fixture transcript missing: %r\n%s" % (missing, log))
+# end assert-01-python-01
+# unit assert-02-python-01 lines=20
+import base64, os, sys
+log = open(os.path.join(os.environ["RUN_DIR"], "maild-26465.log")).read()
+att = base64.b64encode(b"%PDF-1.4 compose attachment\n").decode()
+need = ["c0 tls ok", "c0 rx EHLO virelai",
+        "c0 rx AUTH PLAIN AGdhdGUAZ2F0ZS1wYXNz",
+        "c0 rx MAIL FROM:<gate@fixture.local>",
+        "c0 rx RCPT TO:<alice@fixture.local>",
+        "c0 rx DATA", "c0 rx Subject: gate-one",
+        "c0 rx MIME-Version: 1.0",
+        "c0 rx Content-Type: multipart/mixed",
+        "c0 rx see-the-report",
+        "c0 rx Content-Type: application/pdf; name=\"COMPOSE.PDF\"",
+        "c0 rx Content-Transfer-Encoding: base64",
+        "c0 rx Content-Disposition: attachment; filename=\"COMPOSE.PDF\"",
+        "c0 rx " + att,
+        "c0 rx .", "c0 rx QUIT",
+        "tx 250 2.0.0 queued as m001"]
+missing = [n for n in need if n not in log]
+if missing:
+    sys.exit("smtp fixture transcript missing: %r\n%s" % (missing, log))
+# end assert-02-python-01
+# unit assert-04-python-01 lines=8
+import os, sys
+log = open(os.path.join(os.environ["RUN_DIR"], "maild-26143.log")).read()
+need = ["c0 open", "c0 rx a1 LOGIN", "c0 rx a2 LIST", "c0 rx a3 SELECT",
+        "c0 rx a4 FETCH 1:3 (UID ENVELOPE)", "c0 rx a5 FETCH 1 (BODYSTRUCTURE)",
+        "LOGOUT"]
+missing = [n for n in need if n not in log]
+if missing:
+    sys.exit("imap-plain fixture transcript missing: %r\n%s" % (missing, log))
+# end assert-04-python-01
+# unit assert-05-python-01 lines=6
+import os, sys
+log = open(os.path.join(os.environ["RUN_DIR"], "maild-26993.log")).read()
+need = ["LIST", "SELECT \"Sent\""]
+missing = [n for n in need if n not in log]
+if missing:
+    sys.exit("use fixture transcript missing: %r\n%s" % (missing, log))
+# end assert-05-python-01
+# unit assert-06-python-01 lines=4
+import os, sys
+log = open(os.path.join(os.environ["RUN_DIR"], "maild-26993.log")).read()
+if 'SELECT "Lists"' in log:
+    sys.exit("use SELECTed a folder the LIST never carried\n%s" % log)
+# end assert-06-python-01
+# unit assert-c1-python-01 lines=9
+import os, sys
+log = open(os.path.join(os.environ["RUN_DIR"], "maild-26465.log")).read()
+need = ["c1 rx RCPT TO:<grace@example.com>",
+        "c1 rx MAIL FROM:<gate@fixture.local>",
+        "c1 rx DATA", "c1 rx .", "c1 rx QUIT",
+        "tx 250 2.0.0 queued as m001"]
+missing = [n for n in need if n not in log]
+if missing:
+    sys.exit("chain smtp fixture transcript missing: %r\n%s" % (missing, log))
+# end assert-c1-python-01
+# unit assert-c2-python-01 lines=9
+import os, sys
+log = open(os.path.join(os.environ["RUN_DIR"], "maild-26465.log")).read()
+need = ["c2 rx RCPT TO:<grace@example.com>",
+        "c2 rx MAIL FROM:<gate@fixture.local>",
+        "c2 rx DATA", "c2 rx .", "c2 rx QUIT",
+        "tx 250 2.0.0 queued as m001"]
+missing = [n for n in need if n not in log]
+if missing:
+    sys.exit("chain smtp fixture transcript missing: %r\n%s" % (missing, log))
+# end assert-c2-python-01
+# unit assert-c3-python-01 lines=9
+import os, sys
+log = open(os.path.join(os.environ["RUN_DIR"], "maild-26465.log")).read()
+need = ["c3 rx RCPT TO:<grace@example.com>",
+        "c3 rx MAIL FROM:<gate@fixture.local>",
+        "c3 rx DATA", "c3 rx .", "c3 rx QUIT",
+        "tx 250 2.0.0 queued as m001"]
+missing = [n for n in need if n not in log]
+if missing:
+    sys.exit("chain smtp fixture transcript missing: %r\n%s" % (missing, log))
+# end assert-c3-python-01
+# unit assert-w1-python-01 lines=8
+import os, sys
+log = open(os.path.join(os.environ["RUN_DIR"], "maild-26993.log")).read()
+need = ["c3 tls ok", "c3 rx a1 LOGIN", 'c3 rx a3 SELECT "INBOX"',
+        "c3 rx a4 FETCH", "c4 tls ok", 'c4 rx a3 SELECT "INBOX"',
+        "c4 rx a5 FETCH 1 (BODYSTRUCTURE)"]
+missing = [n for n in need if n not in log]
+if missing:
+    sys.exit("w1 imap fixture transcript missing: %r\n%s" % (missing, log))
+# end assert-w1-python-01
+# unit assert-w2-python-01 lines=7
+import os, sys
+log = open(os.path.join(os.environ["RUN_DIR"], "maild-26993.log")).read()
+need = ["c5 tls ok", 'c5 rx a3 SELECT "INBOX"', "c5 rx a4 FETCH",
+        "c6 tls ok", 'c6 rx a3 SELECT "INBOX"']
+missing = [n for n in need if n not in log]
+if missing:
+    sys.exit("w2 imap fixture transcript missing: %r\n%s" % (missing, log))
+# end assert-w2-python-01
+# unit assert-w3-python-01 lines=7
+import os, sys
+log = open(os.path.join(os.environ["RUN_DIR"], "maild-26993.log")).read()
+need = ["c7 tls ok", 'c7 rx a3 SELECT "INBOX"', "c7 rx a4 FETCH",
+        "c8 tls ok", 'c8 rx a3 SELECT "INBOX"']
+missing = [n for n in need if n not in log]
+if missing:
+    sys.exit("w3 imap fixture transcript missing: %r\n%s" % (missing, log))
+# end assert-w3-python-01
+# unit assert-m1-python-01 lines=14
+import os, sys
+ilog = open(os.path.join(os.environ["RUN_DIR"], "maild-26993.log")).read()
+slog = open(os.path.join(os.environ["RUN_DIR"], "maild-26465.log")).read()
+ineed = ["c9 tls ok", 'c9 rx a3 SELECT "Attach"',
+         "c9 rx a4 FETCH 1:3 (UID ENVELOPE)", "c9 rx a5 FETCH 1 (BODYSTRUCTURE)",
+         "c9 rx a6 FETCH 1 (BODY[1])", "c9 rx a7 FETCH 1 (BODY[2])",
+         "FETCH 2 (BODY[2])", "FETCH 3 (BODY[2])"]
+sneed = ["c4 tls ok", "c4 rx RCPT TO:<Postmaster>", "c4 rx DATA",
+         "c4 rx Subject: gate sync", "c4 rx gate mail", "c4 rx QUIT"]
+missing = [n for n in ineed if n not in ilog]
+missing += [n for n in sneed if n not in slog]
+if missing:
+    sys.exit("m1 fixture transcript missing: %r\nimap:\n%s\nsmtp:\n%s"
+             % (missing, ilog, slog))
+# end assert-m1-python-01
+# unit assert-m2-python-01 lines=9
+import os, sys
+ilog = open(os.path.join(os.environ["RUN_DIR"], "maild-26993.log")).read()
+slog = open(os.path.join(os.environ["RUN_DIR"], "maild-26465.log")).read()
+ineed = ["c10 tls ok", 'c10 rx a3 SELECT "Attach"', "FETCH 3 (BODY[2])"]
+sneed = ["c5 tls ok", "c5 rx RCPT TO:<Postmaster>"]
+missing = [n for n in ineed if n not in ilog]
+missing += [n for n in sneed if n not in slog]
+if missing:
+    sys.exit("m2 fixture transcript missing: %r" % missing)
+# end assert-m2-python-01
+# unit assert-m3-python-01 lines=9
+import os, sys
+ilog = open(os.path.join(os.environ["RUN_DIR"], "maild-26993.log")).read()
+slog = open(os.path.join(os.environ["RUN_DIR"], "maild-26465.log")).read()
+ineed = ["c11 tls ok", 'c11 rx a3 SELECT "Attach"', "FETCH 3 (BODY[2])"]
+sneed = ["c6 tls ok", "c6 rx RCPT TO:<Postmaster>"]
+missing = [n for n in ineed if n not in ilog]
+missing += [n for n in sneed if n not in slog]
+if missing:
+    sys.exit("m3 fixture transcript missing: %r" % missing)
+# end assert-m3-python-01
+# unit assert-a1-python-01 lines=20
+import os, sys
+ilog = open(os.path.join(os.environ["RUN_DIR"], "maild-26993.log")).read()
+slog = open(os.path.join(os.environ["RUN_DIR"], "maild-26465.log")).read()
+ineed = ["c12 tls ok", 'c12 rx a2 SELECT "INBOX"',
+         "c12 rx a3 FETCH 1:1 (UID ENVELOPE)", "c12 rx a4 FETCH 1 (BODYSTRUCTURE)",
+         "c12 rx a5 FETCH 1 (BODY[TEXT])",
+         "c13 tls ok", 'c13 rx a2 SELECT "INBOX"',
+         "c13 rx a3 FETCH 1:1 (UID ENVELOPE)"]
+sneed = ["c7 tls ok", "c7 rx RCPT TO:<alice@fixture.local>", "c7 rx RCPT TO:<carol@fixture.local>",
+         "c7 rx Subject: Re: gate hello", "c7 rx In-Reply-To: <m1@fixture.local>",
+         "c7 rx References: <m1@fixture.local>", "c7 rx gate-reply",
+         "c7 rx > line one of the gate body",
+         "c8 tls ok", "c8 rx RCPT TO:<Postmaster>", "c8 rx Subject: Fwd: gate hello",
+         "c8 rx In-Reply-To: <m1@fixture.local>", "c8 rx --- forwarded message ---",
+         "c8 rx > line one of the gate body"]
+missing = [n for n in ineed if n not in ilog]
+missing += [n for n in sneed if n not in slog]
+if missing:
+    sys.exit("a1 action transcript missing: %r\nimap:\n%s\nsmtp:\n%s"
+             % (missing, ilog, slog))
+# end assert-a1-python-01
+# unit assert-a2-python-01 lines=15
+import os, sys
+log = open(os.path.join(os.environ["RUN_DIR"], "maild-26993.log")).read()
+need = [
+    "c14 tls ok", "c14 rx a3 CAPABILITY", "c14 rx a4 FETCH 1 (UID)",
+    "c14 rx a5 UID STORE 1 +FLAGS.SILENT (\\Seen)",
+    "c15 tls ok", "c15 rx a5 UID COPY 1 \"Sent\"",
+    "c16 tls ok", "c16 rx a2 APPEND \"Sent\" (\\Seen) {", "c16 append Sent bytes=",
+    "c17 tls ok", "c17 rx a5 UID MOVE 1 \"Trash\"",
+    "c18 tls ok", "c18 rx a5 UID MOVE 2 \"Trash\"",
+    "c19 tls ok", "c19 rx a5 UID STORE 3 +FLAGS.SILENT (\\Deleted)",
+    "c19 rx a6 UID EXPUNGE 3",
+]
+missing = [n for n in need if n not in log]
+if missing:
+    sys.exit("a2 mutation transcript missing: %r\n%s" % (missing, log))
+# end assert-a2-python-01
+# unit assert-b1-python-01 lines=12
+import os, sys
+log = open(os.path.join(os.environ["RUN_DIR"], "maild-26993.log")).read()
+need = [
+    "c21 tls ok", 'c21 rx a3 SELECT "Sent"',
+    "c22 tls ok", 'c22 rx a3 SELECT "Sent"', "c22 rx a5 FETCH 1 (BODYSTRUCTURE)",
+    "c23 tls ok", 'c23 rx a2 SELECT "Sent"', "c23 rx a3 UID FETCH 1 (UID ENVELOPE)", "c23 rx a4 UID FETCH 1 (UID BODYSTRUCTURE)",
+    "c24 tls ok", 'c24 rx a2 SELECT "Sent"', "c24 rx a4 UID FETCH 1 (UID ENVELOPE)",
+    'c24 rx a5 UID MOVE 1 "Trash"',
+]
+missing = [n for n in need if n not in log]
+if missing:
+    sys.exit("b1 window-action transcript missing: %r\n%s" % (missing, log))
+# end assert-b1-python-01
+# unit assert-b2-python-01 lines=12
+import os, sys
+log = open(os.path.join(os.environ["RUN_DIR"], "maild-26993.log")).read()
+need = [
+    "c26 tls ok", 'c26 rx a3 SELECT "Sent"',
+    "c27 tls ok", 'c27 rx a3 SELECT "Sent"', "c27 rx a5 FETCH 1 (BODYSTRUCTURE)",
+    "c28 tls ok", 'c28 rx a2 SELECT "Sent"', "c28 rx a3 UID FETCH 2 (UID ENVELOPE)", "c28 rx a4 UID FETCH 2 (UID BODYSTRUCTURE)",
+    "c29 tls ok", 'c29 rx a2 SELECT "Sent"', "c29 rx a4 UID FETCH 2 (UID ENVELOPE)",
+    'c29 rx a5 UID MOVE 2 "Trash"',
+]
+missing = [n for n in need if n not in log]
+if missing:
+    sys.exit("b2 window-action transcript missing: %r\n%s" % (missing, log))
+# end assert-b2-python-01
+# unit assert-b3-python-01 lines=12
+import os, sys
+log = open(os.path.join(os.environ["RUN_DIR"], "maild-26993.log")).read()
+need = [
+    "c31 tls ok", 'c31 rx a3 SELECT "Sent"',
+    "c32 tls ok", 'c32 rx a3 SELECT "Sent"', "c32 rx a5 FETCH 1 (BODYSTRUCTURE)",
+    "c33 tls ok", 'c33 rx a2 SELECT "Sent"', "c33 rx a3 UID FETCH 3 (UID ENVELOPE)", "c33 rx a4 UID FETCH 3 (UID BODYSTRUCTURE)",
+    "c34 tls ok", 'c34 rx a2 SELECT "Sent"', "c34 rx a4 UID FETCH 3 (UID ENVELOPE)",
+    'c34 rx a5 UID MOVE 3 "Trash"',
+]
+missing = [n for n in need if n not in log]
+if missing:
+    sys.exit("b3 window-action transcript missing: %r\n%s" % (missing, log))
+# end assert-b3-python-01
+# unit assert-a3-python-01 lines=14
+import os, sys
+log = open(os.path.join(os.environ["RUN_DIR"], "maild-26143.log")).read()
+need = ["c1 open", 'c1 rx a2 SELECT "Sent"', "c1 rx a3 CAPABILITY",
+        "tx * CAPABILITY IMAP4rev1", "c1 rx a4 FETCH 1 (UID)",
+        "c2 open", 'c2 rx a2 SELECT "Sent"', "c2 rx a3 CAPABILITY",
+        "c2 rx a4 FETCH 1 (UID)"]
+missing = [n for n in need if n not in log]
+if missing:
+    sys.exit("a3 capability transcript missing: %r\n%s" % (missing, log))
+# The probe and UID resolution may happen, but no mutating UID command is
+# allowed after either missing-capability refusal.
+for bad in ("c1 rx a5 UID", "c2 rx a5 UID"):
+    if bad in log:
+        sys.exit("a3 mutating command escaped a capability refusal: " + bad + "\n" + log)
+# end assert-a3-python-01
+# unit assert-j1-python-01 lines=67
+import os, re, sys
+run = os.environ["RUN_DIR"]
+ilog = open(os.path.join(run, "maild-26993.log")).read()
+slog = open(os.path.join(run, "maild-26465.log")).read()
+# Full-gate connection numbers are exact, but a VGATE_ONLY iteration boot
+# starts at c0. Derive this journey's six IMAP connections from its final
+# move probe and allow only those two bases; the transcript itself stays
+# ordered and per-connection exact either way.
+probes = re.findall(r'c(\d+) rx a2 SELECT "Trash"', ilog)
+if not probes:
+    sys.exit("j1 missing the move identity probe in imap transcript\n" + ilog)
+ibase = int(probes[-1]) - 4
+if ibase not in (0, 35):
+    sys.exit("j1 unexpected imap journey base c%d (want c0 filtered or c35 full)" % ibase)
+mm = re.findall(r"c(\d+) rx journey", slog)
+if not mm:
+    sys.exit("j1 missing the typed reply body in smtp transcript\n" + slog)
+sbase = int(mm[-1])
+if sbase not in (0, 9):
+    sys.exit("j1 unexpected smtp journey base c%d (want c0 filtered or c9 full)" % sbase)
+c = [str(ibase + i) for i in range(6)]
+ineed = [
+    "c%s tls ok" % c[0], 'c%s rx a3 SELECT "Trash"' % c[0],
+    "c%s tls ok" % c[1], 'c%s rx a3 SELECT "Trash"' % c[1], "c%s rx a4 FETCH" % c[1],
+    "c%s tls ok" % c[2], 'c%s rx a3 SELECT "Trash"' % c[2], "c%s rx a5 FETCH 1 (BODYSTRUCTURE)" % c[2],
+    "c%s tls ok" % c[3], 'c%s rx a2 SELECT "Trash"' % c[3], "c%s rx a3 UID FETCH 1 (UID ENVELOPE)" % c[3],
+    "c%s rx a4 UID FETCH 1 (UID BODYSTRUCTURE)" % c[3], "c%s rx a5 UID FETCH 1 (UID BODY[TEXT])" % c[3],
+    "c%s tls ok" % c[4], 'c%s rx a2 SELECT "Trash"' % c[4], "c%s rx a4 UID FETCH 1 (UID ENVELOPE)" % c[4],
+    'c%s rx a5 UID MOVE 1 "INBOX"' % c[4],
+    "c%s tls ok" % c[5], 'c%s rx a3 SELECT "Attach"' % c[5], "c%s rx a5 FETCH 1 (BODYSTRUCTURE)" % c[5],
+    "c%s rx a6 FETCH 1 (BODY[1])" % c[5], "c%s rx a7 FETCH 1 (BODY[2])" % c[5],
+]
+sneed = [
+    "c%d tls ok" % sbase, "c%d rx RCPT TO:<alice@fixture.local>" % sbase, "c%d rx Subject: Re: gate hello" % sbase,
+    "c%d rx In-Reply-To: <m1@fixture.local>" % sbase, "c%d rx References: <m1@fixture.local>" % sbase,
+    "c%d rx Content-Disposition: attachment; filename=\"COMPOSE.PDF\"" % sbase, "c%d rx QUIT" % sbase,
+]
+missing = [n for n in ineed if n not in ilog]
+missing += [n for n in sneed if n not in slog]
+if missing:
+    sys.exit("j1 fixture transcript missing: %r\nimap:\n%s\nsmtp:\n%s" % (missing, ilog, slog))
+lines = open(os.environ["VG_SER"], errors="replace").read().splitlines()
+def pos(needle):
+    for i, line in enumerate(lines):
+        if needle in line:
+            return i
+    return -1
+pi, mi = pos("gomail: move prompt 1"), pos("gomail: move 1 INBOX")
+if pi < 0 or mi < 0 or pi >= mi:
+    sys.exit("move was not behind its prompt: prompt=%d move=%d" % (pi, mi))
+sh = os.environ["VG_SHARE"]
+if os.path.exists(os.path.join(sh, "MAIL", "DRAFT-1")):
+    sys.exit("sent draft DRAFT-1 survived as a file")
+a = open(os.path.join(sh, "JOUT.ICS"), "rb").read()
+b = open(os.path.join(sh, "JRT.ICS"), "rb").read()
+if a != b:
+    sys.exit("weekly export/reimport mismatch\nfirst=%r\nsecond=%r" % (a, b))
+want = (rb"BEGIN:VCALENDAR\r\nVERSION:2\.0\r\n"
+        rb"PRODID:-//VirelaiOS//ical//EN\r\n"
+        rb"BEGIN:VEVENT\r\nDTSTART;TZID=America/New_York:20300304T083000\r\n"
+        rb"SUMMARY:Mail sync\r\nRRULE:FREQ=WEEKLY;BYDAY=MO\r\n"
+        rb"EXDATE;TZID=America/New_York:20300311T090000\r\n"
+        rb"X-VIRELAI-NEXT:\d+\r\nX-VIRELAI-HHMM:830\r\n"
+        rb"END:VEVENT\r\nEND:VCALENDAR\r\n")
+if not re.fullmatch(want, a):
+    sys.exit("JOUT.ICS is not the expected edited weekly TZID VCALENDAR: %r" % a)
+print("j1 wire, move consent, draft deletion, and weekly TZID export round trip pinned")
+# end assert-j1-python-01
+# unit assert-j2-python-01 lines=67
+import os, re, sys
+run = os.environ["RUN_DIR"]
+ilog = open(os.path.join(run, "maild-26993.log")).read()
+slog = open(os.path.join(run, "maild-26465.log")).read()
+# Full-gate connection numbers are exact, but a VGATE_ONLY iteration boot
+# starts at c0. Derive this journey's six IMAP connections from its final
+# move probe and allow only those two bases; the transcript itself stays
+# ordered and per-connection exact either way.
+probes = re.findall(r'c(\d+) rx a2 SELECT "Trash"', ilog)
+if not probes:
+    sys.exit("j2 missing the move identity probe in imap transcript\n" + ilog)
+ibase = int(probes[-1]) - 4
+if ibase not in (0, 6, 41):
+    sys.exit("j2 unexpected imap journey base c%d (want c0 filtered or c41 full)" % ibase)
+mm = re.findall(r"c(\d+) rx journey", slog)
+if not mm:
+    sys.exit("j2 missing the typed reply body in smtp transcript\n" + slog)
+sbase = int(mm[-1])
+if sbase not in (0, 1, 10):
+    sys.exit("j2 unexpected smtp journey base c%d (want c0 filtered or c10 full)" % sbase)
+c = [str(ibase + i) for i in range(6)]
+ineed = [
+    "c%s tls ok" % c[0], 'c%s rx a3 SELECT "Trash"' % c[0],
+    "c%s tls ok" % c[1], 'c%s rx a3 SELECT "Trash"' % c[1], "c%s rx a4 FETCH" % c[1],
+    "c%s tls ok" % c[2], 'c%s rx a3 SELECT "Trash"' % c[2], "c%s rx a5 FETCH 1 (BODYSTRUCTURE)" % c[2],
+    "c%s tls ok" % c[3], 'c%s rx a2 SELECT "Trash"' % c[3], "c%s rx a3 UID FETCH 2 (UID ENVELOPE)" % c[3],
+    "c%s rx a4 UID FETCH 2 (UID BODYSTRUCTURE)" % c[3], "c%s rx a5 UID FETCH 2 (UID BODY[TEXT])" % c[3],
+    "c%s tls ok" % c[4], 'c%s rx a2 SELECT "Trash"' % c[4], "c%s rx a4 UID FETCH 2 (UID ENVELOPE)" % c[4],
+    'c%s rx a5 UID MOVE 2 "INBOX"' % c[4],
+    "c%s tls ok" % c[5], 'c%s rx a3 SELECT "Attach"' % c[5], "c%s rx a5 FETCH 1 (BODYSTRUCTURE)" % c[5],
+    "c%s rx a6 FETCH 1 (BODY[1])" % c[5], "c%s rx a7 FETCH 1 (BODY[2])" % c[5],
+]
+sneed = [
+    "c%d tls ok" % sbase, "c%d rx RCPT TO:<bob@fixture.local>" % sbase, "c%d rx Subject: Re: html issue" % sbase,
+    "c%d rx In-Reply-To: <m2@fixture.local>" % sbase, "c%d rx References: <m2@fixture.local>" % sbase,
+    "c%d rx Content-Disposition: attachment; filename=\"COMPOSE.PDF\"" % sbase, "c%d rx QUIT" % sbase,
+]
+missing = [n for n in ineed if n not in ilog]
+missing += [n for n in sneed if n not in slog]
+if missing:
+    sys.exit("j2 fixture transcript missing: %r\nimap:\n%s\nsmtp:\n%s" % (missing, ilog, slog))
+lines = open(os.environ["VG_SER"], errors="replace").read().splitlines()
+def pos(needle):
+    for i, line in enumerate(lines):
+        if needle in line:
+            return i
+    return -1
+pi, mi = pos("gomail: move prompt 1"), pos("gomail: move 1 INBOX")
+if pi < 0 or mi < 0 or pi >= mi:
+    sys.exit("move was not behind its prompt: prompt=%d move=%d" % (pi, mi))
+sh = os.environ["VG_SHARE"]
+if os.path.exists(os.path.join(sh, "MAIL", "DRAFT-1")):
+    sys.exit("sent draft DRAFT-1 survived as a file")
+a = open(os.path.join(sh, "JOUT.ICS"), "rb").read()
+b = open(os.path.join(sh, "JRT.ICS"), "rb").read()
+if a != b:
+    sys.exit("weekly export/reimport mismatch\nfirst=%r\nsecond=%r" % (a, b))
+want = (rb"BEGIN:VCALENDAR\r\nVERSION:2\.0\r\n"
+        rb"PRODID:-//VirelaiOS//ical//EN\r\n"
+        rb"BEGIN:VEVENT\r\nDTSTART;TZID=America/New_York:20300304T083000\r\n"
+        rb"SUMMARY:Mail sync\r\nRRULE:FREQ=WEEKLY;BYDAY=MO\r\n"
+        rb"EXDATE;TZID=America/New_York:20300311T090000\r\n"
+        rb"X-VIRELAI-NEXT:\d+\r\nX-VIRELAI-HHMM:830\r\n"
+        rb"END:VEVENT\r\nEND:VCALENDAR\r\n")
+if not re.fullmatch(want, a):
+    sys.exit("JOUT.ICS is not the expected edited weekly TZID VCALENDAR: %r" % a)
+print("j2 wire, move consent, draft deletion, and weekly TZID export round trip pinned")
+# end assert-j2-python-01
+# unit assert-j3-python-01 lines=67
+import os, re, sys
+run = os.environ["RUN_DIR"]
+ilog = open(os.path.join(run, "maild-26993.log")).read()
+slog = open(os.path.join(run, "maild-26465.log")).read()
+# Full-gate connection numbers are exact, but a VGATE_ONLY iteration boot
+# starts at c0. Derive this journey's six IMAP connections from its final
+# move probe and allow only those two bases; the transcript itself stays
+# ordered and per-connection exact either way.
+probes = re.findall(r'c(\d+) rx a2 SELECT "Trash"', ilog)
+if not probes:
+    sys.exit("j3 missing the move identity probe in imap transcript\n" + ilog)
+ibase = int(probes[-1]) - 4
+if ibase not in (0, 6, 12, 47):
+    sys.exit("j3 unexpected imap journey base c%d (want c0 filtered or c47 full)" % ibase)
+mm = re.findall(r"c(\d+) rx journey", slog)
+if not mm:
+    sys.exit("j3 missing the typed reply body in smtp transcript\n" + slog)
+sbase = int(mm[-1])
+if sbase not in (0, 1, 2, 11):
+    sys.exit("j3 unexpected smtp journey base c%d (want c0 filtered or c11 full)" % sbase)
+c = [str(ibase + i) for i in range(6)]
+ineed = [
+    "c%s tls ok" % c[0], 'c%s rx a3 SELECT "Trash"' % c[0],
+    "c%s tls ok" % c[1], 'c%s rx a3 SELECT "Trash"' % c[1], "c%s rx a4 FETCH" % c[1],
+    "c%s tls ok" % c[2], 'c%s rx a3 SELECT "Trash"' % c[2], "c%s rx a5 FETCH 1 (BODYSTRUCTURE)" % c[2],
+    "c%s tls ok" % c[3], 'c%s rx a2 SELECT "Trash"' % c[3], "c%s rx a3 UID FETCH 3 (UID ENVELOPE)" % c[3],
+    "c%s rx a4 UID FETCH 3 (UID BODYSTRUCTURE)" % c[3], "c%s rx a5 UID FETCH 3 (UID BODY[TEXT])" % c[3],
+    "c%s tls ok" % c[4], 'c%s rx a2 SELECT "Trash"' % c[4], "c%s rx a4 UID FETCH 3 (UID ENVELOPE)" % c[4],
+    'c%s rx a5 UID MOVE 3 "INBOX"' % c[4],
+    "c%s tls ok" % c[5], 'c%s rx a3 SELECT "Attach"' % c[5], "c%s rx a5 FETCH 1 (BODYSTRUCTURE)" % c[5],
+    "c%s rx a6 FETCH 1 (BODY[1])" % c[5], "c%s rx a7 FETCH 1 (BODY[2])" % c[5],
+]
+sneed = [
+    "c%d tls ok" % sbase, "c%d rx RCPT TO:<alice@fixture.local>" % sbase, "c%d rx Subject: Re: gate hello" % sbase,
+    "c%d rx In-Reply-To: <m1@fixture.local>" % sbase, "c%d rx References: <m1@fixture.local>" % sbase,
+    "c%d rx Content-Disposition: attachment; filename=\"COMPOSE.PDF\"" % sbase, "c%d rx QUIT" % sbase,
+]
+missing = [n for n in ineed if n not in ilog]
+missing += [n for n in sneed if n not in slog]
+if missing:
+    sys.exit("j3 fixture transcript missing: %r\nimap:\n%s\nsmtp:\n%s" % (missing, ilog, slog))
+lines = open(os.environ["VG_SER"], errors="replace").read().splitlines()
+def pos(needle):
+    for i, line in enumerate(lines):
+        if needle in line:
+            return i
+    return -1
+pi, mi = pos("gomail: move prompt 1"), pos("gomail: move 1 INBOX")
+if pi < 0 or mi < 0 or pi >= mi:
+    sys.exit("move was not behind its prompt: prompt=%d move=%d" % (pi, mi))
+sh = os.environ["VG_SHARE"]
+if os.path.exists(os.path.join(sh, "MAIL", "DRAFT-1")):
+    sys.exit("sent draft DRAFT-1 survived as a file")
+a = open(os.path.join(sh, "JOUT.ICS"), "rb").read()
+b = open(os.path.join(sh, "JRT.ICS"), "rb").read()
+if a != b:
+    sys.exit("weekly export/reimport mismatch\nfirst=%r\nsecond=%r" % (a, b))
+want = (rb"BEGIN:VCALENDAR\r\nVERSION:2\.0\r\n"
+        rb"PRODID:-//VirelaiOS//ical//EN\r\n"
+        rb"BEGIN:VEVENT\r\nDTSTART;TZID=America/New_York:20300304T083000\r\n"
+        rb"SUMMARY:Mail sync\r\nRRULE:FREQ=WEEKLY;BYDAY=MO\r\n"
+        rb"EXDATE;TZID=America/New_York:20300311T090000\r\n"
+        rb"X-VIRELAI-NEXT:\d+\r\nX-VIRELAI-HHMM:830\r\n"
+        rb"END:VEVENT\r\nEND:VCALENDAR\r\n")
+if not re.fullmatch(want, a):
+    sys.exit("JOUT.ICS is not the expected edited weekly TZID VCALENDAR: %r" % a)
+print("j3 wire, move consent, draft deletion, and weekly TZID export round trip pinned")
+# end assert-j3-python-01

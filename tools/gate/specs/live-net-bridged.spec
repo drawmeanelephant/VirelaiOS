@@ -131,52 +131,11 @@ net
 echo b1-pumped
 EOF
 
-vgate_setup_python <<'PY'
-import os, re, subprocess
-rd = os.environ["RUN_DIR"]
-gw, iface = "", ""
-try:
-    out = subprocess.run(["route", "-n", "get", "default"],
-                         capture_output=True, text=True, timeout=10).stdout
-    m = re.search(r"gateway:\s+(\d+\.\d+\.\d+\.\d+)", out)
-    i = re.search(r"interface:\s+(\S+)", out)
-    if m: gw = m.group(1)
-    if i: iface = i.group(1)
-except Exception:
-    pass
-pingable = bool(gw) and iface == "en0"
-open(os.path.join(rd, "b1.gw"), "w").write(gw if pingable else "")
-lines = ["net dhcp"] * 10
-if pingable:
-    lines += ["net arp " + gw, "net arp " + gw, "net ping " + gw, "net arp", "net"]
-lines += ["echo b1-ok"]
-open(os.path.join(rd, "b1.s2"), "w").write("\n".join(lines) + "\n")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-net-bridged.pyar setup-01
 
 vgate_run b1 -- --net-bridged en0 --script '$RUN_DIR/b1.s1' --script2 '$RUN_DIR/b1.s2' --script2-after 'timer heartbeat ticks=45' --script-expect 'b1-ok' --timeout 90
 vgate_allow_rc b1 0 1
-vgate_assert b1 python <<'PY'
-import os, sys
-rd = os.environ["RUN_DIR"]
-out = open(os.path.join(rd, "run-" + os.environ["VG_TAG"] + ".out"),
-           errors="replace").read()
-if "requires the com.apple.vm.networking entitlement" in out:
-    sys.exit(0)  # named refusal leg — the absent entitlement named itself
-if "is not in VZBridgedNetworkInterface.networkInterfaces" in out:
-    sys.exit(0)  # named refusal leg — en0 is not bridgeable on this host
-ser_path = os.environ.get("VG_SER", "")
-ser = open(ser_path, errors="replace").read() if ser_path and os.path.exists(ser_path) else ""
-need = ["net: dhcp bound ip=", "b1-ok"]
-gw_path = os.path.join(rd, "b1.gw")
-gw = open(gw_path).read().strip() if os.path.exists(gw_path) else ""
-if gw:
-    need += ["net arp: request for " + gw + " sent",
-             "net ping: echo request to " + gw + " sent",
-             "pong=1"]
-missing = [n for n in need if n not in ser]
-if missing:
-    sys.exit("FAIL: neither the com.apple.vm.networking refusal nor the bridged lease/ping completed; missing: " + " | ".join(missing))
-PY
+vgate_assert b1 python-archive tools/gate/spec-support/live-net-bridged.pyar assert-b1-python-01
 
 # v1: --net-vmnet on the pinned 192.168.77.0/24 network. The guest's
 # bounded DHCP client never retransmits a lost DISCOVER (SELECTING waits
@@ -226,39 +185,7 @@ EOF
 
 vgate_run v1 -- --net-vmnet --net-vmnet-subnet 192.168.77.0/24 --script '$RUN_DIR/v1.s1' --script2 '$RUN_DIR/v1.s2' --script2-after 'timer heartbeat ticks=60' --script-expect 'v1-ok' --timeout 120
 vgate_allow_rc v1 0 1
-vgate_assert v1 python <<'PY'
-import os, sys
-rd = os.environ["RUN_DIR"]
-out = open(os.path.join(rd, "run-" + os.environ["VG_TAG"] + ".out"),
-           errors="replace").read()
-if "failed (vmnet_return_t=" in out:
-    sys.exit(0)  # named refusal leg — a non-success status carried by name
-ser_path = os.environ.get("VG_SER", "")
-ser = open(ser_path, errors="replace").read() if ser_path and os.path.exists(ser_path) else ""
-if "net-vmnet: ENABLED (M117d, issue #2476, ADR 0057 D11)" not in out:
-    sys.exit("FAIL: success branch missing the net-vmnet ENABLED line")
-need = [
-    "net ip: ip=192.168.77.5",
-    "net dhcp: discover sent xid=",
-    "net arp: 192.168.77.1 -> ",
-    "net arp: entries=1",
-    "net ping: echo request to 192.168.77.1 sent (46 bytes)",
-    " icmp=req=1,repl=0,pong=1",
-    "v1-ok",
-]
-missing = [n for n in need if n not in ser]
-if missing:
-    sys.exit("FAIL: neither a named vmnet refusal nor the pinned-subnet wire/ping completed; missing: " + " | ".join(missing))
-# The daemon's DHCP is intermittent (observed): an OFFER must produce a
-# REQUEST (the guest-side handshake step — a stall there is a real
-# regression), and a bound transition line must come with the bound
-# counter; a DISCOVER the daemon ignores stays SELECTING, the documented
-# best-effort leg.
-if "offer=1" in ser and "net dhcp: request sent" not in ser:
-    sys.exit("FAIL: DHCP OFFER arrived but the REQUEST never went out")
-if "net: dhcp bound ip=192.168.77.2" in ser and " dhcp=bound,ip=192.168.77.2" not in ser:
-    sys.exit("FAIL: bound transition without the bound counter line")
-PY
+vgate_assert v1 python-archive tools/gate/spec-support/live-net-bridged.pyar assert-v1-python-01
 
 # h1: the M117f (#2478) LAN-httpd leg — a bridged boot reaches a real
 # httpd on the LAN. The httpd is THIS host's own en0 stack: setup binds
@@ -321,52 +248,7 @@ net tcp
 echo h1-ok
 EOF
 
-vgate_setup_python <<'PY'
-# h1: discover the en0 IPv4 the bridged guest can reach, start the LAN
-# httpd scoped to this gate invocation, and only THEN generate h1.s2 —
-# the connect chain is written only when the responder provably accepted
-# a probe connection (a dead httpd cannot false-red the leg; the bound
-# named in the assert is a missing en0 IPv4 or a refused bind, and in
-# both cases the DHCP pump + markers still run).
-import os, socket, subprocess, sys, time
-rd = os.environ["RUN_DIR"]
-ip = ""
-try:
-    ip = subprocess.run(["ipconfig", "getifaddr", "en0"],
-                        capture_output=True, text=True, timeout=10).stdout.strip()
-except Exception:
-    pass
-httpd_up = False
-if ip:
-    watch = os.path.join("user", "go", "browser", "peer_watch.py")
-    log = open(os.path.join(rd, "h1-httpd.log"), "wb")
-    proc = subprocess.Popen(
-        [sys.executable, watch, str(os.getppid()),
-         sys.executable, os.path.join(rd, "h1_httpd.py"), ip, "8077"],
-        stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-    for _ in range(20):
-        try:
-            probe = socket.create_connection((ip, 8077), timeout=1)
-            probe.close()
-            httpd_up = True
-            break
-        except OSError:
-            time.sleep(0.25)
-    if httpd_up:
-        print("h1: LAN httpd pid=%d listening on %s:8077" % (proc.pid, ip))
-    else:
-        print("h1: httpd never accepted on %s:8077 — degrading to lease+markers (see h1-httpd.log)" % ip)
-open(os.path.join(rd, "h1.ip"), "w").write(ip + "\n" if httpd_up else "")
-# The bounded DHCP client never retransmits a lost DISCOVER, so s2 pumps
-# it the way b1 does before spending the ARP/connect chain.
-lines = ["net dhcp"] * 10
-if httpd_up:
-    lines += ["net arp " + ip, "net arp " + ip,
-              "net tcp connect " + ip + " 8077",
-              "net tcp", "net tcp", "net tcp send 8", "net tcp"]
-lines += ["echo h1-sent"]
-open(os.path.join(rd, "h1.s2"), "w").write("\n".join(lines) + "\n")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-net-bridged.pyar setup-02
 
 # The run mirrors b1: s1 stays neutral while the bridged attachment
 # settles, s2 is heartbeat-gated past the observed VZ attach latency,
@@ -375,28 +257,7 @@ PY
 # `net tcp recv` prints it.
 vgate_run h1 -- --net-bridged en0 --script '$RUN_DIR/h1.s1' --script2 '$RUN_DIR/h1.s2' --script2-after 'timer heartbeat ticks=45' --script3 '$RUN_DIR/h1.s3' --script3-after 'h1-sent' --script3-delay 2 --script-expect 'h1-ok' --timeout 120
 vgate_allow_rc h1 0 1
-vgate_assert h1 python <<'PY'
-import os, sys
-rd = os.environ["RUN_DIR"]
-out = open(os.path.join(rd, "run-" + os.environ["VG_TAG"] + ".out"),
-           errors="replace").read()
-if "requires the com.apple.vm.networking entitlement" in out:
-    sys.exit(0)  # named refusal leg — the absent entitlement named itself
-if "is not in VZBridgedNetworkInterface.networkInterfaces" in out:
-    sys.exit(0)  # named refusal leg — en0 is not bridgeable on this host
-ser_path = os.environ.get("VG_SER", "")
-ser = open(ser_path, errors="replace").read() if ser_path and os.path.exists(ser_path) else ""
-need = ["net: dhcp bound ip=", "h1-ok"]
-ip_path = os.path.join(rd, "h1.ip")
-ip = open(ip_path).read().strip() if os.path.exists(ip_path) else ""
-if ip:
-    need += ["net tcp: established (peer=" + ip + ":8077)",
-             "net tcp recv: 48 54 54 50 2f 31 2e 30",
-             "net tcp: connection closed"]
-missing = [n for n in need if n not in ser]
-if missing:
-    sys.exit("FAIL: neither the com.apple.vm.networking refusal nor the LAN-httpd leg completed; missing: " + " | ".join(missing))
-PY
+vgate_assert h1 python-archive tools/gate/spec-support/live-net-bridged.pyar assert-h1-python-01
 
 # m1/m2: the M198a (#3349) multicast-delivery probes — see the header
 # comment for what they measure. The emitter is this host's own stack:
@@ -549,31 +410,7 @@ net
 echo m2-ok
 EOF
 
-vgate_setup_python <<'PY'
-# m1: spawn the en0 emitter (en0's IPv4 binds IP_MULTICAST_IF; empty =
-# no v4 leg, v6 still tries en0's ifindex). m2: spawn the vmnet emitter
-# in wait-mode — it polls for the iface carrying 192.168.78.1, which
-# exists only while the m2 run's vmnet is up. Both are peer_watch-scoped
-# to this gate's lifetime.
-import os, subprocess, sys
-rd = os.environ["RUN_DIR"]
-ip = ""
-try:
-    ip = subprocess.run(["ipconfig", "getifaddr", "en0"],
-                        capture_output=True, text=True, timeout=10).stdout.strip()
-except Exception:
-    pass
-watch = os.path.join("user", "go", "browser", "peer_watch.py")
-emit = os.path.join(rd, "mcast_emit.py")
-for tag, args in (("m1", [emit, ip, "en0", ""]),
-                  ("m2", [emit, "", "", "192.168.78.1"])):
-    log = open(os.path.join(rd, tag + "-mcast.log"), "wb")
-    proc = subprocess.Popen(
-        [sys.executable, watch, str(os.getppid()), sys.executable] + args,
-        stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-    print("%s: emitter pid=%d" % (tag, proc.pid))
-open(os.path.join(rd, "m1.ip"), "w").write(ip + "\n" if ip else "")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-net-bridged.pyar setup-03
 
 # The verdict classifier is shared by m1/m2: parse the recv dumps and
 # the cumulative counters, print the verdict record, write it to
@@ -648,25 +485,7 @@ EOF
 # several queries inside the window either way.
 vgate_run m1 -- --net-bridged en0 --script '$RUN_DIR/m1.s1' --script2 '$RUN_DIR/m1.s2' --script2-after 'timer heartbeat ticks=45' --script3 '$RUN_DIR/m1.s3' --script3-after 'm1-listen' --script3-delay 8 --script-expect 'm1-ok' --timeout 120
 vgate_allow_rc m1 0 1
-vgate_assert m1 python <<'PY'
-import os, subprocess, sys
-rd = os.environ["RUN_DIR"]
-out = open(os.path.join(rd, "run-" + os.environ["VG_TAG"] + ".out"),
-           errors="replace").read()
-if "requires the com.apple.vm.networking entitlement" in out:
-    sys.exit(0)  # named refusal leg — the absent entitlement named itself
-if "is not in VZBridgedNetworkInterface.networkInterfaces" in out:
-    sys.exit(0)  # named refusal leg — en0 is not bridgeable on this host
-ser_path = os.environ.get("VG_SER", "")
-ser = open(ser_path, errors="replace").read() if ser_path and os.path.exists(ser_path) else ""
-missing = [n for n in ("m1-listen", "m1-ok", "net: offered=") if n not in ser]
-if missing:
-    sys.exit("FAIL: probe mechanics did not run; missing: " + " | ".join(missing))
-sys.exit(subprocess.run(
-    [sys.executable, os.path.join(rd, "mcast_verdict.py")],
-    env=dict(os.environ, RUN_DIR=rd, VG_TAG=os.environ["VG_TAG"],
-             VG_SER=ser_path)).returncode)
-PY
+vgate_assert m1 python-archive tools/gate/spec-support/live-net-bridged.pyar assert-m1-python-01
 
 # m2: the vmnet twin — the locally-observable half of the bound on hosts
 # whose ad-hoc signature makes en0 unbridgeable. The emitter waits for
@@ -679,25 +498,7 @@ PY
 # branch (vmnet_return_t) and intermittency shape apply identically.
 vgate_run m2 -- --net-vmnet --net-vmnet-subnet 192.168.78.0/24 --script '$RUN_DIR/m2.s1' --script2 '$RUN_DIR/m2.s2' --script2-after 'timer heartbeat ticks=60' --script3 '$RUN_DIR/m2.s3' --script3-after 'm2-listen' --script3-delay 8 --script-expect 'm2-ok' --timeout 120
 vgate_allow_rc m2 0 1
-vgate_assert m2 python <<'PY'
-import os, subprocess, sys
-rd = os.environ["RUN_DIR"]
-out = open(os.path.join(rd, "run-" + os.environ["VG_TAG"] + ".out"),
-           errors="replace").read()
-if "failed (vmnet_return_t=" in out:
-    sys.exit(0)  # named refusal leg — a non-success status carried by name
-if "net-vmnet: ENABLED (M117d, issue #2476, ADR 0057 D11)" not in out:
-    sys.exit("FAIL: success branch missing the net-vmnet ENABLED line")
-ser_path = os.environ.get("VG_SER", "")
-ser = open(ser_path, errors="replace").read() if ser_path and os.path.exists(ser_path) else ""
-missing = [n for n in ("m2-listen", "m2-ok", "net: offered=") if n not in ser]
-if missing:
-    sys.exit("FAIL: probe mechanics did not run; missing: " + " | ".join(missing))
-sys.exit(subprocess.run(
-    [sys.executable, os.path.join(rd, "mcast_verdict.py")],
-    env=dict(os.environ, RUN_DIR=rd, VG_TAG=os.environ["VG_TAG"],
-             VG_SER=ser_path)).returncode)
-PY
+vgate_assert m2 python-archive tools/gate/spec-support/live-net-bridged.pyar assert-m2-python-01
 
 # ---- M198b (#3361): GOHTTPD --advertise legs ----------------------------
 #
@@ -880,106 +681,18 @@ procs
 echo a3-ok
 EOF
 
-vgate_setup_python <<'PY'
-# Stage GOHTTPD.ELF into the armed share (the live-httpd shape) and spawn
-# the host `dns-sd -B _http._tcp` browse watcher, peer_watch-scoped to
-# this gate's lifetime — its log is the a1/a2 evidence.
-import os, shutil, subprocess, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-os.makedirs(share, exist_ok=True)
-src = os.path.join(".build", "go", "GOHTTPD.ELF")
-if not os.path.exists(src):
-    sys.exit("GOHTTPD.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-gohttpd.sh")
-dst = os.path.join(share, "GOHTTPD.ELF")
-shutil.copy(src, dst)
-print("m198b: staged GOHTTPD.ELF (%d bytes)" % os.path.getsize(dst))
-watch = os.path.join("user", "go", "browser", "peer_watch.py")
-log = open(os.path.join(rd, "dnssd.log"), "wb")
-proc = subprocess.Popen(
-    [sys.executable, watch, str(os.getppid()),
-     "dns-sd", "-B", "_http._tcp", "local."],
-    stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-print("m198b: dns-sd browse watcher pid=%d" % proc.pid)
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-net-bridged.pyar setup-04
 
 vgate_run a0 -- --net '$RUN_DIR/a0.cap' --script '$RUN_DIR/a0.s1' --script2 '$RUN_DIR/a0.s2' --script2-after 'httpd: advertise sent' --script2-delay 2 --script-expect 'httpd: advertise goodbye sent' --timeout 90
-vgate_assert a0 python <<'PY'
-import os, subprocess, sys
-rd = os.environ["RUN_DIR"]
-cap = os.path.join(rd, "a0.cap")
-if not os.path.exists(cap):
-    sys.exit("FAIL: no capture file")
-sys.exit(subprocess.run(
-    [sys.executable, os.path.join(rd, "adv_decode.py"), cap, "v198ba0"]).returncode)
-PY
+vgate_assert a0 python-archive tools/gate/spec-support/live-net-bridged.pyar assert-a0-python-01
 
 vgate_run a1 -- --net-vmnet --net-vmnet-subnet 192.168.78.0/24 --script '$RUN_DIR/a1.s1' --script2 '$RUN_DIR/a1.s2' --script2-after 'httpd: advertise sent' --script2-delay 4 --script-expect 'httpd: advertise goodbye sent' --timeout 120
 vgate_allow_rc a1 0 1
-vgate_assert a1 python <<'PY'
-import os, sys, time
-rd = os.environ["RUN_DIR"]
-out = open(os.path.join(rd, "run-" + os.environ["VG_TAG"] + ".out"),
-           errors="replace").read()
-if "failed (vmnet_return_t=" in out:
-    sys.exit(0)  # named refusal leg — a non-success status carried by name
-if "net-vmnet: ENABLED (M117d, issue #2476, ADR 0057 D11)" not in out:
-    sys.exit("FAIL: success branch missing the net-vmnet ENABLED line")
-ser_path = os.environ.get("VG_SER", "")
-ser = open(ser_path, errors="replace").read() if ser_path and os.path.exists(ser_path) else ""
-need = ["net ip: ip=192.168.78.5",
-        "httpd: advertising v198ba1._http._tcp.local",
-        "httpd: advertise sent",
-        "httpd: advertise goodbye sent",
-        "a1-ok"]
-missing = [n for n in need if n not in ser]
-if missing:
-    sys.exit("FAIL: announce/goodbye chain incomplete; missing: " + " | ".join(missing))
-# The host-side evidence: dns-sd's browse log records Add then Rmv for
-# the instance (the watcher was spawned before the run booted).
-log = open(os.path.join(rd, "dnssd.log"), errors="replace").read()
-add = [l for l in log.splitlines() if "v198ba1" in l and "Add" in l]
-rmv = [l for l in log.splitlines() if "v198ba1" in l and "Rmv" in l]
-if not add:
-    sys.exit("FAIL: dns-sd browse never recorded the v198ba1 Add")
-if not rmv:
-    sys.exit("FAIL: dns-sd browse never recorded the v198ba1 Rmv (goodbye)")
-print("a1: dns-sd observed", add[0].strip())
-print("a1: dns-sd observed", rmv[0].strip())
-PY
+vgate_assert a1 python-archive tools/gate/spec-support/live-net-bridged.pyar assert-a1-python-01
 
 vgate_run a2 -- --net-bridged en0 --script '$RUN_DIR/a2.s1' --script2 '$RUN_DIR/a2.s2' --script2-after 'timer heartbeat ticks=45' --script3 '$RUN_DIR/a2.s3' --script3-after 'httpd: advertise sent' --script3-delay 4 --script-expect 'httpd: advertise goodbye sent' --timeout 120
 vgate_allow_rc a2 0 1
-vgate_assert a2 python <<'PY'
-import os, sys
-rd = os.environ["RUN_DIR"]
-out = open(os.path.join(rd, "run-" + os.environ["VG_TAG"] + ".out"),
-           errors="replace").read()
-if "requires the com.apple.vm.networking entitlement" in out:
-    sys.exit(0)  # named refusal leg — the absent entitlement named itself
-if "is not in VZBridgedNetworkInterface.networkInterfaces" in out:
-    sys.exit(0)  # named refusal leg — en0 is not bridgeable on this host
-ser_path = os.environ.get("VG_SER", "")
-ser = open(ser_path, errors="replace").read() if ser_path and os.path.exists(ser_path) else ""
-need = ["net: dhcp bound ip=",
-        "httpd: advertising v198ba2._http._tcp.local",
-        "httpd: advertise sent",
-        "httpd: advertise goodbye sent",
-        "a2-ok"]
-missing = [n for n in need if n not in ser]
-if missing:
-    sys.exit("FAIL: neither the com.apple.vm.networking refusal nor the bridged announce/goodbye completed; missing: " + " | ".join(missing))
-log = open(os.path.join(rd, "dnssd.log"), errors="replace").read()
-add = [l for l in log.splitlines() if "v198ba2" in l and "Add" in l]
-rmv = [l for l in log.splitlines() if "v198ba2" in l and "Rmv" in l]
-if not add:
-    sys.exit("FAIL: dns-sd browse never recorded the v198ba2 Add")
-if not rmv:
-    sys.exit("FAIL: dns-sd browse never recorded the v198ba2 Rmv (goodbye)")
-print("a2: dns-sd observed", add[0].strip())
-print("a2: dns-sd observed", rmv[0].strip())
-PY
+vgate_assert a2 python-archive tools/gate/spec-support/live-net-bridged.pyar assert-a2-python-01
 
 vgate_run a3 -- --net-nat --script '$RUN_DIR/a3.s1' --script2 '$RUN_DIR/a3.s2' --script2-after 'httpd: advertise needs bridged' --script-expect 'a3-ok' --timeout 60
 vgate_assert a3 serial-contains 'net ip: ip=192.168.64.5'
@@ -1163,113 +876,11 @@ procs
 echo h3-ok
 EOF
 
-vgate_setup_python <<'PY'
-# Stage GONETSTAT.ELF beside the a-legs' GOHTTPD.ELF, write the share
-# canary the browsed fetch reads back, register the _http._tcp service
-# the guest browses (dns-sd -R is the Apple-side freebie — a real
-# responder, no fixtures), and spawn the peer_watch-scoped fetcher.
-import os, shutil, subprocess, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GONETSTAT.ELF")
-if not os.path.exists(src):
-    sys.exit("GONETSTAT.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-netdiag.sh")
-shutil.copy(src, os.path.join(share, "GONETSTAT.ELF"))
-print("m198e: staged GONETSTAT.ELF (%d bytes)" % os.path.getsize(src))
-with open(os.path.join(share, "H2LAN.TXT"), "w") as f:
-    f.write("VIRELAI-LAN-JOURNEY-H2-01\n")
-watch = os.path.join("user", "go", "browser", "peer_watch.py")
-reg = open(os.path.join(rd, "dnssd-reg.log"), "wb")
-r = subprocess.Popen([sys.executable, watch, str(os.getppid()),
-                      "dns-sd", "-R", "v198eh2-host", "_http._tcp", "local.",
-                      "9999", "txtvers=1", "role=h2host"],
-                     stdout=reg, stderr=subprocess.STDOUT,
-                     start_new_session=True)
-print("m198e: dns-sd -R v198eh2-host._http._tcp pid=%d" % r.pid)
-flog = open(os.path.join(rd, "h2-fetch.log"), "wb")
-fp = subprocess.Popen([sys.executable, watch, str(os.getppid()),
-                       sys.executable, os.path.join(rd, "h2_fetch.py"), rd],
-                      stdout=flog, stderr=subprocess.STDOUT,
-                      start_new_session=True)
-print("m198e: browsed-fetch watcher pid=%d" % fp.pid)
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-net-bridged.pyar setup-05
 
 vgate_run h2 -- --net-vmnet --net-vmnet-subnet 192.168.79.0/24 --script '$RUN_DIR/h2.s1' --script2 '$RUN_DIR/h2.s2' --script2-after 'netstat: discover done' --script2-delay 3 --script3 '$RUN_DIR/h2.s3' --script3-after 'h2-advertised' --script3-delay 12 --script-expect 'httpd: advertise goodbye sent' --timeout 120
 vgate_allow_rc h2 0 1
-vgate_assert h2 python <<'PY'
-import os, sys
-rd = os.environ["RUN_DIR"]
-out = open(os.path.join(rd, "run-" + os.environ["VG_TAG"] + ".out"),
-           errors="replace").read()
-if "failed (vmnet_return_t=" in out:
-    sys.exit(0)  # named refusal leg — a non-success status carried by name
-if "net-vmnet: ENABLED (M117d, issue #2476, ADR 0057 D11)" not in out:
-    sys.exit("FAIL: success branch missing the net-vmnet ENABLED line")
-ser_path = os.environ.get("VG_SER", "")
-ser = open(ser_path, errors="replace").read() if ser_path and os.path.exists(ser_path) else ""
-need = [
-    "net ip: ip=192.168.79.5",
-    "netstat: discover _http._tcp.local",
-    "netstat: discover query _http._tcp.local",
-    "netstat: discover service v198eh2-host._http._tcp.local",
-    "port=9999",
-    "netstat: discover done",
-    "httpd: advertising v198eh2._http._tcp.local",
-    "httpd: advertise sent",
-    "httpd: advertise goodbye sent",
-    "h2-ok",
-]
-missing = [n for n in need if n not in ser]
-if missing:
-    sys.exit("FAIL: journey serial incomplete; missing: " + " | ".join(missing))
-for bad in ("netstat: discover needs bridged",
-            "httpd: advertise needs bridged",
-            "httpd: advertise needs net-mdns"):
-    if bad in ser:
-        sys.exit("FAIL: a named refusal fired inside the success leg: " + bad)
-if not (ser.find("netstat: discover done") <
-        ser.find("httpd: advertise sent") <
-        ser.find("httpd: advertise goodbye sent")):
-    sys.exit("FAIL: journey out of order — browse, advertise, goodbye must come in wire order")
-# Host browse: the shared dns-sd -B log names this run's instance Add+Rmv.
-log = open(os.path.join(rd, "dnssd.log"), errors="replace").read()
-add = [l for l in log.splitlines()
-       if l.split() and l.split()[-1] == "v198eh2" and "Add" in l]
-rmv = [l for l in log.splitlines()
-       if l.split() and l.split()[-1] == "v198eh2" and "Rmv" in l]
-if not add:
-    sys.exit("FAIL: dns-sd browse never recorded the v198eh2 Add")
-if not rmv:
-    sys.exit("FAIL: dns-sd browse never recorded the v198eh2 Rmv (goodbye)")
-# The browsed fetch: one fetch-ok per armed run; the K=3 repeats tag
-# -01..-0N so this leg requires at least that many via=name lines.
-try:
-    idx = int(os.environ["VG_TAG"].rsplit("-", 1)[1])
-except (IndexError, ValueError):
-    idx = 1
-fpath = os.path.join(rd, "h2-fetch.out")
-lines = open(fpath).read().splitlines() if os.path.exists(fpath) else []
-fetched = [l for l in lines if l.startswith("fetch-ok")]
-named = [l for l in fetched if l.startswith("fetch-ok via=name")]
-if len(fetched) < idx:
-    sys.exit("FAIL: browsed fetch under-attested — want >=%d fetch-ok, saw %d (%s)"
-             % (idx, len(fetched), "; ".join(lines[-4:])))
-# The announced-name bound (observed): macOS resolves an announce-only
-# service's PTR/SRV/TXT for browsing but never answers its A record to
-# getaddrinfo/`dns-sd -Q` — the guest advertises but does not answer
-# queries, and the snooped cache does not feed the resolver. via=name is
-# asserted when it resolves; via=literal-ip is the honest bound the leg
-# records until a query-answering responder exists (itself bounded by
-# multicast RX — the m1/m2 probe question).
-if len(named) < idx:
-    print("h2: BOUND — v198eh2.local never resolved through the host "
-          "resolver; the browsed fetch rode the announced service's "
-          "address (%s)" % (fetched[-1] if fetched else "none"))
-else:
-    print("h2: journey complete — guest browsed v198eh2-host, advertised, "
-          "host resolved v198eh2.local and fetched the share, goodbye Rmv'd")
-PY
+vgate_assert h2 python-archive tools/gate/spec-support/live-net-bridged.pyar assert-h2-python-01
 
 vgate_run h3 -- --net-nat --script '$RUN_DIR/h3.s1' --script2 '$RUN_DIR/h3.s2' --script2-after 'netstat: discover needs bridged' --script2-delay 2 --script-expect 'h3-ok' --timeout 60
 vgate_assert h3 serial-contains 'net ip: ip=192.168.64.5'

@@ -107,46 +107,7 @@ vgate_file script3-02.txt <<'EOF'
 echo rx-gosheet-02
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOSHEET.ELF")
-if not os.path.exists(src):
-    sys.exit("GOSHEET.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-gosheet.sh")
-shutil.copy(src, os.path.join(share, "GOSHEET.ELF"))
-seat = os.path.join(".build", "go", "GOTABWM.ELF")
-if not os.path.exists(seat):
-    sys.exit("GOTABWM.ELF missing (expected " + seat + ") - build it first: "
-             "bash tools/go/build-gotabwm.sh")
-shutil.copy(seat, os.path.join(share, "GOTABWM.ELF"))
-# Run 07 (M142c #2791) reopens the exported CSV in the editor.
-ed = os.path.join(".build", "go", "GOEDIT.ELF")
-if not os.path.exists(ed):
-    sys.exit("GOEDIT.ELF missing (expected " + ed + ") - build it first: "
-             "bash tools/go/build-goedit.sh")
-shutil.copy(ed, os.path.join(share, "GOEDIT.ELF"))
-# Keep the seat's autostart OFF: runs 01-05 and 07 assert the bare shim's
-# fixed (64,48) window geometry and 'declare refused', and run 06 execs
-# GOTABWM.ELF explicitly after `wm` switches the mode (the go-paint.spec
-# runs 02/03 convention).
-with open(os.path.join(share, "SETTINGS.TXT"), "w") as f:
-    f.write("#v2\nwm=none\n")
-# M142b (#2790) fixtures. SMALL.CSV exercises quoted-comma fields through
-# the FilePicker open; BIG.CSV's used box serializes past the 512-byte
-# clipboard bound so run 05's ctrl-c must refuse clip-too-large — and its
-# CRLF framing makes the expected export a byte-exact copy.
-small = b"alpha,42,\"be,ta\"\r\n"
-with open(os.path.join(share, "SMALL.CSV"), "wb") as f:
-    f.write(small)
-big = b"".join(b",".join(("f%d%d" % (r, c)).encode()
-                         for c in range(8)) + b"\r\n" for r in range(32))
-with open(os.path.join(share, "BIG.CSV"), "wb") as f:
-    f.write(big)
-print("staged GOSHEET/GOTABWM/GOEDIT + wm=none + SMALL.CSV (%d) BIG.CSV (%d)"
-      % (len(small), len(big)))
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-sheet.pyar setup-01
 
 # --- run 01: values, a SUM, and the recalculation leg -----------------------
 # Chord trace (grid starts focused on A1; a printable char seeds the edit
@@ -192,65 +153,7 @@ vgate_assert 01 serial-absent 'exited status=139'
 # inner height, 8px advance — so cell (r,c)'s glyph zone starts at
 # (9+64c+2, 98+20r+6) canvas = (75+64c, 152+20r) scanout. Each character
 # decodes by matching its 8x8 lit-mask against Font8x8 read from the repo.
-vgate_assert 01 snapshot 'snap-01-*.raw' <<'PY'
-import re, sys
-
-W, H = 1280, 720
-raw = open(sys.argv[1], "rb").read()
-if len(raw) < W * H * 4:
-    sys.exit("snapshot is %d bytes, want %d" % (len(raw), W * H * 4))
-
-def px(x, y):
-    off = (y * W + x) * 4
-    b, g, r = raw[off], raw[off + 1], raw[off + 2]
-    return (r, g, b)
-
-# Font table from the checked-in Go source — the same data drawGlyphRun
-# paints; index i is ASCII 0x20+i, bit 0 the leftmost pixel.
-font = []
-src = open("user/go/webrender/font/font8x8.go").read()
-for m in re.finditer(r"\{((?:0x[0-9a-fA-F]{2},\s*){7}0x[0-9a-fA-F]{2})\}", src):
-    font.append(tuple(int(b, 16) for b in m.group(1).split(",")))
-if len(font) != 95:
-    sys.exit("font table parse found %d glyphs, want 95" % len(font))
-
-def cell_origin(row, col):
-    # scanout origin of cell (row,col)'s glyph zone; see the spec comment.
-    return (75 + 64 * col, 152 + 20 * row)
-
-def cell_bg(x0, y0):
-    # The cell interior is a uniform fill (Surface, or Selection for the
-    # focused cell); sample a corner far from the glyph band.
-    return px(x0 - 1 + 30, y0 - 2)
-
-def decode_cell(row, col, limit=8):
-    x0, gy = cell_origin(row, col)
-    bg = cell_bg(x0, gy)
-    out = []
-    for i in range(limit):
-        mask = []
-        for dy in range(8):
-            bits = 0
-            for dx in range(8):
-                if px(x0 + i * 8 + dx, gy + dy) != bg:
-                    bits |= 1 << dx
-            mask.append(bits)
-        if not any(mask):
-            break  # blank glyph slot: end of the cell's text
-        try:
-            out.append(chr(0x20 + font.index(tuple(mask))))
-        except ValueError:
-            sys.exit("cell %d,%d char %d: mask %r matches no glyph"
-                     % (row, col, i, mask))
-    return "".join(out)
-
-want = {(0, 0): "10", (1, 0): "3", (0, 1): "13"}
-for (row, col), text in sorted(want.items()):
-    got = decode_cell(row, col)
-    if got != text:
-        sys.exit("cell r%d c%d decodes %r, want %r" % (row, col, got, text))
-    print("cell r%d c%d = %r" % (row, col, got))
-PY
+vgate_assert 01 snapshot-archive 'snap-01-*.raw' tools/gate/spec-support/go-sheet.pyar assert-01-snapshot-01
 
 # --- run 02: the cycle refusal + the other three error codes ----------------
 # A1 <- '=b1' (B1 empty -> displays 0); B1 <- '=a1' closes the loop;
@@ -282,55 +185,7 @@ vgate_assert 02 serial-contains 'rx-gosheet-02'
 vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 serial-absent 'exited status=139'
 
-vgate_assert 02 snapshot 'snap-02-*.raw' <<'PY'
-import re, sys
-
-W, H = 1280, 720
-raw = open(sys.argv[1], "rb").read()
-if len(raw) < W * H * 4:
-    sys.exit("snapshot is %d bytes, want %d" % (len(raw), W * H * 4))
-
-def px(x, y):
-    off = (y * W + x) * 4
-    b, g, r = raw[off], raw[off + 1], raw[off + 2]
-    return (r, g, b)
-
-font = []
-src = open("user/go/webrender/font/font8x8.go").read()
-for m in re.finditer(r"\{((?:0x[0-9a-fA-F]{2},\s*){7}0x[0-9a-fA-F]{2})\}", src):
-    font.append(tuple(int(b, 16) for b in m.group(1).split(",")))
-if len(font) != 95:
-    sys.exit("font table parse found %d glyphs, want 95" % len(font))
-
-def decode_cell(row, col, limit=8):
-    x0, gy = 75 + 64 * col, 152 + 20 * row
-    bg = px(x0 + 29, gy - 2)
-    out = []
-    for i in range(limit):
-        mask = []
-        for dy in range(8):
-            bits = 0
-            for dx in range(8):
-                if px(x0 + i * 8 + dx, gy + dy) != bg:
-                    bits |= 1 << dx
-            mask.append(bits)
-        if not any(mask):
-            break
-        try:
-            out.append(chr(0x20 + font.index(tuple(mask))))
-        except ValueError:
-            sys.exit("cell %d,%d char %d: mask %r matches no glyph"
-                     % (row, col, i, mask))
-    return "".join(out)
-
-want = {(0, 0): "#CYCLE", (0, 1): "#CYCLE", (0, 2): "#DIV/0",
-        (0, 3): "#REF", (0, 4): "#PARSE"}
-for (row, col), text in sorted(want.items()):
-    got = decode_cell(row, col)
-    if got != text:
-        sys.exit("cell r%d c%d decodes %r, want %r" % (row, col, got, text))
-    print("cell r%d c%d = %r" % (row, col, got))
-PY
+vgate_assert 02 snapshot-archive 'snap-02-*.raw' tools/gate/spec-support/go-sheet.pyar assert-02-snapshot-01
 
 # --- M142b (issue #2790) ---------------------------------------------------
 #
@@ -380,54 +235,7 @@ vgate_assert 03 serial-absent 'exited status=139'
 
 # The pasted cells on pixels: A1='7', B1='e,f' (the quoted comma landed in
 # one cell), C1='9'. Same glyph-decode idiom as run 01.
-vgate_assert 03 snapshot 'snap-03-*.raw' <<'PY'
-import re, sys
-
-W, H = 1280, 720
-raw = open(sys.argv[1], "rb").read()
-if len(raw) < W * H * 4:
-    sys.exit("snapshot is %d bytes, want %d" % (len(raw), W * H * 4))
-
-def px(x, y):
-    off = (y * W + x) * 4
-    b, g, r = raw[off], raw[off + 1], raw[off + 2]
-    return (r, g, b)
-
-font = []
-src = open("user/go/webrender/font/font8x8.go").read()
-for m in re.finditer(r"\{((?:0x[0-9a-fA-F]{2},\s*){7}0x[0-9a-fA-F]{2})\}", src):
-    font.append(tuple(int(b, 16) for b in m.group(1).split(",")))
-if len(font) != 95:
-    sys.exit("font table parse found %d glyphs, want 95" % len(font))
-
-def decode_cell(row, col, limit=8):
-    x0, gy = 75 + 64 * col, 152 + 20 * row
-    bg = px(x0 + 29, gy - 2)
-    out = []
-    for i in range(limit):
-        mask = []
-        for dy in range(8):
-            bits = 0
-            for dx in range(8):
-                if px(x0 + i * 8 + dx, gy + dy) != bg:
-                    bits |= 1 << dx
-            mask.append(bits)
-        if not any(mask):
-            break
-        try:
-            out.append(chr(0x20 + font.index(tuple(mask))))
-        except ValueError:
-            sys.exit("cell %d,%d char %d: mask %r matches no glyph"
-                     % (row, col, i, mask))
-    return "".join(out)
-
-want = {(0, 0): "7", (0, 1): "e,f", (0, 2): "9"}
-for (row, col), text in sorted(want.items()):
-    got = decode_cell(row, col)
-    if got != text:
-        sys.exit("cell r%d c%d decodes %r, want %r" % (row, col, got, text))
-    print("cell r%d c%d = %r" % (row, col, got))
-PY
+vgate_assert 03 snapshot-archive 'snap-03-*.raw' tools/gate/spec-support/go-sheet.pyar assert-03-snapshot-01
 
 # --- run 04: FilePicker open -> CSV import ---------------------------------
 # ctrl-o raises the shared picker, the typed name resolves under /host, and
@@ -465,54 +273,7 @@ vgate_assert 04 serial-contains 'rx-gosheet-04'
 vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 serial-absent 'exited status=139'
 
-vgate_assert 04 snapshot 'snap-04-*.raw' <<'PY'
-import re, sys
-
-W, H = 1280, 720
-raw = open(sys.argv[1], "rb").read()
-if len(raw) < W * H * 4:
-    sys.exit("snapshot is %d bytes, want %d" % (len(raw), W * H * 4))
-
-def px(x, y):
-    off = (y * W + x) * 4
-    b, g, r = raw[off], raw[off + 1], raw[off + 2]
-    return (r, g, b)
-
-font = []
-src = open("user/go/webrender/font/font8x8.go").read()
-for m in re.finditer(r"\{((?:0x[0-9a-fA-F]{2},\s*){7}0x[0-9a-fA-F]{2})\}", src):
-    font.append(tuple(int(b, 16) for b in m.group(1).split(",")))
-if len(font) != 95:
-    sys.exit("font table parse found %d glyphs, want 95" % len(font))
-
-def decode_cell(row, col, limit=8):
-    x0, gy = 75 + 64 * col, 152 + 20 * row
-    bg = px(x0 + 29, gy - 2)
-    out = []
-    for i in range(limit):
-        mask = []
-        for dy in range(8):
-            bits = 0
-            for dx in range(8):
-                if px(x0 + i * 8 + dx, gy + dy) != bg:
-                    bits |= 1 << dx
-            mask.append(bits)
-        if not any(mask):
-            break
-        try:
-            out.append(chr(0x20 + font.index(tuple(mask))))
-        except ValueError:
-            sys.exit("cell %d,%d char %d: mask %r matches no glyph"
-                     % (row, col, i, mask))
-    return "".join(out)
-
-want = {(0, 0): "alpha", (0, 1): "42", (0, 2): "be,ta"}
-for (row, col), text in sorted(want.items()):
-    got = decode_cell(row, col)
-    if got != text:
-        sys.exit("cell r%d c%d decodes %r, want %r" % (row, col, got, text))
-    print("cell r%d c%d = %r" % (row, col, got))
-PY
+vgate_assert 04 snapshot-archive 'snap-04-*.raw' tools/gate/spec-support/go-sheet.pyar assert-04-snapshot-01
 
 # --- run 05: oversized copy refusal + FilePicker export ---------------------
 # BIG.CSV lands via argv (the same import the picker reaches), ctrl-a
@@ -554,18 +315,7 @@ vgate_assert 05 serial-absent 'exited status=139'
 
 # The exported bytes on the host share must be BIG.CSV verbatim — a save
 # that reported success without writing those bytes cannot pass.
-vgate_assert 05 python <<'PY'
-import os
-share = os.environ["VG_SHARE"]
-want = b"".join(b",".join(("f%d%d" % (r, c)).encode()
-                         for c in range(8)) + b"\r\n" for r in range(32))
-got = open(os.path.join(share, "OUT.CSV"), "rb").read()
-if got != want:
-    import sys
-    sys.exit("OUT.CSV MISMATCH: got %d bytes %r, want %d bytes"
-             % (len(got), got[:64], len(want)))
-print("OUT.CSV is BIG.CSV verbatim (%d bytes)" % len(got))
-PY
+vgate_assert 05 python-archive tools/gate/spec-support/go-sheet.pyar assert-05-python-01
 
 # --- run 06: save_state through close + reopen (the seat leg) ---------------
 # Under GOTABWM: A1=5, A2==a1+a1 -> 10 (the runner's chord table has no
@@ -623,17 +373,7 @@ vgate_assert 06 serial-absent 'exited status=139'
 # (end-jumped), and nonzero scroll offsets — pagedown moved ScrollTop,
 # end moved ScrollX. A blob that kept the sheet but dropped the view
 # cannot pass.
-vgate_assert 06 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], "rb").read()
-m = re.search(rb"gosheet: state restored cells=(\d+) sel=([A-Z]+\d+) top=(\d+) sx=(\d+)", ser)
-if not m:
-    sys.exit("no 'gosheet: state restored' marker")
-cells, top, sx = int(m.group(1)), int(m.group(3)), int(m.group(4))
-if cells != 2 or not m.group(2).startswith(b"DX") or top == 0 or sx == 0:
-    sys.exit("restored marker %r fails: want cells=2 sel=DX* top>0 sx>0" % m.group(0))
-print("restored: cells=2 sel=%s top=%d sx=%d" % (m.group(2).decode(), top, sx))
-PY
+vgate_assert 06 python-archive tools/gate/spec-support/go-sheet.pyar assert-06-python-01
 
 # --- M142c (issue #2791): the acceptance journey -----------------------------
 # run 07: edit -> explicit CSV export -> reopen in GOEDIT -> host
@@ -708,17 +448,7 @@ vgate_assert 07 serial-absent 'exited status=139'
 # host-computed RFC 4180 body verbatim — formula cell as its displayed 14,
 # the comma string quoted, the used box's trailing holes as empty fields.
 # A stale file, a raw-formula export, or an unquoted comma all fail here.
-vgate_assert 07 python <<'PY'
-import os, sys
-share = os.environ["VG_SHARE"]
-want = b'7,14,"hi,there"\r\ndone,,\r\n'
-path = os.path.join(share, "ACC.CSV")
-got = open(path, "rb").read()
-if got != want:
-    sys.exit("ACC.CSV MISMATCH: got %d bytes %r, want %d bytes %r"
-             % (len(got), got, len(want), want))
-print("ACC.CSV is the host-computed CSV verbatim (%d bytes)" % len(got))
-PY
+vgate_assert 07 python-archive tools/gate/spec-support/go-sheet.pyar assert-07-python-01
 
 # --- M152a (issue #2915): fill series, seat undo, column formats ----------
 # run 08: the interactive half under the Go seat (ctrl+z and the snapshot
@@ -792,54 +522,7 @@ vgate_assert 08 serial-absent 'exited status=139'
 # so the glyph-zone origins are the canvas coords plus that rail offset:
 # x=11+64c, y=126+20r — run 01's plate minus the 64,48 window offset, then
 # plus the rail the full-scanout snapshot honestly includes.
-vgate_assert 08 snapshot 'snap-08-*.raw' <<'PY'
-import re, sys
-
-W, H = 1280, 720
-raw = open(sys.argv[1], "rb").read()
-if len(raw) < W * H * 4:
-    sys.exit("snapshot is %d bytes, want %d" % (len(raw), W * H * 4))
-
-def px(x, y):
-    off = (y * W + x) * 4
-    b, g, r = raw[off], raw[off + 1], raw[off + 2]
-    return (r, g, b)
-
-font = []
-src = open("user/go/webrender/font/font8x8.go").read()
-for m in re.finditer(r"\{((?:0x[0-9a-fA-F]{2},\s*){7}0x[0-9a-fA-F]{2})\}", src):
-    font.append(tuple(int(b, 16) for b in m.group(1).split(",")))
-if len(font) != 95:
-    sys.exit("font table parse found %d glyphs, want 95" % len(font))
-
-def decode_cell(row, col, limit=8):
-    x0, gy = 11 + 64 * col, 126 + 20 * row
-    bg = px(x0 + 29, gy - 2)
-    out = []
-    for i in range(limit):
-        mask = []
-        for dy in range(8):
-            bits = 0
-            for dx in range(8):
-                if px(x0 + i * 8 + dx, gy + dy) != bg:
-                    bits |= 1 << dx
-            mask.append(bits)
-        if not any(mask):
-            break
-        try:
-            out.append(chr(0x20 + font.index(tuple(mask))))
-        except ValueError:
-            sys.exit("cell %d,%d char %d: mask %r matches no glyph"
-                     % (row, col, i, mask))
-    return "".join(out)
-
-want = {(0, 0): "1", (1, 0): "2", (9, 0): "", (0, 1): "50%"}
-for (row, col), text in sorted(want.items()):
-    got = decode_cell(row, col)
-    if got != text:
-        sys.exit("cell r%d c%d decodes %r, want %r" % (row, col, got, text))
-    print("cell r%d c%d = %r" % (row, col, got))
-PY
+vgate_assert 08 snapshot-archive 'snap-08-*.raw' tools/gate/spec-support/go-sheet.pyar assert-08-snapshot-01
 
 # --- run 09: the second boot restores values AND formats ------------------
 # A fresh boot on the share run 08 left: the seat loads SESSION.TABS,
@@ -883,54 +566,7 @@ vgate_assert 09 serial-absent 'exited status=139'
 
 # Same full-viewport geometry as run 08: values restored (A1='1', A2='2',
 # A10 empty) and column B back at percent — '50%', not '0.5'.
-vgate_assert 09 snapshot 'snap-09-*.raw' <<'PY'
-import re, sys
-
-W, H = 1280, 720
-raw = open(sys.argv[1], "rb").read()
-if len(raw) < W * H * 4:
-    sys.exit("snapshot is %d bytes, want %d" % (len(raw), W * H * 4))
-
-def px(x, y):
-    off = (y * W + x) * 4
-    b, g, r = raw[off], raw[off + 1], raw[off + 2]
-    return (r, g, b)
-
-font = []
-src = open("user/go/webrender/font/font8x8.go").read()
-for m in re.finditer(r"\{((?:0x[0-9a-fA-F]{2},\s*){7}0x[0-9a-fA-F]{2})\}", src):
-    font.append(tuple(int(b, 16) for b in m.group(1).split(",")))
-if len(font) != 95:
-    sys.exit("font table parse found %d glyphs, want 95" % len(font))
-
-def decode_cell(row, col, limit=8):
-    x0, gy = 11 + 64 * col, 126 + 20 * row
-    bg = px(x0 + 29, gy - 2)
-    out = []
-    for i in range(limit):
-        mask = []
-        for dy in range(8):
-            bits = 0
-            for dx in range(8):
-                if px(x0 + i * 8 + dx, gy + dy) != bg:
-                    bits |= 1 << dx
-            mask.append(bits)
-        if not any(mask):
-            break
-        try:
-            out.append(chr(0x20 + font.index(tuple(mask))))
-        except ValueError:
-            sys.exit("cell %d,%d char %d: mask %r matches no glyph"
-                     % (row, col, i, mask))
-    return "".join(out)
-
-want = {(0, 0): "1", (1, 0): "2", (9, 0): "", (0, 1): "50%"}
-for (row, col), text in sorted(want.items()):
-    got = decode_cell(row, col)
-    if got != text:
-        sys.exit("cell r%d c%d decodes %r, want %r" % (row, col, got, text))
-    print("cell r%d c%d = %r" % (row, col, got))
-PY
+vgate_assert 09 snapshot-archive 'snap-09-*.raw' tools/gate/spec-support/go-sheet.pyar assert-09-snapshot-01
 
 # --- M224b (issue #4104): native workbook save/load -------------------------
 # run 10: enter a tiny cross-cell formula chain and save it as the native

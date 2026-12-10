@@ -30,12 +30,7 @@ EOF
 # The FILE hammer's fixture (the READ side of its round trips): legacy
 # planted it in the share with no trailing newline (40 bytes) — the
 # hammer's read-length assertion; see user/src/smpst_file.zig `fixture`.
-vgate_setup_python <<'PYEOF'
-import os
-share = os.path.join(os.environ["RUN_DIR"], "share")
-with open(os.path.join(share, "STRESS.TXT"), "wb") as f:
-    f.write(b"smpst stress fixture 0123456789abcdefghi")
-PYEOF
+vgate_setup_python_archive tools/gate/spec-support/live-smp-stress.pyar setup-01
 
 vgate_run 01 -- --cpus 4 --screen '$RUN_DIR/screen' --net '$RUN_DIR/cap.bin' --script '$RUN_DIR/script.txt' --script-after "tasks user-el0 exited status=7" --script2 '$RUN_DIR/script2.txt' --script2-after "smpnet: hb=" --timeout 60
 

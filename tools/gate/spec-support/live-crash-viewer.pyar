@@ -1,0 +1,98 @@
+# vgate-python-archive v1
+# unit setup-01 lines=8
+import os, shutil
+from pathlib import Path
+share = Path(os.environ["RUN_DIR"], "share")
+for name in ("CRASHVIEW", "CRASHFIX", "GOTABWM"):
+    src = Path(".build/go", name + ".ELF")
+    assert src.is_file(), str(src) + " missing; build-crashview/build-gotabwm first"
+    shutil.copyfile(src, share / (name + ".ELF"))
+(share / "SETTINGS.TXT").write_text("#v2\nwm=none\n")
+# end setup-01
+# unit assert-01-python-01 lines=2
+import os
+exec(open(os.path.join(os.environ["RUN_DIR"], "reset-crash.py")).read())
+# end assert-01-python-01
+# unit assert-02-python-01 lines=8
+import os
+exec(open(os.path.join(os.environ["RUN_DIR"], "check-crash.py")).read())
+delays = go_crashes(1)
+spawn = re.search(r"crashview: spawn app=CRASHFIX.ELF t0=(\d+)", serial)
+child = re.search(r"crashfix: t0=(\d+)", serial)
+assert spawn and child and 0 <= int(child[1])-int(spawn[1]) <= 10_000_000_000, "cross-process Nanos ordering failed"
+capture()
+report(delays)
+# end assert-02-python-01
+# unit assert-02-python-02 lines=2
+import os
+exec(open(os.path.join(os.environ["RUN_DIR"], "reset-crash.py")).read())
+# end assert-02-python-02
+# unit assert-03-python-01 lines=12
+import os
+exec(open(os.path.join(os.environ["RUN_DIR"], "check-crash.py")).read())
+spawn = re.search(r"crashview: spawn app=CRASH.ELF t0=(\d+)", serial)
+row = next((row for row in shown if row[:3] == ("CRASH.ELF", "kernel", "1")), None)
+assert spawn and row, "kernel receipt missing"
+delay = int(row[3])-int(spawn[1])
+assert 0 <= delay <= 10_000_000_000, ("kernel latency", delay)
+paths = {(p.stat().st_dev, p.stat().st_ino): p for directory in ("CRASH", "crash")
+         for p in (share / directory).glob("*-CRASH.ELF.txt")}
+assert len(paths) == 1
+shutil.copyfile(next(iter(paths.values())), "artifacts/live-crash-viewer-03-kernel.txt" + suffix)
+report([delay])
+# end assert-03-python-01
+# unit assert-03-python-02 lines=2
+import os
+exec(open(os.path.join(os.environ["RUN_DIR"], "reset-crash.py")).read())
+# end assert-03-python-02
+# unit assert-04-python-01 lines=10
+import os
+exec(open(os.path.join(os.environ["RUN_DIR"], "check-crash.py")).read())
+delays = go_crashes(2)
+for ext in ("TXT", "STK"):
+    first = (share / ("FIRST." + ext)).read_bytes()
+    second = (share / "CRASH" / ("CRASHFIX.ELF." + ext)).read_bytes()
+    assert len(first) == len(second) and first != second, ("same-size replacement", ext, len(first), len(second))
+    shutil.copyfile(share / ("FIRST." + ext), "artifacts/live-crash-viewer-04-first." + ext + suffix)
+capture()
+report(delays)
+# end assert-04-python-01
+# unit assert-04-python-02 lines=2
+import os
+exec(open(os.path.join(os.environ["RUN_DIR"], "reset-crash.py")).read())
+# end assert-04-python-02
+# unit assert-05-python-01 lines=10
+import os
+exec(open(os.path.join(os.environ["RUN_DIR"], "check-crash.py")).read())
+delays = go_crashes(1)
+pid = re.search(r"crashview: reopened app=CRASHFIX.ELF pid=(\d+)", serial)
+lines = re.findall(r"\[strace (\d+)\] (sys_[^\n]+)", serial)
+assert pid and lines and all(p == pid[1] for p, _ in lines), "trace target leaked"
+assert lines[0][1].startswith("sys_write("), "child's first console syscall not captured"
+assert lines[-1][1] == "sys_exit(status=2) = <no-return>", "trace did not end at crash exit"
+capture()
+report(delays)
+# end assert-05-python-01
+# unit assert-05-python-02 lines=3
+import os
+exec(open(os.path.join(os.environ["RUN_DIR"], "reset-crash.py")).read())
+(share / "SETTINGS.TXT").write_text("#v2\nwm=gotabwm\n")
+# end assert-05-python-02
+# unit assert-06-python-01 lines=5
+import os
+exec(open(os.path.join(os.environ["RUN_DIR"], "check-crash.py")).read())
+report(go_crashes(1))
+assert "STRACE.ELF" not in serial, "separate tracer process is forbidden"
+capture()
+# end assert-06-python-01
+# unit assert-07-python-01 lines=9
+import os, re, sys
+ser = open(os.environ["VG_SER"], errors="replace").read()
+wedged = re.search(r"gotabwm: watchdog wedged id=(\d+) app=(\S+) rounds=(\d+)", ser)
+assert wedged, "no wedged marker"
+closed = re.search(r"gotabwm: watchdog closed id=%s how=close" % wedged[1], ser)
+assert closed and closed.start() > wedged.end(), "no matching closed how=close after wedged"
+assert re.search(r"tasks user-exec exited status=0", ser[closed.end():]), "CRASHFIX did not exit after Close"
+assert "watchdog recovered" not in ser, "a still-asleep app must not report recovery"
+print("watchdog wedge ok: id=%s app=%s rounds=%s" % wedged.groups())
+# end assert-07-python-01

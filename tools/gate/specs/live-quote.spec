@@ -25,11 +25,4 @@ vgate_assert 01 serial-exact '$FOO' 2
 vgate_assert 01 serial-exact 'a;b' 1
 vgate_assert 01 serial-exact 'q;b' 1
 vgate_assert 01 serial-contains 'quote-done'
-vgate_assert 01 python <<'PY'
-import os, sys
-# Legacy grep -x -q: at least one whole line exactly 'value bar'.
-lines = open(os.environ["VG_SER"], errors="replace").read().splitlines()
-if sum(1 for l in lines if l == "value bar") < 1:
-    sys.exit("FAIL: no whole 'value bar' line")
-print("value expansion ok")
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-quote.pyar assert-01-python-01

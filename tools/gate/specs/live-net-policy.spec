@@ -58,33 +58,7 @@ func main() {
 }
 EOF
 
-vgate_setup_python <<'PY'
-import os, pathlib, shutil, subprocess
-rd = pathlib.Path(os.environ["RUN_DIR"])
-share = pathlib.Path(os.environ.get("VG_SHARE") or rd / "share")
-tmp = rd / "dial-build"
-tmp.mkdir(exist_ok=True)
-env = dict(os.environ, TMPDIR=str(tmp), GO_BUILD_OUT=str(share),
-           GO_BUILD_NAME="DIALER", GO_LDFLAGS_VALUE="-s -w")
-subprocess.run(["bash", "tools/go/build-go.sh", str(rd / "dial.go")], env=env, check=True)
-# One binary, eight row names — same-bytes copies are the controlled
-# variable (the live-trust-grants pattern).
-for name in ("V6DENY", "V6OK", "V6LAN", "LANDENY", "LANOK",
-             "EPDENY", "EPPORT", "EPOK"):
-    shutil.copyfile(share / "DIALER.ELF", share / (name + ".ELF"))
-open(share / "GRANTS.TXT", "w").write(
-    "#v1 mode=enforce\n"
-    "V6DENY.ELF\t*\tfile,memory,process,debug,net\tv6=fd00::/8\n"
-    "V6OK.ELF\t*\tfile,memory,process,debug,net\tv6=2001:db8:64::/64\n"
-    "V6LAN.ELF\t*\tfile,memory,process,debug,net\tif=nat\n"
-    "LANDENY.ELF\t*\tfile,memory,process,debug,net\tif=nat\n"
-    "LANOK.ELF\t*\tfile,memory,process,debug,net\n"
-    "EPDENY.ELF\t*\tfile,memory,process,debug,net\tto=10.0.0.9:9090\n"
-    "EPPORT.ELF\t*\tfile,memory,process,debug,net\tto=10.0.0.2:9090\n"
-    "EPOK.ELF\t*\tfile,memory,process,debug,net\tto=10.0.0.2:8080\n"
-)
-print("netpolicy fixtures + GRANTS.TXT ok")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-net-policy.pyar setup-01
 
 # s1: the v4 island legs. `net ip` + `net arp` configure the static /24;
 # 10.0.0.2 is then L2-adjacent — the `bridged` class — so LANDENY's

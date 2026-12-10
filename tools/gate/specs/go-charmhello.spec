@@ -23,21 +23,7 @@ vgate_file script3.txt <<'EOF'
 dui close 2
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-run = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
-src = os.path.join(".build", "go", "CHARMHELLO.ELF")
-if not os.path.exists(src):
-    sys.exit("CHARMHELLO.ELF missing (build it first: bash tools/go/build-charmhello.sh)")
-shutil.copy(src, os.path.join(share, "CHARMHELLO.ELF"))
-print("staged CHARMHELLO.ELF into share (%d bytes)" % os.path.getsize(src))
-psrc = os.path.join(".build", "go", "PULSE.ELF")
-if not os.path.exists(psrc):
-    sys.exit("PULSE.ELF missing (build it first: bash tools/go/build-pulse.sh)")
-shutil.copy(psrc, os.path.join(share, "PULSE.ELF"))
-print("staged PULSE.ELF into share (%d bytes)" % os.path.getsize(psrc))
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-charmhello.pyar setup-01
 
 vgate_run 01 -- \
     --screen '$RUN_DIR/charmhello-screen' \
@@ -109,69 +95,7 @@ vgate_assert 01 serial-absent 'exited status=139'
 # and a scheduler yield. It is not a monitor `script-expect` echo. Decode the
 # host scanout itself: title magenta proves Tea's View, while PAUSED yellow
 # proves the injected space HID key reached tea.Model.Update before capture.
-vgate_assert 01 snapshot 'charmhello-screen-after' <<'PY'
-import struct, sys, zlib
-
-d = open(sys.argv[1], "rb").read()
-assert d[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG scanout"
-pos = 8
-idat = b""
-w = h = ct = 0
-while pos < len(d):
-    n, typ = struct.unpack(">I4s", d[pos:pos + 8])
-    chunk = d[pos + 8:pos + 8 + n]
-    if typ == b"IHDR":
-        w, h, depth, ct = struct.unpack(">IIBB", chunk[:10])
-        assert depth == 8, "unexpected PNG depth"
-    elif typ == b"IDAT":
-        idat += chunk
-    pos += 12 + n
-assert (w, h) == (2560, 1440), "wanted 2560x1440 scanout, got %dx%d" % (w, h)
-bpp = 4 if ct == 6 else 3
-raw = zlib.decompress(idat)
-stride = w * bpp
-out = bytearray()
-prev = bytearray(stride)
-i = 0
-for _ in range(h):
-    filt = raw[i]
-    i += 1
-    row = bytearray(raw[i:i + stride])
-    i += stride
-    if filt == 1:
-        for x in range(bpp, stride):
-            row[x] = (row[x] + row[x - bpp]) & 0xff
-    elif filt == 2:
-        for x in range(stride):
-            row[x] = (row[x] + prev[x]) & 0xff
-    elif filt == 3:
-        for x in range(stride):
-            left = row[x - bpp] if x >= bpp else 0
-            row[x] = (row[x] + ((left + prev[x]) >> 1)) & 0xff
-    elif filt == 4:
-        for x in range(stride):
-            left = row[x - bpp] if x >= bpp else 0
-            up = prev[x]
-            up_left = prev[x - bpp] if x >= bpp else 0
-            p = left + up - up_left
-            pa, pb, pc = abs(p - left), abs(p - up), abs(p - up_left)
-            row[x] = (row[x] + (left if pa <= pb and pa <= pc else up if pb <= pc else up_left)) & 0xff
-    out += row
-    prev = row
-
-magenta = yellow = 0
-for y in range(h):
-    for x in range(w):
-        k = (y * w + x) * bpp
-        r, g, b = out[k], out[k + 1], out[k + 2]
-        if r > 160 and 60 < g < 190 and b > 160:
-            magenta += 1
-        if r > 200 and g > 200 and b < 120:
-            yellow += 1
-print("Bubble Tea scanout: magenta=%d paused-yellow=%d" % (magenta, yellow))
-assert magenta >= 100, "Bubble Tea title colour absent from scanout"
-assert yellow >= 40, "HID space did not produce PAUSED state in scanout"
-PY
+vgate_assert 01 snapshot-archive 'charmhello-screen-after' tools/gate/spec-support/go-charmhello.pyar assert-01-snapshot-01
 
 # M72 pulse (#1609): the same Bubble Tea harness, but the Model reads the
 # real sys_procs seam (slot 7) on its 1 Hz timer and renders the Processes
@@ -220,66 +144,4 @@ vgate_assert 02 serial-absent 'exited status=139'
 # cyan tab bar. Waiting on `pulse: repainted` would race the 1 Hz timer,
 # which emits the same marker on every tick. The `pulse: procs` serial
 # marker proves the rows came from the real slot-7 seam, not canned data.
-vgate_assert 02 snapshot 'pulse-screen-after' <<'PY'
-import struct, sys, zlib
-
-d = open(sys.argv[1], "rb").read()
-assert d[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG scanout"
-pos = 8
-idat = b""
-w = h = ct = 0
-while pos < len(d):
-    n, typ = struct.unpack(">I4s", d[pos:pos + 8])
-    chunk = d[pos + 8:pos + 8 + n]
-    if typ == b"IHDR":
-        w, h, depth, ct = struct.unpack(">IIBB", chunk[:10])
-        assert depth == 8, "unexpected PNG depth"
-    elif typ == b"IDAT":
-        idat += chunk
-    pos += 12 + n
-assert (w, h) == (2560, 1440), "wanted 2560x1440 scanout, got %dx%d" % (w, h)
-bpp = 4 if ct == 6 else 3
-raw = zlib.decompress(idat)
-stride = w * bpp
-out = bytearray()
-prev = bytearray(stride)
-i = 0
-for _ in range(h):
-    filt = raw[i]
-    i += 1
-    row = bytearray(raw[i:i + stride])
-    i += stride
-    if filt == 1:
-        for x in range(bpp, stride):
-            row[x] = (row[x] + row[x - bpp]) & 0xff
-    elif filt == 2:
-        for x in range(stride):
-            row[x] = (row[x] + prev[x]) & 0xff
-    elif filt == 3:
-        for x in range(stride):
-            left = row[x - bpp] if x >= bpp else 0
-            row[x] = (row[x] + ((left + prev[x]) >> 1)) & 0xff
-    elif filt == 4:
-        for x in range(stride):
-            left = row[x - bpp] if x >= bpp else 0
-            up = prev[x]
-            up_left = prev[x - bpp] if x >= bpp else 0
-            p = left + up - up_left
-            pa, pb, pc = abs(p - left), abs(p - up), abs(p - up_left)
-            row[x] = (row[x] + (left if pa <= pb and pa <= pc else up if pb <= pc else up_left)) & 0xff
-    out += row
-    prev = row
-
-magenta = cyan = 0
-for y in range(h):
-    for x in range(w):
-        k = (y * w + x) * bpp
-        r, g, b = out[k], out[k + 1], out[k + 2]
-        if r > 160 and 60 < g < 190 and b > 160:
-            magenta += 1
-        if r < 120 and g > 150 and b > 180:
-            cyan += 1
-print("Pulse scanout: magenta=%d cyan=%d" % (magenta, cyan))
-assert magenta >= 100, "Pulse title colour absent from scanout"
-assert cyan >= 60, "Pulse tab bar absent from scanout"
-PY
+vgate_assert 02 snapshot-archive 'pulse-screen-after' tools/gate/spec-support/go-charmhello.pyar assert-02-snapshot-01

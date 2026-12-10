@@ -132,143 +132,7 @@ EOF
 # .virelaivm here too — devices.share stays OFF so the share rides
 # --virtio-fs (the save-capable posture live-suspend-resume pinned;
 # --cvc-file's custom-virtio device is what save/restore refuses).
-vgate_setup_python <<'PY'
-import json, os, shutil, subprocess, sys
-os.makedirs(os.path.join(os.environ["RUN_DIR"], "capshare", "CAPTURES"), exist_ok=True)
-# Run 08's share root only — CAPTURES itself must NOT preexist: the
-# screenshot verb creates it on write, which is part of the evidence.
-os.makedirs(os.path.join(os.environ["RUN_DIR"], "capshare8"), exist_ok=True)
-
-run = os.environ["RUN_DIR"]
-runner = os.path.join("host", "vm-runner", ".build", "release", "VMRunner")
-prof = os.path.join(run, "m120c.virelaivm")
-r = subprocess.run([runner, "--profile", prof, "--profile-init"],
-                   capture_output=True, text=True)
-if r.returncode != 0:
-    sys.exit("m120c profile mint refused: " + r.stdout + r.stderr)
-base = os.path.join(run, "m120c-base.img")
-shutil.copy(os.path.join("artifacts", "disk.img"), base)
-cfg_path = os.path.join(prof, "config.json")
-cfg = json.load(open(cfg_path))
-cfg["baseImage"] = base            # --overlay-base wins anyway; keeps the bundle coherent
-cfg.setdefault("devices", {})["share"] = False
-json.dump(cfg, open(cfg_path, "w"), indent=2, sort_keys=True)
-print("m120c profile minted; private base copy staged; devices.share=false")
-
-# Run 09's second machine (M139a #2779): ws2 gets its own bundle + base
-# copy — the session attaches <bundle>/share over virtio-fs itself.
-ws2 = os.path.join(run, "ws2.virelaivm")
-r = subprocess.run([runner, "--profile", ws2, "--profile-init"],
-                   capture_output=True, text=True)
-if r.returncode != 0:
-    sys.exit("ws2 profile mint refused: " + r.stdout + r.stderr)
-ws2base = os.path.join(run, "ws2-base.img")
-shutil.copy(os.path.join("artifacts", "disk.img"), ws2base)
-cfg2 = json.load(open(os.path.join(ws2, "config.json")))
-cfg2["baseImage"] = ws2base
-json.dump(cfg2, open(os.path.join(ws2, "config.json"), "w"), indent=2, sort_keys=True)
-os.makedirs(os.path.join(ws2, "share"), exist_ok=True)
-print("ws2 profile minted; private base copy staged")
-
-# Run 10's first machine (M139e #2783): j1's bundle is minted like
-# m120c's, then its share is staged with the M109/M139b agentd posture —
-# the ELFs, the devin keyring declaring `input`, the agent-hmac receipt
-# key, the audit lane, and wm=none so the seat is exec'd on script (the
-# go-agentd run-15 choreography, on a save-capable virtio-fs share
-# instead of the SPIKE cvc device). One honest difference: the
-# agent-hmac row is uid-scoped, NOT app-bound — `OWNERS.TXT` populates
-# the trust table only at the queue-5 (custom-virtio) arming point, so
-# under virtio-fs `system_owned_key` can never hold and an app-bound
-# secret refuses `no-credential` (observed). The key file the agentctl
-# stream reads lands at $RUN_DIR/devin.key (never argv).
-j1 = os.path.join(run, "j1.virelaivm")
-r = subprocess.run([runner, "--profile", j1, "--profile-init"],
-                   capture_output=True, text=True)
-if r.returncode != 0:
-    sys.exit("j1 profile mint refused: " + r.stdout + r.stderr)
-j1base = os.path.join(run, "j1-base.img")
-shutil.copy(os.path.join("artifacts", "disk.img"), j1base)
-cfg3 = json.load(open(os.path.join(j1, "config.json")))
-cfg3["baseImage"] = j1base
-cfg3.setdefault("devices", {})["share"] = False
-json.dump(cfg3, open(os.path.join(j1, "config.json"), "w"), indent=2, sort_keys=True)
-
-sys.path.insert(0, os.path.join("tools", "agentctl"))
-import agentctl
-j1share = os.path.join(j1, "share")
-os.makedirs(j1share, exist_ok=True)
-for name, cmd in (
-    ("AGENTD.ELF", "bash tools/go/build-agentd.sh"),
-    ("GOTABWM.ELF", "bash tools/go/build-gotabwm.sh"),
-    ("GOEDIT.ELF", "bash tools/go/build-goedit.sh"),
-):
-    src = os.path.join(".build", "go", name)
-    if not os.path.isfile(src):
-        sys.exit(name + " missing (expected " + src + ") — build it first: " + cmd)
-    shutil.copy(src, os.path.join(j1share, name))
-open(os.path.join(j1share, "SETTINGS.TXT"), "w").write("#v2\nwm=none\n")
-devin_pub = agentctl.ed_public_key(bytes.fromhex("0a" * 32)).hex()
-open(os.path.join(j1share, "AGENTS.TXT"), "w").write(
-    "#v1\nagent=devin key=%s caps=file,process,window,term,input\n" % devin_pub)
-open(os.path.join(j1share, "SECRETS.TXT"), "w").write(
-    "#v1\nagent-hmac\t2000\t" + "a5" * 32 + "\nagent-hmac\t1000\t" + "a5" * 32 + "\n")
-open(os.path.join(j1share, "OWNERS.TXT"), "w").write(
-    "#v1\nAGENTD.ELF\t644\t0\t-\nAGENTS.TXT\t444\t0\t-\n")
-os.makedirs(os.path.join(j1share, "AGENT", "AUDIT"), exist_ok=True)
-ed = os.path.join(j1share, "EDIT")
-os.makedirs(ed, exist_ok=True)
-open(os.path.join(ed, "SEED.TXT"), "wb").write(b"seed-line\n")
-open(os.path.join(run, "devin.key"), "w").write("devin " + "0a" * 32 + "\n")
-print("j1 profile minted; agentd share staged (seat exec'd on script)")
-
-# Run 11's second machine (M157a #2934): cv2 carries closeAction=suspend
-# on the virtio-fs device set (devices.share stays ON — the session
-# attaches <bundle>/share itself, save-capable like ws2's set) so the
-# close verb's suspend leg writes saved-state/state.vzsave.
-cv2 = os.path.join(run, "cv2.virelaivm")
-r = subprocess.run([runner, "--profile", cv2, "--profile-init"],
-                   capture_output=True, text=True)
-if r.returncode != 0:
-    sys.exit("cv2 profile mint refused: " + r.stdout + r.stderr)
-cv2base = os.path.join(run, "cv2-base.img")
-shutil.copy(os.path.join("artifacts", "disk.img"), cv2base)
-cfgcv = json.load(open(os.path.join(cv2, "config.json")))
-cfgcv["baseImage"] = cv2base
-cfgcv["closeAction"] = "suspend"
-json.dump(cfgcv, open(os.path.join(cv2, "config.json"), "w"), indent=2, sort_keys=True)
-os.makedirs(os.path.join(cv2, "share"), exist_ok=True)
-print("cv2 profile minted; closeAction=suspend")
-
-# Run 12's sibling (M157e #2938): tr2 carries closeAction=suspend on the
-# same device set as cv2 — a dedicated bundle, so the close leg's
-# saved-state is this run's own evidence, never a file run 11's close
-# may have left.
-tr2 = os.path.join(run, "tr2.virelaivm")
-r = subprocess.run([runner, "--profile", tr2, "--profile-init"],
-                   capture_output=True, text=True)
-if r.returncode != 0:
-    sys.exit("tr2 profile mint refused: " + r.stdout + r.stderr)
-tr2base = os.path.join(run, "tr2-base.img")
-shutil.copy(os.path.join("artifacts", "disk.img"), tr2base)
-cfgt = json.load(open(os.path.join(tr2, "config.json")))
-cfgt["baseImage"] = tr2base
-cfgt["closeAction"] = "suspend"
-json.dump(cfgt, open(os.path.join(tr2, "config.json"), "w"), indent=2, sort_keys=True)
-os.makedirs(os.path.join(tr2, "share"), exist_ok=True)
-print("tr2 profile minted; closeAction=suspend")
-
-# Run 12's tracer leg: `strace exec HELLO.ELF` resolves through the
-# host-file channel, so the mkhello fixture lands on the primary's
-# share — the same file the seeded shares carry.
-m120c_share = os.path.join(run, "m120c.virelaivm", "share")
-os.makedirs(m120c_share, exist_ok=True)
-r = subprocess.run(["python3", os.path.join("tools", "mkhello-elf.py"),
-                    os.path.join(m120c_share, "HELLO.ELF")],
-                   capture_output=True, text=True)
-if r.returncode != 0:
-    sys.exit("HELLO.ELF mint refused: " + r.stdout + r.stderr)
-print("HELLO.ELF staged on the m120c share")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-host-ui.pyar setup-01
 
 vgate_run 01 -- --screen '$RUN_DIR/screen' --script '$RUN_DIR/script.txt' \
     --host-cmd-after 'VirelaiOS kernel has seized control.:screenshot' \
@@ -303,14 +167,7 @@ vgate_assert 01 output-contains 'host-ui: cmd=reveal-share vm=1 state=disabled'
 # count generated from the menu's command table.
 vgate_assert 01 output-contains 'host-ui: cmd=shortcuts vm=1 state=performed open=1 chords=8'
 vgate_assert 01 output-contains 'framebuffer screenshot saved'
-vgate_assert 01 snapshot 'screen-hostui-*' <<'PY'
-import sys
-with open(sys.argv[1], "rb") as f:
-    magic = f.read(8)
-if magic != b"\x89PNG\r\n\x1a\n":
-    sys.exit("newest host-ui screenshot is not a PNG: %r" % magic)
-print("host-ui screenshot is a PNG: %s" % sys.argv[1])
-PY
+vgate_assert 01 snapshot-archive 'screen-hostui-*' tools/gate/spec-support/live-host-ui.pyar assert-01-snapshot-01
 
 vgate_run 02 -- --script '$RUN_DIR/script.txt' \
     --host-cmd-after 'VirelaiOS kernel has seized control.:stop' \
@@ -371,55 +228,14 @@ vgate_assert 05 output-contains 'host-ui: cmd=record-start vm=1 state=performed 
 vgate_assert 05 output-contains 'host-ui: cmd=record-stop vm=1 state=performed recording=off frames='
 # The receipt's frames=/bytes= are the writer's actuals — a gate that
 # only read "performed" would pass on a zero-byte MP4.
-vgate_assert 05 python <<'PY'
-import os, re
-out = open(os.path.join(os.environ["RUN_DIR"], "run-" + os.environ["VG_TAG"] + ".out"), "rb").read().decode("utf-8", "replace")
-m = re.search(r"host-ui: cmd=record-stop vm=1 state=performed recording=off frames=(\d+) bytes=(\d+)", out)
-if not m:
-    raise SystemExit("record-stop receipt with frames=/bytes= not found in runner output")
-frames, size = int(m.group(1)), int(m.group(2))
-if frames < 1:
-    raise SystemExit("record-stop receipt frames=%d — expected >=1 appended frame" % frames)
-if size < 1:
-    raise SystemExit("record-stop receipt bytes=%d — expected a non-empty MP4" % size)
-print("record-stop receipt: frames=%d bytes=%d" % (frames, size))
-PY
+vgate_assert 05 python-archive tools/gate/spec-support/live-host-ui.pyar assert-05-python-01
 # The teardown's keep-file copy reads $RUN_DIR/<basename> — the CAPTURES
 # files are nested under capshare/, so lift them to the run dir root or
 # the evidence disappears with the temp dir (SPEC.md: a spec that reads
 # the share with python does its own copy).
-vgate_assert 05 python <<'PY'
-import glob, os, shutil, sys
-run = os.environ["RUN_DIR"]
-files = glob.glob(os.path.join(run, "capshare", "CAPTURES", "*"))
-if not files:
-    sys.exit("CAPTURES is empty — no capture evidence landed")
-for f in files:
-    shutil.copy(f, os.path.join(run, os.path.basename(f)))
-print("lifted %d CAPTURES file(s) to the run dir: %s" %
-      (len(files), ", ".join(sorted(os.path.basename(f) for f in files))))
-PY
-vgate_assert 05 snapshot 'capshare/CAPTURES/rec-hostui-*' <<'PY'
-import os, sys
-p = sys.argv[1]
-with open(p, "rb") as f:
-    head = f.read(8)
-if head != b"\x89PNG\r\n\x1a\n":
-    sys.exit("host-ui screenshot in CAPTURES is not a PNG: %r" % head)
-if os.path.getsize(p) == 0:
-    sys.exit("host-ui screenshot in CAPTURES is empty")
-print("CAPTURES screenshot is a non-empty PNG: %s (%d bytes)" % (p, os.path.getsize(p)))
-PY
-vgate_assert 05 snapshot 'capshare/CAPTURES/capture-*.mp4' <<'PY'
-import os, sys
-p = sys.argv[1]
-data = open(p, "rb").read()
-if len(data) < 12 or data[4:8] != b"ftyp":
-    sys.exit("CAPTURES recording has no valid MP4 ftyp header: %r" % data[:12])
-if b"moov" not in data:
-    sys.exit("CAPTURES recording has no moov box — the writer never finalized (%d bytes)" % len(data))
-print("CAPTURES recording is a finalized MP4: %s (%d bytes)" % (p, len(data)))
-PY
+vgate_assert 05 python-archive tools/gate/spec-support/live-host-ui.pyar assert-05-python-02
+vgate_assert 05 snapshot-archive 'capshare/CAPTURES/rec-hostui-*' tools/gate/spec-support/live-host-ui.pyar assert-05-snapshot-01
+vgate_assert 05 snapshot-archive 'capshare/CAPTURES/capture-*.mp4' tools/gate/spec-support/live-host-ui.pyar assert-05-snapshot-02
 
 # Run 06 is M120c's (#2560) armed-posture leg: the .virelaivm the setup
 # minted, the share riding --virtio-fs (the save-capable transport).
@@ -446,18 +262,7 @@ vgate_assert 06 output-contains 'host-ui: cmd=apply-update vm=1 state=disabled'
 vgate_assert 06 output-contains 'host-ui: cmd=rollback-update vm=1 state=disabled'
 # The performed snapshot is a file, not a receipt word — a
 # menu-<stamp>.vzsave under the armed share's SNAPSHOTS/, non-empty.
-vgate_assert 06 python <<'PY'
-import glob, os, sys
-snaps = glob.glob(os.path.join(
-    os.environ["RUN_DIR"], "m120c.virelaivm", "share",
-    "SNAPSHOTS", "menu-*.vzsave"))
-if not snaps:
-    sys.exit("no menu-*.vzsave under the armed share's SNAPSHOTS/")
-sizes = {os.path.basename(p): os.path.getsize(p) for p in snaps}
-if any(s == 0 for s in sizes.values()):
-    sys.exit("empty snapshot file: %r" % sizes)
-print("bus snapshot landed: %s" % sizes)
-PY
+vgate_assert 06 python-archive tools/gate/spec-support/live-host-ui.pyar assert-06-python-01
 
 # Run 07 is the suspend leg: same posture, the `suspend` verb drives the
 # M115d SuspendCtl — pause, save into the profile's saved-state/, then
@@ -473,14 +278,7 @@ vgate_run 07 -- --profile '$RUN_DIR/m120c.virelaivm' \
 
 vgate_assert 07 output-contains 'host-ui: cmd=suspend vm=1 state=performed'
 vgate_assert 07 output-contains 'VSOCK-CTL: suspend saved state.vzsave'
-vgate_assert 07 python <<'PY'
-import os, sys
-state = os.path.join(os.environ["RUN_DIR"], "m120c.virelaivm",
-                     "saved-state", "state.vzsave")
-if not os.path.isfile(state) or os.path.getsize(state) == 0:
-    sys.exit("suspend left no non-empty saved-state/state.vzsave")
-print("suspended state saved: %d bytes" % os.path.getsize(state))
-PY
+vgate_assert 07 python-archive tools/gate/spec-support/live-host-ui.pyar assert-07-python-01
 
 # Run 09 is M139a's (#2779) multi-VM leg: one process, two profiles, two
 # windows. `virelai> ` on VM 1's serial dispatches `new-window@ws2` on
@@ -526,29 +324,7 @@ vgate_assert 09 output-contains 'host-ui: cmd=new-window vm=1 state=disabled rea
 vgate_assert 09 output-contains 'host-ui: cmd=record-stop vm=1 state=performed recording=off'
 vgate_assert 09 output-contains 'vm=2: stopped'
 # Recording was VM 1's only — no take ever started on vm 2's bus.
-vgate_assert 09 python <<'PY'
-import os, re, sys
-run = os.environ["RUN_DIR"]
-out = open(os.path.join(run, "run-" + os.environ["VG_TAG"] + ".out"), "rb").read().decode("utf-8", "replace")
-if re.search(r"host-ui: cmd=record-start vm=2 ", out):
-    sys.exit("a recording started on vm 2 — record must stay per-session")
-# VM 2's suspend preceded VM 1's final SUCCESS — VM 1 kept printing
-# while the sibling suspended and stopped.
-sus = out.find("host-ui: cmd=suspend vm=2 state=performed")
-fin = out.find("SUCCESS: expected transcript")
-if sus < 0 or fin < 0 or sus > fin:
-    sys.exit("suspend/success ordering wrong: suspend@%d success@%d" % (sus, fin))
-# VM 2 really booted: its own serial reached the guest shell.
-ser = os.path.join(run, "ws2.virelaivm", "run", "serial.log")
-text = open(ser, "rb").read().decode("utf-8", "replace")
-if "virelai> " not in text:
-    sys.exit("vm 2 never reached the guest shell")
-# And really suspended: state.vzsave exists, non-empty.
-state = os.path.join(run, "ws2.virelaivm", "saved-state", "state.vzsave")
-if not os.path.isfile(state) or os.path.getsize(state) == 0:
-    sys.exit("vm 2 suspend left no saved-state/state.vzsave")
-print("two-VM leg: suspend before vm1 SUCCESS; ws2 serial + state.vzsave green")
-PY
+vgate_assert 09 python-archive tools/gate/spec-support/live-host-ui.pyar assert-09-python-01
 
 # Run 08 is M120e's (#2562) forced-failure leg: `shutdown` in the script
 # powers the VM off through EFI ResetSystem (live-reboot's mechanism) —
@@ -579,33 +355,8 @@ vgate_assert 08 output-contains 'open=1'
 vgate_assert 08 output-contains 'VM ended before the expected transcript'
 # The screenshot landed in CAPTURES and nowhere else — the routing, not
 # just the write.
-vgate_assert 08 snapshot 'capshare8/CAPTURES/screen8-hostui-*' <<'PY'
-import os, sys
-p = sys.argv[1]
-with open(p, "rb") as f:
-    head = f.read(8)
-if head != b"\x89PNG\r\n\x1a\n":
-    sys.exit("CAPTURES screenshot is not a PNG: %r" % head)
-if os.path.getsize(p) == 0:
-    sys.exit("CAPTURES screenshot is empty")
-print("⌘⇧5 landed in CAPTURES: %s (%d bytes)" % (p, os.path.getsize(p)))
-PY
-vgate_assert 08 python <<'PY'
-import glob, os, shutil, sys
-run = os.environ["RUN_DIR"]
-tag = os.environ["VG_TAG"]
-if glob.glob(os.path.join(run, "screen8-hostui-*")):
-    sys.exit("screenshot leaked outside CAPTURES into the run dir")
-# Lift the capture like run 05 does — the teardown's keep-file copy
-# reads $RUN_DIR/<basename>, and the share dies with the temp dir. The
-# lifted name is tag-prefixed: under vgate_repeat 3 an earlier
-# iteration's lift would otherwise match the leak glob above and
-# false-red the next pass.
-caps = glob.glob(os.path.join(run, "capshare8", "CAPTURES", "*"))
-for f in caps:
-    shutil.copy(f, os.path.join(run, tag + "-" + os.path.basename(f)))
-print("no run-dir leak; lifted %d CAPTURES file(s)" % len(caps))
-PY
+vgate_assert 08 snapshot-archive 'capshare8/CAPTURES/screen8-hostui-*' tools/gate/spec-support/live-host-ui.pyar assert-08-snapshot-01
+vgate_assert 08 python-archive tools/gate/spec-support/live-host-ui.pyar assert-08-python-01
 
 # Run 10 is M139e's (#2783) acceptance journey — the arc's two halves in
 # ONE process: vm 1's first prompt opens ws2 through the new-window verb
@@ -673,21 +424,7 @@ vgate_assert 10 output-contains 'vm=2: stopped'
 # boot and prompt, and not one agentd/ui.input/agent-input byte — the
 # "no effect" half of the card. Its suspend is real: state.vzsave is
 # non-empty, like run 09's check.
-vgate_assert 10 python <<'PY'
-import os, sys
-run = os.environ["RUN_DIR"]
-ser = os.path.join(run, "ws2.virelaivm", "run", "serial.log")
-text = open(ser, "rb").read().decode("utf-8", "replace")
-if "virelai> " not in text:
-    sys.exit("vm 2 never reached the guest shell")
-for needle in ("agentd", "agent-input", "ui.input", "ui.screenshot"):
-    if needle in text:
-        sys.exit("vm 2 serial shows agent traffic: %r" % needle)
-state = os.path.join(run, "ws2.virelaivm", "saved-state", "state.vzsave")
-if not os.path.isfile(state) or os.path.getsize(state) == 0:
-    sys.exit("vm 2 suspend left no saved-state/state.vzsave")
-print("journey leg: vm2 serial clean (no agent effect), state.vzsave green")
-PY
+vgate_assert 10 python-archive tools/gate/spec-support/live-host-ui.pyar assert-10-python-01
 
 # #2865: WINDOWS.SAV must not accumulate phantom records across the K=3
 # boots. j1's share rides --virtio-fs (runner-armed, not harness-armed —
@@ -699,32 +436,7 @@ PY
 # (`win open failed`) never appears. The record ids+titles are dumped
 # into the check output and the file itself lifted as evidence.
 vgate_assert 10 serial-absent 'win open failed'
-vgate_assert 10 python <<'PY'
-import os, shutil, sys
-run = os.environ["RUN_DIR"]
-sav = os.path.join(run, "j1.virelaivm", "share", "WINDOWS.SAV")
-if not os.path.isfile(sav):
-    sys.exit("no WINDOWS.SAV on the j1 share — the persist tick never wrote")
-size = os.path.getsize(sav)
-if size % 32 != 0:
-    sys.exit("WINDOWS.SAV size %d is not a whole record count" % size)
-count = size // 32
-if count < 1:
-    sys.exit("WINDOWS.SAV is empty — no live windows persisted this boot")
-# Post-fix every record names a LIVE user window: the eight slots bound
-# the file, so a larger count is only reachable through re-persisted
-# phantoms (the pre-fix leak accumulated past the live set).
-if count > 8:
-    sys.exit("WINDOWS.SAV holds %d records — more than the 8 user slots (#2865)" % count)
-with open(sav, "rb") as f:
-    data = f.read()
-for i in range(count):
-    rec = data[i * 32:(i + 1) * 32]
-    title = rec[20:32].split(b"\0", 1)[0].decode("ascii", "replace")
-    print("  rec %d: id=%d flags=%02x ws=%d title=%r" % (i, rec[0], rec[1], rec[2], title))
-shutil.copy(sav, os.path.join(run, "winsav-" + os.environ["VG_TAG"] + ".sav"))
-print("WINDOWS.SAV: %d record(s), within the live-slot bound" % count)
-PY
+vgate_assert 10 python-archive tools/gate/spec-support/live-host-ui.pyar assert-10-python-02
 
 # Run 11 is M157a's (#2934): per-VM window identity + the close policy.
 # The primary's `window` line names the m120c profile; the sibling cv2
@@ -755,24 +467,7 @@ vgate_assert 11 output-contains 'vm=2: stopped'
 # Both window lines carry the right titles — the em dash is the titles'
 # own — and close vm=2 ends in a saved-state file OR the named Code=2
 # line (a custom-virtio set is not in this run, so saved is expected).
-vgate_assert 11 python <<'PY'
-import os, sys
-run = os.environ["RUN_DIR"]
-out = open(os.path.join(run, "run-" + os.environ["VG_TAG"] + ".out"), "rb").read().decode("utf-8", "replace")
-for needle in ("host-ui: window vm=1 title=VirelaiOS \u2014 m120c",
-               "host-ui: window vm=2 title=VirelaiOS \u2014 cv2 (vm 2)"):
-    if needle not in out:
-        sys.exit("window line missing: %r" % needle)
-state = os.path.join(run, "cv2.virelaivm", "saved-state", "state.vzsave")
-if "host-ui: close vm=2 action=suspend result=saved" in out:
-    if not os.path.isfile(state) or os.path.getsize(state) == 0:
-        sys.exit("close=suspend reported saved but saved-state/state.vzsave is absent or empty")
-    print("close=suspend saved: state.vzsave %d bytes" % os.path.getsize(state))
-elif "host-ui: close vm=2 action=suspend result=refused code=2" in out:
-    print("close=suspend refused code=2 (the named Code=2 fallback)")
-else:
-    sys.exit("no host-ui: close vm=2 verdict line in the out file")
-PY
+vgate_assert 11 python-archive tools/gate/spec-support/live-host-ui.pyar assert-11-python-01
 
 # Run 13 is M183c's (#3173): the idle-pause policy. A gate cannot produce
 # a real NSWindow occlusion change (index thesis 1), so `idle-occlude`
@@ -847,27 +542,4 @@ vgate_assert 12 serial-contains 'tasks user-exec exited status=42'
 # verdict — the card's three legs in one check. `saw=1` already proved
 # the injection echoed; the rows bound is the M157b ring's count, not a
 # replayed serial grep.
-vgate_assert 12 python <<'PY'
-import os, re, sys
-run = os.environ["RUN_DIR"]
-out = open(os.path.join(run, "run-" + os.environ["VG_TAG"] + ".out"), "rb").read().decode("utf-8", "replace")
-for needle in ("host-ui: window vm=1 title=VirelaiOS \u2014 m120c",
-               "host-ui: window vm=2 title=VirelaiOS \u2014 tr2 (vm 2)"):
-    if needle not in out:
-        sys.exit("window line missing: %r" % needle)
-m = re.search(r"host-inspector: trace rows=(\d+) filter=", out)
-if not m:
-    sys.exit("no host-inspector: trace receipt in the out file")
-if int(m.group(1)) < 1:
-    sys.exit("host-inspector: trace rows=%s — the ring saw no [strace] rows" % m.group(1))
-state = os.path.join(run, "tr2.virelaivm", "saved-state", "state.vzsave")
-if "host-ui: close vm=2 action=suspend result=saved" in out:
-    if not os.path.isfile(state) or os.path.getsize(state) == 0:
-        sys.exit("close=suspend reported saved but saved-state/state.vzsave is absent or empty")
-    print("close=suspend saved: state.vzsave %d bytes" % os.path.getsize(state))
-elif "host-ui: close vm=2 action=suspend result=refused code=2" in out:
-    print("close=suspend refused code=2 (the named Code=2 fallback)")
-else:
-    sys.exit("no host-ui: close vm=2 verdict line in the out file")
-print("titles, trace rows=%s>0, close verdict: PASS" % m.group(1))
-PY
+vgate_assert 12 python-archive tools/gate/spec-support/live-host-ui.pyar assert-12-python-01

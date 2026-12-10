@@ -29,25 +29,7 @@ vgate_name live-vsock-ctl "M115b #2461: virelai-ctl/1 over virtio-vsock — verb
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_setup_python <<'PY'
-import os
-run = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
-# The pinned-vector credential (ASCII 'a5' x 32 — the ADR 0056 test key),
-# uid_system and app-unbound.
-key = "a5" * 32
-open(os.path.join(share, "SECRETS.TXT"), "w").write(
-    "#v1\nvsock-ctl\t0\t" + key + "\n"
-)
-# The no-credential leg's share: a valid #v1 file that simply lacks the
-# vsock-ctl row (the row it carries is someone else's).
-alt = os.path.join(run, "nokey-share")
-os.makedirs(alt, exist_ok=True)
-open(os.path.join(alt, "SECRETS.TXT"), "w").write(
-    "#v1\nhost-int\t1000\t" + "00" * 32 + "\n"
-)
-print("staged vsock-ctl shares (keyed + nokey)")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-vsock-ctl.pyar setup-01
 
 vgate_file script.txt <<'EOF'
 vsock ctl suspend

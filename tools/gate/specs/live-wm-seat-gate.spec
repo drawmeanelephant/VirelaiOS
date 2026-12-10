@@ -41,20 +41,7 @@ vgate_file script2.txt <<'EOF'
 exec GOSH.ELF serial
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOSH.ELF")
-if not os.path.exists(src):
-    sys.exit("GOSH.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-gosh.sh")
-shutil.copy(src, os.path.join(share, "GOSH.ELF"))
-print("staged %s (%d bytes)" % (src, os.path.getsize(src)))
-# The typed line is raw console bytes (CR submits the line in GOSH's editor).
-with open(os.path.join(rd, "typed-wm.bin"), "wb") as f:
-    f.write(b"exec WNDSTUB.BIN\r")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-wm-seat-gate.pyar setup-01
 
 vgate_run 01 -- \
     --screen '$RUN_DIR/screen' \

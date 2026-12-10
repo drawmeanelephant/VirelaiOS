@@ -5,21 +5,7 @@ vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_repeat 1 BOOTS
 
-vgate_setup_python <<'PY'
-import os, shutil
-# Setup hooks get RUN_DIR (not VG_SHARE); the seeded share lives there.
-share = os.path.join(os.environ["RUN_DIR"], "share")
-shutil.copy("tests/zc-corpus/z3b-stdz.z", os.path.join(share, "APP.Z"))
-shutil.copy("tests/zc-corpus/s3-break.z", os.path.join(share, "S3.Z"))
-shutil.copy("tests/zc-corpus/z3b-labels.z", os.path.join(share, "LABELS.Z"))
-shutil.copy("user/src/lib/stdz/fmt.zig", os.path.join(share, "FMT.Z"))
-shutil.copy("user/src/lib/stdz/string_builder.zig", os.path.join(share, "BUILDER.Z"))
-shutil.copy("user/src/lib/stdz/ring.zig", os.path.join(share, "RING.Z"))
-with open(os.path.join(share, "DATA.TXT"), "w") as f:
-    f.write("hello world\nfoo bar baz\n")
-with open(os.path.join(share, "REPORT.EXP"), "w") as f:
-    f.write("bytes=24\nlines=2\nwords=5\nhex=18\n")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-zc.pyar setup-01
 
 vgate_file script.txt <<'EOF'
 ls
@@ -82,34 +68,6 @@ vgate_assert 02 serial-contains "s3-all-ok"
 vgate_assert 02 serial-absent "s3-range-continue-spin"
 vgate_assert 02 serial-absent "s3-array-continue-spin"
 vgate_assert 02 serial-absent "[EXC] parking:"
-vgate_assert 02 python <<'PY'
-import os
-ser = open(os.environ["VG_SER"]).read()
-names = ["s3-start", "s3-while-break", "s3-while-continue", "s3-range-break",
-         "s3-range-continue", "s3-array-continue", "s3-nested-break",
-         "s3-defer-break", "s3-loop-exit", "s3-all-ok"]
-last = -1
-for name in names:
-    idx = ser.find(name)
-    assert idx != -1, "missing marker %s" % name
-    assert idx > last, "marker out of order: %s" % name
-    last = idx
-# Each phase prints its marker exactly once, so a marker reached twice would
-# mean the compiler ran a loop body it should not have.
-for name in names:
-    assert ser.count(name) == 1, "marker %s appears %d times" % (name, ser.count(name))
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/live-zc.pyar assert-02-python-01
 
-vgate_assert 01 python <<'PY'
-import os
-share = os.environ["VG_SHARE"]
-ser = open(os.environ["VG_SER"]).read()
-pos_start = ser.find("z3b-start")
-pos_ok = ser.find("z3b-ok")
-assert pos_start != -1 and pos_ok != -1 and pos_start < pos_ok, "markers unordered"
-# byte-exact comparison of OUT.TXT to REPORT.EXP
-out_p = os.path.join(share, "OUT.TXT")
-exp_p = os.path.join(share, "REPORT.EXP")
-assert os.path.exists(out_p), "OUT.TXT missing"
-assert open(out_p, "rb").read() == open(exp_p, "rb").read(), "OUT.TXT != REPORT.EXP"
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-zc.pyar assert-01-python-01

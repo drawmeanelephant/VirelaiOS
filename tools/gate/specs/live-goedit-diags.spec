@@ -43,117 +43,7 @@ tabwm
 tabwm start
 EOF
 
-vgate_setup_python <<'PY'
-import os, re, shutil, subprocess, sys
-share = os.path.join(os.environ["RUN_DIR"], "share")
-repo = os.getcwd()
-fixtures = [".build/go/GOEDIT.ELF", ".build/go/GOBUILD.ELF", ".build/go/GOSH.ELF",
-            ".build/go/GOCMDCOMPILE.ELF", ".build/go/GOCMDLINK.ELF"]
-for src in fixtures:
-    if not os.path.exists(src):
-        sys.exit("%s missing — build it first (see this spec's header)" % src)
-    shutil.copy(src, os.path.join(share, os.path.basename(src)))
-    print("staged %s (%d bytes)" % (os.path.basename(src), os.path.getsize(src)))
-
-# --- the broken workspace ---------------------------------------------------
-# main.go imports "helper" (a local package whose second file declares the
-# WRONG package name — a deterministic bad_package diag) and "missing" (a
-# no_package diag). Both diags carry file:line:col and both are produced at
-# the driver's graph stage, so run 01's build needs no toolchain children.
-def w(rel, body):
-    p = os.path.join(share, rel)
-    os.makedirs(os.path.dirname(p), exist_ok=True)
-    with open(p, "w") as f:
-        f.write(body)
-
-w("EDBAD/main.go",
-  "package main\n"
-  "import \"helper\"\n"
-  "import \"missing\"\n"
-  "func main() { println(helper.Of(\"x\")) }\n")
-w("EDBAD/helper/helper.go",
-  "package helper\n"
-  "func Of(s string) string { return s }\n")
-w("EDBAD/helper/bad.go",
-  "package wrong\n"
-  "func Nope() {}\n")
-
-# The fixed sources run 02 cats into place: the missing import is gone and
-# bad.go declares the right package, so the rebuild compiles + links.
-w("EDFIX/main.go",
-  "package main\n"
-  "import \"helper\"\n"
-  "func main() { println(helper.Of(\"ok\")) }\n")
-w("EDFIX/bad.go",
-  "package helper\n"
-  "func Nope() {}\n")
-
-# --- the stale-leg workspace -------------------------------------------------
-# One positioned driver diag; run 04 saves the file after the build and the
-# mtime rule refuses the list.
-w("EDSTALE/main.go",
-  "package main\n"
-  "import \"missing\"\n"
-  "func main() {}\n")
-
-# --- the staged archive manifest --------------------------------------------
-# The FIXED program's whole std closure, the same GOIMPORT.CFG + GPKG_*.a
-# layout live-gobuild uses: `go list -export -deps` over a GOPATH mirror of
-# the fixed sources (import path "helper" identical, command "edfix").
-gopath = os.path.join(os.environ["RUN_DIR"], "gopath")
-src_main = open(os.path.join(share, "EDFIX", "main.go")).read()
-src_help = open(os.path.join(share, "EDBAD", "helper", "helper.go")).read()
-src_bad = open(os.path.join(share, "EDFIX", "bad.go")).read()
-for rel, body in [("edfix/main.go", src_main), ("helper/helper.go", src_help),
-                  ("helper/bad.go", src_bad)]:
-    p = os.path.join(gopath, "src", rel)
-    os.makedirs(os.path.dirname(p), exist_ok=True)
-    open(p, "w").write(body)
-
-fork = os.environ.get("GO_FORK_DIR") or os.path.join(os.path.dirname(repo), "go-virelai")
-go = os.path.join(fork, "bin", "go")
-if not os.path.exists(go):
-    sys.exit("missing fork toolchain at %s — provision once with: "
-             "bash tools/go/apply.sh && just go-toolchain" % go)
-env = dict(os.environ, GOROOT=fork, GOTOOLCHAIN="local", GO111MODULE="off",
-           CGO_ENABLED="0", GOOS="virelai", GOARCH="arm64", GOPATH=gopath)
-out = subprocess.run(
-    [go, "list", "-export", "-deps", "-f", "{{.ImportPath}}|{{.Export}}", "edfix"],
-    env=env, capture_output=True, text=True)
-if out.returncode != 0:
-    sys.exit("go list -export -deps edfix failed:\n" + out.stderr)
-lines = [l for l in out.stdout.splitlines() if l.strip()]
-cfg = ["# staged by live-goedit-diags.spec setup — the stage-selfhost layout"]
-total = 0
-indexed = 0
-for line in lines:
-    path, _, export = line.partition("|")
-    if path in ("edfix", "helper"):
-        continue  # local packages are built in-guest, never staged
-    if not export:
-        if path != "unsafe":
-            sys.exit("%s has no export data (run `go install std`)" % path)
-        continue
-    name = "GPKG_" + re.sub(r"[^A-Za-z0-9]+", "_", path).strip("_") + ".a"
-    if len(name) > 31:  # file_table.zig's share-name bound
-        name = "GPKG_%02d.a" % indexed
-        indexed += 1
-    shutil.copyfile(export, os.path.join(share, name))
-    cfg.append("packagefile %s=/host/%s" % (path, name))
-    total += os.path.getsize(export)
-with open(os.path.join(share, "GOIMPORT.CFG"), "w") as f:
-    f.write("\n".join(cfg) + "\n")
-print("staged %d std archives (%.2f MiB) + GOIMPORT.CFG" % (len(cfg) - 1, total / 1048576.0))
-
-# Stale products must not let a broken run go green.
-for stale in ("EDBAD/.BUILD", "EDSTALE/.BUILD", "EDBAD/EDBAD.ELF",
-              "EDFMT/.BUILD"):
-    p = os.path.join(share, stale)
-    if os.path.isdir(p):
-        shutil.rmtree(p)
-    elif os.path.exists(p):
-        os.remove(p)
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-goedit-diags.pyar setup-01
 
 # --- the M138b (#2776) jump+save workspace ----------------------------------
 # Run 05's own package: an unformatted main.go plus a hand-written
@@ -161,17 +51,7 @@ PY
 # positioned diag (line 2, col 13 = the ')' in the unformatted signature).
 # ERRORS.TXT is written AFTER main.go so the mtime order reads as a fresh
 # build, never `stale`.
-vgate_setup_python <<'PY'
-import os
-share = os.path.join(os.environ["RUN_DIR"], "share")
-d = os.path.join(share, "EDFMT", ".BUILD")
-os.makedirs(d, exist_ok=True)
-with open(os.path.join(share, "EDFMT", "main.go"), "w") as f:
-    f.write("package main\nfunc  main( ) { println(1) }\n")
-with open(os.path.join(d, "ERRORS.TXT"), "w") as f:
-    f.write("/host/EDFMT/main.go:2:13: gofmt would rewrite this file\n")
-print("staged EDFMT workspace")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-goedit-diags.pyar setup-02
 
 # --- run 01: broken build -> populate -> jump -> step -> cross-file ---------
 # GOBUILD fails EDBAD at the graph stage; BFS loads a discovered package
@@ -266,22 +146,7 @@ vgate_assert 02 serial-absent 'exited status=139'
 
 # The clean build's ERRORS.TXT: exists, zero bytes — and the fixed sources
 # landed where the cats wrote them (host-side proof the fix published).
-vgate_assert 02 python <<'PY'
-import os, sys
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-p = os.path.join(share, "EDBAD", ".BUILD", "ERRORS.TXT")
-if not os.path.exists(p):
-    sys.exit("no ERRORS.TXT after the clean build")
-if os.path.getsize(p) != 0:
-    sys.exit("ERRORS.TXT nonempty after a clean build: " + open(p).read())
-fixed = open(os.path.join(share, "EDBAD", "main.go")).read()
-if "missing" in fixed:
-    sys.exit("the cat fix never landed on EDBAD/main.go")
-bad = open(os.path.join(share, "EDBAD", "helper", "bad.go")).read()
-if "package helper" not in bad:
-    sys.exit("the cat fix never landed on EDBAD/helper/bad.go")
-print("clean build left an empty ERRORS.TXT; fixed sources verified on the host")
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/live-goedit-diags.pyar assert-02-python-01
 
 # --- run 03: the clean build's empty list reads as `errors none` ------------
 # The share persists across the spec's boots (the live-gobuild precedent:
@@ -396,18 +261,4 @@ vgate_assert 05 serial-absent 'exited status=139'
 # The bytes on the share decide which path the save took and require the
 # matching one: the refusal leaves the seed verbatim, a real go/format
 # leaves the gofmt output — anything else fails.
-vgate_assert 05 python <<'PY'
-import os
-ser = open(os.environ["VG_SER"], errors="replace").read()
-share = os.environ["VG_SHARE"]
-got = open(os.path.join(share, "EDFMT", "main.go"), "rb").read()
-seed = b"package main\nfunc  main( ) { println(1) }\n"
-fmt = b"package main\n\nfunc main() { println(1) }\n"
-if "edit: format unavailable" in ser:
-    assert got == seed, "refusal path must publish verbatim: %r" % got
-    print("format unavailable: verbatim save verified (%d bytes)" % len(got))
-else:
-    assert "goedit: format n=" in ser, "no refusal and no format receipt — which path ran?"
-    assert got == fmt, "format path must publish gofmt output: %r" % got
-    print("format-on-save verified: %d bytes" % len(got))
-PY
+vgate_assert 05 python-archive tools/gate/spec-support/live-goedit-diags.pyar assert-05-python-01

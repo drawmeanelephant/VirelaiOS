@@ -50,86 +50,7 @@ vgate_file script-read.txt <<'EOF'
 clip
 EOF
 
-vgate_setup_python <<'PY'
-import hashlib, hmac, os, shutil, struct, sys
-run = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
-src = os.path.join(".build", "go", "GOTABWM.ELF")
-if not os.path.isfile(src):
-    sys.exit("GOTABWM.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-gotabwm.sh")
-shutil.copy(src, os.path.join(share, "GOTABWM.ELF"))
-# wm=none: the seat is exec'd on script, like go-agentd.spec.
-open(os.path.join(share, "SETTINGS.TXT"), "w").write("#v2\nwm=none\n")
-# The lane credential: the row the seat reads via sys_secret_get (image
-# binding needs the uid_system OWNERS row) and the runner reads as a host
-# file. Value bytes ARE the HMAC key verbatim.
-KEY = "clipkey0" * 8  # 64 bytes, ASCII
-open(os.path.join(share, "SECRETS.TXT"), "w").write(
-    "#v1\n" + "host-int\t1000\t" + KEY + "\tGOTABWM.ELF\n")
-open(os.path.join(share, "OWNERS.TXT"), "w").write(
-    "#v1\nGOTABWM.ELF\t644\t0\t-\n")
-# Two planted lane records exercise the refusals live: (a) a correctly
-# signed CLIP_IN under a foreign epoch -> stale_epoch; (b) a forged
-# CLIP_IN under a wrong key -> bad_mac. Both must be deleted, never
-# applied.
-def rec(tag, flags, seq, epoch, payload, key):
-    hdr = b"VHI1" + bytes([tag, flags, 0, 0]) + struct.pack(
-        "<IIH", seq, epoch, len(payload))
-    body = hdr + payload
-    return body + hmac.new(key.encode(), body, hashlib.sha256).digest()
-os.makedirs(os.path.join(share, "HOSTINT"), exist_ok=True)
-open(os.path.join(share, "HOSTINT", "CLIPIN-00000077"), "wb").write(
-    rec(2, 0, 0x77, 999, b"stale-epoch-plant", KEY))
-open(os.path.join(share, "HOSTINT", "CLIPIN-00000088"), "wb").write(
-    rec(2, 0, 0x88, 1, b"forged-plant", "wrongkey" * 8))
-open(os.path.join(run, "key-sentinel.txt"), "w").write(KEY + "\n")
-# Run 02's flags-off posture needs a share the lane flag never touched:
-# the runner owns HOSTINT/ creation, so a boot on THIS directory with no
-# flag proves byte-silence while still holding the same credential, seat
-# binary and wm=none posture the armed run uses. The main share cannot
-# prove it — the refusal plants above live in its HOSTINT/ already.
-# (go-agentd.spec runs 07/08 are the same alternate-share pattern.)
-off = os.path.join(run, "off-share")
-os.makedirs(off, exist_ok=True)
-shutil.copy(src, os.path.join(off, "GOTABWM.ELF"))
-open(os.path.join(off, "SETTINGS.TXT"), "w").write("#v2\nwm=none\n")
-open(os.path.join(off, "SECRETS.TXT"), "w").write(
-    "#v1\n" + "host-int\t1000\t" + KEY + "\tGOTABWM.ELF\n")
-open(os.path.join(off, "OWNERS.TXT"), "w").write(
-    "#v1\nGOTABWM.ELF\t644\t0\t-\n")
-# M124c (#2582): the typed legs' fixtures. Two tiny PNGs — one for the
-# h->g inject, a DIFFERENT one for the GOVIEW copy (an identical blob
-# would hash-match the applied buffer and the seat's diff would never
-# fire). CLIPDIR holds one file so GOFILES' first-entry selection is
-# deterministic. GOVIEW/GOEDIT/GOFILES are exec'd -u0: the seat's own
-# launches are uid_user and slots 38/39 refuse them (M97g) — the same
-# capable path go-edit run 06 takes.
-import struct, zlib
-def tiny_png(rgb):
-    w = h = 4
-    raw = b"".join(b"\x00" + bytes(rgb) * w for _ in range(h))
-    def chunk(t, d):
-        return struct.pack(">I", len(d)) + t + d + struct.pack(
-            ">I", zlib.crc32(t + d) & 0xffffffff)
-    return (b"\x89PNG\r\n\x1a\n"
-            + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(raw))
-            + chunk(b"IEND", b""))
-for elf in ("GOVIEW.ELF", "GOEDIT.ELF", "GOFILES.ELF"):
-    src2 = os.path.join(".build", "go", elf)
-    if not os.path.isfile(src2):
-        sys.exit(elf + " missing - build it first: "
-                 "GO_BUILD_NAME=" + elf.split('.')[0] +
-                 " bash tools/go/build-go.sh user/go/<dir>/main.go")
-    shutil.copy(src2, os.path.join(share, elf))
-open(os.path.join(run, "tiny-a.png"), "wb").write(tiny_png((255, 0, 0)))
-open(os.path.join(share, "TINY.PNG"), "wb").write(tiny_png((0, 0, 255)))
-os.makedirs(os.path.join(share, "CLIPDIR"), exist_ok=True)
-open(os.path.join(share, "CLIPDIR", "KNOWN.TXT"), "w").write("known\n")
-print("staged hostint share (GOTABWM + host-int credential + 2 refusal plants)"
-      " + flags-off share + M124c typed fixtures")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-host-clipboard.pyar setup-01
 
 # ---- 01: both directions + refusal proofs, one boot -----------------------------
 # --screen arms the virtio-gpu: without it WmctlRegister answers ENXIO and
@@ -181,22 +102,7 @@ vgate_assert 01 serial-contains 'clip: gate-guest-copy-77'
 vgate_assert 01 serial-absent '[EXC] parking:'
 # The credential never reaches serial or runner stdout.
 vgate_assert 01 serial-absent 'clipkey0clipkey0'
-vgate_assert 01 python <<'PY'
-import os, sys
-run = os.environ["RUN_DIR"]
-out = open(os.path.join(run, "run-01.out"), errors="replace").read()
-key = open(os.path.join(run, "key-sentinel.txt")).read().strip()
-if key in out:
-    sys.exit("FAIL: the lane key reached runner stdout")
-if "gate-host-copy-88" in out.split("host-clip: inject")[0] if "host-clip: inject" in out else False:
-    sys.exit("FAIL: payload text reached stdout before the inject line")
-share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
-names = sorted(os.listdir(os.path.join(share, "HOSTINT")))
-left = [n for n in names if not n.endswith("~")]
-if left:
-    sys.exit("FAIL: unconsumed lane files left in HOSTINT: %r" % left)
-print("run-01 lane hygiene ok")
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-host-clipboard.pyar assert-01-python-01
 
 # ---- 02: flags-off is byte-silent ------------------------------------------------
 # Same credential+seat posture on a CLEAN share (setup seeds off-share
@@ -216,18 +122,7 @@ vgate_assert 02 serial-contains 'gotabwm: registered'
 vgate_assert 02 serial-contains 'gotabwm: mode live'
 vgate_assert 02 serial-absent 'gotabwm: hostint'
 vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 python <<'PY'
-import os, sys
-run = os.environ["RUN_DIR"]
-out = open(os.path.join(run, "run-02.out"), errors="replace").read()
-for needle in ("host-int:", "host-clip:"):
-    if needle in out:
-        sys.exit("FAIL: flags-off run printed lane traffic: " + needle)
-share = os.path.join(run, "off-share")
-if os.path.isdir(os.path.join(share, "HOSTINT")):
-    sys.exit("FAIL: flags-off run created HOSTINT/")
-print("run-02 flags-off silence ok")
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/live-host-clipboard.pyar assert-02-python-01
 
 # ---- 03: typed h->g + g->h image/png, GOVIEW copy -> GOEDIT paste (M124c) ----
 # The seat leg's image half: a host PNG inject crosses as CLIP_IN_T (seat

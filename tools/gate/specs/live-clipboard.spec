@@ -82,44 +82,7 @@ vgate_assert 01 serial-absent '[EXC] parking:'
 # clipboard's 512): synthesized byte-exact here so the host compares can be
 # ==, not "looks like". CLIP/INBOX receives run 02's paste, CLIP/T.TXT is
 # the editor's seeded buffer, CLIP/SRC+DST are run 03's uri-list endpoints.
-vgate_setup_python <<'PY'
-import os, struct, sys, zlib
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-for elf, builder in [("GOVIEW.ELF", "build-goview.sh"),
-                     ("GOFILES.ELF", "build-files.sh"),
-                     ("GOEDIT.ELF", "build-goedit.sh")]:
-    src = os.path.join(".build", "go", elf)
-    if not os.path.exists(src):
-        sys.exit("%s missing (expected %s) - build it first: bash tools/go/%s"
-                 % (elf, src, builder))
-    import shutil
-    shutil.copy(src, os.path.join(share, elf))
-
-def chunk(tag, data):
-    return (struct.pack(">I", len(data)) + tag + data +
-            struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff))
-# 2x2 RGB, non-interlaced, 8-bit — a body ClipboardClassify spells
-# image/png by magic, and webrender's DecodePNG accepts (type 2).
-raw = b"\x00" + b"\xff\x00\x00\x00\xff\x00" + b"\x00" + b"\x00\x00\xff\xff\xff\x00"
-png = (b"\x89PNG\r\n\x1a\n" +
-       chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 2, 0, 0, 0)) +
-       chunk(b"IDAT", zlib.compress(raw)) +
-       chunk(b"IEND", b""))
-clip = os.path.join(share, "CLIP")
-for d in ("", "INBOX", "SRC", "DST"):
-    os.makedirs(os.path.join(clip, d), exist_ok=True)
-open(os.path.join(clip, "PIC.PNG"), "wb").write(png)
-open(os.path.join(clip, "T.TXT"), "wb").write(b"clipme!!")
-open(os.path.join(clip, "SRC", "ONE.TXT"), "wb").write(b"one-body\n")
-# wm=none -> shim desktop, deliberately (the go-fileman precedent): the
-# Go seat's M108 host lane syncs the machine clipboard from the host side,
-# and an in-flight sync overwriting the pinned PNG mid-leg would be a
-# flake the leg cannot see. Under the shim the kernel buffer is exactly
-# what these three apps put in it.
-with open(os.path.join(share, "SETTINGS.TXT"), "w") as f:
-    f.write("#v2\nwm=none\n")
-print("staged 3 ELFs + CLIP tree (PIC.PNG %d bytes)" % len(png))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-clipboard.pyar setup-01
 
 # --- run 02: image/png adopt — GOVIEW's typed write -> GOFILES paste-as-file
 # `wnd start` is load-bearing (the live-image-viewer shape): graphics windows
@@ -164,16 +127,7 @@ vgate_assert 02 serial-absent '[EXC] parking:'
 # The landing is the payload: INBOX/PASTE.PNG must hold exactly the bytes
 # GOVIEW pushed — a paste that stored different bytes, or no file at all,
 # fails here.
-vgate_assert 02 python <<'PY'
-import os, sys
-share = os.environ["VG_SHARE"]
-clip = os.path.join(share, "CLIP")
-src = open(os.path.join(clip, "PIC.PNG"), "rb").read()
-got = open(os.path.join(clip, "INBOX", "PASTE.PNG"), "rb").read()
-if got != src:
-    sys.exit("PASTE.PNG != clipboard payload: %d vs %d bytes" % (len(got), len(src)))
-print("host compare: PASTE.PNG == clipboard payload (%d B)" % len(got))
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/live-clipboard.pyar assert-02-python-01
 
 # --- run 03: the editor's named refusal + its text/plain round trip ---------
 # Same wnd+GOVIEW lead-in (the clipboard still holds image/png when GOEDIT
@@ -210,14 +164,7 @@ vgate_assert 03 serial-contains 'goedit: paste n=8'
 vgate_assert 03 serial-contains 'goedit: saved /host/CLIP/T.TXT n=16'
 vgate_assert 03 serial-absent '[EXC] parking:'
 
-vgate_assert 03 python <<'PY'
-import os, sys
-share = os.environ["VG_SHARE"]
-t = open(os.path.join(share, "CLIP", "T.TXT"), "rb").read()
-if t != b"clipme!!clipme!!":
-    sys.exit("T.TXT = %r, want the seed doubled" % t)
-print("host compare: T.TXT doubled through copy+paste (%d B)" % len(t))
-PY
+vgate_assert 03 python-archive tools/gate/spec-support/live-clipboard.pyar assert-03-python-01
 
 # --- run 04: uri-list adopt + the text/plain refusal (GOFILES only) ---------
 # The go-fileman shape verbatim: kernel desktop, no wnd (the file manager's
@@ -260,12 +207,4 @@ vgate_assert 04 serial-contains 'gofiles: pasted ONE.TXT'
 vgate_assert 04 serial-contains 'rx-clip-adopt-ok'
 vgate_assert 04 serial-absent '[EXC] parking:'
 
-vgate_assert 04 python <<'PY'
-import os, sys
-share = os.environ["VG_SHARE"]
-src = open(os.path.join(share, "CLIP", "SRC", "ONE.TXT"), "rb").read()
-got = open(os.path.join(share, "CLIP", "DST", "ONE.TXT"), "rb").read()
-if got != src:
-    sys.exit("DST/ONE.TXT = %r, want the src bytes %r" % (got, src))
-print("host compare: DST/ONE.TXT == SRC/ONE.TXT (%d B, adopted via uri-list)" % len(got))
-PY
+vgate_assert 04 python-archive tools/gate/spec-support/live-clipboard.pyar assert-04-python-01

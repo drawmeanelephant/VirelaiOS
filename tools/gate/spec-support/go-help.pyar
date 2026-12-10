@@ -1,0 +1,85 @@
+# vgate-python-archive v1
+# unit setup-01 lines=19
+import os, shutil, sys
+rd = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
+src = os.path.join(".build", "go", "GOHELP.ELF")
+if not os.path.exists(src):
+    sys.exit("GOHELP.ELF missing (expected " + src + ") - build it first: "
+             "bash tools/go/build-help.sh")
+shutil.copy(src, os.path.join(share, "GOHELP.ELF"))
+docs = os.path.join(share, "docs")
+os.makedirs(docs, exist_ok=True)
+guide = os.path.join(docs, "GUIDE.TXT")
+with open(guide, "w") as f:
+    f.write("virelai help docs fixture\n")   # 26 bytes: pinned in serial assert
+notes = os.path.join(docs, "NOTES.MD")
+with open(notes, "w") as f:
+    f.write("pinned help fixture two\n")     # 24 bytes
+print("staged GOHELP.ELF into share (%d bytes), %s (%d bytes), %s (%d bytes)" %
+      (os.path.getsize(os.path.join(share, "GOHELP.ELF")),
+       guide, os.path.getsize(guide), notes, os.path.getsize(notes)))
+# end setup-01
+# unit assert-01-snapshot-01 lines=61
+import struct, sys, zlib
+
+d = open(sys.argv[1], "rb").read()
+assert d[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG scanout"
+pos = 8
+idat = b""
+w = h = ct = 0
+while pos < len(d):
+    n, typ = struct.unpack(">I4s", d[pos:pos + 8])
+    chunk = d[pos + 8:pos + 8 + n]
+    if typ == b"IHDR":
+        w, h, depth, ct = struct.unpack(">IIBB", chunk[:10])
+        assert depth == 8, "unexpected PNG depth"
+    elif typ == b"IDAT":
+        idat += chunk
+    pos += 12 + n
+assert (w, h) == (2560, 1440), "wanted 2560x1440 scanout, got %dx%d" % (w, h)
+bpp = 4 if ct == 6 else 3
+raw = zlib.decompress(idat)
+stride = w * bpp
+out = bytearray()
+prev = bytearray(stride)
+i = 0
+for _ in range(h):
+    filt = raw[i]
+    i += 1
+    row = bytearray(raw[i:i + stride])
+    i += stride
+    if filt == 1:
+        for x in range(bpp, stride):
+            row[x] = (row[x] + row[x - bpp]) & 0xff
+    elif filt == 2:
+        for x in range(stride):
+            row[x] = (row[x] + prev[x]) & 0xff
+    elif filt == 3:
+        for x in range(stride):
+            left = row[x - bpp] if x >= bpp else 0
+            row[x] = (row[x] + ((left + prev[x]) >> 1)) & 0xff
+    elif filt == 4:
+        for x in range(stride):
+            left = row[x - bpp] if x >= bpp else 0
+            up_left = prev[x - bpp] if x >= bpp else 0
+            up = prev[x]
+            p = left + up - up_left
+            pa, pb, pc = abs(p - left), abs(p - up), abs(p - up_left)
+            pred = (left if pa <= pb and pa <= pc else up if pb <= pc else up_left)
+            row[x] = (row[x] + pred) & 0xff
+    out += row
+    prev = row
+
+# The detail TEXT band only: window client x=64..1088, rows 0..3 at
+# 32 capture pixels each (header, usage, blank, blurb) — y=96..224.
+accent = 0
+for y in range(96, 224):
+    for x in range(64, 1088):
+        k = (y * w + x) * bpp
+        r, g, b = out[k], out[k + 1], out[k + 2]
+        if abs(r - 255) <= 36 and abs(g - 199) <= 36 and abs(b - 92) <= 36:
+            accent += 1
+print("gohelp scanout: detail-accent=%d" % accent)
+assert accent >= 300, "detail accent (255,199,92, +/-36) absent from the detail text band"
+# end assert-01-snapshot-01

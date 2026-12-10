@@ -11,12 +11,7 @@
 vgate_name live-sb4-damage-tracking "M33 SB4: rect-granular damage tracking on VZ"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
-vgate_setup_python <<'PY'
-import os
-share = os.path.join(os.environ["RUN_DIR"], "share")
-with open(os.path.join(share, "M91-PRESENTATION.TRACE"), "w") as f:
-    f.write("v1\n")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-sb4-damage-tracking.pyar setup-01
 
 vgate_file script.txt <<'EOF'
 exec SB4DAM.BIN

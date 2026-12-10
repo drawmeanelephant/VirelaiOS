@@ -1,0 +1,266 @@
+# vgate-python-archive v1
+# unit setup-01 lines=33
+import os, shutil, sys
+rd = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
+for name in ("GOTABWM.ELF", "GPUTRIANGLE.ELF", "GOINFER.ELF"):
+    src = os.path.join(".build", "go", name)
+    if not os.path.exists(src):
+        sys.exit("%s missing (expected %s) - build it first: "
+                 "bash tools/go/build-%s.sh"
+                 % (name, src, name[:-4].lower()))
+    shutil.copy(src, os.path.join(share, name))
+with open(os.path.join(share, "SETTINGS.TXT"), "w") as f:
+    f.write("#v2\nwm=none\n")
+print("staged Go seat + GPUTRIANGLE.ELF + GOINFER.ELF, wm=none")
+
+# The model VIW (M111c #2410, owner-approved SmolLM2-135M-Instruct): staged
+# ONLY when the operator produced it (tools/goinfer/convert-smollm2.py ->
+# artifacts/goinfer/SMOLLM2.VIW) — the clawback keeps the file optional.
+# A present file's sha256 must equal the pin recorded at staging time — a
+# wrong staged file is a hard failure, never a silently different model.
+# The bytes park in RUN_DIR, NOT the share: leg 12's weights-absent boot
+# must still find GOINFER/SMOLLM2.VIW missing; the leg-12 post hook moves
+# it onto the app's default path only for the model leg that follows.
+import hashlib
+VIW_PIN = "2f5d4c774ea89016ae2b049e288e21a73987fc1c37eb1a58fc1284fad86878bd"
+viw = os.path.join("artifacts", "goinfer", "SMOLLM2.VIW")
+if os.path.exists(viw):
+    sha = hashlib.sha256(open(viw, "rb").read()).hexdigest()
+    if sha != VIW_PIN:
+        sys.exit("staged VIW sha256 %s != pinned %s" % (sha, VIW_PIN))
+    shutil.copy(viw, os.path.join(rd, "SMOLLM2.VIW"))
+    print("model VIW verified against pin, parked until leg 12 runs")
+else:
+    print("no staged VIW: leg 13 asserts the weights-absent path")
+# end setup-01
+# unit assert-05-python-01 lines=7
+import os, sys
+share = os.environ["VG_SHARE"]
+p = os.path.join(share, "GPUTRI")
+if os.path.exists(p):
+    sys.exit("GPUTRI receipt dir exists on a native-only boot: %r" %
+             os.listdir(p))
+print("no 3D receipts on native-only boot")
+# end assert-05-python-01
+# unit assert-01-python-01 lines=8
+import os, sys
+share = os.environ["VG_SHARE"]
+body = open(os.path.join(share, "GPUTRI", "RECEIPT.TSV")).read()
+for row in ("ctx\t1\t1\t64x48", "submitted\t1\t1\ttriangle",
+            "completed\t1\t1\t1", "published\t1\t1\t1\tEXPO_1_1.BGRA"):
+    if row not in body:
+        sys.exit("receipt missing %r\n%s" % (row, body))
+print("receipt rows verified")
+# end assert-01-python-01
+# unit assert-01-python-02 lines=8
+import os, subprocess, sys
+share = os.environ["VG_SHARE"]
+img = os.path.join(share, "GPUTRI", "EXPO_1_1.BGRA")
+r = subprocess.run(["python3", "tools/gpu3d-proof/compare.py", img, "triangle"],
+                   capture_output=True, text=True)
+if r.returncode != 0:
+    sys.exit("compare failed:\n" + r.stdout + r.stderr)
+print(r.stdout.strip())
+# end assert-01-python-02
+# unit assert-01-snapshot-01 lines=42
+import sys, zlib, struct
+path = sys.argv[1]
+d = open(path, 'rb').read()
+if d[:8] != b'\x89PNG\r\n\x1a\n':
+    sys.exit("not a PNG")
+pos = 8; idat = b''; w = h = 0
+while pos < len(d):
+    ln, typ = struct.unpack('>I4s', d[pos:pos+8])
+    data = d[pos+8:pos+8+ln]
+    if typ == b'IHDR': w, h, bd, ct = struct.unpack('>IIBB', data[:10])
+    elif typ == b'IDAT': idat += data
+    pos += 12 + ln
+raw = zlib.decompress(idat)
+bpp = 4 if ct == 6 else 3
+stride = w * bpp + 1
+red = clear = 0
+prev = bytearray(stride - 1)
+for y in range(h):
+    row = raw[y*stride:(y+1)*stride]
+    f = row[0]; px = bytearray(row[1:])
+    for i in range(len(px)):
+        a = px[i-bpp] if i >= bpp else 0
+        b = prev[i]
+        c = prev[i-bpp] if i >= bpp else 0
+        if f == 1: px[i] = (px[i] + a) & 255
+        elif f == 2: px[i] = (px[i] + b) & 255
+        elif f == 3: px[i] = (px[i] + ((a + b) >> 1)) & 255
+        elif f == 4:
+            p = a + b - c
+            pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+            pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+            px[i] = (px[i] + pr) & 255
+    prev = px
+    for x in range(w):
+        p = px[x*bpp:x*bpp+3]
+        if 218 <= p[0] <= 246 and 38 <= p[1] <= 64 and 22 <= p[2] <= 48: red += 1
+        if 16 <= p[0] <= 24 and 28 <= p[1] <= 36 and 42 <= p[2] <= 52: clear += 1
+if red < 200:
+    sys.exit("scanout has only %d interior red pixels (want >=200)" % red)
+if clear < 200:
+    sys.exit("scanout has only %d clear pixels (want >=200)" % clear)
+print("scanout: %d red + %d clear pixels" % (red, clear))
+# end assert-01-snapshot-01
+# unit assert-02-python-01 lines=8
+import os, subprocess, sys
+share = os.environ["VG_SHARE"]
+img = os.path.join(share, "GPUTRI", "EXPO_1_1.BGRA")
+r = subprocess.run(["python3", "tools/gpu3d-proof/compare.py", img, "mixed"],
+                   capture_output=True, text=True)
+if r.returncode != 0:
+    sys.exit("compare failed:\n" + r.stdout + r.stderr)
+print(r.stdout.strip())
+# end assert-02-python-01
+# unit assert-03-python-01 lines=10
+import os, subprocess, sys
+share = os.environ["VG_SHARE"]
+for img, scene in (("EXPO_1_1.BGRA", "triangle"),
+                   ("EXPO_1_2.BGRA", "resized")):
+    path = os.path.join(share, "GPUTRI", img)
+    r = subprocess.run(["python3", "tools/gpu3d-proof/compare.py", path, scene],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit("%s vs %s failed:\n%s%s" % (img, scene, r.stdout, r.stderr))
+print("both extent exports verified")
+# end assert-03-python-01
+# unit assert-04-python-01 lines=8
+import os, subprocess, sys
+share = os.environ["VG_SHARE"]
+img = os.path.join(share, "GPUTRI", "EXPO_2_2.BGRA")
+r = subprocess.run(["python3", "tools/gpu3d-proof/compare.py", img, "triangle"],
+                   capture_output=True, text=True)
+if r.returncode != 0:
+    sys.exit("compare failed:\n" + r.stdout + r.stderr)
+print(r.stdout.strip())
+# end assert-04-python-01
+# unit assert-09-python-01 lines=41
+import os, sys
+share = os.environ["VG_SHARE"]
+gemm = open(os.path.join(share, "GPUTRI", "RECEIPT-GEMM.TSV")).read()
+refuse = open(os.path.join(share, "GPUTRI", "RECEIPT-REFUSE.TSV")).read()
+for row in ("compute\talloc", "compute\tuploaded", "compute\tfence-ok",
+            "compute\tpublished\tc=19,22,43,50\tsubmits=1\tcompleted=1"):
+    if row not in gemm:
+        sys.exit("gemm receipt missing %r\n%s" % (row, gemm))
+for row in ("compute\trefused\tinvalid", "compute\tstats\trefusals=1"):
+    if row not in refuse:
+        sys.exit("refuse receipt missing %r\n%s" % (row, refuse))
+print("compute receipt rows verified")
+
+# Leg 14's crafted image: a well-formed container — valid prefix, header,
+# tokenizer blob, directory — whose embed tensor declares dims
+# [dim, vocab] where the arch wants [vocab, dim]. payload_len still agrees
+# with the DECLARED dims, so the container parser accepts it and the
+# refusal must come from the shape check: a named error, never a panic.
+# It parks at the share ROOT — inside GOINFER/ it would break leg 11's
+# no-receipt-dir assert on the device-less boot.
+import struct
+h_hdr = ("\n".join([
+    "arch llama", "dim 64", "hidden 128", "layers 1", "heads 4",
+    "kv_heads 4", "vocab 32", "seq_cap 16", "rope half",
+    "rope_theta 10000", "rms_eps 1e-05", "tie 1", "bos 1", "eos 2",
+]) + "\n").encode()
+h_tok = struct.pack("<III", 1, 1, 2)  # kind=bytes, bos, eos
+h_n = 64 * 32                        # swapped-dims embed's own element count
+h_paylen = (h_n + 1) // 2 + ((h_n + 31) // 32) * 8  # u4asym group 32
+h_ent = bytearray(96)
+h_ent[0:5] = b"embed"
+h_ent[32] = 2   # fmt u4asym
+h_ent[33] = 2   # nd
+h_ent[34] = 32  # group
+struct.pack_into("<II", h_ent, 36, 64, 32)  # dims — the lie
+struct.pack_into("<Q", h_ent, 56, 64 + len(h_hdr) + len(h_tok) + 96)
+struct.pack_into("<Q", h_ent, 64, h_paylen)
+h_img = (struct.pack("<IIIII", 0x31574956, len(h_hdr), len(h_tok), 1, 0)
+         + bytes(44) + h_hdr + h_tok + bytes(h_ent) + bytes(h_paylen))
+open(os.path.join(share, "HOSTILE.VIW"), "wb").write(h_img)
+print("staged HOSTILE.VIW (%d bytes, embed dims swapped)" % len(h_img))
+# end assert-09-python-01
+# unit assert-11-python-01 lines=7
+import os, sys
+share = os.environ["VG_SHARE"]
+p = os.path.join(share, "GOINFER")
+if os.path.exists(p):
+    sys.exit("GOINFER receipt dir exists on a native-only boot: %r" %
+             os.listdir(p))
+print("no GOINFER receipts on native-only boot")
+# end assert-11-python-01
+# unit assert-10-python-01 lines=8
+import os, sys
+share = os.environ["VG_SHARE"]
+body = open(os.path.join(share, "GOINFER", "RECEIPT.TSV")).read()
+if body.count("stub\trun\t") != 5:
+    sys.exit("receipt wants 5 run rows:\n%s" % body)
+if "stub\tconsistent\tK=5" not in body:
+    sys.exit("receipt missing the consistency row\n%s" % body)
+print("goinfer receipt rows verified")
+# end assert-10-python-01
+# unit assert-12-python-01 lines=11
+import os, shutil, sys
+rd = os.environ["RUN_DIR"]
+share = os.environ["VG_SHARE"]
+src = os.path.join(rd, "SMOLLM2.VIW")
+if not os.path.exists(src):
+    print("no parked VIW (clawback state: legs run weights-absent)")
+    sys.exit(0)
+dst_dir = os.path.join(share, "GOINFER")
+os.makedirs(dst_dir, exist_ok=True)
+os.replace(src, os.path.join(dst_dir, "SMOLLM2.VIW"))
+print("model VIW staged at GOINFER/SMOLLM2.VIW for leg 13")
+# end assert-12-python-01
+# unit assert-13-python-01 lines=48
+import hashlib, os, sys
+share = os.environ["VG_SHARE"]
+ser = open(os.environ["VG_SER"], errors="replace").read()
+VIW_PIN = "2f5d4c774ea89016ae2b049e288e21a73987fc1c37eb1a58fc1284fad86878bd"
+# The pinned greedy answer — the 64 ids observed on the Metal path
+# 2026-10-17 ("The capital of France is Paris. ..."), byte-identical to
+# the kernel-emulating host fake's decode. Determinism, not fluency, is
+# the pin; a drift is a real-path regression.
+ANSWER_IDS = "504,3575,282,4649,314,7042,30,7042,314,253,2240,338,553,719,253,2257,282,8238,327,4936,28,6578,28,284,16597,327,5034,30,657,314,3807,281,260,1911,282,260,4206,282,9017,28,10000,411,260,26061,21633,367,7042,28,284,314,253,2240,338,553,719,253,2257,282,8238,327,4936,28,6578,28"
+staged = os.path.join(share, "GOINFER", "SMOLLM2.VIW")
+if not os.path.exists(staged):
+    # Clawback state: the model is gone, the named refusal must still be
+    # the only answer the app gives — never a fabricated one.
+    for want in ("goinfer: weights absent", "goinfer: error absent",
+                 "goinfer: done"):
+        if want not in ser:
+            sys.exit("absent-path marker missing: %r" % want)
+    if "goinfer: model answer" in ser:
+        sys.exit("model answer appeared without a staged VIW")
+    print("no staged VIW: weights-absent refusal verified (clawback clean)")
+    sys.exit(0)
+sha = hashlib.sha256(open(staged, "rb").read()).hexdigest()
+if sha != VIW_PIN:
+    sys.exit("staged VIW sha256 %s != pinned %s" % (sha, VIW_PIN))
+for want in ("goinfer: licence=Apache-2.0 " +
+             "model=HuggingFaceTB/SmolLM2-135M-Instruct sha=" + VIW_PIN,
+             "goinfer: loaded params=",
+             "goinfer: model consistent K=5",
+             "goinfer: model answer ",
+             "goinfer OK"):
+    if want not in ser:
+        sys.exit("model-path marker missing: %r" % want)
+if ser.count("goinfer: model run k=") != 5:
+    sys.exit("want 5 model run lines:\n%s" % ser)
+if ser.count("ids=" + ANSWER_IDS) != 5:
+    sys.exit("pinned ids did not appear on every run")
+if "tokps=" not in ser:
+    sys.exit("no tok/s evidence emitted")
+body = open(os.path.join(share, "GOINFER", "RECEIPT.TSV")).read()
+for row in ("model\tlicence\tlicence=Apache-2.0\t" +
+            "model=HuggingFaceTB/SmolLM2-135M-Instruct",
+            "ssha=" + VIW_PIN, "resident=",
+            "model\tconsistent\tK=5"):
+    if row not in body:
+        sys.exit("receipt missing %r\n%s" % (row, body))
+if body.count("model\trun\t") != 5:
+    sys.exit("receipt wants 5 model run rows:\n%s" % body)
+print("model leg: pinned sha, licence receipt, K=5 consistent answer verified")
+# end assert-13-python-01

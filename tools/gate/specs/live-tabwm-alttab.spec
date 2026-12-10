@@ -42,17 +42,7 @@ exec GOTOP.ELF
 exec NOTE.ELF
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "NOTE.ELF")
-if not os.path.exists(src):
-    sys.exit("NOTE.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-note.sh")
-shutil.copy(src, os.path.join(share, "NOTE.ELF"))
-print("staged NOTE.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "NOTE.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-tabwm-alttab.pyar setup-01
 
 vgate_file script3.txt <<'EOF'
 dui
@@ -68,17 +58,7 @@ EOF
 
 # HOST PREREQUISITE (fails the gate honestly when missing):
 #   bash tools/go/build-gotop.sh   ->  .build/go/GOTOP.ELF
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOTOP.ELF")
-if not os.path.exists(src):
-    sys.exit("GOTOP.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-gotop.sh")
-shutil.copy(src, os.path.join(share, "GOTOP.ELF"))
-print("staged GOTOP.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "GOTOP.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-tabwm-alttab.pyar setup-02
 
 vgate_run 01 -- \
     --screen '$RUN_DIR/screen' \
@@ -106,14 +86,7 @@ vgate_assert 01 serial-contains 'tabwm: alt-tab id=2'
 # the wm: counter line - not `wm: alt_tab=`).
 vgate_assert 01 serial-contains ' alt_tab='
 vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 python <<'PY'
-import os, re
-ser = open(os.environ["VG_SER"]).read()
-assert re.search(r'alt_tab=[1-9][0-9]*', ser), "alt_tab counter check failed"
-assert re.search(r'key_fan=[1-9][0-9]*', ser), "key_fan check failed (chord not fanned)"
-# Kernel-side commit proof: TOP (id 2) holds kernel focus after the chord.
-assert re.search(r'dui: windows=6 focused=2', ser), "focused-window check failed"
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-tabwm-alttab.pyar assert-01-python-01
 
 vgate_run 02 -- \
     --screen '$RUN_DIR/screen-02' \

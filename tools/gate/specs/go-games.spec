@@ -96,42 +96,7 @@ vgate_file script3-boom.txt <<'EOF'
 echo rx-gomine-boom
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-for name, script in (("GOMINE.ELF", "build-gomine.sh"),
-                     ("GOSOL.ELF", "build-gosol.sh")):
-    src = os.path.join(".build", "go", name)
-    if not os.path.exists(src):
-        sys.exit(name + " missing (expected " + src + ") - build it first: "
-                 "bash tools/go/" + script)
-    shutil.copy(src, os.path.join(share, name))
-    print("staged %s into share (%d bytes)" %
-          (name, os.path.getsize(os.path.join(share, name))))
-# The seat rides under a staged name: a share-visible GOTABWM.ELF plus the
-# seeded settings' wm=gotabwm autostarts the desktop on EVERY boot, which
-# would seat the bare-shim legs 01-03 (declare accepted -> full-viewport ->
-# the pinned coordinates all miss). Run 04 vf-mv's it into place; run 05
-# mv's it back so the next iteration's run 04 also boots seatless.
-src = os.path.join(".build", "go", "GOTABWM.ELF")
-if not os.path.exists(src):
-    sys.exit("GOTABWM.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-gotabwm.sh")
-shutil.copy(src, os.path.join(share, "SEATWM.ELF"))
-print("staged GOTABWM.ELF as SEATWM.ELF (%d bytes)"
-      % os.path.getsize(os.path.join(share, "SEATWM.ELF")))
-# The seat records each tab's bin from guessBin(declared title), and
-# "Mines"/"Solitaire" have no guessBin rows yet (that table is #2870's
-# file) — so SESSION.TABS round-trips the TITLES as the exec names and the
-# restore's re-exec looks for files literally named "Mines"/"Solitaire".
-# Staging the ELFs under those recorded names lets the restore run its
-# real reexec->adopt->state-push path today; when the guessBin rows land
-# the recorded bins become GOMINE.ELF/GOSOL.ELF and these files are inert.
-for elf, alias in (("GOMINE.ELF", "Mines"), ("GOSOL.ELF", "Solitaire")):
-    shutil.copy(os.path.join(share, elf), os.path.join(share, alias))
-print("staged title-named exec aliases Mines + Solitaire")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-games.pyar setup-01
 
 # --- run 01: the seeded win leg ------------------------------------------
 # Steps: reveal (4,4) floods 52 cells; the remaining 19 safe cells are
@@ -177,69 +142,7 @@ vgate_assert 01 serial-absent 'exited status=139'
 # Pixel probes on the raw BGRX scanout (1280x720). Window (32,32); cell
 # (x,y) plate canvas (234+28x+1, 176+28y+1, 26,26); glyph boxes are the
 # centred 8x8 inside it -> scanout offsets (+32,+32).
-vgate_assert 01 snapshot 'snap-01-*.raw' <<'PY'
-import sys
-
-W, H = 1280, 720
-raw = open(sys.argv[1], "rb").read()
-need = W * H * 4
-if len(raw) < need:
-    sys.exit("snapshot is %d bytes, want at least %d (%dx%d BGRX)"
-             % (len(raw), need, W, H))
-
-def px(x, y):
-    off = (y * W + x) * 4
-    return (raw[off + 2], raw[off + 1], raw[off])  # BGRX -> RGB
-
-BG      = (0x18, 0x20, 0x26)  # theme.Dark.Bg window fill
-SURFACE = (0x22, 0x2d, 0x35)  # revealed cell plate
-CELL    = (0x2d, 0x37, 0x48)  # hidden/flagged plate
-FLAG    = (0xf5, 0x9e, 0x0b)  # flag glyph ink
-GREEN2  = (0x22, 0xc5, 0x5e)  # number '2' ink
-BLUE1   = (0x3b, 0x82, 0xf6)  # number '1' ink
-INK     = (0xe6, 0xed, 0xf3)  # header counter ink
-TITLE   = (0x1a, 0x2b, 0x3c)  # kernel title band
-
-# Kernel chrome band over canvas rows 0..15 -> scanout rows 32..47.
-band = [px(x, y) for y in range(34, 46) for x in range(60, 700, 10)]
-if sum(1 for c in band if c == TITLE) * 2 < len(band):
-    sys.exit("title band rows are not the kernel chrome colour")
-
-def glyph_count(x0, y0, want, label):
-    n = sum(1 for y in range(y0, y0 + 8) for x in range(x0, x0 + 8)
-            if px(x, y) == want)
-    if n < 4:
-        sys.exit("%s: only %d %r px in the glyph box" % (label, n, want))
-    return n
-
-# The win auto-flags every mine: amber 'F' glyphs on (3,0) and (0,8).
-# plate (319,177) -> glyph x 328..335 -> scanout 360..367, y 218..225.
-n1 = glyph_count(360, 218, FLAG, "auto-flag at (3,0)")
-# plate (235,401) -> glyph x 244..251 -> scanout 276..283, y 442..449.
-n2 = glyph_count(276, 442, FLAG, "auto-flag at (0,8)")
-
-# Revealed number cell (4,0) '2' in green: plate (347,177) -> glyph
-# x 356..363 -> scanout 388..395, y 218..225.
-n3 = glyph_count(388, 218, GREEN2, "number '2' at (4,0)")
-
-# A revealed Surface plate with no plate-face left: cell (0,6) interior.
-surf = [px(x, y) for y in range(380, 400) for x in range(270, 290)]
-if sum(1 for c in surf if c == SURFACE) * 2 < len(surf):
-    sys.exit("cell (0,6) interior is not the revealed Surface plate")
-
-# The win header: "M 0 W" in Ink over the counter zone (canvas 8..158 x
-# 8..36 -> scanout 40..190 x 40..68). Three glyphs must paint.
-hdr = sum(1 for y in range(42, 66) for x in range(44, 190) if px(x, y) == INK)
-if hdr < 12:
-    sys.exit("only %d Ink px in the counter zone - 'M 0 W' did not paint" % hdr)
-
-# Outside the window is wallpaper: none of the app tokens may match.
-out = px(900, 400)
-if out in (BG, SURFACE, CELL, FLAG, GREEN2, BLUE1, INK, TITLE):
-    sys.exit("outside-window pixel %r collides with an app token" % (out,))
-print("gomine chrome: flags %d/%d px, '2' %d px, header %d Ink px" %
-      (n1, n2, n3, hdr))
-PY
+vgate_assert 01 snapshot-archive 'snap-01-*.raw' tools/gate/spec-support/go-games.pyar assert-01-snapshot-01
 
 # --- run 02: the loss leg -------------------------------------------------
 # First click is safe by construction (seed-1 centre exclusion), so the
@@ -323,43 +226,7 @@ vgate_assert 03 serial-absent 'exited status=139'
 # (407..447, 232..257), the red 'J' glyph at (404..412, 201..209), the
 # heart pip at (404..411, 211..218). tab0's slot is bare again — its
 # interior (scanout 60..96, 152..200) must show no card face.
-vgate_assert 03 snapshot 'snap-03-*.raw' <<'PY'
-import sys
-
-W, H = 1280, 720
-raw = open(sys.argv[1], "rb").read()
-if len(raw) < W * H * 4:
-    sys.exit("snapshot is %d bytes, want %d" % (len(raw), W * H * 4))
-
-def px(x, y):
-    off = (y * W + x) * 4
-    return (raw[off + 2], raw[off + 1], raw[off])  # BGRX -> RGB
-
-FACE    = (0xf6, 0xf3, 0xec)  # card face
-RED     = (0xb3, 0x32, 0x2c)  # heart-suit ink
-TITLE   = (0x1a, 0x2b, 0x3c)  # kernel title band
-
-band = [px(x, y) for y in range(34, 46) for x in range(60, 700, 10)]
-if sum(1 for c in band if c == TITLE) * 2 < len(band):
-    sys.exit("title band rows are not the kernel chrome colour")
-
-def count(x0, y0, w, h, want):
-    return sum(1 for y in range(y0, y0 + h) for x in range(x0, x0 + w)
-               if px(x, y) == want)
-
-for i, x in enumerate((124, 136, 148)):
-    if count(x, 60, 8, 10, FACE) < 60:
-        sys.exit("waste fan slot %d shows no card face" % i)
-if count(407, 232, 40, 25, FACE) < 800:
-    sys.exit("the JH did not land at tab5's top card frame")
-if count(404, 201, 8, 8, RED) < 10:
-    sys.exit("no red 'J' glyph at the landed card's corner")
-if count(404, 211, 7, 7, RED) < 12:
-    sys.exit("no heart pip under the landed card's rank")
-if count(60, 152, 36, 48, FACE) > 40:
-    sys.exit("tab0 still shows a card face — the move did not commit")
-print("gosol: waste fanned to 3 faces, JH landed on tab5, tab0 empty")
-PY
+vgate_assert 03 snapshot-archive 'snap-03-*.raw' tools/gate/spec-support/go-games.pyar assert-03-snapshot-01
 
 
 # --- run 04 (M145c #2798): the play + snapshot boot, seat-hosted -------------
@@ -487,63 +354,14 @@ vgate_assert 04 serial-absent 'exited status=139'
 # GOSOL's palette — felt Bg, Accent backs, card faces — holds no CELL,
 # so pre-fix (record order: GOSOL declared second and blits last) this
 # block reads ~0 and the assert goes red; post-fix it is all CELL.
-vgate_assert 04 snapshot 'snap-04-0.raw' <<'PY'
-import sys
-W, H = 1280, 720
-raw = open(sys.argv[1], "rb").read()
-if len(raw) < W * H * 4:
-    sys.exit("snapshot is %d bytes, want %d" % (len(raw), W * H * 4))
-
-def px(x, y):
-    off = (y * W + x) * 4
-    return (raw[off + 2], raw[off + 1], raw[off])
-
-CELL = (0x2d, 0x37, 0x48)  # GOMINE hidden-cell plate
-
-# Interior of cell (8,8): face rect x 641..666, y 383..408; the top two
-# rows are the Border highlight, so probe y 390..401 x 646..657.
-block = [px(x, y) for y in range(390, 402) for x in range(646, 658)]
-n = sum(1 for c in block if c == CELL)
-if n * 4 < len(block) * 3:
-    sys.exit("focused GOMINE lost the overlap: %d/%d CELL px in the "
-             "shared-viewport probe" % (n, len(block)))
-print("focused-last: GOMINE's CELL plate covers the shared viewport "
-      "(%d/%d px)" % (n, len(block)))
-PY
+vgate_assert 04 snapshot-archive 'snap-04-0.raw' tools/gate/spec-support/go-games.pyar assert-04-snapshot-01
 
 # snap-04-1: the split-V frame — the now-focused Mines pane divided
 # left/right; one pane holds the dealt GOSOL table (Accent backs at
 # (17,72)-(492,156) measured) and the other GOMINE's 16x16 board (CELL
 # plates). The probe just proves both games painted somewhere in the
 # interior rows; the byte-exact pairing lives in the run-05 compare.
-vgate_assert 04 snapshot 'snap-04-1.raw' <<'PY'
-import sys
-W, H = 1280, 720
-raw = open(sys.argv[1], "rb").read()
-if len(raw) < W * H * 4:
-    sys.exit("snapshot is %d bytes, want %d" % (len(raw), W * H * 4))
-
-def px(x, y):
-    off = (y * W + x) * 4
-    return (raw[off + 2], raw[off + 1], raw[off])
-
-CELL   = (0x2d, 0x37, 0x48)
-ACCENT = (0x3b, 0x82, 0xf6)
-
-def count(x0, x1, want):
-    return sum(1 for y in range(24, 690, 3) for x in range(x0, x1, 3)
-               if px(x, y) == want)
-
-half = (0, 640), (640, 1280)
-sides = []
-for lo, hi in half:
-    c = count(lo, hi, CELL)
-    a = count(lo, hi, ACCENT)
-    sides.append(("mine" if c > a else "sol", c, a))
-if len(set(s[0] for s in sides)) != 2:
-    sys.exit("split panes do not hold one table each: %r" % sides)
-print("split frame: %s | %s" % (sides[0], sides[1]))
-PY
+vgate_assert 04 snapshot-archive 'snap-04-1.raw' tools/gate/spec-support/go-games.pyar assert-04-snapshot-02
 
 # --- run 05 (M145c #2798): the restore boot ---------------------------------
 # No rm's and no seat exec: run 04's mv left GOTABWM.ELF on the share, so
@@ -617,79 +435,7 @@ vgate_assert 05 serial-absent 'exited status=139'
 # then its interior is byte-compared against the same side of the OTHER
 # boot's frame — same pane rect, so byte-exact means a restored table
 # repaints pixel-perfect.
-vgate_assert 05 python <<'PY'
-import os, sys
-
-rd = os.environ["RUN_DIR"]
-tag = os.environ["VG_TAG"]
-it = tag.rsplit("-", 1)[-1]
-
-def fresh(raw_name, ser_name):
-    rp = os.path.join(rd, raw_name)
-    sp = os.path.join(rd, ser_name)
-    if not os.path.exists(rp):
-        sys.exit("%s missing" % raw_name)
-    if not os.path.exists(sp):
-        sys.exit("%s missing (no serial?)" % ser_name)
-    m = os.path.getmtime(rp)
-    try:
-        born = os.stat(sp).st_birthtime
-    except AttributeError:
-        born = os.path.getmtime(sp)
-    if m < born:
-        sys.exit("%s (mtime %d) predates %s (birth %d) - stale raw"
-                 % (raw_name, m, ser_name, born))
-    return open(rp, "rb").read()
-
-pre  = fresh("snap-04-1.raw", "vm-serial-04-%s.log" % it)
-post = fresh("snap-05-0.raw", os.path.basename(os.environ["VG_SER"]))
-
-W, H = 1280, 720
-need = W * H * 4
-for name, r in (("snap-04-1", pre), ("snap-05-0", post)):
-    if len(r) < need:
-        sys.exit("%s is %d bytes, want %d" % (name, len(r), need))
-
-CELL   = bytes((0x48, 0x37, 0x2d, 0xff))
-ACCENT = bytes((0xf6, 0x82, 0x3b, 0xff))
-
-def side_sig(raw, x0, x1):
-    c = a = 0
-    for y in range(24, 690, 3):
-        for x in range(x0, x1, 3):
-            px = raw[(y * W + x) * 4:(y * W + x) * 4 + 4]
-            if px == CELL: c += 1
-            elif px == ACCENT: a += 1
-    return "mine" if c > a else "sol", c, a
-
-sides = [(0, 640), (640, 1280)]
-pre_sig  = [side_sig(pre,  *sd) for sd in sides]
-post_sig = [side_sig(post, *sd) for sd in sides]
-
-for want, label in (("mine", "GOMINE"), ("sol", "GOSOL")):
-    pi = [i for i, s in enumerate(pre_sig) if s[0] == want]
-    qi = [i for i, s in enumerate(post_sig) if s[0] == want]
-    if len(pi) != 1 or len(qi) != 1:
-        sys.exit("%s not uniquely found: pre=%r post=%r" % (label, pre_sig, post_sig))
-    i, j = pi[0], qi[0]
-    x0a, x1a = sides[i]
-    x0b, x1b = sides[j]
-    n = 0
-    first = None
-    for y in range(22, 695):
-        for x in range(3, 637):
-            oa = (y * W + (x0a + x)) * 4
-            ob = (y * W + (x0b + x)) * 4
-            if pre[oa:oa + 4] != post[ob:ob + 4]:
-                n += 1
-                if first is None:
-                    first = (x0a + x, y, pre[oa:oa + 4].hex(),
-                             x0b + x, post[ob:ob + 4].hex())
-    if n:
-        sys.exit("%s pane: %d px differ pre/post restore; first at %r"
-                 % (label, n, first))
-print("restore-exact: both split panes byte-identical pre/post")
-PY
+vgate_assert 05 python-archive tools/gate/spec-support/go-games.pyar assert-05-python-01
 
 # --- run 06 (M152d #2918): undo-in-blob + stats + chime -----------------------
 # One boot, seat-hosted on an EMPTY strip (SESSION.TABS removed so the
@@ -786,25 +532,7 @@ vgate_assert 06 serial-absent 'exited status=139'
 # asks every bound tab: both apps stage APPSTATE.<win> under their own
 # rows and the seat stores both blobs before the bundle write.
 
-vgate_setup_python <<'PY'
-# Declared LAST of this spec's setup hooks so the copy sees the armed
-# share's final state (SEATWM.ELF + the title aliases included), then
-# layers the enforce posture on top.
-import os, shutil, sys
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-enf = os.path.join(os.environ["RUN_DIR"], "enf-share")
-if os.path.exists(enf):
-    shutil.rmtree(enf)
-shutil.copytree(share, enf)
-# The seat rides under its real name on the enforce copy: runs 01-06 keep
-# it staged as SEATWM.ELF so their boots never seat, but this leg wants
-# the seat every iteration with no vf mv dance to undo.
-os.replace(os.path.join(enf, "SEATWM.ELF"), os.path.join(enf, "GOTABWM.ELF"))
-open(os.path.join(enf, "GRANTS.TXT"), "w").write("#v1 mode=enforce\n")
-open(os.path.join(enf, "SETTINGS.TXT"), "w").write("#v2\nwm=none\n")
-print("enf-share: %d files, GOTABWM.ELF in place, GRANTS.TXT mode=enforce"
-      % len(os.listdir(enf)))
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-games.pyar setup-02
 
 vgate_file script-07.txt <<'EOF'
 vf rm SESSION.TABS
@@ -876,36 +604,4 @@ vgate_assert 07 serial-absent 'exited status=139'
 # rows; SESSION.TABS holds both rows with an AS trailer carrying BOTH
 # apps' blobs (the envelope bytes ride no other channel than the staged
 # APPSTATE.<win> write); SNAPSHOT.BUNDLE exists non-empty.
-vgate_assert 07 python <<'PY'
-import os, sys
-sh = os.path.join(os.environ["RUN_DIR"], "enf-share")
-g = open(os.path.join(sh, "GRANTS.TXT")).read()
-if g != "#v1 mode=enforce\n":
-    sys.exit("enforce share GRANTS.TXT is %r — not the bare enforce header"
-             % g)
-t = open(os.path.join(sh, "SESSION.TABS"), "rb").read()
-if t[0] != 2 or t[2] != 2:
-    sys.exit("SESSION.TABS header ver=%d count=%d, want ver=2 count=2"
-             % (t[0], t[2]))
-off = 6 + 69 * t[2]
-if len(t) < off + 6 + 8 * 2 or t[off:off+2] != b"AS" or t[off+2] != 1 \
-        or t[off+3] != 2:
-    sys.exit("app_state trailer %r — want AS ver=1 count=2"
-             % t[off:off+6])
-# The trailer interleaves 8-byte entries with their blobs: ent{row,
-# appver, _, _, len LE} then len bytes, per stored state.
-pos = off + 6
-lens = []
-for i in range(2):
-    ent = t[pos:pos+8]
-    ln = int.from_bytes(ent[4:8], "little")
-    pos += 8 + ln
-    lens.append(ln)
-if pos > len(t) or any(ln == 0 for ln in lens):
-    sys.exit("trailer blobs truncated or empty: lens=%r tail=%d"
-             % (lens, len(t) - pos))
-if not os.path.getsize(os.path.join(sh, "SNAPSHOT.BUNDLE")):
-    sys.exit("SNAPSHOT.BUNDLE missing or empty")
-print("enforce leg: GRANTS.TXT mode=enforce; SESSION.TABS 2 rows, AS "
-      "blobs %d+%d bytes; bundle present" % tuple(lens))
-PY
+vgate_assert 07 python-archive tools/gate/spec-support/go-games.pyar assert-07-python-01

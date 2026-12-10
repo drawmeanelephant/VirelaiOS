@@ -134,133 +134,7 @@ vgate_file script-posture.txt <<'EOF'
 exec -u2000 AGENTD.ELF
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-run = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
-sys.path.insert(0, os.path.join("tools", "agentctl"))
-import agentctl
-for name, cmd in (
-    ("AGENTD.ELF", "bash tools/go/build-agentd.sh"),
-    ("GOSH.ELF", "bash tools/go/build-gosh.sh"),
-    ("GOTABWM.ELF", "bash tools/go/build-gotabwm.sh"),
-    ("GOCALC.ELF", "bash tools/go/build-gocalc.sh"),
-    ("GOEDIT.ELF", "bash tools/go/build-goedit.sh"),
-    ("WMRPCPROBE.ELF", "bash tools/go/build-web.sh wmrpcprobe WMRPCPROBE"),
-):
-    src = os.path.join(".build", "go", name)
-    if not os.path.isfile(src):
-        sys.exit(name + " missing (expected " + src + ") - build it first: " + cmd)
-    shutil.copy(src, os.path.join(share, name))
-# wm=none: the seat is exec'd explicitly (live-rfb pattern).
-open(os.path.join(share, "SETTINGS.TXT"), "w").write("#v2\nwm=none\n")
-# The five pinned agents: devin holds every cap, viewer process only,
-# bobby is listed AND revoked (revocation wins over listing, ADR 0052 D1),
-# watcher window only (run 18's cap-split leg), and mcp holds
-# file+process+window+term but not input (run 23's MCP capability denial).
-SEEDS = {"devin": "0a" * 32, "viewer": "0b" * 32, "bobby": "0c" * 32,
-         "watcher": "0d" * 32, "mcp": "0e" * 32}
-PUBS = {a: agentctl.ed_public_key(bytes.fromhex(s)).hex()
-        for a, s in SEEDS.items()}
-agents_txt = (
-    "#v1\n"
-    "agent=devin key=%s caps=file,process,window,term,input\n" % PUBS["devin"]
-    + "agent=viewer key=%s caps=process\n" % PUBS["viewer"]
-    + "agent=bobby key=%s caps=file\n" % PUBS["bobby"]
-    + "revoked=%s\n" % PUBS["bobby"]
-    + "agent=watcher key=%s caps=window\n" % PUBS["watcher"]
-    + "agent=mcp key=%s caps=file,process,window,term\n" % PUBS["mcp"]
-)
-open(os.path.join(share, "AGENTS.TXT"), "w").write(agents_txt)
-# The pinned-vector secret (ASCII 'a5' x 32) app-bound to AGENTD.ELF and
-# GOTOP.ELF (ADR 0052 D4 — the allowlist widened when the viewer landed);
-# the image must be uid_system-owned with no non-owner write for the
-# binding to be served (ADR 0024 D5/M97g). agent-hmac is the M109c
-# receipt key + the no-credential posture probe — the door key is
-# Ed25519 now.
-KEY = "a5" * 32
-secrets = "#v1\n" + "agent-hmac\t2000\t" + KEY + "\tAGENTD.ELF,GOTOP.ELF\n"
-open(os.path.join(share, "SECRETS.TXT"), "w").write(secrets)
-open(os.path.join(share, "OWNERS.TXT"), "w").write(
-    "#v1\nAGENTD.ELF\t644\t0\t-\nAGENTS.TXT\t444\t0\t-\n"
-)
-agent_dir = os.path.join(share, "AGENT")
-os.makedirs(agent_dir, exist_ok=True)
-os.makedirs(os.path.join(agent_dir, "AUDIT"), exist_ok=True)
-os.makedirs(os.path.join(agent_dir, "SUB"), exist_ok=True)
-# M139b run 15: GOEDIT's defaultPath is /host/EDIT/SEED.TXT — the typed
-# text splices into the buffer but is never saved, so the share file
-# stays at its staged bytes.
-ed = os.path.join(share, "EDIT")
-os.makedirs(ed, exist_ok=True)
-open(os.path.join(ed, "SEED.TXT"), "wb").write(b"seed-line\n")
-open(os.path.join(agent_dir, "SEED.TXT"), "wb").write(agentctl.SEED_BYTES)
-open(os.path.join(agent_dir, "BIG.BIN"), "wb").write(b"\x00" * 4097)
-open(os.path.join(agent_dir, "SUB", "DEEP.TXT"), "wb").write(agentctl.DEEP_BYTES)
-open(os.path.join(agent_dir, "WIDE.TXT"), "wb").write(agentctl.wide_bytes())
-# The harness key files (never argv) and the file-content expectations.
-for agent, seed in SEEDS.items():
-    open(os.path.join(run, agent + ".key"), "w").write(agent + " " + seed + "\n")
-open(os.path.join(run, "hello-expect.txt"), "wb").write(agentctl.PAYLOAD)
-open(os.path.join(run, "nested-expect.txt"), "wb").write(agentctl.NESTED_PAYLOAD)
-open(os.path.join(run, "secrets-expect.txt"), "w").write(secrets)
-open(os.path.join(run, "agents-expect.txt"), "w").write(agents_txt)
-# The posture legs each get a complete alternate share a run's own
-# --cvc-file selects: 07 no agent-hmac row, 08 no AGENT/, 12 no
-# AGENTS.TXT, 13 a malformed keyring, 14 no AGENT/AUDIT lane. Every leg
-# keeps everything else in place so exactly one check fires.
-elf = os.path.join(".build", "go", "AGENTD.ELF")
-
-
-def stage_alt(tag, secrets_rows, agents, agent_files, audit):
-    alt = os.path.join(run, tag + "-share")
-    os.makedirs(alt, exist_ok=True)
-    shutil.copy(elf, os.path.join(alt, "AGENTD.ELF"))
-    own = "#v1\nAGENTD.ELF\t644\t0\t-\n"
-    if agents is not None:
-        own += "AGENTS.TXT\t444\t0\t-\n"
-        open(os.path.join(alt, "AGENTS.TXT"), "w").write(agents)
-    open(os.path.join(alt, "OWNERS.TXT"), "w").write(own)
-    open(os.path.join(alt, "SECRETS.TXT"), "w").write(secrets_rows)
-    if agent_files is not None:
-        ad = os.path.join(alt, "AGENT")
-        os.makedirs(ad, exist_ok=True)
-        for rel, body in agent_files:
-            dst = os.path.join(ad, rel)
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            open(dst, "wb").write(body)
-        if audit:
-            os.makedirs(os.path.join(ad, "AUDIT"), exist_ok=True)
-    return alt
-
-
-base_files = [("SEED.TXT", agentctl.SEED_BYTES),
-              ("SUB/DEEP.TXT", agentctl.DEEP_BYTES)]
-stage_alt("nocred", "#v1\n", agents_txt, base_files, audit=True)
-stage_alt("noroot", secrets, agents_txt, None, audit=False)
-stage_alt("nokeyring", secrets, None, base_files, audit=True)
-stage_alt("badkeyring", secrets, "this is not a keyring\n", base_files, audit=True)
-stage_alt("noaudit", secrets, agents_txt, base_files, audit=False)
-# R4-F1 (#3390) runs 19/20 — the unprovisioned-name negatives. `unprov`
-# has NO OWNERS.TXT and NO AGENTD.ELF: a uid_user guest plants the file
-# inside the boot itself (the issue's exact path — create lands the
-# default uid_user owner because nothing mints a row). `userown` carries
-# the real image but pins it uid_user — a row that exists yet is no
-# provision. Both must refuse every exec under the recorded name.
-unprov = os.path.join(run, "unprov-share")
-os.makedirs(unprov, exist_ok=True)
-shutil.copy(os.path.join(".build", "go", "GOSH.ELF"), os.path.join(unprov, "GOSH.ELF"))
-open(os.path.join(unprov, "PLANT.SH"), "w").write(
-    "echo planted-agentd-image-by-a-uid_user-guest > /host/AGENTD.ELF\n"
-    "echo plant-done\n"
-    "exec AGENTD.ELF\n")
-userown = os.path.join(run, "userown-share")
-os.makedirs(userown, exist_ok=True)
-shutil.copy(elf, os.path.join(userown, "AGENTD.ELF"))
-open(os.path.join(userown, "OWNERS.TXT"), "w").write(
-    "#v1\nAGENTD.ELF\t644\t1000\t-\n")
-print("staged agentd share (5 agents, seed %d bytes)" % len(agentctl.SEED_BYTES))
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-agentd.pyar setup-01
 
 # Runs 19/20 (R4-F1 #3390): the plant runs inside the guest — GOSH
 # (-c, headless) sources PLANT.SH, which creates /host/AGENTD.ELF as
@@ -327,82 +201,14 @@ vgate_assert 01 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0
 vgate_assert 01 serial-absent 'agentctl-payload-sentinel-44'
 vgate_assert 01 serial-absent 'agentctl-stdout-sentinel-44'
 vgate_assert 01 serial-absent 'agentd: auth fail'
-vgate_assert 01 python <<'PY'
-import os, sys
-run = os.environ["RUN_DIR"]
-out = open(os.path.join(run, "run-01.out"), errors="replace").read()
-for secret in (
-    "a5" * 32, "0a" * 32, "0b" * 32, "0c" * 32,
-    "agentctl-payload-sentinel-44",
-    "agentctl-stdout-sentinel-44",
-    "agentctl-nested-payload-sentinel-52",
-):
-    if secret in out:
-        sys.exit("FAIL: a never-logged value reached the runner output")
-share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
-names = set(os.listdir(os.path.join(share, "AGENT")))
-if names != {"SEED.TXT", "BIG.BIN", "HELLO.TXT", "WIDE.TXT", "SUB", "AUDIT"}:
-    sys.exit("FAIL: AGENT/ listing drifted: %r" % sorted(names))
-sub = set(os.listdir(os.path.join(share, "AGENT", "SUB")))
-if sub != {"DEEP.TXT", "NEW.TXT"}:
-    sys.exit("FAIL: AGENT/SUB listing drifted: %r" % sorted(sub))
-if os.path.exists(os.path.join(share, "AGENTD.OUT")):
-    sys.exit("FAIL: AGENTD.OUT was left on the share")
-have = open(os.path.join(share, "SECRETS.TXT"), "rb").read()
-want = open(os.path.join(run, "secrets-expect.txt"), "rb").read()
-if have != want:
-    sys.exit("FAIL: SECRETS.TXT changed on the share")
-have = open(os.path.join(share, "AGENTS.TXT"), "rb").read()
-want = open(os.path.join(run, "agents-expect.txt"), "rb").read()
-if have != want:
-    sys.exit("FAIL: AGENTS.TXT changed on the share")
-print("run-01 share hygiene ok")
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/go-agentd.pyar assert-01-python-01
 
 # M109c: the journey's dispatch receipts land in AGENT/AUDIT/ — allowed
 # and refused alike, every one MAC-verified under the agent-hmac row, and
 # no payload bytes (size+sha256_8 only; the cmd text exception is the
 # ADR's own). The lane caps at 64 files, so asserts are set-membership,
 # not counts.
-vgate_assert 01 python <<'PY'
-import hashlib, hmac, json, os, sys
-run = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
-adir = os.path.join(share, "AGENT", "AUDIT")
-names = sorted(n for n in os.listdir(adir)
-               if n.startswith("RCPT-") and not n.endswith("~"))
-if not names:
-    sys.exit("FAIL: no receipts in AGENT/AUDIT: %r" % os.listdir(adir))
-if len(names) > 64:
-    sys.exit("FAIL: audit bound exceeded: %d files" % len(names))
-KEY = b"a5" * 32
-seen = set()
-for n in names:
-    body = open(os.path.join(adir, n), "rb").read()
-    if b"agentctl-payload-sentinel-44" in body or b"agentctl-nested-payload-sentinel-52" in body:
-        sys.exit("FAIL: payload bytes reached receipt %s" % n)
-    lines = body.split(b"\n")
-    if len(lines) != 3 or lines[2] != b"":
-        sys.exit("FAIL: receipt %s is not two lines" % n)
-    want = hmac.new(KEY, lines[0], hashlib.sha256).hexdigest().encode()
-    if lines[1] != want:
-        sys.exit("FAIL: receipt %s MAC mismatch" % n)
-    r = json.loads(lines[0])
-    seen.add((r.get("agent"), r.get("verb"), r.get("result")))
-for need in (
-    ("devin", "fs.write", "ok"),
-    ("devin", "fs.read", "path_rejected"),
-    ("devin", "gosh.run", "timed_out"),
-    ("devin", "gosh.spawn", "ok"),
-):
-    if need not in seen:
-        sys.exit("FAIL: no %r receipt; saw %r" % (need, sorted(seen)))
-if not any(a == "devin" and v == "session" for a, v, _ in seen):
-    sys.exit("FAIL: no session-frame receipt; saw %r" % sorted(seen))
-if not any(r == "unknown_verb" for _, _, r in seen):
-    sys.exit("FAIL: no unknown_verb receipt; saw %r" % sorted(seen))
-print("run-01 audit ok: %d receipts, all MAC'd, refusals included" % len(names))
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/go-agentd.pyar assert-01-python-02
 
 # ---- 02: wrong signature -> auth_failed, damped relisten ----------------------
 # Runs 02-03 assert probe status=1 on purpose: the harness exits hard after
@@ -573,38 +379,7 @@ vgate_assert 09 serial-absent '[EXC] parking:'
 # M109c: the cap-absent refusals are receipted too — viewer's session on a
 # small share (no rotation) shows open, the allowed proc.list, the five
 # named cap_required results, and the close, all MAC-verified.
-vgate_assert 09 python <<'PY2'
-import hashlib, hmac, json, os, sys
-run = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
-adir = os.path.join(share, "AGENT", "AUDIT")
-names = sorted(n for n in os.listdir(adir) if n.startswith("RCPT-"))
-if not names:
-    sys.exit("FAIL: no receipts in AGENT/AUDIT")
-KEY = b"a5" * 32
-seen = set()
-for n in names:
-    body = open(os.path.join(adir, n), "rb").read().split(b"\n")
-    if len(body) != 3 or body[1] != hmac.new(KEY, body[0], hashlib.sha256).hexdigest().encode():
-        sys.exit("FAIL: receipt %s malformed or MAC-bad" % n)
-    r = json.loads(body[0])
-    seen.add((r.get("agent"), r.get("verb"), r.get("result")))
-for need in (
-    # The open receipt now names the authenticated agent (F3, #3391).
-    ("viewer", "session", "ok"),
-    ("viewer", "proc.list", "ok"),
-    ("viewer", "fs.read", "cap_required:file"),
-    ("viewer", "fs.write", "cap_required:file"),
-    ("viewer", "ui.windows", "cap_required:window"),
-    ("viewer", "ui.screenshot", "cap_required:window"),
-    ("viewer", "ui.input", "cap_required:input"),
-    ("viewer", "gosh.run", "cap_required:term"),
-    ("viewer", "session", "client_close"),
-):
-    if need not in seen:
-        sys.exit("FAIL: no %r receipt; saw %r" % (need, sorted(seen)))
-print("run-09 audit ok: %d receipts incl. the cap_required matrix" % len(names))
-PY2
+vgate_assert 09 python-archive tools/gate/spec-support/go-agentd.pyar assert-09-python-01
 
 # ---- 10: a revoked credential refuses by name --------------------------------
 # bobby's row is listed AND revoked: the signature is valid under the
@@ -635,25 +410,7 @@ vgate_assert 10 serial-absent '[EXC] parking:'
 
 # M109c: a refused credential is receipted by name — the claimed agent id
 # and its agent_revoked verdict are on the share, MAC-verified.
-vgate_assert 10 python <<'PY2'
-import hashlib, hmac, json, os, sys
-run = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
-adir = os.path.join(share, "AGENT", "AUDIT")
-names = sorted(n for n in os.listdir(adir) if n.startswith("RCPT-"))
-KEY = b"a5" * 32
-seen = set()
-for n in names:
-    body = open(os.path.join(adir, n), "rb").read().split(b"\n")
-    if len(body) != 3 or body[1] != hmac.new(KEY, body[0], hashlib.sha256).hexdigest().encode():
-        sys.exit("FAIL: receipt %s malformed or MAC-bad" % n)
-    r = json.loads(body[0])
-    ev = (r.get("args") or {}).get("event", "")
-    seen.add((r.get("agent"), r.get("verb"), ev, r.get("result")))
-if ("bobby", "session", "auth_fail", "agent_revoked") not in seen:
-    sys.exit("FAIL: no bobby agent_revoked receipt; saw %r" % sorted(seen))
-print("run-10 audit ok: revoked credential receipted by name")
-PY2
+vgate_assert 10 python-archive tools/gate/spec-support/go-agentd.pyar assert-10-python-01
 
 # ---- 11: an unlisted id refuses by name ---------------------------------------
 vgate_run 11 -- \
@@ -680,25 +437,7 @@ vgate_assert 11 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0
 vgate_assert 11 serial-absent '[EXC] parking:'
 
 # M109c: an unlisted id is receipted by the name it claimed.
-vgate_assert 11 python <<'PY2'
-import hashlib, hmac, json, os, sys
-run = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
-adir = os.path.join(share, "AGENT", "AUDIT")
-names = sorted(n for n in os.listdir(adir) if n.startswith("RCPT-"))
-KEY = b"a5" * 32
-seen = set()
-for n in names:
-    body = open(os.path.join(adir, n), "rb").read().split(b"\n")
-    if len(body) != 3 or body[1] != hmac.new(KEY, body[0], hashlib.sha256).hexdigest().encode():
-        sys.exit("FAIL: receipt %s malformed or MAC-bad" % n)
-    r = json.loads(body[0])
-    ev = (r.get("args") or {}).get("event", "")
-    seen.add((r.get("agent"), r.get("verb"), ev, r.get("result")))
-if ("mallory", "session", "auth_fail", "agent_unknown") not in seen:
-    sys.exit("FAIL: no mallory agent_unknown receipt; saw %r" % sorted(seen))
-print("run-11 audit ok: unknown id receipted by claimed name")
-PY2
+vgate_assert 11 python-archive tools/gate/spec-support/go-agentd.pyar assert-11-python-01
 
 # ---- 12: no AGENTS.TXT refuses no-keyring before any Listen -------------------
 vgate_run 12 -- \
@@ -785,33 +524,7 @@ vgate_assert 15 serial-absent '[EXC] parking:'
 # M139b: the ui.input dispatches are receipted — the applied batch AND
 # the named refusals — and the receipts carry win/events only, never the
 # event bytes.
-vgate_assert 15 python <<'PY2'
-import hashlib, hmac, json, os, sys
-run = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
-adir = os.path.join(share, "AGENT", "AUDIT")
-names = sorted(n for n in os.listdir(adir) if n.startswith("RCPT-"))
-if not names:
-    sys.exit("FAIL: no receipts in AGENT/AUDIT")
-KEY = b"a5" * 32
-seen = set()
-for n in names:
-    body = open(os.path.join(adir, n), "rb").read().split(b"\n")
-    if len(body) != 3 or body[1] != hmac.new(KEY, body[0], hashlib.sha256).hexdigest().encode():
-        sys.exit("FAIL: receipt %s malformed or MAC-bad" % n)
-    r = json.loads(body[0])
-    seen.add((r.get("agent"), r.get("verb"), r.get("result")))
-    if r.get("verb") == "ui.input" and b"usage" in body[0]:
-        sys.exit("FAIL: receipt %s logged event bytes" % n)
-for need in (
-    ("devin", "ui.input", "ok"),
-    ("devin", "ui.input", "agent_input_no_focus"),
-    ("devin", "ui.input", "too_large"),
-):
-    if need not in seen:
-        sys.exit("FAIL: no %r receipt; saw %r" % (need, sorted(seen)))
-print("run-15 audit ok: %d receipts incl. ui.input" % len(names))
-PY2
+vgate_assert 15 python-archive tools/gate/spec-support/go-agentd.pyar assert-15-python-01
 
 # ---- 16: ui.screenshot scale=1 — the full-resolution read (#2977) --------------
 # Card #2977 (ADR 0044 D3 amendment): ui.screenshot takes an optional
@@ -855,31 +568,7 @@ vgate_assert 16 serial-absent '[EXC] parking:'
 # same run's scale=8 capture — same source pixels, same conversion — to
 # within a small per-channel tolerance (a repaint may land between the
 # two reads). At most 5% of thumbnail pixels may drift.
-vgate_assert 16 python <<'PY'
-import os, sys
-run = os.environ["RUN_DIR"]
-full = open(os.path.join(run, "shot-full.rgb565"), "rb").read()
-thumb = open(os.path.join(run, "shot-thumb.rgb565"), "rb").read()
-W, H, TW, TH = 1280, 720, 160, 90
-if len(full) != W * H * 2:
-    sys.exit("FAIL: full frame is %d bytes" % len(full))
-if len(thumb) != TW * TH * 2:
-    sys.exit("FAIL: thumb frame is %d bytes" % len(thumb))
-drift = 0
-for ty in range(TH):
-    for tx in range(TW):
-        fo = (ty * 8 * W + tx * 8) * 2
-        to = (ty * TW + tx) * 2
-        fv = full[fo] | full[fo + 1] << 8
-        tv = thumb[to] | thumb[to + 1] << 8
-        if abs(((fv >> 11) & 31) - ((tv >> 11) & 31)) > 1 \
-                or abs(((fv >> 5) & 63) - ((tv >> 5) & 63)) > 1 \
-                or abs((fv & 31) - (tv & 31)) > 1:
-            drift += 1
-if drift > TW * TH // 20:
-    sys.exit("FAIL: downsample drifted on %d px" % drift)
-print("run-16 frame ok: %d B streamed, %d px drift" % (len(full), drift))
-PY
+vgate_assert 16 python-archive tools/gate/spec-support/go-agentd.pyar assert-16-python-01
 
 # ---- 17: card #2985 — ui.geometry query/sash/move over kind 30 -----------------
 # devin holds window+input. GOCALC and GOEDIT exec together on the first
@@ -925,57 +614,11 @@ vgate_assert 17 serial-absent '[EXC] parking:'
 # Every AGENTCTL geom line must name the rect the seat's own layout line
 # reports for the same window id — the query is the seat's geometry, not
 # a second opinion.
-vgate_assert 17 python <<'PY'
-import os, re, sys
-run = os.environ["RUN_DIR"]
-out = open(os.path.join(run, "run-17.out"), errors="replace").read()
-
-ser = None
-for name in ("vm-serial-17.log", "serial.log"):
-    p = os.path.join(run, name)
-    if os.path.isfile(p):
-        ser = open(p, errors="replace").read()
-        break
-if ser is None:
-    sys.exit("FAIL: no run-17 serial log in RUN_DIR")
-geom = re.findall(r"AGENTCTL: geom tab=(\d+) x=(\d+) y=(\d+) w=(\d+) h=(\d+)", out)
-if len(geom) < 4:
-    sys.exit("FAIL: too few geom lines: %r" % geom)
-for tab, x, y, w, h in geom:
-    want = ("gotabwm: layout tab=%s .*x=%s y=%s w=%s h=%s" % (tab, x, y, w, h))
-    if not re.search(want, ser):
-        sys.exit("FAIL: no layout line matching %r" % want)
-print("run-17 geometry matches the seat layout lines: %d queries" % len(geom))
-PY
+vgate_assert 17 python-archive tools/gate/spec-support/go-agentd.pyar assert-17-python-01
 
 # The ui.geometry dispatches are receipted — the applied ops AND the
 # named refusals.
-vgate_assert 17 python <<'PY2'
-import hashlib, hmac, json, os, sys
-run = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
-adir = os.path.join(share, "AGENT", "AUDIT")
-names = sorted(n for n in os.listdir(adir) if n.startswith("RCPT-"))
-if not names:
-    sys.exit("FAIL: no receipts in AGENT/AUDIT")
-KEY = b"a5" * 32
-seen = set()
-for n in names:
-    body = open(os.path.join(adir, n), "rb").read().split(b"\n")
-    if len(body) != 3 or body[1] != hmac.new(KEY, body[0], hashlib.sha256).hexdigest().encode():
-        sys.exit("FAIL: receipt %s malformed or MAC-bad" % n)
-    r = json.loads(body[0])
-    seen.add((r.get("agent"), r.get("verb"), r.get("result")))
-for need in (
-    ("devin", "ui.geometry", "ok"),
-    ("devin", "ui.geometry", "win_geometry_bad_op"),
-    ("devin", "ui.geometry", "win_geometry_no_window"),
-    ("devin", "ui.geometry", "bad_request"),
-):
-    if need not in seen:
-        sys.exit("FAIL: no %r receipt; saw %r" % (need, sorted(seen)))
-print("run-17 audit ok: %d receipts incl. ui.geometry" % len(names))
-PY2
+vgate_assert 17 python-archive tools/gate/spec-support/go-agentd.pyar assert-17-python-02
 
 # ---- 18: card #2985 — the cap split + the non-AGENTD sender --------------------
 # watcher declares `window` only: query serves (observation), move and
@@ -1013,36 +656,7 @@ vgate_assert 18 serial-absent '[EXC] parking:'
 
 # The watcher's dispatches are receipted too — query ok and both
 # cap_required:input refusals.
-vgate_assert 18 python <<'PY2'
-import hashlib, hmac, json, os, sys
-run = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
-adir = os.path.join(share, "AGENT", "AUDIT")
-names = sorted(n for n in os.listdir(adir) if n.startswith("RCPT-"))
-if not names:
-    sys.exit("FAIL: no receipts in AGENT/AUDIT")
-KEY = b"a5" * 32
-seen = set()
-cap_recs = []
-for n in names:
-    body = open(os.path.join(adir, n), "rb").read().split(b"\n")
-    if len(body) != 3 or body[1] != hmac.new(KEY, body[0], hashlib.sha256).hexdigest().encode():
-        sys.exit("FAIL: receipt %s malformed or MAC-bad" % n)
-    r = json.loads(body[0])
-    seen.add((r.get("agent"), r.get("verb"), r.get("result")))
-    if (r.get("agent"), r.get("verb"), r.get("result")) == (
-            "watcher", "ui.geometry", "cap_required:input"):
-        cap_recs.append(r)
-for need in (
-    ("watcher", "ui.geometry", "ok"),
-    ("watcher", "ui.geometry", "cap_required:input"),
-):
-    if need not in seen:
-        sys.exit("FAIL: no %r receipt; saw %r" % (need, sorted(seen)))
-if len(cap_recs) != 2:
-    sys.exit("FAIL: want exactly 2 cap_required:input receipts; saw %r" % sorted(seen))
-print("run-18 audit ok: %d receipts incl. the cap split" % len(names))
-PY2
+vgate_assert 18 python-archive tools/gate/spec-support/go-agentd.pyar assert-18-python-01
 
 # ---- 19: R4-F1 #3390 — in-guest plant + exec must not bind the name --------
 # The issue's path verbatim: a boot with no provisioned AGENTD.ELF. GOSH
@@ -1087,33 +701,7 @@ vgate_assert 20 serial-absent 'exec: loaded AGENTD.ELF'
 # (`agentd: audit full`), and every dispatch after refuses audit_full
 # rather than run unreceipted — the trail goes silent only because the
 # verbs stop, never silently.
-vgate_setup_python <<'PY'
-import os, sys
-rd = os.environ["RUN_DIR"]
-alt = os.path.join(rd, "auditro-share")
-sys.path.insert(0, os.path.join(os.getcwd(), "tools", "agentctl"))
-import agentctl
-elf = os.path.join(".build", "go", "AGENTD.ELF")
-if not os.path.exists(elf):
-    sys.exit("AGENTD.ELF missing - build it first")
-import shutil
-os.makedirs(alt, exist_ok=True)
-shutil.copy(elf, os.path.join(alt, "AGENTD.ELF"))
-pub = agentctl.ed_public_key(bytes.fromhex("0a" * 32)).hex()
-open(os.path.join(alt, "AGENTS.TXT"), "w").write(
-    "#v1\nagent=devin key=%s caps=file,process,window,term,input\n" % pub)
-open(os.path.join(alt, "OWNERS.TXT"), "w").write("#v1\nAGENTD.ELF\t644\t0\t-\n")
-KEY = "a5" * 32
-open(os.path.join(alt, "SECRETS.TXT"), "w").write(
-    "#v1\nagent-hmac\t2000\t" + KEY + "\tAGENTD.ELF,GOTOP.ELF\n")
-ad = os.path.join(alt, "AGENT")
-os.makedirs(ad, exist_ok=True)
-open(os.path.join(ad, "SEED.TXT"), "wb").write(agentctl.SEED_BYTES)
-adir = os.path.join(ad, "AUDIT")
-os.makedirs(adir, exist_ok=True)
-os.chmod(adir, 0o555)  # the full-share posture: every receipt write refuses
-print("staged auditro-share (read-only AUDIT lane)")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-agentd.pyar setup-02
 
 vgate_run 21 -- \
     --net '$RUN_DIR/cap.bin' --net-arp-respond 10.0.0.2 \
@@ -1138,14 +726,7 @@ vgate_assert 21 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0
 vgate_assert 21 serial-absent '[EXC] parking:'
 
 # The dead lane writes nothing — the refused session leaves no receipts.
-vgate_assert 21 python <<'PY'
-import os, sys
-adir = os.path.join(os.environ["RUN_DIR"], "auditro-share", "AGENT", "AUDIT")
-names = [n for n in os.listdir(adir)]
-if names:
-    sys.exit("FAIL: dead lane wrote receipts: %r" % names)
-print("run-21 audit ok: read-only lane wrote 0 receipts, verbs refused audit_full")
-PY
+vgate_assert 21 python-archive tools/gate/spec-support/go-agentd.pyar assert-21-python-01
 
 # ---- 22: #3391 F3/F8 — connect-spam cannot evict the lane's evidence --------
 # spamaudit-share carries 30 real older-epoch receipts. The spam client
@@ -1155,45 +736,7 @@ PY
 # pre-auth payload answers auth_required — the run's deterministic end
 # marker. Mid-boot, script3 clones foreign + lowercase junk into the
 # lane: the per-emit re-list counts and rotates it ahead of evidence.
-vgate_setup_python <<'PY'
-import hashlib, hmac, json, os, sys
-rd = os.environ["RUN_DIR"]
-alt = os.path.join(rd, "spamaudit-share")
-sys.path.insert(0, os.path.join(os.getcwd(), "tools", "agentctl"))
-import agentctl
-import shutil
-elf = os.path.join(".build", "go", "AGENTD.ELF")
-if not os.path.exists(elf):
-    sys.exit("AGENTD.ELF missing - build it first")
-os.makedirs(alt, exist_ok=True)
-shutil.copy(elf, os.path.join(alt, "AGENTD.ELF"))
-pub = agentctl.ed_public_key(bytes.fromhex("0a" * 32)).hex()
-open(os.path.join(alt, "AGENTS.TXT"), "w").write(
-    "#v1\nagent=devin key=%s caps=file,process,window,term,input\n" % pub)
-open(os.path.join(alt, "OWNERS.TXT"), "w").write("#v1\nAGENTD.ELF\t644\t0\t-\n")
-KEY = "a5" * 32
-open(os.path.join(alt, "SECRETS.TXT"), "w").write(
-    "#v1\nagent-hmac\t2000\t" + KEY + "\tAGENTD.ELF,GOTOP.ELF\n")
-ad = os.path.join(alt, "AGENT")
-adir = os.path.join(ad, "AUDIT")
-os.makedirs(adir, exist_ok=True)
-open(os.path.join(ad, "SEED.TXT"), "wb").write(agentctl.SEED_BYTES)
-# 30 real receipts from an older boot — the evidence spam must not evict.
-def rcpt(seq):
-    line = ('{"seq":%d,"epoch":"b0000001","agent":"devin","verb":"fs.read",'
-            '"args":{"path":"SEED.TXT"},"ts":1,"mono":1,"result":"ok"}' % seq)
-    mac = hmac.new(KEY.encode(), line.encode(), hashlib.sha256).hexdigest()
-    return (line + "\n" + mac + "\n").encode()
-for i in range(1, 31):
-    open(os.path.join(adir, "RCPT-b0000001-%08x" % i), "wb").write(rcpt(i))
-# The spam payload: a listed id with an all-zero signature (auth_failed).
-open(os.path.join(rd, "badauth.bin"), "wb").write(
-    b'{"agent":"devin","auth":"' + b"0" * 128 + b'"}\n')
-# The ender payload: a pre-auth request (auth_required).
-open(os.path.join(rd, "preauth.bin"), "wb").write(
-    b'{"id":1,"verb":"proc.list"}\n')
-print("staged spamaudit-share (30 evidence receipts) + payloads")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-agentd.pyar setup-03
 
 # The plants run while the spam sessions cycle: lowercase receipt-shaped
 # names and plain junk, cloned into the lane mid-boot (F8's hole was that
@@ -1246,41 +789,7 @@ vgate_assert 22 serial-absent '[EXC] parking:'
 # F3+F8: 41 refused sessions produced <= ~8 coalesced auth_fail receipts
 # (one per auditRefuseBatch plus the boot's first), all 30 staged
 # evidence receipts survive, and the lane never passed its 64 bound.
-vgate_assert 22 python <<'PY'
-import hashlib, hmac, json, os, sys
-rd = os.environ["RUN_DIR"]
-adir = os.path.join(rd, "spamaudit-share", "AGENT", "AUDIT")
-names = os.listdir(adir)
-if len(names) > 64:
-    sys.exit("FAIL: lane grew past the bound: %d files" % len(names))
-KEY = b"a5" * 32
-staged = [n for n in names if n.startswith("RCPT-b0000001-")]
-if len(staged) != 30:
-    sys.exit("FAIL: evidence evicted: %d/30 staged receipts remain" % len(staged))
-n_fail, covered = 0, 0
-for n in names:
-    body = open(os.path.join(adir, n), "rb").read().split(b"\n")
-    if len(body) != 3:
-        continue  # planted junk is not a receipt
-    if body[1] != hmac.new(KEY, body[0], hashlib.sha256).hexdigest().encode():
-        sys.exit("FAIL: unverifiable receipt %s on the lane" % n)
-    r = json.loads(body[0])
-    if (r.get("args") or {}).get("event") == "auth_fail":
-        n_fail += 1
-        covered += int((r.get("args") or {}).get("n", 1))
-ser = open(os.environ["VG_SER"], errors="replace").read()
-sessions = ser.count("agentd: accepted")
-if sessions < 40:
-    sys.exit("FAIL: only %d refused sessions ran" % sessions)
-if covered < sessions:
-    sys.exit("FAIL: receipts cover %d of %d refused sessions" % (covered, sessions))
-if n_fail > (sessions // 8) + 1:
-    sys.exit("FAIL: %d auth_fail receipts for %d sessions — not coalesced"
-             % (n_fail, sessions))
-print("run-22 audit ok: %d refused sessions -> %d auth_fail receipts "
-      "(n covered %d), 30/30 evidence kept, lane %d/64"
-      % (sessions, n_fail, covered, len(names)))
-PY
+vgate_assert 22 python-archive tools/gate/spec-support/go-agentd.pyar assert-22-python-01
 
 # ---- 23: #4004 — the bounded MCP adapter over the unchanged wire -------------
 # `agentctl_mcp.py stream-selftest` is the runner stream child: it spawns
@@ -1332,15 +841,4 @@ vgate_assert 23 serial-absent '[EXC] parking:'
 # The adapter's own redaction check runs inside the stream child; this
 # python half proves the runner output the gate captures stayed clean of
 # the seed, file payload and command stdout too.
-vgate_assert 23 python <<'PY'
-import os, sys
-out = open(os.path.join(os.environ["RUN_DIR"], "run-23.out"), errors="replace").read()
-for secret in (
-    "0e" * 32,
-    "agentctl-payload-sentinel-44",
-    "agentctl-stdout-sentinel-44",
-):
-    if secret in out:
-        sys.exit("FAIL: a never-logged MCP value reached the runner output")
-print("run-23 MCP redaction ok")
-PY
+vgate_assert 23 python-archive tools/gate/spec-support/go-agentd.pyar assert-23-python-01

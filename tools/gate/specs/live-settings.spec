@@ -37,11 +37,4 @@ vgate_assert B serial-contains "hostname=elephant-box"
 vgate_assert B serial-contains "elephant>"
 vgate_assert B serial-absent "[EXC] parking:"
 
-vgate_assert B python <<'PY'
-import os
-p = os.path.join(os.environ["VG_SHARE"], "SETTINGS.TXT")
-assert os.path.exists(p), "SETTINGS.TXT missing on share"
-txt = open(p).read()
-assert "hostname=elephant-box" in txt, "hostname missing from SETTINGS.TXT"
-assert "prompt=elephant>" in txt, "prompt missing from SETTINGS.TXT"
-PY
+vgate_assert B python-archive tools/gate/spec-support/live-settings.pyar assert-B-python-01

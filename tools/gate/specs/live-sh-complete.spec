@@ -18,27 +18,9 @@ vgate_file script.txt <<'EOF'
 exec GOSH.ELF serial
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOSH.ELF")
-if not os.path.exists(src):
-    sys.exit("GOSH.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-gosh.sh")
-shutil.copy(src, os.path.join(share, "GOSH.ELF"))
-print("staged GOSH.ELF (%d bytes) into share" % os.path.getsize(src))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-sh-complete.pyar setup-01
 
-vgate_setup_python <<'PY'
-import os
-run = os.environ["RUN_DIR"]
-# Run status43 (history); Tab-complete hel -> help + Enter; then Ctrl+R,
-# query "status", accept (Enter) and run (Enter).
-seq = b"status43\rhel\t\r\x12status\r\r"
-with open(os.path.join(run, "edit.bin"), "wb") as f:
-    f.write(seq)
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-sh-complete.pyar setup-02
 
 vgate_run 01 -- --screen '$RUN_DIR/screen' --script '$RUN_DIR/script.txt' --script2 '$RUN_DIR/edit.bin' --script2-after 'gosh: attached' --script-expect 'status43: exiting' --script-expect-tail 20 --timeout 100
 

@@ -1,0 +1,52 @@
+# vgate-python-archive v1
+# unit setup-01 lines=26
+import hashlib, os, shutil, subprocess, sys
+
+share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
+os.makedirs(share, exist_ok=True)
+
+sys.path.insert(0, os.path.join(os.getcwd(), "tools", "lib"))
+import oracle
+doom_engine = oracle.resolve_or_exit("doom-engine")
+engine = str(doom_engine.root)
+elf = str(doom_engine.artifact)
+
+WAD_SHA256 = "1d7d43be501e67d927e415e0b8f3e29c3bf33075e859721816f652a526cac771"
+wad = os.path.join(engine, "assets", "doom1.wad")
+if not os.path.isfile(wad):
+    sys.exit("assets/doom1.wad missing in %s" % engine)
+if hashlib.sha256(open(wad, "rb").read()).hexdigest() != WAD_SHA256:
+    sys.exit("doom1.wad sha256 mismatch -- not the pinned shareware 1.9 asset")
+
+shutil.copy(elf, os.path.join(share, "DOOM.ELF"))
+shutil.copy(wad, os.path.join(share, "doom1.wad"))
+open(os.path.join(share, "SETTINGS.TXT"), "w", encoding="utf-8").write(
+    "#v2\nwm=none\n")
+open(os.path.join(share, "GRANTS.TXT"), "w", encoding="utf-8").write(
+    "#v1\nDOOM.ELF\t*\tfile,window,audio,timer,memory,process,debug\n")
+rev = doom_engine.revision
+print("doom-engine: %s @ %s -> share (DOOM.ELF + doom1.wad)" % (engine, rev))
+# end setup-01
+# unit assert-01-python-01 lines=21
+import os, re, sys
+
+ser = open(os.environ["VG_SER"], "rb").read().decode("latin1", errors="replace")
+marks = re.findall(
+    r"vldoom: pcm submitted=(\d+) nonzero=(\d+) completed=(\d+) "
+    r"underruns=(\d+) refused=(\d+)", ser)
+if not marks:
+    sys.exit("ERROR: no 'vldoom: pcm' counter line in serial")
+sub, nonz, comp, underr, refused = (int(g) for g in marks[-1])
+print("last pcm counters: submitted=%d nonzero=%d completed=%d "
+      "underruns=%d refused=%d" % (sub, nonz, comp, underr, refused))
+if sub == 0:
+    sys.exit("ERROR: seat accepted zero PCM bytes")
+if nonz == 0:
+    sys.exit("ERROR: every submitted period was silence -- no sfx mixed")
+if comp == 0:
+    sys.exit("ERROR: kernel mixer completed zero bytes from the seat")
+sfx = [l for l in ser.splitlines() if "vldoom: sfx ds" in l]
+print("sfx lines: %d (first: %s)" % (len(sfx), sfx[0] if sfx else "-"))
+if not sfx:
+    sys.exit("ERROR: no ds* lump was bound to a channel")
+# end assert-01-python-01

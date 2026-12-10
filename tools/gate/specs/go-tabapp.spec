@@ -35,18 +35,7 @@ dui close 2
 echo rx-gotabapp-ok
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOTABAPP.ELF")
-if not os.path.exists(src):
-    sys.exit("GOTABAPP.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-tabapp.sh")
-shutil.copy(src, os.path.join(share, "GOTABAPP.ELF"))
-print("staged GOTABAPP.ELF into share (%d bytes)" %
-      os.path.getsize(os.path.join(share, "GOTABAPP.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-tabapp.pyar setup-01
 
 vgate_run 01 -- \
     --screen '$RUN_DIR/screen' \

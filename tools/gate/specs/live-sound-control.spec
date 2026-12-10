@@ -43,17 +43,7 @@ echo control-go-ok
 EOF
 
 # FART.ELF is built by tools/go/build-fart.sh, not by the seed share.
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "FART.ELF")
-if not os.path.exists(src):
-    sys.exit("FART.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-fart.sh")
-shutil.copy(src, os.path.join(share, "FART.ELF"))
-print("staged FART.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "FART.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-sound-control.pyar setup-01
 
 vgate_file script2.txt <<'EOF'
 sound

@@ -32,17 +32,7 @@ wm
 echo wmipc-a-done
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "NOTE.ELF")
-if not os.path.exists(src):
-    sys.exit("NOTE.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-note.sh")
-shutil.copy(src, os.path.join(share, "NOTE.ELF"))
-print("staged NOTE.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "NOTE.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-wm-ipc.pyar setup-01
 
 vgate_run B -- --screen '$RUN_DIR/screen' --via-virtio --cvc-snap --script '$RUN_DIR/sB.txt' --script-expect 'wmrpc: no-wm' --timeout 180
 
@@ -55,11 +45,6 @@ vgate_assert A serial-contains 'wnd: mail kind=1 id=2 seq=1 applied=yes'
 vgate_assert A serial-contains 'wnd: mail kind=2 id=2 seq=2 applied=yes title=wm-rpc'
 vgate_assert A serial-contains 'wmrpc: raise-ack applied=yes'
 vgate_assert A serial-contains 'wmrpc: config-ack applied=yes'
-vgate_assert A python <<'PY'
-import os, re
-ser = open(os.environ["VG_SER"]).read()
-assert re.search(r'dui: windows=[0-9]+ focused=2', ser), "focus check failed"
-assert re.search(r'dui\[[0-9]+\].*rect=40,40,360,260', ser), "rect check failed"
-PY
+vgate_assert A python-archive tools/gate/spec-support/live-wm-ipc.pyar assert-A-python-01
 vgate_assert A serial-contains 'wnd: present'
 vgate_assert A serial-absent '[EXC] parking:'

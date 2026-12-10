@@ -17,26 +17,9 @@ procs
 exec GOSH.ELF serial
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-run = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
-src = os.path.join(".build", "go", "GOSH.ELF")
-if not os.path.exists(src):
-    sys.exit("GOSH.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-gosh.sh")
-shutil.copy(src, os.path.join(share, "GOSH.ELF"))
-print("staged GOSH.ELF (%d bytes) into share" % os.path.getsize(src))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-trust-whoami.pyar setup-01
 
-vgate_setup_python <<'PY'
-import os
-run = os.environ["RUN_DIR"]
-# Ask the shell for its principal, then a marker so the gate can stop.
-seq = b"whoami\rid\recho whoami-ok\r"
-with open(os.path.join(run, "edit.bin"), "wb") as f:
-    f.write(seq)
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-trust-whoami.pyar setup-02
 
 vgate_run 01 -- --screen '$RUN_DIR/screen' \
     --script '$RUN_DIR/script.txt' \
@@ -70,20 +53,7 @@ vgate_file script-agent1.txt <<'EOF'
 exec GOSH.ELF serial
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-run = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
-src = os.path.join(".build", "go", "AGENTD.ELF")
-if not os.path.exists(src):
-    sys.exit("AGENTD.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-agentd.sh")
-shutil.copy(src, os.path.join(share, "AGENTD.ELF"))
-print("staged AGENTD.ELF (%d bytes) into share" % os.path.getsize(src))
-seq = b"whoami\rAGENTD.ELF\r id\r echo whoami-bind-ok\r"
-with open(os.path.join(run, "agent.bin"), "wb") as f:
-    f.write(seq)
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-trust-whoami.pyar setup-03
 
 vgate_run 02 -- --screen '$RUN_DIR/screen2' \
     --script '$RUN_DIR/script-agent1.txt' \
@@ -119,13 +89,7 @@ procs
 exec -u2000 GOSH.ELF serial
 EOF
 
-vgate_setup_python <<'PY'
-import os
-run = os.environ["RUN_DIR"]
-seq = b"whoami\rid\recho whoami-agent-ok\r"
-with open(os.path.join(run, "agent3.bin"), "wb") as f:
-    f.write(seq)
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-trust-whoami.pyar setup-04
 
 vgate_run 03 -- --screen '$RUN_DIR/screen3' \
     --script '$RUN_DIR/script-agent3.txt' \

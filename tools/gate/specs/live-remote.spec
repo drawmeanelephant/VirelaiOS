@@ -25,17 +25,7 @@ net ip 10.0.0.1
 exec GOSH.ELF net 2323 open
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOSH.ELF")
-if not os.path.exists(src):
-    sys.exit("GOSH.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-gosh.sh")
-shutil.copy(src, os.path.join(share, "GOSH.ELF"))
-print("staged GOSH.ELF (%d bytes) into share" % os.path.getsize(src))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-remote.pyar setup-01
 
 vgate_file payload.txt <<'EOF'
 help

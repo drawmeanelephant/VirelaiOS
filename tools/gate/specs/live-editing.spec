@@ -7,17 +7,7 @@ vgate_file script.txt <<'EOF'
 echo u2-serial-ok
 EOF
 
-vgate_setup_python <<'PY'
-import os
-path = os.path.join(os.environ["RUN_DIR"], "chords.txt")
-with open(path, "wb") as f:
-    f.write(b"cho u2chord\x01e\n")
-    f.write(b"echo u2en\x01\x05d\n")
-    f.write(b"echo u2killXXXX\x1b[D\x1b[D\x1b[D\x1b[D\x0b\n")
-    f.write(b"JUNK\x15echo u2under\n")
-    f.write(b"echo u2clear\x0c\n")
-    f.write(b"echo NEVER\x03echo u2cancel\n")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-editing.pyar setup-01
 
 CHORDS="e,c,h,o,space,a,b,left,c,return,up,return,e,c,h,o,space,u,2,d,o,n,e,return"
 

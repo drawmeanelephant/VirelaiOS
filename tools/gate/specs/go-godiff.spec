@@ -26,26 +26,7 @@ vgate_runner_flags -Xswiftc -DSPIKE
 # A/B: an ordinary mid-file change. C/D: two changes a -u1 merge refuses
 # to merge (3 keep lines > 2*1), so -u3 merges and -u1 splits. E/ENOeol:
 # the unterminated-last-line case.
-vgate_setup_python <<'PY'
-import os, shutil, sys
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-src = os.path.join(".build", "go", "GODIFF.ELF")
-if not os.path.isfile(src):
-    sys.exit("GODIFF.ELF missing (expected " + src + ") - "
-             "build it first: bash tools/go/build-godiff.sh")
-shutil.copy(src, os.path.join(share, "GODIFF.ELF"))
-open(os.path.join(share, "A.TXT"), "w").write(
-    "alpha\nbeta\ngamma\ndelta\nepsilon\n")
-open(os.path.join(share, "B.TXT"), "w").write(
-    "alpha\nbeta\nGAMMA\ndelta\nepsilon\n")
-open(os.path.join(share, "C.TXT"), "w").write(
-    "x\n1\n2\n3\ny\n")
-open(os.path.join(share, "D.TXT"), "w").write(
-    "X\n1\n2\n3\nY\n")
-open(os.path.join(share, "E.TXT"), "w").write("tail\n")
-open(os.path.join(share, "ENOEOL.TXT"), "w").write("tail")
-print("staged GODIFF.ELF + diff fixtures")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-godiff.pyar setup-01
 
 vgate_file script-leg1.txt <<'EOF'
 exec GODIFF.ELF /host/A.TXT /host/B.TXT

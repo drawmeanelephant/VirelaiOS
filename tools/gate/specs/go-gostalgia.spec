@@ -144,39 +144,7 @@ dui
 procs receipt GOSTALGIA.ELF
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GSSMOKE.ELF")
-if not os.path.exists(src):
-    sys.exit("GSSMOKE.ELF missing (build it first: bash tools/go/build-gostalgia.sh)")
-shutil.copy(src, os.path.join(share, "GSSMOKE.ELF"))
-print("staged GSSMOKE.ELF into share (%d bytes)" % os.path.getsize(src))
-gsrc = os.path.join(".build", "go", "GOSTALGIA.ELF")
-if not os.path.exists(gsrc):
-    sys.exit("GOSTALGIA.ELF missing (build it first: bash tools/go/build-gostalgia.sh gostalgia)")
-shutil.copy(gsrc, os.path.join(share, "GOSTALGIA.ELF"))
-print("staged GOSTALGIA.ELF into share (%d bytes)" % os.path.getsize(gsrc))
-csrc = os.path.join(".build", "go", "CHARMHELLO.ELF")
-if not os.path.exists(csrc):
-    sys.exit("CHARMHELLO.ELF missing (build it first: bash tools/go/build-charmhello.sh)")
-shutil.copy(csrc, os.path.join(share, "CHARMHELLO.ELF"))
-print("staged CHARMHELLO.ELF into share (%d bytes)" % os.path.getsize(csrc))
-# The seat itself is a Go ELF: the seed bundle only carries zig-out bins,
-# so without this the boot logs `GOTABWM.ELF not on the share (shim
-# compositing)` and no hosted-window grant ever arrives.
-wsrc = os.path.join(".build", "go", "GOTABWM.ELF")
-if not os.path.exists(wsrc):
-    sys.exit("GOTABWM.ELF missing (build it first: bash tools/go/build-gotabwm.sh)")
-shutil.copy(wsrc, os.path.join(share, "GOTABWM.ELF"))
-print("staged GOTABWM.ELF into share (%d bytes)" % os.path.getsize(wsrc))
-# Isolate headless fixture boots from the default Go seat (same trick as
-# live-strace): no WM seating, so the smoke runs on a quiet desktop. Run
-# 01's tag assert restores the default seat for runs 02-04.
-with open(os.path.join(share, "SETTINGS.TXT"), "w") as f:
-    f.write("#v2\nwm=none\n")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-gostalgia.pyar setup-01
 
 vgate_run 01 -- \
     --script '$RUN_DIR/script.txt' \
@@ -202,53 +170,14 @@ vgate_assert 01 serial-absent 'exited status=139'
 # slot numbers, and require the adapter set. This deliberately does NOT
 # assert argument layout — only that the program burned the named slots
 # and that no adapted path came back ENOSYS.
-vgate_assert 01 python <<'PY'
-import os, re, sys
-
-serial = open(os.environ["VG_SER"], errors="replace").read()
-records = re.findall(r"\[strace (\d+)\] (sys_[a-z_0-9]+)\(([^\n]*)", serial)
-if not records:
-    raise SystemExit("no decoded strace records")
-
-# ADR 0007 name -> slot. Asserting the name set IS asserting the slot set:
-# the decoder renders slots from the kernel's own table.
-name_to_slot = {
-    "sys_write": 1, "sys_exit": 3, "sys_sleep": 4,
-    "sys_procs": 7,
-    "sys_file_open": 23, "sys_file_read": 24, "sys_file_write": 25,
-    "sys_file_close": 26, "sys_dir_list": 27,
-    "sys_exec": 28, "sys_kill": 29,
-    "sys_file_delete": 34, "sys_file_rename": 35,
-    "sys_mmap": 63, "sys_time": 66, "sys_getrandom": 72,
-    "sys_file_sync": 77,
-}
-observed = {name_to_slot[name] for _, name, _ in records if name in name_to_slot}
-required = {4, 7, 23, 24, 25, 26, 27, 28, 34, 35, 77}
-missing = sorted(required - observed)
-if missing:
-    raise SystemExit("adapter slots missing from trace: %s" % missing)
-for pid, name, args in records:
-    # ENOSYS renders decoded as "= -ENOSYS", raw as the two's-complement
-    # of -4: 0xfffffffffffffffc.
-    if args.endswith("= -ENOSYS") or args.endswith("= 0xfffffffffffffffc"):
-        raise SystemExit("ENOSYS on %s from pid %s — an adapted path refused" % (name, pid))
-print("slot evidence %s; no ENOSYS on %d records" % (sorted(observed & required), len(records)))
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-01-python-01
 
 # Between-run restore for boots 02-05 (evaluated after run 01, before run
 # 02 — vgate.sh's tag-filtered assert loop): drop the wm=none override so
 # the default GOTABWM seat autostarts and the window-tty legs can bind a
 # hosted window. The same write on tag 02 guarantees the medium rung for
 # 03-05's cell math.
-vgate_assert 01 python <<'PY'
-import os, sys
-share = os.environ.get("VG_SHARE")
-if not share:
-    sys.exit("no armed share exported to the assert (vgate_share seed?)")
-with open(os.path.join(share, "SETTINGS.TXT"), "w") as f:
-    f.write("#v2\n")
-print("between-run restore: SETTINGS.TXT back to defaults (seat + medium font)")
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-01-python-02
 
 # --- boot 02: render + echo + `exit` ---------------------------------------
 # The chain, each step gated on a marker only the guest produces:
@@ -325,23 +254,7 @@ vgate_assert 02 serial-absent 'panic:'
 # the seat adopted AND the window it host-focused — the typed echo and
 # the exit chords land on the bound tty (run 05's python assert pins the
 # same correlation; `dui focus <n>` was dropped because ids recycle).
-vgate_assert 02 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-w = re.search(r"gostalgia: tty attached window=(\d+)", ser)
-if not w:
-    sys.exit("no tty-attached marker")
-wid = w.group(1)
-t = re.search(r"gotabwm: tab open id=(\d+)", ser)
-f = re.search(r"gotabwm: host focus id=(\d+)", ser)
-if not t or t.group(1) != wid:
-    sys.exit("seat adopted id=%s but the app bound id=%s"
-             % (t.group(1) if t else "none", wid))
-if not f or f.group(1) != wid:
-    sys.exit("seat host-focus went to id=%s, not the bound window id=%s"
-             % (f.group(1) if f else "none", wid))
-print("attach/adopt/focus agree on window id=%s" % wid)
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-02-python-01
 
 # Between-run restore for boots 03-05: guarantee the medium rung — the
 # cell math below (80x19 splits, the readback drag, the 80x31 zoom)
@@ -355,133 +268,21 @@ PY
 # class and use this same between-run-assert slot for the delete (the
 # setup hooks all run before boot 01, so there is nowhere earlier to put
 # it); vgate.sh does the harness-level equivalent for WINDOWS.SAV.
-vgate_assert 02 python <<'PY'
-import os, sys
-share = os.environ.get("VG_SHARE")
-if not share:
-    sys.exit("no armed share exported to the assert")
-st = os.path.join(share, "SESSION.TABS")
-# The delete runs BEFORE the diagnostics below: a failed run 02 is
-# exactly when the stale tab must not leak into boot 03 (observed gate4:
-# the done-check exited first, the file survived, and `session load
-# n=1 mode=restore` put the dead-id ghost on boot 03's strip).
-if os.path.exists(st):
-    os.remove(st)
-    print("between-run cleanup: SESSION.TABS removed (boot 03's strip "
-          "starts empty)")
-ser = open(os.environ["VG_SER"], "rb").read()
-if b"gostalgia: done" not in ser:
-    sys.exit("boot 02 did not reach the shell teardown marker")
-with open(os.path.join(share, "SETTINGS.TXT"), "w") as f:
-    f.write("#v2\n")
-print("between-run restore: font_size reset to the medium rung")
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-02-python-02
 
 # The render frame at the medium rung: lipgloss' rounded border in ANSI 62
 # (0x5f5fd7 = the kernel's xterm256 palette, terminal.zig xterm256Rgb)
 # around the whole grid plus the accent line in 117 (0x87d7ff). The
 # scanout is 2x the 1280x720 logical geometry; the 80-col grid occupies
 # the left 640 logical px at 8x16 cells.
-vgate_assert 02 snapshot 'gos-02-after' <<'PY'
-import struct, sys, zlib
-
-d = open(sys.argv[1], "rb").read()
-assert d[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG scanout"
-pos = 8
-idat = b""
-w = h = ct = 0
-while pos < len(d):
-    n, typ = struct.unpack(">I4s", d[pos:pos + 8])
-    chunk = d[pos + 8:pos + 8 + n]
-    if typ == b"IHDR":
-        w, h, depth, ct = struct.unpack(">IIBB", chunk[:10])
-        assert depth == 8, "unexpected PNG depth"
-    elif typ == b"IDAT":
-        idat += chunk
-    pos += 12 + n
-assert (w, h) == (2560, 1440), "wanted 2560x1440 scanout, got %dx%d" % (w, h)
-bpp = 4 if ct == 6 else 3
-raw = zlib.decompress(idat)
-stride = w * bpp
-out = bytearray()
-prev = bytearray(stride)
-i = 0
-for _ in range(h):
-    filt = raw[i]
-    i += 1
-    row = bytearray(raw[i:i + stride])
-    i += stride
-    if filt == 1:
-        for x in range(bpp, stride):
-            row[x] = (row[x] + row[x - bpp]) & 0xff
-    elif filt == 2:
-        for x in range(stride):
-            row[x] = (row[x] + prev[x]) & 0xff
-    elif filt == 3:
-        for x in range(stride):
-            a = row[x-bpp] if x >= bpp else 0
-            row[x] = (row[x] + ((a + prev[x]) >> 1)) & 0xff
-    elif filt == 4:
-        for x in range(stride):
-            a = row[x-bpp] if x >= bpp else 0
-            b = prev[x]; c = prev[x-bpp]
-            p = a + b - c
-            pa, pb, pc = abs(p-a), abs(p-b), abs(p-c)
-            pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
-            row[x] = (row[x] + pr) & 0xff
-    out += row
-    prev = row
-
-def px(x, y):
-    k = (y * w + x) * bpp
-    return out[k], out[k+1], out[k+2]
-
-border = accent = 0
-for y in range(30, 1440):
-    for x in range(0, 1300):
-        r, g, b = px(x, y)
-        if abs(r - 95) < 40 and abs(g - 95) < 40 and b > 175:
-            border += 1
-        if r > 100 and r < 170 and g > 180 and b > 220:
-            accent += 1
-print("shell frame: border-62 px=%d accent-117 px=%d" % (border, accent))
-assert border >= 400, ("no lipgloss border on the scanout (%d px): the shell "
-                       "never painted its frame" % border)
-assert accent >= 20, ("no accent-colour text (%d px): the welcome/prompt "
-                      "line did not paint" % accent)
-PY
+vgate_assert 02 snapshot-archive 'gos-02-after' tools/gate/spec-support/go-gostalgia.pyar assert-02-snapshot-01
 
 # The post-zoom frame, from the guest's own composed scanout 2 s after the
 # resize marker: same border and accent at the 10x21 rung (grid now
 # 80x31 -> 800x667 px inside the window). A resize the app never saw would
 # leave it painting the 80x40 layout into the re-flowed 31-row grid —
 # wrapped borders and a drowned prompt, not this.
-vgate_assert 02 snapshot 'gos-02-snap-*.raw' <<'PY'
-import sys
-
-W, H = 1280, 720
-raw = open(sys.argv[1], "rb").read()
-need = W * H * 4
-if len(raw) < need:
-    sys.exit("snapshot is %d bytes, want at least %d (%dx%d BGRX)" % (len(raw), need, W, H))
-
-def px(x, y):
-    off = (y * W + x) * 4
-    return (raw[off + 2], raw[off + 1], raw[off])
-
-border = accent = 0
-for y in range(16, 710):
-    for x in range(0, 820):
-        r, g, b = px(x, y)
-        if abs(r - 95) < 40 and abs(g - 95) < 40 and b > 175:
-            border += 1
-        if r > 100 and r < 170 and g > 180 and b > 220:
-            accent += 1
-print("post-zoom frame: border-62 px=%d accent-117 px=%d" % (border, accent))
-assert border >= 200, ("post-zoom frame lost the shell border (%d px): the "
-                       "app repainted nothing at the new cell rung" % border)
-assert accent >= 15, ("post-zoom frame lost the accent text (%d px)" % accent)
-PY
+vgate_assert 02 snapshot-archive 'gos-02-snap-*.raw' tools/gate/spec-support/go-gostalgia.pyar assert-02-snapshot-02
 
 # --- boot 03: seat relayout resize + WIN_CLOSE ----------------------------
 #   exec GOSTALGIA.ELF            -> hosted, grants 80x40.
@@ -536,114 +337,19 @@ vgate_assert 03 serial-absent 'panic:'
 
 # Same semantic correlation as runs 02/05: gostalgia's bound window is
 # the seat's first adopted+focused tab (charmhello adopts second).
-vgate_assert 03 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-w = re.search(r"gostalgia: tty attached window=(\d+)", ser)
-if not w:
-    sys.exit("no tty-attached marker")
-wid = w.group(1)
-t = re.search(r"gotabwm: tab open id=(\d+)", ser)
-f = re.search(r"gotabwm: host focus id=(\d+)", ser)
-if not t or t.group(1) != wid:
-    sys.exit("seat adopted id=%s but the app bound id=%s"
-             % (t.group(1) if t else "none", wid))
-if not f or f.group(1) != wid:
-    sys.exit("seat host-focus went to id=%s, not the bound window id=%s"
-             % (f.group(1) if f else "none", wid))
-print("attach/adopt/focus agree on window id=%s" % wid)
-PY
+vgate_assert 03 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-03-python-01
 
 # Same between-run delete as tag 02: run 03's declares (gostalgia +
 # charmhello) wrote two SESSION.TABS rows; boot 04 would otherwise
 # restore two dead-id placeholder tabs.
-vgate_assert 03 python <<'PY'
-import os
-share = os.environ.get("VG_SHARE")
-st = os.path.join(share, "SESSION.TABS") if share else None
-if st and os.path.exists(st):
-    os.remove(st)
-    print("between-run cleanup: SESSION.TABS removed before boot 04")
-else:
-    print("between-run cleanup: no SESSION.TABS (nothing to remove)")
-PY
+vgate_assert 03 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-03-python-02
 
 # The post-split frame (3 s after the relayout, before the close): the
 # shell border survives in whichever half-pane the seat assigned it, and
 # the OTHER half carries no border ink — a repaint the resize never
 # triggered would leave the old layout clipped or spilled, not a clean
 # pane-bounded frame.
-vgate_assert 03 snapshot 'gos-03-after' <<'PY'
-import struct, sys, zlib
-
-d = open(sys.argv[1], "rb").read()
-assert d[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG scanout"
-pos = 8
-idat = b""
-w = h = ct = 0
-while pos < len(d):
-    n, typ = struct.unpack(">I4s", d[pos:pos + 8])
-    chunk = d[pos + 8:pos + 8 + n]
-    if typ == b"IHDR":
-        w, h, depth, ct = struct.unpack(">IIBB", chunk[:10])
-        assert depth == 8, "unexpected PNG depth"
-    elif typ == b"IDAT":
-        idat += chunk
-    pos += 12 + n
-assert (w, h) == (2560, 1440), "wanted 2560x1440 scanout, got %dx%d" % (w, h)
-bpp = 4 if ct == 6 else 3
-raw = zlib.decompress(idat)
-stride = w * bpp
-out = bytearray()
-prev = bytearray(stride)
-i = 0
-for _ in range(h):
-    filt = raw[i]
-    i += 1
-    row = bytearray(raw[i:i + stride])
-    i += stride
-    if filt == 1:
-        for x in range(bpp, stride):
-            row[x] = (row[x] + row[x - bpp]) & 0xff
-    elif filt == 2:
-        for x in range(stride):
-            row[x] = (row[x] + prev[x]) & 0xff
-    elif filt == 3:
-        for x in range(stride):
-            a = row[x-bpp] if x >= bpp else 0
-            row[x] = (row[x] + ((a + prev[x]) >> 1)) & 0xff
-    elif filt == 4:
-        for x in range(stride):
-            a = row[x-bpp] if x >= bpp else 0
-            b = prev[x]; c = prev[x-bpp]
-            p = a + b - c
-            pa, pb, pc = abs(p-a), abs(p-b), abs(p-c)
-            pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
-            row[x] = (row[x] + pr) & 0xff
-    out += row
-    prev = row
-
-def px(x, y):
-    k = (y * w + x) * bpp
-    return out[k], out[k+1], out[k+2]
-
-def border_in(y0, y1):
-    n = 0
-    for y in range(y0, y1):
-        for x in range(0, 2560):
-            r, g, b = px(x, y)
-            if abs(r - 95) < 40 and abs(g - 95) < 40 and b > 175:
-                n += 1
-    return n
-
-top = border_in(0, 700)
-bot = border_in(760, 1440)
-print("post-split frame: border-62 top=%d bottom=%d" % (top, bot))
-ok = (top >= 200 and bot * 3 < top) or (bot >= 200 and top * 3 < bot)
-assert ok, ("border ink top=%d bottom=%d: no clean pane-bounded repaint — "
-            "either nothing repainted after the split or the old layout "
-            "spilled into the other pane" % (top, bot))
-PY
+vgate_assert 03 snapshot-archive 'gos-03-after' tools/gate/spec-support/go-gostalgia.pyar assert-03-snapshot-01
 
 # --- boot 04: text-grid readback + ctrl-c ---------------------------------
 #   exec GOSTALGIA.ELF -> hosted shell; `call app/list ok` means the model
@@ -696,23 +402,7 @@ vgate_assert 04 serial-absent 'exited status=139'
 vgate_assert 04 serial-absent 'panic:'
 
 # Same semantic correlation as runs 02/03/05.
-vgate_assert 04 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-w = re.search(r"gostalgia: tty attached window=(\d+)", ser)
-if not w:
-    sys.exit("no tty-attached marker")
-wid = w.group(1)
-t = re.search(r"gotabwm: tab open id=(\d+)", ser)
-f = re.search(r"gotabwm: host focus id=(\d+)", ser)
-if not t or t.group(1) != wid:
-    sys.exit("seat adopted id=%s but the app bound id=%s"
-             % (t.group(1) if t else "none", wid))
-if not f or f.group(1) != wid:
-    sys.exit("seat host-focus went to id=%s, not the bound window id=%s"
-             % (f.group(1) if f else "none", wid))
-print("attach/adopt/focus agree on window id=%s" % wid)
-PY
+vgate_assert 04 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-04-python-01
 
 # The readback: `clip` prints the whole clipboard after one `clip: ` prefix,
 # so a multi-row copy lands as the `clip:` line plus continuation rows. The
@@ -720,38 +410,10 @@ PY
 # inside the copied span, which proves the full round trip in grid cells:
 # HID bytes -> shell -> IPC -> paint -> cells -> selection -> clipboard.
 # `tty: copy` reports a nonzero byte count.
-vgate_assert 04 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-m = re.search(r"tty: copy (\d+) bytes", ser)
-if not m:
-    sys.exit("no `tty: copy` marker — the selection never reached the clipboard")
-if int(m.group(1)) < 40:
-    sys.exit("tty: copy %s bytes — the drag selected almost nothing" % m.group(1))
-# The clip dump runs from its `clip: ` prefix to the next console prompt;
-# continuation rows carry no prefix of their own.
-i = ser.find("clip: ", m.end())
-if i < 0:
-    sys.exit("the `clip` command printed nothing — clipboard readback failed")
-j = ser.find("virelai>", i)
-block = ser[i:] if j < 0 else ser[i:j]
-if "m95c readback echo" not in block:
-    sys.exit("the clip dump lacks the echo reply; block=%r" % block[:400])
-print("readback: %d bytes copied, reply text present in the clip dump"
-      % int(m.group(1)))
-PY
+vgate_assert 04 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-04-python-02
 
 # Same between-run delete as tags 02/03 before boot 05.
-vgate_assert 04 python <<'PY'
-import os
-share = os.environ.get("VG_SHARE")
-st = os.path.join(share, "SESSION.TABS") if share else None
-if st and os.path.exists(st):
-    os.remove(st)
-    print("between-run cleanup: SESSION.TABS removed before boot 05")
-else:
-    print("between-run cleanup: no SESSION.TABS (nothing to remove)")
-PY
+vgate_assert 04 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-04-python-03
 
 # --- boot 05: font-zoom resize + `exit` -------------------------------------
 # The font-zoom half of the resize contract, on its own boot so every step
@@ -809,110 +471,16 @@ vgate_assert 05 serial-absent 'panic:'
 # the seat adopted AND the window it host-focused — the exit chords land
 # on the bound tty without a `dui focus <n>` (which once refocused the
 # recycled id the seat's leak probe was holding).
-vgate_assert 05 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-w = re.search(r"gostalgia: tty attached window=(\d+)", ser)
-if not w:
-    sys.exit("no tty-attached marker")
-wid = w.group(1)
-t = re.search(r"gotabwm: tab open id=(\d+)", ser)
-f = re.search(r"gotabwm: host focus id=(\d+)", ser)
-if not t or t.group(1) != wid:
-    sys.exit("seat adopted id=%s but the app bound id=%s"
-             % (t.group(1) if t else "none", wid))
-if not f or f.group(1) != wid:
-    sys.exit("seat host-focus went to id=%s, not the bound window id=%s"
-             % (f.group(1) if f else "none", wid))
-print("attach/adopt/focus agree on window id=%s" % wid)
-PY
+vgate_assert 05 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-05-python-01
 
 # The large-font frame still carries the lipgloss border (ANSI 62) and the
 # accent line (117): a repaint that never ran would leave the border at the
 # old rung's glyph rows; the counts stay well above the medium-rung floor.
-vgate_assert 05 snapshot 'gos-05-after' <<'PY'
-import struct, sys, zlib
-
-d = open(sys.argv[1], "rb").read()
-assert d[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG scanout"
-pos = 8
-idat = b""
-w = h = ct = 0
-while pos < len(d):
-    n, typ = struct.unpack(">I4s", d[pos:pos + 8])
-    chunk = d[pos + 8:pos + 8 + n]
-    if typ == b"IHDR":
-        w, h, depth, ct = struct.unpack(">IIBB", chunk[:10])
-        assert depth == 8, "unexpected PNG depth"
-    elif typ == b"IDAT":
-        idat += chunk
-    pos += 12 + n
-assert (w, h) == (2560, 1440), "wanted 2560x1440 scanout, got %dx%d" % (w, h)
-bpp = 4 if ct == 6 else 3
-raw = zlib.decompress(idat)
-stride = w * bpp
-out = bytearray()
-prev = bytearray(stride)
-i = 0
-for _ in range(h):
-    filt = raw[i]
-    i += 1
-    row = bytearray(raw[i:i + stride])
-    i += stride
-    if filt == 1:
-        for x in range(bpp, stride):
-            row[x] = (row[x] + row[x - bpp]) & 0xff
-    elif filt == 2:
-        for x in range(stride):
-            row[x] = (row[x] + prev[x]) & 0xff
-    elif filt == 3:
-        for x in range(stride):
-            a = row[x-bpp] if x >= bpp else 0
-            row[x] = (row[x] + ((a + prev[x]) >> 1)) & 0xff
-    elif filt == 4:
-        for x in range(stride):
-            a = row[x-bpp] if x >= bpp else 0
-            b = prev[x]; c = prev[x-bpp]
-            p = a + b - c
-            pa, pb, pc = abs(p-a), abs(p-b), abs(p-c)
-            pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
-            row[x] = (row[x] + pr) & 0xff
-    out += row
-    prev = row
-
-def px(x, y):
-    k = (y * w + x) * bpp
-    return out[k], out[k+1], out[k+2]
-
-border = accent = 0
-for y in range(30, 1440):
-    for x in range(0, 1700):
-        r, g, b = px(x, y)
-        if abs(r - 95) < 40 and abs(g - 95) < 40 and b > 175:
-            border += 1
-        # The accent is the theme token 0x3b82f6 (gotabwm: tokens
-        # accent=), not a generic cyan — a range the leg never validated.
-        if abs(r - 59) < 45 and abs(g - 130) < 55 and b > 200:
-            accent += 1
-print("zoomed shell frame: border px=%d accent(3b82f6) px=%d" % (border, accent))
-assert border >= 200, ("no lipgloss border on the post-zoom scanout (%d px): "
-                       "the shell never repainted at the new rung" % border)
-assert accent >= 50, ("no accent-colour content on the post-zoom scanout "
-                      "(%d px)" % accent)
-PY
+vgate_assert 05 snapshot-archive 'gos-05-after' tools/gate/spec-support/go-gostalgia.pyar assert-05-snapshot-01
 
 # Repeat-cycle hygiene: on BOOTS>1 the next cycle's boot 02 would restore
 # this boot's Gostalgia tab as a dead-id placeholder otherwise.
-vgate_assert 05 python <<'PY'
-import os
-share = os.environ.get("VG_SHARE")
-st = os.path.join(share, "SESSION.TABS") if share else None
-if st and os.path.exists(st):
-    os.remove(st)
-    print("between-run cleanup: SESSION.TABS removed (repeat hygiene)")
-else:
-    print("between-run cleanup: no SESSION.TABS (nothing to remove)")
-PY
+vgate_assert 05 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-05-python-02
 
 # --- boot 06: launcher exec + typed `exit` (M95f) ----------------------------
 # The chain, each step gated on a marker only the guest produces:
@@ -997,109 +565,14 @@ vgate_assert 06 share-contains SESSION.TABS 'Gostalgia'
 # focused=0 (kernel focus fell back to the terminal/desktop), `procs:
 # count=` returned to its pre-launch value with no GOSTALGIA row left,
 # and the seat opened its launcher a second time on the post-exit Enter.
-vgate_assert 06 python <<'PY'
-import os, re, sys
-
-ser = open(os.environ["VG_SER"], errors="replace").read()
-
-exit_i = ser.find("procs GOSTALGIA.ELF exited status=0")
-if exit_i < 0:
-    sys.exit("no clean-exit marker")
-pre = ser[:exit_i]
-post = ser[exit_i:]
-
-# The app's pid comes from the kernel's own per-name records, not `open:`
-# ordering: the kernel's open print and the app's attach marker interleave
-# nondeterministically, and window ids are recycled (seat chrome held
-# id 4 at boot, the app's declare re-used it, the post-exit launcher
-# reopen re-uses it again — a last-open-before-attach heuristic picked
-# the seat's pid 1 on 2026-10-09). The runtime-receipt names the pid that
-# ran GOSTALGIA.ELF; the retained zombie procs row is the same record;
-# the first `open:` for the bound window after the exec marker is the
-# fallback.
-m = (re.search(r"runtime-receipt: pid=(\d+) name=GOSTALGIA\.ELF", post)
-     or re.search(r"^procs: id=(\d+)\b[^\n]*name=GOSTALGIA\.ELF",
-                  post, re.M))
-if m:
-    pid = m.group(1)
-else:
-    w = re.search(r"gostalgia: tty attached window=(\d+)", ser)
-    exec_i = ser.find("gotabwm: launcher exec GOSTALGIA.ELF")
-    if not w or exec_i < 0:
-        sys.exit("no pid in receipt/procs and no attach/exec markers")
-    opens_for_id = re.findall(
-        r"open: id=%s owner=(\d+)" % re.escape(w.group(1)),
-        ser[exec_i:])
-    if not opens_for_id:
-        sys.exit("no `open: id=%s owner=` row after the exec marker"
-                 % w.group(1))
-    pid = opens_for_id[0]
-print("gostalgia owner pid=%s" % pid)
-
-pre_rows = [l for l in pre.splitlines() if l.startswith("dui[")]
-post_rows = [l for l in post.splitlines() if l.startswith("dui[")]
-if not any(("owner=%s" % pid) in l for l in pre_rows):
-    sys.exit("no dui[] row owned by pid %s while hosted" % pid)
-if any(("owner=%s" % pid) in l for l in post_rows):
-    sys.exit("dui[] still lists a pid-%s window after exit" % pid)
-heads = [l for l in post.splitlines() if l.startswith("dui: windows=")]
-if not heads or " focused=0 " not in heads[-1]:
-    sys.exit("post-exit dui header missing or focus did not fall back: %r"
-             % (heads[-1] if heads else None))
-
-counts = re.findall(r"^procs: count=(\d+)$", ser, re.M)
-if len(counts) < 2:
-    sys.exit("expected baseline and post-exit procs dumps, got %s" % counts)
-base, last = int(counts[0]), int(counts[-1])
-# The registry RETAINS exited rows by design (`state=exited task=reaped`
-# — a zombie is history, not a live process; the baseline dump already
-# carries one). So `count` may sit at baseline+1 while the zombie lingers.
-# What must not exist is a LIVE GOSTALGIA row, and a retained zombie must
-# read exit=0.
-gs_rows_post = [l for l in post.splitlines()
-                if l.startswith("procs: id=") and "name=GOSTALGIA.ELF" in l]
-bad = [l for l in gs_rows_post
-       if "state=exited" not in l or " exit=0" not in l]
-if bad:
-    sys.exit("post-exit GOSTALGIA rows are not clean zombies: %s" % bad)
-if last - base > 1:
-    sys.exit("procs count grew by more than one retained zombie: %s -> %s"
-             % (base, last))
-if "runtime-receipt" not in post:
-    sys.exit("the post-exit `procs receipt` query printed nothing")
-
-opens = ser.count("gotabwm: launcher open n=")
-if opens != 2:
-    sys.exit("expected launcher open x2 (HID summon + post-exit Enter), got %d" % opens)
-print("window gone, focused=0, procs %d->%d (zombie retained), launcher reopened"
-      % (base, last))
-PY
+vgate_assert 06 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-06-python-01
 
 # No crash receipt: the supervisor writes CRASH/*.TXT only for failed
 # children; a clean shell exit must leave both plausible roots empty.
-vgate_assert 06 python <<'PY'
-import os, sys
-share = os.environ.get("VG_SHARE")
-if not share:
-    sys.exit("no armed share exported to the assert")
-for rel in ("GS/CRASH", "CRASH"):
-    d = os.path.join(share, rel)
-    if os.path.isdir(d) and os.listdir(d):
-        sys.exit("crash receipt(s) under %s: %s" % (rel, os.listdir(d)))
-print("no crash receipts on the share")
-PY
+vgate_assert 06 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-06-python-02
 
 # Between-run cleanup so boot 07 does not restore boot 06's dead-id tab.
-vgate_assert 06 python <<'PY'
-import os
-share = os.environ.get("VG_SHARE")
-st = os.path.join(share, "SESSION.TABS") if share else None
-if st and os.path.exists(st):
-    os.remove(st)
-    print("between-run cleanup: SESSION.TABS removed before boot 07")
-else:
-    print("between-run cleanup: no SESSION.TABS (nothing to remove)")
-PY
+vgate_assert 06 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-06-python-03
 
 # --- boot 07: launcher exec + rail close-x (M95f) ----------------------------
 # Same launcher chain as run 06; the exit leg is the seat's real close
@@ -1151,105 +624,15 @@ vgate_assert 07 share-contains SESSION.TABS 'Gostalgia'
 
 # Same registry/focus/process diff as run 06 — the WIN_CLOSE path must
 # leave the desktop in the same state the typed `exit` did.
-vgate_assert 07 python <<'PY'
-import os, re, sys
+vgate_assert 07 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-07-python-01
 
-ser = open(os.environ["VG_SER"], errors="replace").read()
-
-exit_i = ser.find("procs GOSTALGIA.ELF exited status=0")
-if exit_i < 0:
-    sys.exit("no clean-exit marker")
-pre = ser[:exit_i]
-post = ser[exit_i:]
-
-# Same pid derivation as run 06: per-name kernel records first
-# (runtime-receipt, retained zombie procs row), never `open:` ordering —
-# the open print and the attach marker interleave nondeterministically
-# and window ids are recycled across the boot.
-m = (re.search(r"runtime-receipt: pid=(\d+) name=GOSTALGIA\.ELF", post)
-     or re.search(r"^procs: id=(\d+)\b[^\n]*name=GOSTALGIA\.ELF",
-                  post, re.M))
-if m:
-    pid = m.group(1)
-else:
-    w = re.search(r"gostalgia: tty attached window=(\d+)", ser)
-    exec_i = ser.find("gotabwm: launcher exec GOSTALGIA.ELF")
-    if not w or exec_i < 0:
-        sys.exit("no pid in receipt/procs and no attach/exec markers")
-    opens_for_id = re.findall(
-        r"open: id=%s owner=(\d+)" % re.escape(w.group(1)),
-        ser[exec_i:])
-    if not opens_for_id:
-        sys.exit("no `open: id=%s owner=` row after the exec marker"
-                 % w.group(1))
-    pid = opens_for_id[0]
-print("gostalgia owner pid=%s" % pid)
-
-pre_rows = [l for l in pre.splitlines() if l.startswith("dui[")]
-post_rows = [l for l in post.splitlines() if l.startswith("dui[")]
-if not any(("owner=%s" % pid) in l for l in pre_rows):
-    sys.exit("no dui[] row owned by pid %s while hosted" % pid)
-if any(("owner=%s" % pid) in l for l in post_rows):
-    sys.exit("dui[] still lists a pid-%s window after exit" % pid)
-heads = [l for l in post.splitlines() if l.startswith("dui: windows=")]
-if not heads or " focused=0 " not in heads[-1]:
-    sys.exit("post-exit dui header missing or focus did not fall back: %r"
-             % (heads[-1] if heads else None))
-
-counts = re.findall(r"^procs: count=(\d+)$", ser, re.M)
-if len(counts) < 2:
-    sys.exit("expected baseline and post-exit procs dumps, got %s" % counts)
-base, last = int(counts[0]), int(counts[-1])
-# Same zombie-retention semantics as run 06: a retained row must read
-# state=exited exit=0 and count may sit at baseline+1, never higher.
-gs_rows_post = [l for l in post.splitlines()
-                if l.startswith("procs: id=") and "name=GOSTALGIA.ELF" in l]
-bad = [l for l in gs_rows_post
-       if "state=exited" not in l or " exit=0" not in l]
-if bad:
-    sys.exit("post-exit GOSTALGIA rows are not clean zombies: %s" % bad)
-if last - base > 1:
-    sys.exit("procs count grew by more than one retained zombie: %s -> %s"
-             % (base, last))
-if "runtime-receipt" not in post:
-    sys.exit("the post-exit `procs receipt` query printed nothing")
-
-opens = ser.count("gotabwm: launcher open n=")
-if opens != 2:
-    sys.exit("expected launcher open x2 (HID summon + post-exit Enter), got %d" % opens)
-print("window gone, focused=0, procs %d->%d (zombie retained), launcher reopened"
-      % (base, last))
-PY
-
-vgate_assert 07 python <<'PY'
-import os, sys
-share = os.environ.get("VG_SHARE")
-if not share:
-    sys.exit("no armed share exported to the assert")
-for rel in ("GS/CRASH", "CRASH"):
-    d = os.path.join(share, rel)
-    if os.path.isdir(d) and os.listdir(d):
-        sys.exit("crash receipt(s) under %s: %s" % (rel, os.listdir(d)))
-print("no crash receipts on the share")
-PY
+vgate_assert 07 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-07-python-02
 
 # Repeat-cycle hygiene, same as tag 05. Run 05's `font large` persists in
 # SETTINGS.TXT across boots (the same hazard the boot-03 restore guards
 # against); boot 08's cell math (8x16 medium rung, `size 80x40`, the
 # raw-snap glyph decode) assumes medium, so restore the defaults here.
-vgate_assert 07 python <<'PY'
-import os
-share = os.environ.get("VG_SHARE")
-st = os.path.join(share, "SESSION.TABS") if share else None
-if st and os.path.exists(st):
-    os.remove(st)
-    print("between-run cleanup: SESSION.TABS removed (repeat hygiene)")
-else:
-    print("between-run cleanup: no SESSION.TABS (nothing to remove)")
-with open(os.path.join(share, "SETTINGS.TXT"), "w") as f:
-    f.write("#v2\n")
-print("between-run restore: font_size reset to the medium rung")
-PY
+vgate_assert 07 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-07-python-03
 
 
 # --- boot 08: M95g acceptance journey --------------------------------------
@@ -1343,30 +726,7 @@ PY
 # lifted out of kernel/src/font_atlas_data.zig at setup time (setup
 # python runs at the repo root) — the gate tests the font the kernel
 # actually renders, not a stale copy.
-vgate_setup_python <<'PY'
-import os, re, sys
-src = open("kernel/src/font_atlas_data.zig").read()
-m = re.search(
-    r'pub const medium = struct \{.*?pub const blob: \*const \[(\d+):0\]u8'
-    r' =\s*"(.*?)";', src, re.S)
-if not m:
-    sys.exit("no medium atlas blob in font_atlas_data.zig")
-want, lit = int(m.group(1)), m.group(2)
-out = bytearray()
-i = 0
-while i < len(lit):
-    if lit[i] == "\\" and lit[i + 1] == "x":
-        out.append(int(lit[i + 2:i + 4], 16))
-        i += 4
-    else:
-        out.append(ord(lit[i]))
-        i += 1
-if len(out) != want:
-    sys.exit("medium atlas decoded %d bytes, want %d" % (len(out), want))
-with open(os.path.join(os.environ["RUN_DIR"], "font-med.bin"), "wb") as f:
-    f.write(out)
-print("font-med.bin staged: %d bytes (95 glyphs x 64 B)" % len(out))
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-gostalgia.pyar setup-02
 
 vgate_file script-08.txt <<'EOF'
 procs
@@ -1460,111 +820,12 @@ vgate_assert 08 share-contains SESSION.TABS 'Gostalgia'
 
 # Step order: every leg's receipt must land after the one before it —
 # presence alone does not prove the journey ran in sequence.
-vgate_assert 08 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-order = [
-    ("seat presented",        "gotabwm: present"),
-    ("baseline procs",        "procs: count="),
-    ("launcher open",         "gotabwm: launcher open n="),
-    ("launcher filter",       "gotabwm: launcher filter q=gostalgia n=2"),
-    ("launcher exec",         "gotabwm: launcher exec GOSTALGIA.ELF"),
-    ("tty attached",          "gostalgia: tty attached window="),
-    ("runtime ready",         "gostalgia: ready endpoint="),
-    ("init app/list",         "gostalgia: call app/list ok"),
-    ("normalize stop",        "gostalgia: call app/stop ok"),
-    ("launch echo",           "gostalgia: call app/launch ok"),
-    ("echo token",            "gostalgia: call app/com.gostalgia.echo/echo ok"),
-    ("dir /",                 "gostalgia: call fs/list ok"),
-    ("type document",         "gostalgia: call fs/read ok"),
-    ("stop echo",             "gostalgia: call app/stop ok"),
-    ("raw fs/read (b64)",     "gostalgia: call fs/read ok"),
-    ("sys/ping completion",   "gostalgia: call sys/ping ok"),
-    ("scanout settle probe",  "timer probe ms=2000 late_us="),
-    ("scanout stream done",   "cvspike: snap n=1"),
-    ("shutdown",              "gostalgia: shutdown reason="),
-    ("done",                  "gostalgia: done"),
-    ("exit status 0",         "procs GOSTALGIA.ELF exited status=0"),
-]
-at = 0
-prev = ""
-for name, marker in order:
-    i = ser.find(marker, at)
-    if i < 0:
-        sys.exit("step %r missing after %r (marker %r)" % (name, prev, marker))
-    at = i + 1
-    prev = name
-# The refresh discipline: every non-quit command triggers a follow-up
-# app/list, the two explicit `apps` calls add one each, and the init
-# discovery adds one more — thirteen minimum when no leg was garbled.
-lists = ser.count("gostalgia: call app/list ok")
-if lists < 13:
-    sys.exit("expected the per-command app/list refreshes, saw %d" % lists)
-print("step order verified: %d legs, %d app/list receipts" % (len(order), lists))
-PY
+vgate_assert 08 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-08-python-01
 
 # Window/focus/process diff — same pid-correlated contract as run 06:
 # hosted while running, gone after exit, focus fell back, and `procs`
 # returned to baseline modulo one clean zombie.
-vgate_assert 08 python <<'PY'
-import os, re, sys
-
-ser = open(os.environ["VG_SER"], errors="replace").read()
-
-exit_i = ser.find("procs GOSTALGIA.ELF exited status=0")
-if exit_i < 0:
-    sys.exit("no clean-exit marker")
-pre = ser[:exit_i]
-post = ser[exit_i:]
-
-m = (re.search(r"runtime-receipt: pid=(\d+) name=GOSTALGIA\.ELF", post)
-     or re.search(r"^procs: id=(\d+)\b[^\n]*name=GOSTALGIA\.ELF",
-                  post, re.M))
-if m:
-    pid = m.group(1)
-else:
-    w = re.search(r"gostalgia: tty attached window=(\d+)", ser)
-    exec_i = ser.find("gotabwm: launcher exec GOSTALGIA.ELF")
-    if not w or exec_i < 0:
-        sys.exit("no pid in receipt/procs and no attach/exec markers")
-    opens_for_id = re.findall(
-        r"open: id=%s owner=(\d+)" % re.escape(w.group(1)),
-        ser[exec_i:])
-    if not opens_for_id:
-        sys.exit("no `open: id=%s owner=` row after the exec marker"
-                 % w.group(1))
-    pid = opens_for_id[0]
-print("gostalgia owner pid=%s" % pid)
-
-pre_rows = [l for l in pre.splitlines() if l.startswith("dui[")]
-post_rows = [l for l in post.splitlines() if l.startswith("dui[")]
-if not any(("owner=%s" % pid) in l for l in pre_rows):
-    sys.exit("no dui[] row owned by pid %s while hosted" % pid)
-if any(("owner=%s" % pid) in l for l in post_rows):
-    sys.exit("dui[] still lists a pid-%s window after exit" % pid)
-heads = [l for l in post.splitlines() if l.startswith("dui: windows=")]
-if not heads or " focused=0 " not in heads[-1]:
-    sys.exit("post-exit dui header missing or focus did not fall back: %r"
-             % (heads[-1] if heads else None))
-
-counts = re.findall(r"^procs: count=(\d+)$", ser, re.M)
-if len(counts) < 2:
-    sys.exit("expected baseline and post-exit procs dumps, got %s" % counts)
-base, last = int(counts[0]), int(counts[-1])
-gs_rows_post = [l for l in post.splitlines()
-                if l.startswith("procs: id=") and "name=GOSTALGIA.ELF" in l]
-bad = [l for l in gs_rows_post
-       if "state=exited" not in l or " exit=0" not in l]
-if bad:
-    sys.exit("post-exit GOSTALGIA rows are not clean zombies: %s" % bad)
-if last - base > 1:
-    sys.exit("procs count grew by more than one retained zombie: %s -> %s"
-             % (base, last))
-if "runtime-receipt" not in post:
-    sys.exit("the post-exit `procs receipt` query printed nothing")
-print("window gone, focused=0, procs %d->%d (zombie retained)"
-      % (base, last))
-PY
+vgate_assert 08 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-08-python-02
 
 # Byte-exact document proof off the real framebuffer: the snapshot
 # trigger fired on the timer-probe completion after `call sys/ping ok` —
@@ -1581,229 +842,21 @@ PY
 # a literal substring, then its decode must equal the exact manifest
 # bytes apps.SeedManifests writes at compose time
 # (json.MarshalIndent(echo.Manifest()) + '\n', computed on the host).
-vgate_assert 08 snapshot 'snap-08-*.raw' <<'PY'
-import base64, glob, os, re, sys
-
-rd = os.path.dirname(os.path.abspath(sys.argv[1]))
-blob = open(os.path.join(rd, "font-med.bin"), "rb").read()
-if len(blob) != 6080:
-    sys.exit("font-med.bin is %d bytes, want 6080" % len(blob))
-GB = {}
-for cp in range(32, 127):
-    g = blob[(cp - 32) * 64:(cp - 32) * 64 + 64]
-    mask = 0
-    for y in range(16):
-        for b in range(4):
-            byte = g[y * 4 + b]
-            hi = ((byte >> 4) & 0xF) >= 8
-            lo = (byte & 0xF) >= 8
-            mask = (mask << 2) | (hi << 1) | lo
-    GB[cp] = mask
-
-W, H = 1280, 720
-
-def lum(p):
-    return p[0] * 0.30 + p[1] * 0.55 + p[2] * 0.15
-
-expected = (
-    b'{\n'
-    b'  "id": "com.gostalgia.echo",\n'
-    b'  "name": "Echo",\n'
-    b'  "version": "0.1.0",\n'
-    b'  "entrypoint": "echo",\n'
-    b'  "permissions": [\n'
-    b'    "ipc"\n'
-    b'  ],\n'
-    b'  "description": "Your words, reflected back. A tiny app with a tiny'
-    b' permission grant."\n'
-    b'}\n')
-want_b64 = base64.b64encode(expected).decode()
-
-# The gostalgia window paints inside the desktop content viewport: grid row 0
-# sits at y=38 (22 px rail plus the 16 px title band), 8x16 medium
-# cells, frame borders in cols 0 and 77.
-# The capture is single and deterministic: the timer-probe trigger is
-# timer-backed proof the reply rows had time to paint, and the exit chord
-# is held until the stream completion receipt.
-def decode(path):
-    raw = open(path, "rb").read()
-    if len(raw) < W * H * 4:
-        return "snapshot is %d bytes, want at least %d" % (len(raw), W * H * 4)
-
-    def px(x, y):
-        o = (y * W + x) * 4
-        return (raw[o + 2], raw[o + 1], raw[o])
-
-    Y0 = 38
-    lines = []
-    for r in range(40):
-        line = []
-        for c in range(1, 77):
-            x0, y0 = c * 8, Y0 + r * 16
-            lums = [lum(px(x0 + k % 8, y0 + k // 8)) for k in range(128)]
-            lo, hi = min(lums), max(lums)
-            if hi - lo < 20:
-                line.append(" ")
-                continue
-            mid = (lo + hi) / 2
-            mask = 0
-            for v in lums:
-                mask = (mask << 1) | (v >= mid)
-            best, bs = 32, 999
-            for cp, gm in GB.items():
-                d = bin(mask ^ gm).count("1")
-                if d < bs:
-                    bs, best = d, cp
-            line.append(chr(best))
-        lines.append("".join(line))
-    text = "\n".join(lines)
-    squash = re.sub(r"[^A-Za-z0-9+/=]", "", text)
-
-    if "callfs/read" not in squash:
-        return "the pasted `call fs/read` command line is not on the frame:\n%s" % text
-    if "database64" not in squash:
-        return "no `data_base64` key on the frame:\n%s" % text
-    if "comgostalgiaechojson" not in squash:
-        return "the reply's path row is missing or misrendered:\n%s" % text
-    if "size220" not in squash:
-        return "the reply's size row is missing or misrendered:\n%s" % text
-    i = squash.find(want_b64)
-    if i < 0:
-        k = squash.find("database64") + 10
-        return ("the rendered payload does not match the seeded document "
-                "(frame holds %r...):\n%s" % (squash[k:k + 60], text))
-    data = base64.b64decode(squash[i:i + len(want_b64)])
-    if data != expected:
-        return "seeded document bytes differ after decode: %r" % data[:120]
-    return None
-
-frames = sorted(glob.glob(os.path.join(rd, "snap-08-*.raw")), reverse=True)
-fails = []
-for path in frames:
-    err = decode(path)
-    if err is None:
-        print("scanout readback: %d-cell grid decoded, %d-char payload "
-              "byte-exact (%d B manifest) in %s"
-              % (76 * 40, len(want_b64), len(expected),
-                 os.path.basename(path)))
-        break
-    fails.append("%s: %s" % (os.path.basename(path), err.splitlines()[0]))
-else:
-    sys.exit("no captured frame decoded to the reply block:\n%s"
-             % "\n".join(fails))
-PY
+vgate_assert 08 snapshot-archive 'snap-08-*.raw' tools/gate/spec-support/go-gostalgia.pyar assert-08-snapshot-01
 
 # No crash receipt, and none may name GOSTALGIA* — the supervisor writes
 # CRASH/*.TXT only for failed children; a clean shell exit leaves both
 # plausible roots empty of Gostalgia-named files.
-vgate_assert 08 python <<'PY'
-import os, sys
-share = os.environ.get("VG_SHARE")
-if not share:
-    sys.exit("no armed share exported to the assert")
-found = []
-for rel in ("GS/CRASH", "CRASH"):
-    d = os.path.join(share, rel)
-    if not os.path.isdir(d):
-        continue
-    for name in os.listdir(d):
-        found.append(os.path.join(rel, name))
-        if name.upper().startswith("GOSTALGIA"):
-            sys.exit("CRASH receipt names the guest: %s" % os.path.join(rel, name))
-if found:
-    sys.exit("crash receipt(s) on the share: %s" % found)
-print("no crash receipts on the share")
-PY
+vgate_assert 08 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-08-python-03
 
 # The real-scanout pixel assert at the prompt: script-08b's `dui[` fires
 # while the shell sits idle at `C:\users\guest>` — the lipgloss border
 # (ANSI 62), the accent header (117), and the gold prompt/badge (221)
 # must all be on the framebuffer.
-vgate_assert 08 snapshot 'gos-08-after' <<'PY'
-import struct, sys, zlib
-
-d = open(sys.argv[1], "rb").read()
-assert d[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG scanout"
-pos = 8
-idat = b""
-w = h = ct = 0
-while pos < len(d):
-    n, typ = struct.unpack(">I4s", d[pos:pos + 8])
-    chunk = d[pos + 8:pos + 8 + n]
-    if typ == b"IHDR":
-        w, h, depth, ct = struct.unpack(">IIBB", chunk[:10])
-        assert depth == 8, "unexpected PNG depth"
-    elif typ == b"IDAT":
-        idat += chunk
-    pos += 12 + n
-assert (w, h) == (2560, 1440), "wanted 2560x1440 scanout, got %dx%d" % (w, h)
-bpp = 4 if ct == 6 else 3
-raw = zlib.decompress(idat)
-stride = w * bpp
-out = bytearray()
-prev = bytearray(stride)
-i = 0
-for _ in range(h):
-    filt = raw[i]
-    i += 1
-    row = bytearray(raw[i:i + stride])
-    i += stride
-    if filt == 1:
-        for x in range(bpp, stride):
-            row[x] = (row[x] + row[x - bpp]) & 0xff
-    elif filt == 2:
-        for x in range(stride):
-            row[x] = (row[x] + prev[x]) & 0xff
-    elif filt == 3:
-        for x in range(stride):
-            a = row[x-bpp] if x >= bpp else 0
-            row[x] = (row[x] + ((a + prev[x]) >> 1)) & 0xff
-    elif filt == 4:
-        for x in range(stride):
-            a = row[x-bpp] if x >= bpp else 0
-            b = prev[x]; c = prev[x-bpp]
-            p = a + b - c
-            pa, pb, pc = abs(p-a), abs(p-b), abs(p-c)
-            pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
-            row[x] = (row[x] + pr) & 0xff
-    out += row
-    prev = row
-
-def px(x, y):
-    k = (y * w + x) * bpp
-    return out[k], out[k+1], out[k+2]
-
-border = accent = gold = 0
-for y in range(30, 1440):
-    for x in range(0, 1700):
-        r, g, b = px(x, y)
-        if abs(r - 95) < 40 and abs(g - 95) < 40 and b > 175:
-            border += 1
-        if r > 100 and r < 170 and g > 180 and b > 220:
-            accent += 1
-        if r > 220 and g > 175 and b < 140:
-            gold += 1
-print("prompt frame: border-62 px=%d accent-117 px=%d gold-221 px=%d"
-      % (border, accent, gold))
-assert border >= 300, ("no lipgloss border on the prompt scanout (%d px): "
-                       "the shell never painted its frame" % border)
-assert accent >= 10, ("no accent-colour header on the prompt scanout "
-                      "(%d px)" % accent)
-assert gold >= 20, ("no gold prompt/badge on the scanout (%d px): the "
-                    "frame is not at the shell prompt" % gold)
-PY
+vgate_assert 08 snapshot-archive 'gos-08-after' tools/gate/spec-support/go-gostalgia.pyar assert-08-snapshot-02
 
 # Repeat-cycle hygiene, same as tags 05-07.
-vgate_assert 08 python <<'PY'
-import os
-share = os.environ.get("VG_SHARE")
-st = os.path.join(share, "SESSION.TABS") if share else None
-if st and os.path.exists(st):
-    os.remove(st)
-    print("between-run cleanup: SESSION.TABS removed (repeat hygiene)")
-else:
-    print("between-run cleanup: no SESSION.TABS (nothing to remove)")
-PY
+vgate_assert 08 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-08-python-04
 
 # --- boot 09: durable /users/guest — the write half (M195a #3306) --------
 # The card's mount binds the shell's home to a gsport/vfs HostFS over
@@ -1876,19 +929,7 @@ vgate_assert 09 share-equals 'GS/home/keep.txt' keep-09.expected
 # Between-run hygiene for boot 10 — same two writes as tags 02-08: a
 # SESSION.TABS row from this boot's declare would restore a dead-id
 # placeholder, and the medium rung is the cell math's assumption.
-vgate_assert 09 python <<'PY'
-import os, sys
-share = os.environ.get("VG_SHARE")
-if not share:
-    sys.exit("no armed share exported to the assert")
-st = os.path.join(share, "SESSION.TABS")
-if os.path.exists(st):
-    os.remove(st)
-    print("between-run cleanup: SESSION.TABS removed before boot 10")
-with open(os.path.join(share, "SETTINGS.TXT"), "w") as f:
-    f.write("#v2\n")
-print("between-run restore: SETTINGS.TXT back to defaults")
-PY
+vgate_assert 09 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-09-python-01
 
 # --- boot 10: durable home — the readback half ---------------------------
 # A fresh boot over the same share: the shell mounts the same host root
@@ -1928,13 +969,4 @@ vgate_assert 10 serial-absent 'exited status=139'
 vgate_assert 10 serial-absent 'panic:'
 
 # Repeat-cycle hygiene, same as tags 05-08.
-vgate_assert 10 python <<'PY'
-import os
-share = os.environ.get("VG_SHARE")
-st = os.path.join(share, "SESSION.TABS") if share else None
-if st and os.path.exists(st):
-    os.remove(st)
-    print("between-run cleanup: SESSION.TABS removed (repeat hygiene)")
-else:
-    print("between-run cleanup: no SESSION.TABS (nothing to remove)")
-PY
+vgate_assert 10 python-archive tools/gate/spec-support/go-gostalgia.pyar assert-10-python-01

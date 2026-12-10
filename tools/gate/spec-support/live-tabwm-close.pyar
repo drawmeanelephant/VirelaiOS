@@ -1,0 +1,24 @@
+# vgate-python-archive v1
+# unit setup-01 lines=9
+import os, shutil, sys
+rd = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
+src = os.path.join(".build", "go", "NOTE.ELF")
+if not os.path.exists(src):
+    sys.exit("NOTE.ELF missing (expected " + src + ") - build it first: "
+             "bash tools/go/build-note.sh")
+shutil.copy(src, os.path.join(share, "NOTE.ELF"))
+print("staged NOTE.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "NOTE.ELF")))
+# end setup-01
+# unit assert-01-python-01 lines=10
+import os, re, sys
+ser = open(os.environ["VG_SER"], errors="replace").read()
+m = re.search(r"(?m)^note: open id=(\d+)$", ser)
+if not m:
+    sys.exit("no `note: open id=` line, so the app never declared a window")
+wid = m.group(1)
+if not re.search(r"(?m)^tabwm: win-close id=%s closed=1$" % wid, ser):
+    sys.exit("no `tabwm: win-close id=%s closed=1`: the WM did not route the "
+             "click to this window, or the kernel did not apply the release" % wid)
+print("close seam ok: id=%s closed=1" % wid)
+# end assert-01-python-01

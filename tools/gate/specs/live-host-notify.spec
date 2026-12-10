@@ -57,64 +57,7 @@ vgate_file script-nop.txt <<'EOF'
 echo run03-booted
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-run = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
-for name, build in (
-    ("GOTABWM.ELF", "bash tools/go/build-gotabwm.sh"),
-    ("GOFILES.ELF", "bash tools/go/build-files.sh"),
-):
-    src = os.path.join(".build", "go", name)
-    if not os.path.isfile(src):
-        sys.exit(name + " missing (expected " + src + ") - build it first: " + build)
-    shutil.copy(src, os.path.join(share, name))
-# wm=none: the seat is exec'd on script, like the other hostint specs.
-open(os.path.join(share, "SETTINGS.TXT"), "w").write("#v2\nwm=none\n")
-# The lane credential: the row the seat reads via sys_secret_get (image
-# binding needs the uid_system OWNERS row) and the runner reads as a host
-# file. Value bytes ARE the HMAC key verbatim.
-KEY = "notfykey" * 8  # 64 bytes, ASCII
-open(os.path.join(share, "SECRETS.TXT"), "w").write(
-    "#v1\n" + "host-int\t1000\t" + KEY + "\tGOTABWM.ELF\n")
-open(os.path.join(share, "OWNERS.TXT"), "w").write(
-    "#v1\nGOTABWM.ELF\t644\t0\t-\n")
-# The drop gesture's host-side sources (three small landings -> three
-# `host drop:` toasts crossing back out as NOTIFY_OUT).
-qoi = "tests/fixtures/qoi/viewer_160x120.qoi"
-src_dir = os.path.join(run, "drop-src")
-os.makedirs(src_dir, exist_ok=True)
-for n in ("A.QOI", "B.QOI", "C.QOI"):
-    shutil.copy(qoi, os.path.join(src_dir, n))
-# GOFILES's copy+paste range: five destination dirs (a paste never
-# overwrites, so each toast needs its own dir) plus the file to copy.
-nfy = os.path.join(share, "NFY")
-for d in ("D1", "D2", "D3", "D4", "D5"):
-    os.makedirs(os.path.join(nfy, d), exist_ok=True)
-open(os.path.join(nfy, "SRC.TXT"), "w").write("notify-range-payload\n")
-open(os.path.join(run, "key-sentinel.txt"), "w").write(KEY + "\n")
-# Run 02's flags-off share: same seat + credential posture, nothing armed.
-d = os.path.join(run, "off-share")
-os.makedirs(d, exist_ok=True)
-shutil.copy(os.path.join(".build", "go", "GOTABWM.ELF"),
-            os.path.join(d, "GOTABWM.ELF"))
-open(os.path.join(d, "SETTINGS.TXT"), "w").write("#v2\nwm=none\n")
-open(os.path.join(d, "SECRETS.TXT"), "w").write(
-    "#v1\n" + "host-int\t1000\t" + KEY + "\tGOTABWM.ELF\n")
-open(os.path.join(d, "OWNERS.TXT"), "w").write(
-    "#v1\nGOTABWM.ELF\t644\t0\t-\n")
-# Run 03's share: the seat binary and settings, but NO host-int row — the
-# runner refuses no_credential at arm and the seat never builds an engine.
-d = os.path.join(run, "nocred-share")
-os.makedirs(d, exist_ok=True)
-shutil.copy(os.path.join(".build", "go", "GOTABWM.ELF"),
-            os.path.join(d, "GOTABWM.ELF"))
-open(os.path.join(d, "SETTINGS.TXT"), "w").write("#v2\nwm=none\n")
-open(os.path.join(d, "OWNERS.TXT"), "w").write(
-    "#v1\nGOTABWM.ELF\t644\t0\t-\n")
-print("staged hostint share (2 ELFs + credential + 3-path drop gesture"
-      " + NFY/D1..D5 paste range) + 2 clean shares")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-host-notify.pyar setup-01
 
 # ---- 01: toasts cross the glass as signed NOTIFY_OUT records -----------------
 # The drop gesture fires on the seat's armed marker; GOFILES execs after
@@ -160,42 +103,7 @@ vgate_assert 01 output-contains 'host-notify: dropped reason=no_bundle seq=1 n=1
 # total=` accounting reuse and TestHostNotifyBackpressuredHolds the
 # 4-outstanding hold; class-B proves the 1/tick pacing below.
 # The bare runner never claims a post it cannot make.
-vgate_assert 01 python <<'PY'
-import os, re, sys
-run = os.environ["RUN_DIR"]
-out = open(os.path.join(run, "run-01.out"), errors="replace").read()
-ser = open(os.environ["VG_SER"], errors="replace").read()
-if "host-notify: post" in out:
-    sys.exit("FAIL: bare runner claimed a banner post")
-key = open(os.path.join(run, "key-sentinel.txt")).read().strip()
-if key in out or key in ser:
-    sys.exit("FAIL: the lane key reached runner stdout or serial")
-# Every seq the seat emitted, the runner consumed in order as a named drop.
-emitted = [int(m) for m in re.findall(r"hostint notify-out seq=(\d+)", ser)]
-dropped = [int(m) for m in re.findall(
-    r"host-notify: dropped reason=no_bundle seq=(\d+)", out)]
-if len(emitted) < 4:
-    sys.exit("FAIL: only %d notify-out emits" % len(emitted))
-if emitted != sorted(emitted) or emitted[0] != 1:
-    sys.exit("FAIL: emit seqs not monotonic from 1: %r" % emitted)
-if dropped != emitted:
-    sys.exit("FAIL: runner consumed %r but seat emitted %r" % (dropped, emitted))
-# The rate bound, observed: at least one `gotabwm: tick` between each pair
-# of emit markers — no two NOTIFY_OUT emits in the same seat tick.
-lines = ser.splitlines()
-emit_at = [i for i, l in enumerate(lines) if "hostint notify-out seq=" in l]
-for a, b in zip(emit_at, emit_at[1:]):
-    if not any("gotabwm: tick" in l for l in lines[a + 1:b]):
-        sys.exit("FAIL: two notify-out emits inside one seat tick")
-# The runner drained every record: no unconsumed NOTIFY-* left behind.
-share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
-left = [n for n in os.listdir(os.path.join(share, "HOSTINT"))
-        if n.startswith("NOTIFY-")]
-if left:
-    sys.exit("FAIL: unconsumed NOTIFY records left: %r" % left)
-print("run-01 notify-out: %d emits, pace + drain + never-logged ok"
-      % len(emitted))
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-host-notify.pyar assert-01-python-01
 vgate_assert 01 serial-absent '[EXC] parking:'
 
 # M127c (#2601, ADR 0051 V2-D3): the click-through leg. The notify-click
@@ -209,28 +117,7 @@ vgate_assert 01 output-contains 'host-notify: click-focus id='
 vgate_assert 01 serial-contains 'gotabwm: hostint notify-focus seq=1 id='
 vgate_assert 01 serial-contains 'gotabwm: tab focus id='
 vgate_assert 01 serial-contains 'gotabwm: host focus id='
-vgate_assert 01 python <<'PY'
-import os, re, sys
-run = os.environ["RUN_DIR"]
-out = open(os.path.join(run, "run-01.out"), errors="replace").read()
-ser = open(os.environ["VG_SER"], errors="replace").read()
-m = re.search(r"host-notify: click-focus id=(\d+) seq=(\d+)", out)
-n = re.search(r"hostint notify-focus seq=(\d+) id=(\d+)", ser)
-if not m:
-    sys.exit("FAIL: no runner click-focus receipt")
-if not n:
-    sys.exit("FAIL: no seat notify-focus receipt")
-if m.group(1) == "0":
-    sys.exit("FAIL: click answered a sender-0 toast")
-if m.group(1) != n.group(2) or m.group(2) != n.group(1):
-    sys.exit("FAIL: click-focus %r vs seat notify-focus %r" % (m.groups(), n.groups()))
-share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
-left = [x for x in os.listdir(os.path.join(share, "HOSTINT"))
-        if x.startswith("NFOCUS-")]
-if left:
-    sys.exit("FAIL: unconsumed NFOCUS records left: %r" % left)
-print("run-01 click-through: NFOCUS seq=%s focused tab %s" % (n.group(1), n.group(2)))
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-host-notify.pyar assert-01-python-02
 
 # ---- 02: flags-off is byte-silent ---------------------------------------------
 # Same credential+seat posture on a CLEAN share, no --host-notify: the
@@ -247,19 +134,7 @@ vgate_assert 02 serial-contains 'gotabwm: registered'
 vgate_assert 02 serial-contains 'gotabwm: mode live'
 vgate_assert 02 serial-absent 'gotabwm: hostint'
 vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 python <<'PY'
-import os, sys
-run = os.environ["RUN_DIR"]
-out = open(os.path.join(run, "run-02.out"), errors="replace").read()
-for needle in ("host-int:", "host-notify:"):
-    if needle in out:
-        sys.exit("FAIL: flags-off run printed lane traffic: " + needle)
-share = os.path.join(run, "off-share")
-for d in ("HOSTINT", "INBOX"):
-    if os.path.isdir(os.path.join(share, d)):
-        sys.exit("FAIL: flags-off run created " + d + "/")
-print("run-02 flags-off silence ok")
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/live-host-notify.pyar assert-02-python-01
 
 # ---- 03: --host-notify without the credential refuses no_credential ----------
 # The share has the seat but no `host-int` row: the runner refuses at arm,
@@ -275,14 +150,4 @@ vgate_run 03 -- \
 vgate_assert 03 output-contains 'host-int: refuse lane=notify reason=no_credential'
 vgate_assert 03 serial-contains 'run03-booted'
 vgate_assert 03 serial-absent 'gotabwm: hostint'
-vgate_assert 03 python <<'PY'
-import os, sys
-run = os.environ["RUN_DIR"]
-out = open(os.path.join(run, "run-03.out"), errors="replace").read()
-if "host-int: armed" in out:
-    sys.exit("FAIL: a credentialless arm still published ARMED")
-share = os.path.join(run, "nocred-share")
-if os.path.isdir(os.path.join(share, "HOSTINT")):
-    sys.exit("FAIL: no_credential arm created HOSTINT/")
-print("run-03 no_credential refusal ok")
-PY
+vgate_assert 03 python-archive tools/gate/spec-support/live-host-notify.pyar assert-03-python-01

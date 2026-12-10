@@ -45,34 +45,4 @@ vgate_assert 01 serial-contains '42 sys_audio_info calls=1'
 vgate_assert 01 serial-contains 'sound-app-live-ok'
 vgate_assert 01 serial-absent '[EXC] parking'
 
-vgate_assert 01 python <<'PY'
-import os, sys, re
-
-ser = open(os.environ["VG_SER"], "rb").read().decode("latin1", errors="replace")
-
-notes = [
-    (1, 262, 250, 96000),
-    (2, 262, 250, 96000),
-    (3, 392, 250, 96000),
-    (4, 392, 250, 96000),
-    (5, 440, 250, 96000),
-    (6, 440, 250, 96000),
-    (7, 392, 500, 192000),
-    (8, 349, 250, 96000),
-    (9, 349, 250, 96000),
-    (10, 330, 250, 96000),
-    (11, 330, 250, 96000),
-    (12, 294, 250, 96000),
-    (13, 294, 250, 96000),
-    (14, 262, 500, 192000),
-]
-
-for n, f, dur, played in notes:
-    pattern = rf"jingle: note {n} f={f} dur={dur} chunks=\d+ played={played}"
-    if not re.search(pattern, ser):
-        sys.exit(f"ERROR: missing note {n} marker (f={f} dur={dur} played={played})")
-
-m = re.search(r"43 sys_audio_play calls=(\d+)", ser)
-if not m or int(m.group(1)) < 14:
-    sys.exit(f"ERROR: sys_audio_play calls < 14: {m.group(0) if m else 'none'}")
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-sound-app.pyar assert-01-python-01

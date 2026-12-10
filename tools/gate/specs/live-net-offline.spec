@@ -28,18 +28,7 @@ vgate_name live-net-offline "offline + no-route preflight, online control on VZ"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-for name, build in (("GOPING.ELF", "bash tools/go/build-goping.sh"),
-                    ("GOFETCH.ELF", "bash tools/go/build-web.sh fetch GOFETCH")):
-    src = os.path.join(".build", "go", name)
-    if not os.path.exists(src):
-        sys.exit(name + " missing (expected " + src + ") - build it first: " + build)
-    shutil.copy(src, os.path.join(share, name))
-    print("staged %s into share (%d bytes)" % (name, os.path.getsize(os.path.join(share, name))))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-net-offline.pyar setup-01
 
 vgate_file a1.txt <<'EOF'
 exec GOPING.ELF -c 3 10.0.0.2
@@ -85,34 +74,12 @@ vgate_assert A serial-contains 'ping: offline — no IP address'
 vgate_assert A serial-contains 'fetch: offline — no IP address'
 vgate_assert A serial-contains 'echo offline-ok'
 vgate_assert A serial-absent 'fetch: connected'
-vgate_assert A python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-# Legacy -cE >= 1 with the ([^0-9]|$) guard (status=2 must not match
-# status=20+, hex exit likewise).
-if sum(1 for _ in re.finditer(r"GOPING\.ELF exited status=2([^0-9]|$)|exit=0x0000000000000002", ser)) < 1:
-    sys.exit("FAIL: no GOPING.ELF exit-2")
-if sum(1 for _ in re.finditer(r"GOFETCH\.ELF exited status=3([^0-9]|$)|exit=0x0000000000000003", ser)) < 1:
-    sys.exit("FAIL: no GOFETCH.ELF exit-3")
-# Fast exit: the bounded poll never ran -- no statistics footer.
-if sum(1 for l in ser.splitlines() if "ping statistics" in l) != 0:
-    sys.exit("FAIL: ping statistics present (not a fast exit)")
-print("offline A exits ok")
-PY
+vgate_assert A python-archive tools/gate/spec-support/live-net-offline.pyar assert-A-python-01
 
 vgate_assert B serial-contains 'net ip: ip=10.0.0.1'
 vgate_assert B serial-contains 'ping: no route to 10.0.0.2'
 vgate_assert B serial-contains 'echo noroute-ok'
-vgate_assert B python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-# Legacy -cE >= 1 (guarded) + zero statistics lines (fast exit).
-if sum(1 for _ in re.finditer(r"GOPING\.ELF exited status=3([^0-9]|$)|exit=0x0000000000000003", ser)) < 1:
-    sys.exit("FAIL: no GOPING.ELF exit-3")
-if sum(1 for l in ser.splitlines() if "ping statistics" in l) != 0:
-    sys.exit("FAIL: ping statistics present (not a fast exit)")
-print("offline B exit ok")
-PY
+vgate_assert B python-archive tools/gate/spec-support/live-net-offline.pyar assert-B-python-01
 
 vgate_assert C serial-contains 'PING 10.0.0.2 (10.0.0.2): 56 data bytes'
 vgate_assert C serial-contains '64 bytes from 10.0.0.2: icmp_seq=1'
@@ -124,16 +91,7 @@ vgate_assert C serial-contains 'fetch: done'
 vgate_assert C serial-contains 'echo online-ok'
 vgate_assert C serial-absent 'offline'
 vgate_assert C serial-absent 'no route'
-vgate_assert C python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-# Legacy -E pair: the exit-0 / exit-42 rows.
-if not re.search(r"GOPING\.ELF exited status=0|GOPING\.ELF.*exit=0x0000000000000000", ser):
-    sys.exit("FAIL: no GOPING.ELF exit-0 row")
-if not re.search(r"GOFETCH\.ELF exited status=42|GOFETCH\.ELF.*exit=0x000000000000002a", ser):
-    sys.exit("FAIL: no GOFETCH.ELF exit-42 row")
-print("offline C control ok")
-PY
+vgate_assert C python-archive tools/gate/spec-support/live-net-offline.pyar assert-C-python-01
 
 # --- M184a (#3174): a hostname can dial v6 ----------------------------------
 # vi.Dial's name path is v4-first: the A question goes first and a
@@ -212,16 +170,7 @@ func main() {
 }
 EOF
 
-vgate_setup_python <<'PY'
-import os, pathlib, subprocess
-rd = pathlib.Path(os.environ["RUN_DIR"])
-share = pathlib.Path(os.environ.get("VG_SHARE") or rd / "share")
-tmp = rd / "namedial-build"
-tmp.mkdir(exist_ok=True)
-env = dict(os.environ, TMPDIR=str(tmp), GO_BUILD_OUT=str(share),
-           GO_BUILD_NAME="GODIALNAME", GO_LDFLAGS_VALUE="-s -w")
-subprocess.run(["bash", "tools/go/build-go.sh", str(rd / "namedial.go")], env=env, check=True)
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-net-offline.pyar setup-02
 
 vgate_file d1.txt <<'EOF'
 net ip 10.0.0.1
@@ -277,44 +226,7 @@ vgate_assert D serial-contains 'net ndp: 2001:db8:64::ff:fe00:2 is at 02:00:00:0
 vgate_assert D serial-contains 'namedial: resolved family=v6'
 vgate_assert D serial-contains 'namedial: done'
 vgate_assert D serial-absent 'namedial: FAIL'
-vgate_assert D python <<'PY'
-import os, sys
-d = open(os.environ["RUN_DIR"] + "/d-cap.bin", "rb").read()
-off, qtypes, syn4, syn6 = 0, [], 0, 0
-while off < len(d):
-    et = d[off+12:off+14]
-    if et == b"\x08\x00":
-        flen = 14 + ((d[off+16] << 8) | d[off+17])
-        f = d[off:off+flen]
-        off += flen
-        if len(f) >= 42 and f[23] == 17 and f[30:34] == bytes([10,0,0,2]) \
-           and f[36:38] == b"\x00\x35" and (f[44] & 0x80) == 0:
-            q = 42 + 12
-            while q < len(f):
-                l = f[q]
-                if l == 0:
-                    q += 1
-                    break
-                q += 1 + l
-            qtypes.append((f[q] << 8) | f[q+1])
-        if len(f) >= 48 and f[23] == 6 and (f[47] & 0x02):
-            syn4 += 1
-    elif et == b"\x86\xdd":
-        flen = 14 + 40 + ((d[off+18] << 8) | d[off+19])
-        f = d[off:off+flen]
-        off += flen
-        if len(f) >= 68 and f[20] == 6 and (f[67] & 0x02):
-            syn6 += 1
-    else:
-        off += 42
-if qtypes != [1, 28]:
-    sys.exit("FAIL: wire qtypes %r, want [A, AAAA] in that order" % (qtypes,))
-if syn6 < 1:
-    sys.exit("FAIL: no TCP/IPv6 SYN on the wire")
-if syn4 != 0:
-    sys.exit("FAIL: a TCPv4 SYN escaped — the name dialed the wrong family")
-print("aaaa dial ok: qtypes %r, tcp6 syns %d, no v4 connect" % (qtypes, syn6))
-PY
+vgate_assert D python-archive tools/gate/spec-support/live-net-offline.pyar assert-D-python-01
 
 # Run E -- A-only unchanged: a usable A answer dials v4 and the wire
 # shows exactly one DNS query (qtype=1) — no AAAA question is paid.
@@ -328,44 +240,7 @@ vgate_assert E output-contains "NET-DNS: answered the guest's DNS query for 'aon
 vgate_assert E output-contains 'NET-TCP: answered'
 vgate_assert E serial-contains 'namedial: resolved family=v4'
 vgate_assert E serial-contains 'namedial: done'
-vgate_assert E python <<'PY'
-import os, sys
-d = open(os.environ["RUN_DIR"] + "/e-cap.bin", "rb").read()
-off, qtypes, syn4, syn6 = 0, [], 0, 0
-while off < len(d):
-    et = d[off+12:off+14]
-    if et == b"\x08\x00":
-        flen = 14 + ((d[off+16] << 8) | d[off+17])
-        f = d[off:off+flen]
-        off += flen
-        if len(f) >= 42 and f[23] == 17 and f[30:34] == bytes([10,0,0,2]) \
-           and f[36:38] == b"\x00\x35" and (f[44] & 0x80) == 0:
-            q = 42 + 12
-            while q < len(f):
-                l = f[q]
-                if l == 0:
-                    q += 1
-                    break
-                q += 1 + l
-            qtypes.append((f[q] << 8) | f[q+1])
-        if len(f) >= 48 and f[23] == 6 and (f[47] & 0x02):
-            syn4 += 1
-    elif et == b"\x86\xdd":
-        flen = 14 + 40 + ((d[off+18] << 8) | d[off+19])
-        f = d[off:off+flen]
-        off += flen
-        if len(f) >= 68 and f[20] == 6 and (f[67] & 0x02):
-            syn6 += 1
-    else:
-        off += 42
-if qtypes != [1]:
-    sys.exit("FAIL: wire qtypes %r, want exactly one A — a usable A answer never asks AAAA" % (qtypes,))
-if syn4 < 1:
-    sys.exit("FAIL: no TCPv4 SYN on the wire")
-if syn6 != 0:
-    sys.exit("FAIL: a TCP6 SYN escaped — the name dialed the wrong family")
-print("a-only unchanged ok: qtypes %r, tcp4 syns %d" % (qtypes, syn4))
-PY
+vgate_assert E python-archive tools/gate/spec-support/live-net-offline.pyar assert-E-python-01
 
 # Run F -- the named refusal: every record the name carries is
 # undialable (A=0.0.0.0, AAAA=::), so the dial refuses by name before
@@ -380,39 +255,4 @@ vgate_assert F output-contains "NET-DNS: answered the guest's DNS query for 'zer
 vgate_assert F output-contains "NET-DNS: answered the guest's DNS query for 'zero.local' qtype=28"
 vgate_assert F serial-contains 'namedial: refused err=vi: 0.0.0.0 is the passive-open address'
 vgate_assert F serial-absent 'namedial: connected'
-vgate_assert F python <<'PY'
-import os, sys
-d = open(os.environ["RUN_DIR"] + "/f-cap.bin", "rb").read()
-off, qtypes, syns = 0, [], 0
-while off < len(d):
-    et = d[off+12:off+14]
-    if et == b"\x08\x00":
-        flen = 14 + ((d[off+16] << 8) | d[off+17])
-        f = d[off:off+flen]
-        off += flen
-        if len(f) >= 42 and f[23] == 17 and f[30:34] == bytes([10,0,0,2]) \
-           and f[36:38] == b"\x00\x35" and (f[44] & 0x80) == 0:
-            q = 42 + 12
-            while q < len(f):
-                l = f[q]
-                if l == 0:
-                    q += 1
-                    break
-                q += 1 + l
-            qtypes.append((f[q] << 8) | f[q+1])
-        if len(f) >= 48 and f[23] == 6 and (f[47] & 0x02):
-            syns += 1
-    elif et == b"\x86\xdd":
-        flen = 14 + 40 + ((d[off+18] << 8) | d[off+19])
-        f = d[off:off+flen]
-        off += flen
-        if len(f) >= 68 and f[20] == 6 and (f[67] & 0x02):
-            syns += 1
-    else:
-        off += 42
-if qtypes != [1, 28]:
-    sys.exit("FAIL: wire qtypes %r, want [A, AAAA] in that order" % (qtypes,))
-if syns != 0:
-    sys.exit("FAIL: %d SYNs on the wire — an undialable answer connected" % syns)
-print("named refusal ok: qtypes %r, zero connects" % (qtypes,))
-PY
+vgate_assert F python-archive tools/gate/spec-support/live-net-offline.pyar assert-F-python-01

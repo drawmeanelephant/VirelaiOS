@@ -38,14 +38,7 @@ vgate_client 02 -- --addr '127.0.0.1:24698' --connect-timeout 3 --expect-fail
 # first three write their own `--out` files; the last uses the default
 # capture, so `client-contains` grades it and the collision check sees four
 # distinct paths.
-vgate_setup_python <<'PY'
-import os
-run = os.environ['RUN_DIR']
-with open(os.path.join(run, 'partial.txt'), 'wb') as f:
-    f.write(b'echo zombie-line')  # deliberately NO newline
-with open(os.path.join(run, 'big.txt'), 'wb') as f:
-    f.write(b'A' * 3000 + b'\n')
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-console-tcp.pyar setup-01
 vgate_file clean.txt <<'EOF'
 echo console-tcp-clean
 EOF
@@ -75,20 +68,4 @@ vgate_assert 03 serial-absent 'zombie-lineecho'
 vgate_assert 03 serial-contains 'console-tcp-clean'
 vgate_assert 03 client-contains 'line too long'
 vgate_assert 03 serial-absent '[EXC] parking:'
-vgate_assert 03 python <<'PY'
-import os
-run = os.environ['RUN_DIR']
-# Order in the serial log: the echoed partial line, then the bridge's ^C
-# cancel, then the clean command's output. (Not contiguous: the guest's
-# self-test / worker-report lines interleave, observed 2026-09-18.)
-ser = open(os.environ['VG_SER'], 'rb').read()
-i_partial = ser.find(b'echo zombie-line')
-i_cancel = ser.find(b'^C', i_partial)
-i_clean = ser.find(b'\nconsole-tcp-clean', i_cancel)
-assert 0 <= i_partial < i_cancel < i_clean, (i_partial, i_cancel, i_clean)
-busy = open(os.path.join(run, 'client-03-busy.out'), 'rb').read()
-assert b'console-tcp: busy' in busy, busy
-clean = open(os.path.join(run, 'client-03-b.out'), 'rb').read()
-assert b'console-tcp-clean' in clean, clean
-assert b'console-tcp: busy' not in clean, 'client b should have retried past busy, not captured it'
-PY
+vgate_assert 03 python-archive tools/gate/spec-support/live-console-tcp.pyar assert-03-python-01

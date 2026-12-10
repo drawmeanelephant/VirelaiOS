@@ -211,56 +211,7 @@ kill GOHTTPD.ELF
 echo tls-killed
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-
-run = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
-os.makedirs(share, exist_ok=True)
-
-src = os.path.join(".build", "go", "GOHTTPD.ELF")
-if not os.path.exists(src):
-    sys.exit("GOHTTPD.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-gohttpd.sh")
-dst = os.path.join(share, "GOHTTPD.ELF")
-shutil.copy(src, dst)
-print("live-httpd: staged GOHTTPD.ELF (%d bytes)" % os.path.getsize(dst))
-with open(os.path.join(share, "HTTPD.TXT"), "w") as f:
-    f.write("VIRELAI-HTTPD-FIXTURE-01\n")
-print("live-httpd: staged HTTPD.TXT fixture")
-
-# The TLS legs' credential: the env-gated host generator writes TLS.CRT
-# (DER, self-signed Ed25519, CA:TRUE + serverAuth + SANs for 10.0.0.1 /
-# virelai-https.local) and TLS.SEED (raw 32-byte Ed25519 seed) into the
-# share.
-env = dict(os.environ)
-env["HTTPD_TLS_GEN_FIXTURE"] = "1"
-env["HTTPD_TLS_FIXTURE_DIR"] = share
-import subprocess
-# Setup hooks run with the repo root as cwd (vgate.sh cd's there); __file__
-# is $RUN_DIR/setup-N.py and says nothing about the checkout.
-repo = os.getcwd()
-r = subprocess.run(["go", "-C", "user/go", "test", "-run", "TestGenTLSFixture",
-                    "-v", "./httpd/"], cwd=repo, env=env,
-                   capture_output=True, text=True)
-sys.stderr.write(r.stdout[-800:] + r.stderr[-800:])
-if r.returncode != 0:
-    sys.exit("fixture generator failed")
-for name in ("TLS.CRT", "TLS.SEED"):
-    p = os.path.join(share, name)
-    if not os.path.exists(p):
-        sys.exit("fixture missing " + p)
-print("live-httpd: generated TLS.CRT + TLS.SEED in share")
-
-# The stream client verifies the peer's DER against the same fixture; the
-# share path varies ($VG_SHARE), so it reads a RUN_DIR copy.
-shutil.copy(os.path.join(share, "TLS.CRT"), os.path.join(run, "TLS.CRT"))
-
-import stat
-os.chmod(os.path.join(run, "tlscli.py"), 0o755)
-os.chmod(os.path.join(run, "admincli.py"), 0o755)
-os.chmod(os.path.join(run, "matrixtls.py"), 0o755)
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-httpd.pyar setup-01
 
 # ---- 01: passive open (the kept M71l leg) --------------------------------
 vgate_run 01 -- --net '$RUN_DIR/cap.bin' --script '$RUN_DIR/script-1.txt' --script2 '$RUN_DIR/script-2.txt' --script2-after 'httpd: listening on port 8080' --script-expect 'httpd-ok' --timeout 60
@@ -291,22 +242,7 @@ vgate_assert 02 output-contains 'Content-Type: text/plain; charset=utf-8'
 vgate_assert 02 output-contains 'Connection: close'
 vgate_assert 02 serial-absent 'httpd: error'
 vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-for marker, want in (("httpd: accepted", 2), ("httpd: served", 2), ("httpd: closed", 2)):
-    n = ser.count(marker)
-    if n != want:
-        sys.exit("FAIL: %r appeared %d times, want %d" % (marker, n, want))
-# Exact lines: 'httpd: request /' is a substring of the HTTPD.TXT line,
-# so count only full-line matches.
-lines = [l.strip() for l in ser.splitlines()]
-for marker, want in (("httpd: request /", 1), ("httpd: request /HTTPD.TXT", 1)):
-    n = lines.count(marker)
-    if n != want:
-        sys.exit("FAIL: %r appeared %d times, want %d" % (marker, n, want))
-print("two sequential clients served on one listener without restart")
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/live-httpd.pyar assert-02-python-01
 
 # ---- 03: keep-alive -- three requests on ONE connection -------------------
 vgate_run 03 -- --net '$RUN_DIR/cap3.bin' --net-arp-respond 10.0.0.2 \
@@ -327,21 +263,7 @@ vgate_assert 03 output-contains 'Connection: keep-alive'
 vgate_assert 03 output-contains 'Connection: close'
 vgate_assert 03 serial-absent 'httpd: error'
 vgate_assert 03 serial-absent '[EXC] parking:'
-vgate_assert 03 python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-if ser.count("httpd: accepted") != 1:
-    sys.exit("keep-alive leg took %d connections, want exactly 1" % ser.count("httpd: accepted"))
-if ser.count("httpd: served") != 3:
-    sys.exit("keep-alive leg served %d responses, want 3" % ser.count("httpd: served"))
-out = open(os.path.join(os.environ["RUN_DIR"], "run-03.out"), errors="replace").read()
-# The HEAD answer carries the entity length but no JSON body.
-if 'Content-Length' not in out:
-    sys.exit("HEAD answer missing Content-Length")
-if '"status":"ok"' in out:
-    sys.exit("HEAD answer carried the healthz body")
-print("keep-alive: 3 requests on one connection; HEAD had headers only")
-PY
+vgate_assert 03 python-archive tools/gate/spec-support/live-httpd.pyar assert-03-python-01
 
 # ---- 04: refusal surface -- traversal 404, POST 405, garbage 400 ----------
 vgate_run 04 -- --net '$RUN_DIR/cap4.bin' --net-arp-respond 10.0.0.2 \
@@ -360,16 +282,7 @@ vgate_assert 04 output-contains 'HTTP/1.1 405 Method Not Allowed'
 vgate_assert 04 output-contains 'HTTP/1.1 400 Bad Request'
 vgate_assert 04 serial-absent 'httpd: error'
 vgate_assert 04 serial-absent '[EXC] parking:'
-vgate_assert 04 python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-# No path outside the served root is ever logged or opened: the traversal
-# target is logged as the client's own string, and SECRETS.TXT's staged
-# name never appears as a served path.
-if "/host/" in ser:
-    sys.exit("a share-root path leaked into the serial log")
-print("traversal refused 404, POST 405, garbage 400")
-PY
+vgate_assert 04 python-archive tools/gate/spec-support/live-httpd.pyar assert-04-python-01
 
 # ---- 05: HTTPS -- GOHTTPD --tls on 8443, host TLS 1.3 client (M135a) ------
 vgate_run 05 -- --net '$RUN_DIR/cap5.bin' --net-arp-respond 10.0.0.2 \
@@ -388,20 +301,7 @@ vgate_assert 05 serial-contains 'httpd: served'
 vgate_assert 05 serial-absent 'httpd: tls alert'
 vgate_assert 05 serial-absent 'httpd: tls error'
 vgate_assert 05 serial-absent '[EXC] parking:'
-vgate_assert 05 python <<'PY'
-import os, sys
-out = open(os.path.join(os.environ["RUN_DIR"], "run-05.out"), errors="replace").read()
-if "fixture match=True" not in out:
-    sys.exit("peer cert did not equal the staged TLS.CRT")
-if "TLSCLI: handshake ok" not in out:
-    sys.exit("host TLS 1.3 client did not complete the handshake")
-if "VirelaiOS" not in out:
-    sys.exit("HTTPS body missing the index page")
-ser = open(os.environ["VG_SER"], errors="replace").read()
-if "httpd: tls alert" in ser or "httpd: tls error" in ser:
-    sys.exit("a TLS alert/error reached serial")
-print("HTTPS leg: host TLS 1.3 client over the relay, cert + body verified")
-PY
+vgate_assert 05 python-archive tools/gate/spec-support/live-httpd.pyar assert-05-python-01
 
 # ---- 06: TLS 1.2-only client -> protocol_version alert --------------------
 vgate_run 06 -- --net '$RUN_DIR/cap6.bin' --net-arp-respond 10.0.0.2 \
@@ -421,24 +321,7 @@ vgate_assert 06 serial-contains 'httpd: closed'
 vgate_assert 06 serial-absent 'httpd: served'
 vgate_assert 06 serial-absent '[EXC] parking:'
 
-vgate_assert 06 python <<'PY'
-import json, os, pathlib, shutil, subprocess
-# Stage the M201c opt-in boot for leg 07: INIT.ELF + the seat binaries, and
-# the SHIPPED manifest with the httpd row enabled — the opt-in boot the
-# card names, not a hand-built service shape.
-share = pathlib.Path(os.environ["VG_SHARE"])
-for script in ("build-init.sh", "build-gotabwm.sh", "build-gosh.sh"):
-    subprocess.run(["bash", "tools/go/" + script], check=True)
-for name in ("INIT", "GOTABWM", "GOSH"):
-    shutil.copyfile(".build/go/" + name + ".ELF", share / (name + ".ELF"))
-(share / "INIT").mkdir(exist_ok=True)
-m = json.loads(pathlib.Path("user/go/init/SERVICES.JSON").read_text())
-row = [s for s in m["services"] if s["name"] == "httpd"]
-assert len(row) == 1 and row[0].get("enabled") is False, "shipped httpd row is not opt-in"
-row[0]["enabled"] = True
-(share / "INIT/SERVICES.JSON").write_text(json.dumps(m))
-print("live-httpd: staged INIT/GOTABWM/GOSH; shipped httpd row enabled for leg 07")
-PY
+vgate_assert 06 python-archive tools/gate/spec-support/live-httpd.pyar assert-06-python-01
 
 # ---- 07: M201c -- init owns the server lifecycle on an opt-in boot -------
 # The enabled httpd row makes init start GOHTTPD.ELF in plan order (httpd
@@ -484,32 +367,8 @@ vgate_assert 07 serial-absent 'init: fallback'
 vgate_assert 07 serial-absent 'svc: failed name=httpd'
 vgate_assert 07 serial-absent '[EXC] parking:'
 vgate_assert 07 share-contains CRASH/GOHTTPD.TXT 'status=1'
-vgate_assert 07 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-assert ser.index("net ip: ip=10.0.0.1") < ser.index("httpd: listening on port 8080"),     "listener bound before the guest had an IP"
-exits1 = len(re.findall(r"svc: exit name=httpd status=1 ", ser))
-starts = re.findall(r"svc: start name=httpd pid=(\d+) t_ns=\d+", ser)
-assert len(starts) >= 2 and len(starts) == len(set(starts)), ("restarts", starts)
-backoffs = re.findall(r"svc: backoff name=httpd k=(\d+) delay_s=(\d+)", ser)
-assert [int(k) for k, _ in backoffs] == list(range(1, len(backoffs) + 1)), backoffs
-for k, delay in ((int(k), int(d)) for k, d in backoffs):
-    base = min(16, 2 << (k - 1))
-    assert base <= delay < base + 2, ("backoff bound", k, delay)
-assert ser.index("init: seated") < ser.index("httpd: served")
-print("init-owned lifecycle: %d supervised starts, %d named no-IP exits, backoff %s -> listen -> served" % (
-    len(starts), exits1, [d for _, d in backoffs]))
-PY
-vgate_assert 07 python <<'PY'
-import os, pathlib
-# Restore the shipped opt-out manifest for leg 08.
-share = pathlib.Path(os.environ["VG_SHARE"])
-(share / "INIT/SERVICES.JSON").write_bytes(
-    pathlib.Path("user/go/init/SERVICES.JSON").read_bytes())
-for name in ("CRASH/GOHTTPD.TXT", "SESSION.TABS", "WINDOWS.SAV"):
-    (share / name).unlink(missing_ok=True)
-print("live-httpd: shipped manifest restored (httpd row disabled) for leg 08")
-PY
+vgate_assert 07 python-archive tools/gate/spec-support/live-httpd.pyar assert-07-python-01
+vgate_assert 07 python-archive tools/gate/spec-support/live-httpd.pyar assert-07-python-02
 # ---- 08: opt-out is honest -- the shipped manifest boots without it ------
 vgate_file script-8.txt <<'EOF'
 procs
@@ -528,18 +387,7 @@ vgate_assert 08 serial-absent 'httpd: starting'
 vgate_assert 08 serial-absent 'httpd: listening'
 vgate_assert 08 serial-absent 'init: refuse'
 vgate_assert 08 serial-absent '[EXC] parking:'
-vgate_assert 08 python <<'PY'
-import json, os, pathlib, re
-ser = pathlib.Path(os.environ["VG_SER"]).read_text(errors="replace")
-share = pathlib.Path(os.environ["VG_SHARE"])
-m = json.loads((share / "INIT/SERVICES.JSON").read_text())
-row = [s for s in m["services"] if s["name"] == "httpd"]
-assert len(row) == 1 and row[0].get("enabled") is False, \
-    "the shipped row is not the opt-out shape the leg booted"
-assert not re.search(r"procs: [^\n]*name=GOHTTPD.ELF", ser), \
-    "a disabled service is on the process table"
-print("opt-out boot: the shipped disabled httpd row never leaves the manifest")
-PY
+vgate_assert 08 python-archive tools/gate/spec-support/live-httpd.pyar assert-08-python-01
 
 # ---- M209a (#3825): the opt-in /admin/ section -------------------------
 # Legs 09-11 cover the card's auth lattice end to end. Leg 09 boots with
@@ -726,12 +574,7 @@ EOF
 
 # Leg 09's no-row boot precondition, owned by the run before it so the
 # order is honest under vgate_repeat too.
-vgate_assert 08 python <<'PY'
-import os, pathlib
-p = pathlib.Path(os.environ["VG_SHARE"]) / "SECRETS.TXT"
-p.unlink(missing_ok=True)
-print("live-httpd: SECRETS.TXT absent for leg 09's no-row boot")
-PY
+vgate_assert 08 python-archive tools/gate/spec-support/live-httpd.pyar assert-08-python-02
 
 # ---- 09: --admin over TLS, no httpd-admin row -> the section is 404 ----
 vgate_run 09 -- --net '$RUN_DIR/cap9.bin' --net-arp-respond 10.0.0.2 \
@@ -753,15 +596,7 @@ vgate_assert 09 serial-absent 'm209a-gate-token'
 vgate_assert 09 serial-absent 'YWRtaW46bTIwOWEtZ2F0ZS10b2tlbg=='
 vgate_assert 09 serial-absent 'httpd: tls alert'
 vgate_assert 09 serial-absent '[EXC] parking:'
-vgate_assert 09 python <<'PY'
-import os, pathlib
-# Stage the credential legs 10/11 authenticate with: a uid_user row,
-# `key<TAB>uid<TAB>value` — uid-scope only, no app binding (the gate's
-# GOHTTPD is an ordinary EL0 process).
-pathlib.Path(os.environ["VG_SHARE"], "SECRETS.TXT").write_text(
-    "#v1\nhttpd-admin\t1000\tm209a-gate-token\n")
-print("live-httpd: staged SECRETS.TXT httpd-admin row for legs 10/11")
-PY
+vgate_assert 09 python-archive tools/gate/spec-support/live-httpd.pyar assert-09-python-01
 
 # ---- 10: --admin over TLS with the row -> the whole suite --------------
 vgate_run 10 -- --net '$RUN_DIR/cap10.bin' --net-arp-respond 10.0.0.2 \
@@ -794,29 +629,7 @@ vgate_assert 10 serial-absent 'YWRtaW46bTIwOWEtZ2F0ZS10b2tlbg=='
 vgate_assert 10 serial-absent 'httpd: tls alert'
 vgate_assert 10 serial-absent 'httpd: tls error'
 vgate_assert 10 serial-absent '[EXC] parking:'
-vgate_assert 10 python <<'PY'
-import os, re, sys
-out = open(os.path.join(os.environ["RUN_DIR"], "run-10.out"),
-           errors="replace").read()
-def body(tag):
-    m = re.search(r"ADMINCLI-BODY %s\n(.*?)ADMINCLI-END %s" % (tag, tag),
-                  out, re.S)
-    return m.group(1) if m else ""
-procs = body("procs")
-if "GOHTTPD.ELF" not in procs:
-    sys.exit("procs page did not list GOHTTPD.ELF")
-if "sampled t=" not in procs:
-    sys.exit("procs page missing the timestamp")
-grants = body("grants")
-if "unknown (" not in grants and "<td>" not in grants:
-    sys.exit("grants page shows neither rows nor the named unknown")
-if "WWW-Authenticate: Basic" not in body("badcred"):
-    sys.exit("401 response carried no Basic challenge")
-if "m209a-gate-token" in body("secrets"):
-    sys.exit("SECRETS.TXT content reached the wire")
-print("admin suite: procs 200 + GOHTTPD.ELF + timestamp, grants rows-or-"
-      "unknown, 401+challenge, SECRETS.TXT 404 while armed")
-PY
+vgate_assert 10 python-archive tools/gate/spec-support/live-httpd.pyar assert-10-python-01
 
 # ---- 11: --admin over plaintext -> 403 'admin requires tls' ------------
 vgate_run 11 -- --net '$RUN_DIR/cap11.bin' --net-arp-respond 10.0.0.2 \
@@ -834,14 +647,7 @@ vgate_assert 11 output-contains 'admin requires tls'
 vgate_assert 11 serial-absent 'm209a-gate-token'
 vgate_assert 11 serial-absent 'YWRtaW46bTIwOWEtZ2F0ZS10b2tlbg=='
 vgate_assert 11 serial-absent '[EXC] parking:'
-vgate_assert 11 python <<'PY'
-import os, pathlib
-# Legs 12/13's precondition, owned by the run before them so the order is
-# honest under vgate_repeat too: the httpd-admin row is staged.
-pathlib.Path(os.environ["VG_SHARE"], "SECRETS.TXT").write_text(
-    "#v1\nhttpd-admin\t1000\tm209a-gate-token\n")
-print("live-httpd: SECRETS.TXT httpd-admin row staged for legs 12/13")
-PY
+vgate_assert 11 python-archive tools/gate/spec-support/live-httpd.pyar assert-11-python-01
 
 # ---- M209b (#3826): /admin/screen.png ------------------------------------
 # Leg 12 boots with --screen, which attaches the virtio-gpu device, so the
@@ -873,14 +679,7 @@ vgate_assert 12 serial-absent 'YWRtaW46bTIwOWEtZ2F0ZS10b2tlbg=='
 vgate_assert 12 serial-absent 'httpd: tls alert'
 vgate_assert 12 serial-absent 'httpd: tls error'
 vgate_assert 12 serial-absent '[EXC] parking:'
-vgate_assert 12 python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-n = ser.count("httpd: request /admin/screen.png")
-if n != 2:
-    sys.exit("FAIL: screen.png logged %d requests, want 2" % n)
-print("screen leg: authed PNG (IHDR 1280x720) + unauthed 401 on one armed boot")
-PY
+vgate_assert 12 python-archive tools/gate/spec-support/live-httpd.pyar assert-12-python-01
 
 # ---- 13: no graphics device -> 503 'screen unavailable (ENXIO)' ----------
 vgate_run 13 -- --net '$RUN_DIR/cap13.bin' --net-arp-respond 10.0.0.2 \
@@ -1019,71 +818,12 @@ exec GOSH.ELF -c "source /host/MATRIXSAT.SH"
 EOF
 
 
-vgate_setup_python <<'PY'
-import os, subprocess, sys, time
-run = os.environ["RUN_DIR"]
-cfx = os.path.join("user", "src", "lib", "tls", "vectors", "fx")
-log = open(os.path.join(run, "matrix-https.log"), "wb")
-p = subprocess.Popen([sys.executable, "user/src/lib/tls/vectors/tlsresponder.py",
-    "--host", "127.0.0.1", "--port", "24557", "--cert", os.path.join(cfx, "chain-ec.pem"),
-    "--key", os.path.join(cfx, "leaf-ec.key"), "--body", "matrix-outbound-https-ok\n",
-    "--accept", "16", "--timeout", "1800"], stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-flog = open(os.path.join(run, "matrix-flintd.log"), "wb")
-f = subprocess.Popen([sys.executable, os.path.join(run, "matrix-flintd.py"),
-    "user/go/flint/testdata/sync/seed-stream.jsonl", "24558", "24559"],
-    stdout=flog, stderr=subprocess.STDOUT, start_new_session=True)
-time.sleep(0.3)
-import socket
-for port in (24557, 24558, 24559):
-    try: socket.create_connection(("127.0.0.1", port), 0.5).close()
-    except OSError: sys.exit("matrix host server missing on 127.0.0.1:%d" % port)
-print("live-httpd: matrix host servers up pids=%d,%d" % (p.pid, f.pid))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-httpd.pyar setup-02
 
 # Stage the matrix boot after leg 13. `.virelairc` sets the static IP before
 # the shell's first idle autostarts INIT, so neither service burns an exited
 # pre-IP incarnation and `kill 2` unambiguously hits the live first flintd row.
-vgate_assert 13 python <<'PY'
-import json, os, pathlib, shutil, subprocess
-share = pathlib.Path(os.environ["VG_SHARE"])
-for cmd in (["bash", "tools/go/build-init.sh"], ["bash", "tools/go/build-gotabwm.sh"],
-            ["bash", "tools/go/build-gosh.sh"], ["bash", "tools/go/build-flint.sh"],
-            ["bash", "tools/go/build-flintd.sh"], ["bash", "tools/go/build-sshd.sh"],
-            ["bash", "tools/go/build-web.sh", "fetch", "GOFETCH", "--gate"]):
-    subprocess.run(cmd, check=True)
-for n in ("INIT", "GOTABWM", "GOSH", "GOHTTPD", "FLINT", "FLINTD", "GOSSHD"):
-    shutil.copyfile(".build/go/" + n + ".ELF", share / (n + ".ELF"))
-shutil.copyfile(".build/go/GOFETCH-GATE.ELF", share / "GOFETCH.ELF")
-(share / "INIT").mkdir(exist_ok=True)
-m = json.loads(pathlib.Path("user/go/init/SERVICES.JSON").read_text())
-rows = {x["name"]: x for x in m["services"]}
-assert rows["httpd"].get("enabled") is False and rows["flintd"].get("enabled") is False
-rows["httpd"]["enabled"] = True
-rows["httpd"]["argv"] = ["GOHTTPD.ELF", "--tls", "/host/TLS.CRT", "/host/TLS.SEED", "8443"]
-rows["flintd"]["enabled"] = True
-rows["flintd"]["argv"] = ["FLINTD.ELF", "--advertise=flint", "--store=/host/FLINTD"]
-(share / "INIT/SERVICES.JSON").write_text(json.dumps(m, separators=(",", ":")))
-(share / ".virelairc").write_text("net ip 10.0.0.1\nnet arp 10.0.0.2\n")
-(share / "SSH").mkdir(exist_ok=True)
-(share / "SECRETS.TXT").write_text("#v1\nssh-host-ed25519\t1000\t9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60\tGOSSHD.ELF\n")
-(share / "OWNERS.TXT").write_text("#v1\nGOSSHD.ELF\t644\t0\t-\nGOSH.ELF\t644\t0\t-\n")
-(share / "SSH/AUTHORIZED_KEYS").write_text("#v1\nalice\tssh-ed25519\t3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c\n")
-seed = pathlib.Path("user/go/flint/testdata/sync/seed-stream.jsonl").read_bytes()
-ch = json.loads(seed.decode().strip())
-for rel in ("FLINT", "FLINTD"): shutil.rmtree(share / rel, ignore_errors=True)
-(share / "FLINTD/streams").mkdir(parents=True)
-(share / "FLINTD/streams" / (ch["stream"] + ".jsonl")).write_bytes(seed)
-rec = {"id": ch["stream"], "name": "main", "head": ch["id"], "created": ch["ts"], "forked_from": None}
-(share / "FLINTD/streams" / (ch["stream"] + ".json")).write_text(json.dumps(rec, separators=(",", ":")) + "\n")
-(share / "FLINT").mkdir()
-(share / "FLINT/TRUSTED.TXT").write_text("#v1\nkey=" + ch["author"] + " name=sync-seed\n")
-(share / "MATRIXCTL.SH").write_text("sleep 2\necho matrix-overlap-begin\nexec GOFETCH.ELF https://10.0.0.2:24557/ &\nFLINT.ELF ls-remote 10.0.0.2:24558\nFLINT.ELF clone 10.0.0.2:24558 main\n")
-(share / "MATRIXFILL.SH").write_text("echo matrix-overlap-begin\nsleep 1\nexec GOFETCH.ELF https://10.0.0.2:24559/ &\n")
-(share / "MATRIXSSH.CTL").write_text("wait\n")
-(share / "MATRIXSSH.SH").write_text('while test "$(cat /host/MATRIXSSH.CTL)" = wait; do sleep 1; done\necho matrix-ssh-release\n')
-(share / "MATRIXSAT.SH").write_text("echo matrix-overlap-begin\nsleep 1\nkill 2\nsleep 6\necho matrix-overlap-begin\nsleep 1\necho go > /host/MATRIXSSH.CTL\nsleep 1\necho matrix-done\n")
-print("live-httpd: staged M225c matrix share; default manifest untouched")
-PY
+vgate_assert 13 python-archive tools/gate/spec-support/live-httpd.pyar assert-13-python-01
 
 # 14: the first marker starts one held HTTPS session, two SSH sessions, two
 # held FLINTD sessions, the guest clone and the outbound fetch. The second
@@ -1147,53 +887,5 @@ vgate_assert 14 output-contains 'MATRIXTLS: response HTTP/1.1 200'
 vgate_assert 14 output-contains 'SSH-CLI: exit-status=0'
 vgate_assert 14 output-contains 'NET-TCP-CONNECT: the guest refused the connection (RST)'
 vgate_assert 14 share-contains INIT/SERVICES.JSON '"name":"flintd"'
-vgate_assert 14 python <<'PY'
-import os, pathlib, re, sys
-run = pathlib.Path(os.environ["RUN_DIR"])
-ser = pathlib.Path(os.environ["VG_SER"]).read_text(errors="replace")
-out = (run / "run-14.out").read_text(errors="replace")
-def pos(x):
-    try: return ser.index(x)
-    except ValueError: sys.exit("missing marker " + x)
-start = pos("matrix-overlap-begin")
-for x in ("sshd: auth-ok user=alice", "flintd: accepted",
-          "flint: clone ok stream=main changes=1", "gofetch: body complete"):
-    if pos(x) < start: sys.exit(x + " precedes matrix-overlap-begin")
-killat = pos("svc: exit name=flintd status=137")
-relisten = ser.find("flintd: listening port=4748", killat)
-first_rc = ser.find("sshd: gosh rc=0")
-if relisten < 0 or not (pos("sshd: auth-ok user=alice") < killat < relisten < first_rc):
-    sys.exit("ssh session did not span the supervised flintd restart")
-if out.count("SSH-CLI: exit-status=0") != 2:
-    sys.exit("SSH session count %d" % out.count("SSH-CLI: exit-status=0"))
-if out.count("the guest refused the connection (RST)") != 1:
-    sys.exit("refused connection count %d" % out.count("the guest refused the connection (RST)"))
-rows = []
-for line in ser.splitlines():
-    m = re.search(r"net: sock-diag .*capref=(\d+).*lsat=(\d+).*osat=(\d+)", line)
-    if m: rows.append(tuple(map(int, m.groups())))
-if not rows or rows[-1][0] < 1 or rows[-1][1] or rows[-1][2]:
-    sys.exit("ninth-connection counter rows wrong: %r" % rows)
-# FLINTD hello replies: one accepted pre-kill session plus the post-restart probe.
-if out.count('"ok":true') != 2:
-    sys.exit('FLINTD wire reply count %d, want one held session plus restart probe' % out.count('"ok":true'))
-share = pathlib.Path(os.environ["VG_SHARE"])
-sid = "0199de2d-dc00-7000-8000-00000000a010"
-want = pathlib.Path("user/go/flint/testdata/sync/seed-stream.jsonl").read_bytes()
-if (share / "FLINT/streams" / (sid + ".jsonl")).read_bytes() != want:
-    sys.exit("clone bytes differ from pinned seed")
-starts = re.findall(r"svc: start name=flintd pid=(\d+)", ser)
-if len(starts) < 2 or "svc: exit name=flintd status=137" not in ser:
-    sys.exit("flintd supervised kill/restart evidence missing: %r" % starts)
-if ser.count("flintd: listening port=4748") < 2:
-    sys.exit("restarted flintd did not relisten")
-print("matrix: overlap, ninth capref, clone bytes, restart probe")
-PY
-vgate_assert 14 python <<'PY'
-import os, pathlib
-share = pathlib.Path(os.environ["VG_SHARE"])
-# Repeat hygiene: the matrix-only boot input must not leak into legs 01-13.
-for rel in (".virelairc", "MATRIXCTL.SH", "MATRIXFILL.SH", "MATRIXSAT.SH", "MATRIXSSH.SH", "MATRIXSSH.CTL"):
-    (share / rel).unlink(missing_ok=True)
-print("matrix repeat hygiene restored")
-PY
+vgate_assert 14 python-archive tools/gate/spec-support/live-httpd.pyar assert-14-python-01
+vgate_assert 14 python-archive tools/gate/spec-support/live-httpd.pyar assert-14-python-02

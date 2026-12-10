@@ -1,0 +1,21 @@
+# vgate-python-archive v1
+# unit setup-01 lines=18
+import os, shutil, sys
+run = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
+src = os.path.join(".build", "go", "GOSSH.ELF")
+if not os.path.exists(src):
+    sys.exit("GOSSH.ELF missing (expected " + src + ") - build it first: bash tools/go/build-ssh.sh")
+shutil.copy(src, os.path.join(share, "GOSSH.ELF"))
+os.makedirs(os.path.join(share, "SSH"), exist_ok=True)
+# A valid secret store with an unrelated entry only: no ssh-user-ed25519.
+open(os.path.join(share, "SECRETS.TXT"), "w").write(
+    "#v1\n"
+    "netkey\t1000\tunrelated-value\n"
+)
+open(os.path.join(share, "SSH", "KNOWN_HOSTS"), "w").write(
+    "#v1\n"
+    "10.0.0.2\t2222\tssh-ed25519\td75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a\n"
+)
+print("staged GOSSH.ELF (%d bytes)" % os.path.getsize(os.path.join(share, "GOSSH.ELF")))
+# end setup-01

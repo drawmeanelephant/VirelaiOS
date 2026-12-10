@@ -47,32 +47,12 @@ procs
 echo rx-m42-b2-ok
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-src = os.path.join(".build", "go", "GOCALC.ELF")
-if not os.path.exists(src):
-    sys.exit("GOCALC.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-gocalc.sh")
-shutil.copy(src, os.path.join(share, "GOCALC.ELF"))
-print("staged GOCALC.ELF into share (%d bytes)" %
-      os.path.getsize(os.path.join(share, "GOCALC.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-tabwm-fullscreen.pyar setup-01
 
 # Flake #1063: script3 runs AFTER the functional completion marker
 # (`note: resize relayout`), so its `dui`/`echo` round trip is the LAST
 # thing before --script-expect.
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "NOTE.ELF")
-if not os.path.exists(src):
-    sys.exit("NOTE.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-note.sh")
-shutil.copy(src, os.path.join(share, "NOTE.ELF"))
-print("staged NOTE.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "NOTE.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-tabwm-fullscreen.pyar setup-02
 
 vgate_run A -- --screen '$RUN_DIR/screen' --script '$RUN_DIR/script-A.txt' --script2 '$RUN_DIR/script2-A.txt' --script2-after 'tabwm: sidebar-rendered' --script3 '$RUN_DIR/script3-A.txt' --script3-after 'note: resize relayout' --script-expect 'rx-m42-ok' --timeout 180
 
@@ -87,12 +67,7 @@ vgate_assert A serial-contains 'tabwm: tab-switch'
 vgate_assert A serial-contains 'rx-m42-ok'
 vgate_assert A serial-absent '\[EXC\]'
 vgate_assert A serial-absent '[EXC] parking:'
-vgate_assert A python <<'PY'
-import os
-settings = os.path.join(os.environ.get("VG_SHARE", ""), "SETTINGS.TXT")
-if os.path.exists(settings):
-    os.remove(settings)
-PY
+vgate_assert A python-archive tools/gate/spec-support/live-tabwm-fullscreen.pyar assert-A-python-01
 
 # God-menu types "64-bit" (APPS.TXT display name) and launches GOCALC.ELF.
 vgate_run B -- --screen '$RUN_DIR/screen' --script '$RUN_DIR/script-B.txt' --script2 '$RUN_DIR/script2-B.txt' --script2-after 'tabwm: sidebar-rendered' --script3 '$RUN_DIR/script3-B.txt' --script3-after 'gocalc: present' --script-expect 'rx-m42-b2-ok' --timeout 180 --via-virtio --input-chords 'ctrl-space,6,4,-,b,i,t,return' --input-chords-after 'tabwm: sidebar-rendered'

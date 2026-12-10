@@ -18,14 +18,7 @@ vgate_file script.txt <<'EOF'
 echo depth-serial-ok
 EOF
 
-vgate_setup_python <<'PY'
-import os
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-open(os.path.join(share, "SECRETS.TXT"), "w").write(
-    "#v1\nvsock-input\t0\t" + "5a" * 32 + "\n"
-)
-print("staged vsock-input credential")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-input-depth.pyar setup-01
 
 vgate_file script-vsock.txt <<'EOF'
 vsock input

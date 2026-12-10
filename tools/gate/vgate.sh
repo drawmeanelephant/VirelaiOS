@@ -96,6 +96,24 @@ vgate_fmt() { VGATE_FMT="$*"; }
 vgate_runner_flags() { VGATE_RUNNER_FLAGS="$*"; }
 vgate_repeat() { VGATE_REPEAT="$1"; VGATE_REPEAT_ENV="${2:-}"; }
 vgate_note() { VGATE_NOTES+=("$1"); }
+vgate_repo_file() {
+    case "$1" in
+        ""|/*|..|../*|*/../*|*/..)
+            echo "vgate: repository file path must stay relative and inside the repo: '$1'" >&2
+            exit 2 ;;
+    esac
+    [ ! -L "$1" ] || { echo "vgate: repository file path must not be a symlink: '$1'" >&2; exit 2; }
+    [ -f "$1" ] || { echo "vgate: repository file not found: $1" >&2; exit 2; }
+}
+vgate_read_archive_unit() {
+    local path="$1" unit="$2" b
+    vgate_repo_file "$path"
+    if ! b="$("$VGATE_PYTHON3" "$VGATE_DIR/pyarchive.py" extract-shell "$path" "$unit")"; then
+        echo "vgate: cannot extract $unit from $path" >&2
+        exit 2
+    fi
+    printf '%s' "${b%x}"
+}
 vgate_file() {
     # NOTE: $(cat) strips ALL trailing newlines, which glues the last
     # script line to the next forwarded chunk (observed: `echo
@@ -105,6 +123,12 @@ vgate_file() {
     VGATE_FILE_NAMES+=("$1"); VGATE_FILE_BODIES+=("$b");
 }
 vgate_setup_python() { local b; b="$(cat; echo x)"; b="${b%x}"; VGATE_SETUP_PY+=("$b"); }
+vgate_setup_python_archive() {
+    local b
+    [ $# -eq 2 ] || { echo "vgate: vgate_setup_python_archive requires PATH UNIT" >&2; exit 2; }
+    b="$(vgate_read_archive_unit "$1" "$2"; echo x)"; b="${b%x}"
+    VGATE_SETUP_PY+=("$b")
+}
 vgate_lease() {
     [ $# -eq 1 ] || { echo "vgate: vgate_lease requires exactly one numeric port" >&2; exit 2; }
     case "$1" in ''|*[!0-9]*)
@@ -222,10 +246,25 @@ vgate_assert() {
     # client-contains STR | capture-equals FILE FIXTURE | capture-empty FILE |
     # share-equals RELPATH FILE-OR-LITERAL | share-contains RELPATH STR |
     # snapshot GLOB (python body on stdin) | python (body on stdin,
-    # RUN_DIR/VG_SER/VG_TAG env)
+    # RUN_DIR/VG_SER/VG_TAG env) | python-archive PATH UNIT |
+    # snapshot-archive GLOB PATH UNIT (archive bodies execute exactly as the
+    # equivalent inline heredoc body did)
     local tag="$1" kind="$2"; shift 2
     local body=""
-    case "$kind" in snapshot|python) body="$(cat; echo x)"; body="${body%x}" ;; esac
+    case "$kind" in
+        snapshot|python)
+            body="$(cat; echo x)"; body="${body%x}" ;;
+        python-archive)
+            [ $# -eq 2 ] || { echo "vgate: vgate_assert $tag python-archive requires PATH UNIT" >&2; exit 2; }
+            body="$(vgate_read_archive_unit "$1" "$2"; echo x)"; body="${body%x}"
+            kind="python"
+            set -- "$1" "$2" ;;
+        snapshot-archive)
+            [ $# -eq 3 ] || { echo "vgate: vgate_assert $tag snapshot-archive requires GLOB PATH UNIT" >&2; exit 2; }
+            body="$(vgate_read_archive_unit "$2" "$3"; echo x)"; body="${body%x}"
+            kind="snapshot"
+            set -- "$1" "$3" ;;
+    esac
     VGATE_ASSERTS+=("${tag}"$'\x1f'"${kind}"$'\x1f'"${1:-}"$'\x1f'"${2:-}"$'\x1f'"${body}")
 }
 vgate_client() {

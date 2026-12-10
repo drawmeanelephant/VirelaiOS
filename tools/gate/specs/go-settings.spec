@@ -26,17 +26,7 @@ vgate_file script3.txt <<'EOF'
 echo rx-goset-ok
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOSET.ELF")
-if not os.path.exists(src):
-    sys.exit("GOSET.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-goset.sh")
-shutil.copy(src, os.path.join(share, "GOSET.ELF"))
-print("staged GOSET.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "GOSET.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-settings.pyar setup-01
 
 # The window opens at (48,48) native 560x360 — local = screen - (48,48).
 # Tab strip {8,8,544,20}: SIX ~90px cells since M165b's access tab —
@@ -86,27 +76,7 @@ vgate_assert 01 serial-contains 'rx-goset-ok'
 # (the header click) -> tab settings (Esc's pop) -> saved (Enter) ->
 # close (Esc's quit) — each marker can appear without the others, so the
 # order is the evidence.
-vgate_assert 01 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-
-def at(pat, what):
-    m = re.search(pat, ser)
-    if not m:
-        sys.exit("no %s in the serial log" % what)
-    return m
-
-setm = at(r"goset: set shadow=on", "the toggle click's set")
-svc = at(r"goset: tab services", "the tab-header click")
-back = at(r"goset: tab settings", "Esc's pop to Settings")
-saved = at(r"goset: saved keys=", "Enter's save")
-close = at(r"goset: close", "Esc's quit")
-
-if not (setm.start() < svc.start() < back.start() < saved.start() < close.start()):
-    sys.exit("click chain out of order: set=%d tab=%d back=%d saved=%d close=%d"
-             % (setm.start(), svc.start(), back.start(), saved.start(), close.start()))
-print("click chain ordered: set < tab services < tab settings < saved < close")
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/go-settings.pyar assert-01-python-01
 
 # --- run 02 (M165b / #2983): the a11y leg under the Go seat -----------------
 # The seat CANNOT be staged under its real name: this spec's other run is a
@@ -152,27 +122,7 @@ exec GOCALC.ELF
 exec GOCLOCK.ELF
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-for name, how in (("GOSH", "build-gosh.sh"), ("GOSET", "build-goset.sh"),
-                  ("GOCALC", "build-gocalc.sh"), ("GOCLOCK", "build-goclock.sh")):
-    src = os.path.join(".build", "go", name + ".ELF")
-    if not os.path.exists(src):
-        sys.exit(name + ".ELF missing (expected " + src + ") - build it first: "
-                 "bash tools/go/" + how)
-    shutil.copy(src, os.path.join(share, name + ".ELF"))
-    print("staged %s.ELF into share (%d bytes)" %
-          (name, os.path.getsize(os.path.join(share, name + ".ELF"))))
-# The seat travels under a name the boot autostart cannot see (see the
-# run-02 header: the shim run needs it absent).
-src = os.path.join(".build", "go", "GOTABWM.ELF")
-if not os.path.exists(src):
-    sys.exit("GOTABWM.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-gotabwm.sh")
-shutil.copy(src, os.path.join(share, "GOTABWM.STAGE"))
-print("staged GOTABWM.ELF as GOTABWM.STAGE (%d bytes)" % os.path.getsize(src))
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-settings.pyar setup-02
 
 # script2 fires on `gosh: attached`, NOT `gotabwm: mode live`: the
 # first-boot workspace's GOSH declares around the same marker, and the
@@ -249,43 +199,7 @@ vgate_assert 02 serial-absent 'exited status=139'
 # is the SAME proof (16/81 Bg + 63/81 BtnIdle read as a failure under the
 # old probe while the contrast apply had plainly landed). The token sets
 # mirror the run-03 rail probe.
-vgate_assert 02 snapshot 'snap-02-*.raw' <<'PY'
-import sys
-
-W, H = 1280, 720
-raw = open(sys.argv[1], "rb").read()
-if len(raw) < W * H * 4:
-    sys.exit("snapshot is %d bytes, want %d (%dx%d BGRX)"
-             % (len(raw), W * H * 4, W, H))
-
-def px(x, y):
-    off = (y * W + x) * 4
-    return (raw[off + 2], raw[off + 1], raw[off])  # BGRX -> (r, g, b)
-
-HC = {(0x00, 0x00, 0x00),          # Bg
-      (0x1f, 0x3a, 0x5f),          # Selection
-      (0x1c, 0x21, 0x28),          # BtnIdle
-      (0x58, 0xa6, 0xff),          # Accent
-      (0x8b, 0x94, 0x9e),          # Border
-      (0xff, 0xff, 0xff),          # Text
-      (0xb1, 0xba, 0xc4)}          # Muted
-DARK = {(0x18, 0x20, 0x26), (0x2a, 0x44, 0x60), (0x2d, 0x37, 0x48),
-        (0x3b, 0x82, 0xf6), (0x33, 0x41, 0x55), (0x94, 0xa3, 0xb8)}
-
-x, y, w, h = 1024, 528, 256, 192  # gotabwm's workspace win rect
-samples = [px(x + int(w * fx / 10), y + int(h * fy / 10))
-           for fx in range(1, 10) for fy in range(1, 10)]
-hc = sum(1 for c in samples if c in HC)
-dark = sum(1 for c in samples if c in DARK)
-if hc * 2 < len(samples):
-    sys.exit("workspace window: only %d/81 px are high-contrast tokens — "
-             "ApplySettings did not take a11y.contrast=high" % hc)
-if dark > 2:
-    sys.exit("workspace window: %d px are plain-Dark tokens — the "
-             "high-contrast variant did not apply" % dark)
-print("hosted workspace (%dx%d@%d,%d): %d/81 px DarkHC tokens, %d plain-Dark strays"
-      % (w, h, x, y, hc, dark))
-PY
+vgate_assert 02 snapshot-archive 'snap-02-*.raw' tools/gate/spec-support/go-settings.pyar assert-02-snapshot-01
 
 # --- run 03 (M177a / #3142): the three a11y keys WITH their consumers ------
 # Run 02's leftover GOTABWM.ELF autostarts the seat on this boot — the
@@ -306,42 +220,12 @@ PY
 #   bash tools/go/build-goview.sh        ->  .build/go/GOVIEW.ELF
 #   bash tools/go/build-web.sh browser   ->  .build/go/WEB.ELF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-for name, how in (("GOVIEW.ELF", "bash tools/go/build-goview.sh"),
-                  ("WEB.ELF", "bash tools/go/build-web.sh browser")):
-    src = os.path.join(".build", "go", name)
-    if not os.path.exists(src):
-        sys.exit(name + " missing (expected " + src + ") - build it first: " + how)
-    shutil.copy(src, os.path.join(share, name))
-    print("staged %s into share (%d bytes)" % (name, os.path.getsize(src)))
-shutil.copy("user/go/view/testdata/play10_160x120.gif",
-            os.path.join(share, "PLAY.GIF"))
-print("staged PLAY.GIF (ten frames at 50 ms)")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-settings.pyar setup-03
 
 # The run-03 seed, written between the runs the same way go-gostalgia's
 # between-run restore does it: the GOSET save from run 02 already carries
 # the two rows it set, so append-if-absent is the honest complete seed.
-vgate_assert 02 python <<'PY'
-import os, sys
-share = os.environ.get("VG_SHARE")
-if not share:
-    sys.exit("no armed share exported to the assert (vgate_share seed?)")
-p = os.path.join(share, "SETTINGS.TXT")
-body = open(p, encoding="utf-8").read() if os.path.exists(p) else "#v2\n"
-if not body.endswith("\n"):
-    body += "\n"
-added = []
-for row in ("a11y.contrast=high", "a11y.reduce_motion=on", "a11y.text_scale=150"):
-    if row.split("=")[0] + "=" not in body:
-        body += row + "\n"
-        added.append(row)
-open(p, "w", encoding="utf-8").write(body)
-print("run-03 seed: SETTINGS.TXT carries all three a11y rows (added %s)"
-      % (added or "none"))
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/go-settings.pyar assert-02-python-01
 
 vgate_file script-03.txt <<'EOF'
 exec GOVIEW.ELF -play /host/PLAY.GIF
@@ -387,47 +271,7 @@ vgate_assert 03 serial-absent 'exited status=139'
 # 1280 band, focused cell Selection-filled, idle cell BtnIdle, gaps Bg —
 # the DarkHC answers (0x1f3a5f / 0x1c2128 / 0x000000, accent 0x58a6ff) and
 # none of the plain-Dark ones (0x2a4460 / 0x2d3748 / 0x182026 / 0x3b82f6).
-vgate_assert 03 snapshot 'snap-03-*.raw' <<'PY'
-import sys
-
-W, H = 1280, 720
-raw = open(sys.argv[1], "rb").read()
-if len(raw) < W * H * 4:
-    sys.exit("snapshot is %d bytes, want %d (%dx%d BGRX)"
-             % (len(raw), W * H * 4, W, H))
-
-def px(x, y):
-    off = (y * W + x) * 4
-    return (raw[off + 2], raw[off + 1], raw[off])  # BGRX -> (r, g, b)
-
-HC = {(0x00, 0x00, 0x00),          # Bg (rail gaps)
-      (0x1f, 0x3a, 0x5f),          # Selection (focused cell)
-      (0x1c, 0x21, 0x28),          # BtnIdle (unfocused cell)
-      (0x58, 0xa6, 0xff),          # Accent (focus bar)
-      (0x8b, 0x94, 0x9e),          # Border
-      (0xff, 0xff, 0xff),          # Text
-      (0xb1, 0xba, 0xc4)}          # Muted
-DARK = {(0x18, 0x20, 0x26), (0x2a, 0x44, 0x60), (0x2d, 0x37, 0x48),
-        (0x3b, 0x82, 0xf6), (0x33, 0x41, 0x55), (0x94, 0xa3, 0xb8)}
-
-# Cell interiors, away from glyph ink: the fill bands above and below the
-# title row inside each half-width cell.
-samples = []
-for cx in (0, 640):                # the two cells' left edges
-    for dx in range(30, 600, 16):
-        for y in (3, 4, 18, 19):
-            samples.append(px(cx + dx, y))
-hc = sum(1 for c in samples if c in HC)
-dark = sum(1 for c in samples if c in DARK)
-if hc * 2 < len(samples):
-    sys.exit("seat rail: only %d/%d px are DarkHC chrome tokens — "
-             "the seat did not take a11y.contrast=high at boot" % (hc, len(samples)))
-if dark > 2:
-    sys.exit("seat rail: %d px are plain-Dark chrome tokens — the "
-             "high-contrast variant did not apply" % dark)
-print("seat rail: %d/%d px DarkHC chrome tokens, %d plain-Dark strays"
-      % (hc, len(samples), dark))
-PY
+vgate_assert 03 snapshot-archive 'snap-03-*.raw' tools/gate/spec-support/go-settings.pyar assert-03-snapshot-01
 
 # --- run 04 (M183a / #3171): the table past 24 — the second bank -----------
 # The between-runs python (tagged to run 03, the seed-before-next-boot
@@ -448,34 +292,7 @@ PY
 # Return below must land in THE exec'd panel (observed: with the stale
 # session, five apps re-opened and no save marker ever printed).
 
-vgate_assert 03 python <<'PY'
-import os, sys
-share = os.environ.get("VG_SHARE")
-if not share:
-    sys.exit("no armed share exported to the assert (vgate_share seed?)")
-# Drop the stale session so the seat opens only its first-boot workspace
-# (GOSH) and GOSET's declare is the last one — focus lands on the panel.
-sess = os.path.join(share, "SESSION.TABS")
-if os.path.exists(sess):
-    os.remove(sess)
-rows = [
-    # The nine seeded rows with their compiled defaults.
-    "hostname=virelai", "prompt=virelai>", "theme=dark", "scrollback=1000",
-    "shadow=off", "focus_follows_mouse=off", "shell=monitor",
-    "wm=gotabwm", "init=on",
-    # The fifteen accepted rows — the rest of the 24-row wave-5 union.
-    "palette_fg=00ff00", "palette_bg=101418", "palette_accent=3b82f6",
-    "font_size=medium", "keyboard_layout=us", "idle_minutes=5",
-    "notify_dnd=off", "notify_sound=on", "audio_volume=100",
-    "timezone=UTC", "data_root=host", "term_restart=stay",
-    "a11y.contrast=high", "a11y.reduce_motion=on", "a11y.text_scale=150",
-] + ["overflow%d=zz%d" % (i, i) for i in range(8)]
-body = "#v2\n" + "\n".join(rows) + "\n"
-p = os.path.join(share, "SETTINGS.TXT")
-open(p, "w", encoding="utf-8").write(body)
-print("run-04 seed: SETTINGS.TXT carries %d rows (24 union + 8 overflow), %d bytes"
-      % (len(rows), len(body)))
-PY
+vgate_assert 03 python-archive tools/gate/spec-support/go-settings.pyar assert-03-python-01
 
 vgate_file script-04.txt <<'EOF'
 settings list
@@ -506,35 +323,7 @@ vgate_assert 04 serial-contains 'goset: declare accepted'
 # The kernel table held all 32 rows — every seeded pair prints from
 # `settings list`, rows 25..32 included. Under the old cap the tail
 # dropped silently at load and the dict compare fails.
-vgate_assert 04 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-m = re.search(r"^settings:\r?\n((?:  [^\n]*\r?\n)+)", ser, re.M)
-if not m:
-    sys.exit("no `settings list` block in the serial log")
-listed = {}
-for line in m.group(1).splitlines():
-    listed[line.strip()] = True
-want = [
-    "hostname=virelai", "prompt=virelai>", "theme=dark", "scrollback=1000",
-    "shadow=off", "focus_follows_mouse=off", "shell=monitor",
-    "wm=gotabwm", "init=on",
-    "palette_fg=00ff00", "palette_bg=101418", "palette_accent=3b82f6",
-    "font_size=medium", "keyboard_layout=us", "idle_minutes=5",
-    "notify_dnd=off", "notify_sound=on", "audio_volume=100",
-    "timezone=UTC", "data_root=host", "term_restart=stay",
-    "a11y.contrast=high", "a11y.reduce_motion=on", "a11y.text_scale=150",
-] + ["overflow%d=zz%d" % (i, i) for i in range(8)]
-missing = [w for w in want if w not in listed]
-if missing:
-    sys.exit("kernel table dropped %d seeded row(s): %s (listed %d)"
-             % (len(missing), missing, len(listed)))
-if len(listed) != len(want):
-    sys.exit("kernel table lists %d rows, want exactly %d"
-             % (len(listed), len(want)))
-print("kernel table: all %d seeded rows listed (rows 25+ ride the second bank)"
-      % len(listed))
-PY
+vgate_assert 04 python-archive tools/gate/spec-support/go-settings.pyar assert-04-python-01
 # GOSET decoded the same file and renders the whole list — the codec's
 # MaxKeys mirrors the banked cap, so keys=32 not 24.
 vgate_assert 04 serial-contains 'goset: ready keys=32 wm=gotabwm theme=dark'
@@ -559,20 +348,7 @@ vgate_assert 04 serial-absent 'exited status=139'
 # transition the bus will fan out. SESSION.TABS goes away the same way
 # run 04's seed did: a restored GOSET would steal the declare/focus order
 # the typed lines need.
-vgate_assert 04 python <<'PY'
-import os, sys
-share = os.environ.get("VG_SHARE")
-if not share:
-    sys.exit("no armed share exported to the assert (vgate_share seed?)")
-sess = os.path.join(share, "SESSION.TABS")
-if os.path.exists(sess):
-    os.remove(sess)
-body = "#v2\nwm=gotabwm\ninit=on\n"
-p = os.path.join(share, "SETTINGS.TXT")
-open(p, "w", encoding="utf-8").write(body)
-print("run-05 seed: SETTINGS.TXT reset to wm=gotabwm + init=on (%d bytes); "
-      "session dropped" % len(body))
-PY
+vgate_assert 04 python-archive tools/gate/spec-support/go-settings.pyar assert-04-python-02
 
 vgate_file script-05.txt <<'EOF'
 exec GOVIEW.ELF -play /host/PLAY.GIF
@@ -629,20 +405,4 @@ vgate_assert 05 serial-absent 'exited status=139'
 # < set < broadcast < receipt; and the last `gview: play ` loop receipt
 # sits BEFORE the marker — once the notice applied, the armed timer's
 # next event found playing=false, so no wrap receipt can follow it.
-vgate_assert 05 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-patterns = [
-    "gview: settings subscribed key=a11y.reduce_motion",
-    "gview: play ",
-    "goset: set a11y.reduce_motion=on",
-    "gotabwm: settings broadcast key=a11y.reduce_motion listeners=1",
-    "gview: motion reduced",
-]
-pos = [ser.find(p) for p in patterns]
-if any(p < 0 for p in pos) or pos != sorted(pos):
-    sys.exit("live-flip chain out of order: " + repr(list(zip(patterns, pos))))
-if ser.find("gview: play ", pos[-1]) >= 0:
-    sys.exit("a play receipt printed AFTER `gview: motion reduced` — the flip did not park playback")
-print("live a11y.reduce_motion flip reached the running viewer and parked playback")
-PY
+vgate_assert 05 python-archive tools/gate/spec-support/go-settings.pyar assert-05-python-01

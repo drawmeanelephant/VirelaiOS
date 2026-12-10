@@ -1,0 +1,17 @@
+# vgate-python-archive v1
+# unit assert-reboot-python-01 lines=6
+import os, re, sys
+ser = open(os.environ["VG_SER"], errors="replace").read()
+keys = set(re.findall(r"key=0x[0-9a-f]+", ser))
+if len(keys) < 2:
+    sys.exit("FAIL: reboot did not produce fresh memory map key (saw %d distinct keys)" % len(keys))
+print("reboot keys ok (%d distinct)" % len(keys))
+# end assert-reboot-python-01
+# unit assert-shutdown-python-01 lines=6
+import os, sys
+ser = open(os.environ["VG_SER"], errors="replace").read()
+banners = ser.count("kernel has seized control")
+if banners != 1:
+    sys.exit("FAIL: shutdown produced %d banners (want exactly 1)" % banners)
+print("shutdown single boot ok")
+# end assert-shutdown-python-01

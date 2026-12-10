@@ -76,23 +76,7 @@ wm
 echo discard-ok
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOEDIT.ELF")
-if not os.path.exists(src):
-    sys.exit("GOEDIT.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-goedit.sh")
-shutil.copy(src, os.path.join(share, "GOEDIT.ELF"))
-ed = os.path.join(share, "EDIT")
-os.makedirs(ed, exist_ok=True)
-seed = os.path.join(ed, "SEED.TXT")
-with open(seed, "wb") as f:
-    f.write(b"seed-line\n")
-print("staged GOEDIT.ELF into share (%d bytes) and %s (%d bytes)" %
-      (os.path.getsize(os.path.join(share, "GOEDIT.ELF")), seed, os.path.getsize(seed)))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-tabwm-unsaved.pyar setup-01
 
 # --- boot A: the SAVE path ---
 vgate_run save -- \
@@ -119,12 +103,7 @@ vgate_assert save serial-contains 'goedit OK'
 # ` dialog=` among the WM counters - NOT `wm: dialog=`).
 vgate_assert save serial-contains ' dialog='
 vgate_assert save serial-absent '[EXC] parking:'
-vgate_assert save python <<'PY'
-import os, re
-ser = open(os.environ["VG_SER"]).read()
-assert re.search(r'dialog=[1-9][0-9]*', ser), "dialog counter check failed"
-assert not re.search(r'tabwm: unsaved-discard', ser), "discard marker on the save boot"
-PY
+vgate_assert save python-archive tools/gate/spec-support/live-tabwm-unsaved.pyar assert-save-python-01
 
 # --- boot B: the DISCARD path ---
 vgate_run discard -- \

@@ -1,0 +1,71 @@
+# vgate-python-archive v1
+# unit setup-01 lines=9
+import os, shutil, sys
+rd = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
+src = os.path.join(".build", "go", "GOTOP.ELF")
+if not os.path.exists(src):
+    sys.exit("GOTOP.ELF missing (expected " + src + ") - build it first: "
+             "bash tools/go/build-gotop.sh")
+shutil.copy(src, os.path.join(share, "GOTOP.ELF"))
+print("staged GOTOP.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "GOTOP.ELF")))
+# end setup-01
+# unit assert-A-python-01 lines=14
+import os, re, sys
+ser = open(os.environ["VG_SER"]).read()
+m = re.search(r'(?m)^wnd: tab-attach child=(\d+) parent=(\d+)', ser)
+if not m:
+    print("tab-attach line missing", file=sys.stderr)
+    sys.exit(1)
+child, parent = m.group(1), m.group(2)
+if child == parent:
+    print(f"self-attach child==parent={child}", file=sys.stderr)
+    sys.exit(1)
+if not re.search(rf'(?m)^wnd: tab-activate id={child}$', ser):
+    print(f"click did not activate the attached child id={child}", file=sys.stderr)
+    sys.exit(1)
+print(f"activate-ok child={child}")
+# end assert-A-python-01
+# unit assert-A-python-02 lines=4
+import os
+# Reset share state between boots
+p = os.path.join(os.environ["VG_SHARE"], "WINDOWS.SAV")
+if os.path.exists(p): os.remove(p)
+# end assert-A-python-02
+# unit assert-B-python-01 lines=14
+import os, re, sys
+ser = open(os.environ["VG_SER"]).read()
+m = re.search(r'(?m)^wnd: tab-attach child=(\d+) parent=(\d+)', ser)
+if not m:
+    print("tab-attach line missing", file=sys.stderr)
+    sys.exit(1)
+child, parent = m.group(1), m.group(2)
+if child == parent:
+    print(f"self-attach child==parent={child}", file=sys.stderr)
+    sys.exit(1)
+if not re.search(rf'(?m)^wnd: tab-detach child={child}$', ser):
+    print(f"× click did not detach child id={child}", file=sys.stderr)
+    sys.exit(1)
+print(f"detach-ok child={child}")
+# end assert-B-python-01
+# unit assert-B-python-02 lines=3
+import os
+p = os.path.join(os.environ["VG_SHARE"], "WINDOWS.SAV")
+if os.path.exists(p): os.remove(p)
+# end assert-B-python-02
+# unit assert-C-python-01 lines=14
+import os, re, sys
+ser = open(os.environ["VG_SER"]).read()
+m = re.search(r'(?m)^wnd: tab-attach child=(\d+) parent=(\d+)', ser)
+if not m:
+    print("tab-attach line missing", file=sys.stderr)
+    sys.exit(1)
+child, parent = m.group(1), m.group(2)
+if child == parent:
+    print(f"self-attach child==parent={child}", file=sys.stderr)
+    sys.exit(1)
+if not re.search(rf'(?m)^wnd: tab-detach child={child}$', ser):
+    print(f"drag-out did not detach child id={child}", file=sys.stderr)
+    sys.exit(1)
+print(f"drag-detach-ok child={child}")
+# end assert-C-python-01

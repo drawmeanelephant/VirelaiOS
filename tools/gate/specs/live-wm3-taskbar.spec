@@ -64,31 +64,11 @@ wm
 echo taskbar-b2-done
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "NOTE.ELF")
-if not os.path.exists(src):
-    sys.exit("NOTE.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-note.sh")
-shutil.copy(src, os.path.join(share, "NOTE.ELF"))
-print("staged NOTE.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "NOTE.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-wm3-taskbar.pyar setup-01
 
 # HOST PREREQUISITE (fails the gate honestly when missing):
 #   bash tools/go/build-gotop.sh   ->  .build/go/GOTOP.ELF
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOTOP.ELF")
-if not os.path.exists(src):
-    sys.exit("GOTOP.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-gotop.sh")
-shutil.copy(src, os.path.join(share, "GOTOP.ELF"))
-print("staged GOTOP.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "GOTOP.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-wm3-taskbar.pyar setup-02
 
 vgate_run A -- --screen '$RUN_DIR/screen' --via-virtio --cvc-snap --script '$RUN_DIR/script-A.txt' --script2 '$RUN_DIR/s2-A.txt' --script2-after 'note: ready' --script2-delay 20 --script-expect 'echo taskbar-a-go' --timeout 260
 
@@ -101,23 +81,13 @@ vgate_assert A serial-absent '[EXC] parking:'
 vgate_run B1 -- --screen '$RUN_DIR/screen' --via-virtio --cvc-snap --script '$RUN_DIR/script-B1.txt' --script2 '$RUN_DIR/s2-B1.txt' --script2-after 'top: ready' --script2-delay 20 --pointer-virtio '120,710,c' --pointer-virtio-after 'taskbar-go' --script3 '$RUN_DIR/s3-B1.txt' --script3-after 'taskbar-go' --script3-delay 20 --script-expect 'taskbar-b1-done' --timeout 300
 
 vgate_assert B1 serial-contains 'wnd: taskbar id=2 restore=0'
-vgate_assert B1 python <<'PY'
-import os, re
-ser = open(os.environ["VG_SER"]).read()
-assert re.search(r'taskbar=[1-9][0-9]*', ser), "taskbar cmd check failed"
-assert re.search(r'dui: windows=[0-9]+ focused=2', ser), "focused check failed"
-PY
+vgate_assert B1 python-archive tools/gate/spec-support/live-wm3-taskbar.pyar assert-B1-python-01
 vgate_assert B1 serial-contains 'wnd: present'
 vgate_assert B1 serial-absent '[EXC] parking:'
 
 vgate_run B2 -- --screen '$RUN_DIR/screen' --via-virtio --cvc-snap --script '$RUN_DIR/script-B2.txt' --script2 '$RUN_DIR/s2-B2.txt' --script2-after 'top: ready' --script2-delay 20 --pointer-virtio '120,710,c' --pointer-virtio-after 'taskbar-go' --script3 '$RUN_DIR/s3-B2.txt' --script3-after 'taskbar-go' --script3-delay 20 --script-expect 'taskbar-b2-done' --timeout 300
 
 vgate_assert B2 serial-contains 'wnd: taskbar id=2 restore=1'
-vgate_assert B2 python <<'PY'
-import os, re
-ser = open(os.environ["VG_SER"]).read()
-assert re.search(r'taskbar=[1-9][0-9]*', ser), "taskbar cmd check failed"
-assert re.search(r'dui: windows=[0-9]+ focused=2', ser), "focused check failed"
-PY
+vgate_assert B2 python-archive tools/gate/spec-support/live-wm3-taskbar.pyar assert-B2-python-01
 vgate_assert B2 serial-contains 'wnd: present'
 vgate_assert B2 serial-absent '[EXC] parking:'

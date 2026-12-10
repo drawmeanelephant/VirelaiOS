@@ -68,34 +68,7 @@ vgate_file STARTUP.SH <<'EOF'
 alias hi='echo alias-ok'
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, subprocess, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-# The staged GOSH must be the ELF this tree's source builds -- the card
-# pins stamp verification through the issue-#1503 tool, fail closed.
-rc = subprocess.run(["bash", "tools/go/ensure-guest-elf.sh", "check", "GOSH"]).returncode
-if rc != 0:
-    sys.exit("GOSH.ELF stamp check failed - rebuild: bash tools/go/build-gosh.sh")
-for name, how in (("GOSH.ELF", "build-gosh.sh"),
-                  ("GOEDIT.ELF", "build-goedit.sh"),
-                  ("GOTABWM.ELF", "build-gotabwm.sh")):
-    src = os.path.join(".build", "go", name)
-    if not os.path.exists(src):
-        sys.exit(name + " missing (expected " + src + ") - build it first: "
-                 "bash tools/go/" + how)
-    shutil.copy(src, os.path.join(share, name))
-# Card fixtures: two glob targets plus a non-match for M98a, one directory
-# with one inner file for M98j/d/g, and the STARTUP.SH alias for M98b.
-for n in ("M98A1.TXT", "M98A2.TXT", "M98B.LOG"):
-    with open(os.path.join(share, n), "w") as f:
-        f.write(n + " body\n")
-os.makedirs(os.path.join(share, "M98DIR"), exist_ok=True)
-with open(os.path.join(share, "M98DIR", "INNER.TXT"), "w") as f:
-    f.write("m98i-inner-payload\n")
-shutil.copy(os.path.join(rd, "STARTUP.SH"), os.path.join(share, "STARTUP.SH"))
-print("staged GOSH/GOEDIT/GOTABWM + M98 fixtures + STARTUP.SH")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-shell-polish.pyar setup-01
 
 # Boot 01's typed legs, one burst gated on `gosh: attached` (the
 # live-sh-complete pattern; the 1024-byte tty input queue holds it whole).
@@ -104,41 +77,7 @@ PY
 # child's own `counter: alive` so the interrupt lands while it runs (the
 # M98f spike lesson: a same-burst \x03 queues behind the child and never
 # reaches the interrupter).
-vgate_setup_python <<'PY'
-import os
-rd = os.environ["RUN_DIR"]
-seq = (b"cd M98DIR\r"
-       b"cat INNER.TXT\r"
-       b"cd ..\r"
-       b"pwd\r"
-       b"echo M98A*.TXT\r"
-       b"echo 'M98A*.TXT'\r"
-       b"hi\r"
-       b"echo hist-one\r"
-       b"!!\r"
-       b"^one^two\r"
-       b"pushd M98DIR\r"
-       b"dirs\r"
-       b"popd\r"
-       b"cd -\r"
-       b"cd /\r"
-       b"printf 'a\\nb\\n' | tee /host/M98TEE.TXT\r"
-       b"printf 'X1\\nX2\\n' | xargs echo\r"
-       b"pus\tM98DIR\r"
-       b"popd\r"
-       b"cd M98\t\r"
-       b"cd /\r"
-       b"time echo t-ok\r"
-       b"false\r"
-       b"COUNTER.BIN &\r"
-       b"jobs -l\r"
-       b"kill %1\r"
-       b"COUNTER.BIN\r")
-with open(os.path.join(rd, "typed-01.bin"), "wb") as f:
-    f.write(seq)
-with open(os.path.join(rd, "typed-01c.bin"), "wb") as f:
-    f.write(b"\x03echo rc=$?\r" b"echo m98i-01-done\r")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-shell-polish.pyar setup-02
 
 vgate_run 01 -- \
     --screen '$RUN_DIR/screen-01' \
@@ -167,64 +106,7 @@ vgate_assert 01 serial-contains 'gosh: attached'
 # [\?] prompt paints `[1]`.
 # All output legs anchor at line start: a bare substring could be satisfied
 # by the echo of the typed line itself (go-sh's lesson).
-vgate_assert 01 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-
-def find(pat, start=0):
-    m = re.search(pat, ser[start:], re.M)
-    return None if m is None else start + m.start()
-
-pos = 0
-missing = []
-def need(pat, what):
-    global pos
-    i = find(pat, pos)
-    if i is None:
-        missing.append("missing %s (pattern %r, after byte %d)" % (what, pat, pos))
-    else:
-        pos = i
-
-need(r'^gosh: line cd M98DIR\b', "M98j leg: cd M98DIR")
-need(r'^m98i-inner-payload', "M98j leg: cat INNER.TXT output")
-need(r'^gosh: line pwd\b', "M98j leg: pwd")
-need(r'^/$', "M98j leg: pwd output /")
-need(r'^M98A1\.TXT M98A2\.TXT', "M98a leg: glob expansion")
-need(r'^M98A\*\.TXT', "M98a leg: quoted glob stays literal")
-need(r'^alias-ok', "M98b leg: alias output")
-h1 = len(re.findall(r'(?m)^gosh: line echo hist-one', ser))
-if h1 != 2:
-    missing.append("M98c leg: 'gosh: line echo hist-one' x%d, want 2 (!! replay)" % h1)
-need(r'^gosh: line echo hist-two', "M98c leg: ^one^two substitution")
-need(r'^/M98DIR /', "M98d leg: dirs shows /M98DIR /")
-need(r'^gosh: line cd -$', "M98d leg: cd -")
-need(r'^/M98DIR$', "M98d leg: cd - prints /M98DIR")
-need(r'^X1 X2', "M98e leg: xargs output")
-need(r'^gosh: line pushd M98DIR\b', "M98g leg: pus<Tab> -> pushd")
-need(r'^gosh: line cd M98DIR/', "M98g leg: cd M98<Tab> -> M98DIR/ (dirs only)")
-need(r'^t-ok', "M98h leg: timed command output")
-need(r'^real ', "M98h leg: time CMD report")
-need(r'^gosh: line false', "M98h leg: false")
-# `[1] ` must paint INSIDE the window between the `false` submit marker and
-# the `COUNTER.BIN &` submit marker -- only the [\?] prompt repaint lands
-# there. A bare forward search is satisfied by the later jobs banner
-# `[1] running:` on a binary with no \? escape (observed false-passing).
-i_counter = find(r'^gosh: line COUNTER\.BIN &', pos)
-if i_counter is None:
-    missing.append("missing M98f leg: COUNTER.BIN & submitted (pattern '^gosh: line COUNTER\\.BIN &', after byte %d)" % pos)
-    missing.append("missing M98h leg: \\? prompt paints [1] after failure (window unbounded)")
-else:
-    if re.search(r'^\[1\] ', ser[pos:i_counter], re.M) is None:
-        missing.append("missing M98h leg: \\? prompt paints [1] after failure (window [%d:%d])" % (pos, i_counter))
-    pos = i_counter
-need(r'^rc=130', "M98f leg: foreground COUNTER.BIN -> Ctrl-C -> rc=130")
-need(r'^m98i-01-done', "boot 01 end marker")
-if missing:
-    for m in missing:
-        print(m)
-    sys.exit("go-shell-polish 01: %d leg(s) missing" % len(missing))
-print("go-shell-polish 01: all ordered leg markers present")
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/go-shell-polish.pyar assert-01-python-01
 
 vgate_assert 01 serial-contains 'gosh: job 1 done exit=137'
 vgate_assert 01 serial-contains 'gosh: interrupt pid='
@@ -267,37 +149,7 @@ vgate_assert 02 serial-contains 'gotabwm: title id=3 Sh — M98DIR'
 # only SaveHistory inside the real submit path can write. The spelling is
 # unique to boot 02 (boot 01 types `cd M98DIR` and `cd /`), so the share
 # assert is this boot's own proof.
-vgate_assert 02 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-
-def find(pat, start=0):
-    m = re.search(pat, ser[start:], re.M)
-    return None if m is None else start + m.start()
-
-pos = 0
-missing = []
-def need(pat, what):
-    global pos
-    i = find(pat, pos)
-    if i is None:
-        missing.append("missing %s (pattern %r, after byte %d)" % (what, pat, pos))
-    else:
-        pos = i
-
-need(r'^gosh: line cd M98DIR', "boot 02 leg: cd M98DIR")
-need(r'^goedit: open id=', "M98h leg: GOEDIT exec'd by Ctrl-X Ctrl-E")
-need(r'^goedit: present', "M98h leg: GOEDIT first frame")
-need(r'^dui close: closed=5', "M98h leg: GOEDIT tab released")
-need(r'^goedit: close', "M98h leg: GOEDIT observed WIN_CLOSE")
-need(r'^gosh: line cd \./M98DIR$', "M98h leg: edited line submitted")
-need(r'^rx-polish-02-ok', "boot 02 end marker")
-if missing:
-    for m in missing:
-        print(m)
-    sys.exit("go-shell-polish 02: %d leg(s) missing" % len(missing))
-print("go-shell-polish 02: title sync + Ctrl-X Ctrl-E round trip")
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/go-shell-polish.pyar assert-02-python-01
 vgate_assert 02 share-contains GOSH-HISTORY.TXT 'cd ./M98DIR'
 
 # Between-run cleanup (the go-dogfood tag-03 idiom): the seat's close writes
@@ -311,17 +163,7 @@ vgate_assert 02 share-contains GOSH-HISTORY.TXT 'cd ./M98DIR'
 # stale `cd ./M98DIR` line would keep share-contains green after a boot 02
 # that never reached its submit. Missing files are fine -- a boot 02 that
 # died before the seat wrote is a legitimate cleanup outcome.
-vgate_assert 02 python <<'PY'
-import os
-share = os.environ.get("VG_SHARE", "")
-removed = []
-for rel in ("SESSION.TABS", "GOSH-HISTORY.TXT"):
-    p = os.path.join(share, rel)
-    if os.path.exists(p):
-        os.remove(p)
-        removed.append(rel)
-print("between-run cleanup: removed %s" % (", ".join(removed) if removed else "nothing"))
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/go-shell-polish.pyar assert-02-python-02
 
 vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 serial-absent 'fatal error: runtime:'

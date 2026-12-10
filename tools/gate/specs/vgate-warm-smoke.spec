@@ -46,35 +46,16 @@ vgate_assert w1 serial-contains 'w1-done'
 vgate_assert w1 serial-absent 'VirelaiOS kernel has seized control.'
 vgate_assert w1 output-contains 'warm leg'
 vgate_assert w1 output-contains 're-based onto the post-restore handshake'
-vgate_assert w1 python <<'PY'
-import os
-from pathlib import Path
-share = Path(os.environ["VG_SHARE"])
-assert share.name == "share", share
-assert (share / "W1.NONCE").exists(), "w1's nonce file must land in ITS OWN share clone"
-bundle = Path(os.environ["RUN_DIR"]) / "ckpt-ck"
-assert not (bundle / "share" / "W1.NONCE").exists(), "the checkpoint bundle must stay immutable"
-PY
+vgate_assert w1 python-archive tools/gate/spec-support/vgate-warm-smoke.pyar assert-w1-python-01
 
 vgate_run w2 --from-checkpoint ck --warm-strict -- --script '$RUN_DIR/w2.txt' --script-after 'tasks user-el0 reaped' --script-expect w2-done --timeout 120
 vgate_assert w2 serial-contains 'clip: empty'
 vgate_assert w2 serial-contains 'W1.NONCE: not found'
 vgate_assert w2 serial-contains 'w2-done'
 vgate_assert w2 serial-absent 'VirelaiOS kernel has seized control.'
-vgate_assert w2 python <<'PY'
-import os
-from pathlib import Path
-share = Path(os.environ["VG_SHARE"])
-assert not (share / "W1.NONCE").exists(), "w2 must restore the pristine checkpoint, not w1's residue"
-PY
+vgate_assert w2 python-archive tools/gate/spec-support/vgate-warm-smoke.pyar assert-w2-python-01
 
 # f1: the fallback leg — provable on a host where every restore refuses too.
 vgate_run f1 --from-checkpoint ck --warm-corrupt truncate-state -- --script '$RUN_DIR/f1.txt' --script-after 'tasks user-el0 reaped' --script-expect f1-alive --timeout 120
 vgate_assert f1 serial-contains 'f1-alive'
-vgate_assert f1 python <<'PY'
-import os
-from pathlib import Path
-warm = Path(os.environ["RUN_DIR"]) / "run-f1-warm.out"
-assert warm.exists(), "the refused warm attempt's output must be kept as evidence"
-assert "VZ-RESTORE: refused code=" in warm.read_text(), warm.read_text()[-400:]
-PY
+vgate_assert f1 python-archive tools/gate/spec-support/vgate-warm-smoke.pyar assert-f1-python-01

@@ -28,58 +28,7 @@ vgate_share arm
 # declaration every share-arming spec makes (go-fileman, go-agentd).
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_setup_python <<'PY'
-import os
-from pathlib import Path
-# Rebuild the golden empty 16 MiB VLFS image from its .regions description
-# (header + "bytes N" + <offset> <hex> lines of non-zero runs).
-img = None
-for line in Path("kernel/src/vlfs/testdata/empty-16m.regions").read_text().splitlines():
-    if not line or line.startswith("#") or line == "vlfs-regions 1":
-        continue
-    if line.startswith("bytes "):
-        img = bytearray(int(line[6:]))
-        continue
-    off, hexs = line.split(" ", 1)
-    img[int(off):int(off) + len(hexs) // 2] = bytes.fromhex(hexs)
-assert img is not None and len(img) == 16 * 1024 * 1024
-Path(os.environ["RUN_DIR"], "vlfs.img").write_bytes(bytes(img))
-print("vlfs.img rebuilt from golden regions")
-
-# Leg C image: the committed inode-checksum fixture — the mount check
-# refuses it by name (kernel/src/vlfs/testdata/gen-corrupt.py regenerates).
-img = None
-for line in Path("kernel/src/vlfs/testdata/corrupt-inode-checksum.regions").read_text().splitlines():
-    if not line or line.startswith("#") or line == "vlfs-regions 1":
-        continue
-    if line.startswith("bytes "):
-        img = bytearray(int(line[6:]))
-        continue
-    off, hexs = line.split(" ", 1)
-    img[int(off):int(off) + len(hexs) // 2] = bytes.fromhex(hexs)
-assert img is not None and len(img) == 16 * 1024 * 1024
-Path(os.environ["RUN_DIR"], "corrupt.img").write_bytes(bytes(img))
-print("corrupt.img rebuilt from the inode-checksum fixture")
-
-# M188b (#3187): leg D's principals are real processes — `exec -u<uid>`
-# spawns GOSH.ELF off the armed share (same copy shape as go-fileman's
-# GOFILES.ELF); a missing build is named here, not at a refused launch.
-import shutil, sys
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-os.makedirs(share, exist_ok=True)
-gosh = os.path.join(".build", "go", "GOSH.ELF")
-if not os.path.exists(gosh):
-    sys.exit("GOSH.ELF missing (expected " + gosh + ") - build it first: "
-             "bash tools/go/build-gosh.sh")
-shutil.copy(gosh, os.path.join(share, "GOSH.ELF"))
-# GOFILES.ELF's `vol` face prints the mount rows on serial — the leg's
-# bounded volume-face check.
-files = os.path.join(".build", "go", "GOFILES.ELF")
-if not os.path.exists(files):
-    sys.exit("GOFILES.ELF missing (expected " + files + ") - build it first: "
-             "bash tools/go/build-files.sh")
-shutil.copy(files, os.path.join(share, "GOFILES.ELF"))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-vlfs-write.pyar setup-01
 
 vgate_file script-A.txt <<'EOF'
 write /disk/GATE.TXT virelai vlfs write gate
@@ -121,32 +70,7 @@ vgate_assert A serial-contains 'vf: fsync /disk ok (FLUSH completed)'
 vgate_assert A serial-contains 'vf: cat ok bytes=20000'
 vgate_assert A serial-contains 'vf: cat ok bytes=23'
 vgate_assert A serial-absent '[EXC] parking:'
-vgate_assert A python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-
-def cksum(data):
-    # StreamCksum: big-endian u16 word sum, one's-complement fold + invert.
-    s, carry = 0, None
-    for b in data:
-        if carry is None:
-            carry = b
-        else:
-            s += (carry << 8) | b
-            carry = None
-    if carry is not None:
-        s += carry << 8
-    while s >> 16:
-        s = (s & 0xFFFF) + (s >> 16)
-    return (~s) & 0xFFFF
-
-pat = bytes(i % 251 for i in range(20000))
-txt = b"virelai vlfs write gate"
-for want in ("cksum=0x%04x" % cksum(pat), "cksum=0x%04x" % cksum(txt)):
-    if want not in ser:
-        sys.exit("FAIL: %s absent in run A serial" % want)
-print("run A cksums: PAT.BIN=0x%04x MOVED.TXT=0x%04x" % (cksum(pat), cksum(txt)))
-PY
+vgate_assert A python-archive tools/gate/spec-support/live-vlfs-write.pyar assert-A-python-01
 
 vgate_assert B output-contains 'data-disk: ENABLED'
 vgate_assert B serial-contains 'vlfs: mounted /disk'
@@ -154,42 +78,7 @@ vgate_assert B serial-contains 'vf write: disk:FILL.BIN: no_space after '
 vgate_assert B serial-contains 'vf: cat ok bytes=20000'
 vgate_assert B serial-contains 'vf: cat ok bytes=23'
 vgate_assert B serial-absent '[EXC] parking:'
-vgate_assert B python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-
-def cksum(data):
-    s, carry = 0, None
-    for b in data:
-        if carry is None:
-            carry = b
-        else:
-            s += (carry << 8) | b
-            carry = None
-    if carry is not None:
-        s += carry << 8
-    while s >> 16:
-        s = (s & 0xFFFF) + (s >> 16)
-    return (~s) & 0xFFFF
-
-pat = bytes(i % 251 for i in range(20000))
-txt = b"virelai vlfs write gate"
-# The remount must serve run A's committed bytes exactly: each full cat
-# line appears once before the FILL.BIN write AND once after the no_space
-# refusal (the survivors are byte-identical either side of it).
-for want in ("vf: cat ok bytes=20000 rts=5 cksum=0x%04x" % cksum(pat),
-             "vf: cat ok bytes=23 rts=1 cksum=0x%04x" % cksum(txt)):
-    if ser.count(want) != 2:
-        sys.exit("FAIL: %r occurs %d times in run B serial, want 2" % (want, ser.count(want)))
-# FILL.BIN exists with an honestly short committed prefix — the refusal
-# was named mid-fill, and the file still cats to a real checksum line.
-m = re.search(r"vf write: disk:FILL\.BIN: no_space after (\d+) bytes", ser)
-if not m or int(m.group(1)) <= 0:
-    sys.exit("FAIL: no_space refusal line absent or wrote 0 bytes")
-if not re.search(r"vf: cat ok bytes=\d+ rts=\d+ cksum=0x[0-9a-f]{4}", ser):
-    sys.exit("FAIL: FILL.BIN readback line absent")
-print("run B: remounted bytes match run A; no_space after %s bytes" % m.group(1))
-PY
+vgate_assert B python-archive tools/gate/spec-support/live-vlfs-write.pyar assert-B-python-01
 
 # --- leg C: mount-time check refuses a corrupt image by name (M134c) ------
 vgate_file script-C.txt <<'EOF'

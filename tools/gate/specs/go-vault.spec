@@ -144,69 +144,7 @@ vf close 0
 exec GOVAULT.ELF
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-run = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
-for elf, build in (("GOVAULT.ELF", "tools/go/build-govault.sh"),
-                   ("GOTABWM.ELF", "tools/go/build-gotabwm.sh")):
-    src = os.path.join(".build", "go", elf)
-    if not os.path.exists(src):
-        sys.exit("%s missing (expected %s) - build it first: bash %s"
-                 % (elf, src, build))
-    shutil.copy(src, os.path.join(share, elf))
-    print("staged %s into share (%d bytes)" % (elf, os.path.getsize(src)))
-# The compiled default is already the Go seat (M59); seed wm=none so the
-# seat under test is the executed GOTABWM.ELF, not the autostart path.
-with open(os.path.join(share, "SETTINGS.TXT"), "w") as f:
-    f.write("#v2\nwm=none\n")
-# The copy path is the seat's primary selection, which the seat admits only
-# for apps whose manifest row carries `selection=primary` (M124e). GOVAULT's
-# row ships it — assert it here so a manifest that dropped the opt-in fails
-# the gate where it would silently refuse the copy.
-apps = os.path.join(share, "APPS.TXT")
-if not os.path.exists(apps):
-    shutil.copy("image/apps.txt", apps)
-row = [ln for ln in open(apps).read().splitlines()
-       if ln.startswith("GOVAULT.ELF")]
-if not row or "selection=primary" not in row[0]:
-    sys.exit("GOVAULT's APPS.TXT row must carry selection=primary: %r"
-             % (row,))
-print("share APPS.TXT GOVAULT row carries selection=primary")
-
-# M196d (run 08): the provision leg's consumer read-back. GOMAIL resolves
-# its password as the store row mail-<user>, app-bound to GOMAIL.ELF — an
-# apps-allowlist entry is visible only when the named image is
-# operator-owned on /host (kernel secret.zig visible() ->
-# trust.system_owned_key), so OWNERS.TXT pins GOMAIL.ELF uid_system 0644.
-# GOMAIL.TXT is the bare account the leg execs (no pass= — the store is
-# the only credential source since M196b). SECRETS.TXT is deliberately NOT
-# seeded: the vault's 'p' verb provisions the row through the consent
-# path, and the kernel persists it itself.
-gomail = os.path.join(".build", "go", "GOMAIL.ELF")
-if not os.path.exists(gomail):
-    sys.exit("GOMAIL.ELF missing (expected .build/go/GOMAIL.ELF) - build "
-             "it first: bash tools/go/build-gomail.sh")
-shutil.copy(gomail, os.path.join(share, "GOMAIL.ELF"))
-with open(os.path.join(share, "GOMAIL.TXT"), "w") as f:
-    f.write("# go-vault M196d consumer fixture — the store holds the pass\n"
-            "host=10.0.0.2\n"
-            "user=gate\n"
-            "plain=on\n")
-# M196e (run 09): GOIRC is the journey's second consumer — the vault
-# provisions irc-gate bound to it through the same consent path, so its
-# OWNERS row rides the same uid_system pinning GOMAIL's does. All argv —
-# no config file exists to carry a credential.
-goirc = os.path.join(".build", "go", "GOIRC.ELF")
-if not os.path.exists(goirc):
-    sys.exit("GOIRC.ELF missing (expected .build/go/GOIRC.ELF) - build "
-             "it first: bash tools/go/build-goirc.sh")
-shutil.copy(goirc, os.path.join(share, "GOIRC.ELF"))
-with open(os.path.join(share, "OWNERS.TXT"), "w") as f:
-    f.write("#v1\nGOMAIL.ELF\t644\t0\t-\nGOIRC.ELF\t644\t0\t-\n")
-print("go-vault: staged GOMAIL.ELF+GOIRC.ELF + GOMAIL.TXT/OWNERS.TXT "
-      "for runs 08/09")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-vault.pyar setup-01
 
 # --- run 01: create, add, reveal, copy, lock, unlock, quit ------------------
 vgate_run 01 -- \
@@ -241,35 +179,9 @@ vgate_assert 01 serial-absent 'exited status=139'
 # The seat's own receipt that the copy landed in the buffer: a 6-byte
 # publish ("s3cr3t") from GOVAULT's window.
 vgate_assert 01 serial-contains 'gotabwm: sel pub id='
-vgate_assert 01 python <<'PY'
-import os, re
-ser = open(os.environ["VG_SER"], "rb").read().decode("utf-8", "replace")
-for m in re.finditer(r"gotabwm: sel pub id=\d+ len=(\d+)", ser):
-    if int(m.group(1)) == 6:
-        print("selection publish len=6 confirmed by the seat")
-        break
-else:
-    raise SystemExit("no len=6 selection publish in serial")
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/go-vault.pyar assert-01-python-01
 # The vault file itself on the host share: GVLT framing, sealed body.
-vgate_assert 01 python <<'PY'
-import os
-share = os.environ["VG_SHARE"]
-path = os.path.join(share, "GOVAULT", "VAULT.BIN")
-b = open(path, "rb").read()
-if b[:4] != b"GVLT":
-    raise SystemExit("vault magic = %r, want GVLT" % b[:4])
-if int.from_bytes(b[4:8], "little") != 2:
-    raise SystemExit("vault version = %d, want 2 (the field-added frame)"
-                     % int.from_bytes(b[4:8], "little"))
-iters = int.from_bytes(b[8:12], "little")
-if not (100_000 <= iters <= 4_000_000):
-    raise SystemExit("recorded iters = %d, outside calibration clamps" % iters)
-if b"s3cr3t" in b or b"wifi" in b or b"hunter2" in b:
-    raise SystemExit("PLAINTEXT secret material in the sealed file")
-print("VAULT.BIN: GVLT v2, iters=%d recorded, body sealed (%d bytes)"
-      % (iters, len(b)))
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/go-vault.pyar assert-01-python-02
 
 # --- run 02: copy expiry — the 30 s lease overwrites the selection ---------
 vgate_run 02 -- \
@@ -292,18 +204,7 @@ vgate_assert 02 serial-contains 'govault: copied'
 vgate_assert 02 serial-contains 'govault: clip expired'
 # The compare rule's pull is the seat's own `sel pull` receipt; the expiry
 # publish is the 9-byte [cleared] sentinel, both ordered after the copy.
-vgate_assert 02 python <<'PY'
-import os, re
-ser = open(os.environ["VG_SER"], "rb").read().decode("utf-8", "replace")
-lens = [int(m.group(1))
-        for m in re.finditer(r"gotabwm: sel pub id=\d+ len=(\d+)", ser)]
-if len(lens) < 2 or lens[0] != 6 or 9 not in lens[1:]:
-    raise SystemExit("selection publishes len=%s, want 6 then 9 (the "
-                     "[cleared] overwrite)" % lens)
-if "gotabwm: sel pull id=" not in ser:
-    raise SystemExit("the expiry's compare pull is missing its seat receipt")
-print("selection: copy len=6, expiry overwrite len=9, compare pull seen")
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/go-vault.pyar assert-02-python-01
 # The KERNEL clipboard was never touched — our lane is the selection.
 vgate_assert 02 serial-contains 'clip: empty'
 vgate_assert 02 serial-absent '[EXC] parking:'
@@ -422,23 +323,7 @@ vgate_assert 06 serial-absent 'exited status=139'
 # The Receipts face on serial: a contiguous i=0..n-1 listing matching the
 # count line, ending on the journey's own rows — unlock, reveal, copy — in
 # append order.
-vgate_assert 06 python <<'PY'
-import os, re
-ser = open(os.environ["VG_SER"], "rb").read().decode("utf-8", "replace")
-rows = re.findall(r"govault: rcpt i=(\d+) (\S+)", ser)
-m = re.search(r"govault: receipts n=(\d+)", ser)
-if not m or not rows:
-    raise SystemExit("no receipts listing on serial")
-n = int(m.group(1))
-if len(rows) != n or [int(i) for i, _ in rows] != list(range(n)):
-    raise SystemExit("receipt listing incomplete/disordered: %d rows "
-                     "vs n=%d: %s" % (len(rows), n, rows))
-tail = [a for _, a in rows[-3:]]
-if tail != ["unlock", "reveal", "copy"]:
-    raise SystemExit("receipt tail %s — want the journey's "
-                     "unlock,reveal,copy in order" % tail)
-print("Receipts face listed n=%d rows, contiguous, tail=unlock,reveal,copy" % n)
-PY
+vgate_assert 06 python-archive tools/gate/spec-support/go-vault.pyar assert-06-python-01
 # The vault's own receipts file on the share (share-contains also lifts the
 # file into the evidence artifacts): the stored entry's name lands on its
 # reveal and copy rows.
@@ -447,46 +332,10 @@ vgate_assert 06 share-contains GOVAULT/RECEIPTS.TXT 'copy bank'
 # Every row is "<epoch> <action> <name>", the tail is the leg's journey in
 # order, the names are the stored entry's — and no secret material ever
 # lands in it.
-vgate_assert 06 python <<'PY'
-import os, re
-share = os.environ["VG_SHARE"]
-data = open(os.path.join(share, "GOVAULT", "RECEIPTS.TXT"), "rb").read().decode("utf-8", "replace")
-rows = []
-for ln in data.split("\n"):
-    if not ln:
-        continue
-    m = re.match(r"(\d+) (\S+) (.*)$", ln)
-    if not m:
-        raise SystemExit("corrupt receipt row: %r" % ln)
-    rows.append((int(m.group(1)), m.group(2), m.group(3)))
-acts = [a for _, a, _ in rows]
-if acts[-3:] != ["unlock", "reveal", "copy"]:
-    raise SystemExit("RECEIPTS.TXT tail = %s, want unlock,reveal,copy" % acts[-3:])
-for action in ("unlock", "reveal", "copy", "unlock-failed"):
-    if action not in acts:
-        raise SystemExit("no %s receipt in the file" % action)
-if rows[-2][2] != "bank" or rows[-1][2] != "bank":
-    raise SystemExit("tail names = %r/%r, want the stored entry 'bank'"
-                     % (rows[-2][2], rows[-1][2]))
-for secret in ("hunter2", "hunter3", "s3cr3t"):
-    if secret in data:
-        raise SystemExit("SECRET material in the receipts file: %r" % secret)
-print("RECEIPTS.TXT: %d rows, ordered tail unlock,reveal,copy(bank), no secrets" % len(rows))
-PY
+vgate_assert 06 python-archive tools/gate/spec-support/go-vault.pyar assert-06-python-02
 # The copy landed on the seat's selection (7-byte "hunter3" publish), and the
 # expiry overwrite wrote the 9-byte [cleared] sentinel after the compare pull.
-vgate_assert 06 python <<'PY'
-import os, re
-ser = open(os.environ["VG_SER"], "rb").read().decode("utf-8", "replace")
-lens = [int(m.group(1))
-        for m in re.finditer(r"gotabwm: sel pub id=\d+ len=(\d+)", ser)]
-if len(lens) < 2 or lens[0] != 7 or 9 not in lens[1:]:
-    raise SystemExit("selection publishes len=%s, want 7 then 9 "
-                     "(the [cleared] overwrite)" % lens)
-if "gotabwm: sel pull id=" not in ser:
-    raise SystemExit("the expiry's compare pull is missing its seat receipt")
-print("selection: copy len=7, expiry overwrite len=9, compare pull seen")
-PY
+vgate_assert 06 python-archive tools/gate/spec-support/go-vault.pyar assert-06-python-03
 
 # --- run 07 (M156c / #2933): export -> fresh vault -> import, one boot ------
 # Two app sessions share the leg. Session A opens the vault run 06 left
@@ -575,171 +424,19 @@ vgate_assert 07 serial-absent '[EXC] parking:'
 vgate_assert 07 serial-absent 'exited status=139'
 # Import is an entry mutation: the crash-safe vault publish lands before the
 # import success marker and audit row, never after them.
-vgate_assert 07 python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], "rb").read().decode("utf-8", "replace")
-def pos(marker, start=0):
-    i = ser.find(marker, start)
-    if i < 0:
-        sys.exit("missing %r after %d" % (marker, start))
-    return i
-p = pos("govault: pick open /host/GOVAULT/EXPORT.GVLX")
-p = pos("govault: saved", p)
-p = pos("govault: import added=3 skipped=0", p)
-print("import publish ordered: pick -> save -> import marker")
-PY
+vgate_assert 07 python-archive tools/gate/spec-support/go-vault.pyar assert-07-python-01
 # The TOTP probe's guest leg: the wall clock the codes are computed
 # against, within ±30 s of the host clock at verdict time.
-vgate_assert 07 python <<'PY'
-import os, re, sys, time
-ser = open(os.environ["VG_SER"], "rb").read().decode("utf-8", "replace")
-marks = re.findall(r"govault: clock epoch=(\d+)", ser)
-if not marks:
-    sys.exit("no govault clock marker — the probe's guest leg is missing")
-guest = int(marks[-1])
-skew = abs(guest - int(time.time()))
-if skew > 30:
-    sys.exit("guest clock epoch=%d vs host %d — skew %ds exceeds ±30s"
-             % (guest, int(time.time()), skew))
-print("clock probe: guest epoch=%d host=%d skew=%ds" % (guest, int(time.time()), skew))
-PY
+vgate_assert 07 python-archive tools/gate/spec-support/go-vault.pyar assert-07-python-02
 # The bundle on the share: GVLX framing, v2, sealed body — no plaintext.
-vgate_assert 07 python <<'PY'
-import os
-share = os.environ["VG_SHARE"]
-b = open(os.path.join(share, "GOVAULT", "EXPORT.GVLX"), "rb").read()
-if b[:4] != b"GVLX":
-    raise SystemExit("bundle magic = %r, want GVLX" % b[:4])
-if int.from_bytes(b[4:8], "little") != 2:
-    raise SystemExit("bundle version = %d, want 2" % int.from_bytes(b[4:8], "little"))
-iters = int.from_bytes(b[8:12], "little")
-if not (100_000 <= iters <= 4_000_000):
-    raise SystemExit("bundle iters = %d, outside calibration clamps" % iters)
-for pt in (b"mail", b"bank", b"pad", b"letmein", b"hunter3", b"abcd",
-           b"GEZDGNBVGY3TQOJQ"):
-    if pt in b:
-        raise SystemExit("PLAINTEXT entry material in the bundle: %r" % pt)
-print("EXPORT.GVLX: GVLX v2, iters=%d, body sealed (%d bytes)" % (iters, len(b)))
-PY
+vgate_assert 07 python-archive tools/gate/spec-support/go-vault.pyar assert-07-python-03
 # The merge's audit rows and the state blob on the share.
 vgate_assert 07 share-contains GOVAULT/RECEIPTS.TXT 'import added=3 skipped=0'
 vgate_assert 07 share-contains SESSION.TABS '/host/GOVAULT/VAULT.BIN'
 # The displayed half: the revealed row paints 'hunter3' (the secret that
 # round-tripped the bundle), and the mail row's six-digit code equals the
 # host's own stdlib-hmac TOTP for the run's timestamp — the card's probe.
-vgate_assert 07 snapshot 'snap-07-*.raw' <<'PY'
-import os, re, sys, glob as _glob
-import hmac as _hmac, hashlib as _hl, struct as _st
-
-W, H = 1280, 720
-need = W * H * 4
-snaps = sorted(_glob.glob(os.path.join(os.path.dirname(sys.argv[1]),
-                                       "snap-07-*.raw")),
-               key=os.path.getmtime)
-frames = [(os.path.basename(p), open(p, "rb").read())
-          for p in snaps if os.path.getsize(p) >= need]
-if not frames:
-    sys.exit("no complete snapshot in %s" % snaps)
-
-# The 8x8 face — same table the widget kit links (go-clock's assert lift):
-# 95 glyphs, 8 rows of 1 byte, bit 0 the leftmost pixel.
-src = open("user/go/webrender/font/font8x8.go").read()
-rows = re.findall(r"\{(0x[0-9a-fA-F]{2}(?:,\s*0x[0-9a-fA-F]{2}){7})\}", src)
-if len(rows) != 95:
-    sys.exit("font8x8.go: %d glyph rows, want 95" % len(rows))
-GB = {}
-for i, r in enumerate(rows):
-    vals = [int(v, 16) for v in r.split(",") if v.strip()]
-    mask = 0
-    for y in range(8):
-        for x in range(8):
-            mask = (mask << 1) | ((vals[y] >> x) & 1)
-    GB[0x20 + i] = mask
-
-def px(raw, x, y):
-    off = (y * W + x) * 4
-    return raw[off + 2], raw[off + 1], raw[off]
-
-def decode_cell(raw, x0, y0):
-    lums = [0.30 * px(raw, x0 + k % 8, y0 + k // 8)[0] +
-            0.55 * px(raw, x0 + k % 8, y0 + k // 8)[1] +
-            0.15 * px(raw, x0 + k % 8, y0 + k // 8)[2] for k in range(64)]
-    lo, hi = min(lums), max(lums)
-    if hi - lo < 20:
-        return " "
-    mid = (lo + hi) / 2
-    mask = 0
-    for v in lums:
-        mask = (mask << 1) | (v >= mid)
-    best, bs = 32, 999
-    for cp, gm in GB.items():
-        d = bin(mask ^ gm).count("1")
-        if d < bs:
-            bs, best = d, cp
-    return chr(best)
-
-def decode_at(raw, x0, y0, n):
-    return "".join(decode_cell(raw, x0 + j * 8, y0) for j in range(n))
-
-# Host-side TOTP for the bundle seed (python stdlib hmac — the card's own
-# cross-check): every epoch inside the run's plausible paint window is an
-# acceptable displayed code.
-ser_hits = sorted(_glob.glob(os.path.join(os.path.dirname(sys.argv[1]),
-                                          "vm-serial-07-*.log")),
-                  key=os.path.getmtime)
-if not ser_hits:
-    sys.exit("no serial log for leg 07 in %s" % os.path.dirname(sys.argv[1]))
-ser = open(ser_hits[-1], errors="replace").read()
-cm = re.findall(r"govault: clock epoch=(\d+)", ser)
-if not cm:
-    sys.exit("no clock marker beside the snapshot")
-centre = int(cm[-1])
-seed = b"12345678901234567890"
-codes = set()
-for e in range(centre - 45, centre + 125):
-    c = _st.pack(">Q", e // 30)
-    d = _hmac.new(seed, c, _hl.sha1).digest()
-    o = d[-1] & 0x0F
-    v = (_st.unpack(">I", d[o:o + 4])[0] & 0x7FFFFFFF) % 1000000
-    codes.add("%06d" % v)
-
-# Rows live at canvas (12, 35+14i) for names, (188, +) secrets, (300, +)
-# the code — but the pane origin is the seat's, so find it: anchor on the
-# entry names over a bounded origin grid, then read the row's fields at
-# the same origin. A frame that carries neither face fails closed.
-def find_origin(raw):
-    for oy in range(0, 160, 1):
-        for ox in range(0, 128, 4):
-            if decode_at(raw, ox + 12, oy + 35, 4) != "bank":
-                continue
-            if decode_at(raw, ox + 12, oy + 49, 4) == "mail":
-                return ox, oy
-    return None
-
-verdict = None
-for name, raw in frames:
-    org = find_origin(raw)
-    if org is None:
-        continue
-    ox, oy = org
-    revealed = decode_at(raw, ox + 188, oy + 35, 7)
-    if revealed != "hunter3":
-        verdict = "revealed cell %r, want 'hunter3'" % revealed
-        continue
-    shown = decode_at(raw, ox + 300, oy + 49, 6)
-    if shown not in codes:
-        verdict = "totp cell %r not in %d host-computed codes" % (shown, len(codes))
-        continue
-    left = decode_at(raw, ox + 300 + 7 * 8, oy + 49, 3)
-    m = re.match(r"(\d+)s\s*$", left)
-    if not m or not (0 < int(m.group(1)) <= 30):
-        verdict = "countdown cell %r is not Ns" % left
-        continue
-    print("snapshot %s: revealed 'hunter3', totp %s in host window, "
-          "countdown %s (origin %d,%d)" % (name, shown, left, ox, oy))
-    sys.exit(0)
-sys.exit(verdict or "no capture carried the list face (revealed row + totp)")
-PY
+vgate_assert 07 snapshot-archive 'snap-07-*.raw' tools/gate/spec-support/go-vault.pyar assert-07-snapshot-01
 
 # --- run 08 (M196d / #3433): 'p' provisions through the slot-96 ask seam --
 # The vault entry IS the store row: name mail-gate (the M196b convention,
@@ -821,21 +518,7 @@ vgate_assert 08 serial-absent 'exited status=139'
 # type-through probe and the armed marker is the only line that can open
 # the window. On an unarmed-seat build this fails red (the marker does not
 # exist), which is exactly the red half of the card's evidence.
-vgate_assert 08 python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], "rb").read().decode("utf-8", "replace")
-prev = -1
-for m in ("gotabwm: secret-ask name=GOVAULT.ELF key=mail-gate",
-          "gotabwm: secret armed name=GOVAULT.ELF key=mail-gate",
-          "gotabwm: secret grant name=GOVAULT.ELF key=mail-gate",
-          "govault: provision-grant mail-gate"):
-    i = ser.find(m, prev + 1)
-    if i < 0:
-        sys.exit("provision arc broke — %r missing after position %d"
-                 % (m, prev))
-    prev = i
-print("provision arc ordered: ask -> armed -> grant -> verdict")
-PY
+vgate_assert 08 python-archive tools/gate/spec-support/go-vault.pyar assert-08-python-01
 # The receipts file carries the ask AND the verdict — the audit surface
 # the card asks for.
 vgate_assert 08 share-contains GOVAULT/RECEIPTS.TXT 'provision mail-gate'
@@ -843,15 +526,7 @@ vgate_assert 08 share-contains GOVAULT/RECEIPTS.TXT 'provision-grant mail-gate'
 # Commit persisted: the share's SECRETS.TXT holds the app-bound row the
 # kernel wrote (the host reads what the guest file ABI cannot — the
 # class denial is in-guest by construction).
-vgate_assert 08 python <<'PY'
-import os
-share = os.environ["VG_SHARE"]
-data = open(os.path.join(share, "SECRETS.TXT"), "rb").read().decode("utf-8", "replace")
-want = "mail-gate\t1000\tpw-gate-7\tGOMAIL.ELF"
-if want not in data:
-    raise SystemExit("SECRETS.TXT lacks the provisioned row %r: %r" % (want, data))
-print("SECRETS.TXT persisted: mail-gate bound to GOMAIL.ELF")
-PY
+vgate_assert 08 python-archive tools/gate/spec-support/go-vault.pyar assert-08-python-02
 
 # --- run 09 (M196e / #3445): the acceptance journey — one boot, all legs --
 # One boot where the M196 arc holds at once, built on one hard fact about
@@ -960,28 +635,7 @@ vgate_assert 09 serial-absent 'exited status=139'
 # execs run concurrently, so their markers interleave (observed 09-02:
 # the ghost's refuse landed before GOIRC's own dial marker) — each only
 # has to land after the grant, which is the gate script3 fired on.
-vgate_assert 09 python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], "rb").read().decode("utf-8", "replace")
-prev = -1
-for m in ("govault: provision irc-gate",
-          "gotabwm: secret-ask name=GOVAULT.ELF key=irc-gate",
-          "gotabwm: secret armed name=GOVAULT.ELF key=irc-gate",
-          "gotabwm: secret grant name=GOVAULT.ELF key=irc-gate",
-          "govault: provision-grant irc-gate"):
-    i = ser.find(m, prev + 1)
-    if i < 0:
-        sys.exit("journey arc broke — %r missing after position %d"
-                 % (m, prev))
-    prev = i
-for m in ("goirc: dial 10.0.0.2 6667 plain",
-          "gomail: refuse secret_not_found mail-ghost",
-          "gomail: secret mail-gate"):
-    if ser.find(m, prev + 1) < 0:
-        sys.exit("consumer read %r missing after the grant" % m)
-print("journey arc ordered: provision->consent->verdict, then 3 "
-      "consumer reads after the grant")
-PY
+vgate_assert 09 python-archive tools/gate/spec-support/go-vault.pyar assert-09-python-01
 # The receipts file carries this boot's ask AND its verdict — the audit
 # surface the arc demands.
 vgate_assert 09 share-contains GOVAULT/RECEIPTS.TXT 'provision irc-gate'
@@ -990,17 +644,7 @@ vgate_assert 09 share-contains GOVAULT/RECEIPTS.TXT 'provision-grant irc-gate'
 # mail-gate by run 08's earlier in the iteration — the host reads what
 # the guest file ABI cannot (the class denial is in-guest by
 # construction).
-vgate_assert 09 python <<'PY'
-import os
-share = os.environ["VG_SHARE"]
-data = open(os.path.join(share, "SECRETS.TXT"), "rb").read().decode("utf-8", "replace")
-for want in ("mail-gate\t1000\tpw-gate-7\tGOMAIL.ELF",
-             "irc-gate\t1000\tsasl-gate-9\tGOIRC.ELF"):
-    if want not in data:
-        raise SystemExit("SECRETS.TXT lacks the provisioned row %r: %r"
-                         % (want, data))
-print("SECRETS.TXT persisted: mail-gate->GOMAIL.ELF, irc-gate->GOIRC.ELF")
-PY
+vgate_assert 09 python-archive tools/gate/spec-support/go-vault.pyar assert-09-python-02
 
 # --- run 10 (M216l / #3951): the consent answers to the pointer ----------
 # The pointer answer leg: 'p' stages the entry mail-ptr (bound to
@@ -1058,32 +702,10 @@ vgate_assert 10 serial-absent '[EXC] parking:'
 vgate_assert 10 serial-absent 'exited status=139'
 # The pointer answer lands where the keyboard one did: armed strictly
 # before grant — a click can consent only inside the same window 'g' can.
-vgate_assert 10 python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], "rb").read().decode("utf-8", "replace")
-prev = -1
-for m in ("gotabwm: secret-ask name=GOVAULT.ELF key=mail-ptr",
-          "gotabwm: secret armed name=GOVAULT.ELF key=mail-ptr",
-          "gotabwm: secret grant name=GOVAULT.ELF key=mail-ptr",
-          "govault: provision-grant mail-ptr"):
-    i = ser.find(m, prev + 1)
-    if i < 0:
-        sys.exit("pointer arc broke — %r missing after position %d"
-                 % (m, prev))
-    prev = i
-print("pointer arc ordered: ask -> armed -> click grant -> verdict")
-PY
+vgate_assert 10 python-archive tools/gate/spec-support/go-vault.pyar assert-10-python-01
 vgate_assert 10 share-contains GOVAULT/RECEIPTS.TXT 'provision mail-ptr'
 vgate_assert 10 share-contains GOVAULT/RECEIPTS.TXT 'provision-grant mail-ptr'
-vgate_assert 10 python <<'PY'
-import os
-share = os.environ["VG_SHARE"]
-data = open(os.path.join(share, "SECRETS.TXT"), "rb").read().decode("utf-8", "replace")
-want = "mail-ptr\t1000\tpw-ptr-3\tGOMAIL.ELF"
-if want not in data:
-    raise SystemExit("SECRETS.TXT lacks the provisioned row %r: %r" % (want, data))
-print("SECRETS.TXT persisted: mail-ptr bound to GOMAIL.ELF")
-PY
+vgate_assert 10 python-archive tools/gate/spec-support/go-vault.pyar assert-10-python-02
 
 # --- run 11 (M216l / #3951): an outside press is swallowed, not a dismiss -
 # The modal leg for the pointer: 'p' stages mail-out, then four presses
@@ -1150,24 +772,7 @@ vgate_assert 11 serial-absent 'exited status=139'
 # decline — and on an unmodal build (where the decline never lands, so
 # the window runs to the log's end) the escaped press's own marker is the
 # failure the assert names, the card's second red half.
-vgate_assert 11 python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], "rb").read().decode("utf-8", "replace")
-ask = ser.find("gotabwm: secret-ask name=GOVAULT.ELF key=mail-out")
-deny = ser.find("gotabwm: secret decline name=GOVAULT.ELF key=mail-out")
-if ask < 0:
-    sys.exit("the ask never stood — decline at %d" % deny)
-window = ser[ask:deny if deny >= 0 else len(ser)]
-for m in ("gotabwm: tab focus id=", "gotabwm: win focus",
-          "gotabwm: rail menu", "gotabwm: power open"):
-    if m in window:
-        sys.exit("an outside press escaped the prompt: %r landed in "
-                 "the standing window" % m)
-if deny < 0:
-    sys.exit("the prompt did not stand for the Deny press — no decline")
-print("outside presses swallowed: no focus/rail/power marker while the "
-      "prompt stood; the Deny press answered it")
-PY
+vgate_assert 11 python-archive tools/gate/spec-support/go-vault.pyar assert-11-python-01
 vgate_assert 11 share-contains GOVAULT/RECEIPTS.TXT 'provision mail-out'
 vgate_assert 11 share-contains GOVAULT/RECEIPTS.TXT 'provision-deny mail-out'
 
@@ -1217,29 +822,7 @@ vgate_assert 12 serial-contains 'govault: exiting 0'
 # The mutation/persistence ordering is the proof, not just marker presence:
 # each mutation's crash-safe publish precedes its committed marker, and the
 # re-opened vault still has exactly the one surviving row.
-vgate_assert 12 python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], "rb").read().decode("utf-8", "replace")
-def pos(marker, start=0):
-    i = ser.find(marker, start)
-    if i < 0:
-        sys.exit("missing %r after %d" % (marker, start))
-    return i
-p = pos("govault: unlocked n=0")
-p = pos("govault: saved", p)
-p = pos("govault: added", p)
-p = pos("govault: saved", p)
-p = pos("govault: added", p)
-p = pos("govault: refused bad totp", p)
-p = pos("govault: saved", p)
-p = pos("govault: edited", p)
-p = pos("govault: delete cancelled", p)
-p = pos("govault: saved", p)
-p = pos("govault: deleted", p)
-p = pos("govault: locked", p)
-p = pos("govault: unlocked n=1", p)
-print("mutation arc ordered: save+add x2 -> refusal -> save+edit -> cancel -> save+delete -> re-open n=1")
-PY
+vgate_assert 12 python-archive tools/gate/spec-support/go-vault.pyar assert-12-python-01
 # The receipt lane carries edit/delete metadata rows, never field material.
 vgate_assert 12 share-contains GOVAULT/RECEIPTS.TXT 'edit one'
 vgate_assert 12 share-contains GOVAULT/RECEIPTS.TXT 'delete gone'
@@ -1252,17 +835,7 @@ vgate_assert 12 serial-absent 'rotated9'
 vgate_assert 12 serial-absent 'killme'
 vgate_assert 12 serial-absent '[EXC] parking:'
 vgate_assert 12 serial-absent 'exited status=139'
-vgate_assert 12 python <<'PY'
-import os
-share = os.environ["VG_SHARE"]
-b = open(os.path.join(share, "GOVAULT", "VAULT.BIN"), "rb").read()
-if b[:4] != b"GVLT":
-    raise SystemExit("vault magic = %r, want GVLT" % b[:4])
-for pt in (b"hunter2", b"oldpass", b"rotated9", b"killme", b"first", b"trash"):
-    if pt in b:
-        raise SystemExit("PLAINTEXT material in the sealed vault: %r" % pt)
-print("mutation vault: GVLT sealed, no passphrase/field plaintext (%d bytes)" % len(b))
-PY
+vgate_assert 12 python-archive tools/gate/spec-support/go-vault.pyar assert-12-python-02
 
 # --- runs 13-16 (M223c / #4100): conditional rotate/revoke ------------------
 # bank-gate is deliberately UNBOUND (it matches neither mail-* nor irc-*), so
@@ -1302,23 +875,7 @@ vgate_assert 13 serial-contains 'gotabwm: secret grant name=GOVAULT.ELF key=bank
 vgate_assert 13 serial-contains 'govault: provision-grant bank-gate'
 vgate_assert 13 serial-absent 'vault-one'
 vgate_assert 13 serial-absent '[EXC] parking:'
-vgate_assert 13 python <<'PY'
-import os, re
-share = os.environ["VG_SHARE"]
-data = open(os.path.join(share, "SECRETS.TXT"), "rb").read().decode("utf-8", "replace")
-row = None
-for ln in data.splitlines():
-    f = ln.split("\t")
-    if len(f) >= 3 and f[0] == "bank-gate" and f[1] == "1000":
-        row = f
-        break
-if row is None or row[2] != "vault-one":
-    raise SystemExit("bank-gate was not persisted with the provisioned value")
-gen = int(row[4]) if len(row) >= 5 and row[4].isdigit() else 1
-run = os.path.dirname(os.environ["VG_SER"])
-open(os.path.join(run, "bank-generation"), "w").write(str(gen))
-print("bank-gate provisioned unbound; generation baseline recorded")
-PY
+vgate_assert 13 python-archive tools/gate/spec-support/go-vault.pyar assert-13-python-01
 
 vgate_file script-14.txt <<'EOF3'
 set GOMAXPROCS=1
@@ -1356,27 +913,7 @@ vgate_assert 14 serial-absent 'vault-two'
 vgate_assert 14 serial-absent '[EXC] parking:'
 vgate_assert 14 share-contains GOVAULT/RECEIPTS.TXT 'rotate bank-gate'
 vgate_assert 14 share-contains GOVAULT/RECEIPTS.TXT 'rotate-grant bank-gate'
-vgate_assert 14 python <<'PY'
-import os
-share = os.environ["VG_SHARE"]
-run = os.path.dirname(os.environ["VG_SER"])
-data = open(os.path.join(share, "SECRETS.TXT"), "rb").read().decode("utf-8", "replace")
-row = None
-for ln in data.splitlines():
-    f = ln.split("\t")
-    if len(f) >= 3 and f[0] == "bank-gate" and f[1] == "1000":
-        row = f
-        break
-if row is None or row[2] != "vault-two":
-    raise SystemExit("bank-gate did not persist the rotated value")
-if len(row) < 5 or not row[4].isdigit():
-    raise SystemExit("rotated bank-gate lacks an explicit generation trailer")
-before = int(open(os.path.join(run, "bank-generation")).read())
-after = int(row[4])
-if after <= before:
-    raise SystemExit("rotation generation did not advance: %d -> %d" % (before, after))
-print("rotation persisted fresh value; generation %d -> %d" % (before, after))
-PY
+vgate_assert 14 python-archive tools/gate/spec-support/go-vault.pyar assert-14-python-01
 
 vgate_file script-15.txt <<'EOF3'
 set GOMAXPROCS=1
@@ -1413,18 +950,7 @@ vgate_assert 15 serial-absent 'vault-two'
 vgate_assert 15 serial-absent '[EXC] parking:'
 vgate_assert 15 share-contains GOVAULT/RECEIPTS.TXT 'revoke bank-gate'
 vgate_assert 15 share-contains GOVAULT/RECEIPTS.TXT 'revoke-grant bank-gate'
-vgate_assert 15 python <<'PY'
-import os
-share = os.environ["VG_SHARE"]
-data = open(os.path.join(share, "SECRETS.TXT"), "rb").read().decode("utf-8", "replace")
-for ln in data.splitlines():
-    f = ln.split("\t")
-    if len(f) >= 2 and f[0] == "bank-gate" and f[1] == "1000":
-        raise SystemExit("revoked bank-gate is still present in SECRETS.TXT")
-if "#generation\t" not in data:
-    raise SystemExit("revocation dropped the store generation watermark")
-print("revocation removed bank-gate while preserving the generation watermark")
-PY
+vgate_assert 15 python-archive tools/gate/spec-support/go-vault.pyar assert-15-python-01
 
 vgate_file script-16.txt <<'EOF3'
 set GOMAXPROCS=1
@@ -1464,13 +990,4 @@ vgate_assert 16 serial-absent '[EXC] parking:'
 # binding hides it from GOVAULT, so a vault writer cannot rotate a consumer-
 # bound row or use rotation to rebind it to itself. Host unit tests pin the
 # no-apps wire line that makes the writer-image rule structural.
-vgate_assert 16 python <<'PY'
-import os
-share = os.environ["VG_SHARE"]
-data = open(os.path.join(share, "SECRETS.TXT"), "rb").read().decode("utf-8", "replace")
-if "mail-gate\t1000\tpw-gate-7\tGOMAIL.ELF" not in data:
-    raise SystemExit("the hidden mail-gate row was not preserved unchanged")
-if "bank-gate\t1000" in data:
-    raise SystemExit("the revoked bank-gate row reappeared")
-print("unknown/revoked and consumer-bound rows both refused before consent")
-PY
+vgate_assert 16 python-archive tools/gate/spec-support/go-vault.pyar assert-16-python-01

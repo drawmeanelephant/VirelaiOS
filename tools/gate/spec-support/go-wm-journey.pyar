@@ -1,0 +1,681 @@
+# vgate-python-archive v1
+# unit setup-01 lines=35
+import os, shutil, sys
+rd = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
+for name, tool in (("GOTABWM.ELF", "build-gotabwm.sh"),
+                   ("GOCALC.ELF", "build-gocalc.sh"),
+                   ("NOTE.ELF", "build-note.sh"),
+                   ("GOEDIT.ELF", "build-goedit.sh"),
+                   ("GODEMO.ELF", "build-appkitdemo.sh")):
+    src = os.path.join(".build", "go", name)
+    if not os.path.exists(src):
+        sys.exit("%s missing (expected %s) - build it first: "
+                 "bash tools/go/%s" % (name, src, tool))
+    shutil.copy(src, os.path.join(share, name))
+    print("staged %s (%d bytes)" % (name, os.path.getsize(src)))
+# The demo's AttachTab declares bin=GODIALOG.ELF (the source file is shared
+# with the wnd4 leg), so the session record — and the restore re-exec —
+# names that file. Stage the same bytes under both names.
+shutil.copy(os.path.join(".build", "go", "GODEMO.ELF"),
+            os.path.join(share, "GODIALOG.ELF"))
+print("staged GODIALOG.ELF (GODEMO bytes; the session-record name)")
+# GODEMO exits 3 without its faces; the seat degrades cleanly but the demo
+# does not.
+for src, dst in (("Inter-Regular.ttf", "INTER.TTF"),
+                 ("VirelaiChrome-Regular.ttf", "CHROME.TTF")):
+    p = os.path.join("image", "fonts", src)
+    if not os.path.isfile(p):
+        sys.exit("font %s missing" % p)
+    shutil.copy(p, os.path.join(share, dst))
+print("staged INTER.TTF + CHROME.TTF")
+# Same opt-in posture as the seat/tabs specs: the compiled default is the
+# Go seat, so `wm=none` keeps this boot shim-only until the script's exec
+# registers it explicitly — the point the journey's own markers prove.
+with open(os.path.join(share, "SETTINGS.TXT"), "w") as f:
+    f.write("#v2\nwm=none\n")
+print("seeded SETTINGS.TXT (wm=none: shim-only boot, explicit seat opt-in)")
+# end setup-01
+# unit assert-01-python-01 lines=38
+import os, sys
+share = os.environ["VG_SHARE"]
+# SESSION.PANES is the v2 spaces frame: PN\x02 nspaces=2 cur=1 — the
+# sidecar's 1-based entry ordinal for space "1" (#3106 made cur 1-based;
+# 0 is never a space) — both space names, and space "1"'s
+# blob holding the three-leaf tree (v+h splits).
+blob = open(os.path.join(share, "SESSION.PANES"), "rb").read()
+if blob[:5] != b"PN\x02\x02\x01":
+    sys.exit("SESSION.PANES v2 header %r want PN\\x02 n=2 cur=1" % blob[:5])
+if b"\x011" not in blob or b"\x012" not in blob:
+    sys.exit("sidecar must carry both space names: %r" % blob)
+if b"v" not in blob[5:]:
+    sys.exit("sidecar must carry the v split: %r" % blob)
+# SESSION.TABS: four v2 records, all grouped "1" (space 2 is empty).
+raw = open(os.path.join(share, "SESSION.TABS"), "rb").read()
+if not raw or raw[0] != 2:
+    sys.exit("SESSION.TABS ver=%r" % (raw[:1]))
+count = raw[2]
+groups = set()
+for i in range(count):
+    groups.add(raw[6 + i * 69 + 33:6 + i * 69 + 45].split(b"\0", 1)[0])
+if count != 4 or groups != {b"1", b"2"}:
+    sys.exit("records=%d groups=%r want 4 rows over spaces 1+2" % (count, groups))
+# LAYOUT.txt: the live space-1 strip writes three rows — the two placed
+# panes (GODEMO's emptied leaf carries no tab) plus the unplaced tab.
+lay = open(os.path.join(share, "SELFTEST", "LAYOUT.txt"), "rb").read().decode("utf-8")
+rows = [l for l in lay.splitlines() if l.startswith("tab=")]
+if len(rows) != 3:
+    sys.exit("layout rows=%d want 3 (GODEMO lives on space 2)" % len(rows))
+for frag in ("x=0 y=22 w=640 h=670", "x=640 y=22 w=640 h=670"):
+    if frag not in lay:
+        sys.exit("layout missing pane " + frag)
+if "split=v" not in lay:
+    sys.exit("layout lost the v split")
+if "focus=1" not in lay:
+    sys.exit("no focused pane recorded")
+print("sidecar %dB nspaces=2 cur=1; session records=%d groups=%s; layout: %s"
+      % (len(blob), count, sorted(groups), rows))
+# end assert-01-python-01
+# unit assert-01-snapshot-01 lines=75
+import sys, zlib, struct
+from collections import Counter
+path = sys.argv[1]
+d = open(path, "rb").read()
+if d[:8] != b"\x89PNG\r\n\x1a\n":
+    sys.exit("not a PNG")
+pos = 8; idat = b""; w = h = ct = 0
+while pos < len(d):
+    ln, typ = struct.unpack(">I4s", d[pos:pos+8])
+    data = d[pos+8:pos+8+ln]
+    if typ == b"IHDR":
+        w, h, bd, ct = struct.unpack(">IIBB", data[:10])
+    elif typ == b"IDAT":
+        idat += data
+    pos += 12 + ln
+raw = zlib.decompress(idat)
+bpp = 4 if ct == 6 else 3
+stride = w * bpp
+out = bytearray(); prev = bytearray(stride); i = 0
+for y in range(h):
+    f = raw[i]; i += 1
+    line = bytearray(raw[i:i+stride]); i += stride
+    if f == 1:
+        for x in range(bpp, stride): line[x] = (line[x] + line[x-bpp]) & 0xff
+    elif f == 2:
+        for x in range(stride): line[x] = (line[x] + prev[x]) & 0xff
+    elif f == 3:
+        for x in range(stride):
+            a = line[x-bpp] if x >= bpp else 0
+            line[x] = (line[x] + ((a + prev[x]) >> 1)) & 0xff
+    elif f == 4:
+        for x in range(stride):
+            a = line[x-bpp] if x >= bpp else 0
+            b = prev[x]; c = prev[x-bpp] if x >= bpp else 0
+            p = a + b - c
+            pa, pb, pc = abs(p-a), abs(p-b), abs(p-c)
+            pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+            line[x] = (line[x] + pr) & 0xff
+    out += line
+    prev = line
+def px(x, y):
+    k = (y * w + x) * bpp
+    return out[k], out[k+1], out[k+2]
+def near(rgb, token, tol=4):
+    return all(abs(a - b) <= tol for a, b in zip(rgb, token))
+bg = (0x18, 0x20, 0x26)
+scale = w / 1280.0
+# GODEMO's window on space 2 keeps its pane rect {0,0,640,360}: the demo
+# surface inside it must read as real content — non-Bg pixels well above
+# an empty rect — while the rest of the frame may carry stale space-1
+# pixels (harmless; the window's own repaint is what proves the space
+# took the moved tab and showed it).
+n, tot = 0, 0
+for y in range(int(40 * scale), int(340 * scale), 4):
+    for x in range(int(20 * scale), int(620 * scale), 4):
+        tot += 1
+        if not near(px(x, y), bg):
+            n += 1
+if n * 100 < tot * 20:
+    sys.exit("space-2 GODEMO rect: only %d/%d non-Bg px — the moved "
+             "window never repainted there" % (n, tot))
+# The top rail should carry space 2's single tab cell — one wide cell
+# face, not space-1's four: a modal count of painted cell pixels.
+from collections import Counter
+band = Counter()
+for y in range(int(2 * scale), int(20 * scale)):
+    for x in range(int(40 * scale), int(1240 * scale)):
+        band[px(x, y)] += 1
+modal, mcount = band.most_common(1)[0]
+total = sum(band.values())
+if mcount * 100 < total * 60:
+    sys.exit("space-2 rail unreadable: only %d%% modal %r" %
+             (mcount * 100 // total, modal))
+print("space-2: GODEMO window %d/%d non-Bg px; rail modal %d%% %r"
+      % (n, tot, mcount * 100 // total, modal))
+# end assert-01-snapshot-01
+# unit assert-01-snapshot-02 lines=48
+import sys
+
+W, H = 1280, 720
+raw = open(sys.argv[1], "rb").read()
+if len(raw) < W * H * 4:
+    sys.exit("snapshot is %d bytes, want %dx%d BGRX" % (len(raw), W, H))
+
+def px(x, y):
+    off = (y * W + x) * 4
+    return raw[off + 2], raw[off + 1], raw[off]
+
+BG = (0x18, 0x20, 0x26)
+ACCENT = (0x3b, 0x82, 0xf6)
+SELECTION = (0x2a, 0x44, 0x60)
+BTN_IDLE = (0x2d, 0x37, 0x48)
+
+# The rail (top ~22 rows): at least one cell carries the focused 3px
+# Accent marker, and cell interiors read the seat's own faces.
+accent = sum(1 for y in range(22) for x in range(W) if px(x, y) == ACCENT)
+if accent < 40:
+    sys.exit("only %d accent px on the rail — the focused cell's marker "
+             "did not repaint" % accent)
+faces = sum(1 for y in range(22) for x in range(W)
+            if px(x, y) in (SELECTION, BTN_IDLE))
+if faces < 3 * 60 * 20:
+    sys.exit("rail cell faces too thin (%d px) — the restored strip did "
+             "not paint" % faces)
+
+# Every pane rect must hold a real window: the pane's own gutter edges
+# (1px Bg seam between panes) and a substantial non-Bg interior. The
+# probe counts against Bg only — which app lives in which leaf is the
+# strip's business, and a pane that restored as a dead rect would read
+# uniform Bg.
+def pane_body(x0, y0, x1, y1):
+    n = 0
+    for y in range(y0, y1, 4):
+        for x in range(x0, x1, 4):
+            if px(x, y) != BG:
+                n += 1
+    return n
+panes = ((0, 24, 636, 356), (0, 364, 636, 716), (644, 24, 1276, 716))
+counts = [pane_body(*p) for p in panes]
+for i, c in enumerate(counts):
+    if c < 200:
+        sys.exit("pane %d holds only %d non-Bg sample px — no window "
+                 "restored into it" % (i, c))
+print("restored: %d rail accent px, %d face px; pane non-Bg px %s"
+      % (accent, faces, counts))
+# end assert-01-snapshot-02
+# unit assert-02-python-01 lines=27
+import os, sys
+ser = open(os.environ["VG_SER"], errors="replace").read()
+i_zoom = ser.find("gotabwm: zoom on id=")
+i_zoff = ser.find("gotabwm: zoom off")
+i_move = ser.find("gotabwm: space move id=")
+i_snap = ser.find("gotabwm: snapshot saved")
+i_drop = ser.find("gotabwm: pane drop")
+i_pk2 = ser.find("gotabwm: space pick 2")
+i_pk1 = ser.find("gotabwm: space pick 1")
+i_cls = ser.find("gotabwm: tab close id=")
+i_rst = ser.find("gotabwm: focus restore id=")
+if not (0 <= i_zoom < i_zoff < i_move < i_snap < i_drop < i_pk2 < i_pk1
+        < i_cls < i_rst):
+    sys.exit("leg order wrong: %d %d %d %d %d %d %d %d %d" % (
+        i_zoom, i_zoff, i_move, i_snap, i_drop, i_pk2, i_pk1, i_cls, i_rst))
+# The drop named a live client and the restore named the OTHER survivor:
+# the closed id and the restored id are the strip's two remaining tabs.
+import re
+dm = re.search(r"gotabwm: pane drop id=(\d+) leaf=(\d+)", ser[i_snap:])
+cm = re.search(r"gotabwm: tab close id=(\d+)", ser[i_pk1:])
+fm = re.search(r"gotabwm: focus restore id=(\d+) why=close", ser[i_pk1:])
+if not dm or not cm or not fm:
+    sys.exit("missing drop/close/restore detail")
+if int(cm.group(1)) == int(fm.group(1)):
+    sys.exit("focus restore picked the closed tab")
+print("ordered: zoom<move<snap<drop<pick2<pick1<close<restore; "
+      "drop=%s close=%s restore=%s" % (dm.groups(), cm.group(1), fm.group(1)))
+# end assert-02-python-01
+# unit assert-02-python-02 lines=53
+import os, sys
+share = os.environ["VG_SHARE"]
+raw = open(os.path.join(share, "SNAPSHOT.BUNDLE"), "rb").read()
+nl = raw.index(b"\n")
+if raw[:5] != b"#vb1 ":
+    sys.exit("bundle header %r" % raw[:nl])
+decl = int(raw[5:nl])
+rest = raw[nl + 1:]
+ents = {}
+for _ in range(decl):
+    nl = rest.index(b"\n")
+    name, num = rest[:nl].split(b" ", 1)
+    ents[name.decode()] = rest[nl + 1:nl + 1 + int(num)]
+    rest = rest[nl + 1 + int(num):]
+if "session" not in ents or "panes" not in ents:
+    sys.exit("bundle missing session/panes entries: %s" % sorted(ents))
+tabs = open(os.path.join(share, "SESSION.TABS"), "rb").read()
+want = ents["session"]
+# The record region is the session truth: 6-byte header + count*69 records.
+# The seq field (bytes 3:5) legitimately bumps on a post-restore write, and
+# an app-state trailer may or may not tail the entry depending on which
+# state asks the apps answered before the capture — both excluded here.
+if len(tabs) < 6 or tabs[0] != 2:
+    sys.exit("SESSION.TABS ver/len: %r" % tabs[:8])
+cnt = tabs[2]
+rec_len = 6 + cnt * 69
+if len(want) < rec_len or len(tabs) < rec_len:
+    sys.exit("record region short: live %d bundle %d want %d"
+             % (len(tabs), len(want), rec_len))
+if tabs[:3] != want[:3] or tabs[5:rec_len] != want[5:rec_len]:
+    sys.exit("SESSION.TABS records != bundle session records")
+panes = open(os.path.join(share, "SESSION.PANES"), "rb").read()
+if panes != ents["panes"]:
+    sys.exit("SESSION.PANES != bundle panes (%d vs %d bytes)"
+             % (len(panes), len(ents["panes"])))
+# Structural spot-checks: v2 header, two spaces, live=space "1" (cur=1 —
+# the 1-based entry ordinal, #3106), the split kind byte, and three
+# records over groups {1,2}.
+if panes[:5] != b"PN\x02\x02\x01":
+    sys.exit("SESSION.PANES v2 header %r want PN\\x02 n=2 cur=1" % panes[:5])
+if b"\x011" not in panes or b"\x012" not in panes:
+    sys.exit("sidecar must carry both space names: %r" % panes)
+if b"v" not in panes[5:]:
+    sys.exit("sidecar must carry the v split: %r" % panes)
+if tabs[0] != 2 or tabs[2] != 3:
+    sys.exit("SESSION.TABS ver=%d count=%d want v2 n=3" % (tabs[0], tabs[2]))
+groups = set()
+for i in range(3):
+    groups.add(tabs[6 + i * 69 + 33:6 + i * 69 + 45].split(b"\0", 1)[0])
+if groups != {b"1", b"2"}:
+    sys.exit("record groups %r want {1,2}" % groups)
+print("bundle<->restored bytes match: session %dB (seq masked), panes %dB; "
+      "records=3 groups=%s" % (len(tabs), len(panes), sorted(groups)))
+# end assert-02-python-02
+# unit assert-02-snapshot-01 lines=73
+import sys, zlib, struct
+path = sys.argv[1]
+d = open(path, "rb").read()
+if d[:8] != b"\x89PNG\r\n\x1a\n":
+    sys.exit("not a PNG")
+pos = 8; idat = b""; w = h = ct = 0
+while pos < len(d):
+    ln, typ = struct.unpack(">I4s", d[pos:pos+8])
+    data = d[pos+8:pos+8+ln]
+    if typ == b"IHDR":
+        w, h, bd, ct = struct.unpack(">IIBB", data[:10])
+    elif typ == b"IDAT":
+        idat += data
+    pos += 12 + ln
+raw = zlib.decompress(idat)
+bpp = 4 if ct == 6 else 3
+stride = w * bpp
+out = bytearray(); prev = bytearray(stride); i = 0
+for y in range(h):
+    f = raw[i]; i += 1
+    line = bytearray(raw[i:i+stride]); i += stride
+    if f == 1:
+        for x in range(bpp, stride): line[x] = (line[x] + line[x-bpp]) & 0xff
+    elif f == 2:
+        for x in range(stride): line[x] = (line[x] + prev[x]) & 0xff
+    elif f == 3:
+        for x in range(stride):
+            a = line[x-bpp] if x >= bpp else 0
+            line[x] = (line[x] + ((a + prev[x]) >> 1)) & 0xff
+    elif f == 4:
+        for x in range(stride):
+            a = line[x-bpp] if x >= bpp else 0
+            b = prev[x]; c = prev[x-bpp] if x >= bpp else 0
+            p = a + b - c
+            pa, pb, pc = abs(p-a), abs(p-b), abs(p-c)
+            pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+            line[x] = (line[x] + pr) & 0xff
+    out += line
+    prev = line
+def px(x, y):
+    k = (y * w + x) * bpp
+    return out[k], out[k+1], out[k+2]
+def blue(rgb):
+    r, g, b = rgb
+    return b > 150 and b > r + 40 and b > g + 40
+def darkish(rgb):
+    return rgb[2] < 80 and rgb[0] < 40 and rgb[1] < 45
+BG = (0x18, 0x20, 0x26)
+scale = w / 1280.0
+# GOCALC's full-viewport window on space 2: real content, not stale pixels.
+n, tot = 0, 0
+for y in range(int(40 * scale), int(700 * scale), 4):
+    for x in range(int(20 * scale), int(1260 * scale), 4):
+        tot += 1
+        if px(x, y) != BG:
+            n += 1
+if n * 100 < tot * 20:
+    sys.exit("space-2 body only %d/%d non-Bg px — the visit never painted"
+             % (n, tot))
+# Pill "2" [1260,1276) carries the Accent plate now that it is live.
+acc = sum(1 for y in range(int(4*scale), int(18*scale))
+          for x in range(int(1261*scale), int(1275*scale))
+          if blue(px(x, y)))
+if acc < 150:
+    sys.exit("pill 2 shows %d accent px — the pick never landed" % acc)
+# Pill "1" [1240,1256) reads recessed (the dormant plate over the cell).
+dark = sum(1 for y in range(int(4*scale), int(18*scale))
+           for x in range(int(1241*scale), int(1255*scale))
+           if darkish(px(x, y)))
+if dark < 100:
+    sys.exit("dormant pill 1 shows no recessed plate")
+print("space-2 visit: body %d/%d non-Bg px; pill2 accent=%d; pill1 dark=%d"
+      % (n, tot, acc, dark))
+# end assert-02-snapshot-01
+# unit assert-02-snapshot-02 lines=45
+import sys
+
+W, H = 1280, 720
+raw = open(sys.argv[1], "rb").read()
+if len(raw) < W * H * 4:
+    sys.exit("snapshot is %d bytes, want %dx%d BGRX" % (len(raw), W, H))
+
+def px(x, y):
+    off = (y * W + x) * 4
+    return raw[off + 2], raw[off + 1], raw[off]
+
+BG = (0x18, 0x20, 0x26)
+ACCENT = (0x3b, 0x82, 0xf6)
+SELECTION = (0x2a, 0x44, 0x60)
+BTN_IDLE = (0x2d, 0x37, 0x48)
+
+# Rail: a focused cell's accent marker and the restored strip's faces.
+accent = sum(1 for y in range(22) for x in range(W) if px(x, y) == ACCENT)
+if accent < 40:
+    sys.exit("only %d accent px on the rail" % accent)
+faces = sum(1 for y in range(22) for x in range(W)
+            if px(x, y) in (SELECTION, BTN_IDLE))
+if faces < 2 * 60 * 20:
+    sys.exit("rail cell faces too thin (%d px)" % faces)
+# The live space's pill "1" on its Accent plate [1240,1256)x[3,19).
+pill = sum(1 for y in range(4, 18) for x in range(1241, 1255)
+           if px(x, y) == ACCENT)
+if pill < 100:
+    sys.exit("live pill shows %d accent px — no Accent plate" % pill)
+# Both pane rects hold real windows — counted as non-Bg interiors only,
+# never an app<->rect guess (declare order is unsequenced by design).
+def pane_body(x0, y0, x1, y1):
+    n = 0
+    for y in range(y0, y1, 4):
+        for x in range(x0, x1, 4):
+            if px(x, y) != BG:
+                n += 1
+    return n
+panes = ((0, 24, 636, 716), (644, 24, 1276, 716))
+counts = [pane_body(*p) for p in panes]
+for i, c in enumerate(counts):
+    if c < 200:
+        sys.exit("pane %d holds only %d non-Bg sample px" % (i, c))
+print("restored: %d rail accent px, %d face px, %d live-pill px; "
+      "pane non-Bg px %s" % (accent, faces, pill, counts))
+# end assert-02-snapshot-02
+# unit setup-02 lines=23
+import glob, os, shutil, sys
+share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
+src = os.path.join(".build", "go", "GOA11Y.ELF")
+if not os.path.exists(src):
+    sys.exit("GOA11Y.ELF missing (expected %s) - build it first: "
+             "bash tools/go/build-goa11y.sh" % src)
+shutil.copy(src, os.path.join(share, "GOA11Y.ELF"))
+print("staged GOA11Y.ELF (%d bytes)" % os.path.getsize(src))
+# The run-03 seed: the same wm=none boot posture as SETTINGS.TXT plus the
+# a11y.contrast=high row the seat applies in loadSettings at exec.
+with open(os.path.join(share, "SETTINGS.HC"), "w") as f:
+    f.write("#v2\nwm=none\na11y.contrast=high\n")
+print("staged SETTINGS.HC (a11y.contrast=high seed for run 03)")
+# Drop outlines a previous aborted gate left on this share — a stale
+# A11Y.<win> body is dead data to the reader only while it is never the
+# focused window's file, and a leftover ` row 3 of 64` could fire run
+# 03's end marker before the drive ran.
+stale = [p for p in glob.glob(os.path.join(share, "A11Y.*"))
+         if os.path.isfile(p)]
+for p in stale:
+    os.remove(p)
+if stale:
+    print("dropped %d stale A11Y.* outline(s)" % len(stale))
+# end setup-02
+# unit assert-03-python-01 lines=99
+import os, sys
+ser = open(os.environ["VG_SER"], errors="replace").read()
+i0 = ser.find("godialog: painted")
+if i0 < 0:
+    sys.exit("godialog: painted never printed")
+# Group the reader's output into blocks: a focus line opens one, the
+# `goa11y: node` lines that follow are that outline's snapshot.
+blocks = []  # [(win, [node lines])]
+cur = None
+for ln in ser[i0:].splitlines():
+    if ln.startswith("goa11y: focus win="):
+        cur = (ln.split("win=", 1)[1].split(" ", 1)[0], [])
+        blocks.append(cur)
+    elif ln.startswith("goa11y: node ") and cur is not None:
+        cur[1].append(ln)
+wins = sorted({w for w, ns in blocks if ns})
+# M197d (#3416): run 03 now spans TWO outlines — the drive's ctrl-2 detour
+# lands GOA11Y on GOEDIT (the adopted app's window+menubar+document read)
+# before ctrl-3 returns to GODEMO. The chain audit below still scopes to
+# GODEMO: its win is the one whose blocks print the run's end marker.
+win = None
+edit_nodes = []  # the adopted app's node lines (M197d)
+for w in wins:
+    if any("row 3 of 64" in ln for w2, ns in blocks if w2 == w for ln in ns):
+        win = w
+if win is None:
+    sys.exit("no window's block carries 'row 3 of 64': wins %r" % wins)
+
+focused = []   # (role, name) the reader saw focused on GODEMO, in order
+menubar = []   # expanded flag per GODEMO menubar node line, in order
+for w, ns in blocks:
+    for ln in ns:
+        f = ln[len("goa11y: node "):].split(" ", 3)
+        idx, role = f[0], (f[1] if len(f) > 1 else "")
+        state = f[2] if len(f) > 2 else ""
+        name = f[3] if len(f) > 3 else ""
+        if role == "unknown" or name == "":
+            sys.exit("win=%s names an unauditable node: %r" % (w, ln))
+        if w != win:
+            edit_nodes.append(ln)
+            continue
+        if role == "menubar":
+            menubar.append("e" in state)
+        if "f" in state:
+            focused.append((role, name))
+
+# Unchanged-focus repeats are benign: the refocus poll after ctrl-3
+# returns to GODEMO re-reads the unchanged row-3 outline and re-stages the
+# same (role, name) — consecutive, no new focus step (#3972). Collapse
+# them before the order walk.
+focused = [f for i, f in enumerate(focused) if i == 0 or f != focused[i - 1]]
+
+canonical = [("tree", "Tree"), ("menu", "File"),
+             ("menuitem", "Open"), ("menu", "Edit"),
+             ("menuitem", "Expand All"), ("tree", "Tree"),
+             ("row", "row 1 of 64"), ("row", "row 2 of 64"),
+             ("row", "row 3 of 64")]
+ci = 0
+for role, name in focused:
+    while ci < len(canonical) and not (
+            canonical[ci][0] == role and canonical[ci][1] in name):
+        ci += 1
+    if ci == len(canonical):
+        sys.exit("focus step %r %r breaks key order: observed %r"
+                 % (role, name, focused))
+    ci += 1
+if not focused or focused[-1] != ("row", "row 3 of 64"):
+    sys.exit("last observed focus %r, want row 3 of 64 (the run's own "
+             "end marker)" % (focused[-1] if focused else None))
+if not any(r in ("menu", "menuitem") for r, _ in focused):
+    sys.exit("no menu-mode focus step observed: %r" % focused)
+# The expanded flip on F10: some block carried menubar 'e', and a later
+# block carries it unexpanded again — the post-fire state the row blocks
+# always show.
+if not any(menubar):
+    sys.exit("menubar never carried the expanded state — F10 unobserved")
+first_e = menubar.index(True)
+if False not in menubar[first_e + 1:]:
+    sys.exit("menubar expanded but never read unexpanded again: %r"
+             % menubar)
+
+# --- the M197d adoption leg: GOA11Y read the adopted app's outline ------
+# ctrl-2 landed the focus on GOEDIT for ~1.5 s — long enough for the
+# 500 ms poll to stage at least one block — and the adopted app's
+# outline must read as its real structure: a window root, the appkit
+# menubar's subtree, and the document textfield carrying the focus
+# verdict. Every node line was already audited above for role+name.
+if not edit_nodes:
+    sys.exit("GOA11Y never printed a second window's outline — the "
+             "ctrl-2 detour to GOEDIT was never sampled")
+roles = {ln[len("goa11y: node "):].split(" ", 3)[1] for ln in edit_nodes}
+if "window" not in roles or "menubar" not in roles or "textfield" not in roles:
+    sys.exit("adopted outline missing window/menubar/textfield: %r" % edit_nodes)
+if not any("textfield" in ln and " f " in ln and "document" in ln
+           for ln in edit_nodes):
+    sys.exit("adopted outline has no focused document field: %r" % edit_nodes)
+print("a11y audit win=%s: %d outline blocks, focused chain %r, "
+      "menubar expanded-then-restored; adopted win read %d nodes"
+      % (win, len(blocks), focused, len(edit_nodes)))
+# end assert-03-python-01
+# unit assert-03-python-02 lines=30
+import os, sys
+share = os.environ["VG_SHARE"]
+path = os.path.join(share, "A11Y.SEAT")
+if not os.path.isfile(path):
+    sys.exit("A11Y.SEAT missing — the seat never staged its outline")
+body = open(path, "rb").read()
+if not body.startswith(b"#a11y v1\n"):
+    sys.exit("A11Y.SEAT header %r" % body[:16])
+nodes = []
+for ln in body[len(b"#a11y v1\n"):].decode("utf-8", "replace").splitlines():
+    if not ln:
+        continue
+    f = ln.split(" ", 3)
+    if len(f) < 3:
+        sys.exit("bad seat-outline line %r" % ln)
+    nodes.append((int(f[0]), f[1], f[2], f[3] if len(f) > 3 else ""))
+if not nodes or nodes[0][:3] != (0, "seat", "-"):
+    sys.exit("seat root %r" % (nodes[0] if nodes else None))
+rails = [n for n in nodes if n[1] == "rail"]
+if len(rails) != 1 or not rails[0][3].startswith("space "):
+    sys.exit("rail container %r" % rails)
+cells = [(n[2], n[3]) for n in nodes if n[1] == "tab"]
+# M197d: three live tabs — GOA11Y, GOEDIT (the adopted app), GODEMO.
+if sorted(name for _, name in cells) != ["A11y", "Dialog", "Edit"]:
+    sys.exit("rail cells %r want the run's three live tabs" % cells)
+focused = [name for st, name in cells if "f" in st]
+if focused != ["Dialog"]:
+    sys.exit("focused cell %r, want only Dialog" % focused)
+print("seat outline: %d nodes; rail cells %r; focused %s"
+      % (len(nodes), cells, focused[0]))
+# end assert-03-python-02
+# unit assert-03-snapshot-01 lines=39
+import sys
+
+W, H = 1280, 720
+raw = open(sys.argv[1], "rb").read()
+if len(raw) < W * H * 4:
+    sys.exit("snapshot is %d bytes, want %d (%dx%d BGRX)"
+             % (len(raw), W * H * 4, W, H))
+
+def px(x, y):
+    off = (y * W + x) * 4
+    return (raw[off + 2], raw[off + 1], raw[off])  # BGRX -> (r, g, b)
+
+HC = {(0x00, 0x00, 0x00),          # Bg (rail gaps)
+      (0x1f, 0x3a, 0x5f),          # Selection (focused cell)
+      (0x1c, 0x21, 0x28),          # BtnIdle (unfocused cell)
+      (0x58, 0xa6, 0xff),          # Accent (focus bar)
+      (0x8b, 0x94, 0x9e),          # Border
+      (0xff, 0xff, 0xff),          # Text
+      (0xb1, 0xba, 0xc4)}          # Muted
+DARK = {(0x18, 0x20, 0x26), (0x2a, 0x44, 0x60), (0x2d, 0x37, 0x48),
+        (0x3b, 0x82, 0xf6), (0x33, 0x41, 0x55), (0x94, 0xa3, 0xb8)}
+
+# Cell interiors, away from glyph ink: the fill bands above and below the
+# title row inside each half-width cell.
+samples = []
+for cx in (0, 640):                # the two cells' left edges
+    for dx in range(30, 600, 16):
+        for y in (3, 4, 18, 19):
+            samples.append(px(cx + dx, y))
+hc = sum(1 for c in samples if c in HC)
+dark = sum(1 for c in samples if c in DARK)
+if hc * 2 < len(samples):
+    sys.exit("seat rail: only %d/%d px are DarkHC chrome tokens — "
+             "the seat did not take a11y.contrast=high at boot" % (hc, len(samples)))
+if dark > 2:
+    sys.exit("seat rail: %d px are plain-Dark chrome tokens — the "
+             "high-contrast variant did not apply" % dark)
+print("seat rail: %d/%d px DarkHC chrome tokens, %d plain-Dark strays"
+      % (hc, len(samples), dark))
+# end assert-03-snapshot-01
+# unit assert-03-python-03 lines=14
+import glob, os, sys
+share = os.environ.get("VG_SHARE")
+if not share:
+    sys.exit("no armed share exported to the assert (vgate_share seed?)")
+for name, body in (("SETTINGS.TXT", "#v2\nwm=none\n"),
+                   ("SETTINGS.HC", "#v2\nwm=none\na11y.contrast=high\n")):
+    with open(os.path.join(share, name), "w") as f:
+        f.write(body)
+stale = [p for p in glob.glob(os.path.join(share, "A11Y.*"))
+         if os.path.isfile(p)]
+for p in stale:
+    os.remove(p)
+print("restaged SETTINGS.TXT + SETTINGS.HC; dropped %d stale A11Y.* "
+      "outline(s)" % len(stale))
+# end assert-03-python-03
+# unit assert-04-python-01 lines=11
+import os, sys
+ser = open(os.environ["VG_SER"], errors="replace").read()
+i_n4 = ser.find("gotabwm: space new name=4")
+i_ns = ser.find("gotabwm: notice spaces: limit 4")
+i_nd = ser.find("gotabwm: refusal dedupe spaces: limit 4")
+i_st = ser.find("gotabwm: notice split: one tab")
+i_sd = ser.find("gotabwm: refusal dedupe split: one tab")
+if not (0 <= i_st < i_sd and 0 <= i_n4 < i_ns < i_nd):
+    sys.exit("notice order wrong: %d %d %d %d %d"
+             % (i_st, i_sd, i_n4, i_ns, i_nd))
+print("refusals ordered: split notice<dedupe; space4<notice<dedupe")
+# end assert-04-python-01
+# unit assert-05-python-01 lines=40
+import os, re, sys
+ser = open(os.environ["VG_SER"], errors="replace").read()
+
+# Leg order: the v nudges precede the rotate, the h nudges precede the
+# move-next, and the two switches bracket the carry-home.
+want = ["gotabwm: sash v from=640 to=608",
+        "gotabwm: sash v from=608 to=640",
+        "gotabwm: split h",
+        "gotabwm: sash h from=357 to=325",
+        "gotabwm: sash h from=325 to=357",
+        "gotabwm: space new name=2",
+        "gotabwm: space move id=",
+        "gotabwm: space switch 1->2",
+        "gotabwm: space move id=",
+        "gotabwm: space switch 2->1"]
+pos = []
+cur = 0
+for w in want:
+    i = ser.find(w, cur)
+    if i < 0:
+        sys.exit("missing %r after %d" % (w, cur))
+    pos.append(i)
+    cur = i + 1
+# The two moves name the SAME tab id — the focused NOTE carried next and
+# prev. The destination names differ ("2" out, "1" back).
+move_ids = re.findall(r"gotabwm: space move id=(\d+) to=(\d)", ser)
+if len(move_ids) != 2 or move_ids[0][1] != "2" or move_ids[1][1] != "1":
+    sys.exit("space moves = %r want [(id,2),(id,1)] same id" % move_ids)
+if move_ids[0][0] != move_ids[1][0]:
+    sys.exit("move-next and move-prev named different tabs: %r" % move_ids)
+# The carry-home move lands BEFORE the switch back — the tab is already
+# dormant on "1" when the live strip returns.
+i_mv2 = ser.find("gotabwm: space move id=")
+i_mv1 = ser.find("gotabwm: space move id=", i_mv2 + 1)
+i_sw21 = ser.find("gotabwm: space switch 2->1")
+if not (i_mv2 < i_mv1 < i_sw21):
+    sys.exit("move/switch order wrong: mv-next@%d mv-prev@%d switch@%d"
+             % (i_mv2, i_mv1, i_sw21))
+print("M216d journey: sash v 640->608->640, rotate h, sash h 360->328->360, "
+      "move id=%s 1->2->1" % move_ids[0][0])
+# end assert-05-python-01

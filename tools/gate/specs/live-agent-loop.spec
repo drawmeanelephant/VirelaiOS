@@ -139,175 +139,7 @@ exec GOSH.ELF -c "source /host/FLINTJ/I.SH"
 EOF
 
 # ---- setup --------------------------------------------------------------------
-vgate_setup_python <<'PY'
-import os, shutil, socket, subprocess, sys, time
-
-run = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
-os.makedirs(share, exist_ok=True)
-sys.path.insert(0, os.path.join("tools", "agentctl"))
-import agentctl
-
-# 1. Guest binaries: the daemon, the shell, the SCM, the store, and the
-#    build chain (driver + both tool children + the staged package
-#    surface GOBUILD resolves against — the live-dev-loop staging).
-for name, cmd in (
-    ("AGENTD.ELF", "bash tools/go/build-agentd.sh"),
-    ("GOSH.ELF", "bash tools/go/build-gosh.sh"),
-    ("FLINT.ELF", "bash tools/go/build-flint.sh"),
-    ("STORE.ELF", "bash tools/go/build-store.sh"),
-    ("GOBUILD.ELF", "bash tools/go/build-gobuild.sh"),
-    ("GOCMDCOMPILE.ELF", "bash tools/go/build-gotool.sh"),
-    ("GOCMDLINK.ELF", "bash tools/go/build-gotool.sh"),
-):
-    src = os.path.join(".build", "go", name)
-    if not os.path.isfile(src):
-        sys.exit(name + " missing (expected " + src + ") - build it first "
-                 "(see this spec's header): " + cmd)
-    shutil.copy(src, os.path.join(share, name))
-selfhost = os.path.join(".build", "go", "selfhost")
-if not os.path.isfile(os.path.join(selfhost, "GOIMPORT.CFG")):
-    sys.exit("selfhost staging missing - run: bash tools/go/stage-selfhost.sh")
-for name in os.listdir(selfhost):
-    if (name.startswith("GPKG_") and name.endswith(".a")) or \
-       name in ("GOIMPORT.CFG", "GOPKGS.TXT"):
-        shutil.copy(os.path.join(selfhost, name), os.path.join(share, name))
-
-# 2. wm=none: no seat ever starts, so the toolchain children hold every
-#    EL0 slot they need (live-goedit-diags run 02's wall).
-open(os.path.join(share, "SETTINGS.TXT"), "w").write("#v2\nwm=none\n")
-
-# 3. The agent's Ed25519 identity: devin's pinned seed stays host-side
-#    ($RUN_DIR key file, never argv); AGENTS.TXT carries the public half
-#    with exactly the caps this journey needs (file for fs.*, term for
-#    gosh.run — the declared-caps model, ADR 0052 D2).
-SEED_HEX = "0a" * 32
-pub = agentctl.ed_public_key(bytes.fromhex(SEED_HEX)).hex()
-open(os.path.join(run, "devin.key"), "w").write("devin " + SEED_HEX + "\n")
-open(os.path.join(share, "AGENTS.TXT"), "w").write(
-    "#v1\nagent=devin key=%s caps=file,term\n" % pub)
-
-# 4. Credentials: the guest's agent-sign seed (RFC 8032 TEST 1 — the same
-#    vector go-flint/live-dev-loop pin, so TRUSTED.TXT below names the
-#    publisher the keyring already knows), the FLINT-SYNC/1 push auth
-#    key, and agent-hmac (the M109c receipt key — the door key is the
-#    Ed25519 row above). All three rows scope to uid_agent (M173d): the
-#    only FLINT consumers on this share run as uid 2000 — agentd's
-#    gosh.run children and the -u2000 monitor-dispatch boots.
-sig_dir = os.path.join("user", "go", "flint", "testdata", "sig")
-SIGN_SEED_HEX = open(os.path.join(sig_dir, "seed.hex")).read().strip()
-AUTH_KEY_HEX = "ab" * 32
-RECEIPT_KEY_HEX = "a5" * 32
-open(os.path.join(share, "SECRETS.TXT"), "w").write(
-    "#v1\n"
-    "agent-sign\t2000\t" + SIGN_SEED_HEX + "\tFLINT.ELF\n"
-    "flint-remote\t2000\t" + AUTH_KEY_HEX + "\tFLINT.ELF\n"
-    "agent-hmac\t2000\t" + RECEIPT_KEY_HEX + "\tAGENTD.ELF\n")
-# OWNERS.TXT: the ELFs and the keyring stay uid_system (the app-bound
-# secret rows need system_owned_key; the keyring is world-readable).
-# The FLINT store root is the operator-granted AGENT-OWNED subtree —
-# flint's storeRoot is fixed at /host/FLINT, so the seeded row is how
-# uid_agent children mkdir ws/, streams/ and write REMOTE.json under it
-# (defaultOwner carries the agent's ownership down the whole subtree).
-open(os.path.join(share, "OWNERS.TXT"), "w").write(
-    "#v1\nAGENTD.ELF\t644\t0\t-\nFLINT.ELF\t644\t0\t-\nAGENTS.TXT\t444\t0\t-\n"
-    "FLINT\t755\t2000\t-\n")
-
-# 5. The agent sandbox: root + the reserved audit lane + the workspace
-#    dir (fs.write never makes parents).
-for d in ("AGENT", "AGENT/AUDIT", "AGENT/APP"):
-    os.makedirs(os.path.join(share, d), exist_ok=True)
-
-# 6. Stale products must not let a broken run go green: a previous
-#    boot's workspace state, product, dispatch artifact, capture file,
-#    and receipts.
-for stale in ("APP.ELF", "AGENT/AUDIT/AGENTD.OUT", "AGENT/BUILD.REQ"):
-    p = os.path.join(share, stale)
-    if os.path.exists(p):
-        os.remove(p)
-for stale_dir in ("AGENT/APP", "FLINT"):
-    p = os.path.join(share, stale_dir)
-    if os.path.isdir(p):
-        shutil.rmtree(p)
-        os.makedirs(p, exist_ok=True)
-adir = os.path.join(share, "AGENT", "AUDIT")
-if os.path.isdir(adir):
-    for n in os.listdir(adir):
-        os.remove(os.path.join(adir, n))
-
-# 7. Host flintd on an EMPTY store (the push must `create` the stream) —
-#    the live-dev-loop pattern verbatim: relay 10.0.0.2:4750 <->
-#    127.0.0.1:4750. The pid + paths land in RUN_DIR so run 04's reset
-#    assert can re-init and relaunch between iterations.
-sys.path.insert(0, os.path.join(os.getcwd(), "tools", "lib"))
-import oracle
-flint_server = oracle.resolve_or_exit("flint-server")
-flintd = os.path.join(str(flint_server.root), "zig-out", "bin", "flintd")
-oracle.resolve_or_exit("flint-client")
-open(os.path.join(run, "flintd-path.txt"), "w").write(flintd + "\n")
-open(os.path.join(run, "flint-auth.key"), "w").write(AUTH_KEY_HEX + "\n")
-open(os.path.join(run, "flintd-store.txt"), "w").write(
-    os.path.join(run, "agentloopd-store") + "\n")
-
-def serve_flintd():
-    store = os.path.join(run, "agentloopd-store")
-    subprocess.check_call([flintd, "init", "--store=" + store])
-    subprocess.run([sys.executable,
-                    os.path.join("tools", "lib", "port_guard.py"),
-                    "4750"],
-                   check=True)
-    time.sleep(0.2)
-    log = open(os.path.join(run, "flintd.log"), "ab")
-    proc = subprocess.Popen(
-        [flintd, "serve", "--store=" + store,
-         "--listen=127.0.0.1:4750",
-         "--auth-key=" + os.path.join(run, "flint-auth.key")],
-        stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-    for _ in range(100):
-        try:
-            s = socket.create_connection(("127.0.0.1", 4750), 0.2)
-            s.close()
-            break
-        except OSError:
-            if proc.poll() is not None:
-                sys.exit("flintd did not come up on 127.0.0.1:4750")
-            time.sleep(0.1)
-    open(os.path.join(run, "flintd.pid"), "w").write(str(proc.pid) + "\n")
-
-serve_flintd()
-
-# 8. The FRESH share run 04 boots: STORE+GOSH+FLINT, the publisher
-#    keyring pinning the agent-sign author, the real fleet manifest, and
-#    empty replica/drop slots the run-03 assert fills after the push
-#    lands. AGENTAPP.ELF is staged nowhere — install must be the thing
-#    that lands it at the share root.
-ishare = os.path.join(run, "install-share")
-os.makedirs(os.path.join(ishare, "FLINT", "streams"), exist_ok=True)
-os.makedirs(os.path.join(ishare, "FLINTJ"), exist_ok=True)
-os.makedirs(os.path.join(ishare, "DROP", "main"), exist_ok=True)
-for name in ("FLINT.ELF", "GOSH.ELF", "STORE.ELF"):
-    shutil.copy(os.path.join(".build", "go", name), os.path.join(ishare, name))
-open(os.path.join(ishare, "OWNERS.TXT"), "w").write(
-    "#v1\nFLINT.ELF\t644\t0\t-\nSTORE.ELF\t644\t0\t-\n")
-open(os.path.join(ishare, "SECRETS.TXT"), "w").write(
-    "#v1\nflint-remote\t1000\t" + AUTH_KEY_HEX + "\tFLINT.ELF,STORE.ELF\n")
-author_pub = agentctl.ed_public_key(bytes.fromhex(SIGN_SEED_HEX)).hex()
-open(os.path.join(ishare, "FLINT", "TRUSTED.TXT"), "w").write(
-    "#v1\nkey=" + author_pub + " name=agentapp\n")
-open(os.path.join(run, "author-pub.txt"), "w").write(author_pub + "\n")
-shutil.copy(os.path.join("image", "apps.txt"), os.path.join(ishare, "APPS.TXT"))
-open(os.path.join(ishare, "FLINTJ", "LS.SH"), "w").write(
-    "STORE.ELF ls --remote=10.0.0.2:4750 --channel=/host/DROP\n")
-open(os.path.join(ishare, "FLINTJ", "I.SH"), "w").write(
-    "STORE.ELF install main --remote=10.0.0.2:4750 --channel=/host/DROP\n"
-    "test -e /host/AGENTAPP.ELF || STORE.ELF install main "
-    "--remote=10.0.0.2:4750 --channel=/host/DROP\n"
-    "test -e /host/AGENTAPP.ELF || STORE.ELF install main "
-    "--remote=10.0.0.2:4750 --channel=/host/DROP\n"
-    "AGENTAPP.ELF\n")
-
-print("agent-loop staged: agentd+toolchain share, flintd up, fresh install-share")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-agent-loop.pyar setup-01
 
 # ---- 01: the agent authors the app and commits the sources ----------------------
 vgate_run 01 -- \
@@ -384,19 +216,7 @@ vgate_assert 02 serial-absent 'gobuild: FAIL'
 vgate_assert 02 serial-absent 'newosproc: sys_thread create failed'
 vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 02 serial-absent 'exited status=139'
-vgate_assert 02 python <<'PY'
-import os, sys
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-elf = os.path.join(share, "AGENT", "APP.ELF")
-if not os.path.isfile(elf):
-    sys.exit("FAIL: /host/AGENT/APP.ELF missing - the guest build did not write it")
-if os.path.getsize(elf) < 64 * 1024:
-    sys.exit("FAIL: APP.ELF is suspiciously small (%d bytes)" % os.path.getsize(elf))
-errors = os.path.join(share, "AGENT", "APP", ".BUILD", "ERRORS.TXT")
-if os.path.isfile(errors) and os.path.getsize(errors) > 0:
-    sys.exit("FAIL: ERRORS.TXT is not empty after a successful build")
-print("run-02: guest-built ELF present at /host/AGENT/APP.ELF")
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/live-agent-loop.pyar assert-02-python-01
 
 # ---- 03: the agent resumes — manifest, release commits, push --------------------
 vgate_run 03 -- \
@@ -518,132 +338,14 @@ vgate_assert 05 serial-absent '0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0
 # pre-exec intent pair), and the session frames — lands in AGENT/AUDIT as
 # a MAC'd RCPT- file across ALL agentd boots (the lane persists on the
 # armed share); verified against the pinned agent-hmac row.
-vgate_assert 05 python <<'PY'
-import hashlib, hmac, json, os, sys
-run = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
-adir = os.path.join(share, "AGENT", "AUDIT")
-names = sorted(n for n in os.listdir(adir)
-               if n.startswith("RCPT-") and not n.endswith("~"))
-if not names:
-    sys.exit("FAIL: no receipts in AGENT/AUDIT: %r" % os.listdir(adir))
-if len(names) > 64:
-    sys.exit("FAIL: audit bound exceeded: %d files" % len(names))
-KEY = b"a5" * 32
-seen = set()
-intent = 0
-for n in names:
-    body = open(os.path.join(adir, n), "rb").read()
-    lines = body.split(b"\n")
-    if len(lines) != 3 or lines[2] != b"":
-        sys.exit("FAIL: receipt %s is not two lines" % n)
-    want = hmac.new(KEY, lines[0], hashlib.sha256).hexdigest().encode()
-    if lines[1] != want:
-        sys.exit("FAIL: receipt %s MAC mismatch" % n)
-    r = json.loads(lines[0])
-    seen.add((r.get("agent"), r.get("verb"), r.get("result")))
-    # The pre-exec intent receipt carries {cmd, timeout_ms} only; the
-    # post-dispatch pair adds the outcome fields (exit_status).
-    if (r.get("verb") == "gosh.run" and "cmd" in r.get("args", {})
-            and "exit_status" not in r.get("args", {})):
-        intent += 1
-for need in (
-    ("devin", "fs.write", "ok"),
-    ("devin", "gosh.run", "ok"),
-):
-    if need not in seen:
-        sys.exit("FAIL: no %r receipt; saw %r" % (need, sorted(seen)))
-if not any(a == "devin" and v == "session" for a, v, _ in seen):
-    sys.exit("FAIL: no session-frame receipt; saw %r" % sorted(seen))
-if intent == 0:
-    sys.exit("FAIL: no gosh.run intent receipt; saw %r" % sorted(seen))
-print("run-05 audit ok: %d receipts across all boots, all MAC'd, "
-      "%d gosh.run intents" % (len(names), intent))
-PY
+vgate_assert 05 python-archive tools/gate/spec-support/live-agent-loop.pyar assert-05-python-01
 
 # The pushed stream: byte-verbatim against the local log, every Change
 # authored by the guest's agent-sign key, and each Change line under the
 # relay fill bound the two-half manifest was designed around. Then the
 # fresh share's untrusted drop materializes — the only bytes that can
 # never ride the wire.
-vgate_assert 05 python <<'PY'
-import glob, hashlib, json, os, shutil, sys
-
-run = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
-ishare = os.path.join(run, "install-share")
-out = open(os.path.join(run, "run-" + os.environ["VG_TAG"] + ".out"),
-           errors="replace").read()
-for leaked in ("0a" * 32, "ab" * 32, "a5" * 32,
-               open(os.path.join("user", "go", "flint", "testdata", "sig",
-                                 "seed.hex")).read().strip()):
-    if leaked in out:
-        sys.exit("FAIL: secret hex reached the runner log")
-
-# The guest stream log and the server's copy must be byte-identical.
-local_logs = glob.glob(os.path.join(share, "FLINT", "streams", "*.jsonl"))
-if len(local_logs) != 1:
-    sys.exit("expected 1 local stream log, got %r" % local_logs)
-stream_id = os.path.basename(local_logs[0])[:-len(".jsonl")]
-remote_log = os.path.join(run, "agentloopd-store", "streams",
-                          stream_id + ".jsonl")
-if not os.path.isfile(remote_log):
-    sys.exit("pushed stream log missing on server: " + remote_log)
-local_raw = open(local_logs[0], "rb").read()
-remote_raw = open(remote_log, "rb").read()
-if local_raw != remote_raw:
-    sys.exit("pushed stream log is not byte-verbatim")
-lines = local_raw.decode("utf-8").splitlines()
-if len(lines) != 4:
-    sys.exit("expected 4 Changes on the stream, got %d" % len(lines))
-
-author_pub = open(os.path.join(run, "author-pub.txt")).read().strip()
-names_signed = set()
-for i, line in enumerate(lines):
-    if len(line) > 1200:
-        sys.exit("Change %d is %d bytes — over the one-segment request "
-                 "bound the manifest's three-half split was designed around"
-                 % (i, len(line)))
-    c = json.loads(line)
-    if c.get("author") != author_pub:
-        sys.exit("Change %d not authored by the agent-sign key" % i)
-    if not c.get("sig"):
-        sys.exit("Change %d carries no signature" % i)
-    for op in c.get("ops", []):
-        if (op.get("new_span") or {}).get("file") == "release.go":
-            names_signed.add(op.get("new_name"))
-
-# The release head's signed atoms cover the manifest, and the manifest's
-# sha256 is the built ELF's.
-elf = os.path.join(share, "AGENT", "APP.ELF")
-elf_sha = hashlib.sha256(open(elf, "rb").read()).hexdigest()
-want = {"release.ReleaseName", "release.ReleaseVersion",
-        "release.ReleaseELFSHA256", "release.ReleaseManifestRow"}
-if names_signed != want:
-    sys.exit("signed release atoms %r != %r" % (sorted(names_signed), sorted(want)))
-rel_go = open(os.path.join(share, "AGENT", "APP", "release.go")).read()
-if elf_sha not in rel_go:
-    sys.exit("release.go's sha256 does not match the built ELF")
-
-# Materialize only the untrusted drop: the fresh share keeps its
-# streams/ EMPTY so `store ls`/`install` must CLONE the stream over the
-# wire itself (observed: `flint: clone ok stream=main changes=3`) — the
-# strongest read of 'fresh machine pulls what the agent pushed'. The
-# ELF (~800 KiB) can never ride a wire `read`, so the channel carries
-# it + release.go — still verified against the signed head at install.
-# REMOTE.json is the guest-side record the push itself landed (flint
-# writes it only after pushSingleStream returns).
-if not os.path.isfile(os.path.join(share, "FLINT", "REMOTE.json")):
-    sys.exit("REMOTE.json missing — the push boot did not land it")
-drop = os.path.join(ishare, "DROP", "main")
-os.makedirs(drop, exist_ok=True)
-shutil.copy(os.path.join(share, "AGENT", "APP", "release.go"),
-            os.path.join(drop, "release.go"))
-shutil.copy(elf, os.path.join(drop, "AGENTAPP.ELF"))
-open(os.path.join(run, "expected-elf-sha.txt"), "w").write(elf_sha + "\n")
-print("run-05: stream pushed verbatim, 4 signed Changes under the bound, "
-      "drop materialized, elf sha=%s" % elf_sha[:16])
-PY
+vgate_assert 05 python-archive tools/gate/spec-support/live-agent-loop.pyar assert-05-python-02
 
 # ---- 06: the fresh VM's catalog leg — ls folds the wire clone --------------------
 vgate_run 06 -- \
@@ -696,93 +398,11 @@ vgate_assert 07 serial-absent '[EXC] parking:'
 vgate_assert 07 serial-absent 'exited status=139'
 vgate_assert 07 serial-absent 'abababababababababababababababababababababababababababababababab'
 
-vgate_assert 07 python <<'PY'
-import hashlib, os, sys
-run = os.environ["RUN_DIR"]
-ishare = os.path.join(run, "install-share")
-elf = os.path.join(ishare, "AGENTAPP.ELF")
-if not os.path.isfile(elf):
-    sys.exit("FAIL: AGENTAPP.ELF missing at share root after install")
-got = hashlib.sha256(open(elf, "rb").read()).hexdigest()
-want = open(os.path.join(run, "expected-elf-sha.txt")).read().strip()
-if got != want:
-    sys.exit("installed AGENTAPP.ELF sha %s != built %s" % (got, want))
-apps = open(os.path.join(ishare, "APPS.TXT")).read()
-if apps.count("AGENTAPP.ELF | Agent App | a | dock=false") != 1:
-    sys.exit("expected exactly one AGENTAPP row in APPS.TXT: %r" % apps)
-state = open(os.path.join(ishare, "STORE.TXT")).read()
-if "AGENTAPP.ELF" not in state or "main" not in state:
-    sys.exit("STORE.TXT did not record the install: %r" % state)
-print("run-07: installed ELF hash matches the guest build; manifest row + state landed")
-PY
+vgate_assert 07 python-archive tools/gate/spec-support/live-agent-loop.pyar assert-07-python-01
 
 # Per-iteration reset (K consecutive runs): wipe every artifact of the
 # loop so the next pass is a fresh journey — the sandbox workspace, the
 # flint store, the receipts, the dispatch artifact, the fresh share's
 # replica/drop/install — and restart flintd on an empty store (the push
 # must `create` again).
-vgate_assert 07 python <<'PY'
-import os, shutil, signal, socket, subprocess, sys, time
-run = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
-
-for stale in ("APP.ELF", "AGENT/AUDIT/AGENTD.OUT", "AGENT/BUILD.REQ",
-              "AGENT/PUSH.REQ"):
-    p = os.path.join(share, stale)
-    if os.path.exists(p):
-        os.remove(p)
-for stale_dir in ("AGENT/APP", "FLINT"):
-    p = os.path.join(share, stale_dir)
-    if os.path.isdir(p):
-        shutil.rmtree(p)
-    os.makedirs(p, exist_ok=True)
-adir = os.path.join(share, "AGENT", "AUDIT")
-if os.path.isdir(adir):
-    for n in os.listdir(adir):
-        os.remove(os.path.join(adir, n))
-
-ishare = os.path.join(run, "install-share")
-for rel in ("FLINT/streams", "DROP/main"):
-    d = os.path.join(ishare, rel)
-    if os.path.isdir(d):
-        for n in os.listdir(d):
-            os.remove(os.path.join(d, n))
-for stale in ("AGENTAPP.ELF", "STORE.TXT"):
-    p = os.path.join(ishare, stale)
-    if os.path.exists(p):
-        os.remove(p)
-shutil.copy(os.path.join("image", "apps.txt"), os.path.join(ishare, "APPS.TXT"))
-
-# flintd: kill THIS RUN's daemon by its store path (pgrep -f matches
-# only the --store arg — immune to pid reuse, and it cannot touch a
-# next gate's daemon the way a port-wide lsof sweep did), re-init the
-# store, relaunch on the same socket.
-store = os.path.join(run, "agentloopd-store")
-subprocess.run(["pkill", "-9", "-f", "flintd serve --store=" + store],
-               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-time.sleep(0.2)
-if os.path.isdir(store):
-    shutil.rmtree(store)
-flintd = open(os.path.join(run, "flintd-path.txt")).read().strip()
-subprocess.check_call([flintd, "init", "--store=" + store])
-log = open(os.path.join(run, "flintd.log"), "ab")
-proc = subprocess.Popen(
-    [flintd, "serve", "--store=" + store,
-     "--listen=127.0.0.1:4750",
-     "--auth-key=" + os.path.join(run, "flint-auth.key")],
-    stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-up = False
-for _ in range(100):
-    try:
-        s = socket.create_connection(("127.0.0.1", 4750), 0.2)
-        s.close()
-        up = True
-        break
-    except OSError:
-        if proc.poll() is not None:
-            break
-        time.sleep(0.1)
-if not up:
-    sys.exit("flintd did not relaunch for the next iteration")
-print("run-07: iteration reset complete, flintd relaunched pid=%d" % proc.pid)
-PY
+vgate_assert 07 python-archive tools/gate/spec-support/live-agent-loop.pyar assert-07-python-02

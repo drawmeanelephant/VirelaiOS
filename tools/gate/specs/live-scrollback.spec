@@ -62,18 +62,7 @@ vgate_repeat 1 BOOTS
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_share seed
 
-vgate_setup_python <<'SPY'
-import os, shutil, sys
-share = os.path.join(os.environ["RUN_DIR"], "share")
-# The focused-terminal input route needs a live seat declare — stage the
-# WM so autostart seats it instead of falling back to the shim.
-for name, script in (("GOTABWM.ELF", "build-gotabwm.sh"),
-                     ("GOTERM.ELF", "build-goterm.sh")):
-    src = os.path.join(".build", "go", name)
-    if not os.path.isfile(src):
-        sys.exit("%s missing: bash tools/go/%s" % (name, script))
-    shutil.copy(src, os.path.join(share, name))
-SPY
+vgate_setup_python_archive tools/gate/spec-support/live-scrollback.pyar setup-01
 
 vgate_file script.txt <<'EOF'
 exec GOTERM.ELF
@@ -86,16 +75,7 @@ vgate_file input.txt <<'EOF'
 input
 EOF
 
-vgate_setup_python <<'PY'
-import os
-run = os.environ["RUN_DIR"]
-share = os.path.join(run, "share")
-lines = ["echo veryoldalpha"] + ["echo d%03d" % i for i in range(2, 151)]
-body = "\n".join(lines) + "\n"
-assert len(body.encode()) < 2048, "runSource data[2048] would truncate"
-with open(os.path.join(share, "FILL.SH"), "w") as f:
-    f.write(body)
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-scrollback.pyar setup-02
 
 # input-string: the source line THEN the interactive barrier echo — each
 # submits through the editor (klog + done), and runSource finishes inside

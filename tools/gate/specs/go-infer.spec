@@ -33,25 +33,7 @@ vgate_file script3-01.txt <<'EOF'
 echo rx-go-infer-restored
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-rd = os.environ["RUN_DIR"]
-for name, how in (("GOINFER", "build-goinfer.sh"),
-                  ("GOTABWM", "build-gotabwm.sh")):
-    src = os.path.join(".build", "go", name + ".ELF")
-    if not os.path.exists(src):
-        sys.exit(name + ".ELF missing (expected " + src + ") - build it first: "
-                 "bash tools/go/" + how)
-    shutil.copy(src, os.path.join(share, name + ".ELF"))
-    print("staged %s.ELF into share (%d bytes)" %
-          (name, os.path.getsize(os.path.join(share, name + ".ELF"))))
-# The pinned stub transcript the run's transcript assert reuses — the
-# same file the host-fake golden test pins, so gate and class-A agree.
-shutil.copy(os.path.join("user", "go", "goinfer", "testdata", "golden",
-                         "stub-console.txt"),
-            os.path.join(rd, "stub-console.txt"))
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-infer.pyar setup-01
 
 # The seat autostarts (wm=gotabwm default); exec GOINFER bare once the
 # seat is live — a person clicking the "LLM Infer" launcher row. chords1
@@ -91,29 +73,7 @@ vgate_assert 01 serial-contains 'goinfer: done'
 # The whole golden transcript — the file the class-A golden test pins —
 # is an ordered subsequence of the serial log (the seat's own lines may
 # interleave, so this is not a contiguity demand the seat can flake).
-vgate_assert 01 python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-golden = open(os.path.join(os.environ["RUN_DIR"], "stub-console.txt")).read()
-pos = 0
-for line in golden.splitlines():
-    i = ser.find(line, pos)
-    if i < 0:
-        sys.exit("golden line missing or out of order: %r" % line)
-    pos = i + len(line)
-print("golden stub transcript is an ordered subsequence of the serial log")
-# Restore never re-runs: the reopened face shows the closed session's
-# tail and armed journey, so the run lines stay the first session's five.
-if ser.count("goinfer: stub run k=") != 5:
-    sys.exit("a journey auto-ran on restore — the person's click was skipped")
-if ser.count("goinfer OK") != 1:
-    sys.exit("more than one journey completed — the reopen ran a journey")
-share = os.environ["VG_SHARE"]
-body = open(os.path.join(share, "GOINFER", "RECEIPT.TSV")).read()
-if body.count("stub\trun\t") != 5 or "stub\tconsistent\tK=5" not in body:
-    sys.exit("receipt wants 5 run rows and the consistent row:\n%s" % body)
-print("receipt rows verified")
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/go-infer.pyar assert-01-python-01
 
 # Close: the seat's ask is answered (the appver-1 envelope — armed
 # journey + log tail — is staged and stored) before the tab close lands.

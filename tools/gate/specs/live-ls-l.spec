@@ -15,10 +15,7 @@ vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_repeat 1 BOOTS
 
-vgate_setup_python <<'PY'
-import os
-os.makedirs(os.path.join(os.environ["RUN_DIR"], "share", "EFI"), exist_ok=True)
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-ls-l.pyar setup-01
 
 vgate_file script.txt <<'EOF'
 ls -l
@@ -32,17 +29,4 @@ vgate_run 01 -- --script '$RUN_DIR/script.txt' --script-expect 'rx-lsl-ok' --tim
 vgate_assert 01 serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert 01 serial-contains 'root'
 vgate_assert 01 serial-contains 'rx-lsl-ok'
-vgate_assert 01 python <<'PY'
-import os, re, sys
-lines = open(os.environ["VG_SER"], errors="replace").read().splitlines()
-# Legacy -qE set (line-anchored; $ is end-of-line as in grep). The
-# KERNEL.BIN byte size is shape-pinned, not constant-pinned: legacy's
-# exact 11406096 rotted when the kernel shrank to 8080528 (same stale
-# class as implemented=61; the claim-5069 shape-not-count precedent).
-for p in (r"^-rw- +1 +root$", r"^drwx +1 +root$",
-          r"^ +[0-9]{3,} +[A-Z]+\.BIN$", r"^ +[0-9]{3,} +KERNEL\.BIN$",
-          r"^  [A-Za-z0-9_]+\.BIN"):
-    if not any(re.search(p, l) for l in lines):
-        sys.exit("FAIL: ERE absent: %s" % p)
-print("ls-l rows ok")
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-ls-l.pyar assert-01-python-01

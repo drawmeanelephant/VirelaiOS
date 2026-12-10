@@ -1,0 +1,35 @@
+# vgate-python-archive v1
+# unit setup-01 lines=14
+import os, struct, hashlib
+rd = os.environ["RUN_DIR"]
+payload = bytes([0x14]) + bytes(((i * 31 + 7) & 0xff) for i in range(1499))
+pad = 8 - ((4 + 1 + len(payload)) % 8)
+if pad < 4:
+    pad += 8
+packet_length = 1 + len(payload) + pad
+frame = struct.pack(">I", packet_length) + bytes([pad]) + payload + bytes([0x5a]) * pad
+assert (4 + packet_length) % 8 == 0, "frame not block-aligned"
+assert len(frame) > 192 * 7, "packet must split across many segments"
+open(os.path.join(rd, "ssh-packet.bin"), "wb").write(frame)
+digest = hashlib.sha256(payload).hexdigest()
+open(os.path.join(rd, "ssh-packet-expected.txt"), "w").write(
+    "sshpacket: len=%d sha256=%s" % (len(payload), digest))
+# end setup-01
+# unit assert-01-python-01 lines=16
+import os, sys, struct, hashlib
+ser = open(os.environ["VG_SER"], errors="replace").read()
+frame = open(os.path.join(os.environ["RUN_DIR"], "ssh-packet.bin"), "rb").read()
+packet_length = struct.unpack(">I", frame[:4])[0]
+pad = frame[4]
+payload = frame[5:5 + packet_length - 1 - pad]
+want = "sshpacket: len=%d sha256=%s" % (len(payload), hashlib.sha256(payload).hexdigest())
+line = None
+for l in ser.splitlines():
+    if "sshpacket: len=" in l and "sha256=" in l:
+        line = l
+if line is None:
+    sys.exit("FAIL: no sshpacket digest line in serial")
+if want not in line:
+    sys.exit("FAIL: reassembly digest mismatch: serial=%r want=%r" % (line.strip(), want))
+print("sshpacket reassembly digest ok")
+# end assert-01-python-01

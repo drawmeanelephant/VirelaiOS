@@ -15,17 +15,7 @@ vgate_name live-n11-download "GOFETCH.ELF --download HTTP fetch persisted to the
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOFETCH.ELF")
-if not os.path.exists(src):
-    sys.exit("GOFETCH.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-web.sh fetch GOFETCH")
-shutil.copy(src, os.path.join(share, "GOFETCH.ELF"))
-print("staged GOFETCH.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "GOFETCH.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-n11-download.pyar setup-01
 
 vgate_file script-1.txt <<'EOF'
 net ip 10.0.0.1
@@ -50,19 +40,4 @@ vgate_assert 01 serial-contains 'download: status 200'
 vgate_assert 01 serial-contains 'download: saving to file'
 vgate_assert 01 serial-contains 'download: complete'
 vgate_assert 01 serial-contains 'echo download-ok'
-vgate_assert 01 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-# The exit-0 reap row now names GOFETCH.ELF.
-if not re.search(r"GOFETCH\.ELF.*state=exited.*0|GOFETCH\.ELF\s+exit=0x0000000000000000", ser):
-    sys.exit("FAIL: no GOFETCH.ELF exit-0 row")
-# Legacy HF5-DISK: the exact HTTP body on the host share.
-p = os.path.join(os.environ["VG_SHARE"], "DOWNLOAD.OUT")
-try:
-    body = open(p, "rb").read()
-except OSError:
-    sys.exit("FAIL: DOWNLOAD.OUT missing from the host share")
-if b"Hello from VirelaiOS Host!" not in body:
-    sys.exit("FAIL: DOWNLOAD.OUT content mismatch on the host share")
-print("download reap + host-disk body ok")
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-n11-download.pyar assert-01-python-01

@@ -49,16 +49,7 @@ vgate_assert 01 output-contains 'VZ-RESTORE: restoreMachineStateFrom completed s
 vgate_assert 01 output-contains 'VZ-RESTORE: resume completed state=1'
 vgate_assert 01 output-contains 'VZ-RESTORE: PASS CPU/memory/device restore; fresh serial query recovered RAM marker'
 vgate_assert 01 serial-absent '[EXC]'
-vgate_assert 01 python <<'PY'
-import os
-import re
-from pathlib import Path
-serial = Path(os.environ['VG_SER']).read_bytes()
-markers = re.findall(rb'^clip: (VZSR-[0-9A-F-]{36})$', serial, re.M)
-assert len(markers) == 2 and markers[0] == markers[1], markers
-assert serial.count(b'VirelaiOS kernel has seized control.') == 1, 'reboot is not restore'
-assert serial.count(b'clip: stored') == 1, 'marker must only be written before save'
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-vz-restore.pyar assert-01-python-01
 
 # --- M70g G3: cross-process --------------------------------------------------
 vgate_run save -- --vz-restore --vz-restore-save '$RUN_DIR/vzsr' --timeout 90
@@ -69,19 +60,7 @@ vgate_assert save output-contains 'VZ-RESTORE: saveMachineStateTo completed stat
 vgate_assert save output-contains 'VZ-RESTORE: stop completed state=0'
 vgate_assert save output-contains 'VZ-RESTORE: SAVE PASS'
 vgate_assert save serial-absent '[EXC]'
-vgate_assert save python <<'PY'
-import os
-import re
-from pathlib import Path
-serial = Path(os.environ['VG_SER']).read_bytes()
-markers = re.findall(rb'^clip: (VZSR-[0-9A-F-]{36})$', serial, re.M)
-assert len(markers) == 1, markers
-assert serial.count(b'clip: stored') == 1, 'marker written exactly once, before save'
-state = Path(os.environ['RUN_DIR']) / 'vzsr'
-for name in ('state.vzsave', 'overlay.asif', 'marker.txt', 'machine-id.bin'):
-    assert (state / name).stat().st_size > 0, name
-assert (state / 'marker.txt').read_text().strip() == markers[0].decode(), 'persisted marker must be the guest one'
-PY
+vgate_assert save python-archive tools/gate/spec-support/live-vz-restore.pyar assert-save-python-01
 
 # The load run is a NEW VMRunner process: it must not boot (no kernel banner in
 # its own serial log) and must recover the marker the save process stored.
@@ -99,24 +78,7 @@ vgate_assert load output-contains 'VZ-RESTORE: CROSS-PROCESS PASS restored in pi
 vgate_assert load serial-absent 'VirelaiOS kernel has seized control.'
 vgate_assert load serial-absent 'clip: stored'
 vgate_assert load serial-absent '[EXC]'
-vgate_assert load python <<'PY'
-import os
-import re
-from pathlib import Path
-run = Path(os.environ['RUN_DIR'])
-save_tag = 'save' + os.environ['VG_TAG'][len('load'):]  # 'load-03' -> 'save-03'
-save_out = (run / ('run-%s.out' % save_tag)).read_bytes()
-m = re.search(rb'SAVE PASS pid (\d+) saved state\+overlay\+marker (VZSR-[0-9A-F-]{36})', save_out)
-assert m, save_out[-400:]
-save_pid, saved = m.group(1), m.group(2)
-load_out = Path(os.environ['RUN_DIR'], 'run-%s.out' % os.environ['VG_TAG']).read_bytes()
-l = re.search(rb'CROSS-PROCESS PASS restored in pid (\d+)', load_out)
-assert l and l.group(1) != save_pid, 'must be two different processes'
-serial = Path(os.environ['VG_SER']).read_bytes()
-markers = re.findall(rb'^clip: (VZSR-[0-9A-F-]{36})$', serial, re.M)
-assert markers == [saved], (markers, saved)
-assert not (run / 'vzsr').exists(), 'state dir is removed on success'
-PY
+vgate_assert load python-archive tools/gate/spec-support/live-vz-restore.pyar assert-load-python-01
 
 # --- M70g G3: devices attached -------------------------------------------------
 vgate_run gpu -- --vz-restore --display --timeout 90
@@ -124,36 +86,16 @@ vgate_assert gpu output-contains 'VZ-RESTORE: devices=virtio-gpu mode=same-proce
 vgate_assert gpu output-contains 'VZ-RESTORE: validateSaveRestoreSupport passed'
 vgate_assert gpu output-contains 'VZ-RESTORE: PASS CPU/memory/device restore; fresh serial query recovered RAM marker'
 vgate_assert gpu serial-absent '[EXC]'
-vgate_assert gpu python <<'PY'
-import os
-import re
-from pathlib import Path
-serial = Path(os.environ['VG_SER']).read_bytes()
-markers = re.findall(rb'^clip: (VZSR-[0-9A-F-]{36})$', serial, re.M)
-assert len(markers) == 2 and markers[0] == markers[1], markers
-assert serial.count(b'VirelaiOS kernel has seized control.') == 1, 'reboot is not restore'
-PY
+vgate_assert gpu python-archive tools/gate/spec-support/live-vz-restore.pyar assert-gpu-python-01
 
 vgate_run usb -- --vz-restore --input --timeout 90
 vgate_assert usb output-contains 'VZ-RESTORE: devices=usb-hid(xhci) mode=same-process'
 vgate_assert usb output-contains 'VZ-RESTORE: validateSaveRestoreSupport passed'
 vgate_assert usb output-contains 'VZ-RESTORE: PASS CPU/memory/device restore; fresh serial query recovered RAM marker'
 vgate_assert usb serial-absent '[EXC]'
-vgate_assert usb python <<'PY'
-import os
-import re
-from pathlib import Path
-serial = Path(os.environ['VG_SER']).read_bytes()
-markers = re.findall(rb'^clip: (VZSR-[0-9A-F-]{36})$', serial, re.M)
-assert len(markers) == 2 and markers[0] == markers[1], markers
-assert serial.count(b'VirelaiOS kernel has seized control.') == 1, 'reboot is not restore'
-PY
+vgate_assert usb python-archive tools/gate/spec-support/live-vz-restore.pyar assert-usb-python-01
 
-vgate_setup_python <<'PY'
-import os
-with open(os.path.join(os.environ['RUN_DIR'], 'msd.img'), 'wb') as f:
-    f.truncate(8 * 1024 * 1024)
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-vz-restore.pyar setup-01
 # Measurement run (see header): rc 0 = full cycle PASS; rc 1 is accepted ONLY
 # for the one observed refusal shape, pinned verbatim by the python assert.
 vgate_run msd -- --vz-restore --usb-msd '$RUN_DIR/msd.img' --timeout 90
@@ -163,24 +105,7 @@ vgate_assert msd output-contains 'VZ-RESTORE: validateSaveRestoreSupport passed'
 vgate_assert msd output-contains 'VZ-RESTORE: saveMachineStateTo completed state=2'
 vgate_assert msd output-contains 'VZ-RESTORE: stop completed state=0'
 vgate_assert msd serial-absent '[EXC]'
-vgate_assert msd python <<'PY'
-import os
-import re
-from pathlib import Path
-out = Path(os.environ['RUN_DIR'], 'run-%s.out' % os.environ['VG_TAG']).read_bytes()
-serial = Path(os.environ['VG_SER']).read_bytes()
-markers = re.findall(rb'^clip: (VZSR-[0-9A-F-]{36})$', serial, re.M)
-assert serial.count(b'VirelaiOS kernel has seized control.') == 1, 'reboot is not restore'
-if b'VZ-RESTORE: PASS CPU/memory/device restore; fresh serial query recovered RAM marker' in out:
-    assert len(markers) == 2 and markers[0] == markers[1], markers
-    print('msd: full cycle PASS')
-else:
-    refusal = (b'ERROR: VZ-RESTORE: restore: restoreMachineStateFrom: Error Domain=VZErrorDomain Code=12' in out
-               and (b'permission denied' in out or b'invalid argument' in out))
-    assert refusal, 'neither the PASS verdict nor an observed refusal shape: ' + out[-600:].decode('utf-8', 'replace')
-    assert len(markers) == 1, markers
-    print('msd: observed refusal shape (VZErrorRestore 12) -- recorded, see hardware-contract')
-PY
+vgate_assert msd python-archive tools/gate/spec-support/live-vz-restore.pyar assert-msd-python-01
 
 # The negative result: VZ refuses the custom-virtio device at validation, before
 # any boot. Pinned verbatim so a future macOS that accepts it fails this run
@@ -219,28 +144,7 @@ vgate_assert cvboth output-contains 'Blocking device(s): custom-virtio,gpu3d-met
 # `vf cat` through the restored FUSE queue. The host asserts fixture bytes
 # survived unchanged. Do not insert a run between save and load: the machine
 # identifier, ASIF overlay and virtio-fs directory are one restore pair.
-vgate_setup_python <<'PY'
-import os, shutil, subprocess
-run = os.environ["RUN_DIR"]
-share = os.path.join(run, "share")
-os.makedirs(share, exist_ok=True)
-subprocess.run(["bash", "tools/go/build-gotabwm.sh"], check=True)
-shutil.copy2(".build/go/GOTABWM.ELF", os.path.join(share, "GOTABWM.ELF"))
-
-settings = b"#v2\nwm=gotabwm\ntheme=light\n"
-(open(os.path.join(share, "SETTINGS.TXT"), "wb")).write(settings)
-(open(os.path.join(share, "VZRESTORE.WITNESS"), "wb")).write(b"wake-fuse-ok\n")
-
-def record(title, flags, binary):
-    return (title.encode().ljust(32, b"\0") + bytes([flags]) + bytes(12) +
-            binary.encode().ljust(24, b"\0"))
-
-session = bytes([2, 2, 2, 7, 0, 0]) + record("Notes", 1, "NOTE.ELF") + record("Calc", 0, "GOCALC.ELF")
-(open(os.path.join(share, "SESSION.TABS"), "wb")).write(session)
-print("staged VirtioFS restore share: GOTABWM.ELF=%d settings=%d session=%d witness=%d" %
-      (os.path.getsize(os.path.join(share, "GOTABWM.ELF")), len(settings),
-       len(session), len(b"wake-fuse-ok\n")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-vz-restore.pyar setup-02
 
 vgate_run fs-save -- --vz-restore --display --virtio-fs '$RUN_DIR/share' \
   --vz-restore-save '$RUN_DIR/vzfs' \
@@ -256,17 +160,7 @@ vgate_assert fs-save serial-contains 'gotabwm: tokens theme=light'
 vgate_assert fs-save serial-contains 'gotabwm: session load n=2 mode=restore'
 vgate_assert fs-save serial-contains 'gotabwm: session titles=Notes,Calc pin=1,0 active=1'
 vgate_assert fs-save serial-absent '[EXC]'
-vgate_assert fs-save python <<'PY'
-import os
-from pathlib import Path
-share = Path(os.environ["RUN_DIR"], "share")
-session = (bytes([2, 2, 2, 7, 0, 0]) +
-           b"Notes".ljust(32, b"\0") + bytes([1]) + bytes(12) + b"NOTE.ELF".ljust(24, b"\0") +
-           b"Calc".ljust(32, b"\0") + bytes([0]) + bytes(12) + b"GOCALC.ELF".ljust(24, b"\0"))
-assert (share / "SETTINGS.TXT").read_bytes() == b"#v2\nwm=gotabwm\ntheme=light\n"
-assert (share / "SESSION.TABS").read_bytes() == session
-assert (share / "VZRESTORE.WITNESS").read_bytes() == b"wake-fuse-ok\n"
-PY
+vgate_assert fs-save python-archive tools/gate/spec-support/live-vz-restore.pyar assert-fs-save-python-01
 
 vgate_run fs-load -- --vz-restore --display --virtio-fs '$RUN_DIR/share' \
   --vz-restore-load '$RUN_DIR/vzfs' \
@@ -284,18 +178,7 @@ vgate_assert fs-load serial-absent '[EXC]'
 vgate_assert fs-load serial-contains 'vf: write 1 n=4097 wrote=4097 chunks=3'
 vgate_assert fs-load serial-contains 'vf: fsync 1 ok'
 vgate_assert fs-load serial-contains 'vf: close 1 ok'
-vgate_assert fs-load python <<'PY'
-import os
-from pathlib import Path
-share = Path(os.environ["RUN_DIR"], "share")
-assert (share / "SETTINGS.TXT").read_bytes() == b"#v2\nwm=gotabwm\ntheme=light\n"
-assert (share / "VZRESTORE.WITNESS").read_bytes() == b"wake-fuse-ok\n"
-data = (share / "SESSION.TABS").read_bytes()
-assert data[0:6] == bytes([2, 2, 2, 7, 0, 0]) and len(data) == 6 + 2 * 69, data
-pattern = bytes(((i & 0xff) ^ ((i >> 8) & 0xff)) for i in range(4097))
-assert (share / "VZRESTORE.LARGE").read_bytes() == pattern
-assert (Path(os.environ["RUN_DIR"]) / "vzfs").exists() is False
-PY
+vgate_assert fs-load python-archive tools/gate/spec-support/live-vz-restore.pyar assert-fs-load-python-01
 
 # --- flag negatives (parse-time, no boot) -------------------------------------
 vgate_run incompatible -- --vz-restore --cvc-snap

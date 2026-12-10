@@ -1,0 +1,197 @@
+# vgate-python-archive v1
+# unit setup-01 lines=45
+import os, random, subprocess, sys
+
+run_dir = os.environ["RUN_DIR"]
+share = os.path.join(run_dir, "share")
+os.makedirs(os.path.join(share, "sub"), exist_ok=True)
+
+# 1. big.bin + sub/hello.txt
+data = bytes((i * 37 + 11) & 0xff for i in range(100000))
+with open(os.path.join(share, "big.bin"), "wb") as f:
+    f.write(data)
+with open(os.path.join(share, "sub", "hello.txt"), "wb") as f:
+    f.write(b"hello vf!\n")
+
+# 2. repo fixture
+base = os.path.join(share, "repo")
+os.makedirs(os.path.join(base, "lib"), exist_ok=True)
+rng = random.Random(20260902)
+for i in range(6):
+    with open(os.path.join(base, f"big{i}.bin"), "wb") as f:
+        f.write(rng.randbytes(1024 * 1024))
+for i in range(2):
+    with open(os.path.join(base, "lib", f"small{i}.bin"), "wb") as f:
+        f.write(rng.randbytes(512 * 1024))
+with open(os.path.join(base, "README"), "wb") as f:
+    f.write(b"HF7 fixture repo\n")
+
+# 3. build HF4APP.ELF on host and write manifest
+import shutil
+hf4_src = os.path.join(run_dir, "hf4app.zig")
+hf4_dst = os.path.join(share, "HF4APP.ELF")
+res = subprocess.run([
+    "zig", "build-exe", "-target", "aarch64-freestanding", "-O", "ReleaseSmall",
+    "-T", "user/linker.ld", hf4_src, f"-femit-bin={hf4_dst}"
+], capture_output=True, text=True)
+if res.returncode != 0:
+    print(f"zig build-exe failed: {res.stderr}", file=sys.stderr)
+    sys.exit(1)
+
+with open(os.path.join(share, "APPS.TXT"), "w") as f:
+    f.write("HF4APP.ELF | Host Hello | h\nGOCALC.ELF | 64-bit Calc | c\n")
+
+gosh_src = os.path.join(".build", "go", "GOSH.ELF")
+if not os.path.exists(gosh_src):
+    sys.exit("GOSH.ELF missing (expected %s) - build it first: bash tools/go/build-gosh.sh" % gosh_src)
+shutil.copy(gosh_src, os.path.join(share, "GOSH.ELF"))
+# end setup-01
+# unit assert-mutate-python-01 lines=13
+import os, sys
+share = os.environ["VG_SHARE"]
+def pattern(i): return (i & 0xff) ^ ((i >> 8) & 0xff)
+expect = bytes(pattern(i) for i in range(100000)) + bytes(pattern(i) for i in range(4))
+rp = os.path.join(share, "hf3", "renamed.bin")
+nb = os.path.join(share, "hf3", "new.bin")
+if not os.path.exists(rp):
+    print("HF3-DISK: renamed.bin missing", file=sys.stderr); sys.exit(1)
+got = open(rp, "rb").read()
+if got != expect:
+    print(f"HF3-DISK: renamed.bin mismatch {len(got)} != {len(expect)}", file=sys.stderr); sys.exit(1)
+if os.path.exists(nb):
+    print("HF3-DISK: new.bin still present", file=sys.stderr); sys.exit(1)
+# end assert-mutate-python-01
+# unit assert-readback-python-01 lines=10
+import os, sys
+share = os.environ["VG_SHARE"]
+def pattern(i): return (i & 0xff) ^ ((i >> 8) & 0xff)
+expect = bytes(pattern(i) for i in range(100000)) + bytes(pattern(i) for i in range(4))
+rp = os.path.join(share, "hf3", "renamed.bin")
+if not os.path.exists(rp):
+    print("HF3-DISK: renamed.bin missing in readback", file=sys.stderr); sys.exit(1)
+got = open(rp, "rb").read()
+if got != expect:
+    print(f"HF3-DISK: renamed.bin mismatch in readback {len(got)} != {len(expect)}", file=sys.stderr); sys.exit(1)
+# end assert-readback-python-01
+# unit assert-delete-python-01 lines=10
+import os, sys
+share = os.environ["VG_SHARE"]
+rp = os.path.join(share, "hf3", "renamed.bin")
+hd = os.path.join(share, "hf3")
+if os.path.exists(rp):
+    print("HF3-DISK: renamed.bin still present after delete", file=sys.stderr); sys.exit(1)
+if not os.path.isdir(hd):
+    print("HF3-DISK: hf3 directory missing after delete", file=sys.stderr); sys.exit(1)
+if os.path.exists(os.path.join(share, "hf3del")):
+    print("HF3-DISK: hf3del still present after empty-dir delete", file=sys.stderr); sys.exit(1)
+# end assert-delete-python-01
+# unit assert-app-python-01 lines=8
+import os, sys
+share = os.environ["VG_SHARE"]
+rp = os.path.join(share, "hf3", "renamed.bin")
+hd = os.path.join(share, "hf3")
+if os.path.exists(rp):
+    print("HF3-DISK: renamed.bin still present in app boot", file=sys.stderr); sys.exit(1)
+if not os.path.isdir(hd):
+    print("HF3-DISK: hf3 directory missing in app boot", file=sys.stderr); sys.exit(1)
+# end assert-app-python-01
+# unit assert-edit-python-01 lines=42
+import hashlib, os, sys
+
+share = os.environ["VG_SHARE"]
+want_size = 529
+want_cksum = 0xda53
+
+def walk(d):
+    out = {}
+    for root, _, files in os.walk(d):
+        for fn in sorted(files):
+            p = os.path.join(root, fn)
+            out[os.path.relpath(p, d)] = hashlib.sha256(open(p, "rb").read()).hexdigest()
+    return out
+
+def cksum(data):
+    s = 0; i = 0
+    while i + 1 < len(data):
+        s += (data[i] << 8) | data[i + 1]
+        i += 2
+    if i < len(data): s += data[i] << 8
+    while s >> 16: s = (s & 0xffff) + (s >> 16)
+    return (~s) & 0xffff
+
+ref = walk(os.path.join(share, "repo"))
+for wt in ("wt2", "wt3"):
+    got = walk(os.path.join(share, wt))
+    if set(got) != set(ref):
+        print(f"HF7-TREE: {wt} file set differs from repo", file=sys.stderr); sys.exit(1)
+    diff = [k for k in ref if got[k] != ref[k]]
+    if diff:
+        print(f"HF7-TREE: {wt} differs from repo in {diff}", file=sys.stderr); sys.exit(1)
+
+wt1 = walk(os.path.join(share, "wt1"))
+diff1 = [k for k in ref if wt1.get(k) != ref[k]]
+if diff1 != ["README"]:
+    print(f"HF7-TREE: wt1 must differ ONLY in README, got {diff1}", file=sys.stderr); sys.exit(1)
+
+rw = open(os.path.join(share, "wt1", "README"), "rb").read()
+if len(rw) != want_size or cksum(rw) != want_cksum:
+    print(f"HF7-TREE: wt1/README {len(rw)} bytes cksum=0x{cksum(rw):04x} (want {want_size}/0x{want_cksum:04x})", file=sys.stderr)
+    sys.exit(1)
+print("HF7-TREE: PASS -- edit duplicated nothing; untouched siblings intact")
+# end assert-edit-python-01
+# unit setup-02 lines=43
+import os, subprocess, sys
+
+run_dir = os.environ["RUN_DIR"]
+share = os.path.join(run_dir, "share")
+
+# A pinned mtime the guest-side stat can check byte-for-byte.
+pinned = os.path.join(share, "pinned-mtime.txt")
+with open(pinned, "w") as f:
+    f.write("pinned\n")
+os.utime(pinned, ns=(1_700_000_123_000_000_000, 1_700_000_123_000_000_000))
+
+# A 40-byte host name the legacy 31-byte LIST row could never carry; it
+# lives in its own directory so `vf ls` on the root still answers.
+os.makedirs(os.path.join(share, "long"), exist_ok=True)
+with open(os.path.join(share, "long", "a-very-long-host-file-name-123456789.txt"), "w") as f:
+    f.write("long\n")
+
+# Build the stat/dirV2 probe ELF onto the share. Raw-ELF exec requires the
+# last PT_LOAD writable (kernel/src/elf.zig), so constants fold into the RX
+# segment and .data/.bss take their own page (the live-user-fs b2.ld shape).
+m134_src = os.path.join(run_dir, "m134stat.zig")
+m134_dst = os.path.join(share, "M134.ELF")
+linker = os.path.join(run_dir, "m134.ld")
+with open(linker, "w") as f:
+    f.write("""ENTRY(_start)
+SECTIONS {
+  . = 0x00400000;
+  .text : ALIGN(16) { *(.text .text.*) *(.rodata .rodata.*) }
+  . = ALIGN(4096) + 4096;
+  .data : ALIGN(16) { *(.data .data.*) }
+  .bss : ALIGN(16) { *(.bss .bss.*) }
+  /DISCARD/ : { *(.note.*) *(.eh_frame .eh_frame_hdr) *(.ARM.exidx*) }
+}
+""")
+res = subprocess.run([
+    "zig", "build-exe", "-target", "aarch64-freestanding-none",
+    "-O", "ReleaseSafe", "-fentry=_start", "-fno-PIE",
+    "-fsingle-threaded", "-T", linker, m134_src,
+    f"-femit-bin={m134_dst}"
+], capture_output=True, text=True)
+if res.returncode != 0:
+    print(f"zig build-exe failed: {res.stderr}", file=sys.stderr)
+    sys.exit(1)
+# end setup-02
+# unit assert-mtime-python-01 lines=4
+import os
+share = os.path.join(os.environ["RUN_DIR"], "share")
+with open(os.path.join(share, ".vf-stat-v1"), "w") as f:
+    f.write("pin STAT replies to the 9-byte pre-mtime shape\n")
+# end assert-mtime-python-01
+# unit assert-oldshape-python-01 lines=3
+import os
+share = os.path.join(os.environ["RUN_DIR"], "share")
+os.remove(os.path.join(share, ".vf-stat-v1"))
+# end assert-oldshape-python-01

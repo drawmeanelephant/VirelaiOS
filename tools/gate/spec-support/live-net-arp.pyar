@@ -1,0 +1,88 @@
+# vgate-python-archive v1
+# unit setup-01 lines=31
+import os
+rd = os.environ["RUN_DIR"]
+def arp_pkt(dst, src, op, sha, spa, tha, tpa):
+    return (bytes(dst) + bytes(src) + bytes([0x08,0x06])
+            + bytes([0x00,0x01,0x08,0x00,0x06,0x04])
+            + bytes([op>>8, op&0xff])
+            + bytes(sha) + bytes(spa) + bytes(tha) + bytes(tpa))
+host_mac = [0x02,0,0,0,0,2]
+guest_mac = [0x02,0,0,0,0,1]
+host_ip = [10,0,0,2]
+guest_ip = [10,0,0,1]
+other_ip = [10,0,0,99]
+bcast = [0xff]*6
+zero6 = [0]*6
+req1 = arp_pkt(bcast, host_mac, 1, host_mac, host_ip, zero6, guest_ip)
+assert len(req1) == 42, len(req1)
+open(rd+"/live-net-arp-fixture-1.bin","wb").write(req1)
+rep1 = arp_pkt(host_mac, guest_mac, 2, guest_mac, guest_ip, host_mac, host_ip)
+assert len(rep1) == 42, len(rep1)
+open(rd+"/live-net-arp-reply-1.bin","wb").write(rep1)
+req2 = arp_pkt(bcast, guest_mac, 1, guest_mac, guest_ip, zero6, host_ip)
+assert len(req2) == 42, len(req2)
+open(rd+"/live-net-arp-fixture-2.bin","wb").write(req2)
+req3 = arp_pkt(bcast, host_mac, 1, host_mac, host_ip, zero6, other_ip)
+assert len(req3) == 42, len(req3)
+open(rd+"/live-net-arp-fixture-3.bin","wb").write(req3)
+def hexs(b): return " ".join("%02x" % x for x in b)
+obs_hdr = bytes([0]*10) + bytes([0x01, 0x00])
+def recv_line(b): return "net recv: " + hexs(obs_hdr) + " " + hexs(b)
+open(rd+"/live-net-arp-recv-1.txt","w").write(recv_line(req1))
+open(rd+"/live-net-arp-recv-3.txt","w").write(recv_line(req3))
+# end setup-01
+# unit assert-p1-python-01 lines=19
+import os, sys
+rd = os.environ["RUN_DIR"]
+def v4only(cap):
+    out = bytearray(); i = 0
+    while i < len(cap):
+        et = cap[i+12:i+14]
+        if et == b"\x86\xdd":
+            i += 14 + 40 + ((cap[i+18] << 8) | cap[i+19])
+        elif et == b"\x08\x06":
+            out += cap[i:i+42]; i += 42
+        else:
+            fl = 14 + ((cap[i+16] << 8) | cap[i+17])
+            out += cap[i:i+fl]; i += fl
+    return bytes(out)
+cap = v4only(open(rd + "/live-net-arp-cap-1.bin", "rb").read())
+want = open(rd + "/live-net-arp-reply-1.bin", "rb").read()
+if cap != want:
+    sys.exit("FAIL: arp reply capture != fixture (v6-filtered)")
+print("arp reply byte-exact (v6-filtered)")
+# end assert-p1-python-01
+# unit assert-p2-python-01 lines=19
+import os, sys
+rd = os.environ["RUN_DIR"]
+def v4only(cap):
+    out = bytearray(); i = 0
+    while i < len(cap):
+        et = cap[i+12:i+14]
+        if et == b"\x86\xdd":
+            i += 14 + 40 + ((cap[i+18] << 8) | cap[i+19])
+        elif et == b"\x08\x06":
+            out += cap[i:i+42]; i += 42
+        else:
+            fl = 14 + ((cap[i+16] << 8) | cap[i+17])
+            out += cap[i:i+fl]; i += fl
+    return bytes(out)
+cap = v4only(open(rd + "/live-net-arp-cap-2.bin", "rb").read())
+want = open(rd + "/live-net-arp-fixture-2.bin", "rb").read()
+if cap != want:
+    sys.exit("FAIL: arp request capture != fixture (v6-filtered)")
+print("arp request byte-exact (v6-filtered)")
+# end assert-p2-python-01
+# unit assert-p3-python-01 lines=10
+import os, sys
+rd = os.environ["RUN_DIR"]
+cap = open(rd + "/live-net-arp-cap-3.bin", "rb").read()
+i = 0
+while i < len(cap):
+    et = cap[i+12:i+14]
+    if et == b"\x86\xdd":
+        i += 14 + 40 + ((cap[i+18] << 8) | cap[i+19]); continue
+    sys.exit("FAIL: non-NDP frame in the refused-request capture")
+print("no reply for the refused request (NDP filtered)")
+# end assert-p3-python-01

@@ -1,0 +1,23 @@
+# vgate-python-archive v1
+# unit assert-w1-python-01 lines=7
+import os
+from pathlib import Path
+share = Path(os.environ["VG_SHARE"])
+assert share.name == "share", share
+assert (share / "W1.NONCE").exists(), "w1's nonce file must land in ITS OWN share clone"
+bundle = Path(os.environ["RUN_DIR"]) / "ckpt-ck"
+assert not (bundle / "share" / "W1.NONCE").exists(), "the checkpoint bundle must stay immutable"
+# end assert-w1-python-01
+# unit assert-w2-python-01 lines=4
+import os
+from pathlib import Path
+share = Path(os.environ["VG_SHARE"])
+assert not (share / "W1.NONCE").exists(), "w2 must restore the pristine checkpoint, not w1's residue"
+# end assert-w2-python-01
+# unit assert-f1-python-01 lines=5
+import os
+from pathlib import Path
+warm = Path(os.environ["RUN_DIR"]) / "run-f1-warm.out"
+assert warm.exists(), "the refused warm attempt's output must be kept as evidence"
+assert "VZ-RESTORE: refused code=" in warm.read_text(), warm.read_text()[-400:]
+# end assert-f1-python-01

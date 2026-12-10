@@ -1,0 +1,39 @@
+# vgate-python-archive v1
+# unit setup-01 lines=9
+import os, shutil, sys
+rd = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
+src = os.path.join(".build", "go", "GOTOP.ELF")
+if not os.path.exists(src):
+    sys.exit("GOTOP.ELF missing (expected " + src + ") - build it first: "
+             "bash tools/go/build-gotop.sh")
+shutil.copy(src, os.path.join(share, "GOTOP.ELF"))
+print("staged GOTOP.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "GOTOP.ELF")))
+# end setup-01
+# unit assert-01-python-01 lines=25
+import os, sys, re
+content = open(os.environ['VG_SER']).read()
+lines = content.splitlines()
+kill_idx = None
+counter_before = 0
+counter_after = 0
+for idx, line in enumerate(lines):
+    if "top: kill pid=1" in line and kill_idx is None:
+        kill_idx = idx
+    if "counter: alive" in line:
+        if kill_idx is None:
+            counter_before += 1
+        else:
+            counter_after += 1
+
+if kill_idx is None:
+    sys.exit("top: kill pid=1 marker not found")
+if counter_before < 1:
+    sys.exit("no counter: alive markers before kill")
+if counter_after > 0:
+    sys.exit(f"counter executed {counter_after} times after kill")
+if not re.search(r"procs: id=1 name=COUNTER\.BIN uid=\d+ caps=\d+ state=exited .*exit=137", content):
+    sys.exit("procs line for killed COUNTER.BIN missing or invalid")
+if not re.search(r"procs: id=2 name=GOTOP\.ELF uid=\d+ caps=\d+ state=running", content):
+    sys.exit("procs line for GOTOP.ELF missing or invalid")
+# end assert-01-python-01

@@ -34,35 +34,4 @@ vgate_assert 01 serial-exact 'ipcwake: ok' 1
 vgate_assert 01 serial-absent 'ipcwake: tick-waited'
 vgate_assert 01 serial-absent 'ipcwake: waitfail'
 vgate_assert 01 serial-absent 'ipcwake: no-mail'
-vgate_assert 01 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-lines = ser.splitlines()
-def first(sub):
-    return next((i for i, l in enumerate(lines) if sub in l), None)
-armed, ping, mail, ok = (first("ipcwake: armed"), first("ipc: ping "),
-                         first("ipcwake: mail "), first("ipcwake: ok"))
-if armed is None or ping is None or mail is None or ok is None:
-    sys.exit("FAIL: missing markers armed=%s ping=%s mail=%s ok=%s" % (armed, ping, mail, ok))
-if not (armed < ping < mail < ok):
-    sys.exit("FAIL: order armed=%s ping=%s mail=%s ok=%s" % (armed, ping, mail, ok))
-# The mail echo carries COUNTER's bytes verbatim ("ping <d>").
-m = re.search(r"ipcwake: mail <(\d+)> (ping \d+)", lines[mail])
-if m is None:
-    sys.exit("FAIL: mail echo shape: %r" % lines[mail])
-seq = int(m.group(2).split()[1])
-if not any(("ipc: ping %d" % seq) in l for l in lines):
-    sys.exit("FAIL: echoed seq=%d not among sends" % seq)
-# The mailbox row proves the drain (sent-recv == pending, recv >= 1 —
-# script2's mbox snapshot waits on the first `ipcwake: ok`).
-rows = [l for l in lines if re.search(r"mbox: id=1 name=IPCWAKE", l)]
-if not rows:
-    sys.exit("FAIL: no IPCWAKE mbox row")
-row = rows[-1]
-ps = int(re.search(r"sent=([0-9]+)", row).group(1))
-pr = int(re.search(r"recv=([0-9]+)", row).group(1))
-pp = int(re.search(r"pending=([0-9]+)", row).group(1))
-if not (pr >= 1 and ps - pr == pp):
-    sys.exit("FAIL: mbox invariant off: %r" % row)
-print("ipc wake ok: seq=%d mbox=%r" % (seq, row.strip()))
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-ipc-wake.pyar assert-01-python-01

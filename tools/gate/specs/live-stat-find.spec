@@ -25,11 +25,4 @@ vgate_assert 01 serial-contains '/KERNEL.BIN'
 vgate_assert 01 serial-contains 'rx-statfind-ok'
 vgate_assert 01 serial-absent '[EXC] parking'
 
-vgate_assert 01 python <<'PY'
-import re, sys, os
-ser = open(os.environ["VG_SER"], "rb").read().decode("latin1", errors="replace")
-matches = re.findall(r"^/[A-Za-z0-9_]+\.BIN$", ser, flags=re.MULTILINE)
-if len(matches) < 2:
-    sys.exit(f"ERROR: find count {len(matches)} < 2")
-print(f"stat-find ok: found {len(matches)} *.BIN matches under /")
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-stat-find.pyar assert-01-python-01

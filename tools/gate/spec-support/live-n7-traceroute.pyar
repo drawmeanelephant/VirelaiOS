@@ -1,0 +1,25 @@
+# vgate-python-archive v1
+# unit setup-01 lines=9
+import os, shutil, sys
+rd = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
+src = os.path.join(".build", "go", "GOTRACEROUTE.ELF")
+if not os.path.exists(src):
+    sys.exit("GOTRACEROUTE.ELF missing (expected " + src + ") - build it first: "
+             "bash tools/go/build-netdiag.sh")
+shutil.copy(src, os.path.join(share, "GOTRACEROUTE.ELF"))
+print("staged GOTRACEROUTE.ELF (%d bytes)" % os.path.getsize(src))
+# end setup-01
+# unit assert-01-python-01 lines=11
+import os, re, sys
+ser = open(os.environ["VG_SER"], errors="replace").read()
+# ARP and lifecycle are preserved; the echo marker is direct-peer evidence,
+# not TTL-based route discovery.
+if not re.search(r"net arp: (request for|resolved)", ser):
+    sys.exit("FAIL: no ARP resolution line")
+if "traceroute: peer responded 10.0.0.2 after 1 attempt(s)" not in ser:
+    sys.exit("FAIL: no direct-peer echo response marker")
+if not re.search(r"GOTRACEROUTE.ELF.*state=exited.*0|GOTRACEROUTE.ELF\s+exit=0x0000000000000000", ser):
+    sys.exit("FAIL: no GOTRACEROUTE.ELF exit-0 row")
+print("traceroute arp + peer echo + reap ok")
+# end assert-01-python-01

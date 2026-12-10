@@ -1,0 +1,20 @@
+# vgate-python-archive v1
+# unit setup-01 lines=5
+import os
+rd = os.environ["RUN_DIR"]
+open(os.path.join(rd, "keys.txt"), "wb").write(b"\rinput\recho history-live-ok\r")
+open(os.path.join(rd, "empty.txt"), "wb").write(b"")
+print("history key files ok")
+# end setup-01
+# unit assert-H2-python-01 lines=10
+import os, sys
+# HF5-DISK: HISTORY.TXT on the host share carries the T4 commands.
+p = os.path.join(os.environ["VG_SHARE"], "HISTORY.TXT")
+try:
+    body = open(p, errors="replace").read()
+except OSError:
+    sys.exit("FAIL: HISTORY.TXT missing from the host share")
+if "T4-first-command" not in body or "T4-third-marker" not in body:
+    sys.exit("FAIL: HISTORY.TXT incomplete on the host share")
+print("history host-disk ok")
+# end assert-H2-python-01

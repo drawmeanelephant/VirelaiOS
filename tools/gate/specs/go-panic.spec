@@ -47,25 +47,7 @@ fixture: before panic
 panic: M82e fixture panic
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-share = os.path.join(os.environ["RUN_DIR"], "share")
-src = os.path.join(".build", "go", "GOPANIC.ELF")
-if not os.path.exists(src):
-    sys.exit("GOPANIC.ELF missing (expected " + src + ") - "
-             "build the fork binaries first: just go-toolchain "
-             "(fork prerequisites in tools/go/README.md)")
-shutil.copy(src, os.path.join(share, "GOPANIC.ELF"))
-print("staged GOPANIC.ELF into share (%d bytes)" %
-      os.path.getsize(os.path.join(share, "GOPANIC.ELF")))
-src = os.path.join(".build", "go", "GOSELF.ELF")
-if not os.path.exists(src):
-    sys.exit("GOSELF.ELF missing (expected " + src + ") - "
-             "build it first: bash tools/go/build-goself.sh")
-shutil.copy(src, os.path.join(share, "GOSELF.ELF"))
-print("staged GOSELF.ELF into share (%d bytes)" %
-      os.path.getsize(os.path.join(share, "GOSELF.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-panic.pyar setup-01
 
 vgate_run 01 -- --script '$RUN_DIR/script.txt' --script2 '$RUN_DIR/script2.txt' --script2-after 'go-panic done' --script3 '$RUN_DIR/script3.txt' --script3-after 'goself: crash receipt written' --script-expect 'gopanic-held-window' --timeout 120
 
@@ -81,19 +63,4 @@ vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 serial-absent 'exited status=139'
 vgate_assert 01 share-equals CRASH/GOSELF.ELF.TXT crash-receipt.expected
 
-vgate_assert 01 python <<'PY'
-import os, re, sys
-lines = open(os.environ["VG_SER"], errors="replace").read().splitlines()
-def calls(slot):
-    for l in lines:
-        m = re.search(r"%d (sys_\w+) calls=(\d+)" % slot, l)
-        if m:
-            return int(m.group(2))
-    return None
-n_fault = calls(75)
-if n_fault is None:
-    sys.exit("FAIL: no sys_exnotify row in the syscalls report")
-if n_fault < 1:
-    sys.exit("FAIL: sys_exnotify register expected (>= 1 call), got %d" % n_fault)
-print("go-panic python asserts OK: sys_exnotify=%d" % n_fault)
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/go-panic.pyar assert-01-python-01

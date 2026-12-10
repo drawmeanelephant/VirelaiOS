@@ -76,138 +76,7 @@ vgate_runner_flags -Xswiftc -DSPIKE
 # makes GOUPD.ELF uid_system-owned so the bound row is served to it.
 # The bundle pins the update trust root itself via config.updatePubkey —
 # no --update-key flag anywhere in the journey.
-vgate_setup_python <<'PY'
-import hashlib, json, os, shutil, subprocess, sys
-
-run = os.environ["RUN_DIR"]
-repo = os.getcwd()
-runner = os.path.join("host", "vm-runner", ".build", "release", "VMRunner")
-
-# The fleet's pinned Ed25519 test key (RFC 8032 TEST 1 — the same seed
-# live-os-update stages as the `os-update` row bound to GOUPD.ELF).
-SEED = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
-PUB  = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
-UPDATE_VERSION = "m115g-b"
-
-def sha(path):
-    return hashlib.sha256(open(path, "rb").read()).hexdigest()
-
-# --- guest ELFs: fail closed before anything else touches the profile ------
-for app, chk in (("GOSH",   ["bash", "tools/go/ensure-guest-elf.sh", "check", "GOSH"]),
-                 ("GOSNAP", ["bash", "tools/go/build-gosnap.sh", "check"]),
-                 ("GOUPD",  ["bash", "tools/go/ensure-guest-elf.sh", "check", "GOUPD"]),
-                 # fleet.sh's needed-by scan predates GOTABWM as a persistence
-                 # payload, so this leg ensures+stamps it here rather than
-                 # trusting a foreign leftover.
-                 ("GOTABWM", ["bash", "tools/go/ensure-guest-elf.sh", "ensure", "GOTABWM"])):
-    r = subprocess.run(chk, capture_output=True, text=True, cwd=repo)
-    if r.returncode != 0:
-        sys.exit("%s.ELF freshness refused: %s%s" % (app, r.stdout, r.stderr))
-
-# --- the "next" payload: a real second kernel pair -------------------------
-upd_prefix = os.path.join(run, "upd-zig")
-r = subprocess.run(["zig", "build", "-Dos-version=" + UPDATE_VERSION,
-                    "--prefix", upd_prefix],
-                   capture_output=True, text=True, cwd=repo)
-if r.returncode != 0:
-    sys.exit("update payload build failed: " + r.stdout + r.stderr)
-new_k = os.path.join(upd_prefix, "bin", "KERNEL.BIN")
-new_e = os.path.join(upd_prefix, "bin", "BOOTAA64.EFI")
-for p in (new_k, new_e):
-    if not os.path.exists(p):
-        sys.exit("payload build produced no " + p)
-print("payload: KERNEL.BIN sha256=" + sha(new_k)[:16] +
-      " BOOTAA64.EFI sha256=" + sha(new_e)[:16])
-
-# --- the profile + its updatable private base -------------------------------
-prof = os.path.join(run, "prof.virelaivm")
-r = subprocess.run([runner, "--profile", prof, "--profile-init"],
-                   capture_output=True, text=True)
-if r.returncode != 0:
-    sys.exit("--profile-init refused the mint: " + r.stdout + r.stderr)
-base = os.path.join(run, "base.img")
-shutil.copy(os.path.join("artifacts", "disk.img"), base)
-cfg_path = os.path.join(prof, "config.json")
-cfg = json.load(open(cfg_path))
-cfg["baseImage"] = base            # flag wins anyway; keeps bundle coherent
-cfg["updatePubkey"] = PUB          # the bundle pins the update key
-cfg.setdefault("devices", {})["share"] = False  # cvc cannot be saved
-json.dump(cfg, open(cfg_path, "w"), indent=2, sort_keys=True)
-print("profile minted; base.img is a private copy of artifacts/disk.img")
-
-# --- share seeding ----------------------------------------------------------
-share = os.path.join(prof, "share")
-for app in ("GOSH", "GOSNAP", "GOUPD", "GOTABWM"):
-    src = os.path.join(".build", "go", app + ".ELF")
-    if not os.path.exists(src):
-        sys.exit(app + ".ELF missing (expected " + src + ")")
-    shutil.copy(src, os.path.join(share, app + ".ELF"))
-open(os.path.join(share, "SECRETS.TXT"), "w").write(
-    "#v1\n"
-    "vsock-ctl\t0\t" + "a5" * 32 + "\n"
-    "vsock-input\t0\t" + "5a" * 32 + "\n"
-    "os-update\t1000\t" + SEED + "\tGOUPD.ELF\n")
-open(os.path.join(share, "OWNERS.TXT"), "w").write(
-    "#v1\nGOUPD.ELF\t644\t0\t-\nGOTABWM.ELF\t644\t0\t-\n")
-
-# Iteration 1 is the M221d seated restore journey. wm=none keeps the
-# kernel shim up until the script arms vsock input and explicitly execs the
-# seat (the ordering the chord needs); the witness file opts into the composite-only
-# restore witness path; the v2 SESSION.TABS fixture is the exact
-# live-vz-restore shape (Notes pinned/active, Calc unpinned). The rows'
-# placeholder binaries need not exist: the file echo is the persisted session
-# state being proved, and a valid file also suppresses first-boot workspace
-# exec fan-out on the memory-restore journey.
-open(os.path.join(share, "SETTINGS.TXT"), "wb").write(
-    b"#v2\nwm=none\ntheme=light\n")
-open(os.path.join(share, "VZRESTORE.WITNESS"), "wb").write(b"wake-fuse-ok\n")
-def tabrec(title, flags, binary):
-    return (title.encode().ljust(32, b"\0") + bytes([flags]) + bytes(12) +
-            binary.encode().ljust(24, b"\0"))
-open(os.path.join(share, "SESSION.TABS"), "wb").write(
-    bytes([2, 2, 2, 7, 0, 0]) +
-    tabrec("Notes", 1, "NOTE.ELF") + tabrec("Calc", 0, "GOCALC.ELF"))
-nxt = os.path.join(share, "NEXT")
-os.makedirs(nxt)
-shutil.copy(new_k, os.path.join(nxt, "KERNEL.BIN"))
-shutil.copy(new_e, os.path.join(nxt, "BOOTAA64.EFI"))
-open(os.path.join(nxt, "VERSION.TXT"), "w").write(UPDATE_VERSION + "\n")
-
-# A fresh bundle's vlfs.img is unformatted — format it with the same
-# mkfs.vlfs the other VLFS gates drive (64 MiB default volume).
-subprocess.check_call(["go", "-C", "tools/go/vlfs", "build",
-                       "-o", os.path.join(run, "mkfs.vlfs"), "."], cwd=repo)
-r = subprocess.run([os.path.join(run, "mkfs.vlfs"),
-                    os.path.join(prof, "vlfs.img")],
-                   capture_output=True, text=True)
-if r.returncode != 0:
-    sys.exit("mkfs.vlfs refused the profile data disk: " + r.stdout + r.stderr)
-
-for i in (1, 2, 3):
-    # The GOSH exec/input phases are identical every iteration; iteration
-    # 1's snapshot is a separate monitor-spawned phase because destructive
-    # ctl verbs are refused for a shell child (EACCES is the operator-class
-    # boundary, not a credential failure). The post-restore input probe
-    # explicitly disarms the stale saved stream before re-arming: the host
-    # endpoint process did not survive the suspend boundary, so the saved
-    # connection is state, not a live peer.
-    input_probe = ("vsock input off\r" + "vsock input\r" + "vsock input status\r") if i == 1 else ""
-    open(os.path.join(run, "gosh-sv%d.bin" % i), "wb").write(
-        ("export JRN=1%d\r" % i
-         + "echo pre-n=$JRN\r"
-         + "suspend\r").encode())
-    open(os.path.join(run, "gosh-ld%d.bin" % i), "wb").write(
-        ("echo post-n=$JRN\r"
-         + "monitor\r"
-         + input_probe
-         + "clip\r"
-         + "vf cat /disk/JP-DISK.TXT\r"
-         + "vf cat JP-HOST.TXT\r"
-         + "echo resumed-k%d\r" % i).encode())
-print("staged share: GOSH+GOSNAP+GOUPD+GOTABWM, SECRETS.TXT (vsock-ctl + "
-      "vsock-input + os-update->GOUPD.ELF), OWNERS.TXT, seated session "
-      "fixture, NEXT/ payload; vlfs.img formatted; 3x sv/ld input pairs")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-persistence.pyar setup-01
 
 # The minted bundle loads: manifest + members + the patched config read
 # back cleanly before any boot leans on them.
@@ -283,25 +152,7 @@ vgate_assert j1 output-contains 'VSOCK-CTL: suspend stopping'
 vgate_assert j1 serial-exact 'vsock-ctl: reply id=1 ok=true' 1
 vgate_assert j1 serial-absent 'suspend: ok'
 vgate_assert j1 serial-absent '[EXC]'
-vgate_assert j1 python <<'PY'
-import os, sys
-from pathlib import Path
-prof = Path(os.environ["RUN_DIR"]) / "prof.virelaivm"
-state = prof / "saved-state" / "state.vzsave"
-assert state.exists() and state.stat().st_size > 0, "no saved machine state"
-snap = prof / "share" / "SNAPSHOTS" / "J-1.vzsave"
-assert snap.exists() and snap.stat().st_size > 0, "no named snapshot"
-mark = (prof / "share" / "SUSPEND.MARK").read_text()
-assert mark.strip() == "virelai-suspend-request/1 seq=1", mark
-shots = sorted((prof / "share" / "SHOTS").glob("SHOT-*.png"))
-assert len(shots) == 1, shots
-png = shots[0].read_bytes()
-assert png[:8] == b"\x89PNG\r\n\x1a\n", shots[0]
-assert png[12:16] == b"IHDR", "missing IHDR"
-w = int.from_bytes(png[16:20], "big"); h = int.from_bytes(png[20:24], "big")
-assert (w, h) == (1280, 720), (w, h)
-print("j1: state + snapshot + one %dx%d PNG scanout on the profile, mark seq=1" % (w, h))
-PY
+vgate_assert j1 python-archive tools/gate/spec-support/live-persistence.pyar assert-j1-python-01
 
 vgate_run r1 -- --resume '$RUN_DIR/prof.virelaivm' --virtio-fs '$RUN_DIR/prof.virelaivm/share' \
   --overlay-base '$RUN_DIR/base.img' --vsock --vsock-ctl --vsock-input \
@@ -311,59 +162,7 @@ vgate_run r1 -- --resume '$RUN_DIR/prof.virelaivm' --virtio-fs '$RUN_DIR/prof.vi
   --script-expect 'gotabwm: shot saved ' --timeout 120
 vgate_allow_rc r1 0 1
 vgate_assert r1 output-contains 'SUSPEND-RESUME: armed state='
-vgate_assert r1 python <<'PY'
-import os, re, sys
-from pathlib import Path
-run = Path(os.environ["RUN_DIR"])
-prof = run / "prof.virelaivm"
-out = Path(os.environ["RUN_DIR"], "run-%s.out" % os.environ["VG_TAG"]).read_bytes()
-sp = Path(os.environ["VG_SER"])
-serial = sp.read_bytes() if sp.exists() else b""
-assert b"VirelaiOS kernel has seized control." not in serial, "a restore never boots"
-if b"SUSPEND-RESUME: restore refused code=12" in out:
-    print("bound: restoreMachineStateFrom -> VZErrorDomain Code=12 (M119e)")
-    sys.exit(0)
-assert b"SUSPEND-RESUME: restored" in out, out[-800:]
-for needle in (b"vsock-ctl: closed", b"post-n=11",
-               b"gotabwm: restore witness wm=none theme=light file=wake-fuse-ok Notes,Calc pin=1,0 active=1",
-               b"vsock-input: disarmed", b"vsock-input: armed port=1210",
-               b"vsock-input: authed", b"vsock-input: armed frames=",
-               b"gotabwm: shot saved /host/SHOTS/SHOT-",
-               b"clip: jp-clip-1",
-               b"vf: cat disk:JP-DISK.TXT size=", b"vf: cat JP-HOST.TXT size="):
-    assert needle in serial, (needle, serial[-1500:])
-assert b"resumed-k1" in serial, serial[-1500:]
-assert b"gotabwm: shot refused" not in serial, serial[-1500:]
-ctl_positive = all(x in serial for x in (b"vsock-ctl: reply id=1 ok=true", b"suspend: ok"))
-ctl_negative = all(x in serial for x in (b"vsock-ctl: reply timeout", b"suspend: io_error"))
-assert ctl_positive != ctl_negative, "exactly one ctl restore outcome must be proven"
-print("r1 ctl outcome:", "positive reply" if ctl_positive else "cross-process timeout")
-# The second scanout is ordered after an explicit re-arm, and the host
-# labels its injection transport. This is the positive half of the
-# vsock-after-restore evidence, independent of which ctl outcome the host
-# delivered.
-ia = serial.index(b"vsock-input: disarmed")
-ib = serial.index(b"vsock-input: armed port=1210", ia)
-ic = serial.index(b"vsock-input: authed", ib)
-serial.index(b"gotabwm: shot saved /host/SHOTS/SHOT-", ic)
-assert b"VSOCK-INPUT: authed" in out, out[-1200:]
-assert b"transport=vsock-input" in out, out[-1200:]
-assert b"ERROR: CUSTOM-VIRTIO-INPUT" not in out, out[-1200:]
-save_ser = (run / "vm-serial-j1.log").read_bytes()
-def cksum(ser, name):
-    m = re.search(rb"vf: cat (disk:)?%s size=(\d+)[\s\S]*?cksum=0x([0-9a-f]{4})" % re.escape(name), ser)
-    assert m, (name, ser[-1500:])
-    return m.group(2), m.group(3)
-assert cksum(save_ser, b"JP-DISK.TXT") == cksum(serial, b"JP-DISK.TXT"), "/disk bytes changed"
-assert cksum(save_ser, b"JP-HOST.TXT") == cksum(serial, b"JP-HOST.TXT"), "/host bytes changed"
-shots = sorted((prof / "share" / "SHOTS").glob("SHOT-*.png"))
-assert len(shots) >= 2, shots
-for shot in shots[-2:]:
-    png = shot.read_bytes()
-    assert png[:8] == b"\x89PNG\r\n\x1a\n" and png[12:16] == b"IHDR", shot
-    assert (int.from_bytes(png[16:20], "big"), int.from_bytes(png[20:24], "big")) == (1280, 720), shot
-print("r1: seated witness + vsock-input scanout + /disk + /host bytes intact across save/restore")
-PY
+vgate_assert r1 python-archive tools/gate/spec-support/live-persistence.pyar assert-r1-python-01
 
 vgate_file script-stage.txt <<'EOF'
 sysinfo
@@ -383,19 +182,7 @@ vgate_assert st1 serial-contains 'version=dev'
 vgate_assert st1 serial-contains 'update: inputs KERNEL.BIN sha256='
 vgate_assert st1 serial-contains 'update: staged ok version=m115g-b'
 vgate_assert st1 serial-contains 'update: exit rc=0'
-vgate_assert st1 python <<'PY'
-import os, sys
-share = os.path.join(os.environ["RUN_DIR"], "prof.virelaivm", "share", "UPDATE")
-for name in ("OS.IMG", "KERNEL.BIN", "BOOTAA64.EFI", "UPDATE.MF", "UPDATE.SIG"):
-    p = os.path.join(share, name)
-    if not os.path.isfile(p):
-        sys.exit("staged set missing " + name)
-mf = open(os.path.join(share, "UPDATE.MF")).read()
-for want in ("kind=image", "version=m115g-b", "KERNEL.BIN", "BOOTAA64.EFI"):
-    if want not in mf:
-        sys.exit("UPDATE.MF lacks " + want)
-print("st1: staged UPDATE/ verified (manifest + members)")
-PY
+vgate_assert st1 python-archive tools/gate/spec-support/live-persistence.pyar assert-st1-python-01
 
 vgate_run a1 -- --profile '$RUN_DIR/prof.virelaivm' --cvc-file '$RUN_DIR/prof.virelaivm/share' \
   --overlay-base '$RUN_DIR/base.img' --apply-update \
@@ -405,30 +192,7 @@ vgate_assert a1 output-contains 'apply-update: overlay reset'
 vgate_assert a1 serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert a1 serial-contains 'version=m115g-b'
 vgate_assert a1 serial-absent 'version=dev'
-vgate_assert a1 python <<'PY'
-import hashlib, os, shutil, sys
-run = os.environ["RUN_DIR"]
-share = os.path.join(run, "prof.virelaivm", "share")
-h = lambda p: hashlib.sha256(open(p, "rb").read()).hexdigest()
-applied = os.path.join(share, "UPDATE.APPLIED")
-if not os.path.isdir(applied):
-    sys.exit("applied set was not renamed to UPDATE.APPLIED")
-if h(os.path.join(run, "base.img")) != h(os.path.join(applied, "OS.IMG")):
-    sys.exit("base.img != staged OS.IMG")
-if h(os.path.join(run, "base.img.prev")) != h("artifacts/disk.img"):
-    sys.exit("base.img.prev is not the pre-update image")
-ov = os.path.join(run, "prof.virelaivm", "overlay.asif")
-if not os.path.exists(ov):
-    sys.exit("no overlay.asif for the applied boot")
-# Iteration hygiene: the consumed-set rename is try?-idempotent, so clear
-# both dirs after verifying — every later iteration's apply must mint its
-# own UPDATE.APPLIED rather than leave the staged set parked.
-shutil.rmtree(applied)
-u = os.path.join(share, "UPDATE")
-if os.path.isdir(u):
-    shutil.rmtree(u)
-print("a1: base swapped, .prev retained, overlay re-minted")
-PY
+vgate_assert a1 python-archive tools/gate/spec-support/live-persistence.pyar assert-a1-python-01
 
 vgate_run rb1 -- --profile '$RUN_DIR/prof.virelaivm' --cvc-file '$RUN_DIR/prof.virelaivm/share' \
   --overlay-base '$RUN_DIR/base.img' --rollback-update \
@@ -436,14 +200,7 @@ vgate_run rb1 -- --profile '$RUN_DIR/prof.virelaivm' --cvc-file '$RUN_DIR/prof.v
 vgate_assert rb1 output-contains 'apply-update: rollback restored'
 vgate_assert rb1 serial-contains 'version=dev'
 vgate_assert rb1 serial-absent 'version=m115g-b'
-vgate_assert rb1 python <<'PY'
-import hashlib, os, sys
-run = os.environ["RUN_DIR"]
-h = lambda p: hashlib.sha256(open(p, "rb").read()).hexdigest()
-if h(os.path.join(run, "base.img")) != h("artifacts/disk.img"):
-    sys.exit("rollback did not restore the pre-update base")
-print("rb1: rollback restored the original base image")
-PY
+vgate_assert rb1 python-archive tools/gate/spec-support/live-persistence.pyar assert-rb1-python-01
 
 # --- Iteration 2 -------------------------------------------------------------
 vgate_file script-j2.txt <<'EOF'
@@ -476,17 +233,7 @@ vgate_assert j2 output-contains 'VSOCK-CTL: reply ok=true verb=suspend'
 vgate_assert j2 serial-exact 'vsock-ctl: reply id=1 ok=true' 1
 vgate_assert j2 serial-absent 'suspend: ok'
 vgate_assert j2 serial-absent '[EXC]'
-vgate_assert j2 python <<'PY'
-import os
-from pathlib import Path
-prof = Path(os.environ["RUN_DIR"]) / "prof.virelaivm"
-state = prof / "saved-state" / "state.vzsave"
-assert state.exists() and state.stat().st_size > 0, "no saved machine state"
-snap = prof / "share" / "SNAPSHOTS" / "J-2.vzsave"
-assert snap.exists() and snap.stat().st_size > 0, "no named snapshot"
-mark = (prof / "share" / "SUSPEND.MARK").read_text()
-assert mark.strip() == "virelai-suspend-request/1 seq=2", mark
-PY
+vgate_assert j2 python-archive tools/gate/spec-support/live-persistence.pyar assert-j2-python-01
 
 vgate_run r2 -- --resume '$RUN_DIR/prof.virelaivm' --virtio-fs '$RUN_DIR/prof.virelaivm/share' \
   --overlay-base '$RUN_DIR/base.img' --vsock --vsock-ctl \
@@ -494,33 +241,7 @@ vgate_run r2 -- --resume '$RUN_DIR/prof.virelaivm' --virtio-fs '$RUN_DIR/prof.vi
   --script-expect 'resumed-k2' --timeout 120
 vgate_allow_rc r2 0 1
 vgate_assert r2 output-contains 'SUSPEND-RESUME: armed state='
-vgate_assert r2 python <<'PY'
-import os, re, sys
-from pathlib import Path
-run = Path(os.environ["RUN_DIR"])
-prof = run / "prof.virelaivm"
-out = Path(os.environ["RUN_DIR"], "run-%s.out" % os.environ["VG_TAG"]).read_bytes()
-sp = Path(os.environ["VG_SER"])
-serial = sp.read_bytes() if sp.exists() else b""
-assert b"VirelaiOS kernel has seized control." not in serial, "a restore never boots"
-if b"SUSPEND-RESUME: restore refused code=12" in out:
-    print("bound: restoreMachineStateFrom -> VZErrorDomain Code=12 (M119e)")
-    sys.exit(0)
-assert b"SUSPEND-RESUME: restored" in out, out[-800:]
-for needle in (b"vsock-ctl: closed", b"post-n=12", b"clip: jp-clip-2"):
-    assert needle in serial, (needle, serial[-1500:])
-ctl_positive = all(x in serial for x in (b"vsock-ctl: reply id=1 ok=true", b"suspend: ok"))
-ctl_negative = all(x in serial for x in (b"vsock-ctl: reply timeout", b"suspend: io_error"))
-assert ctl_positive != ctl_negative, "exactly one ctl restore outcome must be proven"
-save_ser = (run / "vm-serial-j2.log").read_bytes()
-def cksum(ser, name):
-    m = re.search(rb"vf: cat (disk:)?%s size=(\d+)[\s\S]*?cksum=0x([0-9a-f]{4})" % re.escape(name), ser)
-    assert m, (name, ser[-1500:])
-    return m.group(2), m.group(3)
-assert cksum(save_ser, b"JP-DISK.TXT") == cksum(serial, b"JP-DISK.TXT"), "/disk bytes changed"
-assert cksum(save_ser, b"JP-HOST.TXT") == cksum(serial, b"JP-HOST.TXT"), "/host bytes changed"
-print("r2: state + /disk + /host bytes intact; ctl outcome", "positive reply" if ctl_positive else "cross-process timeout")
-PY
+vgate_assert r2 python-archive tools/gate/spec-support/live-persistence.pyar assert-r2-python-01
 
 vgate_run st2 -- --profile '$RUN_DIR/prof.virelaivm' --cvc-file '$RUN_DIR/prof.virelaivm/share' \
   --overlay-base '$RUN_DIR/base.img' \
@@ -530,14 +251,7 @@ vgate_assert st2 serial-contains 'owners: OWNERS.TXT loaded'
 vgate_assert st2 serial-contains 'version=dev'
 vgate_assert st2 serial-contains 'update: staged ok version=m115g-b'
 vgate_assert st2 serial-contains 'update: exit rc=0'
-vgate_assert st2 python <<'PY'
-import os, sys
-share = os.path.join(os.environ["RUN_DIR"], "prof.virelaivm", "share", "UPDATE")
-for name in ("OS.IMG", "KERNEL.BIN", "BOOTAA64.EFI", "UPDATE.MF", "UPDATE.SIG"):
-    if not os.path.isfile(os.path.join(share, name)):
-        sys.exit("staged set missing " + name)
-print("st2: UPDATE/ restaged on the rolled-back base")
-PY
+vgate_assert st2 python-archive tools/gate/spec-support/live-persistence.pyar assert-st2-python-01
 
 vgate_run a2 -- --profile '$RUN_DIR/prof.virelaivm' --cvc-file '$RUN_DIR/prof.virelaivm/share' \
   --overlay-base '$RUN_DIR/base.img' --apply-update \
@@ -545,24 +259,7 @@ vgate_run a2 -- --profile '$RUN_DIR/prof.virelaivm' --cvc-file '$RUN_DIR/prof.vi
 vgate_assert a2 output-contains 'apply-update: applied version=m115g-b'
 vgate_assert a2 serial-contains 'version=m115g-b'
 vgate_assert a2 serial-absent 'version=dev'
-vgate_assert a2 python <<'PY'
-import hashlib, os, shutil, sys
-run = os.environ["RUN_DIR"]
-share = os.path.join(run, "prof.virelaivm", "share")
-h = lambda p: hashlib.sha256(open(p, "rb").read()).hexdigest()
-applied = os.path.join(share, "UPDATE.APPLIED")
-if not os.path.isdir(applied):
-    sys.exit("applied set was not renamed to UPDATE.APPLIED")
-if h(os.path.join(run, "base.img")) != h(os.path.join(applied, "OS.IMG")):
-    sys.exit("base.img != staged OS.IMG")
-if h(os.path.join(run, "base.img.prev")) != h("artifacts/disk.img"):
-    sys.exit("base.img.prev is not the pre-update image")
-shutil.rmtree(applied)
-u = os.path.join(share, "UPDATE")
-if os.path.isdir(u):
-    shutil.rmtree(u)
-print("a2: second apply swapped the base again")
-PY
+vgate_assert a2 python-archive tools/gate/spec-support/live-persistence.pyar assert-a2-python-01
 
 vgate_run rb2 -- --profile '$RUN_DIR/prof.virelaivm' --cvc-file '$RUN_DIR/prof.virelaivm/share' \
   --overlay-base '$RUN_DIR/base.img' --rollback-update \
@@ -570,14 +267,7 @@ vgate_run rb2 -- --profile '$RUN_DIR/prof.virelaivm' --cvc-file '$RUN_DIR/prof.v
 vgate_assert rb2 output-contains 'apply-update: rollback restored'
 vgate_assert rb2 serial-contains 'version=dev'
 vgate_assert rb2 serial-absent 'version=m115g-b'
-vgate_assert rb2 python <<'PY'
-import hashlib, os, sys
-run = os.environ["RUN_DIR"]
-h = lambda p: hashlib.sha256(open(p, "rb").read()).hexdigest()
-if h(os.path.join(run, "base.img")) != h("artifacts/disk.img"):
-    sys.exit("rollback did not restore the pre-update base")
-print("rb2: rollback restored the original base image")
-PY
+vgate_assert rb2 python-archive tools/gate/spec-support/live-persistence.pyar assert-rb2-python-01
 
 # --- Iteration 3 -------------------------------------------------------------
 vgate_file script-j3.txt <<'EOF'
@@ -610,17 +300,7 @@ vgate_assert j3 output-contains 'VSOCK-CTL: reply ok=true verb=suspend'
 vgate_assert j3 serial-exact 'vsock-ctl: reply id=1 ok=true' 1
 vgate_assert j3 serial-absent 'suspend: ok'
 vgate_assert j3 serial-absent '[EXC]'
-vgate_assert j3 python <<'PY'
-import os
-from pathlib import Path
-prof = Path(os.environ["RUN_DIR"]) / "prof.virelaivm"
-state = prof / "saved-state" / "state.vzsave"
-assert state.exists() and state.stat().st_size > 0, "no saved machine state"
-snap = prof / "share" / "SNAPSHOTS" / "J-3.vzsave"
-assert snap.exists() and snap.stat().st_size > 0, "no named snapshot"
-mark = (prof / "share" / "SUSPEND.MARK").read_text()
-assert mark.strip() == "virelai-suspend-request/1 seq=3", mark
-PY
+vgate_assert j3 python-archive tools/gate/spec-support/live-persistence.pyar assert-j3-python-01
 
 vgate_run r3 -- --resume '$RUN_DIR/prof.virelaivm' --virtio-fs '$RUN_DIR/prof.virelaivm/share' \
   --overlay-base '$RUN_DIR/base.img' --vsock --vsock-ctl \
@@ -628,33 +308,7 @@ vgate_run r3 -- --resume '$RUN_DIR/prof.virelaivm' --virtio-fs '$RUN_DIR/prof.vi
   --script-expect 'resumed-k3' --timeout 120
 vgate_allow_rc r3 0 1
 vgate_assert r3 output-contains 'SUSPEND-RESUME: armed state='
-vgate_assert r3 python <<'PY'
-import os, re, sys
-from pathlib import Path
-run = Path(os.environ["RUN_DIR"])
-prof = run / "prof.virelaivm"
-out = Path(os.environ["RUN_DIR"], "run-%s.out" % os.environ["VG_TAG"]).read_bytes()
-sp = Path(os.environ["VG_SER"])
-serial = sp.read_bytes() if sp.exists() else b""
-assert b"VirelaiOS kernel has seized control." not in serial, "a restore never boots"
-if b"SUSPEND-RESUME: restore refused code=12" in out:
-    print("bound: restoreMachineStateFrom -> VZErrorDomain Code=12 (M119e)")
-    sys.exit(0)
-assert b"SUSPEND-RESUME: restored" in out, out[-800:]
-for needle in (b"vsock-ctl: closed", b"post-n=13", b"clip: jp-clip-3"):
-    assert needle in serial, (needle, serial[-1500:])
-ctl_positive = all(x in serial for x in (b"vsock-ctl: reply id=1 ok=true", b"suspend: ok"))
-ctl_negative = all(x in serial for x in (b"vsock-ctl: reply timeout", b"suspend: io_error"))
-assert ctl_positive != ctl_negative, "exactly one ctl restore outcome must be proven"
-save_ser = (run / "vm-serial-j3.log").read_bytes()
-def cksum(ser, name):
-    m = re.search(rb"vf: cat (disk:)?%s size=(\d+)[\s\S]*?cksum=0x([0-9a-f]{4})" % re.escape(name), ser)
-    assert m, (name, ser[-1500:])
-    return m.group(2), m.group(3)
-assert cksum(save_ser, b"JP-DISK.TXT") == cksum(serial, b"JP-DISK.TXT"), "/disk bytes changed"
-assert cksum(save_ser, b"JP-HOST.TXT") == cksum(serial, b"JP-HOST.TXT"), "/host bytes changed"
-print("r3: state + /disk + /host bytes intact; ctl outcome", "positive reply" if ctl_positive else "cross-process timeout")
-PY
+vgate_assert r3 python-archive tools/gate/spec-support/live-persistence.pyar assert-r3-python-01
 
 vgate_run st3 -- --profile '$RUN_DIR/prof.virelaivm' --cvc-file '$RUN_DIR/prof.virelaivm/share' \
   --overlay-base '$RUN_DIR/base.img' \
@@ -671,20 +325,7 @@ vgate_run a3 -- --profile '$RUN_DIR/prof.virelaivm' --cvc-file '$RUN_DIR/prof.vi
 vgate_assert a3 output-contains 'apply-update: applied version=m115g-b'
 vgate_assert a3 serial-contains 'version=m115g-b'
 vgate_assert a3 serial-absent 'version=dev'
-vgate_assert a3 python <<'PY'
-import hashlib, os, sys
-run = os.environ["RUN_DIR"]
-share = os.path.join(run, "prof.virelaivm", "share")
-h = lambda p: hashlib.sha256(open(p, "rb").read()).hexdigest()
-applied = os.path.join(share, "UPDATE.APPLIED")
-if not os.path.isdir(applied):
-    sys.exit("applied set was not renamed to UPDATE.APPLIED")
-if h(os.path.join(run, "base.img")) != h(os.path.join(applied, "OS.IMG")):
-    sys.exit("base.img != staged OS.IMG")
-if h(os.path.join(run, "base.img.prev")) != h("artifacts/disk.img"):
-    sys.exit("base.img.prev is not the pre-update image")
-print("a3: third apply swapped the base")
-PY
+vgate_assert a3 python-archive tools/gate/spec-support/live-persistence.pyar assert-a3-python-01
 
 vgate_run rb3 -- --profile '$RUN_DIR/prof.virelaivm' --cvc-file '$RUN_DIR/prof.virelaivm/share' \
   --overlay-base '$RUN_DIR/base.img' --rollback-update \
@@ -692,11 +333,4 @@ vgate_run rb3 -- --profile '$RUN_DIR/prof.virelaivm' --cvc-file '$RUN_DIR/prof.v
 vgate_assert rb3 output-contains 'apply-update: rollback restored'
 vgate_assert rb3 serial-contains 'version=dev'
 vgate_assert rb3 serial-absent 'version=m115g-b'
-vgate_assert rb3 python <<'PY'
-import hashlib, os, sys
-run = os.environ["RUN_DIR"]
-h = lambda p: hashlib.sha256(open(p, "rb").read()).hexdigest()
-if h(os.path.join(run, "base.img")) != h("artifacts/disk.img"):
-    sys.exit("rollback did not restore the pre-update base")
-print("rb3: rollback restored the original base image — K=3 complete")
-PY
+vgate_assert rb3 python-archive tools/gate/spec-support/live-persistence.pyar assert-rb3-python-01

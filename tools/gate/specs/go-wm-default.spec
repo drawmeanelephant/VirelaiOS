@@ -74,18 +74,7 @@ vgate_name go-wm-default "issue #1298 M59 / M71f #1565: a DEFAULT boot seats the
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_setup_python <<'PY'
-import runpy
-runpy.run_path("tests/fixtures/desktop/m91/fresh.py")["stage"]({
-    "GOTABWM": "build-gotabwm.sh", "GOSH": "build-gosh.sh",
-    "GOCALC": "build-gocalc.sh", "GOSET": "build-goset.sh",
-    "GOTERM": "build-goterm.sh", "GOEDIT": "build-goedit.sh",
-    "NOTE": "build-note.sh",
-    # M122b (#2571): the first-boot tour — staged so boot 19's live
-    # first-boot branch can exec it; the demo boots never reach it.
-    "GOWELCOME": "build-gowelcome.sh",
-})
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-wm-default.pyar setup-01
 
 # Boot 01, stage 1: forwarded once the seat holds its window and is WAITING for
 # the blur, so `dui focus 0` (the fixed terminal window) hands focus away and
@@ -138,59 +127,9 @@ EOF
 # fixture. "Untouched" stays true of the SETTINGS/SESSION state, which is
 # what this spec's boots actually pin. A daily session never stages this file
 # and gets the live seat (go-wm-seat run 05 proves that path end to end).
-vgate_setup_python <<'PY'
-import os
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-with open(os.path.join(share, "GOTABWM.DEMO"), "w") as f:
-    f.write("demo\n")
-print("seeded GOTABWM.DEMO (seat demo mode: bounded choreography)")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-wm-default.pyar setup-02
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOTABWM.ELF")
-if not os.path.exists(src):
-    sys.exit("GOTABWM.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-gotabwm.sh")
-shutil.copy(src, os.path.join(share, "GOTABWM.ELF"))
-print("staged GOTABWM.ELF into share (%d bytes)" %
-      os.path.getsize(os.path.join(share, "GOTABWM.ELF")))
-src = os.path.join(".build", "go", "GOSH.ELF")
-if not os.path.exists(src):
-    sys.exit("GOSH.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-gosh.sh")
-shutil.copy(src, os.path.join(share, "GOSH.ELF"))
-print("staged GOSH.ELF into share (%d bytes)" %
-      os.path.getsize(os.path.join(share, "GOSH.ELF")))
-src = os.path.join(".build", "go", "GOCALC.ELF")
-if not os.path.exists(src):
-    sys.exit("GOCALC.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-gocalc.sh")
-shutil.copy(src, os.path.join(share, "GOCALC.ELF"))
-print("staged GOCALC.ELF into share (%d bytes)" %
-      os.path.getsize(os.path.join(share, "GOCALC.ELF")))
-# M71f (#1565): the panel boot 01 launches from the catalogue. It must be
-# staged, or the launcher's exec is the honest `launcher missing` path.
-src = os.path.join(".build", "go", "GOSET.ELF")
-if not os.path.exists(src):
-    sys.exit("GOSET.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-goset.sh")
-shutil.copy(src, os.path.join(share, "GOSET.ELF"))
-print("staged GOSET.ELF into share (%d bytes)" %
-      os.path.getsize(os.path.join(share, "GOSET.ELF")))
-# No SETTINGS.TXT: boot 01 must run on the COMPILED default. That is the
-# whole point -- staging a settings file here would test the setting, not
-# the flip. It is also what makes the panel's FIRST save a create.
-if os.path.exists(os.path.join(share, "SETTINGS.TXT")):
-    sys.exit("SETTINGS.TXT already present in the share; boot 01 must boot "
-             "with no persisted `wm`")
-if os.path.exists(os.path.join(share, "SESSION.TABS")):
-    sys.exit("SESSION.TABS already present in the share; boot 01 must prove "
-             "the missing-session first-boot branch")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-wm-default.pyar setup-03
 
 # M81g (#1767): the documents selection the snapshot carries, seeded here on
 # the HOST share. The seat's capture lists /host/DOCS and takes the first
@@ -199,19 +138,7 @@ PY
 # the monitor's `vf` verbs because the seat only READS this directory here —
 # the restore writes through the EL0 file ABI, and vf's own trust gate is not
 # part of what this card is testing.
-vgate_setup_python <<'PY'
-import os
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-docs = os.path.join(share, "DOCS")
-os.makedirs(docs, exist_ok=True)
-bodies = {"NOTE.TXT": b"m81g snapshot document one\n",
-          "SECOND.TXT": b"m81g snapshot document two\n"}
-for name, body in bodies.items():
-    with open(os.path.join(docs, name), "wb") as fh:
-        fh.write(body)
-print("seeded DOCS/{%s} for the M81g documents selection" % ", ".join(sorted(bodies)))
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-wm-default.pyar setup-04
 
 # The kernel's compiled table with `wm=tabwm` (boot 04's corrupt-file heal).
 # The accepted-but-unseeded idle_minutes row is absent by design.
@@ -233,14 +160,7 @@ EOF
 # notify_dnd and timezone rows (all accepted-but-unseeded, shown with their
 # defaults, in Display() order). Generate from the kernel fixture to keep its
 # trailing prompt space exact.
-vgate_setup_python <<'PY'
-import os
-rd = os.environ["RUN_DIR"]
-with open(os.path.join(rd, "settings-healed.expected"), "rb") as src:
-    body = src.read()
-with open(os.path.join(rd, "settings-panel.expected"), "wb") as dst:
-    dst.write(body + b"idle_minutes=5\nnotify_dnd=off\ntimezone=UTC\n")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-wm-default.pyar setup-05
 
 # M81g (#1767): the settings table the SNAPSHOT carries, and the one the
 # restore must put back byte-exact. It differs from settings-healed.expected in
@@ -384,54 +304,7 @@ vgate_assert 01 serial-absent 'exited status=139'
 # dock set is the 10 rows the sexiburger manifest pin claims. The v2 tail's
 # SEMANTICS (argv/caps/opens) are host-tested in user/go/gotabwm/apps_test.go
 # and read live by go-dogfood; this is the share-side half.
-vgate_assert 01 python <<'PY'
-import os, sys
-
-share = os.environ["VG_SHARE"]
-text = open(os.path.join(share, "APPS.TXT"), encoding="utf-8").read()
-rows = [ln for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
-if len(rows) != 32:
-    sys.exit("manifest has %d rows, want 32 (the pin went stale at 29: "
-             "M132b #2753's nine reservation rows, then #3192 GOMAIL and "
-             "#3212 GOA11Y shipped unpinned, and M201d #3455 adds "
-             "GOPAINT's row; dock is 10 since M208a #3822 docked "
-             "GOMAIL)" % len(rows))
-dock = 0
-v2 = 0
-for ln in rows:
-    f = [x.strip() for x in ln.split("|")]
-    if len(f) < 2 or not f[0] or not f[1]:
-        sys.exit("row lost its positional fields: %r" % ln)
-    if len(f) > 3 and f[3] == "dock=true":
-        dock += 1
-    if f[4:]:
-        # A v2 tail only exists past field 4, and field 4 is the dock flag in
-        # every reader. An undocked row that skipped it put its `v=` where the
-        # dock flag goes: the row still parsed, but its version was invisible
-        # and its tail was read as fields the schema does not define. This is
-        # the one shape error a v1 reader cannot report, so it is reported
-        # here.
-        if len(f) < 5 or f[3] not in ("dock=true", "dock=false"):
-            sys.exit("row has a v2 tail but not all four positional fields "
-                     "(field 4 must be dock=true|dock=false): %r" % ln)
-        if f[4].split("=", 1)[0] != "v":
-            sys.exit("a v2 row must declare its version first: %r" % ln)
-    for tail in f[4:]:
-        if not tail or "=" not in tail:
-            sys.exit("trailing field is not key=value: %r" % ln)
-        if tail.split("=", 1)[0] == "v":
-            if tail != "v=2":
-                sys.exit("unexpected row version: %r" % ln)
-            v2 += 1
-if dock != 10:
-    sys.exit("dock rows = %d, want 10 (the pin went stale at 9: M208a "
-             "#3822 docked GOMAIL — the count the sexiburger pin "
-             "claims)" % dock)
-if v2 == 0:
-    sys.exit("no row declares v=2: this is the v1 file, not the v2 schema")
-print("share APPS.TXT: %d rows, %d docked, %d rows at v=2, %d bytes"
-      % (len(rows), dock, v2, len(text.encode())))
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/go-wm-default.pyar assert-01-python-01
 
 # card #3034 (ADR 0007 X4): the two typed GOSET legs are the keystroke-to-
 # glyph path — every key the kernel fans to the seat (kind 21) opens the M53
@@ -439,85 +312,11 @@ PY
 # The LAST `wm` row is script3's dump, taken after both legs landed; its
 # lat_max_us is the worst keystroke wait of the whole boot. 250000 us is the
 # proposed bound — the heartbeat path alone would show ~1 s.
-vgate_assert 01 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"]).read()
-rows = [l for l in ser.splitlines() if "wm: rate window_ms=" in l]
-if not rows:
-    sys.exit("no 'wm: rate' row in the serial log — the wm dump never ran")
-row = rows[-1]
-
-def field(name):
-    m = re.search(name + r"=(\d+)", row)
-    if not m:
-        sys.exit("field %s missing from: %s" % (name, row))
-    return int(m.group(1))
-
-lat_n = field("lat_n")
-lat_max_us = field("lat_max_us")
-if lat_n < 1:
-    sys.exit("no input->present latency sample recorded: %s" % row)
-if lat_max_us >= 250000:
-    sys.exit("lat_max_us=%d not under 250000 — a keystroke still waited "
-             "heartbeat-scale for its present: %s" % (lat_max_us, row))
-print("card #3034: typed-key latency lat_n=%d lat_max_us=%d (< 250000)"
-      % (lat_n, lat_max_us))
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/go-wm-default.pyar assert-01-python-02
 
 # The prompt capture happens before the first-boot GOSH tab's bounded single-
 # tab close. Count the green prompt glyphs to prove it reached scanout.
-vgate_assert 01 snapshot 'screen-after' <<'PY'
-import sys, zlib, struct
-path = sys.argv[1]
-d = open(path, 'rb').read()
-assert d[:8] == b'\x89PNG\r\n\x1a\n', "not a PNG"
-pos = 8; idat = b''; w = h = ct = 0
-while pos < len(d):
-    ln, typ = struct.unpack('>I4s', d[pos:pos+8])
-    data = d[pos+8:pos+8+ln]
-    if typ == b'IHDR':
-        w, h, bd, ct = struct.unpack('>IIBB', data[:10])
-    elif typ == b'IDAT':
-        idat += data
-    pos += 12 + ln
-raw = zlib.decompress(idat)
-bpp = 4 if ct == 6 else 3
-stride = w * bpp
-out = bytearray(); prev = bytearray(stride); i = 0
-for y in range(h):
-    f = raw[i]; i += 1
-    line = bytearray(raw[i:i+stride]); i += stride
-    if f == 1:
-        for x in range(bpp, stride): line[x] = (line[x] + line[x-bpp]) & 0xff
-    elif f == 2:
-        for x in range(stride): line[x] = (line[x] + prev[x]) & 0xff
-    elif f == 3:
-        for x in range(stride):
-            a = line[x-bpp] if x >= bpp else 0
-            line[x] = (line[x] + ((a + prev[x]) >> 1)) & 0xff
-    elif f == 4:
-        for x in range(stride):
-            a = line[x-bpp] if x >= bpp else 0
-            b = prev[x]; c = prev[x-bpp] if x >= bpp else 0
-            p = a + b - c
-            pa, pb, pc = abs(p-a), abs(p-b), abs(p-c)
-            pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
-            line[x] = (line[x] + pr) & 0xff
-    out += line
-    prev = line
-def px(x, y):
-    k = (y * w + x) * bpp
-    return out[k], out[k+1], out[k+2]
-scale = w / 1280.0
-green = 0
-for y in range(int(39 * scale), int(52 * scale)):
-    for x in range(int(1 * scale), int(56 * scale)):
-        r, g, b = px(x, y)
-        if g > r + 30 and g > b + 30:
-            green += 1
-print("first-boot terminal-green pixels: %d" % green)
-assert green >= 200, ("first-boot GOSH prompt absent from scanout (%d pixels)" % green)
-PY
+vgate_assert 01 snapshot-archive 'screen-after' tools/gate/spec-support/go-wm-default.pyar assert-01-snapshot-01
 
 # --- boot 02: the PANEL's `wm=tabwm` from boot 01 -> the Zig fallback seat ---
 # The vf rm is load-bearing: boot 01's scripted GOCALC lands mid-choreography
@@ -615,14 +414,7 @@ vgate_assert 04 serial-absent 'exited status=139'
 vgate_assert 04 share-equals SETTINGS.TXT settings-healed.expected
 # The publish consumed its temp: a crash-safe save leaves no SETTINGS.TXT~
 # on the share (the rename is the publish).
-vgate_assert 04 python <<'PY'
-import os, sys
-share = os.environ["VG_SHARE"]
-stale = os.path.join(share, "SETTINGS.TXT~")
-if os.path.exists(stale):
-    sys.exit("SETTINGS.TXT~ survived the publish - the rename did not run")
-print("crash-safe publish left no SETTINGS.TXT~ on the share")
-PY
+vgate_assert 04 python-archive tools/gate/spec-support/go-wm-default.pyar assert-04-python-01
 
 # ---------------------------------------------------------------------------
 # M81g (#1767): the snapshot bundle, and the restore DRILL
@@ -720,66 +512,12 @@ vgate_assert 06 serial-contains 'rx-m81g-snapshot-staged'
 vgate_assert 06 serial-absent '[EXC] parking:'
 vgate_assert 06 serial-absent 'exited status=139'
 # The publish consumed its temp, like every other safe publish in this spec.
-vgate_assert 06 python <<'PY'
-import os, sys
-share = os.environ["VG_SHARE"]
-stale = os.path.join(share, "SNAPSHOT.BUNDLE~")
-if os.path.exists(stale):
-    sys.exit("SNAPSHOT.BUNDLE~ survived the publish - the rename did not run")
-print("crash-safe bundle publish left no SNAPSHOT.BUNDLE~ on the share")
-PY
+vgate_assert 06 python-archive tools/gate/spec-support/go-wm-default.pyar assert-06-python-01
 # The bundle's shape, read on the HOST: the header carries the entry count, and
 # the selection is settings + the session strip + both documents. The byte
 # count is checked against the file's real size, so the marker's `bytes=` is
 # held to what actually landed rather than trusted.
-vgate_assert 06 python <<'PY'
-import os, re, sys
-share = os.environ["VG_SHARE"]
-rd = os.environ["RUN_DIR"]
-serial = open(os.environ.get("VG_SER") or
-              os.path.join(rd, "vm-serial-06.log"), "rb").read()
-path = os.path.join(share, "SNAPSHOT.BUNDLE")
-if not os.path.exists(path):
-    sys.exit("no SNAPSHOT.BUNDLE on the share - the seat published nothing")
-raw = open(path, "rb").read()
-nl = raw.index(b"\n")
-if raw[:nl] != b"#vb1 4":
-    print("bundle header is %r, want b'#vb1 4' (settings+session+2 docs)" % raw[:nl])
-    sys.exit(1)
-m = re.search(rb"gotabwm: snapshot saved bytes=(\d+) entries=(\d+) docs=(\d+)", serial)
-if not m:
-    sys.exit("the seat printed no `snapshot saved` marker")
-if int(m.group(1)) != len(raw):
-    print("the marker claims %s bytes, the file is %d" % (m.group(1).decode(), len(raw)))
-    sys.exit(1)
-if (int(m.group(2)), int(m.group(3))) != (4, 2):
-    print("marker says entries=%s docs=%s, want 4 and 2"
-          % (m.group(2).decode(), m.group(3).decode()))
-    sys.exit(1)
-for name in (b"settings ", b"session ", b"docs/NOTE.TXT ", b"docs/SECOND.TXT "):
-    if name not in raw:
-        print("the bundle does not carry a %r entry" % name)
-        sys.exit(1)
-# And the two document BODIES are the seeded bytes: the capture really read
-# /host/DOCS off the share rather than naming the entries and inventing them.
-# (The documents' RESTORE is proven in go-selftest, where the guest rehydrates
-# them and the host compares OUT/RESTORED/docs/* against the seeded inputs.)
-rest = raw[raw.index(b"\n") + 1:]
-for _ in range(4):
-    eol = rest.index(b"\n")
-    name, _, count = rest[:eol].partition(b" ")
-    body = rest[eol + 1:eol + 1 + int(count)]
-    rest = rest[eol + 1 + int(count):]
-    if name == b"docs/NOTE.TXT" and body != b"m81g snapshot document one\n":
-        print("the bundle's NOTE.TXT body is %r, not the seeded bytes" % body)
-        sys.exit(1)
-    if name == b"docs/SECOND.TXT" and body != b"m81g snapshot document two\n":
-        print("the bundle's SECOND.TXT body is %r, not the seeded bytes" % body)
-        sys.exit(1)
-print("bundle on the share: %d bytes, header `#vb1 4`, entries settings+session"
-      "+2 docs whose bodies are the seeded files (the marker agreed with the "
-      "file)" % len(raw))
-PY
+vgate_assert 06 python-archive tools/gate/spec-support/go-wm-default.pyar assert-06-python-02
 
 # Boot 07: the drill's positive half. The seat finds the one-shot request,
 # rehydrates the share, and the boot then reads the restored files through its
@@ -817,25 +555,7 @@ vgate_assert 07 share-equals SETTINGS.TXT settings-snapshot.expected
 # at all. Boats 07 and 08 deliberately re-stage the request, so the FILE is
 # legitimately present at their end; what has to hold is that the seat had
 # already consumed it. Boot 09 is where the file's ABSENCE is the evidence.
-vgate_assert 07 python <<'PY'
-import os, sys
-rd = os.environ["RUN_DIR"]
-serial = open(os.environ.get("VG_SER") or
-              os.path.join(rd, "vm-serial-07.log"), "rb").read().splitlines()
-def line_of(needle):
-    for i, l in enumerate(serial):
-        if needle in l:
-            return i
-    sys.exit("the serial has no %r line" % needle)
-restore = line_of(b"gotabwm: snapshot restore bytes=")
-rearm = line_of(b"write SNAPSHOT.RESTORE 1")
-if restore >= rearm:
-    print("the restore is at serial line %d but the request was re-armed at %d - "
-          "the corruption would have landed BEFORE the restore" % (restore, rearm))
-    sys.exit(1)
-print("restore (line %d) preceded this boot's re-arm of the request (line %d), "
-      "so the seat had already consumed it" % (restore, rearm))
-PY
+vgate_assert 07 python-archive tools/gate/spec-support/go-wm-default.pyar assert-07-python-01
 vgate_assert 07 serial-absent '[EXC] parking:'
 vgate_assert 07 serial-absent 'exited status=139'
 # 07's script then staged the corruption and re-armed the request for boot 08.
@@ -868,25 +588,7 @@ vgate_assert 08 serial-contains 'gotabwm: tokens theme=light'
 vgate_assert 08 share-equals SETTINGS.TXT settings-snapshot.expected
 # Same ordering evidence as boot 07: the refusal is the seat's, and it happened
 # before this boot's script re-armed the request for boot 09.
-vgate_assert 08 python <<'PY'
-import os, sys
-rd = os.environ["RUN_DIR"]
-serial = open(os.environ.get("VG_SER") or
-              os.path.join(rd, "vm-serial-08.log"), "rb").read().splitlines()
-def line_of(needle):
-    for i, l in enumerate(serial):
-        if needle in l:
-            return i
-    sys.exit("the serial has no %r line" % needle)
-refusal = line_of(b"gotabwm: snapshot bad")
-rearm = line_of(b"write SNAPSHOT.RESTORE 1")
-if refusal >= rearm:
-    print("the refusal is at serial line %d but the request was re-armed at %d"
-          % (refusal, rearm))
-    sys.exit(1)
-print("refusal (line %d) preceded this boot's re-arm of the request (line %d)"
-      % (refusal, rearm))
-PY
+vgate_assert 08 python-archive tools/gate/spec-support/go-wm-default.pyar assert-08-python-01
 vgate_assert 08 serial-absent 'gotabwm: snapshot restore'
 vgate_assert 08 serial-absent '[EXC] parking:'
 vgate_assert 08 serial-absent 'exited status=139'
@@ -919,15 +621,7 @@ vgate_assert 09 serial-absent 'exited status=139'
 # absent bundle, and boot 09's own script arms nothing — so a request left on
 # the share would mean the seat does not consume it, and a bad bundle could
 # refuse on every later boot.
-vgate_assert 09 python <<'PY'
-import os, sys
-share = os.environ["VG_SHARE"]
-if os.path.exists(os.path.join(share, "SNAPSHOT.RESTORE")):
-    sys.exit("SNAPSHOT.RESTORE is still on the share after boot 09 consumed it "
-             "- the request is not one-shot")
-print("the restore request is a ONE-SHOT: consumed by the boot 09 refusal, "
-      "and boot 09 armed nothing, so it is gone from the share")
-PY
+vgate_assert 09 python-archive tools/gate/spec-support/go-wm-default.pyar assert-09-python-01
 
 # Between-run pin for boot 10 (M120b #2559): the session file a boot
 # restores is LIVE now — every backed row re-execs — so the file is staged
@@ -937,17 +631,7 @@ PY
 # marker still fires, the starter stays suppressed, and the re-exec itself
 # provides the subscribed calculator the proof needs — a scripted second
 # exec would double it (gocalc: open id= is asserted exactly once).
-vgate_assert 09 python <<'PY'
-import os
-share = os.environ["VG_SHARE"]
-session = (bytes([2, 1, 1, 0, 0, 0]) +
-           b"Calc".ljust(32, b"\0") + bytes([0]) + bytes(12) +
-           b"GOCALC.ELF".ljust(24, b"\0"))
-with open(os.path.join(share, "SESSION.TABS"), "wb") as f:
-    f.write(session)
-print("between-run pin: SESSION.TABS = one backed Calc row for boot 10 "
-      "(restored session -> live re-exec, not a scripted duplicate)")
-PY
+vgate_assert 09 python-archive tools/gate/spec-support/go-wm-default.pyar assert-09-python-02
 
 # --- M82b (#1769): settings broadcast reaches a live second app -------------
 # A persisted session means the rebooted default seat does not auto-open the
@@ -1007,25 +691,7 @@ vgate_assert 10 serial-absent 'gocalc: close'
 vgate_assert 10 serial-absent 'gocalc OK'
 vgate_assert 10 serial-absent '[EXC] parking:'
 vgate_assert 10 serial-absent 'exited status=139'
-vgate_assert 10 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-patterns = [
-    "gocalc: settings subscribed key=theme",
-    "goset: set theme=light",
-    "goset: saved ",
-    "gotabwm: settings broadcast key=theme listeners=1",
-    "gocalc: settings repaint key=theme value=light",
-]
-positions = [ser.find(p) for p in patterns]
-if any(p < 0 for p in positions) or positions != sorted(positions):
-    sys.exit("settings propagation out of order: " + repr(list(zip(patterns, positions))))
-if ser.count("gocalc: open id=") != 1:
-    sys.exit("calculator restarted: saw %d open markers" % ser.count("gocalc: open id="))
-if not re.search(r"gotabwm: settings broadcast key=theme listeners=1", ser):
-    sys.exit("seat did not deliver to exactly one subscriber")
-print("settings publication reached one live subscriber and repainted without restart")
-PY
+vgate_assert 10 python-archive tools/gate/spec-support/go-wm-default.pyar assert-10-python-01
 
 # Between-run pin for boot 11 (#3972): the typed GOSET leg must meet a
 # session WITHOUT a Settings row — a session-restored GOSET prints its own
@@ -1034,17 +700,7 @@ PY
 # `goset: discard dle_minutes=7`). One Calc row — boot 10's pin bytes —
 # makes the restore deterministic AND guarantees `session live` fires for
 # script2's re-anchored gate.
-vgate_assert 10 python <<'PY'
-import os
-share = os.environ["VG_SHARE"]
-session = (bytes([2, 1, 1, 0, 0, 0]) +
-           b"Calc".ljust(32, b"\0") + bytes([0]) + bytes(12) +
-           b"GOCALC.ELF".ljust(24, b"\0"))
-with open(os.path.join(share, "SESSION.TABS"), "wb") as f:
-    f.write(session)
-print("between-run pin: SESSION.TABS = one Calc row for boot 11 "
-      "(no session-restored GOSET to race the typed panel)")
-PY
+vgate_assert 10 python-archive tools/gate/spec-support/go-wm-default.pyar assert-10-python-02
 
 # M83f (#1779): one typed GOSET edit, one safe publish, then a fresh boot
 # reads the value. Boot 01 keeps its proven wm/layout choreography; running a
@@ -1104,17 +760,7 @@ vgate_assert 12 serial-absent 'exited status=139'
 # typed GOSET leg needs a session with no Settings row (a restored GOSET
 # would re-arm the typist mid-fan-out) and a deterministic `session
 # live` for the panel exec's gate.
-vgate_assert 12 python <<'PY'
-import os
-share = os.environ["VG_SHARE"]
-session = (bytes([2, 1, 1, 0, 0, 0]) +
-           b"Calc".ljust(32, b"\0") + bytes([0]) + bytes(12) +
-           b"GOCALC.ELF".ljust(24, b"\0"))
-with open(os.path.join(share, "SESSION.TABS"), "wb") as f:
-    f.write(session)
-print("between-run pin: SESSION.TABS = one Calc row for boot 13 "
-      "(no session-restored GOSET to race the typed panel)")
-PY
+vgate_assert 12 python-archive tools/gate/spec-support/go-wm-default.pyar assert-12-python-01
 
 # --- M82d2 (#1785): notifications policy, the persisted halves --------------
 # Boots 13-16 prove what a restart must not lose or resurrect wrongly.
@@ -1141,17 +787,7 @@ PY
 # The empty history the heal publishes, computed on the host from the codec's
 # documented layout: magic "VNH" + version 1, a zero count, then the FNV-1a 32
 # of those five bytes, little-endian (user/go/gotabwm/notify_policy.go).
-vgate_setup_python <<'PY'
-import os
-rd = os.environ["RUN_DIR"]
-body = b"VNH\x01\x00"
-h = 2166136261
-for c in body:
-    h ^= c
-    h = (h * 16777619) & 0xffffffff
-with open(os.path.join(rd, "notify-empty.expected"), "wb") as dst:
-    dst.write(body + h.to_bytes(4, "little"))
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-wm-default.pyar setup-06
 
 vgate_file script-13-focus.txt <<'EOF'
 dui focus 0
@@ -1189,19 +825,7 @@ vgate_assert 13 serial-absent 'gotabwm: notify dnd=on via=boot'
 vgate_assert 13 serial-absent 'gotabwm: notify history'
 vgate_assert 13 serial-absent '[EXC] parking:'
 vgate_assert 13 serial-absent 'exited status=139'
-vgate_assert 13 python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-patterns = [
-    "goset: set notify_dnd=on",
-    "goset: saved ",
-    "gotabwm: notify dnd=on via=settings",
-]
-positions = [ser.find(p) for p in patterns]
-if any(p < 0 for p in positions) or positions != sorted(positions):
-    sys.exit("DND publication out of order: " + repr(list(zip(patterns, positions))))
-print("notify_dnd: typed edit -> safe save -> live seat applied it, in that order")
-PY
+vgate_assert 13 python-archive tools/gate/spec-support/go-wm-default.pyar assert-13-python-01
 
 vgate_file script-14.txt <<'EOF'
 settings get notify_dnd
@@ -1231,28 +855,7 @@ vgate_assert 14 serial-contains 'rx-m82d2-history-staged'
 vgate_assert 14 serial-absent 'gotabwm: notify history'
 vgate_assert 14 serial-absent '[EXC] parking:'
 vgate_assert 14 serial-absent 'exited status=139'
-vgate_assert 14 python <<'PY'
-import os, sys
-rd = os.environ["RUN_DIR"]
-ser = open(os.environ["VG_SER"], errors="replace").read().splitlines()
-def line_of(prefix):
-    for i, l in enumerate(ser):
-        if prefix in l:
-            return i
-    sys.exit("the serial has no %r line" % prefix)
-dnd = line_of("gotabwm: notify dnd=on via=boot")
-mode = line_of("gotabwm: mode ")
-stage = line_of("vf: open NOTIFY.HIST")
-if not dnd < mode < stage:
-    sys.exit("boot 14 order: dnd read %d, mode %d, corruption staged %d" % (dnd, mode, stage))
-share = os.environ["VG_SHARE"]
-size = os.path.getsize(os.path.join(share, "NOTIFY.HIST"))
-if size != 64:
-    sys.exit("NOTIFY.HIST is %d bytes, want the 64 staged probe bytes" % size)
-print("DND read from the persisted key (line %d) before the loop (mode line %d); "
-      "the 64-byte corrupt history was staged after the seat's look (line %d)"
-      % (dnd, mode, stage))
-PY
+vgate_assert 14 python-archive tools/gate/spec-support/go-wm-default.pyar assert-14-python-01
 
 # The run must reach the seat's first PRESENT before it ends, or the "healed
 # before the first paint" order below has nothing to compare: the run ends on
@@ -1290,31 +893,7 @@ vgate_assert 15 serial-absent '[EXC] parking:'
 vgate_assert 15 serial-absent 'exited status=139'
 # The healed file, byte-exact: a valid EMPTY history, never a partial one.
 vgate_assert 15 share-equals NOTIFY.HIST notify-empty.expected
-vgate_assert 15 python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], errors="replace").read().splitlines()
-def line_of(prefix):
-    for i, l in enumerate(ser):
-        if prefix in l:
-            return i
-    sys.exit("the serial has no %r line" % prefix)
-bad = line_of("gotabwm: notify history bad")
-healed = line_of("gotabwm: notify history healed")
-mode = line_of("gotabwm: mode ")
-tick = line_of("gotabwm: tick")
-present = line_of("gotabwm: present")
-if not bad < healed < mode:
-    sys.exit("refuse/heal order: bad %d, healed %d, mode %d" % (bad, healed, mode))
-if not healed < tick or not healed < present:
-    sys.exit("the heal (line %d) did not precede the first tick (%d) / present (%d)"
-             % (healed, tick, present))
-share = os.environ["VG_SHARE"]
-if os.path.exists(os.path.join(share, "NOTIFY.HIST~")):
-    sys.exit("NOTIFY.HIST~ survived the publish - the rename did not run")
-print("history refused (line %d) and healed (line %d) before the first paint "
-      "(tick line %d, present line %d); no NOTIFY.HIST~ left on the share"
-      % (bad, healed, tick, present))
-PY
+vgate_assert 15 python-archive tools/gate/spec-support/go-wm-default.pyar assert-15-python-01
 
 vgate_file script-16.txt <<'EOF'
 echo rx-m82d2-healed-ok
@@ -1342,17 +921,7 @@ vgate_assert 16 share-equals NOTIFY.HIST notify-empty.expected
 # the typed GOSET leg needs a session with no Settings row (a restored
 # GOSET would re-arm the typist mid-fan-out) and a deterministic
 # `session live` for the panel exec's gate.
-vgate_assert 16 python <<'PY'
-import os
-share = os.environ["VG_SHARE"]
-session = (bytes([2, 1, 1, 0, 0, 0]) +
-           b"Calc".ljust(32, b"\0") + bytes([0]) + bytes(12) +
-           b"GOCALC.ELF".ljust(24, b"\0"))
-with open(os.path.join(share, "SESSION.TABS"), "wb") as f:
-    f.write(session)
-print("between-run pin: SESSION.TABS = one Calc row for boot 17 "
-      "(no session-restored GOSET to race the typed panel)")
-PY
+vgate_assert 16 python-archive tools/gate/spec-support/go-wm-default.pyar assert-16-python-01
 
 # --- M83c (#1776): the timezone row persists -------------------------------
 # Boots 17/18 are the idle_minutes pair's shape: one typed GOSET edit, one
@@ -1408,21 +977,7 @@ vgate_assert 18 serial-absent 'exited status=139'
 
 # M91: a fresh desktop-first workspace on the compiled default seat.
 # No script drives startup focus, no explicit seat exec, and no wm key.
-vgate_assert 18 python <<'PY'
-import os, pathlib, shutil
-share = pathlib.Path(os.environ["VG_SHARE"])
-fixture = pathlib.Path("tests/fixtures/desktop/m91")
-for name in ("SETTINGS.TXT", "SESSION.TABS", "GOTABWM.DEMO", "NOTIFY.HIST",
-             "HISTORY", "STARTUP.SH", "PROFILE.SH", "M91-1925.RECEIPT"):
-    (share / name).unlink(missing_ok=True)
-shutil.copyfile(fixture / "terminal.sh", share / "M91-WORKFLOW.SH")
-(share / "EDIT").mkdir(exist_ok=True)
-shutil.copyfile(fixture / "editor.txt", share / "EDIT/SEED.TXT")
-(share / "SETTINGS.TXT").write_text("#v2\nstartup_view=desktop\n")
-assert not (share / "SESSION.TABS").exists()
-assert not (share / "GOTABWM.DEMO").exists()
-print("M91: desktop-first setting, no session or demo")
-PY
+vgate_assert 18 python-archive tools/gate/spec-support/go-wm-default.pyar assert-18-python-01
 
 # VMRunner enables its injected-input watchers in script mode. This
 # observation-only echo starts AFTER the first workspace, never unblocks it.
@@ -1463,30 +1018,8 @@ vgate_assert 19 serial-absent 'gotabwm: reorder '
 vgate_assert 19 serial-absent 'dui: term sel '
 vgate_assert 19 serial-absent '[EXC] parking:'
 vgate_assert 19 serial-absent 'exited status=139'
-vgate_assert 19 python <<'PY'
-import os, pathlib, re, shutil
-share = pathlib.Path(os.environ["VG_SHARE"])
-s = pathlib.Path(os.environ["VG_SER"]).read_text(errors="replace")
-assert "exec GOTABWM.ELF" not in s and "dui focus" not in s, "hidden startup workaround"
-opened = re.search(r"goterm: open id=(\d+)", s)
-assert opened and "gotabwm: host focus id=" + opened[1] in s, "Terminal not focused"
-assert s.count("gotabwm: launcher exec ") == 1, "double launch"
-expected = pathlib.Path("tests/fixtures/desktop/m91/receipt.expected").read_bytes()
-got = (share / "M91-1925.RECEIPT").read_bytes()
-assert got == expected, (got, expected)
-out = pathlib.Path("artifacts/m91-workflow")
-suffix = os.environ.get("VIRELAI_GATE_SUFFIX", "")
-(out / ("receipt-after-stop" + suffix)).write_bytes(got)
-(out / ("receipt.expected" + suffix)).write_bytes(expected)
-shutil.copyfile(os.environ["VG_SER"], out / ("terminal" + suffix + ".log"))
-print("independent host byte comparison after VM stop: receipt matches")
-PY
-vgate_assert 19 snapshot 'menu-19-*.raw' <<'PY'
-import os, runpy, sys
-runpy.run_path("tests/fixtures/desktop/m91/menu.py")["check"](
-    sys.argv[1], "artifacts/m91-workflow/default-menu" +
-    os.environ.get("VIRELAI_GATE_SUFFIX", "") + ".png")
-PY
+vgate_assert 19 python-archive tools/gate/spec-support/go-wm-default.pyar assert-19-python-01
+vgate_assert 19 snapshot-archive 'menu-19-*.raw' tools/gate/spec-support/go-wm-default.pyar assert-19-snapshot-01
 
 # Relaunch on the SAME share, without touching the receipt or changing wm.
 # Restored tabs re-exec their recorded bins now (M120b #2559): boot 19's
@@ -1537,29 +1070,7 @@ vgate_assert 20 serial-contains 'goedit: dirty'
 vgate_assert 20 serial-contains 'goedit: saved /host/EDIT/SEED.TXT n=23'
 vgate_assert 20 serial-absent '[EXC] parking:'
 vgate_assert 20 serial-absent 'exited status=139'
-vgate_assert 20 python <<'PY'
-import os, pathlib, re, shutil
-share = pathlib.Path(os.environ["VG_SHARE"])
-fixture = pathlib.Path("tests/fixtures/desktop/m91")
-got = (share / "M91-1925.RECEIPT").read_bytes()
-assert got == (fixture / "receipt.expected").read_bytes(), "receipt changed across relaunch"
-edited = (share / "EDIT/SEED.TXT").read_bytes()
-assert edited == (fixture / "editor.expected").read_bytes(), edited
-s = pathlib.Path(os.environ["VG_SER"]).read_text(errors="replace")
-terms = re.findall(r"goterm: open id=(\d+)", s)
-# M120b (#2559): the session re-execs boot 19's Term row AND the script
-# execs another, so either of the two Terminal windows is a legal focus
-# target for the final chord.
-assert terms and any(("gotabwm: alt-tab id=" + t) in s for t in terms), \
-    "focus did not return to a real Terminal"
-assert s.index("goedit: dirty") < s.index("goedit: saved") < s.index("gotabwm: alt-tab id=")
-out = pathlib.Path("artifacts/m91-workflow")
-suffix = os.environ.get("VIRELAI_GATE_SUFFIX", "")
-(out / ("receipt-after-relaunch" + suffix)).write_bytes(got)
-(out / ("editor-saved" + suffix)).write_bytes(edited)
-shutil.copyfile(os.environ["VG_SER"], out / ("editor" + suffix + ".log"))
-print("guest read on relaunch; independent host receipt and editor comparisons match")
-PY
+vgate_assert 20 python-archive tools/gate/spec-support/go-wm-default.pyar assert-20-python-01
 
 # --- M132b (#2753) run 21: a reserved manifest row refuses its launch by name
 #
@@ -1572,15 +1083,7 @@ PY
 # between boots so the availability probe admits the row at open, then
 # `vf rm` removes it behind the 'launcher open' marker — the click execs
 # into ENOENT and prints the seat's missing-binary marker.
-vgate_assert 20 python <<'PY'
-import os, shutil
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-src = os.path.join(share, "GOCALC.ELF")
-dst = os.path.join(share, "GOCLOCK.ELF")
-shutil.copyfile(src, dst)
-print("M132b: staged GOCLOCK.ELF (%d bytes) for the reserved-row refusal leg"
-      % os.path.getsize(dst))
-PY
+vgate_assert 20 python-archive tools/gate/spec-support/go-wm-default.pyar assert-20-python-02
 
 vgate_file script-21.txt <<'EOF'
 echo rx-m132b-ready
@@ -1668,21 +1171,7 @@ vgate_assert 22 serial-absent 'exited status=139'
 
 # #4142: separate shares let the clean boot and recovery legs run without
 # carrying over the desktop and demo fixtures from boots 01-22.
-vgate_setup_python <<'PY'
-import os, pathlib, shutil
-run = pathlib.Path(os.environ["RUN_DIR"])
-seed = run / "share"
-for name in ("terminal-first", "terminal-close", "terminal-setting", "terminal-missing"):
-    dst = run / name
-    dst.mkdir()
-    for asset in ("APPS.TXT", "GOTABWM.ELF",
-                  "GOTERM.ELF", "GOSH.ELF", "GOWELCOME.ELF", "GOCALC.ELF", "GOSET.ELF"):
-        shutil.copyfile(seed / asset, dst / asset)
-(run / "terminal-close" / "SETTINGS.TXT").write_text("#v2\nterm_restart=exit\n")
-(run / "terminal-missing" / "GOTERM.ELF").unlink()
-(run / "terminal-first" / "QZXQ1.SH").write_text("echo qzxq\n" * 3 + "false\n")
-(run / "terminal-first" / "QZXQ2.SH").write_text("echo qzxq\n" * 64 + "definitelymissing\n")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-wm-default.pyar setup-07
 
 vgate_file terminal-observe.txt <<'EOF_OBSERVE'
 echo rx-terminal-first-observing
@@ -1725,34 +1214,11 @@ vgate_assert 23 serial-contains 'goterm: line echo back'
 vgate_assert 23 serial-absent 'gotabwm: startup terminal lost'
 vgate_assert 23 serial-absent 'gotabwm: welcome tour'
 
-vgate_assert 23 python <<'PY'
-import os, pathlib, re
-serial = pathlib.Path(os.environ["VG_SER"]).read_text(errors="replace")
-terminals = re.findall(r"goterm: open id=(\d+)", serial)
-assert len(terminals) == 1, "expected one boot Terminal"
-pos = 0
-for marker in ("goterm: prompt", "goterm: line source /host/QZXQ1.SH", "goterm: done status=1",
-               "goterm: line exit", "goterm: prompt", "goterm: restart",
-               "gotabwm: startup desktop", "gotabwm: session write n=1",
-               "gotabwm: launcher exec GOCALC.ELF", "goterm: line source /host/QZXQ2.SH",
-               "goterm: done status=127", "goterm: line echo back", "goterm: done status=0"):
-    pos = serial.index(marker, pos) + len(marker)
-before_desktop = serial.split("gotabwm: startup desktop", 1)[0]
-assert "gotabwm: session write " not in before_desktop, "transient tab was persisted"
-assert "gotabwm: rail n=" not in before_desktop, "desktop rail showed in startup view"
-assert f"gotabwm: host focus id={terminals[0]}" in before_desktop, "startup terminal lacked focus"
-assert "gotabwm: startup terminal rect x=0 y=22 w=1280 h=670" in serial, "terminal did not reseat into the content viewport"
-PY
+vgate_assert 23 python-archive tools/gate/spec-support/go-wm-default.pyar assert-23-python-01
 
-vgate_assert 23 snapshot 'terminal-first-0.raw' <<'PY'
-import runpy, sys
-runpy.run_path("tests/fixtures/desktop/m91/terminal_first.py")["check"](sys.argv[1])
-PY
+vgate_assert 23 snapshot-archive 'terminal-first-0.raw' tools/gate/spec-support/go-wm-default.pyar assert-23-snapshot-01
 
-vgate_assert 23 snapshot 'terminal-first-1.raw' <<'PY'
-import runpy, sys
-runpy.run_path("tests/fixtures/desktop/m91/terminal_first.py")["check_desktop"](sys.argv[1])
-PY
+vgate_assert 23 snapshot-archive 'terminal-first-1.raw' tools/gate/spec-support/go-wm-default.pyar assert-23-snapshot-02
 
 vgate_run 24 -- \
     --screen '$RUN_DIR/screen-24' --cvc-file '$RUN_DIR/terminal-first' \
@@ -1785,14 +1251,7 @@ vgate_run 26 -- \
 vgate_assert 26 serial-contains 'gotabwm: startup desktop'
 vgate_assert 26 serial-contains 'gotabwm: launcher exec GOSET.ELF'
 vgate_assert 26 serial-contains 'goset: saved '
-vgate_assert 26 python <<'PY'
-import os, pathlib
-share = pathlib.Path(os.environ["RUN_DIR"], "terminal-setting")
-assert "startup_view=desktop" in (share / "SETTINGS.TXT").read_text().splitlines()
-assert (share / "SESSION.TABS").exists()
-(share / "SESSION.TABS").unlink()
-(share / "SESSION.PANES").unlink(missing_ok=True)
-PY
+vgate_assert 26 python-archive tools/gate/spec-support/go-wm-default.pyar assert-26-python-01
 
 vgate_run 27 -- \
     --screen '$RUN_DIR/screen-27' --cvc-file '$RUN_DIR/terminal-setting' \

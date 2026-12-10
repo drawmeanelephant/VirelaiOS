@@ -76,16 +76,7 @@ vgate_assert 01 serial-absent '[EXC] parking:'
 # (the pinned go-virelai fork — tools/go/README.md).
 # ---------------------------------------------------------------------------
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-src = os.path.join(".build", "go", "GOSTORM.ELF")
-if not os.path.exists(src):
-    sys.exit("GOSTORM.ELF missing (expected " + src + ") — "
-             "build it first: bash tools/go/build-storm.sh")
-shutil.copy(src, os.path.join(share, "GOSTORM.ELF"))
-print("staged GOSTORM.ELF (%d bytes)" % os.path.getsize(src))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-vm-depth.pyar setup-01
 
 vgate_file m133d.txt <<'EOF'
 exec -c1 SCHEDHOG.BIN
@@ -145,39 +136,4 @@ vgate_assert 02 serial-contains 'rx-depth-accept-ok'
 vgate_assert 02 serial-absent 'fatal error:'
 vgate_assert 02 serial-absent 'exited status=139'
 vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-# The storm's named refusals: all twelve drivers report, children were
-# seated, and the over-cap spawns came back as EAGAIN refusals — never
-# deaths, never a wedge.
-ups = re.findall(r"gostorm: up spawned= (\d+)  refused= (\d+)", ser)
-if len(ups) != 12:
-    sys.exit("FAIL: expected 12 gostorm reports, got %d: %s" % (len(ups), ups))
-spawned = sum(int(a) for a, _ in ups)
-refused = sum(int(b) for _, b in ups)
-if spawned == 0:
-    sys.exit("FAIL: no slot-73 child task seated")
-if refused == 0:
-    sys.exit("FAIL: no slot-73 EAGAIN refusal observed (over-cap spawn "
-             "must refuse by name)")
-# The saturated read precedes the named pool-full exec refusal.
-if ser.index("resources: tasks=64/64") >= ser.index("error: no free scheduler pool slot"):
-    sys.exit("FAIL: pool-full refusal did not follow the saturated read")
-# Contention is real, not staged: the post-saturation `smp` snapshot
-# shows the hog and both interactives accumulating ticks on the contested
-# core while the storm holds the pool.
-rows = re.findall(r"smp: run task=(\d+) name=(\S+) ticks=(\d+)", ser)
-hog = [int(t) for _, n, t in rows if n == "SCHEDHOG.BIN"]
-ints = [int(t) for _, n, t in rows if n == "SCHEDINT.BIN"]
-if not hog or hog[-1] <= 0:
-    sys.exit("FAIL: hog never ran on the contested core: %s" % hog)
-if len(ints) < 2 or ints[-1] <= 0:
-    sys.exit("FAIL: interactives not both running under load: %s" % ints)
-# The seat probe lands after the last named refusal: the shim seat's own
-# answer arrives while the pool is saturated.
-if ser.index("wm: none (shim compositing)") <= ser.index("error: no free scheduler pool slot"):
-    sys.exit("FAIL: seat probe answered before the pool-full refusal")
-print("m133d journey OK: spawned=%d refused=%d (EAGAIN), tasks=64/64, "
-      "hog ticks=%d int ticks=%d, seat answered" % (spawned, refused, hog[-1], ints[-1]))
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/live-vm-depth.pyar assert-02-python-01

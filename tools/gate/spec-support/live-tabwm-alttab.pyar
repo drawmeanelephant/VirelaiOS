@@ -1,0 +1,31 @@
+# vgate-python-archive v1
+# unit setup-01 lines=9
+import os, shutil, sys
+rd = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
+src = os.path.join(".build", "go", "NOTE.ELF")
+if not os.path.exists(src):
+    sys.exit("NOTE.ELF missing (expected " + src + ") - build it first: "
+             "bash tools/go/build-note.sh")
+shutil.copy(src, os.path.join(share, "NOTE.ELF"))
+print("staged NOTE.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "NOTE.ELF")))
+# end setup-01
+# unit setup-02 lines=9
+import os, shutil, sys
+rd = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
+src = os.path.join(".build", "go", "GOTOP.ELF")
+if not os.path.exists(src):
+    sys.exit("GOTOP.ELF missing (expected " + src + ") - build it first: "
+             "bash tools/go/build-gotop.sh")
+shutil.copy(src, os.path.join(share, "GOTOP.ELF"))
+print("staged GOTOP.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "GOTOP.ELF")))
+# end setup-02
+# unit assert-01-python-01 lines=6
+import os, re
+ser = open(os.environ["VG_SER"]).read()
+assert re.search(r'alt_tab=[1-9][0-9]*', ser), "alt_tab counter check failed"
+assert re.search(r'key_fan=[1-9][0-9]*', ser), "key_fan check failed (chord not fanned)"
+# Kernel-side commit proof: TOP (id 2) holds kernel focus after the chord.
+assert re.search(r'dui: windows=6 focused=2', ser), "focused-window check failed"
+# end assert-01-python-01

@@ -52,80 +52,7 @@ vgate_file script-nop.txt <<'EOF'
 echo run03-booted
 EOF
 
-vgate_setup_python <<'PY'
-import hashlib, hmac, os, shutil, struct, sys
-run = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
-for name, build in (
-    ("GOTABWM.ELF", "bash tools/go/build-gotabwm.sh"),
-    ("GOSH.ELF", "bash tools/go/build-gosh.sh"),
-    ("GOVIEW.ELF", "bash tools/go/build-goview.sh"),
-):
-    src = os.path.join(".build", "go", name)
-    if not os.path.isfile(src):
-        sys.exit(name + " missing (expected " + src + ") - build it first: " + build)
-    shutil.copy(src, os.path.join(share, name))
-# wm=none: the seat is exec'd on script, like go-agentd.spec.
-open(os.path.join(share, "SETTINGS.TXT"), "w").write("#v2\nwm=none\n")
-# The lane credential: the row the seat reads via sys_secret_get (image
-# binding needs the uid_system OWNERS row) and the runner reads as a host
-# file. Value bytes ARE the HMAC key verbatim.
-KEY = "dropkey0" * 8  # 64 bytes, ASCII
-open(os.path.join(share, "SECRETS.TXT"), "w").write(
-    "#v1\n" + "host-int\t1000\t" + KEY + "\tGOTABWM.ELF\n")
-open(os.path.join(share, "OWNERS.TXT"), "w").write(
-    "#v1\nGOTABWM.ELF\t644\t0\t-\n")
-# Two planted lane records exercise the refusals live on the DROP tag:
-# (a) correctly signed under a foreign epoch -> stale_epoch; (b) forged
-# under a wrong key -> bad_mac. Both must be deleted, never toasted.
-def rec(tag, flags, seq, epoch, payload, key):
-    hdr = b"VHI1" + bytes([tag, flags, 0, 0]) + struct.pack(
-        "<IIH", seq, epoch, len(payload))
-    body = hdr + payload
-    return body + hmac.new(key.encode(), body, hashlib.sha256).digest()
-def drop_payload(name, size):
-    n = name.encode()
-    return bytes([len(n)]) + n + struct.pack("<Q", size)
-os.makedirs(os.path.join(share, "HOSTINT"), exist_ok=True)
-open(os.path.join(share, "HOSTINT", "DROP-00000077"), "wb").write(
-    rec(4, 0, 0x77, 999, drop_payload("STALE.QOI", 9), KEY))
-open(os.path.join(share, "HOSTINT", "DROP-00000088"), "wb").write(
-    rec(4, 0, 0x88, 1, drop_payload("FORGED.QOI", 9), "wrongkey" * 8))
-# The drop gesture's host-side sources. Six items, four landings:
-#   PHOTO.QOI        a real QOI -- the dispatch target GOVIEW renders
-#   odd name!.qoi    sanitize: ' ' and '!' fold to '_' -> odd_name_.qoi
-#   a/DUP.QOI + b/DUP.QOI  the collision pair: second lands as DUP-2.QOI
-#   big.bin          65 MiB sparse -> payload_too_large, no file, no record
-#   somedir/         not a regular file -> unsupported_kind
-qoi = "tests/fixtures/qoi/viewer_160x120.qoi"
-src_dir = os.path.join(run, "drop-src")
-os.makedirs(os.path.join(src_dir, "a"), exist_ok=True)
-os.makedirs(os.path.join(src_dir, "b"), exist_ok=True)
-os.makedirs(os.path.join(src_dir, "somedir"), exist_ok=True)
-shutil.copy(qoi, os.path.join(src_dir, "PHOTO.QOI"))
-shutil.copy(qoi, os.path.join(src_dir, "odd name!.qoi"))
-shutil.copy(qoi, os.path.join(src_dir, "a", "DUP.QOI"))
-shutil.copy(qoi, os.path.join(src_dir, "b", "DUP.QOI"))
-with open(os.path.join(src_dir, "big.bin"), "wb") as f:
-    f.truncate(65 * 1024 * 1024)  # sparse: over the 64 MiB cap, instant
-open(os.path.join(run, "key-sentinel.txt"), "w").write(KEY + "\n")
-# The flags-off and headless-refusal postures need shares the lane never
-# armed: the runner owns HOSTINT//INBOX/ creation, so a boot on THESE
-# directories proves byte-silence while holding the same credential, seat
-# binary and wm=none posture the armed run uses.
-for off in ("off-share", "off-share2"):
-    d = os.path.join(run, off)
-    os.makedirs(d, exist_ok=True)
-    shutil.copy(os.path.join(".build", "go", "GOTABWM.ELF"),
-                os.path.join(d, "GOTABWM.ELF"))
-    open(os.path.join(d, "SETTINGS.TXT"), "w").write("#v2\nwm=none\n")
-    open(os.path.join(d, "SECRETS.TXT"), "w").write(
-        "#v1\n" + "host-int\t1000\t" + KEY + "\tGOTABWM.ELF\n")
-    open(os.path.join(d, "OWNERS.TXT"), "w").write(
-        "#v1\nGOTABWM.ELF\t644\t0\t-\n")
-print("staged hostint share (3 ELFs + host-int credential + 2 refusal plants"
-      " + 6-path drop gesture) + 2 clean shares")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-host-drop.pyar setup-01
 
 # ---- 01: the full drop journey, one boot -------------------------------------
 # --screen arms the virtio-gpu AND is the display path the drop lane needs
@@ -204,33 +131,7 @@ vgate_assert 01 serial-contains 'gotabwm: hostint drop-open name=DUP.QOI app=GOV
 vgate_assert 01 serial-absent '[EXC] parking:'
 # The credential never reaches serial or runner stdout.
 vgate_assert 01 serial-absent 'dropkey0dropkey0'
-vgate_assert 01 python <<'PY'
-import os, sys
-run = os.environ["RUN_DIR"]
-out = open(os.path.join(run, "run-01.out"), errors="replace").read()
-key = open(os.path.join(run, "key-sentinel.txt")).read().strip()
-if key in out:
-    sys.exit("FAIL: the lane key reached runner stdout")
-share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
-want = os.path.getsize("tests/fixtures/qoi/viewer_160x120.qoi")
-# INBOX holds the four landings and NOTHING else: no refusal leaked a
-# file, no publish temp survived. DUP-2.QOI is the #3388 substitution
-# target -- its live bytes are the --host-write body, not the dropped
-# QOI; the other three still carry the landed size.
-inbox = sorted(os.listdir(os.path.join(share, "INBOX")))
-if inbox != ["DUP-2.QOI", "DUP.QOI", "PHOTO.QOI", "odd_name_.qoi"]:
-    sys.exit("FAIL: INBOX = %r" % inbox)
-for n in inbox:
-    got = os.path.getsize(os.path.join(share, "INBOX", n))
-    exp = len("substituted-payload\n") if n == "DUP-2.QOI" else want
-    if got != exp:
-        sys.exit("FAIL: INBOX/%s size = %d != %d" % (n, got, exp))
-left = [n for n in os.listdir(os.path.join(share, "HOSTINT"))
-        if not n.endswith("~")]
-if left:
-    sys.exit("FAIL: unconsumed lane files left in HOSTINT: %r" % left)
-print("run-01 INBOX + lane hygiene ok")
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-host-drop.pyar assert-01-python-01
 
 # ---- 02: flags-off is byte-silent ---------------------------------------------
 # Same credential+seat posture on a CLEAN share (off-share), no --host-drop:
@@ -247,19 +148,7 @@ vgate_assert 02 serial-contains 'gotabwm: registered'
 vgate_assert 02 serial-contains 'gotabwm: mode live'
 vgate_assert 02 serial-absent 'gotabwm: hostint'
 vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 python <<'PY'
-import os, sys
-run = os.environ["RUN_DIR"]
-out = open(os.path.join(run, "run-02.out"), errors="replace").read()
-for needle in ("host-int:", "host-drop:"):
-    if needle in out:
-        sys.exit("FAIL: flags-off run printed lane traffic: " + needle)
-share = os.path.join(run, "off-share")
-for d in ("HOSTINT", "INBOX"):
-    if os.path.isdir(os.path.join(share, d)):
-        sys.exit("FAIL: flags-off run created " + d + "/")
-print("run-02 flags-off silence ok")
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/live-host-drop.pyar assert-02-python-01
 
 # ---- 03: headless --host-drop refuses lane_disabled ---------------------------
 # The drop target is the display view; a boot with no --screen/--display
@@ -273,15 +162,4 @@ vgate_run 03 -- \
 
 vgate_assert 03 output-contains 'host-int: refuse lane=drop reason=lane_disabled'
 vgate_assert 03 serial-contains 'run03-booted'
-vgate_assert 03 python <<'PY'
-import os, sys
-run = os.environ["RUN_DIR"]
-out = open(os.path.join(run, "run-03.out"), errors="replace").read()
-if "host-int: armed" in out:
-    sys.exit("FAIL: a lane_disabled drop still published ARMED")
-share = os.path.join(run, "off-share2")
-for d in ("HOSTINT", "INBOX"):
-    if os.path.isdir(os.path.join(share, d)):
-        sys.exit("FAIL: lane_disabled arm created " + d + "/")
-print("run-03 headless refusal ok")
-PY
+vgate_assert 03 python-archive tools/gate/spec-support/live-host-drop.pyar assert-03-python-01

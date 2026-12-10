@@ -26,20 +26,4 @@ vgate_assert 01 serial-exact '  3 sys_exit calls=1' 1
 vgate_assert 01 serial-exact 'rx-svc-ok' 1
 vgate_assert 01 serial-exact 'userspace: el0=1 svc=2 roundtrips=1 arg=2 result=2 rejected=0' 1
 vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 python <<'PY'
-import os, sys
-lines = open(os.environ["VG_SER"], errors="replace").read().splitlines()
-def first(needle):
-    for i, l in enumerate(lines):
-        if needle in l:
-            return i
-    return None
-w = first("syscall: write ok n=23")
-t = first("timer irq delivered ppi=0x1e irq_ticks=1")
-e = first("tasks user-el0 exited status=7")
-if w is None or t is None or e is None:
-    sys.exit("FAIL: ordering needles absent w=%s t=%s e=%s" % (w, t, e))
-if not (w < t < e):
-    sys.exit("FAIL: write/irq/exit out of order w=%s t=%s e=%s" % (w, t, e))
-print("order ok: write @%d < irq @%d < exit @%d" % (w, t, e))
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-svc.pyar assert-01-python-01

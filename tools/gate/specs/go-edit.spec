@@ -75,68 +75,7 @@ dui close 2
 echo rx-goedit-ok
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOEDIT.ELF")
-if not os.path.exists(src):
-    sys.exit("GOEDIT.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-goedit.sh")
-shutil.copy(src, os.path.join(share, "GOEDIT.ELF"))
-ed = os.path.join(share, "EDIT")
-os.makedirs(ed, exist_ok=True)
-seed = os.path.join(ed, "SEED.TXT")
-with open(seed, "wb") as f:
-    f.write(b"seed-line\n")
-# M81d runs 02/03: the lease drill's own target, seeded separately so run
-# 01's saved SEED.TXT bytes are never on its path.
-lease_seed = os.path.join(ed, "LEASE.TXT")
-with open(lease_seed, "wb") as f:
-    f.write(b"lease-seed\n")
-# #2199: the second-pass runs' own targets — an undo/redo drill, a clipboard
-# drill, and a three-match replace document, each seeded so the saved-bytes
-# assert is an exact host-side compare. M138b adds the bracket-match
-# drill's one-liner: `{` at offset 0, its `}` at offset 7.
-for name, body in [("UNDO.TXT", b"ab\n"), ("CLIP.TXT", b"clipthis"),
-                   ("REPL.TXT", b"one two one\ntwo one\n"),
-                   ("BKT.TXT", b"{abcdef}")]:
-    with open(os.path.join(ed, name), "wb") as f:
-        f.write(body)
-# M166b (#2987): the run-13 fold leg's fixture. `func f() {` opens on line
-# 5 and closes on line 10 (four hidden lines of 38-wide text so the pixel
-# probe can tell a collapsed row from a painted one); the `{` inside the
-# line-3 string is the classifyGo refusal case, and `func g() {` after it
-# proves the fold does not swallow what follows.
-fold = "\n".join([
-    "package main",
-    "",
-    'var s = "brace { not a block"',
-    "",
-    "func f() {",
-    "\t" + "a" * 38,
-    "\t" + "b" * 38,
-    "\t" + "c" * 38,
-    "\t" + "d" * 38,
-    "}",
-    "",
-    "func g() {",
-    "\tx := 1",
-    "}",
-]) + "\n"
-with open(os.path.join(ed, "FOLD.GO"), "wb") as f:
-    f.write(fold.encode())
-# M166c (#2991): the run-13 heat leg's capture — the committed,
-# hand-written .folded fixture, staged beside FOLD.GO so --prof= reads
-# it off the share. Its counts pin the marker below: main.f 60+20=80
-# (the closure leaf folds), main.g 8, main.late 4 (named but absent
-# from the buffer), an unresolved 0x leaf 8 — fns=3 mapped=2
-# samples=100 top=main.f pct=80.
-shutil.copy("user/go/edit/heat-gate.folded", os.path.join(ed, "HEAT.FOLDED"))
-print("staged GOEDIT.ELF into share (%d bytes) and %s (%d bytes)" %
-      (os.path.getsize(os.path.join(share, "GOEDIT.ELF")),
-       seed, os.path.getsize(seed)))
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-edit.pyar setup-01
 
 vgate_run 01 -- \
     --screen '$RUN_DIR/screen' \
@@ -178,17 +117,7 @@ vgate_assert 01 serial-absent 'exited status=139'
 # The load-bearing assert: the share file on the HOST must now hold exactly the
 # seed plus the typed characters. A save that reported success without writing
 # the bytes cannot pass this.
-vgate_assert 01 python <<'PY'
-import os
-share = os.environ["VG_SHARE"]
-path = os.path.join(share, "EDIT", "SEED.TXT")
-want = b"seed-line\nXYZ"
-got = open(path, "rb").read()
-if got != want:
-    print("SAVED CONTENT MISMATCH: got %r want %r" % (got, want))
-    raise SystemExit(1)
-print("saved content verified on the host: %r (%d bytes)" % (got, len(got)))
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/go-edit.pyar assert-01-python-01
 
 # --- M81d (#1764) run 02: the second writer is refused ----------------------
 # The fixture verb stamps a foreign LIVE record (ts=9999999999: no boot outlives
@@ -237,33 +166,7 @@ vgate_assert 02 serial-absent '[EXC] parking:'
 # python re-implements fnv1a64 (big-endian 16 hex digits, the leaseHash rule)
 # and requires the exact fixture text at that path. If the guest hashed to a
 # different name or wrote a different shape, this fails.
-vgate_assert 02 python <<'PY'
-import os
-share = os.environ["VG_SHARE"]
-path = os.path.join(share, "EDIT", "LEASE.TXT")
-want = b"lease-seed\n"
-got = open(path, "rb").read()
-if got != want:
-    print("REFUSED SAVE WROTE THE FILE: got %r want %r" % (got, want))
-    raise SystemExit(1)
-print("refused save verified on the host: file untouched (%d bytes)" % len(got))
-
-def fnv1a64(data: bytes) -> int:
-    h = 0xcbf29ce484222325
-    for b in data:
-        h ^= b
-        h = (h * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
-    return h
-
-target = "/host/EDIT/LEASE.TXT"
-lp = os.path.join(share, "LEASES", "%016x" % fnv1a64(target.encode()))
-want_rec = ("VLEASE1\npid=0\nts=9999999999\ntoken=fedcba9876543210\npath=%s\n" % target).encode()
-got_rec = open(lp, "rb").read()
-if got_rec != want_rec:
-    print("LEASE RECORD MISMATCH at %s: got %r want %r" % (lp, got_rec, want_rec))
-    raise SystemExit(1)
-print("foreign live record verified at the contract path: %s" % lp)
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/go-edit.pyar assert-02-python-01
 
 # --- M81d (#1764) run 03: a stale lease is taken over -----------------------
 # The fixture stamps a foreign STALE record (ts=1: expired by any clock). The
@@ -304,43 +207,10 @@ vgate_assert 03 serial-absent '[EXC] parking:'
 # token is not ours, so a deleted record is one the takeover made ours. The
 # python proves the record is GONE at the contract path (fnv1a64 recomputed
 # host-side, the same rule run 02 cross-checks against the fixture text).
-vgate_assert 03 python <<'PY'
-import os
-share = os.environ["VG_SHARE"]
-path = os.path.join(share, "EDIT", "LEASE.TXT")
-want = b"lease-seed\nXYZ"
-got = open(path, "rb").read()
-if got != want:
-    print("TAKEN-OVER SAVE MISMATCH: got %r want %r" % (got, want))
-    raise SystemExit(1)
-print("taken-over save verified on the host: %r (%d bytes)" % (got, len(got)))
-
-def fnv1a64(data: bytes) -> int:
-    h = 0xcbf29ce484222325
-    for b in data:
-        h ^= b
-        h = (h * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
-    return h
-
-target = "/host/EDIT/LEASE.TXT"
-lp = os.path.join(share, "LEASES", "%016x" % fnv1a64(target.encode()))
-if os.path.exists(lp):
-    print("LEASE RECORD SURVIVED THE RELEASE: %r" % open(lp, "rb").read())
-    raise SystemExit(1)
-print("lease record released at the contract path: %s" % lp)
-PY
+vgate_assert 03 python-archive tools/gate/spec-support/go-edit.pyar assert-03-python-01
 
 # M94d: opt-in publisher only. Original boots and default argv are unchanged.
-vgate_setup_python <<'PY'
-import os, shutil, sys
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-src = os.path.join(".build", "go", "HEAP.ELF")
-if not os.path.exists(src):
-    sys.exit("HEAP.ELF missing: bash tools/go/build-heap.sh")
-shutil.copy(src, os.path.join(share, "HEAP.ELF"))
-with open(os.path.join(share, "EDIT", "HEAP.TXT"), "wb") as f:
-    f.write(b"heap-seed\n")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-edit.pyar setup-02
 
 vgate_file script2-heap.txt <<'EOF'
 exec GOEDIT.ELF /host/EDIT/HEAP.TXT -heap
@@ -369,42 +239,7 @@ vgate_assert 04 serial-absent '[EXC] parking:'
 vgate_assert 04 share-contains 'EDIT/HEAP.TXT' 'ABCDE'
 vgate_assert 04 share-contains 'HEAP/GOEDIT.ELF.TXT' 'H1 '
 
-vgate_assert 04 python <<'PY'
-import math, os, re, shutil, statistics
-ser = open(os.environ["VG_SER"], errors="replace").read()
-assert open(os.path.join(os.environ["VG_SHARE"], "EDIT", "HEAP.TXT"), "rb").read() == b"heap-seed\nABCDE"
-samples = list(re.finditer(
-    r"heap: sample app=GOEDIT\.ELF pid=(\d+) seq=(\d+) live=(\d+) "
-    r"objects=(\d+) mallocs=(\d+) frees=(\d+) num_gc=(\d+) pages=(\d+) peak_pages=(\d+)", ser))
-assert len(samples) >= 5, "need at least N+2 joined post-GC samples"
-saves = list(re.finditer(r"goedit: saved /host/EDIT/HEAP\.TXT n=(\d+)", ser))
-assert [int(m[1]) for m in saves] == [11, 12, 13, 14, 15], "five exact edit/save cycles"
-assert samples[0].start() < saves[0].start(), "no pre-edit joined sample"
-after = [m for m in samples if m.start() > saves[-1].start()]
-assert after and int(samples[0][3]) > 0 and any(m[3] != samples[0][3] for m in after), "live bytes unchanged after editing"
-for m in samples:
-    pid, seq, live, objects, mallocs, frees, gc, pages, peak = map(int, m.groups())
-    assert objects == mallocs-frees and gc > 0 and 0 < live
-    assert 0 <= pages <= peak <= 4096, (pages, peak)
-print("GOEDIT post-GC series:", [(int(m[2]), int(m[3]), int(m[8])) for m in samples])
-frequency = int(re.search(r"freq=0x([0-9a-f]+)", ser)[1], 16)
-counters = [int(n) for n in re.findall(r"cntpct=(\d+) snapshot_ns=", ser)]
-assert frequency > 0 and counters and all(b-a >= frequency for a, b in zip(counters, counters[1:]))
-costs = [int(n) for n in re.findall(r"snapshot_ns=(\d+)", ser)]
-assert costs and all(cost > 0 for cost in costs), costs
-mean = statistics.mean(costs)
-p95 = sorted(costs)[math.ceil(len(costs)*0.95)-1]
-# Editing/forced GC is not the >=100-poll quiet acceptance window.
-# Keep every timing visible; go-stress boot 06 enforces mean/p95 <= 100 us.
-publishes = [tuple(map(int, row)) for row in re.findall(r"gc_ns=(\d+) publish_ns=(\d+)", ser)]
-assert publishes and all(0 < gc <= total for gc, total in publishes)
-print("GOEDIT snapshot/GC/publish ns:", costs, publishes, "counter Hz:", frequency,
-      "mean:", mean, "p95:", p95, "max:", max(costs))
-source = os.path.join(os.environ["VG_SHARE"], "HEAP", "GOEDIT.ELF.TXT")
-rows = open(source).read().splitlines()
-assert 5 <= len(rows) <= 32 and all(len(row) <= 256 for row in rows)
-shutil.copy(source, os.path.join("artifacts", "m94d-goedit-series-" + os.environ["VG_TAG"] + ".txt"))
-PY
+vgate_assert 04 python-archive tools/gate/spec-support/go-edit.pyar assert-04-python-01
 
 # --- #2199 run 05: bounded undo/redo + the status line --------------------
 # On "ab\n" (caret at end): a leading ctrl-z proves the empty-stack marker,
@@ -450,17 +285,7 @@ vgate_assert 05 serial-contains 'rx-goedit-undo-ok'
 vgate_assert 05 serial-absent '[EXC] parking:'
 vgate_assert 05 serial-absent 'exited status=139'
 
-vgate_assert 05 python <<'PY'
-import os
-share = os.environ["VG_SHARE"]
-path = os.path.join(share, "EDIT", "UNDO.TXT")
-want = b"ab\nX\n"
-got = open(path, "rb").read()
-if got != want:
-    print("UNDO/REDO SAVE MISMATCH: got %r want %r" % (got, want))
-    raise SystemExit(1)
-print("post-undo buffer verified on the host: %r (%d bytes)" % (got, len(got)))
-PY
+vgate_assert 05 python-archive tools/gate/spec-support/go-edit.pyar assert-05-python-01
 
 # --- #2199 run 06: selection + the shared clipboard (CAP_CLIPBOARD) -------
 # `exec -u0` is the M97g-F4 capable path (the live-m14-composition
@@ -511,27 +336,12 @@ vgate_assert 06 serial-contains 'goedit: saved /host/EDIT/CLIP.TXT n=8'
 # The external read: the kernel clipboard holds exactly the cut text. Line-
 # anchored because 'clip: cli' is a substring of 'clip: clipthis' — a serial-
 # contains could be satisfied by the copy that ran earlier in the drill.
-vgate_assert 06 python <<'PY'
-import os, re
-ser = open(os.environ["VG_SER"], errors="replace").read()
-assert re.search(r"(?m)^clip: cli\n", ser), "kernel clipboard must read back exactly 'cli'"
-print("clipboard read-back verified: 'clip: cli'")
-PY
+vgate_assert 06 python-archive tools/gate/spec-support/go-edit.pyar assert-06-python-01
 vgate_assert 06 serial-contains 'rx-goedit-clip-ok'
 vgate_assert 06 serial-absent '[EXC] parking:'
 vgate_assert 06 serial-absent 'exited status=139'
 
-vgate_assert 06 python <<'PY'
-import os
-share = os.environ["VG_SHARE"]
-path = os.path.join(share, "EDIT", "CLIP.TXT")
-want = b"clipthis"
-got = open(path, "rb").read()
-if got != want:
-    print("CLIP DRILL SAVE MISMATCH: got %r want %r" % (got, want))
-    raise SystemExit(1)
-print("cut/paste round-trip verified on the host: %r (%d bytes)" % (got, len(got)))
-PY
+vgate_assert 06 python-archive tools/gate/spec-support/go-edit.pyar assert-06-python-02
 
 # --- #2199 run 07: the M97g-F4 refusal leg ---------------------------------
 # A plain `exec` GOEDIT has no CAP_CLIPBOARD: slots 38/39 answer -EACCES and
@@ -617,17 +427,7 @@ vgate_assert 08 serial-contains 'rx-goedit-repl-ok'
 vgate_assert 08 serial-absent '[EXC] parking:'
 vgate_assert 08 serial-absent 'exited status=139'
 
-vgate_assert 08 python <<'PY'
-import os
-share = os.environ["VG_SHARE"]
-path = os.path.join(share, "EDIT", "REPL.TXT")
-want = b"X two X\ntwo X\n"
-got = open(path, "rb").read()
-if got != want:
-    print("REPLACE SAVE MISMATCH: got %r want %r" % (got, want))
-    raise SystemExit(1)
-print("replace-all result verified on the host: %r (%d bytes)" % (got, len(got)))
-PY
+vgate_assert 08 python-archive tools/gate/spec-support/go-edit.pyar assert-08-python-01
 
 # M124b (#2581) adds run 09: the shared appkit.FilePicker's open and save-as
 # legs. Ctrl-O raises the modal (clean buffer, so no discard confirm); a
@@ -649,16 +449,7 @@ PY
 # to `dirty`: the saved marker fires mid-chord-stream now, while `dirty`
 # lands after the last marker-bearing leg, so `dui close 2` can never
 # arrive mid-dialog.
-vgate_setup_python <<'PY'
-import os
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-ed = os.path.join(share, "EDIT")
-os.makedirs(ed, exist_ok=True)
-with open(os.path.join(ed, "PICK.TXT"), "wb") as f:
-    f.write(b"pick-me!\n")
-with open(os.path.join(ed, "PICK2.TXT"), "wb") as f:
-    f.write(b"pick-two\n")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-edit.pyar setup-03
 
 vgate_file script2-09.txt <<'EOF'
 exec GOEDIT.ELF /host/EDIT/PICK.TXT
@@ -697,16 +488,7 @@ vgate_assert 09 serial-absent 'goedit: pick cancel'
 vgate_assert 09 serial-absent '[EXC] parking:'
 vgate_assert 09 serial-absent 'exited status=139'
 
-vgate_assert 09 python <<'PY'
-import os
-share = os.environ["VG_SHARE"]
-got = open(os.path.join(share, "EDIT", "PICKSAVE.TXT"), "rb").read()
-want = b"pick-two\n"
-if got != want:
-    print("PICKER SAVE-AS MISMATCH: got %r want %r" % (got, want))
-    raise SystemExit(1)
-print("picker save-as verified on the host: %r (%d bytes)" % (got, len(got)))
-PY
+vgate_assert 09 python-archive tools/gate/spec-support/go-edit.pyar assert-09-python-01
 
 # --- M123b (#2576) run 10: the empty buffer's shared empty state -----------
 # Boot the editor on a path that does not exist: the create path opens an
@@ -714,13 +496,7 @@ PY
 # area (icon, headline, chord hints), and `goedit: empty <path>` prints from
 # the paint that drew it. The snapshot counts the Surface plate inside the
 # window, which a bare document page cannot produce.
-vgate_setup_python <<'PY'
-import os, sys
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-fresh = os.path.join(share, "EDIT", "FRESH.TXT")
-if os.path.exists(fresh):
-    sys.exit("EDIT/FRESH.TXT must not exist - the leg renders the empty buffer")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-edit.pyar setup-04
 
 # The leg boots with NO seat: under the registered tabwm seat the kernel
 # skips blitting migrated (surface-backed) windows and only a
@@ -771,35 +547,7 @@ vgate_assert 10 serial-absent 'exited status=139'
 # page background (24,32,38) across the client area — hundreds of
 # thousands of pixels in one wide, tall region when the plate paints,
 # none when a blank document does not.
-vgate_assert 10 snapshot 'snap-10-*.raw' <<'PY'
-import sys
-
-W, H = 1280, 720
-raw = open(sys.argv[1], "rb").read()
-need = W * H * 4
-if len(raw) < need:
-    sys.exit("snapshot is %d bytes, want at least %d (%dx%d BGRX)"
-             % (len(raw), need, W, H))
-
-plate = 0
-xs = []
-ys = []
-for y in range(H):
-    base = y * W * 4
-    for x in range(W):
-        k = base + x * 4
-        if max(abs(raw[k + 2] - 34), abs(raw[k + 1] - 45), abs(raw[k] - 53)) <= 12:
-            plate += 1
-            xs.append(x)
-            ys.append(y)
-n = plate
-assert n >= 80000, "empty-state plate absent from the document area (%d px)" % n
-bw = max(xs) - min(xs) + 1
-bh = max(ys) - min(ys) + 1
-assert bw >= 300 and bh >= 200, \
-    "plate pixels are scattered accents, not one plate (%dx%d)" % (bw, bh)
-print("goedit empty leg: surface-plate pixels=%d bbox=%dx%d" % (n, bw, bh))
-PY
+vgate_assert 10 snapshot-archive 'snap-10-*.raw' tools/gate/spec-support/go-edit.pyar assert-10-snapshot-01
 
 # --- M123d (#2578) run 11: the shared error banner --------------------------
 # The deferred GOEDIT leg (the file was held by #2584 until #2693 merged).
@@ -862,13 +610,7 @@ vgate_assert 11 serial-absent 'exited status=139'
 
 # The external read: the kernel clipboard must hold the strip's own text —
 # the banner is the only path that could have put it there.
-vgate_assert 11 python <<'PY'
-import os, re
-ser = open(os.environ["VG_SER"], errors="replace").read()
-assert re.search(r"(?m)^clip: open /host/EDIT failed rc=-1\n", ser), \
-    "kernel clipboard must read back exactly the banner's error text"
-print("clipboard read-back verified: the banner's own text left the VM")
-PY
+vgate_assert 11 python-archive tools/gate/spec-support/go-edit.pyar assert-11-python-01
 
 # --- M121c (#2566) run 12: the '?' chord-hint overlay ----------------------
 # A bare '?' keystroke opens the appkit overlay fed by the chord registry;
@@ -1008,44 +750,7 @@ vgate_assert 13 serial-absent 'exited status=139'
 # that follow repaint without touching the fold — holding folded rows
 # on screen across the kind-4 round trip plus the composite lag before
 # the buffer switch drops FOLD.GO.
-vgate_assert 13 snapshot 'snap-13-0.raw' <<'PY'
-import sys
-
-W, H = 1280, 720
-raw = open(sys.argv[1], "rb").read()
-need = W * H * 4
-if len(raw) < need:
-    sys.exit("snapshot is %d bytes, want at least %d (%dx%d BGRX)"
-             % (len(raw), need, W, H))
-
-teal = []
-amber = []
-for y in range(H):
-    base = y * W * 4
-    for x in range(W):
-        k = base + x * 4
-        b, g, r = raw[k], raw[k + 1], raw[k + 2]
-        if max(abs(r - 0x3f), abs(g - 0xbf), abs(b - 0x9f)) <= 12:
-            teal.append((x, y))
-        elif max(abs(r - 0xff), abs(g - 0xd7), abs(b - 0x5f)) <= 24:
-            amber.append((x, y))
-n = len(teal)
-assert n > 0, "no colMatch-teal pixels on the scanout — the match was not highlighted"
-xs = [p[0] for p in teal]
-ys = [p[1] for p in teal]
-x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
-bw, bh = x1 - x0 + 1, y1 - y0 + 1
-assert n >= 24, "teal highlight is a speckle, not a cell fill (%d px)" % n
-assert bw <= 24 and bh <= 16, \
-    "teal is not one cell (%dx%d)" % (bw, bh)
-# The caret block paints 7 cells left of the match on the same row —
-# `{` under the caret, `}` the match — so amber must sit in that band.
-band = [p for p in amber if x0 - 62 <= p[0] <= x0 - 50 and y0 - 2 <= p[1] <= y1 + 2]
-assert len(band) >= 8, \
-    "no amber caret block 7 cells left of the match cell (%d px in the band)" % len(band)
-print("goedit bracket leg: teal px=%d cell=(%d..%d,%d..%d) %dx%d, caret px=%d"
-      % (n, x0, x1, y0, y1, bw, bh, len(band)))
-PY
+vgate_assert 13 snapshot-archive 'snap-13-0.raw' tools/gate/spec-support/go-edit.pyar assert-13-snapshot-01
 
 # M166b: snap-13-1 is the run's last frame — FOLD.GO folded. The probe
 # works the window's own rect (32,32,512,384 like run 14): the `{...}`
@@ -1053,80 +758,7 @@ PY
 # fold's row. The band 10 px under it must paint the close line — a lone
 # `}` of ink in the first cells — while the four 38-wide hidden lines
 # would ink that same band out past x=150.
-vgate_assert 13 snapshot 'snap-13-1.raw' <<'PY'
-import sys
-
-W, H = 1280, 720
-raw = open(sys.argv[1], "rb").read()
-need = W * H * 4
-if len(raw) < need:
-    sys.exit("snapshot is %d bytes, want at least %d (%dx%d BGRX)"
-             % (len(raw), need, W, H))
-
-INK = (0xe6, 0xed, 0xf3)
-MUTED = (0x8b, 0x98, 0xa5)
-AMBER = (0xff, 0xd7, 0x5f)
-
-def close(px, rgb, tol):
-    return max(abs(px[2] - rgb[0]), abs(px[1] - rgb[1]),
-               abs(px[0] - rgb[2])) <= tol
-
-# The window band: x in [32,544), document rows y in [56,416).
-X0, X1, Y0, Y1 = 32, 544, 56, 416
-# The `{...}` tail is the only InkMuted text in the document band above
-# the bar row — and it sits right of the open line's text (x>80 keeps the
-# goto bar's muted label, painted at the text origin, out of the set).
-muted = []
-ink_by_row = {}
-for y in range(Y0, Y1):
-    base = y * W * 4
-    row = (y - 60) // 10
-    for x in range(X0, X1):
-        px = raw[base + x * 4: base + x * 4 + 3]
-        if close(px, MUTED, 12) and x > 80:
-            muted.append((x, y))
-        elif close(px, INK, 12):
-            ink_by_row.setdefault(row, []).append(x)
-
-assert len(muted) >= 20, \
-    "no InkMuted `{...}` tail in the document band (%d px)" % len(muted)
-fold_y = min(p[1] for p in muted)
-fold_row = (fold_y - 60) // 10
-
-under = ink_by_row.get(fold_row + 1, [])
-assert under, "the row under the fold paints nothing — where is `}`?"
-u0, u1 = min(under), max(under)
-assert u1 - u0 <= 16 and u1 < X0 + 24, \
-    "the row under the fold carries a wide line (%d..%d), not the lone `}`" \
-    % (u0, u1)
-# The caret rides the open line: amber inside the fold row's band.
-band_y0 = 60 + fold_row * 10
-amber = 0
-for y in range(band_y0, band_y0 + 8):
-    base = y * W * 4
-    for x in range(X0, X1):
-        if close(raw[base + x * 4: base + x * 4 + 3], AMBER, 24):
-            amber += 1
-assert amber >= 8, "no caret on the fold's open row (%d px)" % amber
-
-# M166c: the heat gutter — the hottest bucket's strip (0xe01e1e) on the
-# fold's own row: `func f() {` is main.f, 80% of the capture. The strip
-# is 4 px at the frame's left edge, guest x in [35,39): the kernel's
-# left chrome (border + focus accent) occludes the window's first 3 px,
-# so the app paints it past them. The wider hunt band keeps the assert
-# chrome-width agnostic.
-hot = 0
-gy0 = 60 + fold_row * 10
-for y in range(gy0, gy0 + 8):
-    base = y * W * 4
-    for x in range(32, 44):
-        if close(raw[base + x * 4: base + x * 4 + 3], (0xe0, 0x1e, 0x1e), 24):
-            hot += 1
-assert hot >= 16, \
-    "no heat strip on the hottest function's first line (%d px)" % hot
-print("goedit fold leg: fold row=%d muted px=%d, close-row ink x=%d..%d, caret px=%d, heat px=%d"
-      % (fold_row, len(muted), u0, u1, amber, hot))
-PY
+vgate_assert 13 snapshot-archive 'snap-13-1.raw' tools/gate/spec-support/go-edit.pyar assert-13-snapshot-02
 
 # --- M149c (#2808) run 14: the -minimap column — pixels + press-to-jump ---
 # GOTABWM.ELF/GOSET.ELF stage here for run 15; MINI.TXT is 60 lines of
@@ -1135,33 +767,7 @@ PY
 # share for every leg — wm=none keeps each boot seatless now that
 # GOTABWM.ELF is staged (the go-fileman idiom): run 15 execs the seat from
 # the monitor instead of letting wm=gotabwm autostart answer every boot.
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-for name in ("GOTABWM.ELF", "GOSET.ELF"):
-    src = os.path.join(".build", "go", name)
-    if not os.path.exists(src):
-        sys.exit("%s missing (expected %s) - build it first: "
-                 "bash tools/go/build-%s.sh" % (name, src, name[:-4].lower()))
-    shutil.copy(src, os.path.join(share, name))
-ed = os.path.join(share, "EDIT")
-os.makedirs(ed, exist_ok=True)
-lines = []
-for i in range(1, 61):
-    n = 4 + (i % 6) * 6
-    if i == 30:
-        n = 40
-    lines.append(b"x" * n)
-with open(os.path.join(ed, "MINI.TXT"), "wb") as f:
-    f.write(b"\n".join(lines) + b"\n")
-with open(os.path.join(ed, "THEME.TXT"), "wb") as f:
-    f.write(b"ab\ncd")
-with open(os.path.join(share, "SETTINGS.TXT"), "w") as f:
-    f.write("#v2\nwm=none\n")
-print("staged GOTABWM.ELF, GOSET.ELF, MINI.TXT (61 lines, 1236 bytes), "
-      "THEME.TXT and SETTINGS.TXT wm=none")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-edit.pyar setup-05
 
 # The leg boots with NO seat (the run 10/13 rule: the kernel composites
 # every window itself, so the strip's pixels really reach gpu_fb). The
@@ -1217,42 +823,7 @@ vgate_assert 14 serial-absent 'exited status=139'
 # spanning the full document height, hundreds of muted line-row px, and
 # the caret line's amber row (the text-area caret block is outside the
 # column's x-range by construction).
-vgate_assert 14 snapshot 'snap-14-*.raw' <<'PY'
-import sys
-
-W, H = 1280, 720
-raw = open(sys.argv[1], "rb").read()
-need = W * H * 4
-if len(raw) < need:
-    sys.exit("snapshot is %d bytes, want at least %d (%dx%d BGRX)"
-             % (len(raw), need, W, H))
-
-def close(px, r, g, b, tol):
-    return max(abs(px[2] - r), abs(px[1] - g), abs(px[0] - b)) <= tol
-
-X0, X1, Y0, Y1 = 528, 544, 56, 416
-gut = muted = amber = 0
-gy = []
-for y in range(Y0, Y1):
-    base = y * W * 4
-    for x in range(X0, X1):
-        k = base + x * 4
-        px = raw[k:k + 3]
-        if close(px, 0x0b, 0x0e, 0x11, 8):
-            gut += 1
-            gy.append(y)
-        elif close(px, 0x94, 0xa3, 0xb8, 12):
-            muted += 1
-        elif close(px, 0xff, 0xd7, 0x5f, 24):
-            amber += 1
-assert gut >= 3000, "no gutter band inside the column region (%d px)" % gut
-span = (max(gy) - min(gy) + 1) if gy else 0
-assert span >= 300, "the gutter band does not span the document (%d px)" % span
-assert muted >= 200, "line rows did not paint inside the column (%d px)" % muted
-assert amber >= 10, "the caret line's amber row is missing (%d px)" % amber
-print("goedit minimap leg: column gutter px=%d yspan=%d, line px=%d, caret-row px=%d"
-      % (gut, span, muted, amber))
-PY
+vgate_assert 14 snapshot-archive 'snap-14-*.raw' tools/gate/spec-support/go-edit.pyar assert-14-snapshot-01
 
 # --- M149c (#2808) run 15: light/dark theme follows the settings bus -----
 # Under the Go seat the editor subscribes to `theme` at declare; GOSET is
@@ -1340,66 +911,9 @@ vgate_assert 15 share-contains SETTINGS.TXT 'theme=light'
 # (only the light-ish ink of text rows). snap-15-1 is post-repaint plus a
 # focus flip and a keystroke: the SAME probe then counts the light page
 # (241,245,249) in the tens of thousands — the delta is the feature.
-vgate_assert 15 snapshot 'snap-15-0.raw' <<'PY'
-import sys
+vgate_assert 15 snapshot-archive 'snap-15-0.raw' tools/gate/spec-support/go-edit.pyar assert-15-snapshot-01
 
-W, H = 1280, 720
-raw = open(sys.argv[1], "rb").read()
-need = W * H * 4
-if len(raw) < need:
-    sys.exit("snapshot is %d bytes, want at least %d (%dx%d BGRX)"
-             % (len(raw), need, W, H))
-
-dark = light = 0
-for y in range(H):
-    base = y * W * 4
-    for x in range(W):
-        k = base + x * 4
-        b, g, r = raw[k], raw[k + 1], raw[k + 2]
-        if max(abs(r - 24), abs(g - 32), abs(b - 38)) <= 12:
-            dark += 1
-        elif max(abs(r - 241), abs(g - 245), abs(b - 249)) <= 12:
-            light += 1
-assert dark >= 30000, \
-    "the boot (dark) page did not cover the editor (%d px)" % dark
-assert light <= 20000, \
-    "light-Bg pixels before the switch: the probe cannot prove a transition (%d px)" % light
-print("goedit theme leg pre-switch: dark page px=%d, light px=%d" % (dark, light))
-PY
-
-vgate_assert 15 snapshot 'snap-15-1.raw' <<'PY'
-import sys
-
-W, H = 1280, 720
-raw = open(sys.argv[1], "rb").read()
-need = W * H * 4
-if len(raw) < need:
-    sys.exit("snapshot is %d bytes, want at least %d (%dx%d BGRX)"
-             % (len(raw), need, W, H))
-
-light = dark_page = 0
-xs = []
-ys = []
-for y in range(H):
-    base = y * W * 4
-    for x in range(W):
-        k = base + x * 4
-        b, g, r = raw[k], raw[k + 1], raw[k + 2]
-        if max(abs(r - 241), abs(g - 245), abs(b - 249)) <= 12:
-            light += 1
-            xs.append(x)
-            ys.append(y)
-        elif max(abs(r - 24), abs(g - 32), abs(b - 38)) <= 12:
-            dark_page += 1
-assert light >= 50000, \
-    "the light page fill did not reach the scanout (%d px)" % light
-bw = max(xs) - min(xs) + 1
-bh = max(ys) - min(ys) + 1
-assert bw >= 200 and bh >= 150, \
-    "light pixels are scattered, not a repainted document (%dx%d)" % (bw, bh)
-print("goedit theme leg post-switch: light page px=%d bbox=%dx%d "
-      "(dark-page remainder=%d)" % (light, bw, bh, dark_page))
-PY
+vgate_assert 15 snapshot-archive 'snap-15-1.raw' tools/gate/spec-support/go-edit.pyar assert-15-snapshot-02
 
 # --- M153b (#2922) run 16: a .pdf save-as name exports the buffer --------
 # The seed is two short lines; Ctrl-Shift-S pretypes the basename, eleven
@@ -1408,14 +922,7 @@ PY
 # line at the PDF path. The follow-up Ctrl-S then publishes the buffer to
 # the ORIGINAL path with the seed's exact byte count: the export moved
 # neither the session path nor the dirty flag.
-vgate_setup_python <<'PY'
-import os
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-ed = os.path.join(share, "EDIT")
-os.makedirs(ed, exist_ok=True)
-with open(os.path.join(ed, "PDFSEED.TXT"), "wb") as f:
-    f.write(b"export seed\nline two\n")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-edit.pyar setup-06
 
 vgate_file script2-16.txt <<'EOF'
 exec GOEDIT.ELF /host/EDIT/PDFSEED.TXT
@@ -1454,35 +961,7 @@ vgate_assert 16 serial-absent 'exited status=139'
 # The load-bearing assert: the share's EXPORT.PDF is a real PDF — the
 # %PDF-1. header, a classic xref whose in-use offsets each land on their
 # "N 0 obj" header, and the page tree's /Count is the export's one page.
-vgate_assert 16 python <<'PY'
-import os, re
-share = os.environ["VG_SHARE"]
-path = os.path.join(share, "EDIT", "EXPORT.PDF")
-data = open(path, "rb").read()
-if not data.startswith(b"%PDF-1."):
-    raise SystemExit("bad header: %r" % data[:16])
-m = re.search(rb"startxref\s*(\d+)\s*%%EOF", data)
-if not m:
-    raise SystemExit("no startxref")
-xref = int(m[1])
-if not data[xref:xref + 4] == b"xref":
-    raise SystemExit("startxref does not land on xref (%d)" % xref)
-sec = data[xref:].split(b"\n", 2)
-n = int(sec[1].split()[1])
-lines = sec[2].split(b"\n")[:n]
-for i, line in enumerate(lines):
-    off, gen, flag = line.split()
-    if flag == b"f":
-        continue
-    off = int(off)
-    want = ("%d 0 obj" % i).encode()
-    if data[off:off + len(want)] != want:
-        raise SystemExit("xref offset %d -> %r, want %r" % (i, data[off:off + 16], want))
-m = re.search(rb"/Type /Pages[^>]*?/Count (\d+)", data)
-if not m or int(m[1]) != 1:
-    raise SystemExit("page count %r" % (m[1] if m else None))
-print("EXPORT.PDF verified: %d bytes, %d xref objects, pages=1" % (len(data), n))
-PY
+vgate_assert 16 python-archive tools/gate/spec-support/go-edit.pyar assert-16-python-01
 
 # --- M166a (#2979) run 17: the four-buffer heap budget ---------------------
 # The card's memory evidence: four 256 KiB files open at once — the boot
@@ -1491,20 +970,7 @@ PY
 # answer to "does the ring fit"; the asserts pin the ring reaching 4/4 and
 # every file loading whole. A fifth open is never attempted here — run 09
 # and the host tests own the refusals.
-vgate_setup_python <<'PY'
-import os, shutil, sys
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-src = os.path.join(".build", "go", "HEAP.ELF")
-if not os.path.exists(src):
-    sys.exit("HEAP.ELF missing: bash tools/go/build-heap.sh")
-shutil.copy(src, os.path.join(share, "HEAP.ELF"))
-ed = os.path.join(share, "EDIT")
-os.makedirs(ed, exist_ok=True)
-body = (b"m166a-ring-budget\n" + b"x" * (256 * 1024 - 17))
-for name in ("RG1.TXT", "RG2.TXT", "RG3.TXT", "RG4.TXT"):
-    with open(os.path.join(ed, name), "wb") as f:
-        f.write(body)
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-edit.pyar setup-07
 
 vgate_file script2-17.txt <<'EOF'
 exec GOEDIT.ELF /host/EDIT/RG1.TXT -heap
@@ -1581,16 +1047,7 @@ vgate_assert 18 serial-absent 'exited status=139'
 # (`qopen 'ZZZ' n=0`) that Escape cancels. The M107c prev-diagnostic
 # chord this displaced re-homed to ctrl+comma — the live-goedit-diags
 # spec drives that spelling.
-vgate_setup_python <<'PY'
-import os
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-ed = os.path.join(share, "EDIT")
-os.makedirs(ed, exist_ok=True)
-for name, body in [("QO.TXT", b"qo boot\n"), ("QO2.TXT", b"qo two\n"),
-                   ("QO3.TXT", b"qo three\n")]:
-    with open(os.path.join(ed, name), "wb") as f:
-        f.write(body)
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-edit.pyar setup-08
 
 vgate_file script2-19.txt <<'EOF'
 exec GOEDIT.ELF /host/EDIT/QO.TXT
@@ -1646,15 +1103,7 @@ vgate_assert 19 serial-absent 'exited status=139'
 # formats in place (one op -> `goedit: dirty`), the receipt pins the gofmt
 # length (n=41), and the host assert byte-compares the canonical output.
 
-vgate_setup_python <<'PY'
-import os
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-ed = os.path.join(share, "EDIT")
-os.makedirs(ed, exist_ok=True)
-for name in ("FMT1.GO", "FMT2.GO", "FMT3.GO"):
-    with open(os.path.join(ed, name), "wb") as f:
-        f.write(b"package main\nfunc  main( ) { println(1) }\n")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-edit.pyar setup-09
 
 vgate_file script2-20.txt <<'EOF'
 exec GOEDIT.ELF /host/EDIT/FMT1.GO
@@ -1699,17 +1148,7 @@ for leg in 20 21 22; do
     vgate_assert "$leg" serial-absent '[EXC] parking:'
     vgate_assert "$leg" serial-absent 'exited status=139'
 
-    vgate_assert "$leg" python <<PY
-import os
-share = os.environ["VG_SHARE"]
-path = os.path.join(share, "EDIT", "FMT$n.GO")
-want = b"package main\n\nfunc main() { println(1) }\n"
-got = open(path, "rb").read()
-if got != want:
-    print("FORMAT SAVE MISMATCH: got %r want %r" % (got, want))
-    raise SystemExit(1)
-print("formatted save verified on the host: %r (%d bytes)" % (got, len(got)))
-PY
+    vgate_assert "$leg" python-archive tools/gate/spec-support/go-edit.pyar assert-leg-python-01
 done
 
 # --- #3999 run 23: document pointer editing + bounded Go syntax paint ----
@@ -1720,27 +1159,7 @@ done
 # `down off=42` is click-to-caret at line 4 column 1; `up off=46 sel=4` is
 # the four-byte drag selection. The snapshot probe reads keyword, string and
 # comment colors from the window's document band.
-vgate_setup_python <<'PY'
-import os
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-ed = os.path.join(share, "EDIT")
-os.makedirs(ed, exist_ok=True)
-lines = [
-    "package main",
-    "// var comment",
-    "func main() {",
-    's := "func"',
-    "println(s)",
-    "}",
-]
-for i in range(7, 46):
-    lines.append("// filler %02d" % i)
-body = ("\n".join(lines) + "\n").encode()
-assert body.index(b's := "func"') == 42
-with open(os.path.join(ed, "PTR.GO"), "wb") as f:
-    f.write(body)
-print("staged PTR.GO (%d bytes)" % len(body))
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-edit.pyar setup-10
 
 vgate_file script-23.txt <<'EOF'
 exec GOEDIT.ELF /host/EDIT/PTR.GO
@@ -1779,41 +1198,4 @@ vgate_assert 23 serial-absent 'exited status=139'
 # 0, the `"func"` literal row 1 (right of the selection), and filler comments
 # fill rows below. The window is declared at (32,32,512,384), so row 0's
 # glyph band is guest y [60,68) and row 1's is [70,78).
-vgate_assert 23 snapshot 'snap-23-*.raw' <<'PY'
-import sys
-
-W, H = 1280, 720
-raw = open(sys.argv[1], "rb").read()
-need = W * H * 4
-if len(raw) < need:
-    sys.exit("snapshot is %d bytes, want at least %d (%dx%d BGRX)"
-             % (len(raw), need, W, H))
-
-def close(px, r, g, b, tol):
-    return max(abs(px[2] - r), abs(px[1] - g), abs(px[0] - b)) <= tol
-
-def count(r, g, b, x0, x1, y0, y1, tol=10):
-    n = 0
-    for y in range(y0, y1):
-        base = y * W * 4
-        for x in range(x0, x1):
-            k = base + x * 4
-            if close(raw[k:k + 3], r, g, b, tol):
-                n += 1
-    return n
-
-X0, X1 = 32, 544
-# Run 15 leaves SETTINGS.TXT theme=light on the shared fixture tree, so accept
-# the shipped palette whichever theme this full-spec ordering boots into.
-accent = max(count(0x3b, 0x82, 0xf6, X0, X1, 60, 68),
-             count(0x25, 0x63, 0xeb, X0, X1, 60, 68))
-warning = max(count(0xf5, 0x9e, 0x0b, X0, X1, 70, 78),
-              count(0xd9, 0x77, 0x06, X0, X1, 70, 78))
-success = max(count(0x22, 0xc5, 0x5e, X0, X1, 95, 416),
-              count(0x16, 0xa3, 0x4a, X0, X1, 95, 416))
-assert accent >= 10, "func did not paint in the keyword accent (%d px)" % accent
-assert warning >= 10, "the string literal did not paint warning-colored (%d px)" % warning
-assert success >= 100, "comment rows did not paint success-colored (%d px)" % success
-print("goedit pointer+syntax leg: keyword px=%d string px=%d comment px=%d"
-      % (accent, warning, success))
-PY
+vgate_assert 23 snapshot-archive 'snap-23-*.raw' tools/gate/spec-support/go-edit.pyar assert-23-snapshot-01

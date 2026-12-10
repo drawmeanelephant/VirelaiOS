@@ -48,57 +48,7 @@ vgate_share none
 # bundle's own share; devices.share is flipped OFF in config.json so the
 # profile boots WITHOUT the cvc-file attachment a save cannot survive —
 # the boot runs pass --virtio-fs instead.
-vgate_setup_python <<'PY'
-import json, os, shutil, subprocess, sys
-run = os.environ["RUN_DIR"]
-prof = os.path.join(run, "prof.virelaivm")
-share = os.path.join(prof, "share")
-runner = os.path.join("host", "vm-runner", ".build", "release", "VMRunner")
-r = subprocess.run([runner, "--profile", prof, "--profile-init"],
-                   capture_output=True, text=True)
-if r.returncode != 0:
-    sys.exit("--profile-init refused the mint: " + r.stdout + r.stderr)
-src = os.path.join(".build", "go", "GOSH.ELF")
-if not os.path.exists(src):
-    sys.exit("GOSH.ELF missing (expected " + src + ") — build it first: "
-             "bash tools/go/build-gosh.sh")
-shutil.copy(src, os.path.join(share, "GOSH.ELF"))
-open(os.path.join(share, "SECRETS.TXT"), "w").write(
-    "#v1\nvsock-ctl\t0\t" + "a5" * 32 + "\n")
-cfg_path = os.path.join(prof, "config.json")
-cfg = json.load(open(cfg_path))
-cfg.setdefault("devices", {})["share"] = False
-json.dump(cfg, open(cfg_path, "w"), indent=2, sort_keys=True)
-# A fresh bundle's vlfs.img is unformatted — the guest mounts not_vlfs
-# and every /disk leg fails. Format it with the same mkfs.vlfs the other
-# VLFS gates drive (64 MiB default volume).
-subprocess.check_call(["go", "-C", "tools/go/vlfs", "build",
-                       "-o", os.path.join(run, "mkfs.vlfs"), "."])
-r = subprocess.run([os.path.join(run, "mkfs.vlfs"),
-                    os.path.join(prof, "vlfs.img")],
-                   capture_output=True, text=True)
-if r.returncode != 0:
-    sys.exit("mkfs.vlfs refused the profile data disk: " + r.stdout + r.stderr)
-for i in (1, 2, 3):
-    # GOSH-phase input for the save run: a per-iteration var, then the
-    # builtin whose syscall suspends the machine.
-    open(os.path.join(run, "gosh-sv%d.bin" % i), "wb").write(
-        ("export SRN=1%d\r" % i
-         + "echo pre-n=$SRN\r"
-         + "suspend\r").encode())
-    # Post-restore input for the load run: GOSH reads its own answer,
-    # proves the var, hands the console to the monitor, and the monitor
-    # re-checks clipboard + both byte-fixtures.
-    open(os.path.join(run, "gosh-ld%d.bin" % i), "wb").write(
-        ("echo post-n=$SRN\r"
-         + "monitor\r"
-         + "clip\r"
-         + "vf cat /disk/SR-DISK.TXT\r"
-         + "vf cat SR-HOST.TXT\r"
-         + "echo resumed-k%d\r" % i).encode())
-print("staged profile share (GOSH.ELF + vsock-ctl credential), "
-      "devices.share=false, 3x sv/ld input pairs")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-suspend-resume.pyar setup-01
 
 # The minted bundle loads: manifest + members + the patched config read
 # back cleanly before any boot leans on them.
@@ -134,15 +84,7 @@ vgate_assert sv1 output-contains 'VSOCK-CTL: suspend stopping'
 # this run — its first post-restore read is the answer.
 vgate_assert sv1 serial-absent 'vsock-ctl: reply'
 vgate_assert sv1 serial-absent '[EXC]'
-vgate_assert sv1 python <<'PY'
-import os, sys
-from pathlib import Path
-prof = Path(os.environ["RUN_DIR"]) / "prof.virelaivm"
-state = prof / "saved-state" / "state.vzsave"
-assert state.exists() and state.stat().st_size > 0, "no saved machine state"
-mark = (prof / "share" / "SUSPEND.MARK").read_text()
-assert mark.strip() == "virelai-suspend-request/1 seq=1", mark
-PY
+vgate_assert sv1 python-archive tools/gate/spec-support/live-suspend-resume.pyar assert-sv1-python-01
 
 vgate_run ld1 -- --resume '$RUN_DIR/prof.virelaivm' --virtio-fs '$RUN_DIR/prof.virelaivm/share' \
   --vsock --vsock-ctl \
@@ -150,33 +92,7 @@ vgate_run ld1 -- --resume '$RUN_DIR/prof.virelaivm' --virtio-fs '$RUN_DIR/prof.v
   --script-expect 'resumed-k1' --timeout 90
 vgate_allow_rc ld1 0 1
 vgate_assert ld1 output-contains 'SUSPEND-RESUME: armed state='
-vgate_assert ld1 python <<'PY'
-import os, re, sys
-from pathlib import Path
-run = Path(os.environ["RUN_DIR"])
-out = Path(os.environ["RUN_DIR"], "run-%s.out" % os.environ["VG_TAG"]).read_bytes()
-sp = Path(os.environ["VG_SER"])
-serial = sp.read_bytes() if sp.exists() else b""
-assert b"VirelaiOS kernel has seized control." not in serial, "a restore never boots"
-if b"SUSPEND-RESUME: restore refused code=12" in out:
-    print("bound: restoreMachineStateFrom -> VZErrorDomain Code=12 (M119e)")
-    sys.exit(0)
-assert b"SUSPEND-RESUME: restored" in out, out[-800:]
-for needle in (b"vsock-ctl: reply id=1 ok=true", b"vsock-ctl: closed",
-               b"suspend: ok", b"post-n=11", b"clip: sr-clip-k1",
-               b"vf: cat disk:SR-DISK.TXT size=", b"vf: cat SR-HOST.TXT size="):
-    assert needle in serial, (needle, serial[-1500:])
-# Byte-integrity across the boundary: the same size+cksum the save run
-# printed for each surface.
-save_ser = (run / "run-sv1.serial").read_bytes()
-def cksum(ser, name):
-    m = re.search(rb"vf: cat (disk:)?%s size=(\d+)[\s\S]*?cksum=0x([0-9a-f]{4})" % re.escape(name), ser)
-    assert m, (name, ser[-1500:])
-    return m.group(2), m.group(3)
-assert cksum(save_ser, b"SR-DISK.TXT") == cksum(serial, b"SR-DISK.TXT"), "/disk bytes changed"
-assert cksum(save_ser, b"SR-HOST.TXT") == cksum(serial, b"SR-HOST.TXT"), "/host bytes changed"
-print("resume: seat state + /disk + /host bytes intact across save/restore")
-PY
+vgate_assert ld1 python-archive tools/gate/spec-support/live-suspend-resume.pyar assert-ld1-python-01
 
 # --- Cycle 2 -----------------------------------------------------------------
 vgate_file script-sv2.txt <<'EOF'
@@ -200,15 +116,7 @@ vgate_assert sv2 output-contains 'VSOCK-CTL: suspend saved state.vzsave'
 vgate_assert sv2 output-contains 'VSOCK-CTL: reply ok=true verb=suspend'
 vgate_assert sv2 serial-absent 'vsock-ctl: reply'
 vgate_assert sv2 serial-absent '[EXC]'
-vgate_assert sv2 python <<'PY'
-import os
-from pathlib import Path
-prof = Path(os.environ["RUN_DIR"]) / "prof.virelaivm"
-state = prof / "saved-state" / "state.vzsave"
-assert state.exists() and state.stat().st_size > 0, "no saved machine state"
-mark = (prof / "share" / "SUSPEND.MARK").read_text()
-assert mark.strip() == "virelai-suspend-request/1 seq=2", mark
-PY
+vgate_assert sv2 python-archive tools/gate/spec-support/live-suspend-resume.pyar assert-sv2-python-01
 
 vgate_run ld2 -- --resume '$RUN_DIR/prof.virelaivm' --virtio-fs '$RUN_DIR/prof.virelaivm/share' \
   --vsock --vsock-ctl \
@@ -216,30 +124,7 @@ vgate_run ld2 -- --resume '$RUN_DIR/prof.virelaivm' --virtio-fs '$RUN_DIR/prof.v
   --script-expect 'resumed-k2' --timeout 90
 vgate_allow_rc ld2 0 1
 vgate_assert ld2 output-contains 'SUSPEND-RESUME: armed state='
-vgate_assert ld2 python <<'PY'
-import os, re, sys
-from pathlib import Path
-run = Path(os.environ["RUN_DIR"])
-out = Path(os.environ["RUN_DIR"], "run-%s.out" % os.environ["VG_TAG"]).read_bytes()
-sp = Path(os.environ["VG_SER"])
-serial = sp.read_bytes() if sp.exists() else b""
-assert b"VirelaiOS kernel has seized control." not in serial, "a restore never boots"
-if b"SUSPEND-RESUME: restore refused code=12" in out:
-    print("bound: restoreMachineStateFrom -> VZErrorDomain Code=12 (M119e)")
-    sys.exit(0)
-assert b"SUSPEND-RESUME: restored" in out, out[-800:]
-for needle in (b"vsock-ctl: reply id=1 ok=true", b"suspend: ok", b"post-n=12",
-               b"clip: sr-clip-k2"):
-    assert needle in serial, (needle, serial[-1500:])
-save_ser = (run / "run-sv2.serial").read_bytes()
-def cksum(ser, name):
-    m = re.search(rb"vf: cat (disk:)?%s size=(\d+)[\s\S]*?cksum=0x([0-9a-f]{4})" % re.escape(name), ser)
-    assert m, (name, ser[-1500:])
-    return m.group(2), m.group(3)
-assert cksum(save_ser, b"SR-DISK.TXT") == cksum(serial, b"SR-DISK.TXT"), "/disk bytes changed"
-assert cksum(save_ser, b"SR-HOST.TXT") == cksum(serial, b"SR-HOST.TXT"), "/host bytes changed"
-print("resume: seat state + /disk + /host bytes intact across save/restore")
-PY
+vgate_assert ld2 python-archive tools/gate/spec-support/live-suspend-resume.pyar assert-ld2-python-01
 
 # --- Cycle 3 -----------------------------------------------------------------
 vgate_file script-sv3.txt <<'EOF'
@@ -263,15 +148,7 @@ vgate_assert sv3 output-contains 'VSOCK-CTL: suspend saved state.vzsave'
 vgate_assert sv3 output-contains 'VSOCK-CTL: reply ok=true verb=suspend'
 vgate_assert sv3 serial-absent 'vsock-ctl: reply'
 vgate_assert sv3 serial-absent '[EXC]'
-vgate_assert sv3 python <<'PY'
-import os
-from pathlib import Path
-prof = Path(os.environ["RUN_DIR"]) / "prof.virelaivm"
-state = prof / "saved-state" / "state.vzsave"
-assert state.exists() and state.stat().st_size > 0, "no saved machine state"
-mark = (prof / "share" / "SUSPEND.MARK").read_text()
-assert mark.strip() == "virelai-suspend-request/1 seq=3", mark
-PY
+vgate_assert sv3 python-archive tools/gate/spec-support/live-suspend-resume.pyar assert-sv3-python-01
 
 vgate_run ld3 -- --resume '$RUN_DIR/prof.virelaivm' --virtio-fs '$RUN_DIR/prof.virelaivm/share' \
   --vsock --vsock-ctl \
@@ -279,27 +156,4 @@ vgate_run ld3 -- --resume '$RUN_DIR/prof.virelaivm' --virtio-fs '$RUN_DIR/prof.v
   --script-expect 'resumed-k3' --timeout 90
 vgate_allow_rc ld3 0 1
 vgate_assert ld3 output-contains 'SUSPEND-RESUME: armed state='
-vgate_assert ld3 python <<'PY'
-import os, re, sys
-from pathlib import Path
-run = Path(os.environ["RUN_DIR"])
-out = Path(os.environ["RUN_DIR"], "run-%s.out" % os.environ["VG_TAG"]).read_bytes()
-sp = Path(os.environ["VG_SER"])
-serial = sp.read_bytes() if sp.exists() else b""
-assert b"VirelaiOS kernel has seized control." not in serial, "a restore never boots"
-if b"SUSPEND-RESUME: restore refused code=12" in out:
-    print("bound: restoreMachineStateFrom -> VZErrorDomain Code=12 (M119e)")
-    sys.exit(0)
-assert b"SUSPEND-RESUME: restored" in out, out[-800:]
-for needle in (b"vsock-ctl: reply id=1 ok=true", b"suspend: ok", b"post-n=13",
-               b"clip: sr-clip-k3"):
-    assert needle in serial, (needle, serial[-1500:])
-save_ser = (run / "run-sv3.serial").read_bytes()
-def cksum(ser, name):
-    m = re.search(rb"vf: cat (disk:)?%s size=(\d+)[\s\S]*?cksum=0x([0-9a-f]{4})" % re.escape(name), ser)
-    assert m, (name, ser[-1500:])
-    return m.group(2), m.group(3)
-assert cksum(save_ser, b"SR-DISK.TXT") == cksum(serial, b"SR-DISK.TXT"), "/disk bytes changed"
-assert cksum(save_ser, b"SR-HOST.TXT") == cksum(serial, b"SR-HOST.TXT"), "/host bytes changed"
-print("resume: seat state + /disk + /host bytes intact across save/restore")
-PY
+vgate_assert ld3 python-archive tools/gate/spec-support/live-suspend-resume.pyar assert-ld3-python-01

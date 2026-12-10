@@ -1,0 +1,21 @@
+# vgate-python-archive v1
+# unit setup-01 lines=9
+import os, shutil, sys
+rd = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
+src = os.path.join(".build", "go", "GOSH.ELF")
+if not os.path.exists(src):
+    sys.exit("GOSH.ELF missing (expected " + src + ") - build it first: "
+             "bash tools/go/build-gosh.sh")
+shutil.copy(src, os.path.join(share, "GOSH.ELF"))
+print("staged GOSH.ELF (%d bytes) into share" % os.path.getsize(src))
+# end setup-01
+# unit setup-02 lines=7
+import os
+run = os.environ["RUN_DIR"]
+# Run status43 (history); Tab-complete hel -> help + Enter; then Ctrl+R,
+# query "status", accept (Enter) and run (Enter).
+seq = b"status43\rhel\t\r\x12status\r\r"
+with open(os.path.join(run, "edit.bin"), "wb") as f:
+    f.write(seq)
+# end setup-02

@@ -39,18 +39,7 @@ set GOMAXPROCS=1
 exec GOARGS.ELF alpha beta
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-share = os.path.join(os.environ["RUN_DIR"], "share")
-for name in ("GOARGS.ELF", "GOHELLO.ELF"):
-    src = os.path.join(".build", "go", name)
-    if not os.path.exists(src):
-        sys.exit(name + " missing (expected " + src + ") - "
-                 "build the fork binaries first: just go-toolchain "
-                 "(fork prerequisites in tools/go/README.md)")
-    shutil.copy(src, os.path.join(share, name))
-    print("staged GOARGS.ELF + GOHELLO.ELF into share")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-args.pyar setup-01
 
 vgate_run 01 -- --script '$RUN_DIR/script.txt' --script-expect 'go-args n=3' --timeout 120
 

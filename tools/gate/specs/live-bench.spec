@@ -302,56 +302,7 @@ def trend(last=10):
         sys.exit("bench: trend table could not print (rc=%d)" % rc)
 PY
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-share = os.path.join(os.environ["RUN_DIR"], "share")
-need = {
-    "GOSH.ELF": "bash tools/go/build-gosh.sh",
-    "GOSCALE.ELF": "bash tools/go/build-go.sh tools/go/smpscale.go",
-    "GOBIG.ELF": "bash tools/go/build-go.sh tools/go/gobig.go",
-    "GOREAD.ELF": "bash tools/go/build-go.sh tools/go/goread.go",
-    "GONETRATE.ELF": "bash tools/go/build-go.sh tools/go/gonetrate.go",
-    "GOTABWM.ELF": "bash tools/go/build-gotabwm.sh",
-    "GOSOUND.ELF": "bash tools/go/build-gosound.sh",
-    "GOMBURST.ELF": "bash tools/go/build-go.sh tools/go/mburst.go",
-    "GOCALC.ELF": "bash tools/go/build-gocalc.sh",
-    "GOTOP.ELF": "bash tools/go/build-gotop.sh",
-}
-missing = [n for n in need if not os.path.exists(os.path.join(".build", "go", n))]
-if missing:
-    sys.exit("%s missing — build the fork fixtures first (%s; fork "
-             "prerequisites in tools/go/README.md)"
-             % (", ".join(missing), "; ".join(sorted(set(need[m] for m in missing)))))
-for n in need:
-    src = os.path.join(".build", "go", n)
-    shutil.copy(src, os.path.join(share, n))
-    print("staged %s into share (%d bytes)" % (n, os.path.getsize(src)))
-# The wm leg's trace flag — same armed-share fixture live-wm-pacing run 01
-# (the baseline source) carries.
-with open(os.path.join(share, "M91-PRESENTATION.TRACE"), "w") as f:
-    f.write("v1\n")
-# The seat-mbox leg (M119c): the seat boots from the script, so the kernel
-# must never autostart it — same wm=none pinning live-sound-playback's
-# wav-toast carries once GOTABWM sits in the share.
-with open(os.path.join(share, "SETTINGS.TXT"), "w") as f:
-    f.write("#v2\nwm=none\n")
-# Its sustained-PCM source: the same 3 s 44.1 kHz s16 TONE.WAV
-# live-sound-playback stages (a real stream, not a beep stub).
-import math, struct
-d = os.path.join(share, "SND")
-os.makedirs(d, exist_ok=True)
-rate, frames = 44100, 132300
-data = bytearray()
-for i in range(frames):
-    v = int(0.2 * 32767 * math.sin(2 * math.pi * 440 * i / rate))
-    data += struct.pack("<hh", v, v)
-hdr = (b"RIFF" + struct.pack("<I", 36 + len(data)) + b"WAVE" +
-       b"fmt " + struct.pack("<IHHIIHH", 16, 1, 2, rate, rate * 4, 4, 16) +
-       b"data" + struct.pack("<I", len(data)))
-with open(os.path.join(d, "TONE.WAV"), "wb") as f:
-    f.write(hdr + data)
-print("staged SND/TONE.WAV (%d bytes)" % (len(hdr) + len(data)))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-bench.pyar setup-01
 
 # The net legs' host side (M179a #3147): the runner's `--net-tcp-respond
 # :relay` endpoint proxies the guest's dial of 10.0.0.2:<port> to a real
@@ -362,30 +313,7 @@ PY
 # assigns to the host). Leftover servers from a previous run are killed
 # by port, exactly like go-fetch-https; each server exits after CONNS
 # connections or its accept deadline, so nothing outlives the spec.
-vgate_setup_python <<'PY'
-import os, subprocess, sys, time
-rd = os.environ["RUN_DIR"]
-netrate = os.path.join(rd, "netrate.py")
-for port in (24660, 24661, 24662):
-    subprocess.run([sys.executable,
-                    os.path.join("tools", "lib", "port_guard.py"),
-                    str(port)],
-                   check=True)
-time.sleep(0.2)
-for mode, port in (("serve", 24660), ("sink", 24661), ("sink2", 24662)):
-    out = open(os.path.join(rd, "netrate-%s.out" % mode), "wb")
-    argv = [sys.executable, netrate,
-            "sink" if mode.startswith("sink") else mode, str(port), "8"]
-    if mode == "sink":
-        argv.append(os.path.join(rd, "netsink.log"))
-    if mode == "sink2":
-        argv.append(os.path.join(rd, "netsink-bulk.log"))
-    proc = subprocess.Popen(argv, stdout=out, stderr=subprocess.STDOUT,
-                            start_new_session=True)
-    print("live-bench: netrate %s pid=%d on 127.0.0.1:%d"
-          % (mode, proc.pid, port))
-time.sleep(0.3)
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-bench.pyar setup-02
 
 # The protocol-matrix host fixtures (#4002). protobench.py carries two
 # deterministic endpoints behind relay ports: a TLS 1.3 server using the
@@ -393,25 +321,7 @@ PY
 # connections are handshake-only) and a cleartext WebSocket echo server.
 # Both are host-side fixtures: the rows measure the guest protocol stack
 # plus the relay, never a mocked in-guest peer.
-vgate_setup_python <<'PY'
-import os, subprocess, sys, time
-rd = os.environ["RUN_DIR"]
-proto = os.path.join(rd, "protobench.py")
-for port in (24665, 24666):
-    subprocess.run([sys.executable,
-                    os.path.join("tools", "lib", "port_guard.py"),
-                    str(port)],
-                   check=True)
-time.sleep(0.2)
-for mode, port, conns in (("tls", 24665, 64), ("ws", 24666, 16)):
-    out = open(os.path.join(rd, "protobench-%s.out" % mode), "wb")
-    proc = subprocess.Popen(
-        [sys.executable, proto, mode, str(port), str(conns)],
-        stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
-    print("live-bench: protobench %s pid=%d on 127.0.0.1:%d"
-          % (mode, proc.pid, port))
-time.sleep(0.3)
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-bench.pyar setup-03
 
 # --- run 01: boot-shell -------------------------------------------------------
 vgate_run boot -- --script '$RUN_DIR/script-boot.txt' \
@@ -420,16 +330,7 @@ vgate_run boot -- --script '$RUN_DIR/script-boot.txt' \
 vgate_assert boot serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert boot serial-contains 'uptime:     ticks='
 vgate_assert boot serial-absent '[EXC]'
-vgate_assert boot python <<'PY'
-import os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("boot-shell", ser)
-if v is None:
-    sys.exit("bench: no `uptime: ticks=` marker — sysinfo never reported")
-benchlib.check("boot-shell", v)
-PY
+vgate_assert boot python-archive tools/gate/spec-support/live-bench.pyar assert-boot-python-01
 
 # --- runs 02/03: gosh-cmd -----------------------------------------------------
 vgate_run goshls -- --script '$RUN_DIR/script-goshls.txt' \
@@ -438,16 +339,7 @@ vgate_run goshls -- --script '$RUN_DIR/script-goshls.txt' \
 vgate_assert goshls serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert goshls serial-contains 'exec: loaded GOSH.ELF'
 vgate_assert goshls serial-absent '[EXC]'
-vgate_assert goshls python <<'PY'
-import os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("gosh-cmd-ls", ser)
-if v is None:
-    sys.exit("bench: no `real N.NNs` line — the timed command never reported")
-benchlib.check("gosh-cmd-ls", v)
-PY
+vgate_assert goshls python-archive tools/gate/spec-support/live-bench.pyar assert-goshls-python-01
 
 vgate_run goshecho -- --script '$RUN_DIR/script-goshecho.txt' \
     --script-expect 'real ' --timeout 120
@@ -456,16 +348,7 @@ vgate_assert goshecho serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert goshecho serial-contains 'exec: loaded GOSH.ELF'
 vgate_assert goshecho serial-absent '[EXC]'
 vgate_assert goshecho serial-absent 'bench-echo: not found'
-vgate_assert goshecho python <<'PY'
-import os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("gosh-cmd-echo", ser)
-if v is None:
-    sys.exit("bench: no `real N.NNs` line — the timed command never reported")
-benchlib.check("gosh-cmd-echo", v)
-PY
+vgate_assert goshecho python-archive tools/gate/spec-support/live-bench.pyar assert-goshecho-python-01
 
 # --- runs 04a-c: hf-read (K=3 variance samples) -------------------------------
 # Observed intra-host spread on this channel is ~3x (#2485 recorded 8.4
@@ -486,62 +369,20 @@ vgate_assert hfreada serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert hfreada serial-contains 'exec: loaded GOREAD.ELF'
 vgate_assert hfreada serial-absent 'goread: FAIL'
 vgate_assert hfreada serial-absent '[EXC]'
-vgate_assert hfreada python <<'PY'
-import os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("hf-read", ser)
-if v is None:
-    sys.exit("bench: no `goread: rate` line — a hung read is a bug, "
-             "not a retryable flake")
-benchlib.receipt("hf-read", v, "sample", run=os.environ["VG_TAG"])
-PY
+vgate_assert hfreada python-archive tools/gate/spec-support/live-bench.pyar assert-hfreada-python-01
 
 vgate_assert hfreadb serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert hfreadb serial-contains 'exec: loaded GOREAD.ELF'
 vgate_assert hfreadb serial-absent 'goread: FAIL'
 vgate_assert hfreadb serial-absent '[EXC]'
-vgate_assert hfreadb python <<'PY'
-import os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("hf-read", ser)
-if v is None:
-    sys.exit("bench: no `goread: rate` line — a hung read is a bug, "
-             "not a retryable flake")
-benchlib.receipt("hf-read", v, "sample", run=os.environ["VG_TAG"])
-PY
+vgate_assert hfreadb python-archive tools/gate/spec-support/live-bench.pyar assert-hfreadb-python-01
 
 vgate_assert hfreadc serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert hfreadc serial-contains 'exec: loaded GOREAD.ELF'
 vgate_assert hfreadc serial-absent 'goread: FAIL'
 vgate_assert hfreadc serial-absent '[EXC]'
-vgate_assert hfreadc python <<'PY'
-import os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("hf-read", ser)
-if v is None:
-    sys.exit("bench: no `goread: rate` line — a hung read is a bug, "
-             "not a retryable flake")
-benchlib.receipt("hf-read", v, "sample", run=os.environ["VG_TAG"])
-PY
-vgate_assert hfreadc python <<'PY'
-import glob, os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-samples = []
-for p in sorted(glob.glob(os.path.join(os.environ["RUN_DIR"],
-                                       "vm-serial-hfread*.log"))):
-    v = benchlib.measure("hf-read",
-                         open(p, errors="replace").read())
-    if v is not None:
-        samples.append(v)
-benchlib.leg_verdict("hf-read", samples)
-PY
+vgate_assert hfreadc python-archive tools/gate/spec-support/live-bench.pyar assert-hfreadc-python-01
+vgate_assert hfreadc python-archive tools/gate/spec-support/live-bench.pyar assert-hfreadc-python-02
 
 # --- run 05: pcm-drain --------------------------------------------------------
 vgate_run pcm -- --sound --script '$RUN_DIR/script-pcm.txt' \
@@ -551,16 +392,7 @@ vgate_assert pcm serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert pcm output-contains 'SOUND: virtio-snd attached'
 vgate_assert pcm serial-contains 'beep: tx submitted='
 vgate_assert pcm serial-absent '[EXC]'
-vgate_assert pcm python <<'PY'
-import os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("pcm-drain", ser)
-if v is None:
-    sys.exit("bench: no `beep: tx ... latency=` line — the drain never reported")
-benchlib.check("pcm-drain", v)
-PY
+vgate_assert pcm python-archive tools/gate/spec-support/live-bench.pyar assert-pcm-python-01
 
 # --- run 06: wm-present (cadence + latency rows off one boot) -----------------
 vgate_run wm -- --screen '$RUN_DIR/screen' --via-virtio --cvc-snap \
@@ -577,39 +409,7 @@ vgate_assert wm serial-contains 'wm: rate window_ms='
 vgate_assert wm serial-contains 'pacing-done'
 vgate_assert wm serial-absent '[EXC]'
 vgate_assert wm serial-absent 'm91: trace ERROR'
-vgate_assert wm python <<'PY'
-import os, re, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-ser = open(os.environ["VG_SER"], errors="replace").read()
-
-# Sanity floor — the measurement must be REAL before budgets apply: the
-# injected burst landed (ptr_fan >= 4), presents actually happened, and at
-# least one input->present latency sample exists. Same floor the baseline
-# fleet run asserted in live-wm-pacing.
-rows = [l for l in ser.splitlines() if "wm: rate window_ms=" in l]
-if not rows:
-    sys.exit("bench: no `wm: rate` row — the instrument never printed")
-last = rows[-1]
-def field(name):
-    m = re.search(name + r"=(\d+)", last)
-    if not m:
-        sys.exit("bench: field %s missing from %s" % (name, last))
-    return int(m.group(1))
-if field("flush_n") < 2:
-    sys.exit("bench: fewer than two presents — no cadence to measure")
-if field("lat_n") < 1:
-    sys.exit("bench: no input->present latency sample was recorded")
-fan = [l for l in ser.splitlines() if "wm: ptr_fan=" in l]
-if not fan or int(re.search(r"ptr_fan=(\d+)", fan[-1]).group(1)) < 4:
-    sys.exit("bench: the injected pointer burst never landed")
-
-for row_id in ("wm-present-cadence", "wm-present-latency"):
-    v = benchlib.measure(row_id, ser)
-    if v is None:
-        sys.exit("bench: no %s field in the wm: rate row" % row_id)
-    benchlib.check(row_id, v)
-PY
+vgate_assert wm python-archive tools/gate/spec-support/live-bench.pyar assert-wm-python-01
 
 # --- smp-scale legs -----------------------------------------------------------
 # c1: K=3 variance samples, no starvation tolerance — the no-completion
@@ -625,60 +425,18 @@ vgate_run smp1c -- --cpus 1 --script '$RUN_DIR/script-smp.txt' \
 vgate_assert smp1a serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert smp1a serial-contains 'exec: loaded GOSCALE.ELF'
 vgate_assert smp1a serial-absent '[EXC]'
-vgate_assert smp1a python <<'PY'
-import os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("smp-scale-c1", ser)
-if v is None:
-    sys.exit("bench: no `goscale: ticks=` line — a hung program is a bug, "
-             "not a retryable flake")
-benchlib.receipt("smp-scale-c1", v, "sample", run=os.environ["VG_TAG"])
-PY
+vgate_assert smp1a python-archive tools/gate/spec-support/live-bench.pyar assert-smp1a-python-01
 
 vgate_assert smp1b serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert smp1b serial-contains 'exec: loaded GOSCALE.ELF'
 vgate_assert smp1b serial-absent '[EXC]'
-vgate_assert smp1b python <<'PY'
-import os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("smp-scale-c1", ser)
-if v is None:
-    sys.exit("bench: no `goscale: ticks=` line — a hung program is a bug, "
-             "not a retryable flake")
-benchlib.receipt("smp-scale-c1", v, "sample", run=os.environ["VG_TAG"])
-PY
+vgate_assert smp1b python-archive tools/gate/spec-support/live-bench.pyar assert-smp1b-python-01
 
 vgate_assert smp1c serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert smp1c serial-contains 'exec: loaded GOSCALE.ELF'
 vgate_assert smp1c serial-absent '[EXC]'
-vgate_assert smp1c python <<'PY'
-import os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("smp-scale-c1", ser)
-if v is None:
-    sys.exit("bench: no `goscale: ticks=` line — a hung program is a bug, "
-             "not a retryable flake")
-benchlib.receipt("smp-scale-c1", v, "sample", run=os.environ["VG_TAG"])
-PY
-vgate_assert smp1c python <<'PY'
-import glob, os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-samples = []
-for p in sorted(glob.glob(os.path.join(os.environ["RUN_DIR"],
-                                       "vm-serial-smp1*.log"))):
-    v = benchlib.measure("smp-scale-c1",
-                         open(p, errors="replace").read())
-    if v is not None:
-        samples.append(v)
-benchlib.leg_verdict("smp-scale-c1", samples)
-PY
+vgate_assert smp1c python-archive tools/gate/spec-support/live-bench.pyar assert-smp1c-python-01
+vgate_assert smp1c python-archive tools/gate/spec-support/live-bench.pyar assert-smp1c-python-02
 
 # c2/c4: K=3 starvation attempts each (see the RETRY / SAMPLE POLICY in
 # the header). A measured attempt records a `sample` receipt (not a
@@ -713,120 +471,36 @@ vgate_allow_rc smp4c 0 1
 vgate_assert smp2a serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert smp2a serial-contains 'exec: loaded GOSCALE.ELF'
 vgate_assert smp2a serial-absent '[EXC]'
-vgate_assert smp2a python <<'PY'
-import os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("smp-scale-c2", ser)
-if v is None:
-    benchlib.starved("smp-scale-c2", os.environ["VG_TAG"])
-else:
-    benchlib.receipt("smp-scale-c2", v, "sample", run=os.environ["VG_TAG"])
-PY
+vgate_assert smp2a python-archive tools/gate/spec-support/live-bench.pyar assert-smp2a-python-01
 
 vgate_assert smp2b serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert smp2b serial-contains 'exec: loaded GOSCALE.ELF'
 vgate_assert smp2b serial-absent '[EXC]'
-vgate_assert smp2b python <<'PY'
-import os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("smp-scale-c2", ser)
-if v is None:
-    benchlib.starved("smp-scale-c2", os.environ["VG_TAG"])
-else:
-    benchlib.receipt("smp-scale-c2", v, "sample", run=os.environ["VG_TAG"])
-PY
+vgate_assert smp2b python-archive tools/gate/spec-support/live-bench.pyar assert-smp2b-python-01
 
 vgate_assert smp2c serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert smp2c serial-contains 'exec: loaded GOSCALE.ELF'
 vgate_assert smp2c serial-absent '[EXC]'
-vgate_assert smp2c python <<'PY'
-import os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("smp-scale-c2", ser)
-if v is None:
-    benchlib.starved("smp-scale-c2", os.environ["VG_TAG"])
-else:
-    benchlib.receipt("smp-scale-c2", v, "sample", run=os.environ["VG_TAG"])
-PY
+vgate_assert smp2c python-archive tools/gate/spec-support/live-bench.pyar assert-smp2c-python-01
 # Leg verdict on the c-attempt: min over every attempt's serial samples;
 # all-starved fails. Samples are recorded, never individually checked.
-vgate_assert smp2c python <<'PY'
-import glob, os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-samples = []
-for p in sorted(glob.glob(os.path.join(os.environ["RUN_DIR"],
-                                       "vm-serial-smp2*.log"))):
-    v = benchlib.measure("smp-scale-c2",
-                         open(p, errors="replace").read())
-    if v is not None:
-        samples.append(v)
-benchlib.leg_verdict("smp-scale-c2", samples)
-PY
+vgate_assert smp2c python-archive tools/gate/spec-support/live-bench.pyar assert-smp2c-python-02
 
 vgate_assert smp4a serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert smp4a serial-contains 'exec: loaded GOSCALE.ELF'
 vgate_assert smp4a serial-absent '[EXC]'
-vgate_assert smp4a python <<'PY'
-import os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("smp-scale-c4", ser)
-if v is None:
-    benchlib.starved("smp-scale-c4", os.environ["VG_TAG"])
-else:
-    benchlib.receipt("smp-scale-c4", v, "sample", run=os.environ["VG_TAG"])
-PY
+vgate_assert smp4a python-archive tools/gate/spec-support/live-bench.pyar assert-smp4a-python-01
 
 vgate_assert smp4b serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert smp4b serial-contains 'exec: loaded GOSCALE.ELF'
 vgate_assert smp4b serial-absent '[EXC]'
-vgate_assert smp4b python <<'PY'
-import os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("smp-scale-c4", ser)
-if v is None:
-    benchlib.starved("smp-scale-c4", os.environ["VG_TAG"])
-else:
-    benchlib.receipt("smp-scale-c4", v, "sample", run=os.environ["VG_TAG"])
-PY
+vgate_assert smp4b python-archive tools/gate/spec-support/live-bench.pyar assert-smp4b-python-01
 
 vgate_assert smp4c serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert smp4c serial-contains 'exec: loaded GOSCALE.ELF'
 vgate_assert smp4c serial-absent '[EXC]'
-vgate_assert smp4c python <<'PY'
-import os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("smp-scale-c4", ser)
-if v is None:
-    benchlib.starved("smp-scale-c4", os.environ["VG_TAG"])
-else:
-    benchlib.receipt("smp-scale-c4", v, "sample", run=os.environ["VG_TAG"])
-PY
-vgate_assert smp4c python <<'PY'
-import glob, os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-samples = []
-for p in sorted(glob.glob(os.path.join(os.environ["RUN_DIR"],
-                                       "vm-serial-smp4*.log"))):
-    v = benchlib.measure("smp-scale-c4",
-                         open(p, errors="replace").read())
-    if v is not None:
-        samples.append(v)
-benchlib.leg_verdict("smp-scale-c4", samples)
-PY
+vgate_assert smp4c python-archive tools/gate/spec-support/live-bench.pyar assert-smp4c-python-01
+vgate_assert smp4c python-archive tools/gate/spec-support/live-bench.pyar assert-smp4c-python-02
 
 # --- run 07: seat-mbox (M119c #2487) ------------------------------------------
 # The M99 wav-toast starvation was the seat's 8-deep IPC mailbox refusing
@@ -891,34 +565,8 @@ vgate_assert launch serial-contains 'gocalc: present'
 vgate_assert launch serial-contains 'exec: loaded GOTOP.ELF'
 vgate_assert launch serial-contains 'top: ready'
 vgate_assert launch serial-absent '[EXC]'
-vgate_assert launch python <<'PY'
-import os, re, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-ser = open(os.environ["VG_SER"], errors="replace").read()
-ticks = re.findall(r"uptime:\s+ticks=(\d+)", ser)
-if len(ticks) < 2:
-    sys.exit("bench: expected the two scripted `sysinfo` reads "
-             "(pre-exec and post-`gocalc: open id=`), found %d" % len(ticks))
-# The marker-forwarded sysinfo must actually land after the app's open
-# marker, else the delta measures nothing — order-checked, not assumed.
-if ser.find("gocalc: open id=") == -1 or \
-   ser.rfind("uptime:") < ser.find("gocalc: open id="):
-    sys.exit("bench: the second `sysinfo` did not land after `gocalc: open id=`")
-v = float(int(ticks[-1]) - int(ticks[0]))
-benchlib.check("app-launch-cold", v)
-PY
-vgate_assert launch python <<'PY'
-import os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("go-rss", ser)
-if v is None:
-    sys.exit("bench: no `top: row ... name=GOCALC.ELF ... mem=` line — "
-             "GOTOP's startup listing never reported the app's resident set")
-benchlib.check("go-rss", v)
-PY
+vgate_assert launch python-archive tools/gate/spec-support/live-bench.pyar assert-launch-python-01
+vgate_assert launch python-archive tools/gate/spec-support/live-bench.pyar assert-launch-python-02
 
 vgate_run mburst -- --sound --screen '$RUN_DIR/mburst-screen' --via-virtio \
     --script '$RUN_DIR/script-mburst-seat.txt' \
@@ -937,16 +585,7 @@ vgate_assert mburst serial-contains 'mburst: accepted='
 vgate_assert mburst serial-contains 'mburst: done'
 vgate_assert mburst serial-absent 'mburst: FAIL'
 vgate_assert mburst serial-absent '[EXC]'
-vgate_assert mburst python <<'PY'
-import os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("seat-mbox-burst", ser)
-if v is None:
-    sys.exit("bench: no `mburst: accepted=` line — the burst never reported")
-benchlib.check("seat-mbox-burst", v)
-PY
+vgate_assert mburst python-archive tools/gate/spec-support/live-bench.pyar assert-mburst-python-01
 
 # --- run 09: timer-jitter (M170f #3040) -------------------------------------
 # TIMER.BIN's jitter argv mode (card #3036): 20 sequential 10 ms arms on
@@ -965,17 +604,7 @@ vgate_assert jitter serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert jitter serial-contains 'exec: loaded TIMER.BIN'
 vgate_assert jitter serial-contains 'timertest: jitter n=20'
 vgate_assert jitter serial-absent '[EXC]'
-vgate_assert jitter python <<'PY'
-import os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("timer-jitter", ser)
-if v is None:
-    sys.exit("bench: no `timertest: jitter ... max_late_us=` line — "
-             "the sweep never reported")
-benchlib.check("timer-jitter", v)
-PY
+vgate_assert jitter python-archive tools/gate/spec-support/live-bench.pyar assert-jitter-python-01
 
 
 # --- runs 09a-c: audit self-cost (M217d #4034, K=3 samples) ------------------
@@ -1011,33 +640,7 @@ for tag in audita auditb auditc; do
     vgate_assert "$tag" serial-absent '[EXC]'
 done
 
-vgate_assert auditc python <<'PY'
-import glob, os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-rows = ("audit-write-mean", "audit-write-p95", "audit-guard-mean",
-        "audit-sustained-overhead", "audit-drain-max")
-samples = {row: [] for row in rows}
-for path in sorted(glob.glob(os.path.join(os.environ["RUN_DIR"],
-                                          "vm-serial-audit*.log"))):
-    ser = open(path, errors="replace").read()
-    for row in rows:
-        v = benchlib.measure(row, ser)
-        if v is not None:
-            samples[row].append(v)
-for row in rows:
-    benchlib.leg_verdict(row, samples[row])
-# The sustained comparison is only meaningful when the paced writer really
-# ran near the required 1000 events/second. This is not a separate budget;
-# it is the validity gate for the overhead sample.
-ser = open(os.environ["VG_SER"], errors="replace").read()
-import re
-rates = [int(x) for x in re.findall(
-    r"auditbench: sustained target_events_per_s=1000 events_per_s=(\d+)", ser)]
-if not rates or min(rates) < 900 or max(rates) > 1100:
-    sys.exit("bench: audit sustained write rate outside 900..1100 events/s: %r"
-             % (rates,))
-PY
+vgate_assert auditc python-archive tools/gate/spec-support/live-bench.pyar assert-auditc-python-01
 
 # --- runs 10a-c: seat-key (M170f #3040, K=3 samples) -------------------------
 # GOTABWM + GOCALC + GOSOUND = three Go runtimes — the seat envelope's
@@ -1114,36 +717,7 @@ vgate_assert keya serial-contains 'gocalc: present'
 vgate_assert keya serial-contains 'gocalc: result 1+2=3'
 vgate_assert keya serial-contains 'keylat-done'
 vgate_assert keya serial-absent '[EXC]'
-vgate_assert keya python <<'PY'
-import os, re, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-ser = open(os.environ["VG_SER"], errors="replace").read()
-# The burst must have LANDED for the measurement to mean anything: keys
-# fanned to the seat, and at least one input->present sample answered.
-rows = [l for l in ser.splitlines() if "wm: rate window_ms=" in l]
-if not rows:
-    sys.exit("bench: no `wm: rate` row — the instrument never printed")
-last = rows[-1]
-def field(name):
-    m = re.search(name + r"=(\d+)", last)
-    if not m:
-        sys.exit("bench: field %s missing from %s" % (name, last))
-    return int(m.group(1))
-if field("lat_n") < 1:
-    sys.exit("bench: no input->present latency sample was recorded")
-fan = [l for l in ser.splitlines() if "wm: ptr_fan=" in l]
-if not fan:
-    sys.exit("bench: no `wm: ptr_fan=` row — the input seam never reported")
-kf = re.search(r"key_fan=(\d+)", fan[-1])
-if not kf or int(kf.group(1)) < 4:
-    sys.exit("bench: fewer than 4 key samples fanned — the typed burst "
-             "did not land: %s" % fan[-1])
-v = benchlib.measure("seat-key-latency", ser)
-if v is None:
-    sys.exit("bench: no lat_max_us field in the wm: rate row")
-benchlib.receipt("seat-key-latency", v, "sample", run=os.environ["VG_TAG"])
-PY
+vgate_assert keya python-archive tools/gate/spec-support/live-bench.pyar assert-keya-python-01
 
 vgate_assert keyb serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert keyb serial-contains 'exec: loaded GOTABWM.ELF'
@@ -1154,34 +728,7 @@ vgate_assert keyb serial-contains 'gocalc: present'
 vgate_assert keyb serial-contains 'gocalc: result 1+2=3'
 vgate_assert keyb serial-contains 'keylat-done'
 vgate_assert keyb serial-absent '[EXC]'
-vgate_assert keyb python <<'PY'
-import os, re, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-ser = open(os.environ["VG_SER"], errors="replace").read()
-rows = [l for l in ser.splitlines() if "wm: rate window_ms=" in l]
-if not rows:
-    sys.exit("bench: no `wm: rate` row — the instrument never printed")
-last = rows[-1]
-def field(name):
-    m = re.search(name + r"=(\d+)", last)
-    if not m:
-        sys.exit("bench: field %s missing from %s" % (name, last))
-    return int(m.group(1))
-if field("lat_n") < 1:
-    sys.exit("bench: no input->present latency sample was recorded")
-fan = [l for l in ser.splitlines() if "wm: ptr_fan=" in l]
-if not fan:
-    sys.exit("bench: no `wm: ptr_fan=` row — the input seam never reported")
-kf = re.search(r"key_fan=(\d+)", fan[-1])
-if not kf or int(kf.group(1)) < 4:
-    sys.exit("bench: fewer than 4 key samples fanned — the typed burst "
-             "did not land: %s" % fan[-1])
-v = benchlib.measure("seat-key-latency", ser)
-if v is None:
-    sys.exit("bench: no lat_max_us field in the wm: rate row")
-benchlib.receipt("seat-key-latency", v, "sample", run=os.environ["VG_TAG"])
-PY
+vgate_assert keyb python-archive tools/gate/spec-support/live-bench.pyar assert-keyb-python-01
 
 vgate_assert keyc serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert keyc serial-contains 'exec: loaded GOTABWM.ELF'
@@ -1192,49 +739,10 @@ vgate_assert keyc serial-contains 'gocalc: present'
 vgate_assert keyc serial-contains 'gocalc: result 1+2=3'
 vgate_assert keyc serial-contains 'keylat-done'
 vgate_assert keyc serial-absent '[EXC]'
-vgate_assert keyc python <<'PY'
-import os, re, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-ser = open(os.environ["VG_SER"], errors="replace").read()
-rows = [l for l in ser.splitlines() if "wm: rate window_ms=" in l]
-if not rows:
-    sys.exit("bench: no `wm: rate` row — the instrument never printed")
-last = rows[-1]
-def field(name):
-    m = re.search(name + r"=(\d+)", last)
-    if not m:
-        sys.exit("bench: field %s missing from %s" % (name, last))
-    return int(m.group(1))
-if field("lat_n") < 1:
-    sys.exit("bench: no input->present latency sample was recorded")
-fan = [l for l in ser.splitlines() if "wm: ptr_fan=" in l]
-if not fan:
-    sys.exit("bench: no `wm: ptr_fan=` row — the input seam never reported")
-kf = re.search(r"key_fan=(\d+)", fan[-1])
-if not kf or int(kf.group(1)) < 4:
-    sys.exit("bench: fewer than 4 key samples fanned — the typed burst "
-             "did not land: %s" % fan[-1])
-v = benchlib.measure("seat-key-latency", ser)
-if v is None:
-    sys.exit("bench: no lat_max_us field in the wm: rate row")
-benchlib.receipt("seat-key-latency", v, "sample", run=os.environ["VG_TAG"])
-PY
+vgate_assert keyc python-archive tools/gate/spec-support/live-bench.pyar assert-keyc-python-01
 # Leg verdict on the c-attempt: direction-aware best (min — the bound is
 # `<=`) over every attempt's lat_max_us sample, then the budget check.
-vgate_assert keyc python <<'PY'
-import glob, os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-samples = []
-for p in sorted(glob.glob(os.path.join(os.environ["RUN_DIR"],
-                                       "vm-serial-key*.log"))):
-    v = benchlib.measure("seat-key-latency",
-                         open(p, errors="replace").read())
-    if v is not None:
-        samples.append(v)
-benchlib.leg_verdict("seat-key-latency", samples)
-PY
+vgate_assert keyc python-archive tools/gate/spec-support/live-bench.pyar assert-keyc-python-02
 
 # --- runs 11a-c/12a-c: net-rx + net-tx (M179a #3147, K=3 samples) ----------
 # The first network bench rows: guest stack PLUS the host relay, not the
@@ -1419,88 +927,22 @@ vgate_assert netrxa serial-contains 'exec: loaded GONETRATE.ELF'
 vgate_assert netrxa serial-contains 'gonetrate: cksum ok'
 vgate_assert netrxa serial-absent 'gonetrate: FAIL'
 vgate_assert netrxa serial-absent '[EXC]'
-vgate_assert netrxa python <<'PY'
-import os, re, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib, netrate
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("net-rx", ser)
-if v is None:
-    sys.exit("bench: no `gonetrate: rate` line — a hung stream is a bug, "
-             "not a retryable flake")
-# The guest printed the FNV of the bytes it received; the host computes
-# the pattern's own FNV here — two implementations of the same stream,
-# not the guest's word against itself.
-m = re.search(r"gonetrate: fnv 0x([0-9a-f]{16})", ser)
-if not m:
-    sys.exit("bench: no `gonetrate: fnv` line — the checksum never printed")
-if m.group(1) != netrate.expected_hex():
-    sys.exit("bench: rx fnv %s != pattern fnv %s — the stream the guest "
-             "read is not the stream the source sent"
-             % (m.group(1), netrate.expected_hex()))
-benchlib.receipt("net-rx", v, "sample", run=os.environ["VG_TAG"])
-PY
+vgate_assert netrxa python-archive tools/gate/spec-support/live-bench.pyar assert-netrxa-python-01
 
 vgate_assert netrxb serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert netrxb serial-contains 'exec: loaded GONETRATE.ELF'
 vgate_assert netrxb serial-contains 'gonetrate: cksum ok'
 vgate_assert netrxb serial-absent 'gonetrate: FAIL'
 vgate_assert netrxb serial-absent '[EXC]'
-vgate_assert netrxb python <<'PY'
-import os, re, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib, netrate
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("net-rx", ser)
-if v is None:
-    sys.exit("bench: no `gonetrate: rate` line — a hung stream is a bug, "
-             "not a retryable flake")
-m = re.search(r"gonetrate: fnv 0x([0-9a-f]{16})", ser)
-if not m:
-    sys.exit("bench: no `gonetrate: fnv` line — the checksum never printed")
-if m.group(1) != netrate.expected_hex():
-    sys.exit("bench: rx fnv %s != pattern fnv %s — the stream the guest "
-             "read is not the stream the source sent"
-             % (m.group(1), netrate.expected_hex()))
-benchlib.receipt("net-rx", v, "sample", run=os.environ["VG_TAG"])
-PY
+vgate_assert netrxb python-archive tools/gate/spec-support/live-bench.pyar assert-netrxb-python-01
 
 vgate_assert netrxc serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert netrxc serial-contains 'exec: loaded GONETRATE.ELF'
 vgate_assert netrxc serial-contains 'gonetrate: cksum ok'
 vgate_assert netrxc serial-absent 'gonetrate: FAIL'
 vgate_assert netrxc serial-absent '[EXC]'
-vgate_assert netrxc python <<'PY'
-import os, re, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib, netrate
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("net-rx", ser)
-if v is None:
-    sys.exit("bench: no `gonetrate: rate` line — a hung stream is a bug, "
-             "not a retryable flake")
-m = re.search(r"gonetrate: fnv 0x([0-9a-f]{16})", ser)
-if not m:
-    sys.exit("bench: no `gonetrate: fnv` line — the checksum never printed")
-if m.group(1) != netrate.expected_hex():
-    sys.exit("bench: rx fnv %s != pattern fnv %s — the stream the guest "
-             "read is not the stream the source sent"
-             % (m.group(1), netrate.expected_hex()))
-benchlib.receipt("net-rx", v, "sample", run=os.environ["VG_TAG"])
-PY
-vgate_assert netrxc python <<'PY'
-import glob, os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-samples = []
-for p in sorted(glob.glob(os.path.join(os.environ["RUN_DIR"],
-                                       "vm-serial-netrx*.log"))):
-    v = benchlib.measure("net-rx",
-                         open(p, errors="replace").read())
-    if v is not None:
-        samples.append(v)
-benchlib.leg_verdict("net-rx", samples)
-PY
+vgate_assert netrxc python-archive tools/gate/spec-support/live-bench.pyar assert-netrxc-python-01
+vgate_assert netrxc python-archive tools/gate/spec-support/live-bench.pyar assert-netrxc-python-02
 
 vgate_run nettxa -- --net '$RUN_DIR/nettxa.bin' --net-arp-respond 10.0.0.2 \
     --net-tcp-respond 10.0.0.2:24661:relay --net-tcp-respond-relay 127.0.0.1:24661 \
@@ -1519,150 +961,20 @@ vgate_assert nettxa serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert nettxa serial-contains 'exec: loaded GONETRATE.ELF'
 vgate_assert nettxa serial-absent 'gonetrate: FAIL'
 vgate_assert nettxa serial-absent '[EXC]'
-vgate_assert nettxa python <<'PY'
-import os, re, sys, time
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib, netrate
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("net-tx", ser)
-if v is None:
-    sys.exit("bench: no `gonetrate: rate` line — a hung stream is a bug, "
-             "not a retryable flake")
-m = re.search(r"gonetrate: fnv 0x([0-9a-f]{16})", ser)
-if not m:
-    sys.exit("bench: no `gonetrate: fnv` line — the checksum never printed")
-if m.group(1) != netrate.expected_hex():
-    sys.exit("bench: tx fnv %s != pattern fnv %s — the guest hashed bytes "
-             "that are not the stream" % (m.group(1), netrate.expected_hex()))
-# The host's half of the upload check: this leg's conn is ordinal #idx on
-# the shared sink; its receipt must land (bounded wait — the relay's
-# upstream FIN follows the guest's close by a beat) with the pinned byte
-# count and the same checksum.
-idx = {"nettxa": 1, "nettxb": 2, "nettxc": 3}.get(
-    os.environ["VG_TAG"].split("-")[0], 1)
-logp = os.path.join(os.environ["RUN_DIR"], "netsink.log")
-deadline = time.time() + 60
-while True:
-    receipts = []
-    if os.path.exists(logp):
-        receipts = [l for l in open(logp).read().splitlines()
-                    if l.startswith("netsink:")]
-    if len(receipts) >= idx:
-        break
-    if time.time() > deadline:
-        sys.exit("bench: sink logged %d receipt(s); this leg is #%d — the "
-                 "upload never reached the host" % (len(receipts), idx))
-    time.sleep(1)
-r = receipts[idx - 1]
-want = "bytes=%d" % netrate.SIZE
-if want not in r:
-    sys.exit("bench: sink receipt for this leg is not the pinned stream: " + r)
-if ("fnv=0x%s" % netrate.expected_hex()) not in r:
-    sys.exit("bench: sink checksum mismatch — the bytes on the wire are "
-             "not the stream: " + r)
-benchlib.receipt("net-tx", v, "sample", run=os.environ["VG_TAG"])
-PY
+vgate_assert nettxa python-archive tools/gate/spec-support/live-bench.pyar assert-nettxa-python-01
 
 vgate_assert nettxb serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert nettxb serial-contains 'exec: loaded GONETRATE.ELF'
 vgate_assert nettxb serial-absent 'gonetrate: FAIL'
 vgate_assert nettxb serial-absent '[EXC]'
-vgate_assert nettxb python <<'PY'
-import os, re, sys, time
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib, netrate
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("net-tx", ser)
-if v is None:
-    sys.exit("bench: no `gonetrate: rate` line — a hung stream is a bug, "
-             "not a retryable flake")
-m = re.search(r"gonetrate: fnv 0x([0-9a-f]{16})", ser)
-if not m:
-    sys.exit("bench: no `gonetrate: fnv` line — the checksum never printed")
-if m.group(1) != netrate.expected_hex():
-    sys.exit("bench: tx fnv %s != pattern fnv %s — the guest hashed bytes "
-             "that are not the stream" % (m.group(1), netrate.expected_hex()))
-idx = {"nettxa": 1, "nettxb": 2, "nettxc": 3}.get(
-    os.environ["VG_TAG"].split("-")[0], 1)
-logp = os.path.join(os.environ["RUN_DIR"], "netsink.log")
-deadline = time.time() + 60
-while True:
-    receipts = []
-    if os.path.exists(logp):
-        receipts = [l for l in open(logp).read().splitlines()
-                    if l.startswith("netsink:")]
-    if len(receipts) >= idx:
-        break
-    if time.time() > deadline:
-        sys.exit("bench: sink logged %d receipt(s); this leg is #%d — the "
-                 "upload never reached the host" % (len(receipts), idx))
-    time.sleep(1)
-r = receipts[idx - 1]
-want = "bytes=%d" % netrate.SIZE
-if want not in r:
-    sys.exit("bench: sink receipt for this leg is not the pinned stream: " + r)
-if ("fnv=0x%s" % netrate.expected_hex()) not in r:
-    sys.exit("bench: sink checksum mismatch — the bytes on the wire are "
-             "not the stream: " + r)
-benchlib.receipt("net-tx", v, "sample", run=os.environ["VG_TAG"])
-PY
+vgate_assert nettxb python-archive tools/gate/spec-support/live-bench.pyar assert-nettxb-python-01
 
 vgate_assert nettxc serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert nettxc serial-contains 'exec: loaded GONETRATE.ELF'
 vgate_assert nettxc serial-absent 'gonetrate: FAIL'
 vgate_assert nettxc serial-absent '[EXC]'
-vgate_assert nettxc python <<'PY'
-import os, re, sys, time
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib, netrate
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("net-tx", ser)
-if v is None:
-    sys.exit("bench: no `gonetrate: rate` line — a hung stream is a bug, "
-             "not a retryable flake")
-m = re.search(r"gonetrate: fnv 0x([0-9a-f]{16})", ser)
-if not m:
-    sys.exit("bench: no `gonetrate: fnv` line — the checksum never printed")
-if m.group(1) != netrate.expected_hex():
-    sys.exit("bench: tx fnv %s != pattern fnv %s — the guest hashed bytes "
-             "that are not the stream" % (m.group(1), netrate.expected_hex()))
-idx = {"nettxa": 1, "nettxb": 2, "nettxc": 3}.get(
-    os.environ["VG_TAG"].split("-")[0], 1)
-logp = os.path.join(os.environ["RUN_DIR"], "netsink.log")
-deadline = time.time() + 60
-while True:
-    receipts = []
-    if os.path.exists(logp):
-        receipts = [l for l in open(logp).read().splitlines()
-                    if l.startswith("netsink:")]
-    if len(receipts) >= idx:
-        break
-    if time.time() > deadline:
-        sys.exit("bench: sink logged %d receipt(s); this leg is #%d — the "
-                 "upload never reached the host" % (len(receipts), idx))
-    time.sleep(1)
-r = receipts[idx - 1]
-want = "bytes=%d" % netrate.SIZE
-if want not in r:
-    sys.exit("bench: sink receipt for this leg is not the pinned stream: " + r)
-if ("fnv=0x%s" % netrate.expected_hex()) not in r:
-    sys.exit("bench: sink checksum mismatch — the bytes on the wire are "
-             "not the stream: " + r)
-benchlib.receipt("net-tx", v, "sample", run=os.environ["VG_TAG"])
-PY
-vgate_assert nettxc python <<'PY'
-import glob, os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-samples = []
-for p in sorted(glob.glob(os.path.join(os.environ["RUN_DIR"],
-                                       "vm-serial-nettx*.log"))):
-    v = benchlib.measure("net-tx",
-                         open(p, errors="replace").read())
-    if v is not None:
-        samples.append(v)
-benchlib.leg_verdict("net-tx", samples)
-PY
+vgate_assert nettxc python-archive tools/gate/spec-support/live-bench.pyar assert-nettxc-python-01
+vgate_assert nettxc python-archive tools/gate/spec-support/live-bench.pyar assert-nettxc-python-02
 # --- runs 13a: net-tx-bulk (M213b #3877, K=3 samples) --------------------
 # The windowed upload row: GONETRATE.ELF txb streams the same pinned 4 MiB
 # to a second sink (127.0.0.1:24662) with NO pacing sleep — the send
@@ -1677,45 +989,7 @@ vgate_assert nettxbulka serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert nettxbulka serial-contains 'exec: loaded GONETRATE.ELF'
 vgate_assert nettxbulka serial-absent 'gonetrate: FAIL'
 vgate_assert nettxbulka serial-absent '[EXC]'
-vgate_assert nettxbulka python <<'PY'
-import os, re, sys, time
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib, netrate
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("net-tx-bulk", ser)
-if v is None:
-    sys.exit("bench: no `gonetrate: rate` line — a hung stream is a bug, "
-             "not a retryable flake")
-m = re.search(r"gonetrate: fnv 0x([0-9a-f]{16})", ser)
-if not m:
-    sys.exit("bench: no `gonetrate: fnv` line — the checksum never printed")
-if m.group(1) != netrate.expected_hex():
-    sys.exit("bench: tx fnv %s != pattern fnv %s — the guest hashed bytes "
-             "that are not the stream" % (m.group(1), netrate.expected_hex()))
-idx = {"nettxbulka": 1, "nettxbulkb": 2, "nettxbulkc": 3}.get(
-    os.environ["VG_TAG"].split("-")[0], 1)
-logp = os.path.join(os.environ["RUN_DIR"], "netsink-bulk.log")
-deadline = time.time() + 60
-while True:
-    receipts = []
-    if os.path.exists(logp):
-        receipts = [l for l in open(logp).read().splitlines()
-                    if l.startswith("netsink:")]
-    if len(receipts) >= idx:
-        break
-    if time.time() > deadline:
-        sys.exit("bench: bulk sink logged %d receipt(s); this leg is #%d "
-                 "— the upload never reached the host" % (len(receipts), idx))
-    time.sleep(1)
-r = receipts[idx - 1]
-want = "bytes=%d" % netrate.SIZE
-if want not in r:
-    sys.exit("bench: sink receipt for this leg is not the pinned stream: " + r)
-if ("fnv=0x%s" % netrate.expected_hex()) not in r:
-    sys.exit("bench: sink checksum mismatch — the bytes on the wire are "
-             "not the stream: " + r)
-benchlib.receipt("net-tx-bulk", v, "sample", run=os.environ["VG_TAG"])
-PY
+vgate_assert nettxbulka python-archive tools/gate/spec-support/live-bench.pyar assert-nettxbulka-python-01
 # --- runs 13b: net-tx-bulk (M213b #3877, K=3 samples) --------------------
 # The windowed upload row: GONETRATE.ELF txb streams the same pinned 4 MiB
 # to a second sink (127.0.0.1:24662) with NO pacing sleep — the send
@@ -1730,45 +1004,7 @@ vgate_assert nettxbulkb serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert nettxbulkb serial-contains 'exec: loaded GONETRATE.ELF'
 vgate_assert nettxbulkb serial-absent 'gonetrate: FAIL'
 vgate_assert nettxbulkb serial-absent '[EXC]'
-vgate_assert nettxbulkb python <<'PY'
-import os, re, sys, time
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib, netrate
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("net-tx-bulk", ser)
-if v is None:
-    sys.exit("bench: no `gonetrate: rate` line — a hung stream is a bug, "
-             "not a retryable flake")
-m = re.search(r"gonetrate: fnv 0x([0-9a-f]{16})", ser)
-if not m:
-    sys.exit("bench: no `gonetrate: fnv` line — the checksum never printed")
-if m.group(1) != netrate.expected_hex():
-    sys.exit("bench: tx fnv %s != pattern fnv %s — the guest hashed bytes "
-             "that are not the stream" % (m.group(1), netrate.expected_hex()))
-idx = {"nettxbulka": 1, "nettxbulkb": 2, "nettxbulkc": 3}.get(
-    os.environ["VG_TAG"].split("-")[0], 1)
-logp = os.path.join(os.environ["RUN_DIR"], "netsink-bulk.log")
-deadline = time.time() + 60
-while True:
-    receipts = []
-    if os.path.exists(logp):
-        receipts = [l for l in open(logp).read().splitlines()
-                    if l.startswith("netsink:")]
-    if len(receipts) >= idx:
-        break
-    if time.time() > deadline:
-        sys.exit("bench: bulk sink logged %d receipt(s); this leg is #%d "
-                 "— the upload never reached the host" % (len(receipts), idx))
-    time.sleep(1)
-r = receipts[idx - 1]
-want = "bytes=%d" % netrate.SIZE
-if want not in r:
-    sys.exit("bench: sink receipt for this leg is not the pinned stream: " + r)
-if ("fnv=0x%s" % netrate.expected_hex()) not in r:
-    sys.exit("bench: sink checksum mismatch — the bytes on the wire are "
-             "not the stream: " + r)
-benchlib.receipt("net-tx-bulk", v, "sample", run=os.environ["VG_TAG"])
-PY
+vgate_assert nettxbulkb python-archive tools/gate/spec-support/live-bench.pyar assert-nettxbulkb-python-01
 # --- runs 13c: net-tx-bulk (M213b #3877, K=3 samples) --------------------
 # The windowed upload row: GONETRATE.ELF txb streams the same pinned 4 MiB
 # to a second sink (127.0.0.1:24662) with NO pacing sleep — the send
@@ -1783,58 +1019,8 @@ vgate_assert nettxbulkc serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert nettxbulkc serial-contains 'exec: loaded GONETRATE.ELF'
 vgate_assert nettxbulkc serial-absent 'gonetrate: FAIL'
 vgate_assert nettxbulkc serial-absent '[EXC]'
-vgate_assert nettxbulkc python <<'PY'
-import os, re, sys, time
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib, netrate
-ser = open(os.environ["VG_SER"], errors="replace").read()
-v = benchlib.measure("net-tx-bulk", ser)
-if v is None:
-    sys.exit("bench: no `gonetrate: rate` line — a hung stream is a bug, "
-             "not a retryable flake")
-m = re.search(r"gonetrate: fnv 0x([0-9a-f]{16})", ser)
-if not m:
-    sys.exit("bench: no `gonetrate: fnv` line — the checksum never printed")
-if m.group(1) != netrate.expected_hex():
-    sys.exit("bench: tx fnv %s != pattern fnv %s — the guest hashed bytes "
-             "that are not the stream" % (m.group(1), netrate.expected_hex()))
-idx = {"nettxbulka": 1, "nettxbulkb": 2, "nettxbulkc": 3}.get(
-    os.environ["VG_TAG"].split("-")[0], 1)
-logp = os.path.join(os.environ["RUN_DIR"], "netsink-bulk.log")
-deadline = time.time() + 60
-while True:
-    receipts = []
-    if os.path.exists(logp):
-        receipts = [l for l in open(logp).read().splitlines()
-                    if l.startswith("netsink:")]
-    if len(receipts) >= idx:
-        break
-    if time.time() > deadline:
-        sys.exit("bench: bulk sink logged %d receipt(s); this leg is #%d "
-                 "— the upload never reached the host" % (len(receipts), idx))
-    time.sleep(1)
-r = receipts[idx - 1]
-want = "bytes=%d" % netrate.SIZE
-if want not in r:
-    sys.exit("bench: sink receipt for this leg is not the pinned stream: " + r)
-if ("fnv=0x%s" % netrate.expected_hex()) not in r:
-    sys.exit("bench: sink checksum mismatch — the bytes on the wire are "
-             "not the stream: " + r)
-benchlib.receipt("net-tx-bulk", v, "sample", run=os.environ["VG_TAG"])
-PY
-vgate_assert nettxbulkc python <<'PY'
-import glob, os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-samples = []
-for p in sorted(glob.glob(os.path.join(os.environ["RUN_DIR"],
-                                       "vm-serial-nettxbulk*.log"))):
-    v = benchlib.measure("net-tx-bulk",
-                         open(p, errors="replace").read())
-    if v is not None:
-        samples.append(v)
-benchlib.leg_verdict("net-tx-bulk", samples)
-PY
+vgate_assert nettxbulkc python-archive tools/gate/spec-support/live-bench.pyar assert-nettxbulkc-python-01
+vgate_assert nettxbulkc python-archive tools/gate/spec-support/live-bench.pyar assert-nettxbulkc-python-02
 
 # --- run 14: protocol matrix (#4002) -----------------------------------------
 # One deterministic network boot measures the shipped protocol matrix
@@ -2072,28 +1258,10 @@ vgate_assert proto serial-contains 'net: v6 rs=3'
 vgate_assert proto serial-contains 'exec: loaded GONETRATE.ELF'
 vgate_assert proto serial-absent 'gonetrate: FAIL'
 vgate_assert proto serial-absent '[EXC]'
-vgate_assert proto python <<'PY'
-import os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-ser = open(os.environ["VG_SER"], errors="replace").read()
-for row in ("net-tcp6", "net-udp4", "h2-stream", "tls-handshake",
-            "ws-echo", "ws-bulk"):
-    v = benchlib.measure(row, ser)
-    if v is None:
-        sys.exit("bench: no measurement line for " + row)
-    benchlib.check(row, v)
-if "streams=1-31" not in ser:
-    sys.exit("bench: h2 stream ids did not prove one-connection reuse")
-PY
+vgate_assert proto python-archive tools/gate/spec-support/live-bench.pyar assert-proto-python-01
 
 # --- trend table (#2936) -----------------------------------------------------
 # The last assert on the last leg: every measurement of the run is in
 # artifacts/bench/history.tsv by now, so print the regression table over
 # it. Informational — flags warn; they never fail the run.
-vgate_assert proto python <<'PY'
-import os, sys
-sys.path.insert(0, os.environ["RUN_DIR"])
-import benchlib
-benchlib.trend()
-PY
+vgate_assert proto python-archive tools/gate/spec-support/live-bench.pyar assert-proto-python-02
