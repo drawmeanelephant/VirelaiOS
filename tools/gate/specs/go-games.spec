@@ -5,7 +5,7 @@
 # The GOSOL drop leg anchors on the app's drop-resolved marker: ending mid-gesture means release was never injected.
 # Runs 04/05 byte-compare settled snapshot/restore pixels; delayed echoes give the ~1 Hz composite tick time before capture.
 # HOST PREREQUISITES: setup checks GOMINE/GOSOL/GOTABWM ELFs.
-# exec-order: assert-proven — end markers are guest/seat output or echoes gated on it.
+# exec-order: assert-proven -- end markers are guest output or echoes gated on it.
 
 vgate_name go-games "M145a+b+c #2796/#2797/#2798: GOMINE.ELF seeded win/loss legs + GOSOL.ELF stock-draw + in-surface drag leg + K=3 acceptance — both games played part way under the seat, mid-game session snapshot, exact-restore pixel compare (drag resolves tab0->tab5 on the shim path, #3721)"
 vgate_share seed

@@ -23,7 +23,8 @@ TMP="$(mktemp -d "${TMPDIR:-/tmp}/virelai-test-ensure-guest-elf.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
 FIXTURE="$TMP/tree"
-mkdir -p "$FIXTURE/user/go/sh" "$FIXTURE/user/go/sshd" "$FIXTURE/tools/go" "$FIXTURE/image"
+mkdir -p "$FIXTURE/user/go/sh" "$FIXTURE/user/go/sshd" "$FIXTURE/tools/go" "$FIXTURE/tools/gate" "$FIXTURE/image"
+ln -s "$ROOT/tools/gate/spec-support" "$FIXTURE/tools/gate/spec-support"
 printf 'GOSH.ELF | Shell | s\n' > "$FIXTURE/image/apps.txt"
 printf 'package sh\n' > "$FIXTURE/user/go/sh/main.go"
 printf 'package sshd\n' > "$FIXTURE/user/go/sshd/main.go"

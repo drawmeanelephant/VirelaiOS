@@ -4,7 +4,7 @@
 # and success status.
 # `chain-skip` is the negative control for `false &&`; `exec NOTEXIST.BIN` must refuse with
 # exit=1, while `true` yields ok=0.
-# exec-order: intentional — the only exec fails synchronously, so no program is alive at the
+# exec-order: intentional -- the exec fails synchronously, so no program is alive at the
 # closing marker and every assert reads shell/kernel output that predates it.
 
 vgate_name live-chain "milestone-nineteen cards P3+P4 class-B gate"
