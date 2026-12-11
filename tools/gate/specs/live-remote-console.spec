@@ -224,51 +224,21 @@ finally:
                 p.wait()
 PY
 
-vgate_setup_python <<'PY'
-import os, pathlib, shutil, subprocess, sys
-rd = pathlib.Path(os.environ["RUN_DIR"])
-share = rd / "share"
-(rd / "monitor-share").mkdir()
-shutil.copyfile(".build/go/GOSH.ELF", share / "GOSH.ELF")
-subprocess.run([sys.executable, "tools/mkhello-elf.py", str(share / "HELLO.ELF")], check=True)
-(share / "SETTINGS.TXT").write_text("#v2\nwm=none\nshell=sh\n")
-for name, text in (("gosh.secret", "gosh-gate-private"), ("wrong.secret", "wrong")):
-    p = rd / name
-    p.write_text(text + "\n")
-    p.chmod(0o600)
-with (rd / "remote-driver.log").open("wb") as log:
-    subprocess.Popen([sys.executable, str(rd / "remote-driver.py")], stdout=log, stderr=log)
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-remote-console.pyar setup-01
 
 vgate_run 04 -- --console-tcp '127.0.0.1:24681' --console-tcp-secret-file '$RUN_DIR/gosh.secret' --timeout 85
 
 vgate_assert 01 client-contains 'auth failed'
 vgate_assert 01 output-contains 'console-tcp: auth failed'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 02 client-contains 'remote-console-ok'
 vgate_assert 02 serial-contains 'remote-console-ok'
 vgate_assert 02 output-contains 'console-tcp: client authenticated'
-vgate_assert 02 serial-absent '[EXC] parking:'
 vgate_assert 03 output-contains 'secret from file'
 vgate_assert 03 output-contains 'console-tcp: auth timeout'
 vgate_assert 03 output-contains 'console-tcp: client authenticated'
 vgate_assert 03 client-contains 'remote-console-ok'
 vgate_assert 03 serial-contains 'remote-console-ok'
-vgate_assert 03 serial-absent '[EXC] parking:'
-vgate_assert 03 python <<'PY'
-import os, shutil
-run = os.environ['RUN_DIR']
-silent = open(os.path.join(run, 'client-03-silent.out'), 'rb').read()
-assert b'VIRELAIOS-AUTH/1 hmac-sha256' in silent, silent
-assert b'console-tcp: auth timeout' in silent, silent
-out = open(os.path.join(run, 'run-%s.out' % os.environ['VG_TAG']), 'rb').read()
-assert b'f1l3-s3cret' not in out, 'the bridge secret leaked into runner output'
-import json
-assert json.load(open(os.path.join(run, "codes-03.json"))) == {"silent": 0, "monitor-auth": 0}
-for name in ("client-03-silent.out", "client-03.log", "codes-03.json"):
-    shutil.copyfile(os.path.join(run, name),
-                    "artifacts/live-remote-console-" + name + os.environ.get("VIRELAI_GATE_SUFFIX", ""))
-PY
+vgate_assert 03 python-archive tools/gate/spec-support/live-remote-console.pyar assert-03-python-01
 
 vgate_assert 04 serial-contains 'login: shell=sh -> GOSH.ELF serial'
 vgate_assert 04 serial-contains 'gosh: attached'
@@ -284,23 +254,4 @@ vgate_assert 04 share-equals REMOTE.RECEIPT receipt.expected
 vgate_assert 04 share-equals GOSH-HISTORY.TXT history.expected
 vgate_assert 04 capture-empty driver-error.txt
 vgate_assert 04 capture-empty idle-04.bin
-vgate_assert 04 python <<'PY'
-import json, os, pathlib, shutil
-rd = pathlib.Path(os.environ["RUN_DIR"])
-codes = json.loads((rd / "codes-04.json").read_text())
-assert codes == {"silent": 0, "monitor-auth": 0, "wrong-auth": 1, "busy": 1,
-                 "first-attach": 0, "reattach": 0}, codes
-ser = pathlib.Path(os.environ["VG_SER"]).read_bytes()
-assert ser.count(b"login: shell=sh -> GOSH.ELF serial") == 1, "reattach booted a new guest"
-assert ser.count(b"gosh: attached") == 1, "reattach launched a new GOSH"
-assert b"^C" in ser, "cancel/disconnect did not clear partial input"
-assert b"gosh: line echo partial" not in ser
-for name in ("WRONG.RECEIPT", "CANCEL.RECEIPT", "PARTIAL.RECEIPT"):
-    assert not (rd / "share" / name).exists(), name + " executed"
-assert b"gosh-gate-private" not in (rd / "run-04.out").read_bytes()
-assert b"gosh-gate-private" not in (rd / "client-04.out").read_bytes()
-assert (rd / "idle-04.bin").read_bytes() == b""
-for name in ("codes-04.json", "wrong-04.out", "busy-04.out", "remote-driver.log"):
-    shutil.copyfile(rd / name, "artifacts/live-remote-console-" + name + os.environ.get("VIRELAI_GATE_SUFFIX", ""))
-print("every client exit enforced; exact receipt/history; idle partial line quiet; same-boot reconnect")
-PY
+vgate_assert 04 python-archive tools/gate/spec-support/live-remote-console.pyar assert-04-python-01

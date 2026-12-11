@@ -1,0 +1,18 @@
+# vgate-python-archive v1
+# unit setup-01 lines=6
+import os
+rd = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
+os.makedirs(os.path.join(share, "EFI"), exist_ok=True)
+with open(os.path.join(share, "EFI", "BOOTAA64.EFI"), "wb") as f:
+    f.write(bytes(range(100)))
+# end setup-01
+# unit assert-01-python-01 lines=7
+import re, sys, os
+ser = open(os.environ["VG_SER"], "rb").read().decode("latin1", errors="replace")
+if not re.search(r"du: / [1-9][0-9]* bytes \(dirs=[0-9]+\)", ser):
+    sys.exit("ERROR: du / output missing or zero bytes")
+if not re.search(r"du: /EFI [1-9][0-9]* bytes \(dirs=[0-9]+\)", ser):
+    sys.exit("ERROR: du /EFI output missing or zero bytes")
+print("du output ok")
+# end assert-01-python-01

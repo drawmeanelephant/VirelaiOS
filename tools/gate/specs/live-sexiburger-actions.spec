@@ -12,10 +12,7 @@ vgate_name live-sexiburger-actions "M19 Sexiburger Action Registry & Tab Model"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script-A.txt <<'EOF'
-wnd start
-exec NOTE.ELF
-EOF
+vgate_file script-A.txt --shared wnd-note
 
 vgate_file s2-A.txt <<'EOF'
 exec SEXITEST.BIN
@@ -29,17 +26,7 @@ sexiburger
 echo sexitest-done
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "NOTE.ELF")
-if not os.path.exists(src):
-    sys.exit("NOTE.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-note.sh")
-shutil.copy(src, os.path.join(share, "NOTE.ELF"))
-print("staged NOTE.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "NOTE.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-note-elf
 
 vgate_run A -- \
     --screen '$RUN_DIR/screen' \
@@ -60,4 +47,3 @@ vgate_assert A serial-contains "sexitest: tab-cycled ok=1"
 vgate_assert A serial-contains "wnd: tab-detach"
 vgate_assert A serial-contains "sexitest: tab-detached ok=1"
 vgate_assert A serial-contains "SEXIBURGER ONLINE"
-vgate_assert A serial-absent "[EXC] parking:"

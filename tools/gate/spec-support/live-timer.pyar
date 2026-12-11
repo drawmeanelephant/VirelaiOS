@@ -1,0 +1,14 @@
+# vgate-python-archive v1
+# unit assert-01-python-01 lines=11
+import os, re
+ser = open(os.environ["VG_SER"]).read()
+m = re.search(r"timer probe ms=50 late_us=(\d+)", ser)
+assert m, "no probe result line in the serial log"
+late = int(m.group(1))
+assert late < 5000, "probe late_us=%d exceeds the proposed 5000 us bound" % late
+rows = [l for l in ser.splitlines() if "timer: armed=" in l]
+assert rows, "no 'timer:' row in the serial log"
+dm = re.search(r"deadline_irqs=(\d+)", rows[-1])
+assert dm and int(dm.group(1)) >= 1, "deadline_irqs did not grow on the probe run: %s" % rows[-1]
+print("live-timer probe OBSERVED: late_us=%d deadline_irqs=%s" % (late, dm.group(1)))
+# end assert-01-python-01

@@ -1,0 +1,128 @@
+# vgate-python-archive v1
+# unit setup-01 lines=80
+import os
+rd = os.environ["RUN_DIR"]
+def csum(b):
+    s = 0
+    for i in range(0, len(b) - 1, 2):
+        s += (b[i] << 8) | b[i + 1]
+    if len(b) % 2:
+        s += b[-1] << 8
+    while s >> 16:
+        s = (s & 0xffff) + (s >> 16)
+    return (~s) & 0xffff
+
+def udp_frame(dst_mac, src_mac, src_ip, dst_ip, src_port, dst_port, payload, ident=1, ttl=64):
+    buf = bytearray(46)
+    buf[0:6] = dst_mac
+    buf[6:12] = src_mac
+    buf[12:14] = b"\x08\x00"
+    buf[14] = 0x45
+    buf[16:18] = (32).to_bytes(2, "big")
+    buf[18:20] = ident.to_bytes(2, "big")
+    buf[22] = ttl
+    buf[23] = 17
+    buf[26:30] = src_ip
+    buf[30:34] = dst_ip
+    c = csum(bytes(buf[14:34]))
+    buf[24:26] = c.to_bytes(2, "big")
+    udp = bytearray(8 + len(payload))
+    udp[0:2] = src_port.to_bytes(2, "big")
+    udp[2:4] = dst_port.to_bytes(2, "big")
+    udp[4:6] = (8 + len(payload)).to_bytes(2, "big")
+    udp[8:] = payload
+    ph = bytes(src_ip) + bytes(dst_ip) + b"\x00\x11" + (8 + len(payload)).to_bytes(2, "big")
+    c2 = csum(ph + bytes(udp))
+    udp[6:8] = c2.to_bytes(2, "big")
+    buf[34:46] = udp
+    return bytes(buf)
+
+def arp_pkt(dst, src, op, sha, spa, tha, tpa):
+    return (bytes(dst) + bytes(src) + bytes([0x08,0x06])
+            + bytes([0x00,0x01,0x08,0x00,0x06,0x04])
+            + bytes([op>>8, op&0xff])
+            + bytes(sha) + bytes(spa) + bytes(tha) + bytes(tpa))
+
+host_mac = [0x02,0,0,0,0,2]
+guest_mac = [0x02,0,0,0,0,1]
+host_ip = [10,0,0,2]
+guest_ip = [10,0,0,1]
+bcast = [0xff]*6
+payload = b"\x01\x02\x03\x04"
+
+req2 = udp_frame(bcast, host_mac, host_ip, guest_ip, 9999, 7000, payload, ident=0xabcd)
+assert len(req2) == 46, len(req2)
+open(rd+"/live-net-udp-fixture-2.bin","wb").write(req2)
+req3_arp = arp_pkt(bcast, guest_mac, 1, guest_mac, guest_ip, [0]*6, host_ip)
+assert len(req3_arp) == 42, len(req3_arp)
+req3_udp = udp_frame(host_mac, guest_mac, guest_ip, host_ip, 7000, 9999, payload, ident=0)
+assert len(req3_udp) == 46, len(req3_udp)
+open(rd+"/live-net-udp-fixture-3.bin","wb").write(req3_arp + req3_udp)
+req4 = udp_frame(bcast, host_mac, host_ip, guest_ip, 9999, 9998, payload, ident=1)
+assert len(req4) == 46, len(req4)
+open(rd+"/live-net-udp-fixture-4.bin","wb").write(req4)
+
+def datagram_hex(src_port, dst_port, plen):
+    dg = bytearray(8 + plen)
+    dg[0:2] = src_port.to_bytes(2, "big")
+    dg[2:4] = dst_port.to_bytes(2, "big")
+    dg[4:6] = (8 + plen).to_bytes(2, "big")
+    dg[8:] = payload
+    src = guest_ip if src_port == 7000 and dst_port == 7000 else host_ip
+    dst = guest_ip
+    ph = bytes(src) + bytes(dst) + b"\x00\x11" + (8 + plen).to_bytes(2, "big")
+    c2 = csum(ph + bytes(dg))
+    dg[6:8] = c2.to_bytes(2, "big")
+    return " ".join("%02x" % x for x in dg)
+
+def recv_line(dg_hex):
+    return "net udp recv: " + dg_hex
+
+open(rd+"/live-net-udp-recv-1.txt","w").write(recv_line(datagram_hex(7000, 7000, 4)))
+open(rd+"/live-net-udp-recv-2.txt","w").write(recv_line(datagram_hex(9999, 7000, 4)))
+# end setup-01
+# unit assert-p1-python-01 lines=9
+import os, sys
+rd = os.environ["RUN_DIR"]
+cap = open(os.path.join(rd, "live-net-udp-cap-1.bin"), "rb").read()
+i = 0
+while i < len(cap):
+    if cap[i+12:i+14] == b"\x86\xdd":
+        i += 14 + 40 + ((cap[i+18] << 8) | cap[i+19]); continue
+    sys.exit("FAIL: non-NDP frame in the no-listener capture")
+print("no-listener clean (NDP filtered)")
+# end assert-p1-python-01
+# unit assert-p3-python-01 lines=21
+import os, sys
+def _v4only(cap):
+    # M117b (#2474): boot-time NDP/ICMPv6 frames ride the same capture —
+    # noise to this v4 contract; drop them by the v6 length decode.
+    out = bytearray(); i = 0
+    while i < len(cap):
+        et = cap[i+12:i+14]
+        if et == b"\x86\xdd":
+            i += 14 + 40 + ((cap[i+18] << 8) | cap[i+19])
+        elif et == b"\x08\x06":
+            out += cap[i:i+42]; i += 42
+        else:
+            fl = 14 + ((cap[i+16] << 8) | cap[i+17])
+            out += cap[i:i+fl]; i += fl
+    return bytes(out)
+rd = os.environ["RUN_DIR"]
+cap = _v4only(open(os.path.join(rd, "live-net-udp-cap-3.bin"), "rb").read())
+want = open(os.path.join(rd, "live-net-udp-fixture-3.bin"), "rb").read()
+if cap != want:
+    sys.exit("FAIL: udp reply capture != fixture (v6-filtered)")
+print("udp reply byte-exact (v6-filtered)")
+# end assert-p3-python-01
+# unit assert-p4-python-01 lines=9
+import os, sys
+rd = os.environ["RUN_DIR"]
+cap = open(os.path.join(rd, "live-net-udp-cap-4.bin"), "rb").read()
+i = 0
+while i < len(cap):
+    if cap[i+12:i+14] == b"\x86\xdd":
+        i += 14 + 40 + ((cap[i+18] << 8) | cap[i+19]); continue
+    sys.exit("FAIL: non-NDP frame in the closed-port capture")
+print("closed-port clean (NDP filtered)")
+# end assert-p4-python-01

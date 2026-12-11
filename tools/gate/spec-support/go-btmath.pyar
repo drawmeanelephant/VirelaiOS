@@ -1,0 +1,25 @@
+# vgate-python-archive v1
+# unit setup-01 lines=11
+import os, shutil, sys
+rd = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
+src = os.path.join(".build", "go", "BTMATH.ELF")
+if not os.path.exists(src):
+    sys.exit("BTMATH.ELF missing (expected " + src + ") - build it first: "
+             "bash tools/go/build-btmath.sh")
+shutil.copy(src, os.path.join(share, "BTMATH.ELF"))
+os.makedirs(os.path.join(share, "BTMATH"), exist_ok=True)
+print("staged BTMATH.ELF into share (%d bytes)" %
+      os.path.getsize(os.path.join(share, "BTMATH.ELF")))
+# end setup-01
+# unit assert-01-python-01 lines=9
+import os
+share = os.environ["VG_SHARE"]
+path = os.path.join(share, "BTMATH", "SESSION.TXT")
+got = open(path, "rb").read().decode()
+want = "app=BTMATH\nscore=65\nrounds=5\ncorrect=3\nincorrect=2\nseed=7\n"
+if not got.startswith(want):
+    print("SESSION CONTENT MISMATCH:\ngot          %r\nwant prefix  %r" % (got, want))
+    raise SystemExit(1)
+print("session verified on the host: %r" % got.replace("\n", " | "))
+# end assert-01-python-01

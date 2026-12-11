@@ -1,0 +1,22 @@
+# vgate-python-archive v1
+# unit setup-02 lines=9
+import os
+rd = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
+with open(os.path.join(share, "STARTUP.SH"), "w") as f:
+    f.write("echo START-UP\n")
+with open(os.path.join(share, "PROFILE.SH"), "w") as f:
+    f.write("echo PRO-FILE\n")
+with open(os.path.join(rd, "edit.bin"), "wb") as f:
+    f.write(b"echo profile-done\r")
+# end setup-02
+# unit assert-01-python-01 lines=8
+import os
+ser = open(os.environ["VG_SER"], errors="replace").read()
+i_start = ser.find("START-UP")
+i_profile = ser.find("PRO-FILE")
+i_done = ser.find("profile-done")
+assert i_start >= 0 and i_profile >= 0 and i_done >= 0, "missing marker(s)"
+assert i_start < i_profile < i_done, f"wrong order startup={i_start} profile={i_profile} done={i_done}"
+print("startup order OK: STARTUP.SH < PROFILE.SH < typed command")
+# end assert-01-python-01

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"virelai/flint/parser"
+	"virelai/testutil/check"
 )
 
 const checkoutGoSrc = `package calc
@@ -88,21 +89,15 @@ func parseTree(t *testing.T, h *testHarness, dir string, rels []string) []Stored
 func replayHeadAtoms(t *testing.T, h *testHarness, streamName string) []StoredAtom {
 	t.Helper()
 	idx, err := LoadStoreIndex(h.fs, h.root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	st := idx.StreamsByName[streamName]
 	if st == nil {
 		t.Fatalf("stream %s missing", streamName)
 	}
 	all, err := LoadAllStreamChanges(h.fs, h.root, idx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	atoms, _, err := ReplayStreamAtoms(st.Head, all)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	return atoms
 }
 
@@ -134,9 +129,7 @@ func TestCheckoutRoundTrip(t *testing.T) {
 	}
 
 	atomsBefore, err := LoadWorkspaceAtoms(h.fs, h.root, "w")
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if len(atomsBefore) == 0 {
 		t.Fatal("expected atoms in the workspace table")
 	}
@@ -152,9 +145,7 @@ func TestCheckoutRoundTrip(t *testing.T) {
 			t.Fatalf("read %s: %v", rel, err)
 		}
 		want, err := h.fs.ReadFile("/host/src/"+rel, MaxFileReadBytes)
-		if err != nil {
-			t.Fatal(err)
-		}
+		check.OK(t, err)
 		if !bytes.Equal(got, want) {
 			t.Fatalf("%s: emitted bytes differ from committed source", rel)
 		}
@@ -221,9 +212,7 @@ func TestCheckoutBodyMissing(t *testing.T) {
 	// revision; checkout must then use the legacy Atom lane, whose flat blob
 	// files the loop below removes.
 	wsBytes, err := h.fs.ReadFile(workspaceConfigPath(h.root, "w"), MaxFileReadBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	var ws Workspace
 	if err := json.Unmarshal(wsBytes, &ws); err != nil {
 		t.Fatal(err)
@@ -232,9 +221,7 @@ func TestCheckoutBodyMissing(t *testing.T) {
 		t.Fatal(err)
 	}
 	entries, err := h.fs.List(blobsDir(h.root))
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if len(entries) == 0 {
 		t.Fatal("expected blobs to exist after add+commit")
 	}
@@ -262,9 +249,7 @@ func TestCheckoutBodyMissing(t *testing.T) {
 func TestCheckoutPinnedPreContentStream(t *testing.T) {
 	h := newTestHarness(t)
 	goodRaw, err := os.ReadFile("testdata/sig/good.jsonl")
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	var change Change
 	if err := json.Unmarshal(bytes.TrimSpace(goodRaw), &change); err != nil {
 		t.Fatal(err)
@@ -294,15 +279,11 @@ func TestCheckoutCanonicalSynthesis(t *testing.T) {
 	h.runCmd("commit", "-m", "base")
 
 	atoms, err := LoadWorkspaceAtoms(h.fs, h.root, "w")
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	group := fileAtomGroup(atoms, "calc.go")
 	sortStoredAtoms(group)
 	key, err := fileBlobKey("calc.go", group)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if err := h.fs.Remove(blobPath(h.root, key)); err != nil {
 		t.Fatal(err)
 	}
@@ -312,9 +293,7 @@ func TestCheckoutCanonicalSynthesis(t *testing.T) {
 		t.Fatalf("canonical checkout: rc=%d logs=%v", rc, logs)
 	}
 	got, err := h.fs.ReadFile("/host/out/calc.go", MaxFileReadBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	p, _ := parser.ForPath("calc.go")
 	decls, err := p.Parse("calc.go", got)
 	if err != nil {
@@ -346,9 +325,7 @@ const (
 		t.Fatal(err)
 	}
 	got, err := emitCanonicalFile(h.fs, h.root, rel, atoms)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	want := "package p\n\nconst (\nA = iota\nB\n)\n\nconst (\nC, D = iota, iota+10\nE, F\n)\n"
 	if string(got) != want {
 		t.Fatalf("synthesis changed const groups or duplicated a spec:\n%s", got)
@@ -370,17 +347,13 @@ func TestCheckoutIgnoresCorruptOptionalFileBody(t *testing.T) {
 	}
 	atoms := replayHeadAtoms(t, h, "main")
 	key, err := fileBlobKey(rel, atoms)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	writeFile(t, h, blobPath(h.root, key), []byte("package p\nvar Wrong = 3\n"))
 	if rc, logs := h.runCmd("checkout", "--stream=main", "--dir=/host/out"); rc != 0 {
 		t.Fatalf("checkout with corrupt optional file: %v", logs)
 	}
 	got, err := h.fs.ReadFile("/host/out/"+rel, MaxFileReadBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if err := verifyFileBody(rel, got, atoms); err != nil {
 		t.Fatalf("synthesized output failed identity check: %v", err)
 	}

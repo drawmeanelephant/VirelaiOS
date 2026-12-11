@@ -1,0 +1,24 @@
+# vgate-python-archive v1
+# unit setup-01 lines=15
+import os, shutil, sys
+rd = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
+src = os.path.join(".build", "go", "GOEDIT.ELF")
+if not os.path.exists(src):
+    sys.exit("GOEDIT.ELF missing (expected " + src + ") - build it first: "
+             "bash tools/go/build-goedit.sh")
+shutil.copy(src, os.path.join(share, "GOEDIT.ELF"))
+ed = os.path.join(share, "EDIT")
+os.makedirs(ed, exist_ok=True)
+seed = os.path.join(ed, "SEED.TXT")
+with open(seed, "wb") as f:
+    f.write(b"seed-line\n")
+print("staged GOEDIT.ELF into share (%d bytes) and %s (%d bytes)" %
+      (os.path.getsize(os.path.join(share, "GOEDIT.ELF")), seed, os.path.getsize(seed)))
+# end setup-01
+# unit assert-save-python-01 lines=4
+import os, re
+ser = open(os.environ["VG_SER"]).read()
+assert re.search(r'dialog=[1-9][0-9]*', ser), "dialog counter check failed"
+assert not re.search(r'tabwm: unsaved-discard', ser), "discard marker on the save boot"
+# end assert-save-python-01

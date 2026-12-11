@@ -1,0 +1,121 @@
+# vgate-python-archive v1
+# unit setup-01 lines=21
+import os, shutil, struct, sys
+share = os.path.join(os.environ["RUN_DIR"], "share")
+src = os.path.join(".build", "go", "GOSTRESS.ELF")
+if not os.path.exists(src):
+    sys.exit("GOSTRESS.ELF missing (expected " + src + ") - "
+             "build the fork binaries first: just go-toolchain "
+             "(fork prerequisites in tools/go/README.md)")
+shutil.copy(src, os.path.join(share, "GOSTRESS.ELF"))
+elf = open(src, "rb").read()
+phoff = struct.unpack_from("<Q", elf, 32)[0]
+phsize, phnum = struct.unpack_from("<HH", elf, 54)
+pages = 0
+for i in range(phnum):
+    kind, flags, off, va, pa, filesz, memsz, align = struct.unpack_from(
+        "<IIQQQQQQ", elf, phoff + i * phsize)
+    if kind == 1:
+        pages += (memsz + 4095) // 4096
+with open(os.path.join(os.environ["RUN_DIR"], "static-pages.txt"), "w") as f:
+    f.write(str(pages))
+print("staged GOSTRESS.ELF into share (%d bytes)" %
+      os.path.getsize(os.path.join(share, "GOSTRESS.ELF")))
+# end setup-01
+# unit assert-01-python-01 lines=12
+import os, sys
+ser = open(os.environ["VG_SER"], errors="replace").read()
+pins = [l for l in open(os.path.join(os.environ["RUN_DIR"], "pins.txt"))
+        .read().splitlines() if l]
+pos = 0
+for i, want in enumerate(pins):
+    idx = ser.find(want, pos)
+    if idx < 0:
+        sys.exit("FAIL: pin %d/%d missing or out of order:\n  %s"
+                 % (i + 1, len(pins), want))
+    pos = idx + len(want)
+print("go-stress run 01: pinned corpus matched in order (%d lines)" % len(pins))
+# end assert-01-python-01
+# unit assert-01-python-02 lines=2
+import os, runpy
+runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check-receipt.py"))
+# end assert-01-python-02
+# unit assert-02-python-01 lines=12
+import os, sys
+ser = open(os.environ["VG_SER"], errors="replace").read()
+pins = [l for l in open(os.path.join(os.environ["RUN_DIR"], "pins.txt"))
+        .read().splitlines() if l]
+pos = 0
+for i, want in enumerate(pins[:17]):
+    idx = ser.find(want, pos)
+    if idx < 0:
+        sys.exit("FAIL: replay pin %d/17 missing or out of order:\n  %s"
+                 % (i + 1, want))
+    pos = idx + len(want)
+print("go-stress run 02: argv replay reproduced the pinned seed sequence")
+# end assert-02-python-01
+# unit setup-02 lines=7
+import os, shutil, sys
+share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
+for name in ("HEAP.ELF", "HEAPFIX.ELF", "HEAPBUDG.ELF"):
+    src = os.path.join(".build", "go", name)
+    if not os.path.exists(src):
+        sys.exit(name + " missing: bash tools/go/build-heap.sh")
+    shutil.copy(src, os.path.join(share, name))
+# end setup-02
+# unit assert-04-python-01 lines=2
+import os, runpy
+runpy.run_path(os.path.join(os.environ["RUN_DIR"], "check-heap.py"))
+# end assert-04-python-01
+# unit assert-06-python-01 lines=17
+import json, math, os, re, statistics
+ser = open(os.environ["VG_SER"], errors="replace").read()
+rows = [tuple(map(int, row)) for row in re.findall(
+    r"heap: budget seq=(\d+) ns=(\d+) cntpct=(\d+) pages=(\d+) peak=(\d+)", ser)]
+assert len(rows) == 100 and [row[0] for row in rows] == list(range(1,101)), "need all 100 polls"
+costs = [row[1] for row in rows]
+assert all(cost > 0 for cost in costs), "no zero/negative or sub-counter-tick claim"
+frequency = int(re.search(r"freq=0x([0-9a-f]+)", ser)[1], 16)
+assert frequency > 0 and all(b[2]-a[2] >= frequency for a,b in zip(rows, rows[1:]))
+assert all(0 <= row[3] <= row[4] for row in rows)
+summary = dict(polls=len(rows), mean_ns=statistics.mean(costs),
+               p95_ns=sorted(costs)[math.ceil(len(costs)*0.95)-1],
+               max_ns=max(costs), counter_hz=frequency)
+print("heap 100-poll budget:", summary)
+with open(os.path.join("artifacts", "m94d-budget-" + os.environ["VG_TAG"] + ".json"), "w") as f:
+    json.dump(summary, f)
+assert summary["mean_ns"] <= 100000 and summary["p95_ns"] <= 100000, summary
+# end assert-06-python-01
+# unit setup-03 lines=9
+import os, shutil, sys
+share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
+for name in ("GOSTORM.ELF",):
+    src = os.path.join(".build", "go", name)
+    if not os.path.exists(src):
+        sys.exit(name + " missing: bash tools/go/build-storm.sh")
+    shutil.copy(src, os.path.join(share, name))
+# COUNTER.BIN ships in the standard seed share (the kernel build's
+# zig-out/bin) — live-m16-resources execs it the same way.
+# end setup-03
+# unit assert-07-python-01 lines=20
+import os, re, sys
+ser = open(os.environ["VG_SER"], errors="replace").read()
+ups = re.findall(r"gostorm: up spawned= (\d+)  refused= (\d+)", ser)
+if len(ups) != 12:
+    sys.exit("FAIL: expected 12 gostorm reports, got %d: %s" % (len(ups), ups))
+spawned = sum(int(a) for a, _ in ups)
+refused = sum(int(b) for _, b in ups)
+if refused == 0:
+    sys.exit("FAIL: no slot-73 EAGAIN refusal observed (over-cap spawn "
+             "must refuse by name)")
+# 12 procs x (runtime Ms + up to 6 children, ≤16-seat thread bound) must
+# cover the 61 user slots; saturation is separately asserted by
+# `resources: tasks=64/64`.
+if spawned == 0:
+    sys.exit("FAIL: no slot-73 child task seated")
+# The over-cap exec refusal follows the saturated-pool read.
+if ser.index("resources: tasks=64/64") >= ser.index("error: no free scheduler pool slot"):
+    sys.exit("FAIL: pool-full refusal did not follow the saturated read")
+print("go-storm leg OK: 12 procs, spawned=%d slot-73 children, refused=%d (EAGAIN), "
+      "tasks=64/64, exec pool_full by name" % (spawned, refused))
+# end assert-07-python-01

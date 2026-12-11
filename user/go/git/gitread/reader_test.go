@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"virelai/testutil/check"
 )
 
 var (
@@ -157,20 +158,14 @@ func TestOpenHeadLogBothStores(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			root, o := fxBuild(t, packed, true)
 			r, err := Open(osFS{}, root)
-			if err != nil {
-				t.Fatal(err)
-			}
+			check.OK(t, err)
 			head, err := r.Head()
-			if err != nil {
-				t.Fatal(err)
-			}
+			check.OK(t, err)
 			if head != o.c2.ID {
 				t.Fatalf("head = %x want %x", head, o.c2.ID)
 			}
 			revs, err := r.Log(50)
-			if err != nil {
-				t.Fatal(err)
-			}
+			check.OK(t, err)
 			if len(revs) != 2 {
 				t.Fatalf("log len = %d want 2", len(revs))
 			}
@@ -193,13 +188,9 @@ func TestStatusSectionsBothStores(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			root, _ := fxBuild(t, packed, true)
 			r, err := Open(osFS{}, root)
-			if err != nil {
-				t.Fatal(err)
-			}
+			check.OK(t, err)
 			st, err := r.Status()
-			if err != nil {
-				t.Fatal(err)
-			}
+			check.OK(t, err)
 			if !st.HaveIndex {
 				t.Fatal("index not detected")
 			}
@@ -223,13 +214,9 @@ func TestStatusSectionsBothStores(t *testing.T) {
 func TestDiffHunks(t *testing.T) {
 	root, _ := fxBuild(t, false, true)
 	r, err := Open(osFS{}, root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	diffs, err := r.Diff()
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if len(diffs) != 2 {
 		t.Fatalf("diff count = %d want 2 (%+v)", len(diffs), diffs)
 	}
@@ -262,13 +249,9 @@ func TestStatusIndexlessCloneDegradation(t *testing.T) {
 	// changed file degrades to worktree-vs-HEAD "modified".
 	root, o := fxBuild(t, false, false)
 	r, err := Open(osFS{}, root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	st, err := r.Status()
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if st.HaveIndex {
 		t.Fatal("index appeared from nowhere")
 	}
@@ -293,13 +276,9 @@ func TestStatusIndexlessCloneDegradation(t *testing.T) {
 		t.Fatal(err)
 	}
 	r2, err := Open(osFS{}, root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	st2, err := r2.Status()
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if len(st2.Staged) != 0 || len(st2.Modified) != 0 || len(st2.Untracked) != 0 {
 		t.Fatalf("clone not clean: staged=%+v modified=%+v untracked=%+v",
 			st2.Staged, st2.Modified, st2.Untracked)
@@ -313,9 +292,7 @@ func TestStatusIndexlessCloneDegradation(t *testing.T) {
 func TestHeadRefResolveTreeFilesParents(t *testing.T) {
 	root, o := fxBuild(t, false, true)
 	r, err := Open(osFS{}, root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	name, ok := r.HeadRef()
 	if !ok || name != "refs/heads/main" {
 		t.Fatalf("HeadRef = %q ok=%v", name, ok)
@@ -329,16 +306,12 @@ func TestHeadRefResolveTreeFilesParents(t *testing.T) {
 	}
 	// TreeFiles at c1 (NOT head): the c1 map predates the notes.txt change.
 	f1, err := r.TreeFiles(o.c1.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if len(f1) != 2 || f1["notes.txt"] != o.notes1.ID || f1["hello.txt"] != o.hello.ID {
 		t.Fatalf("c1 files = %+v", f1)
 	}
 	f2, err := r.TreeFiles(o.c2.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if f2["notes.txt"] != o.notes2.ID {
 		t.Fatalf("c2 files = %+v", f2)
 	}
@@ -361,9 +334,7 @@ func TestParseIndexLayout(t *testing.T) {
 	id := HashObject(ObjBlob, []byte("x"))
 	ents := fxIndex([]IndexEntry{{Path: "hello.txt", Sha: id}, {Path: "sub/a", Sha: id}})
 	got, err := ParseIndex(ents)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if len(got) != 2 {
 		t.Fatalf("len = %d", len(got))
 	}
@@ -411,13 +382,9 @@ func TestParseIndexAgainstGit(t *testing.T) {
 	fxWrite(t, filepath.Join(dir, "notes.txt"), fxNotes2)
 	run("add", "hello.txt", "notes.txt")
 	raw, err := os.ReadFile(filepath.Join(dir, ".git", "index"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	got, err := ParseIndex(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if len(got) != 2 {
 		t.Fatalf("git index entries = %d want 2", len(got))
 	}

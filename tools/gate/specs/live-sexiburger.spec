@@ -28,4 +28,3 @@ vgate_run 01 -- \
 vgate_assert 01 serial-contains "VirelaiOS kernel has seized control."
 vgate_assert 01 serial-contains "sexiburger: ready"
 vgate_assert 01 serial-contains "sexiburger-live-ok"
-vgate_assert 01 serial-absent "[EXC] parking:"

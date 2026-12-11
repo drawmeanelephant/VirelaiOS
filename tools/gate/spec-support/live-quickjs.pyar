@@ -1,0 +1,105 @@
+# vgate-python-archive v1
+# unit setup-01 lines=5
+import os, pathlib, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(pathlib.Path("tools/js-client").resolve()))
+from prepare import prepare
+prepare(pathlib.Path(os.environ["RUN_DIR"]))
+# end setup-01
+# unit setup-02 lines=42
+import filecmp, os, pathlib, subprocess, sys
+rd = os.environ["RUN_DIR"]
+share = pathlib.Path(rd) / "share"
+(share / "QJS.BIN").unlink(missing_ok=True)
+# --work rides RUN_DIR, not the persistent .build/js-client/product: a
+# Finder .DS_Store in either tree makes math_library's pinned file-set
+# answer SourceDrift/EEXIST on a warm rerun (observed on this host).
+subprocess.run([sys.executable, "tools/js-client/build.py", "build",
+                "--work", os.path.join(rd, "build-product"),
+                "--output", ".build/js-client/QJS.BIN"], check=True)
+env = dict(os.environ)
+env["VIRELAI_SESSION_PROFILE"] = os.path.join(rd, "session.virelaivm")
+env["VIRELAI_SESSION_SHARE"] = str(share)
+env["VIRELAI_SESSION_SKIP_BUILD"] = "1"
+env["VIRELAI_SESSION_NO_GOTABWM"] = "1"
+r = subprocess.run(["bash", "tools/session.sh", "--provision-only"],
+                   capture_output=True, text=True, env=env)
+sys.stdout.write(r.stdout)
+if r.returncode != 0:
+    sys.exit("session.sh --provision-only failed rc=%d: %s" % (r.returncode, r.stderr))
+if "session: provisioning complete" not in r.stdout:
+    sys.exit("no provisioning-complete receipt")
+staged = share / "QJS.BIN"
+assert staged.is_file(), "session.sh did not stage QJS.BIN"
+assert filecmp.cmp(str(staged), ".build/js-client/QJS.BIN", shallow=False), \
+    "staged QJS.BIN differs from the .build/js-client product"
+(share / ".virelairc").unlink(missing_ok=True)
+(share / "QJSESS.js").write_text("print('qjs-session-staged');\n")
+(pathlib.Path(rd) / "staged.txt").write_text(
+    "pages\nexec QJS.BIN /host/QJSESS.js --receipt=/host/QJSESS.R\n")
+# M200d (issue #3441): the shipped script must also arrive through the
+# session's own staging — image/scripts/report.js lands as
+# SCRIPTS/REPORT.JS, beside the APPS.TXT input the workflow reads.
+script = share / "SCRIPTS" / "REPORT.JS"
+assert script.is_file(), "session.sh did not stage SCRIPTS/REPORT.JS"
+assert filecmp.cmp(str(script), "image/scripts/report.js", shallow=False), \
+    "staged SCRIPTS/REPORT.JS differs from image/scripts/report.js"
+assert (share / "APPS.TXT").is_file(), "session.sh did not stage APPS.TXT"
+(pathlib.Path(rd) / "workflow.txt").write_text(
+    "pages\nexec QJS.BIN /host/SCRIPTS/REPORT.JS --receipt=/host/REPORT.R\n")
+print("setup: session.sh staged QJS.BIN into the session share "
+      "(byte-equal to the .build/js-client product)")
+# end setup-02
+# unit setup-03 lines=28
+import os, pathlib, shutil, subprocess, sys
+rd = os.environ["RUN_DIR"]
+share = pathlib.Path(rd) / "share"
+subprocess.run(["bash", "tools/go/ensure-guest-elf.sh", "ensure", "GOFILES"],
+               check=True)
+shutil.copy2(".build/go/GOFILES.ELF", share / "GOFILES.ELF")
+(share / "JSEED.TXT").write_text("jny-seed")
+jdir = share / "JNEY"
+jdir.mkdir(exist_ok=True)
+(jdir / "JOURNEY.JS").write_text(
+    "print('jny-args:' + virelai.args.join('|'));\n"
+    "var s = virelai.readFile('/host/JSEED.TXT');\n"
+    "print('jny-read:' + s);\n"
+    "virelai.writeFile('/host/JNEY/OUT.TXT', s + '+js');\n"
+    "print('jny-roundtrip:' + virelai.readFile('/host/JNEY/OUT.TXT'));\n"
+    "for (const f of [\n"
+    "  () => virelai.readFile('/dev/tty'),\n"
+    "  () => virelai.readFile('/host/JNEY/GONE.TXT'),\n"
+    "  () => virelai.writeFile('/etc/nope', 'x'),\n"
+    "  () => virelai.writeFile('/host/JSEED.TXT', 'x'),\n"
+    "]) { try { f(); print('jny-refusal-miss'); } catch (e) { print('jny-refusal:' + e.name); } }\n"
+    "print('jny-done');\n")
+(pathlib.Path(rd) / "journey-open.txt").write_text(
+    "pages\nexec GOFILES.ELF /host/JNEY\n")
+(pathlib.Path(rd) / "journey-close.txt").write_text("dui close 2\n")
+(pathlib.Path(rd) / "journey-after.txt").write_text(
+    "pages\nprocs receipt QJS.BIN\ntty\nsyscalls\necho jny-teardown-ok\n")
+print("setup: staged GOFILES.ELF + JNEY/JOURNEY.JS journey fixture")
+# end setup-03
+# unit assert-workflow-python-01 lines=21
+import os, pathlib
+share = pathlib.Path(os.environ.get("VG_SHARE")
+                     or os.path.join(os.environ["RUN_DIR"], "share"))
+rows = docked = 0
+names = []
+for raw in (share / "APPS.TXT").read_text().split("\n"):
+    line = raw.strip()
+    if not line or line.startswith("#"):
+        continue
+    f = [s.strip() for s in line.split("|")]
+    if len(f) < 4:
+        continue
+    rows += 1
+    if f[3] == "dock=true":
+        docked += 1
+    names.append(f[1])
+assert rows > 0, "APPS.TXT carried no app rows — the report is meaningless"
+expected = ("APPS.TXT summary\napps: %d (%d docked)\n%s\n"
+            % (rows, docked, "\n".join(names)))
+got = (share / "APPSUM.TXT").read_text()
+assert got == expected, "APPSUM.TXT mismatch:\n%r\nwant\n%r" % (got, expected)
+# end assert-workflow-python-01

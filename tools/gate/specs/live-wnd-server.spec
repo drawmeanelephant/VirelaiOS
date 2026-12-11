@@ -17,10 +17,7 @@ vgate_share seed
 # --cvc-file implies the full custom-virtio device shape — SPIKE-only.
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script.txt <<'EOF'
-wm
-wnd start
-EOF
+vgate_file script.txt --shared wm-wnd-start
 
 vgate_file script2.txt <<'EOF'
 wm
@@ -34,17 +31,7 @@ wnd start
 echo rx-wnd-server-ok
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "NOTE.ELF")
-if not os.path.exists(src):
-    sys.exit("NOTE.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-note.sh")
-shutil.copy(src, os.path.join(share, "NOTE.ELF"))
-print("staged NOTE.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "NOTE.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-note-elf
 
 vgate_run 01 -- --screen '$RUN_DIR/screen' --script '$RUN_DIR/script.txt' --script2 '$RUN_DIR/script2.txt' --script2-after 'wnd: present' --script3 '$RUN_DIR/script3.txt' --script3-after 'tasks user-exec reaped' --script-expect 'rx-wnd-server-ok' --timeout 180
 
@@ -57,7 +44,6 @@ vgate_assert 01 serial-contains 'tasks user-exec exited status=137'
 vgate_assert 01 serial-contains 'tasks user-exec reaped'
 vgate_assert 01 serial-contains 'wm: unregistered, shim resumed'
 vgate_assert 01 serial-contains 'rx-wnd-server-ok'
-vgate_assert 01 serial-absent '[EXC] parking:'
 
 # --- M52 card 2 (#1239): the seat release drops a WM-held capture ---
 # The WM decides the tray tooltip from its kind-19 stream (cmd 8 TOOLTIP);
@@ -91,15 +77,4 @@ vgate_run 02 -- --screen '$RUN_DIR/screen-c' --via-virtio --cvc-snap \
 
 vgate_assert 02 serial-contains 'wnd: tooltip'
 vgate_assert 02 serial-contains 'wm: unregistered, shim resumed'
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 python <<'PY'
-import os
-ser = open(os.environ["VG_SER"]).read()
-# Non-vacuity + ordering: the WM held the tooltip (visible=yes) BEFORE the
-# kill was armed, and a post-reap probe observes it released (visible=no).
-# A boot that never showed the tooltip cannot satisfy this.
-i_yes = ser.index("dui tooltip-state: visible=yes text=Clock")
-i_kill = ser.index("kill: WND.BIN armed")
-i_no = ser.index("dui tooltip-state: visible=no")
-assert i_yes < i_kill < i_no, "the WM's tooltip capture survived the seat release"
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/live-wnd-server.pyar assert-02-python-01

@@ -1,0 +1,9 @@
+# vgate-python-archive v1
+# unit assert-01-python-01 lines=6
+import re, sys, os
+ser = open(os.environ["VG_SER"], "rb").read().decode("latin1", errors="replace")
+matches = re.findall(r"^/[A-Za-z0-9_]+\.BIN$", ser, flags=re.MULTILINE)
+if len(matches) < 2:
+    sys.exit(f"ERROR: find count {len(matches)} < 2")
+print(f"stat-find ok: found {len(matches)} *.BIN matches under /")
+# end assert-01-python-01

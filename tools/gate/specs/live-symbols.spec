@@ -18,7 +18,7 @@ crash
 echo rx-sym-ok
 EOF
 
-vgate_run 01 -- --script '$RUN_DIR/script.txt' --script-after 'tasks user-el0 exited status=7' --script2 '$RUN_DIR/script2.txt' --script2-after 'tasks user-exec exited status=139' --script-expect 'rx-sym-ok' --timeout 90
+vgate_run 01 --no-default-asserts -- --script '$RUN_DIR/script.txt' --script-after 'tasks user-el0 exited status=7' --script2 '$RUN_DIR/script2.txt' --script2-after 'tasks user-exec exited status=139' --script-expect 'rx-sym-ok' --timeout 90
 
 vgate_assert 01 serial-exact 'VirelaiOS kernel has seized control.' 1
 vgate_assert 01 serial-count 'CRASH.ELF' 2

@@ -1,0 +1,9 @@
+# vgate-python-archive v1
+# unit setup-01 lines=6
+import os, pathlib, subprocess
+rd = pathlib.Path(os.environ["RUN_DIR"])
+subprocess.run(["python3", "tools/zig/k4o/check.py", "stage", "--share", str(rd / "share"),
+                "--expected", str(rd / "expected")], check=True)
+for batch in range(18):
+    (rd / f"start-{batch}.txt").write_text(f"tasks\npages\nexec K4OGATE.BIN {batch}\n")
+# end setup-01

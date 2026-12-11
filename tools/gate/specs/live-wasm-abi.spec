@@ -1,33 +1,12 @@
-# live-wasm-abi.spec -- M70e (#1457) contract v2: capability + delivery
-# admission, live on Apple Virtualization.framework.
-#
-# docs/wasm-import-contract.md §9 is the authority. One boot proves the whole
-# refusal surface, plus the two paths that must KEEP WORKING:
-#
-#   * a v2 module with a matching manifest row runs        (TRIO, TICKER)
-#   * a v1 module (no `virelai.abi` section) still runs with NO row at all
-#     (WC — the additivity promise, the thing every M35 module depends on)
-#
-# and each §9 refusal is a NAMED error with its own exit status, never a trap:
-#
-#   HIABI.WASM   virelai.abi=9            -> unsupported revision   exit 14
-#   UNDECL.WASM  imports timers, declares  -> undeclared capability  exit 16
-#                `debug` only
-#   NOROW.WASM   v2, absent from WASM.TXT -> no row                  exit 17
-#   TAMPER.WASM  same length and still    -> digest mismatch         exit 19
-#                valid, different bytes
-#   SIZE.WASM    one benign custom        -> size mismatch           exit 18
-#                section appended
-#   ESCAL.WASM   row grants `debug`, the  -> capability not granted  exit 21
-#                module uses `timer`
-#
-# Every variant is produced at gate time from the pinned corpus module by
-# tools/wasm-manifest.py, so the rows are generated from the exact delivered
-# bytes rather than hand-written into this spec.
-#
-# Host prerequisite: `zig` on PATH (the setup borrows the §7 compile line for
-# nothing here — the modules are the checked-in corpus — but `gen`/`stamp` run
-# with the same interpreter the project uses).
+# live-wasm-abi.spec -- WASM contract v2 admission: capability declarations,
+# delivery rows, digest/size binding, and named refusal surface on VZ.
+# docs/wasm-import-contract.md section 9 is authoritative. Every malformed or
+# unauthorized variant must exit with its own named status, never trap; the
+# two admitted paths must keep working beside those refusals.
+# Test variants are generated at gate time from the pinned corpus module by
+# tools/wasm-manifest.py, so WASM.TXT rows describe the exact delivered bytes
+# rather than hand-maintained copies.
+# Setup requires zig on PATH for the generator/stamper interpreter path.
 
 vgate_name live-wasm-abi "M70e (#1457): contract v2 capability + manifest admission"
 vgate_share seed
@@ -55,107 +34,7 @@ exec WASM.BIN WC.WASM
 echo rx-abi-v1
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, subprocess, sys
-
-run_dir = os.environ["RUN_DIR"]
-share = os.path.join(run_dir, "share")
-os.makedirs(share, exist_ok=True)
-
-def copy_corpus(name, module):
-    dst = os.path.join(share, name)
-    shutil.copy(os.path.join("user/src/wasm-corpus", module), dst)
-    return dst
-
-def stamp(path, text):
-    subprocess.run(["python3", "tools/wasm-manifest.py", "stamp", path, text], check=True)
-
-# 1. WASM.BIN + the two v2 author-proof modules + TRIO.TXT (40 bytes, so the
-#    app's exit status is a known number: the byte count).
-if os.path.exists("zig-out/bin/WASM.BIN"):
-    shutil.copy("zig-out/bin/WASM.BIN", os.path.join(share, "WASM.BIN"))
-copy_corpus("TRIO.WASM", "trio.wasm")
-copy_corpus("TICKER.WASM", "ticker.wasm")
-with open(os.path.join(share, "TRIO.TXT"), "wb") as f:
-    f.write(b"trio fixture: 40 bytes exactly. 1234abcd")  # exactly 40 B
-
-# 2. The v1 control: a module with no `virelai.abi` section, runnable with no
-#    row at all, plus its input file.
-copy_corpus("WC.WASM", "wc.wasm")
-shutil.copy("tests/wc-fixture.txt", os.path.join(share, "WC.TXT"))
-
-# 3. Generate the manifest for the modules delivered so far: TRIO + TICKER get
-#    rows built from their own bytes.
-subprocess.run(["python3", "tools/wasm-manifest.py", "gen", share], check=True)
-
-# 4. The refusal variants. Order matters: `gen` refuses a module whose section
-#    is malformed, so the manifest is written first and the variants are added
-#    after it (a real operator's mistake, reproduced rather than simulated).
-manifest = os.path.join(share, "WASM.TXT")
-rows = open(manifest).read()
-
-hiabi = copy_corpus("HIABI.WASM", "ticker.wasm")
-stamp(hiabi, "virelai.abi=9\\ncapabilities=debug,timer\\n")
-
-undecl = copy_corpus("UNDECL.WASM", "ticker.wasm")
-stamp(undecl, "virelai.abi=2\\ncapabilities=debug\\n")
-
-norow = copy_corpus("NOROW.WASM", "ticker.wasm")   # v2, no row written
-
-tamper = copy_corpus("TAMPER.WASM", "ticker.wasm")
-size = copy_corpus("SIZE.WASM", "ticker.wasm")
-escal = copy_corpus("ESCAL.WASM", "ticker.wasm")
-
-# Their rows, forged from TICKER's row: TAMPER gets a row that matches before
-# the flip (so `digest` is the failure, not `no row`), ESCAL gets a row that
-# grants less than the module uses.
-ticker_row = [l for l in rows.splitlines() if l.startswith("TICKER.WASM")][0]
-def row_for(name, line, caps=None):
-    parts = [p.strip() for p in line.split("|")]
-    parts[0] = name
-    if caps is not None:
-        parts[4] = "caps=" + caps
-    return " | ".join(parts)
-
-extra = [
-    row_for("TAMPER.WASM", ticker_row),
-    row_for("SIZE.WASM", ticker_row),
-    row_for("ESCAL.WASM", ticker_row, caps="debug"),
-]
-open(manifest, "a").write("\n".join(extra) + "\n")
-
-# TAMPER: edit the module AFTER its row was written while keeping BOTH its
-# length and its validity — re-stamp §9.1 with the same capability SET in a
-# different order. The delivery is now a different byte string the declaration
-# would still accept, so the refusal has to be `digest`. (A structural edit
-# would surface as a parse/validate error, and an append as `size`; the three
-# cases are deliberately distinct.)
-stamp(tamper, "virelai.abi=2\\ncapabilities=timer,debug\\n")
-
-# SIZE: same content plus one appended benign custom section — the loader
-# skips custom sections it does not own, so the module stays valid and only
-# the length differs from the row.
-def uleb(n):
-    out = bytearray()
-    while True:
-        b = n & 0x7F
-        n >>= 7
-        out.append(b | 0x80 if n else b)
-        if not n:
-            return bytes(out)
-
-cname = b"extra"
-body = uleb(len(cname)) + cname + b"appended after gen"
-with open(size, "ab") as f:
-    f.write(bytes([0]) + uleb(len(body)) + body)
-
-# 5. The manifest must still verify for everything except TAMPER (which is the
-#    point of it) — report the deliberate mismatch rather than failing setup.
-r = subprocess.run(["python3", "tools/wasm-manifest.py", "check", share],
-                   capture_output=True, text=True)
-print(r.stdout.strip())
-print(r.stderr.strip(), file=sys.stderr)
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-wasm-abi.pyar setup-01
 
 # `--script-after` is a FORWARDING GATE (the guest must print it before the
 # script is sent) and `--script-expect` ends the run when its marker appears.
@@ -212,4 +91,3 @@ vgate_assert 01 serial-contains 'rx-abi-v1'
 vgate_assert 01 serial-absent 'wasm: parse error'
 vgate_assert 01 serial-absent 'wasm: validate error'
 vgate_assert 01 serial-absent 'wasm: trap'
-vgate_assert 01 serial-absent '[EXC] parking:'

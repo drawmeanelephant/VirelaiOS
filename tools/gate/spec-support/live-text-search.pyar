@@ -1,0 +1,18 @@
+# vgate-python-archive v1
+# unit setup-01 lines=15
+import os, shutil, sys
+rd = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
+src = os.path.join(".build", "go", "GOEDIT.ELF")
+if not os.path.exists(src):
+    sys.exit("GOEDIT.ELF missing (expected " + src + ") - build it first: "
+             "bash tools/go/build-goedit.sh")
+shutil.copy(src, os.path.join(share, "GOEDIT.ELF"))
+ed = os.path.join(share, "EDIT")
+os.makedirs(ed, exist_ok=True)
+seed = os.path.join(ed, "SEED.TXT")
+with open(seed, "wb"):
+    pass
+print("staged GOEDIT.ELF into share (%d bytes) and an empty %s" %
+      (os.path.getsize(os.path.join(share, "GOEDIT.ELF")), seed))
+# end setup-01

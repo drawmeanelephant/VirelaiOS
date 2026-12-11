@@ -1,0 +1,119 @@
+# vgate-python-archive v1
+# unit assert-01-python-01 lines=8
+import os
+import re
+from pathlib import Path
+serial = Path(os.environ['VG_SER']).read_bytes()
+markers = re.findall(rb'^clip: (VZSR-[0-9A-F-]{36})$', serial, re.M)
+assert len(markers) == 2 and markers[0] == markers[1], markers
+assert serial.count(b'VirelaiOS kernel has seized control.') == 1, 'reboot is not restore'
+assert serial.count(b'clip: stored') == 1, 'marker must only be written before save'
+# end assert-01-python-01
+# unit assert-save-python-01 lines=11
+import os
+import re
+from pathlib import Path
+serial = Path(os.environ['VG_SER']).read_bytes()
+markers = re.findall(rb'^clip: (VZSR-[0-9A-F-]{36})$', serial, re.M)
+assert len(markers) == 1, markers
+assert serial.count(b'clip: stored') == 1, 'marker written exactly once, before save'
+state = Path(os.environ['RUN_DIR']) / 'vzsr'
+for name in ('state.vzsave', 'overlay.asif', 'marker.txt', 'machine-id.bin'):
+    assert (state / name).stat().st_size > 0, name
+assert (state / 'marker.txt').read_text().strip() == markers[0].decode(), 'persisted marker must be the guest one'
+# end assert-save-python-01
+# unit assert-load-python-01 lines=16
+import os
+import re
+from pathlib import Path
+run = Path(os.environ['RUN_DIR'])
+save_tag = 'save' + os.environ['VG_TAG'][len('load'):]  # 'load-03' -> 'save-03'
+save_out = (run / ('run-%s.out' % save_tag)).read_bytes()
+m = re.search(rb'SAVE PASS pid (\d+) saved state\+overlay\+marker (VZSR-[0-9A-F-]{36})', save_out)
+assert m, save_out[-400:]
+save_pid, saved = m.group(1), m.group(2)
+load_out = Path(os.environ['RUN_DIR'], 'run-%s.out' % os.environ['VG_TAG']).read_bytes()
+l = re.search(rb'CROSS-PROCESS PASS restored in pid (\d+)', load_out)
+assert l and l.group(1) != save_pid, 'must be two different processes'
+serial = Path(os.environ['VG_SER']).read_bytes()
+markers = re.findall(rb'^clip: (VZSR-[0-9A-F-]{36})$', serial, re.M)
+assert markers == [saved], (markers, saved)
+assert not (run / 'vzsr').exists(), 'state dir is removed on success'
+# end assert-load-python-01
+# unit assert-gpu-python-01 lines=7
+import os
+import re
+from pathlib import Path
+serial = Path(os.environ['VG_SER']).read_bytes()
+markers = re.findall(rb'^clip: (VZSR-[0-9A-F-]{36})$', serial, re.M)
+assert len(markers) == 2 and markers[0] == markers[1], markers
+assert serial.count(b'VirelaiOS kernel has seized control.') == 1, 'reboot is not restore'
+# end assert-gpu-python-01
+# unit setup-01 lines=3
+import os
+with open(os.path.join(os.environ['RUN_DIR'], 'msd.img'), 'wb') as f:
+    f.truncate(8 * 1024 * 1024)
+# end setup-01
+# unit assert-msd-python-01 lines=16
+import os
+import re
+from pathlib import Path
+out = Path(os.environ['RUN_DIR'], 'run-%s.out' % os.environ['VG_TAG']).read_bytes()
+serial = Path(os.environ['VG_SER']).read_bytes()
+markers = re.findall(rb'^clip: (VZSR-[0-9A-F-]{36})$', serial, re.M)
+assert serial.count(b'VirelaiOS kernel has seized control.') == 1, 'reboot is not restore'
+if b'VZ-RESTORE: PASS CPU/memory/device restore; fresh serial query recovered RAM marker' in out:
+    assert len(markers) == 2 and markers[0] == markers[1], markers
+    print('msd: full cycle PASS')
+else:
+    refusal = (b'ERROR: VZ-RESTORE: restore: restoreMachineStateFrom: Error Domain=VZErrorDomain Code=12' in out
+               and (b'permission denied' in out or b'invalid argument' in out))
+    assert refusal, 'neither the PASS verdict nor an observed refusal shape: ' + out[-600:].decode('utf-8', 'replace')
+    assert len(markers) == 1, markers
+    print('msd: observed refusal shape (VZErrorRestore 12) -- recorded, see hardware-contract')
+# end assert-msd-python-01
+# unit setup-02 lines=20
+import os, shutil, subprocess
+run = os.environ["RUN_DIR"]
+share = os.path.join(run, "share")
+os.makedirs(share, exist_ok=True)
+subprocess.run(["bash", "tools/go/build-gotabwm.sh"], check=True)
+shutil.copy2(".build/go/GOTABWM.ELF", os.path.join(share, "GOTABWM.ELF"))
+
+settings = b"#v2\nwm=gotabwm\ntheme=light\n"
+(open(os.path.join(share, "SETTINGS.TXT"), "wb")).write(settings)
+(open(os.path.join(share, "VZRESTORE.WITNESS"), "wb")).write(b"wake-fuse-ok\n")
+
+def record(title, flags, binary):
+    return (title.encode().ljust(32, b"\0") + bytes([flags]) + bytes(12) +
+            binary.encode().ljust(24, b"\0"))
+
+session = bytes([2, 2, 2, 7, 0, 0]) + record("Notes", 1, "NOTE.ELF") + record("Calc", 0, "GOCALC.ELF")
+(open(os.path.join(share, "SESSION.TABS"), "wb")).write(session)
+print("staged VirtioFS restore share: GOTABWM.ELF=%d settings=%d session=%d witness=%d" %
+      (os.path.getsize(os.path.join(share, "GOTABWM.ELF")), len(settings),
+       len(session), len(b"wake-fuse-ok\n")))
+# end setup-02
+# unit assert-fs-save-python-01 lines=9
+import os
+from pathlib import Path
+share = Path(os.environ["RUN_DIR"], "share")
+session = (bytes([2, 2, 2, 7, 0, 0]) +
+           b"Notes".ljust(32, b"\0") + bytes([1]) + bytes(12) + b"NOTE.ELF".ljust(24, b"\0") +
+           b"Calc".ljust(32, b"\0") + bytes([0]) + bytes(12) + b"GOCALC.ELF".ljust(24, b"\0"))
+assert (share / "SETTINGS.TXT").read_bytes() == b"#v2\nwm=gotabwm\ntheme=light\n"
+assert (share / "SESSION.TABS").read_bytes() == session
+assert (share / "VZRESTORE.WITNESS").read_bytes() == b"wake-fuse-ok\n"
+# end assert-fs-save-python-01
+# unit assert-fs-load-python-01 lines=10
+import os
+from pathlib import Path
+share = Path(os.environ["RUN_DIR"], "share")
+assert (share / "SETTINGS.TXT").read_bytes() == b"#v2\nwm=gotabwm\ntheme=light\n"
+assert (share / "VZRESTORE.WITNESS").read_bytes() == b"wake-fuse-ok\n"
+data = (share / "SESSION.TABS").read_bytes()
+assert data[0:6] == bytes([2, 2, 2, 7, 0, 0]) and len(data) == 6 + 2 * 69, data
+pattern = bytes(((i & 0xff) ^ ((i >> 8) & 0xff)) for i in range(4097))
+assert (share / "VZRESTORE.LARGE").read_bytes() == pattern
+assert (Path(os.environ["RUN_DIR"]) / "vzfs").exists() is False
+# end assert-fs-load-python-01

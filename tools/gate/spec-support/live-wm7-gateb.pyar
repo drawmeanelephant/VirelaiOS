@@ -1,0 +1,13 @@
+# vgate-python-archive v1
+# unit assert-A-python-01 lines=4
+import os, re
+ser = open(os.environ["VG_SER"]).read()
+assert re.search(r'dui: windows=[0-9]+ focused=2', ser), "focused check failed"
+assert re.search(r'dui\[[0-9]+\]: user user rect=40,40,360,260', ser), "rect check failed"
+# end assert-A-python-01
+# unit assert-B-python-01 lines=4
+import os, re
+ser = open(os.environ["VG_SER"]).read()
+assert re.search(r'dui\[[0-9]+\]: user user rect=40,40,', ser), "moved rect check failed"
+assert not re.search(r'(panic|abort|kernel fault|data abort)', ser), "fault detected"
+# end assert-B-python-01

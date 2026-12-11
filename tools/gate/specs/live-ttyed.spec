@@ -15,15 +15,7 @@ vgate_file script.txt <<'EOF'
 exec TTYED.BIN
 EOF
 
-vgate_setup_python <<'PY'
-import os
-run = os.environ["RUN_DIR"]
-# Raw keystrokes: "helo", Left, insert "l", Enter; Up (history), Enter;
-# "xy", Home, insert "z", End, insert "!", Enter.
-seq = b"helo\x1b[Dl\r\x1b[A\rxy\x1b[Hz\x1b[F!\r"
-with open(os.path.join(run, "edit.bin"), "wb") as f:
-    f.write(seq)
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-ttyed.pyar setup-01
 
 vgate_run 01 -- --screen '$RUN_DIR/screen' --script '$RUN_DIR/script.txt' --script2 '$RUN_DIR/edit.bin' --script2-after 'ttyed: attached' --script-expect 'ttyed: line zxy!' --timeout 75
 
@@ -34,4 +26,3 @@ vgate_assert 01 serial-contains 'ttyed: line hello'
 vgate_assert 01 serial-count 'ttyed: line hello' 2
 vgate_assert 01 serial-contains 'ttyed: line zxy!'
 vgate_assert 01 serial-absent '\[EXC\]'
-vgate_assert 01 serial-absent '[EXC] parking:'

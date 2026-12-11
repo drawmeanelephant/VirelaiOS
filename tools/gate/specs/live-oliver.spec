@@ -15,12 +15,7 @@ vgate_runner_flags -Xswiftc -DSPIKE
 vgate_repeat 1
 vgate_fmt user/zig/oliver*.zig tests/oliver-spike/flat-boundary.zig
 
-vgate_setup_python <<'PY'
-import os, pathlib, sys
-sys.path.insert(0, str(pathlib.Path("tests/oliver-spike").resolve()))
-import gate
-gate.setup(pathlib.Path(os.environ["RUN_DIR"]))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-oliver.pyar setup-01
 
 vgate_file cli1-start.txt <<'EOF'
 pages
@@ -53,44 +48,19 @@ vgate_run cli4 -- --script '$RUN_DIR/cli4-start.txt' --script-after 'tasks user-
 vgate_run cli5 -- --script '$RUN_DIR/cli5-start.txt' --script-after 'tasks user-el0 reaped' --script2 '$RUN_DIR/cli-after.txt' --script2-after 'procs OPROBE.BIN exited status=0' --script2-delay 1 --script-expect 'oliver-recovered' --timeout 180
 vgate_assert cli1 serial-absent 'oliver-probe: FAIL'
 vgate_assert cli1 serial-absent '[EXC]'
-vgate_assert cli1 python <<'PY'
-import os, pathlib, sys
-sys.path.insert(0, str(pathlib.Path("tests/oliver-spike").resolve()))
-import gate
-gate.verify(pathlib.Path(os.environ["RUN_DIR"]))
-PY
+vgate_assert cli1 python-archive tools/gate/spec-support/live-oliver.pyar assert-cli1-python-01
 vgate_assert cli2 serial-absent 'oliver-probe: FAIL'
 vgate_assert cli2 serial-absent '[EXC]'
-vgate_assert cli2 python <<'PY'
-import os, pathlib, sys
-sys.path.insert(0, str(pathlib.Path("tests/oliver-spike").resolve()))
-import gate
-gate.verify(pathlib.Path(os.environ["RUN_DIR"]))
-PY
+vgate_assert cli2 python-archive tools/gate/spec-support/live-oliver.pyar assert-cli1-python-01
 vgate_assert cli3 serial-absent 'oliver-probe: FAIL'
 vgate_assert cli3 serial-absent '[EXC]'
-vgate_assert cli3 python <<'PY'
-import os, pathlib, sys
-sys.path.insert(0, str(pathlib.Path("tests/oliver-spike").resolve()))
-import gate
-gate.verify(pathlib.Path(os.environ["RUN_DIR"]))
-PY
+vgate_assert cli3 python-archive tools/gate/spec-support/live-oliver.pyar assert-cli1-python-01
 vgate_assert cli4 serial-absent 'oliver-probe: FAIL'
 vgate_assert cli4 serial-absent '[EXC]'
-vgate_assert cli4 python <<'PY'
-import os, pathlib, sys
-sys.path.insert(0, str(pathlib.Path("tests/oliver-spike").resolve()))
-import gate
-gate.verify(pathlib.Path(os.environ["RUN_DIR"]))
-PY
+vgate_assert cli4 python-archive tools/gate/spec-support/live-oliver.pyar assert-cli1-python-01
 vgate_assert cli5 serial-absent 'oliver-probe: FAIL'
 vgate_assert cli5 serial-absent '[EXC]'
-vgate_assert cli5 python <<'PY'
-import os, pathlib, sys
-sys.path.insert(0, str(pathlib.Path("tests/oliver-spike").resolve()))
-import gate
-gate.verify(pathlib.Path(os.environ["RUN_DIR"]))
-PY
+vgate_assert cli5 python-archive tools/gate/spec-support/live-oliver.pyar assert-cli1-python-01
 
 vgate_file flat-fit.txt <<'EOF'
 exec FIT.BIN alpha beta

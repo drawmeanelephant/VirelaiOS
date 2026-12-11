@@ -1,0 +1,88 @@
+# vgate-python-archive v1
+# unit setup-01 lines=32
+import os, shutil, subprocess, sys
+run = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
+subprocess.run(["bash", "tools/go/rfbprobe/build.sh"], check=True)
+for name, cmd in (("GOTABWM.ELF", "bash tools/go/build-gotabwm.sh"),
+                  ("GOCALC.ELF", "bash tools/go/build-gocalc.sh")):
+    src = os.path.join(".build", "go", name)
+    if not os.path.isfile(src):
+        sys.exit(name + " missing: " + cmd)
+    shutil.copy(src, os.path.join(share, name))
+# Disable autostart, then explicitly exec the opt-in seat from the monitor.
+with open(os.path.join(share, "SETTINGS.TXT"), "w") as f:
+    f.write("#v2\nwm=none\n")
+# RFC 8032 §7.1 TEST 1 is the pinned seat host key. It is app-bound to the
+# exactly owned GOTABWM.ELF image; TEST 2 is the authorized client key.
+with open(os.path.join(share, "SECRETS.TXT"), "w") as f:
+    f.write("#v1\n"
+            "seat-rfb-host-ed25519\t1000\t9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60\tGOTABWM.ELF\n")
+with open(os.path.join(share, "OWNERS.TXT"), "w") as f:
+    f.write("#v1\n"
+            "GOTABWM.ELF\t644\t0\t-\n"
+            "GOCALC.ELF\t644\t0\t-\n")
+os.makedirs(os.path.join(share, "SSH"), exist_ok=True)
+with open(os.path.join(share, "SSH", "AUTHORIZED_KEYS"), "w") as f:
+    f.write("#v1\n"
+            "alice\tssh-ed25519\t3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c\n")
+# The runner reads client seeds by path so argv and logs carry no key bytes.
+with open(os.path.join(run, "ssh-user-good.key"), "w") as f:
+    f.write("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb\n")
+with open(os.path.join(run, "ssh-user-bad.key"), "w") as f:
+    f.write("c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7\n")
+print("live-rfb-ssh: staged seat, Calc, host-key posture, authorized key, and file-held client seeds")
+# end setup-01
+# unit assert-01-snapshot-01 lines=9
+import os, sys
+path = sys.argv[1]
+data = open(path, "rb").read()
+if not data.startswith(b"RFB 003.008\n"):
+    sys.exit("decrypted channel does not start with the RFB banner")
+patch = bytes([0, 0, 0, 1, 0, 200, 0, 225, 0, 16, 0, 16, 0, 0, 0, 0])
+if patch not in data:
+    sys.exit("decrypted channel lacks the Calc patch FramebufferUpdate header")
+print("decrypted direct-tcpip artifact holds RFB banner + Calc patch header (%d bytes)" % len(data))
+# end assert-01-snapshot-01
+# unit assert-01-python-01 lines=9
+import sys
+sys.path.insert(0, __import__("os").environ["RUN_DIR"])
+from rfbsshcheck import scan_key_leaks
+scan_key_leaks("01")
+import os
+out = open(os.path.join(os.environ["RUN_DIR"], "run-01.out"), errors="replace").read()
+if out.count("handshake complete") != 1:
+    sys.exit("FAIL: expected only the SSH TCP handshake to complete; count=%d" % out.count("handshake complete"))
+print("armed run: bare 5900 SYN never completed; no private seed material in serial or runner output")
+# end assert-01-python-01
+# unit assert-02-python-01 lines=8
+import os, sys
+sys.path.insert(0, os.environ["RUN_DIR"])
+from rfbsshcheck import scan_key_leaks
+scan_key_leaks("02")
+out = open(os.path.join(os.environ["RUN_DIR"], "run-02.out"), errors="replace").read()
+if "channel-open direct-tcpip" in out:
+    sys.exit("FAIL: bad-key run attempted a channel open")
+print("bad key: authentication refused before any direct-tcpip open; no key leakage")
+# end assert-02-python-01
+# unit assert-03-python-01 lines=5
+import sys
+sys.path.insert(0, __import__("os").environ["RUN_DIR"])
+from rfbsshcheck import scan_key_leaks
+scan_key_leaks("03")
+print("wrong target: administratively prohibited after auth; no key leakage")
+# end assert-03-python-01
+# unit assert-04-snapshot-01 lines=5
+import sys
+data = open(sys.argv[1], "rb").read()
+if not data.startswith(b"RFB 003.008\n"):
+    sys.exit("view-only decrypted channel does not start with the RFB banner")
+print("view-only decrypted channel holds RFB bytes (%d bytes)" % len(data))
+# end assert-04-snapshot-01
+# unit assert-04-python-01 lines=5
+import sys
+sys.path.insert(0, __import__("os").environ["RUN_DIR"])
+from rfbsshcheck import scan_key_leaks
+scan_key_leaks("04")
+print("view-only: frames served, key+pointer input dropped, no key leakage")
+# end assert-04-python-01

@@ -26,11 +26,7 @@ EOF
 # ONE-byte file (no trailing newline — an Enter here would accept an
 # empty query and break the search) via the setup hook: vgate_file
 # re-appends a newline by contract.
-vgate_setup_python <<'PY'
-import os
-with open(os.path.join(os.environ["RUN_DIR"], "keys.txt"), "wb") as f:
-    f.write(b"\x12")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-search.pyar setup-01
 
 vgate_run 01 -- --input --display --script '$RUN_DIR/script.txt' --input-chords "s,p,e,c,i,a,l,return,e,c,h,o,space,s,e,a,r,c,h,-,l,i,v,e,-,o,k,return" --input-chords-after "(reverse-i-search)`_`" --input-chords-delay 2.0 --script2 '$RUN_DIR/keys.txt' --script2-after "fill-ready" --script-expect "search-live-ok" --timeout 240
 
@@ -39,4 +35,3 @@ vgate_assert 01 serial-contains 'fill-ready'
 vgate_assert 01 serial-contains '(reverse-i-search)`'
 vgate_assert 01 serial-contains '(reverse-i-search)`special`: echo special-search-target-777'
 vgate_assert 01 serial-contains 'search-live-ok'
-vgate_assert 01 serial-absent '[EXC] parking:'

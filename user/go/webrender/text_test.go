@@ -34,8 +34,8 @@ func TestCSSShortLineHeightDoesNotCullGlyphInk(t *testing.T) {
 			expected = &maskFB{want}
 		}
 		fonts.Paint(expected, 4, -8, "MMMM", Style{FontPx: 48, LineHeightPx: 1}, ColorText, Clip{W: 200, H: 80})
-		for i := range f.px {
-			if f.px[i] != want.px[i] {
+		for i := range f.Px {
+			if f.Px[i] != want.Px[i] {
 				t.Fatalf("mask capability=%v: ink outside the short line box was culled at pixel %d", sink, i)
 			}
 		}
@@ -56,7 +56,7 @@ func TestQOIHashStaysInTheIndexTable(t *testing.T) {
 func (f *maskFB) BlitMask(x, y int, m *ttf.Mask, rgb uint32) {
 	// The shared linear-light helper (M99o): every Go coverage blend routes
 	// through ttf.Blend, test surfaces included.
-	ttf.Blend(f.px, f.w, f.w, f.h, x, y, m, rgb)
+	ttf.Blend(f.Px, f.W, f.W, f.H, x, y, m, rgb)
 }
 
 func TestCSSFontSizes(t *testing.T) {
@@ -113,7 +113,7 @@ func TestOptionalMaskSinkClipsToPage(t *testing.T) {
 		}
 		for y := 0; y < 16; y++ {
 			for x := 0; x < 16; x++ {
-				changed := pixels.at(x, y) != bg
+				changed := pixels.At(x, y) != bg
 				if changed != c.Contains(x, y) {
 					t.Fatalf("%T: changed=%v at (%d,%d), clip=%+v", sink, changed, x, y, c)
 				}
@@ -146,8 +146,8 @@ func TestCSSLayoutAndPaintUseSameSize(t *testing.T) {
 				fonts.Paint(want, it.X, it.Y, it.Text, st, it.Color, Clip{W: 300, H: 100})
 			}
 		}
-		for i := range got.px {
-			if got.px[i] != want.px[i] {
+		for i := range got.Px {
+			if got.Px[i] != want.Px[i] {
 				t.Fatalf("CSS %d px paint mismatch at pixel %d", px, i)
 			}
 		}
@@ -218,7 +218,7 @@ func inkExtent(f *fb, w, h int, bg uint32) (int, int, int) {
 	minX, maxX, n := -1, -1, 0
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
-			if f.at(x, y) != bg {
+			if f.At(x, y) != bg {
 				n++
 				if minX < 0 {
 					minX = x
@@ -592,8 +592,8 @@ type plainSurface struct{ f *fb }
 func (p plainSurface) Fill(x, y, w, h int, rgb uint32) {
 	for yy := y; yy < y+h; yy++ {
 		for xx := x; xx < x+w; xx++ {
-			if xx >= 0 && yy >= 0 && xx < p.f.w && yy < p.f.h {
-				p.f.px[yy*p.f.w+xx] = rgb & 0x00ffffff
+			if xx >= 0 && yy >= 0 && xx < p.f.W && yy < p.f.H {
+				p.f.Px[yy*p.f.W+xx] = rgb & 0x00ffffff
 			}
 		}
 	}
@@ -636,7 +636,7 @@ func TestGoldenOlivierFixtureWithTrueType(t *testing.T) {
 	lay := LayoutDocument(doc, w, fonts)
 	f := newFB(w, h, ColorPageBg)
 	Paint(lay, f, 0, 0, w, h, 0)
-	ink := f.count(func(v uint32) bool { return v != ColorPageBg })
+	ink := f.Count(func(v uint32) bool { return v != ColorPageBg })
 	t.Logf("oliver fixture with Inter: nodes=%d items=%d lines=%d blocks=%d ink=%d",
 		doc.Nodes, len(lay.Items), lay.Lines, lay.Blocks, ink)
 	if ink < 800 {
@@ -648,12 +648,12 @@ func TestGoldenOlivierFixtureWithTrueType(t *testing.T) {
 	fbB := newFB(w, h, ColorPageBg)
 	Paint(layerB, fbB, 0, 0, w, h, 0)
 	diff := 0
-	for i := range f.px {
-		if f.px[i] != fbB.px[i] {
+	for i := range f.Px {
+		if f.Px[i] != fbB.Px[i] {
 			diff++
 		}
 	}
-	t.Logf("TrueType vs bitmap on the same fixture: %d of %d px differ", diff, len(f.px))
+	t.Logf("TrueType vs bitmap on the same fixture: %d of %d px differ", diff, len(f.Px))
 	if diff == 0 {
 		t.Fatal("the TrueType render is pixel-identical to the bitmap fallback: no face was used")
 	}
@@ -701,11 +701,11 @@ func TestBoldFaceIsNotSyntheticStrike(t *testing.T) {
 	_, _, synthInk := inkExtent(synth, w, h, ColorPageBg)
 	rspan, bspan := rmax-rmin+1, bmax-bmin+1
 	diffSynth, diffReg := 0, 0
-	for i := range realBold.px {
-		if realBold.px[i] != synth.px[i] {
+	for i := range realBold.Px {
+		if realBold.Px[i] != synth.Px[i] {
 			diffSynth++
 		}
-		if realBold.px[i] != regular.px[i] {
+		if realBold.Px[i] != regular.Px[i] {
 			diffReg++
 		}
 	}
@@ -742,8 +742,8 @@ func TestItalicFaceIsSelectedForEmphasis(t *testing.T) {
 	fonts.Paint(reg, 4, 4, text, stReg, ColorAccent, clip)
 	fonts.Paint(em, 4, 4, text, stEm, ColorAccent, clip)
 	diff := 0
-	for i := range reg.px {
-		if reg.px[i] != em.px[i] {
+	for i := range reg.Px {
+		if reg.Px[i] != em.Px[i] {
 			diff++
 		}
 	}
@@ -768,7 +768,7 @@ func TestH1BandWithBoldFace(t *testing.T) {
 	for y := 0; y < 80; y++ {
 		on := false
 		for x := 0; x < 496; x++ {
-			if f.at(x, y) != ColorPageBg {
+			if f.At(x, y) != ColorPageBg {
 				on = true
 				break
 			}
@@ -787,7 +787,7 @@ func TestH1BandWithBoldFace(t *testing.T) {
 	for y := 0; y < 80; y++ {
 		on := false
 		for x := 0; x < 496; x++ {
-			if f.at(x, y) != ColorPageBg {
+			if f.At(x, y) != ColorPageBg {
 				on = true
 				break
 			}
@@ -947,8 +947,8 @@ func TestRegistryCascadePaintsTheSecondFace(t *testing.T) {
 		blitMask(wantFB, Clip{W: 120, H: 60}, pen+m.BearingX, baseline-m.BearingY, m, ColorText)
 		pen += adv
 	}
-	for i := range got.px {
-		if got.px[i] != wantFB.px[i] {
+	for i := range got.Px {
+		if got.Px[i] != wantFB.Px[i] {
 			t.Fatalf("fallback paint diverged at pixel %d", i)
 		}
 	}
@@ -995,8 +995,8 @@ func TestRegistryCoveredRunsMatchTheHardCodedEngine(t *testing.T) {
 			fa, fb2 := newFB(400, 60, 0), newFB(400, 60, 0)
 			hard.Paint(fa, 4, 20, text, st, ColorText, Clip{W: 400, H: 60})
 			reg.Paint(fb2, 4, 20, text, st, ColorText, Clip{W: 400, H: 60})
-			for i := range fa.px {
-				if fa.px[i] != fb2.px[i] {
+			for i := range fa.Px {
+				if fa.Px[i] != fb2.Px[i] {
 					t.Fatalf("%+v %q: paint diverged at pixel %d", st, text, i)
 				}
 			}
@@ -1047,8 +1047,8 @@ func TestRegistryNotdefCountsAndKeepsThePrimary(t *testing.T) {
 		blitMask(b, Clip{W: 120, H: 60}, pen+m.BearingX, 20+asc-m.BearingY, m, ColorText)
 		pen += adv
 	}
-	for i := range a.px {
-		if a.px[i] != b.px[i] {
+	for i := range a.Px {
+		if a.Px[i] != b.Px[i] {
 			t.Fatalf("the missed rune did not paint the primary's .notdef (pixel %d)", i)
 		}
 	}
@@ -1095,11 +1095,11 @@ func paintString(f Fonts, text string, st Style) *fb {
 }
 
 func fbEqual(a, b *fb) bool {
-	if len(a.px) != len(b.px) {
+	if len(a.Px) != len(b.Px) {
 		return false
 	}
-	for i := range a.px {
-		if a.px[i] != b.px[i] {
+	for i := range a.Px {
+		if a.Px[i] != b.Px[i] {
 			return false
 		}
 	}

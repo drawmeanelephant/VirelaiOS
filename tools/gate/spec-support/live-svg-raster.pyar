@@ -1,0 +1,47 @@
+# vgate-python-archive v1
+# unit setup-01 lines=16
+import json, os, platform, subprocess, sys
+from pathlib import Path
+sys.path.insert(0, str(Path("tools/svg-proof").resolve()))
+from artifacts import stage, OUT
+stage(Path(os.environ["RUN_DIR"]) / "share")
+(Path(os.environ["RUN_DIR"]) / "share/SETTINGS.TXT").write_text("#v2\nwm=none\n")
+cpu = subprocess.check_output(["sysctl", "-n", "machdep.cpu.brand_string"], text=True).strip()
+ram = int(subprocess.check_output(["sysctl", "-n", "hw.memsize"], text=True))
+os_version = subprocess.check_output(["sw_vers", "-productVersion"], text=True).strip()
+if cpu != "Apple M4" or ram != 17179869184 or not os_version.startswith("27.2"):
+    sys.exit("not ADR 0041 reference time hardware")
+env = dict(cpu=cpu, ram=ram, macos=os_version, host_load=os.getloadavg(),
+           vm=dict(vcpus=2, ram=536870912, framework="Apple Virtualization.framework"),
+           build=dict(compiler="Go 1.27.1", mode="optimized", cgo=False, trimpath=True, ldflags="-s -w"))
+(OUT / "host-environment.json").write_text(json.dumps(env, indent=2)+"\n")
+print("observed reference host; prepared isolated no-UI acceptance share")
+# end setup-01
+# unit assert-icons-python-01 lines=5
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path("tools/svg-proof").resolve()))
+from receipts import gate
+gate("icons")
+# end assert-icons-python-01
+# unit assert-reuse-python-01 lines=5
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path("tools/svg-proof").resolve()))
+from receipts import gate
+gate("reuse")
+# end assert-reuse-python-01
+# unit assert-maximum-python-01 lines=5
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path("tools/svg-proof").resolve()))
+from receipts import gate
+gate("maximum")
+# end assert-maximum-python-01
+# unit assert-consumer-python-01 lines=5
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path("tools/svg-proof").resolve()))
+from receipts import gate
+gate("consumer")
+# end assert-consumer-python-01

@@ -1,0 +1,19 @@
+# vgate-python-archive v1
+# unit setup-01 lines=2
+import os
+os.makedirs(os.path.join(os.environ["RUN_DIR"], "share", "EFI"), exist_ok=True)
+# end setup-01
+# unit assert-01-python-01 lines=12
+import os, re, sys
+lines = open(os.environ["VG_SER"], errors="replace").read().splitlines()
+# Legacy -qE set (line-anchored; $ is end-of-line as in grep). The
+# KERNEL.BIN byte size is shape-pinned, not constant-pinned: legacy's
+# exact 11406096 rotted when the kernel shrank to 8080528 (same stale
+# class as implemented=61; the claim-5069 shape-not-count precedent).
+for p in (r"^-rw- +1 +root$", r"^drwx +1 +root$",
+          r"^ +[0-9]{3,} +[A-Z]+\.BIN$", r"^ +[0-9]{3,} +KERNEL\.BIN$",
+          r"^  [A-Za-z0-9_]+\.BIN"):
+    if not any(re.search(p, l) for l in lines):
+        sys.exit("FAIL: ERE absent: %s" % p)
+print("ls-l rows ok")
+# end assert-01-python-01

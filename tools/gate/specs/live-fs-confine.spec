@@ -1,20 +1,13 @@
-# live-fs-confine.spec -- M116d (issue #2470, ADR 0054 D9/D12): the
-# grant `file` word's `fs=` path scope, live on VZ under mode=enforce.
-# A row's fourth field lists canonical `/vol[/sub]` prefixes with a
-# `:ro|rw` suffix — every path-bearing file op (open/delete/rename/
-# list/mode, the slot-79 root+relative ops, every pin use) must land
-# under one. One FSPROBE binary copied to three names is the controlled
-# variable (the live-trust-grants pattern):
-#
-#   * FSRO.ELF — `fs=/host/FSDATA:ro,fs=/disk/appdata:rw`: the card's
-#     own shape. Its in-prefix read lands, a write under the ro prefix
-#     is `fs_write_denied`, reads/writes outside every prefix are
-#     `fs_path_denied`, and the rw disk scope takes both directions.
-#   * FSOFF.ELF — `fs=/disk/elsewhere:rw`: every one of its six touches
-#     is off-list and refused by name.
-#   * FSOPEN.ELF — the SAME bytes under a scope-less row: every leg
-#     lands — scope only narrows, and the fixture's own EACCES prints
-#     prove the denial surfaced at the syscall, not just the receipt.
+# live-fs-confine.spec -- grant-`file` `fs=` path scope under enforce mode.
+# Rows list canonical `/vol[/sub]` prefixes with `:ro|rw`; every path-bearing
+# file op, root/relative variant, and pin use must resolve inside one.
+# FSPROBE is copied to three names as the controlled variable: FSRO mixes
+# ro/rw scopes, FSOFF is off-list everywhere, and FSOPEN is the same bytes
+# with no scope. FSOPEN must pass every operation: scope only narrows.
+# Named denials (`fs_write_denied`, `fs_path_denied`) and the probe's own
+# EACCES output together prove refusal surfaced at the syscall, not only
+# in receipts.
+
 vgate_name live-fs-confine "M116d #2470 — grant fs= path scope: /host ro + /disk rw prefixes, off-list refused by name"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
@@ -93,47 +86,7 @@ func main() {
 }
 EOF
 
-vgate_setup_python <<'PY'
-import os, pathlib, shutil, subprocess
-rd = pathlib.Path(os.environ["RUN_DIR"])
-share = pathlib.Path(os.environ.get("VG_SHARE") or rd / "share")
-tmp = rd / "fsconf-build"
-tmp.mkdir(exist_ok=True)
-env = dict(os.environ, TMPDIR=str(tmp), GO_BUILD_OUT=str(share),
-           GO_BUILD_NAME="FSPROBE", GO_LDFLAGS_VALUE="-s -w")
-subprocess.run(["bash", "tools/go/build-go.sh", str(rd / "fsconf.go")], env=env, check=True)
-# One binary, three row names — same-bytes copies are the controlled
-# variable (the live-trust-grants pattern).
-for name in ("FSRO", "FSOFF", "FSOPEN"):
-    shutil.copyfile(share / "FSPROBE.ELF", share / (name + ".ELF"))
-os.remove(share / "FSPROBE.ELF")
-# The share fixtures: the in-scope dir+file and the off-scope file.
-(share / "FSDATA").mkdir(exist_ok=True)
-(share / "FSDATA" / "OK.TXT").write_text("in-scope\n")
-(share / "OTHER.TXT").write_text("off-scope\n")
-# The golden empty 16 MiB VLFS image for --data-disk (the
-# live-vlfs-write pattern — header + non-zero runs from .regions).
-img = None
-for line in pathlib.Path("kernel/src/vlfs/testdata/empty-16m.regions").read_text().splitlines():
-    if not line or line.startswith("#") or line == "vlfs-regions 1":
-        continue
-    if line.startswith("bytes "):
-        img = bytearray(int(line[6:]))
-        continue
-    off, hexs = line.split(" ", 1)
-    img[int(off):int(off) + len(hexs) // 2] = bytes.fromhex(hexs)
-assert img is not None and len(img) == 16 * 1024 * 1024
-(rd / "vlfs.img").write_bytes(bytes(img))
-# mode=enforce posture; the three rows are the controlled variable —
-# the fs= scope differs, the word set (file, no net) does not.
-open(share / "GRANTS.TXT", "w").write(
-    "#v1 mode=enforce\n"
-    "FSRO.ELF\t*\tfile,memory,process,debug\tfs=/host/FSDATA:ro,fs=/disk/appdata:rw\n"
-    "FSOFF.ELF\t*\tfile,memory,process,debug\tfs=/disk/elsewhere:rw\n"
-    "FSOPEN.ELF\t*\tfile,memory,process,debug\n"
-)
-print("fsconf fixtures + GRANTS.TXT ok")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-fs-confine.pyar setup-01
 
 # The disk parents exist before the confined apps run (monitor vf ops
 # are kernel-actor, never scope-checked); then the three same-bytes
@@ -190,4 +143,3 @@ vgate_assert 01 serial-contains 'FSOFF.ELF done'
 vgate_assert 01 serial-contains 'FSOPEN.ELF done'
 vgate_assert 01 serial-contains 'fsconf-done'
 vgate_assert 01 serial-absent 'verdict=audit:'
-vgate_assert 01 serial-absent '[EXC] parking:'

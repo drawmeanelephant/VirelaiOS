@@ -1,55 +1,20 @@
-# live-vlfs-crash.spec -- M100e/M100g (issues #2310/#2312, ADR 0050 D5)
-# class-B: the STANDING crash-resilience acceptance gate. The M100e
-# kill-mid-write proof at vgate_repeat 5 is the permanent record; M100g
-# raised the default from 3 so every invocation is itself K=5 consecutive
-# kill/remount cycles.
-#
-# gate: crash recovery on real VZ hardware. Three legs over data-disk
-# images built in setup; the kill is the runner's own vm.stop (a hard
-# power-off) reached when --script-expect matches and the claim-4912 tail
-# window expires mid-workload.
-#   01/02 write-stream pair (vlfs.img): commit ANCHOR.TXT + fsync, print
-#     the marker, keep streaming TAIL.BIN. 02 remounts and proves A
-#     byte-exact and TAIL absent-or-committed-prefix, never half-present.
-#   03/04 metadata-storm pair (vlfs2.img): the same kill shape over
-#     mkdir/write/mv/rm (dirent + inode txns, not a payload stream).
-#   05 deterministic replay (replay.img): a crafted image whose journal
-#     holds one committed-but-uncheckpointed txn installing REPLAY.TXT;
-#     run 04's assert re-crafts it per repeat so 05 always replays.
-# M172e (#3043, ADR 0061): the sealed pass + the canary.
-#   06/07 the 01/02 pair re-run on a sealed v2 image (vlfs-s.img, built by
-#     mkfs.vlfs --seal in setup): the runner types the passphrase at the
-#     unseal prompt, the same kill lands mid-stream, 07 unseals/remounts
-#     and proves the same replay contract. mkfs.vlfs --check with the
-#     passphrase must report no hard findings on the killed image.
-#   08 the 05 leg re-run sealed (replay-s.img, crafted by mkreplay.py
-#     --seal — the tool's own code built via `go build -overlay`, never
-#     hand-rolled crypto); re-crafted by run 07's assert per repeat.
-#   09/10 the canary pair: both boots write CANARY-<random> to
-#     /disk/CANARY.TXT, fsync, power off. 10's python assert scans the
-#     sealed image for the canary bytes and requires ZERO hits, then the
-#     plaintext twin vlfs-c.img for >= 1 (the scan works). "The host
-#     cannot read the disk" is the bet this leg turns into a gate.
-# A python assert runs mkfs.vlfs --check (built in setup) on the killed
-# image BEFORE its remount: only journal_torn/journal_unreplayed infos are
-# legal; a sealed image may also carry authenticated vz_tag_tear infos (the
-# ADR 0061/#3685 VZ minimal-length host artifact), and run 02/04/07 must
-# then print `vlfs: replayed` when unreplayed
-# txns were seen. Honesty bound: stop() preserves completed requests, so
-# this proves replay + ordering at completed-request granularity, not
-# FLUSH correctness under a host power cut (that is the class-A crash-state
-# enumerator in kernel/src/vlfs/write.zig tests).
+# live-vlfs-crash.spec — standing VLFS crash-resilience acceptance: K=5 hard vm.stop power-offs
+# mid-write or mid-metadata-storm, then remount/replay checks.
+# Committed anchors must be byte-exact and tails must be absent or committed prefixes, never half-present.
+# Deterministic replay images are re-crafted per repeat so the replay leg always has work to do.
+# Sealed legs repeat the same contract after passphrase unseal; the canary scan must find zero plaintext
+# bytes in the sealed image and at least one in the plaintext twin so the scan itself is proven sensitive.
+# mkfs.vlfs --check runs before remount. Only journal_torn/journal_unreplayed infos are legal; sealed
+# images may also carry authenticated vz_tag_tear infos, and unreplayed txns require `vlfs: replayed`.
+# Honesty bound: stop() preserves completed host requests. This proves replay/ordering at completed-request
+# granularity, not FLUSH correctness under a real host power cut.
 
 vgate_name live-vlfs-crash "M100e/g (#2310/#2312) class-B: STANDING crash-resilience gate — kill-mid-write -> remount replay consistency"
 vgate_fmt kernel/src/main.zig kernel/src/vlfs/*.zig build.zig
 vgate_repeat 5 BOOTS
 vgate_note "K=5 consecutive full-spec runs green is the M100g acceptance record (BOOTS overrides the default 5)"
 
-# mkreplay.py: rebuild replay.img fresh — an empty 16 MiB golden volume
-# plus one committed, uncheckpointed journal txn that installs REPLAY.TXT
-# (ibitmap + itable + bbitmap + root dirent + data payloads). Mount must
-# replay seq 1 to see the file at all; the home blocks for those regions
-# carry no trace of it.
+# Mount must replay seq 1; the home blocks carry no trace of REPLAY.TXT.
 vgate_file mkreplay.py <<'PY'
 import plistlib, re, struct, subprocess, sys, time
 from pathlib import Path
@@ -255,102 +220,9 @@ func main() {
 }
 EOF
 
-vgate_setup_python <<'PY'
-import os, subprocess, sys
-from pathlib import Path
+vgate_setup_python_archive tools/gate/spec-support/live-vlfs-crash.pyar setup-01
 
-run = Path(os.environ["RUN_DIR"])
-for name in ("vlfs.img", "vlfs2.img"):
-    img = None
-    for line in Path("kernel/src/vlfs/testdata/empty-16m.regions").read_text().splitlines():
-        if not line or line.startswith("#") or line == "vlfs-regions 1":
-            continue
-        if line.startswith("bytes "):
-            img = bytearray(int(line[6:]))
-            continue
-        off, hexs = line.split(" ", 1)
-        img[int(off):int(off) + len(hexs) // 2] = bytes.fromhex(hexs)
-    assert img is not None and len(img) == 16 * 1024 * 1024
-    (run / name).write_bytes(bytes(img))
-
-subprocess.check_call(["python3", str(run / "mkreplay.py"), str(run / "replay.img")])
-
-# The checker under test, built once; the assert hooks invoke the binary.
-subprocess.check_call(["go", "-C", "tools/go/vlfs", "build",
-                       "-o", str(run / "mkfs.vlfs"), "."])
-
-# --- M172e: sealed images, the sealer driver, and the canary --------------
-# sealimg is built over the tool's own sources via `go build -overlay`:
-# main.go is replaced by the RUN_DIR driver, so every format/AEAD byte is
-# tools/go/vlfs code.
-import json
-overlay = {"Replace": {str(Path("tools/go/vlfs/main.go").resolve()):
-                       str(run / "sealimg.go")}}
-(run / "sealimg-overlay.json").write_text(json.dumps(overlay))
-subprocess.check_call(["go", "-C", "tools/go/vlfs", "build",
-                       "-overlay", str(run / "sealimg-overlay.json"),
-                       "-o", str(run / "sealimg"), "."])
-
-(run / "pass.txt").write_text("swordfish\n")
-for name in ("vlfs-s.img", "vlfs-cs.img"):
-    subprocess.check_call([str(run / "mkfs.vlfs"), "--seal",
-                           "--passphrase-file", str(run / "pass.txt"),
-                           "-mib", "16", "-kdf-iters", "4000",
-                           str(run / name)])
-
-# The sealed replay image: same crafted txn, sealed through the tool.
-subprocess.check_call(["python3", str(run / "mkreplay.py"), "--seal",
-                       str(run / "pass.txt"), str(run / "replay-s.img")])
-out = subprocess.run([str(run / "mkfs.vlfs"), "--check",
-                      "--passphrase-file", str(run / "pass.txt"),
-                      str(run / "replay-s.img")],
-                     capture_output=True, text=True)
-if out.returncode != 0 or "journal_unreplayed" not in out.stdout:
-    sys.exit("replay-s.img fsck: rc=%d\n%s" % (out.returncode, out.stdout))
-print("replay-s.img sealed fsck:", out.stdout.strip().replace("\n", " | "))
-
-# The plaintext canary twin and the per-run canary bytes.
-img = None
-for line in Path("kernel/src/vlfs/testdata/empty-16m.regions").read_text().splitlines():
-    if not line or line.startswith("#") or line == "vlfs-regions 1":
-        continue
-    if line.startswith("bytes "):
-        img = bytearray(int(line[6:]))
-        continue
-    off, hexs = line.split(" ", 1)
-    img[int(off):int(off) + len(hexs) // 2] = bytes.fromhex(hexs)
-(run / "vlfs-c.img").write_bytes(bytes(img))
-
-import secrets
-canary = "CANARY-" + secrets.token_hex(12)
-(run / "canary.txt").write_text(canary)
-(run / "script-pass.txt").write_text("swordfish\n")
-(run / "script-ws1.txt").write_text(
-    "vf rm /disk/TAIL.BIN\n"
-    "write /disk/ANCHOR.TXT virelai vlfs crash anchor\n"
-    "vf fsync /disk\n"
-    "echo vlfs-committed-anchor-s1\n"
-    "vf write /disk/TAIL.BIN 12000000\n")
-(run / "script-canary.txt").write_text(
-    "write /disk/CANARY.TXT %s\n"
-    "vf fsync /disk\n"
-    "echo canary-plain-done\n" % canary)
-(run / "script-canary-s.txt").write_text(
-    "write /disk/CANARY.TXT %s\n"
-    "vf fsync /disk\n"
-    "echo canary-sealed-done\n" % canary)
-print("canary: %s" % canary)
-
-# fsck on the crafted image must report journal_unreplayed and NOTHING
-# hard — the as-replayed overlay is a consistent populated volume.
-out = subprocess.run([str(run / "mkfs.vlfs"), "--check", str(run / "replay.img")],
-                     capture_output=True, text=True)
-if out.returncode != 0 or "journal_unreplayed" not in out.stdout:
-    sys.exit("replay.img fsck: rc=%d\n%s" % (out.returncode, out.stdout))
-print("images built; replay.img fsck:", out.stdout.strip().replace("\n", " | "))
-PY
-
-# --- leg 1: kill mid file-write stream -------------------------------------
+# --- leg 1: kill mid file-write stream ---
 vgate_file script-w1.txt <<'EOF'
 vf rm /disk/TAIL.BIN
 write /disk/ANCHOR.TXT virelai vlfs crash anchor
@@ -366,11 +238,6 @@ vf ls /disk
 echo vlfs-verify-1-done
 EOF
 
-# warm-cold: 01,02,03,04,05,06,07,08,09,10 (f) every leg sequences on a shared --data-disk
-#   image a sibling leg or assert built/crashed (02 verifies 01's killed
-#   vlfs.img, 04 verifies 03's, 05 replays the image 04's assert re-crafts)
-#   — the image is outside the bundle so warm isolation never carries it
-#   (ADR 0059 D7(f))
 vgate_run 01 -- --data-disk '$RUN_DIR/vlfs.img' --script '$RUN_DIR/script-w1.txt' --script-expect 'vlfs-committed-anchor-1' --script-expect-tail 1.5 --timeout 90
 
 vgate_assert 01 output-contains 'data-disk: ENABLED'
@@ -380,87 +247,16 @@ vgate_assert 01 serial-contains 'write: ok (journaled 25 bytes to disk:ANCHOR.TX
 vgate_assert 01 serial-contains 'vf: fsync /disk ok (FLUSH completed)'
 vgate_assert 01 serial-echo 'vf write /disk/TAIL.BIN 12000000'
 vgate_assert 01 serial-absent 'vf: write disk:TAIL.BIN'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 python <<'PY'
-import os, subprocess, sys
-run = os.environ["RUN_DIR"]
-out = subprocess.run([run + "/mkfs.vlfs", "--check", run + "/vlfs.img"],
-                     capture_output=True, text=True)
-open(run + "/killed1.findings", "w").write(out.stdout)
-if out.returncode != 0:
-    sys.exit("killed vlfs.img has hard fsck findings:\n" + out.stdout)
-for line in out.stdout.splitlines():
-    if not (line.startswith("info: journal_") or line == "check: clean"):
-        sys.exit("unexpected fsck line on killed image: " + line)
-print("killed vlfs.img:", out.stdout.strip().replace("\n", " | "))
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-vlfs-crash.pyar assert-01-python-01
 
 vgate_run 02 -- --data-disk '$RUN_DIR/vlfs.img' --script '$RUN_DIR/script-v1.txt' --script-expect 'vlfs-verify-1-done' --timeout 90
 
 vgate_assert 02 output-contains 'data-disk: ENABLED'
 vgate_assert 02 serial-contains 'vlfs: mounted /disk'
 vgate_assert 02 serial-absent 'vlfs: mount refused'
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 python <<'PY'
-import os, re, subprocess, sys
-run, ser = os.environ["RUN_DIR"], open(os.environ["VG_SER"], errors="replace").read()
+vgate_assert 02 python-archive tools/gate/spec-support/live-vlfs-crash.pyar assert-02-python-01
 
-def cksum(data):
-    s, carry = 0, None
-    for b in data:
-        if carry is None:
-            carry = b
-        else:
-            s += (carry << 8) | b
-            carry = None
-    if carry is not None:
-        s += carry << 8
-    while s >> 16:
-        s = (s & 0xFFFF) + (s >> 16)
-    return (~s) & 0xFFFF
-
-anchor = b"virelai vlfs crash anchor"
-want = "vf: cat ok bytes=25 rts=1 cksum=0x%04x" % cksum(anchor)
-if want not in ser:
-    sys.exit("FAIL: anchor not byte-exact after remount (want %r)" % want)
-
-# TAIL.BIN: absent, empty, or a committed-prefix of the stream pattern —
-# every vf-write chunk is one transaction, so any other shape means a
-# torn commit surfaced as live bytes.
-tail_total = 12000000
-m = re.search(r"vf: cat disk:TAIL\.BIN size=(\d+)", ser)
-if m is None:
-    if "vf cat: disk:TAIL.BIN: not_found" not in ser:
-        sys.exit("FAIL: TAIL.BIN neither readable nor named-refused")
-    print("TAIL.BIN absent at remount")
-else:
-    size = int(m.group(1))
-    mm = re.search(r"vf: cat ok bytes=%d rts=\d+ cksum=0x([0-9a-f]{4})" % size, ser)
-    if not mm:
-        sys.exit("FAIL: TAIL.BIN size=%d but no matching cat-ok line" % size)
-    if not (size % 32768 == 0 or size == tail_total):
-        sys.exit("FAIL: TAIL.BIN size %d is not a committed-chunk prefix" % size)
-    pat = bytes(i % 251 for i in range(size))
-    if int(mm.group(1), 16) != cksum(pat):
-        sys.exit("FAIL: TAIL.BIN cksum mismatch at size %d" % size)
-    print("TAIL.BIN committed prefix: %d bytes" % size)
-
-# If the killed image carried committed-unreplayed txns, this boot's mount
-# must have replayed them — the serial marker is the evidence.
-killed = open(run + "/killed1.findings").read()
-if "journal_unreplayed" in killed and "vlfs: replayed 0x" not in ser:
-    sys.exit("FAIL: killed image had live txns but mount printed no replay")
-
-# Post-remount image must be fully consistent: no hard findings and the
-# journal is drained (journal_unreplayed cannot persist past a replay).
-out = subprocess.run([run + "/mkfs.vlfs", "--check", run + "/vlfs.img"],
-                     capture_output=True, text=True)
-if out.returncode != 0 or "journal_unreplayed" in out.stdout:
-    sys.exit("post-remount fsck not clean: rc=%d\n%s" % (out.returncode, out.stdout))
-print("post-remount fsck:", out.stdout.strip().replace("\n", " | "))
-PY
-
-# --- leg 2: kill mid metadata storm (dirent/inode txns) --------------------
+# --- leg 2: kill mid metadata storm (dirent/inode txns) ---
 vgate_file script-w2.txt <<'EOF'
 write /disk/ANCHOR2.TXT storm anchor committed bytes
 vf fsync /disk
@@ -552,86 +348,16 @@ vgate_assert 03 serial-contains 'vlfs: mounted /disk'
 vgate_assert 03 serial-contains 'write: ok (journaled 28 bytes to disk:ANCHOR2.TXT)'
 vgate_assert 03 serial-contains 'vf: fsync /disk ok (FLUSH completed)'
 vgate_assert 03 serial-absent 'vlfs-storm-done'
-vgate_assert 03 serial-absent '[EXC] parking:'
-vgate_assert 03 python <<'PY'
-import os, subprocess, sys
-run = os.environ["RUN_DIR"]
-out = subprocess.run([run + "/mkfs.vlfs", "--check", run + "/vlfs2.img"],
-                     capture_output=True, text=True)
-open(run + "/killed2.findings", "w").write(out.stdout)
-if out.returncode != 0:
-    sys.exit("killed vlfs2.img has hard fsck findings:\n" + out.stdout)
-for line in out.stdout.splitlines():
-    if not (line.startswith("info: journal_") or line == "check: clean"):
-        sys.exit("unexpected fsck line on killed image: " + line)
-print("killed vlfs2.img:", out.stdout.strip().replace("\n", " | "))
-PY
+vgate_assert 03 python-archive tools/gate/spec-support/live-vlfs-crash.pyar assert-03-python-01
 
 vgate_run 04 -- --data-disk '$RUN_DIR/vlfs2.img' --script '$RUN_DIR/script-v2.txt' --script-expect 'vlfs-verify-2-done' --timeout 90
 
 vgate_assert 04 output-contains 'data-disk: ENABLED'
 vgate_assert 04 serial-contains 'vlfs: mounted /disk'
 vgate_assert 04 serial-absent 'vlfs: mount refused'
-vgate_assert 04 serial-absent '[EXC] parking:'
-vgate_assert 04 python <<'PY'
-import os, re, subprocess, sys
-run, ser = os.environ["RUN_DIR"], open(os.environ["VG_SER"], errors="replace").read()
+vgate_assert 04 python-archive tools/gate/spec-support/live-vlfs-crash.pyar assert-04-python-01
 
-def cksum(data):
-    s, carry = 0, None
-    for b in data:
-        if carry is None:
-            carry = b
-        else:
-            s += (carry << 8) | b
-            carry = None
-    if carry is not None:
-        s += carry << 8
-    while s >> 16:
-        s = (s & 0xFFFF) + (s >> 16)
-    return (~s) & 0xFFFF
-
-anchor = b"storm anchor committed bytes"
-want = "vf: cat ok bytes=28 rts=1 cksum=0x%04x" % cksum(anchor)
-if want not in ser:
-    sys.exit("FAIL: anchor2 not byte-exact after remount (want %r)" % want)
-
-# Every storm file is absent, created-empty, or byte-exact complete —
-# writeWhole is create + write in separate transactions, so a killed
-# publish yields exactly those states and never a half-present file.
-words = {i: ("zero", "one", "two", "three", "four", "five", "six", "seven",
-             "eight", "nine")[i] for i in range(10)}
-for pref, what in (("F", "storm file "), ("M", "marker file ")):
-    for i in range(10):
-        name = "%s%d.TXT" % (pref, i)
-        content = (what + words[i]).encode()
-        if "vf cat: disk:%s: not_found" % name in ser:
-            continue
-        m = re.search(r"vf: cat disk:%s size=(\d+)\nvf: cat ok bytes=\d+ rts=\d+ cksum=0x([0-9a-f]{4})"
-                      % name, ser)
-        if not m:
-            sys.exit("FAIL: %s produced no consistent cat result" % name)
-        size, got = int(m.group(1)), int(m.group(2), 16)
-        if size == 0:
-            continue
-        if size != len(content) or got != cksum(content):
-            sys.exit("FAIL: %s size=%d cksum=%04x vs full %d/%04x"
-                     % (name, size, got, len(content), cksum(content)))
-
-killed = open(run + "/killed2.findings").read()
-if "journal_unreplayed" in killed and "vlfs: replayed 0x" not in ser:
-    sys.exit("FAIL: killed image had live txns but mount printed no replay")
-
-out = subprocess.run([run + "/mkfs.vlfs", "--check", run + "/vlfs2.img"],
-                     capture_output=True, text=True)
-if out.returncode != 0 or "journal_unreplayed" in out.stdout:
-    sys.exit("post-remount fsck not clean: rc=%d\n%s" % (out.returncode, out.stdout))
-# Re-craft the deterministic replay image for the next repeat cycle.
-subprocess.check_call(["python3", run + "/mkreplay.py", run + "/replay.img"])
-print("post-remount fsck:", out.stdout.strip().replace("\n", " | "))
-PY
-
-# --- leg 3: deterministic mount replay on a crafted killed image -----------
+# --- leg 3: deterministic mount replay on a crafted killed image ---
 vgate_file script-r.txt <<'EOF'
 vf cat /disk/REPLAY.TXT
 vf ls /disk
@@ -640,10 +366,9 @@ EOF
 
 vgate_run 05 -- --data-disk '$RUN_DIR/replay.img' --script '$RUN_DIR/script-r.txt' --script-expect 'vlfs-replay-done' --timeout 90
 
-# --- M172e legs: the sealed pass -------------------------------------------
-# Every sealed leg forwards two scripts: the passphrase after the unseal
-# prompt marker, then the leg script after the shell prompt (the
-# live-vlfs-blk sealed-leg shape). 'swordfish' must never reach serial.
+# --- sealed pass ---
+# 'swordfish' must never reach serial; send the passphrase only after the unseal prompt, then the
+# leg script at the shell prompt.
 
 vgate_run 06 -- --data-disk '$RUN_DIR/vlfs-s.img' \
     --script '$RUN_DIR/script-pass.txt' --script-after 'vlfs: sealed — passphrase: ' \
@@ -659,26 +384,7 @@ vgate_assert 06 serial-contains 'vf: fsync /disk ok (FLUSH completed)'
 vgate_assert 06 serial-echo 'vf write /disk/TAIL.BIN 12000000'
 vgate_assert 06 serial-absent 'vf: write disk:TAIL.BIN'
 vgate_assert 06 serial-absent 'swordfish'
-vgate_assert 06 serial-absent '[EXC] parking:'
-vgate_assert 06 python <<'PY'
-import os, re, subprocess, sys
-run = os.environ["RUN_DIR"]
-out = subprocess.run([run + "/mkfs.vlfs", "--check",
-                      "--passphrase-file", run + "/pass.txt",
-                      run + "/vlfs-s.img"], capture_output=True, text=True)
-open(run + "/killed-s1.findings", "w").write(out.stdout)
-if out.returncode != 0:
-    sys.exit("killed vlfs-s.img has hard fsck findings:\n" + out.stdout)
-# ADR 0061/#3685: VZ can persist a tag field minimal-length even when the
-# guest never emits that form. mkfs.vlfs prints vz_tag_tear only after the
-# shifted tag AEAD-opens the block, so accept exactly that authenticated
-# host artifact; a tag failing every depth is still a hard checker failure.
-vz_tear = re.compile(r"info: vz_tag_tear: block [0-9]+ tag field torn depth (?:[1-9]|1[0-5]) \(VZ minimal-length artifact\)")
-for line in out.stdout.splitlines():
-    if not (line.startswith("info: journal_") or vz_tear.fullmatch(line) or line == "check: clean"):
-        sys.exit("unexpected fsck line on killed sealed image: " + line)
-print("killed vlfs-s.img:", out.stdout.strip().replace("\n", " | "))
-PY
+vgate_assert 06 python-archive tools/gate/spec-support/live-vlfs-crash.pyar assert-06-python-01
 
 vgate_run 07 -- --data-disk '$RUN_DIR/vlfs-s.img' \
     --script '$RUN_DIR/script-pass.txt' --script-after 'vlfs: sealed — passphrase: ' \
@@ -690,65 +396,7 @@ vgate_assert 07 serial-contains 'vlfs: sealed — unsealed'
 vgate_assert 07 serial-contains 'vlfs: mounted /disk'
 vgate_assert 07 serial-absent 'vlfs: mount refused'
 vgate_assert 07 serial-absent 'swordfish'
-vgate_assert 07 serial-absent '[EXC] parking:'
-vgate_assert 07 python <<'PY'
-import os, re, subprocess, sys
-run, ser = os.environ["RUN_DIR"], open(os.environ["VG_SER"], errors="replace").read()
-
-def cksum(data):
-    s, carry = 0, None
-    for b in data:
-        if carry is None:
-            carry = b
-        else:
-            s += (carry << 8) | b
-            carry = None
-    if carry is not None:
-        s += carry << 8
-    while s >> 16:
-        s = (s & 0xFFFF) + (s >> 16)
-    return (~s) & 0xFFFF
-
-anchor = b"virelai vlfs crash anchor"
-want = "vf: cat ok bytes=25 rts=1 cksum=0x%04x" % cksum(anchor)
-if want not in ser:
-    sys.exit("FAIL: anchor not byte-exact after sealed remount (want %r)" % want)
-
-tail_total = 12000000
-m = re.search(r"vf: cat disk:TAIL\.BIN size=(\d+)", ser)
-if m is None:
-    if "vf cat: disk:TAIL.BIN: not_found" not in ser:
-        sys.exit("FAIL: TAIL.BIN neither readable nor named-refused")
-    print("TAIL.BIN absent at remount")
-else:
-    size = int(m.group(1))
-    mm = re.search(r"vf: cat ok bytes=%d rts=\d+ cksum=0x([0-9a-f]{4})" % size, ser)
-    if not mm:
-        sys.exit("FAIL: TAIL.BIN size=%d but no matching cat-ok line" % size)
-    if not (size % 32768 == 0 or size == tail_total):
-        sys.exit("FAIL: TAIL.BIN size %d is not a committed-chunk prefix" % size)
-    pat = bytes(i % 251 for i in range(size))
-    if int(mm.group(1), 16) != cksum(pat):
-        sys.exit("FAIL: TAIL.BIN cksum mismatch at size %d" % size)
-    print("TAIL.BIN committed prefix: %d bytes" % size)
-
-killed = open(run + "/killed-s1.findings").read()
-if "journal_unreplayed" in killed and "vlfs: replayed 0x" not in ser:
-    sys.exit("FAIL: killed sealed image had live txns but mount printed no replay")
-
-# Post-remount image must be fully consistent through the AEAD layer:
-# every sealed block's tag verifies and the journal is drained.
-out = subprocess.run([run + "/mkfs.vlfs", "--check",
-                      "--passphrase-file", run + "/pass.txt",
-                      run + "/vlfs-s.img"], capture_output=True, text=True)
-if out.returncode != 0 or "journal_unreplayed" in out.stdout:
-    sys.exit("post-remount sealed fsck not clean: rc=%d\n%s" % (out.returncode, out.stdout))
-print("post-remount sealed fsck:", out.stdout.strip().replace("\n", " | "))
-
-# Re-craft the sealed replay image for the next repeat cycle.
-subprocess.check_call(["python3", run + "/mkreplay.py", "--seal",
-                       run + "/pass.txt", run + "/replay-s.img"])
-PY
+vgate_assert 07 python-archive tools/gate/spec-support/live-vlfs-crash.pyar assert-07-python-01
 
 vgate_run 08 -- --data-disk '$RUN_DIR/replay-s.img' \
     --script '$RUN_DIR/script-pass.txt' --script-after 'vlfs: sealed — passphrase: ' \
@@ -760,42 +408,10 @@ vgate_assert 08 serial-contains 'vlfs: sealed — unsealed'
 vgate_assert 08 serial-contains 'vlfs: mounted /disk'
 vgate_assert 08 serial-contains 'vlfs: replayed 0x0000000000000001 txn(s) from the journal'
 vgate_assert 08 serial-absent 'swordfish'
-vgate_assert 08 serial-absent '[EXC] parking:'
-vgate_assert 08 python <<'PY'
-import os, re, subprocess, sys
-run, ser = os.environ["RUN_DIR"], open(os.environ["VG_SER"], errors="replace").read()
+vgate_assert 08 python-archive tools/gate/spec-support/live-vlfs-crash.pyar assert-08-python-01
 
-def cksum(data):
-    s, carry = 0, None
-    for b in data:
-        if carry is None:
-            carry = b
-        else:
-            s += (carry << 8) | b
-            carry = None
-    if carry is not None:
-        s += carry << 8
-    while s >> 16:
-        s = (s & 0xFFFF) + (s >> 16)
-    return (~s) & 0xFFFF
-
-content = b"replayed-by-vlfs-journal\n"
-want = "vf: cat ok bytes=%d rts=1 cksum=0x%04x" % (len(content), cksum(content))
-if want not in ser:
-    sys.exit("FAIL: REPLAY.TXT not byte-exact after sealed replay (want %r)" % want)
-
-out = subprocess.run([run + "/mkfs.vlfs", "--check",
-                      "--passphrase-file", run + "/pass.txt",
-                      run + "/replay-s.img"], capture_output=True, text=True)
-if out.returncode != 0 or "journal_unreplayed" in out.stdout:
-    sys.exit("post-replay sealed fsck not clean: rc=%d\n%s" % (out.returncode, out.stdout))
-print("post-replay sealed fsck:", out.stdout.strip().replace("\n", " | "))
-PY
-
-# --- M172e legs: the canary -------------------------------------------------
-# 09 writes CANARY-<random> to a plaintext image, 10 the same bytes to a
-# sealed one; 10's assert scans both raw images — zero hits sealed, at
-# least one plaintext (the scan is proven to work).
+# --- canary ---
+# Negative control: zero canary hits in the sealed raw image, at least one in the plaintext twin.
 
 vgate_run 09 -- --data-disk '$RUN_DIR/vlfs-c.img' --script '$RUN_DIR/script-canary.txt' --script-expect 'canary-plain-done' --timeout 90
 
@@ -803,7 +419,6 @@ vgate_assert 09 output-contains 'data-disk: ENABLED'
 vgate_assert 09 serial-contains 'vlfs: mounted /disk'
 vgate_assert 09 serial-contains 'write: ok (journaled 31 bytes to disk:CANARY.TXT)'
 vgate_assert 09 serial-contains 'vf: fsync /disk ok (FLUSH completed)'
-vgate_assert 09 serial-absent '[EXC] parking:'
 
 vgate_run 10 -- --data-disk '$RUN_DIR/vlfs-cs.img' \
     --script '$RUN_DIR/script-pass.txt' --script-after 'vlfs: sealed — passphrase: ' \
@@ -816,64 +431,9 @@ vgate_assert 10 serial-contains 'vlfs: mounted /disk'
 vgate_assert 10 serial-contains 'write: ok (journaled 31 bytes to disk:CANARY.TXT)'
 vgate_assert 10 serial-contains 'vf: fsync /disk ok (FLUSH completed)'
 vgate_assert 10 serial-absent 'swordfish'
-vgate_assert 10 serial-absent '[EXC] parking:'
-vgate_assert 10 python <<'PY'
-import os, sys
-run = os.environ["RUN_DIR"]
-needle = open(run + "/canary.txt", "rb").read()
-
-def hits(path):
-    img = open(path, "rb").read()
-    n, pos = 0, 0
-    while True:
-        i = img.find(needle, pos)
-        if i < 0:
-            return n
-        n += 1
-        pos = i + 1
-
-sealed = hits(run + "/vlfs-cs.img")
-if sealed != 0:
-    sys.exit("FAIL: canary found %d time(s) in sealed vlfs-cs.img — "
-             "the image is not ciphertext at rest" % sealed)
-plain = hits(run + "/vlfs-c.img")
-if plain < 1:
-    sys.exit("FAIL: canary absent from plaintext vlfs-c.img — the scan "
-             "proved nothing")
-print("canary: 0 hits in sealed image, %d in plaintext twin" % plain)
-PY
+vgate_assert 10 python-archive tools/gate/spec-support/live-vlfs-crash.pyar assert-10-python-01
 
 vgate_assert 05 output-contains 'data-disk: ENABLED'
 vgate_assert 05 serial-contains 'vlfs: mounted /disk'
 vgate_assert 05 serial-contains 'vlfs: replayed 0x0000000000000001 txn(s) from the journal'
-vgate_assert 05 serial-absent '[EXC] parking:'
-vgate_assert 05 python <<'PY'
-import os, re, subprocess, sys
-run, ser = os.environ["RUN_DIR"], open(os.environ["VG_SER"], errors="replace").read()
-
-def cksum(data):
-    s, carry = 0, None
-    for b in data:
-        if carry is None:
-            carry = b
-        else:
-            s += (carry << 8) | b
-            carry = None
-    if carry is not None:
-        s += carry << 8
-    while s >> 16:
-        s = (s & 0xFFFF) + (s >> 16)
-    return (~s) & 0xFFFF
-
-content = b"replayed-by-vlfs-journal\n"
-want = "vf: cat ok bytes=%d rts=1 cksum=0x%04x" % (len(content), cksum(content))
-if want not in ser:
-    sys.exit("FAIL: REPLAY.TXT not byte-exact after replay (want %r)" % want)
-
-# The replayed mount checkpointed the txn: fsck must be fully clean now.
-out = subprocess.run([run + "/mkfs.vlfs", "--check", run + "/replay.img"],
-                     capture_output=True, text=True)
-if out.returncode != 0 or "journal_unreplayed" in out.stdout:
-    sys.exit("post-replay fsck not clean: rc=%d\n%s" % (out.returncode, out.stdout))
-print("post-replay fsck:", out.stdout.strip().replace("\n", " | "))
-PY
+vgate_assert 05 python-archive tools/gate/spec-support/live-vlfs-crash.pyar assert-05-python-01

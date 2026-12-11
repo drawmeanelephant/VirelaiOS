@@ -1,21 +1,10 @@
-# live-net-policy.spec -- M117e (issue #2477, ADR 0057 D12 + 0054 D9/D12)
-# + M116d (issue #2470): the grant `net` word's scope qualifiers, live
-# on VZ under mode=enforce. GRANTS.TXT rows carry an optional fourth
-# field: `v6=<prefix>/<len>` bounds a v6-family connect's literal,
-# `if=<nat|bridged>` bounds the destination's path class (`nat` =
-# router-mediated, the island's reach — the router itself is fabric;
-# `bridged` = an L2-adjacent peer), and `to=<host>:<port>` bounds the
-# (destination, port) tuple — M116d's endpoint allowlist. One DIALER
-# binary copied to eight names is the controlled variable: three v6
-# dials of the SAME resolvable on-link literal produce
-# `v6_literal_denied` (off-prefix), `bridged_denied` (L2-adjacent class
-# outside if=nat), and a landed handshake (V6OK) — while LANDENY's
-# on-link v4 peer is refused and LANOK's scope-less row connects.
-# EPDENY (off-list host), EPPORT (right host, wrong port) and EPOK
-# (the exact listed tuple) prove the endpoint allowlist on v4. The
-# op's own resolution checks precede the scope check, so every denied
-# dial still names a resolvable destination: the receipts are policy
-# verdicts, not topology accidents.
+# live-net-policy.spec — enforce-mode scope qualifiers on the grant `net` word.
+# Rows may bound v6 literals by prefix, path class by if=nat|bridged, or exact host:port endpoints.
+# One DIALER binary copied to multiple names is the controlled variable: denied v6/class/LAN/endpoint
+# cases must name their policy verdict while in-scope cases connect.
+# Resolution checks run before scope checks, so every denied dial names a resolvable destination;
+# receipts are policy verdicts, not topology accidents.
+
 vgate_name live-net-policy "M117e #2477 + M116d #2470 — grant net scope: v6 prefixes, path class, host:port allowlist, named refusals"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
@@ -58,33 +47,7 @@ func main() {
 }
 EOF
 
-vgate_setup_python <<'PY'
-import os, pathlib, shutil, subprocess
-rd = pathlib.Path(os.environ["RUN_DIR"])
-share = pathlib.Path(os.environ.get("VG_SHARE") or rd / "share")
-tmp = rd / "dial-build"
-tmp.mkdir(exist_ok=True)
-env = dict(os.environ, TMPDIR=str(tmp), GO_BUILD_OUT=str(share),
-           GO_BUILD_NAME="DIALER", GO_LDFLAGS_VALUE="-s -w")
-subprocess.run(["bash", "tools/go/build-go.sh", str(rd / "dial.go")], env=env, check=True)
-# One binary, eight row names — same-bytes copies are the controlled
-# variable (the live-trust-grants pattern).
-for name in ("V6DENY", "V6OK", "V6LAN", "LANDENY", "LANOK",
-             "EPDENY", "EPPORT", "EPOK"):
-    shutil.copyfile(share / "DIALER.ELF", share / (name + ".ELF"))
-open(share / "GRANTS.TXT", "w").write(
-    "#v1 mode=enforce\n"
-    "V6DENY.ELF\t*\tfile,memory,process,debug,net\tv6=fd00::/8\n"
-    "V6OK.ELF\t*\tfile,memory,process,debug,net\tv6=2001:db8:64::/64\n"
-    "V6LAN.ELF\t*\tfile,memory,process,debug,net\tif=nat\n"
-    "LANDENY.ELF\t*\tfile,memory,process,debug,net\tif=nat\n"
-    "LANOK.ELF\t*\tfile,memory,process,debug,net\n"
-    "EPDENY.ELF\t*\tfile,memory,process,debug,net\tto=10.0.0.9:9090\n"
-    "EPPORT.ELF\t*\tfile,memory,process,debug,net\tto=10.0.0.2:9090\n"
-    "EPOK.ELF\t*\tfile,memory,process,debug,net\tto=10.0.0.2:8080\n"
-)
-print("netpolicy fixtures + GRANTS.TXT ok")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-net-policy.pyar setup-01
 
 # s1: the v4 island legs. `net ip` + `net arp` configure the static /24;
 # 10.0.0.2 is then L2-adjacent — the `bridged` class — so LANDENY's
@@ -156,4 +119,3 @@ vgate_assert p1 output-contains 'NET-TCP6: answered the guest'
 vgate_assert p1 serial-contains 's1-done'
 vgate_assert p1 serial-contains 's2-done'
 vgate_assert p1 serial-contains 's3-done'
-vgate_assert p1 serial-absent '[EXC] parking:'

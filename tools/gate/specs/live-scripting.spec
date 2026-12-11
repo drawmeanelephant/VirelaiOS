@@ -11,24 +11,7 @@ vgate_runner_flags -Xswiftc -DSPIKE
 vgate_fmt boot/src/*.zig kernel/src/*.zig build.zig
 vgate_repeat 1 BOOTS
 
-vgate_setup_python <<'PY'
-import os
-script = (b"write SCRIPT.TXT echo t16-first-marker\n"
-          b"sh SCRIPT.TXT\n"
-          b"write INNER.TXT echo t16-inner-ran\n"
-          b"write NESTED.TXT sh INNER.TXT\n"
-          b"sh NESTED.TXT\n"
-          b"sh MISSING.TXT\n"
-          b"write COMPL.TXT echo t16-compl-file-ok\n"
-          b"echo t16-scripting-ok\n"
-          b"ver\t\n"
-          b"ca\t\t\n"
-          b"color o\t\t\n"
-          b"cat COMP\t\n"
-          b"echo t16-completion-ok\n")
-open(os.path.join(os.environ["RUN_DIR"], "script.txt"), "wb").write(script)
-print("scripting script ok")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-scripting.pyar setup-01
 
 vgate_run 01 -- --script '$RUN_DIR/script.txt' --script-expect 't16-completion-ok' --timeout 30
 
@@ -40,15 +23,4 @@ vgate_assert 01 serial-contains 'usage: cat <file|path>'
 vgate_assert 01 serial-contains 'color: on'
 vgate_assert 01 serial-contains 't16-compl-file-ok'
 vgate_assert 01 serial-contains 't16-completion-ok'
-vgate_assert 01 python <<'PY'
-import os, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-# Legacy -oF OCCURRENCE counts (not line counts): the marker twice
-# (typed write echo + script output; a re-execution adds a third),
-# the inner marker once (it must NOT run).
-if ser.count("t16-first-marker") != 2:
-    sys.exit("FAIL: first-marker occurrences=%d, want 2" % ser.count("t16-first-marker"))
-if ser.count("t16-inner-ran") != 1:
-    sys.exit("FAIL: inner-ran occurrences=%d, want 1" % ser.count("t16-inner-ran"))
-print("scripting occurrence counts ok")
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-scripting.pyar assert-01-python-01

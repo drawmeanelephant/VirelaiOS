@@ -1,0 +1,29 @@
+# vgate-python-archive v1
+# unit setup-01 lines=5
+import os
+share = os.path.join(os.environ["RUN_DIR"], "share")
+open(os.path.join(share, "README.TXT"), "w").write("VirelaiOS general store README")
+open(os.path.join(share, "DATA.TXT"), "w").write("general data volume contents: 1234567890")
+print("gfs fixtures ok")
+# end setup-01
+# unit assert-A-python-01 lines=8
+import os, sys
+ser = open(os.environ["VG_SER"], errors="replace").read()
+# Common requirement (both runs): the OR-needles + insensitive hello.
+if not ("  README.TXT" in ser or "  DATA.TXT" in ser or "  [host]" in ser):
+    sys.exit("FAIL: no data-files needle")
+if "  hello" not in ser.lower():
+    sys.exit("FAIL: hello.txt not listed")
+print("gfs files ok")
+# end assert-A-python-01
+# unit assert-B-python-01 lines=9
+import os, sys
+ser = open(os.environ["VG_SER"], errors="replace").read()
+# Legacy DATAFILES is an OR across the three needles (flag
+# overwrite); hello match is case-insensitive (-i).
+if not ("  README.TXT" in ser or "  DATA.TXT" in ser or "  [host]" in ser):
+    sys.exit("FAIL: no data-files needle")
+if "  hello" not in ser.lower():
+    sys.exit("FAIL: hello.txt not listed")
+print("gfs files ok")
+# end assert-B-python-01

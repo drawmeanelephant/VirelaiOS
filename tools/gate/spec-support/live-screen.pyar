@@ -1,0 +1,32 @@
+# vgate-python-archive v1
+# unit assert-01-snapshot-01 lines=29
+import sys
+path = sys.argv[1]
+d = open(path, 'rb').read()
+assert d[:8] == b'\x89PNG\r\n\x1a\n', "not a PNG"
+sys.path.insert(0, "tools/gate")
+from pngscan import decode_png
+w, h, bpp, ct, depth, out = decode_png(d)
+stride = w * bpp
+# Sample the terminal's text region (the top glyph rows) at a fine step
+# (step 16 aliases against the 8px glyph grid and the huge dark frame
+# drowns the few glyph rows — measured). The frame must be NON-BLANK:
+# dark background dominant with green-family content present.
+fg = 0; bg = 0; sampled = 0
+for y in range(0, 96, 4):
+    for x in range(0, 1024, 4):
+        k = (y * w + x) * bpp
+        r, g, b = out[k], out[k+1], out[k+2]
+        sampled += 1
+        if g > 150 and r < 160 and b < 160:
+            fg += 1
+        elif max(r, g, b) < 100:
+            bg += 1
+fg_frac = fg / sampled if sampled else 0
+bg_frac = bg / sampled if sampled else 0
+print(f"text region: sampled={sampled} fg={fg} ({fg_frac:.3f}) bg={bg} ({bg_frac:.3f}) — the terminal frame (Road Pops renders over the raw fill since G3)")
+if bg_frac < 0.5:
+    sys.exit(1)
+if fg_frac < 0.01:
+    sys.exit(1)
+# end assert-01-snapshot-01

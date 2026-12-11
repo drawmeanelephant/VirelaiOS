@@ -17,7 +17,7 @@ crash 1
 echo rx-crashview-ok
 EOF
 
-vgate_run 01 -- --script '$RUN_DIR/script.txt' --script-after 'tasks user-el0 exited status=7' --script2 '$RUN_DIR/script2.txt' --script2-after 'tasks user-exec exited status=139' --script-expect 'rx-crashview-ok' --timeout 90
+vgate_run 01 --no-default-asserts -- --script '$RUN_DIR/script.txt' --script-after 'tasks user-el0 exited status=7' --script2 '$RUN_DIR/script2.txt' --script2-after 'tasks user-exec exited status=139' --script-expect 'rx-crashview-ok' --timeout 90
 
 vgate_assert 01 serial-exact 'VirelaiOS kernel has seized control.' 1
 vgate_assert 01 serial-contains 'exited status=139'
@@ -29,16 +29,7 @@ vgate_assert 01 serial-absent '[EXC] parking:'
 
 # M94e: guest-owned polling, real Go stacks, honest one-PC kernel faults,
 # same-size replacement and an in-process arm-before-exec tracer.
-vgate_setup_python <<'PY'
-import os, shutil
-from pathlib import Path
-share = Path(os.environ["RUN_DIR"], "share")
-for name in ("CRASHVIEW", "CRASHFIX", "GOTABWM"):
-    src = Path(".build/go", name + ".ELF")
-    assert src.is_file(), str(src) + " missing; build-crashview/build-gotabwm first"
-    shutil.copyfile(src, share / (name + ".ELF"))
-(share / "SETTINGS.TXT").write_text("#v2\nwm=none\n")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-crash-viewer.pyar setup-01
 
 vgate_file check-crash.py <<'PY'
 import json, os, re, shutil
@@ -94,10 +85,7 @@ for name in ("FIRST.TXT", "FIRST.STK"):
     (share / name).unlink(missing_ok=True)
 PY
 
-vgate_assert 01 python <<'PY'
-import os
-exec(open(os.path.join(os.environ["RUN_DIR"], "reset-crash.py")).read())
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-crash-viewer.pyar assert-01-python-01
 
 # M97g (#2085): the APPLOG/CRASH label overlay binds receipt files to the
 # producing image or its spawner — a VIEWER needs the monitor's `-u0`
@@ -123,86 +111,30 @@ vgate_run 02 -- --script '$RUN_DIR/go.txt' --script-after 'tasks user-el0 exited
 vgate_assert 02 serial-contains 'crashview: shown app=CRASHFIX.ELF kind=go frames='
 vgate_assert 02 serial-contains 'crashview: frame main.'
 vgate_assert 02 serial-contains 'exited status=2'
-vgate_assert 02 python <<'PY'
-import os
-exec(open(os.path.join(os.environ["RUN_DIR"], "check-crash.py")).read())
-delays = go_crashes(1)
-spawn = re.search(r"crashview: spawn app=CRASHFIX.ELF t0=(\d+)", serial)
-child = re.search(r"crashfix: t0=(\d+)", serial)
-assert spawn and child and 0 <= int(child[1])-int(spawn[1]) <= 10_000_000_000, "cross-process Nanos ordering failed"
-capture()
-report(delays)
-PY
-vgate_assert 02 python <<'PY'
-import os
-exec(open(os.path.join(os.environ["RUN_DIR"], "reset-crash.py")).read())
-PY
+vgate_assert 02 python-archive tools/gate/spec-support/live-crash-viewer.pyar assert-02-python-01
+vgate_assert 02 python-archive tools/gate/spec-support/live-crash-viewer.pyar assert-01-python-01
 
-vgate_run 03 -- --script '$RUN_DIR/kernel.txt' --script-after 'tasks user-el0 exited status=7' --script-expect 'crashview: done shown=1' --timeout 60
+vgate_run 03 --no-default-asserts -- --script '$RUN_DIR/kernel.txt' --script-after 'tasks user-el0 exited status=7' --script-expect 'crashview: done shown=1' --timeout 60
 vgate_assert 03 serial-contains 'crashview: shown app=CRASH.ELF kind=kernel frames=1'
 vgate_assert 03 serial-contains 'crashview: frame (in crasher+0x4)'
 vgate_assert 03 serial-contains 'stack: one recorded PC (not an unwound stack)'
-vgate_assert 03 python <<'PY'
-import os
-exec(open(os.path.join(os.environ["RUN_DIR"], "check-crash.py")).read())
-spawn = re.search(r"crashview: spawn app=CRASH.ELF t0=(\d+)", serial)
-row = next((row for row in shown if row[:3] == ("CRASH.ELF", "kernel", "1")), None)
-assert spawn and row, "kernel receipt missing"
-delay = int(row[3])-int(spawn[1])
-assert 0 <= delay <= 10_000_000_000, ("kernel latency", delay)
-paths = {(p.stat().st_dev, p.stat().st_ino): p for directory in ("CRASH", "crash")
-         for p in (share / directory).glob("*-CRASH.ELF.txt")}
-assert len(paths) == 1
-shutil.copyfile(next(iter(paths.values())), "artifacts/live-crash-viewer-03-kernel.txt" + suffix)
-report([delay])
-PY
-vgate_assert 03 python <<'PY'
-import os
-exec(open(os.path.join(os.environ["RUN_DIR"], "reset-crash.py")).read())
-PY
+vgate_assert 03 serial-absent '[EXC] parking:'
+vgate_assert 03 python-archive tools/gate/spec-support/live-crash-viewer.pyar assert-03-python-01
+vgate_assert 03 python-archive tools/gate/spec-support/live-crash-viewer.pyar assert-01-python-01
 
 vgate_run 04 -- --script '$RUN_DIR/twice.txt' --script-after 'tasks user-el0 exited status=7' --script-expect 'crashview: done shown=' --timeout 60
 vgate_assert 04 serial-count 'crashview: shown app=CRASHFIX.ELF kind=go frames=' 2
 vgate_assert 04 serial-contains 'crashview: done shown=2'
-vgate_assert 04 python <<'PY'
-import os
-exec(open(os.path.join(os.environ["RUN_DIR"], "check-crash.py")).read())
-delays = go_crashes(2)
-for ext in ("TXT", "STK"):
-    first = (share / ("FIRST." + ext)).read_bytes()
-    second = (share / "CRASH" / ("CRASHFIX.ELF." + ext)).read_bytes()
-    assert len(first) == len(second) and first != second, ("same-size replacement", ext, len(first), len(second))
-    shutil.copyfile(share / ("FIRST." + ext), "artifacts/live-crash-viewer-04-first." + ext + suffix)
-capture()
-report(delays)
-PY
-vgate_assert 04 python <<'PY'
-import os
-exec(open(os.path.join(os.environ["RUN_DIR"], "reset-crash.py")).read())
-PY
+vgate_assert 04 python-archive tools/gate/spec-support/live-crash-viewer.pyar assert-04-python-01
+vgate_assert 04 python-archive tools/gate/spec-support/live-crash-viewer.pyar assert-01-python-01
 
 vgate_run 05 -- --script '$RUN_DIR/reopen.txt' --script-after 'tasks user-el0 exited status=7' --script-expect 'crashview: done shown=' --timeout 60
 vgate_assert 05 serial-contains 'crashview: reopened app=CRASHFIX.ELF pid='
 vgate_assert 05 serial-contains 'sys_file_open(path="/host/CRASH/CRASHFIX.ELF.TXT~"'
 vgate_assert 05 serial-contains 'sys_exit(status=2) = <no-return>'
 vgate_assert 05 serial-contains 'crashview: trace done status=2 dropped=0'
-vgate_assert 05 python <<'PY'
-import os
-exec(open(os.path.join(os.environ["RUN_DIR"], "check-crash.py")).read())
-delays = go_crashes(1)
-pid = re.search(r"crashview: reopened app=CRASHFIX.ELF pid=(\d+)", serial)
-lines = re.findall(r"\[strace (\d+)\] (sys_[^\n]+)", serial)
-assert pid and lines and all(p == pid[1] for p, _ in lines), "trace target leaked"
-assert lines[0][1].startswith("sys_write("), "child's first console syscall not captured"
-assert lines[-1][1] == "sys_exit(status=2) = <no-return>", "trace did not end at crash exit"
-capture()
-report(delays)
-PY
-vgate_assert 05 python <<'PY'
-import os
-exec(open(os.path.join(os.environ["RUN_DIR"], "reset-crash.py")).read())
-(share / "SETTINGS.TXT").write_text("#v2\nwm=gotabwm\n")
-PY
+vgate_assert 05 python-archive tools/gate/spec-support/live-crash-viewer.pyar assert-05-python-01
+vgate_assert 05 python-archive tools/gate/spec-support/live-crash-viewer.pyar assert-05-python-02
 
 # Exercise the same R action through the window's appkit event route, not a
 # second tracer process or a gate-only reopening implementation.
@@ -211,13 +143,7 @@ vgate_assert 06 serial-contains 'crashview: ready window'
 vgate_assert 06 serial-contains 'crashview: present'
 vgate_assert 06 serial-contains 'crashview: reopened app=CRASHFIX.ELF pid='
 vgate_assert 06 serial-contains 'sys_exit(status=2) = <no-return>'
-vgate_assert 06 python <<'PY'
-import os
-exec(open(os.path.join(os.environ["RUN_DIR"], "check-crash.py")).read())
-report(go_crashes(1))
-assert "STRACE.ELF" not in serial, "separate tracer process is forbidden"
-capture()
-PY
+vgate_assert 06 python-archive tools/gate/spec-support/live-crash-viewer.pyar assert-06-python-01
 
 # ---------------------------------------------------------------------------
 # M161b (#2974): the seat watchdog. CRASHFIX's wedge mode answers the state
@@ -244,17 +170,7 @@ vgate_assert 07 serial-contains ' how=close'
 vgate_assert 07 serial-contains 'crashfix: window gone'
 vgate_assert 07 serial-contains 'rx-wedge-ok'
 # Wedge->close ordering, and the process really exited (status 0).
-vgate_assert 07 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-wedged = re.search(r"gotabwm: watchdog wedged id=(\d+) app=(\S+) rounds=(\d+)", ser)
-assert wedged, "no wedged marker"
-closed = re.search(r"gotabwm: watchdog closed id=%s how=close" % wedged[1], ser)
-assert closed and closed.start() > wedged.end(), "no matching closed how=close after wedged"
-assert re.search(r"tasks user-exec exited status=0", ser[closed.end():]), "CRASHFIX did not exit after Close"
-assert "watchdog recovered" not in ser, "a still-asleep app must not report recovery"
-print("watchdog wedge ok: id=%s app=%s rounds=%s" % wedged.groups())
-PY
+vgate_assert 07 python-archive tools/gate/spec-support/live-crash-viewer.pyar assert-07-python-01
 
 vgate_file idle.txt <<'EOF2'
 exec CRASHFIX.ELF idle

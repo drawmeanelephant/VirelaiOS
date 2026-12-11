@@ -17,17 +17,7 @@ net arp 10.0.0.2
 exec GONETSTAT.ELF
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GONETSTAT.ELF")
-if not os.path.exists(src):
-    sys.exit("GONETSTAT.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-netdiag.sh")
-shutil.copy(src, os.path.join(share, "GONETSTAT.ELF"))
-print("staged GONETSTAT.ELF (%d bytes)" % os.path.getsize(src))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-netstat.pyar setup-01
 
 vgate_run 01 -- --display --screen '$RUN_DIR/netstat-screen' --script '$RUN_DIR/script.txt' --script-expect 'netstat: ready' --timeout 45
 

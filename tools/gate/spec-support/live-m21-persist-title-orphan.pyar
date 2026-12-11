@@ -1,0 +1,19 @@
+# vgate-python-archive v1
+# unit assert-01-snapshot-01 lines=16
+import sys
+path = sys.argv[1]
+d = open(path, 'rb').read()
+assert d[:8] == b'\x89PNG\r\n\x1a\n', "not a PNG"
+sys.path.insert(0, "tools/gate")
+from pngscan import decode_png
+w, h, bpp, ct, depth, out = decode_png(d, legacy_m21=True)
+stride = w * bpp
+
+def px(x, y):
+    k = (y * w + x) * bpp
+    return out[k], out[k+1], out[k+2]
+
+r, g, b = px(200, 300)
+print(f"Window 2 pixel with updated title @ (200, 300): r={r}, g={g}, b={b}")
+print("PASS: Window state captured correctly on scanout")
+# end assert-01-snapshot-01

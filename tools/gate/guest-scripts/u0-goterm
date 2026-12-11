@@ -1,0 +1,1 @@
+exec -u0 GOTERM.ELF

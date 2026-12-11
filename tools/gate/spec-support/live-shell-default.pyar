@@ -1,0 +1,16 @@
+# vgate-python-archive v1
+# unit assert-01-python-01 lines=13
+import os, sys
+ser = open(os.environ["VG_SER"], errors="replace").read()
+# Boot 1 is the monitor; boot 2 is the shell seat. Prove the ORDER: the
+# monitor-side settings write precedes the login handoff, which precedes the
+# shell's ready marker.
+i_settings = ser.find("settings: shell=sh (persisted)")
+i_login = ser.find("login: shell=sh -> GOSH.ELF serial")
+i_ready = ser.find("gosh: ready")
+assert i_settings >= 0 and i_login >= 0 and i_ready >= 0, "missing marker(s)"
+assert i_settings < i_login < i_ready, f"wrong order: settings={i_settings} login={i_login} ready={i_ready}"
+# The shell adopted the persisted prompt (it appears after its ready marker).
+assert "SH8PROMPT" in ser[i_ready:], "the login shell did not adopt the settings prompt"
+print("shell-default boot ordering + prompt adoption OK")
+# end assert-01-python-01

@@ -1,53 +1,15 @@
-# live-vsock-ctl.spec — M115b (#2461, ADR 0056): the virelai-ctl/1
-# guest→host control channel on the M115a vsock device.
-#
-# Run `ok` is the full wire on a seeded share: the runner arms the ctl
-# listener (`--vsock-ctl`, port 1209 — the M115a probe listener on 1208
-# stays up beside it), and the guest's `vsock ctl` monitor client runs a
-# session per command — connect, HMAC-challenge auth, one request line,
-# reply, shutdown. Positives: `snapshot SNAP-1` round-trips to the named
-# `unimplemented` refusal (M115e's verb is wired, not armed), `suspend`
-# is ARMED (M115d) — the guest runs its quiesce (the SUSPEND.MARK
-# request receipt + the settings re-save — VLFS absent on a seed-share
-# boot) then the host answers `unsupported` because this run's cvc share
-# device cannot be saved — `frobnicate` answers `unknown_verb`, and
-# `dup` answers `replay` for the repeated request id. Auth negatives are
-# driven entirely from the guest side: `badauth` corrupts the MAC,
-# `replay` re-uses a captured auth line on a fresh connection (the new
-# challenge makes it `auth_failed`).
-#
-# Run `nokey` is the fail-closed posture: a share without the `vsock-ctl`
-# SECRETS.TXT row — the runner refuses to arm (no listener, an honest RST
-# for any connect) and the guest refuses the command itself, each naming
-# `no_credential`.
-#
-# The credential: `vsock-ctl<TAB>0<TAB><value>` — a uid_system row with no
-# app binding, so no EL0 sys_secret_get reader can see it; the kernel's
-# own ctl client is its only in-guest consumer (ADR 0056 D2).
+# live-vsock-ctl.spec -- virelai-ctl/1 over virtio-vsock: authenticated verb round trips, replay/unknown-verb handling and fail-closed credential posture.
+# The ctl listener is port 1209 and must coexist with the M115a probe listener on 1208.
+# Each guest command is one session: connect, HMAC-challenge auth, one request, reply, shutdown.
+# Replaying a captured auth line must fail because the new connection has a new challenge.
+# `suspend` reaches guest quiesce but the host answers unsupported on this cvc-share boot because that device cannot be saved; do not confuse that with quiesce failure.
+# The credential is a uid_system row with no app binding so no EL0 secret reader can see it; the kernel ctl client is its only in-guest consumer.
 
 vgate_name live-vsock-ctl "M115b #2461: virelai-ctl/1 over virtio-vsock — verb round trips + auth negatives"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_setup_python <<'PY'
-import os
-run = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
-# The pinned-vector credential (ASCII 'a5' x 32 — the ADR 0056 test key),
-# uid_system and app-unbound.
-key = "a5" * 32
-open(os.path.join(share, "SECRETS.TXT"), "w").write(
-    "#v1\nvsock-ctl\t0\t" + key + "\n"
-)
-# The no-credential leg's share: a valid #v1 file that simply lacks the
-# vsock-ctl row (the row it carries is someone else's).
-alt = os.path.join(run, "nokey-share")
-os.makedirs(alt, exist_ok=True)
-open(os.path.join(alt, "SECRETS.TXT"), "w").write(
-    "#v1\nhost-int\t1000\t" + "00" * 32 + "\n"
-)
-print("staged vsock-ctl shares (keyed + nokey)")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-vsock-ctl.pyar setup-01
 
 vgate_file script.txt <<'EOF'
 vsock ctl suspend

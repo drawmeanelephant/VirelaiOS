@@ -1,26 +1,11 @@
-# live-grant-enforce.spec -- M116b (issue #2468, ADR 0054 D8/D9/D12):
-# the audit -> enforce flip, live on VZ, on one share with a host-seeded
-# `GRANTS.TXT` carrying `#v1 mode=enforce`:
-#
-#   * DENIED.ELF — a fixture binary carrying NO row: the M116b ambient
-#     floor applies (file/audio/net are row-only words now; debug stays
-#     because ping/write/exit are existence verbs). Its file open is
-#     refused by name — `refused:file_denied name=DENIED.ELF word=file`
-#     AND the syscall answers honest EACCES the app prints itself — and
-#     its socket open is refused the same way. It still prints and exits
-#     cleanly: confined, not stuck.
-#   * GRANTED.ELF — the SAME bytes under a `*`-bound row carrying
-#     file,memory,process,debug,net: under enforce the file/net calls
-#     land — a row overrides the ambient floor — but its :5353 bind is
-#     refused by name: `net` no longer covers the mDNS service endpoint
-#     (#3444's `net-mdns` word, ADR 0054 D9 amendment).
-#   * MDNSOK.ELF — the same bytes again under net,net-mdns: the :5353
-#     bind lands — the service right consented by name.
-#   * GOHELLO.ELF / GOSH.ELF — the in-tree fleet: rowed apps measure in,
-#     run, and the serial seat still attaches under enforce.
-#
-# The rows key the RECORDED image name, so same-bytes copies are the
-# experiment's controlled variable (the live-trust-grants pattern).
+# live-grant-enforce.spec — audit-to-enforce behavior with a host-seeded mode=enforce GRANTS.TXT.
+# DENIED.ELF has no row: file/net are refused by name with honest EACCES while existence verbs still work.
+# GRANTED.ELF is the same bytes under a broad row: rowed file/net calls land, but :5353 still
+# refuses because `net` does not imply the `net-mdns` service right.
+# MDNSOK.ELF adds net-mdns and proves the named service bind. Rowed in-tree apps and the serial
+# seat must still run under enforce.
+# Rows key the recorded image name; same-bytes copies are the controlled variable.
+
 vgate_name live-grant-enforce "#2468 M116b: mode=enforce — denied words answer named EACCES; fleet boots/seats green"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
@@ -75,40 +60,7 @@ func main() {
 }
 EOF
 
-vgate_setup_python <<'PY'
-import os, pathlib, shutil, subprocess, sys
-rd = pathlib.Path(os.environ["RUN_DIR"])
-share = pathlib.Path(os.environ.get("VG_SHARE") or rd / "share")
-tmp = rd / "enforce-build"
-tmp.mkdir(exist_ok=True)
-# One binary, two row names — same-bytes copies are the controlled
-# variable (the live-trust-grants pattern).
-env = dict(os.environ, TMPDIR=str(tmp), GO_BUILD_OUT=str(share),
-           GO_BUILD_NAME="ENPROBE", GO_LDFLAGS_VALUE="-s -w")
-subprocess.run(["bash", "tools/go/build-go.sh", str(rd / "enforce.go")],
-               env=env, check=True)
-for name in ("DENIED", "GRANTED", "MDNSOK"):
-    shutil.copyfile(share / "ENPROBE.ELF", share / (name + ".ELF"))
-os.remove(share / "ENPROBE.ELF")
-# The fleet legs: GOHELLO (rowed, debug+memory+process+file) and GOSH
-# (the serial seat — rowed file,memory,process,debug,term).
-for name, script in (("GOHELLO.ELF", ["tools/go/build-go.sh", "tools/go/hello.go"]),
-                      ("GOSH.ELF", ["tools/go/build-gosh.sh"])):
-    src = pathlib.Path(".build/go") / name
-    if not src.exists():
-        subprocess.run(["bash"] + script, check=True)
-    shutil.copy(src, share / name)
-# The share file the `file` word leg opens.
-(share / "PROBE.TXT").write_text("probe-payload\n")
-# The user grant table: `mode=enforce` posture; GRANTED carries its
-# words, DENIED carries no row -> the M116b ambient floor.
-(share / "GRANTS.TXT").write_text(
-    "#v1 mode=enforce\n"
-    "GRANTED.ELF\t*\tfile,memory,process,debug,net\n"
-    "MDNSOK.ELF\t*\tfile,memory,process,debug,net,net-mdns\n"
-)
-print("enforce fixtures + GRANTS.TXT ok")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-grant-enforce.pyar setup-01
 
 vgate_file script-01.txt <<'EOF'
 net ip 10.0.0.1
@@ -124,14 +76,7 @@ EOF
 
 # The serial seat's typed input (CR submits on this seam, like
 # live-trust-modes).
-vgate_setup_python <<'PY'
-import os
-rd = os.environ["RUN_DIR"]
-open(os.path.join(rd, "seat.bin"), "wb").write(
-    b"echo seat-green\r"
-)
-print("seat input ok")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-grant-enforce.pyar setup-02
 
 vgate_run 01 -- --net '$RUN_DIR/cap.bin' \
     --net-arp-respond 10.0.0.2 --net-tcp-respond 10.0.0.2:8080 \
@@ -179,4 +124,3 @@ vgate_assert 01 serial-contains 'seat-green'
 
 # --- posture: nothing audit-receipted under enforce --------------------
 vgate_assert 01 serial-absent 'verdict=audit:'
-vgate_assert 01 serial-absent '[EXC] parking:'

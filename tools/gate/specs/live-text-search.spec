@@ -10,9 +10,7 @@ vgate_name live-text-search "M20 U3 -- GOEDIT.ELF find/goto on VZ"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script-A.txt <<'EOF'
-exec GOEDIT.ELF /host/EDIT/SEED.TXT
-EOF
+vgate_file script-A.txt --shared goedit-seed
 
 vgate_file settle-A.txt <<'EOF'
 dui focus 0
@@ -23,23 +21,7 @@ EOF
 #   bash tools/go/build-goedit.sh   ->  .build/go/GOEDIT.ELF
 # The fixture is staged EMPTY on purpose: the walk types the whole document, so
 # a seeded body would move line 2 and the asserted offset with it.
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOEDIT.ELF")
-if not os.path.exists(src):
-    sys.exit("GOEDIT.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-goedit.sh")
-shutil.copy(src, os.path.join(share, "GOEDIT.ELF"))
-ed = os.path.join(share, "EDIT")
-os.makedirs(ed, exist_ok=True)
-seed = os.path.join(ed, "SEED.TXT")
-with open(seed, "wb"):
-    pass
-print("staged GOEDIT.ELF into share (%d bytes) and an empty %s" %
-      (os.path.getsize(os.path.join(share, "GOEDIT.ELF")), seed))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-text-search.pyar setup-01
 
 # --- boot A: the find bar + Ctrl+G goto line ---
 # The walk types "hello\nworld\ntext", finds `wor` (one match of one) and jumps
@@ -55,4 +37,3 @@ vgate_assert A serial-contains "goedit: present"
 vgate_assert A serial-contains "goedit: find 'wor' hit=1/1"
 vgate_assert A serial-contains "goedit: goto line=2 offset=6"
 vgate_assert A serial-contains "m20-goedit-search-ok"
-vgate_assert A serial-absent "[EXC] parking:"

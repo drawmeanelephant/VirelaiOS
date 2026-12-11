@@ -13,30 +13,21 @@
 # exec-order: assert-proven -- the run ends on `rx-gosh-ok`, which only the
 # stage script prints, and the stage gate waits on `gosh: line echo ay`,
 # which only the typed recall can produce; a shell that never ran cannot pass.
-
 vgate_name go-sh "issue #1449 M68a: GOSH runs the M49 bar as a tab (exec, pipe, redirect, jobs/fg, editing) on VZ"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script.txt <<'EOF'
-tabwm
-tabwm start
-EOF
+vgate_file script.txt --shared tabwm-init
 
-vgate_file script2.txt <<'EOF'
-exec GOSH.ELF
-EOF
+vgate_file script2.txt --shared gosh
 
-# The close is driven from the harness after the typed-history marker, so
-# every interactive line reached the shell before the window closes.
 vgate_file script3.txt <<'EOF'
 dui close 2
 echo rx-gosh-ok
 EOF
 
-# M81c (#1763): GOSH's headless `-c` runs the same shell engine without its
-# startup children. Each boot opens exactly one app; the stage gate waits for
-# that app's own first-frame marker before the monitor closes its window.
+# Each boot opens exactly one app; the stage gate waits for that app's own first-frame marker
+# before the monitor closes its window.
 vgate_file open-file.txt <<'EOF'
 exec GOSH.ELF -c "open README.TXT"
 EOF
@@ -68,44 +59,16 @@ vgate_file finish-open-unknown.txt <<'EOF'
 echo rx-gosh-open-unknown-ok
 EOF
 
-# M81e2 (#1787) added two lines to the startup script below, and they are
-# the redirect decision pinned on the share. `>` is now a crash-safe
-# publish, so `echo shrunk-body > /host/GOOSHSHRINK.TXT` runs against a body
-# the setup hook seeded LONG (800 B) and must leave EXACTLY the 13 B new body
-# -- the share-equals assert is byte-equal, so a surviving tail fails rather
-# than passes. `echo first-appended >> /host/GOSHVARS.TXT` then appends to
-# the redirect above, so GOSHVARS.TXT reads back as body-plus-one-line; an
-# append that replaced would show only the appended line. Neither may leave
-# a `~` temp beside it (the last python assert).
-#
-# NOTE for the next editor: do NOT put comments inside this heredoc. The
-# startup block is a GUEST script run by shlib, where a leading `#` is a
-# parse-level no-op but is still submitted as a line -- so it lands in the
-# history ring and shifts the Up-arrow recall the typed-chord choreography
-# so it lands in the history ring and changes the session history. Comments
-# belong in this prose, above the heredoc.
+# `>` is now a crash-safe publish, so `echo shrunk-body > /host/GOOSHSHRINK.TXT` runs against a
+# body the setup hook seeded LONG (800 B) and must leave EXACTLY the 13 B new body -- the
+# share-equals assert is byte-equal, so a surviving tail fails rather than passes.
 
-# Seed one known history entry before GOSH opens its editor. The first live
-# Up/Return is a transport probe: if the key path works, a non-empty history
-# MUST submit this line. This separates a lost Up chord from an empty live
-# history ring before the following typed-line history regression.
 vgate_file GOSH-HISTORY.TXT <<'EOF'
 echo history-seed
 EOF
-# The startup contract: STARTUP.SH (then PROFILE.SH, absent here) runs
-# before the first prompt. `exec` inside GOSH is the monitor vocabulary --
-# it runs the named ELF; the -c child form is GOSH's own headless mode
-# (no window, no tty, exits with the line's status). Two children, in this
-# order: the foreground `exit 7` pins exec+wait status propagation through
-# $?; the background `echo nested-child-ok` cycles the job table
-# (jobs -> fg) AND proves a child's own console output reaches the serial
-# log -- the old `sleep 2` there printed nothing, which is why the
-# `nested-child-ok` assert below could never fire. A THIRD
-# sequential exec from one EL0 parent currently dies in the Go runtime's
-# own schedinit (observed twice: "refill of span with reusable pointers"
-# -> fatal exit 2) -- surfaced by this card, documented on #1449, follow-up
-# owed to the runtime/kernel owners; this scenario stays at two children
-# until that lands.
+# Do not put comments inside STARTUP.SH: GOSH submits them as shell lines and they perturb history recall.
+# Exactly two children: foreground `exit 7` pins `$?`; background `echo nested-child-ok` exercises
+# jobs/fg and child console output. A third sequential exec currently dies in Go runtime schedinit.
 vgate_file STARTUP.SH <<'EOF'
 echo gosh-startup-ran
 help log > /host/GOSHHELP.TXT
@@ -130,50 +93,8 @@ fg 1
 echo jobrc=$? > /host/GOSHJOB.TXT
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys, time
-rd = os.environ["RUN_DIR"]
-with open(os.path.join(rd, "host-epoch-start.txt"), "w") as fh:
-    fh.write(str(time.time()))
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOSH.ELF")
-if not os.path.exists(src):
-    sys.exit("GOSH.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-gosh.sh")
-for name, build in (
-    ("GOSH.ELF", "bash tools/go/build-gosh.sh"),
-    ("GOEDIT.ELF", "bash tools/go/build-goedit.sh"),
-    ("WEB.ELF", "bash tools/go/build-web.sh browser"),
-    ("GOTABWM.ELF", "bash tools/go/build-gotabwm.sh"),
-):
-    src = os.path.join(".build", "go", name)
-    if not os.path.exists(src):
-        sys.exit(name + " missing (expected " + src + ") - build it first: " + build)
-    shutil.copy(src, os.path.join(share, name))
-shutil.copy(os.path.join(rd, "STARTUP.SH"), os.path.join(share, "STARTUP.SH"))
-# M195d (#3309): the run-08 cwd leg's restore target — a real directory the
-# seat-launched GOSH can `cd` into and the reopened one can re-enter.
-os.makedirs(os.path.join(share, "GOSHCWD"), exist_ok=True)
-# M138a (#2775): the unterminated-heredoc script the run-06 -c child sources.
-shutil.copy(os.path.join(rd, "GOSHUNTERM.SH"), os.path.join(share, "GOSHUNTERM.SH"))
-# M81e2 (#1787): seed the shrink target LONG, so STARTUP.SH's
-# `echo shrunk-body > /host/GOOSHSHRINK.TXT` is a replace that SHRINKS. An
-# in-place writer that opens without truncating leaves the tail of this body
-# behind, and share-equals below is a byte-EQUAL check, so it would fail.
-with open(os.path.join(share, "GOOSHSHRINK.TXT"), "w") as fh:
-    fh.write("PREEXISTING-LONG-BODY\n" * 40)
-with open(os.path.join(share, "README.TXT"), "w") as fh:
-    fh.write("open-contract-text\n")
-with open(os.path.join(share, "SAVE.ZIP"), "wb") as fh:
-    fh.write(b"PK\x03\x04\x00\x02")
-shutil.copy(os.path.join(rd, "GOSH-HISTORY.TXT"),
-            os.path.join(share, "GOSH-HISTORY.TXT"))
-print("staged GOSH.ELF, GOEDIT.ELF, WEB.ELF + STARTUP.SH and history fixture")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-sh.pyar setup-01
 
-# The first Up/Return submits the seeded history entry as a live transport
-# probe. Then the typed-line sequence uses reverse-i-search to recall lines,
-# exercising the current editor behavior while keeping the raw Up path pinned.
 vgate_run 01 -- \
     --screen '$RUN_DIR/screen' \
     --via-virtio \
@@ -196,60 +117,20 @@ vgate_assert 01 serial-contains 'gosh: open id='
 vgate_assert 01 serial-contains 'gosh: declare accepted'
 vgate_assert 01 serial-contains 'gosh: tty'
 vgate_assert 01 serial-contains 'gosh: attached'
-# The startup contract ran before the first prompt; its lines are visible
-# as the same `gosh: line ` markers a typed line gets.
+
 vgate_assert 01 serial-contains 'gosh: line echo gosh-startup-ran'
 vgate_assert 01 serial-contains 'gosh: line date > /host/GOSHDATE.TXT'
 vgate_assert 01 serial-contains 'gosh: prompt'
 vgate_assert 01 serial-contains 'gosh: line echo history-seed'
 vgate_assert 01 serial-contains 'gosh: job 1 pid='
 vgate_assert 01 serial-contains 'gosh: job 1 done exit=0'
-# The four markers neither existing kind can carry honestly -- the child's own
-# console output and the three typed lines -- matched at LINE START by a
-# python hook:
-#  * `serial-exact` (whole line) is unusable for a guest CONSOLE line. The
-#    guest's console write races the kernel's own log writes, which land on
-#    the tail of the same serial line. Observed 1 run in 8:
-#    `gosh: line echo azsmp: steal runs=50 task=GOSH.ELF from=0` -- the marker
-#    was printed and grep -x counted 0.
-#  * `serial-contains` cannot carry them either: the staged line
-#    `gosh: line exec GOSH.ELF -c "echo nested-child-ok" &` contains the
-#    child's marker, and `gosh: line echo az` is a substring of
-#    `gosh: line echo azx` -- both would pass with no work done.
-# Anchoring at ^ excludes every line that merely CONTAINS the text (the
-# parent's staged line starts with `gosh: line exec`), and tolerating a tail
-# keeps the interleaved case passing. The typed markers are prefix-free, so no
-# marker can be satisfied by another marker's line.
-vgate_assert 01 python <<'PY'
-import os, re, sys
-
-ser = open(os.environ["VG_SER"], errors="replace").read()
-wants = {
-    "nested-child-ok": "the background child's own console output",
-    "gosh: line echo abc": "typed line 1 (a fresh line, submitted)",
-    "gosh: line echo az": "typed line 2 (reverse-i-search, two Backspaces, z)",
-    "gosh: line echo ay": "typed line 3 (reverse-i-search of echo az, Backspace, y)",
-}
-missing = [w for w in wants if not re.search(r"(?m)^" + re.escape(w), ser)]
-if missing:
-    sys.exit("marker(s) never printed at line start: " + ", ".join(
-        "%s (%s)" % (w, wants[w]) for w in missing))
-PY
+# The guest's console write races the kernel's own log writes, which land on the tail of the
+# same serial line.
+vgate_assert 01 python-archive tools/gate/spec-support/go-sh.pyar assert-01-python-01
 vgate_assert 01 serial-contains 'gosh: close'
 vgate_assert 01 serial-contains 'gosh OK'
 vgate_assert 01 serial-contains 'rx-gosh-ok'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
-# The scripting subset's byte proof ON THE HOST, byte-EQUAL rather than
-# contains -- `rc=7` would also have matched `rc=70`. The share files carry
-# the trailing newline the typed echo wrote, hence the $'...' literals.
-# `>>` appended AFTER the `>` redirect above, so the file is the redirect's
-# body plus one appended line -- an append that replaced instead would read
-# back as just `first-appended`.
-# M138a (#2775): the two heredoc bodies above land byte-equal — the first
-# expands $GREET the way any unquoted <<WORD body does, the second keeps
-# $GREET literal because 'QT' was a quoted delimiter. An expander that ran
-# on the quoted body (or skipped the unquoted one) flips a byte and fails.
+
 vgate_assert 01 serial-contains 'gosh: line cat <<HDOC > /host/GOSHHDOC.TXT'
 vgate_assert 01 share-equals GOSHHDOC.TXT $'expanded hello-vars\nliteral $GREET\n'
 vgate_assert 01 share-equals GOSHVARS.TXT $'V=hello-vars\nfirst-appended\n'
@@ -258,61 +139,16 @@ vgate_assert 01 share-equals GOSHRC.TXT $'rc=7\n'
 vgate_assert 01 share-contains GOSHLOG.TXT 'GOSH.ELF:'
 vgate_assert 01 share-equals GOSHHELP.TXT log-help.expected
 vgate_assert 01 share-equals GOSHJOB.TXT $'jobrc=0\n'
-# The live date is dynamic. Pin its formatting against the epoch it printed
-# and compare that epoch to the host's own pre/post run samples. The face is
-# the `timezone` row's (M83c #1776): this boot carries no settings file, so
-# the label must be the UTC default and the face the epoch itself. Run 05 is
-# the second zone. No NTP conclusion follows from either.
-vgate_assert 01 python <<'PY'
-import datetime, os, re, shutil, time
-rd = os.environ["RUN_DIR"]
-with open(os.path.join(os.environ["VG_SHARE"], "GOSHDATE.TXT"), "rb") as fh:
-    line = fh.read()
-m = re.fullmatch(rb"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (UTC(?:[+-]\d\d:\d\d)?) \(epoch=([0-9]+)\)\n", line)
-if not m:
-    raise SystemExit("date did not print a calendar face + zone + epoch: %r" % line)
-if m.group(2) != b"UTC":
-    raise SystemExit("a boot with no timezone row must print UTC, got %r" % m.group(2))
-epoch = int(m.group(3))
-face = datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc)
-if m.group(1).decode() != face.strftime("%Y-%m-%d %H:%M:%S"):
-    raise SystemExit("date face %r disagrees with epoch %d" % (m.group(1), epoch))
-with open(os.path.join(rd, "host-epoch-start.txt")) as fh:
-    host_start = float(fh.read())
-host_end = time.time()
-if not host_start - 60 <= epoch <= host_end + 60:
-    raise SystemExit("date epoch %d outside host interval [%d, %d] with 60 s slack" %
-                     (epoch, host_start, host_end))
-shutil.copy(os.path.join(os.environ["VG_SHARE"], "GOSHDATE.TXT"),
-            "artifacts/go-sh-share-date.txt")
-print("date epoch %d agrees with the UTC face and lies within 60 s of host [%d, %d]" %
-      (epoch, host_start, host_end))
-PY
-# M81e2 (#1787): the redirect decision, pinned on the share. `>` published
-# crash-safe, so over a 800 B pre-existing body the file must read back as
-# EXACTLY the 13 B new body -- byte-equal, so a surviving tail fails rather
-# than passes. The sacrificial temp must not be there either: a share holding
-# an orphan is a share a human has to clean by hand.
-vgate_assert 01 share-equals GOOSHSHRINK.TXT $'shrunk-body\n'
-vgate_assert 01 python <<'PY'
-import os, sys
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-# Scoped to the paths THIS script redirects to, not a blanket scan of the
-# share: the safe publish writes path+"~", so an orphan beside any of these
-# is a publish that did not finish. A share-wide scan would also assert other
-# components' publish hygiene, which is not what this run is here to prove.
-stray = [n for n in sorted(os.listdir(share))
-         if n.endswith("~") and n[:-1] in
-         ("GOOSHSHRINK.TXT", "GOSHVARS.TXT", "GOSHPIPE.TXT", "GOSHRC.TXT",
-          "GOSHJOB.TXT")]
-if stray:
-    sys.exit("orphan publish temp(s) beside a redirect target: " +
-             ", ".join(stray) + " - the publish did not complete")
-PY
 
-# --- M81c (#1763): the shared GOSH `open` contract -------------------------
-# File path -> the registered text handler. The handler's own frame marker
-# is the close barrier, and the exit script closes its first user window.
+vgate_assert 01 python-archive tools/gate/spec-support/go-sh.pyar assert-01-python-02
+# `>` published crash-safe, so over a 800 B pre-existing body the file must read back as EXACTLY
+# the 13 B new body -- byte-equal, so a surviving tail fails rather than passes.
+vgate_assert 01 share-equals GOOSHSHRINK.TXT $'shrunk-body\n'
+vgate_assert 01 python-archive tools/gate/spec-support/go-sh.pyar assert-01-python-03
+
+# --- the shared GOSH `open` contract ---
+# The handler's own frame marker is the close barrier, and the exit script closes its first user
+# window.
 vgate_run 02 -- \
     --screen '$RUN_DIR/screen-open-file' \
     --script '$RUN_DIR/open-file.txt' \
@@ -326,11 +162,7 @@ vgate_assert 02 serial-contains 'goedit: present'
 vgate_assert 02 serial-contains 'dui close: closed=2'
 vgate_assert 02 serial-contains 'rx-gosh-open-file-ok'
 vgate_assert 02 serial-absent 'gosh: open refused'
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 serial-absent 'exited status=139'
 
-# HTTPS -> WEB.ELF. example.com deliberately reaches WEB's named DNS refusal:
-# this proves routing without pretending this browser slice resolves names.
 vgate_run 03 -- \
     --screen '$RUN_DIR/screen-open-https' \
     --script '$RUN_DIR/open-https.txt' \
@@ -345,8 +177,6 @@ vgate_assert 03 serial-contains 'web: ready'
 vgate_assert 03 serial-contains 'dui close: closed=2'
 vgate_assert 03 serial-contains 'rx-gosh-open-https-ok'
 vgate_assert 03 serial-absent 'gosh: open refused'
-vgate_assert 03 serial-absent '[EXC] parking:'
-vgate_assert 03 serial-absent 'exited status=139'
 
 # A type with no handler is a named refusal, and must not spawn an app.
 vgate_run 04 -- \
@@ -360,16 +190,11 @@ vgate_assert 04 serial-contains 'gosh: open refused target=SAVE.ZIP reason=no ha
 vgate_assert 04 serial-contains 'gosh: open: SAVE.ZIP: no handler for archive'
 vgate_assert 04 serial-contains 'rx-gosh-open-unknown-ok'
 vgate_assert 04 serial-absent 'gosh: open launched'
-vgate_assert 04 serial-absent '[EXC] parking:'
-vgate_assert 04 serial-absent 'exited status=139'
 
-# --- M138a (#2775): a heredoc with no body is a named refusal ------------
-# The kernel monitor itself collects `<<` bodies (kernel/src/shell.zig), so
-# an unterminated case typed as `exec GOSH.ELF -c "cat <<DONE"` would be
-# eaten by the MONITOR's own heredoc reader and never reach GOSH. The
-# refusal is therefore produced by a sourced script on the share — the
-# file ends mid-body, which is exactly `gosh: heredoc: unterminated <DONE>`:
-# never a silent empty stdin, never a mis-parsed `<` redirect.
+# --- a heredoc with no body is a named refusal ---
+# The kernel monitor itself collects `<<` bodies (kernel/src/shell.zig), so an unterminated case
+# typed as `exec GOSH.ELF -c "cat <<DONE"` would be eaten by the MONITOR's own heredoc reader
+# and never reach GOSH.
 vgate_file GOSHUNTERM.SH <<'EOF'
 cat <<DONE
 this body never ends
@@ -393,26 +218,18 @@ vgate_run 06 -- \
 
 vgate_assert 06 serial-contains 'gosh: heredoc: unterminated <DONE>'
 vgate_assert 06 serial-contains 'rx-gosh-heredoc-unterm-ok'
-vgate_assert 06 serial-absent '[EXC] parking:'
-vgate_assert 06 serial-absent 'exited status=139'
 
-# --- M83c (#1776): date under a SECOND zone -------------------------------
-# `date` formats the epoch in the `timezone` row's fixed offset and labels
-# the face with it. Run 01 pinned the UTC default; this boot stores
-# `timezone=UTC+05:30` through the kernel's own crash-safe `settings set`
-# BEFORE the shell starts, so the same startup `date` line must come out
-# shifted and labelled. The two zones' outputs are pinned against the epochs
-# they print -- deterministic checks on a live clock. (Boots 02-04 need no
-# zone: `date` runs only in STARTUP.SH, which run 01 and this run carry.)
+# --- date under a SECOND zone ---
+# Run 01 pinned the UTC default; this boot stores `timezone=UTC+05:30` through the kernel's own
+# crash-safe `settings set` BEFORE the shell starts, so the same startup `date` line must come
+# out shifted and labelled.
 vgate_file script-05.txt <<'EOF'
 settings set timezone UTC+05:30
 tabwm
 tabwm start
 EOF
 
-vgate_file script2-05.txt <<'EOF'
-exec GOSH.ELF
-EOF
+vgate_file script2-05.txt --shared gosh
 
 vgate_file script3-05.txt <<'EOF'
 dui close 2
@@ -432,52 +249,16 @@ vgate_run 05 -- \
 vgate_assert 05 serial-contains 'settings: timezone=UTC+05:30 (persisted)'
 vgate_assert 05 serial-contains 'gosh: line date > /host/GOSHDATE.TXT'
 vgate_assert 05 serial-contains 'rx-m83c-tz-ok'
-vgate_assert 05 serial-absent '[EXC] parking:'
-vgate_assert 05 serial-absent 'exited status=139'
-vgate_assert 05 python <<'PY'
-import datetime, os, re, shutil, time
-rd = os.environ["RUN_DIR"]
-with open(os.path.join(os.environ["VG_SHARE"], "GOSHDATE.TXT"), "rb") as fh:
-    line = fh.read()
-m = re.fullmatch(rb"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (UTC(?:[+-]\d\d:\d\d)?) \(epoch=([0-9]+)\)\n", line)
-if not m:
-    raise SystemExit("date did not print a calendar face + zone + epoch: %r" % line)
-if m.group(2) != b"UTC+05:30":
-    raise SystemExit("date labelled %r, want the configured UTC+05:30" % m.group(2))
-epoch = int(m.group(3))
-face = datetime.datetime.fromtimestamp(epoch + 5 * 3600 + 30 * 60, datetime.timezone.utc)
-if m.group(1).decode() != face.strftime("%Y-%m-%d %H:%M:%S"):
-    raise SystemExit("date face %r disagrees with epoch %d at +05:30" % (m.group(1), epoch))
-with open(os.path.join(rd, "host-epoch-start.txt")) as fh:
-    host_start = float(fh.read())
-host_end = time.time()
-if not host_start - 60 <= epoch <= host_end + 60:
-    raise SystemExit("date epoch %d outside host interval [%d, %d] with 60 s slack" %
-                     (epoch, host_start, host_end))
-shutil.copy(os.path.join(os.environ["VG_SHARE"], "GOSHDATE.TXT"),
-            "artifacts/go-sh-share-date-tz.txt")
-print("date epoch %d agrees with the +05:30 face and lies within 60 s of host [%d, %d]" %
-      (epoch, host_start, host_end))
-PY
+vgate_assert 05 python-archive tools/gate/spec-support/go-sh.pyar assert-05-python-01
 
-# --- M178c (#3146): date under a NAMED zone ----------------------------------
-# `date` resolves the `timezone` row through clockfmt: an IANA name carries
-# the zone's current POSIX-TZ rule, so the face and its label follow the
-# offset in force at the printed instant. This boot stores
-# `timezone=Europe/Berlin` before the shell starts (the kernel's `settings
-# set` validation is unchanged — out of scope on the card); the check runs
-# the printed epoch through python's zoneinfo rather than pinning one
-# offset, so the leg is correct across every DST boundary. Runs 01 and 05
-# pin the UTC default and a fixed offset — unchanged.
+# --- date under a NAMED zone ---
 vgate_file script-07.txt <<'EOF'
 settings set timezone Europe/Berlin
 tabwm
 tabwm start
 EOF
 
-vgate_file script2-07.txt <<'EOF'
-exec GOSH.ELF
-EOF
+vgate_file script2-07.txt --shared gosh
 
 vgate_file script3-07.txt <<'EOF'
 dui close 2
@@ -497,59 +278,14 @@ vgate_run 07 -- \
 vgate_assert 07 serial-contains 'settings: timezone=Europe/Berlin (persisted)'
 vgate_assert 07 serial-contains 'gosh: line date > /host/GOSHDATE.TXT'
 vgate_assert 07 serial-contains 'rx-m178c-tz-ok'
-vgate_assert 07 serial-absent '[EXC] parking:'
-vgate_assert 07 serial-absent 'exited status=139'
-vgate_assert 07 python <<'PY'
-import datetime, os, re, shutil, time, zoneinfo
-rd = os.environ["RUN_DIR"]
-with open(os.path.join(os.environ["VG_SHARE"], "GOSHDATE.TXT"), "rb") as fh:
-    line = fh.read()
-m = re.fullmatch(
-    rb"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) ([A-Z0-9+-]+ UTC[+-]\d\d:\d\d|[A-Z0-9+-]+ UTC) \(epoch=([0-9]+)\)\n",
-    line)
-if not m:
-    raise SystemExit("date did not print a calendar face + zone label + epoch: %r" % line)
-epoch = int(m.group(3))
-loc = datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc).astimezone(
-    zoneinfo.ZoneInfo("Europe/Berlin"))
-if m.group(1).decode() != loc.strftime("%Y-%m-%d %H:%M:%S"):
-    raise SystemExit("date face %r disagrees with epoch %d in Europe/Berlin"
-                     % (m.group(1), epoch))
-off = int(loc.utcoffset().total_seconds())
-canon = "UTC" if off == 0 else "UTC%s%02d:%02d" % (
-    "+" if off >= 0 else "-", abs(off) // 3600, abs(off) // 60 % 60)
-want_label = "%s %s" % (loc.tzname(), canon)
-if m.group(2).decode() != want_label:
-    raise SystemExit("date label %r, want %r at epoch %d"
-                     % (m.group(2), want_label, epoch))
-with open(os.path.join(rd, "host-epoch-start.txt")) as fh:
-    host_start = float(fh.read())
-host_end = time.time()
-if not host_start - 60 <= epoch <= host_end + 60:
-    raise SystemExit("date epoch %d outside host interval [%d, %d] with 60 s slack"
-                     % (epoch, host_start, host_end))
-shutil.copy(os.path.join(os.environ["VG_SHARE"], "GOSHDATE.TXT"),
-            "artifacts/go-sh-share-date-named.txt")
-print("date epoch %d agrees with the Europe/Berlin face (%s) and lies within "
-      "60 s of host [%d, %d]" % (epoch, want_label, host_start, host_end))
-PY
+vgate_assert 07 python-archive tools/gate/spec-support/go-sh.pyar assert-07-python-01
 
-# --- M195d (#3309): the cwd round-trips the appver-1 envelope ------------
-# Under the Go seat (the only M125a speaker): exec GOSH.ELF, type
-# `cd /host/GOSHCWD`, then ctrl-shift-w closes the tab — the seat's kind-20
-# ask collects the appver-1 blob before the close lands — and ctrl-shift-t
-# re-execs the recorded bin, whose restore_state hands the envelope back.
-# The shell's PWD is the closed session's directory BEFORE the first
-# prompt: `gosh: state restored cwd=` prints ahead of the second
-# `gosh: prompt`, and the M98h title sync puts the same basename on the
-# reopened tab's rail (`Sh — GOSHCWD`, the prompt's \w source).
+# --- the cwd round-trips the appver-1 envelope ---
 vgate_file script-08.txt <<'EOF'
 echo rx-gosh-cwd-boot
 EOF
 
-vgate_file script2-08.txt <<'EOF'
-exec GOSH.ELF
-EOF
+vgate_file script2-08.txt --shared gosh
 
 vgate_file script3-08.txt <<'EOF'
 echo rx-gosh-cwd-ok
@@ -578,95 +314,34 @@ vgate_assert 08 serial-contains 'gosh: open id='
 vgate_assert 08 serial-contains 'gosh: declare accepted'
 vgate_assert 08 serial-contains 'gosh: attached'
 vgate_assert 08 serial-contains 'gosh: line cd /host/GOSHCWD'
-# The M98h title followed the cd — the saved blob's cwd is the same string
-# the seat's rail shows.
+
 vgate_assert 08 serial-contains 'Sh — GOSHCWD'
-# Close: the seat's ask was answered with an appver-1 envelope before the
-# tab close landed.
+
 vgate_assert 08 serial-contains 'gotabwm: state ask id='
 vgate_assert 08 serial-contains 'gotabwm: state save id='
 vgate_assert 08 serial-contains ' ver=1'
 vgate_assert 08 serial-contains 'gotabwm: tab close id='
 vgate_assert 08 serial-contains 'gosh: close'
 vgate_assert 08 serial-contains 'gosh OK'
-# Reopen: the seat re-execs GOSH.ELF and hands the blob back; the shell
-# reports the restored directory — the decode passed, the dir still
-# existed, and PWD moved before the prompt.
+
 vgate_assert 08 serial-contains 'gotabwm: reopen GOSH.ELF'
 vgate_assert 08 serial-contains 'gotabwm: state restore id='
 vgate_assert 08 serial-contains 'gosh: state restored cwd=/host/GOSHCWD'
 vgate_assert 08 serial-contains 'rx-gosh-cwd-ok'
-# Both sessions reached their prompt, and the title send ran again under
-# the restored PWD — the prompt's \w source proves the same directory.
-vgate_assert 08 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-if ser.count("gosh: prompt") < 2:
-    sys.exit("the reopened GOSH never reached its prompt")
-i = ser.find("gosh: state restored cwd=/host/GOSHCWD")
-if i < 0:
-    sys.exit("restored marker missing")
-if ser.find("gosh: prompt", i) < 0:
-    sys.exit("no prompt after the restore — the envelope applied after first paint?")
-if ser.count("Sh — GOSHCWD") < 2:
-    sys.exit("the reopened tab's title did not re-sync to the restored cwd")
-PY
+
+vgate_assert 08 python-archive tools/gate/spec-support/go-sh.pyar assert-08-python-01
 vgate_assert 08 serial-absent 'gosh: state stale'
 vgate_assert 08 serial-absent 'gosh: state refused'
 vgate_assert 08 serial-absent 'gotabwm: state drop'
-vgate_assert 08 serial-absent '[EXC] parking:'
-vgate_assert 08 serial-absent 'exited status=139'
 
-# ---------------------------------------------------------------------------
-# M201b (#3417): the shell set rides the session share. The audit's "stage
-# as named tool" rows (issue #3397) — the six CLIs `help` advertises plus
-# GOSSH/GOSSHD/GOHTTPD — are staged by tools/session.sh itself, so this
-# hook provisions the armed share through `session.sh --provision-only`
-# rather than a gate-local copy. SKIP_BUILD=1 reuses the .build/go products
-# the ensure pass below just verified; NO_GOTABWM=1 keeps the seat out of
-# the staging — the tools are machine wiring, not seat passengers. The
-# provisioned .virelairc is removed afterward: the monitor runs it on every
-# boot, and a stray seat line would reshape every leg in this spec.
-vgate_setup_python <<'PY'
-import os, subprocess, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-tools = ["GOPING", "GOFETCH", "GONETSTAT", "GODNS", "GOTRACEROUTE",
-         "GOTGIT", "GOSSH", "GOSSHD", "GOHTTPD"]
-for app in tools:
-    r = subprocess.run(["bash", "tools/go/ensure-guest-elf.sh", "ensure", app],
-                       capture_output=True, text=True)
-    if r.returncode != 0:
-        sys.exit("%s.ELF could not be ensured (rc=%d): %s%s"
-                 % (app, r.returncode, r.stdout, r.stderr))
-env = dict(os.environ)
-env["VIRELAI_SESSION_PROFILE"] = os.path.join(rd, "session.virelaivm")
-env["VIRELAI_SESSION_SHARE"] = share
-env["VIRELAI_SESSION_SKIP_BUILD"] = "1"
-env["VIRELAI_SESSION_NO_GOTABWM"] = "1"
-r = subprocess.run(["bash", "tools/session.sh", "--provision-only"],
-                   capture_output=True, text=True, env=env)
-sys.stdout.write(r.stdout)
-if r.returncode != 0:
-    sys.exit("session.sh --provision-only failed rc=%d: %s"
-             % (r.returncode, r.stderr))
-if "session: provisioning complete" not in r.stdout:
-    sys.exit("no provisioning-complete receipt")
-missing = [t + ".ELF" for t in tools
-           if not os.path.isfile(os.path.join(share, t + ".ELF"))]
-if missing:
-    sys.exit("session.sh did not stage: " + ", ".join(missing))
-rc = os.path.join(share, ".virelairc")
-if os.path.exists(rc):
-    os.unlink(rc)
-print("setup: session.sh staged the shell set (%d tools) on the share"
-      % len(tools))
-PY
+# --- the shell set rides the session share ---
+# SKIP_BUILD=1 reuses the.build/go products the ensure pass below just verified; NO_GOTABWM=1
+# keeps the seat out of the staging — the tools are machine wiring, not seat passengers.
+vgate_setup_python_archive tools/gate/spec-support/go-sh.pyar setup-02
 
-# Each `exec NAME.ELF` below is the MONITOR's load: `exec: loaded NAME.ELF`
-# only prints when the kernel's own exec resolves the binary out of the
-# share — a file session.sh never staged would answer `NAME.ELF: not found
-# on the host share` instead, which the leg also asserts absent.
+# Each `exec NAME.ELF` below is the MONITOR's load: `exec: loaded NAME.ELF` only prints when the
+# kernel's own exec resolves the binary out of the share — a file session.sh never staged would
+# answer `NAME.ELF: not found on the host share` instead, which the leg also asserts absent.
 vgate_file script-09.txt <<'EOF'
 exec GOPING.ELF
 exec GOFETCH.ELF
@@ -689,15 +364,5 @@ vgate_assert 09 serial-contains 'exec: loaded GOTRACEROUTE.ELF'
 vgate_assert 09 serial-contains 'exec: loaded GOTGIT.ELF'
 vgate_assert 09 serial-contains 'rx-shell-set-ok'
 vgate_assert 09 serial-absent ': not found on the host share'
-# The three daemons are staged the same way but are not exec'd here —
-# each is a resident server; their staged presence is the assertion.
-vgate_assert 09 python <<'PY'
-import os, sys
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-missing = [n for n in ("GOSSH.ELF", "GOSSHD.ELF", "GOHTTPD.ELF")
-           if not os.path.isfile(os.path.join(share, n))]
-if missing:
-    sys.exit("daemons missing from the session share: " + ", ".join(missing))
-PY
-vgate_assert 09 serial-absent '[EXC] parking:'
-vgate_assert 09 serial-absent 'exited status=139'
+
+vgate_assert 09 python-archive tools/gate/spec-support/go-sh.pyar assert-09-python-01

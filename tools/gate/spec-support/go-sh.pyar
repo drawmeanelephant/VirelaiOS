@@ -1,0 +1,211 @@
+# vgate-python-archive v1
+# unit setup-01 lines=38
+import os, shutil, sys, time
+rd = os.environ["RUN_DIR"]
+with open(os.path.join(rd, "host-epoch-start.txt"), "w") as fh:
+    fh.write(str(time.time()))
+share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
+src = os.path.join(".build", "go", "GOSH.ELF")
+if not os.path.exists(src):
+    sys.exit("GOSH.ELF missing (expected " + src + ") - build it first: "
+             "bash tools/go/build-gosh.sh")
+for name, build in (
+    ("GOSH.ELF", "bash tools/go/build-gosh.sh"),
+    ("GOEDIT.ELF", "bash tools/go/build-goedit.sh"),
+    ("WEB.ELF", "bash tools/go/build-web.sh browser"),
+    ("GOTABWM.ELF", "bash tools/go/build-gotabwm.sh"),
+):
+    src = os.path.join(".build", "go", name)
+    if not os.path.exists(src):
+        sys.exit(name + " missing (expected " + src + ") - build it first: " + build)
+    shutil.copy(src, os.path.join(share, name))
+shutil.copy(os.path.join(rd, "STARTUP.SH"), os.path.join(share, "STARTUP.SH"))
+# M195d (#3309): the run-08 cwd leg's restore target — a real directory the
+# seat-launched GOSH can `cd` into and the reopened one can re-enter.
+os.makedirs(os.path.join(share, "GOSHCWD"), exist_ok=True)
+# M138a (#2775): the unterminated-heredoc script the run-06 -c child sources.
+shutil.copy(os.path.join(rd, "GOSHUNTERM.SH"), os.path.join(share, "GOSHUNTERM.SH"))
+# M81e2 (#1787): seed the shrink target LONG, so STARTUP.SH's
+# `echo shrunk-body > /host/GOOSHSHRINK.TXT` is a replace that SHRINKS. An
+# in-place writer that opens without truncating leaves the tail of this body
+# behind, and share-equals below is a byte-EQUAL check, so it would fail.
+with open(os.path.join(share, "GOOSHSHRINK.TXT"), "w") as fh:
+    fh.write("PREEXISTING-LONG-BODY\n" * 40)
+with open(os.path.join(share, "README.TXT"), "w") as fh:
+    fh.write("open-contract-text\n")
+with open(os.path.join(share, "SAVE.ZIP"), "wb") as fh:
+    fh.write(b"PK\x03\x04\x00\x02")
+shutil.copy(os.path.join(rd, "GOSH-HISTORY.TXT"),
+            os.path.join(share, "GOSH-HISTORY.TXT"))
+print("staged GOSH.ELF, GOEDIT.ELF, WEB.ELF + STARTUP.SH and history fixture")
+# end setup-01
+# unit assert-01-python-01 lines=13
+import os, re, sys
+
+ser = open(os.environ["VG_SER"], errors="replace").read()
+wants = {
+    "nested-child-ok": "the background child's own console output",
+    "gosh: line echo abc": "typed line 1 (a fresh line, submitted)",
+    "gosh: line echo az": "typed line 2 (reverse-i-search, two Backspaces, z)",
+    "gosh: line echo ay": "typed line 3 (reverse-i-search of echo az, Backspace, y)",
+}
+missing = [w for w in wants if not re.search(r"(?m)^" + re.escape(w), ser)]
+if missing:
+    sys.exit("marker(s) never printed at line start: " + ", ".join(
+        "%s (%s)" % (w, wants[w]) for w in missing))
+# end assert-01-python-01
+# unit assert-01-python-02 lines=23
+import datetime, os, re, shutil, time
+rd = os.environ["RUN_DIR"]
+with open(os.path.join(os.environ["VG_SHARE"], "GOSHDATE.TXT"), "rb") as fh:
+    line = fh.read()
+m = re.fullmatch(rb"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (UTC(?:[+-]\d\d:\d\d)?) \(epoch=([0-9]+)\)\n", line)
+if not m:
+    raise SystemExit("date did not print a calendar face + zone + epoch: %r" % line)
+if m.group(2) != b"UTC":
+    raise SystemExit("a boot with no timezone row must print UTC, got %r" % m.group(2))
+epoch = int(m.group(3))
+face = datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc)
+if m.group(1).decode() != face.strftime("%Y-%m-%d %H:%M:%S"):
+    raise SystemExit("date face %r disagrees with epoch %d" % (m.group(1), epoch))
+with open(os.path.join(rd, "host-epoch-start.txt")) as fh:
+    host_start = float(fh.read())
+host_end = time.time()
+if not host_start - 60 <= epoch <= host_end + 60:
+    raise SystemExit("date epoch %d outside host interval [%d, %d] with 60 s slack" %
+                     (epoch, host_start, host_end))
+shutil.copy(os.path.join(os.environ["VG_SHARE"], "GOSHDATE.TXT"),
+            "artifacts/go-sh-share-date.txt")
+print("date epoch %d agrees with the UTC face and lies within 60 s of host [%d, %d]" %
+      (epoch, host_start, host_end))
+# end assert-01-python-02
+# unit assert-01-python-03 lines=13
+import os, sys
+share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
+# Scoped to the paths THIS script redirects to, not a blanket scan of the
+# share: the safe publish writes path+"~", so an orphan beside any of these
+# is a publish that did not finish. A share-wide scan would also assert other
+# components' publish hygiene, which is not what this run is here to prove.
+stray = [n for n in sorted(os.listdir(share))
+         if n.endswith("~") and n[:-1] in
+         ("GOOSHSHRINK.TXT", "GOSHVARS.TXT", "GOSHPIPE.TXT", "GOSHRC.TXT",
+          "GOSHJOB.TXT")]
+if stray:
+    sys.exit("orphan publish temp(s) beside a redirect target: " +
+             ", ".join(stray) + " - the publish did not complete")
+# end assert-01-python-03
+# unit assert-05-python-01 lines=23
+import datetime, os, re, shutil, time
+rd = os.environ["RUN_DIR"]
+with open(os.path.join(os.environ["VG_SHARE"], "GOSHDATE.TXT"), "rb") as fh:
+    line = fh.read()
+m = re.fullmatch(rb"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (UTC(?:[+-]\d\d:\d\d)?) \(epoch=([0-9]+)\)\n", line)
+if not m:
+    raise SystemExit("date did not print a calendar face + zone + epoch: %r" % line)
+if m.group(2) != b"UTC+05:30":
+    raise SystemExit("date labelled %r, want the configured UTC+05:30" % m.group(2))
+epoch = int(m.group(3))
+face = datetime.datetime.fromtimestamp(epoch + 5 * 3600 + 30 * 60, datetime.timezone.utc)
+if m.group(1).decode() != face.strftime("%Y-%m-%d %H:%M:%S"):
+    raise SystemExit("date face %r disagrees with epoch %d at +05:30" % (m.group(1), epoch))
+with open(os.path.join(rd, "host-epoch-start.txt")) as fh:
+    host_start = float(fh.read())
+host_end = time.time()
+if not host_start - 60 <= epoch <= host_end + 60:
+    raise SystemExit("date epoch %d outside host interval [%d, %d] with 60 s slack" %
+                     (epoch, host_start, host_end))
+shutil.copy(os.path.join(os.environ["VG_SHARE"], "GOSHDATE.TXT"),
+            "artifacts/go-sh-share-date-tz.txt")
+print("date epoch %d agrees with the +05:30 face and lies within 60 s of host [%d, %d]" %
+      (epoch, host_start, host_end))
+# end assert-05-python-01
+# unit assert-07-python-01 lines=32
+import datetime, os, re, shutil, time, zoneinfo
+rd = os.environ["RUN_DIR"]
+with open(os.path.join(os.environ["VG_SHARE"], "GOSHDATE.TXT"), "rb") as fh:
+    line = fh.read()
+m = re.fullmatch(
+    rb"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) ([A-Z0-9+-]+ UTC[+-]\d\d:\d\d|[A-Z0-9+-]+ UTC) \(epoch=([0-9]+)\)\n",
+    line)
+if not m:
+    raise SystemExit("date did not print a calendar face + zone label + epoch: %r" % line)
+epoch = int(m.group(3))
+loc = datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc).astimezone(
+    zoneinfo.ZoneInfo("Europe/Berlin"))
+if m.group(1).decode() != loc.strftime("%Y-%m-%d %H:%M:%S"):
+    raise SystemExit("date face %r disagrees with epoch %d in Europe/Berlin"
+                     % (m.group(1), epoch))
+off = int(loc.utcoffset().total_seconds())
+canon = "UTC" if off == 0 else "UTC%s%02d:%02d" % (
+    "+" if off >= 0 else "-", abs(off) // 3600, abs(off) // 60 % 60)
+want_label = "%s %s" % (loc.tzname(), canon)
+if m.group(2).decode() != want_label:
+    raise SystemExit("date label %r, want %r at epoch %d"
+                     % (m.group(2), want_label, epoch))
+with open(os.path.join(rd, "host-epoch-start.txt")) as fh:
+    host_start = float(fh.read())
+host_end = time.time()
+if not host_start - 60 <= epoch <= host_end + 60:
+    raise SystemExit("date epoch %d outside host interval [%d, %d] with 60 s slack"
+                     % (epoch, host_start, host_end))
+shutil.copy(os.path.join(os.environ["VG_SHARE"], "GOSHDATE.TXT"),
+            "artifacts/go-sh-share-date-named.txt")
+print("date epoch %d agrees with the Europe/Berlin face (%s) and lies within "
+      "60 s of host [%d, %d]" % (epoch, want_label, host_start, host_end))
+# end assert-07-python-01
+# unit assert-08-python-01 lines=11
+import os, re, sys
+ser = open(os.environ["VG_SER"], errors="replace").read()
+if ser.count("gosh: prompt") < 2:
+    sys.exit("the reopened GOSH never reached its prompt")
+i = ser.find("gosh: state restored cwd=/host/GOSHCWD")
+if i < 0:
+    sys.exit("restored marker missing")
+if ser.find("gosh: prompt", i) < 0:
+    sys.exit("no prompt after the restore — the envelope applied after first paint?")
+if ser.count("Sh — GOSHCWD") < 2:
+    sys.exit("the reopened tab's title did not re-sync to the restored cwd")
+# end assert-08-python-01
+# unit setup-02 lines=33
+import os, subprocess, sys
+rd = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
+tools = ["GOPING", "GOFETCH", "GONETSTAT", "GODNS", "GOTRACEROUTE",
+         "GOTGIT", "GOSSH", "GOSSHD", "GOHTTPD"]
+for app in tools:
+    r = subprocess.run(["bash", "tools/go/ensure-guest-elf.sh", "ensure", app],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit("%s.ELF could not be ensured (rc=%d): %s%s"
+                 % (app, r.returncode, r.stdout, r.stderr))
+env = dict(os.environ)
+env["VIRELAI_SESSION_PROFILE"] = os.path.join(rd, "session.virelaivm")
+env["VIRELAI_SESSION_SHARE"] = share
+env["VIRELAI_SESSION_SKIP_BUILD"] = "1"
+env["VIRELAI_SESSION_NO_GOTABWM"] = "1"
+r = subprocess.run(["bash", "tools/session.sh", "--provision-only"],
+                   capture_output=True, text=True, env=env)
+sys.stdout.write(r.stdout)
+if r.returncode != 0:
+    sys.exit("session.sh --provision-only failed rc=%d: %s"
+             % (r.returncode, r.stderr))
+if "session: provisioning complete" not in r.stdout:
+    sys.exit("no provisioning-complete receipt")
+missing = [t + ".ELF" for t in tools
+           if not os.path.isfile(os.path.join(share, t + ".ELF"))]
+if missing:
+    sys.exit("session.sh did not stage: " + ", ".join(missing))
+rc = os.path.join(share, ".virelairc")
+if os.path.exists(rc):
+    os.unlink(rc)
+print("setup: session.sh staged the shell set (%d tools) on the share"
+      % len(tools))
+# end setup-02
+# unit assert-09-python-01 lines=6
+import os, sys
+share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
+missing = [n for n in ("GOSSH.ELF", "GOSSHD.ELF", "GOHTTPD.ELF")
+           if not os.path.isfile(os.path.join(share, n))]
+if missing:
+    sys.exit("daemons missing from the session share: " + ", ".join(missing))
+# end assert-09-python-01

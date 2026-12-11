@@ -28,4 +28,3 @@ vgate_assert NR serial-exact 'entprobe: refused' 1
 vgate_assert NR serial-absent 'entprobe: ok'
 vgate_assert NR serial-count 'exited status=11' 1
 vgate_assert NR serial-exact 'rx-refusal-ok' 1
-vgate_assert NR serial-absent '[EXC] parking:'

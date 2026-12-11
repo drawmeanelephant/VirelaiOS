@@ -1,0 +1,14 @@
+# vgate-python-archive v1
+# unit setup-01 lines=7
+import os, pathlib, subprocess
+rd = pathlib.Path(os.environ["RUN_DIR"])
+cache = os.environ.get("BORIS_SDK_CACHE", str(pathlib.Path(".build/zig-guest").resolve()))
+subprocess.run(["python3", "tools/zig/boris/native.py", "stage", "--share", str(rd / "share"),
+                "--expected", str(rd / "expected"), "--cache", cache], check=True)
+for batch in range(5):
+    (rd / f"start-{batch}.txt").write_text(f"tasks\npages\nexec BORISGATE.BIN {batch}\n")
+# end setup-01
+# unit assert-b0-python-01 lines=2
+import os, runpy
+runpy.run_path(os.path.join(os.environ["RUN_DIR"], "compare.py"))
+# end assert-b0-python-01

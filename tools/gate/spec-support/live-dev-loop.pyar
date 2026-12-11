@@ -1,0 +1,506 @@
+# vgate-python-archive v1
+# unit setup-01 lines=196
+import os, shutil, socket, subprocess, sys, time
+
+run = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
+os.makedirs(share, exist_ok=True)
+
+# 1. Guest binaries + the real staged toolchain surface (the same
+#    GOIMPORT.CFG + GOPKGS.TXT + GPKG_*.a layout live-gobuild/live-godiff-loop
+#    stage — the driver's resolution is the shipped pkg-table policy, not a
+#    spec-local mirror).
+for name in ("GOSH.ELF", "FLINT.ELF", "GOBUILD.ELF", "GOEDIT.ELF",
+             "GOCMDCOMPILE.ELF", "GOCMDLINK.ELF", "STORE.ELF"):
+    src = os.path.join(".build", "go", name)
+    if not os.path.isfile(src):
+        sys.exit(name + " missing (expected " + src + ") - build it first "
+                 "(see this spec's header)")
+    shutil.copy(src, os.path.join(share, name))
+selfhost = os.path.join(".build", "go", "selfhost")
+if not os.path.isfile(os.path.join(selfhost, "GOIMPORT.CFG")):
+    sys.exit("selfhost staging missing - run: bash tools/go/stage-selfhost.sh")
+n_arch = 0
+for name in os.listdir(selfhost):
+    if (name.startswith("GPKG_") and name.endswith(".a")) or \
+       name in ("GOIMPORT.CFG", "GOPKGS.TXT"):
+        shutil.copy(os.path.join(selfhost, name), os.path.join(share, name))
+        n_arch += 1
+
+# 2. wm=none: no seat ever starts, so the build runs hold every EL0 slot
+#    (live-goedit-diags run 02 measured seat + second compile child =
+#    -ENOSPC).
+open(os.path.join(share, "SETTINGS.TXT"), "w").write("#v2\nwm=none\n")
+
+# 3. Credentials: the guest's agent-sign seed (RFC 8032 TEST 1 — the same
+#    vector go-flint pins) and the FLINT-SYNC/1 push auth key.
+sig_dir = os.path.join("user", "go", "flint", "testdata", "sig")
+SEED_HEX = open(os.path.join(sig_dir, "seed.hex")).read().strip()
+AUTH_KEY_HEX = "ab" * 32
+open(os.path.join(share, "SECRETS.TXT"), "w").write(
+    "#v1\n"
+    "agent-sign\t1000\t" + SEED_HEX + "\tFLINT.ELF\n"
+    "flint-remote\t1000\t" + AUTH_KEY_HEX + "\tFLINT.ELF\n")
+open(os.path.join(share, "OWNERS.TXT"), "w").write(
+    "#v1\nFLINT.ELF\t644\t0\t-\n")
+
+# 4. Workspace tracked by `flint init`; BASE/ copies J1 cats back each iteration
+#    (M138d repeat reset: wiping the store alone is insufficient — sources must
+#    revert or iteration n's "base" commit records the v2 edit); staged payload
+#    J2A cats into place. Base is a working two-package program. J1's heredoc
+#    scaffolds v2 main.go itself: unformatted (`func  main( )`) so ctrl-s
+#    format-vs-refusal both mean something, and calling missing
+#    helper.AnswerPlusOne so a compile child reports the positioned diag (real
+#    toolchain diagnose leg, not graph-stage refusal); helper-v2 adds it.
+def w(rel, body):
+    p = os.path.join(share, rel)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w") as f:
+        f.write(body)
+
+# println emits one write per operand; a single string keeps the marker
+# atomic on the console (observed: the two-operand form split "devloop:
+# answer" from "43" around an `smp: steal` line). strconv also makes the
+# program prove a STAGED std import resolves, not only local packages.
+BASE_MAIN = ("package main\n"
+  "import \"helper\"\n"
+  "import \"strconv\"\n"
+  "func main() {\n"
+  "\tprintln(\"devloop: answer=\" + strconv.Itoa(helper.Answer()-1))\n"
+  "}\n")
+BASE_HELPER = ("package helper\n"
+  "func Answer() int { return 42 }\n")
+w("LOOP/main.go", BASE_MAIN)
+w("LOOP/helper/helper.go", BASE_HELPER)
+w("BASE/main.go", BASE_MAIN)
+w("BASE/helper.go", BASE_HELPER)
+w("STAGE/helper-v2.go",
+  "package helper\n"
+  "func Answer() int { return 42 }\n"
+  "func AnswerPlusOne() int { return Answer() + 1 }\n")
+# One stream named main accumulates the whole K=3 history (see J1.SH).
+
+
+# 5. Guest journey scripts: gosh `source` runs each external line sequentially
+#    (go-flint pattern); cat/echo/sleep are builtins and spend no exec slots.
+#
+#    Race armour: (a) gobuild gates on kernel `procs GOSH.ELF exited status=0`,
+#    so sourcing gosh tasks are fully reaped before the toolchain tree starts —
+#    monitor->gosh->gobuild->compile child hit the 16-task wall, observed
+#    `newosproc: sys_thread create failed` before this shape. (b) `X || sleep 1 ; X`
+#    uses sleep only as failure backoff because gosh sleep is mis-scaled 100:1
+#    (shlib/builtins.go bSleep; `sleep 1` ~100 s). If the FUSE-session/exec-lookup
+#    race drops the exec (`gosh: FLINT.ELF: not found`, observed twice under
+#    virtiofs on status->diff and commit->push), `||` buys settle and `;` retries.
+#    Happy-path duplicates are tolerated: init ws_exists, commit nothing_to_commit,
+#    push "up to date", reads duplicate; serial-contains asserts are presence checks.
+open(os.path.join(share, "J1.SH"), "w").write(
+    # The M138d iteration reset: restore the base sources before init so
+    # every boot's first commit is a real (revert-to-base) change. On
+    # iteration 1 the cats rewrite the same bytes — a no-op write the
+    # share absorbs either way.
+    "cat /host/BASE/main.go > /host/LOOP/main.go\n"
+    "cat /host/BASE/helper.go > /host/LOOP/helper/helper.go\n"
+    # M138d repeat model: ONE workspace, ONE stream, real history. Iter1 init lands
+    # 'init ok'; later `flint: refuse ws_exists` takes the resume branch. Base
+    # restore makes each first commit a real revert-to-base change, never
+    # nothing_to_commit. This keeps run 03 push green: server stream `main` APPENDS
+    # two changes per iteration; a second `create` is the stream_exists refusal
+    # hit by the fresh-store-per-iteration design.
+    "FLINT.ELF init --name=devloop --src=/host/LOOP && echo DEVLOOP-INIT-FRESH || echo DEVLOOP-INIT-EXISTS\n"
+    "FLINT.ELF add /host/LOOP\n"
+    "FLINT.ELF commit -m \"devloop: base\"\n"
+    # M138a scaffold: sourced heredoc (runSource collects body from the file's own
+    # next lines; monitor heredoc reader never sees it) writes v2 main.go — valid
+    # syntax, unformatted (`func  main( )`), one undefined selector. `&&` makes the
+    # marker exist only when the write landed.
+    "cat <<V2 > /host/LOOP/main.go && echo DEVLOOP-EDIT\n"
+    "package main\n"
+    "import \"helper\"\n"
+    "import \"strconv\"\n"
+    "func  main( ) {\n"
+    "\tprintln(\"devloop: answer=\" + strconv.Itoa(helper.AnswerPlusOne()))\n"
+    "}\n"
+    "V2\n")
+open(os.path.join(share, "J2A.SH"), "w").write(
+    "cat /host/STAGE/helper-v2.go > /host/LOOP/helper/helper.go && echo DEVLOOP-FIXED\n")
+open(os.path.join(share, "J2B.SH"), "w").write(
+    # gobuild is still reaping when the script3-after marker fires; the
+    # settle tick also covers the FUSE lookup of the just-linked product
+    # (go-shell-polish documented a fresh image losing that exec).
+    "sleep 1\n"
+    "LOOPAPP.ELF || sleep 1 ; LOOPAPP.ELF\n"
+    # add first, then status/diff review the STAGED set (the live-flint-loop
+    # ordering: staged ops do not exist until add writes STAGE.jsonl). The
+    # commit lives in run 03: this script plus the commit is already at 5
+    # sequential gosh children.
+    "FLINT.ELF add /host/LOOP || sleep 1 ; FLINT.ELF add /host/LOOP\n"
+    "FLINT.ELF status || sleep 1 ; FLINT.ELF status\n"
+    "FLINT.ELF diff || sleep 1 ; FLINT.ELF diff\n"
+    "echo J2-DONE\n")
+open(os.path.join(share, "J3.SH"), "w").write(
+    "FLINT.ELF commit -m \"devloop: AnswerPlusOne lands\" || sleep 1 ; FLINT.ELF commit -m \"devloop: AnswerPlusOne lands\"\n"
+    # M138d: `flint blame` attributes each working-tree line through its
+    # covering Atom to the newest touching Change — the AnswerPlusOne
+    # decl's line must name the commit this boot just made (the run-03
+    # python reads the id back off the stream head).
+    "FLINT.ELF blame /host/LOOP/helper/helper.go || sleep 1 ; FLINT.ELF blame /host/LOOP/helper/helper.go\n"
+    # Commit->push is the observed drop boundary; the push->push spacing is
+    # also what flint-loop's relay socket teardown needs.
+    "sleep 1\n"
+    "FLINT.ELF push --remote=10.0.0.2:4748 --stream=main || sleep 1 ; FLINT.ELF push --remote=10.0.0.2:4748 --stream=main\n"
+    "sleep 1\n"
+    "FLINT.ELF push || sleep 1 ; FLINT.ELF push\n")
+# M181b: VM A publishes what it built — `store publish` renders the signed
+# manifest into release/, commits it under agent-sign, refreshes /host/DROP/main/;
+# push ships the release Change to flintd. Publish is idempotent on unchanged
+# manifest (commit skipped, drop rewritten), so retry double-run prints
+# ' unchanged', never a second Change. Sleep before push paces publish->exec as
+# J3 paces commit->push.
+open(os.path.join(share, "J4.SH"), "w").write(
+    "STORE.ELF publish LOOPAPP /host/LOOPAPP.ELF --src=/host/LOOP --version=1.0.0 --stream=main || sleep 1 ; STORE.ELF publish LOOPAPP /host/LOOPAPP.ELF --src=/host/LOOP --version=1.0.0 --stream=main\n"
+    "sleep 1\n"
+    "FLINT.ELF push --remote=10.0.0.2:4748 --stream=main || sleep 1 ; FLINT.ELF push --remote=10.0.0.2:4748 --stream=main\n"
+    "echo J4-DONE\n")
+# M181b: J5.SH is staged by run 04's python — it lives on vmb-share (VM
+# B's /host), rebuilt from scratch every iteration, not on this share.
+
+# 6. Stale products must not let a broken run go green: drop a previous
+#    boot's build dir, product, and store if a rerun ever reuses the share.
+for stale in ("LOOPAPP.ELF",):
+    p = os.path.join(share, stale)
+    if os.path.exists(p):
+        os.remove(p)
+for stale_dir in ("LOOP/.BUILD", "FLINT"):
+    p = os.path.join(share, stale_dir)
+    if os.path.isdir(p):
+        shutil.rmtree(p)
+
+# 7. Host flintd on an EMPTY store (the push must `create` the stream) + the
+#    host client for the post-run `flint verify --all` — the live-flint-loop
+#    pattern verbatim, relay at 127.0.0.1:4748 <-> guest 10.0.0.2:4748.
+sys.path.insert(0, "tools/gate")
+import flintdlaunch
+flint_server, flintd = flintdlaunch.resolve_server()
+flint_client, flint_host = flintdlaunch.resolve_client()
+open(os.path.join(run, "flint-client-path.txt"), "w").write(flint_host + "\n")
+
+flintd_store = os.path.join(run, "devloopd-store")
+subprocess.check_call([flintd, "init", "--store=" + flintd_store])
+auth_key_file = flintdlaunch.write_auth_key(run, AUTH_KEY_HEX)
+flintd_proc, flintd_log = flintdlaunch.launch(
+    flintd, flintd_store, 4748, os.path.join(run, "flintd.log"),
+    auth_key_file=auth_key_file,
+    up_error="flintd did not come up on 127.0.0.1:4748",
+    exit_on_death=True, require_up=False)
+
+print("dev-loop staged: %d toolchain files, ws=LOOP, flintd up pid=%d"
+      % (n_arch, flintd_proc.pid))
+# end setup-01
+# unit assert-01-python-01 lines=26
+import os, sys
+ser = open(os.environ["VG_SER"], errors="replace").read()
+share = os.environ["VG_SHARE"]
+# M181b: run 04 publish commits release/release.go into this workspace, so J1
+# `flint add` is iteration-shaped: iteration 1 stages two-file base; later ones
+# stage release.go's four consts alongside revert (AnswerPlusOne delete + main.main
+# modify), unchanged atoms still counted.
+iter1 = os.environ["VG_TAG"] in ("01",) or os.environ["VG_TAG"].endswith("-01")
+want_add = ("flint: add files=2 new=2 modified=0 deleted=0 unchanged=0" if iter1
+            else "flint: add files=3 new=0 modified=1 deleted=1 unchanged=5")
+if want_add not in ser:
+    sys.exit("iteration-%s add tuple missing: want %r"
+             % ("1" if iter1 else ">=2", want_add))
+got = open(os.path.join(share, "LOOP", "main.go"), "rb").read()
+seed = ("package main\nimport \"helper\"\nimport \"strconv\"\n"
+        "func  main( ) {\n"
+        "\tprintln(\"devloop: answer=\" + strconv.Itoa(helper.AnswerPlusOne()))\n"
+        "}\n").encode()
+if "edit: format unavailable" in ser:
+    assert got == seed, "refusal path must publish verbatim: %r" % got
+    print("format unavailable: verbatim scaffold verified (%d bytes)" % len(got))
+else:
+    assert "goedit: format n=" in ser, "no refusal and no format receipt — which path ran?"
+    assert b"func main()" in got and got != seed, \
+        "format path must publish gofmt output: %r" % got
+    print("format-on-save verified: %d bytes" % len(got))
+# end assert-01-python-01
+# unit assert-02-python-01 lines=35
+import os, sys
+run = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
+ser = open(os.environ["VG_SER"], errors="replace").read()
+# M181b: release/release.go's four consts ride the workspace from run 04
+# on — status reports atoms=7 (was 3) and J2B's first add counts files=3
+# with unchanged=5 (was files=2/unchanged=1). Iteration 1 keeps its
+# original tuples.
+iter1 = os.environ["VG_TAG"] in ("02",) or os.environ["VG_TAG"].endswith("-01")
+want_status = (" atoms=3 staged=2" if iter1 else " atoms=7 staged=2")
+want_add = ("flint: add files=2 new=1 modified=1 deleted=0 unchanged=1" if iter1
+            else "flint: add files=3 new=1 modified=1 deleted=0 unchanged=5")
+for want in (want_status, want_add):
+    if want not in ser:
+        sys.exit("iteration-%s tuple missing: want %r"
+                 % ("1" if iter1 else ">=2", want))
+p = os.path.join(share, "LOOPAPP.ELF")
+if not os.path.isfile(p):
+    sys.exit("FAIL: /host/LOOPAPP.ELF missing - the guest build did not write it")
+sz = os.path.getsize(p)
+if sz < 500000:
+    sys.exit("FAIL: /host/LOOPAPP.ELF is only %d bytes" % sz)
+err = os.path.join(share, "LOOP", ".BUILD", "ERRORS.TXT")
+if not os.path.exists(err):
+    sys.exit("FAIL: no ERRORS.TXT after the clean build")
+if os.path.getsize(err) != 0:
+    sys.exit("FAIL: ERRORS.TXT nonempty after a clean build: " + open(err).read())
+fixed = open(os.path.join(share, "LOOP", "helper", "helper.go")).read()
+if "AnswerPlusOne" not in fixed:
+    sys.exit("FAIL: the helper fix never landed on LOOP/helper/helper.go")
+edited = open(os.path.join(share, "LOOP", "main.go")).read()
+if "AnswerPlusOne" not in edited:
+    sys.exit("FAIL: the run-01 edit never landed on LOOP/main.go")
+print("run-02: guest-built LOOPAPP.ELF is %d bytes, ERRORS.TXT empty, "
+      "fix published on the share" % sz)
+# end assert-02-python-01
+# unit assert-03-python-01 lines=87
+import glob, json, os, subprocess, sys
+
+run = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
+out = open(os.path.join(run, "run-" + os.environ["VG_TAG"] + ".out"),
+           errors="replace").read()
+for leaked in (
+    "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+    "ab" * 32,
+):
+    if leaked in out:
+        sys.exit("FAIL: secret hex reached run-03.out")
+
+# The guest stream log and the server's copy must be byte-identical.
+local_logs = glob.glob(os.path.join(share, "FLINT", "streams", "*.jsonl"))
+if len(local_logs) != 1:
+    sys.exit("expected 1 local stream log, got %r" % local_logs)
+stream_id = os.path.basename(local_logs[0])[:-len(".jsonl")]
+remote_log = os.path.join(run, "devloopd-store", "streams", stream_id + ".jsonl")
+if not os.path.isfile(remote_log):
+    sys.exit("pushed stream log missing on server: " + remote_log)
+local_raw = open(local_logs[0], "rb").read()
+remote_raw = open(remote_log, "rb").read()
+if local_raw != remote_raw:
+    sys.exit("pushed stream log is not byte-verbatim")
+lines = local_raw.decode("utf-8").splitlines()
+# K=3 (M138d): stream accumulates a base-revert and fix Change per iteration, so
+# dev-loop count stays even and grows by 2. M181b: run 04 `store publish` also
+# lands a release Change on this stream (iteration 1); parity pin applies after
+# excluding ops covering release/release.go.
+def is_release_change(ln):
+    for op in json.loads(ln).get("ops", []):
+        sp = op.get("new_span") or {}
+        if sp.get("file") == "release/release.go":
+            return True
+    return False
+devloop_lines = [l for l in lines if not is_release_change(l)]
+if len(devloop_lines) < 2 or len(devloop_lines) % 2 != 0:
+    sys.exit("expected an even dev-loop Change count >= 2 on the stream "
+             "(release excluded), got %d of %d"
+             % (len(devloop_lines), len(lines)))
+
+# `flint blame` names the NEW change: the AnswerPlusOne line's change-id
+# must be this boot's stream head (the fix commit just pushed), not the
+# base commit an older-decl line attributes to.
+head_id = json.loads(lines[-1])["id"]
+ser = open(os.environ["VG_SER"], errors="replace").read()
+blamed = [l for l in ser.splitlines()
+          if l.startswith("flint: blame ") and "AnswerPlusOne" in l]
+if not blamed or not any(l.split()[2] == head_id for l in blamed):
+    sys.exit("blame did not attribute AnswerPlusOne to the head change "
+             + head_id + ": " + repr(blamed))
+
+# Every Change must be authored by the guest's agent-sign key — the RFC
+# 8032 TEST 1 public key paired to the seed SECRETS.TXT bound to FLINT.ELF.
+GUEST_KEY = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+for i, ln in enumerate(lines):
+    ch = json.loads(ln)
+    if ch.get("author") != GUEST_KEY:
+        sys.exit("Change %d author %r is not the guest agent-sign key"
+                 % (i, ch.get("author")))
+
+# REMOTE.json bound by the first push is what the bare push consumed.
+remote_cfg = open(os.path.join(share, "FLINT", "REMOTE.json")).read()
+if '"remote":"tcp://10.0.0.2:4748"' not in remote_cfg or ('"stream":"%s"' % stream_id) not in remote_cfg:
+    sys.exit("REMOTE.json does not bind the push: %r" % remote_cfg)
+
+# The host side's own client verifies every pushed Change's signature.
+flint = open(os.path.join(run, "flint-client-path.txt")).read().strip()
+res = subprocess.run(
+    [flint, "--store", os.path.join(run, "devloopd-store"), "verify", "--all"],
+    capture_output=True, text=True,
+)
+if res.returncode != 0:
+    sys.exit("host flint verify --all rc=%d: %s%s" % (res.returncode, res.stdout, res.stderr))
+verified = [l for l in res.stdout.splitlines() if l.endswith("sig: verified")]
+# K=3 (M138d): the server holds the ONE accumulating stream — verify --all
+# signs off on every Change the byte-verbatim log carries, not just this
+# iteration's pair.
+if len(verified) != len(lines):
+    sys.exit("expected %d 'sig: verified' lines from host verify, got %r"
+             % (len(lines), res.stdout))
+rec = json.load(open(os.path.join(run, "devloopd-store", "streams", stream_id + ".json")))
+if rec.get("head") != json.loads(lines[-1]).get("id"):
+    sys.exit("server stream head %r != last pushed change %r"
+             % (rec.get("head"), lines[-1]))
+print("run-03: 2 guest-signed Changes byte-verbatim, host verify sig:verified x2, head rolled")
+# end assert-03-python-01
+# unit assert-04-python-01 lines=109
+import glob, hashlib, json, os, re, shutil, subprocess, sys
+
+run = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
+ser = open(os.environ["VG_SER"], errors="replace").read()
+tag = os.environ["VG_TAG"]
+
+def sha256(p):
+    return hashlib.sha256(open(p, "rb").read()).hexdigest()
+
+# Push receipt: iteration 1 must ship the release Change; later iterations
+# take either 'changes=N' (a rebuilt ELF whose hash moved) or 'up to date'
+# — both prove the release head reached flintd. J4's retry idiom can end
+# on either line depending on which push the exec race let through.
+first_iter = tag == "04" or tag.endswith("-01")
+if "flint: push ok stream=main changes=" not in ser \
+        and "flint: push up to date" not in ser:
+    sys.exit("no push receipt on run-04 serial")
+if first_iter and "flint: push ok stream=main changes=1" not in ser:
+    sys.exit("iteration 1 must push exactly the release Change")
+
+# flintd's head covers release/release.go.
+logs = glob.glob(os.path.join(run, "devloopd-store", "streams", "*.jsonl"))
+if len(logs) != 1:
+    sys.exit("expected 1 stream on flintd, got %r" % logs)
+sid = os.path.basename(logs[0])[:-len(".jsonl")]
+rec = json.load(open(os.path.join(run, "devloopd-store", "streams",
+                                  sid + ".json")))
+head = rec.get("head")
+covered = {}
+for ln in open(logs[0]).read().splitlines():
+    ch = json.loads(ln)
+    for op in ch.get("ops", []):
+        sp = op.get("new_span") or {}
+        if sp.get("file") == "release/release.go":
+            if op.get("type") == "delete":
+                covered.pop((op.get("kind"), op.get("new_name")), None)
+            else:
+                covered[(op.get("kind"), op.get("new_name"))] = \
+                    op.get("new_hash")
+    if ch.get("id") == head:
+        break
+if not covered:
+    sys.exit("flintd head %r does not cover release/release.go" % head)
+
+def release_sha(path):
+    m = re.search(r'const ReleaseELFSHA256 = "([0-9a-f]{64})"',
+                  open(path).read())
+    if not m:
+        sys.exit("no ReleaseELFSHA256 in " + path)
+    return m.group(1)
+
+ws_rel = os.path.join(share, "LOOP", "release", "release.go")
+drop_rel = os.path.join(share, "DROP", "main", "release.go")
+if open(ws_rel, "rb").read() != open(drop_rel, "rb").read():
+    sys.exit("channel release.go diverges from the committed manifest")
+pinned = release_sha(drop_rel)
+want = sha256(os.path.join(share, "LOOPAPP.ELF"))
+got = sha256(os.path.join(share, "DROP", "main", "LOOPAPP.ELF"))
+if pinned != want or pinned != got:
+    sys.exit("ReleaseELFSHA256 %s != share ELF %s / drop ELF %s"
+             % (pinned, want, got))
+
+flint = open(os.path.join(run, "flint-client-path.txt")).read().strip()
+res = subprocess.run(
+    [flint, "--store", os.path.join(run, "devloopd-store"),
+     "verify", "--all"], capture_output=True, text=True)
+if res.returncode != 0:
+    sys.exit("host flint verify --all rc=%d: %s%s"
+             % (res.returncode, res.stdout, res.stderr))
+
+# Rebuild stranger VM B fresh each iteration: GOSH/FLINT/STORE ELFs, wm=none,
+# lone flint-remote secret bound to FLINT.ELF,STORE.ELF (NO agent-sign: B verifies
+# and installs but cannot sign), keyring pinning ONLY VM A's RFC 8032 TEST 1 public
+# key (run-03 python pins same literal as GUEST_KEY), VM A DROP copied in, BADDROP
+# same drop with one ELF byte flipped, and consumer J5.SH.
+vmb = os.path.join(run, "vmb-share")
+shutil.rmtree(vmb, ignore_errors=True)
+os.makedirs(os.path.join(vmb, "FLINT", "streams"), exist_ok=True)
+for name in ("GOSH.ELF", "FLINT.ELF", "STORE.ELF"):
+    shutil.copy(os.path.join(".build", "go", name), os.path.join(vmb, name))
+open(os.path.join(vmb, "SETTINGS.TXT"), "w").write("#v2\nwm=none\n")
+# App-bound secrets are only visible when the named image is
+# uid_system-owned (kernel secret.zig visible(): allowlist match AND
+# trust.system_owned_key) — without these OWNERS.TXT rows the clone's
+# FLINT.ELF child reads no flint-remote and flintd refuses auth_required.
+open(os.path.join(vmb, "OWNERS.TXT"), "w").write(
+    "#v1\nFLINT.ELF\t644\t0\t-\nSTORE.ELF\t644\t0\t-\n")
+open(os.path.join(vmb, "SECRETS.TXT"), "w").write(
+    "#v1\nflint-remote\t1000\t" + "ab" * 32 + "\tFLINT.ELF,STORE.ELF\n")
+open(os.path.join(vmb, "FLINT", "TRUSTED.TXT"), "w").write(
+    "#v1\nkey=d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a name=devloop\n")
+shutil.copytree(os.path.join(share, "DROP"), os.path.join(vmb, "DROP"))
+shutil.copytree(os.path.join(share, "DROP"), os.path.join(vmb, "BADDROP"))
+bad = os.path.join(vmb, "BADDROP", "main", "LOOPAPP.ELF")
+b = bytearray(open(bad, "rb").read())
+b[len(b) // 2] ^= 0xFF
+open(bad, "wb").write(bytes(b))
+# VM B journey: BADDROP install clones over relay and must refuse elf_mismatch
+# (bare line; serial-exact pin counts one refusal, so no retry idiom); DROP install
+# lands and product runs. gosh `source` continues past refusal — runScriptLines
+# stops only on non-continue action.
+open(os.path.join(vmb, "J5.SH"), "w").write(
+    "STORE.ELF install main --remote=10.0.0.2:4748 --channel=/host/BADDROP\n"
+    "STORE.ELF install main --remote=10.0.0.2:4748 --channel=/host/DROP || sleep 1 ; STORE.ELF install main --remote=10.0.0.2:4748 --channel=/host/DROP\n"
+    "LOOPAPP.ELF || sleep 1 ; LOOPAPP.ELF\n")
+print("run-04: release head %s covers release/release.go (%d atoms), "
+      "sha256=%s, host verify ok, vmb-share rebuilt"
+      % (head[:8], len(covered), pinned[:16]))
+# end assert-04-python-01
+# unit assert-05-python-01 lines=40
+import hashlib, os, re, sys
+
+run = os.environ["RUN_DIR"]
+tag = os.environ["VG_TAG"]
+ser = open(os.environ["VG_SER"], errors="replace").read()
+vmb = os.path.join(run, "vmb-share")
+
+suffix = tag.split("-", 1)[1] if "-" in tag else None
+def serial_of(base):
+    p = os.path.join(run, "vm-serial-%s-%s.log" % (base, suffix)) \
+        if suffix else os.path.join(run, "vm-serial-%s.log" % base)
+    return open(p, errors="replace").read()
+
+answers5 = sorted(set(re.findall(r'devloop: answer=\S+', ser)))
+answers2 = sorted(set(re.findall(r'devloop: answer=\S+', serial_of("02"))))
+if not answers5 or answers5 != answers2:
+    sys.exit("run-05 answer lines %r != run-02's %r" % (answers5, answers2))
+
+apps_path = os.path.join(vmb, "APPS.TXT")
+if not os.path.isfile(apps_path):
+    sys.exit("VM B APPS.TXT missing — install wrote no manifest row")
+if "LOOPAPP.ELF" not in open(apps_path).read():
+    sys.exit("VM B APPS.TXT has no LOOPAPP.ELF row")
+
+m = re.search(r'store: published LOOPAPP 1\.0\.0 sha256=([0-9a-f]{64})',
+              serial_of("04"))
+if not m:
+    sys.exit("no published sha256 on run 04's serial")
+have = hashlib.sha256(
+    open(os.path.join(vmb, "LOOPAPP.ELF"), "rb").read()).hexdigest()
+if have != m.group(1):
+    sys.exit("installed LOOPAPP.ELF sha %s != published %s"
+             % (have, m.group(1)))
+
+secrets = open(os.path.join(vmb, "SECRETS.TXT")).read()
+if "agent-sign" in secrets:
+    sys.exit("VM B SECRETS.TXT must not carry agent-sign")
+print("run-05: answers match run 02 %r, APPS.TXT row present, "
+      "installed ELF sha256=%s, no agent-sign"
+      % (answers5, have[:16]))
+# end assert-05-python-01

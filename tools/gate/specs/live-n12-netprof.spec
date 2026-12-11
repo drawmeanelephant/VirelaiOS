@@ -26,12 +26,4 @@ vgate_assert 01 serial-contains 'netprof: saved to /host/NET.TXT'
 vgate_assert 01 serial-contains 'netprof: complete'
 vgate_assert 01 serial-contains 'default=10.0.0.1,10.0.0.2,1.1.1.1'
 vgate_assert 01 serial-contains 'echo netprof-ok'
-vgate_assert 01 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-# Legacy -E: the exit-0 reap row (either the procs-table or the
-# monitor exit row).
-if not re.search(r"procs NETPROF\.BIN exited status=0|NETPROF.*state=exited.*0", ser):
-    sys.exit("FAIL: no NETPROF.BIN exit-0 row")
-print("netprof reap ok")
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-n12-netprof.pyar assert-01-python-01

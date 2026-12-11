@@ -1,0 +1,66 @@
+# vgate-python-archive v1
+# unit setup-01 lines=13
+import os, shutil, sys
+run = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
+src = os.path.join(".build", "go", "CHARMHELLO.ELF")
+if not os.path.exists(src):
+    sys.exit("CHARMHELLO.ELF missing (build it first: bash tools/go/build-charmhello.sh)")
+shutil.copy(src, os.path.join(share, "CHARMHELLO.ELF"))
+print("staged CHARMHELLO.ELF into share (%d bytes)" % os.path.getsize(src))
+psrc = os.path.join(".build", "go", "PULSE.ELF")
+if not os.path.exists(psrc):
+    sys.exit("PULSE.ELF missing (build it first: bash tools/go/build-pulse.sh)")
+shutil.copy(psrc, os.path.join(share, "PULSE.ELF"))
+print("staged PULSE.ELF into share (%d bytes)" % os.path.getsize(psrc))
+# end setup-01
+# unit assert-01-snapshot-01 lines=23
+import sys
+
+d = open(sys.argv[1], "rb").read()
+assert d[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG scanout"
+sys.path.insert(0, "tools/gate")
+from pngscan import decode_png
+w, h, bpp, ct, depth, out = decode_png(d)
+stride = w * bpp
+assert depth == 8, "unexpected PNG depth"
+assert (w, h) == (2560, 1440), "wanted 2560x1440 scanout, got %dx%d" % (w, h)
+
+magenta = yellow = 0
+for y in range(h):
+    for x in range(w):
+        k = (y * w + x) * bpp
+        r, g, b = out[k], out[k + 1], out[k + 2]
+        if r > 160 and 60 < g < 190 and b > 160:
+            magenta += 1
+        if r > 200 and g > 200 and b < 120:
+            yellow += 1
+print("Bubble Tea scanout: magenta=%d paused-yellow=%d" % (magenta, yellow))
+assert magenta >= 100, "Bubble Tea title colour absent from scanout"
+assert yellow >= 40, "HID space did not produce PAUSED state in scanout"
+# end assert-01-snapshot-01
+# unit assert-02-snapshot-01 lines=23
+import sys
+
+d = open(sys.argv[1], "rb").read()
+assert d[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG scanout"
+sys.path.insert(0, "tools/gate")
+from pngscan import decode_png
+w, h, bpp, ct, depth, out = decode_png(d)
+stride = w * bpp
+assert depth == 8, "unexpected PNG depth"
+assert (w, h) == (2560, 1440), "wanted 2560x1440 scanout, got %dx%d" % (w, h)
+
+magenta = cyan = 0
+for y in range(h):
+    for x in range(w):
+        k = (y * w + x) * bpp
+        r, g, b = out[k], out[k + 1], out[k + 2]
+        if r > 160 and 60 < g < 190 and b > 160:
+            magenta += 1
+        if r < 120 and g > 150 and b > 180:
+            cyan += 1
+print("Pulse scanout: magenta=%d cyan=%d" % (magenta, cyan))
+assert magenta >= 100, "Pulse title colour absent from scanout"
+assert cyan >= 60, "Pulse tab bar absent from scanout"
+# end assert-02-snapshot-01

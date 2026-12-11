@@ -45,17 +45,4 @@ vgate_assert 01 serial-contains '41 sys_timer_cancel calls=2'
 vgate_assert 01 serial-contains '95 sys_timer_set_ns calls=9'
 vgate_assert 01 serial-contains 'deadline_irqs='
 vgate_assert 01 serial-contains 'timers-live-ok'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 python <<'PY'
-import os, re
-ser = open(os.environ["VG_SER"]).read()
-m = re.search(r"timertest: fired-ns seq=(\d+) late_us=(\d+)", ser)
-assert m, "missing 'timertest: fired-ns' line"
-assert int(m.group(2)) < 5000, "fired-ns late_us=%s over the 5000 bound" % m.group(2)
-j = re.search(r"timertest: jitter n=(\d+) max_late_us=(\d+)", ser)
-assert j, "missing 'timertest: jitter' line"
-# Jitter tolerates IRQ-side retry deferrals (~1 ms each under sched_lock
-# contention); the hard 5 ms bound belongs to the dedicated 100 ms leg.
-# Observed on-card: fired-ns late_us=37, jitter max_late_us=5008.
-assert int(j.group(2)) < 50000, "jitter max_late_us=%s over the 50000 bound" % j.group(2)
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-timers.pyar assert-01-python-01

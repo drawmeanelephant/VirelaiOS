@@ -1,0 +1,327 @@
+# vgate-python-archive v1
+# unit setup-01 lines=38
+import os, shutil, sys
+rd = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
+src = os.path.join(".build", "go", "GOSHEET.ELF")
+if not os.path.exists(src):
+    sys.exit("GOSHEET.ELF missing (expected " + src + ") - build it first: "
+             "bash tools/go/build-gosheet.sh")
+shutil.copy(src, os.path.join(share, "GOSHEET.ELF"))
+seat = os.path.join(".build", "go", "GOTABWM.ELF")
+if not os.path.exists(seat):
+    sys.exit("GOTABWM.ELF missing (expected " + seat + ") - build it first: "
+             "bash tools/go/build-gotabwm.sh")
+shutil.copy(seat, os.path.join(share, "GOTABWM.ELF"))
+# Run 07 (M142c #2791) reopens the exported CSV in the editor.
+ed = os.path.join(".build", "go", "GOEDIT.ELF")
+if not os.path.exists(ed):
+    sys.exit("GOEDIT.ELF missing (expected " + ed + ") - build it first: "
+             "bash tools/go/build-goedit.sh")
+shutil.copy(ed, os.path.join(share, "GOEDIT.ELF"))
+# Keep the seat's autostart OFF: runs 01-05 and 07 assert the bare shim's
+# fixed (64,48) window geometry and 'declare refused', and run 06 execs
+# GOTABWM.ELF explicitly after `wm` switches the mode (the go-paint.spec
+# runs 02/03 convention).
+with open(os.path.join(share, "SETTINGS.TXT"), "w") as f:
+    f.write("#v2\nwm=none\n")
+# M142b (#2790) fixtures. SMALL.CSV exercises quoted-comma fields through
+# the FilePicker open; BIG.CSV's used box serializes past the 512-byte
+# clipboard bound so run 05's ctrl-c must refuse clip-too-large — and its
+# CRLF framing makes the expected export a byte-exact copy.
+small = b"alpha,42,\"be,ta\"\r\n"
+with open(os.path.join(share, "SMALL.CSV"), "wb") as f:
+    f.write(small)
+big = b"".join(b",".join(("f%d%d" % (r, c)).encode()
+                         for c in range(8)) + b"\r\n" for r in range(32))
+with open(os.path.join(share, "BIG.CSV"), "wb") as f:
+    f.write(big)
+print("staged GOSHEET/GOTABWM/GOEDIT + wm=none + SMALL.CSV (%d) BIG.CSV (%d)"
+      % (len(small), len(big)))
+# end setup-01
+# unit assert-01-snapshot-01 lines=57
+import re, sys
+
+W, H = 1280, 720
+raw = open(sys.argv[1], "rb").read()
+if len(raw) < W * H * 4:
+    sys.exit("snapshot is %d bytes, want %d" % (len(raw), W * H * 4))
+
+def px(x, y):
+    off = (y * W + x) * 4
+    b, g, r = raw[off], raw[off + 1], raw[off + 2]
+    return (r, g, b)
+
+# Font table from the checked-in Go source — the same data drawGlyphRun
+# paints; index i is ASCII 0x20+i, bit 0 the leftmost pixel.
+font = []
+src = open("user/go/webrender/font/font8x8.go").read()
+for m in re.finditer(r"\{((?:0x[0-9a-fA-F]{2},\s*){7}0x[0-9a-fA-F]{2})\}", src):
+    font.append(tuple(int(b, 16) for b in m.group(1).split(",")))
+if len(font) != 95:
+    sys.exit("font table parse found %d glyphs, want 95" % len(font))
+
+def cell_origin(row, col):
+    # scanout origin of cell (row,col)'s glyph zone; see the spec comment.
+    return (75 + 64 * col, 152 + 20 * row)
+
+def cell_bg(x0, y0):
+    # The cell interior is a uniform fill (Surface, or Selection for the
+    # focused cell); sample a corner far from the glyph band.
+    return px(x0 - 1 + 30, y0 - 2)
+
+def decode_cell(row, col, limit=8):
+    x0, gy = cell_origin(row, col)
+    bg = cell_bg(x0, gy)
+    out = []
+    for i in range(limit):
+        mask = []
+        for dy in range(8):
+            bits = 0
+            for dx in range(8):
+                if px(x0 + i * 8 + dx, gy + dy) != bg:
+                    bits |= 1 << dx
+            mask.append(bits)
+        if not any(mask):
+            break  # blank glyph slot: end of the cell's text
+        try:
+            out.append(chr(0x20 + font.index(tuple(mask))))
+        except ValueError:
+            sys.exit("cell %d,%d char %d: mask %r matches no glyph"
+                     % (row, col, i, mask))
+    return "".join(out)
+
+want = {(0, 0): "10", (1, 0): "3", (0, 1): "13"}
+for (row, col), text in sorted(want.items()):
+    got = decode_cell(row, col)
+    if got != text:
+        sys.exit("cell r%d c%d decodes %r, want %r" % (row, col, got, text))
+    print("cell r%d c%d = %r" % (row, col, got))
+# end assert-01-snapshot-01
+# unit assert-02-snapshot-01 lines=47
+import re, sys
+
+W, H = 1280, 720
+raw = open(sys.argv[1], "rb").read()
+if len(raw) < W * H * 4:
+    sys.exit("snapshot is %d bytes, want %d" % (len(raw), W * H * 4))
+
+def px(x, y):
+    off = (y * W + x) * 4
+    b, g, r = raw[off], raw[off + 1], raw[off + 2]
+    return (r, g, b)
+
+font = []
+src = open("user/go/webrender/font/font8x8.go").read()
+for m in re.finditer(r"\{((?:0x[0-9a-fA-F]{2},\s*){7}0x[0-9a-fA-F]{2})\}", src):
+    font.append(tuple(int(b, 16) for b in m.group(1).split(",")))
+if len(font) != 95:
+    sys.exit("font table parse found %d glyphs, want 95" % len(font))
+
+def decode_cell(row, col, limit=8):
+    x0, gy = 75 + 64 * col, 152 + 20 * row
+    bg = px(x0 + 29, gy - 2)
+    out = []
+    for i in range(limit):
+        mask = []
+        for dy in range(8):
+            bits = 0
+            for dx in range(8):
+                if px(x0 + i * 8 + dx, gy + dy) != bg:
+                    bits |= 1 << dx
+            mask.append(bits)
+        if not any(mask):
+            break
+        try:
+            out.append(chr(0x20 + font.index(tuple(mask))))
+        except ValueError:
+            sys.exit("cell %d,%d char %d: mask %r matches no glyph"
+                     % (row, col, i, mask))
+    return "".join(out)
+
+want = {(0, 0): "#CYCLE", (0, 1): "#CYCLE", (0, 2): "#DIV/0",
+        (0, 3): "#REF", (0, 4): "#PARSE"}
+for (row, col), text in sorted(want.items()):
+    got = decode_cell(row, col)
+    if got != text:
+        sys.exit("cell r%d c%d decodes %r, want %r" % (row, col, got, text))
+    print("cell r%d c%d = %r" % (row, col, got))
+# end assert-02-snapshot-01
+# unit assert-03-snapshot-01 lines=46
+import re, sys
+
+W, H = 1280, 720
+raw = open(sys.argv[1], "rb").read()
+if len(raw) < W * H * 4:
+    sys.exit("snapshot is %d bytes, want %d" % (len(raw), W * H * 4))
+
+def px(x, y):
+    off = (y * W + x) * 4
+    b, g, r = raw[off], raw[off + 1], raw[off + 2]
+    return (r, g, b)
+
+font = []
+src = open("user/go/webrender/font/font8x8.go").read()
+for m in re.finditer(r"\{((?:0x[0-9a-fA-F]{2},\s*){7}0x[0-9a-fA-F]{2})\}", src):
+    font.append(tuple(int(b, 16) for b in m.group(1).split(",")))
+if len(font) != 95:
+    sys.exit("font table parse found %d glyphs, want 95" % len(font))
+
+def decode_cell(row, col, limit=8):
+    x0, gy = 75 + 64 * col, 152 + 20 * row
+    bg = px(x0 + 29, gy - 2)
+    out = []
+    for i in range(limit):
+        mask = []
+        for dy in range(8):
+            bits = 0
+            for dx in range(8):
+                if px(x0 + i * 8 + dx, gy + dy) != bg:
+                    bits |= 1 << dx
+            mask.append(bits)
+        if not any(mask):
+            break
+        try:
+            out.append(chr(0x20 + font.index(tuple(mask))))
+        except ValueError:
+            sys.exit("cell %d,%d char %d: mask %r matches no glyph"
+                     % (row, col, i, mask))
+    return "".join(out)
+
+want = {(0, 0): "7", (0, 1): "e,f", (0, 2): "9"}
+for (row, col), text in sorted(want.items()):
+    got = decode_cell(row, col)
+    if got != text:
+        sys.exit("cell r%d c%d decodes %r, want %r" % (row, col, got, text))
+    print("cell r%d c%d = %r" % (row, col, got))
+# end assert-03-snapshot-01
+# unit assert-04-snapshot-01 lines=46
+import re, sys
+
+W, H = 1280, 720
+raw = open(sys.argv[1], "rb").read()
+if len(raw) < W * H * 4:
+    sys.exit("snapshot is %d bytes, want %d" % (len(raw), W * H * 4))
+
+def px(x, y):
+    off = (y * W + x) * 4
+    b, g, r = raw[off], raw[off + 1], raw[off + 2]
+    return (r, g, b)
+
+font = []
+src = open("user/go/webrender/font/font8x8.go").read()
+for m in re.finditer(r"\{((?:0x[0-9a-fA-F]{2},\s*){7}0x[0-9a-fA-F]{2})\}", src):
+    font.append(tuple(int(b, 16) for b in m.group(1).split(",")))
+if len(font) != 95:
+    sys.exit("font table parse found %d glyphs, want 95" % len(font))
+
+def decode_cell(row, col, limit=8):
+    x0, gy = 75 + 64 * col, 152 + 20 * row
+    bg = px(x0 + 29, gy - 2)
+    out = []
+    for i in range(limit):
+        mask = []
+        for dy in range(8):
+            bits = 0
+            for dx in range(8):
+                if px(x0 + i * 8 + dx, gy + dy) != bg:
+                    bits |= 1 << dx
+            mask.append(bits)
+        if not any(mask):
+            break
+        try:
+            out.append(chr(0x20 + font.index(tuple(mask))))
+        except ValueError:
+            sys.exit("cell %d,%d char %d: mask %r matches no glyph"
+                     % (row, col, i, mask))
+    return "".join(out)
+
+want = {(0, 0): "alpha", (0, 1): "42", (0, 2): "be,ta"}
+for (row, col), text in sorted(want.items()):
+    got = decode_cell(row, col)
+    if got != text:
+        sys.exit("cell r%d c%d decodes %r, want %r" % (row, col, got, text))
+    print("cell r%d c%d = %r" % (row, col, got))
+# end assert-04-snapshot-01
+# unit assert-05-python-01 lines=10
+import os
+share = os.environ["VG_SHARE"]
+want = b"".join(b",".join(("f%d%d" % (r, c)).encode()
+                         for c in range(8)) + b"\r\n" for r in range(32))
+got = open(os.path.join(share, "OUT.CSV"), "rb").read()
+if got != want:
+    import sys
+    sys.exit("OUT.CSV MISMATCH: got %d bytes %r, want %d bytes"
+             % (len(got), got[:64], len(want)))
+print("OUT.CSV is BIG.CSV verbatim (%d bytes)" % len(got))
+# end assert-05-python-01
+# unit assert-06-python-01 lines=9
+import os, re, sys
+ser = open(os.environ["VG_SER"], "rb").read()
+m = re.search(rb"gosheet: state restored cells=(\d+) sel=([A-Z]+\d+) top=(\d+) sx=(\d+)", ser)
+if not m:
+    sys.exit("no 'gosheet: state restored' marker")
+cells, top, sx = int(m.group(1)), int(m.group(3)), int(m.group(4))
+if cells != 2 or not m.group(2).startswith(b"DX") or top == 0 or sx == 0:
+    sys.exit("restored marker %r fails: want cells=2 sel=DX* top>0 sx>0" % m.group(0))
+print("restored: cells=2 sel=%s top=%d sx=%d" % (m.group(2).decode(), top, sx))
+# end assert-06-python-01
+# unit assert-07-python-01 lines=9
+import os, sys
+share = os.environ["VG_SHARE"]
+want = b'7,14,"hi,there"\r\ndone,,\r\n'
+path = os.path.join(share, "ACC.CSV")
+got = open(path, "rb").read()
+if got != want:
+    sys.exit("ACC.CSV MISMATCH: got %d bytes %r, want %d bytes %r"
+             % (len(got), got, len(want), want))
+print("ACC.CSV is the host-computed CSV verbatim (%d bytes)" % len(got))
+# end assert-07-python-01
+# unit assert-08-snapshot-01 lines=46
+import re, sys
+
+W, H = 1280, 720
+raw = open(sys.argv[1], "rb").read()
+if len(raw) < W * H * 4:
+    sys.exit("snapshot is %d bytes, want %d" % (len(raw), W * H * 4))
+
+def px(x, y):
+    off = (y * W + x) * 4
+    b, g, r = raw[off], raw[off + 1], raw[off + 2]
+    return (r, g, b)
+
+font = []
+src = open("user/go/webrender/font/font8x8.go").read()
+for m in re.finditer(r"\{((?:0x[0-9a-fA-F]{2},\s*){7}0x[0-9a-fA-F]{2})\}", src):
+    font.append(tuple(int(b, 16) for b in m.group(1).split(",")))
+if len(font) != 95:
+    sys.exit("font table parse found %d glyphs, want 95" % len(font))
+
+def decode_cell(row, col, limit=8):
+    x0, gy = 11 + 64 * col, 126 + 20 * row
+    bg = px(x0 + 29, gy - 2)
+    out = []
+    for i in range(limit):
+        mask = []
+        for dy in range(8):
+            bits = 0
+            for dx in range(8):
+                if px(x0 + i * 8 + dx, gy + dy) != bg:
+                    bits |= 1 << dx
+            mask.append(bits)
+        if not any(mask):
+            break
+        try:
+            out.append(chr(0x20 + font.index(tuple(mask))))
+        except ValueError:
+            sys.exit("cell %d,%d char %d: mask %r matches no glyph"
+                     % (row, col, i, mask))
+    return "".join(out)
+
+want = {(0, 0): "1", (1, 0): "2", (9, 0): "", (0, 1): "50%"}
+for (row, col), text in sorted(want.items()):
+    got = decode_cell(row, col)
+    if got != text:
+        sys.exit("cell r%d c%d decodes %r, want %r" % (row, col, got, text))
+    print("cell r%d c%d = %r" % (row, col, got))
+# end assert-08-snapshot-01

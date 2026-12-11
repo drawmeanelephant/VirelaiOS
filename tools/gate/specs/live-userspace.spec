@@ -19,16 +19,4 @@ vgate_assert 01 serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert 01 serial-contains 'tasks: enabled=1'
 vgate_assert 01 serial-contains 'userspace: el0=1 svc=2 roundtrips=1 arg=2 result=2 rejected=0'
 vgate_assert 01 serial-contains 'rx-el0-ok'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-need = [
-    r"user-el0 +saves=[0-9]+ resumes=[0-9]+ advances=0",
-    r"tasks worker advances=[1-9][0-9]*",
-]
-missing = [p for p in need if not re.search(p, ser)]
-if missing:
-    sys.exit("FAIL: userspace row patterns absent: %s" % missing)
-print("userspace rows ok: user-el0 row + worker advance hold")
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-userspace.pyar assert-01-python-01

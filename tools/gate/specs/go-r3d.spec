@@ -1,28 +1,16 @@
-# go-r3d.spec -- class-B gate for the moonshot: a from-scratch Go EL0
-# software triangle rasterizer (GOR3D.ELF, user/go/r3d) full-viewport inside
-# Zig TABWM, painted through the ADR 0007 fill batcher via user/go/tabapp.
-#
-# The proof is a committed golden: the host-side framebuffer snapshot
-# (custom-virtio scanout stream, raw BGRX) taken after `gor3d: present` must
-# SHA-256-match user/go/r3d/golden/viewport.sha256 over the app viewport the
-# rasterizer owns (scene pixels scaled x5 into the 1100x720 tab canvas by
-# windowSink; TABWM chrome is excluded by cropping it out).
-#
-# HOST PREREQUISITE (fails the gate honestly when missing):
-#   bash tools/go/build-gor3d.sh   ->  .build/go/GOR3D.ELF
-#
-# exec-order: assert-proven -- the run ends on `rx-gor3d-ok`, which only the
-# script prints, and the stage gate that forwards the close waits on the
-# app's own `gor3d: present`; a program that never ran cannot pass.
+# go-r3d.spec — Go software triangle rasterizer full-viewport in Zig TABWM.
+# Painting goes through the ADR 0007 fill batcher.
+# The proof is the committed viewport SHA-256 golden over the app-owned crop only; TABWM
+# chrome is excluded because the rasterizer does not own it.
+# HOST PREREQUISITE: setup expects .build/go/GOR3D.ELF.
+# exec-order: assert-proven — close forwarding waits on `gor3d: present`; a program that
+# never rendered cannot reach `rx-gor3d-ok`.
 
 vgate_name go-r3d "moonshot: a from-scratch Go EL0 software triangle rasterizer full-viewport in Zig TABWM on VZ, matched against a committed golden"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script.txt <<'EOF'
-tabwm
-tabwm start
-EOF
+vgate_file script.txt --shared tabwm-init
 
 vgate_file script2.txt <<'EOF'
 exec GOR3D.ELF
@@ -33,18 +21,7 @@ dui close 2
 echo rx-gor3d-ok
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOR3D.ELF")
-if not os.path.exists(src):
-    sys.exit("GOR3D.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-gor3d.sh")
-shutil.copy(src, os.path.join(share, "GOR3D.ELF"))
-print("staged GOR3D.ELF into share (%d bytes)" %
-      os.path.getsize(os.path.join(share, "GOR3D.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-r3d.pyar setup-01
 
 vgate_run 01 -- \
     --screen '$RUN_DIR/screen' \
@@ -67,8 +44,6 @@ vgate_assert 01 serial-contains 'gor3d: open id='
 vgate_assert 01 serial-contains 'gor3d: declare accepted'
 vgate_assert 01 serial-contains 'gor3d: present'
 vgate_assert 01 serial-contains 'rx-gor3d-ok'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 
 # The load-bearing assert: the raw BGRX scanout snapshot, cropped to the
 # rasterizer's canvas minus TABWM chrome, must SHA-256-match the committed
@@ -78,24 +53,4 @@ vgate_assert 01 serial-absent 'exited status=139'
 # The scene is the fixed 0.6 rad cube pose (five-times upscaled by
 # windowSink), so any rasterizer regression (wrong triangle, wrong depth
 # order, missing face, broken clip) moves the hash.
-vgate_assert 01 snapshot 'snap-01-*.raw' <<'PY'
-import hashlib, os, sys
-path = sys.argv[1]
-data = open(path, "rb").read()
-W = 1280
-STRIDE = W * 4
-if len(data) < STRIDE * 720:
-    sys.exit("snapshot too small: %d bytes" % len(data))
-X0, X1 = 184, 1276
-Y0, Y1 = 16, 716
-gold = os.path.join("user", "go", "r3d", "golden", "viewport.sha256")
-want = open(gold).read().strip()
-h = hashlib.sha256()
-for y in range(Y0, Y1 + 1):
-    base = y * STRIDE + X0 * 4
-    h.update(data[base:base + (X1 - X0 + 1) * 4])
-got = h.hexdigest()
-if got != want:
-    sys.exit("VIEWPORT MISMATCH: got %s want %s (%s)" % (got, want, path))
-print("viewport golden matched: %s" % got)
-PY
+vgate_assert 01 snapshot-archive 'snap-01-*.raw' tools/gate/spec-support/go-r3d.pyar assert-01-snapshot-01

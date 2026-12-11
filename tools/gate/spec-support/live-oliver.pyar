@@ -1,0 +1,13 @@
+# vgate-python-archive v1
+# unit setup-01 lines=4
+import os, pathlib, sys
+sys.path.insert(0, str(pathlib.Path("tests/oliver-spike").resolve()))
+import gate
+gate.setup(pathlib.Path(os.environ["RUN_DIR"]))
+# end setup-01
+# unit assert-cli1-python-01 lines=4
+import os, pathlib, sys
+sys.path.insert(0, str(pathlib.Path("tests/oliver-spike").resolve()))
+import gate
+gate.verify(pathlib.Path(os.environ["RUN_DIR"]))
+# end assert-cli1-python-01

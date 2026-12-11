@@ -32,17 +32,7 @@ EOF
 # survives into artifacts/.
 # HOST PREREQUISITE (fails the gate honestly when missing):
 #   bash tools/go/build-gotop.sh   ->  .build/go/GOTOP.ELF
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOTOP.ELF")
-if not os.path.exists(src):
-    sys.exit("GOTOP.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-gotop.sh")
-shutil.copy(src, os.path.join(share, "GOTOP.ELF"))
-print("staged GOTOP.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "GOTOP.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-gotop-elf
 
 vgate_run 01 -- --display --input --screen '$RUN_DIR/gpu-screen' --net '$RUN_DIR/cap.bin' --script '$RUN_DIR/script-1.txt' --input-chords 'n,r,p' --input-chords-after 'top: open id=2' --script2 '$RUN_DIR/script-2.txt' --script2-after 'top: tab=procs' --script-expect 'done-top-net' --timeout 60
 
@@ -52,17 +42,5 @@ vgate_assert 01 serial-contains 'top: tab=network'
 vgate_assert 01 serial-contains 'top: refreshed ok'
 vgate_assert 01 serial-contains 'top: tab=procs'
 vgate_assert 01 serial-contains 'echo done-top-net'
-vgate_assert 01 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-# Legacy -E: the sys_net_stats seam shows real calls (slot 62).
-if not re.search(r"62 sys_net_stats calls=[1-9]", ser):
-    sys.exit("FAIL: no counted sys_net_stats row")
-print("top-net seam row ok")
-PY
-vgate_assert 01 snapshot 'gpu-screen-*' <<'PY'
-import sys
-data = open(sys.argv[1], 'rb').read()
-assert data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) > 8, "screen capture is not a non-empty PNG"
-print("top-net screen evidence ok")
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-n4-top-net.pyar assert-01-python-01
+vgate_assert 01 snapshot-archive 'gpu-screen-*' tools/gate/spec-support/live-n4-top-net.pyar assert-01-snapshot-01

@@ -1,0 +1,7 @@
+# vgate-python-archive v1
+# unit assert-B1-python-01 lines=4
+import os, re
+ser = open(os.environ["VG_SER"]).read()
+assert re.search(r'taskbar=[1-9][0-9]*', ser), "taskbar cmd check failed"
+assert re.search(r'dui: windows=[0-9]+ focused=2', ser), "focused check failed"
+# end assert-B1-python-01

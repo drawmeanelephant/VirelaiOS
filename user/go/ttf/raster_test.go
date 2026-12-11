@@ -129,8 +129,8 @@ func TestEmptyGlyphRasterizesToEmptyMask(t *testing.T) {
 			t.Errorf("%s: space produced a %dx%d mask, want empty", path, m.Width, m.Height)
 		}
 		blend := newFB(8, 8, goldenBG)
-		Blend(blend.px, 8, 8, 8, 0, 0, m, goldenFG)
-		if got := blend.count(func(v uint32) bool { return v != goldenBG }); got != 0 {
+		Blend(blend.Px, 8, 8, 8, 0, 0, m, goldenFG)
+		if got := blend.Count(func(v uint32) bool { return v != goldenBG }); got != 0 {
 			t.Errorf("%s: blending an empty mask painted %d px", path, got)
 		}
 	}
@@ -156,7 +156,7 @@ func TestBlendClipsAndNeverPanics(t *testing.T) {
 					t.Fatalf("Blend at %v panicked: %v", p, r)
 				}
 			}()
-			Blend(f.px, 64, 64, 48, p[0], p[1], m, goldenFG)
+			Blend(f.Px, 64, 64, 48, p[0], p[1], m, goldenFG)
 		}()
 	}
 	// Malformed surface descriptions are no-ops, not crashes.
@@ -176,12 +176,12 @@ func TestBlendWritesOnlyCoveredPixels(t *testing.T) {
 	}
 	f := newFB(64, 48, goldenBG)
 	const x, y = 5, 5
-	Blend(f.px, 64, 64, 48, x, y, m, goldenFG)
+	Blend(f.Px, 64, 64, 48, x, y, m, goldenFG)
 	touched, exact := 0, 0
 	for yy := 0; yy < 48; yy++ {
 		for xx := 0; xx < 64; xx++ {
 			inMask := xx >= x && xx < x+m.Width && yy >= y && yy < y+m.Height
-			v := f.at(xx, yy)
+			v := f.At(xx, yy)
 			if v != goldenBG {
 				touched++
 				if !inMask {

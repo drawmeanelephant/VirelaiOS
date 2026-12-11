@@ -1,0 +1,1586 @@
+# vgate-python-archive v1
+# unit setup-01 lines=906
+import os, shutil, struct, subprocess, sys, time
+rd = os.environ["RUN_DIR"]
+repo = os.getcwd()
+share = os.path.join(rd, "share")       # the armed gate share (vm-a)
+bshare = os.path.join(rd, "share-vmb")  # vm-b's virtio-fs share
+
+# vm-a's share: GOHTTPD.ELF beside the seeded app bundle.
+src = os.path.join(".build", "go", "GOHTTPD.ELF")
+if not os.path.isfile(src):
+    sys.exit("GOHTTPD.ELF missing (expected " + src + ") - build it first: "
+             "bash tools/go/build-gohttpd.sh")
+shutil.copy(src, os.path.join(share, "GOHTTPD.ELF"))
+
+# M217 supervised boot binaries: INIT (ordinary supervisor) and GO seat manifest
+# starts. Between-runs step stages SHIPPED manifest first (default boot proves
+# flintd row disabled), then switches opt-in copy only after run-a evidence.
+for name, how in (("INIT.ELF", "build-init.sh"),
+                  ("GOTABWM.ELF", "build-gotabwm.sh")):
+    src = os.path.join(".build", "go", name)
+    if not os.path.isfile(src):
+        sys.exit(name + " missing (expected " + src + ") - build it first: "
+                 "bash tools/go/" + how)
+    shutil.copy(src, os.path.join(share, name))
+
+# M206c — vm-a publish lane: store/shell ELFs, payload app built here from this
+# spec's vgate_file'd hubapp.go, empty FLINT workspace, journey script, signer
+# credentials (agent-sign is RFC 8032 TEST 1 seed live-dev-loop pins as GUEST_KEY;
+# flint-remote key matches hubd --auth-key). wm=none: gosh->store->flint is the
+# task-pool shape live-dev-loop measured, so A's seat stays off too.
+AUTH_KEY_HEX = "ab" * 32
+GUEST_KEY = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+# M214c: vm-b signer is RFC 8032 TEST 2. It can author direct guest-to-guest
+# Changes but cannot forge vm-a's release: vm-a TRUSTED pins both keys, wire
+# secret stays vm-a's, verify walks raw publisher signature.
+BGUEST_SEED = "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb"
+BGUEST_KEY = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
+for name, how in (("STORE.ELF", "build-store.sh"),
+                  ("FLINT.ELF", "build-flint.sh"),
+                  ("FLINTD.ELF", "build-flintd.sh"),
+                  ("GOSH.ELF", "build-gosh.sh"),
+                  ("GOPING.ELF", "build-goping.sh")):
+    src = os.path.join(".build", "go", name)
+    if not os.path.isfile(src):
+        sys.exit(name + " missing (expected " + src + ") - build it first: "
+                 "bash tools/go/" + how)
+    shutil.copy(src, os.path.join(share, name))
+# HUBAPP.ELF — a one-segment payload (see the sizing note above): the
+# tools/mkhello-elf.py image shape, a 52-byte ELF32 header + one 32-byte
+# PT_LOAD phdr + eight instructions + the marker, write(1)+exit(0) on
+# the kernel's direct-syscall contract (elf.zig text_base 0x400000).
+def movz(rd, imm16):
+    return 0xD2800000 | (imm16 << 5) | rd
+
+def adr(rd, rel):
+    return 0x10000000 | ((rel & 0x3) << 29) | (((rel >> 2) & 0x7FFFF) << 5) | rd
+
+MSG = b"hubapp: m206c-ok\n"
+code = b"".join(struct.pack("<I", w) for w in [
+    movz(8, 1),            # x8 = 1 (sys_write)
+    movz(0, 1),            # x0 = fd 1
+    adr(1, 8 * 4 - 8),     # x1 = &msg (follows the 8-instruction block)
+    movz(2, len(MSG)),     # x2 = len
+    0xD4000001,            # svc #0
+    movz(0, 0),            # x0 = exit status 0
+    movz(8, 3),            # x8 = 3 (sys_exit)
+    0xD4000001,            # svc #0
+]) + MSG
+ehsize, phentsize, phnum = 52, 32, 1
+code_off = ehsize + phnum * phentsize
+ehdr = struct.pack(
+    "<4s5B7xHHIIIIIHHHHHH",
+    b"\x7fELF", 1, 1, 1, 0, 0,
+    2, 0xB7, 1,            # ET_EXEC, EM_AARCH64, version
+    0x400000, ehsize, 0, 0,
+    ehsize, phentsize, phnum, 0, 0, 0)
+phdr = struct.pack(
+    "<8I",
+    1,                     # PT_LOAD
+    code_off, 0x400000, 0x400000,
+    len(code), len(code),
+    5,                     # PF_R | PF_X (W^X)
+    0x1000)
+open(os.path.join(share, "HUBAPP.ELF"), "wb").write(ehdr + phdr + code)
+sig_dir = os.path.join("user", "go", "flint", "testdata", "sig")
+SEED_HEX = open(os.path.join(sig_dir, "seed.hex")).read().strip()
+open(os.path.join(share, "SECRETS.TXT"), "w").write(
+    "#v1\n"
+    "agent-sign\t1000\t" + SEED_HEX + "\tFLINT.ELF\n"
+    "flint-remote\t1000\t" + AUTH_KEY_HEX + "\tFLINT.ELF\n")
+open(os.path.join(share, "OWNERS.TXT"), "w").write(
+    "#v1\nFLINT.ELF\t644\t0\t-\n")
+open(os.path.join(share, "SETTINGS.TXT"), "w").write("#v2\nwm=none\n")
+os.makedirs(os.path.join(share, "WS"), exist_ok=True)
+open(os.path.join(share, "WS", "NOTE.TXT"), "w").write("m206c publisher workspace\n")
+# M214c (#3920) — the source atoms the sync history carries. a1/a2 are
+# ordinary workspace files; WS2/x.go is the change vm-a authors on the
+# fork stream vm-b pushes (the stale_head leg). One Go decl per file: the
+# FLINT parser keys Atoms by (file, kind, name).
+for rel, body in (
+        ("WS/main.go", "package main\n\nfunc main() { println(A1(), A2()) }\n"),
+        ("WS/a1.go", "package main\n\nfunc A1() string { return \"a1\" }\n"),
+        ("WS/a2.go", "package main\n\nfunc A2() string { return \"a2\" }\n"),
+        ("WS2/x.go", "package demo\n\nfunc LineA() string { return \"line-a\" }\n"),
+        ("WS2T/x.go", "package demo\n\nfunc LineA() string { return \"line-a\" }\n"),
+        # M217 supervised atoms: WSV opens stream vm-b clones; WSVA is advance pulled
+        # while daemon lives; WSF opens interrupted stream. T copies are templates:
+        # `flint init --stream` materializes into shared working dirs and can remove
+        # a prior iteration's extra file, so each script restores its atom after init.
+        ("WSV/x.go", "package demo\n\nfunc SupA() string { return \"sup-a\" }\n"),
+        ("WSV/x2.go", "package demo\n\nfunc SupA2() string { return \"sup-a2\" }\n"),
+        ("WSVT/x.go", "package demo\n\nfunc SupA() string { return \"sup-a\" }\n"),
+        ("WSVT/x2.go", "package demo\n\nfunc SupA2() string { return \"sup-a2\" }\n"),
+        ("WSF/f.go", "package demo\n\nfunc FaultA() string { return \"fault-a\" }\n"),
+        ("WSFT/f.go", "package demo\n\nfunc FaultA() string { return \"fault-a\" }\n")):
+    p = os.path.join(share, rel)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    open(p, "w").write(body)
+# The FLINT store trust anchor + wire secrets and author allowlists.
+os.makedirs(os.path.join(share, "FLINT"), exist_ok=True)
+open(os.path.join(share, "FLINT", "TRUSTED.TXT"), "w").write(
+    "#v1\nkey=" + GUEST_KEY + " name=hub-a\nkey=" + BGUEST_KEY + " name=hub-b\n")
+open(os.path.join(share, "AUTH.key"), "w").write(AUTH_KEY_HEX + "\n")
+open(os.path.join(share, "ALLOW-AB.TXT"), "w").write(
+    GUEST_KEY + "\n" + BGUEST_KEY + "\n")
+open(os.path.join(share, "ALLOW-A.TXT"), "w").write(GUEST_KEY + "\n")
+# Per-iteration token: shares and vm-b store outlive vgate_repeat, but fork/
+# workspace names must be fresh. Both guests start at "a" and rotate once per
+# iteration, preventing stream-name collision. `main` is never rewritten after
+# first publish: byte-identical to host flintd copy, letting install lane
+# fast-forward rather than collide on persistent local stream.
+open(os.path.join(share, "SEQ"), "w").write("a\n")
+# FA.SH M214c lifecycle: one GOSH, sequential children (live-dev-loop shape) —
+# a1/a2 + signed drop/host push on `main`, then four bounded FLINTD phases.
+# INIT-started daemons treat bounded AcceptConn idle timeout as routine; phases
+# pass optional `--idle-exit` so each ends after vm-b's last conn (one :5353
+# owner, no second responder/admission). Phase 1=120s: must outlive discovery+
+# clone before first session resets window; 30s measurably tight under gate load
+# (observed `flint: refuse stream_missing la` when phase 1 ended before F1 push).
+# Phases 2-4 wait only for pushes starting within ~15s, so 60s is ample. Daemons
+# are background jobs waited with `fg`: shell foreground wait has 120s budget, so
+# longer phases return `gosh: wait failed` and leave daemon owning :4748 (observed
+# `flintd: listen failed port=4748` cascades); job-table polling reaps without it.
+# Shipped supervised row omits flag: persistent by default.
+#   phase 1  auth+allowlist A,B — discover/clone/pull, push `l<N>` accepted in A.
+#   after 1  A advances `l<N>` with own signed Change.
+#   phase 2  auth+allowlist A,B — stale `l<N>` push refuses stale_head; `e<N>` accepted.
+#   phase 3  auth+allowlist A only — `d<N>` refuses author_not_allowed.
+#   phase 4  auth+allowlist A,B — uid_agent client (no flint-remote row) refuses auth_required.
+# Then GOHTTPD restart loop takes :5353 for store lane. JA-DONE remains first-phase
+# receipt older asserts name.
+open(os.path.join(share, "JA.SH"), "w").write(
+    "set N=$(cat /host/SEQ)\n"
+    "if [ \"$N\" = \"a\" ]; then echo b > /host/SEQ; fi\n"
+    "if [ \"$N\" = \"b\" ]; then echo c > /host/SEQ; fi\n"
+    "if [ \"$N\" = \"c\" ]; then echo d > /host/SEQ; fi\n"
+    "FLINT.ELF init --name=hubws --src=/host/WS || echo A-INIT-EXISTS\n"
+    "FLINT.ELF add /host/WS/a1.go || true\n"
+    "FLINT.ELF commit --ws=hubws -m \"a1-$N\" || echo A-A1-UP-TO-DATE\n"
+    "FLINT.ELF add /host/WS/a2.go || true\n"
+    "FLINT.ELF commit --ws=hubws -m \"a2-$N\" || echo A-A2-UP-TO-DATE\n"
+    "FLINT.ELF add /host/WS/main.go || true\n"
+    "FLINT.ELF commit --ws=hubws -m \"main-$N\" || echo A-MAIN-UP-TO-DATE\n"
+    "STORE.ELF publish HUBAPP /host/HUBAPP.ELF --src=/host/WS --version=1.0.0 --stream=main --caps=file,memory,process,debug,net || sleep 1 ; STORE.ELF publish HUBAPP /host/HUBAPP.ELF --src=/host/WS --version=1.0.0 --stream=main --caps=file,memory,process,debug,net\n"
+    "FLINT.ELF push --remote=10.0.0.2:4853 --stream=main || sleep 1 ; FLINT.ELF push --remote=10.0.0.2:4853 --stream=main\n"
+    "echo JA-DONE\n"
+    "echo VMA-FLINTD1\n"
+    "FLINTD.ELF --advertise hubflint --idle-exit=30 --auth-key=/host/AUTH.key --allow-author=/host/ALLOW-AB.TXT\n"
+    "echo VMA-FLINTD1-DONE\n"
+    "FLINT.ELF pull --remote=10.0.0.17:4748 --stream=l$N || sleep 1 ; FLINT.ELF pull --remote=10.0.0.17:4748 --stream=l$N\n"
+    "FLINT.ELF checkout --stream=l$N --dir=/host/APULL$N && echo VMA-PULLBACK-OK-$N\n"
+    "FLINT.ELF init --name=lws$N --src=/host/WS2 --stream=l$N || echo A-LWS-EXISTS\n"
+    "cat /host/WS2T/x.go>/host/WS2/x.go\n"
+    "FLINT.ELF add --ws=lws$N /host/WS2/x.go || true\n"
+    "FLINT.ELF commit --ws=lws$N -m \"line-$N\" || echo A-LINE-UP-TO-DATE\n"
+    "echo VMA-FLINTD2\n"
+    "sleep 2\n"
+    "FLINTD.ELF --advertise hubflint --idle-exit=30 --auth-key=/host/AUTH.key --allow-author=/host/ALLOW-AB.TXT\n"
+    "echo VMA-FLINTD2-DONE\n"
+    "echo VMA-FLINTD3\n"
+    "sleep 2\n"
+    "FLINTD.ELF --advertise hubflint --idle-exit=30 --auth-key=/host/AUTH.key --allow-author=/host/ALLOW-A.TXT\n"
+    "echo VMA-FLINTD3-DONE\n"
+    "echo VMA-FLINTD4\n"
+    "sleep 2\n"
+    "FLINTD.ELF --advertise hubflint --idle-exit=30 --auth-key=/host/AUTH.key --allow-author=/host/ALLOW-AB.TXT\n"
+    "echo VMA-FLINTD4-DONE\n"
+    "FLINT.ELF verify --all\n"
+    "echo VMA-FA-DONE\n"
+    "while true; do GOHTTPD.ELF ; done\n")
+
+# M217 (#3921) — vm-a supervised journey scripts, sourced by run-b monitor stages.
+# No INIT schema/restart/admission edit: SHIPPED manifest row starts daemon after
+# between-runs switch; supervisor receipts (`svc: start`, `svc: exit status=137`,
+# `svc: backoff`, next start) are lifecycle evidence. CURA pins iteration token so
+# INIT reload/later stage cannot re-read rotated `/host/SEQB`.
+open(os.path.join(share, "SEQB"), "w").write("a\n")
+# Stage 1: open the stream vm-b clones, then print the opt-in marker. The
+# marker is the LAST line so the stream exists before any client can be
+# gated on the daemon's post-burst boundary.
+open(os.path.join(share, "SUPSTART.SH"), "w").write(
+    "set N=$(cat /host/SEQB)\n"
+    "echo $N > /host/CURA\n"
+    "FLINT.ELF fork main sv$N || echo A-SUP-FORK-EXISTS\n"
+    "FLINT.ELF init --name=wsv$N --src=/host/WSV --stream=sv$N || echo A-SUP-INIT-EXISTS\n"
+    "cat /host/WSVT/x.go>/host/WSV/x.go\n"
+    "FLINT.ELF add --ws=wsv$N /host/WSV/x.go || true\n"
+    "FLINT.ELF commit --ws=wsv$N -m \"a-sup-$N\" || echo A-SUP-UP-TO-DATE\n"
+    "echo VMA-SUP-STREAM-READY\n"
+    "echo VMA-SUP-OPTOUT\n")
+# Stage 2 post-restart: advance cloned stream live, open the stream the kill
+# interrupts, pull `main`, verify every store signature — M214c journey through
+# supervised daemon. 40 s pause is DELIBERATE idle, not readiness: bounded accept
+# expires at 30 s, and vm-b's marker-gated pull (VMA-SUP-ADVANCED) must use the
+# SAME pid, proving timeout is routine interval rather than exit cause.
+open(os.path.join(share, "SUPADV.SH"), "w").write(
+    "set N=$(cat /host/CURA)\n"
+    "FLINT.ELF init --name=wsv2$N --src=/host/WSV --stream=sv$N || echo A-SUPA-INIT-EXISTS\n"
+    "cat /host/WSVT/x.go>/host/WSV/x.go\n"
+    "cat /host/WSVT/x2.go>/host/WSV/x2.go\n"
+    "FLINT.ELF add --ws=wsv2$N /host/WSV/x2.go || true\n"
+    "FLINT.ELF commit --ws=wsv2$N -m \"a-sup-advance-$N\" || echo A-SUPA-UP-TO-DATE\n"
+    "FLINT.ELF fork main fv$N || echo A-SUPF-FORK-EXISTS\n"
+    "FLINT.ELF init --name=wsvf$N --src=/host/WSF --stream=fv$N || echo A-SUPF-INIT-EXISTS\n"
+    "cat /host/WSFT/f.go>/host/WSF/f.go\n"
+    "FLINT.ELF add --ws=wsvf$N /host/WSF/f.go || true\n"
+    "FLINT.ELF commit --ws=wsvf$N -m \"a-fault-$N\" || echo A-SUPF-UP-TO-DATE\n"
+    "sleep 40\n"
+    "FLINT.ELF pull --stream=main --remote=10.0.0.2:4853 || sleep 1 ; FLINT.ELF pull --stream=main --remote=10.0.0.2:4853\n"
+    "FLINT.ELF verify --all\n"
+    "echo VMA-SUP-ADVANCED\n"
+    "echo VMA-SUP-JOURNEY-DONE\n"
+    "echo VMA-SUP-FAULT-READY\n"
+    'exec GOSH.ELF -c "source /host/SUPKILL.SH"\n')
+# Killer runs on supervised guest, signaling INIT-recorded flintd pid (`svc: start
+# name=flintd pid=` marker-switched into /host/SUPPID). No fixed lead: clone/fork/
+# init cost varies enough that 70s can precede first fault push (observed
+# VMB-SUP-INTERRUPTED with no prior push, then `push ok changes=2` after interruption).
+# Edge is tiny sg<N> signal stream, pushed only after one bf<N> Change is accepted
+# and next large Change committed locally. Poll daemon store for its fixed file-body
+# blob key, kill 8s later: following bf<N> push is mid-transfer (observed 2026-12-01:
+# 2s firing killed before dial — every push succeeded, no interruption); payload
+# token keeps repeats slow. Probe local blob keys passively; ls-remote polling would
+# starve the single daemon and prevent signal push (observed live); never probe `flint log` —
+# local fork-ancestry walk can refuse change_missing even after stream exists. Key
+# is deterministic FLINT-SRC/2 file-body key of SIG/s.go. GOSH for-lists cap at 16
+# words, so waits are bounded `while` loops (256 iterations). After kill, wait for
+# iteration DONE/s.go file-body key: vm-b pushes it only after fault stream recovery,
+# remote verify, and independent sv<N> pull, so runner stops on VMA-SUP-RECOVERY-LANDED
+# instead of fixed five-minute tail.
+open(os.path.join(share, "SUPKILL.SH"), "w").write(
+    "set N=$(cat /host/SEQB)\n"
+    "set K=$(cat /host/SIGKEY$N)\n"
+    "set D=$(cat /host/DONEKEY$N)\n"
+    "while true; do test -e /host/FLINT/blobs/$K && break; sleep 1; done\n"
+    "sleep 8\n"
+    "set P=$(cat /host/SUPPID)\n"
+    "echo VMA-SUP-KILL-PID=$P\n"
+    "kill $P\n"
+    "echo VMA-SUP-KILLED\n"
+    "while true; do test -e /host/FLINT/blobs/$D && break; sleep 2; done\n"
+    "echo VMA-SUP-RECOVERY-LANDED\n")
+# Stage 2 tail is fault hand-off: print VMA-SUP-FAULT-READY ("advance+pull done"),
+# launch SUPKILL.SH with `exec` (returns at once). Killer runs in THIS guest, whose
+# INIT recorded daemon pid, so `kill` reaches supervised process while both desks
+# plus killing desk overlap without console-bridge race. Trigger lands after first
+# successful bf<N> push and after next large Change committed/as push starts; every
+# attempt carries real Change, so interrupted attempt meets daemon on-failure backoff.
+# Pre-kill success is real progress; down-window attempt prints VMB-SUP-INTERRUPTED.
+# Report VMB-SUP-RECOVERED only if restarted daemon serves push again, otherwise
+# VMB-SUP-RETRY-FAILED with unrepaired verifiable prefix — never unearned success.
+# vm-b share: browse+fetch; wm=none keeps seat EL0 slots for discover/fetch children.
+os.makedirs(bshare, exist_ok=True)
+for name, how in (("GONETSTAT.ELF", "build-netdiag.sh"),
+                  ("GOFETCH.ELF", "build-gofetch.sh")):
+    src = os.path.join(".build", "go", name)
+    if not os.path.isfile(src):
+        sys.exit(name + " missing (expected " + src + ") - build it first: "
+                 "bash tools/go/" + how)
+    shutil.copy(src, os.path.join(bshare, name))
+open(os.path.join(bshare, "SETTINGS.TXT"), "w").write("#v2\nwm=none\n")
+# Browse leg is a script because gosh caps one -c chain at four commands; one
+# bounded step per line orders discover -> fetch -> marker inside the cap. No
+# discover retry: windows are seconds, vm-a HTTPD exits 30 s after accept starts,
+# and a second discover pushed fetch past it (observed `fetch: connect failed
+# EINVAL` after HTTPD `bye`). Committed single-discover timing fits the window.
+open(os.path.join(bshare, "BROWSE.SH"), "w").write(
+    "GONETSTAT.ELF discover _http._tcp\n"
+    "GOFETCH.ELF http://10.0.0.16:8080/healthz\n"
+    "echo vmb-browse-fetch-done\n")
+
+# M206c — vm-b consumer: STORE/FLINT/GOSH install chain; OWNERS names both system
+# images; SECRETS.TXT carries flint-remote plus vm-b agent-sign seed at uid_user
+# (app-binding note at write); keyring pins only vm-a; enforce GRANTS.TXT receives
+# consent. JB.SH (-u0 gosh): tampered drop refuses elf_mismatch first (bare,
+# count-pinned), honest drop verifies+installs+stands signed ask, consent writes
+# row, app runs.
+for name in ("STORE.ELF", "FLINT.ELF", "FLINTD.ELF", "GOSH.ELF", "GOBUILD.ELF",
+             "GOCMDCOMPILE.ELF", "GOCMDLINK.ELF"):
+    src = os.path.join(".build", "go", name)
+    if not os.path.isfile(src):
+        sys.exit(name + " missing (expected " + src + ") - build it first "
+                 "(see this spec's header)")
+    shutil.copy(src, os.path.join(bshare, name))
+selfhost = os.path.join(".build", "go", "selfhost")
+if not os.path.isfile(os.path.join(selfhost, "GOIMPORT.CFG")):
+    sys.exit("selfhost staging missing - run: bash tools/go/stage-selfhost.sh")
+for name in os.listdir(selfhost):
+    if (name.startswith("GPKG_") and name.endswith(".a")) or \
+       name in ("GOIMPORT.CFG", "GOPKGS.TXT"):
+        shutil.copy(os.path.join(selfhost, name), os.path.join(bshare, name))
+# M214c (#3920): vm-b authors signed Changes with its OWN RFC 8032 TEST 2
+# agent-sign seed (never vm-a's), bound only to FLINT.ELF. The SAME binary under
+# uid_agent (2000) has no flint-remote row: no wire secret, daemon challenge ->
+# client refuses auth_required. Renamed FLINTU cannot substitute: unknown image
+# hits ambient floor and is denied `file` at exec before running (observed
+# `refused:file_denied name=FLINTU.ELF`).
+open(os.path.join(bshare, "OWNERS.TXT"), "w").write(
+    "#v1\nFLINT.ELF\t644\t0\t-\nSTORE.ELF\t644\t0\t-\n")
+# M214c review fix (#3921): vm-b rows are app-bound to FLINT.ELF like vm-a's, and
+# vm-b's launcher arms the queue-5 virtio-fs probe (`--cvc-file bshare`, above)
+# so OWNERS.TXT loads and `trust.system_owned_key` sees the uid_system row an
+# app-bound secret needs. The prior UID scope was caused by the missing probe,
+# not a trust decision; with OWNERS loaded, app-binding is enforced. uid_agent's
+# auth_required negative is unchanged (see secret note below).
+open(os.path.join(bshare, "SECRETS.TXT"), "w").write(
+    "#v1\nflint-remote\t1000\t" + AUTH_KEY_HEX + "\tFLINT.ELF\n"
+    "agent-sign\t1000\t" + BGUEST_SEED + "\tFLINT.ELF\n")
+# vm-b's source atoms for the streams it forks/pushes. One file per
+# phase so an add stages exactly the intended Change.
+for rel, body in (
+        ("BWSL/a.go", "package demo\n\nfunc LineB1() string { return \"line-b1\" }\n"),
+        ("BWSL/b.go", "package demo\n\nfunc LineB2() string { return \"line-b2\" }\n"),
+        ("BWSL/c.go", "package demo\n\nfunc LineB3() string { return \"line-b3\" }\n"),
+        ("BEDIT/a1.go", "package main\n\nfunc A1() string { return \"a1-edited\" }\n"),
+        ("BWSE/a.go", "package demo\n\nfunc EdgeB() string { return \"edge-b\" }\n"),
+        ("BWSET/a.go", "package demo\n\nfunc EdgeB() string { return \"edge-b\" }\n"),
+        ("BWSD/a.go", "package demo\n\nfunc DenyB() string { return \"deny-b\" }\n"),
+        ("BWSDT/a.go", "package demo\n\nfunc DenyB() string { return \"deny-b\" }\n")):
+    p = os.path.join(bshare, rel)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    open(p, "w").write(body)
+# M217 (#3921): vm-b's fault-leg atoms — two distinct files, alternated
+# across two byte variants, so every pre-kill attempt carries a REAL Change
+# and the interruption always has accepted history to protect.
+os.makedirs(os.path.join(bshare, "BWSF"), exist_ok=True)
+os.makedirs(os.path.join(bshare, "FW"), exist_ok=True)
+for _i in range(1, 3):
+    body = "package demo\n\nfunc FaultB%d() string { return \"fault-b%d\" }\n" % (_i, _i)
+    if _i == 2:
+        # Second pre-kill Change is a real payload, not one line: once sg<N> edge
+        # opens, next push stays inside blob replication long enough for supervised
+        # kill to split it. Fixed-seed hex in a valid Go string does not compress away.
+        import random as _random
+        rng = _random.Random(3921)
+        hexrows = []
+        for _row in range(1024):
+            hexrows.append("".join(rng.choice("0123456789abcdef") for _ in range(64)))
+        body = ("package demo\n\nfunc FaultB2() string { return \"fault-b2\" }\n"
+                "var FaultPayload = \"" + "".join(hexrows) + "\"\n")
+    open(os.path.join(bshare, "BWSF", "f%d.go" % _i), "w").write(body)
+# GOSH's cat reads each input through a 4096-byte buffer, so the large
+# payload is copied as bounded chunks rather than truncated/refused as one
+# file. The concatenation below still materializes the byte-exact source.
+os.makedirs(os.path.join(bshare, "BWSF", "f2parts"), exist_ok=True)
+f2all = open(os.path.join(bshare, "BWSF", "f2.go")).read()
+for _part in range((len(f2all) + 2999) // 3000):
+    open(os.path.join(bshare, "BWSF", "f2parts", "p%02d" % _part), "w").write(
+        f2all[_part * 3000:(_part + 1) * 3000])
+open(os.path.join(bshare, "BWSF", "f2head"), "w").write(
+    "package demo\n\nfunc FaultB2() string { return \"fault-b2\" }\nvar FaultPayload = \"")
+open(os.path.join(bshare, "BWSF", "f2chunk"), "w").write("0123456789abcdef" * 187)
+open(os.path.join(bshare, "BWSF", "f2tail"), "w").write("\"\n")
+for _tok, _key, _donekey in (
+    ("a", "bc94e8915c85497d0f8113dc9b4301cc9c47111ecd53a0514488a472b2910b13",
+     "f8a5488b204e3ef8b700e5886730cc7bd688e41e199c7aa0f15818ece6cd3e41"),
+    ("b", "7f613c0d6c46e0d926db3c38538872513d97bc37cbe0c354bf251c6c192e1ad0",
+     "855ba6aa50ab85ad9cb62cd07104d2e358619c511c91f91a74bdd8e953e13008"),
+    ("c", "dcd5f12d5b0c122c04aad94515cb2ca37d6fc7f9e33d717c31b4239cd45365a9",
+     "10a035ed20e2d6202651082fbf53527524f7cf4f4f2690900ca21e0470909260"),
+    ("d", "12c87e47eeaae65592c50c0b1c1f016a8479d1b1c4a37f41337d4bce4957ae01",
+     "cbe8953967409f7fc24a4b3cb47abfe15e5db86142aacb1827b00c60c8bb0ba7"),
+):
+    os.makedirs(os.path.join(bshare, "SIG" + _tok), exist_ok=True)
+    open(os.path.join(bshare, "SIG" + _tok, "s.go"), "w").write(
+        "package demo\n\nfunc Signal() string { return \"signal-%s\" }\n" % _tok)
+    os.makedirs(os.path.join(bshare, "DONE" + _tok), exist_ok=True)
+    open(os.path.join(bshare, "DONE" + _tok, "s.go"), "w").write(
+        "package demo\n\nfunc Signal() string { return \"done-%s\" }\n" % _tok)
+    open(os.path.join(bshare, "SIGKEY" + _tok), "w").write(_key + "\n")
+    open(os.path.join(share, "SIGKEY" + _tok), "w").write(_key + "\n")
+    open(os.path.join(bshare, "DONEKEY" + _tok), "w").write(_donekey + "\n")
+    open(os.path.join(share, "DONEKEY" + _tok), "w").write(_donekey + "\n")
+# Alternate corpus: same paths, different bytes. Fault leg alternates corpora so
+# every push carries a real Change (`new` first pass, `modified` after), never an
+# up-to-date no-op with nothing in flight for kill to split (the vacuous-pass
+# degradation assert-b pins).
+os.makedirs(os.path.join(bshare, "FWS"), exist_ok=True)
+for _i in range(1, 3):
+    open(os.path.join(bshare, "FWS", "f%d.go" % _i), "w").write(
+        "package demo\n\nfunc FaultB%d() string { return \"fault-w%d\" }\n"
+        % (_i, _i))
+open(os.path.join(bshare, "SEQB"), "w").write("a\n")
+open(os.path.join(bshare, "SEQ"), "w").write("a\n")
+os.makedirs(os.path.join(bshare, "FLINT"), exist_ok=True)
+open(os.path.join(bshare, "AUTH.key"), "w").write(AUTH_KEY_HEX + "\n")
+open(os.path.join(bshare, "ALLOW-AB.TXT"), "w").write(
+    GUEST_KEY + "\n" + BGUEST_KEY + "\n")
+open(os.path.join(bshare, "FLINT", "TRUSTED.TXT"), "w").write(
+    "#v1\nkey=" + GUEST_KEY + " name=storelan\n"
+    "key=" + BGUEST_KEY + " name=m214c-b\n")
+open(os.path.join(bshare, "GRANTS.TXT"), "w").write(
+    "#v1 mode=enforce\n"
+    "GOBUILD.ELF\t*\tfile,memory,process,debug,net\n"
+    "GOCMDCOMPILE.ELF\t*\tfile,memory,process,debug,net\n"
+    "GOCMDLINK.ELF\t*\tfile,memory,process,debug,net\n"
+    "FLINTD.ELF\t*\tfile,memory,process,debug,net\n")
+# Tampered leg is BARE: refusal is expected, so happy-path `X || sleep 1 ; X`
+# would re-run every guaranteed failure. Judge pins `store: refuse elf_mismatch
+# HUBAPP.ELF` exactly once per JB2-DONE; retry made that unreachable — observed
+# 2 refusals per pass before this line was bare.
+open(os.path.join(bshare, "JB.SH"), "w").write(
+    "STORE.ELF install main --remote=10.0.0.2:4853 --channel=http://10.0.0.16:8080/DROPBAD\n"
+    "STORE.ELF install main --remote=10.0.0.2:4853 --channel=http://10.0.0.16:8080/DROP || sleep 1 ; STORE.ELF install main --remote=10.0.0.2:4853 --channel=http://10.0.0.16:8080/DROP\n"
+    "echo JB-DONE\n")
+# JB2.SH is the ADMIN half — the -u0 gosh the third client types:
+# consent needs CAP_PROC_ADMIN, which only the monitor's -u0 spawn
+# carries. The app then runs inside the same source'd script (the
+# install->consent->run ordering stays sequential inside one gosh each).
+open(os.path.join(bshare, "JB2.SH"), "w").write(
+    "STORE.ELF consent HUBAPP || STORE.ELF consent HUBAPP\n"
+    "HUBAPP.ELF || sleep 1 ; HUBAPP.ELF\n"
+    "echo JB2-DONE\n")
+
+# M214c (#3920) — vm-b direct sync: one bounded script per FLINTD phase, sourced
+# by foreground monitor `GOSH.ELF -c` so console bridge stays busy until marker;
+# next client queues with --retry-busy. Rotated per-iteration N keeps
+# `l$N`/`e$N`/`d$N` fresh although vm-b's store survives vgate_repeat.
+#
+# F1: after vm-a's announce burst ('flintd: advertise burst done'), discover,
+# clone/pull `main`, push `l<N>` fork the stale leg advances. `flint log` is B's
+# raw-history receipt; verify --all re-walks signatures against TRUSTED.TXT.
+open(os.path.join(bshare, "F1A.SH"), "w").write(
+    "set N=$(cat /host/SEQ)\n"
+    "echo $N > /host/CUR\n"
+    "if [ \"$N\" = \"a\" ]; then echo b > /host/SEQ; fi\n"
+    "if [ \"$N\" = \"b\" ]; then echo c > /host/SEQ; fi\n"
+    "if [ \"$N\" = \"c\" ]; then echo d > /host/SEQ; fi\n"
+    "FLINT.ELF clone 10.0.0.16:4748 main || sleep 1 ; FLINT.ELF clone 10.0.0.16:4748 main\n"
+    "FLINT.ELF pull --stream=main || sleep 1 ; FLINT.ELF pull --stream=main\n"
+    "FLINT.ELF log --stream=main\n"
+    "FLINT.ELF checkout --stream=main --dir=/host/BCLONE$N\n"
+    "FLINT.ELF checkout --stream=main --dir=/host/BSRC$N\n"
+    "echo VMB-F1A-DONE\n")
+open(os.path.join(bshare, "F1C.SH"), "w").write(
+    "set N=$(cat /host/CUR)\n"
+    "cat /host/BEDIT/a1.go > /host/BCLONE$N/a1.go\n"
+    "FLINT.ELF fork main l$N\n"
+    "FLINT.ELF init --name=bl$N --src=/host/BCLONE$N --stream=l$N\n"
+    "FLINT.ELF add /host/BCLONE$N/a1.go\n"
+    "FLINT.ELF commit --ws=bl$N -m \"b-line-1-$N\"\n"
+    "FLINT.ELF push --remote=10.0.0.16:4748 --stream=l$N || sleep 1 ; FLINT.ELF push --remote=10.0.0.16:4748 --stream=l$N\n"
+    "FLINTD.ELF --idle-exit=300 --auth-key=/host/AUTH.key --allow-author=/host/ALLOW-AB.TXT &\n"
+    "sleep 1\n"
+    "cat /host/BWSL/c.go > /host/BCLONE$N/c.go\n"
+    "FLINT.ELF add /host/BCLONE$N/c.go\n"
+    "FLINT.ELF commit --ws=bl$N -m \"b-line-pull-$N\"\n"
+    "echo VMB-PULLBACK-READY-$N\n"
+    "FLINT.ELF verify --all\n"
+    "echo VMB-F1-DONE\n")
+# F2: the stale push (vm-a advanced l<N> after phase 1), the pull that
+# catches main up, and the accepted `e<N>` push. The local l<N> log keeps
+# the refused sibling; that is the proof of a real head check, not a
+# client-side skip.
+open(os.path.join(bshare, "F2.SH"), "w").write(
+    "set N=$(cat /host/CUR)\n"
+    "GONETSTAT.ELF discover _flint._tcp\n"
+    "sleep 5\n"
+    "cat /host/BWSL/b.go > /host/BCLONE$N/b.go\n"
+    "FLINT.ELF add /host/BCLONE$N/b.go || true\n"
+    "FLINT.ELF commit --ws=bl$N -m \"b-line-2-$N\" || true\n"
+    "FLINT.ELF push --remote=10.0.0.16:4748 --stream=l$N\n"
+    "FLINT.ELF pull --stream=main || sleep 1 ; FLINT.ELF pull --stream=main\n"
+    "FLINT.ELF fork main e$N\n"
+    "FLINT.ELF init --name=be$N --src=/host/BWSE --stream=e$N\n"
+    "cat /host/BWSET/a.go>/host/BWSE/a.go\n"
+    "FLINT.ELF add --ws=be$N /host/BWSE/a.go\n"
+    "FLINT.ELF commit --ws=be$N -m \"b-edge-$N\"\n"
+    "FLINT.ELF push --remote=10.0.0.16:4748 --stream=e$N || sleep 1 ; FLINT.ELF push --remote=10.0.0.16:4748 --stream=e$N\n"
+    "FLINT.ELF ls-remote 10.0.0.16:4748\n"
+    "echo VMB-F2-DONE\n")
+# F3: main catches up to 1.<N>.2, then a fresh fork `d<N>` carries a
+# signed Change to a daemon whose allowlist is vm-a only.
+open(os.path.join(bshare, "F3.SH"), "w").write(
+    "set N=$(cat /host/CUR)\n"
+    "sleep 5\n"
+    "FLINT.ELF pull --stream=main || sleep 1 ; FLINT.ELF pull --stream=main\n"
+    "FLINT.ELF fork main d$N\n"
+    "FLINT.ELF init --name=bd$N --src=/host/BWSD --stream=d$N\n"
+    "cat /host/BWSDT/a.go>/host/BWSD/a.go\n"
+    "FLINT.ELF add --ws=bd$N /host/BWSD/a.go\n"
+    "FLINT.ELF commit --ws=bd$N -m \"b-denied-$N\"\n"
+    "FLINT.ELF push --remote=10.0.0.16:4748 --stream=d$N\n"
+    "echo VMB-F3-DONE\n")
+# F4: same push as uid_agent, where no flint-remote row binds. Client reads no
+# wire secret; daemon hello nonce leads client itself to refuse auth_required —
+# the card's literal line. Bare, not retry idiom: refusal is expected and retry
+# would print it twice.
+open(os.path.join(bshare, "F4.SH"), "w").write(
+    "set N=$(cat /host/CUR)\n"
+    "sleep 5\n"
+    "FLINT.ELF push --remote=10.0.0.16:4748 --stream=d$N\n"
+    "FLINT.ELF verify --all\n"
+    "FLINT.ELF ls-remote 10.0.0.16:4748\n"
+    "echo VMB-F4-DONE\n")
+
+# A private runner copy for vm-b — the same #3689 defense the harness gives
+# its own boots: a concurrent build + re-sign must not move the shared
+# binary out from under an in-flight VM.
+runner = os.path.join("host", "vm-runner", ".build", "release", "VMRunner")
+if not os.path.isfile(runner):
+    sys.exit("VMRunner missing (expected " + runner + ") - the build preamble should have produced it")
+bina = os.path.join(rd, "VMRunner-vmb")
+shutil.copy(runner, bina)
+os.chmod(bina, 0o755)
+
+# vm-b's own EFI vars: point --vars at a path that does not exist so the
+# runner mints a fresh VZEFIVariableStore (a 0-byte file is an unopenable
+# store — VZErrorDomain 2 "Could not open variableStore", observed).
+
+# vm-b boots NOW: binding the hub path first makes this runner the segment
+# owner. peer_watch scopes it to this gate invocation (the setup hook's
+# parent IS the gate process); --timeout 0 holds it until that kill.
+watch = os.path.join("user", "go", "browser", "peer_watch.py")
+ser_b = os.path.join(rd, "vm-serial-vmb.log")
+log = open(os.path.join(rd, "vmb-runner.log"), "wb")
+proc = subprocess.Popen(
+    [sys.executable, watch, str(os.getppid()),
+     bina,
+     "--overlay-base", os.path.join(repo, "artifacts", "disk.img"),
+     "--vars", os.path.join(rd, "efi-vars-vmb.bin"),
+     "--serial", ser_b,
+     "--virtio-fs", bshare,
+     # M217 (#3921): arm the queue-5 probe on vm-b's OWN share too. This
+     # is the launcher configuration vm-a has always had (the harness
+     # appends --cvc-file for its run); without it OWNERS.TXT never
+     # loads and no app-bound secret can bind on vm-b.
+     "--cvc-file", bshare,
+     "--net", os.path.join(rd, "vmb.cap"),
+     "--net-hub", os.path.join(rd, "nethub.sock"),
+     "--mac", "02:00:00:00:00:0b",
+     "--net-arp-respond", "10.0.0.2",
+     "--net-tcp-respond", "10.0.0.2:4853:relay",
+     "--net-tcp-respond-relay", "127.0.0.1:4853",
+     "--console-tcp", "127.0.0.1:24720",
+     "--timeout", "0"],
+    stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+log.close()
+open(os.path.join(rd, "vmb.pid"), "w").write(str(proc.pid) + "\n")
+
+# Honest bring-up bound: run a must not start while vm-b's boot state is
+# unknown — the prompt line proves the guest reached the monitor (the
+# client's typed legs need it), the owner line proves THIS runner hosts
+# the segment switch + its DHCP responder.
+deadline = time.time() + 180
+ok = False
+while time.time() < deadline:
+    if proc.poll() is not None:
+        break
+    try:
+        ser = open(ser_b, errors="replace").read()
+    except OSError:
+        ser = ""
+    if "virelai> " in ser:
+        ok = True
+        break
+    time.sleep(0.5)
+if not ok:
+    tail = ""
+    try:
+        tail = open(os.path.join(rd, "vmb-runner.log"), errors="replace").read()[-2000:]
+    except OSError:
+        pass
+    sys.exit("vm-b never reached the monitor prompt — two-runner bring-up "
+             "failed; runner rc=%s; tail: %s" % (proc.poll(), tail))
+log_text = open(os.path.join(rd, "vmb-runner.log"), errors="replace").read()
+if "this runner owns the segment hub" not in log_text:
+    sys.exit("vm-b is not the hub owner — first-runner-binds violated; "
+             "runner log tail: " + log_text[-2000:])
+
+# vm-b legs: dhcp, paced ARP settle + B->A ping train, then ONE GOSH whose children
+# browse/fetch sequentially.
+#
+# Settle is load-bearing: kernel learns peer MAC only from ARP reply to outstanding
+# solicitation; pending slot never lapses in a run, but first reply can take tens of
+# seconds after bind (observed 42 `net ping` attempts errored 'peer not in ARP table'
+# before resolution a minute later; another run learned .16 after ~20s pacer waits).
+# GOFETCH refuses unresolved peer ('no route ... resolve first'), so immediate post-
+# browse fetch fails cold B. Each cycle sends `net ping 10.0.0.2` first
+# (--net-arp-respond target never
+# answers, making monitor bounded wait a real ~1s), reopens .16 solicitation, then
+# pings it. Five cycles + paced browse sufficed on observed runs; echo client types
+# only after A logs fetch (vmb-ping-legs.txt), so trailing reply cannot fail run.
+# Browse runs after A burst per client --after boundary.
+#
+# Sequential GOSH children prevent fetch starting until GONETSTAT bounded window
+# closes and prints resolved service line — M206b residual acceptance (#3814). Async
+# monitor `exec` browse typed before fetch once raced it and could reach /healthz
+# before B folded answer. Children use own manifest words (GONETSTAT net+net-mdns;
+# GOFETCH net), JB.SH shape.
+#
+# Watchdog arms before dhcp: unanswered .99 solicitation keeps pending slot valid
+# for B's whole cross-run session. Observed dhcp-leg stall killed every pump
+# unanswered owed=0, reset never armed. Armed first, rxq stall-reset stays live
+# through dhcp/browse/install, where mid-transfer wedge would otherwise tear.
+legs = ["net arp 10.0.0.99", "net dhcp"] * 5
+legs += ["net arp 10.0.0.16", "net arp 10.0.0.2"]
+for _ in range(5):
+    legs += ["net ping 10.0.0.2", "net arp 10.0.0.16",
+             "net ping 10.0.0.16", "net", "net recv"]
+# The browse script's marker prints only when its last line runs; the typed
+# `source` line carries no marker, so no console-echo trick is needed.
+legs += ['exec GOSH.ELF -c "source /host/BROWSE.SH"']
+open(os.path.join(rd, "vmb-legs.txt"), "w").write("\n".join(legs) + "\n")
+
+# vm-b B->A echo: a SECOND run-a client gated on A's 'httpd: request /healthz'
+# (proof B resolved/used `10.0.0.16` for the health fetch). Monitor `exec` is
+# async; immediate ping raced GOFETCH ARP resolution, and cold A replies can trail
+# the paced train, so ping ran before `.16` entered B's table (`error: peer not
+# in ARP table`). Gated order is deterministic: discovery folded answer -> fetch
+# resolved/used .16 -> solicit/resolve (`is at`)/echo. Split marker prevents the
+# typed line's console echo matching.
+open(os.path.join(rd, "vmb-ping-legs.txt"), "w").write(
+    "net arp 10.0.0.16\n"
+    "net ping 10.0.0.16\n"
+    'exec GOSH.ELF -c "echo vmb-ping""-done"\n')
+
+# vm-b M206c legs, typed once A logs 'flint: push ': two async monitor execs.
+# Detached gosh loops paced/bounded `GOFETCH ... /keepalive`; uid_user gosh sources
+# JB.SH, whose sequential children are proven install shape (flint-remote secret
+# serves uid 1000). /keepalive prevents bound GOHTTPD hitting 30s AcceptConn expiry
+# mid-install: any served conn resets window; JA.SH restart loop covers publish gap only.
+#
+# Pacing/bounding required because one peer_watch vm-b spans vgate_repeat: line
+# re-enters SAME shell each iteration and loops stack. Unpaced
+# `while true; do GOFETCH ...; done` loops churn bounded
+# client-slot table against STORE's two conns (observed 2026-11-06: 200 keepalive
+# fetches, 6 EOFs, iteration-2/3 installs refused `store: refuse channel_missing`,
+# `/DROP*` GETs=0). `sleep 20` gives same 30s coverage at ~100x less socket churn;
+# 10-iteration (~200s) bound outlives one M206c leg without running through K=3.
+# Observed 2026-11-19 a-03 with three unbounded loops: `net: rxq reset n=89`,
+# A ARP repl=0, install channel_missing.
+#
+# Not /healthz: that marker gates A ARP/ping proof and B->A echo, meaning "vm-b
+# browse fetch landed". Stacked earlier keepalives firing /healthz made A's 21
+# pings arrive while B rxq stalled; observed 2026-11-19 a-02 A req=40/repl=11/
+# pong=0, B repl frozen 42. Any served path keeps window open, so /keepalive suffices.
+open(os.path.join(rd, "vmb-store-legs.txt"), "w").write(
+    "net arp 10.0.0.2\n"
+    "net\n"
+    "net arp 10.0.0.16\n"
+    "net\n"
+    "net arp 10.0.0.2\n"
+    'exec GOSH.ELF -c "for i in 1 2 3 4 5 6 7 8 9 10; do GOFETCH.ELF http://10.0.0.16:8080/keepalive ; sleep 20 ; done"\n'
+    'exec GOSH.ELF -c "source /host/JB.SH"\n'
+    "net recv\n")
+# M214c (#3920): one GOSH per FLINTD phase, typed by busy-retry client so sync
+# scripts never race store. Phase 4 auth: uid_agent (2000) lacks `flint-remote` row,
+# so same FLINT.ELF client is challenged and refuses auth_required. `exec -u2000`
+# only names principal; secret split, not renamed binary, makes it keyless (renamed
+# copies hit ambient floor, refused at exec — observed `refused:file_denied`). Phase
+# 1 splits clone/push/build/receipt because monitor shell lacks sleep/wait, job slots
+# are not synchronization (F1C backgrounds FLINTD; repeats can find slot 1 occupied/
+# reaped), and --retry-busy queues clients without choosing winner. Host chain watcher
+# waits for vm-b serial markers and launches each vgate-client after prior completion.
+# Compile is monitor-exec'd, never GOSH child (live-dev-loop task-cap rule). ORDER is
+# load-bearing: F1C leads because `l<N>` push must reach vm-a phase-1 daemon before
+# 30 idle seconds expire; compile alone burns about that long with wire silent
+# (observed 2026-12-01 F1A tick95, build OK tick125, push tick140 — create landed
+# phase 2; vm-a pull-back refused stream_missing). Build product is end-of-run
+# evidence with 120s assert grace, so trails push. gobuild `build OK ->` names
+# per-iteration product, avoiding another receipt session; observed 2026-12-01 a
+# third chained session starved F2/F4 past 180s connect budgets.
+open(os.path.join(rd, "vmb-f1a.txt"), "w").write(
+    'exec GOSH.ELF -c "source /host/F1A.SH"\n')
+open(os.path.join(rd, "vmb-f1build.txt"), "w").write(
+    "set N=$(cat CUR)\n"
+    "vf rm BCLONEAPP$N.ELF\n"
+    "vf rm BSRC$N/.BUILD/ERRORS.TXT\n"
+    "exec GOBUILD.ELF /host/BSRC$N -o /host/BCLONEAPP$N.ELF\n")
+open(os.path.join(rd, "vmb-f1c.txt"), "w").write(
+    'exec GOSH.ELF -c "source /host/F1C.SH"\n')
+
+# Chain watcher is host plumbing, not evidence: it never fabricates markers, only
+# types next input after guest printed prior completion. It counts VMB-F1A-DONE
+# because vm-b/serial span repeated iterations while run-a serial is fresh per
+# boot; disappearing run directory makes watcher exit rather than leak.
+f1chain = r'''import os, subprocess, sys, time
+rd, ser, client = sys.argv[1:4]
+addr = "127.0.0.1:24720"
+logpath = os.path.join(rd, "f1chain.log")
+
+def note(msg):
+    with open(logpath, "a") as f:
+        f.write(msg + "\n")
+
+def readser():
+    try:
+        with open(ser, errors="replace") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+def run_client(send_file, expect, timeout, out):
+    env = os.environ.copy()
+    env["RUN_DIR"] = rd
+    env["VG_TAG"] = "a"
+    env["VG_SER"] = os.path.join(rd, "vm-serial-a.log")
+    cmd = [sys.executable, client,
+           "--addr", addr,
+           "--connect-timeout", "180", "--retry-busy",
+           "--send-file", os.path.join(rd, send_file),
+           "--expect", expect,
+           "--timeout", str(timeout),
+           "--out", os.path.join(rd, out)]
+    rc = subprocess.run(cmd, env=env).returncode
+    note("client %s rc=%d" % (send_file, rc))
+    return rc
+
+seen = 0
+deadline = time.time() + 3 * 3600
+while time.time() < deadline and os.path.isdir(rd):
+    n = readser().count("VMB-F1A-DONE")
+    if n > seen:
+        seen = n
+        note("f1a completion %d observed" % n)
+        if run_client("vmb-f1c.txt", "VMB-F1-DONE", 300,
+                      "client-a-flint1.out") == 0:
+            run_client("vmb-f1build.txt", "gobuild: build OK ->", 300,
+                       "client-a-flint1build.out")
+    time.sleep(0.3)
+'''
+chain_path = os.path.join(rd, "f1chain.py")
+open(chain_path, "w").write(f1chain)
+chain_log = open(os.path.join(rd, "f1chain.out"), "wb")
+subprocess.Popen([sys.executable, chain_path, rd,
+                  os.path.join(rd, "vm-serial-vmb.log"),
+                  os.path.join(repo, "tools/lib/vgate-client.py")],
+                 stdout=chain_log, stderr=subprocess.STDOUT,
+                 start_new_session=True)
+chain_log.close()
+for _ph in (2, 3, 4):
+    open(os.path.join(rd, "vmb-f%d.txt" % _ph), "w").write(
+        'exec%s GOSH.ELF -c "source /host/F%d.SH"\n'
+        % (" -u2000" if _ph == 4 else "", _ph))
+
+# M217 (#3921) — vm-b supervised journey: two GOSH legs/one console session each,
+# gated on serial markers from DAEMON guest (desk markers reach console-bridge client
+# capture, not serial, so cannot gate next desk):
+#   SUP1  after burst, discover supervised instance, clone/pull vm-a stream, author
+#         signed fork, push back — ordinary journey.
+#   SUP2  fault leg immediately: clone vm-a `fv<N>`, push REAL multi-Change suffix in
+#         bounded train alternating /host/BWSF and /host/FWS byte variants of same
+#         paths, so every add is new-or-modified and every push carries bytes. A stage
+#         2 already launched SUPKILL.SH; lead lands inside train. Failed pushes print
+#         VMB-SUP-INTERRUPTED; post-restart retries finish stream. Post-restart pull
+#         either recovers verified complete suffix or refuses stream_torn
+#         (VMB-SUP-TORN) — no silent repair/fabricated success. Only then pull/verify
+#         vm-a advanced sv<N>; independent evidence after train prevents blob
+#         replication cost consuming killer's fixed lead.
+open(os.path.join(bshare, "SUP1.SH"), "w").write(
+    "set N=$(cat /host/SEQB)\n"
+    "echo $N > /host/CURB\n"
+    "GONETSTAT.ELF discover _flint._tcp\n"
+    "FLINT.ELF clone 10.0.0.16:4748 sv$N || sleep 1 ; FLINT.ELF clone 10.0.0.16:4748 sv$N\n"
+    "FLINT.ELF pull --stream=sv$N || sleep 1 ; FLINT.ELF pull --stream=sv$N\n"
+    "FLINT.ELF fork sv$N bsv$N || echo B-SUP-FORK-EXISTS\n"
+    "FLINT.ELF init --name=bwsv$N --src=/host/BWSL --stream=bsv$N || echo B-SUP-INIT-EXISTS\n"
+    "FLINT.ELF add /host/BWSL/a.go || true\n"
+    "FLINT.ELF commit --ws=bwsv$N -m \"b-sup-$N\" || echo B-SUP-COMMIT-UP-TO-DATE\n"
+    "FLINT.ELF push --remote=10.0.0.16:4748 --stream=bsv$N || sleep 1 ; FLINT.ELF push --remote=10.0.0.16:4748 --stream=bsv$N\n"
+    "FLINT.ELF verify --all\n"
+    "echo VMB-SUP-JOURNEY-DONE\n")
+open(os.path.join(bshare, "SUP2.SH"), "w").write(
+    "set N=$(cat /host/CURB)\n"
+    "set R=10.0.0.16:4748\n"
+    "FLINT.ELF clone $R fv$N || sleep 1 ; FLINT.ELF clone $R fv$N\n"
+    "FLINT.ELF fork fv$N bf$N || echo B-SUPF-FORK-EXISTS\n"
+    "FLINT.ELF init --name=bfw$N --src=/host/FW --stream=bf$N || echo B-SUPF-INIT-EXISTS\n"
+    "FLINT.ELF fork fv$N sg$N || echo B-SUPS-FORK-EXISTS\n"
+    "FLINT.ELF init --name=sgw$N --src=/host/SIG$N --stream=sg$N || echo B-SUPS-INIT-EXISTS\n"
+    "FLINT.ELF add --ws=sgw$N /host/SIG$N/s.go || true\n"
+    "FLINT.ELF commit --ws=sgw$N -m \"signal-$N\" || echo B-SUPS-COMMIT-UP-TO-DATE\n"
+    "cat /host/BWSF/f1.go>/host/FW/f1.go\n"
+    "FLINT.ELF add --ws=bfw$N /host/FW/f1.go || true\n"
+    "FLINT.ELF commit --ws=bfw$N -m \"fault-b1-1-$N\" || true\n"
+    "FLINT.ELF push --remote=$R --stream=bf$N || echo VMB-SUP-INTERRUPTED\n"
+    "sleep 1\n"
+    "cat /host/BWSF/f2head>/host/FW/f2.go\n"
+    "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do cat /host/BWSF/f2chunk>>/host/FW/f2.go;done\n"
+    "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do cat /host/BWSF/f2chunk>>/host/FW/f2.go;done\n"
+    "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do cat /host/BWSF/f2chunk>>/host/FW/f2.go;done\n"
+    "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do cat /host/BWSF/f2chunk>>/host/FW/f2.go;done\n"
+    "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do cat /host/BWSF/f2chunk>>/host/FW/f2.go;done\n"
+    "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do cat /host/BWSF/f2chunk>>/host/FW/f2.go;done\n"
+    "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do cat /host/BWSF/f2chunk>>/host/FW/f2.go;done\n"
+    "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do cat /host/BWSF/f2chunk>>/host/FW/f2.go;done\n"
+    "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do cat /host/BWSF/f2chunk>>/host/FW/f2.go;done\n"
+    "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do cat /host/BWSF/f2chunk>>/host/FW/f2.go;done\n"
+    "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do cat /host/BWSF/f2chunk>>/host/FW/f2.go;done\n"
+    "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do cat /host/BWSF/f2chunk>>/host/FW/f2.go;done\n"
+    "cat /host/BWSF/f2tail>>/host/FW/f2.go\n"
+    "echo \"//$N\">>/host/FW/f2.go\n"
+   "FLINT.ELF add --ws=bfw$N /host/FW/f2.go || true\n"
+    "FLINT.ELF commit --ws=bfw$N -m \"fault-b1-2-$N\" || true\n"
+    "FLINT.ELF push --remote=$R --stream=sg$N || echo VMB-SUP-SIGNAL-FAILED\n"
+    "FLINT.ELF push --remote=$R --stream=bf$N||echo VMB-SUP-INTERRUPTED\n"
+    "for i in 1 2; do cat /host/FWS/f$i.go>/host/FW/f$i.go;FLINT.ELF add --ws=bfw$N /host/FW/f$i.go||true;FLINT.ELF commit --ws=bfw$N -m \"fault-w1-$i-$N\"||true;FLINT.ELF push --remote=$R --stream=bf$N||echo VMB-SUP-INTERRUPTED;done\n"
+    "for t in 1 2 3 4 5 6 7 8 9 10; do FLINT.ELF push --remote=$R --stream=bf$N&&break;sleep 2;done\n"
+    "FLINT.ELF push --remote=$R --stream=bf$N&&echo VMB-SUP-RECOVERED||echo VMB-SUP-RETRY-FAILED\n"
+    "for t in 1 2 3 4 5 6 7 8 9 10; do FLINT.ELF pull --remote=$R --stream=bf$N&&break;sleep 2;done\n"
+    "FLINT.ELF pull --remote=$R --stream=bf$N||echo VMB-SUP-TORN\n"
+    "FLINT.ELF verify --remote=$R --stream=bf$N&&echo VMB-SUP-REMOTE-VERIFIED||echo VMB-SUP-REMOTE-VERIFY-FAILED\n"
+    "FLINT.ELF pull --stream=sv$N || sleep 1 ; FLINT.ELF pull --stream=sv$N\n"
+    "FLINT.ELF verify --all\n"
+    "cat /host/DONE$N/s.go>/host/SIG$N/s.go\n"
+    "FLINT.ELF add --ws=sgw$N /host/SIG$N/s.go || true\n"
+    "FLINT.ELF commit --ws=sgw$N -m \"done-$N\" || true\n"
+    "FLINT.ELF push --remote=$R --stream=sg$N || echo VMB-SUP-DONE-FAILED\n"
+    "echo VMB-SUP-VERIFIED\n"
+    "echo VMB-SUP-FAULT-DONE\n")
+for _n in (1, 2):
+    open(os.path.join(rd, "vmb-sup%d.txt" % _n), "w").write(
+        'exec GOSH.ELF -c "source /host/SUP%d.SH"\n' % _n)
+# Third leg file — the admin half, typed by the THIRD client once B's
+# good-install fetch prints on A's serial ('httpd: request
+# /DROP/main/HUBAPP.ELF'). --retry-busy holds it behind client-2's
+# session, so consent can only land after install's STORE.TXT write.
+open(os.path.join(rd, "vmb-consent-legs.txt"), "w").write(
+    'exec -u0 GOSH.ELF -c "source /host/JB2.SH"\n'
+    "net recv\n")
+
+# Host flintd on lane 4853 (127.0.0.1:4853 <-> 10.0.0.2:4853 via EACH runner's
+# --net-tcp-respond), live-dev-loop pattern, EMPTY store: vm-a's first push
+# `create`s main, later iterations answer 'push up to date'. Signed Changes are
+# trust plane; no guest FLINT server exists (M206 explicit non-goal), so canonical
+# remote is the host daemon both guests reach through their own runner.
+sys.path.insert(0, "tools/gate")
+import flintdlaunch
+flint_server, flintd = flintdlaunch.resolve_server()
+flintd_store = os.path.join(rd, "hubd-store")
+subprocess.check_call([flintd, "init", "--store=" + flintd_store])
+auth_key_file = flintdlaunch.write_auth_key(rd, AUTH_KEY_HEX)
+# port_guard leases lane 4853: LIVE same-spec sibling is refused by name (exit 3,
+# nothing signaled); dead hubd is reaped (#3909/#3731), unlike the old
+# `lsof -ti tcp:4853 | xargs kill -9` sweep.
+# check=True fails setup on refusal. No --auth-key: auth_required is live-dev-loop
+# scope; trust evidence here is clone Ed25519 verify + signed-release sha gate.
+flintd_proc, flintd_log = flintdlaunch.launch(
+    flintd, flintd_store, 4853, os.path.join(rd, "hubd.log"),
+    up_error="hubd did not come up on 127.0.0.1:4853 (see hubd.log)")
+
+# dropwatch for tampered channel B refuses by name: wait for A's published
+# /host/DROP/main/{release.go,HUBAPP.ELF} (settle poll, run-04 read-after-write
+# discipline), then drop DROPBAD — same release.go, ELF one byte flipped. Manifest
+# still verifies and sha gate alone yields `store: refuse elf_mismatch HUBAPP.ELF`.
+dropwatch = '''
+import os, shutil, sys, time
+share, logp = sys.argv[1], sys.argv[2]
+src = os.path.join(share, "DROP", "main")
+dst = os.path.join(share, "DROPBAD", "main")
+deadline = time.time() + 900
+def note(msg):
+    open(logp, "a").write(msg + "\\n")
+while time.time() < deadline:
+    try:
+        rel = os.path.join(src, "release.go")
+        elf = os.path.join(src, "HUBAPP.ELF")
+        if os.path.isfile(rel) and os.path.isfile(elf):
+            s1 = (os.path.getsize(rel), os.path.getsize(elf))
+            time.sleep(0.5)
+            if s1 != (os.path.getsize(rel), os.path.getsize(elf)):
+                continue
+            os.makedirs(dst, exist_ok=True)
+            shutil.copy(rel, os.path.join(dst, "release.go"))
+            b = bytearray(open(elf, "rb").read())
+            b[len(b) // 2] ^= 0xFF
+            open(os.path.join(dst, "HUBAPP.ELF"), "wb").write(bytes(b))
+            note("dropwatch: DROPBAD armed (" + str(len(b)) + "B ELF, 1 byte flipped)")
+            sys.exit(0)
+    except OSError:
+        pass
+    time.sleep(0.5)
+note("dropwatch: DROP/main never materialized — tamper leg will refuse "
+     "channel_missing instead of elf_mismatch")
+'''
+dw_path = os.path.join(rd, "dropwatch.py")
+open(dw_path, "w").write(dropwatch)
+dw_log = open(os.path.join(rd, "dropwatch-runner.log"), "wb")
+subprocess.Popen(
+    [sys.executable, dw_path, share, os.path.join(rd, "dropwatch.log")],
+    stdout=dw_log, stderr=subprocess.STDOUT, start_new_session=True)
+dw_log.close()
+
+print("vmb: runner pid=%d up, owns nethub.sock, prompt reached; "
+      "console-tcp 127.0.0.1:24720; hubd pid=%d on 127.0.0.1:4853; "
+      "dropwatch armed" % (proc.pid, flintd_proc.pid))
+# end setup-01
+# unit assert-a-python-01 lines=140
+import os, re, shutil, sys, time
+rd = os.environ["RUN_DIR"]
+suffix = os.environ.get("VIRELAI_GATE_SUFFIX", "")
+artifact_tag = "-" + os.environ.get("VG_TAG", "run") + suffix
+share_a = os.environ["VG_SHARE"]
+share_b = os.path.join(rd, "share-vmb")
+ser_b_path = os.path.join(rd, "vm-serial-vmb.log")
+deadline = time.time() + 120
+ser_b = ""
+while time.time() < deadline:
+    try:
+        ser_b = open(ser_b_path, errors="replace").read()
+    except OSError:
+        ser_b = ""
+    # The B->A echo legs are typed by a client gated on the browse marker,
+    # so they land AFTER the discover/fetch lines: wait for all three or a
+    # fast discover/fetch read would race the echo client and fail `need`.
+    if ("netstat: discover done" in ser_b and "fetch: done" in ser_b
+            and "net ping: echo request to 10.0.0.16 sent" in ser_b
+            and "gobuild: build OK ->" in ser_b):
+        break
+    time.sleep(0.5)
+# Artifacts FIRST: the run dir is deleted at gate_end, so both VMs' serials
+# + vm-b's runner stdout are lifted now — a failing leg below still leaves
+# the evidence on disk.
+os.makedirs("artifacts", exist_ok=True)
+if os.path.isfile(ser_b_path):
+    shutil.copy(ser_b_path, "artifacts/live-net-hub-serial-vmb%s.log" % artifact_tag)
+rlog_path = os.path.join(rd, "vmb-runner.log")
+if os.path.isfile(rlog_path):
+    shutil.copy(rlog_path, "artifacts/live-net-hub-run-vmb%s.txt" % artifact_tag)
+ser_a = open(os.environ["VG_SER"], errors="replace").read()
+resolved = ("netstat: discover service v206b._http._tcp.local "
+            "host=v206b.local port=8080 addr=10.0.0.16")
+need = [
+    "virelai> ",
+    "net: mac=02:00:00:00:00:0b",
+    "net: dhcp bound ip=10.0.0.17",
+    "net ping: echo request to 10.0.0.16 sent",
+    "netstat: discover _http._tcp.local",
+    "netstat: discover query _http._tcp.local",
+    resolved,
+    "netstat: discover done",
+    "fetch: connected",
+    "fetch: done",
+    '{"status":"ok","port":8080}',
+]
+missing = [n for n in need if n not in ser_b]
+if missing:
+    sys.exit("FAIL: vm-b serial missing legs: " + " | ".join(missing))
+cur = open(os.path.join(share_b, "CUR"), errors="replace").read().strip()
+if cur not in ("a", "b", "c"):
+    sys.exit("FAIL: vm-b iteration token is not pinned: %r" % cur)
+if ("gobuild: build OK -> /host/BCLONEAPP" + cur + ".ELF") not in ser_b:
+    sys.exit("FAIL: this iteration never built the cloned tree")
+if ("VMB-PULLBACK-READY-" + cur) not in ser_b:
+    sys.exit("FAIL: vm-b never advanced the pushed stream for vm-a's pull")
+clone_dir = os.path.join(share_b, "BCLONE" + cur)
+expect = {
+    "main.go": "package main\n\nfunc main() { println(A1(), A2()) }\n",
+    "a2.go": "package main\n\nfunc A2() string { return \"a2\" }\n",
+    "a1.go": "package main\n\nfunc A1() string { return \"a1-edited\" }\n",
+}
+for rel, want in expect.items():
+    try:
+        got = open(os.path.join(clone_dir, rel)).read()
+    except OSError as e:
+        sys.exit("FAIL: checked-out source missing %s: %s" % (rel, e))
+    if got != want:
+        sys.exit("FAIL: checked-out source %s differs from the signed bytes" % rel)
+app = os.path.join(share_b, "BCLONEAPP" + cur + ".ELF")
+if not os.path.isfile(app) or os.path.getsize(app) < 1024:
+    sys.exit("FAIL: GOBUILD product missing or implausibly small")
+errors = os.path.join(share_b, "BSRC" + cur, ".BUILD", "ERRORS.TXT")
+if not os.path.isfile(errors) or open(errors, "rb").read() != b"":
+    sys.exit("FAIL: GOBUILD diagnostics file missing or non-empty")
+pull_dir = os.path.join(share_a, "APULL" + cur)
+pulled = {
+    "a1.go": expect["a1.go"],
+    "c.go": "package demo\n\nfunc LineB3() string { return \"line-b3\" }\n",
+}
+for rel, want in pulled.items():
+    try:
+        got = open(os.path.join(pull_dir, rel)).read()
+    except OSError as e:
+        sys.exit("FAIL: vm-a pulled checkout missing %s: %s" % (rel, e))
+    if got != want:
+        sys.exit("FAIL: vm-a pulled source %s differs from vm-b's signed bytes" % rel)
+
+def ordered(text, first, second, where):
+    a = text.find(first)
+    b = text.find(second)
+    if a < 0 or b < 0 or a >= b:
+        sys.exit("FAIL: %s ordering: %r (at %d) must precede %r (at %d)"
+                 % (where, first, a, second, b))
+
+# A announced first, then answered the later query.
+ordered(ser_a, "httpd: advertise burst done", "httpd: mdns query _http._tcp.local", "vm-a burst/query")
+ordered(ser_a, "httpd: mdns query _http._tcp.local", "httpd: mdns answer v206b._http._tcp.local", "vm-a query/answer")
+if "httpd: mdns answer v206b._http._tcp.local addr=10.0.0.16 port=8080" not in ser_a:
+    sys.exit("FAIL: vm-a's answer line does not name the resolved identity")
+# B bound, browsed (after the burst by client construction), resolved the
+# service, and only then fetched.
+ordered(ser_b, "net: dhcp bound ip=10.0.0.17", "netstat: discover query _http._tcp.local", "vm-b bind/query")
+ordered(ser_b, "netstat: discover query _http._tcp.local", resolved, "vm-b query/resolved")
+ordered(ser_b, resolved, "fetch: connected", "vm-b resolved/fetch")
+ordered(ser_b, "netstat: discover done", "fetch: connected", "vm-b done/fetch")
+mdns_hits = [int(m) for m in re.findall(r"mdns=(\d+)", ser_b)]
+if not any(m >= 1 for m in mdns_hits):
+    sys.exit("FAIL: vm-b's rx_mdns never counted an mDNS frame from vm-a")
+print("vm-b mDNS evidence: query -> %s -> fetch; rx_mdns grew to %d"
+      % (resolved, max(mdns_hits)))
+# vm-b resolved vm-a's MAC — either print form counts (the direct `is at`
+# reply line or the table dump).
+if ("net arp: 10.0.0.16 is at 02:00:00:00:00:0a" not in ser_b
+        and "net arp: 10.0.0.16 -> 02:00:00:00:00:0a" not in ser_b):
+    sys.exit("FAIL: vm-b never resolved vm-a's MAC")
+# vm-b's own icmp counters after its pings: req>=1 + pong>=1 prove the
+# B->A echo round-trip on B's side.
+ms = re.findall(r"icmp=req=(\d+),repl=(\d+),pong=(\d+)", ser_b)
+if not ms or not any(int(r) >= 1 and int(p) >= 1 for r, _e, p in ms):
+    sys.exit("FAIL: vm-b icmp counters show no completed echo to vm-a: %r" % ms)
+# vm-a's counters must show BOTH directions: req>=1 (its own echoes) and
+# repl>=1 (it answered B's echoes) plus pong>=1 (B's replies observed).
+ser_a = open(os.environ["VG_SER"], errors="replace").read()
+ms = re.findall(r"icmp=req=(\d+),repl=(\d+),pong=(\d+)", ser_a)
+a_two_way = any(int(r) >= 1 and int(e) >= 1 and int(p) >= 1
+                for r, e, p in ms)
+if not a_two_way:
+    gm = re.search(
+        r"--- 10\.0\.0\.17 ping statistics ---\s+"
+        r"(\d+) packets transmitted, (\d+) packets received", ser_a)
+    a_goping = bool(gm and int(gm.group(2)) >= 1)
+    a_repl = any(int(e) >= 1 for _r, e, _p in ms)
+    if not (a_goping and a_repl):
+        sys.exit("FAIL: vm-a icmp counters do not show both directions: %r" % ms)
+rlog = open(os.path.join(rd, "vmb-runner.log"), errors="replace").read()
+if "this runner owns the segment hub" not in rlog:
+    sys.exit("FAIL: vm-b runner log lost the hub-owner line")
+print("vm-b serial + runner log kept in artifacts/; both directions observed")
+# end assert-a-python-01
+# unit assert-a-python-02 lines=133
+import glob, json, os, shutil, sys, time
+rd = os.environ["RUN_DIR"]
+suffix = os.environ.get("VIRELAI_GATE_SUFFIX", "")
+artifact_tag = "-" + os.environ.get("VG_TAG", "run") + suffix
+share_a = os.environ["VG_SHARE"]
+share_b = os.path.join(rd, "share-vmb")
+ser_a_path = os.environ["VG_SER"]
+deadline = time.time() + 60
+while True:
+    ser_a = open(ser_a_path, errors="replace").read()
+    flintd_starts = ser_a.count("flintd: listening port=4748")
+    flintd_advertises = ser_a.count("flintd: advertising hubflint._flint._tcp.local")
+    if "VMA-FA-DONE" in ser_a and flintd_starts >= 4 and flintd_advertises >= 4:
+        break
+    if time.time() >= deadline:
+        break
+    time.sleep(0.5)
+ser_b_path = os.path.join(rd, "vm-serial-vmb.log")
+ser_b = open(ser_b_path, errors="replace").read() if os.path.isfile(ser_b_path) else ""
+os.makedirs("artifacts", exist_ok=True)
+for n in (1, 2, 3, 4):
+    cap = os.path.join(rd, "client-a-flint%d.out" % n)
+    if os.path.isfile(cap):
+        shutil.copy(cap, "artifacts/live-net-hub-flint%d%s.out" % (n, artifact_tag))
+
+discovered = ("netstat: discover service hubflint._flint._tcp.local "
+              "host=hubflint.local port=4748 addr=10.0.0.16")
+if discovered not in ser_b:
+    sys.exit("FAIL: vm-b never resolved the FLINT advertisement: %r" % discovered)
+if "flint: clone ok" not in ser_b:
+    sys.exit("FAIL: vm-b serial has no successful clone")
+if "flint: pull ok" not in ser_b and "flint: pull up to date" not in ser_b:
+    sys.exit("FAIL: vm-b serial has no completed pull")
+if "flint: push ok" not in ser_b:
+    sys.exit("FAIL: vm-b serial has no accepted push")
+cur = open(os.path.join(share_b, "CUR"), errors="replace").read().strip()
+if "op=blob_read" not in ser_b:
+    sys.exit("FAIL: vm-b's pullback server never served a blob body")
+for line in ("flint: refuse stale_head", "flint: refuse author_not_allowed",
+             "flint: refuse auth_required"):
+    if line not in ser_b:
+        sys.exit("FAIL: vm-b serial lacks the literal client refusal %r" % line)
+for marker in ("VMB-F1-DONE", "VMB-F2-DONE", "VMB-F3-DONE", "VMB-F4-DONE"):
+    if marker not in ser_b:
+        sys.exit("FAIL: vm-b serial lacks phase marker " + marker)
+if "sig_invalid" in ser_b:
+    sys.exit("FAIL: vm-b verify --all found an invalid signature")
+# The server side is judged on THIS iteration's vm-a serial.
+need_a = [
+    "flintd: listening port=4748",
+    "flintd: advertising hubflint._flint._tcp.local port=4748",
+    "flintd: advertise burst done",
+    "flintd: mdns query _flint._tcp.local",
+    "flintd: mdns answer hubflint._flint._tcp.local addr=10.0.0.16 port=4748",
+    "flintd: refuse seq=",
+    "name=stale_head",
+    "name=author_not_allowed",
+    "flint: pull ok stream=l" + cur,
+    "flint: verify ",
+    "VMA-PULLBACK-OK-" + cur,
+    "VMA-FA-DONE",
+]
+missing = [x for x in need_a if x not in ser_a]
+if missing:
+    sys.exit("FAIL: vm-a serial missing FLINTD/sync lines: " + " | ".join(missing))
+if "flintd: advertise bind failed" in ser_a:
+    sys.exit("FAIL: a second :5353 owner was attempted in vm-a")
+if flintd_starts < 4 or flintd_advertises < 4:
+    sys.exit("FAIL: fewer than four staged FLINTD lifecycles on vm-a (%d listening starts, %d advertisements)" % (flintd_starts, flintd_advertises))
+if "sig_invalid" in ser_a:
+    sys.exit("FAIL: vm-a verify --all found an invalid signature")
+
+def load_streams(root):
+    out = {}
+    for p in glob.glob(os.path.join(root, "streams", "*.json")):
+        try:
+            rec = json.load(open(p))
+        except (OSError, ValueError):
+            continue
+        name, sid, head = rec.get("name"), rec.get("id"), rec.get("head")
+        logp = os.path.join(root, "streams", sid + ".jsonl")
+        log = open(logp, "rb").read() if os.path.isfile(logp) else b""
+        out[name] = (head, log)
+    return out
+
+a = load_streams(os.path.join(share_a, "FLINT"))
+b = load_streams(os.path.join(share_b, "FLINT"))
+if "main" not in a or "main" not in b:
+    sys.exit("FAIL: main stream missing from one side (a=%s b=%s)"
+             % (sorted(a), sorted(b)))
+if a["main"] != b["main"]:
+    sys.exit("FAIL: main head/raw history differs between the guests")
+if not a["main"][1]:
+    sys.exit("FAIL: main stream carries no raw signed history")
+# B's accepted push: same stream name, same head, byte-identical JSONL.
+edge = [n for n in b if n.startswith("e")]
+if not edge:
+    sys.exit("FAIL: vm-b has no accepted fork stream (e*)")
+if not any(n in a and a[n] == b[n] for n in edge):
+    sys.exit("FAIL: no accepted push has byte-identical history on both sides "
+             "(a=%s b=%s)" % (sorted(a), sorted(b)))
+# The stale leg: vm-a advanced the same stream, so heads differ while the
+# raw Change B pushed is still verbatim in vm-a's log.
+stale = [n for n in b if n.startswith("l") and n in a]
+if not stale:
+    sys.exit("FAIL: no stale-leg stream exists on both sides")
+healed = False
+for n in stale:
+    bhead, blog = b[n]
+    ahead, alog = a[n]
+    first = blog.split(b"\n", 1)[0] + b"\n"
+    if ahead != bhead and first in alog:
+        healed = True
+if not healed:
+    sys.exit("FAIL: stale leg did not leave an advanced head with B's raw Change")
+# The denied leg: B's signed Change exists only on B.
+denied = [n for n in b if n.startswith("d")]
+if not denied:
+    sys.exit("FAIL: vm-b has no denied fork stream (d*)")
+ok_denied = False
+for n in denied:
+    bhead, blog = b[n]
+    if not blog:
+        continue
+    first = blog.split(b"\n", 1)[0] + b"\n"
+    ahead, alog = a.get(n, (None, b""))
+    if first not in alog:
+        ok_denied = True
+if not ok_denied:
+    sys.exit("FAIL: the author-refused Change reached vm-a's store")
+print("m214c: discovered %s; main bytes equal (%d B); accepted push bytes "
+      "equal; stale advanced with B's raw Change; denied Change stayed on B"
+      % (discovered, len(a["main"][1])))
+# end assert-a-python-02
+# unit assert-a-python-03 lines=87
+import hashlib, os, re, sys, time
+rd = os.environ["RUN_DIR"]
+ser_b_path = os.path.join(rd, "vm-serial-vmb.log")
+bshare = os.path.join(rd, "share-vmb")
+deadline = time.time() + 120
+ser_b = ""
+while time.time() < deadline:
+    try:
+        ser_b = open(ser_b_path, errors="replace").read()
+    except OSError:
+        ser_b = ""
+    n = ser_b.count("JB2-DONE")
+    if n >= 1 and ser_b.count("store: refuse elf_mismatch HUBAPP.ELF") >= n:
+        break
+    time.sleep(0.5)
+n_jb = ser_b.count("JB2-DONE")
+if n_jb < 1:
+    sys.exit("FAIL: vm-b serial shows no completed JB.SH pass")
+need = [
+    "store: install main",
+    "store: remote 10.0.0.2:4853",
+    "flint: clone ok",
+    "store: verified main",
+    "store: grant propose HUBAPP.ELF words=file,memory,process,debug,net",
+    "store: consent HUBAPP.ELF",
+    "store: grant written name=HUBAPP.ELF words=file,memory,process,debug,net",
+    "hubapp: m206c-ok",
+]
+missing = [x for x in need if x not in ser_b]
+if missing:
+    sys.exit("FAIL: vm-b serial missing store legs: " + " | ".join(missing))
+n_ref = ser_b.count("store: refuse elf_mismatch HUBAPP.ELF")
+if n_ref != n_jb:
+    sys.exit("FAIL: %d elf_mismatch refusals for %d JB passes" % (n_ref, n_jb))
+n_ok = ser_b.count("store: install ok HUBAPP.ELF") + \
+    ser_b.count("store: already installed HUBAPP.ELF")
+if n_ok < n_jb:
+    sys.exit("FAIL: only %d successful installs for %d JB passes" % (n_ok, n_jb))
+for bad in ("store: refuse key_unknown", "flint: refuse key_unknown",
+            "store: refuse remote_missing", "store: refuse caps_",
+            "store: refuse release_mismatch", "store: refuse eacces",
+            "store: refuse channel_missing", "store: refuse sync_failed"):
+    if bad in ser_b:
+        sys.exit("FAIL: unexpected refusal on vm-b serial: " + bad)
+
+# Host-side receipts on vm-b's share.
+apps = open(os.path.join(bshare, "APPS.TXT"), errors="replace").read() \
+    if os.path.isfile(os.path.join(bshare, "APPS.TXT")) else ""
+if "HUBAPP.ELF" not in apps:
+    sys.exit("FAIL: vm-b APPS.TXT has no HUBAPP.ELF row")
+state = open(os.path.join(bshare, "STORE.TXT"), errors="replace").read() \
+    if os.path.isfile(os.path.join(bshare, "STORE.TXT")) else ""
+if "name=HUBAPP.ELF" not in state \
+        or "caps=file,memory,process,debug,net" not in state:
+    sys.exit("FAIL: vm-b STORE.TXT lost the install or the ask: %r" % state)
+secrets = open(os.path.join(bshare, "SECRETS.TXT")).read()
+# M214c (#3920): vm-b now signs its own sync Changes, so it MUST carry an
+# agent-sign seed — its own RFC 8032 TEST 2 seed, never vm-a's. That is
+# the trust split this card preserves: B can author its own history, but
+# it cannot forge vm-a's release, and B's TRUSTED pins both publishers.
+if "agent-sign" not in secrets:
+    sys.exit("FAIL: vm-b SECRETS.TXT lost its own agent-sign seed")
+if "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb" not in secrets:
+    sys.exit("FAIL: vm-b agent-sign is not the distinct TEST 2 seed")
+if "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60" in secrets:
+    sys.exit("FAIL: vm-b holds vm-a's signing seed")
+trusted_b = open(os.path.join(bshare, "FLINT", "TRUSTED.TXT")).read()
+for k in ("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+          "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"):
+    if k not in trusted_b:
+        sys.exit("FAIL: vm-b TRUSTED.TXT is missing a publisher key " + k[:16])
+m = re.search(r"store: published HUBAPP 1\.0\.0 sha256=([0-9a-f]{64})",
+              open(os.environ["VG_SER"], errors="replace").read())
+if not m:
+    sys.exit("FAIL: no published sha256 on vm-a's serial")
+have = hashlib.sha256(
+    open(os.path.join(bshare, "HUBAPP.ELF"), "rb").read()).hexdigest()
+if have != m.group(1):
+    sys.exit("FAIL: installed HUBAPP.ELF sha %s != published %s"
+             % (have, m.group(1)))
+grants = open(os.path.join(bshare, "GRANTS.TXT")).read()
+rows = [l for l in grants.splitlines() if l and not l.startswith("#")]
+want_row = "HUBAPP.ELF\t" + have + "\tfile,memory,process,debug,net"
+if want_row not in rows:
+    sys.exit("FAIL: consent wrote no hash-bound row: %r" % rows)
+print("m206c: %d JB pass(es) — elf_mismatch x%d, install ok, consent row "
+      "landed, app ran; sha256=%s" % (n_jb, n_ref, have[:16]))
+# end assert-a-python-03
+# unit assert-a-python-04 lines=87
+import json, os, pathlib, subprocess, sys
+rd = os.environ["RUN_DIR"]
+share = pathlib.Path(os.environ["VG_SHARE"])
+bshare = pathlib.Path(rd) / "share-vmb"
+
+shipped = pathlib.Path("user/go/init/SERVICES.JSON").read_bytes()
+m = json.loads(shipped)
+row = [s for s in m["services"] if s["name"] == "flintd"]
+if len(row) != 1:
+    sys.exit("FAIL: the shipped manifest has no single flintd row")
+if row[0].get("enabled") is not False:
+    sys.exit("FAIL: the shipped flintd row is not disabled by default")
+if row[0].get("class") != "on-demand":
+    sys.exit("FAIL: the shipped flintd row is not on-demand")
+(share / "INIT").mkdir(exist_ok=True)
+(share / "INIT/SERVICES.JSON").write_bytes(shipped)
+enabled = json.loads(shipped)
+for s in enabled["services"]:
+    if s["name"] == "flintd":
+        s["enabled"] = True
+(share.parent / "INIT-ENABLED.JSON").write_text(json.dumps(enabled))
+(share / "SETTINGS.TXT").write_text("#v2\nwm=gotabwm\n")
+try:
+    (share / "SUPPID").unlink()
+except FileNotFoundError:
+    pass
+
+def rotate(p):
+    v = p.read_text().strip() if p.is_file() else "a"
+    p.write_text({"a": "b", "b": "c", "c": "d"}.get(v, v) + "\n")
+
+rotate(share / "SEQB")
+rotate(bshare / "SEQB")
+
+watch = '''import os, re, shutil, sys, time
+ser, share, enabled, pidpath = sys.argv[1:5]
+def note(msg):
+    # The pid file must live in the share (the guest reads it); the host
+    # log belongs beside the run dir, never inside the guest's filesystem.
+    open(os.path.join(os.path.dirname(os.path.dirname(pidpath)),
+                      "supswitch.log"), "a").write(msg + "\\n")
+seen_opt = False
+deadline = time.time() + 900
+while time.time() < deadline:
+    try:
+        s = open(ser, errors="replace").read()
+    except OSError:
+        s = ""
+    m = re.search(r"svc: start name=flintd pid=(\\d+)", s)
+    if m and not os.path.exists(pidpath):
+        open(pidpath, "w").write(m.group(1) + "\\n")
+        note("switch: supervisor start recorded pid=" + m.group(1))
+    if (not seen_opt) and "VMA-SUP-OPTOUT" in s:
+        seen_opt = True
+        shutil.copyfile(enabled, os.path.join(share, "INIT", "SERVICES.JSON"))
+        note("switch: enabled copy of the shipped row written (ordinary reload)")
+        # Keep watching for the pid: the reload needs a tick to start it.
+        grace = time.time() + 120
+        while time.time() < grace:
+            try:
+                s2 = open(ser, errors="replace").read()
+            except OSError:
+                s2 = ""
+            m2 = re.search(r"svc: start name=flintd pid=(\\d+)", s2)
+            if m2:
+                open(pidpath, "w").write(m2.group(1) + "\\n")
+                note("switch: supervised flintd pid=" + m2.group(1))
+                sys.exit(0)
+            time.sleep(0.25)
+        note("switch: no supervised flintd start after opt-in")
+        sys.exit(1)
+    time.sleep(0.25)
+note("switch: VMA-SUP-OPTOUT never observed")
+sys.exit(1)
+'''
+(share.parent / "supswitch.py").write_text(watch)
+log = open(os.path.join(rd, "supswitch.out"), "wb")
+tag = os.environ.get("VG_TAG", "a")
+suffix = tag[1:] if tag.startswith("a") else ""
+subprocess.Popen([sys.executable, str(share.parent / "supswitch.py"),
+                  os.path.join(rd, "vm-serial-b" + suffix + ".log"), str(share),
+                  str(share.parent / "INIT-ENABLED.JSON"),
+                  str(share / "SUPPID")],
+                 stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+log.close()
+print("m217: staged the shipped manifest (flintd disabled) + the marker-driven "
+      "opt-in switch for run b; token rotated")
+# end assert-a-python-04
+# unit assert-b-python-01 lines=220
+import json, os, pathlib, shutil, sys
+rd = os.environ["RUN_DIR"]
+share = pathlib.Path(os.environ["VG_SHARE"])
+bshare = pathlib.Path(rd) / "share-vmb"
+suffix = os.environ.get("VIRELAI_GATE_SUFFIX", "")
+artifact_tag = "-" + os.environ.get("VG_TAG", "run") + suffix
+ser = open(os.environ["VG_SER"], errors="replace").read()
+ser_b_path = os.path.join(rd, "vm-serial-vmb.log")
+ser_b = open(ser_b_path, errors="replace").read() if os.path.isfile(ser_b_path) else ""
+os.makedirs("artifacts", exist_ok=True)
+if os.path.isfile(ser_b_path):
+    shutil.copyfile(ser_b_path, "artifacts/live-net-hub-serial-vmb%s.log" % artifact_tag)
+rlog_path = os.path.join(rd, "vmb-runner.log")
+if os.path.isfile(rlog_path):
+    shutil.copyfile(rlog_path, "artifacts/live-net-hub-run-vmb%s.txt" % artifact_tag)
+for n in (1, 2):
+    p = os.path.join(rd, "client-b-sup%d.out" % n)
+    if os.path.isfile(p):
+        shutil.copyfile(p, "artifacts/live-net-hub-sup%d%s.out" % (n, artifact_tag))
+
+fail = []
+# --- the default boot owns no FLINTD ---------------------------------------
+if "init: seated" not in ser or "VMA-SUP-OPTOUT" not in ser:
+    sys.exit("FAIL: run b serial has no seated boot or opt-in marker")
+seat = ser.index("init: seated")
+opt = ser.index("VMA-SUP-OPTOUT")
+if seat > opt:
+    fail.append("the opt-in marker preceded the seated boot")
+boot_seg = ser[:opt]
+if "FLINTD" in boot_seg:
+    fail.append("the default boot named FLINTD before the opt-in")
+for line in boot_seg.splitlines():
+    if line.startswith("svc: start") and "name=seat" not in line:
+        fail.append("a non-seat service started before the opt-in: " + line)
+first_start = ser.find("svc: start name=flintd")
+reload_at = ser.find("init: reload applied")
+if first_start < 0 or reload_at < 0 or reload_at > first_start:
+    fail.append("flintd did not start from the post-reload manifest")
+
+# --- the supervisor's own lifecycle: start -> 137 -> backoff -> start ------
+import re
+starts = re.findall(r"svc: start name=flintd pid=(\d+) t_ns=(\d+)", ser)
+if len(starts) < 2:
+    fail.append("only %d supervised flintd start(s) - the kill was not "
+                "followed by a restart" % len(starts))
+else:
+    pids = [p for p, _ in starts]
+    if len(set(pids)) != len(pids):
+        fail.append("the supervised restart reused a pid: %r" % pids)
+    kill_pid = re.search(r"VMA-SUP-KILL-PID=(\d+)", ser)
+    if not kill_pid:
+        fail.append("no recorded kill pid")
+    elif kill_pid.group(1) != pids[0]:
+        fail.append("kill pid %s is not the supervisor's first pid %s"
+                    % (kill_pid.group(1), pids[0]))
+    seg = ser[ser.index("VMA-SUP-KILL-PID="):]
+    for s in ("svc: exit name=flintd status=137",
+              "svc: backoff name=flintd k=",
+              "svc: start name=flintd pid="):
+        if s not in seg:
+            fail.append("post-kill supervisor receipt missing: " + s)
+    if "flintd: idle exit" in seg:
+        fail.append("the supervised daemon used the optional idle exit")
+
+# Same supervised pid must survive bounded accept expiry (stage 2's deliberate
+# 40 s idle) and serve vm-b's later pull. Any pre-kill exit means timeout ended
+# the service.
+if "VMA-SUP-KILL-PID=" in ser:
+    pre = ser[:ser.index("VMA-SUP-KILL-PID=")]
+    if "svc: exit name=flintd" in pre:
+        fail.append("the daemon exited before the kill (the idle accept "
+                    "timeout was not treated as routine)")
+    if pre.count("flintd: accepted") < 3:
+        fail.append("the supervised daemon served fewer than three "
+                    "connections before the kill")
+
+# Desk evidence: console bridge hands guest output to attached client, so on this
+# leg bytes arrive in client captures, not spawned runner serial. Both are guest
+# output; judging text is desk captured console (plus serial where runner mirrored
+# it on other legs). Covers real discovery, journey, interrupted push.
+desk = ser_b
+for _n in (1, 2):
+    _p = os.path.join(rd, "client-b-sup%d.out" % _n)
+    if os.path.isfile(_p):
+        desk += open(_p, errors="replace").read()
+if not re.search(r"netstat: discover service flint\._flint\._tcp\.local "
+                 r"host=flint\.local port=4748 addr=10\.0\.0\.16", desk):
+    fail.append("the desk never resolved the supervised instance")
+for s in ("flint: clone ok", "flint: push ", "flint: pull ",
+          "flint: verify ", "VMB-SUP-JOURNEY-DONE", "VMB-SUP-VERIFIED",
+          "VMB-SUP-INTERRUPTED", "VMB-SUP-FAULT-DONE"):
+    if s not in desk:
+        fail.append("the desk's console never showed: " + s)
+if "sig_invalid" in desk:
+    fail.append("a signature failed to verify on the desk")
+if not re.search(r"flint: pull ok stream=sv[^\n]* changes=1", desk):
+    fail.append("the desk never pulled vm-a's real sv advance")
+i_fail = desk.find("VMB-SUP-INTERRUPTED")
+i_done = desk.find("VMB-SUP-FAULT-DONE")
+if i_fail < 0 or i_done < 0 or i_fail > i_done:
+    fail.append("the interrupted push is not recorded before the fault leg "
+                "completed")
+if "VMB-SUP-TORN" in desk and "flint: refuse stream_torn" not in desk:
+    fail.append("VMB-SUP-TORN appeared without a stream_torn refusal")
+# The leg states its real recovery outcome: a push the restarted daemon
+# served, or an honest failure. It may not report both, and it may not
+# stay silent.
+recovered = "VMB-SUP-RECOVERED" in desk
+retry_failed = "VMB-SUP-RETRY-FAILED" in desk
+if recovered and retry_failed:
+    fail.append("the fault leg reported both recovery and failure")
+if not recovered and not retry_failed:
+    fail.append("the fault leg never reported its recovery outcome")
+# No premature success: inside the desk's own stream the outcome and the
+# completion marker follow the interruption that the kill caused.
+for _m, _txt in (("VMB-SUP-RECOVERED", "recovery"),
+                 ("VMB-SUP-RETRY-FAILED", "failed recovery")):
+    _i = desk.find(_m)
+    if _i >= 0 and i_fail >= 0 and _i < i_fail:
+        fail.append("the leg reported " + _txt + " before the interruption")
+# Kill must split REAL sync: fault train stages new bytes first pass and modified
+# bytes next two (/host/BWSF,/host/FWS same paths), each push carrying a Change to
+# bf<N>. Up-to-date no-ops leave nothing in flight; this assertion prevents a
+# vacuous fault-leg pass.
+add_re = r"flint: add files=1 new=(\d+) modified=(\d+)"
+real_adds = sum(int(m.group(1)) + int(m.group(2))
+                for m in re.finditer(add_re, desk))
+push_re = r"flint: push ok stream=bf[^\n]* changes=([0-9]+)"
+fault_changes = sum(int(m.group(1)) for m in re.finditer(push_re, desk))
+pre_fault_changes = sum(int(m.group(1)) for m in re.finditer(
+    push_re, desk[:i_fail if i_fail >= 0 else 0]))
+if real_adds < 4:
+    fail.append("the fault leg staged no real byte changes")
+if pre_fault_changes < 1:
+    fail.append("no real fault-train Change was pushed before the interruption")
+# Recovery means every train Change eventually reached the server. An honest
+# failed recovery may have fewer; requiring all four in that outcome would
+# make the accepted failure mode impossible.
+if recovered and fault_changes < 4:
+    fail.append("the recovered fault leg did not sync every real Change")
+remote_verified = "VMB-SUP-REMOTE-VERIFIED" in desk
+remote_verify_failed = "VMB-SUP-REMOTE-VERIFY-FAILED" in desk
+if remote_verified and remote_verify_failed:
+    fail.append("the fault leg reported both remote verification outcomes")
+if not remote_verified and not remote_verify_failed:
+    fail.append("the fault leg never ran its remote verification outcome")
+if recovered and not remote_verified:
+    fail.append("the recovered fault stream was not verified on the remote")
+
+# --- the store outcome is honest: complete-and-verified, or stream_torn ----
+n_token = (share / "SEQB").read_text().strip()
+def record(root, name):
+    streams = root / "FLINT" / "streams"
+    for p in streams.glob("*.json"):
+        try:
+            rec = json.loads(p.read_text())
+        except (OSError, ValueError):
+            continue
+        if rec.get("name") == name:
+            logp = streams / (rec.get("id", "") + ".jsonl")
+            body = logp.read_bytes() if logp.is_file() else b""
+            return rec, body
+    return None, b""
+
+rec, body = record(share, "bf" + n_token)
+complete = False
+if rec is None:
+    fail.append("vm-a's supervised store has no fault stream bf%s" % n_token)
+else:
+    lines = body.split(b"\n")
+    complete = bool(lines) and lines[-1] == b""
+    if complete:
+        lines = lines[:-1]
+    parsed = []
+    for ln in lines:
+        try:
+            parsed.append(json.loads(ln))
+        except ValueError:
+            complete = False
+            break
+    if complete and parsed:
+        if not all(c.get("id") for c in parsed):
+            fail.append("a recovered Change has no id")
+        elif rec.get("head") != parsed[-1].get("id"):
+            fail.append("the recovered fault log's last Change is not the "
+                        "recorded head")
+    elif complete:
+        fail.append("the fault stream holds no Change at all")
+    elif "flint: refuse stream_torn" not in ser_b and not retry_failed:
+        fail.append("the fault log is torn but vm-b reported neither "
+                    "stream_torn nor a failed recovery (no silent repair)")
+    if recovered and not complete:
+        fail.append("the leg claimed recovery but the fault log is torn")
+if not any("flint: verify " in l for l in ser.splitlines()):
+    fail.append("vm-a never verified the supervised store")
+
+# vgate_repeat reuses this armed share. Opt-in copy is run-b evidence only; leaving
+# it enabled makes next cold boot INIT autostart FLINTD beside GOHTTPD, racing the
+# single :5353 owner (observed `flintd: advertise bind failed` a-02/a-03). Restore
+# byte-exact shipped manifest after supervised evidence, before next iteration.
+try:
+    (share / "SETTINGS.TXT").write_text("#v2\nwm=none\n")
+    (share / "INIT/SERVICES.JSON").write_bytes(
+        pathlib.Path("user/go/init/SERVICES.JSON").read_bytes())
+    (share / "SUPPID").unlink()
+except FileNotFoundError:
+    pass
+except OSError as e:
+    fail.append("could not restore the run-a boot contract after run b: %s" % e)
+
+if fail:
+    sys.exit("FAIL: m217 supervised journey:\n  " + "\n  ".join(fail))
+print("m217: default boot n=1 (seat only, no FLINTD); opt-in reload started "
+      "flintd; kill of pid %s -> status=137 -> backoff k=1 -> restart; "
+      "vm-b cloned/pulled/pushed/verified; fault stream bf%s is %s and the "
+      "leg reported %s"
+      % (starts[0][0] if starts else "?", n_token,
+         "complete and remote-verified" if complete and remote_verified
+         else "honestly torn",
+         "recovery" if recovered else "an honest failed recovery"))
+# end assert-b-python-01

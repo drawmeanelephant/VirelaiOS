@@ -1,55 +1,18 @@
-# live-trust-grants.spec -- ADR 0054 Part II (M113c, issue #2419): the
-# kernel grant table live on VZ, on one share with a host-seeded
-# `GRANTS.TXT` (secret-class by construction, like SECRETS.TXT):
-#
-#   * CONFINE.BIN — a byte-identical TCP.BIN under a confined wildcard
-#     row (`file` only): its slot-80-adjacent socket path emits
-#     `audit:net_denied` receipts AND the connect still lands — audit
-#     mode records a would-be denial, it does not refuse.
-#   * GRANTD.BIN — the same bytes granted `file,net`: the socket path is
-#     unchanged (no net denial) while `debug` is still denied — the
-#     narrowing is word-scoped, not app-scoped.
-#   * TCP.BIN — a hash-bound row whose sha256 does not match the file:
-#     the measured exec refuses `grant_stale` and no process is born
-#     (a swapped ELF is no longer the granted image).
-#   * BOUND.BIN (M116a #2467) — the matching half: a hash-bound row whose
-#     sha256 is the staged file's real digest BINDS — the measured exec
-#     applies the row's mask (net granted, debug denied, connect lands).
-#   * GRANTS.TXT itself — denied at BOTH seams: the monitor's `vf cat`
-#     and the EL0 file ABI (TOOL.BIN `head` reads nothing; ASM.BIN
-#     cannot take it as an output path — a non-owner write is refused).
-#
-# The rows key the RECORDED image name, so same-bytes copies are the
-# experiment's controlled variable.
+# live-trust-grants.spec — live grant-table behavior over host-seeded GRANTS.TXT rows.
+# Audit mode is the key invariant: confined net use must emit audit:net_denied yet still
+# connect; audit records a would-be denial rather than refusing.
+# Granted narrowing is word-scoped, not app-scoped: net may pass while debug stays denied.
+# Hash rows are measured-exec binding checks: mismatched bytes refuse grant_stale before a
+# process is born; matching bytes bind and apply the row mask.
+# GRANTS.TXT itself must be unreadable/unwritable through both monitor and EL0 file seams.
+# Rows key the recorded image name, so byte-identical copies are the controlled variable.
+
 vgate_name live-trust-grants "#2419 M113c: GRANTS.TXT secret-class + measured exec + word-gate audit receipts on VZ"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_fmt kernel/src/*.zig user/src/*.zig build.zig
 
-vgate_setup_python <<'PY'
-import hashlib, os, shutil
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(share, "TCP.BIN")
-for dst in ("CONFINE.BIN", "GRANTD.BIN", "BOUND.BIN"):
-    shutil.copyfile(src, os.path.join(share, dst))
-# The user-grant table. `#v1` with no mode field = audit (the ship
-# posture). `1`*64 is a valid-looking sha256 that cannot be TCP.BIN's —
-# a stale hash-bound row, refused by name at exec. BOUND.BIN's row pins
-# the staged file's real digest — the binding half a non-`*` row owes.
-bound_sha = hashlib.sha256(open(os.path.join(share, "BOUND.BIN"), "rb").read()).hexdigest()
-open(os.path.join(share, "GRANTS.TXT"), "w").write(
-    "#v1\n"
-    "CONFINE.BIN\t*\tfile\n"
-    "GRANTD.BIN\t*\tfile,net\n"
-    "TCP.BIN\t" + "1" * 64 + "\tnet\n"
-    "BOUND.BIN\t" + bound_sha + "\tfile,net\n"
-)
-# ASM.BIN only reaches its output-open after a source assembles, so the
-# write leg needs one trivial real file.
-open(os.path.join(share, "PROG.S"), "w").write("_start:\n  svc #0\n")
-print("grant fixtures ok")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-trust-grants.pyar setup-01
 
 vgate_file script-01.txt <<'EOF'
 vf cat GRANTS.TXT

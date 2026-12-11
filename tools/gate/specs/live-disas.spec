@@ -10,23 +10,7 @@ vgate_repeat 1 BOOTS
 # block (2 KiB) must fit inside the content's last page (exec.zig
 # argv_va_for), so content sizes in the (2048, 4096) mod-4096 window
 # refuse with 'no_args_room'. Pad the staged copy with load-inert zeros.
-vgate_setup_python <<'PY'
-import os, struct
-p = os.path.join(os.environ["RUN_DIR"], "share", "DISAS.BIN")
-# image_size (u64 at offset 16 of the DSK1 header) covers the 24-byte
-# header + content — the loader reads the field, so the pad must write it
-# AND extend the file, or the zeros are invisible.
-size = os.path.getsize(p)
-content = size - 24
-if 2048 < content % 4096:
-    want = (content // 4096 + 1) * 4096 + 8 + 24
-    with open(p, "r+b") as f:
-        f.seek(16)
-        f.write(struct.pack("<Q", want))
-        f.truncate(want)
-    size = os.path.getsize(p)
-print("live-disas: DISAS.BIN argv-pad check, size=%d" % size)
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-disas.pyar setup-01
 
 vgate_file script.txt <<'EOF'
 write PROG.S '_start:;mov x8, 3;mov x0, 71;svc 0'
@@ -50,4 +34,3 @@ vgate_assert 01 serial-count 'movz x8, #3' 1
 vgate_assert 01 serial-count 'svc #0' 1
 vgate_assert 01 serial-count 'tasks user-exec exited status=71' 1
 vgate_assert 01 serial-exact 'rx-disas-ok' 1
-vgate_assert 01 serial-absent '[EXC] parking:'

@@ -1,0 +1,41 @@
+# vgate-python-archive v1
+# unit setup-01 lines=9
+import os, shutil, sys
+run = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
+src = os.path.join(".build", "go", "GOSH.ELF")
+if not os.path.exists(src):
+    sys.exit("GOSH.ELF missing (expected " + src + ") - build it first: "
+             "bash tools/go/build-gosh.sh")
+shutil.copy(src, os.path.join(share, "GOSH.ELF"))
+print("staged GOSH.ELF (%d bytes) into share" % os.path.getsize(src))
+# end setup-01
+# unit setup-02 lines=6
+import os
+run = os.environ["RUN_DIR"]
+# Ask the shell for its principal, then a marker so the gate can stop.
+seq = b"whoami\rid\recho whoami-ok\r"
+with open(os.path.join(run, "edit.bin"), "wb") as f:
+    f.write(seq)
+# end setup-02
+# unit setup-03 lines=12
+import os, shutil, sys
+run = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
+src = os.path.join(".build", "go", "AGENTD.ELF")
+if not os.path.exists(src):
+    sys.exit("AGENTD.ELF missing (expected " + src + ") - build it first: "
+             "bash tools/go/build-agentd.sh")
+shutil.copy(src, os.path.join(share, "AGENTD.ELF"))
+print("staged AGENTD.ELF (%d bytes) into share" % os.path.getsize(src))
+seq = b"whoami\rAGENTD.ELF\r id\r echo whoami-bind-ok\r"
+with open(os.path.join(run, "agent.bin"), "wb") as f:
+    f.write(seq)
+# end setup-03
+# unit setup-04 lines=5
+import os
+run = os.environ["RUN_DIR"]
+seq = b"whoami\rid\recho whoami-agent-ok\r"
+with open(os.path.join(run, "agent3.bin"), "wb") as f:
+    f.write(seq)
+# end setup-04

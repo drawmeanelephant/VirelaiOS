@@ -18,7 +18,28 @@ MAX_LINES = 220
 MAX_LINE_CHARS = 700
 README_STATUS_MAX_BYTES = 4_000
 README_STATUS_MAX_LINES = 60
-AGENTS_MAX_BYTES = 16_000
+AGENTS_MAX_BYTES = 7_000
+SKILL_MAX_BYTES = 4_500
+SKILL_PATH = ROOT / ".factory" / "skills" / "virelai-gate-authoring" / "SKILL.md"
+
+# Hard-rule markers AGENTS.md must keep regardless of how it is reworded:
+# the license ban, the no-POSIX/libc/QEMU identity, evidence honesty, the
+# coordination machine fields, the class-B ruling, and the env-check routing.
+AGENTS_REQUIRED_MARKERS = [
+    "GPL",
+    "POSIX",
+    "QEMU",
+    "Virtualization.framework",
+    "observed",
+    "fabricate",
+    "Touches",
+    "Owner",
+    "verify-coordination",
+    "class-B",
+    "env-check",
+    "verify-*.sh",
+    "boot-default",
+]
 
 
 class TestStatusCompact(unittest.TestCase):
@@ -61,6 +82,24 @@ class TestStatusCompact(unittest.TestCase):
             AGENTS_MAX_BYTES,
             f"AGENTS.md is {size} bytes; cap is {AGENTS_MAX_BYTES}. "
             "Move detail into the targeted reference it owns.",
+        )
+
+    def test_gate_authoring_skill_stays_compact(self):
+        size = SKILL_PATH.stat().st_size
+        self.assertLessEqual(
+            size,
+            SKILL_MAX_BYTES,
+            f"{SKILL_PATH.relative_to(ROOT)} is {size} bytes; cap is "
+            f"{SKILL_MAX_BYTES}. Route detail to SPEC.md/AGENTS.md instead.",
+        )
+
+    def test_agents_keeps_hard_rule_markers(self):
+        text = (ROOT / "AGENTS.md").read_text()
+        missing = [m for m in AGENTS_REQUIRED_MARKERS if m not in text]
+        self.assertEqual(
+            [],
+            missing,
+            "AGENTS.md lost hard-rule markers: " + ", ".join(missing),
         )
 
     def test_readme_status_stays_pointer_sized(self):

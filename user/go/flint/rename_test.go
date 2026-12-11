@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+	"virelai/testutil/check"
 )
 
 const renameBaseGo = `package calc
@@ -47,9 +48,7 @@ func writeRenameFixture(t *testing.T, h *testHarness) {
 func atomByName(t *testing.T, h *testHarness, ws, name string) StoredAtom {
 	t.Helper()
 	atoms, err := LoadWorkspaceAtoms(h.fs, h.root, ws)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	for _, a := range atoms {
 		if a.Name == name {
 			return a
@@ -73,9 +72,7 @@ func TestRenameStagesCommitAndCheckoutRoundTrip(t *testing.T) {
 	}
 
 	stage, err := LoadWorkspaceStage(h.fs, h.root, "a")
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if len(stage) != 1 || stage[0].Type != "rename" || stage[0].AtomID != before.ID || stage[0].NewName != "calc.Z" || stage[0].OldHash != before.Hash {
 		t.Fatalf("stage after rename: %+v want one rename op for %s", stage, before.ID)
 	}
@@ -105,9 +102,7 @@ func TestRenameStagesCommitAndCheckoutRoundTrip(t *testing.T) {
 		t.Fatalf("checkout rename: rc=%d logs=%v", rc, logs)
 	}
 	got, err := h.fs.ReadFile("/host/OUT/calc.go", MaxFileReadBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if !bytes.Equal(got, []byte(renameRenamedGo)) {
 		t.Fatalf("checkout did not round-trip renamed source:\n%s", got)
 	}
@@ -116,13 +111,9 @@ func TestRenameStagesCommitAndCheckoutRoundTrip(t *testing.T) {
 	// bodies. That path must find the name-aware renamed body rather than
 	// the pre-rename body that shares the same canonical hash.
 	atoms, err := LoadWorkspaceAtoms(h.fs, h.root, "a")
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	key, err := fileBlobKey("calc.go", atoms)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if err := h.fs.Remove(blobPath(h.root, key)); err != nil {
 		t.Fatal(err)
 	}
@@ -134,9 +125,7 @@ func TestRenameStagesCommitAndCheckoutRoundTrip(t *testing.T) {
 		t.Fatalf("canonical checkout after rename: rc=%d logs=%v", rc, logs)
 	}
 	got, err = h.fs.ReadFile("/host/OUT/calc.go", MaxFileReadBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if !bytes.Contains(got, []byte("func Z() int")) || bytes.Contains(got, []byte("func X() int")) {
 		t.Fatalf("canonical synthesis used the wrong renamed body:\n%s", got)
 	}
@@ -166,9 +155,7 @@ func TestRenameWithBodyEditStagesRefactorPair(t *testing.T) {
 		t.Fatalf("rename refactor: rc=%d logs=%v", rc, logs)
 	}
 	stage, err := LoadWorkspaceStage(h.fs, h.root, "a")
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	var ren, mod *Op
 	for i := range stage {
 		switch stage[i].Type {
@@ -215,9 +202,7 @@ func Y() int {
 	}
 
 	stage, err := LoadWorkspaceStage(h.fs, h.root, "a")
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if len(stage) != 1 || stage[0].Type != "move" || stage[0].AtomID != before.ID || stage[0].NewSpan == nil || stage[0].NewSpan.File != "util.go" || stage[0].OldHash != before.Hash {
 		t.Fatalf("stage after mv: %+v want one move op for %s", stage, before.ID)
 	}
@@ -304,18 +289,12 @@ func TestCheckoutReadsLegacyM215aBlobKeys(t *testing.T) {
 	writeRenameFixture(t, h)
 
 	atoms, err := LoadWorkspaceAtoms(h.fs, h.root, "a")
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	for _, a := range atoms {
 		newKey, err := atomBodyKey(a)
-		if err != nil {
-			t.Fatal(err)
-		}
+		check.OK(t, err)
 		body, err := h.fs.ReadFile(blobPath(h.root, newKey), MaxFileReadBytes)
-		if err != nil {
-			t.Fatal(err)
-		}
+		check.OK(t, err)
 		if err := h.fs.WriteFileSafe(blobPath(h.root, a.Hash), body); err != nil {
 			t.Fatal(err)
 		}
@@ -324,17 +303,11 @@ func TestCheckoutReadsLegacyM215aBlobKeys(t *testing.T) {
 		}
 	}
 	newFileKey, err := fileBlobKey("calc.go", atoms)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	legacyFileKey, err := fileBlobKeyV1("calc.go", atoms)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	fileBody, err := h.fs.ReadFile(blobPath(h.root, newFileKey), MaxFileReadBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if err := h.fs.WriteFileSafe(blobPath(h.root, legacyFileKey), fileBody); err != nil {
 		t.Fatal(err)
 	}
@@ -347,9 +320,7 @@ func TestCheckoutReadsLegacyM215aBlobKeys(t *testing.T) {
 		t.Fatalf("legacy-key checkout: rc=%d logs=%v", rc, logs)
 	}
 	got, err := h.fs.ReadFile("/host/LEGACY/calc.go", MaxFileReadBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if !bytes.Equal(got, []byte(renameBaseGo)) {
 		t.Fatalf("legacy-key checkout did not round-trip:\n%s", got)
 	}
@@ -367,9 +338,7 @@ func TestCheckoutReadsLegacyM215aBlobKeys(t *testing.T) {
 		t.Fatalf("legacy atom-key canonical checkout: rc=%d logs=%v", rc, logs)
 	}
 	got, err = h.fs.ReadFile("/host/LEGACY/calc.go", MaxFileReadBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if !bytes.Contains(got, []byte("func X() int")) || !bytes.Contains(got, []byte("func Y() int")) {
 		t.Fatalf("legacy atom-key synthesis missing bodies:\n%s", got)
 	}
@@ -403,9 +372,7 @@ func Y() int {
 		t.Fatalf("cross-package mv: rc=%d logs=%v", rc, logs)
 	}
 	stage, err := LoadWorkspaceStage(h.fs, h.root, "a")
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	var mv, ren *Op
 	for i := range stage {
 		switch stage[i].Type {
@@ -579,9 +546,7 @@ func TestCleanRenameMergeMaterializesRenamedSource(t *testing.T) {
 		t.Fatalf("clean rename merge: rc=%d logs=%v", rc, logs)
 	}
 	got, err := h.fs.ReadFile("/host/SRCA/calc.go", MaxFileReadBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if !bytes.Contains(got, []byte("func Z() int")) || bytes.Contains(got, []byte("func X() int")) {
 		t.Fatalf("rename merge materialized wrong source:\n%s", got)
 	}
@@ -631,13 +596,9 @@ func Y() int {
 		t.Fatalf("clean move merge: rc=%d logs=%v", rc, logs)
 	}
 	gotCalc, err := h.fs.ReadFile("/host/SRCA/calc.go", MaxFileReadBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	gotUtil, err := h.fs.ReadFile("/host/SRCA/util.go", MaxFileReadBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if bytes.Contains(gotCalc, []byte("func Y() int")) || !bytes.Contains(gotUtil, []byte("func Y() int")) {
 		t.Fatalf("move merge materialized wrong source:\ncalc:\n%s\nutil:\n%s", gotCalc, gotUtil)
 	}
@@ -687,9 +648,7 @@ const A, C = 1, 2
 	}
 
 	stage, err := LoadWorkspaceStage(h.fs, h.root, "a")
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	var renameB, modifyA bool
 	for _, op := range stage {
 		if op.Type == "rename" && op.AtomID == beforeB.ID && op.NewName == "calc.C" {
@@ -715,9 +674,7 @@ const A, C = 1, 2
 		t.Fatalf("checkout: rc=%d logs=%v", rc, logs)
 	}
 	got, err := h.fs.ReadFile("/host/OUT/calc.go", MaxFileReadBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if !bytes.Equal(got, renamed) {
 		t.Fatalf("shared-spec checkout did not round-trip:\n%s", got)
 	}
@@ -753,9 +710,7 @@ func TestMvZigAcrossFileStemsStagesMoveRenamePair(t *testing.T) {
 		t.Fatalf("zig mv: rc=%d logs=%v", rc, logs)
 	}
 	stage, err := LoadWorkspaceStage(h.fs, h.root, "a")
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	var mv, ren *Op
 	for i := range stage {
 		switch stage[i].Type {

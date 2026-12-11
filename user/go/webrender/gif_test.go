@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"virelai/testutil/check"
 	"virelai/webstyle"
 )
 
@@ -571,9 +572,7 @@ func TestGIFDecodeImageDispatch(t *testing.T) {
 func TestGIFFramesCounted(t *testing.T) {
 	anim := gifVectorBytes(gifVectors[6]) // anim3-89a
 	im, err := decodeGIF(anim)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if im.Frames != 3 {
 		t.Fatalf("frames=%d, want 3", im.Frames)
 	}
@@ -659,9 +658,7 @@ func gifPalWord(i int) uint32 {
 func TestGIFFramesCompositesAnim3(t *testing.T) {
 	data := gifVectorBytes(gifVectors[6]) // anim3-89a
 	a, err := DecodeGIFFrames(data, GIFLimits{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if a.Width != 32 || a.Height != 24 || len(a.Frames) != 3 {
 		t.Fatalf("anim = %dx%d %d frames, want 32x24 x3", a.Width, a.Height, len(a.Frames))
 	}
@@ -677,9 +674,7 @@ func TestGIFFramesCompositesAnim3(t *testing.T) {
 	// Full-screen frames: the first composite is exactly what the
 	// first-frame decoder returns.
 	im, err := decodeGIF(data)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if im.Width != a.Width || !slices.Equal(im.Pix, a.Frames[0].Pix) {
 		t.Fatal("composite frame 1 must equal the first-frame decode")
 	}
@@ -699,7 +694,7 @@ func TestGIFFramesDisposal(t *testing.T) {
 		f.disposal = disp
 		return f
 	}
-	type check struct {
+	type pixCheck struct {
 		fi, x, y int
 		want     uint32
 	}
@@ -707,25 +702,25 @@ func TestGIFFramesDisposal(t *testing.T) {
 		name   string
 		frames []gifVecFrame
 		nf     int
-		checks []check
+		checks []pixCheck
 	}{
 		{"keep-0", []gifVecFrame{
 			mk(0, 0, 8, 8, 1, 0),
 			mk(2, 2, 4, 4, 2, 0),
-		}, 2, []check{
+		}, 2, []pixCheck{
 			{1, 0, 0, c1}, {1, 3, 3, c2}, {1, 5, 5, c2}, {1, 7, 7, c1},
 		}},
 		{"keep-1", []gifVecFrame{
 			mk(0, 0, 8, 8, 1, 0),
 			mk(2, 2, 4, 4, 2, 1),
-		}, 2, []check{
+		}, 2, []pixCheck{
 			{1, 0, 0, c1}, {1, 3, 3, c2}, {1, 7, 7, c1},
 		}},
 		{"background-2", []gifVecFrame{
 			mk(0, 0, 8, 8, 1, 0),
 			mk(2, 2, 4, 4, 2, gifDisposeBack),
 			mk(0, 0, 2, 2, 3, 0),
-		}, 3, []check{
+		}, 3, []pixCheck{
 			{2, 0, 0, c3},  // frame 3's own block
 			{2, 3, 3, cbg}, // frame 2's rect restored to the background
 			{2, 7, 7, c1},
@@ -734,7 +729,7 @@ func TestGIFFramesDisposal(t *testing.T) {
 			mk(0, 0, 8, 8, 1, 0),
 			mk(2, 2, 4, 4, 2, gifDisposePrev),
 			mk(6, 6, 2, 2, 3, 0),
-		}, 3, []check{
+		}, 3, []pixCheck{
 			{2, 3, 3, c1}, // restored to the pre-frame canvas
 			{2, 6, 6, c3},
 			{2, 0, 0, c1},
@@ -745,9 +740,7 @@ func TestGIFFramesDisposal(t *testing.T) {
 			a, err := DecodeGIFFrames(gifEncode(gifVector{
 				ver: '9', w: 8, h: 8, gct: gifPal(4), frames: tc.frames,
 			}), GIFLimits{})
-			if err != nil {
-				t.Fatal(err)
-			}
+			check.OK(t, err)
 			if len(a.Frames) != tc.nf {
 				t.Fatalf("frames=%d, want %d", len(a.Frames), tc.nf)
 			}
@@ -785,9 +778,7 @@ func TestGIFFramesTransparency(t *testing.T) {
 	a, err := DecodeGIFFrames(gifEncode(gifVector{
 		ver: '9', w: 8, h: 8, gct: gifPal(4), frames: []gifVecFrame{full, mk(0, 3)},
 	}), GIFLimits{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if got := gifFrameAt(t, a, 1, 2, 2); got != c1 {
 		t.Fatalf("keep hole = %#08x, want frame 1's %#08x", got, c1)
 	}
@@ -800,9 +791,7 @@ func TestGIFFramesTransparency(t *testing.T) {
 	a, err = DecodeGIFFrames(gifEncode(gifVector{
 		ver: '9', w: 8, h: 8, gct: gifPal(4), frames: []gifVecFrame{full, mk(gifDisposeBack, 3), last},
 	}), GIFLimits{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if got := gifFrameAt(t, a, 2, 2, 2); got != cbg {
 		t.Fatalf("disposal-2 hole = %#08x, want background %#08x", got, cbg)
 	}
@@ -817,9 +806,7 @@ func TestGIFFramesTransparency(t *testing.T) {
 	a, err = DecodeGIFFrames(gifEncode(gifVector{
 		ver: '9', w: 8, h: 8, gct: gifPal(4), frames: []gifVecFrame{full, mk(gifDisposePrev, 3), last},
 	}), GIFLimits{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if got := gifFrameAt(t, a, 2, 2, 2); got != c1 {
 		t.Fatalf("disposal-3 hole = %#08x, want frame 1's %#08x", got, c1)
 	}
@@ -829,9 +816,7 @@ func TestGIFFramesTransparency(t *testing.T) {
 	a, err = DecodeGIFFrames(gifEncode(gifVector{
 		ver: '9', w: 8, h: 8, gct: gifPal(4), frames: []gifVecFrame{full, mk(gifDisposeBack, 0), last},
 	}), GIFLimits{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if got := gifFrameAt(t, a, 2, 4, 4); got != 0 {
 		t.Fatalf("transparent-bg restore = %#08x, want transparent", got)
 	}
@@ -850,9 +835,7 @@ func TestGIFFramesDelayAndLoop(t *testing.T) {
 		mk(1, 10), mk(2, 250), mk(3, 0),
 	}})
 	a, err := DecodeGIFFrames(data, GIFLimits{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if len(a.Frames) != 3 || a.Frames[0].Delay != 10 || a.Frames[1].Delay != 250 || a.Frames[2].Delay != 0 {
 		t.Fatalf("delays = [%d %d %d], want [10 250 0]",
 			a.Frames[0].Delay, a.Frames[1].Delay, a.Frames[2].Delay)
@@ -862,9 +845,7 @@ func TestGIFFramesDelayAndLoop(t *testing.T) {
 	}
 	for _, loop := range []int{0, 1, 7} {
 		a, err = DecodeGIFFrames(gifWithLoop(t, data, loop), GIFLimits{})
-		if err != nil {
-			t.Fatal(err)
-		}
+		check.OK(t, err)
 		if a.Loops != loop {
 			t.Fatalf("NETSCAPE count %d decoded as %d", loop, a.Loops)
 		}
@@ -872,9 +853,7 @@ func TestGIFFramesDelayAndLoop(t *testing.T) {
 	// The stdlib-encoded fixture carries the real thing: anim3_160x120 is
 	// gif.EncodeAll output with 10cs delays.
 	a, err = DecodeGIFFrames(gifVectorBytes(gifVectors[8]), GIFLimits{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if len(a.Frames) != 3 || a.Frames[0].Delay != 10 || a.Frames[1].Delay != 10 || a.Frames[2].Delay != 10 {
 		t.Fatalf("anim3_160x120 delays = %v", []int{a.Frames[0].Delay, a.Frames[1].Delay, a.Frames[2].Delay})
 	}
@@ -890,9 +869,7 @@ func TestGIFFramesBounds(t *testing.T) {
 	}
 	data := gifEncode(many)
 	a, err := DecodeGIFFrames(data, GIFLimits{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if len(a.Frames) != gifFramesMax || a.Truncated != "frames" {
 		t.Fatalf("default bound: frames=%d truncated=%q, want %d/frames",
 			len(a.Frames), a.Truncated, gifFramesMax)
@@ -918,9 +895,7 @@ func TestGIFFramesBounds(t *testing.T) {
 		big.frames = append(big.frames, gifVec(0, 0, 256, 256, gifSolid(256, 256, i%4)))
 	}
 	a, err = DecodeGIFFrames(gifEncode(big), GIFLimits{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if len(a.Frames) != 16 || a.Truncated != "pixels" {
 		t.Fatalf("default pixel bound: frames=%d truncated=%q, want 16/pixels",
 			len(a.Frames), a.Truncated)
@@ -961,9 +936,7 @@ func TestGIFFramesTruncation(t *testing.T) {
 func TestGIFFramesSubrectCanvas(t *testing.T) {
 	data := gifVectorBytes(gifVectors[5]) // subrect-89a: 24x16 at (10,6) on 64x48
 	a, err := DecodeGIFFrames(data, GIFLimits{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if a.Width != 64 || a.Height != 48 || len(a.Frames) != 1 {
 		t.Fatalf("anim = %dx%d %d frames, want 64x48 x1", a.Width, a.Height, len(a.Frames))
 	}
@@ -971,9 +944,7 @@ func TestGIFFramesSubrectCanvas(t *testing.T) {
 		t.Fatalf("outside the frame rect = %#08x, want transparent", got)
 	}
 	im, err := decodeGIF(data)
-	if err != nil {
-		t.Fatal(err)
-	}
+	check.OK(t, err)
 	if got := gifFrameAt(t, a, 0, 10, 6); got != im.At(0, 0) {
 		t.Fatalf("frame rect origin = %#08x, want decodeGIF's first pixel %#08x", got, im.At(0, 0))
 	}

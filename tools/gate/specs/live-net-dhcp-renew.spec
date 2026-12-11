@@ -70,77 +70,11 @@ vgate_assert A serial-contains 'n9a-done'
 vgate_assert A output-contains "NET-DHCP: refused the guest's unicast RENEWING REQUEST"
 vgate_assert A output-contains "NET-DHCP: answered the guest's DHCP REQUEST"
 vgate_assert A output-contains 'net-dhcp-respond: ENABLED (milestone five card N8, claim 0351) + card N9 (claim 9489)'
-vgate_assert A python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-# Legacy -qE pair: the T1 unicast RENEW and the T2 broadcast REBIND.
-if not re.search(r"net dhcp: renewing \(T1, elapsed=[0-9]+\) request sent to the server \(298 bytes\)", ser):
-    sys.exit("FAIL: no T1 renewing line")
-if not re.search(r"net dhcp: rebinding \(T2, elapsed=[0-9]+\) request sent \(298 bytes\)", ser):
-    sys.exit("FAIL: no T2 rebinding line")
-# The capture: 1222 B = DISCOVER 286 + REQUEST 298 + ARP 42 + RENEW
-# 298 (unicast dst 02:00:00:00:00:02, dst IP + ciaddr 10.0.0.2) +
-# REBIND 298 (broadcast dst).
-cap = open(os.environ["RUN_DIR"] + "/a-cap.bin", "rb").read()
-# M117b (#2474): boot-time NDP/ICMPv6 frames ride the same capture —
-# noise to this v4 contract; drop them by the v6 length decode so the
-# pinned sizes/offsets below stay byte-exact.
-_v4 = bytearray()
-_i = 0
-while _i < len(cap):
-    _et = cap[_i+12:_i+14]
-    if _et == b"\x86\xdd":
-        _i += 14 + 40 + ((cap[_i+18] << 8) | cap[_i+19])
-    elif _et == b"\x08\x06":
-        _v4 += cap[_i:_i+42]
-        _i += 42
-    else:
-        _fl = 14 + ((cap[_i+16] << 8) | cap[_i+17])
-        _v4 += cap[_i:_i+_fl]
-        _i += _fl
-cap = bytes(_v4)
-
-if len(cap) != 1222:
-    sys.exit("FAIL: capture size %d, want 1222" % len(cap))
-h = cap.hex()
-want = {1252: "020000000002", 1312: "0a000002", 1360: "0a000002", 1848: "ffffffffffff"}
-bad = [(o, w) for o, w in want.items() if h[o:o + len(w)] != w]
-if bad:
-    sys.exit("FAIL: renew capture offsets off: %s" % bad)
-print("dhcp-renew A rungs + capture ok")
-PY
+vgate_assert A python-archive tools/gate/spec-support/live-net-dhcp-renew.pyar assert-A-python-01
 
 vgate_assert B serial-contains 'dhcp=idle,ip=0.0.0.0,mask=0.0.0.0,gw=0.0.0.0,server=0.0.0.0,lease=0,discover=1,offer=1,request=1,ack=1,nack=0,timeout=0,mal=0,renew=0,rebind=1,renewed=0,expired=1'
 vgate_assert B serial-contains 'net: dhcp bound ip=10.0.0.2 mask=255.255.255.0 gw=10.0.0.1 server=10.0.0.2 lease=100'
 vgate_assert B serial-contains 'n9b-done'
 vgate_assert B output-contains 'net-dhcp-respond: ENABLED (milestone five card N8, claim 0351) + card N9 (claim 9489)'
 vgate_assert B output-contains "NET-DHCP: refused the guest's broadcast REBINDING REQUEST"
-vgate_assert B python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-# Legacy -qE pair: the expiry release and the recovery re-DISCOVER.
-if not re.search(r"net dhcp: lease expired \(elapsed=[0-9]+ >= lease=100\)", ser):
-    sys.exit("FAIL: no lease-expired line")
-if not re.search(r"net dhcp: discover sent xid=0x[0-9a-f]+ \(286 bytes\)", ser):
-    sys.exit("FAIL: no re-DISCOVER line")
-# Recovery capture holds at least DISCOVER + REQUEST + re-DISCOVER
-# (v6-filtered — M117b NDP noise must not mask a missing packet).
-cap = open(os.environ["RUN_DIR"] + "/b-cap.bin", "rb").read()
-_v4 = bytearray()
-_i = 0
-while _i < len(cap):
-    _et = cap[_i+12:_i+14]
-    if _et == b"\x86\xdd":
-        _i += 14 + 40 + ((cap[_i+18] << 8) | cap[_i+19])
-    elif _et == b"\x08\x06":
-        _v4 += cap[_i:_i+42]
-        _i += 42
-    else:
-        _fl = 14 + ((cap[_i+16] << 8) | cap[_i+17])
-        _v4 += cap[_i:_i+_fl]
-        _i += _fl
-n = len(_v4)
-if n < 870:
-    sys.exit("FAIL: recovery capture %d B, want >= 870" % n)
-print("dhcp-renew B expiry + recovery ok")
-PY
+vgate_assert B python-archive tools/gate/spec-support/live-net-dhcp-renew.pyar assert-B-python-01

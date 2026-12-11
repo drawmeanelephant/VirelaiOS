@@ -1,0 +1,23 @@
+# vgate-python-archive v1
+# unit setup-02 lines=20
+import os
+run = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
+lines = [
+    "echo SCRIPT-OK",
+    "set X=$(( (2+3)*4 ))",
+    "echo ARITH=$X",
+    "for n in a b c; do echo ITEM-$n; done",
+    "if true; then echo IF-YES; else echo IF-NO; fi",
+    "fn greet(name) { echo HELLO-$name }",
+    "greet world",
+    "echo SUB=$(echo INNER)",
+    "true && echo CHAIN-AND",
+    "false || echo CHAIN-OR",
+    "false && echo CHAIN-NOPE",
+]
+with open(os.path.join(share, "SCRIPT.SH"), "w") as f:
+    f.write("\n".join(lines) + "\n")
+with open(os.path.join(run, "edit.bin"), "wb") as f:
+    f.write(b"source SCRIPT.SH\r")
+# end setup-02

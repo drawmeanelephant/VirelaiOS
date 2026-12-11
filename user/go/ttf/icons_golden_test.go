@@ -64,7 +64,7 @@ func paintChrome(t *testing.T, f *fb, face *Face, cp rune, px, x, baseline int) 
 	if err != nil || m.Empty() {
 		t.Fatalf("%U at %dpx has no raster: %v", cp, px, err)
 	}
-	Blend(f.px, f.w, f.w, f.h, x+m.BearingX, baseline-m.BearingY, m, goldenFG)
+	Blend(f.Px, f.W, f.W, f.H, x+m.BearingX, baseline-m.BearingY, m, goldenFG)
 }
 
 // Each golden carries 12px and nominal 16px. At 12px every shape must have
@@ -75,7 +75,7 @@ func TestGoldenChromeGlyphs(t *testing.T) {
 		t.Run(glyph.Name, func(t *testing.T) {
 			f := newFB(48, 28, goldenBG)
 			paintChrome(t, f, face, glyph.Codepoint, icons.SmallPx, 5, 19)
-			if ink := f.count(func(v uint32) bool { return v != goldenBG }); ink < 5 {
+			if ink := f.Count(func(v uint32) bool { return v != goldenBG }); ink < 5 {
 				t.Fatalf("%s has too little ink at 12px: %d pixels", glyph.Name, ink)
 			}
 			paintChrome(t, f, face, glyph.Codepoint, icons.NominalPx, 26, 22)

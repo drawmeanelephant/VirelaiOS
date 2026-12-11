@@ -417,11 +417,11 @@ func TestGoldenChainFallbackRune(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Glyph(%U): %v", rr, err)
 			}
-			Blend(f.px, f.w, f.w, f.h, pen+m.BearingX, 30-m.BearingY, m, goldenFG)
+			Blend(f.Px, f.W, f.W, f.H, pen+m.BearingX, 30-m.BearingY, m, goldenFG)
 			pen += adv
 		}
 	}
-	if ink := f.count(func(v uint32) bool { return v != goldenBG }); ink < 100 {
+	if ink := f.Count(func(v uint32) bool { return v != goldenBG }); ink < 100 {
 		t.Fatalf("fallback text painted almost nothing: %d px", ink)
 	}
 	checkGolden(t, "chain-ui-symbol-fallback", f)

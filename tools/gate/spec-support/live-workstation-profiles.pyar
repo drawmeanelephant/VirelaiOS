@@ -1,0 +1,299 @@
+# vgate-python-archive v1
+# unit setup-01 lines=45
+import json, os, subprocess, sys
+run = os.environ["RUN_DIR"]
+for k in (1, 2, 3):
+    prof = os.path.join(run, "ws%d.virelaivm" % k)
+    env = dict(os.environ)
+    env["VIRELAI_SESSION_PROFILE"] = prof
+    env["VIRELAI_SESSION_SKIP_BUILD"] = "1"
+    env["VIRELAI_SESSION_NO_GOTABWM"] = "1"
+    r = subprocess.run(["bash", "tools/session.sh", "--provision-only"],
+                       capture_output=True, text=True, env=env)
+    if r.returncode != 0:
+        sys.exit("session.sh --provision-only ws%d rc=%d: %s%s"
+                 % (k, r.returncode, r.stdout[-1500:], r.stderr[-1500:]))
+    for needle in ("profile: created", "session: provisioning complete"):
+        if needle not in r.stdout:
+            sys.exit("ws%d: provisioning output lacks %r: %s"
+                     % (k, needle, r.stdout[-1500:]))
+    man = json.load(open(os.path.join(prof, "manifest.json")))
+    if man.get("format") != "virelaivm/1" or man.get("name") != "ws%d" % k:
+        sys.exit("ws%d manifest bad: %r" % (k, man))
+    cfg = json.load(open(os.path.join(prof, "config.json")))
+    if cfg.get("cpus") != 2 or cfg.get("memoryMiB") != 256:
+        sys.exit("ws%d not at compiled defaults: %r" % (k, cfg))
+    if cfg.get("baseImage") != os.path.abspath("artifacts/disk.img"):
+        sys.exit("ws%d baseImage not pinned absolute: %r"
+                 % (k, cfg.get("baseImage")))
+    for member in ("share", "dataDisk"):
+        if not cfg.get("devices", {}).get(member):
+            sys.exit("ws%d devices.%s not armed" % (k, member))
+    if not cfg.get("updatePubkey"):
+        sys.exit("ws%d missing the os-update pubkey pin")
+    share = os.path.join(prof, "share")
+    for name in ("SECRETS.TXT", "OWNERS.TXT", "APPS.TXT"):
+        if not os.path.isfile(os.path.join(share, name)):
+            sys.exit("ws%d share missing %s" % (k, name))
+    mkfs = os.path.join(".build", "go", "mkfs.vlfs")
+    if not os.path.exists(mkfs):
+        sys.exit("session.sh did not build mkfs.vlfs")
+    c = subprocess.run([mkfs, "--check", os.path.join(prof, "vlfs.img")],
+                       capture_output=True, text=True)
+    if c.returncode != 0 or "check: clean" not in c.stdout:
+        sys.exit("ws%d vlfs.img not a clean volume: %s%s"
+                 % (k, c.stdout, c.stderr))
+print("setup: session.sh minted + provisioned ws1/ws2/ws3 "
+      "(profile: created x3, credentials + pubkey pin, clean vlfs)")
+# end setup-01
+# unit assert-v1-python-01 lines=51
+import json, os, sys
+run = os.environ["RUN_DIR"]
+prof = os.path.join(run, "ws1.virelaivm")
+clone = os.path.join(run, "ws1-copy.virelaivm")
+
+kpath = os.path.join(prof, "share", "WS-KEEP.TXT")
+if not os.path.isfile(kpath) or "ws-keep-bytes-k1" not in open(kpath).read():
+    sys.exit("armed share lost WS-KEEP.TXT")
+
+for member in ("manifest.json", "config.json"):
+    if not os.path.isfile(os.path.join(clone, member)):
+        sys.exit("clone missing " + member)
+aman = json.load(open(os.path.join(prof, "manifest.json")))
+cman = json.load(open(os.path.join(clone, "manifest.json")))
+if cman.get("name") != "ws1-copy":
+    sys.exit("clone named %r" % cman.get("name"))
+if cman.get("identity") == aman.get("identity"):
+    sys.exit("clone reused the armed bundle's identity")
+ccfg = json.load(open(os.path.join(clone, "config.json")))
+acfg = json.load(open(os.path.join(prof, "config.json")))
+if ccfg != acfg:
+    sys.exit("clone config diverged: %r vs %r" % (ccfg, acfg))
+for rel in ("WS-KEEP.TXT", "SECRETS.TXT", "OWNERS.TXT", "APPS.TXT"):
+    a = os.path.join(prof, "share", rel)
+    c = os.path.join(clone, "share", rel)
+    if not os.path.isfile(c) or open(a, "rb").read() != open(c, "rb").read():
+        sys.exit("clone share member %r missing or divergent" % rel)
+for member in ("overlay.asif", "vlfs.img", "efi-vars.bin", "machine-id.bin"):
+    if os.path.exists(os.path.join(clone, member)):
+        sys.exit("clone carries a runtime member: " + member)
+if os.path.exists(os.path.join(prof, "overlay.asif")):
+    sys.exit("profile-reset-overlay left overlay.asif in the armed bundle")
+if not os.path.isfile(os.path.join(prof, "vlfs.img")):
+    sys.exit("reset took vlfs.img with it")
+
+# The Save: the persisted half of the settings edit, written in the
+# shape HostSettingsModel.save() emits -- unedited members carry.
+cfg_path = os.path.join(prof, "config.json")
+cfg = json.load(open(cfg_path))
+pub = cfg.get("updatePubkey")
+cfg["cpus"] = 4
+cfg["memoryMiB"] = 192
+with open(cfg_path, "w") as f:
+    json.dump(cfg, f, indent=2, sort_keys=True)
+    f.write("\n")
+cfg2 = json.load(open(cfg_path))
+if cfg2.get("cpus") != 4 or cfg2.get("memoryMiB") != 192 \
+        or cfg2.get("updatePubkey") != pub:
+    sys.exit("the settings save did not persist")
+print("v1: clone verified (config + share/, fresh identity); overlay "
+      "reset; save persisted cpus=4 memoryMiB=192")
+# end assert-v1-python-01
+# unit assert-n1-python-01 lines=30
+import os, re, sys
+run = os.environ["RUN_DIR"]
+prof = os.path.join(run, "ws1.virelaivm")
+if not os.path.isfile(os.path.join(prof, "overlay.asif")):
+    sys.exit("n1: no overlay.asif -- the attach point did not re-mint")
+nser = open(os.environ["VG_SER"], errors="replace").read()
+vser = open(os.path.join(run, "vm-serial-v1.log"), errors="replace").read()
+def cksum(ser, marker):
+    i = ser.find(marker)
+    if i < 0:
+        sys.exit("no %r in serial" % marker)
+    m = re.search(r"cksum=0x([0-9a-f]{4})", ser[i:])
+    if not m:
+        sys.exit("no cksum after %r" % marker)
+    return m.group(1)
+for marker in ("vf: cat WS-KEEP.TXT", "vf: cat disk:WS-DISK.TXT"):
+    if cksum(vser, marker) != cksum(nser, marker):
+        sys.exit("%r cksum changed across reset+reboot" % marker)
+def usable(ser):
+    m = re.search(r"usable=0x([0-9a-f]+)", ser)
+    if not m:
+        sys.exit("no sysinfo usable= line")
+    return int(m.group(1), 16)
+uv, un = usable(vser), usable(nser)
+if un >= uv:
+    sys.exit("usable RAM did not track the edit: v1=%#x n1=%#x" % (uv, un))
+if un >= 192 * 1024 * 1024:
+    sys.exit("n1 usable %#x above the 192 MiB allotment" % un)
+print("n1: overlay re-minted; KEEP/DISK cksums survive reset+reboot; "
+      "usable %#x -> %#x" % (uv, un))
+# end assert-n1-python-01
+# unit assert-v2-python-01 lines=49
+import json, os, sys
+run = os.environ["RUN_DIR"]
+prof = os.path.join(run, "ws2.virelaivm")
+clone = os.path.join(run, "ws2-copy.virelaivm")
+
+kpath = os.path.join(prof, "share", "WS-KEEP.TXT")
+if not os.path.isfile(kpath) or "ws-keep-bytes-k2" not in open(kpath).read():
+    sys.exit("armed share lost WS-KEEP.TXT")
+
+for member in ("manifest.json", "config.json"):
+    if not os.path.isfile(os.path.join(clone, member)):
+        sys.exit("clone missing " + member)
+aman = json.load(open(os.path.join(prof, "manifest.json")))
+cman = json.load(open(os.path.join(clone, "manifest.json")))
+if cman.get("name") != "ws2-copy":
+    sys.exit("clone named %r" % cman.get("name"))
+if cman.get("identity") == aman.get("identity"):
+    sys.exit("clone reused the armed bundle's identity")
+ccfg = json.load(open(os.path.join(clone, "config.json")))
+acfg = json.load(open(os.path.join(prof, "config.json")))
+if ccfg != acfg:
+    sys.exit("clone config diverged: %r vs %r" % (ccfg, acfg))
+for rel in ("WS-KEEP.TXT", "SECRETS.TXT", "OWNERS.TXT", "APPS.TXT"):
+    a = os.path.join(prof, "share", rel)
+    c = os.path.join(clone, "share", rel)
+    if not os.path.isfile(c) or open(a, "rb").read() != open(c, "rb").read():
+        sys.exit("clone share member %r missing or divergent" % rel)
+for member in ("overlay.asif", "vlfs.img", "efi-vars.bin", "machine-id.bin"):
+    if os.path.exists(os.path.join(clone, member)):
+        sys.exit("clone carries a runtime member: " + member)
+if os.path.exists(os.path.join(prof, "overlay.asif")):
+    sys.exit("profile-reset-overlay left overlay.asif in the armed bundle")
+if not os.path.isfile(os.path.join(prof, "vlfs.img")):
+    sys.exit("reset took vlfs.img with it")
+
+cfg_path = os.path.join(prof, "config.json")
+cfg = json.load(open(cfg_path))
+pub = cfg.get("updatePubkey")
+cfg["cpus"] = 3
+cfg["memoryMiB"] = 224
+with open(cfg_path, "w") as f:
+    json.dump(cfg, f, indent=2, sort_keys=True)
+    f.write("\n")
+cfg2 = json.load(open(cfg_path))
+if cfg2.get("cpus") != 3 or cfg2.get("memoryMiB") != 224 \
+        or cfg2.get("updatePubkey") != pub:
+    sys.exit("the settings save did not persist")
+print("v2: clone verified (config + share/, fresh identity); overlay "
+      "reset; save persisted cpus=3 memoryMiB=224")
+# end assert-v2-python-01
+# unit assert-n2-python-01 lines=30
+import os, re, sys
+run = os.environ["RUN_DIR"]
+prof = os.path.join(run, "ws2.virelaivm")
+if not os.path.isfile(os.path.join(prof, "overlay.asif")):
+    sys.exit("n2: no overlay.asif -- the attach point did not re-mint")
+nser = open(os.environ["VG_SER"], errors="replace").read()
+vser = open(os.path.join(run, "vm-serial-v2.log"), errors="replace").read()
+def cksum(ser, marker):
+    i = ser.find(marker)
+    if i < 0:
+        sys.exit("no %r in serial" % marker)
+    m = re.search(r"cksum=0x([0-9a-f]{4})", ser[i:])
+    if not m:
+        sys.exit("no cksum after %r" % marker)
+    return m.group(1)
+for marker in ("vf: cat WS-KEEP.TXT", "vf: cat disk:WS-DISK.TXT"):
+    if cksum(vser, marker) != cksum(nser, marker):
+        sys.exit("%r cksum changed across reset+reboot" % marker)
+def usable(ser):
+    m = re.search(r"usable=0x([0-9a-f]+)", ser)
+    if not m:
+        sys.exit("no sysinfo usable= line")
+    return int(m.group(1), 16)
+uv, un = usable(vser), usable(nser)
+if un >= uv:
+    sys.exit("usable RAM did not track the edit: v2=%#x n2=%#x" % (uv, un))
+if un >= 224 * 1024 * 1024:
+    sys.exit("n2 usable %#x above the 224 MiB allotment" % un)
+print("n2: overlay re-minted; KEEP/DISK cksums survive reset+reboot; "
+      "usable %#x -> %#x" % (uv, un))
+# end assert-n2-python-01
+# unit assert-v3-python-01 lines=49
+import json, os, sys
+run = os.environ["RUN_DIR"]
+prof = os.path.join(run, "ws3.virelaivm")
+clone = os.path.join(run, "ws3-copy.virelaivm")
+
+kpath = os.path.join(prof, "share", "WS-KEEP.TXT")
+if not os.path.isfile(kpath) or "ws-keep-bytes-k3" not in open(kpath).read():
+    sys.exit("armed share lost WS-KEEP.TXT")
+
+for member in ("manifest.json", "config.json"):
+    if not os.path.isfile(os.path.join(clone, member)):
+        sys.exit("clone missing " + member)
+aman = json.load(open(os.path.join(prof, "manifest.json")))
+cman = json.load(open(os.path.join(clone, "manifest.json")))
+if cman.get("name") != "ws3-copy":
+    sys.exit("clone named %r" % cman.get("name"))
+if cman.get("identity") == aman.get("identity"):
+    sys.exit("clone reused the armed bundle's identity")
+ccfg = json.load(open(os.path.join(clone, "config.json")))
+acfg = json.load(open(os.path.join(prof, "config.json")))
+if ccfg != acfg:
+    sys.exit("clone config diverged: %r vs %r" % (ccfg, acfg))
+for rel in ("WS-KEEP.TXT", "SECRETS.TXT", "OWNERS.TXT", "APPS.TXT"):
+    a = os.path.join(prof, "share", rel)
+    c = os.path.join(clone, "share", rel)
+    if not os.path.isfile(c) or open(a, "rb").read() != open(c, "rb").read():
+        sys.exit("clone share member %r missing or divergent" % rel)
+for member in ("overlay.asif", "vlfs.img", "efi-vars.bin", "machine-id.bin"):
+    if os.path.exists(os.path.join(clone, member)):
+        sys.exit("clone carries a runtime member: " + member)
+if os.path.exists(os.path.join(prof, "overlay.asif")):
+    sys.exit("profile-reset-overlay left overlay.asif in the armed bundle")
+if not os.path.isfile(os.path.join(prof, "vlfs.img")):
+    sys.exit("reset took vlfs.img with it")
+
+cfg_path = os.path.join(prof, "config.json")
+cfg = json.load(open(cfg_path))
+pub = cfg.get("updatePubkey")
+cfg["cpus"] = 4
+cfg["memoryMiB"] = 160
+with open(cfg_path, "w") as f:
+    json.dump(cfg, f, indent=2, sort_keys=True)
+    f.write("\n")
+cfg2 = json.load(open(cfg_path))
+if cfg2.get("cpus") != 4 or cfg2.get("memoryMiB") != 160 \
+        or cfg2.get("updatePubkey") != pub:
+    sys.exit("the settings save did not persist")
+print("v3: clone verified (config + share/, fresh identity); overlay "
+      "reset; save persisted cpus=4 memoryMiB=160")
+# end assert-v3-python-01
+# unit assert-n3-python-01 lines=30
+import os, re, sys
+run = os.environ["RUN_DIR"]
+prof = os.path.join(run, "ws3.virelaivm")
+if not os.path.isfile(os.path.join(prof, "overlay.asif")):
+    sys.exit("n3: no overlay.asif -- the attach point did not re-mint")
+nser = open(os.environ["VG_SER"], errors="replace").read()
+vser = open(os.path.join(run, "vm-serial-v3.log"), errors="replace").read()
+def cksum(ser, marker):
+    i = ser.find(marker)
+    if i < 0:
+        sys.exit("no %r in serial" % marker)
+    m = re.search(r"cksum=0x([0-9a-f]{4})", ser[i:])
+    if not m:
+        sys.exit("no cksum after %r" % marker)
+    return m.group(1)
+for marker in ("vf: cat WS-KEEP.TXT", "vf: cat disk:WS-DISK.TXT"):
+    if cksum(vser, marker) != cksum(nser, marker):
+        sys.exit("%r cksum changed across reset+reboot" % marker)
+def usable(ser):
+    m = re.search(r"usable=0x([0-9a-f]+)", ser)
+    if not m:
+        sys.exit("no sysinfo usable= line")
+    return int(m.group(1), 16)
+uv, un = usable(vser), usable(nser)
+if un >= uv:
+    sys.exit("usable RAM did not track the edit: v3=%#x n3=%#x" % (uv, un))
+if un >= 160 * 1024 * 1024:
+    sys.exit("n3 usable %#x above the 160 MiB allotment" % un)
+print("n3: overlay re-minted; KEEP/DISK cksums survive reset+reboot; "
+      "usable %#x -> %#x" % (uv, un))
+# end assert-n3-python-01

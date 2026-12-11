@@ -1,0 +1,1 @@
+exec DOOM.ELF -iwad doom1.wad -warp 1 1

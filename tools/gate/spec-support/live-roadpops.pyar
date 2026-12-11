@@ -1,0 +1,81 @@
+# vgate-python-archive v1
+# unit assert-01-snapshot-01 lines=61
+import sys
+path = sys.argv[1]
+d = open(path, 'rb').read()
+assert d[:8] == b'\x89PNG\r\n\x1a\n', "not a PNG"
+sys.path.insert(0, "tools/gate")
+from pngscan import decode_png
+w, h, bpp, ct, depth, out = decode_png(d)
+stride = w * bpp
+
+def px(x, y):
+    k = (y * w + x) * bpp
+    return out[k], out[k+1], out[k+2]  # r, g, b
+
+def is_fg(rgb):
+    r, g, b = rgb
+    return g > 150 and r < 160 and b < 160  # the observed shift of 0x00ff00
+
+def is_bg(rgb):
+    return max(rgb) < 100  # 0x101418 stays dark through the pipeline
+
+def region(y0, y1, step):
+    fg = bg = total = 0
+    for y in range(y0, y1, step):
+        for x in range(0, 1024, step):
+            rgb = px(x, y)
+            total += 1
+            if is_fg(rgb): fg += 1
+            elif is_bg(rgb): bg += 1
+    return fg, bg, total
+
+# Region A — the boot banner: the top glyph rows (the shell's banner +
+# prompt, rendered through the tee).
+fg_a, bg_a, tot_a = region(0, 48, 4)
+fa = fg_a / tot_a if tot_a else 0
+ba = bg_a / tot_a if tot_a else 0
+print(f"banner region: sampled={tot_a} fg={fg_a} ({fa:.3f}) bg={bg_a} ({ba:.3f})")
+if fa < 0.01:
+    sys.exit("FAIL: no foreground (green-family) pixels in the boot-banner region")
+if ba < 0.5:
+    sys.exit("FAIL: the boot-banner region is not background-dominated")
+
+# Region B — the TERMINAL session below the banner: the echoed commands +
+# replies (rows ~6-15 of the 8px grid). THE G3 HEADLINE: the screen is a
+# working terminal, not a one-shot splash.
+fg_b, bg_b, tot_b = region(48, 128, 4)
+fb = fg_b / tot_b if tot_b else 0
+bb = bg_b / tot_b if tot_b else 0
+print(f"terminal region: sampled={tot_b} fg={fg_b} ({fb:.3f}) bg={bg_b} ({bb:.3f})")
+if fb < 0.01:
+    sys.exit("FAIL: no foreground pixels below the banner — the live terminal session did not render")
+if bb < 0.5:
+    sys.exit("FAIL: the terminal region is not background-dominated")
+
+# Region C — far below the session: still the background fill.
+fg_c, bg_c, tot_c = region(h - 96, h, 8)
+bc = bg_c / tot_c if tot_c else 0
+print(f"lower region: sampled={tot_c} bg={bg_c} ({bc:.3f})")
+if bc < 0.9:
+    sys.exit("FAIL: the region below the terminal is not the background fill")
+
+print("PASS: the captured frame is a working terminal — banner AND live session glyphs over the dark background")
+# end assert-01-snapshot-01
+# unit assert-01-python-02 lines=15
+import os, sys
+out = open(os.environ["VG_SER"], errors="replace").read()
+chain = [
+    "roadpops: armed target=fbtext",
+    "text: boot banner presented",
+    "wm: autostart gotabwm",
+    "splash: seat present not observed within 3s",
+]
+idx = [out.find(m) for m in chain]
+missing = [m for m, i in zip(chain, idx) if i < 0]
+if missing:
+    sys.exit("FAIL: handoff marker missing: %r" % missing)
+if idx != sorted(idx):
+    sys.exit("FAIL: handoff order wrong: %r" % list(zip(chain, idx)))
+print("handoff chain ordered: " + " -> ".join(chain))
+# end assert-01-python-02

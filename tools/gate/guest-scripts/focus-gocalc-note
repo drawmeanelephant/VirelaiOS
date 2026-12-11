@@ -1,0 +1,3 @@
+dui focus 0
+exec GOCALC.ELF
+exec NOTE.ELF

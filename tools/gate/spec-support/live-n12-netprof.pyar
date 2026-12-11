@@ -1,0 +1,10 @@
+# vgate-python-archive v1
+# unit assert-01-python-01 lines=7
+import os, re, sys
+ser = open(os.environ["VG_SER"], errors="replace").read()
+# Legacy -E: the exit-0 reap row (either the procs-table or the
+# monitor exit row).
+if not re.search(r"procs NETPROF\.BIN exited status=0|NETPROF.*state=exited.*0", ser):
+    sys.exit("FAIL: no NETPROF.BIN exit-0 row")
+print("netprof reap ok")
+# end assert-01-python-01

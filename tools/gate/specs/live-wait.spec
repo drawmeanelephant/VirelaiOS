@@ -37,23 +37,4 @@ vgate_assert 01 serial-count 'tasks user-exec reaped' 1
 vgate_assert 01 serial-count 'ipc: saw pid=1 status=43' 1
 vgate_assert 01 serial-exact 'rx-wait-phase1' 1
 vgate_assert 01 serial-exact 'rx-wait-ok' 1
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-lines = ser.splitlines()
-# Legacy -cE >= 2: the phase-2 snapshot shows the waiter AND the
-# sleeper as blocked user-exec rows (the boot payload is user-el0).
-if sum(1 for l in lines if re.search(r"user-exec.*state=blocked", l)) < 2:
-    sys.exit("FAIL: fewer than 2 blocked user-exec rows")
-# Ordering: waiting marker < target still running < observed status.
-wl = next((i for i, l in enumerate(lines) if "ipc: waiting pid=1" in l), None)
-sl = next((i for i, l in enumerate(lines) if "ipc: saw pid=1 status=43" in l), None)
-rls = [i for i, l in enumerate(lines)
-       if re.search(r"procs: id=[0-9]+ name=STATUS43.BIN uid=\d+ caps=\d+ state=running", l)]
-if wl is None or sl is None or not rls:
-    sys.exit("FAIL: wait/saw/running-row absent wl=%s sl=%s rows=%d" % (wl, sl, len(rls)))
-if not (wl < rls[-1] < sl):
-    sys.exit("FAIL: order off wait=%d running=%d saw=%d" % (wl, rls[-1], sl))
-print("wait blocked + order ok")
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-wait.pyar assert-01-python-01

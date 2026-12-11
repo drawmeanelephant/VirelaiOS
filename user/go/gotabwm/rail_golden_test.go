@@ -9,15 +9,12 @@ package main
 // the seat's design-language chrome.
 
 import (
-	"bytes"
 	"fmt"
-	"image"
-	"image/color"
-	"image/png"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"virelai/testutil/golden"
 	"virelai/theme"
 	"virelai/ttf"
 	"virelai/vi"
@@ -26,57 +23,7 @@ import (
 // A diff is never auto-accepted. GOTABWM_UPDATE_GOLDEN=1 explicitly
 // regenerates the pinned images for review — the draw/golden_test.go idiom.
 func checkSeatGolden(t *testing.T, name string, scan []byte, w, h int) {
-	t.Helper()
-	img := image.NewNRGBA(image.Rect(0, 0, w, h))
-	pix := asUint32(scan)
-	for i, px := range pix {
-		img.Pix[4*i+0] = byte(px >> 16)
-		img.Pix[4*i+1] = byte(px >> 8)
-		img.Pix[4*i+2] = byte(px)
-		img.Pix[4*i+3] = byte(px >> 24)
-	}
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join("testdata", "golden", name+".png")
-	if os.Getenv("GOTABWM_UPDATE_GOLDEN") == "1" {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		t.Logf("golden updated: %s (%d bytes)", path, buf.Len())
-		return
-	}
-	want, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("missing golden %s (run GOTABWM_UPDATE_GOLDEN=1 to create): %v", path, err)
-	}
-	pinned, err := png.Decode(bytes.NewReader(want))
-	if err != nil {
-		t.Fatalf("decode golden %s: %v", path, err)
-	}
-	if !pinned.Bounds().Eq(img.Bounds()) {
-		t.Fatalf("golden bounds %v != %v", pinned.Bounds(), img.Bounds())
-	}
-	diffs, first := 0, ""
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			a := color.NRGBAModel.Convert(pinned.At(x, y)).(color.NRGBA)
-			b := img.NRGBAAt(x, y)
-			if a != b {
-				diffs++
-				if first == "" {
-					first = fmt.Sprintf("(%d,%d): %v != %v", x, y, a, b)
-				}
-			}
-		}
-	}
-	if diffs != 0 {
-		t.Fatalf("golden %s differs at %d pixels; first %s", name, diffs, first)
-	}
+	golden.CheckPixels(t, "GOTABWM_UPDATE_GOLDEN", name, asUint32(scan), w, h)
 }
 
 // seatRegistryFromRepo builds the registry the guest builds — the staged

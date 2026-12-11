@@ -1,22 +1,10 @@
-# go-godiff.spec -- M107e (#2322) class-B fleet spec for GODIFF.ELF: a
-# unified context diff for two share files, staged host-built like every
-# other fleet ELF. The capstone's in-guest provenance proof lives in
-# live-godiff-loop.spec; this spec is the fleet-behavior gate every app
-# gets: real diffs, the identical/refusal/usage surfaces, the -u context
-# flag and the "\ No newline" ending marker.
-#
-# The legs chain on the kernel's own exit line (`procs GODIFF.ELF exited
-# status=N`) — the async exec contract means each leg's output is only
-# sequenced by waiting for the previous leg to die. Three phases fit per
-# run (script + script2 + script3), so run 01 covers the change/identical/
-# io legs and run 02 covers usage/-u/eol.
-#
-# exec-order: assert-proven -- every leg ends on `procs GODIFF.ELF exited
-# status=N`, which only prints after that program ran; a green run proves
-# each exec'd leg executed (no script-echo race, tools/gate/SPEC.md).
-#
-# HOST PREREQ:
-#   bash tools/go/build-godiff.sh  -> .build/go/GODIFF.ELF
+# go-godiff.spec -- fleet gate for GODIFF.ELF: real unified diffs over share
+# files, identical/refusal/usage surfaces, `-u`, and the no-newline marker.
+# Legs chain on the kernel's `procs GODIFF.ELF exited status=N` line because
+# monitor exec is asynchronous; waiting for the previous process death is the
+# sequencing mechanism. Three phases fit per run, hence the two-boot split.
+# exec-order is assert-proven by those exit lines and the program output; the
+# in-guest provenance capstone belongs to live-godiff-loop.spec.
 
 vgate_name go-godiff "M107e #2322: GODIFF.ELF fleet spec - unified context diff over share files"
 vgate_share seed
@@ -26,26 +14,7 @@ vgate_runner_flags -Xswiftc -DSPIKE
 # A/B: an ordinary mid-file change. C/D: two changes a -u1 merge refuses
 # to merge (3 keep lines > 2*1), so -u3 merges and -u1 splits. E/ENOeol:
 # the unterminated-last-line case.
-vgate_setup_python <<'PY'
-import os, shutil, sys
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-src = os.path.join(".build", "go", "GODIFF.ELF")
-if not os.path.isfile(src):
-    sys.exit("GODIFF.ELF missing (expected " + src + ") - "
-             "build it first: bash tools/go/build-godiff.sh")
-shutil.copy(src, os.path.join(share, "GODIFF.ELF"))
-open(os.path.join(share, "A.TXT"), "w").write(
-    "alpha\nbeta\ngamma\ndelta\nepsilon\n")
-open(os.path.join(share, "B.TXT"), "w").write(
-    "alpha\nbeta\nGAMMA\ndelta\nepsilon\n")
-open(os.path.join(share, "C.TXT"), "w").write(
-    "x\n1\n2\n3\ny\n")
-open(os.path.join(share, "D.TXT"), "w").write(
-    "X\n1\n2\n3\nY\n")
-open(os.path.join(share, "E.TXT"), "w").write("tail\n")
-open(os.path.join(share, "ENOEOL.TXT"), "w").write("tail")
-print("staged GODIFF.ELF + diff fixtures")
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-godiff.pyar setup-01
 
 vgate_file script-leg1.txt <<'EOF'
 exec GODIFF.ELF /host/A.TXT /host/B.TXT
@@ -89,8 +58,6 @@ vgate_assert 01 serial-contains 'procs GODIFF.ELF exited status=0'
 # leg3: a missing file is a named refusal, exit 3.
 vgate_assert 01 serial-contains 'godiff: read /host/MISSING.TXT refused rc='
 vgate_assert 01 serial-contains 'procs GODIFF.ELF exited status=3'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 
 # ---- 02: usage + -u split + "\ No newline" -------------------------------------
 vgate_run 02 -- \
@@ -112,5 +79,3 @@ vgate_assert 02 serial-contains '-tail'
 vgate_assert 02 serial-contains '+tail'
 vgate_assert 02 serial-contains '\ No newline at end of file'
 vgate_assert 02 serial-contains 'procs GODIFF.ELF exited status=1'
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 serial-absent 'exited status=139'

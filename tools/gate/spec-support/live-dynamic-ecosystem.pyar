@@ -1,0 +1,6 @@
+# vgate-python-archive v1
+# unit assert-DYNAPP-python-01 lines=3
+import os, re
+ser = open(os.environ["VG_SER"]).read()
+assert not re.search(r"(panic|EXCEPTION|Synchronous|FAULT)", ser), "fault detected"
+# end assert-DYNAPP-python-01

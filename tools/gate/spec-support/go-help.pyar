@@ -1,0 +1,46 @@
+# vgate-python-archive v1
+# unit setup-01 lines=19
+import os, shutil, sys
+rd = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
+src = os.path.join(".build", "go", "GOHELP.ELF")
+if not os.path.exists(src):
+    sys.exit("GOHELP.ELF missing (expected " + src + ") - build it first: "
+             "bash tools/go/build-help.sh")
+shutil.copy(src, os.path.join(share, "GOHELP.ELF"))
+docs = os.path.join(share, "docs")
+os.makedirs(docs, exist_ok=True)
+guide = os.path.join(docs, "GUIDE.TXT")
+with open(guide, "w") as f:
+    f.write("virelai help docs fixture\n")   # 26 bytes: pinned in serial assert
+notes = os.path.join(docs, "NOTES.MD")
+with open(notes, "w") as f:
+    f.write("pinned help fixture two\n")     # 24 bytes
+print("staged GOHELP.ELF into share (%d bytes), %s (%d bytes), %s (%d bytes)" %
+      (os.path.getsize(os.path.join(share, "GOHELP.ELF")),
+       guide, os.path.getsize(guide), notes, os.path.getsize(notes)))
+# end setup-01
+# unit assert-01-snapshot-01 lines=22
+import sys
+
+d = open(sys.argv[1], "rb").read()
+assert d[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG scanout"
+sys.path.insert(0, "tools/gate")
+from pngscan import decode_png
+w, h, bpp, ct, depth, out = decode_png(d)
+stride = w * bpp
+assert depth == 8, "unexpected PNG depth"
+assert (w, h) == (2560, 1440), "wanted 2560x1440 scanout, got %dx%d" % (w, h)
+
+# The detail TEXT band only: window client x=64..1088, rows 0..3 at
+# 32 capture pixels each (header, usage, blank, blurb) — y=96..224.
+accent = 0
+for y in range(96, 224):
+    for x in range(64, 1088):
+        k = (y * w + x) * bpp
+        r, g, b = out[k], out[k + 1], out[k + 2]
+        if abs(r - 255) <= 36 and abs(g - 199) <= 36 and abs(b - 92) <= 36:
+            accent += 1
+print("gohelp scanout: detail-accent=%d" % accent)
+assert accent >= 300, "detail accent (255,199,92, +/-36) absent from the detail text band"
+# end assert-01-snapshot-01

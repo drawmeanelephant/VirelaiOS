@@ -1,0 +1,164 @@
+# vgate-python-archive v1
+# unit setup-01 lines=13
+import os, shutil, sys
+rd = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
+for name, how in (("GOTERM.ELF", "build-goterm.sh"),):
+    src = os.path.join(".build", "go", name)
+    if not os.path.exists(src):
+        sys.exit(name + " missing (expected " + src + ") - build it first: "
+                 "bash tools/go/" + how)
+    shutil.copy(src, os.path.join(share, name))
+    print("staged %s into share (%d bytes)" % (name, os.path.getsize(src)))
+# Deliberately NOT staged: GOTABWM.ELF — this gate boots the shim
+# compositing regime (the header's evidence note); staging the seat would
+# move the window to full-viewport and change every pixel band below.
+# end setup-01
+# unit assert-01-snapshot-01 lines=91
+import sys
+path = sys.argv[1]
+data = open(path, 'rb').read()
+assert len(data) == 1280 * 720 * 4, f"unexpected snapshot size {len(data)}"
+w = 1280
+
+def px(x, y):
+    k = (y * w + x) * 4
+    return data[k+2], data[k+1], data[k]  # R, G, B
+
+# The GOTERM window is at (64,48) 640x400 — the classic terminal rect; the
+# compositor draws a 16px title bar over the top, so the grid's glyphs live
+# in the client area below it.
+fg = 0
+bg = 0
+red = 0
+blue_bg = 0
+bright = 0
+for y in range(66, 446, 2):
+    for x in range(66, 702, 2):
+        r, g, b = px(x, y)
+        if g > 140 and r < 160 and b < 160:
+            fg += 1
+        elif max(r, g, b) < 40:
+            bg += 1
+        if r > 150 and g < 100 and b < 100:
+            red += 1
+        if b > 130 and g > 60 and g < 150 and r < 100:
+            blue_bg += 1
+        if r > 220 and g > 220 and b > 220:
+            bright += 1
+# M73l (#1661): RED and BOLD sit on line 0 (y64..79 — client origin64
+# + one cell_h of 16). Their ink is antialiased now: only the top nibble
+# levels clear the exact-colour predicates (observed at the region stride:
+# red=3, bright=4 — sized for the retired 1-bit ink), so probe line 0 at
+# full resolution; the region loop above keeps fg/bg/blue_bg as before.
+for y in range(64, 80):
+    for x in range(64, 704):
+        r, g, b = px(x, y)
+        if r > 150 and g < 100 and b < 100: red += 1
+        if r > 220 and g > 220 and b > 220: bright += 1
+print(f"term client region: fg={fg} bg={bg} red={red} blue_bg={blue_bg} bright={bright}")
+assert bg >= 200, f"terminal background not present (bg={bg})"
+# `2J` deliberately erases the echoed printf command. At this steady-state
+# snapshot only the fresh prompt is terminal-green (observed 40 pixels on VZ),
+# so 20 is a twofold safety margin rather than the old pre-clear count.
+assert fg >= 20, f"terminal shell glyphs not rendered (fg={fg})"
+assert red >= 10, f"ANSI red foreground not painted (red={red})"
+assert blue_bg >= 10, f"ANSI blue background not painted (blue_bg={blue_bg})"
+assert bright >= 10, f"ANSI bright/bold foreground not painted (bright={bright})"
+print("PASS: GOTERM window painted the typed ANSI SGR burst on the scanout")
+
+# M73a-2 (#1631): the typed frame row is grid line 1 -> y80..95 (M73l
+# #1661: cell_h=16 — client origin 64 + 1 line), cells at
+# x = 64 + c*8 (window at 64,48 + 16px title). Bright yellow (\e[93m =
+# 0xf5f543): the light frame occupies cols 0..5, the accented e col 7, and
+# the wide unmapped rune spans cols 9..10. Nothing may paint past col 10
+# (x = 152): that would be a column shift.
+def is_yellow(p):
+    r, g, b = p
+    return r > 180 and g > 180 and b < 120
+band = [(x, y) for y in range(80, 96) for x in range(64, 704) if is_yellow(px(x, y))]
+yellow = len(band)
+border = sum(1 for x, y in band if x < 64 + 6 * 8)
+accent = sum(1 for x, y in band if 64 + 7 * 8 <= x < 64 + 8 * 8)
+wide = sum(1 for x, y in band if 64 + 9 * 8 <= x < 64 + 11 * 8)
+past = sum(1 for x, y in band if x >= 64 + 11 * 8)
+print(f"frame row: yellow={yellow} border={border} accent={accent} wide={wide} past={past}")
+assert yellow >= 40, f"frame runes not painted (yellow={yellow})"
+assert border >= 10, f"box-drawing frame not painted (border={border})"
+assert accent >= 3, f"accented rune not painted (accent={accent})"
+assert wide >= 6, f"wide rune did not span its pair (wide={wide})"
+assert past == 0, f"pixels past the content cells: column shift (past={past})"
+print("PASS: frame runes, accented rune, and the wide pair painted with no column shift")
+
+# M73h (#1634): line 2 carries one truecolour pair — fg exactly
+# (255,128,71) on bg exactly (17,34,51), straight from the SGR side
+# arrays through the rendition resolver (ADR 0020 Amendment E). Cell 0..1
+# spans x 64..79; the prompt and cursor sit at x >= 80 (outside the scan).
+# M73l (#1661): line 2 sits at y96..111 (client 64 + 2 * cell_h 16).
+fg_exact = 0
+bg_exact = 0
+for y in range(96, 112):
+    for x in range(64, 80):
+        c = px(x, y)
+        if c == (255, 128, 71): fg_exact += 1
+        if c == (17, 34, 51): bg_exact += 1
+print(f"truecolour row: fg_exact={fg_exact} bg_exact={bg_exact}")
+assert fg_exact >= 4, f"38;2 cell not painted at exact RGB (fg_exact={fg_exact})"
+assert bg_exact >= 40, f"48;2 cell background not painted at exact RGB (bg_exact={bg_exact})"
+print("PASS: truecolour fg and bg painted at their exact RGB")
+# end assert-01-snapshot-01
+# unit assert-02-python-01 lines=12
+import os
+ser = open(os.environ["VG_SER"], errors="replace").read()
+i_done = ser.find("goterm: done status=0")
+i_write = ser.find("settings: theme=custom")
+i_paint = ser.find("dui focus: focused=0")
+i_shot = ser.find("shot-palette")
+assert min(i_done, i_write, i_paint, i_shot) >= 0, \
+    f"missing marker(s): done={i_done} write={i_write} paint={i_paint} shot={i_shot}"
+assert i_done < i_write, f"palette written before the grid painted (done={i_done} write={i_write})"
+assert i_write < i_paint, f"composite before the write (write={i_write} paint={i_paint})"
+assert i_paint < i_shot, f"snapshot marker before the repaint (paint={i_paint} shot={i_shot})"
+print("ordering OK: painted < palette written < composited < snapshot")
+# end assert-02-python-01
+# unit assert-02-snapshot-01 lines=39
+import sys
+path = sys.argv[1]
+data = open(path, 'rb').read()
+assert len(data) == 1280 * 720 * 4, f"unexpected snapshot size {len(data)}"
+w = 1280
+
+def px(x, y):
+    k = (y * w + x) * 4
+    return data[k+2], data[k+1], data[k]  # R, G, B
+
+CUSTOM_FG = (32, 255, 158)   # 0x20ff9e — palette_fg, chosen through the store
+CUSTOM_BG = (11, 16, 32)     # 0x0b1020 — palette_bg
+OLD_FG = (0, 255, 0)         # 0x00ff00 — the dark default that must be GONE
+TC_FG = (255, 128, 71)       # 38;2 cell — app-driven, palette must not touch it
+TC_BG = (17, 34, 51)         # 48;2 cell background
+
+# GOTERM window (64,48) 640x400, 16px title bar -> client area x64..703, y64..445.
+fg_exact = bg_exact = old_fg = tc_fg = tc_bg = 0
+for y in range(64, 446):
+    for x in range(64, 704):
+        c = px(x, y)
+        if c == CUSTOM_FG:
+            fg_exact += 1
+        elif c == CUSTOM_BG:
+            bg_exact += 1
+        elif c == OLD_FG:
+            old_fg += 1
+        if c == TC_FG:
+            tc_fg += 1
+        if c == TC_BG:
+            tc_bg += 1
+print(f"palette row: fg_exact={fg_exact} bg_exact={bg_exact} old_fg={old_fg} "
+      f"tc_fg={tc_fg} tc_bg={tc_bg}")
+assert fg_exact >= 30, f"default-slot ink not at the chosen fg RGB (fg_exact={fg_exact})"
+assert bg_exact >= 1000, f"erased grid not at the chosen bg RGB (bg_exact={bg_exact})"
+assert old_fg == 0, f"the dark default green is still painted (old_fg={old_fg})"
+assert tc_fg >= 4, f"truecolour fg lost its exact RGB (tc_fg={tc_fg})"
+assert tc_bg >= 40, f"truecolour bg lost its exact RGB (tc_bg={tc_bg})"
+print("PASS: chosen palette painted live, truecolour untouched, old default gone")
+# end assert-02-snapshot-01

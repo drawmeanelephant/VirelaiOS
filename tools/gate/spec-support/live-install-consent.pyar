@@ -1,0 +1,273 @@
+# vgate-python-archive v1
+# unit setup-01 lines=224
+import hashlib, json, os, shutil, socket, subprocess, sys, time
+
+run = os.environ["RUN_DIR"]
+share = os.path.join(run, "consent-share")
+
+# ---- guest binaries -------------------------------------------------------
+for name, cmd in (
+    ("GOTABWM.ELF", "bash tools/go/build-gotabwm.sh"),
+    ("GOSTORE.ELF", "bash tools/go/build-gostore.sh"),
+    ("STORE.ELF", "bash tools/go/build-store.sh"),
+    ("FLINT.ELF", "bash tools/go/build-flint.sh"),
+    ("GOSH.ELF", "bash tools/go/build-gosh.sh"),
+):
+    if not os.path.isfile(os.path.join(".build", "go", name)):
+        subprocess.run(["sh", "-c", cmd], check=True)
+
+# The probe: file-word read + net-word dial, built once, shipped as both
+# fixture ELFs (the row names the recorded image — same bytes, different
+# names is the controlled variable).
+probe_dir = os.path.join(run, "probe-build")
+os.makedirs(probe_dir, exist_ok=True)
+env = dict(os.environ, TMPDIR=probe_dir,
+           GO_BUILD_OUT=probe_dir, GO_BUILD_NAME="PROBE",
+           GO_LDFLAGS_VALUE="-s -w")
+subprocess.run(["bash", "tools/go/build-go.sh",
+                os.path.join(run, "consent_probe.go")], env=env, check=True)
+probe = os.path.join(probe_dir, "PROBE.ELF")
+probe_bytes = open(probe, "rb").read()
+
+# ---- host flintd (the go-gostore pattern, its own port lane) ---------------
+sys.path.insert(0, "tools/gate")
+import flintdlaunch
+flint_server, flintd = flintdlaunch.resolve_server()
+flintd_rev = flint_server.revision
+
+AUTH_KEY_HEX = "ab" * 32
+auth_key_file = flintdlaunch.write_auth_key(run, AUTH_KEY_HEX)
+
+# ---- signed release fixtures (store's env-gated generator) ------------------
+def gen_release_fixture(env):
+    g = subprocess.run(
+        ["go", "test", "./store", "-run", "TestGenReleaseFixture", "-count=1"],
+        cwd="user/go",
+        env={**os.environ, "STORE_GEN_FIXTURE": "1", **env},
+        capture_output=True, text=True)
+    if g.returncode != 0:
+        sys.exit("fixture generation failed (tag=%s):\n%s%s"
+                 % (env.get("STORE_FIXTURE_TAG", "?"),
+                    g.stdout[-2000:], g.stderr[-2000:]))
+
+fixture_dir = os.path.join(run, "fixtures")
+os.makedirs(fixture_dir, exist_ok=True)
+
+CONSENT_CAPS = "file,memory,process,debug,net"
+
+# grantme / denyme: signed releases over the SAME probe bytes, each
+# declaring the full ask the probe needs — file+net for the boundary
+# words, memory/process/debug for the Go runtime's existence verbs (a
+# row is the app's WHOLE word set under enforce — the ambient floor the
+# denied leg falls to keeps those three anyway).
+gen_release_fixture({
+    "STORE_FIXTURE_ELF": probe,
+    "STORE_FIXTURE_NAME": "GRANTME",
+    "STORE_FIXTURE_STREAM": "0199de2d-dc00-7000-8000-00000000d010",
+    "STORE_FIXTURE_CHANGE": "0199de2d-dc00-7000-8000-00000000d001",
+    "STORE_FIXTURE_CAPS": CONSENT_CAPS,
+    "STORE_FIXTURE_DIR": fixture_dir,
+    "STORE_FIXTURE_TAG": "grantme",
+})
+gen_release_fixture({
+    "STORE_FIXTURE_ELF": probe,
+    "STORE_FIXTURE_NAME": "DENYME",
+    "STORE_FIXTURE_STREAM": "0199de2d-dc00-7000-8000-00000000d011",
+    "STORE_FIXTURE_CHANGE": "0199de2d-dc00-7000-8000-00000000d002",
+    "STORE_FIXTURE_CAPS": CONSENT_CAPS,
+    "STORE_FIXTURE_DIR": fixture_dir,
+    "STORE_FIXTURE_TAG": "denyme",
+})
+# badcaps: a properly-signed manifest whose ReleaseCaps names a word
+# outside the closed vocabulary — refused `caps_unknown` by name at
+# parse, the manifest-side of "caps-mismatched installs refuse".
+gen_release_fixture({
+    "STORE_FIXTURE_ELF": probe,
+    "STORE_FIXTURE_NAME": "BADAPP",
+    "STORE_FIXTURE_STREAM": "0199de2d-dc00-7000-8000-00000000d012",
+    "STORE_FIXTURE_CHANGE": "0199de2d-dc00-7000-8000-00000000d003",
+    "STORE_FIXTURE_CAPS": "file,narnia",
+    "STORE_FIXTURE_DIR": fixture_dir,
+    "STORE_FIXTURE_TAG": "badcaps",
+})
+# badkey: an empty-ops Change signed by a key the keyring does not pin —
+# remote-only, so the clone runs the real key check inside FLINT.ELF.
+gen_release_fixture({
+    "STORE_FIXTURE_EMPTY": "1",
+    "STORE_FIXTURE_STREAM": "0199de2d-dc00-7000-8000-00000000d013",
+    "STORE_FIXTURE_CHANGE": "0199de2d-dc00-7000-8000-00000000d004",
+    "STORE_FIXTURE_MSG": "untrusted publisher",
+    "STORE_FIXTURE_SEED_HEX": "b1" * 32,
+    "STORE_FIXTURE_DIR": fixture_dir,
+    "STORE_FIXTURE_TAG": "badkey",
+})
+
+def load_gen(tag):
+    line = open(os.path.join(fixture_dir, "release-%s-stream.jsonl" % tag),
+                "r", encoding="utf-8").read().strip()
+    return json.loads(line), line
+
+fixture = {}
+for tag in ("grantme", "denyme", "badcaps", "badkey"):
+    ch, line = load_gen(tag)
+    rel_go = ""
+    if tag != "badkey":
+        rel_go = open(os.path.join(fixture_dir, "release-%s.go" % tag),
+                      "r", encoding="utf-8").read()
+    fixture[tag] = (ch, line, rel_go)
+
+flintd_store = os.path.join(run, "flintd-store")
+os.makedirs(os.path.join(flintd_store, "streams"), exist_ok=True)
+for tag in ("grantme", "denyme", "badcaps", "badkey"):
+    ch, line, _ = fixture[tag]
+    with open(os.path.join(flintd_store, "streams", ch["stream"] + ".jsonl"), "w") as f:
+        f.write(line + "\n")
+    with open(os.path.join(flintd_store, "streams", ch["stream"] + ".json"), "w") as f:
+        f.write(json.dumps(
+            {"id": ch["stream"], "name": tag, "head": ch["id"],
+             "created": ch["ts"], "forked_from": None},
+            separators=(",", ":")) + "\n")
+
+flintd_proc, flintd_log = flintdlaunch.launch(
+    flintd, flintd_store, 4871, os.path.join(run, "flintd.log"),
+    auth_key_file=auth_key_file)
+print("flintd: serving %s on 127.0.0.1:4871 pid=%d rev=%s"
+      % (flintd_store, flintd_proc.pid, flintd_rev))
+
+# ---- the consent-share: the seat's desktop plus the consumer side ---------
+os.makedirs(os.path.join(share, "FLINT", "streams"), exist_ok=True)
+os.makedirs(os.path.join(share, "FLINTJ"), exist_ok=True)
+
+for name in ("GOTABWM.ELF", "GOSTORE.ELF", "STORE.ELF", "FLINT.ELF", "GOSH.ELF"):
+    shutil.copy(os.path.join(".build", "go", name), os.path.join(share, name))
+shutil.copy(os.path.join("image", "apps.txt"), os.path.join(share, "APPS.TXT"))
+if os.path.isfile(os.path.join("image", "WALLPAPER.QOI")):
+    shutil.copy(os.path.join("image", "WALLPAPER.QOI"),
+                os.path.join(share, "WALLPAPER.QOI"))
+if os.path.isfile(os.path.join("user", "src", "lib", "fixtures", "qoi",
+                               "mascot_64x64.qoi")):
+    shutil.copy(os.path.join("user", "src", "lib", "fixtures", "qoi",
+                             "mascot_64x64.qoi"),
+                os.path.join(share, "SEXIBURGER.QOI"))
+for src, dst in (("Inter-Regular.ttf", "INTER.TTF"),
+                 ("Inter-Bold.ttf", "INTERB.TTF"),
+                 ("Inter-Italic.ttf", "INTERI.TTF"),
+                 ("Inter-BoldItalic.ttf", "INTERBI.TTF"),
+                 ("FiraCode-Regular.ttf", "FIRACODE.TTF")):
+    p = os.path.join("image", "fonts", src)
+    if os.path.isfile(p):
+        shutil.copy(p, os.path.join(share, dst))
+
+# A present-but-empty SESSION.TABS v2 reads as restored, so no boot
+# takes the first-boot starter GOSH — the runtime envelope stays the
+# proven three (seat + GOSTORE + the FLINT child).
+open(os.path.join(share, "SESSION.TABS"), "wb").write(b"\x02\x00\x00\x00\x00\x00")
+
+# The file-word target the probe opens.
+open(os.path.join(share, "PROBE.TXT"), "w", encoding="utf-8").write(
+    "consent-probe-payload\n")
+
+# The M116b posture: `#v1 mode=enforce` — the ambient floor drops
+# file/audio/net for any binary no row names. Consent's landed rows
+# appear here through the slot-89 persist.
+open(os.path.join(share, "GRANTS.TXT"), "w", encoding="utf-8").write(
+    "#v1 mode=enforce\n")
+
+# OWNERS.TXT marks the secret-bound apps uid_system-owned images (the
+# slot-70 binding needs the name match AND the ownership bit).
+open(os.path.join(share, "OWNERS.TXT"), "w", encoding="utf-8").write(
+    "#v1\nFLINT.ELF\t644\t0\t-\nSTORE.ELF\t644\t0\t-\nGOSTORE.ELF\t644\t0\t-\n"
+)
+# flint-remote lanes: uid_user (1000) covers the plain execs; uid_system
+# (0) covers the -u0 GOSTORE and its FLINT children — the wire secret is
+# served to the admin principal's lane only (the go-flint keep pattern).
+open(os.path.join(share, "SECRETS.TXT"), "w", encoding="utf-8").write(
+    "#v1\nflint-remote\t1000\t" + AUTH_KEY_HEX + "\tFLINT.ELF,STORE.ELF,GOSTORE.ELF\n"
+    "flint-remote\t0\t" + AUTH_KEY_HEX + "\tFLINT.ELF,STORE.ELF,GOSTORE.ELF\n"
+)
+
+# The publisher keyring: the fixture author pinned. Every stream above
+# except badkey signs with the default seed — one author serves them all.
+open(os.path.join(share, "FLINT", "TRUSTED.TXT"),
+     "w", encoding="utf-8").write(
+    "#v1\nkey=" + fixture["grantme"][0]["author"] + " name=consent-seed\n"
+)
+
+# Local replicas, byte-identical to what clone would write (the wire
+# read cannot carry a release-sized Change — the staged-bytes seam).
+# badkey stays remote-only so clone runs the real key check.
+for tag in ("grantme", "denyme", "badcaps"):
+    ch, line, _ = fixture[tag]
+    sid = ch["stream"]
+    with open(os.path.join(share, "FLINT", "streams", sid + ".jsonl"), "w") as f:
+        f.write(line if line.endswith("\n") else line + "\n")
+    with open(os.path.join(share, "FLINT", "streams", sid + ".json"), "w") as f:
+        f.write(json.dumps(
+            {"id": sid, "name": tag, "head": ch["id"],
+             "created": ch["ts"], "forked_from": None},
+            separators=(",", ":")) + "\n")
+
+def write_drop(drop, tag, bin_name):
+    ch, _, rel_go = fixture[tag]
+    d = os.path.join(share, drop, tag)
+    os.makedirs(d, exist_ok=True)
+    open(os.path.join(d, "release.go"), "w", encoding="utf-8").write(rel_go)
+    open(os.path.join(d, bin_name), "wb").write(probe_bytes)
+
+write_drop("DROP", "grantme", "GRANTME.ELF")
+write_drop("DROP", "denyme", "DENYME.ELF")
+write_drop("DROP", "badcaps", "BADAPP.ELF")
+
+open(os.path.join(run, "ids.json"), "w").write(json.dumps({
+    "probe_sha": hashlib.sha256(probe_bytes).hexdigest(),
+}))
+print("staged consent-share: seat assets + GOSTORE/STORE/FLINT/GOSH ELFs, "
+      "enforce GRANTS.TXT, TRUSTED/SECRETS keyring, three replicas, "
+      "one drop, probe sha pinned")
+# end setup-01
+# unit assert-01-python-01 lines=14
+import hashlib, os, sys
+
+run = os.environ["RUN_DIR"]
+share = os.path.join(run, "consent-share")
+
+sha = hashlib.sha256(open(os.path.join(share, "GRANTME.ELF"), "rb").read()).hexdigest()
+grants = open(os.path.join(share, "GRANTS.TXT"), "r", encoding="utf-8").read()
+lines = [l for l in grants.splitlines() if l and not l.startswith("#")]
+if lines != ["GRANTME.ELF\t" + sha + "\tfile,memory,process,debug,net"]:
+    sys.exit("GRANTS.TXT after consent: %r (sha %s)" % (lines, sha))
+state = open(os.path.join(share, "STORE.TXT"), "r", encoding="utf-8").read()
+if "name=GRANTME.ELF" not in state or "caps=file,memory,process,debug,net" not in state:
+    sys.exit("STORE.TXT did not record the declared ask: %r" % state)
+print("run-01 verified: prompt -> consent wrote the hash-bound row")
+# end assert-01-python-01
+# unit assert-02-python-01 lines=14
+import os, sys
+
+run = os.environ["RUN_DIR"]
+share = os.path.join(run, "consent-share")
+
+grants = open(os.path.join(share, "GRANTS.TXT"), "r", encoding="utf-8").read()
+rows = [l for l in grants.splitlines() if l and not l.startswith("#")]
+denyme = [l for l in rows if l.startswith("DENYME.ELF\t")]
+if denyme:
+    sys.exit("denial still wrote a row: %r" % denyme)
+state = open(os.path.join(share, "STORE.TXT"), "r", encoding="utf-8").read()
+if "name=DENYME.ELF" not in state or "caps=file,memory,process,debug,net" not in state:
+    sys.exit("STORE.TXT lost the denied install's ask: %r" % state)
+print("run-02 verified: declined consent wrote no row — the ask stays recorded")
+# end assert-02-python-01
+# unit assert-04-python-01 lines=12
+import hashlib, os, sys
+
+run = os.environ["RUN_DIR"]
+share = os.path.join(run, "consent-share")
+
+sha = hashlib.sha256(open(os.path.join(share, "DENYME.ELF"), "rb").read()).hexdigest()
+grants = open(os.path.join(share, "GRANTS.TXT"), "r", encoding="utf-8").read()
+rows = [l for l in grants.splitlines() if l and not l.startswith("#")]
+want = "DENYME.ELF\t" + sha + "\tfile,memory,process,debug,net"
+if want not in rows:
+    sys.exit("scripted consent did not land the row: %r" % rows)
+print("run-04 verified: decline wrote nothing; -u0 consent landed the row")
+# end assert-04-python-01

@@ -13,7 +13,6 @@
 # unchanged: nothing listens unless a process asks.
 #
 # HOST PREREQ: bash tools/go/build-gosh.sh -> .build/go/GOSH.ELF
-
 vgate_name live-remote-auth2 "#1138 TS4: HMAC challenge-response — wrong MAC rejected, right MAC drives the shell, captured handshake replayed, open still accepts"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
@@ -23,37 +22,11 @@ net ip 10.0.0.1
 exec GOSH.ELF net 2323
 EOF
 
-vgate_file script-open.txt <<'EOF'
-net ip 10.0.0.1
-exec GOSH.ELF net 2323 open
-EOF
+vgate_file script-open.txt --shared net-gosh-2323
 
-vgate_file help.txt <<'EOF'
-help
-EOF
+vgate_file help.txt --shared help
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOSH.ELF")
-if not os.path.exists(src):
-    sys.exit("GOSH.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-gosh.sh")
-shutil.copy(src, os.path.join(share, "GOSH.ELF"))
-print("staged GOSH.ELF (%d bytes) into share" % os.path.getsize(src))
-# The TS5 store: net-hmac = the HMAC-SHA256 pre-shared key (byte-for-byte).
-# M97g (#2083): the key is app-bound to GOSH.ELF, and OWNERS.TXT pins the
-# image uid_system — the binding is operator-provisioned, not name-forgeable.
-open(os.path.join(share, "SECRETS.TXT"), "w").write(
-    "#v1\n"
-    "net-hmac\t1000\ts3cret\tGOSH.ELF\n"
-)
-open(os.path.join(share, "OWNERS.TXT"), "w").write(
-    "#v1\n"
-    "GOSH.ELF\t644\t0\t-\n"
-)
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-remote-auth2.pyar setup-01
 
 # Run 01: a client with the wrong key. The kernel rejects on the verdict.
 vgate_run 01 -- --net '$RUN_DIR/cap1.bin' \
@@ -104,22 +77,18 @@ vgate_assert 01 serial-contains 'tty net: auth failed'
 vgate_assert 01 output-contains 'auth failed'
 vgate_assert 01 output-contains 'answered the challenge'
 vgate_assert 01 serial-absent 'builtins:'
-vgate_assert 01 serial-absent '[EXC] parking:'
 
 vgate_assert 02 serial-contains 'gosh: remote auth=hmac-sha256'
 vgate_assert 02 output-contains 'answered the challenge'
 vgate_assert 02 output-contains 'builtins:'
 vgate_assert 02 serial-contains 'tty net: detached'
 vgate_assert 02 serial-absent 'auth failed'
-vgate_assert 02 serial-absent '[EXC] parking:'
 
 vgate_assert 03 serial-contains 'tty net: auth failed'
 vgate_assert 03 output-contains 'recorded replay MAC'
 vgate_assert 03 output-contains 'auth failed'
 vgate_assert 03 serial-absent 'builtins:'
-vgate_assert 03 serial-absent '[EXC] parking:'
 
 vgate_assert 04 serial-contains 'gosh: remote auth=open'
 vgate_assert 04 output-contains 'builtins:'
 vgate_assert 04 serial-contains 'tty net: detached'
-vgate_assert 04 serial-absent '[EXC] parking:'

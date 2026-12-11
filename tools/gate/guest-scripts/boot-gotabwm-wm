@@ -1,0 +1,3 @@
+set GOMAXPROCS=1
+wm
+exec GOTABWM.ELF

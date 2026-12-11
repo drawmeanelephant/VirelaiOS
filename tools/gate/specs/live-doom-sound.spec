@@ -14,38 +14,9 @@ vgate_share arm
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_repeat 1 BOOTS
 
-vgate_setup_python <<'PYEOF'
-import hashlib, os, shutil, subprocess, sys
+vgate_setup_python_archive tools/gate/spec-support/live-doom-sound.pyar setup-01
 
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-os.makedirs(share, exist_ok=True)
-
-sys.path.insert(0, os.path.join(os.getcwd(), "tools", "lib"))
-import oracle
-doom_engine = oracle.resolve_or_exit("doom-engine")
-engine = str(doom_engine.root)
-elf = str(doom_engine.artifact)
-
-WAD_SHA256 = "1d7d43be501e67d927e415e0b8f3e29c3bf33075e859721816f652a526cac771"
-wad = os.path.join(engine, "assets", "doom1.wad")
-if not os.path.isfile(wad):
-    sys.exit("assets/doom1.wad missing in %s" % engine)
-if hashlib.sha256(open(wad, "rb").read()).hexdigest() != WAD_SHA256:
-    sys.exit("doom1.wad sha256 mismatch -- not the pinned shareware 1.9 asset")
-
-shutil.copy(elf, os.path.join(share, "DOOM.ELF"))
-shutil.copy(wad, os.path.join(share, "doom1.wad"))
-open(os.path.join(share, "SETTINGS.TXT"), "w", encoding="utf-8").write(
-    "#v2\nwm=none\n")
-open(os.path.join(share, "GRANTS.TXT"), "w", encoding="utf-8").write(
-    "#v1\nDOOM.ELF\t*\tfile,window,audio,timer,memory,process,debug\n")
-rev = doom_engine.revision
-print("doom-engine: %s @ %s -> share (DOOM.ELF + doom1.wad)" % (engine, rev))
-PYEOF
-
-vgate_file script.txt <<'EOF'
-exec DOOM.ELF -iwad doom1.wad -warp 1 1
-EOF
+vgate_file script.txt --shared doom-warp
 
 vgate_file script-poke.txt <<'EOF'
 echo rx-doomsnd-poke
@@ -85,35 +56,11 @@ vgate_assert 01 serial-contains 'vldoom: sfx ds'
 vgate_assert 01 serial-contains 'vldoom: music unsupported'
 vgate_assert 01 serial-contains 'vldoom: key dn hid=0x09 doom=0xa3'
 vgate_assert 01 serial-contains 'rx-doomsnd-done'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 serial-absent 'exited status=139'
 
 # The acceptance identity: after the fire chord, a pcm counter line reports
 # submitted > 0 (periods accepted), nonzero > 0 (periods carrying mixed sfx),
 # and completed > 0 (the kernel mixer actually played this seat's bytes).
-vgate_assert 01 python <<'PY'
-import os, re, sys
-
-ser = open(os.environ["VG_SER"], "rb").read().decode("latin1", errors="replace")
-marks = re.findall(
-    r"vldoom: pcm submitted=(\d+) nonzero=(\d+) completed=(\d+) "
-    r"underruns=(\d+) refused=(\d+)", ser)
-if not marks:
-    sys.exit("ERROR: no 'vldoom: pcm' counter line in serial")
-sub, nonz, comp, underr, refused = (int(g) for g in marks[-1])
-print("last pcm counters: submitted=%d nonzero=%d completed=%d "
-      "underruns=%d refused=%d" % (sub, nonz, comp, underr, refused))
-if sub == 0:
-    sys.exit("ERROR: seat accepted zero PCM bytes")
-if nonz == 0:
-    sys.exit("ERROR: every submitted period was silence -- no sfx mixed")
-if comp == 0:
-    sys.exit("ERROR: kernel mixer completed zero bytes from the seat")
-sfx = [l for l in ser.splitlines() if "vldoom: sfx ds" in l]
-print("sfx lines: %d (first: %s)" % (len(sfx), sfx[0] if sfx else "-"))
-if not sfx:
-    sys.exit("ERROR: no ds* lump was bound to a channel")
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-doom-sound.pyar assert-01-python-01
 
 # The soundless twin: no --sound device. DOOM still boots, reaches the level,
 # and the module names its refusal instead of pretending to play.
@@ -130,5 +77,3 @@ vgate_assert 02 serial-contains 'vldoom: music unsupported'
 vgate_assert 02 serial-contains 'vldoom: f=140 t='
 vgate_assert 02 serial-absent 'vldoom: snd fmt='
 vgate_assert 02 serial-absent 'vldoom: sfx ds'
-vgate_assert 02 serial-absent '[EXC] parking:'
-vgate_assert 02 serial-absent 'exited status=139'

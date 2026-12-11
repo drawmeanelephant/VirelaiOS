@@ -13,7 +13,6 @@
 #
 # HOST PREREQUISITE: bash tools/go/build-web.sh fetch GOFETCH
 # -> .build/go/GOFETCH.ELF. OpenSSL 3 for the expired-leaf fixture.
-
 vgate_name go-fetch-https "M67c #1448 + M212a #3872: GOFETCH.ELF HTTPS in-process vs runner TLS responder; negatives fail closed; --http2 legs (h2, push refusal, ALPN-less fallback, h2c)"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
@@ -201,104 +200,7 @@ if __name__ == "__main__":
     sys.exit(main())
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, subprocess, sys, time
-
-run = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
-os.makedirs(share, exist_ok=True)
-
-gofetch = os.path.join(".build", "go", "GOFETCH-GATE.ELF")
-if not os.path.exists(gofetch):
-    sys.exit("GOFETCH.ELF missing (expected " + gofetch + ") - build it first: "
-             "bash tools/go/build-web.sh fetch GOFETCH --gate")
-shutil.copy(gofetch, os.path.join(share, "GOFETCH.ELF"))
-# M71k (#1570): the Zig TLS helper is deleted outright, so there is no
-# FETCHS.BIN left to un-stage. Nothing was ever staged for the Go apps.
-print("go-fetch-https: staged GOFETCH.ELF (%d); no Zig TLS helper exists" %
-      os.path.getsize(os.path.join(share, "GOFETCH.ELF")))
-
-for port in (24550, 24551, 24552, 24553, 24554, 24555, 24556):
-    subprocess.run([sys.executable,
-                    os.path.join("tools", "lib", "port_guard.py"),
-                    str(port)],
-                   check=True)
-time.sleep(0.2)
-
-cfx = os.path.join("user", "src", "lib", "tls", "vectors", "fx")
-chain = os.path.join(cfx, "chain-ec.pem")
-key = os.path.join(cfx, "leaf-ec.key")
-leaf = os.path.join(cfx, "leaf-ec.pem")
-if not os.path.exists(chain):
-    sys.exit("pinned fixture chain missing at %s" % chain)
-
-fx = os.path.join(run, "fx")
-os.makedirs(fx, exist_ok=True)
-csr = os.path.join(fx, "expired.csr")
-expired = os.path.join(fx, "expired.pem")
-expired_chain = os.path.join(fx, "expired-chain.pem")
-inter_pem = os.path.join(fx, "inter.pem")
-inter_key = os.path.join(fx, "inter.key")
-shutil.copy(os.path.join(cfx, "inter.pem"), inter_pem)
-shutil.copy(os.path.join(cfx, "inter.key"), inter_key)
-subprocess.check_call([
-    "openssl", "req", "-new", "-key", key,
-    "-subj", "/CN=leaf.example.com",
-    "-addext", "subjectAltName=DNS:leaf.example.com",
-    "-out", csr,
-])
-subprocess.check_call([
-    "openssl", "x509", "-req", "-in", csr,
-    "-CA", inter_pem, "-CAkey", inter_key,
-    "-CAserial", os.path.join(fx, "inter.srl"),
-    "-CAcreateserial", "-out", expired,
-    "-not_before", "20200101000000Z", "-not_after", "20200102000000Z",
-    "-copy_extensions", "copy",
-])
-with open(expired_chain, "wb") as out:
-    out.write(open(expired, "rb").read())
-    out.write(open(inter_pem, "rb").read())
-
-responder = os.path.join("user", "src", "lib", "tls", "vectors", "tlsresponder.py")
-
-def start(port, cert, body, accept, logname):
-    log = open(os.path.join(run, logname), "wb")
-    cmd = [
-        sys.executable, responder,
-        "--host", "127.0.0.1", "--port", str(port),
-        "--cert", cert, "--key", key,
-        "--body", body, "--accept", str(accept), "--timeout", "1800",
-    ]
-    proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-    print("go-fetch-https: responder pid=%d on 127.0.0.1:%d cert=%s" % (proc.pid, port, cert))
-
-# Accept counts cover vgate_repeat (K=3) plus slack: a responder that
-# exhausts its accept count mid-gate refuses the next boot's dial.
-start(24550, chain, "go-fetch-https-ok\n", 8, "tls-ok.log")
-start(24552, expired_chain, "should-not-see-expired\n", 4, "tls-expired.log")
-start(24553, leaf, "should-not-see-chain\n", 4, "tls-chain.log")
-
-# M212a legs. 24554/24556 are the h2 responders (ok / push); 24555 is a
-# plain tlsresponder with no ALPN configured -- the --http2 fetch must
-# negotiate nothing and fall back to HTTP/1.1 on the wire it already had.
-h2resp = os.path.join(run, "h2responder.py")
-
-def start_h2(port, mode, body, logname):
-    log = open(os.path.join(run, logname), "wb")
-    cmd = [
-        sys.executable, h2resp,
-        "--host", "127.0.0.1", "--port", str(port),
-        "--cert", chain, "--key", key,
-        "--mode", mode, "--body", body, "--accept", "6", "--timeout", "1800",
-    ]
-    proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-    print("go-fetch-https: h2 responder pid=%d on 127.0.0.1:%d mode=%s" % (proc.pid, port, mode))
-
-start_h2(24554, "ok", "go-fetch-h2-ok\n", "h2-ok.log")
-start_h2(24556, "push", "should-not-see-push\n", "h2-push.log")
-start(24555, chain, "h2-alpn-none-h1-ok\n", 6, "tls-alpnless.log")
-time.sleep(0.3)
-PY
+vgate_setup_python_archive tools/gate/spec-support/go-fetch-https.pyar setup-01
 
 # Run 01 -- happy path: in-process GET, fixture body, no FETCHS.BIN.
 vgate_run 01 -- \
@@ -319,7 +221,6 @@ vgate_assert 01 serial-absent 'gofetch: helper'
 vgate_assert 01 serial-absent 'gofetch: error'
 vgate_assert 01 serial-absent 'GET / HTTP'
 vgate_assert 01 serial-absent 'ETIMEDOUT'
-vgate_assert 01 serial-absent '[EXC] parking:'
 
 # Run 02 -- wrong name: SNI/verify wrong.example.com against the fixture leaf.
 vgate_run 02 -- \
@@ -338,7 +239,6 @@ vgate_assert 02 serial-absent 'gofetch: handshake ok'
 vgate_assert 02 serial-absent 'gofetch: body complete'
 vgate_assert 02 serial-absent 'ETIMEDOUT'
 vgate_assert 02 serial-absent 'FETCHS.BIN'
-vgate_assert 02 serial-absent '[EXC] parking:'
 
 # Run 03 -- expired leaf (valid path to the vendored root, dates in 2020).
 vgate_run 03 -- \
@@ -356,7 +256,6 @@ vgate_assert 03 serial-absent 'gofetch: handshake ok'
 vgate_assert 03 serial-absent 'should-not-see-expired'
 vgate_assert 03 serial-absent 'ETIMEDOUT'
 vgate_assert 03 serial-absent 'FETCHS.BIN'
-vgate_assert 03 serial-absent '[EXC] parking:'
 
 # Run 04 -- bad chain: leaf only, no intermediate, no path to the vendored root.
 vgate_run 04 -- \
@@ -374,7 +273,6 @@ vgate_assert 04 serial-absent 'gofetch: handshake ok'
 vgate_assert 04 serial-absent 'should-not-see-chain'
 vgate_assert 04 serial-absent 'ETIMEDOUT'
 vgate_assert 04 serial-absent 'FETCHS.BIN'
-vgate_assert 04 serial-absent '[EXC] parking:'
 
 # Run 05 -- M212a: --http2 negotiates ALPN h2 and the page bytes come back
 # over frames, not the h1 engine.
@@ -395,7 +293,6 @@ vgate_assert 05 serial-contains 'gofetch: ready'
 vgate_assert 05 serial-absent 'gofetch: error'
 vgate_assert 05 serial-absent 'GET / HTTP'
 vgate_assert 05 serial-absent 'ETIMEDOUT'
-vgate_assert 05 serial-absent '[EXC] parking:'
 
 # Run 06 -- M212a: the peer answers h2 but pushes anyway; ENABLE_PUSH=0 was
 # advertised, so PUSH_PROMISE names its refusal and no body is consumed.
@@ -413,7 +310,6 @@ vgate_assert 06 serial-contains 'gofetch: ready'
 vgate_assert 06 serial-absent 'gofetch: body complete'
 vgate_assert 06 serial-absent 'should-not-see-push'
 vgate_assert 06 serial-absent 'ETIMEDOUT'
-vgate_assert 06 serial-absent '[EXC] parking:'
 
 # Run 07 -- M212a: an ALPN-less peer (plain tlsresponder) negotiates
 # nothing; the --http2 fetch falls back to the HTTP/1.1 engine and still
@@ -432,7 +328,6 @@ vgate_assert 07 serial-contains 'gofetch: body complete'
 vgate_assert 07 serial-contains 'gofetch: ready'
 vgate_assert 07 serial-absent 'gofetch: error'
 vgate_assert 07 serial-absent 'ETIMEDOUT'
-vgate_assert 07 serial-absent '[EXC] parking:'
 
 # Run 08 -- M212a: --http2 on a cleartext URL never reaches a socket --
 # h2c (the HTTP/1.1 Upgrade dance) is refused by name before any dial.
@@ -447,4 +342,3 @@ vgate_assert 08 serial-contains 'gofetch: refuse h2c'
 vgate_assert 08 serial-contains 'gofetch: ready'
 vgate_assert 08 serial-absent 'gofetch: dial'
 vgate_assert 08 serial-absent 'gofetch: body complete'
-vgate_assert 08 serial-absent '[EXC] parking:'

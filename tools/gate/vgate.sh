@@ -96,15 +96,55 @@ vgate_fmt() { VGATE_FMT="$*"; }
 vgate_runner_flags() { VGATE_RUNNER_FLAGS="$*"; }
 vgate_repeat() { VGATE_REPEAT="$1"; VGATE_REPEAT_ENV="${2:-}"; }
 vgate_note() { VGATE_NOTES+=("$1"); }
+vgate_repo_file() {
+    case "$1" in
+        ""|/*|..|../*|*/../*|*/..)
+            echo "vgate: repository file path must stay relative and inside the repo: '$1'" >&2
+            exit 2 ;;
+    esac
+    [ ! -L "$1" ] || { echo "vgate: repository file path must not be a symlink: '$1'" >&2; exit 2; }
+    [ -f "$1" ] || { echo "vgate: repository file not found: $1" >&2; exit 2; }
+}
+vgate_read_archive_unit() {
+    local path="$1" unit="$2" b
+    vgate_repo_file "$path"
+    if ! b="$("$VGATE_PYTHON3" "$VGATE_DIR/pyarchive.py" extract-shell "$path" "$unit")"; then
+        echo "vgate: cannot extract $unit from $path" >&2
+        exit 2
+    fi
+    printf '%s' "${b%x}"
+}
 vgate_file() {
     # NOTE: $(cat) strips ALL trailing newlines, which glues the last
     # script line to the next forwarded chunk (observed: `echo
     # arp-phase1-ready` + `net recv` executed as one line). Re-append
     # exactly one: bodies are newline-terminated files by contract.
-    local b; b="$(cat; echo x)"; b="${b%x}"
+    local b
+    if [ "${2:-}" = "--shared" ]; then
+        [ $# -eq 3 ] || { echo "vgate: vgate_file NAME --shared GUEST_SCRIPT" >&2; exit 2; }
+        case "$3" in
+            ""|*/*|..)
+                echo "vgate: shared guest script must name a file directly inside tools/gate/guest-scripts: '$3'" >&2
+                exit 2 ;;
+        esac
+        vgate_repo_file "tools/gate/guest-scripts/$3"
+        b="$(cat < "tools/gate/guest-scripts/$3"; echo x)"; b="${b%x}"
+    else
+        b="$(cat; echo x)"; b="${b%x}"
+    fi
+    case "$b" in
+        ""|*$'\n') ;;
+        *) echo "vgate: vgate_file $1 body is not newline-terminated" >&2; exit 2 ;;
+    esac
     VGATE_FILE_NAMES+=("$1"); VGATE_FILE_BODIES+=("$b");
 }
 vgate_setup_python() { local b; b="$(cat; echo x)"; b="${b%x}"; VGATE_SETUP_PY+=("$b"); }
+vgate_setup_python_archive() {
+    local b
+    [ $# -eq 2 ] || { echo "vgate: vgate_setup_python_archive requires PATH UNIT" >&2; exit 2; }
+    b="$(vgate_read_archive_unit "$1" "$2"; echo x)"; b="${b%x}"
+    VGATE_SETUP_PY+=("$b")
+}
 vgate_lease() {
     [ $# -eq 1 ] || { echo "vgate: vgate_lease requires exactly one numeric port" >&2; exit 2; }
     case "$1" in ''|*[!0-9]*)
@@ -160,7 +200,9 @@ vgate_checkpoint() {
     VGATE_CKPT_FLAGS+=("$([ $# -gt 0 ] && printf '%q ' "$@" || true)")
 }
 vgate_run() {
-    # vgate_run TAG [--from-checkpoint CKPT [--warm-strict] [--warm-corrupt KIND]] -- <runner flags...>
+    # vgate_run TAG [--no-default-asserts] [--from-checkpoint CKPT [--warm-strict] [--warm-corrupt KIND]] -- <runner flags...>
+    # --no-default-asserts: suppress this leg's two harness-owned crash-absence
+    # asserts for legs that deliberately exercise a crashing process.
     # --from-checkpoint CKPT (ADR 0059 D2): the leg restores checkpoint CKPT
     # into a fresh runner — its flag vector may carry ONLY --script* and
     # --timeout (an allow-list, not a deny-list); the device/attachment shape
@@ -169,9 +211,10 @@ vgate_run() {
     # instead of degrading to a single cold boot.
     # --warm-corrupt KIND (evidence hooks): mangle the leg's own bundle clone
     # before restore; KIND=truncate-state halves state.vzsave.
-    local tag="$1" from_ckpt="" strict=0 corrupt=""; shift
+    local tag="$1" from_ckpt="" strict=0 corrupt="" default_asserts=1; shift
     while [ $# -gt 0 ] && [ "$1" != "--" ]; do
         case "$1" in
+            --no-default-asserts) default_asserts=0; shift ;;
             --from-checkpoint)
                 [ $# -ge 2 ] || { echo "vgate: vgate_run $tag: --from-checkpoint requires a checkpoint tag" >&2; exit 2; }
                 from_ckpt="$2"; shift 2 ;;
@@ -179,7 +222,7 @@ vgate_run() {
             --warm-corrupt)
                 [ $# -ge 2 ] || { echo "vgate: vgate_run $tag: --warm-corrupt requires a kind" >&2; exit 2; }
                 corrupt="$2"; shift 2 ;;
-            *) echo "vgate: vgate_run $tag: unknown option '$1' (use --from-checkpoint CKPT [--warm-strict] [--warm-corrupt KIND], then --)" >&2; exit 2 ;;
+            *) echo "vgate: vgate_run $tag: unknown option '$1' (use [--no-default-asserts] [--from-checkpoint CKPT [--warm-strict] [--warm-corrupt KIND]], then --)" >&2; exit 2 ;;
         esac
     done
     [ "${1:-}" = "--" ] || { echo "vgate: vgate_run $tag missing -- separator" >&2; exit 2; }
@@ -209,6 +252,10 @@ vgate_run() {
     VGATE_RUN_FROM_CKPT+=("$from_ckpt")
     VGATE_RUN_STRICT+=("$strict")
     VGATE_RUN_CORRUPT+=("$corrupt")
+    if [ "$default_asserts" = 1 ]; then
+        VGATE_ASSERTS+=("${tag}"$'\x1f'"serial-absent"$'\x1f'"[EXC] parking:"$'\x1f'$'\x1f')
+        VGATE_ASSERTS+=("${tag}"$'\x1f'"serial-absent"$'\x1f'"exited status=139"$'\x1f'$'\x1f')
+    fi
 }
 vgate_allow_rc() {
     # vgate_allow_rc TAG RC... -- allow specific runner exit code(s) for a tag (default: 0)
@@ -222,10 +269,25 @@ vgate_assert() {
     # client-contains STR | capture-equals FILE FIXTURE | capture-empty FILE |
     # share-equals RELPATH FILE-OR-LITERAL | share-contains RELPATH STR |
     # snapshot GLOB (python body on stdin) | python (body on stdin,
-    # RUN_DIR/VG_SER/VG_TAG env)
+    # RUN_DIR/VG_SER/VG_TAG env) | python-archive PATH UNIT |
+    # snapshot-archive GLOB PATH UNIT (archive bodies execute exactly as the
+    # equivalent inline heredoc body did)
     local tag="$1" kind="$2"; shift 2
     local body=""
-    case "$kind" in snapshot|python) body="$(cat; echo x)"; body="${body%x}" ;; esac
+    case "$kind" in
+        snapshot|python)
+            body="$(cat; echo x)"; body="${body%x}" ;;
+        python-archive)
+            [ $# -eq 2 ] || { echo "vgate: vgate_assert $tag python-archive requires PATH UNIT" >&2; exit 2; }
+            body="$(vgate_read_archive_unit "$1" "$2"; echo x)"; body="${body%x}"
+            kind="python"
+            set -- "$1" "$2" ;;
+        snapshot-archive)
+            [ $# -eq 3 ] || { echo "vgate: vgate_assert $tag snapshot-archive requires GLOB PATH UNIT" >&2; exit 2; }
+            body="$(vgate_read_archive_unit "$2" "$3"; echo x)"; body="${body%x}"
+            kind="snapshot"
+            set -- "$1" "$3" ;;
+    esac
     VGATE_ASSERTS+=("${tag}"$'\x1f'"${kind}"$'\x1f'"${1:-}"$'\x1f'"${2:-}"$'\x1f'"${body}")
 }
 vgate_client() {

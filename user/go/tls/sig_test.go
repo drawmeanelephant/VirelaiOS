@@ -15,6 +15,7 @@ import (
 	"crypto/sha512"
 	"math/big"
 	"testing"
+	"virelai/testutil/check"
 )
 
 func TestECDSAGeneratedVectors(t *testing.T) {
@@ -100,9 +101,7 @@ func TestECDSAAgainstHostStdlib(t *testing.T) {
 	} {
 		for i := 0; i < 12; i++ {
 			priv, err := ecdsa.GenerateKey(c.curve, rand.Reader)
-			if err != nil {
-				t.Fatal(err)
-			}
+			check.OK(t, err)
 			msg := make([]byte, 5+i)
 			rand.Read(msg)
 			var digest []byte
@@ -114,32 +113,20 @@ func TestECDSAAgainstHostStdlib(t *testing.T) {
 				digest = h[:]
 			}
 			sig, err := ecdsa.SignASN1(rand.Reader, priv, digest)
-			if err != nil {
-				t.Fatal(err)
-			}
+			check.OK(t, err)
 			// Parse the ASN.1 sig with our DER reader.
 			outer := newDERReader(sig)
 			seq, err := outer.expect(derTagSequence)
-			if err != nil {
-				t.Fatal(err)
-			}
+			check.OK(t, err)
 			sr := newDERReader(seq.content)
 			rE, err := sr.expect(derTagInteger)
-			if err != nil {
-				t.Fatal(err)
-			}
+			check.OK(t, err)
 			sE, err := sr.expect(derTagInteger)
-			if err != nil {
-				t.Fatal(err)
-			}
+			check.OK(t, err)
 			rB, err := derInteger(rE)
-			if err != nil {
-				t.Fatal(err)
-			}
+			check.OK(t, err)
 			sB, err := derInteger(sE)
-			if err != nil {
-				t.Fatal(err)
-			}
+			check.OK(t, err)
 			pubx := priv.PublicKey.X.Bytes()
 			puby := priv.PublicKey.Y.Bytes()
 			pad := (c.curve.Params().BitSize + 7) / 8
@@ -201,18 +188,14 @@ func TestRSAGeneratedVectors(t *testing.T) {
 func TestRSAAgainstHostStdlib(t *testing.T) {
 	for i := 0; i < 6; i++ {
 		priv, err := rsa.GenerateKey(rand.Reader, 2048)
-		if err != nil {
-			t.Fatal(err)
-		}
+		check.OK(t, err)
 		msg := make([]byte, 10+i)
 		rand.Read(msg)
 		digest := sha256.Sum256(msg)
 
 		// PKCS#1 v1.5.
 		sig, err := rsa.SignPKCS1v15(rand.Reader, priv, crypto.SHA256, digest[:])
-		if err != nil {
-			t.Fatal(err)
-		}
+		check.OK(t, err)
 		n := priv.PublicKey.N.Bytes()
 		e := big.NewInt(int64(priv.PublicKey.E)).Bytes()
 		if !verifyRsaPkcs1(n, e, hashSHA256, digest[:], sig) {
@@ -221,9 +204,7 @@ func TestRSAAgainstHostStdlib(t *testing.T) {
 
 		// PSS (salt length = digest length).
 		sigPSS, err := rsa.SignPSS(rand.Reader, priv, crypto.SHA256, digest[:], &rsa.PSSOptions{SaltLength: sha256.Size})
-		if err != nil {
-			t.Fatal(err)
-		}
+		check.OK(t, err)
 		if !verifyRsaPss(n, e, hashSHA256, digest[:], sigPSS) {
 			t.Fatal("stdlib pss signature rejected")
 		}

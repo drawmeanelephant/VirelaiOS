@@ -6,16 +6,7 @@ vgate_name live-pdf-raster "M89-PDF1 native PDF pixels, refusals, maxima and run
 vgate_share arm
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_setup_python <<'PY'
-import os, sys
-from pathlib import Path
-sys.path.insert(0, str(Path.cwd()/"tools/pdf-proof"))
-from stage import stage
-from pause import start_observer
-run = Path(os.environ["RUN_DIR"])
-stage(run)
-start_observer(run)
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-pdf-raster.pyar setup-01
 
 vgate_file accepted.txt <<'EOF'
 settings set wm none
@@ -48,27 +39,15 @@ EOF
 
 vgate_run accepted -- --script '$RUN_DIR/accepted.txt' --script2 '$RUN_DIR/reaped.txt' --script2-after 'procs PDFPROOF.ELF exited status=' --script2-delay 1 --script-expect 'pdf-proof: complete' --script-expect-tail 5 --timeout 180
 vgate_assert accepted serial-contains 'pdf-proof: complete'
-vgate_assert accepted serial-absent '[EXC] parking:'
-vgate_assert accepted python <<'PY'
-import os, runpy
-runpy.run_path("tools/pdf-proof/check_run.py", run_name="__main__")
-PY
+vgate_assert accepted python-archive tools/gate/spec-support/live-pdf-raster.pyar assert-accepted-python-01
 
 vgate_run refusals -- --script '$RUN_DIR/refusals.txt' --script2 '$RUN_DIR/reaped.txt' --script2-after 'procs PDFPROOF.ELF exited status=' --script2-delay 1 --script-expect 'pdf-proof: complete' --script-expect-tail 5 --timeout 180
 vgate_assert refusals serial-contains 'pdf-proof: complete'
-vgate_assert refusals serial-absent '[EXC] parking:'
-vgate_assert refusals python <<'PY'
-import os, runpy
-runpy.run_path("tools/pdf-proof/check_run.py", run_name="__main__")
-PY
+vgate_assert refusals python-archive tools/gate/spec-support/live-pdf-raster.pyar assert-accepted-python-01
 
 vgate_run maxima -- --script '$RUN_DIR/maxima.txt' --script2 '$RUN_DIR/reaped.txt' --script2-after 'procs PDFPROOF.ELF exited status=' --script2-delay 1 --script-expect 'pdf-proof: complete' --script-expect-tail 5 --timeout 360
 vgate_assert maxima serial-contains 'pdf-proof: complete'
-vgate_assert maxima serial-absent '[EXC] parking:'
-vgate_assert maxima python <<'PY'
-import os, runpy
-runpy.run_path("tools/pdf-proof/check_run.py", run_name="__main__")
-PY
+vgate_assert maxima python-archive tools/gate/spec-support/live-pdf-raster.pyar assert-accepted-python-01
 
 # Allow 100 forced-GC cycles plus startup/tail, not 100 page deadlines.
 # This harness wait does not change the 5,000 ms per-page time budget.
@@ -79,15 +58,4 @@ PY
 # final-snapshot settle; still require reaped=1 and exact pool restoration.
 vgate_run runtime -- --script '$RUN_DIR/runtime.txt' --via-virtio --input-chords 'ctrl-v,return' --input-chords-after 'pdf-proof: baseline' --script2 '$RUN_DIR/cycle-50.txt' --script2-after 'pdf-proof: cycles=50' --script3 '$RUN_DIR/reaped.txt' --script3-after 'procs PDFPROOF.ELF exited status=' --script3-delay 1 --script-expect 'pdf-proof: complete' --script-expect-tail 5 --timeout 360
 vgate_assert runtime serial-contains 'pdf-proof: complete'
-vgate_assert runtime serial-absent '[EXC] parking:'
-vgate_assert runtime python <<'PY'
-import json, os, runpy, sys
-from pathlib import Path
-sys.path.insert(0, str(Path.cwd()/"tools/pdf-proof"))
-from check_run import check_pause_order
-check_pause_order(Path(os.environ["VG_SER"]).read_text(errors="replace"))
-observed = json.loads((Path(os.environ["RUN_DIR"])/"receipt-pause-result.json").read_text())
-if observed != {"acknowledged": ["baseline", "cycle-50"]}:
-    raise ValueError("ReceiptPauseTimeout: missing host-observed acknowledgments")
-runpy.run_path("tools/pdf-proof/check_run.py", run_name="__main__")
-PY
+vgate_assert runtime python-archive tools/gate/spec-support/live-pdf-raster.pyar assert-runtime-python-01

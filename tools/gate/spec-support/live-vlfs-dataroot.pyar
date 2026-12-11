@@ -1,0 +1,103 @@
+# vgate-python-archive v1
+# unit setup-01 lines=53
+import os, shutil, sys
+from pathlib import Path
+rd = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
+for name, how in (("GOSELF.ELF", "build-goself.sh"),
+                  ("GOFILES.ELF", "build-files.sh"),
+                  ("GOSH.ELF", "build-gosh.sh")):
+    src = os.path.join(".build", "go", name)
+    if not os.path.exists(src):
+        sys.exit(name + " missing (expected " + src + ") - build it first: "
+                 "bash tools/go/" + how)
+    shutil.copy(src, os.path.join(share, name))
+fm = os.path.join(share, "FM")
+os.makedirs(fm, exist_ok=True)
+with open(os.path.join(fm, "KNOWN.TXT"), "w") as f:
+    f.write("hello-from-gofiles\npreview-line-alpha\npreview-line-beta\n")
+# GOSELF runs its FULL battery in run B — the same SELFTEST tree
+# go-selftest.spec seeds, or every receipt write under OUT/ dies at the
+# host's missing-parent refusal (a silent stHostError, -1 guest-side) and
+# the intake cases' IN/ fixtures read ENOENT.
+st = os.path.join(share, "SELFTEST")
+for d in ("IN", "OUT"):
+    os.makedirs(os.path.join(st, d), exist_ok=True)
+for name, body in (("fixture.txt", b"goself intake fixture v1\n"),
+                   ("altered.txt", b"goself intake fixture v2\n")):
+    with open(os.path.join(st, "IN", name), "wb") as fh:
+        fh.write(body)
+snap_docs = os.path.join(st, "IN", "snapshot-docs")
+os.makedirs(snap_docs, exist_ok=True)
+for name, body in (
+        ("snapshot-settings.txt", b"#v2\ntheme=amber\nwm=gotabwm\n"),
+        ("snapshot-session.tabs",
+         bytes([0x54, 0x41, 0x42, 0x53, 0x00, 0x02, 0x00, 0x0a,
+                0xff, 0xfe, 0x10, 0x20])),
+        (os.path.join("snapshot-docs", "NOTE.TXT"), b"goself snapshot note\n"),
+        (os.path.join("snapshot-docs", "SECOND.TXT"),
+         b"goself snapshot second document\n")):
+    with open(os.path.join(st, "IN", name), "wb") as fh:
+        fh.write(body)
+# Rebuild the golden empty 16 MiB VLFS image from its .regions description —
+# the same fixture live-vlfs-write.spec formats nothing from.
+img = None
+for line in Path("kernel/src/vlfs/testdata/empty-16m.regions").read_text().splitlines():
+    if not line or line.startswith("#") or line == "vlfs-regions 1":
+        continue
+    if line.startswith("bytes "):
+        img = bytearray(int(line[6:]))
+        continue
+    off, hexs = line.split(" ", 1)
+    img[int(off):int(off) + len(hexs) // 2] = bytes.fromhex(hexs)
+assert img is not None and len(img) == 16 * 1024 * 1024
+Path(rd, "vlfs.img").write_bytes(bytes(img))
+print("staged GOSELF/GOFILES/GOSH + FM/KNOWN.TXT; vlfs.img rebuilt from golden regions")
+# end setup-01
+# unit assert-B-python-01 lines=16
+import os, sys
+share = os.environ["VG_SHARE"]
+# The pointer file stayed on /host carrying the row; the payload went to
+# /disk. A leaked /host/GOSH-HISTORY.TXT would mean the movable set did not
+# move.
+hist = os.path.join(share, "GOSH-HISTORY.TXT")
+if os.path.exists(hist):
+    sys.exit("GOSH-HISTORY.TXT leaked onto /host with data_root=disk: %r" %
+             open(hist, "rb").read())
+want = ("goself file abi line\n" * 21).encode()
+got = open(os.path.join(share, "SELFTEST", "OUT", "disk.copy"), "rb").read()
+if got != want:
+    sys.exit("disk.copy MISMATCH: %d bytes, want the %d-byte read-back pattern"
+             % (len(got), len(want)))
+print("share check: no GOSH-HISTORY.TXT on /host; disk.copy is the "
+      "byte-exact read-back of the %d-byte volume payload" % len(want))
+# end assert-B-python-01
+# unit assert-C-python-01 lines=27
+import os, re, sys
+ser = open(os.environ["VG_SER"], errors="replace").read()
+
+def cksum(data):
+    # StreamCksum: big-endian u16 word sum, one's-complement fold + invert.
+    s, carry = 0, None
+    for b in data:
+        if carry is None:
+            carry = b
+        else:
+            s += (carry << 8) | b
+            carry = None
+    if carry is not None:
+        s += carry << 8
+    while s >> 16:
+        s = (s & 0xFFFF) + (s >> 16)
+    return (~s) & 0xFFFF
+
+hist = b"echo diskhist\nexit\n"
+known = b"hello-from-gofiles\npreview-line-alpha\npreview-line-beta\n"
+# rts counts the non-zero 4 KiB reads — one round trip for each of these.
+for want in ("vf: cat ok bytes=19 rts=1 cksum=0x%04x" % cksum(hist),
+             "vf: cat ok bytes=56 rts=1 cksum=0x%04x" % cksum(known)):
+    if want not in ser:
+        sys.exit("FAIL: %r absent in run C serial" % want)
+print("run C: persisted history and the cross-volume copy both read back "
+      "byte-exact (cksum-verified)")
+# end assert-C-python-01

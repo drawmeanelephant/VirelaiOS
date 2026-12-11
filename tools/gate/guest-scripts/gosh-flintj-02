@@ -1,0 +1,1 @@
+exec GOSH.ELF -c "source /host/FLINTJ/02.SH"

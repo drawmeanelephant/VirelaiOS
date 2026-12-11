@@ -11,20 +11,13 @@
 vgate_name live-sb4-damage-tracking "M33 SB4: rect-granular damage tracking on VZ"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
-vgate_setup_python <<'PY'
-import os
-share = os.path.join(os.environ["RUN_DIR"], "share")
-with open(os.path.join(share, "M91-PRESENTATION.TRACE"), "w") as f:
-    f.write("v1\n")
-PY
+vgate_setup_python_archive tools/gate/spec-support/common.pyar seed-m91-presentation-trace
 
 vgate_file script.txt <<'EOF'
 exec SB4DAM.BIN
 EOF
 
-vgate_file script2.txt <<'EOF'
-dui
-EOF
+vgate_file script2.txt --shared dui
 
 vgate_run 01 -- --screen '$RUN_DIR/screen' --script '$RUN_DIR/script.txt' --script2 '$RUN_DIR/script2.txt' --script2-after 'timer heartbeat ticks=20' --script-expect 'last=8,8,108,68' --timeout 120
 
@@ -32,7 +25,6 @@ vgate_assert 01 serial-contains 'sb4: filled'
 vgate_assert 01 serial-contains 'last=8,8,108,68'
 vgate_assert 01 serial-absent 'sb4: open-fail'
 vgate_assert 01 serial-absent 'sb4: fill-fail'
-vgate_assert 01 serial-absent '[EXC] parking:'
 vgate_assert 01 serial-contains 'm91: trace armed guest-only'
 vgate_assert 01 serial-contains 'owner=shim seat=0 phase=transfer captured=1'
 vgate_assert 01 serial-absent 'owner=shim seat=1'

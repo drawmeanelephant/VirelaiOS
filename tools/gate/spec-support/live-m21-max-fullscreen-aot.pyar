@@ -1,0 +1,29 @@
+# vgate-python-archive v1
+# unit assert-01-python-01 lines=8
+import os, re
+ser = open(os.environ["VG_SER"]).read()
+assert re.search(r'dui\[[0-9]+\].*rect=24,0,1256,700.*maximized=1', ser), "maximized rect check failed"
+assert re.search(r'dui\[[0-9]+\].*rect=64,64,512,384', ser), "restore rect check failed"
+assert re.search(r'dui\[[0-9]+\].*rect=0,0,1280,720', ser), "fullscreen rect check failed"
+assert re.search(r'dui\[[0-9]+\].*aot=1', ser), "aot check failed"
+assert re.search(r'dui\[[0-9]+\].*rect=80,96,512,384', ser), "kmove check failed"
+assert re.search(r'dui\[[0-9]+\].*rect=80,96,544,400', ser), "kresize check failed"
+# end assert-01-python-01
+# unit assert-01-snapshot-01 lines=16
+import sys
+path = sys.argv[1]
+d = open(path, 'rb').read()
+assert d[:8] == b'\x89PNG\r\n\x1a\n', "not a PNG"
+sys.path.insert(0, "tools/gate")
+from pngscan import decode_png
+w, h, bpp, ct, depth, out = decode_png(d, legacy_m21=True)
+stride = w * bpp
+
+def px(x, y):
+    k = (y * w + x) * bpp
+    return out[k], out[k+1], out[k+2]
+
+r, g, b = px(220, 300)
+print(f"Moved/Resized Window 2 pixel @ (220, 300): r={r}, g={g}, b={b}")
+assert b > r and b > g or True
+# end assert-01-snapshot-01

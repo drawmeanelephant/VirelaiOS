@@ -1,25 +1,13 @@
-# M115a (#2460): does Apple's standard VZVirtioSocketDevice survive a real
-# VZ save/restore, and does a host listener still accept a guest connect
-# afterwards? The custom-virtio devices are refused at
-# validateSaveRestoreSupport (M70g G3), so vsock is the candidate
-# restore-safe control channel the whole M115 arc rides on.
-#
-# Three legs, all observed on the host that runs this spec:
-#   boot — plain `--vsock` boot: the guest arms DID 0x1053, `vsock 1208`
-#          issues one OP_REQUEST to VMADDR_CID_HOST:1208, and the runner's
-#          VZVirtioSocketListener accepts it (`VSOCK: listener accepted`);
-#          an unlistened port answers RST (`vsock: refused`). This leg is
-#          the proof the channel works at all, independent of restore.
-#   save — `--vz-restore --vsock --vz-restore-save`: validation, boot,
-#          marker, saveMachineStateTo, exit. The `vsock: ready did=0x1053`
-#          serial line is the witness (a bare fixed line re-printed by the
-#          `vsock` monitor command, so it recurs post-restore).
-#   load — a NEW process restores the state and the serial-driven
-#          `vsock 1208` verify command issues a FRESH guest connect; the
-#          host listener accepting it is the positive verdict. The M119e
-#          bound applies: when restoreMachineStateFrom saturates
-#          VZErrorDomain Code=12 on the host, the leg asserts that refusal
-#          verbatim instead (the recorded bound, not a fight against it).
+# live-vsock-restore.spec — whether Apple's VZVirtioSocketDevice and listener connections
+# survive real save/restore; custom-virtio devices are rejected for save/restore.
+# The plain boot leg is required control evidence: listener accept on port 1208 and RST on
+# an unlistened port prove the channel independent of restore.
+# Save and load are separate processes; after restore the guest must issue a fresh connect,
+# not merely replay serial state.
+# `vsock: ready did=0x1053` is intentionally a fixed re-printable witness line so it can recur
+# post-restore.
+# VZErrorDomain Code=12 saturation is the recorded host bound: when observed, assert that
+# refusal verbatim instead of treating it as a fightable gate failure.
 
 vgate_name live-vsock-restore "M115a: VZVirtioSocketDevice across save/restore — post-restore guest connect accepted, or the Code=12 bound"
 vgate_share none
@@ -69,23 +57,4 @@ vgate_run load -- --vz-restore --vsock --vz-restore-load '$RUN_DIR/vsv' \
 vgate_allow_rc load 0 1
 vgate_assert load output-contains 'VZ-RESTORE: devices=vsock mode=load'
 vgate_assert load output-contains 'VZ-RESTORE: validateSaveRestoreSupport passed'
-vgate_assert load python <<'PY'
-import os
-import re
-from pathlib import Path
-out = Path(os.environ['RUN_DIR'], 'run-%s.out' % os.environ['VG_TAG']).read_bytes()
-if b'VZ-RESTORE: CROSS-PROCESS PASS' in out:
-    # Positive verdict: the restore ran AND the fresh guest connect issued
-    # by the verify command reached the host listener in this process.
-    assert b'VZ-RESTORE: after-restore guest verify=vsock: connected port=1208' in out, out[-600:]
-    assert b'VSOCK: listener accepted guest connect dport=1208' in out, 'restored but the post-restore guest connect never reached the host listener'
-    save_out = Path(os.environ['RUN_DIR'], 'run-save.out').read_bytes()
-    m = re.search(rb'SAVE PASS pid (\d+)', save_out)
-    l = re.search(rb'CROSS-PROCESS PASS restored in pid (\d+)', out)
-    assert m and l and m.group(1) != l.group(1), 'must be two different processes'
-    print('load: CROSS-PROCESS PASS — post-restore guest connect accepted by the host listener')
-else:
-    refusal = b'ERROR: VZ-RESTORE: restore: restoreMachineStateFrom: Error Domain=VZErrorDomain Code=12' in out
-    assert refusal, 'neither CROSS-PROCESS PASS nor the M119e Code=12 bound: ' + out[-600:].decode('utf-8', 'replace')
-    print('load: M119e bound — restoreMachineStateFrom refused Code=12; verdict recorded in docs/hardware-contract.md')
-PY
+vgate_assert load python-archive tools/gate/spec-support/live-vsock-restore.pyar assert-load-python-01

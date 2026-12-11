@@ -34,20 +34,7 @@ syscalls
 echo done-wm1-sweep
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-for name, script in (("NOTE.ELF", "build-note.sh"),
-                      ("GOTOP.ELF", "build-gotop.sh")):
-    src = os.path.join(".build", "go", name)
-    if not os.path.exists(src):
-        sys.exit("%s missing (expected %s) - build it first: bash tools/go/%s"
-                 % (name, src, script))
-    shutil.copy(src, os.path.join(share, name))
-    print("staged %s into share (%d bytes)"
-          % (name, os.path.getsize(os.path.join(share, name))))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-wm1.pyar setup-01
 
 vgate_run 01 -- --display --input --screen '$RUN_DIR/gpu-screen' --script '$RUN_DIR/script.txt' --script-after 'tasks user-el0 exited status=7' --script2 '$RUN_DIR/script2.txt' --script2-after 'note: ready' --script3 '$RUN_DIR/script3.txt' --script3-after 'ps: ready' --script-expect 'done-wm1-sweep' --timeout 180
 
@@ -63,4 +50,3 @@ vgate_assert 01 serial-contains '12 sys_win_open calls=8'
 vgate_assert 01 serial-contains 'dui: windows=12 '
 vgate_assert 01 serial-count ' user rect=' 8
 vgate_assert 01 serial-contains 'done-wm1-sweep'
-vgate_assert 01 serial-absent '[EXC] parking:'

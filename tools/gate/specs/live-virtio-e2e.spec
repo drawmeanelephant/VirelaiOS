@@ -16,9 +16,7 @@ vgate_file script-e2e.txt <<'EOF'
 echo e2e-pre
 EOF
 
-vgate_file script-e2e2.txt <<'EOF'
-exec WINLOOP.BIN
-EOF
+vgate_file script-e2e2.txt --shared winloop
 
 vgate_file script-e2e3.txt <<'EOF'
 echo e2e-done
@@ -32,22 +30,5 @@ vgate_assert 01 serial-contains 'cvspike: q2 ok=1'
 vgate_assert 01 serial-contains 'gpu: setup ok scanout='
 vgate_assert 01 serial-contains 'e2e-done'
 vgate_assert 01 serial-contains 'events=6'
-vgate_assert 01 serial-absent '[EXC] parking:'
-vgate_assert 01 snapshot 'screen-snap-*.raw' <<'PY'
-import struct, sys
-data = open(sys.argv[1], 'rb').read()
-assert len(data) == 1280 * 720 * 4, len(data)
-w, h = 1280, 720
-colors = set()
-bright = dark = 0
-for y in range(0, h, 2):          # stride 2: half-frame sample, still ~460k px
-    row = data[y * w * 4:(y + 1) * w * 4]
-    for x in range(0, w, 2):
-        b, g, r = row[x*4], row[x*4+1], row[x*4+2]
-        colors.add((b, g, r))
-        lum = (r * 299 + g * 587 + b * 114) // 1000
-        if lum > 200: bright += 1
-        elif lum < 60: dark += 1
-print(f"{len(colors)} {bright} {dark}")
-PY
+vgate_assert 01 snapshot-archive 'screen-snap-*.raw' tools/gate/spec-support/live-virtio-e2e.pyar assert-01-snapshot-01
 

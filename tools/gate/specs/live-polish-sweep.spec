@@ -13,7 +13,6 @@
 # exec-order: assert-proven -- legs end on console echoes, but every
 # per-app assert reads guest-produced markers a program that never ran
 # cannot print.
-
 vgate_name live-polish-sweep "polish rotation dogfood sweep (#3668, goal #3337): default seat on NAT+sound, every shipped app opened by registry name -> cheapest verifiable action -> clean close, no leaked state"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
@@ -23,14 +22,11 @@ vgate_note "the sweep drives the guest console over --console-tcp: one vgate_cli
 vgate_note "window ids: the seat is id 2, the first-boot pair ids 3 (GOSH) and 4 (GOWELCOME) by boot order; the sweep closes them first, so every swept app lands on the lowest free slot -- id 3 -- and closes with 'dui close 3'"
 vgate_note "only the LAST client's exit is harness-enforced (SPEC.md); every hop is double-pinned by serial asserts and the tail python ordering check"
 
-# The marker-scan anchor script -- identical for every leg.
 vgate_file boot.txt <<'EOF'
 set GOMAXPROCS=1
 echo sweep-console-armed
 EOF
 
-# First-boot pair closes (GOWELCOME id=4 then GOSH id=3) -- shared shape,
-# per-leg file only so the chain reads top to bottom in one place.
 vgate_file s1-close-pair.txt <<'EOF'
 dui close 4
 dui close 3
@@ -48,9 +44,6 @@ dui close 4
 dui close 3
 EOF
 
-# Each leg's tail: drop the seat's session files so the next boot
-# re-takes the first-boot branch, then dump the registries for the
-# leak asserts. The echo is the run's end marker.
 vgate_file s1-tail.txt <<'EOF'
 rm /host/SESSION.TABS
 rm /host/SESSION.PANES
@@ -84,60 +77,12 @@ ls /host
 echo s4-sweep-done
 EOF
 
-# --- setup: stage the whole shipped fleet -----------------------------------
-# Every image/apps.txt row's binary plus the Go seat itself, mirrored
-# into the share -- the roster is DERIVED from the manifest so a new row
-# fails the gate with its builder named, and the sweep can never drift
-# from what the launcher would offer. TABWM.BIN comes from zig-out (the
-# Zig fallback seat, ADR 0034). /host/GS is the manifest argv's
-# Gostalgia root (--root /host/GS); the environment tree may be empty
-# for this leg -- the open marker is the assertion.
-vgate_setup_python <<'PY'
-import os, re, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
+# setup: stage the whole shipped fleet
+# Every image/apps.txt row's binary plus the Go seat itself, mirrored into the share -- the
+# roster is DERIVED from the manifest so a new row fails the gate with its builder named, and
+# the sweep can never drift from what the launcher would offer.
+vgate_setup_python_archive tools/gate/spec-support/live-polish-sweep.pyar setup-01
 
-def stage(src, dst, builder_hint):
-    if not os.path.exists(src):
-        sys.exit("%s missing (expected %s) -- build it first: %s"
-                 % (dst, src, builder_hint))
-    shutil.copy(src, os.path.join(share, dst))
-    print("staged %s (%d bytes)" % (dst, os.path.getsize(src)))
-
-manifest = []
-for line in open("image/apps.txt"):
-    line = line.strip()
-    if not line or line.startswith("#"):
-        continue
-    manifest.append(line.split("|")[0].strip())
-
-for binname in manifest:
-    if binname == "TABWM.BIN":
-        stage(os.path.join("zig-out", "bin", "TABWM.BIN"), "TABWM.BIN",
-              "zig build tabwm")
-        continue
-    stage(os.path.join(".build", "go", binname), binname,
-          "bash tools/go/build-%s.sh (ensure-guest-elf resolves it)"
-          % binname[:-4].lower())
-stage(os.path.join(".build", "go", "GOTABWM.ELF"), "GOTABWM.ELF",
-      "bash tools/go/build-gotabwm.sh")
-os.makedirs(os.path.join(share, "GS"), exist_ok=True)
-with open(os.path.join(share, "SETTINGS.TXT"), "w") as f:
-    f.write("#v2\nstartup_view=desktop\n")
-# A first boot needs NO session files; the legs rm them again at close.
-for f in ("SESSION.TABS", "SESSION.PANES", "WINDOWS.SAV"):
-    p = os.path.join(share, f)
-    if os.path.exists(p):
-        os.unlink(p)
-print("polish-sweep share: %d manifest rows staged + GOTABWM.ELF + GS/"
-      % len(manifest))
-PY
-
-# =============================================================================
-# leg s1 -- the docked daily set (manifest order, GOTERM last so its typed
-# headline action lands on the focused tab). The seat's own first-boot
-# open of GOSH+GOWELCOME (go-wm-default.spec) sweeps them too.
-# =============================================================================
 vgate_run s1 -- \
     --screen '$RUN_DIR/screen-s1' --via-virtio --net-nat --sound \
     --console-tcp '127.0.0.1:24711' \
@@ -148,16 +93,13 @@ vgate_run s1 -- \
 vgate_client s1 -- --addr '127.0.0.1:24711' --after-timeout 420 --after 'gotabwm: mode live' \
     --send-text 'dui' --expect 'dui: windows=' --timeout 120 --out '$RUN_DIR/s1-base.out'
 
-# The first-boot pair closes first: both ids are pinned by boot order
-# (GOSH=3, GOWELCOME=4) so the sweep never guesses a swept app's slot.
+# The first-boot pair closes first: both ids are pinned by boot order (GOSH=3, GOWELCOME=4) so
+# the sweep never guesses a swept app's slot.
 vgate_client s1 -- --addr '127.0.0.1:24711' --after-timeout 420 --after 'gosh: prompt' --retry-busy --after-timeout 420 \
     --send-text 'dui close 4' --expect 'procs GOWELCOME.ELF exited status=' --timeout 120 --connect-timeout 30 --out '$RUN_DIR/s1-welcome-close.out'
 vgate_client s1 -- --addr '127.0.0.1:24711' --after-timeout 420 --after 'procs GOWELCOME.ELF exited status=' --retry-busy --after-timeout 420 \
     --send-text 'dui close 3' --expect 'procs GOSH.ELF exited status=' --timeout 120 --connect-timeout 30 --out '$RUN_DIR/s1-gosh-close.out'
 
-# open->close pairs: each open waits for the previous task's per-name
-# exit line; each close waits for the app's own ready marker and waits
-# for the task exit, which frees window slot 3 for the next app.
 vgate_client s1 -- --addr '127.0.0.1:24711' --after-timeout 420 --after 'procs GOSH.ELF exited status=' --retry-busy --after-timeout 420 \
     --send-text 'exec GOCALC.ELF' --expect 'gocalc: present' --timeout 120 --connect-timeout 30 --out '$RUN_DIR/s1-gocalc-open.out'
 vgate_client s1 -- --addr '127.0.0.1:24711' --after-timeout 420 --after 'gocalc: present' --retry-busy --after-timeout 420 \
@@ -198,10 +140,6 @@ vgate_client s1 -- --addr '127.0.0.1:24711' --after-timeout 420 --after 'procs G
 vgate_client s1 -- --addr '127.0.0.1:24711' --after-timeout 420 --after 'top: ready' --retry-busy --after-timeout 420 \
     --send-text 'dui close 3' --expect 'procs GOTOP.ELF exited status=' --timeout 120 --connect-timeout 30 --out '$RUN_DIR/s1-gotop-close.out'
 
-# GOTERM last: it holds focus for the typed headline action -- `echo
-# sweep-daily` through its tty (go-term.spec / go-dogfood.spec's
-# `goterm: line` + `goterm: done` idiom) -- and the close chains on the
-# command's own completion marker, not the prompt.
 vgate_client s1 -- --addr '127.0.0.1:24711' --after-timeout 420 --after 'procs GOTOP.ELF exited status=' --retry-busy --after-timeout 420 \
     --send-text 'exec GOTERM.ELF' --expect 'goterm: prompt' --timeout 120 --connect-timeout 30 --out '$RUN_DIR/s1-goterm-open.out'
 vgate_client s1 -- --addr '127.0.0.1:24711' --after-timeout 420 --after 'goterm: done status=0' --retry-busy --after-timeout 420 \
@@ -249,50 +187,10 @@ vgate_assert s1 serial-contains 'goterm: done status=0'
 
 vgate_assert s1 serial-count 'dui close: closed=' 11
 vgate_assert s1 serial-absent 'no such user window'
-vgate_assert s1 serial-absent '[EXC] parking:'
-vgate_assert s1 serial-absent 'exited status=139'
 vgate_assert s1 serial-absent 'gocalc: declare refused'
 vgate_assert s1 client-contains 's1-sweep-done'
-vgate_assert s1 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-# Every swept app: exec, then its own task exit, in exec order.
-order = ["GOCALC.ELF", "NOTE.ELF", "GOEDIT.ELF", "GOFILES.ELF",
-         "WEB.ELF", "PULSE.ELF", "GOA11Y.ELF", "GOTOP.ELF", "GOTERM.ELF"]
-pos = 0
-for name in order:
-    for want in ("exec: loaded %s" % name,
-                 "procs %s exited status=" % name):
-        i = ser.find(want, pos)
-        if i < 0:
-            sys.exit("missing %r after offset %d" % (want, pos))
-        pos = i + len(want)
-for name in ("GOWELCOME.ELF", "GOSH.ELF"):
-    if "procs %s exited status=" % name not in ser:
-        sys.exit("first-boot app %s never exited" % name)
-# Every tab the seat opened got closed: the open/close id sets are equal.
-opens = re.findall(r"gotabwm: tab open id=(\d+)", ser)
-closes = re.findall(r"dui close: closed=(\d+)", ser)
-if sorted(opens) != sorted(closes):
-    sys.exit("opened ids %s != closed ids %s" % (opens, closes))
-# No swept task left running: the tail procs dump names no manifest binary.
-i = ser.rfind("procs:", 0, ser.rfind("s1-sweep-done"))
-dump = ser[i:ser.rfind("s1-sweep-done")] if i >= 0 else ""
-running = re.findall(r"procs: id=\d+ name=(\S+).* state=running", dump)
-leftover = [n for n in running if n.endswith((".ELF", ".BIN"))]
-if leftover:
-    sys.exit("tasks still running at sweep end: %s" % leftover)
-share = os.environ["VG_SHARE"]
-for f in ("SESSION.TABS", "SESSION.PANES", "WINDOWS.SAV"):
-    if os.path.exists(os.path.join(share, f)):
-        sys.exit("leaked session file on share: %s" % f)
-print("s1: 9 swept apps + first-boot pair opened and closed in order; tab ids balanced; no leaked tasks or session files")
-PY
+vgate_assert s1 python-archive tools/gate/spec-support/live-polish-sweep.pyar assert-s1-python-01
 
-# =============================================================================
-# leg s2 -- the staged tools (GOHELP/GOSET/GOSNAP/GOSTORE/GOASSIST/GOREC/
-# GOSTALGIA with its manifest argv / GOINFER).
-# =============================================================================
 vgate_run s2 -- \
     --screen '$RUN_DIR/screen-s2' --via-virtio --net-nat --sound \
     --console-tcp '127.0.0.1:24712' \
@@ -334,10 +232,6 @@ vgate_client s2 -- --addr '127.0.0.1:24712' --after-timeout 420 --after 'procs G
 vgate_client s2 -- --addr '127.0.0.1:24712' --after-timeout 420 --after 'gorec: view open id=' --retry-busy --after-timeout 420 \
     --send-text 'dui close 3' --expect 'procs GOREC.ELF exited status=' --timeout 120 --connect-timeout 30 --out '$RUN_DIR/s2-gorec-close.out'
 
-# GOSTALGIA is exec'd with its manifest argv (image/apps.txt: `argv=shell
-# --root /host/GS`) -- the same spelling the launcher prints in
-# 'gotabwm: launcher exec GOSTALGIA.ELF argv=shell --root /host/GS'
-# (go-gostalgia.spec run 06).
 vgate_client s2 -- --addr '127.0.0.1:24712' --after-timeout 420 --after 'procs GOREC.ELF exited status=' --retry-busy --after-timeout 420 \
     --send-text 'exec GOSTALGIA.ELF shell --root /host/GS' --expect 'gostalgia: tty attached window' --timeout 120 --connect-timeout 30 --out '$RUN_DIR/s2-gostalgia-open.out'
 vgate_client s2 -- --addr '127.0.0.1:24712' --after-timeout 420 --after 'gostalgia: tty attached window' --retry-busy --after-timeout 420 \
@@ -379,44 +273,9 @@ vgate_assert s2 serial-contains 'goinfer: view open id='
 
 vgate_assert s2 serial-count 'dui close: closed=' 10
 vgate_assert s2 serial-absent 'no such user window'
-vgate_assert s2 serial-absent '[EXC] parking:'
-vgate_assert s2 serial-absent 'exited status=139'
 vgate_assert s2 client-contains 's2-sweep-done'
-vgate_assert s2 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-order = ["GOHELP.ELF", "GOSET.ELF", "GOSNAP.ELF", "GOSTORE.ELF",
-         "GOASSIST.ELF", "GOREC.ELF", "GOSTALGIA.ELF", "GOINFER.ELF"]
-pos = 0
-for name in order:
-    for want in ("exec: loaded %s" % name,
-                 "procs %s exited status=" % name):
-        i = ser.find(want, pos)
-        if i < 0:
-            sys.exit("missing %r after offset %d" % (want, pos))
-        pos = i + len(want)
-opens = re.findall(r"gotabwm: tab open id=(\d+)", ser)
-closes = re.findall(r"dui close: closed=(\d+)", ser)
-if sorted(opens) != sorted(closes):
-    sys.exit("opened ids %s != closed ids %s" % (opens, closes))
-i = ser.rfind("procs:", 0, ser.rfind("s2-sweep-done"))
-dump = ser[i:ser.rfind("s2-sweep-done")] if i >= 0 else ""
-running = re.findall(r"procs: id=\d+ name=(\S+).* state=running", dump)
-leftover = [n for n in running if n.endswith((".ELF", ".BIN"))]
-if leftover:
-    sys.exit("tasks still running at sweep end: %s" % leftover)
-share = os.environ["VG_SHARE"]
-for f in ("SESSION.TABS", "SESSION.PANES", "WINDOWS.SAV"):
-    if os.path.exists(os.path.join(share, f)):
-        sys.exit("leaked session file on share: %s" % f)
-print("s2: 8 swept apps + first-boot pair opened and closed in order; tab ids balanced; no leaked tasks or session files")
-PY
+vgate_assert s2 python-archive tools/gate/spec-support/live-polish-sweep.pyar assert-s2-python-01
 
-# =============================================================================
-# leg s3 -- the undocked catalog (GOVIEW/GOSOUND/GOPAINT/GOSHEET/GOREADER/
-# GOCLOCK/GOMINE/GOSOL/GOEMOJI). GOEMOJI is last and gets the leg's typed
-# action: `fire` into its name filter (go-emoji.spec's own drive).
-# =============================================================================
 vgate_run s3 -- \
     --screen '$RUN_DIR/screen-s3' --via-virtio --net-nat --sound \
     --console-tcp '127.0.0.1:24713' \
@@ -449,8 +308,6 @@ vgate_client s3 -- --addr '127.0.0.1:24713' --after-timeout 420 --after 'procs G
 vgate_client s3 -- --addr '127.0.0.1:24713' --after-timeout 420 --after 'gosheet: present' --retry-busy --after-timeout 420 \
     --send-text 'dui close 3' --expect 'procs GOSHEET.ELF exited status=' --timeout 120 --connect-timeout 30 --out '$RUN_DIR/s3-gosheet-close.out'
 
-# Bare exec: no document argv -- the honest empty state IS the action
-# (go-reader.spec's `goreader: empty (no document)` marker).
 vgate_client s3 -- --addr '127.0.0.1:24713' --after-timeout 420 --after 'procs GOSHEET.ELF exited status=' --retry-busy --after-timeout 420 \
     --send-text 'exec GOREADER.ELF' --expect 'goreader: empty' --timeout 120 --connect-timeout 30 --out '$RUN_DIR/s3-goreader-open.out'
 vgate_client s3 -- --addr '127.0.0.1:24713' --after-timeout 420 --after 'goreader: empty' --retry-busy --after-timeout 420 \
@@ -511,47 +368,9 @@ vgate_assert s3 serial-contains 'goemoji: filter q=fire'
 
 vgate_assert s3 serial-count 'dui close: closed=' 11
 vgate_assert s3 serial-absent 'no such user window'
-vgate_assert s3 serial-absent '[EXC] parking:'
-vgate_assert s3 serial-absent 'exited status=139'
 vgate_assert s3 client-contains 's3-sweep-done'
-vgate_assert s3 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-order = ["GOVIEW.ELF", "GOSOUND.ELF", "GOPAINT.ELF", "GOSHEET.ELF",
-         "GOREADER.ELF", "GOCLOCK.ELF", "GOMINE.ELF", "GOSOL.ELF",
-         "GOEMOJI.ELF"]
-pos = 0
-for name in order:
-    for want in ("exec: loaded %s" % name,
-                 "procs %s exited status=" % name):
-        i = ser.find(want, pos)
-        if i < 0:
-            sys.exit("missing %r after offset %d" % (want, pos))
-        pos = i + len(want)
-opens = re.findall(r"gotabwm: tab open id=(\d+)", ser)
-closes = re.findall(r"dui close: closed=(\d+)", ser)
-if sorted(opens) != sorted(closes):
-    sys.exit("opened ids %s != closed ids %s" % (opens, closes))
-i = ser.rfind("procs:", 0, ser.rfind("s3-sweep-done"))
-dump = ser[i:ser.rfind("s3-sweep-done")] if i >= 0 else ""
-running = re.findall(r"procs: id=\d+ name=(\S+).* state=running", dump)
-leftover = [n for n in running if n.endswith((".ELF", ".BIN"))]
-if leftover:
-    sys.exit("tasks still running at sweep end: %s" % leftover)
-share = os.environ["VG_SHARE"]
-for f in ("SESSION.TABS", "SESSION.PANES", "WINDOWS.SAV"):
-    if os.path.exists(os.path.join(share, f)):
-        sys.exit("leaked session file on share: %s" % f)
-print("s3: 9 swept apps + first-boot pair opened and closed in order; tab ids balanced; no leaked tasks or session files")
-PY
+vgate_assert s3 python-archive tools/gate/spec-support/live-polish-sweep.pyar assert-s3-python-01
 
-# =============================================================================
-# leg s4 -- the edges: two argv-required CLIs whose honest open IS the
-# usage line and a self-exit (go-irc.spec / go-mail.spec), the vault,
-# and the Zig fallback seat TABWM.BIN -- whose register is refused under
-# a live seat (kernel/src/wm_server.zig: one seat; EACCES) and which
-# then parks, so the sweep's clean close for it is `kill` by name.
-# =============================================================================
 vgate_run s4 -- \
     --screen '$RUN_DIR/screen-s4' --via-virtio --net-nat --sound \
     --console-tcp '127.0.0.1:24714' \
@@ -595,42 +414,13 @@ vgate_assert s4 serial-contains 'exec: loaded GOVAULT.ELF'
 vgate_assert s4 serial-contains 'govault: open id='
 vgate_assert s4 serial-contains 'govault: present'
 vgate_assert s4 serial-contains 'exec: loaded TABWM.BIN'
-# The refused second registration: the Zig seat never reports
-# `tabwm: registered` under the Go seat; the sweep ends its parked task.
+# The refused second registration: the Zig seat never reports `tabwm: registered` under the Go
+# seat; the sweep ends its parked task.
 vgate_assert s4 serial-absent 'tabwm: registered'
 vgate_assert s4 serial-contains 'kill: TABWM.BIN'
 vgate_assert s4 serial-contains 'procs TABWM.BIN exited status='
 
 vgate_assert s4 serial-count 'dui close: closed=' 3
 vgate_assert s4 serial-absent 'no such user window'
-vgate_assert s4 serial-absent '[EXC] parking:'
-vgate_assert s4 serial-absent 'exited status=139'
 vgate_assert s4 client-contains 's4-sweep-done'
-vgate_assert s4 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-order = ["GOIRC.ELF", "GOMAIL.ELF", "GOVAULT.ELF", "TABWM.BIN"]
-pos = 0
-for name in order:
-    for want in ("exec: loaded %s" % name,
-                 "procs %s exited status=" % name):
-        i = ser.find(want, pos)
-        if i < 0:
-            sys.exit("missing %r after offset %d" % (want, pos))
-        pos = i + len(want)
-opens = re.findall(r"gotabwm: tab open id=(\d+)", ser)
-closes = re.findall(r"dui close: closed=(\d+)", ser)
-if sorted(opens) != sorted(closes):
-    sys.exit("opened ids %s != closed ids %s" % (opens, closes))
-i = ser.rfind("procs:", 0, ser.rfind("s4-sweep-done"))
-dump = ser[i:ser.rfind("s4-sweep-done")] if i >= 0 else ""
-running = re.findall(r"procs: id=\d+ name=(\S+).* state=running", dump)
-leftover = [n for n in running if n.endswith((".ELF", ".BIN"))]
-if leftover:
-    sys.exit("tasks still running at sweep end: %s" % leftover)
-share = os.environ["VG_SHARE"]
-for f in ("SESSION.TABS", "SESSION.PANES", "WINDOWS.SAV"):
-    if os.path.exists(os.path.join(share, f)):
-        sys.exit("leaked session file on share: %s" % f)
-print("s4: GOIRC/GOMAIL usage-exits + GOVAULT close + parked TABWM.BIN killed; tab ids balanced; no leaked tasks or session files")
-PY
+vgate_assert s4 python-archive tools/gate/spec-support/live-polish-sweep.pyar assert-s4-python-01

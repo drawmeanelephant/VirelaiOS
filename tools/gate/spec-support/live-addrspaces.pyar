@@ -1,0 +1,55 @@
+# vgate-python-archive v1
+# unit assert-01-python-01 lines=52
+import os, re, sys
+lines = open(os.environ["VG_SER"], errors="replace").read().splitlines()
+# Legacy -Fc = 1 pair (both required): TTBR1 zero + T0SZ=16.
+for n in ("addrspaces: ttbr1=0x0000000000000000", " t0sz=16"):
+    if sum(1 for l in lines if n in l) != 1:
+        sys.exit("FAIL: %r not exactly-once" % n)
+def first(needle):
+    for l in lines:
+        if needle in l:
+            return l
+    return None
+ul = first("addrspaces: user text=")
+if ul is None:
+    sys.exit("FAIL: no 'addrspaces: user text=' line")
+m = re.search(r".*stack=0x([0-9a-f]{16}).*", ul)
+if not m:
+    sys.exit("FAIL: no stack=0x<16hex> on user line")
+sv = m.group(1)
+dec = int(sv, 16)
+# issue #1214: the ASLR band moved above the GOOS=virelai sbrk heap ceiling.
+if not (0x1_00000000 <= dec < 0x2_00000000 and dec % 65536 == 0 and sv != "0000000000400000"):
+    sys.exit("FAIL: stack VA out of ASLR band/unaliased: %s" % sv)
+m = re.search(r".*el0=([0-9]+).*", ul)
+if not m or int(m.group(1)) < 3:
+    sys.exit("FAIL: el0 leaves < 3")
+m = re.search(r".*leaves=([0-9]+).*", ul)
+if not m or int(m.group(1)) < 3:
+    sys.exit("FAIL: leaves < 3")
+rl = first("addrspaces: ttbr1=")
+if rl is None:
+    sys.exit("FAIL: no 'addrspaces: ttbr1=' line")
+m = re.search(r".*root=0x([0-9a-f]{16}).*", rl)
+if not m:
+    sys.exit("FAIL: no root= on ttbr1 line")
+root = m.group(1)
+def ttbr0(needle):
+    l = first(needle)
+    if l is None:
+        return None
+    mm = re.search(r".*ttbr0=0x([0-9a-f]{16}).*", l)
+    return mm.group(1) if mm else None
+if ttbr0("addrspaces: task shell ") != root:
+    sys.exit("FAIL: shell ttbr0 != kernel root")
+if ttbr0("addrspaces: task worker ") != root:
+    sys.exit("FAIL: worker ttbr0 != kernel root")
+ul2 = first("addrspaces: user root=")
+if ul2 is None:
+    sys.exit("FAIL: no 'addrspaces: user root=' line")
+m = re.search(r".*root=0x([0-9a-f]{16}).*", ul2)
+if not m or m.group(1) == root:
+    sys.exit("FAIL: user root missing or == kernel root")
+print("addrspaces custom ok: stack=%s root=%s" % (sv, root))
+# end assert-01-python-01

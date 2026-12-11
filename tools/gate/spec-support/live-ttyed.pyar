@@ -1,0 +1,10 @@
+# vgate-python-archive v1
+# unit setup-01 lines=7
+import os
+run = os.environ["RUN_DIR"]
+# Raw keystrokes: "helo", Left, insert "l", Enter; Up (history), Enter;
+# "xy", Home, insert "z", End, insert "!", Enter.
+seq = b"helo\x1b[Dl\r\x1b[A\rxy\x1b[Hz\x1b[F!\r"
+with open(os.path.join(run, "edit.bin"), "wb") as f:
+    f.write(seq)
+# end setup-01

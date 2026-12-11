@@ -1,0 +1,224 @@
+# vgate-python-archive v1
+# unit setup-01 lines=89
+import os, shutil, subprocess, sys
+
+run = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(run, "share")
+os.makedirs(share, exist_ok=True)
+
+elf = os.path.join(".build", "go", "GOGITUI.ELF")
+if not os.path.exists(elf):
+    sys.exit("GOGITUI.ELF missing (expected " + elf + ") - build it first: "
+             "bash tools/go/build-gitui.sh")
+shutil.copy(elf, os.path.join(share, "GOGITUI.ELF"))
+
+git = shutil.which("git")
+if not git:
+    sys.exit("git not on PATH; go-gitui seeds a real repository")
+
+work = os.path.join(run, "seedwork")
+shutil.rmtree(work, ignore_errors=True)
+os.makedirs(work)
+env = os.environ.copy()
+env.update({
+    "GIT_AUTHOR_NAME": "g", "GIT_AUTHOR_EMAIL": "g@g",
+    "GIT_AUTHOR_DATE": "1000000000 +0000",
+    "GIT_COMMITTER_NAME": "g", "GIT_COMMITTER_EMAIL": "g@g",
+    "GIT_COMMITTER_DATE": "1000000000 +0000",
+})
+
+def g(*args):
+    subprocess.check_call([git, "-c", "init.defaultBranch=main"] + list(args),
+                          cwd=work, env=env)
+
+# commit one: hello.txt + notes.txt
+g("init", "-q")
+open(os.path.join(work, "hello.txt"), "w").write("alpha\ndelta\ngamma\n")
+open(os.path.join(work, "notes.txt"), "w").write("one\ntwo\n")
+g("add", "hello.txt", "notes.txt")
+g("commit", "-q", "-m", "seed: first")
+# commit two: notes.txt grows
+open(os.path.join(work, "notes.txt"), "w").write("one\ntwo\nthree\n")
+g("add", "notes.txt")
+g("commit", "-q", "-m", "seed: second")
+# staged add: staged.txt (A in the index, not in HEAD)
+open(os.path.join(work, "staged.txt"), "w").write("staged line\n")
+g("add", "staged.txt")
+# unstaged edit: hello.txt (index keeps the HEAD version)
+open(os.path.join(work, "hello.txt"), "w").write("alpha\nomega\ngamma\n")
+# untracked debris
+open(os.path.join(work, "loose.txt"), "w").write("untracked\n")
+
+porcelain = subprocess.check_output([git, "status", "--porcelain"], cwd=work,
+                                    text=True).splitlines()
+# col0 = index, col1 = worktree: staged.txt is A (index), hello.txt is
+# " M" (worktree edit only), loose.txt is "??.
+want = ["A  staged.txt", " M hello.txt", "?? loose.txt"]
+if sorted(porcelain) != sorted(want):
+    sys.exit("go-gitui: seed status %r != %r" % (porcelain, want))
+log = subprocess.check_output([git, "log", "--format=%s"], cwd=work,
+                              text=True).splitlines()
+if log != ["seed: second", "seed: first"]:
+    sys.exit("go-gitui: seed log %r" % (log,))
+
+# Stay LOOSE — the two measured guest bounds from deliverable 4 (#1645):
+# pack filenames (50 bytes) exceed vi.DirEntry.Name[32] and pack paths
+# (76 bytes) exceed file_table.max_path_len (64), so the guest can neither
+# enumerate nor open packs. Verify the loose layout the reader will
+# actually use, including the64-byte path arithmetic, right here.
+head_sha = subprocess.check_output([git, "rev-parse", "HEAD"], cwd=work,
+                                   text=True).strip()
+obj = os.path.join(work, ".git", "objects", head_sha[:2], head_sha[2:])
+if not os.path.exists(obj):
+    sys.exit("go-gitui: HEAD object not loose at %s" % obj)
+rel = "/host/R/.git/objects/" + head_sha[:2] + "/" + head_sha[2:]
+if len(rel) > 64:
+    sys.exit("go-gitui: object path %d bytes > 64: %s" % (len(rel), rel))
+
+# Every object in the fixture must fit the guest bound too.
+all_objects = subprocess.check_output(
+    [git, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)"],
+    cwd=work, text=True).split()
+for sha in all_objects:
+    p = "/host/R/.git/objects/" + sha[:2] + "/" + sha[2:]
+    if len(p) > 64:
+        sys.exit("go-gitui: object path over 64 bytes: %s" % p)
+
+dest = os.path.join(share, "R")
+shutil.rmtree(dest, ignore_errors=True)
+shutil.copytree(work, dest)
+print("go-gitui: seeded /host/R (%d loose objects; HEAD %s)"
+      % (len(all_objects), head_sha[:7]))
+# end setup-01
+# unit assert-01-snapshot-01 lines=38
+import sys
+
+d = open(sys.argv[1], "rb").read()
+assert d[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG scanout"
+sys.path.insert(0, "tools/gate")
+from pngscan import decode_png
+w, h, bpp, ct, depth, out = decode_png(d)
+stride = w * bpp
+assert depth == 8, "unexpected PNG depth"
+assert (w, h) == (2560, 1440), "wanted 2560x1440 scanout, got %dx%d" % (w, h)
+
+magenta = green = yellow = red = 0
+# Counts are cropped to the window's CLIENT area, doubled: dui/pointer
+# coordinates are canvas units (1280x720) but this PNG is the 2560x1440
+# scanout = 2x. The window is rect 32,32,640,400 with a 16 px title, so
+# the client is canvas (32,48)-(672,432) = scanout (64,96)-(1344,864).
+# Outside that box the crop would read the boot terminal behind the window
+# (measured: its console text tripped every colour floor) and the desktop
+# carries ambient colour too (wallpaper green=80143). The window
+# composites on top (z=4) inside this crop.
+for y in range(96, 864):
+    for x in range(64, 1344):
+        k = (y * w + x) * bpp
+        r, g, b = out[k], out[k + 1], out[k + 2]
+        if r > 160 and 60 < g < 190 and b > 160:
+            magenta += 1
+        if g > 150 and r < 120 and b < 120:
+            green += 1
+        if r > 200 and g > 200 and b < 120:
+            yellow += 1
+        if r > 170 and g < 110 and b < 110:
+            red += 1
+print("gitui status scanout: magenta=%d green=%d yellow=%d red=%d"
+      % (magenta, green, yellow, red))
+assert magenta >= 60, "GOGITUI header colour absent from scanout"
+assert green >= 60, "staged row green absent"
+assert yellow >= 60, "modified row yellow absent"
+assert red >= 40, "untracked row red absent"
+# end assert-01-snapshot-01
+# unit assert-02-snapshot-01 lines=43
+import sys
+
+d = open(sys.argv[1], "rb").read()
+assert d[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG scanout"
+sys.path.insert(0, "tools/gate")
+from pngscan import decode_png
+w, h, bpp, ct, depth, out = decode_png(d)
+stride = w * bpp
+assert depth == 8, "unexpected PNG depth"
+assert (w, h) == (2560, 1440), "wanted 2560x1440 scanout, got %dx%d" % (w, h)
+
+magenta = cyan = yellow = red = green = 0
+# Counts are cropped to the window's CLIENT area, doubled: dui/pointer
+# coordinates are canvas units (1280x720) but this PNG is the 2560x1440
+# scanout = 2x. The window is rect 32,32,640,400 with a 16 px title, so
+# the client is canvas (32,48)-(672,432) = scanout (64,96)-(1344,864).
+# Outside that box the crop would read the boot terminal behind the window
+# (measured: its console text tripped every colour floor) and the desktop
+# carries ambient colour too (wallpaper green=80143). The window
+# composites on top (z=4) inside this crop.
+for y in range(96, 864):
+    for x in range(64, 1344):
+        k = (y * w + x) * bpp
+        r, g, b = out[k], out[k + 1], out[k + 2]
+        if r > 160 and 60 < g < 190 and b > 160:
+            magenta += 1
+        if r < 120 and g > 150 and b > 180:
+            cyan += 1
+        if r > 200 and g > 200 and b < 120:
+            yellow += 1
+        if r > 170 and g < 110 and b < 110:
+            red += 1
+        if g > 150 and r < 120 and b < 120:
+            green += 1
+print("gitui log scanout: magenta=%d cyan=%d yellow=%d red=%d green=%d"
+      % (magenta, cyan, yellow, red, green))
+assert magenta >= 60, "GOGITUI header colour absent from scanout"
+assert cyan >= 40, "log sha cyan absent"
+# Exclusivity: the status view's colours must be GONE — the 2J frame swap
+# really replaced the view, it did not overlay it.
+assert yellow == 0, "status yellow leaked into the log view"
+assert red == 0, "status red leaked into the log view"
+assert green == 0, "status/diff green leaked into the log view"
+# end assert-02-snapshot-01
+# unit assert-03-snapshot-01 lines=45
+import sys
+
+d = open(sys.argv[1], "rb").read()
+assert d[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG scanout"
+sys.path.insert(0, "tools/gate")
+from pngscan import decode_png
+w, h, bpp, ct, depth, out = decode_png(d)
+stride = w * bpp
+assert depth == 8, "unexpected PNG depth"
+assert (w, h) == (2560, 1440), "wanted 2560x1440 scanout, got %dx%d" % (w, h)
+
+magenta = green = red = blue = yellow = cyan = 0
+# Counts are cropped to the window's CLIENT area, doubled: dui/pointer
+# coordinates are canvas units (1280x720) but this PNG is the 2560x1440
+# scanout = 2x. The window is rect 32,32,640,400 with a 16 px title, so
+# the client is canvas (32,48)-(672,432) = scanout (64,96)-(1344,864).
+# Outside that box the crop would read the boot terminal behind the window
+# (measured: its console text tripped every colour floor) and the desktop
+# carries ambient colour too (wallpaper green=80143). The window
+# composites on top (z=4) inside this crop.
+for y in range(96, 864):
+    for x in range(64, 1344):
+        k = (y * w + x) * bpp
+        r, g, b = out[k], out[k + 1], out[k + 2]
+        if r > 160 and 60 < g < 190 and b > 160:
+            magenta += 1
+        if g > 150 and r < 120 and b < 120:
+            green += 1
+        if r > 170 and g < 110 and b < 110:
+            red += 1
+        if b > 170 and r < 120 and g < 160:
+            blue += 1
+        if r > 200 and g > 200 and b < 120:
+            yellow += 1
+        if r < 120 and g > 150 and b > 180:
+            cyan += 1
+print("gitui diff scanout: magenta=%d green=%d red=%d blue=%d yellow=%d cyan=%d"
+      % (magenta, green, red, blue, yellow, cyan))
+assert magenta >= 60, "GOGITUI header colour absent from scanout"
+assert green >= 40, "diff +line green absent"
+assert red >= 40, "diff -line red absent"
+assert blue >= 60, "diff hunk-header blue absent"
+# Exclusivity: status yellow and log cyan must be gone.
+assert yellow == 0, "status yellow leaked into the diff view"
+assert cyan == 0, "log cyan leaked into the diff view"
+# end assert-03-snapshot-01

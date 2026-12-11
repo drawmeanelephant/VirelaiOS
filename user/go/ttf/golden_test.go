@@ -3,11 +3,11 @@ package ttf
 import (
 	"bytes"
 	"fmt"
-	"image"
 	"image/png"
 	"os"
 	"path/filepath"
 	"testing"
+	"virelai/testutil/fbtest"
 )
 
 // Golden-image tests: render a fixed piece of text through the real rasterizer
@@ -19,53 +19,10 @@ import (
 //	TTF_ACCEPT_DIFF=1    record an explicitly reviewed diff and pass
 //	                     (both are recorded at the diff site, not assumed)
 
-// fb is a host-side 32-bpp surface with the same word layout the guest
-// window's B8G8R8X8 back-buffer has: one 0xAARRGGBB word per pixel.
-type fb struct {
-	w, h int
-	px   []uint32
-}
+// fb aliases the shared test framebuffer; newFB keeps the local spelling.
+type fb = fbtest.FB
 
-func newFB(w, h int, bg uint32) *fb {
-	f := &fb{w: w, h: h, px: make([]uint32, w*h)}
-	for i := range f.px {
-		f.px[i] = bg
-	}
-	return f
-}
-
-func (f *fb) at(x, y int) uint32 {
-	if x < 0 || y < 0 || x >= f.w || y >= f.h {
-		return 0
-	}
-	return f.px[y*f.w+x]
-}
-
-func (f *fb) count(pred func(uint32) bool) int {
-	n := 0
-	for _, v := range f.px {
-		if pred(v) {
-			n++
-		}
-	}
-	return n
-}
-
-func (f *fb) pngBytes(t *testing.T) []byte {
-	t.Helper()
-	img := image.NewRGBA(image.Rect(0, 0, f.w, f.h))
-	for i, v := range f.px {
-		img.Pix[4*i+0] = byte(v >> 16)
-		img.Pix[4*i+1] = byte(v >> 8)
-		img.Pix[4*i+2] = byte(v)
-		img.Pix[4*i+3] = 0xFF
-	}
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
-		t.Fatalf("png: %v", err)
-	}
-	return buf.Bytes()
-}
+func newFB(w, h int, bg uint32) *fb { return fbtest.New(w, h, bg) }
 
 // drawText lays a string into a fresh surface at (x, baselineY), advancing by
 // each glyph's own proportional advance — the host stand-in for the renderer's
@@ -79,7 +36,7 @@ func drawText(t *testing.T, face *Face, text string, px, x, baselineY, w, h int,
 		if err != nil {
 			t.Fatalf("Glyph(%q): %v", r, err)
 		}
-		Blend(f.px, f.w, f.w, f.h, pen+m.BearingX, baselineY-m.BearingY, m, fg)
+		Blend(f.Px, f.W, f.W, f.H, pen+m.BearingX, baselineY-m.BearingY, m, fg)
 		pen += adv
 	}
 	return f
@@ -87,7 +44,7 @@ func drawText(t *testing.T, face *Face, text string, px, x, baselineY, w, h int,
 
 func checkGolden(t *testing.T, name string, f *fb) {
 	t.Helper()
-	got := f.pngBytes(t)
+	got := f.PNGBytes(t)
 	path := filepath.Join("testdata", "golden", name+".png")
 	if os.Getenv("TTF_UPDATE_GOLDEN") == "1" {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -151,7 +108,7 @@ const (
 func TestGoldenGlyphH(t *testing.T) {
 	face := loadFace(t, interPath)
 	f := drawText(t, face, "H", 32, 6, 34, 40, 44, goldenBG, goldenFG)
-	if ink := f.count(func(v uint32) bool { return v != goldenBG }); ink < 150 {
+	if ink := f.Count(func(v uint32) bool { return v != goldenBG }); ink < 150 {
 		t.Fatalf("H rendered almost nothing: %d non-background px", ink)
 	}
 	checkGolden(t, "inter-h-32", f)
@@ -162,7 +119,7 @@ func TestGoldenGlyphH(t *testing.T) {
 func TestGoldenCompositeEAacute(t *testing.T) {
 	face := loadFace(t, interPath)
 	f := drawText(t, face, "\u00e9", 24, 6, 30, 40, 32, goldenBG, goldenFG)
-	if ink := f.count(func(v uint32) bool { return v != goldenBG }); ink < 80 {
+	if ink := f.Count(func(v uint32) bool { return v != goldenBG }); ink < 80 {
 		t.Fatalf("e-acute rendered almost nothing: %d non-background px", ink)
 	}
 	checkGolden(t, "inter-eacute-24", f)
@@ -173,7 +130,7 @@ func TestGoldenCompositeEAacute(t *testing.T) {
 func TestGoldenWordProportional(t *testing.T) {
 	face := loadFace(t, interPath)
 	f := drawText(t, face, "Agi", 16, 6, 24, 48, 30, goldenBG, goldenFG)
-	if ink := f.count(func(v uint32) bool { return v != goldenBG }); ink < 60 {
+	if ink := f.Count(func(v uint32) bool { return v != goldenBG }); ink < 60 {
 		t.Fatalf("word rendered almost nothing: %d non-background px", ink)
 	}
 	checkGolden(t, "inter-agi-16", f)
@@ -183,7 +140,7 @@ func TestGoldenWordProportional(t *testing.T) {
 func TestGoldenMonoFira(t *testing.T) {
 	face := loadFace(t, firaPath)
 	f := drawText(t, face, "go", 16, 6, 24, 48, 30, goldenBG, goldenFG)
-	if ink := f.count(func(v uint32) bool { return v != goldenBG }); ink < 40 {
+	if ink := f.Count(func(v uint32) bool { return v != goldenBG }); ink < 40 {
 		t.Fatalf("mono text rendered almost nothing: %d non-background px", ink)
 	}
 	checkGolden(t, "fira-go-16", f)

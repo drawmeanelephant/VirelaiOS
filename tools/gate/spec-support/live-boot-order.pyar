@@ -1,0 +1,207 @@
+# vgate-python-archive v1
+# unit setup-01 lines=11
+import os, pathlib, shutil, subprocess
+share = pathlib.Path(os.environ.get("VG_SHARE", str(pathlib.Path(os.environ["RUN_DIR"]) / "share")))
+for script in ("build-init.sh", "build-gotabwm.sh", "build-goterm.sh"):
+    subprocess.run(["bash", "tools/go/" + script], check=True)
+for name in ("INIT", "GOTABWM", "GOTERM"):
+    shutil.copyfile(".build/go/" + name + ".ELF", share / (name + ".ELF"))
+subprocess.run(["python3", "tests/fixtures/init/boot/native.py", str(share)], check=True)
+(share / "INIT").mkdir(exist_ok=True)
+shutil.copyfile("tests/fixtures/init/boot/cold.json", share / "INIT/SERVICES.JSON")
+assert not (share / "SETTINGS.TXT").exists()
+assert not (share / "SESSION.TABS").exists()
+# end setup-01
+# unit assert-cold-python-01 lines=2
+import os, pathlib, runpy
+runpy.run_path(str(pathlib.Path(os.environ["RUN_DIR"], "prerequisites.py")))
+# end assert-cold-python-01
+# unit assert-cold-python-02 lines=28
+import json, os, pathlib, re
+serial = pathlib.Path(os.environ["VG_SER"]).read_text(errors="replace")
+manifest = json.loads(pathlib.Path(os.environ["VG_SHARE"], "INIT/SERVICES.JSON").read_text())
+nodes = {s["name"]: s for s in manifest["services"] if s.get("enabled", True)}
+order, pending = [], set(nodes)
+while pending:
+    available = sorted(n for n in pending if all(p in order for p in nodes[n].get("requires", [])))
+    assert available, "required cycle in test manifest"
+    order.append(available[0])
+    pending.remove(available[0])
+starts = re.findall(r"init: start name=(\S+) order=(\d+)", serial)
+assert starts == [(n, str(i+1)) for i, n in enumerate(order)], (starts, order)
+own = {"z-pre": "initpre: ready", "a-dep": "initdep: ready", "seat": "gotabwm: registered"}
+for name in order:
+    start = serial.index("init: start name=" + name + " ")
+    ready = serial.index("init: ready name=" + name)
+    assert start < ready
+    for prerequisite in nodes[name].get("requires", []):
+        assert serial.index("init: ready name=" + prerequisite) < start
+        assert serial.index(own[prerequisite]) < serial.index(own[name])
+assert serial.index("gotabwm: registered") < serial.index("init: seated")
+assert serial.count("gotabwm: registered\n") == 1
+assert serial.count("gotabwm: startup terminal presented") == 1
+assert serial.count("goterm: prompt") == 1
+assert re.search(r"tasks: [^\n]*pool=(\d+)/64 zombies=0", serial), "cold-boot task budget not observed"
+for binary in ("INIT.ELF", "INITPRE.BIN", "INITDEP.BIN", "GOTABWM.ELF", "GOTERM.ELF"):
+    assert re.search(r"procs: [^\n]*name=" + re.escape(binary) + r" [^\n]*state=running", serial), binary
+print("svcgraph lexical order, subsequent-poll readiness, one seat and one shell observed")
+# end assert-cold-python-02
+# unit assert-cold-python-03 lines=14
+import json, os, pathlib
+share = pathlib.Path(os.environ["VG_SHARE"])
+for name in ("SETTINGS.TXT", "SESSION.TABS", "WINDOWS.SAV"):
+    (share / name).unlink(missing_ok=True)
+m = json.loads(pathlib.Path("tests/fixtures/init/boot/cold.json").read_text())
+nodes = {s["name"]: s for s in m["services"]}
+nodes["z-pre"]["restart"] = {
+    "restart": "on-failure", "backoff_base_s": 2, "backoff_cap_s": 8,
+    "max_restarts": 5, "window": 1000,
+}
+# a-dep is already running when z-pre dies; seat directly requires both.
+nodes["seat"]["requires"] = ["a-dep", "z-pre"]
+(share / "INIT/SERVICES.JSON").write_text(json.dumps(m))
+assert not (share / "CRASH/INITPRE.BIN.TXT").exists(), "stale kill receipt"
+# end assert-cold-python-03
+# unit assert-killed-python-02 lines=43
+import os, pathlib, re
+serial = pathlib.Path(os.environ["VG_SER"]).read_text(errors="replace")
+def matches(pattern):
+    return list(re.finditer(pattern + r"\r?$", serial, re.M))
+starts = matches(r"svc: start name=z-pre pid=(\d+) t_ns=(\d+)")
+exits = matches(r"svc: exit name=z-pre status=137 t_ns=(\d+)")
+backoffs = matches(r"svc: backoff name=z-pre k=1 delay_s=(\d+) t_ns=(\d+)")
+assert (len(starts), len(exits), len(backoffs)) == (2, 1, 1), \
+    ("restart counts", len(starts), len(exits), len(backoffs))
+assert starts[0][1] != starts[1][1], "restart reused pid"
+delay, stamp = map(int, backoffs[0].groups())
+assert 2 <= delay < 4, ("M92c first-retry jitter", delay)
+interval = (int(starts[1][2]) - stamp) / 1e9
+assert delay <= interval <= 5, ("M92c first-retry interval", interval, delay)
+init_starts = matches(r"init: start name=z-pre order=1")
+ready = matches(r"init: ready name=z-pre")
+assert len(init_starts) == len(ready) == 2, "restart readiness missing"
+dep = matches(r"init: start name=a-dep order=2")
+seat = matches(r"init: start name=seat order=3")
+assert len(dep) == len(seat) == 1, "dependent restarted or seat double-started"
+kill = serial.index("kill: INITPRE.BIN armed")
+assert serial.count("kill: INITPRE.BIN armed") == 1
+assert starts[0].start() < init_starts[0].start() < ready[0].start() < dep[0].start() < kill
+assert kill < exits[0].start() < backoffs[0].start() < starts[1].start()
+assert starts[1].start() < init_starts[1].start() < ready[1].start() < seat[0].start()
+assert not matches(r"svc: exit name=a-dep status=-?\d+ t_ns=\d+"), \
+    "already-started dependent stopped on prerequisite death"
+assert len(matches(r"svc: start name=a-dep pid=\d+ t_ns=\d+")) == 1
+registered = serial.index("gotabwm: registered")
+# The child can register on another core before the parent logs exec.
+assert serial.index("initdep: ready") < min(seat[0].start(), registered)
+assert max(seat[0].start(), registered) < serial.index("init: seated")
+assert serial.count("initpre: ready") == 2
+assert serial.count("gotabwm: registered\n") == 1
+assert serial.count("gotabwm: startup terminal presented") == 1
+assert serial.count("goterm: prompt") == 1
+assert re.search(r"tasks: [^\n]*pool=(\d+)/64 zombies=0", serial), "kill-boot task budget not observed"
+for binary in ("INIT.ELF", "INITPRE.BIN", "INITDEP.BIN", "GOTABWM.ELF", "GOTERM.ELF"):
+    assert re.search(r"procs: [^\n]*name=" + re.escape(binary) + r" [^\n]*state=running", serial), binary
+receipt = pathlib.Path(os.environ["VG_SHARE"], "CRASH/INITPRE.BIN.TXT").read_text()
+assert receipt == "app=INITPRE.BIN\noutcome=restart=1/5 status=137 backoff_s=%d\nlast-log:\n" % delay
+print("mid-boot kill: dependent retained, seat held, restart=1/5 delay_s=%d observed_interval_s=%.9f" %
+      (delay, interval))
+# end assert-killed-python-02
+# unit assert-killed-python-03 lines=5
+import os, pathlib
+share = pathlib.Path(os.environ["VG_SHARE"])
+(share / "SETTINGS.TXT").write_text("#v2\ninit=off\n")
+for name in ("SESSION.TABS", "WINDOWS.SAV"):
+    (share / name).unlink(missing_ok=True)
+# end assert-killed-python-03
+# unit assert-off-python-02 lines=4
+import os, pathlib
+share = pathlib.Path(os.environ["VG_SHARE"])
+for name in ("SETTINGS.TXT", "SESSION.TABS", "WINDOWS.SAV", "INIT/SERVICES.JSON"):
+    (share / name).unlink(missing_ok=True)
+# end assert-off-python-02
+# unit assert-missing-python-02 lines=7
+import json, os, pathlib
+share = pathlib.Path(os.environ["VG_SHARE"])
+for name in ("SESSION.TABS", "WINDOWS.SAV"):
+    (share / name).unlink(missing_ok=True)
+m = json.loads(pathlib.Path("tests/fixtures/init/boot/cold.json").read_text())
+m["services"][2]["requires"] = ["seat"]
+(share / "INIT/SERVICES.JSON").write_text(json.dumps(m))
+# end assert-missing-python-02
+# unit assert-cycle-python-02 lines=4
+import os, pathlib
+share = pathlib.Path(os.environ["VG_SHARE"])
+for name in ("SESSION.TABS", "WINDOWS.SAV", "INIT.ELF"):
+    (share / name).unlink(missing_ok=True)
+# end assert-cycle-python-02
+# unit assert-noinit-python-02 lines=6
+import os, pathlib, shutil
+share = pathlib.Path(os.environ["VG_SHARE"])
+for name in ("SESSION.TABS", "WINDOWS.SAV"):
+    (share / name).unlink(missing_ok=True)
+shutil.copyfile(".build/go/INIT.ELF", share / "INIT.ELF")
+(share / "INIT/SERVICES.JSON").write_text('{"version":1,"services":null}')
+# end assert-noinit-python-02
+# unit assert-invalid-python-02 lines=5
+import os, pathlib
+share = pathlib.Path(os.environ["VG_SHARE"])
+for name in ("SESSION.TABS", "WINDOWS.SAV"):
+    (share / name).unlink(missing_ok=True)
+(share / "INIT/SERVICES.JSON").write_bytes(b" " * 8193)
+# end assert-invalid-python-02
+# unit assert-oversize-python-02 lines=7
+import json, os, pathlib
+share = pathlib.Path(os.environ["VG_SHARE"])
+for name in ("SESSION.TABS", "WINDOWS.SAV"):
+    (share / name).unlink(missing_ok=True)
+m = json.loads(pathlib.Path("tests/fixtures/init/boot/cold.json").read_text())
+m["services"][1]["argv"] = ["GOSH.ELF"]
+(share / "INIT/SERVICES.JSON").write_text(json.dumps(m))
+# end assert-oversize-python-02
+# unit assert-budget-python-02 lines=5
+import os, pathlib, shutil
+share = pathlib.Path(os.environ["VG_SHARE"])
+for name in ("SESSION.TABS", "WINDOWS.SAV", "INITDEP.BIN"):
+    (share / name).unlink(missing_ok=True)
+shutil.copyfile("tests/fixtures/init/boot/cold.json", share / "INIT/SERVICES.JSON")
+# end assert-budget-python-02
+# unit assert-spawn-python-02 lines=8
+import os, pathlib, re, subprocess
+serial = pathlib.Path(os.environ["VG_SER"]).read_text(errors="replace")
+assert re.search(r"procs: [^\n]*name=INIT.ELF [^\n]*state=exited", serial), "init still owns tasks"
+assert not re.search(r"procs: [^\n]*name=INITPRE.BIN [^\n]*state=running", serial), "partial-start child survived fallback"
+share = pathlib.Path(os.environ["VG_SHARE"])
+for name in ("SESSION.TABS", "WINDOWS.SAV"):
+    (share / name).unlink(missing_ok=True)
+subprocess.run(["python3", "tests/fixtures/init/boot/native.py", str(share)], check=True)
+# end assert-spawn-python-02
+# unit assert-died-python-02 lines=6
+import os, pathlib, re
+serial = pathlib.Path(os.environ["VG_SER"]).read_text(errors="replace")
+assert re.search(r"procs: [^\n]*name=INIT.ELF [^\n]*state=exited", serial), "init still owns tasks"
+assert not re.search(r"procs: [^\n]*name=INIT(?:PRE|DEP).BIN [^\n]*state=running", serial), "orphaned init child"
+assert serial.count("gotabwm: registered\n") == 1, "fallback double-launched seat"
+assert serial.count("gotabwm: startup terminal presented") == 1, "fallback double-launched shell"
+# end assert-died-python-02
+# unit setup-02 lines=4
+import os, pathlib
+share = pathlib.Path(os.environ["RUN_DIR"], "balloon-share")
+share.mkdir()
+(share / "SETTINGS.TXT").write_text("#v2\ninit=off\nwm=none\n")
+# end setup-02
+# unit assert-balloon-python-01 lines=13
+import os, pathlib, re
+serial = pathlib.Path(os.environ["VG_SER"]).read_text(errors="replace")
+frees = [int(m, 16) for m in re.findall(r"pages: armed=1 total=0x[0-9a-f]+ free=0x([0-9a-f]+)", serial)]
+assert len(frees) >= 3, ("expected 3 `pages` readouts (pre/inflated/deflated)", frees)
+pre, inflated, deflated = frees[0], frees[1], frees[2]
+assert inflated <= pre - 16384, ("inflate did not drop free by 64 MiB", pre, inflated)
+assert deflated >= inflated + 16384, ("deflate did not return the pages", inflated, deflated)
+assert deflated >= pre - 64, ("free did not recover to ~pre level", pre, deflated)
+inflates = re.findall(r"balloon: inflate pages=(\d+)", serial)
+deflates = re.findall(r"balloon: deflate pages=(\d+)", serial)
+assert sum(int(n) for n in inflates) >= 16384, ("inflated pages short of target", inflates)
+assert sum(int(n) for n in deflates) >= 16384, ("deflated pages short of restore", deflates)
+print("balloon leg: free %s -> %s -> %s pages (host-driven inflate/deflate observed)" % (pre, inflated, deflated))
+# end assert-balloon-python-01

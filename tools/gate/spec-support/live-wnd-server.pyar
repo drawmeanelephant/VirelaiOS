@@ -1,0 +1,12 @@
+# vgate-python-archive v1
+# unit assert-02-python-01 lines=9
+import os
+ser = open(os.environ["VG_SER"]).read()
+# Non-vacuity + ordering: the WM held the tooltip (visible=yes) BEFORE the
+# kill was armed, and a post-reap probe observes it released (visible=no).
+# A boot that never showed the tooltip cannot satisfy this.
+i_yes = ser.index("dui tooltip-state: visible=yes text=Clock")
+i_kill = ser.index("kill: WND.BIN armed")
+i_no = ser.index("dui tooltip-state: visible=no")
+assert i_yes < i_kill < i_no, "the WM's tooltip capture survived the seat release"
+# end assert-02-python-01

@@ -1,0 +1,7 @@
+# vgate-python-archive v1
+# unit setup-01 lines=4
+import os
+share = os.path.join(os.environ["RUN_DIR"], "share")
+with open(os.path.join(share, "STRESS.TXT"), "wb") as f:
+    f.write(b"smpst stress fixture 0123456789abcdefghi")
+# end setup-01

@@ -34,16 +34,4 @@ vgate_assert 01 serial-contains 'timer probe ms=50 late_us='
 # The probe line is the deadline overlay's own evidence: the measured
 # lateness under the proposed 5000 us bound, and deadline_irqs grown on
 # the post-fire `timer` row — a deadline IRQ that moved no tick counter.
-vgate_assert 01 python <<'PY'
-import os, re
-ser = open(os.environ["VG_SER"]).read()
-m = re.search(r"timer probe ms=50 late_us=(\d+)", ser)
-assert m, "no probe result line in the serial log"
-late = int(m.group(1))
-assert late < 5000, "probe late_us=%d exceeds the proposed 5000 us bound" % late
-rows = [l for l in ser.splitlines() if "timer: armed=" in l]
-assert rows, "no 'timer:' row in the serial log"
-dm = re.search(r"deadline_irqs=(\d+)", rows[-1])
-assert dm and int(dm.group(1)) >= 1, "deadline_irqs did not grow on the probe run: %s" % rows[-1]
-print("live-timer probe OBSERVED: late_us=%d deadline_irqs=%s" % (late, dm.group(1)))
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-timer.pyar assert-01-python-01

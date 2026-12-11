@@ -18,18 +18,30 @@ vgate_note TEXT                    # report line (repeatable)
 vgate_file NAME <<'EOF'            # write NAME into $RUN_DIR (repeatable,
 ...                                #   in order; contents are literal)
 EOF
+vgate_file NAME --shared SCRIPT    # write tools/gate/guest-scripts/SCRIPT's
+                                   #   bytes as NAME into $RUN_DIR (same order)
 vgate_setup_python <<'PY'          # python3 hook, $RUN_DIR env (repeatable,
 ...                                #   in order; nonzero exit is runner-error,
 ...                                #   except the blocked-prereq status below)
 PY
+vgate_setup_python_archive PATH UNIT
+                                   # same execution contract; body is UNIT in
+                                   # the repo-relative pyarchive at PATH
 vgate_lease PORT                   # lease fixed host loopback listener PORT
                                    #   through tools/lib/port_guard.py before
                                    #   any payload file or setup hook runs
-vgate_run TAG -- FLAGS...          # one boot; FLAGS pass through verbatim
+vgate_run TAG [--no-default-asserts] -- FLAGS...
+                                   # one boot; FLAGS pass through verbatim
                                    # to VMRunner after the harness-owned
                                    # --serial/--overlay-base/--vars and the
-                                   #   selected share device/host directory
-vgate_run TAG --from-checkpoint CKPT [--warm-strict] [--warm-corrupt KIND] -- FLAGS...
+                                   #   selected share device/host directory.
+                                   # Every leg also carries two harness-owned
+                                   # serial-absent crash assertions —
+                                   # '[EXC] parking:' and 'exited status=139' —
+                                   # unless --no-default-asserts opts the leg
+                                   # out because it deliberately exercises a
+                                   # crashing process.
+vgate_run TAG [--no-default-asserts] [--from-checkpoint CKPT [--warm-strict] [--warm-corrupt KIND]] -- FLAGS...
                                    # (ADR 0059, M131b #2639) a warm leg:
                                    # restores checkpoint CKPT in a fresh
                                    # VMRunner process. FLAGS may carry ONLY
@@ -130,9 +142,17 @@ Assert KINDs (serial = the run's `vm-serial.log` copy; output = runner stdout):
 | `share-contains` | RELPATH STR | the armed share's `RELPATH` exists and STR occurs in it (fixed-string; copied to evidence) |
 | `snapshot` | GLOB + python on stdin | newest `$RUN_DIR/GLOB` exists and the python (path as `sys.argv[1]`, `sys.exit(str)` fails) passes; snapshot copied to evidence |
 | `python` | python on stdin | hook passes (`$RUN_DIR`/`$VG_SER`/`$VG_TAG`/`$VG_SHARE` env; nonzero exit fails) |
+| `python-archive` | PATH UNIT | exactly the `python` contract, with the body extracted from `UNIT` in the pyarchive at repo-relative `PATH` |
+| `snapshot-archive` | GLOB PATH UNIT | exactly the `snapshot` contract, with the body extracted from `UNIT` in the pyarchive at repo-relative `PATH` |
 
 Rules:
 
+- Every `vgate_run` contributes two ordinary per-tag `serial-absent`
+  assertions by default: `[EXC] parking:` and `exited status=139`.
+  Specs must not paste duplicate copies of those two assertions.
+  `--no-default-asserts` suppresses both for one leg and is reserved for
+  legs whose intended workload emits crash output; when only one needle is
+  intentionally produced, keep a hand-written `serial-absent` for the other.
 - Assert values are **literal** — no expansion. Files a hook needs go
   through `vgate_file`/`vgate_setup_python` (`$RUN_DIR` env) or the
   `FILE`/`FIXTURE` operands (resolved under `$RUN_DIR`).
@@ -155,10 +175,23 @@ Rules:
 - The one exception is `vgate_run` FLAGS: a literal `$RUN_DIR` (or
   `${RUN_DIR}`) token there expands to the run dir at execution, so specs
   can name their `vgate_file` outputs (`--script $RUN_DIR/script.txt`).
-- `vgate_file` bodies are newline-terminated files by contract (the
-  harness re-appends the single trailing newline `$(cat)` strips — a
-  missing terminator glues the last script line to the next forwarded
-  chunk and the guest executes them as one line).
+- `vgate_file` bodies are newline-terminated files by contract: a missing
+  terminator glues the last script line to the next forwarded chunk and
+  the guest executes them as one line. `vgate_file NAME --shared SCRIPT`
+  is the same staging primitive with its bytes read from
+  `tools/gate/guest-scripts/SCRIPT`; SCRIPT is one filename directly in
+  that directory and must not be a symlink. Use it for a byte-identical
+  body shared across specs, and keep a single-use body inline. Give
+  shared scripts short descriptive names.
+- Python archive paths are repo-relative and must not escape the repo. A
+  `.pyar` file is a length-prefixed archive of independent Python bodies,
+  not an importable module: the harness extracts the named unit and executes
+  it exactly as it executed the equivalent inline heredoc. A byte-identical
+  unit shared by multiple specs lives once in
+  `tools/gate/spec-support/common.pyar`; spec-specific units stay in the
+  spec archive. Use `python3 tools/gate/pyarchive.py check PATH` after
+  editing one. New Python belongs in archives; new inline Python requires
+  the same scrutiny as an intentional exception.
 - Runner flags are **passthrough** — the harness never enumerates the
   VMRunner surface, so new runner knobs need no harness change.
 - Evidence per run: `artifacts/NAME-serial-TAG.log`,

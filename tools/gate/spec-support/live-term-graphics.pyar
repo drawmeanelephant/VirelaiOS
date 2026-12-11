@@ -1,0 +1,70 @@
+# vgate-python-archive v1
+# unit setup-01 lines=11
+import hashlib, os, shutil, sys
+share = os.path.join(os.environ["RUN_DIR"], "share")
+src = ".build/go/IMGCAT.ELF"
+fixture = "user/go/imgcat/testdata/quadrants.qoi"
+if not os.path.isfile(src):
+    sys.exit("IMGCAT.ELF missing; run bash tools/go/build-imgcat.sh")
+digest = hashlib.sha256(open(fixture, "rb").read()).hexdigest()
+assert digest == "526e75a76e0315686ba9ae02252f49627cc24db6ea2ba2728957687cfa38cfed", digest
+shutil.copy(src, os.path.join(share, "IMGCAT.ELF"))
+shutil.copy(fixture, os.path.join(share, "QUADS.QOI"))
+print("staged IMGCAT.ELF + pinned %d-byte QOI into host share" % os.path.getsize(fixture))
+# end setup-01
+# unit assert-01-snapshot-01 lines=15
+import sys
+raw = open(sys.argv[1], "rb").read()
+assert len(raw) == 1280 * 720 * 4, "not a 1280x720 BGRA guest scanout"
+def rgb(x, y):
+    i = (y * 1280 + x) * 4
+    return (raw[i+2], raw[i+1], raw[i])
+# Window client starts at (64,64), image origin CSI 3;5 H = (96,96).
+# Four full-colour quadrant tiles, each exactly 8x16 pixels.
+want = {(99, 100): (255, 0, 0), (107, 100): (0, 255, 0),
+        (99, 116): (0, 0, 255), (107, 116): (255, 255, 0)}
+for xy, c in want.items():
+    assert rgb(*xy) == c, f"image tile {xy} = {rgb(*xy)}, want {c}"
+bg = rgb(99, 84)
+assert bg not in want.values(), f"control above image is an image colour: {bg}"
+print("image 2x2 tiles RGB", [rgb(*xy) for xy in want], "control", bg)
+# end assert-01-snapshot-01
+# unit assert-02-snapshot-01 lines=13
+import sys
+raw = open(sys.argv[1], "rb").read()
+assert len(raw) == 1280 * 720 * 4, "not a 1280x720 BGRA guest scanout"
+def rgb(x, y):
+    i = (y * 1280 + x) * 4
+    return (raw[i+2], raw[i+1], raw[i])
+# CSI S moves the image cells UP a row, not merely a serial marker.
+want = {(99, 84): (255, 0, 0), (107, 84): (0, 255, 0),
+        (99, 100): (0, 0, 255), (107, 100): (255, 255, 0)}
+for xy, c in want.items():
+    assert rgb(*xy) == c, f"scrolled tile {xy} = {rgb(*xy)}, want {c}"
+assert rgb(99, 116) not in want.values(), "the old bottom row did not move"
+print("scrolled 2x2 tiles RGB", [rgb(*xy) for xy in want])
+# end assert-02-snapshot-01
+# unit assert-02-snapshot-02 lines=22
+import sys
+d = open(sys.argv[1], "rb").read()
+assert d[:8] == b"\x89PNG\r\n\x1a\n", "not a host scanout PNG"
+sys.path.insert(0, "tools/gate")
+from pngscan import decode_png
+w, h, bpp, ct, depth, out = decode_png(d)
+stride = w * bpp
+width, height = w, h
+assert depth == 8 and ct in (2, 6), "unsupported scanout PNG"
+assert width in (1280, 2560) and height == width * 720 // 1280, "scanout dimensions drifted"
+scale = width // 1280
+targets = {(x*scale, y*scale) for x in (99, 107) for y in (84, 100, 116)}
+colours = {}
+for x, yy in sorted(targets, key=lambda item: item[1]):
+    at = (yy * width + x) * bpp
+    colours[(x, yy)] = tuple(out[at:at+3])
+assert len(colours) == len(targets), "missing sampled scanout pixels"
+assert len(set(colours.values())) == 1, f"clear left image pixels: {colours}"
+assert next(iter(colours.values())) not in ((255, 0, 0), (0, 255, 0),
+                                             (0, 0, 255), (255, 255, 0)), \
+    f"clear is still an image colour: {colours}"
+print("clear scanout cells all background:", colours)
+# end assert-02-snapshot-02

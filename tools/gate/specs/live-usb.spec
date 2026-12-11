@@ -26,4 +26,3 @@ vgate_assert 01 serial-contains 'usb dev1: slot=2 port=10 speed=1 vid=0x5ac pid=
 vgate_assert 01 serial-contains 'usb report: dev0 seq=0 len=8 bytes=0x0 0x0 0x4 0x0 0x0 0x0 0x0 0x0'
 vgate_assert 01 serial-contains 'usb report: kb mod=0x0 keys=0x4'
 vgate_assert 01 serial-contains 'usb-gate-ok'
-vgate_assert 01 serial-absent '[EXC] parking:'

@@ -1,0 +1,13 @@
+# vgate-python-archive v1
+# unit assert-01-python-01 lines=10
+import os, re, sys
+ser = open(os.environ["VG_SER"], errors="replace").read()
+m = re.search(r"(?m)^note: open id=(\d+)$", ser)
+if not m:
+    sys.exit("no `note: open id=` line, so the app never declared a window")
+wid = m.group(1)
+if not re.search(r"(?m)^tabwm: win-close id=%s closed=1$" % wid, ser):
+    sys.exit("no `tabwm: win-close id=%s closed=1`: the WM did not route the "
+             "click to this window, or the kernel did not apply the release" % wid)
+print("close seam ok: id=%s closed=1" % wid)
+# end assert-01-python-01

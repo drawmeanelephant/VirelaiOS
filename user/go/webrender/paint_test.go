@@ -22,7 +22,7 @@ func TestDrawImageAreaFiltersNonIntegerDownscale(t *testing.T) {
 	}
 	for y := 0; y < 2; y++ {
 		for x := 0; x < 2; x++ {
-			if got := f.at(x, y); got != want[y][x] {
+			if got := f.At(x, y); got != want[y][x] {
 				t.Fatalf("painted pixel (%d,%d) = %08x, want exact footprint mean %08x", x, y, got, want[y][x])
 			}
 		}
@@ -36,7 +36,7 @@ func TestDrawImagePremultipliedAlphaEdgeStaysBright(t *testing.T) {
 	}}
 	f := newFB(1, 1, 0)
 	drawImage(&maskFB{f}, Clip{W: 1, H: 1}, 0, 0, Item{W: 1, H: 1, Img: img})
-	got := f.at(0, 0)
+	got := f.At(0, 0)
 	for shift := uint(0); shift <= 16; shift += 8 {
 		if channel := got >> shift & 0xff; channel < 0xa0 {
 			t.Fatalf("transparent black darkened the composited edge channel shift %d to %02x in %08x", shift, channel, got)
@@ -51,7 +51,7 @@ func TestDrawImagePNGAlphaUsesMaskWhenAvailable(t *testing.T) {
 	}}
 	f := newFB(1, 1, 0)
 	drawImage(&maskFB{f}, Clip{W: 1, H: 1}, 0, 0, Item{W: 1, H: 1, Img: img})
-	got := f.at(0, 0)
+	got := f.At(0, 0)
 	for shift := uint(0); shift <= 16; shift += 8 {
 		if channel := got >> shift & 0xff; channel < 0xa0 {
 			t.Fatalf("legacy PNG compatibility darkened alpha-capable edge channel shift %d to %02x in %08x", shift, channel, got)

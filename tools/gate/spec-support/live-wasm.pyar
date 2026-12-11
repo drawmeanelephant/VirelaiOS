@@ -1,0 +1,80 @@
+# vgate-python-archive v1
+# unit setup-01 lines=37
+import os, shutil, subprocess, sys
+
+run_dir = os.environ["RUN_DIR"]
+share = os.path.join(run_dir, "share")
+os.makedirs(share, exist_ok=True)
+
+# 1. WASM.BIN
+if os.path.exists("zig-out/bin/WASM.BIN"):
+    shutil.copy("zig-out/bin/WASM.BIN", os.path.join(share, "WASM.BIN"))
+
+# 2. HELLO.WASM
+src = os.path.join(run_dir, "hello.c")
+dst = os.path.join(share, "HELLO.WASM")
+subprocess.run([
+    "zig", "cc", "-target", "wasm32-freestanding", "-nostdlib",
+    "-fno-sanitize=undefined", "-g0", src, "-o", dst
+], check=True)
+
+# 3. Fixtures from corpus
+shutil.copy("user/src/wasm-corpus/winapp.wasm", os.path.join(share, "WINAPP.WASM"))
+shutil.copy("user/src/wasm-corpus/fileapp.wasm", os.path.join(share, "FILEAPP.WASM"))
+shutil.copy("user/src/wasm-corpus/floatapp.wasm", os.path.join(share, "FLOATAPP.WASM"))
+shutil.copy("user/src/wasm-corpus/wc.wasm", os.path.join(share, "WC.WASM"))
+shutil.copy("tests/wc-fixture.txt", os.path.join(share, "WC.TXT"))
+shutil.copy("user/src/wasm-corpus/nl.wasm", os.path.join(share, "NL.WASM"))
+
+# M70e (#1457): the contract v2 author-proof module (file + window + timers)
+# and its input file. Trio carries a `virelai.abi` section, so §9.2 requires
+# a manifest row: `gen` writes one from the delivered bytes.
+shutil.copy("user/src/wasm-corpus/trio.wasm", os.path.join(share, "TRIO.WASM"))
+with open(os.path.join(share, "TRIO.TXT"), "wb") as f:
+    f.write(b"trio fixture: 40 bytes exactly. 1234abcd")  # exactly 40 B
+subprocess.run(["python3", "tools/wasm-manifest.py", "gen", share], check=True)
+
+# 4. FILE.TXT
+with open(os.path.join(share, "FILE.TXT"), "wb") as f:
+    f.write(b"w3-filerocks!!!\n" * 32)
+# end setup-01
+# unit assert-01-snapshot-01 lines=38
+import sys
+sys.path.insert(0, "tools/gate")
+from pngscan import decode_png
+def decode(path):
+    d = open(path, 'rb').read()
+    w, h, bpp, _ct, _depth, out = decode_png(d)
+    return w, h, bpp, out
+
+def largest_red_component(out, w, h, bpp, x0, y0, x1, y1):
+    def px(x, y):
+        o = (y * w + x) * bpp
+        return out[o], out[o+1], out[o+2]
+    mask = set()
+    for y in range(y0, y1):
+        for x in range(x0, x1):
+            r, g, b = px(x, y)
+            if r > 170 and g < 110 and b < 110:
+                mask.add((x, y))
+    best = 0
+    todo = list(mask)
+    while todo:
+        seed = todo.pop()
+        comp = {seed}
+        stack = [seed]
+        while stack:
+            cx, cy = stack.pop()
+            for nx, ny in ((cx+1, cy), (cx-1, cy), (cx, cy+1), (cx, cy-1)):
+                if (nx, ny) in mask and (nx, ny) not in comp:
+                    comp.add((nx, ny))
+                    stack.append((nx, ny))
+        if len(comp) > best: best = len(comp)
+    return best
+
+path = sys.argv[1]
+w, h, bpp, out = decode(path)
+best = largest_red_component(out, w, h, bpp, 150, 150, 450, 350)
+print(f"red fill: largest contiguous red block = {best} px")
+sys.exit(0 if best >= 4000 else 1)
+# end assert-01-snapshot-01

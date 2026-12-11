@@ -1,0 +1,532 @@
+# vgate-python-archive v1
+# unit setup-01 lines=46
+import os, shutil, sys
+share = os.path.join(os.environ["RUN_DIR"], "share")
+srcs = [".build/go/GOHELLO.ELF", ".build/go/GOBIG.ELF", ".build/go/GOREAD.ELF",
+        ".build/go/GOSYSCALL.ELF", ".build/go/GOLOADBSS.ELF",
+        ".build/go/GOBIGREAD.ELF"]
+missing = [p for p in srcs if not os.path.exists(p)]
+if missing:
+    sys.exit("%s missing — build the fork binaries first: "
+             "bash tools/go/build-go.sh tools/go/hello.go tools/go/gobig.go "
+             "tools/go/goloadbss.go tools/go/goread.go tools/go/gosyscall.go "
+             "tools/go/gobigread.go "
+             "(or `just go-toolchain`; fork prerequisites in tools/go/README.md)"
+             % ", ".join(missing))
+for src in srcs:
+    dst = os.path.join(share, os.path.basename(src))
+    shutil.copy(src, dst)
+    print("staged %s into share (%d bytes)" % (os.path.basename(src), os.path.getsize(dst)))
+# The M70c-K (#1504) fixture's whole point is its size: fail here rather
+# than let run 02 pass on an image the staging buffer could have held.
+if os.path.getsize(os.path.join(share, "GOBIG.ELF")) <= 8 << 20:
+    sys.exit("GOBIG.ELF is not over 8 MiB — the streamed bound is untested")
+# Run 03's two refusal fixtures, made from that same real image so that
+# neither is refused for a reason other than the one under test:
+#   XL.ELF    — the whole image plus padding past the 32 MiB acceptance
+#               bound. Every byte of the image itself is valid and its
+#               segments are all present, so ONLY the file's size can
+#               refuse it (a file of zeros would prove much less).
+#   TRUNC.ELF — the first 4 MiB of a 9.5 MiB image: big enough to take the
+#               STREAMED path (>2 MiB, so it is not the staged shape), laid
+#               out so its text and rodata are complete and its 8 MiB data
+#               segment is cut off, i.e. exactly what an interrupted copy
+#               looks like.
+go = os.path.join(share, "GOBIG.ELF")
+xl = os.path.join(share, "XL.ELF")
+with open(go, "rb") as src, open(xl, "wb") as out:
+    shutil.copyfileobj(src, out)
+    out.truncate(34 << 20)
+trunc = os.path.join(share, "TRUNC.ELF")
+with open(go, "rb") as src, open(trunc, "wb") as out:
+    out.write(src.read(4 << 20))
+    out.flush()
+if os.path.getsize(xl) <= 32 << 20:
+    sys.exit("XL.ELF is not over the 32 MiB acceptance bound — its refusal is untested")
+if not 2 << 20 < os.path.getsize(trunc) < os.path.getsize(go):
+    sys.exit("TRUNC.ELF must be too big to stage but smaller than the image it copies")
+print("staged refusal fixtures: XL.ELF %d B, TRUNC.ELF %d B" % (os.path.getsize(xl), os.path.getsize(trunc)))
+# end setup-01
+# unit assert-03-python-01 lines=14
+import os, sys
+ser = open(os.environ["VG_SER"], errors="replace").read()
+xl = ser.find("XL.ELF: image too large")
+tr = ser.find("TRUNC.ELF: truncated image")
+if xl == -1 or tr == -1:
+    sys.exit("FAIL: a refusal is missing (xl=%d tr=%d)" % (xl, tr))
+if xl > tr:
+    sys.exit("FAIL: TRUNC.ELF was refused BEFORE XL.ELF — the script's second line was dropped")
+# The monitor must still be reading input after each refusal (it is the
+# second line that proves the first did not kill it) — and no loader may
+# have reached the success marker for either file.
+if "exec: loaded XL.ELF" in ser or "exec: loaded TRUNC.ELF" in ser:
+    sys.exit("FAIL: a refused image reported a successful load")
+print("both refusals in order: XL at %d, TRUNC at %d" % (xl, tr))
+# end assert-03-python-01
+# unit assert-02-python-01 lines=36
+import os, re, struct, sys
+
+ser = open(os.environ["VG_SER"], errors="replace").read()
+share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
+d = open(os.path.join(share, "GOBIG.ELF"), "rb").read()
+phoff = struct.unpack_from("<Q", d, 32)[0]
+phes = struct.unpack_from("<H", d, 54)[0]
+phnum = struct.unpack_from("<H", d, 56)[0]
+rw_fsz = rw_msz = None
+for i in range(phnum):
+    o = phoff + i * phes
+    t, fl, off, va, pa, fsz, msz, al = struct.unpack_from("<IIQQQQQQ", d, o)
+    if t == 1 and fl & 2:
+        rw_fsz, rw_msz = fsz, msz
+if rw_fsz is None:
+    sys.exit("FAIL: the staged GOBIG.ELF has no writable PT_LOAD segment")
+file_pages = (rw_fsz + 4095) // 4096
+mem_pages = (rw_msz + 4095) // 4096
+cover = (((rw_msz + 7) & ~7) + 4096 + 4095) // 4096
+expected_map = max(mem_pages, cover)
+m = re.search(r"exec: loaded GOBIG\.ELF .*datapages=(\d+) mappedpages=(\d+)", ser)
+if not m:
+    sys.exit("FAIL: no `exec: loaded GOBIG.ELF ... datapages= mappedpages=` line")
+data_pages, map_pages = int(m.group(1)), int(m.group(2))
+if map_pages != expected_map:
+    sys.exit("FAIL: mappedpages=%d but the image's writable segment spans %d "
+             "(memsz=%d, argv cover=%d)" % (map_pages, expected_map, rw_msz, cover))
+if data_pages < file_pages:
+    sys.exit("FAIL: datapages=%d under the file-backed count %d — the streamed "
+             "8 MiB is not resident" % (data_pages, file_pages))
+if data_pages > file_pages + 2:
+    sys.exit("FAIL: datapages=%d beyond file pages %d + argv run — the zero-fill "
+             "tail is resident at exec" % (data_pages, file_pages))
+print("streamed 8 MiB data resident, tail demand-zero: datapages=%d "
+      "(file %d + argv run) mappedpages=%d (memsz=%d, filesz=%d)"
+      % (data_pages, file_pages, map_pages, rw_msz, rw_fsz))
+# end assert-02-python-01
+# unit assert-04-python-01 lines=33
+import os, re, sys
+share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
+src = os.path.join(share, "GOBIG.ELF")
+if not os.path.exists(src):
+    sys.exit("FAIL: the fixture run 04 reads is missing: " + src)
+n = os.path.getsize(src)
+calls = (n + 32767) // 32768  # one kernel read call moves at most 32 KiB (card #3035)
+h = 0xcbf29ce484222325
+with open(src, "rb") as fh:
+    while True:
+        b = fh.read(1 << 20)
+        if not b:
+            break
+        for byte in b:
+            h = ((h ^ byte) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
+ser = open(os.environ["VG_SER"], errors="replace").read()
+want = "goread: file /host/GOBIG.ELF bytes %d calls %d max 32768" % (n, calls)
+if want not in ser:
+    sys.exit("FAIL: the guest's exact read line is absent.\n  want: %r\n"
+             "  (a shorter call count means the kernel moved more than 32 KiB per "
+             "read, or the file the guest read is not the file on macOS)" % want)
+if ("goread: fnv 0x%016x" % h) not in ser:
+    sys.exit("FAIL: the guest hashed different bytes than the file on macOS "
+             "(want 0x%016x)" % h)
+m = re.search(r"goread: rate us (\d+) kib_s (\d+) ns_call (\d+)", ser)
+if not m:
+    sys.exit("FAIL: no `goread: rate` line — the measurement did not report")
+us, kib, ns = (int(x) for x in m.groups())
+if us <= 0 or kib <= 0 or ns <= 0:
+    sys.exit("FAIL: the rate line is zero: " + m.group(0))
+print("read %d B from the share in %d calls at the 32 KiB cap: %d us -> %d KiB/s (%d ns/call)"
+      % (n, calls, us, kib, ns))
+print("fnv 0x%016x matches the file on macOS" % h)
+# end assert-04-python-01
+# unit assert-05-python-01 lines=53
+import os, sys
+share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
+src = os.path.join(share, "GOBIG.ELF")  # what the fixture read through os.File
+if not os.path.exists(src):
+    sys.exit("FAIL: the fixture's input is missing: " + src)
+n = os.path.getsize(src)
+# The fixture folds the bytes with 32-bit FNV-1a as it reads them through
+# os.File; the host folds the file on macOS the same way and the two have to
+# agree. Every byte of the file passes through os.File -> internal/poll ->
+# the port's syscall.Read: a dropped or short chunk, a re-read or a wrong
+# offset all change the hash, and the byte count alone would not.
+h = 2166136261
+with open(src, "rb") as fh:
+    blob = fh.read()
+for byte in blob:
+    h = ((h ^ byte) * 16777619) & 0xFFFFFFFF
+ser = open(os.environ["VG_SER"], errors="replace").read()
+if "gosyscall: os bytes %d hash 0x%08x" % (n, h) not in ser:
+    sys.exit("FAIL: the fixture's os.File hash does not match the file on macOS "
+             "(want bytes %d hash 0x%08x)" % (n, h))
+# The raw layer's second read must continue at offset 2048, i.e. report that
+# byte — a layer that re-read page one would report the ELF magic's second byte.
+want_second = "gosyscall: second read 1 byte %d" % blob[2048]
+if want_second not in ser:
+    sys.exit("FAIL: the second raw read did not continue the file (want %r)" % want_second)
+# Stat's parent-row route cannot reach an entry past the kernel's 16 rows, so a
+# file in /host is sized by the reading fallback: the number has to be the real
+# file size, and "isdir" must be false for a file.
+for line in ("gosyscall: stat size %d isdir false" % n,
+             "gosyscall: fstat size %d" % n,
+             "gosyscall: os stat size %d isdir false" % n):
+    if line not in ser:
+        sys.exit("FAIL: missing %r (the file is %d B on macOS)" % (line, n))
+# The owned directory: two files created by the fixture, each row 40 bytes.
+for line in ("gosyscall: raw dirent bytes 80",
+             "gosyscall: os dir entries 2 files 2 dirs 0",
+             "gosyscall: os stat PAYLOAD.TXT size 32 isdir false",
+             "gosyscall: os write PAYLOAD.TXT bytes 32",
+             "gosyscall: os readback PAYLOAD.TXT ok bytes 32",
+             "gosyscall: os dir entries 0 files 0 dirs 0"):
+    if line not in ser:
+        sys.exit("FAIL: missing %r" % line)
+# The two host-side facts the guest cannot fake from inside: the removes
+# really reached the share (the files are gone from the host's copy), and the
+# directory the guest created is empty there too.
+d = os.path.join(share, "GOSYSCALL.D")
+if not os.path.isdir(d):
+    sys.exit("FAIL: the fixture's os.Mkdir did not reach the share: " + d)
+left = sorted(os.listdir(d))
+if left:
+    sys.exit("FAIL: the guest's os.Remove did not reach the share: %r remains" % left)
+print("os layer: %d B hashed 0x%08x; os.Mkdir/WriteFile/ReadDir/Stat/Remove reached the share"
+      % (n, h))
+# end assert-05-python-01
+# unit setup-02 lines=28
+import os, shutil, sys
+share = os.path.join(os.environ["RUN_DIR"], "share")
+tools = [".build/go/GOCMDCOMPILE.ELF", ".build/go/GOCMDLINK.ELF"]
+stage = ".build/go/selfhost"
+if not os.path.isdir(stage):
+    sys.exit("%s missing - run: bash tools/go/stage-selfhost.sh" % stage)
+for src in tools:
+    if not os.path.exists(src):
+        sys.exit("%s missing - run: bash tools/go/build-gotool.sh" % src)
+    shutil.copy(src, os.path.join(share, os.path.basename(src)))
+    print("staged %s (%d bytes)" % (os.path.basename(src), os.path.getsize(src)))
+n = total = 0
+for name in sorted(os.listdir(stage)):
+    if name.startswith("."):
+        continue
+    src = os.path.join(stage, name)
+    shutil.copy(src, os.path.join(share, name))
+    n += 1
+    total += os.path.getsize(src)
+print("staged %d selfhost files (%.2f MiB): import config + archives + HELLO.GO"
+      % (n, total / 1048576.0))
+# The chain assumes the share survives between runs and that run 07 links what
+# run 06 wrote; both are checked by the asserts below, not assumed here.
+for stale in ("HELLO.o", "HELLO2.ELF"):
+    p = os.path.join(share, stale)
+    if os.path.exists(p):
+        os.remove(p)
+        print("removed stale %s from a previous gate run" % stale)
+# end setup-02
+# unit assert-06-python-01 lines=27
+import os, re, sys
+share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
+obj = os.path.join(share, "HELLO.o")
+if not os.path.exists(obj):
+    sys.exit("FAIL: the in-guest compile produced no object at " + obj)
+raw = open(obj, "rb").read()
+if len(raw) < 1024:
+    sys.exit("FAIL: HELLO.o is only %d bytes" % len(raw))
+if not raw.startswith(b"!<arch>"):
+    sys.exit("FAIL: HELLO.o is not an ar archive; first bytes %r" % raw[:16])
+for want in (b"go object virelai arm64 ", b"__.PKGDEF", b"_go_.o", b"main.main"):
+    if want not in raw:
+        sys.exit("FAIL: HELLO.o has no %r" % want)
+hdr = re.search(rb"go object [^\n]{0,64}", raw)
+print("in-guest compile: HELLO.o %d bytes (ar archive); header %r"
+      % (len(raw), hdr.group(0).decode()))
+ser = open(os.environ["VG_SER"], errors="replace").read()
+samples = re.findall(r"allocator:\s+armed=(\d) total=(0x[0-9a-f]+) free=(0x[0-9a-f]+) "
+                     r"excluded=(0x[0-9a-f]+) regions=(0x[0-9a-f]+)", ser)
+for i, (armed, total, free, excl, regions) in enumerate(samples):
+    t, f = int(total, 16), int(free, 16)
+    if f > t:
+        sys.exit("FAIL: allocator sample %d has free > total" % i)
+    print("guest frames at sample %d: used=%d of %d (%d KiB of %d KiB) on a %d-page guest"
+          % (i, t - f, t, (t - f) * 4, t * 4, 65215))
+m = re.search(r"\s63 sys_mmap calls=(\d+)", ser)
+print("in-guest compile sys_mmap calls: %s" % (m.group(1) if m else "not reported"))
+# end assert-06-python-01
+# unit assert-07-python-01 lines=24
+import os, re, sys
+sys.path.insert(0, os.path.join("tools", "lib"))
+import elf_rules
+share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
+elf = os.path.join(share, "HELLO2.ELF")
+if not os.path.exists(elf):
+    sys.exit("FAIL: the in-guest link produced nothing at " + elf)
+# ONE copy of the kernel's loader rules, shared with live-selfhost-go.spec run 01
+# (tools/lib/elf_rules.py): a rule that drifted in one spec would pass an image
+# the kernel then refuses, far from the check that lied.
+receipt, fails = elf_rules.check_file(elf, "HELLO2.ELF")
+print("in-guest link: " + receipt)
+ser = open(os.environ["VG_SER"], errors="replace").read()
+for i, (armed, t, f, excl, regions) in enumerate(re.findall(
+        r"allocator:\s+armed=(\d) total=(0x[0-9a-f]+) free=(0x[0-9a-f]+) "
+        r"excluded=(0x[0-9a-f]+) regions=(0x[0-9a-f]+)", ser)):
+    t, f = int(t, 16), int(f, 16)
+    print("guest frames at sample %d: used=%d of %d (%d KiB of %d KiB)"
+          % (i, t - f, t, (t - f) * 4, t * 4))
+if fails:
+    for f in fails:
+        print("FAIL: " + f)
+    sys.exit(1)
+print("HELLO2.ELF satisfies every loader rule the kernel enforces")
+# end assert-07-python-01
+# unit setup-03 lines=15
+import os, sys
+share = os.path.join(os.environ["RUN_DIR"], "share")
+repo = os.getcwd()
+fork = os.environ.get("GO_FORK_DIR") or os.path.join(os.path.dirname(repo), "go-virelai")
+for need in (os.path.join(fork, "bin", "go"), os.path.join(fork, "src", "runtime")):
+    if not os.path.exists(need):
+        sys.exit("the M69e loop runs (09/10) compile with the fork toolchain on the "
+                 "host, and %s is missing - run: bash tools/go/build-go.sh "
+                 "tools/go/hello.go (fork prerequisites in tools/go/README.md)" % need)
+for stale in ("LOOP.GO", "LOOP.ELF"):
+    p = os.path.join(share, stale)
+    if os.path.exists(p):
+        os.remove(p)
+        print("removed stale %s: run 09 must author it and run 10 must run the Mac's build of it" % stale)
+print("loop: runs 09/10 stage no guest compiler - the Mac builds between the two boots")
+# end setup-03
+# unit assert-09-python-01 lines=70
+import hashlib, os, re, subprocess, sys, time
+share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
+ser = open(os.environ["VG_SER"], errors="replace").read()
+src = os.path.join(share, "LOOP.GO")
+if not os.path.exists(src):
+    sys.exit("FAIL: the guest wrote no /host/LOOP.GO - there is nothing for the Mac to compile")
+raw = open(src, "rb").read()
+if not raw.startswith(b"package main"):
+    sys.exit("FAIL: the guest's file is not a Go program; it starts %r" % raw[:24])
+if b"func main()" not in raw:
+    sys.exit("FAIL: the guest's file has no func main()")
+# The tokenizer's job, checked rather than trusted: the guest's own persistence
+# report carries a byte count, and it has to be the size of the file on macOS.
+m = re.search(r"write: ok \(persisted (\d+) bytes", ser)
+if not m:
+    sys.exit("FAIL: no `write: ok (persisted N bytes to the host share)` line")
+if int(m.group(1)) != len(raw):
+    sys.exit("FAIL: the guest reported %s persisted bytes but the share holds %d "
+             "- the write did not land as authored" % (m.group(1), len(raw)))
+# `go build` wants a lowercase .go extension; the share's convention is
+# uppercase, so the compile takes a byte-verified copy. The claim is about
+# bytes, and the copy is compared, not assumed.
+work = os.path.join(os.environ["RUN_DIR"], "loop-src")
+os.makedirs(work, exist_ok=True)
+comp = os.path.join(work, "loop.go")
+open(comp, "wb").write(raw)
+if open(comp, "rb").read() != raw:
+    sys.exit("FAIL: the compile input is not byte-identical to the guest's file")
+elf = os.path.join(share, "LOOP.ELF")
+if os.path.exists(elf):
+    os.remove(elf)
+    print("loop: removed a pre-existing LOOP.ELF - run 10 must execute this build")
+env = dict(os.environ)
+env["GO_BUILD_OUT"] = share
+env["GO_BUILD_NAME"] = "LOOP"
+env["GO_STRICT_LAYOUT"] = "1"   # a shifted segment is a failure, not a warning
+t0 = time.time()
+try:
+    p = subprocess.run(["bash", "tools/go/build-go.sh", comp], env=env,
+                       capture_output=True, text=True, timeout=900)
+except subprocess.TimeoutExpired:
+    sys.exit("FAIL: the host build of the guest's own source did not finish in 900 s")
+for line in ((p.stdout or "") + (p.stderr or "")).splitlines():
+    print("  build-go| " + line)
+if p.returncode != 0:
+    sys.exit("FAIL: the Mac could not build the guest's own source (rc=%d); an "
+             "in-guest build is NOT the loop this card claims" % p.returncode)
+if not os.path.exists(elf):
+    sys.exit("FAIL: build-go.sh reported success but wrote no " + elf)
+eb = open(elf, "rb").read()
+if eb[:4] != b"\x7fELF":
+    sys.exit("FAIL: LOOP.ELF is not an ELF image; first bytes %r" % eb[:8])
+if os.path.getmtime(elf) < t0 or len(eb) < 1 << 16:
+    sys.exit("FAIL: LOOP.ELF predates this compile or is too small to be a Go image (%d bytes)" % len(eb))
+# The image has to carry the literal the guest's source names: that is what
+# makes run 10's own output a statement about the guest's bytes rather than
+# about a binary that happened to be in the share.
+mm = re.search(r'println\("([^"]*)"\)', raw.decode(errors="replace"))
+if not mm:
+    sys.exit("FAIL: the guest's program prints no string literal for run 10 to hold it to")
+marker = mm.group(1)
+if marker.encode() not in eb:
+    sys.exit("FAIL: the image the Mac just built does not contain %r, the literal the "
+             "guest's own source names" % marker)
+open(os.path.join(os.environ["RUN_DIR"], "loop-marker.txt"), "w").write(marker)
+print("loop: the guest's file is %r" % raw.decode())
+print("loop: host-built GOOS=virelai LOOP.ELF %d bytes from the guest's own /host/LOOP.GO "
+      "%d bytes sha256=%s (not from any staged fixture)"
+      % (len(eb), len(raw), hashlib.sha256(raw).hexdigest()))
+print("loop: the source names %r and that literal is in the image" % marker)
+# end assert-09-python-01
+# unit assert-10-python-01 lines=25
+import os, re, sys
+# The chain closes here, with no literal of its own: the expectation is read
+# back off the file the GUEST wrote, so these two boots cannot drift into
+# agreeing because a string was pasted twice in this spec.
+ser = open(os.environ["VG_SER"], errors="replace").read()
+share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
+src = os.path.join(share, "LOOP.GO")
+if not os.path.exists(src):
+    sys.exit("FAIL: the guest's own /host/LOOP.GO is gone from the share")
+raw = open(src, "rb").read().decode(errors="replace")
+mm = re.search(r'println\("([^"]*)"\)', raw)
+if not mm:
+    sys.exit("FAIL: the guest's source names no literal to hold the run to")
+marker = mm.group(1)
+if not re.search("^" + re.escape(marker) + "$", ser, re.M):
+    sys.exit("FAIL: no whole line %r in run 10's serial - the guest ran an image that "
+             "does not print the literal its own source names" % marker)
+# D1: the compile is the Mac's, and its receipts are the host's. A version that
+# typed a build banner into the guest console fails right here.
+for leak in ("build-go:", "loop: host-built"):
+    if leak in ser:
+        sys.exit("FAIL: %r appears in run 10's serial - the compile is the Mac's, and "
+                 "the guest's console must not say otherwise" % leak)
+print("run 10 printed the guest's own literal %r as a whole line, with no compiler "
+      "banner in its serial" % marker)
+# end assert-10-python-01
+# unit setup-04 lines=50
+import os, struct, sys
+
+# Host-side self-checks before any boot, so these runs cannot go green on a
+# fixture that lost the shape it exists to have: the file must be too big to
+# stage (that is what makes the exec STREAM) and its writable segment must
+# carry at least 40 MiB of `.bss` (that is what the old bound refused).
+share = os.path.join(os.environ["RUN_DIR"], "share")
+path = os.path.join(share, "GOLOADBSS.ELF")
+if not os.path.exists(path):
+    sys.exit("GOLOADBSS.ELF missing - bash tools/go/build-go.sh tools/go/goloadbss.go")
+d = open(path, "rb").read()
+if len(d) <= 2 << 20:
+    sys.exit("GOLOADBSS.ELF is only %d B - under the 2 MiB staging buffer, so the exec would "
+             "take the STAGED path and this run would prove nothing about the streamed one"
+             % len(d))
+phoff = struct.unpack_from("<Q", d, 32)[0]
+phes = struct.unpack_from("<H", d, 54)[0]
+phnum = struct.unpack_from("<H", d, 56)[0]
+rw = None
+tot_mem = 0
+for i in range(phnum):
+    o = phoff + i * phes
+    t, fl, off, va, pa, fsz, msz, al = struct.unpack_from("<IIQQQQQQ", d, o)
+    if t != 1:
+        continue
+    tot_mem += msz
+    if fl & 2:
+        rw = (o, va, fsz, msz)
+if rw is None:
+    sys.exit("GOLOADBSS.ELF has no writable PT_LOAD segment")
+ro, rva, rfsz, rmsz = rw
+if rmsz - rfsz < 40 << 20:
+    sys.exit("GOLOADBSS.ELF's writable segment holds only %d bytes of .bss; this fixture needs "
+             ">= 40 MiB for the mapped bound to be the one it crosses" % (rmsz - rfsz))
+if tot_mem <= 32 << 20:
+    sys.exit("GOLOADBSS.ELF maps %d B - the old memsz-charged bound would have admitted it, so "
+             "it pins nothing" % tot_mem)
+print("staged GOLOADBSS.ELF %d B: RW filesz=%d memsz=%d (.bss %.2f MiB), total mapped %.2f MiB, "
+      "headers say %d pages"
+      % (len(d), rfsz, rmsz, (rmsz - rfsz) / 1048576.0, tot_mem / 1048576.0,
+         (rmsz + 4095) // 4096 + 1))
+
+# The negative twin for run 12: the SAME bytes with the writable segment's
+# p_memsz rewritten to 1 GiB. Nothing else moves, so the refusal can only
+# come from the mapped-memory bound - the XL.ELF precedent, patching the
+# field under test instead of padding the file.
+huge = bytearray(d)
+struct.pack_into("<Q", huge, ro + 40, 1 << 30)   # p_memsz
+open(os.path.join(share, "HUGEBSS.ELF"), "wb").write(huge)
+print("staged HUGEBSS.ELF: the same image with RW p_memsz = 1 GiB")
+# end setup-04
+# unit assert-11-python-01 lines=40
+import os, re, struct, sys
+
+ser = open(os.environ["VG_SER"], errors="replace").read()
+share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
+d = open(os.path.join(share, "GOLOADBSS.ELF"), "rb").read()
+phoff = struct.unpack_from("<Q", d, 32)[0]
+phes = struct.unpack_from("<H", d, 54)[0]
+phnum = struct.unpack_from("<H", d, 56)[0]
+rw_fsz = rw_msz = None
+for i in range(phnum):
+    o = phoff + i * phes
+    t, fl, off, va, pa, fsz, msz, al = struct.unpack_from("<IIQQQQQQ", d, o)
+    if t == 1 and fl & 2:
+        rw_fsz, rw_msz = fsz, msz
+if rw_fsz is None:
+    sys.exit("FAIL: the staged GOLOADBSS.ELF has no writable PT_LOAD segment")
+file_pages = (rw_fsz + 4095) // 4096
+mem_pages = (rw_msz + 4095) // 4096
+cover = (((rw_msz + 7) & ~7) + 4096 + 4095) // 4096
+expected_map = max(mem_pages, cover)
+m = re.search(r"exec: loaded GOLOADBSS\.ELF .*datapages=(\d+) mappedpages=(\d+)", ser)
+if not m:
+    sys.exit("FAIL: no `exec: loaded GOLOADBSS.ELF ... datapages= mappedpages=` line")
+data_pages, map_pages = int(m.group(1)), int(m.group(2))
+if map_pages != expected_map:
+    sys.exit("FAIL: the guest mapped %d pages but the image's writable segment spans %d "
+             "(%d B of memsz) - the virtual bound did not follow the headers"
+             % (map_pages, expected_map, rw_msz))
+if map_pages < 10240:
+    sys.exit("FAIL: %d mapped pages is under the 40 MiB the fixture's .bss needs" % map_pages)
+if data_pages > file_pages + 2:
+    sys.exit("FAIL: datapages=%d beyond file pages %d + argv run — the zero-fill "
+             "tail is resident at exec (mapped %d)" % (data_pages, file_pages, map_pages))
+if data_pages < file_pages:
+    sys.exit("FAIL: datapages=%d under the file-backed count %d — the streamed "
+             "image data is not resident" % (data_pages, file_pages))
+print("mapped %d virtual pages of a %d B file (RW filesz=%d memsz=%d, %.2f MiB of "
+      ".bss); resident at exec only %d — the tail faulted in on touch, and the "
+      "program read both ends of it back"
+      % (map_pages, len(d), rw_fsz, rw_msz, (rw_msz - rw_fsz) / 1048576.0, data_pages))
+# end assert-11-python-01
+# unit assert-12-python-01 lines=18
+import os, re, sys
+
+ser = open(os.environ["VG_SER"], errors="replace").read()
+bad_at = ser.find("HUGEBSS.ELF: image maps too much memory")
+info_at = ser.find("VirelaiOS AArch64 support snapshot")
+if bad_at == -1:
+    sys.exit("FAIL: no refusal naming the mapped-memory bound")
+if info_at < bad_at:
+    sys.exit("FAIL: sysinfo printed BEFORE the refusal - the script's order did not hold "
+             "(refusal=%d sysinfo=%d)" % (bad_at, info_at))
+if "staging buffer" in ser:
+    sys.exit("FAIL: the refusal mentioned a staging buffer - the image is a gap-layout static "
+             "ELF and no part of it was staged")
+free = re.findall(r"allocator:  armed=1 total=0x[0-9a-f]+ free=0x([0-9a-f]+)", ser)
+if not free:
+    sys.exit("FAIL: no allocator line in the serial")
+print("the 1 GiB twin was refused by the map bound, and the monitor kept reading "
+      "(free=0x%s pages after the refusal)" % free[-1])
+# end assert-12-python-01
+# unit assert-13-python-01 lines=22
+import os, sys
+share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
+src = os.path.join(share, "GOBIG.ELF")  # what the fixture os.ReadFile'd
+if not os.path.exists(src):
+    sys.exit("FAIL: the fixture's input is missing: " + src)
+n = os.path.getsize(src)
+if n <= 4 * 1024 * 1024 + 400 * 1024:
+    sys.exit("FAIL: GOBIG.ELF is %d B — under the ~4.4 MiB cliff, the "
+             "straddle is untested" % n)
+# FNV-1a-64, the same fold the fixture prints.
+h = 0xcbf29ce484222325
+with open(src, "rb") as fh:
+    blob = fh.read()
+for byte in blob:
+    h = ((h ^ byte) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
+ser = open(os.environ["VG_SER"], errors="replace").read()
+want = "gobigread: readfile bytes %d fnv 0x%016x" % (n, h)
+if want not in ser:
+    sys.exit("FAIL: the guest's os.ReadFile hash does not match the file on "
+             "macOS (want %r)" % want)
+print("os.ReadFile over cv: %d B, fnv 0x%016x — byte-exact past the "
+      "4.4 MiB straddle cliff" % (n, h))
+# end assert-13-python-01

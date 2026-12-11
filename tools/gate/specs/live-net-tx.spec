@@ -26,21 +26,7 @@ netsend 3000
 echo net-tx-ok
 EOF
 
-vgate_setup_python <<'PY'
-import os
-rd = os.environ["RUN_DIR"]
-fixture = bytes([0xff]*6) + bytes([0x02,0,0,0,0,1]) + bytes([0x08,0]) + bytes(range(32))
-assert len(fixture) == 46, len(fixture)
-open(rd+"/live-net-tx-fixture.bin","wb").write(fixture)
-big = bytes([0xff]*6) + bytes([0x02,0,0,0,0,1]) + bytes([0x08,0]) + bytes(i & 0xff for i in range(1500))
-assert len(big) == 1514, len(big)
-open(rd+"/live-net-tx-fixture-big.bin","wb").write(big)
-# M206a (#3813): the h1 leg's fixture — the same 46-byte frame with the
-# --mac-overridden source address.
-hub = bytes([0xff]*6) + bytes([0x02,0,0,0,0,0x0a]) + bytes([0x08,0]) + bytes(range(32))
-assert len(hub) == 46, len(hub)
-open(rd+"/live-net-tx-fixture-hub.bin","wb").write(hub)
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-net-tx.pyar setup-01
 
 vgate_run p1 -- --net '$RUN_DIR/cap-1.bin' --script '$RUN_DIR/script-1.txt' --script-expect net-tx-ok --timeout 40
 vgate_run p2 -- --net '$RUN_DIR/cap-2.bin' --script '$RUN_DIR/script-2.txt' --script-expect net-tx-ok --timeout 40
@@ -62,29 +48,7 @@ vgate_assert p1 serial-contains 'q0=rx:size=16 q1=tx:size=16'
 vgate_assert p1 serial-contains 'net: status=0x000000000000000f rearm=1'
 vgate_assert p1 serial-contains 'netsend: tx ok'
 vgate_assert p1 serial-contains 'net-tx-ok'
-vgate_assert p1 python <<'PY'
-import os, sys
-def _v4only(cap):
-    # M117b (#2474): boot-time NDP/ICMPv6 frames ride the same capture —
-    # noise to this v4 contract; drop them by the v6 length decode.
-    out = bytearray(); i = 0
-    while i < len(cap):
-        et = cap[i+12:i+14]
-        if et == b"\x86\xdd":
-            i += 14 + 40 + ((cap[i+18] << 8) | cap[i+19])
-        elif et == b"\x08\x06":
-            out += cap[i:i+42]; i += 42
-        else:
-            fl = 14 + ((cap[i+16] << 8) | cap[i+17])
-            out += cap[i:i+fl]; i += fl
-    return bytes(out)
-rd = os.environ["RUN_DIR"]
-cap = _v4only(open(rd+"/cap-1.bin","rb").read())
-want = open(rd+"/live-net-tx-fixture.bin","rb").read()
-if cap != want:
-    sys.exit("FAIL: tx capture != fixture (v6-filtered)")
-print("tx byte-exact (v6-filtered)")
-PY
+vgate_assert p1 python-archive tools/gate/spec-support/live-net-tx.pyar assert-p1-python-01
 
 vgate_assert p2 serial-contains 'net: did=0x0000000000001041 class=0x0000000000020000 dev=1'
 vgate_assert p2 serial-contains 'net: mac=02:00:00:00:00:01 source=feature'
@@ -94,28 +58,7 @@ vgate_assert p2 serial-contains 'net: status=0x000000000000000f rearm=1'
 vgate_assert p2 serial-contains 'netsend: tx ok'
 vgate_assert p2 serial-contains 'net-tx-ok'
 vgate_assert p2 serial-contains 'netsend: tx ok frames=3'
-vgate_assert p2 python <<'PY'
-import os, sys
-rd = os.environ["RUN_DIR"]
-cap = open(rd+"/cap-2.bin","rb").read()
-# v6 filter (M117b NDP noise) before the 46+46+1514 layout check.
-_v4 = bytearray(); _i = 0
-while _i < len(cap):
-    _et = cap[_i+12:_i+14]
-    if _et == b"\x86\xdd":
-        _i += 14 + 40 + ((cap[_i+18] << 8) | cap[_i+19])
-    elif _et == b"\x08\x06":
-        _v4 += cap[_i:_i+42]; _i += 42
-    else:
-        _fl = 14 + ((cap[_i+16] << 8) | cap[_i+17])
-        _v4 += cap[_i:_i+_fl]; _i += _fl
-cap = bytes(_v4)
-f1 = open(rd+"/live-net-tx-fixture.bin","rb").read()
-fb = open(rd+"/live-net-tx-fixture-big.bin","rb").read()
-if not (len(cap) == 1606 and cap[:46] == f1 and cap[46:92] == f1 and cap[92:] == fb):
-    sys.exit("FAIL: p2 capture layout not 46+46+1514 (len=%d)" % len(cap))
-print("p2 capture layout ok: 46+46+1514")
-PY
+vgate_assert p2 python-archive tools/gate/spec-support/live-net-tx.pyar assert-p2-python-01
 
 # M206a (#3813): h1 — the overridden MAC on the wire, the hub owned,
 # the capture byte-exact under --net-hub.
@@ -123,27 +66,7 @@ vgate_assert h1 serial-contains 'net: mac=02:00:00:00:00:0a source=feature'
 vgate_assert h1 serial-contains 'netsend: tx ok'
 vgate_assert h1 serial-contains 'net-tx-ok'
 vgate_assert h1 output-contains 'NET-HUB: bound hub socket'
-vgate_assert h1 python <<'PY'
-import os, sys
-def _v4only(cap):
-    out = bytearray(); i = 0
-    while i < len(cap):
-        et = cap[i+12:i+14]
-        if et == b"\x86\xdd":
-            i += 14 + 40 + ((cap[i+18] << 8) | cap[i+19])
-        elif et == b"\x08\x06":
-            out += cap[i:i+42]; i += 42
-        else:
-            fl = 14 + ((cap[i+16] << 8) | cap[i+17])
-            out += cap[i:i+fl]; i += fl
-    return bytes(out)
-rd = os.environ["RUN_DIR"]
-cap = _v4only(open(rd+"/cap-hub.bin","rb").read())
-want = open(rd+"/live-net-tx-fixture-hub.bin","rb").read()
-if cap != want:
-    sys.exit("FAIL: hub-leg tx capture != --mac fixture (v6-filtered)")
-print("hub-leg tx byte-exact: src 02:00:00:00:00:0a (v6-filtered)")
-PY
+vgate_assert h1 python-archive tools/gate/spec-support/live-net-tx.pyar assert-h1-python-01
 
 vgate_assert r1 output-contains "--net-hub is mutually exclusive with --net-vmnet"
 vgate_assert r2 output-contains "--mac requires a unicast address"

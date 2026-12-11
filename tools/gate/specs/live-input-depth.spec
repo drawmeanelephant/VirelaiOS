@@ -18,14 +18,7 @@ vgate_file script.txt <<'EOF'
 echo depth-serial-ok
 EOF
 
-vgate_setup_python <<'PY'
-import os
-share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
-open(os.path.join(share, "SECRETS.TXT"), "w").write(
-    "#v1\nvsock-input\t0\t" + "5a" * 32 + "\n"
-)
-print("staged vsock-input credential")
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-input-depth.pyar setup-01
 
 vgate_file script-vsock.txt <<'EOF'
 vsock input
@@ -40,7 +33,6 @@ vgate_assert 01 serial-contains 'dropped=0'
 vgate_assert 01 serial-contains 'events=18'
 vgate_assert 01 serial-contains 'kb-usage=0x28 kb-byte=0xa'
 vgate_assert 01 serial-contains 'depth-serial-ok'
-vgate_assert 01 serial-absent '[EXC] parking:'
 
 # Parallel depth leg: the same multi-report typed command rides the bounded
 # authenticated vsock-input stream rather than the USB interrupt-IN path.
@@ -60,4 +52,3 @@ vgate_assert vsock serial-contains "input: armed"
 vgate_assert vsock serial-contains "dropped=0"
 vgate_assert vsock serial-contains "events=24"
 vgate_assert vsock serial-absent "input: usb consumed"
-vgate_assert vsock serial-absent "[EXC] parking:"

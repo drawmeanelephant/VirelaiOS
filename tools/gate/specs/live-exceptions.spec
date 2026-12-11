@@ -13,7 +13,7 @@ fault
 echo rx-exc-ok
 EOF
 
-vgate_run 01 -- --script '$RUN_DIR/script.txt' --script-expect rx-exc-ok --timeout 40
+vgate_run 01 --no-default-asserts -- --script '$RUN_DIR/script.txt' --script-expect rx-exc-ok --timeout 40
 
 vgate_assert 01 serial-contains 'VirelaiOS kernel has seized control.'
 vgate_assert 01 serial-contains 'available commands:'

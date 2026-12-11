@@ -1,0 +1,22 @@
+# vgate-python-archive v1
+# unit setup-01 lines=9
+import os, shutil, sys
+rd = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
+src = os.path.join(".build", "go", "GOCOMP.ELF")
+if not os.path.exists(src):
+    sys.exit("GOCOMP.ELF missing (expected " + src + ") - build it first: "
+             "GO_BUILD_NAME=GOCOMP bash tools/go/build-go.sh user/go/compose/main.go")
+shutil.copy(src, os.path.join(share, "GOCOMP.ELF"))
+print("staged GOCOMP.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "GOCOMP.ELF")))
+# end setup-01
+# unit assert-01-python-01 lines=8
+import os
+ser = open(os.environ["VG_SER"]).read()
+n = ser.count("compose: blink")
+assert n == 6, "compose: blink count = %d want 6 (one per TIMER event)" % n
+i_arm = ser.index("compose: armed blink")
+i_done = ser.index("compose: done")
+assert i_arm < ser.index("compose: blink") < i_done, "blinks must fall between the arm and the completion"
+print("blink cadence: 6 toggles between arm and done")
+# end assert-01-python-01

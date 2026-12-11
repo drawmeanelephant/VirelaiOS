@@ -1,0 +1,21 @@
+# vgate-python-archive v1
+# unit assert-A-snapshot-01 lines=8
+import sys, subprocess, re
+path = sys.argv[1]
+res = subprocess.run(["python3", "tools/decode-screen-glyphs.py", "--raw", "1280", "720", path], capture_output=True, text=True)
+assert res.returncode == 0, f"decoder failed: {res.stderr}"
+out = res.stdout
+assert re.search(r'^ {3}AAAAB {8}Ztext put: ok$', out, re.M), f"decoded probe failed: {out}"
+m = re.search(r'fwd_unknowns=([0-9]*)', out)
+assert m and int(m.group(1)) <= 2, f"too many unknowns: {m}"
+# end assert-A-snapshot-01
+# unit assert-B-snapshot-01 lines=8
+import sys, subprocess, re
+path = sys.argv[1]
+res = subprocess.run(["python3", "tools/decode-screen-glyphs.py", "--raw", "1280", "720", path], capture_output=True, text=True)
+assert res.returncode == 0, f"decoder failed: {res.stderr}"
+out = res.stdout
+assert re.search(r'^ {3}AAAAABZtext put: ok$', out, re.M), f"decoded control failed: {out}"
+m = re.search(r'fwd_unknowns=([0-9]*)', out)
+assert m and int(m.group(1)) <= 2, f"too many unknowns: {m}"
+# end assert-B-snapshot-01

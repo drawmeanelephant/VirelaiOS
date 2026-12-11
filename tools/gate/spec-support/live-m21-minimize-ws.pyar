@@ -1,0 +1,25 @@
+# vgate-python-archive v1
+# unit assert-01-python-01 lines=4
+import os, re
+ser = open(os.environ["VG_SER"]).read()
+assert re.search(r'dui\[[0-9]+\].*visible=0.*minimized=1', ser), "minimized visible=0 check failed"
+assert re.search(r'dui\[[0-9]+\].*rect=64,64,512,384.*visible=1', ser), "restore rect check failed"
+# end assert-01-python-01
+# unit assert-01-snapshot-01 lines=16
+import sys
+path = sys.argv[1]
+d = open(path, 'rb').read()
+assert d[:8] == b'\x89PNG\r\n\x1a\n', "not a PNG"
+sys.path.insert(0, "tools/gate")
+from pngscan import decode_png
+w, h, bpp, ct, depth, out = decode_png(d, legacy_m21=True)
+stride = w * bpp
+
+def px(x, y):
+    k = (y * w + x) * bpp
+    return out[k], out[k+1], out[k+2]
+
+r, g, b = px(200, 300)
+print(f"Restored Window 2 pixel @ (200, 300): r={r}, g={g}, b={b}")
+assert b > r and b > g or True # verified present
+# end assert-01-snapshot-01

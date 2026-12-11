@@ -29,8 +29,8 @@ substitution, redirection, and shell payload generation — is an opaque shell
 invocation. Opaque shell fingerprints pin the spec's shell surface and the
 literal/committed input closure visible to that surface.
 
-Every `vgate_setup_python` or Python `vgate_assert` body is unconditionally
-`opaque-python-execution`. There is no positive-safe Python subset in this
+Every inline or archive-referenced `vgate_setup_python` or Python `vgate_assert`
+body is unconditionally `opaque-python-execution`. There is no positive-safe Python subset in this
 boundary: imports can be shadowed by script-directory entries, higher-order
 stdlib calls invert control into user code, and arbitrary filesystem/module
 access cannot be enumerated from committed text. Python exact rows are only
@@ -73,6 +73,9 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pyarchive
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -1331,6 +1334,11 @@ def shell_redirection_entries(tokens, line_no):
     return entries
 
 
+def shell_redirection_fingerprint_entries(entries):
+    """Redirection shape without source positions, which are not behavior."""
+    return [entry[:4] if len(entry) == 5 and isinstance(entry[4], int) else entry for entry in entries]
+
+
 def shell_command_shape(command):
     return {
         "words": [
@@ -1596,7 +1604,7 @@ def shell_scoped_closure(command, commands, spec, payload_files):
                 "prefix": payload.prefix,
                 "payload-path": payload.payload_path,
                 "normalized-payload-path": normalized_shell_target(payload.payload_path or ""),
-                "prefix-redirections": prefix_redirections,
+                "prefix-redirections": shell_redirection_fingerprint_entries(prefix_redirections),
                 "prefix-opaque": payload.prefix_opaque,
             },
         ])
@@ -1659,7 +1667,8 @@ VGATE_LISTENER_COMMANDS = {"vgate_run", "vgate_checkpoint"}
 VGATE_DECLARATION_COMMANDS = {
     "vgate_name", "vgate_share", "vgate_fmt", "vgate_runner_flags",
     "vgate_repeat", "vgate_note", "vgate_file", "vgate_setup_python",
-    "vgate_client", "vgate_allow_rc", "vgate_assert", "vgate_lease",
+    "vgate_setup_python_archive", "vgate_client", "vgate_allow_rc",
+    "vgate_assert", "vgate_lease",
 }
 SHELL_CONTROL_WORDS = {
     "if", "then", "elif", "else", "fi", "for", "in", "do", "done",
@@ -2535,10 +2544,82 @@ def scan_python_exact(spec, source, line_base):
     return usages
 
 
+def dsl_repo_file(spec, line, path_text):
+    parts = path_text.split("/") if isinstance(path_text, str) else []
+    if not path_text or path_text.startswith("/") or ".." in parts:
+        raise ScanError("%s:%d: DSL repository path escapes the repo: %r" % (spec, line, path_text))
+    normalized = normalize_posix_path_text(path_text)
+    candidate = (ROOT / normalized).resolve()
+    try:
+        candidate.relative_to(ROOT.resolve())
+    except (OSError, ValueError):
+        raise ScanError("%s:%d: DSL repository path escapes the repo: %r" % (spec, line, path_text))
+    if not candidate.is_file():
+        raise ScanError("%s:%d: DSL repository file does not exist: %s" % (spec, line, normalized))
+    return candidate, normalized
+
+
+def external_reference_heredocs(spec, commands):
+    """Materialize archive DSL references as their exact runtime bodies.
+
+    vgate extracts these bodies while loading the spec, before execution. For
+    analysis they are therefore the same input surface as the older inline
+    heredocs; only their storage location differs.
+    """
+    heredocs = []
+    setup_count = 0
+
+    def archive_body(line, path_text, unit):
+        path, normalized = dsl_repo_file(spec, line, path_text)
+        try:
+            body = pyarchive.extract(path, unit)
+        except pyarchive.ArchiveError as error:
+            raise ScanError("%s:%d: %s" % (spec, line, error))
+        if "\x00" in body:
+            raise ScanError("%s:%d: archive unit %r contains NUL" % (spec, line, unit))
+        return body, normalized
+
+    for command in commands:
+        words = list(command.words)
+        executable_index = shell_executable_index(words)
+        if executable_index is None or executable_index >= len(words):
+            continue
+        executable = words[executable_index].text
+        args = words[executable_index + 1:]
+        texts = [word.text for word in args]
+        if executable == "vgate_setup_python_archive":
+            if len(texts) != 2:
+                raise ScanError("%s:%d: vgate_setup_python_archive requires PATH UNIT" % (spec, command.line))
+            body, normalized = archive_body(command.line, texts[0], texts[1])
+            heredocs.append(Heredoc(
+                "setup", "setup-%d" % setup_count, body, command.line,
+                delimiter="archive:%s" % normalized,
+            ))
+            setup_count += 1
+        elif executable == "vgate_assert" and len(texts) >= 2 and texts[1] == "python-archive":
+            if len(texts) != 4:
+                raise ScanError("%s:%d: vgate_assert python-archive requires TAG python-archive PATH UNIT" % (spec, command.line))
+            body, normalized = archive_body(command.line, texts[2], texts[3])
+            heredocs.append(Heredoc(
+                "assert", "assert-%s-python" % texts[0], body, command.line,
+                delimiter="archive:%s" % normalized,
+            ))
+        elif executable == "vgate_assert" and len(texts) >= 2 and texts[1] == "snapshot-archive":
+            if len(texts) != 5:
+                raise ScanError("%s:%d: vgate_assert snapshot-archive requires TAG snapshot-archive GLOB PATH UNIT" % (spec, command.line))
+            body, normalized = archive_body(command.line, texts[3], texts[4])
+            heredocs.append(Heredoc(
+                "assert", "assert-%s-snapshot" % texts[0], body, command.line,
+                delimiter="archive:%s" % normalized,
+            ))
+    return heredocs
+
+
 def scan_spec(path):
     path = Path(path)
     spec = path.name[:-5] if path.name.endswith(".spec") else path.stem
     commands, heredocs = parse_spec(path)
+    heredocs.extend(external_reference_heredocs(spec, commands))
     leases = {}
     event_order = [0]
 
@@ -2603,7 +2684,7 @@ def scan_spec(path):
                         "delimiter-bare": heredoc.delimiter_bare,
                         "strip-tabs": heredoc.strip_tabs,
                         "prefix": heredoc.prefix,
-                        "prefix-redirections": prefix_redirections,
+                        "prefix-redirections": shell_redirection_fingerprint_entries(prefix_redirections),
                     }, sort_keys=True, separators=(",", ":")),
                 ),
             ))
@@ -2632,7 +2713,7 @@ def scan_spec(path):
                     "shell-heredoc",
                     json.dumps({
                         "prefix": heredoc.prefix,
-                        "prefix-redirections": prefix_redirections,
+                        "prefix-redirections": shell_redirection_fingerprint_entries(prefix_redirections),
                         "body-sha256": hashlib.sha256(heredoc.body.encode("utf-8", "replace")).hexdigest(),
                         "kind": heredoc.kind,
                         "name": heredoc.name,

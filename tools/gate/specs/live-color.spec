@@ -13,11 +13,7 @@ vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_repeat 1 BOOTS
 
-vgate_setup_python <<'PY'
-import os
-share = os.path.join(os.environ["RUN_DIR"], "share")
-os.makedirs(os.path.join(share, "testdir"), exist_ok=True)
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-color.pyar setup-01
 
 vgate_file script.txt <<'EOF'
 color on
@@ -34,4 +30,3 @@ vgate_assert 01 serial-contains 'color: on'
 vgate_assert 01 serial-contains '[dir]'
 vgate_assert 01 serial-contains 'color: off'
 vgate_assert 01 serial-contains 'color-live-ok'
-vgate_assert 01 serial-absent '[EXC] parking:'

@@ -7,14 +7,7 @@ vgate_share arm
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_repeat 1 BOOTS
 
-vgate_setup_python <<'PY'
-import os
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-os.makedirs(os.path.join(share, "EFI"), exist_ok=True)
-with open(os.path.join(share, "EFI", "BOOTAA64.EFI"), "wb") as f:
-    f.write(bytes(range(100)))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-filemanager-du.pyar setup-01
 
 vgate_file script.txt <<'EOF'
 du /
@@ -29,12 +22,4 @@ vgate_assert 01 serial-contains 'du: /'
 vgate_assert 01 serial-contains 'du: /EFI'
 vgate_assert 01 serial-absent '[EXC] parking'
 
-vgate_assert 01 python <<'PY'
-import re, sys, os
-ser = open(os.environ["VG_SER"], "rb").read().decode("latin1", errors="replace")
-if not re.search(r"du: / [1-9][0-9]* bytes \(dirs=[0-9]+\)", ser):
-    sys.exit("ERROR: du / output missing or zero bytes")
-if not re.search(r"du: /EFI [1-9][0-9]* bytes \(dirs=[0-9]+\)", ser):
-    sys.exit("ERROR: du /EFI output missing or zero bytes")
-print("du output ok")
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-filemanager-du.pyar assert-01-python-01

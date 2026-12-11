@@ -12,9 +12,7 @@ vgate_name live-m16-image "claim 3805 (Milestone 16, Card C1) class-B gate:"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
-vgate_file script.txt <<'EOF'
-exec GLOBALS.BIN
-EOF
+vgate_file script.txt --shared globals
 
 vgate_file script2.txt <<'EOF'
 echo m16-image-live-ok
@@ -26,4 +24,3 @@ vgate_assert 01 serial-contains 'exec: loaded GLOBALS.BIN'
 vgate_assert 01 serial-contains 'globals: data bss ok'
 vgate_assert 01 serial-contains 'tasks user-exec exited status=42'
 vgate_assert 01 serial-contains 'm16-image-live-ok'
-vgate_assert 01 serial-absent '[EXC] parking:'

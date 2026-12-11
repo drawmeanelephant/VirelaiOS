@@ -21,17 +21,7 @@ exec GOPING.ELF -c 3 10.0.0.2
 echo ping-launched
 EOF
 
-vgate_setup_python <<'PY'
-import os, shutil, sys
-rd = os.environ["RUN_DIR"]
-share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
-src = os.path.join(".build", "go", "GOPING.ELF")
-if not os.path.exists(src):
-    sys.exit("GOPING.ELF missing (expected " + src + ") - build it first: "
-             "bash tools/go/build-goping.sh")
-shutil.copy(src, os.path.join(share, "GOPING.ELF"))
-print("staged GOPING.ELF into share (%d bytes)" % os.path.getsize(os.path.join(share, "GOPING.ELF")))
-PY
+vgate_setup_python_archive tools/gate/spec-support/live-n1-ping.pyar setup-01
 
 vgate_file script-2.txt <<'EOF'
 procs
@@ -49,13 +39,4 @@ vgate_assert 01 serial-contains '--- 10.0.0.2 ping statistics ---'
 vgate_assert 01 serial-contains '3 packets transmitted, 3 packets received, 0% packet loss'
 vgate_assert 01 serial-contains 'round-trip min/avg/max ='
 vgate_assert 01 serial-contains 'echo ping-ok'
-vgate_assert 01 python <<'PY'
-import os, re, sys
-ser = open(os.environ["VG_SER"], errors="replace").read()
-# Legacy -E pair: ARP resolved either way + the exit-0 reap row.
-if not re.search(r"net arp: (request for|resolved)", ser):
-    sys.exit("FAIL: no ARP resolution line")
-if not re.search(r"GOPING\.ELF.*state=exited.*0|GOPING\.ELF\s+exit=0x0000000000000000", ser):
-    sys.exit("FAIL: no GOPING.ELF exit-0 row")
-print("ping arp + reap ok")
-PY
+vgate_assert 01 python-archive tools/gate/spec-support/live-n1-ping.pyar assert-01-python-01

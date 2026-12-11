@@ -1,0 +1,41 @@
+# vgate-python-archive v1
+# unit setup-01 lines=10
+import os, shutil, sys
+rd = os.environ["RUN_DIR"]
+share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
+src = os.path.join(".build", "go", "GOFILES.ELF")
+if not os.path.exists(src):
+    sys.exit("GOFILES.ELF missing (expected " + src + ") - build it first: "
+             "bash tools/go/build-files.sh")
+shutil.copy(src, os.path.join(share, "GOFILES.ELF"))
+print("staged GOFILES.ELF into share (%d bytes)"
+      % os.path.getsize(os.path.join(share, "GOFILES.ELF")))
+# end setup-01
+# unit assert-01-snapshot-01 lines=26
+import sys
+path = sys.argv[1]
+d = open(path, 'rb').read()
+assert d[:8] == b'\x89PNG\r\n\x1a\n', "not a PNG"
+sys.path.insert(0, "tools/gate")
+from pngscan import decode_png
+w, h, bpp, ct, depth, out = decode_png(d)
+stride = w * bpp
+
+def px(x, y):
+    k = (y * w + x) * bpp
+    return out[k], out[k+1], out[k+2]
+
+# The screenshot is Retina: DEVCONS' native (260,24,400,300) window
+# occupies (520,48)-(1320,648). Count contrasting pixels in that surface;
+# the serial markers prove the command and child lifecycle independently.
+bg = (30, 43, 58)
+surface = 0
+for y in range(48, 648, 4):
+    for x in range(520, 1320, 4):
+        r, g, b = px(x, y)
+        if max(abs(r-bg[0]), abs(g-bg[1]), abs(b-bg[2])) > 24:
+            surface += 1
+print("contrasting samples in DEVCONS surface: %d" % surface)
+if surface < 100:
+    sys.exit("ERROR: too few contrasting DEVCONS surface pixels — command echo was not rendered")
+# end assert-01-snapshot-01
