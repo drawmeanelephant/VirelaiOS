@@ -14,33 +14,21 @@
 
 ## Current position
 
-- **Latest closed product arc:** M221 — saveable host lanes, bounded input
-  injection over vsock, scanout evidence, and restore acceptance (index
-  #4048; cards #4049–#4052).
+- **Latest closed wave:** M222–M227 — journal object evidence, keychain v2,
+  document round trips, concurrent services, reproducible gate evidence, and
+  actionable comms (indexes #4092, #4097, #4102, #4108, #4112, #4117).
 - **Boot shape:** terminal-first landed in #4143. A fresh Go-seat session
   opens Terminal; Desktop and Apps remain discoverable from it.
-- **Active wave:** M222–M227. Card state changes quickly; use the linked
-  index issues rather than copying card detail into this file.
+- **Active wave:** none open. The tracker is authoritative for the next index.
 - **Held/skipped exceptions:** M150 was skipped; M174 became M211, M175
   became M212; M176 remains owner-held because CI runner hardware is an
   owner decision (#3021).
 
 ## Active arcs
 
-Snapshot at the 2026-12-07 compaction. The tracker is authoritative after
-that; `gh issue list --state open` is the live view.
-
-| Arc | Index | Open cards | Claimed now | Next unblocked unclaimed work |
-|-----|-------|------------|-------------|-------------------------------|
-| **M222 — journal object evidence** | #4092 | #4096 | — | #4096: reader completeness, self-cost re-measure, ADR 0062 acceptance |
-| **M223 — keychain v2** | #4097 | #4101 | — | #4101: full-census keychain acceptance |
-| **M224 — document round trips** | #4102 | #4107 | — | #4107: round-trip journey acceptance |
-| **M225 — concurrent services** | #4108 | #4111 | — | #4111: SSH plus an outbound client in one boot |
-| **M226 — reproducible gate evidence** | #4112 | — | — | all cards landed; index ready to close |
-| **M227 — actionable mail, recurring calendar** | #4117 | #4121 | — | #4121: comms journey acceptance |
-
-Every remaining card is a dependency-free acceptance leg: its prerequisites
-have merged. Each card body has a "Start here" block with current anchors.
+Snapshot at the 2026-12-11 bookkeeping pass: no active arcs. The M222–M227
+indexes closed after every sub-card landed; `gh issue list --state open` is
+the live view for whatever opens next.
 
 ## Milestone ledger
 
@@ -61,7 +49,7 @@ every closed card into context.
 | M177–M204 | Era closed | Accessibility, text, network/media, publishing, truth mop-up, app refresh, store/trust/devloop depth, artifacts, and product versions | verbose ledger at `ddd00578`; M210 backfill index #3827 |
 | M205–M216 | Era closed | Agent action, guest-to-guest LAN, in-guest app builds, mail/browser/service surfaces, status truth, bounded JS, modern wire, FLINT serving/checkout, and seat honesty | verbose ledger at `ddd00578` |
 | M217–M221 | Era closed | Action journal, FLINT content wire, service enforcement, authenticated RFB over SSH, and warm save/restore lanes | indexes #4030, #4035, #4040, #4044, #4048 |
-| M222–M227 | Active | Journal objects, keychain v2, document round trips, concurrent services, reproducible gate evidence, and actionable comms | active arcs table above |
+| M222–M227 | Closed | Journal objects, keychain v2, document round trips, concurrent services, reproducible gate evidence, and actionable comms | indexes #4092, #4097, #4102, #4108, #4112, #4117 |
 
 ## Gate status
 
