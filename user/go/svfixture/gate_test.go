@@ -10,19 +10,34 @@ import (
 	"testing"
 )
 
-func TestResourceGateAssertionRejectsBrokenEvidence(t *testing.T) {
-	spec, err := os.ReadFile("../../../tools/gate/specs/live-supervise.spec")
+func pythonArchiveAssertion(t *testing.T, specPath, tag string) string {
+	t.Helper()
+	spec, err := os.ReadFile(specPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, script, ok := strings.Cut(string(spec), "vgate_assert resource1 python <<'PY'\n")
-	if !ok {
-		t.Fatal("missing resource gate assertion")
+	prefix := "vgate_assert " + tag + " python-archive "
+	for _, line := range strings.Split(string(spec), "\n") {
+		if !strings.HasPrefix(line, prefix) {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) != 5 {
+			t.Fatalf("malformed python-archive assertion: %q", line)
+		}
+		cmd := exec.Command("python3", "../../../tools/gate/pyarchive.py", "extract", "../../../"+fields[3], fields[4])
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("extract %s %s: %v\n%s", fields[3], fields[4], err, out)
+		}
+		return string(out)
 	}
-	script, _, ok = strings.Cut(script, "\nPY\n")
-	if !ok {
-		t.Fatal("unterminated resource gate assertion")
-	}
+	t.Fatalf("%s assertion missing", tag)
+	return ""
+}
+
+func TestResourceGateAssertionRejectsBrokenEvidence(t *testing.T) {
+	script := pythonArchiveAssertion(t, "../../../tools/gate/specs/live-supervise.spec", "resource1")
 	for _, mode := range []string{"healthy", "wrong-cpu-status", "missing-restart", "short-tail"} {
 		t.Run(mode, func(t *testing.T) {
 			run := t.TempDir()
@@ -98,17 +113,10 @@ func TestResourceGateAssertionRejectsBrokenEvidence(t *testing.T) {
 // The synthetic healthy transcript must pass; missing restarts, zero backoff,
 // and missing receipt bytes must each fail that same assertion.
 func TestGateAssertionRejectsBrokenEvidence(t *testing.T) {
+	script := pythonArchiveAssertion(t, "../../../tools/gate/specs/live-supervise.spec", "01")
 	spec, err := os.ReadFile("../../../tools/gate/specs/live-supervise.spec")
 	if err != nil {
 		t.Fatal(err)
-	}
-	_, script, ok := strings.Cut(string(spec), "vgate_assert 01 python <<'PY'\n")
-	if !ok {
-		t.Fatal("missing gate assertion")
-	}
-	script, _, ok = strings.Cut(script, "\nPY\n")
-	if !ok {
-		t.Fatal("unterminated gate assertion")
 	}
 	// Share the spec's kill targets instead of duplicating its pinned PIDs.
 	killTargets := regexp.MustCompile(`--send-text 'kill (\d+)'`).FindAllStringSubmatch(string(spec), -1)

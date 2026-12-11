@@ -39,21 +39,35 @@ func TestPairedMedianBudgetStatistic(t *testing.T) {
 	}
 }
 
-// Synthetic serial tests validate the gate logic, not hardware overhead.
-func TestOverheadAssertionUsesOnlyPairedMedianBudget(t *testing.T) {
-	spec, err := os.ReadFile("../../../tools/gate/specs/live-observe.spec")
+func pythonArchiveAssertion(t *testing.T, specPath, tag string) string {
+	t.Helper()
+	spec, err := os.ReadFile(specPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := "vgate_assert overhead python <<'PY'\n"
-	_, script, ok := strings.Cut(string(spec), start)
-	if !ok {
-		t.Fatal("overhead assertion missing")
+	prefix := "vgate_assert " + tag + " python-archive "
+	for _, line := range strings.Split(string(spec), "\n") {
+		if !strings.HasPrefix(line, prefix) {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) != 5 {
+			t.Fatalf("malformed python-archive assertion: %q", line)
+		}
+		cmd := exec.Command("python3", "../../../tools/gate/pyarchive.py", "extract", "../../../"+fields[3], fields[4])
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("extract %s %s: %v\n%s", fields[3], fields[4], err, out)
+		}
+		return string(out)
 	}
-	script, _, ok = strings.Cut(script, "\nPY\n")
-	if !ok {
-		t.Fatal("overhead assertion terminator missing")
-	}
+	t.Fatalf("%s assertion missing", tag)
+	return ""
+}
+
+// Synthetic serial tests validate the gate logic, not hardware overhead.
+func TestOverheadAssertionUsesOnlyPairedMedianBudget(t *testing.T) {
+	script := pythonArchiveAssertion(t, "../../../tools/gate/specs/live-observe.spec", "overhead")
 	tests := []struct {
 		name     string
 		on       int64

@@ -273,11 +273,42 @@ def named_error(info):
     )
 
 
+def pyarchive_unit(path, unit):
+    archive = path if os.path.isabs(path) else os.path.join(ROOT, path)
+    try:
+        lines = open(archive, "r", encoding="utf-8").readlines()
+    except OSError as e:
+        raise ValueError("cannot read Python archive %s: %s" % (path, e))
+    if not lines or lines[0].rstrip("\n") != "# vgate-python-archive v1":
+        raise ValueError("Python archive %s is missing its v1 header" % path)
+    i = 1
+    while i < len(lines):
+        match = re.match(r"^# unit ([A-Za-z0-9_.-]+) lines=([0-9]+)$", lines[i].rstrip("\n"))
+        if not match:
+            raise ValueError("Python archive %s:%d is not a unit header" % (path, i + 1))
+        name, count_text = match.groups()
+        count = int(count_text)
+        i += 1
+        body = lines[i:i + count]
+        i += count
+        if i >= len(lines) or lines[i].rstrip("\n") != "# end " + name:
+            raise ValueError("Python archive %s unit %s is truncated" % (path, name))
+        i += 1
+        if name == unit:
+            return "".join(body)
+    raise ValueError("Python archive %s has no unit %s" % (path, unit))
+
+
 def setup_python_blocks(text):
     lines = text.splitlines()
     blocks = []
     i = 0
     while i < len(lines):
+        archive = re.match(r"^vgate_setup_python_archive\s+(\S+)\s+(\S+)\s*$", lines[i])
+        if archive:
+            blocks.append(pyarchive_unit(archive.group(1), archive.group(2)))
+            i += 1
+            continue
         match = re.match(r"^vgate_setup_python\s+<<'([^']+)'\s*$", lines[i])
         if not match:
             i += 1
@@ -497,7 +528,10 @@ if cmd == "needed-by":
         text = open(path, "r", encoding="utf-8", errors="replace").read()
     except OSError as e:
         die("ensure-guest-elf: cannot read spec %s: %s" % (path, e), 2)
-    needed = spec_needed_apps(text)
+    try:
+        needed = spec_needed_apps(text)
+    except ValueError as e:
+        die("ensure-guest-elf: cannot scan spec %s: %s" % (path, e), 2)
     for app in ("GOSH", "GOSSHD", "GOSSH", "GOUPD"):
         if app in needed:
             sys.stdout.write(app + "\n")
