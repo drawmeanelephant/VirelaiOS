@@ -7,12 +7,12 @@
 # dep_unsupported and closure_too_large must refuse before any compile line.
 # Assert-time cache/share mutation is choreography only: it follows a completed
 # build marker and is validated by the next boot's output.
-# The product runs as a separate monitor exec so one boot never hosts both
-# the build's children and the product.
+# The six-package product runs in a separate boot. The default Terminal
+# builds and runs two revisions of a smaller program in one session.
 # exec-order: assert-proven -- runs end on driver/product markers printed
 # after the relevant child chain. Setup checks GOBUILD, GOCMD*, and selfhost archives.
 
-vgate_name live-gobuild "issue #2318 M107a plus #4000: the guest builds and runs a 6-package program; cache hit, corrupt recovery, and reverse-slice rebuild"
+vgate_name live-gobuild "Six-package build, cache recovery, reverse-slice rebuild and consecutive builds in the default Terminal"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_repeat 2 BOOTS
@@ -175,3 +175,64 @@ vgate_assert 05 serial-absent 'gobuild: compile '
 vgate_assert 05 serial-absent 'gobuild: link '
 vgate_assert 05 serial-absent 'cannot allocate memory'
 vgate_assert 05 share-contains 'OVERCAP/.BUILD/ERRORS.TXT' 'closure_too_large'
+
+# GOTERM runs the script in its own shell. Save $? before any other command
+# and copy diagnostics before the next build replaces them. Clear only this
+# fixture's cache so each vgate_repeat exercises real compile/link children.
+vgate_file share/TRY.SH <<'EOF'
+echo 'package main; func main(){ println(missingName) }' > /host/TRY/main.go
+exec GOBUILD.ELF /host/TRY -o /host/TRY.ELF
+echo bad=$? > /host/TRY.RC
+cat /host/TRY/.BUILD/ERRORS.TXT > /host/TRY.BAD
+echo 'package main; func main(){ println("try: corrected") }' > /host/TRY/main.go
+exec GOBUILD.ELF /host/TRY -o /host/TRY.ELF
+echo fixed=$? >> /host/TRY.RC
+cat /host/TRY/.BUILD/ERRORS.TXT > /host/TRY.GOOD
+echo diagnostics=$? >> /host/TRY.RC
+exec TRY.ELF
+echo run=$? >> /host/TRY.RC
+echo 'package main; func main(){ println("try: repeated") }' > /host/TRY/main.go
+exec GOBUILD.ELF /host/TRY -o /host/TRY.ELF
+echo again=$? >> /host/TRY.RC
+exec TRY.ELF
+echo rerun=$? >> /host/TRY.RC
+exec GOBUILD.ELF cache clean /host/TRY
+echo clean=$? >> /host/TRY.RC
+EOF
+
+vgate_file try.expected <<'EOF'
+bad=1
+fixed=0
+diagnostics=0
+run=0
+again=0
+rerun=0
+clean=0
+EOF
+
+vgate_file observe.txt <<'EOF'
+wm
+EOF
+
+vgate_run term -- --screen '$RUN_DIR/screen' --via-virtio \
+    --script '$RUN_DIR/observe.txt' --script-after 'goterm: prompt' \
+    --input-string $'source /host/TRY.SH\necho alive\n' --input-string-after 'goterm: prompt' \
+    --script-expect 'goterm: line echo alive' --timeout 300
+
+vgate_assert term serial-contains 'wm: autostart gotabwm (settings wm=gotabwm)'
+vgate_assert term serial-contains 'gotabwm: startup terminal presented'
+vgate_assert term serial-contains 'goterm: attached'
+vgate_assert term serial-contains 'goterm: line source /host/TRY.SH'
+vgate_assert term serial-contains 'gobuild: diag /host/TRY/main.go:1:36: undefined: missingName'
+vgate_assert term share-contains TRY.BAD 'main.go:1:36: undefined: missingName'
+vgate_assert term share-equals TRY.GOOD ''
+vgate_assert term share-equals TRY/.BUILD/ERRORS.TXT ''
+vgate_assert term serial-count 'gobuild: compile main GOCMDCOMPILE.ELF status=0' 2
+vgate_assert term serial-count 'gobuild: link GOCMDLINK.ELF status=0' 2
+vgate_assert term serial-exact 'try: corrected' 1
+vgate_assert term serial-exact 'try: repeated' 1
+vgate_assert term share-equals TRY.RC try.expected
+vgate_assert term serial-contains 'goterm: done status=0'
+vgate_assert term serial-contains 'goterm: line echo alive'
+vgate_assert term serial-absent 'gotabwm: startup terminal lost'
+vgate_assert term serial-absent 'cannot allocate memory'
