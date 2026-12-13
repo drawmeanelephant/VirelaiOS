@@ -230,7 +230,7 @@ func applySpaceMove(id uint32, name string) bool {
 	if !ok {
 		return false
 	}
-	if !dst.OpenTab(id, t0.Title) {
+	if !dst.openTab(id, t0.Title, t0.Bin) {
 		return false
 	}
 	dst.tabs[dst.count-1] = t0

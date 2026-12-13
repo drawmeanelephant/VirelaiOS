@@ -78,7 +78,7 @@ var forwardContentKey = vi.WmctlContentKey
 
 var agentProcName = func(pid uint32) (name string, ok bool) {
 	var rows [64]vi.ProcRow
-	n, r := vi.Procs(rows[:])
+	n, r := listProcs(rows[:])
 	if r < 0 {
 		return "", false
 	}

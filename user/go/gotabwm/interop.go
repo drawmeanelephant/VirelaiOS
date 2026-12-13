@@ -82,6 +82,7 @@ const (
 type rpcBinding struct {
 	pid   uint8
 	token uint64
+	bin   string
 }
 
 // rpcBindings is the bound-session table, indexed directly by window id:
@@ -143,6 +144,14 @@ func completeBind(req vi.WmRpc) bool {
 	if pending == 0 || vi.WmAuth(req) != pending || req.ReplyTo == 0 {
 		return false
 	}
+	// Sample before the owner proof. A later declaration must still see
+	// the same live image, not a different process in a recycled PID slot.
+	bin, live := agentProcName(uint32(req.ReplyTo))
+	// A full sys_procs field has no truncation flag. Never turn a path
+	// or a malformed name into a different launch target by sanitizing it.
+	if !live || len(bin) >= vi.ProcNameBytes || binToken(bin) != bin {
+		bin = ""
+	}
 	name, ok := readWindowName(req.ID)
 	if !ok || name != vi.WmBindChallengeTitle(pending, req.ReplyTo) {
 		return false
@@ -151,7 +160,7 @@ func completeBind(req vi.WmRpc) bool {
 	if token == 0 || token == pending {
 		return false
 	}
-	rpcBindings[req.ID] = rpcBinding{pid: req.ReplyTo, token: token}
+	rpcBindings[req.ID] = rpcBinding{pid: req.ReplyTo, token: token, bin: bin}
 	rpcChallenges[req.ID] = 0
 	vi.ConsoleLine(MarkerRpcBind + vi.Itoa64(int64(req.ID)) + " pid=" + vi.Itoa64(int64(req.ReplyTo)))
 	return true
@@ -452,11 +461,44 @@ func serviceRPC() int {
 
 var configureHostedChrome = setHostedWindowChrome
 
+// gateRPC has authenticated the frame. Only a new tab takes an identity;
+// even an unresolved identity stays empty on subsequent declarations.
+func openLiveTab(req vi.WmRpc) bool {
+	id, title := uint32(req.ID), req.TitleString()
+	if i := tabs.index(id); i >= 0 {
+		tabs.tabs[i].Title = title
+		return false
+	}
+	var bin string
+	b := rpcBindings[req.ID]
+	if b.token != 0 && b.pid == req.ReplyTo && b.bin != "" {
+		if name, live := agentProcName(uint32(b.pid)); live && name == b.bin {
+			bin = name
+		}
+	}
+	return tabs.openTab(id, title, bin)
+}
+
 // applyRPC performs one WM_RPC request with the kernel's own primitives and
 // returns whether it was applied. Only the paths a tab-aware Zig app exercises
 // are implemented; everything else is refused (applied=0) rather than faked.
 func applyRPC(req vi.WmRpc) bool {
 	id := uint32(req.ID)
+	// A parked window can redeclare without joining the active strip or
+	// taking focus. Its original owner identity travels with the tab.
+	if req.Kind == vi.WmRpcKindDeclareFullscreen || req.Kind == vi.WmRpcKindAttachTab {
+		for si := 0; si < spaceN; si++ {
+			if si == spaceCur {
+				continue
+			}
+			s := stripOf(si)
+			if i := s.index(id); i >= 0 {
+				s.tabs[i].Title = req.TitleString()
+				noteSessionMutation()
+				return true
+			}
+		}
+	}
 	switch req.Kind & 0x7f {
 	case vi.WmRpcKindDeclareFullscreen: // 8, the path lib/tabapp.zig uses
 		// Publish no hosted tab until its explicit no-chrome decision is in
@@ -473,7 +515,7 @@ func applyRPC(req vi.WmRpc) bool {
 		if adopted {
 			dogfoodHosted = true
 			vi.ConsoleLine(MarkerTabOpen + vi.Itoa64(int64(id)))
-		} else if tabs.OpenTab(id, req.TitleString()) {
+		} else if openLiveTab(req) {
 			noteStripOpen()
 			dogfoodHosted = true
 			vi.ConsoleLine(MarkerTabOpen + vi.Itoa64(int64(id)))
@@ -541,7 +583,7 @@ func applyRPC(req vi.WmRpc) bool {
 			dogfoodHosted = true
 			vi.ConsoleLine(MarkerTabOpen + vi.Itoa64(int64(id)))
 			noteSessionMutation()
-		} else if tabs.OpenTab(id, req.TitleString()) {
+		} else if openLiveTab(req) {
 			noteStripOpen()
 			dogfoodHosted = true
 			vi.ConsoleLine(MarkerTabOpen + vi.Itoa64(int64(id)))

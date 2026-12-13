@@ -70,7 +70,7 @@ not ride in one.
 
 | name | kind | binary | version | owning spec / contract | state |
 |------|------|--------|---------|------------------------|-------|
-| Tabbed desktop seat | seat | GOTABWM.ELF | ADR 0033, ver 1.0.0 | tools/gate/specs/go-wm-seat.spec, ADR 0033 | shipped |
+| Tabbed desktop seat | seat | GOTABWM.ELF | ADR 0033, ver 1.0.1 | tools/gate/specs/go-wm-seat.spec, ADR 0033 | shipped |
 | OS updater | tool | GOUPD.ELF | ver 1.0.0 | tools/gate/specs/live-os-update.spec | staged |
 | Agent daemon | tool | AGENTD.ELF | ver 1.0.0 | tools/gate/specs/go-agentd.spec, ADR 0044 | staged |
 | Diff tool | tool | GODIFF.ELF | ver 1.0.0 | tools/gate/specs/go-godiff.spec | staged |
