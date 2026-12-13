@@ -14,12 +14,8 @@
 //     total/ordinal and the line offsets are pure functions with host tests,
 //     so the live gate asserts the rules the unit tests pin.
 //   - the unsaved-changes dialog client (M42 UX r2, WMS8 Gate 4). The kernel
-//     posts WIN_UNSAVED (kind 17) when the user picks Save on a dirty window:
-//     this app publishes the buffer and exits. The dialog's other two choices
-//     never reach the owner as kind 17 - the kernel closes the window itself,
-//     so they arrive as WIN_CLOSE (kind 8), which is the ActionClosed arm. An
-//     editor's buffer is published by Ctrl-S or by an explicit Save, never
-//     silently by a close; that is the whole point of the dialog.
+//     posts WIN_UNSAVED for Save or Don't Save. Cancel keeps editing.
+//     WIN_CLOSE alone is not consent to publish or discard a draft.
 //
 // What did NOT land here, and why: the M14 S3 composition selfdemo (clipboard
 // slots 38/39 + an app-timer blink, slot 40). It belongs to the same rehome, but
@@ -885,9 +881,7 @@ func main() {
 			vi.Sleep(1)
 			continue
 		}
-		// M42 UX r2: the dialog's Save choice is a request to publish the
-		// buffer, not a close — handled before the tabapp dispatch, which has
-		// no opinion about it.
+		// Handle the dialog decision before tabapp sees the generic close.
 		if ev.Kind == evWinUnsaved {
 			e.unsavedExit(ev)
 		}
@@ -1771,12 +1765,6 @@ func (e *editor) runGoto() {
 	e.revealCaret()
 }
 
-// unsavedExit answers the unsaved-changes dialog: arg0 == 0 is the Save choice
-// (the only one the kernel posts today; the dialog's other two choices close
-// the window in the kernel, so they arrive as WIN_CLOSE and take the
-// ActionClosed arm with no write at all). The markers come in the Zig client's
-// order - the save reports first, then the dialog response, then the clean
-// close - so the gate's stage marker keeps meaning the bytes are on the share.
 // saveAllDirty is the Save choice's publish pass (M166a): every dirty
 // buffer in ring order, through the active doc's save path so each one
 // takes its lease, writes and reports like a Ctrl-S. False when any save
@@ -1798,11 +1786,9 @@ func (e *editor) saveAllDirty() bool {
 }
 
 func (e *editor) unsavedExit(ev vi.Event) {
-	if ev.Arg0 == 2 {
-		return
-	}
 	published := true
-	if ev.Arg0 == 0 {
+	switch ev.Arg0 {
+	case 0:
 		// M166a: the Save choice publishes every dirty buffer in ring
 		// order; a failed publish keeps the non-zero exit and its error
 		// marker, exactly as it did for the one buffer.
@@ -1817,13 +1803,16 @@ func (e *editor) unsavedExit(ev vi.Event) {
 			}
 			e.checkpointDue(now)
 		}
-	} else if ev.Arg0 == 1 {
+	case 1:
 		for i := range e.docList() {
 			e.activateDoc(i)
 			e.retireDraft()
 		}
+	default: // Cancel or an unrecognized choice.
+		return
 	}
 	e.releaseAllLeases()
+	e.unpublishOutline()
 	vi.ConsoleLine(markerUnsaved)
 	vi.ConsoleLine(markerClose)
 	if !published {

@@ -4,6 +4,7 @@
 //! module root and is reached through `da`; this file owns the seam's own
 //! private state.
 
+const std = @import("std");
 const da = @import("../driving_award.zig");
 const events = da.events;
 const find_user_window = da.find_user_window;
@@ -24,10 +25,8 @@ pub fn unsaved_dialog_is_open() bool {
     return da.unsaved_dialog_open;
 }
 
-/// Arc4 #242: the Save button action — post WIN_UNSAVED arg0=0 (save) to
-/// the target app (the app saves; the window stays open). Extracted from
-/// the click hit-test so the WM's cmd-11 DIALOG save applies the SAME code.
-pub fn unsaved_dialog_save() void {
+fn answer_unsaved(choice: enum(u32) { save = 0, discard = 1 }) void {
+    if (!da.unsaved_dialog_open) return;
     const tid = da.unsaved_dialog_target;
     da.unsaved_dialog_open = false;
     if (find_user_window(tid)) |w| {
@@ -36,24 +35,54 @@ pub fn unsaved_dialog_save() void {
                 .kind = events.WIN_UNSAVED,
                 .flags = 0,
                 .seq = 0,
-                .arg0 = 0, // save
+                .arg0 = @backingInt(choice),
                 .arg1 = 0,
             });
         }
     }
+    // Queue the choice before WIN_CLOSE. Clients ignoring WIN_UNSAVED
+    // still get the same release, owner close event and WM mirror.
+    if (choice == .discard) _ = user_close(tid);
+}
+
+pub fn unsaved_dialog_save() void {
+    answer_unsaved(.save);
 }
 
 /// Arc4 #242: the Don't Save button action — close the target window.
 /// Extracted from the click hit-test (parity by construction).
 pub fn unsaved_dialog_dont_save() void {
-    const tid = da.unsaved_dialog_target;
-    da.unsaved_dialog_open = false;
-    _ = user_close(tid);
+    answer_unsaved(.discard);
 }
 
 /// Arc4 #242: the Cancel button action — dismiss the dialog.
 pub fn unsaved_dialog_cancel() void {
     da.unsaved_dialog_open = false;
+}
+
+test "discard precedes ordinary owner close and cannot follow a reused window id" {
+    da.arm();
+    const pid = 7;
+    const id = da.user_open(32, 32, 512, 384, pid).opened;
+    events.reset(pid);
+    unsaved_dialog_show(id);
+    unsaved_dialog_dont_save();
+    const choice = events.pop(pid).?;
+    try std.testing.expectEqual(events.WIN_UNSAVED, choice.kind);
+    try std.testing.expectEqual(1, choice.arg0);
+    const close = events.pop(pid).?;
+    try std.testing.expectEqual(events.WIN_CLOSE, close.kind);
+    try std.testing.expectEqual(id, close.arg0);
+
+    unsaved_dialog_show(da.user_open(32, 32, 512, 384, pid).opened);
+    try std.testing.expect(user_close(id));
+    const replacement = da.user_open(32, 32, 512, 384, pid).opened;
+    defer _ = user_close(replacement);
+    try std.testing.expectEqual(id, replacement);
+    events.reset(pid);
+    unsaved_dialog_dont_save();
+    try std.testing.expect(events.pop(pid) == null);
+    try std.testing.expect(find_user_window(replacement) != null);
 }
 
 /// Arc4 #242: handle a click inside the unsaved dialog. The button rects
