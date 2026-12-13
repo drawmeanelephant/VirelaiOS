@@ -81,7 +81,7 @@ vgate_run 02 -- \
     --input-chords 'A,B,ctrl-s' \
     --input-chords-after 'goedit: present' \
     --script3 '$RUN_DIR/script3-02.txt' \
-    --script3-after 'goedit: save error ' \
+    --script3-after 'goedit: draft protection unavailable' \
     --script-expect 'rx-goedit-lease-ok' --timeout 240
 
 vgate_assert 02 serial-contains 'exec: loaded GOEDIT.ELF'
@@ -92,6 +92,7 @@ vgate_assert 02 serial-contains 'goedit: lease held rc=-11'
 
 vgate_assert 02 serial-contains 'goedit: dirty'
 vgate_assert 02 serial-contains 'goedit: save error /host/EDIT/LEASE.TXT -11'
+vgate_assert 02 serial-contains 'goedit: draft protection unavailable'
 # The refused save must NOT have produced a save marker anywhere.
 vgate_assert 02 serial-absent 'goedit: saved '
 vgate_assert 02 serial-contains 'goedit: close'

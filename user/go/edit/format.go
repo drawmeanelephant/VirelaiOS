@@ -42,14 +42,14 @@ func isGoPath(p string) bool {
 // whole buffer — Ctrl-Z restores the pre-format bytes. The receipts:
 // `format n=` on apply (the formatted length, also the already-clean
 // no-op's receipt) and `format error <diag>` when the parser refused.
-func (e *editor) formatGo() {
-	if !isGoPath(e.path) {
+func (e *editor) formatGo(path string) {
+	if !isGoPath(path) {
 		return
 	}
 	out, err := formatSource(e.buf)
 	if err != nil {
 		vi.ConsoleLine(markerFormat + "error " + err.Error())
-		e.raiseBanner("format " + e.path + " failed: " + err.Error())
+		e.raiseBanner("format " + path + " failed: " + err.Error())
 		return
 	}
 	vi.ConsoleLine(markerFormat + "n=" + vi.Itoa64(int64(len(out))))
