@@ -231,6 +231,9 @@ pub const Screen = struct {
     osc_buf: [osc_max]u8 = undefined,
     osc_len: usize = 0,
     osc_overflow: bool = false,
+    links: osc_mod.Links = .{},
+    link: u14 = 0,
+    alt_link: u14 = 0,
     /// M80g: the window title the stream asked for (Ps 0/2), bounded and
     /// NUL-safe; `title_dirty` marks a change the pump still owes the
     /// window buffer and (when a seat is registered) its kind-11 seam.
@@ -373,6 +376,7 @@ pub const Screen = struct {
         // col == cols would survive with pending_wrap false and the next
         // print would index one cell past the effective width.
         self.cancelPendingWrap();
+        self.link = 0;
         self.style = default_cell_style;
         self.fg_rgb_cur = empty_rgb;
         self.bg_rgb_cur = empty_rgb;
@@ -514,6 +518,7 @@ pub const Screen = struct {
             self.styles[self.cur][self.col + width] = default_cell_style;
         }
         self.cells[self.cur][self.col] = .{ .base = cp, .mark = mark, .cont = 0 };
+        self.cells[self.cur][self.col].setLink(self.link);
         self.styles[self.cur][self.col] = style;
         self.fg_rgb[self.cur][self.col] = self.fg_rgb_cur;
         self.bg_rgb[self.cur][self.col] = self.bg_rgb_cur;
@@ -523,6 +528,7 @@ pub const Screen = struct {
         if (width == 2) {
             self.cells[self.cur][self.col + 1] = empty_cell;
             self.cells[self.cur][self.col + 1].cont = 1;
+            self.cells[self.cur][self.col + 1].setLink(self.link);
             self.styles[self.cur][self.col + 1] = style;
             self.fg_rgb[self.cur][self.col + 1] = self.fg_rgb_cur;
             self.bg_rgb[self.cur][self.col + 1] = self.bg_rgb_cur;
@@ -858,6 +864,16 @@ pub const Screen = struct {
         if (col_index >= grid_cols) return empty_cell;
         const row_cells = self.uCells(line_index) orelse return empty_cell;
         return row_cells[col_index];
+    }
+
+    /// Zero-based client coordinates, using the painter's viewport height.
+    /// Borrowed until the next screen mutation.
+    pub fn visibleLinkAt(self: *const Screen, row: usize, col: usize, rows: usize) ?[]const u8 {
+        if (row >= rows or col >= self.cols) return null;
+        const first = (self.lineCount() -| self.view) -| rows;
+        const line_index = first + row;
+        if (col >= (self.uLen(line_index) orelse return null)) return null;
+        return self.links.lookup(self.cellAt(line_index, col).linkId());
     }
 
     pub fn cursorLine(self: *const Screen) usize {
