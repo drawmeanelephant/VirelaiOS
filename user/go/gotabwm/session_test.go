@@ -140,7 +140,7 @@ func (l *sessionWriteLog) last(t *testing.T) (uint16, []tabsV2Record, int, bool)
 func twoTabStrip(t *testing.T) {
 	t.Helper()
 	tabs = TabStrip{}
-	if !tabs.OpenTab(3, "Calc") || !tabs.OpenTab(4, "Notepad") {
+	if !tabs.openTab(3, "Calc", "GOCALC.ELF") || !tabs.openTab(4, "Notepad", "NOTE.ELF") {
 		t.Fatal("OpenTab")
 	}
 	if !tabs.FocusTab(4) {
@@ -326,7 +326,7 @@ func TestSessionWriteSkipsTourRow(t *testing.T) {
 	log.install(t)
 
 	tabs = TabStrip{}
-	if !tabs.OpenTab(3, "Sh") || !tabs.OpenTab(4, "Welcome") || !tabs.OpenTab(5, "Term") {
+	if !tabs.OpenTab(3, "Sh") || !tabs.openTab(4, "Welcome", "GOWELCOME.ELF") || !tabs.openTab(5, "Term", "GOTERM.ELF") {
 		t.Fatal("OpenTab")
 	}
 	if tabs.At(1).Bin != welcomeBin {
@@ -370,7 +370,7 @@ func TestSessionWriteFailureStaysDirty(t *testing.T) {
 func TestMutatedStripRoundTrips(t *testing.T) {
 	resetSeatForTest(t)
 	var s TabStrip
-	if !s.OpenTab(3, "Calc") || !s.OpenTab(4, "Notepad") {
+	if !s.openTab(3, "Calc", "GOCALC.ELF") || !s.openTab(4, "Notepad", "NOTE.ELF") {
 		t.Fatal("OpenTab")
 	}
 	if !s.Reorder(0, 1) || !s.Pin(4) || !s.Freeze(4) {
@@ -425,7 +425,7 @@ func TestMutatedStripRoundTrips(t *testing.T) {
 func TestSessionTitleKeepsBin(t *testing.T) {
 	resetSeatForTest(t)
 	var s TabStrip
-	if !s.OpenTab(4, "Notepad") {
+	if !s.openTab(4, "Notepad", "NOTE.ELF") {
 		t.Fatal("OpenTab")
 	}
 	if !s.SetTitle(4, "notes.txt") {
@@ -531,6 +531,16 @@ func reexecEnv(t *testing.T, raw []byte, execErr map[string]bool) (*[]string, ma
 	}
 	execed := []string{}
 	pids := map[string]int64{}
+	oldName := agentProcName
+	t.Cleanup(func() { agentProcName = oldName })
+	agentProcName = func(pid uint32) (string, bool) {
+		for name, p := range pids {
+			if int64(pid) == p {
+				return name, true
+			}
+		}
+		return "", false
+	}
 	nextpid := int64(50)
 	execApp = func(name string, args ...string) (int64, error) {
 		if execErr[name] {
@@ -552,6 +562,8 @@ func reexecEnv(t *testing.T, raw []byte, execErr map[string]bool) (*[]string, ma
 func reexecDeclare(t *testing.T, pid uint8, winID uint32, title string) bool {
 	t.Helper()
 	req := vi.WmRpc{Kind: vi.WmRpcKindDeclareFullscreen, ID: uint8(winID), ReplyTo: pid}
+	name, _ := agentProcName(uint32(pid))
+	rpcBindings[winID] = rpcBinding{pid: pid, token: 1, bin: name}
 	req.SetTitle(title)
 	return applyRPC(req)
 }

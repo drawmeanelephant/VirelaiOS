@@ -394,130 +394,11 @@ func (s *TabStrip) FrozenCount() int {
 	return n
 }
 
-// guessBin fills the `.tabs` v2 bin field from a declared title. WM_RPC
-// carries the window title, not the executable name.
-func guessBin(title string) string {
-	// #3691: GOSOUND's play-launch declares `Sound Player: <file>` — the
-	// title carries the opened file, so an exact switch row can never
-	// cover it; a reopened player tab must still exec the binary.
-	if strings.HasPrefix(title, "Sound Player: ") {
-		return "GOSOUND.ELF"
-	}
-	switch title {
-	case "Calc":
-		return "GOCALC.ELF"
-	case "Notepad":
-		// M66c (#1445, completed by #1485): the text editor this shell
-		// restores is the Go app, NOTE.ELF. The Zig binary is deleted, so
-		// this is now the only app a restored "Notepad" tab can name.
-		return "NOTE.ELF"
-	case "Edit":
-		return "GOEDIT.ELF"
-	case "Files":
-		// M125c (#2588): GOFILES's declared title — the session state leg
-		// re-execs the recorded row, so "Files" must name the real binary.
-		return "GOFILES.ELF"
-	case "Image Viewer":
-		// M124a-2 (#2677): GOVIEW's declared title — without the row its
-		// opens=image manifest can never resolve and every drop refuses.
-		return "GOVIEW.ELF"
-	case "GoTabApp":
-		// The M56d tabapp demo's declared title — the M125a spec leg's
-		// client, so its restore row must name the real binary.
-		return "GOTABAPP.ELF"
-	case "Term":
-		return "GOTERM.ELF"
-	case "Web":
-		// M125g (#2592): the browser's declared title — without the row a
-		// restored tab execs "Web" and the row drops by name.
-		return "WEB.ELF"
-	case "RSS Reader":
-		// The reader declares this title (user/go/rss). The default arm would
-		// otherwise record the title itself as the binary, and a restored tab
-		// would look for a file named "RSS Reader".
-		return "RSS.ELF"
-	case "Sh":
-		// M123e (#2579): the shell's declared title — without the row a
-		// restored starter tab execs "Sh" and drops by name (go-dogfood
-		// boot 06: `refusal ENOENT exec Sh`).
-		return "GOSH.ELF"
-	case "Clock":
-		// M144b (#2795): GOCLOCK's declared title — the session-restore
-		// leg re-execs the recorded row, so "Clock" must name the real
-		// binary (`refusal ENOENT exec Clock`, go-clock run 05).
-		return "GOCLOCK.ELF"
-	case "Reader":
-		// #3075: GOREADER's declared title — observed `refusal ENOENT
-		// exec Reader` on the go-wm-tabs audit restore leg (run 29).
-		return "GOREADER.ELF"
-	case "Mines":
-		// #3075: GOMINE's declared title — same audit failure as Reader.
-		return "GOMINE.ELF"
-	case "Solitaire":
-		// #3075: GOSOL's declared title — same audit failure as Reader.
-		return "GOSOL.ELF"
-	case "Vault":
-		// M148a (#2804): GOVAULT's declared title — without the row the
-		// recorded bin is "Vault", the APPS.TXT selection=primary lookup
-		// misses, and every sel_publish refuses by cap.
-		return "GOVAULT.ELF"
-	case "Dialog":
-		// M137d (#2774): the appkit demo's AttachTab title — the wire
-		// carries the title, never GODIALOG.ELF, so a restored row would
-		// exec "Dialog" and drop by name (observed: `refusal ENOENT exec
-		// Dialog` on the journey spec's restore leg).
-		return "GODIALOG.ELF"
-	case "Snapshots":
-		// M120d (#2561): the snapshot manager's declared title — the
-		// PWR row focuses the tab by bin, and a restored row needs the
-		// real binary like every app above.
-		return "GOSNAP.ELF"
-	case "Settings":
-		// #2870: GOSET's declared title — without the row a closed
-		// Settings tab records Bin="Settings" and every reopen ENOENTs
-		// (`reopen missing Settings` + `refusal ENOENT exec Settings`,
-		// go-dogfood boot 09).
-		return "GOSET.ELF"
-	case "Top":
-		// M192d (#3249): GOTOP's declared title — the session state leg
-		// re-execs the recorded row, so "Top" must name the real binary
-		// (`refusal ENOENT exec Top`, go-top run 11's restore leg).
-		return "GOTOP.ELF"
-	case "Welcome":
-		// M195b (#3307): GOWELCOME's declared title — the app's state leg
-		// closes and reopens the tour, so "Welcome" must name the real
-		// binary (`reopen missing Welcome` on this card's first spec run).
-		return "GOWELCOME.ELF"
-	case "LLM Infer":
-		// #3691: GOINFER's windowed face declares "LLM Infer" — observed
-		// `reopen missing LLM_Infer` on go-infer run 01's close→reopen→
-		// restore leg.
-		return "GOINFER.ELF"
-	case "Recorder":
-		// #3691: GOREC's windowed face declares "Recorder" — same defect.
-		return "GOREC.ELF"
-	case "Store":
-		// #3691: GOSTORE's declared title — same defect.
-		return "GOSTORE.ELF"
-	case "Gostalgia":
-		// #3691: GOSTALGIA's declared title (gsport/tty) — same defect.
-		return "GOSTALGIA.ELF"
-	case "Sound Player", "Sound Recorder", "Mic Meter":
-		// #3691: GOSOUND's three faces each declare their own title (the
-		// bare player title is the file-less arm of the prefix rule
-		// above) — all three reopen to the one binary.
-		return "GOSOUND.ELF"
-	case "A11y":
-		// #3691: GOA11Y's declared title — same defect class; the audit's
-		// table missed it but the docked app's closed tab records
-		// Bin="A11y" just the same.
-		return "GOA11Y.ELF"
-	case "Help":
-		// #3691: GOHELP's declared title — same defect class.
-		return "GOHELP.ELF"
-	default:
-		return binToken(title)
-	}
+// Legacy v2 rows can contain a sanitized title instead of an executable.
+// Accept only complete ELF names that the owner lookup can confirm.
+func executableBin(bin string) bool {
+	n := len(bin)
+	return n > 4 && n < vi.ProcNameBytes && asciiUpperEq(bin[n-4:], ".ELF") && binToken(bin) == bin
 }
 
 // binToken maps an app-controlled string (a declared title, a session
@@ -604,13 +485,9 @@ func (s *TabStrip) a11yRailNodes(depth int, keyOwner bool) []appkit.Node {
 	return out
 }
 
-// OpenTab adds id to the strip. A duplicate id updates the title and is
+// openTab adds id to the strip. A duplicate id updates the title and is
 // not a new tab (returns false). id 0 is refused. The first tab becomes
-// focused; a later OpenTab does not steal focus (FocusTab does that).
-func (s *TabStrip) OpenTab(id uint32, title string) bool {
-	return s.openTab(id, title, guessBin(title))
-}
-
+// focused; a later openTab does not steal focus (FocusTab does that).
 func (s *TabStrip) openTab(id uint32, title, bin string) bool {
 	if id == 0 {
 		return false
@@ -1427,9 +1304,7 @@ func uabs(a, b uint32) uint32 {
 
 // layoutLine is one ADR 0033 LAYOUT.txt surface line (no trailing LF).
 // bin is a single token: a space or newline would break bin=\S+ and the
-// one-line-per-tab dump. Gate titles are app-controlled (GOCALC.ELF etc.),
-// so the token is re-sanitized here — a restored .tabs record or a title
-// fallback reaches this line without passing through guessBin.
+// one-line-per-tab dump. An unresolved row can display a title here.
 func layoutLine(id uint32, bin string, r Rect, focus bool, kind SplitKind) string {
 	bin = binToken(bin)
 	if bin == "" {

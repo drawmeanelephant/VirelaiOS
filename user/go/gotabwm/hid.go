@@ -860,7 +860,7 @@ func applyReopen() bool {
 	// M125a (#2586): a reopen redelivers the close-time blob — staged by
 	// the exec'd pid so the app's own declare attaches it to the new row,
 	// and its restore_state request hands it back.
-	stagePendingState(pid, c.StateVer, c.State)
+	stagePendingState(pid, c)
 	vi.ConsoleLine(MarkerReopen + c.Bin)
 	return true
 }

@@ -485,9 +485,7 @@ func asciiUpperEq(s, want string) bool {
 // (win_query carries no kind field), so the class rides the recorded
 // executable name: the bins observed calling vi.TtyAttachWindow (2026-10
 // grep: term, files, sh, help, gitui, rss, imgcat, btmath, charmhello,
-// pulse; gsport's ABI for GOSTALGIA). Compare on the stem so a bare
-// declared title ("imgcat", the guessBin default arm) classifies like
-// the canonical "IMGCAT.ELF".
+// pulse; gsport's ABI for GOSTALGIA). Compare on the executable stem.
 func terminalFrontEndBin(bin string) bool {
 	stem := bin
 	if n := len(stem); n > 4 && asciiUpperEq(stem[n-4:], ".ELF") {

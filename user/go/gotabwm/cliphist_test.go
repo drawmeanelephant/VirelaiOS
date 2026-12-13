@@ -141,7 +141,7 @@ func TestClipHistNeverSeesPrimary(t *testing.T) {
 	selLog = func(string) {}
 	defer func() { selFileRead, selFileDelete, selLog = oldRead, oldDel, oldLog }()
 	tabs = TabStrip{}
-	if !tabs.OpenTab(9, "GOEDIT.ELF") {
+	if !tabs.openTab(9, "GOEDIT.ELF", "GOEDIT.ELF") {
 		t.Fatal("OpenTab")
 	}
 	oldApps := readAppsFile

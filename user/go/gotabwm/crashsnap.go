@@ -270,7 +270,7 @@ func crashRestart() {
 		crashRestarted[crashRestartedN] = c.Bin
 		crashRestartedN++
 	}
-	stagePendingState(pid, c.StateVer, c.State)
+	stagePendingState(pid, c)
 	crashLog(MarkerCrashRestart + c.Bin)
 }
 

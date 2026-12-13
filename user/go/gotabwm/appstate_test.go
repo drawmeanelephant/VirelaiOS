@@ -306,7 +306,7 @@ func TestCloseCapturesStateIntoLIFO(t *testing.T) {
 	l := &sessionWriteLog{}
 	l.install(t)
 
-	if !tabs.OpenTab(9, "GoTabApp") {
+	if !tabs.openTab(9, "GoTabApp", "GOTABAPP.ELF") {
 		t.Fatal("OpenTab")
 	}
 	rpcBindings[9] = rpcBinding{pid: 21, token: 1}
@@ -337,7 +337,7 @@ func TestReopenStagesPendingState(t *testing.T) {
 
 	// A closed entry carrying a blob: reopen execs the bin and the staged
 	// pending record rides the pid until the app declares.
-	if !tabs.OpenTab(9, "GoTabApp") {
+	if !tabs.openTab(9, "GoTabApp", "GOTABAPP.ELF") {
 		t.Fatal("OpenTab")
 	}
 	_ = tabs.SetState(9, 2, []byte("reopen me"))
@@ -357,7 +357,7 @@ func TestReopenStagesPendingState(t *testing.T) {
 		t.Fatalf("pending states = %+v n=%d", pendingAppStates, pendingAppStateN)
 	}
 	// The declaring pid's row inherits the blob.
-	if !tabs.OpenTab(42, "GoTabApp") {
+	if !tabs.openTab(42, "GoTabApp", "GOTABAPP.ELF") {
 		t.Fatal("OpenTab for the reopened pid")
 	}
 	adoptPendingState(77, 42)
@@ -368,9 +368,9 @@ func TestReopenStagesPendingState(t *testing.T) {
 		t.Fatalf("reopened row state = %x ver %d", tabs.At(0).State, tabs.At(0).StateVer)
 	}
 	// A dead pid's staged blob is evicted instead of lingering.
-	stagePendingState(88, 1, []byte("dead"))
+	stagePendingState(88, ClosedTab{Bin: "GOTABAPP.ELF", StateVer: 1, State: []byte("dead")})
 	procsAlive = func(pid uint8) bool { return pid != 88 }
-	stagePendingState(89, 1, []byte("alive"))
+	stagePendingState(89, ClosedTab{Bin: "GOTABAPP.ELF", StateVer: 1, State: []byte("alive")})
 	if pendingAppStateN != 1 || pendingAppStates[0].pid != 89 {
 		t.Fatalf("dead pending not evicted: %+v", pendingAppStates[:pendingAppStateN])
 	}
@@ -403,10 +403,10 @@ func TestAdoptedBlobSurvivesPreRestoreSave(t *testing.T) {
 	f := &stateFixture{}
 	f.install(t)
 
-	if !tabs.OpenTab(9, "GoTabApp") {
+	if !tabs.openTab(9, "GoTabApp", "GOTABAPP.ELF") {
 		t.Fatal("OpenTab")
 	}
-	stagePendingState(42, 2, []byte("rect and file"))
+	stagePendingState(42, ClosedTab{Bin: "GOTABAPP.ELF", StateVer: 2, State: []byte("rect and file")})
 	adoptPendingState(42, 9)
 	if !stateAdoptPend[9] {
 		t.Fatal("adoption did not latch the unclaimed blob")

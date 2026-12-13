@@ -1,5 +1,5 @@
 # vgate-python-archive v1
-# unit setup-01 lines=35
+# unit setup-01 lines=29
 import os, shutil, sys
 rd = os.environ["RUN_DIR"]
 share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
@@ -14,12 +14,6 @@ for name, tool in (("GOTABWM.ELF", "build-gotabwm.sh"),
                  "bash tools/go/%s" % (name, src, tool))
     shutil.copy(src, os.path.join(share, name))
     print("staged %s (%d bytes)" % (name, os.path.getsize(src)))
-# The demo's AttachTab declares bin=GODIALOG.ELF (the source file is shared
-# with the wnd4 leg), so the session record — and the restore re-exec —
-# names that file. Stage the same bytes under both names.
-shutil.copy(os.path.join(".build", "go", "GODEMO.ELF"),
-            os.path.join(share, "GODIALOG.ELF"))
-print("staged GODIALOG.ELF (GODEMO bytes; the session-record name)")
 # GODEMO exits 3 without its faces; the seat degrades cleanly but the demo
 # does not.
 for src, dst in (("Inter-Regular.ttf", "INTER.TTF"),
