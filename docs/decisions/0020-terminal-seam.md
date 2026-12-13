@@ -588,7 +588,7 @@ constants now, kernel and Go mirrors alike). Bitmapped fallback and the
 rendition contract (Amendment E) are untouched — only the glyph source
 and the geometry's single source of truth changed.
 
-# Amendment G: OSC 8 belongs to the rendered cell (M230a, #4181)
+# Amendment G: OSC 8 belongs to the rendered cell (#4181)
 
 The kernel `Screen` owns hyperlink placement because it already decides
 where a glyph lands after wrapping, scrolling, and resize. Both halves of
