@@ -94,7 +94,7 @@ const (
 type Tab struct {
 	ID     uint32
 	Title  string
-	Bin    string // `.tabs` v2 bin field (guessBin from the declared title)
+	Bin    string // .tabs v2 executable; empty when the owner could not be resolved
 	Pinned bool   // FlagPinned (0x01); pinned tabs sit at the left of the rail
 	// M79e (#1708): the per-tab navigation history (M48/BT5). Zig keeps
 	// `hist` INSIDE Tab for the same reason this does: a reorder or a
@@ -608,14 +608,15 @@ func (s *TabStrip) a11yRailNodes(depth int, keyOwner bool) []appkit.Node {
 // not a new tab (returns false). id 0 is refused. The first tab becomes
 // focused; a later OpenTab does not steal focus (FocusTab does that).
 func (s *TabStrip) OpenTab(id uint32, title string) bool {
+	return s.openTab(id, title, guessBin(title))
+}
+
+func (s *TabStrip) openTab(id uint32, title, bin string) bool {
 	if id == 0 {
 		return false
 	}
 	if i := s.index(id); i >= 0 {
 		s.tabs[i].Title = title
-		if s.tabs[i].Bin == "" {
-			s.tabs[i].Bin = guessBin(title)
-		}
 		return false
 	}
 	if s.count >= MaxTabs {
@@ -623,7 +624,7 @@ func (s *TabStrip) OpenTab(id uint32, title string) bool {
 	}
 	// M190c: the badge counts notices that arrive AFTER the tab opens —
 	// a window id reused from a dead app must not inherit its rows.
-	s.tabs[s.count] = Tab{ID: id, Title: title, Bin: guessBin(title),
+	s.tabs[s.count] = Tab{ID: id, Title: title, Bin: bin,
 		notifySeen: notifyCenterNextID}
 	if s.count == 0 {
 		s.focus = 0
@@ -634,7 +635,7 @@ func (s *TabStrip) OpenTab(id uint32, title string) bool {
 }
 
 // SetTitle replaces the visible label on an existing tab without touching its
-// recorded executable. The declaration title establishes Bin; later document
+// recorded executable. The declaration establishes Bin; later document
 // titles must not turn reopen into a request for a file named after the file.
 func (s *TabStrip) SetTitle(id uint32, title string) bool {
 	if title == "" {

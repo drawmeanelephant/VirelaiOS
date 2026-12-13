@@ -12,4 +12,4 @@ order: 10
 
 | name | kind | binary | version | owning spec / contract | state |
 |------|------|--------|---------|------------------------|-------|
-| Tabbed desktop seat | seat | GOTABWM.ELF | ADR 0033, ver 1.0.0 | tools/gate/specs/go-wm-seat.spec, ADR 0033 | shipped |
+| Tabbed desktop seat | seat | GOTABWM.ELF | ADR 0033, ver 1.0.1 | tools/gate/specs/go-wm-seat.spec, ADR 0033 | shipped |
