@@ -35,6 +35,18 @@ pub const Cell = packed struct {
     img: u3 = 0,
     tx: u7 = 0,
     ty: u7 = 0,
+
+    // Text and image tiles are mutually exclusive. Text uses the tile
+    // coordinates for an OSC 8 serial without growing any cell arrays.
+    pub fn linkId(self: Cell) u14 {
+        return if (self.img == 0) (@as(u14, self.ty) << 7) | self.tx else 0;
+    }
+
+    pub fn setLink(self: *Cell, id: u14) void {
+        if (self.img != 0) return;
+        self.tx = @truncate(id);
+        self.ty = @truncate(id >> 7);
+    }
 };
 
 comptime {

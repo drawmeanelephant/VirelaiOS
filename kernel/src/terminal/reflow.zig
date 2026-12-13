@@ -95,12 +95,16 @@ pub fn reflow(self: *Screen, new_cols: usize) void {
     self.used = 1;
     self.cur = 0;
     self.col = 0;
-    self.esc_state = 0;
+    self.pending_wrap = false; // The old margin must not wrap the first replayed glyph.
+    // A resize may fall between chunks of an OSC (including ESC and ST).
+    if (self.esc_state != 4 and self.esc_state != 5) self.esc_state = 0;
     self.cols = c;
     self.view = 0;
     self.clearSelection();
 
     // Re-feed the kept logical lines at the new width.
+    const active_link = self.link;
+    defer self.link = active_link;
     var n: usize = 0;
     while (n < count) : (n += 1) {
         var cell: usize = 0;
@@ -111,6 +115,7 @@ pub fn reflow(self: *Screen, new_cols: usize) void {
             // right margin it is dropped (the `wrappedRows` rule).
             if (src.img != 0 and self.col >= self.cols) continue;
             const width = text.char_width(src.base);
+            self.link = src.linkId();
             self.putRune(src.base, src.mark, reflow_styles[n][cell]);
             if (width > 0) {
                 // putRune left the cursor past the glyph it just wrote

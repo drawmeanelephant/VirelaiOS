@@ -1,13 +1,17 @@
 # vgate-python-archive v1
-# unit setup-01 lines=142
+# unit setup-01 lines=146
 import os, shutil, sys
 share = os.path.join(os.environ["RUN_DIR"], "share")
 repo = os.getcwd()
-fixtures = [".build/go/GOBUILD.ELF", ".build/go/GOCMDCOMPILE.ELF", ".build/go/GOCMDLINK.ELF"]
+fixtures = [".build/go/GOBUILD.ELF", ".build/go/GOCMDCOMPILE.ELF", ".build/go/GOCMDLINK.ELF",
+            ".build/go/GOTABWM.ELF", ".build/go/GOTERM.ELF"]
+os.makedirs(os.path.join(share, "TRY"), exist_ok=True)
 for src in fixtures:
     if not os.path.exists(src):
-        sys.exit("%s missing — build it first (see this spec's header): "
-                 "bash tools/go/build-gobuild.sh, bash tools/go/build-gotool.sh" % src)
+        tool = os.path.basename(src).split(".")[0].lower()
+        if tool.startswith("gocmd"):
+            tool = "gotool"
+        sys.exit("%s missing: run bash tools/go/build-%s.sh" % (src, tool))
     shutil.copy(src, os.path.join(share, os.path.basename(src)))
     print("staged %s (%d bytes)" % (os.path.basename(src), os.path.getsize(src)))
 
