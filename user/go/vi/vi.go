@@ -140,6 +140,7 @@ const (
 	TtySerial uint64 = 1
 	TtyWindow uint64 = 2
 	TtyNet    uint64 = 3
+	ttyLink   uint64 = 4
 )
 
 // sys_tty_attach selector-3 auth schemes (ADR 0024 D6, a2 of slot 67).
@@ -361,6 +362,17 @@ func TtyAttach(frontEnd uint64) int64 {
 // into that window; the caller draws no pixels. Host builds return -ENOSYS.
 func TtyAttachWindow(windowID int) int64 {
 	return syscall2(SlotTtyAttach, uintptr(TtyWindow), uintptr(windowID))
+}
+
+// TtyLinkAt returns the complete OSC 8 target at a one-based SGR cell
+// in the caller's bound window. Stale edges, misses and errors return "".
+func TtyLinkAt(col, row int) string {
+	var buf [640]byte
+	n := syscall6(SlotTtyAttach, uintptr(ttyLink), uintptr(col), uintptr(row), uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), 0)
+	if n <= 0 {
+		return ""
+	}
+	return string(buf[:n])
 }
 
 // TtyAttachNet attaches the net front-end (selector 3): LISTEN on port

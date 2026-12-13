@@ -3651,7 +3651,7 @@ fn handle_time_set(args: Args, _: *exceptions.VectorFrame) u64 {
 /// 2 the caller must OWN the `.user` window; for selector 3 the caller must
 /// own the TCP listener (the single-connection seam), a2 is the auth scheme
 /// (M50 TS4: 0 = open, 1 = hmac-sha256, 2 = ed25519), and a4 is the optional
-/// source-IP allowlist. Returns 0.
+/// source-IP allowlist. Selector 4 queries a visible link without attaching.
 fn handle_tty_attach(args: Args, _: *exceptions.VectorFrame) u64 {
     const pid = process.find_by_task(scheduler.current_id()) orelse return error_result(.einval);
     const th = file_table.controlling_terminal(pid) orelse return error_result(.einval);
@@ -3735,6 +3735,20 @@ fn handle_tty_attach(args: Args, _: *exceptions.VectorFrame) u64 {
                 return error_result(.eacces);
             }
             return 0;
+        },
+        4 => {
+            const wid = t.window_id orelse return error_result(.einval);
+            if (t.owner_pid != pid or terminal.windowTerminal(wid) != t) return error_result(.eacces);
+            const w = driving_award.find_user_window(wid) orelse return error_result(.einval);
+            if (w.owner != pid) return error_result(.eacces);
+            const col = args[1];
+            const row = args[2];
+            if (!w.visible or col == 0 or row == 0 or col > w.w / driving_award.font_metrics.cell_w) return 0;
+            const screen = terminal.screenForTerminal(t) orelse return error_result(.einval);
+            const uri = screen.pointerLinkAt(row - 1, col - 1, terminal.windowRows(w.h)) orelse return 0;
+            if (args[4] < uri.len) return error_result(.einval);
+            if (uaccess.copy_out(args[3], uri, uri.len) != .ok) return error_result(.efault);
+            return uri.len;
         },
         else => return error_result(.einval),
     }

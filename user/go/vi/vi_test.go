@@ -511,6 +511,9 @@ func TestTtyAttachSelectors(t *testing.T) {
 }
 
 func TestTtyAttachHostFails(t *testing.T) {
+	if uri := TtyLinkAt(1, 1); uri != "" {
+		t.Fatalf("unbound lookup returned %q", uri)
+	}
 	if r := TtyAttach(TtyDetach); r != -ErrENOSYS {
 		t.Fatalf("host TtyAttach = %d want -ENOSYS", r)
 	}

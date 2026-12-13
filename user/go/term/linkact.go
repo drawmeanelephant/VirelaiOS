@@ -1,6 +1,6 @@
 // M149b (issue #2807): the click-to-open dispatch and the term-profile
 // line command — the parts of OSC-8/profile handling that touch syscalls.
-// The pure halves (mirror, filters, parsers) live in links.go/profiles.go.
+// The filters and parsers live in links.go/profiles.go.
 package main
 
 import (
@@ -99,10 +99,7 @@ func linkNotice(ts *termState, fd uint32, editor *shlib.Editor, msg string) {
 	writeTTY(ts, fd, editor.Repaint())
 }
 
-// rowsVisible mirrors the kernel's rows_visible for THIS window: client
-// height under the title band divided by the active cell rung. Click
-// resolution needs it to map a reported visible row into the mirror's
-// unified line space.
+// rowsVisible sizes the find overlay, not hyperlink hit testing.
 func rowsVisible(winH uint32) int {
 	_, ch := vi.TerminalCell()
 	if ch == 0 {

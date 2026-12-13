@@ -1,7 +1,6 @@
 # go-term.spec — Go terminal over /dev/tty: shell execution, restart modes, hyperlinks, profiles, clipboard/search/menubar, notify, restore.
 # WINDOWED tty bytes do not reach serial; execution proof is post-RunLine `goterm: done status=N`, including nonzero `cd /nosuchdir` negative control.
 # Chords are restricted to characters in both macOS and HID key tables; that is why shell lines avoid unmapped punctuation.
-# OSC-8 clicks use SGR reports against the app cell mirror; ftp refuses by name while https opens through mime.Open.
 # Profile snapshot/restore uses GOTABWM and pixel probes because serial markers alone do not prove palette repaint.
 # Notify-on-finish negative controls matter: focused tabs and fast commands post nothing.
 # HOST PREREQUISITES: setup checks GOTERM plus WEB/GOTABWM for legs that use them.
@@ -62,9 +61,6 @@ vgate_assert 01 python-archive tools/gate/spec-support/go-term.pyar assert-01-py
 vgate_assert 01 python-archive tools/gate/spec-support/go-term.pyar assert-01-python-02
 
 # OSC-8 link -> click -> WEB.ELF, and named profiles
-# A collapsed attempt leaves the press latched at the same cell, so the next repetition's
-# release pairs and resolves (self-healing); WEB isn't a bound terminal, so its over-window
-# never shields GOTERM's cells from later attempts.
 
 vgate_file linkboot.txt --shared boot-goterm
 
@@ -92,18 +88,11 @@ vgate_assert 02 serial-contains 'exec: loaded GOTERM.ELF'
 vgate_assert 02 serial-contains 'goterm: attached'
 vgate_assert 02 serial-contains 'goterm: ready'
 vgate_assert 02 serial-contains 'goterm: prompt'
-# The sourced line + the front-end profile command + the barrier echo all submitted through the
-# editor; the click sequence fired only after the last one (pointer-virtio-after pins the
-# choreography).
 vgate_assert 02 serial-contains 'goterm: line source LINK.SH'
 vgate_assert 02 serial-contains 'goterm: done status=0'
 vgate_assert 02 serial-contains 'goterm: profile dusk'
 vgate_assert 02 serial-contains 'goterm: line echo LINKED'
 vgate_assert 02 serial-contains 'goterm: link refused scheme=ftp target=ftp://example.com/'
-# The https click opened the link through mime.Open -> WEB.ELF. mime.Open spawns the handler
-# itself (no monitor `exec`, so no `exec: loaded` klog) — the serial proof is WEB's window open
-# owned by GOTERM's pid, then WEB taking the argv target far enough to try (and name) DNS — the
-# same observed refusal go-sh's `open` leg asserts.
 vgate_assert 02 serial-contains 'goterm: link open scheme=https target=https://example.com/ handler=WEB.ELF pid='
 vgate_assert 02 serial-contains 'open: id=3 owner=2 rect=40,28 512x384'
 vgate_assert 02 serial-contains 'web: url https://example.com/'
@@ -115,6 +104,40 @@ vgate_assert 02 serial-contains 'rx-goterm-link-ok'
 vgate_assert 02 share-contains SETTINGS.TXT 'theme=custom'
 vgate_assert 02 share-contains SETTINGS.TXT 'palette_bg=0b1020'
 vgate_assert 02 share-contains SETTINGS.TXT 'term_profile=dusk'
+
+# Both boots click (10,2). Narrowing 80 to 64 columns wraps the history link
+# onto row 2. The tail link has 21 lines and the prompt below it in 24 rows.
+vgate_file narrow.txt <<'EOF'
+dui kresize 2 -128 0
+EOF
+
+vgate_run tail -- --display --input --via-virtio \
+    --screen '$RUN_DIR/screen-tail' --script '$RUN_DIR/linkboot.txt' \
+    --input-string $'source GRID.SH\n' --input-string-after 'goterm: prompt' \
+    --script2 '$RUN_DIR/narrow.txt' --script2-after 'goterm: done status=0' \
+    --pointer-virtio '260,88,c;260,88,c;140,88,c;140,88,c' \
+    --pointer-virtio-after 'dui kresize: id=2' \
+    --script3 '$RUN_DIR/linkclose.txt' --script3-after 'web: ready' \
+    --script-expect 'rx-goterm-link-ok' --timeout 120
+vgate_assert tail serial-contains 'goterm: link miss cell=25,2'
+vgate_assert tail serial-contains 'goterm: link open scheme=https target=https://tail.invalid/new handler=WEB.ELF pid='
+vgate_assert tail serial-contains 'web: url https://tail.invalid/new'
+vgate_assert tail serial-absent 'target=https://history.invalid/'
+
+# 137 rows after reflow: 16 local pages of 8 reach the oldest of 113 offsets.
+# Shift keeps paging local despite mouse mode. Copy is a serial barrier.
+vgate_run history -- --display --input --via-virtio \
+    --screen '$RUN_DIR/screen-history' --script '$RUN_DIR/linkboot.txt' \
+    --input-string $'source GRID.SH\n' --input-string-after 'goterm: prompt' \
+    --script2 '$RUN_DIR/narrow.txt' --script2-after 'goterm: done status=0' \
+    --input-chords 'ctrl-shift-pageup,ctrl-shift-pageup,ctrl-shift-pageup,ctrl-shift-pageup,ctrl-shift-pageup,ctrl-shift-pageup,ctrl-shift-pageup,ctrl-shift-pageup,ctrl-shift-pageup,ctrl-shift-pageup,ctrl-shift-pageup,ctrl-shift-pageup,ctrl-shift-pageup,ctrl-shift-pageup,ctrl-shift-pageup,ctrl-shift-pageup,ctrl-shift-c' \
+    --input-chords-after 'dui kresize: id=2' \
+    --pointer-virtio '140,88,c;140,88,c;140,88,c' --pointer-virtio-after 'tty: copy ' \
+    --script3 '$RUN_DIR/linkclose.txt' --script3-after 'web: ready' \
+    --script-expect 'rx-goterm-link-ok' --timeout 120
+vgate_assert history serial-contains 'goterm: link open scheme=https target=https://history.invalid/old handler=WEB.ELF pid='
+vgate_assert history serial-contains 'web: url https://history.invalid/old'
+vgate_assert history serial-absent 'target=https://tail.invalid/'
 
 # profile cycle + remembered restore
 vgate_file script-seat3.txt <<'EOF'

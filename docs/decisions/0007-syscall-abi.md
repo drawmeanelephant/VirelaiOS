@@ -1151,6 +1151,16 @@ Verified class-A (terminal/seam/syscall host tests) and class-B
 (`live-ttyecho`: an EL0 pilot opens `/dev/tty`, attaches the console, and
 echoes a scripted line back through the serial log).
 
+### Slot 67 selector 4: visible OSC 8 target (#4182)
+
+`sys_tty_attach(4, col, row, dst, capacity)` queries the caller's
+controlling tty without changing its binding. SGR coordinates start at
+one. The kernel copies the complete URI (at most 640 bytes, no NUL) and
+returns its length. A missing, stale or out-of-view hit returns zero.
+The call accepts no window or terminal ID. A missing binding or short
+buffer returns `EINVAL`, a foreign binding `EACCES`, and a failed copy
+`EFAULT`. See ADR 0020 amendment G for pointer and viewport semantics.
+
 ### Amendment (2026-09-11, #1135 — slot 68 `sys_principal`, the principal report)
 
 M50 TS1 (ADR 0024 D2/D10) adds the trust milestone's first slot: **68** =

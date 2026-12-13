@@ -232,6 +232,7 @@ pub const Screen = struct {
     osc_len: usize = 0,
     osc_overflow: bool = false,
     links: osc_mod.Links = .{},
+    pointer_link: u14 = 0,
     link: u14 = 0,
     alt_link: u14 = 0,
     /// M80g: the window title the stream asked for (Ps 0/2), bounded and
@@ -869,11 +870,27 @@ pub const Screen = struct {
     /// Zero-based client coordinates, using the painter's viewport height.
     /// Borrowed until the next screen mutation.
     pub fn visibleLinkAt(self: *const Screen, row: usize, col: usize, rows: usize) ?[]const u8 {
+        return self.links.lookup(self.visibleLinkId(row, col, rows) orelse return null);
+    }
+
+    fn visibleLinkId(self: *const Screen, row: usize, col: usize, rows: usize) ?u14 {
         if (row >= rows or col >= self.cols) return null;
         const first = (self.lineCount() -| self.view) -| rows;
         const line_index = first + row;
         if (col >= (self.uLen(line_index) orelse return null)) return null;
-        return self.links.lookup(self.cellAt(line_index, col).linkId());
+        return self.cellAt(line_index, col).linkId();
+    }
+
+    // Both SGR edges can queue before the reader runs. Pin the serial at
+    // dispatch, not when user space eventually reads the press.
+    pub fn pointerLinkEdge(self: *Screen, press: bool, row: usize, col: usize, rows: usize) void {
+        const id = self.visibleLinkId(row, col, rows) orelse 0;
+        self.pointer_link = if (press or self.pointer_link == id) id else 0;
+    }
+
+    pub fn pointerLinkAt(self: *const Screen, row: usize, col: usize, rows: usize) ?[]const u8 {
+        if (self.visibleLinkId(row, col, rows) != self.pointer_link) return null;
+        return self.links.lookup(self.pointer_link);
     }
 
     pub fn cursorLine(self: *const Screen) usize {

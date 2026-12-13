@@ -87,10 +87,10 @@ type termState struct {
 	profile      string
 	savedProfile string
 
-	// M149b (#2807): the OSC-8 link tracker on the write path and the
+	// M149b (#2807): the OSC-8 underline filter on the write path and the
 	// SGR mouse-report filter on the read path (links.go).
-	lt *linkTracker
-	mi *mouseFilter
+	underline underlineFilter
+	mi        *mouseFilter
 }
 
 // capture is the tee on the tty write path: every byte the kernel paints
@@ -541,15 +541,34 @@ func notifyText(name string, status int, elapsedNs int64) string {
 	return name + suffix
 }
 
+const (
+	mirrorCols = 80
+	mirrorRows = 128
+	mirrorHist = 256
+	mirrorCSI  = 16
+)
+
+// charWidth mirrors kernel/src/text.zig char_width (bounded ranges only).
+func charWidth(cp rune) int {
+	switch {
+	case cp >= 0x0300 && cp <= 0x036F,
+		cp >= 0x200B && cp <= 0x200F,
+		cp == 0x2060,
+		cp >= 0xFE00 && cp <= 0xFE0F:
+		return 0
+	case cp >= 0x4E00 && cp <= 0x9FFF,
+		cp >= 0xFF01 && cp <= 0xFF60,
+		cp >= 0x1F300 && cp <= 0x1F9FF:
+		return 2
+	}
+	return 1
+}
+
 // --- M191a (#3242): the scrollback find corpus ----------------------------
 //
-// The find bar searches the capture ring re-derived into plain rows: the
-// same emulator rules the OSC-8 mirror (links.go) tracks — grid + scroll
-// ring, cursor, scroll regions, autowrap, the alternate screen — but
-// carrying the RUNES each cell holds instead of link ids. The kernel owns
-// the tty presentation and exposes no readback seam, so this mirror IS
-// the searchable grid; its bounds are the kernel's own (grid_lines 128,
-// history_lines 256, grid_cols 80), a blank cell reads as a space, and
+// The find bar rebuilds plain rows from the capture ring. The kernel
+// exposes no text readback. The searchable grid uses the kernel's bounds
+// (grid_lines 128, history_lines 256, grid_cols 80). Blanks read as spaces and
 // matches never cross row boundaries (the kernel search's pinned v1
 // rule). The corpus is rebuilt from the ring on every pattern edit, so
 // typing narrows against the live surface — no cached index to stale.
@@ -630,8 +649,7 @@ func hitDocRows(doc *streamDoc, pat string) []int {
 	return out
 }
 
-// docBuilder mirrors the kernel emulator (links.go's link-relevant
-// subset) carrying runes. A nil row is a blank row; rows materialize on
+// docBuilder replays tty output into runes. A nil row is a blank row; rows materialize on
 // first write and a zero rune is a blank cell (rendered ' ' at finish,
 // the kernel's own rule for never-written cells).
 type docBuilder struct {
@@ -671,7 +689,7 @@ type docBuilder struct {
 	// sixel bookkeeping: each DCS `q` origin as an absolute row.
 	sixAbs []int
 
-	// parser state (kernel esc_state numbering, links.go's set)
+	// parser state (kernel esc_state numbering)
 	state          uint8
 	csi            [mirrorCSI]uint16
 	csiN           int
@@ -694,8 +712,7 @@ func docFromStream(b []byte) *streamDoc {
 	return d.finish()
 }
 
-// feed mirrors linkTracker.feedByte's state machine, minus the output
-// tee: every byte that moves a cell or writes a rune lands in the doc,
+// Every byte that moves a cell or writes a rune lands in the doc,
 // and every escape the mirror does not model is consumed whole.
 func (d *docBuilder) feed(c byte) {
 	// A pending UTF-8 sequence continues or fails (one U+FFFD, byte refed).
@@ -894,7 +911,7 @@ func (d *docBuilder) hardReset() {
 	}
 }
 
-// --- cursor + scroll model (links.go's mirror, rune-carrying) ---
+// --- cursor + scroll model ---
 
 func (d *docBuilder) cancelWrap() {
 	d.pendWrap = false
