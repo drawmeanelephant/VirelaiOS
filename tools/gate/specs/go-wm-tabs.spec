@@ -1170,8 +1170,10 @@ EOF
 vgate_run 23 -- \
     --screen '$RUN_DIR/screen-23' \
     --script '$RUN_DIR/script-23.txt' \
-    --input-chords 'ctrl-alt-pagedown,ctrl-alt-pageup' \
+    --input-chords 'ctrl-alt-pagedown' \
     --input-chords-after 'gotabwm: session live n=3' \
+    --input-chords2 'ctrl-alt-pageup' \
+    --input-chords2-after 'gotabwm: rail n=2' \
     --script3 '$RUN_DIR/script3-23.txt' \
     --script3-after 'gotabwm: space switch 2->1' \
     --script-expect 'rx-gotabwm-spaces-restore-ok' --timeout 300
