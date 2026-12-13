@@ -587,3 +587,23 @@ scrollback paging, hit-testing and selection all read the same two
 constants now, kernel and Go mirrors alike). Bitmapped fallback and the
 rendition contract (Amendment E) are untouched — only the glyph source
 and the geometry's single source of truth changed.
+
+# Amendment G: OSC 8 belongs to the rendered cell (#4181)
+
+The kernel `Screen` owns hyperlink placement because it already decides
+where a glyph lands after wrapping, scrolling, and resize. Both halves of
+a wide glyph carry the same serial. Text cells use the 14 bits that image
+cells use for tile coordinates. The grid, history, and reflow scratch still
+use 8-byte cells. Each grid has its own active span.
+
+Each screen remembers the last 32 opens, up to 640 URI bytes each.
+A malformed, cancelled, or oversized OSC 8 ends the active span. An
+evicted serial misses. Before serials repeat, the screen clears references
+in both grids, history, and the saved search row. On AArch64, `@sizeOf(Screen)`
+grew from 374,224 to 394,776 bytes, a fixed 20,552 bytes per terminal
+or 82,208 bytes across all four slots.
+
+`visibleLinkAt(row, col, rows)` uses zero-based client coordinates and
+the painter's viewport height. It returns borrowed URI bytes or a miss.
+The kernel neither launches nor authorizes a URI. This amendment adds no
+user ABI and leaves GOTERM's fallback in place.

@@ -227,6 +227,7 @@ pub fn swapAlternate(self: *Screen) void {
     std.mem.swap(usize, &self.col, &self.alt_col);
     std.mem.swap(usize, &self.view, &self.alt_view);
     std.mem.swap(CellStyle, &self.style, &self.alt_style);
+    std.mem.swap(u14, &self.link, &self.alt_link);
     std.mem.swap(usize, &self.saved_cur, &self.alt_saved_cur);
     std.mem.swap(usize, &self.saved_col, &self.alt_saved_col);
     std.mem.swap(CellStyle, &self.saved_style, &self.alt_saved_style);
@@ -262,6 +263,7 @@ pub fn setAlternate(self: *Screen, enabled: bool) void {
         // it is armed while leaving the primary table untouched.
         self.alt_tab_stops = default_tab_stops;
         self.clearScreen();
+        self.link = 0;
         self.style = default_cell_style;
         self.fg_rgb_cur = empty_rgb;
         self.bg_rgb_cur = empty_rgb;

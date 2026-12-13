@@ -268,7 +268,7 @@ it does for the app table, and `--stale` prints all three tables.
 | Process model (sys-procs) | kernel-service | kernel/src/process.zig | #3444 | 2026-10-25 | net-mdns — the LAN discovery verbs bind a real grant-table word |
 | Event delivery | kernel-service | kernel/src/events.zig | #2896 | 2026-10-21 | seat-forwarded pointer sample judged on capture-time modifiers |
 | Window server | kernel-service | kernel/src/wm_server.zig | #3107 | 2026-10-22 | damage-driven present — unpin the WM seat from ring 0 |
-| Terminal seam | kernel-service | kernel/src/terminal.zig | #3150 | 2026-10-22 | CSI private-parameter markers — <,=,>,? swallowed unless armed |
+| Terminal seam | kernel-service | kernel/src/terminal.zig | #4181 | 2026-12-13 | ADR 0020 amendment G: bounded OSC 8 targets and visible-cell lookup |
 | File table / userland FS ABI | kernel-service | kernel/src/file_table.zig | #3387 | 2026-10-25 | lane-dir write policy + resilient seat listings |
 | Network stack | kernel-service | kernel/src/socket_native.zig | #3401 | 2026-10-24 | broadcast-dst IPv4 — UDP delivers only to opted-in listeners, TCP a counted drop |
 | GPU / compute broker | kernel-service | kernel/src/gpu3d_broker.zig | #2166 | 2026-10-12 | 1: reviewed WM-only GPU3D bridge — slot-65 cmd 22 + lifetime revocation |
