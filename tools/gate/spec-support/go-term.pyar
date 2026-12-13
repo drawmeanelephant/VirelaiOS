@@ -483,7 +483,7 @@ print("find chain OK: open -> n=%d live -> hit 1/60 row=%d (below fold, "
       "in window top=%d) -> n 2/60 -> N 1/60 -> wheel -> close -> receipt"
       % (counts[-1], row1, top1))
 # end assert-06-python-01
-# unit assert-06-snapshot-01 lines=43
+# unit assert-06-snapshot-01 lines=45
 import sys
 
 d = open(sys.argv[1], "rb").read()
@@ -508,12 +508,14 @@ def dist(a, b):
 
 sx = w // 1280
 sy = h // 720
-bar_rgb = modal_rgb(64 * sx, 128 * sx, 20 * sy, 32 * sy)
-bg_rgb = modal_rgb(0, 64 * sx, 64 * sy, 80 * sy)
+header = 22 + 16  # GOTABWM RailHeight + wnd_core.title_bar_h
+cell = 16  # default terminal rung
+bar_rgb = modal_rgb(64 * sx, 128 * sx, header * sy, (header + cell) * sy)
+bg_rgb = modal_rgb(0, 64 * sx, (header + 2 * cell) * sy, (header + 3 * cell) * sy)
 sep = dist(bar_rgb, bg_rgb)
 bar_like = 0
 total = 0
-for y in range(32 * sy, 48 * sy):
+for y in range((header + cell) * sy, (header + 2 * cell) * sy):
     for x in range(0, 64 * sx):
         k = (y * w + x) * bpp
         px = (out[k], out[k + 1], out[k + 2])
