@@ -140,11 +140,14 @@ vgate_assert 03 python-archive tools/gate/spec-support/live-term-depth.pyar asse
 # the zoom ladder leaves 8x16
 # Row 2 (the prompt) now paints through the same band — glyph bodies and the `g` descender down to
 # y 126, the block cursor filling the cell — so the band MUST carry ink.
+# Runs 06 and 07 launch the seat explicitly. Persist wm=none on this share
+# before the next boot so terminal-first startup cannot add a second GOTERM.
 vgate_file font.txt <<'EOF'
 font
 font large
 font
 tty
+settings set wm none
 echo font-zoom-done
 EOF
 
@@ -200,9 +203,6 @@ vgate_assert 05 python-archive tools/gate/spec-support/live-term-depth.pyar asse
 # GOTERM session state
 vgate_assert 05 python-archive tools/gate/spec-support/live-term-depth.pyar assert-05-python-03
 
-# The share carries the seat (tag-05 stage), so wm_autostart races this exec — go-wm-tabs runs
-# 12/13 carry the same shape: whichever instance registers first is the live seat, the loser
-# prints `seat-taken` once.
 vgate_file script-06.txt <<'EOF'
 set GOMAXPROCS=1
 vf rm SESSION.TABS
@@ -234,7 +234,8 @@ vgate_assert 06 serial-contains 'exec: loaded GOTABWM.ELF'
 vgate_assert 06 serial-contains 'gotabwm: registered'
 vgate_assert 06 serial-contains 'exec: loaded GOTERM.ELF'
 vgate_assert 06 serial-contains 'goterm: declare accepted'
-vgate_assert 06 serial-contains 'goterm: ready'
+vgate_assert 06 serial-contains 'gotabwm: settings wm=none'
+vgate_assert 06 serial-exact 'goterm: ready' 1
 vgate_assert 06 serial-contains 'goterm: attached'
 vgate_assert 06 serial-contains 'goterm: line cd STATE'
 vgate_assert 06 serial-contains 'goterm: line set GOTERM_STATE_X=alive-7'
@@ -317,8 +318,8 @@ vgate_assert 07 python-archive tools/gate/spec-support/live-term-depth.pyar asse
 vgate_assert 07 python-archive tools/gate/spec-support/live-term-depth.pyar assert-07-python-02
 
 # run 09: the '?' chord-hint overlay + child pass-through
-# The runner has one input slot of each kind: the conversation uses one chord batch plus one lone
-# `--input-string '?'`. The overlay-opening '?' must fire after `goterm: done status=1`; a batched
+# Send Escape only once the overlay opens, never on a timer racing the lone
+# `--input-string '?'` after `goterm: done status=1`. A batched
 # '?' can co-deliver as literal text. Backspaces are deliberate dead time around read/source
 # boundaries where queued or trailing input is dropped. HINTSE.SH is sourced because `$`/`>` are
 # outside the HID map.
@@ -330,9 +331,10 @@ EOFX
 
 vgate_run 09 -- --display --input --via-virtio --screen '$RUN_DIR/screen-09' \
     --script '$RUN_DIR/script-hints.txt' \
-    --input-chords 'r,e,a,d,space,Q,return,backspace,backspace,backspace,backspace,backspace,backspace,backspace,backspace,backspace,backspace,backspace,backspace,?,return,backspace,backspace,backspace,backspace,backspace,backspace,backspace,backspace,s,o,u,r,c,e,space,/,H,I,N,T,S,E,.,S,H,return,ctrl-shift-c,ctrl-shift-c,ctrl-shift-c,ctrl-shift-c,ctrl-shift-c,ctrl-shift-c,ctrl-shift-c,ctrl-shift-c,escape' \
+    --input-chords 'r,e,a,d,space,Q,return,backspace,backspace,backspace,backspace,backspace,backspace,backspace,backspace,backspace,backspace,backspace,backspace,?,return,backspace,backspace,backspace,backspace,backspace,backspace,backspace,backspace,s,o,u,r,c,e,space,/,H,I,N,T,S,E,.,S,H,return' \
     --input-chords-after 'goterm: prompt' \
     --input-string '?' --input-string-after 'goterm: done status=1' \
+    --input-chords2 'escape' --input-chords2-after 'goterm: hints n=' \
     --script2 '$RUN_DIR/hints-done.txt' \
     --script2-after 'goterm: hints close' \
     --script-expect 'rx-term-hints-ok' \
@@ -341,7 +343,7 @@ vgate_run 09 -- --display --input --via-virtio --screen '$RUN_DIR/screen-09' \
 vgate_assert 09 serial-contains 'goterm: ready'
 vgate_assert 09 serial-contains 'goterm: line read Q'
 # n= is a strict registry-count pin for GOTERM's scope, not a relaxed lower bound.
-vgate_assert 09 serial-contains 'goterm: hints n=52'
+vgate_assert 09 serial-exact 'goterm: hints n=59' 1
 vgate_assert 09 serial-contains 'goterm: hints row ctrl+shift+c copy the terminal selection'
 vgate_assert 09 serial-contains 'goterm: hints row ctrl+shift+p summon the command palette'
 vgate_assert 09 serial-contains 'goterm: hints close'
