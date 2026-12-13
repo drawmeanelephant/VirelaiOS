@@ -1,16 +1,7 @@
-# live-gobuild.spec -- GOBUILD.ELF in-guest build driver: graph walking,
-# importcfg generation, compile/link children, captured diagnostics, product
-# execution, cache behavior, and graph-phase refusals.
-# The fixture compiles main plus five local packages (seven children from one
-# parent) past the historical sequential-exec wall, with real staged selfhost
-# artifacts and nested share paths.
-# dep_unsupported and closure_too_large must refuse before any compile line.
-# Assert-time cache/share mutation is choreography only: it follows a completed
-# build marker and is validated by the next boot's output.
-# The six-package product runs in a separate boot. The default Terminal
-# builds and runs two revisions of a smaller program in one session.
-# exec-order: assert-proven -- runs end on driver/product markers printed
-# after the relevant child chain. Setup checks GOBUILD, GOCMD*, and selfhost archives.
+# Six-package builds run the product in a separate boot. GOTERM builds and runs a smaller fixture in one session.
+# dep_unsupported and closure_too_large must precede compilation.
+# Mutate the cache or share only after completion and check the next boot.
+# exec-order: assert-proven -- driver/product markers follow the child chain.
 
 vgate_name live-gobuild "Six-package build, cache recovery, reverse-slice rebuild and consecutive builds in the default Terminal"
 vgate_share seed
@@ -176,9 +167,7 @@ vgate_assert 05 serial-absent 'gobuild: link '
 vgate_assert 05 serial-absent 'cannot allocate memory'
 vgate_assert 05 share-contains 'OVERCAP/.BUILD/ERRORS.TXT' 'closure_too_large'
 
-# GOTERM runs the script in its own shell. Save $? before any other command
-# and copy diagnostics before the next build replaces them. Clear only this
-# fixture's cache so each vgate_repeat exercises real compile/link children.
+# Capture $? and diagnostics before rebuilding. Clear only the fixture cache per repeat.
 vgate_file share/TRY.SH <<'EOF'
 echo 'package main; func main(){ println(missingName) }' > /host/TRY/main.go
 exec GOBUILD.ELF /host/TRY -o /host/TRY.ELF
