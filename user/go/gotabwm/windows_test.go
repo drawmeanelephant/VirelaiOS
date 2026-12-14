@@ -194,7 +194,7 @@ func TestStaleDeathMirrorKeepsReusedRow(t *testing.T) {
 	tabs = TabStrip{}
 	launch = launcherState{}
 	buttonPixels = windowPixels{}
-	if !tabs.OpenTab(6, "Settings") {
+	if !tabs.openTab(6, "Settings", "GOSET.ELF") {
 		t.Fatal("OpenTab")
 	}
 	rpcBindings[6] = rpcBinding{pid: 44, token: 0xbeef}
@@ -243,7 +243,7 @@ func TestStaleDeathMirrorKeepsReusedRow(t *testing.T) {
 
 	// Nothing answering at id is the ordinary death: the row closes even
 	// when its bound owner is still running (it closed the window first).
-	if !tabs.OpenTab(6, "Settings") {
+	if !tabs.openTab(6, "Settings", "GOSET.ELF") {
 		t.Fatal("OpenTab arm 3")
 	}
 	rpcBindings[6] = rpcBinding{pid: 44, token: 0xf00d}

@@ -530,7 +530,7 @@ func TestFocusBadgeStateTransitions(t *testing.T) {
 		t.Fatalf("Edit focused = %+v want app/Edit", v)
 	}
 	// A tty-bound tab: the kernel's terminal chrome chords answer too.
-	if !tabs.OpenTab(11, "Term") || !tabs.FocusTab(11) {
+	if !tabs.openTab(11, "Term", "GOTERM.ELF") || !tabs.FocusTab(11) {
 		t.Fatal("OpenTab/FocusTab Term")
 	}
 	if v := focusBadgeState(); v.scope != "term" || v.title != "Term" {
@@ -590,7 +590,7 @@ func TestFocusBadgeMarkerTransitions(t *testing.T) {
 	if badgeReported != (focusBadgeView{title: "Edit", scope: "app"}) {
 		t.Fatalf("first transition = %+v", badgeReported)
 	}
-	if !tabs.OpenTab(11, "Term") || !tabs.FocusTab(11) {
+	if !tabs.openTab(11, "Term", "GOTERM.ELF") || !tabs.FocusTab(11) {
 		t.Fatal("FocusTab Term")
 	}
 	noteBadgeTransition()
@@ -706,7 +706,7 @@ func TestFocusBadgeGoldenDegrade(t *testing.T) {
 	theme.Current = theme.Dark
 	t.Cleanup(func() { theme.Current = tok })
 	stubSeatRegistry(t, nil)
-	if !tabs.OpenTab(10, "Term") {
+	if !tabs.openTab(10, "Term", "GOTERM.ELF") {
 		t.Fatal("OpenTab")
 	}
 	checkSeatGolden(t, "seat-focus-badge-degrade", paintGoldenBadge(t), FocusW, ChromeH)

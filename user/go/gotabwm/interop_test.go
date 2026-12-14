@@ -202,7 +202,7 @@ func TestApplySetTitlePreservesTabState(t *testing.T) {
 	resetSeatForTest(t)
 	saved := tabs
 	defer func() { tabs = saved }()
-	if !tabs.OpenTab(4, "Notepad") {
+	if !tabs.openTab(4, "Notepad", "NOTE.ELF") {
 		t.Fatal("OpenTab")
 	}
 
@@ -632,7 +632,7 @@ func TestCloseDirtyTabOffersReopenToast(t *testing.T) {
 	l := &sessionWriteLog{}
 	l.install(t)
 
-	if !tabs.OpenTab(9, "Edit") {
+	if !tabs.openTab(9, "Edit", "GOEDIT.ELF") {
 		t.Fatal("OpenTab")
 	}
 	if !tabs.SetTitle(9, "Edit SEED.TXT") {

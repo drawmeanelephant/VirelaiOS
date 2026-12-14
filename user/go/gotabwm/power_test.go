@@ -178,7 +178,7 @@ func TestPowerSnapshotFocusesAnOpenTab(t *testing.T) {
 		return true
 	}
 	defer func() { powerFocus = prevF }()
-	tabs.OpenTab(7, "Snapshots") // guessBin records GOSNAP.ELF
+	tabs.openTab(7, "Snapshots", "GOSNAP.ELF")
 	requestSnapshot()
 	if len(focused) != 1 || focused[0] != 7 {
 		t.Fatalf("focused = %v", focused)
@@ -199,7 +199,7 @@ func TestPowerSnapshotFocusRefused(t *testing.T) {
 	prevF := powerFocus
 	powerFocus = func(id uint32) bool { return false }
 	defer func() { powerFocus = prevF }()
-	tabs.OpenTab(7, "Snapshots")
+	tabs.openTab(7, "Snapshots", "GOSNAP.ELF")
 	requestSnapshot() // must not panic; the marker carries the refusal
 }
 

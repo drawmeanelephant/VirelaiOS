@@ -109,7 +109,7 @@ func TestHandleWmKeyReopenChordReexecsLastClosed(t *testing.T) {
 	resetRefusal(t)
 	saved := tabs
 	defer func() { tabs = saved }()
-	if !tabs.OpenTab(3, "Calc") || !tabs.OpenTab(4, "Edit") {
+	if !tabs.openTab(3, "Calc", "GOCALC.ELF") || !tabs.openTab(4, "Edit", "GOEDIT.ELF") {
 		t.Fatal("OpenTab")
 	}
 	if !tabs.CloseTab(3) {
@@ -145,7 +145,7 @@ func TestHandleWmKeyDuplicateChordReexecsFocused(t *testing.T) {
 	defer func() { tabs = saved }()
 	// Focus a tab with a recorded bin, then a tab with none: duplicate must
 	// follow the focus, and an honest no-op is a no-op with no exec at all.
-	if !tabs.OpenTab(4, "Edit") {
+	if !tabs.openTab(4, "Edit", "GOEDIT.ELF") {
 		t.Fatal("OpenTab Edit")
 	}
 	execs, restore := execRecorder()
@@ -291,7 +291,7 @@ func TestHandleWmKeyMoveAndCloseChords(t *testing.T) {
 	}()
 	tabs = TabStrip{}
 	hostedApp = 0
-	if !tabs.OpenTab(3, "A") || !tabs.OpenTab(4, "B") || !tabs.OpenTab(5, "C") {
+	if !tabs.openTab(3, "A", "A.ELF") || !tabs.OpenTab(4, "B") || !tabs.OpenTab(5, "C") {
 		t.Fatal("OpenTab")
 	}
 	if !tabs.FocusTab(5) {
@@ -349,8 +349,8 @@ func TestHandleWmKeyMoveAndCloseChords(t *testing.T) {
 		t.Fatalf("focused close raised %v want [5]", raises)
 	}
 	// The closed tab landed on the reopen LIFO — ctrl+shift+t's source.
-	if c, ok := tabs.RecentlyClosed(0); !ok || c.Bin != "A" {
-		t.Fatalf("reopen stack top = %+v ok=%v want Bin A", c, ok)
+	if c, ok := tabs.RecentlyClosed(0); !ok || c.Bin != "A.ELF" {
+		t.Fatalf("reopen stack top = %+v ok=%v want Bin A.ELF", c, ok)
 	}
 }
 
@@ -1832,7 +1832,7 @@ func TestHandleWmKeyUndoChordDispatches(t *testing.T) {
 	defer func() { tabs = saved }()
 
 	// Strip focus: the seat's own undo pops the reopen LIFO.
-	if !tabs.OpenTab(3, "Calc") || !tabs.CloseTab(3) {
+	if !tabs.openTab(3, "Calc", "GOCALC.ELF") || !tabs.CloseTab(3) {
 		t.Fatal("seed the reopen ring")
 	}
 	execs, restore := execRecorder()

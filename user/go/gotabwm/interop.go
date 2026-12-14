@@ -149,7 +149,7 @@ func completeBind(req vi.WmRpc) bool {
 	bin, live := agentProcName(uint32(req.ReplyTo))
 	// A full sys_procs field has no truncation flag. Never turn a path
 	// or a malformed name into a different launch target by sanitizing it.
-	if !live || len(bin) >= vi.ProcNameBytes || binToken(bin) != bin {
+	if !live || !executableBin(bin) {
 		bin = ""
 	}
 	name, ok := readWindowName(req.ID)
@@ -461,8 +461,8 @@ func serviceRPC() int {
 
 var configureHostedChrome = setHostedWindowChrome
 
-// gateRPC has authenticated the frame. Only a new tab takes an identity;
-// even an unresolved identity stays empty on subsequent declarations.
+// gateRPC has authenticated the frame. Only a new tab takes an identity.
+// Return true for a restored row, whose recorded focus must be preserved.
 func openLiveTab(req vi.WmRpc) bool {
 	id, title := uint32(req.ID), req.TitleString()
 	if i := tabs.index(id); i >= 0 {
@@ -476,7 +476,17 @@ func openLiveTab(req vi.WmRpc) bool {
 			bin = name
 		}
 	}
-	return tabs.openTab(id, title, bin)
+	adopted := adoptReexec(req.ReplyTo, id, bin) >= 0
+	if !adopted {
+		if !tabs.openTab(id, title, bin) {
+			return false
+		}
+		adoptPendingState(req.ReplyTo, id)
+		noteStripOpen()
+	}
+	dogfoodHosted = true
+	vi.ConsoleLine(MarkerTabOpen + vi.Itoa64(int64(id)))
+	return adopted
 }
 
 // applyRPC performs one WM_RPC request with the kernel's own primitives and
@@ -487,16 +497,10 @@ func applyRPC(req vi.WmRpc) bool {
 	// A parked window can redeclare without joining the active strip or
 	// taking focus. Its original owner identity travels with the tab.
 	if req.Kind == vi.WmRpcKindDeclareFullscreen || req.Kind == vi.WmRpcKindAttachTab {
-		for si := 0; si < spaceN; si++ {
-			if si == spaceCur {
-				continue
-			}
-			s := stripOf(si)
-			if i := s.index(id); i >= 0 {
-				s.tabs[i].Title = req.TitleString()
-				noteSessionMutation()
-				return true
-			}
+		if s, i := tabAcrossSpaces(id); s != nil && s != &tabs {
+			s.tabs[i].Title = req.TitleString()
+			noteSessionMutation()
+			return true
 		}
 	}
 	switch req.Kind & 0x7f {
@@ -511,19 +515,7 @@ func applyRPC(req vi.WmRpc) bool {
 		// and the recorded focus all ride the row, so the declare must not
 		// steal focus the way a fresh tab's does. The settle pass lands the
 		// recorded focus once the pending set drains.
-		adopted := adoptReexec(req.ReplyTo, id) >= 0
-		if adopted {
-			dogfoodHosted = true
-			vi.ConsoleLine(MarkerTabOpen + vi.Itoa64(int64(id)))
-		} else if openLiveTab(req) {
-			noteStripOpen()
-			dogfoodHosted = true
-			vi.ConsoleLine(MarkerTabOpen + vi.Itoa64(int64(id)))
-		}
-		// M125a (#2586): a reopen's exec carries the closed tab's blob —
-		// attach it to the row its pid just landed on (harmless no-op for
-		// every other declare; a restored row's blob already rides it).
-		adoptPendingState(req.ReplyTo, id)
+		adopted := openLiveTab(req)
 		hostTicksLeft = hostTicks
 		if !adopted {
 			hostedApp = id
@@ -558,9 +550,8 @@ func applyRPC(req vi.WmRpc) bool {
 		// execSelected has no marker-gated write site of its own), so the
 		// RPC — not the launcher — owns the write.
 		noteSessionMutation()
-		if adopted {
-			maybeFinishReexec()
-		}
+		// Rejecting a mismatched owner can also drain the pending set.
+		maybeFinishReexec()
 		return true
 	case vi.WmRpcKindRaise: // 1
 		if vi.WmctlTaskbarClick(id) == 0 {
@@ -577,18 +568,8 @@ func applyRPC(req vi.WmRpc) bool {
 		// M120b (#2559): the same re-exec adoption as the declare arm — an
 		// attached window from a pending pid re-inhabits its row rather
 		// than appending and stealing the recorded focus.
-		adopted := adoptReexec(req.ReplyTo, id) >= 0
-		adoptPendingState(req.ReplyTo, id)
-		if adopted {
-			dogfoodHosted = true
-			vi.ConsoleLine(MarkerTabOpen + vi.Itoa64(int64(id)))
-			noteSessionMutation()
-		} else if openLiveTab(req) {
-			noteStripOpen()
-			dogfoodHosted = true
-			vi.ConsoleLine(MarkerTabOpen + vi.Itoa64(int64(id)))
-			noteSessionMutation() // M79g (#1718): a new tab persists
-		}
+		adopted := openLiveTab(req)
+		noteSessionMutation()
 		// Same host-state sync as declare: an attach-without-declare client
 		// still lands on the strip with focus and the single-tab close
 		// budget. An adopted row keeps the recorded focus instead.
@@ -598,9 +579,7 @@ func applyRPC(req vi.WmRpc) bool {
 		}
 		hostTicksLeft = hostTicks
 		vi.ConsoleLine(MarkerRpcAttach + vi.Itoa64(int64(id)))
-		if adopted {
-			maybeFinishReexec()
-		}
+		maybeFinishReexec()
 		return true
 	case vi.WmRpcKindDetachTab: // 6
 		// M125a (#2586): a detach is the app's own close — it gets the
@@ -670,7 +649,8 @@ func applyRPC(req vi.WmRpc) bool {
 		return true
 	case vi.WmRpcKindSetTitle: // 11, client -> seat
 		title := req.TitleString()
-		if !tabs.SetTitle(id, title) {
+		s, _ := tabAcrossSpaces(id)
+		if s == nil || !s.SetTitle(id, title) {
 			return false
 		}
 		// The strip is the rail's render model; the next composite tick paints
