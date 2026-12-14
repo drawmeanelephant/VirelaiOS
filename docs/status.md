@@ -19,12 +19,16 @@
   actionable comms (indexes #4092, #4097, #4102, #4108, #4112, #4117).
 - **Boot shape:** terminal-first landed in #4143. A fresh Go-seat session
   opens Terminal; Desktop and Apps remain discoverable from it.
-- **Active wave:** M235 #4208 (paste and rename), M236 #4211 (generated
-  registry, site and gate baseline), M237 #4214 (VZ reports and Swift CI),
-  M238 #4215 (atomic saves). The tracker is authoritative for card state.
 - **Held/skipped exceptions:** M150 was skipped; M174 became M211, M175
   became M212; M176 remains owner-held because CI runner hardware is an
   owner decision (#3021).
+
+## Active arcs
+
+- M235 #4208 — Files paste and rename
+- M236 #4211 — Reconcile generated files after merges
+- M237 #4214 — VZ reports and Swift CI
+- M238 #4215 — Preserve neighboring files during atomic saves
 
 ## Milestone ledger
 
