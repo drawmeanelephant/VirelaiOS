@@ -92,7 +92,7 @@
       "user/zig/fart_probe.zig": "cf98bb6f1c0134545f4c32a279edbc35995aeb47df04fca583353887a9fef0c6",
       "user/zig/fixture.zig": "4ad8aada35dddc4f7d18ccbc45715a20d2ce251c424d20d28427223ed8947607",
       "user/zig/fs.zig": "1d81de2fc753461c056df014c1cf64a81a834292c5f593273f788b15a022579c",
-      "user/zig/fs_fixture.zig": "a09267442a17030999cbb90630758735c833be05ea9787e038da7c8b79de1854",
+      "user/zig/fs_fixture.zig": "8b3cbb3cfcfe1539463b851388f8d1aacab355ade99597cbe231bd0ea87f4b8e",
       "user/zig/fs_test.zig": "f564af7f05d2d29540cd216fb334d4950581b968c2ce872455a3f9b26d2c75e4",
       "user/zig/io.zig": "b5c9c9ba5803070870ef5109fe04bba35ec2a6f02ead7b0be599692c26d88acd",
       "user/zig/io_fixture.zig": "2102b69d6962c09e69d9bdb3f5c85aeda26eeb5a29746049d97fa0cd1b22cdc4",
