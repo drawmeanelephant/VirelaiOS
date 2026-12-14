@@ -41,6 +41,9 @@ echo "revision: $REVISION branch=$BRANCH dirty-files=$DIRTY"
 status=0
 step() { echo; echo "── $* ──"; }
 
+step "swift test (VFWire S1–S10)"
+swift test --package-path host/vm-runner
+
 step "zig fmt --check"
 zig fmt --check boot/src/*.zig kernel/src/*.zig build.zig
 
@@ -55,9 +58,6 @@ zig test kernel/src/virtio_file.zig
 
 step "verify-unit-tests.sh (all monitor modules incl. virtio_file)"
 bash tools/verify-unit-tests.sh
-
-step "swift test (VFWire S1–S10)"
-swift test --package-path host/vm-runner
 
 step "fixture sha256 pins + python generator cross-check"
 python3 - <<'EOF'
