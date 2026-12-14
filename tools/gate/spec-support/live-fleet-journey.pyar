@@ -1,5 +1,5 @@
 # vgate-python-archive v1
-# unit setup-01 lines=138
+# unit setup-01 lines=142
 import json, os, re, subprocess, sys
 
 rd = os.environ["RUN_DIR"]
@@ -72,15 +72,19 @@ if r.returncode != 0 or "session: provisioning complete" not in r.stdout:
              % (r.returncode, r.stderr[-800:]))
 
 # ---- 3. stage honesty: the registry's session-share table vs reality --
+import runpy
+sections, errors = runpy.run_path("tools/component-registry/compile.py")["collect_rows"]()
+if errors:
+    sys.exit("\n".join(errors))
 rows = []
-sect = False
-for line in open("docs/component-registry.md"):
-    if line.startswith("## "):
-        sect = "Seat and staged tools" in line
-    elif sect and line.startswith("|"):
-        c = [x.strip() for x in line.strip().strip("|").split("|")]
-        if len(c) == 6 and c[0] != "name":
-            rows.append(c)
+for *_, block in sections["seat-tools"]:
+    for _, line in block:
+        fields = [x.strip() for x in line.strip().strip("|").split("|")]
+        if len(fields) != 6:
+            sys.exit("malformed seat-tools row: " + line)
+        rows.append(fields)
+if not rows:
+    sys.exit("empty seat-tools registry")
 missing = [c[2] for c in rows
            if c[5] in ("staged", "shipped", "fixture", "retained-fallback")
            and c[2] not in skipped

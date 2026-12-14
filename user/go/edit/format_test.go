@@ -30,7 +30,7 @@ func TestFormatGoApplies(t *testing.T) {
 	useFmt(t)
 	e := usEditor("package main\nfunc  main( ) { println(1) }\n")
 	e.path = "/host/W/main.go"
-	e.formatGo()
+	e.formatGo(e.path)
 	want := "package main\n\nfunc main() { println(1) }\n"
 	if string(e.buf) != want {
 		t.Fatalf("formatted = %q want %q", e.buf, want)
@@ -46,7 +46,7 @@ func TestFormatGoApplies(t *testing.T) {
 	e2 := usEditor("package main\nfunc  main( ){}\n")
 	e2.path = "/host/W/main.go"
 	e2.cur = len(e2.buf)
-	e2.formatGo()
+	e2.formatGo(e2.path)
 	if e2.cur > len(e2.buf) {
 		t.Fatalf("caret past formatted end: %d > %d", e2.cur, len(e2.buf))
 	}
@@ -59,7 +59,7 @@ func TestFormatGoAlreadyClean(t *testing.T) {
 	src := "package main\n\nfunc main() { println(1) }\n"
 	e := usEditor(src)
 	e.path = "/host/W/main.go"
-	e.formatGo()
+	e.formatGo(e.path)
 	if string(e.buf) != src {
 		t.Fatalf("clean buffer changed: %q", e.buf)
 	}
@@ -76,7 +76,7 @@ func TestFormatGoErrorLeavesTheBuffer(t *testing.T) {
 	src := "package main\nfunc broken( {\n"
 	e := usEditor(src)
 	e.path = "/host/W/main.go"
-	e.formatGo()
+	e.formatGo(e.path)
 	if string(e.buf) != src {
 		t.Fatalf("an errored format touched the buffer: %q", e.buf)
 	}
@@ -95,7 +95,7 @@ func TestFormatGoSkipsNonGo(t *testing.T) {
 	useFmt(t)
 	e := usEditor("not   go\n")
 	e.path = "/host/EDIT/SEED.TXT"
-	e.formatGo()
+	e.formatGo(e.path)
 	if string(e.buf) != "not   go\n" {
 		t.Fatalf("non-.go buffer touched: %q", e.buf)
 	}

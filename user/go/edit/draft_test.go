@@ -17,6 +17,8 @@ type draftDisk struct {
 	uid         byte
 	offline     bool
 	failReplace bool
+	editorIO    bool
+	writes      int
 }
 
 func installDraftDisk(t *testing.T) *draftDisk {
@@ -25,6 +27,8 @@ func installDraftDisk(t *testing.T) *draftDisk {
 	var seed byte
 	vi.SetSyscallHookForTest(func(num, a, b, c, e uintptr) int64 {
 		switch num {
+		case vi.SlotFileWrite:
+			d.writes++
 		case vi.SlotPrincipal:
 			*(*byte)(unsafe.Pointer(a)) = d.uid
 			return vi.PrincipalBytes
@@ -40,6 +44,9 @@ func installDraftDisk(t *testing.T) *draftDisk {
 			}
 			return 0
 		case vi.SlotFileRename:
+			if d.editorIO && strings.HasPrefix(hookStrAt(c, e), "/host/") {
+				break
+			}
 			if d.failReplace && b&vi.FileRenameReplace != 0 {
 				return -vi.ErrEIO
 			}
@@ -47,6 +54,9 @@ func installDraftDisk(t *testing.T) *draftDisk {
 				t.Fatal("draft published outside guest disk")
 			}
 		case vi.SlotFileOpen, vi.SlotFileDelete:
+			if d.editorIO && strings.HasPrefix(hookStrAt(a, b), "/host/") {
+				break
+			}
 			if !strings.HasPrefix(hookStrAt(a, b), "/disk/") {
 				t.Fatal("draft store accessed the share")
 			}
@@ -149,6 +159,9 @@ func TestDraftReplacement(t *testing.T) {
 
 func TestDraftCapacityAndRemoval(t *testing.T) {
 	disk := installDraftDisk(t)
+	if len(recoveredDrafts(t)) != 0 {
+		t.Fatal("fresh store not empty")
+	}
 	d := doc{dirty: true}
 	want := make(map[string]draftRecord)
 	for i := 0; i < draftSlots; i++ {

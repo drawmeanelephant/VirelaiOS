@@ -1,6 +1,7 @@
 # vgate-python-archive v1
-# unit setup-01 lines=15
+# unit setup-01 lines=26
 import os, shutil, sys
+from pathlib import Path
 rd = os.environ["RUN_DIR"]
 share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
 src = os.path.join(".build", "go", "GOEDIT.ELF")
@@ -15,6 +16,16 @@ with open(seed, "wb") as f:
     f.write(b"seed-line\n")
 print("staged GOEDIT.ELF into share (%d bytes) and %s (%d bytes)" %
       (os.path.getsize(os.path.join(share, "GOEDIT.ELF")), seed, os.path.getsize(seed)))
+shutil.copy(seed, os.path.join(ed, "SAVE.TXT"))
+regions = Path("kernel/src/vlfs/testdata/empty-16m.regions")
+for line in regions.read_text().splitlines():
+    if line.startswith("bytes "):
+        image = bytearray(int(line[6:]))
+    elif line and line[0].isdigit():
+        offset, data = line.split()
+        start = int(offset)
+        image[start:start + len(data) // 2] = bytes.fromhex(data)
+Path(rd, "drafts.img").write_bytes(image)
 # end setup-01
 # unit assert-save-python-01 lines=4
 import os, re

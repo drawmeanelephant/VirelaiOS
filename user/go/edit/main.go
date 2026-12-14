@@ -14,12 +14,8 @@
 //     total/ordinal and the line offsets are pure functions with host tests,
 //     so the live gate asserts the rules the unit tests pin.
 //   - the unsaved-changes dialog client (M42 UX r2, WMS8 Gate 4). The kernel
-//     posts WIN_UNSAVED (kind 17) when the user picks Save on a dirty window:
-//     this app publishes the buffer and exits. The dialog's other two choices
-//     never reach the owner as kind 17 - the kernel closes the window itself,
-//     so they arrive as WIN_CLOSE (kind 8), which is the ActionClosed arm. An
-//     editor's buffer is published by Ctrl-S or by an explicit Save, never
-//     silently by a close; that is the whole point of the dialog.
+//     posts WIN_UNSAVED for Save or Don't Save. Cancel keeps editing.
+//     WIN_CLOSE alone is not consent to publish or discard a draft.
 //
 // What did NOT land here, and why: the M14 S3 composition selfdemo (clipboard
 // slots 38/39 + an app-timer blink, slot 40). It belongs to the same rehome, but
@@ -608,8 +604,11 @@ type editor struct {
 	// top of the document band for open/save failures (banner.go owns the
 	// raise/route/resolve half). bannerFresh latches a raise so the marker
 	// prints only after the strip's own frame is on scanout.
-	banner      appkit.ErrorBanner
-	bannerFresh bool
+	banner       appkit.ErrorBanner
+	bannerFresh  bool
+	offers       []draftRecord
+	offering     bool
+	draftWarning bool
 
 	// M121c (#2566): the shared '?' chord-hint overlay — the registry rows
 	// for this app's scope plus the seat's globals. hintsEmit latches the
@@ -826,6 +825,7 @@ func main() {
 	if rc := e.ensureLease(); rc < 0 {
 		vi.ConsoleLine(markerLeaseHeld + vi.Itoa64(rc))
 	}
+	e.findDrafts()
 	e.draw()
 	ta.Present()
 	// The first frame is on the scanout: the gate releases the injected
@@ -849,6 +849,13 @@ func main() {
 		// a switch to a clean buffer must not clear it while a parked doc
 		// still holds edits, and a save on the last dirty doc must.
 		e.syncUnsaved()
+		if e.checkpointDue(vi.Nanos()) {
+			e.draw()
+			ta.Present()
+			if e.draftWarning {
+				vi.ConsoleLine("goedit: draft protection unavailable")
+			}
+		}
 		// M124e (#2584): seat primary-selection deliveries land the same
 		// way; and a selection the user just changed publishes itself the
 		// same pass (publishSel diffs, so a quiet pass costs a compare).
@@ -874,9 +881,7 @@ func main() {
 			vi.Sleep(1)
 			continue
 		}
-		// M42 UX r2: the dialog's Save choice is a request to publish the
-		// buffer, not a close — handled before the tabapp dispatch, which has
-		// no opinion about it.
+		// Handle the dialog decision before tabapp sees the generic close.
 		if ev.Kind == evWinUnsaved {
 			e.unsavedExit(ev)
 		}
@@ -1543,8 +1548,7 @@ func (e *editor) pickerKey(ev vi.Event) bool {
 			e.exportPDF(res)
 			return true
 		}
-		e.path = res
-		e.save()
+		e.saveAs(res)
 		return true
 	}
 	// Open: M166a's new-buffer pick lands through the ring — an open path
@@ -1559,13 +1563,11 @@ func (e *editor) pickerKey(ev vi.Event) bool {
 		e.openBuf(res)
 		return true
 	}
+	e.retireDraft()
 	e.releaseLease()
-	e.path = res
+	e.doc = doc{path: res}
 	e.load()
 	e.pushRecent(res)
-	e.dirty = false
-	e.selSet, e.markOn = false, false
-	e.hist = history{}
 	e.ensureLease()
 	return true
 }
@@ -1763,12 +1765,6 @@ func (e *editor) runGoto() {
 	e.revealCaret()
 }
 
-// unsavedExit answers the unsaved-changes dialog: arg0 == 0 is the Save choice
-// (the only one the kernel posts today; the dialog's other two choices close
-// the window in the kernel, so they arrive as WIN_CLOSE and take the
-// ActionClosed arm with no write at all). The markers come in the Zig client's
-// order - the save reports first, then the dialog response, then the clean
-// close - so the gate's stage marker keeps meaning the bytes are on the share.
 // saveAllDirty is the Save choice's publish pass (M166a): every dirty
 // buffer in ring order, through the active doc's save path so each one
 // takes its lease, writes and reports like a Ctrl-S. False when any save
@@ -1791,13 +1787,32 @@ func (e *editor) saveAllDirty() bool {
 
 func (e *editor) unsavedExit(ev vi.Event) {
 	published := true
-	if ev.Arg0 == 0 {
+	switch ev.Arg0 {
+	case 0:
 		// M166a: the Save choice publishes every dirty buffer in ring
 		// order; a failed publish keeps the non-zero exit and its error
 		// marker, exactly as it did for the one buffer.
 		published = e.saveAllDirty()
+		if !published {
+			now := vi.Nanos()
+			for i := range e.docList() {
+				d := e.liveDoc(i)
+				if d.dirty {
+					d.draft.due = now
+				}
+			}
+			e.checkpointDue(now)
+		}
+	case 1:
+		for i := range e.docList() {
+			e.activateDoc(i)
+			e.retireDraft()
+		}
+	default: // Cancel or an unrecognized choice.
+		return
 	}
 	e.releaseAllLeases()
+	e.unpublishOutline()
 	vi.ConsoleLine(markerUnsaved)
 	vi.ConsoleLine(markerClose)
 	if !published {
@@ -2310,6 +2325,7 @@ func (e *editor) clampCaret() {
 }
 
 func (e *editor) markDirty() {
+	e.draft.changed(draftNow())
 	if e.dirty {
 		return
 	}
@@ -2358,19 +2374,51 @@ func (e *editor) syncUnsaved() {
 // only place this app writes) and the false return is what the callers use to
 // decide whether they may report a clean exit.
 func (e *editor) save() bool {
+	return e.saveAs(e.path)
+}
+
+func (e *editor) saveAs(path string) bool {
+	target := &e.doc
+	if path != e.path {
+		if e.docIndex(path) >= 0 {
+			e.raiseBanner("Already open: " + path)
+			return false
+		}
+		target = &doc{path: path}
+	}
 	// M138b: format-on-save — a .go buffer is formatted before the publish
 	// (a format error leaves it alone and shows the diagnostic). Either
 	// way the write below still decides the save.
-	e.formatGo()
-	if rc := e.ensureLease(); rc < 0 {
-		vi.ConsoleLine(markerSaveErr + e.path + " " + vi.Itoa64(rc))
-		e.raiseBanner("save " + e.path + " refused rc=" + vi.Itoa64(rc))
+	e.formatGo(path)
+	if rc := ensureLeaseOf(target); rc < 0 {
+		vi.ConsoleLine(markerSaveErr + path + " " + vi.Itoa64(rc))
+		e.raiseBanner("save " + path + " refused rc=" + vi.Itoa64(rc))
 		return false
 	}
-	if rc := vi.WriteFileSafe(e.path, e.buf); rc < 0 {
-		vi.ConsoleLine(markerSaveErr + e.path + " " + vi.Itoa64(rc))
-		e.raiseBanner("save " + e.path + " failed rc=" + vi.Itoa64(rc))
+	var rc int64
+	if e.draft.copyOf != "" && path == e.path {
+		_, rc = vi.WriteFileNoOverwriteAny([]string{path}, e.buf)
+	} else {
+		if e.draft.restored && path == e.path {
+			if _, same := unchangedSource(path, e.diskLen, e.diskHash); !same {
+				e.raiseBanner("Original changed. Use Save As.")
+				return false
+			}
+		}
+		rc = vi.WriteFileSafe(path, e.buf)
+	}
+	if rc < 0 {
+		vi.ConsoleLine(markerSaveErr + path + " " + vi.Itoa64(rc))
+		e.raiseBanner("save " + path + " failed rc=" + vi.Itoa64(rc))
+		if target != &e.doc {
+			releaseLeaseOf(target)
+		}
 		return false
+	}
+	e.retireDraft()
+	if target != &e.doc {
+		e.releaseLease()
+		e.path, e.lease = path, target.lease
 	}
 	e.dirty = false
 	e.diskLen = len(e.buf)
@@ -2488,6 +2536,9 @@ func (e *editor) draw() {
 	// string emitStatus publishes on the serial console. M166a: the buffer
 	// row takes the old `Edit  <path>` text's place, sized against it.
 	status := e.statusText()
+	if e.draftWarning {
+		status = "Draft protection unavailable"
+	}
 	sw := utf8.RuneCountInString(status) * adv
 	if sw < w-textOrigin {
 		e.drawText(w-textOrigin-sw, 8, status, tok.InkMuted)

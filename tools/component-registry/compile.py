@@ -1,44 +1,12 @@
 #!/usr/bin/env python3
-"""Fragment compiler for docs/component-registry.md (issue #3676).
+"""Compile the component registry from UTF-8 fragments. Use --check to detect drift.
 
-docs/registry/<key>.md is the hand-edited source of truth — one file per
-row key (binary stem for binaries, the service/tool/lib name otherwise).
-docs/component-registry.md is generated output like site/components.md
-and docs/gate-fleet-inventory.md: produced by this compiler, never
-hand-edited, and exempt from the coordination gate's one-editor rule
-(see is_generated in tools/status/verify-issue-coordination.sh).
-
-Fragment grammar — a file is one or more blocks. A block is a
-`---`-fenced front-matter followed by the row's table verbatim:
-
-    ---
-    key: gocalc
-    section: apps
-    order: 10
-    ---
-
-    | name | kind | binary | version | owning spec / contract | state |
-    |------|------|--------|---------|------------------------|-------|
-    | 64-bit Calc | app | GOCALC.ELF | appver 1, ver 1.0.0 | tools/gate/specs/go-calc.spec | shipped |
-
-`key` must equal the filename stem; `section` is one of SECTIONS below;
-`order` places the block inside the section (steps of 10 leave gaps for
-inserts — pick any free number between neighbours). Header and
-separator lines are carried for legibility and skipped on emit — the
-template owns the canonical columns. Rows inside a block emit in file
-order. A file may carry several blocks when rows share a key across
-sections (the go-lib and zig-lib `flate`/`tabapp`/`tls` rows) and a
-block may carry several rows when one key owns a row group (the seven
-ART.TXT asset rows under `artmanifest`).
-
-    python3 tools/component-registry/compile.py          # regenerate
-    python3 tools/component-registry/compile.py --check  # fail on drift
-
-Byte-deterministic: no dates, no host state; same fragments + template
-produce the same aggregate in every environment. All file IO pins
-encoding="utf-8" — the registry is UTF-8 (em-dashes, —) and Python's
-locale-default codec would otherwise misread it under a C/POSIX locale
-(the same class of bug the inventory script pins LC_ALL=C against).
+Edit docs/registry/<key>.md and regenerate the aggregate with this script.
+Each block has --- fenced front matter (key, section, order) followed by
+Markdown table rows. The key matches the filename stem. Pick a free order
+within each section. Blocks can share a file and rows retain their order.
+The template supplies canonical headers, so fragment headers and separators
+are skipped. See the gocalc fragment for a single block and flate for several.
 """
 
 import re

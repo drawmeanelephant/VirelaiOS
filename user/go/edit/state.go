@@ -449,6 +449,10 @@ func (e *editor) saveState() []byte {
 	var recs [][]byte
 	used := 2 // the outer ver + count
 	emit := func(i int) {
+		// A conflict copy has no file yet. Only the draft knows its source.
+		if docs[i].draft.copyOf != "" {
+			return
+		}
 		st := docs[i].collectState()
 		if b := shrinkRecord(st, stateCapBytes-used-4); b != nil {
 			recs = append(recs, b)
@@ -522,6 +526,7 @@ func applyRecord(d *doc, st *editState) string {
 		}
 		d.buf = buf
 		d.dirty = true
+		d.draft.changed(vi.Nanos())
 		d.heatDone = false // M166c: replayed bytes need a fresh gutter map
 	}
 	d.cur = st.cur

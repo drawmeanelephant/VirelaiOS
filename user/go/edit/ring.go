@@ -31,6 +31,7 @@ type doc struct {
 	buf       []byte
 	base      []byte
 	dirty     bool
+	draft     draftState
 	cur       int
 	scrollTop int
 	sel       int
@@ -80,6 +81,14 @@ func (e *editor) syncDocs() {
 	if e.active >= 0 && e.active < len(e.docs) {
 		e.docs[e.active] = e.doc
 	}
+}
+
+// Ring-wide mutations must update the live doc, not its parked snapshot.
+func (e *editor) liveDoc(i int) *doc {
+	if i == e.active {
+		return &e.doc
+	}
+	return &e.docs[i]
 }
 
 // docIndex finds an open path in the ring, or -1. The live doc counts: its
@@ -179,6 +188,7 @@ func (e *editor) closeBufAsk() bool {
 // the MRU — a just-closed buffer is exactly what quick-open's recents
 // are for.
 func (e *editor) closeDoc() {
+	e.retireDraft()
 	e.pushRecent(e.path)
 	e.releaseLease()
 	e.docs = append(e.docs[:e.active], e.docs[e.active+1:]...)

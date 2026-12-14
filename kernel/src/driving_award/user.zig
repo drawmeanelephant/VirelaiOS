@@ -785,6 +785,8 @@ pub fn surface_revoked(handle: u32) usize {
 pub fn remove_user_at(idx: usize) void {
     const removed_win = da.windows[idx];
     const removed_id = removed_win.id;
+    // A pending discard must not follow a recycled window id.
+    if (da.unsaved_dialog_target == removed_id) da.unsaved_dialog_open = false;
     // M102d1 (#2166): a dying window revokes its GPU3D context FIRST — the
     // handle is invalidated before c1's bounded drain runs, so a late
     // publish can never reach this window's pixels. Non-blocking: a device

@@ -635,15 +635,3 @@ assert success >= 100, "comment rows did not paint success-colored (%d px)" % su
 print("goedit pointer+syntax leg: keyword px=%d string px=%d comment px=%d"
       % (accent, warning, success))
 # end assert-23-snapshot-01
-# unit assert-leg-python-01 lines=10
-import os
-n = int(os.environ["VG_TAG"]) - 19
-share = os.environ["VG_SHARE"]
-path = os.path.join(share, "EDIT", "FMT%d.GO" % n)
-want = b"package main\n\nfunc main() { println(1) }\n"
-got = open(path, "rb").read()
-if got != want:
-    print("FORMAT SAVE MISMATCH: got %r want %r" % (got, want))
-    raise SystemExit(1)
-print("formatted save verified on the host: %r (%d bytes)" % (got, len(got)))
-# end assert-leg-python-01

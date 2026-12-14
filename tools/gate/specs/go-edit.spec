@@ -81,7 +81,7 @@ vgate_run 02 -- \
     --input-chords 'A,B,ctrl-s' \
     --input-chords-after 'goedit: present' \
     --script3 '$RUN_DIR/script3-02.txt' \
-    --script3-after 'goedit: save error ' \
+    --script3-after 'goedit: draft protection unavailable' \
     --script-expect 'rx-goedit-lease-ok' --timeout 240
 
 vgate_assert 02 serial-contains 'exec: loaded GOEDIT.ELF'
@@ -92,6 +92,7 @@ vgate_assert 02 serial-contains 'goedit: lease held rc=-11'
 
 vgate_assert 02 serial-contains 'goedit: dirty'
 vgate_assert 02 serial-contains 'goedit: save error /host/EDIT/LEASE.TXT -11'
+vgate_assert 02 serial-contains 'goedit: draft protection unavailable'
 # The refused save must NOT have produced a save marker anywhere.
 vgate_assert 02 serial-absent 'goedit: saved '
 vgate_assert 02 serial-contains 'goedit: close'
@@ -794,6 +795,12 @@ dui close 2
 echo rx-goedit-fmt-ok
 EOF
 
+vgate_file formatted.go <<'EOF'
+package main
+
+func main() { println(1) }
+EOF
+
 for leg in 20 21 22; do
     n=$((leg - 19))
     vgate_run "$leg" -- \
@@ -818,7 +825,7 @@ for leg in 20 21 22; do
     vgate_assert "$leg" serial-contains 'goedit: close'
     vgate_assert "$leg" serial-contains 'rx-goedit-fmt-ok'
 
-    vgate_assert "$leg" python-archive tools/gate/spec-support/go-edit.pyar assert-leg-python-01
+    vgate_assert "$leg" share-equals "EDIT/FMT$n.GO" formatted.go
 done
 
 # --- run 23: document pointer editing + bounded Go syntax paint ---

@@ -93,13 +93,18 @@ func (e *editor) bannerPress(x, y int) bool {
 func (e *editor) bannerResolve() {
 	choice := e.banner.Choice
 	e.banner.Choice = ""
+	if e.offering {
+		e.resolveDraft(choice)
+	}
 	if choice == appkit.BannerCopy {
 		if _, rc := clipWrite(vsys.ClipText, []byte(e.banner.Text)); rc < 0 {
 			vi.ConsoleLine(markerBannerAct + "copy rc=" + vi.Itoa64(rc))
 		} else {
 			vi.ConsoleLine(markerBannerAct + "copy")
 		}
+		e.offerNext()
 		return
 	}
 	vi.ConsoleLine(markerBannerAct + choice)
+	e.offerNext()
 }

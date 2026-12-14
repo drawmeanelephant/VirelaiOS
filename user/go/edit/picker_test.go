@@ -79,6 +79,7 @@ func TestPickerSaveAsRepublishesAtThePickedPath(t *testing.T) {
 		t.Fatalf("save-as input %q", e.pick.Input)
 	}
 	e.pick.Input = "NEW.TXT"
+	recoveryDisk(t)
 	e.handleKey(usDown(0x28, 0, '\r'))
 	if e.path != "/host/EDIT/NEW.TXT" {
 		t.Fatalf("save-as path %q", e.path)
