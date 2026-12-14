@@ -77,17 +77,19 @@ fn spawn(mode: []const u8, request: ?*const Request) u64 {
 fn render() noreturn {
     _ = call(4, .{ 5, 0, 0, 0, 0, 0 });
     require(writeAll(1, "<html>\n"));
-    var buf: [4097]u8 = undefined;
+    // Exercise the slot-24 clamp (#3035) and a second read on each stream.
+    const read_cap = 32 * 1024;
+    var buf: [read_cap + 1]u8 = undefined;
     var total: usize = 0;
     while (true) {
         const n = call(24, .{ base, @intFromPtr(&buf), buf.len, 0, 0, 0 });
-        require(n >= 0 and n <= 2048);
+        require(n >= 0 and n <= read_cap);
         if (n == 0) break;
         total += @intCast(n);
         require(total <= 128 * 1024);
         require(writeAll(1, buf[0..@intCast(n)]));
     }
-    require(total > 2048);
+    require(total > read_cap);
     require(call(24, .{ base, @intFromPtr(&buf), 1, 0, 0, 0 }) == 0);
     require(writeAll(1, "</html>\n"));
     require(writeAll(2, "{\"kind\":\"b1\",\"eof\":true}\n"));
@@ -126,10 +128,10 @@ export fn _start(argc: u64, argv: u64) callconv(.c) noreturn {
     }
     var buf: [1103]u8 = undefined;
     require(call(24, .{ base, @intFromPtr(&buf), 1, 0, 0, 0 }) == -2);
-    @memset(&buf, 'C');
-    require(writeAll(1, "b1-console:"));
-    require(writeAll(1, &buf));
-    require(writeAll(1, "\n"));
+    // Cross the 256-byte write cap without exceeding the 512-byte line stage.
+    const line: [400]u8 = @splat('C');
+    const payload = line ++ "\n" ++ line ++ "\n" ++ line[0..303] ++ "\n";
+    require(writeAll(1, "b1-console:" ++ payload));
     const first = launch("/host/B1.IN.A", "/host/B1.OUT.A", "/host/B1.ERR.A", "render");
     const second = launch("/host/B1.IN.B", "/host/B1.OUT.B", "/host/B1.ERR.B", "bridge");
     require(call(8, .{ first, 0, 0, 0, 0, 0 }) == 0);

@@ -180,15 +180,20 @@ fn containment() !void {
     try check(try reader.length(sdk.io) == 5);
     try refused(error.Unexpected, reader.stat(sdk.io));
     try read(reader, "safe!");
+    // #3051: reads stay pinned, but mutations require the original binding.
+    try refused(error.AccessDenied, writer.writeStreamingAll(sdk.io, "pinned"));
+    try refused(error.Unexpected, writer.setLength(sdk.io, 6));
+    try refused(error.AccessDenied, writer.sync(sdk.io));
+    try check(try reader.length(sdk.io) == 5);
+    try fs.publish("SDK/content/nested", "SDK/SWAP", .replace);
+    try fs.publish("SDK/parked", "SDK/content/nested", .replace);
     try writer.writeStreamingAll(sdk.io, "pinned");
     try writer.setLength(sdk.io, 6);
     try writer.sync(sdk.io);
     try check(try reader.length(sdk.io) == 6);
     reader.close(sdk.io);
     writer.close(sdk.io);
-    try fs.publish("SDK/content/nested", "SDK/SWAP", .replace);
-    try fs.publish("SDK/parked", "SDK/content/nested", .replace);
-    try sdk.print("zig-fs: pinned reads/writes/fd-metadata survive replacement; File.stat refused\n");
+    try sdk.print("zig-fs: pinned reads/fd-metadata survive; rebound mutations refused; writes resume after restore; File.stat refused\n");
 }
 
 fn pinned() !void {
@@ -302,7 +307,9 @@ fn run(args: *const sdk.startup.Startup) !void {
         try publication();
         checkpoint = "legacy unsupported";
         const fs = sdk.filesystem();
-        try refused(error.Unsupported, fs.metadata("/host/SDK", ""));
+        // M134a path stat succeeds with inode zero, which is not a valid
+        // rich SDK identity. The separate identity operation still refuses.
+        try refused(error.ProtocolViolation, fs.metadata("/host/SDK", ""));
         try refused(error.Unsupported, fs.identity("/host/SDK", ""));
         try refused(error.Unsupported, fs.openContained("/host/SDK", "output", .read));
         try refused(error.Unsupported, fs.openContained("/host/SDK", "output", .write));
@@ -313,7 +320,7 @@ fn run(args: *const sdk.startup.Startup) !void {
         try refused(error.Unexpected, file.length(sdk.io));
         file.close(sdk.io);
         try check(fs.liveResources() == 4);
-        try sdk.print("zig-fs: legacy unsupported=8 no leaked records\n");
+        try sdk.print("zig-fs: legacy zero inode rejected; unsupported=7 no leaked records\n");
     } else {
         try check(std.mem.eql(u8, args.args[1], "virtiofs"));
         try publication();

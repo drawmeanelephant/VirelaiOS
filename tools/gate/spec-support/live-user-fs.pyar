@@ -30,7 +30,7 @@ subprocess.run([
     "-fno-unwind-tables", "--script", str(linker), "-fentry=_start",
     "-femit-bin=" + os.path.join(share, "STREAMS.BIN"),
 ], check=True)
-for tag, n in (("A", 5003), ("B", 7001)):
+for tag, n in (("A", 32768 + 5003), ("B", 32768 + 7001)):
     data = bytes(65 + ((i * 7 + ord(tag)) % 26) for i in range(n))
     pathlib.Path(share, "B1.IN." + tag).write_bytes(data)
     pathlib.Path(rd, "expected-" + tag + ".html").write_bytes(b"<html>\n" + data + b"</html>\n")
@@ -43,11 +43,11 @@ import os, pathlib, re
 rd = pathlib.Path(os.environ["RUN_DIR"])
 share = pathlib.Path(os.environ["VG_SHARE"])
 serial = pathlib.Path(os.environ["VG_SER"]).read_bytes()
-assert b"b1-console:" + b"C" * 1103 + b"\n" in serial
+assert re.findall(rb"^(?:b1-console:)?C+$", serial, re.M) == [b"b1-console:" + b"C" * 400, b"C" * 400, b"C" * 303]
 assert serial.count(b"b1: streams done\n") == 1
 statuses = re.findall(rb"procs STREAMS\.BIN exited status=(\d+)", serial)
 assert statuses.count(b"0") == 4 and statuses.count(b"71") == 1, statuses
-for tag, n in (("A", 5003), ("B", 7001)):
+for tag, n in (("A", 32768 + 5003), ("B", 32768 + 7001)):
     source = share.joinpath("B1.IN." + tag).read_bytes()
     assert source == bytes(65 + ((i * 7 + ord(tag)) % 26) for i in range(n))
     assert share.joinpath("B1.OUT." + tag).read_bytes() == b"<html>\n" + source + b"</html>\n"
@@ -56,7 +56,7 @@ assert share.joinpath("B1.PANIC.OUT").read_bytes() == b""
 assert share.joinpath("B1.PANIC.ERR").read_bytes() == b"b1: panic\n"
 pages = re.findall(rb"^pages: armed=1 total=(0x[0-9a-f]+) free=(0x[0-9a-f]+)", serial, re.M)
 assert len(pages) >= 2 and pages[0] == pages[-1], ("stream/EL0 page leak", pages)
-print("B1: 12004 input bytes, 12034 HTML bytes, 2 JSON destinations, "
+print("B1: 77540 input bytes, 77570 HTML bytes, 2 JSON destinations, "
       "1103 console bytes; inherited close and panic isolation verified")
 # end assert-streams-python-01
 # unit assert-B-python-01 lines=12
@@ -151,8 +151,8 @@ subprocess.run([
     "-O", "ReleaseSafe", "-fstrip", "-fno-stack-check", "-T", os.path.join(rd, "publish.ld"),
     os.path.join(rd, "publish.zig"), "-femit-bin=" + os.path.join(share, "B4PUB.ELF")
 ], check=True)
-# Disjoint per-backend fixtures: the VirtioFS run also attaches the legacy
-# share, so wrong backend dispatch cannot pass the independent host checks.
+# Disjoint per-backend fixtures: each leg must publish to its own share
+# and leave the other backend's output untouched.
 policy = ("#v1\n"
           "B4/denied-src\t400\t1000\t-\n"
           "B4/denied-dst\t400\t1000\t-\n"
@@ -267,7 +267,7 @@ assert (root / "PUB/out/old.html").read_bytes() == b"old output\n"
 # unit assert-b3-virtiofs-python-01 lines=30
 import os, pathlib, re
 root = pathlib.Path(os.environ["RUN_DIR"]) / "b3-virtiofs"
-assert (root / "content/a/b/page.md").read_bytes() == b"safe!"
+assert (root / "content/a/b/page.md").read_bytes() == b"edit!"
 assert (root / "outside/b/page.md").read_bytes() == b"outside must stay untouched\n"
 assert (root / "SWAPDIR").is_symlink() and (root / "SWAPLEAF").is_symlink()
 assert (root / "DENIED").read_bytes() == b"denied\n"
