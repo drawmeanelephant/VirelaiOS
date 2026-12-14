@@ -153,7 +153,7 @@ for mod_dir in mod_dirs:
 
     named = {}
     for src in sorted(mod_dir.rglob("*")):
-        if not src.is_file() or src.name == "README.md":
+        if not src.is_file() or src.name in ("README.md", ".DS_Store"):
             continue
         srel = src.relative_to(mod_dir)
         if src.suffix != ".go" or any(p in ("..", "") or p.startswith(".")

@@ -81,7 +81,7 @@ tag_dedupe() {
 # package resolution (ambiguous import: gostalgia/cmd/* found in two
 # modules — observed breaking #2634 cold and warm).
 log "copying overlay files"
-( cd "$REPO/tools/go/overlay" && find . -type f \
+( cd "$REPO/tools/go/overlay" && find . -type f ! -name .DS_Store \
     ! -path "./gostalgia/*" ! -path "./gostalgia-mods/*" \
     ! -path "./charm/*" ! -path "./charm-mods/*" | while read -r f; do
     mkdir -p "$FORK_DIR/src/$(dirname "$f")"
