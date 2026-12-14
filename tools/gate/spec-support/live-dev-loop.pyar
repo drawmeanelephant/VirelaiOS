@@ -1,5 +1,5 @@
 # vgate-python-archive v1
-# unit setup-01 lines=210
+# unit setup-01 lines=212
 import os, shutil, socket, subprocess, sys, time
 
 run = os.environ["RUN_DIR"]
@@ -109,6 +109,8 @@ w("STAGE/helper-v2.go",
 #    Happy-path duplicates are tolerated: init ws_exists, commit nothing_to_commit,
 #    push "up to date", reads duplicate; serial-contains asserts are presence checks.
 open(os.path.join(share, "J1.SH"), "w").write(
+    # Repeats must exercise the compiler and linker without resetting Flint history.
+    "exec GOBUILD.ELF cache clean /host/LOOP\n"
     # The M138d iteration reset: restore the base sources before init so
     # every boot's first commit is a real (revert-to-base) change. On
     # iteration 1 the cats rewrite the same bytes — a no-op write the

@@ -16,7 +16,7 @@ vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_repeat 3 BOOTS
 
-# Release legs launch GOBUILD from the monitor.
+# Release compiles run from the monitor.
 vgate_file script-01.txt <<'EOF'
 exec GOSH.ELF -c "source /host/J1.SH"
 EOF
@@ -78,6 +78,7 @@ vgate_run 01 -- \
 vgate_assert 01 serial-contains 'VirelaiOS kernel has seized control.'
 
 vgate_assert 01 serial-contains 'DEVLOOP-INIT'
+vgate_assert 01 serial-contains 'gobuild: cache clean /host/LOOP/.BUILD/C'
 
 vgate_assert 01 serial-contains 'flint: add files='
 vgate_assert 01 serial-contains 'flint: commit ok id='
