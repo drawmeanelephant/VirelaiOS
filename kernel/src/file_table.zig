@@ -76,6 +76,7 @@ pub const MODE_APPEND: u32 = 0x0008;
 /// of an empty file (host vf MKDIR). The returned handle rejects
 /// read/write — it only marks the creation.
 pub const MODE_DIR: u32 = 0x0010;
+pub const MODE_EXCLUSIVE: u32 = 0x0020;
 
 // Wire DirEntry layout (ADR 0010 D3: exactly 40 bytes)
 pub const DirEntry = extern struct {
@@ -1769,7 +1770,10 @@ fn laneRename(pid: u64, oldp: []const u8, newp: []const u8) i64 {
 pub fn open(pid: u64, path_bytes: []const u8, flags: u32) i64 {
     if (pid >= process.max_processes) return -1;
     if (flags == 0) return -1;
-    if ((flags & ~(MODE_READ | MODE_WRITE | MODE_CREATE | MODE_APPEND | MODE_DIR)) != 0) return -1;
+    const exclusive = (flags & MODE_EXCLUSIVE) != 0;
+    if (exclusive) {
+        if (flags != (MODE_WRITE | MODE_CREATE | MODE_EXCLUSIVE) or is_tty_path(path_bytes)) return -1;
+    } else if ((flags & ~(MODE_READ | MODE_WRITE | MODE_CREATE | MODE_APPEND | MODE_DIR)) != 0) return -1;
     if ((flags & (MODE_READ | MODE_WRITE)) == 0) return -1;
     // M25 Lane B: directory creation rides the mutating open flags.
     if ((flags & MODE_DIR) != 0 and (flags & (MODE_CREATE | MODE_WRITE)) != (MODE_CREATE | MODE_WRITE)) return -1;
@@ -1913,7 +1917,10 @@ pub fn open(pid: u64, path_bytes: []const u8, flags: u32) i64 {
             var ino: u32 = 0;
             var size: u32 = 0;
             var created = false;
-            if (vlfs_disk.lookup(subpath)) |found| {
+            if (exclusive) {
+                ino = vlfs_disk.create(subpath, vlfs.kind_file) catch |err| return disk_errno(err);
+                created = true;
+            } else if (vlfs_disk.lookup(subpath)) |found| {
                 if (found.kind == vlfs.kind_dir) return -1; // no byte stream
                 ino = found.inode;
                 const st = vlfs_disk.statInode(ino) catch |err| return disk_errno(err);
@@ -2008,13 +2015,16 @@ pub fn open(pid: u64, path_bytes: []const u8, flags: u32) i64 {
         if ((flags & MODE_APPEND) != 0) oflags |= virtio_file.open_flag_append;
         var h: u16 = 0;
         var created_identity: ?metadata.FileIdentity = null;
-        const ost = virtio_file.openCreateIdentity(subpath, oflags, &h, &created_identity);
+        const ost = if (exclusive)
+            virtio_file.createExclusive(subpath, &h, &created_identity)
+        else
+            virtio_file.openCreateIdentity(subpath, oflags, &h, &created_identity);
         // A successful MKNOD followed by a failed resolve/OPEN still mutated
         // the namespace; the create evidence belongs to the mutation, not to
         // the compound open call's eventual status.
         if (created_identity) |identity| auditFileCreate(pid, subpath, identity);
         if (ost != virtio_file.st_ok) return hf_open_errno(ost); // M66a: not_found/is_dir/handle-full stay distinct
-        if ((flags & MODE_APPEND) == 0) {
+        if (!exclusive and (flags & MODE_APPEND) == 0) {
             // Replace semantics: a fresh write-open truncates. A failed
             // truncate is honest (the handle is closed; nothing leaked).
             if (virtio_file.truncate(h, 0) != virtio_file.st_ok) {
@@ -4080,6 +4090,33 @@ test "file_table: writable /disk mkdir-then-create inside fresh dir (M100f)" {
     const n = read(0, @intCast(fr), &buf);
     try std.testing.expectEqualStrings(body, buf[0..@intCast(n)]);
     try std.testing.expectEqual(@as(i64, 0), close(0, @intCast(fr)));
+}
+
+test "exclusive regular create rejects other modes and preserves the live disk writer" {
+    init();
+    defer vlfs_disk.detach();
+    try vlfs_build(vlfs_empty_regions, &vlfs_test_img);
+    try std.testing.expect(vlfs_disk.attach(VlfsTestDiskRw.source(&vlfs_test_img)));
+    const flags = MODE_WRITE | MODE_CREATE | MODE_EXCLUSIVE;
+    const path = "/disk/STAGE";
+    for ([_]u32{ MODE_EXCLUSIVE, MODE_WRITE | MODE_EXCLUSIVE, flags | MODE_DIR, flags | MODE_APPEND, flags | MODE_READ, flags | 64 }) |bad|
+        try std.testing.expectEqual(@as(i64, -1), open(0, path, bad));
+    try std.testing.expectEqual(@as(i64, -1), open(0, "/dev/tty", flags));
+    try std.testing.expectEqual(@as(i64, -7), open(0, "/host/OWNERS.TXT", flags));
+    defer trust.init();
+    _ = trust.load("#v1\nprotected\t600\t0\tsecret\n");
+    try std.testing.expectEqual(@as(i64, -7), open(0, "/host/protected", flags));
+    const fd = open(0, path, flags);
+    try std.testing.expect(fd >= 0);
+    try std.testing.expectEqual(@as(i64, 3), write(0, @intCast(fd), "a\x00b"));
+    for (0..16) |_| try std.testing.expectEqual(@as(i64, -9), open(0, path, flags));
+    try std.testing.expectEqual(@as(i64, 0), close(0, @intCast(fd)));
+    const reader = open(0, path, MODE_READ);
+    try std.testing.expect(reader >= 0);
+    defer _ = close(0, @intCast(reader));
+    var buf: [4]u8 = undefined;
+    try std.testing.expectEqual(@as(i64, 3), read(0, @intCast(reader), &buf));
+    try std.testing.expectEqualSlices(u8, "a\x00b", buf[0..3]);
 }
 
 test "file_table: contained write-open on writable /disk mints a write handle (issue #2375)" {

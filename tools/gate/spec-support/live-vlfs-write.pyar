@@ -1,5 +1,5 @@
 # vgate-python-archive v1
-# unit setup-01 lines=50
+# unit setup-01 lines=55
 import os
 from pathlib import Path
 # Rebuild the golden empty 16 MiB VLFS image from its .regions description
@@ -50,6 +50,11 @@ if not os.path.exists(files):
     sys.exit("GOFILES.ELF missing (expected " + files + ") - build it first: "
              "bash tools/go/build-files.sh")
 shutil.copy(files, os.path.join(share, "GOFILES.ELF"))
+shutil.copy(".build/go/GOSELF.ELF", share)
+fuse = Path(os.environ["RUN_DIR"], "fuse")
+fuse.mkdir()
+shutil.copy(".build/go/GOSELF.ELF", fuse)
+shutil.copy(Path(os.environ["RUN_DIR"], "vlfs.img"), fuse.parent / "exclusive.img")
 # end setup-01
 # unit assert-A-python-01 lines=24
 import os, re, sys

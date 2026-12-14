@@ -204,8 +204,17 @@ vgate_assert app serial-absent 'logview: B '
 vgate_assert app serial-absent 'gap app='
 vgate_assert app python-archive tools/gate/spec-support/go-selftest.pyar assert-app-python-01
 
-vgate_run grep -- --script '$RUN_DIR/log-grep.txt' \
-    --script2 '$RUN_DIR/log-filter-producers.txt' --script2-after 'logview: ready text' \
+# Match A on the initial poll, then follow B. Starting both producers
+# in sequence after ready can consume the entire six-poll window.
+vgate_file log-grep-a.txt <<'EOF'
+exec -u0 LOGFIX.ELF A 4 4
+EOF
+vgate_file log-grep-b.txt <<'EOF'
+exec -u0 LOGFIX.ELF B 4 4
+EOF
+vgate_run grep -- --script '$RUN_DIR/log-grep-a.txt' \
+    --script2 '$RUN_DIR/log-grep.txt' --script2-after 'logfix: done app=A count=4' \
+    --script3 '$RUN_DIR/log-grep-b.txt' --script3-after 'logview: ready text' \
     --script-expect 'logview: done' --timeout 45
 vgate_assert grep serial-contains 'logview: A 3 W net line=000003'
 vgate_assert grep serial-contains 'logview: B 3 W net line=000003'

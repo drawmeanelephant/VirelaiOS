@@ -276,13 +276,17 @@ export fn b3_main() noreturn {
     say("b3: starting\n");
     const root = "/host/content";
     const first = call(meta.stat_op, root, "");
-    if (first == -4) {
+    if (first == 0 and value.identity.filesystem == meta.legacy_share_epoch) {
+        // M134a: CVC has path facts but no object identity or pins.
+        check(value.version == 1 and value.kind == .directory and value.identity.inode == 0);
+        check(call(meta.stat_op, root, "a/b/page.md") == 0);
+        check(value.kind == .file and value.size == 4 and value.identity.inode == 0);
         checkpoint = "legacy unsupported";
         check(call(meta.identity_op, root, "") == -4);
         check(call(meta.read_open_op, root, "a/b/page.md") == -4);
         check(call(meta.write_open_op, root, "a/b/page.md") == -4);
         check(call(meta.dir_open_op, root, "") == -4);
-        say("b3: legacy explicitly unsupported operations=5\n");
+        say("b3: legacy path stat no inode; unsupported operations=4\n");
         checkpoint = "B5 legacy unsupported";
         check(call(meta.pin_open_op, "/host/PUB", "") == -4);
         const fd = svc(23, .{ @intFromPtr("/host/PUB/out/old.html"), 22, 1, 0, 0, 0 });

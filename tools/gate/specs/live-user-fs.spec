@@ -10,7 +10,8 @@
 # the expected tree, untouched refusals and reclaimed pins.
 
 vgate_name live-user-fs "userland storage ABI & utilities on VZ"
-vgate_share arm
+# CVC masks VirtioFS for bulk lookup if both devices are attached.
+vgate_share per-run
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_repeat 1 PAIRS
 
@@ -40,8 +41,8 @@ procs
 echo done-user-fs-read
 EOF
 
-vgate_run A -- --script '$RUN_DIR/script-A.txt' --script-after 'tasks user-el0 exited status=7' --script2 '$RUN_DIR/script-A2.txt' --script2-after 'tasks user-exec exited status=0' --script-expect 'done-user-fs-write' --timeout 60
-vgate_run B -- --display --screen '$RUN_DIR/screen' --via-virtio --script '$RUN_DIR/script-B.txt' --script-after 'tasks user-el0 exited status=7' --script2 '$RUN_DIR/script-B2.txt' --script2-after 'tasks user-exec exited status=0' --input-chords 'q' --input-chords-after 'gofiles: ready' --script3 '$RUN_DIR/script-B3.txt' --script3-after 'gofiles OK' --script-expect 'done-user-fs-read' --timeout 120
+vgate_run A -- --cvc-file '$RUN_DIR/share' --script '$RUN_DIR/script-A.txt' --script-after 'tasks user-el0 exited status=7' --script2 '$RUN_DIR/script-A2.txt' --script2-after 'tasks user-exec exited status=0' --script-expect 'done-user-fs-write' --timeout 60
+vgate_run B -- --cvc-file '$RUN_DIR/share' --display --screen '$RUN_DIR/screen' --via-virtio --script '$RUN_DIR/script-B.txt' --script-after 'tasks user-el0 exited status=7' --script2 '$RUN_DIR/script-B2.txt' --script2-after 'tasks user-exec exited status=0' --input-chords 'q' --input-chords-after 'gofiles: ready' --script3 '$RUN_DIR/script-B3.txt' --script3-after 'gofiles OK' --script-expect 'done-user-fs-read' --timeout 120
 
 vgate_file script-streams.txt <<'EOF'
 pages
@@ -53,7 +54,9 @@ procs
 syscalls
 echo done-user-fs-streams
 EOF
-vgate_run streams -- --script '$RUN_DIR/script-streams.txt' --script-after 'tasks user-el0 reaped' --script2 '$RUN_DIR/script-streams-after.txt' --script2-after 'b1: streams done' --script2-delay 1 --script-expect 'done-user-fs-streams' --timeout 90
+vgate_run streams -- --cvc-file '$RUN_DIR/share' --script '$RUN_DIR/script-streams.txt' --script-after 'tasks user-el0 reaped' --script2 '$RUN_DIR/script-streams-after.txt' --script2-after 'tasks user-exec reaped' --script2-delay 1 --script-expect 'done-user-fs-streams' --timeout 90
+vgate_assert streams serial-exact 'tasks user-exec reaped' 5
+vgate_assert streams serial-absent 'serial: line-dropped'
 vgate_assert streams serial-contains 'b1: streams done'
 vgate_assert streams serial-absent 'b1: FAIL'
 vgate_assert streams serial-absent '[EXC] parking'
@@ -101,8 +104,6 @@ echo done-b2
 EOF
 
 vgate_run b2-legacy -- --cvc-file '$RUN_DIR/b2-legacy-share' --script '$RUN_DIR/b2-start.txt' --script-after 'tasks user-el0 reaped' --script2 '$RUN_DIR/b2-after.txt' --script2-after 'tasks user-exec reaped' --script-expect 'done-b2' --timeout 120
-# VirtioFS wins backend selection when both devices exist. Stage an
-# independent identical share; the harness still owns the legacy device.
 vgate_run b2-virtiofs -- --virtio-fs '$RUN_DIR/virtio-share' --script '$RUN_DIR/b2-start.txt' --script-after 'tasks user-el0 reaped' --script2 '$RUN_DIR/b2-after.txt' --script2-after 'tasks user-exec reaped' --script-expect 'done-b2' --timeout 120
 
 vgate_assert b2-legacy serial-exact 'b2: lossless count=40 pages=6 eof=1' 1
@@ -283,7 +284,7 @@ EOF
 
 vgate_setup_python_archive tools/gate/spec-support/live-user-fs.pyar setup-03
 
-vgate_run publish-legacy -- --script '$RUN_DIR/script-publish.txt' \
+vgate_run publish-legacy -- --cvc-file '$RUN_DIR/share' --script '$RUN_DIR/script-publish.txt' \
     --script-after 'tasks user-el0 exited status=7' \
     --script2 '$RUN_DIR/script-publish-done.txt' \
     --script2-after 'tasks user-exec exited status=0' \
@@ -340,7 +341,7 @@ echo done-b3
 EOF
 vgate_run b3-legacy -- --cvc-file '$RUN_DIR/b3-legacy' --script '$RUN_DIR/b3-start.txt' --script-after 'tasks user-el0 reaped' --script2 '$RUN_DIR/b3-after.txt' --script2-after 'tasks user-exec reaped' --script-expect 'done-b3' --timeout 120
 vgate_run b3-virtiofs -- --virtio-fs '$RUN_DIR/b3-virtiofs' --script '$RUN_DIR/b3-start.txt' --script-after 'tasks user-el0 reaped' --script2 '$RUN_DIR/b3-after.txt' --script2-after 'tasks user-exec reaped' --script-expect 'done-b3' --timeout 120
-vgate_assert b3-legacy serial-exact 'b3: legacy explicitly unsupported operations=5' 1
+vgate_assert b3-legacy serial-exact 'b3: legacy path stat no inode; unsupported operations=4' 1
 vgate_assert b3-legacy serial-exact 'b5: legacy explicitly unsupported pin=1 path-fd=1 unbound=1' 1
 vgate_assert b3-legacy serial-absent 'b3: FAIL'
 vgate_assert b3-legacy serial-absent '[EXC]'
@@ -390,7 +391,7 @@ vgate_run sdk-legacy -- --cvc-file '$RUN_DIR/sdk-legacy' --script '$RUN_DIR/sdk-
 vgate_run sdk-virtiofs -- --virtio-fs '$RUN_DIR/sdk-virtiofs' --script '$RUN_DIR/sdk-virtiofs.txt' --script-after 'tasks user-el0 reaped' --script2 '$RUN_DIR/sdk-after.txt' --script2-after 'tasks user-exec reaped' --script-expect 'done-zig-fs' --timeout 120
 vgate_run sdk-bounds -- --virtio-fs '$RUN_DIR/sdk-virtiofs' --script '$RUN_DIR/sdk-bounds.txt' --script-after 'tasks user-el0 reaped' --script2 '$RUN_DIR/sdk-after.txt' --script2-after 'tasks user-exec reaped' --script-expect 'done-zig-fs' --timeout 120
 vgate_run sdk-over -- --virtio-fs '$RUN_DIR/sdk-virtiofs' --script '$RUN_DIR/sdk-over.txt' --script-after 'tasks user-el0 reaped' --script2 '$RUN_DIR/sdk-after.txt' --script2-after 'tasks user-exec reaped' --script-expect 'done-zig-fs' --timeout 120
-vgate_assert sdk-legacy serial-contains 'zig-fs: legacy unsupported=8 no leaked records'
+vgate_assert sdk-legacy serial-contains 'zig-fs: legacy zero inode rejected; unsupported=7 no leaked records'
 vgate_assert sdk-legacy serial-contains 'zig-fs: publications=2 failure-preservation refusals=8'
 vgate_assert sdk-legacy serial-contains 'zig-fs: PASS'
 vgate_assert sdk-legacy serial-absent 'zig-fs: FAIL'
@@ -398,7 +399,7 @@ vgate_assert sdk-legacy serial-absent '[EXC]'
 vgate_assert sdk-legacy python-archive tools/gate/spec-support/live-user-fs.pyar assert-sdk-legacy-python-01
 vgate_assert sdk-virtiofs serial-contains 'zig-fs: rich rows=24 pages=4 long-names=3 identities=stable'
 vgate_assert sdk-virtiofs serial-contains 'zig-fs: nofollow and guest permissions refused=15'
-vgate_assert sdk-virtiofs serial-contains 'zig-fs: pinned reads/writes/fd-metadata survive replacement; File.stat refused'
+vgate_assert sdk-virtiofs serial-contains 'zig-fs: pinned reads/fd-metadata survive; rebound mutations refused; writes resume after restore; File.stat refused'
 vgate_assert sdk-virtiofs serial-contains 'zig-fs: pinned publication staged=4 swapped parked-removed stale-refusals=2'
 vgate_assert sdk-virtiofs serial-contains 'zig-fs: pinned atomic replace; names symlinks and ACLs refused=11'
 vgate_assert sdk-virtiofs serial-contains 'zig-fs: resources=8 overflow refused finish-cursors=4'

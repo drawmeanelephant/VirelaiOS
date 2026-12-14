@@ -9,6 +9,7 @@ header is WHAT + WHY in ≤15 lines.
 vgate_name NAME [DESCRIPTION]      # required; evidence files are NAME-*
 vgate_share none|arm|seed          # custom-virtio share (default none)
                                    #   arm-virtiofs|seed-virtiofs for standard VZ VirtioFS
+                                   #   per-run prepares $RUN_DIR/share without attaching it
 vgate_fmt PATH...                  # default: boot/src/*.zig kernel/src/*.zig
                                    #   user/src/*.zig build.zig
 vgate_runner_flags FLAGS...        # extra swift build flags (e.g. -Xswiftc -DSPIKE)
@@ -157,7 +158,8 @@ Rules:
   through `vgate_file`/`vgate_setup_python` (`$RUN_DIR` env) or the
   `FILE`/`FIXTURE` operands (resolved under `$RUN_DIR`).
 - The `share-*` kinds read the **armed share** (`vgate_share arm|seed` or
-  `arm-virtiofs|seed-virtiofs`),
+  `arm-virtiofs|seed-virtiofs`, or `per-run` with exactly one explicit
+  `--cvc-file` or `--virtio-fs` directory under `$RUN_DIR` per cold leg),
   which is what makes them differ from the `capture-*` kinds (those read
   `$RUN_DIR` files a client hook wrote). Both fail closed: a share that was
   never armed, a `RELPATH` that is not there, or a mismatch are all FAILs,

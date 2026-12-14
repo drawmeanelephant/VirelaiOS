@@ -1211,16 +1211,17 @@ fn name_request(header: usize, name: []const u8, out: []u8) metadata.Error![]con
 /// LOOKUP and immediately FORGET: classifies an entry without consuming a
 /// ledger row. The classification is advisory; the mutation acts by name.
 fn probe_locked(parent: u64, name: []const u8) metadata.Error!metadata.Metadata {
+    const entry = try transient_lookup_locked(parent, name);
+    defer forget_locked(entry.node);
+    return entry.metadata;
+}
+
+fn transient_lookup_locked(parent: u64, name: []const u8) metadata.Error!metadata.Lookup {
     var input: [directory.name_max + 1]u8 = undefined;
     const request = try name_request(0, name, &input);
     const reply = transact(fuse_lookup, parent, request) orelse return metadata_failure();
-    if (reply.len >= 8 and read64(reply, 0) != 0) {
-        const node = read64(reply, 0);
-        const decoded = metadata.decodeFuseLookup(mount_identity, reply);
-        forget_locked(node);
-        return (try decoded).metadata;
-    }
-    return error.InvalidMetadata;
+    errdefer if (reply.len >= 8 and read64(reply, 0) != 0) forget_locked(read64(reply, 0));
+    return metadata.decodeFuseLookup(mount_identity, reply);
 }
 
 fn release_fuse_handle_locked(node: u64, fuse_handle: u64) void {
@@ -1983,6 +1984,29 @@ test "B5 backend: create falls back to exclusive MKNOD then opens the new node" 
     try std.testing.expectEqual(@as(usize, 0), S.transient_pins());
 }
 
+test "exclusive path create releases transient lookups and never reopens residue" {
+    const S = B5Backend.S;
+    S.start();
+    defer S.stop();
+    var h: u16 = 0;
+    var created: ?metadata.FileIdentity = null;
+    const path = "content/a/stage";
+    S.fail_opcode = fuse_open;
+    S.fail_errno = -13;
+    try std.testing.expectEqual(st_access, createExclusive(path, &h, &created));
+    try std.testing.expect(created != null and S.exists(3, "stage"));
+    S.fail_opcode = 0;
+    try std.testing.expectEqual(st_exists, createExclusive(path, &h, &created));
+    try std.testing.expect(created == null and S.opens == 0);
+    try std.testing.expectEqual(st_ok, createExclusive("content/a/next", &h, &created));
+    try std.testing.expectEqual(@as(u16, 1), h);
+    try std.testing.expectEqual(st_ok, close(h));
+    try std.testing.expectEqual(@as(usize, 0), S.pins);
+    S.swapped = true;
+    try std.testing.expect(createExclusive("content/a/other", &h, &created) != st_ok);
+    try std.testing.expect(!S.exists(3, "other"));
+}
+
 test "B5 backend: full handle table or identity ledger refuses before any mutation" {
     const S = B5Backend.S;
     S.start();
@@ -2446,18 +2470,12 @@ fn find_handle(id: u16) ?*FileHandle {
     return handle;
 }
 
-fn ensure_created(path: []const u8, created: *?metadata.FileIdentity) u8 {
-    created.* = null;
-    if (resolve_path(path) != null) return st_ok;
-    const parent = resolve_parent(path) orelse return status_from_error();
-    var input: [16 + max_path]u8 = @as([(16 + max_path)]u8, @splat(@as(u8, 0)));
+fn mknod_file(parent: u64, name: []const u8, created: *?metadata.FileIdentity, new_node: ?*u64) u8 {
+    var input: [16 + directory.name_max + 1]u8 = undefined;
+    const request = name_request(16, name, &input) catch return st_host_error;
     write32(&input, 0, file_type_regular | 0o644);
-    write32(&input, 4, 0);
-    write32(&input, 8, 0);
-    write32(&input, 12, 0);
-    @memcpy(input[16..][0..parent.name.len], parent.name);
-    input[16 + parent.name.len] = 0;
-    const reply = transact(fuse_mknod, parent.parent, input[0 .. 17 + parent.name.len]) orelse return status_from_error();
+    const reply = transact(fuse_mknod, parent, request) orelse return status_from_error();
+    cache_clear();
     // MKNOD's fuse_entry_out is the only mutation-time proof this path
     // ever receives. Keep it as evidence without changing the legacy
     // resolve-after-create behavior; malformed evidence means no audit
@@ -2468,8 +2486,52 @@ fn ensure_created(path: []const u8, created: *?metadata.FileIdentity) u8 {
             .inode = entry.metadata.identity.inode,
             .generation = entry.generation,
         };
-    } else |_| {}
-    cache_clear();
+        if (new_node) |node| {
+            if (entry.metadata.kind != .file) {
+                forget_locked(entry.node);
+                return st_host_error;
+            }
+            node.* = entry.node;
+        }
+    } else |_| {
+        if (new_node != null) {
+            if (reply.len >= 8 and read64(reply, 0) != 0) forget_locked(read64(reply, 0));
+            return st_host_error;
+        }
+    }
+    return st_ok;
+}
+
+/// MKNOD arbitrates the leaf. Open only its returned node, never a
+/// replacement found by looking the name up again.
+pub fn createExclusive(path: []const u8, out_handle: *u16, created: *?metadata.FileIdentity) u8 {
+    created.* = null;
+    if (!available()) return st_host_error;
+    const saved = fs_lock.lock();
+    defer fs_lock.unlock(saved);
+    const slot = free_handle_locked() catch return st_handle;
+    // Walk fresh parents without the pinned-identity ledger or its depth cap.
+    var parent: u64 = root_nodeid;
+    defer forget_locked(parent);
+    var parts = std.mem.splitScalar(u8, path, '/');
+    var leaf = parts.first();
+    while (parts.next()) |next| {
+        const entry = transient_lookup_locked(parent, leaf) catch return status_from_error();
+        forget_locked(parent);
+        parent = entry.node;
+        if (entry.metadata.kind != .directory) return st_host_error;
+        leaf = next;
+    }
+    var node: u64 = undefined;
+    const status = mknod_file(parent, leaf, created, &node);
+    if (status != st_ok) return status;
+    defer forget_locked(node);
+    var input: [8]u8 = @splat(0);
+    write32(&input, 0, open_write_only);
+    const reply = transact(fuse_open, node, &input) orelse return status_from_error();
+    if (reply.len < 16) return st_host_error;
+    handles[slot] = .{ .nodeid = node, .fuse_handle = read64(reply, 0), .valid = true };
+    out_handle.* = @intCast(slot + 1);
     return st_ok;
 }
 
@@ -2510,8 +2572,9 @@ pub fn openCreateIdentity(raw_path: []const u8, flags: u8, out_handle: *u16, cre
     const saved = fs_lock.lock();
     defer fs_lock.unlock(saved);
 
-    if ((flags & 1) != 0) {
-        const status = ensure_created(raw_path, created);
+    if ((flags & 1) != 0 and resolve_path(raw_path) == null) {
+        const parent = resolve_parent(raw_path) orelse return status_from_error();
+        const status = mknod_file(parent.parent, parent.name, created, null);
         if (status != st_ok) return status;
     }
     const node = resolve_path(raw_path) orelse return status_from_error();

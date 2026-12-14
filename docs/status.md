@@ -19,16 +19,16 @@
   actionable comms (indexes #4092, #4097, #4102, #4108, #4112, #4117).
 - **Boot shape:** terminal-first landed in #4143. A fresh Go-seat session
   opens Terminal; Desktop and Apps remain discoverable from it.
-- **Active wave:** none open. The tracker is authoritative for the next index.
 - **Held/skipped exceptions:** M150 was skipped; M174 became M211, M175
   became M212; M176 remains owner-held because CI runner hardware is an
   owner decision (#3021).
 
 ## Active arcs
 
-Snapshot at the 2026-12-11 bookkeeping pass: no active arcs. The M222–M227
-indexes closed after every sub-card landed; `gh issue list --state open` is
-the live view for whatever opens next.
+- M235 #4208 — Files paste and rename
+- M236 #4211 — Reconcile generated files after merges
+- M237 #4214 — VZ reports and Swift CI
+- M238 #4215 — Preserve neighboring files during atomic saves
 
 ## Milestone ledger
 

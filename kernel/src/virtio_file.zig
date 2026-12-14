@@ -137,6 +137,7 @@ pub const op_replace: u8 = 0x10;
 // status 4, and the kernel maps that to the NAMED `.unsupported`,
 // never a number.
 pub const op_statfs: u8 = 0x11;
+pub const op_create_exclusive: u8 = 0x12;
 
 pub const st_ok: u8 = 0;
 pub const st_not_found: u8 = 1;
@@ -1352,6 +1353,25 @@ pub fn open(raw_path: []const u8, flags: u8, out_handle: *u16) u8 {
     return openCreateIdentity(raw_path, flags, out_handle, &created);
 }
 
+/// Old servers ignore unknown OPEN flags. A distinct operation fails closed.
+pub fn createExclusive(raw_path: []const u8, out_handle: *u16, created: *?metadata.FileIdentity) u8 {
+    out_handle.* = 0;
+    created.* = null;
+    const path = clean_path(raw_path);
+    if (prefer_fuse()) return virtio_fs.createExclusive(path, out_handle, created);
+    if (!cvc_file_armed()) return st_host_error;
+    // Keep this caller's result private after exchange releases the queue lock.
+    var reply: [reply_hdr_len + handle_len]u8 = .{ st_host_error, 0, 0, 0, 0 };
+    const n = exchange(op_create_exclusive, 0, path, &reply) orelse return st_host_error;
+    const rep = decode_reply(reply[0..n]);
+    if (rep.status != st_ok) return rep.status;
+    if (rep.clamped or rep.data.len != handle_len) return st_host_error;
+    const handle = read_le_u16(rep.data, 0);
+    if (handle >= max_file_handles) return st_host_error;
+    out_handle.* = handle;
+    return st_ok;
+}
+
 /// OPEN plus mutation-time identity when the active backend proves it.
 /// The legacy channel never does; its STAT shape has no object generation,
 /// so `created` remains null there by design (ADR 0062 D3b).
@@ -2339,6 +2359,19 @@ fn disarm_test_transport() void {
     virtio_custom.cv_notify = 0;
     virtio_custom.cv_rings[virtio_custom.file_qidx].armed = false;
     virtio_custom.used_len = 0;
+}
+
+test "exclusive creation sends one distinct request even on old-peer host error" {
+    const head = arm_test_transport();
+    defer disarm_test_transport();
+    const r = &virtio_custom.cv_rings[virtio_custom.file_qidx];
+    r.used.ring[0] = .{ .id = head, .len = reply_hdr_len };
+    r.used.idx = 1;
+    var handle: u16 = 0;
+    var created: ?metadata.FileIdentity = null;
+    try std.testing.expectEqual(st_host_error, createExclusive("stage", &handle, &created));
+    try std.testing.expectEqualSlices(u8, "\x12\x00\x05\x00stage", vf_req_buf[0..9]);
+    try std.testing.expectEqual(@as(u16, 1), r.avail.idx);
 }
 
 test "virtio_file: M97d-F1 (#2087) — a lying used-ring reply length is clamped at the exchange" {

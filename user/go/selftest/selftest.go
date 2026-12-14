@@ -1146,7 +1146,7 @@ func secretAdminProbe() {
 
 // secretAdminVerdict drives the whole slot-96 surface as uid_system:
 // ask → list → commit → slot-70 read-back → status, then the refusals
-// (oversized, foreign-uid, store cap) and the decline gesture. The
+// (oversized, store cap) and the decline gesture. The
 // receipt line is deterministic for the spec's share-equals.
 func secretAdminVerdict(s *syscalls) (string, error) {
 	uid, _, ok := s.principal()
@@ -1199,8 +1199,8 @@ func secretAdminVerdict(s *syscalls) (string, error) {
 	if st := s.secretStatus(uint32(id)); st != vi.SecretAskCommitted {
 		return "", errors.New("status=" + vi.Itoa64(st) + " want committed")
 	}
-	// Refusals: oversized, foreign-uid, the 8-entry cap, then the
-	// decline gesture on a second staged ask.
+	// The clean gate store has st-admin, then the seat entry below.
+	// Require every remaining slot before checking the first overflow.
 	big := strings.Repeat("v", 70)
 	if rc := s.secretSet("k	0	" + big); rc != -vi.ErrEINVAL {
 		return "", errors.New("oversized set rc=" + vi.Itoa64(rc))
@@ -1208,8 +1208,8 @@ func secretAdminVerdict(s *syscalls) (string, error) {
 	if rc := s.secretSet("k	1000	v"); rc != 0 {
 		return "", errors.New("seat set rc=" + vi.Itoa64(rc))
 	}
-	for i := 1; i <= 8; i++ {
-		if rc := s.secretSet("fill" + vi.Itoa64(int64(i)) + "	0	v"); rc != 0 && rc != -vi.ErrENOSPC {
+	for i := 1; i <= vi.SecretEntriesMax-2; i++ {
+		if rc := s.secretSet("fill" + vi.Itoa64(int64(i)) + "	0	v"); rc != 0 {
 			return "", errors.New("fill rc=" + vi.Itoa64(rc))
 		}
 	}

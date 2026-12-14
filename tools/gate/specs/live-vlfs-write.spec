@@ -10,11 +10,8 @@
 # granularity, not crash-ordered replay; the kill gate owns that proof.
 
 vgate_name live-vlfs-write "M100d (#2309) class-B: journaled write->flush->readback->remount on VZ"
-# M188b (#3187): the armed share exists for leg D's `exec GOSH.ELF`
-# principals — exec loads the program off the host file channel, which a
-# share-less boot does not have. Legs A–C's device shape is unchanged
-# (the empty armed share mounts /host but nothing on it runs).
-vgate_share arm
+# Select the share per leg: a globally armed CVC would mask virtio-fs.
+vgate_share none
 # The custom-virtio share channel needs the SPIKE runner build — the same
 # declaration every share-arming spec makes (go-fileman, go-agentd).
 vgate_runner_flags -Xswiftc -DSPIKE
@@ -46,9 +43,9 @@ vf ls /disk
 echo vlfs-write-b-done
 EOF
 
-vgate_run A -- --data-disk '$RUN_DIR/vlfs.img' --script '$RUN_DIR/script-A.txt' --script-expect 'vlfs-write-a-done' --timeout 90
+vgate_run A -- --cvc-file '$RUN_DIR/share' --data-disk '$RUN_DIR/vlfs.img' --script '$RUN_DIR/script-A.txt' --script-expect 'vlfs-write-a-done' --timeout 90
 # warm-cold: B (f) reads files leg A wrote into the shared vlfs.img — a prior leg's side effects (ADR 0059 D7(f)); the image is outside the bundle so warm isolation never carries it
-vgate_run B -- --data-disk '$RUN_DIR/vlfs.img' --script '$RUN_DIR/script-B.txt' --script-expect 'vlfs-write-b-done' --timeout 180
+vgate_run B -- --cvc-file '$RUN_DIR/share' --data-disk '$RUN_DIR/vlfs.img' --script '$RUN_DIR/script-B.txt' --script-expect 'vlfs-write-b-done' --timeout 180
 
 vgate_assert A output-contains 'data-disk: ENABLED'
 vgate_assert A serial-contains 'vlfs: mounted /disk'
@@ -76,7 +73,7 @@ vf cat /disk/GATE.TXT
 echo vlfs-corrupt-refusal-done
 EOF
 
-vgate_run C -- --data-disk '$RUN_DIR/corrupt.img' --script '$RUN_DIR/script-C.txt' --script-expect 'vlfs-corrupt-refusal-done' --timeout 90
+vgate_run C -- --cvc-file '$RUN_DIR/share' --data-disk '$RUN_DIR/corrupt.img' --script '$RUN_DIR/script-C.txt' --script-expect 'vlfs-corrupt-refusal-done' --timeout 90
 
 vgate_assert C output-contains 'data-disk: ENABLED'
 vgate_assert C serial-contains 'vlfs: mount refused check=inode_checksum'
@@ -102,7 +99,7 @@ vgate_file script-D3.txt <<'EOS'
 exec -u2000 GOSH.ELF -c "cat /disk/AGENT.TXT; echo owner-read-done"
 exec -u0 GOFILES.ELF vol
 EOS
-vgate_run D -- --data-disk '$RUN_DIR/vlfs.img' --script '$RUN_DIR/script-D.txt' --script2 '$RUN_DIR/script-D2.txt' --script2-after 'owner-write-done' --script3 '$RUN_DIR/script-D3.txt' --script3-after 'user-attempts-done' --script-expect 'gofiles: vol create=' --timeout 90
+vgate_run D -- --cvc-file '$RUN_DIR/share' --data-disk '$RUN_DIR/vlfs.img' --script '$RUN_DIR/script-D.txt' --script2 '$RUN_DIR/script-D2.txt' --script2-after 'owner-write-done' --script3 '$RUN_DIR/script-D3.txt' --script3-after 'user-attempts-done' --script-expect 'gofiles: vol create=' --timeout 90
 vgate_assert D output-contains 'data-disk: ENABLED'
 vgate_assert D serial-contains 'vlfs: mounted /disk'
 vgate_assert D serial-contains 'owner-write-done'
@@ -113,3 +110,16 @@ vgate_assert D serial-contains 'user-attempts-done'
 vgate_assert D serial-contains 'owner-read-done'
 vgate_assert D serial-contains 'gofiles: vol disk mounted vlfs rw'
 vgate_assert D serial-contains 'gofiles: vol create=mkfs.vlfs--seal unlock=boot-passphrase-prompt'
+
+vgate_file exclusive.txt <<'EOF'
+exec GOSELF.ELF --exclusive-disk
+EOF
+vgate_file exclusive-fuse.txt <<'EOF'
+exec GOSELF.ELF --exclusive
+EOF
+vgate_run exclusive -- --cvc-file '$RUN_DIR/share' --data-disk '$RUN_DIR/exclusive.img' --script '$RUN_DIR/exclusive.txt' --script-after 'tasks user-el0 reaped' --script-expect 'exclusive: done' --timeout 90
+vgate_assert exclusive serial-contains 'exclusive: /host/ one winner, exact residue, depth 8 path 512'
+vgate_assert exclusive serial-contains 'exclusive: /disk/ one winner, exact residue, depth 8 path 512'
+vgate_run exclusive-fuse -- --virtio-fs '$RUN_DIR/fuse' --script '$RUN_DIR/exclusive-fuse.txt' --script-after 'tasks user-el0 reaped' --script-expect 'exclusive: done' --timeout 90
+vgate_assert exclusive-fuse serial-contains 'virtio-fs: ready did=0x105a'
+vgate_assert exclusive-fuse serial-contains 'exclusive: /host/ one winner, exact residue, depth 8 path 512'

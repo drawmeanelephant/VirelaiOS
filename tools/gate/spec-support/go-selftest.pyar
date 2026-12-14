@@ -1,5 +1,5 @@
 # vgate-python-archive v1
-# unit setup-01 lines=46
+# unit setup-01 lines=48
 import os, shutil, sys, time
 rd = os.environ["RUN_DIR"]
 with open(os.path.join(rd, "host-epoch-start.txt"), "w") as fh:
@@ -10,6 +10,8 @@ if not os.path.exists(src):
     sys.exit("GOSELF.ELF missing (expected " + src + ") - build it first: "
              "bash tools/go/build-goself.sh")
 shutil.copy(src, os.path.join(share, "GOSELF.ELF"))
+for name in ("LOGVIEW.ELF", "LOGFIX.ELF"):
+    shutil.copy(os.path.join(".build", "go", name), os.path.join(share, name))
 st = os.path.join(share, "SELFTEST")
 for d in ("IN", "OUT"):
     os.makedirs(os.path.join(st, d), exist_ok=True)
@@ -706,17 +708,9 @@ print("capture leg: ready=%s outcome=%s" %
       (ready, "captured=%s nonzero=%s" % (captured, nonzero) if captured
        else "refused=" + refused))
 # end assert-01-python-02
-# unit assert-01-python-03 lines=14
+# unit assert-01-python-03 lines=6
 import os, shutil
 share = os.environ["VG_SHARE"]
-for name in ("LOGVIEW", "LOGFIX"):
-    src = ".build/go/" + name + ".ELF"
-    if os.path.isfile(src):
-        shutil.copy(src, os.path.join(share, name + ".ELF"))
-    else:
-        # Fail-before on main: still boot and prove the filter/gap asserts red,
-        # rather than replacing their missing-program failure with setup exit.
-        print("M94f prerequisite absent: %s; exec and viewer asserts must fail" % src)
 shutil.rmtree(os.path.join(share, "APPLOG"), ignore_errors=True)
 os.mkdir(os.path.join(share, "APPLOG"))
 with open(os.path.join(share, "SETTINGS.TXT"), "w") as f:

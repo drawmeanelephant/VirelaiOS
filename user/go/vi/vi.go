@@ -563,6 +563,14 @@ func (f *Filler) Reset() { f.len = 0; f.curID = 0 }
 // Pending reports how many rects are queued.
 func (f *Filler) Pending() int { return f.len / FillRectSize }
 
+// FileCreateExclusive returns a writable handle only for a newly created
+// regular file. On failure the caller owns nothing and must not unlink path.
+// Never stage secret data: permissions apply to path, not a future target.
+func FileCreateExclusive(path string) (int64, int64) {
+	const modeExclusive = 0x0020
+	return FileOpen(path, ModeWrite|ModeCreate|modeExclusive)
+}
+
 // FileOpen opens path with the given mode flags. Returns (handle, result).
 func FileOpen(path string, flags uint32) (int64, int64) {
 	if path == "" {

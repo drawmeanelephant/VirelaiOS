@@ -26,11 +26,13 @@ def build(cache, work):
     hashes = {p: sdk.digest((sdk.ROOT / p).read_bytes()) for p in sources}
     env = {k: v for k, v in os.environ.items() if not k.startswith(("ZIG_", "NIX_"))
            and k not in ("LIBRARY_PATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH")}
+    # The EL0 exception frame does not preserve x18 across SDK calls.
+    cpu = sdk.LOCK["cpu"] + "+reserve_x18"
     command = [
         str(compiler / "zig"), "build-exe", str(sdk.ROOT / sources[0]),
         "--zig-lib-dir", str(compiler / "lib"),
         "--cache-dir", str(work / "local"), "--global-cache-dir", str(work / "global"),
-        "-target", sdk.LOCK["target"], "-mcpu", sdk.LOCK["cpu"], "-O", sdk.LOCK["optimize"],
+        "-target", sdk.LOCK["target"], "-mcpu", cpu, "-O", sdk.LOCK["optimize"],
         "-fsingle-threaded", "-fstrip", "-fno-PIE", "-fno-unwind-tables",
         "-fno-stack-check", "-fno-stack-protector", "-fentry=_start",
         "-T", str(sdk.ROOT / "tools/zig/guest.ld"),
@@ -48,7 +50,7 @@ def build(cache, work):
     provenance.update(source_sha256=hashes, artifact_sha256=sdk.digest(output.read_bytes()),
                       maximum_compiler_frame_bytes=max(frames.values()),
                       target=sdk.LOCK["target"], optimize=sdk.LOCK["optimize"],
-                      cpu=sdk.LOCK["cpu"])
+                      cpu=cpu)
     output.with_suffix(".BIN.json").write_text(json.dumps(provenance, sort_keys=True, indent=2) + "\n")
     (work / "stack-frames.json").write_text(json.dumps(frames, sort_keys=True, indent=2) + "\n")
     return output

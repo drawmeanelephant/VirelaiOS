@@ -91,7 +91,7 @@ vgate_name() {
     DIRTY="$(git status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
     vgate_write_report_header
 }
-vgate_share() { case "$1" in none|arm|seed|arm-virtiofs|seed-virtiofs) VGATE_SHARE="$1";; *) echo "vgate: bad share mode: $1" >&2; exit 2;; esac; }
+vgate_share() { case "$1" in none|arm|seed|arm-virtiofs|seed-virtiofs|per-run) VGATE_SHARE="$1";; *) echo "vgate: bad share mode: $1" >&2; exit 2;; esac; }
 vgate_fmt() { VGATE_FMT="$*"; }
 vgate_runner_flags() { VGATE_RUNNER_FLAGS="$*"; }
 vgate_repeat() { VGATE_REPEAT="$1"; VGATE_REPEAT_ENV="${2:-}"; }
@@ -532,6 +532,7 @@ for lease_port in "${VGATE_LEASES[@]}"; do
     esac
 done
 case "$VGATE_SHARE" in
+    per-run) gate_prepare_share ;;
     arm) gate_arm_share ;;
     seed) gate_seed_share ;;
     arm-virtiofs) gate_arm_virtiofs_share ;;
@@ -824,6 +825,20 @@ while [ "$n" -lt "$REPEAT" ]; do
         done
         set -- "${expanded[@]}"
         runner_args=("$@")
+        # Mixed-transport specs must never inherit an implicit CVC device.
+        # Bind share assertions to the single device this cold leg uses.
+        if [ "$VGATE_SHARE" = per-run ]; then
+            SHARE=""
+            for j in "${!runner_args[@]}"; do
+                case "${runner_args[$j]}" in
+                    --cvc-file|--virtio-fs)
+                        [ -z "$SHARE" ] || vgate_exit_runner_error "$tag: multiple per-run shares"
+                        SHARE="${runner_args[$((j+1))]:-}" ;;
+                esac
+            done
+            [ -z "$from_ckpt" ] && [ -d "$SHARE" ] && [[ "$SHARE" == "$RUN_DIR/"* ]] ||
+                vgate_exit_runner_error "$tag: per-run requires one cold share under RUN_DIR"
+        fi
         # ADR 0059 D2: a warm leg inherits its checkpoint's device shape —
         # resolve the checkpoint's flag vector now, RUN_DIR-expanded like
         # the leg's own.
