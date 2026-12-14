@@ -13,7 +13,7 @@
 // parsed and shape-checked before anything is published, the saved name is
 // derived from the archive's own root member (DragOffer has no filename
 // field), and the bytes land through a stage this publish alone owns plus the
-// kernel's atomic preserve-existing rename. Ownership is structural: the
+// kernel's atomic preserve-existing rename. Exclusive create grants ownership. The
 // stage name carries the kernel's own pid (vi.SelfPid) and this process's
 // sequence, so two live GOFILES processes cannot choose the same stage even
 // when their nonce and sequence coincide, and no hidden helper name is ever
@@ -66,14 +66,13 @@ const (
 // tests drive the REAL carryPublish over an in-memory share, so the sequence
 // under test is the shipped one (create the owned stage, write it whole,
 // sync, close, then the kernel's atomic non-replacing rename), never a
-// stand-in for it. They are the primitives, not a bundled WriteFileSafe
-// call: its delete-then-rename and hidden `~` helper are exactly what this
-// publisher must not have.
+// stand-in for it. vi.WriteFileNoOverwriteAny appends a suffix that would
+// exceed the entry limit for a maxNameLen destination.
 var (
 	carryListDir  = vi.ListDirAt
 	carryReadFile = func(path string, max int) ([]byte, int64) { return readHead(path, max) }
 	carryExists   = vi.FileExists
-	carryOpen     = vi.FileOpen
+	carryCreate   = vi.FileCreateExclusive
 	carryWriteAll = vi.FileWriteAll
 	carrySync     = vi.FileSync
 	carryClose    = vi.FileClose
@@ -87,12 +86,8 @@ var (
 // paddedSize rounds a body length up to the 512-byte archive block grid.
 func paddedSize(n uint64) uint64 { return (n + tarBlock - 1) &^ (tarBlock - 1) }
 
-// carryRandom32 mixes the guest CSPRNG into a stage's token. It is not the
-// ownership answer: the pid separates live processes and the per-process
-// sequence separates publishes. The nonce only keeps a dead process's
-// leftover stage from being mistaken for this process's next one. A host
-// build reports -ENOSYS to every device syscall, so host tests inject the
-// nonce through the carryStore; production stages never rely on it alone.
+// carryRandom32 reduces collisions with leftover stages after pid reuse.
+// Exclusive create protects those files even if the CSPRNG is unavailable.
 func carryRandom32() uint32 {
 	var b [4]byte
 	if n, err := vi.Random(b[:]); err == nil && n == len(b) {
@@ -460,42 +455,37 @@ func archiveName(root, dir string, list []vi.DirItem) (string, string) {
 // per PROCESS by construction: every GOFILES window is its own task.
 var carryStageSeq uint32
 
-// carryStageName renders one stage's owner. The pid half is the kernel's own
-// answer (vi.SelfPid), which no same-named sibling can spoof, so two live
-// GOFILES processes that happen to draw the same nonce and sequence still
-// own different names. Both fields are fixed-width hex: nothing is
-// abbreviated to make a long directory fit.
+// carryStageName separates live GOFILES processes even at identical tokens.
 func carryStageName(pid, token uint32) string {
 	return "~" + carryHex8(pid) + carryHex8(token)
 }
 
-// carryStagePath returns a staging path this publish alone owns. The stage
-// must be a sibling: the kernel's rename is same-directory only, so the
-// directory has to leave room for the slash and the full name inside
-// maxPath. A directory without that room refuses by path rather than
-// truncating the owner or picking a name another writer could also have
-// chosen. Without the kernel's own pid there is no structural separation
-// between live processes, so the publish refuses instead of guessing.
-func carryStagePath(dir, dest string) (string, int64) {
+// acquireCarryStage creates a sibling for the kernel's same-directory rename.
+// Only a successful exclusive create gives us a name we may clean up.
+func acquireCarryStage(dir, dest string) (string, uint32, int64) {
 	pid, ok := carrySelfPid()
 	if !ok {
-		return "", -vi.ErrENOSYS
+		return "", 0, -vi.ErrENOSYS
 	}
 	if len(dir)+1+carryStageNameLen > maxPath {
-		return "", -vi.ErrENAMETOOLONG
+		return "", 0, -vi.ErrENAMETOOLONG
 	}
 	for try := 0; try < carryStageTries; try++ {
 		carryStageSeq++
 		stage := dir + "/" + carryStageName(pid, carryNonce()+carryStageSeq*0x9e3779b1)
-		if stage == dest {
+		if strings.EqualFold(stage, dest) {
 			continue
 		}
-		if carryExists(stage) {
+		h, rc := carryCreate(stage)
+		if rc == vi.ErrFileExists {
 			continue
 		}
-		return stage, 0
+		if rc < 0 {
+			return "", 0, rc
+		}
+		return stage, uint32(h), 0
 	}
-	return "", -vi.ErrENOSPC
+	return "", 0, -vi.ErrENOSPC
 }
 
 // carryHex8 renders exactly eight lowercase hex digits without fmt.
@@ -522,29 +512,28 @@ func publishCarry(dest string, data []byte) int64 {
 	if slash <= 0 || slash == len(dest)-1 {
 		return -vi.ErrEINVAL
 	}
-	stage, rc := carryStagePath(dest[:slash], dest)
+	stage, h, rc := acquireCarryStage(dest[:slash], dest)
 	if rc < 0 {
 		return rc
 	}
-	h, rc := carryOpen(stage, vi.ModeWrite|vi.ModeCreate)
-	if rc < 0 {
-		return rc
-	}
-	n, wr := carryWriteAll(uint32(h), data)
+	n, wr := carryWriteAll(h, data)
 	if wr >= 0 && n != len(data) {
 		wr = -vi.ErrENOSPC
 	}
 	if wr >= 0 {
-		wr = carrySync(uint32(h))
+		wr = carrySync(h)
 	}
-	carryClose(uint32(h))
+	carryClose(h)
 	if wr < 0 {
 		_ = carryDelete(stage) // this publish's stage; dest was never touched
 		return wr
 	}
-	if rc := carryRename(stage, dest); rc < 0 {
-		_ = carryDelete(stage) // this publish's stage; dest was never touched
-		return rc
+	rc = carryRename(stage, dest)
+	switch rc {
+	case 0, -vi.ErrEINVAL, -vi.ErrEIO, vi.ErrFileNotFound:
+		// As in vi.publishFile, a lost reply can leave the old name reused.
+	default:
+		_ = carryDelete(stage)
 	}
-	return 0
+	return rc
 }
