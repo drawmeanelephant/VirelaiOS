@@ -207,10 +207,9 @@ func TestRailMenuPinDuplicateFocusVerbs(t *testing.T) {
 	if tabs.At(0).Pinned {
 		t.Fatal("unpin must clear the bit")
 	}
-	// Duplicate re-execs the target's bin — "App" -> binToken "App".
-	// Use a named title so the bin is a real executable name.
+	// Duplicate re-execs the target's bin.
 	tabs.CloseTab(4)
-	tabs.OpenTab(5, "Edit")
+	tabs.openTab(5, "Edit", "GOEDIT.ELF")
 	railMenuDuplicate(5)
 	if len(*execs) != 1 || (*execs)[0] != "GOEDIT.ELF" {
 		t.Fatalf("duplicate execs = %v want [GOEDIT.ELF]", *execs)

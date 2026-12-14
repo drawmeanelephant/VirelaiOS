@@ -91,6 +91,22 @@ func stripOf(si int) *TabStrip {
 	return &spaces[si].Strip
 }
 
+// A parked app can request its state before its space becomes active.
+func tabAcrossSpaces(id uint32) (*TabStrip, int) {
+	if i := tabs.index(id); i >= 0 {
+		return &tabs, i
+	}
+	for si := 0; si < spaceN; si++ {
+		if si != spaceCur {
+			s := stripOf(si)
+			if i := s.index(id); i >= 0 {
+				return s, i
+			}
+		}
+	}
+	return nil, -1
+}
+
 func spaceIndexByName(name string) int {
 	for i := 0; i < spaceN; i++ {
 		if spaces[i].Name == name {
@@ -327,15 +343,8 @@ func applySummonEmoji() bool {
 // otherwise a stale record would re-exec on the next boot. The live strip
 // is tried first so all existing close markers keep their timing.
 func closeTabAcrossSpaces(id uint32) bool {
-	if tabs.CloseTab(id) {
-		return true
-	}
-	for si := 0; si < spaceN; si++ {
-		if si != spaceCur && spaces[si].Strip.CloseTab(id) {
-			return true
-		}
-	}
-	return false
+	s, _ := tabAcrossSpaces(id)
+	return s != nil && s.CloseTab(id)
 }
 
 // ---------------------------------------------------------------------------
@@ -377,13 +386,12 @@ func applySpacesV2(raw []byte) (uint16, bool) {
 			firstSpace = si
 		}
 		s := &spaces[si].Strip
-		if !s.OpenTab(sessionIDBase+uint32(i), recs[i].Title) {
+		if !s.openTab(sessionIDBase+uint32(i), recs[i].Title, recs[i].Bin) {
 			resetSpaces()
 			tabs = TabStrip{}
 			return 0, false
 		}
 		j := s.count - 1
-		s.tabs[j].Bin = recs[i].Bin
 		s.tabs[j].Pinned = recs[i].Pinned
 		s.tabs[j].Frozen = recs[i].Frozen
 		s.tabs[j].State = recs[i].State

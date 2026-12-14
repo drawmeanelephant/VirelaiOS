@@ -114,17 +114,16 @@ func (s *TabStrip) sessionRows() TabStrip {
 		if t0.Bin == welcomeBin {
 			continue
 		}
-		if !out.OpenTab(t0.ID, t0.Title) {
+		if !out.openTab(t0.ID, t0.Title, t0.Bin) {
 			return TabStrip{}
 		}
 		j := out.count - 1
-		out.tabs[j].Bin = t0.Bin
 		out.tabs[j].Pinned = t0.Pinned
 		out.tabs[j].Frozen = t0.Frozen
 		out.tabs[j].State = t0.State
 		out.tabs[j].StateVer = t0.StateVer
 	}
-	out.focus = -1 // set AFTER the loop: OpenTab focuses the first row
+	out.focus = -1 // set AFTER the loop: openTab focuses the first row
 	if has {
 		if i := out.index(fid); i >= 0 {
 			out.focus = i
@@ -363,7 +362,7 @@ func reexecSession() int {
 // index, or -1 when the pid is not a pending restore (a dropped row's late
 // declare joins as an ordinary new tab). M137c: a dormant space's adopted
 // window hides at once — it must not composite over the live space.
-func adoptReexec(pid uint8, id uint32) int {
+func adoptReexec(pid uint8, id uint32, bin string) int {
 	for i := 0; i < reexecN; i++ {
 		if reexecPending[i].pid != pid {
 			continue
@@ -376,6 +375,11 @@ func adoptReexec(pid uint8, id uint32) int {
 		s := stripOf(si)
 		idx := s.index(phid)
 		if idx < 0 {
+			return -1
+		}
+		if bin == "" || bin != s.tabs[idx].Bin {
+			// A recycled PID must not inherit another app's state.
+			dropRestoredRow(si, s.tabs[idx], "owner")
 			return -1
 		}
 		s.tabs[idx].ID = id

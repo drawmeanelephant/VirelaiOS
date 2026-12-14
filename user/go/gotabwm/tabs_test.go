@@ -40,50 +40,10 @@ func TestTabMarkerShapes(t *testing.T) {
 	}
 }
 
-func TestGuessBinShippingTitles(t *testing.T) {
-	resetSeatForTest(t)
-	cases := []struct{ title, want string }{
-		{"Calc", "GOCALC.ELF"},
-		{"Notepad", "NOTE.ELF"},
-		{"Edit", "GOEDIT.ELF"},
-		{"Files", "GOFILES.ELF"},
-		{"Image Viewer", "GOVIEW.ELF"},
-		{"Term", "GOTERM.ELF"},
-		{"Web", "WEB.ELF"},
-		{"RSS Reader", "RSS.ELF"},
-		{"Sh", "GOSH.ELF"},
-		{"Vault", "GOVAULT.ELF"},
-		{"Settings", "GOSET.ELF"},
-		{"Welcome", "GOWELCOME.ELF"},
-		{"LLM Infer", "GOINFER.ELF"},
-		{"Recorder", "GOREC.ELF"},
-		{"Store", "GOSTORE.ELF"},
-		{"Gostalgia", "GOSTALGIA.ELF"},
-		{"Sound Player", "GOSOUND.ELF"},
-		{"Sound Player: TONE.WAV", "GOSOUND.ELF"},
-		{"Sound Recorder", "GOSOUND.ELF"},
-		{"Mic Meter", "GOSOUND.ELF"},
-		{"A11y", "GOA11Y.ELF"},
-		{"Help", "GOHELP.ELF"},
-		{"Other", "Other"},
-	}
-	for _, c := range cases {
-		if got := guessBin(c.title); got != c.want {
-			t.Fatalf("guessBin(%q) = %q want %q", c.title, got, c.want)
-		}
-	}
-	var s TabStrip
-	if !s.OpenTab(3, "Edit") || !s.OpenTab(4, "Notepad") {
-		t.Fatal("OpenTab")
-	}
-	if s.At(0).Bin != "GOEDIT.ELF" || s.At(1).Bin != "NOTE.ELF" {
-		t.Fatalf("bins %q %q", s.At(0).Bin, s.At(1).Bin)
-	}
-	body := layoutFileBody(&s, 1280, 720)
-	got := string(body)
-	if !strings.Contains(got, "bin=GOEDIT.ELF") || !strings.Contains(got, "bin=NOTE.ELF") {
-		t.Fatalf("LAYOUT body missing live bins: %q", body)
-	}
+// OpenTab builds a fixture with no known owner. Tests that exercise app
+// identity supply the executable explicitly to openTab.
+func (s *TabStrip) OpenTab(id uint32, title string) bool {
+	return s.openTab(id, title, "")
 }
 
 // #3053: the title is app-controlled text but lands in the gate-parsed
@@ -109,7 +69,7 @@ func TestBinTokenSanitizesTitle(t *testing.T) {
 	if !s.OpenTab(3, "evil focus=1") {
 		t.Fatal("OpenTab")
 	}
-	if s.At(0).Bin != "evil_focus_1" {
+	if s.At(0).Bin != "" {
 		t.Fatalf("stored bin = %q", s.At(0).Bin)
 	}
 	body := layoutFileBody(&s, 1280, 720)
@@ -133,7 +93,7 @@ func TestLayoutLineSanitizesBin(t *testing.T) {
 func TestSetTitlePreservesBinAndSession(t *testing.T) {
 	resetSeatForTest(t)
 	var live TabStrip
-	if !live.OpenTab(4, "Notepad") {
+	if !live.openTab(4, "Notepad", "NOTE.ELF") {
 		t.Fatal("OpenTab")
 	}
 	if !live.SetTitle(4, "notes.txt") {
@@ -281,7 +241,7 @@ func TestReopenRingRecordsAndReopensLIFO(t *testing.T) {
 	if _, ok := s.ReopenLastClosed(); ok {
 		t.Fatal("an empty ring must not reopen")
 	}
-	if !s.OpenTab(3, "Calc") || !s.OpenTab(4, "Edit") {
+	if !s.openTab(3, "Calc", "GOCALC.ELF") || !s.openTab(4, "Edit", "GOEDIT.ELF") {
 		t.Fatal("OpenTab")
 	}
 	if !s.CloseTab(3) {
@@ -318,7 +278,7 @@ func TestReopenRingIsBounded(t *testing.T) {
 	var s TabStrip
 	for i := 0; i < MaxTabs+3; i++ {
 		id := uint32(100 + i)
-		if !s.OpenTab(id, "Edit") {
+		if !s.openTab(id, "Edit", "GOEDIT.ELF") {
 			t.Fatalf("OpenTab %d", id)
 		}
 		if !s.CloseTab(id) {
@@ -354,9 +314,9 @@ func TestReopenRingIsBounded(t *testing.T) {
 func TestReopenSkipsUnreopenableEntries(t *testing.T) {
 	resetSeatForTest(t)
 	var s TabStrip
-	// OpenTab with an empty title records no bin (guessBin("") == ""), which
+	// An unresolved owner records no bin, which
 	// is Zig's "a tab this WM never spawned" entry.
-	if !s.OpenTab(7, "") || !s.OpenTab(8, "Calc") {
+	if !s.OpenTab(7, "") || !s.openTab(8, "Calc", "GOCALC.ELF") {
 		t.Fatal("OpenTab")
 	}
 	if !s.CloseTab(7) || !s.CloseTab(8) {
@@ -378,7 +338,7 @@ func TestDuplicateFocusedHonestNoop(t *testing.T) {
 	if _, ok := s.DuplicateFocused(); ok {
 		t.Fatal("an empty strip must not duplicate")
 	}
-	if !s.OpenTab(3, "Calc") || !s.OpenTab(4, "Edit") {
+	if !s.openTab(3, "Calc", "GOCALC.ELF") || !s.openTab(4, "Edit", "GOEDIT.ELF") {
 		t.Fatal("OpenTab")
 	}
 	if !s.FocusTab(4) {
@@ -773,7 +733,7 @@ func TestSplitRectsIntegerAndMin(t *testing.T) {
 func TestLayoutFileBodyTwoPane(t *testing.T) {
 	resetSeatForTest(t)
 	var s TabStrip
-	if !s.OpenTab(3, "Calc") || !s.OpenTab(4, "Notepad") {
+	if !s.openTab(3, "Calc", "GOCALC.ELF") || !s.openTab(4, "Notepad", "NOTE.ELF") {
 		t.Fatal("OpenTab")
 	}
 	if !s.SplitV() {
@@ -1118,7 +1078,7 @@ func TestSashZoneAt(t *testing.T) {
 func TestLayoutFileBodySash(t *testing.T) {
 	resetSeatForTest(t)
 	var s TabStrip
-	if !s.OpenTab(3, "Calc") || !s.OpenTab(4, "Notepad") {
+	if !s.openTab(3, "Calc", "GOCALC.ELF") || !s.openTab(4, "Notepad", "NOTE.ELF") {
 		t.Fatal("OpenTab")
 	}
 	if !s.SplitV() || !s.SetSash(800, 1280, 720) {

@@ -1740,3 +1740,22 @@ vgate_assert 35 serial-absent 'goirc: state refused'
 vgate_assert 35 serial-absent 'gotabwm: state drop'
 
 vgate_assert 35 python-archive tools/gate/spec-support/go-wm-tabs.pyar assert-35-python-01
+
+vgate_file script-36.txt --shared boot-gotabwm-full-clean
+vgate_file script2-36.txt --shared focus-note
+
+vgate_run 36 -- \
+    --screen '$RUN_DIR/screen-36' \
+    --via-virtio \
+    --script '$RUN_DIR/script-36.txt' \
+    --script2 '$RUN_DIR/script2-36.txt' \
+    --script2-after 'gotabwm: win focus' \
+    --input-chords 'ctrl-shift-w,ctrl-shift-t' \
+    --input-chords-after 'note: ready' \
+    --script-expect 'note: state restored' --timeout 300
+
+vgate_assert 36 serial-contains 'note: tab title notes.txt'
+vgate_assert 36 serial-contains 'note: win_close'
+vgate_assert 36 serial-contains 'gotabwm: reopen NOTE.ELF'
+vgate_assert 36 serial-count 'note: tab-aware (full-viewport)' 2
+vgate_assert 36 serial-contains 'note: state restored'

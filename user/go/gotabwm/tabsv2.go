@@ -232,7 +232,17 @@ func decodeTabsV2(b []byte) (seq uint16, recs []tabsV2Record, active int, hasAct
 		// the record lands on the default first space.
 		recs[i].Group = readFixed(b[off : off+tabsV2GroupMax])
 		off += tabsV2GroupMax
-		recs[i].Bin = readFixed(b[off : off+tabsV2BinMax])
+		field := b[off : off+tabsV2BinMax]
+		bin := readFixed(field)
+		if executableBin(bin) {
+			recs[i].Bin = bin
+			for _, pad := range field[len(bin):] {
+				if pad != 0 {
+					recs[i].Bin = ""
+					break
+				}
+			}
+		}
 		off += tabsV2BinMax
 	}
 	drops = decodeAppStates(b[off:], recs)
@@ -296,7 +306,7 @@ func decodeAppStates(t []byte, recs []tabsV2Record) []string {
 
 // applyTabsV2 replaces the strip with decoded records. Order and pin bits
 // are taken as written (no Pin() partition). Placeholder ids start at
-// sessionIDBase so they cannot be 0 (OpenTab refuses 0). Each record's
+// sessionIDBase so they cannot be 0 (openTab refuses 0). Each record's
 // app_state blob rides its placeholder row — adoptReexec swaps only the
 // window id, so the state lands on the live tab when the pid declares.
 func (s *TabStrip) applyTabsV2(raw []byte) (uint16, bool) {
@@ -307,13 +317,10 @@ func (s *TabStrip) applyTabsV2(raw []byte) (uint16, bool) {
 	*s = TabStrip{}
 	for i := 0; i < len(recs); i++ {
 		id := sessionIDBase + uint32(i)
-		if !s.OpenTab(id, recs[i].Title) {
+		if !s.openTab(id, recs[i].Title, recs[i].Bin) {
 			*s = TabStrip{}
 			return 0, false
 		}
-		// OpenTab fills Bin via guessBin(title). The record wins, including
-		// empty: a generic `.tabs` file must round-trip, not grow a guessed bin.
-		s.tabs[i].Bin = recs[i].Bin
 		s.tabs[i].Pinned = recs[i].Pinned
 		s.tabs[i].Frozen = recs[i].Frozen
 		s.tabs[i].State = recs[i].State

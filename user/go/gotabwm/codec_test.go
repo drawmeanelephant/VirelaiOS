@@ -11,10 +11,10 @@ import (
 func pinnedCalcNotepad(t *testing.T) TabStrip {
 	t.Helper()
 	var s TabStrip
-	if !s.OpenTab(3, "Calc") {
+	if !s.openTab(3, "Calc", "GOCALC.ELF") {
 		t.Fatal("OpenTab Calc")
 	}
-	if !s.OpenTab(4, "Notepad") {
+	if !s.openTab(4, "Notepad", "NOTE.ELF") {
 		t.Fatal("OpenTab Notepad")
 	}
 	if !s.Reorder(0, 1) {
@@ -137,7 +137,7 @@ func TestApplyPreservesEmptyBin(t *testing.T) {
 		t.Fatal("applyTabsV2")
 	}
 	if s.At(0).Bin != "" {
-		t.Fatalf("empty bin became %q (must not guessBin on restore)", s.At(0).Bin)
+		t.Fatalf("empty bin became %q (must not infer a bin on restore)", s.At(0).Bin)
 	}
 	out, _, ok := s.encodeTabsV2(0)
 	if !ok {

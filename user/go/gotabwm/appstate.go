@@ -33,10 +33,10 @@ import "virelai/vi"
 // so the vars are the host-test surface (the writeHostFile / readSessionFile
 // / sendSettingsNotice pattern).
 var (
-	stateFileRead    = vi.ReadFileAll
-	stateFileWrite   = vi.WriteFileSafe
-	stateFileDelete  = vi.FileDelete
-	stateNoticePost  = vi.IpcSend
+	stateFileRead   = vi.ReadFileAll
+	stateFileWrite  = vi.WriteFileSafe
+	stateFileDelete = vi.FileDelete
+	stateNoticePost = vi.IpcSend
 	// stateYield is the collect round's wait: one scheduler tick, not a
 	// cooperative yield. A yield only hands the slice to a READY task on
 	// the merged ring view — since #3107 floated the seat, it can land on
@@ -163,13 +163,13 @@ func serveStateSave(req vi.WmRpc) bool {
 	// watchdog's answer latch runs before any early return below, because
 	// "the app answered" and "the blob decoded" are separate verdicts.
 	watchdogNoteAnswer(req.ID)
-	i := tabs.index(id)
+	s, i := tabAcrossSpaces(id)
 	if i < 0 {
 		return false
 	}
-	name := tabs.tabs[i].Title
+	name := s.tabs[i].Title
 	if name == "" {
-		name = tabs.tabs[i].Bin
+		name = s.tabs[i].Bin
 	}
 	path := vi.AppStatePath(id)
 	raw, r := stateFileRead(path, stateMaxBytes+8)
@@ -196,7 +196,7 @@ func serveStateSave(req vi.WmRpc) bool {
 		stateLog(MarkerStateDrop + name + " pending")
 		return false
 	}
-	_ = tabs.SetState(id, ver, blob)
+	_ = s.SetState(id, ver, blob)
 	stateLog(MarkerStateSave + vi.Itoa64(int64(id)) +
 		" len=" + vi.Itoa64(int64(len(blob))) +
 		" ver=" + vi.Itoa64(int64(ver)))
@@ -213,21 +213,22 @@ func serveStateSave(req vi.WmRpc) bool {
 // delivery honestly finds nothing (the fresh answer is "start clean").
 func serveStateRestore(req vi.WmRpc) bool {
 	id := uint32(req.ID)
-	i := tabs.index(id)
-	if i < 0 || len(tabs.tabs[i].State) == 0 {
+	s, i := tabAcrossSpaces(id)
+	if i < 0 || len(s.tabs[i].State) == 0 {
 		// No handoff outstanding — a surviving latch is stale, and the
 		// app asking proves the claim window has passed.
 		stateAdoptPend[req.ID] = false
 		return false
 	}
-	enc, ok := vi.EncodeAppState(tabs.tabs[i].StateVer, tabs.tabs[i].State)
+	row := &s.tabs[i]
+	enc, ok := vi.EncodeAppState(row.StateVer, row.State)
 	if !ok || stateFileWrite(vi.AppStatePath(id), enc) != 0 {
 		return false
 	}
-	ver := tabs.tabs[i].StateVer
-	n := len(tabs.tabs[i].State)
-	tabs.tabs[i].State = nil
-	tabs.tabs[i].StateVer = 0
+	ver := row.StateVer
+	n := len(row.State)
+	row.State = nil
+	row.StateVer = 0
 	// The adopted handoff is claimed: ordinary saves own the row again.
 	stateAdoptPend[req.ID] = false
 	stateLog(MarkerStateRestore + vi.Itoa64(int64(id)) +
@@ -242,6 +243,7 @@ func serveStateRestore(req vi.WmRpc) bool {
 // the declare arm rather than riding a row.
 type pendingAppState struct {
 	pid  uint8
+	bin  string
 	ver  uint8
 	blob []byte
 }
@@ -254,12 +256,12 @@ var (
 // stagePendingState records the blob a reopen's exec should deliver. Dead
 // slots are evicted on the way in so the bounded table cannot fill with
 // pids that never declared.
-func stagePendingState(pid int64, ver uint8, blob []byte) {
-	if pid <= 0 || pid > 255 || len(blob) == 0 {
+func stagePendingState(pid int64, c ClosedTab) {
+	if pid <= 0 || pid > 255 {
 		return
 	}
 	for i := 0; i < pendingAppStateN; {
-		if procsAlive(pendingAppStates[i].pid) {
+		if pendingAppStates[i].pid != uint8(pid) && procsAlive(pendingAppStates[i].pid) {
 			i++
 			continue
 		}
@@ -267,11 +269,11 @@ func stagePendingState(pid int64, ver uint8, blob []byte) {
 		pendingAppStates[pendingAppStateN-1] = pendingAppState{}
 		pendingAppStateN--
 	}
-	if pendingAppStateN >= MaxTabs {
+	if len(c.State) == 0 || pendingAppStateN >= MaxTabs {
 		return
 	}
 	pendingAppStates[pendingAppStateN] = pendingAppState{
-		pid: uint8(pid), ver: ver, blob: blob,
+		pid: uint8(pid), bin: c.Bin, ver: c.StateVer, blob: c.State,
 	}
 	pendingAppStateN++
 }
@@ -288,6 +290,10 @@ func adoptPendingState(pid uint8, id uint32) {
 		pendingAppStates[i] = pendingAppStates[pendingAppStateN-1]
 		pendingAppStates[pendingAppStateN-1] = pendingAppState{}
 		pendingAppStateN--
+		idx := tabs.index(id)
+		if idx < 0 || p.bin == "" || tabs.tabs[idx].Bin != p.bin {
+			return
+		}
 		if tabs.SetState(id, p.ver, p.blob) && id <= 255 {
 			// The blob is a handoff owed to this instance's own restore
 			// request — latch it against a save that could only carry

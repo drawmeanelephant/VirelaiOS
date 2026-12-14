@@ -3,6 +3,7 @@ package main
 import (
 	"testing"
 
+	"virelai/tools/go/tabcodec"
 	"virelai/vi"
 )
 
@@ -56,7 +57,13 @@ func TestLiveTabIdentity(t *testing.T) {
 	rows[1] = procRow(9, "GOEDIT.ELF", vi.ProcRunning, 0)
 	note.Kind = vi.WmRpcKindDeclareFullscreen
 	send(note)
-	catalog := []AppEntry{{Bin: "GOEDIT.ELF", Selection: "primary"}}
+	catalog := []AppEntry{{Bin: "GOEDIT.ELF", Selection: "primary", Opens: []string{"text"}}}
+	drag.catalog = catalog
+	iconByBin = map[string]string{"GOEDIT.ELF": "edit", "NOTE.ELF": "note"}
+	if iconForBin(tabs.At(1).Bin) != "note" || !opensAccepts(dragOpensFor(3), "text/plain") ||
+		opensAccepts(dragOpensFor(4), "text/plain") {
+		t.Fatal("icon or drag target followed the title")
+	}
 	if !selCapFor(3, catalog) || selCapFor(4, catalog) {
 		t.Fatal("selection followed the title or the recycled PID")
 	}
@@ -70,6 +77,86 @@ func TestLiveTabIdentity(t *testing.T) {
 	}
 	if got := stripOf(1).At(0); got.Title != "Calc" || got.Bin != "NOTE.ELF" {
 		t.Fatalf("moved tab = %q / %q", got.Title, got.Bin)
+	}
+	note.Kind = vi.WmRpcKindSetTitle
+	note.SetTitle("same.txt")
+	send(note)
+	if !applySpacePick(1) || !tabs.CloseTab(4) {
+		t.Fatal("close moved tab")
+	}
+	execs, restore := execRecorder()
+	defer restore()
+	if !applyReopen() || len(*execs) != 1 || (*execs)[0] != "NOTE.ELF" {
+		t.Fatalf("reopen after move: %v", *execs)
+	}
+}
+
+func TestLegacySessionOwnerAndState(t *testing.T) {
+	rows := []vi.ProcRow{
+		procRow(51, "GOEDIT.ELF", vi.ProcRunning, 0),
+		procRow(52, "NOTE.ELF", vi.ProcRunning, 0),
+	}
+	send := identitySeat(t, rows)
+	f := &stateFixture{}
+	f.install(t)
+	raw, err := tabcodec.Encode(tabcodec.State{Tabs: []tabcodec.Tab{
+		{Title: "same.txt", Bin: "GOEDIT.ELF"},
+		{Title: "Calc"},
+		{Title: "Edit", Bin: "notes.txt"},
+		{Title: "Notepad", Bin: "../NOTE.ELF"},
+		{Title: "Edit", Bin: "NOTE.ELF\x00junk"},
+		{Title: "Calc", Bin: "NOTE.ELF --mic"},
+		{Title: "Missing", Bin: "MISSING.ELF"},
+		{Title: "same.txt", Bin: "NOTE.ELF", Group: "2", AppStateVer: 2, AppState: []byte("notes")},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookup := agentProcName
+	execs, _ := reexecEnv(t, raw, map[string]bool{"MISSING.ELF": true})
+	agentProcName = lookup
+	loadSession()
+	if len(*execs) != 2 || (*execs)[0] != "GOEDIT.ELF" || (*execs)[1] != "NOTE.ELF" {
+		t.Fatalf("legacy execs: %v", *execs)
+	}
+	send(vi.WmRpc{Kind: vi.WmRpcKindAttachTab, ReplyTo: 52, ID: 4})
+	send(vi.WmRpc{Kind: vi.WmRpcKindDeclareFullscreen, ReplyTo: 51, ID: 3})
+	if tabs.Count() != 1 || tabs.At(0).Bin != "GOEDIT.ELF" || stripOf(1).At(0).ID != 4 ||
+		stripOf(1).At(0).Title != "same.txt" || stripOf(1).At(0).Bin != "NOTE.ELF" {
+		t.Fatal("adoption changed owner, title or space")
+	}
+	send(vi.WmRpc{Kind: vi.WmRpcKindRestoreState, ReplyTo: 52, ID: 4})
+	if ver, blob, ok := vi.DecodeAppState(f.files[vi.AppStatePath(4)]); !ok || ver != 2 || string(blob) != "notes" {
+		t.Fatalf("parked state: %d %q", ver, blob)
+	}
+}
+
+func TestRecycledPIDCannotClaimState(t *testing.T) {
+	for _, path := range []string{"reopen", "restore"} {
+		t.Run(path, func(t *testing.T) {
+			send := identitySeat(t, []vi.ProcRow{procRow(51, "GOEDIT.ELF", vi.ProcRunning, 0)})
+			tabs.openTab(1, "Edit", "NOTE.ELF")
+			tabs.SetState(1, 1, []byte("private"))
+			execApp = func(string, ...string) (int64, error) { return 51, nil }
+			if path == "reopen" {
+				tabs.CloseTab(1)
+				if !applyReopen() {
+					t.Fatal("reopen")
+				}
+			} else {
+				raw, _, ok := tabs.encodeTabsV2(1)
+				if !ok {
+					t.Fatal("encode")
+				}
+				if _, ok := applySpacesV2(raw); !ok || reexecSession() != 1 {
+					t.Fatal("restore")
+				}
+			}
+			send(vi.WmRpc{Kind: vi.WmRpcKindDeclareFullscreen, ReplyTo: 51, ID: 3})
+			if reexecSettleArmed || tabs.Count() != 1 || tabs.At(0).Bin != "GOEDIT.ELF" || len(tabs.At(0).State) != 0 {
+				t.Fatal("reused PID inherited the previous owner or state")
+			}
+		})
 	}
 }
 
