@@ -97,21 +97,7 @@ func cmdCommit(fs FS, root string, uuidGen *UUIDGen, args []string) error {
 	if expectedHead == nil {
 		inventoryChanged = len(inventory) != 0
 	} else {
-		// A fork's initial head lives in the origin stream's log, and the
-		// manifest log is keyed by the Change's own stream rather than by the
-		// workspace's current stream.
-		parentStream := st.ID
-		allChanges, err := LoadAllStreamChanges(fs, root, idx)
-		if err != nil {
-			return err
-		}
-		for i := range allChanges {
-			if allChanges[i].ID == *expectedHead {
-				parentStream = allChanges[i].Stream
-				break
-			}
-		}
-		parentManifest, err := FindManifest(fs, root, parentStream, *expectedHead)
+		parentManifest, err := headManifest(fs, root, idx, st.ID, *expectedHead)
 		if err != nil {
 			return err
 		}

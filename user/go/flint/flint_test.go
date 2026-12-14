@@ -433,7 +433,7 @@ func Mul(a, b int) int {
 
 	// Check `flint status`.
 	rc, logs = h.runCmd("status")
-	if rc != 0 || len(logs) != 4 {
+	if rc != 0 || len(logs) != 5 || logs[4] != "flint: inventory add go/sample.go" {
 		t.Fatalf("unexpected status output: rc=%d logs=%v", rc, logs)
 	}
 	if logs[0] != "flint: status ws=w stream=main atoms=3 staged=3 add=3 modify=0 delete=0 move=0 rename=0 duplicates=0" {
@@ -479,6 +479,7 @@ func TestDiffGroupsStagedOpsByFile(t *testing.T) {
 		"flint: diff add go/sample.go sample.Answer",
 		"flint: diff add go/sample.go sample.Mul",
 		"flint: diff add go/sample.go sample.Point",
+		"flint: inventory add go/sample.go",
 	}
 	if rc != 0 || strings.Join(logs, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("unexpected diff output: rc=%d logs=%v", rc, logs)
@@ -541,6 +542,8 @@ func Mul(a, b int) int {
 		"flint: diff delete zig/gone.zig gone.helper",
 		"flint: diff delete zig/gone.zig gone.limit",
 		"flint: diff delete zig/gone.zig gone.test:add works",
+		"flint: inventory modify go/sample.go",
+		"flint: inventory delete zig/gone.zig",
 	}
 	if rc != 0 || strings.Join(logs, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("unexpected mixed diff: rc=%d logs=%v", rc, logs)

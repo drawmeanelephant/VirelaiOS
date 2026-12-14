@@ -164,6 +164,11 @@ func TestForkHeadUsesOriginCompleteInventory(t *testing.T) {
 	if rc, logs := h.runCmd("init", "--name=f", "--src=/host/srcf", "--stream=feature"); rc != 0 {
 		t.Fatalf("init fork workspace: %v", logs)
 	}
+	for _, cmd := range []string{"status", "diff"} {
+		if rc, logs := h.runCmd(cmd, "--ws=f"); rc != 0 || len(logs) != 1 || !strings.Contains(logs[0], "stream=feature ") {
+			t.Fatalf("%s fork: %v", cmd, logs)
+		}
+	}
 	if rc, logs := h.runCmd("commit", "--ws=f", "-m", "noop"); rc != 1 || len(logs) != 1 || logs[0] != "flint: refuse nothing_to_commit" {
 		t.Fatalf("fork noop commit: rc=%d logs=%v", rc, logs)
 	}
@@ -198,8 +203,19 @@ func TestInventoryOnlyDeletionAndCommentEditCommit(t *testing.T) {
 	}
 	commentOnly := []byte("package calc\n\n// comment-only revision\nfunc Add(a, b int) int { return a + b }\n")
 	writeFile(t, h, "/host/src/calc.go", commentOnly)
-	// No semantic add is needed: inventory capture itself must notice both the
-	// deletion and byte-only edit and commit them with an empty Ops list.
+	writeFile(t, h, "/host/src/notes.txt", []byte("new\n"))
+	store := &remoteHarness{testHarness: h}
+	before := storeSnapshot(store)
+	for _, cmd := range []string{"status", "diff"} {
+		rc, logs := h.runCmd(cmd)
+		assertStoreIdentical(t, store, before)
+		if rc != 0 || len(logs) != 4 || !strings.Contains(logs[0], " staged=0 ") ||
+			logs[1] != "flint: inventory delete README.md" ||
+			logs[2] != "flint: inventory modify calc.go" ||
+			logs[3] != "flint: inventory add notes.txt" {
+			t.Errorf("%s: rc=%d logs=%v", cmd, rc, logs)
+		}
+	}
 	rc, logs := h.runCmd("commit", "-m", "content only")
 	if rc != 0 || len(logs) != 1 || !strings.Contains(logs[0], " ops=0 ") {
 		t.Fatalf("content-only commit: rc=%d logs=%v", rc, logs)
@@ -207,6 +223,11 @@ func TestInventoryOnlyDeletionAndCommentEditCommit(t *testing.T) {
 	head := headChangeForTest(t, h)
 	if len(head.Ops) != 0 {
 		t.Fatalf("content-only Change Ops=%d want 0", len(head.Ops))
+	}
+	for _, cmd := range []string{"status", "diff"} {
+		if rc, logs := h.runCmd(cmd); rc != 0 || len(logs) != 1 || !strings.Contains(logs[0], " staged=0 ") {
+			t.Fatalf("%s after commit: %v", cmd, logs)
+		}
 	}
 	m := headManifestForTest(t, h)
 	if manifestRow(m, "README.md") != nil {
@@ -224,9 +245,60 @@ func TestInventoryOnlyDeletionAndCommentEditCommit(t *testing.T) {
 	if h.fs.Exists("/host/out/README.md") {
 		t.Fatal("deleted README materialized")
 	}
+	if got, err := h.fs.ReadFile("/host/out/notes.txt", MaxFileReadBytes); err != nil || string(got) != "new\n" {
+		t.Fatalf("added file checkout: %q err=%v", got, err)
+	}
 	got, err := h.fs.ReadFile("/host/out/calc.go", MaxFileReadBytes)
 	if err != nil || !bytes.Equal(got, commentOnly) {
 		t.Fatalf("comment-only checkout mismatch err=%v", err)
+	}
+}
+
+func TestReviewMissingWorkspaceIsNotClean(t *testing.T) {
+	h := newTestHarness(t)
+	writeFile(t, h, "/host/src/README.md", []byte("base\n"))
+	if rc, logs := h.runCmd("init", "--name=w", "--src=/host/src"); rc != 0 {
+		t.Fatal(logs)
+	}
+	delete(h.fs.Files, "/host/src/README.md")
+	delete(h.fs.Dirs, "/host/src")
+	for _, cmd := range []string{"status", "diff"} {
+		if rc, logs := h.runCmd(cmd); rc == 0 || strings.Contains(strings.Join(logs, "\n"), " staged=") {
+			t.Fatalf("%s missing workspace: %v", cmd, logs)
+		}
+	}
+}
+
+func TestReviewRecoversHeadWithoutWriting(t *testing.T) {
+	h := newTestHarness(t)
+	writeMixedTree(t, h)
+	for _, step := range [][]string{{"init", "--name=w", "--src=/host/src"}, {"commit", "-m", "base"}} {
+		if rc, logs := h.runCmd(step...); rc != 0 {
+			t.Fatalf("%v: %v", step, logs)
+		}
+	}
+	idx, err := LoadStoreIndex(h.fs, h.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := idx.StreamsByName["main"]
+	st.Head = nil
+	if err := WriteStreamRecord(h.fs, h.root, st); err != nil {
+		t.Fatal(err)
+	}
+	store := &remoteHarness{testHarness: h}
+	before := storeSnapshot(store)
+	for _, cmd := range []string{"status", "diff"} {
+		if rc, logs := h.runCmd(cmd); rc != 0 || len(logs) != 1 || !strings.Contains(logs[0], " staged=0 ") {
+			t.Fatalf("%s stale record: %v", cmd, logs)
+		}
+		assertStoreIdentical(t, store, before)
+	}
+	writeFile(t, h, ManifestLogPath(h.root, st.ID), []byte("torn"))
+	for _, cmd := range []string{"status", "diff"} {
+		if rc, logs := h.runCmd(cmd); rc == 0 || len(logs) != 1 || !strings.HasPrefix(logs[0], "flint: refuse manifest_torn") {
+			t.Fatalf("%s unreadable head: %v", cmd, logs)
+		}
 	}
 }
 
