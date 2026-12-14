@@ -717,6 +717,41 @@ func (s *carryStore) install(t *testing.T) {
 	})
 }
 
+func TestPastePublication(t *testing.T) {
+	for _, scenario := range []string{"copy", "race", "write failure", "image race"} {
+		t.Run(scenario, func(t *testing.T) {
+			s := newCarryStore()
+			s.install(t)
+			dst := "/host/FM/X"
+			if scenario == "image race" {
+				dst = "/host/FM/PASTE.PNG"
+			}
+			s.files[dst+"~"] = []byte("backup")
+			want, count := "copy", 2
+			switch scenario {
+			case "race", "image race":
+				s.onRename = func(_, _ string) { s.files[dst] = []byte("winner") }
+				want = "winner"
+			case "write failure":
+				s.failWrite = -vi.ErrENOSPC
+				want, count = "", 1
+			}
+			if scenario == "image race" {
+				m := testModel()
+				m.adoptBlob("image/png", []byte("copy"))
+				if !strings.Contains(m.status, "refused") {
+					t.Fatal(m.status)
+				}
+			} else if rc := pasteCopy("/host/FM", "/host/src/X", []byte("copy")); (rc == 0) != (scenario == "copy") {
+				t.Fatalf("pasteCopy rc=%d", rc)
+			}
+			if len(s.files) != count || string(s.files[dst]) != want || string(s.files[dst+"~"]) != "backup" {
+				t.Fatalf("unexpected files: %q", s.files)
+			}
+		})
+	}
+}
+
 func (s *carryStore) deleted(path string) bool {
 	for _, p := range s.deletes {
 		if p == path {

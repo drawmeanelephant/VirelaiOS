@@ -359,6 +359,22 @@ func TestBatchStopsOnFirstFailure(t *testing.T) {
 }
 
 // The planner refuses the whole gesture BEFORE the first item runs.
+func TestDuplicatePasteTargets(t *testing.T) {
+	for _, cut := range []bool{false, true} {
+		m := testModel()
+		if cut {
+			m.clipSet = []string{"/host/one/Y", "/host/one/X", "/host/two/X"}
+			m.clipCut = true
+			m.pasteClip()
+		} else {
+			m.adoptURIList([]byte("file:///host/one/Y\r\nfile:///host/one/X\r\nfile:///host/two/X\r\n"))
+		}
+		if m.batchOn || len(m.clipSet) != 3 || !strings.Contains(m.status, "duplicate") || !strings.Contains(m.status, "X") {
+			t.Fatalf("cut=%v: running=%v held=%v status=%q", cut, m.batchOn, m.clipSet, m.status)
+		}
+	}
+}
+
 func TestBatchPlannerRefusals(t *testing.T) {
 	m := testModel(entry("A1.TXT", false), entry("A2.TXT", false))
 	// A destination name already present refuses the batch by name.

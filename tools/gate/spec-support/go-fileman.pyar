@@ -470,7 +470,7 @@ assert int(m.group(2)) > 0, "alloc= must be the positive on-disk bytes"
 print("props facts: ctime=" + m.group(1) +
       " alloc=" + m.group(2) + " free=" + m.group(3))
 # end assert-18-python-01
-# unit setup-07 lines=11
+# unit setup-07 lines=15
 import os
 share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
 fmb = os.path.join(share, "FMB")
@@ -481,13 +481,20 @@ for name in ("A1.TXT", "A2.TXT", "A3.TXT"):
 for name in ("B1.TXT", "B2.TXT"):
     with open(os.path.join(fmb, name), "w") as f:
         f.write("delete-" + name.lower() + "\n")
-print("staged FMB: INTO/ empty, A1..A3 for the move set, B1/B2 for delete")
+with open(os.path.join(fmb, "X"), "wb") as f:
+    f.write(b"source\x00data\n")
+with open(os.path.join(fmb, "INTO", "X~"), "wb") as f:
+    f.write(b"unrelated\x00backup\n")
+print("staged FMB: X for copy, INTO/X~ backup, A1..A3 for move, B1/B2 for delete")
 # end setup-07
-# unit assert-19-python-01 lines=16
+# unit assert-19-python-01 lines=19
 import os
 share = os.environ["VG_SHARE"]
 fmb = os.path.join(share, "FMB")
 into = os.path.join(fmb, "INTO")
+assert open(os.path.join(fmb, "X"), "rb").read() == b"source\x00data\n"
+assert open(os.path.join(into, "X"), "rb").read() == b"source\x00data\n"
+assert open(os.path.join(into, "X~"), "rb").read() == b"unrelated\x00backup\n"
 for name in ("A1.TXT", "A2.TXT", "A3.TXT"):
     dst = os.path.join(into, name)
     assert os.path.isfile(dst), name + " missing at the destination"

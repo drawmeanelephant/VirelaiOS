@@ -381,8 +381,15 @@ func (m *model) startPasteBatch() {
 	if m.clipCut {
 		verb = batchMove
 	}
+	targets := make(map[string]bool, len(m.clipSet))
 	for _, src := range m.clipSet {
 		name := baseName(src)
+		if targets[name] {
+			m.emit(markerBatchNo + name + " duplicate")
+			m.status = "paste: duplicate target " + name
+			return
+		}
+		targets[name] = true
 		if _, ok := joinPath(m.path, name); !ok {
 			m.emit(markerBatchNo + name + " path")
 			m.status = "paste: path too long"
