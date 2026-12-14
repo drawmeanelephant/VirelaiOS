@@ -1,17 +1,6 @@
-// GOTABWM.ELF — M62b–g (issues #1400–#1405): an in-process tab strip
-// with a two-pane constrained split, pin, reorder, `.tabs` v2 session,
-// a headless LAYOUT.txt dump, and a shipping Go ELF as a tab (GOEDIT).
-//
-// OpenTab / CloseTab / FocusTab / SplitH / SplitV / Unsplit / Pin / Unpin /
-// Reorder / Freeze / Thaw are a pure state machine: no syscalls, no WM_RPC.
-// The seat hooks each successful mutation with the kernel primitive that
-// made it true, then prints a marker.
-//
-// Close of the focused tab moves focus to the neighbour that shifts into
-// its slot (Zig TABWM remove_tab). Close of the last tab leaves the strip
-// empty; the seat stays registered. Max 16 tabs (ADR 0033 / `.tabs` v2).
-// Split is exactly two panes; pane minimum is 160×120 (ADR 0033) on the
-// 1280×720 scanout. Integer math; the kernel clamp stays authoritative.
+// GOTABWM keeps tab and pane mutations separate from kernel operations.
+// The seat applies changes to the windows. Closing the last tab leaves
+// the seat registered with an empty strip.
 package main
 
 import (
@@ -34,15 +23,13 @@ const MaxTabs = 16
 // TABWM paints into a window.
 const RailHeight = 22
 
-// M71e (#1564): the frozen badge's geometry. Zig paints a '~' glyph at x=132
-// (tabwm.zig:3339); this rail is solid cells with no glyphs, so the badge is
-// a Warning-coloured block inset at the cell's right edge instead.
+// Inset the frozen badge from the right edge of the cell.
 const (
 	railBadgeW     = 4
 	railBadgeInset = 4
 )
 
-// M79b (#1705): the close-x geometry. railCloseW is the hit zone's width —
+// The close-x geometry. railCloseW is the hit zone's width —
 // the cell's rightmost railCloseW px, full strip height, mirrored exactly by
 // hid.go's railCloseZoneAt so the painted glyph and the hit target can never
 // disagree. railCloseInset keeps the 8x8 ✕ glyph clear of the frozen badge,
@@ -52,7 +39,7 @@ const (
 	railCloseInset = 2
 )
 
-// #3357: the running app's staged icon — a raster at the cell's left
+// The running app's staged icon — a raster at the cell's left
 // edge, after the focus marker and before everything else. Pure paint:
 // the cell keeps its fill and every hit zone stays exactly the rect it
 // was (paint-only chrome never moves a target). railIconMinW is the cell
@@ -63,7 +50,7 @@ const (
 	railIconMinW = 40
 )
 
-// M151b (#2913): the space switcher's pill geometry. One pill per space,
+// The space switcher's pill geometry. One pill per space,
 // right-aligned in the rail with a railPillMarginR edge margin and
 // railPillGap between pills; each pill wraps its name in railPillPadX of
 // horizontal padding inside a stripH-2*railPillInsetY plate. spacePillRects
@@ -76,7 +63,7 @@ const (
 	railPillMarginR = 4
 )
 
-// M216b (#3941): the rail cell's title run and pinned mark. railTitleGap
+// The rail cell's title run and pinned mark. railTitleGap
 // splits the leading icon/badge slot from the text; a cell too narrow
 // for railTitleMinGlyph glyphs of advance draws no title at all.
 // railPinW/H is the design master's rail_pin_0 diamond (seat-shell
@@ -96,37 +83,28 @@ type Tab struct {
 	Title  string
 	Bin    string // .tabs v2 executable; empty when the owner could not be resolved
 	Pinned bool   // FlagPinned (0x01); pinned tabs sit at the left of the rail
-	// M79e (#1708): the per-tab navigation history (M48/BT5). Zig keeps
-	// `hist` INSIDE Tab for the same reason this does: a reorder or a
-	// close moves the Tab value and the history travels with it for free,
-	// so there is no parallel index that can drift out of step with the
-	// strip. Fixed byte arrays, never strings — D2: the ring is BSS with
-	// no per-entry heap.
+	// Keep history inside Tab so it follows reorders and closes without
+	// a parallel index. Fixed arrays avoid per-entry allocation.
 	navHist  [navHistMax][navPathMax]byte
 	navLen   [navHistMax]int
 	navCount int
 	navPos   int
-	// Frozen is FlagFrozen (0x02). M71e (#1564): Zig's BT6 frozen is a
-	// STATUS BADGE (docs/archive/march-m39-tabbed-desktop.md labels it "a frozen
-	// status badge (Ctrl+Shift+F)", and tabwm.zig's field comment calls it
-	// "future demand-paging freeze"). It is deliberately NOT a lock: Zig
-	// has no frozen check anywhere in its close path, so GOTABWM refuses
-	// nothing on a frozen tab either. The badge just rides the rail.
+	// Frozen is a persisted status badge, not a lock. A frozen tab can close.
 	Frozen bool
-	// M216e (#3944): the window's kind-20 unsaved bit (flags bit 12,
+	// The window's kind-20 unsaved bit (flags bit 12,
 	// sys_win_set_unsaved) — the app says its document holds edits the
 	// close would lose. The rail paints the dot and closeTabByID offers
 	// the Reopen toast from it. Seat-held only: it is never written to
 	// .tabs, and a fresh declare starts clean.
 	Unsaved bool
-	// M125a (#2586): the app's serialized state — a blob the seat asked
+	// The app's serialized state — a blob the seat asked
 	// for (or the app pushed) and stores verbatim, at most vi.AppStateMax
 	// bytes, tagged with the app's own format version. It rides the Tab
 	// value like navHist does, so a reorder, a pin, or a re-exec adoption
 	// carries it for free, and a close carries it into the reopen LIFO.
 	State    []byte
 	StateVer uint8
-	// M190c (#3238): the dock badge's read watermark — center rows with
+	// The dock badge's read watermark — center rows with
 	// ids up through notifySeen are accounted "seen" by this tab, so the
 	// rail badge counts only notices that arrived SINCE the last focus
 	// (railBadgeCount in notify_center.go). OpenTab arms it at the
@@ -137,11 +115,8 @@ type Tab struct {
 	// noteRailBadges printed, so the marker reports transitions.
 	notifySeen uint32
 	badgeN     int
-	// #3348 (the WM_RPC region declare, kind 31): the app's own cursor
-	// zones — window-local rects and the staged shape each wants, at
-	// most regionSlotsMax. It rides the Tab value like navHist, so a
-	// reorder, a pin, or a space move carries it for free and a close
-	// frees it with the row; an empty slot is w=0/h=0.
+	// WM_RPC kind 31 stores window-local cursor zones on the tab so they
+	// follow moves between spaces. An empty slot has zero width and height.
 	regions [regionSlotsMax]appRegion
 }
 
@@ -150,54 +125,31 @@ type TabStrip struct {
 	tabs  [MaxTabs]Tab
 	count int
 	focus int // index into tabs[0:count]; ignored when count == 0
-	// M137a (#2771): the pane tree. tree[0] is the root when treeN > 0;
-	// internal nodes split their rect by kind (v | h) at sash, leaves
-	// host one strip tab each. The M62c/M79c model — one kind plus one
-	// divider — is the depth-1 case: the root node's kind IS Split()'s
-	// answer and the root node's sash IS the dragged divider. Depth 3
-	// and 8 panes are the ADR 0033 amendment's bounds. A set sash keeps
-	// its SashWidth gutter centred on it (the visible divider — the
-	// seat paints no content-area chrome, so the gap is background
-	// showing between client rects); sashes are absolute scanout px so
-	// they survive relayout and land in LAYOUT.txt's x=/w= fields.
+	// tree[0] is the root when treeN > 0. Each leaf hosts one tab.
+	// ADR 0033 limits the tree to depth 3 and eight panes. Store sash
+	// centres in absolute scanout pixels so they survive relayout.
 	tree  [treeMaxNodes]paneNode
 	treeN int
-	// M71d (#1563, M48 BT1): the bounded reopen LIFO. closed is a fixed
-	// array and closedCount is monotonic, exactly like Zig tabwm.closed_count,
-	// so the ring is BSS/fixed with no heap catalog of every close (D2).
-	// closedLive is how many entries are still live (<= MaxTabs): Zig's
-	// recently_closed_at only guards k < max_tabs, so once closed_count exceeds
-	// the ring, reopen walks back over slots a later close already overwrote
-	// and hands out evicted entries. The live counter makes the bound real.
-	// Only Bin and Title are kept — never a window id — so reopen re-execs the
-	// executable rather than cloning a process (D1).
+	// closedLive bounds the reopen stack after the fixed ring wraps.
+	// Without it, a pop could return an overwritten entry twice.
 	closed      [MaxTabs]ClosedTab
 	closedCount int
 	closedLive  int
-	// M151a (#2912): pane posture. zoomTab is the leaf currently zoomed
-	// to the full viewport while its siblings park hidden — transient
-	// seat state, never written to SESSION.PANES; every tree mutation
-	// clears it (the seat restores the parked rects first). mru is the
-	// bounded most-recently-used focus ring (mruMax ids): fixupAfterDetach
-	// and the unsplit paths draw the next focus from it, so a close or a
-	// pane dissolve lands on the most recent SURVIVOR instead of the
-	// rail-index neighbour. lastFocusRestore names the id the last fixup
-	// picked from the ring (0 = the neighbour fallback ran) so the seat
-	// can mark the restore.
+	// Zoom hides sibling panes until the next tree mutation. It is not
+	// part of SESSION.PANES. Close and unsplit prefer the most recent
+	// surviving tab. lastFocusRestore is zero for the neighbour fallback.
 	zoomTab          uint32
 	mru              [mruMax]uint32
 	mruN             int
 	lastFocusRestore uint32
 }
 
-// ClosedTab is one reopen-LIFO entry: the executable and title recorded when
-// the tab closed. Zig tabwm.ClosedTab minus the window id. M125a (#2586):
-// the entry also carries the blob the seat collected at close — ctrl-shift-t
-// then redelivers it to the re-exec'd app through restore_state.
+// ClosedTab retains the executable and display title, never the window ID.
+// Reopen delivers captured state to the new instance through restore_state.
 type ClosedTab struct {
 	Bin   string
 	Title string
-	// M125a (#2586): the state captured by the close-time save ask. Empty
+	// The state captured by the close-time save ask. Empty
 	// when the app held none or never answered.
 	State    []byte
 	StateVer uint8
@@ -231,72 +183,41 @@ const (
 	MarkerSessionLoad   = "gotabwm: session load n="
 	MarkerSessionTitles = "gotabwm: session titles="
 	MarkerSessionBad    = "gotabwm: session bad"
-	// M120b (#2559): the restore's live half. reexec counts the bins the
-	// seat exec'd back, live counts the rows a declare actually
-	// re-inhabited, and drop names a row nothing could run (unbacked bin,
-	// refused exec, dead or late pid).
+	// Reexec counts launches. Live counts adopted rows.
 	MarkerSessionReexec = "gotabwm: session reexec n="
 	MarkerSessionLive   = "gotabwm: session live n="
 	MarkerSessionDrop   = "gotabwm: session drop "
 	MarkerSessionExec   = "gotabwm: session exec "
-	// M71e (#1564): the frozen-badge chord outcomes and the restore count.
-	// Zig's shapes are `tabwm: tab-freeze <id> on|off` and `freeze=<n>` on
-	// its tabs-applied line; these follow GOTABWM's own pin style
-	// (`gotabwm: pin id=<n> on`) instead of the Zig spelling.
 	MarkerFreeze        = "gotabwm: freeze id="
 	MarkerThaw          = "gotabwm: thaw id="
 	MarkerSessionFreeze = "gotabwm: session freeze n="
-	// M79c (#1706): the sash-drag outcome. <kind> is v/h, from/to are the
-	// divider centres in scanout px. Printed only after both SET_WINDOW
-	// calls returned, like the split markers.
+	// Report sash centres in scanout pixels after both SET_WINDOW calls.
 	MarkerSash = "gotabwm: sash "
-	// M79e (#1708): the per-tab nav seam. `declare`/`poll` are the two RPC
-	// arms (kinds 9/10); `back`/`forward` are the Ctrl+Shift+[ / ]
-	// affordance. All four print only after the state actually moved —
-	// a deduped declare, an exhausted step, and an empty poll are silent,
-	// exactly as Zig's nav_declare returns early on a no-op record.
+	// Navigation RPCs (kinds 9 and 10) and history steps are silent on no-ops.
 	MarkerNavDeclare = "gotabwm: nav declare id="
 	MarkerNavPoll    = "gotabwm: nav poll id="
 	MarkerNavBack    = "gotabwm: nav back id="
 	MarkerNavForward = "gotabwm: nav forward id="
-	// M125a (#2586): the per-app state protocol. `ask` is the seat's
-	// notice to one bound tab (snapshot/close); `save` is the app's
-	// stored answer; `restore` is the blob staged back for a re-exec'd
-	// or reopened tab; `drop` names a blob refused — oversized, malformed
-	// staging, an index outside the records, or the file cap.
 	MarkerStateAsk     = "gotabwm: state ask id="
 	MarkerStateSave    = "gotabwm: state save id="
 	MarkerStateRestore = "gotabwm: state restore id="
 	MarkerStateDrop    = "gotabwm: state drop "
-	// M151a (#2912): pane posture. `zoom on`/`zoom off` bracket a
-	// transient full-viewport leaf; `pane drop` is a rail drag released
-	// over a leaf's client rect (id, leaf node index); `focus restore`
-	// names the MRU survivor a close or unsplit lands on and which op
-	// asked (why=close|unsplit).
 	MarkerZoomOn       = "gotabwm: zoom on id="
 	MarkerZoomOff      = "gotabwm: zoom off"
 	MarkerPaneDrop     = "gotabwm: pane drop "
 	MarkerFocusRestore = "gotabwm: focus restore "
-	// M190c (#3238): the rail badge's transition line — `id=<n> n=<count>`
-	// printed when a tab's undismissed-notice count changes (a push, a
-	// center dismiss, or the focus clear, where n=0 is the clear).
 	MarkerRailBadge = "gotabwm: rail badge "
 	// MarkerRailIcons latches the first rail paint that put a staged
 	// raster icon on a cell — the icon= seam's running-set half.
 	MarkerRailIcons = "gotabwm: rail icons n="
-	// MarkerRailSpin is the #3348 (#1255) decode receipt for the staged
-	// arc sheet (SPN_ARC) spinning on a session-restore placeholder cell
-	// — the rail's "this tab is coming back" mark while the re-exec'd
-	// pid's declare is awaited. One-shot, like MarkerRailIcons.
+	// MarkerRailSpin records the first decoded SPN_ARC while waiting for adoption.
 	MarkerRailSpin = "gotabwm: rail spinner qoi "
-	// M216e (#3944): the unsaved bit's two receipts. `unsaved id=` fires
-	// on each kind-20 bit-12 transition (`on`/`off`); `unsaved close`
-	// prints after a dirty tab's close queued its Reopen toast.
+	// Report dirty close only after queuing the Reopen toast.
 	MarkerUnsaved      = "gotabwm: unsaved id="
 	MarkerUnsavedClose = "gotabwm: unsaved close id="
 )
 
-// mruMax is the M151a focus-ring bound — the card's eight ids.
+// mruMax bounds the focus history.
 const mruMax = 8
 
 // railIconsMarked latches the MarkerRailIcons one-shot — the rail repaints
@@ -307,12 +228,8 @@ var railIconsMarked bool
 // placeholder cell spins the staged sheet is the whole receipt.
 var railSpinMarked bool
 
-// M79e (#1708): the nav-history bounds, taken from Zig's tabwm rather than
-// invented. navHistMax is `hist_max`; navPathMax is `hist_path_max`, which
-// is not a free choice — it is the WM_RPC title field, the only channel a
-// declared path and a polled target can travel in. A path longer than the
-// field is truncated at the wire, so the seat records what the client can
-// actually get back.
+// navPathMax matches the WM_RPC title field used for both declaration
+// and polling. Store only the bytes a client can retrieve.
 const (
 	navHistMax = 8
 	navPathMax = 24
@@ -320,14 +237,13 @@ const (
 
 // FlagPinned / FlagFrozen are `.tabs` v2 bits 0 and 1 — the same values as
 // tabcodec.FlagPinned / tabcodec.FlagFrozen / tabwm.tab_flag_pinned /
-// tabwm.tab_flag_frozen. Dock (0x04) stays unused (M62d non-goal).
+// tabwm.tab_flag_frozen. Dock (0x04) stays unused.
 const (
 	FlagPinned uint8 = 0x01
 	FlagFrozen uint8 = 0x02
 )
 
-// tabFlags packs a tab's persisted flag byte. M71e (#1564): frozen joined
-// pinned so the byte round-trips through `.tabs` v2 as tabcodec defines it.
+// tabFlags packs the pinned and frozen bits for .tabs v2.
 func tabFlags(t Tab) uint8 {
 	var f uint8
 	if t.Pinned {
@@ -340,7 +256,7 @@ func tabFlags(t Tab) uint8 {
 }
 
 // Freeze sets FlagFrozen on id. False when id is missing or already frozen.
-// A badge, not a lock: closing a frozen tab is still allowed (Zig parity).
+// A badge, not a lock: closing a frozen tab is still allowed.
 func (s *TabStrip) Freeze(id uint32) bool {
 	i := s.index(id)
 	if i < 0 || s.tabs[i].Frozen {
@@ -432,7 +348,7 @@ func railFocusRGB() uint32  { return theme.Current.Accent }
 func railGapRGB() uint32    { return theme.Current.Bg }
 func railFrozenRGB() uint32 { return theme.Current.Warning }
 
-// M79b (#1705): the hover tint is the theme's own hover token — distinct
+// The hover tint is the theme's own hover token — distinct
 // from idle (BtnIdle) and focus (Accent) by construction. The close-x glyph
 // is muted ink: visible on idle, hover, and focus cells without shouting.
 func railHoverRGB() uint32 { return theme.Current.BtnHover }
@@ -457,7 +373,7 @@ func (s *TabStrip) Focused() (uint32, bool) {
 	return s.tabs[s.focus].ID, true
 }
 
-// a11yRailNodes is the strip's half of the M197a (#3381) seat outline:
+// a11yRailNodes is the strip's half of the seat outline:
 // the rail container named for the live space, then one tab node per
 // cell in rail order. keyOwner is the caller's verdict that no seat
 // surface owns the keyboard — with it the focused cell carries 'f';
@@ -499,7 +415,7 @@ func (s *TabStrip) openTab(id uint32, title, bin string) bool {
 	if s.count >= MaxTabs {
 		return false
 	}
-	// M190c: the badge counts notices that arrive AFTER the tab opens —
+	// The badge counts notices that arrive AFTER the tab opens —
 	// a window id reused from a dead app must not inherit its rows.
 	s.tabs[s.count] = Tab{ID: id, Title: title, Bin: bin,
 		notifySeen: notifyCenterNextID}
@@ -511,9 +427,8 @@ func (s *TabStrip) openTab(id uint32, title, bin string) bool {
 	return true
 }
 
-// SetTitle replaces the visible label on an existing tab without touching its
-// recorded executable. The declaration establishes Bin; later document
-// titles must not turn reopen into a request for a file named after the file.
+// SetTitle changes only the display label. Reopen needs the executable
+// from the owner lookup even after the app sets a document title.
 func (s *TabStrip) SetTitle(id uint32, title string) bool {
 	if title == "" {
 		return false
@@ -526,7 +441,7 @@ func (s *TabStrip) SetTitle(id uint32, title string) bool {
 	return true
 }
 
-// SetState stores the app's serialized blob on id (M125a, #2586). An empty
+// SetState stores the app's serialized blob on id. An empty
 // or oversized blob CLEARS the slot rather than being stored: the seat
 // never keeps a blob it would later refuse, and an empty answer is the
 // app's own "no state". False only when id is not on the strip.
@@ -545,13 +460,10 @@ func (s *TabStrip) SetState(id uint32, ver uint8, blob []byte) bool {
 	return true
 }
 
-// --- M79e (#1708): per-tab navigation history (M48/BT5) --------------------
+// Per-tab navigation history
 //
-// A line-for-line mirror of Zig tabwm.Tab.nav_record / nav_back /
-// nav_forward, including the two rules that are easy to get subtly wrong:
-// a declare DROPS the forward stack (you navigated somewhere new, so the
-// old forward entries are no longer reachable), and a declare at the cap
-// evicts the OLDEST entry rather than refusing.
+// Declaring a new path discards forward history. At capacity, the oldest
+// entry is evicted.
 
 // navEntry is the recorded path at slot i, NUL-trimmed to its length.
 func (t *Tab) navEntry(i int) string {
@@ -624,7 +536,7 @@ func (t *Tab) navForward() (string, bool) {
 }
 
 // NavDeclare records an app-declared navigation for id. False when the tab
-// is not on the strip (Zig's `manager.find_by_id(id) orelse return false`).
+// is not on the strip.
 // The caller must distinguish "no such tab" from "recorded but
 // deduped": only the latter is a state change worth a marker.
 func (s *TabStrip) NavDeclare(id uint32, path string) (known, changed bool) {
@@ -665,7 +577,7 @@ func (s *TabStrip) NavDepth(id uint32) int {
 }
 
 // CloseTab removes id. If it was focused, focus moves to the most recent
-// SURVIVING tab on the MRU ring (M151a), falling back to the neighbour
+// surviving tab on the MRU ring, falling back to the neighbour
 // that occupies its slot after the shift (or the new last tab) only when
 // the ring has nothing live. Closing the last tab leaves the strip empty
 // with no focus. Returns whether id was present.
@@ -674,21 +586,13 @@ func (s *TabStrip) CloseTab(id uint32) bool {
 	if i < 0 {
 		return false
 	}
-	// M71d (#1563, M48 BT1): record the closed tab in the bounded reopen
-	// LIFO before it is shifted out of the strip. Zig push_closed_tab runs at
-	// the same close decision point, so every close path (HID, RPC detach,
-	// choreography) feeds the ring through this one seam.
+	// Record the tab before shifting it out, regardless of the close path.
 	s.recordClosed(s.tabs[i])
-	// M79e (#1708): a queued back/forward target dies with its tab. Every
-	// close path (HID, RPC detach, choreography) funnels through here, so
-	// this is the one place the pending slot has to be cleared — otherwise
-	// a later window reusing the id polls and gets a dead tab's path.
+	// A later window reusing this ID must not receive the old navigation target.
 	clearPendingNav(id)
-	// M79k (#1720): same rule for a toast — a click-through whose sender is
-	// gone would focus nothing. clearNotify prints the dismiss markers.
 	clearNotify(id)
 	clearSettingsSubscriptions(id)
-	// M97g-F2 (#2080): the window's WM_RPC session token dies with the tab —
+	// The window's WM_RPC session token dies with the tab —
 	// a later window reusing the id must bind fresh.
 	dropRpcBinding(id)
 	for j := i; j+1 < s.count; j++ {
@@ -696,7 +600,7 @@ func (s *TabStrip) CloseTab(id uint32) bool {
 	}
 	s.tabs[s.count-1] = Tab{}
 	s.count--
-	// M137a: the closed tab's leaf dies with it; the sibling subtree
+	// The closed tab's leaf dies with it; the sibling subtree
 	// rises into the dead pane's slot.
 	if li := s.leafOf(id); li >= 0 {
 		s.removeLeaf(li)
@@ -709,7 +613,7 @@ func (s *TabStrip) CloseTab(id uint32) bool {
 // fixupAfterDetach repairs focus and the tree after row i was spliced
 // out — the shared tail of CloseTab and detachTabAt. When the removed
 // row was focused, the most recent surviving tab on the MRU ring takes
-// focus (M151a); the rail-index neighbour rule is only the fallback for
+// focus; the rail-index neighbour rule is only the fallback for
 // an empty ring, and lastFocusRestore records which pick landed.
 func (s *TabStrip) fixupAfterDetach(i int) {
 	s.lastFocusRestore = 0
@@ -737,7 +641,7 @@ func (s *TabStrip) fixupAfterDetach(i int) {
 
 // detachTabAt splices row i out WITHOUT the lifecycle wakes CloseTab
 // runs — no reopen-LIFO record, no notify/RPC/nav cleanup: the window
-// stays alive, just parked on another space (M137c #2773's move). Its
+// stays alive, just parked on another space. Its
 // pane leaf dies here like a close's would; the destination strip
 // re-tiles its own shape. Returns the removed Tab (all fields ride).
 func (s *TabStrip) detachTabAt(i int) (Tab, bool) {
@@ -780,10 +684,8 @@ func (s *TabStrip) RecentlyClosed(k int) (ClosedTab, bool) {
 	return s.closed[(s.closedCount-1-k)%MaxTabs], true
 }
 
-// ReopenLastClosed pops the most recently closed tab and returns it for the
-// caller to re-exec. Entries with no recorded bin are popped and skipped —
-// Zig's rule: a tab the WM never spawned cannot be rebuilt, so the next press
-// tries an older one. False when the ring holds nothing reopenable.
+// ReopenLastClosed pops entries until it finds a recorded executable
+// or exhausts the stack.
 func (s *TabStrip) ReopenLastClosed() (ClosedTab, bool) {
 	for s.closedLive > 0 {
 		c := s.closed[(s.closedCount-1)%MaxTabs]
@@ -799,7 +701,7 @@ func (s *TabStrip) ReopenLastClosed() (ClosedTab, bool) {
 
 // DuplicateFocused returns the focused tab's executable so the caller can
 // re-exec it as a new tab. Honest no-op (false) when nothing is focused or
-// the focused tab has no recorded bin. Zig duplicate_active_tab.
+// the focused tab has no recorded bin.
 func (s *TabStrip) DuplicateFocused() (string, bool) {
 	id, ok := s.Focused()
 	if !ok {
@@ -813,7 +715,7 @@ func (s *TabStrip) DuplicateFocused() (string, bool) {
 }
 
 // FocusTab makes id the focused tab. Returns false when id is not open.
-// Every focus change feeds the M151a MRU ring through here.
+// Every focus change feeds the MRU ring through here.
 func (s *TabStrip) FocusTab(id uint32) bool {
 	i := s.index(id)
 	if i < 0 {
@@ -821,7 +723,7 @@ func (s *TabStrip) FocusTab(id uint32) bool {
 	}
 	s.focus = i
 	s.mruNote(id)
-	// M190c: taking focus is the badge's clear — every path that lands
+	// Taking focus is the badge's clear — every path that lands
 	// focus on a tab (rail click, alt-tab, toast click, RPC raise, the
 	// menu's Focus row) funnels through here, so the watermark re-arms
 	// exactly once per focus claim.
@@ -829,7 +731,7 @@ func (s *TabStrip) FocusTab(id uint32) bool {
 	return true
 }
 
-// --- M151a (#2912): the MRU focus ring --------------------------------------
+// MRU focus ring
 //
 // mru records focus order, most-recent-first, bounded at mruMax ids. A
 // re-focus moves its id to the front (no duplicates); a close or a detach
@@ -914,7 +816,7 @@ func (s *TabStrip) index(id uint32) int {
 }
 
 // Pin sets FlagPinned on id and stable-partitions pinned tabs to the
-// front (M48/BT3). Focus follows the same tab by id. False when id is
+// front. Focus follows the same tab by id. False when id is
 // missing or already pinned.
 func (s *TabStrip) Pin(id uint32) bool {
 	i := s.index(id)
@@ -938,10 +840,8 @@ func (s *TabStrip) Unpin(id uint32) bool {
 	return true
 }
 
-// Reorder moves the tab at from to to. Same as Zig TABWM move_tab: any
-// pair of indices, including pinned tabs. Pin-left is restored by Pin /
-// Unpin (normalize_pinned), not by every move — a reorder can briefly
-// leave a pinned tab off the front, matching M48. Focus follows by id.
+// Reorder moves a tab without changing focus. Only Pin and Unpin
+// restore pinned tabs to the front.
 func (s *TabStrip) Reorder(from, to int) bool {
 	if from < 0 || to < 0 || from >= s.count || to >= s.count || from == to {
 		return false
@@ -961,7 +861,7 @@ func (s *TabStrip) Reorder(from, to int) bool {
 	if has {
 		s.focus = s.index(fid)
 	}
-	// M137a: leaves rebind to the new positions so the pane follows
+	// leaves rebind to the new positions so the pane follows
 	// the tab, not the old slot.
 	s.relinkLeaves()
 	return true
@@ -1072,8 +972,6 @@ func ContentRect(scanW, scanH uint32) Rect {
 }
 
 // Split reports the root pane kind (SplitNone when no tree stands).
-// The M62c callers read it as "the whole strip's split"; with a tree,
-// it is the TOP split's direction.
 func (s *TabStrip) Split() SplitKind {
 	if s.treeN == 0 {
 		return SplitNone
@@ -1089,9 +987,8 @@ const (
 	scanoutH = 720
 )
 
-// SplitH retargets the focused pane's split to top/bottom — the M62c
-// kind-set semantics: already-H is a true no-op, V rotates the parent,
-// unsplit splits. (SplitPane is the pure-nest half the chord rides.)
+// SplitH splits the focused pane or rotates its parent to top/bottom.
+// An existing horizontal split is a no-op.
 func (s *TabStrip) SplitH() bool {
 	return s.ensurePaneSplit(SplitHoriz, uint32(scanoutW), uint32(scanoutH))
 }
@@ -1103,12 +1000,12 @@ func (s *TabStrip) SplitV() bool {
 
 // Unsplit dissolves the whole tree — every pane back to the
 // full-viewport stack. False when no tree stands. A dissolve is a tree
-// mutation: any standing zoom clears (M151a).
+// mutation: any standing zoom clears.
 func (s *TabStrip) Unsplit() bool {
 	if s.treeN == 0 {
 		return false
 	}
-	s.zoomTab = 0 // M151a
+	s.zoomTab = 0
 	s.treeN = 0
 	return true
 }
@@ -1140,9 +1037,7 @@ func SplitRects(kind SplitKind, scanW, scanH uint32) (Rect, Rect, bool) {
 	return Rect{}, Rect{}, false
 }
 
-// PaneRects returns the two pane rects of a depth-1 tree — the M62c
-// pair. False when no tree stands or the root's children are not both
-// leaves.
+// PaneRects returns the two root regions, which can contain nested panes.
 func (s *TabStrip) PaneRects(scanW, scanH uint32) (Rect, Rect, bool) {
 	if s.treeN == 0 || s.tree[0].kind == SplitNone {
 		return Rect{}, Rect{}, false
@@ -1150,12 +1045,9 @@ func (s *TabStrip) PaneRects(scanW, scanH uint32) (Rect, Rect, bool) {
 	return splitRectIn(s.tree[0].kind, ContentRect(scanW, scanH), s.tree[0].sash)
 }
 
-// SashWidth is the M79c (#1706) divider width in scanout px: the gutter the
-// seat leaves between split panes once the sash is dragged. The seat paints
-// no content-area chrome (clients own their rects), so the divider is a real
-// gap — background showing between the two client windows — not a painted
-// strip. It applies only to a SET sash; the unset split tiles edge-to-edge
-// exactly as before, so every pre-M79c gate assertion still holds.
+// SashWidth is the gap in scanout pixels between panes after a drag.
+// Clients own their rectangles, so the gap exposes the background.
+// An unset divider tiles edge to edge.
 const SashWidth = 6
 
 // SplitRectsSash is SplitRects with a drag-set divider: sash <= 0 is the
@@ -1220,10 +1112,8 @@ func sashBounds(kind SplitKind, r Rect) (int, int) {
 		int(r.Y) + int(r.H) - int(PaneMinH) - half
 }
 
-// SetSash stores a drag-set divider centre on the ROOT node — the M79c
-// shape, now the depth-1 case of SetSashNode. A no-op (false) when the
-// clamped position equals the current centre, and refused when the root
-// is not a split.
+// SetSash moves the root divider. It returns false for an unsplit root
+// or when clamping leaves the centre unchanged.
 func (s *TabStrip) SetSash(pos int, scanW, scanH uint32) bool {
 	return s.SetSashNode(0, pos, scanW, scanH)
 }
@@ -1251,12 +1141,12 @@ func (s *TabStrip) SetSashNode(i, pos int, scanW, scanH uint32) bool {
 	if c == s.nodeSashCenter(i, scanW, scanH) {
 		return false
 	}
-	s.zoomTab = 0 // M151a: a sash move re-lays the tree; zoom restores
+	s.zoomTab = 0 // A sash move re-lays the tree; zoom restores
 	s.tree[i].sash = c
 	return true
 }
 
-// sashZoneAt is the M79c (#1706) divider hit test: within half the SashWidth
+// sashZoneAt is the divider hit test: within half the SashWidth
 // of the divider centre, below the rail and clear of the bottom chrome, so
 // the zone can never disagree with the gutter SplitRectsSash leaves. It
 // mirrors railCellAt's shape (pure geometry, caller owns strip state).
@@ -1350,7 +1240,7 @@ func dec(v uint32) string {
 // paintRail fills the top stripH rows of a width x height scanout with
 // one cell per tab. The focused cell carries the §2.3.6 selection
 // treatment — Selection fill plus the 3px Accent left-edge marker — the
-// hovered cell (M79b #1705, `hover` is the cell index or -1) uses
+// hovered cell (`hover` is the cell index or -1) uses
 // railHoverRGB, and the rest railIdleRGB. Every cell carries the close
 // glyph (VirelaiChrome window-close, the bitmap 'x' when the symbol face
 // is absent) in its close zone, tinted Danger while `closeHover` points
@@ -1374,7 +1264,7 @@ func paintRail(scan []byte, width, height, stripH int, ts *TabStrip, hover, clos
 	stripH = c.H
 	// Trough behind the cells (matches the blank desktop so a gap is a gap).
 	written := seatFill(c, widgets.Rect{X: 0, Y: 0, W: width, H: stripH}, railGapRGB())
-	// M216b (#3941): railLayout owns the cell-width rule and the pill
+	// railLayout owns the cell-width rule and the pill
 	// reservation — the painted rects ARE the hit-test's geometry.
 	l := railLayout(width, n, stripH)
 	focus, _ := ts.Focused()
@@ -1392,14 +1282,14 @@ func paintRail(scan []byte, width, height, stripH int, ts *TabStrip, hover, clos
 		} else {
 			rgb := railIdleRGB()
 			if i == hover {
-				// M79b (#1705): the hover tint. Focus wins on the focused
+				// The hover tint. Focus wins on the focused
 				// cell so the pointer never masks the keyboard's target.
 				rgb = railHoverRGB()
 			}
 			// 1px trough on the left, like kernel paint_tab_strip.
 			written += seatFill(c, cell, rgb)
 		}
-		// M71e (#1564): the frozen badge, inset at the cell's right edge and
+		// The frozen badge, inset at the cell's right edge and
 		// painted after the cell fill so it reads on both idle and focused
 		// cells. A badge only — nothing about the tab's behaviour changes.
 		if t.Frozen {
@@ -1411,7 +1301,7 @@ func paintRail(scan []byte, width, height, stripH int, ts *TabStrip, hover, clos
 				written += seatFill(c, widgets.Rect{X: x + w - 1 - bw, Y: railBadgeInset, W: bw, H: stripH - 2*railBadgeInset}, railFrozenRGB())
 			}
 		}
-		// M216b (#3941): the pinned mark — the design master's rail_pin_0
+		// The pinned mark — the design master's rail_pin_0
 		// diamond at the leading content slot — and contentX, the lane's
 		// origin the badge, icon and title all measure from. The diamond
 		// displaces them right by railPinW+railPinGap when it paints.
@@ -1423,7 +1313,7 @@ func paintRail(scan []byte, width, height, stripH int, ts *TabStrip, hover, clos
 				contentX = pr.X + railPinW + railPinGap
 			}
 		}
-		// M190c (#3238): the unread badge — the count of this tab's
+		// The unread badge — the count of this tab's
 		// undismissed center entries posted since it last took focus
 		// (railBadgeCount). A small Danger plate at the cell's left edge
 		// carrying the digit; it clears when the tab takes focus again,
@@ -1441,10 +1331,7 @@ func paintRail(scan []byte, width, height, stripH int, ts *TabStrip, hover, clos
 				written++
 			}
 		}
-		// #3357: the app's icon at the cell's left edge — the rail's first
-		// glyph, and the identifier the cells never had. The unread badge
-		// owns this slot when it posts; a bin with no catalog row (or a
-		// share without the raster) leaves the cell exactly as before.
+		// The unread badge takes precedence over the app icon.
 		iconSlot := w >= railIconMinW && railBadgeCount(t.ID) == 0 &&
 			contentX+railIconPx <= railContentRight(x, w, stripH)
 		if iconSlot {
@@ -1452,13 +1339,7 @@ func paintRail(scan []byte, width, height, stripH int, ts *TabStrip, hover, clos
 				Y: (stripH - railIconPx) / 2,
 				W: railIconPx, H: railIconPx}
 			spun := false
-			// #3348 (#1255): a restored row still pending its re-exec'd
-			// pid's declare spins the staged arc sheet in the icon slot
-			// — the rail's honest "this tab is coming back" mark,
-			// compositeClock-paced like the notify rows. The declare
-			// swaps the placeholder id for the live window's and the
-			// icon returns; an absent sheet keeps the icon the whole
-			// wait.
+			// Show the spinner until adoption. If its sheet is missing, keep the icon.
 			if reexecPendingID(t.ID) {
 				spin := appkit.Spinner{R: ir, Sheet: art.SpinnerArc,
 					Frame: int(compositeClock)}
@@ -1486,7 +1367,7 @@ func paintRail(scan []byte, width, height, stripH int, ts *TabStrip, hover, clos
 				}
 			}
 		}
-		// M216e (#3944): the unsaved dot — Zig's 4x4 accent square just
+		// The unsaved dot — Zig's 4x4 accent square just
 		// left of the close-x (tabwm.zig:3326-3344), the rail's "this
 		// tab holds edits a close would lose" mark. Painted on every
 		// cell state like the frozen badge; the title run clips short
@@ -1496,7 +1377,7 @@ func paintRail(scan []byte, width, height, stripH int, ts *TabStrip, hover, clos
 		if dotPainted {
 			written += seatFill(c, unsavedSlot, tok.Accent)
 		}
-		// M216b (#3941): the title run — drawn after the icon/badge slot,
+		// The title run — drawn after the icon/badge slot,
 		// clipped before the close zone, seatFitText-truncated, and
 		// skipped when the cell cannot hold three glyphs. The focused
 		// cell takes Ink, the rest InkMuted.
@@ -1524,7 +1405,7 @@ func paintRail(scan []byte, width, height, stripH int, ts *TabStrip, hover, clos
 				written++
 			}
 		}
-		// M79b (#1705): the close glyph — VirelaiChrome's window-close,
+		// The close glyph — VirelaiChrome's window-close,
 		// the bitmap 'x' when the symbol face is absent — inside the
 		// cell's close zone and left of the frozen badge's edge strip.
 		// Painted on every cell (idle, hovered, focused): a user must be
@@ -1544,11 +1425,7 @@ func paintRail(scan []byte, width, height, stripH int, ts *TabStrip, hover, clos
 			written++
 		}
 	}
-	// M216b (#3941): the cell lane ends at avail; the pill strip keeps
-	// the LAST cell's face behind the pills — the M151b "gap shows the
-	// cell behind" read, and the same answer railCellAt's remainder
-	// rule gives those columns. An idle last cell is BtnIdle, a focused
-	// one Selection, a hovered one railHoverRGB.
+	// Use the last cell's background between pills to match railCellAt.
 	if l.avail < width && l.n > 0 {
 		lt := ts.At(l.n - 1)
 		echo := railIdleRGB()
@@ -1563,7 +1440,7 @@ func paintRail(scan []byte, width, height, stripH int, ts *TabStrip, hover, clos
 		railIconsMarked = true
 		vi.ConsoleLine(MarkerRailIcons + vi.Itoa64(int64(railIcons)))
 	}
-	// M151b (#2913): the rail's space switcher — one pill per live space,
+	// The rail's space switcher — one pill per live space,
 	// painted only while spaceN > 1 (a single-space desktop has nothing
 	// to pick, and the empty-strip early return above means the rail —
 	// and its pills — never paint without tabs). Painted LAST so the
@@ -1592,7 +1469,7 @@ func paintRail(scan []byte, width, height, stripH int, ts *TabStrip, hover, clos
 	return written
 }
 
-// railNotifPlate is the M190c badge's rect inside one painted cell: a
+// railNotifPlate is the notification badge's rect inside one painted cell: a
 // plate against the content lane's origin, vertically centred, wide
 // enough for the single digit the NotifyCenterMax bound allows. False
 // when the lane is too narrow to carry it left of the close zone — the
@@ -1620,7 +1497,7 @@ func railContentRight(x, w, stripH int) int {
 	return x + w - 1
 }
 
-// railPinSlot is the M216b pinned mark's rect: the design master's
+// railPinSlot is the pinned mark's rect: the design master's
 // rail_pin_0 diamond inscribed in a railPinW x railPinH box at the
 // cell's leading content slot, vertically centred. False when the slot
 // cannot hold it left of the close zone — narrow cells stay unmarked
@@ -1633,7 +1510,7 @@ func railPinSlot(x, w, stripH int) (widgets.Rect, bool) {
 	return widgets.Rect{X: sx, Y: (stripH - railPinH) / 2, W: railPinW, H: railPinH}, true
 }
 
-// M216e (#3944): the unsaved dot's geometry — Zig's 4x4 accent square,
+// The unsaved dot's geometry — Zig's 4x4 accent square,
 // vertically centred just left of the close zone (the close-x's own
 // inset gap separates them). railContentRight is the bound, so a cell
 // too narrow for the dot drops it rather than paint over the close-x.
@@ -1686,7 +1563,7 @@ func railTitleProbe(s string) int {
 	return seatTextWidth(s, seatTextPx)
 }
 
-// paintRailMenu paints the open M190c button-2 menu over the rail — the
+// paintRailMenu paints the open button-2 menu over the rail — the
 // power menu's plate discipline at four rows, the highlight on
 // railMenuSel. Called from compositePaint with the other modal chrome so
 // it lands over the rail it was opened from and under the toasts.

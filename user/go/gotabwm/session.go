@@ -1,20 +1,6 @@
-// GOTABWM.ELF — M62e (issue #1403): persist the in-process strip as `.tabs`
-// v2 on /host/SESSION.TABS. Encode/Decode is a guest-safe copy of the
-// host tabcodec layout (tabsv2.go); do not exec the host tool in-guest.
-// Corrupt bytes fail closed: empty strip, no trust.
-//
-// M79g (#1718): the file now records what the USER did, not what the demo
-// choreography staged. Every mutation that changes the strip writes it
-// through (noteSessionMutation at each call site) instead of waiting for the
-// one pin-stay snapshot — reorder a tab, pin it, freeze it, open or close
-// one, and the next boot restores that. The choreography's own write keeps
-// its marker.
-//
-// M120b (#2559): a restored strip is LIVE, not corpses. Each backed row is
-// re-exec'd and waits as a placeholder only until its pid's declare
-// re-inhabits it — order, pin, frozen and focus ride the row across the
-// swap. A row nothing can run is dropped by name. With no surviving rows,
-// the desktop stays usable and the existing session stays on disk.
+// /host/SESSION.TABS uses the host tabcodec v2 layout (tabsv2.go).
+// Only a missing file permits first-boot defaults. Corrupt data fails
+// closed, and an empty restore must not overwrite the saved session.
 package main
 
 import "virelai/vi"
@@ -34,16 +20,8 @@ const (
 
 var (
 	sessionSeq uint16 = 1
-	// sessionDirty is set by noteSessionMutation and cleared by a
-	// successful writeSession. It is retry/observability state, not a
-	// write gate: the no-op guard lives at the call sites (a same-cell
-	// reorder, a pin of an already-pinned tab returns before the hook,
-	// so a burst of no-ops costs no file write). A failed publish or an
-	// empty-strip refusal leaves it set — there IS an unpersisted change;
-	// publishing it would be a lie, dropping it would be amnesia.
-	// The guard is on CHANGE, not on time — the seat has no timer to
-	// debounce with, and at a human interaction rate a handful of 2 KB
-	// crash-safe writes per boot is not a throughput problem.
+	// sessionDirty tracks unpublished changes, not permission to write.
+	// A failed publish or empty strip leaves it set. Callers skip no-ops.
 	sessionDirty bool
 )
 
@@ -69,35 +47,20 @@ func sessionTitlesLine(s *TabStrip) string {
 	return titles + " " + pins + " active=" + dec(uint32(a))
 }
 
-// writeHostFile replaces path with data through the M66b crash-safe
-// write: temp + fsync + delete/rename publish (vi.WriteFileSafe). It is a
-// var so a host test can capture the bytes: vi.WriteFileSafe degrades to
-// -ENOSYS off the guest, which would otherwise make the persist path
-// unobservable (the execApp / closeWin pattern in hid.go and interop.go).
-// M62e
-// wrote in place — the write-open truncated the live file to zero before
-// the first chunk landed — so a crash mid-write left a partial
-// SESSION.TABS or LAYOUT.txt behind for the next boot to trust or trip
-// over; now the live path only ever appears atomically, and the crash
-// window leaves the previous bytes or none, which fail-closed readers
-// treat as defaults.
+// Use a synced temporary file so a crash cannot leave a partial session
+// or layout at the live path. Host tests replace the guest-only writer.
 var writeHostFile = func(path string, data []byte) bool {
 	return vi.WriteFileSafe(path, data) == 0
 }
 
-// readSessionFile is the ReadFileAll seam for loadSession (the writeHostFile
-// pattern): on the host it returns -ENOSYS, so the test drives restore
-// through this var.
+// Host tests replace readSessionFile because ReadFileAll returns -ENOSYS there.
 var readSessionFile = func(path string, max int) ([]byte, int64) {
 	return vi.ReadFileAll(path, max)
 }
 
-// sessionRows is the strip SESSION.TABS may honestly record: the tabs THIS
-// boot hosts. A row still waiting for its re-exec'd app to declare (a
-// placeholder id, >= sessionIDBase) is not a live client, so writing it
-// back would grow the file with a row no app is running yet; across boots
-// (restore, open one, reboot) that grows without bound. Focus follows by
-// id; a focus that sat on a dropped row records no active tab.
+// sessionRows excludes pending placeholders. Persisting them as live tabs
+// could accumulate duplicates across boots. If the focused row is omitted,
+// record no active tab.
 func (s *TabStrip) sessionRows() TabStrip {
 	var out TabStrip
 	fid, has := s.Focused()
@@ -106,11 +69,8 @@ func (s *TabStrip) sessionRows() TabStrip {
 		if t0.ID >= sessionIDBase {
 			continue
 		}
-		// M122b (#2571): the first-boot tour is a first-boot surface, not
-		// workspace state — recording it would re-exec GOWELCOME on every
-		// restored boot (observed go-wm-default run 20: session load n=3
-		// restored Welcome beside [Sh, Term] and alt-tab landed on it).
-		// Reopen (ctrl-shift-t) still finds it through the close LIFO.
+		// Do not relaunch the welcome tour on every restore. The close stack
+		// still allows an explicit reopen.
 		if t0.Bin == welcomeBin {
 			continue
 		}
@@ -132,25 +92,15 @@ func (s *TabStrip) sessionRows() TabStrip {
 	return out
 }
 
-// noteSessionMutation is the write-through hook: every mutation that changed
-// the strip calls it, and the file is correct the moment the mutation lands
-// (no debounce, no save-on-exit, so a killed seat still leaves the truth
-// behind). It always attempts the write — the write count stays bounded by
-// CHANGES because no-op mutations return before reaching this hook, never
-// by a timer. (The choreography's pin-stay snapshot in seat.go case 2 calls
-// writeSession directly; equivalent — the declares already left dirty set.)
+// noteSessionMutation writes each change immediately. The seat has no
+// debounce timer and may exit without a final save.
 func noteSessionMutation() bool {
 	sessionDirty = true
 	return writeSession()
 }
 
-// writeSession encodes the live strip and writes SESSION.TABS. It refuses an
-// EMPTY strip: a boot that closed everything must not publish a file that
-// claims a session, and every reader already treats absent as defaults.
-// M79g: this is also the choreography's pin-stay snapshot (seat.go case 2)
-// and the write-through target of every user mutation.
-// M137c (#2773): every space's rows encode, group-named — the active field
-// names the live space's focused record.
+// writeSession groups records by space and marks the live focus active.
+// Refuse an empty session to preserve the last usable snapshot.
 func writeSession() bool {
 	if startupTerminal.window != 0 {
 		return false
@@ -177,16 +127,13 @@ func writeSession() bool {
 	if spaceN > 1 {
 		vi.ConsoleLine(MarkerSessionSpaces + "n=" + vi.Itoa64(int64(spaceN)))
 	}
-	// M137a: the pane tree rides beside the records — published or
-	// cleared at the same point so the pair never disagrees.
+	// Update or clear the pane sidecar after publishing the records.
 	writePanesFile()
 	return true
 }
 
-// restoreSessionBytes keeps the missing/corrupt/present decisions testable on
-// the host. A missing file is distinct from an invalid or valid empty session:
-// only missing can request the first-boot workspace. M137c: the decode
-// distributes records by group across spaces; *strip lands the live space.
+// restoreSessionBytes distributes records by group and selects the live
+// space. Distinguish a missing file from a corrupt or valid empty file.
 func restoreSessionBytes(strip *TabStrip, b []byte, readResult int64) (uint16, sessionLoadState) {
 	if readResult == vi.ErrFileNotFound {
 		return 0, sessionMissing
@@ -202,17 +149,11 @@ func restoreSessionBytes(strip *TabStrip, b []byte, readResult int64) (uint16, s
 	return seq, sessionRestored
 }
 
-// loadSession reads SESSION.TABS. Missing is the first-boot branch; corrupt
-// or truncated bytes fail closed, while a present valid file is restored
-// and (M120b) re-exec'd: each row with a recorded bin gets its executable
-// started again, and the rows nothing could run are dropped by name.
+// loadSession decodes the saved spaces before launching their clients.
 func loadSession() sessionLoadState {
 	b, r := readSessionFile(sessionPath, tabsV2MaxBytes)
 	seq, state := restoreSessionBytes(&tabs, b, r)
-	// sessionEcho is the file's own echo, captured before re-exec mutates
-	// the strip: the restore-witness line reports what the FILE held, not
-	// what survived the exec fan-out (live-vz-restore's fixture legs pin
-	// the recorded titles across save and resume).
+	// Capture the recorded titles and focus before launches can drop rows.
 	sessionEcho = sessionTitlesLine(&tabs)
 	if state == sessionMissing {
 		return state
@@ -225,8 +166,7 @@ func loadSession() sessionLoadState {
 	if tabs.Count() == 0 {
 		return state
 	}
-	// M137a: the sidecar decodes against the restored rows (leaf record
-	// index -> tabs[i]) before any re-exec or adoption renames the ids.
+	// Resolve sidecar indices before adoption replaces placeholder IDs.
 	loadPanesFile()
 	// Placeholder ids (sessionIDBase+) are not kernel windows. Leave
 	// hostedApp=0 so a later Wmctl* cannot aim at 0x100+i until adoption
@@ -234,11 +174,6 @@ func loadSession() sessionLoadState {
 	// would close/split the restored strip.
 	hostedApp = 0
 	stripDone = true
-	// The echoes describe what the FILE held, printed before the re-exec
-	// fan-out drops or adopts anything: `mode=restore` names the decode
-	// path (a strip that came from disk, not from declares), titles and
-	// the freeze count are the round-trip proof, and the order/layout
-	// dumps still show the placeholder strip exactly as read back.
 	loadN := 0
 	for si := 0; si < spaceN; si++ {
 		loadN += stripOf(si).Count()
@@ -249,32 +184,20 @@ func loadSession() sessionLoadState {
 		vi.ConsoleLine(MarkerSessionSpaces + "n=" + vi.Itoa64(int64(spaceN)) +
 			" cur=" + spaces[spaceCur].Name)
 	}
-	// M71e (#1564): how many restored tabs came back carrying the frozen
-	// badge — the observable that the flag survived the round-trip. A
-	// separate line, not a field on the titles line above: that line's exact
-	// shape is asserted by go-wm-tabs run 02.
+	// Keep the frozen count separate. Consumers match the titles line exactly.
 	vi.ConsoleLine(MarkerSessionFreeze + vi.Itoa64(int64(tabs.FrozenCount())))
 	dumpOrder()
 	_ = writeLayoutFile()
-	// M120b (#2559): the restore's live half. Rows sit as placeholders only
-	// until their pid declares; the bound is the file's own row cap plus a
-	// task pool that refuses what cannot fit.
 	vi.ConsoleLine(MarkerSessionReexec + vi.Itoa64(int64(reexecSession())))
 	return state
 }
 
-// sessionReexecHold is the composite-tick budget a re-exec'd pid gets to
-// reach its declare before the placeholder row is dropped — the row is
-// honest about waiting, not a corpse. The budget is hostTicks-shaped:
-// every staged client declares well inside its first ticks.
+// sessionReexecHold bounds the wait for a declaration in composite ticks.
 const sessionReexecHold = hostTicks
 
-// reexecWait pairs an exec'd pid with the placeholder row that pid is
-// re-inhabiting. The declare path matches on ReplyTo (the client's own
-// pid — the same identity the RPC binding checks), never on title: a
-// retitled row would never match its own record. M137c: the space index
-// rides along so adoption lands on the right strip — placeholder ids are
-// unique across the whole file.
+// reexecWait identifies a pending row by PID and space. Adoption also
+// checks the executable because the kernel can reuse PIDs. A display
+// title can change and is never proof of ownership.
 type reexecWait struct {
 	pid   uint8
 	space uint8
@@ -285,17 +208,12 @@ var (
 	reexecPending [MaxSpaces * MaxTabs]reexecWait
 	reexecN       int
 	reexecHold    int
-	// sessionEcho is the file's titles/pin/active echo, captured at load
-	// before the re-exec fan-out mutates the strip; restoreWitnessLine
-	// reports it.
+	// sessionEcho preserves the decoded snapshot for restoreWitnessLine.
 	sessionEcho string
 )
 
-// dropRestoredRow removes a placeholder row that cannot become a live tab,
-// named by its recorded title. There is no kernel window behind a
-// placeholder id, so this is the local strip removal, not the WM close
-// seam — and a dropped row's bin still lands in the reopen LIFO, so
-// ctrl-shift-t can retry an app the pool refused.
+// dropRestoredRow removes a placeholder locally. It has no kernel window
+// to close. The reopen stack lets the user retry a refused launch.
 func dropRestoredRow(si int, t0 Tab, why string) {
 	name := t0.Title
 	if name == "" {
@@ -305,9 +223,7 @@ func dropRestoredRow(si int, t0 Tab, why string) {
 	_ = stripOf(si).CloseTab(t0.ID)
 }
 
-// reexecPendingID reports whether id is a placeholder row still waiting
-// on its re-exec'd pid's declare — the rail's restore-wait predicate
-// (#3348: the spinner's contract is the wait, not the placeholder flag).
+// reexecPendingID drives the spinner only while a declaration is pending.
 func reexecPendingID(id uint32) bool {
 	for i := 0; i < reexecN; i++ {
 		if reexecPending[i].id == id {
@@ -317,12 +233,8 @@ func reexecPendingID(id uint32) bool {
 	return false
 }
 
-// reexecSession turns the just-restored placeholder strips into live tabs:
-// every space's backed row's bin is exec'd (the `.tabs` v2 row cap is the
-// seat's tab limit, and the kernel's task pool refuses what cannot fit —
-// a refused exec drops its row by name, which IS the pool bound). Each
-// issued exec leaves the row pending for its pid's declare. Returns the
-// execs issued.
+// reexecSession returns the number of launches across all spaces.
+// Drop rows without executables and rows the task pool refuses.
 func reexecSession() int {
 	issued := 0
 	for si := 0; si < spaceN; si++ {
@@ -356,12 +268,9 @@ func reexecSession() int {
 	return issued
 }
 
-// adoptReexec re-inhabits a placeholder row with the declaring window: the
-// row keeps its recorded position, title, pin, frozen and focus — only the
-// dead placeholder id is swapped for the real window id. Returns the strip
-// index, or -1 when the pid is not a pending restore (a dropped row's late
-// declare joins as an ordinary new tab). M137c: a dormant space's adopted
-// window hides at once — it must not composite over the live space.
+// adoptReexec replaces the placeholder ID without changing the saved
+// position, title, flags or focus. Hide windows on dormant spaces at once.
+// Return -1 for an unmatched or late declaration so it joins as a new tab.
 func adoptReexec(pid uint8, id uint32, bin string) int {
 	for i := 0; i < reexecN; i++ {
 		if reexecPending[i].pid != pid {
@@ -383,8 +292,6 @@ func adoptReexec(pid uint8, id uint32, bin string) int {
 			return -1
 		}
 		s.tabs[idx].ID = id
-		// M137a: a pane leaf named by the dead placeholder id follows
-		// the swap to the live window id.
 		s.retreeID(phid, id)
 		if len(s.tabs[idx].State) > 0 && id <= 255 {
 			// The session record's blob is an unclaimed handoff until
@@ -520,18 +427,14 @@ func finishReexec() {
 		}
 	}
 	vi.ConsoleLine(MarkerSessionLive + vi.Itoa64(int64(live)))
-	// M137c: a dormant space's adopted windows must leave the composite —
-	// adoption already hides each one, this sweep is the belt for any row
-	// that slipped past it (an id reused, an early declare).
+	// Hide dormant windows again in case of early declarations or ID reuse.
 	for si := 0; si < spaceN; si++ {
 		if si == spaceCur {
 			continue
 		}
 		spaceSetVisible(&spaces[si].Strip, false)
 	}
-	// M137a: a restored tree applies its pane rects to the adopted
-	// windows once the placeholder swap has settled — the sidecar's
-	// layout is real geometry, not just a LAYOUT.txt shape.
+	// Apply pane geometry only after the placeholder IDs have settled.
 	if tabs.treeN != 0 {
 		_ = applyTreeRects()
 	}

@@ -1,45 +1,17 @@
-// state.go — M125b (#2587): GOEDIT's half of the M125a per-app state
-// protocol. The seat stores and hands back a blob verbatim; the format is
-// the app's own and fmtVer inside it is GOEDIT's refusal check for a stale
-// serialization — a torn, short or foreign blob decodes to nothing and the
-// restore degrades to opening the path, never a crash.
-//
-// What the blob carries and what it deliberately does not:
-//
-//   - the file path — the seat's re-exec runs the bare bin, so argv never
-//     arrives at a restored session; the blob is the only place the file
-//     lives.
-//   - caret, selection anchor, dirty flag, the undo/redo rings, and the
-//     bounded find/goto history.
-//   - fingerprints: the buffer's (bufLen/bufHash), the file-on-disk's at
-//     snapshot time (diskLen/diskHash) and the load-time content's
-//     (baseLen/baseHash). The disk pair is the staleness check: a file
-//     changed or missing under the stored blob degrades the restore.
-//
-// Unsaved-buffer recovery IS the undo ring, exactly as the card scopes it:
-// the live invariant `buf = applySplices(base, undo)` means replaying the
-// whole ring onto the load-time content rebuilds the unsaved buffer.
-// When the file was saved mid-session the on-disk bytes are no longer the
-// ring's anchor, so the base bytes ride the blob too (hasBase). A ring a
-// full histCap already evicted from (dropped>0) cannot replay — that is
-// "beyond the undo ring" and the restore degrades. Rings the blob cannot
-// afford are truncated oldest-first: redo first (it only powers future
-// redos), then undo — but only while clean, where restore never replays
-// at all and a shorter ring just means shallower undo. A dirty session
-// that cannot fit falls back to a path-only "shell" blob.
+// The seat returns opaque state and starts the editor without file arguments.
+// Each record therefore includes its path. Session state is separate from
+// draft recovery: a dirty record reconstructs buf = applySplices(base, undo).
+// A save can change the disk bytes without changing that base, so the record
+// may need both the original bytes and a fingerprint of the saved file.
+// Check the disk fingerprint before replay and the buffer hash afterward.
 package main
 
 import "virelai/vi"
 
 const (
-	// stateFmtVer is the per-record serialization's own version — the
-	// first byte of each record. stateFmtVer2 is the OUTER blob's version:
-	// M166a (#2979) wraps one record per open buffer (u8 ver, u8 count,
-	// then u32-len-prefixed records), so the envelope doubles as the ring.
-	// stateAppVer is the envelope appver the seat stores; it stays 1 — a
-	// format-1 blob still decodes (as one record) and the seat's
-	// RestoredVersion check must not refuse it. All are GOEDIT-owned (the
-	// seat never interprets any of them).
+	// Version 2 wraps v1 records (u8 version, u8 count, then a u32 length
+	// before each record). Keep stateAppVer at 1 so the seat also delivers
+	// legacy single-record blobs to the decoder.
 	stateFmtVer  = 1
 	stateFmtVer2 = 2
 	stateAppVer  = 1
@@ -54,7 +26,7 @@ const (
 	flagDirty   = 1 << 0 // the buffer had unsaved edits at snapshot
 	flagSelSet  = 1 << 1 // sel carries a live selection anchor
 	flagHasBase = 1 << 2 // base bytes follow baseHash (saved mid-session)
-	flagShell   = 1 << 3 // path-only degrade: rings did not fit / could not replay
+	flagShell   = 1 << 3 // no replay: incomplete history or insufficient space
 )
 
 // editState is the decoded blob. The integer/hashes are the cheap prechecks;
@@ -396,12 +368,10 @@ func (d *doc) collectState() *editState {
 	return st
 }
 
-// shrinkRecord is saveState's per-record budget pass: the same oldest-first
-// truncation the v1 blob ran (redo head always, undo head only while clean),
-// the same shell degrade when a dirty ring cannot fit intact, and the same
-// shell-side history trim — only the budget changed, from the whole
-// envelope to whatever the outer blob still has. nil means even a shell
-// record will not fit: the record is dropped, never an oversized answer.
+// shrinkRecord trims oldest redo entries first, then undo only for clean
+// buffers. Dirty replay needs the entire undo ring. If entries are missing
+// or the ring cannot fit, keep a shell and trim find and goto history as
+// needed. Return nil if even that exceeds the remaining budget.
 func shrinkRecord(st *editState, budget int) []byte {
 	if st.dirty && st.dropped != 0 {
 		st.shell = true
@@ -438,12 +408,8 @@ func shrinkRecord(st *editState, budget int) []byte {
 	return b
 }
 
-// saveState is the tabapp.SaveState hook — the seat's ask lands once per
-// loop pass and gets this blob staged. M166a (#2979): format 2 — one record
-// per open buffer, the ACTIVE buffer's record first, then the rest in ring
-// order. Each record is a full v1 record while the remaining budget fits
-// it, else the shell degrade; a record even a shell cannot fit is dropped
-// from the blob, never an oversized answer.
+// saveState budgets for the active buffer first, then the rest in ring
+// order. Skip records that cannot fit rather than exceeding the seat cap.
 func (e *editor) saveState() []byte {
 	docs := e.docList()
 	var recs [][]byte
@@ -492,13 +458,9 @@ func (e *editor) noteState(b []byte) {
 	}
 }
 
-// applyRecord lands one decoded record on a doc whose buf/base/disk
-// fingerprint are already loaded — the load just performed IS the blob's
-// staleness witness. Returns "" on a full apply, "shell" for a shell
-// record (the path+caret degrade), else the stale reason name: a file that
-// changed or went missing under the blob degrades to the plain open, and a
-// dirty record replays its ring onto the base — the buffer-hash check the
-// last word on splice integrity.
+// applyRecord checks the freshly loaded file before replaying dirty edits.
+// Return an empty string on success, "shell" for a plain open without
+// replay, or the reason the record was stale.
 func applyRecord(d *doc, st *editState) string {
 	if st.shell {
 		return "shell"
@@ -527,7 +489,7 @@ func applyRecord(d *doc, st *editState) string {
 		d.buf = buf
 		d.dirty = true
 		d.draft.changed(vi.Nanos())
-		d.heatDone = false // M166c: replayed bytes need a fresh gutter map
+		d.heatDone = false // replayed bytes need a fresh gutter map
 	}
 	d.cur = st.cur
 	if d.cur < 0 {
@@ -605,9 +567,7 @@ func (e *editor) applyRestored() {
 		return
 	}
 	e.docs = e.docList()
-	// M192g (#3252): the envelope's record paths seed the quick-open
-	// MRU — the files this session had open are its recents. Pushed
-	// last-to-first so the active record's path lands at the head.
+	// Seed quick-open in reverse order so the active path comes first.
 	for i := len(sts) - 1; i >= 0; i-- {
 		e.pushRecent(sts[i].path)
 	}
@@ -645,8 +605,7 @@ func (e *editor) applyRestored() {
 	default:
 		vi.ConsoleLine(markerState + "stale " + outcome)
 	}
-	// Leases: each restored buffer takes its own M81d lease for the session,
-	// the same acquire the boot path runs for the active one.
+	// Each buffer needs its own lease. The boot path handles the active one.
 	for i := range e.docs {
 		if i == e.active {
 			continue
