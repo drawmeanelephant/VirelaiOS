@@ -158,7 +158,7 @@ if not no_overlay:
         if not src.is_file():
             continue
         rel = src.relative_to(overlay_dir)
-        if rel.name == "README.md":
+        if rel.name in ("README.md", ".DS_Store"):
             continue
         parts = rel.parts
         if src.suffix != ".go" or any(p in ("..", "") or p.startswith(".") for p in parts) \
@@ -277,7 +277,7 @@ if mods_dir.is_dir() and not no_overlay:
                 p.chmod(0o755)
         named = {}
         for src in sorted(mod_dir.rglob("*")):
-            if not src.is_file() or src.name == "README.md":
+            if not src.is_file() or src.name in ("README.md", ".DS_Store"):
                 continue
             srel = src.relative_to(mod_dir)
             if src.suffix != ".go" or any(p in ("..", "") or p.startswith(".")

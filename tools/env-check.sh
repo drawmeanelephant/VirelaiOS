@@ -214,7 +214,7 @@ check_go_overlay() {
     _fork="${GO_FORK_DIR:-$(dirname "$_repo")/go-virelai}"
     [ -d "$_fork/src" ] || return 0   # not provisioned yet: the build scripts will
     _stale=""
-    for _f in $(cd "$_repo/tools/go/overlay" && find . -type f \
+    for _f in $(cd "$_repo/tools/go/overlay" && find . -type f ! -name .DS_Store \
         ! -path "./gostalgia/*" ! -path "./gostalgia-mods/*" \
         ! -path "./charm/*" ! -path "./charm-mods/*" | sed 's|^\./||'); do
         cmp -s "$_repo/tools/go/overlay/$_f" "$_fork/src/$_f" 2>/dev/null || _stale="$_stale $_f"
