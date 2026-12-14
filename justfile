@@ -261,6 +261,10 @@ registry *ARGS:
     #!/usr/bin/env bash
     python3 tools/component-registry/compile.py "$@"
 
+# After resolving source conflicts, rebuild generated merge results. Review and stage by hand.
+reconcile-generated:
+    python3 tools/reconcile-generated.py
+
 # Regenerate (default) or verify (--check: fail on drift) the machine-generated
 # gate fleet inventory (M40 GF1, issue #934 — docs/gate-fleet-inventory.md).
 # The check is the registration guard: every added/removed/renamed script

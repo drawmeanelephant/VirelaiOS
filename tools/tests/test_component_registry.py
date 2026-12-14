@@ -37,7 +37,10 @@ remaining row.
 """
 import importlib.util
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from glob import glob
 from pathlib import Path
@@ -377,6 +380,66 @@ def missing_ver_rows():
         if not any(VER_RE.match(t.strip()) for t in cells[3].split(",")):
             out.append((where, cells[0], cells[1]))
     return out
+
+
+class TestReconcileGenerated(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        for name in ("tools/reconcile-generated.py", "tools/render-component-site.py",
+                     "tools/component-registry/compile.py", "tools/component-registry/template.md",
+                     "tools/gate/spec-lint.py", "tools/gate/pyarchive.py", "docs/app-refresh.md",
+                     "site/components.md", "site/apps/index.md", "themes/virelaios/footer.html",
+                     "themes/virelaios/layouts/main.html"):
+            dest = self.root / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / name, dest)
+        fixtures = ROOT / "tools/gate/fixtures/spec-lint"
+        specs = self.root / "tools/gate/specs"
+        specs.mkdir()
+        shutil.copy(fixtures / "fail/unleased-console.spec", specs)
+        self.baseline = specs.parent / "spec-lint-baseline.tsv"
+        shutil.copyfile(fixtures / "baseline-console.tsv", self.baseline)
+        self.registry = self.root / "docs/component-registry.md"
+        self.registry.write_text("stale\n")
+        self.git("init", "-q")
+        self.git("add", ".")
+        self.git("commit", "-qm", "fixture")
+
+    def git(self, *args):
+        return subprocess.check_output(["git", "-c", "user.name=test", "-c", "user.email=test@example.org",
+                                        "-c", "commit.gpgsign=false", *args], cwd=self.root)
+
+    def reconcile(self):
+        return subprocess.run([sys.executable, "tools/reconcile-generated.py"], cwd=self.root,
+                              capture_output=True, text=True)
+
+    def test_local_page_blocks_all_writes(self):
+        page = self.root / "site/apps/index.md"
+        page.write_text("local edit\n")
+        result = self.reconcile()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("site/apps/index.md", result.stderr)
+        self.assertEqual(page.read_text(), "local edit\n")
+        self.assertEqual(self.registry.read_text(), "stale\n")
+
+    def test_conflicting_reasons_are_not_selected_by_parent_order(self):
+        original = self.baseline.read_text()
+        for reason in ("ours", "theirs"):
+            self.git("checkout", "-qb", reason, "HEAD" if reason == "ours" else "HEAD^")
+            self.baseline.write_text(original.replace("fixture suppression row", reason))
+            self.git("commit", "-qam", reason)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.git("merge", "ours")
+        markers = self.baseline.read_bytes()
+        index = self.git("ls-files", "-s")
+        result = self.reconcile()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("parents disagree", result.stderr)
+        self.assertEqual(self.baseline.read_bytes(), markers)
+        self.assertEqual(self.git("ls-files", "-s"), index)
+        self.assertEqual(self.registry.read_text(), "stale\n")
 
 
 class TestComponentRegistry(unittest.TestCase):
