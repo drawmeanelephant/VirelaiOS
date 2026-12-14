@@ -1735,3 +1735,33 @@ vgate_assert 34 serial-contains 'rx-go-fileman-roundtrip-copy-ok'
 vgate_assert 34 serial-contains 'dui close: closed=2'
 vgate_assert 34 serial-absent 'goreader: copy refused'
 vgate_assert 34 serial-absent 'goreader: refuse'
+
+# Hold Rename open across a real watch refresh. BASE is first both with
+# and without run 05's LATE; A sorts ahead of it in either case.
+vgate_file base35.expected <<'EOF'
+watch-baseline
+EOF
+vgate_file a35.expected <<'EOF'
+inserted before BASE
+EOF
+vgate_run 35 -- \
+    --screen '$RUN_DIR/fileman-rename-watch-screen' \
+    --input --via-virtio \
+    --script '$RUN_DIR/script13.txt' \
+    --input-chords 'r' --input-chords-after 'gofiles: watch armed' \
+    --host-write 'FM5/A.TXT' --host-write-content 'inserted before BASE' \
+    --host-write-after 'gofiles: rename prompt BASE.TXT' \
+    --input-chords2 'z,return' --input-chords2-after 'gofiles: watch created A.TXT' \
+    --script3 '$RUN_DIR/script15.txt' \
+    --script3-after 'gofiles: rename refused BASE.TXT selection changed' \
+    --script-expect 'rx-go-fileman-watch-ok' --timeout 240
+
+vgate_assert 35 serial-contains 'gofiles: rename prompt BASE.TXT'
+vgate_assert 35 serial-contains 'gofiles: watch created A.TXT'
+vgate_assert 35 serial-contains 'gofiles: entry A.TXT file size='
+vgate_assert 35 serial-contains 'gofiles: rename refused BASE.TXT selection changed'
+vgate_assert 35 serial-contains 'rx-go-fileman-watch-ok'
+vgate_assert 35 serial-absent 'gofiles: renamed '
+vgate_assert 35 serial-absent 'gofiles: list error'
+vgate_assert 35 share-equals FM5/BASE.TXT base35.expected
+vgate_assert 35 share-equals FM5/A.TXT a35.expected

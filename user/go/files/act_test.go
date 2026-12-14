@@ -2,13 +2,87 @@ package main
 
 import (
 	"errors"
+	"maps"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"virelai/rss/keys"
 	"virelai/vi"
 	"virelai/vsys"
 )
+
+func TestRenameAcrossRefresh(t *testing.T) {
+	for _, tc := range []struct {
+		name, before, after string
+		otherDir, reopen    bool
+		wantSource          string
+	}{
+		{"insert before", "B", "BA", false, false, ""},
+		{"remove before", "ABC", "CB", false, false, ""},
+		{"source gone", "BC", "C", false, false, ""},
+		{"empty", "B", "", false, false, ""},
+		{"same name elsewhere", "B", "B", true, false, ""},
+		{"cancel and reopen", "B", "BA", false, true, "A"},
+		{"unchanged selection", "B", "CB", false, false, "B"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := testModel()
+			fs := watchFakeFS{path: m.path}
+			files := map[string]string{}
+			list := func(names string) {
+				fs.rows = nil
+				for _, name := range strings.Split(names, "") {
+					fs.rows = append(fs.rows, entry(name, false))
+				}
+				m.refresh()
+			}
+			prev := vi.SetSyscallHookForTest(func(num, a, b, c, d uintptr) int64 {
+				if num != vi.SlotFileRename {
+					return fs.serve(num, a, b, c, d)
+				}
+				src := string(unsafe.Slice((*byte)(unsafe.Pointer(a)), b))
+				dst := string(unsafe.Slice((*byte)(unsafe.Pointer(c)), d))
+				files[dst] = files[src]
+				delete(files, src)
+				return 0
+			})
+			t.Cleanup(func() { vi.SetSyscallHookForTest(prev) })
+			list(tc.before)
+			if tc.before[0] == 'A' {
+				m.handleKey(runeKey('j'))
+			}
+			m.handleKey(runeKey('r'))
+			m.handleKey(runeKey('Z'))
+			if tc.otherDir {
+				files[m.path+"/B"] = "original"
+				m.path = "/host/other"
+				fs.path = m.path
+			}
+			for _, name := range strings.Split(tc.after, "") {
+				files[m.path+"/"+name] = name + "\x00bytes"
+			}
+			want := maps.Clone(files)
+			list(tc.after)
+			if tc.reopen {
+				m.handleKey(keys.Event{Key: keys.KeyEsc})
+				m.handleKey(runeKey('r'))
+				m.handleKey(runeKey('Z'))
+			}
+			m.handleKey(keys.Event{Key: keys.KeyEnter})
+			status := "rename cancelled: selection changed"
+			if tc.wantSource != "" {
+				src := m.path + "/" + tc.wantSource
+				want[m.path+"/Z"] = want[src]
+				delete(want, src)
+				status = "renamed Z"
+			}
+			if !maps.Equal(files, want) || m.status != status || m.mode != modeNormal || m.banner.Open {
+				t.Fatalf("got %q (%s), want %q (%s)", files, m.status, want, status)
+			}
+		})
+	}
+}
 
 func TestRenamePromptFlowAndRefusalMarkers(t *testing.T) {
 	m := testModel(entry("SUB", true), entry("KNOWN.TXT", false))
@@ -94,6 +168,7 @@ func TestRenameConflictBannerArms(t *testing.T) {
 	// Cancel (digit 2, or Enter on the safe-last default) leaves both
 	// entries untouched.
 	m := testModel(entry("SUB", true), entry("KNOWN.TXT", false))
+	withFakeFS(t, &watchFakeFS{path: m.path, rows: m.entries[:m.n]})
 	m.handleKey(keys.Event{Key: keys.KeyDown})
 	m.handleKey(runeKey('r'))
 	for _, r := range "SUB" {
@@ -153,6 +228,7 @@ func TestRenameConflictReplaceFile(t *testing.T) {
 	// rename — on the host the delete is ENOSYS, so the refusal marker
 	// proves the arm reached the op path instead of silently succeeding.
 	m := testModel(entry("KNOWN.TXT", false), entry("OTHER.TXT", false))
+	withFakeFS(t, &watchFakeFS{path: m.path, rows: m.entries[:m.n]})
 	m.handleKey(keys.Event{Key: keys.KeyDown}) // sel = OTHER.TXT
 	m.handleKey(runeKey('r'))
 	for _, r := range "KNOWN.TXT" {
@@ -172,6 +248,43 @@ func TestRenameConflictReplaceFile(t *testing.T) {
 	}
 	if !strings.Contains(m.status, "refused") {
 		t.Fatalf("replace-refused status = %q", m.status)
+	}
+}
+
+func TestRenameStaleConflict(t *testing.T) {
+	for _, change := range []string{"before conflict", "before replace", "different directory", "missing before poll"} {
+		t.Run(change, func(t *testing.T) {
+			m := testModel(entry("B", false), entry("Z", false))
+			fs := &watchFakeFS{path: m.path, rows: []vi.DirEntry{entry("B", false), entry("Z", false)}}
+			withFakeFS(t, fs)
+			m.handleKey(runeKey('r'))
+			m.handleKey(runeKey('Z'))
+			if change == "before conflict" {
+				fs.rows = append(fs.rows, entry("A", false))
+				m.refresh()
+			}
+			m.handleKey(keys.Event{Key: keys.KeyEnter})
+			if change != "before conflict" {
+				if !m.banner.Open {
+					t.Fatal("expected Replace prompt")
+				}
+				switch change {
+				case "before replace":
+					fs.rows = append(fs.rows, entry("A", false))
+					m.refresh()
+				case "different directory":
+					m.path = "/host/other"
+					fs.path = m.path
+					m.refresh()
+				case "missing before poll":
+					fs.rows = fs.rows[1:]
+				}
+				m.handleKey(runeKey('1'))
+			}
+			if m.banner.Open || !strings.Contains(m.statusLine(), "rename cancelled: selection changed") {
+				t.Fatalf("stale rename: %s, markers %s", m.statusLine(), pendingJoined(&m))
+			}
+		})
 	}
 }
 

@@ -67,8 +67,9 @@ type model struct {
 	view    viewMode
 	sort    sortMode
 
-	mode  editMode
-	input string // rename buffer (starts empty: type the new name)
+	mode       editMode
+	input      string // rename buffer (starts empty: type the new name)
+	renameFrom renameSource
 	// delName is the file the armed delete-confirm names (#2894): the
 	// selection can shift under the prompt (a watch-event refresh
 	// re-sorts or re-clamps sel), so the 'y' answer is checked against
@@ -159,7 +160,7 @@ type model struct {
 	// the next paint, not a lucky later event.
 	banner      appkit.ErrorBanner
 	bannerOp    string
-	bannerFrom  string
+	bannerFrom  renameSource
 	bannerTo    string
 	bannerFresh bool
 
