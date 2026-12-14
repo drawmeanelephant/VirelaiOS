@@ -605,5 +605,16 @@ or 82,208 bytes across all four slots.
 
 `visibleLinkAt(row, col, rows)` uses zero-based client coordinates and
 the painter's viewport height. It returns borrowed URI bytes or a miss.
-The kernel neither launches nor authorizes a URI. This amendment adds no
-user ABI and leaves GOTERM's fallback in place.
+The kernel neither launches nor authorizes a URI.
+
+## Visible link clicks (#4182)
+
+Slot 67 selector 4 resolves one SGR cell on the caller's window tty.
+The screen records the link serial when it queues a pointer press. A
+release over a different serial invalidates it, even if both reports
+queue before GOTERM reads them. Lookup checks the current viewport and
+the live target table against that serial. No text or history is exported.
+
+GOTERM underlines spans and requires a left press and release on the
+same cell with the same nonempty URI. Shift still selects text. The
+existing opener decides which schemes to accept.

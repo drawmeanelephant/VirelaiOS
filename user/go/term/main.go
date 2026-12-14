@@ -193,11 +193,7 @@ func runSession(ta *tabapp.TabApp, fd uint32, ts *termState) {
 	sh := shlib.NewShell(hst, hist)
 	policy := loadRestartPolicy()
 
-	// M149b (#2807): arm the OSC-8 machinery — the link tracker on the
-	// write path, the report filter on the read path, and xterm mouse
-	// reporting through the kernel emulator (M73i): press/release edges
-	// over the bound window arrive as SGR reports on this tty's input.
-	ts.lt = newLinkTracker()
+	// Press and release arrive as SGR reports on the bound tty.
 	ts.mi = newMouseFilter()
 	writeTTY(ts, fd, []byte(mouseEnable))
 
@@ -413,13 +409,13 @@ func runSession(ta *tabapp.TabApp, fd uint32, ts *termState) {
 		feedBytes := func(b []byte) {
 			clean, reps := ts.mi.extract(b)
 			for _, r := range reps {
-				if cx, cy, ok := ts.mi.clickCell(r); ok {
-					if uri, found := ts.lt.linkAt(cx, cy, rowsVisible(ta.H)); found {
+				if uri, clicked := ts.mi.clickLink(r, vi.TtyLinkAt); clicked {
+					if uri != "" {
 						openLink(ts, ta, fd, editor, hst, uri)
 					} else {
 						vi.ConsoleLine("goterm: link miss cell=" +
-							vi.Itoa64(int64(cx)) + "," +
-							vi.Itoa64(int64(cy)))
+							vi.Itoa64(int64(r.col)) + "," +
+							vi.Itoa64(int64(r.row)))
 					}
 				}
 			}
@@ -1066,11 +1062,8 @@ func appendMatchMarks(b []byte, ln, pat string) []byte {
 }
 
 func writeTTY(ts *termState, fd uint32, b []byte) {
-	// M149b (#2807): the OSC-8 filter injects the underline rendition
-	// around link spans and mirrors the kernel's link cells; the capture
-	// ring records what was actually written (the transformed stream).
-	if ts != nil && ts.lt != nil {
-		b = ts.lt.filter(b)
+	if ts != nil {
+		b = ts.underline.filter(b)
 	}
 	for len(b) > 0 {
 		n := len(b)

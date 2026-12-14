@@ -5,100 +5,27 @@ import (
 	"testing"
 )
 
-func feed(t *linkTracker, s string) string {
-	return string(t.filter([]byte(s)))
-}
-
-func TestOSC8UnderlinesAndTracks(t *testing.T) {
-	lt := newLinkTracker()
-	out := feed(lt, "\x1b]8;;https://10.0.0.2/\x1b\\docs link\x1b]8;;\x1b\\\r\n")
-	if !strings.Contains(out, "\x1b]8;;https://10.0.0.2/\x1b\\\x1b[4m") {
-		t.Fatalf("no underline injection at open: %q", out)
-	}
-	if !strings.Contains(out, "\x1b]8;;\x1b\\\x1b[24m") {
-		t.Fatalf("no underline reset at close: %q", out)
-	}
-	// "docs link" occupies row 0 cols 0..8 (1-based report cells).
-	uri, ok := lt.linkAt(5, 1, 24)
-	if !ok || uri != "https://10.0.0.2/" {
-		t.Fatalf("linkAt(5,1) = %q,%v", uri, ok)
-	}
-	for col := 1; col <= 9; col++ {
-		if _, ok := lt.linkAt(col, 1, 24); !ok {
-			t.Fatalf("linkAt(%d,1) missed the link cell", col)
+func TestOSC8UnderlineAcrossWrites(t *testing.T) {
+	for _, term := range []string{"\a", "\x1b\\"} {
+		open, close := "\x1b]8;id=x;https://a/;b"+term, "\x1b]8;;"+term
+		other := "\x1b]0;title\a\x1b]52;c;AAAA\a\x1b[2J\r\n"
+		in := open + "label" + close + other
+		want := open + "\x1b[4mlabel" + close + "\x1b[24m" + other
+		for i := 0; i <= len(in); i++ {
+			var f underlineFilter
+			got := string(f.filter([]byte(in[:i]))) + string(f.filter([]byte(in[i:])))
+			if got != want {
+				t.Fatalf("split %d: %q, want %q", i, got, want)
+			}
 		}
 	}
-	if _, ok := lt.linkAt(10, 1, 24); ok {
-		t.Fatal("linkAt(10,1) resolved outside the link span")
-	}
-	if _, ok := lt.linkAt(1, 2, 24); ok {
-		t.Fatal("linkAt(1,2) resolved on the next line")
-	}
 }
 
-func TestOSC8BELAndCRLF(t *testing.T) {
-	lt := newLinkTracker()
-	feed(lt, "pre \x1b]8;;http://10.0.0.1:8000/x\x07go!\x1b]8;;\x07\r\n")
-	uri, ok := lt.linkAt(6, 1, 24)
-	if !ok || uri != "http://10.0.0.1:8000/x" {
-		t.Fatalf("BEL-terminated link = %q,%v", uri, ok)
-	}
-	if _, ok := lt.linkAt(8, 1, 24); ok {
-		t.Fatal("cell past close still resolves")
-	}
-}
-
-func TestOSC8RefusesBadForms(t *testing.T) {
-	lt := newLinkTracker()
-	out := feed(lt, "\x1b]8;id=x;https://a/\x1b\\AB\x1b]8;;\x1b\\")
-	// id= params are accepted; A,B at cols 0-1.
-	if _, ok := lt.linkAt(2, 1, 24); !ok {
-		t.Fatal("params-carrying link did not track")
-	}
-	_ = out
-	// A non-8 OSC passes through with no injection and no link.
-	lt2 := newLinkTracker()
-	out2 := feed(lt2, "\x1b]0;title\x07\x1b]52;c;AAAA\x07text")
-	if strings.Contains(out2, "\x1b[4m") {
-		t.Fatalf("non-8 OSC injected underline: %q", out2)
-	}
-	if _, ok := lt2.linkAt(1, 1, 24); ok {
-		t.Fatal("non-8 OSC tracked a link")
-	}
-}
-
-func TestMirrorScrollAndHistory(t *testing.T) {
-	lt := newLinkTracker()
-	lt.cols = 10
-	// 130 lines of output: 128 grid rows + 2 into history.
-	var b strings.Builder
-	for i := 0; i < 130; i++ {
-		b.WriteString("line\r\n")
-	}
-	feed(lt, b.String())
-	if lt.histN != 3 || lt.used != mirrorRows {
-		t.Fatalf("hist=%d used=%d want 3/%d", lt.histN, lt.used, mirrorRows)
-	}
-	// Print a link — it lands at the tail (last visible row).
-	feed(lt, "\x1b]8;;https://tail/\x1b\\tail\x1b]8;;\x1b\\")
-	uri, ok := lt.linkAt(2, 24, 24)
-	if !ok || uri != "https://tail/" {
-		t.Fatalf("tail link = %q,%v (lineCount=%d)", uri, ok, lt.lineCount())
-	}
-}
-
-func TestMirrorCursorMovesAndClears(t *testing.T) {
-	lt := newLinkTracker()
-	feed(lt, "\x1b]8;;https://a/\x1b\\abcd\x1b]8;;\x1b\\")
-	feed(lt, "\x1b[2K") // EL2 clears the row's marks
-	if _, ok := lt.linkAt(1, 1, 24); ok {
-		t.Fatal("EL2 left link marks")
-	}
-	feed(lt, "\x1b]8;;https://b/\x1b\\xy\x1b]8;;\x1b\\")
-	feed(lt, "\x1b[H") // home
-	feed(lt, "\x1b[K") // EL0 to end of row
-	if _, ok := lt.linkAt(1, 1, 24); ok {
-		t.Fatal("EL0 left link marks")
+func TestIncompleteOSC8PassesThrough(t *testing.T) {
+	var f underlineFilter
+	in := "\x1b]8;;https://a/\x18\a\x1b]8;;https://b/" + strings.Repeat("x", 768) + "\a"
+	if got := string(f.filter([]byte(in))); got != in {
+		t.Fatal("cancelled or oversized OSC changed output")
 	}
 }
 
@@ -113,12 +40,12 @@ func TestMouseFilterExtract(t *testing.T) {
 		reps[0].release || !reps[1].release {
 		t.Fatalf("reps = %+v", reps)
 	}
-	// click = press+release same cell.
-	if c, r, ok := m.clickCell(reps[0]); ok || c != 0 || r != 0 {
+	lookup := func(int, int) string { return "https://a/" }
+	if _, ok := m.clickLink(reps[0], lookup); ok {
 		t.Fatal("press alone clicked")
 	}
-	if c, r, ok := m.clickCell(reps[1]); !ok || c != 5 || r != 2 {
-		t.Fatalf("release = %d,%d,%v want 5,2,true", c, r, ok)
+	if uri, ok := m.clickLink(reps[1], lookup); !ok || uri != "https://a/" {
+		t.Fatalf("release = %q,%v", uri, ok)
 	}
 }
 
@@ -146,12 +73,39 @@ func TestMouseFilterPartialAndPassThrough(t *testing.T) {
 func TestClickCellDragDoesNotOpen(t *testing.T) {
 	m := newMouseFilter()
 	press := mouseRep{btn: 0, col: 5, row: 2}
-	if _, _, ok := m.clickCell(press); ok {
+	lookup := func(int, int) string { return "https://a/" }
+	if _, ok := m.clickLink(press, lookup); ok {
 		t.Fatal("press clicked")
 	}
 	rel := mouseRep{btn: 32, col: 9, row: 2, release: true}
-	if _, _, ok := m.clickCell(rel); ok {
+	if _, ok := m.clickLink(rel, lookup); ok {
 		t.Fatal("drag released as click")
+	}
+}
+
+func TestClickRequiresStableTarget(t *testing.T) {
+	for _, tc := range []struct{ down, up, want string }{
+		{"https://a/", "https://a/", "https://a/"},
+		{"https://a/", "https://b/", ""},
+		{"", "https://b/", ""},
+		{"https://a/", "", ""},
+	} {
+		m := newMouseFilter()
+		target := tc.down
+		lookup := func(col, row int) string {
+			if col != 3 || row != 4 {
+				t.Fatalf("wrong cell %d,%d", col, row)
+			}
+			return target
+		}
+		r := mouseRep{col: 3, row: 4}
+		if _, clicked := m.clickLink(r, lookup); clicked {
+			t.Fatal("press clicked")
+		}
+		r.release, target = true, tc.up
+		if got, clicked := m.clickLink(r, lookup); !clicked || got != tc.want {
+			t.Fatalf("%+v: got %q, clicked=%v", tc, got, clicked)
+		}
 	}
 }
 
