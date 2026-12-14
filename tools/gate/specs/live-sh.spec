@@ -30,7 +30,7 @@ vgate_assert 01 serial-count 'status43: alive' 2
 
 vgate_assert 01 serial-contains 'builtins:'
 
-vgate_assert 01 serial-contains 'shell: alias clear date echo exit help history log monitor suspend time unalias'
+vgate_assert 01 serial-contains 'shell: alias clear date echo exit help history log monitor say suspend time unalias'
 vgate_assert 01 serial-contains 'identity: chmod id secrets whoami'
 vgate_assert 01 serial-contains 'usage: printf FORMAT [ARGS...]'
 vgate_assert 01 serial-contains 'subset: one pipe per line'
