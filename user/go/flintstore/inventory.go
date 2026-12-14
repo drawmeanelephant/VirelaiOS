@@ -9,10 +9,23 @@ import (
 // entries and oversized files remain in the signed inventory as explicit
 // null-blob rows rather than disappearing.
 func CaptureInventory(fs FS, storeRoot, srcAbs string) ([]ManifestFile, error) {
+	return walkInventory(fs, storeRoot, srcAbs, WriteContentBlob)
+}
+
+// InspectInventory computes the same rows as commit without publishing blobs.
+func InspectInventory(fs FS, storeRoot, srcAbs string) ([]ManifestFile, error) {
+	return walkInventory(fs, storeRoot, srcAbs, func(_ FS, _ string, body []byte) (string, error) {
+		return BlobID(body), nil
+	})
+}
+
+type inventoryBlob func(FS, string, []byte) (string, error)
+
+func walkInventory(fs FS, storeRoot, srcAbs string, blob inventoryBlob) ([]ManifestFile, error) {
 	storeRoot = CleanPath(storeRoot)
 	srcAbs = CleanPath(srcAbs)
 	files := []ManifestFile{}
-	if err := captureInventoryDir(fs, storeRoot, srcAbs, "", &files); err != nil {
+	if err := walkInventoryDir(fs, storeRoot, srcAbs, "", &files, blob); err != nil {
 		return nil, err
 	}
 	// Recursive directory order is not necessarily byte order across nested
@@ -38,7 +51,7 @@ func inventoryExcluded(storeRoot, abs string) bool {
 	return abs == storeRoot || strings.HasPrefix(abs, storeRoot+"/")
 }
 
-func captureInventoryDir(fs FS, storeRoot, dirAbs, rel string, out *[]ManifestFile) error {
+func walkInventoryDir(fs FS, storeRoot, dirAbs, rel string, out *[]ManifestFile, blob inventoryBlob) error {
 	entries, err := fs.List(dirAbs)
 	if err != nil {
 		return err
@@ -56,7 +69,7 @@ func captureInventoryDir(fs FS, storeRoot, dirAbs, rel string, out *[]ManifestFi
 			return Refuse("manifest_torn", "path")
 		}
 		if e.IsDir {
-			if err := captureInventoryDir(fs, storeRoot, childAbs, childRel, out); err != nil {
+			if err := walkInventoryDir(fs, storeRoot, childAbs, childRel, out, blob); err != nil {
 				return err
 			}
 			continue
@@ -85,7 +98,7 @@ func captureInventoryDir(fs FS, storeRoot, dirAbs, rel string, out *[]ManifestFi
 		if err != nil {
 			return err
 		}
-		id, err := WriteContentBlob(fs, storeRoot, body)
+		id, err := blob(fs, storeRoot, body)
 		if err != nil {
 			return err
 		}

@@ -4,6 +4,7 @@ import (
 	"sort"
 	"strings"
 
+	"virelai/flintstore"
 	"virelai/vi"
 )
 
@@ -16,6 +17,7 @@ import (
 //	flint: diff ws=<n> stream=<s> files=<f> staged=<n> add=<a> modify=<m> delete=<d> move=<v> rename=<r>
 //	flint: diff <type> <file> <qualified-name>   (one per staged Op, cap 64)
 //	flint: diff … +<n>                           (overflow)
+//	flint: inventory <type> <file>               (workspace vs HEAD, cap 64)
 //
 // A delete Op carries only the AtomID, and `add` drops the deleted Atom from
 // ATOMS.jsonl, so file/name for deletes of committed Atoms resolve by
@@ -30,7 +32,7 @@ func cmdDiff(fs FS, root string, args []string) error {
 		return refuse("usage", "")
 	}
 
-	idx, err := LoadStoreIndex(fs, root)
+	idx, err := flintstore.InspectStoreIndex(fs, root)
 	if err != nil {
 		return err
 	}
@@ -47,6 +49,10 @@ func cmdDiff(fs FS, root string, args []string) error {
 		return err
 	}
 
+	inventory, err := reviewInventory(fs, root, idx, ws)
+	if err != nil {
+		return err
+	}
 	atomsByID := make(map[string]StoredAtom, len(atoms))
 	for _, a := range atoms {
 		atomsByID[a.ID] = a
@@ -141,6 +147,7 @@ func cmdDiff(fs FS, root string, args []string) error {
 	if len(lines) > diffCap {
 		consoleFn("flint: diff … +" + vi.Itoa64(int64(len(lines)-diffCap)))
 	}
+	printInventory(inventory)
 	return nil
 }
 
@@ -151,7 +158,7 @@ func cmdDiff(fs FS, root string, args []string) error {
 func loadChainAtomNames(fs FS, root string, idx *StoreIndex, st *Stream) map[string]StoredAtom {
 	out := map[string]StoredAtom{}
 	for cur := st; cur != nil; {
-		_, changes, err := LoadStream(fs, root, cur.ID)
+		changes, err := ReadStreamChanges(fs, root, cur.ID)
 		if err == nil {
 			for _, c := range changes {
 				for _, op := range c.Ops {

@@ -67,7 +67,15 @@ func WriteStreamRecord(fs FS, root string, st *Stream) error {
 	return WriteJSONSafe(fs, StreamRecordPath(root, st.ID), st)
 }
 
-// loadStreamInternal implements the shared store load and recovery. verify
+type loadMode uint8
+
+const (
+	cliLoad loadMode = iota
+	reviewLoad
+	strictLoad
+)
+
+// loadStreamInternal implements the shared store load and recovery. strictLoad
 // additionally checks each Change's Ed25519 signature (the daemon's read
 // gate); the CLI loads without it so `verify` can report a bad signature as a
 // per-Change result instead of a load refusal.
@@ -76,7 +84,8 @@ func WriteStreamRecord(fs FS, root string, st *Stream) error {
 // suffix: when an append crashed between the .jsonl write and the .json
 // rewrite, the record head is any earlier Change (or the fork origin) and the
 // log's last Change is the recovered head.
-func loadStreamInternal(fs FS, root, streamID string, verify, strict bool) (*LoadedStream, error) {
+func loadStreamInternal(fs FS, root, streamID string, mode loadMode) (*LoadedStream, error) {
+	strict := mode == strictLoad
 	if strict {
 		if _, ok := ParseUUID(streamID); !ok {
 			return nil, Refuse("stream_missing", streamID)
@@ -134,14 +143,12 @@ func loadStreamInternal(fs FS, root, streamID string, verify, strict bool) (*Loa
 			} else if !PtrEqual(c.Parent, &changes[i-1].ID) {
 				return nil, Refuse("change_malformed", "")
 			}
-			if verify {
-				ok, err := VerifyChange(&c)
-				if err != nil {
-					return nil, err
-				}
-				if !ok {
-					return nil, Refuse("sig_invalid", c.ID)
-				}
+			ok, err := VerifyChange(&c)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				return nil, Refuse("sig_invalid", c.ID)
 			}
 		}
 		changes = append(changes, c)
@@ -171,8 +178,10 @@ func loadStreamInternal(fs FS, root, streamID string, verify, strict bool) (*Loa
 			if canRollForward {
 				head := last.ID
 				st.Head = &head
-				if err := WriteStreamRecord(fs, root, st); err != nil {
-					return nil, err
+				if mode != reviewLoad {
+					if err := WriteStreamRecord(fs, root, st); err != nil {
+						return nil, err
+					}
 				}
 			}
 		}
@@ -187,7 +196,7 @@ func loadStreamInternal(fs FS, root, streamID string, verify, strict bool) (*Loa
 // head names no Change is returned as-is so the CLI's stale-head refusal keeps
 // its historical shape.
 func LoadStream(fs FS, root, streamID string) (*Stream, []Change, error) {
-	loaded, err := loadStreamInternal(fs, root, streamID, false, false)
+	loaded, err := loadStreamInternal(fs, root, streamID, cliLoad)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -201,7 +210,7 @@ func LoadStream(fs FS, root, streamID string) (*Stream, []Change, error) {
 // guest daemon's read gate: a corrupt or unsigned store refuses by name
 // rather than serving bytes whose integrity the transport cannot prove.
 func LoadStreamFull(fs FS, root, streamID string) (*LoadedStream, error) {
-	return loadStreamInternal(fs, root, streamID, true, true)
+	return loadStreamInternal(fs, root, streamID, strictLoad)
 }
 
 // CheckStaleHead re-reads the Stream record (rolling forward if the log
@@ -252,15 +261,20 @@ func LoadAllStreamChanges(fs FS, root string, idx *StoreIndex) ([]Change, error)
 
 	seenLog := make(map[string]bool, len(ids))
 	var all []Change
+	mode := cliLoad
+	if idx.readOnly {
+		mode = reviewLoad
+	}
 	for _, id := range ids {
-		st, changes, err := LoadStream(fs, root, id)
+		loaded, err := loadStreamInternal(fs, root, id, mode)
 		if err != nil {
 			return nil, err
 		}
+		st := loaded.Stream
 		idx.StreamsByID[st.ID] = st
 		idx.StreamsByName[st.Name] = st
 		seenLog[id+".jsonl"] = true
-		all = append(all, changes...)
+		all = append(all, loaded.Changes...)
 	}
 
 	// Also inspect any orphan .jsonl files in streams/ so malformed logs are caught.
@@ -296,7 +310,7 @@ func ChangeReachableInForkChain(fs FS, root, originStreamID, targetChangeID stri
 	currStream := originStreamID
 	cutoff := CopyStrPtr(initialCutoff)
 	for depth := 0; depth <= maxDepth; depth++ {
-		loaded, err := loadStreamInternal(fs, root, currStream, true, true)
+		loaded, err := loadStreamInternal(fs, root, currStream, strictLoad)
 		if err != nil {
 			if depth == 0 && RefusalName(err) == "stream_missing" {
 				return false, err

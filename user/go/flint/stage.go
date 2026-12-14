@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 
+	"virelai/flintstore"
 	"virelai/vi"
 )
 
@@ -122,7 +123,7 @@ func cmdStatus(fs FS, root string, args []string) error {
 		return refuse("usage", "")
 	}
 
-	idx, err := LoadStoreIndex(fs, root)
+	idx, err := flintstore.InspectStoreIndex(fs, root)
 	if err != nil {
 		return err
 	}
@@ -140,6 +141,10 @@ func cmdStatus(fs FS, root string, args []string) error {
 		return err
 	}
 
+	inventory, err := reviewInventory(fs, root, idx, ws)
+	if err != nil {
+		return err
+	}
 	atomsByID := make(map[string]StoredAtom, len(atoms))
 	seenKeys := make(map[AtomKey]bool, len(atoms))
 	duplicates := 0
@@ -197,6 +202,7 @@ func cmdStatus(fs FS, root string, args []string) error {
 	if len(stage) > stageCap {
 		consoleFn("flint: stage … +" + vi.Itoa64(int64(len(stage)-stageCap)))
 	}
+	printInventory(inventory)
 	return nil
 }
 

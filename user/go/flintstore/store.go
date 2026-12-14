@@ -76,6 +76,7 @@ type StoreIndex struct {
 	StreamsByName map[string]*Stream
 	Workspaces    map[string]*Workspace
 	ChangeCount   int
+	readOnly      bool
 }
 
 // FindByID resolves a canonical stream id.
@@ -146,7 +147,12 @@ func parseStreamRecord(b []byte, stem string) (*Stream, error) {
 // CLI's loader: a log without a record is still counted toward the global
 // Change bound and a record whose head names no Change is returned as-is.
 func LoadStoreIndex(fs FS, root string) (*StoreIndex, error) {
-	return loadStoreIndex(fs, root, false)
+	return loadStoreIndex(fs, root, cliLoad)
+}
+
+// InspectStoreIndex follows recovered heads without repairing records on disk.
+func InspectStoreIndex(fs FS, root string) (*StoreIndex, error) {
+	return loadStoreIndex(fs, root, reviewLoad)
 }
 
 // LoadStoreIndexStrict applies the host flintd store-layout rules on top of
@@ -155,11 +161,13 @@ func LoadStoreIndex(fs FS, root string) (*StoreIndex, error) {
 // equal to its fork origin. FLINTD.ELF uses it so the guest daemon and the
 // host reference server accept and refuse the same layouts.
 func LoadStoreIndexStrict(fs FS, root string) (*StoreIndex, error) {
-	return loadStoreIndex(fs, root, true)
+	return loadStoreIndex(fs, root, strictLoad)
 }
 
-func loadStoreIndex(fs FS, root string, strict bool) (*StoreIndex, error) {
+func loadStoreIndex(fs FS, root string, mode loadMode) (*StoreIndex, error) {
+	strict := mode == strictLoad
 	idx := &StoreIndex{
+		readOnly:      mode == reviewLoad,
 		Root:          root,
 		Streams:       []*Stream{},
 		StreamsByID:   map[string]*Stream{},
@@ -231,7 +239,7 @@ func loadStoreIndex(fs FS, root string, strict bool) (*StoreIndex, error) {
 				// The daemon validates the whole stream here — parent chain,
 				// every signature, and head recovery — so list/heads/open can
 				// never advertise a stream that read would refuse.
-				loaded, lerr := loadStreamInternal(fs, root, stem, true, true)
+				loaded, lerr := loadStreamInternal(fs, root, stem, mode)
 				if lerr != nil {
 					return nil, lerr
 				}
@@ -259,7 +267,7 @@ func loadStoreIndex(fs FS, root string, strict bool) (*StoreIndex, error) {
 						return nil, err
 					}
 					if !PtrEqual(st.Head, &last.ID) {
-						loaded, lerr := loadStreamInternal(fs, root, stem, false, false)
+						loaded, lerr := loadStreamInternal(fs, root, stem, mode)
 						if lerr != nil {
 							// The CLI tolerates an unknown record head (a
 							// simulated concurrent head move); the daemon
