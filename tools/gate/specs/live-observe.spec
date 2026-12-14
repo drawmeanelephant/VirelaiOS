@@ -86,7 +86,9 @@ vgate_assert session serial-absent 'observe: memstat'
 vgate_assert session serial-absent 'fatal error:'
 
 vgate_assert session serial-count 'sys_file_open(path="/host/EDIT/OBSERVE.TXT~"' 5
+vgate_assert session serial-count 'sys_file_open(path="/host/EDIT/OBSERVE.TXT~", len=23, flags=WRITE|CREATE|0x20)' 5
 vgate_assert session serial-count 'sys_file_rename(arg0="/host/EDIT/OBSERVE.TXT~"' 5
+vgate_assert session serial-count 'sys_file_rename(arg0="/host/EDIT/OBSERVE.TXT~", arg1=REPLACE|0x17, arg2="/host/EDIT/OBSERVE.TXT", arg3=22) = 0' 5
 vgate_assert session serial-contains 'sys_file_write(fd='
 vgate_assert session serial-count 'goedit: saved /host/EDIT/OBSERVE.TXT' 5
 

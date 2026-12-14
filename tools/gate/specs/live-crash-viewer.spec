@@ -130,7 +130,7 @@ vgate_assert 04 python-archive tools/gate/spec-support/live-crash-viewer.pyar as
 
 vgate_run 05 -- --script '$RUN_DIR/reopen.txt' --script-after 'tasks user-el0 exited status=7' --script-expect 'crashview: done shown=' --timeout 60
 vgate_assert 05 serial-contains 'crashview: reopened app=CRASHFIX.ELF pid='
-vgate_assert 05 serial-contains 'sys_file_open(path="/host/CRASH/CRASHFIX.ELF.TXT~"'
+vgate_assert 05 serial-contains 'sys_file_open(path="/host/CRASH/CRASHFIX.ELF.TXT~", len=29, flags=WRITE|CREATE|0x20)'
 vgate_assert 05 serial-contains 'sys_exit(status=2) = <no-return>'
 vgate_assert 05 serial-contains 'crashview: trace done status=2 dropped=0'
 vgate_assert 05 python-archive tools/gate/spec-support/live-crash-viewer.pyar assert-05-python-01

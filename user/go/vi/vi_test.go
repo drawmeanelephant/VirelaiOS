@@ -682,7 +682,7 @@ func TestWriteFileSafePublishesByAtomicReplace(t *testing.T) {
 			if got := hookStr(a0, a1); got != "/host/SET.TXT~" {
 				t.Fatalf("open = %q, want the temp path", got)
 			}
-			if a2 != uintptr(ModeWrite|ModeCreate) {
+			if a2 != 0x26 {
 				t.Fatalf("open flags = %#x", a2)
 			}
 			return 1
@@ -750,8 +750,16 @@ func (f *writeSafeTestFS) path(ptr, n uintptr) string {
 
 func (f *writeSafeTestFS) syscall(num uintptr, a0, a1, a2, a3 uintptr) int64 {
 	switch num {
+	case SlotGetpid:
+		return 42
 	case SlotFileOpen:
 		path, flags := f.path(a0, a1), uint32(a2)
+		if len(path) > 512 {
+			return -ErrEINVAL
+		}
+		if _, exists := f.files[path]; exists && flags == 0x26 {
+			return ErrFileExists
+		}
 		if flags&ModeWrite != 0 {
 			if flags&ModeAppend == 0 {
 				f.files[path] = nil
@@ -823,6 +831,135 @@ func (f *writeSafeTestFS) syscall(num uintptr, a0, a1, a2, a3 uintptr) int64 {
 	return -ErrENOSYS
 }
 
+func TestPublishPreservesSiblings(t *testing.T) {
+	for _, mode := range []string{"replace", "no-replace"} {
+		t.Run(mode, func(t *testing.T) {
+			fs := newWriteSafeTestFS()
+			fs.files["DOC~"] = []byte("backup")
+			fs.files["DOC~42"] = []byte("other writer")
+			defer SetSyscallHookForTest(SetSyscallHookForTest(fs.syscall))
+			var rc int64
+			if mode == "replace" {
+				rc = WriteFileSafe("DOC", []byte("new"))
+			} else {
+				_, rc = WriteFileNoOverwriteAny([]string{"DOC"}, []byte("new"))
+			}
+			if rc != 0 || string(fs.files["DOC"]) != "new" || string(fs.files["DOC~"]) != "backup" ||
+				string(fs.files["DOC~42"]) != "other writer" || len(fs.files) != 3 || len(fs.deletes) != 0 {
+				t.Fatalf("rc=%d files=%q deletes=%v", rc, fs.files, fs.deletes)
+			}
+		})
+	}
+}
+
+func TestPublishCompetingWriters(t *testing.T) {
+	fs := newWriteSafeTestFS()
+	var competing bool
+	prev := SetSyscallHookForTest(func(slot, a, b, c, d uintptr) int64 {
+		if slot == SlotFileSync && !competing {
+			competing = true
+			if rc := WriteFileSafe("DOC", []byte("winner")); rc != 0 {
+				t.Fatalf("competing save = %d", rc)
+			}
+		}
+		return fs.syscall(slot, a, b, c, d)
+	})
+	defer SetSyscallHookForTest(prev)
+	path, rc := WriteFileNoOverwriteAny([]string{"DOC", "COPY"}, []byte("first"))
+	if rc != 0 || path != "COPY" || string(fs.files["DOC"]) != "winner" ||
+		string(fs.files["COPY"]) != "first" || len(fs.files) != 2 || len(fs.deletes) != 0 {
+		t.Fatalf("path=%q rc=%d files=%q deletes=%v", path, rc, fs.files, fs.deletes)
+	}
+}
+
+func TestPublishSkipsDestinationAliases(t *testing.T) {
+	fs := newWriteSafeTestFS()
+	fs.files["DOC"] = []byte("old")
+	prev := SetSyscallHookForTest(func(slot, a, b, c, d uintptr) int64 {
+		if slot == SlotFileOpen && hookStr(a, b) == "DOC~" {
+			t.Fatal("staged on a fallback destination")
+		}
+		return fs.syscall(slot, a, b, c, d)
+	})
+	defer SetSyscallHookForTest(prev)
+	path, rc := WriteFileNoOverwriteAny([]string{"DOC", "/host//doc~"}, []byte("new"))
+	if rc != 0 || path != "/host//doc~" || string(fs.files[path]) != "new" || string(fs.files["DOC"]) != "old" {
+		t.Fatalf("path=%q rc=%d files=%q", path, rc, fs.files)
+	}
+}
+
+func TestPublishAcquisitionLimits(t *testing.T) {
+	fs := newWriteSafeTestFS()
+	defer SetSyscallHookForTest(SetSyscallHookForTest(fs.syscall))
+	path := strings.Repeat("d/", 254) + "DOC"
+	fs.files[path+"~"] = []byte("old")
+	if rc := WriteFileSafe(path, nil); rc != 0 || len(fs.files) != 2 || string(fs.files[path+"~"]) != "old" {
+		t.Fatalf("511-byte destination: rc=%d files=%q", rc, fs.files)
+	}
+	if rc := WriteFileSafe(path+"~", nil); rc != -ErrEINVAL || string(fs.files[path+"~"]) != "old" {
+		t.Fatalf("512-byte destination: rc=%d files=%q", rc, fs.files)
+	}
+	for _, result := range []int64{ErrFileExists, -ErrEACCES, -ErrENOSYS} {
+		attempts := 0
+		SetSyscallHookForTest(func(slot, a, b, c, d uintptr) int64 {
+			attempts++
+			if slot != SlotFileOpen || c != 0x26 || attempts > len(stageSuffixes) {
+				t.Fatalf("unexpected syscall %d flags=%x attempt=%d", slot, c, attempts)
+			}
+			return result
+		})
+		want := 1
+		if result == ErrFileExists {
+			want = len(stageSuffixes)
+		}
+		if rc := WriteFileSafe("DOC", nil); rc != result || attempts != want {
+			t.Fatalf("rc=%d attempts=%d, want %d/%d", rc, attempts, result, want)
+		}
+	}
+}
+
+func TestPublishCompleteBytes(t *testing.T) {
+	for _, body := range [][]byte{nil, bytes.Repeat([]byte("abcd"), 1300)} {
+		fs := newWriteSafeTestFS()
+		syncs := 0
+		prev := SetSyscallHookForTest(func(slot, a, b, c, d uintptr) int64 {
+			if slot == SlotFileWrite && c > 317 {
+				c = 317
+			}
+			if slot == SlotFileSync {
+				syncs++
+				if !bytes.Equal(fs.files[fs.handles[uint64(a)]], body) {
+					t.Fatal("synced incomplete body")
+				}
+			}
+			return fs.syscall(slot, a, b, c, d)
+		})
+		defer SetSyscallHookForTest(prev)
+		rc := WriteFileSafe("DOC", body)
+		got, exists := fs.files["DOC"]
+		if rc != 0 || syncs != 1 || !exists || !bytes.Equal(got, body) {
+			t.Fatalf("rc=%d syncs=%d exists=%t bytes=%d", rc, syncs, exists, len(got))
+		}
+	}
+}
+
+func TestPublishLostReplyDoesNotDeleteReusedStage(t *testing.T) {
+	fs := newWriteSafeTestFS()
+	prev := SetSyscallHookForTest(func(slot, a, b, c, d uintptr) int64 {
+		rc := fs.syscall(slot, a, b, c, d)
+		if slot == SlotFileRename && rc == 0 {
+			fs.files[hookStr(a, b)] = []byte("next writer")
+			return -ErrEINVAL
+		}
+		return rc
+	})
+	defer SetSyscallHookForTest(prev)
+	if rc := WriteFileSafe("DOC", []byte("new")); rc != -ErrEINVAL || string(fs.files["DOC"]) != "new" ||
+		string(fs.files["DOC~"]) != "next writer" || len(fs.deletes) != 0 || len(fs.replaceMode) != 1 {
+		t.Fatalf("rc=%d files=%q deletes=%v", rc, fs.files, fs.deletes)
+	}
+}
+
 func TestWriteFileSafeSuccessfulReplacementKeepsNoTemp(t *testing.T) {
 	fs := newWriteSafeTestFS()
 	fs.files["/host/SET.TXT"] = []byte("old durable bytes")
@@ -891,11 +1028,13 @@ func TestWriteFileSafeRenameFailurePreservesTargetAndDeletesOnlyTemp(t *testing.
 			if got := string(fs.files["/host/SET.TXT"]); got != "old durable bytes" {
 				t.Fatalf("old target changed after rename failure: %q", got)
 			}
-			if _, ok := fs.files["/host/SET.TXT~"]; ok {
-				t.Fatal("temp survived failed replacement cleanup")
-			}
-			if len(fs.deletes) != 1 || fs.deletes[0] != "/host/SET.TXT~" {
-				t.Fatalf("deletes = %v, want only the sacrificial temp", fs.deletes)
+			stage, exists := fs.files["/host/SET.TXT~"]
+			if tc.err == -ErrEINVAL {
+				if len(fs.deletes) != 0 || string(stage) != "new durable bytes" {
+					t.Fatal("legacy failure is indistinguishable from a lost reply")
+				}
+			} else if exists || len(fs.deletes) != 1 || fs.deletes[0] != "/host/SET.TXT~" {
+				t.Fatalf("stage exists=%t deletes=%v, want only the stage removed", exists, fs.deletes)
 			}
 			if len(fs.replaceMode) != 1 || !fs.replaceMode[0] {
 				t.Fatalf("replacement modes = %v, want one replacement rename", fs.replaceMode)
@@ -908,43 +1047,32 @@ func TestWriteFileSafeRenameFailurePreservesTargetAndDeletesOnlyTemp(t *testing.
 // code; the live file is never opened, truncated, or deleted.
 func TestWriteFileSafeFailureLeavesNoTemp(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		fail uintptr // the slot that fails
+		name   string
+		fail   uintptr
+		result int64
+		want   int64
 	}{
-		{"write", SlotFileWrite},
-		{"sync", SlotFileSync},
-		{"rename", SlotFileRename},
+		{"write", SlotFileWrite, -ErrEACCES, -ErrEACCES},
+		{"zero progress", SlotFileWrite, 0, -ErrEINVAL},
+		{"sync", SlotFileSync, -ErrEACCES, -ErrEACCES},
+		{"rename", SlotFileRename, -ErrEACCES, -ErrEACCES},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var seq []uintptr
+			fs := newWriteSafeTestFS()
+			fs.files["DOC"] = []byte("old")
+			fs.files["DOC~"] = []byte("sibling")
 			prev := SetSyscallHookForTest(func(num uintptr, a0, a1, a2, a3 uintptr) int64 {
-				seq = append(seq, num)
 				if num == tc.fail {
-					return -ErrEACCES
+					return tc.result
 				}
-				switch num {
-				case SlotFileOpen:
-					return 1
-				case SlotFileWrite:
-					return int64(a2)
-				case SlotFileDelete:
-					if got := hookStr(a0, a1); got != "/host/SET.TXT~" {
-						t.Fatalf("cleanup delete = %q, want only the temp", got)
-					}
-					return 0
-				case SlotFileSync, SlotFileClose, SlotFileRename:
-					return 0
-				}
-				t.Fatalf("unexpected slot %d", num)
-				return 0
+				return fs.syscall(num, a0, a1, a2, a3)
 			})
 			defer SetSyscallHookForTest(prev)
 
-			if rc := WriteFileSafe("/host/SET.TXT", []byte("body")); rc != -ErrEACCES {
-				t.Fatalf("WriteFileSafe = %d, want -7", rc)
-			}
-			if seq[len(seq)-1] != SlotFileDelete {
-				t.Fatalf("last call = %d, want the temp delete", seq[len(seq)-1])
+			if rc := WriteFileSafe("DOC", []byte("body")); rc != tc.want || len(fs.handles) != 0 ||
+				len(fs.deletes) != 1 || len(fs.files) != 2 || string(fs.files["DOC"]) != "old" ||
+				string(fs.files["DOC~"]) != "sibling" || len(fs.replaceMode) != 0 {
+				t.Fatalf("rc=%d files=%q deletes=%v handles=%v", rc, fs.files, fs.deletes, fs.handles)
 			}
 		})
 	}
@@ -961,8 +1089,8 @@ func TestWriteFileNoOverwriteAnyRetriesExistingNames(t *testing.T) {
 		case SlotGetpid:
 			return 42
 		case SlotFileOpen:
-			if got := hookStr(a0, a1); got != "/host/GOREC/CLIP.WAV~42" {
-				t.Fatalf("open = %q, want the process-unique temp", got)
+			if got := hookStr(a0, a1); got != "/host/GOREC/CLIP.WAV~" || a2 != 0x26 {
+				t.Fatalf("open = %q flags=%x, want exclusive stage", got, a2)
 			}
 			return 1
 		case SlotFileWrite:
@@ -991,8 +1119,8 @@ func TestWriteFileNoOverwriteAnyRetriesExistingNames(t *testing.T) {
 		t.Fatalf("WriteFileNoOverwriteAny = (%q,%d), want CLIP-2 success", path, rc)
 	}
 	wantRenames := []string{
-		"/host/GOREC/CLIP.WAV~42 -> /host/GOREC/CLIP.WAV",
-		"/host/GOREC/CLIP.WAV~42 -> /host/GOREC/CLIP-2.WAV",
+		"/host/GOREC/CLIP.WAV~ -> /host/GOREC/CLIP.WAV",
+		"/host/GOREC/CLIP.WAV~ -> /host/GOREC/CLIP-2.WAV",
 	}
 	if len(renames) != len(wantRenames) {
 		t.Fatalf("renames=%v, want %v", renames, wantRenames)
@@ -1051,7 +1179,7 @@ func TestWriteFileNoOverwriteAnyAllExistingDeletesOnlyTemp(t *testing.T) {
 	if renameCalls != 2 {
 		t.Fatalf("rename attempts=%d, want 2", renameCalls)
 	}
-	if len(deletes) != 1 || deletes[0] != "/host/GOREC/CLIP.WAV~42" {
+	if len(deletes) != 1 || deletes[0] != "/host/GOREC/CLIP.WAV~" {
 		t.Fatalf("deletes=%v, want only the staged temp", deletes)
 	}
 }
@@ -1088,7 +1216,7 @@ func TestWriteFileNoOverwriteAnyErrorDeletesOnlyTemp(t *testing.T) {
 	if renameCalls != 1 {
 		t.Fatalf("rename attempts=%d, want stop after first hard error", renameCalls)
 	}
-	if len(deletes) != 1 || deletes[0] != "/host/GOREC/CLIP.WAV~42" {
+	if len(deletes) != 1 || deletes[0] != "/host/GOREC/CLIP.WAV~" {
 		t.Fatalf("deletes=%v, want only the staged temp", deletes)
 	}
 }
