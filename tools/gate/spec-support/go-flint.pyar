@@ -1,5 +1,5 @@
 # vgate-python-archive v1
-# unit setup-01 lines=1502
+# unit setup-01 lines=1503
 import json, os, shutil, socket, subprocess, sys, time
 
 run = os.environ["RUN_DIR"]
@@ -385,7 +385,7 @@ open(os.path.join(mixed_share, "OWNERS.TXT"), "w", encoding="utf-8").write(
 mixed_files = {
     "calc.go": "package calc\n\n// exported entrypoint\nfunc Add(a, b int) int { return a + b }\n",
     "util.zig": "pub fn double(x: i32) i32 {\n    return x * 2;\n}\n",
-    "README.md": "# mixed tree\nnot parser source\n",
+    "mixed-tree.md": "# mixed tree\nnot parser source\n",
     "tool.sh": "#!/bin/sh\necho mixed\n",
 }
 for rel, body in mixed_files.items():
@@ -1321,6 +1321,7 @@ open(os.path.join(m113f_share, "FLINTJ", "M113F.SH"),
 
 
 accept_fixture = os.path.join("user", "go", "flint", "testdata", "acceptance")
+readme_name = os.path.basename("user/go/flint/testdata/acceptance/README.md")
 accept_asset = (bytes(range(256)) * 7031) + bytes(range(64))
 if len(accept_asset) != 1800000:
     sys.exit("acceptance asset length=%d, want 1800000" % len(accept_asset))
@@ -1334,7 +1335,7 @@ open(os.path.join(accept_share, "OWNERS.TXT"), "w", encoding="utf-8").write(
     "#v1\nFLINT.ELF\t644\t0\t-\nGOSH.ELF\t644\t0\t-\nFLINTD.ELF\t644\t0\t-\n")
 open(os.path.join(accept_share, "SECRETS.TXT"), "w", encoding="utf-8").write(
     "#v1\nagent-sign\t1000\t" + SEED_HEX + "\tFLINT.ELF\n")
-for rel in ("calc.go", "util.zig", "README.md", "tool.sh", os.path.join("docs", "note.txt")):
+for rel in ("calc.go", "util.zig", readme_name, "tool.sh", os.path.join("docs", "note.txt")):
     dst = os.path.join(accept_share, "SRC", rel)
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     shutil.copy(os.path.join(accept_fixture, rel), dst)
@@ -2440,7 +2441,7 @@ share = os.path.join(run, "mixed-share")
 want = {
     "calc.go": open(os.path.join(share, "SRC", "calc.go"), "rb").read(),
     "util.zig": open(os.path.join(share, "SRC", "util.zig"), "rb").read(),
-    "README.md": open(os.path.join(share, "SRC", "README.md"), "rb").read(),
+    "mixed-tree.md": open(os.path.join(share, "SRC", "mixed-tree.md"), "rb").read(),
     "tool.sh": open(os.path.join(share, "SRC", "tool.sh"), "rb").read(),
     "asset.bin": bytes([0, 1, 2, 3, 255, 254, 0, 7]),
 }
@@ -2470,7 +2471,7 @@ for rel, body in want.items():
     shard = os.path.join(share, "FLINT", "blobs", blob[:2], blob[2:])
     if not os.path.isfile(shard) or open(shard, "rb").read() != body:
         sys.exit("content blob for %s missing or byte-different" % rel)
-os.unlink(os.path.join(share, "SRC", "README.md"))
+os.unlink(os.path.join(share, "SRC", "mixed-tree.md"))
 print("run-33 complete mixed inventory signed, stored, and checked out byte-exact")
 # end assert-33-python-01
 # unit assert-34-python-01 lines=33
@@ -2487,8 +2488,8 @@ manifests = [json.loads(l) for l in open(os.path.join(share, "FLINT", "manifests
 if len(manifests) != 2 or manifests[-1].get("change") != rec.get("head"):
     sys.exit("missing second signed inventory")
 rows = {f["path"]: f for f in manifests[-1]["files"]}
-if "README.md" in rows:
-    sys.exit("deleted README.md remained in the signed inventory")
+if "mixed-tree.md" in rows:
+    sys.exit("deleted mixed-tree.md remained in the signed inventory")
 want = {
     "calc.go": open(os.path.join(share, "SRC", "calc.go"), "rb").read(),
     "util.zig": open(os.path.join(share, "SRC", "util.zig"), "rb").read(),
@@ -2501,8 +2502,8 @@ for rel, body in want.items():
     got_path = os.path.join(share, "OUT2", rel)
     if not os.path.isfile(got_path) or open(got_path, "rb").read() != body:
         sys.exit("second checkout is not byte-exact for " + rel)
-if os.path.exists(os.path.join(share, "OUT2", "README.md")):
-    sys.exit("deleted README.md materialized in second checkout")
+if os.path.exists(os.path.join(share, "OUT2", "mixed-tree.md")):
+    sys.exit("deleted mixed-tree.md materialized in second checkout")
 blob = rows["asset.bin"].get("blob")
 path = os.path.join(share, "FLINT", "blobs", blob[:2], blob[2:])
 open(path, "wb").write(b"poisoned asset")
@@ -2562,7 +2563,7 @@ if not os.path.isfile(blob_path) or open(blob_path, "rb").read() != body:
     sys.exit("upstream sharded content blob missing or byte-different")
 print("run-36 upstream rev-4 blob/manifest push verified on the pinned oracle")
 # end assert-36-python-01
-# unit assert-37-python-01 lines=61
+# unit assert-37-python-01 lines=62
 import hashlib, json, os, sys
 
 run = os.environ["RUN_DIR"]
@@ -2581,13 +2582,14 @@ def tree(root):
 
 want = tree(os.path.join(share, "SRC"))
 fixture = os.path.join("user", "go", "flint", "testdata", "acceptance")
+readme_name = os.path.basename("user/go/flint/testdata/acceptance/README.md")
 fixture_want = {}
-for rel in ("calc.go", "util.zig", "README.md", "tool.sh", "docs/note.txt"):
+for rel in ("calc.go", "util.zig", readme_name, "tool.sh", "docs/note.txt"):
     fixture_want[rel] = open(os.path.join(fixture, rel), "rb").read()
 fixture_want["asset.bin"] = (bytes(range(256)) * 7031) + bytes(range(64))
 if want != fixture_want:
     sys.exit("staged acceptance source tree differs from the checked-in fixtures")
-if sorted(want) != ["README.md", "asset.bin", "calc.go", "docs/note.txt", "tool.sh", "util.zig"]:
+if sorted(want) != [readme_name, "asset.bin", "calc.go", "docs/note.txt", "tool.sh", "util.zig"]:
     sys.exit("acceptance source tree paths wrong: %r" % sorted(want))
 if len(want["asset.bin"]) != 1800000:
     sys.exit("asset.bin bytes=%d, want 1800000" % len(want["asset.bin"]))
@@ -2625,7 +2627,7 @@ for rel, body in want.items():
         sys.exit("upstream acceptance blob missing or byte-different for " + rel)
 print("run-37 pinned upstream accepted the complete mixed tree, including the 1800000-byte blob")
 # end assert-37-python-01
-# unit assert-38-python-01 lines=47
+# unit assert-38-python-01 lines=48
 import json, os, sys
 
 run = os.environ["RUN_DIR"]
@@ -2644,8 +2646,9 @@ def tree(root):
     return out
 
 fixture = os.path.join("user", "go", "flint", "testdata", "acceptance")
+readme_name = os.path.basename("user/go/flint/testdata/acceptance/README.md")
 want = {}
-for rel in ("calc.go", "util.zig", "README.md", "tool.sh", "docs/note.txt"):
+for rel in ("calc.go", "util.zig", readme_name, "tool.sh", "docs/note.txt"):
     want[rel] = open(os.path.join(fixture, rel), "rb").read()
 want["asset.bin"] = (bytes(range(256)) * 7031) + bytes(range(64))
 if tree(os.path.join(publisher, "SRC")) != want:
@@ -2674,7 +2677,7 @@ if down_manifest != up_manifest:
     sys.exit("cloned raw manifests are not byte-identical to pinned upstream")
 print("run-38 clone landed byte-identical history/manifests and checkout bytes")
 # end assert-38-python-01
-# unit assert-39-python-01 lines=27
+# unit assert-39-python-01 lines=28
 import hashlib, json, os, sys
 
 run = os.environ["RUN_DIR"]
@@ -2698,12 +2701,13 @@ manifest_lines = open(os.path.join(store, "manifests", rec["id"] + ".jsonl"), en
 if len(manifest_lines) != 2 or json.loads(manifest_lines[-1]).get("change") != changes[-1]["id"]:
     sys.exit("upstream accept manifests do not cover both revisions in order")
 rows = {row["path"]: row for row in json.loads(manifest_lines[-1])["files"]}
-readme = open(os.path.join(run, "accept-share", "SRC", "README.md"), "rb").read()
-if rows["README.md"].get("blob") != hashlib.sha256(readme).hexdigest() or rows["README.md"].get("bytes") != len(readme):
+readme_name = os.path.basename("user/go/flint/testdata/acceptance/README.md")
+readme = open(os.path.join(run, "accept-share", "SRC", readme_name), "rb").read()
+if rows[readme_name].get("blob") != hashlib.sha256(readme).hexdigest() or rows[readme_name].get("bytes") != len(readme):
     sys.exit("second upstream manifest does not bind the rev2 README bytes")
 print("run-39 content-only second revision reached pinned upstream")
 # end assert-39-python-01
-# unit assert-40-python-01 lines=73
+# unit assert-40-python-01 lines=74
 import json, os, shutil, sys
 
 run = os.environ["RUN_DIR"]
@@ -2722,10 +2726,11 @@ def tree(root):
     return out
 
 fixture = os.path.join("user", "go", "flint", "testdata", "acceptance")
+readme_name = os.path.basename("user/go/flint/testdata/acceptance/README.md")
 want = {}
 for rel in ("calc.go", "util.zig", "tool.sh", "docs/note.txt"):
     want[rel] = open(os.path.join(fixture, rel), "rb").read()
-want["README.md"] = open(os.path.join(fixture, "README-v2.md"), "rb").read()
+want[readme_name] = open(os.path.join(fixture, "README-v2.md"), "rb").read()
 want["asset.bin"] = (bytes(range(256)) * 7031) + bytes(range(64))
 if tree(os.path.join(publisher, "SRC")) != want:
     sys.exit("publisher source no longer matches the rev2 acceptance fixtures")
@@ -2767,7 +2772,7 @@ meta = {
 open(os.path.join(run, "acceptance-meta.json"), "w", encoding="utf-8").write(
     json.dumps(meta, separators=(",", ":")) + "\n")
 
-readme_blob = next(row["blob"] for row in final_rows if row["path"] == "README.md")
+readme_blob = next(row["blob"] for row in final_rows if row["path"] == readme_name)
 for label in ("missing", "corrupt"):
     dst = os.path.join(run, "accept-" + label + "-share")
     shutil.copytree(clone, dst, ignore=shutil.ignore_patterns("OUT1", "OUT2"))
