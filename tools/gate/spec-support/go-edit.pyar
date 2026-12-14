@@ -543,7 +543,7 @@ if not m or int(m[1]) != 1:
     raise SystemExit("page count %r" % (m[1] if m else None))
 print("EXPORT.PDF verified: %d bytes, %d xref objects, pages=1" % (len(data), n))
 # end assert-16-python-01
-# unit setup-07 lines=12
+# unit setup-07 lines=19
 import os, shutil, sys
 share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
 src = os.path.join(".build", "go", "HEAP.ELF")
@@ -552,10 +552,17 @@ if not os.path.exists(src):
 shutil.copy(src, os.path.join(share, "HEAP.ELF"))
 ed = os.path.join(share, "EDIT")
 os.makedirs(ed, exist_ok=True)
-body = (b"m166a-ring-budget\n" + b"x" * (256 * 1024 - 17))
+body = b"m166a-ring-budget\n".ljust(262144, b"x")
 for name in ("RG1.TXT", "RG2.TXT", "RG3.TXT", "RG4.TXT"):
     with open(os.path.join(ed, name), "wb") as f:
         f.write(body)
+with open(os.path.join(ed, "LIMIT.TXT"), "wb") as f:
+    f.write(body)
+with open(os.path.join(ed, "OVER.TXT"), "wb") as f:
+    f.write(body + b"!")
+for name, expected in [("limit.saved", body[:-1] + b"Z"), ("over.original", body + b"!")]:
+    with open(os.path.join(os.environ["RUN_DIR"], name), "wb") as f:
+        f.write(expected)
 # end setup-07
 # unit setup-08 lines=8
 import os

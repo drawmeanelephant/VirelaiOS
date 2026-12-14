@@ -74,27 +74,14 @@ func decodeDraft(b []byte, uid uint32) (draftRecord, error) {
 // ReadFileAll clamps at maxBuffer. Read one byte past the record bound so
 // even a full-size document can carry its header and reject trailing data.
 func readDraft(path string, uid uint32) (draftRecord, error) {
-	h, rc := vi.FileOpen(path, vi.ModeRead)
+	b, rc := readBounded(path, draftBytesMax)
 	if rc == vi.ErrFileNotFound {
 		return draftRecord{}, nil
 	}
 	if rc < 0 {
 		return draftRecord{}, errDraftUnavailable
 	}
-	defer vi.FileClose(uint32(h))
-	var b []byte
-	var chunk [4096]byte
-	for len(b) <= draftBytesMax {
-		n, rc := vi.FileRead(uint32(h), chunk[:min(len(chunk), draftBytesMax+1-len(b))])
-		if rc < 0 {
-			return draftRecord{}, errDraftUnavailable
-		}
-		if n == 0 {
-			return decodeDraft(b, uid)
-		}
-		b = append(b, chunk[:n]...)
-	}
-	return draftRecord{}, errDraftUnavailable
+	return decodeDraft(b, uid)
 }
 
 type draftStore struct {

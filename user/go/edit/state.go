@@ -416,7 +416,7 @@ func (e *editor) saveState() []byte {
 	used := 2 // the outer ver + count
 	emit := func(i int) {
 		// A conflict copy has no file yet. Only the draft knows its source.
-		if docs[i].draft.copyOf != "" {
+		if docs[i].path == "" || docs[i].draft.copyOf != "" {
 			return
 		}
 		st := docs[i].collectState()
@@ -517,29 +517,6 @@ func applyRecord(d *doc, st *editState) string {
 	return ""
 }
 
-// restoreDoc reads one extra record's file and applies the record to the
-// doc value it returns — the non-active half of a format-2 restore. The
-// degrade shapes match the active doc's: a missing file is the create path
-// (empty buffer at the path), a changed file opens its live bytes clean —
-// both count as shells in the marker because no record state rode back.
-func (e *editor) restoreDoc(d *doc, st *editState) string {
-	b, rc := bufRead(d.path, maxBuffer)
-	if rc < 0 {
-		d.buf, d.base, d.diskLen, d.diskHash = nil, nil, 0, fnv1a64(nil)
-		return "shell"
-	}
-	d.buf, d.base, d.diskLen, d.diskHash = b, b, len(b), fnv1a64(b)
-	d.cur = len(b)
-	out := applyRecord(d, st)
-	if out == "file" || out == "shell" {
-		return "shell" // a plain open either way — the file or the shell record
-	}
-	if out != "" {
-		return out // ring/base/buf degrades keep the loaded buffer
-	}
-	return ""
-}
-
 // applyRestored runs right after load(): the file just read IS record 0's
 // staleness witness, applied to the active doc exactly as the v1 restore
 // did. The format-2 records after it restore as the ring's other buffers —
@@ -571,14 +548,20 @@ func (e *editor) applyRestored() {
 	for i := len(sts) - 1; i >= 0; i-- {
 		e.pushRecent(sts[i].path)
 	}
-	outcome := applyRecord(&e.doc, sts[0])
+	outcome := "open"
+	if e.path != "" {
+		outcome = applyRecord(&e.doc, sts[0])
+	}
 	shells := 0
 	for _, st := range sts[1:] {
 		if st == nil || st.path == "" {
 			continue
 		}
-		d := doc{path: st.path}
-		if out := e.restoreDoc(&d, st); out != "" {
+		d, rc := e.readDoc(st.path)
+		if d.path == "" {
+			continue
+		}
+		if rc < 0 || applyRecord(&d, st) != "" {
 			shells++
 		}
 		e.docs = append(e.docs, d)

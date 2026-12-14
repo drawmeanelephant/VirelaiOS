@@ -550,8 +550,10 @@ func main() {
 	// The session's advisory write lease. A refusal is reported and
 	// the editor stays usable — every save retries the acquire, so a
 	// writer that lets go while we edit is honored on the next Ctrl-S.
-	if rc := e.ensureLease(); rc < 0 {
-		vi.ConsoleLine(markerLeaseHeld + vi.Itoa64(rc))
+	if e.path != "" {
+		if rc := e.ensureLease(); rc < 0 {
+			vi.ConsoleLine(markerLeaseHeld + vi.Itoa64(rc))
+		}
 	}
 	e.findDrafts()
 	e.draw()
@@ -654,10 +656,32 @@ func main() {
 	e.unpublishOutline()
 }
 
-// Host tests replace bufRead. A missing file opens an empty buffer.
-// The initial caret sits at the end so typing appends to existing text.
-var bufRead = func(p string, max int) ([]byte, int64) {
-	return vi.ReadFileAll(p, max)
+// Unlike vi.ReadFileAll, never return a prefix. Only an open-time ENOENT
+// permits creation. Once open, even a full buffer needs a zero-byte read.
+var bufRead = readBounded
+
+func readBounded(path string, limit int) ([]byte, int64) {
+	h, rc := vi.FileOpen(path, vi.ModeRead)
+	if rc < 0 {
+		return nil, rc
+	}
+	defer vi.FileClose(uint32(h))
+	var b []byte
+	var chunk [4096]byte
+	for len(b) <= limit {
+		n, rc := vi.FileRead(uint32(h), chunk[:min(len(chunk), limit+1-len(b))])
+		if rc == vi.ErrFileNotFound {
+			return nil, -vi.ErrEIO
+		}
+		if rc < 0 {
+			return nil, rc
+		}
+		if n == 0 {
+			return b, int64(len(b))
+		}
+		b = append(b, chunk[:n]...)
+	}
+	return nil, -vi.ErrENOSPC
 }
 
 // The export publish seam — vi.WriteFileSafe in the guest,
@@ -668,33 +692,29 @@ var bufWrite = func(p string, b []byte) int64 {
 }
 
 func (e *editor) load() {
-	b, rc := bufRead(e.path, maxBuffer)
-	e.folds = nil // folds index the buffer; new bytes retire them
-	// so does the gutter map — the next paint remaps the profile
-	// against the bytes just read.
-	e.heatDone = false
+	// A refused boot document leaves an untitled buffer, not a save target.
+	e.doc, _ = e.readDoc(e.path)
+	e.syncDocs()
+}
+
+// Stage the entire document before replacing a live buffer or its lease.
+func (e *editor) readDoc(path string) (doc, int64) {
+	b, rc := bufRead(path, maxBuffer)
 	if rc < 0 {
-		e.buf = nil
-		e.cur = 0
-		e.base = nil
-		e.diskLen = 0
-		e.diskHash = fnv1a64(nil)
-		vi.ConsoleLine(markerRead + e.path + " n=0 rc=" + vi.Itoa64(rc))
-		// A missing file is the create path — the empty
-		// buffer is the documented answer, not a failure. Every other
-		// open refusal raises the shared error banner.
+		vi.ConsoleLine(markerRead + path + " n=0 rc=" + vi.Itoa64(rc))
 		if rc != -vi.ErrENOENT {
-			e.raiseBanner("open " + e.path + " failed rc=" + vi.Itoa64(rc))
+			msg := "open " + path + " failed rc=" + vi.Itoa64(rc)
+			if rc == -vi.ErrENOSPC {
+				msg = "File too large: " + path
+			}
+			e.raiseBanner(msg)
+			return doc{}, rc
 		}
-		return
+		b = nil
+	} else {
+		vi.ConsoleLine(markerRead + path + " n=" + vi.Itoa64(int64(len(b))))
 	}
-	e.buf = b
-	e.cur = len(b)
-	e.scrollTop = 0
-	e.base = b
-	e.diskLen = len(b)
-	e.diskHash = fnv1a64(b)
-	vi.ConsoleLine(markerRead + e.path + " n=" + vi.Itoa64(int64(len(b))))
+	return doc{path: path, buf: b, base: b, cur: len(b), diskLen: len(b), diskHash: fnv1a64(b)}, rc
 }
 
 // layoutFor is the keyboard layout the kernel is translating under: the
@@ -1249,17 +1269,19 @@ func (e *editor) pickerKey(ev vi.Event) bool {
 		return true
 	}
 	// A new-buffer pick reuses an open path or needs a free slot.
-	// A replacement must release the old path's lease before loading.
 	vi.ConsoleLine(markerPickOpen + res)
 	if e.pickNewBuf {
 		e.pickNewBuf = false
 		e.openBuf(res)
 		return true
 	}
+	d, _ := e.readDoc(res)
+	if d.path == "" {
+		return true
+	}
 	e.retireDraft()
 	e.releaseLease()
-	e.doc = doc{path: res}
-	e.load()
+	e.doc = d
 	e.pushRecent(res)
 	e.ensureLease()
 	return true
@@ -2044,6 +2066,10 @@ func (e *editor) save() bool {
 }
 
 func (e *editor) saveAs(path string) bool {
+	if path == "" {
+		e.raiseBanner("No file open. Use Save As.")
+		return false
+	}
 	target := &e.doc
 	if path != e.path {
 		if e.docIndex(path) >= 0 {
