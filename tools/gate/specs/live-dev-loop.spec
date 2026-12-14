@@ -4,21 +4,19 @@
 # minted release is anywhere in the chain.
 # VM B can verify and install but cannot sign: its share carries only flint-remote secrets,
 # app-bound rows, and VM A's public key. BADDROP differs by one ELF byte and must refuse elf_mismatch.
-# Repeats intentionally keep one workspace on one stream. The base restore makes each iteration
+# Release repeats keep one workspace on one stream. The base restore makes each iteration
 # a real revert-to-base change; init may therefore answer ws_exists after iteration 1, and pushes append.
-# The python stream-count/head/blame checks are what distinguish real replayed history from a fresh-store model.
+# The offline seat pair starts fresh per repeat and shares only its own directory across boots.
 # virtio-fs is required for the link-heavy and flint push legs: push-time stream listing does
 # not survive the cv DirList fallback. cv writes remain synchronous, so earlier cv edits are visible.
 # wm=none preserves EL0 child slots for the toolchain; run 05 retargets both share channels to vmb-share.
 
-vgate_name live-dev-loop "issue #2323 M107f + #2778 M138d + #3157 M181b: standing dev-loop gate — init, heredoc scaffold, GOEDIT diag-jump/bracket/save, fix, build, run, commit, blame, push, host-verified; then publish + a stranger VM's verify/install/run — K=3"
+vgate_name live-dev-loop "Dev loop: publish and install in a stranger VM; offline Terminal build, GOEDIT fix, Flint commit and session restore"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 vgate_repeat 3 BOOTS
 
-# --- monitor scripts ---
-# GOBUILD is always exec'd BY THE MONITOR (script2/script3 legs gated on the prior stage's
-# marker) — never as a gosh child.
+# Release legs launch GOBUILD from the monitor.
 vgate_file script-01.txt <<'EOF'
 exec GOSH.ELF -c "source /host/J1.SH"
 EOF
@@ -204,3 +202,89 @@ vgate_assert 05 serial-absent '9d61b19deffd5a60ba844af492ec2cc44449c5697b3269197
 vgate_assert 05 serial-absent 'abababababababababababababababababababababababababababababababab'
 
 vgate_assert 05 python-archive tools/gate/spec-support/live-dev-loop.pyar assert-05-python-01
+
+vgate_file seat-observe.txt <<'EOF'
+wm
+dui
+EOF
+
+vgate_file START.SH <<'EOF'
+cd /PROJECT
+cat <<GO > /host/PROJECT/main.go
+package main
+
+func main() {
+	rintln("seat: fixed")
+}
+GO
+exec GOBUILD.ELF /host/PROJECT -o /host/RESULT.ELF
+echo bad=$? > /host/RC
+cat /host/PROJECT/.BUILD/ERRORS.TXT > /host/BAD
+GOEDIT.ELF /host/PROJECT/main.go &
+EOF
+
+vgate_file FIX.SH <<'EOF'
+exec GOBUILD.ELF /host/PROJECT -o /host/RESULT.ELF
+echo fixed=$? >> /host/RC
+cat /host/PROJECT/.BUILD/ERRORS.TXT > /host/GOOD
+echo diagnostics=$? >> /host/RC
+exec RESULT.ELF
+echo run=$? >> /host/RC
+exec FLINT.ELF init --name=seat --src=/host/PROJECT
+exec FLINT.ELF add /host/PROJECT
+exec FLINT.ELF diff
+EOF
+
+vgate_file COMMIT.SH <<'EOF'
+exec FLINT.ELF commit -m "Fix seat greeting"
+exec FLINT.ELF add /host/PROJECT
+exec FLINT.ELF status
+EOF
+
+# As in go-dogfood, repeat the rail selection until the new tab owns text input.
+vgate_run seat -- --screen '$RUN_DIR/screen-seat' --via-virtio \
+    --cvc-file '$RUN_DIR/seat' --virtio-fs '$RUN_DIR/seat' \
+    --script '$RUN_DIR/seat-observe.txt' --script-after 'goterm: prompt' \
+    --input-string $'source /host/START.SH\n' --input-string-after 'goterm: prompt' \
+    --input-chords 'ctrl-e,return,p,ctrl-s,ctrl-1,ctrl-1,ctrl-1,ctrl-1,s,o,u,r,c,e,space,/,h,o,s,t,/,F,I,X,.,S,H,return' \
+    --input-chords-after 'goedit: present' \
+    --input-chords2 's,o,u,r,c,e,space,/,h,o,s,t,/,C,O,M,M,I,T,.,S,H,return' \
+    --input-chords2-after 'flint: diff add main.go main.main' \
+    --script-expect 'flint: status ws=seat' --script-expect-tail 4 --timeout 300
+
+vgate_assert seat serial-contains 'wm: autostart gotabwm (settings wm=gotabwm)'
+vgate_assert seat serial-contains 'gotabwm: startup terminal presented'
+vgate_assert seat serial-contains 'goterm: line source /host/START.SH'
+vgate_assert seat serial-contains 'gobuild: diag /host/PROJECT/main.go:4:2: undefined: rintln'
+vgate_assert seat serial-contains 'goedit: read /host/PROJECT/main.go'
+vgate_assert seat serial-contains 'goedit: errors jump line=4 col=2'
+vgate_assert seat serial-contains 'goedit: status line=4/6 col=3'
+vgate_assert seat serial-contains 'goedit: saved /host/PROJECT/main.go'
+vgate_assert seat serial-contains 'goterm: line source /host/FIX.SH'
+vgate_assert seat serial-count 'gobuild: compile main GOCMDCOMPILE.ELF status=0' 1
+vgate_assert seat serial-count 'gobuild: link GOCMDLINK.ELF status=0' 1
+vgate_assert seat serial-exact 'seat: fixed' 1
+vgate_assert seat serial-contains 'flint: diff add main.go main.main'
+vgate_assert seat serial-contains 'goterm: line source /host/COMMIT.SH'
+vgate_assert seat serial-contains 'flint: commit ok id='
+vgate_assert seat serial-contains 'flint: add files=1 new=0 modified=0 deleted=0 unchanged=1'
+vgate_assert seat serial-contains 'flint: status ws=seat stream=main atoms=1 staged=0'
+vgate_assert seat serial-contains 'gotabwm: session write n=2'
+vgate_assert seat serial-absent 'flint: refuse'
+
+vgate_run back -- --screen '$RUN_DIR/screen-back' --via-virtio \
+    --cvc-file '$RUN_DIR/seat' --virtio-fs '$RUN_DIR/seat' \
+    --script '$RUN_DIR/seat-observe.txt' --script-after 'gotabwm: session live n=2' \
+    --input-string $'exec FLINT.ELF blame /host/PROJECT/main.go\n' \
+    --input-string-after 'goterm: state restored cwd=/PROJECT' \
+    --input-chords 'ctrl-2,ctrl-2,ctrl-2,ctrl-2,ctrl-e' --input-chords-after 'flint: blame ' \
+    --script-expect 'goedit: errors none' --timeout 120
+
+vgate_assert back serial-contains 'goterm: state restored cwd=/PROJECT'
+vgate_assert back serial-contains 'goedit: read /host/PROJECT/main.go'
+vgate_assert back serial-contains 'goedit: state restored cur=30 '
+vgate_assert back serial-contains 'goedit: status line=4/6 col=3'
+vgate_assert back serial-contains 'goedit: errors none'
+vgate_assert back serial-absent 'goedit: errors jump'
+vgate_assert back serial-absent 'goedit: state stale'
+vgate_assert back python-archive tools/gate/spec-support/live-dev-loop.pyar assert-back
