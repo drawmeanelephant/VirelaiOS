@@ -548,14 +548,14 @@ go-settings	0	opaque-python-execution	pre-M226d opaque listener-capable executio
 go-settings	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	dd1b081b4e3d3076a1e4
 go-settings	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	efb7fb484dc68c54582b
 go-sh	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	6a2ab13d0550679b7918
+go-sh	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	74b7a9126635294e2cc9
 go-sh	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	8756ffb7f5a88d00d46a
 go-sh	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	90104b393f2f1c366e57
-go-sh	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	a31e9c74c8e2d899b69a
 go-sh	0	opaque-python-execution	Existing main-branch Python hook; refresh the fingerprint for the current spec and helper inputs	a3637892b383c2278950
 go-sh	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	a549bee3f171c4efb954
 go-sh	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	ab90867d2f0626125b19
+go-sh	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	e608cf4facfd7a40e577
 go-sh	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	fba643af812fac53212d
-go-sh	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	ffb864267b127f09dfd3
 go-sheet	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	162221fed61c40a307c9
 go-sheet	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	53b55f722e3543ec6cfc
 go-sheet	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	6fdfc8e4750f7e3fe83c
