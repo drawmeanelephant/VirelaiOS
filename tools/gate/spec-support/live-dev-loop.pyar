@@ -1,5 +1,5 @@
 # vgate-python-archive v1
-# unit setup-01 lines=196
+# unit setup-01 lines=212
 import os, shutil, socket, subprocess, sys, time
 
 run = os.environ["RUN_DIR"]
@@ -44,6 +44,20 @@ open(os.path.join(share, "SECRETS.TXT"), "w").write(
 open(os.path.join(share, "OWNERS.TXT"), "w").write(
     "#v1\nFLINT.ELF\t644\t0\t-\n")
 
+fresh = os.path.join(run, "fresh")
+os.makedirs(os.path.join(fresh, "PROJECT"))
+for name in os.listdir(share):
+    if name.startswith("GPKG_") or name in ("GOIMPORT.CFG", "GOPKGS.TXT", "GOBUILD.ELF",
+            "GOCMDCOMPILE.ELF", "GOCMDLINK.ELF", "GOEDIT.ELF", "FLINT.ELF", "OWNERS.TXT"):
+        shutil.copy(os.path.join(share, name), fresh)
+for name in ("GOTABWM.ELF", "GOTERM.ELF"):
+    shutil.copy(os.path.join(".build", "go", name), fresh)
+for name in ("START.SH", "FIX.SH", "COMMIT.SH"):
+    shutil.copy(os.path.join(run, name), fresh)
+open(os.path.join(fresh, "SECRETS.TXT"), "w").write("#v1\nagent-sign\t1000\t" + SEED_HEX + "\tFLINT.ELF\n")
+shutil.copytree(fresh, os.path.join(run, "seat"))
+if set(os.environ.get("VGATE_ONLY", "").split(",")) <= {"seat", "back"}:
+    sys.exit(0)
 # 4. Workspace tracked by `flint init`; BASE/ copies J1 cats back each iteration
 #    (M138d repeat reset: wiping the store alone is insufficient — sources must
 #    revert or iteration n's "base" commit records the v2 edit); staged payload
@@ -110,6 +124,8 @@ open(os.path.join(share, "J1.SH"), "w").write(
     "FLINT.ELF init --name=devloop --src=/host/LOOP && echo DEVLOOP-INIT-FRESH || echo DEVLOOP-INIT-EXISTS\n"
     "FLINT.ELF add /host/LOOP\n"
     "FLINT.ELF commit -m \"devloop: base\"\n"
+    # Keep Flint's launch order, but force a real compile and link on each repeat.
+    "exec GOBUILD.ELF cache clean /host/LOOP\n"
     # M138a scaffold: sourced heredoc (runSource collects body from the file's own
     # next lines; monitor heredoc reader never sees it) writes v2 main.go — valid
     # syntax, unformatted (`func  main( )`), one undefined selector. `&&` makes the
@@ -504,3 +520,39 @@ print("run-05: answers match run 02 %r, APPS.TXT row present, "
       "installed ELF sha256=%s, no agent-sign"
       % (answers5, have[:16]))
 # end assert-05-python-01
+# unit assert-back lines=34
+import hashlib, json, os, shutil, struct, sys
+from pathlib import Path
+
+run = Path(os.environ["RUN_DIR"])
+seat = run / "seat"
+project = seat / "PROJECT"
+if (seat / "RC").read_bytes() != b"bad=1\nfixed=0\ndiagnostics=0\nrun=0\n":
+    sys.exit("unexpected shell results: " + (seat / "RC").read_text())
+if b"main.go:4:2: undefined: rintln" not in (seat / "BAD").read_bytes():
+    sys.exit("missing original compiler diagnostic")
+if (seat / "GOOD").read_bytes() or (project / ".BUILD/ERRORS.TXT").read_bytes():
+    sys.exit("stale diagnostic after successful rebuild")
+source = (project / "main.go").read_bytes()
+if source != b'package main\n\nfunc main() {\n\tprintln("seat: fixed")\n}\n':
+    sys.exit("wrong source after restart")
+log, = (seat / "FLINT/streams").glob("*.jsonl")
+change = json.loads(log.read_text())
+op, = change["ops"]
+if (change["message"] != "Fix seat greeting" or change["parent"] is not None or
+        op["type"] != "add" or op["new_name"] != "main.main" or op["new_span"]["file"] != "main.go"):
+    sys.exit("expected one root commit adding main.main")
+# FLINT-SRC/2: length-prefixed path, one named atom, its committed digest.
+def field(data):
+    return struct.pack("<I", len(data)) + data
+preimage = b"FLINT-SRC/2\0" + field(b"main.go") + struct.pack("<I", 1)
+key = hashlib.sha256(preimage + field(b"main.main") + bytes.fromhex(op["new_hash"])).hexdigest()
+if (seat / "FLINT/blobs" / key).read_bytes() != source:
+    sys.exit("committed file differs from the restored workspace")
+serial = Path(os.environ["VG_SER"]).read_text(errors="replace")
+if not any(line.startswith("flint: blame " + change["id"] + " ") and 'println("seat: fixed")' in line for line in serial.splitlines()):
+    sys.exit("restarted Flint did not attribute the saved line to the local commit")
+# Only after both boots, give the next repeat a pristine local history.
+seat.rename(run / ("finished-" + os.environ["VG_TAG"]))
+shutil.copytree(run / "fresh", seat)
+# end assert-back
