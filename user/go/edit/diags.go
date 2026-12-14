@@ -283,8 +283,8 @@ func (e *editor) jumpDiag(i int) {
 		} else if len(e.docs) >= bufMax {
 			vi.ConsoleLine(markerErrs + "full")
 			return
-		} else {
-			e.openBuf(r.file)
+		} else if !e.openBuf(r.file) {
+			return
 		}
 	}
 	off := lineOffset(e.buf, r.line)

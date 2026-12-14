@@ -10,7 +10,7 @@ tags: [apps, showcase]
 | field | value |
 |-------|-------|
 | binary | `GOEDIT.ELF` |
-| version | appver 1, ver 1.2.0 |
+| version | appver 1, ver 1.2.1 |
 | owning spec / contract | [`tools/gate/specs/go-edit.spec`](https://github.com/drawmeanelephant/VirelaiOS/blob/main/tools/gate/specs/go-edit.spec) |
 | state | shipped |
 

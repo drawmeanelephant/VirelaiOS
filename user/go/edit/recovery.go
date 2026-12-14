@@ -148,10 +148,9 @@ func (e *editor) resolveDraft(choice string) {
 	}
 }
 
-// ReadFileAll truncates at maxBuffer. A full read cannot prove equality.
 func unchangedSource(path string, size int, hash uint64) ([]byte, bool) {
 	base, rc := bufRead(path, maxBuffer)
-	return base, rc >= 0 && len(base) < maxBuffer && len(base) == size && fnv1a64(base) == hash
+	return base, rc >= 0 && len(base) == size && fnv1a64(base) == hash
 }
 
 func (e *editor) restoreDraft(r draftRecord) error {

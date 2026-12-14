@@ -400,11 +400,12 @@ vgate_assert 10 snapshot-archive 'snap-10-*.raw' tools/gate/spec-support/go-edit
 # the --screen capture reads (run 10's plate assert has the same gap on this path) — the strip's
 # paint is proven by the appkit widget's own coverage and go-fileman's pixel leg; here the raise
 # marker is post-paint and the copy arm is verified through the kernel buffer.
-# A typed char plus Ctrl-S then hits the staged live lease (`--lease-fixture=live`): `goedit:
-# save error /host/EDIT -11` and a second raise — `goedit: banner save /host/EDIT refused
-# rc=-11` — that Escape dismisses (`goedit: banner act dismiss`).
+# A refused directory open leaves no save target. Run 02 covers live leases.
+# Copy the error, type into the untitled buffer, try Ctrl-S and dismiss the
+# second banner. No lease or write should reach the directory.
+
 vgate_file script2-11.txt <<'EOS'
-exec -u0 GOEDIT.ELF /host/EDIT --lease-fixture=live
+exec -u0 GOEDIT.ELF /host/EDIT
 EOS
 
 vgate_file script3-11.txt <<'EOS'
@@ -426,18 +427,17 @@ vgate_run 11 -- \
     --script-expect 'rx-goedit-banner-ok' --timeout 240
 
 vgate_assert 11 serial-contains 'exec: loaded GOEDIT.ELF'
-vgate_assert 11 serial-contains 'goedit: lease fixture live'
 
 vgate_assert 11 serial-contains 'goedit: read /host/EDIT n=0 rc=-1'
 
-vgate_assert 11 serial-contains 'goedit: lease held rc=-11'
+vgate_assert 11 serial-absent 'goedit: lease acquired'
+vgate_assert 11 serial-absent 'goedit: lease held'
 
 vgate_assert 11 serial-contains 'goedit: banner open /host/EDIT failed rc=-1'
 
 vgate_assert 11 serial-contains 'goedit: banner act copy'
 vgate_assert 11 serial-contains 'goedit: dirty'
-vgate_assert 11 serial-contains 'goedit: save error /host/EDIT -11'
-vgate_assert 11 serial-contains 'goedit: banner save /host/EDIT refused rc=-11'
+vgate_assert 11 serial-contains 'goedit: banner No file open. Use Save As.'
 vgate_assert 11 serial-contains 'goedit: banner act dismiss'
 vgate_assert 11 serial-contains 'rx-goedit-banner-ok'
 vgate_assert 11 serial-absent 'goedit: saved '
@@ -866,3 +866,52 @@ vgate_assert 23 serial-contains 'goedit: status line=4/46 col=5 sel=4'
 vgate_assert 23 serial-contains 'rx-goedit-pointer-ok'
 
 vgate_assert 23 snapshot-archive 'snap-23-*.raw' tools/gate/spec-support/go-edit.pyar assert-23-snapshot-01
+
+# Replace the last byte without growing the full document.
+vgate_file script2-24.txt <<'EOF'
+exec GOEDIT.ELF /host/EDIT/LIMIT.TXT
+EOF
+vgate_run 24 -- \
+    --screen '$RUN_DIR/screen-24' --via-virtio \
+    --script '$RUN_DIR/script.txt' \
+    --script2 '$RUN_DIR/script2-24.txt' --script2-after 'tabwm: sidebar-rendered' \
+    --input-chords 'backspace,Z,ctrl-s' --input-chords-after 'goedit: present' \
+    --script3 '$RUN_DIR/script3.txt' --script3-after 'goedit: saved ' \
+    --script-expect 'rx-goedit-ok' --timeout 240
+vgate_assert 24 serial-contains 'goedit: read /host/EDIT/LIMIT.TXT n=262144'
+vgate_assert 24 serial-contains 'goedit: dirty'
+vgate_assert 24 serial-contains 'goedit: saved /host/EDIT/LIMIT.TXT n=262144'
+vgate_assert 24 share-equals EDIT/LIMIT.TXT limit.saved
+
+# Both boots use the same share without reseeding. Require a real edit and
+# Ctrl-S refusal on each, then compare every byte after close.
+vgate_file script2-over.txt <<'EOF'
+exec GOEDIT.ELF /host/EDIT/OVER.TXT
+EOF
+vgate_run 25 -- \
+    --screen '$RUN_DIR/screen-25' --via-virtio \
+    --script '$RUN_DIR/script.txt' \
+    --script2 '$RUN_DIR/script2-over.txt' --script2-after 'tabwm: sidebar-rendered' \
+    --input-chords 'escape,X,ctrl-s' --input-chords-after 'goedit: banner File too large:' \
+    --script3 '$RUN_DIR/script3.txt' --script3-after 'goedit: banner No file open.' \
+    --script-expect 'goedit: close' --timeout 240
+vgate_assert 25 serial-contains 'goedit: banner File too large: /host/EDIT/OVER.TXT'
+vgate_assert 25 serial-contains 'goedit: dirty'
+vgate_assert 25 serial-contains 'goedit: banner No file open. Use Save As.'
+vgate_assert 25 serial-absent 'goedit: saved '
+vgate_assert 25 serial-contains 'goedit: close'
+vgate_assert 25 share-equals EDIT/OVER.TXT over.original
+
+vgate_run 26 -- \
+    --screen '$RUN_DIR/screen-26' --via-virtio \
+    --script '$RUN_DIR/script.txt' \
+    --script2 '$RUN_DIR/script2-over.txt' --script2-after 'tabwm: sidebar-rendered' \
+    --input-chords 'escape,Y,ctrl-s' --input-chords-after 'goedit: banner File too large:' \
+    --script3 '$RUN_DIR/script3.txt' --script3-after 'goedit: banner No file open.' \
+    --script-expect 'goedit: close' --timeout 240
+vgate_assert 26 serial-contains 'goedit: banner File too large: /host/EDIT/OVER.TXT'
+vgate_assert 26 serial-contains 'goedit: dirty'
+vgate_assert 26 serial-contains 'goedit: banner No file open. Use Save As.'
+vgate_assert 26 serial-absent 'goedit: saved '
+vgate_assert 26 serial-contains 'goedit: close'
+vgate_assert 26 share-equals EDIT/OVER.TXT over.original

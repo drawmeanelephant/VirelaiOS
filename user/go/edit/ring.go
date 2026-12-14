@@ -155,9 +155,12 @@ func (e *editor) openBuf(path string) bool {
 		vi.ConsoleLine(markerBufFull + vi.Itoa64(int64(bufMax)))
 		return false
 	}
-	e.docs = append(e.docs, doc{path: path})
+	d, _ := e.readDoc(path)
+	if d.path == "" {
+		return false
+	}
+	e.docs = append(e.docs, d)
 	e.switchDoc(len(e.docs) - 1)
-	e.load()
 	e.pushRecent(path)
 	if rc := e.ensureLease(); rc < 0 {
 		vi.ConsoleLine(markerLeaseHeld + vi.Itoa64(rc))
@@ -207,6 +210,9 @@ func (e *editor) closeDoc() {
 // report and back off; a lease taken over meanwhile drops the stale handle
 // so the next save retries from scratch.
 func ensureLeaseOf(d *doc) int64 {
+	if d.path == "" {
+		return -vi.ErrEINVAL
+	}
 	if d.lease == nil {
 		l, rc := vi.AcquireFileLease(d.path, appName)
 		if rc < 0 {
