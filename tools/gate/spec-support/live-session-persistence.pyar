@@ -1,6 +1,7 @@
 # vgate-python-archive v1
-# unit setup-01 lines=60
-import json, os, subprocess, sys
+# unit setup-01 lines=86
+import json, os, shutil, subprocess, sys
+from pathlib import Path
 run = os.environ["RUN_DIR"]
 prof = os.path.join(run, "session.virelaivm")
 env = dict(os.environ)
@@ -60,4 +61,29 @@ if r.returncode != 0:
     sys.exit("vlfs.img not formatted: " + r.stdout + r.stderr)
 print("setup: session.sh provisioned profile + 5 credential rows + owners "
       "+ updatePubkey pin; vlfs.img formatted")
+
+root = Path(run)
+(root / "external").write_bytes(b"other")
+share = Path(shutil.copytree(prof, root / "draft.virelaivm")) / "share"
+subprocess.run(["bash", "tools/go/ensure-guest-elf.sh", "ensure", "GOEDIT"], check=True)
+shutil.copy(".build/go/GOEDIT.ELF", share)
+for name in ("TABWM.BIN", "PS.BIN"):
+    shutil.copy(Path("zig-out/bin") / name, share)
+edit = share / "EDIT"
+edit.mkdir(exist_ok=True)
+# The replace-all undo record alone exceeds the 64 KiB session envelope.
+large = b"".join(b"old:%04d\n" % i for i in range(8192))
+for name, original, recovered in (
+    ("SEED.TXT", b"seed", b"seedX"),
+    ("B", large, large.replace(b"old", b"fresh")),
+    ("C", b"local", b"localY"),
+    ("D", b"drop", None),
+):
+    (edit / name).write_bytes(original)
+    (root / name).write_bytes(original)
+    if recovered is not None:
+        (root / (name + ".expected")).write_bytes(recovered)
+# capture-equals collects evidence by flat filename.
+for name in ("SEED.TXT", "B", "C", "D", "SEED.OUT", "BX", "C.recovered"):
+    (root / ("actual-" + name)).symlink_to(edit / name)
 # end setup-01
