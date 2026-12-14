@@ -67,8 +67,9 @@ vgate_file GOSH-HISTORY.TXT <<'EOF'
 echo history-seed
 EOF
 # Do not put comments inside STARTUP.SH: GOSH submits them as shell lines and they perturb history recall.
-# Exactly two children: foreground `exit 7` pins `$?`; background `echo nested-child-ok` exercises
-# jobs/fg and child console output. A third sequential exec currently dies in Go runtime schedinit.
+# Exactly two children: foreground `exit 7` pins `$?`; the background child
+# must still be running at `jobs`, which reports and removes completed jobs.
+# A third sequential exec currently dies in Go runtime schedinit.
 vgate_file STARTUP.SH <<'EOF'
 echo gosh-startup-ran
 help log > /host/GOSHHELP.TXT
@@ -87,9 +88,9 @@ echo alpha-beta | grep alpha > /host/GOSHPIPE.TXT
 exec GOSH.ELF -c "exit 7"
 echo rc=$? > /host/GOSHRC.TXT
 log > /host/GOSHLOG.TXT
-exec GOSH.ELF -c "echo nested-child-ok" &
-jobs
-fg 1
+exec GOSH.ELF -c "sleep 3 && echo nested-child-ok" &
+jobs > /host/GOSHJOBS.TXT
+fg 1 > /host/GOSHFG.TXT
 echo jobrc=$? > /host/GOSHJOB.TXT
 EOF
 
@@ -138,6 +139,8 @@ vgate_assert 01 share-equals GOSHPIPE.TXT $'alpha-beta\n'
 vgate_assert 01 share-equals GOSHRC.TXT $'rc=7\n'
 vgate_assert 01 share-contains GOSHLOG.TXT 'GOSH.ELF:'
 vgate_assert 01 share-equals GOSHHELP.TXT log-help.expected
+vgate_assert 01 share-equals GOSHJOBS.TXT $'[1] running: GOSH.ELF -c sleep 3 && echo nested-child-ok\n'
+vgate_assert 01 share-equals GOSHFG.TXT $'[1] Done: GOSH.ELF -c sleep 3 && echo nested-child-ok (exit=0)\n'
 vgate_assert 01 share-equals GOSHJOB.TXT $'jobrc=0\n'
 
 vgate_assert 01 python-archive tools/gate/spec-support/go-sh.pyar assert-01-python-02
@@ -326,7 +329,8 @@ vgate_assert 08 serial-contains 'gosh OK'
 
 vgate_assert 08 serial-contains 'gotabwm: reopen GOSH.ELF'
 vgate_assert 08 serial-contains 'gotabwm: state restore id='
-vgate_assert 08 serial-contains 'gosh: state restored cwd=/host/GOSHCWD'
+# M98j: cd strips the host volume prefix from the canonical PWD saved by GOSH.
+vgate_assert 08 serial-contains 'gosh: state restored cwd=/GOSHCWD'
 vgate_assert 08 serial-contains 'rx-gosh-cwd-ok'
 
 vgate_assert 08 python-archive tools/gate/spec-support/go-sh.pyar assert-08-python-01

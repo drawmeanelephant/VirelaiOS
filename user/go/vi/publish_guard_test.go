@@ -12,8 +12,7 @@ package vi
 // So this test makes the rule mechanical. It parses every non-test Go file
 // in the tree and fails on an in-place writer: a vi.FileOpen whose flags
 // carry ModeWrite on a path the writer MEANS to leave as the live file, and
-// any vi.FileTruncate on a final path. vi.WriteFileSafe's `~` sacrificial
-// temp is the one legitimate truncation and is exempt by construction.
+// any vi.FileTruncate on a final path. A suffix does not prove ownership.
 //
 // The exemptions are RULES, not a list of filenames, because a filename
 // allowlist is exactly the thing that rots: it needs editing every time a
@@ -27,14 +26,13 @@ package vi
 //     stored file. (ModeRead|ModeWrite on the tty is how the front-ends
 //     attach.)
 //   - ModeDir: a mkdir, not a write.
+//   - Separate streaming and multi-file protocols still spell their stage
+//     literally as path+"~". This is not an exemption for vi publishers.
 //   - user/go/selftest: GOSELF is the kernel/syscall conformance harness —
 //     its whole job is to call individual slots directly and report what
 //     each one returned. It is exempt by the same rule M81e used when it
 //     audited the writers, and the class-B go-selftest gate is what holds
 //     it to account.
-//   - the vi package's own WriteFileSafe: the `~` temp IS the one file a
-//     publish is allowed to truncate, because it is the sacrificial copy and
-//     it is renamed into place before anyone reads the live path.
 //
 // The allowlist below is EMPTY on purpose. M81e1 removed the last three
 // in-place writers and this card removed the shell hook, so a non-empty
@@ -74,9 +72,6 @@ func guardExempt(path string, isTest bool) (bool, string) {
 	if strings.Contains(filepath.ToSlash(path), "/selftest/") {
 		return true, "selftest (GOSELF drives slots directly; gated by go-selftest)"
 	}
-	// The publish primitive itself. Not a blanket package exemption: the
-	// checker still inspects this file, it just treats a `~` temp open as
-	// the sacrificial copy it is. See guardIsTempPath.
 	return false, ""
 }
 
@@ -100,18 +95,6 @@ func isTTYOpen(path string, consts map[string]string) bool {
 		name = v
 	}
 	return false
-}
-
-// guardIsTempPath reports whether a path expression is vi.WriteFileSafe's
-// sacrificial temp — the one open allowed to truncate in place. It matches
-// the `path + "~"` concat the primitive builds.
-func guardIsTempPath(e ast.Expr) bool {
-	b, ok := e.(*ast.BinaryExpr)
-	if !ok || b.Op != token.ADD {
-		return false
-	}
-	lit, ok := b.Y.(*ast.BasicLit)
-	return ok && lit.Kind == token.STRING && strings.Contains(lit.Value, "~")
 }
 
 // modeWord is a vi.Mode* set plus the verdict on whether the expression it
@@ -268,12 +251,16 @@ func checkFile(fset *token.FileSet, path string) []string {
 		if !ok || fd.Body == nil {
 			continue
 		}
-		// The publish primitives' own temp is the sanctioned truncation.
-		inPublish := fd.Name.Name == "WriteFileSafe" || fd.Name.Name == "WriteFileNoOverwriteAny"
+		// Inside vi the publisher calls the bindings without a qualifier.
+		inPublish := f.Name.Name == "vi" && (fd.Name.Name == "WriteFileSafe" ||
+			fd.Name.Name == "WriteFileNoOverwriteAny" || fd.Name.Name == "publishFile" || fd.Name.Name == "acquireStage")
 		ast.Inspect(fd.Body, func(n ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)
 			if !ok {
 				return true
+			}
+			if id, ok := call.Fun.(*ast.Ident); ok && inPublish && (id.Name == "FileOpen" || id.Name == "FileTruncate") {
+				report(call.Pos(), "unsafe publisher: use FileCreateExclusive, not %s", id.Name)
 			}
 			sel, ok := call.Fun.(*ast.SelectorExpr)
 			if !ok {
@@ -309,11 +296,10 @@ func checkFile(fset *token.FileSet, path string) []string {
 				if !flags.truncates() {
 					return true // a read, a create-only, or an append
 				}
-				if guardIsTempPath(call.Args[0]) {
-					return true // the `~` sacrificial copy
-				}
-				if inPublish {
-					return true
+				if concat, ok := call.Args[0].(*ast.BinaryExpr); ok && concat.Op == token.ADD && f.Name.Name != "vi" {
+					if suffix, ok := concat.Y.(*ast.BasicLit); ok && suffix.Value == `"~"` {
+						return true
+					}
 				}
 				name := resolvePathName(call.Args[0], consts)
 				if isTTYOpen(name, consts) {
@@ -402,6 +388,19 @@ func TestTheGuardBites(t *testing.T) {
 		src  string
 		want string // substring the violation must contain
 	}{
+		{
+			name: "a suffix does not confer ownership",
+			src: `package fixture
+import "virelai/vi"
+func save(path string) { vi.FileOpen(path+"~42", vi.ModeWrite|vi.ModeCreate) }`,
+			want: "in-place writer",
+		},
+		{
+			name: "old publisher stage",
+			src: `package vi
+func WriteFileSafe(path string) { tmp := path+"~"; FileOpen(tmp, ModeWrite|ModeCreate) }`,
+			want: "FileCreateExclusive",
+		},
 		{
 			// The exact shape goshHost.WriteFile had: build a mode word in
 			// a local, open the live path with it, write in place.
@@ -497,12 +496,12 @@ func TestTheGuardExemptsTheLegalShapes(t *testing.T) {
 		src  string
 	}{
 		{
-			name: "the safe publish's own temp",
+			name: "exclusive stage",
 			src: `package vi
 
 func WriteFileSafe(path string, b []byte) int64 {
 	tmp := path + "~"
-	h, r := FileOpen(tmp, ModeWrite|ModeCreate)
+	h, r := FileCreateExclusive(tmp)
 	if r < 0 {
 		return r
 	}

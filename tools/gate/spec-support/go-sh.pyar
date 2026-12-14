@@ -158,12 +158,12 @@ import os, re, sys
 ser = open(os.environ["VG_SER"], errors="replace").read()
 if ser.count("gosh: prompt") < 2:
     sys.exit("the reopened GOSH never reached its prompt")
-i = ser.find("gosh: state restored cwd=/host/GOSHCWD")
-if i < 0:
+i = re.search(r"(?m)^gosh: state restored cwd=/GOSHCWD$", ser)
+if not i:
     sys.exit("restored marker missing")
-if ser.find("gosh: prompt", i) < 0:
+if ser.find("gosh: prompt", i.end()) < 0:
     sys.exit("no prompt after the restore — the envelope applied after first paint?")
-if ser.count("Sh — GOSHCWD") < 2:
+if "Sh — GOSHCWD" not in ser[:i.start()] or "Sh — GOSHCWD" not in ser[i.end():]:
     sys.exit("the reopened tab's title did not re-sync to the restored cwd")
 # end assert-08-python-01
 # unit setup-02 lines=33

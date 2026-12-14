@@ -751,84 +751,70 @@ func FileReplace(oldPath, newPath string) int64 {
 // host), cleanup targets only the temp, and the old target remains. As with
 // FileReplace, transport loss after submission has an unknown commit
 // outcome, and neither directory-fsync/power-loss durability nor a
-// multi-file transaction is promised. The temp is the one file that may be
-// truncated in place (it is the sacrificial copy), and an orphan temp from
-// a crash or failed cleanup is simply replaced by the next safe write —
-// nothing removes it at boot. Returns 0, or the negative kernel code of the
-// step that failed; failure cleanup attempts to delete only the temp, and a
-// cleanup failure does not mask that original code.
+// multi-file transaction is promised. A later save skips orphan stages.
+// Returns 0 or the original failure code, even if cleanup fails.
 //
 // Secret-class invariant (M97d F6, #2091): the temp is a DIFFERENT path
 // key, so it always carries the kernel's default class policy — never the
 // target's. The secret class (ADR 0024 D8) keys on the exact normalized
 // path, so a secret-class save through this primitive would expose the
-// plaintext at path~ to every EL0 reader during the publish window and as
+// plaintext at the stage to every EL0 reader during the publish window and as
 // crash residue. No secret-class file is saved here today (the kernel's
 // own SECRETS.TXT write is write_whole, no temp); a caller that needs one
 // must not publish through WriteFileSafe until the kernel grows a
 // class-query or class-preserving temp seam. gsport/vfs enforces the
 // mirror rule on its reads: "<name>~" answers only while its target does.
 func WriteFileSafe(path string, b []byte) int64 {
-	if path == "" {
-		return -ErrEINVAL
-	}
-	// The temp is a ONE-byte sibling, not "path.tmp": the kernel's file
-	// table refuses any path longer than max_path_len (64, file_table.zig),
-	// so a four-byte suffix made the safe publish IMPOSSIBLE for deep
-	// paths — git's loose objects are "/host/G/.git/objects/ab/" + 38 hex
-	// = 61 bytes, and 61 + 4 is one over the cap. A one-byte suffix leaves
-	// that publish at 62. A path already AT the cap still cannot be
-	// published; the caller gets the kernel's honest EINVAL.
-	tmp := path + "~"
-	h, r := FileOpen(tmp, ModeWrite|ModeCreate)
-	if r < 0 {
-		return r
-	}
-	if _, wr := FileWriteAll(uint32(h), b); wr < 0 {
-		FileClose(uint32(h))
-		_ = FileDelete(tmp)
-		return wr
-	}
-	if rc := FileSync(uint32(h)); rc < 0 {
-		FileClose(uint32(h))
-		_ = FileDelete(tmp)
-		return rc
-	}
-	FileClose(uint32(h))
-	if rc := FileReplace(tmp, path); rc < 0 {
-		_ = FileDelete(tmp)
-		return rc
-	}
-	return 0
-}
-
-func noOverwriteTemp(path string) string {
-	if pid, ok := SelfPid(); ok {
-		return path + "~" + Itoa64(int64(pid))
-	}
-	var entropy [4]byte
-	if n, err := Random(entropy[:]); err == nil && n == len(entropy) {
-		const digs = "0123456789abcdef"
-		suffix := make([]byte, 8)
-		for i, b := range entropy {
-			suffix[2*i] = digs[b>>4]
-			suffix[2*i+1] = digs[b&0xf]
-		}
-		return path + "~" + string(suffix)
-	}
-	return path + "~"
+	_, rc := publishFile([]string{path}, b, FileReplace)
+	return rc
 }
 
 // WriteFileNoOverwriteAny publishes b to the first path in paths whose
 // destination does not exist. The body is staged and fsynced once through a
-// process-unique sacrificial `~` temp, then each publish attempt is the file
+// newly acquired sibling (never use for secrets), then each attempt is the file
 // channel's atomic preserve-existing rename. An existing
 // destination — regular file or directory — is EEXIST and the next candidate
 // is tried; the destination is never deleted or truncated. Any other error
-// stops the scan, removes the temp, and returns the kernel's code. If every
+// stops the scan and returns the kernel's code. If every
 // candidate exists the result is ("", ErrFileExists).
 func WriteFileNoOverwriteAny(paths []string, b []byte) (string, int64) {
-	if len(paths) == 0 || paths[0] == "" {
+	return publishFile(paths, b, FileRename)
+}
+
+// Keep the scoped "~" spelling first and spend only one byte even on
+// retries at the 512-byte path boundary. Never shorten a target to fit.
+const stageSuffixes = "~!#$%&+="
+
+// Compare leaves conservatively: bare, host: and /host/ paths can refer
+// to the same file, even with different slash runs and case.
+func stageLeaf(path string) string {
+	path = strings.TrimRight(path, "/")
+	return path[strings.LastIndexAny(path, "/:")+1:]
+}
+
+func acquireStage(paths []string) (string, uint32, int64) {
+nextStage:
+	for i := range stageSuffixes {
+		tmp := paths[0] + stageSuffixes[i:i+1]
+		for _, path := range paths[1:] {
+			if strings.EqualFold(stageLeaf(tmp), stageLeaf(path)) {
+				continue nextStage
+			}
+		}
+		h, rc := FileCreateExclusive(tmp)
+		if rc == ErrFileExists {
+			continue
+		}
+		if rc < 0 {
+			return "", 0, rc
+		}
+		return tmp, uint32(h), 0
+	}
+	return "", 0, ErrFileExists
+}
+
+func publishFile(paths []string, b []byte, rename func(string, string) int64) (string, int64) {
+	if len(paths) == 0 {
 		return "", -ErrEINVAL
 	}
 	for _, path := range paths {
@@ -836,32 +822,33 @@ func WriteFileNoOverwriteAny(paths []string, b []byte) (string, int64) {
 			return "", -ErrEINVAL
 		}
 	}
-	tmp := noOverwriteTemp(paths[0])
-	h, r := FileOpen(tmp, ModeWrite|ModeCreate)
-	if r < 0 {
-		return "", r
-	}
-	if _, wr := FileWriteAll(uint32(h), b); wr < 0 {
-		FileClose(uint32(h))
-		_ = FileDelete(tmp)
-		return "", wr
-	}
-	if rc := FileSync(uint32(h)); rc < 0 {
-		FileClose(uint32(h))
-		_ = FileDelete(tmp)
+	tmp, h, rc := acquireStage(paths)
+	if rc < 0 {
 		return "", rc
 	}
-	FileClose(uint32(h))
-	for _, path := range paths {
-		if rc := FileRename(tmp, path); rc == 0 {
-			return path, 0
-		} else if rc != ErrFileExists {
-			_ = FileDelete(tmp)
-			return "", rc
+	_, rc = FileWriteAll(h, b)
+	if rc == 0 {
+		rc = FileSync(h)
+	}
+	FileClose(h)
+	if rc == 0 {
+		for _, path := range paths {
+			rc = rename(tmp, path)
+			if rc == 0 {
+				return path, 0
+			}
+			// A lost reply maps to backend failure (EINVAL). The
+			// name may already have been reused by another writer.
+			if rc == -ErrEINVAL || rc == -ErrEIO || rc == ErrFileNotFound {
+				return "", rc
+			}
+			if rc != ErrFileExists {
+				break
+			}
 		}
 	}
 	_ = FileDelete(tmp)
-	return "", ErrFileExists
+	return "", rc
 }
 
 // WriteFilePublish is WriteFileSafe for a writer that can also APPEND — the
@@ -889,8 +876,7 @@ func WriteFileNoOverwriteAny(paths []string, b []byte) (string, int64) {
 // append branch inlines FileAppend's open+write rather than calling it, so
 // the caller gets the kernel's OWN code (a refused open is -ErrEACCES, not a
 // generic "false"); FileAppend's bool is for callers that genuinely do not
-// care which. This function, plus WriteFileSafe's `~` temp, are the only
-// shipped in-place opens left in the Go tree.
+// care which.
 func WriteFilePublish(path string, b []byte, appendMode bool) int64 {
 	if !appendMode {
 		return WriteFileSafe(path, b)
