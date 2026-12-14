@@ -194,6 +194,9 @@ pub const Terminal = struct {
 
     /// Detach whatever front-end is attached (no-op when none).
     pub fn detach(self: *Terminal) void {
+        if (self.window_id != null) {
+            if (registry.screenForTerminal(self)) |screen| screen.pointer_link = 0;
+        }
         self.attached = false;
         self.front_end = .none;
         self.window_id = null;

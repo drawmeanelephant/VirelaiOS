@@ -64,7 +64,7 @@ at all, and `--stale` sorts those rows first.
 | Text Editor | NOTE.ELF |  #3247 | 2026-10-23 | appver-1 envelope + status bar |
 | Code Editor | GOEDIT.ELF | #4106 | 2026-12-04 | Unicode PDF export through bundled-face Type 3 glyph names |
 | Files | GOFILES.ELF |  #3255 | 2026-10-23 | .vcf contact-card face — QuickLook pane + GOMAIL hand-off |
-| Terminal | GOTERM.ELF |  #3251 | 2026-10-23 | notify-on-finish toast for >5s unfocused commands |
+| Terminal | GOTERM.ELF | #4182 | 2026-12-13 | Click visible OSC 8 links after scrolling and reflow |
 | Web | WEB.ELF |  #3142 | 2026-10-22 | a11y keys honoured — WEB text_scale |
 | Pulse | PULSE.ELF |  #2959 | 2026-10-21 | lipgloss v2 |
 | Shell | GOSH.ELF |  #3309 | 2026-10-24 | appver 1 envelope — cwd round-trips the seat's save/restore |
@@ -226,7 +226,7 @@ it does for the app table, and `--stale` prints all three tables.
 | vcard | lib | user/go/vcard | #3255 | 2026-10-23 | a real contact-card face for .vcf — QuickLook pane + GOMAIL hand-off |
 | vector | lib | user/go/vector | — | 2026-10-18 | vector: re-measure on nonzero AllocsPerRun — the stray alloc is runtime-internal |
 | vaultlib | lib | user/go/vaultlib | #3405 | 2026-10-24 | vlfs+vaultlib: bound stored kdf_iters — hostile counts refused at parse |
-| vi | lib | user/go/vi | #3444 | 2026-10-25 | net-mdns — the LAN discovery verbs bind a real grant-table word |
+| vi | lib | user/go/vi | #4182 | 2026-12-13 | TtyLinkAt queries the bound window tty |
 | vsockctl | lib | user/go/vsockctl | — | 2026-10-18 | guest-visible profile summary in GOSET/GOTOP via vsock-ctl |
 | vsys | lib | user/go/vsys | #3036 | 2026-10-22 | ns duration syscalls on the deadline overlay |
 | webrender | lib | user/go/webrender | #3356 | 2026-10-24 | Adam7 interlace decode inside the existing PNG budget |
@@ -268,7 +268,7 @@ it does for the app table, and `--stale` prints all three tables.
 | Process model (sys-procs) | kernel-service | kernel/src/process.zig | #3444 | 2026-10-25 | net-mdns — the LAN discovery verbs bind a real grant-table word |
 | Event delivery | kernel-service | kernel/src/events.zig | #2896 | 2026-10-21 | seat-forwarded pointer sample judged on capture-time modifiers |
 | Window server | kernel-service | kernel/src/wm_server.zig | #3107 | 2026-10-22 | damage-driven present — unpin the WM seat from ring 0 |
-| Terminal seam | kernel-service | kernel/src/terminal.zig | #4181 | 2026-12-13 | ADR 0020 amendment G: bounded OSC 8 targets and visible-cell lookup |
+| Terminal seam | kernel-service | kernel/src/terminal.zig | #4182 | 2026-12-13 | ADR 0020 amendment G: check the pointer serial against the visible cell |
 | File table / userland FS ABI | kernel-service | kernel/src/file_table.zig | #3387 | 2026-10-25 | lane-dir write policy + resilient seat listings |
 | Network stack | kernel-service | kernel/src/socket_native.zig | #3401 | 2026-10-24 | broadcast-dst IPv4 — UDP delivers only to opted-in listeners, TCP a counted drop |
 | GPU / compute broker | kernel-service | kernel/src/gpu3d_broker.zig | #2166 | 2026-10-12 | 1: reviewed WM-only GPU3D bridge — slot-65 cmd 22 + lifetime revocation |

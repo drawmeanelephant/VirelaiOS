@@ -81,7 +81,7 @@ print("order ok: ready@%d prompt@%d cd/data@%d status=%d "
       (ready_i, prompt_i, line1_i, st1, line2_i, st2, prompt2_i,
        restart_i, close_i, rx_i))
 # end assert-01-python-02
-# unit setup-02 lines=45
+# unit setup-02 lines=51
 import os, shutil, sys
 rd = os.environ["RUN_DIR"]
 share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
@@ -99,13 +99,19 @@ if not os.path.exists(src):
              "bash tools/go/build-gotabwm.sh")
 shutil.copy(src, os.path.join(share, "GOTABWM.ELF"))
 print("staged GOTABWM.ELF into share (%d bytes)" % os.path.getsize(src))
-# The OSC-8 fixture: `clear` makes the painted rows deterministic, then two
-# printf links — https at grid row 0, ftp at row 1 (params field empty; ST
-# is ESC-\\ inside the single quotes).
+def link(prefix, target):
+    return "printf '" + prefix + "\\e]8;;" + target + "\\e\\\\webdoc\\e]8;;\\e\\\\\\n'\n"
+
 with open(os.path.join(share, "LINK.SH"), "w") as fh:
     fh.write("clear\n")
-    fh.write("printf '\\e]8;;https://example.com/\\e\\\\webdoc\\e]8;;\\e\\\\\\n'\n")
-    fh.write("printf '\\e]8;;ftp://example.com/\\e\\\\ftplink\\e]8;;\\e\\\\\\n'\n")
+    fh.write(link("", "https://example.com/"))
+    fh.write(link("", "ftp://example.com/"))
+with open(os.path.join(share, "GRID.SH"), "w") as fh:
+    fh.write("clear\n")
+    fh.write(link("x" * 72, "https://history.invalid/old"))
+    fh.write("echo pad\n" * 112)
+    fh.write(link("x" * 8, "https://tail.invalid/new"))
+    fh.write("echo pad\n" * 21)
 # A named profile: colours only — no font_size — so the click geometry
 # (8x16 cells) survives its application. Card #2927's legs 03/04 add a
 # second profile AFTER dusk in file order — `term-profile next` cycles
@@ -477,7 +483,7 @@ print("find chain OK: open -> n=%d live -> hit 1/60 row=%d (below fold, "
       "in window top=%d) -> n 2/60 -> N 1/60 -> wheel -> close -> receipt"
       % (counts[-1], row1, top1))
 # end assert-06-python-01
-# unit assert-06-snapshot-01 lines=43
+# unit assert-06-snapshot-01 lines=45
 import sys
 
 d = open(sys.argv[1], "rb").read()
@@ -502,12 +508,14 @@ def dist(a, b):
 
 sx = w // 1280
 sy = h // 720
-bar_rgb = modal_rgb(64 * sx, 128 * sx, 20 * sy, 32 * sy)
-bg_rgb = modal_rgb(0, 64 * sx, 64 * sy, 80 * sy)
+header = 22 + 16  # GOTABWM RailHeight + wnd_core.title_bar_h
+cell = 16  # default terminal rung
+bar_rgb = modal_rgb(64 * sx, 128 * sx, header * sy, (header + cell) * sy)
+bg_rgb = modal_rgb(0, 64 * sx, (header + 2 * cell) * sy, (header + 3 * cell) * sy)
 sep = dist(bar_rgb, bg_rgb)
 bar_like = 0
 total = 0
-for y in range(32 * sy, 48 * sy):
+for y in range((header + cell) * sy, (header + 2 * cell) * sy):
     for x in range(0, 64 * sx):
         k = (y * w + x) * bpp
         px = (out[k], out[k + 1], out[k + 2])

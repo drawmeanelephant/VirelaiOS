@@ -117,6 +117,7 @@ pub const mouseReports = mouse_mod.mouseReports;
 pub const encodeMouse = mouse_mod.encodeMouse;
 
 pub const windowTerminal = window_mod.windowTerminal;
+pub const windowRows = window_mod.windowRows;
 pub const detachWindow = window_mod.detachWindow;
 pub const anyWindowAttached = window_mod.anyWindowAttached;
 pub const pumpWindowOutput = window_mod.pumpWindowOutput;
