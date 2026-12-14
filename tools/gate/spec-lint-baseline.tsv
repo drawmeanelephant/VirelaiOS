@@ -65,9 +65,9 @@ go-calc	0	opaque-python-execution	pre-M226d opaque listener-capable execution; r
 go-calc	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	96e5c9ea26d624b46487
 go-calc	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	b364082355b5610d76ee
 go-calc	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	c83864d28377695f46f5
+go-charmhello	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	288edeb205c23f1ed6b5
 go-charmhello	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	5f2ddf442eefc5f8d8b6
 go-charmhello	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	b7130352d9dad90d9573
-go-charmhello	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	b8c478384e1742b1d2b5
 go-clock	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	0af66c9be28888d7560e
 go-clock	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	13cefce215424d09d43b
 go-clock	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	28c11400cb42b4ad1413
@@ -320,13 +320,13 @@ go-gostalgia	0	opaque-python-execution	pre-M226d opaque listener-capable executi
 go-gostalgia	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	53e9ad7c5bd4f4b59af2
 go-gostalgia	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	56b7698979f3bb4f011b
 go-gostalgia	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	577ad409e083512100ff
+go-gostalgia	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	57d83415e5b151e2a8a0
 go-gostalgia	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	63bce6612ff7eb898dc8
 go-gostalgia	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	65952dfa5d778379dac2
 go-gostalgia	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	71794f22a54dbb31244b
 go-gostalgia	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	754db56dd9a26dd1bb73
 go-gostalgia	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	7b9267254e16e2ea43b5
 go-gostalgia	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	7e401af1669885c615c5
-go-gostalgia	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	a441387196e93314c660
 go-gostalgia	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	aa000afcaf24bc26936e
 go-gostalgia	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	af7fa116e596d06b14ae
 go-gostalgia	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	b9d5a7b37861f9c2ac0f
@@ -343,9 +343,9 @@ go-gostalgia	0	opaque-python-execution	pre-M226d opaque listener-capable executi
 go-gostalgia	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	fa90ec368ac01563270d
 go-gostalgia	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	fb6017793e4b17c0ed86
 go-gostalgia-files	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	69d111d43dac6c422b00
+go-gostalgia-files	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	7818ca3c571f13ffe09a
 go-gostalgia-files	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	ae26d423aa6e525e2e13
 go-gostalgia-files	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	bdf0ac473cfd84190063
-go-gostalgia-files	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	c44a437d23c9716615c7
 go-gostalgia-files	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	d52e7e06743bfd7508de
 go-gostalgia-files	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	e9a8ec7853077c9250bb
 go-gostalgia-proc	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	b14c6f0e7771779603bb
@@ -501,6 +501,7 @@ go-panic	0	opaque-python-execution	pre-M226d opaque listener-capable execution; 
 go-panic	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	f307d7e800d5eed6a467
 go-r3d	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	2f401551d53feb951881
 go-r3d	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	be1aab37248ed9ea8ce9
+go-reader	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	0536e49cac2d07c4ee25
 go-reader	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	077d11e194cdd00d0230
 go-reader	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	202cc3d85f848782d7cf
 go-reader	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	22ccd518c99c45e7ceb1
@@ -513,7 +514,6 @@ go-reader	0	opaque-python-execution	pre-M226d opaque listener-capable execution;
 go-reader	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	a8a7b565ae512cd0a220
 go-reader	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	d91db49a5d3a19d0f08f
 go-reader	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	de3a2807fa1878d353ad
-go-reader	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	f23d21730d36bc08ff77
 go-reader	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	f3e8a3ebd2fcfb55b9dd
 go-reader	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	fe456e01e924b5636ae1
 go-rss	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	99631d85c34b92ec0780
@@ -1058,8 +1058,8 @@ live-godiff-loop	0	opaque-python-execution	pre-M226d opaque listener-capable exe
 live-godiff-loop	4752	unleased-net-relay	pre-M226d fixed host listener; migrate this lane to port_guard	-
 live-godmenu-summon	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	1b61d4026256163d6979
 live-godmenu-summon	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	e63a0bdf929e4c65e84f
-live-goedit-diags	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	1c4b267893f8761b20ae
 live-goedit-diags	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	9e04c250891456401f03
+live-goedit-diags	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	ab2b3d17778c9ab108a2
 live-goedit-diags	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	b429ff3cb76ddfab8d57
 live-goedit-diags	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	c728944f9c2bd1b52676
 live-gpu3d	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	0d82d10c831e69877f54
