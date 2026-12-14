@@ -353,6 +353,8 @@ func installEditKernel(t *testing.T, now int64) *editKernel {
 					return -vi.ErrENOENT
 				}
 				k.files[path] = nil
+			} else if flags&0x0020 != 0 { // FileCreateExclusive
+				return vi.ErrFileExists
 			}
 			k.next++
 			k.fds[k.next] = &editHandle{path: path, read: flags&vi.ModeWrite == 0}
@@ -446,13 +448,52 @@ func TestSaveUnderALiveLeaseRefuses(t *testing.T) {
 	}
 }
 
+func protectNeighbor(t *testing.T, k *editKernel, path string) {
+	t.Helper()
+	const want = "user\x00backup\n"
+	k.files[path+"~"] = []byte(want)
+	t.Cleanup(func() {
+		if got := string(k.files[path+"~"]); got != want {
+			t.Errorf("%s~ = %q, want %q", path, got, want)
+		}
+	})
+}
+
+func TestSavePartialWriteThenFull(t *testing.T) {
+	k := recoveryDisk(t)
+	protectNeighbor(t, k.editKernel, firstFile)
+	e := launchEditor(nil)
+	e.insert('x')
+	file := vi.SyscallHookForTest()
+	full := false
+	vi.SetSyscallHookForTest(func(slot, a, b, c, d uintptr) int64 {
+		if slot == vi.SlotFileWrite && strings.HasPrefix(k.fds[uint32(a)].path, firstFile) {
+			h := k.fds[uint32(a)]
+			if h.cursor == 0 {
+				return file(slot, a, b, 2, d)
+			}
+			full = string(k.files[h.path]) == "ab"
+			return -vi.ErrENOSPC
+		}
+		return file(slot, a, b, c, d)
+	})
+	if e.save() || !full || !e.banner.Open || e.banner.Text != "save "+firstFile+" failed rc=-5" {
+		t.Fatalf("partial write then ENOSPC: full=%v banner=%+v", full, e.banner)
+	}
+	if !e.dirty || e.path != firstFile || string(e.buf) != "abcx" || string(k.files[firstFile]) != "abc" {
+		t.Fatalf("dirty=%v path=%s buffer=%q disk=%q", e.dirty, e.path, e.buf, k.files[firstFile])
+	}
+}
+
 // The unopposed path: save takes the lease, publishes, and the record is
 // on the share for the next writer to find.
 func TestSavePublishesUnderTheLease(t *testing.T) {
 	const target = "/host/EDIT/SEED.TXT"
 	k := installEditKernel(t, 1000)
-	e := &editor{doc: doc{path: target, buf: []byte("XYZ")}}
-	if !e.save() {
+	k.files[target] = []byte("original")
+	protectNeighbor(t, k, target)
+	e := &editor{doc: doc{path: target, buf: []byte("XYZ"), dirty: true}}
+	if !e.save() || e.dirty {
 		t.Fatal("save must publish when no lease stands")
 	}
 	if got := string(k.files[target]); got != "XYZ" {

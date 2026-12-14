@@ -1,5 +1,5 @@
 # vgate-python-archive v1
-# unit setup-01 lines=60
+# unit setup-01 lines=64
 import os, shutil, sys
 rd = os.environ["RUN_DIR"]
 share = os.environ.get("VG_SHARE") or os.path.join(rd, "share")
@@ -13,6 +13,10 @@ os.makedirs(ed, exist_ok=True)
 seed = os.path.join(ed, "SEED.TXT")
 with open(seed, "wb") as f:
     f.write(b"seed-line\n")
+with open(seed + "~", "wb") as f:
+    f.write(b"ordinary backup")
+with open(os.path.join(ed, "PICKSAVE.TXT~"), "wb") as f:
+    f.write(b"picker backup")
 # M81d runs 02/03: the lease drill's own target, seeded separately so run
 # 01's saved SEED.TXT bytes are never on its path.
 lease_seed = os.path.join(ed, "LEASE.TXT")

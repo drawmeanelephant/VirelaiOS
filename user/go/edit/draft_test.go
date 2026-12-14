@@ -135,6 +135,9 @@ func TestDraftReplacement(t *testing.T) {
 		t.Fatal("failed replace lost prior generation")
 	}
 	disk.failReplace = false
+	// After an ambiguous rename another writer may own the stage name.
+	store := draftStore{uid: uint32(disk.uid)}
+	protectNeighbor(t, disk.editKernel, store.name(0))
 	next := mustCheckpoint(t, &d, first)
 	if err := removeDraft(d.path, first); err != errDraftStale {
 		t.Fatalf("stale removal: %v", err)
@@ -152,7 +155,7 @@ func TestDraftReplacement(t *testing.T) {
 	if err := removeDraft(d.path, next); err != nil {
 		t.Fatal(err)
 	}
-	if len(disk.files) != 1 || string(disk.files[d.path]) != "unchanged" {
+	if len(disk.files) != 2 || string(disk.files[d.path]) != "unchanged" {
 		t.Fatal("replacement or removal touched the source or left a temp")
 	}
 }

@@ -179,8 +179,16 @@ func TestDraftSessionUndoAndLease(t *testing.T) {
 }
 
 func TestDraftConflict(t *testing.T) {
-	for _, source := range []string{"changed", ""} {
-		t.Run("source="+source, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, source string
+		occupied     bool
+	}{
+		{"changed", "changed", false},
+		{"changed-occupied", "changed", true},
+		{"missing-occupied", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := tc.source
 			k := recoveryDisk(t)
 			e := launchEditor(nil)
 			e.insert('x')
@@ -193,7 +201,8 @@ func TestDraftConflict(t *testing.T) {
 			}
 			e = launchEditor(nil)
 			e.key(usDown(0, 0, '1'))
-			if e.path == firstFile || string(e.buf) != "abcx" || !e.dirty {
+			const copyPath = firstFile + ".recovered"
+			if e.path != copyPath || string(e.buf) != "abcx" || !e.dirty {
 				t.Fatal("expected separate recovered copy")
 			}
 			e.insert('y')
@@ -201,11 +210,22 @@ func TestDraftConflict(t *testing.T) {
 			if string(recoveredDrafts(t)[firstFile].buf) != "abcxy" {
 				t.Fatal("copy edits unprotected")
 			}
-			k.files[e.path] = []byte("occupied")
-			if e.save() || string(k.files[e.path]) != "occupied" || len(recoveredDrafts(t)) != 1 {
+			protectNeighbor(t, k.editKernel, copyPath)
+			if !tc.occupied {
+				if !e.save() || e.dirty || string(k.files[copyPath]) != "abcxy" || string(k.files[firstFile]) != source || len(recoveredDrafts(t)) != 0 {
+					t.Fatal("recovered copy not published independently")
+				}
+				return
+			}
+			k.files[copyPath] = []byte("occupied")
+			if e.save() || !e.dirty || string(k.files[copyPath]) != "occupied" || len(recoveredDrafts(t)) != 1 {
 				t.Fatal("copy clobbered existing file")
 			}
-			if !e.saveAs(secondFile) || string(k.files[secondFile]) != "abcxy" || string(k.files[firstFile]) != source || len(recoveredDrafts(t)) != 0 {
+			protectNeighbor(t, k.editKernel, secondFile)
+			if !e.saveAs(secondFile) || e.dirty || e.path != secondFile || string(k.files[secondFile]) != "abcxy" {
+				t.Fatal("Save As did not publish the recovered edits")
+			}
+			if string(k.files[firstFile]) != source || string(k.files[copyPath]) != "occupied" || len(recoveredDrafts(t)) != 0 {
 				t.Fatal("save as damaged original or left draft")
 			}
 		})
