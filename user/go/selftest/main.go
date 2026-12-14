@@ -70,6 +70,14 @@ func main() {
 	}()
 	_ = vi.Log(appName, "started")
 	for _, arg := range vi.Args() {
+		if arg == "--exclusive" || arg == "--exclusive-disk" {
+			if !exclusiveProbe("/host/") || (arg == "--exclusive-disk" && !exclusiveProbe("/disk/")) {
+				vi.ConsoleLine("exclusive: FAIL")
+				vi.Exit(1)
+			}
+			vi.ConsoleLine("exclusive: done")
+			vi.Exit(0)
+		}
 		if arg == "--panic-receipt-fixture" {
 			_ = vi.Log(appName, "fixture: before panic")
 			panic("M82e fixture panic")

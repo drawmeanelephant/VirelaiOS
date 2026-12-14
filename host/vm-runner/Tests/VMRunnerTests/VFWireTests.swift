@@ -6,6 +6,44 @@ import XCTest
 @testable import VFWire
 
 final class VFWireTests: XCTestCase {
+    func testExclusiveCreateAcrossConnections() throws {
+        XCTAssertEqual(VFWire.opCreateExclusive, 0x12)
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        let stage = root.appendingPathComponent("stage")
+        let sentinel = Data([0, 255, 97, 0])
+        let connections = (0..<16).map { _ in FileHandleTable() }
+        DispatchQueue.concurrentPerform(iterations: connections.count) { i in
+            let table = connections[i]
+            let (handle, status) = table.createExclusive(root: root, path: "stage")
+            if status == VFWire.stExists {
+                XCTAssertEqual(handle, -1)
+                return
+            }
+            XCTAssertEqual(status, VFWire.stOk)
+            XCTAssertEqual(table.write(handle, data: Array(sentinel)).0, 4)
+        }
+        let winners = connections.filter { $0.slot(0) != nil }
+        XCTAssertEqual(winners.count, 1)
+        for winner in winners { XCTAssertEqual(winner.close(0), VFWire.stOk) }
+        let table = FileHandleTable()
+        XCTAssertEqual(table.createExclusive(root: root, path: "stage").1, VFWire.stExists)
+        XCTAssertEqual(try Data(contentsOf: stage), sentinel)
+        try fm.createDirectory(at: root.appendingPathComponent("dir"), withIntermediateDirectories: false)
+        try fm.createSymbolicLink(atPath: root.appendingPathComponent("link").path, withDestinationPath: "dir")
+        for path in ["dir", "link", "link/new", "", "../bad", "/bad", "a\0b"] {
+            XCTAssertNotEqual(table.createExclusive(root: root, path: path).1, VFWire.stOk)
+        }
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: root.appendingPathComponent("dir").path), [])
+        for i in 0..<VFWire.maxFileHandles {
+            XCTAssertEqual(table.createExclusive(root: root, path: "h\(i)").1, VFWire.stOk)
+        }
+        XCTAssertEqual(table.createExclusive(root: root, path: "full").1, VFWire.stHandle)
+        XCTAssertFalse(fm.fileExists(atPath: root.appendingPathComponent("full").path))
+    }
+
     /// The repo's checked-in fixture dir: tests/ (four levels up from this
     /// test file, which lives at host/vm-runner/Tests/VMRunnerTests/).
     private var fixturesDir: URL {

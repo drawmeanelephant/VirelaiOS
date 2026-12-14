@@ -16,6 +16,7 @@
 // error.
 
 import Foundation
+import System
 
 public enum VFWire {
     // Ops
@@ -47,6 +48,7 @@ public enum VFWire {
     // under the same rule: an old host answers the unknown op with status
     // 4, which the guest reads as the named "unsupported".
     public static let opStatfs: UInt8 = 0x11
+    public static let opCreateExclusive: UInt8 = 0x12
 
     // Reply statuses
     public static let stOk: UInt8 = 0
@@ -456,6 +458,37 @@ public final class FileHandleTable {
         slots = Array(repeating: Slot(), count: VFWire.maxFileHandles)
     }
 
+    /// Queue 5 serializes table access. Reserve capacity before mutating the
+    /// share; only the filesystem arbitrates creators across connections.
+    public func createExclusive(root: URL, path: String) -> (Int, UInt8) {
+        guard let index = slots.firstIndex(where: { !$0.inUse }) else { return (-1, VFWire.stHandle) }
+        guard !path.isEmpty, !path.utf8.contains(0), !path.utf8.contains(UInt8(ascii: "\\")),
+              path.utf8.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false).allSatisfy({
+                  !$0.isEmpty && !$0.elementsEqual(".".utf8) && !$0.elementsEqual("..".utf8)
+              }) else { return (-1, VFWire.stHostError) }
+        // Resolve only the trusted root. Do not follow a guest symlink,
+        // including one substituted in a parent during the create.
+        guard let base = try? root.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath else {
+            return (-1, VFWire.stHostError)
+        }
+        let target = FilePath(base + "/" + path)
+        let noLinks = FileDescriptor.OpenOptions(rawValue: O_NOFOLLOW_ANY)
+        do {
+            let fd = try FileDescriptor.open(target, .writeOnly,
+                options: [.create, .exclusiveCreate, .closeOnExec, noLinks],
+                permissions: [.ownerReadWrite, .groupRead, .otherRead])
+            let fh = FileHandle(fileDescriptor: fd.rawValue, closeOnDealloc: true)
+            slots[index] = Slot(path: path, fh: fh, cursor: 0, append: false, inUse: true)
+            return (index, VFWire.stOk)
+        } catch Errno.fileExists {
+            return (-1, VFWire.stExists)
+        } catch Errno.noSuchFileOrDirectory {
+            return (-1, VFWire.stNotFound)
+        } catch {
+            return (-1, VFWire.stHostError)
+        }
+    }
+
     /// Allocate a slot for a live FileHandle. Returns the handle index,
     /// or VFWire.stHandle when the table is full.
     public func open(path: String, fh: FileHandle, append: Bool) -> (Int, UInt8) {
@@ -548,4 +581,3 @@ public final class FileHandleTable {
         return VFWire.stOk
     }
 }
-

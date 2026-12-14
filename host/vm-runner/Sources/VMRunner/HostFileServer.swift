@@ -93,6 +93,14 @@ extension CustomVirtioSpikeDeviceDelegate {
             serveStatfs(payload, element: element)
         case VFWire.opOpen:
             serveOpen(payload, flags: flags, element: element)
+        case VFWire.opCreateExclusive:
+            guard flags == 0, let root = shareRootURL(), let path = String(bytes: payload, encoding: .utf8) else {
+                writeFileReply(element: element, status: VFWire.stHostError, data: [])
+                return
+            }
+            let (handle, status) = fileHandleTable.createExclusive(root: root, path: path)
+            writeFileReply(element: element, status: status,
+                           data: status == VFWire.stOk ? VFWire.encodeOpenReply(handle: handle) : [])
         case VFWire.opClose:
             serveClose(payload, element: element)
         case VFWire.opWrite:
