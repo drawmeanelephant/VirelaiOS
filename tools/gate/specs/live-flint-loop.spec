@@ -28,12 +28,14 @@ exec GOSH.ELF -c "source /host/FLINTJ/03.SH"
 EOF
 
 vgate_file script-04.txt <<'EOF'
-rm /host/LOOPSRC/README.md
-exec GOSH.ELF -c "echo // reviewed >> /host/LOOPSRC/prog.go; echo notes > /host/LOOPSRC/notes.txt; FLINT.ELF status; FLINT.ELF diff; FLINT.ELF commit -m inventory"
+vf rm LOOPSRC/README.md
+exec GOSH.ELF -c "echo // reviewed >> /host/LOOPSRC/prog.go; echo notes > /host/LOOPSRC/notes.txt"
+exec GOSH.ELF -c "FLINT.ELF status; FLINT.ELF diff; FLINT.ELF commit -m inventory"
 EOF
 
 vgate_file script-05.txt <<'EOF'
 exec GOSH.ELF -c "FLINT.ELF status; FLINT.ELF diff; FLINT.ELF checkout --stream=main --dir=/host/OUT"
+vf cat OUT/README.md
 EOF
 
 vgate_setup_python_archive tools/gate/spec-support/live-flint-loop.pyar setup-01
@@ -91,6 +93,7 @@ vgate_run 04 -- \
     --script-expect ' ops=0 parent=' \
     --script-expect-tail 3 --timeout 180
 
+vgate_assert 04 serial-contains 'vf: rm LOOPSRC/README.md ok'
 vgate_assert 04 serial-contains 'flint: status ws=loop stream=main atoms=3 staged=0'
 vgate_assert 04 serial-contains 'flint: diff ws=loop stream=main files=0 staged=0'
 vgate_assert 04 serial-count 'flint: inventory delete README.md' 2
@@ -103,7 +106,7 @@ vgate_run 05 -- \
     --cvc-file '$RUN_DIR/loop-share' \
     --virtio-fs '$RUN_DIR/loop-share' \
     --script '$RUN_DIR/script-05.txt' \
-    --script-expect 'flint: checkout ok stream=main' \
+    --script-expect 'vf cat: OUT/README.md: not found on the host share' \
     --script-expect-tail 3 --timeout 180
 
 vgate_assert 05 serial-contains 'flint: status ws=loop stream=main atoms=3 staged=0'
@@ -113,4 +116,4 @@ vgate_assert 05 serial-absent 'flint: refuse'
 vgate_assert 05 serial-contains 'flint: checkout ok stream=main files=2'
 vgate_assert 05 capture-equals loop-share/OUT/prog.go loop-share/LOOPSRC/prog.go
 vgate_assert 05 capture-equals loop-share/OUT/notes.txt loop-share/LOOPSRC/notes.txt
-vgate_assert 05 capture-empty loop-share/OUT/README.md
+vgate_assert 05 serial-contains 'vf cat: OUT/README.md: not found on the host share'
