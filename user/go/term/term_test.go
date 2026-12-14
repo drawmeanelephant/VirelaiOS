@@ -10,39 +10,19 @@ import (
 	"virelai/vi"
 )
 
-// The marker values are gate contracts: go-term.spec asserts each of them
-// and go-wm-hid asserts `goterm: attached` (and the ABSENCE of
-// `goterm: line ` on a boot where nobody typed). Renaming any of these is
-// a spec change, not a refactor.
+// Keep wire values that go-term does not require in a positive assertion.
+// An absence check would still pass if the refusal marker changed.
 func TestTermMarkerShapes(t *testing.T) {
 	cases := []struct{ got, want string }{
-		{markerOpen, "goterm: open id="},
-		{markerDeclare, "goterm: declare accepted"},
-		{markerReady, "goterm: ready"},
-		{markerTty, "goterm: tty"},
-		{markerAttach, "goterm: attached"},
-		{markerPrompt, "goterm: prompt"},
-		{markerLine, "goterm: line "},
-		{markerDone, "goterm: done status="},
-		{markerClose, "goterm: close"},
-		{markerRestart, "goterm: restart"},
-		{markerRestartPolicy, "goterm: restart-policy "},
 		{markerRestartWriteFailed, "goterm: restart-policy write failed term_restart="},
-		{markerOK, "goterm OK"},
 		{markerMonitor, "goterm: monitor"},
 		{markerMonErr, "goterm: monitor failed"},
 		{markerOpenErr, "goterm: error open "},
 		{markerTtyErr, "goterm: no /dev/tty"},
 		{markerAttErr, "goterm: attach failed"},
-		{markerStateRestored, "goterm: state restored"},
 		{markerStateRefused, "goterm: state refused"},
-		{markerNotify, "goterm: notify sent "},
 		{markerNotifyNo, "goterm: notify refused "},
-		{markerFindOpen, "goterm: find open"},
-		{markerFindN, "goterm: find n="},
-		{markerFindHit, "goterm: find hit "},
 		{markerFindMiss, "goterm: find miss"},
-		{markerFindClose, "goterm: find close"},
 		{ttyPath, "/dev/tty"},
 	}
 	for _, c := range cases {

@@ -140,7 +140,7 @@ vgate_assert history serial-contains 'web: url https://history.invalid/old'
 vgate_assert history serial-absent 'target=https://tail.invalid/'
 
 # profile cycle + remembered restore
-vgate_file script-seat3.txt <<'EOF'
+vgate_file script-seat-clean.txt <<'EOF'
 vf rm SESSION.TABS
 vf rm SESSION.PANES
 vf rm SNAPSHOT.BUNDLE
@@ -150,7 +150,7 @@ wm
 exec -u0 GOTABWM.ELF
 EOF
 
-vgate_file script2-03.txt --shared u0-goterm
+vgate_file script2-seat.txt --shared u0-goterm
 
 vgate_file script3-03.txt <<'EOF'
 echo rx-goterm-03-ok
@@ -159,8 +159,8 @@ EOF
 vgate_run 03 -- --display --input \
     --screen '$RUN_DIR/screen-03' \
     --via-virtio --cvc-snap --snapshot-out '$RUN_DIR/snap-03' \
-    --script '$RUN_DIR/script-seat3.txt' \
-    --script2 '$RUN_DIR/script2-03.txt' \
+    --script '$RUN_DIR/script-seat-clean.txt' \
+    --script2 '$RUN_DIR/script2-seat.txt' \
     --script2-after 'gotabwm: present' \
     --input-string $'term-profile dusk\nterm-profile next\nterm-profile\n' \
     --input-string-after 'goterm: prompt' \
@@ -229,18 +229,6 @@ vgate_assert 04 snapshot-archive 'snap-04-*.raw' tools/gate/spec-support/go-term
 # dynamic row and cycles next/previous/next back through day (the serial receipts pin the active
 # marker in both states), so the overlay-closing Esc can never swallow the next F10 in one tty
 # read.
-vgate_file script-seatd.txt <<'EOF'
-vf rm SESSION.TABS
-vf rm SESSION.PANES
-vf rm SNAPSHOT.BUNDLE
-vf rm SNAPSHOT.RESTORE
-set GOMAXPROCS=1
-wm
-exec -u0 GOTABWM.ELF
-EOF
-
-vgate_file script2-d.txt --shared u0-goterm
-
 vgate_file script3-d.txt <<'EOF'
 clip
 echo rx-d-clip-seen
@@ -251,8 +239,8 @@ vgate_setup_python_archive tools/gate/spec-support/go-term.pyar setup-03
 vgate_run d1 -- --display --input \
     --screen '$RUN_DIR/screen-d1' \
     --via-virtio --cvc-snap --snapshot-out '$RUN_DIR/snap-d1' \
-    --script '$RUN_DIR/script-seatd.txt' \
-    --script2 '$RUN_DIR/script2-d.txt' \
+    --script '$RUN_DIR/script-seat-clean.txt' \
+    --script2 '$RUN_DIR/script2-seat.txt' \
     --script2-after 'gotabwm: present' \
     --input-string 'source DCLIP.SH'$'\n' \
     --input-string-after 'goterm: prompt' \
@@ -302,8 +290,8 @@ vgate_assert d1 snapshot-archive 'snap-d1-*.raw' tools/gate/spec-support/go-term
 vgate_run d2 -- --display --input \
     --screen '$RUN_DIR/screen-d2' \
     --via-virtio --cvc-snap --snapshot-out '$RUN_DIR/snap-d2' \
-    --script '$RUN_DIR/script-seatd.txt' \
-    --script2 '$RUN_DIR/script2-d.txt' \
+    --script '$RUN_DIR/script-seat-clean.txt' \
+    --script2 '$RUN_DIR/script2-seat.txt' \
     --script2-after 'gotabwm: present' \
     --input-string 'source DCLIP.SH'$'\n' \
     --input-string-after 'goterm: prompt' \
@@ -353,8 +341,8 @@ vgate_assert d2 snapshot-archive 'snap-d2-*.raw' tools/gate/spec-support/go-term
 vgate_run d3 -- --display --input \
     --screen '$RUN_DIR/screen-d3' \
     --via-virtio --cvc-snap --snapshot-out '$RUN_DIR/snap-d3' \
-    --script '$RUN_DIR/script-seatd.txt' \
-    --script2 '$RUN_DIR/script2-d.txt' \
+    --script '$RUN_DIR/script-seat-clean.txt' \
+    --script2 '$RUN_DIR/script2-seat.txt' \
     --script2-after 'gotabwm: present' \
     --input-string 'source DCLIP.SH'$'\n' \
     --input-string-after 'goterm: prompt' \

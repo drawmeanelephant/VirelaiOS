@@ -9,10 +9,9 @@ import (
 	"virelai/vsys"
 )
 
-// main_test.go pins the #2199 wiring the buffer layer plugs into: the new
-// markers' literal shapes (the gate greps them), the chord spellings the
-// live seat injects, selection state, clipboard flow through the slot
-// seam, and the bar-driven replace paths.
+// These tests cover the chords the live seat injects, selection state,
+// clipboard flow through the slot seam, and bar-driven replacement.
+// go-edit checks the emitted markers and saved bytes.
 
 // usDown is the KEY_DOWN the kernel posts for a physical key under US:
 // usage in arg0, translated codepoint (or a control code for a chord) in
@@ -25,27 +24,6 @@ func usEditor(text string) *editor {
 	e := &editor{doc: doc{buf: []byte(text), cur: len(text)}}
 	e.stage.SetLayout(layout.US)
 	return e
-}
-
-// TestMarkerShapes2199 pins the second-pass markers the go-edit gate greps —
-// a drift here fails on the host before it can fail live.
-func TestMarkerShapes2199(t *testing.T) {
-	cases := []struct{ got, want string }{
-		{markerStatus, "goedit: status "},
-		{markerUndo, "goedit: undo "},
-		{markerRedo, "goedit: redo "},
-		{markerMark, "goedit: mark "},
-		{markerCopy, "goedit: copy "},
-		{markerCut, "goedit: cut "},
-		{markerPaste, "goedit: paste "},
-		{markerRepl, "goedit: replace '"},
-		{markerReplAll, "goedit: replace-all '"},
-	}
-	for _, c := range cases {
-		if c.got != c.want {
-			t.Fatalf("marker = %q want %q", c.got, c.want)
-		}
-	}
 }
 
 // TestChordSpellings: the usage column is what the kernel reliably delivers,

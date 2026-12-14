@@ -10,27 +10,12 @@ import (
 	"virelai/vi"
 )
 
+// go-wm-tabs checks layout file and pane drop, not the layout and pane
+// records themselves. It only checks session bad for absence.
 func TestTabMarkerShapes(t *testing.T) {
-	resetSeatForTest(t)
 	cases := []struct{ got, want string }{
-		{MarkerTabOpen, "gotabwm: tab open id="},
-		{MarkerTabFocus, "gotabwm: tab focus id="},
-		{MarkerTabClose, "gotabwm: tab close id="},
-		{MarkerRail, "gotabwm: rail "},
-		{MarkerRailPaint, "gotabwm: rail paint "},
-		{MarkerTabsEmpty, "gotabwm: tabs empty"},
-		{MarkerSplit, "gotabwm: split "},
-		{MarkerUnsplit, "gotabwm: unsplit"},
 		{MarkerLayout, "gotabwm: layout "},
-		{MarkerLayoutFile, "gotabwm: layout file="},
 		{MarkerPane, "gotabwm: pane "},
-		{MarkerPin, "gotabwm: pin "},
-		{MarkerReorder, "gotabwm: reorder "},
-		{MarkerOrder, "gotabwm: order "},
-		{MarkerSash, "gotabwm: sash "},
-		{MarkerSessionWrite, "gotabwm: session write n="},
-		{MarkerSessionLoad, "gotabwm: session load n="},
-		{MarkerSessionTitles, "gotabwm: session titles="},
 		{MarkerSessionBad, "gotabwm: session bad"},
 	}
 	for _, c := range cases {
