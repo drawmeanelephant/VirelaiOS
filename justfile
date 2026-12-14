@@ -64,17 +64,14 @@ verify-portable-core:
     python3 tools/test-timing.py run guest-elf -- bash tools/go/test-ensure-guest-elf.sh
     python3 tools/test-timing.py finish
 
-# The macOS-only lane of the class-A set: the Swift host launcher build +
-# tests, and the M34 host file-channel parity gate (its S1–S10 half is
-# `swift test`; the script also reruns the zig build/image/unit checks
-# itself). This is exactly what the CI macos-latest job executes.
+# The macOS class-A lane builds the host launcher. The M34 parity script
+# runs the full Swift suite (including S1–S10) before the Zig checks.
 #
 # `swift test` runs unwrapped on purpose: the test-timing report is owned
 # by the core lane's init/finish — a `run` before `init` fails outright,
 # and an `init` here would erase the core suites under `just verify-portable`.
 verify-portable-swift:
     swift build --package-path host/vm-runner
-    swift test --package-path host/vm-runner
     bash tools/verify-vf-class-a.sh
 
 # The class-B fleet is DISCOVERED, not listed (M40 GF5): every spec in

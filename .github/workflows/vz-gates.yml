@@ -22,6 +22,10 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+concurrency:
+  group: vz-gates-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   summary:
     name: VZ hardware gates
