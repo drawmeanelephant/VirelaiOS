@@ -118,6 +118,7 @@ func (m *model) handleKey(ev keys.Event) {
 			m.commitRename()
 		case keys.KeyEsc:
 			m.mode = modeNormal
+			m.renameFrom = renameSource{}
 			m.status = "rename cancelled"
 		case keys.KeyBackspace:
 			if len(m.input) > 0 {

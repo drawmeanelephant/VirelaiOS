@@ -14,6 +14,20 @@ import (
 	"virelai/vsys"
 )
 
+// A watch refresh can sort a different entry into the selected row while
+// either the prompt or the conflict banner is open.
+type renameSource struct{ dir, name string }
+
+func (m *model) checkRenameSource(src renameSource) bool {
+	e, ok := m.selEntry()
+	if ok && m.path == src.dir && e.NameString() == src.name && m.tar == nil {
+		return true
+	}
+	m.emit(markerRenameNo + src.name + " selection changed")
+	m.status = "rename cancelled: selection changed"
+	return false
+}
+
 // startRename opens the prompt with an EMPTY buffer: the typeable name is
 // the new name (the gate types `newname.txt` one chord at a time).
 func (m *model) startRename() {
@@ -24,11 +38,14 @@ func (m *model) startRename() {
 	if m.atPseudo() {
 		return
 	}
-	if _, ok := m.selEntry(); !ok {
+	e, ok := m.selEntry()
+	if !ok {
 		m.status = "rename: nothing selected"
 		return
 	}
 	m.mode = modeRename
+	m.renameFrom = renameSource{m.path, e.NameString()}
+	m.emit("gofiles: rename prompt " + m.renameFrom.name)
 	m.input = ""
 	m.status = "rename"
 }
@@ -36,13 +53,13 @@ func (m *model) startRename() {
 // commitRename validates, runs the syscall, and on success emits the gate's
 // `gofiles: renamed <from> -> <to>` marker before the re-list markers.
 func (m *model) commitRename() {
-	from, ok := m.selEntry()
+	src := m.renameFrom
+	m.renameFrom = renameSource{}
 	m.mode = modeNormal
-	if !ok {
-		m.status = "rename: nothing selected"
+	if !m.checkRenameSource(src) {
 		return
 	}
-	fromName := from.NameString()
+	fromName := src.name
 	to := m.input
 	switch {
 	case to == "":
@@ -57,10 +74,10 @@ func (m *model) commitRename() {
 		return
 	case containsName(m.entries[:], m.n, to):
 		m.emit(markerRenameNo + fromName + " -> " + to + " exists")
-		m.raiseRenameConflict(fromName, to)
+		m.raiseRenameConflict(src, to)
 		return
 	}
-	rc := renameEntry(m.path, fromName, to)
+	rc := renameEntry(src.dir, fromName, to)
 	if rc < 0 {
 		m.emit(markerRenameNo + fromName + " -> " + to + " rc=" + vi.Itoa64(rc))
 		m.status = refusalStatus("rename", rc)
@@ -107,7 +124,7 @@ func (m *model) raiseExecRefusal(bin string, err error) {
 // re-ask the prompt, it runs delete-the-incumbent + rename directly.
 // Cancel is listed LAST: it is the focused default, so Enter never arms
 // the destructive arm by accident.
-func (m *model) raiseRenameConflict(from, to string) {
+func (m *model) raiseRenameConflict(from renameSource, to string) {
 	m.bannerOp = "rename"
 	m.bannerFrom, m.bannerTo = from, to
 	m.status = "rename: name exists"
@@ -153,6 +170,8 @@ func (m *model) bannerResolve() {
 	m.banner.Choice = ""
 	op := m.bannerOp
 	m.bannerOp = ""
+	src, to := m.bannerFrom, m.bannerTo
+	m.bannerFrom, m.bannerTo = renameSource{}, ""
 	switch {
 	case choice == appkit.BannerCopy:
 		n, rc := vsys.ClipboardSetTyped(vsys.ClipText, []byte(m.banner.Text))
@@ -164,7 +183,7 @@ func (m *model) bannerResolve() {
 		m.emit(markerBannerAct + "copy")
 		m.status = "error copied"
 	case op == "rename" && choice == "replace":
-		m.replaceRename()
+		m.replaceRename(src, to)
 	case op == "rename":
 		m.emit(markerBannerAct + choice)
 		m.status = "rename cancelled"
@@ -178,9 +197,19 @@ func (m *model) bannerResolve() {
 // at the model like startDelete's) and the held rename runs against the
 // freed name. A refused delete leaves the rename untried; a `u` restore
 // can still pull the incumbent back out of TRASH.
-func (m *model) replaceRename() {
-	from, to := m.bannerFrom, m.bannerTo
-	m.bannerFrom, m.bannerTo = "", ""
+func (m *model) replaceRename(src renameSource, to string) {
+	if !m.checkRenameSource(src) {
+		m.emit(markerBannerAct + "replace refused stale")
+		return
+	}
+	// The source can disappear before the next watch poll. Re-list before
+	// trashing anything, not just after the rename.
+	m.refresh()
+	if !m.checkRenameSource(src) {
+		m.emit(markerBannerAct + "replace refused stale")
+		return
+	}
+	from := src.name
 	for i := 0; i < m.n; i++ {
 		if m.entries[i].NameString() == to && m.entries[i].Dir() {
 			m.emit(markerBannerAct + "replace refused dir")
@@ -188,12 +217,12 @@ func (m *model) replaceRename() {
 			return
 		}
 	}
-	if _, rc := deleteEntry(m.path, to); rc < 0 {
+	if _, rc := deleteEntry(src.dir, to); rc < 0 {
 		m.emit(markerBannerAct + "replace refused rc=" + vi.Itoa64(rc))
 		m.status = refusalStatus("replace", rc)
 		return
 	}
-	rc := renameEntry(m.path, from, to)
+	rc := renameEntry(src.dir, from, to)
 	if rc < 0 {
 		m.emit(markerRenameNo + from + " -> " + to + " rc=" + vi.Itoa64(rc))
 		m.status = refusalStatus("rename", rc)
