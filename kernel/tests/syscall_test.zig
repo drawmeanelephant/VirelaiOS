@@ -7177,8 +7177,33 @@ test "syscall: SYS_TTY_ATTACH (slot 67, #1072) attaches the caller's terminal" {
     try std.testing.expectEqual(@as(u64, 2), dispatch(sys_win_open, .{ 32, 32, 256, 192, 0, 0 }, &frame));
     try std.testing.expectEqual(@as(u64, 0), dispatch(sys_tty_attach, .{ 2, 2, 0, 0, 0, 0 }, &frame));
     try std.testing.expect(terminal.windowTerminal(2) != null);
+    var target: [32]u8 = @splat(0);
+    const addr = @intFromPtr(&target);
+    set_user_regions(.{ .base = 0, .len = 0 }, .{ .base = addr, .len = target.len });
+    const own = terminal.screenForWindow(2).?;
+    own.feed("\x1b]8;;https://own/\x07a");
+    own.pointerLinkEdge(true, 0, 0, 11);
+    const other = terminal.create(1).?;
+    defer terminal.release(other);
+    try std.testing.expect(terminal.get(other).?.attachWindow(3));
+    const foreign = terminal.screenForWindow(3).?;
+    foreign.feed("\x1b]8;;https://other/\x07abc");
+    foreign.pointerLinkEdge(true, 0, 2, 11);
+    // A coordinate equal to another window's id is still just a column.
+    try std.testing.expectEqual(@as(u64, 0), dispatch(sys_tty_attach, .{ 4, 3, 1, addr, target.len, 0 }, &frame));
+    try std.testing.expectEqual(@as(u64, 0), dispatch(sys_tty_attach, .{ 4, 1, 0, addr, target.len, 0 }, &frame));
+    try std.testing.expectEqual(@as(u64, 0), dispatch(sys_tty_attach, .{ 4, 1, 65537, addr, target.len, 0 }, &frame));
+    try std.testing.expectEqual(error_result(.einval), dispatch(sys_tty_attach, .{ 4, 1, 1, addr, 4, 0 }, &frame));
+    try std.testing.expectEqual(@as(u8, 0), target[0]);
+    try std.testing.expectEqual(error_result(.efault), dispatch(sys_tty_attach, .{ 4, 1, 1, uaccess.diagnostic_unmapped, target.len, 0 }, &frame));
+    const n = dispatch(sys_tty_attach, .{ 4, 1, 1, addr, target.len, 0 }, &frame);
+    try std.testing.expectEqual(@as(u64, "https://own/".len), n);
+    try std.testing.expectEqualStrings("https://own/", target[0..n]);
     try std.testing.expectEqual(@as(u64, 0), dispatch(sys_tty_attach, .{ 0, 0, 0, 0, 0, 0 }, &frame));
     try std.testing.expect(terminal.windowTerminal(2) == null);
+    try std.testing.expectEqual(error_result(.einval), dispatch(sys_tty_attach, .{ 4, 1, 1, addr, target.len, 0 }, &frame));
+    try std.testing.expectEqual(@as(u64, 0), dispatch(sys_tty_attach, .{ 2, 2, 0, 0, 0, 0 }, &frame));
+    try std.testing.expectEqual(@as(u64, 0), dispatch(sys_tty_attach, .{ 4, 1, 1, addr, target.len, 0 }, &frame));
 
     file_table.reset_process(0);
 }

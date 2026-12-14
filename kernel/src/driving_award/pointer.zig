@@ -102,7 +102,7 @@ var term_sel_pending_hit: TermHit = .{ .win_id = 0, .line = 0, .col = 0, .row = 
 /// M49 SD5 (#1132): the terminal window under the pointer and the grid cell
 /// (absolute line + column) it maps to, or null. Searches topmost first.
 /// M73l: pub — the geometry gate calls it directly.
-pub const TermHit = struct { win_id: u8, line: usize, col: usize, row: usize };
+pub const TermHit = struct { win_id: u8, line: usize, col: usize, row: usize, rows: usize = 0 };
 
 pub fn terminalHitAt(px: u32, py: u32) ?TermHit {
     var wi: usize = da.win_count;
@@ -114,7 +114,7 @@ pub fn terminalHitAt(px: u32, py: u32) ?TermHit {
         if (px < w.x or px >= w.x + w.w) continue;
         if (py < top_y or py >= w.y + w.h) continue;
         const scr = terminal.screenForWindow(w.id) orelse continue;
-        const rows_visible: usize = if (w.h > user_title_h) ((w.h - user_title_h) / font_metrics.cell_h) else 1;
+        const rows_visible = terminal.windowRows(w.h);
         // M73k (#1637): `lineCount` is grid+history as one space — the
         // mirror of the painter's `lineCount - view - rows` walk, so a
         // click lands on the same row it paints (selection lives in
@@ -123,7 +123,7 @@ pub fn terminalHitAt(px: u32, py: u32) ?TermHit {
         const first: usize = if (total > scr.view + rows_visible) total - scr.view - rows_visible else 0;
         const row: usize = (py - top_y) / font_metrics.cell_h;
         const col: usize = (px - w.x) / font_metrics.cell_w;
-        return .{ .win_id = w.id, .line = first + row, .col = col, .row = row };
+        return .{ .win_id = w.id, .line = first + row, .col = col, .row = row, .rows = rows_visible };
     }
     return null;
 }
@@ -237,6 +237,7 @@ fn content_pointer_pass(
                                 if (k == .motion or k == .drag) {
                                     _ = mtt.stageMouseMotion(enc[0..n]);
                                 } else {
+                                    mscr.pointerLinkEdge(k == .press, mh.row, mh.col, mh.rows);
                                     _ = mtt.pushMouse(enc[0..n]);
                                 }
                             }

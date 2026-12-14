@@ -46,6 +46,7 @@ pub const Links = struct {
             }
         }
         s.alt_link = 0;
+        s.pointer_link = 0;
         self.newest = 0;
     }
 
@@ -364,6 +365,18 @@ test "terminal: OSC 8 follows scrolled history and rewraps at the new width" {
     try expectLink(s, 1, 0, "https://a/x;y");
     s.scrollReset();
     try expectLink(s, 1, 0, null);
+}
+
+test "terminal: queued pointer edges cannot retarget across a viewport change" {
+    var s: Screen = .{};
+    s.feed(open_a ++ "a" ++ close_link ++ "\n" ++ open_b ++ "b");
+    s.pointerLinkEdge(true, 0, 0, 1);
+    try std.testing.expectEqualStrings("file:///b", s.pointerLinkAt(0, 0, 1).?);
+    s.scrollBy(1);
+    s.pointerLinkEdge(false, 0, 0, 1);
+    try std.testing.expect(s.pointerLinkAt(0, 0, 1) == null);
+    s.scrollReset();
+    try std.testing.expect(s.pointerLinkAt(0, 0, 1) == null);
 }
 
 test "terminal: OSC 8 alternate spans are isolated and stale serials never alias" {

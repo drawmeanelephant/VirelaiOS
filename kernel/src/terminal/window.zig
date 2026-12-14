@@ -20,6 +20,10 @@ const grid_cols = screen_mod.grid_cols;
 const Terminal = session_mod.Terminal;
 const out_capacity = session_mod.out_capacity;
 
+pub fn windowRows(height: usize) usize {
+    return (height -| driving_award.user_title_h) / font_metrics.cell_h;
+}
+
 /// #1082 (A5): the terminal bound to the `.user` window `window_id`, or
 /// null when the window is not a terminal front-end. `input.zig` uses this
 /// to encode focused-window keys into the bound terminal's input queue.

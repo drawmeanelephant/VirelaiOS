@@ -12,4 +12,4 @@ order: 50
 
 | name | kind | binary | version | owning spec / contract | state |
 |------|------|--------|---------|------------------------|-------|
-| Terminal | app | GOTERM.ELF | appver 2, ver 1.0.0 | tools/gate/specs/go-term.spec | shipped |
+| Terminal | app | GOTERM.ELF | appver 2, ver 1.0.1 | tools/gate/specs/go-term.spec | shipped |

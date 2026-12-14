@@ -80,7 +80,7 @@ All of them additionally answer to the schema-v2 manifest grammar
 | Text Editor | app | NOTE.ELF | appver 1, ver 1.1.0 | tools/gate/specs/go-note.spec | shipped |
 | Code Editor | app | GOEDIT.ELF | appver 1, ver 1.1.0 | tools/gate/specs/go-edit.spec | shipped |
 | Files | app | GOFILES.ELF | appver 1, ver 1.2.0 | tools/gate/specs/go-fileman.spec | shipped |
-| Terminal | app | GOTERM.ELF | appver 2, ver 1.0.0 | tools/gate/specs/go-term.spec | shipped |
+| Terminal | app | GOTERM.ELF | appver 2, ver 1.0.1 | tools/gate/specs/go-term.spec | shipped |
 | Web | app | WEB.ELF | appver 1, ver 1.0.0 | tools/gate/specs/live-web.spec | shipped |
 | Pulse | app | PULSE.ELF | ver 1.0.0 | tools/gate/specs/go-top.spec | shipped |
 | Shell | app | GOSH.ELF | appver 1, ver 1.0.0 | tools/gate/specs/go-sh.spec | shipped |
@@ -317,7 +317,7 @@ to where one exists.
 | vector | lib | — | ver 1.0.0 | ADR 0041 | shipped |
 | vectorconsumer | lib | — | ver 1.0.0 | ADR 0041 | fixture |
 | vaultlib | lib | — | ver 1.0.0 | — | shipped |
-| vi | lib | — | ver 1.0.0 | — | shipped |
+| vi | lib | — | ver 1.1.0 | — | shipped |
 | vsockctl | lib | — | ver 1.0.0 | ADR 0056 | shipped |
 | vsys | lib | — | ver 1.0.0 | — | shipped |
 | webrender | lib | — | ver 1.0.0 | ADR 0028 | shipped |
