@@ -1058,7 +1058,7 @@ vgate_assert 20 python-archive tools/gate/spec-support/go-wm-tabs.pyar assert-20
 
 # --- Run 21: the snapshot restore round-trip ---
 
-vgate_file script-21.txt <<'EOF'
+vgate_file script-restore.txt <<'EOF'
 set GOMAXPROCS=1
 vf rm GOTABWM.DEMO
 vf rm SESSION.TABS
@@ -1077,7 +1077,7 @@ EOF
 
 vgate_run 21 -- \
     --screen '$RUN_DIR/screen-21' \
-    --script '$RUN_DIR/script-21.txt' \
+    --script '$RUN_DIR/script-restore.txt' \
     --script3 '$RUN_DIR/script3-21.txt' \
     --script3-after 'gotabwm: snapshot restore' \
     --script-expect 'rx-gotabwm-tree-restore-ok' --timeout 300
@@ -1150,17 +1150,6 @@ vgate_assert 22 python-archive tools/gate/spec-support/go-wm-tabs.pyar assert-22
 
 # --- Run 23: the snapshot restore ---
 
-vgate_file script-23.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm GOTABWM.DEMO
-vf rm SESSION.TABS
-vf rm SESSION.PANES
-vf open SNAPSHOT.RESTORE
-vf write 0 1
-wm
-exec GOTABWM.ELF
-EOF
-
 vgate_file script3-23.txt <<'EOF'
 wm
 dui
@@ -1170,7 +1159,7 @@ EOF
 # Either space can hold two tabs. Wait for space 2 to paint before returning.
 vgate_run 23 -- \
     --screen '$RUN_DIR/screen-23' \
-    --script '$RUN_DIR/script-23.txt' \
+    --script '$RUN_DIR/script-restore.txt' \
     --input-chords 'ctrl-alt-pagedown' \
     --input-chords-after 'gotabwm: session live n=3' \
     --input-chords2 'ctrl-alt-pageup' \
