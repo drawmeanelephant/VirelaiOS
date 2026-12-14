@@ -26,9 +26,7 @@ vgate_file expected.txt <<'EOF'
 seed-line
 EOF
 
-vgate_file generic.txt <<'EOF'
-dui close 2
-EOF
+vgate_file generic.txt --shared dui-close-2
 
 vgate_file relaunch.txt <<'EOF'
 vf ls /disk/GOEDIT
