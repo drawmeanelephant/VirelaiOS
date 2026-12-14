@@ -30,11 +30,17 @@ EOF
 vgate_file script-04.txt <<'EOF'
 vf rm LOOPSRC/README.md
 exec GOSH.ELF -c "echo // reviewed >> /host/LOOPSRC/prog.go; echo notes > /host/LOOPSRC/notes.txt"
+EOF
+
+vgate_file script-04b.txt <<'EOF'
 exec GOSH.ELF -c "FLINT.ELF status; FLINT.ELF diff; FLINT.ELF commit -m inventory"
 EOF
 
 vgate_file script-05.txt <<'EOF'
 exec GOSH.ELF -c "FLINT.ELF status; FLINT.ELF diff; FLINT.ELF checkout --stream=main --dir=/host/OUT"
+EOF
+
+vgate_file script-05b.txt <<'EOF'
 vf cat OUT/README.md
 EOF
 
@@ -90,6 +96,7 @@ vgate_run 04 -- \
     --cvc-file '$RUN_DIR/loop-share' \
     --virtio-fs '$RUN_DIR/loop-share' \
     --script '$RUN_DIR/script-04.txt' \
+    --script2 '$RUN_DIR/script-04b.txt' --script2-after 'procs GOSH.ELF exited status=0' \
     --script-expect ' ops=0 parent=' \
     --script-expect-tail 3 --timeout 180
 
@@ -106,6 +113,7 @@ vgate_run 05 -- \
     --cvc-file '$RUN_DIR/loop-share' \
     --virtio-fs '$RUN_DIR/loop-share' \
     --script '$RUN_DIR/script-05.txt' \
+    --script2 '$RUN_DIR/script-05b.txt' --script2-after 'procs GOSH.ELF exited status=0' \
     --script-expect 'vf cat: OUT/README.md: not found on the host share' \
     --script-expect-tail 3 --timeout 180
 
