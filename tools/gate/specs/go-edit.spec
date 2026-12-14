@@ -795,6 +795,12 @@ dui close 2
 echo rx-goedit-fmt-ok
 EOF
 
+vgate_file formatted.go <<'EOF'
+package main
+
+func main() { println(1) }
+EOF
+
 for leg in 20 21 22; do
     n=$((leg - 19))
     vgate_run "$leg" -- \
@@ -819,7 +825,7 @@ for leg in 20 21 22; do
     vgate_assert "$leg" serial-contains 'goedit: close'
     vgate_assert "$leg" serial-contains 'rx-goedit-fmt-ok'
 
-    vgate_assert "$leg" python-archive tools/gate/spec-support/go-edit.pyar assert-leg-python-01
+    vgate_assert "$leg" share-equals "EDIT/FMT$n.GO" formatted.go
 done
 
 # --- run 23: document pointer editing + bounded Go syntax paint ---
