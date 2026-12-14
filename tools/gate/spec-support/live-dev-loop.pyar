@@ -109,8 +109,6 @@ w("STAGE/helper-v2.go",
 #    Happy-path duplicates are tolerated: init ws_exists, commit nothing_to_commit,
 #    push "up to date", reads duplicate; serial-contains asserts are presence checks.
 open(os.path.join(share, "J1.SH"), "w").write(
-    # Repeats must exercise the compiler and linker without resetting Flint history.
-    "exec GOBUILD.ELF cache clean /host/LOOP\n"
     # The M138d iteration reset: restore the base sources before init so
     # every boot's first commit is a real (revert-to-base) change. On
     # iteration 1 the cats rewrite the same bytes — a no-op write the
@@ -126,6 +124,8 @@ open(os.path.join(share, "J1.SH"), "w").write(
     "FLINT.ELF init --name=devloop --src=/host/LOOP && echo DEVLOOP-INIT-FRESH || echo DEVLOOP-INIT-EXISTS\n"
     "FLINT.ELF add /host/LOOP\n"
     "FLINT.ELF commit -m \"devloop: base\"\n"
+    # Keep Flint's launch order, but force a real compile and link on each repeat.
+    "exec GOBUILD.ELF cache clean /host/LOOP\n"
     # M138a scaffold: sourced heredoc (runSource collects body from the file's own
     # next lines; monitor heredoc reader never sees it) writes v2 main.go — valid
     # syntax, unformatted (`func  main( )`), one undefined selector. `&&` makes the
