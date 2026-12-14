@@ -1500,7 +1500,7 @@ live-session-ux	0	opaque-python-execution	pre-M226d opaque listener-capable exec
 live-settings	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	c10197c7f08f9766ab9d
 live-sexiburger-actions	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	e63a0bdf929e4c65e84f
 live-sh	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	519aed7333ba30d5752e
-live-sh	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	6fd22d56576ffbb65fb3
+live-sh	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	75457f206d6201d6095d
 live-sh	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	94fef0596c3003c85139
 live-sh-complete	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	69ade53fe3614a5d7720
 live-sh-complete	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	ed9e1012ec853311c3de
@@ -1640,6 +1640,7 @@ live-term-depth	0	opaque-python-execution	pre-M226d opaque listener-capable exec
 live-term-depth	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	164b92f5275662ae2168
 live-term-depth	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	1a6e44438b1748ee603f
 live-term-depth	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	1c02fa64f8dad354abb0
+live-term-depth	0	opaque-python-execution	Verify exact multiline submission and ordered share output after reboot; serial matching cannot compare the full block or normalize the DECSET prompt.	1df0698f7f53d57d916f
 live-term-depth	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	26d6288a0f9776605baf
 live-term-depth	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	288929ded5649a8cf47e
 live-term-depth	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	44d85f1e54b5cd94364f

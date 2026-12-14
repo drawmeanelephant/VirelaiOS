@@ -37,7 +37,7 @@ with open(os.path.join(run, "recall.bin"), "wb") as f:
 # unit assert-01-python-01 lines=8
 import os, sys
 ser = open(os.environ["VG_SER"], errors="replace").read()
-norm = ser.replace("\r\n", "\n").replace("\r", "\n")
+norm = ser.replace("\r\n", "\n").replace("\r", "\n").replace("\x1b[?2004h", "")
 if "PWD=/data\ngosh> " not in norm:
     sys.exit("FAIL: no `PWD=/data` output line followed by the `gosh> ` prompt (post-execution order)")
 if "gosh> PWD=/data" in norm:

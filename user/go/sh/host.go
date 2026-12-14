@@ -18,6 +18,7 @@ import (
 // front-end). Headless, Out buffers console lines. fd 0 is a valid kernel
 // file handle (the first open), so it cannot mean "no tty".
 type goshHost struct {
+	shlib.HistoryReader
 	fd       uint32
 	tty      bool
 	lines    lineEmitter
