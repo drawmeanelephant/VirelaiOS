@@ -56,6 +56,7 @@ vgate_assert 01 serial-contains 'goedit OK'
 vgate_assert 01 serial-contains 'rx-goedit-ok'
 
 vgate_assert 01 python-archive tools/gate/spec-support/go-edit.pyar assert-01-python-01
+vgate_assert 01 share-equals 'EDIT/SEED.TXT~' 'ordinary backup'
 
 # --- run 02: the second writer is refused ---
 # The open-time acquire refuses (`lease held rc=-11`), the typed Ctrl-S refuses with the
@@ -354,6 +355,26 @@ vgate_assert 09 serial-contains 'rx-goedit-pick-ok'
 vgate_assert 09 serial-absent 'goedit: pick cancel'
 
 vgate_assert 09 python-archive tools/gate/spec-support/go-edit.pyar assert-09-python-01
+vgate_assert 09 share-equals 'EDIT/PICKSAVE.TXT~' 'picker backup'
+vgate_assert 09 share-equals EDIT/PICK2.TXT $'pick-two\n'
+
+# Republish both documents from a fresh GOEDIT. Appending distinct bytes
+# proves what the guest read, not just the lengths in its open receipts.
+vgate_run reopen -- \
+    --screen '$RUN_DIR/screen-reopen' --via-virtio \
+    --script '$RUN_DIR/script.txt' \
+    --script2 '$RUN_DIR/script2.txt' --script2-after 'tabwm: sidebar-rendered' \
+    --input-chords 'A,ctrl-s,ctrl-o,P,I,C,K,S,A,V,E,.,T,X,T,return,B,ctrl-s' \
+    --input-chords-after 'goedit: present' \
+    --script3 '$RUN_DIR/script3.txt' --script3-after 'goedit: saved /host/EDIT/PICKSAVE.TXT n=10' \
+    --script-expect 'rx-goedit-ok' --timeout 240
+vgate_assert reopen serial-contains 'goedit: read /host/EDIT/SEED.TXT n=13'
+vgate_assert reopen serial-contains 'goedit: read /host/EDIT/PICKSAVE.TXT n=9'
+vgate_assert reopen serial-absent 'goedit: save error '
+vgate_assert reopen share-equals EDIT/SEED.TXT $'seed-line\nXYZA'
+vgate_assert reopen share-equals EDIT/PICKSAVE.TXT $'pick-two\nB'
+vgate_assert reopen share-equals 'EDIT/SEED.TXT~' 'ordinary backup'
+vgate_assert reopen share-equals 'EDIT/PICKSAVE.TXT~' 'picker backup'
 
 # --- run 10: the empty buffer's shared empty state ---
 vgate_setup_python_archive tools/gate/spec-support/go-edit.pyar setup-04
