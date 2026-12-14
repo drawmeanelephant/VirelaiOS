@@ -56,9 +56,9 @@ type History struct {
 	entries []string
 }
 
-// Push appends a submitted line unless it is empty or a dup of the last.
+// Push accepts only commands the editor can recall in full.
 func (h *History) Push(line string) {
-	if line == "" {
+	if line == "" || len(line) > maxLineBytes {
 		return
 	}
 	if n := len(h.entries); n > 0 && h.entries[n-1] == line {
@@ -77,27 +77,10 @@ func (h *History) Entries() []string {
 	return out
 }
 
-// Load seeds the ring from a persisted history file (M69f1 / #1537): UTF-8,
-// LF, one command per line, oldest first -- the shape SaveHistory writes.
-// Two deliberate tolerances:
-//
-//   - a truncated last line (no trailing LF, which is what a half-finished
-//     append looks like on the share) is SKIPPED rather than costing the
-//     whole file, so a single bad append cannot silently erase recall;
-//   - each line goes through Push, so an empty or consecutively-duplicated
-//     entry is dropped by exactly the rule the live session uses.
+// Load seeds the ring from complete persisted records, oldest first.
 func (h *History) Load(data []byte) {
-	text := strings.ReplaceAll(string(data), "\r\n", "\n")
-	if !strings.HasSuffix(text, "\n") {
-		i := strings.LastIndexByte(text, '\n')
-		if i < 0 {
-			return // only a partial line: nothing recoverable
-		}
-		text = text[:i+1]
-	}
-	for _, ln := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
-		h.Push(strings.TrimRight(ln, "\r"))
-	}
+	d := historyDecoder{ring: h}
+	d.consume(data)
 }
 
 // evKind is what one Feed produced.

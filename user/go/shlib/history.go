@@ -11,6 +11,9 @@
 package shlib
 
 import (
+	"encoding/base64"
+	"strings"
+
 	"virelai/settings"
 	"virelai/vi"
 )
@@ -63,27 +66,94 @@ func resolveHistPath() {
 	}
 }
 
-// maxHistoryBytes bounds the load. The writer keeps the file inside the ring
-// bound, so a larger file is not ours: refuse it whole instead of parsing a
-// prefix of somebody else's data. historyMax lines of maxLineBytes is the
-// worst case the ring can produce.
-const maxHistoryBytes = historyMax * maxLineBytes
+// Reserve a non-text prefix, not printable shell syntax. Escape the prefix
+// itself and a final CR, which a legacy CRLF reader would otherwise strip.
+const historyTag = "\x00GOSH1:"
 
-// histStore is the slice of the host seam persistence needs. The front-end's
-// *goshHost is the real one; the host tests drive SaveHistory/LoadHistory
-// with their fakeHost through this interface.
+var maxHistoryRecord = len(historyTag) + base64.StdEncoding.EncodedLen(maxLineBytes) + 1 // LF
+var maxHistoryBytes = historyMax * maxHistoryRecord
+
+func appendRecord(dst []byte, line string) []byte {
+	if strings.Contains(line, "\n") || strings.HasSuffix(line, "\r") || strings.HasPrefix(line, historyTag) {
+		dst = append(dst, historyTag...)
+		dst = base64.StdEncoding.AppendEncode(dst, []byte(line))
+	} else {
+		dst = append(dst, line...)
+	}
+	return append(dst, '\n')
+}
+
+type historyDecoder struct {
+	ring       *History
+	row        []byte
+	rows, size int
+}
+
+func (d *historyDecoder) consume(chunk []byte) {
+	d.size += len(chunk)
+	for _, c := range chunk {
+		if c != '\n' {
+			// Retain one overflow byte to reject the entire oversized row.
+			if len(d.row) <= maxHistoryRecord {
+				d.row = append(d.row, c)
+			}
+			continue
+		}
+		d.rows++
+		if len(d.row) > maxHistoryRecord {
+			d.row = d.row[:0]
+			continue
+		}
+		line := strings.TrimSuffix(string(d.row), "\r")
+		d.row = d.row[:0]
+		if payload, ok := strings.CutPrefix(line, historyTag); ok {
+			raw, err := base64.StdEncoding.DecodeString(payload)
+			if err != nil {
+				continue
+			}
+			line = string(raw)
+		}
+		d.ring.Push(line)
+	}
+}
+
+// HistoryReader streams to EOF in both frontends. ReadFileAll can return
+// a successful prefix, which is not a safe basis for compaction.
+type HistoryReader struct{}
+
+func (HistoryReader) ReadHistory(path string, consume func([]byte)) error {
+	fd, rc := vi.FileOpen(path, vi.ModeRead)
+	if rc == -vi.ErrENOENT {
+		return nil
+	}
+	if rc < 0 {
+		return NewOpenError(path, vi.ErrnoName(rc))
+	}
+	defer vi.FileClose(uint32(fd))
+	buf := make([]byte, 4096)
+	for {
+		n, rc := vi.FileRead(uint32(fd), buf)
+		if rc < 0 {
+			return NewOpenError(path, vi.ErrnoName(rc))
+		}
+		if n == 0 {
+			return nil
+		}
+		consume(buf[:n])
+	}
+}
+
 type histStore interface {
-	ReadFile(path string, max int) ([]byte, error)
+	ReadHistory(path string, consume func([]byte)) error
 	WriteFile(path string, b []byte, appendMode bool) error
 }
 
-// HistorySink is the write side's state: the last line appended (the ring's
-// dup rule, carried across boots) and how many appends have landed since the
-// file was last rewritten whole.
+// HistorySink tracks the physical file, including rows collapsed by Push.
 type HistorySink struct {
-	last     string
-	appended int
-	warned   bool // the one-line failure report is emitted at most once
+	last             string
+	rows, size       int
+	torn, unreadable bool
+	warned           bool // the one-line failure report is emitted at most once
 }
 
 // LoadHistory seeds the ring from the share. A missing file is an empty
@@ -91,13 +161,16 @@ type HistorySink struct {
 // is a convenience, and a share that cannot answer must not stop the boot).
 func LoadHistory(st histStore, h *History, s *HistorySink) {
 	resolveHistPath()
-	b, err := st.ReadFile(histPath, maxHistoryBytes)
-	if err != nil || len(b) == 0 {
+	var loaded History
+	d := historyDecoder{ring: &loaded}
+	if err := st.ReadHistory(histPath, d.consume); err != nil {
+		s.unreadable = true
 		return
 	}
-	h.Load(b)
-	if e := h.Entries(); len(e) > 0 {
-		s.last = e[len(e)-1]
+	*h = loaded
+	*s = HistorySink{rows: d.rows, size: d.size, torn: len(d.row) != 0}
+	if len(h.entries) > 0 {
+		s.last = h.entries[len(h.entries)-1]
 	}
 }
 
@@ -112,56 +185,31 @@ func SaveHistory(st histStore, h *History, line string, s *HistorySink) {
 	// this is a no-op in the shell and the reason the function is honest on
 	// its own in a test.
 	h.Push(line)
-	if line == "" || line == s.last {
+	if line == "" || len(line) > maxLineBytes || line == s.last {
 		return
 	}
-	if s.appended >= historyMax {
-		// The ring already holds this line (the editor pushes on submit), so
-		// the rewrite IS the append: compact and stop. From here the file is
-		// rewritten to the ring's own contents, which is the bound D2 asks
-		// for -- at most historyMax lines, never an unbounded append log.
-		if err := writeHistoryFile(st, h); err != nil {
-			s.warn()
-			return
-		}
-		s.last = line
-		s.appended = len(h.Entries())
-		return
-	}
-	// The APPEND, and it stays one (M81e2 #1787). vi.WriteFileSafe is
-	// replace-only — it publishes a whole new body — so it cannot express
-	// this case at all; routing the append through it would rewrite the
-	// entire history file once per submitted line, which is slower and
-	// strictly worse. The hazard the safe publish fixes is a TORN file from
-	// a rewrite, and an append never rewrites: nothing already in the file
-	// is at risk when this one line lands, or fails to. The one honest
-	// limit is that a crash mid-append can leave a partial LAST line, which
-	// LoadHistory already treats as a line to drop (it parses LF-terminated
-	// rows) rather than a file to refuse.
-	if err := st.WriteFile(histPath, []byte(line+"\n"), true); err != nil {
+	if s.unreadable {
 		s.warn()
 		return
 	}
-	s.last = line
-	s.appended++
-}
-
-// writeHistoryFile replaces the file with the ring's contents. This IS a
-// rewrite — the ring has dropped the oldest lines, so the file must shrink —
-// which makes it app state and puts it on the same crash-safe publish as
-// settings, the editor buffer and the session file (M81e2 #1787). The host
-// hook (goshHost.WriteFile / termHost.WriteFile) routes appendMode=false
-// through vi.WriteFileSafe, so a crash here leaves the previous history file
-// or none, never a history that has lost its oldest entries to a torn write.
-// The appendMode=false is the whole contract; what that means for a redirect
-// is argued in user/go/sh/main.go.
-func writeHistoryFile(st histStore, h *History) error {
-	var b []byte
-	for _, ln := range h.Entries() {
-		b = append(b, ln...)
-		b = append(b, '\n')
+	b := appendRecord(nil, line)
+	rows, size := s.rows+1, s.size+len(b)
+	// Both hosts publish replacements safely. Never append after a torn
+	// record: its bytes would become part of the next command.
+	appendMode := !s.torn && rows <= historyMax && size <= maxHistoryBytes
+	if !appendMode {
+		b = b[:0]
+		for _, entry := range h.entries {
+			b = appendRecord(b, entry)
+		}
+		rows, size = len(h.entries), len(b)
 	}
-	return st.WriteFile(histPath, b, false)
+	if err := st.WriteFile(histPath, b, appendMode); err != nil {
+		s.torn = true
+		s.warn()
+		return
+	}
+	s.last, s.rows, s.size, s.torn = line, rows, size, false
 }
 
 // warn reports a persistence failure ONCE, on one serial line, and never

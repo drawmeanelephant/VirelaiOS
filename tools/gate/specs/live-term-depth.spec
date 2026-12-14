@@ -387,3 +387,14 @@ vgate_assert 08 serial-contains 'rx-bracketed-paste-ok'
 vgate_assert 08 serial-absent '\[EXC\]'
 
 vgate_assert 08 python-archive tools/gate/spec-support/live-term-depth.pyar assert-08-python-01
+
+# Reopen on the same share. Only Up and Enter reach GOTERM. The 20 appends
+# must run again as one submission, in order, without retyping the script.
+vgate_run 10 -- --display --input --via-virtio --screen '$RUN_DIR/screen-10' \
+    --script '$RUN_DIR/script.txt' \
+    --input-chords 'up,return' --input-chords-after 'goterm: attached' \
+    --script-expect 'goterm: done status=0' --timeout 90
+vgate_assert 10 serial-exact 'goterm: line echo L00 >> /host/PL.TXT' 1
+vgate_assert 10 serial-exact 'echo L19 >> /host/PL.TXT' 1
+vgate_assert 10 serial-exact 'goterm: done status=0' 1
+vgate_assert 10 share-equals PL.TXT $'L00\nL01\nL02\nL03\nL04\nL05\nL06\nL07\nL08\nL09\nL10\nL11\nL12\nL13\nL14\nL15\nL16\nL17\nL18\nL19\nL00\nL01\nL02\nL03\nL04\nL05\nL06\nL07\nL08\nL09\nL10\nL11\nL12\nL13\nL14\nL15\nL16\nL17\nL18\nL19\n'

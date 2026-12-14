@@ -1257,6 +1257,7 @@ func startupLinesFrom(body string) []string {
 // in shlib, because shlib stays host-agnostic; a later card can share one
 // seam between the two front-ends when the Touches allow touching both.
 type termHost struct {
+	shlib.HistoryReader
 	fd   uint32
 	st   *termState // M125e (#2590): the scrollback tee + alt tracker
 	poll *shlib.TTYPoll
