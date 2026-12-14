@@ -120,7 +120,7 @@ func pasteCopy(dir, src string, data []byte) int64 {
 	if leaseBlocks(dst) {
 		return -vi.ErrEAGAIN
 	}
-	return vi.WriteFileSafe(dst, data)
+	return writePasteFile(dst, data)
 }
 
 // pasteMove renames src into dir under its own base name (one filesystem —

@@ -478,10 +478,8 @@ func (m *model) adoptURIList(body []byte) {
 	m.pasteClip()
 }
 
-// writePasteFile is the blob-landing write seam — vi.WriteFileSafe in the
-// guest, stood up by the host tests (the clipSysRead precedent) so the
-// PASTE.<ext> naming pins without a share.
-var writePasteFile = vi.WriteFileSafe
+// Copies and images must still refuse a name claimed after the listing.
+var writePasteFile = publishCarry
 
 // clipBlobName derives the landing name for a pasted payload: PASTE.<ext>,
 // then PASTE1..9.<ext> when an earlier paste already holds the slot — a
