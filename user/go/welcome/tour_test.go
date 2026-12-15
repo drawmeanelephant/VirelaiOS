@@ -6,6 +6,7 @@ import (
 	"virelai/art"
 	"virelai/chords"
 	"virelai/draw"
+	"virelai/onboarding"
 	"virelai/tabapp"
 	"virelai/theme"
 	"virelai/vi"
@@ -90,7 +91,7 @@ func TestFootText(t *testing.T) {
 	}
 	m.failed = ""
 	m.done = true
-	if got := m.footText(); got != "tour complete — esc closes · reopen from the launcher" {
+	if got := m.footText(); got != "Reopen Welcome from the launcher to replay" {
 		t.Fatalf("done foot = %q", got)
 	}
 }
@@ -300,8 +301,7 @@ func TestGestureHitTest(t *testing.T) {
 }
 
 // Arrow keys walk the tour; a ctrl-modified arrow stays the seat's chord
-// space. Esc and q dismiss — the done latch sets on dismissal so a saved
-// envelope restores finished, never re-run.
+// space. Esc and q dismiss without claiming completion.
 func TestKeyStepsAndDismiss(t *testing.T) {
 	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(false)}
 	if !a.key(vi.Event{Kind: vi.EvKeyDown, Arg0: hidRight}) || a.m.step != 1 {
@@ -317,7 +317,7 @@ func TestKeyStepsAndDismiss(t *testing.T) {
 		t.Fatalf("ctrl+right moved step = %d", a.m.step)
 	}
 	a.key(vi.Event{Kind: vi.EvKeyDown, Arg0: keyEscape})
-	if !a.m.quit || !a.m.done {
+	if !a.m.quit || a.m.done || a.session.Outcome() != onboarding.Dismissed {
 		t.Fatalf("escape = quit %v done %v", a.m.quit, a.m.done)
 	}
 }
@@ -342,7 +342,7 @@ func TestTourEnvelope(t *testing.T) {
 		{},                         // short
 		{1, 0, 0},                  // truncated
 		{1, 0, 0, 0, 0},            // trailing byte
-		{2, 0, 0, 0},               // foreign fmtver
+		{3, 0, 0, 0},               // foreign fmtver
 		{1, flagDone | 0x80, 0, 0}, // unknown flag bit
 		{1, 0, 0, 1},               // nonzero reserved
 	} {
@@ -352,7 +352,7 @@ func TestTourEnvelope(t *testing.T) {
 	}
 	// A step byte beyond the table clamps to the last row — the blob is
 	// well-formed, so it degrades rather than refusing.
-	st, ok = decodeTourState([]byte{stateFmtVer, 0, 250, 0})
+	st, ok = decodeTourState([]byte{1, 0, 250, 0})
 	if !ok || st.step != len(gestures())-1 {
 		t.Fatalf("clamp = %+v ok=%v", st, ok)
 	}
@@ -364,7 +364,7 @@ func TestTourEnvelope(t *testing.T) {
 func TestApplyRestored(t *testing.T) {
 	// No stored envelope: nothing to report, nothing applied.
 	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(false)}
-	if line := a.applyRestored(tourState{}, false); line != "" {
+	if line := a.applyRestored(tour{}, false); line != "" {
 		t.Fatalf("no-restore marker = %q", line)
 	}
 	// A mid-tour blob restores the step the seat saved.
@@ -391,11 +391,11 @@ func TestApplyRestored(t *testing.T) {
 	// The refusals, each named: foreign appver, torn blob.
 	a3 := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(false)}
 	a3.ta.Restored, a3.ta.RestoredVersion = true, 9
-	if line := a3.applyRestored(tourState{}, true); line != "gowelcome: state refused ver=9" {
+	if line := a3.applyRestored(tour{}, true); line != "gowelcome: state refused ver=9" {
 		t.Fatalf("ver refusal = %q", line)
 	}
 	a3.ta.RestoredVersion = stateAppVer
-	if line := a3.applyRestored(tourState{}, false); line != "gowelcome: state refused bad" {
+	if line := a3.applyRestored(tour{}, false); line != "gowelcome: state refused bad" {
 		t.Fatalf("bad refusal = %q", line)
 	}
 	if a3.m.step != 0 || a3.m.done {
@@ -500,16 +500,20 @@ func TestTryMarkers(t *testing.T) {
 
 	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(true)}
 	a.observeTry(evPress)
-	a.skipTry(false)
-	a.skipTry(true)
+	for range 5 {
+		a.act(skipStep)
+	}
 	want := []string{
 		"gowelcome: try 0 done press",
 		"gowelcome: try 1 armed",
 		"gowelcome: try 1 skip",
 		"gowelcome: try 2 armed",
 		"gowelcome: try 2 skip",
+		"gowelcome: try 3 armed",
 		"gowelcome: try 3 skip",
+		"gowelcome: try 4 armed",
 		"gowelcome: try 4 skip",
+		"gowelcome: try 5 armed",
 		"gowelcome: try 5 skip",
 		"gowelcome: done tried=1 skipped=5",
 	}
@@ -519,6 +523,72 @@ func TestTryMarkers(t *testing.T) {
 	for i := range want {
 		if lines[i] != want[i] {
 			t.Fatalf("line %d = %q, want %q (all: %v)", i, lines[i], want[i], lines)
+		}
+	}
+}
+
+func TestTourControls(t *testing.T) {
+	for _, interactive := range []bool{true, false} {
+		model := newTour(interactive)
+		for _, pointer := range []bool{true, false} {
+			for _, exit := range []action{closeTour, skipAll} {
+				for step := range model.stepsLen() {
+					a := &app{ta: &tabapp.TabApp{W: 1280, H: 720}, m: newTour(interactive)}
+					press := func(which action) {
+						a.layout()
+						if pointer {
+							r := a.controls[which].R
+							a.handle(vi.Event{Kind: vi.EvMouseDown, Flags: vi.BtnLeft,
+								Arg0: uint32(r.X + r.W/2), Arg1: uint32(r.Y + r.H/2)})
+						} else {
+							a.handle(vi.Event{Kind: vi.EvKeyDown, Arg1: [actionCount]uint32{'s', 'a', 'q'}[which]})
+						}
+					}
+					for range step {
+						press(skipStep)
+					}
+					if a.m.step != step || a.m.quit || a.session.Suppressed() || (interactive && a.m.skipped != step) {
+						t.Fatalf("skip to %d (pointer=%v): %+v", step, pointer, a.m)
+					}
+					press(exit)
+					want := onboarding.Dismissed
+					if exit == skipAll {
+						want = onboarding.SkippedAll
+					}
+					if !a.m.quit || a.m.done || a.m.tried != 0 || a.session.Outcome() != want {
+						t.Fatalf("exit %s (pointer=%v): %+v outcome=%s", want, pointer, a.m, a.session.Outcome())
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestReplayKeepsSuppression(t *testing.T) {
+	a := &app{m: newTour(false)}
+	for range len(gestures()) {
+		a.handle(vi.Event{Kind: vi.EvKeyDown, Arg0: hidRight})
+	}
+	if !a.m.atDone() || a.session.Outcome() != onboarding.Completed {
+		t.Fatal("read walk did not finish")
+	}
+	replay := &app{m: newTour(true), session: a.session}
+	replay.handle(vi.Event{Kind: vi.EvKeyDown, Arg0: hidRight})
+	if replay.m.armed() != 1 || !replay.session.Suppressed() {
+		t.Fatal("replay blocked or invitation rearmed")
+	}
+	replay.act(closeTour)
+	if replay.session.Outcome() != onboarding.Completed {
+		t.Fatal("closing replay erased prior completion")
+	}
+	for _, interactive := range []bool{true, false} {
+		a := &app{m: newTour(interactive)}
+		for range a.m.stepsLen() {
+			a.act(skipStep)
+		}
+		a.act(closeTour)
+		if !a.m.quit || a.session.Outcome() != onboarding.FinishedWithSkips {
+			t.Fatal("skipped steps counted as completion")
 		}
 	}
 }
@@ -549,10 +619,20 @@ func TestParseMode(t *testing.T) {
 // read blob stays read, foreign flag bits still refuse whole.
 func TestTryEnvelope(t *testing.T) {
 	m := newTour(true)
-	m.step = 5
-	m.done = true
+	m.observe(evPress)
+	m.skip()
+	m.observe(evBlur)
+	m.skip()
+	mid, ok := decodeTourState(m.encode())
+	if !ok || mid.armed() != 4 || mid.tried != 2 || mid.skipped != 2 ||
+		mid.states[0] != stepDone || mid.states[1] != stepSkipped || mid.states[2] != stepDone || mid.states[3] != stepSkipped {
+		t.Fatalf("mixed restore = %+v", mid)
+	}
+	m = mid
+	m.skip()
+	m.observe(evBlur)
 	st, ok := decodeTourState(m.encode())
-	if !ok || st.step != 5 || !st.done || !st.try {
+	if !ok || st.step != 5 || !st.done || !st.try || st.tried != 3 || st.skipped != 3 {
 		t.Fatalf("try round-trip = %+v ok=%v", st, ok)
 	}
 	st, ok = decodeTourState([]byte{stateFmtVer, 0, 3, 0})
@@ -563,9 +643,29 @@ func TestTryEnvelope(t *testing.T) {
 		t.Fatal("an unknown flag bit decoded")
 	}
 	// The try clamp bound is the six-row try table, not the five rows.
-	st, ok = decodeTourState([]byte{stateFmtVer, flagTry, 250, 0})
+	st, ok = decodeTourState([]byte{1, flagTry, 250, 0})
 	if !ok || st.step != len(trySteps())-1 {
 		t.Fatalf("try clamp = %+v ok=%v", st, ok)
+	}
+}
+
+func TestRefuseInconsistentTryProgress(t *testing.T) {
+	m := newTour(true)
+	m.observe(evPress)
+	m.skip()
+	m.skip()
+	m.skip()
+	for _, corrupt := range []func([]byte) []byte{
+		func(b []byte) []byte { return b[:len(b)-1] },
+		func(b []byte) []byte { b[4] = 0xff; return b },
+		func(b []byte) []byte { b[4] = byte(stepPending); return b },
+		func(b []byte) []byte { b[7] = byte(stepDone); return b }, // unobservable drag
+		func(b []byte) []byte { b[8] = byte(stepSkipped); return b },
+	} {
+		b := corrupt(m.encode())
+		if _, ok := decodeTourState(b); ok {
+			t.Fatalf("accepted inconsistent progress %x", b)
+		}
 	}
 }
 
@@ -575,15 +675,20 @@ func TestTryEnvelope(t *testing.T) {
 func TestApplyRestoredTry(t *testing.T) {
 	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(true)}
 	a.ta.Restored, a.ta.RestoredVersion = true, stateAppVer
-	st, _ := decodeTourState([]byte{stateFmtVer, flagTry, 4, 0})
+	st, _ := decodeTourState([]byte{1, flagTry, 4, 0})
 	a.applyRestored(st, true)
 	if !a.m.try || a.m.step != 4 || a.m.armed() != 4 {
 		t.Fatalf("restored try = try %v step %d armed %d", a.m.try, a.m.step, a.m.armed())
 	}
 	for i := 0; i < 4; i++ {
-		if a.m.states[i] != stepDone {
-			t.Fatalf("row %d not settled: %v", i, a.m.states[i])
+		if a.m.states[i] != stepUnknown {
+			t.Fatalf("legacy row %d invented an outcome: %v", i, a.m.states[i])
 		}
+	}
+	a.m.skip()
+	resumed, ok := decodeTourState(a.m.encode())
+	if !ok || resumed.armed() != 5 || resumed.states[0] != stepUnknown || resumed.skipped != 1 || resumed.tried != 0 {
+		t.Fatalf("legacy migration lost progress: %+v", resumed)
 	}
 	// A read blob over a try exec downgrades the live tour too.
 	a2 := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(true)}
@@ -596,9 +701,10 @@ func TestApplyRestoredTry(t *testing.T) {
 	// A finished blob keeps the done screen up on the reopen.
 	a3 := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(true)}
 	a3.ta.Restored, a3.ta.RestoredVersion = true, stateAppVer
-	st3, _ := decodeTourState([]byte{stateFmtVer, flagDone | flagTry, 5, 0})
+	st3, _ := decodeTourState([]byte{1, flagDone | flagTry, 5, 0})
 	a3.applyRestored(st3, true)
-	if !a3.m.atDone() {
+	a3.layout()
+	if !a3.m.atDone() || a3.m.tried != 0 || a3.m.skipped != 0 || a3.dSub.Label != "0 tried · 0 skipped of 6 · 6 unknown" {
 		t.Fatalf("restored done = done %v step %d", a3.m.done, a3.m.step)
 	}
 }
