@@ -320,9 +320,11 @@ type mailUI struct {
 	dirty bool
 	quit  bool
 
-	bar  appkit.MenuBar
-	pick appkit.FilePicker
-	dlg  *appkit.Dialog
+	bar      appkit.MenuBar
+	pick     appkit.FilePicker
+	dlg      *appkit.Dialog
+	drafts   []draftSlotState
+	draftSel int
 	// dlgAct names which destructive/input flow a closed dialog answers.
 	dlgAct int
 	dlgBox string
@@ -393,9 +395,7 @@ func (v *mailView) composeStart() {
 		return
 	}
 	if st, ok := latestDraft(); ok {
-		v.comp = composeFromDraft(st.rec, st.slot)
-		say("gomail: draft restore " + draftSlotName(st.slot))
-		say("gomail: compose")
+		v.restoreDraft(st)
 		return
 	}
 	v.composeNew()
@@ -551,13 +551,52 @@ func (v *mailView) deleteMessage(h cachedHdr) {
 func (v *mailView) restoreLatestDraft() bool {
 	reportDraftCorrupt()
 	st, ok := latestDraft()
-	if !ok {
-		return false
+	if ok {
+		v.restoreDraft(st)
 	}
+	return ok
+}
+
+func (v *mailView) restoreDraft(st draftSlotState) {
 	v.comp = composeFromDraft(st.rec, st.slot)
+	v.status = ""
 	say("gomail: draft restore " + draftSlotName(st.slot))
 	say("gomail: compose")
+}
+
+// Save before taking the snapshot. The list owns all input until dismissed.
+func (u *mailUI) resumeDraft() bool {
+	if u.v.comp.live && !u.v.saveCompose(u.v.comp) {
+		return true
+	}
+	u.drafts = savedDrafts()
+	u.draftSel = 0
+	if len(u.drafts) == 0 {
+		u.v.status = "No readable local drafts"
+	}
 	return true
+}
+
+func (u *mailUI) draftList(r widgets.Rect) widgets.List {
+	var labels []string
+	for _, st := range u.drafts {
+		label := strings.TrimSpace(st.rec.subject)
+		if label == "" {
+			label = strings.TrimSpace(st.rec.to)
+		}
+		if label == "" {
+			label = "(untitled)"
+		}
+		labels = append(labels, draftSlotName(st.slot)+"  "+label)
+	}
+	tok := theme.Current
+	return widgets.List{R: r, RowH: viewRowH, Items: labels, Sel: u.draftSel,
+		Focused: true, Fg: tok.Text, Bg: tok.Surface, SelBg: tok.Selection}
+}
+
+func (u *mailUI) chooseDraft(i int) {
+	u.v.restoreDraft(u.drafts[i])
+	u.drafts = nil
 }
 
 const (
@@ -714,8 +753,24 @@ func (u *mailUI) key(ev vi.Event) bool {
 		}
 		return true
 	}
-	// The compose pane owns the keyboard while it lives — Ctrl-S included,
-	// so it intercepts before the menu and pane bindings.
+	if n := len(u.drafts); n != 0 {
+		switch ev.Arg0 {
+		case 0x29: // Escape
+			u.drafts = nil
+		case keyUp:
+			u.draftSel = (u.draftSel + n - 1) % n
+		case keyDown, keyTab:
+			u.draftSel = (u.draftSel + 1) % n
+		case keyEnter:
+			u.chooseDraft(u.draftSel)
+		}
+		return true
+	}
+	if ev.Flags&vi.ModCtrl != 0 && ctrlLetter(ev.Arg0, ev.Arg1, 0x15, 'r') {
+		u.bar.Close()
+		return u.resumeDraft()
+	}
+	// The compose pane owns the keyboard while it lives.
 	if v.comp.live {
 		switch v.comp.composeKey(ev.Arg0, ev.Arg1, ev.Flags&vi.ModCtrl != 0) {
 		case compCancel:
@@ -834,6 +889,14 @@ func (u *mailUI) click(x, y int) bool {
 		}
 		return true
 	}
+	if len(u.drafts) != 0 {
+		_, _, hdrs, _, _ := u.layout()
+		list := u.draftList(hdrs)
+		if i := list.ItemAt(x, y); i >= 0 {
+			u.chooseDraft(i)
+		}
+		return true
+	}
 	if u.bar.HitTest(x, y) || u.bar.Active {
 		u.bar.OnClick(x, y)
 		return true
@@ -898,7 +961,6 @@ func (u *mailUI) draw() {
 		title += " — " + b
 	}
 	_ = title
-	u.bar.Draw(cv)
 
 	// The mailboxes rail.
 	bl := widgets.List{
@@ -930,7 +992,10 @@ func (u *mailUI) draw() {
 	// The message pane — or the compose face while it lives: it owns the
 	// same two-strip area (headers + body), painted as field rows.
 	cv.FillRect(bodyR, uidraw.Opaque(tok.Bg))
-	if v.comp.live {
+	if len(u.drafts) != 0 {
+		list := u.draftList(hdrsR)
+		list.Draw(cv)
+	} else if v.comp.live {
 		cv.FillRect(hdrsR, uidraw.Opaque(tok.Bg))
 		lines := v.comp.composeLines()
 		both := widgets.Rect{X: hdrsR.X, Y: hdrsR.Y, W: hdrsR.W, H: hdrsR.H + bodyR.H}
@@ -961,12 +1026,17 @@ func (u *mailUI) draw() {
 	// a cache-miss, or the navigation hint when nothing has spoken yet.
 	cv.FillRect(statusR, uidraw.Opaque(tok.ChromeBg))
 	status := v.status
-	if status == "" {
+	if len(u.drafts) != 0 {
+		status = "Resume Draft (newest first): Tab to select, Enter to open, Esc to cancel"
+	} else if status == "" && v.comp.live {
+		status = "Ctrl+R Resume Draft   Ctrl+N Fresh Draft   Esc Close"
+	} else if status == "" {
 		status = "f fetch · c compose · r/R reply · w fwd · m move · d delete · q quit"
 	}
 	widgets.DrawText(cv, statusR.Inset(tok.PadXS+2), status, uidraw.Opaque(tok.InkMuted))
 
 	// Modal surfaces paint last, over the composed mail frame.
+	u.bar.Draw(cv)
 	if u.pick.Open {
 		u.pick.Draw(cv)
 	}
@@ -996,6 +1066,7 @@ func runView(cfg Config) {
 		}},
 		{Title: "&Compose", Items: []appkit.MenuItem{
 			{Label: "&New Draft", Shortcut: "C", Action: func() bool { u.v.composeStart(); return true }},
+			{Label: "&Resume Draft...", Shortcut: "Ctrl+R", Action: u.resumeDraft},
 			{Label: "Fresh Draft", Shortcut: "Ctrl+N", Action: func() bool { u.v.composeNew(); return true }},
 			{Label: "Add Attachment", Shortcut: "Ctrl+O", Action: func() bool {
 				if u.v.comp.live {

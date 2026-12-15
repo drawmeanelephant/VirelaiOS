@@ -10,6 +10,7 @@ package main
 
 import (
 	"errors"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -211,18 +212,29 @@ func scanDraftSlots() ([]draftSlotState, int) {
 	return out, occupied
 }
 
-func latestDraft() (draftSlotState, bool) {
+func savedDrafts() []draftSlotState {
 	slots, _ := scanDraftSlots()
-	best := -1
-	for i, st := range slots {
-		if st.valid && (best < 0 || st.rec.at >= slots[best].rec.at) {
-			best = i
+	valid := slots[:0]
+	for _, st := range slots {
+		if st.valid {
+			valid = append(valid, st)
 		}
 	}
-	if best < 0 {
+	sort.Slice(valid, func(i, j int) bool {
+		if valid[i].rec.at == valid[j].rec.at {
+			return valid[i].slot > valid[j].slot
+		}
+		return valid[i].rec.at > valid[j].rec.at
+	})
+	return valid
+}
+
+func latestDraft() (draftSlotState, bool) {
+	drafts := savedDrafts()
+	if len(drafts) == 0 {
 		return draftSlotState{}, false
 	}
-	return slots[best], true
+	return drafts[0], true
 }
 
 func reportDraftCorrupt() {
