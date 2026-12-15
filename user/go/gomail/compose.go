@@ -197,8 +197,7 @@ func (c *composeModel) composeKey(arg0, arg1 uint32, ctrl bool) compAct {
 		return compNone
 	}
 	switch arg0 {
-	case 0x29: // Esc — close back to the mail panes; the draft remains saved.
-		c.live = false
+	case 0x29: // Esc requests close; the view must save first.
 		return compCancel
 	case 0x2b: // Tab — next field, always.
 		c.field = (c.field + 1) % compFieldCount
