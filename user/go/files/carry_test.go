@@ -2,7 +2,7 @@
 // a GOFILES window that receives the archive MIME validates it, saves it
 // without replacing an existing file, and browses it in place. The walk, the
 // read, the collision probe and the publisher's file primitives are the
-// package's seams (carryListDir/carryReadFile/carryExists/carryOpen/
+// package's seams (carryListDir/carryReadFile/carryExists/carryCreate/
 // carryWriteAll/carrySync/carryClose/carryRename/carryDelete/carrySelfPid),
 // so these tests pin the encoder, every bound, the structurally owned stage
 // and the receiver's refusals without a guest.
@@ -588,9 +588,7 @@ func TestVCardDropStillRoutesToContact(t *testing.T) {
 // rename, delete and the kernel pid answer — not behind a bundled safe-write
 // call. Tests drive the SHIPPED carryPublish, so the stage write, the
 // no-replace rename and the cleanup are the production sequence rather than
-// a stand-in, and the writer's real behaviour stays under test: a
-// non-append create truncates an existing name, a rename over a live name
-// refuses -9, and every touched path is recorded.
+// a stand-in. Exclusive create and rename both refuse an occupied name.
 type carryStore struct {
 	files     map[string][]byte
 	writes    []string
@@ -601,6 +599,7 @@ type carryStore struct {
 	pidOK     bool
 	handles   map[int64]*carryHandle
 	next      int64
+	onCreate  func(path string)
 	onWrite   func(path string)
 	onRename  func(from, to string)
 	failWrite int64
@@ -619,30 +618,25 @@ func newCarryStore() *carryStore {
 
 func (s *carryStore) install(t *testing.T) {
 	t.Helper()
-	prevOpen, prevWriteAll := carryOpen, carryWriteAll
+	prevCreate, prevWriteAll := carryCreate, carryWriteAll
 	prevSync, prevClose := carrySync, carryClose
 	prevRename, prevDelete, prevExists := carryRename, carryDelete, carryExists
 	prevPid, prevNonce := carrySelfPid, carryNonce
-	carryOpen = func(path string, flags uint32) (int64, int64) {
+	carryCreate = func(path string) (int64, int64) {
 		if path == "" {
 			return -1, -vi.ErrEINVAL
 		}
-		body, exists := s.files[path]
-		switch {
-		case flags&vi.ModeCreate != 0:
-			if !exists || flags&vi.ModeWrite != 0 && flags&vi.ModeAppend == 0 {
-				body = nil // the kernel's create-open truncates a non-append write
-			}
-			s.files[path] = body
-			if flags&vi.ModeWrite != 0 {
-				s.writes = append(s.writes, path)
-			}
-		case !exists:
-			return -1, -int64(vi.ErrENOENT)
+		if s.onCreate != nil {
+			s.onCreate(path)
 		}
+		if _, exists := s.files[path]; exists {
+			return -1, vi.ErrFileExists
+		}
+		s.files[path] = nil
+		s.writes = append(s.writes, path)
 		h := s.next
 		s.next++
-		s.handles[h] = &carryHandle{path: path, off: len(body)}
+		s.handles[h] = &carryHandle{path: path}
 		return h, 0
 	}
 	carryWriteAll = func(h uint32, b []byte) (int, int64) {
@@ -710,11 +704,86 @@ func (s *carryStore) install(t *testing.T) {
 	carryExists = func(path string) bool { _, ok := s.files[path]; return ok }
 	carrySelfPid = func() (uint32, bool) { return s.pid, s.pidOK }
 	t.Cleanup(func() {
-		carryOpen, carryWriteAll = prevOpen, prevWriteAll
+		carryCreate, carryWriteAll = prevCreate, prevWriteAll
 		carrySync, carryClose = prevSync, prevClose
 		carryRename, carryDelete, carryExists = prevRename, prevDelete, prevExists
 		carrySelfPid, carryNonce = prevPid, prevNonce
 	})
+}
+
+func TestCarryCompetingCreator(t *testing.T) {
+	for _, scenario := range []string{"success", "write failure", "exhausted"} {
+		t.Run(scenario, func(t *testing.T) {
+			s := newCarryStore()
+			s.install(t)
+			dest := "/host/FM/" + strings.Repeat("X", maxNameLen)
+			var rivals []string
+			s.onCreate = func(path string) {
+				if len(rivals) == 0 || scenario == "exhausted" {
+					s.files[path] = []byte("sentinel")
+					rivals = append(rivals, path)
+				}
+			}
+			if scenario == "write failure" {
+				s.failWrite = -vi.ErrENOSPC
+			}
+			rc := publishCarry(dest, []byte("copy"))
+			for _, path := range rivals {
+				if string(s.files[path]) != "sentinel" || s.deleted(path) {
+					t.Fatalf("lost competing file %q: files=%q deletes=%v", path, s.files, s.deletes)
+				}
+			}
+			wantRivals, wantFiles, wantRC := 1, 2, int64(0)
+			switch scenario {
+			case "success":
+				if string(s.files[dest]) != "copy" {
+					t.Fatal("missing copy")
+				}
+			case "write failure":
+				wantFiles, wantRC = 1, -vi.ErrENOSPC
+			case "exhausted":
+				wantRivals, wantFiles, wantRC = carryStageTries, carryStageTries, -vi.ErrENOSPC
+			}
+			if rc != wantRC || len(rivals) != wantRivals || len(s.files) != wantFiles {
+				t.Fatalf("rc=%d rivals=%v files=%q", rc, rivals, s.files)
+			}
+		})
+	}
+}
+
+func TestCarryCreateFailureOwnsNothing(t *testing.T) {
+	s := newCarryStore()
+	s.install(t)
+	attempts := 0
+	carryCreate = func(path string) (int64, int64) {
+		attempts++
+		s.files[path] = []byte("sentinel")
+		return -1, -vi.ErrEIO
+	}
+	if rc := publishCarry("/host/FM/X", []byte("copy")); rc != -vi.ErrEIO ||
+		attempts != 1 || len(s.deletes) != 0 || len(s.renames) != 0 {
+		t.Fatalf("rc=%d attempts=%d deletes=%v renames=%v", rc, attempts, s.deletes, s.renames)
+	}
+}
+
+func TestCarryLostRenameReply(t *testing.T) {
+	for _, failure := range []int64{-vi.ErrEINVAL, -vi.ErrEIO, vi.ErrFileNotFound} {
+		s := newCarryStore()
+		s.install(t)
+		rename := carryRename
+		carryRename = func(from, to string) int64 {
+			if rc := rename(from, to); rc != 0 {
+				t.Fatalf("rename rc=%d", rc)
+			}
+			s.files[from] = []byte("reused")
+			return failure
+		}
+		const dest = "/host/FM/X"
+		if rc := publishCarry(dest, []byte("copy")); rc != failure || string(s.files[dest]) != "copy" ||
+			string(s.files[s.writes[0]]) != "reused" || len(s.deletes) != 0 {
+			t.Fatalf("rc=%d files=%q deletes=%v", rc, s.files, s.deletes)
+		}
+	}
 }
 
 func TestPastePublication(t *testing.T) {
