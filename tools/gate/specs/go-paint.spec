@@ -17,6 +17,9 @@ vgate_runner_flags -Xswiftc -DSPIKE
 vgate_repeat 3 BOOTS
 
 # --- run 01: shim-mode draw / undo / save / reopen ---
+# On repeats PAINT1.PNG exists. Accept the picker name, then select Yes.
+# Hold each drag at its start and rest at its released endpoint. The shim
+# samples button state and can otherwise release over the next tool.
 
 vgate_file script-01.txt <<'EOF'
 exec GOPAINT.ELF
@@ -62,7 +65,7 @@ vgate_run 01 -- \
     --screen '$RUN_DIR/paint-screen' \
     --input --via-virtio \
     --script '$RUN_DIR/script-01.txt' \
-    --pointer-virtio '50,255,d;50,255,u;128,96,d;208,96;208,156;208,156,u;52,89,d;52,89,u;328,96,d;388,196;388,196,u;52,115,d;52,115,u;188,136,d;308,236;308,236,u;76,255,d;76,255,u;52,141,d;52,141,u;248,176,d;248,176,u;52,167,d;52,167,u;308,146,d;408,146;408,146,u' \
+    --pointer-virtio '50,255,d;50,255,u;128,96,d;128,96;208,96;208,156;208,156,u;208,156;52,89,d;52,89,u;328,96,d;328,96;388,196;388,196,u;388,196;52,115,d;52,115,u;188,136,d;188,136;308,236;308,236,u;308,236;76,255,d;76,255,u;52,141,d;52,141,u;248,176,d;248,176,u;52,167,d;52,167,u;308,146,d;308,146;408,146;408,146,u;408,146' \
     --pointer-virtio-after 'gopaint: ready' \
     --input-chords 'ctrl-z,ctrl-z,ctrl-s' \
     --input-chords-after 'gopaint: commit erase' \
@@ -70,6 +73,8 @@ vgate_run 01 -- \
     --input-string-after 'gopaint: pick save' \
     --input-key 7 \
     --input-key-after 'gopaint: saved ' \
+    --input-chords2 'return,tab,return' \
+    --input-chords2-after 'gopaint: pick export' \
     --script2 '$RUN_DIR/script2-01.txt' \
     --script2-after 'gopaint: exported ' \
     --script3 '$RUN_DIR/script3-01.txt' \
@@ -114,14 +119,14 @@ vgate_run 02 -- \
     --script '$RUN_DIR/script-02.txt' \
     --script2 '$RUN_DIR/script2-02.txt' \
     --script2-after 'gotabwm: win focus' \
-    --input-chords 'ctrl-shift-v' \
+    --input-chords 'ctrl-1,ctrl-shift-v' \
     --input-chords-after 'gotabwm: rail n=2' \
-    --pointer-virtio '40,62,d;200,200;320,240;480,280;900,360,u' \
+    --pointer-virtio '40,84,d;200,222;320,262;480,302;900,382,u' \
     --pointer-virtio-after 'gotabwm: split v' \
     --script3 '$RUN_DIR/script3-02.txt' \
     --script3-after 'gofiles: ready' \
-    --input-string $'\t\n' \
-    --input-string-after 'gopaint: drop-confirm' \
+    --input-chords2 'ctrl-2,tab,return' \
+    --input-chords2-after 'gopaint: drop-confirm' \
     --script-expect 'gopaint: drop image/qoi 160x120' --timeout 300
 
 vgate_assert 02 serial-contains 'exec: loaded GOTABWM.ELF'

@@ -37,7 +37,7 @@ with open(os.path.join(share, "SETTINGS.TXT"), "w") as f:
     f.write("#v2\nwm=none\n")
 print("staged GOPAINT/GOTABWM/GOFILES + DROP/{PIC,SEED}.QOI; upstream APPS.TXT row verified")
 # end setup-01
-# unit assert-01-python-01 lines=58
+# unit assert-01-python-01 lines=63
 import hashlib, os, re, zlib
 share = os.environ["VG_SHARE"]
 data = open(os.path.join(share, "PAINT1.QOI"), "rb").read()
@@ -90,6 +90,11 @@ for y in range(ph):
         for v in (row[x*3+2], row[x*3+1], row[x*3], 0xff):
             fnv = (fnv ^ v) * 0x100000001b3 & 0xffffffffffffffff
 ser = open(os.environ["VG_SER"], "rb").read().decode("latin1", "replace")
+if os.environ["VG_TAG"] in ("01", "01-01"):
+    assert "gopaint: pick export" not in ser, "fresh export prompted"
+else:
+    assert ser.index("gopaint: pick export /host/PAINT1.PNG") < ser.index(
+        "gopaint: confirm replace /host/PAINT1.PNG") < ser.index("gopaint: exported ")
 m = re.search(r"gopaint: saved /host/PAINT1\.QOI n=\d+ sum=([0-9a-f]{16})", ser)
 assert m, "no gopaint: saved marker"
 assert "%016x" % fnv == m.group(1), \
