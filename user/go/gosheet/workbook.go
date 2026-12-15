@@ -75,10 +75,10 @@ func decodeWorkbook(b []byte) (st *sheetState, refusal string) {
 	return decodeStateDetail(b[workbookHdrLen:])
 }
 
-// readWorkbookFile reads at most MaxFileBytes+1 bytes. The one-byte probe
-// is how an exactly-at-cap workbook remains distinct from an oversized one:
+// readSheetFile reads at most MaxFileBytes+1 bytes. The one-byte probe
+// distinguishes an exactly-at-cap document from an oversized one:
 // vi.ReadFileAll's max clamp cannot express that boundary.
-func readWorkbookFile(path string) ([]byte, int64) {
+func readSheetFile(path string) ([]byte, int64) {
 	h, r := wbOpenFile(path, vi.ModeRead)
 	if r < 0 {
 		return nil, r
@@ -88,41 +88,27 @@ func readWorkbookFile(path string) ([]byte, int64) {
 	out := make([]byte, 0, 8192)
 	buf := make([]byte, 4096)
 	for len(out) < limit {
-		n, rr := wbReadFile(uint32(h), buf)
+		n, rr := wbReadFile(uint32(h), buf[:min(len(buf), limit-len(out))])
 		if rr < 0 {
-			return out, rr
+			return nil, rr
 		}
 		if n == 0 {
 			break
 		}
-		take := n
-		if len(out)+take > limit {
-			take = limit - len(out)
-		}
-		out = append(out, buf[:take]...)
-		if take < n {
-			break
-		}
+		out = append(out, buf[:n]...)
 	}
 	return out, 0
 }
 
-// workbookSniffed is the app's document-dispatch question, answered by the
-// central MIME table rather than a private extension rule: magic beats the
-// name, .sheet is the extension fallback, and a corrupt .sheet still reaches
-// the workbook decoder so the refusal is named there.
-func workbookSniffed(path string) bool {
-	head, rc := vi.ReadFileAll(path, mime.HeadBytes)
-	return rc >= 0 && mime.Sniff(path, head) == mime.Workbook
-}
-
-// openWorkbookPath reads, validates, and only then replaces the live sheet.
-// A refusal leaves the old document byte-for-byte intact.
-func (a *app) openWorkbookPath(path string) bool {
-	b, rc := readWorkbookFile(path)
+// Sniff the same bytes we decode. Explicit Import bypasses native dispatch.
+func (a *app) loadPath(path string, why pickPurpose) bool {
+	b, rc := readSheetFile(path)
 	if rc < 0 {
 		vi.ConsoleLine(markerBook + "open refused read rc=" + vi.Itoa64(rc))
 		return false
+	}
+	if why == pickImportCSV || mime.Sniff(path, b[:min(len(b), mime.HeadBytes)]) != mime.Workbook {
+		return a.loadCSV(path, b, why)
 	}
 	st, refusal := decodeWorkbook(b)
 	if refusal != "" {

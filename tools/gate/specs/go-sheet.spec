@@ -455,3 +455,37 @@ vgate_assert 12 serial-contains 'gosheet: recalc B1 -> 6'
 vgate_assert 12 serial-contains 'gosheet: recalc C1 -> 9'
 vgate_assert 12 serial-contains 'rx-gosheet-12'
 vgate_assert 12 serial-absent 'gosheet: workbook open /host/BAD.SHEET'
+
+# run 13: CSV Open after a native workbook must ask where to save.
+vgate_file script-13.txt <<'EOF'
+exec GOSHEET.ELF /host/RT.SHEET
+EOF
+
+vgate_file script3-13.txt <<'EOF'
+echo rx-gosheet-13
+EOF
+
+vgate_run 13 -- \
+    --screen '$RUN_DIR/screen-13' \
+    --via-virtio \
+    --script '$RUN_DIR/script-13.txt' \
+    --input-chords 'ctrl-o' \
+    --input-chords-after 'gosheet: present' \
+    --input-string 'SMALL.CSV
+' \
+    --input-string-after 'gosheet: pick open' \
+    --input-chords2 'ctrl-z,ctrl-s,escape' \
+    --input-chords2-after 'gosheet: import /host/SMALL.CSV' \
+    --script3 '$RUN_DIR/script3-13.txt' \
+    --script3-after 'gosheet: pick cancel' \
+    --script-expect 'rx-gosheet-13' --timeout 300
+
+vgate_assert 13 serial-contains 'gosheet: workbook open /host/RT.SHEET cells=3 fmts=0'
+vgate_assert 13 serial-contains 'gosheet: import /host/SMALL.CSV cells=3 rows=1'
+vgate_assert 13 serial-contains 'gosheet: dirty'
+vgate_assert 13 serial-contains 'gosheet: undo empty'
+vgate_assert 13 serial-contains 'gosheet: pick save'
+vgate_assert 13 serial-contains 'gosheet: pick cancel'
+vgate_assert 13 serial-absent 'gosheet: workbook save '
+vgate_assert 13 share-contains 'RT.SHEET' '=b1+a1'
+vgate_assert 13 share-equals 'SMALL.CSV' $'alpha,42,"be,ta"\r\n'
