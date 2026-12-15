@@ -1551,7 +1551,7 @@ vgate_run 49 -- \
     --script-expect 'web: quit' --timeout 240
 
 vgate_assert 49 serial-contains 'web: ready'
-vgate_assert 49 serial-contains 'web: hints n=40'
+vgate_assert 49 serial-contains 'web: hints n=46'
 vgate_assert 49 serial-contains 'web: hints row ctrl+shift+p summon the command palette'
 vgate_assert 49 serial-absent 'web: hints row ctrl+shift+c '
 vgate_assert 49 serial-contains 'web: hints close'
@@ -1946,13 +1946,13 @@ vgate_run 61 -- \
     --script2 '$RUN_DIR/script2-menu.txt' --script2-after 'tabwm: sidebar-rendered' \
     --input-chords 'f10,right,right,right,down,down,down,down,return,escape' \
     --input-chords-after 'web: ready' \
-    --script3 '$RUN_DIR/script3-menu.txt' --script3-after 'web: hints n=40' \
+    --script3 '$RUN_DIR/script3-menu.txt' --script3-after 'web: hints n=46' \
     --script-expect 'rx-web-menu-ok' --timeout 240
 
 vgate_assert 61 serial-contains 'exec: loaded WEB.ELF'
 vgate_assert 61 serial-contains 'web: menu open'
 vgate_assert 61 serial-contains 'web: menu Chord hints'
-vgate_assert 61 serial-contains 'web: hints n=40'
+vgate_assert 61 serial-contains 'web: hints n=46'
 vgate_assert 61 serial-contains 'rx-web-menu-ok'
 
 vgate_file script-domrpc.txt <<'EOFS'
@@ -2853,20 +2853,24 @@ print("listener leg %s: ink %d -> %d across the typed edit" % (tag, first, secon
 EOFP
 
 # boot 82: a real typed edit reaches the corpus row's listener
+# At 100% the 512/1280 downsample leaves only six bright echo pixels.
+# Compare both frames at the same legible zoom, before and after typing.
 vgate_run 82 -- \
     --screen '$RUN_DIR/screen-input' \
     --via-virtio --cvc-snap \
     --snapshot-out '$RUN_DIR/snap82' \
-    --snapshot-after 'web: console listener=ready' \
+    --snapshot-after 'web: zoom 175' \
     --snapshot-after 'web: dom reflow' \
     --script '$RUN_DIR/script-input.txt' \
-    --input-chords 'tab,w' --input-chords-after 'web: dom event.next wait' \
+    --input-chords 'ctrl-=,ctrl-=,ctrl-=,ctrl-=' --input-chords-after 'web: dom event.next wait' \
+    --input-chords2 'tab,w' --input-chords2-after 'cvspike: snap n=1' \
     --script-expect 'web: script input id=q rc=0 ops=3' --timeout 180
 
 vgate_assert 82 serial-contains 'web: ready'
 vgate_assert 82 serial-contains 'web: script hello version=4'
 vgate_assert 82 serial-contains 'web: dom listener.add ok'
 vgate_assert 82 serial-contains 'web: console listener=ready'
+vgate_assert 82 serial-contains 'web: zoom 175'
 vgate_assert 82 serial-contains 'web: dom event.next wait'
 vgate_assert 82 serial-contains 'web: dom event.next ok target=q'
 vgate_assert 82 serial-exact 'web: console live=w' 1

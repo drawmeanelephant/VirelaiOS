@@ -310,8 +310,8 @@ vgate_assert 05 python-archive tools/gate/spec-support/go-reader.pyar assert-05-
 # area (640,360) -- advancing from page 1 to page 2/3 -- followed by wheel-down (+1 line) over
 # the top rail (320,10), which the seat must swallow so GOREADER stays on page 2/3 and never
 # reaches page 3/3.
-# The same sequence then drags across ZOOKEEPER at the full-viewport 100% geometry (page x
-# 576..703, viewport top y=16): GOREADER publishes the selection through the seat primary, `c`
+# The drag crosses ZOOKEEPER at 100% (page x 576..703, canvas y=29 plus the seat's 22px
+# rail = scanout y=51). GOREADER publishes the selection through the seat primary, `c`
 # names the primary copy lane, and 'q' flushes GOREADER.POS, proving the changed page position
 # on disk as well as in the serial marker.
 
@@ -334,7 +334,7 @@ vgate_run 06 -- \
     --script '$RUN_DIR/script-06.txt' \
     --script2 '$RUN_DIR/script2-06.txt' \
     --script2-after 'gotabwm: present' \
-    --pointer-virtio '640,360,w+1;320,10,w+1;612,29,d;650,29;688,29,u' \
+    --pointer-virtio '640,360,w+1;320,10,w+1;612,51,d;650,51;688,51,u' \
     --pointer-virtio-after 'goreader: ready' \
     --script3 '$RUN_DIR/script3-06.txt' \
     --script3-after 'goreader: select n=9' \
