@@ -1,9 +1,108 @@
 package main
 
 import (
+	"bytes"
+	"maps"
 	"strings"
 	"testing"
+	"unsafe"
+
+	"virelai/vi"
 )
+
+func TestDownloadPublication(t *testing.T) {
+	const live = "/host/WEB-DL-pic.qoi"
+	body := bytes.Repeat([]byte("picture"), 1600)
+	for _, fault := range []string{"success", "cancel", "collision", "write", "overcount", "sync", "replace", "lost reply"} {
+		t.Run(fault, func(t *testing.T) {
+			files := map[string]string{live: "old", live + "~": "neighbor"}
+			var stage string
+			var synced, ledger bool
+			text := func(p, n uintptr) string {
+				return string(unsafe.Slice((*byte)(unsafe.Pointer(p)), n))
+			}
+			defer vi.SetSyscallHookForTest(vi.SyscallHookForTest())
+			vi.SetSyscallHookForTest(func(slot, x, y, z, w uintptr) int64 {
+				switch slot {
+				case vi.SlotFileOpen:
+					path := text(x, y)
+					if path == "/host/WEB-DOWNLOADS.TXT" {
+						ledger = true
+						return -vi.ErrEACCES
+					}
+					if z != 0x26 || path == live {
+						t.Fatalf("unsafe open %q flags=%x", path, z)
+					}
+					if _, exists := files[path]; exists || fault == "collision" {
+						return vi.ErrFileExists
+					}
+					stage, files[path] = path, ""
+					return 7
+				case vi.SlotFileWrite:
+					if fault == "write" && len(files[stage]) > 0 {
+						return -vi.ErrEIO
+					}
+					if fault == "overcount" {
+						return int64(z + 1)
+					}
+					n := min(z, 1500) // short writes must resume at the confirmed byte
+					files[stage] += text(y, n)
+					return int64(n)
+				case vi.SlotFileSync:
+					if fault == "sync" {
+						return -vi.ErrEIO
+					}
+					synced = true
+					return 0
+				case vi.SlotFileRename:
+					if !synced || y&vi.FileRenameReplace == 0 || text(x, y&^vi.FileRenameReplace) != stage || text(z, w) != live {
+						t.Fatal("expected synced atomic replacement")
+					}
+					if fault == "replace" {
+						return -vi.ErrEACCES
+					}
+					files[live] = files[stage]
+					delete(files, stage)
+					if fault == "lost reply" {
+						files[stage] = "reused"
+						return -vi.ErrEINVAL
+					}
+					return 0
+				case vi.SlotFileDelete:
+					delete(files, text(x, y))
+					return 0
+				}
+				return -vi.ErrENOSYS
+			})
+			a := app{dl: &download{done: true}}
+			a.startDownload("pic.qoi", body)
+			a.dlStep()
+			if fault == "cancel" {
+				if a.dl == nil || !a.dl.active || a.dl.written == 0 {
+					t.Fatal("expected progress before cancel")
+				}
+				a.cancelDownload()
+			}
+			for i := 0; i < 3; i++ {
+				a.dlStep()
+			}
+			success := fault == "success"
+			if ledger != success || (a.dl != nil) != success || (success && !a.dl.done) {
+				t.Fatalf("unexpected completion: ledger=%t plate=%t", ledger, a.dl != nil)
+			}
+			want := map[string]string{live: "old", live + "~": "neighbor"}
+			if success || fault == "lost reply" {
+				want[live] = string(body)
+			}
+			if fault == "lost reply" {
+				want[stage] = "reused"
+			}
+			if !maps.Equal(files, want) {
+				t.Fatalf("wrong download or siblings: live bytes=%d files=%d", len(files[live]), len(files))
+			}
+		})
+	}
+}
 
 // M126e (#2597): the download decision is pure — the gate's click lands on
 // a .qoi link, and "save instead of navigate" is decided by the mime

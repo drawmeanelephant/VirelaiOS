@@ -16,9 +16,7 @@
 //   - Cancel has three doors, all landing on cancelDownload: Escape/x
 //     (the load-cancel keys, which own "stop the transfer"), the seat
 //     row's Cancel (kind 23, polled once per pass beside pollStateAsk),
-//     and the window closing. A cancelled or failed write deletes its
-//     partial file — a half-download left on the share would look like a
-//     completed one.
+//     and the window closing. Cancellation discards only the owned stage.
 //   - Completion lands three ways: the ledger row (the same WEB-DOWNLOADS
 //     v1 schema 's' always wrote), a kind-12 seat toast naming the file,
 //     and an in-chrome plate with OPEN / FOLDER chips — the seat toast's
@@ -53,7 +51,7 @@ const (
 	dlChunksPerPass = 4
 	// dlNameMax bounds the share-side name: the kernel path ceiling is
 	// 64 bytes, "/host/WEB-DL-" spends 13 of them, and the safe-publish
-	// `~` staging temp spends one more.
+	// staging suffix spends one more.
 	dlNameMax = 64 - len("/host/WEB-DL-") - 1
 	// dlCap bounds the bytes one download will stage — the same
 	// file-channel ceiling ReadFileAll already enforces.
@@ -75,9 +73,9 @@ var dlChips = []struct {
 	{"X", widgets.Rect{X: dlToastW - 22, Y: 4, W: 14, H: 14}},
 }
 
-// download is one in-flight or just-completed save. While active, h is the
-// open target handle and written is bytes committed; done latches when the
-// last chunk lands, and the entry survives on a.dl until the plate is
+// download is one in-flight or just-completed save. While active, written
+// counts confirmed stage bytes. Only publication sets done, and the entry
+// survives on a.dl until the plate is
 // dismissed so its Open/Folder chips keep a target.
 type download struct {
 	target  string
@@ -85,7 +83,7 @@ type download struct {
 	path    string // /host/WEB-DL-<name>
 	body    []byte
 	written int
-	h       uint32
+	stage   *vi.FileStage
 	active  bool
 	done    bool
 	prog    appkit.Progress
@@ -128,6 +126,7 @@ func (a *app) startDownload(target string, body []byte) {
 		a.dirty = true
 		return
 	}
+	a.dl = nil // retire the previous OPEN action even if this attempt fails
 	if body == nil {
 		data, kind := a.fetchResource(target, dlCap)
 		if kind != "" {
@@ -155,11 +154,7 @@ func (a *app) startDownload(target string, body []byte) {
 	}
 	name := downloadName(target)
 	path := downloadFmt + name
-	// WriteFileSafe's contract, staged: chunks land on the `~` sacrificial
-	// temp across event-loop passes and the live name appears only at the
-	// complete, fsynced rename — a crash leaves `WEB-DL-*~` residue, never
-	// a torn file the ledger or a reader could take for the download.
-	h, rc := vi.FileOpen(path+"~", vi.ModeWrite|vi.ModeCreate)
+	stage, rc := vi.BeginFileStage(path)
 	if rc < 0 {
 		vi.ConsoleLine(markerDlFailed + "file " + path)
 		a.status = "download failed"
@@ -173,7 +168,7 @@ func (a *app) startDownload(target string, body []byte) {
 		head = head[:mime.HeadBytes]
 	}
 	d := &download{target: target, name: name, path: path, body: body,
-		h: uint32(h), active: true, mimeID: mime.Sniff(name, head), lastRep: -1}
+		stage: stage, active: true, mimeID: mime.Sniff(name, head), lastRep: -1}
 	d.prog = appkit.NewProgress(widgets.Rect{}, len(body))
 	d.prog.Op = downloadOp
 	d.prog.Label = name
@@ -200,19 +195,19 @@ func (a *app) dlStep() {
 		if take > 2048 {
 			take = 2048
 		}
-		n, rc := vi.FileWrite(d.h, d.body[d.written:d.written+take])
-		if rc < 0 || n <= 0 {
+		n, rc := d.stage.Write(d.body[d.written : d.written+take])
+		if rc < 0 || n <= 0 || n > take {
 			a.failDownload("file")
 			return
 		}
 		d.written += n
 	}
-	d.prog.Set(d.written)
-	a.dlReport(false)
-	if d.written >= len(d.body) {
+	if d.written == len(d.body) {
 		a.finishDownload()
 		return
 	}
+	d.prog.Set(d.written)
+	a.dlReport(false)
 	a.dirty = true // the bar moved; repaint
 }
 
@@ -231,25 +226,17 @@ func (a *app) dlReport(force bool) {
 	vi.ConsoleLine(markerDlProgress + itoa(pct) + " seat=" + boolStr(ok))
 }
 
-// finishDownload lands a completed write: fsync + close, then the publish
-// — delete the live name, rename the temp over it — before the ledger row,
-// the seat toast, and the completion plate. The existing `web: download
-// <path> <bytes>` line keeps its shape — boot 09's assert reads it.
+// Only a confirmed replacement earns 100%, a ledger row and OPEN.
 func (a *app) finishDownload() {
 	d := a.dl
-	_ = vi.FileSync(d.h)
-	vi.FileClose(d.h)
-	d.h = 0
-	if rc := vi.FileDelete(d.path); rc < 0 && rc != vi.ErrFileNotFound {
-		a.failDownload("file")
-		return
-	}
-	if rc := vi.FileRename(d.path+"~", d.path); rc < 0 {
+	if d.stage.Replace() != 0 {
 		a.failDownload("file")
 		return
 	}
 	d.active = false
 	d.done = true
+	d.prog.Set(d.written)
+	a.dlReport(false)
 	ledgerAppend("/host/WEB-DOWNLOADS.TXT",
 		"# virelai-web-downloads v1 (unix-seconds<TAB>target<TAB>file<TAB>bytes)",
 		itoa64(vi.Time())+"\t"+d.target+"\t"+d.path+"\t"+itoa(len(d.body)))
@@ -265,22 +252,13 @@ func (a *app) finishDownload() {
 	a.dirty = true
 }
 
-// dropDownload closes the handle and removes the partial staging temp —
-// the one cleanup cancel and fail share so neither can forget the
-// half-written path. The LIVE name is never touched: a previous same-named
-// download stays put when this one is cancelled.
+// Replace consumes the stage even on a lost reply. Abort then does nothing.
 func (a *app) dropDownload() {
 	d := a.dl
 	if d == nil {
 		return
 	}
-	if d.h != 0 {
-		vi.FileClose(d.h)
-		d.h = 0
-	}
-	if d.active && !d.done {
-		_ = vi.FileDelete(d.path + "~")
-	}
+	d.stage.Abort()
 	a.dl = nil
 }
 
@@ -301,9 +279,6 @@ func (a *app) cancelDownload() {
 }
 
 // failDownload is the write-side abort: same cleanup, different words.
-// M123d (#2578): the FS failure stands inline — the staged `~` file is
-// already gone, so the banner is Copy Error and dismiss, never a retry
-// that would have to refetch the whole body.
 func (a *app) failDownload(kind string) {
 	d := a.dl
 	vi.ConsoleLine(markerDlFailed + kind + " " + d.name)

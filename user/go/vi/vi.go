@@ -792,7 +792,27 @@ func stageLeaf(path string) string {
 	return path[strings.LastIndexAny(path, "/:")+1:]
 }
 
-func acquireStage(paths []string) (string, uint32, int64) {
+// FileStage owns an exclusive sibling until Abort or Replace consumes it.
+type FileStage struct {
+	h         uint32
+	tmp, path string
+}
+
+// BeginFileStage is the incremental form of WriteFileSafe. Like WriteFileSafe,
+// it is unsuitable for secrets. Only a successful call conveys ownership.
+func BeginFileStage(path string) (*FileStage, int64) {
+	return acquireStage([]string{path})
+}
+
+func acquireStage(paths []string) (*FileStage, int64) {
+	if len(paths) == 0 {
+		return nil, -ErrEINVAL
+	}
+	for _, path := range paths {
+		if path == "" {
+			return nil, -ErrEINVAL
+		}
+	}
 nextStage:
 	for i := range stageSuffixes {
 		tmp := paths[0] + stageSuffixes[i:i+1]
@@ -806,31 +826,57 @@ nextStage:
 			continue
 		}
 		if rc < 0 {
-			return "", 0, rc
+			return nil, rc
 		}
-		return tmp, uint32(h), 0
+		return &FileStage{h: uint32(h), tmp: tmp, path: paths[0]}, 0
 	}
-	return "", 0, ErrFileExists
+	return nil, ErrFileExists
+}
+
+// Write submits one chunk and returns the confirmed count and syscall result.
+func (s *FileStage) Write(b []byte) (int, int64) {
+	if s.tmp == "" {
+		return 0, -ErrEINVAL
+	}
+	return FileWrite(s.h, b)
+}
+
+// Abort discards an unpublished stage.
+func (s *FileStage) Abort() {
+	if s.tmp != "" {
+		FileClose(s.h)
+		_ = FileDelete(s.tmp)
+		s.tmp = ""
+	}
+}
+
+// Replace syncs and publishes the stage over its original destination.
+// An ambiguous reply consumes ownership even if the stage still exists.
+func (s *FileStage) Replace() int64 {
+	if s.tmp == "" {
+		return -ErrEINVAL
+	}
+	_, rc := s.publish([]string{s.path}, FileReplace)
+	return rc
 }
 
 func publishFile(paths []string, b []byte, rename func(string, string) int64) (string, int64) {
-	if len(paths) == 0 {
-		return "", -ErrEINVAL
-	}
-	for _, path := range paths {
-		if path == "" {
-			return "", -ErrEINVAL
-		}
-	}
-	tmp, h, rc := acquireStage(paths)
+	s, rc := acquireStage(paths)
 	if rc < 0 {
 		return "", rc
 	}
-	_, rc = FileWriteAll(h, b)
-	if rc == 0 {
-		rc = FileSync(h)
+	if _, rc = FileWriteAll(s.h, b); rc != 0 {
+		s.Abort()
+		return "", rc
 	}
-	FileClose(h)
+	return s.publish(paths, rename)
+}
+
+func (s *FileStage) publish(paths []string, rename func(string, string) int64) (string, int64) {
+	tmp := s.tmp
+	s.tmp = ""
+	rc := FileSync(s.h)
+	FileClose(s.h)
 	if rc == 0 {
 		for _, path := range paths {
 			rc = rename(tmp, path)
