@@ -82,7 +82,7 @@
 //          (M70g G2 #1459: secret from a file's first line, never argv)
 //         [--debug-input] [--dump-marker <file>]
 //         [--nvram-console <file>] [--script <file>]
-//         [--script-after <text>] [--script-expect <text>]
+//         [--script-after <text>] [--script-expect <text> [--script-expect-after <marker>]]
 //         [--script-expect-tail <s>] (claim 4912: hold the VM this long
 //          after the expected transcript first appears, so the kernel's
 //          async reap/report tail reaches the serial log before teardown;
@@ -573,7 +573,7 @@ while idx < arguments.count {
                       "--vz-restore-save", "--vz-restore-load", "--vz-restore-witness",
                       "--vz-restore-verify-command", "--vz-restore-verify-output",
                       "--vz-restore-settle",
-                      "--script", "--script-after", "--script-expect", "--script-expect-tail",
+                      "--script", "--script-after", "--script-expect", "--script-expect-after", "--script-expect-tail",
                       "--script2", "--script2-after", "--script2-delay",
                       "--script3", "--script3-after", "--script3-delay",
                       "--script4", "--script4-after",
@@ -888,6 +888,9 @@ while idx < arguments.count {
         idx += 2
     } else if arg == "--script-expect", idx + 1 < arguments.count {
         scriptExpect = arguments[idx + 1]
+        idx += 2
+    } else if arg == "--script-expect-after", idx + 1 < arguments.count {
+        scriptExpectAfter = arguments[idx + 1]
         idx += 2
     } else if arg == "--script-expect-tail", idx + 1 < arguments.count {
         // Claim 4912: seconds to hold the VM after --script-expect first
@@ -1832,6 +1835,10 @@ if applyUpdate || rollbackUpdate {
     }
 }
 
+
+if let marker = scriptExpectAfter, marker.isEmpty || !scriptMode || scriptExpect?.isEmpty != false {
+    fail("--script-expect-after requires a nonempty marker, --script and a nonempty --script-expect.")
+}
 
 // M114a: --host-cmd-after's marker scan runs on the scripted/session
 // polls; refuse silently-never-firing modes up front.
@@ -3562,6 +3569,7 @@ if consoleMode {
     }
     if let cvcConsoleFilePath { print("  cvc-console-file: \(cvcConsoleFilePath)  (claim 0680: structured console — every queue-1 log line captured; kind-3 arms the guest tee on \"cvconsole-ready\")") }
     if let scriptExpect { print("  script-expect: \"\(scriptExpect)\"  (exit 0 iff observed in the serial log)") }
+    if let scriptExpectAfter { print("  script-expect-after: \"\(scriptExpectAfter)\"") }
     if scriptExpect != nil {
         print("  script-expect-tail: \(scriptExpectTail)s  (claim 4912: hold the VM after the match so post-marker kernel output reaches the serial log; 0 = stop immediately)")
     }

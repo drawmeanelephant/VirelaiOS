@@ -125,9 +125,9 @@ func TestGateDragGeometrySelectsZookeeper(t *testing.T) {
 		t.Fatalf("bare gate drag selected %q", got)
 	}
 
-	// Run 06's full-viewport seat surface uses scanout coordinates as the
-	// client canvas at 100%; x 612..688 y 29 crosses the same word.
-	seat := &app{ta: &tabapp.TabApp{W: 1280, H: 720}, st: loadOkay,
+	// Run 06's seat content starts below the 22px rail. Scanout y 51
+	// reaches client y 29 at 100%; x 612..688 crosses the same word.
+	seat := &app{ta: &tabapp.TabApp{W: 1280, H: 670}, st: loadOkay,
 		pg: pager{page: 1, pages: 2}, pw: 128, ph: 96, zoomIdx: zoomDefaultIdx, texts: pages,
 		page_: pdf.Page{Pix: make([]uint32, 128*96), Width: 128, Height: 96, Stride: 128}}
 	if got := drag(seat, [2]uint32{612, 29}, [2]uint32{650, 29}, [2]uint32{688, 29}); got != "ZOOKEEPER" {
