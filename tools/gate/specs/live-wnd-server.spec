@@ -51,9 +51,7 @@ vgate_file query.txt <<'EOF'
 wm
 exec GOSH.ELF -c "help desktop"
 EOF
-vgate_file register.txt <<'EOF'
-wnd start
-EOF
+vgate_file register.txt --shared wnd-start
 vgate_run query -- --screen '$RUN_DIR/screen-query' \
     --script '$RUN_DIR/query.txt' \
     --script2 '$RUN_DIR/register.txt' --script2-after 'Desktop: none' \
