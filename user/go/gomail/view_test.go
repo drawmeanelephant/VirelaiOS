@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"virelai/vi"
+	"virelai/widgets"
 )
 
 // seedViewCache loads the fake share the gate's fixture mirrors: two
@@ -247,6 +248,11 @@ func TestDraftSaveRefusal(t *testing.T) {
 	check("Escape")
 	u.key(newDraft)
 	check("New")
+	u.key(vi.Event{Arg0: 0x15, Flags: vi.ModCtrl})
+	check("Resume Draft")
+	if len(u.drafts) != 0 {
+		t.Fatal("failed save opened the draft list")
+	}
 	v.composeStart()
 	check("menu reopen")
 	v.composePrefill("forward", actionPrefill{}, 2)
@@ -281,6 +287,71 @@ func TestDraftSaveRefusal(t *testing.T) {
 	u.key(vi.Event{Kind: vi.EvKeyDown, Arg0: keyEnter})
 	if v.comp.live || f.get("DRAFT-1") != "" {
 		t.Fatal("confirmed discard kept the draft")
+	}
+}
+
+func TestResumeSavedDrafts(t *testing.T) {
+	f := swapCache(t)
+	// Slot reuse puts creation order out of step with file names.
+	records := []draftRecord{
+		{at: 5, subject: "newest"},
+		{at: 2, to: "a@fixture.local", body: "oldest"},
+		{at: 3, subject: "third"},
+		{at: 4, subject: "fourth"},
+	}
+	for i, d := range records {
+		f.put(draftSlotName(i+1), string(encodeDraft(d)))
+	}
+	u := &mailUI{}
+	v := &u.v
+	if !v.restoreLatestDraft() || v.comp.draftSlot != 1 {
+		t.Fatal("relaunch did not open newest")
+	}
+	resume := vi.Event{Arg0: 0x15, Flags: vi.ModCtrl}
+	key := func(code uint32) { u.key(vi.Event{Kind: vi.EvKeyDown, Arg0: code}) }
+	u.key(resume)
+	want := []string{"DRAFT-1  newest", "DRAFT-4  fourth", "DRAFT-3  third", "DRAFT-2  a@fixture.local"}
+	if got := u.draftList(widgets.Rect{}).Items; !reflect.DeepEqual(got, want) {
+		t.Fatalf("draft choices: %v", got)
+	}
+	key(keyDown)
+	key(0x29)
+	if !v.comp.live || v.comp.draftSlot != 1 {
+		t.Fatal("cancel changed the composer")
+	}
+	for row, slot := range []int{1, 4, 3, 2} {
+		u.key(resume)
+		for i := 0; i < row; i++ {
+			key(keyTab)
+		}
+		key(keyEnter)
+		if !v.comp.live || v.comp.draftSlot != slot || !reflect.DeepEqual(draftFromCompose(v.comp), records[slot-1]) {
+			t.Fatalf("row %d restored %+v", row, v.comp)
+		}
+	}
+	var sent string
+	v.sendFn = func(_ Config, o options) error { sent = o.body; return nil }
+	u.key(vi.Event{Arg0: 0x16, Flags: vi.ModCtrl})
+	if sent != "oldest" || f.get("DRAFT-2") != "" {
+		t.Fatalf("sent %q, remaining files %v", sent, f.files)
+	}
+	f.put("DRAFT-2", "corrupt")
+	u.key(resume)
+	key(keyUp)
+	key(keyEnter)
+	if v.comp.draftSlot != 3 {
+		t.Fatal("corrupt slot not skipped")
+	}
+	u.key(vi.Event{Arg0: 0x07, Flags: vi.ModCtrl})
+	key(keyTab)
+	key(keyEnter)
+	if f.get("DRAFT-3") != "" || f.get("DRAFT-2") != "corrupt" ||
+		f.get("DRAFT-1") != string(encodeDraft(records[0])) || f.get("DRAFT-4") != string(encodeDraft(records[3])) {
+		t.Fatalf("wrong remaining files %v", f.files)
+	}
+	v.composeStart()
+	if v.comp.draftSlot != 1 {
+		t.Fatal("quick resume did not open newest")
 	}
 }
 
