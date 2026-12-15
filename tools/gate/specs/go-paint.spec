@@ -123,8 +123,8 @@ vgate_run 02 -- \
     --pointer-virtio-after 'gotabwm: split v' \
     --script3 '$RUN_DIR/script3-02.txt' \
     --script3-after 'gofiles: ready' \
-    --input-string $'\t\n' \
-    --input-string-after 'gopaint: drop-confirm' \
+    --input-chords2 'ctrl-2,tab,return' \
+    --input-chords2-after 'gopaint: drop-confirm' \
     --script-expect 'gopaint: drop image/qoi 160x120' --timeout 300
 
 vgate_assert 02 serial-contains 'exec: loaded GOTABWM.ELF'
