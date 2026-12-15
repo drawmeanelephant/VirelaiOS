@@ -269,17 +269,87 @@ func stubWrite(t *testing.T) (wrote *struct {
 		data []byte
 	}{}
 	lines = &[]string{}
-	oldW, oldC := writeSafe, conLine
+	oldW, oldN, oldC := writeSafe, writeNew, conLine
 	writeSafe = func(path string, b []byte) int64 {
 		wrote.path, wrote.data = path, b
 		return 0
 	}
+	writeNew = func(paths []string, b []byte) (string, int64) {
+		return paths[0], writeSafe(paths[0], b)
+	}
 	conLine = func(s string) { *lines = append(*lines, s) }
-	t.Cleanup(func() { writeSafe, conLine = oldW, oldC })
+	t.Cleanup(func() { writeSafe, writeNew, conLine = oldW, oldN, oldC })
 	return wrote, lines
 }
 
-// 'x' on a document with a file association exports the derived PNG path
+func TestExportPNGOriginal(t *testing.T) {
+	wrote, _ := stubWrite(t)
+	a := &app{d: newDoc(8, 8)}
+	const source = "/host/DROP/PHOTO.PNG"
+	a.d.path, a.d.dirty = source, true
+	a.export()
+	if wrote.path != "" || a.mode != modePicker || a.pick.Input != "PHOTO-copy.PNG" {
+		t.Fatalf("wrote %q, proposed %q", wrote.path, a.pick.Input)
+	}
+	a.pick.Input = "photo.png"
+	a.pickerKey(vi.Event{Kind: vi.EvKeyDown, Arg1: '\r'})
+	if wrote.path != "" || a.mode != modePicker {
+		t.Fatal("picker accepted the original")
+	}
+	a.pickerKey(vi.Event{Kind: vi.EvKeyDown, Arg0: 0x29})
+	if a.mode != modePaint || wrote.path != "" || a.d.path != source || !a.d.dirty {
+		t.Fatal("cancel changed the document")
+	}
+}
+
+func TestExportPNGSiblingAndLateArrival(t *testing.T) {
+	wrote, lines := stubWrite(t)
+	a := &app{d: newDoc(8, 8)}
+	const source = "/host/PHOTO.QOI"
+	a.d.path, a.d.dirty = source, true
+	enter := vi.Event{Kind: vi.EvKeyDown, Arg1: '\r'}
+	// PHOTO.PNG already exists. The new choice appears at publication.
+	writeNew = func(paths []string, b []byte) (string, int64) {
+		return "", vi.ErrFileExists
+	}
+	try := func(yes bool) {
+		t.Helper()
+		a.export()
+		if a.mode != modePicker || a.pick.Input != "PHOTO.PNG" || wrote.path != "" {
+			t.Fatal("existing sibling bypassed picker")
+		}
+		a.pick.Input = "OTHER.PNG"
+		a.pickerKey(enter)
+		if a.mode != modeDialog || wrote.path != "" {
+			t.Fatal("late destination bypassed confirmation")
+		}
+		if yes {
+			a.dialogKey(vi.Event{Kind: vi.EvKeyDown, Arg1: '\t'})
+		}
+		a.dialogKey(enter)
+		if a.mode != modePaint || a.d.path != source || !a.d.dirty {
+			t.Fatal("export changed the document")
+		}
+	}
+	try(false)
+	if wrote.path != "" {
+		t.Fatal("default answer replaced a file")
+	}
+	success := writeSafe
+	writeSafe = func(string, []byte) int64 { return -1 }
+	try(true)
+	if !strings.HasPrefix((*lines)[len(*lines)-1], markerXportErr) {
+		t.Fatal("failed replace reported success")
+	}
+	writeSafe = success
+	try(true)
+	im, err := webrender.DecodePNG(wrote.data)
+	if wrote.path != "/host/OTHER.PNG" || err != nil || im.Pix[0] != a.d.pix[0] {
+		t.Fatalf("confirmed export %q: %v", wrote.path, err)
+	}
+}
+
+// 'x' on a document with a free sibling exports the derived PNG path
 // without raising the picker; the bytes decode back to the same canvas.
 func TestExportPNGQuickPath(t *testing.T) {
 	d := newDoc(16, 12)

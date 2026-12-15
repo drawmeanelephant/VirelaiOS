@@ -24,6 +24,7 @@ package main
 
 import (
 	"errors"
+	"path"
 	"strconv"
 	"strings"
 
@@ -128,6 +129,7 @@ var (
 	readFile  = vi.FileRead
 	closeFile = vi.FileClose
 	writeSafe = vi.WriteFileSafe
+	writeNew  = vi.WriteFileNoOverwriteAny
 	// The event-loop seams: pollEvent reads the kernel window queue,
 	// sleepTick is the idle-pass wait, and serviceAsk/serviceDrag wrap the
 	// seat-mailbox arms so a host test can pin WHEN the loop services them
@@ -159,8 +161,8 @@ type app struct {
 	// routes to exportPNG, not save.
 	pickExport bool
 	dlg        appkit.Dialog
-	// dialogAsk is what the open dialog answers: "drop" replaces the
-	// canvas with the staged decode, "open" precedes the file picker.
+	// "drop" replaces the canvas, "open" precedes the picker, and
+	// "export" confirms replacement of pick.Result.
 	dialogAsk  string
 	dropMime   string
 	dropW      int
@@ -458,32 +460,73 @@ func (a *app) save(path string) bool {
 	return true
 }
 
-// export is the 'x' key: the PNG copy of the canvas. A document with a
-// file association exports next to it — the same stem with the extension
-// swapped to .png (.PNG when the old extension was uppercase); a document
-// that has never been saved or loaded raises the save picker instead, so
-// export never depends on a prior QOI save.
-func (a *app) export() bool {
-	if a.d.path == "" {
-		a.openPick(appkit.PickSave)
-		a.pick.Title = "Export PNG"
-		a.pickExport = true
-		conLine(markerPick + "export")
-		return true
+func (a *app) pickPNG(name string) {
+	dir := "/host"
+	if a.d.path != "" {
+		dir = path.Dir(shareName(a.d.path))
 	}
-	return a.exportPNG(exportPath(a.d.path))
+	a.pick = appkit.NewFilePicker(appkit.PickSave, dir)
+	a.mode = modePicker
+	a.pick.Title = "Export PNG"
+	a.pick.Input = name
+	a.pickExport = true
+	conLine(markerPick + "export")
 }
 
-// exportPNG encodes the document as PNG and publishes it through the same
-// safe-write temp+rename path save uses. The export is a copy: the
-// document keeps its QOI association and dirty state.
-func (a *app) exportPNG(path string) bool {
+// Compare the share's bare, host: and /host/ spellings conservatively.
+func shareName(s string) string {
+	return path.Join("/host", strings.TrimPrefix(strings.TrimPrefix(s, "/host/"), "host:"))
+}
+
+func (a *app) export() bool {
+	if a.d.path == "" {
+		a.pickPNG("")
+		return true
+	}
+	target := exportPath(a.d.path)
+	if strings.EqualFold(target, a.d.path) {
+		name := basename(shareName(target))
+		ext := path.Ext(name)
+		a.pickPNG(strings.TrimSuffix(name, ext) + "-copy" + ext)
+		return true
+	}
+	return a.exportPNG(target, quickExport)
+}
+
+type exportIntent int
+
+const (
+	quickExport exportIntent = iota
+	pickedExport
+	replaceExport
+)
+
+func (a *app) exportPNG(path string, intent exportIntent) bool {
 	enc := webrender.EncodePNG(a.d.pix, a.d.w, a.d.h)
 	if enc == nil {
 		conLine(markerXportErr + "encode")
 		return false
 	}
-	if rc := writeSafe(path, enc); rc != 0 {
+	var rc int64
+	if intent == replaceExport {
+		rc = writeSafe(path, enc)
+	} else {
+		// The atomic publish decides whether the name is free, even if
+		// another writer created it while the picker was open.
+		_, rc = writeNew([]string{path}, enc)
+		if rc == vi.ErrFileExists {
+			if intent == quickExport {
+				a.pickPNG(basename(shareName(path)))
+			} else {
+				a.dlg = appkit.NewConfirm("Export PNG", "Replace "+path+"?")
+				a.dialogAsk = "export"
+				a.mode = modeDialog
+				conLine("gopaint: confirm replace " + path)
+			}
+			return true
+		}
+	}
+	if rc != 0 {
 		conLine(markerXportErr + "rc=" + strconv.FormatInt(rc, 10))
 		return false
 	}
@@ -789,13 +832,21 @@ func (a *app) pickerKey(ev vi.Event) bool {
 	res := a.pick.Result
 	a.mode = modePaint
 	if res == "cancel" {
+		a.pickExport = false
 		conLine(markerPick + "cancel")
 		return true
 	}
 	if a.pickExport {
+		if strings.EqualFold(shareName(res), shareName(a.d.path)) {
+			a.pick.Open = true
+			a.pick.Result = ""
+			a.pick.Err = "Choose a different name for the copy"
+			a.mode = modePicker
+			return true
+		}
 		a.pickExport = false
 		conLine(markerPick + "export " + res)
-		a.exportPNG(res)
+		a.exportPNG(res, pickedExport)
 		return true
 	}
 	if save {
@@ -808,9 +859,7 @@ func (a *app) pickerKey(ev vi.Event) bool {
 	return true
 }
 
-// dialogKey routes the confirm's answer. Yes runs the stashed ask (drop
-// replace, or continue into the open picker); anything else is a refusal
-// with its own receipt.
+// Only Yes authorizes the pending action.
 func (a *app) dialogKey(ev vi.Event) bool {
 	_, done := a.dlg.HandleKey(ev)
 	if !done {
@@ -824,9 +873,12 @@ func (a *app) dialogKey(ev vi.Event) bool {
 		}
 		return true
 	}
-	if a.dialogAsk == "drop" {
+	switch a.dialogAsk {
+	case "drop":
 		a.applyDrop()
-	} else {
+	case "export":
+		a.exportPNG(a.pick.Result, replaceExport)
+	case "open":
 		a.openPick(appkit.PickOpen)
 		conLine(markerPick + "open")
 	}

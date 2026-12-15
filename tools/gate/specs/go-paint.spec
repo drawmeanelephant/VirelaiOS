@@ -17,6 +17,7 @@ vgate_runner_flags -Xswiftc -DSPIKE
 vgate_repeat 3 BOOTS
 
 # --- run 01: shim-mode draw / undo / save / reopen ---
+# On repeats PAINT1.PNG exists. Accept the picker name, then select Yes.
 
 vgate_file script-01.txt <<'EOF'
 exec GOPAINT.ELF
@@ -70,6 +71,8 @@ vgate_run 01 -- \
     --input-string-after 'gopaint: pick save' \
     --input-key 7 \
     --input-key-after 'gopaint: saved ' \
+    --input-chords2 'return,tab,return' \
+    --input-chords2-after 'gopaint: pick export' \
     --script2 '$RUN_DIR/script2-01.txt' \
     --script2-after 'gopaint: exported ' \
     --script3 '$RUN_DIR/script3-01.txt' \
