@@ -661,6 +661,9 @@ func (a *app) settleIfNeeded() {
 	} else {
 		a.settleRepaint()
 	}
+	// Both paths presented the load. Leaving it dirty lets the queued
+	// focus event clear and redraw the frame we just advertised as ready.
+	a.dirty = false
 	a.settled = true
 }
 
