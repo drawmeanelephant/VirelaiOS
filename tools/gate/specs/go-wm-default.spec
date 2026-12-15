@@ -20,6 +20,7 @@ vgate_file script2.txt <<'EOF'
 sleep 5
 set GOMAXPROCS=1
 wm
+exec GOSH.ELF -c "help desktop"
 exec GOSET.ELF
 EOF
 
@@ -108,6 +109,8 @@ vgate_assert 01 serial-contains 'gotabwm: tab open id='
 vgate_assert 01 serial-contains 'gosh: prompt'
 
 vgate_assert 01 serial-contains 'wm: registered pid='
+vgate_assert 01 serial-contains 'Desktop: GOTABWM'
+vgate_assert 01 serial-contains 'ctrl+space opens the app launcher.'
 vgate_assert 01 serial-contains 'wm: present_seq='
 # The seat's own window lifecycle, with the kernel-clamped rect (4000,3000 clamped to the
 # 1280x720 scanout: x=1024, y=528).
@@ -159,6 +162,7 @@ vf rm SESSION.TABS
 settings get keyboard_layout
 settings get idle_minutes
 tabwm
+exec GOSH.ELF -c "help desktop"
 echo rx-m59-fallback-ok
 EOF
 
@@ -166,7 +170,7 @@ vgate_run 02 -- \
     --screen '$RUN_DIR/screen-02' \
     --script '$RUN_DIR/script-02.txt' \
     --script-after 'tabwm: registered' \
-    --script-expect 'rx-m59-fallback-ok' --timeout 300
+    --script-expect 'rx-m59-fallback-ok' --script-expect-tail 5 --timeout 300
 
 vgate_assert 02 serial-contains 'wm: autostart tabwm (settings wm=tabwm)'
 vgate_assert 02 serial-contains 'settings: keyboard_layout=de'
@@ -174,6 +178,8 @@ vgate_assert 02 serial-contains 'settings: idle_minutes=5'
 vgate_assert 02 serial-contains 'tabwm: registered'
 vgate_assert 02 serial-contains 'tabwm: sidebar-rendered'
 vgate_assert 02 serial-contains 'tabwm: registered pid='
+vgate_assert 02 serial-contains 'Desktop: TABWM'
+vgate_assert 02 serial-absent 'ctrl+space opens the app launcher.'
 vgate_assert 02 serial-contains 'rx-m59-fallback-ok'
 
 # --- corrupt settings fail closed, then heal ---

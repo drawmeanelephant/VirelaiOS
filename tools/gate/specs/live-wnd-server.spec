@@ -45,6 +45,26 @@ vgate_assert 01 serial-contains 'tasks user-exec reaped'
 vgate_assert 01 serial-contains 'wm: unregistered, shim resumed'
 vgate_assert 01 serial-contains 'rx-wnd-server-ok'
 
+# Separate boot: GOSH exiting must not trigger the kill/reap script in 01.
+vgate_setup_python_archive tools/gate/spec-support/common.pyar stage-gosh-elf
+vgate_file query.txt <<'EOF'
+wm
+exec GOSH.ELF -c "help desktop"
+EOF
+vgate_file register.txt --shared wnd-start
+vgate_run query -- --screen '$RUN_DIR/screen-query' \
+    --script '$RUN_DIR/query.txt' \
+    --script2 '$RUN_DIR/register.txt' --script2-after 'Desktop: none' \
+    --script3 '$RUN_DIR/query.txt' --script3-after 'wnd: present' \
+    --script-expect 'Desktop: WND' --script-expect-tail 2 --timeout 180
+vgate_assert query serial-contains 'wm: none (shim compositing)'
+vgate_assert query serial-contains 'Desktop: none'
+vgate_assert query serial-contains 'wnd: registered'
+vgate_assert query serial-contains 'wm: registered pid='
+vgate_assert query serial-contains 'Desktop: WND'
+vgate_assert query serial-contains 'Alt+Tab switches windows.'
+vgate_assert query serial-absent 'ctrl+space opens the app launcher.'
+
 # --- M52 card 2 (#1239): the seat release drops a WM-held capture ---
 # The WM decides the tray tooltip from its kind-19 stream (cmd 8 TOOLTIP);
 # the kernel holds it. Killing the WM must release it, not strand it: with

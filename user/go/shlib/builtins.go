@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"virelai/clockfmt"
+	"virelai/desktop"
 	"virelai/mime"
 	"virelai/outbox"
 	"virelai/settings"
@@ -722,7 +723,7 @@ var helpCatalog = map[string]helpEntry{
 	"exit":    {group: "shell", usage: "exit [STATUS]", blurb: "leave GOSH with STATUS (the last status when omitted)"},
 	"alias":   {group: "shell", usage: "alias [NAME=VALUE ...]", blurb: "define or list session aliases", notes: "An unquoted head word naming an alias expands before the line runs — `\\name`, 'name' and \"name\" bypass it. Any builtin can be shadowed, including `exit` and `alias` itself."},
 	"unalias": {group: "shell", usage: "unalias NAME...|-a", blurb: "remove aliases (-a clears the table)"},
-	"help":    {group: "shell", usage: "help [CMD|GROUP]", blurb: "the grouped catalog, or one verb's usage and description"},
+	"help":    {group: "shell", usage: "help [CMD|GROUP]", blurb: "the grouped catalog, one verb's usage, or help desktop for current actions"},
 	"history": {group: "shell", usage: "history", blurb: "list this session's submitted lines, oldest first"},
 	"log":     {group: "shell", usage: "log [APP]", blurb: "read one app's bounded log ring, or all app rings"},
 	"monitor": {group: "shell", usage: "monitor", blurb: "hand the console back to the kernel monitor"},
@@ -908,6 +909,10 @@ func bHelp(c *cmdCtx) int {
 		c.out([]byte(helpCatalogText()))
 		return 0
 	case 1:
+		if c.args[0] == "desktop" {
+			c.out([]byte(desktop.Query().Help()))
+			return 0
+		}
 		return helpOne(c, c.args[0])
 	default:
 		c.out([]byte("usage: help [CMD|GROUP]\n  hint: try 'help' for the grouped catalog\n"))
