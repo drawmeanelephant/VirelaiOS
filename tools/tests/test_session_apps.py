@@ -148,6 +148,77 @@ class SessionAppsTest(unittest.TestCase):
         self.assertNotIn("command not found", result.stderr)
         return result.stdout
 
+    def orient(self):
+        if not (self.root / "user").exists():
+            (self.root / "user").symlink_to(ROOT / "user", target_is_directory=True)
+            shutil.copy(ROOT / "tools/go/orient.go", self.root / "tools/go")
+
+        def snapshot():
+            return {p: (p.stat().st_mtime_ns, p.stat().st_size)
+                    for base in (self.profile, self.share, self.root / ".build/go")
+                    for p in (base, *base.rglob("*")) if p.exists()}
+
+        before = snapshot()
+        out = self.run_session(["--orient"])
+        self.assertEqual(before, snapshot())
+        self.assertNotIn("fake runner", out)
+        return out
+
+    def test_orient_fresh_and_existing_startup(self):
+        out = self.orient()
+        self.assertIn(str(self.profile), out)
+        self.assertIn(str(self.share), out)
+        self.assertIn("Terminal first", out)
+        self.assertIn("just session", out)
+        self.assertFalse(self.profile.exists())
+        self.env["VIRELAI_SESSION_NO_GOTABWM"] = "1"
+        self.assertIn("Likely: Zig TABWM", self.orient())
+        self.run_session()
+        rc = self.share / ".virelairc"
+        self.assertIn("tabwm start", rc.read_text())
+        del self.env["VIRELAI_SESSION_NO_GOTABWM"]
+        self.env["VIRELAI_SESSION_NO_TABWM"] = "1"
+        self.assertIn("existing .virelairc", self.orient())
+        self.run_session()
+        self.assertTrue((self.share / "GOTABWM.ELF").exists())
+        self.assertIn("tabwm start", rc.read_text())
+        self.assertIn("Likely: Zig TABWM", self.orient())
+
+    def test_orient_migration_and_override(self):
+        self.share = self.root / "artifacts/session-share"
+        self.share.mkdir()
+        (self.share / ".virelairc").write_text("tabwm start\n")
+        del self.env["VIRELAI_SESSION_SHARE"]
+        self.profile = self.root / "returning user.virelaivm"
+        self.env["VIRELAI_SESSION_PROFILE"] = str(self.profile)
+        out = self.orient()
+        self.assertIn(str(self.profile / "share"), out)
+        self.assertIn("migrate", out)
+        self.assertIn("Likely: Zig TABWM", out)
+        self.env["VIRELAI_SESSION_SHARE"] = str(self.root / "other")
+        self.env["VIRELAI_SESSION_NO_TABWM"] = "1"
+        self.assertIn("classic WND", self.orient())
+        self.assertFalse((self.root / "other").exists())
+
+    def test_orient_settings_restore_and_custom(self):
+        self.share.mkdir()
+        rc = self.share / ".virelairc"
+        rc.write_text("# defaults\n")
+        settings = self.share / "SETTINGS.TXT"
+        for wm, expected in [("none", "No automatic manager"), ("tabwm", "Zig TABWM"),
+                             ("gotabwm", "Desktop (startup_view=desktop)")]:
+            settings.write_text(f"#v2\nwm={wm}\nstartup_view=desktop\n")
+            self.assertIn(expected, self.orient())
+        (self.share / "SESSION.TABS").write_text("not a valid session")
+        self.assertIn("Restore is not guaranteed", self.orient())
+        rc.write_text("wnd start\n")
+        self.assertIn("classic WND", self.orient())
+        rc.write_text("tabwm start\ntouch DO_NOT_RUN\n")
+        out = self.orient()
+        self.assertIn("unknown", out)
+        self.assertNotIn("DO_NOT_RUN", out)
+        self.assertFalse((self.root / "DO_NOT_RUN").exists())
+
     def test_manifest_go_apps_and_available_zig_bundle_are_staged(self):
         (self.root / "zig-out/bin/TABWM.BIN").write_bytes(b"fallback")
         (self.root / "zig-out/bin/ZC.BIN").write_bytes(b"compiler")
@@ -194,6 +265,7 @@ class SessionAppsTest(unittest.TestCase):
     def test_missing_seat_toolchain_uses_existing_fallback_contract(self):
         (self.root / "tools/go/build-gotabwm.sh").write_text(
             "#!/bin/sh\necho 'missing fork toolchain'\nexit 1\n")
+        self.assertIn("expect Zig TABWM instead", self.orient())
         output = self.run_session()
         self.assertIn("GOTABWM.ELF unavailable: builder failed", output)
         self.assertIn("tabwm start", (self.share / ".virelairc").read_text())
@@ -705,7 +777,8 @@ class SessionAppsTest(unittest.TestCase):
         self.assertNotIn("fake runner flags:", out)
 
     def test_missing_go_toolchain_fails_before_boot_with_fix_command(self):
-        self.env.pop("GO_FORK_DIR", None)
+        self.env["GO_FORK_DIR"] = str(self.root / "missing-fork")
+        self.assertIn("Next: bash tools/go/apply.sh && just go-toolchain", self.orient())
         result = subprocess.run(
             ["bash", str(self.root / "tools/session.sh")], env=self.env,
             capture_output=True, text=True, timeout=30)

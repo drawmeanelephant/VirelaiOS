@@ -214,6 +214,10 @@ run:
 console:
     zig build console
 
+# Forecast the next cold session without staging files or starting a VM.
+orient:
+    bash tools/session.sh --orient
+
 # Boot an interactive WINDOWED desktop session from a clean checkout (class C — Apple silicon + macOS 27+).
 # Builds the guest, image, and SPIKE runner; seeds the persistent share; opens the Go seat's first-boot shell workspace.
 # Ctrl-C ends the session; serial log at artifacts/session-serial.log. See README for the VIRELAI_SESSION_* options.

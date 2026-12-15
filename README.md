@@ -49,11 +49,18 @@ repository root on Apple silicon with macOS 27 or newer:
 git clone https://github.com/drawmeanelephant/VirelaiOS.git
 cd VirelaiOS
 source tools/env-check.sh
+just orient
 just session
 ```
 
+`just orient` forecasts a cold launch without changing the share or starting
+a VM. An existing `.virelairc` can still select Zig TABWM after a Go rebuild.
+The forecast uses host Go to read settings. It never runs startup commands.
+Check the host plan with `python3 -m unittest tools.tests.test_session_apps`
+or test the guest desktop with `just gate go-wm-default`.
+
 `just session` is the supported local host launch. It builds the guest, disk
-image and runner, seeds the persistent share at `artifacts/session-share`,
+image and runner, seeds the persistent share at `artifacts/session.virelaivm/share`,
 and launches a per-run, ad-hoc-signed `VirelaiOS.app` with bundle identity
 `org.virelaios.host`. No installation or permission change is performed.
 The app requests activation and makes its VM view the first responder when
