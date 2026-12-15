@@ -1,5 +1,5 @@
 # vgate-python-archive v1
-# unit setup-01 lines=12
+# unit setup-01 lines=15
 import os, shutil, sys
 share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
 for name, how in (("GOWELCOME", "build-gowelcome.sh"),
@@ -12,4 +12,7 @@ for name, how in (("GOWELCOME", "build-gowelcome.sh"),
     shutil.copy(src, os.path.join(share, name + ".ELF"))
     print("staged %s.ELF into share (%d bytes)" %
           (name, os.path.getsize(os.path.join(share, name + ".ELF"))))
+for profile in ("read", "help", "partial"):
+    shutil.copytree(share, os.path.join(os.environ["RUN_DIR"], profile))
+open(os.path.join(os.environ["RUN_DIR"], "read", "GOWELCOME.STATE"), "w").write("dismissed")
 # end setup-01

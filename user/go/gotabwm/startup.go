@@ -1,6 +1,7 @@
 package main
 
 import (
+	"virelai/onboarding"
 	"virelai/settings"
 	"virelai/vi"
 )
@@ -12,12 +13,16 @@ var startupTerminal struct {
 	window      uint32
 	startedTick uint64
 	presented   bool
+	invitation  onboarding.Session
 }
 
 func startWorkspace(state sessionLoadState, wm string, file settings.File) bool {
 	if !firstBootWorkspace(state, wm) || anotherGuestProgram() {
 		return false
 	}
+	// Only the seat's initial workspace may offer onboarding. Shell restarts
+	// and explicit replays never re-read or re-arm this decision.
+	startupTerminal.invitation = onboarding.Load()
 	if !demoMode && !restoreWitnessMode && file.StartupView() == settings.StartupAuto && startTerminal() {
 		return false
 	}
@@ -28,7 +33,7 @@ func startWorkspace(state sessionLoadState, wm string, file settings.File) bool 
 	} else {
 		vi.ConsoleLine("gotabwm: first-boot workspace failed " + err.Error())
 	}
-	if !demoMode {
+	if !demoMode && !startupTerminal.invitation.Suppressed() {
 		if _, err := execApp(welcomeBin); err == nil {
 			vi.ConsoleLine(MarkerWelcomeTour)
 		} else {

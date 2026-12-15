@@ -104,6 +104,16 @@ func chromeTick(scan []byte, ticks uint64) {
 	if startupTerminal.window != 0 {
 		_ = paintGodMenuButton(scan, vi.ScanoutWidth, vi.ScanoutHeight)
 		_ = paintPowerButton(scan, vi.ScanoutWidth, vi.ScanoutHeight)
+		if r := invitationRect(vi.ScanoutWidth, vi.ScanoutHeight); r.W > 0 {
+			if c := seatCanvas(scan, vi.ScanoutWidth, vi.ScanoutHeight); c != nil {
+				tok := theme.Current
+				seatPlate(c, r, radiusControl, tok.Accent, tok.ChromeBg)
+				seatText(c, r.Inset(1), r.X+chromePad, r.Y+chromePad, seatTextPx, "Tour: type orient    [Dismiss]", tok.Ink)
+				if !startupTerminal.presented {
+					vi.ConsoleLine("gotabwm: orient hint")
+				}
+			}
+		}
 		return
 	}
 	face := clockNow(ticks)
@@ -126,6 +136,18 @@ func chromeTick(scan []byte, ticks uint64) {
 // Reserved bottom chrome, between the toast column and the clock. Neither
 // the rail cells nor pane geometry move when the tab count changes.
 const godMenuW = 96
+
+func invitationRect(width, height int) widgets.Rect {
+	if startupTerminal.window == 0 || startupTerminal.invitation.Suppressed() {
+		return widgets.Rect{}
+	}
+	x, y, w, h := powerBtnRect(width, height)
+	x += w + powerBtnGap
+	if w == 0 || x+256 > width {
+		return widgets.Rect{}
+	}
+	return widgets.Rect{X: x, Y: y, W: 256, H: h}
+}
 
 func godMenuRect(width, height int) (x, y, w, h int) {
 	x, y, w, h = notifyInset+NotifyW+chromeInset, height-chromeInset-ChromeH, godMenuW, ChromeH

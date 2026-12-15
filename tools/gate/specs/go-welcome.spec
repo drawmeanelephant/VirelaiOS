@@ -1,12 +1,8 @@
 # go-welcome.spec — GOWELCOME acceptance under the live Go seat.
 # It covers read-only tour state restore, the interactive TRY flow, and the Help button's
 # real GOHELP open chain.
-# TRY relies on the seat's first-boot autostart producing exactly one instance; monitor exec
-# would create a second target and invalidate chord routing.
-# Rows whose evidence cannot be driven in the boot are intentionally skipped; the launcher
-# button click is the final row's pointer evidence.
-# The done-flag behavior is pinned by host tests because this gate's evidence is serial
-# markers, not repeated close/reopen cycles.
+# Only the read profile starts dismissed. Each TRY profile gets one
+# first-boot instance so the seat routes input to the intended tour.
 
 vgate_name go-welcome "M195b #3307 + #3769: GOWELCOME.ELF — read walk + try-it steps, done screen (MSC_CELB), envelope round-trip"
 vgate_share seed
@@ -44,7 +40,7 @@ EOF
 vgate_setup_python_archive tools/gate/spec-support/go-welcome.pyar setup-01
 
 vgate_run 01 -- \
-    --screen '$RUN_DIR/welcome-screen' \
+    --screen '$RUN_DIR/welcome-screen' --cvc-file '$RUN_DIR/read' \
     --via-virtio \
     --script '$RUN_DIR/script-01.txt' \
     --script2 '$RUN_DIR/script2-01.txt' \
@@ -60,6 +56,7 @@ vgate_run 01 -- \
 vgate_assert 01 serial-contains 'wm: autostart gotabwm (settings wm=gotabwm)'
 vgate_assert 01 serial-contains 'gotabwm: mode live'
 vgate_assert 01 serial-contains 'exec: loaded GOWELCOME.ELF'
+vgate_assert 01 serial-absent 'gotabwm: welcome tour'
 vgate_assert 01 serial-contains 'gowelcome: open id='
 vgate_assert 01 serial-contains 'gowelcome: declare accepted'
 vgate_assert 01 serial-contains 'gowelcome: present'
@@ -100,7 +97,7 @@ vgate_run 02 -- \
     --input-chords2 'a' \
     --input-chords2-after 'gotabwm: launcher dismiss' \
     --script3 '$RUN_DIR/script3-02.txt' \
-    --script3-after 'gowelcome: done mascot qoi' \
+    --script3-after 'gowelcome OK' \
     --script-expect 'rx-go-welcome-done' --timeout 300
 
 vgate_assert 02 serial-contains 'wm: autostart gotabwm (settings wm=gotabwm)'
@@ -122,10 +119,10 @@ vgate_assert 02 serial-contains 'gotabwm: launcher focus sink='
 vgate_assert 02 serial-contains 'gowelcome: try 1 done blur'
 vgate_assert 02 serial-contains 'gotabwm: launcher dismiss'
 
-vgate_assert 02 serial-contains 'gowelcome: try 3 skip'
-
-vgate_assert 02 serial-contains 'gowelcome: done tried='
-vgate_assert 02 serial-contains 'gowelcome: done mascot qoi 64x64'
+vgate_assert 02 serial-contains 'gowelcome: skip all'
+vgate_assert 02 serial-contains 'gowelcome: close'
+vgate_assert 02 serial-absent 'gowelcome: done'
+vgate_assert 02 share-equals GOWELCOME.STATE skipped-all
 vgate_assert 02 serial-contains 'rx-go-welcome-done'
 
 
@@ -133,7 +130,7 @@ vgate_assert 02 serial-contains 'rx-go-welcome-done'
 # GOHELP is really staged, so activation evidence is its own open chain; in-guest exec never
 # prints the monitor's `exec: loaded`. Help geometry: natural (408,308,91,48) -> centre (1134,622).
 vgate_run 03 -- \
-    --screen '$RUN_DIR/welcome-help-screen' \
+    --screen '$RUN_DIR/welcome-help-screen' --cvc-file '$RUN_DIR/help' \
     --via-virtio \
     --script '$RUN_DIR/script-03.txt' \
     --pointer-virtio '1134,622,d;1134,622,u' \
@@ -158,3 +155,15 @@ vgate_assert 03 serial-contains 'gohelp: catalog n='
 vgate_assert 03 serial-contains 'gohelp: ready'
 vgate_assert 03 serial-contains 'gowelcome: try 1 done blur'
 vgate_assert 03 serial-contains 'rx-go-welcome-help'
+
+# Advancing each step individually reaches the end without claiming success.
+vgate_run 04 -- \
+    --screen '$RUN_DIR/welcome-partial-screen' --cvc-file '$RUN_DIR/partial' \
+    --via-virtio --script '$RUN_DIR/script-02.txt' \
+    --input-chords 's,s,s,s,s,s' --input-chords-after 'gowelcome: ready' \
+    --script3 '$RUN_DIR/script3-02.txt' \
+    --script3-after 'gowelcome: done mascot qoi' \
+    --script-expect 'rx-go-welcome-done' --timeout 120
+vgate_assert 04 serial-contains 'gowelcome: try 3 skip'
+vgate_assert 04 serial-contains 'gowelcome: done tried=0 skipped=6'
+vgate_assert 04 serial-contains 'gowelcome: done mascot qoi 64x64'

@@ -288,6 +288,9 @@ func syncSeatChrome(scan []byte) {
 	if px, _, pw, _ := powerBtnRect(vi.ScanoutWidth, vi.ScanoutHeight); pw > 0 && px+pw > x+w {
 		w = px + pw - x
 	}
+	if r := invitationRect(vi.ScanoutWidth, vi.ScanoutHeight); r.W > 0 {
+		w = r.X + r.W - x
+	}
 	if buttonPixels.id == 0 {
 		// Opening an ordinary window focuses it. Restore the live hosted
 		// destination immediately, including any open overlay sink.
@@ -310,6 +313,10 @@ func syncSeatChrome(scan []byte) {
 			return
 		}
 		buttonPixels.id = id
+	} else if buttonPixels.w != w {
+		if vi.WmctlSetWindowRect(uint32(buttonPixels.id), uint32(x), uint32(y), uint32(w), uint32(h)) != 0 {
+			return
+		}
 	}
 	var fills vi.Filler
 	buttonPixels.upload(scan, vi.ScanoutWidth, x, y, w, h, fills.Rect)
@@ -394,6 +401,8 @@ func launcherWindowEvent(e vi.Event) {
 			crashSave()
 		}
 		// M137c: the dying window may belong to a dormant space.
+		focused, _ := tabs.Focused()
+		wasTour := focused == id && tabs.tabs[tabs.focus].Bin == welcomeBin
 		_ = closeTabAcrossSpaces(id)
 		if recoverCrash {
 			// The restart runs on the next composite tick, off this
@@ -402,6 +411,10 @@ func launcherWindowEvent(e vi.Event) {
 			crashRestartPending = true
 		}
 		syncHostedFromStrip()
+		// App-side Skip all and Close bypass the seat's close chord.
+		if wasTour && hostedApp != 0 && hostedApp < sessionIDBase && !seatModalFocus() && focusRaise(hostedApp) == 0 {
+			vi.ConsoleLine("gotabwm: welcome return id=" + vi.Itoa64(int64(hostedApp)))
+		}
 	}
 	if !stale {
 		// M97g-F2 (#2080): the released window's binding and pending
