@@ -117,9 +117,9 @@ vgate_run 02 -- \
     --script '$RUN_DIR/script-02.txt' \
     --script2 '$RUN_DIR/script2-02.txt' \
     --script2-after 'gotabwm: win focus' \
-    --input-chords 'ctrl-shift-v' \
+    --input-chords 'ctrl-1,ctrl-shift-v' \
     --input-chords-after 'gotabwm: rail n=2' \
-    --pointer-virtio '40,62,d;200,200;320,240;480,280;900,360,u' \
+    --pointer-virtio '40,84,d;200,222;320,262;480,302;900,382,u' \
     --pointer-virtio-after 'gotabwm: split v' \
     --script3 '$RUN_DIR/script3-02.txt' \
     --script3-after 'gofiles: ready' \

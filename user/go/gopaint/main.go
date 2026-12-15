@@ -643,20 +643,21 @@ func (a *app) handle(ev vi.Event) bool {
 func (a *app) canvasKey(ev vi.Event) bool {
 	if ev.Flags&vi.ModCtrl != 0 {
 		switch ev.Arg1 {
-		case keyCtrlO:
+		case 'o', keyCtrlO:
 			a.startOpen()
 			return true
-		case keyCtrlS:
+		case 's', keyCtrlS:
 			a.openPick(appkit.PickSave)
 			conLine(markerPick + "save")
 			return true
 		}
 		return false
 	}
-	switch ev.Arg1 {
-	case 'q', codeEsc:
+	if ev.Arg0 == 0x29 || ev.Arg1 == codeEsc || ev.Arg1 == 'q' {
 		conLine(markerQuit)
 		a.ta.CloseAndExit(exitQuit)
+	}
+	switch ev.Arg1 {
 	case 'x':
 		return a.export()
 	case 'b':
