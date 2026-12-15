@@ -117,9 +117,17 @@ SAVE_CAPABLE=0
 RESUME=0
 PROVISION_ONLY=0
 DRY_RUN=0
+ORIENT=0
 ROTATE_SECRET=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
+        --help|-h)
+            echo "just orient             Forecast a cold launch without changing the share."
+            echo "just session            Build and launch the desktop."
+            echo "just session --dry-run  Show the build plan and toolchain checks."
+            echo "Options: --save-capable --resume --no-host-int --no-sound --no-net-nat --provision-only --rotate-secret NAME"
+            exit 0 ;;
+        --orient) ORIENT=1 ;;
         --no-host-int)    HOST_INT=0 ;;
         --no-sound)       SOUND=0 ;;
         --no-net-nat)     NET_NAT=0 ;;
@@ -220,7 +228,8 @@ app_status() {  # NAME.ELF -> fresh|stale|missing|nobuilder|unknown (plan rows k
     printf '%s\n' "$APP_PLAN" | awk -v app="${1%.ELF}" '$1 == app { print $2; found=1; exit } END { if (!found) print "unknown" }'
 }
 
-doctor_fail=0
+doctor_fix=""
+doctor() {
 if [ "$SKIP_BUILD" = "1" ]; then
     echo "session: doctor: skipped — VIRELAI_SESSION_SKIP_BUILD=1 reuses the last build"
 else
@@ -228,13 +237,13 @@ else
         echo "session: doctor: zig ok"
     else
         echo "session: doctor: zig MISSING — the guest build needs it (fix: brew install zig)"
-        doctor_fail=1
+        doctor_fix="brew install zig"
     fi
     if command -v swift >/dev/null 2>&1; then
         echo "session: doctor: swift ok"
     else
         echo "session: doctor: swift MISSING — the SPIKE VMRunner needs it (fix: install the Xcode Command Line Tools: xcode-select --install)"
-        doctor_fail=1
+        doctor_fix="${doctor_fix:-xcode-select --install}"
     fi
     # The GOOS=virelai fork matters only when a staged app must (re)build —
     # a warm cache needs no Go toolchain at all. That is the point of the
@@ -254,12 +263,12 @@ else
         else
             echo "session: doctor: go-fork PATCHED BUT UNBUILT — $FORK_DIR/bin/go is missing and $need_build app(s) need a build"
             echo "session: doctor:   fix: just go-toolchain"
-            doctor_fail=1
+            doctor_fix="${doctor_fix:-just go-toolchain}"
         fi
     else
         echo "session: doctor: go-fork MISSING/UNPATCHED at $FORK_DIR — $need_build app(s) need a build"
         echo "session: doctor:   fix: bash tools/go/apply.sh && just go-toolchain"
-        doctor_fail=1
+        doctor_fix="${doctor_fix:-bash tools/go/apply.sh && just go-toolchain}"
     fi
     # mkfs.vlfs is the host-built data-disk formatter (M120a); it needs the
     # stock host `go`, not the fork. Missing stays a warning — the session
@@ -272,6 +281,60 @@ else
         echo "session: doctor: mkfs.vlfs MISSING and no host go to build it (fix: brew install go) — vlfs.img stays unformatted"
     fi
 fi
+
+}
+
+# Only a missing startup file gets a launcher-selected manager.
+new_rc_mode() {
+    if [ "${VIRELAI_SESSION_NO_TABWM:-0}" = 1 ]; then
+        echo wnd
+    elif [ "$1" = 1 ]; then
+        echo default
+    else
+        echo tabwm
+    fi
+}
+
+migrates_share() {
+    [ -z "${VIRELAI_SESSION_SHARE:-}" ] && [ -d "$ROOT/artifacts/session-share" ] &&
+        [ -z "$(ls -A "$SHARE" 2>/dev/null)" ]
+}
+
+planned_app() {
+    local app="$1"
+    [ -s "$SHARE/$app" ] && return 0
+    grep -Fxq "$app" <<< "$GO_APPS" || return 1
+    if [ "$SKIP_BUILD" = 1 ]; then [ -s "$ROOT/.build/go/$app" ]; return; fi
+    [ "$(app_status "$app")" != nobuilder ]
+}
+
+if [ "$ORIENT" = 1 ]; then
+    doctor >/dev/null
+    printf 'Cold launch forecast\nProfile: %s\nShare: %s\n' "$PROFILE" "$SHARE"
+    if migrates_share; then
+        SHARE="$ROOT/artifacts/session-share"
+        echo "Startup files will migrate from $SHARE."
+    fi
+    if [ "$SKIP_BUILD" = 1 ] && { [ ! -x "$RUNNER" ] || [ ! -f "$ROOT/artifacts/disk.img" ]; }; then
+        doctor_fix="unset VIRELAI_SESSION_SKIP_BUILD && just session"
+    fi
+    if ! command -v go >/dev/null; then
+        echo "Manager and workspace unknown: host Go is needed to read settings."
+        echo "Next: brew install go"
+        exit 0
+    fi
+    seat=missing; terminal=missing; staged=0
+    planned_app GOTABWM.ELF && seat=available
+    planned_app GOTERM.ELF && terminal=available
+    if [ "${VIRELAI_SESSION_NO_GOTABWM:-0}" != 1 ] && [ "$seat" = available ] && planned_app GOSH.ELF; then
+        staged=1
+    fi
+    go -C user/go run "$ROOT/tools/go/orient.go" "$ROOT" "$SHARE" "$(new_rc_mode "$staged")" "$seat" "$terminal"
+    if [ -n "$doctor_fix" ]; then echo "Launch blocked. Next: $doctor_fix"
+    else echo "Next: just session"; fi
+    exit 0
+fi
+doctor
 
 if [ "$DRY_RUN" = "1" ]; then
     echo "session: --dry-run — nothing is built, staged, provisioned, or booted"
@@ -313,7 +376,7 @@ if [ "$DRY_RUN" = "1" ]; then
     exit 0
 fi
 
-if [ "$doctor_fail" = "1" ]; then
+if [ -n "$doctor_fix" ]; then
     echo "session: ERROR — the toolchain doctor found a MISSING piece (above). Fix it and rerun; nothing was built or booted." >&2
     echo "session:   to reuse the previous build's output instead: VIRELAI_SESSION_SKIP_BUILD=1 just session" >&2
     exit 1
@@ -352,7 +415,7 @@ if cfg.get("baseImage") != base:
     os.replace(tmp, cfg_path)
 PY
 # One-time migration: a pre-M115c default share moves into the bundle.
-if [ -z "${VIRELAI_SESSION_SHARE:-}" ] && [ -d "$ROOT/artifacts/session-share" ] && [ -z "$(ls -A "$SHARE" 2>/dev/null)" ]; then
+if migrates_share; then
     echo "session: migrating artifacts/session-share into $SHARE"
     cp -R "$ROOT/artifacts/session-share/." "$SHARE/"
 fi
@@ -600,14 +663,15 @@ fi
 # --- 3. the session startup file (only written when absent) -----------------
 RC_FILE="$SHARE/.virelairc"
 if [ ! -f "$RC_FILE" ]; then
-    if [ "${VIRELAI_SESSION_NO_TABWM:-0}" = "1" ]; then
+    mode="$(new_rc_mode "$GO_SEAT_STAGED")"
+    if [ "$mode" = wnd ]; then
         # No seat at all: the classic floating-window WND desktop.
         printf '%s\n' \
             '# VirelaiOS session startup — edit freely. Each line runs at boot.' \
             '# "wnd start" boots the classic floating-window WM and suppresses the' \
             '# boot-default seat. Remove the line to get the Go seat instead.' \
             'wnd start' > "$RC_FILE"
-    elif [ "$GO_SEAT_STAGED" = "1" ]; then
+    elif [ "$mode" = default ]; then
         # M59 (issue #1298): the compiled default is the GO seat, so this file
         # deliberately starts NO manager — the boot default decides. Naming a
         # seat here would override it (the rc runs before the idle autostart).
