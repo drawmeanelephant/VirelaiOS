@@ -2891,7 +2891,8 @@ vgate_run 83 -- \
     --script '$RUN_DIR/script-input.txt' \
     --input-chords 'tab,y' --input-chords-after 'web: dom event.next wait' \
     --input-chords2 'o,u,r' --input-chords2-after 'web: script input id=q rc=0 ops=3' \
-    --script-expect 'web: console live=your' --timeout 180
+    --script-expect-after 'web: console live=your' \
+    --script-expect 'web: script input id=q rc=0 ops=3' --timeout 180
 
 vgate_assert 83 serial-contains 'web: ready'
 vgate_assert 83 serial-contains 'web: dom listener.add ok'

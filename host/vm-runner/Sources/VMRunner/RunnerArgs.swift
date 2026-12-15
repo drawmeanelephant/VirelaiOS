@@ -421,6 +421,7 @@ var scriptPath: String?
 var scriptAfter: String?
 
 var scriptExpect: String?
+var scriptExpectAfter: String?
 
 // Claim 4912: after --script-expect first matches, hold the VM this many
 // seconds (default 1.5 — one 1 Hz guest timer tick plus delivery/tee

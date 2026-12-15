@@ -463,6 +463,14 @@ var scriptPollLastBeat: Date = Date()
 // early-stop failure branch must not outrace it.
 var suspendStopInFlight = false
 
+// Earlier dispatches can print the same receipt. Apply the same ordering
+// rule on normal polls and on both final reads of the serial log.
+func matchesTranscript(_ text: String, _ expected: String, after marker: String?) -> Bool {
+    guard let marker else { return text.contains(expected) }
+    guard let start = text.range(of: marker)?.upperBound else { return false }
+    return text[start...].contains(expected)
+}
+
 func scriptPoll(matchedAt: Date? = nil) {
     var matchedAt = matchedAt
     // An early VM stop ends the run: pass when the expected transcript was
@@ -481,7 +489,7 @@ func scriptPoll(matchedAt: Date? = nil) {
         // old order failed fully-green runs (rc=1, all asserts green) when
         // the stop landed in the inter-poll window.
         let textAtStop = String(decoding: (try? Data(contentsOf: serialURL)) ?? Data(), as: UTF8.self)
-        if matchedAt == nil, let expect = scriptExpect, textAtStop.contains(expect) {
+        if matchedAt == nil, let expect = scriptExpect, matchesTranscript(textAtStop, expect, after: scriptExpectAfter) {
             FileHandle.standardOutput.write(Data("SUCCESS: expected transcript '\(expect)' observed in the serial log (VM ended; log re-read at verdict time, issue #1024).\n".utf8))
             finish(success: true)
             return
@@ -499,7 +507,7 @@ func scriptPoll(matchedAt: Date? = nil) {
     // Lossy decode (fix 1): invalid bytes become U+FFFD, never nil.
     let text = String(decoding: (try? Data(contentsOf: serialURL)) ?? Data(), as: UTF8.self)
     if !text.isEmpty { lastText = text; feedInspector(text) }
-    if matchedAt == nil, let expect = scriptExpect, text.contains(expect) {
+    if matchedAt == nil, let expect = scriptExpect, matchesTranscript(text, expect, after: scriptExpectAfter) {
         // Claim 4912: the kernel prints the exec reap/report lines
         // (`tasks` / `procs <name> exited status=N`) from the shell idle
         // loop, which only wakes on the 1 Hz EL1 timer tick — up to ~1 s
@@ -556,8 +564,8 @@ func scriptPoll(matchedAt: Date? = nil) {
         // A stale-read failure verdict is an observation bug, not gate
         // evidence; the log is the record either way.
         let finalText = String(decoding: (try? Data(contentsOf: serialURL)) ?? Data(), as: UTF8.self)
-        if scriptExpect != nil, finalText.contains(scriptExpect!) {
-            FileHandle.standardOutput.write(Data("SUCCESS: expected transcript '\(scriptExpect!)' observed in the serial log (raced the deadline — log re-read at verdict time, issue #1024).\n".utf8))
+        if let expect = scriptExpect, matchesTranscript(finalText, expect, after: scriptExpectAfter) {
+            FileHandle.standardOutput.write(Data("SUCCESS: expected transcript '\(expect)' observed in the serial log (raced the deadline — log re-read at verdict time, issue #1024).\n".utf8))
             finish(success: true)
             return
         }
