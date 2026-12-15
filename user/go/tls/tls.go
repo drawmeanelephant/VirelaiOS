@@ -46,7 +46,7 @@ func newVITransport(conn *vi.Conn) *viTransport {
 	t := &viTransport{conn: conn}
 	t.st.recv = t.kernelRecv
 	t.st.send = t.kernelSend
-	t.st.peekEOF = t.kernelEOF
+	t.st.readable = t.kernelReadable
 	t.st.buf = make([]byte, streamStashCap)
 	return t
 }
@@ -70,7 +70,7 @@ func (t *viTransport) kernelSend(p []byte) (int, error) {
 	return n, nil
 }
 
-func (t *viTransport) kernelEOF() bool {
+func (t *viTransport) kernelReadable() bool {
 	mask, rc := vi.TCPReady()
 	return rc >= 0 && mask&1 != 0
 }

@@ -37,11 +37,11 @@ const (
 // tcpStream is the bounded accumulator. recv/send are the injected seam
 // (kernel slots on the guest; a fake in host tests).
 type tcpStream struct {
-	recv    func([]byte) (int, error)
-	send    func([]byte) (int, error)
-	peekEOF func() bool
-	buf     []byte
-	n       int
+	recv     func([]byte) (int, error)
+	send     func([]byte) (int, error)
+	readable func() bool
+	buf      []byte
+	n        int
 	// idleLimit > 0: busy-poll this many empty recvs (host tests). 0: guest
 	// wait — drain, then Sleep(1) until the budget or a FIN.
 	idleLimit  int
@@ -132,6 +132,14 @@ func (s *tcpStream) pumpOnce() error {
 			return errStreamTimeout
 		}
 		n, err := s.recv(chunk[:])
+		// Readability can mean either FIN or bytes queued since the empty
+		// poll. Only a receive *after* that signal can distinguish them.
+		if err == nil && n == 0 && s.readable != nil && s.readable() {
+			n, err = s.recv(chunk[:])
+			if err == nil && n == 0 {
+				return errStreamClosed
+			}
+		}
 		if err != nil {
 			return err
 		}
@@ -152,9 +160,6 @@ func (s *tcpStream) pumpOnce() error {
 				return errStreamClosed
 			}
 			continue
-		}
-		if s.peekEOF != nil && s.peekEOF() {
-			return errStreamClosed
 		}
 		if s.nanos() >= deadline || polls >= streamMaxPolls {
 			return errStreamTimeout

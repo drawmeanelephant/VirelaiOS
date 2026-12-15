@@ -17,6 +17,29 @@ type fakeSeam struct {
 	closed    bool
 }
 
+func TestReadableAfterEmptyPoll(t *testing.T) {
+	for _, payload := range []string{"next record", ""} {
+		f := &fakeSeam{chunk: tcpChunkMax}
+		s := streamOf(f)
+		s.idleLimit = 0
+		s.now = func() int64 { return 0 }
+		// The first poll is empty. Data or FIN arrives before the probe.
+		s.readable = func() bool {
+			f.stream = []byte(payload)
+			return true
+		}
+		out := make([]byte, 32)
+		n, err := s.read(out)
+		if payload == "" {
+			if n != 0 || err != errStreamClosed {
+				t.Fatalf("FIN: n=%d err=%v", n, err)
+			}
+		} else if string(out[:n]) != payload || err != nil {
+			t.Fatalf("queued data: got %q err=%v", out[:n], err)
+		}
+	}
+}
+
 func TestExplicitDeadlinePollingDoesNotParkForASchedulerTick(t *testing.T) {
 	prev := vi.SyscallHookForTest()
 	defer vi.SetSyscallHookForTest(prev)

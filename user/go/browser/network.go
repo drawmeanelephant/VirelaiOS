@@ -310,12 +310,13 @@ func (a *app) exchange(p *pooledConn, u webrender.URL, capn int, mainPage bool) 
 				}
 			}
 		} else {
+			// As in loadStep, only an empty drain after readability proves FIN.
+			mask, ready := vi.TCPReady()
 			got, rc := vi.TCPRecv(chunk[:])
 			if rc < 0 {
 				failure = "tcp"
 			} else {
 				n = got
-				mask, ready := vi.TCPReady()
 				eof = n == 0 && ready >= 0 && mask&1 != 0
 			}
 		}
