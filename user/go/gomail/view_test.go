@@ -6,6 +6,7 @@ package main
 
 import (
 	"errors"
+	"reflect"
 	"testing"
 
 	"virelai/vi"
@@ -217,6 +218,69 @@ func TestViewFetchEdgeCases(t *testing.T) {
 	v.fetch()
 	if v.status != "gomail: cache-miss boxes" {
 		t.Fatalf("boxes status %q", v.status)
+	}
+}
+
+func TestDraftSaveRefusal(t *testing.T) {
+	f := swapCache(t)
+	u := &mailUI{}
+	v := &u.v
+	v.composePrefill("reply", actionPrefill{
+		to: []string{"a@fixture.local"}, subject: "Re: test", quote: "> original",
+		extra: []string{"In-Reply-To: <m@fixture.local>"},
+	}, 1)
+	v.comp.field = compFieldBody
+	v.comp.attach = []byte("/host/A.TXT")
+	f.failWrites = map[string]bool{draftSlotPath(1): true}
+	u.key(vi.Event{Arg1: 'Z'})
+	want := draftFromCompose(v.comp)
+	esc := vi.Event{Arg0: 0x29}
+	newDraft := vi.Event{Arg0: 0x11, Flags: vi.ModCtrl}
+	check := func(action string) {
+		t.Helper()
+		if !v.comp.live || v.comp.draftSlot != 1 || v.comp.field != compFieldBody ||
+			!reflect.DeepEqual(draftFromCompose(v.comp), want) || v.status != "gomail: refuse draft publish" {
+			t.Fatalf("%s: compose=%+v status=%q", action, v.comp, v.status)
+		}
+	}
+	u.key(esc)
+	check("Escape")
+	u.key(newDraft)
+	check("New")
+	v.composeStart()
+	check("menu reopen")
+	v.composePrefill("forward", actionPrefill{}, 2)
+	check("forward")
+	f.failWrites = map[string]bool{draftSlotPath(2): true}
+	u.key(newDraft)
+	check("new slot refused")
+
+	f.failWrites = map[string]bool{draftSlotPath(1): true}
+	u.key(vi.Event{Arg1: '!'})
+	want.body = "Z!"
+	f.failWrites = nil
+	u.key(esc)
+	if v.comp.live || f.get("DRAFT-1") != string(encodeDraft(want)) {
+		t.Fatal("retry did not close with the edited bytes")
+	}
+	v.composeStart()
+	if !v.comp.live || !reflect.DeepEqual(draftFromCompose(v.comp), want) {
+		t.Fatalf("reopened %+v", v.comp)
+	}
+	f.failWrites = map[string]bool{draftSlotPath(1): true}
+	v.comp.field = compFieldBody
+	u.key(vi.Event{Arg1: '?'})
+	discard := vi.Event{Arg0: 0x07, Flags: vi.ModCtrl}
+	u.key(discard)
+	u.key(vi.Event{Kind: vi.EvKeyDown, Arg0: keyEnter})
+	if !v.comp.live || string(v.comp.body) != "Z!?" || f.get("DRAFT-1") == "" {
+		t.Fatal("default discard lost the draft")
+	}
+	u.key(discard)
+	u.key(vi.Event{Kind: vi.EvKeyDown, Arg0: keyTab})
+	u.key(vi.Event{Kind: vi.EvKeyDown, Arg0: keyEnter})
+	if v.comp.live || f.get("DRAFT-1") != "" {
+		t.Fatal("confirmed discard kept the draft")
 	}
 }
 

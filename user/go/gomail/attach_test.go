@@ -341,12 +341,11 @@ func TestComposeModelEditAndFields(t *testing.T) {
 	if len(got) != 2 || got[0] != `"a,b"@example.com` || got[1] != "carol@example.com" {
 		t.Fatalf("quoted rcpts %v", got)
 	}
-	// Esc cancels out of the pane.
-	if act := c.composeKey(0x29, 0, false); act != compCancel || c.live {
+	// Esc requests close without giving up the keyboard before save.
+	if act := c.composeKey(0x29, 0, false); act != compCancel || !c.live {
 		t.Fatalf("esc act=%v live=%v", act, c.live)
 	}
 	// Ctrl-S submits.
-	c.live = true
 	if act := c.composeKey(0x16, 's', true); act != compSend {
 		t.Fatalf("ctrl-s %v", act)
 	}

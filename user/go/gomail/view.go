@@ -374,58 +374,55 @@ func (v *mailView) openAttach() {
 // saveCompose publishes the pane's draft after a mutation. A publish refusal
 // is named and the in-memory pane stays editable — persistence failure never
 // eats the composition.
-func (v *mailView) saveCompose() {
-	if v.comp.draftSlot == 0 {
-		return
-	}
-	if err := saveDraft(v.comp); err != nil {
+func (v *mailView) saveCompose(c composeModel) bool {
+	if err := saveDraft(c); err != nil {
 		say(err.Error())
 		v.status = err.Error()
+		return false
 	}
-}
-
-// composeOpen installs one model and publishes its initial state. The draft
-// marker is evidence that close/restart has something durable to reopen.
-func (v *mailView) composeOpen(c composeModel) {
-	v.comp = c
-	v.comp.live = true
-	v.saveCompose()
-	say("gomail: compose")
+	v.status = ""
+	return true
 }
 
 // composeStart opens the most recent saved draft when one exists; otherwise
 // it allocates the first free fixed slot for a blank draft. Capacity and
 // corrupt-slot refusals name themselves instead of opening a draftless pane.
 func (v *mailView) composeStart() {
+	if v.comp.live {
+		v.saveCompose(v.comp)
+		return
+	}
 	if st, ok := latestDraft(); ok {
 		v.comp = composeFromDraft(st.rec, st.slot)
-		v.saveCompose()
 		say("gomail: draft restore " + draftSlotName(st.slot))
 		say("gomail: compose")
 		return
 	}
-	slot, seq, err := allocDraft()
-	if err != nil {
-		say(err.Error())
-		v.status = err.Error()
-		return
-	}
-	v.composeOpen(composeModel{draftSlot: slot, draftSeq: seq})
+	v.composeNew()
 }
 
-// composeNew starts a blank draft in a new slot while preserving the current
-// one. It is the explicit way to hold more than one local draft.
 func (v *mailView) composeNew() {
-	if v.comp.live {
-		v.saveCompose()
+	v.composeOpen(composeModel{})
+}
+
+// Don't replace a live draft until both it and the new slot are durable.
+func (v *mailView) composeOpen(c composeModel) bool {
+	if v.comp.live && !v.saveCompose(v.comp) {
+		return false
 	}
 	slot, seq, err := allocDraft()
 	if err != nil {
 		say(err.Error())
 		v.status = err.Error()
-		return
+		return false
 	}
-	v.composeOpen(composeModel{draftSlot: slot, draftSeq: seq})
+	c.live, c.draftSlot, c.draftSeq = true, slot, seq
+	saved := v.saveCompose(c)
+	if saved || !v.comp.live {
+		v.comp = c
+		say("gomail: compose")
+	}
+	return saved
 }
 
 // composePrefill opens a new draft seeded by the M227a action composition.
@@ -436,21 +433,15 @@ func (v *mailView) composePrefill(verb string, p actionPrefill, seq int) {
 		say(v.status)
 		return
 	}
-	slot, ord, err := allocDraft()
-	if err != nil {
-		say(err.Error())
-		v.status = err.Error()
-		return
-	}
 	c := composeModel{
-		draftSlot:    slot,
-		draftSeq:     ord,
 		to:           []byte(to),
 		subject:      []byte(p.subject),
 		quote:        []byte(p.quote),
 		extraHeaders: append([]string(nil), p.extra...),
 	}
-	v.composeOpen(c)
+	if !v.composeOpen(c) {
+		return
+	}
 	line := "gomail: prefill " + verb + " " + itoa(int64(seq))
 	if len(p.to) != 0 {
 		line += " to=" + strings.Join(p.to, ",")
@@ -701,7 +692,9 @@ func (u *mailUI) pickDone() {
 		say(u.v.status)
 		return
 	}
-	u.v.saveCompose()
+	if !u.v.saveCompose(u.v.comp) {
+		return
+	}
 	say("gomail: pick attach " + res)
 	u.v.status = "gomail: pick attach " + res
 }
@@ -726,8 +719,10 @@ func (u *mailUI) key(ev vi.Event) bool {
 	if v.comp.live {
 		switch v.comp.composeKey(ev.Arg0, ev.Arg1, ev.Flags&vi.ModCtrl != 0) {
 		case compCancel:
-			v.saveCompose()
-			v.status = "gomail: compose closed " + draftSlotName(v.comp.draftSlot)
+			if v.saveCompose(v.comp) {
+				v.comp.live = false
+				v.status = "gomail: compose closed " + draftSlotName(v.comp.draftSlot)
+			}
 			return true
 		case compSend:
 			v.composeSend()
@@ -742,7 +737,7 @@ func (u *mailUI) key(ev vi.Event) bool {
 			u.askDiscardDraft()
 			return true
 		case compEdit:
-			v.saveCompose()
+			v.saveCompose(v.comp)
 			return true
 		}
 		return false
