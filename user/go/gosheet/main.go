@@ -270,7 +270,7 @@ func main() {
 	// bin, so the file lives only in the blob (the gopaint contract).
 	if a.pend == nil && !a.pendBad {
 		if args := vi.Args(); len(args) > 1 {
-			a.openDocument(args[1])
+			a.loadPath(args[1], pickOpenBook)
 		}
 	}
 
@@ -590,16 +590,6 @@ func (a *app) savePicked(path string) {
 	a.saveWorkbook(path)
 }
 
-// openDocument is the dispatch shared by argv and the native open picker:
-// workbook bytes/name decode as ADR 0063; anything else keeps the legacy
-// text/CSV import meaning.
-func (a *app) openDocument(path string) bool {
-	if workbookSniffed(path) {
-		return a.openWorkbookPath(path)
-	}
-	return a.importPath(path)
-}
-
 // pickDone consumes the picker's Result once it closes.
 func (a *app) pickDone() {
 	res, why := a.pick.Result, a.pickWhy
@@ -618,11 +608,7 @@ func (a *app) pickDone() {
 		return
 	}
 	vi.ConsoleLine(markerPick + "open " + res)
-	if why == pickImportCSV {
-		a.importPath(res)
-	} else {
-		a.openDocument(res)
-	}
+	a.loadPath(res, why)
 }
 
 // dialogDone consumes the app-owned confirms. The dirty-open confirm never
@@ -650,13 +636,10 @@ func (a *app) dialogDone() {
 	}
 }
 
-// importPath replaces the sheet with a parsed CSV body. The whole file is
-// refused before a single cell lands when it cannot fit the grid or the
-// store bound — a partial import is never a sheet.
-func (a *app) importPath(path string) bool {
-	b, rc := vi.ReadFileAll(path, vi.MaxFileBytes)
-	if rc < 0 {
-		vi.ConsoleLine(markerImport + "refused read")
+// Validate the whole CSV before replacing the document or recording an edit.
+func (a *app) loadCSV(path string, b []byte, why pickPurpose) bool {
+	if len(b) > vi.MaxFileBytes {
+		vi.ConsoleLine(markerImport + "refused too-large")
 		return false
 	}
 	rows := parseCSV(b)
@@ -682,6 +665,24 @@ func (a *app) importPath(path string) bool {
 		}
 	}
 	ns.recalc()
+	if why == pickImportCSV {
+		a.importSheet(ns)
+	} else {
+		a.sheet = ns
+		a.applyStateView(&sheetState{})
+		a.docPath = ""
+		a.ring = undoRing{}
+		a.setDirty(true)
+	}
+	a.markOn = false
+	a.lastCycle = ""
+	vi.ConsoleLine(markerImport + path + " cells=" +
+		vi.Itoa64(int64(ns.filled())) + " rows=" + vi.Itoa64(int64(len(rows))))
+	a.syncBar()
+	return true
+}
+
+func (a *app) importSheet(ns *Sheet) {
 	// The undo record for a wholesale replace: every address either
 	// sheet fills (the union) restores the old raw, and the column
 	// formats roll back — a fresh sheet is all-general.
@@ -702,12 +703,6 @@ func (a *app) importPath(path string) bool {
 	}
 	a.sheet = ns
 	a.commitUndo(before, fbefore)
-	a.markOn = false
-	a.lastCycle = ""
-	vi.ConsoleLine(markerImport + path + " cells=" +
-		vi.Itoa64(int64(ns.filled())) + " rows=" + vi.Itoa64(int64(len(rows))))
-	a.syncBar()
-	return true
 }
 
 // exportPath writes the used box's display values through the codec.

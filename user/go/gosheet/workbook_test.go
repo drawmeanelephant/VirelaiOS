@@ -472,19 +472,99 @@ func TestWorkbookOpenAtomicAndCorruptRefusal(t *testing.T) {
 	a.docPath = "/host/OLD.SHEET"
 	a.ring.push(undoStep{cells: []cellDiff{{r: refAt(3, 3), raw: ""}}})
 	a.setDirty(true)
-	if a.openWorkbookPath("/host/B.SHEET") {
+	if a.loadPath("/host/B.SHEET", pickOpenBook) {
 		t.Fatal("corrupt workbook opened")
 	}
 	if a.sheet.raw(refAt(3, 3)) != "sentinel" || a.docPath != "/host/OLD.SHEET" || a.ring.depth() != 1 || !a.dirty {
 		t.Fatalf("refusal mutated the document: raw=%q path=%q depth=%d dirty=%v",
 			a.sheet.raw(refAt(3, 3)), a.docPath, a.ring.depth(), a.dirty)
 	}
-	if !a.openWorkbookPath("/host/G.SHEET") {
+	if !a.loadPath("/host/G.SHEET", pickOpenBook) {
 		t.Fatal("valid workbook refused")
 	}
 	assertSheetSame(t, goodApp.sheet, a.sheet)
 	if a.dirty || a.docPath != "/host/G.SHEET" || a.ring.depth() != 0 {
 		t.Fatalf("opened document state dirty=%v path=%q depth=%d", a.dirty, a.docPath, a.ring.depth())
+	}
+}
+
+func TestCSVOpenVersusImport(t *testing.T) {
+	const book, csv = "/host/T.SHEET", "/host/OTHER.CSV"
+	original := workbookFixture(t)
+	enc, _ := encodeWorkbook(original)
+	written := map[string][]byte{}
+	swapWorkbookSeams(t, map[string]*memoryReadFile{
+		book: {data: enc}, csv: {data: []byte("other,2")},
+	}, written, 0)
+	a := newTestApp(newSheet())
+	if !a.loadPath(book, pickOpenBook) {
+		t.Fatal("could not open native fixture")
+	}
+	a.startOpen(pickImportCSV)
+	a.pick.Open, a.pick.Result = false, csv
+	a.pickDone()
+	if a.sheet.raw(refAt(0, 0)) != "other" || a.docPath != book || !a.dirty || a.ring.depth() != 1 || !a.undo() {
+		t.Fatal("Import must be one undoable edit to the workbook")
+	}
+	assertSheetSame(t, original.sheet, a.sheet)
+	a.ring.push(undoStep{cells: []cellDiff{{r: refAt(0, 0)}}})
+	if !a.loadPath(csv, pickOpenBook) || a.sheet.raw(refAt(0, 0)) != "other" {
+		t.Fatal("CSV Open failed")
+	}
+	a.startSave(false)
+	if !a.pick.Open || a.pickWhy != pickSaveBook || a.pick.Input != "" || len(written) != 0 {
+		t.Fatalf("Save did not ask for a new workbook: path=%q writes=%d", a.docPath, len(written))
+	}
+	a.pick.Open, a.pick.Result = false, "cancel"
+	a.pickDone()
+	if a.docPath != "" || !a.dirty || a.undo() || len(written) != 0 {
+		t.Fatal("cancel must leave an unsaved, independent sheet and both files untouched")
+	}
+}
+
+func TestCSVReadBoundary(t *testing.T) {
+	const csv = "/host/LARGE.CSV"
+	data := bytes.Repeat([]byte("x"), vi.MaxFileBytes+1)
+	for _, tc := range []struct {
+		name string
+		size int
+		fail bool
+	}{
+		{"exact", vi.MaxFileBytes, false},
+		{"oversize", vi.MaxFileBytes + 1, false},
+		{"partial", 17, true},
+		{"probe", vi.MaxFileBytes, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			swapWorkbookSeams(t, map[string]*memoryReadFile{csv: {data: data[:tc.size]}}, nil, 0)
+			read := wbReadFile
+			wbReadFile = func(h uint32, buf []byte) (int, int64) {
+				n, rc := read(h, buf[:min(997, len(buf))])
+				if n == 0 && tc.fail {
+					return 0, -5
+				}
+				return n, rc
+			}
+			a := workbookFixture(t)
+			a.docPath = "/host/T.SHEET"
+			a.ring.push(undoStep{cells: []cellDiff{{r: refAt(0, 0), raw: "4"}}})
+			if !tc.fail && tc.size == vi.MaxFileBytes {
+				if !a.loadPath(csv, pickOpenBook) || len(a.sheet.raw(refAt(0, 0))) != vi.MaxFileBytes {
+					t.Fatal("short chunks did not yield the full at-limit CSV")
+				}
+				return
+			}
+			if a.loadPath(csv, pickOpenBook) || a.loadPath(csv, pickImportCSV) {
+				t.Fatal("accepted incomplete CSV")
+			}
+			if a.dirty || a.docPath != "/host/T.SHEET" || a.ring.depth() != 1 {
+				t.Fatal("refusal changed document state")
+			}
+			assertSheetSame(t, workbookFixture(t).sheet, a.sheet)
+			if !a.undo() || a.sheet.raw(refAt(0, 0)) != "4" {
+				t.Fatal("refusal lost undo history")
+			}
+		})
 	}
 }
 
