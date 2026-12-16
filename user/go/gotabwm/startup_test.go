@@ -31,6 +31,38 @@ func TestWelcomeReturnAfterVisitingAnotherTab(t *testing.T) {
 	}
 }
 
+func TestInvitationTargets(t *testing.T) {
+	resetSeatForTest(t)
+	startupTerminal.pid = 22
+	startupTerminalDeclared(22, 4)
+	old := execApp
+	defer func() { execApp = old }()
+	calls := 0
+	execApp = func(bin string, _ ...string) (int64, error) {
+		if bin != welcomeBin {
+			t.Fatal(bin)
+		}
+		calls++
+		return 23, nil
+	}
+	r := invitationRect(1280, 720)
+	tour, dismiss := invitationTargets(r)
+	press := func(x int) { handleRailSashPanePointer(ptrSample{px: uint32(x), py: uint32(r.Y), down: true}) }
+	startupTerminal.missingWelcome = true
+	press(tour.X)
+	startupTerminal.missingWelcome = false
+	press(tour.X + tour.W)
+	press(dismiss.X - 1)
+	if calls != 0 || startupTerminal.invitation.Suppressed() {
+		t.Fatal("inactive target activated")
+	}
+	press(tour.X + tour.W - 1)
+	press(tour.X)
+	if calls != 1 || startupTerminal.invitation.Suppressed() {
+		t.Fatal("tour did not open exactly once without dismissal")
+	}
+}
+
 func TestInvitationOnlyForDeclaredStarter(t *testing.T) {
 	resetSeatForTest(t)
 	startupTerminal.pid = 22
@@ -39,7 +71,7 @@ func TestInvitationOnlyForDeclaredStarter(t *testing.T) {
 	}
 	startupTerminalDeclared(22, 4)
 	r := invitationRect(1280, 720)
-	if r.W == 0 || !handleRailSashPanePointer(ptrSample{px: uint32(r.X + 2), py: uint32(r.Y + 2), down: true}) {
+	if r.W == 0 || !handleRailSashPanePointer(ptrSample{px: uint32(r.X + r.W - 1), py: uint32(r.Y + 2), down: true}) {
 		t.Fatal("missing or unclickable hint")
 	}
 	if invitationRect(1280, 720).W != 0 || startupTerminal.window != 4 {

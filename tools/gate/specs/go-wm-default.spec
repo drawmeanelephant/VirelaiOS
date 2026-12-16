@@ -872,3 +872,15 @@ vgate_assert 31 serial-contains 'gotabwm: session load n=1 mode=restore'
 vgate_assert 31 serial-contains 'gotabwm: session exec GOTERM.ELF'
 vgate_assert 31 serial-absent 'gotabwm: orient hint'
 vgate_assert 31 serial-absent 'gowelcome: open id='
+
+# A deliberate click opens one tour; closing returns input to Terminal.
+vgate_run 32 -- \
+    --screen '$RUN_DIR/screen-32' --cvc-file '$RUN_DIR/terminal-open' \
+    --script '$RUN_DIR/terminal-observe.txt' --script-after 'goterm: prompt' \
+    --pointer-virtio '410,702,d;410,702,u' --pointer-virtio-after 'goterm: prompt' \
+    --input-chords 'esc' --input-chords-after 'gowelcome: ready' \
+    --input-string $'echo returned\n' --input-string-after 'gotabwm: welcome return id=' \
+    --script-expect 'goterm: line echo returned' --script-expect-tail 3 --timeout 90
+vgate_assert 32 serial-exact 'gowelcome: ready' 1
+vgate_assert 32 serial-absent 'gotabwm: orient dismissed'
+vgate_assert 32 serial-exact 'goterm: line echo returned' 1

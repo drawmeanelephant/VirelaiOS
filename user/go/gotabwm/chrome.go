@@ -107,8 +107,16 @@ func chromeTick(scan []byte, ticks uint64) {
 		if r := invitationRect(vi.ScanoutWidth, vi.ScanoutHeight); r.W > 0 {
 			if c := seatCanvas(scan, vi.ScanoutWidth, vi.ScanoutHeight); c != nil {
 				tok := theme.Current
-				seatPlate(c, r, radiusControl, tok.Accent, tok.ChromeBg)
-				seatText(c, r.Inset(1), r.X+chromePad, r.Y+chromePad, seatTextPx, "Tour: type orient    [Dismiss]", tok.Ink)
+				tour, dismiss := invitationTargets(r)
+				label := "Take a tour"
+				if startupTerminal.missingWelcome {
+					label = "Type orient"
+				} else {
+					seatPlate(c, tour, radiusControl, tok.Accent, tok.ChromeBg)
+				}
+				seatText(c, tour.Inset(1), tour.X+chromePad, tour.Y+chromePad, seatTextPx, label, tok.Ink)
+				seatPlate(c, dismiss, radiusControl, tok.Accent, tok.ChromeBg)
+				seatText(c, dismiss.Inset(1), dismiss.X+chromePad, dismiss.Y+chromePad, seatTextPx, "Dismiss", tok.Ink)
 				if !startupTerminal.presented {
 					vi.ConsoleLine("gotabwm: orient hint")
 				}
@@ -137,8 +145,16 @@ func chromeTick(scan []byte, ticks uint64) {
 // the rail cells nor pane geometry move when the tab count changes.
 const godMenuW = 96
 
+func invitationTargets(r widgets.Rect) (widgets.Rect, widgets.Rect) {
+	tour, dismiss := r, r
+	tour.W = 140
+	dismiss.X += 152
+	dismiss.W -= 152
+	return tour, dismiss
+}
+
 func invitationRect(width, height int) widgets.Rect {
-	if startupTerminal.window == 0 || startupTerminal.invitation.Suppressed() {
+	if startupTerminal.window == 0 || startupTerminal.tourOpened || startupTerminal.invitation.Suppressed() {
 		return widgets.Rect{}
 	}
 	x, y, w, h := powerBtnRect(width, height)

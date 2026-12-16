@@ -490,7 +490,7 @@ print("M132b: staged GOCLOCK.ELF (%d bytes) for the reserved-row refusal leg"
 import os, pathlib, shutil
 run = pathlib.Path(os.environ["RUN_DIR"])
 seed = run / "share"
-for name in ("terminal-first", "terminal-close", "terminal-setting", "terminal-missing", "terminal-tour"):
+for name in ("terminal-first", "terminal-close", "terminal-setting", "terminal-missing", "terminal-open", "terminal-tour"):
     dst = run / name
     dst.mkdir()
     for asset in ("APPS.TXT", "GOTABWM.ELF",
