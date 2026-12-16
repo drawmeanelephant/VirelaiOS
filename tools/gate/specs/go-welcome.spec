@@ -106,7 +106,7 @@ vgate_run 02 -- \
     --via-virtio \
     --script '$RUN_DIR/script-02.txt' \
     --script2 '$RUN_DIR/sentinel.txt' --script2-after 'gowelcome: ready' \
-    --input-chords '2,r,r,i,d' \
+    --input-chords '2,1,r,r,i,d' \
     --input-chords-after 'clip: stored 8 bytes' \
     --input-chords2 'a' \
     --input-chords2-after 'clip: sentinel' \
@@ -114,6 +114,8 @@ vgate_run 02 -- \
     --script3-after 'gowelcome: note discarded' \
     --script-expect 'gowelcome OK' --timeout 120
 
+vgate_assert 02 serial-absent 'gowelcome: launch fail GOFILES.ELF'
+vgate_assert 02 serial-absent 'gowelcome: launch GOFILES.ELF'
 vgate_assert 02 serial-contains 'wm: autostart gotabwm (settings wm=gotabwm)'
 vgate_assert 02 serial-contains 'gotabwm: mode live'
 
@@ -125,7 +127,8 @@ vgate_assert 02 serial-contains 'gowelcome: mode try'
 vgate_assert 02 serial-contains 'gowelcome: try 0 armed'
 vgate_assert 02 serial-contains 'gowelcome: ready'
 
-vgate_assert 02 serial-exact 'gowelcome: launch fail GOFILES.ELF' 1
+vgate_assert 02 serial-exact 'gowelcome: unavailable GOFILES.ELF' 1
+vgate_assert 02 serial-exact 'gowelcome: launch fail GOSET.ELF' 1
 vgate_assert 02 serial-count 'gowelcome: check Files unavailable in Apps.' 3
 vgate_assert 02 serial-contains 'gowelcome: note preview'
 vgate_assert 02 serial-contains 'gowelcome: note discarded'

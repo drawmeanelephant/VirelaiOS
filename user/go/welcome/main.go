@@ -195,9 +195,7 @@ func main() {
 	}
 
 	a = &app{ta: ta, m: newTour(tryMode), session: onboarding.Load()}
-	if tryMode || ta.Restored {
-		a.check()
-	}
+	a.check()
 	loop := appkit.NewLoop(a.ta, a.draw, a.handle)
 	loop.SubscribeSetting("theme", func(value string) bool {
 		return theme.Set(value)
@@ -312,7 +310,7 @@ func (a *app) check() {
 // window titles, clipboard contents or raw errors.
 func (a *app) result() string {
 	if a.m.failed != "" {
-		return "Shortcut launch refused."
+		return "The app could not open."
 	}
 	if problem := a.seat.problem(a.m.step); problem != "" {
 		return problem
@@ -327,11 +325,16 @@ func (a *app) note() []string {
 	return []string{"Step: " + practice[a.m.step].name, "Manager: " + string(a.seat.manager), "Result: " + a.result()}
 }
 
+func (a *app) canCopy() bool { return a.ta != nil && a.ta.TabAware && a.seat.primary }
+
 func (a *app) instructions() [5]string {
 	var lines [5]string
 	if a.feedback.open() {
 		copy(lines[:], a.note())
-		lines[3] = "Copy to primary selection. Paste: Shift+Insert."
+		lines[3] = "Primary selection unavailable. Discard to return."
+		if a.canCopy() {
+			lines[3] = "Copy to primary selection. Paste: Shift+Insert."
+		}
 		if a.feedback == noteRefused {
 			lines[4] = "Primary selection unavailable. Copy failed."
 		}
@@ -347,8 +350,8 @@ func (a *app) instructions() [5]string {
 		closeKeys := seatChord("close", chords.Chord{Mods: chords.ModCtrl | chords.ModShift, Usage: chords.UsageW})
 		return [5]string{
 			"1. Press " + a.seat.launcher + " to see Apps.",
-			"2. Type Files. Enter opens a folder list.",
-			"3. " + closeKeys + " closes Files and returns here.",
+			"2. Type " + a.seat.labels[1] + ". Enter opens a folder list.",
+			"3. " + closeKeys + " closes it and returns here.",
 			"Already open? Switch tabs instead of closing it.",
 			"Back here? Choose I tried to continue.",
 		}
@@ -363,12 +366,12 @@ func (a *app) act(which action) bool {
 	if a.m.quit {
 		return false
 	}
-	if which >= retry && a.m.armed() < 0 {
+	if which > retry && a.m.armed() < 0 {
 		return false
 	}
 	switch which {
 	case retry:
-		if a.feedback.open() {
+		if a.feedback.open() || a.m.done {
 			return false
 		}
 		a.feedback = noteIdle
@@ -390,11 +393,11 @@ func (a *app) act(which action) bool {
 		consoleLine("gowelcome: note discarded")
 		return true
 	case copyFeedback:
-		if !a.feedback.open() {
+		if !a.canCopy() || !a.feedback.open() {
 			return false
 		}
 		body := []byte(strings.Join(a.note(), "\n"))
-		if !a.ta.TabAware || !copyNote(uint32(a.ta.Win), body, appName) {
+		if !copyNote(uint32(a.ta.Win), body, appName) {
 			a.feedback = noteRefused
 		} else {
 			a.feedback = noteCopied
@@ -464,6 +467,9 @@ func (a *app) pointer(ev vi.Event) bool {
 	}
 	hit := a.m.launcherAt(a.launchRects(), x, y)
 	for i := range a.buttons {
+		if a.buttons[i].Disabled {
+			continue
+		}
 		if a.buttons[i].Hovered != (i == hit) {
 			a.buttons[i].Hovered = i == hit
 			changed = true
@@ -554,15 +560,20 @@ func (a *app) launch(i int) bool {
 		return false
 	}
 	l := launchers[i]
+	label := a.seat.labels[i]
+	if label == "" {
+		consoleLine("gowelcome: unavailable " + l.bin)
+		return false
+	}
 	a.feedback = noteIdle
 	pid, err := execBin(l.bin)
 	if err != nil || pid <= 0 {
-		a.m.failed = l.bin
+		a.m.failed = label
 		a.m.launched = ""
 		consoleLine(markerLaunchFail + l.bin)
 		return true
 	}
-	a.m.launched = l.bin
+	a.m.launched = label
 	a.m.failed = ""
 	consoleLine(markerLaunch + l.bin)
 	return true
@@ -622,6 +633,14 @@ func (a *app) layout() {
 	}
 
 	rows := gestures()
+	if a.seat.manager != desktop.Go {
+		rows = make([]gesture, len(rows))
+		rows[0] = gesture{"Desktop", "Go desktop gestures unavailable here."}
+	} else if a.seat.launcher == "" {
+		rows[1] = gesture{"Apps", "Shortcut unavailable"}
+	} else {
+		rows[1].keys = a.seat.launcher
+	}
 	if len(a.chips) != len(rows) {
 		a.chips = make([]widgets.Text, len(rows))
 		a.descs = make([]widgets.Text, len(rows))
@@ -656,7 +675,7 @@ func (a *app) layout() {
 
 	a.head = widgets.Text{
 		R:     sc(widgets.Rect{X: pad, Y: 288, W: full, H: 16}),
-		Label: "App shortcuts (some apps may not be installed)",
+		Label: "App shortcuts - N/A: unavailable. R checks again.",
 		Fg:    tok.Muted, Bg: tok.Surface,
 	}
 
@@ -683,7 +702,9 @@ func (a *app) layout() {
 		if a.feedback.open() {
 			// A double-click on I got stuck must not copy the note.
 			set(discard, 0, "Discard (D)")
-			set(copyFeedback, 2, "Copy (C)")
+			if a.canCopy() {
+				set(copyFeedback, 2, "Copy (C)")
+			}
 		} else {
 			set(retry, 0, "Retry (R)")
 			set(stuck, 1, "I got stuck (I)")
@@ -696,10 +717,14 @@ func (a *app) layout() {
 		}
 	}
 	btnW := (full - (len(launchers)-1)*gap) / len(launchers)
-	for i, l := range launchers {
+	for i, label := range a.seat.labels {
+		disabled := label == ""
+		if disabled {
+			label = "N/A"
+		}
 		a.buttons[i] = widgets.Button{
-			R:       sc(widgets.Rect{X: pad + i*(btnW+gap), Y: 308, W: btnW, H: 48}),
-			Label:   l.label,
+			R:     sc(widgets.Rect{X: pad + i*(btnW+gap), Y: 308, W: btnW, H: 48}),
+			Label: vi.Itoa64(int64(i+1)) + " " + label, Disabled: disabled,
 			Hovered: a.buttons[i].Hovered,
 			Pressed: a.buttons[i].Pressed,
 		}

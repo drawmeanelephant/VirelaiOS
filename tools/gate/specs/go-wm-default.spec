@@ -721,10 +721,12 @@ vgate_run 22 -- \
     --input-chords '2' \
     --input-chords-after 'gowelcome: ready' \
     --input-chords2 '4' \
-    --input-chords2-after 'gowelcome: launch fail GOFILES.ELF' \
+    --input-chords2-after 'gowelcome: unavailable GOFILES.ELF' \
     --script-expect 'gowelcome: launch GOTERM.ELF' --script-expect-tail 5 \
     --timeout 300
 
+vgate_assert 22 serial-absent 'gowelcome: launch fail GOFILES.ELF'
+vgate_assert 22 serial-absent 'gowelcome: launch GOFILES.ELF'
 vgate_assert 22 serial-contains 'wm: autostart gotabwm (settings wm=gotabwm)'
 vgate_assert 22 serial-contains 'gotabwm: mode live'
 vgate_assert 22 serial-contains 'exec: loaded GOWELCOME.ELF'
@@ -732,7 +734,7 @@ vgate_assert 22 serial-contains 'gowelcome: open id='
 vgate_assert 22 serial-contains 'gowelcome: declare accepted'
 vgate_assert 22 serial-contains 'gowelcome: present'
 vgate_assert 22 serial-contains 'gowelcome: ready'
-vgate_assert 22 serial-contains 'gowelcome: launch fail GOFILES.ELF'
+vgate_assert 22 serial-contains 'gowelcome: unavailable GOFILES.ELF'
 vgate_assert 22 serial-contains 'gowelcome: launch GOTERM.ELF'
 
 vgate_assert 22 serial-contains 'goterm: open id='
@@ -878,7 +880,7 @@ vgate_run 32 -- \
     --screen '$RUN_DIR/screen-32' --cvc-file '$RUN_DIR/terminal-open' \
     --script '$RUN_DIR/terminal-observe.txt' --script-after 'goterm: prompt' \
     --pointer-virtio '410,702,d;410,702,u' --pointer-virtio-after 'goterm: prompt' \
-    --input-chords 'esc' --input-chords-after 'gowelcome: ready' \
+    --input-chords 'escape' --input-chords-after 'gowelcome: ready' \
     --input-string $'echo returned\n' --input-string-after 'gotabwm: welcome return id=' \
     --script-expect 'goterm: line echo returned' --script-expect-tail 3 --timeout 90
 vgate_assert 32 serial-exact 'gowelcome: ready' 1

@@ -54,7 +54,7 @@ type launcher struct {
 	bin   string
 }
 
-var launchers = []launcher{
+var launchers = [...]launcher{
 	{"Settings", "GOSET.ELF"},
 	{"Files", "GOFILES.ELF"},
 	{"Store", "GOSTORE.ELF"},
@@ -86,9 +86,10 @@ const (
 )
 
 type availability struct {
+	primary  bool
 	manager  desktop.Manager
 	launcher string
-	files    bool
+	labels   [len(launchers)]string
 }
 
 func available(s desktop.Snapshot) availability {
@@ -101,8 +102,14 @@ func available(s desktop.Snapshot) availability {
 		v.manager = desktop.Unknown
 	}
 	for _, app := range s.Apps {
-		if app.Bin == "GOFILES.ELF" && app.Label == "Files" && len(app.Args) == 0 {
-			v.files = true
+		if app.Bin == "GOWELCOME.ELF" && app.Selection == "primary" && v.manager == desktop.Go {
+			v.primary = true
+		}
+		for i, l := range launchers {
+			if app.Bin == l.bin && len(app.Args) == 0 && v.manager != desktop.Unknown && v.manager != desktop.None {
+				v.labels[i] = app.Label
+			}
+
 		}
 	}
 	return v
@@ -115,7 +122,7 @@ func (v availability) problem(step int) string {
 	if step <= 1 && v.launcher == "" {
 		return "Apps shortcut unavailable."
 	}
-	if step == 0 && !v.files {
+	if step == 0 && v.labels[1] == "" {
 		return "Files unavailable in Apps."
 	}
 	return ""

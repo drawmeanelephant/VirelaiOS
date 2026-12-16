@@ -20,7 +20,7 @@ func TestUnrelatedActivityDoesNotAdvance(t *testing.T) {
 	defer func() { execBin = old }()
 	for _, pid := range []int64{-1, 17} {
 		execBin = func(string, ...string) (int64, error) { return pid, nil }
-		a := app{m: newTour(true)}
+		a := app{m: newTour(true), seat: testSeat()}
 		a.key(vi.Event{Kind: vi.EvKeyDown, Arg1: '5'})
 		a.handle(vi.Event{Kind: vi.EvWinBlur})
 		a.handle(vi.Event{Kind: vi.EvWinFocus})
@@ -118,7 +118,7 @@ func TestFootText(t *testing.T) {
 // nothing. The rects come from the same layout the paint used — no
 // duplicated geometry.
 func TestLauncherHitTest(t *testing.T) {
-	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(false)}
+	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(false), seat: testSeat()}
 	a.layout()
 	rects := a.launchRects()
 	if len(rects) != 5 {
@@ -150,7 +150,7 @@ func TestPointerLaunchesThroughExecSeam(t *testing.T) {
 	}
 	defer func() { execBin = old }()
 
-	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(false)}
+	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(false), seat: testSeat()}
 	a.layout()
 	r := a.launchRects()[3] // Terminal
 	// Hover first: no exec, but the hover state repaints.
@@ -164,7 +164,7 @@ func TestPointerLaunchesThroughExecSeam(t *testing.T) {
 	if len(execs) != 1 || execs[0] != "GOTERM.ELF" {
 		t.Fatalf("click exec'd %v, want GOTERM.ELF", execs)
 	}
-	if a.m.launched != "GOTERM.ELF" {
+	if a.m.launched != "Terminal" {
 		t.Fatalf("launched = %q", a.m.launched)
 	}
 	// A click in the dead zone launches nothing.
@@ -190,7 +190,7 @@ func TestKeyLaunchAndQuit(t *testing.T) {
 	}
 	defer func() { execBin = old }()
 
-	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(false)}
+	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(false), seat: testSeat()}
 	a.key(vi.Event{Kind: vi.EvKeyDown, Arg1: '2'})
 	if len(execs) != 1 || execs[0] != "GOFILES.ELF" {
 		t.Fatalf("'2' exec'd %v, want GOFILES.ELF", execs)
@@ -209,7 +209,7 @@ func TestKeyLaunchAndQuit(t *testing.T) {
 // The render leg: the frame's plates land where layout put them, in the
 // theme's own colours, and glyph runs paint ink inside them.
 func TestWelcomeFramePaints(t *testing.T) {
-	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(false)}
+	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(false), seat: testSeat()}
 	c := &draw.BufferCanvas{Pix: make([]uint32, natW*natH), W: natW, H: natH}
 	a.paintCanvas(c)
 
@@ -248,7 +248,7 @@ func TestWelcomeFramePaints(t *testing.T) {
 // Hover repaints the button face — the pointer feedback a one-click
 // launcher owes the user.
 func TestHoverRepaintsButton(t *testing.T) {
-	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(false)}
+	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(false), seat: testSeat()}
 	c := &draw.BufferCanvas{Pix: make([]uint32, natW*natH), W: natW, H: natH}
 	a.paintCanvas(c)
 
@@ -296,7 +296,7 @@ func TestStepWalk(t *testing.T) {
 // the pointer spelling of the arrow keys, over the same laid-out strips
 // the paint produced.
 func TestGestureHitTest(t *testing.T) {
-	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(false)}
+	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(false), seat: testSeat()}
 	a.layout()
 	rects := a.gestureRects()
 	if len(rects) != 5 {
@@ -321,7 +321,7 @@ func TestGestureHitTest(t *testing.T) {
 // Arrow keys walk the tour; a ctrl-modified arrow stays the seat's chord
 // space. Esc and q dismiss without claiming completion.
 func TestKeyStepsAndDismiss(t *testing.T) {
-	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(false)}
+	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(false), seat: testSeat()}
 	if !a.key(vi.Event{Kind: vi.EvKeyDown, Arg0: hidRight}) || a.m.step != 1 {
 		t.Fatalf("right = step %d", a.m.step)
 	}
@@ -381,7 +381,7 @@ func TestTourEnvelope(t *testing.T) {
 // themselves. No blob waiting is a silent fresh start.
 func TestApplyRestored(t *testing.T) {
 	// No stored envelope: nothing to report, nothing applied.
-	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(false)}
+	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(false), seat: testSeat()}
 	if line := a.applyRestored(tour{}, false); line != "" {
 		t.Fatalf("no-restore marker = %q", line)
 	}
@@ -442,7 +442,7 @@ func TestPractice(t *testing.T) {
 	if a.feedback.open() || clipboard != "sentinel" || a.m.armed() != 0 || a.session.Suppressed() {
 		t.Fatal("discard changed state")
 	}
-	seat.Apps = []appcatalog.AppEntry{{Bin: "GOFILES.ELF", Label: "Files"}, {Label: "private"}}
+	seat.Apps = []appcatalog.AppEntry{{Bin: "GOFILES.ELF", Label: "Files"}, {Label: "private"}, {Bin: "GOWELCOME.ELF", Selection: "primary"}}
 	key('r')
 	key('r')
 	if !strings.Contains(a.instructions()[0], "ctrl+space") || !strings.Contains(a.instructions()[2], "return") {
@@ -466,7 +466,7 @@ func TestPreviewPointerAndClipboardRefusal(t *testing.T) {
 	defer func() { copyNote = old }()
 	writes := 0
 	copyNote = func(uint32, []byte, string) bool { writes++; return false }
-	a := app{ta: &tabapp.TabApp{W: 1280, H: 720, TabAware: true}, m: newTour(true)}
+	a := app{ta: &tabapp.TabApp{W: 1280, H: 720, TabAware: true}, m: newTour(true), seat: testSeat()}
 	a.layout()
 	click := func(which action) {
 		r := a.controls[which].R
@@ -729,5 +729,43 @@ func TestDoneScreenPaints(t *testing.T) {
 	}
 	if a.dSub.Label != "4 tried · 2 skipped of 6" {
 		t.Fatalf("counts line = %q", a.dSub.Label)
+	}
+}
+
+func testSeat() availability {
+	s := desktop.Snapshot{Manager: desktop.Go, Launcher: "ctrl+space"}
+	s.Apps = []appcatalog.AppEntry{{Bin: "GOWELCOME.ELF", Selection: "primary"}}
+	for _, l := range launchers {
+		s.Apps = append(s.Apps, appcatalog.AppEntry{Bin: l.bin, Label: l.label})
+	}
+	return available(s)
+}
+func TestShortcutRefresh(t *testing.T) {
+	old, query := execBin, queryDesktop
+	defer func() { execBin, queryDesktop = old, query }()
+	var calls []string
+	execBin = func(bin string, _ ...string) (int64, error) { calls = append(calls, bin); return 7, nil }
+	seat := desktop.Snapshot{Manager: desktop.Unknown}
+	queryDesktop = func() desktop.Snapshot { return seat }
+	a := app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(false)}
+	key := func(k uint32) { a.key(vi.Event{Kind: vi.EvKeyDown, Arg1: k}) }
+	key('r')
+	a.layout()
+	key('2')
+	r := a.launchRects()[1]
+	a.pointer(vi.Event{Kind: vi.EvMouseDown, Flags: vi.BtnLeft, Arg0: uint32(r.X + 2), Arg1: uint32(r.Y + 2)})
+	if !a.buttons[1].Disabled || a.chips[1].Label != "" || a.canCopy() {
+		t.Fatal("unsupported actions offered")
+	}
+	seat = desktop.Snapshot{Manager: desktop.Go, Launcher: "ctrl+space", Apps: []appcatalog.AppEntry{{Bin: "GOFILES.ELF", Label: "Folders"}}}
+	key('r')
+	a.layout()
+	if len(calls) != 0 || a.buttons[1].Label != "2 Folders" || a.canCopy() {
+		t.Fatal(calls, a.buttons[1])
+	}
+	key('1')
+	key('2')
+	if len(calls) != 1 || calls[0] != "GOFILES.ELF" {
+		t.Fatal(calls)
 	}
 }

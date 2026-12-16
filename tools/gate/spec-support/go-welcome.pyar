@@ -1,5 +1,5 @@
 # vgate-python-archive v1
-# unit setup-01 lines=18
+# unit setup-01 lines=20
 import os, shutil, sys
 share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
 for name, how in (("GOWELCOME", "build-gowelcome.sh"),
@@ -18,4 +18,6 @@ shutil.copy(os.path.join(".build", "go", "GOFILES.ELF"),
             os.path.join(os.environ["RUN_DIR"], "files", "GOFILES.ELF"))
 assert not os.path.exists(os.path.join(share, "GOFILES.ELF"))
 open(os.path.join(os.environ["RUN_DIR"], "read", "GOWELCOME.STATE"), "w").write("dismissed")
+# A listed but invalid image exercises a real exec refusal, unlike missing Files.
+open(os.path.join(share, "GOSET.ELF"), "xb").write(b"invalid image")
 # end setup-01
