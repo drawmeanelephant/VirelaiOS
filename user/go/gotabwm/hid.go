@@ -1189,10 +1189,20 @@ func handleWmPointer(e vi.Event) {
 // drag-reorder, hover), and split sashes / pane drops. Returns true when
 // the sample was consumed as seat chrome and must not forward to content.
 func handleRailSashPanePointer(p ptrSample) bool {
-	if invitationRect(vi.ScanoutWidth, vi.ScanoutHeight).Contains(int(p.px), int(p.py)) {
+	if r := invitationRect(vi.ScanoutWidth, vi.ScanoutHeight); r.Contains(int(p.px), int(p.py)) {
 		if p.down {
 			menuGesture = true
-			if startupTerminal.invitation.Remember(onboarding.Dismissed) {
+			tour, dismiss := invitationTargets(r)
+			x, y := int(p.px), int(p.py)
+			if tour.Contains(x, y) && !startupTerminal.missingWelcome {
+				if pid, err := execApp(welcomeBin); err == nil && pid > 0 {
+					startupTerminal.tourOpened = true
+				} else {
+					startupTerminal.missingWelcome = true
+				}
+			} else if !dismiss.Contains(x, y) {
+				return true
+			} else if startupTerminal.invitation.Remember(onboarding.Dismissed) {
 				vi.ConsoleLine("gotabwm: orient dismissed")
 			} else {
 				vi.ConsoleLine("gotabwm: orient dismissed session only")

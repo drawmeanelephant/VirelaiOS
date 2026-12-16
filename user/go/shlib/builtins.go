@@ -10,6 +10,7 @@ import (
 	"virelai/clockfmt"
 	"virelai/desktop"
 	"virelai/mime"
+	"virelai/onboarding"
 	"virelai/outbox"
 	"virelai/settings"
 	"virelai/speech"
@@ -724,7 +725,7 @@ var helpCatalog = map[string]helpEntry{
 	"alias":   {group: "shell", usage: "alias [NAME=VALUE ...]", blurb: "define or list session aliases", notes: "An unquoted head word naming an alias expands before the line runs — `\\name`, 'name' and \"name\" bypass it. Any builtin can be shadowed, including `exit` and `alias` itself."},
 	"unalias": {group: "shell", usage: "unalias NAME...|-a", blurb: "remove aliases (-a clears the table)"},
 	"help":    {group: "shell", usage: "help [CMD|GROUP]", blurb: "the grouped catalog, one verb's usage, or help desktop for current actions"},
-	"orient":  {group: "shell", usage: "orient [start]", blurb: "show this desktop's actions or start the Welcome tour"},
+	"orient":  {group: "shell", usage: "orient [start] | orient dismiss", blurb: "show this desktop's actions or start the Welcome tour"},
 	"history": {group: "shell", usage: "history", blurb: "list this session's submitted lines, oldest first"},
 	"log":     {group: "shell", usage: "log [APP]", blurb: "read one app's bounded log ring, or all app rings"},
 	"monitor": {group: "shell", usage: "monitor", blurb: "hand the console back to the kernel monitor"},
@@ -922,8 +923,16 @@ func bHelp(c *cmdCtx) int {
 }
 
 func bOrient(c *cmdCtx) int {
+	if len(c.args) == 1 && c.args[0] == "dismiss" {
+		session := onboarding.Load()
+		if !session.Suppressed() && !session.Remember(onboarding.Dismissed) {
+			c.out([]byte("Could not save dismissal. Use Dismiss in Terminal.\n"))
+			return 1
+		}
+		return 0
+	}
 	if len(c.args) > 1 || len(c.args) == 1 && c.args[0] != "start" {
-		c.out([]byte("usage: orient [start]\n"))
+		c.out([]byte("usage: orient [start] | orient dismiss\n"))
 		return 2
 	}
 	return orient(c, desktop.Query())

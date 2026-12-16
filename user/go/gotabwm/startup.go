@@ -9,11 +9,12 @@ import (
 const startupTerminalBin = "GOTERM.ELF"
 
 var startupTerminal struct {
-	pid         uint8
-	window      uint32
-	startedTick uint64
-	presented   bool
-	invitation  onboarding.Session
+	pid                        uint8
+	window                     uint32
+	startedTick                uint64
+	presented                  bool
+	tourOpened, missingWelcome bool
+	invitation                 onboarding.Session
 }
 
 func startWorkspace(state sessionLoadState, wm string, file settings.File) bool {
@@ -60,6 +61,7 @@ func startupTerminalDeclared(pid uint8, window uint32) {
 	}
 	if pid == startupTerminal.pid && startupTerminal.window == 0 {
 		startupTerminal.window = window
+		startupTerminal.missingWelcome = !vi.FileExists("/host/" + welcomeBin)
 		return
 	}
 	if window != startupTerminal.window {
@@ -100,6 +102,10 @@ func clearStartupTerminal() {
 }
 
 func startupTerminalTick(ticks uint64) {
+	// The shell may have saved an explicit orient dismiss decision.
+	if startupTerminal.window != 0 && !startupTerminal.invitation.Suppressed() && ticks%60 == 0 {
+		startupTerminal.invitation = onboarding.Load()
+	}
 	if startupTerminal.pid != 0 && startupTerminal.window == 0 &&
 		(ticks-startupTerminal.startedTick >= launchPendingTicks || !procsAlive(startupTerminal.pid)) {
 		startupTerminalLost("no window")
