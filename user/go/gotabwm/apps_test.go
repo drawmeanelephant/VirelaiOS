@@ -270,12 +270,10 @@ func TestSummarizeAppsCountsRowsAndTheHighestVersion(t *testing.T) {
 	if s.Caps == 0 || s.Opens == 0 {
 		t.Fatalf("caps/opens rows = %d/%d: the v2 tail is not being read", s.Caps, s.Opens)
 	}
-	// M124e (#2584): GOEDIT, GOTERM, GOVAULT (M148a #2804 — the vault's
-	// copy publishes the seat selection) and GOREADER (#3996 — page-text
-	// drags publish the selection) are the four selection=primary rows —
-	// pinned like argv so a fifth opt-in is a deliberate edit here.
-	if s.Sel != 4 {
-		t.Fatalf("selection=primary rows = %d want 4 (GOEDIT + GOTERM + GOVAULT + GOREADER)", s.Sel)
+	// Keep primary selection opt-ins deliberate. Welcome publishes only
+	// when the user chooses Copy in the feedback preview.
+	if s.Sel != 5 {
+		t.Fatalf("selection=primary rows = %d want 5 (GOEDIT + GOTERM + GOVAULT + GOREADER + GOWELCOME)", s.Sel)
 	}
 	// #3357: every shipped row names its f-artcraft #1248 icon — a row
 	// that drops icon= is a deliberate edit to this test, like argv.

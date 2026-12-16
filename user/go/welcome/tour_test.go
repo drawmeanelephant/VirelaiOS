@@ -1,16 +1,34 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
+	"virelai/appcatalog"
 	"virelai/art"
 	"virelai/chords"
+	"virelai/desktop"
 	"virelai/draw"
 	"virelai/onboarding"
 	"virelai/tabapp"
 	"virelai/theme"
 	"virelai/vi"
 )
+
+func TestUnrelatedActivityDoesNotAdvance(t *testing.T) {
+	old := execBin
+	defer func() { execBin = old }()
+	for _, pid := range []int64{-1, 17} {
+		execBin = func(string, ...string) (int64, error) { return pid, nil }
+		a := app{m: newTour(true)}
+		a.key(vi.Event{Kind: vi.EvKeyDown, Arg1: '5'})
+		a.handle(vi.Event{Kind: vi.EvWinBlur})
+		a.handle(vi.Event{Kind: vi.EvWinFocus})
+		if a.m.armed() != 0 || a.m.tried != 0 {
+			t.Fatalf("exec %d and focus changes advanced practice: %+v", pid, a.m)
+		}
+	}
+}
 
 // The card's bar: exactly five gestures and the five named launchers.
 func TestTourTables(t *testing.T) {
@@ -82,7 +100,7 @@ func TestFootText(t *testing.T) {
 		t.Fatalf("stepped foot = %q", got)
 	}
 	m.launched = "GOTERM.ELF"
-	if got := m.footText(); got != "started GOTERM.ELF — find its tab on the rail" {
+	if got := m.footText(); got != "Launch requested: GOTERM.ELF" {
 		t.Fatalf("launched foot = %q", got)
 	}
 	m.launched, m.failed = "", "GOSET.ELF"
@@ -342,7 +360,7 @@ func TestTourEnvelope(t *testing.T) {
 		{},                         // short
 		{1, 0, 0},                  // truncated
 		{1, 0, 0, 0, 0},            // trailing byte
-		{3, 0, 0, 0},               // foreign fmtver
+		{4, 0, 0, 0},               // foreign fmtver
 		{1, flagDone | 0x80, 0, 0}, // unknown flag bit
 		{1, 0, 0, 1},               // nonzero reserved
 	} {
@@ -403,127 +421,92 @@ func TestApplyRestored(t *testing.T) {
 	}
 }
 
-// --- #3769: the try-it tour ---------------------------------------------
-
-// The try table: six steps, the DRAG row honestly unobservable, every
-// prompt naming its action.
-func TestTryStepsTable(t *testing.T) {
-	steps := trySteps()
-	if len(steps) != 6 {
-		t.Fatalf("trySteps = %d, want 6", len(steps))
+func TestPractice(t *testing.T) {
+	oldQuery, oldExec, oldCopy := queryDesktop, execBin, copyNote
+	defer func() { queryDesktop, execBin, copyNote = oldQuery, oldExec, oldCopy }()
+	seat := desktop.Snapshot{Manager: desktop.Go, Launcher: "ctrl+space"}
+	queryDesktop = func() desktop.Snapshot { return seat }
+	execBin = func(string, ...string) (int64, error) { t.Fatal("unexpected launch"); return 0, nil }
+	clipboard := "sentinel"
+	copyNote = func(_ uint32, p []byte, _ string) bool { clipboard = string(p); return true }
+	a := app{m: newTour(true), ta: &tabapp.TabApp{TabAware: true}}
+	key := func(k uint32) { a.handle(vi.Event{Kind: vi.EvKeyDown, Arg1: k}) }
+	key('r')
+	key('t')
+	if a.m.armed() != 0 || !strings.Contains(a.instructions()[0], "Files unavailable") {
+		t.Fatal(a.instructions())
 	}
-	for i, s := range steps {
-		if s.prompt == "" {
-			t.Fatalf("try step %d has an empty prompt", i)
+	key('i')
+	key('2')
+	key('d')
+	if a.feedback.open() || clipboard != "sentinel" || a.m.armed() != 0 || a.session.Suppressed() {
+		t.Fatal("discard changed state")
+	}
+	seat.Apps = []appcatalog.AppEntry{{Bin: "GOFILES.ELF", Label: "Files"}, {Label: "private"}}
+	key('r')
+	key('r')
+	if !strings.Contains(a.instructions()[0], "ctrl+space") || !strings.Contains(a.instructions()[2], "return") {
+		t.Fatal(a.instructions())
+	}
+	key('i')
+	key('c')
+	if clipboard != "Step: Apps / Files / return\nManager: GOTABWM\nResult: Files listed; task not verified." {
+		t.Fatal(clipboard)
+	}
+	for range practice {
+		key('t')
+	}
+	if a.m.tried != 6 || a.session.Outcome() != onboarding.Completed {
+		t.Fatal(a.m)
+	}
+}
+
+func TestPreviewPointerAndClipboardRefusal(t *testing.T) {
+	old := copyNote
+	defer func() { copyNote = old }()
+	writes := 0
+	copyNote = func(uint32, []byte, string) bool { writes++; return false }
+	a := app{ta: &tabapp.TabApp{W: 1280, H: 720, TabAware: true}, m: newTour(true)}
+	a.layout()
+	click := func(which action) {
+		r := a.controls[which].R
+		a.handle(vi.Event{Kind: vi.EvMouseDown, Flags: vi.BtnLeft,
+			Arg0: uint32(r.X + r.W/2), Arg1: uint32(r.Y + r.H/2)})
+		a.layout()
+	}
+	click(stuck)
+	click(stuck)
+	if !a.feedback.open() || writes != 0 {
+		t.Fatal("double-click copied or dismissed the preview")
+	}
+	click(copyFeedback)
+	if !a.feedback.open() || writes != 1 || !strings.Contains(a.lines[4].Label, "failed") {
+		t.Fatal("clipboard refusal lost the note or gave no explanation")
+	}
+	click(discard)
+	if a.feedback.open() || writes != 1 || a.m.armed() != 0 {
+		t.Fatal("discard changed the clipboard or task")
+	}
+}
+
+func TestPracticeUnsupported(t *testing.T) {
+	for _, manager := range []desktop.Manager{desktop.Unknown, desktop.Zig, desktop.Wnd, "private"} {
+		a := app{m: newTour(true), seat: available(desktop.Snapshot{Manager: manager})}
+		if a.act(report) || strings.Contains(strings.Join(a.note(), ""), "private") {
+			t.Fatal(a.note())
 		}
-	}
-	if steps[3].want != evNone {
-		t.Fatalf("the rail-drag row pretends to be observable: %v", steps[3].want)
-	}
-	if steps[0].want != evPress || steps[0].row != 5 {
-		t.Fatalf("the press step = %+v, want evPress on the launcher line", steps[0])
-	}
-	for r := 0; r < 5; r++ {
-		if rowStep(r) < 0 {
-			t.Fatalf("gesture row %d owns no try step", r)
-		}
-	}
-}
-
-// Evidence resolves only the armed row and only on the class it asked
-// for; the cursor advances to the next pending row each time.
-func TestTryObserve(t *testing.T) {
-	m := newTour(true)
-	if m.armed() != 0 {
-		t.Fatalf("fresh try tour armed = %d", m.armed())
-	}
-	// A blur while the press row is armed is not its evidence.
-	if _, ok := m.observe(evBlur); ok {
-		t.Fatal("blur resolved the press row")
-	}
-	i, ok := m.observe(evPress)
-	if !ok || i != 0 || m.states[0] != stepDone || m.tried != 1 {
-		t.Fatalf("press = %d %v state %v tried %d", i, ok, m.states[0], m.tried)
-	}
-	if m.armed() != 1 {
-		t.Fatalf("after resolve armed = %d", m.armed())
-	}
-	// A read-mode tour observes nothing.
-	r := newTour(false)
-	if _, ok := r.observe(evBlur); ok {
-		t.Fatal("read mode resolved a try step")
-	}
-}
-
-// The honest paths: Right-skip one row at a time, the evNone row can
-// only ever be skipped, and the last resolve latches the tour done.
-func TestTrySkipWalk(t *testing.T) {
-	m := newTour(true)
-	// Two real blurs, then the skip chain over cycle/drag/palette.
-	m.observe(evPress)
-	m.observe(evBlur)
-	i, ok := m.skip()
-	if !ok || i != 2 || m.states[2] != stepSkipped || m.skipped != 1 {
-		t.Fatalf("skip = %d %v state %v skipped %d", i, ok, m.states[2], m.skipped)
-	}
-	// The drag row is skip-only by declaration: no evidence resolves it.
-	if _, ok := m.observe(evBlur); ok {
-		t.Fatal("the unobservable drag row took blur evidence")
-	}
-	if _, ok := m.observe(evPress); ok {
-		t.Fatal("the unobservable drag row took press evidence")
-	}
-	if i, ok := m.skip(); !ok || i != 3 {
-		t.Fatalf("drag-row skip = %d %v", i, ok)
-	}
-	// Skip the palette row, then the cycle row takes its blur.
-	m.skip()
-	i, ok = m.observe(evBlur)
-	if !ok || i != 5 || !m.done {
-		t.Fatalf("press = %d %v done %v", i, ok, m.done)
-	}
-	if m.tried != 3 || m.skipped != 3 {
-		t.Fatalf("counts tried=%d skipped=%d, want 3/3", m.tried, m.skipped)
-	}
-	if !m.atDone() {
-		t.Fatal("a finished try tour does not show the done screen")
-	}
-}
-
-// The marker vocabulary the spec pins: a blur resolve, the skips, the
-// done line's counts — each line in the order it leaves the console.
-func TestTryMarkers(t *testing.T) {
-	var lines []string
-	old := consoleLine
-	consoleLine = func(s string) { lines = append(lines, s) }
-	defer func() { consoleLine = old }()
-
-	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(true)}
-	a.observeTry(evPress)
-	for range 5 {
 		a.act(skipStep)
-	}
-	want := []string{
-		"gowelcome: try 0 done press",
-		"gowelcome: try 1 armed",
-		"gowelcome: try 1 skip",
-		"gowelcome: try 2 armed",
-		"gowelcome: try 2 skip",
-		"gowelcome: try 3 armed",
-		"gowelcome: try 3 skip",
-		"gowelcome: try 4 armed",
-		"gowelcome: try 4 skip",
-		"gowelcome: try 5 armed",
-		"gowelcome: try 5 skip",
-		"gowelcome: done tried=1 skipped=5",
-	}
-	if len(lines) != len(want) {
-		t.Fatalf("lines = %v", lines)
-	}
-	for i := range want {
-		if lines[i] != want[i] {
-			t.Fatalf("line %d = %q, want %q (all: %v)", i, lines[i], want[i], lines)
+		a.act(closeTour)
+		if !a.m.quit || a.m.tried != 0 || a.m.skipped != 1 {
+			t.Fatal(a.m)
 		}
+	}
+}
+
+func TestOldTryReceiptsAreNotReports(t *testing.T) {
+	st, ok := decodeTourState([]byte{2, flagTry, 3, 0, 1, 2, 1, 0, 0, 0})
+	if !ok || st.armed() != 3 || st.tried != 0 || st.skipped != 1 || st.states[0] != stepUnknown {
+		t.Fatal(st)
 	}
 }
 
@@ -619,18 +602,18 @@ func TestParseMode(t *testing.T) {
 // read blob stays read, foreign flag bits still refuse whole.
 func TestTryEnvelope(t *testing.T) {
 	m := newTour(true)
-	m.observe(evPress)
+	m.report()
 	m.skip()
-	m.observe(evBlur)
+	m.report()
 	m.skip()
 	mid, ok := decodeTourState(m.encode())
 	if !ok || mid.armed() != 4 || mid.tried != 2 || mid.skipped != 2 ||
-		mid.states[0] != stepDone || mid.states[1] != stepSkipped || mid.states[2] != stepDone || mid.states[3] != stepSkipped {
+		mid.states[0] != stepReported || mid.states[1] != stepSkipped || mid.states[2] != stepReported || mid.states[3] != stepSkipped {
 		t.Fatalf("mixed restore = %+v", mid)
 	}
 	m = mid
 	m.skip()
-	m.observe(evBlur)
+	m.report()
 	st, ok := decodeTourState(m.encode())
 	if !ok || st.step != 5 || !st.done || !st.try || st.tried != 3 || st.skipped != 3 {
 		t.Fatalf("try round-trip = %+v ok=%v", st, ok)
@@ -644,14 +627,14 @@ func TestTryEnvelope(t *testing.T) {
 	}
 	// The try clamp bound is the six-row try table, not the five rows.
 	st, ok = decodeTourState([]byte{1, flagTry, 250, 0})
-	if !ok || st.step != len(trySteps())-1 {
+	if !ok || st.step != len(practice)-1 {
 		t.Fatalf("try clamp = %+v ok=%v", st, ok)
 	}
 }
 
 func TestRefuseInconsistentTryProgress(t *testing.T) {
 	m := newTour(true)
-	m.observe(evPress)
+	m.report()
 	m.skip()
 	m.skip()
 	m.skip()
@@ -659,7 +642,7 @@ func TestRefuseInconsistentTryProgress(t *testing.T) {
 		func(b []byte) []byte { return b[:len(b)-1] },
 		func(b []byte) []byte { b[4] = 0xff; return b },
 		func(b []byte) []byte { b[4] = byte(stepPending); return b },
-		func(b []byte) []byte { b[7] = byte(stepDone); return b }, // unobservable drag
+		func(b []byte) []byte { b[7] = byte(stepPending); return b },
 		func(b []byte) []byte { b[8] = byte(stepSkipped); return b },
 	} {
 		b := corrupt(m.encode())
