@@ -45,7 +45,7 @@ WEB.ELF | Web | w | dock=true | v=2 | caps=file,window,timer,net | opens=http,ht
 PULSE.ELF | Pulse | u | dock=true | v=2 | icon=ICONPULS
 GOSH.ELF | Shell | s | dock=false | v=2 | caps=file,process,term | icon=ICONGOSH
 GOHELP.ELF | Help | h | dock=false | v=2 | icon=ICONHELP
-GOWELCOME.ELF | Welcome | ? | dock=false | v=2 | icon=ICONWELC
+GOWELCOME.ELF | Welcome | ? | dock=false | v=2 | selection=primary | icon=ICONWELC
 GOTOP.ELF | Top | p | dock=true | v=2 | icon=ICONTOP
 GOSET.ELF | Settings | g | dock=false | v=2 | caps=file,window,audio | icon=ICONSET
 GOVIEW.ELF | Image Viewer | v | dock=false | v=2 | opens=image | icon=ICONVIEW

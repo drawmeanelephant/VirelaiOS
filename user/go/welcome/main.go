@@ -5,22 +5,15 @@
 // holds the pure model the host tests pin — including the M195b (#3307)
 // appver-1 state envelope, so a seat save/restore mid-tour resumes on the
 // same gesture step instead of restarting the tour.
-//
-// #3769: the bare exec runs the interactive "try it" tour — each row
-// waits for the event the app can honestly observe (a blur for the
-// seat-surface moves, the button's own press for the launcher row) and
-// the done flag paints a completion surface standing the staged
-// MSC_CELB pose. `GOWELCOME.ELF --read` keeps the read-only walk the
-// scripted path types.
-//
-// Every marker below is printed only AFTER its syscall returned, so the
-// seat legs' asserts (go-welcome.spec, go-wm-default) can only pass if
-// the app actually ran.
 package main
 
 import (
+	"strings"
+
 	"virelai/appkit"
 	"virelai/art"
+	"virelai/chords"
+	"virelai/desktop"
 	"virelai/draw"
 	"virelai/onboarding"
 	"virelai/tabapp"
@@ -49,7 +42,7 @@ const (
 	markerOpenErr    = "gowelcome: error open "
 	markerMascot     = "gowelcome: mascot qoi "
 	// The #3769 try-tour vocabulary: the mode this run is in, the armed /
-	// done-evidence / skip line per row, the completion line with this
+	// self-report / skip line per row, the completion line with this
 	// run's observed counts, and the celebrate pose's decode receipt.
 	markerMode       = "gowelcome: mode "
 	markerTry        = "gowelcome: try "
@@ -74,8 +67,10 @@ const (
 // keeps the click -> pid route observable). consoleLine is the marker
 // seam the same tests read back.
 var (
-	execBin     = vi.Exec
-	consoleLine = vi.ConsoleLine
+	queryDesktop = desktop.Query
+	copyNote     = vi.SelPublish
+	execBin      = vi.Exec
+	consoleLine  = vi.ConsoleLine
 )
 
 type action int
@@ -84,10 +79,30 @@ const (
 	skipStep action = iota
 	skipAll
 	closeTour
+	retry
+	stuck
+	report
+	discard
+	copyFeedback
 	actionCount
 )
 
+// Feedback is ephemeral: restoring a tour never reopens or publishes a note.
+type feedbackState uint8
+
+const (
+	noteIdle feedbackState = iota
+	notePreview
+	noteRefused
+	noteCopied
+)
+
+func (s feedbackState) open() bool { return s == notePreview || s == noteRefused }
+
 type app struct {
+	seat     availability
+	feedback feedbackState
+	lines    [5]widgets.Text
 	ta       *tabapp.TabApp
 	m        tour
 	session  onboarding.Session
@@ -180,6 +195,9 @@ func main() {
 	}
 
 	a = &app{ta: ta, m: newTour(tryMode), session: onboarding.Load()}
+	if tryMode || ta.Restored {
+		a.check()
+	}
 	loop := appkit.NewLoop(a.ta, a.draw, a.handle)
 	loop.SubscribeSetting("theme", func(value string) bool {
 		return theme.Set(value)
@@ -204,7 +222,7 @@ func main() {
 		// The mode line reports the flow the blob's say produced — a
 		// try envelope on a reopen resumes interactive whatever argv
 		// asked for — then the armed marker names the step waiting on
-		// evidence (none on a restored done tour: its screen is up).
+		// a response (none on a restored done tour: its screen is up).
 		if a.m.try {
 			consoleLine(markerMode + "try")
 		} else {
@@ -241,42 +259,12 @@ func (a *app) handle(ev vi.Event) bool {
 		return a.key(ev)
 	case vi.EvMouseMove, vi.EvMouseUp, vi.EvMouseDown:
 		return a.pointer(ev)
-	case vi.EvWinBlur:
-		// Focus leaving the window is the observable half of every
-		// "drive the seat" step — the launcher, the palette and a tab
-		// switch all take the keys the same way.
-		return a.observeTry(evBlur)
 	case vi.EvWinFocus:
 		// Focus returned — repaint so the frame the modal covered
 		// re-presents fresh (and an armed row shows it is still waiting).
 		return true
 	}
 	return false
-}
-
-// evidenceName is the marker's word for what was OBSERVED — never the
-// action the row hoped for.
-func evidenceName(ev tryEvidence) string {
-	switch ev {
-	case evBlur:
-		return "blur"
-	case evPress:
-		return "press"
-	}
-	return "none"
-}
-
-// observeTry resolves the armed row when it waited on this evidence
-// class and prints the transition pair — the row's own line first,
-// then the armed/done line it landed on.
-func (a *app) observeTry(ev tryEvidence) bool {
-	i, ok := a.m.observe(ev)
-	if !ok {
-		return false
-	}
-	consoleLine(markerTry + vi.Itoa64(int64(i)) + " done " + evidenceName(ev))
-	a.armMarker()
-	return true
 }
 
 // armMarker reports the landing after a resolve: the next row's armed
@@ -315,11 +303,114 @@ func (a *app) walk() bool {
 	return true
 }
 
+func (a *app) check() {
+	a.seat = available(queryDesktop())
+	consoleLine("gowelcome: check " + a.result())
+}
+
+// Only fixed descriptions reach the note. Do not include catalogue text,
+// window titles, clipboard contents or raw errors.
+func (a *app) result() string {
+	if a.m.failed != "" {
+		return "Shortcut launch refused."
+	}
+	if problem := a.seat.problem(a.m.step); problem != "" {
+		return problem
+	}
+	if a.m.step == 0 {
+		return "Files listed; task not verified."
+	}
+	return "Desktop detected; task not verified."
+}
+
+func (a *app) note() []string {
+	return []string{"Step: " + practice[a.m.step].name, "Manager: " + string(a.seat.manager), "Result: " + a.result()}
+}
+
+func (a *app) instructions() [5]string {
+	var lines [5]string
+	if a.feedback.open() {
+		copy(lines[:], a.note())
+		lines[3] = "Copy to primary selection. Paste: Shift+Insert."
+		if a.feedback == noteRefused {
+			lines[4] = "Primary selection unavailable. Copy failed."
+		}
+		return lines
+	}
+	if a.m.failed != "" || a.seat.problem(a.m.step) != "" {
+		lines[0] = a.result()
+		lines[1] = "Retry to check again, skip this step or close."
+		return lines
+	}
+	row := practice[a.m.step].row
+	if row < 0 {
+		closeKeys := seatChord("close", chords.Chord{Mods: chords.ModCtrl | chords.ModShift, Usage: chords.UsageW})
+		return [5]string{
+			"1. Press " + a.seat.launcher + " to see Apps.",
+			"2. Type Files. Enter opens a folder list.",
+			"3. " + closeKeys + " closes Files and returns here.",
+			"Already open? Switch tabs instead of closing it.",
+			"Back here? Choose I tried to continue.",
+		}
+	}
+	g := gestures()[row]
+	lines[0], lines[1] = g.keys, g.text
+	lines[3] = "Return to Welcome and choose I tried."
+	return lines
+}
+
 func (a *app) act(which action) bool {
 	if a.m.quit {
 		return false
 	}
+	if which >= retry && a.m.armed() < 0 {
+		return false
+	}
 	switch which {
+	case retry:
+		if a.feedback.open() {
+			return false
+		}
+		a.feedback = noteIdle
+		a.m.failed, a.m.launched = "", ""
+		a.check()
+		return true
+	case stuck:
+		if a.feedback.open() {
+			return false
+		}
+		a.feedback = notePreview
+		consoleLine("gowelcome: note preview")
+		return true
+	case discard:
+		if !a.feedback.open() {
+			return false
+		}
+		a.feedback = noteIdle
+		consoleLine("gowelcome: note discarded")
+		return true
+	case copyFeedback:
+		if !a.feedback.open() {
+			return false
+		}
+		body := []byte(strings.Join(a.note(), "\n"))
+		if !a.ta.TabAware || !copyNote(uint32(a.ta.Win), body, appName) {
+			a.feedback = noteRefused
+		} else {
+			a.feedback = noteCopied
+			consoleLine("gowelcome: note copied")
+		}
+		return true
+	case report:
+		if a.feedback.open() || a.seat.problem(a.m.step) != "" || a.m.failed != "" {
+			return false
+		}
+		consoleLine(markerTry + vi.Itoa64(int64(a.m.step)) + " self-reported")
+		a.m.report()
+		a.feedback = noteIdle
+		a.m.launched = ""
+		a.armMarker()
+		return true
 	case closeTour:
 		a.m.quit = true
 		if !a.m.done && !a.session.Suppressed() {
@@ -340,6 +431,8 @@ func (a *app) act(which action) bool {
 			return a.walk()
 		}
 		if i, ok := a.m.skip(); ok {
+			a.feedback = noteIdle
+			a.m.failed, a.m.launched = "", ""
 			consoleLine(markerTry + vi.Itoa64(int64(i)) + " skip")
 			a.armMarker()
 			return true
@@ -366,7 +459,7 @@ func (a *app) pointer(ev vi.Event) bool {
 			b.Hovered, changed = hit, true
 		}
 	}
-	if a.m.atDone() {
+	if a.m.atDone() || a.feedback.open() {
 		return changed
 	}
 	hit := a.m.launcherAt(a.launchRects(), x, y)
@@ -385,7 +478,7 @@ func (a *app) pointer(ev vi.Event) bool {
 		return a.launch(hit) || true
 	}
 	// The click-to-step jump is the read walk's spelling of the arrows —
-	// the try tour's cursor belongs to evidence and skips, so its rows
+	// the try tour's cursor belongs to reports and skips, so its rows
 	// are display-only.
 	if down && !a.m.try {
 		if g := a.m.gestureAt(a.gestureRects(), x, y); g >= 0 && g != a.m.step {
@@ -423,10 +516,20 @@ func (a *app) key(ev vi.Event) bool {
 	case keyEscape:
 		return a.act(closeTour)
 	}
-	if i := digitLaunch(ev.Arg1); i >= 0 && !a.m.atDone() {
+	if i := digitLaunch(ev.Arg1); i >= 0 && !a.m.atDone() && !a.feedback.open() {
 		return a.launch(i)
 	}
 	switch ev.Arg1 {
+	case 'r', 'R':
+		return a.act(retry)
+	case 't', 'T':
+		return a.act(report)
+	case 'i', 'I':
+		return a.act(stuck)
+	case 'd', 'D':
+		return a.act(discard)
+	case 'c', 'C':
+		return a.act(copyFeedback)
 	case 's', 'S':
 		return a.act(skipStep)
 	case 'a', 'A':
@@ -446,28 +549,22 @@ func (a *app) stepMarker() string {
 	return markerStep + vi.Itoa64(int64(a.m.step))
 }
 
-// launch execs one launcher's bin and records the outcome for the status
-// line. The marker prints only after the syscall answered — a refused exec
-// is its own honest line, never a silent no-op. The press itself is the
-// launcher try-step's evidence either way: the step asked for the click,
-// and the exec's own marker already reports what became of it.
 func (a *app) launch(i int) bool {
 	if i < 0 || i >= len(launchers) {
 		return false
 	}
 	l := launchers[i]
+	a.feedback = noteIdle
 	pid, err := execBin(l.bin)
 	if err != nil || pid <= 0 {
 		a.m.failed = l.bin
 		a.m.launched = ""
 		consoleLine(markerLaunchFail + l.bin)
-		a.observeTry(evPress)
 		return true
 	}
 	a.m.launched = l.bin
 	a.m.failed = ""
 	consoleLine(markerLaunch + l.bin)
-	a.observeTry(evPress)
 	return true
 }
 
@@ -507,7 +604,10 @@ func (a *app) layout() {
 	sub := "Five gestures for the first hour"
 	if a.m.try {
 		if i := a.m.armed(); i >= 0 {
-			sub = "try it: " + trySteps()[i].prompt
+			sub = "Self-guided: " + practice[i].name
+			if a.feedback.open() {
+				sub = "Note preview - nothing sent"
+			}
 		}
 	}
 	a.title = widgets.Text{
@@ -530,24 +630,6 @@ func (a *app) layout() {
 	for i, g := range rows {
 		y := 60 + i*37
 		chipFg, chipBg, descFg := tok.OnAccent, tok.Accent, tok.Text
-		if a.m.try && i < len(a.m.states) {
-			// The row's state is its owning step's — execution order
-			// and paint order differ (the press runs first but lights
-			// the launcher line, not gesture row zero).
-			st, j := stepPending, rowStep(i)
-			if j >= 0 {
-				st = a.m.states[j]
-			}
-			switch {
-			case st == stepDone:
-				chipBg = tok.Success
-			case st == stepSkipped || st == stepUnknown:
-				chipFg, chipBg, descFg = tok.Muted, tok.BtnIdle, tok.Muted
-			case j != a.m.step:
-				// pending, not armed yet — dimmed until its turn
-				chipFg, chipBg, descFg = tok.Muted, tok.Surface, tok.Muted
-			}
-		}
 		a.chips[i] = widgets.Text{
 			R:     sc(widgets.Rect{X: pad, Y: y, W: chipW, H: 32}),
 			Label: g.keys,
@@ -561,20 +643,7 @@ func (a *app) layout() {
 	}
 	// The tour's position marker rides the left margin against the row it
 	// is on; its plate is the backdrop colour, so only the glyph shows.
-	// The launcher step (the try table's sixth) has no gesture row — its
-	// marker points at the buttons' own line.
-	cur := a.m.step
-	if cur < 0 {
-		cur = 0
-	}
-	curRow := cur
-	if a.m.try && cur < len(trySteps()) {
-		curRow = trySteps()[cur].row
-	}
-	curY := 60 + curRow*37 + 11
-	if curRow >= len(rows) {
-		curY = 291
-	}
+	curY := 60 + a.m.step*37 + 11
 	a.cur = widgets.Text{
 		R:     sc(widgets.Rect{X: 0, Y: curY, W: pad, H: 10}),
 		Label: ">",
@@ -587,7 +656,7 @@ func (a *app) layout() {
 
 	a.head = widgets.Text{
 		R:     sc(widgets.Rect{X: pad, Y: 288, W: full, H: 16}),
-		Label: "Get started — one click opens it:",
+		Label: "App shortcuts (some apps may not be installed)",
 		Fg:    tok.Muted, Bg: tok.Surface,
 	}
 
@@ -595,12 +664,36 @@ func (a *app) layout() {
 		a.buttons = make([]widgets.Button, len(launchers))
 	}
 	const gap = 8
-	controlW := (full - (int(actionCount)-1)*gap) / int(actionCount)
-	for i, label := range [actionCount]string{skipStep: "Skip step (S)", skipAll: "Skip all (A)", closeTour: "Close (Esc)"} {
+	controlW := (full - 2*gap) / 3
+	for i := range a.controls {
+		a.controls[i].Disabled = true
+	}
+	for i, label := range [...]string{skipStep: "Skip step (S)", skipAll: "Skip all (A)", closeTour: "Close (Esc)"} {
 		b := &a.controls[i]
 		b.R = sc(widgets.Rect{X: pad + i*(controlW+gap), Y: 248, W: controlW, H: 34})
 		b.Label = label
 		b.Disabled = a.m.done && action(i) != closeTour
+	}
+	if a.m.armed() >= 0 {
+		set := func(id action, col int, label string) {
+			b := &a.controls[id]
+			b.R = sc(widgets.Rect{X: pad + col*(controlW+gap), Y: 206, W: controlW, H: 34})
+			b.Label, b.Disabled = label, false
+		}
+		if a.feedback.open() {
+			// A double-click on I got stuck must not copy the note.
+			set(discard, 0, "Discard (D)")
+			set(copyFeedback, 2, "Copy (C)")
+		} else {
+			set(retry, 0, "Retry (R)")
+			set(stuck, 1, "I got stuck (I)")
+			if a.seat.problem(a.m.step) == "" && a.m.failed == "" {
+				set(report, 2, "I tried (T)")
+			}
+		}
+		for i, line := range a.instructions() {
+			a.lines[i] = widgets.Text{R: sc(widgets.Rect{X: pad, Y: 60 + 28*i, W: full, H: 26}), Label: line, Fg: tok.Text, Bg: tok.Surface}
+		}
 	}
 	btnW := (full - (len(launchers)-1)*gap) / len(launchers)
 	for i, l := range launchers {
@@ -617,6 +710,9 @@ func (a *app) layout() {
 		Label: a.m.footText(),
 		Fg:    tok.Muted, Bg: tok.Surface,
 	}
+	if a.feedback == noteCopied {
+		a.foot.Label = "Copied to primary selection. Paste: Shift+Insert."
+	}
 
 	// The done screen's plates — only painted when atDone flips the
 	// surface. The celebrate pose stands centre-top with the verdict
@@ -630,7 +726,7 @@ func (a *app) layout() {
 	if a.m.try {
 		dSub = vi.Itoa64(int64(a.m.tried)) + " tried · " +
 			vi.Itoa64(int64(a.m.skipped)) + " skipped of " +
-			vi.Itoa64(int64(len(trySteps())))
+			vi.Itoa64(int64(len(practice)))
 		if unknown := len(a.m.states) - a.m.tried - a.m.skipped; unknown > 0 && a.m.done {
 			dSub += " · " + vi.Itoa64(int64(unknown)) + " unknown"
 		}
@@ -676,11 +772,22 @@ func (a *app) paintCanvas(cv widgets.Canvas) {
 			draw.BlitScaled(bc, m, a.mascot)
 		}
 	}
-	for i := range a.chips {
-		a.chips[i].Draw(cv)
-		a.descs[i].Draw(cv)
+	if a.m.try {
+		for i := range a.lines {
+			if a.lines[i].Label != "" {
+				a.lines[i].Draw(cv)
+			}
+		}
+		if a.feedback.open() {
+			return
+		}
+	} else {
+		for i := range a.chips {
+			a.chips[i].Draw(cv)
+			a.descs[i].Draw(cv)
+		}
+		a.cur.Draw(cv)
 	}
-	a.cur.Draw(cv)
 	a.head.Draw(cv)
 	for i := range a.buttons {
 		a.buttons[i].Draw(cv)

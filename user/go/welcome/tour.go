@@ -1,20 +1,11 @@
-// Command welcome is GOWELCOME.ELF: the M122b (issue #2571) first-boot
-// welcome tour — five core gestures and one-click launchers on a tabapp
-// canvas. The seat execs it beside GOSH.ELF on a LIVE first boot (the demo
-// choreography owns the strip and would eat it as a second tab; a restored
-// session replays the strip the user left, never adds to it). After first
-// boot the launcher catalogue keeps it reachable.
-//
-// tour.go is the pure model: the gesture and launcher tables, the click /
-// key -> launcher mapping and the status text. It touches no vi calls, so
-// the host tests pin the frame's content and every launch route; main.go
-// owns the tabapp shell, the exec seam and the serial markers.
+// Command welcome offers a self-guided practice tour and a read-only walk.
 package main
 
 import (
 	"strings"
 
 	"virelai/chords"
+	"virelai/desktop"
 )
 
 // gesture is one taught row: the spelling painted on the key chip and a
@@ -71,76 +62,63 @@ var launchers = []launcher{
 	{"Help", "GOHELP.ELF"},
 }
 
-// --- the #3769 "try it" tour -------------------------------------------
-//
-// Try mode (the bare exec's default) turns each gesture row into a step
-// the user performs: the tour arms a row and waits for its evidence —
-// the event the app can honestly observe — before the cursor moves on.
-// `GOWELCOME.ELF --read` keeps the read-only walk the scripted path
-// types, and the envelope's flagTry bit carries the mode through a seat
-// close/reopen so a restored tour resumes in the same flow.
-//
-// What a step can observe is the honest limit: a seat modal (launcher,
-// palette, a rail menu) takes kernel focus exactly the way a tab switch
-// does, so every "drive the seat" row waits on WIN_BLUR and reports
-// just that — the marker names the OBSERVED event, never the action it
-// stood in for. The rail's drag is invisible to the app outright (the
-// strip is seat chrome; no event follows a reorder), so its row is
-// skip-only by declaration, not by a guess. The launcher row's own
-// press is the app's most certain evidence of all.
-type tryEvidence uint8
+// Keep the six cursor positions from #3769. The first now teaches the
+// entire Files round trip: Welcome is behind Apps and Files during it.
+var practice = [...]struct {
+	name string
+	row  int // corresponding gesture, or -1 for the Files walkthrough
+}{
+	{"Apps / Files / return", -1},
+	{"Apps", 1},
+	{"Focus", 0},
+	{"Reorder", 3},
+	{"Palette", 4},
+	{"Cycle", 2},
+}
 
-const (
-	evNone  tryEvidence = iota // no honest observable — skip is the only advance
-	evBlur                     // WIN_BLUR: focus left the window
-	evPress                    // a launcher button's own press edge
-)
-
-// stepState is one try-step's outcome.
 type stepState uint8
 
 const (
-	stepPending stepState = iota
-	stepDone              // its evidence arrived
-	stepSkipped           // the user passed on it — named, never faked
-	stepUnknown           // v1 saved only the cursor
+	stepPending  stepState = iota
+	stepReported           // explicitly marked by the user, not verified by the seat
+	stepSkipped
+	stepUnknown
 )
 
-// tryStep is one "do it yourself" row: the ask painted while it is
-// armed, the evidence class that resolves it, and the painted row it
-// owns — 0..4 name the gesture rows, 5 the launcher line.
-type tryStep struct {
-	prompt string
-	want   tryEvidence
-	row    int
+type availability struct {
+	manager  desktop.Manager
+	launcher string
+	files    bool
 }
 
-// trySteps is the try tour's execution order — the step cursor runs
-// over this table, opening on the launcher press (the one piece of
-// evidence the app sees with complete certainty) and closing on the
-// cycle. The bound rows' spellings ride gestures()' registry lookups
-// so a re-homed chord updates the ask for free.
-func trySteps() []tryStep {
-	g := gestures()
-	return []tryStep{
-		{"click a button below — the apps live in their own tabs", evPress, 5},
-		{"press " + g[1].keys + " — the launcher takes the keys", evBlur, 1},
-		{"click another tab — its rail cell up top takes the focus", evBlur, 0},
-		{"drag a rail tab to reorder — the tour cannot watch the rail", evNone, 3},
-		{"press " + g[4].keys + " — the palette takes the keys", evBlur, 4},
-		{"press " + g[2].keys + " — the focus moves to the next tab", evBlur, 2},
+func available(s desktop.Snapshot) availability {
+	v := availability{manager: s.Manager}
+	switch s.Manager {
+	case desktop.Go:
+		v.launcher = s.Launcher
+	case desktop.Zig, desktop.Wnd, desktop.None:
+	default:
+		v.manager = desktop.Unknown
 	}
-}
-
-// rowStep is row's inverse: the try-step index owning painted row r,
-// or -1 — the launcher line's step has no gesture row to light.
-func rowStep(r int) int {
-	for i, s := range trySteps() {
-		if s.row == r {
-			return i
+	for _, app := range s.Apps {
+		if app.Bin == "GOFILES.ELF" && app.Label == "Files" && len(app.Args) == 0 {
+			v.files = true
 		}
 	}
-	return -1
+	return v
+}
+
+func (v availability) problem(step int) string {
+	if v.manager != desktop.Go {
+		return "This task needs the GOTABWM desktop."
+	}
+	if step <= 1 && v.launcher == "" {
+		return "Apps shortcut unavailable."
+	}
+	if step == 0 && !v.files {
+		return "Files unavailable in Apps."
+	}
+	return ""
 }
 
 // Reaching the end, leaving the window and trying a step are independent.
@@ -162,7 +140,7 @@ type tour struct {
 func newTour(try bool) tour {
 	t := tour{hover: -1, pressed: -1, try: try}
 	if try {
-		t.states = make([]stepState, len(trySteps()))
+		t.states = make([]stepState, len(practice))
 	}
 	return t
 }
@@ -171,7 +149,7 @@ func newTour(try bool) tour {
 // gesture rows on the read-only walk.
 func (t *tour) stepsLen() int {
 	if t.try {
-		return len(trySteps())
+		return len(practice)
 	}
 	return len(gestures())
 }
@@ -184,7 +162,7 @@ func (t *tour) atDone() bool {
 	return t.done && t.step >= t.stepsLen()-1
 }
 
-// armed is the try-step awaiting its evidence: the cursor row while it
+// armed is the try-step awaiting a response: the cursor row while it
 // is pending. -1 in read mode, on a finished tour, or off-table.
 func (t *tour) armed() int {
 	if !t.try || t.done || t.step < 0 || t.step >= len(t.states) {
@@ -210,23 +188,12 @@ func (t *tour) advance() int {
 	return -1
 }
 
-// observe lands evidence on the armed row when that row asked for this
-// event class. ok=true carries the resolved index so the caller can
-// print its marker — the model decides, main reports.
-func (t *tour) observe(ev tryEvidence) (i int, ok bool) {
-	i = t.armed()
-	if i < 0 || ev == evNone || trySteps()[i].want != ev {
-		return -1, false
-	}
-	t.states[i] = stepDone
+func (t *tour) report() {
+	t.states[t.step] = stepReported
 	t.tried++
 	t.advance()
-	return i, true
 }
 
-// skip resolves the armed row WITHOUT evidence — the honest path past a
-// step the user could not perform (or the tour cannot watch, the
-// evNone case). ok=true carries the skipped index for the marker.
 func (t *tour) skip() (i int, ok bool) {
 	i = t.armed()
 	if i < 0 {
@@ -241,7 +208,7 @@ func (t *tour) skip() (i int, ok bool) {
 // next steps the tour one gesture forward; stepping past the last row
 // latches done — the tour ran to its end. The latch is sticky: stepping
 // back to review an earlier row does not un-complete a finished tour.
-// The try tour never walks: its cursor moves only on evidence or a skip.
+// The try tour advances only on an explicit response or a skip.
 func (t *tour) next() bool {
 	if t.try {
 		return false
@@ -310,7 +277,7 @@ func (t *tour) footText() string {
 		return "could not start " + t.failed
 	}
 	if t.launched != "" {
-		return "started " + t.launched + " — find its tab on the rail"
+		return "Launch requested: " + t.launched
 	}
 	if t.done {
 		return "Reopen Welcome from the launcher to replay"
@@ -323,7 +290,7 @@ func (t *tour) footText() string {
 		n = t.stepsLen() - 1
 	}
 	if t.try {
-		return "try " + string(rune('1'+n)) + " of 6 · → skips · a skips all · 1-5 launch · esc closes"
+		return "Retry checks availability without opening a window."
 	}
 	return "step " + string(rune('1'+n)) + " of 5 · arrows walk · 1-5 launch · esc closes"
 }
@@ -336,10 +303,10 @@ func (r rect) contains(x, y int) bool {
 	return x >= r.X && x < r.X+r.W && y >= r.Y && y < r.Y+r.H
 }
 
-// Keep the seat's app tag stable. Payload v2 extends the four-byte
-// version/flags/cursor/reserved header with one byte per try step.
+// Keep the seat's app tag stable. Payload v3 keeps v2's byte per step
+// but records an explicit response instead of a press or blur.
 const (
-	stateFmtVer = 2
+	stateFmtVer = 3
 	stateAppVer = 1
 
 	flagDone        = 1 << 0
@@ -366,7 +333,7 @@ func (t *tour) encode() []byte {
 }
 
 func decodeTourState(b []byte) (tour, bool) {
-	if len(b) < 4 || (b[0] != 1 && b[0] != stateFmtVer) || b[3] != 0 {
+	if len(b) < 4 || (b[0] < 1 || b[0] > stateFmtVer) || b[3] != 0 {
 		return tour{}, false
 	}
 	legacy := b[0] == 1
@@ -396,7 +363,7 @@ func decodeTourState(b []byte) (tour, bool) {
 	if !st.try {
 		return st, true
 	}
-	for i, step := range trySteps() {
+	for i := range practice {
 		past := i < st.step || st.done
 		if legacy {
 			if past {
@@ -405,12 +372,16 @@ func decodeTourState(b []byte) (tour, bool) {
 			continue
 		}
 		s := stepState(b[4+i])
-		if (s != stepPending) != past || s > stepUnknown || (s == stepDone && step.want == evNone) {
+		if (s != stepPending) != past || s > stepUnknown || (b[0] == 2 && s == stepReported && i == 3) {
 			return tour{}, false
+		}
+		// Old press and blur receipts were not user reports.
+		if b[0] == 2 && s == stepReported {
+			s = stepUnknown
 		}
 		st.states[i] = s
 		switch s {
-		case stepDone:
+		case stepReported:
 			st.tried++
 		case stepSkipped:
 			st.skipped++

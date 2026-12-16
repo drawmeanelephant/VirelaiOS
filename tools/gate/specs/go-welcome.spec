@@ -4,7 +4,7 @@
 # Only the read profile starts dismissed. Each TRY profile gets one
 # first-boot instance so the seat routes input to the intended tour.
 
-vgate_name go-welcome "M195b #3307 + #3769: GOWELCOME.ELF — read walk + try-it steps, done screen (MSC_CELB), envelope round-trip"
+vgate_name go-welcome "GOWELCOME.ELF: restore, Files practice, local feedback, skips and Help"
 vgate_share seed
 vgate_runner_flags -Xswiftc -DSPIKE
 
@@ -23,6 +23,21 @@ EOF
 
 vgate_file script-02.txt <<'EOF'
 echo rx-go-welcome-try
+EOF
+
+vgate_file sentinel.txt <<'EOF'
+dui
+clip sentinel
+EOF
+
+vgate_file check-clip.txt <<'EOF'
+dui
+clip
+EOF
+
+vgate_file returned.txt <<'EOF'
+dui
+echo rx-welcome-return
 EOF
 
 vgate_file script3-02.txt <<'EOF'
@@ -84,21 +99,20 @@ vgate_assert 01 serial-contains 'rx-go-welcome-restored'
 vgate_assert 01 serial-absent 'gowelcome: state refused'
 vgate_assert 01 serial-absent 'gotabwm: state drop'
 
-# Avoid Esc: it can race a modal focus grab and quit the app. Terminal geometry: the 512x384
-# canvas scales x2.5/y1.875 into 1280x720; natural (309,308,91,48) -> centre (886,622).
+# No Files binary. Try the Files shortcut, retry availability, discard a
+# preview, then skip all only after the monitor reads the original clipboard.
 vgate_run 02 -- \
     --screen '$RUN_DIR/welcome-try-screen' \
     --via-virtio \
     --script '$RUN_DIR/script-02.txt' \
-    --pointer-virtio '886,622,d;886,622,u' \
-    --pointer-virtio-after 'gowelcome: ready' \
-    --input-chords 'ctrl-space,ctrl-space' \
-    --input-chords-after 'gowelcome: try 1 armed' \
+    --script2 '$RUN_DIR/sentinel.txt' --script2-after 'gowelcome: ready' \
+    --input-chords '2,r,r,i,d' \
+    --input-chords-after 'clip: stored 8 bytes' \
     --input-chords2 'a' \
-    --input-chords2-after 'gotabwm: launcher dismiss' \
-    --script3 '$RUN_DIR/script3-02.txt' \
-    --script3-after 'gowelcome OK' \
-    --script-expect 'rx-go-welcome-done' --timeout 300
+    --input-chords2-after 'clip: sentinel' \
+    --script3 '$RUN_DIR/check-clip.txt' \
+    --script3-after 'gowelcome: note discarded' \
+    --script-expect 'gowelcome OK' --timeout 120
 
 vgate_assert 02 serial-contains 'wm: autostart gotabwm (settings wm=gotabwm)'
 vgate_assert 02 serial-contains 'gotabwm: mode live'
@@ -111,19 +125,25 @@ vgate_assert 02 serial-contains 'gowelcome: mode try'
 vgate_assert 02 serial-contains 'gowelcome: try 0 armed'
 vgate_assert 02 serial-contains 'gowelcome: ready'
 
-vgate_assert 02 serial-contains 'gowelcome: launch fail GOTERM.ELF'
-vgate_assert 02 serial-contains 'gowelcome: try 0 done press'
-vgate_assert 02 serial-contains 'gowelcome: try 1 armed'
-
-vgate_assert 02 serial-contains 'gotabwm: launcher focus sink='
-vgate_assert 02 serial-contains 'gowelcome: try 1 done blur'
-vgate_assert 02 serial-contains 'gotabwm: launcher dismiss'
+vgate_assert 02 serial-exact 'gowelcome: launch fail GOFILES.ELF' 1
+vgate_assert 02 serial-count 'gowelcome: check Files unavailable in Apps.' 3
+vgate_assert 02 serial-contains 'gowelcome: note preview'
+vgate_assert 02 serial-contains 'gowelcome: note discarded'
+vgate_assert 02 serial-contains 'clip: sentinel'
+vgate_assert 02 serial-contains 'gowelcome: open id=3'
+# This isolated boot has four system surfaces, two seat windows and Welcome.
+vgate_assert 02 serial-count 'dui: windows=7 focused=3 ' 2
+vgate_assert 02 serial-count 'visible=1 z=5 owner=2 ws=0 ' 2
+vgate_assert 02 serial-absent 'gowelcome: note copied'
+vgate_assert 02 serial-absent 'gotabwm: sel pub'
+vgate_assert 02 serial-absent 'gowelcome: try 1 armed'
+vgate_assert 02 serial-absent 'gofiles: open'
+vgate_assert 02 serial-absent 'gotabwm: tab close'
 
 vgate_assert 02 serial-contains 'gowelcome: skip all'
 vgate_assert 02 serial-contains 'gowelcome: close'
 vgate_assert 02 serial-absent 'gowelcome: done'
 vgate_assert 02 share-equals GOWELCOME.STATE skipped-all
-vgate_assert 02 serial-contains 'rx-go-welcome-done'
 
 
 # --- run 03: the designed Help button ---
@@ -147,13 +167,13 @@ vgate_assert 03 serial-contains 'gowelcome: mode try'
 vgate_assert 03 serial-contains 'gowelcome: ready'
 
 vgate_assert 03 serial-contains 'gowelcome: launch GOHELP.ELF'
-vgate_assert 03 serial-contains 'gowelcome: try 0 done press'
+vgate_assert 03 serial-absent 'gowelcome: try 1 armed'
 vgate_assert 03 serial-absent 'gowelcome: launch fail'
 
 vgate_assert 03 serial-contains 'gohelp: open id='
 vgate_assert 03 serial-contains 'gohelp: catalog n='
 vgate_assert 03 serial-contains 'gohelp: ready'
-vgate_assert 03 serial-contains 'gowelcome: try 1 done blur'
+vgate_assert 03 serial-absent 'gowelcome: done'
 vgate_assert 03 serial-contains 'rx-go-welcome-help'
 
 # Advancing each step individually reaches the end without claiming success.
@@ -167,3 +187,29 @@ vgate_run 04 -- \
 vgate_assert 04 serial-contains 'gowelcome: try 3 skip'
 vgate_assert 04 serial-contains 'gowelcome: done tried=0 skipped=6'
 vgate_assert 04 serial-contains 'gowelcome: done mascot qoi 64x64'
+
+# Each input batch depends on a receipt from the actual surface. Only
+# Welcome can receive T after Files closes; focus alone never advances it.
+vgate_run 05 -- \
+    --screen '$RUN_DIR/welcome-files-screen' --cvc-file '$RUN_DIR/files' \
+    --via-virtio --script '$RUN_DIR/script-02.txt' \
+    --input-chords 'i,c,ctrl-space,f,i,l,e,s,return' --input-chords-after 'gowelcome: ready' \
+    --input-chords2 'ctrl-shift-w' --input-chords2-after 'gofiles: ready' \
+    --input-string 't' --input-string-after 'gofiles OK' \
+    --script3 '$RUN_DIR/returned.txt' --script3-after 'gowelcome: try 1 armed' \
+    --script-expect 'rx-welcome-return' --timeout 120
+vgate_assert 05 serial-contains 'gowelcome: open id=3'
+vgate_assert 05 serial-contains 'gowelcome: note copied'
+vgate_assert 05 serial-exact 'gotabwm: sel pub id=3 len=85' 1
+vgate_assert 05 serial-contains 'gowelcome: check Files listed; task not verified.'
+vgate_assert 05 serial-contains 'gotabwm: launcher presented'
+vgate_assert 05 serial-contains 'gotabwm: launcher filter q=files'
+vgate_assert 05 serial-contains 'gotabwm: launcher exec GOFILES.ELF'
+vgate_assert 05 serial-exact 'gofiles: present' 1
+vgate_assert 05 serial-contains 'gofiles: open id='
+vgate_assert 05 serial-contains 'gotabwm: tab close id='
+vgate_assert 05 serial-count 'gotabwm: tab focus id=3' 2
+vgate_assert 05 serial-contains 'dui: windows=7 focused=3 '
+vgate_assert 05 serial-contains 'gofiles OK'
+vgate_assert 05 serial-contains 'gowelcome: try 0 self-reported'
+vgate_assert 05 serial-absent 'gowelcome: done'
