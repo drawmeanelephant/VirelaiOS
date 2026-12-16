@@ -87,6 +87,7 @@ package main
 
 import (
 	"virelai/chords"
+	"virelai/onboarding"
 	"virelai/vi"
 )
 
@@ -1188,6 +1189,17 @@ func handleWmPointer(e vi.Event) {
 // drag-reorder, hover), and split sashes / pane drops. Returns true when
 // the sample was consumed as seat chrome and must not forward to content.
 func handleRailSashPanePointer(p ptrSample) bool {
+	if invitationRect(vi.ScanoutWidth, vi.ScanoutHeight).Contains(int(p.px), int(p.py)) {
+		if p.down {
+			menuGesture = true
+			if startupTerminal.invitation.Remember(onboarding.Dismissed) {
+				vi.ConsoleLine("gotabwm: orient dismissed")
+			} else {
+				vi.ConsoleLine("gotabwm: orient dismissed session only")
+			}
+		}
+		return true
+	}
 	if startupTerminal.window != 0 &&
 		!godMenuHit(p.px, p.py, vi.ScanoutWidth, vi.ScanoutHeight) &&
 		!powerBtnHit(p.px, p.py, vi.ScanoutWidth, vi.ScanoutHeight) {

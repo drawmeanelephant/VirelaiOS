@@ -2,8 +2,8 @@
 # detail pages, argv deep-links, truecolour scanout probe, and honest miss behavior.
 # Runs execute directly on the kernel desktop (no seat); native 512x384 window geometry and
 # real HID chords are part of the proof.
-# Marker discipline is load-bearing: frame markers flush only after paint, and teardown waits
-# for the post-detail settle marker so capture cannot race repainting.
+# The detail marker precedes host scanout. Capture on the settled frame;
+# script3's forwarding delay keeps the window open for the screenshot.
 # Run 02 execs the topic deep-link twice: hit lands on detail; miss stays on index with a
 # status-line refusal.
 # exec-order: assert-proven — final script echoes are gated on app settle/exit evidence.
@@ -44,7 +44,7 @@ vgate_run 01 -- \
     --script '$RUN_DIR/script.txt' \
     --input-chords 'l,h,d,return,backspace,backspace,/,d,i,r,e,c,t,o,r,y,escape,j,j,j,return' \
     --input-chords-after 'gohelp: ready' \
-    --screenshot-after 'gohelp: detail echo usage=echo [ARG...]' \
+    --screenshot-after 'gohelp: settled after detail' \
     --script2 '$RUN_DIR/script2.txt' \
     --script2-after 'gohelp: ready' \
     --script3 '$RUN_DIR/script3.txt' \
@@ -60,7 +60,7 @@ vgate_assert 01 serial-contains 'gohelp: painted'
 vgate_assert 01 serial-contains 'gohelp: ready'
 vgate_assert 01 serial-contains 'gohelp: present'
 
-vgate_assert 01 serial-contains 'gohelp: catalog n=62'
+vgate_assert 01 serial-contains 'gohelp: catalog n=63'
 vgate_assert 01 serial-contains 'gohelp: docs n=2'
 
 # The window itself: native rect on the kernel desktop (dui from script2, fired at `gohelp:
@@ -81,7 +81,7 @@ vgate_assert 01 serial-contains 'gohelp: doc GUIDE.TXT bytes=26'
 vgate_assert 01 serial-contains 'gohelp: browse'
 vgate_assert 01 serial-contains 'gohelp: filter on'
 vgate_assert 01 serial-contains 'gohelp: filter directory n=5'
-vgate_assert 01 serial-contains 'gohelp: filter cleared n=62'
+vgate_assert 01 serial-contains 'gohelp: filter cleared n=63'
 
 vgate_assert 01 serial-contains 'gohelp: key d'
 vgate_assert 01 serial-contains 'gohelp: key /'
@@ -138,7 +138,7 @@ vgate_assert 02 serial-contains 'gohelp: browse'
 vgate_assert 02 serial-contains 'gohelp: key backspace'
 
 vgate_assert 02 serial-contains 'gohelp: deeplink miss nosuchtopic'
-vgate_assert 02 serial-count 'gohelp: catalog n=62' 2
+vgate_assert 02 serial-count 'gohelp: catalog n=63' 2
 vgate_assert 02 serial-count 'gohelp: docs n=2' 2
 vgate_assert 02 serial-count 'gohelp: focus alias group=shell' 2
 vgate_assert 02 serial-count 'gohelp: detail ' 1

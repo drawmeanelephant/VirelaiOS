@@ -55,10 +55,8 @@ func hasLine(lines []string, want string) bool {
 func TestBootMarkers(t *testing.T) {
 	m := newModel(64, 23)
 	got := m.drain()
-	// n=62 is the catalog row count (M115d #2463 adds `suspend`; M186d #3181 adds `say`;
-	// card d #3441 adds the QJS.BIN externals row); a catalog change trips this
-	// AND the class-B gate deliberately — both are the drift tripwire for shlib.HelpRows.
-	if !hasLine(got, "gohelp: catalog n=62") {
+	// Pin the catalog including orient here and in the go-help gate to catch drift.
+	if !hasLine(got, "gohelp: catalog n=63") {
 		t.Errorf("boot markers missing catalog count: %v", got)
 	}
 	if !hasLine(got, "gohelp: docs n=0") {
@@ -157,7 +155,7 @@ func TestFilterFlow(t *testing.T) {
 		t.Errorf("filter ec name hits lead with %v, want echo,secrets,exec", names[:3])
 	}
 	got = key(&m, kEsc)
-	if !hasLine(got, "gohelp: filter cleared n=62") {
+	if !hasLine(got, "gohelp: filter cleared n=63") {
 		t.Errorf("escape did not clear the filter: %v", got)
 	}
 	if m.filter != "" || m.filtering {

@@ -83,6 +83,9 @@ type Tab struct {
 	Title  string
 	Bin    string // .tabs v2 executable; empty when the owner could not be resolved
 	Pinned bool   // FlagPinned (0x01); pinned tabs sit at the left of the rail
+	// A tour may visit other tabs before it exits. Bind the return target
+	// to the live caller, not a reusable window ID or the latest MRU pick.
+	welcomeCaller uint64
 	// Keep history inside Tab so it follows reorders and closes without
 	// a parallel index. Fixed arrays avoid per-entry allocation.
 	navHist  [navHistMax][navPathMax]byte
@@ -194,10 +197,10 @@ const (
 	// Report sash centres in scanout pixels after both SET_WINDOW calls.
 	MarkerSash = "gotabwm: sash "
 	// Navigation RPCs (kinds 9 and 10) and history steps are silent on no-ops.
-	MarkerNavDeclare = "gotabwm: nav declare id="
-	MarkerNavPoll    = "gotabwm: nav poll id="
-	MarkerNavBack    = "gotabwm: nav back id="
-	MarkerNavForward = "gotabwm: nav forward id="
+	MarkerNavDeclare   = "gotabwm: nav declare id="
+	MarkerNavPoll      = "gotabwm: nav poll id="
+	MarkerNavBack      = "gotabwm: nav back id="
+	MarkerNavForward   = "gotabwm: nav forward id="
 	MarkerStateAsk     = "gotabwm: state ask id="
 	MarkerStateSave    = "gotabwm: state save id="
 	MarkerStateRestore = "gotabwm: state restore id="
@@ -206,7 +209,7 @@ const (
 	MarkerZoomOff      = "gotabwm: zoom off"
 	MarkerPaneDrop     = "gotabwm: pane drop "
 	MarkerFocusRestore = "gotabwm: focus restore "
-	MarkerRailBadge = "gotabwm: rail badge "
+	MarkerRailBadge    = "gotabwm: rail badge "
 	// MarkerRailIcons latches the first rail paint that put a staged
 	// raster icon on a cell — the icon= seam's running-set half.
 	MarkerRailIcons = "gotabwm: rail icons n="
@@ -419,6 +422,9 @@ func (s *TabStrip) openTab(id uint32, title, bin string) bool {
 	// a window id reused from a dead app must not inherit its rows.
 	s.tabs[s.count] = Tab{ID: id, Title: title, Bin: bin,
 		notifySeen: notifyCenterNextID}
+	if caller, ok := s.Focused(); bin == welcomeBin && ok && caller < uint32(len(rpcBindings)) {
+		s.tabs[s.count].welcomeCaller = rpcBindings[caller].token
+	}
 	if s.count == 0 {
 		s.focus = 0
 		s.mruNote(id)
@@ -586,6 +592,8 @@ func (s *TabStrip) CloseTab(id uint32) bool {
 	if i < 0 {
 		return false
 	}
+	caller := s.tabs[i].welcomeCaller
+	returnToCaller := i == s.focus && caller != 0
 	// Record the tab before shifting it out, regardless of the close path.
 	s.recordClosed(s.tabs[i])
 	// A later window reusing this ID must not receive the old navigation target.
@@ -607,6 +615,14 @@ func (s *TabStrip) CloseTab(id uint32) bool {
 	}
 	s.mruDrop(id)
 	s.fixupAfterDetach(i)
+	if returnToCaller {
+		for _, tab := range s.tabs[:s.count] {
+			if tab.ID < uint32(len(rpcBindings)) && rpcBindings[tab.ID].token == caller {
+				s.FocusTab(tab.ID)
+				break
+			}
+		}
+	}
 	return true
 }
 

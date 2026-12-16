@@ -101,8 +101,9 @@ type stepState uint8
 
 const (
 	stepPending stepState = iota
-	stepDone               // its evidence arrived
-	stepSkipped            // the user passed on it — named, never faked
+	stepDone              // its evidence arrived
+	stepSkipped           // the user passed on it — named, never faked
+	stepUnknown           // v1 saved only the cursor
 )
 
 // tryStep is one "do it yourself" row: the ask painted while it is
@@ -142,22 +143,20 @@ func rowStep(r int) int {
 	return -1
 }
 
-// tour is the frame's state: the gesture step the tour is teaching, the
-// done latch (walked to the end or dismissed — a restore never restarts a
-// finished tour), the launcher hover/press for the pointer, the quit latch
-// for Esc/q, and the last launch outcome the status line echoes.
+// Reaching the end, leaving the window and trying a step are independent.
 type tour struct {
-	step     int         // cursor: gesture row in read mode, armed try-step in try mode
-	done     bool        // completed or dismissed — the envelope's terminal flag
-	try      bool        // #3769: the interactive tour vs the read-only walk
-	states   []stepState // per try-step outcome; nil in read mode
-	tried    int         // try-steps this run saw real evidence for
-	skipped  int         // try-steps this run skipped past
-	hover    int         // launcher index under the pointer; -1 when none
-	pressed  int         // launcher index held on a left press; -1 when none
-	launched string      // last bin the tour successfully started
-	failed   string      // last bin the exec refused
-	quit     bool
+	step        int         // cursor: gesture row in read mode, armed try-step in try mode
+	done        bool        // reached the end, possibly with skips
+	try         bool        // #3769: the interactive tour vs the read-only walk
+	states      []stepState // per try-step outcome; nil in read mode
+	tried       int
+	skipped     int
+	readSkipped bool
+	hover       int    // launcher index under the pointer; -1 when none
+	pressed     int    // launcher index held on a left press; -1 when none
+	launched    string // last bin the tour successfully started
+	failed      string // last bin the exec refused
+	quit        bool
 }
 
 func newTour(try bool) tour {
@@ -216,7 +215,7 @@ func (t *tour) advance() int {
 // print its marker — the model decides, main reports.
 func (t *tour) observe(ev tryEvidence) (i int, ok bool) {
 	i = t.armed()
-	if i < 0 || trySteps()[i].want != ev {
+	if i < 0 || ev == evNone || trySteps()[i].want != ev {
 		return -1, false
 	}
 	t.states[i] = stepDone
@@ -314,7 +313,7 @@ func (t *tour) footText() string {
 		return "started " + t.launched + " — find its tab on the rail"
 	}
 	if t.done {
-		return "tour complete — esc closes · reopen from the launcher"
+		return "Reopen Welcome from the launcher to replay"
 	}
 	n := t.step
 	if n < 0 {
@@ -337,49 +336,17 @@ func (r rect) contains(x, y int) bool {
 	return x >= r.X && x < r.X+r.W && y >= r.Y && y < r.Y+r.H
 }
 
-// --- the M195b (#3307) appver-1 state envelope -----------------------------
-//
-// The tour's half of the M125a (#2586) seat-mediated save/restore
-// protocol — the same shape NOTE's state.go and GOCALC's envelope keep:
-// the seat stores the blob verbatim on the tab's session row (kind-20
-// save, kind-21 restore) and hands it back on a reopen, so a seat
-// save/restore mid-tour resumes on the same step instead of restarting
-// the tour from gesture one. The seat owns the lifecycle; the tour owns
-// the format:
-//
-//	u8 fmtVer (=stateFmtVer) — the blob's own version byte; also the
-//	   Config's StateVersion, so the envelope's appver and the payload
-//	   agree (a stale serialization is refused twice over)
-//	u8 flags — bit 0: done — the tour walked to its last gesture or was
-//	   dismissed; a restored done flag never re-runs a finished tour.
-//	   bit 1: try (#3769) — the session was the interactive tour; a
-//	   reopen resumes it rather than degrading to the read walk
-//	u8 step  — the gesture row the tour was teaching
-//	u8 reserved (=0)
-//
-// Decode is total: a wrong length, a foreign fmtVer, unknown flag bits or
-// a nonzero reserved byte refuses the WHOLE blob — a torn handoff can
-// never land half-applied. The step value itself clamps into range, the
-// GOTOP rule: a stale-but-well-formed blob degrades to the nearest live
-// row rather than refusing the session.
-
+// Keep the seat's app tag stable. Payload v2 extends the four-byte
+// version/flags/cursor/reserved header with one byte per try step.
 const (
-	stateFmtVer = 1
+	stateFmtVer = 2
 	stateAppVer = 1
 
-	flagDone = 1 << 0
-	flagTry  = 1 << 1
+	flagDone        = 1 << 0
+	flagTry         = 1 << 1
+	flagReadSkipped = 1 << 2
 )
 
-// tourState is one decoded session blob.
-type tourState struct {
-	step int
-	done bool
-	try  bool
-}
-
-// encode serializes the tour's durable state. Bounded by construction:
-// four bytes, forever under the seat's 64 KiB cap.
 func (t *tour) encode() []byte {
 	var flags byte
 	if t.done {
@@ -388,32 +355,66 @@ func (t *tour) encode() []byte {
 	if t.try {
 		flags |= flagTry
 	}
-	return []byte{stateFmtVer, flags, byte(t.step), 0}
+	if t.readSkipped {
+		flags |= flagReadSkipped
+	}
+	b := []byte{stateFmtVer, flags, byte(t.step), 0}
+	for _, s := range t.states {
+		b = append(b, byte(s))
+	}
+	return b
 }
 
-// decodeTourState is encode's strict inverse. ok=false means stale or
-// foreign — refused whole, never half-applied; the caller names the
-// refusal. The step byte clamps into the live table's range — six try
-// rows when the blob says try, five gesture rows on the read walk — so
-// a stale-but-well-formed blob degrades to the nearest live row instead
-// of refusing the session.
-func decodeTourState(b []byte) (tourState, bool) {
-	var st tourState
-	if len(b) != 4 || b[0] != stateFmtVer {
-		return st, false
+func decodeTourState(b []byte) (tour, bool) {
+	if len(b) < 4 || (b[0] != 1 && b[0] != stateFmtVer) || b[3] != 0 {
+		return tour{}, false
 	}
-	if b[1]&^(flagDone|flagTry) != 0 || b[3] != 0 {
-		return st, false
+	legacy := b[0] == 1
+	st := newTour(b[1]&flagTry != 0)
+	flags, size := byte(flagDone|flagTry), 4
+	if !legacy {
+		size += len(st.states)
+		if !st.try {
+			flags |= flagReadSkipped
+		}
+	}
+	if len(b) != size || b[1]&^flags != 0 {
+		return tour{}, false
 	}
 	st.done = b[1]&flagDone != 0
-	st.try = b[1]&flagTry != 0
+	st.readSkipped = b[1]&flagReadSkipped != 0
 	st.step = int(b[2])
-	limit := len(gestures())
-	if st.try {
-		limit = len(trySteps())
+	last := st.stepsLen() - 1
+	if legacy {
+		st.step = min(st.step, last)
+		if st.try && st.done {
+			st.step = last
+		}
+	} else if st.step > last || (st.try && st.done && st.step != last) {
+		return tour{}, false
 	}
-	if st.step >= limit {
-		st.step = limit - 1
+	if !st.try {
+		return st, true
+	}
+	for i, step := range trySteps() {
+		past := i < st.step || st.done
+		if legacy {
+			if past {
+				st.states[i] = stepUnknown
+			}
+			continue
+		}
+		s := stepState(b[4+i])
+		if (s != stepPending) != past || s > stepUnknown || (s == stepDone && step.want == evNone) {
+			return tour{}, false
+		}
+		st.states[i] = s
+		switch s {
+		case stepDone:
+			st.tried++
+		case stepSkipped:
+			st.skipped++
+		}
 	}
 	return st, true
 }

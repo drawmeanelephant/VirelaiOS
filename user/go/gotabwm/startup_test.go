@@ -7,6 +7,46 @@ import (
 	"virelai/vi"
 )
 
+func TestWelcomeReturnAfterVisitingAnotherTab(t *testing.T) {
+	for _, reused := range []bool{false, true} {
+		resetSeatForTest(t)
+		tabs.OpenTab(4, "Term")
+		rpcBindings[4] = rpcBinding{pid: 22, token: 1}
+		tabs.openTab(5, "Welcome", welcomeBin)
+		tabs.FocusTab(5)
+		tabs.OpenTab(6, "Help")
+		tabs.FocusTab(6)
+		tabs.FocusTab(5)
+		want := uint32(4)
+		if reused {
+			tabs.CloseTab(4)
+			tabs.OpenTab(4, "Replacement")
+			rpcBindings[4] = rpcBinding{pid: 23, token: 2}
+			want = 6
+		}
+		tabs.CloseTab(5)
+		if got, ok := tabs.Focused(); !ok || got != want {
+			t.Fatalf("focus after tour = %d, want %d (reused=%v)", got, want, reused)
+		}
+	}
+}
+
+func TestInvitationOnlyForDeclaredStarter(t *testing.T) {
+	resetSeatForTest(t)
+	startupTerminal.pid = 22
+	if invitationRect(1280, 720).W != 0 {
+		t.Fatal("offered on launch alone")
+	}
+	startupTerminalDeclared(22, 4)
+	r := invitationRect(1280, 720)
+	if r.W == 0 || !handleRailSashPanePointer(ptrSample{px: uint32(r.X + 2), py: uint32(r.Y + 2), down: true}) {
+		t.Fatal("missing or unclickable hint")
+	}
+	if invitationRect(1280, 720).W != 0 || startupTerminal.window != 4 {
+		t.Fatal("dismissal did not leave a quiet startup Terminal")
+	}
+}
+
 func TestStartupTerminalWritesSessionOnlyWhenEnteringDesktop(t *testing.T) {
 	resetSeatForTest(t)
 	_, restoreRects := rectRecorder()

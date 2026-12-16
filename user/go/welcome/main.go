@@ -22,6 +22,7 @@ import (
 	"virelai/appkit"
 	"virelai/art"
 	"virelai/draw"
+	"virelai/onboarding"
 	"virelai/tabapp"
 	"virelai/theme"
 	"virelai/vi"
@@ -77,21 +78,32 @@ var (
 	consoleLine = vi.ConsoleLine
 )
 
+type action int
+
+const (
+	skipStep action = iota
+	skipAll
+	closeTour
+	actionCount
+)
+
 type app struct {
-	ta      *tabapp.TabApp
-	m       tour
-	title   widgets.Text
-	sub     widgets.Text
-	cur     widgets.Text
-	chips   []widgets.Text
-	descs   []widgets.Text
-	head    widgets.Text
-	buttons []widgets.Button
-	foot    widgets.Text
-	mascot  widgets.Rect
-	dTitle  widgets.Text
-	dSub    widgets.Text
-	dMascot widgets.Rect
+	ta       *tabapp.TabApp
+	m        tour
+	session  onboarding.Session
+	controls [actionCount]widgets.Button
+	title    widgets.Text
+	sub      widgets.Text
+	cur      widgets.Text
+	chips    []widgets.Text
+	descs    []widgets.Text
+	head     widgets.Text
+	buttons  []widgets.Button
+	foot     widgets.Text
+	mascot   widgets.Rect
+	dTitle   widgets.Text
+	dSub     widgets.Text
+	dMascot  widgets.Rect
 }
 
 // doneMascotShown latches the one-shot decode receipt for the staged
@@ -143,7 +155,7 @@ func main() {
 	// app exists, so it only decodes — the apply lands on first present,
 	// after the fresh frame has already painted once.
 	var a *app
-	var restored tourState
+	var restored tour
 	var restoredOK bool
 	ta := tabapp.Init(tabapp.Config{
 		Name: appName, Title: appTitle, X: 32, Y: 32, W: natW, H: natH,
@@ -167,7 +179,7 @@ func main() {
 		consoleLine(markerRefused)
 	}
 
-	a = &app{ta: ta, m: newTour(tryMode)}
+	a = &app{ta: ta, m: newTour(tryMode), session: onboarding.Load()}
 	loop := appkit.NewLoop(a.ta, a.draw, a.handle)
 	loop.SubscribeSetting("theme", func(value string) bool {
 		return theme.Set(value)
@@ -204,6 +216,9 @@ func main() {
 		consoleLine(markerReady)
 	}
 	loop.OnExit = func(status int) {
+		if !a.m.quit && !a.m.done {
+			a.act(closeTour) // seat window close
+		}
 		consoleLine(markerClose)
 		consoleLine(markerOK)
 		a.ta.CloseAndExit(status)
@@ -265,7 +280,7 @@ func (a *app) observeTry(ev tryEvidence) bool {
 }
 
 // armMarker reports the landing after a resolve: the next row's armed
-// line, or the done line with this run's observed counts when nothing
+// line, or the done line with the tour's saved and new counts when nothing
 // waits anymore.
 func (a *app) armMarker() {
 	if i := a.m.armed(); i >= 0 {
@@ -273,33 +288,64 @@ func (a *app) armMarker() {
 		return
 	}
 	if a.m.done {
+		a.finish()
 		consoleLine(markerDone +
 			" tried=" + vi.Itoa64(int64(a.m.tried)) +
 			" skipped=" + vi.Itoa64(int64(a.m.skipped)))
 	}
 }
 
-// skipTry is the honest advance past a step whose evidence never came
-// (or never could — the evNone row): every skipped row says so on the
-// wire. all=true is the 'a' verb — finish the tour now, each remaining
-// row named.
-func (a *app) skipTry(all bool) bool {
-	moved := false
-	for {
-		i, ok := a.m.skip()
-		if !ok {
-			break
+func (a *app) finish() {
+	if a.m.readSkipped || (a.m.try && a.m.tried != len(a.m.states)) {
+		a.session.Remember(onboarding.FinishedWithSkips)
+	} else {
+		a.session.Remember(onboarding.Completed)
+	}
+}
+
+func (a *app) walk() bool {
+	wasDone := a.m.done
+	if !a.m.next() {
+		return false
+	}
+	if !wasDone && a.m.done {
+		a.finish()
+	}
+	consoleLine(a.stepMarker())
+	return true
+}
+
+func (a *app) act(which action) bool {
+	if a.m.quit {
+		return false
+	}
+	switch which {
+	case closeTour:
+		a.m.quit = true
+		if !a.m.done && !a.session.Suppressed() {
+			a.session.Remember(onboarding.Dismissed)
 		}
-		moved = true
-		consoleLine(markerTry + vi.Itoa64(int64(i)) + " skip")
-		if !all {
-			break
+	case skipAll:
+		a.m.quit = true
+		if !a.m.done {
+			a.session.Remember(onboarding.SkippedAll)
+			consoleLine("gowelcome: skip all")
+		}
+	case skipStep:
+		if a.m.done {
+			return false
+		}
+		if !a.m.try {
+			a.m.readSkipped = true
+			return a.walk()
+		}
+		if i, ok := a.m.skip(); ok {
+			consoleLine(markerTry + vi.Itoa64(int64(i)) + " skip")
+			a.armMarker()
+			return true
 		}
 	}
-	if moved {
-		a.armMarker()
-	}
-	return moved
+	return false
 }
 
 // pointer runs the launcher row and the gesture strips: hover tracking on
@@ -310,6 +356,19 @@ func (a *app) pointer(ev vi.Event) bool {
 	x, y := int(ev.Arg0), int(ev.Arg1)
 	down := ev.Kind == vi.EvMouseDown && ev.Flags&vi.BtnLeft != 0
 	changed := false
+	for i := range a.controls {
+		b := &a.controls[i]
+		hit := !b.Disabled && b.HitTest(x, y)
+		if hit && down {
+			return a.act(action(i))
+		}
+		if hit != b.Hovered {
+			b.Hovered, changed = hit, true
+		}
+	}
+	if a.m.atDone() {
+		return changed
+	}
 	hit := a.m.launcherAt(a.launchRects(), x, y)
 	for i := range a.buttons {
 		if a.buttons[i].Hovered != (i == hit) {
@@ -330,6 +389,9 @@ func (a *app) pointer(ev vi.Event) bool {
 	// are display-only.
 	if down && !a.m.try {
 		if g := a.m.gestureAt(a.gestureRects(), x, y); g >= 0 && g != a.m.step {
+			if !a.m.done && g > a.m.step+1 {
+				a.m.readSkipped = true
+			}
 			a.m.step = g
 			consoleLine(a.stepMarker())
 			return true
@@ -338,30 +400,20 @@ func (a *app) pointer(ev vi.Event) bool {
 	return changed
 }
 
-// key: on the read walk Right/Left step the tour; on the try tour Right
-// skips the armed row and 'a' skips all that remain — both honest
-// advances, each row's marker named. Digits 1-5 fire the matching
-// launcher, and Escape or q dismisses — the done latch sets on
-// dismissal too, so a saved envelope restores a finished tour instead
-// of re-running it. A chord the seat owns (ctrl-*) never reaches here —
-// the mod guard keeps the routing honest anyway.
+// Right still advances the read walk and skips the armed try step.
 func (a *app) key(ev vi.Event) bool {
 	if ev.Kind != vi.EvKeyDown {
 		return false
 	}
-	if ev.Flags&vi.ModCtrl != 0 {
+	if ev.Flags&(vi.ModCtrl|vi.ModAlt) != 0 {
 		return false
 	}
 	switch ev.Arg0 {
 	case hidRight:
 		if a.m.try {
-			return a.skipTry(false)
+			return a.act(skipStep)
 		}
-		if a.m.next() {
-			consoleLine(a.stepMarker())
-			return true
-		}
-		return false
+		return a.walk()
 	case hidLeft:
 		if a.m.prev() {
 			consoleLine(a.stepMarker())
@@ -369,19 +421,18 @@ func (a *app) key(ev vi.Event) bool {
 		}
 		return false
 	case keyEscape:
-		a.m.done = true
-		a.m.quit = true
-		return false
+		return a.act(closeTour)
 	}
-	if i := digitLaunch(ev.Arg1); i >= 0 {
+	if i := digitLaunch(ev.Arg1); i >= 0 && !a.m.atDone() {
 		return a.launch(i)
 	}
-	if ev.Arg1 == 'a' || ev.Arg1 == 'A' {
-		return a.skipTry(true)
-	}
-	if ev.Arg1 == 'q' || ev.Arg1 == 'Q' {
-		a.m.done = true
-		a.m.quit = true
+	switch ev.Arg1 {
+	case 's', 'S':
+		return a.act(skipStep)
+	case 'a', 'A':
+		return a.act(skipAll)
+	case 'q', 'Q':
+		return a.act(closeTour)
 	}
 	return false
 }
@@ -477,7 +528,7 @@ func (a *app) layout() {
 	}
 	const chipW = 118
 	for i, g := range rows {
-		y := 66 + i*44
+		y := 60 + i*37
 		chipFg, chipBg, descFg := tok.OnAccent, tok.Accent, tok.Text
 		if a.m.try && i < len(a.m.states) {
 			// The row's state is its owning step's — execution order
@@ -490,7 +541,7 @@ func (a *app) layout() {
 			switch {
 			case st == stepDone:
 				chipBg = tok.Success
-			case st == stepSkipped:
+			case st == stepSkipped || st == stepUnknown:
 				chipFg, chipBg, descFg = tok.Muted, tok.BtnIdle, tok.Muted
 			case j != a.m.step:
 				// pending, not armed yet — dimmed until its turn
@@ -498,12 +549,12 @@ func (a *app) layout() {
 			}
 		}
 		a.chips[i] = widgets.Text{
-			R:     sc(widgets.Rect{X: pad, Y: y, W: chipW, H: 38}),
+			R:     sc(widgets.Rect{X: pad, Y: y, W: chipW, H: 32}),
 			Label: g.keys,
 			Fg:    chipFg, Bg: chipBg,
 		}
 		a.descs[i] = widgets.Text{
-			R:     sc(widgets.Rect{X: pad + chipW + 8, Y: y, W: full - chipW - 8, H: 38}),
+			R:     sc(widgets.Rect{X: pad + chipW + 8, Y: y, W: full - chipW - 8, H: 32}),
 			Label: g.text,
 			Fg:    descFg, Bg: tok.Surface,
 		}
@@ -520,7 +571,7 @@ func (a *app) layout() {
 	if a.m.try && cur < len(trySteps()) {
 		curRow = trySteps()[cur].row
 	}
-	curY := 66 + curRow*44 + 15
+	curY := 60 + curRow*37 + 11
 	if curRow >= len(rows) {
 		curY = 291
 	}
@@ -544,6 +595,13 @@ func (a *app) layout() {
 		a.buttons = make([]widgets.Button, len(launchers))
 	}
 	const gap = 8
+	controlW := (full - (int(actionCount)-1)*gap) / int(actionCount)
+	for i, label := range [actionCount]string{skipStep: "Skip step (S)", skipAll: "Skip all (A)", closeTour: "Close (Esc)"} {
+		b := &a.controls[i]
+		b.R = sc(widgets.Rect{X: pad + i*(controlW+gap), Y: 248, W: controlW, H: 34})
+		b.Label = label
+		b.Disabled = a.m.done && action(i) != closeTour
+	}
 	btnW := (full - (len(launchers)-1)*gap) / len(launchers)
 	for i, l := range launchers {
 		a.buttons[i] = widgets.Button{
@@ -562,17 +620,20 @@ func (a *app) layout() {
 
 	// The done screen's plates — only painted when atDone flips the
 	// surface. The celebrate pose stands centre-top with the verdict
-	// under it; the counts are this run's observed record.
+	// under it. A v1 cursor alone cannot tell us what happened.
 	a.dTitle = widgets.Text{
 		R:     sc(widgets.Rect{X: pad, Y: 196, W: full, H: 24}),
-		Label: "Tour complete",
+		Label: "End of tour",
 		Fg:    tok.Text, Bg: tok.Surface,
 	}
-	dSub := "every row seen, end to end"
+	dSub := "Use Left to review the gestures"
 	if a.m.try {
 		dSub = vi.Itoa64(int64(a.m.tried)) + " tried · " +
 			vi.Itoa64(int64(a.m.skipped)) + " skipped of " +
 			vi.Itoa64(int64(len(trySteps())))
+		if unknown := len(a.m.states) - a.m.tried - a.m.skipped; unknown > 0 && a.m.done {
+			dSub += " · " + vi.Itoa64(int64(unknown)) + " unknown"
+		}
 	}
 	a.dSub = widgets.Text{
 		R:     sc(widgets.Rect{X: pad, Y: 224, W: full, H: 16}),
@@ -596,6 +657,11 @@ func (a *app) paintCanvas(cv widgets.Canvas) {
 	}
 	a.layout()
 	cv.FillRect(widgets.Rect{W: int(a.ta.W), H: int(a.ta.H)}, draw.Opaque(tabapp.FillRGB()))
+	for i := range a.controls {
+		if !a.controls[i].Disabled {
+			a.controls[i].Draw(cv)
+		}
+	}
 	if a.m.atDone() {
 		a.paintDone(cv)
 		return
@@ -650,7 +716,7 @@ func (a *app) paintDone(cv widgets.Canvas) {
 // ordering. The envelope's appver is the app's own stale check: a foreign
 // version or a torn blob is refused by name, never silently misread, and
 // a done-flag restore keeps the tour finished rather than re-running it.
-func (a *app) applyRestored(st tourState, ok bool) string {
+func (a *app) applyRestored(st tour, ok bool) string {
 	if a.ta == nil || !a.ta.Restored {
 		return ""
 	}
@@ -660,24 +726,7 @@ func (a *app) applyRestored(st tourState, ok bool) string {
 	if !ok {
 		return markerState + "refused bad"
 	}
-	a.m.step = st.step
-	a.m.done = st.done
-	a.m.try = st.try
-	if a.m.try && a.m.states == nil {
-		a.m.states = make([]stepState, len(trySteps()))
-	}
-	if !a.m.try {
-		a.m.states = nil
-	}
-	// The blob does not carry per-row outcomes — rows before the
-	// restored cursor are simply past, so the frame settles them
-	// stepDone without claiming this run saw their evidence. The done
-	// line's counts only ever name what THIS run observed.
-	for i := 0; i < len(a.m.states); i++ {
-		if i < a.m.step || a.m.done {
-			a.m.states[i] = stepDone
-		}
-	}
+	a.m = st
 	line := markerState + "restored step=" + vi.Itoa64(int64(a.m.step))
 	if a.m.done {
 		line += " done"

@@ -36,7 +36,7 @@ const (
 
 	// `/`-to-filter: one marker per edit (n = visible matches), then the
 	// clear. The gate pins `filter directory n=5` — a name-free query, so
-	// every hit proves the full-text pass — and the 62-row catalog clear.
+	// every hit proves the full-text pass — and the full catalog clear.
 	markerFilter        = "gohelp: filter "
 	markerFilterOn      = "gohelp: filter on"
 	markerFilterCleared = "gohelp: filter cleared n="

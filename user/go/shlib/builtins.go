@@ -56,12 +56,12 @@ func init() {
 		"open": bOpen, "env": bEnv, "printenv": bPrintenv, "set": bSet, "unset": bUnset,
 		"export": bExport, "read": bRead, "jobs": bJobs, "fg": bFg,
 		"kill":    bKill,
-		"history": bHistory, "help": bHelp, "exit": bExit, "monitor": bMonitor,
+		"history": bHistory, "help": bHelp, "orient": bOrient, "exit": bExit, "monitor": bMonitor,
 		// M115d (issue #2463, ADR 0056): the guest-initiated suspend request.
 		"suspend": bSuspend,
 		// M186d (issue #3181, ADR 0051 V2-D8): the host-speech lane's
 		// intent marker.
-		"say": bSay,
+		"say":   bSay,
 		"sleep": bSleep, "clear": bClear, "log": bLog, "date": bDate,
 		"time": bTime,
 		// M50 trust surface (ADR 0024): identity, owner-only chmod, and the
@@ -724,6 +724,7 @@ var helpCatalog = map[string]helpEntry{
 	"alias":   {group: "shell", usage: "alias [NAME=VALUE ...]", blurb: "define or list session aliases", notes: "An unquoted head word naming an alias expands before the line runs — `\\name`, 'name' and \"name\" bypass it. Any builtin can be shadowed, including `exit` and `alias` itself."},
 	"unalias": {group: "shell", usage: "unalias NAME...|-a", blurb: "remove aliases (-a clears the table)"},
 	"help":    {group: "shell", usage: "help [CMD|GROUP]", blurb: "the grouped catalog, one verb's usage, or help desktop for current actions"},
+	"orient":  {group: "shell", usage: "orient [start]", blurb: "show this desktop's actions or start the Welcome tour"},
 	"history": {group: "shell", usage: "history", blurb: "list this session's submitted lines, oldest first"},
 	"log":     {group: "shell", usage: "log [APP]", blurb: "read one app's bounded log ring, or all app rings"},
 	"monitor": {group: "shell", usage: "monitor", blurb: "hand the console back to the kernel monitor"},
@@ -918,6 +919,42 @@ func bHelp(c *cmdCtx) int {
 		c.out([]byte("usage: help [CMD|GROUP]\n  hint: try 'help' for the grouped catalog\n"))
 		return 2
 	}
+}
+
+func bOrient(c *cmdCtx) int {
+	if len(c.args) > 1 || len(c.args) == 1 && c.args[0] != "start" {
+		c.out([]byte("usage: orient [start]\n"))
+		return 2
+	}
+	return orient(c, desktop.Query())
+}
+
+func orient(c *cmdCtx, seat desktop.Snapshot) int {
+	start := len(c.args) != 0
+	if !start {
+		c.out([]byte(seat.Help()))
+	}
+	// Welcome teaches the Go seat's rail and chords, not other managers'.
+	if seat.Manager == desktop.Go && seat.Launcher != "" {
+		for _, app := range seat.Apps {
+			if app.Bin != "GOWELCOME.ELF" {
+				continue
+			}
+			if !start {
+				c.out([]byte("Type orient start for the Welcome tour, or choose Welcome in Apps.\n"))
+				return 0
+			}
+			if _, err := c.sh.host.RunExternal(app.Bin, nil); err == nil {
+				return 0
+			}
+			break
+		}
+	}
+	c.out([]byte("Welcome tour unavailable here. Type help for commands or pwd for your directory.\n"))
+	if start {
+		return 1
+	}
+	return 0
 }
 
 func bExit(c *cmdCtx) int {

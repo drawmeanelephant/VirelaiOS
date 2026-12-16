@@ -766,6 +766,7 @@ vgate_run 23 -- \
 
 vgate_assert 23 serial-contains 'wm: autostart gotabwm (settings wm=gotabwm)'
 vgate_assert 23 serial-exact 'gotabwm: startup terminal presented' 1
+vgate_assert 23 serial-exact 'gotabwm: orient hint' 1
 vgate_assert 23 serial-contains 'goterm: line source /host/QZXQ1.SH'
 vgate_assert 23 serial-contains 'goterm: line source /host/QZXQ2.SH'
 vgate_assert 23 serial-contains 'goterm: restart'
@@ -789,6 +790,8 @@ vgate_assert 24 serial-contains 'gotabwm: session load n=2 mode=restore'
 vgate_assert 24 serial-contains 'gotabwm: session exec GOTERM.ELF'
 vgate_assert 24 serial-contains 'gotabwm: session exec GOCALC.ELF'
 vgate_assert 24 serial-absent 'gotabwm: startup terminal presented'
+vgate_assert 24 serial-absent 'gotabwm: orient hint'
+vgate_assert 24 serial-absent 'gowelcome: open id='
 
 vgate_run 25 -- \
     --screen '$RUN_DIR/screen-25' --cvc-file '$RUN_DIR/terminal-close' \
@@ -830,3 +833,42 @@ vgate_run 28 -- \
 vgate_assert 28 serial-exact 'gotabwm: startup terminal lost launch' 1
 vgate_assert 28 serial-contains 'gotabwm: launcher presented'
 vgate_assert 28 serial-absent 'gotabwm: startup terminal presented'
+
+# Fresh profile: no onboarding key before the command. Dismiss in chrome,
+# restart the shell, then cold boot the same share without a saved desktop.
+vgate_run 29 -- \
+    --screen '$RUN_DIR/screen-29' --cvc-file '$RUN_DIR/terminal-tour' \
+    --script '$RUN_DIR/terminal-observe.txt' --script-after 'goterm: prompt' \
+    --input-chords 'e,c,h,o,space,f,i,r,s,t,return' --input-chords-after 'goterm: prompt' \
+    --pointer-virtio '570,702,d;570,702,u' --pointer-virtio-after 'goterm: done status=0' \
+    --input-chords2 'e,x,i,t,return' --input-chords2-after 'gotabwm: orient dismissed' \
+    --script-expect 'goterm: restart' --script-expect-tail 3 --timeout 90
+vgate_assert 29 serial-exact 'gotabwm: orient hint' 1
+vgate_assert 29 serial-exact 'goterm: line echo first' 1
+vgate_assert 29 serial-exact 'gotabwm: orient dismissed' 1
+vgate_assert 29 serial-absent 'gowelcome: open id='
+
+vgate_run 30 -- \
+    --screen '$RUN_DIR/screen-30' --cvc-file '$RUN_DIR/terminal-tour' \
+    --script '$RUN_DIR/terminal-observe.txt' --script-after 'goterm: prompt' \
+    --input-chords 'o,r,i,e,n,t,space,s,t,a,r,t,return' --input-chords-after 'goterm: prompt' \
+    --input-chords2 'a' --input-chords2-after 'gowelcome: ready' \
+    --input-string $'echo returned\n' --input-string-after 'gotabwm: welcome return id=' \
+    --script-expect 'goterm: line echo returned' --script-expect-tail 3 --timeout 90
+vgate_assert 30 serial-contains 'gotabwm: startup terminal presented'
+vgate_assert 30 serial-absent 'gotabwm: orient hint'
+vgate_assert 30 serial-absent 'gotabwm: welcome tour'
+vgate_assert 30 serial-exact 'goterm: line orient start' 1
+vgate_assert 30 serial-exact 'gowelcome: ready' 1
+vgate_assert 30 serial-contains 'gowelcome: skip all'
+vgate_assert 30 serial-absent 'gowelcome: done'
+vgate_assert 30 serial-exact 'goterm: line echo returned' 1
+
+vgate_run 31 -- \
+    --screen '$RUN_DIR/screen-31' --cvc-file '$RUN_DIR/terminal-tour' \
+    --script '$RUN_DIR/terminal-observe.txt' --script-after 'goterm: prompt' \
+    --script-expect 'rx-terminal-first-observing' --script-expect-tail 4 --timeout 90
+vgate_assert 31 serial-contains 'gotabwm: session load n=1 mode=restore'
+vgate_assert 31 serial-contains 'gotabwm: session exec GOTERM.ELF'
+vgate_assert 31 serial-absent 'gotabwm: orient hint'
+vgate_assert 31 serial-absent 'gowelcome: open id='
