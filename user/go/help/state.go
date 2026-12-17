@@ -73,6 +73,8 @@ type model struct {
 // paint, so even `catalog n=` describes a screen that exists.
 func newModel(cols, rows int) model {
 	m := model{cmds: shlib.HelpRows(), sections: shlib.HelpSections()}
+	m.cmds = append(m.cmds, storageTopic(vi.Mounts()))
+	m.sections = append(m.sections, "guides")
 	m.setSize(cols, rows)
 	m.loadDocs()
 	m.emit(markerCatalog + vi.Itoa64(int64(len(m.cmds))))
@@ -282,6 +284,9 @@ func (m *model) openDetail(r shlib.HelpRow) {
 	m.detailBatch = true
 	m.status = "detail: " + r.Name
 	m.emit(markerDetail + r.Name + " usage=" + r.Usage)
+	if r.Name == "storage" {
+		m.emit("gohelp: storage " + r.Blurb)
+	}
 }
 
 // handleClick consumes the kernel's SGR cell coordinates (1-based over the
