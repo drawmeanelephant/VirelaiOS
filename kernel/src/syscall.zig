@@ -829,7 +829,9 @@ fn doms_of(number: u64) u5 {
         sys_vsock_ctl => f | k | n,
         sys_write => f,
         sys_win_open, sys_win_fill, sys_win_present, sys_win_close, sys_win_move, sys_win_raise, sys_win_get, sys_win_query, sys_win_set_visible, sys_win_fill_batch, sys_win_resize, 48, sys_win_raise_front, sys_win_lower_back, 52, sys_win_set_unsaved, sys_win_set_title, sys_drag_read, sys_font_size => w,
-        sys_ipc_send, sys_ipc_recv, sys_poll_event, sys_wait_event, sys_timer_set, sys_timer_cancel, sys_notify, sys_wmctl, sys_timer_set_ns => e,
+        // The seat's next event read can resume HID decode against the new focus.
+        sys_poll_event, sys_wait_event => w | e,
+        sys_ipc_send, sys_ipc_recv, sys_timer_set, sys_timer_cancel, sys_notify, sys_wmctl, sys_timer_set_ns => e,
         sys_procs, sys_wait, sys_kill, sys_clipboard_set, sys_clipboard_get, sys_audio_info, sys_audio_play, sys_audio_volume, sys_audio_mute, sys_audio_rec_info, sys_audio_rec, sys_pipe_read, sys_pipe_write, 54, sys_mmap, sys_munmap, sys_time, sys_time_set, sys_tty_attach, sys_principal, sys_secret_get, sys_tty_net_auth, sys_getrandom, sys_thread, sys_futex, sys_exnotify, sys_profile, sys_memstat, sys_getpid, sys_scanout_read, sys_gpucomp, sys_audit_read => k,
         sys_exit => svclock.all_bits,
         else => 0,
@@ -2140,6 +2142,7 @@ fn win_owned_by_caller(id: u8) bool {
 fn handle_poll_event(args: Args, _: *exceptions.VectorFrame) u64 {
     const address = args[0];
     const pid = process.find_by_task(scheduler.current_id()) orelse return error_result(.einval);
+    input.before_event_read(pid);
     if (events.pending(pid) == 0) return 0;
     const ev = events.peek(pid) orelse return 0;
     const ev_bytes: *const [events.event_bytes]u8 = @ptrCast(&ev);
@@ -2158,6 +2161,7 @@ fn handle_poll_event(args: Args, _: *exceptions.VectorFrame) u64 {
 fn handle_wait_event(args: Args, _: *exceptions.VectorFrame) u64 {
     const address = args[0];
     const pid = process.find_by_task(scheduler.current_id()) orelse return error_result(.einval);
+    input.before_event_read(pid);
     if (events.pending(pid) == 0) {
         if (scheduler.wait_event_current(pid)) return 0; // Staged next task; will restart upon wakeup
         // card #3034: a refusal while the queue is now nonempty is the

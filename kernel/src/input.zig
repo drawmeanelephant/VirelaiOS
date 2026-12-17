@@ -584,6 +584,52 @@ pub fn hid_modifiers_to_flags(mods: u8) u16 {
     return flags;
 }
 
+// The seat handles one event before asking for the next. Keep later HID
+// reports intact until that boundary: deciding their owner at capture time
+// would race the seat's synchronous focus operation. The seat still decides
+// which window (if any) the chord selects.
+const FocusHandoff = struct {
+    seat: ?usize = null,
+    through: u64 = 0,
+    reports: [app_events.max_events * 2][8]u8 = undefined,
+    head: usize = 0,
+    count: usize = 0,
+};
+var handoff: FocusHandoff = .{};
+
+pub fn note_seat_key(pid: usize, usage: u8, flags: u16) void {
+    const mods = flags & ~app_events.MOD_SHIFT;
+    const cycle = usage == 0x2b and (mods == app_events.MOD_ALT or mods == app_events.MOD_CTRL);
+    const index = usage >= 0x1e and usage <= 0x26 and flags == app_events.MOD_CTRL;
+    if (!cycle and !index) return;
+    handoff.seat = pid;
+    handoff.through = app_events.info(pid).pushed;
+}
+
+pub fn cancel_focus_handoff() void {
+    if (handoff.seat == null) return;
+    handoff = .{};
+    kb_held = @splat(0);
+    kb_mods = 0;
+    compose_reset();
+}
+
+pub fn before_event_read(pid: usize) void {
+    if (handoff.seat != pid) return;
+    const q = app_events.info(pid);
+    if (q.popped +% q.dropped < handoff.through) return;
+    handoff.seat = null;
+    // An Alt+Tab held as the first half of a compose pair must not
+    // synthesize Tab in the newly focused application.
+    compose_reset();
+    while (handoff.count > 0 and handoff.seat == null) {
+        const rep = handoff.reports[handoff.head];
+        handoff.head = (handoff.head + 1) % handoff.reports.len;
+        handoff.count -= 1;
+        route_keyboard_report(&rep);
+    }
+}
+
 /// Decode an 8-byte HID keyboard boot report: byte 0 = modifier, bytes 2-7
 /// = up to six held keycodes (the boot protocol's rollover limit). A keycode
 /// present now but not in the previously-held set is a key-DOWN; its ASCII
@@ -604,12 +650,28 @@ pub fn decode_keyboard_report(rep: []const u8) void {
     // holder, which the IRQ-masking lock guarantees.
     const took = svclock.acquire_missing(svclock.dom_bit(.win) | svclock.dom_bit(.ev));
     defer svclock.release_set(took);
-    const mods = rep[0];
-    const flags = hid_modifiers_to_flags(mods);
+    // Pointer modifiers track physical input even while delivery waits.
+    kb_mods = rep[0];
+    // An all-up immediately after the chord belongs to the old owner.
+    if (handoff.seat != null and (handoff.count != 0 or !std.mem.allEqual(u8, rep[2..8], 0))) {
+        // Like the event FIFO, retain the newest reports on overflow so a
+        // release cannot leave a key held indefinitely.
+        if (handoff.count == handoff.reports.len) {
+            handoff.head = (handoff.head + 1) % handoff.reports.len;
+            handoff.count -= 1;
+        }
+        handoff.reports[(handoff.head + handoff.count) % handoff.reports.len] = rep[0..8].*;
+        handoff.count += 1;
+        return;
+    }
+    route_keyboard_report(rep[0..8]);
+}
+
+fn route_keyboard_report(rep: *const [8]u8) void {
+    const flags = hid_modifiers_to_flags(rep[0]);
     const shift = (flags & app_events.MOD_SHIFT) != 0;
     const ctrl = (flags & app_events.MOD_CTRL) != 0;
     const alt = (flags & app_events.MOD_ALT) != 0;
-    kb_mods = mods;
     var keys: [6]u8 = @as([6]u8, @splat(@as(u8, 0)));
     for (rep[2..8], 0..) |k, i| {
         var duplicate = false;
@@ -1965,6 +2027,87 @@ test "input: hid_modifiers_to_flags maps modifiers to ADR 0009 bitmasks" {
     try std.testing.expectEqual(app_events.MOD_CMD, hid_modifiers_to_flags(0x08)); // left cmd
     try std.testing.expectEqual(app_events.MOD_CMD, hid_modifiers_to_flags(0x80)); // right cmd
     try std.testing.expectEqual(app_events.MOD_SHIFT | app_events.MOD_CTRL | app_events.MOD_ALT | app_events.MOD_CMD, hid_modifiers_to_flags(0x02 | 0x01 | 0x04 | 0x08));
+}
+
+test "input: rapid Ctrl+1 r waits for the seat to apply focus" {
+    const seat = @import("wm_server.zig");
+    app_events.init();
+    driving_award.arm();
+    seat.init();
+    try std.testing.expect(seat.register(3));
+    defer _ = seat.unregister(3);
+    const welcome = driving_award.user_open(10, 10, 100, 100, 1).opened;
+    defer _ = driving_award.user_close(welcome);
+    const files = driving_award.user_open(20, 20, 100, 100, 2).opened;
+    defer _ = driving_award.user_close(files);
+    try std.testing.expectEqual(@as(?usize, 2), driving_award.focused_owner());
+    kb_held = @splat(0);
+    compose_reset();
+    const up: [8]u8 = @splat(0);
+    decode_keyboard_report(&.{ 1, 0, 0x1e, 0, 0, 0, 0, 0 });
+    decode_keyboard_report(&up);
+    decode_keyboard_report(&.{ 0, 0, 0x15, 0, 0, 0, 0, 0 });
+    decode_keyboard_report(&up);
+    before_event_read(3);
+    while (app_events.pop(2)) |ev| {
+        if (ev.kind == app_events.KEY_DOWN) try std.testing.expect(ev.arg1 != 'r');
+    }
+    while (app_events.pop(3)) |ev| {
+        if (ev.kind == app_events.WM_KEY) {
+            try std.testing.expectEqual(@as(u32, 0x1e), ev.arg0);
+            break;
+        }
+    } else return error.MissingSwitch;
+    before_event_read(2);
+    try std.testing.expectEqual(@as(usize, 0), app_events.pending(2));
+    try std.testing.expect(driving_award.focus(welcome));
+    before_event_read(3);
+    var received: usize = 0;
+    while (app_events.pop(1)) |ev| {
+        if (ev.kind != app_events.KEY_DOWN and ev.kind != app_events.KEY_UP) continue;
+        try std.testing.expectEqual(@as(u32, 'r'), ev.arg1);
+        try std.testing.expectEqual(if (received == 0) app_events.KEY_DOWN else app_events.KEY_UP, ev.kind);
+        received += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 2), received);
+}
+
+test "input: consecutive focus chords keep following terminal bytes ordered, including a no-op switch" {
+    const seat = @import("wm_server.zig");
+    app_events.init();
+    driving_award.arm();
+    seat.init();
+    try std.testing.expect(seat.register(3));
+    defer _ = seat.unregister(3);
+    for (&terminal.terminals) |*tt| tt.reset();
+    const shell = driving_award.user_open(10, 10, 100, 100, 1).opened;
+    defer _ = driving_award.user_close(shell);
+    const tt = terminal.get(terminal.create(1).?).?;
+    try std.testing.expect(tt.attachWindow(shell));
+    const help = driving_award.user_open(20, 20, 100, 100, 2).opened;
+    defer _ = driving_award.user_close(help);
+    const up: [8]u8 = @splat(0);
+    decode_keyboard_report(&up);
+    decode_keyboard_report(&.{ 1, 0, 0x26, 0, 0, 0, 0, 0 }); // Ctrl+9, no ninth tab
+    decode_keyboard_report(&up);
+    decode_keyboard_report(&.{ 4, 0, 0x2b, 0, 0, 0, 0, 0 }); // Alt+Tab
+    decode_keyboard_report(&up);
+    for ([_]u8{ 0x08, 0x06, 0x0b, 0x12 }) |usage| {
+        decode_keyboard_report(&.{ 0, 0, usage, 0, 0, 0, 0, 0 });
+        decode_keyboard_report(&up);
+    }
+    for ([_]u8{ 0x26, 0x2b }) |usage| {
+        while (app_events.pop(3)) |ev| {
+            if (ev.kind != app_events.WM_KEY) continue;
+            try std.testing.expectEqual(@as(u32, usage), ev.arg0);
+            break;
+        } else return error.MissingSwitch;
+        if (usage == 0x2b) try std.testing.expect(driving_award.focus(shell));
+        before_event_read(3);
+    }
+    var bytes: [16]u8 = undefined;
+    const n = tt.readInput(&bytes);
+    try std.testing.expectEqualStrings("echo", bytes[0..n]);
 }
 
 test "input: keyboard routing delivers KEY_DOWN and KEY_UP events to focused user window" {
