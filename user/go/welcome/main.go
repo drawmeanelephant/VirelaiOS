@@ -9,6 +9,7 @@ package main
 
 import (
 	"strings"
+	"unicode"
 
 	"virelai/appkit"
 	"virelai/art"
@@ -84,6 +85,10 @@ const (
 	report
 	discard
 	copyFeedback
+	exploreDesktop
+	useTerminal
+	findFiles
+	backToIntro
 	actionCount
 )
 
@@ -126,25 +131,22 @@ type app struct {
 // latch shape gosnap/gostore keep for theirs.
 var doneMascotShown bool
 
-// parseMode reads the tour-mode argv: the bare exec is the interactive
-// tour, --read keeps the read-only walk. ok=false names the arg refused
-// — argv[0] is the image name, not a flag (the agentd loop's rule).
-func parseMode(args []string) (try bool, bad string) {
-	try = true
+func parseMode(args []string) (mode tourMode, bad string) {
+	mode = introMode
 	for i, a := range args {
 		if i == 0 && a == appName {
 			continue
 		}
 		switch a {
 		case "--try":
-			try = true
+			mode = tryMode
 		case "--read":
-			try = false
+			mode = readMode
 		default:
-			return try, a
+			return mode, a
 		}
 	}
-	return try, ""
+	return mode, ""
 }
 
 func loadGuestTheme() {
@@ -158,7 +160,7 @@ func loadGuestTheme() {
 func main() {
 	loadGuestTheme()
 
-	tryMode, bad := parseMode(vi.Args())
+	mode, bad := parseMode(vi.Args())
 	if bad != "" {
 		vi.ConsoleLine("gowelcome: refuse argv " + bad)
 		vi.Exit(1)
@@ -194,7 +196,7 @@ func main() {
 		consoleLine(markerRefused)
 	}
 
-	a = &app{ta: ta, m: newTour(tryMode), session: onboarding.Load()}
+	a = &app{ta: ta, m: newTour(mode), session: onboarding.Load()}
 	a.check()
 	loop := appkit.NewLoop(a.ta, a.draw, a.handle)
 	loop.SubscribeSetting("theme", func(value string) bool {
@@ -217,19 +219,11 @@ func main() {
 			a.ta.Present()
 			consoleLine(line)
 		}
-		// The mode line reports the flow the blob's say produced — a
-		// try envelope on a reopen resumes interactive whatever argv
-		// asked for — then the armed marker names the step waiting on
-		// a response (none on a restored done tour: its screen is up).
-		if a.m.try {
-			consoleLine(markerMode + "try")
-		} else {
-			consoleLine(markerMode + "read")
-		}
-		if i := a.m.armed(); i >= 0 {
-			consoleLine(markerTry + vi.Itoa64(int64(i)) + " armed")
-		}
+		a.showMode()
 		consoleLine(markerReady)
+		if a.session.Suppressed() {
+			consoleLine("gowelcome: replay ready")
+		}
 	}
 	loop.OnExit = func(status int) {
 		if !a.m.quit && !a.m.done {
@@ -282,7 +276,7 @@ func (a *app) armMarker() {
 }
 
 func (a *app) finish() {
-	if a.m.readSkipped || (a.m.try && a.m.tried != len(a.m.states)) {
+	if a.m.readSkipped || (a.m.mode == tryMode && a.m.tried != len(a.m.states)) {
 		a.session.Remember(onboarding.FinishedWithSkips)
 	} else {
 		a.session.Remember(onboarding.Completed)
@@ -301,9 +295,52 @@ func (a *app) walk() bool {
 	return true
 }
 
+func (a *app) checkGuide() {
+	if a.m.mode == terminalMode && a.seat.labels[terminalIndex] == "" {
+		a.m = newTour(introMode)
+	}
+}
+
 func (a *app) check() {
 	a.seat = available(queryDesktop())
-	consoleLine("gowelcome: check " + a.result())
+	a.checkGuide()
+	if a.m.mode == tryMode {
+		consoleLine("gowelcome: check " + a.result())
+	}
+}
+
+func (a *app) showMode() {
+	consoleLine(markerMode + string(a.m.mode))
+	if !a.m.done {
+		a.armMarker()
+	}
+}
+
+type topic struct {
+	id     action
+	key    rune
+	label  string
+	target tourMode
+}
+
+func (a *app) topics() []topic {
+	if a.m.mode == terminalMode {
+		return []topic{{backToIntro, 'B', "Back", introMode}}
+	}
+	if a.m.mode != introMode {
+		return nil
+	}
+	var choices []topic
+	if a.seat.launcher != "" {
+		choices = append(choices, topic{exploreDesktop, 'D', "Desktop", readMode})
+	}
+	if a.seat.labels[terminalIndex] != "" {
+		choices = append(choices, topic{useTerminal, 'T', "Terminal", terminalMode})
+	}
+	if a.seat.problem(0) == "" {
+		choices = append(choices, topic{findFiles, 'F', "Find files", tryMode})
+	}
+	return choices
 }
 
 // Only fixed descriptions reach the note. Do not include catalogue text,
@@ -329,6 +366,28 @@ func (a *app) canCopy() bool { return a.ta != nil && a.ta.TabAware && a.seat.pri
 
 func (a *app) instructions() [5]string {
 	var lines [5]string
+	switch a.m.mode {
+	case introMode:
+		lines[0] = "VirelaiOS runs inside another system as a guest."
+		lines[1] = "Terminal lets you type commands."
+		lines[2] = "The desktop is where you open and switch apps."
+		if a.seat.launcher != "" {
+			lines[3] = "Press " + a.seat.launcher + " to open Apps on the desktop."
+			lines[4] = "Click a tab at the top to switch apps."
+		}
+		if len(a.topics()) == 0 {
+			lines[4] = "No guides available here. Check again or close."
+		}
+		return lines
+	case terminalMode:
+		return [5]string{
+			"At the Terminal prompt, type pwd and press Enter.",
+			"It shows the folder you are working in.",
+			"Type help to list commands.",
+			"Type orient to see which apps are available.",
+			"Close Welcome to leave this guide.",
+		}
+	}
 	if a.feedback.open() {
 		copy(lines[:], a.note())
 		lines[3] = "Primary selection unavailable. Discard to return."
@@ -350,7 +409,7 @@ func (a *app) instructions() [5]string {
 		closeKeys := seatChord("close", chords.Chord{Mods: chords.ModCtrl | chords.ModShift, Usage: chords.UsageW})
 		return [5]string{
 			"1. Press " + a.seat.launcher + " to see Apps.",
-			"2. Type " + a.seat.labels[1] + ". Enter opens a folder list.",
+			"2. Type " + a.seat.labels[filesIndex] + ". Enter opens a folder list.",
 			"3. " + closeKeys + " closes it and returns here.",
 			"Already open? Switch tabs instead of closing it.",
 			"Back here? Choose I tried to continue.",
@@ -365,6 +424,17 @@ func (a *app) instructions() [5]string {
 func (a *app) act(which action) bool {
 	if a.m.quit {
 		return false
+	}
+	for _, choice := range a.topics() {
+		if choice.id != which {
+			continue
+		}
+		a.m = newTour(choice.target)
+		if choice.target == tryMode {
+			consoleLine("gowelcome: check " + a.result())
+		}
+		a.showMode()
+		return true
 	}
 	if which > retry && a.m.armed() < 0 {
 		return false
@@ -426,10 +496,10 @@ func (a *app) act(which action) bool {
 			consoleLine("gowelcome: skip all")
 		}
 	case skipStep:
-		if a.m.done {
+		if a.m.done || a.m.mode.guide() {
 			return false
 		}
-		if !a.m.try {
+		if a.m.mode == readMode {
 			a.m.readSkipped = true
 			return a.walk()
 		}
@@ -486,7 +556,7 @@ func (a *app) pointer(ev vi.Event) bool {
 	// The click-to-step jump is the read walk's spelling of the arrows —
 	// the try tour's cursor belongs to reports and skips, so its rows
 	// are display-only.
-	if down && !a.m.try {
+	if down && a.m.mode == readMode {
 		if g := a.m.gestureAt(a.gestureRects(), x, y); g >= 0 && g != a.m.step {
 			if !a.m.done && g > a.m.step+1 {
 				a.m.readSkipped = true
@@ -509,7 +579,7 @@ func (a *app) key(ev vi.Event) bool {
 	}
 	switch ev.Arg0 {
 	case hidRight:
-		if a.m.try {
+		if a.m.mode == tryMode {
 			return a.act(skipStep)
 		}
 		return a.walk()
@@ -524,6 +594,11 @@ func (a *app) key(ev vi.Event) bool {
 	}
 	if i := digitLaunch(ev.Arg1); i >= 0 && !a.m.atDone() && !a.feedback.open() {
 		return a.launch(i)
+	}
+	for _, choice := range a.topics() {
+		if unicode.ToUpper(rune(ev.Arg1)) == choice.key {
+			return a.act(choice.id)
+		}
 	}
 	switch ev.Arg1 {
 	case 'r', 'R':
@@ -613,7 +688,12 @@ func (a *app) layout() {
 	pad := 12
 	full := natW - 2*pad
 	sub := "Five gestures for the first hour"
-	if a.m.try {
+	switch a.m.mode {
+	case introMode:
+		sub = "Optional guides"
+	case terminalMode:
+		sub = "Use Terminal"
+	case tryMode:
 		if i := a.m.armed(); i >= 0 {
 			sub = "Self-guided: " + practice[i].name
 			if a.feedback.open() {
@@ -693,13 +773,25 @@ func (a *app) layout() {
 		b.Label = label
 		b.Disabled = a.m.done && action(i) != closeTour
 	}
-	if a.m.armed() >= 0 {
+	if a.m.mode.guide() || a.m.armed() >= 0 {
+		buttonY, textY := 206, 60
+		if a.m.mode == introMode {
+			// Keep a second click on a topic away from I tried and Back.
+			buttonY, textY = 60, 102
+		}
 		set := func(id action, col int, label string) {
 			b := &a.controls[id]
-			b.R = sc(widgets.Rect{X: pad + col*(controlW+gap), Y: 206, W: controlW, H: 34})
+			b.R = sc(widgets.Rect{X: pad + col*(controlW+gap), Y: buttonY, W: controlW, H: 34})
 			b.Label, b.Disabled = label, false
 		}
-		if a.feedback.open() {
+		if a.m.mode.guide() {
+			a.controls[skipStep].Disabled = true
+			a.controls[retry].R = a.controls[skipStep].R
+			a.controls[retry].Label, a.controls[retry].Disabled = "Check again (R)", false
+			for col, choice := range a.topics() {
+				set(choice.id, col, choice.label+" ("+string(choice.key)+")")
+			}
+		} else if a.feedback.open() {
 			// A double-click on I got stuck must not copy the note.
 			set(discard, 0, "Discard (D)")
 			if a.canCopy() {
@@ -713,7 +805,7 @@ func (a *app) layout() {
 			}
 		}
 		for i, line := range a.instructions() {
-			a.lines[i] = widgets.Text{R: sc(widgets.Rect{X: pad, Y: 60 + 28*i, W: full, H: 26}), Label: line, Fg: tok.Text, Bg: tok.Surface}
+			a.lines[i] = widgets.Text{R: sc(widgets.Rect{X: pad, Y: textY + 28*i, W: full, H: 26}), Label: line, Fg: tok.Text, Bg: tok.Surface}
 		}
 	}
 	btnW := (full - (len(launchers)-1)*gap) / len(launchers)
@@ -748,7 +840,7 @@ func (a *app) layout() {
 		Fg:    tok.Text, Bg: tok.Surface,
 	}
 	dSub := "Use Left to review the gestures"
-	if a.m.try {
+	if a.m.mode == tryMode {
 		dSub = vi.Itoa64(int64(a.m.tried)) + " tried · " +
 			vi.Itoa64(int64(a.m.skipped)) + " skipped of " +
 			vi.Itoa64(int64(len(practice)))
@@ -797,7 +889,7 @@ func (a *app) paintCanvas(cv widgets.Canvas) {
 			draw.BlitScaled(bc, m, a.mascot)
 		}
 	}
-	if a.m.try {
+	if a.m.mode != readMode {
 		for i := range a.lines {
 			if a.lines[i].Label != "" {
 				a.lines[i].Draw(cv)
@@ -859,6 +951,7 @@ func (a *app) applyRestored(st tour, ok bool) string {
 		return markerState + "refused bad"
 	}
 	a.m = st
+	a.checkGuide()
 	line := markerState + "restored step=" + vi.Itoa64(int64(a.m.step))
 	if a.m.done {
 		line += " done"
