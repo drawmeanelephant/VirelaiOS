@@ -43,7 +43,7 @@ const (
 	markerMascot     = "gowelcome: mascot qoi "
 	// The #3769 try-tour vocabulary: the mode this run is in, the armed /
 	// self-report / skip line per row, the completion line with this
-	// run's observed counts, and the celebrate pose's decode receipt.
+	// run's observed counts, and the end pose's decode receipt.
 	markerMode       = "gowelcome: mode "
 	markerTry        = "gowelcome: try "
 	markerDone       = "gowelcome: done"
@@ -52,14 +52,20 @@ const (
 	// "restored step=" / "refused <why>" — same vocabulary NOTE and
 	// GOCALC print for theirs.
 	markerState = "gowelcome: state "
+	markerFocus = "gowelcome: focus "
 
 	keyEscape = 0x29
 
 	// ADR 0009 row 1: arg0 carries the HID usage, arg1 the decoded
 	// symbol — the tour's arrow keys are read from arg0 (as NOTE reads
 	// its arrows).
-	hidRight = 0x4f
-	hidLeft  = 0x50
+	hidRight  = 0x4f
+	hidLeft   = 0x50
+	hidTab    = 0x2b
+	hidReturn = 0x28
+	hidSpace  = 0x2c
+	hidUp     = 0x52
+	hidDown   = 0x51
 )
 
 // execBin is the launch seam — vi.Exec in the guest, a stub in host tests
@@ -88,8 +94,28 @@ const (
 	useTerminal
 	findFiles
 	backToIntro
+	nextStep
 	actionCount
 )
+
+var actionNames = [actionCount]string{
+	skipStep: "skip-step", skipAll: "skip-all", closeTour: "close",
+	retry: "retry", stuck: "stuck", report: "i-tried", discard: "discard",
+	copyFeedback: "copy", exploreDesktop: "desktop", useTerminal: "terminal",
+	findFiles: "find-files", backToIntro: "back", nextStep: "next",
+}
+
+type focusTarget struct {
+	act    action
+	launch int
+}
+
+func (f focusTarget) name() string {
+	if f.launch >= 0 {
+		return "launch-" + vi.Itoa64(int64(f.launch+1))
+	}
+	return actionNames[f.act]
+}
 
 // Feedback is ephemeral: restoring a tour never reopens or publishes a note.
 type feedbackState uint8
@@ -101,33 +127,34 @@ const (
 	noteCopied
 )
 
-func (s feedbackState) open() bool { return s == notePreview || s == noteRefused }
+func (s feedbackState) open() bool { return s != noteIdle }
 
 type app struct {
-	seat     availability
-	feedback feedbackState
-	lines    [5]widgets.Text
-	ta       *tabapp.TabApp
-	m        tour
-	session  onboarding.Session
-	controls [actionCount]widgets.Button
-	title    widgets.Text
-	sub      widgets.Text
-	cur      widgets.Text
-	chips    []widgets.Text
-	descs    []widgets.Text
-	head     widgets.Text
-	buttons  []widgets.Button
-	foot     widgets.Text
-	mascot   widgets.Rect
-	dTitle   widgets.Text
-	dSub     widgets.Text
-	dMascot  widgets.Rect
+	seat           availability
+	feedback       feedbackState
+	lines          [5]widgets.Text
+	ta             *tabapp.TabApp
+	m              tour
+	session        onboarding.Session
+	controls       [actionCount]widgets.Button
+	title          widgets.Text
+	sub            widgets.Text
+	cur            widgets.Text
+	chips          []widgets.Text
+	descs          []widgets.Text
+	head           widgets.Text
+	buttons        []widgets.Button
+	foot           widgets.Text
+	mascot         widgets.Rect
+	dTitle         widgets.Text
+	dSub           widgets.Text
+	dMascot        widgets.Rect
+	focus          focusTarget
+	focusSet       bool
+	focusList      []focusTarget
+	paintW, paintH uint32
 }
 
-// doneMascotShown latches the one-shot decode receipt for the staged
-// celebrate pose (MSC_CELB) standing on the done screen — the same
-// latch shape gosnap/gostore keep for theirs.
 var doneMascotShown bool
 
 func parseMode(args []string) (mode tourMode, bad string) {
@@ -245,6 +272,20 @@ func main() {
 }
 
 func (a *app) handle(ev vi.Event) bool {
+	// Keyboard resizing can reflow the backing buffer without a WIN_RESIZE.
+	// Refresh both stride and hit regions before accepting the next action.
+	if a.ta != nil && a.ta.Win > 0 && (ev.Kind == vi.EvKeyDown || ev.Kind == vi.EvMouseDown) {
+		if q, rc := vi.WinQuery(int(a.ta.Win)); rc >= 0 && (q[2] != a.ta.W || q[3] != a.ta.H) {
+			a.ta.Dispatch(vi.Event{Kind: vi.EvWinResize, Arg0: q[2], Arg1: q[3]})
+			a.layout()
+			a.input(ev)
+			return true
+		}
+	}
+	return a.input(ev)
+}
+
+func (a *app) input(ev vi.Event) bool {
 	switch ev.Kind {
 	case vi.EvKeyDown:
 		return a.key(ev)
@@ -364,20 +405,20 @@ func (a *app) instructions() [5]string {
 	var lines [5]string
 	switch a.m.mode {
 	case introMode:
-		lines[0] = "VirelaiOS runs inside another system as a guest."
+		lines[0] = "VirelaiOS runs as a guest on your computer."
 		lines[1] = "Terminal lets you type commands."
-		lines[2] = "The desktop is where you open and switch apps."
+		lines[2] = "Open and switch apps on the desktop."
 		if a.seat.launcher != "" {
-			lines[3] = "Press " + a.seat.launcher + " to open Apps on the desktop."
+			lines[3] = "Press " + a.seat.launcher + " for Apps."
 			lines[4] = "Click a tab at the top to switch apps."
 		}
 		if len(a.topics()) == 0 {
-			lines[4] = "No guides available here. Check again or close."
+			lines[4] = "No guides available. Refresh or close."
 		}
 		return lines
 	case terminalMode:
 		return [5]string{
-			"At the Terminal prompt, type pwd and press Enter.",
+			"In Terminal, type pwd and press Enter.",
 			"It shows the folder you are working in.",
 			"Type help to list commands.",
 			"Type orient to see which apps are available.",
@@ -386,26 +427,30 @@ func (a *app) instructions() [5]string {
 	}
 	if a.feedback.open() {
 		copy(lines[:], a.note())
-		lines[3] = "Primary selection unavailable. Discard to return."
-		if a.canCopy() {
-			lines[3] = "Copy to primary selection. Paste: Shift+Insert."
-		}
-		if a.feedback == noteRefused {
-			lines[4] = "Primary selection unavailable. Copy failed."
+		switch {
+		case a.feedback == notePreview && a.canCopy():
+			lines[3] = "Copy to selection. Paste: Shift+Insert."
+		case a.feedback == notePreview:
+			lines[3] = "Selection unavailable. Discard to return."
+		case a.feedback == noteRefused:
+			lines[4] = "Copy failed. Discard to return."
+		default: // copied: the panel holds the paste hint until discarded
+			lines[3] = "Copied to primary selection."
+			lines[4] = "Paste: Shift+Insert. Discard to return."
 		}
 		return lines
 	}
 	if a.m.failed != "" || a.seat.problem() != "" {
 		lines[0] = a.result()
-		lines[1] = "Retry to check again, skip this step or close."
+		lines[1] = "Retry, skip this step or close."
 		return lines
 	}
 	return [5]string{
 		"Open Apps with " + a.seat.launcher + ".",
-		"Type " + a.seat.labels[filesIndex] + ", press Enter. Look for the list.",
-		"Press W for a wave. Space returns to the list.",
-		gestures()[4].keys + ": pick the Welcome tab to return.",
-		"No preview? Click Welcome to retry or skip.",
+		"Type " + a.seat.labels[filesIndex] + ", then press Enter.",
+		"W previews a wave. Space returns to list.",
+		gestures()[4].keys + ": pick Welcome to return.",
+		"No preview? Return and retry or skip.",
 	}
 }
 
@@ -417,6 +462,7 @@ func (a *app) act(which action) bool {
 		if choice.id != which {
 			continue
 		}
+		a.focusSet = false
 		a.m = newTour(choice.target)
 		if choice.target == tryMode {
 			consoleLine("gowelcome: check " + a.result())
@@ -424,7 +470,7 @@ func (a *app) act(which action) bool {
 		a.showMode()
 		return true
 	}
-	if which > retry && a.m.armed() < 0 {
+	if which >= stuck && which <= copyFeedback && a.m.armed() < 0 {
 		return false
 	}
 	switch which {
@@ -440,6 +486,7 @@ func (a *app) act(which action) bool {
 		if a.feedback.open() {
 			return false
 		}
+		a.focusSet = false
 		a.feedback = notePreview
 		consoleLine("gowelcome: note preview")
 		return true
@@ -451,7 +498,10 @@ func (a *app) act(which action) bool {
 		consoleLine("gowelcome: note discarded")
 		return true
 	case copyFeedback:
-		if !a.canCopy() || !a.feedback.open() {
+		// A copied note is final for the panel's lifetime: re-copying the
+		// same bytes buys nothing and the button is gone — the keyboard
+		// spelling must refuse too.
+		if !a.canCopy() || !a.feedback.open() || a.feedback == noteCopied {
 			return false
 		}
 		body := []byte(strings.Join(a.note(), "\n"))
@@ -472,6 +522,12 @@ func (a *app) act(which action) bool {
 		a.m.launched = ""
 		a.armMarker()
 		return true
+	case nextStep:
+		// The read walk's primary action: the click spelling of Right.
+		if a.m.mode != readMode || a.m.atDone() {
+			return false
+		}
+		return a.walk()
 	case closeTour:
 		a.m.quit = true
 		if !a.m.done && !a.session.Suppressed() {
@@ -514,6 +570,7 @@ func (a *app) pointer(ev vi.Event) bool {
 		b := &a.controls[i]
 		hit := !b.Disabled && b.HitTest(x, y)
 		if hit && down {
+			a.focus, a.focusSet = focusTarget{action(i), -1}, true
 			return a.act(action(i))
 		}
 		if hit != b.Hovered {
@@ -539,7 +596,9 @@ func (a *app) pointer(ev vi.Event) bool {
 		}
 	}
 	if down && hit >= 0 {
-		return a.launch(hit) || true
+		a.focus, a.focusSet = focusTarget{launch: hit}, true
+		a.launch(hit)
+		return true
 	}
 	// The click-to-step jump is the read walk's spelling of the arrows —
 	// the try tour's cursor belongs to reports and skips, so its rows
@@ -557,7 +616,60 @@ func (a *app) pointer(ev vi.Event) bool {
 	return changed
 }
 
-// Right still advances the read walk and skips the armed try step.
+func (a *app) targetButton(f focusTarget) *widgets.Button {
+	if f.launch >= 0 {
+		return &a.buttons[f.launch]
+	}
+	return &a.controls[f.act]
+}
+
+func (a *app) resolveFocus() {
+	a.focusList = a.focusList[:0]
+	for _, id := range [...]action{exploreDesktop, useTerminal, findFiles, backToIntro, nextStep, retry, stuck, report, discard, copyFeedback, skipStep, skipAll, closeTour} {
+		b := &a.controls[id]
+		b.Focused = false
+		if !b.Disabled {
+			a.focusList = append(a.focusList, focusTarget{id, -1})
+		}
+	}
+	if !a.feedback.open() && !a.m.atDone() {
+		for i, b := range a.buttons {
+			if !b.Disabled {
+				a.focusList = append(a.focusList, focusTarget{launch: i})
+			}
+		}
+	}
+	if !a.focusSet || a.targetButton(a.focus).Disabled || (a.focus.launch >= 0 && (a.feedback.open() || a.m.atDone())) {
+		a.focus = a.focusList[0]
+		a.focusSet = true
+	}
+	a.targetButton(a.focus).Focused = true
+}
+
+func (a *app) navigate(ev vi.Event) bool {
+	// Several key events can arrive before the next repaint.
+	a.layout()
+	if ev.Arg0 == hidReturn || ev.Arg0 == hidSpace {
+		if a.focus.launch >= 0 {
+			return a.launch(a.focus.launch)
+		}
+		return a.act(a.focus.act)
+	}
+	delta := 1
+	if ev.Arg0 == hidUp || (ev.Arg0 == hidTab && ev.Flags&vi.ModShift != 0) {
+		delta = -1
+	}
+	for i, f := range a.focusList {
+		if f == a.focus {
+			n := len(a.focusList)
+			a.focus = a.focusList[(i+n+delta)%n]
+			consoleLine(markerFocus + a.focus.name())
+			return true
+		}
+	}
+	return false
+}
+
 func (a *app) key(ev vi.Event) bool {
 	if ev.Kind != vi.EvKeyDown {
 		return false
@@ -566,6 +678,8 @@ func (a *app) key(ev vi.Event) bool {
 		return false
 	}
 	switch ev.Arg0 {
+	case hidTab, hidUp, hidDown, hidSpace, hidReturn:
+		return a.navigate(ev)
 	case hidRight:
 		if a.m.mode == tryMode {
 			return a.act(skipStep)
@@ -677,28 +791,31 @@ func (a *app) layout() {
 	}
 
 	pad := 12
+	if ta.W < natW {
+		pad = 16
+	}
 	full := natW - 2*pad
-	sub := "Five gestures for the first hour"
+	sub := "Desktop: " + vi.Itoa64(int64(a.m.step+1)) + " of 5  |  Left / Right"
 	switch a.m.mode {
 	case introMode:
-		sub = "Optional guides"
+		sub = "Choose an optional guide"
 	case terminalMode:
 		sub = "Use Terminal"
 	case tryMode:
 		if i := a.m.armed(); i >= 0 {
-			sub = "Preview a sample in Files without editing it"
+			sub = "Files 1 of 1: preview without editing"
 			if a.feedback.open() {
-				sub = "Note preview - nothing sent"
+				sub = "Feedback preview - nothing sent"
 			}
 		}
 	}
 	a.title = widgets.Text{
-		R:     sc(widgets.Rect{X: pad, Y: 10, W: full, H: 24}),
+		R:     sc(widgets.Rect{X: pad, Y: 10, W: full - 52, H: 24}),
 		Label: "Welcome to VirelaiOS",
 		Fg:    tok.Text, Bg: tok.Surface,
 	}
 	a.sub = widgets.Text{
-		R:     sc(widgets.Rect{X: pad, Y: 38, W: full, H: 16}),
+		R:     sc(widgets.Rect{X: pad, Y: 38, W: full - 52, H: 16}),
 		Label: sub,
 		Fg:    tok.Muted, Bg: tok.Surface,
 	}
@@ -706,7 +823,7 @@ func (a *app) layout() {
 	rows := gestures()
 	if a.seat.manager != desktop.Go {
 		rows = make([]gesture, len(rows))
-		rows[0] = gesture{"Desktop", "Go desktop gestures unavailable here."}
+		rows[0] = gesture{"Desktop", "Desktop keys unavailable"}
 	} else if a.seat.launcher == "" {
 		rows[1] = gesture{"Apps", "Shortcut unavailable"}
 	} else {
@@ -716,26 +833,26 @@ func (a *app) layout() {
 		a.chips = make([]widgets.Text, len(rows))
 		a.descs = make([]widgets.Text, len(rows))
 	}
-	const chipW = 118
+	chipW := max(118, (108*natW)/max(1, int(ta.W))+1)
 	for i, g := range rows {
-		y := 60 + i*37
+		y := 60 + i*29
 		chipFg, chipBg, descFg := tok.OnAccent, tok.Accent, tok.Text
 		a.chips[i] = widgets.Text{
-			R:     sc(widgets.Rect{X: pad, Y: y, W: chipW, H: 32}),
+			R:     sc(widgets.Rect{X: pad, Y: y, W: chipW, H: 26}),
 			Label: g.keys,
 			Fg:    chipFg, Bg: chipBg,
 		}
 		a.descs[i] = widgets.Text{
-			R:     sc(widgets.Rect{X: pad + chipW + 8, Y: y, W: full - chipW - 8, H: 32}),
+			R:     sc(widgets.Rect{X: pad + chipW + 8, Y: y, W: full - chipW - 8, H: 26}),
 			Label: g.text,
 			Fg:    descFg, Bg: tok.Surface,
 		}
 	}
 	// The tour's position marker rides the left margin against the row it
 	// is on; its plate is the backdrop colour, so only the glyph shows.
-	curY := 60 + a.m.step*37 + 11
+	curY := 60 + a.m.step*29
 	a.cur = widgets.Text{
-		R:     sc(widgets.Rect{X: 0, Y: curY, W: pad, H: 10}),
+		R:     sc(widgets.Rect{X: 0, Y: curY, W: pad, H: 26}),
 		Label: ">",
 		Fg:    tok.Accent, Bg: tok.Bg,
 	}
@@ -746,57 +863,69 @@ func (a *app) layout() {
 
 	a.head = widgets.Text{
 		R:     sc(widgets.Rect{X: pad, Y: 288, W: full, H: 16}),
-		Label: "App shortcuts - N/A: unavailable. R checks again.",
+		Label: "Optional apps   |   N/A: unavailable",
 		Fg:    tok.Muted, Bg: tok.Surface,
 	}
 
 	if len(a.buttons) != len(launchers) {
 		a.buttons = make([]widgets.Button, len(launchers))
 	}
-	const gap = 8
+	const gap = 6
 	controlW := (full - 2*gap) / 3
 	for i := range a.controls {
 		a.controls[i].Disabled = true
 	}
-	for i, label := range [...]string{skipStep: "Skip step (S)", skipAll: "Skip all (A)", closeTour: "Close (Esc)"} {
-		b := &a.controls[i]
-		b.R = sc(widgets.Rect{X: pad + i*(controlW+gap), Y: 248, W: controlW, H: 34})
-		b.Label = label
-		b.Disabled = a.m.done && action(i) != closeTour
+	set := func(id action, col, y int, label string) {
+		b := &a.controls[id]
+		b.R = sc(widgets.Rect{X: pad + col*(controlW+gap), Y: y, W: controlW, H: 34})
+		b.Label, b.Disabled = label, false
+	}
+	set(closeTour, 2, 248, "Close (Esc)")
+	if !a.m.done {
+		set(skipAll, 1, 248, "Skip all (A)")
+		if !a.m.mode.guide() {
+			set(skipStep, 0, 248, "Skip step (S)")
+		}
+	}
+	if a.m.mode == readMode && !a.m.atDone() {
+		set(nextStep, 0, 206, "Next")
+		if a.m.step == len(rows)-1 {
+			a.controls[nextStep].Label = "Finish"
+		}
 	}
 	if a.m.mode.guide() || a.m.armed() >= 0 {
-		buttonY, textY := 206, 60
-		if a.m.mode == introMode {
-			// Keep a second click on a topic away from I tried and Back.
-			buttonY, textY = 60, 102
-		}
-		set := func(id action, col int, label string) {
-			b := &a.controls[id]
-			b.R = sc(widgets.Rect{X: pad + col*(controlW+gap), Y: buttonY, W: controlW, H: 34})
-			b.Label, b.Disabled = label, false
-		}
-		if a.m.mode.guide() {
-			a.controls[skipStep].Disabled = true
-			a.controls[retry].R = a.controls[skipStep].R
-			a.controls[retry].Label, a.controls[retry].Disabled = "Check again (R)", false
+		textY := 60
+		switch {
+		case a.m.mode.guide():
+			y := 206
+			if a.m.mode == introMode {
+				y, textY = 60, 102
+			}
+			set(retry, 0, 248, "Refresh (R)")
 			for col, choice := range a.topics() {
-				set(choice.id, col, choice.label+" ("+string(choice.key)+")")
+				label := choice.label
+				if ta.W < natW && choice.id == findFiles {
+					label = "Files"
+				}
+				set(choice.id, col, y, label+" ("+string(choice.key)+")")
 			}
-		} else if a.feedback.open() {
-			// A double-click on I got stuck must not copy the note.
-			set(discard, 0, "Discard (D)")
-			if a.canCopy() {
-				set(copyFeedback, 2, "Copy (C)")
+		case a.feedback.open():
+			set(discard, 0, 206, "Discard (D)")
+			if a.canCopy() && a.feedback != noteCopied {
+				set(copyFeedback, 2, 206, "Copy (C)")
 			}
-		} else {
-			set(retry, 0, "Retry (R)")
-			set(stuck, 1, "I got stuck (I)")
+		default:
+			set(retry, 0, 206, "Retry (R)")
+			set(stuck, 1, 206, "Stuck? (I)")
 			if a.seat.problem() == "" && a.m.failed == "" {
-				set(report, 2, "I tried (T)")
+				set(report, 2, 206, "I tried (T)")
 			}
 		}
 		for i, line := range a.instructions() {
 			a.lines[i] = widgets.Text{R: sc(widgets.Rect{X: pad, Y: textY + 28*i, W: full, H: 26}), Label: line, Fg: tok.Text, Bg: tok.Surface}
+		}
+		if a.m.mode == tryMode && !a.feedback.open() {
+			a.lines[0].Bg, a.lines[0].Fg = tok.Accent, tok.OnAccent
 		}
 	}
 	btnW := (full - (len(launchers)-1)*gap) / len(launchers)
@@ -804,6 +933,16 @@ func (a *app) layout() {
 		disabled := label == "" || (i == filesIndex && a.m.mode == tryMode)
 		if disabled {
 			label = "N/A"
+		}
+		if ta.W < natW && label == "Settings" {
+			label = "Prefs"
+		}
+		if ta.W < natW && label == "Terminal" {
+			label = "Term"
+		}
+		maxChars := (sc(widgets.Rect{W: btnW}).W-6)/8 - 2
+		if maxChars > 1 && len([]rune(label)) > maxChars {
+			label = string([]rune(label)[:maxChars-1]) + "."
 		}
 		a.buttons[i] = widgets.Button{
 			R:     sc(widgets.Rect{X: pad + i*(btnW+gap), Y: 308, W: btnW, H: 48}),
@@ -818,25 +957,29 @@ func (a *app) layout() {
 		Label: a.m.footText(),
 		Fg:    tok.Muted, Bg: tok.Surface,
 	}
-	if a.feedback == noteCopied {
-		a.foot.Label = "Copied to primary selection. Paste: Shift+Insert."
+	if a.m.failed == "" && a.m.launched == "" && !a.m.atDone() {
+		a.foot.Label = "Tab moves focus. Enter or Space selects."
 	}
+	a.resolveFocus()
 
 	// The done screen's plates — only painted when atDone flips the
-	// surface. The celebrate pose stands centre-top with the verdict
+	// surface. The mascot stands centre-top with the verdict
 	// under it. A v1 cursor alone cannot tell us what happened.
 	a.dTitle = widgets.Text{
 		R:     sc(widgets.Rect{X: pad, Y: 196, W: full, H: 24}),
 		Label: "End of tour",
 		Fg:    tok.Text, Bg: tok.Surface,
 	}
-	dSub := "Use Left to review the gestures"
+	dSub := "Left reviews the gestures"
+	if a.m.readSkipped {
+		dSub = "Steps skipped. Left to review."
+	}
 	if a.m.mode == tryMode {
-		dSub = vi.Itoa64(int64(a.m.tried)) + " tried · " +
+		dSub = vi.Itoa64(int64(a.m.tried)) + " tried | " +
 			vi.Itoa64(int64(a.m.skipped)) + " skipped of " +
 			vi.Itoa64(int64(len(a.m.states)))
 		if unknown := len(a.m.states) - a.m.tried - a.m.skipped; unknown > 0 && a.m.done {
-			dSub += " · " + vi.Itoa64(int64(unknown)) + " unknown"
+			dSub += " | " + vi.Itoa64(int64(unknown)) + " unknown"
 		}
 	}
 	a.dSub = widgets.Text{
@@ -849,6 +992,10 @@ func (a *app) layout() {
 
 func (a *app) draw() {
 	a.paintCanvas(a.ta.Canvas())
+	if a.paintW != a.ta.W || a.paintH != a.ta.H {
+		a.paintW, a.paintH = a.ta.W, a.ta.H
+		consoleLine(markerResized + vi.Itoa64(int64(a.paintW)) + "x" + vi.Itoa64(int64(a.paintH)))
+	}
 }
 
 // paintCanvas renders the laid-out tour onto cv — split from draw so the
@@ -903,17 +1050,15 @@ func (a *app) paintCanvas(cv widgets.Canvas) {
 	a.foot.Draw(cv)
 }
 
-// paintDone renders the #3769 completion surface — the celebrate pose
-// (MSC_CELB) standing over the verdict line — and prints its one-shot
-// decode receipt, the mascot convention from #3687: QOI decode ->
-// paint -> `app: <pose> qoi` receipt -> class-B pin. The degrade
-// contract is the fleet's: an absent or refused asset, or a canvas
-// that is not a pixel buffer, keeps the text-only plate.
 func (a *app) paintDone(cv widgets.Canvas) {
 	a.dTitle.Draw(cv)
 	a.dSub.Draw(cv)
 	if bc, ok := cv.(*draw.BufferCanvas); ok {
-		if m := art.Load(art.MascotCelebrate); m != nil {
+		pose := art.MascotCelebrate
+		if a.m.readSkipped || (a.m.mode == tryMode && a.m.tried != len(a.m.states)) {
+			pose = art.MascotThink
+		}
+		if m := art.Load(pose); m != nil {
 			draw.BlitScaled(bc, m, a.dMascot)
 			if !doneMascotShown {
 				doneMascotShown = true
