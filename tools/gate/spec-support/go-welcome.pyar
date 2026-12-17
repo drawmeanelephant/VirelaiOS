@@ -1,5 +1,5 @@
 # vgate-python-archive v1
-# unit setup-01 lines=20
+# unit setup-01 lines=24
 import os, shutil, sys
 share = os.environ.get("VG_SHARE") or os.path.join(os.environ["RUN_DIR"], "share")
 for name, how in (("GOWELCOME", "build-gowelcome.sh"),
@@ -12,11 +12,15 @@ for name, how in (("GOWELCOME", "build-gowelcome.sh"),
     shutil.copy(src, os.path.join(share, name + ".ELF"))
     print("staged %s.ELF into share (%d bytes)" %
           (name, os.path.getsize(os.path.join(share, name + ".ELF"))))
-for profile in ("read", "help", "partial", "files"):
+for profile in ("read", "help", "partial", "files", "terminal"):
     shutil.copytree(share, os.path.join(os.environ["RUN_DIR"], profile))
-shutil.copy(os.path.join(".build", "go", "GOFILES.ELF"),
-            os.path.join(os.environ["RUN_DIR"], "files", "GOFILES.ELF"))
+for profile in ("partial", "files"):
+    shutil.copy(os.path.join(".build", "go", "GOFILES.ELF"),
+                os.path.join(os.environ["RUN_DIR"], profile, "GOFILES.ELF"))
+shutil.copy(os.path.join(".build", "go", "GOTERM.ELF"),
+            os.path.join(os.environ["RUN_DIR"], "terminal", "GOTERM.ELF"))
 assert not os.path.exists(os.path.join(share, "GOFILES.ELF"))
+open(os.path.join(share, "GOWELCOME.STATE"), "w").write("dismissed")
 open(os.path.join(os.environ["RUN_DIR"], "read", "GOWELCOME.STATE"), "w").write("dismissed")
 # A listed but invalid image exercises a real exec refusal, unlike missing Files.
 open(os.path.join(share, "GOSET.ELF"), "xb").write(b"invalid image")

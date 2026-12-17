@@ -20,7 +20,7 @@ func TestUnrelatedActivityDoesNotAdvance(t *testing.T) {
 	defer func() { execBin = old }()
 	for _, pid := range []int64{-1, 17} {
 		execBin = func(string, ...string) (int64, error) { return pid, nil }
-		a := app{m: newTour(true), seat: testSeat()}
+		a := app{m: newTour(tryMode), seat: testSeat()}
 		a.key(vi.Event{Kind: vi.EvKeyDown, Arg1: '5'})
 		a.handle(vi.Event{Kind: vi.EvWinBlur})
 		a.handle(vi.Event{Kind: vi.EvWinFocus})
@@ -91,7 +91,7 @@ func TestDigitLaunch(t *testing.T) {
 }
 
 func TestFootText(t *testing.T) {
-	m := newTour(false)
+	m := newTour(readMode)
 	if got := m.footText(); got != "step 1 of 5 · arrows walk · 1-5 launch · esc closes" {
 		t.Fatalf("idle foot = %q", got)
 	}
@@ -118,7 +118,7 @@ func TestFootText(t *testing.T) {
 // nothing. The rects come from the same layout the paint used — no
 // duplicated geometry.
 func TestLauncherHitTest(t *testing.T) {
-	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(false), seat: testSeat()}
+	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(readMode), seat: testSeat()}
 	a.layout()
 	rects := a.launchRects()
 	if len(rects) != 5 {
@@ -150,7 +150,7 @@ func TestPointerLaunchesThroughExecSeam(t *testing.T) {
 	}
 	defer func() { execBin = old }()
 
-	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(false), seat: testSeat()}
+	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(readMode), seat: testSeat()}
 	a.layout()
 	r := a.launchRects()[3] // Terminal
 	// Hover first: no exec, but the hover state repaints.
@@ -190,7 +190,7 @@ func TestKeyLaunchAndQuit(t *testing.T) {
 	}
 	defer func() { execBin = old }()
 
-	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(false), seat: testSeat()}
+	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(readMode), seat: testSeat()}
 	a.key(vi.Event{Kind: vi.EvKeyDown, Arg1: '2'})
 	if len(execs) != 1 || execs[0] != "GOFILES.ELF" {
 		t.Fatalf("'2' exec'd %v, want GOFILES.ELF", execs)
@@ -209,7 +209,7 @@ func TestKeyLaunchAndQuit(t *testing.T) {
 // The render leg: the frame's plates land where layout put them, in the
 // theme's own colours, and glyph runs paint ink inside them.
 func TestWelcomeFramePaints(t *testing.T) {
-	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(false), seat: testSeat()}
+	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(readMode), seat: testSeat()}
 	c := &draw.BufferCanvas{Pix: make([]uint32, natW*natH), W: natW, H: natH}
 	a.paintCanvas(c)
 
@@ -248,7 +248,7 @@ func TestWelcomeFramePaints(t *testing.T) {
 // Hover repaints the button face — the pointer feedback a one-click
 // launcher owes the user.
 func TestHoverRepaintsButton(t *testing.T) {
-	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(false), seat: testSeat()}
+	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(readMode), seat: testSeat()}
 	c := &draw.BufferCanvas{Pix: make([]uint32, natW*natH), W: natW, H: natH}
 	a.paintCanvas(c)
 
@@ -267,7 +267,7 @@ func op(rgb uint32) uint32 { return rgb | 0xff000000 }
 // The step walk: Right advances to the last row then latches done, Left
 // steps back without clearing the latch, both ends are bounded.
 func TestStepWalk(t *testing.T) {
-	m := newTour(false)
+	m := newTour(readMode)
 	if m.step != 0 || m.done {
 		t.Fatalf("fresh tour = step %d done %v", m.step, m.done)
 	}
@@ -296,7 +296,7 @@ func TestStepWalk(t *testing.T) {
 // the pointer spelling of the arrow keys, over the same laid-out strips
 // the paint produced.
 func TestGestureHitTest(t *testing.T) {
-	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(false), seat: testSeat()}
+	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(readMode), seat: testSeat()}
 	a.layout()
 	rects := a.gestureRects()
 	if len(rects) != 5 {
@@ -321,7 +321,7 @@ func TestGestureHitTest(t *testing.T) {
 // Arrow keys walk the tour; a ctrl-modified arrow stays the seat's chord
 // space. Esc and q dismiss without claiming completion.
 func TestKeyStepsAndDismiss(t *testing.T) {
-	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(false), seat: testSeat()}
+	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(readMode), seat: testSeat()}
 	if !a.key(vi.Event{Kind: vi.EvKeyDown, Arg0: hidRight}) || a.m.step != 1 {
 		t.Fatalf("right = step %d", a.m.step)
 	}
@@ -344,14 +344,14 @@ func TestKeyStepsAndDismiss(t *testing.T) {
 // cases by name: wrong length, wrong fmtver, unknown flag bits, nonzero
 // reserved. A step byte past the live table clamps, never refuses.
 func TestTourEnvelope(t *testing.T) {
-	m := newTour(false)
+	m := newTour(readMode)
 	m.step = 3
 	m.done = true
 	st, ok := decodeTourState(m.encode())
 	if !ok || st.step != 3 || !st.done {
 		t.Fatalf("round-trip = %+v ok=%v", st, ok)
 	}
-	m2 := newTour(false)
+	m2 := newTour(readMode)
 	st, ok = decodeTourState(m2.encode())
 	if !ok || st.step != 0 || st.done {
 		t.Fatalf("fresh round-trip = %+v ok=%v", st, ok)
@@ -381,7 +381,7 @@ func TestTourEnvelope(t *testing.T) {
 // themselves. No blob waiting is a silent fresh start.
 func TestApplyRestored(t *testing.T) {
 	// No stored envelope: nothing to report, nothing applied.
-	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(false), seat: testSeat()}
+	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(readMode), seat: testSeat()}
 	if line := a.applyRestored(tour{}, false); line != "" {
 		t.Fatalf("no-restore marker = %q", line)
 	}
@@ -396,7 +396,7 @@ func TestApplyRestored(t *testing.T) {
 		t.Fatalf("restored marker = %q", line)
 	}
 	// A completed tour restores complete — the latch does not re-run it.
-	a2 := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(false)}
+	a2 := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(readMode)}
 	a2.ta.Restored, a2.ta.RestoredVersion = true, stateAppVer
 	st, _ = decodeTourState([]byte{stateFmtVer, flagDone, 4, 0})
 	line = a2.applyRestored(st, true)
@@ -407,7 +407,7 @@ func TestApplyRestored(t *testing.T) {
 		t.Fatalf("done marker = %q", line)
 	}
 	// The refusals, each named: foreign appver, torn blob.
-	a3 := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(false)}
+	a3 := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(readMode)}
 	a3.ta.Restored, a3.ta.RestoredVersion = true, 9
 	if line := a3.applyRestored(tour{}, true); line != "gowelcome: state refused ver=9" {
 		t.Fatalf("ver refusal = %q", line)
@@ -429,7 +429,7 @@ func TestPractice(t *testing.T) {
 	execBin = func(string, ...string) (int64, error) { t.Fatal("unexpected launch"); return 0, nil }
 	clipboard := "sentinel"
 	copyNote = func(_ uint32, p []byte, _ string) bool { clipboard = string(p); return true }
-	a := app{m: newTour(true), ta: &tabapp.TabApp{TabAware: true}}
+	a := app{m: newTour(tryMode), ta: &tabapp.TabApp{TabAware: true}}
 	key := func(k uint32) { a.handle(vi.Event{Kind: vi.EvKeyDown, Arg1: k}) }
 	key('r')
 	key('t')
@@ -466,7 +466,7 @@ func TestPreviewPointerAndClipboardRefusal(t *testing.T) {
 	defer func() { copyNote = old }()
 	writes := 0
 	copyNote = func(uint32, []byte, string) bool { writes++; return false }
-	a := app{ta: &tabapp.TabApp{W: 1280, H: 720, TabAware: true}, m: newTour(true), seat: testSeat()}
+	a := app{ta: &tabapp.TabApp{W: 1280, H: 720, TabAware: true}, m: newTour(tryMode), seat: testSeat()}
 	a.layout()
 	click := func(which action) {
 		r := a.controls[which].R
@@ -491,7 +491,7 @@ func TestPreviewPointerAndClipboardRefusal(t *testing.T) {
 
 func TestPracticeUnsupported(t *testing.T) {
 	for _, manager := range []desktop.Manager{desktop.Unknown, desktop.Zig, desktop.Wnd, "private"} {
-		a := app{m: newTour(true), seat: available(desktop.Snapshot{Manager: manager})}
+		a := app{m: newTour(tryMode), seat: available(desktop.Snapshot{Manager: manager})}
 		if a.act(report) || strings.Contains(strings.Join(a.note(), ""), "private") {
 			t.Fatal(a.note())
 		}
@@ -511,12 +511,12 @@ func TestOldTryReceiptsAreNotReports(t *testing.T) {
 }
 
 func TestTourControls(t *testing.T) {
-	for _, interactive := range []bool{true, false} {
-		model := newTour(interactive)
+	for _, mode := range []tourMode{tryMode, readMode} {
+		model := newTour(mode)
 		for _, pointer := range []bool{true, false} {
 			for _, exit := range []action{closeTour, skipAll} {
 				for step := range model.stepsLen() {
-					a := &app{ta: &tabapp.TabApp{W: 1280, H: 720}, m: newTour(interactive)}
+					a := &app{ta: &tabapp.TabApp{W: 1280, H: 720}, m: newTour(mode)}
 					press := func(which action) {
 						a.layout()
 						if pointer {
@@ -530,7 +530,7 @@ func TestTourControls(t *testing.T) {
 					for range step {
 						press(skipStep)
 					}
-					if a.m.step != step || a.m.quit || a.session.Suppressed() || (interactive && a.m.skipped != step) {
+					if a.m.step != step || a.m.quit || a.session.Suppressed() || (mode == tryMode && a.m.skipped != step) {
 						t.Fatalf("skip to %d (pointer=%v): %+v", step, pointer, a.m)
 					}
 					press(exit)
@@ -548,14 +548,14 @@ func TestTourControls(t *testing.T) {
 }
 
 func TestReplayKeepsSuppression(t *testing.T) {
-	a := &app{m: newTour(false)}
+	a := &app{m: newTour(readMode)}
 	for range len(gestures()) {
 		a.handle(vi.Event{Kind: vi.EvKeyDown, Arg0: hidRight})
 	}
 	if !a.m.atDone() || a.session.Outcome() != onboarding.Completed {
 		t.Fatal("read walk did not finish")
 	}
-	replay := &app{m: newTour(true), session: a.session}
+	replay := &app{m: newTour(tryMode), session: a.session}
 	replay.handle(vi.Event{Kind: vi.EvKeyDown, Arg0: hidRight})
 	if replay.m.armed() != 1 || !replay.session.Suppressed() {
 		t.Fatal("replay blocked or invitation rearmed")
@@ -564,8 +564,8 @@ func TestReplayKeepsSuppression(t *testing.T) {
 	if replay.session.Outcome() != onboarding.Completed {
 		t.Fatal("closing replay erased prior completion")
 	}
-	for _, interactive := range []bool{true, false} {
-		a := &app{m: newTour(interactive)}
+	for _, mode := range []tourMode{tryMode, readMode} {
+		a := &app{m: newTour(mode)}
 		for range a.m.stepsLen() {
 			a.act(skipStep)
 		}
@@ -576,32 +576,175 @@ func TestReplayKeepsSuppression(t *testing.T) {
 	}
 }
 
-// argv: the bare exec is the try tour, --read is the walk, --try names
-// the default, anything else is refused by name.
 func TestParseMode(t *testing.T) {
 	for _, tc := range []struct {
 		args []string
-		try  bool
+		mode tourMode
 		bad  string
 	}{
-		{nil, true, ""},
-		{[]string{appName}, true, ""},
-		{[]string{appName, "--try"}, true, ""},
-		{[]string{appName, "--read"}, false, ""},
-		{[]string{appName, "--bogus"}, true, "--bogus"},
-		{[]string{appName, "--read", "extra"}, false, "extra"},
+		{nil, introMode, ""},
+		{[]string{appName}, introMode, ""},
+		{[]string{appName, "--try"}, tryMode, ""},
+		{[]string{appName, "--read"}, readMode, ""},
+		{[]string{appName, "--bogus"}, introMode, "--bogus"},
+		{[]string{appName, "--read", "extra"}, readMode, "extra"},
 	} {
-		try, bad := parseMode(tc.args)
-		if try != tc.try || bad != tc.bad {
-			t.Fatalf("parseMode(%v) = %v %q, want %v %q", tc.args, try, bad, tc.try, tc.bad)
+		mode, bad := parseMode(tc.args)
+		if mode != tc.mode || bad != tc.bad {
+			t.Fatalf("parseMode(%v) = %v %q, want %v %q", tc.args, mode, bad, tc.mode, tc.bad)
 		}
+	}
+}
+
+func TestStartingPoints(t *testing.T) {
+	old := execBin
+	defer func() { execBin = old }()
+	execBin = func(string, ...string) (int64, error) { t.Fatal("topic opened another tab"); return 0, nil }
+	for _, files := range []bool{true, false} {
+		for _, pointer := range []bool{true, false} {
+			for _, tc := range []struct {
+				button action
+				key    uint32
+			}{{exploreDesktop, 'd'}, {useTerminal, 't'}, {findFiles, 'f'}} {
+				seat := desktop.Snapshot{Manager: desktop.Go, Launcher: "ctrl+space",
+					Apps: []appcatalog.AppEntry{{Bin: "GOTERM.ELF", Label: "Terminal"}}}
+				if files {
+					seat.Apps = append(seat.Apps, appcatalog.AppEntry{Bin: "GOFILES.ELF", Label: "Folders"})
+				}
+				mode, _ := parseMode([]string{appName})
+				a := app{m: newTour(mode), seat: available(seat), ta: &tabapp.TabApp{W: natW, H: natH}}
+				a.layout()
+				if a.controls[findFiles].Disabled == files || a.controls[exploreDesktop].Disabled ||
+					a.controls[useTerminal].Disabled || !strings.Contains(a.lines[3].Label, seat.Launcher) {
+					t.Fatalf("wrong topics for %+v", seat)
+				}
+				if !files && tc.button == findFiles && pointer {
+					continue
+				}
+				if pointer {
+					r := a.controls[tc.button].R
+					a.handle(vi.Event{Kind: vi.EvMouseDown, Flags: vi.BtnLeft,
+						Arg0: uint32(r.X + r.W/2), Arg1: uint32(r.Y + r.H/2)})
+				} else {
+					a.handle(vi.Event{Kind: vi.EvKeyDown, Arg1: tc.key})
+				}
+				a.layout()
+				switch tc.button {
+				case exploreDesktop:
+					if a.chips[1].Label != seat.Launcher || !a.handle(vi.Event{Kind: vi.EvKeyDown, Arg0: hidRight}) || a.m.step != 1 {
+						t.Fatal("Desktop did not open the gesture walk")
+					}
+				case useTerminal:
+					if !strings.Contains(a.lines[0].Label, "pwd") || a.controls[backToIntro].Disabled {
+						t.Fatal("missing Terminal instructions or way back")
+					}
+					a.handle(vi.Event{Kind: vi.EvKeyDown, Arg1: 'b'})
+					if a.m.mode != introMode {
+						t.Fatal("Back lost the starting points")
+					}
+				case findFiles:
+					if files && (a.m.armed() != 0 || !strings.Contains(a.lines[1].Label, "Folders")) {
+						t.Fatal("Files did not open the local practice task")
+					}
+					if !files && a.m.mode != introMode {
+						t.Fatal("missing Files was keyboard accessible")
+					}
+				}
+				if a.m.done || a.m.quit || a.m.tried != 0 || a.m.skipped != 0 || a.session.Suppressed() {
+					t.Fatalf("topic changed progress: %+v", a.m)
+				}
+			}
+		}
+	}
+}
+
+func TestIntroductionRefreshAndExit(t *testing.T) {
+	old := queryDesktop
+	defer func() { queryDesktop = old }()
+	seat := desktop.Snapshot{Manager: desktop.Unknown}
+	queryDesktop = func() desktop.Snapshot { return seat }
+	a := app{m: newTour(introMode), ta: &tabapp.TabApp{W: natW, H: natH}}
+	a.check()
+	a.layout()
+	for _, k := range "dtf" {
+		a.handle(vi.Event{Kind: vi.EvKeyDown, Arg1: uint32(k)})
+	}
+	if a.m.mode != introMode || a.lines[3].Label != "" || !a.controls[exploreDesktop].Disabled ||
+		!a.controls[useTerminal].Disabled || !a.controls[findFiles].Disabled {
+		t.Fatal("unknown desktop offered unsupported actions")
+	}
+	seat = desktop.Snapshot{Manager: desktop.Go, Launcher: "ctrl+space",
+		Apps: []appcatalog.AppEntry{{Bin: "GOFILES.ELF", Label: "Files"}}}
+	a.handle(vi.Event{Kind: vi.EvKeyDown, Arg1: 'r'})
+	a.layout()
+	if a.controls[findFiles].Disabled || !a.controls[useTerminal].Disabled {
+		t.Fatal("refresh did not update starting points")
+	}
+	a.handle(vi.Event{Kind: vi.EvKeyDown, Arg0: keyEscape})
+	if !a.m.quit || a.session.Outcome() != onboarding.Dismissed {
+		t.Fatal("immediate close counted as progress")
+	}
+}
+
+func TestDoubleClickFindFilesDoesNotReport(t *testing.T) {
+	a := app{m: newTour(introMode), seat: testSeat(), ta: &tabapp.TabApp{W: natW, H: natH}}
+	a.layout()
+	r := a.controls[findFiles].R
+	for range 2 {
+		a.handle(vi.Event{Kind: vi.EvMouseDown, Flags: vi.BtnLeft,
+			Arg0: uint32(r.X + r.W/2), Arg1: uint32(r.Y + r.H/2)})
+		a.layout()
+	}
+	if a.m.armed() != 0 || a.m.tried != 0 {
+		t.Fatal("double click reported unattempted Files practice")
+	}
+}
+
+func TestGuideRestore(t *testing.T) {
+	for _, mode := range []tourMode{introMode, terminalMode} {
+		m := newTour(mode)
+		saved := m.encode()
+		st, ok := decodeTourState(saved)
+		if !ok || st.mode != mode || st.armed() >= 0 || st.done {
+			t.Fatalf("restored %s as %+v", mode, st)
+		}
+		saved[2] = 1
+		if _, ok := decodeTourState(saved); ok {
+			t.Fatal("guide accepted a progress cursor")
+		}
+		a := app{m: st}
+		a.handle(vi.Event{Kind: vi.EvKeyDown, Arg1: 'a'})
+		if !a.m.quit || a.session.Outcome() != onboarding.SkippedAll {
+			t.Fatal("skip all lost on restore")
+		}
+	}
+}
+
+func TestRestoredGuideUsesCurrentDesktop(t *testing.T) {
+	a := app{ta: &tabapp.TabApp{W: natW, H: natH, Restored: true, RestoredVersion: stateAppVer}, seat: testSeat()}
+	guide := newTour(terminalMode)
+	cv := &draw.BufferCanvas{Pix: make([]uint32, natW*natH), W: natW, H: natH}
+	a.applyRestored(guide, true)
+	a.paintCanvas(cv)
+	if a.sub.Label != "Use Terminal" || a.controls[backToIntro].Disabled {
+		t.Fatal("restored session lost the selected guide")
+	}
+	a.seat = available(desktop.Snapshot{Manager: desktop.Go, Launcher: "ctrl+space"})
+	a.applyRestored(guide, true)
+	a.paintCanvas(cv)
+	if !a.controls[useTerminal].Disabled || a.controls[exploreDesktop].Disabled {
+		t.Fatal("restore offered a missing Terminal")
+	}
+	button := a.controls[exploreDesktop].R
+	if cv.Pix[(button.Y+4)*natW+button.X+4] != op(theme.Current.BtnIdle) {
+		t.Fatal("Desktop topic was not painted")
 	}
 }
 
 // The flagTry bit round-trips the mode through the envelope; an old
 // read blob stays read, foreign flag bits still refuse whole.
 func TestTryEnvelope(t *testing.T) {
-	m := newTour(true)
+	m := newTour(tryMode)
 	m.report()
 	m.skip()
 	m.report()
@@ -615,11 +758,11 @@ func TestTryEnvelope(t *testing.T) {
 	m.skip()
 	m.report()
 	st, ok := decodeTourState(m.encode())
-	if !ok || st.step != 5 || !st.done || !st.try || st.tried != 3 || st.skipped != 3 {
+	if !ok || st.step != 5 || !st.done || st.mode != tryMode || st.tried != 3 || st.skipped != 3 {
 		t.Fatalf("try round-trip = %+v ok=%v", st, ok)
 	}
 	st, ok = decodeTourState([]byte{stateFmtVer, 0, 3, 0})
-	if !ok || st.try {
+	if !ok || st.mode == tryMode {
 		t.Fatalf("read blob decoded try: %+v", st)
 	}
 	if _, ok = decodeTourState([]byte{stateFmtVer, flagDone | flagTry | 0x80, 0, 0}); ok {
@@ -633,7 +776,7 @@ func TestTryEnvelope(t *testing.T) {
 }
 
 func TestRefuseInconsistentTryProgress(t *testing.T) {
-	m := newTour(true)
+	m := newTour(tryMode)
 	m.report()
 	m.skip()
 	m.skip()
@@ -656,12 +799,12 @@ func TestRefuseInconsistentTryProgress(t *testing.T) {
 // the cursor settle without inventing evidence, and a done blob stays
 // finished on the done screen.
 func TestApplyRestoredTry(t *testing.T) {
-	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(true)}
+	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(tryMode)}
 	a.ta.Restored, a.ta.RestoredVersion = true, stateAppVer
 	st, _ := decodeTourState([]byte{1, flagTry, 4, 0})
 	a.applyRestored(st, true)
-	if !a.m.try || a.m.step != 4 || a.m.armed() != 4 {
-		t.Fatalf("restored try = try %v step %d armed %d", a.m.try, a.m.step, a.m.armed())
+	if a.m.mode != tryMode || a.m.step != 4 || a.m.armed() != 4 {
+		t.Fatalf("restored try = mode %v step %d armed %d", a.m.mode, a.m.step, a.m.armed())
 	}
 	for i := 0; i < 4; i++ {
 		if a.m.states[i] != stepUnknown {
@@ -674,15 +817,15 @@ func TestApplyRestoredTry(t *testing.T) {
 		t.Fatalf("legacy migration lost progress: %+v", resumed)
 	}
 	// A read blob over a try exec downgrades the live tour too.
-	a2 := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(true)}
+	a2 := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(tryMode)}
 	a2.ta.Restored, a2.ta.RestoredVersion = true, stateAppVer
 	st2, _ := decodeTourState([]byte{stateFmtVer, 0, 2, 0})
 	a2.applyRestored(st2, true)
-	if a2.m.try || a2.m.states != nil || a2.m.step != 2 {
-		t.Fatalf("read restore = try %v states %v step %d", a2.m.try, a2.m.states, a2.m.step)
+	if a2.m.mode != readMode || a2.m.states != nil || a2.m.step != 2 {
+		t.Fatalf("read restore = mode %v states %v step %d", a2.m.mode, a2.m.states, a2.m.step)
 	}
 	// A finished blob keeps the done screen up on the reopen.
-	a3 := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(true)}
+	a3 := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(tryMode)}
 	a3.ta.Restored, a3.ta.RestoredVersion = true, stateAppVer
 	st3, _ := decodeTourState([]byte{1, flagDone | flagTry, 5, 0})
 	a3.applyRestored(st3, true)
@@ -709,7 +852,7 @@ func TestDoneScreenPaints(t *testing.T) {
 	doneMascotShown = false
 	defer func() { doneMascotShown = oldShown }()
 
-	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(true)}
+	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(tryMode)}
 	a.m.done, a.m.step = true, 5
 	a.m.tried, a.m.skipped = 4, 2
 	c := &draw.BufferCanvas{Pix: make([]uint32, natW*natH), W: natW, H: natH}
@@ -747,7 +890,7 @@ func TestShortcutRefresh(t *testing.T) {
 	execBin = func(bin string, _ ...string) (int64, error) { calls = append(calls, bin); return 7, nil }
 	seat := desktop.Snapshot{Manager: desktop.Unknown}
 	queryDesktop = func() desktop.Snapshot { return seat }
-	a := app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(false)}
+	a := app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(readMode)}
 	key := func(k uint32) { a.key(vi.Event{Kind: vi.EvKeyDown, Arg1: k}) }
 	key('r')
 	a.layout()

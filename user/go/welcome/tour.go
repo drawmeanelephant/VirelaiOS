@@ -54,6 +54,11 @@ type launcher struct {
 	bin   string
 }
 
+const (
+	filesIndex    = 1
+	terminalIndex = 3
+)
+
 var launchers = [...]launcher{
 	{"Settings", "GOSET.ELF"},
 	{"Files", "GOFILES.ELF"},
@@ -122,17 +127,28 @@ func (v availability) problem(step int) string {
 	if step <= 1 && v.launcher == "" {
 		return "Apps shortcut unavailable."
 	}
-	if step == 0 && v.labels[1] == "" {
+	if step == 0 && v.labels[filesIndex] == "" {
 		return "Files unavailable in Apps."
 	}
 	return ""
 }
 
+type tourMode string
+
+const (
+	introMode    tourMode = "intro"
+	terminalMode tourMode = "terminal"
+	readMode     tourMode = "read"
+	tryMode      tourMode = "try"
+)
+
+func (m tourMode) guide() bool { return m == introMode || m == terminalMode }
+
 // Reaching the end, leaving the window and trying a step are independent.
 type tour struct {
-	step        int         // cursor: gesture row in read mode, armed try-step in try mode
-	done        bool        // reached the end, possibly with skips
-	try         bool        // #3769: the interactive tour vs the read-only walk
+	step        int  // cursor: gesture row in read mode, armed try-step in try mode
+	done        bool // reached the end, possibly with skips
+	mode        tourMode
 	states      []stepState // per try-step outcome; nil in read mode
 	tried       int
 	skipped     int
@@ -144,9 +160,9 @@ type tour struct {
 	quit        bool
 }
 
-func newTour(try bool) tour {
-	t := tour{hover: -1, pressed: -1, try: try}
-	if try {
+func newTour(mode tourMode) tour {
+	t := tour{hover: -1, pressed: -1, mode: mode}
+	if mode == tryMode {
 		t.states = make([]stepState, len(practice))
 	}
 	return t
@@ -155,7 +171,7 @@ func newTour(try bool) tour {
 // stepsLen is the cursor's bound — the try table in try mode, the
 // gesture rows on the read-only walk.
 func (t *tour) stepsLen() int {
-	if t.try {
+	if t.mode == tryMode {
 		return len(practice)
 	}
 	return len(gestures())
@@ -172,7 +188,7 @@ func (t *tour) atDone() bool {
 // armed is the try-step awaiting a response: the cursor row while it
 // is pending. -1 in read mode, on a finished tour, or off-table.
 func (t *tour) armed() int {
-	if !t.try || t.done || t.step < 0 || t.step >= len(t.states) {
+	if t.mode != tryMode || t.done || t.step < 0 || t.step >= len(t.states) {
 		return -1
 	}
 	if t.states[t.step] != stepPending {
@@ -217,7 +233,7 @@ func (t *tour) skip() (i int, ok bool) {
 // back to review an earlier row does not un-complete a finished tour.
 // The try tour advances only on an explicit response or a skip.
 func (t *tour) next() bool {
-	if t.try {
+	if t.mode != readMode {
 		return false
 	}
 	if t.step < len(gestures())-1 {
@@ -235,7 +251,7 @@ func (t *tour) next() bool {
 // the tour reached its end it stays complete. Try mode keeps the whole
 // table painted with per-row outcomes instead of a walk-back cursor.
 func (t *tour) prev() bool {
-	if t.try || t.step == 0 {
+	if t.mode != readMode || t.step == 0 {
 		return false
 	}
 	t.step--
@@ -289,6 +305,9 @@ func (t *tour) footText() string {
 	if t.done {
 		return "Reopen Welcome from the launcher to replay"
 	}
+	if t.mode.guide() {
+		return "Guides stay in Welcome. Number keys open apps."
+	}
 	n := t.step
 	if n < 0 {
 		n = 0
@@ -296,7 +315,7 @@ func (t *tour) footText() string {
 	if n >= t.stepsLen() {
 		n = t.stepsLen() - 1
 	}
-	if t.try {
+	if t.mode == tryMode {
 		return "Retry checks availability without opening a window."
 	}
 	return "step " + string(rune('1'+n)) + " of 5 · arrows walk · 1-5 launch · esc closes"
@@ -310,10 +329,11 @@ func (r rect) contains(x, y int) bool {
 	return x >= r.X && x < r.X+r.W && y >= r.Y && y < r.Y+r.H
 }
 
-// Keep the seat's app tag stable. Payload v3 keeps v2's byte per step
-// but records an explicit response instead of a press or blur.
+// The guides have no progress. Keep v3 read and practice payloads intact
+// so restoring an existing walk never sends it back to the introduction.
 const (
 	stateFmtVer = 3
+	guideFmtVer = 4
 	stateAppVer = 1
 
 	flagDone        = 1 << 0
@@ -322,11 +342,17 @@ const (
 )
 
 func (t *tour) encode() []byte {
+	switch t.mode {
+	case introMode:
+		return []byte{guideFmtVer, 'I', 0, 0}
+	case terminalMode:
+		return []byte{guideFmtVer, 'T', 0, 0}
+	}
 	var flags byte
 	if t.done {
 		flags |= flagDone
 	}
-	if t.try {
+	if t.mode == tryMode {
 		flags |= flagTry
 	}
 	if t.readSkipped {
@@ -340,15 +366,27 @@ func (t *tour) encode() []byte {
 }
 
 func decodeTourState(b []byte) (tour, bool) {
+	if len(b) == 4 && b[0] == guideFmtVer && b[2] == 0 && b[3] == 0 {
+		switch b[1] {
+		case 'I':
+			return newTour(introMode), true
+		case 'T':
+			return newTour(terminalMode), true
+		}
+	}
 	if len(b) < 4 || (b[0] < 1 || b[0] > stateFmtVer) || b[3] != 0 {
 		return tour{}, false
 	}
 	legacy := b[0] == 1
-	st := newTour(b[1]&flagTry != 0)
+	mode := readMode
+	if b[1]&flagTry != 0 {
+		mode = tryMode
+	}
+	st := newTour(mode)
 	flags, size := byte(flagDone|flagTry), 4
 	if !legacy {
 		size += len(st.states)
-		if !st.try {
+		if mode == readMode {
 			flags |= flagReadSkipped
 		}
 	}
@@ -361,13 +399,13 @@ func decodeTourState(b []byte) (tour, bool) {
 	last := st.stepsLen() - 1
 	if legacy {
 		st.step = min(st.step, last)
-		if st.try && st.done {
+		if mode == tryMode && st.done {
 			st.step = last
 		}
-	} else if st.step > last || (st.try && st.done && st.step != last) {
+	} else if st.step > last || (mode == tryMode && st.done && st.step != last) {
 		return tour{}, false
 	}
-	if !st.try {
+	if mode == readMode {
 		return st, true
 	}
 	for i := range practice {
