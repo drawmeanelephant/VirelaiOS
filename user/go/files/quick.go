@@ -327,6 +327,32 @@ func (m *model) openQL(ql quickLook) {
 	m.status = "quicklook " + ql.name
 }
 
+func (m *model) previewWave() {
+	// A pathless Quick Look cannot dispatch Enter to an editor or the
+	// selected file underneath the practice document.
+	ql := quickLook{name: "Welcome wave", typeName: "image"}
+	data, rc := readHead("/host/ART/MSC_WAVE.QOI", maxQuickBytes)
+	if rc < 0 || !ql.armWave(data) {
+		m.status = "Sample unavailable. Press W to retry or click Welcome to skip."
+		m.emit(markerQuick + "sample unavailable")
+		return
+	}
+	m.openQL(ql)
+}
+
+func (ql *quickLook) armWave(data []byte) bool {
+	im, err := decodeImage(data)
+	if err != nil || im == nil || im.Width != 64 || im.Height != 64 {
+		return false
+	}
+	// The staged wave exceeds the terminal's 256 colour registers.
+	// Reduce only this preview to four levels per channel, preserving alpha.
+	for i, px := range im.Pix {
+		im.Pix[i] = px&0xff000000 | (px>>6&0x030303)*85
+	}
+	return ql.armRaster(im)
+}
+
 // closeQuickLook dismisses the pane — space, Esc, or a pointer press —
 // restoring the list frame underneath (the listing/preview were never
 // touched). The close marker rides pending like the open's.
@@ -663,7 +689,11 @@ func (m *model) qlOpenDefault() {
 // is still named type=image on the card, never painted as text.
 func (ql *quickLook) armImage(data []byte) bool {
 	im, err := decodeImage(data)
-	if err != nil || im == nil || im.Width < 1 || im.Height < 1 ||
+	return err == nil && ql.armRaster(im)
+}
+
+func (ql *quickLook) armRaster(im *webrender.Image) bool {
+	if im == nil || im.Width < 1 || im.Height < 1 ||
 		len(im.Pix) != im.Width*im.Height {
 		return false
 	}

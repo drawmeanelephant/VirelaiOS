@@ -196,6 +196,8 @@ func (m model) renderQuickLook() string {
 		hint = "space/esc close · j/k mail · n/N card · m mail · o open"
 	case m.ql.doc:
 		hint = "space/esc close · n/N page · enter/o open"
+	case m.ql.kind == qlImage && m.ql.path == "":
+		hint = "Space returns to Files · click Welcome to return to the tour"
 	case m.ql.kind == qlImage:
 		hint = "space/esc close · =/- zoom · hjkl pan · enter/o open"
 	case m.ql.kind == qlText:

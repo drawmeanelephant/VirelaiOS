@@ -241,6 +241,10 @@ func (m *model) handleKey(ev keys.Event) {
 	if m.menuKey(ev) {
 		return
 	}
+	if ev.Key == keys.KeyRune && (ev.Rune == 'w' || ev.Rune == 'W') {
+		m.previewWave()
+		return
+	}
 
 	// M167a (#2989): inside the grid the nav keys step by TILE — the
 	// verticals by a tile row, the horizontals by a tile column. h/l take
