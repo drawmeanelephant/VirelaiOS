@@ -1,6 +1,4 @@
-# go-welcome.spec — GOWELCOME acceptance under the live Go seat.
-# Read and direct practice start dismissed. Fresh profiles enter the
-# introduction from the desktop or from a live Terminal with pending input.
+# Only the direct --read and --try profiles start dismissed.
 
 vgate_name go-welcome "GOWELCOME.ELF: restore, Files practice, local feedback, skips and Help"
 vgate_share seed
@@ -136,7 +134,7 @@ vgate_assert 02 serial-count 'gowelcome: check Files unavailable in Apps.' 3
 vgate_assert 02 serial-contains 'gowelcome: note preview'
 vgate_assert 02 serial-contains 'gowelcome: note discarded'
 vgate_assert 02 serial-contains 'clip: sentinel'
-# The first present allocates both seat windows before the direct launch.
+# Both seat windows precede the direct launch.
 vgate_assert 02 serial-contains 'gowelcome: open id=4'
 vgate_assert 02 serial-count 'dui: windows=7 focused=4 ' 2
 vgate_assert 02 serial-count 'visible=1 z=5 owner=2 ws=0 ' 2
@@ -223,8 +221,7 @@ vgate_assert 05 serial-contains 'gofiles OK'
 vgate_assert 05 serial-contains 'gowelcome: try 0 self-reported'
 vgate_assert 05 serial-absent 'gowelcome: done'
 
-# Type the first letter before Take a tour and only the suffix on return.
-# A lost or duplicated key cannot produce the command that reopens Welcome.
+# Split "orient start" across the tour to detect lost or duplicated input.
 vgate_run 06 -- \
     --screen '$RUN_DIR/welcome-terminal-screen' --cvc-file '$RUN_DIR/terminal' \
     --via-virtio --script '$RUN_DIR/script-01.txt' \
