@@ -8,6 +8,7 @@ package main
 import (
 	"strings"
 
+	"virelai/desktop"
 	"virelai/rss/keys"
 	"virelai/shlib"
 	"virelai/vi"
@@ -74,6 +75,10 @@ type model struct {
 func newModel(cols, rows int) model {
 	m := model{cmds: shlib.HelpRows(), sections: shlib.HelpSections()}
 	m.cmds = append(m.cmds, storageTopic(vi.Mounts()))
+	for _, guide := range shlib.RecoveryGuides(desktop.Query()) {
+		guide.Notes += "\n\nPress Esc for the list, then q to close Help."
+		m.cmds = append(m.cmds, guide)
+	}
 	m.sections = append(m.sections, "guides")
 	m.setSize(cols, rows)
 	m.loadDocs()

@@ -725,7 +725,7 @@ var helpCatalog = map[string]helpEntry{
 	"alias":   {group: "shell", usage: "alias [NAME=VALUE ...]", blurb: "define or list session aliases", notes: "An unquoted head word naming an alias expands before the line runs — `\\name`, 'name' and \"name\" bypass it. Any builtin can be shadowed, including `exit` and `alias` itself."},
 	"unalias": {group: "shell", usage: "unalias NAME...|-a", blurb: "remove aliases (-a clears the table)"},
 	"help":    {group: "shell", usage: "help [CMD|GROUP]", blurb: "the grouped catalog, one verb's usage, or help desktop for current actions"},
-	"orient":  {group: "shell", usage: "orient [start] | orient dismiss", blurb: "show this desktop's actions or start the Welcome tour"},
+	"orient":  {group: "shell", usage: "orient [start] | orient dismiss | orient help", blurb: "show desktop actions, start the Welcome tour or find recovery guides"},
 	"history": {group: "shell", usage: "history", blurb: "list this session's submitted lines, oldest first"},
 	"log":     {group: "shell", usage: "log [APP]", blurb: "read one app's bounded log ring, or all app rings"},
 	"monitor": {group: "shell", usage: "monitor", blurb: "hand the console back to the kernel monitor"},
@@ -931,17 +931,33 @@ func bOrient(c *cmdCtx) int {
 		}
 		return 0
 	}
-	if len(c.args) > 1 || len(c.args) == 1 && c.args[0] != "start" {
-		c.out([]byte("usage: orient [start] | orient dismiss\n"))
+	if len(c.args) > 1 || len(c.args) == 1 && c.args[0] != "start" && c.args[0] != "help" {
+		c.out([]byte("usage: " + helpCatalog["orient"].usage + "\n"))
 		return 2
 	}
 	return orient(c, desktop.Query())
 }
 
 func orient(c *cmdCtx, seat desktop.Snapshot) int {
+	if len(c.args) == 1 && c.args[0] == "help" {
+		for _, app := range seat.Apps {
+			if app.Bin == "GOHELP.ELF" {
+				if _, err := c.sh.host.RunExternal(app.Bin, nil); err == nil {
+					return 0
+				}
+				break
+			}
+		}
+		c.out([]byte("Help unavailable. Recovery guides:\n"))
+		for _, row := range RecoveryGuides(seat) {
+			c.out([]byte(row.Name + ": " + row.Blurb + " " + row.Notes + "\n"))
+		}
+		return 0
+	}
 	start := len(c.args) != 0
 	if !start {
 		c.out([]byte(seat.Help()))
+		c.out([]byte("Type orient help for recovery guides.\n"))
 	}
 	// Welcome teaches the Go seat's rail and chords, not other managers'.
 	if seat.Manager == desktop.Go && seat.Launcher != "" {
