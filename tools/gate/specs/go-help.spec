@@ -60,7 +60,7 @@ vgate_assert 01 serial-contains 'gohelp: painted'
 vgate_assert 01 serial-contains 'gohelp: ready'
 vgate_assert 01 serial-contains 'gohelp: present'
 
-vgate_assert 01 serial-contains 'gohelp: catalog n=64'
+vgate_assert 01 serial-contains 'gohelp: catalog n=69'
 vgate_assert 01 serial-contains 'gohelp: docs n=2'
 
 # The window itself: native rect on the kernel desktop (dui from script2, fired at `gohelp:
@@ -81,7 +81,7 @@ vgate_assert 01 serial-contains 'gohelp: doc GUIDE.TXT bytes=26'
 vgate_assert 01 serial-contains 'gohelp: browse'
 vgate_assert 01 serial-contains 'gohelp: filter on'
 vgate_assert 01 serial-contains 'gohelp: filter directory n=5'
-vgate_assert 01 serial-contains 'gohelp: filter cleared n=64'
+vgate_assert 01 serial-contains 'gohelp: filter cleared n=69'
 
 vgate_assert 01 serial-contains 'gohelp: key d'
 vgate_assert 01 serial-contains 'gohelp: key /'
@@ -138,7 +138,7 @@ vgate_assert 02 serial-contains 'gohelp: browse'
 vgate_assert 02 serial-contains 'gohelp: key backspace'
 
 vgate_assert 02 serial-contains 'gohelp: deeplink miss nosuchtopic'
-vgate_assert 02 serial-count 'gohelp: catalog n=64' 2
+vgate_assert 02 serial-count 'gohelp: catalog n=69' 2
 vgate_assert 02 serial-count 'gohelp: docs n=2' 2
 vgate_assert 02 serial-count 'gohelp: focus alias group=shell' 2
 vgate_assert 02 serial-count 'gohelp: detail ' 1
@@ -161,3 +161,28 @@ vgate_run storage -- --screen '$RUN_DIR/storage' \
 vgate_assert storage serial-contains 'gohelp: deeplink storage'
 vgate_assert storage serial-contains 'gohelp: storage /host: Mac share; /disk: not mounted'
 vgate_assert storage serial-absent 'vlfs: mounted /disk'
+
+# Search after dismissal, follow the guide's return keys and reach the caller.
+vgate_file recover.txt <<'EOF'
+write GOWELCOME.STATE dismissed
+exec GOHELP.ELF
+EOF
+vgate_file returned.txt <<'EOF'
+echo recovery-returned
+EOF
+vgate_run recover -- --screen '$RUN_DIR/recover' --input --via-virtio \
+    --script '$RUN_DIR/recover.txt' \
+    --input-chords '/,l,o,s,t,return,return' --input-chords-after 'gohelp: ready' \
+    --screenshot-after 'gohelp: settled after detail' \
+    --input-chords2 'escape,q' --input-chords2-after 'gohelp: settled after detail' \
+    --script2 '$RUN_DIR/returned.txt' --script2-after 'gohelp OK' \
+    --script-expect 'recovery-returned' --timeout 90
+vgate_assert recover serial-contains 'write: ok'
+vgate_assert recover serial-contains 'gohelp: filter lost n='
+vgate_assert recover serial-contains 'gohelp: detail Lost window usage=Find a missing window or tab'
+vgate_assert recover serial-contains 'gohelp: settled after detail'
+vgate_assert recover serial-contains 'gohelp: browse'
+vgate_assert recover serial-contains 'gohelp OK'
+vgate_assert recover serial-contains 'recovery-returned'
+vgate_assert recover serial-absent 'gowelcome: ready'
+vgate_assert recover share-equals GOWELCOME.STATE dismissed
