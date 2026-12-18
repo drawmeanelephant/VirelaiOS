@@ -549,6 +549,26 @@ func (l *launcherState) execManifestRow() {
 		launch.err = "Seat: use settings wm"
 		return
 	}
+	// The tour can be retried from Welcome. Only that route reuses a
+	// Files tab; ordinary launches and explicit paths still open anew.
+	if bin == gofilesBin && len(e.Args) == 0 && tabs.At(tabs.index(l.prior)).Bin == welcomeBin {
+		for i := 0; i < tabs.Count(); i++ {
+			tab := tabs.At(i)
+			if tab.Bin != gofilesBin {
+				continue
+			}
+			if !paletteFocus(tab.ID) {
+				l.err = "Cannot switch to Files"
+				return
+			}
+			vi.ConsoleLine("gotabwm: launcher reuse Files id=" + vi.Itoa64(int64(tab.ID)))
+			l.launching = true
+			if releaseLauncherFocus(false) {
+				finishLauncher()
+			}
+			return
+		}
+	}
 	// Preserve the manifest's fixed argv; v1 rows still launch with argc=0.
 	_, err := execApp(bin, e.Args...)
 	if err != nil {

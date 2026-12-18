@@ -37,6 +37,7 @@ EOF
 
 vgate_file returned.txt <<'EOF'
 dui
+vf cat WORK.TXT
 echo rx-welcome-return
 EOF
 
@@ -99,8 +100,7 @@ vgate_assert 01 serial-contains 'rx-go-welcome-restored'
 vgate_assert 01 serial-absent 'gowelcome: state refused'
 vgate_assert 01 serial-absent 'gotabwm: state drop'
 
-# No Files binary. Try the Files shortcut, retry availability, discard a
-# preview, then skip all only after the monitor reads the original clipboard.
+# Read the original clipboard before Skip all.
 vgate_run 02 -- \
     --screen '$RUN_DIR/welcome-try-screen' \
     --via-virtio \
@@ -150,9 +150,7 @@ vgate_assert 02 serial-absent 'gowelcome: done'
 vgate_assert 02 share-equals GOWELCOME.STATE skipped-all
 
 
-# --- run 03: the designed Help button ---
-# GOHELP is really staged, so activation evidence is its own open chain; in-guest exec never
-# prints the monitor's `exec: loaded`. Help geometry: natural (408,308,91,48) -> centre (1134,622).
+# In-guest exec has no monitor receipt; require Help's own open chain.
 vgate_run 03 -- \
     --screen '$RUN_DIR/welcome-help-screen' --cvc-file '$RUN_DIR/help' \
     --via-virtio \
@@ -180,27 +178,24 @@ vgate_assert 03 serial-contains 'gohelp: ready'
 vgate_assert 03 serial-absent 'gowelcome: done'
 vgate_assert 03 serial-contains 'rx-go-welcome-help'
 
-# Advancing each step individually reaches the end without claiming success.
 vgate_run 04 -- \
     --screen '$RUN_DIR/welcome-partial-screen' --cvc-file '$RUN_DIR/partial' \
     --via-virtio --script '$RUN_DIR/script-02.txt' \
-    --input-chords 'f,s,s,s,s,s,s' --input-chords-after 'gowelcome: ready' \
+    --input-chords 'f,s' --input-chords-after 'gowelcome: ready' \
     --script3 '$RUN_DIR/script3-02.txt' \
     --script3-after 'gowelcome: done mascot qoi' \
     --script-expect 'rx-go-welcome-done' --timeout 120
-vgate_assert 04 serial-contains 'gowelcome: try 3 skip'
-vgate_assert 04 serial-contains 'gowelcome: done tried=0 skipped=6'
+vgate_assert 04 serial-contains 'gowelcome: try 0 skip'
+vgate_assert 04 serial-contains 'gowelcome: done tried=0 skipped=1'
 vgate_assert 04 serial-contains 'gowelcome: done mascot qoi 64x64'
 
-# Each input batch depends on a receipt from the actual surface. Only
-# Welcome can receive T after Files closes; focus alone never advances it.
 vgate_run 05 -- \
     --screen '$RUN_DIR/welcome-files-screen' --cvc-file '$RUN_DIR/files' \
     --via-virtio --script '$RUN_DIR/script-02.txt' \
     --input-chords 'f,i,c,ctrl-space,f,i,l,e,s,return' --input-chords-after 'gowelcome: ready' \
-    --input-chords2 'ctrl-shift-w' --input-chords2-after 'gofiles: ready' \
-    --input-string 't' --input-string-after 'gofiles OK' \
-    --script3 '$RUN_DIR/returned.txt' --script3-after 'gowelcome: try 1 armed' \
+    --input-string 'w' --input-string-after 'gofiles: ready' \
+    --input-chords2 'space,ctrl-shift-p,w,e,l,c,o,m,e,return,t' --input-chords2-after 'gofiles: quicklook Welcome wave kind=image' \
+    --script3 '$RUN_DIR/returned.txt' --script3-after 'gowelcome: done tried=1 skipped=0' \
     --script-expect 'rx-welcome-return' --timeout 120
 vgate_assert 05 serial-contains 'gowelcome: open id=3'
 vgate_assert 05 serial-contains 'gotabwm: welcome tour'
@@ -214,12 +209,17 @@ vgate_assert 05 serial-contains 'gotabwm: launcher filter q=files'
 vgate_assert 05 serial-contains 'gotabwm: launcher exec GOFILES.ELF'
 vgate_assert 05 serial-exact 'gofiles: present' 1
 vgate_assert 05 serial-contains 'gofiles: open id='
-vgate_assert 05 serial-contains 'gotabwm: tab close id='
-vgate_assert 05 serial-count 'gotabwm: tab focus id=3' 2
-vgate_assert 05 serial-contains 'dui: windows=7 focused=3 '
-vgate_assert 05 serial-contains 'gofiles OK'
+vgate_assert 05 serial-exact 'gofiles: quicklook Welcome wave kind=image 64x64 thumb=64x64' 1
+vgate_assert 05 serial-exact 'gofiles: quicklook close' 1
+vgate_assert 05 serial-contains 'gotabwm: palette focus id=3'
+vgate_assert 05 serial-absent 'gotabwm: tab close id='
+vgate_assert 05 serial-contains 'gotabwm: tab focus id=3'
+vgate_assert 05 serial-contains 'dui: windows=8 focused=3 '
+vgate_assert 05 serial-exact 'vf: cat WORK.TXT size=18' 1
+vgate_assert 05 serial-exact 'vf: cat ok bytes=18 rts=1 cksum=0x7d9d' 1
+vgate_assert 05 serial-absent 'gofiles OK'
 vgate_assert 05 serial-contains 'gowelcome: try 0 self-reported'
-vgate_assert 05 serial-absent 'gowelcome: done'
+vgate_assert 05 serial-absent 'gowelcome: try 1 armed'
 
 # Split "orient start" across the tour to detect lost or duplicated input.
 vgate_run 06 -- \
@@ -243,3 +243,45 @@ vgate_assert 06 serial-exact 'gowelcome: replay ready' 1
 vgate_assert 06 serial-absent 'gowelcome: mode try'
 vgate_assert 06 serial-absent 'gowelcome: launch '
 vgate_assert 06 serial-absent 'gowelcome: done'
+
+# Retry without a second W.
+vgate_run 07 -- \
+    --screen '$RUN_DIR/welcome-missing-screen' --cvc-file '$RUN_DIR/missing' \
+    --via-virtio --script '$RUN_DIR/script-02.txt' \
+    --input-chords 'f,ctrl-space,f,i,l,e,s,return' --input-chords-after 'gowelcome: ready' \
+    --input-string 'w' --input-string-after 'gofiles: ready' \
+    --input-chords2 'ctrl-1,r,i,d,r,ctrl-space,f,i,l,e,s,return' \
+    --input-chords2-after 'gofiles: quicklook sample unavailable' \
+    --script3 '$RUN_DIR/returned.txt' --script3-after 'gotabwm: launcher reuse Files id=' \
+    --script-expect 'rx-welcome-return' --timeout 120
+vgate_assert 07 serial-exact 'gofiles: quicklook sample unavailable' 1
+vgate_assert 07 serial-absent 'gofiles: quicklook Welcome wave'
+vgate_assert 07 serial-exact 'gowelcome: check Files listed; task not verified.' 3
+vgate_assert 07 serial-exact 'gofiles: present' 1
+vgate_assert 07 serial-exact 'gowelcome: note discarded' 1
+vgate_assert 07 serial-contains 'gotabwm: launcher reuse Files id='
+vgate_assert 07 serial-contains 'dui: windows=8 focused='
+vgate_assert 07 serial-exact 'vf: cat WORK.TXT size=18' 1
+vgate_assert 07 serial-exact 'vf: cat ok bytes=18 rts=1 cksum=0x7d9d' 1
+vgate_assert 07 serial-absent 'gotabwm: tab close id='
+vgate_assert 07 serial-absent 'gowelcome: done'
+
+vgate_run 08 -- \
+    --screen '$RUN_DIR/welcome-caller-screen' --cvc-file '$RUN_DIR/caller' \
+    --via-virtio --script '$RUN_DIR/script-01.txt' \
+    --pointer-virtio '410,702,d;410,702,u' --pointer-virtio-after 'goterm: prompt' \
+    --input-chords 'f,ctrl-space,f,i,l,e,s,return' --input-chords-after 'gowelcome: ready' \
+    --input-string 'w' --input-string-after 'gofiles: ready' \
+    --input-chords2 'space,ctrl-shift-p,w,e,l,c,o,m,e,return,escape' \
+    --input-chords2-after 'gofiles: quicklook Welcome wave kind=image' \
+    --script3 '$RUN_DIR/returned.txt' --script3-after 'gotabwm: welcome return id=' \
+    --script-expect 'rx-welcome-return' --timeout 120
+vgate_assert 08 serial-exact 'gotabwm: startup terminal presented' 1
+vgate_assert 08 serial-exact 'gofiles: present' 1
+vgate_assert 08 serial-exact 'gofiles: quicklook close' 1
+vgate_assert 08 serial-exact 'gowelcome: close' 1
+vgate_assert 08 serial-contains 'gotabwm: welcome return id=3'
+vgate_assert 08 serial-exact 'vf: cat WORK.TXT size=18' 1
+vgate_assert 08 serial-exact 'vf: cat ok bytes=18 rts=1 cksum=0x7d9d' 1
+vgate_assert 08 serial-absent 'gowelcome: done'
+vgate_assert 08 serial-absent 'gofiles OK'

@@ -57,6 +57,27 @@ func stubLauncherWindows(t *testing.T) (*[]uint32, *[]uint32, map[int]bool) {
 	return &raises, &closes, live
 }
 
+func TestWelcomeLauncherReusesFiles(t *testing.T) {
+	resetSeatForTest(t)
+	defer saveSeatState()()
+	stubLauncherWindows(t)
+	tabs.OpenTab(3, "Welcome")
+	tabs.OpenTab(4, "Files")
+	tabs.tabs[0].Bin, tabs.tabs[1].Bin = welcomeBin, gofilesBin
+	oldFocus, oldExec := paletteFocus, execApp
+	defer func() { paletteFocus, execApp = oldFocus, oldExec }()
+	execApp = func(string, ...string) (int64, error) { t.Fatal("duplicate window"); return 0, nil }
+	for _, ok := range []bool{false, true} {
+		var focused uint32
+		paletteFocus = func(id uint32) bool { focused = id; return ok }
+		launch = launcherState{open: true, prior: 3, sink: 9, catalog: []AppEntry{{Bin: gofilesBin}}, filtered: []int{0}}
+		execSelected()
+		if focused != 4 || launch.open == ok || tabs.Count() != 2 {
+			t.Fatalf("focus=%d open=%v tabs=%d", focused, launch.open, tabs.Count())
+		}
+	}
+}
+
 func launcherScan() []byte {
 	return make([]byte, vi.ScanoutWidth*vi.ScanoutHeight*4)
 }

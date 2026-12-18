@@ -67,19 +67,7 @@ var launchers = [...]launcher{
 	{"Help", "GOHELP.ELF"},
 }
 
-// Keep the six cursor positions from #3769. The first now teaches the
-// entire Files round trip: Welcome is behind Apps and Files during it.
-var practice = [...]struct {
-	name string
-	row  int // corresponding gesture, or -1 for the Files walkthrough
-}{
-	{"Apps / Files / return", -1},
-	{"Apps", 1},
-	{"Focus", 0},
-	{"Reorder", 3},
-	{"Palette", 4},
-	{"Cycle", 2},
-}
+const legacySteps = 6
 
 type stepState uint8
 
@@ -120,14 +108,14 @@ func available(s desktop.Snapshot) availability {
 	return v
 }
 
-func (v availability) problem(step int) string {
+func (v availability) problem() string {
 	if v.manager != desktop.Go {
 		return "This task needs the GOTABWM desktop."
 	}
-	if step <= 1 && v.launcher == "" {
+	if v.launcher == "" {
 		return "Apps shortcut unavailable."
 	}
-	if step == 0 && v.labels[filesIndex] == "" {
+	if v.labels[filesIndex] == "" {
 		return "Files unavailable in Apps."
 	}
 	return ""
@@ -163,7 +151,7 @@ type tour struct {
 func newTour(mode tourMode) tour {
 	t := tour{hover: -1, pressed: -1, mode: mode}
 	if mode == tryMode {
-		t.states = make([]stepState, len(practice))
+		t.states = []stepState{stepPending}
 	}
 	return t
 }
@@ -172,7 +160,7 @@ func newTour(mode tourMode) tour {
 // gesture rows on the read-only walk.
 func (t *tour) stepsLen() int {
 	if t.mode == tryMode {
-		return len(practice)
+		return len(t.states)
 	}
 	return len(gestures())
 }
@@ -197,24 +185,10 @@ func (t *tour) armed() int {
 	return t.step
 }
 
-// advance moves the cursor to the next pending row after i; none left
-// latches the tour done. It only looks forward — rows resolve in order,
-// so a pending row is never behind the cursor.
-func (t *tour) advance() int {
-	for j := t.step + 1; j < len(t.states); j++ {
-		if t.states[j] == stepPending {
-			t.step = j
-			return j
-		}
-	}
-	t.done = true
-	return -1
-}
-
 func (t *tour) report() {
 	t.states[t.step] = stepReported
 	t.tried++
-	t.advance()
+	t.done = true
 }
 
 func (t *tour) skip() (i int, ok bool) {
@@ -224,7 +198,7 @@ func (t *tour) skip() (i int, ok bool) {
 	}
 	t.states[i] = stepSkipped
 	t.skipped++
-	t.advance()
+	t.done = true
 	return i, true
 }
 
@@ -303,7 +277,7 @@ func (t *tour) footText() string {
 		return "Launch requested: " + t.launched
 	}
 	if t.done {
-		return "Reopen Welcome from the launcher to replay"
+		return "Esc closes Welcome and returns to your work."
 	}
 	if t.mode.guide() {
 		return "Guides stay in Welcome. Number keys open apps."
@@ -329,11 +303,11 @@ func (r rect) contains(x, y int) bool {
 	return x >= r.X && x < r.X+r.W && y >= r.Y && y < r.Y+r.H
 }
 
-// The guides have no progress. Keep v3 read and practice payloads intact
-// so restoring an existing walk never sends it back to the introduction.
+// V5 stores the resolved history followed by just one Files task.
 const (
 	stateFmtVer = 3
 	guideFmtVer = 4
+	taskFmtVer  = 5
 	stateAppVer = 1
 
 	flagDone        = 1 << 0
@@ -359,6 +333,9 @@ func (t *tour) encode() []byte {
 		flags |= flagReadSkipped
 	}
 	b := []byte{stateFmtVer, flags, byte(t.step), 0}
+	if t.mode == tryMode {
+		b[0] = taskFmtVer
+	}
 	for _, s := range t.states {
 		b = append(b, byte(s))
 	}
@@ -374,7 +351,7 @@ func decodeTourState(b []byte) (tour, bool) {
 			return newTour(terminalMode), true
 		}
 	}
-	if len(b) < 4 || (b[0] < 1 || b[0] > stateFmtVer) || b[3] != 0 {
+	if len(b) < 4 || (b[0] != taskFmtVer && (b[0] < 1 || b[0] > stateFmtVer)) || b[3] != 0 {
 		return tour{}, false
 	}
 	legacy := b[0] == 1
@@ -383,6 +360,18 @@ func decodeTourState(b []byte) (tour, bool) {
 		mode = tryMode
 	}
 	st := newTour(mode)
+	if mode == tryMode {
+		n := legacySteps
+		if b[0] == taskFmtVer {
+			n = int(b[2]) + 1
+			if n > legacySteps {
+				return tour{}, false
+			}
+		}
+		st.states = make([]stepState, n)
+	} else if b[0] == taskFmtVer {
+		return tour{}, false
+	}
 	flags, size := byte(flagDone|flagTry), 4
 	if !legacy {
 		size += len(st.states)
@@ -408,7 +397,7 @@ func decodeTourState(b []byte) (tour, bool) {
 	if mode == readMode {
 		return st, true
 	}
-	for i := range practice {
+	for i := range st.states {
 		past := i < st.step || st.done
 		if legacy {
 			if past {
@@ -432,5 +421,8 @@ func decodeTourState(b []byte) (tour, bool) {
 			st.skipped++
 		}
 	}
+	// Validate even the discarded tail before replacing the outstanding
+	// checklist with one pending task. Finished saves stay finished.
+	st.states = st.states[:st.step+1]
 	return st, true
 }

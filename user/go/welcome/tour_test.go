@@ -109,7 +109,7 @@ func TestFootText(t *testing.T) {
 	}
 	m.failed = ""
 	m.done = true
-	if got := m.footText(); got != "Reopen Welcome from the launcher to replay" {
+	if got := m.footText(); got != "Esc closes Welcome and returns to your work." {
 		t.Fatalf("done foot = %q", got)
 	}
 }
@@ -453,10 +453,9 @@ func TestPractice(t *testing.T) {
 	if clipboard != "Step: Apps / Files / return\nManager: GOTABWM\nResult: Files listed; task not verified." {
 		t.Fatal(clipboard)
 	}
-	for range practice {
-		key('t')
-	}
-	if a.m.tried != 6 || a.session.Outcome() != onboarding.Completed {
+	key('2')
+	key('t')
+	if !a.m.atDone() || a.m.tried != 1 || a.session.Outcome() != onboarding.Completed {
 		t.Fatal(a.m)
 	}
 }
@@ -557,11 +556,11 @@ func TestReplayKeepsSuppression(t *testing.T) {
 	}
 	replay := &app{m: newTour(tryMode), session: a.session}
 	replay.handle(vi.Event{Kind: vi.EvKeyDown, Arg0: hidRight})
-	if replay.m.armed() != 1 || !replay.session.Suppressed() {
+	if !replay.m.atDone() || !replay.session.Suppressed() {
 		t.Fatal("replay blocked or invitation rearmed")
 	}
 	replay.act(closeTour)
-	if replay.session.Outcome() != onboarding.Completed {
+	if replay.session.Outcome() != onboarding.FinishedWithSkips {
 		t.Fatal("closing replay erased prior completion")
 	}
 	for _, mode := range []tourMode{tryMode, readMode} {
@@ -744,21 +743,19 @@ func TestRestoredGuideUsesCurrentDesktop(t *testing.T) {
 // The flagTry bit round-trips the mode through the envelope; an old
 // read blob stays read, foreign flag bits still refuse whole.
 func TestTryEnvelope(t *testing.T) {
-	m := newTour(tryMode)
-	m.report()
-	m.skip()
-	m.report()
-	m.skip()
+	m, ok := decodeTourState([]byte{3, flagTry, 4, 0, 1, 2, 1, 2, 0, 0})
+	if !ok {
+		t.Fatal("old save refused")
+	}
 	mid, ok := decodeTourState(m.encode())
 	if !ok || mid.armed() != 4 || mid.tried != 2 || mid.skipped != 2 ||
 		mid.states[0] != stepReported || mid.states[1] != stepSkipped || mid.states[2] != stepReported || mid.states[3] != stepSkipped {
 		t.Fatalf("mixed restore = %+v", mid)
 	}
 	m = mid
-	m.skip()
 	m.report()
 	st, ok := decodeTourState(m.encode())
-	if !ok || st.step != 5 || !st.done || st.mode != tryMode || st.tried != 3 || st.skipped != 3 {
+	if !ok || st.step != 4 || !st.done || st.mode != tryMode || st.tried != 3 || st.skipped != 2 {
 		t.Fatalf("try round-trip = %+v ok=%v", st, ok)
 	}
 	st, ok = decodeTourState([]byte{stateFmtVer, 0, 3, 0})
@@ -770,17 +767,16 @@ func TestTryEnvelope(t *testing.T) {
 	}
 	// The try clamp bound is the six-row try table, not the five rows.
 	st, ok = decodeTourState([]byte{1, flagTry, 250, 0})
-	if !ok || st.step != len(practice)-1 {
+	if !ok || st.step != legacySteps-1 {
 		t.Fatalf("try clamp = %+v ok=%v", st, ok)
 	}
 }
 
 func TestRefuseInconsistentTryProgress(t *testing.T) {
-	m := newTour(tryMode)
-	m.report()
-	m.skip()
-	m.skip()
-	m.skip()
+	m, ok := decodeTourState([]byte{3, flagTry, 4, 0, 1, 2, 2, 2, 0, 0})
+	if !ok {
+		t.Fatal("old save refused")
+	}
 	for _, corrupt := range []func([]byte) []byte{
 		func(b []byte) []byte { return b[:len(b)-1] },
 		func(b []byte) []byte { b[4] = 0xff; return b },
@@ -813,7 +809,7 @@ func TestApplyRestoredTry(t *testing.T) {
 	}
 	a.m.skip()
 	resumed, ok := decodeTourState(a.m.encode())
-	if !ok || resumed.armed() != 5 || resumed.states[0] != stepUnknown || resumed.skipped != 1 || resumed.tried != 0 {
+	if !ok || !resumed.atDone() || resumed.states[0] != stepUnknown || resumed.skipped != 1 || resumed.tried != 0 {
 		t.Fatalf("legacy migration lost progress: %+v", resumed)
 	}
 	// A read blob over a try exec downgrades the live tour too.
@@ -853,8 +849,7 @@ func TestDoneScreenPaints(t *testing.T) {
 	defer func() { doneMascotShown = oldShown }()
 
 	a := &app{ta: &tabapp.TabApp{W: natW, H: natH}, m: newTour(tryMode)}
-	a.m.done, a.m.step = true, 5
-	a.m.tried, a.m.skipped = 4, 2
+	a.m, _ = decodeTourState([]byte{3, flagTry | flagDone, 5, 0, 1, 2, 1, 1, 2, 1})
 	c := &draw.BufferCanvas{Pix: make([]uint32, natW*natH), W: natW, H: natH}
 	a.paintCanvas(c)
 	// The staged pose painted inside its rect.

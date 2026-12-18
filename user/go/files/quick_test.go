@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -11,6 +12,35 @@ import (
 	"virelai/vi"
 	"virelai/webrender"
 )
+
+func TestWelcomePreview(t *testing.T) {
+	files := map[string][]byte{}
+	fileBacker(t, files)
+	m := model{path: "/host/work", sel: 2}
+	key := func(r rune) { m.handleKey(keys.Event{Key: keys.KeyRune, Rune: r}) }
+	for range 2 {
+		key('w')
+		if m.mode != modeNormal || !strings.Contains(m.status, "unavailable") {
+			t.Fatal(m.status)
+		}
+	}
+	wave, err := os.ReadFile("../../../image/art/mascot/msc_wave.qoi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files["/host/ART/MSC_WAVE.QOI"] = wave
+	for range 2 {
+		key('w')
+		if m.mode != modeQuickLook || m.ql.kind != qlImage || m.ql.path != "" {
+			t.Fatal("missing read-only sample")
+		}
+		m.handleKey(keys.Event{Key: keys.KeyEnter})
+		key(' ')
+		if m.mode != modeNormal || m.path != "/host/work" || m.sel != 2 {
+			t.Fatal("preview changed the listing")
+		}
+	}
+}
 
 // qoi builds a solid-colour WxH QOI (header + QOI_OP_RGB per pixel + the
 // 8-byte end marker — the same shape the gate seeds).

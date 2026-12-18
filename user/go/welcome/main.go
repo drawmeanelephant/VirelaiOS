@@ -13,7 +13,6 @@ import (
 
 	"virelai/appkit"
 	"virelai/art"
-	"virelai/chords"
 	"virelai/desktop"
 	"virelai/draw"
 	"virelai/onboarding"
@@ -337,7 +336,7 @@ func (a *app) topics() []topic {
 	if a.seat.labels[terminalIndex] != "" {
 		choices = append(choices, topic{useTerminal, 'T', "Terminal", terminalMode})
 	}
-	if a.seat.problem(0) == "" {
+	if a.seat.problem() == "" {
 		choices = append(choices, topic{findFiles, 'F', "Find files", tryMode})
 	}
 	return choices
@@ -349,17 +348,14 @@ func (a *app) result() string {
 	if a.m.failed != "" {
 		return "The app could not open."
 	}
-	if problem := a.seat.problem(a.m.step); problem != "" {
+	if problem := a.seat.problem(); problem != "" {
 		return problem
 	}
-	if a.m.step == 0 {
-		return "Files listed; task not verified."
-	}
-	return "Desktop detected; task not verified."
+	return "Files listed; task not verified."
 }
 
 func (a *app) note() []string {
-	return []string{"Step: " + practice[a.m.step].name, "Manager: " + string(a.seat.manager), "Result: " + a.result()}
+	return []string{"Step: Apps / Files / return", "Manager: " + string(a.seat.manager), "Result: " + a.result()}
 }
 
 func (a *app) canCopy() bool { return a.ta != nil && a.ta.TabAware && a.seat.primary }
@@ -399,26 +395,18 @@ func (a *app) instructions() [5]string {
 		}
 		return lines
 	}
-	if a.m.failed != "" || a.seat.problem(a.m.step) != "" {
+	if a.m.failed != "" || a.seat.problem() != "" {
 		lines[0] = a.result()
 		lines[1] = "Retry to check again, skip this step or close."
 		return lines
 	}
-	row := practice[a.m.step].row
-	if row < 0 {
-		closeKeys := seatChord("close", chords.Chord{Mods: chords.ModCtrl | chords.ModShift, Usage: chords.UsageW})
-		return [5]string{
-			"1. Press " + a.seat.launcher + " to see Apps.",
-			"2. Type " + a.seat.labels[filesIndex] + ". Enter opens a folder list.",
-			"3. " + closeKeys + " closes it and returns here.",
-			"Already open? Switch tabs instead of closing it.",
-			"Back here? Choose I tried to continue.",
-		}
+	return [5]string{
+		"Open Apps with " + a.seat.launcher + ".",
+		"Type " + a.seat.labels[filesIndex] + ", press Enter. Look for the list.",
+		"Press W for a wave. Space returns to the list.",
+		gestures()[4].keys + ": pick the Welcome tab to return.",
+		"No preview? Click Welcome to retry or skip.",
 	}
-	g := gestures()[row]
-	lines[0], lines[1] = g.keys, g.text
-	lines[3] = "Return to Welcome and choose I tried."
-	return lines
 }
 
 func (a *app) act(which action) bool {
@@ -475,7 +463,7 @@ func (a *app) act(which action) bool {
 		}
 		return true
 	case report:
-		if a.feedback.open() || a.seat.problem(a.m.step) != "" || a.m.failed != "" {
+		if a.feedback.open() || a.seat.problem() != "" || a.m.failed != "" {
 			return false
 		}
 		consoleLine(markerTry + vi.Itoa64(int64(a.m.step)) + " self-reported")
@@ -640,6 +628,9 @@ func (a *app) launch(i int) bool {
 		consoleLine("gowelcome: unavailable " + l.bin)
 		return false
 	}
+	if i == filesIndex && a.m.mode == tryMode {
+		return false
+	}
 	a.feedback = noteIdle
 	pid, err := execBin(l.bin)
 	if err != nil || pid <= 0 {
@@ -695,7 +686,7 @@ func (a *app) layout() {
 		sub = "Use Terminal"
 	case tryMode:
 		if i := a.m.armed(); i >= 0 {
-			sub = "Self-guided: " + practice[i].name
+			sub = "Preview a sample in Files without editing it"
 			if a.feedback.open() {
 				sub = "Note preview - nothing sent"
 			}
@@ -800,7 +791,7 @@ func (a *app) layout() {
 		} else {
 			set(retry, 0, "Retry (R)")
 			set(stuck, 1, "I got stuck (I)")
-			if a.seat.problem(a.m.step) == "" && a.m.failed == "" {
+			if a.seat.problem() == "" && a.m.failed == "" {
 				set(report, 2, "I tried (T)")
 			}
 		}
@@ -810,7 +801,7 @@ func (a *app) layout() {
 	}
 	btnW := (full - (len(launchers)-1)*gap) / len(launchers)
 	for i, label := range a.seat.labels {
-		disabled := label == ""
+		disabled := label == "" || (i == filesIndex && a.m.mode == tryMode)
 		if disabled {
 			label = "N/A"
 		}
@@ -843,7 +834,7 @@ func (a *app) layout() {
 	if a.m.mode == tryMode {
 		dSub = vi.Itoa64(int64(a.m.tried)) + " tried · " +
 			vi.Itoa64(int64(a.m.skipped)) + " skipped of " +
-			vi.Itoa64(int64(len(practice)))
+			vi.Itoa64(int64(len(a.m.states)))
 		if unknown := len(a.m.states) - a.m.tried - a.m.skipped; unknown > 0 && a.m.done {
 			dSub += " · " + vi.Itoa64(int64(unknown)) + " unknown"
 		}
