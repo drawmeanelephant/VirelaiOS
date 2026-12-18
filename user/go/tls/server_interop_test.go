@@ -103,6 +103,8 @@ func TestServerInteropHostStdlibClient(t *testing.T) {
 		RootCAs:    pool,
 		ServerName: "virelai.example",
 		MinVersion: tls.VersionTLS13,
+		// Go 1.27 no longer sends the server's required X25519 share by default.
+		CurvePreferences: []tls.CurveID{tls.X25519},
 	})
 	if err := cli.Handshake(); err != nil {
 		t.Fatalf("host client handshake: %v", err)
