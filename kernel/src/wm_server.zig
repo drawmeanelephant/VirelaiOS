@@ -39,6 +39,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const events = @import("events.zig");
+const input = @import("input.zig");
 const process = @import("process.zig"); // the seat's process row: the registry bound (max_processes) + the M52 dead-seat routing gate
 const timer = @import("timer.zig"); // M53 card 1 (#1247): the counter clock behind the rate/latency figures
 const virtio_gpu = @import("virtio_gpu.zig");
@@ -481,6 +482,7 @@ var scanout_pages: u32 = 0;
 /// stay PAINTED) for the rest of the boot. Seat release is the one moment
 /// that knows the WM is gone, so the release lives here.
 fn release_wm_captures() void {
+    input.cancel_focus_handoff();
     // Alt+Tab overlay. #3759 (third item): the seat can no longer raise one —
     // the kernel-hosted snapshot verbs are retired — so this releases only a
     // shim overlay stranded across the bind.
@@ -1131,6 +1133,7 @@ pub fn fan_key(usage: u8, flags: u16) void {
         .arg0 = usage,
         .arg1 = 0,
     });
+    input.note_seat_key(pid, usage, flags);
 }
 
 /// #3759 (final item — the drag.zig drain): fan ONE drag-ARM mirror to

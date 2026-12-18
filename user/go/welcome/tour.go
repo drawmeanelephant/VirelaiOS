@@ -35,11 +35,11 @@ func seatChord(action string, want chords.Chord) string {
 // chord to borrow; the three bound rows spell theirs from the registry.
 func gestures() []gesture {
 	return []gesture{
-		{"CLICK", "focus a tab — the rail up top lists open windows"},
-		{seatChord("launcher", chords.Chord{Mods: chords.ModCtrl, Usage: chords.UsageSpace}), "summon the launcher — the whole app catalogue"},
-		{seatChord("cycle-focus", chords.Chord{Mods: chords.ModCtrl, Usage: chords.UsageTab}), "cycle the open tabs · +shift steps back"},
-		{"DRAG", "drag a rail tab to reorder it"},
-		{seatChord("palette", chords.Chord{Mods: chords.ModCtrl | chords.ModShift, Usage: chords.UsageP}), "command palette — find anything"},
+		{"CLICK", "Focus a tab at the top"},
+		{seatChord("launcher", chords.Chord{Mods: chords.ModCtrl, Usage: chords.UsageSpace}), "Open Apps"},
+		{seatChord("cycle-focus", chords.Chord{Mods: chords.ModCtrl, Usage: chords.UsageTab}), "Switch tabs; Shift goes back"},
+		{"DRAG", "Reorder tabs"},
+		{seatChord("palette", chords.Chord{Mods: chords.ModCtrl | chords.ModShift, Usage: chords.UsageP}), "Search the command palette"},
 	}
 }
 

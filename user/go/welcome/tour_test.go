@@ -13,6 +13,7 @@ import (
 	"virelai/tabapp"
 	"virelai/theme"
 	"virelai/vi"
+	"virelai/widgets"
 )
 
 func TestUnrelatedActivityDoesNotAdvance(t *testing.T) {
@@ -421,6 +422,122 @@ func TestApplyRestored(t *testing.T) {
 	}
 }
 
+func TestVisibleTargets(t *testing.T) {
+	for _, size := range [][2]uint32{{384, 288}, {512, 384}, {1280, 670}} {
+		for _, mode := range []tourMode{introMode, terminalMode, readMode, tryMode} {
+			a := app{ta: &tabapp.TabApp{W: size[0], H: size[1], TabAware: true}, seat: testSeat(), m: newTour(mode)}
+			check := func() {
+				t.Helper()
+				a.layout()
+				var plates []widgets.Rect
+				add := func(r widgets.Rect, label string, pad int) {
+					t.Helper()
+					if r.X < 0 || r.Y < 0 || r.X+r.W > int(size[0]) || r.Y+r.H > int(size[1]) || r.W < 8*len([]rune(label))+pad || r.H < 8+pad {
+						t.Fatalf("%v %s: %q clipped in %+v", size, mode, label, r)
+					}
+					for _, p := range plates {
+						if r.X < p.X+p.W && p.X < r.X+r.W && r.Y < p.Y+p.H && p.Y < r.Y+r.H {
+							t.Fatalf("%q overlaps %+v", label, p)
+						}
+					}
+					plates = append(plates, r)
+				}
+				focused := 0
+				button := func(b widgets.Button) {
+					if !b.Disabled {
+						add(b.R, b.Label, 6)
+						if b.Focused {
+							focused++
+						}
+					}
+				}
+				for _, b := range a.controls {
+					button(b)
+				}
+				labels := []widgets.Text{a.title, a.sub}
+				if a.m.atDone() {
+					labels = []widgets.Text{a.dTitle, a.dSub, a.foot}
+				} else {
+					if mode == readMode {
+						labels = append(labels, a.chips...)
+						labels = append(labels, a.descs...)
+					} else {
+						labels = append(labels, a.lines[:]...)
+					}
+					if !a.feedback.open() {
+						for _, b := range a.buttons {
+							button(b)
+						}
+						labels = append(labels, a.head, a.foot)
+					}
+				}
+				if focused != 1 {
+					t.Fatalf("focused buttons: %d", focused)
+				}
+				for _, l := range labels {
+					if l.Label != "" {
+						add(l.R, l.Label, 4)
+					}
+				}
+			}
+			check()
+			if mode == tryMode {
+				a.m.failed = "Settings"
+				check()
+				a.act(stuck)
+				check()
+				a.act(skipStep)
+				check()
+			}
+		}
+	}
+}
+
+func TestKeyboardRoute(t *testing.T) {
+	a := app{ta: &tabapp.TabApp{W: 384, H: 288, TabAware: true}, seat: testSeat(), m: newTour(introMode)}
+	a.layout()
+	press := func(k uint32) { a.handle(vi.Event{Kind: vi.EvKeyDown, Arg0: k}); a.layout() }
+	want := func(id action) {
+		t.Helper()
+		if !a.controls[id].Focused || a.controls[id].Disabled {
+			t.Fatalf("expected focus on %s", actionNames[id])
+		}
+	}
+	want(exploreDesktop)
+	press(hidTab)
+	want(useTerminal)
+	press(hidDown)
+	want(findFiles)
+	a.handle(vi.Event{Kind: vi.EvKeyDown, Arg0: hidTab, Flags: vi.ModShift})
+	a.layout()
+	want(useTerminal)
+	press(hidTab)
+	press(hidReturn)
+	want(retry)
+	press(hidTab)
+	want(stuck)
+	press(hidSpace)
+	want(discard)
+	press(hidTab)
+	want(copyFeedback)
+	press(hidUp)
+	press(hidReturn)
+	want(retry)
+	press(hidUp)
+	if !a.buttons[4].Focused {
+		t.Fatal("reverse wrap missed Help")
+	}
+	press(hidDown)
+	press(hidDown)
+	press(hidDown)
+	want(report)
+	press(hidReturn)
+	want(closeTour)
+	if a.session.Outcome() != onboarding.Completed {
+		t.Fatal("report did not finish")
+	}
+}
+
 func TestPractice(t *testing.T) {
 	oldQuery, oldExec, oldCopy := queryDesktop, execBin, copyNote
 	defer func() { queryDesktop, execBin, copyNote = oldQuery, oldExec, oldCopy }()
@@ -454,6 +571,11 @@ func TestPractice(t *testing.T) {
 		t.Fatal(clipboard)
 	}
 	key('2')
+	key('t')
+	if !a.feedback.open() || a.m.atDone() || !strings.Contains(a.instructions()[3], "Copied") {
+		t.Fatal("copy exposed report")
+	}
+	key('d')
 	key('t')
 	if !a.m.atDone() || a.m.tried != 1 || a.session.Outcome() != onboarding.Completed {
 		t.Fatal(a.m)
@@ -826,7 +948,7 @@ func TestApplyRestoredTry(t *testing.T) {
 	st3, _ := decodeTourState([]byte{1, flagDone | flagTry, 5, 0})
 	a3.applyRestored(st3, true)
 	a3.layout()
-	if !a3.m.atDone() || a3.m.tried != 0 || a3.m.skipped != 0 || a3.dSub.Label != "0 tried · 0 skipped of 6 · 6 unknown" {
+	if !a3.m.atDone() || a3.m.tried != 0 || a3.m.skipped != 0 || a3.dSub.Label != "0 tried | 0 skipped of 6 | 6 unknown" {
 		t.Fatalf("restored done = done %v step %d", a3.m.done, a3.m.step)
 	}
 }
@@ -837,7 +959,7 @@ func TestApplyRestoredTry(t *testing.T) {
 func TestDoneScreenPaints(t *testing.T) {
 	art.Reset()
 	defer art.Reset()
-	art.Stage(art.MascotCelebrate, &draw.BufferCanvas{
+	art.Stage(art.MascotThink, &draw.BufferCanvas{
 		Pix: []uint32{0xffff0000}, W: 1, H: 1,
 	})
 	var lines []string
@@ -865,7 +987,7 @@ func TestDoneScreenPaints(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("receipt repeated: %v", lines)
 	}
-	if a.dSub.Label != "4 tried · 2 skipped of 6" {
+	if a.dSub.Label != "4 tried | 2 skipped of 6" {
 		t.Fatalf("counts line = %q", a.dSub.Label)
 	}
 }

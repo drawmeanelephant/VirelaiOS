@@ -181,10 +181,15 @@ vgate_assert 03 serial-contains 'rx-go-welcome-help'
 vgate_run 04 -- \
     --screen '$RUN_DIR/welcome-partial-screen' --cvc-file '$RUN_DIR/partial' \
     --via-virtio --script '$RUN_DIR/script-02.txt' \
-    --input-chords 'f,s' --input-chords-after 'gowelcome: ready' \
+    --input-chords 'tab,return,tab,space,return,tab,tab,tab,return' --input-chords-after 'gowelcome: ready' \
     --script3 '$RUN_DIR/script3-02.txt' \
     --script3-after 'gowelcome: done mascot qoi' \
     --script-expect 'rx-go-welcome-done' --timeout 120
+vgate_assert 04 serial-exact 'gowelcome: focus find-files' 1
+vgate_assert 04 serial-exact 'gowelcome: focus stuck' 2
+vgate_assert 04 serial-exact 'gowelcome: note preview' 1
+vgate_assert 04 serial-exact 'gowelcome: note discarded' 1
+vgate_assert 04 serial-absent 'gowelcome: note copied'
 vgate_assert 04 serial-contains 'gowelcome: try 0 skip'
 vgate_assert 04 serial-contains 'gowelcome: done tried=0 skipped=1'
 vgate_assert 04 serial-contains 'gowelcome: done mascot qoi 64x64'
@@ -192,7 +197,7 @@ vgate_assert 04 serial-contains 'gowelcome: done mascot qoi 64x64'
 vgate_run 05 -- \
     --screen '$RUN_DIR/welcome-files-screen' --cvc-file '$RUN_DIR/files' \
     --via-virtio --script '$RUN_DIR/script-02.txt' \
-    --input-chords 'f,i,c,ctrl-space,f,i,l,e,s,return' --input-chords-after 'gowelcome: ready' \
+    --input-chords 'f,i,c,d,ctrl-space,f,i,l,e,s,return' --input-chords-after 'gowelcome: ready' \
     --input-string 'w' --input-string-after 'gofiles: ready' \
     --input-chords2 'space,ctrl-shift-p,w,e,l,c,o,m,e,return,t' --input-chords2-after 'gofiles: quicklook Welcome wave kind=image' \
     --script3 '$RUN_DIR/returned.txt' --script3-after 'gowelcome: done tried=1 skipped=0' \
@@ -255,6 +260,8 @@ vgate_run 07 -- \
     --script3 '$RUN_DIR/returned.txt' --script3-after 'gotabwm: launcher reuse Files id=' \
     --script-expect 'rx-welcome-return' --timeout 120
 vgate_assert 07 serial-exact 'gofiles: quicklook sample unavailable' 1
+vgate_assert 07 serial-absent 'gofiles: rename prompt'
+vgate_assert 07 serial-exact 'gofiles: key r' 0
 vgate_assert 07 serial-absent 'gofiles: quicklook Welcome wave'
 vgate_assert 07 serial-exact 'gowelcome: check Files listed; task not verified.' 3
 vgate_assert 07 serial-exact 'gofiles: present' 1
@@ -285,3 +292,23 @@ vgate_assert 08 serial-exact 'vf: cat WORK.TXT size=18' 1
 vgate_assert 08 serial-exact 'vf: cat ok bytes=18 rts=1 cksum=0x7d9d' 1
 vgate_assert 08 serial-absent 'gowelcome: done'
 vgate_assert 08 serial-absent 'gofiles OK'
+
+vgate_file compact.txt <<'EOF2'
+dui kresize 3 -896 -382
+dui
+EOF2
+
+vgate_run compact -- \
+    --screen '$RUN_DIR/welcome-compact-screen' --cvc-file '$RUN_DIR/compact' \
+    --via-virtio --script '$RUN_DIR/compact.txt' --script-after 'gowelcome: resized 1280x670' \
+    --pointer-virtio '190,80,d;190,80,u;190,189,d;190,189,u;190,189,d;190,189,u;65,189,d;65,189,u;65,220,d;65,220,u' \
+    --pointer-virtio-after 'dui kresize: id=3' \
+    --script3 '$RUN_DIR/script3-02.txt' --script3-after 'gowelcome: done mascot qoi' \
+    --script-expect 'rx-go-welcome-done' --timeout 120
+vgate_assert compact serial-contains 'rect=0,22,384,288'
+vgate_assert compact serial-contains 'gowelcome: resized 384x288'
+vgate_assert compact serial-exact 'gowelcome: note preview' 1
+vgate_assert compact serial-exact 'gowelcome: note discarded' 1
+vgate_assert compact serial-absent 'gotabwm: sel pub'
+vgate_assert compact serial-absent 'gowelcome: note copied'
+vgate_assert compact serial-exact 'gowelcome: done tried=0 skipped=1' 1

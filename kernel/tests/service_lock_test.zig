@@ -44,7 +44,9 @@ test "service locks: real syscall dispatch holds each domain through success and
     const cases = .{
         .{ syscall.sys_file_open, svclock.dom_bit(.file) },
         .{ syscall.sys_win_open, svclock.dom_bit(.win) },
-        .{ syscall.sys_poll_event, svclock.dom_bit(.ev) },
+        .{ syscall.sys_timer_cancel, svclock.dom_bit(.ev) },
+        .{ syscall.sys_poll_event, svclock.dom_bit(.win) | svclock.dom_bit(.ev) },
+        .{ syscall.sys_wait_event, svclock.dom_bit(.win) | svclock.dom_bit(.ev) },
         .{ syscall.sys_tcp_connect, svclock.dom_bit(.net) },
         .{ syscall.sys_procs, svclock.dom_bit(.kernel) },
         .{ syscall.sys_exec, svclock.dom_bit(.file) | svclock.dom_bit(.kernel) },
