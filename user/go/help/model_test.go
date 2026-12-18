@@ -56,7 +56,7 @@ func TestBootMarkers(t *testing.T) {
 	m := newModel(64, 23)
 	got := m.drain()
 	// Pin the catalog including orient here and in the go-help gate to catch drift.
-	if !hasLine(got, "gohelp: catalog n=63") {
+	if !hasLine(got, "gohelp: catalog n=64") {
 		t.Errorf("boot markers missing catalog count: %v", got)
 	}
 	if !hasLine(got, "gohelp: docs n=0") {
@@ -155,7 +155,7 @@ func TestFilterFlow(t *testing.T) {
 		t.Errorf("filter ec name hits lead with %v, want echo,secrets,exec", names[:3])
 	}
 	got = key(&m, kEsc)
-	if !hasLine(got, "gohelp: filter cleared n=63") {
+	if !hasLine(got, "gohelp: filter cleared n=64") {
 		t.Errorf("escape did not clear the filter: %v", got)
 	}
 	if m.filter != "" || m.filtering {

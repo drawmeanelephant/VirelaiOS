@@ -60,7 +60,7 @@ vgate_assert 01 serial-contains 'gohelp: painted'
 vgate_assert 01 serial-contains 'gohelp: ready'
 vgate_assert 01 serial-contains 'gohelp: present'
 
-vgate_assert 01 serial-contains 'gohelp: catalog n=63'
+vgate_assert 01 serial-contains 'gohelp: catalog n=64'
 vgate_assert 01 serial-contains 'gohelp: docs n=2'
 
 # The window itself: native rect on the kernel desktop (dui from script2, fired at `gohelp:
@@ -81,7 +81,7 @@ vgate_assert 01 serial-contains 'gohelp: doc GUIDE.TXT bytes=26'
 vgate_assert 01 serial-contains 'gohelp: browse'
 vgate_assert 01 serial-contains 'gohelp: filter on'
 vgate_assert 01 serial-contains 'gohelp: filter directory n=5'
-vgate_assert 01 serial-contains 'gohelp: filter cleared n=63'
+vgate_assert 01 serial-contains 'gohelp: filter cleared n=64'
 
 vgate_assert 01 serial-contains 'gohelp: key d'
 vgate_assert 01 serial-contains 'gohelp: key /'
@@ -138,7 +138,7 @@ vgate_assert 02 serial-contains 'gohelp: browse'
 vgate_assert 02 serial-contains 'gohelp: key backspace'
 
 vgate_assert 02 serial-contains 'gohelp: deeplink miss nosuchtopic'
-vgate_assert 02 serial-count 'gohelp: catalog n=63' 2
+vgate_assert 02 serial-count 'gohelp: catalog n=64' 2
 vgate_assert 02 serial-count 'gohelp: docs n=2' 2
 vgate_assert 02 serial-count 'gohelp: focus alias group=shell' 2
 vgate_assert 02 serial-count 'gohelp: detail ' 1
@@ -150,3 +150,14 @@ vgate_assert 02 serial-contains 'rx-gohelp-argv-ok'
 # The refusals that must NOT happen on either exec.
 vgate_assert 02 serial-absent 'gohelp: no /dev/tty'
 vgate_assert 02 serial-absent 'gohelp: attach failed'
+
+# A share alone must not imply that the optional data disk is mounted.
+vgate_file storage.txt <<'EOF'
+exec GOHELP.ELF storage
+EOF
+vgate_run storage -- --screen '$RUN_DIR/storage' \
+    --script '$RUN_DIR/storage.txt' --screenshot-after 'gohelp: settled after detail' \
+    --script-expect 'gohelp: settled after detail' --timeout 90
+vgate_assert storage serial-contains 'gohelp: deeplink storage'
+vgate_assert storage serial-contains 'gohelp: storage /host: Mac share; /disk: not mounted'
+vgate_assert storage serial-absent 'vlfs: mounted /disk'
