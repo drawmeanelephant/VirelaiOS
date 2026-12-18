@@ -886,3 +886,27 @@ vgate_run 32 -- \
 vgate_assert 32 serial-exact 'gowelcome: ready' 1
 vgate_assert 32 serial-absent 'gotabwm: orient dismissed'
 vgate_assert 32 serial-exact 'goterm: line echo returned' 1
+
+# Reuse the skipped profile from 30–31. Closing one guide must leave
+# "skipped-all" (11 bytes, Internet checksum 8124), not "dismissed".
+vgate_file decision.txt <<'EOF_DECISION'
+vf cat GOWELCOME.STATE
+EOF_DECISION
+vgate_run 33 -- \
+    --screen '$RUN_DIR/screen-33' --cvc-file '$RUN_DIR/terminal-tour' \
+    --input-chords 'o,r,i,e,n,t,space,s,t,a,r,t,return' --input-chords-after 'goterm: prompt' \
+    --input-chords2 't,escape' --input-chords2-after 'gowelcome: ready' \
+    --input-string $'echo resumed\n' --input-string-after 'gotabwm: welcome return id=' \
+    --script '$RUN_DIR/decision.txt' --script-after 'goterm: line echo resumed' \
+    --script-expect 'vf: cat ok bytes=' --timeout 90
+vgate_assert 33 serial-contains 'gotabwm: session load n=1 mode=restore'
+vgate_assert 33 serial-absent 'gotabwm: orient hint'
+vgate_assert 33 serial-absent 'gotabwm: welcome tour'
+vgate_assert 33 serial-exact 'goterm: line orient start' 1
+vgate_assert 33 serial-exact 'gowelcome: ready' 1
+vgate_assert 33 serial-exact 'gowelcome: mode terminal' 1
+vgate_assert 33 serial-absent 'gowelcome: done'
+vgate_assert 33 serial-exact 'gowelcome: close' 1
+vgate_assert 33 serial-exact 'goterm: line echo resumed' 1
+vgate_assert 33 serial-exact 'vf: cat GOWELCOME.STATE size=11' 1
+vgate_assert 33 serial-exact 'vf: cat ok bytes=11 rts=1 cksum=0x8124' 1
