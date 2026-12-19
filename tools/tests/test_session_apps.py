@@ -291,7 +291,7 @@ class SessionAppsTest(unittest.TestCase):
         output = self.run_session()
         self.assertIn("VirelaiOS.app/Contents/MacOS/VirelaiOS", output)
         self.assertIn("--display --input --host-session", output)
-        self.assertIn("--timeout 0", output)
+        self.assertIn("--timeout 0 --vsock --vsock-ctl", output)
         info = plistlib.loads((self.share / "fixture.plist").read_bytes())
         # The profile manifest's identity is stamped as CFBundleIdentifier.
         self.assertEqual(info["CFBundleIdentifier"], "org.virelaios.vm.fake")
@@ -691,6 +691,7 @@ class SessionAppsTest(unittest.TestCase):
     def test_default_posture_rides_cvc_with_vsock_ctl(self):
         output = self.run_session()
         launch = [l for l in output.splitlines() if l.startswith("fake runner flags:")][0]
+        self.assertNotIn("--script", launch)
         self.assertIn("--cvc-file", launch)
         self.assertNotIn("--virtio-fs", launch)
         self.assertIn("--vsock --vsock-ctl", launch)
@@ -701,6 +702,7 @@ class SessionAppsTest(unittest.TestCase):
     def test_save_capable_rides_virtiofs_and_disarms_cvc_lanes(self):
         output = self.run_session(["--save-capable"])
         launch = [l for l in output.splitlines() if l.startswith("fake runner flags:")][0]
+        self.assertNotIn("--script", launch)
         self.assertIn("--virtio-fs", launch)
         self.assertNotIn("--cvc-file", launch)
         self.assertIn("--vsock --vsock-ctl", launch)
@@ -709,7 +711,7 @@ class SessionAppsTest(unittest.TestCase):
         self.assertIn("cvc-only host lanes", output)
         self.assertIn("share posture: virtio-fs", output)
 
-    def test_resume_passes_resume_and_skips_first_boot_script(self):
+    def test_resume_passes_resume_without_script(self):
         self.run_session(["--provision-only"])   # mint the bundle
         (self.profile / "saved-state/state.vzsave").write_bytes(b"state")
         output = self.run_session(["--resume"])

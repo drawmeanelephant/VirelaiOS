@@ -1104,15 +1104,6 @@ if [ "$RESUME" = "1" ] && [ ! -f "$PROFILE/saved-state/state.vzsave" ]; then
     exit 1
 fi
 
-# The only per-run scratch is run/session-start.txt inside the bundle; EFI
-# vars, the boot overlay, vlfs.img, share/ and machine-id.bin persist.
-# The Go seat's startup probe waits for a focus-loss event after opening its
-# own window. In an automated gate the harness focuses the monitor window;
-# provide the same one-shot handoff here so a fresh desktop reaches its shell
-# workspace without requiring a startup click.
-mkdir -p "$PROFILE/run"
-printf '%s\n' 'dui focus 0' > "$PROFILE/run/session-start.txt"
-
 # Package the runner INSIDE the profile at a stable path, stamped with the
 # manifest's identity as CFBundleIdentifier. A stable path + a stable bundle
 # id + a signature refreshed only when the binary changes is what keeps
@@ -1189,15 +1180,11 @@ if [ "$NET_NAT" = "1" ]; then LANE_FLAGS+=(--net-nat); fi
 # cvc transport, a real save on virtio-fs — instead of `no_device`.
 VSOCK_FLAGS=(--vsock --vsock-ctl)
 
-# A resume continues a machine mid-syscall: the first-boot focus script
-# has no monitor to talk to (and its 'gotabwm: win focus' anchor never
-# reprints), so the scripted-input flags stay off the resume command.
-BOOT_INPUT_FLAGS=()
+# The live Go seat generates its own probe blur. A delayed monitor focus
+# command can steal input from a Terminal that has already restored.
 RESUME_FLAGS=()
 if [ "$RESUME" = "1" ]; then
     RESUME_FLAGS+=(--resume "$PROFILE")
-else
-    BOOT_INPUT_FLAGS+=(--script "$PROFILE/run/session-start.txt" --script-after 'gotabwm: win focus')
 fi
 
 cat <<EOF
@@ -1248,16 +1235,17 @@ EOF
 
 # A GUI parent's bundle identity belongs to that app, not this CLI runner.
 # Do not let macOS associate the independent VM window with Factory/Terminal.
+# Keep option/value pairs before standalone switches. AppKit can otherwise
+# interpret the trailing timeout value as a document to open at launch.
 env -u __CFBundleIdentifier "$SESSION_APP/Contents/MacOS/VirelaiOS" \
     --profile "$PROFILE" \
     "${RESUME_FLAGS[@]}" \
     --serial "$SERIAL_LOG" \
     "${SHARE_FLAGS[@]}" \
+    --timeout 0 \
     "${VSOCK_FLAGS[@]}" \
-    "${BOOT_INPUT_FLAGS[@]}" \
     --display --input --host-session \
-    "${LANE_FLAGS[@]}" \
-    --timeout 0 &
+    "${LANE_FLAGS[@]}" &
 RUNNER_PID=$!
 printf '%s\n' "$RUNNER_PID" > "$VM_PID_FILE"
 VM_PID_OWNER="$RUNNER_PID"
