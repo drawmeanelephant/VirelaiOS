@@ -290,6 +290,8 @@ class SessionAppsTest(unittest.TestCase):
         original = runner.read_text()
         output = self.run_session()
         self.assertIn("VirelaiOS.app/Contents/MacOS/VirelaiOS", output)
+        self.assertIn('VirelaiOS Terminal, type "orient start"', output)
+        self.assertIn("Apps → Welcome", output)
         self.assertIn("--display --input --host-session", output)
         self.assertIn("--timeout 0 --vsock --vsock-ctl", output)
         info = plistlib.loads((self.share / "fixture.plist").read_bytes())

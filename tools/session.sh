@@ -1192,6 +1192,8 @@ cat <<EOF
 >>>>>>>>>> VirelaiOS session <<<<<<<<<<
 
 A 1280x720 VM window is opening. A fresh default Go seat opens Terminal.
+In VirelaiOS Terminal, type "orient start" and press Enter for the optional
+Welcome tour. Escape returns to Terminal. Reopen it from Apps → Welcome.
 Choose Desktop to reach Apps, or set startup_view=desktop in Settings for
 desktop-first boots. The Zig TABWM seat is selectable with \`settings set wm tabwm\`.
 

@@ -42,22 +42,55 @@ than duplicated here.
 
 ## Quick start
 
-To open VirelaiOS in a VM window from a clean clone, run this from the
-repository root on Apple silicon with macOS 27 or newer:
+### On your Mac
+
+Use Apple silicon with macOS 27 or newer. Install the Xcode command-line
+tools, Python 3, Zig, `just`, and stock Go 1.27.x. For the shell tools, run
+`brew install bash gnu-sed jq yq`. Follow any PATH instructions from the
+environment check before continuing.
 
 ```bash
 git clone https://github.com/drawmeanelephant/VirelaiOS.git
 cd VirelaiOS
 source tools/env-check.sh
 just orient
+```
+
+Read the **last line**. “Terminal first” predicts the guest workspace even
+when the Mac still needs setup. `just orient` uses host Go to read settings
+without changing the share, running startup commands, or booting a VM.
+
+If you see `Launch blocked`, follow the printed fix. On a clean clone with
+no Go fork, run these commands once from the repository root. They copy
+stock Go into `../go-virelai`, patch the copy for VirelaiOS, and build the
+toolchain. Allow several minutes.
+
+```bash
+bash tools/go/apply.sh && just go-toolchain
+just orient
+```
+
+When the forecast ends with `Next: just session`, the host checks have
+passed. Run this on the Mac to build and stage the apps and open the VM.
+The first launch takes longer. Use `just session --dry-run` to inspect
+the build plan without starting it.
+
+```bash
 just session
 ```
 
-`just orient` forecasts a cold launch without changing the share or starting
-a VM. An existing `.virelairc` can still select Zig TABWM after a Go rebuild.
-The forecast uses host Go to read settings. It never runs startup commands.
-Check the host plan with `python3 -m unittest tools.tests.test_session_apps`
-or test the guest desktop with `just gate go-wm-default`.
+### Inside VirelaiOS
+
+A fresh Go desktop opens **Terminal** first. Welcome waits for you to
+start it so you can type immediately. At the prompt **inside the VM**, type
+`orient start` and press Enter. Press **Escape** to return to typing.
+
+After a restore or a dismissed invitation, reopen the tour with the same
+command or choose **Apps → Welcome**. From Terminal, press **Ctrl+Space**
+to open Apps or click **Desktop** to show the tab rail and **Apps**.
+An existing `.virelairc` can still select Zig TABWM after a Go rebuild.
+
+### Session details
 
 `just session` is the supported local host launch. It builds the guest, disk
 image and runner, seeds the persistent share at `artifacts/session.virelaivm/share`,
@@ -67,8 +100,6 @@ The app requests activation and makes its VM view the first responder when
 the window becomes key. Click its **VirelaiOS** window if macOS keeps another
 app active. Native AppKit dispatch handles keyboard and mouse events.
 
-On a fresh default launch, type at the Terminal prompt. Click **Desktop** to
-show the tab rail and **Apps**, or press Ctrl+Space to open Apps from Terminal.
 Select the Terminal tab to return to your shell. By default, `exit` starts a
 new shell in the same tab. If Terminal closes, reopen it from **Apps**.
 
@@ -91,12 +122,6 @@ The unbundled `VMRunner` CLI remains the gate entrypoint.
 Guest serial output is saved to
 `artifacts/session-serial.log`. This is an interactive class-C session, so it
 does not run in CI.
-
-The environment check verifies the modern Homebrew host tools. If it fails
-because macOS system tools appear first in `PATH`, run
-`brew install bash gnu-sed jq yq`, fix `PATH` as the check instructs, and
-source `tools/env-check.sh` again. The session also requires `just`, Zig,
-Swift/Xcode command-line tools, and Python 3.
 
 Session options (set before `just session`):
 
@@ -197,6 +222,10 @@ during M93g. Known upstream caveat: ZLS does not work with 0.17.0 (the
 maker/configurer split) — not a VirelaiOS bug, do not file it.
 
 ## Verification
+
+For the Quick Start, check the host plan with
+`python3 -m unittest tools.tests.test_session_apps` and the guest desktop
+with `just gate go-wm-default`.
 
 The project separates two classes of evidence:
 
