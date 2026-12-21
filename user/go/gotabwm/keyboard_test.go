@@ -58,8 +58,8 @@ func TestChromeChordsOpenAndCloseMenus(t *testing.T) {
 		t.Fatal("Enter did not dismiss the power menu")
 	}
 
-	// ctrl+shift+m opens the notification center; Escape closes it.
-	handleWmKey(wmSeatChord(t, chords.UsageM))
+	// ctrl+shift+j opens the notification center; Escape closes it.
+	handleWmKey(wmSeatChord(t, chords.UsageJ))
 	if !notifyCenterOpen {
 		t.Fatal("notify chord did not open the notification center")
 	}
@@ -86,7 +86,7 @@ func TestNotifyCenterKeyboardSelectionAndActions(t *testing.T) {
 		focused = append(focused, id)
 		return true
 	}
-	handleWmKey(wmSeatChord(t, chords.UsageM))
+	handleWmKey(wmSeatChord(t, chords.UsageJ))
 	if !notifyCenterOpen || notifyCenterSel != 0 {
 		t.Fatalf("open=%v sel=%d", notifyCenterOpen, notifyCenterSel)
 	}
@@ -136,7 +136,7 @@ func TestNotifyCenterKeyboardDNDActionAndCancel(t *testing.T) {
 	saveNotifyDND = func(on bool) bool { saved = append(saved, on); return true }
 
 	// d toggles do-not-disturb and persists through the existing seam.
-	handleWmKey(wmSeatChord(t, chords.UsageM))
+	handleWmKey(wmSeatChord(t, chords.UsageJ))
 	handleWmKey(wmKey(0, 0x07)) // d
 	if !notifyDND || len(saved) != 1 || !saved[0] {
 		t.Fatalf("DND on: dnd=%v saved=%v", notifyDND, saved)
@@ -159,7 +159,7 @@ func TestNotifyCenterKeyboardDNDActionAndCancel(t *testing.T) {
 		return 0, nil
 	}
 	t.Cleanup(func() { execApp = oldExec })
-	handleWmKey(wmSeatChord(t, chords.UsageM))
+	handleWmKey(wmSeatChord(t, chords.UsageJ))
 	handleWmKey(wmKey(0, 0x28))
 	if len(execs) != 1 || execs[0] != "MISSING.ELF" {
 		t.Fatalf("action row Enter execs = %v", execs)
@@ -178,7 +178,7 @@ func TestNotifyCenterKeyboardDNDActionAndCancel(t *testing.T) {
 	oldSend := sendProgressNotice
 	sendProgressNotice = func(uint32, []byte) int64 { sent++; return 0 }
 	t.Cleanup(func() { sendProgressNotice = oldSend })
-	handleWmKey(wmSeatChord(t, chords.UsageM))
+	handleWmKey(wmSeatChord(t, chords.UsageJ))
 	handleWmKey(wmKey(0, 0x2A)) // Backspace
 	if sent != 1 || len(notifyCenter) != 0 {
 		t.Fatalf("progress cancel: sent=%d rows=%d", sent, len(notifyCenter))
@@ -205,8 +205,8 @@ func TestWatchdogKeyboardEntryAndSafeDefault(t *testing.T) {
 		t.Fatalf("ordinary input acted on banner: active=%v wedged=%v closes=%d", wdKeyActive, wdWedged[4], closes)
 	}
 
-	// ctrl+shift+a selects the flagged banner even when the focused tab is clean.
-	handleWmKey(wmSeatChord(t, chords.UsageA))
+	// ctrl+shift+y selects the flagged banner even when the focused tab is clean.
+	handleWmKey(wmSeatChord(t, chords.UsageY))
 	if !wdKeyActive || wdKeyID != 4 || wdKeySel != 0 {
 		t.Fatalf("arm: active=%v id=%d sel=%d", wdKeyActive, wdKeyID, wdKeySel)
 	}
@@ -217,7 +217,7 @@ func TestWatchdogKeyboardEntryAndSafeDefault(t *testing.T) {
 	}
 
 	// Enter with the default selection runs Wait and clears the banner.
-	handleWmKey(wmSeatChord(t, chords.UsageA))
+	handleWmKey(wmSeatChord(t, chords.UsageY))
 	handleWmKey(wmKey(0, 0x28))
 	if wdKeyActive || wdWedged[4] || closes != 0 {
 		t.Fatalf("Wait: active=%v wedged=%v closes=%d", wdKeyActive, wdWedged[4], closes)
@@ -226,7 +226,7 @@ func TestWatchdogKeyboardEntryAndSafeDefault(t *testing.T) {
 	// The focused tab's banner wins when both are flagged.
 	wdWedged[4], wdWedged[5] = true, true
 	tabs.FocusTab(5)
-	handleWmKey(wmSeatChord(t, chords.UsageA))
+	handleWmKey(wmSeatChord(t, chords.UsageY))
 	if wdKeyID != 5 {
 		t.Fatalf("focused banner target = %d, want 5", wdKeyID)
 	}
@@ -242,7 +242,7 @@ func TestWatchdogKeyboardForceGateAndCancel(t *testing.T) {
 
 	// Unarmed probe: Force quit is not selectable, Escape leaves the banner.
 	wdKillOK = false
-	handleWmKey(wmSeatChord(t, chords.UsageA))
+	handleWmKey(wmSeatChord(t, chords.UsageY))
 	for i := 0; i < 4; i++ {
 		handleWmKey(wmKey(0, 0x51)) // Down
 	}
@@ -264,7 +264,7 @@ func TestWatchdogKeyboardForceGateAndCancel(t *testing.T) {
 		killed = pid
 		return 0
 	}
-	handleWmKey(wmSeatChord(t, chords.UsageA))
+	handleWmKey(wmSeatChord(t, chords.UsageY))
 	handleWmKey(wmKey(0, 0x51)) // Down to Close
 	handleWmKey(wmKey(0, 0x51)) // Down to Force quit
 	if wdKeySel != 2 || watchdogKeyAction(wdKeySel) != wdActForce {
@@ -284,7 +284,7 @@ func TestChromeChordsRespectLockAndSecretAsk(t *testing.T) {
 	// Lock consumes every key: none of the new chords may open a surface.
 	lockSink = 0
 	lockActive = true
-	for _, usage := range []uint8{chords.UsageM, chords.UsageQ, chords.UsageA} {
+	for _, usage := range []uint8{chords.UsageJ, chords.UsageQ, chords.UsageY} {
 		handleWmKey(wmSeatChord(t, usage))
 	}
 	if powerMenuOpen || notifyCenterOpen || wdKeyActive {
@@ -294,7 +294,7 @@ func TestChromeChordsRespectLockAndSecretAsk(t *testing.T) {
 
 	// Secret-ask consumes the keys and blocks dismissible modals besides.
 	secretAskModal = secretAsk{open: true, id: 1, image: "GOMAIL.ELF", key: "k"}
-	for _, usage := range []uint8{chords.UsageM, chords.UsageQ, chords.UsageA} {
+	for _, usage := range []uint8{chords.UsageJ, chords.UsageQ, chords.UsageY} {
 		handleWmKey(wmSeatChord(t, usage))
 	}
 	if powerMenuOpen || notifyCenterOpen || wdKeyActive {
@@ -309,7 +309,7 @@ func TestChromeKeyboardStateInOutline(t *testing.T) {
 	wdWedged[4], wdKillOK = true, true
 
 	// Armed watchdog banner: one focused node (the banner) and a selected Wait.
-	handleWmKey(wmSeatChord(t, chords.UsageA))
+	handleWmKey(wmSeatChord(t, chords.UsageY))
 	out := seatA11yOutline()
 	menu, ok := a11yNodeByName(out, appkit.RoleMenu, "Edit is not responding")
 	if !ok || menu.State != appkit.StateFocused {
@@ -331,7 +331,7 @@ func TestChromeKeyboardStateInOutline(t *testing.T) {
 	// Notification center selection is reflected by the outline.
 	notifyCenterPush(4, "alpha")
 	notifyCenterPush(4, "beta")
-	handleWmKey(wmSeatChord(t, chords.UsageM))
+	handleWmKey(wmSeatChord(t, chords.UsageJ))
 	handleWmKey(wmKey(0, 0x51)) // Down to the second row
 	out = seatA11yOutline()
 	menu, ok = a11yNodeByName(out, appkit.RoleMenu, "Notifications")

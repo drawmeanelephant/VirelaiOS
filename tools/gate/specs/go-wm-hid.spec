@@ -373,9 +373,9 @@ vgate_assert 08 serial-contains 'gotabwm: chord ctrl+shift+alt+down owner=seat s
 vgate_assert 08 serial-contains 'gotabwm: chord ctrl+shift+alt+pageup owner=seat scope=seat'
 vgate_assert 08 serial-contains 'gotabwm: chord ctrl+shift+alt+pagedown owner=seat scope=seat'
 # M245c (#4276): the pointer-only bottom chrome and watchdog keyboard entries.
-vgate_assert 08 serial-contains 'gotabwm: chord ctrl+shift+m owner=seat scope=seat'
+vgate_assert 08 serial-contains 'gotabwm: chord ctrl+shift+j owner=seat scope=seat'
 vgate_assert 08 serial-contains 'gotabwm: chord ctrl+shift+q owner=seat scope=seat'
-vgate_assert 08 serial-contains 'gotabwm: chord ctrl+shift+a owner=seat scope=seat'
+vgate_assert 08 serial-contains 'gotabwm: chord ctrl+shift+y owner=seat scope=seat'
 vgate_assert 08 serial-contains 'gotabwm: seat-taken'
 vgate_assert 08 serial-contains 'dogfood: seat'
 vgate_assert 08 serial-contains 'exec: loaded GOSET.ELF'

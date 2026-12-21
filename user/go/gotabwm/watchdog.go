@@ -83,7 +83,7 @@ const (
 	// `armed` when the kill gate lets this seat force-quit its hosted
 	// apps, `off` plus the reason otherwise.
 	MarkerWatchdogForceQuit = "gotabwm: watchdog force-quit "
-	// MarkerWatchdogKeyboard names the banner the ctrl+shift+a entry path
+	// MarkerWatchdogKeyboard names the banner the ctrl+shift+y entry path
 	// focused and the action selection it started on (always Wait).
 	MarkerWatchdogKeyboard = "gotabwm: watchdog keyboard "
 )
@@ -565,7 +565,7 @@ func watchdogKeyAction(sel int) int {
 	}
 }
 
-// watchdogKeyArm is the ctrl+shift+a dispatch: focus one banner and reset
+// watchdogKeyArm is the ctrl+shift+y dispatch: focus one banner and reset
 // the action selection to Wait. It reports false when no banner is up.
 func watchdogKeyArm() bool {
 	id := watchdogKeyTarget()
