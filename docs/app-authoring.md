@@ -99,22 +99,71 @@ frame through the registered seat with the helpers in
 short bounded wait for the matching ack. A timeout, missing seat, or invalid
 width is an honest `false`, not a reason to spin.
 
-The current `GOTABWM.ELF` Go seat applies these request kinds:
+The current `GOTABWM.ELF` Go seat applies these request kinds. Every request
+first passes `gateRPC` admission: a window binds once by proving ownership of
+its id (challenge and session token), and a bound window must quote its owner
+pid and session token. A handled kind can still fail admission or validation
+and return `applied=0`. The default reply (`ack`) is one frame with the reply
+bit set (`kind | 0x80`), the request id, seq and reply_to mirrored, `applied`
+1 or 0, and the bound Pad/session token when admission bound the frame. Only
+kind 10 carries a path in the ack title.
 
-| Kind | Name | Meaning |
-| ---: | --- | --- |
-| 1 | `raise` | Focus/raise the tab. |
-| 5 | `attach` | Add/attach the client tab. |
-| 6 | `detach` | Remove the client tab. |
-| 7 | `cycle` | Advance tab focus. |
-| 8 | `declare_fullscreen` | Register the tab and propose the full viewport. |
+### Supported requests
 
-The current `GOTABWM.ELF` seat refuses kinds **2 (`config`), 3
-(`register_action`), 4 (`invoke_action`), 9 (`nav_declare`), and 10
-(`nav_poll`)** with `applied=0`. Those kinds exist in the frozen/additive wire
-vocabulary, but a guide must not imply that the current Go seat implements
-them. Use the higher-level `tabapp` methods when available and handle refusal
-explicitly if an app needs a capability that is not implemented yet.
+| Kind | Name | Path | Caller | Reply | Meaning |
+| ---: | --- | --- | --- | --- | --- |
+| 1 | `raise` | `applyRPC` | bound window | `ack` | Focus and raise the window's tab. |
+| 5 | `attach` | `applyRPC` | bound window | `ack` | Attach a tab without a fullscreen declare and focus it. |
+| 6 | `detach` | `applyRPC` | bound window | `ack` | Close the sender's tab; a bounded save ask runs first. |
+| 7 | `cycle` | `applyRPC` | bound window | `ack` | Advance focus to the next tab. |
+| 8 | `declare_fullscreen` | `applyRPC` | bound window | `ack` | Register the tab, focus it and propose the content viewport. |
+| 9 | `nav_declare` | `applyRPC` | bound window | `ack` | Record the app's navigation path (title); a repeat is a no-op that still acks applied=1. |
+| 10 | `nav_poll` | `applyRPC` | bound window | `ack`, title=path when applied=1 | Drain the queued navigation target for this window; applied=0 when none is queued. |
+| 11 | `set_title` | `applyRPC` | bound window | `ack` | Replace the tab title with the request title. |
+| 12 | `notify` | `applyRPC` | bound window | `ack` | Push a notification (request title) to the center; an unknown sender or empty text is refused. |
+| 13 | `settings_subscribe` | `applyRPC` | bound window | `ack` | Subscribe the window to one settings key. |
+| 14 | `settings_publish` | `applyRPC` | bound window | `ack` | Publish a changed persisted settings key (writer). |
+| 16 | `windows_query` | `dedicated serveWindowsQuery` | bound window | row `ack` frames, then one end `ack` with applied=0 | Page the strip rows (up to four per page); each row frame carries Pad=Bound and the token, and the end frame's title[0] is the strip count. |
+| 17 | `gpu3d` | `dedicated serveGpu3d` | bound window | `ack` | Typed GPU3D op (open, clear, triangle, present, poll, close); the ack title[24] carries status, staged and frame. |
+| 18 | `share_surface` | `applyRPC` | bound window | `ack` | Share the window's bound surface with a peer. |
+| 19 | `palette` | `applyRPC` | bound window | `ack` | Summon the seat's command palette. |
+| 20 | `save_state` | `applyRPC` | bound window | `ack` | Collect the sender's staged app-state blob; the seat also pushes kind 20 as an async save notice (reply_to=0). |
+| 21 | `restore_state` | `applyRPC` | bound window | `ack` | Hand the staged app-state blob back for restore. |
+| 22 | `progress` | `applyRPC` | bound window | `ack` | Create or update one operation's progress row in the notification center (binary title: op, pct, label). |
+| 24 | `drag_begin` | `applyRPC` | bound window | `ack` | Arm a seat-mediated drag; the title carries the mime and the payload sits in the staged drag file. |
+| 26 | `drag_cancel` | `applyRPC` | bound window | `ack` | Abort the sender's armed drag; the seat also sends kind 26 as an async undelivered-ending notice. |
+| 27 | `sel_publish` | `applyRPC` | bound window | `ack` | Stage the sender's selection into the seat primary buffer. |
+| 28 | `sel_paste` | `applyRPC` | bound window | `ack` | Copy the primary buffer into the requester's staged selection file. |
+| 29 | `agent_input` | `dedicated serveAgentInput` | bound window, proc name `AGENTD.ELF` | own `ack`, refusal name in title when applied=0 | Synthesize one key or pointer HID event into the focused pane (title-packed). Refusals: `agent_input_denied`, `agent_input_no_focus`. |
+| 30 | `win_geometry` | `dedicated serveAgentGeom` | bound window, proc name `AGENTD.ELF` | own `ack`, query payload or refusal name in title | Query, move to a space or set a split sash (op in title[0]). Refusals: `win_geometry_denied`, `win_geometry_no_window`, `win_geometry_bad_op`. |
+| 31 | `region_declare` | `applyRPC` | bound window | `ack` | Declare a cursor region zone for the window. |
+
+### Refused requests
+
+These request kinds exist in the wire vocabulary, but the current Go seat
+refuses them with `applied=0` through the default branch of `applyRPC`. Do not
+assume a refused request changed anything.
+
+| Kind | Name | Reply | Meaning |
+| ---: | --- | --- | --- |
+| 2 | `config` | `ack` | Refused: no window-config request is applied. |
+| 3 | `register_action` | `ack` | Refused: no action registration is applied. |
+| 4 | `invoke_action` | `ack` | Refused: no action invocation is applied. |
+
+### Opposite-direction messages
+
+These kinds are seat-to-app messages, not requests. Apps read them from their
+mailbox; sending one as a request reaches the refusal path.
+
+| Kind | Name | Direction | Meaning |
+| ---: | --- | --- | --- |
+| 15 | `settings_changed` | seat to subscribed apps | Async notice (reply_to=0) when a subscribed settings key changes. |
+| 23 | `progress_cancel` | seat to reporting app | Async notice (reply_to=0); title[0] names the cancelled operation. |
+| 25 | `drag_drop` | seat to target or source window | Async delivery notice: Seq=0 for the target (Applied is the source id), Seq=1 for the source receipt (Applied is the target id). |
+
+Any other request kind is outside this wire contract and is refused with
+`applied=0`. Use the higher-level `tabapp` methods when available and handle
+refusal explicitly if an app needs a capability that is not implemented yet.
 
 `tabapp.Init` already performs kind 8. For an app that implements a later
 capability, call the corresponding `vi` helper only after checking its return

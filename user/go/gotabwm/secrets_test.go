@@ -428,32 +428,30 @@ func TestSecretAskA11yNodes(t *testing.T) {
 	pollSecretAsks()
 
 	out := seatA11yOutline()
-	// seat, rail, tab, menu, 2 buttons = 6; the rail cell reads 's'.
-	if len(out) != 6 {
-		t.Fatalf("outline = %+v", out)
-	}
+	// the rail cell reads 's'; the ask prompt and both buttons describe it.
 	if out[2].Role != appkit.RoleTab || out[2].State != appkit.StateSelected {
 		t.Fatalf("rail cell under modal = %+v", out[2])
 	}
-	if out[3].Role != appkit.RoleMenu ||
-		out[3].Name != "GOMAIL.ELF wants to store mail" ||
-		out[3].State != appkit.StateFocused|appkit.StateExpanded {
-		t.Fatalf("ask node = %+v", out[3])
+	ask, ok := a11yNodeByName(out, appkit.RoleMenu, "GOMAIL.ELF wants to store mail")
+	if !ok || ask.Depth != 1 || ask.State != appkit.StateFocused|appkit.StateExpanded {
+		t.Fatalf("ask node = %+v ok=%v", ask, ok)
 	}
-	if out[4].Role != appkit.RoleButton || out[4].Name != "Grant" ||
-		out[4].State != appkit.StateDisabled {
-		t.Fatalf("unarmed grant = %+v", out[4])
+	grant, ok := a11yNodeByName(out, appkit.RoleButton, "Grant")
+	if !ok || grant.Depth != 2 || grant.State != appkit.StateDisabled {
+		t.Fatalf("unarmed grant = %+v ok=%v", grant, ok)
 	}
-	if out[5].Role != appkit.RoleButton || out[5].Name != "Deny" ||
-		out[5].State != appkit.StateSelected {
-		t.Fatalf("default deny = %+v", out[5])
+	deny, ok := a11yNodeByName(out, appkit.RoleButton, "Deny")
+	if !ok || deny.Depth != 2 || deny.State != appkit.StateSelected {
+		t.Fatalf("default deny = %+v ok=%v", deny, ok)
 	}
 	// Armed + Tab: the grant node loses 'd', gains 's'.
 	secretAskModal.armed = true
 	secretAskModal.sel = secretBtnGrant
 	out = seatA11yOutline()
-	if out[4].State != appkit.StateSelected || out[5].State != 0 {
-		t.Fatalf("armed outline = %+v %+v", out[4], out[5])
+	grant, _ = a11yNodeByName(out, appkit.RoleButton, "Grant")
+	deny, _ = a11yNodeByName(out, appkit.RoleButton, "Deny")
+	if grant.State != appkit.StateSelected || deny.State != 0 {
+		t.Fatalf("armed outline = %+v %+v", grant, deny)
 	}
 }
 
@@ -477,7 +475,7 @@ func TestSecretAskRevokeConsentText(t *testing.T) {
 		t.Fatalf("revoke marker: %v", log)
 	}
 	out := seatA11yOutline()
-	if len(out) < 2 || out[1].Name != "GOMAIL.ELF wants to REVOKE mail" {
+	if _, ok := a11yNodeByName(out, appkit.RoleMenu, "GOMAIL.ELF wants to REVOKE mail"); !ok {
 		t.Fatalf("revoke a11y text = %+v", out)
 	}
 }

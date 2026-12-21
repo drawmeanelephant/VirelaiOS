@@ -184,6 +184,19 @@ var Global = Table{
 	{Chord{ModCtrl | ModShift, UsageL}, "seat", ScopeSeat, "lock",
 		"drop the lock curtain — unlock re-auths the vault passphrase",
 		"#3240 (M190e)", false},
+	// M245c (#4276): the pointer-only bottom chrome and watchdog keyboard
+	// entries. The ctrl+shift letter block is free at every scope — the
+	// kernel's frozen rows are c,v,f,k,r and the seat/app rows above list
+	// all other claimed ctrl+shift letters.
+	{Chord{ModCtrl | ModShift, UsageM}, "seat", ScopeSeat, "notify-center",
+		"open the notification center — arrow keys select, Enter focuses or runs the row, Backspace dismisses or cancels, d toggles do-not-disturb, c clears all, Escape closes",
+		"#4276 (M245c)", false},
+	{Chord{ModCtrl | ModShift, UsageQ}, "seat", ScopeSeat, "power-menu",
+		"open the power menu — arrows select, Enter runs, Escape dismisses",
+		"#4276 (M245c)", false},
+	{Chord{ModCtrl | ModShift, UsageA}, "seat", ScopeSeat, "watchdog",
+		"focus a not-responding banner — arrows select Wait, Close or the armed Force quit, Enter runs, Escape cancels",
+		"#4276 (M245c)", false},
 	// M216d (#3943): the pointer-only gestures' keyboard halves. The
 	// sash nudge rides the M137a pane-focus block one modifier deeper —
 	// ctrl+alt+shift+arrows move the focused pane's nearest ancestor

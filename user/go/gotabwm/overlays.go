@@ -135,6 +135,7 @@ func init() {
 		{
 			id:            overlayNotifyCenter,
 			name:          "notify-center",
+			modal:         true,
 			dismissible:   true,
 			suppressHover: true,
 			suppressReg:   true,
@@ -238,6 +239,7 @@ func init() {
 			},
 			paint:   paintWatchdog,
 			pointer: handleWatchdogOverlayPointer,
+			key:     handleWatchdogOverlayKey,
 		},
 		{
 			id:    overlayHoverPreview,
@@ -529,11 +531,7 @@ func handleNotifyCenterOverlayPointer(p ptrSample) bool {
 }
 
 func handleNotifyCenterOverlayKey(e vi.Event) bool {
-	if e.Arg0 == 0x29 && e.Flags&(vi.ModCtrl|vi.ModShift|vi.ModAlt) == 0 {
-		closeNotifyCenter()
-		return true
-	}
-	return false
+	return handleNotifyCenterKey(e)
 }
 
 func handleNotifyOverlayPointer(p ptrSample) bool {

@@ -4,11 +4,15 @@ package main
 // pins. The grammar itself is appkit's; these tests pin the seat's
 // state-to-node mapping — which surface produces which nodes, and who
 // may carry 'f' — plus the publish dedup over the staged-file seam.
+// M245b (#4275) extends the pins to the bottom chrome, startup controls,
+// and every painted overlay in the seatOverlays registry.
 
 import (
+	"strings"
 	"testing"
 
 	"virelai/appkit"
+	"virelai/onboarding"
 )
 
 // saveA11yState preserves the globals the outline reads that
@@ -28,13 +32,51 @@ func saveA11yState() func() {
 	}
 }
 
+func a11yNodeByName(nodes []appkit.Node, role appkit.Role, name string) (appkit.Node, bool) {
+	for _, n := range nodes {
+		if n.Role == role && n.Name == name {
+			return n, true
+		}
+	}
+	return appkit.Node{}, false
+}
+
+func a11yNodeNamePrefix(nodes []appkit.Node, role appkit.Role, prefix string) (appkit.Node, bool) {
+	for _, n := range nodes {
+		if n.Role == role && strings.HasPrefix(n.Name, prefix) {
+			return n, true
+		}
+	}
+	return appkit.Node{}, false
+}
+
+func a11yNodesByRole(nodes []appkit.Node, role appkit.Role) []appkit.Node {
+	var out []appkit.Node
+	for _, n := range nodes {
+		if n.Role == role {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func a11yFocusedNodes(nodes []appkit.Node) []appkit.Node {
+	var out []appkit.Node
+	for _, n := range nodes {
+		if n.State&appkit.StateFocused != 0 {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
 func TestSeatOutlineRailNamesLiveTabs(t *testing.T) {
 	resetSeatForTest(t)
 	defer saveA11yState()()
 	tabs.OpenTab(3, "Calc")
 	tabs.OpenTab(4, "Edit")
 	out := seatA11yOutline()
-	if len(out) != 4 {
+	if len(out) != 8 {
 		t.Fatalf("outline = %+v", out)
 	}
 	if out[0].Role != appkit.RoleSeat || out[0].Depth != 0 ||
@@ -61,6 +103,93 @@ func TestSeatOutlineRailNamesLiveTabs(t *testing.T) {
 	}
 }
 
+func TestSeatOutlineChromeControls(t *testing.T) {
+	resetSeatForTest(t)
+	tabs.OpenTab(4, "Edit")
+	out := seatA11yOutline()
+	if n, ok := a11yNodeByName(out, appkit.RoleButton, "Apps"); !ok || n.Depth != 1 {
+		t.Fatalf("Apps button = %+v ok=%v", n, ok)
+	}
+	if n, ok := a11yNodeByName(out, appkit.RoleButton, "PWR"); !ok || n.Depth != 1 {
+		t.Fatalf("PWR button = %+v ok=%v", n, ok)
+	}
+	if n, ok := a11yNodeByName(out, appkit.RoleButton, "Clock"); !ok || n.Depth != 1 {
+		t.Fatalf("clock panel = %+v ok=%v", n, ok)
+	}
+	if n, ok := a11yNodeByName(out, appkit.RoleTextField, "Focus: Edit [APP]"); !ok || n.Depth != 1 {
+		t.Fatalf("focus badge = %+v ok=%v", n, ok)
+	}
+	// Pending history turns the same panel into the notifications control.
+	notifyCenter = []centerNotification{{tabID: 4, id: 1, source: "Edit", text: "saved"}}
+	out = seatA11yOutline()
+	if _, ok := a11yNodeByName(out, appkit.RoleButton, "Notifications"); !ok {
+		t.Fatalf("clock panel with history = %+v", out)
+	}
+	if _, ok := a11yNodeByName(out, appkit.RoleButton, "Clock"); ok {
+		t.Fatal("clock panel still named Clock while history exists")
+	}
+	// Open overlays mark their opener expanded.
+	launch = launcherState{
+		open: true, catalog: []AppEntry{{Bin: "GOEDIT.ELF", Label: "Edit"}},
+		filtered: []int{0},
+	}
+	out = seatA11yOutline()
+	if n, ok := a11yNodeByName(out, appkit.RoleButton, "Apps"); !ok || n.State&appkit.StateExpanded == 0 {
+		t.Fatalf("Apps expanded state = %+v ok=%v", n, ok)
+	}
+	launch = launcherState{}
+	powerMenuOpen = true
+	out = seatA11yOutline()
+	if n, ok := a11yNodeByName(out, appkit.RoleButton, "PWR"); !ok || n.State&appkit.StateExpanded == 0 {
+		t.Fatalf("PWR expanded state = %+v ok=%v", n, ok)
+	}
+}
+
+func TestSeatOutlineStartupChrome(t *testing.T) {
+	resetSeatForTest(t)
+	startupTerminal.pid = 22
+	startupTerminal.window = 4
+	out := seatA11yOutline()
+	for _, name := range []string{"Desktop", "PWR", "Take a tour", "Dismiss"} {
+		if _, ok := a11yNodeByName(out, appkit.RoleButton, name); !ok {
+			t.Fatalf("startup button %q missing from %+v", name, out)
+		}
+	}
+	if _, ok := a11yNodeByName(out, appkit.RoleButton, "Clock"); ok {
+		t.Fatal("startup chrome must omit the normal clock")
+	}
+	if _, ok := a11yNodeNamePrefix(out, appkit.RoleTextField, "Focus: "); ok {
+		t.Fatal("startup chrome must omit the normal focus badge")
+	}
+	if len(a11yNodesByRole(out, appkit.RoleRail)) != 0 {
+		t.Fatal("startup chrome must omit the normal rail")
+	}
+
+	startupTerminal.missingWelcome = true
+	out = seatA11yOutline()
+	if _, ok := a11yNodeByName(out, appkit.RoleButton, "Type orient"); !ok {
+		t.Fatalf("missing-welcome invitation = %+v", out)
+	}
+	if _, ok := a11yNodeByName(out, appkit.RoleButton, "Take a tour"); ok {
+		t.Fatal("missing-welcome startup still offers Take a tour")
+	}
+	if _, ok := a11yNodeByName(out, appkit.RoleButton, "Dismiss"); !ok {
+		t.Fatal("missing-welcome startup lost Dismiss")
+	}
+
+	startupTerminal.missingWelcome = false
+	startupTerminal.invitation.Remember(onboarding.Dismissed)
+	if !startupTerminal.invitation.Suppressed() {
+		t.Fatal("test setup: invitation not suppressed")
+	}
+	out = seatA11yOutline()
+	for _, name := range []string{"Take a tour", "Type orient", "Dismiss"} {
+		if _, ok := a11yNodeByName(out, appkit.RoleButton, name); ok {
+			t.Fatalf("suppressed invitation still described %q", name)
+		}
+	}
+}
+
 func TestSeatOutlineLauncherOwnsTheKeys(t *testing.T) {
 	resetSeatForTest(t)
 	defer saveA11yState()()
@@ -76,40 +205,31 @@ func TestSeatOutlineLauncherOwnsTheKeys(t *testing.T) {
 		sel:      1,
 	}
 	out := seatA11yOutline()
-	// seat, rail, tab, menu, field, 2 items = 7.
-	if len(out) != 7 {
-		t.Fatalf("outline = %+v", out)
-	}
 	// While the strip's sink holds the keys the rail cell is the
 	// selection, not the focus — 's', never 'f'.
-	if out[2].Role != appkit.RoleTab || out[2].State != appkit.StateSelected {
-		t.Fatalf("rail cell under modal = %+v", out[2])
+	railCell, ok := a11yNodeByName(out, appkit.RoleTab, "Calc")
+	if !ok || railCell.State != appkit.StateSelected {
+		t.Fatalf("rail cell under modal = %+v ok=%v", railCell, ok)
 	}
-	if out[3].Role != appkit.RoleMenu || out[3].Name != "Launcher" ||
-		out[3].State != appkit.StateExpanded {
-		t.Fatalf("menu = %+v", out[3])
+	if menu, ok := a11yNodeByName(out, appkit.RoleMenu, "Launcher"); !ok ||
+		menu.State != appkit.StateExpanded {
+		t.Fatalf("menu = %+v ok=%v", menu, ok)
 	}
-	if out[4].Role != appkit.RoleTextField ||
-		out[4].State != appkit.StateFocused {
-		t.Fatalf("filter field = %+v", out[4])
+	if field, ok := a11yNodeByName(out, appkit.RoleTextField, "Filter"); !ok ||
+		field.State != appkit.StateFocused {
+		t.Fatalf("filter field = %+v ok=%v", field, ok)
 	}
-	if out[5].Role != appkit.RoleMenuItem || out[5].Name != "Calculator" ||
-		out[5].State != 0 {
-		t.Fatalf("item 0 = %+v", out[5])
+	if item, ok := a11yNodeByName(out, appkit.RoleMenuItem, "Calculator"); !ok ||
+		item.State != 0 {
+		t.Fatalf("item 0 = %+v ok=%v", item, ok)
 	}
-	if out[6].Role != appkit.RoleMenuItem || out[6].Name != "Edit" ||
-		out[6].State != appkit.StateSelected|appkit.StateDisabled {
-		t.Fatalf("selected refused row = %+v", out[6])
+	if item, ok := a11yNodeByName(out, appkit.RoleMenuItem, "Edit"); !ok ||
+		item.State != appkit.StateSelected|appkit.StateDisabled {
+		t.Fatalf("selected refused row = %+v ok=%v", item, ok)
 	}
 	// Exactly one focused node, and it is the field.
-	focused := 0
-	for _, n := range out {
-		if n.State&appkit.StateFocused != 0 {
-			focused++
-		}
-	}
-	if focused != 1 {
-		t.Fatalf("focused nodes = %d", focused)
+	if focused := a11yFocusedNodes(out); len(focused) != 1 || focused[0].Name != "Filter" {
+		t.Fatalf("focused nodes = %+v", focused)
 	}
 }
 
@@ -126,14 +246,15 @@ func TestSeatOutlinePaletteFace(t *testing.T) {
 		filtered: []int{0, 1},
 	}
 	out := seatA11yOutline()
-	if out[1].Role != appkit.RoleMenu || out[1].Name != "Palette" {
-		t.Fatalf("palette menu = %+v", out[1])
+	if menu, ok := a11yNodeByName(out, appkit.RoleMenu, "Palette"); !ok || menu.Depth != 1 {
+		t.Fatalf("palette menu = %+v ok=%v", menu, ok)
 	}
-	if out[3].Name != "Zoom pane" || out[3].State != appkit.StateSelected {
-		t.Fatalf("palette row 0 = %+v", out[3])
+	if row, ok := a11yNodeByName(out, appkit.RoleMenuItem, "Zoom pane"); !ok ||
+		row.State != appkit.StateSelected {
+		t.Fatalf("palette row 0 = %+v ok=%v", row, ok)
 	}
-	if out[4].Name != "Edit" || out[4].State != 0 {
-		t.Fatalf("palette row 1 = %+v", out[4])
+	if row, ok := a11yNodeByName(out, appkit.RoleMenuItem, "Edit"); !ok || row.State != 0 {
+		t.Fatalf("palette row 1 = %+v ok=%v", row, ok)
 	}
 }
 
@@ -163,12 +284,12 @@ func TestSeatOutlineToasts(t *testing.T) {
 		{tabID: 4, text: "newer"},
 	}
 	out := seatA11yOutline()
-	if len(out) != 3 {
-		t.Fatalf("outline = %+v", out)
+	toasts := a11yNodesByRole(out, appkit.RoleToast)
+	if len(toasts) != 2 {
+		t.Fatalf("toasts = %+v (outline %+v)", toasts, out)
 	}
-	if out[1].Role != appkit.RoleToast || out[1].Name != "older" ||
-		out[2].Name != "newer" {
-		t.Fatalf("toasts = %+v %+v", out[1], out[2])
+	if toasts[0].Name != "older" || toasts[1].Name != "newer" {
+		t.Fatalf("toasts = %+v %+v", toasts[0], toasts[1])
 	}
 }
 
@@ -177,10 +298,13 @@ func TestSeatOutlineCurtainCoversEverything(t *testing.T) {
 	defer saveA11yState()()
 	tabs.OpenTab(3, "Calc")
 	notifyQueue = []notifyToast{{tabID: 3, text: "secret"}}
+	launch = launcherState{open: true, filtered: []int{}}
+	powerMenuOpen = true
+	notifyCenterOpen = true
 	lockActive = true
 	out := seatA11yOutline()
-	// The veil replaces the ambient description: no rail cell, no toast
-	// text may leak past it.
+	// The veil replaces the ambient description: no rail cell, chrome,
+	// overlay or toast text may leak past it.
 	if len(out) != 3 {
 		t.Fatalf("locked outline = %+v", out)
 	}
@@ -197,6 +321,254 @@ func TestSeatOutlineCurtainCoversEverything(t *testing.T) {
 	out = seatA11yOutline()
 	if len(out) != 2 || out[1].Role != appkit.RoleCurtain {
 		t.Fatalf("idle curtain outline = %+v", out)
+	}
+}
+
+func TestSeatOutlineDescribesEveryOpenOverlay(t *testing.T) {
+	// Painted overlays that intentionally contribute no node must be named
+	// here with the reason. Every other painted overlay needs a fixture.
+	exceptions := map[string]string{
+		"drag-ghost": "transient drag gesture cursor; the move itself is the feedback, not a seat control or status surface",
+	}
+	type overlayCase struct {
+		setup func()
+		find  func([]appkit.Node) bool
+	}
+	cases := map[string]overlayCase{
+		"lock": {
+			func() { lockActive = true },
+			func(n []appkit.Node) bool {
+				_, ok := a11yNodeByName(n, appkit.RoleCurtain, "Locked")
+				return ok
+			},
+		},
+		"idle": {
+			func() { idleState = idleCurtain },
+			func(n []appkit.Node) bool {
+				_, ok := a11yNodeByName(n, appkit.RoleCurtain, "Visual curtain")
+				return ok
+			},
+		},
+		"secret-ask": {
+			func() { secretAskModal = secretAsk{open: true, id: 1, image: "GOMAIL.ELF", key: "k"} },
+			func(n []appkit.Node) bool {
+				m, ok := a11yNodeByName(n, appkit.RoleMenu, secretAskLabel())
+				return ok && m.State&appkit.StateFocused != 0
+			},
+		},
+		"notify-center": {
+			func() {
+				tabs.OpenTab(4, "Edit")
+				notifyCenterOpen = true
+				notifyCenter = []centerNotification{{tabID: 4, id: 1, source: "Edit", text: "saved"}}
+			},
+			func(n []appkit.Node) bool {
+				m, menu := a11yNodeByName(n, appkit.RoleMenu, "Notifications")
+				row, rowOK := a11yNodeByName(n, appkit.RoleRow, "Edit: saved")
+				_, clear := a11yNodeByName(n, appkit.RoleButton, "Clear all")
+				_, close := a11yNodeByName(n, appkit.RoleButton, "Close")
+				return menu && m.State&appkit.StateFocused != 0 &&
+					rowOK && row.State == appkit.StateSelected && clear && close
+			},
+		},
+		"notify": {
+			func() { notifyQueue = []notifyToast{{tabID: 4, text: "hello"}} },
+			func(n []appkit.Node) bool {
+				_, ok := a11yNodeByName(n, appkit.RoleToast, "hello")
+				return ok
+			},
+		},
+		"power-menu": {
+			func() { powerMenuOpen, powerSel = true, 1 },
+			func(n []appkit.Node) bool {
+				m, menu := a11yNodeByName(n, appkit.RoleMenu, "Power")
+				row, rowOK := a11yNodeByName(n, appkit.RoleMenuItem, powerRows[1])
+				return menu && m.State&(appkit.StateExpanded|appkit.StateFocused) ==
+					appkit.StateExpanded|appkit.StateFocused &&
+					rowOK && row.State == appkit.StateSelected
+			},
+		},
+		"clip-menu": {
+			func() {
+				clipMenuOpen, clipMenuRows, clipMenuSel = true, 1, 0
+				clipMenuList[0] = clipEntry{mime: "text/plain", blob: []byte("alpha")}
+			},
+			func(n []appkit.Node) bool {
+				m, menu := a11yNodeByName(n, appkit.RoleMenu, "Clipboard history")
+				rows := a11yNodesByRole(n, appkit.RoleMenuItem)
+				return menu && m.State&appkit.StateFocused != 0 &&
+					len(rows) == 1 && strings.Contains(rows[0].Name, "text/plain") &&
+					rows[0].State == appkit.StateSelected
+			},
+		},
+		"rail-menu": {
+			func() {
+				tabs.OpenTab(4, "Edit")
+				railMenuOpen, railMenuTab, railMenuSel = true, 4, 1
+			},
+			func(n []appkit.Node) bool {
+				m, menu := a11yNodeByName(n, appkit.RoleMenu, "Tab actions")
+				row, rowOK := a11yNodeByName(n, appkit.RoleMenuItem, railMenuLabel(1))
+				return menu && m.State&appkit.StateFocused != 0 &&
+					rowOK && row.State == appkit.StateSelected
+			},
+		},
+		"launcher": {
+			func() {
+				launch = launcherState{open: true,
+					catalog:  []AppEntry{{Bin: "GOEDIT.ELF", Label: "Edit"}},
+					filtered: []int{0}, reasons: []string{""}}
+			},
+			func(n []appkit.Node) bool {
+				_, menu := a11yNodeByName(n, appkit.RoleMenu, "Launcher")
+				_, field := a11yNodeByName(n, appkit.RoleTextField, "Filter")
+				return menu && field
+			},
+		},
+		"watchdog": {
+			func() {
+				tabs.OpenTab(4, "Edit")
+				wdWedged[4], wdKillOK = true, true
+			},
+			func(n []appkit.Node) bool {
+				_, menu := a11yNodeByName(n, appkit.RoleMenu, "Edit is not responding")
+				_, wait := a11yNodeByName(n, appkit.RoleButton, "Wait")
+				_, close := a11yNodeByName(n, appkit.RoleButton, "Close")
+				_, force := a11yNodeByName(n, appkit.RoleButton, "Force quit")
+				return menu && wait && close && force
+			},
+		},
+		"hover-preview": {
+			func() {
+				tabs.OpenTab(4, "Edit")
+				hoverPreview.visible, hoverPreview.cell, hoverPreview.id = true, 0, 4
+			},
+			func(n []appkit.Node) bool {
+				_, ok := a11yNodeNamePrefix(n, appkit.RoleMenu, "Preview: Edit")
+				return ok
+			},
+		},
+	}
+
+	for i := range seatOverlays {
+		o := &seatOverlays[i]
+		if o.paint == nil {
+			continue
+		}
+		if reason, ok := exceptions[o.name]; ok {
+			if reason == "" {
+				t.Errorf("overlay %q has an empty exception reason", o.name)
+			}
+			continue
+		}
+		tc, ok := cases[o.name]
+		if !ok {
+			t.Errorf("painted overlay %q has no outline fixture and no documented exception", o.name)
+			continue
+		}
+		t.Run(o.name, func(t *testing.T) {
+			resetSeatForTest(t)
+			tc.setup()
+			nodes := seatA11yOutline()
+			if !tc.find(nodes) {
+				t.Fatalf("outline for %s = %+v", o.name, nodes)
+			}
+			body := appkit.EncodeOutline(nodes)
+			if _, ok := appkit.DecodeOutline(body); !ok {
+				t.Fatalf("envelope for %s did not decode", o.name)
+			}
+			if len(nodes) <= appkit.A11yMaxNodes && len(body) > appkit.A11yMaxBytes {
+				t.Fatalf("outline for %s is %d bytes, over the %d bound", o.name, len(body), appkit.A11yMaxBytes)
+			}
+		})
+	}
+}
+
+func TestSeatOutlineWatchdogForceOmittedWhenUnarmed(t *testing.T) {
+	resetSeatForTest(t)
+	tabs.OpenTab(4, "Edit")
+	wdWedged[4], wdKillOK = true, false
+	out := seatA11yOutline()
+	if _, ok := a11yNodeByName(out, appkit.RoleMenu, "Edit is not responding"); !ok {
+		t.Fatalf("watchdog banner missing from %+v", out)
+	}
+	for _, btn := range []string{"Wait", "Close"} {
+		if _, ok := a11yNodeByName(out, appkit.RoleButton, btn); !ok {
+			t.Fatalf("watchdog button %q missing", btn)
+		}
+	}
+	if _, ok := a11yNodeByName(out, appkit.RoleButton, "Force quit"); ok {
+		t.Fatal("Force quit described while the kill probe is unarmed")
+	}
+}
+
+func TestSeatOutlineFocusUniqueAcrossStates(t *testing.T) {
+	cases := []struct {
+		name      string
+		arm       func()
+		wantFocus int
+		modal     bool
+		hidesRail bool
+	}{
+		{"ambient", func() {}, 1, false, false},
+		{"launcher", func() {
+			launch = launcherState{open: true,
+				catalog:  []AppEntry{{Bin: "GOEDIT.ELF", Label: "Edit"}},
+				filtered: []int{0}, reasons: []string{""}}
+		}, 1, true, false},
+		{"palette", func() {
+			launch = launcherState{open: true, palette: true,
+				results:  []paletteEntry{{kind: palTab, label: "Edit"}},
+				filtered: []int{0}}
+		}, 1, true, false},
+		{"power-menu", func() { powerMenuOpen = true }, 1, true, false},
+		{"clip-menu", func() {
+			clipMenuOpen, clipMenuRows = true, 1
+			clipMenuList[0] = clipEntry{mime: "text/plain", blob: []byte("alpha")}
+		}, 1, true, false},
+		{"rail-menu", func() { railMenuOpen, railMenuTab = true, 4 }, 1, true, false},
+		{"secret-ask", func() {
+			secretAskModal = secretAsk{open: true, id: 1, image: "GOMAIL.ELF", key: "k"}
+		}, 1, true, false},
+		{"lock", func() { lockActive = true }, 1, true, true},
+		{"idle", func() { idleState = idleCurtain }, 0, false, true},
+		{"notify-center", func() {
+			notifyCenterOpen = true
+			notifyCenter = []centerNotification{{tabID: 4, id: 1, source: "Edit", text: "saved"}}
+		}, 1, true, false},
+		{"watchdog", func() { wdWedged[4] = true }, 1, false, false},
+		{"hover-preview", func() {
+			hoverPreview.visible, hoverPreview.cell, hoverPreview.id = true, 0, 4
+		}, 1, false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resetSeatForTest(t)
+			tabs.OpenTab(4, "Edit")
+			tc.arm()
+			out := seatA11yOutline()
+			focused := a11yFocusedNodes(out)
+			if len(focused) != tc.wantFocus {
+				t.Fatalf("focused nodes = %d (%+v), want %d", len(focused), focused, tc.wantFocus)
+			}
+			if tc.hidesRail {
+				if cells := a11yNodesByRole(out, appkit.RoleTab); len(cells) != 0 {
+					t.Fatalf("curtain did not replace the rail: %+v", cells)
+				}
+				return
+			}
+			cell, ok := a11yNodeByName(out, appkit.RoleTab, "Edit")
+			if !ok {
+				t.Fatalf("rail cell missing from %+v", out)
+			}
+			if tc.modal {
+				if cell.State&appkit.StateFocused != 0 || cell.State&appkit.StateSelected == 0 {
+					t.Fatalf("rail cell under modal = %+v, want selected only", cell)
+				}
+			} else if cell.State&appkit.StateFocused == 0 {
+				t.Fatalf("rail cell without modal = %+v, want focused", cell)
+			}
+		})
 	}
 }
 
@@ -232,7 +604,8 @@ func TestSeatA11yPublishDedupAndSeam(t *testing.T) {
 	if !ok {
 		t.Fatal("published body is not the v1 grammar")
 	}
-	if len(nodes) != 3 || nodes[2].Name != "Calc" {
+	cell, ok := a11yNodeByName(nodes, appkit.RoleTab, "Calc")
+	if !ok || cell.Depth != 2 {
 		t.Fatalf("decoded = %+v", nodes)
 	}
 	// A focus move is a real change and restages.
@@ -242,7 +615,7 @@ func TestSeatA11yPublishDedupAndSeam(t *testing.T) {
 	if writes != 2 {
 		t.Fatal("a changed outline did not republish")
 	}
-	if seatA11yNodes(gotBody) != 4 {
-		t.Fatalf("seatA11yNodes = %d", seatA11yNodes(gotBody))
+	if seatA11yNodes(gotBody) != len(nodes)+1 {
+		t.Fatalf("seatA11yNodes = %d, want %d", seatA11yNodes(gotBody), len(nodes)+1)
 	}
 }

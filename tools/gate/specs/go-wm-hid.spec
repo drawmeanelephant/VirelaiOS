@@ -372,6 +372,10 @@ vgate_assert 08 serial-contains 'gotabwm: chord ctrl+shift+alt+up owner=seat sco
 vgate_assert 08 serial-contains 'gotabwm: chord ctrl+shift+alt+down owner=seat scope=seat'
 vgate_assert 08 serial-contains 'gotabwm: chord ctrl+shift+alt+pageup owner=seat scope=seat'
 vgate_assert 08 serial-contains 'gotabwm: chord ctrl+shift+alt+pagedown owner=seat scope=seat'
+# M245c (#4276): the pointer-only bottom chrome and watchdog keyboard entries.
+vgate_assert 08 serial-contains 'gotabwm: chord ctrl+shift+m owner=seat scope=seat'
+vgate_assert 08 serial-contains 'gotabwm: chord ctrl+shift+q owner=seat scope=seat'
+vgate_assert 08 serial-contains 'gotabwm: chord ctrl+shift+a owner=seat scope=seat'
 vgate_assert 08 serial-contains 'gotabwm: seat-taken'
 vgate_assert 08 serial-contains 'dogfood: seat'
 vgate_assert 08 serial-contains 'exec: loaded GOSET.ELF'
@@ -1100,6 +1104,30 @@ vgate_assert 26 serial-contains 'goedit: state restored'
 vgate_assert 26 serial-contains 'goedit: saved /host/EDIT/M87.TXT n=12'
 vgate_assert 26 serial-contains 'rx-gotabwm-menu-ok'
 vgate_assert 26 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-26-python-01
+
+# M245c (#4276): a new bottom-chrome chord driven on VZ — ctrl+shift+q opens
+# the power menu and Escape closes it, with no client and no demo trigger.
+vgate_file script-m245c.txt <<'EOF'
+set GOMAXPROCS=1
+vf rm SESSION.TABS
+wm
+exec GOTABWM.ELF
+EOF
+
+vgate_run 27 -- \
+    --screen '$RUN_DIR/screen-27' \
+    --via-virtio \
+    --script '$RUN_DIR/script-m245c.txt' \
+    --input-chords 'ctrl-shift-q,escape' \
+    --input-chords-after 'gotabwm: present' \
+    --script-expect 'gotabwm: power dismiss' --timeout 120
+
+vgate_assert 27 serial-contains 'VirelaiOS kernel has seized control.'
+vgate_assert 27 serial-contains 'exec: loaded GOTABWM.ELF'
+vgate_assert 27 serial-contains 'gotabwm: registered'
+vgate_assert 27 serial-contains 'gotabwm: mode live'
+vgate_assert 27 serial-contains 'gotabwm: power open'
+vgate_assert 27 serial-contains 'gotabwm: power dismiss'
 
 vgate_run vsockdrag -- \
     --screen '$RUN_DIR/screen-vsockdrag' \
