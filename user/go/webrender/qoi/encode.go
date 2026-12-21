@@ -1,10 +1,8 @@
 // encode.go is the write direction of the QOI codec (issue #2986): the
 // encoder GOPAINT carried privately as qoienc.go since M141a, promoted next
-// to Decode so every guest encodes through one owned implementation —
-// GOVIEW's save-as is the second caller. The op selection is the format's
-// standard ladder — run, index, diff, luma, rgb, rgba — so the bytes are
-// deterministic, GOPAINT's saved files are unchanged by the move, and every
-// conforming decoder (ours included) round-trips them.
+// to Decode so every guest encodes through one owned implementation.
+// Since #4279, new saves use the standard RGBA index. Decode also reads
+// identifiable saves written with the earlier RGB-only index.
 package qoi
 
 // Encode renders w×h 0xAARRGGBB pixels as one QOI stream (channels=4,
