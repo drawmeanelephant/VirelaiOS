@@ -167,7 +167,7 @@ if not plays or not (400 <= int(plays[0]) <= 1500):
     sys.exit("play elapsed_ms out of the 400-1500 window: %r" % (plays,))
 print("sequence, refusals, exits, window sizes, frame sums and play elapsed all pinned")
 # end assert-01-python-01
-# unit assert-01-python-02 lines=110
+# unit assert-01-python-02 lines=107
 import os, re, sys, zlib
 ser = open(os.environ["VG_SER"], errors="replace").read()
 share = os.environ["VG_SHARE"]
