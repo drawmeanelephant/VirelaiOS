@@ -85,11 +85,11 @@ func TestQOIOpcodesAgainstAHandBuiltStream(t *testing.T) {
 	b.Write([]byte{0xfe, 0xff, 0x00, 0x00})
 	// QOI_OP_DIFF from red: dr=-1 dg=+1 db=0 => (254,1,0)
 	b.WriteByte(byte(0x40 | (1 << 4) | (3 << 2) | 2))
-	// QOI_OP_LUMA: vg=0, dr_dg=+1, db_dg=-1 => (255,1,0)
+	// QOI_OP_LUMA: vg=0, dr_dg=+1, db_dg=-1 => (255,1,255)
 	b.WriteByte(byte(0x80 | 32))
 	b.WriteByte(byte((1+8)<<4 | (-1 + 8)))
 	// QOI_OP_INDEX: back to the cached red
-	b.WriteByte(61) // (255*3 + 0*5 + 0*7) mod 64, independently derived
+	b.WriteByte(50) // (255*3 + 255*11) mod 64, independently derived
 	b.Write([]byte{0, 0, 0, 0, 0, 0, 0, 1})
 
 	img, err := wr.DecodeImage(b.Bytes())
@@ -101,7 +101,7 @@ func TestQOIOpcodesAgainstAHandBuiltStream(t *testing.T) {
 	}
 	t.Logf("opcode stream decoded: %#08x %#08x %#08x %#08x",
 		img.At(0, 0), img.At(1, 0), img.At(2, 0), img.At(3, 0))
-	for i, want := range []uint32{0xffff0000, 0xfffe0100, 0xffff0100, 0xffff0000} {
+	for i, want := range []uint32{0xffff0000, 0xfffe0100, 0xffff01ff, 0xffff0000} {
 		if got := img.At(i, 0); got != want {
 			t.Errorf("pixel %d = %#08x, want %#08x", i, got, want)
 		}

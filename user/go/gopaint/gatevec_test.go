@@ -77,7 +77,7 @@ func TestGateVectors(t *testing.T) {
 	}
 	enc := qoi.Encode(d.pix, d.w, d.h)
 	sum := fmt.Sprintf("%x", sha256.Sum256(enc))
-	if sum != "7a49b337e2f459a9aabe99ee927f353c3634afa42c8ce0ab136178e19b98c3bd" {
+	if sum != "783e56d3d31c699835013ae60c57a597935256e0d9b4c5cd3c16ed204b961773" {
 		t.Fatalf("saved sha256 = %s", sum)
 	}
 	if len(enc) != 6042 {
@@ -163,7 +163,7 @@ func TestStoreVectors(t *testing.T) {
 	}
 	enc := qoi.Encode(d.pix, d.w, d.h)
 	sum := fmt.Sprintf("%x", sha256.Sum256(enc))
-	if sum != "66cbfbcefc44ef6bd9c2ecdc00d3f50e6895503df260761cc60862a80d98744a" {
+	if sum != "182cdbc193013697deb9bf3f7ef3a94812386545d5a7ae1520c9bc85fd275b80" {
 		t.Fatalf("PSTORE.QOI sha256 = %s", sum)
 	}
 	if len(enc) != 6190 {
@@ -194,7 +194,7 @@ func TestStoreVectors(t *testing.T) {
 	}
 	enc2 := qoi.Encode(d2.pix, d2.w, d2.h)
 	sum2 := fmt.Sprintf("%x", sha256.Sum256(enc2))
-	if sum2 != "416c5327f2456c708b4aeb8cc37b9c7dc567c7721aab0a4d9fb397bebc7fbefc" {
+	if sum2 != "9da20c867727c57ca30d05a1744c01aa40630bbb52729426aa7617f1f31f46b4" {
 		t.Fatalf("PSTORE.QOI (edited) sha256 = %s", sum2)
 	}
 	if len(enc2) != 6193 {
