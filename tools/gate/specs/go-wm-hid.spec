@@ -1107,12 +1107,7 @@ vgate_assert 26 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-26-
 
 # M245c (#4276): a new bottom-chrome chord driven on VZ — ctrl+shift+q opens
 # the power menu and Escape closes it, with no client and no demo trigger.
-vgate_file script-m245c.txt <<'EOF'
-set GOMAXPROCS=1
-vf rm SESSION.TABS
-wm
-exec GOTABWM.ELF
-EOF
+vgate_file script-m245c.txt --shared boot-gotabwm-tabs
 
 vgate_run 27 -- \
     --screen '$RUN_DIR/screen-27' \
