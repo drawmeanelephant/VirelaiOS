@@ -167,7 +167,7 @@ if not plays or not (400 <= int(plays[0]) <= 1500):
     sys.exit("play elapsed_ms out of the 400-1500 window: %r" % (plays,))
 print("sequence, refusals, exits, window sizes, frame sums and play elapsed all pinned")
 # end assert-01-python-01
-# unit assert-01-python-02 lines=110
+# unit assert-01-python-02 lines=107
 import os, re, sys, zlib
 ser = open(os.environ["VG_SER"], errors="replace").read()
 share = os.environ["VG_SHARE"]
@@ -178,10 +178,7 @@ if not m:
 n_bytes, marker_sum = int(m.group(1)), int(m.group(2), 16)
 
 def qhash(px):
-    # qoi.go's Hash: r*3+g*5+b*7 (the alpha*11 term the reference format
-    # carries is absent in-tree — the encoder and decoder share it, so the
-    # INDEX op is consistent either way; #2986 keeps the pinned dialect).
-    return (((px >> 16) & 0xff) * 3 + ((px >> 8) & 0xff) * 5 + (px & 0xff) * 7) & 63
+    return (((px >> 16) & 0xff) * 3 + ((px >> 8) & 0xff) * 5 + (px & 0xff) * 7 + (px >> 24) * 11) & 63
 
 def qoi_pixels(data):
     assert data[:4] == b"qoif", "OUT.QOI: bad magic"
@@ -193,7 +190,7 @@ def qoi_pixels(data):
     while len(out) < w * h:
         b1 = data[p]; p += 1
         if b1 == 0xfe:                                  # QOI_OP_RGB
-            px = 0xff000000 | data[p] << 16 | data[p+1] << 8 | data[p+2]; p += 3
+            px = (px & 0xff000000) | data[p] << 16 | data[p+1] << 8 | data[p+2]; p += 3
         elif b1 == 0xff:                                # QOI_OP_RGBA
             px = data[p+3] << 24 | data[p] << 16 | data[p+1] << 8 | data[p+2]; p += 4
         elif b1 >> 6 == 0:                              # QOI_OP_INDEX

@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-const goldenLadderQOI = "716f696600000006000000040400c2fe112233c0feff80806bfe8040c0fea06f4002ffff000080c06bff1d2d3dff7f7f7f7f7f7f7f7f7f7f0000000000000001"
+const goldenLadderQOI = "716f696600000006000000040400c2fe112233c0feff80806bfe8040c0fea06f4037ffff000080c06bff1d2d3dff7f7f7f7f7f7f7f7f7f7f0000000000000001"
 
 // ladderPix exercises every op the encoder can emit: a run over the flat
 // head, an index hit on the revisited colour, a small diff, a luma jump, a
@@ -69,10 +69,25 @@ func TestEncodeRejectsGeometry(t *testing.T) {
 	}
 }
 
-// TestEncodeGolden pins the exact byte stream for the ladder pixmap. This is
-// GOPAINT's byte-identity contract moved with the code: the promoted encoder
-// must emit what qoienc.go emitted (issue #2986), so a stream diff here means
-// saved canvases changed.
+// The standard index for 0xff112233 is 55. Pre-#4279 saves used 2.
+func TestLegacyLadder(t *testing.T) {
+	data, err := hex.DecodeString(goldenLadderQOI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data[33] = 2
+	want, w, h := ladderPix()
+	_, _, got, err := Decode(data, w, w*h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, px := range want {
+		if got[i] != px {
+			t.Fatalf("legacy pixel %d = %#08x, want %#08x", i, got[i], px)
+		}
+	}
+}
+
 func TestEncodeGolden(t *testing.T) {
 	pix, w, h := ladderPix()
 	want, err := hex.DecodeString(goldenLadderQOI)

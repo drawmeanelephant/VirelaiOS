@@ -29,27 +29,43 @@ func Decode(data []byte, maxDim, maxPixels int) (w, h int, pix []uint32, err err
 	}
 	pix = make([]uint32, w*h)
 
+	err = decodePixels(data, pix, false)
+	// Older GoPaint and GoView saves omitted alpha from the index hash.
+	// They have no version tag. Prefer standard QOI whenever possible,
+	// retrying from the start only on an impossible index reference.
+	if err == errIndex {
+		err = decodePixels(data, pix, true)
+	}
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	return w, h, pix, nil
+}
+
+var errIndex = errors.New("qoi: unpopulated index slot")
+
+func decodePixels(data []byte, pix []uint32, legacy bool) error {
 	var index [64]uint32
 	var px uint32 = 0xff000000
 	p := 14
-	n := w * h
+	n := len(pix)
 	i := 0
 	for i < n {
 		if p >= len(data) {
-			return 0, 0, nil, errors.New("qoi: stream truncated")
+			return errors.New("qoi: stream truncated")
 		}
 		b1 := data[p]
 		p++
 		switch {
 		case b1 == 0xfe: // QOI_OP_RGB
 			if p+3 > len(data) {
-				return 0, 0, nil, errors.New("qoi: rgb truncated")
+				return errors.New("qoi: rgb truncated")
 			}
-			px = 0xff000000 | uint32(data[p])<<16 | uint32(data[p+1])<<8 | uint32(data[p+2])
+			px = px&0xff000000 | uint32(data[p])<<16 | uint32(data[p+1])<<8 | uint32(data[p+2])
 			p += 3
 		case b1 == 0xff: // QOI_OP_RGBA
 			if p+4 > len(data) {
-				return 0, 0, nil, errors.New("qoi: rgba truncated")
+				return errors.New("qoi: rgba truncated")
 			}
 			// Spec order is R,G,B,A — the alpha byte is the LAST of the
 			// four. (This read A,R,G,B until #2986's encoder promotion made
@@ -57,7 +73,11 @@ func Decode(data []byte, maxDim, maxPixels int) (w, h int, pix []uint32, err err
 			px = uint32(data[p+3])<<24 | uint32(data[p])<<16 | uint32(data[p+1])<<8 | uint32(data[p+2])
 			p += 4
 		case b1>>6 == 0: // QOI_OP_INDEX
-			px = index[b1&63]
+			px = index[b1]
+			// Zero-initialized transparent black hashes only to slot zero.
+			if px == 0 && b1 != 0 {
+				return errIndex
+			}
 		case b1>>6 == 1: // QOI_OP_DIFF
 			dr := int((b1>>4)&3) - 2
 			dg := int((b1>>2)&3) - 2
@@ -65,7 +85,7 @@ func Decode(data []byte, maxDim, maxPixels int) (w, h int, pix []uint32, err err
 			px = delta(px, dr, dg, db)
 		case b1>>6 == 2: // QOI_OP_LUMA
 			if p >= len(data) {
-				return 0, 0, nil, errors.New("qoi: luma truncated")
+				return errors.New("qoi: luma truncated")
 			}
 			b2 := data[p]
 			p++
@@ -82,38 +102,32 @@ func Decode(data []byte, maxDim, maxPixels int) (w, h int, pix []uint32, err err
 				pix[i] = px
 				i++
 			}
-			index[Hash(px)] = px
+			if !legacy {
+				index[Hash(px)] = px
+			}
 			continue
 		}
 		pix[i] = px
-		index[Hash(px)] = px
+		if legacy {
+			index[Hash(px&0xffffff)] = px
+		} else {
+			index[Hash(px)] = px
+		}
 		i++
 	}
-	return w, h, pix, nil
+	return nil
 }
 
-// Hash is the format's 6-bit index hash. The mask is not optional: the
-// index table has 64 slots and the raw sum overruns it immediately (the
-// first swatch colour hashes to 1043), which panics the guest.
+// Hash selects one of the 64 QOI index slots using all four channels.
 func Hash(px uint32) uint32 {
-	return ((px>>16&0xff)*3 + (px>>8&0xff)*5 + (px&0xff)*7) & 63
+	return ((px>>16&0xff)*3 + (px>>8&0xff)*5 + (px&0xff)*7 + (px>>24)*11) & 63
 }
 
 func delta(px uint32, dr, dg, db int) uint32 {
 	r := int(px>>16&0xff) + dr
 	g := int(px>>8&0xff) + dg
 	b := int(px&0xff) + db
-	return px&0xff000000 | uint32(clamp8(r))<<16 | uint32(clamp8(g))<<8 | uint32(clamp8(b))
-}
-
-func clamp8(v int) int {
-	if v < 0 {
-		return 0
-	}
-	if v > 255 {
-		return 255
-	}
-	return v
+	return px&0xff000000 | uint32(byte(r))<<16 | uint32(byte(g))<<8 | uint32(byte(b))
 }
 
 func be32(b []byte) uint32 {
