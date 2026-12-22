@@ -302,6 +302,39 @@ func TestChromeChordsRespectLockAndSecretAsk(t *testing.T) {
 	}
 }
 
+func TestNotifyCenterModalConsumesEveryKey(t *testing.T) {
+	resetSeatForTest(t)
+	stubOverlaySinks(t)
+	tabs.OpenTab(4, "Edit")
+	wdWedged[4] = true
+	notifyCenterPush(4, "row")
+	handleWmKey(wmSeatChord(t, chords.UsageJ))
+	if !notifyCenterOpen {
+		t.Fatal("notify chord did not open the center")
+	}
+	// While the center stands, the other seat chords and an unknown key are
+	// consumed by the center and never reach chord dispatch.
+	for _, usage := range []uint8{chords.UsageQ, chords.UsageY} {
+		handleWmKey(wmSeatChord(t, usage))
+	}
+	handleWmKey(wmKey(0, 0x1B)) // ordinary 'x'
+	if powerMenuOpen || wdKeyActive || !notifyCenterOpen {
+		t.Fatalf("center leaked keys: power=%v wd=%v center=%v", powerMenuOpen, wdKeyActive, notifyCenterOpen)
+	}
+	if len(notifyCenter) != 1 {
+		t.Fatalf("center rows = %d, want 1", len(notifyCenter))
+	}
+	// The center's own keys still work after the swallowed chords.
+	handleWmKey(wmKey(0, 0x06)) // c clears all
+	if len(notifyCenter) != 0 || !notifyCenterOpen {
+		t.Fatalf("clear all after swallowed keys: rows=%d open=%v", len(notifyCenter), notifyCenterOpen)
+	}
+	handleWmKey(wmKey(0, 0x29))
+	if notifyCenterOpen {
+		t.Fatal("Escape did not close the center")
+	}
+}
+
 func TestChromeKeyboardStateInOutline(t *testing.T) {
 	resetSeatForTest(t)
 	stubOverlaySinks(t)

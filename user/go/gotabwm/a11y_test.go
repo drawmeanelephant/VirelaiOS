@@ -13,6 +13,7 @@ import (
 
 	"virelai/appkit"
 	"virelai/onboarding"
+	"virelai/vi"
 )
 
 // saveA11yState preserves the globals the outline reads that
@@ -481,6 +482,47 @@ func TestSeatOutlineDescribesEveryOpenOverlay(t *testing.T) {
 				t.Fatalf("outline for %s is %d bytes, over the %d bound", o.name, len(body), appkit.A11yMaxBytes)
 			}
 		})
+	}
+}
+
+func TestSeatOutlineWorstCaseFitsEncodeBounds(t *testing.T) {
+	resetSeatForTest(t)
+	defer saveA11yState()()
+	for i := 0; i < MaxTabs; i++ {
+		tabs.OpenTab(uint32(i+1), "Tab"+vi.Itoa64(int64(i+1)))
+	}
+	launch = launcherState{open: true, palette: true}
+	launch.results = paletteSources()
+	launch.refresh()
+	if len(launch.filtered) <= launch.visibleRows() {
+		t.Fatalf("palette has %d rows, want more than the %d visible",
+			len(launch.filtered), launch.visibleRows())
+	}
+	for i := 0; i < NotifyMax; i++ {
+		notifyQueue = append(notifyQueue, notifyToast{tabID: 1, text: "toast"})
+	}
+	hoverPreview.visible, hoverPreview.cell, hoverPreview.id = true, 0, 1
+	wdWedged[1], wdWedged[2], wdKillOK = true, true, true
+
+	nodes := seatA11yOutline()
+	if len(nodes) > appkit.A11yMaxNodes {
+		t.Fatalf("worst-case outline has %d nodes, over the %d bound", len(nodes), appkit.A11yMaxNodes)
+	}
+	body := appkit.EncodeOutline(nodes)
+	if len(body) > appkit.A11yMaxBytes {
+		t.Fatalf("worst-case outline is %d bytes, over the %d bound", len(body), appkit.A11yMaxBytes)
+	}
+	decoded, ok := appkit.DecodeOutline(body)
+	if !ok {
+		t.Fatal("worst-case outline did not decode")
+	}
+	if len(decoded) != len(nodes) {
+		t.Fatalf("encoded %d of %d nodes: outline truncated", len(decoded), len(nodes))
+	}
+	// The palette describes its visible window only, never off-screen rows.
+	items := a11yNodesByRole(nodes, appkit.RoleMenuItem)
+	if len(items) != launch.visibleRows() {
+		t.Fatalf("palette items = %d, want visible rows %d", len(items), launch.visibleRows())
 	}
 }
 

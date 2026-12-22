@@ -1285,10 +1285,12 @@ func launchText(s string, max int) string {
 // faces: the menu node names Launcher or Palette and carries 'e' (the
 // strip is a dropped menu while open), the filter field follows — the
 // paint's own contract says the field IS the focus while the strip is
-// up, so it is the one 'f' node — then one menuitem per filtered row in
-// rank order, selected and refused rows named by their states. The
-// filter's typed text is field contents and stays out (D2): the field's
-// name is its label.
+// up, so it is the one 'f' node — then one menuitem per visible filtered
+// row in rank order, selected and refused rows named by their states.
+// Off-screen rows are omitted: the outline describes the painted strip,
+// and the visible window keeps a full palette inside the encode bounds.
+// The filter's typed text is field contents and stays out (D2): the
+// field's name is its label.
 func (l *launcherState) a11yNodes(depth int) []appkit.Node {
 	name := "Launcher"
 	empty := "No matching apps"
@@ -1301,7 +1303,16 @@ func (l *launcherState) a11yNodes(depth int) []appkit.Node {
 		{Depth: depth + 1, Role: appkit.RoleTextField,
 			State: appkit.StateFocused, Name: "Filter"},
 	}
-	for i, ci := range l.filtered {
+	first := l.first
+	if first < 0 {
+		first = 0
+	}
+	last := first + l.visibleRows()
+	if last > len(l.filtered) {
+		last = len(l.filtered)
+	}
+	for i := first; i < last; i++ {
+		ci := l.filtered[i]
 		var label string
 		disabled := false
 		switch {

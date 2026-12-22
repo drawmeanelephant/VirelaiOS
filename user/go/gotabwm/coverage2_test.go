@@ -69,18 +69,39 @@ func TestPanesSidecarSpacesAndLoad(t *testing.T) {
 	var rc int64
 	readSessionFile = func(string, int) ([]byte, int64) { return data, rc }
 
+	resetSpaces()
+	tabs = TabStrip{}
 	data, rc = nil, 0
 	loadPanesFile() // absent/nil is silent
+	if spaceN != 1 || tabs.Count() != 0 {
+		t.Fatalf("nil load changed state: spaces=%d tabs=%d", spaceN, tabs.Count())
+	}
 	data, rc = nil, -int64(vi.ErrENOENT)
 	loadPanesFile()
+	if spaceN != 1 || tabs.Count() != 0 {
+		t.Fatalf("ENOENT load changed state: spaces=%d tabs=%d", spaceN, tabs.Count())
+	}
 	data, rc = []byte("bad"), 0
 	loadPanesFile() // bad magic
+	if spaceN != 1 || tabs.Count() != 0 {
+		t.Fatalf("bad-magic load changed state: spaces=%d tabs=%d", spaceN, tabs.Count())
+	}
 	data, rc = extra, 0
-	loadPanesFile() // malformed v2
+	loadPanesFile() // v2 with an unknown space name opens a new slot
+	if spaceN != 2 || spaces[1].Name != "Z" || tabs.Count() != 0 {
+		t.Fatalf("unknown-space v2 load: spaces=%d name=%q tabs=%d", spaceN, spaces[1].Name, tabs.Count())
+	}
+	resetSpaces()
 	data, rc = valid, 0
 	loadPanesFile() // valid v2
+	if spaceN != 1 || tabs.Count() != 0 {
+		t.Fatalf("valid v2 load: spaces=%d tabs=%d", spaceN, tabs.Count())
+	}
 	data, rc = []byte{panesMagic0, panesMagic1, panesVerSpaces}, 0
 	loadPanesFile() // v2 too short
+	if spaceN != 1 || tabs.Count() != 0 {
+		t.Fatalf("short v2 load changed state: spaces=%d tabs=%d", spaceN, tabs.Count())
+	}
 
 	// Valid v1 blob round-trips onto the live strip.
 	tabs = TabStrip{}
@@ -100,10 +121,16 @@ func TestPanesSidecarSpacesAndLoad(t *testing.T) {
 	// Wrong version and an oversized v1 blob are refused.
 	data, rc = []byte{panesMagic0, panesMagic1, 9, 0, 0, 0}, 0
 	loadPanesFile()
+	if tabs.leafCount() != 2 {
+		t.Fatalf("wrong-version load changed leaves to %d", tabs.leafCount())
+	}
 	big := make([]byte, panesMaxBytes+1)
 	copy(big, []byte{panesMagic0, panesMagic1, panesVer})
 	data, rc = big, 0
 	loadPanesFile()
+	if tabs.leafCount() != 2 {
+		t.Fatalf("oversized v1 load changed leaves to %d", tabs.leafCount())
+	}
 }
 
 func TestSplitCycleAndRotateRefusal(t *testing.T) {
@@ -184,7 +211,9 @@ func TestRailMenuNotifyCenterPaintAndTokens(t *testing.T) {
 		t.Fatal("empty notify center painted nothing")
 	}
 	notifyDND = true
-	_ = paintNotifyCenter(scan, vi.ScanoutWidth, vi.ScanoutHeight)
+	if paintNotifyCenter(scan, vi.ScanoutWidth, vi.ScanoutHeight) == 0 {
+		t.Fatal("notify center with DND painted nothing")
+	}
 	notifyDND = false
 	notifyCenterPush(4, "hello")
 	if paintNotifyCenter(scan, vi.ScanoutWidth, vi.ScanoutHeight) == 0 {
@@ -193,10 +222,14 @@ func TestRailMenuNotifyCenterPaintAndTokens(t *testing.T) {
 	notifyCenter = append(notifyCenter, centerNotification{
 		tabID: 4, id: 99, source: "Edit", text: "job", progress: true, pct: 50,
 	})
-	_ = paintNotifyCenter(scan, vi.ScanoutWidth, vi.ScanoutHeight)
+	if paintNotifyCenter(scan, vi.ScanoutWidth, vi.ScanoutHeight) == 0 {
+		t.Fatal("notify center with progress row painted nothing")
+	}
 	notifyCenter[len(notifyCenter)-1].pct = -1
 	compositeClock = 3
-	_ = paintNotifyCenter(scan, vi.ScanoutWidth, vi.ScanoutHeight)
+	if paintNotifyCenter(scan, vi.ScanoutWidth, vi.ScanoutHeight) == 0 {
+		t.Fatal("notify center with indeterminate progress painted nothing")
+	}
 	notifyCenterOpen = false
 
 	// Token probe prints one line and does not panic.

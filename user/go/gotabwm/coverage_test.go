@@ -73,9 +73,13 @@ func TestOverlayAdaptersPointersKeysAndPaint(t *testing.T) {
 		t.Fatal("active idle paints nothing")
 	}
 	idleState = idleDim
-	_ = paintIdleOverlay(scan, vi.ScanoutWidth, vi.ScanoutHeight)
+	if paintIdleOverlay(scan, vi.ScanoutWidth, vi.ScanoutHeight) == 0 {
+		t.Fatal("dim idle overlay painted nothing")
+	}
 	idleState = idleCurtain
-	_ = paintIdleOverlay(scan, vi.ScanoutWidth, vi.ScanoutHeight)
+	if paintIdleOverlay(scan, vi.ScanoutWidth, vi.ScanoutHeight) == 0 {
+		t.Fatal("curtain idle overlay painted nothing")
+	}
 	idleState = idleActive
 
 	// Drag ghost: secret-ask suppresses it; armed drag paints all three
@@ -90,9 +94,13 @@ func TestOverlayAdaptersPointersKeysAndPaint(t *testing.T) {
 		t.Fatal("armed drag ghost painted nothing")
 	}
 	drag.hover, drag.accept = 7, false
-	_ = paintDragGhostOverlay(scan, vi.ScanoutWidth, vi.ScanoutHeight)
+	if paintDragGhostOverlay(scan, vi.ScanoutWidth, vi.ScanoutHeight) == 0 {
+		t.Fatal("refused drag ghost painted nothing")
+	}
 	drag.x, drag.y, drag.hover = 0, 0, 0
-	_ = paintDragGhostOverlay(scan, vi.ScanoutWidth, vi.ScanoutHeight)
+	if paintDragGhostOverlay(scan, vi.ScanoutWidth, vi.ScanoutHeight) == 0 {
+		t.Fatal("drag ghost at the origin painted nothing")
+	}
 	drag = dragSession{}
 
 	// Drag pointer adapter clears the pointer state on release.

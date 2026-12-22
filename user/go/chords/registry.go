@@ -67,7 +67,6 @@ const (
 	UsageJ            uint8 = 0x0D
 	UsageK            uint8 = 0x0E
 	UsageL            uint8 = 0x0F
-	UsageM            uint8 = 0x10
 	UsageN            uint8 = 0x11
 	UsageO            uint8 = 0x12
 	UsageP            uint8 = 0x13

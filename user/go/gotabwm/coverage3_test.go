@@ -61,6 +61,9 @@ func TestStartupTerminalLifecycle(t *testing.T) {
 	}
 	presentStartupTerminal()
 	presentStartupTerminal() // second call is idempotent
+	if !startupTerminal.presented || startupTerminal.window != 9 {
+		t.Fatalf("presented=%v window=%d after repeat present", startupTerminal.presented, startupTerminal.window)
+	}
 
 	// A different window's declare drops the startup terminal to the desktop,
 	// reapplying the content rect to the terminal's window.
@@ -99,7 +102,11 @@ func TestStartupTerminalLifecycle(t *testing.T) {
 		t.Fatal("timed-out terminal not cleared")
 	}
 	startupTerminal.window = 9
+	startupTerminal.invitation = onboarding.Session{}
 	startupTerminalTick(60)
+	if startupTerminal.invitation.Suppressed() {
+		t.Fatal("minute tick left the invitation suppressed")
+	}
 
 	// First-boot workspace: with the default auto view and a failing terminal
 	// launch it falls through to GOSH and the welcome tour, both of which the
@@ -396,7 +403,14 @@ func TestNotifyCenterGeometryAndClickPaths(t *testing.T) {
 	if _, _, w, _ := notifyCenterDNDRect(120, 200); w != 0 {
 		t.Fatalf("narrow panel DND rect width = %d, want 0", w)
 	}
-	_ = notifyCenterDNDLabel()
+	if got := notifyCenterDNDLabel(); got != "Do not disturb [off]" {
+		t.Fatalf("DND label off = %q", got)
+	}
+	notifyDND = true
+	if got := notifyCenterDNDLabel(); got != "Do not disturb [on]" {
+		t.Fatalf("DND label on = %q", got)
+	}
+	notifyDND = false
 
 	// Closed center: a clock-panel hit opens it, a miss falls through.
 	notifyCenterOpen = false
