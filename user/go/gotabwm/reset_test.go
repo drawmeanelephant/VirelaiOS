@@ -301,6 +301,7 @@ func applySeatReset() {
 	zeroSeatVar(&notifyCenterNextID)
 	zeroSeatVar(&notifyCenterOpen)
 	zeroSeatVar(&notifyCenterSel)
+	zeroSeatVar(&notifyCenterTop)
 	zeroSeatVar(&notifyCenterReceipt)
 	zeroSeatVar(&notifyDND)
 	zeroSeatVar(&notifyDropped)

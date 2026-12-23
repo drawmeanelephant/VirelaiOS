@@ -247,20 +247,24 @@ func a11yNotifyCenterNodes() []appkit.Node {
 		out = append(out, appkit.Node{Depth: 2, Role: appkit.RoleButton,
 			Name: notifyCenterDNDLabel()})
 	}
-	_, _, _, ch := notifyCenterRect(w, h)
-	visible := notifyCenterVisibleRows(ch)
+	visible := notifyCenterVisibleRows(notifyCenterPanelHeight())
+	clampNotifyCenterSel()
 	if len(notifyCenter) == 0 {
 		out = append(out, appkit.Node{Depth: 2, Role: appkit.RoleMenuItem,
 			State: appkit.StateDisabled, Name: "No notifications"})
 	}
-	for i := 0; i < visible && i < len(notifyCenter); i++ {
-		e := notifyCenter[i]
+	for i := 0; i < visible; i++ {
+		idx := notifyCenterTop + i
+		if idx >= len(notifyCenter) {
+			break
+		}
+		e := notifyCenter[idx]
 		name := e.source + ": " + e.text
 		if e.sourceGone || tabs.index(e.tabID) < 0 {
 			name += " [closed]"
 		}
 		rowState := appkit.State(0)
-		if i == notifyCenterSel {
+		if idx == notifyCenterSel {
 			rowState = appkit.StateSelected
 		}
 		out = append(out, appkit.Node{Depth: 2, Role: appkit.RoleRow, State: rowState, Name: name})

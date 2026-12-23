@@ -232,7 +232,7 @@ func init() {
 		{
 			id:   overlayWatchdog,
 			name: "watchdog",
-			open: watchdogAnyBannerUp,
+			open: func() bool { return watchdogAnyBannerUp() || wdKeyActive },
 			hit: func(px, py uint32) bool {
 				wid, _ := watchdogHit(px, py, vi.ScanoutWidth, vi.ScanoutHeight)
 				return wid != 0

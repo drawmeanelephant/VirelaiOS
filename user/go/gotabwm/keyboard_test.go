@@ -335,6 +335,167 @@ func TestNotifyCenterModalConsumesEveryKey(t *testing.T) {
 	}
 }
 
+func TestWatchdogKeyboardDisarmsWhenBannerDisappears(t *testing.T) {
+	resetSeatForTest(t)
+	stubOverlaySinks(t)
+	tabs.OpenTab(4, "Edit")
+	rpcBindings[4] = rpcBinding{pid: 5, token: 1}
+	wdKillOK = true
+	var killed uint64
+	wdKill = func(pid uint64) int64 {
+		killed = pid
+		return 0
+	}
+	wdWedged[4] = true
+
+	armForce := func() {
+		t.Helper()
+		handleWmKey(wmSeatChord(t, chords.UsageY))
+		handleWmKey(wmKey(0, 0x51)) // Down to Close
+		handleWmKey(wmKey(0, 0x51)) // Down to Force quit
+		if !wdKeyActive || wdKeyID != 4 || wdKeySel != 2 {
+			t.Fatalf("arm: active=%v id=%d sel=%d", wdKeyActive, wdKeyID, wdKeySel)
+		}
+	}
+	assertDisarmed := func(what string) {
+		t.Helper()
+		if wdKeyActive || wdKeyID != 0 || wdKeySel != 0 {
+			t.Fatalf("%s: active=%v id=%d sel=%d", what, wdKeyActive, wdKeyID, wdKeySel)
+		}
+		if seatChromeModal() {
+			t.Fatalf("%s: stale watchdog kept the seat modal", what)
+		}
+	}
+	assertEnterIsInert := func(what string) {
+		t.Helper()
+		wdWedged[4] = true
+		handleWmKey(wmKey(0, 0x28)) // Enter without a fresh chord
+		if killed != 0 || wdKilled[4] || !wdWedged[4] {
+			t.Fatalf("%s: stale Enter acted: killed=%d killedFlag=%v wedged=%v",
+				what, killed, wdKilled[4], wdWedged[4])
+		}
+		out := seatA11yOutline()
+		cell, ok := a11yNodeByName(out, appkit.RoleTab, "Edit")
+		if !ok || cell.State&appkit.StateFocused == 0 {
+			t.Fatalf("%s: rail cell = %+v ok=%v, want focused", what, cell, ok)
+		}
+	}
+
+	// Recovery clears the banner while Force quit is selected.
+	armForce()
+	watchdogNoteAnswer(4)
+	assertDisarmed("recovery")
+	assertEnterIsInert("recovery reappear")
+
+	// Window drop clears the banner while Force quit is selected.
+	armForce()
+	watchdogDrop(4)
+	assertDisarmed("drop")
+	assertEnterIsInert("drop reappear")
+
+	// The pointer Wait verb clears the banner while Force quit is selected.
+	armForce()
+	_, wait, _, _ := watchdogLayout(4, vi.ScanoutWidth, vi.ScanoutHeight)
+	if !handleWatchdogOverlayPointer(ptrSample{down: true,
+		px: uint32(wait.X + wait.W/2), py: uint32(wait.Y + wait.H/2)}) {
+		t.Fatal("Wait click not swallowed")
+	}
+	if wdWedged[4] {
+		t.Fatal("Wait click did not clear the banner")
+	}
+	assertDisarmed("wait")
+	assertEnterIsInert("wait reappear")
+}
+
+func TestNotifyCenterKeyboardScrollsShortPanel(t *testing.T) {
+	resetSeatForTest(t)
+	tabs.OpenTab(4, "Edit")
+	_, _, _, shortH := notifyCenterRect(vi.ScanoutWidth, 200)
+	oldHeight := notifyCenterPanelHeight
+	notifyCenterPanelHeight = func() int { return shortH }
+	t.Cleanup(func() { notifyCenterPanelHeight = oldHeight })
+	visible := notifyCenterVisibleRows(shortH)
+	if visible < 1 || visible >= NotifyCenterMax {
+		t.Fatalf("short panel visible rows = %d, want 1..%d", visible, NotifyCenterMax-1)
+	}
+	for i := 0; i < NotifyCenterMax; i++ {
+		notifyCenterPush(4, "row"+vi.Itoa64(int64(i+1)))
+	}
+	var focused []uint32
+	focusNotifySource = func(id uint32) bool {
+		focused = append(focused, id)
+		return true
+	}
+
+	handleWmKey(wmSeatChord(t, chords.UsageJ))
+	if !notifyCenterOpen || notifyCenterSel != 0 || notifyCenterTop != 0 {
+		t.Fatalf("open: open=%v sel=%d top=%d", notifyCenterOpen, notifyCenterSel, notifyCenterTop)
+	}
+	// Walk past the visible window: the selection scrolls into view.
+	target := visible + 1
+	for i := 0; i < target; i++ {
+		handleWmKey(wmKey(0, 0x51)) // Down
+	}
+	wantTop := target - visible + 1
+	if notifyCenterSel != target || notifyCenterTop != wantTop {
+		t.Fatalf("after Down x%d: sel=%d top=%d, want sel=%d top=%d",
+			target, notifyCenterSel, notifyCenterTop, target, wantTop)
+	}
+	// The outline describes the visible window and marks the selected row.
+	out := seatA11yOutline()
+	rows := a11yNodesByRole(out, appkit.RoleRow)
+	if len(rows) != visible {
+		t.Fatalf("outline rows = %d, want visible %d", len(rows), visible)
+	}
+	selected := 0
+	for _, r := range rows {
+		if r.State == appkit.StateSelected {
+			selected++
+		}
+	}
+	if selected != 1 {
+		t.Fatalf("outline selected rows = %d, want 1", selected)
+	}
+	if rows[0].Name == "Edit: row1" {
+		t.Fatal("outline still starts at the scrolled-off first row")
+	}
+	// Paint with the same short height draws the selected row's window.
+	scan := covScan()
+	if paintNotifyCenter(scan, vi.ScanoutWidth, 200) == 0 {
+		t.Fatal("short notify center painted nothing")
+	}
+	// Enter acts on the visible selected row (row target+1), not row 0.
+	handleWmKey(wmKey(0, 0x28))
+	if len(focused) != 1 || focused[0] != 4 {
+		t.Fatalf("Enter focus = %v, want [4]", focused)
+	}
+	if len(notifyCenter) != NotifyCenterMax {
+		t.Fatalf("Enter changed history: %d rows", len(notifyCenter))
+	}
+	// Delete dismisses the selected row; the window and selection stay valid.
+	handleWmKey(wmKey(0, 0x2A))
+	if len(notifyCenter) != NotifyCenterMax-1 {
+		t.Fatalf("Delete left %d rows, want %d", len(notifyCenter), NotifyCenterMax-1)
+	}
+	if notifyCenterSel < 0 || notifyCenterSel >= len(notifyCenter) ||
+		notifyCenterTop < 0 || notifyCenterTop+visible > len(notifyCenter) {
+		t.Fatalf("after Delete: sel=%d top=%d rows=%d visible=%d",
+			notifyCenterSel, notifyCenterTop, len(notifyCenter), visible)
+	}
+	// Dismiss down below the window size: top clamps back to zero.
+	for i := 0; i < NotifyCenterMax-1-visible; i++ {
+		handleWmKey(wmKey(0, 0x2A))
+	}
+	if len(notifyCenter) != visible || notifyCenterTop != 0 || notifyCenterSel != visible-1 {
+		t.Fatalf("after shrinking: rows=%d sel=%d top=%d, want rows=%d sel=%d top=0",
+			len(notifyCenter), notifyCenterSel, notifyCenterTop, visible, visible-1)
+	}
+	handleWmKey(wmKey(0, 0x29))
+	if notifyCenterOpen {
+		t.Fatal("Escape did not close the center")
+	}
+}
+
 func TestChromeKeyboardStateInOutline(t *testing.T) {
 	resetSeatForTest(t)
 	stubOverlaySinks(t)

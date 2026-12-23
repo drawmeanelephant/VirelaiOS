@@ -258,6 +258,7 @@ func watchdogBusy() {
 		wdBusyStreak = 0
 		if wdBusy[fid] {
 			wdBusy[fid] = false
+			watchdogKeyDisarm(uint32(fid))
 		}
 		return
 	}
@@ -284,6 +285,7 @@ func watchdogBusy() {
 			wdBusyStreak = 0
 			if wdBusy[fid] {
 				wdBusy[fid] = false
+				watchdogKeyDisarm(uint32(fid))
 			}
 		}
 	}
@@ -298,6 +300,7 @@ func watchdogBusy() {
 // miss in the same pass.
 func watchdogTick(ticks uint64) {
 	watchdogBusy()
+	watchdogKeySync()
 	if !wdSweepInit || ticks-wdLastSweep >= watchAskEvery {
 		wdSweepInit = true
 		wdLastSweep = ticks
@@ -323,6 +326,7 @@ func watchdogNoteAnswer(id uint8) {
 	if wdBusy[id] {
 		wdBusy[id] = false
 	}
+	watchdogKeyDisarm(uint32(id))
 }
 
 // watchdogDrop forgets every watchdog bit for a window leaving the
@@ -338,6 +342,7 @@ func watchdogDrop(id uint32) {
 	wdWedged[id] = false
 	wdBusy[id] = false
 	wdKilled[id] = false
+	watchdogKeyDisarm(id)
 	if wdBusyWin == id {
 		wdBusyWin = 0
 		wdBusyStreak = 0
@@ -495,6 +500,7 @@ func watchdogPress(id uint32, act int) {
 		wdMiss[id] = 0
 		wdWedged[id] = false
 		wdBusy[id] = false
+		watchdogKeyDisarm(id)
 		if wdBusyWin == id {
 			wdBusyStreak = 0
 			wdPrevInit = false
@@ -562,6 +568,23 @@ func watchdogKeyAction(sel int) int {
 		return wdActForce
 	default:
 		return wdActWait
+	}
+}
+
+// watchdogKeyDisarm clears the keyboard selection when its target banner
+// goes down, so a quick disappear/reappear cannot resurrect an old verb
+// (Force quit in particular) without a fresh chord.
+func watchdogKeyDisarm(id uint32) {
+	if wdKeyActive && wdKeyID == id {
+		wdKeyActive, wdKeyID, wdKeySel = false, 0, 0
+	}
+}
+
+// watchdogKeySync is the tick-time backstop: if the armed target lost its
+// banner through a path that did not call watchdogKeyDisarm, drop the state.
+func watchdogKeySync() {
+	if wdKeyActive && (wdKeyID == 0 || !watchdogBannerUp(wdKeyID)) {
+		wdKeyActive, wdKeyID, wdKeySel = false, 0, 0
 	}
 }
 
