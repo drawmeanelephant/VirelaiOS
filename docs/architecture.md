@@ -52,8 +52,8 @@ Virtualization.framework only; there is no QEMU path.
 | Guest kernel | `kernel/src/*.zig` | Freestanding kernel proper: `ExitBootServices`, identity-map MMU (mmu.zig, ADR 0006), PCI/ACPI discovery (pci.zig), virtio-pci console transport (virtio_console.zig), NVRAM evidence + fallback console (evidence.zig / nvram_console.zig), machine controls (machine.zig); M1.5 adds the interactive monitor (console, lineedit, tokenizer, shell, monitor modules); M70b (#1454) shapes the SMP scheduler — per-core ready rings with wake targeting (a blocked→ready task lands on the least-loaded online core via the `push_home_locked` funnel, nudged out of its WFE park by the `SGI_IPI_RESCHEDULE` IPI), a per-core resched request, and `smp`-report contention/wake counters; dequeue stays slot-merged over all rings |
 | Boot medium | `image/mkfat32.py` + `image/make-image.sh` | GPT disk with a FAT32 EFI System Partition containing `EFI/BOOT/BOOTAA64.EFI` |
 | macOS host launcher | `host/vm-runner/` (Swift + Virtualization.framework) | Boots the image under UEFI on Apple silicon, captures the guest serial console and framebuffer |
-| Build system | `build.zig`, `build.zig.zon`, `justfile` | Compile, kernel, image, run, inspect, context |
-| Evidence tooling | `tools/inspect.sh`, `tools/context/`, `tools/status/`, `tools/verify-*.sh` | Binary/image inspection, bounded orientation snapshot, coordination indexes and gate scripts |
+| Build system | `build.zig`, `build.zig.zon`, `justfile` | Compile, kernel, image, run, inspect |
+| Evidence tooling | `tools/inspect.sh`, `tools/status/`, `tools/verify-*.sh` | Binary/image inspection, coordination indexes and gate scripts |
 
 ## Data flow
 

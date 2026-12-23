@@ -399,8 +399,8 @@ EOF
         echo "> PRs rewrote the same table and GitHub blocked the merge. The"
         echo "> fleet source of truth is \`tools/gate/fleet.sh list\`. \`--check\`"
         echo "> enforces spec-order and locale invariance, not snapshot equality."
-        echo "> Subdirectory tooling (\`lib/\`, \`status/\`, \`context/\`,"
-        echo "> \`gate/\`) is summarized below, not rowed."
+        echo "> Subdirectory tooling (\`lib/\`, \`status/\`, \`gate/\`) is"
+        echo "> summarized below, not rowed."
         echo
         echo "## Summary"
         echo
@@ -422,12 +422,11 @@ EOF
         echo
         echo "| dir | files | role |"
         echo "|---|---|---|"
-        for d in lib status context gate; do
+        for d in lib status gate; do
             n="$(find "tools/$d" -type f 2>/dev/null | wc -l | tr -d ' ')"
             case "$d" in
                 lib) r="per-run isolation for live gates (\`gate-run.sh\`)" ;;
                 status) r="multiagent coordination gate + claim tooling (class A)" ;;
-                context) r="context snapshot helpers" ;;
                 gate) r="M40 vgate harness + specs (GF2+)" ;;
             esac
             echo "| \`tools/$d/\` | $n | $r |"

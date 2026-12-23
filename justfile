@@ -49,7 +49,6 @@ verify-portable-core:
     zig build inspect
     python3 tools/test-timing.py run go-user -- go -C user/go test -count=1 ./...
     python3 tools/test-timing.py run go-vlfs -- go -C tools/go/vlfs test -count=1 ./...
-    zig build context
     bash tools/status/verify-issue-coordination.sh
     python3 tools/test-timing.py run coordination -- bash tools/status/test-coordination.sh
     bash tools/inventory-gates.sh --check
@@ -229,10 +228,6 @@ session *ARGS:
 # Inspect the EFI binary and disk image (class A — zig build inspect)
 inspect:
     zig build inspect
-
-# Regenerate the bounded artifacts/context.md orientation snapshot (class A — zig build context)
-context:
-    zig build context
 
 # Sanity-check the host toolchain at session start (class A — sourceable, no VM):
 # verifies bash/sed/jq/yq resolve to the MODERN Homebrew builds, re-prepends

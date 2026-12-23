@@ -65,7 +65,6 @@ every closed card into context.
 | Disk image | `zig build image` | ✅ |
 | Binary + image inspect | `zig build inspect` | ✅ |
 | Swift runner build | `swift build --package-path host/vm-runner` | ✅ |
-| Context snapshot | `zig build context` | ✅ |
 | Unit tests | `zig build test` | ✅ |
 | Class-A portable set | `just verify-portable` | ✅ |
 | Class-B VZ fleet | `just verify-vz` | ✅ on the reference host; ⛔ 0 gates run in CI |

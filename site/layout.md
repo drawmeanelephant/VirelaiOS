@@ -105,8 +105,7 @@ font set, and `WALLPAPER.QOI`.
   `overlay/`, and one `build-*.sh` per shipped Go ELF.
 - `tools/zig/` — the pinned Zig SDK: `lock.json` + `sdk.py`.
 - `tools/lib/` — shared gate helpers (`gate-run.sh`, `vgate-client.py`);
-  `tools/tests/` — host-side Python suites; `tools/flint/`, `tools/fonts/`,
-  `tools/context/`, and the utility scripts (`elf2bin.py`,
+  `tools/tests/` — host-side Python suites; `tools/flint/`, `tools/fonts/`, and the utility scripts (`elf2bin.py`,
   `mkdyn-elf.py`, `inspect.sh`, `env-check.sh`, `session.sh`,
   `remote-terminal.sh`, `inventory-gates.sh`, `lint-workflows.sh`).
 
