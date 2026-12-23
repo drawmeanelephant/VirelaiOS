@@ -13,6 +13,12 @@ Adopted:  rendered QOI rasters under image/art/; tools/art/sync.py runs
           local-truth mode, ART.TXT records per-asset source and output
           sha256.
 
+Local revision (#4283): brand-boot-plate V1R01 embeds Gilly the guillotine
+          from assets/mascot.png in the V1R00 field and wordmark. Both
+          inputs are first-party VirelaiOS artwork.
+          V1R02 sets VirelaiOS in Virelai Sans Regular from the owner’s
+          drawmeanelephant/virelai-sans@a9b2fd3 (fonts/VirelaiSans-Regular.otf).
+
 Issues (all on f-artcraft, all CLOSED at adoption):
 
   #1249  cursor set (10)            -> image/art/cursors/
