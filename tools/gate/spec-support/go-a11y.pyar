@@ -141,7 +141,7 @@ if not any(t in ("File", "Open", "Edit", "Expand All") for t in anns[demo]):
 print("journey leg b: demo win=%s announces %r in key order"
       % (demo, anns[demo]))
 # end assert-02-python-01
-# unit assert-02-python-02 lines=33
+# unit assert-02-python-02 lines=42
 import os, sys
 share = os.environ["VG_SHARE"]
 path = os.path.join(share, "A11Y.SEAT")
@@ -173,8 +173,17 @@ if sorted(name for _, name in cells) != want:
 focused = [name for st, name in cells if "f" in st]
 if focused != ["Settings"]:
     sys.exit("focused cell %r, want only Settings" % focused)
-print("journey leg a: %d nodes; rail cells %r; focused %s"
-      % (len(nodes), cells, focused[0]))
+# M245b (#4275): the outline also names the bottom chrome controls, not only
+# the rail. Run 02 is in normal (non-startup) desktop mode with tabs open, so
+# Apps, PWR and the clock panel must be present as button nodes.
+buttons = {n[3] for n in nodes if n[1] == "button"}
+missing = [name for name in ("Apps", "PWR", "Clock") if name not in buttons]
+if missing:
+    sys.exit("seat outline buttons %r missing from %r" % (missing, sorted(buttons)))
+if any(n[0] == 0 and n[1] == "button" for n in nodes):
+    sys.exit("seat chrome buttons must sit below the root node")
+print("journey leg a: %d nodes; rail cells %r; focused %s; chrome buttons %r"
+      % (len(nodes), cells, focused[0], sorted(buttons)))
 # end assert-02-python-02
 # unit assert-02-python-03 lines=24
 import glob, os, sys

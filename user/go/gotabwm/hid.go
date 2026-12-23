@@ -655,6 +655,18 @@ func runSeatAction(action string, c chords.Chord) {
 		// M190e (#3240): ctrl+shift+l drops the vault-credential lock
 		// curtain (lockcurtain.go).
 		requestLock()
+	case "notify-center":
+		// M245c (#4276): ctrl+shift+j opens the notification center; its
+		// overlay key handler owns arrows, Enter, Backspace, d, c, Escape.
+		openNotifyCenter()
+	case "power-menu":
+		// M245c (#4276): ctrl+shift+q opens the power menu; handlePowerKey
+		// owns arrows, Enter and Escape.
+		openPowerMenu()
+	case "watchdog":
+		// M245c (#4276): ctrl+shift+y focuses a not-responding banner; its
+		// overlay key handler owns arrows, Enter and Escape (Wait default).
+		watchdogKeyArm()
 	case "sash-left":
 		// M216d (#3943): the sash drag's keyboard half — 32 px through
 		// the same applySashDrag commit a pointer release takes.

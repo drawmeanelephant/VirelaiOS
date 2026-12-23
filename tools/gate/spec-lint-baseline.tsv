@@ -1,5 +1,6 @@
 spec	port	kind	reason	fingerprint
 go-a11y	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	01bd12494d4c32097889
+go-a11y	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	1cbd0aa4bfc021b8bd7c
 go-a11y	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	35d5bfcd5f442992b7c1
 go-a11y	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	493613d3075249a4fe80
 go-a11y	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	4978c5ae1c6d0cce8cb5
@@ -8,7 +9,6 @@ go-a11y	0	opaque-python-execution	pre-M226d opaque listener-capable execution; r
 go-a11y	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	8bdc8f782a40df53fae1
 go-a11y	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	95c53679293f2de13d98
 go-a11y	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	a322d8bc401ed299c6e3
-go-a11y	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	b3cbabfc8159e826541f
 go-a11y	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	f3e796981be645ba9fb2
 go-a11y	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	fffbdd714d6153ff15df
 go-agentd	0	opaque-python-execution	pre-M226d opaque listener-capable execution; rewrite canonically or lease and migrate exact lanes	0a9a9c45e3333794b2ba

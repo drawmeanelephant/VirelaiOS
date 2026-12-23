@@ -48,6 +48,7 @@
 package main
 
 import (
+	"virelai/draw"
 	"virelai/theme"
 	"virelai/vi"
 	"virelai/widgets"
@@ -82,6 +83,9 @@ const (
 	// `armed` when the kill gate lets this seat force-quit its hosted
 	// apps, `off` plus the reason otherwise.
 	MarkerWatchdogForceQuit = "gotabwm: watchdog force-quit "
+	// MarkerWatchdogKeyboard names the banner the ctrl+shift+y entry path
+	// focused and the action selection it started on (always Wait).
+	MarkerWatchdogKeyboard = "gotabwm: watchdog keyboard "
 )
 
 // The watchdog's per-window state, indexed by window id like rpcBindings
@@ -108,6 +112,15 @@ var (
 	wdLastSweep  uint64 // seatTick of the last liveness sweep (batch-safe)
 	wdSweepInit  bool
 	wdKillOK     bool // the startup probe's verdict
+)
+
+// The keyboard entry path (M245c #4276): armed by the watchdog chord, the
+// target banner and action default to Wait and the key handler owns keys
+// until Enter runs the action or Escape cancels.
+var (
+	wdKeyActive bool
+	wdKeyID     uint32
+	wdKeySel    int
 )
 
 // The seams. wdProcsUsage is procsCpuTicks's sibling over the same v2
@@ -245,6 +258,7 @@ func watchdogBusy() {
 		wdBusyStreak = 0
 		if wdBusy[fid] {
 			wdBusy[fid] = false
+			watchdogKeyDisarm(uint32(fid))
 		}
 		return
 	}
@@ -271,6 +285,7 @@ func watchdogBusy() {
 			wdBusyStreak = 0
 			if wdBusy[fid] {
 				wdBusy[fid] = false
+				watchdogKeyDisarm(uint32(fid))
 			}
 		}
 	}
@@ -285,6 +300,7 @@ func watchdogBusy() {
 // miss in the same pass.
 func watchdogTick(ticks uint64) {
 	watchdogBusy()
+	watchdogKeySync()
 	if !wdSweepInit || ticks-wdLastSweep >= watchAskEvery {
 		wdSweepInit = true
 		wdLastSweep = ticks
@@ -310,6 +326,7 @@ func watchdogNoteAnswer(id uint8) {
 	if wdBusy[id] {
 		wdBusy[id] = false
 	}
+	watchdogKeyDisarm(uint32(id))
 }
 
 // watchdogDrop forgets every watchdog bit for a window leaving the
@@ -325,6 +342,7 @@ func watchdogDrop(id uint32) {
 	wdWedged[id] = false
 	wdBusy[id] = false
 	wdKilled[id] = false
+	watchdogKeyDisarm(id)
 	if wdBusyWin == id {
 		wdBusyWin = 0
 		wdBusyStreak = 0
@@ -482,6 +500,7 @@ func watchdogPress(id uint32, act int) {
 		wdMiss[id] = 0
 		wdWedged[id] = false
 		wdBusy[id] = false
+		watchdogKeyDisarm(id)
 		if wdBusyWin == id {
 			wdBusyStreak = 0
 			wdPrevInit = false
@@ -512,6 +531,106 @@ func watchdogPress(id uint32, act int) {
 				" how=kill err=" + vi.ErrnoName(r))
 		}
 	}
+}
+
+// watchdogKeyTarget picks the banner the keyboard entry selects: the
+// focused tab's banner when it is up, else the newest flagged tab. Zero
+// when no banner is up.
+func watchdogKeyTarget() uint32 {
+	if fid, ok := tabs.Focused(); ok && fid < 256 && watchdogBannerUp(fid) {
+		return fid
+	}
+	for i := tabs.Count() - 1; i >= 0; i-- {
+		id := tabs.At(i).ID
+		if watchdogBannerUp(id) {
+			return id
+		}
+	}
+	return 0
+}
+
+// watchdogKeyActionCount is the selectable verb count for this seat: Force
+// quit exists only when the kill probe armed it.
+func watchdogKeyActionCount() int {
+	if wdKillOK {
+		return 3
+	}
+	return 2
+}
+
+// watchdogKeyAction maps a selection index to its banner verb. Index 0 is
+// always Wait, so an immediate Enter is safe.
+func watchdogKeyAction(sel int) int {
+	switch sel {
+	case 1:
+		return wdActClose
+	case 2:
+		return wdActForce
+	default:
+		return wdActWait
+	}
+}
+
+// watchdogKeyDisarm clears the keyboard selection when its target banner
+// goes down, so a quick disappear/reappear cannot resurrect an old verb
+// (Force quit in particular) without a fresh chord.
+func watchdogKeyDisarm(id uint32) {
+	if wdKeyActive && wdKeyID == id {
+		wdKeyActive, wdKeyID, wdKeySel = false, 0, 0
+	}
+}
+
+// watchdogKeySync is the tick-time backstop: if the armed target lost its
+// banner through a path that did not call watchdogKeyDisarm, drop the state.
+func watchdogKeySync() {
+	if wdKeyActive && (wdKeyID == 0 || !watchdogBannerUp(wdKeyID)) {
+		wdKeyActive, wdKeyID, wdKeySel = false, 0, 0
+	}
+}
+
+// watchdogKeyArm is the ctrl+shift+y dispatch: focus one banner and reset
+// the action selection to Wait. It reports false when no banner is up.
+func watchdogKeyArm() bool {
+	id := watchdogKeyTarget()
+	if id == 0 {
+		wdKeyActive, wdKeyID, wdKeySel = false, 0, 0
+		return false
+	}
+	wdKeyActive, wdKeyID, wdKeySel = true, id, 0
+	vi.ConsoleLine(MarkerWatchdogKeyboard + "id=" + vi.Itoa64(int64(id)) + " action=Wait")
+	return true
+}
+
+// handleWatchdogOverlayKey is the seatOverlays key hook for the watchdog
+// banner. It is inert until the explicit chord arms it, so ordinary typing
+// and an unrelated Enter still go to the focused app or the seat's own
+// chords. Once armed: arrows pick Wait / Close / Force quit (Force only when
+// armed), Enter runs the selected verb, Escape cancels without acting.
+func handleWatchdogOverlayKey(e vi.Event) bool {
+	if !wdKeyActive {
+		return false
+	}
+	if wdKeyID == 0 || !watchdogBannerUp(wdKeyID) {
+		wdKeyActive, wdKeyID, wdKeySel = false, 0, 0
+		return true
+	}
+	switch e.Arg0 {
+	case 0x29: // Escape — cancel, no verb
+		wdKeyActive, wdKeyID, wdKeySel = false, 0, 0
+	case 0x52, 0x50: // Up / Left
+		if wdKeySel > 0 {
+			wdKeySel--
+		}
+	case 0x51, 0x4F: // Down / Right
+		if wdKeySel < watchdogKeyActionCount()-1 {
+			wdKeySel++
+		}
+	case 0x28: // Enter — run the selected verb, then disarm
+		id, act := wdKeyID, watchdogKeyAction(wdKeySel)
+		wdKeyActive, wdKeyID, wdKeySel = false, 0, 0
+		watchdogPress(id, act)
+	}
+	return true
 }
 
 // paintWatchdog draws every flagged pane's banner and returns the pixels
@@ -547,11 +666,17 @@ func paintWatchdog(scan []byte, width, height int) int {
 		for _, b := range []struct {
 			r     widgets.Rect
 			label string
-		}{{wait, "Wait"}, {close, "Close"}, {force, "Force quit"}} {
+			act   int
+		}{{wait, "Wait", wdActWait}, {close, "Close", wdActClose}, {force, "Force quit", wdActForce}} {
 			if b.r.W <= 0 {
 				continue
 			}
-			seatText(c, strip, b.r.X+watchBtnPadX, y, seatTextPx, b.label, tok.Accent)
+			ink := tok.Accent
+			if wdKeyActive && id == wdKeyID && b.act == watchdogKeyAction(wdKeySel) {
+				c.FillRect(b.r.Inset(1), draw.Opaque(tok.Selection))
+				ink = tok.Ink
+			}
+			seatText(c, strip, b.r.X+watchBtnPadX, y, seatTextPx, b.label, ink)
 		}
 	}
 	return written

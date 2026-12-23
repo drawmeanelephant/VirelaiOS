@@ -71,12 +71,21 @@ type centerNotification struct {
 var (
 	notifyCenter        []centerNotification
 	notifyCenterOpen    bool
+	notifyCenterSel     int
+	notifyCenterTop     int
 	notifyCenterNextID  uint32
 	notifyCenterReceipt presentReceipt
 	// centerSpotShown latches the one-time decode marker for the empty
 	// band's staged spot — the same latch shape the mascot markers keep.
 	centerSpotShown   bool
 	focusNotifySource = focusHosted
+	// notifyCenterPanelHeight is the panel's height on this scanout — the
+	// seam the selection window clamps against (a host test can shorten it
+	// to exercise scrolling).
+	notifyCenterPanelHeight = func() int {
+		_, _, _, h := notifyCenterRect(vi.ScanoutWidth, vi.ScanoutHeight)
+		return h
+	}
 )
 
 func notifyCenterPush(tabID uint32, text string) uint32 {
@@ -130,6 +139,7 @@ func dismissNotifyCenter(index int) bool {
 	notifyCenter[len(notifyCenter)-1] = centerNotification{}
 	notifyCenter = notifyCenter[:len(notifyCenter)-1]
 	notifyHistoryChanged()
+	clampNotifyCenterSel()
 	return true
 }
 
@@ -202,6 +212,7 @@ func clearNotifyCenter() int {
 			vi.ConsoleLine(MarkerNotifyDismiss + vi.Itoa64(int64(toast.tabID)))
 		}
 	}
+	clampNotifyCenterSel()
 	return n
 }
 
@@ -266,6 +277,9 @@ func openNotifyCenter() {
 	}
 	closeDismissibleModals(overlayNotifyCenter)
 	notifyCenterOpen = true
+	notifyCenterSel = 0
+	notifyCenterTop = 0
+	clampNotifyCenterSel()
 	notifyCenterReceipt.arm()
 	vi.ConsoleLine(MarkerNotifyCenterOpen)
 }
@@ -311,9 +325,10 @@ func notifyCenterClick(px, py uint32) bool {
 		return true
 	}
 	visible := notifyCenterVisibleRows(h)
+	clampNotifyCenterSelFor(h)
 	rowsY := y + notifyHeaderH
 	if pyi >= rowsY && pyi < rowsY+visible*notifyRowH {
-		index := (pyi - rowsY) / notifyRowH
+		index := notifyCenterTop + (pyi-rowsY)/notifyRowH
 		if index < len(notifyCenter) {
 			entry := notifyCenter[index]
 			// M123c: a live progress row's trailing affordance is
@@ -331,31 +346,7 @@ func notifyCenterClick(px, py uint32) bool {
 				}
 				return true
 			}
-			if entry.action != notifyActionNone {
-				// An action row's body click is its action's gesture —
-				// the same arm a toast click runs, so the answer does not
-				// depend on which surface carried the report. A resolved
-				// report leaves both surfaces: the row like a dismissed
-				// one, its toast like an expired one.
-				runNotifyAction(entry.action, entry.snap, entry.snapSize)
-				dismissNotifyCenter(index)
-				dropCenterRowToast(entry.id)
-				vi.ConsoleLine(MarkerNotifyCenterAction + refusalActionName(entry.action) + " " + entry.snap)
-				return true
-			}
-			if !entry.sourceGone && tabs.index(entry.tabID) >= 0 {
-				if focusNotifySource(entry.tabID) {
-					vi.ConsoleLine(MarkerNotifyCenterAction + "focus id=" + vi.Itoa64(int64(entry.tabID)))
-					vi.ConsoleLine(MarkerTabFocus + vi.Itoa64(int64(entry.tabID)))
-					vi.ConsoleLine(MarkerHostFocus + vi.Itoa64(int64(entry.tabID)))
-				} else {
-					// The kernel reaps a client's windows when its process
-					// exits. A refused focus latches a closed source instead
-					// of retrying a dead window id on every later click.
-					notifyCenter[index].sourceGone = true
-					vi.ConsoleLine(MarkerNotifyCenterAction + "source closed id=" + vi.Itoa64(int64(entry.tabID)))
-				}
-			}
+			notifyCenterActivateRow(index)
 			return true
 		}
 	}
@@ -364,6 +355,144 @@ func notifyCenterClick(px, py uint32) bool {
 			vi.ConsoleLine(MarkerNotifyCenterAction + "clear all")
 		}
 		return true
+	}
+	return true
+}
+
+// clampNotifyCenterSel keeps the keyboard selection on a live row and inside
+// the visible window — rows can disappear through dismissal, cancellation,
+// clear-all or a source close while the center stays open, and a short panel
+// scrolls so the selected row is always painted and described.
+func clampNotifyCenterSel() {
+	clampNotifyCenterSelFor(notifyCenterPanelHeight())
+}
+
+func clampNotifyCenterSelFor(height int) {
+	if len(notifyCenter) == 0 {
+		notifyCenterSel, notifyCenterTop = 0, 0
+		return
+	}
+	if notifyCenterSel >= len(notifyCenter) {
+		notifyCenterSel = len(notifyCenter) - 1
+	}
+	if notifyCenterSel < 0 {
+		notifyCenterSel = 0
+	}
+	visible := notifyCenterVisibleRows(height)
+	if visible <= 0 {
+		notifyCenterTop = 0
+		return
+	}
+	maxTop := len(notifyCenter) - visible
+	if maxTop < 0 {
+		maxTop = 0
+	}
+	if notifyCenterTop > maxTop {
+		notifyCenterTop = maxTop
+	}
+	if notifyCenterTop < 0 {
+		notifyCenterTop = 0
+	}
+	if notifyCenterSel < notifyCenterTop {
+		notifyCenterTop = notifyCenterSel
+	}
+	if notifyCenterSel >= notifyCenterTop+visible {
+		notifyCenterTop = notifyCenterSel - visible + 1
+	}
+}
+
+// notifyCenterActivateRow is the row body's gesture, shared by the pointer
+// click and the keyboard Enter: an action row runs and retires its action
+// and toast; an ordinary row focuses its source (latching a dead source).
+func notifyCenterActivateRow(index int) {
+	if index < 0 || index >= len(notifyCenter) {
+		return
+	}
+	entry := notifyCenter[index]
+	if entry.action != notifyActionNone {
+		runNotifyAction(entry.action, entry.snap, entry.snapSize)
+		dismissNotifyCenter(index)
+		dropCenterRowToast(entry.id)
+		vi.ConsoleLine(MarkerNotifyCenterAction + refusalActionName(entry.action) + " " + entry.snap)
+		return
+	}
+	if !entry.sourceGone && tabs.index(entry.tabID) >= 0 {
+		if focusNotifySource(entry.tabID) {
+			vi.ConsoleLine(MarkerNotifyCenterAction + "focus id=" + vi.Itoa64(int64(entry.tabID)))
+			vi.ConsoleLine(MarkerTabFocus + vi.Itoa64(int64(entry.tabID)))
+			vi.ConsoleLine(MarkerHostFocus + vi.Itoa64(int64(entry.tabID)))
+		} else {
+			// The kernel reaps a client's windows when its process exits. A
+			// refused focus latches a closed source instead of retrying a
+			// dead window id on every later gesture.
+			notifyCenter[index].sourceGone = true
+			vi.ConsoleLine(MarkerNotifyCenterAction + "source closed id=" + vi.Itoa64(int64(entry.tabID)))
+		}
+	}
+}
+
+// notifyCenterDismissSelected is Backspace/Delete on the selected row: a
+// busy progress row cancels (the same gesture as its Cancel zone), any
+// other row dismisses (the same gesture as its X).
+func notifyCenterDismissSelected() {
+	clampNotifyCenterSel()
+	if len(notifyCenter) == 0 {
+		return
+	}
+	if notifyCenter[notifyCenterSel].progressBusy() {
+		notifyProgressCancel(notifyCenterSel)
+		clampNotifyCenterSel()
+		return
+	}
+	if dismissNotifyCenterEntry(notifyCenterSel) {
+		vi.ConsoleLine(MarkerNotifyCenterAction + "dismiss")
+	}
+	clampNotifyCenterSel()
+}
+
+// handleNotifyCenterKey drives the center from the keyboard. The center is a
+// modal overlay once open (seatOverlays marks it modal), so every key is
+// consumed while it stands and the focused app receives none. Arrows move
+// the visible selection, Enter activates the row, Backspace/Delete dismisses
+// or cancels it, d toggles do-not-disturb, c clears all, and Escape closes.
+func handleNotifyCenterKey(e vi.Event) bool {
+	if !notifyCenterOpen {
+		return false
+	}
+	visible := notifyCenterVisibleRows(notifyCenterPanelHeight())
+	switch e.Arg0 {
+	case 0x29: // Escape
+		closeNotifyCenter()
+	case 0x52, 0x50: // Up / Left
+		if notifyCenterSel > 0 {
+			notifyCenterSel--
+		}
+		clampNotifyCenterSel()
+	case 0x51, 0x4F: // Down / Right
+		clampNotifyCenterSel()
+		if notifyCenterSel < len(notifyCenter)-1 {
+			notifyCenterSel++
+		}
+		clampNotifyCenterSel()
+	case 0x28: // Enter
+		clampNotifyCenterSel()
+		if visible > 0 {
+			notifyCenterActivateRow(notifyCenterSel)
+		}
+		clampNotifyCenterSel()
+	case 0x2A, 0x4C: // Backspace / Delete
+		if visible > 0 {
+			notifyCenterDismissSelected()
+		}
+	case 0x07: // d
+		if _, _, dw, _ := notifyCenterDNDRect(vi.ScanoutWidth, vi.ScanoutHeight); dw > 0 {
+			toggleNotifyDND()
+		}
+	case 0x06: // c
+		if clearNotifyCenter() > 0 {
+			vi.ConsoleLine(MarkerNotifyCenterAction + "clear all")
+		}
+		notifyCenterSel, notifyCenterTop = 0, 0
 	}
 	return true
 }
@@ -451,9 +580,19 @@ func paintNotifyCenter(scan []byte, width, height int) int {
 	}
 
 	rows := notifyCenterVisibleRows(h)
-	for i := 0; i < rows && i < len(notifyCenter); i++ {
+	clampNotifyCenterSelFor(h)
+	top := notifyCenterTop
+	for i := 0; i < rows; i++ {
+		idx := top + i
+		if idx >= len(notifyCenter) {
+			break
+		}
 		rowY := y + notifyHeaderH + i*notifyRowH
-		entry := notifyCenter[i]
+		if idx == notifyCenterSel {
+			c.FillRect(widgets.Rect{X: x, Y: rowY, W: w, H: notifyRowH}.Inset(2),
+				draw.Opaque(tok.Selection))
+		}
+		entry := notifyCenter[idx]
 		source := entry.source
 		fg := tok.Ink
 		if entry.sourceGone || tabs.index(entry.tabID) < 0 {
@@ -531,7 +670,7 @@ func paintNotifyCenter(scan []byte, width, height int) int {
 			seatGlyph(c, widgets.Rect{X: x + w - 34, Y: rowY, W: 34, H: notifyRowH},
 				closeIcon, tok.Muted, "X", x+w-28, rowY+10)
 		}
-		if i+1 < rows && i+1 < len(notifyCenter) {
+		if i+1 < rows && idx+1 < len(notifyCenter) {
 			written += seatFill(c, widgets.Rect{X: x + notifyCenterPad, Y: rowY + notifyRowH - 1,
 				W: w - 2*notifyCenterPad, H: 1}, tok.Border)
 		}

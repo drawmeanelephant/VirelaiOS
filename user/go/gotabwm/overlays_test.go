@@ -591,3 +591,42 @@ func TestHandleWmPointerSplitLayers(t *testing.T) {
 		t.Fatalf("client press/release forwarded %d samples, want 2", len(fwd))
 	}
 }
+
+// M245c (#4276): every overlay with a pointer handler either has a key path
+// through seatOverlays or is deliberately pointer-only, with the reason
+// recorded here so a new pointer surface cannot silently omit the keyboard.
+func TestOverlayKeyboardCoverageAudit(t *testing.T) {
+	resetSeatForTest(t)
+	pointerOnly := map[string]string{
+		"drag-ghost": "a drag is a pointer gesture from press to release; there is no keyboard equivalent of moving the dragged item",
+		"notify":     "toast click-to-focus is transient pointer feedback; the notification center is the keyboard surface for the same history",
+	}
+	seen := map[string]bool{}
+	for i := range seatOverlays {
+		o := &seatOverlays[i]
+		if _, ok := pointerOnly[o.name]; ok {
+			seen[o.name] = true
+			if o.pointer == nil || o.key != nil {
+				t.Errorf("overlay %q is documented pointer-only but pointer=%v key=%v", o.name, o.pointer != nil, o.key != nil)
+			}
+			continue
+		}
+		if o.pointer != nil && o.key == nil {
+			t.Errorf("overlay %q has a pointer handler but no key handler and no documented pointer-only reason", o.name)
+		}
+	}
+	for name, reason := range pointerOnly {
+		if !seen[name] {
+			t.Errorf("pointer-only reason for %q names no registry overlay", name)
+		}
+		if reason == "" {
+			t.Errorf("pointer-only reason for %q is empty", name)
+		}
+	}
+	if !seatOverlays[overlayNotifyCenter].modal {
+		t.Error("notify-center must be modal while it owns the keyboard")
+	}
+	if seatOverlays[overlayWatchdog].key == nil {
+		t.Error("watchdog overlay must route keys through seatOverlays")
+	}
+}

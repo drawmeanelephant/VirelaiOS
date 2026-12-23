@@ -1645,7 +1645,9 @@ func TestChordSummaryCounts(t *testing.T) {
 	// #3701: n=72→76, app=20→24 — GOCALC's four radix-row chords.
 	// M216d (#3943): n=76→82, seat=40→46 — the sash-nudge quartet and
 	// the move-to-space pair.
-	want := "gotabwm: chords n=82 seat=46 kernel=12 app=24"
+	// M245c (#4276): n=82→85, seat=46→49 — the notify-center, power-menu
+	// and watchdog keyboard entries.
+	want := "gotabwm: chords n=85 seat=49 kernel=12 app=24"
 	if got != want {
 		t.Fatalf("chordSummary = %q want %q", got, want)
 	}

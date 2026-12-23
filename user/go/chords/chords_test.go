@@ -207,6 +207,8 @@ func TestSeatRowsAreTheSeatSurface(t *testing.T) {
 		// M216d (#3943): the pointer gestures' keyboard halves.
 		"sash-left": 1, "sash-right": 1, "sash-up": 1, "sash-down": 1,
 		"space-move-prev": 1, "space-move-next": 1,
+		// M245c (#4276): the bottom chrome and watchdog keyboard entries.
+		"notify-center": 1, "power-menu": 1, "watchdog": 1,
 	}
 	got := map[string]int{}
 	for _, r := range Global.SeatRows() {

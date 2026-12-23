@@ -64,11 +64,13 @@ const (
 	UsageG            uint8 = 0x0A
 	UsageH            uint8 = 0x0B
 	UsageI            uint8 = 0x0C
+	UsageJ            uint8 = 0x0D
 	UsageK            uint8 = 0x0E
 	UsageL            uint8 = 0x0F
 	UsageN            uint8 = 0x11
 	UsageO            uint8 = 0x12
 	UsageP            uint8 = 0x13
+	UsageQ            uint8 = 0x14
 	UsageR            uint8 = 0x15
 	UsageS            uint8 = 0x16
 	UsageT            uint8 = 0x17
