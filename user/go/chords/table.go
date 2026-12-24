@@ -185,16 +185,21 @@ var Global = Table{
 		"drop the lock curtain — unlock re-auths the vault passphrase",
 		"#3240 (M190e)", false},
 	// M245c (#4276): the pointer-only bottom chrome and watchdog keyboard
-	// entries. The ctrl+shift letter block is free at every scope — the
-	// kernel's frozen rows are c,v,f,k,r and the seat/app rows above list
-	// all other claimed ctrl+shift letters.
-	{Chord{ModCtrl | ModShift, UsageJ}, "seat", ScopeSeat, "notify-center",
+	// entries. The digit block is free at every scope and non-colliding:
+	// the kernel's tty encoder folds Shift out of Ctrl-letter
+	// (input.zig hid_to_bytes), so a ctrl+shift+letter seat chord also
+	// types the control byte into a focused terminal and reaches
+	// modifier-insensitive app handlers (ctrl+shift+y was GOSH yank,
+	// ctrl+shift+j was LF, ctrl+shift+q quit GOVIEW). Ctrl+digit encodes
+	// to no tty bytes and the shifted symbol is not an app key; 3 and 4
+	// are the screenshot pair, so the entries take 5, 6 and 7.
+	{Chord{ModCtrl | ModShift, UsageDigit1 + 4}, "seat", ScopeSeat, "notify-center",
 		"open the notification center — arrow keys select, Enter focuses or runs the row, Backspace dismisses or cancels, d toggles do-not-disturb, c clears all, Escape closes",
 		"#4276 (M245c)", false},
-	{Chord{ModCtrl | ModShift, UsageQ}, "seat", ScopeSeat, "power-menu",
+	{Chord{ModCtrl | ModShift, UsageDigit1 + 5}, "seat", ScopeSeat, "power-menu",
 		"open the power menu — arrows select, Enter runs, Escape dismisses",
 		"#4276 (M245c)", false},
-	{Chord{ModCtrl | ModShift, UsageY}, "seat", ScopeSeat, "watchdog",
+	{Chord{ModCtrl | ModShift, UsageDigit1 + 6}, "seat", ScopeSeat, "watchdog",
 		"focus a not-responding banner — arrows select Wait, Close or the armed Force quit, Enter runs, Escape cancels",
 		"#4276 (M245c)", false},
 	// M216d (#3943): the pointer-only gestures' keyboard halves. The

@@ -254,10 +254,12 @@ func TestOverlayReapCoversAllSinkModalsAndNeverReapsLock(t *testing.T) {
 		still func() bool
 	}{
 		{"secret-ask", func() { secretAskModal = secretAsk{open: true, sink: 41} }, func() bool { return secretAskModal.open }},
+		{"notify-center", func() { notifyCenterOpen, notifyCenterSink = true, 46 }, func() bool { return notifyCenterOpen }},
 		{"power-menu", func() { powerMenuOpen, powerSink = true, 42 }, func() bool { return powerMenuOpen }},
 		{"clip-menu", func() { clipMenuOpen, clipMenuSink = true, 43 }, func() bool { return clipMenuOpen }},
 		{"rail-menu", func() { railMenuOpen, railMenuSink = true, 44 }, func() bool { return railMenuOpen }},
 		{"launcher", func() { launch.open, launch.sink = true, 45 }, func() bool { return launch.open }},
+		{"watchdog", func() { wdKeyActive, wdKeyID, wdKeySink = true, 5, 47 }, func() bool { return wdKeyActive }},
 	}
 	for _, tc := range cases {
 		t.Run("reap/"+tc.name, func(t *testing.T) {
@@ -326,6 +328,7 @@ func TestOverlayDerivedPredicatesAgreeWithRegistry(t *testing.T) {
 	}{
 		{"lock", func(s uint32) { lockActive, lockSink = true, s }, func() { lockActive, lockSink = false, 0 }},
 		{"secret-ask", func(s uint32) { secretAskModal = secretAsk{open: true, sink: s} }, func() { secretAskModal = secretAsk{} }},
+		{"notify-center", func(s uint32) { notifyCenterOpen, notifyCenterSink = true, s }, func() { notifyCenterOpen, notifyCenterSink = false, 0 }},
 		{"power-menu", func(s uint32) { powerMenuOpen, powerSink = true, s }, func() { powerMenuOpen, powerSink = false, 0 }},
 		{"clip-menu", func(s uint32) { clipMenuOpen, clipMenuSink = true, s }, func() { clipMenuOpen, clipMenuSink = false, 0 }},
 		{"rail-menu", func(s uint32) { railMenuOpen, railMenuSink = true, s }, func() { railMenuOpen, railMenuSink = false, 0 }},
@@ -351,6 +354,20 @@ func TestOverlayDerivedPredicatesAgreeWithRegistry(t *testing.T) {
 		}
 		tc.off()
 	}
+	// The watchdog keyboard mode holds kernel focus through its own sink
+	// while armed (it is not a modal overlay, so seatChromeModal reads
+	// wdKeyActive instead).
+	wdKeyActive, wdKeyID, wdKeySink = true, 5, 77
+	if !seatModalFocus() {
+		t.Fatal("armed watchdog with sink=77 reported seatModalFocus=false")
+	}
+	if !seatChromeModal() {
+		t.Fatal("armed watchdog reported seatChromeModal=false")
+	}
+	if v := focusBadgeState(); v.scope != "seat" {
+		t.Fatalf("armed watchdog focusBadgeState=%+v, want scope=seat", v)
+	}
+	wdKeyActive, wdKeyID, wdKeySink = false, 0, 0
 
 	// 2. Watchdog banner suppresses app cursor region under its strip (repaired defect).
 	if got := pickCursorShape(400, uint32(RailHeight+4)); got != vi.CursorTxt {

@@ -142,24 +142,61 @@ func a11yStartupChromeNodes() []appkit.Node {
 	return out
 }
 
-// a11yOverlayNodes describes every open registered overlay in paint order
-// (bottom -> top). Drag-ghost is a transient gesture cursor, not a seat
-// control or status surface, so it contributes no node; the lock and idle
-// curtains were already handled by the replacement rule above.
-func a11yOverlayNodes() []appkit.Node {
-	var out []appkit.Node
-	w, h := vi.ScanoutWidth, vi.ScanoutHeight
-	if hoverPreview.visible {
-		if _, ok := hoverPreviewRect(w, h); ok {
-			out = append(out, appkit.Node{Depth: 1, Role: appkit.RoleMenu,
-				Name: "Preview: " + hoverPreviewTitle() + " (" + hoverPreviewStatus(hoverPreview.id) + ")"})
-		}
-	}
+// a11yWatchdogMax bounds the watchdog banners described in the outline.
+// The encoder carries at most appkit.A11yMaxNodes (64) nodes; the rail
+// (up to 17), desktop chrome (4), one dismissible modal (up to 20 for the
+// notification center), toasts (4) and hover preview (1) leave room for
+// four four-node banners (menu + Wait + Close + Force quit) — 63 total.
+// The armed target and the focused tab's banner are kept first so the
+// focused/selected state is never truncated.
+const a11yWatchdogMax = 4
+
+func a11yWatchdogNodes(w, h int) []appkit.Node {
+	var ids []uint32
 	for i := 0; i < tabs.Count(); i++ {
 		id := tabs.tabs[i].ID
 		if !watchdogBannerUp(id) {
 			continue
 		}
+		strip, _, _, _ := watchdogLayout(id, w, h)
+		if strip.W <= 0 {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	if len(ids) > a11yWatchdogMax {
+		present := make(map[uint32]bool, len(ids))
+		for _, id := range ids {
+			present[id] = true
+		}
+		keep := make(map[uint32]bool, a11yWatchdogMax)
+		add := func(id uint32) {
+			if present[id] && len(keep) < a11yWatchdogMax {
+				keep[id] = true
+			}
+		}
+		if wdKeyActive {
+			add(wdKeyID)
+		}
+		if fid, ok := tabs.Focused(); ok {
+			add(fid)
+		}
+		for _, id := range ids {
+			if len(keep) >= a11yWatchdogMax {
+				break
+			}
+			keep[id] = true
+		}
+		kept := ids[:0]
+		for _, id := range ids {
+			if keep[id] {
+				kept = append(kept, id)
+			}
+		}
+		ids = kept
+	}
+	var out []appkit.Node
+	for _, id := range ids {
 		strip, _, _, force := watchdogLayout(id, w, h)
 		if strip.W <= 0 {
 			continue
@@ -183,6 +220,23 @@ func a11yOverlayNodes() []appkit.Node {
 			out = append(out, appkit.Node{Depth: 2, Role: appkit.RoleButton, State: selState(wdActForce), Name: "Force quit"})
 		}
 	}
+	return out
+}
+
+// a11yOverlayNodes describes every open registered overlay in paint order
+// (bottom -> top). Drag-ghost is a transient gesture cursor, not a seat
+// control or status surface, so it contributes no node; the lock and idle
+// curtains were already handled by the replacement rule above.
+func a11yOverlayNodes() []appkit.Node {
+	var out []appkit.Node
+	w, h := vi.ScanoutWidth, vi.ScanoutHeight
+	if hoverPreview.visible {
+		if _, ok := hoverPreviewRect(w, h); ok {
+			out = append(out, appkit.Node{Depth: 1, Role: appkit.RoleMenu,
+				Name: "Preview: " + hoverPreviewTitle() + " (" + hoverPreviewStatus(hoverPreview.id) + ")"})
+		}
+	}
+	out = append(out, a11yWatchdogNodes(w, h)...)
 	if launch.open {
 		out = append(out, launch.a11yNodes(1)...)
 	}

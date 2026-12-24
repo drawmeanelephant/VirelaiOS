@@ -405,3 +405,43 @@ func TestM191aGOTERMFindChordPicks(t *testing.T) {
 		}
 	}
 }
+
+// TestM245cChordPicks pins the M245c entry chords to the digit block.
+// The kernel's tty encoder folds Shift out of Ctrl-letter
+// (kernel/src/input.zig hid_to_bytes), so a ctrl+shift+letter seat chord
+// also types the control byte into a focused terminal and reaches
+// modifier-insensitive app handlers (ctrl+shift+y was GOSH yank,
+// ctrl+shift+j was LF, ctrl+shift+q quit GOVIEW). Ctrl+digit encodes to
+// no tty bytes and the shifted symbol is not an app key; 3 and 4 are the
+// screenshot pair, so the entries take 5, 6 and 7.
+func TestM245cChordPicks(t *testing.T) {
+	want := map[Chord]string{
+		{ModCtrl | ModShift, UsageDigit1 + 4}: "notify-center",
+		{ModCtrl | ModShift, UsageDigit1 + 5}: "power-menu",
+		{ModCtrl | ModShift, UsageDigit1 + 6}: "watchdog",
+	}
+	got := map[Chord]string{}
+	for _, r := range Global.SeatRows() {
+		got[r.Chord] = r.Action
+	}
+	for c, action := range want {
+		if got[c] != action {
+			t.Errorf("seat chord %s: action %q want %q", c, got[c], action)
+		}
+		if c.Usage >= UsageA && c.Usage <= UsageA+25 {
+			t.Errorf("seat chord %s is a ctrl+letter: the kernel folds shift into a tty control byte", c)
+		}
+		for _, r := range Global {
+			if r.Chord == c && r.Scope != ScopeSeat {
+				t.Errorf("seat chord %s also claimed at %s by %s", c, r.Scope, r.Owner)
+			}
+		}
+	}
+	// The old ctrl+shift+j/q/y spellings must stay unbound at the seat.
+	for _, usage := range []uint8{UsageJ, UsageQ, UsageY} {
+		if a := got[Chord{ModCtrl | ModShift, usage}]; a != "" {
+			t.Errorf("ctrl+shift+%c must not be a seat chord (collides with the focused app/tty)",
+				'a'+usage-UsageA)
+		}
+	}
+}

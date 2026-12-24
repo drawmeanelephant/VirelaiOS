@@ -373,9 +373,9 @@ vgate_assert 08 serial-contains 'gotabwm: chord ctrl+shift+alt+down owner=seat s
 vgate_assert 08 serial-contains 'gotabwm: chord ctrl+shift+alt+pageup owner=seat scope=seat'
 vgate_assert 08 serial-contains 'gotabwm: chord ctrl+shift+alt+pagedown owner=seat scope=seat'
 # M245c (#4276): the pointer-only bottom chrome and watchdog keyboard entries.
-vgate_assert 08 serial-contains 'gotabwm: chord ctrl+shift+j owner=seat scope=seat'
-vgate_assert 08 serial-contains 'gotabwm: chord ctrl+shift+q owner=seat scope=seat'
-vgate_assert 08 serial-contains 'gotabwm: chord ctrl+shift+y owner=seat scope=seat'
+vgate_assert 08 serial-contains 'gotabwm: chord ctrl+shift+5 owner=seat scope=seat'
+vgate_assert 08 serial-contains 'gotabwm: chord ctrl+shift+6 owner=seat scope=seat'
+vgate_assert 08 serial-contains 'gotabwm: chord ctrl+shift+7 owner=seat scope=seat'
 vgate_assert 08 serial-contains 'gotabwm: seat-taken'
 vgate_assert 08 serial-contains 'dogfood: seat'
 vgate_assert 08 serial-contains 'exec: loaded GOSET.ELF'
@@ -1105,15 +1105,17 @@ vgate_assert 26 serial-contains 'goedit: saved /host/EDIT/M87.TXT n=12'
 vgate_assert 26 serial-contains 'rx-gotabwm-menu-ok'
 vgate_assert 26 python-archive tools/gate/spec-support/go-wm-hid.pyar assert-26-python-01
 
-# M245c (#4276): a new bottom-chrome chord driven on VZ — ctrl+shift+q opens
+# M245c (#4276): a new bottom-chrome chord driven on VZ — ctrl+shift+6 opens
 # the power menu and Escape closes it, with no client and no demo trigger.
-vgate_file script-m245c.txt --shared boot-gotabwm-tabs
+# boot-gotabwm-demo-tabs removes GOTABWM.DEMO (setup seeds it), so this leg
+# is self-contained and does not depend on run 26 having removed it.
+vgate_file script-m245c.txt --shared boot-gotabwm-demo-tabs
 
 vgate_run 27 -- \
     --screen '$RUN_DIR/screen-27' \
     --via-virtio \
     --script '$RUN_DIR/script-m245c.txt' \
-    --input-chords 'ctrl-shift-q,escape' \
+    --input-chords 'ctrl-shift-6,escape' \
     --input-chords-after 'gotabwm: present' \
     --script-expect 'gotabwm: power dismiss' --timeout 120
 

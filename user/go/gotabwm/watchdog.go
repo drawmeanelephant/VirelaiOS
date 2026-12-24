@@ -83,7 +83,7 @@ const (
 	// `armed` when the kill gate lets this seat force-quit its hosted
 	// apps, `off` plus the reason otherwise.
 	MarkerWatchdogForceQuit = "gotabwm: watchdog force-quit "
-	// MarkerWatchdogKeyboard names the banner the ctrl+shift+y entry path
+	// MarkerWatchdogKeyboard names the banner the ctrl+shift+7 entry path
 	// focused and the action selection it started on (always Wait).
 	MarkerWatchdogKeyboard = "gotabwm: watchdog keyboard "
 )
@@ -121,6 +121,7 @@ var (
 	wdKeyActive bool
 	wdKeyID     uint32
 	wdKeySel    int
+	wdKeySink   uint32
 )
 
 // The seams. wdProcsUsage is procsCpuTicks's sibling over the same v2
@@ -533,16 +534,28 @@ func watchdogPress(id uint32, act int) {
 	}
 }
 
+// watchdogBannerVisible reports whether id has a banner the seat actually
+// paints: the liveness flag alone is not enough — a legal narrow pane
+// (PaneMinW = 160) drops the strip in watchdogLayout, and arming an
+// invisible target would let Close or Force quit run with nothing on screen.
+func watchdogBannerVisible(id uint32) bool {
+	if !watchdogBannerUp(id) {
+		return false
+	}
+	strip, _, _, _ := watchdogLayout(id, vi.ScanoutWidth, vi.ScanoutHeight)
+	return strip.W > 0
+}
+
 // watchdogKeyTarget picks the banner the keyboard entry selects: the
-// focused tab's banner when it is up, else the newest flagged tab. Zero
-// when no banner is up.
+// focused tab's visible banner when it is up, else the newest flagged tab
+// with a visible banner. Zero when no banner is visible.
 func watchdogKeyTarget() uint32 {
-	if fid, ok := tabs.Focused(); ok && fid < 256 && watchdogBannerUp(fid) {
+	if fid, ok := tabs.Focused(); ok && fid < 256 && watchdogBannerVisible(fid) {
 		return fid
 	}
 	for i := tabs.Count() - 1; i >= 0; i-- {
 		id := tabs.At(i).ID
-		if watchdogBannerUp(id) {
+		if watchdogBannerVisible(id) {
 			return id
 		}
 	}
@@ -571,29 +584,81 @@ func watchdogKeyAction(sel int) int {
 	}
 }
 
+// acquireWatchdogKeyFocus opens the keyboard mode's input sink over the
+// target banner's strip — the launcher/power pattern: while the sink holds
+// kernel focus, subsequent keys never reach the focused app.
+func acquireWatchdogKeyFocus(id uint32) bool {
+	strip, _, _, _ := watchdogLayout(id, vi.ScanoutWidth, vi.ScanoutHeight)
+	if strip.W <= 0 || strip.H <= 0 {
+		return false
+	}
+	sid, r := openInputSink(uint32(strip.X), uint32(strip.Y), uint32(strip.W), uint32(strip.H))
+	if r < 0 {
+		return false
+	}
+	wdKeySink = uint32(sid)
+	st, qr := queryWindow(int(wdKeySink))
+	if qr < 0 || (st[5] == 0 && focusRaise(wdKeySink) != 0) {
+		_ = closeWin(wdKeySink)
+		wdKeySink = 0
+		return false
+	}
+	return true
+}
+
+// ensureWatchdogKeyFocus reports whether the keyboard mode's sink still
+// exists — the kernel reaps a dead window out from under the seat.
+func ensureWatchdogKeyFocus() bool {
+	if wdKeySink == 0 {
+		return false
+	}
+	_, r := queryWindow(int(wdKeySink))
+	return r >= 0
+}
+
+// watchdogKeyCancel disarms the keyboard mode and releases its sink. Every
+// disarm path funnels here so no sink outlives the selection.
+func watchdogKeyCancel() {
+	if wdKeySink != 0 {
+		_ = closeWin(wdKeySink)
+		wdKeySink = 0
+	}
+	wdKeyActive, wdKeyID, wdKeySel = false, 0, 0
+}
+
 // watchdogKeyDisarm clears the keyboard selection when its target banner
 // goes down, so a quick disappear/reappear cannot resurrect an old verb
 // (Force quit in particular) without a fresh chord.
 func watchdogKeyDisarm(id uint32) {
 	if wdKeyActive && wdKeyID == id {
-		wdKeyActive, wdKeyID, wdKeySel = false, 0, 0
+		watchdogKeyCancel()
 	}
 }
 
 // watchdogKeySync is the tick-time backstop: if the armed target lost its
-// banner through a path that did not call watchdogKeyDisarm, drop the state.
+// banner (or its banner stopped being visible) through a path that did not
+// call watchdogKeyDisarm, drop the state and release the sink.
 func watchdogKeySync() {
-	if wdKeyActive && (wdKeyID == 0 || !watchdogBannerUp(wdKeyID)) {
-		wdKeyActive, wdKeyID, wdKeySel = false, 0, 0
+	if wdKeyActive && (wdKeyID == 0 || !watchdogBannerVisible(wdKeyID)) {
+		watchdogKeyCancel()
 	}
 }
 
-// watchdogKeyArm is the ctrl+shift+y dispatch: focus one banner and reset
-// the action selection to Wait. It reports false when no banner is up.
+// watchdogKeyArm is the ctrl+shift+7 dispatch: focus one visible banner,
+// acquire its input sink, and reset the action selection to Wait. It
+// reports false when no visible banner is up or a modal already owns the
+// keyboard.
 func watchdogKeyArm() bool {
+	if overlayHasModal() {
+		return false
+	}
 	id := watchdogKeyTarget()
 	if id == 0 {
-		wdKeyActive, wdKeyID, wdKeySel = false, 0, 0
+		watchdogKeyCancel()
+		return false
+	}
+	if !acquireWatchdogKeyFocus(id) {
+		watchdogKeyCancel()
 		return false
 	}
 	wdKeyActive, wdKeyID, wdKeySel = true, id, 0
@@ -610,13 +675,13 @@ func handleWatchdogOverlayKey(e vi.Event) bool {
 	if !wdKeyActive {
 		return false
 	}
-	if wdKeyID == 0 || !watchdogBannerUp(wdKeyID) {
-		wdKeyActive, wdKeyID, wdKeySel = false, 0, 0
+	if wdKeyID == 0 || !watchdogBannerVisible(wdKeyID) {
+		watchdogKeyCancel()
 		return true
 	}
 	switch e.Arg0 {
 	case 0x29: // Escape — cancel, no verb
-		wdKeyActive, wdKeyID, wdKeySel = false, 0, 0
+		watchdogKeyCancel()
 	case 0x52, 0x50: // Up / Left
 		if wdKeySel > 0 {
 			wdKeySel--
@@ -627,7 +692,7 @@ func handleWatchdogOverlayKey(e vi.Event) bool {
 		}
 	case 0x28: // Enter — run the selected verb, then disarm
 		id, act := wdKeyID, watchdogKeyAction(wdKeySel)
-		wdKeyActive, wdKeyID, wdKeySel = false, 0, 0
+		watchdogKeyCancel()
 		watchdogPress(id, act)
 	}
 	return true
