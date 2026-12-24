@@ -39,10 +39,9 @@ Declare literal paths.
 
 Progress lives on the issue as **appended** comments — earlier comments
 are never rewritten — and completion is a final evidence comment. A claim
-silent for 14+ days draws a gate warning and a weekly sweep labels it
-`claim:stale`; past ~21 days anyone may close it. Heartbeats are for
-days, not minutes: nobody's gate reads your narration, everybody's gate
-reads your `Touches`.
+silent for 14+ days draws a gate warning; past ~21 days anyone may close
+it. Heartbeats are for days, not minutes: nobody's gate reads your
+narration, everybody's gate reads your `Touches`.
 
 ## One worktree per agent
 

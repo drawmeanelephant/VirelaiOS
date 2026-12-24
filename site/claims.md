@@ -52,13 +52,9 @@ blocked is not editing.
 
 Progress lives on the issue as appended comments — never rewritten — and a
 final evidence comment closes it. A claim with no comment or edit for
-**14+ days** draws a gate warning; a weekly sweep
-(`.github/workflows/claim-staleness.yml`, `tools/status/sweep-stale-claims.sh`)
-comments and applies the `claim:stale` label so stale claims are filterable.
-The sweep is bot-aware: its own warning does not reset the clock, and the
-event-driven `unlabel-fresh` job removes `claim:stale` the moment *human*
-activity lands. Past ~21 days of silence, anyone may close the claim.
-Heartbeats are for days, not minutes — no liveblogging a single session.
+**14+ days** draws a gate warning. Past ~21 days of silence, anyone may
+close the claim. Heartbeats are for days, not minutes — no liveblogging a
+single session.
 
 ## Landing and the auto-close footgun
 

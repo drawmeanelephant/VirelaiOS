@@ -2,17 +2,14 @@
 #
 # test-coordination.sh -- test suite for the GitHub-issue coordination gate
 # (tools/status/verify-issue-coordination.sh, claim filing via
-# tools/status/new-claim.sh) and the claim-staleness machinery. Claims live
-# on the GitHub tracker as issues labeled `claim`; this suite exercises the
-# gate's parsing/overlap/staleness logic, the weekly sweep's label decisions,
-# and the real-time unlabel guard (tools/status/unlabel-guard.sh) OFFLINE via
+# tools/status/new-claim.sh) and the interface-review lane
+# (tools/status/interface-review.py). Claims live on the GitHub tracker as
+# issues labeled `claim`; this suite exercises the gate's
+# parsing/overlap/staleness logic and the interface-review lane OFFLINE via
 # fixtures, so it needs no network and no gh.
 #
-# Two fixture shapes are used:
-#   * gh issue list --json number,title,url,body,updatedAt,labels — for the
-#     gate and the weekly sweep (issue-list records).
-#   * GitHub webhook payloads in the shape of the issue_comment / issues
-#     events — for the unlabel-fresh guard (webhook_event() below).
+# Fixture shape: gh issue list --json number,title,url,body,updatedAt,labels
+# — issue-list records for the gate and the lane.
 
 set -euo pipefail
 
@@ -38,21 +35,16 @@ run_case() {
     fi
 }
 
-# claim_json NUMBER BRANCH UPDATED_AT TOUCHES [STATUS [LABELS]]
+# claim_json NUMBER BRANCH UPDATED_AT TOUCHES [STATUS]
 claim_json() {
-    local num="$1" branch="$2" upd="$3" touches="$4" status="${5:-}" labels="${6:-}"
-    local status_line="" labels_json="[]"
+    local num="$1" branch="$2" upd="$3" touches="$4" status="${5:-}"
+    local status_line=""
     [ -z "$status" ] || status_line="- **Status:** $status"
-    if [ -n "$labels" ]; then
-        labels_json="$(printf '%s\n' "$labels" | tr ',' '\n' \
-            | jq -R 'select(length > 0) | {name: .}' | jq -s '.')"
-    fi
     jq -n \
         --argjson n "$num" \
         --arg title "claim fixture $num" \
         --arg url "https://github.com/x/y/issues/$num" \
         --arg upd "$upd" \
-        --argjson labels "$labels_json" \
         --arg body "$(printf '%s\n' \
             "## Claim" \
             "" \
@@ -61,7 +53,7 @@ claim_json() {
             "$status_line" \
             "" \
             "- **Notes:** fixture")" \
-        '{number: $n, title: $title, url: $url, updatedAt: $upd, labels: $labels, body: $body}'
+        '{number: $n, title: $title, url: $url, updatedAt: $upd, labels: [], body: $body}'
 }
 
 # --- case 1: disjoint touches, no overlap -> PASS ---------------------------
@@ -275,175 +267,6 @@ if printf '%s' "$out" | grep -q "warn: claim #851"; then
 else
     failn=$((failn + 1)); printf 'FAIL stale boundary shifted by host TZ: %s\n' "$out" >&2
 fi
-
-# --- staleness sweep (tools/status/sweep-stale-claims.sh) -------------------
-
-SWEEP="$ROOT/tools/status/sweep-stale-claims.sh"
-
-# case 9: fresh claims -> nothing flagged
-
-jq -s '.' \
-    <(claim_json 901 "agent/a/one" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "kernel/src/a.zig") \
-    > "$TMP/fixture.json"
-out="$(bash "$SWEEP" --issues-json "$TMP/fixture.json" 2>&1 || true)"
-if printf '%s' "$out" | grep -qE '0 newly stale'; then
-    pass=$((pass + 1)); printf 'ok   sweep: fresh claims not flagged\n'
-else
-    failn=$((failn + 1)); printf 'FAIL sweep flagged a fresh claim: %s\n' "$out" >&2
-fi
-
-# case 10: stale claim (no update 20 days) -> flagged with the claim number
-
-stale="$(date -u -v-20d +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '20 days ago' +%Y-%m-%dT%H:%M:%SZ)"
-jq -s '.' \
-    <(claim_json 902 "agent/a/one" "$stale" "kernel/src/a.zig") \
-    <(claim_json 903 "agent/b/two" "$stale" "kernel/src/b.zig") \
-    > "$TMP/fixture.json"
-out="$(bash "$SWEEP" --issues-json "$TMP/fixture.json" 2>&1 || true)"
-if printf '%s' "$out" | grep -q '2 newly stale' \
-    && printf '%s' "$out" | grep -q 'claim #902' \
-    && printf '%s' "$out" | grep -q 'claim #903'; then
-    pass=$((pass + 1)); printf 'ok   sweep: stale claims flagged (names both)\n'
-else
-    failn=$((failn + 1)); printf 'FAIL sweep missed a stale claim: %s\n' "$out" >&2
-fi
-
-# case 11: stale claim already carrying claim:stale -> not re-flagged
-
-jq -s '.' \
-    <(claim_json 911 "agent/a/one" "$stale" "kernel/src/a.zig" "" "claim:stale") \
-    > "$TMP/fixture.json"
-out="$(bash "$SWEEP" --issues-json "$TMP/fixture.json" 2>&1 || true)"
-if printf '%s' "$out" | grep -q 'skip claim #911' \
-    && printf '%s' "$out" | grep -q '1 still flagged'; then
-    pass=$((pass + 1)); printf 'ok   sweep: already-flagged stale claim skipped\n'
-else
-    failn=$((failn + 1)); printf 'FAIL sweep re-flagged a labeled claim: %s\n' "$out" >&2
-fi
-
-# case 12: fresh claim carrying claim:stale -> label removed
-
-jq -s '.' \
-    <(claim_json 912 "agent/a/one" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "kernel/src/a.zig" "" "claim:stale") \
-    > "$TMP/fixture.json"
-out="$(bash "$SWEEP" --issues-json "$TMP/fixture.json" 2>&1 || true)"
-if printf '%s' "$out" | grep -q 'unlabel claim #912' \
-    && printf '%s' "$out" | grep -q '1 unlabeled'; then
-    pass=$((pass + 1)); printf 'ok   sweep: updated claim unlabeled\n'
-else
-    failn=$((failn + 1)); printf 'FAIL sweep kept the stale label on an updated claim: %s\n' "$out" >&2
-fi
-
-# case 13: fresh claim with no label -> nothing happens
-
-jq -s '.' \
-    <(claim_json 913 "agent/a/one" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "kernel/src/a.zig") \
-    > "$TMP/fixture.json"
-out="$(bash "$SWEEP" --issues-json "$TMP/fixture.json" 2>&1 || true)"
-if printf '%s' "$out" | grep -qE '0 newly stale.*0 unlabeled.*0 still flagged'; then
-    pass=$((pass + 1)); printf 'ok   sweep: fresh unlabeled claim untouched\n'
-else
-    failn=$((failn + 1)); printf 'FAIL sweep acted on a fresh unlabeled claim: %s\n' "$out" >&2
-fi
-
-# --- real-time unlabel guard (tools/status/unlabel-guard.sh) ----------------
-#
-# The unlabel-fresh job in .github/workflows/claim-staleness.yml runs this
-# guard on every issue_comment / issues event. These cases feed it webhook
-# payloads (issue_comment = .issue + .comment.user + .comment.body; issues =
-# .issue + .sender) and assert the bot-vs-human decision, so the real-time
-# path is proven offline before it can fire in production.
-
-GUARD="$ROOT/tools/status/unlabel-guard.sh"
-
-# webhook_event EVENT NUM STATE LABELED LOGIN TYPE [BODY] -- a webhook
-# payload in the issue_comment / issues shape. LABELED=1 gives the issue the
-# claim + claim:stale labels; for issues events the comment key is omitted.
-webhook_event() {
-    local event="$1" num="$2" state="$3" labeled="$4" login="$5" type="$6" body="${7:-}"
-    jq -n \
-        --arg event "$event" \
-        --argjson num "$num" \
-        --arg state "$state" \
-        --arg labeled "$labeled" \
-        --arg login "$login" \
-        --arg type "$type" \
-        --arg body "$body" \
-        '{ issue: { number: $num, state: $state,
-                    labels: (if $labeled == "1" then
-                                 [{name: "claim"}, {name: "claim:stale"}]
-                             else [] end) } }
-         | if $event == "issue_comment" then
-               .comment = { user: { login: $login, type: $type }, body: $body }
-           else . end
-         | .sender = { login: $login, type: $type }'
-}
-
-# guard_case NAME EVENT PAYLOAD_FILE EXPECTED_SUBSTRING
-#   runs the guard offline and asserts the decision text.
-guard_case() {
-    local name="$1" event="$2" payload="$3" want="$4" out=""
-    out="$(bash "$GUARD" --payload "$payload" --event "$event" 2>&1 || true)"
-    if printf '%s' "$out" | grep -qF "$want"; then
-        pass=$((pass + 1)); printf 'ok   guard: %s\n' "$name"
-    else
-        failn=$((failn + 1)); printf 'FAIL guard: %s — wanted %q, got: %s\n' "$name" "$want" "$out" >&2
-    fi
-}
-
-# case 14: human comment on an open labeled claim -> unlabel
-
-webhook_event issue_comment 1401 open 1 alice User "progress update on the fix" > "$TMP/payload.json"
-guard_case "human comment unlabels a stale claim" issue_comment "$TMP/payload.json" \
-    "unlabel: human activity on stale-flagged claim #1401"
-
-# case 15: the sweep's own warning (github-actions[bot]) -> skip
-
-webhook_event issue_comment 1501 open 1 github-actions[bot] Bot "**Automated staleness check** — post a progress update" > "$TMP/payload.json"
-guard_case "sweep warning (bot author) does not unlabel" issue_comment "$TMP/payload.json" \
-    "skip: comment on #1501 is from bot 'github-actions[bot]'"
-
-# case 16: sweep warning run under a LOCAL token (human author + marker) -> skip
-
-webhook_event issue_comment 1601 open 1 alice User "**Automated staleness check** — post a progress update. <!-- claim-staleness-bot -->" > "$TMP/payload.json"
-guard_case "local-token sweep warning (marker) does not unlabel" issue_comment "$TMP/payload.json" \
-    "skip: comment on #1601 is the sweep's own warning (marker present)"
-
-# case 17: some other bot's comment (type Bot, no marker) -> skip
-
-webhook_event issue_comment 1701 open 1 dependabot[bot] Bot "bump dependencies" > "$TMP/payload.json"
-guard_case "third-party bot comment does not unlabel" issue_comment "$TMP/payload.json" \
-    "skip: comment on #1701 is from bot 'dependabot[bot]'"
-
-# case 18: issues event (edit) from a human -> unlabel
-
-webhook_event issues 1801 open 1 alice User "" > "$TMP/payload.json"
-guard_case "human issues edit unlabels a stale claim" issues "$TMP/payload.json" \
-    "unlabel: human activity on stale-flagged claim #1801"
-
-# case 19: issues event driven by github-actions[bot] -> skip
-
-webhook_event issues 1901 open 1 github-actions[bot] Bot "" > "$TMP/payload.json"
-guard_case "bot-driven issues event does not unlabel" issues "$TMP/payload.json" \
-    "skip: bot-driven issue event on #1901"
-
-# case 20: issues event driven by another bot (type Bot) -> skip
-
-webhook_event issues 2001 open 1 renovate[bot] Bot "" > "$TMP/payload.json"
-guard_case "third-party bot issues event does not unlabel" issues "$TMP/payload.json" \
-    "skip: bot-driven issue event on #2001"
-
-# case 21: human comment on an open issue NOT carrying claim:stale -> skip
-
-webhook_event issue_comment 2101 open 0 alice User "hello" > "$TMP/payload.json"
-guard_case "unlabeled claim left alone" issue_comment "$TMP/payload.json" \
-    "skip: issue #2101 does not carry the 'claim:stale' label"
-
-# case 22: human comment on a CLOSED labeled issue -> skip
-
-webhook_event issue_comment 2201 closed 1 alice User "wrapping this up" > "$TMP/payload.json"
-guard_case "closed claim left alone" issue_comment "$TMP/payload.json" \
-    "skip: issue #2201 is 'closed', not open"
 
 # --- interface-review lane (tools/status/interface-review.py) --------------
 #
