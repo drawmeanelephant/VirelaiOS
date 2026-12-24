@@ -18,9 +18,7 @@ to GitHub Pages).
 ## Status
 
 The canonical project ledger is [`docs/status.md`](docs/status.md); active
-cards and claims live on the GitHub issue tracker. As of the 2026-12-07
-compaction, the ledger has advanced through **M221** and the active wave is
-**M222–M227**.
+cards and claims live on the GitHub issue tracker.
 
 What is on main now:
 

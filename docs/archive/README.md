@@ -43,6 +43,6 @@ surface — `wasm.zig`, tests, `live-wasm-abi`), `chronicle-prompt.md` (the
 current chronicle authoring prompt), the FLINT host-port specs
 (`flint-client-spec.md`, `flint-server-spec.md`), and the live operating
 docs: `status.md`, `roadmap.md`, `architecture.md`, `testing.md`,
-`hardware-contract.md`, `gate-inventory.md`, `TEAMS.md`, `vz-runner.md`,
+`hardware-contract.md`, `gate-inventory.md`, `vz-runner.md`,
 `ui-primitives.md`, `app-authoring.md`, `diagnostics.md`,
 `branch-protection.md`.
