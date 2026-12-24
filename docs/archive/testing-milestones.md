@@ -203,3 +203,159 @@ previous is drained, and the dropped one is the first (trio's `status=40`).
 The admission spec therefore asserts the refusal statuses, all of which
 survive, and the staged `live-wasm.spec` asserts the app's own exit status.
 Re-runs reproduced the same drop.
+
+## USB volumes — a read-only FAT32 reader over the M43 block seam (M70f F1, issue #1458)
+
+The frozen decision (on the card, D1) is **read-only FAT32**, not a
+Virelai-private on-disk layout: the gate's own MSD corpus is a FAT32 volume
+built by the *host*, so the reader has an independent oracle, while a private
+format's only verifier would be our own writer. It is a new module, not a
+`fat.zig` restoration — no writes, no format, no mount machinery, no DATA
+partition, no boot/EFI volume, no allocator, and it never re-arms virtio-blk.
+
+- **`kernel/src/fat32_ro.zig` unit tests (class A, `zig build test`).** The
+  module imports only `std` and takes a `SectorSource` (function pointer +
+  context), so every structural path is host-testable against an in-memory
+  image built in the test: MBR signature/slot parsing, FAT32 BPB validation
+  (a FAT16-shaped BPB, a conflicting type string, a non-power-of-two cluster
+  size, an out-of-range root cluster, and a 1024-byte-sector volume are each
+  refused by name), directory listing with the volume-label/deleted/`.`/`..`
+  rows skipped, LFN assembly gated by the 8.3 checksum, a three-cluster chain
+  read byte-exact in deliberately ragged chunks, the streaming/one-shot FNV
+  identity, and the broken-chain cases (early EOC, out-of-range cluster, the
+  reserved bad marker, a self-loop, a zero first cluster) which must stop at
+  the last byte the disk held rather than fabricate or hang.
+- **`kernel/src/file_table.zig` unit tests (class A).** `usb<N>/<path>` routes
+  to the volume partition, `usb5`..`usb9` are refused instead of silently
+  becoming host files, `usb1x.txt` still stays one, and with no device attached
+  every volume open/listing is an honest `ENOENT`; mutating flags, `set_mode`,
+  `delete` and `rename` are refused before any sector is read (the delete
+  guard also closes a latent path where a device subpath could reach the host
+  channel).
+- **`live-usb-block.spec` (class B, one boot).** The staged disk is a
+  12 MiB MBR image: partition 1 is a hand-built FAT32 volume (`PROBE.TXT`,
+  120 B; `DOCS/NOTE.TXT`, 5000 B across clusters 5→6→7) and partition 2 is a
+  deliberately non-FAT32 type (`0x83`). The boot proves the MBR walk
+  (`usb vol` geometry, per-slot `absent`/`reason=type` answers), root and
+  subdirectory listings, and two **whole-file** byte proofs: `PROBE.TXT`
+  prints all 120 bytes with `sum=0x133d22a5`, and `NOTE.TXT` prints a bounded
+  256 of 5000 with `sum=0x52e785f5` — the checksum is what makes the
+  multi-cluster claim, and the spec's setup python recomputes both values so a
+  content edit fails at staging instead of producing a mysterious mismatch.
+  The honest refusals are observed live (`partition 2 is not a readable FAT32
+  volume (not-fat32)`, `no such MBR partition`, `not found`, a directory read
+  by `usb cat`, a file listed by `usb ls`), and `BLKD.BIN` proves the same
+  bytes twice from EL0 — raw (`.usb`, phase 1, the M43 regression) and through
+  the file-table `usb1/PROBE.TXT` handle (phase 2), asserting 120 bytes then
+  EOF and exiting 2 with its own line on anything else.
+
+**Observed limits, recorded rather than hidden:** VZ's `--usb-msd` is the only
+attachment path, so "a real stick in a real port" is unprovable here; the
+reader speaks 512-byte sectors and FAT32 only (no FAT12/16/exFAT/NTFS) and is
+read-only; LFN code units are taken as their low byte, and a name longer than
+31 bytes is truncated in the frozen 40-byte `DirEntry` row (`usb ls` prints it
+whole); the volume label comes from the BPB only; `usb cat` prints at most 4096
+bytes and scans at most 1 MiB, reporting `capped=1` when the bound rather than
+the file ended the read. The `usb vol|ls|cat` verbs are in the monitor's `usb`
+help catalog, and the three fixtures that pin that string —
+`kernel/src/shell.zig`'s exact-transcript test, `tests/transcript-console.txt`,
+`kernel/tests/monitor_test.zig` — were updated in the same change (that fixture
+near-miss is documented below).
+
+**Chain safety is a rule here, not a hope.** Three shapes are refused rather
+than served: a chain that points at itself stops immediately; a cyclic table
+(A → B → A) is caught because the chain must END where the file's size says it
+does (one extra FAT read at EOF — without it a cycle serves real clusters until
+the byte count runs out and looks like a clean read); and a directory walk is
+bounded by the volume's own cluster count, so a terminator-less cyclic
+directory ends as a broken chain instead of spinning `usb ls` on the
+single-threaded shell path. Each case latches `broken` and keeps only the bytes
+the disk actually held, asserted by unit cases for the self-loop, a two-cluster
+cycle, a healthy control chain, and a cyclic directory (plus early EOC, the
+reserved bad marker, and a zero first cluster).
+
+## Go audio — volume/mute and the muted-drain identity (M70f2, issue #1476)
+
+M70f2 is the Go half of the audio arc, and it exists because the card that
+commissioned it was written on a stale premise: M58e/M58f had already shipped
+`user/go/vi/audio.go` (slots 42/43) and `FART.ELF` three days earlier. What was
+genuinely missing was slots **44/45** — `audio_volume`/`audio_mute`, which no Go
+program could reach — and a Go consumer that asserts the properties
+`user/src/chime.zig` proved from Zig. The card is corrected in place rather than
+quietly re-scoped.
+
+**What is verified, and how.**
+
+- `AudioVolume`/`AudioMute` in `user/go/vi/audio.go` (host: `go test ./vi`,
+  14/14 audio cases). The audio rows now go through the hookable gateway
+  (`svc1`/`svc2`, the seam M66a opened for the file surface), so the host suite
+  can inject a fake kernel and pin what the binding **sends**:
+  `TestAudioVolumeNoClamp` asserts an out-of-range volume reaches the kernel
+  unchanged, `TestAudioMuteMapping` pins the 1/0 wire, and
+  `TestAudioVolumeNegativePassedThrough` pins the two's-complement pass-through.
+  Before this the whole file called the raw assembly, so the only
+  host-testable half was the chunker.
+- `go-fart.spec` (2/2 runs, 38 s) grew three phases and cross-checks all four
+  against the kernel's single counter: `43 sys_audio_play calls=196` =
+  52 (blip) + 24 (unmuted) + 24 (muted) + 96 (sequence). The blip's markers and
+  digest are byte-identical to M58f's; only the total moved, and the spec's
+  python sums the phases instead of trusting one number.
+- The **muted-drain identity** is an A/B: one 250 ms tone (96000 bytes)
+  submitted unmuted, then muted, both confirming 96000. Asserting it as an
+  equality between two identical submissions is the point — a mute that
+  shortened the return would be indistinguishable from `ErrNoAudioDevice`,
+  which is this seam's device-refusal signal.
+- **The no-clamp rule is observed from EL0**: `fart: vol over=101 err=EINVAL`.
+  The app prints `CLAMPED` instead if the kernel ever starts accepting an
+  out-of-range gain, and both `go-fart.spec` and `live-sound-control.spec`
+  assert that marker ABSENT — so a green run says the refusal happened, not that
+  the check was skipped.
+- `live-sound-control.spec` (2/2, 41 s) run 02 boots the Go app and then reads
+  the kernel state back through the **monitor**: `sound: vol=40 mute=0`, where 40
+  could only have come from the app (the kernel's default is 100 —
+  `virtio_snd.zig:256 stream_volume`, observed as `sound: vol=100 mute=0` in
+  `live-sound-device` on a boot that sets nothing). That is state observed
+  through a path the app does not control, which its own markers cannot give.
+- `live-sound-playback.spec` (1/1, 28 s) asserts the accounting identity as
+  ARITHMETIC rather than as a verbatim line: `submitted == drained == frames * 8`
+  with `frames == 300 ms × 48 kHz`, so a consistent-but-wrong pair cannot pass.
+- `live-sound-app.spec` (1/1, 45 s) is behaviorally unchanged and carries the
+  retirement decision as a comment.
+
+**The M60 one-binary-per-card question, answered.** `JINGLE.BIN` and
+`CHIME.BIN` were **not** retired, and the comparison is recorded assertion by
+assertion in `live-sound-app.spec`. The Go successor covers the EL0 seam,
+bounded chunking over the 64 KiB per-call bound, per-note accounting and the
+syscall counters — from Go, in both the `--sound` and soundless arms. It does
+not play JINGLE's 14-note melody, and that spec's python asserts the melody's
+exact per-note byte counts (96000/192000), so retiring `JINGLE.BIN` would drop a
+CONTENT fixture, not merely a binary. That is the policy ADR 0030 (`go-is-el0`)
+fixes — "Deletions are one binary at a time, each independently revertible. No
+flag day." — and a retirement that silently dropped coverage is not available
+under it. CHIME's half *is* covered (slots 44/45 plus the muted-drain identity,
+above), but a coverage answer is not a retirement, and nothing is deleted by
+this card.
+
+**Named limits, so a green run is not read as more than it is.**
+
+- **The waveform is not observable.** Nothing here captures what the device
+  receives (host-side capture is a non-goal of the card), so "muted" is
+  evidenced as an accounting identity plus kernel state — never as measured
+  silence. A device that drained the samples without zeroing them would pass
+  every assertion above.
+- The loudness a volume setting produces is not measured either: only the bound
+  (0..100), the echo, and the kernel-state read-back are.
+- `43 sys_audio_play calls=` counts the run's whole session, so the spec's
+  python sums the phases deliberately; a future phase must be added to that sum
+  rather than absorbed into a re-pin.
+- These four specs are class B (VZ + `--sound`), so they run where the class-B
+  fleet runs and not on every push.
+
+**One pre-existing failure found and fixed here.** `live-sound-control.spec`
+pinned `syscalls: slots=64 implemented=68` while `kernel/src/syscall.zig`
+declares `implemented_count = 78`, so the assert had been RED ON MAIN, in a
+class-B spec CI does not run, with no unit test pinning the census. It is now
+asserted as the SHAPE the composition specs already use (`implemented=`), with
+the exact number left to the kernel source. The exact-count siblings
+(`live-wmctl-register`, `live-win-syscall`/`move`/`close`, `live-net-udp-syscall`)
+pin `syscalls: slots=64 implemented=78` from the VZ serial.
