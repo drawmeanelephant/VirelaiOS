@@ -128,7 +128,7 @@ registers it everywhere with zero list edits.
 | Recipe | What it does |
 |--------|--------------|
 | `just build` / `image` / `run` / `console` / `session` | thin aliases over the `zig build` steps |
-| `just verify-portable` | the full **class A** set — fmt, unit tests, transcript, build+image+inspect, swift build+test, Go tests, context, coordination, inventory, linters. Mirrors CI. |
+| `just verify-portable` | the full **class A** set — fmt, unit tests, transcript, build+image+inspect, swift build+test, Go tests, context, coordination, guards, linters. Mirrors CI. |
 | `just verify-vz` | the **class B** fleet — boots real VZ VMs; Apple silicon only, never CI (see [[live-gates]]) |
 | `just gate <id>` | run one fleet member by exact id or unique prefix (`just gate go-wm-default`) |
 | `just gates <pattern>` | run every member whose id contains the substring |
@@ -139,7 +139,7 @@ registers it everywhere with zero list edits.
 | `just verify-coordination` / `test-coordination` | the claim/Touches gate and its offline fixtures |
 | `just claim` / `claim-card` | file an ad-hoc claim, or claim an existing card issue in place |
 | `just new-agent` / `resume-agent` / `drop-agent` / `list-agents` | per-agent worktree lifecycle |
-| `just inventory-gates` | regenerate/`--check` the gate-tooling inventory report |
+| `just inventory-gates` | run the spec-order + warm-census guards (`--check` accepted) |
 
 <Aside kind="warning">
 

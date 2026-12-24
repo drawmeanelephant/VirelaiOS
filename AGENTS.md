@@ -69,8 +69,6 @@ destructive actions.
   (`tools/gate/SPEC.md` format) — never a new `tools/verify-*.sh` script.
 - Extend an existing spec when it already covers the change. The fleet is
   discovered, not listed (`tools/gate/fleet.sh`); adding a spec registers it.
-- Generated `docs/gate-fleet-inventory.md` is exempt from the coordination
-  gate and **must not appear in a spec or script PR**.
 - **Class-B gates are allowed and required on this machine** (owner ruling
   2026-12-07): `just gate <id>`, `just gates`, and `just verify-vz` boot the
   in-repo Swift VMRunner on Virtualization.framework — the product under test,
@@ -100,8 +98,9 @@ Claims are GitHub issues — no coordination files live in the repo.
   (agent + backticked branch); a comma-separated `Touches` bullet of every
   path/glob you will edit; optional `Status: ⛔` when blocked.
 - **One editor per file** — the gate fails on overlapping `Touches` between
-  ACTIVE claims on different branches. Generated artifacts
-  (`docs/gate-fleet-inventory.md`) are exempt and must not be in the PR.
+  ACTIVE claims on different branches. Generated artifacts listed in
+  `is_generated` (`tools/status/verify-issue-coordination.sh`) are exempt
+  from the overlap check.
 - Progress lives in appended issue comments (never rewrite earlier ones);
   close with a final evidence comment. Blocked = comment plus `Status: ⛔` (or
   close).

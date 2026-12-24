@@ -66,10 +66,8 @@ exact id or unique prefix, `just gates <pattern>` runs every member whose id
 contains the substring, `just gate-list` prints the same `kind ⇥ id` table
 the CI shards consume, and `just verify-vz` runs the whole fleet
 sequentially. Dropping a `*.spec` file into the dir registers it in all of
-these with zero list edits. The generated
-`docs/gate-fleet-inventory.md` is a local snapshot of that discovery —
-exempt from the [[claims|coordination gate]], and never to be committed in
-a spec PR.
+these with zero list edits. There is no tracked inventory snapshot;
+`bash tools/gate/fleet.sh list` prints the live discovery.
 
 ## How a gate proves things
 

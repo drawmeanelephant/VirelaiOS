@@ -105,4 +105,5 @@ every work/memory limit remain unchanged.
 
 All large sources, reference PPM/BGRA, host products and detailed checks stay
 under ignored `artifacts/m89-acceptance/`. Standard gate evidence uses ignored
-`artifacts/live-pdf-raster-*`. Never commit the fleet-inventory snapshot.
+`artifacts/live-pdf-raster-*`. The fleet is discovered live by
+`tools/gate/fleet.sh`; there is no tracked inventory snapshot.

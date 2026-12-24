@@ -64,11 +64,8 @@ current number, because a hard-coded count would rot on the next spec.
 
 One discovery feeds every consumer with zero list edits: `just gate <id>`,
 `just gates <pattern>` (substring match), `just verify-vz` (the whole fleet),
-the `.github/workflows/vz-gates.yml` CI shards, and the generated
-[`docs/gate-fleet-inventory.md`](https://github.com/drawmeanelephant/VirelaiOS/blob/main/docs/gate-fleet-inventory.md)
-snapshot. The inventory is a rendering, not a registry — it is exempt from
-the coordination gate precisely because parallel PRs kept colliding on it,
-and it must never appear in a spec PR.
+and the `.github/workflows/vz-gates.yml` CI shards. There is no tracked
+inventory snapshot; `bash tools/gate/fleet.sh list` prints the live list.
 
 <Aside kind="warning">
 

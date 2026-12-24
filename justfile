@@ -2,8 +2,8 @@
 # Requires: just (https://github.com/casey/just)
 # All recipes simply delegate to the Zig build system.
 #
-# Verification classes (definitions: docs/gate-inventory.md; the generated
-# fleet inventory: docs/gate-fleet-inventory.md — M40 GF5):
+# Verification classes (definitions: docs/gate-inventory.md; the class-B
+# fleet is discovered live by tools/gate/fleet.sh):
 #   A — portable / build CI. Deterministic, no Apple silicon, no VZ VM.
 #       This is exactly what GitHub CI proves. `just verify-portable` runs
 #       the same set locally (`just verify` is a legacy alias).
@@ -261,10 +261,9 @@ registry *ARGS:
 reconcile-generated:
     python3 tools/reconcile-generated.py
 
-# Regenerate (default) or verify (--check: fail on drift) the machine-generated
-# gate fleet inventory (M40 GF1, issue #934 — docs/gate-fleet-inventory.md).
-# The check is the registration guard: every added/removed/renamed script
-# under tools/ must ship with a regenerated report.
+# Run the gate-fleet guards (spec-order + warm-census self-tests; `--check`
+# is accepted for compatibility). The generated inventory snapshot was
+# removed (#4281); the fleet is discovered live by tools/gate/fleet.sh.
 [positional-arguments]
 inventory-gates *ARGS:
     #!/usr/bin/env bash

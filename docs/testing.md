@@ -3,9 +3,8 @@
 > For the current state of each verification gate (pass/fail/blocked), see
 > [`docs/status.md`](status.md). This file is the sequence and policy. The
 > A/B/C/D classification is defined in
-> [`docs/gate-inventory.md`](gate-inventory.md); the single generated
-> inventory of every gate is
-> [`docs/gate-fleet-inventory.md`](gate-fleet-inventory.md).
+> [`docs/gate-inventory.md`](gate-inventory.md); the class-B fleet is
+> discovered live by `tools/gate/fleet.sh`.
 >
 > Milestone-era verification narratives and the old Results log are archived in
 > [`docs/archive/testing-milestones.md`](archive/testing-milestones.md).
@@ -193,24 +192,14 @@ check at all: it passes for the author's shell and fails for everyone else's.
 That is how the gate-fleet inventory drifted (issue #1177 — the tracked
 render was the *byte* truncation under `LC_ALL=C` and the *character*
 truncation under a UTF-8 locale, so `main` passed under UTF-8 and failed
-under `C` with no workflow noticing). The rules that came out of it:
+under `C` with no workflow noticing). The generated snapshot was later
+removed (#4281), but the rules that came out of it still bind:
 
-- **Generated inventory bytes must not depend on the shell locale.**
-  `tools/inventory-gates.sh` pins `LC_ALL=C` for the render, truncates
-  headers in UTF-8 **characters** rather than bytes, and `--check` renders
-  a second copy under `en_US.UTF-8` and fails when the two disagree — so a
-  locale-sensitive operation cannot creep back in. The tracked
-  `docs/gate-fleet-inventory.md` is a snapshot, not a PR artifact:
-  `--check` does not require it to match, because that made every spec PR
-  conflict on the same generated table.
-  (Reachability, observed 2026-09-29: 101 of the 249
-  `tools/gate/specs/*.spec` files contain non-ASCII; **8** of their
-  first-line headers do — `go-wm-hid`, `go-wm-tabs`, `live-desktop`,
-  `live-desktop-typing`, `live-devcons`, `live-m21-persist-title-orphan`,
-  `live-user-fs`, `live-wm1`. The drift that
-  motivated the rule was narrower: of the headers present then, only
-  `live-m21-persist-title-orphan` (em dash) crossed its truncation
-  boundary, which is why exactly one row differed.)
+- **Locale-sensitive output must not depend on the shell locale.**
+  `tools/inventory-gates.sh` pins `LC_ALL=C` for the whole run, and its
+  warm-census self-test renders the pass fixtures under `en_US.UTF-8` and
+  fails when the two disagree — so a locale-sensitive operation cannot
+  creep back in.
 - **Pin `LC_ALL=C` wherever the output is compared, committed, or used to
   name an artifact.** `cut -c`, `printf '%.Ns'` and bash `${v:0:N}` count
   bytes or characters depending on the locale, and `sort`/`uniq` collation
@@ -749,14 +738,13 @@ not work with 0.17.0 (maker/configurer split) — known issue, do not file.
 > interactive serial-takeover gate `zig build run` needs a TTY and is run
 > with `just run`). CI does not shard this list: `.github/workflows/vz-gates.yml`
 > is a not-enforced placeholder until an Apple silicon runner is registered
-> (then the fleet shards onto it per `docs/vz-runner.md`). The class-D diagnostics run individually per claim. See
-> [`docs/gate-fleet-inventory.md`](gate-fleet-inventory.md) for the full
-> per-member table.
+> (then the fleet shards onto it per `docs/vz-runner.md`). The class-D diagnostics run individually per claim. Run
+> `bash tools/gate/fleet.sh list` for the full per-member table.
 >
 > **Permanent rule (M40 GF6, issue #931):** new gates are specs under
 > `tools/gate/specs/` — never new `tools/verify-*.sh` scripts (rejected in
-> review); the generated inventory fails CI (`--check`) on any unregistered
-> gate. Full-fleet reference wall time: 10,052 s serial (185 members, M40
+> review); `tools/gate/fleet.sh` discovers them with zero list edits.
+> Full-fleet reference wall time: 10,052 s serial (185 members, M40
 > GF6 reference host, 2026-09-06).
 >
 > Every selected or whole-fleet run writes a run-scoped gitignored
@@ -850,18 +838,14 @@ it are load-bearing rather than incidental:
   review.
 - **The spec dir is the single source of truth.** `tools/gate/fleet.sh`
   discovers the class-B fleet (specs + the four legacy class-B scripts);
-  the `just gate`/`just gates`/`just verify-vz` recipes, the
-  `vz-gates.yml` CI shards, and the fleet section of
-  `docs/gate-fleet-inventory.md` are all derived from that discovery —
+  the `just gate`/`just gates`/`just verify-vz` recipes and the
+  `vz-gates.yml` CI shards are all derived from that discovery —
   adding a spec registers it everywhere with zero list edits.
-- **The fleet inventory is generated, not written:**
-  `bash tools/inventory-gates.sh` rewrites `docs/gate-fleet-inventory.md`
-  (also `just inventory-gates`) as a local snapshot. Do not commit that
-  file in a spec or script PR — GitHub then blocks parallel merges on a
-  generated table. `just inventory-gates --check` (class A / CI) enforces
-  spec-order and locale invariance; it does not require the snapshot to
-  match. Adding a spec under `tools/gate/specs/` registers it via
-  `tools/gate/fleet.sh` with zero list edits.
+- **The fleet is discovered live, not written:** there is no generated
+  inventory snapshot to commit. `just inventory-gates --check` (class A /
+  CI) enforces spec-order and the warm-census self-tests. Adding a spec
+  under `tools/gate/specs/` registers it via `tools/gate/fleet.sh` with
+  zero list edits.
   `tools/lint-workflows.sh` asserts that `verify-portable` purely composes
   the two lane recipes and that every command of `verify-portable-core` and
   `verify-portable-swift` appears in `.github/workflows/ci.yml`, so a
