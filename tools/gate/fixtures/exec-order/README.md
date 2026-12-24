@@ -1,7 +1,7 @@
 # exec-order guard fixtures (claim #1193)
 
 Not gates. `tools/gate/fleet.sh` discovers `tools/gate/specs/*.spec`, so nothing
-here enters the fleet, the inventory, CI shards, or any `just gate` recipe —
+here enters the fleet, CI shards, or any `just gate` recipe —
 these files are parsed as text and never executed.
 
 They are the self-test for the spec-order guard in `tools/inventory-gates.sh`,

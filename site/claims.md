@@ -43,9 +43,10 @@ bullet per line:
 coordination gate — `bash tools/status/verify-issue-coordination.sh`, also
 `just verify-coordination` and a CI step — reads the open claims via `gh`
 and *fails* when two claims from different branches declare overlapping
-touches. Generated artifacts (the gate-fleet inventory snapshot) are exempt:
-they re-render mechanically and merge sequentially, so declaring one never
-holds the file. A `Status: ⛔` claim is excluded from the overlap check —
+touches. Generated artifacts listed in `is_generated` (for example
+`docs/component-registry.md`) are exempt: they re-render mechanically and
+merge sequentially, so declaring one never holds the file. A `Status: ⛔`
+claim is excluded from the overlap check —
 blocked is not editing.
 
 ## Heartbeats and staleness

@@ -59,7 +59,7 @@ just gate-list         # print the discovered fleet
 Class A is `zig fmt --check`, the parallel `zig build test` unit suites,
 the byte-identical `virelai>` transcript, `zig build` + `image` +
 `inspect`, `swift build` + `swift test`, the Go package tests, the context
-snapshot, the coordination gate, and the inventory/lint checks — the same
+snapshot, the coordination gate, and the guard/lint checks — the same
 list `just verify-portable` runs, line for line, in the `justfile`.
 
 Class B is different in kind: each gate boots a real
@@ -89,8 +89,7 @@ Two standing rules:
 - **Adding the spec file is the whole registration.** The fleet is
   discovered, not listed — `tools/gate/fleet.sh` picks up every file in
   `tools/gate/specs/` into `verify-vz`, `just gate`, and the CI shards
-  with zero list edits. The generated `docs/gate-fleet-inventory.md`
-  snapshot must *not* ride along in the PR.
+  with zero list edits. There is no tracked inventory snapshot to update.
 
 What a gate produces is its evidence: `artifacts/NAME-report.txt`,
 per-run serial logs and run files, plus any copied receipts — committed

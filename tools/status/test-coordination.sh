@@ -101,16 +101,6 @@ jq -s '.' \
     > "$TMP/fixture.json"
 run_case "prefix-glob overlap fails" 1
 
-# --- case 5b: generated artifact overlap across branches -> PASS ------------
-# The generated inventory is re-rendered mechanically; two claims declaring
-# it must NOT false-conflict (the recurring docs/gate-fleet-inventory.md bug).
-
-jq -s '.' \
-    <(claim_json 511 "agent/a/one" "2026-09-02T00:00:00Z" "docs/gate-fleet-inventory.md, kernel/src/a.zig") \
-    <(claim_json 512 "agent/b/two" "2026-09-02T00:00:00Z" "docs/gate-fleet-inventory.md, user/src/b.zig") \
-    > "$TMP/fixture.json"
-run_case "generated inventory overlap across branches is exempt" 0
-
 # --- case 5b2: the generated registry aggregate is exempt too -> PASS -------
 # docs/component-registry.md compiles from docs/registry/*.md (issue
 # #3676); claims declare the fragment, so the aggregate must not conflict.
@@ -147,8 +137,8 @@ run_case "spec-lint baseline overlap across branches is exempt" 0
 # --- case 5c: the exemption does not mask a real overlap -> FAIL ------------
 
 jq -s '.' \
-    <(claim_json 521 "agent/a/one" "2026-09-02T00:00:00Z" "docs/gate-fleet-inventory.md, kernel/src/monitor.zig") \
-    <(claim_json 522 "agent/b/two" "2026-09-02T00:00:00Z" "docs/gate-fleet-inventory.md, kernel/src/monitor.zig") \
+    <(claim_json 521 "agent/a/one" "2026-09-02T00:00:00Z" "docs/component-registry.md, kernel/src/monitor.zig") \
+    <(claim_json 522 "agent/b/two" "2026-09-02T00:00:00Z" "docs/component-registry.md, kernel/src/monitor.zig") \
     > "$TMP/fixture.json"
 rc=0
 out="$(bash "$GATE" --issues-json "$TMP/fixture.json" 2>&1)" || rc=$?

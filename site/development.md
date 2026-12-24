@@ -66,8 +66,8 @@ Before opening a PR, run `just verify-coordination`
 issues through `gh` and fails when two active claims from *different*
 branches declare overlapping `Touches` — one editor per file at a time.
 It runs in CI too, and `just test-coordination` exercises the tooling
-offline. Generated artifacts like `docs/gate-fleet-inventory.md` are
-exempt — and must never appear in a spec or script PR.
+offline. Generated artifacts listed in `is_generated` (for example
+`docs/component-registry.md`) are exempt from the overlap check.
 
 ## The evidence bar
 

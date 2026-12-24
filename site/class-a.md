@@ -94,8 +94,7 @@ python3 tools/test-timing.py finish
   declaring overlapping `Touches` fail the build.
 - **`inventory-gates.sh --check`** — the class-B fleet is discovered, not
   listed: this enforces spec-order, locale invariance, and the spec-shape
-  guards (the `exec`-ordering and warm-census declaration parsers), not
-  byte-equality with the generated snapshot.
+  guards (the `exec`-ordering and warm-census declaration parsers).
 - **`lint-workflows.sh`** — a pinned actionlint over `.github/workflows/`:
   trigger/expression typos fail in CI instead of surfacing only when a
   workflow runs for real; it also keeps `verify-portable` and the CI

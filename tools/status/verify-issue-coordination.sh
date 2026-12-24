@@ -21,9 +21,8 @@
 #      fail the gate (one editor per file). ⛔ blocked claims are skipped.
 #      GENERATED artifacts (machine-rendered; see `is_generated`) are exempt:
 #      they are re-rendered mechanically and merge sequentially, so
-#      declaring one never holds the file and never conflicts (the recurring
-#      `docs/gate-fleet-inventory.md` false failure). Extend the list when a
-#      new generated file is tracked.
+#      declaring one never holds the file and never conflicts. Extend the
+#      list when a new generated file is tracked.
 #   3. Claims with no comment/edit for STALE_DAYS (default 14) draw a
 #      warning — comment on the issue (or close it) to show life.
 #
@@ -83,7 +82,6 @@ STALE_DAYS="${STALE_DAYS:-14}"
 # Add a line per newly tracked generated file.
 is_generated() {
     case "$1" in
-        docs/gate-fleet-inventory.md) return 0 ;;
         docs/component-registry.md) return 0 ;; # compiled from docs/registry/*.md (issue #3676)
         site/components.md) return 0 ;; # generated registry region re-rendered by tools/render-component-site.py; the freshness check forces every registry-touching branch to rewrite it (issue #4152)
         site/apps/index.md) return 0 ;; # wholly generated app-page index, same renderer (issue #4152)

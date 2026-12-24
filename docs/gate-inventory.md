@@ -1,10 +1,9 @@
 # VirelaiOS verification gate classes
 
 > This file defines the A/B/C/D classification and the evidence policy.
-> It is **not** an inventory: since M40 GF5 (issue #940) the single gate
-> inventory is the generated
-> [`gate-fleet-inventory.md`](gate-fleet-inventory.md) — the class-B fleet
-> section there is exactly what `just gate-list` prints and what the
+> It is **not** an inventory: since M40 GF5 (issue #940) the class-B fleet
+> is discovered live from `tools/gate/specs/` by `tools/gate/fleet.sh` —
+> the same list `just gate-list` prints and the
 > `.github/workflows/vz-gates.yml` CI shards consume. Per-gate pass/fail
 > status lives in [`docs/status.md`](status.md); historical per-gate
 > evidence paragraphs and claim numbers live in
@@ -31,15 +30,15 @@
 
 ## Where every gate is registered
 
-One source of truth, three generated views — none hand-edited:
+One source of truth, discovered live — no generated snapshot:
 
-| What | Where | Regenerate / check |
+| What | Where | Check |
 |---|---|---|
-| Class-B fleet (specs + legacy scripts) | `docs/gate-fleet-inventory.md` snapshot (do not commit in a spec PR) | `just inventory-gates` locally; `--check` is spec-order + locale |
-| Class-A + top-level script rows | same snapshot | same |
-| CI shard input | `bash tools/gate/fleet.sh list` | derived from `tools/gate/specs/` live |
+| Class-B fleet (specs + legacy scripts) | `bash tools/gate/fleet.sh list` | derived from `tools/gate/specs/` live |
+| CI shard input | same | derived from `tools/gate/specs/` live |
+| Spec-order + warm-census guards | `bash tools/inventory-gates.sh --check` | class A / CI |
 
 Run one class-B gate with `just gate <id>`, a pattern group with
 `just gates <pattern>`, the whole fleet with `just verify-vz`. Adding a
 spec under `tools/gate/specs/` registers it in all of the above with zero
-list edits (the `--check` guard fails until the report is regenerated).
+list edits.

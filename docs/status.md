@@ -54,8 +54,8 @@ every closed card into context.
 ## Gate status
 
 > Gate classes are defined in [`docs/gate-inventory.md`](gate-inventory.md).
-> The class-B fleet is discovered from `tools/gate/specs/`; the generated
-> inventory is [`gate-fleet-inventory.md`](gate-fleet-inventory.md). Per-gate
+> The class-B fleet is discovered from `tools/gate/specs/` by
+> `tools/gate/fleet.sh`. Per-gate
 > evidence lives in CI and local `artifacts/`; do not commit logs.
 
 | Gate | Command | Result |
@@ -109,6 +109,6 @@ The binding rules are in [`AGENTS.md`](../AGENTS.md). The short version:
 - [`testing.md`](testing.md) — verification sequence and evidence policy.
 - [`hardware-contract.md`](hardware-contract.md) — hardware facts and assumptions.
 - [`architecture.md`](architecture.md) — components and data flow.
-- [`gate-inventory.md`](gate-inventory.md) · [`gate-fleet-inventory.md`](gate-fleet-inventory.md) — gate classes and generated fleet inventory.
+- [`gate-inventory.md`](gate-inventory.md) — gate classes and fleet discovery.
 - [`archive/`](archive/) — era digest, evidence bundles, frozen designs, lore.
 - Live claims: `gh issue list --label claim --state open`.
