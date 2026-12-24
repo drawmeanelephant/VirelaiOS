@@ -274,7 +274,7 @@ inventory-gates *ARGS:
 lint-workflows:
     bash tools/lint-workflows.sh
 
-# Test the coordination tooling itself (class A — offline fixtures for the issue gate + staleness sweep + real-time unlabel guard)
+# Test the coordination tooling itself (class A — offline fixtures for the issue gate and interface-review lane)
 test-coordination:
     bash tools/status/test-coordination.sh
 
@@ -286,10 +286,6 @@ claim-card ISSUE *ARGS:
     #!/usr/bin/env bash
     bash tools/status/claim-card.sh "$@"
 
-# Rehearse the real-time claim:stale removal path end to end (live: creates + closes a throwaway claim issue; REHEARSAL_MODE=local forces the in-process guard run)
-rehearse-unlabel:
-    bash tools/status/rehearse-unlabel.sh
-
 # One interface-review pass over the app audits in docs/audits/ (issues
 # #3784/#3793): the hourly issue-conveyor invokes this. Picks the stalest
 # unreviewed audit per the lane-state tracker issue, checks the app's face
@@ -297,10 +293,6 @@ rehearse-unlabel:
 # stamps no-drift on the tracker. --dry-run reads live, posts nothing.
 interface-review *ARGS:
     python3 tools/status/interface-review.py {{ARGS}}
-
-# Preview which open claim issues the weekly staleness sweep would warn on (live dry-run)
-sweep-stale-claims:
-    bash tools/status/sweep-stale-claims.sh --dry-run
 
 # For an existing card, prefer `just claim-card <issue>`.
 # Otherwise file an ad-hoc claim (tools/status/new-claim.sh, label `claim`),

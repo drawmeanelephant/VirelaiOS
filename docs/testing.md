@@ -1091,26 +1091,11 @@ not work with 0.17.0 (maker/configurer split) — known issue, do not file.
     tools/status/test-coordination.sh` (also `just test-coordination` and
     CI) — positive/negative offline fixtures for the issue gate's parsing,
     overlap detection (exact + prefix-glob), blocked-claim exclusion,
-    staleness warnings, the empty-tracker case, the weekly staleness sweep
-    (`tools/status/sweep-stale-claims.sh` — detection plus its `claim:stale`
-    label decisions: flag once per stale period, skip already-flagged
-    claims, unlabel on fresh updates), and the real-time unlabel guard
-    (`tools/status/unlabel-guard.sh` — the bot-vs-human decision the
-    event-driven `unlabel-fresh` job runs, exercised against issue_comment /
-    issues webhook payloads: human comments/edits unlabel, while the sweep's
-    own warning comments and bot-driven events never do). All fixtures run
-    in a throwaway sandbox with no network. The GitHub Actions workflow
-    files are also linted with actionlint (`bash tools/lint-workflows.sh`,
-    class A) so trigger/expression typos fail in CI instead of only
-    surfacing when a workflow runs for real. The real-time path can
-    additionally be rehearsed LIVE (manual): `just rehearse-unlabel`, or
-    the `workflow_dispatch` of `.github/workflows/claim-rehearsal.yml`,
-    creates a throwaway claim issue, marks it `claim:stale`, and verifies a
-    real event removes the label before cleaning up. The full event cascade
-    needs a human-scoped actor (a local collaborator's gh login, or the
-    `CLAIM_REHEARSAL_TOKEN` PAT secret in CI — GITHUB_TOKEN events do not
-    spawn further runs); without one the guard's live branch is exercised
-    in-process against the throwaway issue.
+    staleness warnings, the empty-tracker case, and the interface-review
+    lane. All fixtures run in a throwaway sandbox with no network. The
+    GitHub Actions workflow files are also linted with actionlint (`bash
+    tools/lint-workflows.sh`, class A) so trigger/expression typos fail in
+    CI instead of only surfacing when a workflow runs for real.
 18. Run the live RX / transcript gate (class B, claim 6684):
     `just gate live-transcript` (`tools/gate/specs/live-transcript.spec`) —
     boots the production image, forwards

@@ -99,8 +99,8 @@ font set, and `WALLPAPER.QOI`.
   `vgate.sh` (the executor), `fleet.sh` (discovery + runner),
   `bench/` (the benchmark corpus + budgets).
 - `tools/status/` — the claims surface: `new-claim.sh`, `claim-card.sh`,
-  `verify-issue-coordination.sh`, `test-coordination.sh`, the staleness
-  sweep and unlabel rehearsal.
+  `verify-issue-coordination.sh`, `test-coordination.sh`, and
+  `interface-review.py`.
 - `tools/go/` — the `GOOS=virelai` fork machinery: `apply.sh` +
   `overlay/`, and one `build-*.sh` per shipped Go ELF.
 - `tools/zig/` — the pinned Zig SDK: `lock.json` + `sdk.py`.
