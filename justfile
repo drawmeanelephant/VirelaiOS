@@ -34,23 +34,21 @@ verify-portable: verify-portable-core verify-portable-swift
 # Homebrew, no Apple-only tools in this path). This is exactly what the CI
 # ubuntu-latest job executes.
 verify-portable-core:
-    python3 tools/test-timing.py init
     zig fmt --check boot/src/*.zig kernel/src/*.zig user/src/*.zig build.zig
-    python3 tools/test-timing.py run timing-reporter -- python3 -m unittest discover -s tools/tests -p test_test_timing.py
-    python3 tools/test-timing.py run registry -- python3 -m unittest discover -s tools/tests -p test_component_registry.py
-    python3 tools/test-timing.py run app-refresh -- python3 -m unittest discover -s tools/tests -p test_app_refresh.py
-    python3 tools/test-timing.py run status-compact -- python3 -m unittest discover -s tools/tests -p test_status_compact.py
-    python3 tools/test-timing.py run fleet-report -- python3 -m unittest discover -s tools/tests -p 'test_fleet_*.py'
-    python3 tools/test-timing.py run port-guard -- python3 tools/lib/test-port_guard.py
-    python3 tools/test-timing.py run zig-unit -- bash tools/verify-unit-tests.sh
-    python3 tools/test-timing.py run console-transcript -- zig build test-console
+    python3 -m unittest discover -s tools/tests -p test_component_registry.py
+    python3 -m unittest discover -s tools/tests -p test_app_refresh.py
+    python3 -m unittest discover -s tools/tests -p test_status_compact.py
+    python3 -m unittest discover -s tools/tests -p 'test_fleet_*.py'
+    python3 tools/lib/test-port_guard.py
+    bash tools/verify-unit-tests.sh
+    zig build test-console
     zig build
     zig build image
     zig build inspect
-    python3 tools/test-timing.py run go-user -- go -C user/go test -count=1 ./...
-    python3 tools/test-timing.py run go-vlfs -- go -C tools/go/vlfs test -count=1 ./...
+    go -C user/go test -count=1 ./...
+    go -C tools/go/vlfs test -count=1 ./...
     bash tools/status/verify-issue-coordination.sh
-    python3 tools/test-timing.py run coordination -- bash tools/status/test-coordination.sh
+    bash tools/status/test-coordination.sh
     bash tools/inventory-gates.sh --check
     bash tools/lint-workflows.sh
     bash tools/verify-mmu-debt.sh
@@ -58,17 +56,12 @@ verify-portable-core:
     bash tools/verify-ttf-fonts.sh
     bash tools/verify-mutations.sh
     bash tools/verify-bss-budget.sh
-    python3 tools/test-timing.py run gate-runner -- bash tools/gate/test-gate-run.sh
-    python3 tools/test-timing.py run benchmark-checker -- python3 tools/gate/bench-check.py
-    python3 tools/test-timing.py run guest-elf -- bash tools/go/test-ensure-guest-elf.sh
-    python3 tools/test-timing.py finish
+    bash tools/gate/test-gate-run.sh
+    python3 tools/gate/bench-check.py
+    bash tools/go/test-ensure-guest-elf.sh
 
 # The macOS class-A lane builds the host launcher. The M34 parity script
 # runs the full Swift suite (including S1–S10) before the Zig checks.
-#
-# `swift test` runs unwrapped on purpose: the test-timing report is owned
-# by the core lane's init/finish — a `run` before `init` fails outright,
-# and an `init` here would erase the core suites under `just verify-portable`.
 verify-portable-swift:
     swift build --package-path host/vm-runner
     bash tools/verify-vf-class-a.sh
