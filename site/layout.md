@@ -119,7 +119,7 @@ captures, the WASM/virelai-probe contract tests.
 a compact table, not a changelog), `testing.md` (policy + classes),
 `hardware-contract.md` (observed vs inferred), `gate-inventory.md` +
 the generated `gate-fleet-inventory.md`, `decisions/` (the ADR set —
-sixty-one and counting), `TEAMS.md` (ownership convention), `app-authoring.md`
+sixty-one and counting), `app-authoring.md`
 (the empty-app-to-staged-ELF path), the retired `march-m*.md` trackers,
 and `archive/` (closed-milestone detail, frozen designs).
 

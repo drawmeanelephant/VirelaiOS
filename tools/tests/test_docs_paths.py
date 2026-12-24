@@ -1,9 +1,8 @@
 """Every backticked repo path in the docs below must exist (M139d, #2782;
 M157d #2937 added docs/app-authoring.md and the gate-spec check).
 
-TEAMS.md is the ownership map agents use to stay out of each other's way —
-a row naming a deleted file silently routes claims at ghosts — and the
-authoring guide's adopter links rot the same way, so both docs are held to
+A doc naming a deleted file silently routes readers at ghosts, and the
+authoring guide's adopter links rot the same way, so the docs are held to
 the same rule. This test extracts backticked tokens that look like repo
 paths and asserts each one resolves — directories, files, and glob
 patterns alike — and separately resolves every cited
@@ -17,7 +16,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-DOCS = ["docs/TEAMS.md", "docs/app-authoring.md", "docs/app-refresh.md",
+DOCS = ["docs/app-authoring.md", "docs/app-refresh.md",
         "docs/component-registry.md"]
 
 BACKTICK = re.compile(r"`([^`\n]+)`")
