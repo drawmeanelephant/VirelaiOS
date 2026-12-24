@@ -29,6 +29,9 @@ What still lives here as files, and why:
 - **`gate-inventory-detail.md`, `hardware-contract-detail.md`** — frozen
   verbatim detail spills of the live `docs/gate-inventory.md` /
   `docs/hardware-contract.md`.
+- **`testing-milestones.md`** — milestone-era verification narratives and
+  the old Results log moved out of [`docs/testing.md`](../testing.md); the
+  live specs and `docs/status.md` are the current sources.
 - **`calm-lavoisier-memorial.md`, `dipshitos-name.md`** — project lore.
 
 Everything here is history, not active plans: do not feed these files to
