@@ -420,3 +420,147 @@ stream is not a live post-restore peer (`vsock-ctl: reply timeout`,
 `suspend: io_error`), so the probe explicitly disarms and re-arms input
 before the second scanout chord. This is exact guest-observed evidence, not
 a host-side screenshot inference or a fallback claim.
+
+## Results log (as verified on the development host)
+
+> Current pass/fail/blocked state lives in [`docs/status.md`](../status.md);
+> this log is the dated historical record, kept because it is labeled.
+
+- [x] `zig build` compiles `BOOTAA64.EFI` (PE32+ EFI application, AArch64)
+- [x] `zig build inspect` reports a valid AArch64 PE/COFF EFI application
+- [x] `zig build image` creates a GPT+FAT32 image with `EFI/BOOT/BOOTAA64.EFI`
+- [x] Virtualization.framework boot executed the guest (observed via
+      `\BOOTED.TXT` on the ESP)
+- [x] Milestone one remains covered by the historical evidence in
+      `artifacts/m1-fix-run{1,2,3}.txt`.
+- [x] Milestone two VZ serial/MMU takeover gate: **PASS 2026-08-08 (claim
+      1517)** — `zig build run` puts the banner, memory-map print, and
+      `kernel terminal state` in `vm-serial.log` (post-MMU virtio TX
+      fixed: T0SZ=16 + TLBI at the switch). Historical path (pre-fix):
+      the gate was **not passed** and the blocker was isolated. Every
+      directly observed Apple M4 / macOS 27
+      run produced no banner, map print, probe log, or terminal
+      marker in `vm-serial.log`; no `RC.TXT` is produced (good path,
+      expected). The early-post-exit-crash hypothesis is **closed**: claim
+      0009's NVRAM ladder showed the death was in the MMU-takeover window
+      (`M2_MAPD!`), and claim 0010 (2026-08-07) root-caused and fixed it —
+      the MMU takeover now **completes** on VZ (ladder reaches `M2_MMUP!`)
+      and the serial probe runs to completion, selecting no device in the
+      declared windows (`M2_SERIA`; claim 0013 later decoded those windows
+      as Apple's efivars store + an internal debug UART and found the real
+      console is a virtio-pci device outside them). The post-MMU access
+      blocker (claims 0018/0020) was root-caused by claims 6460/7896
+      (translation start-level mismatch + stale-TLB crutch) and fixed in
+      production by claim 1517 (T0SZ=16 + TLBI at the switch); the serial
+      gate now passes.
+      Evidence: `artifacts/m2-mmu-takeover-gate.txt`, `artifacts/m2-firmware-regs.txt`,
+      `artifacts/m2-table-walk.txt`, `artifacts/m2-mmu-bisect-tlbi.txt`.
+      The console device itself is observed (claim 0013); its register
+      layout stays `[inferred]` where RX is concerned until the RX path is
+      driven.
+- [x] Milestone two marker fallback gate (gate work item 3, claims
+      0009/0010): **passing** (2026-08-07). Claim 0009's ladder
+      discriminated the serial gate: every run ended at `M2_MAPD!` — the
+      identity map was built but the post-install `M2_MMUP!` stage never
+      appeared, so the kernel died in the MMU-takeover window and never
+      reached the serial probe. Claim 0010 then **root-caused and fixed
+      it**: the ladder now runs `M2_MAPD! → M2_MMUP! → M2_SERIA` — the MMU
+      switch completes on VZ and the serial probe runs to completion,
+      finding no device in the declared windows (later decoded as Apple's
+      efivars store + an internal debug UART — claim 0013 — which also
+      found the real console is a virtio-pci device outside them;
+      evidence: `artifacts/m2-mmu-takeover-gate.txt`,
+      `artifacts/m2-firmware-regs.txt`, `artifacts/m2-table-walk.txt`,
+      `artifacts/m2-mmu-bisect-tlbi.txt`). The VZ serial gate's historical
+      blocker (post-MMU access to the virtio-pci console transport) is
+      resolved by claim 1517 (T0SZ=16 + TLBI at the switch); the gate now
+      passes.
+- [x] Milestone two bad-handoff failure gate: **passing** (fixed 2026-08-06,
+      `agent/buffy/m2-badhandoff-fix`). Root cause was the naked `_start`
+      shim's `bl kernel_main` overwriting the link register without
+      saving/restoring the loader's `x30`, so the shim's final `ret` looped
+      forever and the kernel never returned. After the two-instruction fix,
+      `verify-bad-handoff.sh` exits 0 and `RC.TXT` shows
+      `kernel_rc=0x0000000000000002`. Evidence:
+      `artifacts/m2-badhandoff-fix-{before,after,gates,goodpath}.txt`.
+- [x] M1.5 live RX / transcript gate (class B, claim 6684): **passing
+      (2026-08-08)** — `bash tools/verify-live-transcript.sh` (now `just gate
+      live-transcript`) boots the
+      production image, forwards scripted keystrokes (`help`/`version`/
+      `mem`/`echo rx-live-ok`) into the guest's polled virtio receive
+      queue after the takeover terminal state, and asserts the live
+      `virelai>` transcript in `vm-serial.log` — banner, echoed keystrokes,
+      `available commands:`, `virelai-kernel` version output, `mem:` map
+      summary, and the `rx-live-ok` echo reply. 3/3 boots, byte-identical
+      4421-byte transcripts. Evidence: `artifacts/live-transcript-*`
+      (`live-transcript-gate.txt`, `live-transcript-report.txt`,
+      `live-transcript-run-<NN>.txt`, `live-transcript-serial-<NN>.log`).- [x] M1.5 live FAT32 storage gate (class B, claims 3475/6420): **passing
+      (2026-08-09, upgraded to the real FAT driver by claim
+      6420)** — `bash tools/verify-live-fs.sh` (the script and the writable
+      FAT path were both retired with M34 HF6 — `live-fs` gates the host
+      share today) boots two VMs against the
+      SAME disk image: run A (fresh image) drives `write hello.txt hello
+      world` + `ls` + `cat hello.txt` and asserts the write-ok reply
+      ("persisted .. bytes to FAT on the ESP"), the live volume listing
+      (`EFI/`, `KERNEL.BIN`, `BOOTED.TXT`, `MEMMAP.TXT`, `LOADER.TXT`),
+      `hello.txt` listed `[esp]`, and the cat reply; run B (fresh boot,
+      same image) still lists `HELLO.TXT [esp]` (the FAT 8.3 short name)
+      and prints the content — the file persisted through reboot **on the
+      disk itself** via the virtio-blk transport (claim 3475's NVRAM
+      persistence medium is replaced). 1/1 pair. Evidence:
+      `artifacts/live-fs-*` (`live-fs-gate.txt`, `live-fs-report.txt`,
+      `live-fs-run-<A|B>-<NN>.txt`, `live-fs-serial-<A|B>-<NN>.log`).
+
+- [x] Milestone-three live gates (class B, claims 9187/5275/8215/3594/6120/
+      5804/6729/6783/3200): **passing 2026-08-09/10** — live timer IRQ
+      (claim 9187, 3/3, real periodic CNTP PPI 30 into the claim-9746 EL1
+      IRQ vector), live tasks (claim 5275, tick-driven round-robin across
+      real context switches), live EL0/SVC boundary (claim 8215, 1/1 —
+      two sequenced pings prove return to EL0), live syscall-table gate
+      (claim 3594, 1/1, exact snapshot `ping=2 write=3 yield=1 exit=1`),
+      live uaccess (claim 6120, 1/1 — `valid=1 fault=1 recovered=1`: a
+      real EL1 data abort during copy-in is recovered to EFAULT without
+      crashing EL1), live address spaces (claim 5804, per-task TTBR0 with
+      EL1-only kernel overlay), live lifecycle (claim 6729, spawn/exit/
+      reap + idle reaper), live ESP exec (claim 6783, `USER.BIN` runs at
+      EL0 from the ESP), and live blocking syscalls (claim 3200,
+      sleep/wakeup in the tick scheduler). Full gate table:
+      `docs/status.md`.
+
+**Post-tag reverify (claim 7873, 2026-08-09):** the complete class A set
+(just verify-portable: fmt, 95 + 110 unit tests, transcript gate, build,
+image, inspect, swift runner build, context, coordination, coordination
+tooling, mmu-debt) and the complete class B set (serial takeover
+`zig build run`, bad-handoff, marker, nvram-console, host-console,
+live-transcript, live-fs, live-timer, live-reboot, live-exceptions) were
+re-run at the **`m1.5-interactive-monitor` tag (`74a51f3`, clean tree)**
+— **all green**. Summary evidence:
+`artifacts/gates-reverify-20260809-m15-tag.txt`.
+
+**Milestone-three close-out reverify (claim 0707, 2026-08-10):** the
+complete class A set (just verify-portable: fmt, unit tests,
+test-console, build, image, inspect, swift runner build, context,
+coordination, coordination tooling, mmu-debt — 11/11) and the complete
+class B VZ set (serial takeover `zig build run`, bad-handoff, marker,
+nvram-console, host-console, live-transcript, live-fs, live-timer,
+live-tasks, live-userspace, live-svc, live-uaccess, live-addrspaces,
+live-lifecycle, live-exec, live-sleep, live-reboot — 17/17) were re-run
+at the milestone-three candidate HEAD `0c119d8` — **all green**; the
+milestone is tagged **`m3-userspace`**. Evidence:
+`artifacts/gates-reverify-20260810-m3-closeout.txt` +
+`artifacts/classB-chunk{1,2,3,4}-m3-closeout.log`.
+
+**Milestone-four close-out reverify (claim 2839, 2026-08-11):** the
+complete class A set (fmt, unit tests, test-console, build, image,
+inspect, swift runner build, context, coordination, coordination tooling,
+mmu-debt — 11/11) and the complete class B VZ set (the full 28-gate
+`verify-vz` aggregate: serial takeover `zig build run`, bad-handoff,
+marker, nvram-console, host-console, live-transcript, live-fs, live-gfs,
+live-timer, live-tasks, live-userspace, live-svc, live-uaccess,
+live-addrspaces, live-lifecycle, live-exec, live-args, live-procs,
+live-concurrent, live-long-lived, live-kill, live-sleep, live-entropy,
+live-reboot, live-ipc, live-procs-syscall, live-scale, live-wait —
+28/28) were re-run at the milestone-four candidate HEAD `9d7e4d5` on a
+clean tree — **all green**; the milestone is tagged **`m4-processes`**.
+Evidence: `artifacts/gates-reverify-20260811-m4-closeout.txt` +
+`artifacts/m4-closeout-classA-1.log` + the per-gate `vz-live-*` logs.
