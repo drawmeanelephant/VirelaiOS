@@ -223,52 +223,6 @@ under `C` with no workflow noticing). The rules that came out of it:
   `tools/probe-pointer-routes.sh`) feed a count or a diagnostic string in
   class C/D gates, never a tracked byte or a compared filename.
 
-## Daily-driver beat (M69a, issue #1528)
-
-`go-dogfood` is the one fixed path that boots the **default** Go seat (no `wm`
-override anywhere) and drives the apps a human would touch. Two boots, one
-beat; every stage is released by the previous stage's own marker, so the serial
-order is the beat order:
-
-| boot | stages | markers, asserted in order |
-|------|--------|----------------------------|
-| 01 | `exec GOSH.ELF`, then `exec NOTE.ELF` | `dogfood: seat` < `dogfood: gosh` < `dogfood: note` < `dogfood: ok` |
-| 02 | `exec GOCALC.ELF`, then `exec WEB.ELF /host/DOGFOOD.HTML` | `dogfood: seat` < `dogfood: calc` < `dogfood: page` < `dogfood: ok` |
-
-- **The markers are guest-owned.** Each is printed by the program it is about
-  — the seat (`seat` after registration *and* the one-seat probe; `ok` at
-  host-done, and only when that boot actually hosted a tab), GOSH / NOTE /
-  GOCALC on their **accepted-declare** path, WEB on the first frame of a
-  laid-out page reaching the scanout. No staged line and no harness echo can
-  produce one, and the spec asserts them at **line start and in order**, with
-  the other half of the beat required to be absent from the run.
-- **The beat remains two boots as a conservative envelope choice.** The seat's
-  *proven* envelope is
-  three Go runtimes — itself plus two clients (M65d / #1442) — so each boot
-  stages two client apps, the shape `go-wm-default` (one) and `go-wm-tabs`
-  (two) already prove. Four live Go runtimes have not been tried; that is an
-  envelope, not a wall, and `#1449` is a different shape (a third *sequential*
-  exec from one EL0 parent, which M70c-S2 measured as unreproduced).
-- **Hosting is pinned by the seat's counter, not by the app markers.** Each
-  app's `dogfood:` line rides the accept-declare ACK, and `gotabwm`'s
-  `applyRPC` acks `applied=1` on that path whether or not a tab opened, so the
-  app cannot tell — the spec therefore asserts `gotabwm: tab open id=` **twice**
-  per boot (the `go-wm-tabs` idiom). `dogfood: ok` is the stronger one: its
-  latch is set by a successful `tabs.OpenTab` alone.
-- **The browser is attached, not declared.** WEB sends WM_RPC kind 5 (attach)
-  rather than kind 8 (declare_fullscreen) so the page keeps the 512x384
-  geometry the `live-web*` gates pin. Attach is also what makes the page
-  visible on this seat: the seat paints the blank desktop only while its strip
-  is empty, and that fill sits above user windows.
-- **Host prerequisites** — build the five guest ELFs first; the spec refuses a
-  missing one by name: `bash tools/go/build-gotabwm.sh`, `build-gosh.sh`,
-  `build-note.sh`, `build-gocalc.sh`, `build-web.sh browser WEB`. The page is
-  the pinned fixture `user/go/browser/testdata/gate-page.html`, staged as
-  `/host/DOGFOOD.HTML` — no new fixture.
-
-M69a's own header used to promise that M69b would hang `--screenshot-after`
-*on* these markers. M69b measured that and it is wrong — see the next section.
-
 ## Screenshot corpus (M69b, issue #1529)
 
 The images the site embeds are captures of **this repository's own boot**,
@@ -357,21 +311,6 @@ the **cacheDisplay** render — the same guest framebuffer, same 2560x1440.
 - The guest's serial log is evidence, not a fixture: it is saved under the
 gitignored `artifacts/`, and the capture is greppable to its marker there
   (`shot-web` appears in the log, and each file's release marker preceding it).
-
-## M221d seated scanout restore evidence
-
-`live-persistence` iteration 1 is the canonical saveable-scanout journey.
-Its profile seeds `SETTINGS.TXT`, `SESSION.TABS`, and `VZRESTORE.WITNESS`;
-the boot explicitly arms `virelai-input/1`, seats GOTABWM on virtio-gpu,
-and injects ctrl-shift-3 over the authenticated vsock-input wire. The seat
-publishes `/host/SHOTS/SHOT-<unix>.png` before suspend and again after
-cross-process `--resume`; the gate validates PNG magic, IHDR, the 1280×720
-shape, the exact restored session witness, and unchanged `/host` + `/disk`
-fixture checksums. The same leg pins the measured vsock boundary: a saved
-stream is not a live post-restore peer (`vsock-ctl: reply timeout`,
-`suspend: io_error`), so the probe explicitly disarms and re-arms input
-before the second scanout chord. This is exact guest-observed evidence, not
-a host-side screenshot inference or a fallback claim.
 
 ## M72c host scanout tape
 
