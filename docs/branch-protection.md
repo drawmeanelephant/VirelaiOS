@@ -132,7 +132,6 @@ When operating multiple AI agents in parallel (e.g. across worktrees `calm-lavoi
    zig build image
    zig build inspect
    swift build --package-path host/vm-runner
-   zig build context
    bash tools/status/verify-issue-coordination.sh
    bash tools/lint-workflows.sh
    ```

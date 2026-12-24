@@ -52,7 +52,7 @@ jobs:
   # --- Class A, portable lane: everything that runs on stock Ubuntu ----
   # `just verify-portable-core` IS the portable half of the class-A gate
   # set (docs/testing.md): formatting, unit tests, transcript mock test,
-  # guest/image builds, inspect, context generation, workflow lint, and
+  # guest/image builds, inspect, workflow lint, and
   # the coordination gates. One step, so CI can never drift from local
   # again. Needs GH_TOKEN: the coordination gate reads the live `claim`
   # issues via `gh`, like it does locally. The Swift lane is the macOS job.

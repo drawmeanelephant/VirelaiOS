@@ -1078,9 +1078,7 @@ not work with 0.17.0 (maker/configurer split) — known issue, do not file.
 > header loaded into RAM) makes the kernel's `adrp`+`add` references read
 > 24 bytes early, so `KERNEL.TXT` is not byte-perfect and the run gate —
 > and therefore CI — fails immediately.
-16. Generate the bounded orientation snapshot: `zig build context` →
-    `artifacts/context.md`.
-17. Verify the multiagent coordination surface (claims as GitHub issues):
+16. Verify the multiagent coordination surface (claims as GitHub issues):
     `bash tools/status/verify-issue-coordination.sh` (also `just
     verify-coordination` and CI). Fetches the open issues labeled `claim`
     via `gh` and fails when two of them from different branches declare
@@ -1089,7 +1087,7 @@ not work with 0.17.0 (maker/configurer split) — known issue, do not file.
     comment/edit for 14+ days draw a warning. The old file-based tracker
     (`docs/claims/` + `docs/logs/`, deterministic IDs, generated indexes,
     the indexes-bot workflow) was deleted 2026-09-03.
-18. Test the coordination tooling itself: `bash
+17. Test the coordination tooling itself: `bash
     tools/status/test-coordination.sh` (also `just test-coordination` and
     CI) — positive/negative offline fixtures for the issue gate's parsing,
     overlap detection (exact + prefix-glob), blocked-claim exclusion,
@@ -1113,7 +1111,7 @@ not work with 0.17.0 (maker/configurer split) — known issue, do not file.
     `CLAIM_REHEARSAL_TOKEN` PAT secret in CI — GITHUB_TOKEN events do not
     spawn further runs); without one the guard's live branch is exercised
     in-process against the throwaway issue.
-19. Run the live RX / transcript gate (class B, claim 6684):
+18. Run the live RX / transcript gate (class B, claim 6684):
     `just gate live-transcript` (`tools/gate/specs/live-transcript.spec`) —
     boots the production image, forwards
     scripted keystrokes (`help`/`version`/`mem`/`echo`) into the guest's
@@ -1307,7 +1305,6 @@ it are load-bearing rather than incidental:
 | `artifacts/efi-vars.bin` | VZ runner | Persisted EFI NVRAM; holds the `VirelaiM2` marker ladder after a marker-gate run |
 | `artifacts/marker-dump.txt` | `zig build marker` / `verify-marker.sh` | Ordered M2_* NVRAM marker ladder (ADR 0004 D4 fallback) |
 | `artifacts/m2-marker-gate.txt` | `verify-marker.sh` | Full marker-gate run log (2026-08-07: ladder ends `M2_MAPD!`) |
-| `artifacts/context.md` | `zig build context` | Bounded orientation snapshot (`--full` writes the explicit archival export to `artifacts/context-full.md`) |
 | `artifacts/fleet-timings/<run-id>/report.json` + `summary.md` (`artifacts/fleet-timings/latest` points at the newest) | `just gate`, `just gates`, `just verify-vz` | Machine-readable fleet selection/verdict timings and the Markdown slowest-first/non-pass tables |
 | `\LOADER.TXT` on the ESP | loader (`zig build run`) | Loader-observed placement and handoff-v2 jump inputs |
 | `\RC.TXT` on the ESP | loader, only after pre-exit failure | Non-zero kernel status for the bad-handoff fixture |

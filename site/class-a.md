@@ -32,7 +32,6 @@ swift build --package-path host/vm-runner
 python3 tools/test-timing.py run swift-host -- swift test --package-path host/vm-runner
 python3 tools/test-timing.py run go-user -- go -C user/go test -count=1 ./...
 python3 tools/test-timing.py run go-vlfs -- go -C tools/go/vlfs test -count=1 ./...
-zig build context
 bash tools/status/verify-issue-coordination.sh
 python3 tools/test-timing.py run coordination -- bash tools/status/test-coordination.sh
 bash tools/inventory-gates.sh --check
@@ -89,9 +88,6 @@ python3 tools/test-timing.py finish
   run): the pure layers of the userland modules plus the host-side
   VLFS tooling (`mkfs.vlfs`, the journal checker) that the class-B specs
   consume.
-- **`zig build context`** — the bounded orientation snapshot: operating rules
-  and current status are embedded, while large references and artifacts are
-  indexed rather than concatenated.
 - **`verify-issue-coordination.sh` + `test-coordination.sh`** — the
   [[claims|coordination gate]] and its offline test harness: open `claim`
   issues are fetched via `gh` and two claims from different branches
