@@ -25,15 +25,17 @@ wm
 exec GOTABWM.ELF
 EOF
 
-# GODEMO execs last, but its strip position is NOT load-bearing: it binds a scanout-sized
-# surface (reflow never refuses its rect) and the journey focuses it by TITLE through the
-# launcher, so the choreography is the same whatever index it opens at.
+# GODEMO execs first: its surface bind is fatal on refusal (the seat's mmap mirror table
+# saturates as the seat heap grows, #3972), while the tabapp binds degrade silently. Its
+# strip position is NOT load-bearing: it binds a scanout-sized surface (reflow never refuses
+# its rect) and the journey focuses it by TITLE through the palette before driving its menu
+# bar, so the choreography is the same whatever index it opens at.
 vgate_file script2.txt <<'EOF'
 dui focus 0
+exec GODEMO.ELF
 exec GOCALC.ELF
 exec NOTE.ELF
 exec GOEDIT.ELF
-exec GODEMO.ELF
 EOF
 
 # It does NOT ride --input-string: those keys travel the cv-input queue routed by kernel focus,
@@ -60,8 +62,8 @@ vgate_run 01 -- \
     --script '$RUN_DIR/script.txt' \
     --script2 '$RUN_DIR/script2.txt' \
     --script2-after 'gotabwm: win focus' \
-    --input-chords 'escape,f10,down,right,right,e,tab,down,down,right,return,ctrl-shift-v,ctrl-shift-v,ctrl-shift-p,m,o,v,e,space,t,o,return,ctrl-alt-pagedown,down,down,down,down,down,down,down,down,down,down,down,down,ctrl-alt-pageup,ctrl-shift-s' \
-    --input-chords-after 'godialog: painted' \
+    --input-chords 'ctrl-shift-p,d,i,a,l,o,g,return,escape,f10,down,right,right,e,tab,down,down,right,return,ctrl-shift-v,ctrl-shift-v,ctrl-shift-p,m,o,v,e,space,t,o,return,ctrl-alt-pagedown,down,down,down,down,down,down,down,down,down,down,down,down,ctrl-alt-pageup,ctrl-shift-s' \
+    --input-chords-after 'gotabwm: rail n=4' \
     --screenshot-after 'gotabwm: space switch 1->2' \
     --screenshot-after-delay 2 \
     --script3 '$RUN_DIR/script3.txt' \
@@ -88,6 +90,7 @@ vgate_assert 01 serial-contains 'x=0 y=357 w=640 h=335'
 vgate_assert 01 serial-contains 'x=640 y=22 w=640 h=670'
 vgate_assert 01 serial-contains 'gotabwm: panes write n=2'
 # step 2: the appkit demo driven by keys alone
+vgate_assert 01 serial-contains 'gotabwm: palette focus id='
 vgate_assert 01 serial-contains 'godialog: painted'
 vgate_assert 01 serial-contains 'godemo: menu expand-all'
 vgate_assert 01 serial-contains 'godemo: table activate r=2 c=1'
