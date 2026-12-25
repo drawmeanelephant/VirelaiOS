@@ -661,3 +661,137 @@ func TestSeatA11yPublishDedupAndSeam(t *testing.T) {
 		t.Fatalf("seatA11yNodes = %d, want %d", seatA11yNodes(gotBody), len(nodes)+1)
 	}
 }
+
+// #4287 finding 5b: sixteen flagged tabs with Force armed used to emit 86
+// nodes, of which only 64 decoded. The outline caps the watchdog banners
+// at a11yWatchdogMax and keeps the armed/focused target.
+func TestSeatOutlineSixteenFlaggedTabsFitsEncodeBounds(t *testing.T) {
+	resetSeatForTest(t)
+	defer saveA11yState()()
+	stubOverlaySinks(t)
+	for i := 0; i < MaxTabs; i++ {
+		tabs.OpenTab(uint32(i+1), "Tab"+vi.Itoa64(int64(i+1)))
+	}
+	wdKillOK = true
+	for i := 1; i <= MaxTabs; i++ {
+		wdWedged[i] = true
+	}
+	if !tabs.FocusTab(MaxTabs) {
+		t.Fatal("focus last tab")
+	}
+	if !watchdogKeyArm() {
+		t.Fatal("watchdogKeyArm refused a visible banner")
+	}
+	if !wdKeyActive || wdKeyID != MaxTabs {
+		t.Fatalf("armed = %v id=%d want %d", wdKeyActive, wdKeyID, MaxTabs)
+	}
+	handleWmKey(wmKey(0, 0x51)) // Down to Close
+	handleWmKey(wmKey(0, 0x51)) // Down to Force quit
+	if wdKeySel != 2 || watchdogKeyAction(wdKeySel) != wdActForce {
+		t.Fatalf("selection = %d act=%d, want Force quit", wdKeySel, watchdogKeyAction(wdKeySel))
+	}
+	nodes := seatA11yOutline()
+	if len(nodes) > appkit.A11yMaxNodes {
+		t.Fatalf("outline has %d nodes, over %d", len(nodes), appkit.A11yMaxNodes)
+	}
+	body := appkit.EncodeOutline(nodes)
+	if len(body) > appkit.A11yMaxBytes {
+		t.Fatalf("outline is %d bytes, over %d", len(body), appkit.A11yMaxBytes)
+	}
+	decoded, ok := appkit.DecodeOutline(body)
+	if !ok {
+		t.Fatal("outline did not decode")
+	}
+	if len(decoded) != len(nodes) {
+		t.Fatalf("encoded %d of %d nodes", len(decoded), len(nodes))
+	}
+	// The armed banner is described with its focused state and selection.
+	menu, ok := a11yNodeByName(nodes, appkit.RoleMenu, "Tab16 is not responding")
+	if !ok || menu.State != appkit.StateFocused {
+		t.Fatalf("armed banner = %+v ok=%v", menu, ok)
+	}
+	selectedForce := 0
+	for _, n := range nodes {
+		if n.Role == appkit.RoleButton && n.Name == "Force quit" && n.State == appkit.StateSelected {
+			selectedForce++
+		}
+	}
+	if selectedForce != 1 {
+		t.Fatalf("selected Force quit nodes = %d, want 1", selectedForce)
+	}
+	if focused := a11yFocusedNodes(nodes); len(focused) != 1 {
+		t.Fatalf("focused nodes = %+v", focused)
+	}
+	banners := 0
+	for _, n := range nodes {
+		if n.Role == appkit.RoleMenu && strings.HasSuffix(n.Name, " is not responding") {
+			banners++
+		}
+	}
+	if banners != a11yWatchdogMax {
+		t.Fatalf("watchdog banners = %d, want %d", banners, a11yWatchdogMax)
+	}
+}
+
+// #4287 finding 5b: the watchdog cap must leave room for the highest-node
+// overlay (the notification center with every row busy), the full toast
+// stack and a hover preview.
+func TestSeatOutlineWatchdogCapKeepsHigherPriorityOverlays(t *testing.T) {
+	resetSeatForTest(t)
+	defer saveA11yState()()
+	for i := 0; i < MaxTabs; i++ {
+		tabs.OpenTab(uint32(i+1), "Tab"+vi.Itoa64(int64(i+1)))
+	}
+	wdKillOK = true
+	for i := 1; i <= MaxTabs; i++ {
+		wdWedged[i] = true
+	}
+	notifyCenterOpen = true
+	for i := 0; i < NotifyCenterMax; i++ {
+		notifyCenter = append(notifyCenter, centerNotification{
+			tabID: uint32(i + 1), id: uint32(i + 1),
+			source: "Tab" + vi.Itoa64(int64(i+1)), text: "job",
+			progress: true, op: uint8(i), pct: 50, pid: uint8(i + 1),
+		})
+	}
+	for i := 0; i < NotifyMax; i++ {
+		notifyQueue = append(notifyQueue, notifyToast{tabID: 1, text: "toast"})
+	}
+	hoverPreview.visible, hoverPreview.cell, hoverPreview.id = true, 0, 1
+	nodes := seatA11yOutline()
+	if len(nodes) > appkit.A11yMaxNodes {
+		t.Fatalf("outline has %d nodes, over %d", len(nodes), appkit.A11yMaxNodes)
+	}
+	body := appkit.EncodeOutline(nodes)
+	if len(body) > appkit.A11yMaxBytes {
+		t.Fatalf("outline is %d bytes, over %d", len(body), appkit.A11yMaxBytes)
+	}
+	decoded, ok := appkit.DecodeOutline(body)
+	if !ok {
+		t.Fatal("outline did not decode")
+	}
+	if len(decoded) != len(nodes) {
+		t.Fatalf("encoded %d of %d nodes", len(decoded), len(nodes))
+	}
+	for _, name := range []string{"Notifications", "Clear all", "Close"} {
+		found := false
+		for _, n := range nodes {
+			if n.Name == name {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("higher-priority overlay node %q dropped from the outline", name)
+		}
+	}
+	banners := 0
+	for _, n := range nodes {
+		if n.Role == appkit.RoleMenu && strings.HasSuffix(n.Name, " is not responding") {
+			banners++
+		}
+	}
+	if banners != a11yWatchdogMax {
+		t.Fatalf("watchdog banners = %d, want %d", banners, a11yWatchdogMax)
+	}
+}

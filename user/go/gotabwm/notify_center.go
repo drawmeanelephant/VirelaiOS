@@ -71,6 +71,7 @@ type centerNotification struct {
 var (
 	notifyCenter        []centerNotification
 	notifyCenterOpen    bool
+	notifyCenterSink    uint32
 	notifyCenterSel     int
 	notifyCenterTop     int
 	notifyCenterNextID  uint32
@@ -268,10 +269,49 @@ func notifyCenterHit(px, py uint32, width, height int) bool {
 		int(py) >= y && int(py) < y+h
 }
 
+// --- the modal sink (the launcher/power pattern over the panel rect) ---
+
+func acquireNotifyCenterFocus() bool {
+	x, y, w, h := notifyCenterRect(vi.ScanoutWidth, vi.ScanoutHeight)
+	if w <= 0 || h <= 0 {
+		return false
+	}
+	id, r := openInputSink(uint32(x), uint32(y), uint32(w), uint32(h))
+	if r < 0 {
+		return false
+	}
+	notifyCenterSink = uint32(id)
+	st, qr := queryWindow(int(notifyCenterSink))
+	if qr < 0 || (st[5] == 0 && focusRaise(notifyCenterSink) != 0) {
+		_ = closeWin(notifyCenterSink)
+		notifyCenterSink = 0
+		return false
+	}
+	return true
+}
+
+// ensureNotifyCenterFocus reports whether the center's sink still exists —
+// the kernel reaps a dead window out from under the seat.
+func ensureNotifyCenterFocus() bool {
+	if notifyCenterSink == 0 {
+		return false
+	}
+	_, r := queryWindow(int(notifyCenterSink))
+	return r >= 0
+}
+
+func releaseNotifyCenterFocus() {
+	if notifyCenterSink != 0 {
+		_ = closeWin(notifyCenterSink)
+		notifyCenterSink = 0
+	}
+}
+
 func openNotifyCenter() {
 	if overlayBlocksModal(overlayNotifyCenter) {
 		return
 	}
+	dragAbort("chrome") // M124a: the modal center takes the gesture
 	if notifyCenterOpen {
 		return
 	}
@@ -280,6 +320,9 @@ func openNotifyCenter() {
 	notifyCenterSel = 0
 	notifyCenterTop = 0
 	clampNotifyCenterSel()
+	if !acquireNotifyCenterFocus() {
+		notifyCenterSink = 0
+	}
 	notifyCenterReceipt.arm()
 	vi.ConsoleLine(MarkerNotifyCenterOpen)
 }
@@ -288,6 +331,7 @@ func closeNotifyCenter() {
 	if !notifyCenterOpen {
 		return
 	}
+	releaseNotifyCenterFocus()
 	notifyCenterOpen = false
 	notifyCenterReceipt.arm()
 	vi.ConsoleLine(MarkerNotifyCenterClose)

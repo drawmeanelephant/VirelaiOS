@@ -140,6 +140,9 @@ func init() {
 			suppressHover: true,
 			suppressReg:   true,
 			open:          func() bool { return notifyCenterOpen },
+			sink:          func() uint32 { return notifyCenterSink },
+			ensureSink:    ensureNotifyCenterFocus,
+			clearSink:     func() { notifyCenterSink = 0 },
 			close:         closeNotifyCenter,
 			hit: func(px, py uint32) bool {
 				return notifyCenterHit(px, py, vi.ScanoutWidth, vi.ScanoutHeight)
@@ -230,9 +233,13 @@ func init() {
 			key:           handleLauncherKey,
 		},
 		{
-			id:   overlayWatchdog,
-			name: "watchdog",
-			open: func() bool { return watchdogAnyBannerUp() || wdKeyActive },
+			id:         overlayWatchdog,
+			name:       "watchdog",
+			open:       func() bool { return watchdogAnyBannerUp() || wdKeyActive },
+			sink:       func() uint32 { return wdKeySink },
+			ensureSink: ensureWatchdogKeyFocus,
+			clearSink:  func() { wdKeySink = 0 },
+			close:      watchdogKeyCancel,
 			hit: func(px, py uint32) bool {
 				wid, _ := watchdogHit(px, py, vi.ScanoutWidth, vi.ScanoutHeight)
 				return wid != 0
@@ -351,8 +358,11 @@ func overlayBlocksModal(opening overlayID) bool {
 }
 
 // closeDismissibleModals closes every open dismissible overlay other than
-// exclude (two-modal rule). Never closes lock or secret-ask.
+// exclude (two-modal rule). Never closes lock or secret-ask. The watchdog
+// keyboard mode sits below every modal in the stack, so opening one also
+// disarms it and releases its sink — one focus owner at a time.
 func closeDismissibleModals(exclude overlayID) {
+	watchdogKeyCancel()
 	for i := range seatOverlays {
 		o := &seatOverlays[i]
 		if o.id == exclude || !o.dismissible || o.close == nil || !o.open() {

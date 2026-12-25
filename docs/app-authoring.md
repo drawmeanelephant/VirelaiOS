@@ -134,7 +134,7 @@ kind 10 carries a path in the ack title.
 | 26 | `drag_cancel` | `applyRPC` | bound window | `ack` | Abort the sender's armed drag; the seat also sends kind 26 as an async undelivered-ending notice. |
 | 27 | `sel_publish` | `applyRPC` | bound window | `ack` | Stage the sender's selection into the seat primary buffer. |
 | 28 | `sel_paste` | `applyRPC` | bound window | `ack` | Copy the primary buffer into the requester's staged selection file. |
-| 29 | `agent_input` | `dedicated serveAgentInput` | bound window, proc name `AGENTD.ELF` | own `ack`, refusal name in title when applied=0 | Synthesize one key or pointer HID event into the focused pane (title-packed). Refusals: `agent_input_denied`, `agent_input_no_focus`. |
+| 29 | `agent_input` | `dedicated serveAgentInput` | bound window, proc name `AGENTD.ELF` | own `ack`, refusal name in title when applied=0 | Synthesize one key or pointer HID event into the focused pane (title-packed). A key is forwarded to the focused pane first, then enters seat-chord/chrome dispatch, which can move focus. Refusals: `agent_input_denied`, `agent_input_no_focus`. |
 | 30 | `win_geometry` | `dedicated serveAgentGeom` | bound window, proc name `AGENTD.ELF` | own `ack`, query payload or refusal name in title | Query, move to a space or set a split sash (op in title[0]). Refusals: `win_geometry_denied`, `win_geometry_no_window`, `win_geometry_bad_op`. |
 | 31 | `region_declare` | `applyRPC` | bound window | `ack` | Declare a cursor region zone for the window. |
 
@@ -159,7 +159,7 @@ mailbox; sending one as a request reaches the refusal path.
 | ---: | --- | --- | --- |
 | 15 | `settings_changed` | seat to subscribed apps | Async notice (reply_to=0) when a subscribed settings key changes. |
 | 23 | `progress_cancel` | seat to reporting app | Async notice (reply_to=0); title[0] names the cancelled operation. |
-| 25 | `drag_drop` | seat to target or source window | Async delivery notice: Seq=0 for the target (Applied is the source id), Seq=1 for the source receipt (Applied is the target id). |
+| 25 | `drag_drop` | seat to target or source window | Async delivery notice: Seq=0 for the target (Applied is the source id); Seq=1 for the source receipt (Applied is the target id, or 0 when the drag was handed off to the host). |
 
 Any other request kind is outside this wire contract and is refused with
 `applied=0`. Use the higher-level `tabapp` methods when available and handle

@@ -656,15 +656,15 @@ func runSeatAction(action string, c chords.Chord) {
 		// curtain (lockcurtain.go).
 		requestLock()
 	case "notify-center":
-		// M245c (#4276): ctrl+shift+j opens the notification center; its
+		// M245c (#4276): ctrl+shift+5 opens the notification center; its
 		// overlay key handler owns arrows, Enter, Backspace, d, c, Escape.
 		openNotifyCenter()
 	case "power-menu":
-		// M245c (#4276): ctrl+shift+q opens the power menu; handlePowerKey
+		// M245c (#4276): ctrl+shift+6 opens the power menu; handlePowerKey
 		// owns arrows, Enter and Escape.
 		openPowerMenu()
 	case "watchdog":
-		// M245c (#4276): ctrl+shift+y focuses a not-responding banner; its
+		// M245c (#4276): ctrl+shift+7 focuses a not-responding banner; its
 		// overlay key handler owns arrows, Enter and Escape (Wait default).
 		watchdogKeyArm()
 	case "sash-left":
