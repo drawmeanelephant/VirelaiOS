@@ -25,11 +25,9 @@ wm
 exec GOTABWM.ELF
 EOF
 
-# GODEMO execs first: its surface bind is fatal on refusal (the seat's mmap mirror table
-# saturates as the seat heap grows, #3972), while the tabapp binds degrade silently. Its
-# strip position is NOT load-bearing: it binds a scanout-sized surface (reflow never refuses
-# its rect) and the journey focuses it by TITLE through the palette before driving its menu
-# bar, so the choreography is the same whatever index it opens at.
+# GODEMO execs first: its surface bind is fatal on refusal (the seat mmap mirror
+# table saturates, #3972); tabapp binds degrade silently. The journey focuses it
+# by TITLE through the palette, so its strip position is not load-bearing.
 vgate_file script2.txt <<'EOF'
 dui focus 0
 exec GODEMO.ELF
